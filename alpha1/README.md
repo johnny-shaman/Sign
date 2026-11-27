@@ -76,6 +76,7 @@ documents/ のうち「旧仕様」の印の無い所で、alpha1 と食い違�
 - `impl/build/preprocessor.md`（ja-jp・en-us）に、字下げのブロックの置き場所と定義の終わりの空行の規則が無い。
 - `guide/function_guide.md`（ja-jp・en-us）の完全性公理（書いた実引数に `!_` が1つでもあれば結果は `!_`）は、仕様 R83・R31・§3.7 と食い違う。
 - guide の例（`function_guide.md`・`reference.md`、ja-jp・en-us）は `!_` を手で書く（`[+] 1 !_ 3`・`nop : !_`）。alpha1 では読む段が断る（void-written、R138）。
+- `impl/core/integer_overflow.md`（ja-jp・en-us）は Int の溢れを、資源が尽きた事として罠（`wfi`）で止め、`!_` と混ぜない。`guide/reference.md`・`impl/type/type_system.md`（ja-jp・en-us）と `guide/operator_table.md`・`impl/syntax/operator_table.md`（ja-jp）も、Int の溢れを罠で止める。`impl/memory/memory_management.md`（ja-jp・en-us）は、sret の置き場の実行時の溢れを罠で止め、`!_` にしない。同じ置き場の溢れを、`impl/memory/stack_abi.md`（ja-jp）は `!_` にし（外側には短い器が残る）、実行時は知らせない。alpha1 は Int の溢れ（`docs/value_spec.md` V5）を `!_` と知らせにし、深さと計算の量の上限（V10）では打ち切って、定義でない行の答えを `!_` と知らせにする（定義の行は知らせで、引かれたらまた走る）。
 
 ## まだ無いもの
 

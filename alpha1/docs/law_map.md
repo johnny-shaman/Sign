@@ -147,14 +147,14 @@
 - 無名の素の関数：collectedRoot（2794）は枠を積まず（F.collectors・beginCollect・chainFrom の差し込み・pendingNow の collectors）、記録は閉包の cell が持って bodyMemo に載らず、古くなれば読まれた時に枠を積んで解き直す。手順は bodyRootOf（3061）の写しなので、片方を直す時はもう片方も直す。この閉包は、解き直しの途中に自分の仮置き A を読まれて根が A でなかった時に枠を外れ（failed）にしない（bodyRootOf の 3036・instRootOf の 3863 はする）。その仮置きを読んだ記録が古いの印を受けずに残りうるので、その形を法則3 の並べ替えで確かめる（黙った誤答になるかは未確認）。（§3.4・P2）
 - 名前の輪の受け方：cycleError（2732）は name-cycle を作って F.cycleRefused に覚えてから投げる。評価しない所だけがそれを受けて F.cycleRefused を戻す：namesPattern（7456）・classifyDollar（4407）・seeZeroTail（4307）・emptyStreamTerm（4580）・writtenProductRow（4608）・selfReaderTarget（4819）・deadInPatternBody（5220）。評価しない位置や探りを足す時は同じ受け方と戻しが要り、戻さなければ resolve の最後がその輪で断る。（P2・R103）
 - 既定値を覗いた所を通る輪：namesPattern は、輪のいちばん下の枠が覗く前から途中の輪（`inDefault && e.cycleFrom < start`）を握りつぶし、F.cycleRefused を覗く前に戻して false を返す。覗いた定義の中だけで閉じる輪は投げ直す。そこへ届くのは構造体の欄の仮引数のブロックの関数の既定値（法則3 の Q30_PASS_FORMS）。§6.2 の name-cycle の行に足す候補。（R25・R103）
-- 仮置きの上でだけ通る輪：consult（2632）・passThrough（2641）は、仮置きを読んだ道でも上に値の定義の枠があれば name-cycle にする。そのため輪を閉じる道が仮置きの上でだけ通る形も、入口に依らず同じ言い分で断る：`pb : [y ~ys] ? y + 1`・`g : x ?` ⏎ `⇥pb [k x]` ⏎ `⇥ek`・`k : x ? pb [g x]`・`ek : k 1`・`pf : g 1` は、5つの定義の 120 通りの並べ方のどれでも `ek` の行の name-cycle。resolve.js 2666〜2673 の注は「pf が先なら G7」と書いていて、今の答えと合わないので直す所。（P2・R103）
+- 仮置きの上でだけ通る輪：consult（2632）・passThrough（2641）は、仮置きを読んだ道でも上に値の定義の枠があれば name-cycle にする。そのため輪を閉じる道が仮置きの上でだけ通る形も、入口に依らず同じ言い分で断る：`pb : [y ~ys] ? y + 1`・`g : x ?` ⏎ `⇥pb [k x]` ⏎ `⇥ek`・`k : x ? pb [g x]`・`ek : k 1`・`pf : g 1` は、5つの定義の 120 通りの並べ方のどれでも `ek` の行の name-cycle。（P2・R103）
 - 解き直しの守り：guardAgain（2572）の上限は枠を積んだ鍵の数（F.frameKeys.size）。例外が繰り返す形（namesPattern が握りつぶす輪）では、理屈が破れていなくても当たりうる（読みを決めずに断る）。（§6.2 resolve-again-limit・§5 Q25）
 - 実体の木：materialize（3930）は解いている途中の枠が無い時（F.stack が空）だけ作り、木は確定した答えの上で残す。failDependents（3976）は、門を捕まえて続ける所を足した時のための守りで、今は誰にも読まれない。（R25）
 
 ### 試験の案
 
 - 上の「仮置きの上でだけ通る輪」の形（pb・g・k・ek・pf）を、法則3 の Q30_FORMS（coproduct_laws.test.js 1117）に足す。どの並べ方でも `ek` の行の name-cycle なので、法則3 の比べに入る見込み（名指しの道筋が揃うかは、足す時に試験で見る）。（P2・R103）
-- Q30_FORMS（coproduct_laws.test.js 1117）の「1項の `:` の左を覗いた所を通る輪」（`v : (g 1) , 1`・`g : x ?` ⏎ `⇥(v 2) : 1`）の隣に、関数を1つ挟んだ形（`⇥(f 2) : 1`・`f : x ? v`）を置き、直に書いた形と同じ答えかを見る。namesPattern の注（6675〜6677）と coproduct.test.js 2915〜2916 は「挟めば通る」と書くが、関数の本体の枝の条件は resolveBranchCondition（6857）で解くので、今の答えをこの試験で決める。（R128・R103）
+- Q30_FORMS（coproduct_laws.test.js 1117）の「本体の1項の枝の条件を通る輪」（`v : (g 1) , 1`・`g : x ?` ⏎ `⇥(v 2) : 1`）の隣に、関数を1つ挟んだ形（`⇥(f 2) : 1`・`f : x ? v`）を置き、直に書いた形と同じ答えかを見る。関数の本体の枝の条件は resolveBranchCondition（6857）で解き、今の答えはどの並べ方でも name-cycle。（R128・R103）
 - 最大不動点の覗き口：F.bodyMemo・F.valueMemo・F.instMemo を外から読む口を resolve.js に足し、確定した答えで各記録を1回解き直すと同じ答えに戻ること（不動点）と、A でない記録 r を r だけ A に置いて解き直すと A でないに戻ること（局所的な極大）を見る。法則3 が見るのは、順に依らないことまで。（§3.4・P2）
 - 同じ覗き口で、⊤（全部 A）から全部の記録を同時に解き直し続ける素朴な全体反復を試験の側に書き、resolve の答えと突き合わせる。入力は法則3 の Q28_FORMS（976）・Q28_REFUSE_FORMS（1010）と coproduct.test.js の Q30_CYCLES（2868）。（§3.4）
 - 実体の鍵の印：本体の読みを変える印を desc に足す片では、その印だけが違う2つの呼び出しを並べ替えるプログラムを法則3 に足す（coproduct_laws.test.js 1203 の `ap vs` ⏎ `ap ws` と同じ形）。（R24・R91・P2）
@@ -173,8 +173,8 @@
 - namesPattern の握りつぶし：輪を1つの依りの図で1回判定すれば、握りつぶしと F.cycleRefused の巻き戻しが消える。種類の依りと評価の依りのどちらの図を取るかは決まっていない。（R25・R103・P3）
 - 総数の守り（512）を materialize でまとめて数えれば、pendingNow・settlePending の総数の分が消える。代わりに言い分が G7 から instance-work-limit に替わる形が出る。（§6.2 G7・§5 Q25）
 - bindBracket の数の枝（3718〜3722）は、数を要素が数の List に持ち上げて List の枝に通した答えと同じなので、持ち上げれば消える。鍵は bindParams の 3685 が持ち上げる前の desc で作るので、N と [N…] の実体は分かれたまま。（R24・R91）
-- 言い分の中の閉じた問い：resolve.js:439（Q19）・cycleError の 2695（Q30）・5794 と refuseMapped の 8806（Q20）・identityGate の 8386・8393・8414（Q13）・markStep の 8076（Q8）・9340（Q40）・9376（Q31）・975（Q72）・1366（Q33）・2459（Q34）・4390（Q64）・5136（Q53・Q62）・5183（Q65）・5688・7753・7763（Q37）・6032（Q81）・7751（Q57）・8887・8960（Q46）・8897・8921（Q49）・9064（Q69）が §5.2 の閉じた問いを引く（1366 と 5688 は未決の Q10・Q15 も引く）。8887・8897・8921・8960 は閉じた Q46・Q49 を「決まっていない」と書く。今の答えは §5.2 の表にある。name-cycle の言い分「その値はいつまでもできません」は評価の依りで言い、規則は種類の依りの輪で書く。（P2・R103・§5.2）
-- 注が消した法則の番号を引く所：defaultUnits の上の注（9387、法則8）・markStep（8027、法則9・法則30）・7901（法則40）・resolveBlockBody の近く（7190・7267、法則27）。fillDefaults の上の注（8123）の法則39 は、今の法則41。試験の注には resolve.js に無い関数（flowArity・markApply）と注にだけ残る名前（localTarget・unitDefaultParam）を引く所があり、法則4 の注（1471〜1474）は消した法則30 を引く。resolve.js 2666〜2673 の注と coproduct.test.js 2913〜2916 は、閉じた Q30 を「未決」と書く。
+- 言い分の中の閉じた問い：resolve.js:439（Q19）・cycleError の 2695（Q30）・5794 と refuseMapped の 8806（Q20）・identityGate の 8386・8393・8414（Q13）・markStep の 8076（Q8）・9340（Q40）・9376（Q31）・975（Q72）・1366（Q33）・2459（Q34）・4390（Q64）・5136（Q53・Q62）・5183（Q65）・5688・7753・7763（Q37）・6032（Q81）・7751（Q57）・8887・8960（Q46）・8897・8921（Q49）・9064（Q69）が §5.2 の閉じた問いを引く（1366 と 5688 は Q10・Q15 も引く）。8887・8897・8921・8960 は閉じた Q46・Q49 を「決まっていない」と書く。今の答えは §5.2 の表にある。name-cycle の言い分「その値はいつまでもできません」は評価の依りで言い、規則は種類の依りの輪で書く。（P2・R103・§5.2）
+- 注が消した法則の番号を引く所：defaultUnits の上の注（9387、法則8）・markStep（8027、法則9・法則30）・7901（法則40）・resolveBlockBody の近く（7190・7267、法則27）。fillDefaults の上の注（8123）の法則39 は、今の法則41。試験の注には resolve.js に無い関数（flowArity・markApply）と注にだけ残る名前（localTarget・unitDefaultParam）を引く所があり、法則4 の注（1471〜1474）は消した法則30 を引く。
 
 ### その他
 

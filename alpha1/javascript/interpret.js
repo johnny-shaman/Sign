@@ -5,7 +5,7 @@
  * 2つずつ畳んで決める（R118）。解決器の木と種類は予想なので、ここでは読まない（試験が値と種類を突き合わせるだけ、V1）。
  *
  * 返す物は `{ values, notices, diagnostics, trees }`。values は定義でない行ごとの `{ index, line, value }`（index は resolve の行の番号。ファイルでは捨てる値で、試験の口、V9）、notices は値の段の
- * 知らせ（information。`!_` の生まれた行を持つ、V11）、diagnostics と trees は resolve の物のまま（trees は試験が値と種類を突き合わせるためだけに返す）。
+ * 知らせ（information。`!_` の生まれた行を持つ。打ち切りの知らせは、入れなかった所の行と、走っている行 row を持つ、V11）、diagnostics と trees は resolve の物のまま（trees は試験が値と種類を突き合わせるためだけに返す）。
  *
  * 片1 で持っていない形は「まだ」で、行を名指しして止める（V12。言語の `!_` ではなく実装の限り。`!_` を返すと観測した型にその答えが焼き付くので返さない）。
  */
@@ -20,7 +20,7 @@ const SPEC = "alpha1/docs/value_spec.md";
 
 /** void の値（今の綴りの `!_`。Symbol の名の "_" は前の綴りのまま）。値の口でも並びでも消える（R105・R106・R112）。 */
 export const UNIT = Symbol("_");
-// Int は 64 bit（U〔答え〕10-28 00:0x）。値は BigInt で持つ。
+// Int は 64 bit（U〔答え〕[2026-10-27 23:57:45 UTC 438d5b1a]）。値は BigInt で持つ。
 const INT_MIN = -(1n << 63n);
 const INT_MAX = (1n << 63n) - 1n;
 
@@ -87,14 +87,14 @@ export function showValue(v, top = true) {
 // 資源（V10）
 // ---------------------------------------------------------------------------
 
-// 評価の入れ子（末尾でない呼び出し・項・行）の深さの上限。JS のスタックの溢れに頼らない（V10）。評価の入れ子は JS のスタックに積まず、ヒープ上の配列に積む
-// （drive）ので、届く深さは JS のスタックの大きさに依らず、この上限とメモリで決まる。数えるのは前と同じ所（enter）。1段の重さはその段で読んでいる行の項の数に
-// ほぼ比例し、ヒープが溢れるとプロセスごと落ちて catch できないので、ふつうの幅の行が小さいヒープでも収まる所に置く（V10 の注、2026-11-07 の誤5）。
-// `interpret(source, { nestLimit })` で変えられる（試験が小さくして確かめる）。
+// 評価の入れ子（末尾でない呼び出し・項・行）の深さの上限。超える所で打ち切り、走っている行まで抜ける（V10）。JS のスタックの溢れに頼らない。評価の入れ子は
+// JS のスタックに積まず、ヒープ上の配列に積む（drive）ので、届く深さは JS のスタックの大きさに依らず、この上限とメモリで決まる。数えるのは enter。1段の重さは
+// その段で読んでいる行の項の数にほぼ比例し、ヒープが溢れるとプロセスごと落ちて catch できないので、ふつうの幅の行が小さいヒープでも収まる所に置く（V10 の注、
+// 2026-11-07 の誤5）。`interpret(source, { nestLimit })` で変えられる（試験が小さくして確かめる）。
 const NEST_LIMIT = 10_000;
-// 1行（ファイルのいちばん外の行）の計算の量の上限。入れ子に入った回数で数え、行ごとに数え直す（問16「行は別々」）。止まらない輪のうち、同じ状態へ戻る物は
-// 輪として止める（callFn）が、戻らない物（`f : x ? f (x + 1)`）はここで止める。解釈器の都合なので `!_` にせず、行を名指しして止める（V10）。
-// 既定の 2000 万回は、この機械で数秒にあたる。
+// 走っている行（V10）の計算の量の上限。入れ子に入った回数で数え、走っている行ごとに数え直す（問16「行は別々」）。超える所で打ち切り、走っている行まで抜ける（V10）。
+// 上限の所では計算が終わるかどうかを見分けないので、終わる重い計算も止まらない計算も打ち切る（同じ状態へ戻らない輪 `f : x ? f (x + 1)` も、見つけるまでが
+// 長いアイドルも）。既定の 2000 万回は、この機械で数秒にあたる。
 const WORK_LIMIT = 20_000_000;
 
 // ---------------------------------------------------------------------------
@@ -145,11 +145,14 @@ function notYet(what, line) {
   return e;
 }
 
+// 打ち切りの知らせの文の後ろ半分は、走っている行の種類で分ける（V11）。行の番号は文に入れない（R127。行は line と row の欄で持つ）。
+const cutRow = (cx) => (cx.rowDef ? "走っている行の定義は覚えずに、引かれたらまた走ります（V10）。" : "走っている行の答えは `!_` です（V10）。");
 const NOTICE_TEXT = {
   "zero-division": "0 で割ったので `!_` です（V5）。",
   "int-overflow": "Int（64 bit）に入らないので `!_` です（V5）。",
   "no-operation": "当たる演算が無いので `!_` です（V5）。",
-  "resource-depth": (cx) => `評価の入れ子（呼び出し・項・行）が深さの上限（${cx.nestLimit}）に届いたので \`!_\` です（V10）。`,
+  "resource-depth": (cx) => `評価の入れ子（呼び出し・項・行）が深さの上限（${cx.nestLimit}）を超えたので打ち切りました。${cutRow(cx)}`,
+  "resource-work": (cx) => `走っている行の計算の量が上限（${cx.workLimit}）を超えたので打ち切りました。${cutRow(cx)}`,
 };
 
 // ---------------------------------------------------------------------------
@@ -159,13 +162,13 @@ const NOTICE_TEXT = {
 /**
  * ソースを読んで値の段で走らせる。
  * @param {string} source
- * @param {{ workLimit?: number, nestLimit?: number }} [options] workLimit は1行の計算の量の上限、nestLimit は評価の入れ子の深さの上限（どちらも試験が小さくして確かめる）
+ * @param {{ workLimit?: number, nestLimit?: number }} [options] workLimit は走っている行の計算の量の上限、nestLimit は評価の入れ子の深さの上限（どちらも試験が小さくして確かめる）
  * @returns {{ values: { index: number, line: number|undefined, value: any }[], notices: object[], diagnostics: object[], trees: object[] }}
  */
 export function interpret(source, { workLimit = WORK_LIMIT, nestLimit = NEST_LIMIT } = {}) {
   const { trees, diagnostics, rows, lineOf } = resolve(source);
-  // exhausted は深さの上限に当たった回数（lookup が、上限で欠けた値を覚えないために見る）。frames は答えを出している途中の呼び出しを関数ごとに（callFn）。
-  const cx = { defs: new Map(), notices: [], noticed: new Set(), lineOf, nest: 0, nestLimit, work: 0, workLimit, exhausted: 0, frames: new Map() };
+  // frames は答えを出している途中の呼び出しを関数ごとに（callFn）。row と rowDef は走っている行と、それが定義の行か（行の輪が置き、打ち切りの知らせが読む、V11）。
+  const cx = { defs: new Map(), notices: [], noticed: new Set(), lineOf, nest: 0, nestLimit, work: 0, workLimit, frames: new Map() };
   // ファイルのいちばん外が取り込み（後置 `@`）のある範囲か（P2）。取り込みのある範囲（ここか、名前を書いた所を囲む関数の本体、importedAt）の定義の見えない名前は
   // 取り込み先の名前かもしれないので、値はまだ（V12）。取り込みの無い範囲なら未定義の名前で `!_`（R21）。範囲は読む段と同じ（resolve.js の hasImportIn）。
   cx.fileImports = rows.some(importsInRow);
@@ -181,49 +184,59 @@ export function interpret(source, { workLimit = WORK_LIMIT, nestLimit = NEST_LIM
   const values = [];
   rows.forEach((row, index) => {
     const line = lineOf(row);
-    cx.work = 0; // 行は別々（問16）
+    cx.work = 0; // 走っている行ごとに数え直す（問16「行は別々」）
     cx.row = line;
     const name = defName(row, line);
+    cx.rowDef = name !== null;
     if (name !== null) {
-      // 定義は自分の行で1回走る。先に引かれていれば、その時に走っている（U〔答え〕10-31「引かれた時」）。
-      drive(lookup(cx, name, null, line));
+      // 定義は自分の行で1回走る。先に引かれていれば、その時に走っている（V9）。打ち切った定義は覚えないので、後で引かれたらまた走る（V10）。
+      rowCut(cx, () => drive(lookup(cx, name, null, line)));
       return;
     }
     if (isOp(row, ":")) throw notYet("左が名前1つでないファイルの `:` の行", line);
-    values.push({ index, line, value: valueOf(drive(evalRow(cx, row, null, line, "eval")), line) });
+    // 打ち切った行の答えは `!_`（V10）。
+    values.push({ index, line, value: rowCut(cx, () => valueOf(drive(evalRow(cx, row, null, line, "eval")), line)) });
   });
   return { values, notices: cx.notices, diagnostics, trees };
 }
 
-// 入れ子を1段入る。深さの上限なら知らせて false（その所は `!_`、V10）。計算の量の上限なら止める。
-function enter(cx, line) {
-  if (cx.nest >= cx.nestLimit) {
-    notice(cx, "resource-depth", line);
-    cx.exhausted++;
-    return false;
+// 打ち切り（V10）。値にせず、走っている行の輪（rowCut）まで抜ける。行の中のどの演算も捕まえない（drive は親へ渡すだけで、抜ける途中では finally だけが走る）。
+// interpret.js の中だけの物で、OperationError にしない（まだ・読む段の断りとは別）。
+class Cut {
+  constructor(reason, line) {
+    this.reason = reason;
+    this.line = line;
   }
-  if (++cx.work > cx.workLimit) throw workLimit(cx, line);
-  cx.nest++;
-  return true;
 }
 
-// 名指しするのは重かった行（いちばん外の行）。上限に届いた時に走っていた所も言う。
-function workLimit(cx, at) {
-  const where = at !== undefined && at !== cx.row ? `上限に届いた時は ${at} 行目を走っていました。` : "";
-  const e = new OperationError(`1行の計算の量が解釈器の上限（${cx.workLimit}）を超えたので止めます。止まらない輪か、解釈器には重すぎる計算です。${where}（${SPEC} V10）`, {
-    spec: `${SPEC} V10`,
-    reason: "interpret-work-limit",
-  });
-  if (cx.row !== undefined) e.line = cx.row;
-  return e;
+// 入れ子を1段入る。先に深さを確かめ、次に計算の量を数える。超えたら入る前（nest を増やす前）に打ち切る（V10。同じ所で両方を超える時は resource-depth、V11）。
+function enter(cx, line) {
+  if (cx.nest >= cx.nestLimit) throw new Cut("resource-depth", line);
+  if (++cx.work > cx.workLimit) throw new Cut("resource-work", line);
+  cx.nest++;
+}
+
+// 走っている行の輪だけが打ち切りを受ける（まだ・内部の誤りは投げ直す）。受けたら知らせて、答えは `!_`（定義の行は捨てる、V10）。
+function rowCut(cx, run) {
+  try {
+    return run();
+  } catch (e) {
+    if (!(e instanceof Cut)) throw e;
+    // 抜ける途中の finally が、入れ子の深さと途中の呼び出しを戻している。
+    if (cx.nest !== 0 || cx.frames.size !== 0) throw new Error("内部の誤り：打ち切りの後片付けが残った");
+    notice(cx, e.reason, e.line);
+    return UNIT;
+  }
 }
 
 function notice(cx, reason, line) {
-  const key = `${reason}@${line}`;
+  // 打ち切りの知らせは、走っている行も組に入れ、row の欄に持つ（V11）。
+  const cut = reason.startsWith("resource-");
+  const key = cut ? `${reason}@${line}#${cx.row}` : `${reason}@${line}`;
   if (cx.noticed.has(key)) return;
   cx.noticed.add(key);
   const text = NOTICE_TEXT[reason];
-  cx.notices.push({ severity: "information", reason, line, message: typeof text === "function" ? text(cx) : text });
+  cx.notices.push({ severity: "information", reason, line, ...(cut ? { row: cx.row } : {}), message: typeof text === "function" ? text(cx) : text });
 }
 
 // ---------------------------------------------------------------------------
@@ -302,12 +315,10 @@ function* lookup(cx, name, env, line) {
   if (!d) throw notYet(`取り込みの先にあるかもしれない名前 \`${name}\` の値`, line);
   if (d.busy) throw notYet("値の定義の輪", line);
   d.busy = true;
-  const before = cx.exhausted;
   try {
-    // 自分の行か、先に引かれた時に一度だけ走らせて覚える（U〔答え〕10-31「引かれた時」）。走っている間に深さの上限に当たった値は、その所の資源で欠けた値
-    // なので覚えない（覚えると、後の行の値と「まだ」が前の行の深さで変わる）。
+    // 自分の行か、先に引かれた時に一度だけ走らせて覚える（V9）。打ち切り（V10）は値にならずにここを抜けるので、打ち切った定義は覚えず、後で引かれたらまた走る。
     const v = yield defValue(cx, d);
-    if (cx.exhausted === before) d.value = v;
+    d.value = v;
     return v;
   } finally {
     d.busy = false;
@@ -357,7 +368,7 @@ function makeLambda(cx, op, env, name, line) {
  */
 function* evalRow(cx, row, env, line, place) {
   if (!row) throw notYet("被演算子の欠けた行（点なし）", line);
-  if (!enter(cx, line)) return [];
+  enter(cx, line);
   try {
     let r;
     if (row.type === "seq") {
@@ -635,11 +646,13 @@ function* applyStep(cx, stack, v, line, tail) {
 
 // 呼び出しは、関数と実引数で決まる（値は書き換えず、同じ呼び出しは同じ答え）。だから次の2つは止まらない輪で、回さずに止める（V10・V12）：
 // - 答えを出している途中の呼び出しを、同じ実引数でもう一度呼ぶ（必ず読む所なら問10 で読む段が断る輪で、読む段にまだ無い。枝の中なら同じ引数の輪で眠る）。
+//   戻る前に深さか計算の量が上限を超えれば、打ち切りが先（V10）。
 // - 末尾呼び出しのループが前に通った状態へ戻る（アイドル。問12「アイドルでいい」の `!_ !_ = !_` の永久ループで、解釈器にはまだ無い）。Brent の方法で見つける。
+//   見つける前に計算の量が上限を超えれば、量の打ち切りが先（V10）。
 function* callFn(cx, f, args, line) {
   const key = argsKey(args);
   if (reentered(cx, f, key, null)) throw notYet(REENTER, line);
-  if (!enter(cx, line)) return UNIT;
+  enter(cx, line);
   const frame = { f, args, key };
   pushFrame(cx, frame);
   try {
@@ -775,7 +788,7 @@ function termNow(cx, t, env, line) {
     if (!t.left || !t.right || !INFIX.has(t.sym)) return NEED;
     const ops = infixOperands(t);
     for (const x of ops) if (!plainAtom(cx, x, env)) return NEED;
-    if (!enter(cx, line)) return UNIT;
+    enter(cx, line);
     try {
       const vals = [];
       for (const x of ops) vals.push(operandOf(atomNow(cx, x, env, line), line));
@@ -790,7 +803,7 @@ const plainAtom = (cx, t, env) =>
   !!t && t.type === "atom" && !t.pre.length && !t.post.length &&
   (t.core.c === "lit" || t.core.c === "unit" || (t.core.c === "name" && known(cx, t.core.name, env) !== NEED));
 function atomNow(cx, t, env, line) {
-  if (!enter(cx, line)) return UNIT;
+  enter(cx, line);
   try {
     const c = t.core;
     return c.c === "lit" ? literal(c.text, line) : c.c === "unit" ? UNIT : known(cx, c.name, env);
@@ -802,7 +815,7 @@ function atomNow(cx, t, env, line) {
 // place は項の並びの置かれた所で、効くのは印の無い括りだけ（"tailkeep" なら括りの中も返す所）。
 function* evalTerm(cx, t, env, line, place = "keep") {
   if (!t) throw notYet("被演算子の欠けた項（点なし）", line);
-  if (!enter(cx, line)) return UNIT;
+  enter(cx, line);
   try {
     // 項の値（前の termOf・evalInfix・bracketValue を溶かした）。
     if (t.type === "infix") {
@@ -979,7 +992,7 @@ function holds(sym, a, b) {
   return sym === "<" ? a < b : sym === "<=" ? a <= b : sym === ">" ? a > b : a >= b;
 }
 
-// 算術（V5、U〔答え〕10-28 00:0x）。`!_` は両側の単位（`!_ - 2` は 2）。
+// 算術（V5、U〔答え〕[2026-10-27 23:57:45 UTC 438d5b1a]）。`!_` は両側の単位（`!_ - 2` は 2）。
 function arith(cx, sym, a, b, line) {
   if (a === UNIT) return b;
   if (b === UNIT) return a;
