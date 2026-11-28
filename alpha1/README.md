@@ -73,6 +73,7 @@ documents/ のうち「旧仕様」の印の無い所で、alpha1 と食い違�
 
 - `impl/syntax/grammar.pegjs`（ja-jp・en-us）は、単位を `unit = "__" / "\x00"`、穴を `hole = "_"` で持つ。
 - `guide/example.sn`（ja-jp・en-us）は `_` を void に使い（`nop : _`・`none : _`・`unit : _`）、空の器を手で書く（`none : []`・`unit : none : []`。alpha1 では empty-written、R138）。
+- `guide/example.sn`（ja-jp・en-us）は、1行の本体の後ろと括りの中の行に、左が名前でない `:` を書く（`#myDict : name value ? name~ : value`・`[> 3 : [+ 3]] 3 4`）。`guide/list_cheat_sheet.md`（ja-jp・en-us）は、1行に欄を2つ並べた `[a : 1, b : 2]` を欄1つの構造体と読む。alpha1 では読む段が断る（branch-one-line・define-not-name、R144）。
 - `impl/build/preprocessor.md`（ja-jp・en-us）に、字下げのブロックの置き場所と定義の終わりの空行の規則が無い。
 - `guide/function_guide.md`（ja-jp・en-us）の完全性公理（書いた実引数に `!_` が1つでもあれば結果は `!_`）は、仕様 R83・R31・§3.7 と食い違う。
 - guide の例（`function_guide.md`・`reference.md`、ja-jp・en-us）は `!_` を手で書く（`[+] 1 !_ 3`・`nop : !_`）。alpha1 では読む段が断る（void-written、R138）。

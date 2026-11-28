@@ -305,7 +305,7 @@ const GATE_REASON = {
   G5: "coproduct-unit-position",
   // G6（coproduct-input-position）は、片イ（R126、2026-11-03）に廃止した：先の分からない `@x` は種類の未知な項（R120）と同じに畳む（foldItems）。
   // 片イから G7 で断るのは、名前の読み（どの定義を指すか）が決まらない項（R120 の例外、refuseUndecided。名前の読みを種類に持ち越す印 `~`・`@`・`'`・中置 `@` を付けた物と
-  // 印の付いた括りも、carriedName）・読まない所（枝の条件・既定値）から括りの関数を呼ぶ形（F3、1行の括りに包んだ名前も。peekUnreadNames・peekDefaults。§5 Q85 (j)）・
+  // 印の付いた括りも、carriedName）・読まない所（既定値）から括りの関数を呼ぶ形（F3、1行の括りに包んだ名前も。peekUnreadNames・peekDefaults。§5 Q85 (j)）・
   // 器の中身に関数か未知が見える写像と撒き（refuseMapped・
   // 撒く項、§5 Q20。オの片）・`$` が作った関数の番地を値の演算子に当てる形（refuseReaderOperand、R62。ウの片）・穴まわりと点なしの形の後ろの `!_`（§5 Q15・Q81。
   // カの片）・実体の守りの鍵の深さと総数だけ。種類の未知な項そのもの（前の G7 の本体）は断らない（R120）。
@@ -1345,8 +1345,8 @@ function refuseBracketDefault(hit, who, name) {
 // R119（2026-11-03 の片イ）：前置 `#` は公開の印で、定義する名前（1項の `:` の左）に付ける（asDefinition・isNameTarget）。使う所の前置 `#` の項（`#zq 5`・`5 #zq`・
 // `[#!_] 5`）は文法に無い形（R119・§6.2、§5 Q33）。前は種類の決まらない項として並びで G7、1項なら未知で通った。文法に無い位置なので、読む段でファイルごと止める
 // （問2 の答え、parseRow の注。1項の `#zq`・`p : #zq` も止めるのは R .60）。`?` の左の仮引数（P3。名前でない項は checkParamNames が止める）と1項の `:` の左の名前
-// （定義する名前・欄の名前、P3。isNameTarget）は見ない。2026-11-03 の片イの確かめの直し：既定値（`[z : #zq]`・仮引数のブロックの `z : #zq` の行）と、名前でない1項の
-// `:` の左（枝の条件 `(#zq 1) : 1`）も使う所なので見る（前は `?` の左と1項の `:` の左を丸ごと飛ばして通った。HEAD も通っていた）。
+// （定義する名前・欄の名前、P3。isNameTarget）は見ない。既定値（`[z : #zq]`・仮引数のブロックの `z : #zq` の行）も使う所なので見る。定義と欄の名前でない1項の
+// `:` の左は読む段の R144 が先に断る（`[(#zq 1) : 1]` は define-not-name）ので、ここに来る名前でない1項の左は §5 Q134 の鍵の綴り。
 // 2026-11-04 の寄せ1（R128）から、関数の本体（と枝の値のブロック）の `:` の行は枝で、左は1項でも名前1つでも使う所（`&` の左と同じに解く）なので、全部見る
 // （`⇥#x : 5` の `#x` も。visitBody）。
 function refuseExportMarkUse(lines, F) {
@@ -1421,7 +1421,7 @@ function refuseExportMarkUse(lines, F) {
 // 囲みの中が項1つなら、囲みごとを名指す（`||!_||`・`|!_|`）。点なしの席（seatRows の行の綴りのままの `[!_]` ほか）は、括りを値か関数として読む所の物なので断らない。
 // 束ねる所（`?` の仮引数と、ファイルの定義の左の名前の所）の席は席でない：いちばん内側の前置が `!` の物（`[!_]`・`[!_,]`・`(!_)`）は void-written（`f2 : [!_] ? 5`・
 // `f3 : [!_] [y] ? y`・`f4 :` ⏎ `⇥⇥[!_]` ⏎ `⇥? 5`）。束ねる所の `[-_]`・`[!!_]`・`[_!]` は断らない（仮引数の括りの中の値の印＋`_` が通る件は前からある穴、R138 の残した物）。
-// 括りと構造体のブロックの行の、名前でない1項の `:` の左（`[[!_] : 5]`）は、欄の左か枝の条件か言い切れないので、席を断らない（R）。
+// 括りと構造体のブロックの行の `:` の左は欄の名前の所で、名前でない項（`[[!_] : 5]` の席の綴り）は R144 の define-not-name が断るので、ここでは席を断らない。
 // 書いた空の器：中身の無い括り（`[]`・`()`・`{}`・`[ ]`・中が空行だけの `[` ⏎ `]`。前段はどれも行の無い括り）・印の無い括り1つで包んだそれ（`[[]]` は外の括りを名指す）・
 // 印を付けた物（`~[]`・`[]~`・`$[]`・`$[]~`）・空の文字列の字面（String ≅ List(Char)）。
 function writtenVoidWhole(term) {
@@ -1533,13 +1533,210 @@ function refuseWrittenVoid(lines, F) {
   }
 }
 
+// R144（2026-11-28）：`:` の役は、`:` を囲むいちばん内のブロック（置き場）で決まる。書いた木（R137 で縮める前の行の木）を、いちばん外の行から置き場を持って歩き、
+// 置き場の役に合う読みの無い `:` を読む段で断る（R119 の文法に無い形。ファイルごと止めて、`:` を書いた行を名指す、R127）。断りの順は R127 の 4.：手で書いた `!_` と
+// 書いた空の器（refuseWrittenVoid）の後で、ファイルのいちばん外の同名（P2 の定義を集める所）より先。呼ばない関数の本体も歩く（R25）。
+// 置き場（place）：
+//  - top：ファイルのいちばん外の行。`:` は定義で、左は名前。
+//  - bracket：括り（`[…]`・`(…)`・`{…}`・`$[…]`。1行の括りも、括った本体も、どの深さの括りも）の行。`:` は欄で、左は名前。囲み（`|…|`・`||…||`）の中の `:` は文法が断る。
+//  - block：構造体のブロック（ファイルの定義・欄・既定値の行の `名前 :` の下と、中置の右のブロック）の行。`:` は欄で、左は名前。
+//  - body：関数の本体の字下げのブロック（`?` の右）と、枝の値のブロックの行。`:` は枝で、左は条件（何を書いてもよい。R128）。
+//  - param：仮引数のブロック（`?` の左の字下げ）の行。`:` は既定値で、左（束ねる所）は仮引数の段が見る（param-not-name は R119、括りは R131）。
+// 字下げのブロックだけの行（ブロックの中のブロック）は、外のブロックと同じ置き場。`?` の左の1行の仮引数と括りは歩かない（R119・R131 は checkParamNames が見る）。
+// 段2 の `:` は右に結ぶので、`:` は行の根から右へ鎖になって続き、`:` の左は `:` を含まない。鎖の `:` を1つずつ見る：
+//  - branch-chain：枝の行（body）に、括りの外の `:` が2つ以上ある（1つの行に条件は1つ）。
+//  - branch-one-line：左の頂が `?` の `:`（1行の本体の後ろの `:`。`:` は `?` より外で結ぶので、その `:` は本体の外にある）。置き場に依らない。行頭の `?` の行なら、その `?` の行。
+//  - define-not-name：枝の行でない `:` の左（仮引数のブロックの行は、右に重ねた `:` の左だけ）が、名前でない項を含む（colonNameTerm）。左が名前だけの並び（`x y : 5`・
+//    `x , y : 1`）と、鍵の綴りと印を左に書いた `:` は §5 Q134 で、ここでは通す。
+// いちばん外の行1つの中で2つ以上当たれば、いちばん前の書いた行を言い、同じ行なら branch-chain・branch-one-line・define-not-name の順に先に言う。
+// 根拠：U〔答え〕[2026-11-28 02:14:40 UTC a30caddc]「まず、条件分岐の記法はカッコで括れない。」、U〔答え〕[2026-11-28 02:16:30 UTC a30caddc]「重要なのは ? の左と右」、
+// U [2026-11-28 02:23:24 UTC a30caddc]「条件分岐は多段でも構文で判別出来る筈だ。」、U [2026-11-28 02:25:02 UTC a30caddc]「一行で:を使った条件分岐は書けない。」、
+// U [2026-11-28 02:29:03 UTC a30caddc]「一つの行には一つの条件しか書けない。」。主の Claude の 13 の形の問い（2026-11-28 05:17:01 UTC）に、
+// U〔答え〕[2026-11-28 09:38:43 UTC a30caddc]「1 ~ 4 までが正解。」「5,6,7,8,9,10,11,12,13 / / は、全て条件分岐にならない。」。文面の承認は、主の Claude の問い
+// 「この文で入れていい？」の選択肢 1「この文で入れる」（選択肢の文は主の Claude の物）に U〔答え〕[2026-11-28 11:15:31 UTC a30caddc]「1」。置き場の表の組み立て・
+// 断りの名前と言い分・同じ行で先に言う順は R（§4 R144 の R の所）。
+const R144_END = "文法に無い形なので、読む段で止めます（§4 R119）。";
+const R144_BRANCH_HOW = "条件で分けるなら、名前の関数の `?` の後で改行して、字下げの行に `条件 : 値` を1行に1つずつ書きます（`f : x ?` ⏎ `⇥x > 0 : 1` ⏎ `⇥0`、§4 R128）。";
+// 定義と欄の `:` の左に置ける項（R144）：名前・前置 `#`（公開の印、R119）の名前と、§5 Q134 の鍵の綴りと印（文字列の字面・後置 `~` の名前・前置 `@` の名前）。
+// 印は1つまで。`_`（核 unit。id は tokenize が内部の前置 `!` を足してある、R138）・`$` や値の印やほかの印を付けた名前・文字列のほかの字面・中置の項・括りは名前でない。
+function colonNameTerm(t) {
+  if (!t || t.type !== "atom") return false;
+  const { pre, post, core } = t;
+  if (core.c === "lit") return !pre.length && !post.length && core.text.startsWith("`");
+  if (core.c !== "name") return false;
+  if (!pre.length && !post.length) return true;
+  if (pre.length === 1 && !post.length) return /^#+$/.test(pre[0]) || pre[0] === "@";
+  return !pre.length && post.length === 1 && post[0] === "~";
+}
+// `:` の左の名前でない物（R144）。並び（`x y`）は項ごとに、`,` の並び（`x , y`）は両辺を見る。ほかの演算の頂（`a | b`・`a & b` ほか）は、頂の木ごとを返す。
+// 名前だけなら null。左の頂の `?` は呼ぶ前に branch-one-line で見る。
+function colonLeftNonName(left) {
+  if (!left) return null;
+  if (left.type === "seq") {
+    const term = left.terms.find((t) => !colonNameTerm(t));
+    return term ? { term } : null;
+  }
+  if (left.sym === ",") return colonLeftNonName(left.left) || colonLeftNonName(left.right);
+  return { tree: left };
+}
+// 定義・欄・既定値の行の `:` の左に名前でない物（R144）。i は鎖の何番目の `:` か（1 から右に重ねた `:`）、place は置き場。
+function refuseDefineNotName(row, colon, i, place, bad) {
+  const t = bad.term;
+  if (t && t.type === "atom" && t.core.c === "unit" && t.core.nId && t.pre.length === 1 && !t.post.length) {
+    return shapeError(
+      "define-not-name",
+      `\`:\` の左に \`_\` を書いています。\`_\` は id で、名前を作りません（§4 R138）。定義と欄の \`:\` の左には、名前を書きます（§4 R144）。${R144_END}`,
+      "§4 R144"
+    );
+  }
+  const left = cutShape(writeTree(colon.left));
+  const whole = bad.tree ? bad.tree === colon.left : colon.left.type === "seq" && colon.left.terms.length === 1;
+  const rowText = cutShape(writeTree(row));
+  const where = place === "bracket" ? `括りの中の行 \`${rowText}\` の、` : place === "block" ? `構造体のブロックの行 \`${rowText}\` の、` : place === "param" ? `仮引数のブロックの行 \`${rowText}\` の、` : "";
+  const subject = i > 0 ? "`:` の右に重ねた `:` の左" : "`:` の左";
+  const what = whole ? `${where}${subject} \`${left}\` は名前ではありません。` : `${where}${subject} \`${left}\` に、名前でない項 \`${cutShape(writeTerm(t))}\` があります。`;
+  const rule =
+    i > 0
+      ? place === "param"
+        ? "定義と欄と既定値の行の `:` の右に重ねた `:` も、左に名前を書きます（§4 R144）。既定値の行を並べたつもりなら、1行に1つずつ書きます（`⇥⇥x : 1` ⏎ `⇥⇥y : 2`。行頭に空白のある行は前の行の続きです、§4 R117）。"
+        : "定義と欄と既定値の行の `:` の右に重ねた `:` も、左に名前を書きます（§4 R144）。欄や定義を並べたつもりなら、1行に1つずつ書きます（`a : 1` ⏎ `b : 2`。行頭に空白のある行は前の行の続きです、§4 R117）。"
+      : place === "bracket"
+        ? "括りの中の行の `:` は欄で、左に名前を書きます（§4 R144）。括りの中は字下げを数えないので、条件分岐の記法は括れません（§4 R135）。"
+        : place === "block"
+          ? "`名前 :` の下と中置の右の字下げのブロックの行は欄で、左に名前を書きます（§4 R144）。枝（条件分岐）を書けるのは、関数の本体（`?` の右）の字下げのブロックの行だけです。"
+          : "ファイルのいちばん外の行の `:` は定義で、左に名前を書きます（§4 R144）。";
+  const write = t && t.type === "infix" && (t.sym === "'" || t.sym === "@") ? "この `:` は、器の欄への書き込みをしません。" : "";
+  return shapeError("define-not-name", `${what}${rule}${write}${R144_BRANCH_HOW}${R144_END}`, "§4 R144");
+}
+// 左の頂が `?` の `:`（R144）。bindLeft は仮引数のブロックの既定値の行の左か、place は置き場。字下げの仮引数のブロックの関数（`?` の行）は、`?` の行を割る書き直しを出す。
+// 括りの中（place bracket）は字下げを数えないので、その場で `?` の後を割れない（R135）。括りの define-not-name と同じく、名前の関数にする書き直しを出す。
+function refuseBranchOneLine(q, bindLeft, place) {
+  const block = paramBlockLambda(q);
+  const what = block
+    ? `仮引数のブロックの関数の \`?\` の行 \`? ${cutShape(writeTree(q.right))}\` の、本体の後ろに \`:\` を書いています。`
+    : `1行の関数 \`${cutShape(writeTree(q))}\` の本体の後ろに \`:\` を書いています。`;
+  const how = block
+    ? "条件分岐は、`?` の行を `?` だけにして、その下の1段深い字下げの行に `条件 : 値` を1行に1つずつ書きます（`g :` ⏎ `⇥⇥x` ⏎ `⇥?` ⏎ `⇥⇥x > 0 : 1` ⏎ `⇥⇥0`）。"
+    : place === "bracket"
+      ? `括りの中は字下げを数えないので、条件分岐の記法は括れません（§4 R135）。${R144_BRANCH_HOW}`
+      : "条件分岐は `?` の後で改行して、字下げの行に `条件 : 値` を1行に1つずつ書きます（`f : x ?` ⏎ `⇥x > 0 : 1` ⏎ `⇥0`）。";
+  const dflt = bindLeft ? "既定値の行は `名前 : 既定値` で、左に名前を書きます。" : "";
+  return shapeError(
+    "branch-one-line",
+    `${what}\`:\` は \`?\` より外で結ぶので、この \`:\` は本体の外にあり、1行で \`:\` の枝（条件分岐）は書けません（§4 R144）。${dflt}${how}構造体を返すなら、括って書きます（\`f : x ? [a : x]\`）。${R144_END}`,
+    "§4 R144"
+  );
+}
+// 枝の行に重ねた `:`（R144）。n は行の括りの外の `:` の数。
+function refuseBranchChain(row, n) {
+  return shapeError(
+    "branch-chain",
+    `枝の行 \`${cutShape(writeTree(row))}\` に、括りの外の \`:\` が ${n} つあります。1つの行に条件は1つです（§4 R144）。条件を重ねるなら、1つの条件に \`&\` で書く（\`⇥x > 0 & y > 0 : 1\`）か、枝の値のブロックに書きます（\`⇥x > 0 :\` ⏎ \`⇥⇥y > 0 : 1\`）。枝を並べるなら、1行に1つずつ書きます。${R144_END}`,
+    "§4 R144"
+  );
+}
+function refuseColonPlace(lines, F) {
+  // 今見ている行（R127 の書いた行）。括りとブロックの中の行は inRow がその行にし、行頭の `?` の行に書いた本体は bodyLine の行にする（refuseWrittenVoid と同じ）。
+  let at, hits;
+  const withAt = (l, f) => {
+    const prev = at;
+    if (l !== undefined) at = l;
+    try {
+      f();
+    } finally {
+      at = prev;
+    }
+  };
+  const inRow = (row, f) => withAt(row && typeof row === "object" ? rowTreeLine.get(row) : undefined, f);
+  // 当たりは作る手（make）で覚え、いちばん外の行を歩き終えてから1つだけ作って断る。rank は同じ行で先に言う順（branch-chain 0・branch-one-line 1・define-not-name 2）。
+  const hit = (rank, line, make) => hits.push({ rank, line, make });
+  const rowsOf = (seq) => seq.terms[0].core.rows;
+  const isQ = (t) => !!t && t.type !== "seq" && t.sym === "?";
+  const visitRows = (rows, place) => rows.forEach((r) => inRow(r, () => visitRow(r, place)));
+  const visitRow = (row, place) => {
+    if (!row) return;
+    if (row.type === "seq") {
+      if (isBlockSeq(row)) return visitRows(rowsOf(row), place);
+      if (place !== "param") visitExpr(row);
+      return;
+    }
+    if (row.sym === ":") return visitColon(row, place);
+    if (place !== "param") visitExpr(row);
+  };
+  // 行の根の `:` の鎖。cur は今の `:` を書いた行で、行頭の `?` の行に書いた本体の後ろの `:` からは、その `?` の行。
+  const visitColon = (row, place) => {
+    const chain = [];
+    let t = row;
+    while (t && t.type !== "seq" && t.sym === ":") {
+      chain.push(t);
+      t = t.right;
+    }
+    const end = t;
+    const branch = place === "body";
+    const chained = branch && chain.length >= 2;
+    let cur = at;
+    if (chained) hit(0, cur, () => refuseBranchChain(row, chain.length));
+    chain.forEach((c, i) => {
+      const bindLeft = place === "param" && i === 0;
+      const from = cur;
+      if (isQ(c.left)) {
+        const bl = c.left.right ? bodyLine.get(c.left.right) : undefined;
+        if (bl !== undefined) cur = bl;
+        if (!chained) hit(1, cur, () => refuseBranchOneLine(c.left, bindLeft, place));
+      } else if (!branch && !bindLeft) {
+        const bad = colonLeftNonName(c.left);
+        if (bad) hit(2, cur, () => refuseDefineNotName(row, c, i, place, bad));
+      }
+      // 枝の条件と、名前でない左の中の括り・`?` も歩く（仮引数のブロックの行の左は束ねる所で、歩かない）。
+      if (!bindLeft) withAt(from, () => visitExpr(c.left));
+    });
+    // 鎖の右の端：字下げのブロックなら、枝の行の右は枝の値のブロック、ほかは構造体のブロック（既定値の値のブロックも）。
+    withAt(cur, () => (isBlockSeq(end) ? visitRows(rowsOf(end), branch ? "body" : "block") : visitExpr(end)));
+  };
+  // 式の中：中置の右と演算の被演算子のブロックは構造体のブロック、括りと囲みは括り、`?` は関数。
+  const visitExpr = (t) => {
+    if (!t) return;
+    if (t.type === "seq") {
+      if (isBlockSeq(t)) return visitRows(rowsOf(t), "block");
+      return t.terms.forEach(visitTerm);
+    }
+    if (t.sym === "?") return visitLambda(t);
+    if (t.sym === ":") return visitColon(t, "block");
+    visitExpr(t.left);
+    visitExpr(t.right);
+  };
+  const visitTerm = (term) => {
+    if (!term) return;
+    if (term.type === "infix") {
+      visitTerm(term.left);
+      visitTerm(term.right);
+      return;
+    }
+    if (term.core && term.core.rows) visitRows(term.core.rows, term.core.c === "indent" ? "block" : "bracket");
+  };
+  const visitLambda = (q) => {
+    if (q.left && isBlockSeq(q.left)) visitRows(rowsOf(q.left), "param");
+    if (!q.right) return;
+    withAt(bodyLine.get(q.right), () => (isBlockSeq(q.right) ? visitRows(rowsOf(q.right), "body") : visitExpr(q.right)));
+  };
+  for (const line of lines) {
+    hits = [];
+    at = F.rowLines.get(line);
+    visitRow(line, "top");
+    if (!hits.length) continue;
+    const key = (h) => h.line ?? Infinity;
+    const first = hits.reduce((a, h) => (key(h) < key(a) || (key(h) === key(a) && h.rank < a.rank) ? h : a));
+    throw withLine(first.make(), first.line ?? F.rowLines.get(line)); // R127
+  }
+}
+
 // R21（2026-11-18）：未定義の名前（name-undefined、warning の知らせ）。書いた所から見える範囲に定義の無い名前は `!_` と分かる値（印 zero、R49）で、読む段は書いた所ごとに
 // 1つ知らせる（同じ行に2回書けば2つ。名前の表を集めた後、解く段より先に歩く）。置いた所の読みは `!_` と分かる名前と同じ（lookup・pointsToMark・dollarNameTarget・
 // peekDesc が w : pw ' zz の w と同じ印を返す）。本体の枝と既定値に置いた所は、知らせのほかに定義の所で G22（unitRowRefusals、R128・R139）。
 // 見える範囲：ファイルのいちばん外の定義（F.defs。定義は先勝ち＋順序非依存なので、後ろの行の定義も）・囲む `?` の仮引数（既定値の行の右は前の仮引数まで、R133。
 // lambdaScopes）・囲む括りと構造体のブロックの欄（scanLocals。入れ子の括りの欄も外の範囲に数える。解く段の blockScope と同じ）。取り込み（後置 `@`）のある範囲の
 // 名前は種類が未知（P2、§5 Q10）で知らせない（範囲は解く段と同じ：ファイルのいちばん外と関数の本体、hasImportIn）。
-// 名前の表の話なので、解くかどうかに依らない：呼ばない括りの関数の本体（R25）と、解かない所（既定値の右・括りの中の名前でない1項の `:` の左。P3）・`$[…]` の中身の名前も、
+// 名前の表の話なので、解くかどうかに依らない：呼ばない括りの関数の本体（R25）と、解かない所（既定値の右。P3）・`$[…]` の中身の名前も、
 // 書いた所で数える。運んだ先（`q : typo` ⏎ `q 5` の q の行）と呼んだ所（括りの関数の実体ごと）では足さない（書いた木を1回歩くだけなので）。本体の枝の条件の名前
 // （`⇥y : x + 1` の y）は、R128 で定義でないので未定義に数える。参照でない所：`?` の左の名前、左が名前1つ（`#名前` も）の `:` の左（本体と枝の値のブロックの `:` の行は
 // 枝で、左は参照）、`'` の右と中置 `@` の左の裸の名前（鍵。名前の表から引かない、R26・R87）。
@@ -2010,8 +2207,8 @@ function descOfTree(tree) {
 }
 
 // 括りか字下げのブロックを解いた行から、中身の形。構造体は、全部の行が「1語の名前 : 値」で、名前が重ならないもの
-// （重なれば、どの行の欄か決まらないので中身の見えない A）。欄の desc は右辺の生まれ（R24）。欄と値の混ざった行や
-// 枝の行は、構造体とも List とも言えないので中身の見えない A にする。欄の右辺が撒く項（`k : vs~`）なら、欄で受けた
+// （重なれば、どの行の欄か決まらないので中身の見えない A）。欄の desc は右辺の生まれ（R24）。欄と値の混ざった行や、
+// 左が裸の名前1つでない `:` の行（§5 Q134 の名前だけの並びと鍵の綴り）は、構造体とも List とも言えないので中身の見えない A にする。欄の右辺が撒く項（`k : vs~`）なら、欄で受けた
 // 名前が撒く項として並びに入ることになり、それはどの言葉にも無いので、構造体ごと中身の見えない A にする（listShapeOf
 // の撒く項と同じ）。
 // 字下げのブロックも括りと同じに読む：2行以上の値の行は List で、1行が1要素（利用者 2026-10-19「値の行を並べた字下げの
@@ -2705,8 +2902,8 @@ function chainFrom(F, i) {
 // 2026-10-24 の R53（`$` は関数だけを運ぶ）から、`$v` は v が関数かを見るために v の種類を引く（classify の lookup）ので、輪に数える：
 // `v : f 1`・`f : x ? x , $v` は、どの並べ方でも name-cycle（前は通った。v は積の A）。解いている途中の v を G20 で切ると、v から解き
 // 始めれば G20、v を呼ぶ別の値（`a : f 1`）から解き始めれば輪になって、入口で門が割れる。前置 `@`・前置 `~` の名前は今のまま引かない。
-// 名前が括りの関数かを覗く所（namesPattern。既定値と括りの中の行の1項の `:` の左は解かない（P3）ので、G7 を探すためだけに名前の種類を
-// 引く。peekUnreadNames）のうち、既定値を覗いた所を通る輪は輪に数えない（値はできる。namesPattern の注）。
+// 名前が括りの関数かを覗く所（namesPattern。既定値は解かない（P3）ので、G7 を探すためだけに名前の種類を
+// 引く。peekUnreadNames）を通る輪は、輪に数えない（値はできる。namesPattern の注）。
 // 値の定義の記録は、これで仮置きに頼らない（仮置きを読めば断るので、記録の依りは空のまま）。だから値の定義の記録が古く
 // なることも無い（freshMemo の値の定義の道は、守りとして残す）。
 //
@@ -3301,7 +3498,7 @@ function writtenDepth(lines, F) {
       }
       d = 1;
     } else if (t.sym === ":") {
-      // 左は値の形に入らない（定義・欄の名前、枝の条件）。ただ2項以上の枝の条件は解くので、そこに書いた形も数える。
+      // 左は値の形に入らない（定義・欄の名前と、枝の条件）。枝の条件は解く（R128）ので、そこに書いた形も数える。
       if (!inValue) treeDepth(t.left, false);
       d = treeDepth(t.right, inValue);
     }
@@ -4478,7 +4675,7 @@ function seeZeroTail(term, k, ctx) {
 //   refuseReaderOperand、§5 Q59。同じ日の確かめの直しから、区間・点なし・絶対値・値の印・素の関数の口の綴りでも、valueOperand・readerAtPlain）。
 //   → 2026-10-26 の R62（§5 Q59 の答え）から、値を読む参照は番地の点で、中置の `+`・`-`・比べは点と差の規則で読む（addressOp）。断るのは G21。関数を
 //   指す番地は今のまま G7。
-//   同じ日の確かめの直しから、形の見えない値で中身に関数か未知が見える物（枝で選ぶ括り `$[5 > 1 : inc]`、形の綴り `A(U)`）と、括りの関数の実体で
+//   同じ日の確かめの直しから、形の見えない値で中身に関数か未知が見える物（欄と値の混ざった括り `$[k : inc ⏎ 5]`、形の綴り `A(U)`）と、括りの関数の実体で
 //   渡された形の見えない値の名前（`h [s : _]`（前の綴り）の `$s`、§5 Q64。dollarNameTarget）は G20。→ 2026-10-26 の R63（§5 Q64 の答え）から、書いた `!_` と
 //   分かる値（印 zero）は `$` を当てても同じ `!_` と分かる値（R56）。印の無い形の見えない値は下の片8 の持ち上げた番地。
 //   根拠：U [2026-10-25 07:51 533071da]「よく考えるんだ。 / $ は Reader と Writer のための単なる接頭辞として、それが偶々アドレスを渡すと読むと同じ読みが
@@ -4489,7 +4686,7 @@ function seeZeroTail(term, k, ctx) {
 // - 2026-10-27 の片8（R99〜R104）：`$` は必ず持ち上げ（R99）。下ろすのは `@` と `' i`。R53・R60 の「`$` の先は1つの Reader と言い切れること」の門は、警告の重さに
 //   読み替えた：先が関数なら今までどおり（指す関数の印 ref）、関数でない物（値・字面・値の器・足りた適用・非同期の手形）は今までどおり値を読む参照（印 vref）で
 //   通し、warning の dollar-non-function で知らせる（R100、reportLift。async に例外は作らない）。先の種類が書いた所で分からない物（取り込みのある範囲の名前・根の
-//   未知な適用・枝で選ぶ括りなど形の見えない値で中身に関数か未知が見える物・括りの関数の実体で渡された形の見えない値）は、持ち上げた番地（印 lift、liftOf）で通す：
+//   未知な適用・欄と値の混ざった括りなど形の見えない値で中身に関数か未知が見える物・括りの関数の実体で渡された形の見えない値）は、持ち上げた番地（印 lift、liftOf）で通す：
 //   関数の番地か値の番地の点かは決まらないので、`@` は印の無い前置 `@` と同じく先を読まず、値の演算子に置けば G21、撒けば R57 と同じ G20。警告は、実体で値と分かった所
 //   （括りの関数の実体で渡された形の見えない値）だけ出す。G20 に残るのは、後置の印と組んだ形（R57）・中で余る関数（R59・R75。中身の並びそのものの値の上に積まれた
 //   関数 `$[5 inc]` も）・書いた `,` の積（R101、単位律の後）と、実装が種類を決めない括りの欄の名前（仕様は欄で、種類を右辺から決める、P2・R133・R99、§5 Q10、§6.4）だけ。長さ 0 と分かる流れに
@@ -4620,14 +4817,14 @@ function classifyLift(term, ctx, plain) {
   if (target.where && NAME_UNDECIDED.has(target.where)) throw refuseDollar(term, kind, ctx, target);
   // 括りの関数の実体で渡された形の見えない値（R63 の印の無い物）：実体では値と分かるので警告する（R100）。`!_` か `!_` でない値かは分からない（`!_` なら
   // `!_` と分かる値、値なら値を読む参照で、`@f 1` の読みが割れる、§5 Q64）ので、持ち上げた番地（印 lift）で通す。
-  // 2026-10-28 の片8 の確かめの直し：渡された物の中身に関数か未知が見える（形の綴り `A(U)`。枝で選ぶ括り `[5 > 1 : inc]`）なら、書いた所に直に置いた `$[5 > 1 : inc]`
+  // 2026-10-28 の片8 の確かめの直し：渡された物の中身に関数か未知が見える（形の綴り `A(U)`。欄と値の混ざった括り `[k : inc ⏎ 5]`）なら、書いた所に直に置いた `$[k : inc ⏎ 5]`
   // と同じく関数かもしれないので知らせない（下の A(U) の枝と同じ）。前は実体を通すと「関数ではありません」と言い切り、包み方で知らせが割れた（確かめの指摘）。
   if (target.opaque) {
     if (deepKind(target.opaque) === "A") reportLift(term, ctx, target, "opaque");
     return plain(liftDesc());
   }
   // 先の種類が書いた所で分からない物（取り込みのある範囲の名前・根の未知な適用・遅延した式の未知）と、形の見えない値で中身に関数か未知が見える物（形の綴り
-  // `A(U)`。枝で選ぶ括り `$[5 > 1 : inc]`・欄と値の混ざった行）は、持ち上げた番地（印 lift）で通し、警告しない（関数かもしれない）。前は R53・R60 の G20。
+  // `A(U)`。欄と値の混ざった括り `$[k : inc ⏎ 5]`）は、持ち上げた番地（印 lift）で通し、警告しない（関数かもしれない）。前は R53・R60 の G20。
   // 形の見える器（`$fs`）は値を読む参照（下）。
   if (!kind || kind.k === "U" || (kind.k === "A" && !kind.shape && !readerOf(kind) && deepKind(kind) !== "A")) return plain(liftDesc());
   // R60：先が値なら、その値を読む参照。2026-10-27 の R97 から、先が Int と書いた所から分かれば、指す要素の幅 w（Int の語の 8 byte）を持つ（幅の倍数の門、
@@ -6895,8 +7092,9 @@ function loneHole(terms, ctx) {
   return end === 1;
 }
 
-// `:`（R3、P3）。関数の本体（と枝の値のブロック）の行の `:` は枝（寄せ1 の R128）で、resolveBranch が読む。ほかの `:` の左は、1項なら解かない（定義・欄・
-// 既定値の左はいつも1項で、名前を置く所）。2項以上なら枝の条件として解く（括りの中の行など、器の片）。
+// `:`（R3、P3）。関数の本体（と枝の値のブロック）の行の `:` は枝（寄せ1 の R128）で、resolveBranch が読む。ほかの `:`（定義・欄・既定値）の左は名前の所で、
+// 解かない。名前でない項を含む左は読む段が先に断る（define-not-name、R144）ので、ここに来る左は名前1つ（公開の `#` 付きも）か、§5 Q134 の名前だけの並びと
+// 鍵の綴り（並びは式として解く）。
 // fieldName は左が1語の裸の名前のときの名前で、括りやブロックの行なら構造体の欄の名前になる（rowsShape、R24）。
 // 右辺は、左が名前1つの `:`（定義・欄）でも枝でも、ほかの並びと同じく解き、R52 を当てる。名前は右辺を閉じた1つの項として
 // 指す（R42 の読み7）：`v : 5 inc` の右辺は `(construct 5 (unit inc))` で v は 5、inc は定義の行で知らせ、`v 3` は `5 3`。右辺が丸ごと
@@ -6913,19 +7111,7 @@ function resolveDefine(tree, ctx) {
   const oneLeft = !!(tree.left && tree.left.type === "seq" && tree.left.terms.length === 1);
   if (oneLeft) {
     const term = tree.left.terms[0];
-    // 名前でない1項（括りの中の行の枝の条件）の中で括りの関数を呼べば、実体が作れないので名指しで断る（F3 の G7、peekUnreadNames。§5 Q85 (j)）。関数の本体の
-    // 枝の条件は、寄せ1（R128）から解く（resolveBranch）ので、ここに来ない。
-    if (!isNameTarget(term)) {
-      const label = peekUnreadNames(ctx, (visitTree, visitTerm) => visitTerm(term), false);
-      if (label) {
-        throw gate(
-          "G7",
-          `\`:\` の左の1項 \`${writeTerm(term)}\` の中で括りの関数 \`${label}\` を呼んでいます。1項の \`:\` の左は解かない（P3）ので、ここで呼んでも実体が作れず、本体の読みが決まりません（R25、§5 Q85 (j)）。条件を2項以上で書くか、条件の外で呼びます。`
-        );
-      }
-    }
-    // 片イ（R118 の続き）：解かない左にも書いた項（前段の項）を持たせる。1項の枝の条件（`x > 0 : 1`・`(x < 0) : 2`）は木に view の綴りしか無く、値の段（解釈器）が
-    // 条件を読めなかった（view の綴りから項を組み直すことになる）。名前の定義・欄の左も同じ節なので、どれも同じに持つ。綴り（show）は view のままで変わらない。
+    // 解かない左（名前と鍵の綴り）は、綴り（view）と書いた項（前段の項）を持つ。綴り（show）は view。
     left = { t: "raw", view: rawView(term), term };
     fieldName = bareName(term);
   } else left = resolveTree(tree.left, ctx);
@@ -7590,8 +7776,8 @@ function unitRowRefusals(lines, F) {
 // 印 delayed（closeIdle を外す）を付けるのは、行が並びか `,` のときだけで、効くのは行の並びそのものと、`,` が恒等射で消えて残った並び
 // （R45：`$[5 inc , _]` は `$[5 inc]` と同じ。resolveProduct）だけ。中身の項の中（入れ子の括り `$[(5 inc) 3]`・1項を括っただけの
 // `$[(5 inc)]`・囲み・`?` の本体 `$[x ? x inc]`・段4〜8 の辺 `$[5 inc == 6]`・消えない `,` の辺）は、ほかの所と同じく R52 を当てる（遅延が
-// 中まで及ぶかは訊いていない、§5 Q53。今のまま）。中身の行が段2 の `:`（欄 `$[k : 5 inc]`・枝 `$[5 > 1 : 5 inc]`）なら、印は付けず、右辺は
-// ほかの `:` の右辺と同じく当てる（resolveDefine。これも §5 Q53）。枝の値は今のままだが、欄の右辺は R52 の片では印 pointsTo で外だったので、
+// 中まで及ぶかは訊いていない、§5 Q53。今のまま）。中身の行が段2 の `:`（欄 `$[k : 5 inc]`）なら、印は付けず、右辺は
+// ほかの `:` の右辺と同じく当てる（resolveDefine。これも §5 Q53）。欄の右辺は R52 の片では印 pointsTo で外だったので、
 // §5 Q50 の答えから新しく知らせる（HEAD では黙っていた。2026-10-24 の確かめの指摘）。`$` に別の印の付いた括り（`$[…]~` など、表に無い
 // 組み合わせで未知）も今のまま。
 // 2026-10-24 の R52 の片では、同じ印を pointsTo の名前で左が名前1つの `:` の右辺に付けていた（§5 Q50 の答えで外した）。
@@ -7615,38 +7801,33 @@ function resolveDelayed(row, ctx) {
   return resolveTree(row, ctx);
 }
 
-// 1項の `:` の左が名前（定義・欄の左。公開の `#` 付きも）か。名前でない1項（括りの中の行の `(t [1 2]) : 1`）は枝の
-// 条件だが、P3 は2項以上のときだけ枝の条件として解くので、読まない。関数の本体の枝の条件は、寄せ1（R128）から1項でも解く（resolveBranch）。
+// 1項の `:` の左が名前（定義・欄の左。公開の `#` 付きも）か。定義・欄・既定値の左は名前の所で解かない（P3）。関数の本体の枝の条件は1項でも解く（R128、resolveBranch）。
+// 名前でない項の左は、読む段の R144 が先に断る（define-not-name。§5 Q134 の鍵の綴りは通る）。
 function isNameTarget(term) {
   return term.type === "atom" && term.core.c === "name" && !term.post.length && (term.pre.length === 0 || (term.pre.length === 1 && /^#+$/.test(term.pre[0])));
 }
 
-// 読まない所（括りの中の行の名前でない1項の `:` の左＝枝の条件と、既定値。P3）の中で、括りの関数（名前か、括った `?`）を呼んでいれば、その名前（見つからなければ null）。
+// 読まない所（仮引数のブロックの既定値。P3）の中で、括りの関数（名前か、括った `?`）を呼んでいれば、その名前（見つからなければ null）。
 // R25 の「一度も呼ばれない括りの関数は defer で断らない」は、本体を読まないのが呼ばれていないからである。読まない所から呼ぶと、書いた呼び出しがあるのに
-// 実体が作れず、関数は defer になって本体の門が黙って消える（確かめ 2026-10-19 の F3。n_queens.sn の `(conflict col 1 board) : …` がそうだった）。
-// 1項の左を条件として解くかは P3 の話で、仕様が決めていないので、ここでは読まずに名指しで断る（G7、断る側）。2026-11-04 の寄せ1（R128、細目3）から、関数の本体
-// （と枝の値のブロック）の枝の条件は1項でも `&` の左と同じに解く（resolveBranch）ので実体が作れ、その分（n_queens の形も）はここに来ない。残るのは括りの中の行の
-// 1項の `:` の左と既定値（仮引数のブロックの行 `z : pb1 [1]`。2026-11-04 の寄せ2（R131）の前は括りの `[z : pb1 [1]]` も）。
-// 片イ（R126）の作る途中の版は、素の関数なら同じ所から呼んでも通るので解決器の遅れと読んで、この G7 を外していた（そこからしか呼ばれない括りの関数は defer の
-// まま「走らない」とした）。枝の条件は呼ばれた関数が条件を確かめるたびに、既定値はその口が空のたびに値の段で走るので「走らない」は成り立たず、本体の門
-// （`bad : [y] ? [[g5] ? g5] !_ 1`（前の綴り）の G5）が黙って消えた（2026-11-03 の片イの確かめの指摘）。外すのは実体を作れるようにしてから（§5 Q85 (j)）。
+// 実体が作れず、関数は defer になって本体の門が黙って消える（確かめ 2026-10-19 の F3）。既定値はその口が空のたびに値の段で走るので、ここでは読まずに名指しで
+// 断る（G7、断る側。§5 Q85 (j)）。関数の本体（と枝の値のブロック）の枝の条件は1項でも `&` の左と同じに解く（R128、resolveBranch）ので実体が作れ、ここに来ない。
+// 定義と欄の左は名前の所で、名前でない項を含む左は読む段の R144 が先に断る（define-not-name）。
 // 「呼んでいる」は、解かずに字面で見る：括りの関数が2項以上の並びの項にある（適用・合成のどれかになる。値の後ろに積まれて何も受けない形（`5 h`）も、
 // 字面では見分けないので断る側に数える）。1項だけ（既定値の行 `z : inc` の inc、`(t)`）は関数を値として書いただけで、`$` で渡すのと同じく実体を作らないので断らない。
 // 素の関数は定義の行で本体を読むので、ここには関わらない。
-// 覗くのは namesPattern で、輪（§5 Q30）も見る：枝の条件を覗いた所を通る輪は断り（断る側）、既定値を覗いた所を通る輪は輪に数えない（namesPattern の注）。
-// 括りの関数を見つけた所で止める（前の G7 を探す所と同じ順）。
-// visitTree は並びの木、visitTerm は項を歩く（start に渡す）。inDefault は既定値の中を見ているか（namesPattern）。
-function peekUnreadNames(ctx, start, inDefault) {
+// 覗くのは namesPattern で、輪（§5 Q30）も見る：既定値を覗いた所を通る輪は輪に数えない（namesPattern の注）。括りの関数を見つけた所で止める。
+// visitTree は並びの木、visitTerm は項を歩く（start に渡す）。
+function peekUnreadNames(ctx, start) {
   let found = null;
   // 入れ子の `?` の仮引数（2026-11-04 の寄せ3、R133：同じ綴りのファイルの定義より内側が勝つ）。前はファイルの定義を引いて、`[bad ? bad 1]` の bad を括りの関数と
   // 読み、内を別の名前にした形が通るのに G7 で断った。
   const bound = [];
-  // 項が括りの関数を指せば（裸の名前か、括った `?`。それを1行の括りで包んだ物も）、その名前。2026-11-03 の片イの再確かめの直し：包んだ名前（`([bad] [x]) : 1`・
-  // `((bad) [x]) : 1`・既定値の `[bad] [1]`）は、読む所に置けば `bad [x]` と同じく実体を作る（[x] ≅ x）のに、裸の名前だけを見て通り、本体の門が黙って消えた（HEAD から）。
+  // 項が括りの関数を指せば（裸の名前か、括った `?`。それを1行の括りで包んだ物も）、その名前。包んだ名前（既定値の `[bad] [1]`・`(bad) [1]`）は、読む所に置けば
+  // `bad [1]` と同じく実体を作る（[x] ≅ x）ので、裸の名前と同じに見る。
   // 前置 `~` だけの項（`~bad [x]`・`~[bad] [x]`）も同じ（`~x` は書いた `[x]` と同じ項、R79。2026-11-03 の2回目の再確かめ）。入れ子の深さに上限は置かない（undecidedOf の注）。
   const calledName = (x) => {
     const n = bareName(x);
-    if (n) return !bound.some((b) => b.has(n)) && namesPattern(n, ctx, inDefault) ? n : null;
+    if (n) return !bound.some((b) => b.has(n)) && namesPattern(n, ctx) ? n : null;
     if (!x || x.type !== "atom" || x.post.length) return null;
     if (x.pre.length) return x.pre.every((p) => p === "~") ? calledName({ ...x, pre: [] }) : null;
     const op = unwrapLambda({ type: "seq", terms: [x] });
@@ -7692,7 +7873,7 @@ function peekUnreadNames(ctx, start, inDefault) {
   return found;
 }
 // 関数 op の仮引数の既定値（字下げの仮引数のブロックの `:` の行の右）の中で括りの関数を呼んでいれば、その名前（peekUnreadNames）。既定値の右は全部を見る。
-// `?` の左は解かない（P3）ので、1項の `:` の左と同じ理由（R25 の「一度も呼ばれない」に当たらないのに、実体が作れない）で断る。
+// `?` の左は解かない（P3）ので、R25 の「一度も呼ばれない」に当たらないのに実体が作れず、名指しで断る。
 // 既定値の行の右は、外の範囲に前の仮引数を足した範囲で引く（2026-11-04 の寄せ3、R133。lambdaScopes）。前は外の範囲で引き、ファイルの定義と同じ綴りの仮引数
 // （`t :` ⏎ `⇥⇥bad` ⏎ `⇥⇥w : bad 1` の bad）を括りの関数と読んで G7 で断った。後ろの仮引数と自分の名前は見えないので、外の名前として引く。
 // 2026-11-04 の寄せ2（R131）から括りの中の既定値は読む段で止まるので、ブロックでない左には既定値が無い。
@@ -7700,14 +7881,13 @@ function peekDefaults(op, ctx) {
   for (const part of lambdaScopes(op)) {
     if (part.body) continue;
     const scope = part.bound.length ? { parent: ctx.scope, params: new Map(part.bound.map((n) => [n, "other"])), locals: new Set(), key: ctx.scope.key } : ctx.scope;
-    const found = peekUnreadNames({ ...ctx, scope }, (visitTree) => visitTree(part.tree), true);
+    const found = peekUnreadNames({ ...ctx, scope }, (visitTree) => visitTree(part.tree));
     if (found) return { label: found, row: part.row }; // row：断りはこの既定値の行（R127、2026-11-06 の寄せ5）
   }
   return null;
 }
-// 名前が括りの関数を指すか（lookup と同じ順に探す。未定義の information は出さない）。inDefault は、既定値の中を覗いて
-// いるか（peekDefaults）。
-function namesPattern(name, ctx, inDefault) {
+// 名前が括りの関数を指すか（lookup と同じ順に探す。未定義の information は出さない）。覗くのは既定値の中だけ（peekDefaults）。
+function namesPattern(name, ctx) {
   const isPattern = (d) => !!d && d.k === "L" && !!d.fn && d.fn.type === "pattern";
   for (let s = ctx.scope; s; s = s.parent) {
     if (s.descs && s.descs.has(name)) return isPattern(s.descs.get(name));
@@ -7742,11 +7922,9 @@ function namesPattern(name, ctx, inDefault) {
     // なら黙って通った（5040 のうち 1680）。g の本体の無名の関数の綴りは寄せ2（R131）の前の物で、今の試験は名前の関数 `dz` にした形（上の「例外で抜けた枠」の注）。
     // 今は、握りつぶしても後の計算が印から同じ輪をもう一度見つける（確かめ 2026-10-20、
     // 生成器 1 万本で、全部を握りつぶす写しと答え・輪の道筋が同じ）が、見つけた本物の輪を捨てる理由が無いので、断る側に置く。
-    // 括りの中の行の1項の `:` の左（枝の条件）を覗いた所を通る輪は、投げ直す（断る側、§5 Q30）。そこは解かない（P3）が、本体を
-    // 実行すれば評価するので、値は本当にできない（`v : (g 1) , 1`・`g : x ? [(v 2) : 1]`）。ただ、覗くのは値の定義の名前だけ
-    // なので、関数を1つ挟む（`g : x ? [(f 2) : 1]`・`f : x ? v`）と通る。関数の本体の枝の条件は1項でも `&` の左と同じに解く
-    // （P3、resolveBranchCondition）のでここに来ず、`g : x ? ⏎ ⇥(v 2) : 1` は関数を1つ挟んでも、どの並べ方でも name-cycle。
-    if (inDefault && e.cycleFrom < start) {
+    // 関数の本体の枝の条件は1項でも `&` の左と同じに解く（P3、resolveBranchCondition）のでここに来ず、`g : x ?` ⏎ `⇥(v 2) : 1` は関数を1つ挟んでも、
+    // どの並べ方でも name-cycle。括りの中の行の `:` の左は欄の名前の所で、名前でない項は読む段の R144 が先に断る（`g : x ? [(v 2) : 1]` は define-not-name）。
+    if (e.cycleFrom < start) {
       F.cycleRefused = before;
       return false;
     }
@@ -12105,6 +12283,12 @@ export function resolve(source) {
   // R138：手で書いた `!_` と書いた空の器（R127 の 3.。行の文法の後、ファイルのいちばん外の同名より先）。深い括りの入れ子を歩いて溢れても、内部の例外にしない（stackRefusal の注）。
   try {
     refuseWrittenVoid(lines, F);
+  } catch (e) {
+    throw stackRefusal(e) || e;
+  }
+  // R144：`:` の置き場（R127 の 4.。void-written・empty-written の後、ファイルのいちばん外の同名より先）。深い入れ子を歩いて溢れても、内部の例外にしない。
+  try {
+    refuseColonPlace(lines, F);
   } catch (e) {
     throw stackRefusal(e) || e;
   }

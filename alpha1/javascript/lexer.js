@@ -464,8 +464,70 @@ function questionBeforeBracket(head, at) {
   return open.includes(true);
 }
 
+// 行の字面の、括りと囲みと文字列の外の `:` の数（R144 の言い分の出し分けだけに使う）。字句と同じく空白に依らず `:` を見る（`x>0:1` の `:` も
+// 数える。separateInfix）。語の分け方と囲みの数え方は hasTopLevelDefine と同じ。
+function bareColonCount(text) {
+  const s = separateInfix(text);
+  let depth = 0;
+  let word = '';
+  let n = 0;
+  const endWord = () => {
+    if (depth === 0 && word === ':') n++;
+    if (word !== '|' && word !== '||') {
+      if (/^\|\|?[^|]/.test(word)) depth++;
+      if (/[^|]\|\|?$/.test(word)) depth--;
+    }
+    word = '';
+  };
+  for (let i = 0; i < s.length; ) {
+    const ch = s[i];
+    if (ch === '\\') {
+      word += s.slice(i, i + 2);
+      i += 2;
+      continue;
+    }
+    if (ch === '`' || ch === '"') {
+      const close = s.indexOf(ch, i + 1);
+      if (close === -1) return n;
+      word += s.slice(i, close + 1);
+      i = close + 1;
+      continue;
+    }
+    if (ch === ' ' || ch === '[' || ch === '(' || ch === '{' || ch === ']' || ch === ')' || ch === '}') {
+      endWord();
+      if (ch === '[' || ch === '(' || ch === '{') depth++;
+      else if (ch !== ' ') depth--;
+      i++;
+      continue;
+    }
+    word += ch;
+    i++;
+  }
+  endWord();
+  return n;
+}
+
+// 定義の行（欄の行 `m : x` など）の、括りの外のいちばん前の ` : ` の位置（無ければ -1。R144 の言い分の出し分けだけに使う）。
+function topColonAt(r) {
+  let depth = 0;
+  for (let i = 0; i < r.length; i++) {
+    const ch = r[i];
+    if (ch === '[' || ch === '(' || ch === '{') depth++;
+    else if (ch === ']' || ch === ')' || ch === '}') depth--;
+    else if (depth === 0 && r.startsWith(' : ', i)) return i;
+  }
+  return -1;
+}
+
 function refuseBracketQuestionRow(f, content, q) {
   const body = cutAtClose(content.replace(/^ *\? */, ''));
+  // 本体に括りの外の `:` があれば、1行の本体の後ろの `:` で、どこに置いても branch-one-line（§4 R144）。1行の形（括り・欄の1行・前の行の続き）を出さず、
+  // `?` の行を `?` だけにして、本体を1段深い字下げの行に割った名前の定義を出す。`:` が2つ以上なら、そのまま下ろした行は枝の行に条件が2つ以上の
+  // branch-chain なので、本体の行の代わりに「1行に `条件 : 値` を1つの枝の行」を出し、条件を重ねる書き方（`&`・枝の値のブロック）を言う。
+  const colons = bareColonCount(body);
+  const branchBody = colons > 0;
+  const bodyRow = (tabs) => (colons >= 2 ? `枝の行（\`${tabs}条件 : 値\` を1行に1つ）` : `\`${tabs}${quoted(body)}\``);
+  const chainNote = colons >= 2 ? '。1つの行に条件は1つなので、条件を重ねるなら `&` で1つの条件に書くか、枝の値のブロックに書きます' : '';
   const head = f ? f.head.trim() : '';
   const tail = f ? cutAtClose(f.head.slice(f.at + 1) + f.more) : '';
   const rows = [...(tail ? [tail] : []), ...(f ? f.rows.map((r) => cutAtClose(r.c)) : [])].filter((r) => r !== '');
@@ -481,15 +543,27 @@ function refuseBracketQuestionRow(f, content, q) {
   };
   const isDefRow = (r) => / : /.test(` ${r} `);
   const block = (name, ps) =>
-    `\`${name} :\` ⏎ ${ps.map((r) => `\`⇥⇥${quoted(r)}\``).join(' ⏎ ')} ⏎ \`⇥?${body ? ` ${quoted(body)}` : ''}\`${body ? '' : ' ⏎ 枝の行'}`;
-  const choose = (oneLine, named, after, note = '') =>
+    branchBody
+      ? `\`${name} :\` ⏎ ${ps.map((r) => `\`⇥⇥${quoted(r)}\``).join(' ⏎ ')} ⏎ \`⇥?\` ⏎ ${bodyRow('⇥⇥')} ⏎ 既定の行`
+      : `\`${name} :\` ⏎ ${ps.map((r) => `\`⇥⇥${quoted(r)}\``).join(' ⏎ ')} ⏎ \`⇥?${body ? ` ${quoted(body)}` : ''}\`${body ? '' : ' ⏎ 枝の行'}`;
+  // 本体の `:` の案内（R144）は、書き直し先の注に足す。
+  const r144 = branchBody ? `1行で \`:\` の枝（条件分岐）は書けないので、\`?\` の行を \`?\` だけにして、本体を下の行に書きます${chainNote}、§4 R144` : '';
+  const choose = (oneLine0, named, after, note0 = '') => {
+    const oneLine = branchBody ? null : oneLine0;
+    const note = [note0, r144].filter((s) => s !== '').join('。');
     refuse(
       oneLine
         ? `短ければ${oneLine}に、長いか既定値・行に割った枝を使うなら${named}${after}${note ? `（${note}）` : ''}。`
         : `${named}${after}（既定値と、行に割った枝は名前の定義の物です${note ? `。${note}` : ''}）。`
     );
-  // 仮引数の無い `?` の行（括りを開いた次の行など）。
-  if (rows.length === 0) refuse('仮引数を `?` の左に並べた1行の括り（`[x ? …]`）か、名前の定義にします。');
+  };
+  // 仮引数の無い `?` の行（括りを開いた次の行など）。本体に括りの外の `:` があれば、1行の括りを出さず、本体を `?` の下の字下げの行に書いた名前の定義を出す。
+  if (rows.length === 0) {
+    if (!branchBody) refuse('仮引数を `?` の左に並べた1行の括り（`[x ? …]`）か、名前の定義にします。');
+    refuse(
+      `仮引数を \`?\` の左に並べたファイルの名前の定義（\`名前 : 仮引数 ?\` ⏎ ${bodyRow('⇥')} ⏎ 既定の行）にして、その名前を書きます（1行で \`:\` の枝（条件分岐）は書けないので、本体は \`?\` の下の字下げの行に書きます${chainNote}、§4 R144）。`
+    );
+  }
   // 括りの中の欄の行 `m :` の下に仮引数を書いた形（括りで書いた構造体の欄）。欄の仮引数のブロックは字下げの構造体の物（§4 R134）。
   // 括りが関数の本体の中（本体・枝の行で開いた括りか、括りを開いた行で括りより前に `?` がある `f : x ? [m :`）なら、本体に字下げで書いた `m :` の行は
   // 枝（R128）なので、欄のブロックでなくファイルの名前の定義を案内する。R134 は名指さない（枝の値の中の構造体の欄は §5 Q88 (b)、括った本体は返す構造体の欄）。
@@ -502,12 +576,31 @@ function refuseBracketQuestionRow(f, content, q) {
     if (inBody) choose(oneLine, `ファイルの名前の定義（${block('名前', ps)}）`, 'にして、ここではその名前を書きます');
     choose(oneLine, `字下げの欄のブロック（${block(field, ps)}。字下げは欄の行から数え、括りで書いた構造体は字下げのブロックで書きます）`, 'にします');
   }
-  // 前の行が定義の行（構造体の欄 `m : x` など）で、字下げが仮引数のブロックの形でなければ、`?` はその行の続き。
-  if (!shape && isDefRow(prev) && body !== '') refuse(`\`?\` は前の行の終わりに続けて書きます（\`${quoted(prev)} ? ${quoted(body)}\`）。`);
-  const oneLine = !rows.some(isDefRow) && body !== '' ? `1行の括り（\`[${quoted(rows.join(' '))} ? ${quoted(body)}]\`）` : null;
   const mm = f ? f.head.match(/^(#*[A-Za-z_][A-Za-z0-9_]*) *: *\$?[[({]/) : null;
   const m = mm && mm[0].length - 1 === f.at ? mm : null;
   const place = f ? f.place : 'other';
+  // 前の行が定義の行（構造体の欄 `m : x` など）で、字下げが仮引数のブロックの形でなければ、`?` はその行の続き。
+  // 本体に括りの外の `:` があれば、続けた1行は branch-one-line（§4 R144）なので、括りを開いた行が `名前 : [` のファイルの定義か欄なら、本体を字下げの行に書ける
+  // 字下げの欄のブロックを出す。ほかの置き場（名前の無い括り・本体や実引数の括り）は、欄の値の関数（`?` の左は前の行の `:` の右のまま）をファイルの
+  // 名前の定義にして、欄にはその名前を書く案内を出す（本体の中の `名前 :` の行は枝なので、名前の定義はファイルのいちばん外に置く）。
+  if (!shape && isDefRow(prev) && body !== '') {
+    if (!branchBody) refuse(`\`?\` は前の行の終わりに続けて書きます（\`${quoted(prev)} ? ${quoted(body)}\`）。`);
+    if (m && (place === 'top' || place === 'field')) {
+      const before = rows.slice(0, -1).map((r) => ` ⏎ \`⇥${quoted(r)}\``).join('');
+      refuse(
+        `\`?\` は前の行の終わりに続け、本体は1段深い字下げの行に書きます。括りの中は字下げを数えないので、字下げの欄のブロックにします（\`${m[1]} :\`${before} ⏎ \`⇥${quoted(prev)} ?\` ⏎ ${bodyRow('⇥⇥')} ⏎ 既定の行。1行で \`:\` の枝（条件分岐）は書けません${chainNote}、§4 R144）。`
+      );
+    }
+    const at = topColonAt(prev);
+    if (at > 0) {
+      const key = prev.slice(0, at);
+      const ps = prev.slice(at + 3);
+      refuse(
+        `\`?\` は前の行の終わりの続きで、欄 \`${quoted(key)}\` の値の関数です。その関数をファイルの名前の定義（\`名前 : ${quoted(ps)} ?\` ⏎ ${bodyRow('⇥')} ⏎ 既定の行）にして、欄にはその名前を書きます（\`${quoted(key)} : 名前\`。1行で \`:\` の枝（条件分岐）は書けません${chainNote}、§4 R144）。`
+      );
+    }
+  }
+  const oneLine = !rows.some(isDefRow) && body !== '' ? `1行の括り（\`[${quoted(rows.join(' '))} ? ${quoted(body)}]\`）` : null;
   if (place === 'top' && m) choose(oneLine, `名前の定義（${block(m[1], rows)}）`, 'にします');
   if (place === 'field' && m) choose(oneLine, `字下げの欄のブロック（${block(m[1], rows)}。字下げは欄の行から数えます）`, 'にします');
   const nested = place === 'body' || place === 'param' || place === 'default';

@@ -193,7 +193,7 @@ export function interpret(source, { workLimit = WORK_LIMIT, nestLimit = NEST_LIM
       rowCut(cx, () => drive(lookup(cx, name, null, line)));
       return;
     }
-    if (isOp(row, ":")) throw notYet("左が名前1つでないファイルの `:` の行", line);
+    if (isOp(row, ":")) throw notYet("名前だけの並びか鍵の綴りを左に書いたファイルの `:` の行（仕様 §5 Q134）", line);
     // 打ち切った行の答えは `!_`（V10）。
     values.push({ index, line, value: rowCut(cx, () => valueOf(drive(evalRow(cx, row, null, line, "eval")), line)) });
   });
