@@ -23,3 +23,4 @@ import SignMath.Quantity.Dialogue
 import SignMath.Quantity.Chains
 import SignMath.Machine.Output
 import SignMath.Machine.Code
+import SignMath.Scope.Core
