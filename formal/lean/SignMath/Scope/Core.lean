@@ -1,12 +1,12 @@
 import SignMath.Row
 
 /-!
-# N. `?` の左で積み、右で畳む：木・席・選び（Mathlib を使わない）
+# N. `?` の左で積み、右で畳む：木・席・選び・大きい歩み（Mathlib を使わない）
 
 1つの関数の木を置く。仮引数の並び `Params`（`?` の左）と、本体 `Body`（`?` の右）。
 このファイルは、木の形と、本体の意味に依らない2つの関数（席の置き方 `seat` と、枝の選び
-`caseVal`）と、その上の定理を持つ。本体の上の意味（大きい歩み）は後の片でこのファイルに足し、
-積みの機械は `Scope/Stack.lean` に置く。
+`caseVal`）と、本体の上の大きい歩み（`Eval`・`EvalArgs`・`EvalB`・`EvalArms`）と、その上の定理を
+持つ。積みの機械は `Scope/Stack.lean` に置く。
 
 `!_` は `Option` の `none` に置く（値の段の計算の `!_`。書いた `!_` は読む段が断る、R138）。
 振り分けの演算 `andO`・`orO` と、口の段の消し `dropVoid`・行の模型 `row` は `Row.lean` の物を使う。
@@ -33,6 +33,26 @@ import SignMath.Row
   意味は後の片で置く。
 - 式に無い物：`;`・`,`・並置の合成・関数の値・Input の `@`・鍵の所の `@`。番地の同一性は
   名前で比べる（木の同一性は入れない）。
+- プログラムは名前ごとに関数を1つ持つ（定義の無い名前は入れない）。
+- 大きい歩みは燃料を持たない帰納的な関係で、言うのは答えのある走りだけ。止まらない走りには
+  導出が無い。
+- 大きい歩みが規則を置かない形：席の後ろに余りが出る呼び出し（余りは I.1 の行の模型が運ぶ）、
+  値が並びの実引数（後置 `~` の片で足す）、実引数の根で関数が残る形（Sign では合成へ進む、V3）、
+  実引数の根の `|` で左の根に関数が残る形（Sign では V7 のとおり、右が値なら右、右も関数なら `!_`）、
+  実引数の根に置いた口の無い関数（V12 のまだ）、`@` の先が番地でない所（読む段で `!_` と分かる先は
+  並置の単位、R78）、後置 `~`（後の片で足す）。
+- 実引数の位置は評価する所でない（V4）。関数は番地 `$f` で渡す。実引数の根の呼び出しは、既定値で
+  埋めない（R107 は評価する所だけで、中が1項の括りの部分適用は関数のまま、R124）。実引数の中の
+  `&` と値の演算子の被演算子は評価する所。`|` の辺は V7 のとおりで、規則は `RootOk` に置く。
+- `$`・`@` は値の段では V12 のまだで、規則は仕様の R99（`$` は関数の番地を作り、番地を呼び出しへ
+  戻すのは `@` だけ）に沿って置く。
+- 層ごとに境目を名指す（問い「N.3 では、層ごとに境目を名指して書いていい？」に
+  U〔答え〕[2026-11-28 11:58:02 729cdbf4]「層ごとに名指す」）。模型では、どの層も自分の境目で潰れる。
+  - 枝の層（選ばれたか）は、ブロックの返す所：入れ子の枝のブロックは腕の所（`EvalArms.pick`）、
+    本体は関数の返す所（`Eval.call`）。
+  - 残った関数の層は、評価する所：席が置けない呼び出しは `!_`（`Eval.callShort`、V4）。実引数の
+    位置では潰さない（`RootOk`）。
+  - 打ち切りの層は、走っている行（V10）で、この模型の外。
 
 このファイルの宣言は Mathlib を使わない。どの証明も `Classical.choice` を使わない
 （`#print axioms` で確かめる）。次を示す。
@@ -47,6 +67,22 @@ import SignMath.Row
 - N.2(c) 場合分けと、腕を `(c₁ & v₁) | … | 既定` に並べた鎖の答えが違うのは、選んだ腕の値が
   `!_` で、後ろの鎖が値を持つ所だけ（`case_ne_chain_iff`。I.4(b) の `and_or_gap` を腕の列へ
   延ばした物）。
+- N.3(d) 答えは1つで（`eval_det`）、呼び出しの答えは関数と実引数の値だけで決まり、呼ぶ側の枠に
+  依らない（`call_encap`）。
+- N.3(c) 層ごとの境目。呼び出しの答えは、席が置けなければ `!_`、置けて余りが無ければ本体の答えを
+  関数の返す所で1度だけ潰した物（`call_iff`）。口のある関数を何も受けずに置けば、評価する所で `!_`
+  （`bare_fn_void`）。
+- N.2(e)・N.3(c) 選ばれた腕の値が入れ子の枝のブロックで、その中のどの条件も通らず既定の行も無ければ、
+  外の腕の答えが `!_` で、外の後ろの腕や既定の行へは進まない（`nested_no_fallthrough`）。
+- N.3(a) `@$f` は `f` の呼び出しと同じ答えで（`at_dollar`）、`@` の答えは、先が指す関数の呼び出しの
+  答え（`at_inv`）。
+- N.2(b) 全部の腕と既定の行に導出がある時、枝のブロックの答えは `caseVal` の答え
+  （`cases_eq_caseVal`）。N.2(c) を枝のブロックの答えへ延ばした物（`cases_ne_chain_iff`）。
+- N.4(b) 枝の条件は、値か `!_` かとしてだけ効く（`cases_sameCond`）。
+- N.4(c) `|` は、左が値なら右を読まずに左で、左が `!_` の時だけ右を探す（`or_left_val`・`or_inv`）。
+  両側に導出がある時、`|`・`&` の答えは `orO`・`andO`（`or_eq_orO`・`and_eq_andO`）。
+- N.5(a) 呼び出しと後置 `~` の無い本体には答えがある（`callFree_evalB`）。答えの無い走りが出るのは、
+  呼び出しか、規則のまだ無い後置 `~` の所だけ。
 -/
 
 namespace SignMath.Scope
@@ -533,5 +569,710 @@ example : caseVal [((none : Option Nat), some 1)] (some (some 9)) = some (some 9
 example : (caseVal [((none : Option Nat), some 1)] (none : Option (Option Nat))).join = none := rfl
 
 end Examples
+
+
+
+/-! ## 大きい歩み -/
+
+/-- 枠：長さ `k` の席の値の並び。 -/
+abbrev Frame (V : Type) (k : Nat) := {l : List (Val V) // l.length = k}
+
+/-- 枠の `i` 番目の席の値。 -/
+def Frame.get {V : Type} {k : Nat} (fr : Frame V k) (i : Fin k) : Val V :=
+  fr.1[i.val]'(by rw [fr.2]; exact i.isLt)
+
+/-- プログラム：名前ごとに関数が1つ。 -/
+abbrev Prog (V : Type) := FnName → Fn V
+
+/-- 置いた席の値の数は仮引数の数。 -/
+theorem seat_frame_length {V : Type} {n : Nat} {ps : Params V 0 n} {w : List (Option (Val V))}
+    {sfr : List (Val V × Src)} {r : List (Val V)} (hs : seat ps w = some (sfr, r)) :
+    (sfr.map Prod.fst).length = n := by
+  rw [List.length_map]
+  exact (seat_keeps ps w sfr r hs).1
+
+/-- 定義 N.2(a)：手続き `l1 & … & ln`（V8）。 -/
+def procExpr {V : Type} {k : Nat} (rows : List (Expr V k)) (last : Expr V k) : Expr V k :=
+  rows.foldr Expr.and last
+
+/-- 実引数だけで全部の口が埋まる（既定値で埋めない）。裸の口に来た `!_` は消えて口を使わず、
+既定値のある口に来た `!_` は口を使う（R83）。 -/
+def coversGo {V : Type} : {k n : Nat} → Params V k n → List (Option (Val V)) → Bool
+  | _, _, .nil, _ => true
+  | _, _, .bare rest, w =>
+    match skipVoid w with
+    | none => false
+    | some (_, w') => coversGo rest w'
+  | _, _, .dflt _ rest, w =>
+    match w with
+    | [] => false
+    | _ :: w' => coversGo rest w'
+
+/-- 値が並びでない（`!_` も入る）。 -/
+def NotSeq {V : Type} : Option (Val V) → Prop
+  | some (.seq _) => False
+  | _ => True
+
+mutual
+/-- 定義 N.3：式の大きい歩み。`Eval P fr e r` は、枠 `fr` の上で式 `e` の答えが `r`。
+- `&` は左が `!_` なら右を読まずに `!_`、`|` は左が値なら右を読まずに左（V7）。
+- 呼び出しは、実引数の値で席を置き、本体の答えの「選ばれたか」の層を、関数の返す所で1度だけ
+  潰す。席が置けなければ（裸の口が残るか、口のある関数が何も受けていなければ、R107）、関数が
+  残り、評価する所で `!_`（V4）。
+- `@` は、先が番地 `$f` の時に、`f` の呼び出しへ戻す。 -/
+inductive Eval {V : Type} (P : Prog V) : {k : Nat} → Frame V k → Expr V k → Option (Val V) → Prop
+  | lit {k : Nat} {fr : Frame V k} (v : V) : Eval P fr (.lit v) (some (.atom v))
+  | var {k : Nat} {fr : Frame V k} (i : Fin k) : Eval P fr (.var i) (some (fr.get i))
+  | call {k : Nat} {fr : Frame V k} {f : FnName} {as : List (Expr V k)}
+      {w : List (Option (Val V))} {sfr : List (Val V × Src)} {o : Option (Option (Val V))} :
+      EvalArgs P fr as w → (hs : seat (P f).params w = some (sfr, [])) →
+      EvalB P (k := (P f).n) ⟨sfr.map Prod.fst, seat_frame_length hs⟩ (P f).body o →
+      Eval P fr (.call f as) o.join
+  | callShort {k : Nat} {fr : Frame V k} {f : FnName} {as : List (Expr V k)}
+      {w : List (Option (Val V))} :
+      EvalArgs P fr as w → seat (P f).params w = none → Eval P fr (.call f as) none
+  | addrOf {k : Nat} {fr : Frame V k} (f : FnName) : Eval P fr (.addrOf f) (some (.addr f))
+  | callAt {k : Nat} {fr : Frame V k} {e : Expr V k} {as : List (Expr V k)} {f : FnName}
+      {r : Option (Val V)} :
+      Eval P fr e (some (.addr f)) → Eval P fr (.call f as) r → Eval P fr (.callAt e as) r
+  | andN {k : Nat} {fr : Frame V k} {a b : Expr V k} :
+      Eval P fr a none → Eval P fr (.and a b) none
+  | andS {k : Nat} {fr : Frame V k} {a b : Expr V k} {x : Val V} {r : Option (Val V)} :
+      Eval P fr a (some x) → Eval P fr b r → Eval P fr (.and a b) r
+  | orS {k : Nat} {fr : Frame V k} {a b : Expr V k} {x : Val V} :
+      Eval P fr a (some x) → Eval P fr (.or a b) (some x)
+  | orN {k : Nat} {fr : Frame V k} {a b : Expr V k} {r : Option (Val V)} :
+      Eval P fr a none → Eval P fr b r → Eval P fr (.or a b) r
+  | prim {k : Nat} {fr : Frame V k} {op : Option (Val V) → Option (Val V) → Option (Val V)}
+      {a b : Expr V k} {ra rb r : Option (Val V)} :
+      Eval P fr a ra → Eval P fr b rb → r = op ra rb → Eval P fr (.prim op a b) r
+
+/-- 実引数の値の並び。値が並びの実引数と、根で関数が残る実引数には規則を置かない。 -/
+inductive EvalArgs {V : Type} (P : Prog V) :
+    {k : Nat} → Frame V k → List (Expr V k) → List (Option (Val V)) → Prop
+  | nil {k : Nat} {fr : Frame V k} : EvalArgs P fr [] []
+  | cons {k : Nat} {fr : Frame V k} {e : Expr V k} {as : List (Expr V k)} {r : Option (Val V)}
+      {w : List (Option (Val V))} :
+      Eval P fr e r → NotSeq r → RootOk P fr e → EvalArgs P fr as w →
+        EvalArgs P fr (e :: as) (r :: w)
+
+/-- 実引数の根で関数が残らない。
+- 根の呼び出しは、口があり、実引数だけで全部の口が埋まる（`coversGo`。既定値で埋めない）。
+  `@` の先の呼び出しも同じ。
+- `|` の辺は関数のまま読み、`!_` の辺は単位として先に消え、残った辺は置かれた所のまま（V7）。だから
+  左が値なら右は読まず、左が `!_` なら右の根で関数が残らない時だけ。左の根で関数が残る形には
+  規則を置かない。
+- `&` と値の演算子の被演算子は評価する所なので、根が `&`・値の演算子なら関数は残らない。 -/
+inductive RootOk {V : Type} (P : Prog V) : {k : Nat} → Frame V k → Expr V k → Prop
+  | lit {k : Nat} {fr : Frame V k} (v : V) : RootOk P fr (.lit v)
+  | var {k : Nat} {fr : Frame V k} (i : Fin k) : RootOk P fr (.var i)
+  | addrOf {k : Nat} {fr : Frame V k} (f : FnName) : RootOk P fr (.addrOf f)
+  | and {k : Nat} {fr : Frame V k} (a b : Expr V k) : RootOk P fr (.and a b)
+  | prim {k : Nat} {fr : Frame V k} (op : Option (Val V) → Option (Val V) → Option (Val V))
+      (a b : Expr V k) : RootOk P fr (.prim op a b)
+  | call {k : Nat} {fr : Frame V k} {f : FnName} {as : List (Expr V k)}
+      {w : List (Option (Val V))} :
+      EvalArgs P fr as w → (P f).n ≠ 0 → coversGo (P f).params w = true →
+        RootOk P fr (.call f as)
+  | callAt {k : Nat} {fr : Frame V k} {e : Expr V k} {as : List (Expr V k)} {f : FnName} :
+      Eval P fr e (some (.addr f)) → RootOk P fr (.call f as) → RootOk P fr (.callAt e as)
+  | orS {k : Nat} {fr : Frame V k} {a b : Expr V k} {x : Val V} :
+      Eval P fr a (some x) → RootOk P fr a → RootOk P fr (.or a b)
+  | orN {k : Nat} {fr : Frame V k} {a b : Expr V k} :
+      Eval P fr a none → RootOk P fr a → RootOk P fr b → RootOk P fr (.or a b)
+
+/-- 本体の大きい歩み。答えの外の層は「選ばれたか」で、1行と手続きはいつも選ばれた側。 -/
+inductive EvalB {V : Type} (P : Prog V) :
+    {k : Nat} → Frame V k → Body V k → Option (Option (Val V)) → Prop
+  | expr {k : Nat} {fr : Frame V k} {e : Expr V k} {r : Option (Val V)} :
+      Eval P fr e r → EvalB P fr (.expr e) (some r)
+  | proc {k : Nat} {fr : Frame V k} {rows : List (Expr V k)} {last : Expr V k}
+      {r : Option (Val V)} :
+      Eval P fr (procExpr rows last) r → EvalB P fr (.proc rows last) (some r)
+  | cases {k : Nat} {fr : Frame V k} {arms : List (Expr V k × Body V k)}
+      {d : Option (Expr V k)} {o : Option (Option (Val V))} :
+      EvalArms P fr arms d o → EvalB P fr (.cases arms d) o
+
+/-- 枝のブロックの大きい歩み（11-19 の枝の決め）。条件を前から読み、条件が `!_` でない最初の腕の
+値を選んで（その値が `!_` でも）、腕の値の「選ばれたか」の層を、その腕の所で1度だけ潰す。どの
+条件も通らなければ既定の行、それも無ければ選ばれない（`none`）。 -/
+inductive EvalArms {V : Type} (P : Prog V) :
+    {k : Nat} → Frame V k → List (Expr V k × Body V k) → Option (Expr V k) →
+      Option (Option (Val V)) → Prop
+  | noDflt {k : Nat} {fr : Frame V k} : EvalArms P fr [] none none
+  | dflt {k : Nat} {fr : Frame V k} {e : Expr V k} {r : Option (Val V)} :
+      Eval P fr e r → EvalArms P fr [] (some e) (some r)
+  | skip {k : Nat} {fr : Frame V k} {c : Expr V k} {b : Body V k}
+      {arms : List (Expr V k × Body V k)} {d : Option (Expr V k)} {o : Option (Option (Val V))} :
+      Eval P fr c none → EvalArms P fr arms d o → EvalArms P fr ((c, b) :: arms) d o
+  | pick {k : Nat} {fr : Frame V k} {c : Expr V k} {b : Body V k}
+      {arms : List (Expr V k × Body V k)} {d : Option (Expr V k)} {x : Val V}
+      {o : Option (Option (Val V))} :
+      Eval P fr c (some x) → EvalB P fr b o → EvalArms P fr ((c, b) :: arms) d (some o.join)
+end
+
+/-! ## N.3(d) 呼び出しの答えは関数と実引数だけで決まる -/
+
+mutual
+/-- 定理 N.3(d)：式の答えは1つ（同じ枠の同じ式は同じ答え）。 -/
+theorem eval_det {V : Type} {P : Prog V} :
+    ∀ {k : Nat} {fr : Frame V k} {e : Expr V k} {r : Option (Val V)},
+      Eval P fr e r → ∀ (r' : Option (Val V)), Eval P fr e r' → r = r'
+  | _, _, _, _, .lit _ => fun _ h2 => by cases h2; rfl
+  | _, _, _, _, .var _ => fun _ h2 => by cases h2; rfl
+  | _, _, _, _, .call ha hs hb => by
+    have ihA := evalArgs_det ha
+    have ihB := evalB_det hb
+    intro r' h2
+    cases h2 with
+    | call ha' hs' hb' =>
+      have hw := ihA _ ha'
+      subst hw
+      rw [hs] at hs'
+      cases hs'
+      exact congrArg Option.join (ihB _ hb')
+    | callShort ha' hs' =>
+      have hw := ihA _ ha'
+      subst hw
+      rw [hs] at hs'
+      cases hs'
+  | _, _, _, _, .callShort ha hs => by
+    have ihA := evalArgs_det ha
+    intro r' h2
+    cases h2 with
+    | call ha' hs' _ =>
+      have hw := ihA _ ha'
+      subst hw
+      rw [hs] at hs'
+      cases hs'
+    | callShort => rfl
+  | _, _, _, _, .addrOf _ => fun _ h2 => by cases h2; rfl
+  | _, _, _, _, .callAt he hc => by
+    have ihE := eval_det he
+    have ihC := eval_det hc
+    intro r' h2
+    cases h2 with
+    | callAt he' hc' =>
+      have hf := ihE _ he'
+      cases hf
+      exact ihC _ hc'
+  | _, _, _, _, .andN ha => by
+    have ihA := eval_det ha
+    intro r' h2
+    cases h2 with
+    | andN => rfl
+    | andS ha' _ => cases ihA _ ha'
+  | _, _, _, _, .andS ha hb => by
+    have ihA := eval_det ha
+    have ihB := eval_det hb
+    intro r' h2
+    cases h2 with
+    | andN ha' => cases ihA _ ha'
+    | andS _ hb' => exact ihB _ hb'
+  | _, _, _, _, .orS ha => by
+    have ihA := eval_det ha
+    intro r' h2
+    cases h2 with
+    | orS ha' => exact ihA _ ha'
+    | orN ha' _ => cases ihA _ ha'
+  | _, _, _, _, .orN ha hb => by
+    have ihA := eval_det ha
+    have ihB := eval_det hb
+    intro r' h2
+    cases h2 with
+    | orS ha' => cases ihA _ ha'
+    | orN _ hb' => exact ihB _ hb'
+  | _, _, _, _, .prim ha hb hr => by
+    have ihA := eval_det ha
+    have ihB := eval_det hb
+    intro r' h2
+    cases h2 with
+    | prim ha' hb' hr' => rw [hr, hr', ihA _ ha', ihB _ hb']
+
+/-- 実引数の値の並びは1つ。 -/
+theorem evalArgs_det {V : Type} {P : Prog V} :
+    ∀ {k : Nat} {fr : Frame V k} {as : List (Expr V k)} {w : List (Option (Val V))},
+      EvalArgs P fr as w → ∀ (w' : List (Option (Val V))), EvalArgs P fr as w' → w = w'
+  | _, _, _, _, .nil => fun _ h2 => by cases h2; rfl
+  | _, _, _, _, .cons he _ _ ha => by
+    have ihE := eval_det he
+    have ihA := evalArgs_det ha
+    intro w' h2
+    cases h2 with
+    | cons he' _ _ ha' => rw [ihE _ he', ihA _ ha']
+
+/-- 本体の答えは1つ。 -/
+theorem evalB_det {V : Type} {P : Prog V} :
+    ∀ {k : Nat} {fr : Frame V k} {b : Body V k} {o : Option (Option (Val V))},
+      EvalB P fr b o → ∀ (o' : Option (Option (Val V))), EvalB P fr b o' → o = o'
+  | _, _, _, _, .expr he => by
+    have ih := eval_det he
+    intro o' h2
+    cases h2 with
+    | expr he' => exact congrArg some (ih _ he')
+  | _, _, _, _, .proc he => by
+    have ih := eval_det he
+    intro o' h2
+    cases h2 with
+    | proc he' => exact congrArg some (ih _ he')
+  | _, _, _, _, .cases ha => by
+    have ih := evalArms_det ha
+    intro o' h2
+    cases h2 with
+    | cases ha' => exact ih _ ha'
+
+/-- 枝のブロックの答えは1つ。 -/
+theorem evalArms_det {V : Type} {P : Prog V} :
+    ∀ {k : Nat} {fr : Frame V k} {arms : List (Expr V k × Body V k)} {d : Option (Expr V k)}
+      {o : Option (Option (Val V))},
+      EvalArms P fr arms d o → ∀ (o' : Option (Option (Val V))), EvalArms P fr arms d o' → o = o'
+  | _, _, _, _, _, .noDflt => fun _ h2 => by cases h2; rfl
+  | _, _, _, _, _, .dflt he => by
+    have ih := eval_det he
+    intro o' h2
+    cases h2 with
+    | dflt he' => exact congrArg some (ih _ he')
+  | _, _, _, _, _, .skip hc ha => by
+    have ihC := eval_det hc
+    have ihA := evalArms_det ha
+    intro o' h2
+    cases h2 with
+    | skip _ ha' => exact ihA _ ha'
+    | pick hc' _ => cases ihC _ hc'
+  | _, _, _, _, _, .pick hc hb => by
+    have ihC := eval_det hc
+    have ihB := evalB_det hb
+    intro o' h2
+    cases h2 with
+    | skip hc' _ => cases ihC _ hc'
+    | pick _ hb' => exact congrArg (fun x => some (Option.join x)) (ihB _ hb')
+end
+
+/-- 定理 N.3(d)：呼び出しの答えは、関数と実引数の値だけで決まり、呼ぶ側の枠に依らない。 -/
+theorem call_encap {V : Type} {P : Prog V} {k k' : Nat} {fr : Frame V k} {fr' : Frame V k'}
+    {f : FnName} {as : List (Expr V k)} {as' : List (Expr V k')} {w : List (Option (Val V))}
+    {r : Option (Val V)} (h : Eval P fr (.call f as) r) (ha : EvalArgs P fr as w)
+    (ha' : EvalArgs P fr' as' w) : Eval P fr' (.call f as') r := by
+  cases h with
+  | call ha0 hs hb =>
+    have hw := evalArgs_det ha0 _ ha
+    subst hw
+    exact Eval.call ha' hs hb
+  | callShort ha0 hs =>
+    have hw := evalArgs_det ha0 _ ha
+    subst hw
+    exact Eval.callShort ha' hs
+
+/-! ## N.3(c) 層ごとの境目 -/
+
+/-- 定理 N.3(c)：呼び出しの答え。席が置けなければ（残った関数の層）評価する所で `!_`。
+置けて余りが無ければ、本体の答えの「選ばれたか」の層を、関数の返す所で1度だけ潰した物
+（余りが出る呼び出しには導出が無い）。 -/
+theorem call_iff {V : Type} {P : Prog V} {k : Nat} {fr : Frame V k} {f : FnName}
+    {as : List (Expr V k)} {r : Option (Val V)} :
+    Eval P fr (.call f as) r ↔ ∃ w, EvalArgs P fr as w ∧
+      ((seat (P f).params w = none ∧ r = none) ∨
+        ∃ sfr, ∃ hs : seat (P f).params w = some (sfr, []), ∃ o,
+          EvalB P (k := (P f).n) ⟨sfr.map Prod.fst, seat_frame_length hs⟩ (P f).body o ∧
+            r = o.join) := by
+  constructor
+  · intro h
+    cases h with
+    | call ha hs hb => exact ⟨_, ha, Or.inr ⟨_, hs, _, hb, rfl⟩⟩
+    | callShort ha hs => exact ⟨_, ha, Or.inl ⟨hs, rfl⟩⟩
+  · intro ⟨w, ha, h⟩
+    rcases h with ⟨hs, hr⟩ | ⟨sfr, hs, o, hb, hr⟩
+    · subst hr
+      exact Eval.callShort ha hs
+    · subst hr
+      exact Eval.call ha hs hb
+
+/-- 定理 N.3(c)：口のある関数を、実引数を1つも受けずに置いた呼び出しは、評価する所で `!_`（V4。
+本体の返す所に残った裸の関数は R125）。 -/
+theorem bare_fn_void {V : Type} {P : Prog V} {k : Nat} {fr : Frame V k} {f : FnName}
+    (hn : (P f).n ≠ 0) : Eval P fr (.call f []) none :=
+  Eval.callShort EvalArgs.nil (ite_eq_right hn)
+
+/-- 定理 N.2(e)・N.3(c)：選ばれた腕（条件が値の腕）の値が入れ子の枝のブロックで、その中のどの条件も
+通らず既定の行も無ければ、外の腕の答えが `!_` で、外の後ろの腕や既定の行へは進まない。 -/
+theorem nested_no_fallthrough {V : Type} {P : Prog V} {k : Nat} {fr : Frame V k}
+    {c : Expr V k} {x : Val V} {inner arms : List (Expr V k × Body V k)} {d : Option (Expr V k)}
+    {o : Option (Option (Val V))} (hc : Eval P fr c (some x)) (hi : EvalArms P fr inner none none)
+    (h : EvalB P fr (.cases ((c, .cases inner none) :: arms) d) o) : o = some none :=
+  evalB_det h _ (EvalB.cases (EvalArms.pick hc (EvalB.cases hi)))
+
+/-! ## N.3(a) `$` と `@` -/
+
+/-- 定理 N.3(a)：`@$f` は `f` の呼び出しと同じ答え。 -/
+theorem at_dollar {V : Type} {P : Prog V} {k : Nat} {fr : Frame V k} {f : FnName}
+    {as : List (Expr V k)} {r : Option (Val V)} :
+    Eval P fr (.callAt (.addrOf f) as) r ↔ Eval P fr (.call f as) r := by
+  constructor
+  · intro h
+    cases h with
+    | callAt he hc =>
+      cases he
+      exact hc
+  · intro h
+    exact Eval.callAt (Eval.addrOf f) h
+
+/-- 定理 N.3(a)：`@` に答えがあるのは先が番地 `$f` の時だけで、その答えは `f` の呼び出しの答え。 -/
+theorem at_inv {V : Type} {P : Prog V} {k : Nat} {fr : Frame V k} {e : Expr V k}
+    {as : List (Expr V k)} {r : Option (Val V)} (h : Eval P fr (.callAt e as) r) :
+    ∃ f, Eval P fr e (some (.addr f)) ∧ Eval P fr (.call f as) r := by
+  cases h with
+  | callAt he hc => exact ⟨_, he, hc⟩
+
+/-! ## N.2(b)(c) 枝のブロックの答え -/
+
+/-- 腕の全部の条件と値の導出。`vs` は（条件の値, 腕の値を腕の返す所で潰した物）の並び。 -/
+inductive AllArms {V : Type} (P : Prog V) {k : Nat} (fr : Frame V k) :
+    List (Expr V k × Body V k) → List (Option (Val V) × Option (Val V)) → Prop
+  | nil : AllArms P fr [] []
+  | cons {c : Expr V k} {b : Body V k} {arms : List (Expr V k × Body V k)} {cv : Option (Val V)}
+      {bo : Option (Option (Val V))} {vs : List (Option (Val V) × Option (Val V))} :
+      Eval P fr c cv → EvalB P fr b bo → AllArms P fr arms vs →
+        AllArms P fr ((c, b) :: arms) ((cv, bo.join) :: vs)
+
+/-- 既定の行の導出。`none` は既定の行が無い。 -/
+inductive DfltVal {V : Type} (P : Prog V) {k : Nat} (fr : Frame V k) :
+    Option (Expr V k) → Option (Option (Val V)) → Prop
+  | none : DfltVal P fr none none
+  | some {e : Expr V k} {r : Option (Val V)} : Eval P fr e r → DfltVal P fr (some e) (some r)
+
+/-- 全部の腕と既定の行に導出がある時、腕の並びの答えは `caseVal` の答え。 -/
+theorem evalArms_caseVal {V : Type} {P : Prog V} {k : Nat} {fr : Frame V k}
+    {d : Option (Expr V k)} {dv : Option (Option (Val V))} (hD : DfltVal P fr d dv) :
+    ∀ {arms : List (Expr V k × Body V k)} {vs : List (Option (Val V) × Option (Val V))},
+      AllArms P fr arms vs → ∀ {o : Option (Option (Val V))}, EvalArms P fr arms d o →
+        o = caseVal vs dv
+  | _, _, .nil, _, h => by
+    cases h with
+    | noDflt => cases hD; rfl
+    | dflt he =>
+      cases hD with
+      | some he' => exact congrArg some (eval_det he _ he')
+  | _, _, .cons hc hb hA, _, h => by
+    cases h with
+    | skip hc' ha =>
+      cases eval_det hc _ hc'
+      exact evalArms_caseVal hD hA ha
+    | pick hc' hb' =>
+      cases eval_det hc _ hc'
+      cases evalB_det hb _ hb'
+      rfl
+
+/-- 定理 N.2(b)：全部の腕と既定の行に導出がある時、枝のブロックの答えは、枝の選び `caseVal` の
+答え（選んだ腕の答えそのもの）。 -/
+theorem cases_eq_caseVal {V : Type} {P : Prog V} {k : Nat} {fr : Frame V k}
+    {arms : List (Expr V k × Body V k)} {vs : List (Option (Val V) × Option (Val V))}
+    {d : Option (Expr V k)} {dv : Option (Option (Val V))} {o : Option (Option (Val V))}
+    (hA : AllArms P fr arms vs) (hD : DfltVal P fr d dv)
+    (h : EvalB P fr (.cases arms d) o) : o = caseVal vs dv := by
+  cases h with
+  | cases ha => exact evalArms_caseVal hD hA ha
+
+/-- 定理 N.2(c)：全部の腕と既定の行に導出がある時、枝のブロックの答え（返す所で潰した物）と、
+腕を `(c₁ & v₁) | … | 既定` に並べた鎖の答えが違うのは、選んだ腕の値が `!_` で、後ろの鎖が値を
+持つ所だけ。 -/
+theorem cases_ne_chain_iff {V : Type} {P : Prog V} {k : Nat} {fr : Frame V k}
+    {arms : List (Expr V k × Body V k)} {vs : List (Option (Val V) × Option (Val V))}
+    {d : Option (Expr V k)} {dv : Option (Option (Val V))} {o : Option (Option (Val V))}
+    (hA : AllArms P fr arms vs) (hD : DfltVal P fr d dv)
+    (h : EvalB P fr (.cases arms d) o) :
+    o.join ≠ chainVal vs dv ↔
+      ∃ i, firstSome (vs.map (·.1)) = some i ∧ (vs[i]?).map (·.2) = some none ∧
+        (chainVal (vs.drop (i + 1)) dv).isSome = true := by
+  rw [cases_eq_caseVal hA hD h]
+  exact case_ne_chain_iff vs dv
+
+/-! ## N.4(b) 枝の条件は前提が残ったかだけで効く -/
+
+/-- 2つの腕の並びの腕の値が同じで、元の条件に答えがあれば、替えた条件にも、値か `!_` かが同じ答えが
+ある（元から替えた方への片向き）。 -/
+inductive SameCond {V : Type} (P : Prog V) {k : Nat} (fr : Frame V k) :
+    List (Expr V k × Body V k) → List (Expr V k × Body V k) → Prop
+  | nil : SameCond P fr [] []
+  | cons {c c' : Expr V k} {b : Body V k} {arms arms' : List (Expr V k × Body V k)} :
+      (∀ r, Eval P fr c r → ∃ r', Eval P fr c' r' ∧ r.isSome = r'.isSome) →
+        SameCond P fr arms arms' → SameCond P fr ((c, b) :: arms) ((c', b) :: arms')
+
+/-- 腕の並びの答えは、条件を `SameCond` で替えても同じ。 -/
+theorem evalArms_sameCond {V : Type} {P : Prog V} {k : Nat} {fr : Frame V k}
+    {d : Option (Expr V k)} :
+    ∀ {arms arms' : List (Expr V k × Body V k)}, SameCond P fr arms arms' →
+      ∀ {o : Option (Option (Val V))}, EvalArms P fr arms d o → EvalArms P fr arms' d o
+  | _, _, .nil, _, h => h
+  | _, _, .cons hcc hs, _, h => by
+    cases h with
+    | skip hc ha =>
+      obtain ⟨r', hc', hiso⟩ := hcc none hc
+      cases r' with
+      | none => exact EvalArms.skip hc' (evalArms_sameCond hs ha)
+      | some _ => cases hiso
+    | pick hc hb =>
+      obtain ⟨r', hc', hiso⟩ := hcc _ hc
+      cases r' with
+      | none => cases hiso
+      | some _ => exact EvalArms.pick hc' hb
+
+/-- 定理 N.4(b)：枝の条件は「前提が残ったか」（値か `!_` か）としてだけ効く。元のブロックに答えが
+あれば、条件を値か `!_` かが同じ別の式（たとえば、成り立てば前提を返し、外れたら `!_` を返す証人）に
+替えたブロックの答えも同じ。 -/
+theorem cases_sameCond {V : Type} {P : Prog V} {k : Nat} {fr : Frame V k}
+    {arms arms' : List (Expr V k × Body V k)} {d : Option (Expr V k)}
+    {o : Option (Option (Val V))} (hs : SameCond P fr arms arms')
+    (h : EvalB P fr (.cases arms d) o) : EvalB P fr (.cases arms' d) o := by
+  cases h with
+  | cases ha => exact EvalB.cases (evalArms_sameCond hs ha)
+
+/-! ## N.4(c) `|` は `!_` の時だけ他を探す -/
+
+/-- 定理 N.4(c)：`|` の左が値なら、右を読まずに左（右の導出は要らない）。 -/
+theorem or_left_val {V : Type} {P : Prog V} {k : Nat} {fr : Frame V k} {a b : Expr V k}
+    {v : Val V} (ha : Eval P fr a (some v)) : Eval P fr (.or a b) (some v) :=
+  Eval.orS ha
+
+/-- 定理 N.4(c)：`|` の答えは、左が値ならその値、左が `!_` の時だけ右の答え。 -/
+theorem or_inv {V : Type} {P : Prog V} {k : Nat} {fr : Frame V k} {a b : Expr V k}
+    {r : Option (Val V)} (h : Eval P fr (.or a b) r) :
+    (∃ v, Eval P fr a (some v) ∧ r = some v) ∨ (Eval P fr a none ∧ Eval P fr b r) := by
+  cases h with
+  | orS ha => exact Or.inl ⟨_, ha, rfl⟩
+  | orN ha hb => exact Or.inr ⟨ha, hb⟩
+
+/-- `&` の答えは、左が `!_` なら `!_`、左が値の時だけ右の答え。 -/
+theorem and_inv {V : Type} {P : Prog V} {k : Nat} {fr : Frame V k} {a b : Expr V k}
+    {r : Option (Val V)} (h : Eval P fr (.and a b) r) :
+    (Eval P fr a none ∧ r = none) ∨ (∃ x, Eval P fr a (some x) ∧ Eval P fr b r) := by
+  cases h with
+  | andN ha => exact Or.inl ⟨ha, rfl⟩
+  | andS ha hb => exact Or.inr ⟨_, ha, hb⟩
+
+/-- 定理 N.4(c)：両側に導出がある時、`|` の答えは I.4 の `orO`（`!_` は `|` の両側の単位、
+`orO_laws`。`&` は `and_eq_andO` で `andO`、`!_` は両側の零、`andO_laws`）。 -/
+theorem or_eq_orO {V : Type} {P : Prog V} {k : Nat} {fr : Frame V k} {a b : Expr V k}
+    {ra rb r : Option (Val V)} (ha : Eval P fr a ra) (hb : Eval P fr b rb)
+    (h : Eval P fr (.or a b) r) : r = orO ra rb := by
+  cases h with
+  | orS ha' =>
+    cases eval_det ha _ ha'
+    rfl
+  | orN ha' hb' =>
+    cases eval_det ha _ ha'
+    exact (eval_det hb _ hb').symm
+
+/-- 両側に導出がある時、`&` の答えは `andO`。 -/
+theorem and_eq_andO {V : Type} {P : Prog V} {k : Nat} {fr : Frame V k} {a b : Expr V k}
+    {ra rb r : Option (Val V)} (ha : Eval P fr a ra) (hb : Eval P fr b rb)
+    (h : Eval P fr (.and a b) r) : r = andO ra rb := by
+  cases h with
+  | andN ha' =>
+    cases eval_det ha _ ha'
+    rfl
+  | andS ha' hb' =>
+    cases eval_det ha _ ha'
+    exact (eval_det hb _ hb').symm
+
+/-! ## N.5(a) くり返しは呼び出しからしか来ない -/
+
+/-- 呼び出し（`call`・`callAt`）と後置 `~` の無い式。 -/
+def Expr.CallFree {V : Type} {k : Nat} : Expr V k → Prop
+  | .lit _ => True
+  | .var _ => True
+  | .call _ _ => False
+  | .addrOf _ => True
+  | .callAt _ _ => False
+  | .postTilde _ => False
+  | .and a b => a.CallFree ∧ b.CallFree
+  | .or a b => a.CallFree ∧ b.CallFree
+  | .prim _ a b => a.CallFree ∧ b.CallFree
+
+mutual
+/-- 呼び出しと後置 `~` の無い本体。 -/
+def Body.CallFree {V : Type} {k : Nat} : Body V k → Prop
+  | .expr e => e.CallFree
+  | .proc rows last => (procExpr rows last).CallFree
+  | .cases arms d => armsCallFree arms ∧ d.elim True fun e => e.CallFree
+
+/-- 呼び出しと後置 `~` の無い腕の並び。 -/
+def armsCallFree {V : Type} {k : Nat} : List (Expr V k × Body V k) → Prop
+  | [] => True
+  | (c, b) :: arms => c.CallFree ∧ b.CallFree ∧ armsCallFree arms
+end
+
+/-- 呼び出しと後置 `~` の無い式には答えがある。 -/
+theorem callFree_eval {V : Type} {P : Prog V} {k : Nat} {fr : Frame V k} :
+    ∀ (e : Expr V k), e.CallFree → ∃ r, Eval P fr e r
+  | .lit v, _ => ⟨_, Eval.lit v⟩
+  | .var i, _ => ⟨_, Eval.var i⟩
+  | .call _ _, h => h.elim
+  | .addrOf f, _ => ⟨_, Eval.addrOf f⟩
+  | .callAt _ _, h => h.elim
+  | .postTilde _, h => h.elim
+  | .and a b, ⟨ha, hb⟩ =>
+    match callFree_eval a ha with
+    | ⟨none, hA⟩ => ⟨_, Eval.andN hA⟩
+    | ⟨some _, hA⟩ =>
+      match callFree_eval b hb with
+      | ⟨_, hB⟩ => ⟨_, Eval.andS hA hB⟩
+  | .or a b, ⟨ha, hb⟩ =>
+    match callFree_eval a ha with
+    | ⟨some _, hA⟩ => ⟨_, Eval.orS hA⟩
+    | ⟨none, hA⟩ =>
+      match callFree_eval b hb with
+      | ⟨_, hB⟩ => ⟨_, Eval.orN hA hB⟩
+  | .prim _ a b, ⟨ha, hb⟩ =>
+    match callFree_eval a ha, callFree_eval b hb with
+    | ⟨_, hA⟩, ⟨_, hB⟩ => ⟨_, Eval.prim hA hB rfl⟩
+
+mutual
+/-- 定理 N.5(a)：呼び出しと後置 `~` の無い本体には答えがある。答えの無い走りが出るのは、呼び出しか、
+規則のまだ無い後置 `~` の所だけ。 -/
+theorem callFree_evalB {V : Type} {P : Prog V} {k : Nat} {fr : Frame V k} :
+    ∀ (b : Body V k), b.CallFree → ∃ o, EvalB P fr b o
+  | .expr e, h =>
+    match callFree_eval (P := P) (fr := fr) e h with
+    | ⟨_, he⟩ => ⟨_, EvalB.expr he⟩
+  | .proc rows last, h =>
+    match callFree_eval (P := P) (fr := fr) (procExpr rows last) h with
+    | ⟨_, he⟩ => ⟨_, EvalB.proc he⟩
+  | .cases arms d, ⟨ha, hd⟩ =>
+    match callFree_evalArms arms d ha hd with
+    | ⟨_, h⟩ => ⟨_, EvalB.cases h⟩
+
+/-- 呼び出しと後置 `~` の無い枝のブロックには答えがある。 -/
+theorem callFree_evalArms {V : Type} {P : Prog V} {k : Nat} {fr : Frame V k} :
+    ∀ (arms : List (Expr V k × Body V k)) (d : Option (Expr V k)), armsCallFree arms →
+      (d.elim True fun e => e.CallFree) → ∃ o, EvalArms P fr arms d o
+  | [], none, _, _ => ⟨_, EvalArms.noDflt⟩
+  | [], some e, _, hd =>
+    match callFree_eval (P := P) (fr := fr) e hd with
+    | ⟨_, he⟩ => ⟨_, EvalArms.dflt he⟩
+  | (c, b) :: arms, d, ⟨hc, hb, ha⟩, hd =>
+    match callFree_eval (P := P) (fr := fr) c hc with
+    | ⟨none, hC⟩ =>
+      match callFree_evalArms arms d ha hd with
+      | ⟨_, h⟩ => ⟨_, EvalArms.skip hC h⟩
+    | ⟨some _, hC⟩ =>
+      match callFree_evalB b hb with
+      | ⟨_, h⟩ => ⟨_, EvalArms.pick hC h⟩
+end
+
+/-! ## 大きい歩みの例 -/
+
+section EvalExamples
+
+/-- 例の値の演算 `-`：両側が整数ならその差。`!_` は両側の単位（V5）。並びと番地は `!_`。 -/
+def subI : Option (Val Int) → Option (Val Int) → Option (Val Int)
+  | some (.atom a), some (.atom b) => some (.atom (a - b))
+  | some (.atom a), none => some (.atom a)
+  | none, some (.atom b) => some (.atom b)
+  | _, _ => none
+
+/-- 例の比べ `<`：成り立てば左、外れたら `!_`（V6）。 -/
+def ltI : Option (Val Int) → Option (Val Int) → Option (Val Int)
+  | some (.atom a), some (.atom b) => if a < b then some (.atom a) else none
+  | _, _ => none
+
+/-- 例の比べ `>`：成り立てば左、外れたら `!_`（V6）。 -/
+def gtI : Option (Val Int) → Option (Val Int) → Option (Val Int)
+  | some (.atom a), some (.atom b) => if b < a then some (.atom a) else none
+  | _, _ => none
+
+/-- 例のプログラム。名前 0 は `f2 : x y ? x - y`、名前 1 は `g : x ?` ⏎ `⇥x > 0 : 3 < 2` ⏎ `⇥9`、
+名前 2 は `lp : x ? lp x`、名前 3 は `h :` ⏎ `⇥⇥x` ⏎ `⇥⇥y : 0` ⏎ `⇥? x - y`（既定値 0 の y を持つ）。
+ほかの名前は、名前 2 を呼ぶ `lp` と同じ本体。 -/
+def exP : Prog Int
+  | 0 => ⟨2, psAB, .expr (.prim subI (.var ⟨0, by decide⟩) (.var ⟨1, by decide⟩))⟩
+  | 1 => ⟨1, .bare .nil,
+      .cases [(.prim gtI (.var ⟨0, by decide⟩) (.lit 0), .expr (.prim ltI (.lit 3) (.lit 2)))]
+        (some (.lit 9))⟩
+  | 3 => ⟨2, psSc, .expr (.prim subI (.var ⟨0, by decide⟩) (.var ⟨1, by decide⟩))⟩
+  | _ => ⟨1, .bare .nil, .expr (.call 2 [.var ⟨0, by decide⟩])⟩
+
+/-- 席の無い枠。 -/
+def fr0 : Frame Int 0 := ⟨[], rfl⟩
+
+/-- R83 の例 `f2 (3 < 2) 1 2` は -1：`!_` は消えて口を使わない。 -/
+example : Eval exP fr0 (.call 0 [.prim ltI (.lit 3) (.lit 2), .lit 1, .lit 2])
+    (some (.atom (-1))) := by
+  have h := Eval.call (P := exP) (fr := fr0) (f := 0)
+    (as := [.prim ltI (.lit 3) (.lit 2), .lit 1, .lit 2])
+    (w := [none, some (.atom 1), some (.atom 2)]) (sfr := [(.atom 1, .arg), (.atom 2, .arg)])
+    (.cons (.prim (.lit 3) (.lit 2) rfl) trivial (.prim _ _ _)
+      (.cons (.lit 1) trivial (.lit 1) (.cons (.lit 2) trivial (.lit 2) .nil)))
+    rfl (.expr (.prim (.var _) (.var _) rfl))
+  exact h
+
+/-- 裸の `f2` は、評価する所で `!_`。 -/
+example : Eval exP fr0 (.call 0 []) none := bare_fn_void (by decide)
+
+/-- 11-19 の枝の決め：`g 1` は、選んだ腕の値 `3 < 2` が `!_` なので `!_` で、既定の行 9 へは進まない。 -/
+example : Eval exP fr0 (.call 1 [.lit 1]) none := by
+  have h := Eval.call (P := exP) (fr := fr0) (f := 1) (w := [some (.atom 1)])
+    (sfr := [(.atom 1, .arg)]) (.cons (.lit 1) trivial (.lit 1) .nil) rfl
+    (.cases (.pick (x := .atom 1) (.prim (.var _) (.lit 0) rfl) (.expr (.prim (.lit 3) (.lit 2) rfl))))
+  exact h
+
+/-- 同じ腕を鎖 `(x > 0 & 3 < 2) | 9` に並べると 9（仕様の V8 の読み）。 -/
+example : chainVal [((some (.atom 1) : Option (Val Int)), (none : Option (Val Int)))]
+    (some (some (.atom 9))) = some (.atom 9) := rfl
+
+/-- 既定値の無い口に `!_` が来れば、関数が残って本体に入らず `!_`：`lp (3 < 2)` は `!_`。 -/
+example : Eval exP fr0 (.call 2 [.prim ltI (.lit 3) (.lit 2)]) none :=
+  Eval.callShort (w := [none]) (.cons (.prim (.lit 3) (.lit 2) rfl) trivial (.prim _ _ _) .nil) rfl
+
+/-- 実引数の根で関数が残る形には規則を置かない：`f2 (f2 1) 1 2` は、実引数の根の `f2 1` で関数が
+残るので、導出が無い（Sign では合成へ進む、V3）。 -/
+example : ¬ ∃ r, Eval exP fr0 (.call 0 [.call 0 [.lit 1], .lit 1, .lit 2]) r := by
+  intro ⟨r, h⟩
+  have ha : ∃ w, EvalArgs exP fr0 [.call 0 [.lit 1], .lit 1, .lit 2] w := by
+    cases h with
+    | call ha _ _ => exact ⟨_, ha⟩
+    | callShort ha _ => exact ⟨_, ha⟩
+  obtain ⟨w, ha⟩ := ha
+  cases ha with
+  | cons _ _ hr _ =>
+    cases hr with
+    | call hw _ hs =>
+      cases hw with
+      | cons he _ _ hn =>
+        cases hn
+        cases he
+        exact absurd hs (by decide)
+
+/-- 評価する所では、既定値の口だけが開いた `h 5` を既定値で埋める（R107）：`h 5` は 5。 -/
+example : Eval exP fr0 (.call 3 [.lit 5]) (some (.atom 5)) := by
+  have h := Eval.call (P := exP) (fr := fr0) (f := 3) (as := [.lit 5]) (w := [some (.atom 5)])
+    (sfr := [(.atom 5, .arg), (.atom 0, .dflt)]) (.cons (.lit 5) trivial (.lit 5) .nil) rfl
+    (.expr (.prim (.var _) (.var _) rfl))
+  exact h
+
+/-- 実引数の根では既定値で埋めない：実引数の根に置いた `h 5` は関数が残る（中が1項の括りの部分適用は
+関数のまま、R124）。 -/
+example : ¬ RootOk exP fr0 (.call 3 [.lit 5]) := by
+  intro hr
+  cases hr with
+  | call hw _ hc =>
+    cases hw with
+    | cons he _ _ hn =>
+      cases hn
+      cases he
+      exact absurd hc (by decide)
+
+/-- 既定値のある口に `!_` が来れば口を使う（R83）ので、実引数の根に置いた `h 5 (3 < 2)` は関数が
+残らない。 -/
+example : RootOk exP fr0 (.call 3 [.lit 5, .prim ltI (.lit 3) (.lit 2)]) :=
+  .call (w := [some (.atom 5), none])
+    (.cons (.lit 5) trivial (.lit 5) (.cons (.prim (.lit 3) (.lit 2) rfl) trivial (.prim _ _ _) .nil))
+    (by decide) rfl
+
+/-- `|` の左が値なら右を読まない：`1 | lp 0` は 1 で、右の `lp 0`（席に値を置いて自分を呼ぶ）の
+導出は要らない。 -/
+example : Eval exP fr0 (.or (.lit 1) (.call 2 [.lit 0])) (some (.atom 1)) :=
+  Eval.orS (Eval.lit 1)
+
+end EvalExamples
 
 end SignMath.Scope
