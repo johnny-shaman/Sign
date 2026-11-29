@@ -48,6 +48,15 @@ and `alpha1/docs/coproduct_spec.md`:
   `+ -` (14), `* / %` (15), `^` (16), and so on.
 - Adjacent terms resolve by leaf kind (§3.1): A A -> construct,
   L L -> compose, L A -> apply, A L -> the function is stacked (R47).
+- P1: tiers 1-9 (`:` `?` `;` `|` `&` `==` `!==` `,`) cut the sequence;
+  tiers 12-22 fold into the terms first — a tight operator combines
+  the last element with the next, reaching into an open function
+  chain for its last argument (`f x + 1 y` is f (x + 1) y).
+- Indented blocks (TABs) under a `:` / `?` header are function
+  bodies: plain rows, or branches `condition : value` with one
+  optional trailing default row; a branch can hold a nested block.
+  A bare row before or between branches is refused
+  (body-bare-row-between).
 - `:` names a definition; `=` is only a comparison. `_` is id, `!_` void.
 - Backquote lines are comments under the spec's look-ahead rule.
 
@@ -59,9 +68,10 @@ inc : [x ? x + 1]
 ```
 
 The output is the resolved tree, as in the spec's §1.3 notation.
-Outside the subset: evaluation (the value stage), holes (R16/R34/R46),
-`$`/`@` address semantics beyond leaf kinds, indented block bodies,
-enclosures `|…|`/`||…||`, and the notices. A runnable tour is in
+Outside the subset: holes (R16/R34/R46), `$`/`@` address semantics
+beyond leaf kinds, enclosures `|…|`/`||…||`, the spread-out `?`-row
+and parameter-block header forms, continuation lines, and the
+notices. A runnable tour is in
 `examples/demo-text.ts`.
 
 ## Value stage (`src/evaluate.ts`) — piece 1
@@ -84,15 +94,19 @@ sequences (2 or more values), and functions.
   the middle; Int `=` is `==`.
 - V7: `&` short-circuits; `|` and `;` remove void edges as units
   first, then read whole-function edges.
+- V8: block bodies — a branchless block is a procedure
+  (`l1 & … & ln`, stopping at a `!_` row); a block with branches
+  chooses the first branch whose condition holds and whose value is
+  not `!_`, with one optional default row.
 - V9: definitions evaluate once, on their own line or when first
   referenced; names resolve innermost-first.
 
 Outside this piece, refused by name as `interpret-not-yet` (V12):
 strings and chars, sequences inside brackets or as operator operands
 (the vessel piece), `$`/`@`/`#`/`'`/`~` semantics, ranges, bit
-operators, holes, defaults, `[<]`/`[>]` folds, indented bodies, and
-the resource rules of V10 beyond a plain nesting limit. A runnable
-tour is in `examples/demo-values.ts`.
+operators, holes, defaults, `[<]`/`[>]` folds, and the resource
+rules of V10 beyond a plain nesting limit. Runnable tours are in
+`examples/demo-values.ts` and `examples/demo-bodies.ts`.
 
 ## Run
 

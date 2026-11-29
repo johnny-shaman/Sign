@@ -90,3 +90,35 @@ test("unbalanced brackets are refused with the line number", () => {
     (error: unknown) => error instanceof SignSyntaxError && error.line === 2,
   );
 });
+
+test("an indented block under a `?` header is the lambda's body", () => {
+  const { definitions } = readProgram("pr : x ?\n\tx < 0 : 1\n\tx * 2");
+  const def = definitions.get("pr");
+  assert.equal(def?.kind, "L");
+  assert.equal(
+    printTree(def?.tree as never),
+    "(? [x] (block (branch (less x 0) 1) (mul x 2)))",
+  );
+});
+
+test("a branch can hold a nested block", () => {
+  const { definitions } = readProgram("s : x ?\n\tx < 0 :\n\t\t0 - 1\n\t1");
+  assert.equal(
+    printTree(definitions.get("s")?.tree as never),
+    "(? [x] (block (branch (less x 0) (block (sub 0 1))) 1))",
+  );
+});
+
+test("a bare row before or between branches is refused (body-bare-row-between)", () => {
+  assert.throws(
+    () => readProgram("f : x ?\n\tx + 1\n\tx < 0 : 1\n\t2"),
+    (error: unknown) => error instanceof SignSyntaxError && /body-bare-row-between/u.test(error.message),
+  );
+});
+
+test("an indented line without a header is refused", () => {
+  assert.throws(
+    () => readProgram("x : 5\n\t6"),
+    (error: unknown) => error instanceof SignSyntaxError,
+  );
+});

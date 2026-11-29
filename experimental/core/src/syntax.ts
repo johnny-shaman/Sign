@@ -58,13 +58,24 @@ export class SignSyntaxError extends Error {
 /** A: a value. L: a function. (The reader's two leaf kinds, §2.) */
 export type Kind = "A" | "L";
 
+/** One row of an indented block body (V8): a plain row, or a branch. */
+export type BlockRow =
+  | { readonly type: "row"; readonly line: number; readonly tree: Tree }
+  | { readonly type: "branch"; readonly line: number; readonly cond: Tree; readonly value: Tree | BlockBody };
+
+/** An indented block: a function body (V8). */
+export interface BlockBody {
+  readonly type: "block";
+  readonly rows: readonly BlockRow[];
+}
+
 export type Tree =
   | { readonly type: "literal"; readonly text: string }
   | { readonly type: "name"; readonly text: string }
   | { readonly type: "unit" }
   | { readonly type: "void" }
   | { readonly type: "bracket"; readonly inner: Tree }
-  | { readonly type: "lambda"; readonly params: readonly string[]; readonly body: Tree }
+  | { readonly type: "lambda"; readonly params: readonly string[]; readonly body: Tree | BlockBody }
   | { readonly type: "pointfree"; readonly op: string; readonly args: readonly Tree[]; readonly missing: "left" | "right" }
   | { readonly type: "infix"; readonly op: string; readonly opName: string; readonly left: Tree; readonly right: Tree }
   | { readonly type: "product"; readonly items: readonly Tree[] }
@@ -104,7 +115,7 @@ export function printTree(tree: Tree): string {
     case "bracket":
       return `[${printTree(tree.inner)}]`;
     case "lambda":
-      return `(? [${tree.params.join(" ")}] ${printTree(tree.body)})`;
+      return `(? [${tree.params.join(" ")}] ${printBody(tree.body)})`;
     case "pointfree":
       // Printed without brackets: a point-free tree only appears as the
       // content of a bracket, which adds them.
@@ -130,6 +141,17 @@ export function printTree(tree: Tree): string {
       return `${tree.marks.join("")}${printTree(tree.core)}`;
     }
   }
+}
+
+/** Print a lambda body: a one-line tree, or an indented block. */
+export function printBody(body: Tree | BlockBody): string {
+  if (body.type !== "block") return printTree(body);
+  const rows = body.rows.map((row) =>
+    row.type === "row"
+      ? printTree(row.tree)
+      : `(branch ${printTree(row.cond)} ${printBody(row.value)})`,
+  );
+  return `(block ${rows.join(" ")})`;
 }
 
 // ---------------------------------------------------------------------------
@@ -414,93 +436,110 @@ function arityOf(tree: Tree, defs: ReadonlyMap<string, { tree: Tree; kind: Kind 
 // ---------------------------------------------------------------------------
 
 interface ChainStage {
-  tree: Tree;
+  /** The function term heading this stage. */
+  fn: Tree;
+  /** Argument elements fed so far, in order. */
+  fed: Tree[];
   arityLeft: number;
   arityInitial: number;
+  /** Set when an identity stage has passed its input through (R74). */
+  passed?: Tree;
 }
 
 interface StackEntry {
   /** A finished value, or an open function chain waiting for arguments. */
-  readonly tree: Tree;
+  tree: Tree;
   readonly kind: Kind;
   readonly chain?: ChainStage[];
 }
 
+function stageTree(stage: ChainStage): Tree {
+  if (stage.passed !== undefined) return stage.passed;
+  let tree = stage.fn;
+  for (const arg of stage.fed) tree = { type: "apply", fn: tree, arg };
+  return tree;
+}
+
+function entryTree(entry: StackEntry): Tree {
+  if (entry.chain === undefined) return entry.tree;
+  return entry.chain.length > 1
+    ? { type: "compose", stages: entry.chain.map(stageTree) }
+    : stageTree(entry.chain[0] as ChainStage);
+}
+
 function newStage(tree: Tree, defs: ReadonlyMap<string, { tree: Tree; kind: Kind }>): ChainStage {
   const arity = arityOf(tree, defs);
-  return { tree, arityLeft: arity, arityInitial: arity };
+  return { fn: tree, fed: [], arityLeft: arity, arityInitial: arity };
 }
 
 function feedChain(chain: ChainStage[], arg: Tree): StackEntry {
-  const stages = chain.map((s) => ({ ...s }));
+  const stages = chain.map((s) => ({ ...s, fed: [...s.fed] }));
   // An untouched composed function receives the value as a whole:
   // (apply (compose f g) x), the spec's §1.3 shape.
   if (
     stages.length > 1 &&
-    stages.every((s) => s.arityLeft === s.arityInitial) &&
+    stages.every((s) => s.arityLeft === s.arityInitial && s.fed.length === 0 && s.passed === undefined) &&
     (stages[0] as ChainStage).arityLeft === 1
   ) {
     return {
-      tree: { type: "apply", fn: { type: "compose", stages: stages.map((s) => s.tree) }, arg },
+      tree: { type: "apply", fn: { type: "compose", stages: stages.map(stageTree) }, arg },
       kind: "A",
     };
   }
   let incoming: Tree = arg;
   for (const stage of stages) {
     if (stage.arityLeft === 0) continue;
-    stage.tree =
-      stage.tree.type === "unit"
-        ? incoming // the identity disappears, passing its input on (R74)
-        : { type: "apply", fn: stage.tree, arg: incoming };
-    stage.arityLeft -= 1;
-    if (stage.arityLeft > 0) {
-      return { tree: { type: "compose", stages: stages.map((s) => s.tree) }, kind: "L", chain: stages };
+    if (stage.fn.type === "unit") {
+      stage.passed = incoming; // the identity disappears, passing its input on (R74)
+      stage.arityLeft = 0;
+    } else {
+      stage.fed.push(incoming);
+      stage.arityLeft -= 1;
     }
-    incoming = stage.tree;
+    if (stage.arityLeft > 0) {
+      const entry: StackEntry = { tree: stageTree(stage), kind: "L", chain: stages };
+      entry.tree = entryTree(entry);
+      return entry;
+    }
+    incoming = stageTree(stage);
   }
   return { tree: incoming, kind: "A" };
 }
 
-function foldCoproduct(terms: readonly Tree[], defs: ReadonlyMap<string, { tree: Tree; kind: Kind }>): Tree {
-  const stack: StackEntry[] = [];
-  for (const term of terms) {
-    const kind = kindOf(term, defs);
-    const top = stack[stack.length - 1];
-    if (kind === "L") {
-      if (top !== undefined && top.kind === "L" && top.chain !== undefined) {
-        // L L -> compose: the new function becomes the next stage (R40).
-        top.chain.push(newStage(term, defs));
-        stack[stack.length - 1] = {
-          tree: { type: "compose", stages: top.chain.map((s) => s.tree) },
-          kind: "L",
-          chain: top.chain,
-        };
-      } else {
-        // At the head, or stacked behind a value (A L: no reading, R47).
-        stack.push({
-          tree: term,
-          kind: "L",
-          chain: [newStage(term, defs)],
-        });
-      }
-      continue;
-    }
-    // term is a value.
+/** Feed one term into a coproduct stack (the §3.3 machine, one step). */
+function feedTerm(stack: StackEntry[], term: Tree, defs: ReadonlyMap<string, { tree: Tree; kind: Kind }>): void {
+  const kind = kindOf(term, defs);
+  const top = stack[stack.length - 1];
+  if (kind === "L") {
     if (top !== undefined && top.kind === "L" && top.chain !== undefined) {
-      stack[stack.length - 1] = feedChain(top.chain, term);
+      // L L -> compose: the new function becomes the next stage (R40).
+      top.chain.push(newStage(term, defs));
+      stack[stack.length - 1] = { tree: entryTree(top), kind: "L", chain: top.chain };
     } else {
-      stack.push({ tree: term, kind: "A" });
+      // At the head, or stacked behind a value (A L: no reading, R47).
+      stack.push({ tree: term, kind: "L", chain: [newStage(term, defs)] });
     }
+    return;
   }
-  if (stack.length === 0) throw new Error("empty sequence");
-  if (stack.length === 1) return (stack[0] as StackEntry).tree;
-  return { type: "construct", items: stack.map((e) => e.tree) };
+  // term is a value.
+  if (top !== undefined && top.kind === "L" && top.chain !== undefined) {
+    stack[stack.length - 1] = feedChain(top.chain, term);
+  } else {
+    stack.push({ tree: term, kind: "A" });
+  }
 }
 
-// ---------------------------------------------------------------------------
-// Expression parsing by operator tier. Items are the flat list; adjacency
-// is the coproduct (tier 11), sitting between `,` (9) and `~` (12).
-// ---------------------------------------------------------------------------
+function stackTree(stack: readonly StackEntry[]): Tree {
+  if (stack.length === 0) throw new Error("empty sequence");
+  if (stack.length === 1) return entryTree(stack[0] as StackEntry);
+  return { type: "construct", items: stack.map(entryTree) };
+}
+
+function foldCoproduct(terms: readonly Tree[], defs: ReadonlyMap<string, { tree: Tree; kind: Kind }>): Tree {
+  const stack: StackEntry[] = [];
+  for (const term of terms) feedTerm(stack, term, defs);
+  return stackTree(stack);
+}
 
 function parseExpressionItems(items: readonly Item[], line: number, defs: ReadonlyMap<string, { tree: Tree; kind: Kind }>): Tree {
   let pos = 0;
@@ -510,30 +549,123 @@ function parseExpressionItems(items: readonly Item[], line: number, defs: Readon
     return item !== undefined && item.role === "op" ? item.op : undefined;
   };
 
-  // Levels from loosest to tightest; coproduct is the implicit level.
-  const levels: readonly (readonly string[] | "coproduct")[] = [
-    ...INFIX_BY_TIER.slice(0, 7), // : ? ; | & == !== ,
-    "coproduct",
-    ...INFIX_BY_TIER.slice(7), // ~ comparisons + - * / % ^ ' @ << >> || ;; &&
-  ];
+  // P1: tiers 1-9 (`:` `?` `;` `|` `&` `==` `!==` `,`) cut the sequence;
+  // tiers 12-22 fold into the terms first (the segment parser below).
+  const LOOSE: readonly (readonly string[])[] = INFIX_BY_TIER.slice(0, 7);
+  const TIGHT: readonly (readonly string[])[] = INFIX_BY_TIER.slice(7);
+  const TIGHT_SET = new Set(TIGHT.flat());
+  const tierOf = (op: string): number => TIGHT.findIndex((ops) => ops.includes(op));
 
-  const parseLevel = (level: number): Tree => {
-    if (level >= levels.length) {
-      const item = items[pos];
-      if (item === undefined || item.role !== "term") {
+  const infix = (op: string, left: Tree, right: Tree): Tree => ({
+    type: "infix", op, opName: OP_NAME[op] as string, left, right,
+  });
+
+  /**
+   * Parse one segment: terms and tier 12-22 operators. Terms fold by
+   * the coproduct machine; a tight operator combines the last element
+   * with the next element — reaching into an open function chain to
+   * take its most recent argument (P1: `f x + 1 y` is f (x + 1) y).
+   */
+  const parseSegment = (): Tree => {
+    const values: Tree[] = [];
+    const ops: { op: string; tier: number }[] = [];
+    let machine: StackEntry[] = [];
+
+    const finishMachine = (): void => {
+      if (machine.length > 0) {
+        values.push(stackTree(machine));
+        machine = [];
+      }
+    };
+    const resolveOp = (): void => {
+      const { op } = ops.pop() as { op: string; tier: number };
+      const right = values.pop() as Tree;
+      const left = values.pop() as Tree;
+      values.push(infix(op, left, right));
+    };
+
+    // The right operand of an operator that reached into an open
+    // chain: one machine element, plus any tighter operators on it.
+    const parseDetached = (boundTier: number): Tree => {
+      const m: StackEntry[] = [];
+      let consumed = false;
+      while (peek()?.role === "term") {
+        feedTerm(m, (peek() as { tree: Tree }).tree, defs);
+        pos += 1;
+        consumed = true;
+        const top = m[m.length - 1] as StackEntry;
+        if (top.kind === "A") break; // the element is complete
+      }
+      if (!consumed) throw new SignSyntaxError(line, "an operator is missing its operand");
+      let left = stackTree(m);
+      for (;;) {
+        const item = peek();
+        if (item === undefined || item.role !== "op" || !TIGHT_SET.has(item.op)) break;
+        const tier = tierOf(item.op);
+        if (tier < boundTier || (tier === boundTier && !RIGHT_ASSOC.has(item.op))) break;
+        pos += 1;
+        const right = parseDetached(tier);
+        left = infix(item.op, left, right);
+      }
+      return left;
+    };
+
+    for (;;) {
+      const item = peek();
+      if (item === undefined) break;
+      if (item.role === "term") {
+        feedTerm(machine, item.tree, defs);
+        pos += 1;
+        continue;
+      }
+      const op = item.op;
+      if (!TIGHT_SET.has(op)) break; // a tier 1-9 operator: the segment ends
+      const tier = tierOf(op);
+
+      // Unwind: the operator takes the open chain's last fed argument
+      // as its left operand, and the result is fed back into the chain.
+      const top = machine[machine.length - 1];
+      if (top !== undefined && top.kind === "L" && top.chain !== undefined) {
+        const stage = top.chain.find((s) => s.arityLeft > 0);
+        if (stage !== undefined && stage.fed.length > 0) {
+          pos += 1;
+          const argLeft = stage.fed.pop() as Tree;
+          stage.arityLeft += 1;
+          const right = parseDetached(tier);
+          const combined = infix(op, argLeft, right);
+          machine[machine.length - 1] = feedChain(top.chain, combined);
+          continue;
+        }
+      }
+
+      finishMachine();
+      if (values.length === 0) {
         throw new SignSyntaxError(line, "an operator is missing its operand");
       }
-      pos += 1;
-      return item.tree;
-    }
-    const ops = levels[level] as readonly string[] | "coproduct";
-    if (ops === "coproduct") {
-      const terms: Tree[] = [parseLevel(level + 1)];
-      while (peek() !== undefined && peek()?.role === "term") {
-        terms.push(parseLevel(level + 1));
+      while (
+        ops.length > 0 &&
+        ((ops[ops.length - 1] as { tier: number }).tier > tier ||
+          ((ops[ops.length - 1] as { tier: number }).tier === tier && !RIGHT_ASSOC.has(op)))
+      ) {
+        resolveOp();
       }
-      return terms.length === 1 ? (terms[0] as Tree) : foldCoproduct(terms, defs);
+      ops.push({ op, tier });
+      pos += 1;
     }
+    finishMachine();
+    if (values.length === 0) {
+      throw new SignSyntaxError(line, "an operator is missing its operand");
+    }
+    while (ops.length > 0) resolveOp();
+    if (values.length !== 1) {
+      throw new SignSyntaxError(line, "could not read the whole line");
+    }
+    return values[0] as Tree;
+  };
+
+  const parseLevel = (level: number): Tree => {
+    if (level >= LOOSE.length) return parseSegment();
+    const ops = LOOSE[level] as readonly string[];
     let left = parseLevel(level + 1);
     for (;;) {
       const op = peekOp();
@@ -549,7 +681,7 @@ function parseExpressionItems(items: readonly Item[], line: number, defs: Readon
         // Definitions are handled at line level; inside an expression a
         // `:` reaching here is read as a plain infix node.
         const right = parseLevel(level);
-        left = { type: "infix", op, opName: OP_NAME[op] as string, left, right };
+        left = infix(op, left, right);
         continue;
       }
       const right = RIGHT_ASSOC.has(op) ? parseLevel(level) : parseLevel(level + 1);
@@ -560,7 +692,7 @@ function parseExpressionItems(items: readonly Item[], line: number, defs: Readon
         ];
         left = { type: "product", items: itemsOut };
       } else {
-        left = { type: "infix", op, opName: OP_NAME[op] as string, left, right };
+        left = infix(op, left, right);
       }
     }
   };
@@ -627,38 +759,159 @@ function isCommentLine(raw: string): boolean {
   return !(after === "@" || after === "~" || after === "!" || after === " ");
 }
 
+/**
+ * Split a block row at its top-level `:` (the branch colon, V8).
+ * Colons inside brackets or strings do not split. Returns undefined
+ * when the row has no top-level colon (a plain row).
+ */
+function splitBranch(text: string): { cond: string; value: string } | undefined {
+  let depth = 0;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i] as string;
+    if (ch === "`") {
+      const close = text.indexOf("`", i + 1);
+      i = close === -1 ? text.length : close;
+      continue;
+    }
+    if (ch === "\\") { i++; continue; }
+    if (ch === "[" || ch === "{" || ch === "(") depth++;
+    else if (ch === "]" || ch === "}" || ch === ")") depth--;
+    else if (ch === ":" && depth === 0) {
+      return { cond: text.slice(0, i).trim(), value: text.slice(i + 1).trim() };
+    }
+  }
+  return undefined;
+}
+
+/** Read a parameter list (`x`, `x y`, `(x y)`) into names. */
+function paramsOf(text: string, line: number, defs: ReadonlyMap<string, { tree: Tree; kind: Kind }>): string[] {
+  const expr = parseLineExpression(text.trim(), line, defs);
+  return collectParams(expr, line);
+}
+
+interface SrcLine {
+  readonly line: number;
+  readonly indent: number;
+  readonly text: string;
+  readonly skip: boolean;
+}
+
 export function readProgram(source: string): ReadResult {
   const definitions = new Map<string, { tree: Tree; kind: Kind }>();
   const lines: ReadLine[] = [];
   const rows: ReadRow[] = [];
-  const rawLines = source.split(/\r?\n/u);
 
-  rawLines.forEach((raw, index) => {
+  // Indentation is the leading whitespace run (alpha1 counts TABs;
+  // this subset accepts any consistent run and works by relative depth).
+  const src: SrcLine[] = source.split(/\r?\n/u).map((raw, index) => {
     const line = index + 1;
-    if (raw.trim() === "") return;
-    if (isCommentLine(raw)) return;
-    const text = raw.trim();
+    if (raw.trim() === "" || isCommentLine(raw)) {
+      return { line, indent: 0, text: "", skip: true };
+    }
+    const indent = (/^\s*/u.exec(raw)?.[0] ?? "").length;
+    return { line, indent, text: raw.trim(), skip: false };
+  });
+
+  /**
+   * Parse an indented block starting at index `start`, under a header
+   * whose indent is `parentIndent`. A block sits right of an operator
+   * (`:` or `?`); rows are plain rows or branches (V8).
+   */
+  const parseBlock = (start: number, parentIndent: number): { body: BlockBody; next: number } => {
+    const blockRows: BlockRow[] = [];
+    let blockIndent = -1;
+    let i = start;
+    while (i < src.length) {
+      const L = src[i] as SrcLine;
+      if (L.skip) { i++; continue; }
+      if (L.indent <= parentIndent) break;
+      if (blockIndent === -1) blockIndent = L.indent;
+      if (L.indent < blockIndent) break;
+      if (L.indent > blockIndent) {
+        throw new SignSyntaxError(L.line, "a deeper indent without an operator header (a block sits right of `:` or `?`)");
+      }
+      const split = splitBranch(L.text);
+      if (split === undefined) {
+        const tree = resolveBracket(parseLineExpression(L.text, L.line, definitions), L.line);
+        blockRows.push({ type: "row", line: L.line, tree });
+        i++;
+      } else {
+        const cond = resolveBracket(parseLineExpression(split.cond, L.line, definitions), L.line);
+        if (split.value === "") {
+          const nested = parseBlock(i + 1, blockIndent);
+          blockRows.push({ type: "branch", line: L.line, cond, value: nested.body });
+          i = nested.next;
+        } else if (/\?\s*$/u.test(split.value)) {
+          const params = paramsOf(split.value.slice(0, split.value.lastIndexOf("?")), L.line, definitions);
+          const nested = parseBlock(i + 1, blockIndent);
+          blockRows.push({ type: "branch", line: L.line, cond, value: { type: "lambda", params, body: nested.body } });
+          i = nested.next;
+        } else {
+          const value = resolveBracket(parseLineExpression(split.value, L.line, definitions), L.line);
+          blockRows.push({ type: "branch", line: L.line, cond, value });
+          i++;
+        }
+      }
+    }
+    if (blockRows.length === 0) {
+      throw new SignSyntaxError(src[start]?.line ?? 1, "an indented block was expected here");
+    }
+    // V8: a bare row before or between branches stops the file; one
+    // bare row at the very end is the default.
+    if (blockRows.some((r) => r.type === "branch")) {
+      blockRows.forEach((r, idx) => {
+        if (r.type === "row" && idx !== blockRows.length - 1) {
+          throw new SignSyntaxError(r.line, "body-bare-row-between: a bare row before or between branches");
+        }
+      });
+    }
+    return { body: { type: "block", rows: blockRows }, next: i };
+  };
+
+  let i = 0;
+  while (i < src.length) {
+    const L = src[i] as SrcLine;
+    if (L.skip) { i++; continue; }
+    if (L.indent !== 0) {
+      throw new SignSyntaxError(L.line, "an indented line without a header (a block sits right of `:` or `?`)");
+    }
+    const text = L.text;
+    const line = L.line;
 
     // A definition: a name, then `:` at the top level (tier 2).
     const defineMatch = /^([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(.*)$/u.exec(text);
     if (defineMatch !== null && !(defineMatch[2] as string).startsWith(":")) {
       const name = defineMatch[1] as string;
       const rhs = (defineMatch[2] as string).trim();
-      if (rhs === "") {
-        throw new SignSyntaxError(line, "a definition with an indented block is outside this reader's subset");
+      if (rhs === "" || /\?\s*$/u.test(rhs)) {
+        // A block-bodied definition: `name :` or `name : params ?`,
+        // with the body in the indented block below.
+        const params = rhs === "" ? [] : paramsOf(rhs.slice(0, rhs.lastIndexOf("?")), line, definitions);
+        definitions.set(name, { tree: { type: "lambda", params, body: { type: "unit" } }, kind: "L" });
+        const nested = parseBlock(i + 1, 0);
+        const tree: Tree = { type: "lambda", params, body: nested.body };
+        definitions.set(name, { tree, kind: "L" });
+        rows.push({ type: "define", line, text, name, tree, kind: "L" });
+        i = nested.next;
+        continue;
       }
+      // Pre-register so the right-hand side can refer to its own name
+      // (recursion) with kind L while it is being read.
+      definitions.set(name, { tree: { type: "unit" }, kind: "L" });
       const tree = resolveBracket(parseLineExpression(rhs, line, definitions), line);
       const kind = kindOf(tree, definitions);
       definitions.set(name, { tree, kind });
       rows.push({ type: "define", line, text, name, tree, kind });
-      return;
+      i++;
+      continue;
     }
 
     const tree = resolveBracket(parseLineExpression(text, line, definitions), line);
     const kind = kindOf(tree, definitions);
     lines.push({ line, text, tree, kind });
     rows.push({ type: "line", line, text, tree, kind });
-  });
+    i++;
+  }
 
   return { definitions, lines, rows };
 }

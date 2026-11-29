@@ -112,3 +112,44 @@ test("forms outside piece 1 are refused by name, not answered (V12)", () => {
   // `1 2 , 3 4`: sequence factors in a product — also the vessel piece.
   assert.equal(values[2]?.notYet !== undefined, true);
 });
+
+test("block bodies choose branches, with a default row (V8)", () => {
+  const src = "pr : x ?\n\tx < 0 : 1\n\tx * 2\npr 3\npr -5";
+  assert.deepEqual(lineValues(src), ["6", "1"]);
+});
+
+test("a procedure block stops at a !_ row and returns the last row (V8)", () => {
+  const src = "g : x ?\n\tx < 0\n\t99\ng -1\ng 5";
+  // x < 0 holds for -1 (the comparison gives its left side), so the
+  // procedure continues to 99; for 5 the first row is !_ and it stops.
+  assert.deepEqual(lineValues(src), ["99", "!_"]);
+});
+
+test("a branch whose value is !_ moves to the next branch (V8)", () => {
+  const src = "h : x ?\n\tx > 0 : 5 / (x - x)\n\t7\nh 1";
+  assert.deepEqual(lineValues(src), ["7"]);
+});
+
+test("nested blocks and recursion through a block body (V8, V9)", () => {
+  const src = [
+    "sign : x ?",
+    "\tx < 0 :",
+    "\t\t0 - 1",
+    "\tx == 0 : 0",
+    "\t1",
+    "sign -3",
+    "sign 0",
+    "sign 5",
+    "sum : n ?",
+    "\tn < 1 : 0",
+    "\tn + sum (n - 1)",
+    "sum 5",
+  ].join("\n");
+  assert.deepEqual(lineValues(src), ["-1", "0", "1", "15"]);
+});
+
+test("a tight operator folds into an open chain's last argument (P1)", () => {
+  // The spec's own example: f x + 1 y is f (x + 1) y.
+  const src = "f : [a b ? a * b]\nx : 2\ny : 3\nf x + 1 y";
+  assert.deepEqual(lineValues(src), ["9"]);
+});

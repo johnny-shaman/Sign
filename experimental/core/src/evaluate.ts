@@ -35,7 +35,7 @@
  * tail-call trampolining (a plain nesting limit stands in, V10).
  */
 
-import { readProgram, type Tree } from "./syntax.js";
+import { readProgram, type BlockBody, type Tree } from "./syntax.js";
 
 /** A form this piece of the value stage does not hold yet (V12). */
 export class SignNotYetError extends Error {
@@ -60,7 +60,7 @@ type FnValue =
   | {
       readonly kind: "lambda";
       readonly params: readonly string[];
-      readonly body: Tree;
+      readonly body: Tree | BlockBody;
       readonly env: Env | undefined;
       readonly bound: readonly Value[];
     }
@@ -273,6 +273,41 @@ class Evaluator {
       case "infix":
         return this.evalInfix(tree, env, line);
     }
+  }
+
+  /**
+   * A block body (V8). With no branches it is a procedure
+   * (`l1 & … & ln`): a `!_` row stops it, the last row's value is
+   * returned. With branches it chooses: the first branch whose
+   * condition holds and whose value is not `!_` wins; a trailing
+   * bare row is the default.
+   */
+  private evalBlock(body: BlockBody, env: Env | undefined): Value {
+    const rows = body.rows;
+    if (!rows.some((r) => r.type === "branch")) {
+      let result: Value = VOID;
+      for (const row of rows) {
+        if (row.type !== "row") continue;
+        const value = this.atSite(this.eval(row.tree, env, row.line), true);
+        if (value.type === "void") return VOID;
+        result = value;
+      }
+      return result;
+    }
+    for (const row of rows) {
+      if (row.type === "row") {
+        // The default row (validated to be last by the reader).
+        return this.eval(row.tree, env, row.line);
+      }
+      const cond = this.atSite(this.eval(row.cond, env, row.line), true);
+      if (cond.type === "void") continue;
+      const value = row.value.type === "block"
+        ? this.evalBlock(row.value, env)
+        : this.eval(row.value, env, row.line);
+      if (value.type === "void") continue; // a !_ branch value moves to the next branch
+      return value;
+    }
+    return VOID;
   }
 
   private pointfreeValue(
@@ -501,7 +536,10 @@ class Evaluator {
         }
         const vars = new Map<string, Value>();
         f.params.forEach((param, i) => vars.set(param, bound[i] as Value));
-        return this.eval(f.body, { vars, parent: f.env }, line);
+        const callEnv: Env = { vars, parent: f.env };
+        return f.body.type === "block"
+          ? this.evalBlock(f.body, callEnv)
+          : this.eval(f.body, callEnv, line);
       }
     }
   }
@@ -531,7 +569,9 @@ class Evaluator {
         },
       };
     }
-    const result = this.eval(f.body, { vars, parent: f.env }, line);
+    const result = f.body.type === "block"
+      ? this.evalBlock(f.body, { vars, parent: f.env })
+      : this.eval(f.body, { vars, parent: f.env }, line);
     const rest = items.slice(f.params.length);
     if (rest.length === 0) return result;
     // Surplus arguments stack behind the answer (R35).
