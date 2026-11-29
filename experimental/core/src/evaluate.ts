@@ -27,12 +27,16 @@
  * - V9 definitions: evaluated once, on their own line or when first
  *   referenced; names resolve innermost-first.
  *
+ * The vessel is in: a bracket of values is one sequence value, the
+ * product keeps its dimensions (V4.4), `==` compares deeply (V6),
+ * and sequences pass through mouths (spread over a plain function,
+ * whole into one mouth, across composition stages).
+ *
  * Not in this piece (refused by name, V12 — never silently answered):
- * strings/chars, sequences inside brackets or as operator operands
- * (the vessel piece), `$`/`@`/`#`/`'`/`~` address and mark semantics,
+ * strings/chars, `$`/`@`/`#`/`'`/`~` address and mark semantics,
  * ranges, bit operators, `!=`/`!==`, defaults, point-free
- * `[<]`/`[>]` folds, indented bodies, resource work limits and
- * tail-call trampolining (a plain nesting limit stands in, V10).
+ * `[<]`/`[>]` folds, resource work limits and tail-call
+ * trampolining (a plain nesting limit stands in, V10).
  */
 
 import { readProgram, type BlockBody, type Tree } from "./syntax.js";
@@ -86,7 +90,9 @@ export function printValue(value: Value): string {
     case "void":
       return "!_";
     case "seq":
-      return value.items.map(printValue).join(" ");
+      return value.items
+        .map((item) => (item.type === "seq" ? `[${printValue(item)}]` : printValue(item)))
+        .join(" ");
     case "fn":
       return "<function>";
   }
@@ -216,7 +222,14 @@ class Evaluator {
       case "bracket": {
         const inner = tree.inner;
         if (inner.type === "construct") {
-          throw new SignNotYetError(line, "a bracket of 2 or more values is the vessel piece (V12)");
+          const items: Value[] = [];
+          for (const item of inner.items) {
+            const value = this.eval(item, env, line);
+            if (value.type !== "void") items.push(value);
+          }
+          if (items.length === 0) return VOID; // a length-0 flow is !_ (R84)
+          if (items.length === 1) return items[0] as Value;
+          return { type: "seq", items };
         }
         return this.eval(inner, env, line); // [x] ≅ x; the interior is not an evaluation site
       }
@@ -236,7 +249,7 @@ class Evaluator {
           if (value.type === "fn" && items.some((v) => v.type !== "fn")) {
             continue; // a function stacked on values is !_ and disappears (V4)
           }
-          if (value.type === "seq") items.push(...value.items);
+          if (value.type === "seq" && item.type !== "bracket") items.push(...value.items);
           else items.push(value);
         }
         const live = items.filter((v) => v.type !== "void");
@@ -354,7 +367,7 @@ class Evaluator {
       const value = this.eval(core, env, line);
       if (value.type === "void") return VOID;
       if (value.type === "fn") return VOID; // an operator straight on a function: no solution (R87)
-      if (value.type !== "int") throw new SignNotYetError(line, "negation of a sequence (V12)");
+      if (value.type !== "int") throw new SignNotYetError(line, "negation of a sequence (no reading; V6)");
       return this.int(line, -value.value);
     }
     throw new SignNotYetError(line, `marks ${marks} ($, @, ~, ! … are V12)`);
@@ -374,9 +387,8 @@ class Evaluator {
     const values = factors.filter((f) => f.type !== "fn");
     if (values.length === 0) return VOID;
     if (values.length === 1) return values[0] as Value;
-    for (const v of values) {
-      if (v.type === "seq") throw new SignNotYetError(line, "a sequence as a product factor (V12)");
-    }
+    // A factor of 2+ values is one element: `1 2 , 3 4` is two rows,
+    // the same value as `[1 2] , [3 4]` (V4, 段を保つ).
     return { type: "seq", items: values };
   }
 
@@ -421,10 +433,16 @@ class Evaluator {
       const l = this.atSite(this.eval(left, env, line), true);
       const r = this.atSite(this.eval(right, env, line), true);
       if (l.type === "void" || r.type === "void") return VOID;
+      if (op === "==") return this.deepEqual(l, r) ? l : VOID; // deep comparison (V6)
       if (l.type !== "int" || r.type !== "int") {
-        throw new SignNotYetError(line, "comparison over non-Int (sequences are the vessel piece, V12)");
+        throw new SignNotYetError(
+          line,
+          op === "="
+            ? "`=` over a sequence (V12; `==` compares deeply)"
+            : "an ordering comparison over a sequence has no reading (V6)",
+        );
       }
-      if (op === "=" || op === "==") return l.value === r.value ? l : VOID;
+      if (op === "=") return l.value === r.value ? l : VOID;
       return this.compare(op, l.value, r.value) ? l : VOID;
     }
 
@@ -435,6 +453,20 @@ class Evaluator {
     }
 
     throw new SignNotYetError(line, `operator ${op} (bit operators, !=, !==, ~ … are V12)`);
+  }
+
+  /** Deep equality for `==` (V6): Ints by value, sequences
+   *  element by element, functions only as the same closure. */
+  private deepEqual(a: Value, b: Value): boolean {
+    if (a.type === "int" && b.type === "int") return a.value === b.value;
+    if (a.type === "seq" && b.type === "seq") {
+      return (
+        a.items.length === b.items.length &&
+        a.items.every((item, i) => this.deepEqual(item, b.items[i] as Value))
+      );
+    }
+    if (a.type === "fn" && b.type === "fn") return a === b;
+    return false;
   }
 
   private compare(op: string, a: bigint, b: bigint): boolean {
@@ -451,7 +483,7 @@ class Evaluator {
     if (l.type === "void") return r.type === "fn" ? VOID : r; // !_ is the unit on both sides (V5)
     if (r.type === "void") return l.type === "fn" ? VOID : l;
     if (l.type !== "int" || r.type !== "int") {
-      throw new SignNotYetError(line, "arithmetic over a sequence or function (V12)");
+      throw new SignNotYetError(line, "arithmetic over a sequence or function (computation over a sequence is by folds and maps, R31)");
     }
     const a = l.value;
     const b = r.value;

@@ -79,6 +79,16 @@ at the last mouth (R46) and is refused as G7 otherwise. In this
 subset `[a b c] ?` reads as three bare parameters, so its holes
 are R16 holes (alpha1's bracket-function G5 does not arise).
 
+The vessel is in: `[1 2 3]` is one sequence value (computed `!_`
+elements drop); the product keeps its dimensions, so `1 2 , 3 4`
+and `[1 2] , [3 4]` are the same two-row value (printed with the
+rows bracketed); `==` compares sequences deeply; a sequence fed
+to a plain function spreads over its mouths, one mouth takes it
+whole, and a sequence returned by one composition stage feeds the
+next stage's mouths. Infix arithmetic and ordering over a sequence
+have no reading (computation over a sequence is by folds and
+maps, R31); `=` over a sequence stays refused, as in alpha1.
+
 Outside the subset: `$`/`@` address semantics
 beyond leaf kinds, enclosures `|…|`/`||…||`, the spread-out `?`-row
 and parameter-block header forms, continuation lines, and the
@@ -114,7 +124,7 @@ sequences (2 or more values), and functions.
 
 Outside this piece, refused by name as `interpret-not-yet` (V12):
 strings and chars, sequences inside brackets or as operator operands
-(the vessel piece), `$`/`@`/`#`/`'`/`~` semantics, ranges, bit
+`$`/`@`/`#`/`'`/`~` semantics, ranges, bit
 operators, defaults, `[<]`/`[>]` folds, and the resource
 rules of V10 beyond a plain nesting limit. Runnable tours are in
 `examples/demo-values.ts` and `examples/demo-bodies.ts`.

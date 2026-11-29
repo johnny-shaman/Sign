@@ -105,12 +105,11 @@ test("partial application and surplus stacking (R35)", () => {
   assert.deepEqual(lineValues(src), ["3", "!_", "1 2 3"]);
 });
 
-test("forms outside piece 1 are refused by name, not answered (V12)", () => {
-  const { values } = evaluateProgram("x : -353.15134\ns : `hello`\n1 2 , 3 4");
+test("forms outside the subset are refused by name, not answered (V12)", () => {
+  const { values } = evaluateProgram("x : -353.15134\ns : `hello`\n1 ~ 5");
   assert.equal(values[0]?.notYet !== undefined, true); // Float literal
   assert.equal(values[1]?.notYet !== undefined, true); // string
-  // `1 2 , 3 4`: sequence factors in a product — also the vessel piece.
-  assert.equal(values[2]?.notYet !== undefined, true);
+  assert.equal(values[2]?.notYet !== undefined, true); // range
 });
 
 test("block bodies choose branches, with a default row (V8)", () => {
@@ -179,4 +178,36 @@ test("a hole with unfilled mouths takes the rest as parameters (R34, k < n)", ()
 test("identity readings around holes: R46 composition and R69 trailing `_`", () => {
   const src = "inc : [x ? x + 1]\ninc _ inc 5\ninc 5 _";
   assert.deepEqual(lineValues(src), ["7", "6"]);
+});
+
+test("a bracket of values is a vessel; its elements drop computed !_ (器, V3)", () => {
+  const src = "vs : [1 2 3]\nvs\n[1 (3 < 2) 3]";
+  assert.deepEqual(lineValues(src), ["1 2 3", "1 3"]);
+});
+
+test("the product keeps its dimensions: a side of 2+ values is one element (V4)", () => {
+  const src = "1 2 , 3 4\n[1 2] , [3 4]\n1 , 2 3\n1 , 2 , 3";
+  // The written form and the bracketed form are the same value.
+  assert.deepEqual(lineValues(src), ["[1 2] [3 4]", "[1 2] [3 4]", "1 [2 3]", "1 2 3"]);
+});
+
+test("`==` compares sequences deeply (V6)", () => {
+  const src = "[1 2] == [1 2]\n[1 2] == [1 3]\n1 2 , 3 4 == [1 2] , [3 4]";
+  assert.deepEqual(lineValues(src), ["1 2", "!_", "[1 2] [3 4]"]);
+});
+
+test("sequences pass through mouths: spread, whole, and across composition", () => {
+  const src = [
+    "sub : [a b ? a - b]",
+    "sub [10 3]", // a vessel spreads over a plain function's mouths
+    "one : [s ? s]",
+    "one [1 2 3]", // one mouth takes the vessel whole
+    "mk : [x ? x x]",
+    "mk sub 10", // a returned sequence feeds the next stage's mouths
+  ].join("\n");
+  assert.deepEqual(lineValues(src), ["7", "1 2 3", "0"]);
+});
+
+test("folds compute over a vessel (R31)", () => {
+  assert.deepEqual(lineValues("[+] [1 2 3]"), ["6"]);
 });
