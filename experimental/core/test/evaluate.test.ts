@@ -153,3 +153,30 @@ test("a tight operator folds into an open chain's last argument (P1)", () => {
   const src = "f : [a b ? a * b]\nx : 2\ny : 3\nf x + 1 y";
   assert.deepEqual(lineValues(src), ["9"]);
 });
+
+test("holes make functions: first, last, and only argument (R16)", () => {
+  const src = [
+    "sub : [a b ? a - b]",
+    "h : sub _ 3",
+    "h 10",
+    "g : sub 10 _",
+    "g 3",
+  ].join("\n");
+  assert.deepEqual(lineValues(src), ["7", "7"]);
+});
+
+test("surplus arguments fill holes from the front (R34, k > n)", () => {
+  const src = "sub : [a b ? a - b]\nsub _ 3 10\nw : sub _ _ 3\nw 10";
+  // sub _ 3 10 is sub 10 3; w is sub 3 _, so w 10 is 3 - 10.
+  assert.deepEqual(lineValues(src), ["7", "-7"]);
+});
+
+test("a hole with unfilled mouths takes the rest as parameters (R34, k < n)", () => {
+  const src = "sub : [a b ? a - b]\np : sub _\np 10 3";
+  assert.deepEqual(lineValues(src), ["7"]);
+});
+
+test("identity readings around holes: R46 composition and R69 trailing `_`", () => {
+  const src = "inc : [x ? x + 1]\ninc _ inc 5\ninc 5 _";
+  assert.deepEqual(lineValues(src), ["7", "6"]);
+});

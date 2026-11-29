@@ -37,13 +37,19 @@
  * The output is the resolved tree, printed in the spec's notation:
  * (construct …), (compose …), (apply …), (product …).
  *
- * Deliberately outside this subset (the full spec decides them in the
- * value stage or in rules this reader does not implement yet):
- * evaluation of the tree, holes (`_` inside an open mouth, R16/R34/R46),
- * `$`/`@` address semantics beyond leaf kinds, indented blocks as
- * procedure bodies, `|…|`/`||…||` enclosures, and the notices (知らせ).
- * Lines using them are either read in the simple way documented above
- * or refused with a line number.
+ * Holes are read here (R16/R34/R46, §3.5): a bare `_` fed into a
+ * plain function's mouth is recorded and rewritten as a lambda with
+ * generated names ($p0, ...); surplus values fill holes (R34);
+ * a hole the rules cannot read is refused as G7. Indented blocks
+ * under a `:` / `?` header are bodies (V8).
+ *
+ * Deliberately outside this subset (the full spec decides them in
+ * the value stage or in rules this reader does not implement yet):
+ * evaluation of the tree, `$`/`@` address semantics beyond leaf
+ * kinds, `|…|`/`||…||` enclosures, the spread-out `?`-row and
+ * parameter-block header forms, and the notices (知らせ).
+ * Lines using them are either read in the simple way documented
+ * above or refused with a line number.
  */
 
 export class SignSyntaxError extends Error {
@@ -430,6 +436,33 @@ function arityOf(tree: Tree, defs: ReadonlyMap<string, { tree: Tree; kind: Kind 
   return 1;
 }
 
+/**
+ * The arity of a plain function (素の関数, §3.4): a lambda, a name
+ * resolving to one, a bracket around one, or a partial application of
+ * one. Anything else (point-free forms, compositions, products) is
+ * not a plain head and cannot take holes (R16). Undefined when the
+ * tree is not a plain function.
+ */
+function plainArity(tree: Tree, defs: ReadonlyMap<string, { tree: Tree; kind: Kind }>, seen: ReadonlySet<string> = new Set()): number | undefined {
+  switch (tree.type) {
+    case "lambda":
+      return tree.params.length;
+    case "bracket":
+      return plainArity(tree.inner, defs, seen);
+    case "name": {
+      if (seen.has(tree.text)) return undefined;
+      const def = defs.get(tree.text);
+      return def === undefined ? undefined : plainArity(def.tree, defs, new Set([...seen, tree.text]));
+    }
+    case "apply": {
+      const head = plainArity(tree.fn, defs, seen);
+      return head !== undefined && head >= 1 ? head - 1 : undefined;
+    }
+    default:
+      return undefined;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Coproduct resolution (§3.1 / §3.3, subset): fold a flat sequence of
 // terms left to right over a stack.
@@ -444,6 +477,9 @@ interface ChainStage {
   arityInitial: number;
   /** Set when an identity stage has passed its input through (R74). */
   passed?: Tree;
+  /** Hole arguments: fed index -> the stage's arityLeft when the hole
+   *  arrived (R16/R34 holes; R46 decides by that count). */
+  holeAt: Map<number, number>;
 }
 
 interface StackEntry {
@@ -469,11 +505,11 @@ function entryTree(entry: StackEntry): Tree {
 
 function newStage(tree: Tree, defs: ReadonlyMap<string, { tree: Tree; kind: Kind }>): ChainStage {
   const arity = arityOf(tree, defs);
-  return { fn: tree, fed: [], arityLeft: arity, arityInitial: arity };
+  return { fn: tree, fed: [], arityLeft: arity, arityInitial: arity, holeAt: new Map() };
 }
 
-function feedChain(chain: ChainStage[], arg: Tree): StackEntry {
-  const stages = chain.map((s) => ({ ...s, fed: [...s.fed] }));
+function feedChain(chain: ChainStage[], arg: Tree, hole = false): StackEntry {
+  const stages = chain.map((s) => ({ ...s, fed: [...s.fed], holeAt: new Map(s.holeAt) }));
   // An untouched composed function receives the value as a whole:
   // (apply (compose f g) x), the spec's §1.3 shape.
   if (
@@ -493,6 +529,7 @@ function feedChain(chain: ChainStage[], arg: Tree): StackEntry {
       stage.passed = incoming; // the identity disappears, passing its input on (R74)
       stage.arityLeft = 0;
     } else {
+      if (hole) stage.holeAt.set(stage.fed.length, stage.arityLeft);
       stage.fed.push(incoming);
       stage.arityLeft -= 1;
     }
@@ -503,14 +540,56 @@ function feedChain(chain: ChainStage[], arg: Tree): StackEntry {
     }
     incoming = stageTree(stage);
   }
-  return { tree: incoming, kind: "A" };
+  // A closed chain keeps its stages when a stage carries holes, so
+  // the finalizer can still rewrite them (R16/R34) or convert them
+  // (R46); the entry is a value either way.
+  return stages.some((s) => s.holeAt.size > 0)
+    ? { tree: incoming, kind: "A", chain: stages }
+    : { tree: incoming, kind: "A" };
 }
 
 /** Feed one term into a coproduct stack (the §3.3 machine, one step). */
-function feedTerm(stack: StackEntry[], term: Tree, defs: ReadonlyMap<string, { tree: Tree; kind: Kind }>): void {
-  const kind = kindOf(term, defs);
+function feedTerm(stack: StackEntry[], term: Tree, defs: ReadonlyMap<string, { tree: Tree; kind: Kind }>, line: number): void {
   const top = stack[stack.length - 1];
+
+  // A bare `_` fed into a plain function's mouth is a hole (R16/R34):
+  // it is recorded as an argument, and rewritten at the end.
+  if (term.type === "unit" && top !== undefined && top.kind === "L" && top.chain !== undefined && top.chain.length === 1) {
+    const stage = top.chain[0] as ChainStage;
+    if (stage.arityLeft > 0 && stage.passed === undefined && plainArity(stage.fn, defs) !== undefined) {
+      stack[stack.length - 1] = feedChain(top.chain, term, true);
+      return;
+    }
+  }
+
+  const kind = kindOf(term, defs);
   if (kind === "L") {
+    // A function following a holed application: the hole rules no
+    // longer read the group (R16 needs every other term to be a
+    // value). The one convertible case is a hole that arrived at the
+    // last mouth, which is the identity composed in place (R46);
+    // anything else is G7.
+    if (top !== undefined && top.chain !== undefined && top.chain.length === 1 && (top.chain[0] as ChainStage).holeAt.size > 0) {
+      const stage = top.chain[0] as ChainStage;
+      const entries = [...stage.holeAt.entries()];
+      const convertible =
+        entries.length === 1 &&
+        entries.every(([idx, left]) => left === 1 && idx === stage.fed.length - 1);
+      if (!convertible) {
+        throw new SignSyntaxError(line, "G7: a `_` in a mouth the hole rules do not read (R46)");
+      }
+      const base: ChainStage = {
+        ...stage,
+        fed: stage.fed.slice(0, -1),
+        holeAt: new Map(),
+        arityLeft: stage.arityLeft + 1,
+      };
+      const chain: ChainStage[] = [base, newStage({ type: "unit" }, defs), newStage(term, defs)];
+      const entry: StackEntry = { tree: stageTree(base), kind: "L", chain };
+      entry.tree = entryTree(entry);
+      stack[stack.length - 1] = entry;
+      return;
+    }
     if (top !== undefined && top.kind === "L" && top.chain !== undefined) {
       // L L -> compose: the new function becomes the next stage (R40).
       top.chain.push(newStage(term, defs));
@@ -529,16 +608,56 @@ function feedTerm(stack: StackEntry[], term: Tree, defs: ReadonlyMap<string, { t
   }
 }
 
-function stackTree(stack: readonly StackEntry[]): Tree {
-  if (stack.length === 0) throw new Error("empty sequence");
-  if (stack.length === 1) return entryTree(stack[0] as StackEntry);
-  return { type: "construct", items: stack.map(entryTree) };
+/** Rewrite a holed plain-function stage as a lambda (R16/R34). */
+function rewriteHoleStage(stage: ChainStage, gen: () => string): Tree {
+  const params: string[] = [];
+  const fed: Tree[] = stage.fed.map((arg, idx) => {
+    if (!stage.holeAt.has(idx)) return arg;
+    const name = gen();
+    params.push(name);
+    return { type: "name", text: name } as Tree;
+  });
+  // Mouths never fed (k < n, R34) become parameters too. The spec
+  // receives them in one variadic bracket [~c]; this subset gives
+  // each its own generated name, which agrees on exact-count calls.
+  for (let r = 0; r < stage.arityLeft; r += 1) {
+    const name = gen();
+    params.push(name);
+    fed.push({ type: "name", text: name });
+  }
+  let body: Tree = stage.fn;
+  for (const arg of fed) body = { type: "apply", fn: body, arg };
+  return { type: "lambda", params, body };
 }
 
-function foldCoproduct(terms: readonly Tree[], defs: ReadonlyMap<string, { tree: Tree; kind: Kind }>): Tree {
-  const stack: StackEntry[] = [];
-  for (const term of terms) feedTerm(stack, term, defs);
-  return stackTree(stack);
+/** The final tree of one stack entry, with hole rewriting applied. */
+function finalizeEntry(entry: StackEntry, gen: () => string): Tree {
+  if (entry.chain === undefined || entry.chain.length !== 1) return entryTree(entry);
+  const stage = entry.chain[0] as ChainStage;
+  if (stage.holeAt.size === 0) return stageTree(stage);
+  return rewriteHoleStage(stage, gen);
+}
+
+function stackTree(stack: readonly StackEntry[], line: number, gen: () => string): Tree {
+  if (stack.length === 0) throw new Error("empty sequence");
+  const entries = [...stack];
+  // R34 (k > n): surplus values stacked after a holed application
+  // fill its holes from the front; what remains stays stacked.
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i] as StackEntry;
+    if (entry.chain === undefined || entry.chain.length !== 1) continue;
+    const stage = entry.chain[0] as ChainStage;
+    while (stage.holeAt.size > 0 && i + 1 < entries.length) {
+      const next = entries[i + 1] as StackEntry;
+      if (next.kind !== "A" || next.chain !== undefined) break;
+      const idx = Math.min(...stage.holeAt.keys());
+      stage.fed[idx] = entryTree(next);
+      stage.holeAt.delete(idx);
+      entries.splice(i + 1, 1);
+    }
+  }
+  if (entries.length === 1) return finalizeEntry(entries[0] as StackEntry, gen);
+  return { type: "construct", items: entries.map((e) => finalizeEntry(e, gen)) };
 }
 
 function parseExpressionItems(items: readonly Item[], line: number, defs: ReadonlyMap<string, { tree: Tree; kind: Kind }>): Tree {
@@ -560,6 +679,10 @@ function parseExpressionItems(items: readonly Item[], line: number, defs: Readon
     type: "infix", op, opName: OP_NAME[op] as string, left, right,
   });
 
+  // Generated names for hole rewrites (R16: $p0, $p1, ...).
+  let holeCount = 0;
+  const genHoleName = (): string => `$p${holeCount++}`;
+
   /**
    * Parse one segment: terms and tier 12-22 operators. Terms fold by
    * the coproduct machine; a tight operator combines the last element
@@ -573,7 +696,7 @@ function parseExpressionItems(items: readonly Item[], line: number, defs: Readon
 
     const finishMachine = (): void => {
       if (machine.length > 0) {
-        values.push(stackTree(machine));
+        values.push(stackTree(machine, line, genHoleName));
         machine = [];
       }
     };
@@ -590,14 +713,14 @@ function parseExpressionItems(items: readonly Item[], line: number, defs: Readon
       const m: StackEntry[] = [];
       let consumed = false;
       while (peek()?.role === "term") {
-        feedTerm(m, (peek() as { tree: Tree }).tree, defs);
+        feedTerm(m, (peek() as { tree: Tree }).tree, defs, line);
         pos += 1;
         consumed = true;
         const top = m[m.length - 1] as StackEntry;
         if (top.kind === "A") break; // the element is complete
       }
       if (!consumed) throw new SignSyntaxError(line, "an operator is missing its operand");
-      let left = stackTree(m);
+      let left = stackTree(m, line, genHoleName);
       for (;;) {
         const item = peek();
         if (item === undefined || item.role !== "op" || !TIGHT_SET.has(item.op)) break;
@@ -614,7 +737,7 @@ function parseExpressionItems(items: readonly Item[], line: number, defs: Readon
       const item = peek();
       if (item === undefined) break;
       if (item.role === "term") {
-        feedTerm(machine, item.tree, defs);
+        feedTerm(machine, item.tree, defs, line);
         pos += 1;
         continue;
       }
@@ -629,6 +752,7 @@ function parseExpressionItems(items: readonly Item[], line: number, defs: Readon
         const stage = top.chain.find((s) => s.arityLeft > 0);
         if (stage !== undefined && stage.fed.length > 0) {
           pos += 1;
+          stage.holeAt.delete(stage.fed.length - 1);
           const argLeft = stage.fed.pop() as Tree;
           stage.arityLeft += 1;
           const right = parseDetached(tier);

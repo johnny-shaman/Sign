@@ -122,3 +122,30 @@ test("an indented line without a header is refused", () => {
     (error: unknown) => error instanceof SignSyntaxError,
   );
 });
+
+test("a `_` in a plain function's mouth is a hole, rewritten as a lambda (R16)", () => {
+  const { definitions } = readProgram("sub : [a b ? a - b]\nh : sub _ 3");
+  assert.equal(definitions.get("h")?.kind, "L");
+  assert.equal(
+    printTree(definitions.get("h")?.tree as never),
+    "(? [$p0] (apply (apply sub $p0) 3))",
+  );
+});
+
+test("holes keep their positions, and unfilled mouths become parameters (R34, k < n)", () => {
+  const { definitions } = readProgram("sub : [a b ? a - b]\ng : sub 10 _\np : sub _");
+  assert.equal(printTree(definitions.get("g")?.tree as never), "(? [$p0] (apply (apply sub 10) $p0))");
+  assert.equal(printTree(definitions.get("p")?.tree as never), "(? [$p0 $p1] (apply (apply sub $p0) $p1))");
+});
+
+test("a hole followed by a function is G7 when it cannot convert (R46)", () => {
+  assert.throws(
+    () => readProgram("inc : [x ? x + 1]\nf2 : [a b ? a - b]\nf2 _ inc 5"),
+    (error: unknown) => error instanceof SignSyntaxError && /G7/u.test(error.message),
+  );
+});
+
+test("a hole at the last mouth followed by a function composes the identity (R46)", () => {
+  const { lines } = readProgram("inc : [x ? x + 1]\ninc _ inc");
+  assert.equal(printTree(lines[0]?.tree as never), "(compose inc _ inc)");
+});

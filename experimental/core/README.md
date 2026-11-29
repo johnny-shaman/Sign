@@ -68,7 +68,18 @@ inc : [x ? x + 1]
 ```
 
 The output is the resolved tree, as in the spec's §1.3 notation.
-Outside the subset: holes (R16/R34/R46), `$`/`@` address semantics
+Holes are read (§3.5): a bare `_` in a plain function's mouth
+becomes a lambda parameter with a generated name (`sub _ 3` is
+`(? [$p0] (apply (apply sub $p0) 3))` in this reader's nested-apply
+notation); surplus values fill holes from the front (R34, k > n);
+unfilled mouths become parameters (R34, k < n — the spec's one
+variadic bracket `[~c]` is approximated by one name per mouth);
+a hole followed by a function composes the identity when it sat
+at the last mouth (R46) and is refused as G7 otherwise. In this
+subset `[a b c] ?` reads as three bare parameters, so its holes
+are R16 holes (alpha1's bracket-function G5 does not arise).
+
+Outside the subset: `$`/`@` address semantics
 beyond leaf kinds, enclosures `|…|`/`||…||`, the spread-out `?`-row
 and parameter-block header forms, continuation lines, and the
 notices. A runnable tour is in
@@ -104,7 +115,7 @@ sequences (2 or more values), and functions.
 Outside this piece, refused by name as `interpret-not-yet` (V12):
 strings and chars, sequences inside brackets or as operator operands
 (the vessel piece), `$`/`@`/`#`/`'`/`~` semantics, ranges, bit
-operators, holes, defaults, `[<]`/`[>]` folds, and the resource
+operators, defaults, `[<]`/`[>]` folds, and the resource
 rules of V10 beyond a plain nesting limit. Runnable tours are in
 `examples/demo-values.ts` and `examples/demo-bodies.ts`.
 

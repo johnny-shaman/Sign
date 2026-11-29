@@ -30,7 +30,7 @@
  * Not in this piece (refused by name, V12 — never silently answered):
  * strings/chars, sequences inside brackets or as operator operands
  * (the vessel piece), `$`/`@`/`#`/`'`/`~` address and mark semantics,
- * ranges, bit operators, `!=`/`!==`, holes, defaults, point-free
+ * ranges, bit operators, `!=`/`!==`, defaults, point-free
  * `[<]`/`[>]` folds, indented bodies, resource work limits and
  * tail-call trampolining (a plain nesting limit stands in, V10).
  */
