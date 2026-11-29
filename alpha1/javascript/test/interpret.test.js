@@ -717,6 +717,9 @@ for (const F of ["inc", "add 1", "double"])
 same("計算の `!_` の後ろの id", [LZ, "i : _", "((lz 5) i | inc) 3"], [LZ, "((lz 5) double | inc) 3"]);
 same("計算の `!_` の後ろの id は 3", [LZ, "i : _", "((lz 5) i | inc) 3"], "3");
 for (const r of ["inc 3", "add 1 2", "double inc 5", "7 / 2", "add 1", "(3 < 2)"]) same("[x] ≅ x", `(${r})`, r);
+// 行を割って書いた1行の括りも括り1つ（`[x] ≅ x`）で、仮引数の名前1つの行でも欄にしない（欄の省略は2行以上の括りだけ、仕様 P2。value_spec V2、R）。
+same("[x] ≅ x・行を割った1行の括り", ["g : x ? [", "\tx", "]", "", "g 3"], ["g : x ? [x]", "g 3"]);
+same("[x] ≅ x・行を割った1行の括りの答え", ["g : x ? [", "\tx", "]", "", "g 3"], "3");
 const UNARY = ["inc", "double", "d"];
 for (const f of UNARY)
 	for (const g of UNARY)
