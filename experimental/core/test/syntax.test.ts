@@ -149,3 +149,17 @@ test("a hole at the last mouth followed by a function composes the identity (R46
   const { lines } = readProgram("inc : [x ? x + 1]\ninc _ inc");
   assert.equal(printTree(lines[0]?.tree as never), "(compose inc _ inc)");
 });
+
+test("a bracketed parameter is a pattern: one reference seat (R64)", () => {
+  const { definitions, lines } = readProgram("fp : [a b c] ? a\nfp 1 2");
+  assert.equal(printTree(definitions.get("fp")?.tree as never), "(? [[a b c]] a)");
+  // The whole row is the seat's one argument (alpha1's tree shape).
+  assert.equal(printTree(lines[0]?.tree as never), "(apply fp (construct 1 2))");
+});
+
+test("a bracket around a whole lambda stays a plain function", () => {
+  const { definitions } = readProgram("sub : [a b ? a - b]");
+  // The bracket stays in the tree as grouping; the lambda inside has
+  // bare parameters and no pattern.
+  assert.equal(printTree(definitions.get("sub")?.tree as never), "[(? [a b] (sub a b))]");
+});

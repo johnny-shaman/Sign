@@ -223,3 +223,27 @@ test("two vessels: the first fills the mouths, the second stacks as one element"
   ].join("\n");
   assert.deepEqual(lineValues(src), ["1 [3 4]", "3 4", "2 3"]);
 });
+
+test("a bracket function projects names from the front; a missing name is !_ (R64/R91)", () => {
+  assert.deepEqual(lineValues("fp : [a b c] ? a + b\nfp 1 2\nfp [1 2]"), ["3", "3"]);
+  assert.deepEqual(lineValues("fp : [a b c] ? c\nfp 1 2"), ["!_"]);
+});
+
+test("a spread name takes the rest as one List (R64)", () => {
+  assert.deepEqual(lineValues("wr : [x ~xs] ? xs\nwr 1 2 3"), ["2 3"]);
+});
+
+test("pattern depth mirrors value depth (R64)", () => {
+  const src = "np : [[a b] c] ? a + c\nnp [1 2] 9\nq : [[a b]] ? a - b\nq [[1 2]]";
+  assert.deepEqual(lineValues(src), ["10", "-1"]);
+});
+
+test("one bracket is one reference: [s] projects, a bare s takes the whole", () => {
+  const src = "one : [s] ? s\none [1 2 3]\nuno : s ? s\nuno [1 2 3]";
+  assert.deepEqual(lineValues(src), ["1", "1 2 3"]);
+});
+
+test("a bracket function can have a block body", () => {
+  const src = "fp : [a b] ?\n\ta + b\nfp 1 2";
+  assert.deepEqual(lineValues(src), ["3"]);
+});

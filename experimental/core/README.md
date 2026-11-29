@@ -75,9 +75,10 @@ notation); surplus values fill holes from the front (R34, k > n);
 unfilled mouths become parameters (R34, k < n — the spec's one
 variadic bracket `[~c]` is approximated by one name per mouth);
 a hole followed by a function composes the identity when it sat
-at the last mouth (R46) and is refused as G7 otherwise. In this
-subset `[a b c] ?` reads as three bare parameters, so its holes
-are R16 holes (alpha1's bracket-function G5 does not arise).
+at the last mouth (R46) and is refused as G7 otherwise. A bracket
+function's head is not a plain head, so its mouths take no R16
+holes (alpha1 refuses them as G5; this subset follows the generic
+R46 path instead).
 
 The vessel is in: `[1 2 3]` is one sequence value (computed `!_`
 elements drop); the product keeps its dimensions, so `1 2 , 3 4`
@@ -88,6 +89,17 @@ whole, and a sequence returned by one composition stage feeds the
 next stage's mouths. Infix arithmetic and ordering over a sequence
 have no reading (computation over a sequence is by folds and
 maps, R31); `=` over a sequence stays refused, as in alpha1.
+
+Bracket functions are in (R64): a parameter written with one
+bracket is one reference seat. The seat gathers the whole row
+into one argument (`fp 1 2` reads `(apply fp (construct 1 2))`,
+as in alpha1), and the pattern inside the bracket receives it:
+names project from the front (a missing name is `!_`), a trailing
+`~name` takes the rest as one List, and a nested bracket mirrors
+a nested vessel (`[[a b]]` against `[[1 2]]`). Field patterns
+belong to structures (§2) and are refused by name. Unlike
+alpha1, no per-shape instances are made (R24/R25): the body is
+read at each call with the projected names.
 
 Outside the subset: `$`/`@` address semantics
 beyond leaf kinds, enclosures `|…|`/`||…||`, the spread-out `?`-row

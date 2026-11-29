@@ -30,7 +30,9 @@
  * The vessel is in: a bracket of values is one sequence value, the
  * product keeps its dimensions (V4.4), `==` compares deeply (V6),
  * and sequences pass through mouths (spread over a plain function,
- * whole into one mouth, across composition stages).
+ * whole into one mouth, across composition stages). Bracket
+ * functions receive by pattern (R64): one seat, projections from
+ * the front, a spread name for the rest, nested brackets mirrored.
  *
  * Not in this piece (refused by name, V12 — never silently answered):
  * strings/chars, `$`/`@`/`#`/`'`/`~` address and mark semantics,
@@ -39,7 +41,7 @@
  * trampolining (a plain nesting limit stands in, V10).
  */
 
-import { readProgram, type BlockBody, type Tree } from "./syntax.js";
+import { readProgram, type BlockBody, type PatternElem, type Tree } from "./syntax.js";
 
 /** A form this piece of the value stage does not hold yet (V12). */
 export class SignNotYetError extends Error {
@@ -64,6 +66,7 @@ type FnValue =
   | {
       readonly kind: "lambda";
       readonly params: readonly string[];
+      readonly pattern?: readonly PatternElem[];
       readonly body: Tree | BlockBody;
       readonly env: Env | undefined;
       readonly bound: readonly Value[];
@@ -231,12 +234,27 @@ class Evaluator {
           if (items.length === 1) return items[0] as Value;
           return { type: "seq", items };
         }
-        return this.eval(inner, env, line); // [x] ≅ x; the interior is not an evaluation site
+        const single = this.eval(inner, env, line);
+        // [x] ≅ x for a plain single term, and a bracket around a
+        // function is grouping; but a bracket around a bracket is a
+        // vessel holding one vessel: [[1 2]] is a List of one List,
+        // so pattern depth mirrors value depth (R64).
+        if (inner.type === "bracket" && single.type !== "fn" && single.type !== "void") {
+          return { type: "seq", items: [single] };
+        }
+        return single; // the interior is not an evaluation site
       }
       case "lambda":
         return {
           type: "fn",
-          fn: { kind: "lambda", params: tree.params, body: tree.body, env, bound: [] },
+          fn: {
+            kind: "lambda",
+            params: tree.params,
+            ...(tree.pattern !== undefined ? { pattern: tree.pattern } : {}),
+            body: tree.body,
+            env,
+            bound: [],
+          },
         };
       case "pointfree":
         return this.pointfreeValue(tree, env, line, false);
@@ -560,6 +578,7 @@ class Evaluator {
         return this.compare(f.op, l.value, r.value) ? l : VOID;
       }
       case "lambda": {
+        if (f.pattern !== undefined) return this.applyPattern(f, arg, line);
         const bound = [...f.bound, arg];
         const remaining = f.params.length - bound.length;
         // A sequence argument feeds several mouths at once (R35).
@@ -577,6 +596,55 @@ class Evaluator {
           : this.eval(f.body, callEnv, line);
       }
     }
+  }
+
+  /**
+   * A bracket function receives one thing in its one seat and takes
+   * it apart by its pattern (R64): names project from the front and
+   * a missing name is !_ (R91), a spread name takes the rest as one
+   * List, and a nested bracket projects into a nested vessel.
+   */
+  private applyPattern(
+    f: Extract<FnValue, { kind: "lambda" }>,
+    arg: Value,
+    line: number,
+  ): Value {
+    const items = arg.type === "seq" ? arg.items : [arg];
+    const vars = new Map<string, Value>();
+    this.projectPattern(f.pattern as readonly PatternElem[], items, vars);
+    const callEnv: Env = { vars, parent: f.env };
+    return f.body.type === "block"
+      ? this.evalBlock(f.body, callEnv)
+      : this.eval(f.body, callEnv, line);
+  }
+
+  private projectPattern(
+    elems: readonly PatternElem[],
+    items: readonly Value[],
+    vars: Map<string, Value>,
+  ): void {
+    elems.forEach((elem, i) => {
+      switch (elem.type) {
+        case "name":
+          vars.set(elem.name, items[i] ?? VOID);
+          break;
+        case "spread": {
+          const rest = items.slice(i);
+          vars.set(
+            elem.name,
+            rest.length === 0 ? VOID : rest.length === 1 ? (rest[0] as Value) : { type: "seq", items: rest },
+          );
+          break;
+        }
+        case "bracket": {
+          const item = items[i];
+          const sub =
+            item === undefined ? [] : item.type === "seq" ? item.items : [item];
+          this.projectPattern(elem.elems, sub, vars);
+          break;
+        }
+      }
+    });
   }
 
   private applyLambdaSeq(
