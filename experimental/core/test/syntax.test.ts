@@ -1,124 +1,92 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { runProgram, SignSyntaxError } from "../src/syntax.js";
+import { printTree, readProgram, SignSyntaxError } from "../src/syntax.js";
 
-const PROGRAM = `
-# 小さな図式
-node a b c
-f = a -買う-> b
-g = b -届く-> c
-direct = a -手に入る-> c
-? f ; g == direct
-f ; g == direct
-? f ; g == direct
-`;
+function onlyTree(source: string): string {
+  const { lines } = readProgram(source);
+  assert.equal(lines.length, 1);
+  return printTree(lines[0]?.tree as never);
+}
 
-test("a written diagram: query before and after declaring equality", () => {
-  const { queries } = runProgram(PROGRAM);
-  assert.equal(queries.length, 2);
-  assert.equal(queries[0]?.kind, "equality");
-  assert.equal(queries[1]?.kind, "equality");
-  if (queries[0]?.kind === "equality" && queries[1]?.kind === "equality") {
-    assert.equal(queries[0].equal, false);
-    assert.equal(queries[1].equal, true);
-  }
+test("space is the coproduct: values construct (A A -> construct)", () => {
+  assert.equal(onlyTree("1 2 3"), "(construct 1 2 3)");
 });
 
-test("writing the same arrow again refers to the same arrow (interning)", () => {
-  const { core } = runProgram(`
-node a b
-a -買う-> b
-a -買う-> b
-`);
-  assert.equal(core.arrows().length, 1);
+test("function then value applies (L A -> apply): [+ 3] 4", () => {
+  assert.equal(onlyTree("[+ 3] 4"), "(apply [+ 3] 4)");
 });
 
-test("verb + object in brackets is one arrow, distinct from the bare verb", () => {
-  const { core } = runProgram(`
-node a b
-a -[+]-> b
-a -[+ 2]-> b
-`);
-  assert.equal(core.arrows().length, 2);
-  assert.equal(core.arrows()[1]?.verb.object, "2");
-});
-
-test("inline arrows compose in one expression", () => {
-  const { queries } = runProgram(`
-node a b c
-? a -買う-> b ; b -届く-> c == a -手に入る-> c
-`);
-  assert.equal(queries[0]?.kind, "equality");
-  if (queries[0]?.kind === "equality") assert.equal(queries[0].equal, false);
-});
-
-test("_ is identity, read from its neighbour", () => {
-  const { queries } = runProgram(`
-node a b
-f = a -買う-> b
-? _ ; f == f
-? f ; _ == f
-`);
-  for (const q of queries) {
-    if (q.kind === "equality") assert.equal(q.equal, true);
-  }
-  assert.equal(queries.length, 2);
-});
-
-test("yoneda query reads an identifier from its arrows", () => {
-  const { queries } = runProgram(`
-node a b c
-a -買う-> b
-c -頼む-> b
-b -届く-> c
-? yoneda b
-`);
-  const q = queries[0];
-  assert.equal(q?.kind, "yoneda");
-  if (q?.kind === "yoneda") {
-    assert.deepEqual(
-      q.profile.incoming.map((x) => x.verb.head),
-      ["買う", "頼む"],
-    );
-    assert.deepEqual(
-      q.profile.outgoing.map((x) => x.verb.head),
-      ["届く"],
-    );
-  }
-});
-
-test("unknown identifier name is refused with its line number", () => {
-  assert.throws(
-    () =>
-      runProgram(`
-node a
-a -買う-> z
-`),
-    (error: unknown) => error instanceof SignSyntaxError && error.line === 3,
+test("functions compose, then the value flows in: [+ 2] [* 3] 5", () => {
+  assert.equal(
+    onlyTree("[+ 2] [* 3] 5"),
+    "(apply (compose [+ 2] [* 3]) 5)",
   );
 });
 
-test("mismatched composition in text is refused with its line number", () => {
-  assert.throws(
-    () =>
-      runProgram(`
-node a b c
-f = a -買う-> b
-g = c -届く-> a
-? f ; g == f
-`),
-    (error: unknown) => error instanceof SignSyntaxError && error.line === 5,
+test("point-free composition of bare operators: [+] [^ 2]", () => {
+  assert.equal(onlyTree("[+] [^ 2]"), "(compose [+] [^ 2])");
+});
+
+test("comma is the product, looser than the coproduct", () => {
+  assert.equal(onlyTree("1 2 , 3 4"), "(product (construct 1 2) (construct 3 4))");
+  assert.equal(onlyTree("1, 2, 3"), "(product 1 2 3)");
+});
+
+test("`:` names a definition; the name takes the definition's kind", () => {
+  const { definitions, lines } = readProgram(`
+x : -353.15134
+inc : [x ? x + 1]
+inc 5
+`);
+  assert.equal(definitions.get("x")?.kind, "A");
+  assert.equal(definitions.get("inc")?.kind, "L");
+  assert.equal(lines.length, 1);
+  assert.equal(printTree(lines[0]?.tree as never), "(apply inc 5)");
+});
+
+test("a lambda bracket is a function; its body folds infix by tier", () => {
+  const { definitions } = readProgram("sq : [x y ? x ^ 2 + 2 * x * y + y ^ 2]");
+  const def = definitions.get("sq");
+  assert.equal(def?.kind, "L");
+  assert.equal(
+    printTree(def?.tree as never),
+    "[(? [x y] (add (add (pow x 2) (mul (mul 2 x) y)) (pow y 2)))]",
   );
 });
 
-test("comments and blank lines are ignored; names keep core ids opaque", () => {
-  const { nodes, core } = runProgram(`
-# comment
+test("`=` is a comparison, never an assignment", () => {
+  assert.equal(onlyTree("[x = 4] = [x == 4 & x]"), "(assign_equal [(assign_equal x 4)] [(and (equal x 4) x)])");
+});
 
-node a b   # trailing comment
-a -買う-> b
-`);
-  assert.equal(core.arrows().length, 1);
-  assert.equal(typeof nodes.get("a"), "string");
+test("`_` alone is the identity and disappears by the unit law", () => {
+  assert.equal(onlyTree("_ 1 2 3"), "(construct 1 2 3)");
+  assert.equal(onlyTree("_"), "_");
+});
+
+test("a value then a function stacks the function behind (A L, R47)", () => {
+  assert.equal(onlyTree("5 [+ 1]"), "(construct 5 [+ 1])");
+  // …and a value after the stacked function is received by it.
+  assert.equal(onlyTree("5 [+ 1] 3"), "(construct 5 (apply [+ 1] 3))");
+});
+
+test("backquote lines are comments; strings are values", () => {
+  const { definitions, lines } = readProgram(
+    "`これはコメント`\n`閉じの直後が文字なのでコメント`\nHello : `Hello`\nHello",
+  );
+  assert.equal(definitions.get("Hello")?.kind, "A");
+  assert.equal(lines.length, 1);
+  assert.equal(printTree(lines[0]?.tree as never), "Hello");
+});
+
+test("empty brackets are a value (the empty vessel)", () => {
+  const { definitions } = readProgram("none : []");
+  assert.equal(definitions.get("none")?.kind, "A");
+});
+
+test("unbalanced brackets are refused with the line number", () => {
+  assert.throws(
+    () => readProgram("x : 1\n[+ 2"),
+    (error: unknown) => error instanceof SignSyntaxError && error.line === 2,
+  );
 });

@@ -33,29 +33,36 @@ Type checking is strict: `strict`, `noUncheckedIndexedAccess`,
 `tsconfig.json`. Compile-time negative tests live in
 `type-tests/typed.test-d.ts` (`@ts-expect-error` lines must not compile).
 
-## Syntax layer (`src/syntax.ts`)
+## Syntax layer (`src/syntax.ts`) — a spec-following reader
 
-A line-based notation over the core, so diagrams can be written as text.
-Names live only in this layer; the core still sees opaque ids. Writing the
-same arrow again refers to the same arrow (interning).
+This layer was rewritten to follow alpha1's own spec instead of an
+invented notation. It is a subset of the reading stage (読む段), built
+from `alpha1/javascript/sign.pegjs`, `alpha1/javascript/operator_table.js`
+and `alpha1/docs/coproduct_spec.md`:
+
+- A space is the coproduct operator itself (tier 11); a line is a flat
+  list of terms, built by tight attachment of prefix/core/postfix (R2).
+- Brackets `[…] {…} (…)` are one kind of term.
+- Infix operators fold by the operator table's tiers: `:` define (2),
+  `?` lambda (3), `,` product (9), coproduct (11), comparisons (13),
+  `+ -` (14), `* / %` (15), `^` (16), and so on.
+- Adjacent terms resolve by leaf kind (§3.1): A A -> construct,
+  L L -> compose, L A -> apply, A L -> the function is stacked (R47).
+- `:` names a definition; `=` is only a comparison. `_` is id, `!_` void.
+- Backquote lines are comments under the spec's look-ahead rule.
 
 ```text
-node a b c                  # declare identifiers
-f = a -買う-> b              # name an arrow (verb between - and ->)
-g = b -届く-> c
-direct = a -手に入る-> c
-? f ; g == direct           # query: false
-f ; g == direct             # declare the paths equal
-? f ; g == direct           # query: true
-? yoneda b                  # incoming [買う], outgoing [届く]
-a -[+ 2]-> b                # verb + object is one arrow: [+ 2]
+inc : [x ? x + 1]
+[+ 2] [* 3] 5   =>  (apply (compose [+ 2] [* 3]) 5)
+1 2 3           =>  (construct 1 2 3)
+1, 2, 3         =>  (product 1 2 3)
 ```
 
-Statements: `node`, inline arrows `-verb->` / `-[verb object]->`, naming
-with `=`, composition with `;`, `_` for identity (its endpoint is read from
-its neighbours, as in alpha1's spelling of id), `==` to declare equality,
-`? ... == ...` and `? yoneda <name>` as queries. Errors carry line numbers.
-A runnable version is in `examples/demo-text.ts`.
+The output is the resolved tree, as in the spec's §1.3 notation.
+Outside the subset: evaluation (the value stage), holes (R16/R34/R46),
+`$`/`@` address semantics beyond leaf kinds, indented block bodies,
+enclosures `|…|`/`||…||`, and the notices. A runnable tour is in
+`examples/demo-text.ts`.
 
 ## Run
 
