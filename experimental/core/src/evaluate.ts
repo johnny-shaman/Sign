@@ -1,0 +1,584 @@
+/**
+ * The value stage (値の段), piece 1 — a subset of alpha1's V1–V12
+ * (`alpha1/docs/value_spec.md`), evaluating the reader's trees.
+ *
+ * Values (V2): Int (64-bit, held as bigint), `!_` (void), sequences
+ * (2 or more values; a single value is itself), and functions
+ * (lambdas, their partial applications and compositions, point-free
+ * forms, and id).
+ *
+ * Implemented rules:
+ * - V3 folding outcome: a computed `!_` at a value mouth disappears;
+ *   an undefined name is a name whose value is `!_` (R21).
+ * - V4 evaluation sites: at a line root and at operator operands, a
+ *   leftover whole function becomes `!_`; definition right-hand sides
+ *   and bracket interiors are not evaluation sites. The `,` unit law
+ *   and the R61 order (factors read as functions first, void factors
+ *   removed, a single remaining factor stands in the product's place,
+ *   whole-function factors voided together when 2+ remain).
+ * - V5 arithmetic on Int: `!_` is the unit on both sides, division
+ *   truncates toward zero, division by zero / overflow / negative
+ *   exponent give `!_` with an information notice (V11).
+ * - V6 comparisons: holding gives the left side, failing gives `!_`;
+ *   a `!_` on either side gives `!_`; three-term ranges give the
+ *   middle; `=` on Int is `==`.
+ * - V7 logic: `&` short-circuits on a void left; `|` and `;` first
+ *   remove void edges as units, then read whole-function edges.
+ * - V9 definitions: evaluated once, on their own line or when first
+ *   referenced; names resolve innermost-first.
+ *
+ * Not in this piece (refused by name, V12 — never silently answered):
+ * strings/chars, sequences inside brackets or as operator operands
+ * (the vessel piece), `$`/`@`/`#`/`'`/`~` address and mark semantics,
+ * ranges, bit operators, `!=`/`!==`, holes, defaults, point-free
+ * `[<]`/`[>]` folds, indented bodies, resource work limits and
+ * tail-call trampolining (a plain nesting limit stands in, V10).
+ */
+
+import { readProgram, type Tree } from "./syntax.js";
+
+/** A form this piece of the value stage does not hold yet (V12). */
+export class SignNotYetError extends Error {
+  readonly line: number;
+  constructor(line: number, what: string) {
+    super(`line ${line}: not yet (interpret-not-yet): ${what}`);
+    this.name = "SignNotYetError";
+    this.line = line;
+  }
+}
+
+class ResourceDepthError extends Error {}
+
+export type Value =
+  | { readonly type: "int"; readonly value: bigint }
+  | { readonly type: "void" }
+  | { readonly type: "seq"; readonly items: readonly Value[] }
+  | { readonly type: "fn"; readonly fn: FnValue };
+
+type FnValue =
+  | { readonly kind: "identity" }
+  | {
+      readonly kind: "lambda";
+      readonly params: readonly string[];
+      readonly body: Tree;
+      readonly env: Env | undefined;
+      readonly bound: readonly Value[];
+    }
+  | {
+      readonly kind: "pointfree";
+      readonly op: string;
+      readonly fixed: Value | undefined;
+      readonly missing: "left" | "right";
+      readonly map: boolean;
+    }
+  | { readonly kind: "fold"; readonly op: string }
+  | { readonly kind: "compose"; readonly stages: readonly Value[] };
+
+const VOID: Value = { type: "void" };
+const IDENTITY: Value = { type: "fn", fn: { kind: "identity" } };
+const INT_MIN = -(2n ** 63n);
+const INT_MAX = 2n ** 63n - 1n;
+
+export function printValue(value: Value): string {
+  switch (value.type) {
+    case "int":
+      return value.value.toString();
+    case "void":
+      return "!_";
+    case "seq":
+      return value.items.map(printValue).join(" ");
+    case "fn":
+      return "<function>";
+  }
+}
+
+interface Env {
+  readonly vars: ReadonlyMap<string, Value>;
+  readonly parent: Env | undefined;
+}
+
+export interface Notice {
+  readonly line: number;
+  readonly reason: "zero-division" | "int-overflow" | "no-operation" | "resource-depth";
+}
+
+export interface LineValue {
+  readonly line: number;
+  readonly text: string;
+  readonly value?: Value;
+  readonly notYet?: string;
+}
+
+export interface EvaluateResult {
+  readonly values: readonly LineValue[];
+  readonly notices: readonly Notice[];
+}
+
+interface DefCell {
+  readonly tree: Tree;
+  readonly line: number;
+  state: "pending" | "running" | "done" | "not-yet";
+  value: Value;
+}
+
+const COMPARISONS = new Set(["<", "<=", ">", ">=", "=", "=="]);
+const ARITHMETIC = new Set(["+", "-", "*", "/", "%", "^"]);
+
+class Evaluator {
+  private readonly defs = new Map<string, DefCell>();
+  private readonly notices: Notice[] = [];
+  private readonly noticeKeys = new Set<string>();
+  private depth = 0;
+  private readonly nestLimit: number;
+
+  constructor(nestLimit: number) {
+    this.nestLimit = nestLimit;
+  }
+
+  private notice(line: number, reason: Notice["reason"]): void {
+    const key = `${line}:${reason}`;
+    if (this.noticeKeys.has(key)) return;
+    this.noticeKeys.add(key);
+    this.notices.push({ line, reason });
+  }
+
+  private int(line: number, n: bigint): Value {
+    if (n < INT_MIN || n > INT_MAX) {
+      this.notice(line, "int-overflow");
+      return VOID;
+    }
+    return { type: "int", value: n };
+  }
+
+  /** Evaluate a file definition once (V9), on demand or on its line. */
+  private evalDefinition(cell: DefCell): Value {
+    if (cell.state === "done") return cell.value;
+    if (cell.state === "not-yet") throw new SignNotYetError(cell.line, "definition did not evaluate");
+    if (cell.state === "running") throw new SignNotYetError(cell.line, "definition cycle (V12)");
+    cell.state = "running";
+    try {
+      const value = this.eval(cell.tree, undefined, cell.line);
+      cell.value = value;
+      cell.state = "done";
+      return value;
+    } catch (error) {
+      cell.state = error instanceof SignNotYetError ? "not-yet" : "pending";
+      throw error;
+    }
+  }
+
+  private lookup(name: string, env: Env | undefined, line: number): Value {
+    for (let e = env; e !== undefined; e = e.parent) {
+      const hit = e.vars.get(name);
+      if (hit !== undefined) return hit;
+    }
+    const cell = this.defs.get(name);
+    if (cell === undefined) return VOID; // undefined name: a name of !_ (R21)
+    return this.evalDefinition(cell);
+  }
+
+  /** A leftover whole function at an evaluation site is !_ (V4). */
+  private atSite(value: Value, site: boolean): Value {
+    return site && value.type === "fn" ? VOID : value;
+  }
+
+  eval(tree: Tree, env: Env | undefined, line: number): Value {
+    this.depth += 1;
+    if (this.depth > this.nestLimit) {
+      this.depth -= 1;
+      throw new ResourceDepthError();
+    }
+    try {
+      return this.evalInner(tree, env, line);
+    } finally {
+      this.depth -= 1;
+    }
+  }
+
+  private evalInner(tree: Tree, env: Env | undefined, line: number): Value {
+    switch (tree.type) {
+      case "literal": {
+        const text = tree.text;
+        if (text === "[]") return IDENTITY; // the empty vessel reads as _ (§2), whose value is id
+        if (/^-?[0-9]+$/u.test(text)) {
+          const n = BigInt(text);
+          if (n < INT_MIN || n > INT_MAX) throw new SignNotYetError(line, "integer literal outside Int (V12)");
+          return { type: "int", value: n };
+        }
+        throw new SignNotYetError(line, `literal ${text} (floats, strings, chars and addresses are V12)`);
+      }
+      case "void":
+        return VOID;
+      case "unit":
+        return IDENTITY;
+      case "name":
+        return this.lookup(tree.text, env, line);
+      case "bracket": {
+        const inner = tree.inner;
+        if (inner.type === "construct") {
+          throw new SignNotYetError(line, "a bracket of 2 or more values is the vessel piece (V12)");
+        }
+        return this.eval(inner, env, line); // [x] ≅ x; the interior is not an evaluation site
+      }
+      case "lambda":
+        return {
+          type: "fn",
+          fn: { kind: "lambda", params: tree.params, body: tree.body, env, bound: [] },
+        };
+      case "pointfree":
+        return this.pointfreeValue(tree, env, line, false);
+      case "marked":
+        return this.evalMarked(tree, env, line);
+      case "construct": {
+        const items: Value[] = [];
+        for (const item of tree.items) {
+          const value = this.eval(item, env, line);
+          if (value.type === "fn" && items.some((v) => v.type !== "fn")) {
+            continue; // a function stacked on values is !_ and disappears (V4)
+          }
+          if (value.type === "seq") items.push(...value.items);
+          else items.push(value);
+        }
+        const live = items.filter((v) => v.type !== "void");
+        if (live.length === 0) return VOID;
+        if (live.length === 1) return live[0] as Value;
+        return { type: "seq", items: live };
+      }
+      case "product":
+        return this.evalProduct(tree.items, env, line);
+      case "compose": {
+        const stages = tree.stages
+          .map((stage) => this.eval(stage, env, line))
+          .filter((stage) => stage.type !== "void");
+        if (stages.length === 0) return IDENTITY;
+        for (const stage of stages) {
+          if (stage.type !== "fn") throw new SignNotYetError(line, "compose stage is not a function");
+        }
+        return { type: "fn", fn: { kind: "compose", stages } };
+      }
+      case "apply": {
+        const fn = this.eval(tree.fn, env, line);
+        const arg = this.eval(tree.arg, env, line);
+        if (arg.type === "void") return fn; // a computed !_ at the mouth disappears (V3)
+        if (fn.type === "void") return arg; // a !_ at the top of the stack disappears (V3)
+        if (fn.type !== "fn") {
+          // Not a function: the two values stack (V3, ほかは積む).
+          const items: Value[] = [];
+          if (fn.type === "seq") items.push(...fn.items); else items.push(fn);
+          if (arg.type === "seq") items.push(...arg.items); else items.push(arg);
+          return items.length === 1 ? (items[0] as Value) : { type: "seq", items };
+        }
+        return this.applyValue(fn, arg, line);
+      }
+      case "infix":
+        return this.evalInfix(tree, env, line);
+    }
+  }
+
+  private pointfreeValue(
+    tree: Extract<Tree, { type: "pointfree" }>,
+    env: Env | undefined,
+    line: number,
+    map: boolean,
+  ): Value {
+    if (tree.op === "<" || tree.op === ">") {
+      throw new SignNotYetError(line, "point-free [<] / [>] folds are the next piece (V12)");
+    }
+    if (!ARITHMETIC.has(tree.op) && !COMPARISONS.has(tree.op) && tree.op !== "'") {
+      throw new SignNotYetError(line, `point-free [${tree.op} …]`);
+    }
+    if (tree.op === "'") throw new SignNotYetError(line, "get point-free [' …] is the vessel piece (V12)");
+    if (tree.args.length === 0) {
+      if (!ARITHMETIC.has(tree.op)) throw new SignNotYetError(line, `bare [${tree.op}]`);
+      return { type: "fn", fn: { kind: "fold", op: tree.op } };
+    }
+    const fixedTree = tree.args[0] as Tree;
+    const fixed = this.eval(fixedTree, env, line);
+    return {
+      type: "fn",
+      fn: { kind: "pointfree", op: tree.op, fixed, missing: tree.missing, map },
+    };
+  }
+
+  private evalMarked(tree: Extract<Tree, { type: "marked" }>, env: Env | undefined, line: number): Value {
+    const marks = tree.marks.join(" ");
+    if (marks === ",map") {
+      if (tree.core.type !== "pointfree") throw new SignNotYetError(line, "map mark on a non-point-free core");
+      return this.pointfreeValue(tree.core, env, line, true);
+    }
+    if (tree.marks.length === 1 && tree.marks[0] === "#") {
+      return this.eval(tree.core, env, line); // export mark: the value is the core's
+    }
+    if (tree.marks.length === 1 && tree.marks[0] === "-") {
+      // Prefix negation (V5): only cores the arithmetic line covers.
+      const core = tree.core;
+      if (core.type === "unit") return VOID; // -_ : id with an operator on it, no solution (R87)
+      if (core.type === "name" && this.defs.has(core.text)) {
+        throw new SignNotYetError(line, "negation of a definition name (V5, V12)");
+      }
+      const value = this.eval(core, env, line);
+      if (value.type === "void") return VOID;
+      if (value.type === "fn") return VOID; // an operator straight on a function: no solution (R87)
+      if (value.type !== "int") throw new SignNotYetError(line, "negation of a sequence (V12)");
+      return this.int(line, -value.value);
+    }
+    throw new SignNotYetError(line, `marks ${marks} ($, @, ~, ! … are V12)`);
+  }
+
+  private evalProduct(items: readonly Tree[], env: Env | undefined, line: number): Value {
+    // Factors are read as functions first (V4); void factors are the unit.
+    const factors: Value[] = [];
+    for (const item of items) {
+      const value = this.eval(item, env, line);
+      if (value.type !== "void") factors.push(value);
+    }
+    if (factors.length === 0) return VOID;
+    if (factors.length === 1) return factors[0] as Value;
+    // 2+ remain: whole-function factors become !_ together (R61.3),
+    // and the product is not recounted afterwards.
+    const values = factors.filter((f) => f.type !== "fn");
+    if (values.length === 0) return VOID;
+    if (values.length === 1) return values[0] as Value;
+    for (const v of values) {
+      if (v.type === "seq") throw new SignNotYetError(line, "a sequence as a product factor (V12)");
+    }
+    return { type: "seq", items: values };
+  }
+
+  private evalInfix(tree: Extract<Tree, { type: "infix" }>, env: Env | undefined, line: number): Value {
+    const { op, left, right } = tree;
+
+    if (op === "&") {
+      const l = this.atSite(this.eval(left, env, line), true);
+      if (l.type === "void") return VOID; // short-circuit: the right is not read
+      return this.atSite(this.eval(right, env, line), true);
+    }
+
+    if (op === "|" || op === ";") {
+      // Edges are read as functions; void edges are units and go first (V7).
+      const l = this.eval(left, env, line);
+      if (l.type === "void") return this.eval(right, env, line);
+      const r = this.eval(right, env, line);
+      if (r.type === "void") return l;
+      if (op === "|") {
+        if (l.type !== "fn") return l; // a value on the left wins
+        if (r.type !== "fn") return r; // a value on the right wins over a function
+        return VOID; // two whole functions
+      }
+      // `;` (xor): exactly one side a value.
+      const lValue = l.type !== "fn";
+      const rValue = r.type !== "fn";
+      return lValue === rValue ? VOID : lValue ? l : r;
+    }
+
+    if (COMPARISONS.has(op)) {
+      // Three-term range: ((a cmp b) cmp c) gives the middle (V6).
+      if (left.type === "infix" && COMPARISONS.has(left.op) && left.op !== "=" && left.op !== "==") {
+        const a = this.eval(left.left, env, line);
+        const b = this.eval(left.right, env, line);
+        const c = this.eval(right, env, line);
+        if (a.type === "void" || b.type === "void" || c.type === "void") return VOID;
+        if (a.type !== "int" || b.type !== "int" || c.type !== "int") {
+          throw new SignNotYetError(line, "range over non-Int (V12)");
+        }
+        return this.compare(left.op, a.value, b.value) && this.compare(op, b.value, c.value) ? b : VOID;
+      }
+      const l = this.atSite(this.eval(left, env, line), true);
+      const r = this.atSite(this.eval(right, env, line), true);
+      if (l.type === "void" || r.type === "void") return VOID;
+      if (l.type !== "int" || r.type !== "int") {
+        throw new SignNotYetError(line, "comparison over non-Int (sequences are the vessel piece, V12)");
+      }
+      if (op === "=" || op === "==") return l.value === r.value ? l : VOID;
+      return this.compare(op, l.value, r.value) ? l : VOID;
+    }
+
+    if (ARITHMETIC.has(op)) {
+      const l = this.atSite(this.eval(left, env, line), true);
+      const r = this.atSite(this.eval(right, env, line), true);
+      return this.arithmetic(op, l, r, line);
+    }
+
+    throw new SignNotYetError(line, `operator ${op} (bit operators, !=, !==, ~ … are V12)`);
+  }
+
+  private compare(op: string, a: bigint, b: bigint): boolean {
+    switch (op) {
+      case "<": return a < b;
+      case "<=": return a <= b;
+      case ">": return a > b;
+      case ">=": return a >= b;
+      default: return false;
+    }
+  }
+
+  private arithmetic(op: string, l: Value, r: Value, line: number): Value {
+    if (l.type === "void") return r.type === "fn" ? VOID : r; // !_ is the unit on both sides (V5)
+    if (r.type === "void") return l.type === "fn" ? VOID : l;
+    if (l.type !== "int" || r.type !== "int") {
+      throw new SignNotYetError(line, "arithmetic over a sequence or function (V12)");
+    }
+    const a = l.value;
+    const b = r.value;
+    switch (op) {
+      case "+": return this.int(line, a + b);
+      case "-": return this.int(line, a - b);
+      case "*": return this.int(line, a * b);
+      case "/":
+        if (b === 0n) { this.notice(line, "zero-division"); return VOID; }
+        return this.int(line, a / b); // bigint division truncates toward zero
+      case "%":
+        if (b === 0n) { this.notice(line, "zero-division"); return VOID; }
+        return this.int(line, a % b);
+      case "^":
+        if (b < 0n) { this.notice(line, "no-operation"); return VOID; }
+        return this.int(line, a ** b);
+      default:
+        throw new SignNotYetError(line, `arithmetic ${op}`);
+    }
+  }
+
+  private applyValue(fn: Value, arg: Value, line: number): Value {
+    if (fn.type !== "fn") throw new SignNotYetError(line, "applying a non-function");
+    const f = fn.fn;
+    switch (f.kind) {
+      case "identity":
+        return arg;
+      case "compose": {
+        let current = arg;
+        for (const stage of f.stages) {
+          if (current.type === "void") return VOID;
+          current = this.applyValue(stage, current, line);
+        }
+        return current;
+      }
+      case "fold": {
+        const items = arg.type === "seq" ? arg.items : [arg];
+        let acc: Value = VOID;
+        let started = false;
+        for (const item of items) {
+          if (!started) { acc = item; started = true; }
+          else acc = this.arithmetic(f.op, acc, item, line);
+        }
+        return started ? acc : VOID;
+      }
+      case "pointfree": {
+        if (f.map) {
+          const items = arg.type === "seq" ? arg.items : [arg];
+          const mapped: Value[] = [];
+          for (const item of items) {
+            const single: Value = { type: "fn", fn: { ...f, map: false } };
+            const v = this.applyValue(single, item, line);
+            if (v.type !== "void") mapped.push(v);
+          }
+          if (mapped.length === 0) return VOID;
+          if (mapped.length === 1) return mapped[0] as Value;
+          return { type: "seq", items: mapped };
+        }
+        if (f.fixed === undefined) throw new SignNotYetError(line, "point-free without a fixed side");
+        if (ARITHMETIC.has(f.op)) {
+          return f.missing === "left"
+            ? this.arithmetic(f.op, arg, f.fixed, line)
+            : this.arithmetic(f.op, f.fixed, arg, line);
+        }
+        // One-sided comparison point-free: a predicate (V6 by one step).
+        const l = f.missing === "left" ? arg : f.fixed;
+        const r = f.missing === "left" ? f.fixed : arg;
+        if (l.type === "void" || r.type === "void") return VOID;
+        if (l.type !== "int" || r.type !== "int") throw new SignNotYetError(line, "point-free comparison over non-Int");
+        if (f.op === "=" || f.op === "==") return l.value === r.value ? l : VOID;
+        return this.compare(f.op, l.value, r.value) ? l : VOID;
+      }
+      case "lambda": {
+        const bound = [...f.bound, arg];
+        const remaining = f.params.length - bound.length;
+        // A sequence argument feeds several mouths at once (R35).
+        if (arg.type === "seq" && f.bound.length === 0 && f.params.length > 1) {
+          return this.applyLambdaSeq(f, arg.items, line);
+        }
+        if (remaining > 0) {
+          return { type: "fn", fn: { ...f, bound } };
+        }
+        const vars = new Map<string, Value>();
+        f.params.forEach((param, i) => vars.set(param, bound[i] as Value));
+        return this.eval(f.body, { vars, parent: f.env }, line);
+      }
+    }
+  }
+
+  private applyLambdaSeq(
+    f: Extract<FnValue, { kind: "lambda" }>,
+    items: readonly Value[],
+    line: number,
+  ): Value {
+    const vars = new Map<string, Value>();
+    const taken = items.slice(0, f.params.length);
+    f.params.forEach((param, i) => {
+      const v = taken[i];
+      if (v !== undefined) vars.set(param, v);
+    });
+    if (taken.length < f.params.length) {
+      // Some mouths are still open: a partial function over a shim env
+      // that already holds the taken parameters.
+      return {
+        type: "fn",
+        fn: {
+          kind: "lambda",
+          params: f.params.slice(taken.length),
+          body: f.body,
+          env: { vars, parent: f.env },
+          bound: [],
+        },
+      };
+    }
+    const result = this.eval(f.body, { vars, parent: f.env }, line);
+    const rest = items.slice(f.params.length);
+    if (rest.length === 0) return result;
+    // Surplus arguments stack behind the answer (R35).
+    const stacked: Value[] = [];
+    if (result.type === "seq") stacked.push(...result.items);
+    else if (result.type !== "void") stacked.push(result);
+    stacked.push(...rest);
+    if (stacked.length === 0) return VOID;
+    if (stacked.length === 1) return stacked[0] as Value;
+    return { type: "seq", items: stacked };
+  }
+
+  /** Run one file: rows in order, definitions once (V9). */
+  run(source: string): EvaluateResult {
+    const { rows } = readProgram(source);
+    for (const row of rows) {
+      if (row.type === "define") {
+        this.defs.set(row.name, { tree: row.tree, line: row.line, state: "pending", value: VOID });
+      }
+    }
+    const values: LineValue[] = [];
+    for (const row of rows) {
+      try {
+        if (row.type === "define") {
+          const cell = this.defs.get(row.name) as DefCell;
+          const value = this.evalDefinition(cell);
+          values.push({ line: row.line, text: row.text, value });
+        } else {
+          const value = this.atSite(this.eval(row.tree, undefined, row.line), true);
+          values.push({ line: row.line, text: row.text, value });
+        }
+      } catch (error) {
+        if (error instanceof SignNotYetError) {
+          values.push({ line: row.line, text: row.text, notYet: error.message });
+        } else if (error instanceof ResourceDepthError) {
+          this.notice(row.line, "resource-depth");
+          values.push({ line: row.line, text: row.text, value: VOID });
+        } else {
+          throw error;
+        }
+      }
+    }
+    return { values, notices: this.notices };
+  }
+}
+
+/** Evaluate a whole source text with the value stage (piece 1). */
+export function evaluateProgram(source: string, options?: { nestLimit?: number }): EvaluateResult {
+  return new Evaluator(options?.nestLimit ?? 1000).run(source);
+}

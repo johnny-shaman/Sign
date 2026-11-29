@@ -1,0 +1,114 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { evaluateProgram, printValue } from "../src/evaluate.js";
+
+/** Values of the non-definition lines, printed. */
+function lineValues(source: string): string[] {
+  const { values } = evaluateProgram(source);
+  return values
+    .filter((v) => !v.text.includes(" : "))
+    .map((v) => (v.notYet !== undefined ? "not-yet" : printValue(v.value as never)));
+}
+
+function allValues(source: string): string[] {
+  const { values } = evaluateProgram(source);
+  return values.map((v) => (v.notYet !== undefined ? "not-yet" : printValue(v.value as never)));
+}
+
+test("arithmetic composes through point-free stages: [+ 2] [* 3] 5 = 21", () => {
+  assert.deepEqual(lineValues("[+ 2] [* 3] 5"), ["21"]);
+  assert.deepEqual(lineValues("[+ 1] [* 2] 5"), ["12"]);
+});
+
+test("definitions are functions; names take their values (V9)", () => {
+  assert.deepEqual(
+    allValues("inc : [x ? x + 1]\ninc 5"),
+    ["<function>", "6"],
+  );
+});
+
+test("a sequence is a value; folds and maps read it whole", () => {
+  assert.deepEqual(
+    lineValues("pairs : 1 2 3 4 5\n[+] pairs\n[* 2,] pairs"),
+    ["15", "2 4 6 8 10"],
+  );
+});
+
+test("identity: i : _ applied is the argument itself (V2)", () => {
+  assert.deepEqual(lineValues("i : _\ni 5\ni 1 2 3"), ["5", "1 2 3"]);
+});
+
+test("comparisons give the left side or !_ (V6)", () => {
+  assert.deepEqual(lineValues("0 < 5\n5 < 0\n0 <= 0 < 5\n0 <= 5 < 5"), ["0", "!_", "0", "!_"]);
+  assert.deepEqual(lineValues("1 == 1 == 1\n2 == 3 == 3\n1 == (3 < 2) == 1"), ["1", "!_", "!_"]);
+});
+
+test("!_ is the unit of arithmetic on both sides (V5)", () => {
+  assert.deepEqual(lineValues("(3 < 2) - 2\n3 / (3 < 2)"), ["2", "3"]);
+});
+
+test("division by zero and overflow are !_ with a notice (V5, V11)", () => {
+  const { values, notices } = evaluateProgram("5 / 0\n9223372036854775807 + 1\n2 ^ -1");
+  assert.deepEqual(values.map((v) => printValue(v.value as never)), ["!_", "!_", "!_"]);
+  assert.deepEqual(notices.map((n) => n.reason), ["zero-division", "int-overflow", "no-operation"]);
+});
+
+test("a leftover function at a line root is !_ (V4); id in arithmetic too (R87)", () => {
+  assert.deepEqual(lineValues("inc : [x ? x + 1]\ninc\ni : _\ni + 1\ni == 1"), ["!_", "1", "!_"]);
+});
+
+test("the product's unit law and R61 order (V4)", () => {
+  const src = [
+    "inc : [x ? x + 1]",
+    "double : [x ? x * 2]",
+    "(inc , (3 < 2)) 5",
+    "(inc , double) 5",
+    "(inc , double , double) 5",
+    "((inc , double) , double) 5",
+    "(inc , 3) 5",
+    "1 , 2 , 3",
+  ].join("\n");
+  assert.deepEqual(lineValues(src), ["6", "5", "5", "10", "3 5", "1 2 3"]);
+});
+
+test("logic: & short-circuits, | and ; read function edges (V7)", () => {
+  const src = [
+    "inc : [x ? x + 1]",
+    "double : [x ? x * 2]",
+    "((3 < 2) | inc) 5",
+    "(inc | double) 5",
+    "(inc ; 3) 5",
+    "(inc ; double) 5",
+    "3 ; 4",
+    "(3 < 2) & (5 / 0)",
+  ].join("\n");
+  const { values, notices } = evaluateProgram(src);
+  const printed = values
+    .filter((v) => !v.text.includes(" : "))
+    .map((v) => printValue(v.value as never));
+  assert.deepEqual(printed, ["6", "5", "3 5", "5", "!_", "!_"]);
+  assert.equal(notices.length, 0); // & never read its right side
+});
+
+test("an undefined name is a name of !_ (R21); its mouth swallows nothing else", () => {
+  assert.deepEqual(lineValues("nosuchname\ninc : [x ? x + 1]\ninc (3 < 2)"), ["!_", "!_"]);
+});
+
+test("parameters shadow definitions; outer names still read (V9)", () => {
+  const src = ["x : 5", "g : [x ? x + 1]", "g 2", "x + 1"].join("\n");
+  assert.deepEqual(lineValues(src), ["3", "6"]);
+});
+
+test("partial application and surplus stacking (R35)", () => {
+  const src = ["add : [x y ? x + y]", "add 1 2", "add 1", "[x ? x] 1 2 3"].join("\n");
+  assert.deepEqual(lineValues(src), ["3", "!_", "1 2 3"]);
+});
+
+test("forms outside piece 1 are refused by name, not answered (V12)", () => {
+  const { values } = evaluateProgram("x : -353.15134\ns : `hello`\n1 2 , 3 4");
+  assert.equal(values[0]?.notYet !== undefined, true); // Float literal
+  assert.equal(values[1]?.notYet !== undefined, true); // string
+  // `1 2 , 3 4`: sequence factors in a product — also the vessel piece.
+  assert.equal(values[2]?.notYet !== undefined, true);
+});

@@ -64,6 +64,36 @@ Outside the subset: evaluation (the value stage), holes (R16/R34/R46),
 enclosures `|…|`/`||…||`, and the notices. A runnable tour is in
 `examples/demo-text.ts`.
 
+## Value stage (`src/evaluate.ts`) — piece 1
+
+Evaluates the reader's trees following `alpha1/docs/value_spec.md`
+(V1–V12). Values are Int (64-bit, held as bigint), `!_` (void),
+sequences (2 or more values), and functions.
+
+- V3: a computed `!_` at a value mouth disappears; an undefined name
+  is a name whose value is `!_` (R21).
+- V4: at a line root and at operator operands, a leftover whole
+  function becomes `!_`; definition right-hand sides and bracket
+  interiors are not evaluation sites. The `,` unit law and the R61
+  order are implemented.
+- V5: arithmetic on Int, `!_` as the unit on both sides, truncation
+  toward zero; division by zero, overflow and negative exponents give
+  `!_` with an information notice (V11: `zero-division`,
+  `int-overflow`, `no-operation`).
+- V6: comparisons give the left side or `!_`; three-term ranges give
+  the middle; Int `=` is `==`.
+- V7: `&` short-circuits; `|` and `;` remove void edges as units
+  first, then read whole-function edges.
+- V9: definitions evaluate once, on their own line or when first
+  referenced; names resolve innermost-first.
+
+Outside this piece, refused by name as `interpret-not-yet` (V12):
+strings and chars, sequences inside brackets or as operator operands
+(the vessel piece), `$`/`@`/`#`/`'`/`~` semantics, ranges, bit
+operators, holes, defaults, `[<]`/`[>]` folds, indented bodies, and
+the resource rules of V10 beyond a plain nesting limit. A runnable
+tour is in `examples/demo-values.ts`.
+
 ## Run
 
 ```sh

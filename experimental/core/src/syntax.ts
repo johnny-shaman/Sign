@@ -80,9 +80,15 @@ export interface ReadLine {
   readonly kind: Kind;
 }
 
+/** One source row in order: a definition, or a plain line. */
+export type ReadRow =
+  | { readonly type: "define"; readonly line: number; readonly text: string; readonly name: string; readonly tree: Tree; readonly kind: Kind }
+  | { readonly type: "line"; readonly line: number; readonly text: string; readonly tree: Tree; readonly kind: Kind };
+
 export interface ReadResult {
   readonly definitions: ReadonlyMap<string, { readonly tree: Tree; readonly kind: Kind }>;
   readonly lines: readonly ReadLine[];
+  readonly rows: readonly ReadRow[];
 }
 
 /** Print a tree in the spec's §1.3 notation. */
@@ -371,8 +377,15 @@ function kindOf(tree: Tree, defs: ReadonlyMap<string, { tree: Tree; kind: Kind }
       // `$x` (address) is a value; other marks keep the core's kind here.
       return tree.marks.includes("$") ? "A" : kindOf(tree.core, defs);
     case "infix":
+      // `&`, `|`, `;` can stand for a function when a side is one (V7);
+      // other infix forms are values.
+      if (tree.op === "&" || tree.op === "|" || tree.op === ";") {
+        return kindOf(tree.left, defs) === "L" || kindOf(tree.right, defs) === "L" ? "L" : "A";
+      }
       return "A";
     case "product":
+      // A product with a function factor behaves as a function (V4).
+      return tree.items.some((item) => kindOf(item, defs) === "L") ? "L" : "A";
     case "construct":
       return "A";
     case "compose":
@@ -617,6 +630,7 @@ function isCommentLine(raw: string): boolean {
 export function readProgram(source: string): ReadResult {
   const definitions = new Map<string, { tree: Tree; kind: Kind }>();
   const lines: ReadLine[] = [];
+  const rows: ReadRow[] = [];
   const rawLines = source.split(/\r?\n/u);
 
   rawLines.forEach((raw, index) => {
@@ -634,13 +648,17 @@ export function readProgram(source: string): ReadResult {
         throw new SignSyntaxError(line, "a definition with an indented block is outside this reader's subset");
       }
       const tree = resolveBracket(parseLineExpression(rhs, line, definitions), line);
-      definitions.set(name, { tree, kind: kindOf(tree, definitions) });
+      const kind = kindOf(tree, definitions);
+      definitions.set(name, { tree, kind });
+      rows.push({ type: "define", line, text, name, tree, kind });
       return;
     }
 
     const tree = resolveBracket(parseLineExpression(text, line, definitions), line);
-    lines.push({ line, text, tree, kind: kindOf(tree, definitions) });
+    const kind = kindOf(tree, definitions);
+    lines.push({ line, text, tree, kind });
+    rows.push({ type: "line", line, text, tree, kind });
   });
 
-  return { definitions, lines };
+  return { definitions, lines, rows };
 }
