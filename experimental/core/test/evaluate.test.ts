@@ -211,3 +211,15 @@ test("sequences pass through mouths: spread, whole, and across composition", () 
 test("folds compute over a vessel (R31)", () => {
   assert.deepEqual(lineValues("[+] [1 2 3]"), ["6"]);
 });
+
+test("two vessels: the first fills the mouths, the second stacks as one element", () => {
+  const src = [
+    "f : [a b ? a]",
+    "f [1 2] [3 4]", // (construct (apply f [1 2]) [3 4]) in alpha1's tree
+    "g : [a b c ? c]",
+    "g [1 2] [3 4]", // the first vessel spreads over a and b; c takes the second whole
+    "h : [a b ? b]",
+    "h 1 [2 3]", // a vessel sitting as a row element fills one mouth whole
+  ].join("\n");
+  assert.deepEqual(lineValues(src), ["1 [3 4]", "3 4", "2 3"]);
+});

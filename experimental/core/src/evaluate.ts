@@ -275,10 +275,13 @@ class Evaluator {
         if (arg.type === "void") return fn; // a computed !_ at the mouth disappears (V3)
         if (fn.type === "void") return arg; // a !_ at the top of the stack disappears (V3)
         if (fn.type !== "fn") {
-          // Not a function: the two values stack (V3, ほかは積む).
+          // Not a function: the two values stack (V3, ほかは積む). The
+          // top value is an answer and flows in; an argument written
+          // as a bracket stays one element (its 段).
           const items: Value[] = [];
           if (fn.type === "seq") items.push(...fn.items); else items.push(fn);
-          if (arg.type === "seq") items.push(...arg.items); else items.push(arg);
+          if (arg.type === "seq" && tree.arg.type !== "bracket") items.push(...arg.items);
+          else items.push(arg);
           return items.length === 1 ? (items[0] as Value) : { type: "seq", items };
         }
         return this.applyValue(fn, arg, line);
