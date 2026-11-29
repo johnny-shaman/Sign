@@ -25,3 +25,4 @@ import SignMath.Machine.Output
 import SignMath.Machine.Code
 import SignMath.Scope.Core
 import SignMath.Scope.Stack
+import SignMath.Scope.Tail
