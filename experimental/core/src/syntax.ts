@@ -317,6 +317,7 @@ type Item =
 const INFIX_BY_TIER: readonly (readonly string[])[] = [
   [":"], // 2 define
   ["?"], // 3 lambda
+  ["#"], // 4 output
   [";"], // 5 xor
   ["|"], // 6 or
   ["&"], // 7 and
@@ -334,7 +335,7 @@ const INFIX_BY_TIER: readonly (readonly string[])[] = [
   ["&&"], // 22
 ];
 const OP_NAME: Readonly<Record<string, string>> = {
-  ":": "define", "?": "lambda", ";": "xor", "|": "or", "&": "and",
+  ":": "define", "?": "lambda", "#": "output", ";": "xor", "|": "or", "&": "and",
   "==": "equal", "!==": "xnot_equal", ",": "product", "~": "range",
   "~+": "range_arithmetic", "~-": "range_arithmetic_rev", "~*": "range_geometric",
   "~/": "range_geometric_rev", "~^": "range_power",
@@ -344,7 +345,7 @@ const OP_NAME: Readonly<Record<string, string>> = {
   "<<": "bit_shift_left", ">>": "bit_shift_right", "||": "bit_or",
   ";;": "bit_xor", "&&": "bit_and",
 };
-const RIGHT_ASSOC = new Set([":", "?", ",", "^", "@"]);
+const RIGHT_ASSOC = new Set([":", "?", "#", ",", "^", "@"]);
 /** The tier-12 range family: `~` and its stepped progressions. */
 export const RANGE_FAMILY = new Set(["~", "~+", "~-", "~*", "~/", "~^"]);
 
@@ -928,10 +929,10 @@ function parseExpressionItems(items: readonly Item[], line: number, defs: Readon
     return item !== undefined && item.role === "op" ? item.op : undefined;
   };
 
-  // P1: tiers 1-9 (`:` `?` `;` `|` `&` `==` `!==` `,`) cut the sequence;
+  // P1: tiers 1-9 (`:` `?` `#` `;` `|` `&` `==` `!==` `,`) cut the sequence;
   // tiers 12-22 fold into the terms first (the segment parser below).
-  const LOOSE: readonly (readonly string[])[] = INFIX_BY_TIER.slice(0, 7);
-  const TIGHT: readonly (readonly string[])[] = INFIX_BY_TIER.slice(7);
+  const LOOSE: readonly (readonly string[])[] = INFIX_BY_TIER.slice(0, 8);
+  const TIGHT: readonly (readonly string[])[] = INFIX_BY_TIER.slice(8);
   const TIGHT_SET = new Set(TIGHT.flat());
   const tierOf = (op: string): number => TIGHT.findIndex((ops) => ops.includes(op));
 

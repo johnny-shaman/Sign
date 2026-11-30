@@ -39,7 +39,8 @@
  * the data only, in written order.
  *
  * Not in this subset (refused by name, V12 — never silently
- * answered): literal addresses (`0x…`) and `#` places, and
+ * answered): computed keys of `'`, the content beyond an
+ * address and the answer of a `#` write, and
  * `|…|`/`||…||` enclosures. The evaluator is JS-recursive;
  * alpha1's own-stack machine is the reader's and value
  * stage's later piece.
@@ -93,11 +94,30 @@ export type Value =
   | { readonly type: "char"; readonly code: number }
   | { readonly type: "str"; readonly text: string }
   | { readonly type: "addr"; readonly target: Value; readonly key: string }
-  | { readonly type: "void" }
+  | { readonly type: "place"; readonly at: bigint; readonly width: number }
+  | { readonly type: "pview"; readonly base: bigint; readonly width: number; readonly from: number; readonly step: 1 | -1; readonly count: number }
+  | { readonly type: "void"; readonly carried?: boolean }
   | { readonly type: "seq"; readonly items: readonly Value[] }
   | { readonly type: "struct"; readonly fields: readonly (readonly [string, Value])[] }
   | RangeValue
   | { readonly type: "fn"; readonly fn: FnValue };
+
+/** The 64-bit word an address lives in (R62). */
+const ADDR_MAX = (1n << 64n) - 1n;
+const ADDR_MASK = ADDR_MAX;
+
+/** A `!_` that keeps the address domain (R62): the answer of
+ *  an address mix, an arrowless address operation, an
+ *  address operation that absorbed a `!_`, or a value
+ *  operator applied to a function's address. It behaves as
+ *  `!_` everywhere except at value operators, where it is
+ *  carried — the enclosing operation answers `!_` too. */
+const CARRIED: Value = { type: "void", carried: true };
+const isCarried = (v: Value): boolean => v.type === "void" && v.carried === true;
+const isAddress = (v: Value): boolean => v.type === "place" || v.type === "addr";
+const placeAt = (base: bigint, width: number, pos: number): Value => ({ type: "place", at: base + BigInt(pos) * BigInt(width), width });
+const pviewItems = (v: Extract<Value, { type: "pview" }>): Value[] =>
+  Array.from({ length: v.count }, (_, i) => placeAt(v.base, v.width, v.from + i * v.step));
 
 /**
  * A range / progression value: the numbers from `start`, stepped
@@ -248,6 +268,12 @@ export function printValue(value: Value): string {
       return `\`${value.text}\``;
     case "addr":
       return `$#${shortHash(value.key)}`;
+    case "place":
+      // An address value prints as its hex (the width is
+      // not part of the value, R62).
+      return `0x${value.at.toString(16).toUpperCase()}`;
+    case "pview":
+      return `[${pviewItems(value).map((item) => printValue(item)).join(" ")}]`;
     case "void":
       return "!_";
     case "seq":
@@ -275,7 +301,7 @@ interface Env {
 
 export interface Notice {
   readonly line: number;
-  readonly reason: "zero-division" | "int-overflow" | "no-operation" | "resource-depth" | "resource-work" | "name-cycle" | "dollar-non-function";
+  readonly reason: "zero-division" | "int-overflow" | "no-operation" | "resource-depth" | "resource-work" | "name-cycle" | "dollar-non-function" | "address-number-mix" | "address-without-arrow" | "level-mismatch";
 }
 
 export interface LineValue {
@@ -417,7 +443,18 @@ class Evaluator {
           if (code === undefined) throw new SignNotYetError(line, "an empty char literal");
           return { type: "char", code };
         }
-        throw new SignNotYetError(line, `literal ${text} (addresses and other literal forms are V12)`);
+        const addrMatch = /^0x([0-9A-Fa-f]+)$/u.exec(text) ?? /^([0-9]+)x([0-9A-Fa-f]+)$/u.exec(text);
+        if (addrMatch !== null) {
+          // A literal address (R62): `0x…`, or width-prefixed
+          // `NxHHHH` — the digits before the x are the width
+          // the address was born with, not part of its value.
+          const width = addrMatch[2] === undefined ? 1 : Number.parseInt(addrMatch[1] as string, 10);
+          const at = BigInt(`0x${addrMatch[addrMatch[2] === undefined ? 1 : 2] as string}`);
+          if (width < 1) throw new SignNotYetError(line, `literal ${text} (an address width starts at 1)`);
+          if (at > ADDR_MAX) throw new SignNotYetError(line, `literal ${text} (an address outside the 64-bit word, V12)`);
+          return { type: "place", at, width };
+        }
+        throw new SignNotYetError(line, `literal ${text} (other literal forms are V12)`);
       }
       case "void":
         return VOID;
@@ -871,7 +908,7 @@ class Evaluator {
       if (arg.type === "struct") {
         this.projectStructPattern(f.pattern, arg.fields, vars);
       } else {
-        const items = arg.type === "seq" ? arg.items : arg.type === "str" ? charsOf(arg.text) : [arg];
+        const items = arg.type === "seq" ? arg.items : arg.type === "str" ? charsOf(arg.text) : arg.type === "pview" ? pviewItems(arg) : [arg];
         this.projectPattern(f.pattern, items, vars);
       }
       return { body: f.body, env: { vars, parent: f.env } };
@@ -1037,6 +1074,12 @@ class Evaluator {
       const value = this.eval(core, env, line);
       if (value.type === "void") return VOID;
       if (value.type === "fn") return VOID; // an operator straight on a function: no solution (R87)
+      if (value.type === "place") {
+        // An address has no negative: the address domain has
+        // no such arrow (R62).
+        this.notice(line, "address-without-arrow");
+        return CARRIED;
+      }
       if (value.type === "char") return { type: "int", value: -BigInt(value.code) };
       if (value.type === "float") return { type: "float", value: -value.value };
       if (value.type !== "int") throw new SignNotYetError(line, "negation of a sequence (no reading; V6)");
@@ -1046,6 +1089,7 @@ class Evaluator {
       // Bit-not: over Int and chars, in the 64-bit width.
       const value = this.eval(tree.core, env, line);
       if (value.type === "void") return VOID;
+      if (value.type === "place") return { type: "place", at: (~value.at) & ADDR_MASK, width: value.width }; // an address's bits, unsigned (R62)
       if (value.type === "int") return this.int(line, ~value.value);
       if (value.type === "char") return this.int(line, ~BigInt(value.code));
       throw new SignNotYetError(line, "bit-not of a non-number");
@@ -1345,6 +1389,7 @@ class Evaluator {
   /** The order of two values (-1, 0, 1) where they have one. */
   private orderOf(a: Value, b: Value, line: number): number {
     if (a.type === "int" && b.type === "int") return a.value < b.value ? -1 : a.value > b.value ? 1 : 0;
+    if (a.type === "place" && b.type === "place") return a.at < b.at ? -1 : a.at > b.at ? 1 : 0; // addresses order unsigned (R62)
     if (a.type === "char" && b.type === "char") return a.code < b.code ? -1 : a.code > b.code ? 1 : 0;
     if (a.type === "str" && b.type === "str") return compareText(a.text, b.text);
     if (a.type === "float" || b.type === "float") {
@@ -1361,6 +1406,50 @@ class Evaluator {
     if (keyTree.type === "unit") return VOID; // the key `_` (R26)
     const key = this.readKey(keyTree, line);
     if (target.type === "void" || target.type === "fn") return VOID;
+    if (target.type === "place") {
+      // An address (R26/R62): a position key reads the
+      // content beyond — unknown here, as with @0x10; a
+      // `k~` key is the address itself, shifted by k words
+      // of its born width; a bounded range key is the
+      // unseen List of the places at those positions.
+      // Name keys and negative keys are !_ — an address
+      // has no fields and no end.
+      if (key.kind === "name") return VOID;
+      if (key.kind === "pos") {
+        if (key.at < 0) return VOID;
+        throw new SignNotYetError(line, "the content beyond an address (read by the hardware side; V12)");
+      }
+      if (key.kind === "one") {
+        if (key.at < 0) return VOID;
+        return { type: "pview", base: target.at, width: target.width, from: key.at, step: 1, count: 1 };
+      }
+      if (key.from < 0 || (key.to !== undefined && key.to < 0)) return VOID;
+      if (key.to === undefined) return placeAt(target.at, target.width, key.from);
+      const step = key.to >= key.from ? 1 : -1;
+      return { type: "pview", base: target.at, width: target.width, from: key.from, step, count: Math.abs(key.to - key.from) + 1 };
+    }
+    if (target.type === "pview") {
+      // The unseen List of places: reading a position
+      // dereferences it (the content, unknown here);
+      // slices and one-position keys stay views.
+      if (key.kind === "name") return VOID;
+      if (key.kind === "pos") {
+        if (key.at < 0 || key.at >= target.count) return VOID;
+        throw new SignNotYetError(line, "the content beyond an address (read by the hardware side; V12)");
+      }
+      if (key.kind === "one") {
+        if (key.at < 0 || key.at >= target.count) return VOID;
+        return { ...target, from: target.from + key.at * target.step, count: 1 };
+      }
+      const step = key.to !== undefined && key.to < key.from ? -1 : 1;
+      const last = key.to === undefined ? target.count - 1 : key.to;
+      const kept: number[] = [];
+      for (let p = key.from; step > 0 ? p <= last : p >= last; p += step) {
+        if (p >= 0 && p < target.count) kept.push(p);
+      }
+      if (kept.length === 0) return VOID;
+      return { ...target, from: target.from + (kept[0] as number) * target.step, step: (target.step * step) as 1 | -1, count: kept.length };
+    }
     if (key.kind === "slice") return this.slice(target, key.from, key.to, line);
     if (key.kind === "one") return this.sliceOne(target, key.at, line);
     const nameKey = key.kind === "name" ? key.name : undefined;
@@ -1433,6 +1522,13 @@ class Evaluator {
 
     if (op === "'") return this.evalGet(tree, env, line);
 
+    if (op === "#") {
+      // A write through a place: the write itself is the
+      // hardware side's act, and its answer is V12 even in
+      // the spec's value stage — refused by name here.
+      throw new SignNotYetError(line, "a write through a place with # (its answer is V12)");
+    }
+
     if (op === "&") {
       const l = this.atSite(this.eval(left, env, line), true, line);
       if (l.type === "void") return VOID; // short-circuit: the right is not read
@@ -1474,8 +1570,31 @@ class Evaluator {
       const l = this.atSite(this.eval(left, env, line), true, line);
       const r = this.atSite(this.eval(right, env, line), true, line);
       if (l.type === "void" || r.type === "void") return VOID;
+      if ((op === "==" || op === "!==") && isAddress(l) !== isAddress(r)) {
+        // An address beside a number, or beside a value that
+        // is neither address nor number, is the address-number
+        // mix for == and !== too: !_ either way (R62).
+        this.notice(line, "address-number-mix");
+        return CARRIED;
+      }
       if (op === "==") return this.deepEqual(l, r) ? l : VOID; // deep comparison (V6)
       if (op === "!==") return this.deepEqual(l, r) ? VOID : l; // its negation: different data, the left stands
+      if (l.type === "place" && r.type === "place") {
+        // Addresses compare unsigned; the witness is the left.
+        if (op === "=" || op === "!=") {
+          const eq = l.at === r.at;
+          return (op === "=" ? eq : !eq) ? l : VOID;
+        }
+        return this.compare(op, l.at, r.at) ? l : VOID;
+      }
+      if (l.type === "place" || r.type === "place") {
+        const other = l.type === "place" ? r : l;
+        if (other.type === "int" || other.type === "char" || other.type === "float") {
+          this.notice(line, "address-number-mix");
+          return CARRIED; // the mix's !_ is carried (R62)
+        }
+        throw new SignNotYetError(line, "an address compared with a non-number (the vessel side is V12)");
+      }
       if (l.type === "char" && r.type === "char") {
         // Chars compare by code point; the witness is the left.
         if (op === "=" || op === "!=") {
@@ -1552,6 +1671,10 @@ class Evaluator {
    *  element by element, functions only as the same closure. */
   private deepEqual(a: Value, b: Value): boolean {
     if (a.type === "int" && b.type === "int") return a.value === b.value;
+    if (a.type === "place" && b.type === "place") return a.at === b.at; // the width is not part of the value (R62)
+    if (a.type === "pview" && b.type === "pview") {
+      return a.base === b.base && a.width === b.width && a.from === b.from && a.step === b.step && a.count === b.count;
+    }
     if (a.type === "float" && b.type === "float") return a.value === b.value;
     if (a.type === "char" && b.type === "char") return a.code === b.code;
     if (a.type === "str" || b.type === "str") {
@@ -1612,6 +1735,8 @@ class Evaluator {
       case "struct": return `[${value.fields.map(([n, v]) => `${n}:${this.valueKey(v, seen)}`).join(" ")}]`;
       case "range": return printValue(value);
       case "addr": return `$${this.valueKey(value.target, seen)}`;
+      case "place": return `0x${value.at.toString(16)}`;
+      case "pview": return `pv(${value.base},${value.width},${value.from},${value.step},${value.count})`;
       case "fn": return this.fnKey(value.fn, seen);
     }
   }
@@ -1658,7 +1783,85 @@ class Evaluator {
     }
   }
 
+  /**
+   * Address arithmetic (R62, R98). Addresses are unsigned
+   * 64-bit words: address ± address and the bit operations
+   * stay addresses; an address times a count (on its right)
+   * and `<< k` (which is × 2^k) stay addresses; address /
+   * address is an Int quotient and address % address an
+   * address. The forms with no arrow in the address domain
+   * (address × address, shifts by an address, powers, and
+   * the number-first or otherwise mixed forms) answer !_ —
+   * carried, keeping the address domain — with the
+   * address-without-arrow / address-number-mix notice. A !_
+   * arriving on either side is absorbed the same way.
+   */
+  private placeArithmetic(op: string, l: Value, r: Value, line: number): Value {
+    if (l.type === "void" || r.type === "void") return CARRIED; // absorbed (R62)
+    if (l.type === "fn" || r.type === "fn") {
+      this.notice(line, "level-mismatch");
+      return CARRIED;
+    }
+    const lp = l.type === "place" ? l : undefined;
+    const rp = r.type === "place" ? r : undefined;
+    if (lp !== undefined && rp !== undefined) {
+      switch (op) {
+        case "+": return this.placeResult(lp.at + rp.at, lp.width, line);
+        case "-": return this.placeResult(lp.at - rp.at, lp.width, line);
+        case "*": this.notice(line, "address-without-arrow"); return CARRIED;
+        case "/": {
+          if (rp.at === 0n) { this.notice(line, "zero-division"); return CARRIED; }
+          if (lp.at % rp.at !== 0n) { this.notice(line, "no-operation"); return CARRIED; }
+          const q = lp.at / rp.at;
+          if (q > INT_MAX) { this.notice(line, "int-overflow"); return CARRIED; }
+          return { type: "int", value: q };
+        }
+        case "%":
+          if (rp.at === 0n) { this.notice(line, "zero-division"); return CARRIED; }
+          return { type: "place", at: lp.at % rp.at, width: lp.width };
+        case "^": this.notice(line, "address-without-arrow"); return CARRIED;
+        case "&&": return { type: "place", at: lp.at & rp.at, width: lp.width };
+        case "||": return { type: "place", at: lp.at | rp.at, width: lp.width };
+        case ";;": return { type: "place", at: lp.at ^ rp.at, width: lp.width };
+        case "<<": case ">>": this.notice(line, "address-without-arrow"); return CARRIED;
+      }
+    }
+    const num = (v: Value): bigint | undefined =>
+      v.type === "int" ? v.value : v.type === "char" ? BigInt(v.code) : undefined;
+    const ln = lp === undefined ? num(l) : undefined;
+    const rn = rp === undefined ? num(r) : undefined;
+    if (lp !== undefined && rn !== undefined) {
+      if (op === "*") return this.placeResult(lp.at * rn, lp.width, line);
+      if (op === "<<") {
+        if (rn < 0n || rn >= 64n) { this.notice(line, "no-operation"); return CARRIED; }
+        return this.placeResult(lp.at * (1n << rn), lp.width, line);
+      }
+      if (op === "^") { this.notice(line, "address-without-arrow"); return CARRIED; }
+      this.notice(line, "address-number-mix");
+      return CARRIED;
+    }
+    if (rp !== undefined && ln !== undefined) {
+      this.notice(line, "address-number-mix"); // the number-first forms are the mix; write address * count
+      return CARRIED;
+    }
+    throw new SignNotYetError(line, `operator ${op} over an address and a non-number (the vessel side is V12)`);
+  }
+
+  private placeResult(at: bigint, width: number, line: number): Value {
+    if (at < 0n) { this.notice(line, "no-operation"); return CARRIED; }
+    if (at > ADDR_MAX) { this.notice(line, "int-overflow"); return CARRIED; }
+    return { type: "place", at, width };
+  }
+
   private arithmetic(op: string, l: Value, r: Value, line: number): Value {
+    if (l.type === "place" || r.type === "place") return this.placeArithmetic(op, l, r, line);
+    if (l.type === "addr" || r.type === "addr") {
+      // A value operator on a function's address has no
+      // arrow: !_ , carried (R62).
+      this.notice(line, "level-mismatch");
+      return CARRIED;
+    }
+    if (isCarried(l) || isCarried(r)) return CARRIED; // a carried !_ is carried onward (R62)
     if (l.type === "void") return r.type === "fn" ? VOID : r; // !_ is the unit on both sides (V5)
     if (r.type === "void") return l.type === "fn" ? VOID : l;
     if (l.type === "float" || r.type === "float") {
@@ -1737,6 +1940,12 @@ class Evaluator {
    * width or more has no operation.
    */
   private bitArithmetic(op: string, l: Value, r: Value, line: number): Value {
+    if (l.type === "place" || r.type === "place") return this.placeArithmetic(op, l, r, line);
+    if (l.type === "addr" || r.type === "addr") {
+      this.notice(line, "level-mismatch");
+      return CARRIED;
+    }
+    if (isCarried(l) || isCarried(r)) return CARRIED;
     if (l.type === "void") return r.type === "fn" ? VOID : r;
     if (r.type === "void") return l.type === "fn" ? VOID : l;
     const a = l.type === "int" ? l.value : l.type === "char" ? BigInt(l.code) : undefined;
@@ -1781,7 +1990,7 @@ class Evaluator {
         return current;
       }
       case "fold": {
-        const items = arg.type === "seq" ? arg.items : arg.type === "str" ? charsOf(arg.text) : [arg];
+        const items = arg.type === "seq" ? arg.items : arg.type === "str" ? charsOf(arg.text) : arg.type === "pview" ? pviewItems(arg) : [arg];
         if (COMPARISONS.has(f.op)) return this.foldCompare(f.op, items, line);
         let acc: Value = VOID;
         let started = false;
@@ -1793,7 +2002,7 @@ class Evaluator {
       }
       case "rangeFn": {
         if (f.map) {
-          const items = arg.type === "seq" ? arg.items : arg.type === "str" ? charsOf(arg.text) : [arg];
+          const items = arg.type === "seq" ? arg.items : arg.type === "str" ? charsOf(arg.text) : arg.type === "pview" ? pviewItems(arg) : [arg];
           const mapped: Value[] = [];
           for (const item of items) {
             const single: Value = { type: "fn", fn: { ...f, map: false } };
@@ -1827,7 +2036,7 @@ class Evaluator {
       }
       case "pointfree": {
         if (f.map) {
-          const items = arg.type === "seq" ? arg.items : arg.type === "str" ? charsOf(arg.text) : [arg];
+          const items = arg.type === "seq" ? arg.items : arg.type === "str" ? charsOf(arg.text) : arg.type === "pview" ? pviewItems(arg) : [arg];
           const mapped: Value[] = [];
           for (const item of items) {
             const single: Value = { type: "fn", fn: { ...f, map: false } };
@@ -1974,7 +2183,7 @@ class Evaluator {
       // a pattern name binds the field of that name, or !_.
       this.projectStructPattern(f.pattern as readonly PatternElem[], arg.fields, vars);
     } else {
-      const items = arg.type === "seq" ? arg.items : arg.type === "str" ? charsOf(arg.text) : [arg];
+      const items = arg.type === "seq" ? arg.items : arg.type === "str" ? charsOf(arg.text) : arg.type === "pview" ? pviewItems(arg) : [arg];
       this.projectPattern(f.pattern as readonly PatternElem[], items, vars);
     }
     const callEnv: Env = { vars, parent: f.env };

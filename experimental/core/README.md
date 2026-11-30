@@ -322,9 +322,41 @@ chars, and functions.
   computed key like `(1 + 1)` is refused by name, and a
   key's name is never looked up in the name table.
 
+- Literal addresses (R62/R98): `0x…` and the
+  width-prefixed `NxHHHH` are address values in a 64-bit
+  unsigned word (the width is the address's born word
+  size, not part of its value). Address ± address, the
+  bit operations, address × count on its right, and
+  `<< k` stay addresses; address / address is an Int,
+  address % address an address; comparisons are
+  unsigned. The forms with no arrow in the address
+  domain (address × address, shifts by an address,
+  powers, prefix `-`) answer `!_` with an
+  address-without-arrow notice; the mixed forms
+  (address ± number, number-first products, address
+  compared with a number or with a non-number) answer
+  `!_` with an address-number-mix notice; a value
+  operator on a function's address answers `!_` with a
+  level-mismatch notice. Those `!_`s are carried: an
+  enclosing value operator answers `!_` too, while a
+  `,` product or a mouth drops them as usual. An
+  address absorbs a `!_` arriving at its arithmetic.
+  Getting from an address: `k~` is the address shifted
+  by k words of its born width, a bounded range key is
+  the unseen List of the places at those positions
+  (receivable by a bracket pattern like any List),
+  name and negative keys are `!_`. Reading the content
+  at a position, and a `#` write (whose answer is V12
+  in the spec's own value stage), are refused by name;
+  the width-multiple warning of the spec's reader is
+  not emitted here. A function address and a literal
+  address compare as different data (in the spec they
+  meet in the address comparison; function addresses
+  carry no number here).
+
 Outside this piece, refused by name as `interpret-not-yet` (V12):
-computed keys of `'`,
-literal addresses and `#` places. Runnable tours are in
+computed keys of `'`.
+Runnable tours are in
 `examples/demo-values.ts` and `examples/demo-bodies.ts`.
 
 ## Run

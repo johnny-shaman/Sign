@@ -106,8 +106,8 @@ test("partial application and surplus stacking (R35)", () => {
 });
 
 test("forms outside the subset are refused by name, not answered (V12)", () => {
-  const { values } = evaluateProgram("x : 0x1F");
-  assert.equal(values[0]?.notYet !== undefined, true); // address literal
+  const { values } = evaluateProgram("x : 0r101");
+  assert.equal(values[0]?.notYet !== undefined, true); // a literal form the subset does not read
 });
 
 test("a range is an interval value; == is its data (§3.7)", () => {
@@ -609,4 +609,40 @@ test("definitions are collected before they are read (P2): mutual recursion and 
   const src = "even : n ? (n == 0 & 1) | odd (n - 1)\nodd : n ? (n == 0 & 0) | even (n - 1)\neven 10\nodd 7";
   assert.deepEqual(lineValues(src), ["1", "1"]);
   assert.deepEqual(lineValues("x : y + 1\ny : 41\nx"), ["42"]);
+});
+
+test("literal addresses: arithmetic, bits and comparisons (R62, R98)", () => {
+  assert.deepEqual(lineValues("0x10\n04x1000"), ["0x10", "0x1000"]); // the width is not part of the value
+  assert.deepEqual(lineValues("0x10 + 0x8"), ["0x18"]);
+  assert.deepEqual(lineValues("0x10 - 0x20"), ["!_"]); // an address has no negative
+  assert.deepEqual(lineValues("0x10 && 0xF"), ["0x0"]);
+  assert.deepEqual(lineValues("!!0xFFF"), ["0xFFFFFFFFFFFFF000"]); // unsigned 64-bit bits
+  assert.deepEqual(lineValues("0x4 * 3"), ["0xC"]); // address * count stays an address
+  assert.deepEqual(lineValues("0x1 << 4"), ["0x10"]); // << k is * 2^k
+  assert.deepEqual(lineValues("0x10 / 0x4"), ["4"]); // address / address is an Int (R98)
+  assert.deepEqual(lineValues("0x10 / 0x3"), ["!_"]); // not exact
+  assert.deepEqual(lineValues("0x10 % 0x6"), ["0x4"]);
+  assert.deepEqual(lineValues("0x10 < 0x20"), ["0x10"]); // unsigned, the witness is the left
+  assert.deepEqual(lineValues("[<] [0x20 0x10]"), ["0x10"]);
+  const mix = evaluateProgram("0x10 + 1\n(0x10 + 1) * 2\n3 * 0x4");
+  assert.deepEqual(mix.values.map((v) => printValue(v.value as never)), ["!_", "!_", "!_"]); // the mix's !_ is carried
+  assert.deepEqual(mix.notices.map((n) => n.reason), ["address-number-mix", "address-number-mix", "address-number-mix"]);
+  const noArrow = evaluateProgram("0x4 * 0x2\n-(0x10)");
+  assert.deepEqual(noArrow.notices.map((n) => n.reason), ["address-without-arrow", "address-without-arrow"]);
+  const lvl = evaluateProgram("inc : x ? x + 1\n$inc + 1\n$inc == 5");
+  assert.deepEqual(lvl.notices.map((n) => n.reason), ["level-mismatch", "address-number-mix"]);
+});
+
+test("gets on an address: shifts and the unseen List of places; the content is the hardware side's", () => {
+  assert.deepEqual(lineValues("0x10 ' 1~"), ["0x11"]); // shifted by one word
+  assert.deepEqual(lineValues("04x1000 ' 1~"), ["0x1004"]); // a word of the born width
+  assert.deepEqual(lineValues("0x10 ' [1 ~ 3]"), ["[0x11 0x12 0x13]"]); // the places at those positions
+  assert.deepEqual(lineValues("0x10 ' ~1"), ["[0x11]"]); // a List of one place
+  assert.deepEqual(lineValues("0x10 ' a\n0x10 ' -1"), ["!_", "!_"]); // no fields, no end
+  assert.deepEqual(lineValues("[0x10 0x20] ' 1"), ["0x20"]); // a vessel of addresses gets as a vessel
+  assert.deepEqual(lineValues("p : 0x10\np ' [0 ~ 1]"), ["[0x10 0x11]"]);
+  const content = evaluateProgram("0x10 ' 0");
+  assert.equal(content.values[0]?.notYet !== undefined, true); // the content beyond is read by the hardware side
+  const write = evaluateProgram("(0x10 ' [1 ~ 3]) # [7 8 9]");
+  assert.equal(write.values[0]?.notYet !== undefined, true); // the answer of # is V12
 });
