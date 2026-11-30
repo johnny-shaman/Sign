@@ -443,11 +443,23 @@ const extraPasses = [
 	["R133 入れ子の関数の仮引数が外の仮引数を隠す（前は name-shadow で断った）", "f : x ? [x ? x] x", "(: f (? [x] (apply [x ? x] x)))", "A", { severities: ["information/name-shadow"] }],
 ];
 const extraRefused = [
-	["同じ名前の定義が2つ", "p : 1\np : 2", "name-duplicate"],
 	["取り込みのある範囲の未定義の名前は未知", "io@\nsay 5", "G7"],
 ];
 for (const [name, src, want, kind, extra] of extraPasses) checkPass(`追加 ${name}`, src, want, kind, extra);
 for (const [name, src, want] of extraRefused) checkRefused(`追加 ${name}`, src, want);
+// 片 D1-8：トップレベルの自分の定義の2つ目は断らずに、新しく同じ名前を付ける（仕様 P2。主の Claude の問い [2026-11-30 00:01:12 UTC d4d78e65] に、
+// U〔答え〕[2026-11-30 01:23:09 UTC = 10:23:09 JST d4d78e65]「1 Y / 2 Y / 3 Y」）。実装は2つ目の行を name-duplicate で断る（仕様 §6.4）ので落ちる。
+for (const [name, src] of [["D1 同じ名前の定義が2つでも断らない p : 1 ⏎ p : 2", "p : 1\np : 2"]]) {
+	total++;
+	let e = null;
+	try {
+		resolve(src);
+	} catch (err) {
+		e = err;
+	}
+	if (!e) ok(`追加 ${name}`);
+	else fail(`追加 ${name}`, `断られた: ${e.reason || e.name} ${e.gate || ""} line ${e.line}`);
+}
 
 // 2つの確かめ（仕様どおりか・反証）の指摘を当てた所。それぞれ、直す前は黙って通っていたか、別の読みになっていた。
 const GO = ["go : ys ? ys", "xs : 1 , 2"];
@@ -9230,8 +9242,6 @@ const r111Written = [
 	["R114 仮引数のブロックの y : !_（前は G22）", r111, ["gz :", "\t\tx", "\t\ty : !_", "\t? x", ""], "void-written", 3],
 	["R112 `[]` の名前（e0 : [] ⏎ inc e0 5）", r111, ["e0 : []", "inc e0 5"], "empty-written", 1],
 	["R115 [] ' s", r111, "[] ' s", "empty-written", 1],
-	// §6：`x : _` は恒等射の定義（書かなかったことにならない）ので、`x : 5` と並べると、2つ目の行で name-duplicate（前は R113 の `zz : !_` ⏎ `zz : 5` が通った）。
-	["§6 x : _ ⏎ x : 5 は name-duplicate", r111, ["x : _", "x : 5"], "name-duplicate", 2],
 ];
 for (const [name, wrap, lines, want, k] of r111Written) {
 	total++;
@@ -9243,6 +9253,14 @@ for (const [name, wrap, lines, want, k] of r111Written) {
 	const said = want === "name-duplicate" || String(e && e.message).includes("§4 R138");
 	if (e && e.reason === want && e.line === line && said) ok(`R138 ${name} → ${want} line ${line}`);
 	else fail(`R138 ${name}`, `got: ${got}  want: ${want} line ${line}`, e ? String(e.message) : "");
+}
+// §6：`x : _` は恒等射の定義（書かなかったことにならない）で、席を取る普通の定義。片 D1-8 から、トップレベルの自分の定義の2つ目 `x : 5` は
+// 断らずに新しく x という名前を付ける（仕様 P2・§6.4）。実装は2行目を name-duplicate で断るので落ちる。
+for (const [name, lines] of [["D1 §6 x : _ ⏎ x : 5 は断らない", ["x : _", "x : 5"]]]) {
+	total++;
+	const e = refusalOfSrc(r111(lines));
+	if (!e) ok(`R138 ${name}`);
+	else fail(`R138 ${name}`, `断られた: ${e.reason || e.name} ${e.gate || ""} line ${e.line}`);
 }
 
 // ---------------------------------------------------------------------------
@@ -9826,8 +9844,9 @@ const r131Order = [
 	// 「仮引数のブロックの P2 の name-shadow は今のまま」（`⇥⇥inc : 1` の行）は、寄せ3（R133）で通る側（いちばん後ろの「寄せ3 の R133」の節）へ移した。
 	// 並びの中の中置の項は名前でも括りでもない項なので、括りの中の `:` より先に param-not-name（並びでない左の `x , [y : 1] ' 0` は上の r131Shapes で R131）。
 	["並びの中置の項は param-not-name が先：h : x [y : 1] ' 0 ? x", src(["h : x [y : 1] ' 0 ? x", "", "h 1"]), "param-not-name", 1],
-	// ファイルの全部の行で見る物との順（寄せ2 の確かめ）：ファイルの名前の重なりは R131 より先（後ろの行でも）、R130 の body-bare-row-between は R131 の後（前の行でも）。
-	["ファイルの名前の重なりは R131 より先（後ろの行でも）", src(["h : x [y : 1] ? x", "a : 1", "a : 2"]), "name-duplicate", 3],
+	// ファイルの全部の行で見る物との順（寄せ2 の確かめ）：R130 の body-bare-row-between は R131 の後（前の行でも）。トップレベルの自分の定義の2つ目は、
+	// 片 D1-8 から断らずに新しく同じ名前を付ける（仕様 P2）ので、下の形は1行目の R131。実装は R131 より先に3行目を name-duplicate で断るので落ちる（仕様 §6.4）。
+	["D1 トップレベルの自分の定義の2つ目は断らないので R131（1行目）", src(["h : x [y : 1] ? x", "a : 1", "a : 2"]), "param-default-bracket", 1],
 	["R130 の body-bare-row-between より先（前の行でも）", src(["g : x ?", "\tx > 0 : 1", "\t5", "\t0", "", "h : x [y : 1] ? x"]), "param-default-bracket", 6],
 	// 2026-11-08 の R138（片2）：手で書いた `!_` と書いた空の器は、読む段で R131 より先に断る（bunmen11 §1.2 の順。前は `[y : !_]`・`[y : []]` も R131 の unit の言い分）。
 	["void-written が先：h : x [y : !_] ? 1", src(["h : x [y : !_] ? 1"]), "void-written", 1],
@@ -11505,7 +11524,8 @@ const unitLeafShow = (x) => {
 		["3. は行の順：[] ⏎ !_ 5 は1行目の empty-written", ["[]", "!_ 5"], ew("[]")],
 		["3. は行の順：!_ 5 ⏎ [] は1行目の void-written", ["!_ 5", "[]"], vw("!_")],
 		["未定義の名前は断らない：nope 5 ⏎ !_ 5 は2行目の void-written", ["nope 5", "!_ 5"], vw("!_", 2)],
-		["未定義の名前は断らない：nope 5 ⏎ a : 1 ⏎ a : 2 は3行目の name-duplicate", ["nope 5", "a : 1", "a : 2"], { reason: "name-duplicate", line: 3 }],
+		// 片 D1-8：トップレベルの自分の定義の2つ目は断らない（仕様 P2）ので通る。実装は3行目を name-duplicate で断るので落ちる（仕様 §6.4）。
+		["D1 未定義の名前は断らない：nope 5 ⏎ a : 1 ⏎ a : 2 は通る", ["nope 5", "a : 1", "a : 2"], null, null, null],
 		["未定義の名前は断らない：nope 5 ⏎ h : x x ? 5 は2行目の name-duplicate", ["nope 5", "h : x x ? 5"], { reason: "name-duplicate", line: 2 }],
 		["h : 5 ? nope は param-not-name", ["h : 5 ? nope"], { reason: "param-not-name", line: 1 }],
 		["未定義の名前は断らない：nope 5 ⏎ #inc 5 は2行目の export-mark-position", ["nope 5", "#inc 5"], { reason: "export-mark-position", line: 2 }],
@@ -11547,7 +11567,8 @@ const unitLeafShow = (x) => {
 		["包みの下でも：w0 : [!_] は席の名前", ["w0 : [!_]"], "(: w0 [!_])", "A", []],
 		["包みの下でも：欄の右辺 p : [s : [!_]]", ["p : [s : [!_]]"], "(: p [s : [!_]])", "A", []],
 		["包みの下でも：本体の t : x ? [!_] x", ["t : x ? [!_] x"], "(: t (? [x] (apply [!_] x)))", "A", []],
-		["x : _ ⏎ x : 5 は2行目の name-duplicate（x : _ は席を取る普通の定義。前の R113 は当たる形が無い）", ["x : _", "x : 5"], { reason: "name-duplicate", line: 2 }],
+		// x : _ は席を取る普通の定義で、片 D1-8 からトップレベルの自分の定義の2つ目は断らない（仕様 P2）。実装は2行目を name-duplicate で断るので落ちる（仕様 §6.4）。
+		["D1 x : _ ⏎ x : 5 は通る", ["x : _", "x : 5"], null, null, null],
 
 		// 6. 席の口は並び全体（`||_||` と同じ数え方。`[!_]` は U [22:52:02]、ほかの席は R。値の段に点なしはまだ）。区間は口1つのまま
 		["[!_] 1 2 3 4 5 は (apply [!_] (construct 1 2 3 4 5))（U [22:52:02]「[!_] 1 2 3 4 5 が !_ になるだけで」）", ["[!_] 1 2 3 4 5"], "(apply [!_] (construct 1 2 3 4 5))", "A", []],
