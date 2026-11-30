@@ -12,21 +12,33 @@
  * exit. RAM starts at 0x80000000; the stack grows
  * down from 0x80200000.
  *
- * One piece so far:
+ * Two pieces so far:
  *
  * 1. Values. A definition built from Int literals,
  *    the arithmetic operators `+ - * / %`, and names
  *    of other compiled definitions becomes a
  *    subroutine (its value returned in a0). The entry
- *    code calls each compiled definition in written
- *    order and prints its value in decimal on the
- *    UART. Division and remainder are the truncating
- *    RV64M instructions; where the value stage
- *    answers `!_` for a zero divisor, the machine's
- *    own reading holds (quotient -1, remainder the
- *    dividend — RISC-V defines it, nothing traps).
- *    Overflow wraps, as ruled for the compiled stage
- *    (2026-12-01).
+ *    code calls each compiled value definition in
+ *    written order and prints its value in decimal
+ *    on the UART. Division and remainder are the
+ *    truncating RV64M instructions; where the value
+ *    stage answers `!_` for a zero divisor, the
+ *    machine's own reading holds (quotient -1,
+ *    remainder the dividend — RISC-V defines it,
+ *    nothing traps). Overflow wraps, as ruled for
+ *    the compiled stage (2026-12-01).
+ *
+ * 2. Functions. A plain lambda (no pattern seat, no
+ *    parameter block) whose body is built from its
+ *    parameters, Int literals, the operators above,
+ *    compiled value names, and full applications of
+ *    compiled functions becomes a subroutine taking
+ *    one argument per mouth in a0-a7 (at most eight
+ *    mouths in this piece). Parameters are spilled
+ *    to a frame addressed by s0, so nested calls
+ *    cannot clobber them; a definition may call
+ *    itself. A partial application, and a function
+ *    used as a value, wait for the closure piece.
  *
  * Everything outside the slice is listed in
  * `skipped` with its reason, never guessed at.
@@ -43,6 +55,9 @@ export interface RiscvSkippedDef {
 export interface RiscvCompileResult {
   readonly elf: Uint8Array;
   readonly compiled: readonly string[];
+  /** The mouth count of each compiled definition:
+   *  0 for a value, the arity for a function. */
+  readonly arities: Readonly<Record<string, number>>;
   readonly skipped: readonly RiscvSkippedDef[];
 }
 
@@ -60,9 +75,12 @@ const SP = 2;
 const T0 = 5;
 const T1 = 6;
 const T2 = 7;
+const FP = 8; // s0, the frame pointer
 const T3 = 28;
 const T4 = 29;
 const T5 = 30;
+const T6 = 31;
+const A = (i: number): number => 10 + i; // a0-a7
 const A0 = 10;
 
 /** Instruction encoders (RV64I + M). */
@@ -220,55 +238,118 @@ const RV_BINOP: ReadonlyMap<string, (rd: number, a: number, b: number) => number
 ]);
 
 type Check = { readonly ok: true } | { readonly ok: false; readonly reason: string };
+const OK: Check = { ok: true };
+const fail = (reason: string): Check => ({ ok: false, reason });
 
-function checkSeed(tree: Tree, compiled: ReadonlySet<string>): Check {
+/** Flatten an application spine: the head and its
+ *  arguments in written order. */
+function spine(tree: Tree): { head: Tree; args: Tree[] } {
+  const args: Tree[] = [];
+  let head = tree;
+  while (head.type === "apply") {
+    args.unshift(head.arg);
+    head = head.fn;
+  }
+  return { head, args };
+}
+
+function checkBody(
+  tree: Tree,
+  params: ReadonlySet<string>,
+  env: ReadonlyMap<string, number>,
+): Check {
   switch (tree.type) {
     case "literal": {
-      if (!/^-?[0-9]+$/.test(tree.text)) return { ok: false, reason: "not an Int literal (a later piece)" };
+      if (!/^-?[0-9]+$/.test(tree.text)) return fail("not an Int literal (a later piece)");
       const v = BigInt(tree.text);
-      if (v < I64_MIN || v > I64_MAX) return { ok: false, reason: "an Int outside the 64-bit word" };
-      return { ok: true };
+      if (v < I64_MIN || v > I64_MAX) return fail("an Int outside the 64-bit word");
+      return OK;
     }
-    case "name":
-      return compiled.has(tree.text)
-        ? { ok: true }
-        : { ok: false, reason: `\`${tree.text}\` does not compile in this slice` };
+    case "name": {
+      if (params.has(tree.text)) return OK;
+      const arity = env.get(tree.text);
+      if (arity === 0) return OK;
+      if (arity !== undefined) return fail("a function used as a value (a later piece)");
+      return fail(`\`${tree.text}\` does not compile in this slice`);
+    }
     case "infix": {
-      if (!RV_BINOP.has(tree.op)) return { ok: false, reason: `the operator \`${tree.op}\` (a later piece)` };
-      const l = checkSeed(tree.left, compiled);
+      if (!RV_BINOP.has(tree.op)) return fail(`the operator \`${tree.op}\` (a later piece)`);
+      const l = checkBody(tree.left, params, env);
       if (!l.ok) return l;
-      return checkSeed(tree.right, compiled);
+      return checkBody(tree.right, params, env);
     }
     case "bracket":
-      return checkSeed(tree.inner, compiled);
+      return checkBody(tree.inner, params, env);
+    case "apply": {
+      const { head, args } = spine(tree);
+      if (head.type !== "name") return fail(`an application whose head is a ${head.type} (a later piece)`);
+      if (params.has(head.text)) return fail("a parameter applied as a function (a later piece)");
+      const arity = env.get(head.text);
+      if (arity === undefined) return fail(`\`${head.text}\` does not compile in this slice`);
+      if (args.length < arity) return fail("a partial application (a later piece)");
+      if (args.length > arity) return fail("more arguments than the function takes (a later piece)");
+      for (const arg of args) {
+        const c = checkBody(arg, params, env);
+        if (!c.ok) return c;
+      }
+      return OK;
+    }
     case "lambda":
-      return { ok: false, reason: "a function (a later piece)" };
+      return fail("a nested function (a later piece)");
     default:
-      return { ok: false, reason: `a ${tree.type} (a later piece)` };
+      return fail(`a ${tree.type} (a later piece)`);
   }
 }
 
-function emitExpr(a: Asm, tree: Tree): void {
+interface EmitCtx {
+  /** Parameter name -> byte offset from the frame
+   *  pointer. Empty for value definitions. */
+  readonly params: ReadonlyMap<string, number>;
+  readonly arities: ReadonlyMap<string, number>;
+}
+
+function emitExpr(a: Asm, tree: Tree, ctx: EmitCtx): void {
   switch (tree.type) {
     case "literal":
       a.li(A0, BigInt(tree.text));
       return;
-    case "name":
+    case "name": {
+      const off = ctx.params.get(tree.text);
+      if (off !== undefined) {
+        a.emit(ld(A0, FP, off));
+        return;
+      }
       a.jal(RA, `def:${tree.text}`);
       return;
+    }
     case "bracket":
-      emitExpr(a, tree.inner);
+      emitExpr(a, tree.inner, ctx);
       return;
     case "infix": {
       const op = RV_BINOP.get(tree.op) as (rd: number, x: number, y: number) => number;
-      emitExpr(a, tree.left);
+      emitExpr(a, tree.left, ctx);
       a.emit(addi(SP, SP, -8));
       a.emit(sd(A0, SP, 0));
-      emitExpr(a, tree.right);
+      emitExpr(a, tree.right, ctx);
       a.emit(addi(T0, A0, 0));
       a.emit(ld(A0, SP, 0));
       a.emit(addi(SP, SP, 8));
       a.emit(op(A0, A0, T0));
+      return;
+    }
+    case "apply": {
+      const { head, args } = spine(tree);
+      if (head.type !== "name") throw new Error("emitExpr: non-name head outside the slice");
+      for (const arg of args) {
+        emitExpr(a, arg, ctx);
+        a.emit(addi(SP, SP, -8));
+        a.emit(sd(A0, SP, 0));
+      }
+      for (let i = args.length - 1; i >= 0; i--) {
+        a.emit(ld(A(i), SP, 0));
+        a.emit(addi(SP, SP, 8));
+      }
+      a.jal(RA, `def:${head.text}`);
       return;
     }
     default:
@@ -305,6 +386,12 @@ function buildElf(code: readonly number[]): Uint8Array {
   return out;
 }
 
+interface Shape {
+  readonly arity: number;
+  readonly params: readonly string[];
+  readonly body: Tree;
+}
+
 export function compileProgramRiscv(source: string): RiscvCompileResult {
   const { rows } = readProgram(source);
   // First definition of a name wins, as in the value
@@ -317,36 +404,51 @@ export function compileProgramRiscv(source: string): RiscvCompileResult {
     seen.add(r.name);
     defs.push(r);
   }
-  // Fixed point over names: a definition joins the
-  // slice when everything it mentions has joined.
-  const inSlice = new Set<string>();
+
+  // Classify each definition by shape, then prune by
+  // fixed point: a definition stays in the slice when
+  // its body checks against the names still in.
+  const shapes = new Map<string, Shape>();
   const reasons = new Map<string, string>();
-  let grew = true;
-  while (grew) {
-    grew = false;
-    for (const d of defs) {
-      if (inSlice.has(d.name)) continue;
-      if (d.kind === "L") {
-        reasons.set(d.name, "a function (a later piece)");
-        continue;
-      }
-      const c = checkSeed(d.tree, inSlice);
-      if (c.ok) {
-        inSlice.add(d.name);
-        reasons.delete(d.name);
-        grew = true;
+  for (const d of defs) {
+    const t = d.tree;
+    if (t.type === "lambda") {
+      if (t.rows !== undefined) {
+        reasons.set(d.name, "a parameter block (a later piece)");
+      } else if (t.pattern !== undefined) {
+        reasons.set(d.name, "a pattern seat (a later piece)");
+      } else if (t.body.type === "block") {
+        reasons.set(d.name, "a block body (a later piece)");
+      } else if (t.params.length > 8) {
+        reasons.set(d.name, "more than eight mouths (a later piece)");
       } else {
-        reasons.set(d.name, c.reason);
+        shapes.set(d.name, { arity: t.params.length, params: t.params, body: t.body });
+      }
+    } else {
+      shapes.set(d.name, { arity: 0, params: [], body: t });
+    }
+  }
+  let pruned = true;
+  while (pruned) {
+    pruned = false;
+    const env = new Map([...shapes].map(([n, s]) => [n, s.arity] as const));
+    for (const [name, s] of [...shapes]) {
+      const c = checkBody(s.body, new Set(s.params), env);
+      if (!c.ok) {
+        shapes.delete(name);
+        reasons.set(name, c.reason);
+        pruned = true;
       }
     }
   }
+  const arities = new Map([...shapes].map(([n, s]) => [n, s.arity] as const));
 
   const a = new Asm();
-  // Entry: set the stack, run each definition and
-  // print its value, then exit through the finisher.
+  // Entry: set the stack, run each value definition
+  // and print its value, then exit via the finisher.
   a.li(SP, STACK_TOP);
   for (const d of defs) {
-    if (!inSlice.has(d.name)) continue;
+    if (arities.get(d.name) !== 0) continue;
     a.jal(RA, `def:${d.name}`);
     a.jal(RA, "print");
   }
@@ -357,21 +459,40 @@ export function compileProgramRiscv(source: string): RiscvCompileResult {
   a.jal(ZERO, "halt");
   emitPrint(a);
   for (const d of defs) {
-    if (!inSlice.has(d.name)) continue;
+    const s = shapes.get(d.name);
+    if (s === undefined) continue;
     a.here(`def:${d.name}`);
-    a.emit(addi(SP, SP, -8));
-    a.emit(sd(RA, SP, 0));
-    emitExpr(a, d.tree);
-    a.emit(ld(RA, SP, 0));
-    a.emit(addi(SP, SP, 8));
-    a.emit(ret());
+    if (s.arity === 0) {
+      a.emit(addi(SP, SP, -8));
+      a.emit(sd(RA, SP, 0));
+      emitExpr(a, s.body, { params: new Map(), arities });
+      a.emit(ld(RA, SP, 0));
+      a.emit(addi(SP, SP, 8));
+      a.emit(ret());
+    } else {
+      const k = s.arity;
+      const frame = 8 * (k + 2); // params, ra, saved s0
+      a.emit(addi(SP, SP, -frame));
+      for (let i = 0; i < k; i++) a.emit(sd(A(i), SP, 8 * i));
+      a.emit(sd(RA, SP, 8 * k));
+      a.emit(sd(FP, SP, 8 * (k + 1)));
+      a.emit(addi(FP, SP, 0));
+      const params = new Map(s.params.map((p, i) => [p, 8 * i] as const));
+      emitExpr(a, s.body, { params, arities });
+      a.emit(ld(RA, FP, 8 * k));
+      a.emit(ld(T6, FP, 8 * (k + 1)));
+      a.emit(addi(SP, FP, frame));
+      a.emit(addi(FP, T6, 0));
+      a.emit(ret());
+    }
   }
   const elf = buildElf(a.finish());
   return {
     elf,
-    compiled: defs.filter((d) => inSlice.has(d.name)).map((d) => d.name),
+    compiled: defs.filter((d) => shapes.has(d.name)).map((d) => d.name),
+    arities: Object.fromEntries(arities),
     skipped: defs
-      .filter((d) => !inSlice.has(d.name))
+      .filter((d) => !shapes.has(d.name))
       .map((d) => ({ name: d.name, reason: reasons.get(d.name) ?? "outside the slice" })),
   };
 }

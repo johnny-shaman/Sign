@@ -593,10 +593,14 @@ assembler dependency — wrapped in a bare-metal ELF
 for QEMU's `virt` machine. RAM starts at
 0x80000000, the UART is at 0x10000000, and writing
 0x5555 to the test finisher at 0x100000 ends the
-run. One piece so far, mirroring the WASM seed:
+run. Two pieces so far, mirroring the WASM order:
 Int literals, `+ - * / %` and names compile to
 subroutines whose values the entry code prints in
-decimal on the UART. Division and remainder are
+decimal on the UART; and plain lambdas compile to
+subroutines taking one argument per mouth in
+a0-a7, parameters spilled to an s0-addressed
+frame, full applications and self-recursion
+included. Division and remainder are
 the truncating RV64M instructions; a zero divisor
 is the machine's own reading (quotient -1,
 remainder the dividend — RISC-V defines it,

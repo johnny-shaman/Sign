@@ -14,14 +14,16 @@ import { compileProgramRiscv } from "../src/riscv.js";
 
 const program = [
   "a : 6 * 7",
-  "b : a + 8",
-  "c : 100 / 7",
-  "d : 100 % 7",
+  "inc : x ? x + 1",
+  "add : x y ? x + y",
+  "sq : x ? x * x",
+  "b : inc 41",
+  "c : add 20 22",
+  "d : add (inc 5) (sq 3)",
   "e : 0 - 123456789",
   "f : 9223372036854775807",
   "g : f + 1",
   "h : 5 / 0",
-  "inc : x ? x + 1",
 ].join("\n");
 
 console.log("--- program ---");
@@ -29,7 +31,7 @@ console.log(program);
 console.log("--- values (value stage) / uart (QEMU, RISC-V) ---");
 
 const { values, notices } = evaluateProgram(program);
-const { elf, compiled, skipped } = compileProgramRiscv(program);
+const { elf, compiled, arities, skipped } = compileProgramRiscv(program);
 
 let uart: string[] | undefined;
 if (spawnSync("qemu-system-riscv64", ["--version"]).status === 0) {
@@ -56,8 +58,12 @@ for (const row of values) {
         : "!_";
   let right = "(skipped)";
   if (compiled.includes(name)) {
-    right = uart !== undefined ? (uart[ui] as string) : "(qemu not installed)";
-    ui += 1;
+    if ((arities[name] as number) > 0) {
+      right = `function, ${arities[name]} mouth(s)`;
+    } else {
+      right = uart !== undefined ? (uart[ui] as string) : "(qemu not installed)";
+      ui += 1;
+    }
   }
   console.log(`${row.text}  =>  ${left}  |  ${right}`);
 }
