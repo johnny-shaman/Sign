@@ -210,3 +210,17 @@ test("a parameter block reads as a lambda with rows (R107)", () => {
   const mix = readProgram("mix :\n\t\t[a b]\n\t\ty : 1\n\t? a + y");
   assert.equal(printTree((mix.definitions.get("mix") as unknown as { tree: never }).tree), "(? [{[a b] ⏎ y : 1}] (add a y))");
 });
+
+test("a bracket spread over lines: field rows make a structure (R117)", () => {
+  assert.equal(onlyTree("[\n\tx : 3\n\ty : 4\n]"), "[x : 3 y : 4]");
+  assert.equal(onlyTree("[\n\t1 2\n\t3 4\n]"), "[(construct 1 2 3 4)]");
+  // Field separators are line breaks, always: a field row mixed
+  // with a non-field row is refused, never absorbed.
+  assert.throws(() => readProgram("[\n\tx : 3\n\ty\n]"), SignSyntaxError);
+  // And after a bracket that continues, the line ends: the
+  // first row starts on its own line.
+  assert.throws(() => readProgram("[x : 3\n\ty : 4]"), SignSyntaxError);
+  // And before its closing bracket, a line break too: the
+  // closing bracket starts its own line.
+  assert.throws(() => readProgram("[\n\tx : 3\n\ty : 4]"), SignSyntaxError);
+});

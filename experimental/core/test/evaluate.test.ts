@@ -227,6 +227,25 @@ test("parameter blocks: a structure field can hold one (R134)", () => {
   assert.deepEqual(lineValues(obj + "(obj ' f) 5"), ["[f : <function>]", "15"]);
 });
 
+test("multi-line brackets: structures and expressions spread over lines (R117)", () => {
+  assert.deepEqual(lineValues("bb : [\n\tx : 3\n\ty : 4\n]\nbb ' y"), ["4"]);
+  assert.deepEqual(lineValues("bb : [\n\tx : 3\n\ty : 4\n]\nbb ' x"), ["3"]);
+  assert.deepEqual(lineValues("v : [\n\t1 2\n\t3 4\n]\nv"), ["1 2 3 4"]);
+  // The bracket form and the block form are the same data.
+  assert.deepEqual(
+    lineValues("pt :\n\tx : 3\n\ty : 4\nbb : [\n\tx : 3\n\ty : 4\n]\nbb == pt"),
+    ["[x : 3 y : 4]", "[x : 3 y : 4]"],
+  );
+});
+
+test("inside a function block, a structure is written with brackets", () => {
+  // Indented rows in a function block are branches, so a
+  // structure value there is generated on the spot, bracketed.
+  const f = "f : x ?\n\tx > 0 : [\n\t\t\ta : 1\n\t\t\tb : 2\n\t\t]\n\t[\n\t\ta : 0\n\t\tb : 0\n\t]\n";
+  assert.deepEqual(lineValues(f + "f 5"), ["[a : 1 b : 2]"]);
+  assert.deepEqual(lineValues(f + "f -1"), ["[a : 0 b : 0]"]);
+});
+
 test("range keys slice a List (R26)", () => {
   assert.deepEqual(lineValues("[1 2 3] ' 1~"), ["2 3"]); // k~ : k to the end
   assert.deepEqual(lineValues("[1 2 3] ' [0 ~ 1]"), ["1 2"]);

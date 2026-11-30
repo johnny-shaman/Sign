@@ -216,6 +216,26 @@ chars, and functions.
   spread row, like any mouth — hand it a whole vessel by
   wrapping once more (`mix [[1 2]]`).
 
+- Multi-line brackets (R117): a multi-line bracket stands
+  on its own lines — after the opening bracket the line
+  ends, every row is on its own line, and before the
+  closing bracket the line breaks too (stacked closers
+  share the closing line). The physical lines are joined
+  with ⏎ row marks before any block is read, so brackets
+  work the same in definitions, bodies and fields.
+  A structure is *defined* by an indented block of fields;
+  brackets *generate* a value on the spot — which is how a
+  structure is written inside a function block, where
+  indented rows are branches. Field separators are line
+  breaks, always: inside a multi-line bracket, either every
+  row is a field (and the bracket is a structure) or none
+  is (and the rows are one expression spread over lines);
+  a field's value never absorbs the next line. Hierarchy
+  in blocks is indentation depth. (Field values in a
+  bracket literal are read with the surrounding names;
+  fields that read each other belong in the block form,
+  which learns their kinds in two passes.)
+
 Outside this piece, refused by name as `interpret-not-yet` (V12):
 computed keys of `'`,
 bit operators, and the resource

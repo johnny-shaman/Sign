@@ -254,6 +254,56 @@ function splitChunks(text: string, line: number): string[] {
   return chunks;
 }
 
+/** Net bracket-depth change of one line (strings and chars skipped). */
+function bracketDelta(text: string): number {
+  let depth = 0;
+  let inString = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i] as string;
+    if (inString) {
+      if (ch === "`") inString = false;
+      continue;
+    }
+    if (ch === "`") { inString = true; continue; }
+    if (ch === "\\") { i += 1; continue; }
+    if (ch === "[" || ch === "{" || ch === "(") depth += 1;
+    if (ch === "]" || ch === "}" || ch === ")") depth -= 1;
+  }
+  return depth;
+}
+
+/** Split a bracket's inner text at top-level ⏎ row marks (R117). */
+function splitTopRows(text: string): string[] {
+  const rows: string[] = [];
+  let current = "";
+  let depth = 0;
+  let inString = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i] as string;
+    if (inString) {
+      current += ch;
+      if (ch === "`") inString = false;
+      continue;
+    }
+    if (ch === "`") { inString = true; current += ch; continue; }
+    if (ch === "\\") {
+      current += ch + (text[i + 1] ?? "");
+      i += 1;
+      continue;
+    }
+    if (ch === "[" || ch === "{" || ch === "(") depth += 1;
+    if (ch === "]" || ch === "}" || ch === ")") depth -= 1;
+    if (ch === "⏎" && depth === 0) {
+      rows.push(current);
+      current = "";
+      continue;
+    }
+    current += ch;
+  }
+  rows.push(current);
+  return rows.map((r) => r.trim()).filter((r) => r !== "");
+}
+
 // ---------------------------------------------------------------------------
 // Chunks -> flat items. A chunk may hold tight infix operators (the real
 // lexer separates them in preprocessing), tight prefix/postfix marks, one
@@ -320,9 +370,38 @@ function parseCore(segment: string, line: number, defs: ReadonlyMap<string, { tr
     }
     const innerText = segment.slice(1, -1).trim();
     if (innerText === "") return { type: "literal", text: "[]" };
-    const pointfree = parsePointfree(innerText, line, defs);
+    // A bracket spread over lines (R117) arrives with ⏎ row
+    // marks: rows that are all `name : value` make a structure
+    // with several fields; anything else is one expression
+    // spread over lines and is rejoined.
+    let effective = innerText;
+    const rowTexts = splitTopRows(innerText);
+    if (rowTexts.length === 0) return { type: "literal", text: "[]" };
+    if (rowTexts.length > 1) {
+      const rowTrees = rowTexts.map((rt) => parseLineExpression(rt, line, defs));
+      const isField = (t: Tree): boolean =>
+        t.type === "infix" && t.op === ":" && t.left.type === "name" &&
+        !(t.right.type === "infix" && t.right.op === ":");
+      if (rowTrees.some(isField)) {
+        // Field separators are line breaks, always: if one row
+        // is a field, every row is a field — a field's value
+        // never absorbs the next line.
+        if (!rowTrees.every(isField)) {
+          throw new SignSyntaxError(line, "in a multi-line bracket, either every row is a field or none is: field separators are line breaks (R117)");
+        }
+        return {
+          type: "struct",
+          fields: rowTrees.map((t) => {
+            const infix = t as Extract<Tree, { type: "infix" }>;
+            return { name: (infix.left as Extract<Tree, { type: "name" }>).text, value: infix.right };
+          }),
+        };
+      }
+      effective = rowTexts.join(" ");
+    }
+    const pointfree = parsePointfree(effective, line, defs);
     if (pointfree !== undefined) return { type: "bracket", inner: pointfree };
-    const inner = parseLineExpression(innerText, line, defs);
+    const inner = parseLineExpression(effective, line, defs);
     // A bracket holding `name : value` is a structure (§2). Fields
     // are one per line, so a second top-level `:` in the value is
     // the stacked-fields form alpha1 refuses (R144).
@@ -1152,7 +1231,7 @@ export function readProgram(source: string): ReadResult {
 
   // Indentation is the leading whitespace run (alpha1 counts TABs;
   // this subset accepts any consistent run and works by relative depth).
-  const src: SrcLine[] = source.split(/\r?\n/u).map((raw, index) => {
+  const physical: SrcLine[] = source.split(/\r?\n/u).map((raw, index) => {
     const line = index + 1;
     if (raw.trim() === "" || isCommentLine(raw)) {
       return { line, indent: 0, text: "", skip: true };
@@ -1160,6 +1239,71 @@ export function readProgram(source: string): ReadResult {
     const indent = (/^\s*/u.exec(raw)?.[0] ?? "").length;
     return { line, indent, text: raw.trim(), skip: false };
   });
+
+  // A multi-line bracket stands on its own lines: after a
+  // bracket that stays open past the line's end, the line ends
+  // (its rows begin on the next line), and before a bracket
+  // that closes lines above it, the line breaks too (the
+  // closing bracket starts its line; stacked closers share it).
+  {
+    const stack: { line: number; index: number }[] = [];
+    for (const L of physical) {
+      if (L.skip) continue;
+      const text = L.text;
+      let inString = false;
+      let firstSpanningCloser = -1;
+      for (let i = 0; i < text.length; i += 1) {
+        const ch = text[i] as string;
+        if (inString) {
+          if (ch === "`") inString = false;
+          continue;
+        }
+        if (ch === "`") { inString = true; continue; }
+        if (ch === "\\") { i += 1; continue; }
+        if (ch === "[" || ch === "{" || ch === "(") {
+          stack.push({ line: L.line, index: i });
+        } else if (ch === "]" || ch === "}" || ch === ")") {
+          const top = stack.pop();
+          if (top !== undefined && top.line < L.line && firstSpanningCloser === -1) {
+            firstSpanningCloser = i;
+          }
+        }
+      }
+      if (firstSpanningCloser !== -1 && text.slice(0, firstSpanningCloser).trim() !== "") {
+        throw new SignSyntaxError(L.line, "before a bracket that closes lines above it, put a line break (R117)");
+      }
+      const openHere = stack.find((e) => e.line === L.line);
+      if (openHere !== undefined && text.slice(openHere.index + 1).trim() !== "") {
+        throw new SignSyntaxError(L.line, "after a bracket that continues on the next line, put a line break (R117)");
+      }
+    }
+  }
+
+  // A bracket left open at a line's end continues on the following
+  // lines (R117): join them into one logical line with ⏎ row
+  // marks, keeping the first line's number and indent. Every
+  // block reader below then sees whole brackets only.
+  const src: SrcLine[] = [];
+  for (let idx = 0; idx < physical.length; idx += 1) {
+    const L = physical[idx] as SrcLine;
+    if (L.skip) { src.push(L); continue; }
+    let text = L.text;
+    let depth = bracketDelta(text);
+    let j = idx;
+    while (depth > 0 && j + 1 < physical.length) {
+      j += 1;
+      const C = physical[j] as SrcLine;
+      if (C.skip) continue;
+      text += ` ⏎ ${C.text}`;
+      depth += bracketDelta(C.text);
+    }
+    if (j !== idx) {
+      src.push({ line: L.line, indent: L.indent, text, skip: false });
+      idx = j;
+    } else {
+      src.push(L);
+    }
+  }
 
   /**
    * Parse an indented block starting at index `start`, under a header
