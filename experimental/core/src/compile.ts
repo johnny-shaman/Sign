@@ -2,7 +2,7 @@
  * The compiler: Sign -> WebAssembly, for the slice whose
  * types are determined by the operations in it.
  *
- * Seven pieces so far:
+ * Eight pieces so far:
  *
  * 1. Values. A definition built from Int literals, the
  *    arithmetic operators `+ - * / %`, and names of other
@@ -121,6 +121,34 @@
  *    compile, the answer travelling as a record with
  *    no single denotation.
  *
+ * 8. Sequences. A vessel, a written row and a `,`
+ *    product are sequence records in the same memory:
+ *    a length slot, then the elements — a computed
+ *    `!_` element drops out (V3), and a sequence of
+ *    no elements is `!_` (R84). A scalar reads as a
+ *    sequence of length 1 everywhere: at a sequence
+ *    mouth an Int argument is wrapped into a sequence
+ *    of one, and a get on a scalar answers by the
+ *    length-1 reading. Gets take literal keys (R21):
+ *    a position (negative from the back, outside is
+ *    `!_`), the one-position key of R79, and slices —
+ *    inclusive, in either direction, clamped to the
+ *    sequence; a slice stays a sequence here even at
+ *    length 1, where the value stage answers the
+ *    element itself. Folds (R31) combine a sequence
+ *    in order; over a scalar they answer the scalar.
+ *    A written vessel spreads over the mouths of a
+ *    plain multi-mouth function when it comes first
+ *    (R35) — with more elements than mouths it waits,
+ *    where the value stage stacks the surplus. A
+ *    pattern seat takes the sequence whole and
+ *    projects it in a prologue: a missing element
+ *    binds `!_`, extra elements are not read, a
+ *    spread binds the rest as a sequence, and a
+ *    nested pattern reads its element as a sequence
+ *    in turn. A parameter read by a get or a fold is
+ *    a sequence parameter.
+ *
  * Division and remainder are the truncating ones
  * (i64.div_s / i64.rem_s), as in the value stage.
  *
@@ -147,7 +175,7 @@
  */
 
 import { readProgram } from "./syntax.js";
-import type { BlockBody, Tree } from "./syntax.js";
+import type { BlockBody, PatternElem, Tree } from "./syntax.js";
 
 export interface SkippedDef {
   readonly name: string;
@@ -165,6 +193,10 @@ export interface CompileResult {
    *  (a delay): their exports take no arguments and
    *  return the record's address as the pair's value. */
   readonly closures: readonly string[];
+  /** The compiled definitions whose value is a
+   *  sequence: their exports likewise return the
+   *  sequence record's address. */
+  readonly sequences: readonly string[];
   readonly skipped: readonly SkippedDef[];
 }
 
@@ -233,6 +265,50 @@ const COMPARE: ReadonlyMap<string, number> = new Map([
 const ORDERING = new Set(["<", "<=", ">", ">="]);
 const LOGIC = new Set(["&", "|", ";"]);
 
+/** The folding point-free operators (R31): `[+]` sums,
+ *  `[*]` multiplies, `[<]`/`[<=]` take the least,
+ *  `[>]`/`[>=]` the greatest, `[=]`/`[==]` answer the
+ *  value when all are equal and `!_` when not. The
+ *  negations are not folds — they stay two-argument
+ *  operators, as in the value stage. */
+const FOLD_OPS = new Set(["+", "*", "<", "<=", ">", ">=", "=", "=="]);
+
+/** The arguments a static denotation is applied to:
+ *  a sequence argument spreads over the mouths of a
+ *  plain function with more than one mouth, when it
+ *  comes first (R35) — a written vessel in the first
+ *  position opens into its elements. A pattern seat,
+ *  a one-mouth function, and every later position
+ *  take the sequence as one argument. */
+function spreadArgs(den: ClosureDen, rawArgs: readonly Tree[], env: CheckEnv): Tree[] {
+  const target = targetInfo(den, env);
+  if (
+    target === undefined ||
+    target.pattern !== undefined ||
+    target.arity <= 1 ||
+    den.caps.length > 0 ||
+    rawArgs.length === 0
+  ) {
+    return [...rawArgs];
+  }
+  const first = rawArgs[0] as Tree;
+  if (first.type === "bracket" && first.inner.type === "construct") {
+    return [...first.inner.items, ...rawArgs.slice(1)];
+  }
+  return [...rawArgs];
+}
+
+/** A fold written as an application head: a bracket
+ *  around a bare point-free folding operator. */
+function isFoldHead(tree: Tree): boolean {
+  return (
+    tree.type === "bracket" &&
+    tree.inner.type === "pointfree" &&
+    tree.inner.args.length === 0 &&
+    FOLD_OPS.has(tree.inner.op)
+  );
+}
+
 /** A static denotation of a closure: the function it
  *  delays, and the argument expressions already
  *  captured for it, in order. */
@@ -241,26 +317,47 @@ interface ClosureDen {
   readonly caps: readonly Tree[];
 }
 
-/** What an expression compiles to: an Int pair, or a
- *  closure (whose value is a delay record's address).
- *  A closure with a denotation is statically known;
+/** What an expression compiles to: an Int pair, a
+ *  closure (whose value is a delay record's address),
+ *  or a sequence (whose value is a sequence record's
+ *  address: a length slot, then the elements). A
+ *  closure with a denotation is statically known;
  *  without one it is a value whose target only the
- *  record knows. */
-type CheckOk = { readonly kind: "int" } | { readonly kind: "closure"; readonly den?: ClosureDen };
+ *  record knows. A sequence's element kind is carried
+ *  when it is one kind throughout. */
+type CheckOk =
+  | { readonly kind: "int" }
+  | { readonly kind: "closure"; readonly den?: ClosureDen }
+  | { readonly kind: "seq"; readonly elem?: "int" | "closure" | "seq" };
 type Check = CheckOk | { readonly reason: string };
+
+/** The kind of a function's mouth: a parameter used
+ *  under `@` is a function input (it holds a delay's
+ *  address); a parameter read by a get or a fold is a
+ *  sequence (it holds a sequence record's address);
+ *  any other use makes it an Int. */
+type ParamKind = "int" | "closure" | "seq";
 
 interface FnInfo {
   readonly arity: number;
   readonly result: CheckOk;
-  /** The kind of each mouth: a parameter used under
-   *  `@` is a function input (it holds a delay's
-   *  address); any other use makes it an Int. */
-  readonly params: readonly ("int" | "closure")[];
+  readonly params: readonly ParamKind[];
+  /** A vessel pattern seat: the function's one
+   *  argument is a sequence, projected by this pattern
+   *  into the names the body uses. */
+  readonly pattern?: readonly PatternElem[];
 }
 
 type DefInfo =
   | { readonly kind: "int"; readonly neverVoid: boolean }
-  | { readonly kind: "fn"; readonly arity: number; readonly result: CheckOk; readonly params: readonly ("int" | "closure")[] }
+  | { readonly kind: "seq"; readonly neverVoid: boolean; readonly elem?: "int" | "closure" | "seq" }
+  | {
+      readonly kind: "fn";
+      readonly arity: number;
+      readonly result: CheckOk;
+      readonly params: readonly ParamKind[];
+      readonly pattern?: readonly PatternElem[];
+    }
   | {
       readonly kind: "closure";
       readonly den?: ClosureDen;
@@ -269,7 +366,7 @@ type DefInfo =
     };
 
 interface CheckEnv {
-  readonly params: ReadonlyMap<string, "int" | "closure">;
+  readonly params: ReadonlyMap<string, ParamKind>;
   readonly infos: ReadonlyMap<string, DefInfo>;
   /** Anonymous lambdas, by tree identity, with their
    *  module-function names. */
@@ -329,8 +426,12 @@ function mayBeVoid(tree: Tree, env: CheckEnv): boolean {
     case "name": {
       if (env.params.has(tree.text)) return false;
       const info = env.infos.get(tree.text);
-      return info?.kind === "int" ? !info.neverVoid : true;
+      return info?.kind === "int" || info?.kind === "seq" ? !info.neverVoid : true;
     }
+    case "construct":
+    case "product":
+      // A sequence is !_ only when every element drops.
+      return tree.items.every((item) => mayBeVoid(item, env));
     case "bracket":
       return mayBeVoid(tree.inner, env);
     case "lambda":
@@ -468,8 +569,16 @@ function checkApplyDen(den: ClosureDen, args: readonly Tree[], env: CheckEnv): C
     if (want === "closure" && c.kind !== "closure") {
       return { reason: "a number where a function input goes" };
     }
+    if (want === "seq" && c.kind === "closure") {
+      return { reason: "a function where a sequence goes" };
+    }
     if (want === "int" && c.kind !== "int") {
-      return { reason: "a function as an argument (a later piece)" };
+      return {
+        reason:
+          c.kind === "seq"
+            ? "a sequence where a number goes (a later piece)"
+            : "a function as an argument (a later piece)",
+      };
     }
     return undefined;
   };
@@ -484,7 +593,7 @@ function checkApplyDen(den: ClosureDen, args: readonly Tree[], env: CheckEnv): C
   if (total < target.arity) {
     for (const expr of [...den.caps, ...args]) {
       const c = checkExpr(expr, env);
-      if (!("reason" in c) && c.kind === "int" && mayBeVoid(expr, env)) {
+      if (!("reason" in c) && c.kind !== "closure" && mayBeVoid(expr, env)) {
         return { reason: "an argument that may be !_ would be captured (a later piece)" };
       }
     }
@@ -501,6 +610,66 @@ function bareName(tree: Tree): string | undefined {
   return undefined;
 }
 
+/** A `'` key read statically, as the value stage's
+ *  readKey reads it (R21/R26/R79): keys are literals.
+ *  A computed key is outside the slice. */
+type StaticKey =
+  | { readonly kind: "name"; readonly name: string }
+  | { readonly kind: "pos"; readonly at: number }
+  | { readonly kind: "one"; readonly at: number }
+  | { readonly kind: "slice"; readonly from: number; readonly to?: number };
+
+function staticKey(tree: Tree): StaticKey | undefined {
+  const intOf = (t: Tree): number | undefined =>
+    t.type === "literal" && /^-?\d+$/.test(t.text) ? Number(t.text) : undefined;
+  if (tree.type === "name") return { kind: "name", name: tree.text };
+  const pos = intOf(tree);
+  if (pos !== undefined) return { kind: "pos", at: pos };
+  if (tree.type === "marked" && tree.marks.length === 1) {
+    const k = intOf(tree.core);
+    if (k !== undefined && tree.marks[0] === "_~") return { kind: "slice", from: k };
+    if (k !== undefined && tree.marks[0] === "~") return { kind: "one", at: k };
+    return undefined;
+  }
+  if (tree.type === "bracket") {
+    const inner = tree.inner;
+    const innerPos = intOf(inner);
+    if (innerPos !== undefined) return { kind: "one", at: innerPos };
+    if (inner.type === "infix" && inner.op === "~") {
+      const a = intOf(inner.left);
+      const b = intOf(inner.right);
+      return a !== undefined && b !== undefined ? { kind: "slice", from: a, to: b } : undefined;
+    }
+    if (inner.type === "marked") return staticKey(inner);
+    return undefined;
+  }
+  return undefined;
+}
+
+/** A get (`'`): the target is read as a sequence — a
+ *  scalar is a sequence of length 1 — and the key is
+ *  a literal. A position answers the element, the
+ *  one-position key (R79) and a slice answer a
+ *  sequence (a slice of one element answers the
+ *  element itself in the value stage; here it stays a
+ *  sequence of one, the same record either way when
+ *  it is read on as a sequence). */
+function checkGet(tree: Extract<Tree, { type: "infix" }>, env: CheckEnv): Check {
+  if (tree.right.type === "unit") return { kind: "int" }; // the key _ is always !_ (R26)
+  const key = staticKey(tree.right);
+  if (key === undefined) return { reason: "a computed key of ' (a later piece)" };
+  const c = checkExpr(tree.left, env);
+  if ("reason" in c) return c;
+  if (c.kind === "closure") return { reason: "a get on a function (a later piece)" };
+  if (key.kind === "name") return { kind: "int" }; // no such field on a sequence or a number: !_
+  if (c.kind === "int") return { kind: "int" }; // a scalar reads as a sequence of length 1
+  if (key.kind === "pos") {
+    const elem = c.elem ?? "int";
+    return elem === "seq" ? { kind: "seq" } : elem === "closure" ? { kind: "closure" } : { kind: "int" };
+  }
+  return { kind: "seq", ...(c.elem !== undefined ? { elem: c.elem } : {}) };
+}
+
 /** The slice's check of a tree: the kind it compiles
  *  to, or the reason it does not compile. */
 function checkExpr(tree: Tree, env: CheckEnv): Check {
@@ -514,10 +683,15 @@ function checkExpr(tree: Tree, env: CheckEnv): Check {
     }
     case "name": {
       const pk = env.params.get(tree.text);
-      if (pk !== undefined) return pk === "closure" ? { kind: "closure" } : { kind: "int" };
+      if (pk !== undefined) {
+        return pk === "closure" ? { kind: "closure" } : pk === "seq" ? { kind: "seq" } : { kind: "int" };
+      }
       const info = env.infos.get(tree.text);
       if (info === undefined) return { reason: "a name outside the compiled slice" };
       if (info.kind === "int") return { kind: "int" };
+      if (info.kind === "seq") {
+        return { kind: "seq", ...(info.elem !== undefined ? { elem: info.elem } : {}) };
+      }
       if (info.kind === "fn") return { kind: "closure", den: { target: tree.text, caps: [] } };
       return info.den !== undefined ? { kind: "closure", den: info.den } : { kind: "closure" };
     }
@@ -534,6 +708,24 @@ function checkExpr(tree: Tree, env: CheckEnv): Check {
       return name !== undefined && env.infos.has(name)
         ? { kind: "closure", den: { target: name, caps: [] } }
         : { reason: "a composition outside the compiled slice" };
+    }
+    case "construct":
+    case "product": {
+      // A row of values is a sequence; its elements are
+      // stored as the slots of a sequence record.
+      let elem: "int" | "closure" | "seq" | undefined;
+      let first = true;
+      for (const item of tree.items) {
+        const c = checkExpr(item, env);
+        if ("reason" in c) return c;
+        if (first) {
+          elem = c.kind;
+          first = false;
+        } else if (elem !== c.kind) {
+          elem = undefined;
+        }
+      }
+      return { kind: "seq", ...(elem !== undefined ? { elem } : {}) };
     }
     case "marked": {
       const head = tree.marks[0];
@@ -557,35 +749,44 @@ function checkExpr(tree: Tree, env: CheckEnv): Check {
       return { reason: "a marked form outside the slice" };
     }
     case "infix": {
+      if (tree.op === "'") return checkGet(tree, env);
       if (!BINOP.has(tree.op) && !COMPARE.has(tree.op) && !LOGIC.has(tree.op)) {
         return { reason: `the operator ${tree.op} is outside the slice` };
       }
       for (const side of [tree.left, tree.right]) {
         const c = checkExpr(side, env);
         if ("reason" in c) return c;
+        if (c.kind === "seq") return { reason: "a sequence as an operand (a later piece)" };
         if (c.kind !== "int") return { reason: "a function as an operand (a later piece)" };
       }
       return { kind: "int" };
     }
     case "apply": {
       const { head, args: rawArgs } = spine(tree);
-      const args = expandArgs(rawArgs);
+      if (isFoldHead(head)) {
+        if (rawArgs.length !== 1) return { reason: "a fold over a row of arguments (a later piece)" };
+        const c = checkExpr(rawArgs[0] as Tree, env);
+        if ("reason" in c) return c;
+        if (c.kind === "closure") return { reason: "a fold over a function (a later piece)" };
+        return { kind: "int" }; // over a scalar, a fold answers the scalar itself
+      }
       if (head.type === "name") {
         if (env.params.has(head.text)) {
           return { reason: "applying a parameter, a function input (a later piece)" };
         }
         const info = env.infos.get(head.text);
         if (info === undefined) return { reason: "a name outside the compiled slice" };
-        if (info.kind === "int") return { reason: "applying a value" };
+        if (info.kind === "int" || info.kind === "seq") return { reason: "applying a value" };
         const den = info.kind === "fn" ? { target: head.text, caps: [] } : info.den;
         if (den === undefined) {
           return { reason: "applying a closure whose target is not static (a later piece)" };
         }
-        return checkApplyDen(den, args, env);
+        return checkApplyDen(den, spreadArgs(den, rawArgs, env), env);
       }
       if (head.type === "marked" && (head.marks[0] === "@" || head.marks[0] === "$")) {
+        const args = expandArgs(rawArgs);
         const den = markedDen(head.marks, head.core, env);
-        if (!("reason" in den)) return checkApplyDen(den, args, env);
+        if (!("reason" in den)) return checkApplyDen(den, spreadArgs(den, rawArgs, env), env);
         // Forcing a function input: the record is read
         // back and the added arguments go behind the
         // captured ones. Its result is taken as an Int
@@ -605,16 +806,12 @@ function checkExpr(tree: Tree, env: CheckEnv): Check {
         const inner = checkExpr(head, env);
         if ("reason" in inner) return inner;
         if (inner.kind === "closure" && inner.den !== undefined) {
-          return checkApplyDen(inner.den, args, env);
+          return checkApplyDen(inner.den, spreadArgs(inner.den, rawArgs, env), env);
         }
         return { reason: "applying a form that is not a static function (a later piece)" };
       }
       return { reason: "an inline function applied (a later piece)" };
     }
-    case "construct":
-      return { reason: "a construct (a later piece)" };
-    case "product":
-      return { reason: "a product (a later piece)" };
     default:
       return { reason: "a form outside the slice" };
   }
@@ -624,11 +821,25 @@ function checkExpr(tree: Tree, env: CheckEnv): Check {
  *  is a plain lambda (no pattern seat, no parameter
  *  block), or undefined for a value definition; and the
  *  reason it can never be in the slice, if any. */
-function defShape(tree: Tree): { params: readonly string[] | undefined; reason?: string } {
+function defShape(tree: Tree): {
+  params: readonly string[] | undefined;
+  pattern?: readonly PatternElem[];
+  reason?: string;
+} {
   if (tree.type !== "lambda") return { params: undefined };
-  if (tree.pattern !== undefined) return { params: undefined, reason: "a pattern seat (a later piece)" };
+  if (tree.pattern !== undefined) return { params: undefined, pattern: tree.pattern };
   if (tree.rows !== undefined) return { params: undefined, reason: "a parameter block (a later piece)" };
   return { params: tree.params };
+}
+
+/** The names a pattern binds to the rest of a
+ *  sequence, at any depth. */
+function collectSpreads(elems: readonly PatternElem[], out: Set<string>): void {
+  for (const el of elems) {
+    const e = el as { type?: string; name?: string; elems?: PatternElem[] };
+    if (e.type === "spread" && e.name !== undefined) out.add(e.name);
+    if (e.elems !== undefined) collectSpreads(e.elems, out);
+  }
 }
 
 /** One function's emission state. Every expression
@@ -639,7 +850,7 @@ interface FnEmit {
   readonly out: number[];
   readonly locals: ("i64" | "i32")[];
   readonly params: ReadonlyMap<string, number>;
-  readonly paramKinds: ReadonlyMap<string, "int" | "closure">;
+  readonly paramKinds: ReadonlyMap<string, ParamKind>;
   readonly index: ReadonlyMap<string, number>;
   readonly infos: ReadonlyMap<string, DefInfo>;
   readonly anon: ReadonlyMap<Tree, string>;
@@ -652,6 +863,10 @@ interface FnEmit {
   readonly scratch2: number;
   /** The arities a dynamic force may dispatch to. */
   readonly aritiesPresent: readonly number[];
+  /** A pattern seat's bound names, projected by the
+   *  prologue into pair locals of their own (a missing
+   *  element binds `!_`, so their flags are real). */
+  readonly patternLocals: Map<string, { v: number; f: number }>;
 }
 
 function checkEnvOf(e: FnEmit): CheckEnv {
@@ -877,6 +1092,101 @@ function emitDynamicForce(
 }
 
 /** Evaluate argument expressions into temp pairs. */
+/** The i32 address of the slot `index` (an i64 value
+ *  left by the given bytes) in the record at an i32
+ *  pointer local: slot 0 is the header, the elements
+ *  start at slot 1. Leaves the address on the stack. */
+function pushSlotAddr(e: FnEmit, base: number, index: readonly number[]): void {
+  e.out.push(0x20, ...uleb(base), ...index, 0x42, 0x08, 0x7e, 0xa7, 0x6a, 0x41, 0x08, 0x6a);
+}
+
+/** Build a sequence record from evaluated elements:
+ *  a length slot, then the elements that are present —
+ *  a `!_` element drops out, as in the value stage
+ *  (V3), and a sequence of no elements is `!_`
+ *  (R84). Leaves the pair (address, present). */
+function buildSeq(e: FnEmit, temps: readonly { v: number; f: number }[]): void {
+  const ptr = allocLocal(e, "i32");
+  const count = allocLocal(e, "i64");
+  e.out.push(0x23, 0x00, 0x21, ...uleb(ptr)); // global.get $heap -> ptr
+  e.out.push(0x42, 0x00, 0x21, ...uleb(count)); // count = 0
+  for (const t of temps) {
+    e.out.push(0x20, ...uleb(t.f), 0x04, 0x40); // if the element is present
+    pushSlotAddr(e, ptr, [0x20, ...uleb(count)]);
+    e.out.push(0x20, ...uleb(t.v), 0x37, 0x03, 0x00); // i64.store
+    e.out.push(0x20, ...uleb(count), 0x42, 0x01, 0x7c, 0x21, ...uleb(count)); // count += 1
+    e.out.push(0x0b); // end if
+  }
+  e.out.push(0x20, ...uleb(ptr), 0x20, ...uleb(count), 0x37, 0x03, 0x00); // store the length
+  // heap = ptr + 8 * (1 + count)
+  e.out.push(
+    0x20, ...uleb(ptr), 0x20, ...uleb(count), 0x42, 0x01, 0x7c, 0x42, 0x08, 0x7e, 0xa7, 0x6a,
+    0x24, 0x00, // global.set $heap
+  );
+  e.out.push(0x20, ...uleb(ptr), 0xad); // the address, as i64
+  e.out.push(0x20, ...uleb(count), 0x42, 0x00, 0x55); // present = count > 0
+}
+
+/** Copy a run of a sequence record's elements into a
+ *  fresh record: from `start`, `count` elements,
+ *  stepping by `step` (all i64 locals). The slice and
+ *  the pattern's rest are this copy. Leaves the pair
+ *  (address, present) — an empty run is `!_`. */
+function emitSeqCopy(e: FnEmit, srcPtr: number, start: number, step: number, count: number): void {
+  const ptr = allocLocal(e, "i32");
+  const i = allocLocal(e, "i64");
+  e.out.push(0x23, 0x00, 0x21, ...uleb(ptr)); // global.get $heap -> ptr
+  e.out.push(0x42, 0x00, 0x21, ...uleb(i)); // i = 0
+  e.out.push(0x02, 0x40, 0x03, 0x40); // block { loop {
+  e.out.push(0x20, ...uleb(i), 0x20, ...uleb(count), 0x59, 0x0d, 0x01); // if i >= count, br out
+  // value = src[start + step * i]
+  pushSlotAddr(e, srcPtr, [
+    0x20, ...uleb(start), 0x20, ...uleb(step), 0x20, ...uleb(i), 0x7e, 0x7c,
+  ]);
+  e.out.push(0x29, 0x03, 0x00); // i64.load
+  const val = allocLocal(e, "i64");
+  e.out.push(0x21, ...uleb(val));
+  pushSlotAddr(e, ptr, [0x20, ...uleb(i)]);
+  e.out.push(0x20, ...uleb(val), 0x37, 0x03, 0x00); // i64.store
+  e.out.push(0x20, ...uleb(i), 0x42, 0x01, 0x7c, 0x21, ...uleb(i)); // i += 1
+  e.out.push(0x0c, 0x00); // br loop
+  e.out.push(0x0b, 0x0b); // end loop, end block
+  e.out.push(0x20, ...uleb(ptr), 0x20, ...uleb(count), 0x37, 0x03, 0x00); // store the length
+  e.out.push(
+    0x20, ...uleb(ptr), 0x20, ...uleb(count), 0x42, 0x01, 0x7c, 0x42, 0x08, 0x7e, 0xa7, 0x6a,
+    0x24, 0x00, // global.set $heap
+  );
+  e.out.push(0x20, ...uleb(ptr), 0xad);
+  e.out.push(0x20, ...uleb(count), 0x42, 0x00, 0x55); // present = count > 0
+}
+
+/** Evaluate argument trees for the mouths of a known
+ *  target: an Int at a sequence mouth is wrapped into
+ *  a sequence of one, as a scalar reads in the value
+ *  stage. `seatOffset` is where these trees start in
+ *  the target's mouths (0 for captured arguments). */
+function emitArgsFor(
+  e: FnEmit,
+  target: FnInfo,
+  seatOffset: number,
+  trees: readonly Tree[],
+): { v: number; f: number }[] {
+  const env = checkEnvOf(e);
+  return trees.map((arg, j) => {
+    const t = freshTemp(e);
+    emit(e, arg);
+    spill(e, t);
+    const seat = target.params[seatOffset + j] ?? "int";
+    if (seat === "seq" && (checkExpr(arg, env) as CheckOk).kind === "int") {
+      buildSeq(e, [t]);
+      const w = freshTemp(e);
+      spill(e, w);
+      return w;
+    }
+    return t;
+  });
+}
+
 function emitArgs(e: FnEmit, args: readonly Tree[]): { v: number; f: number }[] {
   return args.map((arg) => {
     const t = freshTemp(e);
@@ -891,7 +1201,7 @@ function emitArgs(e: FnEmit, args: readonly Tree[]): { v: number; f: number }[] 
  *  order — and only when every added argument is
  *  present. Leaves the result pair on the stack. */
 function emitForce(e: FnEmit, den: ClosureDen, argTemps: readonly { v: number; f: number }[]): void {
-  const capTemps = emitArgs(e, den.caps);
+  const capTemps = emitArgsFor(e, targetInfo(den, checkEnvOf(e)) as FnInfo, 0, den.caps);
   const r = freshTemp(e);
   const flags = [...capTemps, ...argTemps];
   flags.forEach((t, i) => {
@@ -916,6 +1226,11 @@ function emit(e: FnEmit, tree: Tree): void {
       e.out.push(0x42, ...sleb(BigInt(tree.text)), 0x41, 0x01); // i64.const, present
       return;
     case "name": {
+      const pl = e.patternLocals.get(tree.text);
+      if (pl !== undefined) {
+        e.out.push(0x20, ...uleb(pl.v), 0x20, ...uleb(pl.f)); // the projected pair
+        return;
+      }
       const local = e.params.get(tree.text);
       if (local !== undefined) {
         e.out.push(0x20, ...uleb(local), 0x41, 0x01); // local.get, present
@@ -968,24 +1283,40 @@ function emit(e: FnEmit, tree: Tree): void {
       }
       throw new Error("emit called outside the slice");
     }
+    case "construct":
+    case "product": {
+      const temps = emitArgs(e, tree.items);
+      buildSeq(e, temps);
+      return;
+    }
     case "infix":
+      if (tree.op === "'") {
+        emitGet(e, tree);
+        return;
+      }
       emitInfix(e, tree);
       return;
     case "apply": {
       const { head, args: rawArgs } = spine(tree);
-      const args = expandArgs(rawArgs);
-      const argTemps = emitArgs(e, args);
+      if (isFoldHead(head)) {
+        emitFold(e, (head as Extract<Tree, { type: "bracket" }>).inner as Extract<Tree, { type: "pointfree" }>, rawArgs[0] as Tree);
+        return;
+      }
       if (head.type === "name") {
         const den = denOfName(head.text, env) as ClosureDen;
-        finishApply(e, den, args, argTemps);
+        const args = spreadArgs(den, rawArgs, env);
+        finishApply(e, den, args, emitArgs(e, args));
         return;
       }
       if (head.type === "marked" && (head.marks[0] === "@" || head.marks[0] === "$")) {
         const den = markedDen(head.marks, head.core, env);
         if (!("reason" in den)) {
-          finishApply(e, den, args, argTemps);
+          const args = spreadArgs(den, rawArgs, env);
+          finishApply(e, den, args, emitArgs(e, args));
           return;
         }
+        const args = expandArgs(rawArgs);
+        const argTemps = emitArgs(e, args);
         // Forcing a function input: read its record
         // back. A plain `@f` takes an address (checked);
         // `@$f` already holds the function itself.
@@ -998,7 +1329,8 @@ function emit(e: FnEmit, tree: Tree): void {
       }
       if (head.type === "bracket" || head.type === "compose" || head.type === "lambda") {
         const inner = checkExpr(head, env) as { kind: "closure"; den: ClosureDen };
-        finishApply(e, inner.den, args, argTemps);
+        const args = spreadArgs(inner.den, rawArgs, env);
+        finishApply(e, inner.den, args, emitArgs(e, args));
         return;
       }
       throw new Error("emit called outside the slice");
@@ -1018,12 +1350,25 @@ function finishApply(
   argTemps: readonly { v: number; f: number }[],
 ): void {
   const target = targetInfo(den, checkEnvOf(e)) as FnInfo;
+  const env = checkEnvOf(e);
+  // An Int at a sequence mouth is wrapped into a
+  // sequence of one, as a scalar reads.
+  const wrapped = argTemps.map((t, j) => {
+    const seat = target.params[den.caps.length + j] ?? "int";
+    if (seat === "seq" && (checkExpr(args[j] as Tree, env) as CheckOk).kind === "int") {
+      buildSeq(e, [t]);
+      const w = freshTemp(e);
+      spill(e, w);
+      return w;
+    }
+    return t;
+  });
   if (den.caps.length + args.length < target.arity) {
-    const capTemps = emitArgs(e, den.caps);
-    buildRecord(e, den, [...capTemps.map((t) => t.v), ...argTemps.map((t) => t.v)], 0);
+    const capTemps = emitArgsFor(e, target, 0, den.caps);
+    buildRecord(e, den, [...capTemps.map((t) => t.v), ...wrapped.map((t) => t.v)], 0);
     return;
   }
-  emitForce(e, den, argTemps);
+  emitForce(e, den, wrapped);
 }
 
 /** A composition's body: the parameters feed the
@@ -1113,6 +1458,261 @@ function emitBlock(e: FnEmit, body: BlockBody): void {
     e.out.push(0x0b); // end if (not taken)
   }
   load(e, result);
+}
+
+/** A get (`'`): the target's pair is spilled, and the
+ *  key — a literal, read statically — picks from the
+ *  sequence record. A scalar target reads as a
+ *  sequence of length 1. An answer outside the
+ *  sequence is `!_`. A slice stays a sequence here
+ *  even at length 1, where the value stage answers
+ *  the element itself. */
+function emitGet(e: FnEmit, tree: Extract<Tree, { type: "infix" }>): void {
+  if (tree.right.type === "unit") {
+    e.out.push(0x42, 0x00, 0x41, 0x00); // the key _ is always !_
+    return;
+  }
+  const key = staticKey(tree.right) as StaticKey;
+  const env = checkEnvOf(e);
+  const targetKind = (checkExpr(tree.left, env) as CheckOk).kind;
+  const t = freshTemp(e);
+  emit(e, tree.left);
+  spill(e, t);
+  if (key.kind === "name" || targetKind === "closure") {
+    e.out.push(0x42, 0x00, 0x41, 0x00); // no such field: !_
+    return;
+  }
+  if (targetKind === "int") {
+    // A scalar: position 0 (or -1) is itself, a slice
+    // starting there includes it; anything else is !_.
+    const hits = key.kind === "slice" ? key.from === 0 || key.from === -1 : key.at === 0 || key.at === -1;
+    if (hits) load(e, t);
+    else e.out.push(0x42, 0x00, 0x41, 0x00);
+    return;
+  }
+  const ptr = allocLocal(e, "i32");
+  e.out.push(0x20, ...uleb(t.v), 0xa7, 0x21, ...uleb(ptr)); // the record pointer
+  const len = allocLocal(e, "i64");
+  loadSlot(e, ptr, 0);
+  e.out.push(0x21, ...uleb(len));
+  const norm = (at: number): number[] =>
+    at < 0
+      ? [0x20, ...uleb(len), 0x42, ...sleb(BigInt(at)), 0x7c] // len + at
+      : [0x42, ...sleb(BigInt(at))];
+  if (key.kind === "pos") {
+    const idx = allocLocal(e, "i64");
+    e.out.push(...norm(key.at), 0x21, ...uleb(idx));
+    const r = freshTemp(e);
+    voidPair(e, r);
+    // if present and 0 <= idx < len: r = (element, 1)
+    e.out.push(0x20, ...uleb(t.f), 0x04, 0x40);
+    e.out.push(
+      0x42, 0x00, 0x20, ...uleb(idx), 0x57, // 0 <= idx
+      0x20, ...uleb(idx), 0x20, ...uleb(len), 0x53, // idx < len
+      0x71, // i32.and
+      0x04, 0x40, // if in range
+    );
+    pushSlotAddr(e, ptr, [0x20, ...uleb(idx)]);
+    e.out.push(0x29, 0x03, 0x00, 0x21, ...uleb(r.v), 0x41, 0x01, 0x21, ...uleb(r.f));
+    e.out.push(0x0b, 0x0b); // end ifs
+    load(e, r);
+    return;
+  }
+  // One position, or a slice: a copy of a run.
+  const start = allocLocal(e, "i64");
+  const step = allocLocal(e, "i64");
+  const count = allocLocal(e, "i64");
+  e.out.push(0x42, 0x01, 0x21, ...uleb(step), 0x42, 0x00, 0x21, ...uleb(count));
+  if (key.kind === "one") {
+    e.out.push(...norm(key.at), 0x21, ...uleb(start));
+    // count = 1 when the target is present and start is in range
+    e.out.push(
+      0x20, ...uleb(t.f),
+      0x42, 0x00, 0x20, ...uleb(start), 0x57,
+      0x20, ...uleb(start), 0x20, ...uleb(len), 0x53,
+      0x71, 0x71, 0xad, 0x21, ...uleb(count), // i64.extend_i32_u, then set
+    );
+  } else {
+    e.out.push(...norm(key.from), 0x21, ...uleb(start));
+    const end = allocLocal(e, "i64");
+    if (key.to === undefined) {
+      e.out.push(0x20, ...uleb(len), 0x42, 0x01, 0x7d, 0x21, ...uleb(end)); // len - 1
+    } else {
+      e.out.push(...norm(key.to), 0x21, ...uleb(end));
+    }
+    // When the target is present and start is in
+    // range: walk from start toward end, in bounds.
+    e.out.push(0x20, ...uleb(t.f), 0x04, 0x40); // if present
+    e.out.push(
+      0x42, 0x00, 0x20, ...uleb(start), 0x57,
+      0x20, ...uleb(start), 0x20, ...uleb(len), 0x53,
+      0x71, 0x04, 0x40, // if start in range
+    );
+    // step = end >= start ? 1 : -1
+    e.out.push(
+      0x20, ...uleb(end), 0x20, ...uleb(start), 0x59, 0x04, 0x40, // if end >= start
+      0x42, 0x01, 0x21, ...uleb(step),
+      0x05, // else
+      0x42, 0x7f, 0x21, ...uleb(step), // -1
+      0x0b, // end if
+    );
+    // last = step 1: min(end, len - 1); step -1: max(end, 0)
+    const last = allocLocal(e, "i64");
+    e.out.push(0x20, ...uleb(step), 0x42, 0x00, 0x55, 0x04, 0x40); // if step > 0
+    e.out.push(
+      0x20, ...uleb(end), 0x20, ...uleb(len), 0x42, 0x01, 0x7d,
+      0x20, ...uleb(end), 0x20, ...uleb(len), 0x42, 0x01, 0x7d, 0x53,
+      0x1c, 0x01, 0x7e, // select the smaller (typed i64 select)
+      0x21, ...uleb(last),
+      0x05, // else
+      0x20, ...uleb(end), 0x42, 0x00,
+      0x20, ...uleb(end), 0x42, 0x00, 0x55,
+      0x1c, 0x01, 0x7e, // select the larger of end and 0
+      0x21, ...uleb(last),
+      0x0b, // end if
+    );
+    // count = |last - start| + 1
+    e.out.push(
+      0x20, ...uleb(last), 0x20, ...uleb(start), 0x7d, 0x21, ...uleb(count),
+      0x20, ...uleb(count), 0x42, 0x00, 0x53, 0x04, 0x40, // if count < 0
+      0x42, 0x00, 0x20, ...uleb(count), 0x7d, 0x21, ...uleb(count), // count = -count
+      0x0b,
+      0x20, ...uleb(count), 0x42, 0x01, 0x7c, 0x21, ...uleb(count), // count += 1
+    );
+    e.out.push(0x0b, 0x0b); // end ifs
+  }
+  emitSeqCopy(e, ptr, start, step, count);
+}
+
+/** A fold over a sequence (R31): the elements are
+ *  combined in order. Over a scalar, the fold answers
+ *  the scalar itself. `[=]`/`[==]` answer the first
+ *  element when all are equal, `!_` when not. */
+function emitFold(e: FnEmit, fold: Extract<Tree, { type: "pointfree" }>, argTree: Tree): void {
+  const env = checkEnvOf(e);
+  const arg = freshTemp(e);
+  emit(e, argTree);
+  spill(e, arg);
+  if ((checkExpr(argTree, env) as CheckOk).kind === "int") {
+    load(e, arg);
+    return;
+  }
+  const op = fold.op;
+  const r = freshTemp(e);
+  voidPair(e, r);
+  e.out.push(0x20, ...uleb(arg.f), 0x04, 0x40); // if the sequence is present
+  const ptr = allocLocal(e, "i32");
+  e.out.push(0x20, ...uleb(arg.v), 0xa7, 0x21, ...uleb(ptr));
+  const len = allocLocal(e, "i64");
+  loadSlot(e, ptr, 0);
+  e.out.push(0x21, ...uleb(len));
+  const acc = allocLocal(e, "i64");
+  pushSlotAddr(e, ptr, [0x42, 0x00]);
+  e.out.push(0x29, 0x03, 0x00, 0x21, ...uleb(acc)); // acc = element 0
+  const i = allocLocal(e, "i64");
+  e.out.push(0x42, 0x01, 0x21, ...uleb(i)); // i = 1
+  const ok = allocLocal(e, "i32");
+  e.out.push(0x41, 0x01, 0x21, ...uleb(ok)); // ok = 1 (for the equality folds)
+  e.out.push(0x02, 0x40, 0x03, 0x40); // block { loop {
+  e.out.push(0x20, ...uleb(i), 0x20, ...uleb(len), 0x59, 0x0d, 0x01); // if i >= len, br out
+  const el = allocLocal(e, "i64");
+  pushSlotAddr(e, ptr, [0x20, ...uleb(i)]);
+  e.out.push(0x29, 0x03, 0x00, 0x21, ...uleb(el));
+  if (op === "+") {
+    e.out.push(0x20, ...uleb(acc), 0x20, ...uleb(el), 0x7c, 0x21, ...uleb(acc));
+  } else if (op === "*") {
+    e.out.push(0x20, ...uleb(acc), 0x20, ...uleb(el), 0x7e, 0x21, ...uleb(acc));
+  } else if (op === "<" || op === "<=") {
+    e.out.push(
+      0x20, ...uleb(el), 0x20, ...uleb(acc), 0x53, 0x04, 0x40, // if el < acc
+      0x20, ...uleb(el), 0x21, ...uleb(acc),
+      0x0b,
+    );
+  } else if (op === ">" || op === ">=") {
+    e.out.push(
+      0x20, ...uleb(el), 0x20, ...uleb(acc), 0x55, 0x04, 0x40, // if el > acc
+      0x20, ...uleb(el), 0x21, ...uleb(acc),
+      0x0b,
+    );
+  } else {
+    // = and ==: ok = ok && el == acc
+    e.out.push(
+      0x20, ...uleb(ok), 0x20, ...uleb(el), 0x20, ...uleb(acc), 0x51, 0x71, 0x21, ...uleb(ok),
+    );
+  }
+  e.out.push(0x20, ...uleb(i), 0x42, 0x01, 0x7c, 0x21, ...uleb(i)); // i += 1
+  e.out.push(0x0c, 0x00, 0x0b, 0x0b); // br loop; end loop; end block
+  if (op === "=" || op === "==") {
+    e.out.push(
+      0x20, ...uleb(ok), 0x04, 0x40, // if ok
+      0x20, ...uleb(acc), 0x21, ...uleb(r.v), 0x41, 0x01, 0x21, ...uleb(r.f),
+      0x0b,
+    );
+  } else {
+    e.out.push(0x20, ...uleb(acc), 0x21, ...uleb(r.v), 0x41, 0x01, 0x21, ...uleb(r.f));
+  }
+  e.out.push(0x0b); // end if (present)
+  load(e, r);
+}
+
+/** A pattern seat's prologue: the sequence at the
+ *  given address local is projected into the pattern's
+ *  names — an element that is not there binds `!_`,
+ *  extra elements are not read, a spread binds the
+ *  rest as a sequence of its own, and a nested pattern
+ *  reads its element as a sequence in turn. */
+function emitPatternPrologue(e: FnEmit, pattern: readonly PatternElem[], srcAddr: number): void {
+  const ptr = allocLocal(e, "i32");
+  e.out.push(0x20, ...uleb(srcAddr), 0xa7, 0x21, ...uleb(ptr));
+  const len = allocLocal(e, "i64");
+  loadSlot(e, ptr, 0);
+  e.out.push(0x21, ...uleb(len));
+  projectPattern(e, pattern, ptr, len);
+}
+
+function projectPattern(e: FnEmit, elems: readonly PatternElem[], ptr: number, len: number): void {
+  elems.forEach((el, i) => {
+    if (el.type === "spread") {
+      const start = allocLocal(e, "i64");
+      const step = allocLocal(e, "i64");
+      const count = allocLocal(e, "i64");
+      e.out.push(
+        0x42, ...sleb(BigInt(i)), 0x21, ...uleb(start),
+        0x42, 0x01, 0x21, ...uleb(step),
+        0x20, ...uleb(len), 0x42, ...sleb(BigInt(i)), 0x7d, 0x21, ...uleb(count), // len - i
+        0x20, ...uleb(count), 0x42, 0x00, 0x53, 0x04, 0x40, // if count < 0
+        0x42, 0x00, 0x21, ...uleb(count),
+        0x0b,
+      );
+      emitSeqCopy(e, ptr, start, step, count);
+      const t = freshTemp(e);
+      spill(e, t);
+      e.patternLocals.set(el.name, t);
+      return;
+    }
+    const t = freshTemp(e);
+    voidPair(e, t);
+    e.out.push(
+      0x20, ...uleb(len), 0x42, ...sleb(BigInt(i)), 0x55, 0x04, 0x40, // if len > i
+    );
+    pushSlotAddr(e, ptr, [0x42, ...sleb(BigInt(i))]);
+    e.out.push(0x29, 0x03, 0x00, 0x21, ...uleb(t.v), 0x41, 0x01, 0x21, ...uleb(t.f));
+    e.out.push(0x0b); // end if
+    if (el.type === "name") {
+      e.patternLocals.set(el.name, t);
+    } else {
+      // A nested pattern: read the element as a
+      // sequence in turn (when it is one).
+      const nptr = allocLocal(e, "i32");
+      const nlen = allocLocal(e, "i64");
+      e.out.push(0x42, 0x00, 0x21, ...uleb(nlen));
+      e.out.push(0x20, ...uleb(t.f), 0x04, 0x40); // if the element is present
+      e.out.push(0x20, ...uleb(t.v), 0xa7, 0x21, ...uleb(nptr));
+      loadSlot(e, nptr, 0);
+      e.out.push(0x21, ...uleb(nlen), 0x0b); // end if
+      projectPattern(e, el.elems as readonly PatternElem[], nptr, nlen);
+    }
+  });
 }
 
 function emitInfix(e: FnEmit, tree: Extract<Tree, { type: "infix" }>): void {
@@ -1272,19 +1872,21 @@ function patternNames(elems: readonly unknown[], out: Set<string>): void {
 
 /** Scan a lambda body for how each parameter is used:
  *  under a `$`/`@` denotation it is a function input;
- *  anywhere else it is an Int. Nested lambdas shadow. */
+ *  as the target of a get or the argument of a fold it
+ *  is a sequence; anywhere else it is an Int. Nested
+ *  lambdas shadow. */
 function scanParamNeeds(
   body: Tree,
   params: readonly string[],
-): Map<string, Set<"int" | "closure">> {
-  const needs = new Map<string, Set<"int" | "closure">>();
-  const add = (name: string, kind: "int" | "closure", active: ReadonlySet<string>): void => {
+): Map<string, Set<ParamKind>> {
+  const needs = new Map<string, Set<ParamKind>>();
+  const add = (name: string, kind: ParamKind, active: ReadonlySet<string>): void => {
     if (!active.has(name)) return;
     let s = needs.get(name);
     if (s === undefined) needs.set(name, (s = new Set()));
     s.add(kind);
   };
-  const children = (tree: Tree, active: ReadonlySet<string>, denote: boolean): void => {
+  const children = (tree: Tree, active: ReadonlySet<string>, denote: ParamKind | undefined): void => {
     for (const v of Object.values(tree)) {
       if (Array.isArray(v)) {
         for (const x of v) {
@@ -1295,9 +1897,9 @@ function scanParamNeeds(
       }
     }
   };
-  const walk = (tree: Tree, active: ReadonlySet<string>, denote: boolean): void => {
+  const walk = (tree: Tree, active: ReadonlySet<string>, denote: ParamKind | undefined): void => {
     if (tree.type === "name") {
-      add(tree.text, denote ? "closure" : "int", active);
+      add(tree.text, denote ?? "int", active);
       return;
     }
     if (tree.type === "lambda") {
@@ -1308,21 +1910,31 @@ function scanParamNeeds(
         patternNames(tree.pattern, bound);
         for (const b of bound) inner.delete(b);
       }
-      walk(tree.body as Tree, inner, false);
+      walk(tree.body as Tree, inner, undefined);
       return;
     }
     if (tree.type === "marked" && (tree.marks[0] === "$" || tree.marks[0] === "@")) {
-      walk(tree.core, active, true);
+      walk(tree.core, active, "closure");
       return;
     }
-    if (denote && tree.type === "apply") {
-      walk(tree.fn, active, true);
-      walk(tree.arg, active, false);
+    if (tree.type === "infix" && tree.op === "'") {
+      // A get's target is read as a sequence; its key
+      // is a literal (R21) and no use at all.
+      walk(tree.left, active, "seq");
       return;
     }
-    children(tree, active, denote && tree.type === "bracket");
+    if (tree.type === "apply" && isFoldHead(tree.fn)) {
+      walk(tree.arg, active, "seq");
+      return;
+    }
+    if (denote === "closure" && tree.type === "apply") {
+      walk(tree.fn, active, "closure");
+      walk(tree.arg, active, undefined);
+      return;
+    }
+    children(tree, active, denote === "closure" && tree.type === "bracket" ? "closure" : undefined);
   };
-  walk(body, new Set(params), false);
+  walk(body, new Set(params), undefined);
   return needs;
 }
 
@@ -1447,16 +2059,56 @@ function defInfo(
 ): { info: DefInfo } | { reason: string } {
   const shape = defShape(tree);
   if (shape.reason !== undefined) return { reason: shape.reason };
+  if (shape.pattern !== undefined) {
+    if (tree.type !== "lambda") return { reason: "a form outside the slice" };
+    const bound = new Set<string>();
+    patternNames(shape.pattern, bound);
+    const spreads = new Set<string>();
+    collectSpreads(shape.pattern, spreads);
+    const needs = scanParamNeeds(tree.body as Tree, [...bound]);
+    const kinds = new Map<string, ParamKind>();
+    for (const p of bound) {
+      if (spreads.has(p)) {
+        kinds.set(p, "seq"); // the rest of the sequence is a sequence
+        continue;
+      }
+      const s = needs.get(p);
+      if (s !== undefined && s.size > 1) {
+        return {
+          reason: s.has("seq")
+            ? "a parameter used as both a sequence and something else (a later piece)"
+            : "a parameter used as both a number and a function input (a later piece)",
+        };
+      }
+      kinds.set(p, s?.has("closure") === true ? "closure" : s?.has("seq") === true ? "seq" : "int");
+    }
+    const env: CheckEnv = { params: kinds, infos, anon, syn };
+    const c = tree.body.type === "block" ? checkBody(tree.body, env) : checkExpr(tree.body, env);
+    if ("reason" in c) return c;
+    const result: CheckOk =
+      c.kind === "closure" &&
+      c.den !== undefined &&
+      c.den.caps.some((cap) => mentionsAny(cap, bound))
+        ? { kind: "closure" }
+        : c;
+    return {
+      info: { kind: "fn", arity: 1, result, params: ["seq"], pattern: shape.pattern },
+    };
+  }
   if (shape.params !== undefined) {
     if (tree.type !== "lambda") return { reason: "a form outside the slice" };
     const needs = scanParamNeeds(tree.body as Tree, shape.params);
-    const kinds = new Map<string, "int" | "closure">();
+    const kinds = new Map<string, ParamKind>();
     for (const p of shape.params) {
       const s = needs.get(p);
       if (s !== undefined && s.size > 1) {
-        return { reason: "a parameter used as both a number and a function input (a later piece)" };
+        return {
+          reason: s.has("seq")
+            ? "a parameter used as both a sequence and something else (a later piece)"
+            : "a parameter used as both a number and a function input (a later piece)",
+        };
       }
-      kinds.set(p, s?.has("closure") === true ? "closure" : "int");
+      kinds.set(p, s?.has("closure") === true ? "closure" : s?.has("seq") === true ? "seq" : "int");
     }
     const env: CheckEnv = { params: kinds, infos, anon, syn };
     const c = tree.body.type === "block" ? checkBody(tree.body, env) : checkExpr(tree.body, env);
@@ -1476,7 +2128,7 @@ function defInfo(
         kind: "fn",
         arity: shape.params.length,
         result,
-        params: shape.params.map((p) => kinds.get(p) as "int" | "closure"),
+        params: shape.params.map((p) => kinds.get(p) as ParamKind),
       },
     };
   }
@@ -1484,6 +2136,15 @@ function defInfo(
   const c = checkExpr(tree, env);
   if ("reason" in c) return c;
   if (c.kind === "int") return { info: { kind: "int", neverVoid: !mayBeVoid(tree, env) } };
+  if (c.kind === "seq") {
+    return {
+      info: {
+        kind: "seq",
+        neverVoid: !mayBeVoid(tree, env),
+        ...(c.elem !== undefined ? { elem: c.elem } : {}),
+      },
+    };
+  }
   const addressed =
     (tree.type === "marked" && tree.marks[0] === "$") ||
     (tree.type === "name" &&
@@ -1581,6 +2242,8 @@ export function compileProgram(source: string): CompileResult {
     const shape = defShape(en.tree);
     if (shape.reason !== undefined) {
       if (!anon.has(en.tree)) skipped.set(en.name, shape.reason);
+    } else if (shape.pattern !== undefined) {
+      infos.set(en.name, { kind: "fn", arity: 1, result: { kind: "int" }, params: ["seq"] });
     } else if (shape.params !== undefined) {
       infos.set(en.name, {
         kind: "fn",
@@ -1626,6 +2289,7 @@ export function compileProgram(source: string): CompileResult {
   const treeOf = new Map(entries.map((en) => [en.name, en.tree] as const));
   const arities: Record<string, number> = {};
   const closures: string[] = [];
+  const sequences: string[] = [];
   for (const d of compiled) {
     const info = infos.get(d.name) as DefInfo;
     if (info.kind === "fn") arities[d.name] = info.arity;
@@ -1634,7 +2298,10 @@ export function compileProgram(source: string): CompileResult {
         ? (infos.get(info.den.target) as FnInfo).arity - info.den.caps.length
         : 0;
       closures.push(d.name);
-    } else arities[d.name] = 0;
+    } else {
+      arities[d.name] = 0;
+      if (info.kind === "seq") sequences.push(d.name);
+    }
   }
   const maxArity = Math.max(
     0,
@@ -1700,9 +2367,11 @@ export function compileProgram(source: string): CompileResult {
         const shape = defShape(tree);
         const paramNames = synNames.has(name)
           ? Array.from({ length: info.kind === "fn" ? info.arity : 0 }, (_, i) => `#${i}`)
-          : (shape.params ?? []);
+          : info.kind === "fn" && info.pattern !== undefined
+            ? ["#0"]
+            : (shape.params ?? []);
         const params = new Map(paramNames.map((p, i) => [p, i] as const));
-        const paramKinds = new Map<string, "int" | "closure">(
+        const paramKinds = new Map<string, ParamKind>(
           info.kind === "fn"
             ? paramNames.map((p, i) => [p, info.params[i] ?? "int"] as const)
             : [],
@@ -1719,6 +2388,7 @@ export function compileProgram(source: string): CompileResult {
           scratch,
           scratch2,
           aritiesPresent,
+          patternLocals: new Map(),
         };
         if (info.kind === "closure" && info.den !== undefined) {
           const capTemps = emitArgs(e, info.den.caps);
@@ -1726,6 +2396,9 @@ export function compileProgram(source: string): CompileResult {
         } else if (synNames.has(name)) {
           emitComposeChain(e, tree as Extract<Tree, { type: "compose" }>, info.kind === "fn" ? info.arity : 0);
         } else {
+          if (info.kind === "fn" && info.pattern !== undefined) {
+            emitPatternPrologue(e, info.pattern, 0);
+          }
           const bodyTree = tree.type === "lambda" ? tree.body : tree;
           if (bodyTree.type === "block") emitBlock(e, bodyTree);
           else emit(e, bodyTree);
@@ -1751,6 +2424,7 @@ export function compileProgram(source: string): CompileResult {
     compiled: compiled.map((d) => d.name),
     arities,
     closures,
+    sequences,
     skipped: defs
       .filter((d) => !infos.has(d.name))
       .map((d) => ({ name: d.name, reason: skipped.get(d.name) as string })),

@@ -453,7 +453,7 @@ inputs in hand.
 ## Compiler (`src/compile.ts`) — WebAssembly
 
 The compiler stage, aimed first at WASM (the user's
-choice, 2026-11-30; QEMU later). Seven pieces so
+choice, 2026-11-30; QEMU later). Eight pieces so
 far. Values: a definition built from Int literals,
 `+ - * / %`, and names of other compiled definitions
 becomes a WebAssembly function exported under its
@@ -531,6 +531,22 @@ whose condition holds and whose value is not `!_`
 wins (a `!_` value falls through), the trailing
 bare row is the default, and a branch value may
 itself be a block.
+Sequences: a vessel, a written row and a product
+are records in the same memory (a length slot, then
+the elements; a `!_` element drops out, an empty
+sequence is `!_`). A scalar reads as a sequence of
+length 1 — an Int at a sequence mouth is wrapped
+into a sequence of one. Gets take literal keys: a
+position (negative from the back), the
+one-position key, and slices in either direction;
+a slice stays a sequence here even at length 1.
+Folds combine a sequence in order. A written
+vessel spreads over the mouths of a plain
+multi-mouth function when it comes first (R35);
+a pattern seat takes the sequence whole — a
+missing element binds `!_`, a spread binds the
+rest, a nested pattern reads its element as a
+sequence in turn.
 Running the exports gives the same values as the
 interpreter (division and remainder are the
 truncating `i64.div_s` / `i64.rem_s`, as in the

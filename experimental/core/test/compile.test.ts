@@ -145,9 +145,15 @@ test("compiler closures: $ lifts with the arguments, @ forces with the coproduct
   // m holds a delay (its record address); forcing a
   // delay whose target is not static is the next piece.
   assert.equal((exports["m"] as Exported)()[1], 1);
-  const { compiled, skipped } = compileProgram([...src.split("\n"), "mv : m 5"].join("\n"));
-  assert.ok(compiled.includes("m"));
-  assert.ok(skipped.some((s) => s.name === "mv"));
+  // m 5 reads as a construct in the interpreter too —
+  // a sequence of the delay and 5 — and constructs
+  // compile since the sequences piece.
+  const more = compileProgram([...src.split("\n"), "mv : m 5", "mv1 : mv ' 1"].join("\n"));
+  assert.ok(more.compiled.includes("mv"));
+  const inst = new WebAssembly.Instance(new WebAssembly.Module(more.wasm), {});
+  const mvExports = inst.exports as Record<string, Exported>;
+  assert.equal((mvExports["mv"] as Exported)()[1], 1);
+  assert.equal(val((mvExports["mv1"] as Exported)()), 5n);
 });
 
 test("compiler branches: > and >= compare as written", () => {
@@ -411,4 +417,94 @@ test("compiler blocks: recursion and closure answers through a block body", () =
   assert.equal(pos[1], 1);
   assert.notEqual(neg[0], pos[0]); // two different delay records
   assert.ok(result.compiled.includes("pick"));
+});
+
+test("compiler sequences: vessels are records — elements drop, gets pick, scalars read as one", () => {
+  const src = [
+    "v : [10 20 30]",
+    "a : v ' 0",
+    "b : v ' -1",
+    "c : v ' 5", // outside: !_
+    "d1 : v ' [0] ' 0", // the one-position key (R79), read on
+    "e : [1 (2 < 1) 3]", // a !_ element drops (V3)
+    "e1 : e ' 1",
+    "s1 : [1 2 3 4] ' [0~1] ' 1", // a slice, read on
+    "s2 : [1 2 3 4] ' 2~ ' 0", // from a position to the end
+    "s3 : [1 2 3 4] ' [3~1] ' 2", // a descending slice
+    "s4 : [1 2 3 4] ' [9~0]", // a slice starting outside: !_
+    "ng : [[1 2] [3 4]] ' 0 ' 1", // gets chain through vessels
+    "sc : 5 ' 0", // a scalar reads as a sequence of length 1
+    "sc2 : 5 ' 1",
+    "w : 1 2 3", // a written row is a sequence too
+    "w2 : w ' 2",
+  ].join("\n");
+  const { exports, result } = runWasm(src);
+  assert.equal(val((exports["a"] as Exported)()), 10n);
+  assert.equal(val((exports["b"] as Exported)()), 30n);
+  assert.equal(val((exports["c"] as Exported)()), undefined);
+  assert.equal(val((exports["d1"] as Exported)()), 10n);
+  assert.equal(val((exports["e1"] as Exported)()), 3n);
+  assert.equal(val((exports["s1"] as Exported)()), 2n);
+  assert.equal(val((exports["s2"] as Exported)()), 3n);
+  assert.equal(val((exports["s3"] as Exported)()), 2n);
+  assert.equal(val((exports["s4"] as Exported)()), undefined);
+  assert.equal(val((exports["ng"] as Exported)()), 2n);
+  assert.equal(val((exports["sc"] as Exported)()), 5n);
+  assert.equal(val((exports["sc2"] as Exported)()), undefined);
+  assert.equal(val((exports["w2"] as Exported)()), 3n);
+  assert.ok(result.sequences.includes("v"));
+  assert.ok(result.sequences.includes("w"));
+});
+
+test("compiler sequences: folds combine in order, and a vessel spreads only into a plain multi-mouth function", () => {
+  const src = [
+    "v : [10 20 30]",
+    "sum : xs ? [+] xs",
+    "s1 : sum v",
+    "s2 : sum 5", // over a scalar, the scalar itself
+    "mn : [<] v",
+    "mx : [>] v",
+    "eq : [==] [2 2 2]",
+    "eq2 : [==] [2 2 3]",
+    "add : m n ? m + n",
+    "sp : add [10 3]", // a written vessel spreads over the mouths (R35)
+    "pt : add [10]", // fewer elements: a partial application
+    "pt5 : pt 5",
+    "one : a ? a + 1",
+    "ow : one [5 6]", // a one-mouth function takes the vessel whole: outside
+  ].join("\n");
+  const { exports, result } = runWasm(src);
+  assert.equal(val((exports["s1"] as Exported)()), 60n);
+  assert.equal(val((exports["s2"] as Exported)()), 5n);
+  assert.equal(val((exports["mn"] as Exported)()), 10n);
+  assert.equal(val((exports["mx"] as Exported)()), 30n);
+  assert.equal(val((exports["eq"] as Exported)()), 2n);
+  assert.equal(val((exports["eq2"] as Exported)()), undefined);
+  assert.equal(val((exports["sp"] as Exported)()), 13n);
+  assert.equal(val((exports["pt5"] as Exported)()), 15n);
+  assert.ok(result.skipped.some((s) => s.name === "ow"));
+});
+
+test("compiler sequences: a pattern seat projects the vessel — a missing element binds !_", () => {
+  const src = [
+    "f : [a b] ? a + b",
+    "f1 : f [1 2]",
+    "f2 : f [1]", // b is !_ — the unit in arithmetic
+    "f3 : f [1 2 3]", // extra elements are not read
+    "f4 : f 5", // a scalar reads as a sequence of one
+    "g : [a ~r] ? [+] r",
+    "g1 : g [1 2 3]", // the rest, folded
+    "h : [[a b] c] ? a + b + c",
+    "h1 : h [[1 2] 3]", // a nested pattern
+    "fst : [a b] ? a",
+    "fv : fst [7 8]",
+  ].join("\n");
+  const { exports } = runWasm(src);
+  assert.equal(val((exports["f1"] as Exported)()), 3n);
+  assert.equal(val((exports["f2"] as Exported)()), 1n);
+  assert.equal(val((exports["f3"] as Exported)()), 3n);
+  assert.equal(val((exports["f4"] as Exported)()), 5n);
+  assert.equal(val((exports["g1"] as Exported)()), 5n);
+  assert.equal(val((exports["h1"] as Exported)()), 6n);
+  assert.equal(val((exports["fv"] as Exported)()), 7n);
 });
