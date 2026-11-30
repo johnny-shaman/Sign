@@ -374,6 +374,32 @@ computed keys of `'`.
 Runnable tours are in
 `examples/demo-values.ts` and `examples/demo-bodies.ts`.
 
+## Type file (`src/types.ts`)
+
+Plain Sign code carries no annotations; `deriveTypes`
+derives one signature per definition, written with `->`,
+for a separate type file (the source is never touched,
+and `->` appears only in the type file). The vocabulary
+is the reader's own A (a value) and L (a function whose
+signature is not traced), refined by following the
+conversion rules through uses: a partial application is
+the rest of the arrow (`plus1 : add 1` is `A -> A`), a
+composition chains arrows, a chained application is
+followed link by link, a get on a structure is the
+field's type, `$` turns a function's type into A, a
+product keeps its function edges' types, and recursion
+is solved as a fixed point over the definitions. What
+cannot be followed stays `?` rather than being guessed:
+a parameter is A by birth, so a higher-order use of a
+parameter is typed as the construct the reader itself
+reads, and opening a parameter's address (`@f`) leaves
+the result `?`. Following the conversions also exposed
+a reader divergence, fixed in the same piece: a partial
+application's definition was registered as kind A, so
+`plus1 5` read as a construct; its birth is L while its
+mouths are open (alpha1's `add1` row), and only a closed
+application is A.
+
 ## Run
 
 ```sh

@@ -655,3 +655,13 @@ test("the value stage rides its own stack: depth is bounded by the limit, not by
   assert.deepEqual(limited.values.map((v) => printValue(v.value as never)), ["<function>", "!_"]); // the limit decides, and the answer is never wrong
   assert.deepEqual(limited.notices.map((n) => n.reason), ["resource-depth"]);
 });
+
+test("a partial application's definition is a function while its mouths are open", () => {
+  // After `plus1 : add 1`, the name is L by birth (alpha1's
+  // add1 row): `plus1 5` is an application, not a construct,
+  // and a bracketed partial application applies too.
+  assert.deepEqual(
+    lineValues("inc : x ? x + 1\nadd : a b ? a + b\nplus1 : add 1\nplus1 5\ngo : x ? plus1 (inc x)\ngo 3\n(add 1) 5"),
+    ["6", "5", "6"],
+  );
+});

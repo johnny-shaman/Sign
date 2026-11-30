@@ -623,8 +623,48 @@ function kindOf(tree: Tree, defs: ReadonlyMap<string, { tree: Tree; kind: Kind }
       return "A";
     case "compose":
       return "L";
-    case "apply":
-      return "A";
+    case "apply": {
+      // An application whose head still has mouths open is a
+      // function (a partial application is L by birth: after
+      // `add1 : add 1`, the line `add1 5` is `(apply add1 5)`
+      // in alpha1's table). Only a closed application is A.
+      const left = remainingArity(tree, defs);
+      return left !== undefined && left > 0 ? "L" : "A";
+    }
+  }
+}
+
+/** The mouths a function tree still has open, for the heads
+ *  whose arity this subset can count; undefined otherwise.
+ *  (plainArity is the narrower count for plain heads, used
+ *  by the hole rules; this one also follows compositions
+ *  and gets only as far as their head.) */
+function remainingArity(tree: Tree, defs: ReadonlyMap<string, { tree: Tree; kind: Kind }>, seen: ReadonlySet<string> = new Set()): number | undefined {
+  switch (tree.type) {
+    case "lambda":
+      return tree.rows !== undefined ? tree.rows.length : tree.pattern !== undefined ? 1 : tree.params.length;
+    case "pointfree":
+      return RANGE_FAMILY.has(tree.op) || PLAIN_TWO_ARG.has(tree.op) ? 2 - tree.args.length : 1;
+    case "unit":
+      return 1;
+    case "bracket":
+      return remainingArity(tree.inner, defs, seen);
+    case "name": {
+      if (seen.has(tree.text)) return undefined;
+      const def = defs.get(tree.text);
+      return def === undefined ? undefined : remainingArity(def.tree, defs, new Set([...seen, tree.text]));
+    }
+    case "apply": {
+      const head = remainingArity(tree.fn, defs, seen);
+      return head !== undefined && head >= 1 ? head - 1 : undefined;
+    }
+    case "compose":
+      return tree.stages.length > 0 ? remainingArity(tree.stages[0] as Tree, defs, seen) : undefined;
+    case "marked":
+      if (tree.marks.includes("$")) return undefined; // an address is a value
+      return remainingArity(tree.core, defs, seen);
+    default:
+      return undefined;
   }
 }
 
