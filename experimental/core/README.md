@@ -96,10 +96,26 @@ into one argument (`fp 1 2` reads `(apply fp (construct 1 2))`,
 as in alpha1), and the pattern inside the bracket receives it:
 names project from the front (a missing name is `!_`), a trailing
 `~name` takes the rest as one List, and a nested bracket mirrors
-a nested vessel (`[[a b]]` against `[[1 2]]`). Field patterns
-belong to structures (§2) and are refused by name. Unlike
-alpha1, no per-shape instances are made (R24/R25): the body is
-read at each call with the projected names.
+a nested vessel (`[[a b]]` against `[[1 2]]`). Unlike alpha1, no
+per-shape instances are made (R24/R25): the body is read at each
+call with the projected names.
+
+Structures are in (§2): a bare `name :` header holds a block of
+fields (a one-field structure also fits in one bracket,
+`[x : 3]`; fields are one per line, R144). Fields read each other
+in any order and shadow outer names (R133); a cycle among fields
+is `!_` with a name-cycle notice. The literal-key get `x ' k`
+(R26) projects by field name or by written position (negative
+counts from the back); a missing field or an outside position is
+`!_`, a scalar reads as a List of length 1, and a get's kind is
+the birth of the gotten thing, so a function field can be
+applied through a bracketed get. A bracket pattern receives a
+structure by matching field names, never positions. `==` on
+structures is the entity's data being the same — the fields in
+written order, recursively — and nothing else: there is no type
+identity to compare. Outside the subset: multi-line brackets
+(so multi-field bracket literals), range keys, and the `@`
+mirror of the get.
 
 Outside the subset: `$`/`@` address semantics
 beyond leaf kinds, enclosures `|…|`/`||…||`, the spread-out `?`-row

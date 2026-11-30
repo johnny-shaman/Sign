@@ -163,3 +163,23 @@ test("a bracket around a whole lambda stays a plain function", () => {
   // bare parameters and no pattern.
   assert.equal(printTree(definitions.get("sub")?.tree as never), "[(? [a b] (sub a b))]");
 });
+
+test("a bare `name :` header holds a block of fields: a structure (§2)", () => {
+  const { definitions } = readProgram("pt :\n\tx : 3\n\ty : 4");
+  assert.equal(definitions.get("pt")?.kind, "A");
+  assert.equal(printTree(definitions.get("pt")?.tree as never), "[x : 3 y : 4]");
+});
+
+test("a bracket holding `name : value` is a one-field structure (§2)", () => {
+  const { definitions } = readProgram("s : [x : 3]");
+  assert.equal(printTree(definitions.get("s")?.tree as never), "[x : 3]");
+});
+
+test("fields stacked on one line are refused (R144)", () => {
+  assert.throws(() => readProgram("s : [x : 3 y : 4]"), SignSyntaxError);
+});
+
+test("a get takes exactly one term as its key (R26)", () => {
+  const { lines } = readProgram("pt :\n\tx : 3\npt ' x 5");
+  assert.equal(printTree(lines[0]?.tree as never), "(construct (get_prop pt x) 5)");
+});

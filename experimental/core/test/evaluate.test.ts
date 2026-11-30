@@ -247,3 +247,41 @@ test("a bracket function can have a block body", () => {
   const src = "fp : [a b] ?\n\ta + b\nfp 1 2";
   assert.deepEqual(lineValues(src), ["3"]);
 });
+
+test("a structure's fields are gotten by name and by written position (R26/R115)", () => {
+  const src = "pt :\n\tx : 3\n\ty : 4\npt ' y\npt ' 0\npt ' -1\npt ' z";
+  assert.deepEqual(allValues(src), ["[x : 3 y : 4]", "4", "3", "4", "!_"]);
+});
+
+test("fields read each other in any order and shadow outer names (R133)", () => {
+  const src = "x : 100\nobj :\n\tr : sq 5\n\tsq : z ? z * z\n\tsh : x + 1\n\tx : 3\nobj ' r\nobj ' sh";
+  assert.deepEqual(allValues(src), ["100", "[r : 25 sq : <function> sh : 4 x : 3]", "25", "4"]);
+});
+
+test("a cycle among fields is !_ with a name-cycle notice (R133)", () => {
+  const { values, notices } = evaluateProgram("bb :\n\taa : rr + 1\n\trr : aa + 1\nbb ' aa");
+  assert.equal(printValue(values[1]?.value as never), "!_");
+  assert.ok(notices.some((n) => n.reason === "name-cycle"));
+});
+
+test("== on structures is the data being the same, in written order", () => {
+  const src = "[x : 3] == [x : 3]\n[x : 3] == [y : 3]";
+  assert.deepEqual(allValues(src), ["[x : 3]", "!_"]);
+  const blocks = "a :\n\tx : 3\n\ty : 4\nb :\n\ty : 4\n\tx : 3\na == b\na == a";
+  assert.deepEqual(allValues(blocks), ["[x : 3 y : 4]", "[y : 4 x : 3]", "!_", "[x : 3 y : 4]"]);
+});
+
+test("a structure is received by pattern names matching its fields (§3.5)", () => {
+  const src = "pt :\n\tx : 3\n\ty : 4\nf : [x y] ? x + y\nf pt\ng : [x z] ? x + z\ng pt";
+  assert.deepEqual(allValues(src), ["[x : 3 y : 4]", "<function>", "7", "<function>", "3"]);
+});
+
+test("a function field is applied through a bracketed get (R26 birth kind)", () => {
+  const src = "fs :\n\tg : x ? x + 1\n(fs ' g) 5";
+  assert.deepEqual(allValues(src), ["[g : <function>]", "6"]);
+});
+
+test("gets on Lists and scalars: length-1 reading, outside is !_ (R26)", () => {
+  const src = "[1 2 3] ' -1\n[1 2 3] ' 5\n5 ' 0\n5 ' a";
+  assert.deepEqual(lineValues(src), ["3", "!_", "5", "!_"]);
+});

@@ -87,7 +87,14 @@ export type PatternElem =
   | { readonly type: "spread"; readonly name: string }
   | { readonly type: "bracket"; readonly elems: readonly PatternElem[] };
 
+/** One field of a structure (§2): a name and its value tree. */
+export interface StructField {
+  readonly name: string;
+  readonly value: Tree;
+}
+
 export type Tree =
+  | { readonly type: "struct"; readonly fields: readonly StructField[] }
   | { readonly type: "literal"; readonly text: string }
   | { readonly type: "name"; readonly text: string }
   | { readonly type: "unit" }
@@ -138,6 +145,8 @@ export function printPattern(elems: readonly PatternElem[]): string {
 /** Print a tree in the spec's §1.3 notation. */
 export function printTree(tree: Tree): string {
   switch (tree.type) {
+    case "struct":
+      return `[${tree.fields.map((f) => `${f.name} : ${printTree(f.value)}`).join(" ")}]`;
     case "literal":
     case "name":
       return tree.text;
@@ -298,6 +307,18 @@ function parseCore(segment: string, line: number, defs: ReadonlyMap<string, { tr
     const pointfree = parsePointfree(innerText, line, defs);
     if (pointfree !== undefined) return { type: "bracket", inner: pointfree };
     const inner = parseLineExpression(innerText, line, defs);
+    // A bracket holding `name : value` is a structure (§2). Fields
+    // are one per line, so a second top-level `:` in the value is
+    // the stacked-fields form alpha1 refuses (R144).
+    if (inner.type === "infix" && inner.op === ":") {
+      if (inner.left.type !== "name") {
+        throw new SignSyntaxError(line, "a field's left must be a name (§2, R144)");
+      }
+      if (inner.right.type === "infix" && inner.right.op === ":") {
+        throw new SignSyntaxError(line, "fields are one per line: write [x : 3] on one line, or a block of fields under `name :` (R144)");
+      }
+      return { type: "struct", fields: [{ name: inner.left.text, value: inner.right }] };
+    }
     return { type: "bracket", inner };
   }
   if (/^-?[0-9]/u.test(segment) || segment.startsWith("`") || segment.startsWith("\\")) {
@@ -413,8 +434,41 @@ function chunkToItems(chunk: string, line: number, defs: ReadonlyMap<string, { t
 // Kinds of leaves and trees (§2, subset).
 // ---------------------------------------------------------------------------
 
+/** The fields of a structure tree, looking through brackets and names. */
+function structFieldsOf(tree: Tree, defs: ReadonlyMap<string, { tree: Tree; kind: Kind }>, seen: ReadonlySet<string> = new Set()): readonly StructField[] | undefined {
+  switch (tree.type) {
+    case "struct":
+      return tree.fields;
+    case "bracket":
+      return structFieldsOf(tree.inner, defs, seen);
+    case "name": {
+      if (seen.has(tree.text)) return undefined;
+      const def = defs.get(tree.text);
+      return def === undefined ? undefined : structFieldsOf(def.tree, defs, new Set([...seen, tree.text]));
+    }
+    default:
+      return undefined;
+  }
+}
+
+/** The kind a literal-key get is born with (R26), when it is visible. */
+function getBirthKind(left: Tree, key: Tree, defs: ReadonlyMap<string, { tree: Tree; kind: Kind }>): Kind | undefined {
+  const fields = structFieldsOf(left, defs);
+  if (fields === undefined) return undefined;
+  let value: Tree | undefined;
+  if (key.type === "name") value = fields.find((f) => f.name === key.text)?.value;
+  else if (key.type === "literal" && /^-?\d+$/u.test(key.text)) {
+    const n = Number(key.text);
+    const i = n < 0 ? fields.length + n : n;
+    value = fields[i]?.value;
+  }
+  return value === undefined ? undefined : kindOf(value, defs);
+}
+
 function kindOf(tree: Tree, defs: ReadonlyMap<string, { tree: Tree; kind: Kind }>): Kind {
   switch (tree.type) {
+    case "struct":
+      return "A";
     case "literal":
       return "A";
     case "void":
@@ -434,6 +488,12 @@ function kindOf(tree: Tree, defs: ReadonlyMap<string, { tree: Tree; kind: Kind }
       // `$x` (address) is a value; other marks keep the core's kind here.
       return tree.marks.includes("$") ? "A" : kindOf(tree.core, defs);
     case "infix":
+      // A get's kind is the birth of the gotten thing (R26): getting
+      // a function field is a function, so it can be applied.
+      if (tree.op === "'") {
+        const birth = getBirthKind(tree.left, tree.right, defs);
+        if (birth !== undefined) return birth;
+      }
       // `&`, `|`, `;` can stand for a function when a side is one (V7);
       // other infix forms are values.
       if (tree.op === "&" || tree.op === "|" || tree.op === ";") {
@@ -771,6 +831,9 @@ function parseExpressionItems(items: readonly Item[], line: number, defs: Readon
     const values: Tree[] = [];
     const ops: { op: string; tier: number }[] = [];
     let machine: StackEntry[] = [];
+    // A pending `'` takes exactly one term as its literal key
+    // (R26): the next term already belongs after the get.
+    let keyOpPending = false;
 
     const finishMachine = (): void => {
       if (machine.length > 0) {
@@ -815,6 +878,19 @@ function parseExpressionItems(items: readonly Item[], line: number, defs: Readon
       const item = peek();
       if (item === undefined) break;
       if (item.role === "term") {
+        if (keyOpPending && machine.length > 0) {
+          // The key is complete: resolve the get now and let the
+          // coming term stack after it (alpha1 reads `x ' k v` as
+          // (construct (' x k) v)).
+          finishMachine();
+          while (ops.length > 0) {
+            const wasGet = (ops[ops.length - 1] as { op: string }).op === "'";
+            resolveOp();
+            if (wasGet) break;
+          }
+          keyOpPending = false;
+          machine = [{ tree: values.pop() as Tree, kind: "A" }];
+        }
         feedTerm(machine, item.tree, defs, line);
         pos += 1;
         continue;
@@ -852,6 +928,7 @@ function parseExpressionItems(items: readonly Item[], line: number, defs: Readon
         resolveOp();
       }
       ops.push({ op, tier });
+      if (op === "'") keyOpPending = true;
       pos += 1;
     }
     finishMachine();
@@ -932,7 +1009,7 @@ function patternElems(inner: Tree, line: number): PatternElem[] {
       return { type: "spread", name: item.core.text } as PatternElem;
     }
     if (item.type === "infix" && item.op === ":") {
-      throw new SignSyntaxError(line, "field patterns belong to structures, which are not in this subset yet (§2)");
+      throw new SignSyntaxError(line, "a `:` in a parameter bracket is a default value, which is not in this subset yet; a structure is received by bare names matching its fields (§2)");
     }
     throw new SignSyntaxError(line, "a parameter pattern holds names, nested brackets, and a trailing ~name (R64)");
   });
@@ -1058,7 +1135,7 @@ export function readProgram(source: string): ReadResult {
    * whose indent is `parentIndent`. A block sits right of an operator
    * (`:` or `?`); rows are plain rows or branches (V8).
    */
-  const parseBlock = (start: number, parentIndent: number): { body: BlockBody; next: number } => {
+  const parseBlock = (start: number, parentIndent: number, defs: ReadonlyMap<string, { tree: Tree; kind: Kind }> = definitions): { body: BlockBody; next: number } => {
     const blockRows: BlockRow[] = [];
     let blockIndent = -1;
     let i = start;
@@ -1073,22 +1150,22 @@ export function readProgram(source: string): ReadResult {
       }
       const split = splitBranch(L.text);
       if (split === undefined) {
-        const tree = resolveBracket(parseLineExpression(L.text, L.line, definitions), L.line);
+        const tree = resolveBracket(parseLineExpression(L.text, L.line, defs), L.line);
         blockRows.push({ type: "row", line: L.line, tree });
         i++;
       } else {
-        const cond = resolveBracket(parseLineExpression(split.cond, L.line, definitions), L.line);
+        const cond = resolveBracket(parseLineExpression(split.cond, L.line, defs), L.line);
         if (split.value === "") {
-          const nested = parseBlock(i + 1, blockIndent);
+          const nested = parseBlock(i + 1, blockIndent, defs);
           blockRows.push({ type: "branch", line: L.line, cond, value: nested.body });
           i = nested.next;
         } else if (/\?\s*$/u.test(split.value)) {
-          const { params, pattern } = paramsOf(split.value.slice(0, split.value.lastIndexOf("?")), L.line, definitions);
-          const nested = parseBlock(i + 1, blockIndent);
+          const { params, pattern } = paramsOf(split.value.slice(0, split.value.lastIndexOf("?")), L.line, defs);
+          const nested = parseBlock(i + 1, blockIndent, defs);
           blockRows.push({ type: "branch", line: L.line, cond, value: { type: "lambda", params, body: nested.body, ...(pattern !== undefined ? { pattern } : {}) } });
           i = nested.next;
         } else {
-          const value = resolveBracket(parseLineExpression(split.value, L.line, definitions), L.line);
+          const value = resolveBracket(parseLineExpression(split.value, L.line, defs), L.line);
           blockRows.push({ type: "branch", line: L.line, cond, value });
           i++;
         }
@@ -1109,6 +1186,66 @@ export function readProgram(source: string): ReadResult {
     return { body: { type: "block", rows: blockRows }, next: i };
   };
 
+  /**
+   * Parse an indented block of fields under a bare `name :` header
+   * (§2): every row is `field : value`, fields read each other in
+   * any order and shadow outer names (R133), a field's value can be
+   * a nested fields block or a `params ?` block-bodied function.
+   */
+  const parseFieldsBlock = (start: number, parentIndent: number, outerDefs: ReadonlyMap<string, { tree: Tree; kind: Kind }>): { fields: StructField[]; next: number } => {
+    // Collect the raw rows first: a row at the block's indent starts
+    // a field, deeper lines belong to that field's block value.
+    interface RawField { name: string; line: number; valueText: string; blockStart: number }
+    const raw: RawField[] = [];
+    let blockIndent = -1;
+    let i = start;
+    while (i < src.length) {
+      const L = src[i] as SrcLine;
+      if (L.skip) { i++; continue; }
+      if (L.indent <= parentIndent) break;
+      if (blockIndent === -1) blockIndent = L.indent;
+      if (L.indent < blockIndent) break;
+      if (L.indent > blockIndent) { i++; continue; }
+      const split = splitBranch(L.text);
+      if (split === undefined) {
+        throw new SignSyntaxError(L.line, "rows under a bare `name :` are fields: `field : value` (§2)");
+      }
+      const fieldName = split.cond.trim();
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/u.test(fieldName)) {
+        throw new SignSyntaxError(L.line, "a field's left must be a name (§2, R144)");
+      }
+      raw.push({ name: fieldName, line: L.line, valueText: split.value, blockStart: i + 1 });
+      i++;
+    }
+    if (raw.length === 0) {
+      throw new SignSyntaxError(src[start]?.line ?? 1, "an indented block of fields was expected here");
+    }
+    const parseValues = (defs: ReadonlyMap<string, { tree: Tree; kind: Kind }>): Tree[] =>
+      raw.map((rf) => {
+        if (rf.valueText === "") {
+          const nested = parseFieldsBlock(rf.blockStart, blockIndent, defs);
+          return { type: "struct", fields: nested.fields } as Tree;
+        }
+        if (/\?\s*$/u.test(rf.valueText)) {
+          const { params, pattern } = paramsOf(rf.valueText.slice(0, rf.valueText.lastIndexOf("?")), rf.line, defs);
+          const nested = parseBlock(rf.blockStart, blockIndent, defs);
+          return { type: "lambda", params, body: nested.body, ...(pattern !== undefined ? { pattern } : {}) } as Tree;
+        }
+        return resolveBracket(parseLineExpression(rf.valueText, rf.line, defs), rf.line);
+      });
+    // Field kinds come from their right-hand sides (R133), so the
+    // values are read twice: once to learn the kinds, once with
+    // them, which makes the reading order-independent.
+    const fieldDefs = new Map(outerDefs);
+    for (const rf of raw) fieldDefs.set(rf.name, { tree: { type: "unit" }, kind: "A" });
+    const first = parseValues(fieldDefs);
+    first.forEach((value, idx) => {
+      fieldDefs.set((raw[idx] as RawField).name, { tree: value, kind: kindOf(value, fieldDefs) });
+    });
+    const second = parseValues(fieldDefs);
+    return { fields: raw.map((rf, idx) => ({ name: rf.name, value: second[idx] as Tree })), next: i };
+  };
+
   let i = 0;
   while (i < src.length) {
     const L = src[i] as SrcLine;
@@ -1124,10 +1261,21 @@ export function readProgram(source: string): ReadResult {
     if (defineMatch !== null && !(defineMatch[2] as string).startsWith(":")) {
       const name = defineMatch[1] as string;
       const rhs = (defineMatch[2] as string).trim();
-      if (rhs === "" || /\?\s*$/u.test(rhs)) {
-        // A block-bodied definition: `name :` or `name : params ?`,
-        // with the body in the indented block below.
-        const { params, pattern } = rhs === "" ? { params: [] as string[], pattern: undefined } : paramsOf(rhs.slice(0, rhs.lastIndexOf("?")), line, definitions);
+      if (rhs === "") {
+        // A bare `name :` header holds a block of fields: the
+        // definition is a structure (§2), not a function.
+        definitions.set(name, { tree: { type: "unit" }, kind: "A" });
+        const nested = parseFieldsBlock(i + 1, 0, definitions);
+        const tree: Tree = { type: "struct", fields: nested.fields };
+        definitions.set(name, { tree, kind: "A" });
+        rows.push({ type: "define", line, text, name, tree, kind: "A" });
+        i = nested.next;
+        continue;
+      }
+      if (/\?\s*$/u.test(rhs)) {
+        // A block-bodied definition: `name : params ?`, with the
+        // body in the indented block below.
+        const { params, pattern } = paramsOf(rhs.slice(0, rhs.lastIndexOf("?")), line, definitions);
         const spread = pattern !== undefined ? { pattern } : {};
         definitions.set(name, { tree: { type: "lambda", params, body: { type: "unit" }, ...spread }, kind: "L" });
         const nested = parseBlock(i + 1, 0);

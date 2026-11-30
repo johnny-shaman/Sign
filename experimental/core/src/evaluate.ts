@@ -33,6 +33,10 @@
  * whole into one mouth, across composition stages). Bracket
  * functions receive by pattern (R64): one seat, projections from
  * the front, a spread name for the rest, nested brackets mirrored.
+ * Structures are in (§2): fields read each other in any order, the
+ * literal-key get projects by name or written position (R26), a
+ * pattern receives a structure by field name, and `==` compares
+ * the data only, in written order.
  *
  * Not in this piece (refused by name, V12 — never silently answered):
  * strings/chars, `$`/`@`/`#`/`'`/`~` address and mark semantics,
@@ -59,6 +63,7 @@ export type Value =
   | { readonly type: "int"; readonly value: bigint }
   | { readonly type: "void" }
   | { readonly type: "seq"; readonly items: readonly Value[] }
+  | { readonly type: "struct"; readonly fields: readonly (readonly [string, Value])[] }
   | { readonly type: "fn"; readonly fn: FnValue };
 
 type FnValue =
@@ -81,6 +86,48 @@ type FnValue =
   | { readonly kind: "fold"; readonly op: string }
   | { readonly kind: "compose"; readonly stages: readonly Value[] };
 
+/**
+ * Names a field value reads while it is being evaluated (for the
+ * dependency order in evalStruct). Lambda and block bodies are not
+ * entered: their names read at call time, from the finished map.
+ */
+function collectFieldRefs(tree: Tree, into: Set<string>): void {
+  switch (tree.type) {
+    case "name":
+      into.add(tree.text);
+      break;
+    case "bracket":
+      collectFieldRefs(tree.inner, into);
+      break;
+    case "struct":
+      for (const f of tree.fields) collectFieldRefs(f.value, into);
+      break;
+    case "construct":
+    case "compose":
+      for (const item of tree.type === "construct" ? tree.items : tree.stages) collectFieldRefs(item, into);
+      break;
+    case "product":
+      for (const item of tree.items) collectFieldRefs(item, into);
+      break;
+    case "apply":
+      collectFieldRefs(tree.fn, into);
+      collectFieldRefs(tree.arg, into);
+      break;
+    case "infix":
+      collectFieldRefs(tree.left, into);
+      if (tree.op !== "'") collectFieldRefs(tree.right, into); // a get's key is a literal, not a read
+      break;
+    case "marked":
+      collectFieldRefs(tree.core, into);
+      break;
+    case "pointfree":
+      for (const arg of tree.args) collectFieldRefs(arg, into);
+      break;
+    default:
+      break;
+  }
+}
+
 const VOID: Value = { type: "void" };
 const IDENTITY: Value = { type: "fn", fn: { kind: "identity" } };
 const INT_MIN = -(2n ** 63n);
@@ -96,6 +143,10 @@ export function printValue(value: Value): string {
       return value.items
         .map((item) => (item.type === "seq" ? `[${printValue(item)}]` : printValue(item)))
         .join(" ");
+    case "struct":
+      return `[${value.fields
+        .map(([k, v]) => `${k} : ${v.type === "seq" ? `[${printValue(v)}]` : printValue(v)}`)
+        .join(" ")}]`;
     case "fn":
       return "<function>";
   }
@@ -108,7 +159,7 @@ interface Env {
 
 export interface Notice {
   readonly line: number;
-  readonly reason: "zero-division" | "int-overflow" | "no-operation" | "resource-depth";
+  readonly reason: "zero-division" | "int-overflow" | "no-operation" | "resource-depth" | "name-cycle";
 }
 
 export interface LineValue {
@@ -222,6 +273,8 @@ class Evaluator {
         return IDENTITY;
       case "name":
         return this.lookup(tree.text, env, line);
+      case "struct":
+        return this.evalStruct(tree.fields, env, line);
       case "bracket": {
         const inner = tree.inner;
         if (inner.type === "construct") {
@@ -310,6 +363,54 @@ class Evaluator {
   }
 
   /**
+   * A structure (§2): fields evaluate in dependency order (they
+   * read each other in any order, R133), in an environment where
+   * the fields shadow outer names and function fields capture the
+   * finished map. A cycle among fields is !_ with a name-cycle
+   * notice. Field values are not evaluation sites, so a field can
+   * hold a function as it is.
+   */
+  private evalStruct(
+    fields: readonly { readonly name: string; readonly value: Tree }[],
+    env: Env | undefined,
+    line: number,
+  ): Value {
+    const vars = new Map<string, Value>();
+    const fieldEnv: Env = { vars, parent: env };
+    const names = new Set(fields.map((f) => f.name));
+    const deps = new Map<string, string[]>();
+    for (const f of fields) {
+      const refs = new Set<string>();
+      collectFieldRefs(f.value, refs);
+      deps.set(f.name, [...refs].filter((r) => names.has(r) && r !== f.name));
+    }
+    const done = new Set<string>();
+    const order: string[] = [];
+    const cyclic = new Set<string>();
+    const visit = (name: string, path: string[]): void => {
+      if (done.has(name)) return;
+      if (path.includes(name)) {
+        for (const n of path.slice(path.indexOf(name))) cyclic.add(n);
+        return;
+      }
+      for (const dep of deps.get(name) ?? []) visit(dep, [...path, name]);
+      done.add(name);
+      order.push(name);
+    };
+    for (const f of fields) visit(f.name, []);
+    const byName = new Map(fields.map((f) => [f.name, f]));
+    for (const name of order) {
+      if (cyclic.has(name)) {
+        vars.set(name, VOID);
+        this.notice(line, "name-cycle");
+      } else {
+        vars.set(name, this.eval((byName.get(name) as { value: Tree }).value, fieldEnv, line));
+      }
+    }
+    return { type: "struct", fields: fields.map((f) => [f.name, vars.get(f.name) ?? VOID] as const) };
+  }
+
+  /**
    * A block body (V8). With no branches it is a procedure
    * (`l1 & … & ln`): a `!_` row stops it, the last row's value is
    * returned. With branches it chooses: the first branch whose
@@ -394,6 +495,48 @@ class Evaluator {
     throw new SignNotYetError(line, `marks ${marks} ($, @, ~, ! … are V12)`);
   }
 
+  /**
+   * Projection with a literal key (R26): a bare name is a field
+   * name (never read from the name table), a literal integer is a
+   * position (negative counts from the back; a structure's
+   * positions are its fields in written order, R115). A missing
+   * field, a name key on a fieldless thing, and a position outside
+   * are `!_`. A value that is neither a List nor a structure reads
+   * as a List of length 1; `!_` reads as length 0; the key `_`
+   * names no field anywhere.
+   */
+  private evalGet(tree: Extract<Tree, { type: "infix" }>, env: Env | undefined, line: number): Value {
+    const target = this.eval(tree.left, env, line);
+    const keyTree = tree.right;
+    if (keyTree.type === "unit") return VOID; // the key `_` (R26)
+    let nameKey: string | undefined;
+    let index: number | undefined;
+    if (keyTree.type === "name") nameKey = keyTree.text;
+    else if (keyTree.type === "literal" && /^-?\d+$/u.test(keyTree.text)) index = Number(keyTree.text);
+    else throw new SignNotYetError(line, "this key of `'` (range keys are a later piece, R26)");
+    if (target.type === "void" || target.type === "fn") return VOID;
+    const at = (length: number): number | undefined => {
+      if (index === undefined) return undefined;
+      const i = index < 0 ? length + index : index;
+      return i >= 0 && i < length ? i : undefined;
+    };
+    if (target.type === "struct") {
+      if (nameKey !== undefined) {
+        return target.fields.find(([k]) => k === nameKey)?.[1] ?? VOID;
+      }
+      const i = at(target.fields.length);
+      return i === undefined ? VOID : (target.fields[i] as readonly [string, Value])[1];
+    }
+    if (target.type === "seq") {
+      if (nameKey !== undefined) return VOID;
+      const i = at(target.items.length);
+      return i === undefined ? VOID : (target.items[i] as Value);
+    }
+    // A scalar reads as a List of length 1.
+    if (nameKey !== undefined) return VOID;
+    return at(1) === undefined ? VOID : target;
+  }
+
   private evalProduct(items: readonly Tree[], env: Env | undefined, line: number): Value {
     // Factors are read as functions first (V4); void factors are the unit.
     const factors: Value[] = [];
@@ -415,6 +558,8 @@ class Evaluator {
 
   private evalInfix(tree: Extract<Tree, { type: "infix" }>, env: Env | undefined, line: number): Value {
     const { op, left, right } = tree;
+
+    if (op === "'") return this.evalGet(tree, env, line);
 
     if (op === "&") {
       const l = this.atSite(this.eval(left, env, line), true);
@@ -484,6 +629,16 @@ class Evaluator {
       return (
         a.items.length === b.items.length &&
         a.items.every((item, i) => this.deepEqual(item, b.items[i] as Value))
+      );
+    }
+    if (a.type === "struct" && b.type === "struct") {
+      // == is the entity's data being the same, nothing else: the
+      // fields in written order, names and values recursively.
+      return (
+        a.fields.length === b.fields.length &&
+        a.fields.every(
+          (f, i) => f[0] === (b.fields[i] as readonly [string, Value])[0] && this.deepEqual(f[1], (b.fields[i] as readonly [string, Value])[1]),
+        )
       );
     }
     if (a.type === "fn" && b.type === "fn") return a === b;
@@ -609,9 +764,15 @@ class Evaluator {
     arg: Value,
     line: number,
   ): Value {
-    const items = arg.type === "seq" ? arg.items : [arg];
     const vars = new Map<string, Value>();
-    this.projectPattern(f.pattern as readonly PatternElem[], items, vars);
+    if (arg.type === "struct") {
+      // A structure is received by name, never by position (§3.5):
+      // a pattern name binds the field of that name, or !_.
+      this.projectStructPattern(f.pattern as readonly PatternElem[], arg.fields, vars);
+    } else {
+      const items = arg.type === "seq" ? arg.items : [arg];
+      this.projectPattern(f.pattern as readonly PatternElem[], items, vars);
+    }
     const callEnv: Env = { vars, parent: f.env };
     return f.body.type === "block"
       ? this.evalBlock(f.body, callEnv)
@@ -645,6 +806,27 @@ class Evaluator {
         }
       }
     });
+  }
+
+  private projectStructPattern(
+    elems: readonly PatternElem[],
+    fields: readonly (readonly [string, Value])[],
+    vars: Map<string, Value>,
+  ): void {
+    const used = new Set<string>();
+    for (const elem of elems) {
+      if (elem.type === "name") {
+        used.add(elem.name);
+        vars.set(elem.name, fields.find(([k]) => k === elem.name)?.[1] ?? VOID);
+      } else if (elem.type === "spread") {
+        const rest = fields.filter(([k]) => !used.has(k));
+        vars.set(elem.name, rest.length === 0 ? VOID : { type: "struct", fields: rest });
+      } else {
+        // A nested bracket matches by position, and a structure is
+        // not received by position: its names are all !_.
+        this.projectStructPattern(elem.elems, [], vars);
+      }
+    }
   }
 
   private applyLambdaSeq(
