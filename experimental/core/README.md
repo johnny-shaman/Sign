@@ -113,9 +113,10 @@ applied through a bracketed get. A bracket pattern receives a
 structure by matching field names, never positions. `==` on
 structures is the entity's data being the same — the fields in
 written order, recursively — and nothing else: there is no type
-identity to compare. Outside the subset: multi-line brackets
-(so multi-field bracket literals), range keys, and the `@`
-mirror of the get.
+identity to compare. Literal range keys (`k~`, `[a ~ b]`, `~k`)
+slice Lists and structures. Outside the subset: multi-line
+brackets (so multi-field bracket literals), computed keys, and
+the `@` mirror of the get.
 
 Outside the subset: `$`/`@` address semantics
 beyond leaf kinds, enclosures `|…|`/`||…||`, the spread-out `?`-row
@@ -127,7 +128,7 @@ notices. A runnable tour is in
 
 Evaluates the reader's trees following `alpha1/docs/value_spec.md`
 (V1–V12). Values are Int (64-bit, held as bigint), `!_` (void),
-sequences (2 or more values), and functions.
+sequences (2 or more values), structures, ranges, and functions.
 
 - V3: a computed `!_` at a value mouth disappears; an undefined name
   is a name whose value is `!_` (R21).
@@ -150,10 +151,15 @@ sequences (2 or more values), and functions.
 - V9: definitions evaluate once, on their own line or when first
   referenced; names resolve innermost-first.
 
+- Ranges: `a ~ b` is an interval value (an empty interval is
+  `!_`); a literal range key of `'` (`k~`, `[a ~ b]`, `~k`) slices
+  a List or a structure — a structure's slice keeps its field
+  names, an empty slice is `!_`; a `~` against a sequence spreads
+  it into the row (R51). `==` over ranges is their data.
+
 Outside this piece, refused by name as `interpret-not-yet` (V12):
-strings and chars, sequences inside brackets or as operator operands
-`$`/`@`/`#`/`'`/`~` semantics, ranges, bit
-operators, defaults, `[<]`/`[>]` folds, and the resource
+strings and chars, `$`/`@`/`#` semantics, computed keys of `'`,
+bit operators, defaults, `[<]`/`[>]` folds, and the resource
 rules of V10 beyond a plain nesting limit. Runnable tours are in
 `examples/demo-values.ts` and `examples/demo-bodies.ts`.
 

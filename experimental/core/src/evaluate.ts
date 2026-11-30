@@ -64,6 +64,7 @@ export type Value =
   | { readonly type: "void" }
   | { readonly type: "seq"; readonly items: readonly Value[] }
   | { readonly type: "struct"; readonly fields: readonly (readonly [string, Value])[] }
+  | { readonly type: "range"; readonly from: bigint; readonly to: bigint }
   | { readonly type: "fn"; readonly fn: FnValue };
 
 type FnValue =
@@ -147,6 +148,8 @@ export function printValue(value: Value): string {
       return `[${value.fields
         .map(([k, v]) => `${k} : ${v.type === "seq" ? `[${printValue(v)}]` : printValue(v)}`)
         .join(" ")}]`;
+    case "range":
+      return `${value.from} ~ ${value.to}`;
     case "fn":
       return "<function>";
   }
@@ -492,7 +495,14 @@ class Evaluator {
       if (value.type !== "int") throw new SignNotYetError(line, "negation of a sequence (no reading; V6)");
       return this.int(line, -value.value);
     }
-    throw new SignNotYetError(line, `marks ${marks} ($, @, ~, ! … are V12)`);
+    if (tree.marks.length === 1 && (tree.marks[0] === "~" || tree.marks[0] === "_~")) {
+      // Spread (R51): the core's value flows into the row — a
+      // sequence spreads over the mouths / the construct, anything
+      // else is one element. (As a `'` key the same tree is read
+      // literally in evalGet and never reaches here.)
+      return this.eval(tree.core, env, line);
+    }
+    throw new SignNotYetError(line, `marks ${marks} ($, @, ! … are V12)`);
   }
 
   /**
@@ -505,16 +515,70 @@ class Evaluator {
    * as a List of length 1; `!_` reads as length 0; the key `_`
    * names no field anywhere.
    */
+  /** A literal key of `'` (R26): a field name, a position, or a range. */
+  private readKey(
+    keyTree: Tree,
+    line: number,
+  ): { kind: "name"; name: string } | { kind: "pos"; at: number } | { kind: "slice"; from: number; to: number | undefined } {
+    const intOf = (t: Tree): number | undefined =>
+      t.type === "literal" && /^-?\d+$/u.test(t.text) ? Number(t.text) : undefined;
+    if (keyTree.type === "name") return { kind: "name", name: keyTree.text };
+    const pos = intOf(keyTree);
+    if (pos !== undefined) return { kind: "pos", at: pos };
+    if (keyTree.type === "marked" && keyTree.marks.length === 1) {
+      const k = intOf(keyTree.core);
+      if (k !== undefined && keyTree.marks[0] === "_~") return { kind: "slice", from: k, to: undefined }; // k~ : k to the end
+      if (k !== undefined && keyTree.marks[0] === "~") return { kind: "pos", at: k }; // ~k : position k itself (R79)
+    }
+    if (keyTree.type === "bracket") {
+      const inner = keyTree.inner;
+      const innerPos = intOf(inner);
+      if (innerPos !== undefined) return { kind: "pos", at: innerPos }; // [k]
+      if (inner.type === "infix" && inner.op === "~") {
+        const a = intOf(inner.left);
+        const b = intOf(inner.right);
+        if (a !== undefined && b !== undefined) return { kind: "slice", from: a, to: b }; // [a ~ b]
+      }
+      if (inner.type === "marked") return this.readKey(inner, line); // [k~], [~k]
+    }
+    throw new SignNotYetError(line, "this key of `'` (only literal keys are read here, R26)");
+  }
+
+  /** The slice from..to (inclusive; to undefined = to the end). */
+  private slice(target: Value, from: number, to: number | undefined): Value {
+    const norm = (p: number, length: number): number => (p < 0 ? length + p : p);
+    const span = (length: number): readonly [number, number] | undefined => {
+      const f = Math.max(0, norm(from, length));
+      const t = Math.min(length - 1, to === undefined ? length - 1 : norm(to, length));
+      return f <= t && f < length ? [f, t] : undefined;
+    };
+    if (target.type === "seq") {
+      const s = span(target.items.length);
+      if (s === undefined) return VOID; // an empty slice is !_
+      const items = target.items.slice(s[0], s[1] + 1);
+      return items.length === 1 ? (items[0] as Value) : { type: "seq", items };
+    }
+    if (target.type === "struct") {
+      const s = span(target.fields.length);
+      if (s === undefined) return VOID;
+      // A structure's slice keeps the field names, even at length 1 (§3.7).
+      return { type: "struct", fields: target.fields.slice(s[0], s[1] + 1) };
+    }
+    if (target.type === "int" || target.type === "range") {
+      return span(1) === undefined ? VOID : target; // a scalar reads as length 1
+    }
+    return VOID;
+  }
+
   private evalGet(tree: Extract<Tree, { type: "infix" }>, env: Env | undefined, line: number): Value {
     const target = this.eval(tree.left, env, line);
     const keyTree = tree.right;
     if (keyTree.type === "unit") return VOID; // the key `_` (R26)
-    let nameKey: string | undefined;
-    let index: number | undefined;
-    if (keyTree.type === "name") nameKey = keyTree.text;
-    else if (keyTree.type === "literal" && /^-?\d+$/u.test(keyTree.text)) index = Number(keyTree.text);
-    else throw new SignNotYetError(line, "this key of `'` (range keys are a later piece, R26)");
+    const key = this.readKey(keyTree, line);
     if (target.type === "void" || target.type === "fn") return VOID;
+    if (key.kind === "slice") return this.slice(target, key.from, key.to);
+    const nameKey = key.kind === "name" ? key.name : undefined;
+    const index = key.kind === "pos" ? key.at : undefined;
     const at = (length: number): number | undefined => {
       if (index === undefined) return undefined;
       const i = index < 0 ? length + index : index;
@@ -618,7 +682,20 @@ class Evaluator {
       return this.arithmetic(op, l, r, line);
     }
 
-    throw new SignNotYetError(line, `operator ${op} (bit operators, !=, !==, ~ … are V12)`);
+    if (op === "~") {
+      // An interval value (§3.7): both ends Int; an empty interval
+      // (from > to) or a void end is !_.
+      const l = this.eval(left, env, line);
+      const r = this.eval(right, env, line);
+      if (l.type === "void" || r.type === "void") return VOID;
+      if (l.type !== "int" || r.type !== "int") {
+        throw new SignNotYetError(line, "a range over non-Int values (V12)");
+      }
+      if (l.value > r.value) return VOID;
+      return { type: "range", from: l.value, to: r.value };
+    }
+
+    throw new SignNotYetError(line, `operator ${op} (bit operators, !=, !== … are V12)`);
   }
 
   /** Deep equality for `==` (V6): Ints by value, sequences
@@ -641,6 +718,7 @@ class Evaluator {
         )
       );
     }
+    if (a.type === "range" && b.type === "range") return a.from === b.from && a.to === b.to;
     if (a.type === "fn" && b.type === "fn") return a === b;
     return false;
   }

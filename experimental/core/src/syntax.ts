@@ -413,7 +413,12 @@ function chunkToItems(chunk: string, line: number, defs: ReadonlyMap<string, { t
       // An operator at the chunk's head is infix only when the chunk is
       // the operator alone (`?`, `+`, `,` as their own chunks); a head
       // `-` before digits belongs to the number, a head mark to the term.
-      if (op !== undefined && (i > start || rest.slice(start) === op)) {
+      // An operator at the chunk's very end has no right side inside
+      // the chunk: when it can also be a postfix mark (`~`, `@`), it
+      // is one (`vs~`), not an infix with a missing side.
+      const atChunkEnd = op !== undefined && i + op.length >= rest.length;
+      const postfixable = op === "~" || op === "@";
+      if (op !== undefined && (rest.slice(start) === op || (i > start && !(atChunkEnd && postfixable)))) {
         // `@` and `~` and `-` tight against a core on one side only are
         // marks, already handled inside pushTerm when the whole chunk is
         // one term. Here both sides exist inside the chunk, so it is infix.

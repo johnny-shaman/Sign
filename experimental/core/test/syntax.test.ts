@@ -183,3 +183,10 @@ test("a get takes exactly one term as its key (R26)", () => {
   const { lines } = readProgram("pt :\n\tx : 3\npt ' x 5");
   assert.equal(printTree(lines[0]?.tree as never), "(construct (get_prop pt x) 5)");
 });
+
+test("a chunk-final ~ or @ is a postfix mark, not an infix missing its side", () => {
+  assert.equal(onlyTree("f vs~"), "(construct f _~vs)");
+  assert.equal(onlyTree("1~5"), "(range 1 5)");
+  assert.equal(onlyTree("x ' 1~"), "(get_prop x _~1)");
+  assert.equal(onlyTree("x ' ~1"), "(get_prop x ~1)");
+});

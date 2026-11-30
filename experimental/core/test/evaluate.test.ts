@@ -106,10 +106,35 @@ test("partial application and surplus stacking (R35)", () => {
 });
 
 test("forms outside the subset are refused by name, not answered (V12)", () => {
-  const { values } = evaluateProgram("x : -353.15134\ns : `hello`\n1 ~ 5");
+  const { values } = evaluateProgram("x : -353.15134\ns : `hello`");
   assert.equal(values[0]?.notYet !== undefined, true); // Float literal
   assert.equal(values[1]?.notYet !== undefined, true); // string
-  assert.equal(values[2]?.notYet !== undefined, true); // range
+});
+
+test("a range is an interval value; == is its data (§3.7)", () => {
+  assert.deepEqual(lineValues("1 ~ 5"), ["1 ~ 5"]);
+  assert.deepEqual(lineValues("5 ~ 1"), ["!_"]); // an empty interval
+  assert.deepEqual(lineValues("(1 ~ 5) == (1 ~ 5)"), ["1 ~ 5"]);
+  assert.deepEqual(lineValues("(1 ~ 5) == (1 ~ 6)"), ["!_"]);
+});
+
+test("range keys slice a List (R26)", () => {
+  assert.deepEqual(lineValues("[1 2 3] ' 1~"), ["2 3"]); // k~ : k to the end
+  assert.deepEqual(lineValues("[1 2 3] ' [0 ~ 1]"), ["1 2"]);
+  assert.deepEqual(lineValues("[1 2 3] ' ~1"), ["2"]); // ~k : position k (R79)
+  assert.deepEqual(lineValues("[1 2 3] ' [2 ~ 2]"), ["3"]); // a length-1 slice is the element
+  assert.deepEqual(lineValues("[1 2 3] ' 5~"), ["!_"]); // an empty slice
+  assert.deepEqual(lineValues("[1 2 3] ' [-2 ~ -1]"), ["2 3"]); // negative ends count from the back
+});
+
+test("a structure's slice keeps the field names, even at length 1 (R26)", () => {
+  const src = "pt :\n\tx : 3\n\ty : 4\npt ' 1~\npt ' [0 ~ 0]\npt ' 0~";
+  assert.deepEqual(lineValues(src), ["[x : 3 y : 4]", "[y : 4]", "[x : 3]", "[x : 3 y : 4]"]);
+});
+
+test("a postfix or prefix ~ spreads a sequence into the row (R51)", () => {
+  const src = "sub : a b ? a - b\nvs : 3 10\nsub vs~\nsub ~vs\nvs~ 9";
+  assert.deepEqual(lineValues(src), ["-7", "-7", "3 10 9"]);
 });
 
 test("block bodies choose branches, with a default row (V8)", () => {
