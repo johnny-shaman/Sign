@@ -526,9 +526,6 @@ class Evaluator {
     line: number,
     map: boolean,
   ): Value {
-    if (tree.op === "<" || tree.op === ">") {
-      throw new SignNotYetError(line, "point-free [<] / [>] folds are the next piece (V12)");
-    }
     if (RANGE_FAMILY.has(tree.op)) {
       // A range point-free is a plain two-argument function (R32).
       if (map && tree.args.length === 0) {
@@ -551,7 +548,9 @@ class Evaluator {
     }
     if (tree.op === "'") throw new SignNotYetError(line, "get point-free [' …] is the vessel piece (V12)");
     if (tree.args.length === 0) {
-      if (!ARITHMETIC.has(tree.op)) throw new SignNotYetError(line, `bare [${tree.op}]`);
+      if (!ARITHMETIC.has(tree.op) && !COMPARISONS.has(tree.op)) {
+        throw new SignNotYetError(line, `bare [${tree.op}]`);
+      }
       return { type: "fn", fn: { kind: "fold", op: tree.op } };
     }
     const fixedTree = tree.args[0] as Tree;
@@ -789,6 +788,36 @@ class Evaluator {
       if (next === undefined || next === cur) return undefined;
       cur = next;
     }
+  }
+
+  /**
+   * A comparison fold (R31): `[<]` / `[<=]` are min, `[>]` /
+   * `[>=]` are max — the extreme value itself, not a witness —
+   * and `[==]` / `[=]` give the common value when all terms are
+   * equal, else `!_`. A `!_` term is the unit of a comparison
+   * and drops out.
+   */
+  private foldCompare(op: string, items: readonly Value[], line: number): Value {
+    let acc: Value | undefined;
+    for (const item of items) {
+      if (item.type === "void") continue;
+      if (acc === undefined) { acc = item; continue; }
+      if (op === "==" || op === "=") {
+        if (!this.deepEqual(acc, item)) return VOID;
+      } else {
+        const cmp = this.orderOf(acc, item, line);
+        if ((op === "<" || op === "<=") ? cmp > 0 : cmp < 0) acc = item;
+      }
+    }
+    return acc ?? VOID;
+  }
+
+  /** The order of two values (-1, 0, 1) where they have one. */
+  private orderOf(a: Value, b: Value, line: number): number {
+    if (a.type === "int" && b.type === "int") return a.value < b.value ? -1 : a.value > b.value ? 1 : 0;
+    if (a.type === "char" && b.type === "char") return a.code < b.code ? -1 : a.code > b.code ? 1 : 0;
+    if (a.type === "str" && b.type === "str") return compareText(a.text, b.text);
+    throw new SignNotYetError(line, "a comparison fold over values with no common order");
   }
 
   private evalGet(tree: Extract<Tree, { type: "infix" }>, env: Env | undefined, line: number): Value {
@@ -1050,6 +1079,7 @@ class Evaluator {
       }
       case "fold": {
         const items = arg.type === "seq" ? arg.items : arg.type === "str" ? charsOf(arg.text) : [arg];
+        if (COMPARISONS.has(f.op)) return this.foldCompare(f.op, items, line);
         let acc: Value = VOID;
         let started = false;
         for (const item of items) {

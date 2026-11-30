@@ -166,6 +166,19 @@ test("chars share the arithmetic family with numbers (§0.4)", () => {
   assert.deepEqual(lineValues("[+] `ab`"), ["195"]); // a fold runs over the chars
 });
 
+test("comparison folds: [<] is min, [>] is max, [==] is all-equal (R31)", () => {
+  assert.deepEqual(lineValues("[<] [3 1 2]"), ["1"]);
+  assert.deepEqual(lineValues("[>] [3 1 2]"), ["3"]);
+  assert.deepEqual(lineValues("[<=] [3 1 2]"), ["1"]);
+  assert.deepEqual(lineValues("[>=] [3 1 2]"), ["3"]);
+  assert.deepEqual(lineValues("[<] 5"), ["5"]); // one term is itself
+  assert.deepEqual(lineValues("[==] [2 2 2]"), ["2"]);
+  assert.deepEqual(lineValues("[==] [2 2 3]"), ["!_"]);
+  assert.deepEqual(lineValues("[=] [7 7]"), ["7"]);
+  assert.deepEqual(lineValues("[<] `cab`"), ["\\a"]); // over a string, over its chars
+  assert.deepEqual(lineValues("[>] `cab`"), ["\\c"]);
+});
+
 test("range keys slice a List (R26)", () => {
   assert.deepEqual(lineValues("[1 2 3] ' 1~"), ["2 3"]); // k~ : k to the end
   assert.deepEqual(lineValues("[1 2 3] ' [0 ~ 1]"), ["1 2"]);

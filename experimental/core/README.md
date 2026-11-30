@@ -180,9 +180,16 @@ chars, and functions.
   against a string spreads it into its chars, and folds and
   maps run over the chars.
 
+- Comparison folds (R31): `[<]` / `[<=]` are min and `[>]` /
+  `[>=]` are max — the extreme value itself — and `[==]` /
+  `[=]` give the common value when all terms are equal, else
+  `!_`. A `!_` term is the unit of a comparison and drops out.
+  Like the arithmetic folds, they run over a List's elements,
+  a string's chars, or a single term as itself.
+
 Outside this piece, refused by name as `interpret-not-yet` (V12):
 `$`/`@`/`#` semantics, computed keys of `'`,
-bit operators, defaults, `[<]`/`[>]` folds, and the resource
+bit operators, defaults, and the resource
 rules of V10 beyond a plain nesting limit. Runnable tours are in
 `examples/demo-values.ts` and `examples/demo-bodies.ts`.
 
