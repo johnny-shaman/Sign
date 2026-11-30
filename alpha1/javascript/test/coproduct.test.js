@@ -12252,7 +12252,7 @@ const unitLeafShow = (x) => {
 	// 片2-3 D5（R64・R91）：1段の器を撒いた `xs~` は xs そのもの（同じ場所）、2段からの器を撒いた流れは1段下ろした新しい List（U〔答え〕[2026-11-29 02:18:41 UTC
 	// 90eb1ea2]「1 : 2 / 2 : 3 （unsafe warning）なんだけど#で気づける。」、1段・2段で分ける文は、主の Claude のまとめ「1階なら同じ場所、2階からは1段下ろした新しい List」を引いた U〔貼〕[2026-11-29 09:06:00 UTC b31a2523]）。
 	// `g m~` の実体と、`pk m~` の長さ 4・bracket-excess は1歩の読み（R）。HEAD は撒いた器の形と行の数で受けるので、`m~` の2つは実装が追い付くまで落ちる（§6.4）。
-	// unsafe の warning は出す行・条件・数が §5 Q139 なので、ここでは見ない。
+	// unsafe の warning（本体の `#` の行に1つ、R64）は、実装が知らせを出さない（§6.4）ので、ここでは見ない。
 	checkPass("D5 wr us~ の実体は us と同じ", src(["us : 1 2 3", "wr : [~q] ? q # [7 8 9]", "wr us~", "us ' 0"]), "(: wr (? [[~q]] (inst [N…] (# q [7 8 9]))))", null, { at: 1 });
 	checkPass("D5 g m~ の実体は1段下ろした値", src(["m : 1 2 , 3 4", "g : [~t] ? t ' 0", "g m~"]), "(: g (? [[~t]] (inst [N…] (' t 0))))", null, { at: 1 });
 	checkPass("D5 pk m~ は1段下ろした長さ 4 で bracket-excess", src(["m : 1 2 , 3 4", "pk : [a b c] ? a", "pk m~"]), "(: pk (? [[a b c]] (inst [N…] a)))", null, { at: 1, severities: ["information/bracket-excess"] });
