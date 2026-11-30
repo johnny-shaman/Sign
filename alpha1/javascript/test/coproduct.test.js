@@ -12266,6 +12266,17 @@ const unitLeafShow = (x) => {
 	checkPass("D6 wr 3 の木", src([WR, "wr 3"]), "(apply wr 3)", null);
 	checkPass("D6 wr m~ の木", src(["m : 1 2 , 3 4", WR, "wr m~"]), "(apply wr m~)", null);
 }
+{
+	// 当て直し（value_spec §0.1。主の Claude の当て直し [2026-11-30 13:20:42 UTC ab6e5e42] に U〔答え〕[2026-11-30 15:12:29 UTC ab6e5e42]「17 / 括りの種類…」）の
+	// 2・3・17（R24・R116）：名前を括った `[us]`・`(us)` と関数の答えは場所でない。`(us)`・`{us}` は `[us]` と同じ括り（17 を直した主の Claude の読み、R）。
+	// 場所か否かは値の段が実引数で見るので、読む段の木は R116・R24 の見本のまま。値は interpret.test.js の当て直しの釘。
+	const WR3 = "wr : [~q] ? q # [7 8 9]";
+	checkPass("当て直し3 wr [us] の木", src(["us : 1 2 3", WR3, "wr [us]"]), "(apply wr [us])", null);
+	checkPass("当て直し17 wr (us) の木は wr [us] と同じ", src(["us : 1 2 3", WR3, "wr (us)"]), "(apply wr [us])", null);
+	checkPass("当て直し2 wr (g us) の木", src(["us : 1 2 3", "g : [~t] ? t", WR3, "wr (g us)"]), "(apply wr [g us])", null);
+	checkPass("当て直し17 hd (us) の木は hd [us] と同じ", src(["us : 1 2 3", "hd : [~x] ? x ' 0", "hd (us)"]), "(apply hd [us])", null);
+	checkPass("当て直し17 hd {us} の木も hd [us] と同じ", src(["us : 1 2 3", "hd : [~x] ? x ' 0", "hd {us}"]), "(apply hd [us])", null);
+}
 
 console.log(`\n${passed}/${total} passed`);
 process.exit(passed === total ? 0 : 1);
