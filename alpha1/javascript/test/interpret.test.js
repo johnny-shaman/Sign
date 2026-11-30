@@ -1345,6 +1345,14 @@ const notYet = [
 	["名前を通した -i（i : _）", ["i : _", "-i 5"], N + 1],
 ];
 for (const [name, src, line] of notYet) stops(name, src, "interpret-not-yet", line);
+// 片2-1 D2：トップレベルの `:` は写し（value_spec V9）。U [2026-11-29 07:15:51 UTC 3b6e0a56]「= 1 / us ' 0 = 7」、U〔答え〕[2026-11-29 07:26:24 UTC fc2d49b6]
+// （`d : us` の形）、U [2026-11-29 07:31:29 UTC fc2d49b6]「むしろ、d は定義で、us をコピーしてることになるよね（deep_copy）…」。値の段は `#`・中置 `'`・括りの仮引数を
+// まだ持たないので、2行目の `wr : [~q] ? …`（括りの仮引数）で止まる。入れる時の答えは名のとおり。STD の d とぶつかるので STD 無しで見る。
+for (const [name, src, line] of [
+	["D2 d : us ⏎ wr us ⏎ d ' 0（入れる時の答えは 1）", ["us : 1 2 3", "wr : [~q] ? q # [7 8 9]", "d : us", "wr us", "d ' 0"], 2],
+	["D2 写しの後の源 us ' 0（入れる時の答えは 7）", ["us : 1 2 3", "wr : [~q] ? q # [7 8 9]", "d : us", "wr us", "us ' 0"], 2],
+	["D2 対角を通した d : two us ⏎ wr us ⏎ d ' 0（入れる時の答えは 1）", ["us : 1 2 3", "two : [~xs] ? xs xs", "wr : [~q] ? q # [7 8 9]", "d : two us", "wr us", "d ' 0"], 2],
+]) stops(name, src, "interpret-not-yet", line, { std: false });
 {
 	// 2次元の門は、並びの門（「並びを `,` の辺に置く形」）と別の言い分で止まる（2026-11-07 の誤3。上の表は理由と行だけを見る）。
 	let msg = "";

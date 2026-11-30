@@ -12221,6 +12221,25 @@ const unitLeafShow = (x) => {
 	// `:` は `?` より外で結ぶので、`f : x y : 1 ? x` は `f : (x y : (1 ? x))`。重ねた `:` の左 `x y` は名前だけの並び（§5 Q134）で R144 は通し、`?` の仮引数 `1` を仮引数の段が断る。
 	checkRefusedAt("R144 当たらない 重ねた `:` の左の名前だけの並びは通し、`?` の仮引数 `1` が param-not-name f : x y : 1 ? x", src(["f : x y : 1 ? x"]), "param-not-name", 1);
 }
+{
+	// 片2-1 D2：トップレベルの `:` は写し（value_spec V9）。写しに知らせは無い（R）ので、読む段は書き込みの後に写した名前を読む形を知らせ無しで通す。
+	// 値の答え（`d ' 0` は 1、`us ' 0` は 7）は interpret.test.js の D2 の釘。
+	for (const [name, lines] of [
+		["d : us ⏎ wr us ⏎ d ' 0 ⏎ us ' 0", ["us : 1 2 3", "wr : [~q] ? q # [7 8 9]", "d : us", "wr us", "d ' 0", "us ' 0"]],
+		["d : two us ⏎ wr us ⏎ d ' 0", ["us : 1 2 3", "two : [~xs] ? xs xs", "wr : [~q] ? q # [7 8 9]", "d : two us", "wr us", "d ' 0"]],
+	]) {
+		total++;
+		let r;
+		try {
+			r = resolve(src(lines));
+		} catch (e) {
+			fail(`D2 知らせ無し ${name}`, `断られた: ${e.reason || e.name} line ${e.line} ${e.message}`);
+			continue;
+		}
+		if (r.diagnostics.length === 0) ok(`D2 知らせ無し ${name}`);
+		else fail(`D2 知らせ無し ${name}`, JSON.stringify(r.diagnostics.map((d) => `${d.reason}@${d.line}`)));
+	}
+}
 
 console.log(`\n${passed}/${total} passed`);
 process.exit(passed === total ? 0 : 1);
