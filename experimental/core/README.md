@@ -453,24 +453,35 @@ inputs in hand.
 ## Compiler (`src/compile.ts`) — WebAssembly
 
 The compiler stage, aimed first at WASM (the user's
-choice, 2026-11-30; QEMU later). Two pieces so far.
-Values: a definition built from Int literals,
+choice, 2026-11-30; QEMU later). Three pieces so
+far. Values: a definition built from Int literals,
 `+ - * / %`, and names of other compiled definitions
-becomes a WebAssembly function `() -> i64` exported
-under its name. Functions: a plain lambda whose body
-is built from its parameters, Int literals,
-`+ - * / %`, compiled value names, and full
-applications of compiled functions becomes a function
-`(i64, ...) -> i64` — one i64 parameter per mouth,
-because the operations the parameter flows into
-determine it; parameters shadow definitions, and a
-definition may call itself. Running the exports gives
-the same values as the interpreter (division and
-remainder are the truncating `i64.div_s` /
-`i64.rem_s`, as in the value stage). The module is
-encoded directly — one type per arity, function,
-export and code sections — with no assembler
-dependency. Everything outside the slice is listed
+becomes a WebAssembly function exported under its
+name. Functions: a plain lambda whose body is built
+from its parameters, Int literals, the operators
+below, compiled value names, and full applications
+of compiled functions becomes a function with one
+i64 parameter per mouth, because the operations the
+parameter flows into determine it; parameters shadow
+definitions, and a definition may call itself.
+Branches: every compiled function returns a pair
+(i64 value, i32 present) — the present flag is how
+`!_` is placed. With it, the comparisons and the
+three-term chain (the middle is the witness), and
+`&`, `|` and `;` compile with the value stage's own
+readings: `&` and `|` do not read the side that
+cannot matter, so recursion written as
+`(n < 1 & 0) | n + sum (n - 1)` really terminates;
+`!_` is the unit of arithmetic; division by zero
+answers `!_` where WASM would trap; and a `!_` at a
+call's mouth stops the application (the partial
+application itself belongs to the closure piece).
+Running the exports gives the same values as the
+interpreter (division and remainder are the
+truncating `i64.div_s` / `i64.rem_s`, as in the
+value stage). The module is encoded directly — one
+type per arity, function, export and code sections
+— with no assembler dependency. Everything outside the slice is listed
 in `skipped` with its reason, never guessed at: the
 compiler's form of not-yet. Partial application and
 functions as values wait for a closure piece;
