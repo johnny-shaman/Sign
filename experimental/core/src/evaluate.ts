@@ -38,11 +38,13 @@
  * pattern receives a structure by field name, and `==` compares
  * the data only, in written order.
  *
- * Not in this piece (refused by name, V12 — never silently answered):
- * strings/chars, `$`/`@`/`#`/`'`/`~` address and mark semantics,
- * ranges, bit operators, `!=`/`!==`, defaults, point-free
- * `[<]`/`[>]` folds, resource work limits and tail-call
- * trampolining (a plain nesting limit stands in, V10).
+ * Not in this subset (refused by name, V12 — never silently
+ * answered): computed keys of `'`, `!=`/`!==`, literal
+ * addresses (`0x…`) and `#` places, `|…|`/`||…||`
+ * enclosures, and the wheel-stops of V10 (a wheel the
+ * limits do not catch first). The evaluator is JS-recursive;
+ * alpha1's own-stack machine is the reader's and value
+ * stage's later piece.
  */
 
 import { printBody, printParamRow, readProgram, RANGE_FAMILY, type BlockBody, type ParamRow, type PatternElem, type Tree } from "./syntax.js";
@@ -58,6 +60,21 @@ export class SignNotYetError extends Error {
 }
 
 class ResourceDepthError extends Error {}
+class ResourceWorkError extends Error {}
+
+/** A tail call asking the body loop to run the next call in
+ *  its place (V10). `site` remembers that the call sat at an
+ *  evaluation site (an `&` operand), so the loop applies the
+ *  site reading to the chain's final value. */
+class TailCallSignal extends Error {
+  constructor(
+    readonly fn: Value,
+    readonly arg: Value,
+    readonly site: boolean,
+  ) {
+    super("tail call");
+  }
+}
 
 export type Value =
   | { readonly type: "int"; readonly value: bigint }
@@ -247,7 +264,7 @@ interface Env {
 
 export interface Notice {
   readonly line: number;
-  readonly reason: "zero-division" | "int-overflow" | "no-operation" | "resource-depth" | "name-cycle" | "dollar-non-function";
+  readonly reason: "zero-division" | "int-overflow" | "no-operation" | "resource-depth" | "resource-work" | "name-cycle" | "dollar-non-function";
 }
 
 export interface LineValue {
@@ -284,10 +301,13 @@ class Evaluator {
   private readonly notices: Notice[] = [];
   private readonly noticeKeys = new Set<string>();
   private depth = 0;
+  private work = 0;
   private readonly nestLimit: number;
+  private readonly workLimit: number;
 
-  constructor(nestLimit: number) {
+  constructor(nestLimit: number, workLimit: number) {
     this.nestLimit = nestLimit;
+    this.workLimit = workLimit;
   }
 
   private notice(line: number, reason: Notice["reason"]): void {
@@ -345,6 +365,14 @@ class Evaluator {
     if (this.depth > this.nestLimit) {
       this.depth -= 1;
       throw new ResourceDepthError();
+    }
+    // The running line's amount of computation (V10): counted
+    // per line, and where both limits trip at the same place
+    // the depth cutoff is the one reported.
+    this.work += 1;
+    if (this.work > this.workLimit) {
+      this.depth -= 1;
+      throw new ResourceWorkError();
     }
     try {
       return this.evalInner(tree, env, line);
@@ -457,23 +485,170 @@ class Evaluator {
       case "apply": {
         const fn = this.eval(tree.fn, env, line);
         const arg = this.eval(tree.arg, env, line);
-        if (arg.type === "void") return fn; // a computed !_ at the mouth disappears (V3)
-        if (fn.type === "void") return arg; // a !_ at the top of the stack disappears (V3)
-        if (fn.type !== "fn") {
-          // Not a function: the two values stack (V3, ほかは積む). The
-          // top value is an answer and flows in; an argument written
-          // as a bracket stays one element (its 段).
-          const items: Value[] = [];
-          if (fn.type === "seq") items.push(...fn.items); else items.push(fn);
-          if (arg.type === "seq" && tree.arg.type !== "bracket") items.push(...arg.items);
-          else items.push(arg);
-          return items.length === 1 ? (items[0] as Value) : { type: "seq", items };
-        }
-        return this.applyValue(fn, arg, line);
+        return this.applyOrStack(fn, arg, tree.arg, line);
       }
       case "infix":
         return this.evalInfix(tree, env, line);
     }
+  }
+
+  /**
+   * An application whose head is a value: a computed `!_` at
+   * the mouth or at the top of the stack disappears (V3);
+   * two values stack — the top value is an answer and flows
+   * in, an argument written as a bracket stays one element
+   * (its 段). A function head is applied.
+   */
+  private applyOrStack(fn: Value, arg: Value, argTree: Tree, line: number): Value {
+    if (arg.type === "void") return fn;
+    if (fn.type === "void") return arg;
+    if (fn.type !== "fn") {
+      const items: Value[] = [];
+      if (fn.type === "seq") items.push(...fn.items); else items.push(fn);
+      if (arg.type === "seq" && argTree.type !== "bracket") items.push(...arg.items);
+      else items.push(arg);
+      return items.length === 1 ? (items[0] as Value) : { type: "seq", items };
+    }
+    return this.applyValue(fn, arg, line);
+  }
+
+  /**
+   * Run a function body. A call in tail position — the body's
+   * root, inside a root bracket, the right of `&` or of a
+   * void-left `|`, a block's last row or last branch — does
+   * not nest: it hands the next call to this loop (V10), so
+   * tail recursion is bounded by the line's work, not by
+   * depth. Any other call runs as usual.
+   */
+  private runBody(body: Tree | BlockBody, env: Env, line: number): Value {
+    let cur: { readonly body: Tree | BlockBody; readonly env: Env } = { body, env };
+    let site = false;
+    for (;;) {
+      try {
+        const value = cur.body.type === "block"
+          ? this.evalBlockTail(cur.body, cur.env)
+          : this.evalTail(cur.body, cur.env, line, false);
+        return site ? this.atSite(value, true, line) : value;
+      } catch (error) {
+        if (!(error instanceof TailCallSignal)) throw error;
+        site = site || error.site;
+        const bound = this.bindFull(error.fn, error.arg, line);
+        if (bound === undefined) {
+          const value = this.applyValue(error.fn, error.arg, line);
+          return site ? this.atSite(value, true, line) : value;
+        }
+        cur = bound;
+      }
+    }
+  }
+
+  /** Evaluate a tree in tail position (see runBody). */
+  private evalTail(tree: Tree, env: Env | undefined, line: number, site: boolean): Value {
+    switch (tree.type) {
+      case "apply": {
+        const fn = this.eval(tree.fn, env, line);
+        const arg = this.eval(tree.arg, env, line);
+        if (fn.type === "fn" && arg.type !== "void") throw new TailCallSignal(fn, arg, site);
+        return this.applyOrStack(fn, arg, tree.arg, line);
+      }
+      case "bracket":
+        // A bracket at the root is transparent: the call
+        // inside is still the body's last act.
+        return this.evalTail(tree.inner, env, line, site);
+      case "infix": {
+        if (tree.op === "&") {
+          const l = this.atSite(this.eval(tree.left, env, line), true, line);
+          if (l.type === "void") return VOID; // short-circuit, as in evalInfix
+          return this.evalTail(tree.right, env, line, true); // an & operand is a site (V4)
+        }
+        if (tree.op === "|") {
+          const l = this.eval(tree.left, env, line);
+          if (l.type === "void") return this.evalTail(tree.right, env, line, site);
+          if (l.type !== "fn") return l; // a value on the left wins, the right is not read (V7)
+          const r = this.eval(tree.right, env, line);
+          if (r.type === "void") return l;
+          return r.type === "fn" ? VOID : r;
+        }
+        return this.eval(tree, env, line);
+      }
+      default:
+        return this.eval(tree, env, line);
+    }
+  }
+
+  /** Evaluate a block body in tail position (see runBody):
+   *  only the last row, or a branch in last place, holds the
+   *  tail — a branch value of !_ moves to the next branch,
+   *  so an earlier branch's call is not the body's last act. */
+  private evalBlockTail(body: BlockBody, env: Env | undefined): Value {
+    const rows = body.rows;
+    if (!rows.some((r) => r.type === "branch")) {
+      let result: Value = VOID;
+      for (let i = 0; i < rows.length; i += 1) {
+        const row = rows[i] as BlockBody["rows"][number];
+        if (row.type !== "row") continue;
+        if (i === rows.length - 1) return this.evalTail(row.tree, env, row.line, true); // a row is a site (V8)
+        const value = this.atSite(this.eval(row.tree, env, row.line), true, row.line);
+        if (value.type === "void") return VOID;
+        result = value;
+      }
+      return result;
+    }
+    for (let i = 0; i < rows.length; i += 1) {
+      const row = rows[i] as BlockBody["rows"][number];
+      const last = i === rows.length - 1;
+      if (row.type === "row") {
+        // The default row (validated to be last by the reader).
+        return last ? this.evalTail(row.tree, env, row.line, false) : this.eval(row.tree, env, row.line);
+      }
+      const cond = this.atSite(this.eval(row.cond, env, row.line), true, row.line);
+      if (cond.type === "void") continue;
+      const value = row.value.type === "block"
+        ? (last ? this.evalBlockTail(row.value, env) : this.evalBlock(row.value, env))
+        : (last ? this.evalTail(row.value, env, row.line, false) : this.eval(row.value, env, row.line));
+      if (value.type === "void") continue; // a !_ branch value moves to the next branch
+      return value;
+    }
+    return VOID;
+  }
+
+  /**
+   * Bind a tail call completely, in the caller's place: the
+   * same bindings applyValue makes, but only where the call
+   * is whole — no partial, no surplus — so the loop can run
+   * the callee's body next. Anything else returns undefined
+   * and the call runs as usual.
+   */
+  private bindFull(fnValue: Value, arg: Value, line: number): { readonly body: Tree | BlockBody; readonly env: Env } | undefined {
+    if (fnValue.type !== "fn" || fnValue.fn.kind !== "lambda") return undefined;
+    const f = fnValue.fn;
+    const vars = new Map<string, Value>();
+    if (f.rows !== undefined) {
+      const remaining = f.rows.length - f.bound.length;
+      const items = arg.type === "seq" && remaining > 1 ? [...arg.items] : [arg];
+      const bound = [...f.bound, ...items];
+      if (bound.length !== f.rows.length) return undefined;
+      f.rows.forEach((row, i) => this.bindRow(row, bound[i] as Value, vars));
+      return { body: f.body, env: { vars, parent: f.env } };
+    }
+    if (f.pattern !== undefined) {
+      if (arg.type === "struct") {
+        this.projectStructPattern(f.pattern, arg.fields, vars);
+      } else {
+        const items = arg.type === "seq" ? arg.items : arg.type === "str" ? charsOf(arg.text) : [arg];
+        this.projectPattern(f.pattern, items, vars);
+      }
+      return { body: f.body, env: { vars, parent: f.env } };
+    }
+    if (arg.type === "seq" && f.bound.length === 0 && f.params.length > 1) {
+      if (arg.items.length !== f.params.length) return undefined;
+      f.params.forEach((param, i) => vars.set(param, arg.items[i] as Value));
+      return { body: f.body, env: { vars, parent: f.env } };
+    }
+    const bound = [...f.bound, arg];
+    if (bound.length !== f.params.length) return undefined;
+    f.params.forEach((param, i) => vars.set(param, bound[i] as Value));
+    return { body: f.body, env: { vars, parent: f.env } };
   }
 
   /**
@@ -980,13 +1155,16 @@ class Evaluator {
     }
 
     if (op === "|" || op === ";") {
-      // Edges are read as functions; void edges are units and go first (V7).
+      // Edges are read as functions; a void edge is a unit and
+      // drops out first, leaving the other edge as it stands
+      // (V7). For `|`, a value on the left wins and the right
+      // is not read at all.
       const l = this.eval(left, env, line);
       if (l.type === "void") return this.eval(right, env, line);
+      if (op === "|" && l.type !== "fn") return l;
       const r = this.eval(right, env, line);
       if (r.type === "void") return l;
       if (op === "|") {
-        if (l.type !== "fn") return l; // a value on the left wins
         if (r.type !== "fn") return r; // a value on the right wins over a function
         return VOID; // two whole functions
       }
@@ -1391,9 +1569,7 @@ class Evaluator {
         const vars = new Map<string, Value>();
         f.params.forEach((param, i) => vars.set(param, bound[i] as Value));
         const callEnv: Env = { vars, parent: f.env };
-        return f.body.type === "block"
-          ? this.evalBlock(f.body, callEnv)
-          : this.eval(f.body, callEnv, line);
+        return this.runBody(f.body, callEnv, line);
       }
     }
   }
@@ -1448,9 +1624,7 @@ class Evaluator {
     const vars = new Map<string, Value>();
     rows.forEach((row, i) => this.bindRow(row, taken[i] as Value, vars));
     const callEnv: Env = { vars, parent: f.env };
-    return f.body.type === "block"
-      ? this.evalBlock(f.body, callEnv)
-      : this.eval(f.body, callEnv, line);
+    return this.runBody(f.body, callEnv, line);
   }
 
   /**
@@ -1500,9 +1674,7 @@ class Evaluator {
       this.projectPattern(f.pattern as readonly PatternElem[], items, vars);
     }
     const callEnv: Env = { vars, parent: f.env };
-    return f.body.type === "block"
-      ? this.evalBlock(f.body, callEnv)
-      : this.eval(f.body, callEnv, line);
+    return this.runBody(f.body, callEnv, line);
   }
 
   private projectPattern(
@@ -1580,9 +1752,7 @@ class Evaluator {
         },
       };
     }
-    const result = f.body.type === "block"
-      ? this.evalBlock(f.body, { vars, parent: f.env })
-      : this.eval(f.body, { vars, parent: f.env }, line);
+    const result = this.runBody(f.body, { vars, parent: f.env }, line);
     const rest = items.slice(f.params.length);
     if (rest.length === 0) return result;
     // Surplus arguments stack behind the answer (R35).
@@ -1605,6 +1775,7 @@ class Evaluator {
     }
     const values: LineValue[] = [];
     for (const row of rows) {
+      this.work = 0; // the amount is counted per running line (V10, V9's separate lines)
       try {
         if (row.type === "define") {
           const cell = this.defs.get(row.name) as DefCell;
@@ -1620,6 +1791,17 @@ class Evaluator {
         } else if (error instanceof ResourceDepthError) {
           this.notice(row.line, "resource-depth");
           values.push({ line: row.line, text: row.text, value: VOID });
+        } else if (error instanceof ResourceWorkError) {
+          this.notice(row.line, "resource-work");
+          values.push({ line: row.line, text: row.text, value: VOID });
+        } else if (error instanceof RangeError) {
+          // The subset's evaluator is JS-recursive, so the
+          // engine's own stack can give out before the depth
+          // limit does; that is the depth cutoff arriving by
+          // another road — the line's answer is !_ either way,
+          // never a wrong value (V10's soundness).
+          this.notice(row.line, "resource-depth");
+          values.push({ line: row.line, text: row.text, value: VOID });
         } else {
           throw error;
         }
@@ -1629,7 +1811,12 @@ class Evaluator {
   }
 }
 
-/** Evaluate a whole source text with the value stage (piece 1). */
-export function evaluateProgram(source: string, options?: { nestLimit?: number }): EvaluateResult {
-  return new Evaluator(options?.nestLimit ?? 1000).run(source);
+/**
+ * Evaluate a whole source text with the value stage.
+ * The limits are V10's implementation values: nesting depth
+ * 10,000 and 20,000,000 units of work per running line,
+ * both changeable (tests shrink them).
+ */
+export function evaluateProgram(source: string, options?: { nestLimit?: number; workLimit?: number }): EvaluateResult {
+  return new Evaluator(options?.nestLimit ?? 10000, options?.workLimit ?? 20000000).run(source);
 }

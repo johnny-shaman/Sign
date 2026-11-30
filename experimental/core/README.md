@@ -254,10 +254,34 @@ chars, and functions.
   value stage's later pieces; these are the subset's
   readings, in the open.)
 
+- Resources (V10): tail calls loop in place — a call at
+  the body's root, inside a root bracket, at the right of
+  `&` or of a void-left `|`, or in a block's last row or
+  last branch hands the next call to a loop in the body
+  runner, so tail recursion is bounded by work, not by
+  depth (`down 50000` answers 0; the canonical
+  `(n < 1 & 9) | f (n - 1)` form answers at 5000). The
+  depth of evaluation nesting is cut at 10,000 and the
+  running line's work at 20,000,000 (both are
+  `evaluateProgram` options; where both trip, depth is
+  reported). A cutoff is never a value: it escapes every
+  operator to the running line, whose answer is `!_` with
+  a `resource-depth` / `resource-work` notice, the next
+  line still runs, and a definition cut off mid-run is
+  not remembered — it runs again when pulled. An idle
+  loop meets the work cutoff the same way. A smaller
+  limit therefore yields the true answer or a cutoff,
+  never a wrong answer. (The evaluator is JS-recursive
+  where alpha1 runs its own stack machine; if the
+  engine's stack gives out first, that is converted to
+  the depth cutoff, keeping the same contract. The
+  `,`/`;`-edge return positions and the wheel-stops are
+  the remaining V10 corners, the wheels being V12 in the
+  spec itself.)
+
 Outside this piece, refused by name as `interpret-not-yet` (V12):
 computed keys of `'`,
-and the resource
-rules of V10 beyond a plain nesting limit. Runnable tours are in
+`!=`/`!==`, literal addresses and `#` places. Runnable tours are in
 `examples/demo-values.ts` and `examples/demo-bodies.ts`.
 
 ## Run

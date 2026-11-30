@@ -491,3 +491,41 @@ test("a bracket in the middle of an expression spreads over lines too", () => {
   // closers share the closing line.
   assert.deepEqual(lineValues("((\n\t1 + 2\n) * 3)"), ["9"]);
 });
+
+test("V10: tail calls loop — depth does not grow, the answer arrives", () => {
+  // The canonical one-line form: the right of a void-left `|`
+  // is a return position.
+  assert.deepEqual(lineValues("f : n ? (n < 1 & 9) | f (n - 1)\nf 5000"), ["9"]);
+  // The block form: the default row is the tail.
+  assert.deepEqual(lineValues("down : n ?\n\tn < 1 : 0\n\tdown (n - 1)\ndown 50000"), ["0"]);
+});
+
+test("V10: the depth cutoff is the line's answer, through every operator", () => {
+  const src = "deep : n ?\n\tn < 1 : 0\n\t1 + (deep (n - 1))\n(deep 100000) | 0\n5 | (deep 100000)\ndeep 100";
+  const r = evaluateProgram(src);
+  assert.deepEqual(
+    r.values.map((v) => printValue(v.value as never)),
+    ["<function>", "!_", "5", "100"], // the | does not rescue a cutoff; an unread right cannot cut; the definition runs again after
+  );
+  assert.deepEqual(r.notices.map((n) => n.reason), ["resource-depth"]);
+});
+
+test("V10: the work cutoff — an idle loop is cut and the next line runs", () => {
+  const r = evaluateProgram("lp : n ? lp n\nlp 1\n42", { workLimit: 500 });
+  assert.deepEqual(r.values.map((v) => printValue(v.value as never)), ["<function>", "!_", "42"]);
+  assert.deepEqual(r.notices.map((n) => n.reason), ["resource-work"]);
+});
+
+test("V10: soundness — a smaller limit gives the same answer or a cutoff, never a wrong one", () => {
+  const src = "deep : n ?\n\tn < 1 : 0\n\t1 + (deep (n - 1))\ndeep 50";
+  assert.deepEqual(lineValues(src), ["50"]);
+  const cut = evaluateProgram(src, { nestLimit: 100 });
+  assert.deepEqual(cut.values.map((v) => printValue(v.value as never)), ["<function>", "!_"]);
+  assert.deepEqual(cut.notices.map((n) => n.reason), ["resource-depth"]);
+});
+
+test("V7: a value on the left of | means the right is not read at all", () => {
+  const r = evaluateProgram("5 | (1 / 0)");
+  assert.deepEqual(r.values.map((v) => printValue(v.value as never)), ["5"]);
+  assert.deepEqual(r.notices, []); // no zero-division: the right never ran
+});
