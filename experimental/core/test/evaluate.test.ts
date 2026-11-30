@@ -209,6 +209,24 @@ test("the infix @ is the mirror of the projection (R26)", () => {
   assert.deepEqual(lineValues("pt :\n\tx : 3\n\ty : 4\ny @ pt"), ["[x : 3 y : 4]", "4"]);
 });
 
+test("parameter blocks: defaults fill the open mouths at a return site (R107)", () => {
+  const gq = "gq :\n\t\tx\n\t\ty : 1\n\t? x + y\n";
+  assert.deepEqual(lineValues(gq + "gq 5"), ["<function>", "6"]); // y filled by its default
+  assert.deepEqual(lineValues(gq + "gq 5 10"), ["<function>", "15"]); // both given
+  assert.deepEqual(lineValues(gq + "t : y ? gq y\nt 1"), ["<function>", "2"]); // a partial left at a return fills
+  assert.deepEqual(lineValues(gq + "gq"), ["<function>", "!_"]); // x has no default: a leftover function is !_
+});
+
+test("parameter blocks: a bracket row is a reference seat among the rows", () => {
+  const mix = "mix :\n\t\t[a b]\n\t\ty : 1\n\t? a + b + y\n";
+  assert.deepEqual(lineValues(mix + "mix [[1 2]]"), ["<function>", "4"]); // the seat takes the vessel, y defaults
+});
+
+test("parameter blocks: a structure field can hold one (R134)", () => {
+  const obj = "obj :\n\tf :\n\t\t\tx\n\t\t\ty : 10\n\t\t? x + y\n";
+  assert.deepEqual(lineValues(obj + "(obj ' f) 5"), ["[f : <function>]", "15"]);
+});
+
 test("range keys slice a List (R26)", () => {
   assert.deepEqual(lineValues("[1 2 3] ' 1~"), ["2 3"]); // k~ : k to the end
   assert.deepEqual(lineValues("[1 2 3] ' [0 ~ 1]"), ["1 2"]);

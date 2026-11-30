@@ -87,6 +87,11 @@ export type PatternElem =
   | { readonly type: "spread"; readonly name: string }
   | { readonly type: "bracket"; readonly elems: readonly PatternElem[] };
 
+/** One row of a parameter block: one mouth per line (R107). */
+export type ParamRow =
+  | { readonly type: "name"; readonly name: string; readonly default?: Tree }
+  | { readonly type: "bracket"; readonly elems: readonly PatternElem[] };
+
 /** One field of a structure (§2): a name and its value tree. */
 export interface StructField {
   readonly name: string;
@@ -100,7 +105,7 @@ export type Tree =
   | { readonly type: "unit" }
   | { readonly type: "void" }
   | { readonly type: "bracket"; readonly inner: Tree }
-  | { readonly type: "lambda"; readonly params: readonly string[]; readonly body: Tree | BlockBody; readonly pattern?: readonly PatternElem[] }
+  | { readonly type: "lambda"; readonly params: readonly string[]; readonly body: Tree | BlockBody; readonly pattern?: readonly PatternElem[]; readonly rows?: readonly ParamRow[] }
   | { readonly type: "pointfree"; readonly op: string; readonly args: readonly Tree[]; readonly missing: "left" | "right" }
   | { readonly type: "infix"; readonly op: string; readonly opName: string; readonly left: Tree; readonly right: Tree }
   | { readonly type: "product"; readonly items: readonly Tree[] }
@@ -142,6 +147,12 @@ export function printPattern(elems: readonly PatternElem[]): string {
   return `[${parts.join(" ")}]`;
 }
 
+/** Print one row of a parameter block: `y`, `y : 1`, or `[a b]`. */
+export function printParamRow(row: ParamRow): string {
+  if (row.type === "bracket") return printPattern(row.elems);
+  return row.default !== undefined ? `${row.name} : ${printTree(row.default)}` : row.name;
+}
+
 /** Print a tree in the spec's §1.3 notation. */
 export function printTree(tree: Tree): string {
   switch (tree.type) {
@@ -157,6 +168,7 @@ export function printTree(tree: Tree): string {
     case "bracket":
       return `[${printTree(tree.inner)}]`;
     case "lambda":
+      if (tree.rows !== undefined) return `(? [{${tree.rows.map(printParamRow).join(" ⏎ ")}}] ${printBody(tree.body)})`;
       return tree.pattern !== undefined
         ? `(? [${printPattern(tree.pattern)}] ${printBody(tree.body)})`
         : `(? [${tree.params.join(" ")}] ${printBody(tree.body)})`;
@@ -527,7 +539,7 @@ function kindOf(tree: Tree, defs: ReadonlyMap<string, { tree: Tree; kind: Kind }
 
 /** Remaining arity for the functions this subset can count; 1 otherwise. */
 function arityOf(tree: Tree, defs: ReadonlyMap<string, { tree: Tree; kind: Kind }>): number {
-  if (tree.type === "lambda") return tree.params.length;
+  if (tree.type === "lambda") return tree.rows !== undefined ? tree.rows.length : tree.params.length;
   if (tree.type === "pointfree") {
     // The range family as a point-free is a plain two-argument
     // function (R32); other point-free forms count as 1 here.
@@ -552,7 +564,9 @@ function arityOf(tree: Tree, defs: ReadonlyMap<string, { tree: Tree; kind: Kind 
 function plainArity(tree: Tree, defs: ReadonlyMap<string, { tree: Tree; kind: Kind }>, seen: ReadonlySet<string> = new Set()): number | undefined {
   switch (tree.type) {
     case "lambda":
-      return tree.pattern !== undefined ? undefined : tree.params.length;
+      // A parameter-block function is not a plain head: its open
+      // mouths may carry defaults (R107/G19), so no hole reading.
+      return tree.pattern !== undefined || tree.rows !== undefined ? undefined : tree.params.length;
     case "bracket":
       return plainArity(tree.inner, defs, seen);
     case "name": {
@@ -1204,6 +1218,77 @@ export function readProgram(source: string): ReadResult {
   };
 
   /**
+   * A parameter block (R107): under a bare `name :` header (or a
+   * field's bare header), rows indented deeper are the parameters —
+   * one mouth per line: a bare name, a `name : default`, or a
+   * bracket row for a reference seat — and the last row, one level
+   * shallower, is `? body`. Returns the lambda tree, or undefined
+   * when the block is not shaped like this (then it is fields).
+   */
+  const tryParamBlock = (start: number, parentIndent: number, defs: ReadonlyMap<string, { tree: Tree; kind: Kind }>): { tree: Tree; next: number } | undefined => {
+    interface RawRow { line: number; indent: number; text: string }
+    const rawRows: RawRow[] = [];
+    let i = start;
+    while (i < src.length) {
+      const L = src[i] as SrcLine;
+      if (L.skip) { i++; continue; }
+      if (L.indent <= parentIndent) break;
+      rawRows.push({ line: L.line, indent: L.indent, text: L.text });
+      i++;
+    }
+    if (rawRows.length === 0) return undefined;
+    const last = rawRows[rawRows.length - 1] as RawRow;
+    if (!last.text.startsWith("?")) return undefined;
+    const paramRaw = rawRows.slice(0, -1);
+    if (paramRaw.some((r) => r.indent <= last.indent)) return undefined;
+    if (new Set(paramRaw.map((r) => r.indent)).size > 1) return undefined;
+
+    // Structure first: names and bracket seats, so defaults and
+    // the body can refer to every parameter.
+    interface RowDraft { row: ParamRow; defaultText?: string; line: number }
+    const drafts: RowDraft[] = [];
+    const names: string[] = [];
+    for (const r of paramRaw) {
+      if (r.text.startsWith("[")) {
+        const tree = parseLineExpression(r.text, r.line, defs);
+        if (tree.type !== "bracket") {
+          throw new SignSyntaxError(r.line, "a parameter row is a name, a `name : default`, or a bracket of names (R107)");
+        }
+        const elems = patternElems(tree.inner, r.line);
+        drafts.push({ row: { type: "bracket", elems }, line: r.line });
+        names.push(...patternNames(elems));
+        continue;
+      }
+      const split = splitBranch(r.text);
+      const nameText = (split === undefined ? r.text : split.cond).trim();
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/u.test(nameText)) {
+        throw new SignSyntaxError(r.line, "a parameter row is a name, a `name : default`, or a bracket of names (R107)");
+      }
+      drafts.push({
+        row: { type: "name", name: nameText },
+        ...(split !== undefined ? { defaultText: split.value } : {}),
+        line: r.line,
+      });
+      names.push(nameText);
+    }
+    const paramDefs = new Map(defs);
+    for (const n of names) paramDefs.set(n, { tree: { type: "unit" }, kind: "A" });
+    const rows: ParamRow[] = drafts.map((d) => {
+      if (d.row.type !== "name" || d.defaultText === undefined) return d.row;
+      if (d.defaultText === "") throw new SignSyntaxError(d.line, "a default value is missing after `:` (R107)");
+      const defTree = resolveBracket(parseLineExpression(d.defaultText, d.line, paramDefs), d.line);
+      return { type: "name", name: d.row.name, default: defTree } as ParamRow;
+    });
+    const bodyText = last.text.slice(1).trim();
+    if (bodyText === "") {
+      throw new SignSyntaxError(last.line, "the `?` row of a parameter block carries its body on the same row in this subset (R107)");
+    }
+    const body = resolveBracket(parseLineExpression(bodyText, last.line, paramDefs), last.line);
+    const tree: Tree = { type: "lambda", params: names, rows, body };
+    return { tree, next: i };
+  };
+
+  /**
    * Parse an indented block of fields under a bare `name :` header
    * (§2): every row is `field : value`, fields read each other in
    * any order and shadow outer names (R133), a field's value can be
@@ -1240,6 +1325,10 @@ export function readProgram(source: string): ReadResult {
     const parseValues = (defs: ReadonlyMap<string, { tree: Tree; kind: Kind }>): Tree[] =>
       raw.map((rf) => {
         if (rf.valueText === "") {
+          // A field's block can be a parameter block (R134 allows
+          // a function with defaults at a field) or nested fields.
+          const pb = tryParamBlock(rf.blockStart, blockIndent, defs);
+          if (pb !== undefined) return pb.tree;
           const nested = parseFieldsBlock(rf.blockStart, blockIndent, defs);
           return { type: "struct", fields: nested.fields } as Tree;
         }
@@ -1279,8 +1368,18 @@ export function readProgram(source: string): ReadResult {
       const name = defineMatch[1] as string;
       const rhs = (defineMatch[2] as string).trim();
       if (rhs === "") {
-        // A bare `name :` header holds a block of fields: the
-        // definition is a structure (§2), not a function.
+        // A bare `name :` header holds either a parameter block
+        // (a function with defaults, R107) or a block of fields
+        // (a structure, §2). The trailing shallower `?` row is
+        // what tells them apart.
+        definitions.set(name, { tree: { type: "unit" }, kind: "L" });
+        const pb = tryParamBlock(i + 1, 0, definitions);
+        if (pb !== undefined) {
+          definitions.set(name, { tree: pb.tree, kind: "L" });
+          rows.push({ type: "define", line, text, name, tree: pb.tree, kind: "L" });
+          i = pb.next;
+          continue;
+        }
         definitions.set(name, { tree: { type: "unit" }, kind: "A" });
         const nested = parseFieldsBlock(i + 1, 0, definitions);
         const tree: Tree = { type: "struct", fields: nested.fields };

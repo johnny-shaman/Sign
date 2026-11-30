@@ -45,7 +45,7 @@
  * trampolining (a plain nesting limit stands in, V10).
  */
 
-import { printBody, readProgram, RANGE_FAMILY, type BlockBody, type PatternElem, type Tree } from "./syntax.js";
+import { printBody, printParamRow, readProgram, RANGE_FAMILY, type BlockBody, type ParamRow, type PatternElem, type Tree } from "./syntax.js";
 
 /** A form this piece of the value stage does not hold yet (V12). */
 export class SignNotYetError extends Error {
@@ -132,6 +132,7 @@ type FnValue =
       readonly kind: "lambda";
       readonly params: readonly string[];
       readonly pattern?: readonly PatternElem[];
+      readonly rows?: readonly ParamRow[];
       readonly body: Tree | BlockBody;
       readonly env: Env | undefined;
       readonly bound: readonly Value[];
@@ -316,8 +317,11 @@ class Evaluator {
   }
 
   /** A leftover whole function at an evaluation site is !_ (V4). */
-  private atSite(value: Value, site: boolean): Value {
-    return site && value.type === "fn" ? VOID : value;
+  private atSite(value: Value, site: boolean, line: number): Value {
+    if (!site || value.type !== "fn") return value;
+    // A leftover partial whose open mouths all carry defaults is
+    // filled and run (R107); any other leftover function is !_.
+    return this.fillDefaults(value, line) ?? VOID;
   }
 
   eval(tree: Tree, env: Env | undefined, line: number): Value {
@@ -392,6 +396,7 @@ class Evaluator {
             kind: "lambda",
             params: tree.params,
             ...(tree.pattern !== undefined ? { pattern: tree.pattern } : {}),
+            ...(tree.rows !== undefined ? { rows: tree.rows } : {}),
             body: tree.body,
             env,
             bound: [],
@@ -511,7 +516,7 @@ class Evaluator {
       let result: Value = VOID;
       for (const row of rows) {
         if (row.type !== "row") continue;
-        const value = this.atSite(this.eval(row.tree, env, row.line), true);
+        const value = this.atSite(this.eval(row.tree, env, row.line), true, row.line);
         if (value.type === "void") return VOID;
         result = value;
       }
@@ -522,7 +527,7 @@ class Evaluator {
         // The default row (validated to be last by the reader).
         return this.eval(row.tree, env, row.line);
       }
-      const cond = this.atSite(this.eval(row.cond, env, row.line), true);
+      const cond = this.atSite(this.eval(row.cond, env, row.line), true, row.line);
       if (cond.type === "void") continue;
       const value = row.value.type === "block"
         ? this.evalBlock(row.value, env)
@@ -934,9 +939,9 @@ class Evaluator {
     if (op === "'") return this.evalGet(tree, env, line);
 
     if (op === "&") {
-      const l = this.atSite(this.eval(left, env, line), true);
+      const l = this.atSite(this.eval(left, env, line), true, line);
       if (l.type === "void") return VOID; // short-circuit: the right is not read
-      return this.atSite(this.eval(right, env, line), true);
+      return this.atSite(this.eval(right, env, line), true, line);
     }
 
     if (op === "|" || op === ";") {
@@ -968,8 +973,8 @@ class Evaluator {
         }
         return this.compare(left.op, a.value, b.value) && this.compare(op, b.value, c.value) ? b : VOID;
       }
-      const l = this.atSite(this.eval(left, env, line), true);
-      const r = this.atSite(this.eval(right, env, line), true);
+      const l = this.atSite(this.eval(left, env, line), true, line);
+      const r = this.atSite(this.eval(right, env, line), true, line);
       if (l.type === "void" || r.type === "void") return VOID;
       if (op === "==") return this.deepEqual(l, r) ? l : VOID; // deep comparison (V6)
       if (l.type === "char" && r.type === "char") {
@@ -995,8 +1000,8 @@ class Evaluator {
     }
 
     if (ARITHMETIC.has(op)) {
-      const l = this.atSite(this.eval(left, env, line), true);
-      const r = this.atSite(this.eval(right, env, line), true);
+      const l = this.atSite(this.eval(left, env, line), true, line);
+      const r = this.atSite(this.eval(right, env, line), true, line);
       return this.arithmetic(op, l, r, line);
     }
 
@@ -1086,7 +1091,9 @@ class Evaluator {
     switch (f.kind) {
       case "identity": return "id";
       case "lambda": {
-        const head = f.pattern !== undefined ? JSON.stringify(f.pattern) : f.params.join(" ");
+        const head = f.rows !== undefined
+          ? f.rows.map(printParamRow).join(" ⏎ ")
+          : f.pattern !== undefined ? JSON.stringify(f.pattern) : f.params.join(" ");
         const bound = f.bound.map((v) => this.valueKey(v, seen)).join(" ");
         return `lambda(${head})[${bound}]${this.envKey(f.env, seen)}{${printBody(f.body)}}`;
       }
@@ -1249,6 +1256,7 @@ class Evaluator {
         return this.compare(f.op, l.value, r.value) ? l : VOID;
       }
       case "lambda": {
+        if (f.rows !== undefined) return this.applyRows(f, arg, line);
         if (f.pattern !== undefined) return this.applyPattern(f, arg, line);
         const bound = [...f.bound, arg];
         const remaining = f.params.length - bound.length;
@@ -1267,6 +1275,87 @@ class Evaluator {
           : this.eval(f.body, callEnv, line);
       }
     }
+  }
+
+  /**
+   * A parameter-block function (R107) takes one thing per row:
+   * a name row binds it, a bracket row projects into it. A
+   * sequence argument spreads over the rows while more than one
+   * row is open; surplus stacks behind the result (R35).
+   */
+  private applyRows(
+    f: Extract<FnValue, { kind: "lambda" }>,
+    arg: Value,
+    line: number,
+  ): Value {
+    const rows = f.rows as readonly ParamRow[];
+    const remaining = rows.length - f.bound.length;
+    const items = arg.type === "seq" && remaining > 1 ? [...arg.items] : [arg];
+    const bound = [...f.bound, ...items];
+    if (bound.length < rows.length) {
+      return { type: "fn", fn: { ...f, bound } };
+    }
+    const taken = bound.slice(0, rows.length);
+    const surplus = bound.slice(rows.length);
+    const result = this.evalRowsBody(f, taken, line);
+    if (surplus.length === 0) return result;
+    const out = [result, ...surplus].filter((v) => v.type !== "void");
+    if (out.length === 0) return VOID;
+    return out.length === 1 ? (out[0] as Value) : { type: "seq", items: out };
+  }
+
+  /** Bind one received thing to one parameter row. */
+  private bindRow(row: ParamRow, item: Value, vars: Map<string, Value>): void {
+    if (row.type === "name") {
+      vars.set(row.name, item);
+      return;
+    }
+    if (item.type === "struct") {
+      this.projectStructPattern(row.elems, item.fields, vars);
+      return;
+    }
+    const items = item.type === "seq" ? item.items : item.type === "str" ? charsOf(item.text) : [item];
+    this.projectPattern(row.elems, items, vars);
+  }
+
+  private evalRowsBody(
+    f: Extract<FnValue, { kind: "lambda" }>,
+    taken: readonly Value[],
+    line: number,
+  ): Value {
+    const rows = f.rows as readonly ParamRow[];
+    const vars = new Map<string, Value>();
+    rows.forEach((row, i) => this.bindRow(row, taken[i] as Value, vars));
+    const callEnv: Env = { vars, parent: f.env };
+    return f.body.type === "block"
+      ? this.evalBlock(f.body, callEnv)
+      : this.eval(f.body, callEnv, line);
+  }
+
+  /**
+   * At a return site, a partial application whose only open
+   * mouths carry defaults is filled with the defaults and the
+   * body runs (R107); the reader does not paste defaults at
+   * call sites (P3). Any other leftover function becomes !_.
+   */
+  private fillDefaults(value: Value, line: number): Value | undefined {
+    if (value.type !== "fn") return undefined;
+    const f = value.fn;
+    if (f.kind !== "lambda" || f.rows === undefined) return undefined;
+    if (f.bound.length >= f.rows.length) return undefined;
+    const unfilled = f.rows.slice(f.bound.length);
+    if (!unfilled.every((r) => r.type === "name" && r.default !== undefined)) return undefined;
+    const taken = [...f.bound];
+    const vars = new Map<string, Value>();
+    f.rows.slice(0, f.bound.length).forEach((row, i) => this.bindRow(row, taken[i] as Value, vars));
+    for (const row of unfilled) {
+      const nameRow = row as Extract<ParamRow, { type: "name" }>;
+      const env: Env = { vars, parent: f.env };
+      const dv = this.eval(nameRow.default as Tree, env, line);
+      vars.set(nameRow.name, dv);
+      taken.push(dv);
+    }
+    return this.evalRowsBody(f, taken, line);
   }
 
   /**
@@ -1401,7 +1490,7 @@ class Evaluator {
           const value = this.evalDefinition(cell);
           values.push({ line: row.line, text: row.text, value });
         } else {
-          const value = this.atSite(this.eval(row.tree, undefined, row.line), true);
+          const value = this.atSite(this.eval(row.tree, undefined, row.line), true, row.line);
           values.push({ line: row.line, text: row.text, value });
         }
       } catch (error) {

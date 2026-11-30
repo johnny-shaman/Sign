@@ -203,9 +203,22 @@ chars, and functions.
   `x ' k`. Literal `0x…` addresses and `#` places stay with
   the hardware side (V12).
 
+- Parameter blocks and defaults (R107): under a bare
+  `name :` header (or a field's, R134), rows indented deeper
+  are the parameters — one mouth per line: a bare name, a
+  `name : default`, or a bracket row that is a reference seat
+  like any bracket parameter — and a final row one level
+  shallower is `? body`. A partial application left at a
+  return site whose only open mouths carry defaults is
+  filled with the defaults and the body runs (`t : y ? gq y`
+  makes `t 1` = 2); the reader does not paste defaults at
+  call sites. A bracket row receives one element of the
+  spread row, like any mouth — hand it a whole vessel by
+  wrapping once more (`mix [[1 2]]`).
+
 Outside this piece, refused by name as `interpret-not-yet` (V12):
 computed keys of `'`,
-bit operators, defaults, and the resource
+bit operators, and the resource
 rules of V10 beyond a plain nesting limit. Runnable tours are in
 `examples/demo-values.ts` and `examples/demo-bodies.ts`.
 

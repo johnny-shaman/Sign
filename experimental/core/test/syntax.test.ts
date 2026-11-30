@@ -203,3 +203,10 @@ test("a leading @ is a function term: @f x applies (R78)", () => {
   assert.equal(printTree((definitions.get("use") as unknown as { tree: never }).tree), "(? [f x] (apply @f x))");
   assert.equal(printTree(lines[0]?.tree as never), "(apply @$inc 5)");
 });
+
+test("a parameter block reads as a lambda with rows (R107)", () => {
+  const { definitions } = readProgram("gq :\n\t\tx\n\t\ty : 1\n\t? x + y");
+  assert.equal(printTree((definitions.get("gq") as unknown as { tree: never }).tree), "(? [{x ⏎ y : 1}] (add x y))");
+  const mix = readProgram("mix :\n\t\t[a b]\n\t\ty : 1\n\t? a + y");
+  assert.equal(printTree((mix.definitions.get("mix") as unknown as { tree: never }).tree), "(? [{[a b] ⏎ y : 1}] (add a y))");
+});
