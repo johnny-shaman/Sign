@@ -22,12 +22,11 @@ const r = core.arrow({ head: "r" }, b, c);
 const s = core.arrow({ head: "s" }, a, c);
 
 const program = [
-  "`部分パス書き換えの例：宣言した等しさは、大きなパスの中でも効く`",
-  "f : a -> b   g : b -> c   h : a -> c   k : c -> d",
-  "declareEqual(f・g, h)",
-  "p, q : a -> b   r : b -> c   s : a -> c",
-  "declareEqual(p, q)",
-  "declareEqual(q・r, s)",
+  "`部分パス書き換えの例：理論コア (core.ts) の呼び出し`",
+  "f g h k p q r s は core.arrow で作った原始の矢",
+  "core.declareEqual(core.compose(f, g), h)",
+  "core.declareEqual(p, q)",
+  "core.declareEqual(core.compose(q, r), s)",
 ].join("\n");
 
 console.log("--- program ---");
@@ -36,11 +35,11 @@ console.log("--- values (値の段) ---");
 const show = (label: string, left: Parameters<Core["equal"]>[0], right: Parameters<Core["equal"]>[1]): void => {
   console.log(`${label}  =>  ${core.equal(left, right)}`);
 };
-show("f・g == h (宣言の前)", core.compose(f, g), h);
+show("equal(compose(f, g), h) 宣言の前", core.compose(f, g), h);
 core.declareEqual(core.compose(f, g), h);
-show("f・g == h (宣言の後)", core.compose(f, g), h);
-show("(f・g)・k == h・k    ", core.compose(core.compose(f, g), k), core.compose(h, k));
+show("equal(compose(f, g), h) 宣言の後", core.compose(f, g), h);
+show("equal(compose(compose(f, g), k), compose(h, k))", core.compose(core.compose(f, g), k), core.compose(h, k));
 core.declareEqual(p, q);
 core.declareEqual(core.compose(q, r), s);
-show("p・r == s (補完で見える)", core.compose(p, r), s);
-show("h == s (宣言に無い)  ", h, s);
+show("equal(compose(p, r), s) 補完で見える", core.compose(p, r), s);
+show("equal(h, s) 宣言に無い", h, s);
