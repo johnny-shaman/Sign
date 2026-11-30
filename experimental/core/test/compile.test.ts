@@ -60,10 +60,10 @@ test("compiler seed: Int definitions become WASM functions with the interpreter'
 test("compiler seed: what is outside the slice is listed, never guessed", () => {
   const src = ["inc : x ? x + 1", "s : `hi`", "g : inc 5", "pt :", "\tx : 3"].join("\n");
   const { compiled, skipped } = compileProgram(src);
-  assert.deepEqual(compiled, ["inc", "g"]);
+  assert.deepEqual(compiled, ["inc", "g", "pt"]);
   assert.deepEqual(
     skipped.map((s) => s.name),
-    ["s", "pt"],
+    ["s"],
   );
 });
 
@@ -507,4 +507,100 @@ test("compiler sequences: a pattern seat projects the vessel — a missing eleme
   assert.equal(val((exports["g1"] as Exported)()), 5n);
   assert.equal(val((exports["h1"] as Exported)()), 6n);
   assert.equal(val((exports["fv"] as Exported)()), 7n);
+});
+
+test("compiler structures: fields are (value, flag) pairs — a !_ field is kept, gets read by name and position", () => {
+  const src = [
+    "pt :",
+    "  x : 3",
+    "  y : 4",
+    "gx : pt ' x",
+    "gy : pt ' y",
+    "gz : pt ' z", // no such field: !_
+    "gp : pt ' 1", // positions are the fields in written order
+    "gm : pt ' -1",
+    "one : pt ' [0] ' x", // a one-position slice keeps its field
+    "sl : pt ' [1~0] ' x", // a descending slice reverses the fields
+    "vf :",
+    "  a : 2 < 1", // a field whose value is !_ is kept as a field
+    "  b : 9",
+    "va : vf ' a",
+    "vb : vf ' b",
+    "inner :",
+    "  v : 7",
+    "outer :",
+    "  p : inner",
+    "  k : 1",
+    "ov : outer ' p ' v", // gets chain through structures
+    "mk : n ? [",
+    "  x : n",
+    "  y : n * 10",
+    "]",
+    "mkv : mk 5 ' y", // a function answering a structure
+    "inc : x ? x + 1",
+    "hold :",
+    "  f : $inc",
+    "  n : 3",
+    "hf : @(hold ' f) 41", // a field holding a delay, forced
+    "vv : [pt pt] ' 1 ' y", // structures inside a vessel
+  ].join("\n");
+  const { exports, result } = runWasm(src);
+  assert.equal(val((exports["gx"] as Exported)()), 3n);
+  assert.equal(val((exports["gy"] as Exported)()), 4n);
+  assert.equal(val((exports["gz"] as Exported)()), undefined);
+  assert.equal(val((exports["gp"] as Exported)()), 4n);
+  assert.equal(val((exports["gm"] as Exported)()), 4n);
+  assert.equal(val((exports["one"] as Exported)()), 3n);
+  assert.equal(val((exports["sl"] as Exported)()), 3n);
+  assert.equal(val((exports["va"] as Exported)()), undefined);
+  assert.equal(val((exports["vb"] as Exported)()), 9n);
+  assert.equal(val((exports["ov"] as Exported)()), 7n);
+  assert.equal(val((exports["mkv"] as Exported)()), 50n);
+  assert.equal(val((exports["hf"] as Exported)()), 42n);
+  assert.equal(val((exports["vv"] as Exported)()), 4n);
+  assert.ok(result.structures.includes("pt"));
+});
+
+test("compiler defaults: a parameter block's defaults fill the open mouths (R107)", () => {
+  const gq = "gq :\n\t\tx\n\t\ty : x + 1\n\t? x + y\n";
+  const src =
+    gq +
+    [
+      "a : gq 5", // y fills with x + 1, read with x bound
+      "b : gq 5 10", // both given
+      "c : gq 5 (2 < 1)", // a vanished argument leaves its seat to the default
+      "d : gq (2 < 1) 7", // a vanished argument at a plain mouth: !_
+      "e : @$gq 5", // a lifted defaulted function, forced with one argument
+      "use2 : f ? @f [5 10]",
+      "u : use2 $gq", // forced back through a function input (the pair dispatch)
+    ].join("\n");
+  const { exports } = runWasm(src);
+  assert.equal(val((exports["a"] as Exported)()), 11n);
+  assert.equal(val((exports["b"] as Exported)()), 15n);
+  assert.equal(val((exports["c"] as Exported)()), 11n);
+  assert.equal(val((exports["d"] as Exported)()), undefined);
+  assert.equal(val((exports["e"] as Exported)()), 11n);
+  assert.equal(val((exports["u"] as Exported)()), 15n);
+});
+
+test("compiler defaults: a plain parameter block spreads like any mouths; a structure waits at a pattern seat", () => {
+  const src = [
+    "add2 :",
+    "\t\tx",
+    "\t\ty",
+    "\t? x + y",
+    "sp : add2 [10 3]", // a written vessel spreads over the rows (R35)
+    "pt :",
+    "  x : 3",
+    "take : [x y] ? x + y",
+    "bad : take pt", // a pattern seat projects a sequence, not a structure
+    "mix :",
+    "\t\t[a b]",
+    "\t\ty : 1",
+    "\t? a + b + y", // a bracket row in a parameter block waits
+  ].join("\n");
+  const { exports, result } = runWasm(src);
+  assert.equal(val((exports["sp"] as Exported)()), 13n);
+  assert.ok(result.skipped.some((s) => s.name === "bad"));
+  assert.ok(result.skipped.some((s) => s.name === "mix"));
 });

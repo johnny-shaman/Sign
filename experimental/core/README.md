@@ -453,7 +453,7 @@ inputs in hand.
 ## Compiler (`src/compile.ts`) — WebAssembly
 
 The compiler stage, aimed first at WASM (the user's
-choice, 2026-11-30; QEMU later). Eight pieces so
+choice, 2026-11-30; QEMU later). Nine pieces so
 far. Values: a definition built from Int literals,
 `+ - * / %`, and names of other compiled definitions
 becomes a WebAssembly function exported under its
@@ -547,6 +547,16 @@ a pattern seat takes the sequence whole — a
 missing element binds `!_`, a spread binds the
 rest, a nested pattern reads its element as a
 sequence in turn.
+Structures and defaults: a structure is a record
+of (value, flag) field pairs in written order — a
+field keeps its `!_`. Its shape is static, so gets
+by name and position read the record directly,
+and a slice keeps the fields it walks. A
+parameter block is one mouth per row; a function
+with defaults takes (value, flag) pairs, and a
+call the defaults complete is filled by its
+prologue, each default read with the earlier
+mouths bound (R107).
 Running the exports gives the same values as the
 interpreter (division and remainder are the
 truncating `i64.div_s` / `i64.rem_s`, as in the

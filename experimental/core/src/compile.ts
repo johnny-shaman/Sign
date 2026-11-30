@@ -2,7 +2,7 @@
  * The compiler: Sign -> WebAssembly, for the slice whose
  * types are determined by the operations in it.
  *
- * Eight pieces so far:
+ * Nine pieces so far:
  *
  * 1. Values. A definition built from Int literals, the
  *    arithmetic operators `+ - * / %`, and names of other
@@ -149,6 +149,27 @@
  *    in turn. A parameter read by a get or a fold is
  *    a sequence parameter.
  *
+ * 9. Structures and defaults. A structure is a
+ *    record of (value, flag) field pairs in written
+ *    order — a field keeps its `!_`, unlike a
+ *    sequence element. Its shape is static (the
+ *    fields and their kinds travel in the checker),
+ *    so a get by name or position reads the pair
+ *    straight from the record, a one-position slice
+ *    keeps its field, and a slice keeps the fields
+ *    it walks. A structure at a pattern seat waits —
+ *    the seat projects a sequence. A parameter
+ *    block is one mouth per row; a function with
+ *    defaults takes (value, flag) pairs as its WASM
+ *    arguments, so a call the defaults complete is
+ *    padded with `!_` and its prologue fills the
+ *    defaulted seats in order, each read with the
+ *    earlier mouths bound (R107) — eagerly at the
+ *    call, where the value stage fills at the
+ *    nearest evaluation site; a `!_` at a plain
+ *    mouth refuses the call. A bracket row in a
+ *    parameter block waits.
+ *
  * Division and remainder are the truncating ones
  * (i64.div_s / i64.rem_s), as in the value stage.
  *
@@ -175,7 +196,7 @@
  */
 
 import { readProgram } from "./syntax.js";
-import type { BlockBody, PatternElem, Tree } from "./syntax.js";
+import type { BlockBody, ParamRow, PatternElem, Tree } from "./syntax.js";
 
 export interface SkippedDef {
   readonly name: string;
@@ -197,6 +218,10 @@ export interface CompileResult {
    *  sequence: their exports likewise return the
    *  sequence record's address. */
   readonly sequences: readonly string[];
+  /** The compiled definitions whose value is a
+   *  structure: their exports likewise return the
+   *  structure record's address. */
+  readonly structures: readonly string[];
   readonly skipped: readonly SkippedDef[];
 }
 
@@ -328,7 +353,11 @@ interface ClosureDen {
 type CheckOk =
   | { readonly kind: "int" }
   | { readonly kind: "closure"; readonly den?: ClosureDen }
-  | { readonly kind: "seq"; readonly elem?: "int" | "closure" | "seq" };
+  | { readonly kind: "seq"; readonly elem?: CheckOk }
+  | {
+      readonly kind: "struct";
+      readonly fields: readonly { readonly name: string; readonly kind: CheckOk }[];
+    };
 type Check = CheckOk | { readonly reason: string };
 
 /** The kind of a function's mouth: a parameter used
@@ -346,17 +375,41 @@ interface FnInfo {
    *  argument is a sequence, projected by this pattern
    *  into the names the body uses. */
   readonly pattern?: readonly PatternElem[];
+  /** A parameter block's defaults, aligned with the
+   *  mouths (undefined where a mouth has none). A
+   *  function with any default takes (value, flag)
+   *  pairs as its WASM arguments, so a missing or
+   *  vanished argument can be filled by its default
+   *  in the prologue (R107). */
+  readonly defaults?: readonly (Tree | undefined)[];
+}
+
+/** Whether a call binding `total` of a function's
+ *  mouths is completed by its defaults: every open
+ *  mouth from `total` on has one (R107). */
+function fillsByDefaults(info: FnInfo, total: number): boolean {
+  if (info.defaults === undefined) return false;
+  for (let i = total; i < info.arity; i++) {
+    if (info.defaults[i] === undefined) return false;
+  }
+  return info.defaults.some((d) => d !== undefined);
 }
 
 type DefInfo =
   | { readonly kind: "int"; readonly neverVoid: boolean }
-  | { readonly kind: "seq"; readonly neverVoid: boolean; readonly elem?: "int" | "closure" | "seq" }
+  | { readonly kind: "seq"; readonly neverVoid: boolean; readonly elem?: CheckOk }
+  | {
+      readonly kind: "struct";
+      readonly neverVoid: boolean;
+      readonly fields: readonly { readonly name: string; readonly kind: CheckOk }[];
+    }
   | {
       readonly kind: "fn";
       readonly arity: number;
       readonly result: CheckOk;
       readonly params: readonly ParamKind[];
       readonly pattern?: readonly PatternElem[];
+      readonly defaults?: readonly (Tree | undefined)[];
     }
   | {
       readonly kind: "closure";
@@ -426,8 +479,12 @@ function mayBeVoid(tree: Tree, env: CheckEnv): boolean {
     case "name": {
       if (env.params.has(tree.text)) return false;
       const info = env.infos.get(tree.text);
-      return info?.kind === "int" || info?.kind === "seq" ? !info.neverVoid : true;
+      return info?.kind === "int" || info?.kind === "seq" || info?.kind === "struct"
+        ? !info.neverVoid
+        : true;
     }
+    case "struct":
+      return false; // a structure is present, whatever its fields hold
     case "construct":
     case "product":
       // A sequence is !_ only when every element drops.
@@ -569,15 +626,22 @@ function checkApplyDen(den: ClosureDen, args: readonly Tree[], env: CheckEnv): C
     if (want === "closure" && c.kind !== "closure") {
       return { reason: "a number where a function input goes" };
     }
-    if (want === "seq" && c.kind === "closure") {
-      return { reason: "a function where a sequence goes" };
+    if (want === "seq" && c.kind !== "seq" && c.kind !== "int") {
+      return {
+        reason:
+          target.pattern !== undefined && c.kind === "struct"
+            ? "a structure at a pattern seat (a later piece)"
+            : "a function where a sequence goes",
+      };
     }
     if (want === "int" && c.kind !== "int") {
       return {
         reason:
           c.kind === "seq"
             ? "a sequence where a number goes (a later piece)"
-            : "a function as an argument (a later piece)",
+            : c.kind === "struct"
+              ? "a structure where a number goes (a later piece)"
+              : "a function as an argument (a later piece)",
       };
     }
     return undefined;
@@ -591,6 +655,11 @@ function checkApplyDen(den: ClosureDen, args: readonly Tree[], env: CheckEnv): C
     if (bad !== undefined) return bad;
   }
   if (total < target.arity) {
+    // A call the defaults complete is answered by
+    // filling, not by delaying (R107) — eagerly here,
+    // where the value stage fills at the nearest
+    // evaluation site.
+    if (fillsByDefaults(target, total)) return target.result;
     for (const expr of [...den.caps, ...args]) {
       const c = checkExpr(expr, env);
       if (!("reason" in c) && c.kind !== "closure" && mayBeVoid(expr, env)) {
@@ -661,13 +730,49 @@ function checkGet(tree: Extract<Tree, { type: "infix" }>, env: CheckEnv): Check 
   const c = checkExpr(tree.left, env);
   if ("reason" in c) return c;
   if (c.kind === "closure") return { reason: "a get on a function (a later piece)" };
+  if (c.kind === "struct") {
+    if (key.kind === "name") {
+      const f = c.fields.find((x) => x.name === key.name);
+      return f !== undefined ? f.kind : { kind: "int" }; // no such field: !_
+    }
+    if (key.kind === "pos") {
+      const i = key.at < 0 ? c.fields.length + key.at : key.at;
+      const f = i >= 0 && i < c.fields.length ? c.fields[i] : undefined;
+      return f !== undefined ? f.kind : { kind: "int" };
+    }
+    if (key.kind === "one") {
+      const i = key.at < 0 ? c.fields.length + key.at : key.at;
+      const f = i >= 0 && i < c.fields.length ? c.fields[i] : undefined;
+      // A structure's one-position slice keeps its field (§3.7).
+      return f !== undefined ? { kind: "struct", fields: [f] } : { kind: "int" };
+    }
+    // A slice of a structure keeps the fields it
+    // walks, in the walk's order.
+    const idx = sliceIndicesOf(c.fields.length, key.from, key.to);
+    if (idx.length === 0) return { kind: "int" };
+    return { kind: "struct", fields: idx.map((i) => c.fields[i] as { name: string; kind: CheckOk }) };
+  }
   if (key.kind === "name") return { kind: "int" }; // no such field on a sequence or a number: !_
   if (c.kind === "int") return { kind: "int" }; // a scalar reads as a sequence of length 1
-  if (key.kind === "pos") {
-    const elem = c.elem ?? "int";
-    return elem === "seq" ? { kind: "seq" } : elem === "closure" ? { kind: "closure" } : { kind: "int" };
-  }
+  if (key.kind === "pos") return c.elem ?? { kind: "int" };
   return { kind: "seq", ...(c.elem !== undefined ? { elem: c.elem } : {}) };
+}
+
+/** The positions a slice key walks, as the value
+ *  stage's sliceIndices computes them (statically,
+ *  for a known length). */
+function sliceIndicesOf(length: number, from: number, to: number | undefined): number[] {
+  const norm = (p: number): number => (p < 0 ? length + p : p);
+  const start = norm(from);
+  if (start < 0 || start >= length) return [];
+  const end = to === undefined ? length - 1 : norm(to);
+  const step = end >= start ? 1 : -1;
+  const indices: number[] = [];
+  for (let i = start; i >= 0 && i < length; i += step) {
+    indices.push(i);
+    if (i === end) break;
+  }
+  return indices;
 }
 
 /** The slice's check of a tree: the kind it compiles
@@ -692,6 +797,7 @@ function checkExpr(tree: Tree, env: CheckEnv): Check {
       if (info.kind === "seq") {
         return { kind: "seq", ...(info.elem !== undefined ? { elem: info.elem } : {}) };
       }
+      if (info.kind === "struct") return { kind: "struct", fields: info.fields };
       if (info.kind === "fn") return { kind: "closure", den: { target: tree.text, caps: [] } };
       return info.den !== undefined ? { kind: "closure", den: info.den } : { kind: "closure" };
     }
@@ -713,19 +819,26 @@ function checkExpr(tree: Tree, env: CheckEnv): Check {
     case "product": {
       // A row of values is a sequence; its elements are
       // stored as the slots of a sequence record.
-      let elem: "int" | "closure" | "seq" | undefined;
-      let first = true;
+      let elem: CheckOk | undefined;
+      let mixed = false;
       for (const item of tree.items) {
         const c = checkExpr(item, env);
         if ("reason" in c) return c;
-        if (first) {
-          elem = c.kind;
-          first = false;
-        } else if (elem !== c.kind) {
-          elem = undefined;
-        }
+        if (elem === undefined && !mixed) elem = c;
+        else if (JSON.stringify(elem) !== JSON.stringify(c)) mixed = true;
       }
-      return { kind: "seq", ...(elem !== undefined ? { elem } : {}) };
+      return { kind: "seq", ...(elem !== undefined && !mixed ? { elem } : {}) };
+    }
+    case "struct": {
+      // A structure: its fields, in written order, each
+      // with the kind its value compiles to.
+      const fields: { name: string; kind: CheckOk }[] = [];
+      for (const f of tree.fields) {
+        const c = checkExpr(f.value, env);
+        if ("reason" in c) return c;
+        fields.push({ name: f.name, kind: c });
+      }
+      return { kind: "struct", fields };
     }
     case "marked": {
       const head = tree.marks[0];
@@ -757,6 +870,7 @@ function checkExpr(tree: Tree, env: CheckEnv): Check {
         const c = checkExpr(side, env);
         if ("reason" in c) return c;
         if (c.kind === "seq") return { reason: "a sequence as an operand (a later piece)" };
+        if (c.kind === "struct") return { reason: "a structure as an operand (a later piece)" };
         if (c.kind !== "int") return { reason: "a function as an operand (a later piece)" };
       }
       return { kind: "int" };
@@ -776,7 +890,7 @@ function checkExpr(tree: Tree, env: CheckEnv): Check {
         }
         const info = env.infos.get(head.text);
         if (info === undefined) return { reason: "a name outside the compiled slice" };
-        if (info.kind === "int" || info.kind === "seq") return { reason: "applying a value" };
+        if (info.kind === "int" || info.kind === "seq" || info.kind === "struct") return { reason: "applying a value" };
         const den = info.kind === "fn" ? { target: head.text, caps: [] } : info.den;
         if (den === undefined) {
           return { reason: "applying a closure whose target is not static (a later piece)" };
@@ -794,6 +908,17 @@ function checkExpr(tree: Tree, env: CheckEnv): Check {
         // contract).
         const name = bareName(head.core);
         if (name !== undefined && env.params.get(name) === "closure") {
+          for (const arg of args) {
+            const c = checkExpr(arg, env);
+            if ("reason" in c) return c;
+          }
+          return { kind: "int" };
+        }
+        // Forcing a delay read from somewhere else —
+        // a gotten field, say: its value is a record,
+        // read back the same way.
+        const coreCheck = checkExpr(head.core, env);
+        if (!("reason" in coreCheck) && coreCheck.kind === "closure") {
           for (const arg of args) {
             const c = checkExpr(arg, env);
             if ("reason" in c) return c;
@@ -824,11 +949,19 @@ function checkExpr(tree: Tree, env: CheckEnv): Check {
 function defShape(tree: Tree): {
   params: readonly string[] | undefined;
   pattern?: readonly PatternElem[];
+  rows?: readonly ParamRow[];
   reason?: string;
 } {
   if (tree.type !== "lambda") return { params: undefined };
   if (tree.pattern !== undefined) return { params: undefined, pattern: tree.pattern };
-  if (tree.rows !== undefined) return { params: undefined, reason: "a parameter block (a later piece)" };
+  if (tree.rows !== undefined) {
+    // A parameter block: one mouth per row. A bracket
+    // row is a reference seat of its own; it waits.
+    if (tree.rows.some((r) => r.type === "bracket")) {
+      return { params: undefined, reason: "a bracket row in a parameter block (a later piece)" };
+    }
+    return { params: undefined, rows: tree.rows };
+  }
   return { params: tree.params };
 }
 
@@ -867,6 +1000,21 @@ interface FnEmit {
    *  prologue into pair locals of their own (a missing
    *  element binds `!_`, so their flags are real). */
   readonly patternLocals: Map<string, { v: number; f: number }>;
+  /** Flag locals of a defaulted function's
+   *  parameters, by name: its WASM arguments are
+   *  (value, flag) pairs, so a parameter's flag is a
+   *  real local, not the usual constant 1. */
+  readonly paramFlags: ReadonlyMap<string, number>;
+  /** How many WASM parameters the function really
+   *  has (twice the mouths for a defaulted function);
+   *  locals are numbered after them. */
+  readonly paramCount: number;
+  /** Function indices, by arity, of the defaulted
+   *  functions a dynamic force may dispatch to: they
+   *  take (value, flag) pairs. */
+  readonly defaultedIndices: ReadonlyMap<number, readonly number[]>;
+  /** The (value, flag)-pair type index, by arity. */
+  readonly pairTypes: ReadonlyMap<number, number>;
 }
 
 function checkEnvOf(e: FnEmit): CheckEnv {
@@ -875,7 +1023,7 @@ function checkEnvOf(e: FnEmit): CheckEnv {
 
 function allocLocal(e: FnEmit, type: "i64" | "i32"): number {
   e.locals.push(type);
-  return e.params.size + e.locals.length - 1;
+  return e.paramCount + e.locals.length - 1;
 }
 
 function freshTemp(e: FnEmit): { v: number; f: number } {
@@ -1071,11 +1219,35 @@ function emitDynamicForce(
         // block, in order, for the call.
         e.out.push(0x41, ...sleb(BigInt(e.scratch2 + pos * 8)), 0x20, ...uleb(val.v), 0x37, 0x03, 0x00);
       }
-      for (let pos = 0; pos < k; pos++) {
-        e.out.push(0x41, ...sleb(BigInt(e.scratch2 + pos * 8)), 0x29, 0x03, 0x00); // i64.load
+      const defIdx = e.defaultedIndices.get(k) ?? [];
+      if (defIdx.length > 0 && e.pairTypes.has(k)) {
+        // A defaulted target takes (value, flag) pairs.
+        // The dispatch is only reached with every
+        // argument present, so the flags are all 1.
+        defIdx.forEach((ix, j) => {
+          e.out.push(0x20, ...uleb(funcidx.v), 0x42, ...sleb(BigInt(ix)), 0x51); // i64.eq
+          if (j > 0) e.out.push(0x72); // i32.or
+        });
+        e.out.push(0x04, 0x40); // if the target is defaulted
+        for (let pos = 0; pos < k; pos++) {
+          e.out.push(0x41, ...sleb(BigInt(e.scratch2 + pos * 8)), 0x29, 0x03, 0x00, 0x41, 0x01);
+        }
+        e.out.push(0x20, ...uleb(funcidx.v), 0xa7, 0x11, ...uleb(e.pairTypes.get(k) as number), 0x00); // call_indirect, pair type
+        spill(e, r);
+        e.out.push(0x05); // else
+        for (let pos = 0; pos < k; pos++) {
+          e.out.push(0x41, ...sleb(BigInt(e.scratch2 + pos * 8)), 0x29, 0x03, 0x00); // i64.load
+        }
+        e.out.push(0x20, ...uleb(funcidx.v), 0xa7, 0x11, ...uleb(k), 0x00); // call_indirect, type k, table 0
+        spill(e, r);
+        e.out.push(0x0b); // end
+      } else {
+        for (let pos = 0; pos < k; pos++) {
+          e.out.push(0x41, ...sleb(BigInt(e.scratch2 + pos * 8)), 0x29, 0x03, 0x00); // i64.load
+        }
+        e.out.push(0x20, ...uleb(funcidx.v), 0xa7, 0x11, ...uleb(k), 0x00); // call_indirect, type k, table 0
+        spill(e, r);
       }
-      e.out.push(0x20, ...uleb(funcidx.v), 0xa7, 0x11, ...uleb(k), 0x00); // call_indirect, type k, table 0
-      spill(e, r);
       e.out.push(0x05); // else
       dispatch(i + 1);
       e.out.push(0x0b); // end
@@ -1125,6 +1297,32 @@ function buildSeq(e: FnEmit, temps: readonly { v: number; f: number }[]): void {
   );
   e.out.push(0x20, ...uleb(ptr), 0xad); // the address, as i64
   e.out.push(0x20, ...uleb(count), 0x42, 0x00, 0x55); // present = count > 0
+}
+
+/** Build a structure record from field pairs, in
+ *  written order, and leave its pair: slot 0 is the
+ *  field count, then each field's (value, flag) —
+ *  a field keeps its `!_`, unlike a sequence element.
+ *  The record's address is the pair's value; the pair
+ *  is always present. */
+function buildStruct(e: FnEmit, temps: readonly { v: number; f: number }[]): void {
+  const ptr = allocLocal(e, "i32");
+  e.out.push(0x23, 0x00, 0x21, ...uleb(ptr)); // global.get $heap
+  const storeAt = (slot: number, valueBytes: number[]): void => {
+    e.out.push(0x20, ...uleb(ptr));
+    if (slot > 0) e.out.push(0x41, ...sleb(BigInt(slot * 8)), 0x6a);
+    e.out.push(...valueBytes, 0x37, 0x03, 0x00); // i64.store
+  };
+  storeAt(0, [0x42, ...sleb(BigInt(temps.length))]); // slot 0 = the field count
+  temps.forEach((t, i) => {
+    storeAt(1 + 2 * i, [0x20, ...uleb(t.v)]);
+    storeAt(2 + 2 * i, [0x20, ...uleb(t.f), 0xad]); // the flag, as an i64 word
+  });
+  e.out.push(
+    0x20, ...uleb(ptr), 0x41, ...sleb(BigInt(8 * (1 + 2 * temps.length))), 0x6a,
+    0x24, 0x00, // heap = ptr + 8 * (1 + 2n)
+  );
+  e.out.push(0x20, ...uleb(ptr), 0xad, 0x41, 0x01); // (address, present)
 }
 
 /** Copy a run of a sequence record's elements into a
@@ -1201,8 +1399,27 @@ function emitArgs(e: FnEmit, args: readonly Tree[]): { v: number; f: number }[] 
  *  order — and only when every added argument is
  *  present. Leaves the result pair on the stack. */
 function emitForce(e: FnEmit, den: ClosureDen, argTemps: readonly { v: number; f: number }[]): void {
-  const capTemps = emitArgsFor(e, targetInfo(den, checkEnvOf(e)) as FnInfo, 0, den.caps);
+  const target = targetInfo(den, checkEnvOf(e)) as FnInfo;
+  const capTemps = emitArgsFor(e, target, 0, den.caps);
   const r = freshTemp(e);
+  if (target.defaults?.some((d) => d !== undefined) === true) {
+    // A defaulted function takes (value, flag) pairs:
+    // the call always happens, padded with !_ where
+    // mouths are still open, and its prologue fills
+    // the defaulted seats and refuses a !_ at a plain
+    // one (R107).
+    const all = [...capTemps, ...argTemps];
+    while (all.length < target.arity) {
+      const z = freshTemp(e);
+      voidPair(e, z);
+      all.push(z);
+    }
+    for (const t of all) e.out.push(0x20, ...uleb(t.v), 0x20, ...uleb(t.f));
+    e.out.push(0x10, ...uleb(e.index.get(den.target) as number)); // call
+    spill(e, r);
+    load(e, r);
+    return;
+  }
   const flags = [...capTemps, ...argTemps];
   flags.forEach((t, i) => {
     e.out.push(0x20, ...uleb(t.f));
@@ -1233,7 +1450,12 @@ function emit(e: FnEmit, tree: Tree): void {
       }
       const local = e.params.get(tree.text);
       if (local !== undefined) {
-        e.out.push(0x20, ...uleb(local), 0x41, 0x01); // local.get, present
+        const flagLocal = e.paramFlags.get(tree.text);
+        if (flagLocal !== undefined) {
+          e.out.push(0x20, ...uleb(local), 0x20, ...uleb(flagLocal)); // the passed pair
+        } else {
+          e.out.push(0x20, ...uleb(local), 0x41, 0x01); // local.get, present
+        }
         return;
       }
       const info = e.infos.get(tree.text);
@@ -1289,6 +1511,11 @@ function emit(e: FnEmit, tree: Tree): void {
       buildSeq(e, temps);
       return;
     }
+    case "struct": {
+      const temps = emitArgs(e, tree.fields.map((f) => f.value));
+      buildStruct(e, temps);
+      return;
+    }
     case "infix":
       if (tree.op === "'") {
         emitGet(e, tree);
@@ -1317,12 +1544,12 @@ function emit(e: FnEmit, tree: Tree): void {
         }
         const args = expandArgs(rawArgs);
         const argTemps = emitArgs(e, args);
-        // Forcing a function input: read its record
-        // back. A plain `@f` takes an address (checked);
-        // `@$f` already holds the function itself.
-        const name = bareName(head.core) as string;
+        // Forcing a function input or a delay read from
+        // somewhere: read its record back. A plain `@`
+        // takes an address (checked); `@$` already
+        // holds the function itself.
         const a = freshTemp(e);
-        e.out.push(0x20, ...uleb(e.params.get(name) as number), 0x41, 0x01);
+        emit(e, head.core);
         spill(e, a);
         emitDynamicForce(e, a.v, argTemps, head.marks.length === 1 && head.marks[0] === "@");
         return;
@@ -1363,7 +1590,10 @@ function finishApply(
     }
     return t;
   });
-  if (den.caps.length + args.length < target.arity) {
+  if (
+    den.caps.length + args.length < target.arity &&
+    !fillsByDefaults(target, den.caps.length + args.length)
+  ) {
     const capTemps = emitArgsFor(e, target, 0, den.caps);
     buildRecord(e, den, [...capTemps.map((t) => t.v), ...wrapped.map((t) => t.v)], 0);
     return;
@@ -1467,6 +1697,88 @@ function emitBlock(e: FnEmit, body: BlockBody): void {
  *  sequence is `!_`. A slice stays a sequence here
  *  even at length 1, where the value stage answers
  *  the element itself. */
+/** A get on a structure whose shape is known: the
+ *  fields sit in the record as (value, flag) pairs,
+ *  and every answer's flag is the target's own flag
+ *  anded with the field's — a `!_` structure has no
+ *  fields to give. Positions and slices are static:
+ *  the shape fixes the count. */
+function emitStructGet(
+  e: FnEmit,
+  key: StaticKey,
+  fields: readonly { readonly name: string; readonly kind: CheckOk }[],
+  t: { v: number; f: number },
+): void {
+  const ptr = allocLocal(e, "i32");
+  e.out.push(0x20, ...uleb(t.v), 0xa7, 0x21, ...uleb(ptr)); // the record pointer
+  const fieldPair = (i: number): { v: number; f: number } => {
+    const ft = freshTemp(e);
+    loadSlot(e, ptr, 1 + 2 * i);
+    e.out.push(0x21, ...uleb(ft.v));
+    loadSlot(e, ptr, 2 + 2 * i);
+    e.out.push(0xa7, 0x20, ...uleb(t.f), 0x71, 0x21, ...uleb(ft.f)); // wrap, and the target's flag
+    return ft;
+  };
+  const at = (raw: number): number => (raw < 0 ? fields.length + raw : raw);
+  if (key.kind === "name") {
+    const i = fields.findIndex((f) => f.name === key.name);
+    if (i < 0) e.out.push(0x42, 0x00, 0x41, 0x00); // no such field: !_
+    else load(e, fieldPair(i));
+    return;
+  }
+  if (key.kind === "pos" || key.kind === "one") {
+    const i = at(key.at);
+    if (i < 0 || i >= fields.length) {
+      e.out.push(0x42, 0x00, 0x41, 0x00);
+      return;
+    }
+    if (key.kind === "pos") {
+      load(e, fieldPair(i));
+      return;
+    }
+    buildStruct(e, [fieldPair(i)]);
+    e.out.push(0x20, ...uleb(t.f), 0x71); // a !_ structure slices to !_
+    return;
+  }
+  const idx = sliceIndicesOf(fields.length, key.from, key.to);
+  if (idx.length === 0) {
+    e.out.push(0x42, 0x00, 0x41, 0x00);
+    return;
+  }
+  buildStruct(e, idx.map((i) => fieldPair(i)));
+  e.out.push(0x20, ...uleb(t.f), 0x71);
+}
+
+/** The prologue of a defaulted function: a `!_` at a
+ *  plain mouth refuses the call (the module's
+ *  reading of a vanished argument), and a `!_` at a
+ *  defaulted mouth is filled by its default, read
+ *  with the earlier mouths already bound (R107).
+ *  Defaults fill in order, so a later default sees
+ *  the filled values of the earlier ones. */
+function emitDefaultsPrologue(
+  e: FnEmit,
+  names: readonly string[],
+  defaults: readonly (Tree | undefined)[],
+): void {
+  names.forEach((name, i) => {
+    if (defaults[i] !== undefined) return;
+    const fl = e.paramFlags.get(name) as number;
+    e.out.push(0x20, ...uleb(fl), 0x45, 0x04, 0x40); // if the flag is zero
+    e.out.push(0x42, 0x00, 0x41, 0x00, 0x0f); // return !_
+    e.out.push(0x0b);
+  });
+  names.forEach((name, i) => {
+    const d = defaults[i];
+    if (d === undefined) return;
+    const fl = e.paramFlags.get(name) as number;
+    e.out.push(0x20, ...uleb(fl), 0x45, 0x04, 0x40); // if the flag is zero
+    emit(e, d);
+    spill(e, { v: e.params.get(name) as number, f: fl });
+    e.out.push(0x0b);
+  });
+}
+
 function emitGet(e: FnEmit, tree: Extract<Tree, { type: "infix" }>): void {
   if (tree.right.type === "unit") {
     e.out.push(0x42, 0x00, 0x41, 0x00); // the key _ is always !_
@@ -1474,10 +1786,15 @@ function emitGet(e: FnEmit, tree: Extract<Tree, { type: "infix" }>): void {
   }
   const key = staticKey(tree.right) as StaticKey;
   const env = checkEnvOf(e);
-  const targetKind = (checkExpr(tree.left, env) as CheckOk).kind;
+  const targetCheck = checkExpr(tree.left, env) as CheckOk;
+  const targetKind = targetCheck.kind;
   const t = freshTemp(e);
   emit(e, tree.left);
   spill(e, t);
+  if (targetCheck.kind === "struct") {
+    emitStructGet(e, key, targetCheck.fields, t);
+    return;
+  }
   if (key.kind === "name" || targetKind === "closure") {
     e.out.push(0x42, 0x00, 0x41, 0x00); // no such field: !_
     return;
@@ -2095,6 +2412,58 @@ function defInfo(
       info: { kind: "fn", arity: 1, result, params: ["seq"], pattern: shape.pattern },
     };
   }
+  if (shape.rows !== undefined) {
+    if (tree.type !== "lambda") return { reason: "a form outside the slice" };
+    // A parameter block: one mouth per row, and a
+    // default is read with the earlier mouths bound —
+    // kinds are collected from the body and from every
+    // default alike.
+    const rows = shape.rows.filter(
+      (r): r is Extract<ParamRow, { type: "name" }> => r.type === "name",
+    );
+    const names = rows.map((r) => r.name);
+    const needs = scanParamNeeds(tree.body as Tree, names);
+    for (const r of rows) {
+      if (r.default !== undefined) {
+        const dn = scanParamNeeds(r.default, names);
+        for (const [k, v] of dn) {
+          const cur = needs.get(k) ?? new Set<ParamKind>();
+          for (const x of v) cur.add(x);
+          needs.set(k, cur);
+        }
+      }
+    }
+    const kinds = new Map<string, ParamKind>();
+    for (const p of names) {
+      const s = needs.get(p);
+      if (s !== undefined && s.size > 1) {
+        return {
+          reason: s.has("seq")
+            ? "a parameter used as both a sequence and something else (a later piece)"
+            : "a parameter used as both a number and a function input (a later piece)",
+        };
+      }
+      kinds.set(p, s?.has("closure") === true ? "closure" : s?.has("seq") === true ? "seq" : "int");
+    }
+    const env: CheckEnv = { params: kinds, infos, anon, syn };
+    const c = tree.body.type === "block" ? checkBody(tree.body, env) : checkExpr(tree.body, env);
+    if ("reason" in c) return c;
+    const result: CheckOk =
+      c.kind === "closure" &&
+      c.den !== undefined &&
+      c.den.caps.some((cap) => mentionsAny(cap, new Set(names)))
+        ? { kind: "closure" }
+        : c;
+    return {
+      info: {
+        kind: "fn",
+        arity: names.length,
+        result,
+        params: names.map((p) => kinds.get(p) as ParamKind),
+        defaults: rows.map((r) => r.default),
+      },
+    };
+  }
   if (shape.params !== undefined) {
     if (tree.type !== "lambda") return { reason: "a form outside the slice" };
     const needs = scanParamNeeds(tree.body as Tree, shape.params);
@@ -2144,6 +2513,9 @@ function defInfo(
         ...(c.elem !== undefined ? { elem: c.elem } : {}),
       },
     };
+  }
+  if (c.kind === "struct") {
+    return { info: { kind: "struct", neverVoid: !mayBeVoid(tree, env), fields: c.fields } };
   }
   const addressed =
     (tree.type === "marked" && tree.marks[0] === "$") ||
@@ -2244,6 +2616,14 @@ export function compileProgram(source: string): CompileResult {
       if (!anon.has(en.tree)) skipped.set(en.name, shape.reason);
     } else if (shape.pattern !== undefined) {
       infos.set(en.name, { kind: "fn", arity: 1, result: { kind: "int" }, params: ["seq"] });
+    } else if (shape.rows !== undefined) {
+      infos.set(en.name, {
+        kind: "fn",
+        arity: shape.rows.length,
+        result: { kind: "int" },
+        params: shape.rows.map(() => "int" as const),
+        defaults: shape.rows.map((r) => (r.type === "name" ? r.default : undefined)),
+      });
     } else if (shape.params !== undefined) {
       infos.set(en.name, {
         kind: "fn",
@@ -2272,7 +2652,7 @@ export function compileProgram(source: string): CompileResult {
       const got = infoOf(en, infos);
       if ("reason" in got) {
         infos.delete(en.name);
-        if (!anon.has(en.tree)) skipped.set(en.name, got.reason);
+        skipped.set(en.name, got.reason);
         changed = true;
       } else if (JSON.stringify(got.info) !== JSON.stringify(infos.get(en.name))) {
         infos.set(en.name, got.info);
@@ -2290,6 +2670,7 @@ export function compileProgram(source: string): CompileResult {
   const arities: Record<string, number> = {};
   const closures: string[] = [];
   const sequences: string[] = [];
+  const structures: string[] = [];
   for (const d of compiled) {
     const info = infos.get(d.name) as DefInfo;
     if (info.kind === "fn") arities[d.name] = info.arity;
@@ -2301,6 +2682,7 @@ export function compileProgram(source: string): CompileResult {
     } else {
       arities[d.name] = 0;
       if (info.kind === "seq") sequences.push(d.name);
+      if (info.kind === "struct") structures.push(d.name);
     }
   }
   const maxArity = Math.max(
@@ -2318,17 +2700,43 @@ export function compileProgram(source: string): CompileResult {
         .map((i) => (i as FnInfo).arity),
     ),
   ].sort((a, b) => a - b);
+  const defaultedArities = [
+    ...new Set(
+      fnNames
+        .map((n) => infos.get(n) as DefInfo)
+        .filter((i) => i.kind === "fn" && i.defaults?.some((d) => d !== undefined))
+        .map((i) => (i as FnInfo).arity),
+    ),
+  ].sort((a, b) => a - b);
+  // A defaulted function's type takes (value, flag)
+  // pairs; its type index follows the plain ones.
+  const pairTypes = new Map<number, number>(
+    defaultedArities.map((k, i) => [k, maxArity + 1 + i] as const),
+  );
+  const isDefaulted = (n: string): boolean => {
+    const i = infos.get(n);
+    return i?.kind === "fn" && i.defaults?.some((d) => d !== undefined) === true;
+  };
+  const defaultedIndices = new Map<number, number[]>();
+  for (const n of fnNames) {
+    if (!isDefaulted(n)) continue;
+    const k = (infos.get(n) as FnInfo).arity;
+    const list = defaultedIndices.get(k) ?? [];
+    list.push(index.get(n) as number);
+    defaultedIndices.set(k, list);
+  }
   // Dynamic-force scratch at the top of the page: the
   // added arguments, then the dispatch's chosen values.
   const scratch = 65536 - 8 * (2 * maxArity + 4);
   const scratch2 = scratch + 8 * maxArity;
 
   // One type per arity: (i64^k) -> (i64, i32); type k
-  // is arity k.
+  // is arity k. Then one pair type per defaulted
+  // arity: ((i64, i32)^k) -> (i64, i32).
   const types = section(
     1,
-    vec(
-      Array.from({ length: maxArity + 1 }, (_, k) => [
+    vec([
+      ...Array.from({ length: maxArity + 1 }, (_, k) => [
         0x60,
         ...uleb(k),
         ...Array(k).fill(0x7e),
@@ -2336,13 +2744,24 @@ export function compileProgram(source: string): CompileResult {
         0x7e,
         0x7f,
       ]),
-    ),
+      ...defaultedArities.map((k) => [
+        0x60,
+        ...uleb(2 * k),
+        ...Array.from({ length: k }, () => [0x7e, 0x7f]).flat(),
+        0x02,
+        0x7e,
+        0x7f,
+      ]),
+    ]),
   );
   const funcs = section(
     3,
     vec(
       fnNames.map((n) => {
         const info = infos.get(n) as DefInfo;
+        if (info.kind === "fn" && isDefaulted(n)) {
+          return uleb(pairTypes.get(info.arity) as number);
+        }
         return uleb(info.kind === "fn" ? info.arity : 0);
       }),
     ),
@@ -2369,8 +2788,21 @@ export function compileProgram(source: string): CompileResult {
           ? Array.from({ length: info.kind === "fn" ? info.arity : 0 }, (_, i) => `#${i}`)
           : info.kind === "fn" && info.pattern !== undefined
             ? ["#0"]
-            : (shape.params ?? []);
-        const params = new Map(paramNames.map((p, i) => [p, i] as const));
+            : shape.rows !== undefined
+              ? shape.rows.map((r) => (r.type === "name" ? r.name : ""))
+              : (shape.params ?? []);
+        // A defaulted function's WASM arguments are
+        // (value, flag) pairs: value locals are even,
+        // flag locals odd.
+        const defaulted =
+          info.kind === "fn" && info.defaults?.some((d) => d !== undefined) === true;
+        const params = new Map(
+          paramNames.map((p, i) => [p, defaulted ? 2 * i : i] as const),
+        );
+        const paramFlags = new Map(
+          defaulted ? paramNames.map((p, i) => [p, 2 * i + 1] as const) : [],
+        );
+        const paramCount = defaulted ? 2 * paramNames.length : paramNames.length;
         const paramKinds = new Map<string, ParamKind>(
           info.kind === "fn"
             ? paramNames.map((p, i) => [p, info.params[i] ?? "int"] as const)
@@ -2389,6 +2821,10 @@ export function compileProgram(source: string): CompileResult {
           scratch2,
           aritiesPresent,
           patternLocals: new Map(),
+          paramFlags,
+          paramCount,
+          defaultedIndices,
+          pairTypes,
         };
         if (info.kind === "closure" && info.den !== undefined) {
           const capTemps = emitArgs(e, info.den.caps);
@@ -2398,6 +2834,9 @@ export function compileProgram(source: string): CompileResult {
         } else {
           if (info.kind === "fn" && info.pattern !== undefined) {
             emitPatternPrologue(e, info.pattern, 0);
+          }
+          if (defaulted && info.kind === "fn" && info.defaults !== undefined) {
+            emitDefaultsPrologue(e, paramNames, info.defaults);
           }
           const bodyTree = tree.type === "lambda" ? tree.body : tree;
           if (bodyTree.type === "block") emitBlock(e, bodyTree);
@@ -2425,6 +2864,7 @@ export function compileProgram(source: string): CompileResult {
     arities,
     closures,
     sequences,
+    structures,
     skipped: defs
       .filter((d) => !infos.has(d.name))
       .map((d) => ({ name: d.name, reason: skipped.get(d.name) as string })),

@@ -29,7 +29,7 @@ declare const WebAssembly: {
 };
 
 const program = [
-  "`WASM へのコンパイル：値と関数と分岐と遅延と合成とブロック本体と列がモジュールになる`",
+  "`WASM へのコンパイル：値と関数と分岐と遅延と合成とブロック本体と列と構造体と既定値がモジュールになる`",
   "a : 3",
   "b : a + 4",
   "inc : x ? x + 1",
@@ -68,6 +68,16 @@ const program = [
   "sv : total v",
   "fst : [a b] ? a",
   "fv : fst [7 8]",
+  "pt :",
+  "  x : 3",
+  "  y : 4",
+  "px : pt ' x",
+  "py : pt ' y",
+  "gq :",
+  "\t\tx",
+  "\t\ty : x + 1",
+  "\t? x + y",
+  "qa : gq 5",
   "z : 2 < 1",
   "rng : 1 ~ 5",
 ].join("\n");
@@ -88,7 +98,7 @@ for (const n of notices) {
   console.log(`information: line ${n.line}: ${n.reason}`);
 }
 
-const { wasm, compiled, arities, closures, sequences, skipped } = compileProgram(program);
+const { wasm, compiled, arities, closures, sequences, structures, skipped } = compileProgram(program);
 const instance = new WebAssembly.Instance(new WebAssembly.Module(wasm), {});
 console.log(`wasm module: ${wasm.length} bytes`);
 const samples: readonly bigint[] = [5n, 3n, 4n];
@@ -108,11 +118,20 @@ for (const name of compiled) {
     );
     continue;
   }
-  if (name === "total" || name === "fst") {
-    // A sequence mouth holds a record's address;
-    // calling it with a number would read a record
-    // that is not there. Exercised through sv and fv.
-    console.log(`wasm export ${name} : (sequence) => … — see ${name === "total" ? "sv" : "fv"}`);
+  if (structures.includes(name)) {
+    const [at, present] = fn();
+    console.log(
+      `wasm export ${name} : () => ${present === 1 ? `structure at ${at}` : "!_"}`,
+    );
+    continue;
+  }
+  if (name === "total" || name === "fst" || name === "gq") {
+    // A sequence mouth holds a record's address, and
+    // a defaulted function takes (value, flag) pairs;
+    // calling either with plain numbers would read a
+    // record that is not there. Exercised through
+    // sv, fv and qa.
+    console.log(`wasm export ${name} : (… ) => … — see ${name === "total" ? "sv" : name === "fst" ? "fv" : "qa"}`);
     continue;
   }
   if (name === "use") {
