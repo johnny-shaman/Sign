@@ -113,9 +113,18 @@ test("forms outside the subset are refused by name, not answered (V12)", () => {
 
 test("a range is an interval value; == is its data (§3.7)", () => {
   assert.deepEqual(lineValues("1 ~ 5"), ["1 ~ 5"]);
-  assert.deepEqual(lineValues("5 ~ 1"), ["!_"]); // an empty interval
+  assert.deepEqual(lineValues("5 ~ 1"), ["5 ~ 1"]); // the numbers decreasing — not empty
   assert.deepEqual(lineValues("(1 ~ 5) == (1 ~ 5)"), ["1 ~ 5"]);
   assert.deepEqual(lineValues("(1 ~ 5) == (1 ~ 6)"), ["!_"]);
+  assert.deepEqual(lineValues("(5 ~ 1) == (1 ~ 5)"), ["!_"]); // direction is data
+});
+
+test("a range reads as its numbers when gotten (R26)", () => {
+  assert.deepEqual(lineValues("(5 ~ 1) ' 0"), ["5"]);
+  assert.deepEqual(lineValues("(5 ~ 1) ' 1"), ["4"]);
+  assert.deepEqual(lineValues("(1 ~ 3) ' -1"), ["3"]);
+  assert.deepEqual(lineValues("(5 ~ 1) ' 1~"), ["4 3 2 1"]);
+  assert.deepEqual(lineValues("(1 ~ 5) ' [1 ~ 2]"), ["2 3"]);
 });
 
 test("range keys slice a List (R26)", () => {
@@ -125,11 +134,12 @@ test("range keys slice a List (R26)", () => {
   assert.deepEqual(lineValues("[1 2 3] ' [2 ~ 2]"), ["3"]); // a length-1 slice is the element
   assert.deepEqual(lineValues("[1 2 3] ' 5~"), ["!_"]); // an empty slice
   assert.deepEqual(lineValues("[1 2 3] ' [-2 ~ -1]"), ["2 3"]); // negative ends count from the back
+  assert.deepEqual(lineValues("[1 2 3] ' [2 ~ 0]"), ["3 2 1"]); // a descending key walks downward
 });
 
 test("a structure's slice keeps the field names, even at length 1 (R26)", () => {
-  const src = "pt :\n\tx : 3\n\ty : 4\npt ' 1~\npt ' [0 ~ 0]\npt ' 0~";
-  assert.deepEqual(lineValues(src), ["[x : 3 y : 4]", "[y : 4]", "[x : 3]", "[x : 3 y : 4]"]);
+  const src = "pt :\n\tx : 3\n\ty : 4\npt ' 1~\npt ' [0 ~ 0]\npt ' 0~\npt ' [1 ~ 0]";
+  assert.deepEqual(lineValues(src), ["[x : 3 y : 4]", "[y : 4]", "[x : 3]", "[x : 3 y : 4]", "[y : 4 x : 3]"]);
 });
 
 test("a postfix or prefix ~ spreads a sequence into the row (R51)", () => {

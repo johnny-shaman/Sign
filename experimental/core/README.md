@@ -151,11 +151,14 @@ sequences (2 or more values), structures, ranges, and functions.
 - V9: definitions evaluate once, on their own line or when first
   referenced; names resolve innermost-first.
 
-- Ranges: `a ~ b` is an interval value (an empty interval is
-  `!_`); a literal range key of `'` (`k~`, `[a ~ b]`, `~k`) slices
+- Ranges: `a ~ b` is an interval value in either direction
+  (`5 ~ 1` is the numbers decreasing, not an empty interval);
+  a literal range key of `'` (`k~`, `[a ~ b]`, `~k`) slices
   a List or a structure — a structure's slice keeps its field
-  names, an empty slice is `!_`; a `~` against a sequence spreads
-  it into the row (R51). `==` over ranges is their data.
+  names, an empty slice is `!_`, and a descending key walks
+  downward. A range gotten by `'` reads as its numbers. A `~`
+  against a sequence spreads it into the row (R51). `==` over
+  ranges is their data.
 
 Outside this piece, refused by name as `interpret-not-yet` (V12):
 strings and chars, `$`/`@`/`#` semantics, computed keys of `'`,

@@ -10,8 +10,10 @@ import { evaluateProgram, printValue } from "../src/evaluate.js";
 export const PROGRAM = [
   "`範囲の例：区間の値、範囲の鍵、撒く`",
   "1 ~ 5",
+  "5 ~ 1",
   "[1 2 3] ' 1~",
   "[1 2 3] ' [0 ~ 1]",
+  "[1 2 3] ' [2 ~ 0]",
   "pt :",
   "\tx : 3",
   "\ty : 4",

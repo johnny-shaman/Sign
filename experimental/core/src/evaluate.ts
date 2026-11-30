@@ -544,28 +544,51 @@ class Evaluator {
     throw new SignNotYetError(line, "this key of `'` (only literal keys are read here, R26)");
   }
 
+  /** The indices a slice walks: from `from` toward `to` (to the
+   *  end when `to` is undefined), in the direction the positions
+   *  give — a descending range walks downward. */
+  private sliceIndices(length: number, from: number, to: number | undefined, line: number, limit = Number.POSITIVE_INFINITY): number[] {
+    const norm = (p: number): number => (p < 0 ? length + p : p);
+    const start = norm(from);
+    if (start < 0 || start >= length) return [];
+    const end = to === undefined ? length - 1 : norm(to);
+    const step = end >= start ? 1 : -1;
+    const indices: number[] = [];
+    for (let i = start; i >= 0 && i < length; i += step) {
+      indices.push(i);
+      if (indices.length > limit) {
+        throw new SignNotYetError(line, "a slice this large is not materialized in this subset");
+      }
+      if (i === end) break;
+    }
+    return indices;
+  }
+
   /** The slice from..to (inclusive; to undefined = to the end). */
-  private slice(target: Value, from: number, to: number | undefined): Value {
-    const norm = (p: number, length: number): number => (p < 0 ? length + p : p);
-    const span = (length: number): readonly [number, number] | undefined => {
-      const f = Math.max(0, norm(from, length));
-      const t = Math.min(length - 1, to === undefined ? length - 1 : norm(to, length));
-      return f <= t && f < length ? [f, t] : undefined;
-    };
+  private slice(target: Value, from: number, to: number | undefined, line: number): Value {
     if (target.type === "seq") {
-      const s = span(target.items.length);
-      if (s === undefined) return VOID; // an empty slice is !_
-      const items = target.items.slice(s[0], s[1] + 1);
+      const idx = this.sliceIndices(target.items.length, from, to, line);
+      if (idx.length === 0) return VOID; // an empty slice is !_
+      const items = idx.map((i) => target.items[i] as Value);
       return items.length === 1 ? (items[0] as Value) : { type: "seq", items };
     }
     if (target.type === "struct") {
-      const s = span(target.fields.length);
-      if (s === undefined) return VOID;
+      const idx = this.sliceIndices(target.fields.length, from, to, line);
+      if (idx.length === 0) return VOID;
       // A structure's slice keeps the field names, even at length 1 (§3.7).
-      return { type: "struct", fields: target.fields.slice(s[0], s[1] + 1) };
+      return { type: "struct", fields: idx.map((i) => target.fields[i] as readonly [string, Value]) };
     }
-    if (target.type === "int" || target.type === "range") {
-      return span(1) === undefined ? VOID : target; // a scalar reads as length 1
+    if (target.type === "range") {
+      // A range reads as its numbers, in its own direction.
+      const length = Number(target.to >= target.from ? target.to - target.from : target.from - target.to) + 1;
+      const idx = this.sliceIndices(length, from, to, line, 100000);
+      if (idx.length === 0) return VOID;
+      const step = target.to >= target.from ? 1n : -1n;
+      const items = idx.map((i) => ({ type: "int", value: target.from + BigInt(i) * step }) as Value);
+      return items.length === 1 ? (items[0] as Value) : { type: "seq", items };
+    }
+    if (target.type === "int") {
+      return this.sliceIndices(1, from, to, line).length === 0 ? VOID : target; // a scalar reads as length 1
     }
     return VOID;
   }
@@ -576,7 +599,7 @@ class Evaluator {
     if (keyTree.type === "unit") return VOID; // the key `_` (R26)
     const key = this.readKey(keyTree, line);
     if (target.type === "void" || target.type === "fn") return VOID;
-    if (key.kind === "slice") return this.slice(target, key.from, key.to);
+    if (key.kind === "slice") return this.slice(target, key.from, key.to, line);
     const nameKey = key.kind === "name" ? key.name : undefined;
     const index = key.kind === "pos" ? key.at : undefined;
     const at = (length: number): number | undefined => {
@@ -595,6 +618,16 @@ class Evaluator {
       if (nameKey !== undefined) return VOID;
       const i = at(target.items.length);
       return i === undefined ? VOID : (target.items[i] as Value);
+    }
+    if (target.type === "range") {
+      // A range reads as its numbers, in its own direction.
+      if (nameKey !== undefined || index === undefined) return VOID;
+      const length = (target.to >= target.from ? target.to - target.from : target.from - target.to) + 1n;
+      let i = BigInt(index);
+      if (i < 0n) i += length;
+      if (i < 0n || i >= length) return VOID;
+      const step = target.to >= target.from ? 1n : -1n;
+      return { type: "int", value: target.from + i * step };
     }
     // A scalar reads as a List of length 1.
     if (nameKey !== undefined) return VOID;
@@ -683,15 +716,15 @@ class Evaluator {
     }
 
     if (op === "~") {
-      // An interval value (§3.7): both ends Int; an empty interval
-      // (from > to) or a void end is !_.
+      // An interval value (§3.7): both ends Int; the direction is
+      // free — `5 ~ 1` is the numbers decreasing, not an empty
+      // interval. A void end is !_.
       const l = this.eval(left, env, line);
       const r = this.eval(right, env, line);
       if (l.type === "void" || r.type === "void") return VOID;
       if (l.type !== "int" || r.type !== "int") {
         throw new SignNotYetError(line, "a range over non-Int values (V12)");
       }
-      if (l.value > r.value) return VOID;
       return { type: "range", from: l.value, to: r.value };
     }
 
