@@ -12257,6 +12257,15 @@ const unitLeafShow = (x) => {
 	checkPass("D5 g m~ の実体は1段下ろした値", src(["m : 1 2 , 3 4", "g : [~t] ? t ' 0", "g m~"]), "(: g (? [[~t]] (inst [N…] (' t 0))))", null, { at: 1 });
 	checkPass("D5 pk m~ は1段下ろした長さ 4 で bracket-excess", src(["m : 1 2 , 3 4", "pk : [a b c] ? a", "pk m~"]), "(: pk (? [[a b c]] (inst [N…] a)))", null, { at: 1, severities: ["information/bracket-excess"] });
 }
+{
+	// 片2-4 D6（R116）：`#` は場所に書き、演算子の答えは場所でない（主の Claude の表 [2026-11-29 09:51:21 UTC d4d78e65] に U〔答え〕[2026-11-29 10:13:40 UTC d4d78e65]
+	// 「1 そこは合ってるの。」）。場所か否かは値の段が実引数で見るので、読む段の木は R116 の見本のまま（場所の印は持たない）。値は interpret.test.js の D6 の釘。
+	const WR = "wr : [~q] ? q # 7";
+	checkPass("D6 wr a の木", src(["a : 3", WR, "wr a"]), "(apply wr a)", null);
+	checkPass("D6 wr (a + 0) の木", src(["a : 3", WR, "wr (a + 0)"]), "(apply wr [a + 0])", null);
+	checkPass("D6 wr 3 の木", src([WR, "wr 3"]), "(apply wr 3)", null);
+	checkPass("D6 wr m~ の木", src(["m : 1 2 , 3 4", WR, "wr m~"]), "(apply wr m~)", null);
+}
 
 console.log(`\n${passed}/${total} passed`);
 process.exit(passed === total ? 0 : 1);
