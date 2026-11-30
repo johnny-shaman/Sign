@@ -22,14 +22,17 @@ declare const WebAssembly: {
 };
 
 const program = [
-  "`WASM へのコンパイル：Int の定義だけがモジュールになる`",
+  "`WASM へのコンパイル：値と関数がモジュールになる`",
   "a : 3",
   "b : a + 4",
   "c : b * 2 - 1",
   "d : 7 / 2",
   "m : 100 % 30",
   "inc : x ? x + 1",
-  "g : inc 5",
+  "add : m n ? m + n",
+  "go : x ? add (inc x) 10",
+  "g5 : go 5",
+  "plus1 : add 1",
   "rng : 1 ~ 5",
 ].join("\n");
 
@@ -49,12 +52,15 @@ for (const n of notices) {
   console.log(`information: line ${n.line}: ${n.reason}`);
 }
 
-const { wasm, compiled, skipped } = compileProgram(program);
+const { wasm, compiled, arities, skipped } = compileProgram(program);
 const instance = new WebAssembly.Instance(new WebAssembly.Module(wasm), {});
 console.log(`wasm module: ${wasm.length} bytes`);
+const samples: readonly bigint[] = [5n, 3n, 4n];
 for (const name of compiled) {
-  const fn = instance.exports[name] as () => bigint;
-  console.log(`wasm export ${name} : () => ${fn().toString()}`);
+  const arity = arities[name] as number;
+  const fn = instance.exports[name] as (...args: bigint[]) => bigint;
+  const args = samples.slice(0, arity);
+  console.log(`wasm export ${name} : (${args.join(" ")}) => ${fn(...args).toString()}`);
 }
 for (const s of skipped) {
   console.log(`wasm skipped ${s.name} : ${s.reason}`);

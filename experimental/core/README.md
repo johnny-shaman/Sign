@@ -450,29 +450,38 @@ listed after the definitions under their own comment
 line, and the definitions are re-derived with the
 inputs in hand.
 
-## Compiler seed (`src/compile.ts`) — WebAssembly
+## Compiler (`src/compile.ts`) — WebAssembly
 
-The first step of the compiler stage, aimed at WASM
-(the user's choice, 2026-11-30; QEMU later). The type
-file is the contract: a definition built from Int
-literals, `+ - * / %`, and names of other such
-definitions becomes a WebAssembly function `() -> i64`
-exported under its name, and running it gives the same
-value as the interpreter (division and remainder are
-the truncating `i64.div_s` / `i64.rem_s`, as in the
-value stage). The module is encoded directly — magic,
-type, function, export and code sections — with no
-assembler dependency. Everything outside the slice is
-listed in `skipped` with its reason, never guessed
-at: the compiler's form of not-yet. Functions,
-sequences, structures, addresses and `#` writes are
-later pieces; an address will meet the linear memory,
-and the act of a write belongs to the compiler stage,
-as its answer is V12 in the spec. One known divergence
-of this slice: WASM i64 arithmetic wraps on overflow,
-where the value stage answers `!_` with an
-int-overflow notice — wrap (C's way) or pay for checks
-is a compiler-stage decision, not taken here.
+The compiler stage, aimed first at WASM (the user's
+choice, 2026-11-30; QEMU later). Two pieces so far.
+Values: a definition built from Int literals,
+`+ - * / %`, and names of other compiled definitions
+becomes a WebAssembly function `() -> i64` exported
+under its name. Functions: a plain lambda whose body
+is built from its parameters, Int literals,
+`+ - * / %`, compiled value names, and full
+applications of compiled functions becomes a function
+`(i64, ...) -> i64` — one i64 parameter per mouth,
+because the operations the parameter flows into
+determine it; parameters shadow definitions, and a
+definition may call itself. Running the exports gives
+the same values as the interpreter (division and
+remainder are the truncating `i64.div_s` /
+`i64.rem_s`, as in the value stage). The module is
+encoded directly — one type per arity, function,
+export and code sections — with no assembler
+dependency. Everything outside the slice is listed
+in `skipped` with its reason, never guessed at: the
+compiler's form of not-yet. Partial application and
+functions as values wait for a closure piece;
+sequences, structures, addresses and `#` writes for
+theirs (an address will meet the linear memory, and
+the act of a write belongs to the compiler stage, as
+its answer is V12 in the spec). One known divergence:
+WASM i64 arithmetic wraps on overflow, where the
+value stage answers `!_` with an int-overflow notice
+— wrap (C's way) or pay for checks is a
+compiler-stage decision, not taken here.
 
 ## Run
 

@@ -1,32 +1,49 @@
 /**
- * The compiler seed: Sign -> WebAssembly, for the slice
- * whose types are already determined.
+ * The compiler: Sign -> WebAssembly, for the slice whose
+ * types are determined by the operations in it.
  *
- * The type file is the contract. A definition whose
- * derived type is Int, built from Int literals, the
- * arithmetic operators `+ - * / %`, and names of other
- * such definitions, becomes a WebAssembly function
- * `() -> i64` exported under its name; evaluating it in
- * the module gives the same value the interpreter gives.
+ * Two pieces so far:
+ *
+ * 1. Values. A definition built from Int literals, the
+ *    arithmetic operators `+ - * / %`, and names of other
+ *    compiled definitions becomes a WebAssembly function
+ *    `() -> i64` exported under its name.
+ *
+ * 2. Functions. A plain lambda whose body is built from
+ *    its parameters, Int literals, `+ - * / %`, compiled
+ *    value names, and full applications of compiled
+ *    functions becomes a WebAssembly function
+ *    `(i64, ...) -> i64` — one i64 parameter per mouth.
+ *    A parameter is an i64 because the operations it
+ *    flows into determine it; that is the language's own
+ *    premise, and the compiler takes the operations as
+ *    the contract. Parameters shadow definitions, as in
+ *    the value stage. A definition may call itself; with
+ *    no branch piece yet, whether it returns is the
+ *    program's business, exactly as in the value stage.
+ *
  * Division and remainder are the truncating ones, as in
  * the value stage (i64.div_s / i64.rem_s).
  *
  * Everything outside the slice is not guessed at: it is
  * listed in `skipped` with its reason, the compiler's
- * form of the interpreter's not-yet. Functions, sequences,
- * structures, addresses and writes belong to later pieces
- * (addresses will meet the linear memory; a `#` write is
- * the compiler stage's act, as its answer is V12 in the
- * spec). One known divergence of this slice: WASM i64
- * arithmetic wraps on overflow, where the value stage
- * answers `!_` with an int-overflow notice — whether the
- * compiled stage wraps (C's way) or pays for checks is a
- * decision for the compiler stage, not taken here.
+ * form of the interpreter's not-yet. Partial application
+ * and functions as values wait for a closure piece;
+ * composition, patterns and defaults for theirs.
+ * Sequences, structures, addresses and writes belong to
+ * later pieces still (addresses will meet the linear
+ * memory; a `#` write is the compiler stage's act, as
+ * its answer is V12 in the spec). One known divergence:
+ * WASM i64 arithmetic wraps on overflow, where the
+ * value stage answers `!_` with an int-overflow notice
+ * — whether the compiled stage wraps (C's way) or pays
+ * for checks is a decision for the compiler stage, not
+ * taken here.
  *
  * The module is encoded directly, with no assembler
- * dependency: magic, a type section (one type,
- * `() -> i64`), a function section, an export section
- * and a code section.
+ * dependency: a type section (one type per arity,
+ * `(i64^k) -> i64`), a function section, an export
+ * section and a code section.
  */
 
 import { readProgram } from "./syntax.js";
@@ -40,6 +57,9 @@ export interface SkippedDef {
 export interface CompileResult {
   readonly wasm: Uint8Array;
   readonly compiled: readonly string[];
+  /** The mouth count of each compiled definition (0 for
+   *  a value), by name. */
+  readonly arities: Readonly<Record<string, number>>;
   readonly skipped: readonly SkippedDef[];
 }
 
@@ -94,94 +114,192 @@ const BINOP: ReadonlyMap<string, number> = new Map([
   ["%", 0x81], // i64.rem_s
 ]);
 
+/** The checking environment: the parameter names in
+ *  scope (they shadow definitions), and the arity of
+ *  every definition currently taken as compiled. */
+interface CheckEnv {
+  readonly params: ReadonlySet<string>;
+  readonly defs: ReadonlyMap<string, number>;
+}
+
+/** Flatten an application spine: the head and its
+ *  arguments, in written order. */
+function spine(tree: Tree): { head: Tree; args: Tree[] } {
+  const args: Tree[] = [];
+  let head = tree;
+  while (head.type === "apply") {
+    args.unshift(head.arg);
+    head = head.fn;
+  }
+  return { head, args };
+}
+
 /** The slice's reason a tree is not compilable, or
- *  undefined when it is: Int literals, `+ - * / %` over
- *  them, names, brackets, and a leading `-`. */
-function sliceReason(tree: Tree, names: ReadonlySet<string>): string | undefined {
+ *  undefined when it is. */
+function sliceReason(tree: Tree, env: CheckEnv): string | undefined {
   switch (tree.type) {
     case "literal": {
       if (!/^-?[0-9]+$/.test(tree.text)) return "not an Int literal";
       const v = BigInt(tree.text);
       return v < I64_MIN || v > I64_MAX ? "an Int literal outside the i64 range" : undefined;
     }
-    case "name":
-      return names.has(tree.text) ? undefined : "a name outside the compiled slice";
+    case "name": {
+      if (env.params.has(tree.text)) return undefined;
+      const arity = env.defs.get(tree.text);
+      if (arity === undefined) return "a name outside the compiled slice";
+      return arity === 0 ? undefined : "a function used as a value (a later piece)";
+    }
     case "bracket":
-      return sliceReason(tree.inner, names);
+      return sliceReason(tree.inner, env);
     case "marked":
       return tree.marks.length === 1 && tree.marks[0] === "-"
-        ? sliceReason(tree.core, names)
+        ? sliceReason(tree.core, env)
         : "a marked form outside the slice";
     case "infix": {
       if (!BINOP.has(tree.op)) return `the operator ${tree.op} is outside the slice`;
-      return sliceReason(tree.left, names) ?? sliceReason(tree.right, names);
+      return sliceReason(tree.left, env) ?? sliceReason(tree.right, env);
     }
+    case "apply": {
+      const { head, args } = spine(tree);
+      if (head.type !== "name") return "an inline function applied (a later piece)";
+      if (env.params.has(head.text)) return "applying a parameter, a function input (a later piece)";
+      const arity = env.defs.get(head.text);
+      if (arity === undefined) return "a name outside the compiled slice";
+      if (arity === 0) return "applying a value";
+      if (args.length < arity) return "partial application (a later piece)";
+      if (args.length > arity) return "more arguments than the function takes";
+      for (const arg of args) {
+        const reason = sliceReason(arg, env);
+        if (reason !== undefined) return reason;
+      }
+      return undefined;
+    }
+    case "lambda":
+      return "a function used as a value (a later piece)";
+    case "construct":
+      return "a construct (a later piece)";
+    case "compose":
+      return "a composition (a later piece)";
+    case "product":
+      return "a product (a later piece)";
     default:
       return "a form outside the slice";
   }
 }
 
+/** A definition's own shape: its parameter names when it
+ *  is a plain lambda (no pattern seat, no parameter
+ *  block), or undefined for a value definition; and the
+ *  reason it can never be in the slice, if any. */
+function defShape(tree: Tree): { params: readonly string[] | undefined; reason?: string } {
+  if (tree.type !== "lambda") return { params: undefined };
+  if (tree.pattern !== undefined) return { params: undefined, reason: "a pattern seat (a later piece)" };
+  if (tree.rows !== undefined) return { params: undefined, reason: "a parameter block (a later piece)" };
+  return { params: tree.params };
+}
+
+interface EmitEnv {
+  readonly params: ReadonlyMap<string, number>;
+  readonly index: ReadonlyMap<string, number>;
+}
+
 /** Emit the instructions computing a tree's i64 value. */
-function emit(tree: Tree, index: ReadonlyMap<string, number>, out: number[]): void {
+function emit(tree: Tree, env: EmitEnv, out: number[]): void {
   switch (tree.type) {
     case "literal":
       out.push(0x42, ...sleb(BigInt(tree.text))); // i64.const
       return;
-    case "name":
-      out.push(0x10, ...uleb(index.get(tree.text) as number)); // call
+    case "name": {
+      const local = env.params.get(tree.text);
+      if (local !== undefined) {
+        out.push(0x20, ...uleb(local)); // local.get
+        return;
+      }
+      out.push(0x10, ...uleb(env.index.get(tree.text) as number)); // call
       return;
+    }
     case "bracket":
-      emit(tree.inner, index, out);
+      emit(tree.inner, env, out);
       return;
     case "marked": // a leading `-`: 0 - core
       out.push(0x42, 0x00);
-      emit(tree.core, index, out);
+      emit(tree.core, env, out);
       out.push(0x7d); // i64.sub
       return;
     case "infix":
-      emit(tree.left, index, out);
-      emit(tree.right, index, out);
+      emit(tree.left, env, out);
+      emit(tree.right, env, out);
       out.push(BINOP.get(tree.op) as number);
       return;
+    case "apply": {
+      const { head, args } = spine(tree);
+      for (const arg of args) emit(arg, env, out);
+      out.push(0x10, ...uleb(env.index.get((head as { text: string }).text) as number)); // call
+      return;
+    }
     default:
       throw new Error("emit called outside the slice");
   }
 }
 
 /** Compile a Sign source to a WebAssembly module, for
- *  the Int-valued slice. Definitions outside the slice
- *  are listed in `skipped`, never guessed at. */
+ *  the slice the operations determine. Definitions
+ *  outside the slice are listed in `skipped`, never
+ *  guessed at. */
 export function compileProgram(source: string): CompileResult {
   const { rows } = readProgram(source);
   const defs = rows.filter((r) => r.type === "define");
 
   // The slice, as a fixed point over names: a definition
-  // is in when its tree is in and every name it uses is in.
+  // is in when its own shape is in and everything it
+  // uses is in.
   const skipped = new Map<string, string>();
-  let inSlice = new Set<string>();
+  let inSlice = new Map<string, number>(); // name -> arity
   for (const d of defs) {
-    const reason = sliceReason(d.tree, new Set(defs.map((x) => x.name)));
-    if (reason !== undefined) skipped.set(d.name, reason);
-    else inSlice.add(d.name);
+    const shape = defShape(d.tree);
+    if (shape.reason !== undefined) skipped.set(d.name, shape.reason);
+    else inSlice.set(d.name, shape.params?.length ?? 0);
   }
   for (let changed = true; changed; ) {
     changed = false;
-    for (const name of [...inSlice]) {
+    for (const [name, arity] of [...inSlice]) {
       const d = defs.find((x) => x.name === name) as (typeof defs)[number];
-      const reason = sliceReason(d.tree, inSlice);
+      const shape = defShape(d.tree);
+      const params = new Set(shape.params ?? []);
+      const body = d.tree.type === "lambda" ? d.tree.body : d.tree;
+      const reason =
+        body.type === "block"
+          ? "a block body (a later piece)"
+          : sliceReason(body, { params, defs: inSlice });
       if (reason !== undefined) {
         inSlice.delete(name);
         skipped.set(name, reason);
         changed = true;
       }
+      void arity;
     }
   }
 
   const compiled = defs.filter((d) => inSlice.has(d.name));
   const index = new Map(compiled.map((d, i) => [d.name, i] as const));
+  const arities: Record<string, number> = {};
+  for (const d of compiled) arities[d.name] = inSlice.get(d.name) as number;
+  const maxArity = Math.max(0, ...Object.values(arities));
 
-  const types = section(1, vec([[0x60, 0x00, 0x01, 0x7e]])); // () -> i64
-  const funcs = section(3, vec(compiled.map(() => [0x00])));
+  // One type per arity: (i64^k) -> i64; type k is arity k.
+  const types = section(
+    1,
+    vec(
+      Array.from({ length: maxArity + 1 }, (_, k) => [
+        0x60,
+        ...uleb(k),
+        ...Array(k).fill(0x7e),
+        0x01,
+        0x7e,
+      ]),
+    ),
+  );
+  const funcs = section(3, vec(compiled.map((d) => uleb(inSlice.get(d.name) as number))));
   const exportsSection = section(
     7,
     vec(compiled.map((d, i) => [...nameBytes(d.name), 0x00, ...uleb(i)])),
@@ -190,8 +308,11 @@ export function compileProgram(source: string): CompileResult {
     10,
     vec(
       compiled.map((d) => {
+        const shape = defShape(d.tree);
+        const params = new Map((shape.params ?? []).map((p, i) => [p, i] as const));
+        const bodyTree = d.tree.type === "lambda" ? (d.tree.body as Tree) : d.tree;
         const body: number[] = [];
-        emit(d.tree, index, body);
+        emit(bodyTree, { params, index }, body);
         body.push(0x0b); // end
         return [...uleb(body.length + 1), 0x00, ...body]; // size, no locals, body
       }),
@@ -204,6 +325,7 @@ export function compileProgram(source: string): CompileResult {
   return {
     wasm,
     compiled: compiled.map((d) => d.name),
+    arities,
     skipped: defs
       .filter((d) => !inSlice.has(d.name))
       .map((d) => ({ name: d.name, reason: skipped.get(d.name) as string })),
