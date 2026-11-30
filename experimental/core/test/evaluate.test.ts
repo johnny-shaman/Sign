@@ -529,3 +529,26 @@ test("V7: a value on the left of | means the right is not read at all", () => {
   assert.deepEqual(r.values.map((v) => printValue(v.value as never)), ["5"]);
   assert.deepEqual(r.notices, []); // no zero-division: the right never ran
 });
+
+test("!= is the negation of the tier-13 =, !== of == (V6 by one step)", () => {
+  assert.deepEqual(lineValues("3 != 4"), ["3"]);
+  assert.deepEqual(lineValues("3 != 3"), ["!_"]);
+  assert.deepEqual(lineValues("3 !== 4"), ["3"]);
+  assert.deepEqual(lineValues("[1 2] !== [1 3]"), ["1 2"]);
+  assert.deepEqual(lineValues("[1 2] !== [1 2]"), ["!_"]);
+  assert.deepEqual(lineValues("1.5 != 1.5"), ["!_"]);
+  assert.deepEqual(lineValues("1 != 1.0"), ["!_"]); // = is by value across the number family
+  assert.deepEqual(lineValues("(3 < 2) != 4"), ["!_"]); // a !_ operand absorbs
+  const addrs = evaluateProgram("inc : x ? x + 1\ndbl : x ? x * 2\n$inc !== $dbl\n$inc !== $inc");
+  assert.deepEqual(addrs.values.map((v) => printValue(v.value as never)), ["<function>", "<function>", "$#6cbeba", "!_"]);
+});
+
+test("the negations and shifts are plain two-argument point-free forms, not folds (R32)", () => {
+  assert.deepEqual(lineValues("[!=] 3 4"), ["3"]);
+  assert.deepEqual(lineValues("[!=] 3 3"), ["!_"]);
+  assert.deepEqual(lineValues("[!==] [1 2] [1 3]"), ["1 2"]);
+  assert.deepEqual(lineValues("[!=] 3 4 99"), ["3 99"]); // surplus stacks
+  assert.deepEqual(lineValues("[<<] 3 4"), ["48"]);
+  assert.deepEqual(lineValues("[>>] 64 4"), ["4"]);
+  assert.deepEqual(lineValues("[!= 3] 4"), ["4"]);
+});

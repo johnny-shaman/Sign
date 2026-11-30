@@ -279,9 +279,18 @@ chars, and functions.
   the remaining V10 corners, the wheels being V12 in the
   spec itself.)
 
+- The negations: `!=` denies the tier-13 `=` (by value
+  across the number family, so `1 != 1.0` is `!_`), `!==`
+  denies `==` (the data itself, addresses by tree
+  identity). A `!_` operand absorbs both. As point-free
+  forms they do not fold (R32): `[!=]` is a plain
+  two-argument function, like the shifts `[<<]` / `[>>]`
+  (whose reader arity is now also two, as the spec's
+  non-folding list requires).
+
 Outside this piece, refused by name as `interpret-not-yet` (V12):
 computed keys of `'`,
-`!=`/`!==`, literal addresses and `#` places. Runnable tours are in
+literal addresses and `#` places. Runnable tours are in
 `examples/demo-values.ts` and `examples/demo-bodies.ts`.
 
 ## Run

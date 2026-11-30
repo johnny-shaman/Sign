@@ -347,6 +347,11 @@ const OP_NAME: Readonly<Record<string, string>> = {
 const RIGHT_ASSOC = new Set([":", "?", ",", "^", "@"]);
 /** The tier-12 range family: `~` and its stepped progressions. */
 export const RANGE_FAMILY = new Set(["~", "~+", "~-", "~*", "~/", "~^"]);
+
+/** Point-free operators that do not fold (R32): they read as
+ *  plain two-argument functions — the range family, the
+ *  shifts, the gets, the negations, and the place `#`. */
+export const PLAIN_TWO_ARG = new Set(["<<", ">>", "'", "@", "!=", "!==", "#"]);
 const ALL_INFIX = [...INFIX_BY_TIER.flat()].sort((a, b) => b.length - a.length);
 const PREFIX_MARKS = ["###", "##", "#", "!!", "!", "~", "$", "@", "-"];
 const POSTFIX_MARKS = ["!", "~", "@"];
@@ -621,9 +626,10 @@ function kindOf(tree: Tree, defs: ReadonlyMap<string, { tree: Tree; kind: Kind }
 function arityOf(tree: Tree, defs: ReadonlyMap<string, { tree: Tree; kind: Kind }>): number {
   if (tree.type === "lambda") return tree.rows !== undefined ? tree.rows.length : tree.params.length;
   if (tree.type === "pointfree") {
-    // The range family as a point-free is a plain two-argument
-    // function (R32); other point-free forms count as 1 here.
-    return RANGE_FAMILY.has(tree.op) ? 2 - tree.args.length : 1;
+    // The range family and the other non-folding two-argument
+    // operators read as plain two-argument functions (R32);
+    // other point-free forms count as 1 here.
+    return RANGE_FAMILY.has(tree.op) || PLAIN_TWO_ARG.has(tree.op) ? 2 - tree.args.length : 1;
   }
   if (tree.type === "unit") return 1;
   if (tree.type === "bracket") return arityOf(tree.inner, defs);
