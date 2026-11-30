@@ -15,13 +15,21 @@ declare const WebAssembly: {
   ) => { readonly exports: Record<string, unknown> };
 };
 
+type Exported = (...args: bigint[]) => [bigint, number];
+
 function runWasm(source: string): {
-  exports: Record<string, (() => bigint) | undefined>;
+  exports: Record<string, Exported | undefined>;
   skipped: readonly { name: string }[];
 } {
   const { wasm, skipped } = compileProgram(source);
   const instance = new WebAssembly.Instance(new WebAssembly.Module(wasm), {});
-  return { exports: instance.exports as Record<string, (() => bigint) | undefined>, skipped };
+  return { exports: instance.exports as Record<string, Exported | undefined>, skipped };
+}
+
+/** A compiled result read as the value stage reads it:
+ *  the number, or undefined for `!_`. */
+function val(r: [bigint, number]): bigint | undefined {
+  return r[1] === 1 ? r[0] : undefined;
 }
 
 test("compiler seed: Int definitions become WASM functions with the interpreter's values", () => {
@@ -42,10 +50,10 @@ test("compiler seed: Int definitions become WASM functions with the interpreter'
     assert.equal(typeof fn, "function");
     const value = byName.get(name)?.value;
     if (value === undefined) throw new Error(`no interpreter value for ${name}`);
-    assert.equal((fn as () => bigint)().toString(), printValue(value));
+    assert.equal(val((fn as Exported)())?.toString(), printValue(value));
   }
-  assert.equal(exports["d"]?.(), 3n);
-  assert.equal(exports["e"]?.(), -3n);
+  assert.equal(val((exports["d"] as Exported)()), 3n);
+  assert.equal(val((exports["e"] as Exported)()), -3n);
 });
 
 test("compiler seed: what is outside the slice is listed, never guessed", () => {
@@ -75,10 +83,10 @@ test("compiler functions: plain lambdas become WASM functions, and values may us
     "g5 : go 5",
   ].join("\n");
   const { exports } = runWasm(src);
-  assert.equal((exports["inc"] as (a: bigint) => bigint)?.(5n), 6n);
-  assert.equal((exports["add"] as (a: bigint, b: bigint) => bigint)?.(3n, 4n), 7n);
-  assert.equal((exports["go"] as (a: bigint) => bigint)?.(5n), 16n);
-  assert.equal((exports["g5"] as () => bigint)?.(), 16n);
+  assert.equal(val((exports["inc"] as Exported)(5n)), 6n);
+  assert.equal(val((exports["add"] as Exported)(3n, 4n)), 7n);
+  assert.equal(val((exports["go"] as Exported)(5n)), 16n);
+  assert.equal(val((exports["g5"] as Exported)()), 16n);
   const { arities } = compileProgram(src);
   assert.deepEqual(arities, { inc: 1, add: 2, go: 1, g5: 0 });
 });
@@ -86,8 +94,8 @@ test("compiler functions: plain lambdas become WASM functions, and values may us
 test("compiler functions: parameters shadow definitions", () => {
   const src = ["a : 100", "f : a ? a + 1", "r : f 1"].join("\n");
   const { exports } = runWasm(src);
-  assert.equal((exports["f"] as (a: bigint) => bigint)?.(1n), 2n);
-  assert.equal((exports["r"] as () => bigint)?.(), 2n);
+  assert.equal(val((exports["f"] as Exported)(1n)), 2n);
+  assert.equal(val((exports["r"] as Exported)()), 2n);
 });
 
 test("compiler functions: partial application and functions as values wait for the closure piece", () => {
@@ -102,7 +110,56 @@ test("compiler functions: partial application and functions as values wait for t
   assert.match(skipped[2]?.reason ?? "", /function used as a value/);
 });
 
-test("compiler functions: a self-call compiles (whether it returns is the program's business)", () => {
-  const { compiled } = compileProgram("sum : n ? sum (n - 1)");
-  assert.deepEqual(compiled, ["sum"]);
+test("compiler branches: comparisons, &, | and ; carry !_ as a present flag", () => {
+  const src = [
+    "pick : (3 < 5 & 42) | 7", // the branch idiom: 42
+    "pick2 : (5 < 3 & 42) | 7", // the other side: 7
+    "z : 2 < 1", // a failed comparison is !_
+    "w : z + 10", // !_ is the unit of arithmetic: 10
+    "xo : 5 ; 6", // xor with two values: !_
+    "xo2 : (2 < 1) ; 6", // xor with one: 6
+    "ch : 1 < 2 < 3", // a three-term chain gives the middle: 2
+    "ch2 : 1 < 2 < 2", // a failing chain: !_
+    "dv : 10 / 0", // division by zero: !_ (WASM would trap)
+    "dv2 : dv + 1", // and the unit law again: 1
+    "eq : 4 = 4", // the witness is the left: 4
+    "ne : 4 != 4", // !_
+  ].join("\n");
+  const { exports } = runWasm(src);
+  const { values } = evaluateProgram(src);
+  const byName = new Map(values.map((v) => [v.text.split(" :")[0] as string, v]));
+  for (const name of ["pick", "pick2", "z", "w", "xo", "xo2", "ch", "ch2", "dv", "dv2", "eq", "ne"]) {
+    const got = val((exports[name] as Exported)());
+    const row = byName.get(name);
+    // The interpreter's row carries the void value
+    // itself; it prints as !_ .
+    const expected =
+      row?.value !== undefined && printValue(row.value) !== "!_" ? printValue(row.value) : undefined;
+    assert.equal(got?.toString(), expected, name);
+  }
+});
+
+test("compiler branches: recursion written with & and | really terminates", () => {
+  const src = [
+    "sum : n ? (n < 1 & 0) | n + sum (n - 1)",
+    "fib : n ? (n < 2 & n) | fib (n - 1) + fib (n - 2)",
+    "s5 : sum 5",
+    "f10 : fib 10",
+  ].join("\n");
+  const { exports } = runWasm(src);
+  assert.equal(val((exports["sum"] as Exported)(5n)), 15n);
+  assert.equal(val((exports["fib"] as Exported)(10n)), 55n);
+  assert.equal(val((exports["s5"] as Exported)()), 15n);
+  assert.equal(val((exports["f10"] as Exported)()), 55n);
+});
+
+test("compiler branches: a !_ argument stops the application", () => {
+  const src = ["inc : x ? x + 1", "q : inc (2 < 1)", "r : q + 1"].join("\n");
+  const { exports } = runWasm(src);
+  // The compiled rule: a !_ at a mouth stops the
+  // application and the answer is !_ (the value stage
+  // keeps a partial application there instead — the
+  // closure piece's; at an Int site it drops to !_).
+  assert.equal(val((exports["q"] as Exported)()), undefined);
+  assert.equal(val((exports["r"] as Exported)()), 1n);
 });
