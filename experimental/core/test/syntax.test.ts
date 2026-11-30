@@ -197,3 +197,9 @@ test("the range family reads at tier 12, and a following ~ caps it", () => {
   assert.equal(onlyTree("[1 ~+ 2]"), "[(range_arithmetic 1 2)]");
   assert.equal(onlyTree("[~+] 1 2"), "(apply (apply [~+] 1) 2)"); // nested applies, as everywhere in this reader
 });
+
+test("a leading @ is a function term: @f x applies (R78)", () => {
+  const { definitions, lines } = readProgram("inc : x ? x + 1\nuse : f x ? @f x\n@$inc 5");
+  assert.equal(printTree((definitions.get("use") as unknown as { tree: never }).tree), "(? [f x] (apply @f x))");
+  assert.equal(printTree(lines[0]?.tree as never), "(apply @$inc 5)");
+});

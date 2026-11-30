@@ -45,7 +45,7 @@
  * trampolining (a plain nesting limit stands in, V10).
  */
 
-import { readProgram, RANGE_FAMILY, type BlockBody, type PatternElem, type Tree } from "./syntax.js";
+import { printBody, readProgram, RANGE_FAMILY, type BlockBody, type PatternElem, type Tree } from "./syntax.js";
 
 /** A form this piece of the value stage does not hold yet (V12). */
 export class SignNotYetError extends Error {
@@ -63,6 +63,7 @@ export type Value =
   | { readonly type: "int"; readonly value: bigint }
   | { readonly type: "char"; readonly code: number }
   | { readonly type: "str"; readonly text: string }
+  | { readonly type: "addr"; readonly target: Value; readonly key: string }
   | { readonly type: "void" }
   | { readonly type: "seq"; readonly items: readonly Value[] }
   | { readonly type: "struct"; readonly fields: readonly (readonly [string, Value])[] }
@@ -85,6 +86,16 @@ export interface RangeValue {
 
 function mkRange(start: bigint, op: string, param: bigint, end?: bigint): RangeValue {
   return end === undefined ? { type: "range", start, op, param } : { type: "range", start, op, param, end };
+}
+
+/** A short display hash of an identity key (6 hex digits). */
+function shortHash(key: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < key.length; i += 1) {
+    h ^= key.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, "0").slice(0, 6);
 }
 
 /** Lexicographic order of two texts by code point: -1, 0 or 1. */
@@ -197,6 +208,8 @@ export function printValue(value: Value): string {
       return `\\${String.fromCodePoint(value.code)}`;
     case "str":
       return `\`${value.text}\``;
+    case "addr":
+      return `$#${shortHash(value.key)}`;
     case "void":
       return "!_";
     case "seq":
@@ -224,7 +237,7 @@ interface Env {
 
 export interface Notice {
   readonly line: number;
-  readonly reason: "zero-division" | "int-overflow" | "no-operation" | "resource-depth" | "name-cycle";
+  readonly reason: "zero-division" | "int-overflow" | "no-operation" | "resource-depth" | "name-cycle" | "dollar-non-function";
 }
 
 export interface LineValue {
@@ -597,7 +610,31 @@ class Evaluator {
       if (chars.length === 1) return chars[0] as Value;
       return { type: "seq", items: chars };
     }
-    throw new SignNotYetError(line, `marks ${marks} ($, @, ! … are V12)`);
+    if (tree.marks[0] === "$") {
+      // The address of a function (R49/R99): `$` on the passing
+      // side turns a function into a value that can travel.
+      // On an address it is the same address (μ); on anything
+      // else it is !_ with a notice — no address is made.
+      const inner = tree.marks.length === 1
+        ? this.eval(tree.core, env, line)
+        : this.eval({ ...tree, marks: tree.marks.slice(1) }, env, line);
+      if (inner.type === "fn") return { type: "addr", target: inner, key: this.valueKey(inner, new Set()) };
+      if (inner.type === "addr") return inner; // $$inc is $inc (μ)
+      this.notice(line, "dollar-non-function");
+      return VOID;
+    }
+    if (tree.marks[0] === "@") {
+      // `@` lowers an address back to the function it points at.
+      // The remaining marks (a written `$` under the `@`) are read
+      // first, so `@$inc` works as written.
+      const inner = tree.marks.length === 1
+        ? this.eval(tree.core, env, line)
+        : this.eval({ ...tree, marks: tree.marks.slice(1) }, env, line);
+      if (inner.type === "addr") return inner.target;
+      if (inner.type === "void") return VOID; // @_ of a !_ -known thing is !_ (R78)
+      throw new SignNotYetError(line, "@ of a value that is not an address");
+    }
+    throw new SignNotYetError(line, `marks ${marks} (!, !! … are V12)`);
   }
 
   /**
@@ -969,6 +1006,11 @@ class Evaluator {
       return this.rangeInfix(op, l, r, line);
     }
 
+    if (op === "@") {
+      // The mirror of the projection (R26): `k @ x` is `x ' k`.
+      return this.evalGet({ type: "infix", op: "'", opName: "get_prop", left: right, right: left }, env, line);
+    }
+
     throw new SignNotYetError(line, `operator ${op} (bit operators, !=, !== … are V12)`);
   }
 
@@ -1007,8 +1049,65 @@ class Evaluator {
     if (a.type === "range" && b.type === "range") {
       return a.start === b.start && a.op === b.op && a.param === b.param && a.end === b.end;
     }
-    if (a.type === "fn" && b.type === "fn") return a === b;
+    if (a.type === "addr" && b.type === "addr") return a.key === b.key; // tree identity (R62)
+    if (a.type === "fn" && b.type === "fn") {
+      // Functions compare by the identity of their tree (R62),
+      // not by which closure object happens to hold them.
+      return a === b || this.valueKey(a, new Set()) === this.valueKey(b, new Set());
+    }
     return false;
+  }
+
+  /**
+   * The identity key of a value (R62): for a function, a canonical
+   * reading of its tree — body, bound arguments, and the values
+   * its environment captures. Two functions with the same key are
+   * the same tree. (The full R62 minimization of cycles is
+   * approximated: a cycle back to a function already being read
+   * is written as one placeholder.)
+   */
+  private valueKey(value: Value, seen: Set<object>): string {
+    switch (value.type) {
+      case "int": return `#${value.value}`;
+      case "char": return `\\${value.code}`;
+      case "str": return `\`${value.text}\``;
+      case "void": return "!_";
+      case "seq": return `[${value.items.map((item) => this.valueKey(item, seen)).join(" ")}]`;
+      case "struct": return `[${value.fields.map(([n, v]) => `${n}:${this.valueKey(v, seen)}`).join(" ")}]`;
+      case "range": return printValue(value);
+      case "addr": return `$${this.valueKey(value.target, seen)}`;
+      case "fn": return this.fnKey(value.fn, seen);
+    }
+  }
+
+  private fnKey(f: FnValue, seen: Set<object>): string {
+    if (seen.has(f)) return "cycle";
+    seen.add(f);
+    switch (f.kind) {
+      case "identity": return "id";
+      case "lambda": {
+        const head = f.pattern !== undefined ? JSON.stringify(f.pattern) : f.params.join(" ");
+        const bound = f.bound.map((v) => this.valueKey(v, seen)).join(" ");
+        return `lambda(${head})[${bound}]${this.envKey(f.env, seen)}{${printBody(f.body)}}`;
+      }
+      case "pointfree":
+        return `pf(${f.op},${f.fixed === undefined ? "" : this.valueKey(f.fixed, seen)},${f.missing},${f.map ? "map" : ""})`;
+      case "fold": return `fold(${f.op})`;
+      case "rangeFn":
+        return `rf(${f.op},${f.left === undefined ? "" : this.valueKey(f.left, seen)},${f.right === undefined ? "" : this.valueKey(f.right, seen)},${f.map ? "map" : ""})`;
+      case "compose": return `comp(${f.stages.map((s) => this.valueKey(s, seen)).join(" ")})`;
+    }
+  }
+
+  private envKey(env: Env | undefined, seen: Set<object>): string {
+    const levels: string[] = [];
+    for (let e = env; e !== undefined; e = e.parent) {
+      const entries = [...e.vars.entries()]
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+        .map(([name, v]) => `${name}=${this.valueKey(v, seen)}`);
+      levels.push(entries.join(" "));
+    }
+    return `<${levels.join("<")}>`;
   }
 
   private compare(op: string, a: bigint, b: bigint): boolean {

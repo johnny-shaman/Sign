@@ -187,8 +187,24 @@ chars, and functions.
   Like the arithmetic folds, they run over a List's elements,
   a string's chars, or a single term as itself.
 
+- Function addresses (R49/R62/R78): `$` on the passing side
+  turns a function into an address value that can travel —
+  into a mouth, a vessel, a structure field. `@` lowers an
+  address back to the function (`@$inc 5`, and through a
+  parameter: `use : f x ? @f x`). `$` on an address is the
+  same address (μ); `$` on a value is `!_` with a
+  `dollar-non-function` notice. Addresses — and functions
+  themselves — compare by tree identity: a canonical reading
+  of the body, the bound arguments and the captured values,
+  so two separate `mk 3` instances are the same address and
+  `mk 4` is a different one. (The full cycle minimization of
+  R62 is approximated by a placeholder where a cycle closes.)
+  The infix `@` is the mirror of the projection: `k @ x` is
+  `x ' k`. Literal `0x…` addresses and `#` places stay with
+  the hardware side (V12).
+
 Outside this piece, refused by name as `interpret-not-yet` (V12):
-`$`/`@`/`#` semantics, computed keys of `'`,
+computed keys of `'`,
 bit operators, defaults, and the resource
 rules of V10 beyond a plain nesting limit. Runnable tours are in
 `examples/demo-values.ts` and `examples/demo-bodies.ts`.

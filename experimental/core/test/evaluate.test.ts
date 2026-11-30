@@ -179,6 +179,36 @@ test("comparison folds: [<] is min, [>] is max, [==] is all-equal (R31)", () => 
   assert.deepEqual(lineValues("[>] `cab`"), ["\\c"]);
 });
 
+test("function addresses: $ makes a function into a value, @ lowers it back (R49/R78)", () => {
+  const prog = "inc : x ? x + 1\ndbl : x ? x * 2\n";
+  assert.deepEqual(lineValues(prog + "$inc == $inc"), ["$#6cbeba"]);
+  assert.deepEqual(lineValues(prog + "$inc == $dbl"), ["!_"]);
+  assert.deepEqual(lineValues(prog + "@$inc 5"), ["6"]);
+  assert.deepEqual(lineValues(prog + "use : f x ? @f x\nuse $inc 5"), ["6"]);
+  assert.deepEqual(lineValues(prog + "$$inc == $inc"), ["$#6cbeba"]); // $$inc is $inc (μ)
+  assert.deepEqual(lineValues(prog + "p : $inc\n@p 5"), ["6"]); // an address through a name
+});
+
+test("$ on a value is !_ with a dollar-non-function notice (R99/R100)", () => {
+  const { values, notices } = evaluateProgram("$5");
+  assert.equal(values[0]?.notYet, undefined);
+  assert.equal(printValue(values[0]?.value as never), "!_");
+  assert.deepEqual(notices.map((n) => n.reason), ["dollar-non-function"]);
+});
+
+test("addresses compare by tree identity, not by closure (R62)", () => {
+  const prog = "mk : n ? x ? x + n\na3 : mk 3\nb3 : mk 3\na4 : mk 4\n";
+  const same = lineValues(prog + "$a3 == $b3");
+  assert.notEqual(same[same.length - 1], "!_"); // two separate mk 3 instances are the same tree
+  const diff = lineValues(prog + "$a3 == $a4");
+  assert.equal(diff[diff.length - 1], "!_");
+});
+
+test("the infix @ is the mirror of the projection (R26)", () => {
+  assert.deepEqual(lineValues("1 @ [1 2 3]"), ["2"]);
+  assert.deepEqual(lineValues("pt :\n\tx : 3\n\ty : 4\ny @ pt"), ["[x : 3 y : 4]", "4"]);
+});
+
 test("range keys slice a List (R26)", () => {
   assert.deepEqual(lineValues("[1 2 3] ' 1~"), ["2 3"]); // k~ : k to the end
   assert.deepEqual(lineValues("[1 2 3] ' [0 ~ 1]"), ["1 2"]);

@@ -495,6 +495,10 @@ function kindOf(tree: Tree, defs: ReadonlyMap<string, { tree: Tree; kind: Kind }
       return kindOf(tree.inner, defs);
     case "marked":
       // `$x` (address) is a value; other marks keep the core's kind here.
+      // A leading `@` lowers an address to the function it points
+      // at, so the term is a function: `use : f x ? @f x` reads
+      // `(apply @f x)`.
+      if (tree.marks[0] === "@") return "L";
       return tree.marks.includes("$") ? "A" : kindOf(tree.core, defs);
     case "infix":
       // A get's kind is the birth of the gotten thing (R26): getting
