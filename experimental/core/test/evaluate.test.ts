@@ -127,6 +127,25 @@ test("a range reads as its numbers when gotten (R26)", () => {
   assert.deepEqual(lineValues("(1 ~ 5) ' [1 ~ 2]"), ["2 3"]);
 });
 
+test("the stepped ranges are open sequences, capped by a following ~ (§3.7)", () => {
+  assert.deepEqual(lineValues("1 ~+ 2"), ["1 ~+ 2"]); // no end: a lazy, open sequence
+  assert.deepEqual(lineValues("(1 ~+ 2 ~ 7) ' 1~"), ["3 5 7"]);
+  assert.deepEqual(lineValues("(1 ~* 2 ~ 256) ' [0 ~ 2]"), ["1 2 4"]);
+  assert.deepEqual(lineValues("(1 ~* 2 ~ 256) ' -1"), ["256"]);
+  assert.deepEqual(lineValues("(10 ~- 3 ~ 1) ' 0~"), ["10 7 4 1"]);
+  assert.deepEqual(lineValues("(8 ~/ 2) ' [0 ~ 2]"), ["8 4 2"]);
+  assert.deepEqual(lineValues("(2 ~^ 2 ~ 256) ' [0 ~ 3]"), ["2 4 16 256"]); // each term raised to the param
+  assert.deepEqual(lineValues("(1 ~+ 2) == (1 ~+ 2)"), ["1 ~+ 2"]);
+  assert.deepEqual(lineValues("(1 ~+ 2) == (1 ~+ 3)"), ["!_"]);
+  assert.deepEqual(lineValues("((1 ~ 5) ~+ 2) ' 0~"), ["1 3 5"]); // re-stepping keeps the end
+});
+
+test("a range point-free is a plain two-argument function (R32)", () => {
+  assert.deepEqual(lineValues("[~+] 1 2"), ["1 ~+ 2"]);
+  assert.deepEqual(lineValues("[1 ~+ 2]"), ["1 ~+ 2"]);
+  assert.deepEqual(lineValues("([~*] 1 2 ~ 100) ' 3"), ["8"]);
+});
+
 test("range keys slice a List (R26)", () => {
   assert.deepEqual(lineValues("[1 2 3] ' 1~"), ["2 3"]); // k~ : k to the end
   assert.deepEqual(lineValues("[1 2 3] ' [0 ~ 1]"), ["1 2"]);

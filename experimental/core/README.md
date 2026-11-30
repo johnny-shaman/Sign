@@ -159,6 +159,14 @@ sequences (2 or more values), structures, ranges, and functions.
   downward. A range gotten by `'` reads as its numbers. A `~`
   against a sequence spreads it into the row (R51). `==` over
   ranges is their data.
+- The range family: `a ~+ d`, `a ~- d`, `a ~* r`, `a ~/ r` and
+  `a ~^ e` are open progressions — lazy sequences stepping by
+  the operation with the right operand (`~^` raises each term
+  to the operand). A following `~ end` caps one
+  (`1 ~* 2 ~ 256`); a stepped operator on a capped range
+  re-steps it, keeping its end. With no end, a get or a slice
+  pulls only the numbers it reaches for. The point-free forms
+  (`[~+]`, `[1 ~+]`) are plain two-argument functions (R32).
 
 Outside this piece, refused by name as `interpret-not-yet` (V12):
 strings and chars, `$`/`@`/`#` semantics, computed keys of `'`,

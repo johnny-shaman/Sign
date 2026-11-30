@@ -45,7 +45,7 @@
  * trampolining (a plain nesting limit stands in, V10).
  */
 
-import { readProgram, type BlockBody, type PatternElem, type Tree } from "./syntax.js";
+import { readProgram, RANGE_FAMILY, type BlockBody, type PatternElem, type Tree } from "./syntax.js";
 
 /** A form this piece of the value stage does not hold yet (V12). */
 export class SignNotYetError extends Error {
@@ -64,8 +64,26 @@ export type Value =
   | { readonly type: "void" }
   | { readonly type: "seq"; readonly items: readonly Value[] }
   | { readonly type: "struct"; readonly fields: readonly (readonly [string, Value])[] }
-  | { readonly type: "range"; readonly from: bigint; readonly to: bigint }
+  | RangeValue
   | { readonly type: "fn"; readonly fn: FnValue };
+
+/**
+ * A range / progression value: the numbers from `start`, stepped
+ * by `op` with `param` (`~` steps by 1 toward `end`). With no
+ * `end` it is an open sequence, evaluated lazily — its numbers
+ * are computed only as far as a get or a slice asks for them.
+ */
+export interface RangeValue {
+  readonly type: "range";
+  readonly start: bigint;
+  readonly op: string;
+  readonly param: bigint;
+  readonly end?: bigint;
+}
+
+function mkRange(start: bigint, op: string, param: bigint, end?: bigint): RangeValue {
+  return end === undefined ? { type: "range", start, op, param } : { type: "range", start, op, param, end };
+}
 
 type FnValue =
   | { readonly kind: "identity" }
@@ -85,6 +103,13 @@ type FnValue =
       readonly map: boolean;
     }
   | { readonly kind: "fold"; readonly op: string }
+  | {
+      readonly kind: "rangeFn";
+      readonly op: string;
+      readonly left: Value | undefined;
+      readonly right: Value | undefined;
+      readonly map: boolean;
+    }
   | { readonly kind: "compose"; readonly stages: readonly Value[] };
 
 /**
@@ -149,7 +174,10 @@ export function printValue(value: Value): string {
         .map(([k, v]) => `${k} : ${v.type === "seq" ? `[${printValue(v)}]` : printValue(v)}`)
         .join(" ")}]`;
     case "range":
-      return `${value.from} ~ ${value.to}`;
+      if (value.op === "~") return `${value.start} ~ ${value.end}`;
+      return value.end === undefined
+        ? `${value.start} ${value.op} ${value.param}`
+        : `${value.start} ${value.op} ${value.param} ~ ${value.end}`;
     case "fn":
       return "<function>";
   }
@@ -457,6 +485,23 @@ class Evaluator {
     if (tree.op === "<" || tree.op === ">") {
       throw new SignNotYetError(line, "point-free [<] / [>] folds are the next piece (V12)");
     }
+    if (RANGE_FAMILY.has(tree.op)) {
+      // A range point-free is a plain two-argument function (R32).
+      if (map && tree.args.length === 0) {
+        throw new SignNotYetError(line, `a two-argument [${tree.op},] cannot map`);
+      }
+      const fixed = tree.args.length === 0 ? undefined : this.eval(tree.args[0] as Tree, env, line);
+      return {
+        type: "fn",
+        fn: {
+          kind: "rangeFn",
+          op: tree.op,
+          left: tree.missing === "right" ? fixed : undefined,
+          right: tree.missing === "left" ? fixed : undefined,
+          map,
+        },
+      };
+    }
     if (!ARITHMETIC.has(tree.op) && !COMPARISONS.has(tree.op) && tree.op !== "'") {
       throw new SignNotYetError(line, `point-free [${tree.op} …]`);
     }
@@ -579,18 +624,108 @@ class Evaluator {
       return { type: "struct", fields: idx.map((i) => target.fields[i] as readonly [string, Value]) };
     }
     if (target.type === "range") {
-      // A range reads as its numbers, in its own direction.
-      const length = Number(target.to >= target.from ? target.to - target.from : target.from - target.to) + 1;
-      const idx = this.sliceIndices(length, from, to, line, 100000);
+      // A range reads as its numbers, in its own direction,
+      // pulled lazily only as far as the key reaches.
+      const needFull = to === undefined || from < 0 || (to !== undefined && to < 0);
+      const maxCount = needFull ? 100001 : Math.max(from, to as number) + 1;
+      const { terms } = this.enumerate(target, maxCount);
+      const asValues = terms.map((t) => ({ type: "int", value: t }) as Value);
+      const idx = this.sliceIndices(asValues.length, from, to, line, 100000);
       if (idx.length === 0) return VOID;
-      const step = target.to >= target.from ? 1n : -1n;
-      const items = idx.map((i) => ({ type: "int", value: target.from + BigInt(i) * step }) as Value);
+      const items = idx.map((i) => asValues[i] as Value);
       return items.length === 1 ? (items[0] as Value) : { type: "seq", items };
     }
     if (target.type === "int") {
       return this.sliceIndices(1, from, to, line).length === 0 ? VOID : target; // a scalar reads as length 1
     }
     return VOID;
+  }
+
+  /**
+   * The range family (§3.7): `a ~ b` is the interval from a to b;
+   * `a ~+ d`, `a ~- d`, `a ~* r`, `a ~/ r`, `a ~^ e` are open
+   * progressions (lazy sequences) stepping by the operation with
+   * the right operand. A following `~ end` caps a progression;
+   * a stepped operator on a range re-steps it, keeping its end.
+   */
+  private rangeInfix(op: string, l: Value, r: Value, line: number): Value {
+    if (l.type === "void" || r.type === "void") return VOID;
+    if (op === "~") {
+      if (l.type === "range" && r.type === "int") return mkRange(l.start, l.op, l.param, r.value);
+      if (l.type === "int" && r.type === "int") return mkRange(l.value, "~", 1n, r.value);
+    } else {
+      if (l.type === "range" && r.type === "int") return mkRange(l.start, op, r.value, l.end);
+      if (l.type === "int" && r.type === "int") return mkRange(l.value, op, r.value, undefined);
+    }
+    throw new SignNotYetError(line, "a range over non-Int values (V12)");
+  }
+
+  /** The next number of a progression, or undefined where the
+   *  step has no arrow (overflow, division by zero, …). */
+  private rangeNext(range: RangeValue, cur: bigint): bigint | undefined {
+    const fits = (v: bigint): bigint | undefined => (v >= INT_MIN && v <= INT_MAX ? v : undefined);
+    switch (range.op) {
+      case "~":
+        return cur + ((range.end as bigint) >= range.start ? 1n : -1n);
+      case "~+":
+        return fits(cur + range.param);
+      case "~-":
+        return fits(cur - range.param);
+      case "~*":
+        return fits(cur * range.param);
+      case "~/":
+        return range.param === 0n ? undefined : cur / range.param;
+      case "~^": {
+        if (range.param < 0n) return undefined;
+        if (cur >= -1n && cur <= 1n) {
+          if (cur === 0n) return range.param === 0n ? 1n : 0n;
+          if (cur === 1n) return 1n;
+          return range.param % 2n === 0n ? 1n : -1n;
+        }
+        if (range.param > 64n) return undefined; // certainly past 64-bit
+        return fits(cur ** range.param);
+      }
+      default:
+        return undefined;
+    }
+  }
+
+  /** Whether a number has stepped past the range's end. */
+  private rangeCrossed(range: RangeValue, term: bigint): boolean {
+    if (range.end === undefined) return false;
+    return range.end >= range.start ? term > range.end : term < range.end;
+  }
+
+  /**
+   * The numbers of a progression, pulled lazily up to maxCount.
+   * `complete` is false when the count cut the walk (an open
+   * sequence, or one too long to hold). The walk also stops at a
+   * fixed point and where the step has no arrow.
+   */
+  private enumerate(range: RangeValue, maxCount: number): { terms: bigint[]; complete: boolean } {
+    const terms: bigint[] = [];
+    let cur = range.start;
+    for (;;) {
+      if (this.rangeCrossed(range, cur)) return { terms, complete: true };
+      terms.push(cur);
+      if (terms.length >= maxCount) return { terms, complete: false };
+      const next = this.rangeNext(range, cur);
+      if (next === undefined || next === cur) return { terms, complete: true };
+      cur = next;
+    }
+  }
+
+  /** The number at a position of a progression, or undefined. */
+  private termAt(range: RangeValue, index: number): bigint | undefined {
+    if (index < 0 || index > 1000000) return undefined;
+    let cur = range.start;
+    for (let i = 0; ; i += 1) {
+      if (this.rangeCrossed(range, cur)) return undefined;
+      if (i === index) return cur;
+      const next = this.rangeNext(range, cur);
+      if (next === undefined || next === cur) return undefined;
+      cur = next;
+    }
   }
 
   private evalGet(tree: Extract<Tree, { type: "infix" }>, env: Env | undefined, line: number): Value {
@@ -622,12 +757,16 @@ class Evaluator {
     if (target.type === "range") {
       // A range reads as its numbers, in its own direction.
       if (nameKey !== undefined || index === undefined) return VOID;
-      const length = (target.to >= target.from ? target.to - target.from : target.from - target.to) + 1n;
-      let i = BigInt(index);
-      if (i < 0n) i += length;
-      if (i < 0n || i >= length) return VOID;
-      const step = target.to >= target.from ? 1n : -1n;
-      return { type: "int", value: target.from + i * step };
+      if (index >= 0) {
+        const term = this.termAt(target, index);
+        return term === undefined ? VOID : { type: "int", value: term };
+      }
+      // A negative position counts from the back, which an open
+      // sequence does not have until it is known to end.
+      const { terms, complete } = this.enumerate(target, 100001);
+      if (!complete) return VOID;
+      const i = terms.length + index;
+      return i < 0 ? VOID : { type: "int", value: terms[i] as bigint };
     }
     // A scalar reads as a List of length 1.
     if (nameKey !== undefined) return VOID;
@@ -715,17 +854,10 @@ class Evaluator {
       return this.arithmetic(op, l, r, line);
     }
 
-    if (op === "~") {
-      // An interval value (§3.7): both ends Int; the direction is
-      // free — `5 ~ 1` is the numbers decreasing, not an empty
-      // interval. A void end is !_.
+    if (RANGE_FAMILY.has(op)) {
       const l = this.eval(left, env, line);
       const r = this.eval(right, env, line);
-      if (l.type === "void" || r.type === "void") return VOID;
-      if (l.type !== "int" || r.type !== "int") {
-        throw new SignNotYetError(line, "a range over non-Int values (V12)");
-      }
-      return { type: "range", from: l.value, to: r.value };
+      return this.rangeInfix(op, l, r, line);
     }
 
     throw new SignNotYetError(line, `operator ${op} (bit operators, !=, !== … are V12)`);
@@ -751,7 +883,9 @@ class Evaluator {
         )
       );
     }
-    if (a.type === "range" && b.type === "range") return a.from === b.from && a.to === b.to;
+    if (a.type === "range" && b.type === "range") {
+      return a.start === b.start && a.op === b.op && a.param === b.param && a.end === b.end;
+    }
     if (a.type === "fn" && b.type === "fn") return a === b;
     return false;
   }
@@ -815,6 +949,40 @@ class Evaluator {
           else acc = this.arithmetic(f.op, acc, item, line);
         }
         return started ? acc : VOID;
+      }
+      case "rangeFn": {
+        if (f.map) {
+          const items = arg.type === "seq" ? arg.items : [arg];
+          const mapped: Value[] = [];
+          for (const item of items) {
+            const single: Value = { type: "fn", fn: { ...f, map: false } };
+            const v = this.applyValue(single, item, line);
+            if (v.type !== "void") mapped.push(v);
+          }
+          if (mapped.length === 0) return VOID;
+          if (mapped.length === 1) return mapped[0] as Value;
+          return { type: "seq", items: mapped };
+        }
+        let left = f.left;
+        let right = f.right;
+        const surplus: Value[] = [];
+        const feed = (v: Value): void => {
+          if (left === undefined) left = v;
+          else if (right === undefined) right = v;
+          else surplus.push(v);
+        };
+        // A sequence argument feeds both mouths at once (R35).
+        if (arg.type === "seq" && left === undefined && right === undefined) arg.items.forEach(feed);
+        else feed(arg);
+        if (left === undefined || right === undefined) {
+          return { type: "fn", fn: { ...f, left, right } };
+        }
+        const result = this.rangeInfix(f.op, left, right, line);
+        if (surplus.length === 0) return result;
+        const items = [result, ...surplus].filter((v) => v.type !== "void");
+        if (items.length === 0) return VOID;
+        if (items.length === 1) return items[0] as Value;
+        return { type: "seq", items };
       }
       case "pointfree": {
         if (f.map) {

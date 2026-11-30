@@ -190,3 +190,10 @@ test("a chunk-final ~ or @ is a postfix mark, not an infix missing its side", ()
   assert.equal(onlyTree("x ' 1~"), "(get_prop x _~1)");
   assert.equal(onlyTree("x ' ~1"), "(get_prop x ~1)");
 });
+
+test("the range family reads at tier 12, and a following ~ caps it", () => {
+  assert.equal(onlyTree("1 ~+ 2"), "(range_arithmetic 1 2)");
+  assert.equal(onlyTree("1 ~* 2 ~ 256"), "(range (range_geometric 1 2) 256)");
+  assert.equal(onlyTree("[1 ~+ 2]"), "[(range_arithmetic 1 2)]");
+  assert.equal(onlyTree("[~+] 1 2"), "(apply (apply [~+] 1) 2)"); // nested applies, as everywhere in this reader
+});

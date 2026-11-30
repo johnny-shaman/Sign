@@ -18,6 +18,8 @@ export const PROGRAM = [
   "\tx : 3",
   "\ty : 4",
   "pt ' 1~",
+  "1 ~* 2 ~ 256",
+  "(1 ~* 2 ~ 256) ' [0 ~ 3]",
   "sub : a b ? a - b",
   "vs : 3 10",
   "sub vs~",

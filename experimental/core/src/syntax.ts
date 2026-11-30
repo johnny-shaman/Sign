@@ -260,7 +260,7 @@ const INFIX_BY_TIER: readonly (readonly string[])[] = [
   ["&"], // 7 and
   ["==", "!=="], // 8 equal / xnot_equal
   [","], // 9 product
-  ["~"], // 12 range
+  ["~+", "~-", "~*", "~/", "~^", "~"], // 12 range family
   ["<", "<=", "=", ">=", ">", "!="], // 13 comparisons
   ["+", "-"], // 14
   ["*", "/", "%"], // 15
@@ -274,6 +274,8 @@ const INFIX_BY_TIER: readonly (readonly string[])[] = [
 const OP_NAME: Readonly<Record<string, string>> = {
   ":": "define", "?": "lambda", ";": "xor", "|": "or", "&": "and",
   "==": "equal", "!==": "xnot_equal", ",": "product", "~": "range",
+  "~+": "range_arithmetic", "~-": "range_arithmetic_rev", "~*": "range_geometric",
+  "~/": "range_geometric_rev", "~^": "range_power",
   "<": "less", "<=": "less_equal", "=": "assign_equal", ">=": "more_equal",
   ">": "more", "!=": "not_equal", "+": "add", "-": "sub", "*": "mul",
   "/": "div", "%": "mod", "^": "pow", "'": "get_prop", "@": "get_at",
@@ -281,6 +283,8 @@ const OP_NAME: Readonly<Record<string, string>> = {
   ";;": "bit_xor", "&&": "bit_and",
 };
 const RIGHT_ASSOC = new Set([":", "?", ",", "^", "@"]);
+/** The tier-12 range family: `~` and its stepped progressions. */
+export const RANGE_FAMILY = new Set(["~", "~+", "~-", "~*", "~/", "~^"]);
 const ALL_INFIX = [...INFIX_BY_TIER.flat()].sort((a, b) => b.length - a.length);
 const PREFIX_MARKS = ["###", "##", "#", "!!", "!", "~", "$", "@", "-"];
 const POSTFIX_MARKS = ["!", "~", "@"];
@@ -520,7 +524,11 @@ function kindOf(tree: Tree, defs: ReadonlyMap<string, { tree: Tree; kind: Kind }
 /** Remaining arity for the functions this subset can count; 1 otherwise. */
 function arityOf(tree: Tree, defs: ReadonlyMap<string, { tree: Tree; kind: Kind }>): number {
   if (tree.type === "lambda") return tree.params.length;
-  if (tree.type === "pointfree") return 1;
+  if (tree.type === "pointfree") {
+    // The range family as a point-free is a plain two-argument
+    // function (R32); other point-free forms count as 1 here.
+    return RANGE_FAMILY.has(tree.op) ? 2 - tree.args.length : 1;
+  }
   if (tree.type === "unit") return 1;
   if (tree.type === "bracket") return arityOf(tree.inner, defs);
   if (tree.type === "name") {
