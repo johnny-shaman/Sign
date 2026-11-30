@@ -453,7 +453,7 @@ inputs in hand.
 ## Compiler (`src/compile.ts`) — WebAssembly
 
 The compiler stage, aimed first at WASM (the user's
-choice, 2026-11-30; QEMU later). Five pieces so
+choice, 2026-11-30; QEMU later). Six pieces so
 far. Values: a definition built from Int literals,
 `+ - * / %`, and names of other compiled definitions
 becomes a WebAssembly function exported under its
@@ -509,7 +509,19 @@ module function. A dynamic force's result is taken
 as an Int — the operations at the use site are the
 contract — and overshooting the record's arity
 answers `!_` at an Int site, where the value stage
-stacks the surplus into a construct.
+stacks the surplus into a construct. Composition: a
+composition (`inc dbl`) runs its stages in written
+order, the value flowing from the first stage on
+(R40), and compiles as an unnamed module function,
+like an anonymous lambda — the parameters feed the
+first stage (a partial application is a stage like
+any other, its captured arguments already inside),
+and each later stage takes exactly the one flowing
+value; a stage that does not, or a function handed
+from one stage to the next, waits for a later piece.
+A composition is a closure value like any other: it
+can be named, lifted with `$`, handed in as an input
+and forced with `@`, and a `!_` in the flow stops it.
 Running the exports gives the same values as the
 interpreter (division and remainder are the
 truncating `i64.div_s` / `i64.rem_s`, as in the

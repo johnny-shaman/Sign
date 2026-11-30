@@ -29,10 +29,11 @@ declare const WebAssembly: {
 };
 
 const program = [
-  "`WASM へのコンパイル：値と関数と分岐と遅延がモジュールになる`",
+  "`WASM へのコンパイル：値と関数と分岐と遅延と合成がモジュールになる`",
   "a : 3",
   "b : a + 4",
   "inc : x ? x + 1",
+  "dbl : x ? x * 2",
   "add : m n ? m + n",
   "go : x ? add (inc x) 10",
   "g5 : go 5",
@@ -47,6 +48,11 @@ const program = [
   "use : f x ? @f x",
   "ua : use $inc 41",
   "ub : use $[add 10] 5",
+  "comp : inc dbl",
+  "cv : comp 5",
+  "comp2 : [add 10] dbl",
+  "cv2 : comp2 5",
+  "uc : use $[inc dbl] 5",
   "z : 2 < 1",
   "rng : 1 ~ 5",
 ].join("\n");

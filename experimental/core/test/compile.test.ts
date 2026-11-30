@@ -20,10 +20,11 @@ type Exported = (...args: bigint[]) => [bigint, number];
 function runWasm(source: string): {
   exports: Record<string, Exported | undefined>;
   skipped: readonly { name: string }[];
+  result: ReturnType<typeof compileProgram>;
 } {
-  const { wasm, skipped } = compileProgram(source);
-  const instance = new WebAssembly.Instance(new WebAssembly.Module(wasm), {});
-  return { exports: instance.exports as Record<string, Exported | undefined>, skipped };
+  const result = compileProgram(source);
+  const instance = new WebAssembly.Instance(new WebAssembly.Module(result.wasm), {});
+  return { exports: instance.exports as Record<string, Exported | undefined>, skipped: result.skipped, result };
 }
 
 /** A compiled result read as the value stage reads it:
@@ -273,4 +274,59 @@ test("compiler branches: a !_ argument stops the application", () => {
   // closure piece's; at an Int site it drops to !_).
   assert.equal(val((exports["q"] as Exported)()), undefined);
   assert.equal(val((exports["r"] as Exported)()), 1n);
+});
+
+test("compiler composition: stages run in written order, the value flowing on", () => {
+  const src = [
+    "inc : x ? x + 1",
+    "dbl : x ? x * 2",
+    "tri : x ? x + 3",
+    "c : inc dbl",
+    "c5 : c 5", // (5 + 1) * 2
+    "c3 : inc dbl tri",
+    "c3v : c3 5", // ((5 + 1) * 2) + 3
+    "add : m n ? m + n",
+    "comp : [add 10] dbl", // a partial application is a stage
+    "cp : comp 5", // (10 + 5) * 2
+    "d : [inc dbl] tri", // a composition is a stage
+    "dv : d 5",
+  ].join("\n");
+  const { exports, result } = runWasm(src);
+  assert.ok(result.closures.includes("c"));
+  assert.equal(val((exports["c5"] as Exported)()), 12n);
+  assert.equal(val((exports["c3v"] as Exported)()), 15n);
+  assert.equal(val((exports["cp"] as Exported)()), 30n);
+  assert.equal(val((exports["dv"] as Exported)()), 15n);
+});
+
+test("compiler composition: a lifted composition is forced like any delay", () => {
+  const src = [
+    "inc : x ? x + 1",
+    "dbl : x ? x * 2",
+    "via : @$[inc dbl]",
+    "v5 : via 5",
+    "use : f x ? @f x",
+    "u5 : use $[inc dbl] 5",
+    "w : inc dbl 5", // applied where it stands
+  ].join("\n");
+  const { exports } = runWasm(src);
+  assert.equal(val((exports["v5"] as Exported)()), 12n);
+  assert.equal(val((exports["u5"] as Exported)()), 12n);
+  assert.equal(val((exports["w"] as Exported)()), 12n);
+});
+
+test("compiler composition: a !_ in the flow stops it; a stage that takes two waits", () => {
+  const src = [
+    "inc : x ? x + 1",
+    "dbl : x ? x * 2",
+    "add : m n ? m + n",
+    "voidc : (x ? x < 1 & 7) dbl",
+    "vc : voidc 5", // the first stage answers !_ at 5
+    "vc0 : voidc 0", // 7 flows into dbl
+    "bad : inc add", // add takes two; the flow holds one
+  ].join("\n");
+  const { exports, result } = runWasm(src);
+  assert.equal(val((exports["vc"] as Exported)()), undefined);
+  assert.equal(val((exports["vc0"] as Exported)()), 14n);
+  assert.ok(result.skipped.some((s) => s.name === "bad"));
 });

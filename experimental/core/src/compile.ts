@@ -2,7 +2,7 @@
  * The compiler: Sign -> WebAssembly, for the slice whose
  * types are determined by the operations in it.
  *
- * Four pieces so far:
+ * Six pieces so far:
  *
  * 1. Values. A definition built from Int literals, the
  *    arithmetic operators `+ - * / %`, and names of other
@@ -87,13 +87,32 @@
  *    the value stage stacks the surplus into a
  *    construct.
  *
+ * 6. Composition. A composition (`inc dbl`) is a
+ *    function whose stages run in written order, the
+ *    value flowing from the first stage on (R40). It
+ *    compiles as an unnamed module function, like an
+ *    anonymous lambda: the parameters feed the first
+ *    stage (which may itself be a partial application,
+ *    its captured arguments already inside), and each
+ *    later stage takes exactly the one value that
+ *    flows into it. A stage that takes more or fewer
+ *    than that one value, or a function handed from
+ *    one stage to the next, waits for a later piece —
+ *    the value stage holds such a composition's
+ *    leftover stage as a function, which this slice
+ *    does not pass along. A composition is a closure
+ *    value like any other: it can be named, lifted
+ *    with `$`, handed in as an input and forced with
+ *    `@`. A `!_` in the flow stops it, as a void at a
+ *    mouth stops an application.
+ *
  * Division and remainder are the truncating ones
  * (i64.div_s / i64.rem_s), as in the value stage.
  *
  * Everything outside the slice is not guessed at: it
  * is listed in `skipped` with its reason, the
  * compiler's form of the interpreter's not-yet.
- * Composition, patterns and defaults wait for their
+ * Patterns and defaults wait for their
  * pieces. Sequences, structures, addresses and writes
  * belong to later pieces still (a `#` write is the
  * compiler stage's act, as its answer is V12 in the
@@ -237,9 +256,12 @@ type DefInfo =
 interface CheckEnv {
   readonly params: ReadonlyMap<string, "int" | "closure">;
   readonly infos: ReadonlyMap<string, DefInfo>;
-  /** Anonymous lambdas found under lifts, by tree
-   *  identity, with their module-function names. */
+  /** Anonymous lambdas, by tree identity, with their
+   *  module-function names. */
   readonly anon: ReadonlyMap<Tree, string>;
+  /** Composition trees, by identity, with their
+   *  module-function names. */
+  readonly syn: ReadonlyMap<Tree, string>;
 }
 
 /** Flatten an application spine: the head and its
@@ -296,6 +318,9 @@ function mayBeVoid(tree: Tree, env: CheckEnv): boolean {
     }
     case "bracket":
       return mayBeVoid(tree.inner, env);
+    case "lambda":
+    case "compose":
+      return false; // a function value, never !_
     case "marked":
       return tree.marks.length === 1 && tree.marks[0] === "-" ? mayBeVoid(tree.core, env) : true;
     case "infix": {
@@ -335,9 +360,21 @@ function liftDen(tree: Tree, env: CheckEnv): ClosureDen | { reason: string } {
       ? { target: name, caps: [] }
       : { reason: "an anonymous function lifted (a later piece)" };
   }
+  if (tree.type === "compose") {
+    const name = env.syn.get(tree);
+    if (name === undefined || !env.infos.has(name)) {
+      return { reason: "a composition outside the compiled slice" };
+    }
+    return { target: name, caps: [] };
+  }
   if (tree.type === "bracket") {
     const inner = tree.inner;
-    if (inner.type === "apply" || inner.type === "name" || inner.type === "lambda") {
+    if (
+      inner.type === "apply" ||
+      inner.type === "name" ||
+      inner.type === "lambda" ||
+      inner.type === "compose"
+    ) {
       return liftDen(inner, env);
     }
     return { reason: "lifting a form that is not a function" };
@@ -471,6 +508,18 @@ function checkExpr(tree: Tree, env: CheckEnv): Check {
     }
     case "bracket":
       return checkExpr(tree.inner, env);
+    case "lambda": {
+      const name = env.anon.get(tree);
+      return name !== undefined && env.infos.has(name)
+        ? { kind: "closure", den: { target: name, caps: [] } }
+        : { reason: "an anonymous function outside the compiled slice" };
+    }
+    case "compose": {
+      const name = env.syn.get(tree);
+      return name !== undefined && env.infos.has(name)
+        ? { kind: "closure", den: { target: name, caps: [] } }
+        : { reason: "a composition outside the compiled slice" };
+    }
     case "marked": {
       const head = tree.marks[0];
       if (tree.marks.length === 1 && head === "-") {
@@ -537,7 +586,7 @@ function checkExpr(tree: Tree, env: CheckEnv): Check {
         }
         return den;
       }
-      if (head.type === "bracket") {
+      if (head.type === "bracket" || head.type === "compose" || head.type === "lambda") {
         const inner = checkExpr(head, env);
         if ("reason" in inner) return inner;
         if (inner.kind === "closure" && inner.den !== undefined) {
@@ -547,12 +596,8 @@ function checkExpr(tree: Tree, env: CheckEnv): Check {
       }
       return { reason: "an inline function applied (a later piece)" };
     }
-    case "lambda":
-      return { reason: "a function used as a value (a later piece)" };
     case "construct":
       return { reason: "a construct (a later piece)" };
-    case "compose":
-      return { reason: "a composition (a later piece)" };
     case "product":
       return { reason: "a product (a later piece)" };
     default:
@@ -583,6 +628,7 @@ interface FnEmit {
   readonly index: ReadonlyMap<string, number>;
   readonly infos: ReadonlyMap<string, DefInfo>;
   readonly anon: ReadonlyMap<Tree, string>;
+  readonly syn: ReadonlyMap<Tree, string>;
   /** Byte offset of the dynamic-force argument
    *  scratch, at the top of the memory page; the
    *  dispatch's chosen values sit in a second block
@@ -594,7 +640,7 @@ interface FnEmit {
 }
 
 function checkEnvOf(e: FnEmit): CheckEnv {
-  return { params: e.paramKinds, infos: e.infos, anon: e.anon };
+  return { params: e.paramKinds, infos: e.infos, anon: e.anon, syn: e.syn };
 }
 
 function allocLocal(e: FnEmit, type: "i64" | "i32"): number {
@@ -871,6 +917,12 @@ function emit(e: FnEmit, tree: Tree): void {
     case "bracket":
       emit(e, tree.inner);
       return;
+    case "lambda":
+    case "compose": {
+      const den = liftDen(tree, env) as ClosureDen;
+      buildRecord(e, den, [], 0);
+      return;
+    }
     case "marked": {
       const head = tree.marks[0];
       if (tree.marks.length === 1 && head === "-") {
@@ -929,7 +981,7 @@ function emit(e: FnEmit, tree: Tree): void {
         emitDynamicForce(e, a.v, argTemps, head.marks.length === 1 && head.marks[0] === "@");
         return;
       }
-      if (head.type === "bracket") {
+      if (head.type === "bracket" || head.type === "compose" || head.type === "lambda") {
         const inner = checkExpr(head, env) as { kind: "closure"; den: ClosureDen };
         finishApply(e, inner.den, args, argTemps);
         return;
@@ -957,6 +1009,37 @@ function finishApply(
     return;
   }
   emitForce(e, den, argTemps);
+}
+
+/** A composition's body: the parameters feed the
+ *  first stage, and each stage's pair flows into the
+ *  next. A void anywhere stops the flow (a function
+ *  is what the interpreter would hold there, and at
+ *  this slice's sites it reads as !_). */
+function emitComposeChain(
+  e: FnEmit,
+  tree: Extract<Tree, { type: "compose" }>,
+  arity: number,
+): void {
+  const env = checkEnvOf(e);
+  const dens = tree.stages.map((s) => liftDen(s, env) as ClosureDen);
+  const temps: { v: number; f: number }[] = [];
+  for (let i = 0; i < arity; i++) {
+    const t = freshTemp(e);
+    e.out.push(0x20, ...uleb(i), 0x41, 0x01); // local.get param, present
+    spill(e, t);
+    temps.push(t);
+  }
+  let cur = freshTemp(e);
+  emitForce(e, dens[0] as ClosureDen, temps);
+  spill(e, cur);
+  for (let i = 1; i < dens.length; i++) {
+    const next = freshTemp(e);
+    emitForce(e, dens[i] as ClosureDen, [cur]);
+    spill(e, next);
+    cur = next;
+  }
+  load(e, cur);
 }
 
 function emitInfix(e: FnEmit, tree: Extract<Tree, { type: "infix" }>): void {
@@ -1170,12 +1253,70 @@ function scanParamNeeds(
   return needs;
 }
 
+/** A composition's module-function info: its stages
+ *  must each denote a compiled function; the first
+ *  stage's remaining mouths are the composition's
+ *  own, and every later stage takes exactly the one
+ *  value that flows into it — an Int in this slice —
+ *  and hands an Int on, except the last stage, whose
+ *  result is the composition's. */
+function composeFnInfo(
+  tree: Extract<Tree, { type: "compose" }>,
+  infos: ReadonlyMap<string, DefInfo>,
+  anon: ReadonlyMap<Tree, string>,
+  syn: ReadonlyMap<Tree, string>,
+): { info: DefInfo } | { reason: string } {
+  const env: CheckEnv = { params: new Map(), infos, anon, syn };
+  const dens: ClosureDen[] = [];
+  for (const stage of tree.stages) {
+    const d = liftDen(stage, env);
+    if ("reason" in d) return d;
+    dens.push(d);
+  }
+  const targets: FnInfo[] = [];
+  for (const d of dens) {
+    const t = targetInfo(d, env);
+    if (t === undefined) return { reason: "a name outside the compiled slice" };
+    targets.push(t);
+  }
+  for (const d of dens) {
+    const c = checkApplyDen(d, [], env);
+    if ("reason" in c) return c;
+  }
+  const first = targets[0] as FnInfo;
+  const firstDen = dens[0] as ClosureDen;
+  const remaining = first.arity - firstDen.caps.length;
+  if (remaining < 1) return { reason: "a composition whose first stage takes no input" };
+  for (let i = 1; i < dens.length; i++) {
+    const t = targets[i] as FnInfo;
+    const den = dens[i] as ClosureDen;
+    if (t.arity - den.caps.length !== 1) {
+      return { reason: "a composition stage that does not take exactly one input (a later piece)" };
+    }
+    if ((t.params[den.caps.length] ?? "int") !== "int") {
+      return { reason: "a composition stage whose input is a function (a later piece)" };
+    }
+    if ((targets[i - 1] as FnInfo).result.kind !== "int") {
+      return { reason: "a composition stage handing a function to the next stage (a later piece)" };
+    }
+  }
+  return {
+    info: {
+      kind: "fn",
+      arity: remaining,
+      result: (targets[targets.length - 1] as FnInfo).result,
+      params: first.params.slice(firstDen.caps.length),
+    },
+  };
+}
+
 /** One definition's info from the current round's
  *  infos, or the reason it leaves the slice. */
 function defInfo(
   tree: Tree,
   infos: ReadonlyMap<string, DefInfo>,
   anon: ReadonlyMap<Tree, string>,
+  syn: ReadonlyMap<Tree, string>,
 ): { info: DefInfo } | { reason: string } {
   const shape = defShape(tree);
   if (shape.reason !== undefined) return { reason: shape.reason };
@@ -1191,7 +1332,7 @@ function defInfo(
       }
       kinds.set(p, s?.has("closure") === true ? "closure" : "int");
     }
-    const env: CheckEnv = { params: kinds, infos, anon };
+    const env: CheckEnv = { params: kinds, infos, anon, syn };
     const c = checkExpr(tree.body, env);
     if ("reason" in c) return c;
     // A result denotation whose captured arguments
@@ -1213,7 +1354,7 @@ function defInfo(
       },
     };
   }
-  const env: CheckEnv = { params: new Map(), infos, anon };
+  const env: CheckEnv = { params: new Map(), infos, anon, syn };
   const c = checkExpr(tree, env);
   if ("reason" in c) return c;
   if (c.kind === "int") return { info: { kind: "int", neverVoid: !mayBeVoid(tree, env) } };
@@ -1236,20 +1377,22 @@ function defInfo(
   };
 }
 
-/** Anonymous lambdas sitting under a lift, anywhere in
- *  the given trees: each becomes an unnamed module
- *  function, named here by a spelling no Sign
- *  identifier can take. */
-function collectAnon(roots: readonly Tree[]): Map<Tree, string> {
+/** Anonymous lambdas and compositions in the given
+ *  trees: each becomes an unnamed module function,
+ *  named here by a spelling no Sign identifier can
+ *  take. A lambda or composition that captures an
+ *  enclosing parameter fails its own check later and
+ *  is pruned — capture travels by delay records, not
+ *  by synthetic functions. */
+function collectSynthetics(roots: readonly Tree[]): {
+  anon: Map<Tree, string>;
+  syn: Map<Tree, string>;
+} {
   const anon = new Map<Tree, string>();
+  const syn = new Map<Tree, string>();
   const walk = (tree: Tree): void => {
-    if (tree.type === "marked" && (tree.marks[0] === "$" || tree.marks[0] === "@")) {
-      let core: Tree = tree.core;
-      while (core.type === "bracket") core = core.inner;
-      if (core.type === "lambda" && !anon.has(core)) {
-        anon.set(core, `anon#${anon.size}`);
-      }
-    }
+    if (tree.type === "lambda" && !anon.has(tree)) anon.set(tree, `anon#${anon.size}`);
+    if (tree.type === "compose" && !syn.has(tree)) syn.set(tree, `syn#${syn.size}`);
     for (const v of Object.values(tree)) {
       if (Array.isArray(v)) {
         for (const x of v) {
@@ -1261,7 +1404,7 @@ function collectAnon(roots: readonly Tree[]): Map<Tree, string> {
     }
   };
   for (const r of roots) walk(r);
-  return anon;
+  return { anon, syn };
 }
 
 /** Compile a Sign source to a WebAssembly module, for
@@ -1281,11 +1424,17 @@ export function compileProgram(source: string): CompileResult {
     seen.add(r.name);
     defs.push(r);
   }
-  const anon = collectAnon(defs.map((d) => d.tree));
+  const { anon, syn } = collectSynthetics(defs.map((d) => d.tree));
+  const synNames = new Set(syn.values());
   const entries: { name: string; tree: Tree }[] = [
     ...defs.map((d) => ({ name: d.name, tree: d.tree })),
     ...[...anon].map(([tree, name]) => ({ name, tree })),
+    ...[...syn].map(([tree, name]) => ({ name, tree })),
   ];
+  const infoOf = (en: { name: string; tree: Tree }, map: ReadonlyMap<string, DefInfo>) =>
+    synNames.has(en.name)
+      ? composeFnInfo(en.tree as Extract<Tree, { type: "compose" }>, map, anon, syn)
+      : defInfo(en.tree, map, anon, syn);
 
   // The slice, in two phases over the definitions'
   // kinds. Phase A resolves kinds: rounds re-derive
@@ -1299,6 +1448,10 @@ export function compileProgram(source: string): CompileResult {
   const skipped = new Map<string, string>();
   let infos = new Map<string, DefInfo>();
   for (const en of entries) {
+    if (synNames.has(en.name)) {
+      infos.set(en.name, { kind: "fn", arity: 1, result: { kind: "int" }, params: ["int"] });
+      continue;
+    }
     const shape = defShape(en.tree);
     if (shape.reason !== undefined) {
       if (!anon.has(en.tree)) skipped.set(en.name, shape.reason);
@@ -1316,7 +1469,7 @@ export function compileProgram(source: string): CompileResult {
     for (const en of entries) {
       const provisional = infos.get(en.name);
       if (provisional === undefined) continue;
-      const got = defInfo(en.tree, infos, anon);
+      const got = infoOf(en, infos);
       next.set(en.name, "reason" in got ? provisional : got.info);
     }
     const stable = JSON.stringify([...next]) === JSON.stringify([...infos]);
@@ -1327,7 +1480,7 @@ export function compileProgram(source: string): CompileResult {
     changed = false;
     for (const en of entries) {
       if (!infos.has(en.name)) continue;
-      const got = defInfo(en.tree, infos, anon);
+      const got = infoOf(en, infos);
       if ("reason" in got) {
         infos.delete(en.name);
         if (!anon.has(en.tree)) skipped.set(en.name, got.reason);
@@ -1341,7 +1494,8 @@ export function compileProgram(source: string): CompileResult {
 
   const compiled = defs.filter((d) => infos.has(d.name));
   const anonLive = [...anon].filter(([, name]) => infos.has(name)).map(([, name]) => name);
-  const fnNames = [...compiled.map((d) => d.name), ...anonLive];
+  const synLive = [...syn].filter(([, name]) => infos.has(name)).map(([, name]) => name);
+  const fnNames = [...compiled.map((d) => d.name), ...anonLive, ...synLive];
   const index = new Map(fnNames.map((n, i) => [n, i] as const));
   const treeOf = new Map(entries.map((en) => [en.name, en.tree] as const));
   const arities: Record<string, number> = {};
@@ -1418,10 +1572,13 @@ export function compileProgram(source: string): CompileResult {
         const tree = treeOf.get(name) as Tree;
         const info = infos.get(name) as DefInfo;
         const shape = defShape(tree);
-        const params = new Map((shape.params ?? []).map((p, i) => [p, i] as const));
+        const paramNames = synNames.has(name)
+          ? Array.from({ length: info.kind === "fn" ? info.arity : 0 }, (_, i) => `#${i}`)
+          : (shape.params ?? []);
+        const params = new Map(paramNames.map((p, i) => [p, i] as const));
         const paramKinds = new Map<string, "int" | "closure">(
           info.kind === "fn"
-            ? (shape.params ?? []).map((p, i) => [p, info.params[i] ?? "int"] as const)
+            ? paramNames.map((p, i) => [p, info.params[i] ?? "int"] as const)
             : [],
         );
         const e: FnEmit = {
@@ -1432,6 +1589,7 @@ export function compileProgram(source: string): CompileResult {
           index,
           infos,
           anon,
+          syn,
           scratch,
           scratch2,
           aritiesPresent,
@@ -1439,6 +1597,8 @@ export function compileProgram(source: string): CompileResult {
         if (info.kind === "closure" && info.den !== undefined) {
           const capTemps = emitArgs(e, info.den.caps);
           buildRecord(e, info.den, capTemps.map((t) => t.v), info.addressed ? 1 : 0);
+        } else if (synNames.has(name)) {
+          emitComposeChain(e, tree as Extract<Tree, { type: "compose" }>, info.kind === "fn" ? info.arity : 0);
         } else {
           const bodyTree = tree.type === "lambda" ? (tree.body as Tree) : tree;
           emit(e, bodyTree);
