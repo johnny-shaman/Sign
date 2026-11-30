@@ -34,14 +34,54 @@
  * type is filled in as soon as some round derives it, and
  * a round that contradicts an earlier one at the same
  * precision falls back to `?` rather than picking a side.
+ *
+ * Where an operation determines the type outright, the
+ * signature says so concretely: a literal's type is its
+ * kind (Int, Float, Char, Str, Addr), arithmetic and bit
+ * operations follow the value stage's own determination
+ * (a float makes a float, a char shifted by `+` stays a
+ * char, address arithmetic stays an address, an address
+ * divided by an address is an Int), the range family is
+ * Int on both sides and answers a Range, and a get
+ * carries the elements' or fields' concrete types. A
+ * parameter is pinned only by a determining use — as an
+ * operand of the range family, or in a concrete seat of
+ * a traced arrow. Arithmetic against a literal does not
+ * pin: `x + 1` may be Int, Char or Float, and the type
+ * file does not choose. An address is its own type: where
+ * the spelling gives the address value — a literal
+ * address as written, or `$` on a name — the signature
+ * carries the value itself (`p : $inc`, `ad : 0x10`), and
+ * the same address through another name is the same
+ * type; an address computed in the file keeps the kind
+ * Addr, no single value being written there.
+ *
+ * Not every line defines a name, and not every name a
+ * line uses is defined in the file. A name with no
+ * definition here is an input — the file's @ side. It
+ * has no birth in the file, so the reader reads it as a
+ * value wherever it stands, and its type is only what a
+ * determining use pins: an operand of the range family
+ * is an Int; a name only stood with stays A. Inputs are
+ * listed after the
+ * definitions, under their own comment line, and the
+ * definitions are then re-derived with the inputs in
+ * hand, so a definition that only names an input takes
+ * the input's type.
  */
 
 import { readProgram, RANGE_FAMILY } from "./syntax.js";
-import type { BlockBody, PatternElem, Tree } from "./syntax.js";
+import type { BlockBody, PatternElem, ReadRow, Tree } from "./syntax.js";
 
 export type Type =
   | { readonly kind: "A" }
   | { readonly kind: "L" }
+  | { readonly kind: "int" }
+  | { readonly kind: "float" }
+  | { readonly kind: "char" }
+  | { readonly kind: "str" }
+  | { readonly kind: "addr"; readonly at?: string }
+  | { readonly kind: "range" }
   | { readonly kind: "arrow"; readonly from: Type; readonly to: Type }
   | { readonly kind: "vessel"; readonly items: readonly Type[]; readonly rest: boolean }
   | { readonly kind: "struct"; readonly fields: readonly (readonly [string, Type])[] }
@@ -51,6 +91,55 @@ export type Type =
 const A: Type = { kind: "A" };
 const L: Type = { kind: "L" };
 const UNK: Type = { kind: "unknown" };
+const INT: Type = { kind: "int" };
+const FLOAT: Type = { kind: "float" };
+const CHAR: Type = { kind: "char" };
+const STR: Type = { kind: "str" };
+const ADDR: Type = { kind: "addr" };
+
+/** An address type: with `at`, the address value itself
+ *  is the type — the spelling the file gives for it. */
+function addrOf(at?: string): Type {
+  return at === undefined ? ADDR : { kind: "addr", at };
+}
+
+/** The written form of an address a term stands for, when
+ *  the term IS an address: a literal address as written,
+ *  or `$` on a name. Anything computed keeps no identity. */
+function addressSpelling(tree: Tree): string | undefined {
+  if (tree.type === "literal") {
+    const t = tree.text.trim();
+    return /^0x[0-9A-Fa-f]+$/.test(t) || /^[0-9]+x[0-9A-Fa-f]+$/.test(t) ? t : undefined;
+  }
+  if (tree.type === "bracket") return addressSpelling(tree.inner);
+  if (tree.type === "marked" && tree.marks[0] === "$") {
+    const core = tree.core.type === "bracket" ? tree.core.inner : tree.core;
+    if (core.type === "name") return `$${core.text}`;
+    return addressSpelling(tree.core);
+  }
+  return undefined;
+}
+const RANGE: Type = { kind: "range" };
+
+/** A type an operation has fully determined (no A, no L, no ?). */
+function isConcrete(t: Type): boolean {
+  switch (t.kind) {
+    case "int":
+    case "float":
+    case "char":
+    case "str":
+    case "addr":
+    case "range":
+      return true;
+    case "vessel":
+    case "product":
+      return t.items.every(isConcrete);
+    case "struct":
+      return t.fields.every(([, ft]) => isConcrete(ft));
+    default:
+      return false;
+  }
+}
 
 const arrow = (from: Type, to: Type): Type => ({ kind: "arrow", from, to });
 const vessel = (items: readonly Type[], rest = false): Type => ({ kind: "vessel", items, rest });
@@ -62,12 +151,26 @@ export function printType(t: Type): string {
       return "A";
     case "L":
       return "L";
+    case "int":
+      return "Int";
+    case "float":
+      return "Float";
+    case "char":
+      return "Char";
+    case "str":
+      return "Str";
+    case "addr":
+      return t.at ?? "Addr";
+    case "range":
+      return "Range";
     case "unknown":
       return "?";
     case "arrow":
       return `${nested(t.from)} -> ${printType(t.to)}`;
-    case "vessel":
-      return `[${t.items.map(nested).join(" ")}${t.rest ? " ~A" : ""}]`;
+    case "vessel": {
+      const tail = t.items[t.items.length - 1];
+      return `[${t.items.map(nested).join(" ")}${t.rest ? ` ~${tail !== undefined ? printType(tail) : "A"}` : ""}]`;
+    }
     case "struct":
       return `[${t.fields.map(([name, ft]) => `${name}: ${printType(ft)}`).join(" ")}]`;
     case "product":
@@ -80,31 +183,42 @@ function nested(t: Type): string {
   return t.kind === "arrow" ? `(${printType(t)})` : printType(t);
 }
 
-/** How much of a type is still unknown (lower is more traced). */
-function unknowns(t: Type): number {
+/** How much of a type is still untraced (lower is more
+ *  traced): an unknown counts most, then an untraced A,
+ *  then an L whose signature is not followed. */
+function lessKnown(t: Type): number {
   switch (t.kind) {
     case "unknown":
+      return 100;
+    case "A":
+      return 10;
+    case "L":
       return 1;
     case "arrow":
-      return unknowns(t.from) + unknowns(t.to);
+      return lessKnown(t.from) + lessKnown(t.to);
     case "vessel":
     case "product":
-      return t.items.reduce((n, x) => n + unknowns(x), 0);
+      return t.items.reduce((n, x) => n + lessKnown(x), 0);
     case "struct":
-      return t.fields.reduce((n, [, x]) => n + unknowns(x), 0);
+      return t.fields.reduce((n, [, x]) => n + lessKnown(x), 0);
     default:
       return 0;
   }
 }
 
-/** Can a value of type `a` be received where `b` is expected? */
+/** Can a value of type `a` be received where `b` is expected?
+ *  An untraced A receives — and is received by — any value
+ *  type; two traced types must agree. */
 function matches(a: Type, b: Type): boolean {
   if (a.kind === "unknown" || b.kind === "unknown") return true;
-  if (a.kind !== b.kind) {
-    // A product of values and a plain vessel are both values.
-    if (b.kind === "A" && (a.kind === "vessel" || a.kind === "struct" || a.kind === "product")) return true;
-    if (a.kind === "A" && b.kind === "vessel") return false;
-    return false;
+  if (a.kind === "A" || b.kind === "A") {
+    // A is any value; it does not receive a function.
+    const other = a.kind === "A" ? b : a;
+    return other.kind !== "arrow" && other.kind !== "L";
+  }
+  if (a.kind !== b.kind) return false;
+  if (a.kind === "addr" && b.kind === "addr" && a.at !== undefined && b.at !== undefined) {
+    return a.at === b.at; // the address value is the type: a different address is a different type
   }
   switch (b.kind) {
     case "arrow":
@@ -121,20 +235,26 @@ function matches(a: Type, b: Type): boolean {
   }
 }
 
-/** The type of a pattern seat, and the types its names receive. */
-function patternSeat(elems: readonly PatternElem[]): { seat: Type; bind: [string, Type][] } {
+/** The type of a pattern seat, and the types its names
+ *  receive. `lookup` gives a name's pinned type when the
+ *  body's uses have determined one (A otherwise). */
+function patternSeat(
+  elems: readonly PatternElem[],
+  lookup: (name: string) => Type = () => A,
+): { seat: Type; bind: [string, Type][] } {
   const items: Type[] = [];
   const bind: [string, Type][] = [];
   let rest = false;
   for (const elem of elems) {
     if (elem.type === "name") {
-      items.push(A);
-      bind.push([elem.name, A]);
+      const t = lookup(elem.name);
+      items.push(t);
+      bind.push([elem.name, t]);
     } else if (elem.type === "spread") {
       rest = true;
       bind.push([elem.name, vessel([A], true)]);
     } else {
-      const inner = patternSeat(elem.elems);
+      const inner = patternSeat(elem.elems, lookup);
       items.push(inner.seat);
       bind.push(...inner.bind);
     }
@@ -142,6 +262,106 @@ function patternSeat(elems: readonly PatternElem[]): { seat: Type; bind: [string
   if (items.length === 0 && rest) items.push(A);
   return { seat: vessel(items, rest), bind };
 }
+
+/** Every name a pattern binds, in order. */
+function patternNames(elems: readonly PatternElem[]): string[] {
+  const names: string[] = [];
+  for (const elem of elems) {
+    if (elem.type === "bracket") names.push(...patternNames(elem.elems));
+    else names.push(elem.name);
+  }
+  return names;
+}
+
+/** The child trees of a node, for a walk over a body. */
+function childrenOf(tree: Tree): Tree[] {
+  switch (tree.type) {
+    case "bracket":
+      return [tree.inner];
+    case "marked":
+      return [tree.core];
+    case "apply":
+      return [tree.fn, tree.arg];
+    case "compose":
+      return [...tree.stages];
+    case "construct":
+    case "product":
+      return [...tree.items];
+    case "infix":
+      return [tree.left, tree.right];
+    case "struct":
+      return tree.fields.map((f) => f.value);
+    case "pointfree":
+      return [...tree.args];
+    case "lambda":
+      return tree.body.type === "block" ? blockTrees(tree.body) : [tree.body];
+    default:
+      return [];
+  }
+}
+
+function blockTrees(body: BlockBody): Tree[] {
+  const trees: Tree[] = [];
+  for (const row of body.rows) {
+    if (row.type === "row") trees.push(row.tree);
+    else {
+      trees.push(row.cond);
+      trees.push(...(row.value.type === "block" ? blockTrees(row.value) : [row.value]));
+    }
+  }
+  return trees;
+}
+
+/** The types a body's uses determine for its parameters.
+ *  A parameter is pinned only where an operation decides
+ *  the type outright: as an operand of the range family
+ *  (Int on both sides, nothing else is read), or in a seat
+ *  of a traced arrow whose type is already concrete.
+ *  Arithmetic against a literal does NOT pin — `x + 1` may
+ *  be Int, Char or Float, and the type file does not
+ *  choose. Conflicting pins cancel. */
+function collectPins(body: Tree | BlockBody, env: Env, params: ReadonlySet<string>): Map<string, Type> {
+  const pins = new Map<string, Type>();
+  const pin = (name: string, t: Type): void => {
+    if (!params.has(name) || !isConcrete(t)) return;
+    const cur = pins.get(name);
+    if (cur !== undefined && printType(cur) !== printType(t)) pins.set(name, UNK);
+    else pins.set(name, t);
+  };
+  const walk = (t: Tree): void => {
+    if (t.type === "infix" && RANGE_FAMILY.has(t.op)) {
+      if (t.left.type === "name") pin(t.left.text, INT);
+      if (t.right.type === "name") pin(t.right.text, INT);
+    }
+    if (t.type === "apply") {
+      const args: Tree[] = [];
+      let head: Tree = t;
+      while (head.type === "apply") {
+        args.unshift(head.arg);
+        head = head.fn;
+      }
+      let ht = typeOf(head, env);
+      for (const arg of args) {
+        if (ht.kind !== "arrow") break;
+        if (arg.type === "name") pin(arg.text, ht.from);
+        ht = ht.to;
+      }
+    }
+    for (const c of childrenOf(t)) walk(c);
+  };
+  for (const t of body.type === "block" ? blockTrees(body) : [body]) walk(t);
+  for (const [name, t] of pins) if (t.kind === "unknown") pins.delete(name);
+  return pins;
+}
+
+/** The types that names' addresses point at, where the
+ *  pointing is written in the same file: `p : $inc` points
+ *  at inc's type. An address whose source is not visible
+ *  here — a parameter's, above all — points at a type that
+ *  lives with the caller: @ is also where a function
+ *  comes in as an input. */
+type Pointed = ReadonlyMap<string, Type>;
+const NO_POINTED: Pointed = new Map();
 
 type Env = ReadonlyMap<string, Type>;
 
@@ -154,7 +374,7 @@ function childEnv(env: Env, bind: readonly (readonly [string, Type])[]): Env {
 /** Solve a set of named trees against each other (definitions,
  *  or a structure's fields): iterate until every type is as
  *  traced as the rounds can make it. */
-function solve(entries: readonly (readonly [string, Tree])[], base: Env): Map<string, Type> {
+function solve(entries: readonly (readonly [string, Tree])[], base: Env, pt: Pointed = NO_POINTED): Map<string, Type> {
   const env = new Map<string, Type>(base);
   for (const [name] of entries) if (!env.has(name)) env.set(name, UNK);
   const fresh = new Set(entries.map(([name]) => name).filter((name) => !base.has(name)));
@@ -164,7 +384,7 @@ function solve(entries: readonly (readonly [string, Tree])[], base: Env): Map<st
     for (const [name, tree] of entries) {
       if (locked.has(name)) continue;
       const before = env.get(name) as Type;
-      const next = typeOf(tree, env);
+      const next = typeOf(tree, env, pt);
       if (printType(next) === printType(before)) {
         fresh.delete(name);
         continue;
@@ -175,10 +395,10 @@ function solve(entries: readonly (readonly [string, Tree])[], base: Env): Map<st
         env.set(name, next);
         fresh.delete(name);
         changed = true;
-      } else if (unknowns(next) < unknowns(before)) {
+      } else if (lessKnown(next) < lessKnown(before)) {
         env.set(name, next);
         changed = true;
-      } else if (unknowns(next) === unknowns(before)) {
+      } else if (lessKnown(next) === lessKnown(before)) {
         env.set(name, UNK);
         locked.add(name);
         changed = true;
@@ -189,29 +409,50 @@ function solve(entries: readonly (readonly [string, Tree])[], base: Env): Map<st
   return env;
 }
 
-function typeOfBody(body: Tree | BlockBody, env: Env): Type {
-  if (body.type !== "block") return typeOf(body, env);
+function typeOfBody(body: Tree | BlockBody, env: Env, pt: Pointed = NO_POINTED): Type {
+  if (body.type !== "block") return typeOf(body, env, pt);
   const branches = body.rows.filter((r) => r.type === "branch");
   if (branches.length === 0) {
     const last = body.rows[body.rows.length - 1];
-    return last !== undefined && last.type === "row" ? typeOf(last.tree, env) : UNK;
+    return last !== undefined && last.type === "row" ? typeOf(last.tree, env, pt) : UNK;
   }
   let joined: Type | undefined;
   for (const row of body.rows) {
-    const t = row.type === "branch" ? typeOfBody(row.value, env) : typeOf(row.tree, env);
+    const t = row.type === "branch" ? typeOfBody(row.value, env, pt) : typeOf(row.tree, env, pt);
     joined = joined === undefined ? t : join(joined, t);
   }
   return joined ?? UNK;
 }
 
-/** The type of a `|`/`;` answer: the branches must agree. */
+/** The type of a `|`/`;` answer: the branches must agree.
+ *  An untraced A is any value, so it absorbs a traced
+ *  value type; two different traced types do not join. */
 function join(a: Type, b: Type): Type {
-  return printType(a) === printType(b) ? a : UNK;
+  if (printType(a) === printType(b)) return a;
+  const valueTop = (t: Type): boolean =>
+    t.kind !== "arrow" && t.kind !== "L" && t.kind !== "unknown";
+  if (a.kind === "A" && valueTop(b)) return A;
+  if (b.kind === "A" && valueTop(a)) return A;
+  return UNK;
 }
 
-function typeOf(tree: Tree, env: Env): Type {
+/** The concrete type of a literal, where the spelling
+ *  determines it: a number, a char, a string, an address. */
+function literalType(text: string): Type {
+  const t = text.trim();
+  if (/^-?[0-9]+$/.test(t)) return INT;
+  if (/^-?[0-9]+\.[0-9]+$/.test(t)) return FLOAT;
+  if (t.startsWith("`")) return STR;
+  if (t.startsWith("\\")) return CHAR;
+  if (/^0x[0-9A-Fa-f]+$/.test(t) || /^[0-9]+x[0-9A-Fa-f]+$/.test(t)) return addrOf(t);
+  if (t === "[]") return vessel([]);
+  return A;
+}
+
+function typeOf(tree: Tree, env: Env, pt: Pointed = NO_POINTED): Type {
   switch (tree.type) {
     case "literal":
+      return literalType(tree.text);
     case "void":
       return A;
     case "unit":
@@ -219,49 +460,62 @@ function typeOf(tree: Tree, env: Env): Type {
     case "name":
       return env.get(tree.text) ?? UNK;
     case "bracket":
-      return typeOf(tree.inner, env);
+      return typeOf(tree.inner, env, pt);
     case "construct": {
-      if (tree.items.length === 1) return typeOf(tree.items[0] as Tree, env);
-      return vessel(tree.items.map((item) => typeOf(item, env)));
+      if (tree.items.length === 1) return typeOf(tree.items[0] as Tree, env, pt);
+      return vessel(tree.items.map((item) => typeOf(item, env, pt)));
     }
     case "struct": {
-      const solved = solve(tree.fields.map((f) => [f.name, f.value] as const), env);
+      const solved = solve(tree.fields.map((f) => [f.name, f.value] as const), env, pt);
       return {
         kind: "struct",
         fields: tree.fields.map((f) => [f.name, solved.get(f.name) as Type] as const),
       };
     }
     case "lambda": {
-      let seats: Type[];
-      let bind: [string, Type][];
+      const paramNames = new Set<string>(tree.params);
+      if (tree.pattern !== undefined) for (const n of patternNames(tree.pattern)) paramNames.add(n);
       if (tree.rows !== undefined) {
-        seats = [];
-        bind = [];
         for (const row of tree.rows) {
-          if (row.type === "name") {
-            seats.push(A);
-            bind.push([row.name, A]);
-          } else {
-            const inner = patternSeat(row.elems);
-            seats.push(inner.seat);
-            bind.push(...inner.bind);
-          }
+          if (row.type === "name") paramNames.add(row.name);
+          else for (const n of patternNames(row.elems)) paramNames.add(n);
         }
-      } else if (tree.pattern !== undefined) {
-        const inner = patternSeat(tree.pattern);
-        seats = [inner.seat];
-        bind = inner.bind;
-      } else {
-        seats = tree.params.map(() => A);
-        bind = tree.params.map((name) => [name, A] as [string, Type]);
       }
-      const bodyType = typeOfBody(tree.body, childEnv(env, bind));
+      const build = (lookup: (name: string) => Type): { seats: Type[]; bind: [string, Type][] } => {
+        if (tree.rows !== undefined) {
+          const seats: Type[] = [];
+          const bind: [string, Type][] = [];
+          for (const row of tree.rows) {
+            if (row.type === "name") {
+              seats.push(lookup(row.name));
+              bind.push([row.name, lookup(row.name)]);
+            } else {
+              const inner = patternSeat(row.elems, lookup);
+              seats.push(inner.seat);
+              bind.push(...inner.bind);
+            }
+          }
+          return { seats, bind };
+        }
+        if (tree.pattern !== undefined) {
+          const inner = patternSeat(tree.pattern, lookup);
+          return { seats: [inner.seat], bind: inner.bind };
+        }
+        return {
+          seats: tree.params.map((name) => lookup(name)),
+          bind: tree.params.map((name) => [name, lookup(name)] as [string, Type]),
+        };
+      };
+      const plain = build(() => A);
+      const pins = collectPins(tree.body, childEnv(env, plain.bind), paramNames);
+      const { seats, bind } = pins.size === 0 ? plain : build((name) => pins.get(name) ?? A);
+      const bodyType = typeOfBody(tree.body, childEnv(env, bind), pt);
       return seats.reduceRight<Type>((acc, seat) => arrow(seat, acc), bodyType);
     }
     case "pointfree":
       return pointfreeType(tree.op, tree.args.length);
     case "marked":
-      return markedType(tree.marks, tree.core, env);
+      return markedType(tree.marks, tree.core, env, pt);
     case "apply": {
       const args: { t: Type; spread: boolean }[] = [];
       const pushArg = (t: Tree, top: boolean): void => {
@@ -273,15 +527,26 @@ function typeOf(tree: Tree, env: Env): Type {
           top &&
           (t.type === "bracket" ||
             (t.type === "marked" && t.marks.includes("_~")));
-        args.push({ t: typeOf(t, env), spread });
+        args.push({ t: typeOf(t, env, pt), spread });
       };
       pushArg(tree.arg, true);
-      return applyType(typeOf(tree.fn, env), args);
+      // A bare fold written at the call site folds the
+      // argument's elements, so its answer's type is the
+      // fold of the elements' types, not just A.
+      const foldOp = bareFoldOp(tree.fn);
+      if (foldOp !== undefined && args.length === 1) {
+        const argT = (args[0] as { t: Type }).t;
+        const items = argT.kind === "vessel" ? argT.items : argT.kind === "str" ? [CHAR] : [argT];
+        if (items.length > 0 && items.every(isConcrete)) {
+          return items.reduce((acc, t) => foldStep(foldOp, acc, t));
+        }
+      }
+      return applyType(typeOf(tree.fn, env, pt), args);
     }
     case "compose": {
       let cur: Type | undefined;
       for (const stage of tree.stages) {
-        const t = typeOf(stage, env);
+        const t = typeOf(stage, env, pt);
         if (cur === undefined) {
           cur = t;
           continue;
@@ -297,12 +562,16 @@ function typeOf(tree: Tree, env: Env): Type {
       return cur ?? UNK;
     }
     case "product": {
-      const items = tree.items.map((item) => typeOf(item, env));
-      if (items.every((t) => t.kind === "A" || t.kind === "vessel" || t.kind === "struct")) return A;
+      const items = tree.items.map((item) => typeOf(item, env, pt));
+      const fnEdge = (t: Type): boolean => t.kind === "arrow" || t.kind === "L";
+      if (!items.some(fnEdge)) {
+        // A product of values is a row of those values.
+        return items.length === 1 ? (items[0] as Type) : vessel(items);
+      }
       return { kind: "product", items };
     }
     case "infix":
-      return infixType(tree.op, tree.left, tree.right, env);
+      return infixType(tree.op, tree.left, tree.right, env, pt);
   }
 }
 
@@ -338,30 +607,72 @@ const FOLDING_TWO_ARG = new Set([
   "|", "&", ";", "||", ";;", "&&",
 ]);
 
+const COMPARISON_FOLDS = new Set(["<", "<=", "=", ">=", ">", "=="]);
+
+/** The operator of a bare fold at a call site (`[+]`, `[<]`),
+ *  unwrapping the bracket (and a map mark is not a fold). */
+function bareFoldOp(fn: Tree): string | undefined {
+  const inner = fn.type === "bracket" ? fn.inner : fn;
+  if (inner.type !== "pointfree" || inner.args.length !== 0) return undefined;
+  return FOLDING_TWO_ARG.has(inner.op) ? inner.op : undefined;
+}
+
+/** One step of a fold at the type level: comparisons keep
+ *  the elements' own type, arithmetic follows arithType. */
+function foldStep(op: string, acc: Type, t: Type): Type {
+  if (COMPARISON_FOLDS.has(op)) return printType(acc) === printType(t) ? acc : UNK;
+  if (op === "||" || op === ";;" || op === "&&") return bitType(op, acc, t);
+  if (op === "|" || op === "&" || op === ";") return join(acc, t);
+  return arithType(op, acc, t);
+}
+
 function pointfreeType(op: string, fixed: number): Type {
-  if (RANGE_FAMILY.has(op)) return fixed === 0 ? arrow(A, arrow(A, A)) : arrow(A, A);
+  if (RANGE_FAMILY.has(op)) return fixed === 0 ? arrow(INT, arrow(INT, RANGE)) : arrow(INT, RANGE);
   if (op === "'" || op === "@") return fixed === 0 ? arrow(A, arrow(A, UNK)) : arrow(A, UNK);
   if (op === "#") return arrow(A, arrow(A, UNK));
-  if (op === "!=" || op === "!==" || op === "<<" || op === ">>") {
-    return fixed === 0 ? arrow(A, arrow(A, A)) : arrow(A, A);
-  }
+  if (op === "<<" || op === ">>") return fixed === 0 ? arrow(A, arrow(A, INT)) : arrow(A, INT);
+  if (op === "!=" || op === "!==") return fixed === 0 ? arrow(A, arrow(A, A)) : arrow(A, A);
   if (op === ",") return L;
   if (FOLDING_TWO_ARG.has(op)) return fixed === 0 ? arrow(A, A) : arrow(A, A);
   return UNK;
 }
 
-function markedType(marks: readonly string[], core: Tree, env: Env): Type {
+function markedType(marks: readonly string[], core: Tree, env: Env, pt: Pointed = NO_POINTED): Type {
   if (marks.includes(",map")) return arrow(A, A); // a vessel in, a vessel out
   const head = marks[0] as string;
-  if (head === "$") return A; // an address is a value
+  if (head === "$") return addrOf(addressSpelling({ type: "marked", marks, core })); // the address value is the type
   if (head === "@") {
-    // $@f opens the function f itself; any other address's
-    // content is not visible to the reader, so not traced.
-    if (core.type === "marked" && core.marks[0] === "$") return typeOf(core.core, env);
+    // $@f opens the function f itself — whether the $ is
+    // the next mark of the same term, or a marked term
+    // under a bracket. Any other address's content is not
+    // visible to the reader, so not traced that way.
+    if (marks[1] === "$") return typeOf(core, env, pt);
+    let inner: Tree = core;
+    while (inner.type === "bracket") inner = inner.inner;
+    if (inner.type === "marked" && inner.marks[0] === "$") return typeOf(inner.core, env, pt);
+    // @p, where p's definition in this file holds an
+    // address: the pointed function's type, anonymous
+    // functions included — it can really be applied.
+    if (core.type === "name") {
+      const pointed = pt.get(core.text);
+      if (pointed !== undefined) return pointed;
+    }
     return UNK;
   }
-  if (head === "-" || head === "!!" || head === "!") return A;
-  return typeOf(core, env);
+  if (head === "-") {
+    const t = typeOf(core, env, pt);
+    if (t.kind === "int" || t.kind === "float") return t;
+    if (t.kind === "char") return INT; // negating a char gives the Int of its code
+    return t.kind === "A" ? A : UNK;
+  }
+  if (head === "!!") {
+    const t = typeOf(core, env, pt);
+    if (t.kind === "int" || t.kind === "addr") return t;
+    if (t.kind === "char") return INT;
+    return t.kind === "A" ? A : UNK;
+  }
+  if (head === "!") return A;
+  return typeOf(core, env, pt);
 }
 
 /** Classify a get's key the way the value stage reads it:
@@ -406,6 +717,9 @@ function getType(target: Type, key: Tree): Type {
     return field !== undefined ? field[1] : UNK;
   }
   if (kind === "pos" || kind === "one") {
+    if (target.kind === "str") return CHAR; // a string indexes as its chars
+    if (target.kind === "range") return kind === "one" ? vessel([INT]) : INT;
+    if (target.kind === "addr") return kind === "one" ? vessel([ADDR]) : UNK; // the content is the hardware side's
     if (target.kind === "vessel") {
       const pos = keyPos(key);
       if (kind === "one") {
@@ -427,6 +741,9 @@ function getType(target: Type, key: Tree): Type {
     return UNK;
   }
   if (kind === "slice") {
+    if (target.kind === "str") return STR;
+    if (target.kind === "range") return vessel([INT], true); // the terms, as a List
+    if (target.kind === "addr") return vessel([ADDR], true); // the unseen List of places
     if (target.kind === "vessel" || target.kind === "A") return target;
     return UNK;
   }
@@ -440,21 +757,72 @@ function elementAt(v: Extract<Type, { kind: "vessel" }>, pos: number): Type | un
   return undefined;
 }
 
-function infixType(op: string, left: Tree, right: Tree, env: Env): Type {
-  if (op === "'") return getType(typeOf(left, env), right);
-  if (op === "@") return getType(typeOf(right, env), left);
-  if (RANGE_FAMILY.has(op)) return A;
-  if (op === "==" || op === "!==") return typeOf(left, env);
-  if (op === "<" || op === "<=" || op === "=" || op === ">=" || op === ">" || op === "!=") {
-    return typeOf(left, env);
+/** The determined type of an arithmetic operation, by the
+ *  value stage's own rules: a float on either side makes a
+ *  float; a char shifted by `+`/`-` against one number
+ *  stays a char, and every other char operation is an Int;
+ *  address arithmetic is its own domain (R62/R98). A side
+ *  whose type is not traced leaves the answer untraced in
+ *  the same way (A stays A, ? stays ?). */
+function arithType(op: string, l: Type, r: Type): Type {
+  // An untraced side leaves the domain open, but the
+  // operation, when it answers, answers a value.
+  if (l.kind === "unknown" || r.kind === "unknown") return A;
+  if (l.kind === "addr" || r.kind === "addr") {
+    if (l.kind === "addr" && r.kind === "addr") {
+      if (op === "/") return INT;
+      if (op === "%" || op === "+" || op === "-") return ADDR;
+      return UNK; // no arrow in the address domain: the answer is a carried void
+    }
+    const num = l.kind === "addr" ? r : l;
+    if (l.kind === "addr" && (num.kind === "int" || num.kind === "char") && op === "*") return ADDR;
+    return UNK; // address and number mixed: a carried void
   }
-  if (op === "&") return typeOf(right, env);
-  if (op === "|" || op === ";") return join(typeOf(left, env), typeOf(right, env));
+  if (l.kind === "A" || r.kind === "A") return A;
+  const num = (t: Type): boolean => t.kind === "int" || t.kind === "float" || t.kind === "char";
+  if (!num(l) || !num(r)) return UNK;
+  if (l.kind === "float" || r.kind === "float") return FLOAT;
+  const chars = (l.kind === "char" ? 1 : 0) + (r.kind === "char" ? 1 : 0);
+  if (chars === 1 && (op === "+" || op === "-")) return CHAR;
+  return INT;
+}
+
+/** The determined type of a bit operation: numbers and
+ *  chars compute by their codes into an Int; two addresses
+ *  stay an address; an address shifted by a number stays
+ *  an address. A float has no bits here. */
+function bitType(op: string, l: Type, r: Type): Type {
+  if (l.kind === "unknown" || r.kind === "unknown") return A;
+  if (l.kind === "addr" || r.kind === "addr") {
+    if (l.kind === "addr" && r.kind === "addr") {
+      return op === "&&" || op === "||" || op === ";;" ? ADDR : UNK;
+    }
+    if (l.kind === "addr" && (r.kind === "int" || r.kind === "char") && op === "<<") return ADDR;
+    return UNK;
+  }
+  if (l.kind === "A" || r.kind === "A") return A;
+  const word = (t: Type): boolean => t.kind === "int" || t.kind === "char";
+  if (!word(l) || !word(r)) return UNK;
+  return INT;
+}
+
+function infixType(op: string, left: Tree, right: Tree, env: Env, pt: Pointed = NO_POINTED): Type {
+  if (op === "'") return getType(typeOf(left, env, pt), right);
+  if (op === "@") return getType(typeOf(right, env, pt), left);
+  if (RANGE_FAMILY.has(op)) return RANGE;
+  if (op === "==" || op === "!==") return typeOf(left, env, pt);
+  if (op === "<" || op === "<=" || op === "=" || op === ">=" || op === ">" || op === "!=") {
+    return typeOf(left, env, pt);
+  }
+  if (op === "&") return typeOf(right, env, pt);
+  if (op === "|" || op === ";") return join(typeOf(left, env, pt), typeOf(right, env, pt));
   if (op === "#") return UNK;
-  if (op === ":") return typeOf(right, env);
-  // The remaining infix operators are the value operators:
-  // arithmetic, bits and shifts answer a value.
-  return A;
+  if (op === ":") return typeOf(right, env, pt);
+  if (op === "+" || op === "-" || op === "*" || op === "/" || op === "%" || op === "^") {
+    return arithType(op, typeOf(left, env, pt), typeOf(right, env, pt));
+  }
+  // The bit operators and the shifts.
+  return bitType(op, typeOf(left, env, pt), typeOf(right, env, pt));
 }
 
 /** One line of the type file: a definition's name and type. */
@@ -463,18 +831,133 @@ export interface TypeLine {
   readonly type: Type;
 }
 
+/** One use of a name the file does not define. */
+type InputUse = { kind: "range" } | { kind: "value" };
+
+/** The uses of undefined names over every row of the
+ *  file, definitions and plain lines alike. Bound names
+ *  (parameters, structure fields) are not uses of an
+ *  input, and a get's key is not read as a name at all
+ *  (R21). A name with no definition has no birth in the
+ *  file, so the reader reads it as a value wherever it
+ *  stands — `w 5` is a construct, not an application —
+ *  and only an operation that determines a type (the
+ *  range family) pins it. */
+function collectInputUses(rows: readonly ReadRow[], defined: ReadonlySet<string>): Map<string, InputUse[]> {
+  const uses = new Map<string, InputUse[]>();
+  const record = (name: string, use: InputUse): void => {
+    if (defined.has(name)) return;
+    const list = uses.get(name) ?? [];
+    list.push(use);
+    uses.set(name, list);
+  };
+  function walkBlock(body: BlockBody, bound: ReadonlySet<string>): void {
+    for (const row of body.rows) {
+      if (row.type === "row") walk(row.tree, bound);
+      else {
+        walk(row.cond, bound);
+        if (row.value.type === "block") walkBlock(row.value, bound);
+        else walk(row.value, bound);
+      }
+    }
+  }
+  function walk(t: Tree, bound: ReadonlySet<string>): void {
+    switch (t.type) {
+      case "name":
+        if (!bound.has(t.text)) record(t.text, { kind: "value" });
+        return;
+      case "lambda": {
+        const inner = new Set(bound);
+        for (const n of t.params) inner.add(n);
+        if (t.rows !== undefined) {
+          for (const row of t.rows) {
+            if (row.type === "name" && row.default !== undefined) walk(row.default, inner);
+          }
+        }
+        if (t.body.type === "block") walkBlock(t.body, inner);
+        else walk(t.body, inner);
+        return;
+      }
+      case "struct": {
+        const inner = new Set(bound);
+        for (const f of t.fields) inner.add(f.name);
+        for (const f of t.fields) walk(f.value, inner);
+        return;
+      }
+      case "infix": {
+        if (t.op === "'") {
+          walk(t.left, bound); // the key is literal, not a name use
+          return;
+        }
+        if (t.op === "@") {
+          walk(t.right, bound);
+          return;
+        }
+        if (RANGE_FAMILY.has(t.op)) {
+          for (const side of [t.left, t.right]) {
+            if (side.type === "name" && !bound.has(side.text)) record(side.text, { kind: "range" });
+          }
+        }
+        walk(t.left, bound);
+        walk(t.right, bound);
+        return;
+      }
+      default:
+        for (const c of childrenOf(t)) walk(c, bound);
+    }
+  }
+  for (const row of rows) walk(row.tree, new Set());
+  return uses;
+}
+
+/** An input's type, from its uses: an operand of the
+ *  range family is an Int; a name only stood with is a
+ *  value, its type not determined here. */
+function inputType(uses: readonly InputUse[]): Type {
+  return uses.some((u) => u.kind === "range") ? INT : A;
+}
+
 /** Derive the type file for a whole Sign source: one
- *  signature per definition, in the order written. The
- *  source is read, never modified. */
-export function deriveTypes(source: string): { lines: TypeLine[]; text: string } {
+ *  signature per definition, in the order written, then
+ *  the inputs the file uses without defining. The source
+ *  is read, never modified. */
+export function deriveTypes(source: string): { lines: TypeLine[]; inputs: TypeLine[]; text: string } {
   const { rows } = readProgram(source);
   const defs = rows.filter((r) => r.type === "define");
-  const solved = solve(
-    defs.map((d) => [d.name, d.tree] as const),
-    new Map(),
-  );
+  const entries = defs.map((d) => [d.name, d.tree] as const);
+  const first = solve(entries, new Map());
+  // The pointed types: a definition holding an address
+  // (`p : $inc`, or a name for one) points at the pointed
+  // function's type, derived against the solved types.
+  const trees = new Map(entries);
+  const pointed = new Map<string, Type>();
+  const pointedOf = (tree: Tree, seen: ReadonlySet<string>): Type | undefined => {
+    if (tree.type === "marked" && tree.marks[0] === "$") return typeOf(tree.core, first);
+    if (tree.type === "bracket") return pointedOf(tree.inner, seen);
+    if (tree.type === "name" && !seen.has(tree.text)) {
+      const target = trees.get(tree.text);
+      return target === undefined ? undefined : pointedOf(target, new Set([...seen, tree.text]));
+    }
+    return undefined;
+  };
+  for (const [name, tree] of entries) {
+    const p = pointedOf(tree, new Set());
+    if (p !== undefined) pointed.set(name, p);
+  }
+  // The inputs: names used but not defined, typed by
+  // their uses; the definitions are re-derived with them
+  // in hand.
+  const uses = collectInputUses(rows, new Set(entries.map(([n]) => n)));
+  const inputs: TypeLine[] = [...uses].map(([name, u]) => ({ name, type: inputType(u) }));
+  const base: Env = new Map(inputs.map((i) => [i.name, i.type] as const));
+  const solved =
+    pointed.size === 0 && inputs.length === 0 ? first : solve(entries, base, pointed);
   const lines = defs.map((d) => ({ name: d.name, type: solved.get(d.name) as Type }));
-  const width = Math.max(...lines.map((l) => l.name.length), 0);
-  const text = lines.map((l) => `${l.name.padEnd(width)} : ${printType(l.type)}`).join("\n");
-  return { lines, text };
+  const width = Math.max(...[...lines, ...inputs].map((l) => l.name.length), 0);
+  const parts = lines.map((l) => `${l.name.padEnd(width)} : ${printType(l.type)}`);
+  if (inputs.length > 0) {
+    parts.push("`このファイルで定義されていない名前（入力）`");
+    for (const i of inputs) parts.push(`${i.name.padEnd(width)} : ${printType(i.type)}`);
+  }
+  return { lines, inputs, text: parts.join("\n") };
 }

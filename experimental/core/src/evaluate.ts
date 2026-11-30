@@ -48,7 +48,7 @@
  * shape remains.
  */
 
-import { printBody, printParamRow, readProgram, RANGE_FAMILY, type BlockBody, type ParamRow, type PatternElem, type Tree } from "./syntax.js";
+import { classifyPlace, printBody, printParamRow, readProgram, RANGE_FAMILY, type BlockBody, type ParamRow, type PatternElem, type Tree } from "./syntax.js";
 
 /** A form this piece of the value stage does not hold yet (V12). */
 export class SignNotYetError extends Error {
@@ -1603,7 +1603,12 @@ class Evaluator {
     if (op === "#") {
       // A write through a place: the write itself is the
       // hardware side's act, and its answer is V12 even in
-      // the spec's value stage — refused by name here.
+      // the spec's value stage — refused by name here. A
+      // function address on the left is a level mismatch,
+      // noted where it is written (R62).
+      if (classifyPlace(left, (name) => this.defs.get(name)?.tree) === "function-address") {
+        this.notice(line, "level-mismatch");
+      }
       throw new SignNotYetError(line, "a write through a place with # (its answer is V12)");
     }
 

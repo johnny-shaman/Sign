@@ -224,3 +224,30 @@ test("a bracket spread over lines: field rows make a structure (R117)", () => {
   // closing bracket starts its own line.
   assert.throws(() => readProgram("[\n\tx : 3\n\ty : 4]"), SignSyntaxError);
 });
+
+test("two bracket lambdas compose, with no name anywhere", () => {
+  assert.equal(
+    onlyTree("[x ? x + 1] [y ? y * 2]"),
+    "(compose [(? [x] (add x 1))] [(? [y] (mul y 2))])",
+  );
+  assert.equal(
+    onlyTree("[x ? x + 1] [y ? y * 2] [z ? z - 3]"),
+    "(compose [(? [x] (add x 1))] [(? [y] (mul y 2))] [(? [z] (sub z 3))])",
+  );
+});
+
+test("a # write to a difference or a shifted address is refused where read (G21)", () => {
+  assert.throws(
+    () => readProgram(["p5 : 5", "bad : ($p5 - $p5) # 5"].join("\n")),
+    /not a place \(G21\)/,
+  );
+  assert.throws(
+    () => readProgram(["p5 : 5", "sh : $p5 + 0x10", "sh # 5"].join("\n")),
+    /not a place \(G21\)/,
+  );
+  // A bare place, a function address, and a name holding a
+  // literal address all form the write.
+  assert.doesNotThrow(() =>
+    readProgram(["p5 : 5", "q : $p5", "q # 7", "0x10 # 5", "a : 0x10", "a # 5"].join("\n")),
+  );
+});

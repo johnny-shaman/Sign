@@ -665,3 +665,36 @@ test("a partial application's definition is a function while its mouths are open
     ["6", "5", "6"],
   );
 });
+
+test("composition of anonymous functions only, flowing in written order", () => {
+  assert.deepEqual(
+    lineValues(
+      [
+        "c : [x ? x + 1] [y ? y * 2]",
+        "c 5", // (5 + 1) * 2: the first function first (R40)
+        "e : [x ? x + 1] [y ? y * 2] [z ? z - 3]",
+        "e 10", // ((10 + 1) * 2) - 3
+        "([x ? x + 1] [y ? y * 2]) 5", // no name anywhere
+        "chain : [y ? y + 1] [x ? x ~ 5]",
+        "chain 3", // a range at the end of the chain
+        "via : @$([x ? x + 1] [y ? y * 2])", // the whole composition, by address
+        "via 5",
+        "mix : [x ? x + 1] [+]",
+        "mix 10", // a fold as the last stage: one number folds to itself
+      ].join("\n"),
+    ),
+    ["12", "19", "12", "4 ~ 5", "12", "11"],
+  );
+});
+
+test("a # write: a function address on the left is a level mismatch; the write itself is V12", () => {
+  const { values, notices } = evaluateProgram(
+    ["p5 : 5", "q : $p5", "q # 7", "0x10 # 5"].join("\n"),
+  );
+  const notYetLines = values.filter((v) => v.notYet !== undefined).map((v) => v.line);
+  assert.deepEqual(notYetLines, [3, 4]); // both writes refused by name
+  assert.deepEqual(
+    notices.filter((n) => n.reason === "level-mismatch").map((n) => n.line),
+    [3], // only the function address; the literal place is a place
+  );
+});

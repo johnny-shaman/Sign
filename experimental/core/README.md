@@ -74,6 +74,14 @@ inc : [x ? x + 1]
 ```
 
 The output is the resolved tree, as in the spec's §1.3 notation.
+Composition needs no names: bracket lambdas standing side by side
+compose (`[x ? x + 1] [y ? y * 2]`), what flows in runs through
+the stages in written order — the first function first (R40) —
+and the whole chain can end in a range, mix with a point-free
+fold, or be taken by address and opened again
+(`@$([x ? x + 1] [y ? y * 2])`); the type file follows the chain
+(`A -> A`, or `A -> Range` when the last stage answers a range).
+See examples/demo-anon-compose.ts.
 Holes are read (§3.5): a bare `_` in a plain function's mouth
 becomes a lambda parameter with a generated name (`sub _ 3` is
 `(? [$p0] (apply (apply sub $p0) 3))` in this reader's nested-apply
@@ -367,7 +375,12 @@ chars, and functions.
   not emitted here. A function address and a literal
   address compare as different data (in the spec they
   meet in the address comparison; function addresses
-  carry no number here).
+  carry no number here). The write's left is checked as
+  a place: a function address there is noted
+  level-mismatch where the write is evaluated (R62),
+  and writing to a difference or a shifted address is
+  refused by the reader — a difference is not a
+  position (G21). See examples/demo-io.ts.
 
 Outside this piece, refused by name as `interpret-not-yet` (V12):
 computed keys of `'`.
@@ -398,7 +411,68 @@ a reader divergence, fixed in the same piece: a partial
 application's definition was registered as kind A, so
 `plus1 5` read as a construct; its birth is L while its
 mouths are open (alpha1's `add1` row), and only a closed
-application is A.
+application is A. Where an operation determines the type
+outright, the signature says so concretely (Int, Float,
+Char, Str, Addr, Range): literals carry their kind,
+arithmetic and bit operations follow the value stage's
+own determination (a float makes a float, a char shifted
+by `+` stays a char, address arithmetic stays an
+address, an address divided by an address is an Int), a
+get carries the elements' or fields' concrete types, a
+fold written at the call site folds the types too, and
+the range family is Int on both sides and answers a
+Range. A parameter is pinned only by a determining use —
+as an operand of the range family, or in a concrete
+seat of a traced arrow (`torange : x ? x ~ 5` is
+`Int -> Range`, and a caller of it is pinned through the
+seat). Arithmetic against a literal does not pin:
+`inc : x ? x + 1` stays `A -> A`, because x may be Int,
+Char or Float, and the type file does not choose. An
+address is its own type: where the spelling gives the
+address value — a literal address as written, `$` on a
+name — the signature carries the value itself
+(`p : $inc`, `ad : 0x10`), and the same address reached
+through another name is the same type; an address
+computed in the file keeps the kind Addr.
+Opening an address takes the pointed function's type
+where the pointing is visible in the file — `$@f`, a
+definition holding `$f` (followed through names), an
+anonymous function included — because what @ opens can
+really be applied. A parameter's address stays `?`:
+@ is also where a function comes in as an input, and
+that type lives with the caller. Not every name a line
+uses is defined in the file: such a name is an input —
+it has no birth here, so the reader reads it as a value
+wherever it stands (`w 5` is a construct, not an
+application), and only a determining use pins it (an
+operand of the range family is an Int). Inputs are
+listed after the definitions under their own comment
+line, and the definitions are re-derived with the
+inputs in hand.
+
+## Compiler seed (`src/compile.ts`) — WebAssembly
+
+The first step of the compiler stage, aimed at WASM
+(the user's choice, 2026-11-30; QEMU later). The type
+file is the contract: a definition built from Int
+literals, `+ - * / %`, and names of other such
+definitions becomes a WebAssembly function `() -> i64`
+exported under its name, and running it gives the same
+value as the interpreter (division and remainder are
+the truncating `i64.div_s` / `i64.rem_s`, as in the
+value stage). The module is encoded directly — magic,
+type, function, export and code sections — with no
+assembler dependency. Everything outside the slice is
+listed in `skipped` with its reason, never guessed
+at: the compiler's form of not-yet. Functions,
+sequences, structures, addresses and `#` writes are
+later pieces; an address will meet the linear memory,
+and the act of a write belongs to the compiler stage,
+as its answer is V12 in the spec. One known divergence
+of this slice: WASM i64 arithmetic wraps on overflow,
+where the value stage answers `!_` with an
+int-overflow notice — wrap (C's way) or pay for checks
+is a compiler-stage decision, not taken here.
 
 ## Run
 

@@ -1277,6 +1277,105 @@ interface SrcLine {
   readonly skip: boolean;
 }
 
+/** What the left of a `#` write stands on. A write goes
+ *  through a place: a literal address, or a name holding
+ *  one. A function address is a level of its own — where
+ *  it is written on the left of `#`, the notice is
+ *  level-mismatch (R62). An address carried through
+ *  arithmetic — a difference, a shift — is not a place
+ *  at all: a difference is not a position (G21). */
+export type PlaceKind = "place" | "function-address" | "not-a-place" | "unknown";
+
+const PLACE_SHIFT_OPS = new Set(["+", "-", "&&", "||", ";;", "<<", ">>"]);
+
+export function classifyPlace(
+  tree: Tree,
+  resolve: (name: string) => Tree | undefined,
+  seen: ReadonlySet<string> = new Set(),
+): PlaceKind {
+  switch (tree.type) {
+    case "literal":
+      return /^0x[0-9A-Fa-f]+$/.test(tree.text) || /^[0-9]+x[0-9A-Fa-f]+$/.test(tree.text)
+        ? "place"
+        : "unknown";
+    case "marked":
+      if (tree.marks[0] === "$") return "function-address";
+      return classifyPlace(tree.core, resolve, seen);
+    case "bracket":
+      return classifyPlace(tree.inner, resolve, seen);
+    case "name": {
+      if (seen.has(tree.text)) return "unknown";
+      const target = resolve(tree.text);
+      return target === undefined
+        ? "unknown"
+        : classifyPlace(target, resolve, new Set([...seen, tree.text]));
+    }
+    case "infix": {
+      if (!PLACE_SHIFT_OPS.has(tree.op)) return "unknown";
+      const l = classifyPlace(tree.left, resolve, seen);
+      const r = classifyPlace(tree.right, resolve, seen);
+      return l === "place" || l === "function-address" || r === "place" || r === "function-address"
+        ? "not-a-place"
+        : "unknown";
+    }
+    default:
+      return "unknown";
+  }
+}
+
+function treeChildren(t: Tree): Tree[] {
+  switch (t.type) {
+    case "bracket":
+      return [t.inner];
+    case "marked":
+      return [t.core];
+    case "apply":
+      return [t.fn, t.arg];
+    case "compose":
+      return [...t.stages];
+    case "construct":
+    case "product":
+      return [...t.items];
+    case "infix":
+      return [t.left, t.right];
+    case "struct":
+      return t.fields.map((f) => f.value);
+    case "pointfree":
+      return [...t.args];
+    case "lambda": {
+      const out: Tree[] = [];
+      if (t.rows !== undefined) {
+        for (const row of t.rows) {
+          if (row.type === "name" && row.default !== undefined) out.push(row.default);
+        }
+      }
+      if (t.body.type === "block") {
+        for (const row of t.body.rows) {
+          if (row.type === "row") out.push(row.tree);
+          else {
+            out.push(row.cond);
+            if (row.value.type !== "block") out.push(row.value);
+            else for (const inner of row.value.rows) if (inner.type === "row") out.push(inner.tree);
+          }
+        }
+      } else out.push(t.body);
+      return out;
+    }
+    default:
+      return [];
+  }
+}
+
+/** Every `#` write in a tree, checked: writing to a
+ *  difference or a shifted address is refused where it
+ *  is read (G21). */
+function checkWritePlaces(tree: Tree, line: number, resolve: (name: string) => Tree | undefined): void {
+  if (tree.type === "infix" && tree.op === "#" && classifyPlace(tree.left, resolve) === "not-a-place") {
+    throw new SignSyntaxError(line, "writing to a difference or shifted address: not a place (G21)");
+  }
+  for (const c of treeChildren(tree)) checkWritePlaces(c, line, resolve);
+}
+
 export function readProgram(source: string): ReadResult {
   const definitions = new Map<string, { tree: Tree; kind: Kind }>();
   const lines: ReadLine[] = [];
@@ -1692,6 +1791,9 @@ export function readProgram(source: string): ReadResult {
     rows.push({ type: "line", line, text, tree, kind });
     i++;
   }
+
+  const resolvePlace = (name: string): Tree | undefined => definitions.get(name)?.tree;
+  for (const row of rows) checkWritePlaces(row.tree, row.line, resolvePlace);
 
   return { definitions, lines, rows };
 }
