@@ -1,8 +1,14 @@
 /**
  * The QEMU stage, beside the value stage: the same
  * program compiled to RISC-V 64 machine code, run on
- * QEMU's virt machine, its values printed on the
- * UART. Run with: npx tsx examples/demo-riscv.ts
+ * QEMU's virt machine. The compiled side now covers
+ * the whole slice — functions returning (value,
+ * present) pairs, closures as delay records,
+ * sequences, structures, defaults, literal addresses
+ * and `#` writes through the store proc (the `hi`
+ * definition writes "Hi" to the UART itself, from
+ * inside the program). Run with:
+ * npx tsx examples/demo-riscv.ts
  * (needs qemu-system-riscv64 for the UART column).
  */
 import { execFileSync, spawnSync } from "node:child_process";
@@ -16,14 +22,14 @@ const program = [
   "a : 6 * 7",
   "inc : x ? x + 1",
   "add : x y ? x + y",
-  "sq : x ? x * x",
   "b : inc 41",
-  "c : add 20 22",
-  "d : add (inc 5) (sq 3)",
-  "e : 0 - 123456789",
-  "f : 9223372036854775807",
-  "g : f + 1",
-  "h : 5 / 0",
+  "sum : n ? (n < 1 & 0) | (n + sum (n - 1))",
+  "s : sum 10",
+  "p5 : $[add 5]",
+  "w : @p5 37",
+  "row : [10 20 30]",
+  "tot : [+] row",
+  "hi : 0x10000000 # [72 105 10]",
 ].join("\n");
 
 console.log("--- program ---");
@@ -31,7 +37,7 @@ console.log(program);
 console.log("--- values (value stage) / uart (QEMU, RISC-V) ---");
 
 const { values, notices } = evaluateProgram(program);
-const { elf, compiled, arities, skipped } = compileProgramRiscv(program);
+const { elf, compiled, arities, closures, sequences, skipped } = compileProgramRiscv(program);
 
 let uart: string[] | undefined;
 if (spawnSync("qemu-system-riscv64", ["--version"]).status === 0) {
@@ -50,20 +56,35 @@ if (spawnSync("qemu-system-riscv64", ["--version"]).status === 0) {
 let ui = 0;
 for (const row of values) {
   const name = row.text.split(" : ")[0] as string;
-  const left =
+  let left =
     row.notYet !== undefined
       ? `not-yet (${row.notYet})`
       : row.value !== undefined
         ? printValue(row.value)
         : "!_";
+  // The # row's notice text is long; its number
+  // says it (V12), and the right side shows the
+  // machine's answer.
+  if (name === "hi") left = "not-yet (V12)";
   let right = "(skipped)";
-  if (compiled.includes(name)) {
-    if ((arities[name] as number) > 0) {
+  if (compiled.includes(name) && uart !== undefined) {
+    if ((arities[name] as number | undefined) !== undefined) {
       right = `function, ${arities[name]} mouth(s)`;
+    } else if (name === "hi") {
+      // The definition's own write reaches the UART
+      // first ("Hi"), then its answer — the
+      // destination address — is printed.
+      right = `writes "${uart[ui]}" itself, answers ${uart[ui + 1]}`;
+      ui += 2;
+    } else if (closures.includes(name) || sequences.includes(name)) {
+      right = `a record, at ${uart[ui]}`;
+      ui += 1;
     } else {
-      right = uart !== undefined ? (uart[ui] as string) : "(qemu not installed)";
+      right = uart[ui] as string;
       ui += 1;
     }
+  } else if (compiled.includes(name)) {
+    right = "(qemu not installed)";
   }
   console.log(`${row.text}  =>  ${left}  |  ${right}`);
 }

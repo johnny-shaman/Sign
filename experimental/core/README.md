@@ -593,20 +593,45 @@ assembler dependency — wrapped in a bare-metal ELF
 for QEMU's `virt` machine. RAM starts at
 0x80000000, the UART is at 0x10000000, and writing
 0x5555 to the test finisher at 0x100000 ends the
-run. Two pieces so far, mirroring the WASM order:
-Int literals, `+ - * / %` and names compile to
-subroutines whose values the entry code prints in
-decimal on the UART; and plain lambdas compile to
-subroutines taking one argument per mouth in
-a0-a7, parameters spilled to an s0-addressed
-frame, full applications and self-recursion
-included. Division and remainder are
-the truncating RV64M instructions; a zero divisor
-is the machine's own reading (quotient -1,
-remainder the dividend — RISC-V defines it,
-nothing traps) where the value stage answers
-`!_`. Overflow wraps, as ruled for the compiled
-stage. Run it with:
+run. The whole slice, in the WASM stage's order:
+every compiled function returns a (value, present)
+pair in a0/a1 — the present flag is how `!_` is
+placed — so comparisons, the logic operators and
+division by zero carry the value stage's readings,
+and recursion really stops. Plain lambdas take one
+argument per mouth in a0-a7 (eight at most),
+parameters spilled to an s0-addressed frame.
+Closures are delay records in a bump-allocated
+heap (function index, arity, captured count,
+addressed flag, captured values): `$` lifts with
+all the arguments already given, `@` forces with
+the coproduct added behind, and a function input's
+record is dispatched by a compare chain over the
+indices. Compositions and anonymous lambdas are
+unnamed functions. Block bodies, sequence records
+(a length slot, then the elements; a computed `!_`
+element drops), literal-key gets, folds, the R35
+spread and vessel pattern seats follow; structure
+records keep each field's (value, flag) pair, and
+parameter-block defaults are filled in the
+prologue from (value, flag) argument pairs (R107;
+four mouths at most, two registers per pair).
+Literal addresses are unsigned words with a born
+width, their arithmetic is the value stage's
+place arithmetic, and a get reads the machine's
+own memory. A `#` write hands its value to the
+store proc — a machine-side routine that loops
+the row at the place's width (the unit is the
+machine's, not the language's) — and answers the
+destination address; the UART is a place like any
+other, so a program can write text itself. A row
+written to RAM is laid out at successive
+addresses; a row written to a device register is
+written to the register itself, once per element
+in order — either way, exactly the row's length
+of writes.
+Overflow wraps, as ruled for the compiled stage.
+Run it with:
 
 ```sh
 qemu-system-riscv64 -M virt -bios none -kernel prog.elf -display none -monitor none -serial stdio

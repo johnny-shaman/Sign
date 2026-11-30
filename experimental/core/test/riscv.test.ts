@@ -72,9 +72,10 @@ test("riscv: QEMU runs the seed slice and prints what the interpreter computes",
   });
 });
 
-test("riscv: a zero divisor is the machine's own reading, not a trap", { skip: qemuSkip }, () => {
+test("riscv: a zero divisor answers !_ — the pair discipline places it", { skip: qemuSkip }, () => {
   const lines = runQemu(["h : 5 / 0", "i : 5 % 0", "j : 0 - 5 / 0"].join("\n"));
-  assert.deepEqual(lines, ["-1", "5", "1"]);
+  // j: !_ is the unit, so 0 - !_ is 0.
+  assert.deepEqual(lines, ["!_", "!_", "0"]);
 });
 
 test("riscv: definitions outside the slice are skipped with reasons", () => {
@@ -107,10 +108,190 @@ test("riscv: a definition may call itself (it compiles; branches end it later)",
   assert.deepEqual(compiled, ["sum"]);
 });
 
-test("riscv: partial applications and functions as values wait for closures", () => {
-  const { compiled, skipped } = compileProgramRiscv(
-    ["add : x y ? x + y", "plus1 : add 1", "v : add", "use : plus1 5"].join("\n"),
-  );
-  assert.deepEqual(compiled, ["add"]);
-  assert.deepEqual(skipped.map((s) => s.name), ["plus1", "v", "use"]);
+test("riscv: partial applications are delays, and a delay forces", { skip: qemuSkip }, () => {
+  const src = [
+    "add : x y ? x + y",
+    "p5 : $[add 5]",
+    "w : @p5 37",
+    "v : add",
+    "use : v 1 2",
+  ].join("\n");
+  const { compiled, closures } = compileProgramRiscv(src);
+  assert.deepEqual(compiled, ["add", "p5", "w", "v", "use"]);
+  assert.deepEqual(closures, ["p5", "v"]);
+  // p5 and v print as record addresses; the forces print values.
+  const lines = runQemu(src);
+  assert.match(lines[0] as string, /^[0-9]+$/);
+  assert.equal(lines[1], "42");
+  assert.match(lines[2] as string, /^[0-9]+$/);
+  assert.equal(lines[3], "3");
+});
+
+test("riscv: branches — comparisons, chains, logic, and recursion that stops", { skip: qemuSkip }, () => {
+  const src = [
+    "abs : x ? (x < 0 & (0 - x)) | x",
+    "a1 : abs (0 - 7)",
+    "a2 : abs 5",
+    "sum : n ? (n < 1 & 0) | (n + sum (n - 1))",
+    "s5 : sum 5",
+    "fib : n ? (n < 2 & n) | (fib (n - 1) + fib (n - 2))",
+    "f10 : fib 10",
+    "w : 3 < 5",
+    "ch : 1 < 2 < 3",
+    "eq : 4 == 4",
+    "ne : 4 != 5",
+    "x1 : (2 < 1 ; 7)",
+    "x2 : (2 < 3 ; 7)",
+    "u : (5 / 0) + 3",
+  ].join("\n");
+  assert.deepEqual(runQemu(src), [
+    "7", "5", "15", "55", "3", "2", "4", "4", "7", "!_", "3",
+  ]);
+});
+
+test("riscv: closures — $ lifts with its arguments, @ forces, inputs dispatch", { skip: qemuSkip }, () => {
+  const src = [
+    "inc : x ? x + 1",
+    "add : x y ? x + y",
+    "via : @$inc",
+    "q : via 41",
+    "hold : $add",
+    "r : @hold [20 22]",
+    "dyn : f ? @f 10",
+    "s : dyn $inc",
+    "pf : f ? @f 5",
+    "w : pf $add",
+  ].join("\n");
+  const { compiled } = compileProgramRiscv(src);
+  assert.deepEqual(compiled, ["inc", "add", "via", "q", "hold", "r", "dyn", "s", "pf", "w"]);
+  const lines = runQemu(src);
+  // via and hold print as record addresses.
+  assert.match(lines[0] as string, /^[0-9]+$/);
+  assert.equal(lines[1], "42");
+  assert.match(lines[2] as string, /^[0-9]+$/);
+  assert.equal(lines[3], "42");
+  assert.equal(lines[4], "11");
+  // w is an undershot delay: a record address, in the heap.
+  assert.match(lines[5] as string, /^[0-9]+$/);
+  assert.ok(BigInt(lines[5] as string) >= 0x80101000n);
+});
+
+test("riscv: compositions run their stages in written order", { skip: qemuSkip }, () => {
+  const src = [
+    "inc : x ? x + 1",
+    "dbl : x ? x * 2",
+    "add : x y ? x + y",
+    "c : inc dbl",
+    "r : c 5",
+    "comp : [add 10] dbl",
+    "r2 : comp 5",
+    "via : @$[inc dbl]",
+    "r3 : via 5",
+  ].join("\n");
+  const lines = runQemu(src);
+  assert.match(lines[0] as string, /^[0-9]+$/); // c, a delay
+  assert.equal(lines[1], "12");
+  assert.match(lines[2] as string, /^[0-9]+$/); // comp, a delay
+  assert.equal(lines[3], "30");
+  assert.match(lines[4] as string, /^[0-9]+$/); // via, a delay
+  assert.equal(lines[5], "12");
+});
+
+test("riscv: block bodies — branches in order, !_ falls through, the bare row defaults", { skip: qemuSkip }, () => {
+  const src = [
+    "abs : x ?",
+    "  x < 0 : -x",
+    "  x",
+    "sgn : x ?",
+    "  x < 0 : -1",
+    "  x = 0 : 0",
+    "  1",
+    "fall : x ?",
+    "  x < 0 : 2 < 1",
+    "  x * 3",
+    "a5 : abs -5",
+    "s0 : sgn 0",
+    "s9 : sgn -9",
+    "s7 : sgn 7",
+    "f1 : fall -2",
+  ].join("\n");
+  assert.deepEqual(runQemu(src), ["5", "0", "-1", "1", "-6"]);
+});
+
+test("riscv: sequences — builds, gets, slices, folds, spread, pattern seats", { skip: qemuSkip }, () => {
+  const src = [
+    "row : [10 20 30]",
+    "s : [+] row",
+    "g0 : row ' 0",
+    "gl : row ' -1",
+    "one : [+] (row ' [1])",
+    "sl : [+] (row ' [0 ~ 1])",
+    "ds : [+] (row ' [2 ~ 0])",
+    "emp : [5 / 0]",
+    "fe : [+] emp",
+    "add3 : x y z ? x + y + z",
+    "sp : add3 [1 2 3]",
+    "fp : [a b c] ? a + b",
+    "fr : fp [1 2 3]",
+    "wr : [x ~xs] ? [+] xs",
+    "wr2 : wr [1 2 3]",
+    "np : [[a b] c] ? a + c",
+    "nr : np [[1 2] 9]",
+  ].join("\n");
+  const lines = runQemu(src);
+  // row prints as a record address; emp is empty, so !_.
+  assert.match(lines[0] as string, /^[0-9]+$/);
+  assert.deepEqual(lines.slice(1), [
+    "60", "10", "30", "20", "30", "60", "!_", "!_", "6", "3", "5", "10",
+  ]);
+});
+
+test("riscv: structures keep their fields' flags; defaults fill in order", { skip: qemuSkip }, () => {
+  const src = [
+    "pt :",
+    "\tx : 3",
+    "\ty : 4",
+    "gx : pt ' x",
+    "gp : pt ' 1",
+    "bad :",
+    "\ta : 5 / 0",
+    "\tb : 7",
+    "gb : bad ' b",
+    "ga : bad ' a",
+    "gq :",
+    "\t\tx",
+    "\t\ty : x + 1",
+    "\t? x + y",
+    "d1 : gq 5",
+    "d2 : gq 5 10",
+    "d3 : gq (5 / 0) 10",
+  ].join("\n");
+  const lines = runQemu(src);
+  // pt and bad print as record addresses.
+  assert.match(lines[0] as string, /^[0-9]+$/);
+  assert.equal(lines[1], "3");
+  assert.equal(lines[2], "4");
+  assert.match(lines[3] as string, /^[0-9]+$/);
+  assert.deepEqual(lines.slice(4), ["7", "!_", "11", "15", "!_"]);
+});
+
+test("riscv: addresses and # — the store proc writes, gets read, the UART is a place", { skip: qemuSkip }, () => {
+  const src = [
+    "cell : 0x80010000",
+    "w : cell # 77",
+    "r : cell ' 0",
+    "hi : 0x10000000 # [72 105 10]",
+    "off : cell + 0x10",
+    "w2 : cell ' 16~ # 66", // a shifted get on a named base is a place (G21); a named sum is not
+    "r2 : cell ' 16",
+    "df : (cell + 0x10) - cell",
+  ].join("\n");
+  const { compiled } = compileProgramRiscv(src);
+  assert.deepEqual(compiled, ["cell", "w", "r", "hi", "off", "w2", "r2", "df"]);
+  // hi writes "Hi\n" to the UART as its definition
+  // is evaluated, before its own answer is printed.
+  assert.deepEqual(runQemu(src), [
+    "2147549184", "2147549184", "77", "Hi", "268435456",
+    "2147549200", "2147549200", "66", "16",
+  ]);
 });
