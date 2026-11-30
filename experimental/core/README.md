@@ -585,6 +585,29 @@ an int-overflow notice. Wrapping is the user's
 ruling for the compiled stage (2026-12-01) — C's
 way, as he put it.
 
+## The QEMU stage (`src/riscv.ts`)
+
+The WASM stage's sibling: Sign compiled to real
+machine code — RISC-V 64, encoded directly with no
+assembler dependency — wrapped in a bare-metal ELF
+for QEMU's `virt` machine. RAM starts at
+0x80000000, the UART is at 0x10000000, and writing
+0x5555 to the test finisher at 0x100000 ends the
+run. One piece so far, mirroring the WASM seed:
+Int literals, `+ - * / %` and names compile to
+subroutines whose values the entry code prints in
+decimal on the UART. Division and remainder are
+the truncating RV64M instructions; a zero divisor
+is the machine's own reading (quotient -1,
+remainder the dividend — RISC-V defines it,
+nothing traps) where the value stage answers
+`!_`. Overflow wraps, as ruled for the compiled
+stage. Run it with:
+
+```sh
+qemu-system-riscv64 -M virt -bios none -kernel prog.elf -display none -monitor none -serial stdio
+```
+
 ## Run
 
 ```sh
