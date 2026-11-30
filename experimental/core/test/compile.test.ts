@@ -98,16 +98,69 @@ test("compiler functions: parameters shadow definitions", () => {
   assert.equal(val((exports["r"] as Exported)()), 2n);
 });
 
-test("compiler functions: partial application and functions as values wait for the closure piece", () => {
-  const src = ["add : m n ? m + n", "plus1 : add 1", "use : plus1 5", "h : add"].join("\n");
+test("compiler closures: a partial application is a delay with its arguments captured", () => {
+  const src = [
+    "add : m n ? m + n",
+    "plus1 : add 1",
+    "u : plus1 5",
+    "h : add", // an alias is the same delay, uncaptured
+    "hu : h 3 4",
+    "add3 : a b c ? a + b + c",
+    "p1 : add3 1", // delays of delays: the captured
+    "p2 : p1 2", // arguments accumulate in order
+    "v : p2 3",
+    "sp : add [3 4]", // a bracketed row spreads over the mouths
+  ].join("\n");
+  const { exports } = runWasm(src);
+  assert.equal(val((exports["u"] as Exported)()), 6n);
+  assert.equal(val((exports["hu"] as Exported)()), 7n);
+  assert.equal(val((exports["v"] as Exported)()), 6n);
+  assert.equal(val((exports["sp"] as Exported)()), 7n);
+  const { closures, arities } = compileProgram(src);
+  assert.deepEqual(closures, ["plus1", "h", "p1", "p2"]);
+  assert.equal(arities["plus1"], 1);
+  assert.equal(arities["p2"], 1);
+  // Each delay lives at its own record address.
+  const at = (exports["plus1"] as Exported)()[0];
+  const at2 = (exports["p1"] as Exported)()[0];
+  assert.notEqual(at, at2);
+});
+
+test("compiler closures: $ lifts with the arguments, @ forces with the coproduct behind", () => {
+  const src = [
+    "add : m n ? m + n",
+    "p : $add", // lifted with no arguments yet
+    "q : $[add 10]", // lifted with 10 already captured
+    "r : @q 5", // forced: 10 first, then the added 5
+    "r2 : @p [3 4]", // a multi-mouth force feeds a row
+    "w : @$add [20 22]", // out of the lift, forced at once
+    "mk : x ? $[add x]", // a delay built inside a body
+    "m : mk 10",
+  ].join("\n");
+  const { exports } = runWasm(src);
+  assert.equal(val((exports["r"] as Exported)()), 15n);
+  assert.equal(val((exports["r2"] as Exported)()), 7n);
+  assert.equal(val((exports["w"] as Exported)()), 42n);
+  // m holds a delay (its record address); forcing a
+  // delay whose target is not static is the next piece.
+  assert.equal((exports["m"] as Exported)()[1], 1);
+  const { compiled, skipped } = compileProgram([...src.split("\n"), "mv : m 5"].join("\n"));
+  assert.ok(compiled.includes("m"));
+  assert.ok(skipped.some((s) => s.name === "mv"));
+});
+
+test("compiler closures: a capture that may be !_ is skipped by name", () => {
+  // A !_ at a mouth vanishes and shifts the rest, which
+  // would change the captured count — the delay cannot
+  // be built honestly yet.
+  const src = ["add : m n ? m + n", "bad : add (2 < 1)", "use : bad 5"].join("\n");
   const { compiled, skipped } = compileProgram(src);
   assert.deepEqual(compiled, ["add"]);
   assert.deepEqual(
     skipped.map((s) => s.name),
-    ["plus1", "use", "h"],
+    ["bad", "use"],
   );
-  assert.match(skipped[0]?.reason ?? "", /partial application/);
-  assert.match(skipped[2]?.reason ?? "", /function used as a value/);
+  assert.match(skipped[0]?.reason ?? "", /may be !_/);
 });
 
 test("compiler branches: comparisons, &, | and ; carry !_ as a present flag", () => {

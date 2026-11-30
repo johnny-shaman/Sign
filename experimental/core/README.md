@@ -453,7 +453,7 @@ inputs in hand.
 ## Compiler (`src/compile.ts`) — WebAssembly
 
 The compiler stage, aimed first at WASM (the user's
-choice, 2026-11-30; QEMU later). Three pieces so
+choice, 2026-11-30; QEMU later). Four pieces so
 far. Values: a definition built from Int literals,
 `+ - * / %`, and names of other compiled definitions
 becomes a WebAssembly function exported under its
@@ -475,17 +475,36 @@ cannot matter, so recursion written as
 `!_` is the unit of arithmetic; division by zero
 answers `!_` where WASM would trap; and a `!_` at a
 call's mouth stops the application (the partial
-application itself belongs to the closure piece).
+application itself is the closure piece, below).
+Closures: `$` lifts a function into a delay together
+with ALL the arguments it has already been given,
+and `@` takes a delay out and forces it, counting
+the coproduct added behind it — the captured
+arguments first, then the added ones, in order (the
+designer's statement of the pair, 2026-12-01). A
+delay is a record in the linear memory (function
+index, arity, captured count, captured values),
+bump-allocated from a heap pointer; a partial
+application is the same delay without the `$`, and
+a bracketed row spreads over the mouths
+(`@p [3 4]`). Captured arguments must be arguments
+that cannot be `!_` (a `!_` at a mouth vanishes and
+shifts the rest, which would change the count).
+Forcing a delay whose target is not static — a
+function input `@f`, whose record must be read
+back — and lifting an anonymous function wait for
+the next closure piece; the records written here
+are exactly what it will read.
 Running the exports gives the same values as the
 interpreter (division and remainder are the
 truncating `i64.div_s` / `i64.rem_s`, as in the
 value stage). The module is encoded directly — one
-type per arity, function, export and code sections
-— with no assembler dependency. Everything outside the slice is listed
+type per arity, function, memory, global, export
+and code sections — with no assembler dependency.
+Everything outside the slice is listed
 in `skipped` with its reason, never guessed at: the
-compiler's form of not-yet. Partial application and
-functions as values wait for a closure piece;
-sequences, structures, addresses and `#` writes for
+compiler's form of not-yet. Sequences, structures,
+addresses and `#` writes wait for
 theirs (an address will meet the linear memory, and
 the act of a write belongs to the compiler stage, as
 its answer is V12 in the spec). One known divergence:
