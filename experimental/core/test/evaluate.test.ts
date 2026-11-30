@@ -510,8 +510,8 @@ test("V10: the depth cutoff is the line's answer, through every operator", () =>
   assert.deepEqual(r.notices.map((n) => n.reason), ["resource-depth"]);
 });
 
-test("V10: the work cutoff — an idle loop is cut and the next line runs", () => {
-  const r = evaluateProgram("lp : n ? lp n\nlp 1\n42", { workLimit: 500 });
+test("V10: the work cutoff — a heavy computation that would finish is cut, and the next line runs", () => {
+  const r = evaluateProgram("sum : n ? (n < 1 & 0) | n + sum (n - 1)\nsum 100000\n42", { workLimit: 500 });
   assert.deepEqual(r.values.map((v) => printValue(v.value as never)), ["<function>", "!_", "42"]);
   assert.deepEqual(r.notices.map((n) => n.reason), ["resource-work"]);
 });
@@ -590,4 +590,23 @@ test("identity-headed and identity-tailed calls, and calls with !_ behind them, 
   assert.deepEqual(lineValues("ce : q ? (q < 1 & 0) | ce (q - 1) _\nce 5000"), ["0"]);
   assert.deepEqual(lineValues("cf : n ? (n < 1 & 9) | cf (n - 1) (3 < 2)\ncf 5000"), ["9"]);
   assert.deepEqual(lineValues("lv : n ? (n < 1 & 42) | lv (n - 1) ; inc\nlv 5000"), ["<function>", "42"].slice(1));
+});
+
+test("the wheel-stops: idle tail loops and same-argument re-entries stop as V12 not-yet", () => {
+  const idle = evaluateProgram("lp : n ? lp n\nlp 1\n42");
+  assert.match(idle.values[1]?.notYet ?? "", /tail loop returned/);
+  assert.equal(printValue(idle.values[2]?.value as never), "42"); // the next line still runs
+  const mutual = evaluateProgram("f : n ? g n\ng : n ? f n\nf 1");
+  assert.match(mutual.values[2]?.notYet ?? "", /tail loop returned/); // mutual idles are wheels too
+  const period = evaluateProgram("p : n ? p ((n + 1) % 3)\np 0");
+  assert.match(period.values[1]?.notYet ?? "", /tail loop returned/); // a period-3 wheel, found by Brent's method
+  const reentry = evaluateProgram("u : n ? 1 + u n\nu 1\n42");
+  assert.match(reentry.values[1]?.notYet ?? "", /re-entered with the same arguments/);
+  assert.equal(printValue(reentry.values[2]?.value as never), "42");
+});
+
+test("definitions are collected before they are read (P2): mutual recursion and forward references", () => {
+  const src = "even : n ? (n == 0 & 1) | odd (n - 1)\nodd : n ? (n == 0 & 0) | even (n - 1)\neven 10\nodd 7";
+  assert.deepEqual(lineValues(src), ["1", "1"]);
+  assert.deepEqual(lineValues("x : y + 1\ny : 41\nx"), ["42"]);
 });

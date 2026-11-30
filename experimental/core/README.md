@@ -274,9 +274,21 @@ chars, and functions.
   never a wrong answer. (The evaluator is JS-recursive
   where alpha1 runs its own stack machine; if the
   engine's stack gives out first, that is converted to
-  the depth cutoff, keeping the same contract. The
-  wheel-stops are the remaining V10 corner, and V12 in
-  the spec itself.)
+  the depth cutoff, keeping the same contract.)
+- The wheel-stops (V10, stopped as V12 not-yet, as the
+  spec orders them — a limit exceeded first arrives
+  first): a tail loop that returns to a state it already
+  passed (an idle, found by Brent's method over the
+  trampoline's states) and a call re-entered with the
+  same actual arguments while it is still being answered
+  both stop the line as not-yet, and the next line runs.
+  A call's identity is its closure, body, and bound
+  arguments — the R62 identity the addresses already use.
+  Definitions are collected before they are read (P2),
+  so mutual recursion and forward references read as
+  written; the reader pre-registers each definition's
+  kind from its spelling and replaces it with the
+  learned kind as the definition itself is read.
 - Return positions on edges (V10): a call on a `,`/`;`
   edge whose later edges are all `!_` is a return — the
   call is held and the later edges read first. One whole

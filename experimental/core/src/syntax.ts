@@ -1240,7 +1240,6 @@ export function readProgram(source: string): ReadResult {
   const definitions = new Map<string, { tree: Tree; kind: Kind }>();
   const lines: ReadLine[] = [];
   const rows: ReadRow[] = [];
-
   // Indentation is the leading whitespace run (alpha1 counts TABs;
   // this subset accepts any consistent run and works by relative depth).
   const physical: SrcLine[] = source.split(/\r?\n/u).map((raw, index) => {
@@ -1507,6 +1506,84 @@ export function readProgram(source: string): ReadResult {
     const second = parseValues(fieldDefs);
     return { fields: raw.map((rf, idx) => ({ name: rf.name, value: second[idx] as Tree })), next: i };
   };
+
+  // P2: the file's definitions are collected before any of
+  // them is read, so a body can refer to a name defined
+  // below it (mutual recursion reads as it is written).
+  // The kinds here are first guesses from the spelling —
+  // a `?` at the top of the right-hand side, or a parameter
+  // block's shallower `?` row — and each definition's own
+  // reading below replaces its guess with the learned kind.
+  {
+    const guess = new Map<string, Kind>();
+    const alias = new Map<string, string>();
+    const topQuestion = (text: string, bracketed: boolean): boolean => {
+      let depth = 0;
+      let inString = false;
+      for (let k = 0; k < text.length; k++) {
+        const ch = text[k] as string;
+        if (inString) {
+          if (ch === "`") inString = false;
+          continue;
+        }
+        if (ch === "`") { inString = true; continue; }
+        if (ch === "\\") { k++; continue; }
+        if (ch === "[" || ch === "{" || ch === "(") depth++;
+        else if (ch === "]" || ch === "}" || ch === ")") depth--;
+        else if (ch === "?" && (depth === 0 || (bracketed && depth === 1))) return true;
+      }
+      return false;
+    };
+    for (let j = 0; j < src.length; j++) {
+      const L = src[j] as SrcLine;
+      if (L.skip || L.indent !== 0) continue;
+      const m = /^([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(.*)$/u.exec(L.text);
+      if (m === null || (m[2] as string).startsWith(":")) continue;
+      const name = m[1] as string;
+      const rhs = (m[2] as string).trim();
+      if (rhs === "") {
+        // A bare header: a parameter block (L) shows a `?`
+        // row shallower than its first row; a block of
+        // fields (A) does not.
+        let firstIndent = -1;
+        let isFn = false;
+        for (let k = j + 1; k < src.length; k++) {
+          const B = src[k] as SrcLine;
+          if (B.skip) continue;
+          if (B.indent === 0) break;
+          if (firstIndent === -1) firstIndent = B.indent;
+          if (B.indent < firstIndent && B.text.trimStart().startsWith("?")) {
+            isFn = true;
+            break;
+          }
+        }
+        guess.set(name, isFn ? "L" : "A");
+      } else if (topQuestion(rhs, rhs.startsWith("[") || rhs.startsWith("(") || rhs.startsWith("{"))) {
+        guess.set(name, "L");
+      } else if (/^[A-Za-z_][A-Za-z0-9_]*$/u.test(rhs)) {
+        alias.set(name, rhs);
+        guess.set(name, "A");
+      } else {
+        guess.set(name, "A");
+      }
+    }
+    // A name-only right-hand side takes its target's kind.
+    for (let round = 0; round <= alias.size; round++) {
+      let changed = false;
+      for (const [name, target] of alias) {
+        const g = guess.get(target);
+        if (g !== undefined && guess.get(name) !== g) {
+          guess.set(name, g);
+          changed = true;
+        }
+      }
+      if (!changed) break;
+    }
+    for (const [name, kind] of guess) {
+      definitions.set(name, { tree: { type: "unit" }, kind });
+    }
+  }
+
 
   let i = 0;
   while (i < src.length) {

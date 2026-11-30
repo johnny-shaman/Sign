@@ -39,10 +39,8 @@
  * the data only, in written order.
  *
  * Not in this subset (refused by name, V12 — never silently
- * answered): computed keys of `'`, literal
- * addresses (`0x…`) and `#` places, `|…|`/`||…||`
- * enclosures, and the wheel-stops of V10 (a wheel the
- * limits do not catch first). The evaluator is JS-recursive;
+ * answered): literal addresses (`0x…`) and `#` places, and
+ * `|…|`/`||…||` enclosures. The evaluator is JS-recursive;
  * alpha1's own-stack machine is the reader's and value
  * stage's later piece.
  */
@@ -534,9 +532,62 @@ class Evaluator {
    * depth. Any other call runs as usual.
    */
   private runBody(body: Tree | BlockBody, env: Env, line: number): Value {
+    // The wheel-stops (V10, stopped as V12 not-yet): a call
+    // is fixed by its function and its actual arguments, so
+    // re-entering a call that is still being answered, or a
+    // tail loop returning to a state it already passed, can
+    // never answer. Both are detected here, the one place
+    // every completed call runs its body; if a limit is
+    // exceeded first, the cutoff arrives first, as the spec
+    // orders it.
+    const entryKey = this.callKey(body, env);
+    if (this.activeCalls.has(entryKey)) {
+      throw new SignNotYetError(line, "a call re-entered with the same arguments while it is still being answered (the wheel-stop is V12)");
+    }
+    this.activeCalls.add(entryKey);
+    try {
+      return this.runBodyLoop(body, env, line, entryKey);
+    } finally {
+      this.activeCalls.delete(entryKey);
+    }
+  }
+
+  /** The key of a call being answered: the closure it runs
+   *  in (by identity), the body, and the actual arguments
+   *  bound in the call's own frame. */
+  private callKey(body: Tree | BlockBody, env: Env): string {
+    const seen = new Set<object>();
+    const vars = [...env.vars.entries()]
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([name, v]) => `${name}=${this.valueKey(v, seen)}`)
+      .join(" ");
+    return `${this.envId(env.parent)}|${printBody(body)}|${vars}`;
+  }
+
+  private envIds = new WeakMap<object, number>();
+  private envIdSeq = 0;
+  private envId(env: Env | undefined): number {
+    if (env === undefined) return 0;
+    let id = this.envIds.get(env);
+    if (id === undefined) {
+      id = ++this.envIdSeq;
+      this.envIds.set(env, id);
+    }
+    return id;
+  }
+
+  private activeCalls = new Set<string>();
+
+  private runBodyLoop(body: Tree | BlockBody, env: Env, line: number, entryKey: string): Value {
     let cur: { readonly body: Tree | BlockBody; readonly env: Env } = { body, env };
     let site = false;
     const pending: ((value: Value) => Value)[] = [];
+    // Brent's method over the chain's states: the tortoise
+    // holds a passed state, teleported at powers of two;
+    // meeting it again means the loop has come back around.
+    let tortoise = entryKey;
+    let power = 1;
+    let lam = 0;
     const finish = (value: Value): Value => {
       let v = value;
       for (let i = pending.length - 1; i >= 0; i--) v = (pending[i] as (value: Value) => Value)(v);
@@ -555,6 +606,16 @@ class Evaluator {
         const bound = this.bindFull(error.fn, error.arg, line);
         if (bound === undefined) {
           return finish(this.applyValue(error.fn, error.arg, line));
+        }
+        const stateKey = this.callKey(bound.body, bound.env);
+        lam += 1;
+        if (stateKey === tortoise) {
+          throw new SignNotYetError(line, "a tail loop returned to a state it already passed (the wheel-stop is V12)");
+        }
+        if (lam === power) {
+          tortoise = stateKey;
+          power *= 2;
+          lam = 0;
         }
         cur = bound;
       }
