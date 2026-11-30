@@ -275,9 +275,23 @@ chars, and functions.
   where alpha1 runs its own stack machine; if the
   engine's stack gives out first, that is converted to
   the depth cutoff, keeping the same contract. The
-  `,`/`;`-edge return positions and the wheel-stops are
-  the remaining V10 corners, the wheels being V12 in the
-  spec itself.)
+  wheel-stops are the remaining V10 corner, and V12 in
+  the spec itself.)
+- Return positions on edges (V10): a call on a `,`/`;`
+  edge whose later edges are all `!_` is a return — the
+  call is held and the later edges read first. One whole
+  function on an earlier `,` edge stands in when the
+  called answer is `!_`; with two or more, the called
+  answer stands as it is. For `;`, a whole function on
+  the later edge leaves the call in return position
+  too, the xor decision deferred to the chain's final
+  answer; the same deferral covers a whole function on
+  the left of `|`. Identity-headed (`_ (f x)`) and
+  identity-tailed (`f x _`) calls, and a call with only
+  `!_` terms behind it (`f x (3 < 2)`), are returns as
+  well. The spec's examples hold at depth 5000:
+  `lc` / `lq` / `lr2` answer 9, `cd` answers 0,
+  `(inc , lz n) 5` and `(inc ; lz n) 5` are 6.
 
 - The negations: `!=` denies the tier-13 `=` (by value
   across the number family, so `1 != 1.0` is `!_`), `!==`

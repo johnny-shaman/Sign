@@ -71,9 +71,22 @@ class TailCallSignal extends Error {
     readonly fn: Value,
     readonly arg: Value,
     readonly site: boolean,
+    /** How the chain's final answer becomes this body's
+     *  answer when the call sits on a `,` / `;` / `|` edge
+     *  whose other edges still speak (V10). */
+    readonly combine?: (value: Value) => Value,
   ) {
     super("tail call");
   }
+}
+
+/** Compose edge decisions: `inner` speaks first (it is
+ *  closer to the call), then `outer`. */
+function thenCombine(
+  outer: ((value: Value) => Value) | undefined,
+  inner: (value: Value) => Value,
+): (value: Value) => Value {
+  return outer === undefined ? inner : (value) => outer(inner(value));
 }
 
 export type Value =
@@ -523,19 +536,25 @@ class Evaluator {
   private runBody(body: Tree | BlockBody, env: Env, line: number): Value {
     let cur: { readonly body: Tree | BlockBody; readonly env: Env } = { body, env };
     let site = false;
+    const pending: ((value: Value) => Value)[] = [];
+    const finish = (value: Value): Value => {
+      let v = value;
+      for (let i = pending.length - 1; i >= 0; i--) v = (pending[i] as (value: Value) => Value)(v);
+      return site ? this.atSite(v, true, line) : v;
+    };
     for (;;) {
       try {
         const value = cur.body.type === "block"
           ? this.evalBlockTail(cur.body, cur.env)
           : this.evalTail(cur.body, cur.env, line, false);
-        return site ? this.atSite(value, true, line) : value;
+        return finish(value);
       } catch (error) {
         if (!(error instanceof TailCallSignal)) throw error;
         site = site || error.site;
+        if (error.combine !== undefined) pending.push(error.combine);
         const bound = this.bindFull(error.fn, error.arg, line);
         if (bound === undefined) {
-          const value = this.applyValue(error.fn, error.arg, line);
-          return site ? this.atSite(value, true, line) : value;
+          return finish(this.applyValue(error.fn, error.arg, line));
         }
         cur = bound;
       }
@@ -543,37 +562,193 @@ class Evaluator {
   }
 
   /** Evaluate a tree in tail position (see runBody). */
-  private evalTail(tree: Tree, env: Env | undefined, line: number, site: boolean): Value {
+  private evalTail(tree: Tree, env: Env | undefined, line: number, site: boolean, combine?: (value: Value) => Value): Value {
     switch (tree.type) {
       case "apply": {
+        // An identity at the head or the tail of the call is
+        // transparent: the other side holds the tail (V10).
+        if (tree.fn.type === "unit") return this.evalTail(tree.arg, env, line, site, combine); // _ (f x)
+        if (tree.arg.type === "unit") return this.evalTail(tree.fn, env, line, site, combine); // f x _
+        if (tree.fn.type === "apply") {
+          // A call with a term behind it: read the later
+          // term first — if it is !_, the inner call is
+          // the tail itself (the void drops at the mouth).
+          const arg = this.eval(tree.arg, env, line);
+          if (arg.type === "void") return this.evalTail(tree.fn, env, line, site, combine);
+          const fn = this.eval(tree.fn, env, line);
+          if (fn.type === "fn") throw new TailCallSignal(fn, arg, site, combine);
+          return this.applyOrStack(fn, arg, tree.arg, line);
+        }
         const fn = this.eval(tree.fn, env, line);
+        if (fn.type === "fn" && fn.fn.kind === "identity") return this.evalTail(tree.arg, env, line, site, combine);
         const arg = this.eval(tree.arg, env, line);
-        if (fn.type === "fn" && arg.type !== "void") throw new TailCallSignal(fn, arg, site);
+        if (arg.type === "void") {
+          // A call whose later terms are all !_ is the tail
+          // itself: the void term drops at the mouth (V3).
+          return this.evalTail(tree.fn, env, line, site, combine);
+        }
+        if (fn.type === "fn") throw new TailCallSignal(fn, arg, site, combine);
         return this.applyOrStack(fn, arg, tree.arg, line);
       }
+      case "construct": {
+        const items = tree.items;
+        if (items.length === 1) return this.evalTail(items[0] as Tree, env, line, site, combine);
+        // A call whose later terms all drop is the tail
+        // itself (V10): the terms behind it are !_ — or
+        // the identity stacked behind it in `f x _`. Walk
+        // from the back: the first candidate whose later
+        // terms all drop, with no earlier term standing
+        // in the row, holds the tail.
+        let ci = -1;
+        for (let i = items.length - 1; i >= 0; i--) {
+          const item = items[i] as Tree;
+          if (this.isTailCandidate(item)) {
+            ci = i;
+            break;
+          }
+          if (item.type !== "unit" && this.eval(item, env, line).type !== "void") break;
+        }
+        if (ci >= 0) {
+          let clear = true;
+          for (const item of items.slice(0, ci)) {
+            if (this.eval(item, env, line).type !== "void") {
+              clear = false;
+              break;
+            }
+          }
+          if (clear) return this.evalTail(items[ci] as Tree, env, line, site, combine);
+        }
+        return this.eval(tree, env, line);
+      }
+      case "product":
+        return this.evalProductTail(tree.items, [], env, line, site, combine);
       case "bracket":
         // A bracket at the root is transparent: the call
         // inside is still the body's last act.
-        return this.evalTail(tree.inner, env, line, site);
+        return this.evalTail(tree.inner, env, line, site, combine);
       case "infix": {
         if (tree.op === "&") {
           const l = this.atSite(this.eval(tree.left, env, line), true, line);
           if (l.type === "void") return VOID; // short-circuit, as in evalInfix
-          return this.evalTail(tree.right, env, line, true); // an & operand is a site (V4)
+          return this.evalTail(tree.right, env, line, true, combine); // an & operand is a site (V4)
         }
         if (tree.op === "|") {
           const l = this.eval(tree.left, env, line);
-          if (l.type === "void") return this.evalTail(tree.right, env, line, site);
+          if (l.type === "void") return this.evalTail(tree.right, env, line, site, combine);
           if (l.type !== "fn") return l; // a value on the left wins, the right is not read (V7)
-          const r = this.eval(tree.right, env, line);
-          if (r.type === "void") return l;
-          return r.type === "fn" ? VOID : r;
+          // A whole function on the left: the right still
+          // holds the tail — its answer stands unless it is
+          // !_ (then the function) or a function (then !_).
+          const decide = (v: Value): Value => (v.type === "void" ? l : v.type === "fn" ? VOID : v);
+          const r = this.evalTail(tree.right, env, line, site, thenCombine(combine, decide));
+          return decide(r);
         }
+        if (tree.op === ";") return this.evalXorTail(tree, env, line, site, combine);
         return this.eval(tree, env, line);
       }
       default:
         return this.eval(tree, env, line);
     }
+  }
+
+  /** `;` in tail position (V10): a void edge drops and the
+   *  other side is the tail as it stands; a whole function
+   *  or a value on the other edge still leaves the call in
+   *  return position, with the xor decision (V7) deferred
+   *  to the chain's final answer. */
+  private evalXorTail(tree: Extract<Tree, { type: "infix" }>, env: Env | undefined, line: number, site: boolean, combine?: (value: Value) => Value): Value {
+    if (this.isTailCandidate(tree.left)) {
+      // The later edge is read first (V10): void drops, a
+      // whole function defers the xor decision.
+      const r = this.eval(tree.right, env, line);
+      if (r.type === "void") return this.evalTail(tree.left, env, line, site, combine);
+      if (r.type === "fn") {
+        const decide = (v: Value): Value => (v.type === "void" ? r : v.type === "fn" ? VOID : v);
+        const l = this.evalTail(tree.left, env, line, site, thenCombine(combine, decide));
+        return decide(l);
+      }
+      return this.eval(tree, env, line); // a value on the right: no return position
+    }
+    const l = this.eval(tree.left, env, line);
+    if (l.type === "void") return this.evalTail(tree.right, env, line, site, combine);
+    const decide = (v: Value): Value => {
+      if (v.type === "void") return l;
+      const lValue = l.type !== "fn";
+      const rValue = v.type !== "fn";
+      return lValue === rValue ? VOID : lValue ? l : v;
+    };
+    const r = this.evalTail(tree.right, env, line, site, thenCombine(combine, decide));
+    return decide(r);
+  }
+
+  /** Whether a tail call can be found down this tree's
+   *  return spine (through brackets, products, and the
+   *  right of `&` / `|`, either side of `;`). */
+  private isTailCandidate(tree: Tree): boolean {
+    switch (tree.type) {
+      case "apply":
+      case "product":
+        return true;
+      case "bracket":
+        return this.isTailCandidate(tree.inner);
+      case "infix":
+        if (tree.op === "&" || tree.op === "|") return this.isTailCandidate(tree.right);
+        if (tree.op === ";") return this.isTailCandidate(tree.left) || this.isTailCandidate(tree.right);
+        return false;
+      default:
+        return false;
+    }
+  }
+
+  private unwrapBracket(tree: Tree): Tree {
+    return tree.type === "bracket" ? this.unwrapBracket(tree.inner) : tree;
+  }
+
+  /**
+   * A product in tail position (V10): a call on an edge is
+   * the return when every later edge is !_ — the call is
+   * held, the later edges are read first. Whole functions
+   * on the earlier edges speak only when the called answer
+   * is !_ (one function: it stands in; two or more: the
+   * called answer stands as it is, R61); a value on an
+   * earlier edge ends the return position.
+   * `outer` carries the already-read earlier edges of an
+   * enclosing product (a bracketed product on the last
+   * edge continues the same search).
+   */
+  private evalProductTail(items: readonly Tree[], outer: readonly Value[], env: Env | undefined, line: number, site: boolean, combine?: (value: Value) => Value): Value {
+    let ci = -1;
+    let cu: Tree | undefined;
+    for (let i = items.length - 1; i >= 0; i--) {
+      const u = this.unwrapBracket(items[i] as Tree);
+      if (u.type === "apply" || u.type === "product") {
+        ci = i;
+        cu = u;
+        break;
+      }
+    }
+    if (ci === -1 || cu === undefined) {
+      return this.productOf([...outer, ...items.map((item) => this.eval(item, env, line))]);
+    }
+    const later = items.slice(ci + 1).map((item) => this.eval(item, env, line));
+    if (later.some((v) => v.type !== "void")) {
+      return this.productOf([...outer, ...items.map((item) => this.eval(item, env, line))]);
+    }
+    const earlier: Value[] = [...outer, ...items.slice(0, ci).map((item) => this.eval(item, env, line))];
+    const standing = earlier.filter((v) => v.type !== "void");
+    if (standing.some((v) => v.type !== "fn")) {
+      return this.productOf([...earlier, this.eval(items[ci] as Tree, env, line), ...later]);
+    }
+    if (cu.type === "product") {
+      return this.evalProductTail(cu.items, earlier, env, line, site, combine);
+    }
+    if (standing.length === 1) {
+      const only = standing[0] as Value;
+      const decide = (v: Value): Value => (v.type === "void" ? only : v);
+      const value = this.evalTail(items[ci] as Tree, env, line, site, thenCombine(combine, decide));
+      return decide(value);
+    }
+    return this.evalTail(items[ci] as Tree, env, line, site, combine);
   }
 
   /** Evaluate a block body in tail position (see runBody):
@@ -1173,22 +1348,23 @@ class Evaluator {
   }
 
   private evalProduct(items: readonly Tree[], env: Env | undefined, line: number): Value {
-    // Factors are read as functions first (V4); void factors are the unit.
-    const factors: Value[] = [];
-    for (const item of items) {
-      const value = this.eval(item, env, line);
-      if (value.type !== "void") factors.push(value);
-    }
+    return this.productOf(items.map((item) => this.eval(item, env, line)));
+  }
+
+  /** The product of already-read edges (V4/R61): void
+   *  edges are the unit and drop; one standing edge stands
+   *  in the chain's place; with 2+ standing, whole-function
+   *  edges become !_ together and are not recounted. */
+  private productOf(values: readonly Value[]): Value {
+    const factors = values.filter((v) => v.type !== "void");
     if (factors.length === 0) return VOID;
     if (factors.length === 1) return factors[0] as Value;
-    // 2+ remain: whole-function factors become !_ together (R61.3),
-    // and the product is not recounted afterwards.
-    const values = factors.filter((f) => f.type !== "fn");
-    if (values.length === 0) return VOID;
-    if (values.length === 1) return values[0] as Value;
+    const standing = factors.filter((f) => f.type !== "fn");
+    if (standing.length === 0) return VOID;
+    if (standing.length === 1) return standing[0] as Value;
     // A factor of 2+ values is one element: `1 2 , 3 4` is two rows,
     // the same value as `[1 2] , [3 4]` (V4, 段を保つ).
-    return { type: "seq", items: values };
+    return { type: "seq", items: standing };
   }
 
   private evalInfix(tree: Extract<Tree, { type: "infix" }>, env: Env | undefined, line: number): Value {

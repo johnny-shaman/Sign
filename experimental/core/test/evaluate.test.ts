@@ -569,3 +569,25 @@ test("a computed key is refused by name: keys are literals (R26)", () => {
   const r = evaluateProgram("[1 2 3] ' (1 + 1)");
   assert.equal(r.values[0]?.notYet !== undefined, true);
 });
+
+test("calls on , and ; edges are returns when the later edges are !_ (V10)", () => {
+  const defs = "inc : x ? x + 1\ndouble : x ? x * 2\nadd : a b ? a + b\nlz : n ? (3 < 2)\n";
+  // The spec's own examples, at a depth the plain reading cannot reach.
+  assert.deepEqual(lineValues(defs + "lc : n ? (n < 1 & 9) | (lc (n - 1) , (3 < 2))\nlc 5000"), ["9"]);
+  assert.deepEqual(lineValues(defs + "lq : n ? (n < 1 & 9) | (inc , double , (add 1 , lq (n - 1)))\nlq 5000"), ["9"]);
+  assert.deepEqual(lineValues(defs + "lr2 : n ? (n < 1 & 9) | inc , double , double , lr2 (n - 1)\nlr2 5000"), ["9"]);
+  // One whole function on an earlier edge stands in when the called answer is !_.
+  assert.deepEqual(lineValues(defs + "(inc , lz 99) 5"), ["6"]);
+  assert.deepEqual(lineValues(defs + "(inc ; lz 99) 5"), ["6"]);
+  assert.deepEqual(lineValues(defs + "(inc ; double ; double ; lz 99) 5"), ["10"]);
+  assert.deepEqual(lineValues(defs + "lw : n ? (n < 1 & 7) | (inc , lw (n - 1))\nlw 5000"), ["7"]);
+  // A term standing behind the call ends the return position: the row accumulates.
+  assert.deepEqual(lineValues(defs + "rw : n ? (n < 1 & 9) | rw (n - 1) 5\nrw 3"), ["9 5 5 5"]);
+});
+
+test("identity-headed and identity-tailed calls, and calls with !_ behind them, are returns (V10)", () => {
+  assert.deepEqual(lineValues("cd : q ? (q < 1 & 0) | _ (cd (q - 1))\ncd 5000"), ["0"]);
+  assert.deepEqual(lineValues("ce : q ? (q < 1 & 0) | ce (q - 1) _\nce 5000"), ["0"]);
+  assert.deepEqual(lineValues("cf : n ? (n < 1 & 9) | cf (n - 1) (3 < 2)\ncf 5000"), ["9"]);
+  assert.deepEqual(lineValues("lv : n ? (n < 1 & 42) | lv (n - 1) ; inc\nlv 5000"), ["<function>", "42"].slice(1));
+});
