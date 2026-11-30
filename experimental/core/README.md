@@ -288,6 +288,14 @@ chars, and functions.
   (whose reader arity is now also two, as the spec's
   non-folding list requires).
 
+- The one-position key: `~k` and `[k]` are the same key
+  (R79) — the slice of that single position, kept as a
+  vessel: a List gives a List of one (so it does not
+  `==` the element), a structure a structure of one
+  field, a scalar itself. Keys stay literal (R26): a
+  computed key like `(1 + 1)` is refused by name, and a
+  key's name is never looked up in the name table.
+
 Outside this piece, refused by name as `interpret-not-yet` (V12):
 computed keys of `'`,
 literal addresses and `#` places. Runnable tours are in

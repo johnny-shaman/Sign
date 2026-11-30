@@ -868,7 +868,7 @@ class Evaluator {
   private readKey(
     keyTree: Tree,
     line: number,
-  ): { kind: "name"; name: string } | { kind: "pos"; at: number } | { kind: "slice"; from: number; to: number | undefined } {
+  ): { kind: "name"; name: string } | { kind: "pos"; at: number } | { kind: "one"; at: number } | { kind: "slice"; from: number; to: number | undefined } {
     const intOf = (t: Tree): number | undefined =>
       t.type === "literal" && /^-?\d+$/u.test(t.text) ? Number(t.text) : undefined;
     if (keyTree.type === "name") return { kind: "name", name: keyTree.text };
@@ -877,12 +877,12 @@ class Evaluator {
     if (keyTree.type === "marked" && keyTree.marks.length === 1) {
       const k = intOf(keyTree.core);
       if (k !== undefined && keyTree.marks[0] === "_~") return { kind: "slice", from: k, to: undefined }; // k~ : k to the end
-      if (k !== undefined && keyTree.marks[0] === "~") return { kind: "pos", at: k }; // ~k : position k itself (R79)
+      if (k !== undefined && keyTree.marks[0] === "~") return { kind: "one", at: k }; // ~k : the slice of position k alone (R79)
     }
     if (keyTree.type === "bracket") {
       const inner = keyTree.inner;
       const innerPos = intOf(inner);
-      if (innerPos !== undefined) return { kind: "pos", at: innerPos }; // [k]
+      if (innerPos !== undefined) return { kind: "one", at: innerPos }; // [k] : the same key as ~k (R79)
       if (inner.type === "infix" && inner.op === "~") {
         const a = intOf(inner.left);
         const b = intOf(inner.right);
@@ -891,6 +891,46 @@ class Evaluator {
       if (inner.type === "marked") return this.readKey(inner, line); // [k~], [~k]
     }
     throw new SignNotYetError(line, "this key of `'` (only literal keys are read here, R26)");
+  }
+
+  /**
+   * The `~k` / `[k]` key (R79): the slice of one position,
+   * kept as a vessel — a List gives a List of one, a
+   * structure a structure of one field, a scalar (which
+   * reads as a List of length 1) itself. Outside the
+   * position is !_.
+   */
+  private sliceOne(target: Value, at: number, line: number): Value {
+    const pick = (length: number): number | undefined => {
+      const i = at < 0 ? length + at : at;
+      return i >= 0 && i < length ? i : undefined;
+    };
+    if (target.type === "seq") {
+      const i = pick(target.items.length);
+      return i === undefined ? VOID : { type: "seq", items: [target.items[i] as Value] };
+    }
+    if (target.type === "struct") {
+      const i = pick(target.fields.length);
+      return i === undefined ? VOID : { type: "struct", fields: [target.fields[i] as readonly [string, Value]] };
+    }
+    if (target.type === "range") {
+      if (at >= 0) {
+        const term = this.termAt(target, at);
+        return term === undefined ? VOID : { type: "seq", items: [{ type: "int", value: term }] };
+      }
+      const { terms, complete } = this.enumerate(target, 100001);
+      if (!complete) return VOID;
+      const i = terms.length + at;
+      return i < 0 ? VOID : { type: "seq", items: [{ type: "int", value: terms[i] as bigint }] };
+    }
+    if (target.type === "str") {
+      // As with a length-1 slice of a string: the char itself.
+      const chars = charsOf(target.text);
+      const i = pick(chars.length);
+      return i === undefined ? VOID : (chars[i] as Value);
+    }
+    // A scalar (an address too) reads as a List of length 1.
+    return pick(1) === undefined ? VOID : target;
   }
 
   /** The indices a slice walks: from `from` toward `to` (to the
@@ -1086,6 +1126,7 @@ class Evaluator {
     const key = this.readKey(keyTree, line);
     if (target.type === "void" || target.type === "fn") return VOID;
     if (key.kind === "slice") return this.slice(target, key.from, key.to, line);
+    if (key.kind === "one") return this.sliceOne(target, key.at, line);
     const nameKey = key.kind === "name" ? key.name : undefined;
     const index = key.kind === "pos" ? key.at : undefined;
     const at = (length: number): number | undefined => {

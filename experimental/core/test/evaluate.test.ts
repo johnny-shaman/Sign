@@ -552,3 +552,20 @@ test("the negations and shifts are plain two-argument point-free forms, not fold
   assert.deepEqual(lineValues("[>>] 64 4"), ["4"]);
   assert.deepEqual(lineValues("[!= 3] 4"), ["4"]);
 });
+
+test("the ~k / [k] key is the slice of one position, kept as a vessel (R79)", () => {
+  assert.deepEqual(lineValues("[1 2 3] ' ~1"), ["2"]); // prints as its one element
+  assert.deepEqual(lineValues("([1 2 3] ' ~1) == 2"), ["!_"]); // but it is a List of one, not the element
+  assert.deepEqual(lineValues("([1 2 3] ' 1) == 2"), ["2"]); // the plain key is the element
+  assert.deepEqual(lineValues("([1 2 3] ' ~1) == ([9 2 8] ' ~1)"), ["2"]);
+  assert.deepEqual(lineValues("[1 2 3] ' ~-1"), ["3"]); // a negative key counts from the back, and reads at all
+  assert.deepEqual(lineValues("5 ' ~-1"), ["5"]); // a scalar is its own length-1 List
+  assert.deepEqual(lineValues("[1 2 3] ' ~5"), ["!_"]); // outside is !_
+  const src = "pt :\n\tx : 3\n\ty : 4\npt ' [0]\npt ' ~1";
+  assert.deepEqual(lineValues(src), ["[x : 3 y : 4]", "[x : 3]", "[y : 4]"]); // a structure keeps the field name
+});
+
+test("a computed key is refused by name: keys are literals (R26)", () => {
+  const r = evaluateProgram("[1 2 3] ' (1 + 1)");
+  assert.equal(r.values[0]?.notYet !== undefined, true);
+});
