@@ -61,6 +61,8 @@ class ResourceDepthError extends Error {}
 
 export type Value =
   | { readonly type: "int"; readonly value: bigint }
+  | { readonly type: "char"; readonly code: number }
+  | { readonly type: "str"; readonly text: string }
   | { readonly type: "void" }
   | { readonly type: "seq"; readonly items: readonly Value[] }
   | { readonly type: "struct"; readonly fields: readonly (readonly [string, Value])[] }
@@ -83,6 +85,34 @@ export interface RangeValue {
 
 function mkRange(start: bigint, op: string, param: bigint, end?: bigint): RangeValue {
   return end === undefined ? { type: "range", start, op, param } : { type: "range", start, op, param, end };
+}
+
+/** Lexicographic order of two texts by code point: -1, 0 or 1. */
+function compareText(a: string, b: string): number {
+  const ca = [...a];
+  const cb = [...b];
+  for (let i = 0; i < Math.min(ca.length, cb.length); i += 1) {
+    const d = (ca[i] as string).codePointAt(0) as number - ((cb[i] as string).codePointAt(0) as number);
+    if (d !== 0) return d < 0 ? -1 : 1;
+  }
+  return ca.length === cb.length ? 0 : ca.length < cb.length ? -1 : 1;
+}
+
+/** The chars of a string value, as char values. */
+function charsOf(text: string): Value[] {
+  return [...text].map((ch) => ({ type: "char", code: ch.codePointAt(0) as number }) as Value);
+}
+
+/**
+ * A value seen as a List of chars, where it is one: a string is a
+ * List of chars (§2), a sequence of chars is one written out, and
+ * a char is a List of length 1.
+ */
+function charListOf(value: Value): readonly Value[] | undefined {
+  if (value.type === "str") return charsOf(value.text);
+  if (value.type === "char") return [value];
+  if (value.type === "seq" && value.items.every((item) => item.type === "char")) return value.items;
+  return undefined;
 }
 
 type FnValue =
@@ -163,6 +193,10 @@ export function printValue(value: Value): string {
   switch (value.type) {
     case "int":
       return value.value.toString();
+    case "char":
+      return `\\${String.fromCodePoint(value.code)}`;
+    case "str":
+      return `\`${value.text}\``;
     case "void":
       return "!_";
     case "seq":
@@ -296,7 +330,17 @@ class Evaluator {
           if (n < INT_MIN || n > INT_MAX) throw new SignNotYetError(line, "integer literal outside Int (V12)");
           return { type: "int", value: n };
         }
-        throw new SignNotYetError(line, `literal ${text} (floats, strings, chars and addresses are V12)`);
+        if (text.startsWith("`")) {
+          // A string literal is a List of chars (§2), held as text.
+          return { type: "str", text: text.slice(1, -1) };
+        }
+        if (text.startsWith("\\")) {
+          const ch = text.slice(1);
+          const code = ch.codePointAt(0);
+          if (code === undefined) throw new SignNotYetError(line, "an empty char literal");
+          return { type: "char", code };
+        }
+        throw new SignNotYetError(line, `literal ${text} (floats and addresses are V12)`);
       }
       case "void":
         return VOID;
@@ -537,15 +581,22 @@ class Evaluator {
       const value = this.eval(core, env, line);
       if (value.type === "void") return VOID;
       if (value.type === "fn") return VOID; // an operator straight on a function: no solution (R87)
+      if (value.type === "char") return { type: "int", value: -BigInt(value.code) };
       if (value.type !== "int") throw new SignNotYetError(line, "negation of a sequence (no reading; V6)");
       return this.int(line, -value.value);
     }
     if (tree.marks.length === 1 && (tree.marks[0] === "~" || tree.marks[0] === "_~")) {
       // Spread (R51): the core's value flows into the row — a
       // sequence spreads over the mouths / the construct, anything
-      // else is one element. (As a `'` key the same tree is read
-      // literally in evalGet and never reaches here.)
-      return this.eval(tree.core, env, line);
+      // else is one element. A string spreads into its chars.
+      // (As a `'` key the same tree is read literally in evalGet
+      // and never reaches here.)
+      const value = this.eval(tree.core, env, line);
+      if (value.type !== "str") return value;
+      const chars = charsOf(value.text);
+      if (chars.length === 0) return VOID;
+      if (chars.length === 1) return chars[0] as Value;
+      return { type: "seq", items: chars };
     }
     throw new SignNotYetError(line, `marks ${marks} ($, @, ! … are V12)`);
   }
@@ -634,6 +685,18 @@ class Evaluator {
       if (idx.length === 0) return VOID;
       const items = idx.map((i) => asValues[i] as Value);
       return items.length === 1 ? (items[0] as Value) : { type: "seq", items };
+    }
+    if (target.type === "str") {
+      // A string is a List of chars: a slice is a string again,
+      // and a length-1 slice is the char itself.
+      const chars = charsOf(target.text);
+      const idx = this.sliceIndices(chars.length, from, to, line);
+      if (idx.length === 0) return VOID;
+      if (idx.length === 1) return chars[idx[0] as number] as Value;
+      return {
+        type: "str",
+        text: idx.map((i) => String.fromCodePoint((chars[i] as { code: number }).code)).join(""),
+      };
     }
     if (target.type === "int") {
       return this.sliceIndices(1, from, to, line).length === 0 ? VOID : target; // a scalar reads as length 1
@@ -768,6 +831,13 @@ class Evaluator {
       const i = terms.length + index;
       return i < 0 ? VOID : { type: "int", value: terms[i] as bigint };
     }
+    if (target.type === "str") {
+      // A string is a List of chars (§2).
+      if (nameKey !== undefined) return VOID;
+      const chars = charsOf(target.text);
+      const i = at(chars.length);
+      return i === undefined ? VOID : (chars[i] as Value);
+    }
     // A scalar reads as a List of length 1.
     if (nameKey !== undefined) return VOID;
     return at(1) === undefined ? VOID : target;
@@ -836,6 +906,16 @@ class Evaluator {
       const r = this.atSite(this.eval(right, env, line), true);
       if (l.type === "void" || r.type === "void") return VOID;
       if (op === "==") return this.deepEqual(l, r) ? l : VOID; // deep comparison (V6)
+      if (l.type === "char" && r.type === "char") {
+        // Chars compare by code point; the witness is the left.
+        if (op === "=") return l.code === r.code ? l : VOID;
+        return this.compare(op, BigInt(l.code), BigInt(r.code)) ? l : VOID;
+      }
+      if (l.type === "str" && r.type === "str") {
+        const cmp = compareText(l.text, r.text);
+        if (op === "=") return cmp === 0 ? l : VOID;
+        return this.compare(op, BigInt(cmp), 0n) ? l : VOID;
+      }
       if (l.type !== "int" || r.type !== "int") {
         throw new SignNotYetError(
           line,
@@ -867,6 +947,18 @@ class Evaluator {
    *  element by element, functions only as the same closure. */
   private deepEqual(a: Value, b: Value): boolean {
     if (a.type === "int" && b.type === "int") return a.value === b.value;
+    if (a.type === "char" && b.type === "char") return a.code === b.code;
+    if (a.type === "str" || b.type === "str") {
+      // A string is a List of chars, so it compares against a
+      // written-out char sequence by the same data.
+      const la = charListOf(a);
+      const lb = charListOf(b);
+      if (la === undefined || lb === undefined) return false;
+      return (
+        la.length === lb.length &&
+        la.every((c, i) => (c as { code: number }).code === (lb[i] as { code: number }).code)
+      );
+    }
     if (a.type === "seq" && b.type === "seq") {
       return (
         a.items.length === b.items.length &&
@@ -903,27 +995,43 @@ class Evaluator {
   private arithmetic(op: string, l: Value, r: Value, line: number): Value {
     if (l.type === "void") return r.type === "fn" ? VOID : r; // !_ is the unit on both sides (V5)
     if (r.type === "void") return l.type === "fn" ? VOID : l;
-    if (l.type !== "int" || r.type !== "int") {
+    // Numbers and chars share one arithmetic family (§0.4): a char
+    // computes by its code point.
+    const a = l.type === "int" ? l.value : l.type === "char" ? BigInt(l.code) : undefined;
+    const b = r.type === "int" ? r.value : r.type === "char" ? BigInt(r.code) : undefined;
+    if (a === undefined || b === undefined) {
       throw new SignNotYetError(line, "arithmetic over a sequence or function (computation over a sequence is by folds and maps, R31)");
     }
-    const a = l.value;
-    const b = r.value;
+    let n: bigint;
     switch (op) {
-      case "+": return this.int(line, a + b);
-      case "-": return this.int(line, a - b);
-      case "*": return this.int(line, a * b);
+      case "+": n = a + b; break;
+      case "-": n = a - b; break;
+      case "*": n = a * b; break;
       case "/":
         if (b === 0n) { this.notice(line, "zero-division"); return VOID; }
-        return this.int(line, a / b); // bigint division truncates toward zero
+        n = a / b; // bigint division truncates toward zero
+        break;
       case "%":
         if (b === 0n) { this.notice(line, "zero-division"); return VOID; }
-        return this.int(line, a % b);
+        n = a % b;
+        break;
       case "^":
         if (b < 0n) { this.notice(line, "no-operation"); return VOID; }
-        return this.int(line, a ** b);
+        n = a ** b;
+        break;
       default:
         throw new SignNotYetError(line, `arithmetic ${op}`);
     }
+    // Shifting one char by a number (+ or -) gives a char; every
+    // other combination gives a number.
+    if ((l.type === "char") !== (r.type === "char") && (op === "+" || op === "-")) {
+      if (n >= 0n && n <= 0x10ffffn && !(n >= 0xd800n && n <= 0xdfffn)) {
+        return { type: "char", code: Number(n) };
+      }
+      this.notice(line, "int-overflow");
+      return VOID;
+    }
+    return this.int(line, n);
   }
 
   private applyValue(fn: Value, arg: Value, line: number): Value {
@@ -941,7 +1049,7 @@ class Evaluator {
         return current;
       }
       case "fold": {
-        const items = arg.type === "seq" ? arg.items : [arg];
+        const items = arg.type === "seq" ? arg.items : arg.type === "str" ? charsOf(arg.text) : [arg];
         let acc: Value = VOID;
         let started = false;
         for (const item of items) {
@@ -952,7 +1060,7 @@ class Evaluator {
       }
       case "rangeFn": {
         if (f.map) {
-          const items = arg.type === "seq" ? arg.items : [arg];
+          const items = arg.type === "seq" ? arg.items : arg.type === "str" ? charsOf(arg.text) : [arg];
           const mapped: Value[] = [];
           for (const item of items) {
             const single: Value = { type: "fn", fn: { ...f, map: false } };
@@ -986,7 +1094,7 @@ class Evaluator {
       }
       case "pointfree": {
         if (f.map) {
-          const items = arg.type === "seq" ? arg.items : [arg];
+          const items = arg.type === "seq" ? arg.items : arg.type === "str" ? charsOf(arg.text) : [arg];
           const mapped: Value[] = [];
           for (const item of items) {
             const single: Value = { type: "fn", fn: { ...f, map: false } };
@@ -1049,7 +1157,7 @@ class Evaluator {
       // a pattern name binds the field of that name, or !_.
       this.projectStructPattern(f.pattern as readonly PatternElem[], arg.fields, vars);
     } else {
-      const items = arg.type === "seq" ? arg.items : [arg];
+      const items = arg.type === "seq" ? arg.items : arg.type === "str" ? charsOf(arg.text) : [arg];
       this.projectPattern(f.pattern as readonly PatternElem[], items, vars);
     }
     const callEnv: Env = { vars, parent: f.env };

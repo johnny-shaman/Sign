@@ -106,9 +106,8 @@ test("partial application and surplus stacking (R35)", () => {
 });
 
 test("forms outside the subset are refused by name, not answered (V12)", () => {
-  const { values } = evaluateProgram("x : -353.15134\ns : `hello`");
+  const { values } = evaluateProgram("x : -353.15134");
   assert.equal(values[0]?.notYet !== undefined, true); // Float literal
-  assert.equal(values[1]?.notYet !== undefined, true); // string
 });
 
 test("a range is an interval value; == is its data (§3.7)", () => {
@@ -144,6 +143,27 @@ test("a range point-free is a plain two-argument function (R32)", () => {
   assert.deepEqual(lineValues("[~+] 1 2"), ["1 ~+ 2"]);
   assert.deepEqual(lineValues("[1 ~+ 2]"), ["1 ~+ 2"]);
   assert.deepEqual(lineValues("([~*] 1 2 ~ 100) ' 3"), ["8"]);
+});
+
+test("strings and chars: a string is a List of chars (§2)", () => {
+  assert.deepEqual(lineValues("s : `hello`\ns"), ["`hello`"]);
+  assert.deepEqual(lineValues("\\a"), ["\\a"]);
+  assert.deepEqual(lineValues("`ab` ' 0"), ["\\a"]);
+  assert.deepEqual(lineValues("`ab` ' -1"), ["\\b"]);
+  assert.deepEqual(lineValues("`abc` ' 1~"), ["`bc`"]);
+  assert.deepEqual(lineValues("`abc` ' [2 ~ 0]"), ["`cba`"]); // a descending slice walks back
+  assert.deepEqual(lineValues("`ab` == `ab`"), ["`ab`"]);
+  assert.deepEqual(lineValues("`ab` == [\\a \\b]"), ["`ab`"]); // the same data, written out
+  assert.deepEqual(lineValues("`ab` == `ac`"), ["!_"]);
+  assert.deepEqual(lineValues("`ab` `cd`"), ["`ab` `cd`"]); // a string is one element of a row
+});
+
+test("chars share the arithmetic family with numbers (§0.4)", () => {
+  assert.deepEqual(lineValues("\\a + 1"), ["\\b"]); // shifting one char gives a char
+  assert.deepEqual(lineValues("\\a - \\b"), ["-1"]); // char - char is a number
+  assert.deepEqual(lineValues("\\a < \\b"), ["\\a"]); // chars order by code point
+  assert.deepEqual(lineValues("`a` < `b`"), ["`a`"]); // strings order lexicographically
+  assert.deepEqual(lineValues("[+] `ab`"), ["195"]); // a fold runs over the chars
 });
 
 test("range keys slice a List (R26)", () => {

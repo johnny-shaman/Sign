@@ -128,7 +128,8 @@ notices. A runnable tour is in
 
 Evaluates the reader's trees following `alpha1/docs/value_spec.md`
 (V1–V12). Values are Int (64-bit, held as bigint), `!_` (void),
-sequences (2 or more values), structures, ranges, and functions.
+sequences (2 or more values), structures, ranges, strings,
+chars, and functions.
 
 - V3: a computed `!_` at a value mouth disappears; an undefined name
   is a name whose value is `!_` (R21).
@@ -168,8 +169,19 @@ sequences (2 or more values), structures, ranges, and functions.
   pulls only the numbers it reaches for. The point-free forms
   (`[~+]`, `[1 ~+]`) are plain two-argument functions (R32).
 
+- Strings and chars: a string literal is a List of chars (§2),
+  held as text; `'` indexes and slices it as chars (a length-1
+  slice is the char), and `==` compares it with a written-out
+  char sequence by the same data. Chars share the arithmetic
+  family with numbers (§0.4) and compute by code point:
+  shifting one char by a number (`\a + 1`) gives a char, while
+  char − char and the other operations give numbers. Chars
+  order by code point and strings lexicographically. A `~`
+  against a string spreads it into its chars, and folds and
+  maps run over the chars.
+
 Outside this piece, refused by name as `interpret-not-yet` (V12):
-strings and chars, `$`/`@`/`#` semantics, computed keys of `'`,
+`$`/`@`/`#` semantics, computed keys of `'`,
 bit operators, defaults, `[<]`/`[>]` folds, and the resource
 rules of V10 beyond a plain nesting limit. Runnable tours are in
 `examples/demo-values.ts` and `examples/demo-bodies.ts`.
