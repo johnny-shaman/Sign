@@ -2,7 +2,7 @@
  * The compiler: Sign -> WebAssembly, for the slice whose
  * types are determined by the operations in it.
  *
- * Six pieces so far:
+ * Seven pieces so far:
  *
  * 1. Values. A definition built from Int literals, the
  *    arithmetic operators `+ - * / %`, and names of other
@@ -106,6 +106,21 @@
  *    `@`. A `!_` in the flow stops it, as a void at a
  *    mouth stops an application.
  *
+ * 7. Block bodies. A lambda whose body is an indented
+ *    block compiles with the value stage's readings
+ *    (V8): a procedure's rows run in order, a `!_` row
+ *    ends the block with `!_` (the later rows are not
+ *    read), and the last row answers; a branch block
+ *    tries its branches in order — a branch whose
+ *    condition holds and whose value is not `!_` wins,
+ *    a `!_` value falls through to the next branch —
+ *    the trailing bare row is the default, and no
+ *    branch answering leaves `!_`. A branch value may
+ *    itself be a block. Branches answering different
+ *    kinds wait; branches answering different delays
+ *    compile, the answer travelling as a record with
+ *    no single denotation.
+ *
  * Division and remainder are the truncating ones
  * (i64.div_s / i64.rem_s), as in the value stage.
  *
@@ -132,7 +147,7 @@
  */
 
 import { readProgram } from "./syntax.js";
-import type { Tree } from "./syntax.js";
+import type { BlockBody, Tree } from "./syntax.js";
 
 export interface SkippedDef {
   readonly name: string;
@@ -1042,6 +1057,64 @@ function emitComposeChain(
   load(e, cur);
 }
 
+/** A block body: a procedure's rows run in order —
+ *  a `!_` row ends the block with `!_` and the later
+ *  rows are not read — and the last row answers. A
+ *  branch block tries its branches in order: a branch
+ *  whose condition holds and whose value is not `!_`
+ *  answers; the trailing bare row is the default, and
+ *  no branch answering leaves `!_`. A branch value may
+ *  itself be a block. */
+function emitBlock(e: FnEmit, body: BlockBody): void {
+  const rows = body.rows;
+  const result = freshTemp(e);
+  voidPair(e, result);
+  if (!rows.some((r) => r.type === "branch")) {
+    e.out.push(0x02, 0x40); // block
+    for (const row of rows) {
+      if (row.type !== "row") continue;
+      const t = freshTemp(e);
+      emit(e, row.tree);
+      spill(e, t);
+      e.out.push(0x20, ...uleb(t.f), 0x45, 0x04, 0x40); // if the row is !_
+      voidPair(e, result);
+      e.out.push(0x0c, 0x01); // br out of the block
+      e.out.push(0x0b); // end if
+      setPair(e, result, [0x20, ...uleb(t.v)], [0x20, ...uleb(t.f)]);
+    }
+    e.out.push(0x0b); // end block
+    load(e, result);
+    return;
+  }
+  const taken = allocLocal(e, "i32");
+  e.out.push(0x41, 0x00, 0x21, ...uleb(taken)); // taken = 0
+  for (const row of rows) {
+    e.out.push(0x20, ...uleb(taken), 0x45, 0x04, 0x40); // if not taken
+    if (row.type === "row") {
+      const t = freshTemp(e);
+      emit(e, row.tree);
+      spill(e, t);
+      setPair(e, result, [0x20, ...uleb(t.v)], [0x20, ...uleb(t.f)]);
+    } else {
+      const ct = freshTemp(e);
+      emit(e, row.cond);
+      spill(e, ct);
+      e.out.push(0x20, ...uleb(ct.f), 0x04, 0x40); // if the condition holds
+      const vt = freshTemp(e);
+      if (row.value.type === "block") emitBlock(e, row.value);
+      else emit(e, row.value);
+      spill(e, vt);
+      e.out.push(0x20, ...uleb(vt.f), 0x04, 0x40); // if the value is not !_
+      setPair(e, result, [0x20, ...uleb(vt.v)], [0x20, ...uleb(vt.f)]);
+      e.out.push(0x41, 0x01, 0x21, ...uleb(taken)); // taken = 1
+      e.out.push(0x0b); // end if (value)
+      e.out.push(0x0b); // end if (condition)
+    }
+    e.out.push(0x0b); // end if (not taken)
+  }
+  load(e, result);
+}
+
 function emitInfix(e: FnEmit, tree: Extract<Tree, { type: "infix" }>): void {
   const { op, left, right } = tree;
 
@@ -1235,7 +1308,7 @@ function scanParamNeeds(
         patternNames(tree.pattern, bound);
         for (const b of bound) inner.delete(b);
       }
-      if (tree.body.type !== "block") walk(tree.body, inner, false);
+      walk(tree.body as Tree, inner, false);
       return;
     }
     if (tree.type === "marked" && (tree.marks[0] === "$" || tree.marks[0] === "@")) {
@@ -1310,6 +1383,60 @@ function composeFnInfo(
   };
 }
 
+/** A block body's check: a procedure's rows are read
+ *  in order and the last row answers; a branch block's
+ *  branches and its default row must all answer the
+ *  same kind, and a composition of branches returning
+ *  different delays keeps no single denotation. */
+function checkBody(body: BlockBody, env: CheckEnv): Check {
+  const rows = body.rows;
+  if (!rows.some((r) => r.type === "branch")) {
+    let last: Check = { kind: "int" };
+    for (const row of rows) {
+      if (row.type !== "row") continue;
+      const c = checkExpr(row.tree, env);
+      if ("reason" in c) return c;
+      last = c;
+    }
+    return last;
+  }
+  let result: CheckOk | undefined;
+  const merge = (c: CheckOk): { reason: string } | undefined => {
+    if (result === undefined) {
+      result = c;
+      return undefined;
+    }
+    if (result.kind !== c.kind) {
+      return { reason: "block branches answering different kinds (a later piece)" };
+    }
+    if (
+      result.kind === "closure" &&
+      c.kind === "closure" &&
+      JSON.stringify(result.den) !== JSON.stringify(c.den)
+    ) {
+      result = { kind: "closure" };
+    }
+    return undefined;
+  };
+  for (const row of rows) {
+    if (row.type === "row") {
+      const c = checkExpr(row.tree, env);
+      if ("reason" in c) return c;
+      const bad = merge(c);
+      if (bad !== undefined) return bad;
+      continue;
+    }
+    const cc = checkExpr(row.cond, env);
+    if ("reason" in cc) return cc;
+    if (cc.kind !== "int") return { reason: "a branch condition that is a function (a later piece)" };
+    const cv = row.value.type === "block" ? checkBody(row.value, env) : checkExpr(row.value, env);
+    if ("reason" in cv) return cv;
+    const bad = merge(cv);
+    if (bad !== undefined) return bad;
+  }
+  return result ?? { kind: "int" };
+}
+
 /** One definition's info from the current round's
  *  infos, or the reason it leaves the slice. */
 function defInfo(
@@ -1322,8 +1449,7 @@ function defInfo(
   if (shape.reason !== undefined) return { reason: shape.reason };
   if (shape.params !== undefined) {
     if (tree.type !== "lambda") return { reason: "a form outside the slice" };
-    if (tree.body.type === "block") return { reason: "a block body (a later piece)" };
-    const needs = scanParamNeeds(tree.body, shape.params);
+    const needs = scanParamNeeds(tree.body as Tree, shape.params);
     const kinds = new Map<string, "int" | "closure">();
     for (const p of shape.params) {
       const s = needs.get(p);
@@ -1333,7 +1459,7 @@ function defInfo(
       kinds.set(p, s?.has("closure") === true ? "closure" : "int");
     }
     const env: CheckEnv = { params: kinds, infos, anon, syn };
-    const c = checkExpr(tree.body, env);
+    const c = tree.body.type === "block" ? checkBody(tree.body, env) : checkExpr(tree.body, env);
     if ("reason" in c) return c;
     // A result denotation whose captured arguments
     // mention the parameters is not static — it travels
@@ -1600,8 +1726,9 @@ export function compileProgram(source: string): CompileResult {
         } else if (synNames.has(name)) {
           emitComposeChain(e, tree as Extract<Tree, { type: "compose" }>, info.kind === "fn" ? info.arity : 0);
         } else {
-          const bodyTree = tree.type === "lambda" ? (tree.body as Tree) : tree;
-          emit(e, bodyTree);
+          const bodyTree = tree.type === "lambda" ? tree.body : tree;
+          if (bodyTree.type === "block") emitBlock(e, bodyTree);
+          else emit(e, bodyTree);
         }
         // Local declarations: runs of equal types.
         const groups: number[] = [];

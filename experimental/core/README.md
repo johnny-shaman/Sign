@@ -453,7 +453,7 @@ inputs in hand.
 ## Compiler (`src/compile.ts`) — WebAssembly
 
 The compiler stage, aimed first at WASM (the user's
-choice, 2026-11-30; QEMU later). Six pieces so
+choice, 2026-11-30; QEMU later). Seven pieces so
 far. Values: a definition built from Int literals,
 `+ - * / %`, and names of other compiled definitions
 becomes a WebAssembly function exported under its
@@ -522,6 +522,15 @@ from one stage to the next, waits for a later piece.
 A composition is a closure value like any other: it
 can be named, lifted with `$`, handed in as an input
 and forced with `@`, and a `!_` in the flow stops it.
+Block bodies: a lambda whose body is an indented
+block compiles with the value stage's readings (V8)
+— a procedure's rows run in order, a `!_` row ends
+the block with `!_` and the last row answers; a
+branch block tries its branches in order, a branch
+whose condition holds and whose value is not `!_`
+wins (a `!_` value falls through), the trailing
+bare row is the default, and a branch value may
+itself be a block.
 Running the exports gives the same values as the
 interpreter (division and remainder are the
 truncating `i64.div_s` / `i64.rem_s`, as in the

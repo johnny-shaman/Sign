@@ -330,3 +330,85 @@ test("compiler composition: a !_ in the flow stops it; a stage that takes two wa
   assert.equal(val((exports["vc0"] as Exported)()), 14n);
   assert.ok(result.skipped.some((s) => s.name === "bad"));
 });
+
+test("compiler blocks: branches try in order, a !_ value falls through, the bare row is the default", () => {
+  const src = [
+    "abs : x ?",
+    "  x < 0 : -x",
+    "  x",
+    "sgn : x ?",
+    "  x < 0 : -1",
+    "  x = 0 : 0",
+    "  1",
+    "fall : x ?",
+    "  x < 0 : 2 < 1", // the condition holds, the value is !_
+    "  x * 3",
+    "nest : x ?",
+    "  x < 0 :",
+    "    0 - 1", // a branch value that is itself a block
+    "  x = 0 : 0",
+    "  1",
+    "a5 : abs -5",
+    "s2 : sgn 0",
+    "f1 : fall -2",
+    "n1 : nest -3",
+  ].join("\n");
+  const { exports } = runWasm(src);
+  assert.equal(val((exports["a5"] as Exported)()), 5n);
+  assert.equal(val((exports["abs"] as Exported)(-7n)), 7n);
+  assert.equal(val((exports["s2"] as Exported)()), 0n);
+  assert.equal(val((exports["sgn"] as Exported)(4n)), 1n);
+  assert.equal(val((exports["f1"] as Exported)()), -6n);
+  assert.equal(val((exports["n1"] as Exported)()), -1n);
+});
+
+test("compiler blocks: a procedure runs its rows in order and a !_ row stops it", () => {
+  const src = [
+    "proc : x ?",
+    "  x + 1",
+    "  x * 10", // the last row answers
+    "stop : x ?",
+    "  x < 1", // !_ at 5: the block stops there
+    "  x + 100",
+    "add : m n ? m + n",
+    "use2 : f ?",
+    "  @f 1",
+    "  @f 2", // a function input forced inside a block
+    "p : proc 3",
+    "st : stop 0",
+    "st2 : stop 5",
+    "u2 : use2 $[add 10]",
+  ].join("\n");
+  const { exports } = runWasm(src);
+  assert.equal(val((exports["p"] as Exported)()), 30n);
+  assert.equal(val((exports["st"] as Exported)()), 100n);
+  assert.equal(val((exports["st2"] as Exported)()), undefined);
+  assert.equal(val((exports["u2"] as Exported)()), 12n);
+});
+
+test("compiler blocks: recursion and closure answers through a block body", () => {
+  const src = [
+    "add : m n ? m + n",
+    "sum : n ?",
+    "  n < 1 : 0",
+    "  n + sum (n - 1)",
+    "pick : x ?",
+    "  x < 0 : add 1",
+    "  add 2", // branches answering different delays
+    "abs : x ?",
+    "  x < 0 : -x",
+    "  x",
+    "use : f x ? @f x",
+    "s5 : sum 5",
+    "ua : use $abs -7", // a block-bodied function, lifted and forced
+  ].join("\n");
+  const { exports, result } = runWasm(src);
+  assert.equal(val((exports["s5"] as Exported)()), 15n);
+  assert.equal(val((exports["ua"] as Exported)()), 7n);
+  const neg = (exports["pick"] as Exported)(-3n);
+  const pos = (exports["pick"] as Exported)(3n);
+  assert.equal(neg[1], 1);
+  assert.equal(pos[1], 1);
+  assert.notEqual(neg[0], pos[0]); // two different delay records
+  assert.ok(result.compiled.includes("pick"));
+});
