@@ -2,7 +2,7 @@
  * The compiler: Sign -> WebAssembly, for the slice whose
  * types are determined by the operations in it.
  *
- * Nine pieces so far:
+ * Ten pieces so far:
  *
  * 1. Values. A definition built from Int literals, the
  *    arithmetic operators `+ - * / %`, and names of other
@@ -170,6 +170,35 @@
  *    mouth refuses the call. A bracket row in a
  *    parameter block waits.
  *
+ * 10. Addresses and `#` writes. A literal address is
+ *    an unsigned 64-bit word with a born width
+ *    (`0x…` is one byte, `Nx…` is N). Address
+ *    arithmetic mirrors the value stage: `+`, `-`,
+ *    `%` and the bit combinations stay addresses of
+ *    the left's width, an exact `/` is a number, an
+ *    address times or shifted by a count stays an
+ *    address, and the rest (the mix, two addresses
+ *    multiplied, a result outside the word) answers
+ *    `!_` — a `!_` operand is absorbed, never a
+ *    unit. Comparisons of addresses are unsigned.
+ *    A get reads the module's own memory — the
+ *    machine the value stage leaves to the hardware
+ *    side: a position key reads the word beyond, a
+ *    `k~` key is the address itself shifted by k
+ *    words, a bounded key is the row of the places
+ *    there. A `#` write stores the value's words
+ *    at the place, in the place's width, in order
+ *    — a row of length n is stored exactly n times,
+ *    the guarantee the value carries. A successful
+ *    write answers the destination address (the
+ *    user's ruling, 2026-12-01); a write whose
+ *    place or value is `!_` does not happen and
+ *    answers `!_`. An address outside the module's
+ *    one page of memory traps, as a write to an
+ *    unmapped address faults on hardware. Address
+ *    parameters wait (a parameter's width is the
+ *    caller's, and does not travel).
+ *
  * Division and remainder are the truncating ones
  * (i64.div_s / i64.rem_s), as in the value stage.
  *
@@ -274,7 +303,14 @@ const BINOP: ReadonlyMap<string, number> = new Map([
   ["*", 0x7e], // i64.mul
   ["/", 0x7f], // i64.div_s (truncating)
   ["%", 0x81], // i64.rem_s
+  ["&&", 0x83], // i64.and
+  ["||", 0x84], // i64.or
+  [";;", 0x85], // i64.xor
 ]);
+
+/** Operators that stay outside the Int slice (a
+ *  power, a shift) but have address readings. */
+const ADDR_EXTRA: ReadonlySet<string> = new Set(["<<", ">>", "^"]);
 
 const COMPARE: ReadonlyMap<string, number> = new Map([
   ["<", 0x53], // i64.lt_s
@@ -352,6 +388,7 @@ interface ClosureDen {
  *  when it is one kind throughout. */
 type CheckOk =
   | { readonly kind: "int" }
+  | { readonly kind: "addr"; readonly width: number }
   | { readonly kind: "closure"; readonly den?: ClosureDen }
   | { readonly kind: "seq"; readonly elem?: CheckOk }
   | {
@@ -359,6 +396,27 @@ type CheckOk =
       readonly fields: readonly { readonly name: string; readonly kind: CheckOk }[];
     };
 type Check = CheckOk | { readonly reason: string };
+
+/** A literal address spelling: `0x…` (born width 1)
+ *  or `Nx…` (width N bytes). Returns the address and
+ *  its width, or undefined when the spelling is not
+ *  an address (or the width is outside the slice). */
+function addrOfLiteral(text: string): { at: bigint; width: number } | undefined {
+  const plain = /^0x([0-9a-fA-F]+)$/.exec(text);
+  if (plain !== null) {
+    const hex = plain[1] as string;
+    return hex.length <= 16 ? { at: BigInt(`0x${hex}`), width: 1 } : undefined;
+  }
+  const wide = /^([0-9]+)x([0-9a-fA-F]+)$/.exec(text);
+  if (wide !== null) {
+    const width = Number.parseInt(wide[1] as string, 10);
+    const hex = wide[2] as string;
+    return width >= 1 && width <= 64 && hex.length <= 16
+      ? { at: BigInt(`0x${hex}`), width }
+      : undefined;
+  }
+  return undefined;
+}
 
 /** The kind of a function's mouth: a parameter used
  *  under `@` is a function input (it holds a delay's
@@ -397,6 +455,7 @@ function fillsByDefaults(info: FnInfo, total: number): boolean {
 
 type DefInfo =
   | { readonly kind: "int"; readonly neverVoid: boolean }
+  | { readonly kind: "addr"; readonly neverVoid: boolean; readonly width: number }
   | { readonly kind: "seq"; readonly neverVoid: boolean; readonly elem?: CheckOk }
   | {
       readonly kind: "struct";
@@ -472,14 +531,28 @@ function mentionsAny(tree: Tree, names: ReadonlySet<string>): boolean {
  *  arguments may not: a `!_` at a mouth vanishes and
  *  shifts the rest. (A parameter cannot be `!_`: calls
  *  happen only with every argument present.) */
+/** A shallow syntactic test: does this tree read as
+ *  an address? (Address arithmetic absorbs `!_`
+ *  rather than treating it as a unit, so a form that
+ *  may be an address is never counted never-void.) */
+function looksAddr(tree: Tree, env: CheckEnv): boolean {
+  switch (tree.type) {
+    case "literal": return addrOfLiteral(tree.text) !== undefined;
+    case "name": return env.infos.get(tree.text)?.kind === "addr";
+    case "bracket": return looksAddr(tree.inner, env);
+    case "infix": return looksAddr(tree.left, env) || looksAddr(tree.right, env);
+    default: return false;
+  }
+}
+
 function mayBeVoid(tree: Tree, env: CheckEnv): boolean {
   switch (tree.type) {
     case "literal":
-      return !/^-?[0-9]+$/.test(tree.text);
+      return !/^-?[0-9]+$/.test(tree.text) && addrOfLiteral(tree.text) === undefined;
     case "name": {
       if (env.params.has(tree.text)) return false;
       const info = env.infos.get(tree.text);
-      return info?.kind === "int" || info?.kind === "seq" || info?.kind === "struct"
+      return info?.kind === "int" || info?.kind === "seq" || info?.kind === "struct" || info?.kind === "addr"
         ? !info.neverVoid
         : true;
     }
@@ -495,9 +568,12 @@ function mayBeVoid(tree: Tree, env: CheckEnv): boolean {
     case "compose":
       return false; // a function value, never !_
     case "marked":
-      return tree.marks.length === 1 && tree.marks[0] === "-" ? mayBeVoid(tree.core, env) : true;
+      return tree.marks.length === 1 && (tree.marks[0] === "-" || tree.marks[0] === "!!")
+        ? mayBeVoid(tree.core, env)
+        : true;
     case "infix": {
       if (!BINOP.has(tree.op)) return true;
+      if (looksAddr(tree.left, env) || looksAddr(tree.right, env)) return true;
       if (mayBeVoid(tree.left, env) || mayBeVoid(tree.right, env)) return true;
       if (tree.op === "/" || tree.op === "%") {
         return !(tree.right.type === "literal" && /^-?[0-9]+$/.test(tree.right.text) && BigInt(tree.right.text) !== 0n);
@@ -641,7 +717,9 @@ function checkApplyDen(den: ClosureDen, args: readonly Tree[], env: CheckEnv): C
             ? "a sequence where a number goes (a later piece)"
             : c.kind === "struct"
               ? "a structure where a number goes (a later piece)"
-              : "a function as an argument (a later piece)",
+              : c.kind === "addr"
+                ? "an address where a number goes (a later piece)"
+                : "a function as an argument (a later piece)",
       };
     }
     return undefined;
@@ -730,6 +808,26 @@ function checkGet(tree: Extract<Tree, { type: "infix" }>, env: CheckEnv): Check 
   const c = checkExpr(tree.left, env);
   if ("reason" in c) return c;
   if (c.kind === "closure") return { reason: "a get on a function (a later piece)" };
+  if (c.kind === "addr") {
+    // An address (R26/R62): a name key is !_ — an
+    // address has no fields and no end. A position
+    // key reads the word beyond (the module's memory
+    // is the machine, so the content is an Int here);
+    // a `k~` key is the address itself, shifted by k
+    // words of its born width; a one-position or
+    // bounded key is the row of the places there.
+    if (key.kind === "name") return { kind: "int" };
+    if (key.kind === "pos") return { kind: "int" }; // a negative position is !_; a word reads as an Int
+    if (key.kind === "one") {
+      return key.at < 0
+        ? { kind: "int" }
+        : { kind: "seq", elem: { kind: "addr", width: c.width } };
+    }
+    if (key.from < 0 || (key.to !== undefined && key.to < 0)) return { kind: "int" };
+    return key.to === undefined
+      ? { kind: "addr", width: c.width }
+      : { kind: "seq", elem: { kind: "addr", width: c.width } };
+  }
   if (c.kind === "struct") {
     if (key.kind === "name") {
       const f = c.fields.find((x) => x.name === key.name);
@@ -758,6 +856,72 @@ function checkGet(tree: Extract<Tree, { type: "infix" }>, env: CheckEnv): Check 
   return { kind: "seq", ...(c.elem !== undefined ? { elem: c.elem } : {}) };
 }
 
+/** An infix with an address on a side, read as the
+ *  value stage reads it (placeArithmetic): addresses
+ *  add, subtract, take remainders and bit-combine
+ *  into addresses of the left's width; an exact
+ *  division of two addresses is a number; an address
+ *  times or shifted by a number stays an address.
+ *  The rest — two addresses multiplied, an address
+ *  and a number mixed — answer `!_` there with a
+ *  notice, and `!_` here. Comparisons of two
+ *  addresses are unsigned. */
+function checkAddrInfix(op: string, l: CheckOk, r: CheckOk): Check {
+  if (
+    l.kind === "seq" || l.kind === "struct" || l.kind === "closure" ||
+    r.kind === "seq" || r.kind === "struct" || r.kind === "closure"
+  ) {
+    return { reason: "an address combined with a value that is not a number (a later piece)" };
+  }
+  if (LOGIC.has(op)) return { reason: "a logic operator over an address (a later piece)" };
+  const la = l.kind === "addr" ? l : undefined;
+  const ra = r.kind === "addr" ? r : undefined;
+  if (COMPARE.has(op)) {
+    return la !== undefined && ra !== undefined
+      ? { kind: "int" }
+      : { reason: "an address compared with a number (a later piece)" };
+  }
+  if (la !== undefined && ra !== undefined) {
+    if (op === "/") return { kind: "int" }; // an exact quotient is a number
+    if (op === "+" || op === "-" || op === "%" || op === "&&" || op === "||" || op === ";;") {
+      return { kind: "addr", width: la.width };
+    }
+    return { kind: "int" }; // *, ^, <<, >> over two addresses: !_ there, !_ here
+  }
+  if (la !== undefined) {
+    // An address first, a number behind it: only *
+    // and << stay addresses; the rest is the mix.
+    if (op === "*" || op === "<<") return { kind: "addr", width: la.width };
+    return { kind: "int" };
+  }
+  // A number first: the mix, whatever the operator.
+  return { kind: "int" };
+}
+
+/** A `#` write: the target must be a place (a
+ *  function address is a level mismatch), the value
+ *  a word or a row of words. A successful write
+ *  answers the destination address — the user's
+ *  ruling (2026-12-01, 案1); a write that does not
+ *  happen answers `!_`. */
+function checkOutput(tree: Extract<Tree, { type: "infix" }>, env: CheckEnv): Check {
+  const l = checkExpr(tree.left, env);
+  if ("reason" in l) return l;
+  if (l.kind === "closure") return { reason: "writing to a function address (a level mismatch)" };
+  if (l.kind !== "addr") return { reason: "writing to a value that is not a place" };
+  const r = checkExpr(tree.right, env);
+  if ("reason" in r) return r;
+  if (r.kind === "int" || r.kind === "addr") return { kind: "addr", width: l.width };
+  if (
+    r.kind === "seq" &&
+    r.elem !== undefined &&
+    (r.elem.kind === "int" || r.elem.kind === "addr")
+  ) {
+    return { kind: "addr", width: l.width };
+  }
+  return { reason: "writing a value that is not a word or a row of words (a later piece)" };
+}
+
 /** The positions a slice key walks, as the value
  *  stage's sliceIndices computes them (statically,
  *  for a known length). */
@@ -780,11 +944,20 @@ function sliceIndicesOf(length: number, from: number, to: number | undefined): n
 function checkExpr(tree: Tree, env: CheckEnv): Check {
   switch (tree.type) {
     case "literal": {
-      if (!/^-?[0-9]+$/.test(tree.text)) return { reason: "not an Int literal" };
-      const v = BigInt(tree.text);
-      return v < I64_MIN || v > I64_MAX
-        ? { reason: "an Int literal outside the i64 range" }
-        : { kind: "int" };
+      if (/^-?[0-9]+$/.test(tree.text)) {
+        const v = BigInt(tree.text);
+        return v < I64_MIN || v > I64_MAX
+          ? { reason: "an Int literal outside the i64 range" }
+          : { kind: "int" };
+      }
+      const addr = addrOfLiteral(tree.text);
+      if (addr !== undefined) return { kind: "addr", width: addr.width };
+      // A signed address spelling reads as a negated
+      // address in the value stage: !_ there, !_ here.
+      if (tree.text.startsWith("-") && addrOfLiteral(tree.text.slice(1)) !== undefined) {
+        return { kind: "int" };
+      }
+      return { reason: "not an Int literal" };
     }
     case "name": {
       const pk = env.params.get(tree.text);
@@ -794,6 +967,7 @@ function checkExpr(tree: Tree, env: CheckEnv): Check {
       const info = env.infos.get(tree.text);
       if (info === undefined) return { reason: "a name outside the compiled slice" };
       if (info.kind === "int") return { kind: "int" };
+      if (info.kind === "addr") return { kind: "addr", width: info.width };
       if (info.kind === "seq") {
         return { kind: "seq", ...(info.elem !== undefined ? { elem: info.elem } : {}) };
       }
@@ -845,7 +1019,15 @@ function checkExpr(tree: Tree, env: CheckEnv): Check {
       if (tree.marks.length === 1 && head === "-") {
         const c = checkExpr(tree.core, env);
         if ("reason" in c) return c;
+        if (c.kind === "addr") return { kind: "int" }; // no arrow out of an address: !_
         return c.kind === "int" ? c : { reason: "negating a function (a later piece)" };
+      }
+      if (tree.marks.length === 1 && head === "!!") {
+        const c = checkExpr(tree.core, env);
+        if ("reason" in c) return c;
+        return c.kind === "int" || c.kind === "addr"
+          ? c
+          : { reason: "bit-not of a value that is not a word (a later piece)" };
       }
       if (head === "$" || head === "@") {
         const den = markedDen(tree.marks, tree.core, env);
@@ -863,12 +1045,31 @@ function checkExpr(tree: Tree, env: CheckEnv): Check {
     }
     case "infix": {
       if (tree.op === "'") return checkGet(tree, env);
+      if (tree.op === "#") return checkOutput(tree, env);
+      const lc = checkExpr(tree.left, env);
+      if ("reason" in lc) return lc;
+      const rc = checkExpr(tree.right, env);
+      if ("reason" in rc) return rc;
+      if (lc.kind === "addr" || rc.kind === "addr") {
+        if (
+          !BINOP.has(tree.op) && !COMPARE.has(tree.op) && !LOGIC.has(tree.op) &&
+          !ADDR_EXTRA.has(tree.op)
+        ) {
+          return { reason: `the operator ${tree.op} is outside the slice` };
+        }
+        if (
+          COMPARE.has(tree.op) &&
+          tree.left.type === "infix" &&
+          ORDERING.has(tree.left.op)
+        ) {
+          return { reason: "a comparison chain over an address (a later piece)" };
+        }
+        return checkAddrInfix(tree.op, lc, rc);
+      }
       if (!BINOP.has(tree.op) && !COMPARE.has(tree.op) && !LOGIC.has(tree.op)) {
         return { reason: `the operator ${tree.op} is outside the slice` };
       }
-      for (const side of [tree.left, tree.right]) {
-        const c = checkExpr(side, env);
-        if ("reason" in c) return c;
+      for (const c of [lc, rc]) {
         if (c.kind === "seq") return { reason: "a sequence as an operand (a later piece)" };
         if (c.kind === "struct") return { reason: "a structure as an operand (a later piece)" };
         if (c.kind !== "int") return { reason: "a function as an operand (a later piece)" };
@@ -882,6 +1083,10 @@ function checkExpr(tree: Tree, env: CheckEnv): Check {
         const c = checkExpr(rawArgs[0] as Tree, env);
         if ("reason" in c) return c;
         if (c.kind === "closure") return { reason: "a fold over a function (a later piece)" };
+        if (c.kind === "addr") return c; // over a scalar, a fold answers the scalar itself
+        if (c.kind === "seq" && c.elem?.kind === "addr") {
+          return { reason: "a fold over addresses (a later piece)" };
+        }
         return { kind: "int" }; // over a scalar, a fold answers the scalar itself
       }
       if (head.type === "name") {
@@ -890,7 +1095,7 @@ function checkExpr(tree: Tree, env: CheckEnv): Check {
         }
         const info = env.infos.get(head.text);
         if (info === undefined) return { reason: "a name outside the compiled slice" };
-        if (info.kind === "int" || info.kind === "seq" || info.kind === "struct") return { reason: "applying a value" };
+        if (info.kind === "int" || info.kind === "seq" || info.kind === "struct" || info.kind === "addr") return { reason: "applying a value" };
         const den = info.kind === "fn" ? { target: head.text, caps: [] } : info.den;
         if (den === undefined) {
           return { reason: "applying a closure whose target is not static (a later piece)" };
@@ -1439,9 +1644,22 @@ function emitForce(e: FnEmit, den: ClosureDen, argTemps: readonly { v: number; f
 function emit(e: FnEmit, tree: Tree): void {
   const env: CheckEnv = checkEnvOf(e);
   switch (tree.type) {
-    case "literal":
+    case "literal": {
+      const addrLit = addrOfLiteral(tree.text);
+      if (addrLit !== undefined) {
+        // An address is an unsigned word; its i64.const
+        // is the same bits read as a signed word.
+        const bits = addrLit.at >= 2n ** 63n ? addrLit.at - 2n ** 64n : addrLit.at;
+        e.out.push(0x42, ...sleb(bits), 0x41, 0x01); // the address, present
+        return;
+      }
+      if (tree.text.startsWith("-") && addrOfLiteral(tree.text.slice(1)) !== undefined) {
+        e.out.push(0x42, 0x00, 0x41, 0x00); // a negated address: !_
+        return;
+      }
       e.out.push(0x42, ...sleb(BigInt(tree.text)), 0x41, 0x01); // i64.const, present
       return;
+    }
     case "name": {
       const pl = e.patternLocals.get(tree.text);
       if (pl !== undefined) {
@@ -1478,11 +1696,33 @@ function emit(e: FnEmit, tree: Tree): void {
     case "marked": {
       const head = tree.marks[0];
       if (tree.marks.length === 1 && head === "-") {
+        const cc = checkExpr(tree.core, checkEnvOf(e));
+        if (!("reason" in cc) && cc.kind === "addr") {
+          // No arrow out of an address: the answer is
+          // a carried !_.
+          const a = freshTemp(e);
+          emit(e, tree.core);
+          spill(e, a);
+          const r = freshTemp(e);
+          voidPair(e, r);
+          load(e, r);
+          return;
+        }
         const a = freshTemp(e);
         emit(e, tree.core);
         spill(e, a);
         const r = freshTemp(e);
         e.out.push(0x42, 0x00, 0x20, ...uleb(a.v), 0x7d, 0x21, ...uleb(r.v)); // 0 - a
+        e.out.push(0x20, ...uleb(a.f), 0x21, ...uleb(r.f));
+        load(e, r);
+        return;
+      }
+      if (tree.marks.length === 1 && head === "!!") {
+        const a = freshTemp(e);
+        emit(e, tree.core);
+        spill(e, a);
+        const r = freshTemp(e);
+        e.out.push(0x20, ...uleb(a.v), 0x42, 0x7f, 0x85, 0x21, ...uleb(r.v)); // a xor -1 (i64.xor)
         e.out.push(0x20, ...uleb(a.f), 0x21, ...uleb(r.f));
         load(e, r);
         return;
@@ -1795,6 +2035,10 @@ function emitGet(e: FnEmit, tree: Extract<Tree, { type: "infix" }>): void {
     emitStructGet(e, key, targetCheck.fields, t);
     return;
   }
+  if (targetCheck.kind === "addr") {
+    emitAddrGet(e, key, targetCheck.width, t);
+    return;
+  }
   if (key.kind === "name" || targetKind === "closure") {
     e.out.push(0x42, 0x00, 0x41, 0x00); // no such field: !_
     return;
@@ -2035,6 +2279,20 @@ function projectPattern(e: FnEmit, elems: readonly PatternElem[], ptr: number, l
 function emitInfix(e: FnEmit, tree: Extract<Tree, { type: "infix" }>): void {
   const { op, left, right } = tree;
 
+  if (op === "#") {
+    emitOutput(e, tree);
+    return;
+  }
+  {
+    const env = checkEnvOf(e);
+    const lc = checkExpr(left, env);
+    const rc = checkExpr(right, env);
+    if (!("reason" in lc) && !("reason" in rc) && (lc.kind === "addr" || rc.kind === "addr")) {
+      emitAddrInfix(e, tree, lc, rc);
+      return;
+    }
+  }
+
   if (op === "&") {
     // The right is read only when the left is a value;
     // the answer is the right as it stands.
@@ -2160,6 +2418,241 @@ function emitInfix(e: FnEmit, tree: Extract<Tree, { type: "infix" }>): void {
   e.out.push(0x0b); // end
   e.out.push(0x05); // else: a is !_ — the answer is b
   e.out.push(0x20, ...uleb(b.v), 0x21, ...uleb(r.v), 0x20, ...uleb(b.f), 0x21, ...uleb(r.f));
+  e.out.push(0x0b); // end
+  load(e, r);
+}
+
+/** Unsigned comparison opcodes for addresses: the
+ *  value stage's addresses are unsigned words. */
+const UCOMPARE = new Map<string, number>([
+  ["=", 0x51], ["==", 0x51], ["!=", 0x52], ["!==", 0x52],
+  ["<", 0x54], ["<=", 0x58], [">", 0x56], [">=", 0x5a],
+]);
+
+/** Emit an infix with an address on a side, as the
+ *  value stage's placeArithmetic reads it. A `!_` on
+ *  either side is absorbed — there is no unit law —
+ *  and a result outside the unsigned 64-bit word, an
+ *  inexact division, or a form with no arrow (the
+ *  mix, two addresses multiplied) answers `!_`. */
+function emitAddrInfix(
+  e: FnEmit,
+  tree: Extract<Tree, { type: "infix" }>,
+  lc: CheckOk,
+  rc: CheckOk,
+): void {
+  const { op, left, right } = tree;
+  const a = freshTemp(e);
+  emit(e, left);
+  spill(e, a);
+  const b = freshTemp(e);
+  emit(e, right);
+  spill(e, b);
+  const r = freshTemp(e);
+  if (COMPARE.has(op)) {
+    e.out.push(0x20, ...uleb(a.v), 0x21, ...uleb(r.v)); // the witness is the left
+    e.out.push(0x20, ...uleb(a.f), 0x20, ...uleb(b.f), 0x71);
+    e.out.push(0x20, ...uleb(a.v), 0x20, ...uleb(b.v), UCOMPARE.get(op) as number, 0x71);
+    e.out.push(0x21, ...uleb(r.f));
+    load(e, r);
+    return;
+  }
+  const la = lc.kind === "addr";
+  const ra = rc.kind === "addr";
+  const voidOp =
+    (la && ra && (op === "*" || op === "^" || op === "<<" || op === ">>")) ||
+    (la && !ra && op !== "*" && op !== "<<") ||
+    (!la && ra);
+  if (voidOp) {
+    voidPair(e, r);
+    load(e, r);
+    return;
+  }
+  const ok = allocLocal(e, "i32");
+  const rv = allocLocal(e, "i64");
+  e.out.push(0x20, ...uleb(a.f), 0x20, ...uleb(b.f), 0x71, 0x21, ...uleb(ok)); // ok = both present
+  if (op === "%" || op === "/") {
+    e.out.push(0x20, ...uleb(ok), 0x20, ...uleb(b.v), 0x42, 0x00, 0x52, 0x71, 0x21, ...uleb(ok)); // ok &&= b != 0
+  }
+  if (op === "<<") {
+    // ok &&= 0 <= b < 64 (the count, read as a signed word)
+    e.out.push(0x20, ...uleb(ok), 0x20, ...uleb(b.v), 0x42, 0x00, 0x59, 0x71, 0x20, ...uleb(b.v), 0x42, ...sleb(BigInt(64)), 0x53, 0x71, 0x21, ...uleb(ok));
+  }
+  e.out.push(0x20, ...uleb(ok), 0x04, 0x40); // if ok
+  if (op === "+") {
+    e.out.push(0x20, ...uleb(a.v), 0x20, ...uleb(b.v), 0x7c, 0x21, ...uleb(r.v));
+  } else if (op === "-") {
+    e.out.push(0x20, ...uleb(a.v), 0x20, ...uleb(b.v), 0x7d, 0x21, ...uleb(r.v));
+  } else if (op === "%") {
+    e.out.push(0x20, ...uleb(a.v), 0x20, ...uleb(b.v), 0x82, 0x21, ...uleb(r.v)); // rem_u
+  } else if (op === "/") {
+    e.out.push(0x20, ...uleb(a.v), 0x20, ...uleb(b.v), 0x82, 0x21, ...uleb(rv)); // the remainder
+    e.out.push(0x20, ...uleb(a.v), 0x20, ...uleb(b.v), 0x80, 0x21, ...uleb(r.v)); // div_u
+  } else if (op === "*") {
+    e.out.push(0x20, ...uleb(a.v), 0x20, ...uleb(b.v), 0x7e, 0x21, ...uleb(r.v)); // the product
+    e.out.push(0x20, ...uleb(b.v), 0x50, 0x04, 0x40); // if b == 0
+    e.out.push(0x20, ...uleb(a.v), 0x21, ...uleb(rv));
+    e.out.push(0x05); // else
+    e.out.push(0x20, ...uleb(r.v), 0x20, ...uleb(b.v), 0x80, 0x21, ...uleb(rv)); // rv = product /u b
+    e.out.push(0x0b); // end
+  } else if (op === "<<") {
+    e.out.push(0x20, ...uleb(a.v), 0x20, ...uleb(b.v), 0x86, 0x21, ...uleb(r.v)); // shl
+  } else {
+    e.out.push(0x20, ...uleb(a.v), 0x20, ...uleb(b.v), BINOP.get(op) as number, 0x21, ...uleb(r.v)); // && || ;;
+  }
+  e.out.push(0x0b); // end if
+  if (op === "+") {
+    e.out.push(0x20, ...uleb(ok), 0x20, ...uleb(r.v), 0x20, ...uleb(a.v), 0x54, 0x45, 0x71, 0x21, ...uleb(r.f)); // ok && !(sum <u a)
+  } else if (op === "-") {
+    e.out.push(0x20, ...uleb(ok), 0x20, ...uleb(b.v), 0x20, ...uleb(a.v), 0x58, 0x71, 0x21, ...uleb(r.f)); // ok && b <=u a
+  } else if (op === "/") {
+    // ok && the division was exact && the quotient fits a Sign Int
+    e.out.push(0x20, ...uleb(ok), 0x20, ...uleb(rv), 0x42, 0x00, 0x51, 0x71, 0x20, ...uleb(r.v), 0x42, 0x00, 0x59, 0x71, 0x21, ...uleb(r.f));
+  } else if (op === "*") {
+    e.out.push(0x20, ...uleb(ok), 0x20, ...uleb(rv), 0x20, ...uleb(a.v), 0x51, 0x71, 0x21, ...uleb(r.f)); // ok && product /u b == a
+  } else if (op === "<<") {
+    e.out.push(0x20, ...uleb(ok), 0x20, ...uleb(r.v), 0x20, ...uleb(b.v), 0x88, 0x20, ...uleb(a.v), 0x51, 0x71, 0x21, ...uleb(r.f)); // ok && (shifted >>u b) == a
+  } else {
+    e.out.push(0x20, ...uleb(ok), 0x21, ...uleb(r.f));
+  }
+  load(e, r);
+}
+
+/** Push the i64 word stored in `width` bytes at the
+ *  byte address in the i32 local `dst`, little-endian
+ *  (bytes past the eighth are not read). */
+function loadWordBytes(e: FnEmit, dst: number, width: number): void {
+  e.out.push(0x42, 0x00); // the accumulator
+  const n = Math.min(width, 8);
+  for (let i = 0; i < n; i++) {
+    e.out.push(0x20, ...uleb(dst));
+    if (i > 0) e.out.push(0x41, ...sleb(BigInt(i)), 0x6a); // dst + i
+    e.out.push(0x2d, 0x00, 0x00); // i32.load8_u
+    e.out.push(0xad); // i64.extend_i32_u
+    if (i > 0) e.out.push(0x42, ...sleb(BigInt(i * 8)), 0x86); // << 8i
+    e.out.push(0x84); // i64.or
+  }
+}
+
+/** Store the i64 word in the local `value` into
+ *  `width` bytes at the byte address in the i32 local
+ *  `dst`, little-endian (bytes past the eighth are
+ *  zero — the value has no more bits). */
+function emitStoreBytes(e: FnEmit, dst: number, value: number, width: number): void {
+  for (let i = 0; i < width; i++) {
+    e.out.push(0x20, ...uleb(dst));
+    if (i > 0) e.out.push(0x41, ...sleb(BigInt(i)), 0x6a); // dst + i
+    if (i < 8) {
+      e.out.push(0x20, ...uleb(value));
+      if (i > 0) e.out.push(0x42, ...sleb(BigInt(i * 8)), 0x88); // shr_u 8i
+      e.out.push(0xa7); // i64.wrap_i32
+    } else {
+      e.out.push(0x41, 0x00);
+    }
+    e.out.push(0x3a, 0x00, 0x00); // i32.store8
+  }
+}
+
+/** A get on an address: a position key reads the word
+ *  beyond (the module's memory is the machine), a
+ *  `k~` key is the address shifted, and a one-position
+ *  or bounded key is the row of the places there. */
+function emitAddrGet(e: FnEmit, key: StaticKey, width: number, t: { v: number; f: number }): void {
+  if (key.kind === "name" || (key.kind === "pos" && key.at < 0) || (key.kind === "one" && key.at < 0)) {
+    e.out.push(0x42, 0x00, 0x41, 0x00); // !_
+    return;
+  }
+  if (key.kind === "pos") {
+    const dst = allocLocal(e, "i32");
+    e.out.push(0x20, ...uleb(t.v), 0x42, ...sleb(BigInt(key.at * width)), 0x7c, 0xa7, 0x21, ...uleb(dst));
+    loadWordBytes(e, dst, width);
+    e.out.push(0x20, ...uleb(t.f));
+    return;
+  }
+  if (key.kind === "one") {
+    const u = freshTemp(e);
+    e.out.push(0x20, ...uleb(t.v), 0x42, ...sleb(BigInt(key.at * width)), 0x7c, 0x21, ...uleb(u.v));
+    e.out.push(0x20, ...uleb(t.f), 0x21, ...uleb(u.f));
+    buildSeq(e, [u]);
+    return;
+  }
+  if (key.from < 0 || (key.to !== undefined && key.to < 0)) {
+    e.out.push(0x42, 0x00, 0x41, 0x00); // !_
+    return;
+  }
+  if (key.to === undefined) {
+    // The address itself, shifted by from words.
+    e.out.push(0x20, ...uleb(t.v), 0x42, ...sleb(BigInt(key.from * width)), 0x7c, 0x20, ...uleb(t.f));
+    return;
+  }
+  // A bounded view: the row of the places it walks.
+  const count = Math.abs(key.to - key.from) + 1;
+  const step = key.to >= key.from ? 1 : -1;
+  const ptr = allocLocal(e, "i32");
+  const len = allocLocal(e, "i32");
+  const idx = allocLocal(e, "i32");
+  e.out.push(0x23, 0x00, 0x21, ...uleb(ptr)); // ptr = heap
+  e.out.push(0x20, ...uleb(t.f), 0x41, ...sleb(BigInt(count)), 0x6c, 0x21, ...uleb(len)); // len = flag * count
+  e.out.push(0x41, 0x00, 0x21, ...uleb(idx));
+  e.out.push(0x02, 0x40, 0x03, 0x40); // block { loop {
+  e.out.push(0x20, ...uleb(idx), 0x20, ...uleb(len), 0x4f, 0x0d, 0x01); // if idx >=u len, leave
+  e.out.push(0x20, ...uleb(ptr), 0x41, 0x08, 0x20, ...uleb(idx), 0x41, 0x08, 0x6c, 0x6a, 0x6a); // the slot's address
+  e.out.push(0x20, ...uleb(t.v), 0x42, ...sleb(BigInt(key.from)), 0x20, ...uleb(idx), 0xad, 0x42, ...sleb(BigInt(step)), 0x7e, 0x7c, 0x42, ...sleb(BigInt(width)), 0x7e, 0x7c); // the place there
+  e.out.push(0x37, 0x03, 0x00); // i64.store
+  e.out.push(0x20, ...uleb(idx), 0x41, 0x01, 0x6a, 0x21, ...uleb(idx)); // idx += 1
+  e.out.push(0x0c, 0x00, 0x0b, 0x0b); // again; end loop; end block
+  e.out.push(0x20, ...uleb(ptr), 0x20, ...uleb(len), 0xad, 0x37, 0x03, 0x00); // store the length
+  e.out.push(0x20, ...uleb(ptr), 0x20, ...uleb(len), 0x41, 0x01, 0x6a, 0x41, 0x08, 0x6c, 0x6a, 0x24, 0x00); // heap = ptr + 8 * (1 + len)
+  e.out.push(0x20, ...uleb(ptr), 0xad); // the record's address
+  e.out.push(0x20, ...uleb(len), 0x45, 0x45); // present = len != 0
+}
+
+/** A `#` write: when the place and the value both
+ *  stand, the value's words are stored at the place,
+ *  in order — a row of length n is stored exactly n
+ *  times, which is the guarantee the value itself
+ *  carries (the user's MMIO reading, 2026-11-30).
+ *  The answer is the destination address (案1); a
+ *  write that does not happen answers `!_`. An
+ *  address outside the module's memory traps, as a
+ *  write to an unmapped address faults on hardware. */
+function emitOutput(e: FnEmit, tree: Extract<Tree, { type: "infix" }>): void {
+  const env = checkEnvOf(e);
+  const lc = checkExpr(tree.left, env) as Extract<CheckOk, { kind: "addr" }>;
+  const rc = checkExpr(tree.right, env) as CheckOk;
+  const width = lc.width;
+  const p = freshTemp(e);
+  emit(e, tree.left);
+  spill(e, p);
+  const v = freshTemp(e);
+  emit(e, tree.right);
+  spill(e, v);
+  const r = freshTemp(e);
+  e.out.push(0x20, ...uleb(p.f), 0x20, ...uleb(v.f), 0x71, 0x04, 0x40); // if the write happens
+  const dst = allocLocal(e, "i32");
+  e.out.push(0x20, ...uleb(p.v), 0xa7, 0x21, ...uleb(dst)); // the destination byte address
+  if (rc.kind === "seq") {
+    const ptr = allocLocal(e, "i32");
+    const len = allocLocal(e, "i32");
+    const idx = allocLocal(e, "i32");
+    const elem = allocLocal(e, "i64");
+    const edst = allocLocal(e, "i32");
+    e.out.push(0x20, ...uleb(v.v), 0xa7, 0x21, ...uleb(ptr));
+    e.out.push(0x20, ...uleb(ptr), 0x29, 0x03, 0x00, 0xa7, 0x21, ...uleb(len)); // the row's length
+    e.out.push(0x41, 0x00, 0x21, ...uleb(idx));
+    e.out.push(0x02, 0x40, 0x03, 0x40); // block { loop {
+    e.out.push(0x20, ...uleb(idx), 0x20, ...uleb(len), 0x4f, 0x0d, 0x01); // if idx >=u len, leave
+    e.out.push(0x20, ...uleb(ptr), 0x41, 0x08, 0x20, ...uleb(idx), 0x41, 0x08, 0x6c, 0x6a, 0x6a, 0x29, 0x03, 0x00, 0x21, ...uleb(elem)); // the element
+    e.out.push(0x20, ...uleb(dst), 0x20, ...uleb(idx), 0x41, ...sleb(BigInt(width)), 0x6c, 0x6a, 0x21, ...uleb(edst)); // its destination
+    emitStoreBytes(e, edst, elem, width);
+    e.out.push(0x20, ...uleb(idx), 0x41, 0x01, 0x6a, 0x21, ...uleb(idx)); // idx += 1
+    e.out.push(0x0c, 0x00, 0x0b, 0x0b); // again; end loop; end block
+  } else {
+    emitStoreBytes(e, dst, v.v, width);
+  }
+  e.out.push(0x20, ...uleb(p.v), 0x21, ...uleb(r.v), 0x41, 0x01, 0x21, ...uleb(r.f)); // the destination address
+  e.out.push(0x05); // else: no write, no answer
+  voidPair(e, r);
   e.out.push(0x0b); // end
   load(e, r);
 }
@@ -2505,6 +2998,9 @@ function defInfo(
   const c = checkExpr(tree, env);
   if ("reason" in c) return c;
   if (c.kind === "int") return { info: { kind: "int", neverVoid: !mayBeVoid(tree, env) } };
+  if (c.kind === "addr") {
+    return { info: { kind: "addr", neverVoid: !mayBeVoid(tree, env), width: c.width } };
+  }
   if (c.kind === "seq") {
     return {
       info: {

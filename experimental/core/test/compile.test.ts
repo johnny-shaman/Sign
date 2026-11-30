@@ -604,3 +604,80 @@ test("compiler defaults: a plain parameter block spreads like any mouths; a stru
   assert.ok(result.skipped.some((s) => s.name === "bad"));
   assert.ok(result.skipped.some((s) => s.name === "mix"));
 });
+
+test("compiler addresses: address arithmetic stays in the unsigned word, as the value stage reads it", () => {
+  const src = [
+    "s1 : 0x10 + 0x8", // 0x18
+    "s2 : 0x10 - 0x20", // below zero: !_
+    "s3 : 0x10 * 0x2", // two addresses multiplied: no arrow, !_
+    "s4 : 0x10 * 3", // an address times a count stays an address
+    "s5 : 3 * 0x10", // a number first is the mix: !_
+    "s6 : 0x30 / 0x10", // an exact division is a number
+    "s7 : 0x31 / 0x10", // an inexact one is !_
+    "s8 : 0x10 && 0x1F", // bit-combination stays an address
+    "s9 : 0x10 << 2", // shifted by a count
+    "s10 : 0x10 << 64", // a count outside the word: !_
+    "s11 : -0x10", // a negated address: !_
+    "hi : 0x8000000000000000 > 0x1", // comparisons are unsigned: the witness is the left
+  ].join("\n");
+  const { exports } = runWasm(src);
+  const at = (n: string) => (exports[n] as Exported)();
+  assert.equal(val(at("s1")), 24n);
+  assert.equal(val(at("s2")), undefined);
+  assert.equal(val(at("s3")), undefined);
+  assert.equal(val(at("s4")), 48n);
+  assert.equal(val(at("s5")), undefined);
+  assert.equal(val(at("s6")), 3n);
+  assert.equal(val(at("s7")), undefined);
+  assert.equal(val(at("s8")), 16n);
+  assert.equal(val(at("s9")), 64n);
+  assert.equal(val(at("s10")), undefined);
+  assert.equal(val(at("s11")), undefined);
+  assert.equal(val(at("hi")), -(2n ** 63n)); // the bits of 0x8000000000000000
+});
+
+test("compiler addresses: views walk the places, and # writes into the module's memory", () => {
+  const src = [
+    "vv : 0x10 ' [0~2]", // the row of the places there
+    "v1 : vv ' 1",
+    "shf : 0x10 ' 2~", // the address itself, shifted by two words
+    "w : 08x8000 # 4660", // a write answers its destination (案1)
+    "rd : 08x8000 ' 0", // and the word reads back
+    "wl : 08x8100 # [11 22 33]", // a row is written in order, once per element
+    "r0 : 08x8100 ' 0",
+    "r1 : 08x8100 ' 1",
+    "r2 : 08x8100 ' 2",
+    "wf : 08x8200 # (2 < 1)", // a vanished value writes nothing and answers !_
+    "rf : 08x8200 ' 0",
+    "base : 08x8300",
+    "cw : base ' 2~ # 77", // a shifted place is a write target
+    "cr : 08x8310 ' 0",
+    "chain : 08x8400 # 08x8500 # 9", // writes chain: the inner answer is an address to write
+    "ca : 08x8500 ' 0",
+    "cb : 08x8400 ' 0",
+  ].join("\n");
+  const { exports } = runWasm(src);
+  const at = (n: string) => (exports[n] as Exported)();
+  assert.equal(val(at("v1")), 17n);
+  assert.equal(val(at("shf")), 18n);
+  assert.equal(val(at("w")), 32768n);
+  assert.equal(val(at("rd")), 4660n);
+  assert.equal(val(at("wl")), 33024n);
+  assert.equal(val(at("r0")), 11n);
+  assert.equal(val(at("r1")), 22n);
+  assert.equal(val(at("r2")), 33n);
+  assert.equal(val(at("wf")), undefined);
+  assert.equal(val(at("rf")), 0n);
+  assert.equal(val(at("cw")), 33552n);
+  assert.equal(val(at("cr")), 77n);
+  assert.equal(val(at("chain")), 33792n);
+  assert.equal(val(at("ca")), 9n);
+  assert.equal(val(at("cb")), 34048n);
+});
+
+test("compiler addresses: a function address is not a write target, and a difference is refused by the reader (G21)", () => {
+  const src = ["inc : x ? x + 1", "bad : $inc # 5"].join("\n");
+  const { result } = runWasm(src);
+  assert.ok(result.skipped.some((s) => s.name === "bad"));
+  assert.throws(() => compileProgram("q : (0x10 + 0x8) # 5"), /not a place \(G21\)/);
+});

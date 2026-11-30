@@ -453,7 +453,7 @@ inputs in hand.
 ## Compiler (`src/compile.ts`) — WebAssembly
 
 The compiler stage, aimed first at WASM (the user's
-choice, 2026-11-30; QEMU later). Nine pieces so
+choice, 2026-11-30; QEMU later). Ten pieces so
 far. Values: a definition built from Int literals,
 `+ - * / %`, and names of other compiled definitions
 becomes a WebAssembly function exported under its
@@ -557,6 +557,19 @@ with defaults takes (value, flag) pairs, and a
 call the defaults complete is filled by its
 prologue, each default read with the earlier
 mouths bound (R107).
+Addresses and writes: a literal address is an
+unsigned word with a born width; its arithmetic
+mirrors the value stage (the mix and the overflow
+answer `!_`, absorbed rather than a unit), and
+its comparisons are unsigned. A get reads the
+module's own memory — a position key reads the
+word beyond, a `k~` key shifts the address, a
+bounded key is the row of the places there. A
+`#` write stores a word, or a row's words in
+order — a row of length n is stored exactly n
+times — and a successful write answers the
+destination address; a write that does not
+happen answers `!_`.
 Running the exports gives the same values as the
 interpreter (division and remainder are the
 truncating `i64.div_s` / `i64.rem_s`, as in the
