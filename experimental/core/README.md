@@ -15,7 +15,13 @@ labels and meaning is read from arrows alone?
   Identity laws and associativity hold by construction (arrows are
   compared in a flattened canonical form with identities removed).
 - **Declared equalities** — two paths between the same endpoints can be
-  declared equal, which is how a diagram is made to commute.
+  declared equal, which is how a diagram is made to commute. The
+  declaration holds inside larger paths too: `equal` reduces both
+  paths by a rewrite system built from the declarations (each rule
+  rewrites its larger side to its smaller, in length-then-spelling
+  order), completed over critical pairs at declaration time —
+  boundedly (500 rules, derived sides at most 64 arrows), and soundly:
+  past the bound an equality can be missed, never invented.
 - **Yoneda profiles** — `yoneda(id)` computes, on demand, the bundle of
   primitive arrows into and out of an identifier. Nothing about the
   identifier is stored anywhere else.
@@ -379,8 +385,4 @@ npm test            # builds, then runs the runtime tests with node --test
 ## Deliberately not in this core (v0.1)
 
 - No parser, no evaluator, no operator table.
-- No sub-path rewriting: `equal` compares whole paths after flattening
-  (plus declared equalities between primitive arrows). Rewriting a
-  declared equality inside a larger path belongs to the theory layer
-  on top of this core.
 - No persistence; the arrow log is in memory.

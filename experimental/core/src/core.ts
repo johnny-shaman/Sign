@@ -5,7 +5,8 @@
  *   - opaque identifiers (no name, no type, no classification is stored on them)
  *   - arrows labelled by a verb (optionally verb + object, as one arrow)
  *   - identity arrows and composition (mismatched endpoints are refused)
- *   - declared equalities between whole paths (diagram commutativity)
+ *   - declared equalities between paths (diagram commutativity), which
+ *     hold inside larger paths too: an equal sub-path rewrites anywhere
  *   - Yoneda profiles: an identifier is read from the arrows in and out of it,
  *     never from attributes stored on the identifier itself.
  *
@@ -83,10 +84,14 @@ export class Core {
   #nodeSeq = 0;
   #arrowSeq = 0;
 
-  // Union-find over canonical path keys (see #keyOf) for declared equalities,
-  // and over primitive arrow ids for declared equalities between primitives.
-  readonly #pathParent = new Map<string, string>();
+  // Union-find over primitive arrow ids for declared equalities between
+  // primitives, and a rewrite system over canonical path sequences for
+  // declared equalities between paths: a declared equality is a rule,
+  // and the rules are completed (Knuth–Bendix, bounded) so that an
+  // equality declared for one path is honoured inside any larger path
+  // containing it.
   readonly #primParent = new Map<string, string>();
+  #rules: { lhs: string[]; rhs: string[] }[] = [];
 
   /** Create a new opaque identifier. Nothing is stored on it but its id. */
   node(): SignId {
@@ -165,25 +170,39 @@ export class Core {
     ) {
       this.#union(this.#primParent, left.id, right.id);
     }
-    this.#union(this.#pathParent, this.#keyOf(left), this.#keyOf(right));
+    const l = this.#seqOf(left);
+    const r = this.#seqOf(right);
+    if (!Core.#seqEqual(l, r)) {
+      this.#rules.push(Core.#orient(l, r));
+      this.#complete();
+    }
   }
 
   /**
    * Are two arrows equal, given the identity laws, associativity and the
-   * equalities declared so far?
+   * declared equalities — including equalities that sit inside the two
+   * paths as sub-paths?
    *
-   * Scope of this check in v0.1: whole paths are compared after flattening
-   * (identities removed, composites flattened, primitive arrows replaced by
-   * their declared-equality representative). Rewriting a declared equality
-   * inside a larger path (sub-path rewriting) is intentionally not done yet;
-   * that belongs to the theory layer built on top of this core.
+   * Both paths are flattened to sequences of primitive representatives
+   * and reduced by the rewrite system built from the declared
+   * equalities (each rule rewrites its larger side, in length-then-
+   * spelling order, to its smaller side, so reduction always
+   * terminates). The system is completed over critical pairs at
+   * declaration time, boundedly (at most 500 rules, derived paths at
+   * most 64 arrows long): within that bound, two paths are equal
+   * exactly when their reduced forms agree. Past the bound the check
+   * stays sound — it never equates paths the declarations do not
+   * force equal — but an equality whose derivation would need more
+   * rules can be missed.
    */
   equal(left: ArrowExpr, right: ArrowExpr): boolean {
     if (fromOf(left) !== fromOf(right) || toOf(left) !== toOf(right)) {
       return false;
     }
-    return this.#find(this.#pathParent, this.#keyOf(left)) ===
-      this.#find(this.#pathParent, this.#keyOf(right));
+    const rules = this.#resolvedRules();
+    const l = this.#normalize(this.#seqOf(left), rules);
+    const r = this.#normalize(this.#seqOf(right), rules);
+    return Core.#seqEqual(l, r);
   }
 
   /**
@@ -218,9 +237,10 @@ export class Core {
   }
 
   /**
-   * Canonical form of an arrow expression: the flat list of primitive arrow
-   * ids after removing identities and flattening composition. Associativity
-   * and the identity laws hold by construction in this form.
+   * Canonical form of an arrow expression: the flat list of primitive
+   * arrow ids after removing identities and flattening composition,
+   * each replaced by its declared-equality representative.
+   * Associativity and the identity laws hold by construction here.
    */
   #canonical(arrow: ArrowExpr, out: string[]): void {
     switch (arrow.kind) {
@@ -236,10 +256,136 @@ export class Core {
     }
   }
 
-  #keyOf(arrow: ArrowExpr): string {
+  #seqOf(arrow: ArrowExpr): string[] {
     const parts: string[] = [];
     this.#canonical(arrow, parts);
-    return parts.length === 0 ? `id@${fromOf(arrow)}` : parts.join(">");
+    return parts;
+  }
+
+  static #seqEqual(a: readonly string[], b: readonly string[]): boolean {
+    return a.length === b.length && a.every((x, i) => x === b[i]);
+  }
+
+  /** Length first, then spelling: a well-founded order on path
+   *  sequences, so rewriting the larger side to the smaller always
+   *  terminates. */
+  static #compareSeq(a: readonly string[], b: readonly string[]): number {
+    if (a.length !== b.length) return a.length - b.length;
+    for (let i = 0; i < a.length; i++) {
+      if ((a[i] as string) < (b[i] as string)) return -1;
+      if ((a[i] as string) > (b[i] as string)) return 1;
+    }
+    return 0;
+  }
+
+  static #orient(a: string[], b: string[]): { lhs: string[]; rhs: string[] } {
+    return Core.#compareSeq(a, b) >= 0 ? { lhs: a, rhs: b } : { lhs: b, rhs: a };
+  }
+
+  /**
+   * The stored rules with every primitive replaced by its current
+   * representative, re-oriented (a later primitive equality can
+   * change which side is larger, or make a rule trivial).
+   */
+  #resolvedRules(): { lhs: string[]; rhs: string[] }[] {
+    const out: { lhs: string[]; rhs: string[] }[] = [];
+    for (const rule of this.#rules) {
+      const l = rule.lhs.map((id) => this.#find(this.#primParent, id));
+      const r = rule.rhs.map((id) => this.#find(this.#primParent, id));
+      if (Core.#seqEqual(l, r)) continue;
+      out.push(Core.#orient(l, r));
+    }
+    return out;
+  }
+
+  static #indexOfSub(hay: readonly string[], needle: readonly string[], from: number): number {
+    outer: for (let i = from; i + needle.length <= hay.length; i++) {
+      for (let j = 0; j < needle.length; j++) {
+        if (hay[i + j] !== needle[j]) continue outer;
+      }
+      return i;
+    }
+    return -1;
+  }
+
+  /** Reduce a sequence by the rules until none fires. Every rewrite
+   *  replaces a rule's larger side by its smaller, so the sequence
+   *  strictly decreases in the length-then-spelling order and the
+   *  reduction terminates. */
+  #normalize(seq: readonly string[], rules: readonly { lhs: string[]; rhs: string[] }[]): string[] {
+    let cur = [...seq];
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const rule of rules) {
+        let idx = Core.#indexOfSub(cur, rule.lhs, 0);
+        while (idx !== -1) {
+          cur = [...cur.slice(0, idx), ...rule.rhs, ...cur.slice(idx + rule.lhs.length)];
+          changed = true;
+          idx = Core.#indexOfSub(cur, rule.lhs, 0);
+        }
+      }
+    }
+    return cur;
+  }
+
+  /**
+   * Knuth–Bendix completion, bounded: wherever two rules can rewrite
+   * one path in two ways (their left sides overlapping, or one inside
+   * the other), the two outcomes are themselves declared equal by the
+   * existing rules, so the pair is added as a rule of its own. This
+   * is what lets a later check see an equality that is only reachable
+   * by rewriting a sub-path one way and the rest another. The bounds
+   * (500 rules, derived sides at most 64 arrows) keep declaration
+   * finite; reaching them stops the completion, never the soundness.
+   */
+  #complete(): void {
+    const MAX_RULES = 500;
+    const MAX_SIDE = 64;
+    let added = true;
+    while (added && this.#rules.length < MAX_RULES) {
+      added = false;
+      const rules = this.#resolvedRules();
+      const additions: { lhs: string[]; rhs: string[] }[] = [];
+      const consider = (a: string[], b: string[]): void => {
+        if (a.length > MAX_SIDE || b.length > MAX_SIDE) return;
+        const na = this.#normalize(a, rules);
+        const nb = this.#normalize(b, rules);
+        if (Core.#seqEqual(na, nb)) return;
+        const rule = Core.#orient(na, nb);
+        const known = (list: readonly { lhs: string[]; rhs: string[] }[]) =>
+          list.some((x) => Core.#seqEqual(x.lhs, rule.lhs) && Core.#seqEqual(x.rhs, rule.rhs));
+        if (!known(rules) && !known(additions) && !known(this.#rules)) additions.push(rule);
+      };
+      for (let i = 0; i < rules.length; i++) {
+        for (let j = 0; j < rules.length; j++) {
+          const r1 = rules[i] as { lhs: string[]; rhs: string[] };
+          const r2 = rules[j] as { lhs: string[]; rhs: string[] };
+          // Overlap: a suffix of r1's left is a prefix of r2's left.
+          const maxK = Math.min(r1.lhs.length, r2.lhs.length);
+          for (let k = 1; k <= maxK; k++) {
+            if (i === j && k === r1.lhs.length) continue; // the same rule on the same word
+            const suffix = r1.lhs.slice(r1.lhs.length - k);
+            if (!Core.#seqEqual(suffix, r2.lhs.slice(0, k))) continue;
+            const rest = r2.lhs.slice(k);
+            consider([...r1.rhs, ...rest], [...r1.lhs.slice(0, r1.lhs.length - k), ...r2.rhs]);
+          }
+          // Containment: r2's left occurs inside r1's left.
+          for (let at = 0; at + r2.lhs.length <= r1.lhs.length; at++) {
+            if (i === j && at === 0) continue;
+            if (!Core.#seqEqual(r1.lhs.slice(at, at + r2.lhs.length), r2.lhs)) continue;
+            consider(
+              r1.rhs,
+              [...r1.lhs.slice(0, at), ...r2.rhs, ...r1.lhs.slice(at + r2.lhs.length)],
+            );
+          }
+        }
+      }
+      if (additions.length > 0) {
+        this.#rules.push(...additions.slice(0, MAX_RULES - this.#rules.length));
+        added = additions.length > 0;
+      }
+    }
   }
 
   #find(parent: Map<string, string>, key: string): string {
