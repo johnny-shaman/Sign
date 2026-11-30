@@ -12288,6 +12288,24 @@ const unitLeafShow = (x) => {
 	checkPass("当て直し9 書き替えた後の @(fs ' 0) 5 は種類の未知", src([...FS9, "@(fs ' 0) 5"]), "(apply @[fs ' 0] 5)", "未知");
 	checkRefused("当て直し9 書き替えた後の (fs ' 0) == $inc（仕様は値 !_、実装は G7）", src([...FS9, "(fs ' 0) == $inc"]), "G7");
 }
+{
+	// 当て直し（value_spec §0.1）の 10：括りの欄でない行は鍵の無い要素で、欄と混ぜても書いた順の位置で引ける（P2・R125）。
+	// 値は値の段が決めるので、ここでは木を見る（値は名のとおり）。
+	const F10 = ["f : x ? [", "\tx", "\tx + 1", "]"];
+	const K10 = ["k : 5", "f : x ? [", "\tx", "\tk", "]"];
+	const Q10 = ["inc : x ? x + 1", "q : x ? [", "\tinc", "\tx", "]"];
+	checkPass("当て直し10 (f 3) ' 0 の木（値 3）", src([...F10, "(f 3) ' 0"]), "(' [f 3] 0)", null);
+	checkPass("当て直し10 (f 3) ' 1 の木（値 4）", src([...F10, "(f 3) ' 1"]), "(' [f 3] 1)", null);
+	checkPass("当て直し10 (f 3) ' x の木（値 3）", src([...F10, "(f 3) ' x"]), "(' [f 3] x)", null);
+	checkPass("当て直し10 仮引数でない名前の行 k の (f 3) ' 1 の木（値 5）", src([...K10, "(f 3) ' 1"]), "(' [f 3] 1)", null);
+	checkPass("当て直し10 R125 の (q 1) ' 1 の木（値 1）", src([...Q10, "(q 1) ' 1"]), "(' [q 1] 1)", null);
+	checkPass("当て直し10 R125 の (q 1) ' x の木（値 1）", src([...Q10, "(q 1) ' x"]), "(' [q 1] x)", null);
+	// 16：括りの欄の `[k~ : v]` は実行時の鍵で、鍵は文字列だけ（R144）。`mk 1 5` の warning は value_spec V11 で決めるので、ここでは見ない。
+	const MK16 = "mk : [~k] v ? [k~ : v]";
+	checkPass("当て直し16 mk `a` 5 の木（値は欄 a が 5 の構造体）", src([MK16, "mk `a` 5"]), "(apply mk (construct `a` 5))", null);
+	checkPass("当て直し16 (mk `a` 5) ' a の木（値 5）", src([MK16, "(mk `a` 5) ' a"]), "(' [mk `a` 5] a)", null);
+	checkPass("当て直し16 mk 1 5 の木（値 !_）", src([MK16, "mk 1 5"]), "(apply mk (construct 1 5))", null);
+}
 
 console.log(`\n${passed}/${total} passed`);
 process.exit(passed === total ? 0 : 1);
