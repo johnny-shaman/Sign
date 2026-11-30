@@ -12277,6 +12277,17 @@ const unitLeafShow = (x) => {
 	checkPass("当て直し17 hd (us) の木は hd [us] と同じ", src(["us : 1 2 3", "hd : [~x] ? x ' 0", "hd (us)"]), "(apply hd [us])", null);
 	checkPass("当て直し17 hd {us} の木も hd [us] と同じ", src(["us : 1 2 3", "hd : [~x] ? x ' 0", "hd {us}"]), "(apply hd [us])", null);
 }
+{
+	// 当て直し（value_spec §0.1）の 8：番地をしまう行の warning は、2行以上の括りの要素なら番地を書いた要素の行に、
+	// 仮引数のブロックの既定値ならその行に出す（R62）。実装は知らせを出さない（§6.4）ので、ここでは木だけを見る。
+	checkPass("当て直し8 fs3 : [ ⏎ ⇥$inc ⏎ ⇥3 ⏎ ] の木", src(["inc : x ? x + 1", "fs3 : [", "\t$inc", "\t3", "]"]), "(: fs3 [$inc ⏎ 3])", null);
+	checkPass("当て直し8 既定値 ⇥⇥y : $inc の木", src(["inc : x ? x + 1", "gy :", "\t\tx", "\t\ty : $inc", "\t? @y x"]), "(: gy (block (? [{x ⏎ y : $inc}] (apply @y x))))", null);
+	// 9：同じ種類の `#` で書き替えた後は、読む段は生まれの印で値を読まない（R49）。`@(fs ' 0) 5` は種類の未知で、
+	// `(fs ' 0) == $inc`（仕様は値 `!_`）は実装が G7 で断る（§6.4）。
+	const FS9 = ["inc : x ? x + 1", "double : x ? x * 2", "fs : $inc , $double , 3", "(fs ' [0 ~ 0]) # $double"];
+	checkPass("当て直し9 書き替えた後の @(fs ' 0) 5 は種類の未知", src([...FS9, "@(fs ' 0) 5"]), "(apply @[fs ' 0] 5)", "未知");
+	checkRefused("当て直し9 書き替えた後の (fs ' 0) == $inc（仕様は値 !_、実装は G7）", src([...FS9, "(fs ' 0) == $inc"]), "G7");
+}
 
 console.log(`\n${passed}/${total} passed`);
 process.exit(passed === total ? 0 : 1);

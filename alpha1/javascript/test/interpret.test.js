@@ -1387,6 +1387,9 @@ for (const [name, src, line] of [
 	["当て直し2 wr (g us) ⏎ us ' 0（g : [~t] ? t。入れる時の答えは 1、R）", ["us : 1 2 3", "g : [~t] ? t", "wr : [~q] ? q # [7 8 9]", "wr (g us)", "us ' 0"], 2],
 	["当て直し17 hd (us)（hd : [~x] ? x ' 0。入れる時の答えは 1 2 3、R）", ["us : 1 2 3", "hd : [~x] ? x ' 0", "hd (us)"], 2],
 ]) stops(name, src, "interpret-not-yet", line, { std: false });
+// 当て直しの 9：同じ種類の `#` で書き替えた後は、生まれの印で値を読まず、どの関数かは値で見る（仕様 R49）。
+// 値の段は `$` をまだ持たないので、`$inc` を書いた行で止まる。入れる時の答えは名のとおり（value_spec V12）。
+stops("当て直し9 (fs ' [0 ~ 0]) # $double ⏎ @(fs ' 0) 5（入れる時の答えは 10、R）", ["inc : x ? x + 1", "double : x ? x * 2", "fs : $inc , $double , 3", "(fs ' [0 ~ 0]) # $double", "@(fs ' 0) 5"], "interpret-not-yet", 3, { std: false });
 {
 	// 2次元の門は、並びの門（「並びを `,` の辺に置く形」）と別の言い分で止まる（2026-11-07 の誤3。上の表は理由と行だけを見る）。
 	let msg = "";
