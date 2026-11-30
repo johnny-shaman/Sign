@@ -106,8 +106,8 @@ test("partial application and surplus stacking (R35)", () => {
 });
 
 test("forms outside the subset are refused by name, not answered (V12)", () => {
-  const { values } = evaluateProgram("x : -353.15134");
-  assert.equal(values[0]?.notYet !== undefined, true); // Float literal
+  const { values } = evaluateProgram("x : 0x1F");
+  assert.equal(values[0]?.notYet !== undefined, true); // address literal
 });
 
 test("a range is an interval value; == is its data (§3.7)", () => {
@@ -438,4 +438,47 @@ test("a function field is applied through a bracketed get (R26 birth kind)", () 
 test("gets on Lists and scalars: length-1 reading, outside is !_ (R26)", () => {
   const src = "[1 2 3] ' -1\n[1 2 3] ' 5\n5 ' 0\n5 ' a";
   assert.deepEqual(lineValues(src), ["3", "!_", "5", "!_"]);
+});
+
+test("float literals and promotion", () => {
+  assert.deepEqual(lineValues("1.5 + 2.25"), ["3.75"]);
+  assert.deepEqual(lineValues("3 * 1.5"), ["4.5"]);
+  assert.deepEqual(lineValues("2.0 + 2.0"), ["4.0"]); // stays visibly a float
+  assert.deepEqual(lineValues("-1.5"), ["-1.5"]);
+});
+
+test("float division is exact, Int division still truncates", () => {
+  assert.deepEqual(lineValues("7.0 / 2"), ["3.5"]);
+  assert.deepEqual(lineValues("7 / 2"), ["3"]);
+});
+
+test("comparisons cross the number family by value; == stays within the kind", () => {
+  assert.deepEqual(lineValues("1.5 < 2"), ["1.5"]);
+  assert.deepEqual(lineValues("2 < 1.5"), ["!_"]);
+  assert.deepEqual(lineValues("2.5 == 2.5"), ["2.5"]);
+  assert.deepEqual(lineValues("1 == 1.0"), ["!_"]);
+  assert.deepEqual(lineValues("[<] [1.5 2 1]"), ["1"]);
+});
+
+test("float failures are !_ with a notice, never a silent infinity", () => {
+  const r = evaluateProgram("1.0 / 0\n(-1) ^ 0.5");
+  assert.deepEqual(r.values.map((v) => printValue(v.value as never)), ["!_", "!_"]);
+  assert.deepEqual(r.notices.map((n) => n.reason), ["zero-division", "no-operation"]);
+});
+
+test("bit operators over Int, in the 64-bit width", () => {
+  assert.deepEqual(lineValues("12 && 10"), ["8"]);
+  assert.deepEqual(lineValues("12 || 10"), ["14"]);
+  assert.deepEqual(lineValues("12 ;; 10"), ["6"]);
+  assert.deepEqual(lineValues("1 << 10"), ["1024"]);
+  assert.deepEqual(lineValues("1024 >> 4"), ["64"]);
+  assert.deepEqual(lineValues("!!5"), ["-6"]);
+  assert.deepEqual(lineValues("!!0"), ["-1"]);
+  assert.deepEqual(lineValues("1 << 64"), ["!_"]); // past the width: no operation
+  assert.deepEqual(lineValues("[&&] [12 10 7]"), ["0"]); // folds fold per symbol
+});
+
+test("a plain arithmetic bracket reads with and without line breaks alike", () => {
+  assert.deepEqual(lineValues("[1 + 2 * 3]"), ["7"]);
+  assert.deepEqual(lineValues("[\n\t1 +\n\t\t2 * 3\n]"), ["7"]);
 });

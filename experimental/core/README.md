@@ -236,9 +236,27 @@ chars, and functions.
   fields that read each other belong in the block form,
   which learns their kinds in two passes.)
 
+- Floats and bit operators: a literal with a decimal
+  point is a Float (an IEEE double, printed so it stays
+  visibly a float: `4.0`). A float on either side of an
+  arithmetic operator lifts the operation to Float — Int
+  division still truncates, float division is exact — and
+  the failures keep the Int attitude: division by zero,
+  a NaN result and a non-finite result are `!_` with a
+  notice, never a silent infinity. Ordering comparisons
+  cross the number family by value; `==` stays within the
+  kind, so `1 == 1.0` fails (the data differs, as with
+  chars). Bit operators (`&&` `||` `;;` `<<` `>>`, prefix
+  `!!`) run over Int and chars in the 64-bit width; a
+  shift by less than 0 or by the width or more has no
+  operation. Folds and point-free forms work per symbol,
+  as with arithmetic. (The spec leaves both areas to the
+  value stage's later pieces; these are the subset's
+  readings, in the open.)
+
 Outside this piece, refused by name as `interpret-not-yet` (V12):
 computed keys of `'`,
-bit operators, and the resource
+and the resource
 rules of V10 beyond a plain nesting limit. Runnable tours are in
 `examples/demo-values.ts` and `examples/demo-bodies.ts`.
 

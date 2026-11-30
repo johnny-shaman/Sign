@@ -61,6 +61,7 @@ class ResourceDepthError extends Error {}
 
 export type Value =
   | { readonly type: "int"; readonly value: bigint }
+  | { readonly type: "float"; readonly value: number }
   | { readonly type: "char"; readonly code: number }
   | { readonly type: "str"; readonly text: string }
   | { readonly type: "addr"; readonly target: Value; readonly key: string }
@@ -201,10 +202,18 @@ const IDENTITY: Value = { type: "fn", fn: { kind: "identity" } };
 const INT_MIN = -(2n ** 63n);
 const INT_MAX = 2n ** 63n - 1n;
 
+/** A float prints so it stays visibly a float: 4.0, not 4. */
+function printFloat(v: number): string {
+  const s = String(v);
+  return /[.e]/u.test(s) ? s : `${s}.0`;
+}
+
 export function printValue(value: Value): string {
   switch (value.type) {
     case "int":
       return value.value.toString();
+    case "float":
+      return printFloat(value.value);
     case "char":
       return `\\${String.fromCodePoint(value.code)}`;
     case "str":
@@ -262,6 +271,13 @@ interface DefCell {
 
 const COMPARISONS = new Set(["<", "<=", ">", ">=", "=", "=="]);
 const ARITHMETIC = new Set(["+", "-", "*", "/", "%", "^"]);
+const BIT_OPS = new Set(["&&", "||", ";;", "<<", ">>"]);
+
+/** A value as a JS number, for the float path: Ints and chars
+ *  (by code point) join the number family (§0.4). */
+function numOf(v: Value): number | undefined {
+  return v.type === "float" ? v.value : v.type === "int" ? Number(v.value) : v.type === "char" ? v.code : undefined;
+}
 
 class Evaluator {
   private readonly defs = new Map<string, DefCell>();
@@ -347,6 +363,11 @@ class Evaluator {
           if (n < INT_MIN || n > INT_MAX) throw new SignNotYetError(line, "integer literal outside Int (V12)");
           return { type: "int", value: n };
         }
+        if (/^-?[0-9]+\.[0-9]+$/u.test(text)) {
+          const v = Number(text);
+          if (!Number.isFinite(v)) throw new SignNotYetError(line, "float literal outside Float (V12)");
+          return { type: "float", value: v };
+        }
         if (text.startsWith("`")) {
           // A string literal is a List of chars (§2), held as text.
           return { type: "str", text: text.slice(1, -1) };
@@ -357,7 +378,7 @@ class Evaluator {
           if (code === undefined) throw new SignNotYetError(line, "an empty char literal");
           return { type: "char", code };
         }
-        throw new SignNotYetError(line, `literal ${text} (floats and addresses are V12)`);
+        throw new SignNotYetError(line, `literal ${text} (addresses and other literal forms are V12)`);
       }
       case "void":
         return VOID;
@@ -561,12 +582,12 @@ class Evaluator {
         },
       };
     }
-    if (!ARITHMETIC.has(tree.op) && !COMPARISONS.has(tree.op) && tree.op !== "'") {
+    if (!ARITHMETIC.has(tree.op) && !COMPARISONS.has(tree.op) && !BIT_OPS.has(tree.op) && tree.op !== "'") {
       throw new SignNotYetError(line, `point-free [${tree.op} …]`);
     }
     if (tree.op === "'") throw new SignNotYetError(line, "get point-free [' …] is the vessel piece (V12)");
     if (tree.args.length === 0) {
-      if (!ARITHMETIC.has(tree.op) && !COMPARISONS.has(tree.op)) {
+      if (!ARITHMETIC.has(tree.op) && !COMPARISONS.has(tree.op) && !BIT_OPS.has(tree.op)) {
         throw new SignNotYetError(line, `bare [${tree.op}]`);
       }
       return { type: "fn", fn: { kind: "fold", op: tree.op } };
@@ -599,8 +620,17 @@ class Evaluator {
       if (value.type === "void") return VOID;
       if (value.type === "fn") return VOID; // an operator straight on a function: no solution (R87)
       if (value.type === "char") return { type: "int", value: -BigInt(value.code) };
+      if (value.type === "float") return { type: "float", value: -value.value };
       if (value.type !== "int") throw new SignNotYetError(line, "negation of a sequence (no reading; V6)");
       return this.int(line, -value.value);
+    }
+    if (tree.marks.length === 1 && tree.marks[0] === "!!") {
+      // Bit-not: over Int and chars, in the 64-bit width.
+      const value = this.eval(tree.core, env, line);
+      if (value.type === "void") return VOID;
+      if (value.type === "int") return this.int(line, ~value.value);
+      if (value.type === "char") return this.int(line, ~BigInt(value.code));
+      throw new SignNotYetError(line, "bit-not of a non-number");
     }
     if (tree.marks.length === 1 && (tree.marks[0] === "~" || tree.marks[0] === "_~")) {
       // Spread (R51): the core's value flows into the row — a
@@ -859,6 +889,11 @@ class Evaluator {
     if (a.type === "int" && b.type === "int") return a.value < b.value ? -1 : a.value > b.value ? 1 : 0;
     if (a.type === "char" && b.type === "char") return a.code < b.code ? -1 : a.code > b.code ? 1 : 0;
     if (a.type === "str" && b.type === "str") return compareText(a.text, b.text);
+    if (a.type === "float" || b.type === "float") {
+      const na = numOf(a);
+      const nb = numOf(b);
+      if (na !== undefined && nb !== undefined) return na < nb ? -1 : na > nb ? 1 : 0;
+    }
     throw new SignNotYetError(line, "a comparison fold over values with no common order");
   }
 
@@ -987,6 +1022,18 @@ class Evaluator {
         if (op === "=") return cmp === 0 ? l : VOID;
         return this.compare(op, BigInt(cmp), 0n) ? l : VOID;
       }
+      if (l.type === "float" || r.type === "float") {
+        // Across the number family a comparison is by value;
+        // == stays within the kind (deepEqual, above).
+        const lf = numOf(l);
+        const rf = numOf(r);
+        if (lf === undefined || rf === undefined) {
+          throw new SignNotYetError(line, "a comparison between a float and a non-number (V12)");
+        }
+        const c = lf < rf ? -1 : lf > rf ? 1 : 0;
+        if (op === "=") return c === 0 ? l : VOID;
+        return (op === "<" ? c < 0 : op === "<=" ? c <= 0 : op === ">" ? c > 0 : c >= 0) ? l : VOID;
+      }
       if (l.type !== "int" || r.type !== "int") {
         throw new SignNotYetError(
           line,
@@ -1005,6 +1052,12 @@ class Evaluator {
       return this.arithmetic(op, l, r, line);
     }
 
+    if (BIT_OPS.has(op)) {
+      const l = this.atSite(this.eval(left, env, line), true, line);
+      const r = this.atSite(this.eval(right, env, line), true, line);
+      return this.bitArithmetic(op, l, r, line);
+    }
+
     if (RANGE_FAMILY.has(op)) {
       const l = this.eval(left, env, line);
       const r = this.eval(right, env, line);
@@ -1016,13 +1069,14 @@ class Evaluator {
       return this.evalGet({ type: "infix", op: "'", opName: "get_prop", left: right, right: left }, env, line);
     }
 
-    throw new SignNotYetError(line, `operator ${op} (bit operators, !=, !== … are V12)`);
+    throw new SignNotYetError(line, `operator ${op} (!=, !== … are V12)`);
   }
 
   /** Deep equality for `==` (V6): Ints by value, sequences
    *  element by element, functions only as the same closure. */
   private deepEqual(a: Value, b: Value): boolean {
     if (a.type === "int" && b.type === "int") return a.value === b.value;
+    if (a.type === "float" && b.type === "float") return a.value === b.value;
     if (a.type === "char" && b.type === "char") return a.code === b.code;
     if (a.type === "str" || b.type === "str") {
       // A string is a List of chars, so it compares against a
@@ -1074,6 +1128,7 @@ class Evaluator {
   private valueKey(value: Value, seen: Set<object>): string {
     switch (value.type) {
       case "int": return `#${value.value}`;
+      case "float": return `float:${printFloat(value.value)}`;
       case "char": return `\\${value.code}`;
       case "str": return `\`${value.text}\``;
       case "void": return "!_";
@@ -1130,6 +1185,36 @@ class Evaluator {
   private arithmetic(op: string, l: Value, r: Value, line: number): Value {
     if (l.type === "void") return r.type === "fn" ? VOID : r; // !_ is the unit on both sides (V5)
     if (r.type === "void") return l.type === "fn" ? VOID : l;
+    if (l.type === "float" || r.type === "float") {
+      // A float on either side lifts the operation to Float;
+      // Ints and chars join by value. The failures keep the
+      // Int attitude: no silent infinities or NaNs — the
+      // operation has no solution, with a notice.
+      const fa = numOf(l);
+      const fb = numOf(r);
+      if (fa === undefined || fb === undefined) {
+        throw new SignNotYetError(line, "arithmetic over a sequence or function (computation over a sequence is by folds and maps, R31)");
+      }
+      let n: number;
+      switch (op) {
+        case "+": n = fa + fb; break;
+        case "-": n = fa - fb; break;
+        case "*": n = fa * fb; break;
+        case "/":
+          if (fb === 0) { this.notice(line, "zero-division"); return VOID; }
+          n = fa / fb;
+          break;
+        case "%":
+          if (fb === 0) { this.notice(line, "zero-division"); return VOID; }
+          n = fa % fb;
+          break;
+        case "^": n = Math.pow(fa, fb); break;
+        default: throw new SignNotYetError(line, `arithmetic ${op}`);
+      }
+      if (Number.isNaN(n)) { this.notice(line, "no-operation"); return VOID; }
+      if (!Number.isFinite(n)) { this.notice(line, "int-overflow"); return VOID; }
+      return { type: "float", value: n };
+    }
     // Numbers and chars share one arithmetic family (§0.4): a char
     // computes by its code point.
     const a = l.type === "int" ? l.value : l.type === "char" ? BigInt(l.code) : undefined;
@@ -1169,6 +1254,42 @@ class Evaluator {
     return this.int(line, n);
   }
 
+  /**
+   * Bit operations (the doubled and shift spellings): over Int
+   * and chars (by code point), in the 64-bit width. `!_` is the
+   * unit, as in arithmetic. A shift by less than 0 or by the
+   * width or more has no operation.
+   */
+  private bitArithmetic(op: string, l: Value, r: Value, line: number): Value {
+    if (l.type === "void") return r.type === "fn" ? VOID : r;
+    if (r.type === "void") return l.type === "fn" ? VOID : l;
+    const a = l.type === "int" ? l.value : l.type === "char" ? BigInt(l.code) : undefined;
+    const b = r.type === "int" ? r.value : r.type === "char" ? BigInt(r.code) : undefined;
+    if (a === undefined || b === undefined) {
+      throw new SignNotYetError(line, "bit operations are over Int and chars (a float has no bits here)");
+    }
+    let n: bigint;
+    switch (op) {
+      case "&&": n = a & b; break;
+      case "||": n = a | b; break;
+      case ";;": n = a ^ b; break;
+      case "<<":
+      case ">>":
+        if (b < 0n || b >= 64n) { this.notice(line, "no-operation"); return VOID; }
+        n = op === "<<" ? a << b : a >> b;
+        break;
+      default:
+        throw new SignNotYetError(line, `bit operator ${op}`);
+    }
+    return this.int(line, n);
+  }
+
+  /** Arithmetic and bit operations behind one dispatch, for
+   *  folds and point-free forms, which fold per symbol (R31). */
+  private numericOp(op: string, l: Value, r: Value, line: number): Value {
+    return BIT_OPS.has(op) ? this.bitArithmetic(op, l, r, line) : this.arithmetic(op, l, r, line);
+  }
+
   private applyValue(fn: Value, arg: Value, line: number): Value {
     if (fn.type !== "fn") throw new SignNotYetError(line, "applying a non-function");
     const f = fn.fn;
@@ -1190,7 +1311,7 @@ class Evaluator {
         let started = false;
         for (const item of items) {
           if (!started) { acc = item; started = true; }
-          else acc = this.arithmetic(f.op, acc, item, line);
+          else acc = this.numericOp(f.op, acc, item, line);
         }
         return started ? acc : VOID;
       }
@@ -1242,10 +1363,10 @@ class Evaluator {
           return { type: "seq", items: mapped };
         }
         if (f.fixed === undefined) throw new SignNotYetError(line, "point-free without a fixed side");
-        if (ARITHMETIC.has(f.op)) {
+        if (ARITHMETIC.has(f.op) || BIT_OPS.has(f.op)) {
           return f.missing === "left"
-            ? this.arithmetic(f.op, arg, f.fixed, line)
-            : this.arithmetic(f.op, f.fixed, arg, line);
+            ? this.numericOp(f.op, arg, f.fixed, line)
+            : this.numericOp(f.op, f.fixed, arg, line);
         }
         // One-sided comparison point-free: a predicate (V6 by one step).
         const l = f.missing === "left" ? arg : f.fixed;
