@@ -692,3 +692,88 @@ test("compiler: Int arithmetic wraps on overflow (the user's ruling, C's way)", 
   assert.equal(val((exports["over"] as Exported)()), -(2n ** 63n));
   assert.equal(val((exports["under"] as Exported)()), 9223372036854775807n);
 });
+
+test("compiler closures: a bare function value is one static object, shared by every lift", () => {
+  const src = [
+    "inc : x ? x + 1",
+    "dbl : x ? x * 2",
+    "a : $inc",
+    "b : $inc",
+    "c : $[inc dbl]",
+    "d : $[inc dbl]", // the same point-free chain, written twice: interned to one function, one object
+    "plain : inc", // a bare function as a value is the unaddressed object
+  ].join("\n");
+  const { exports } = runWasm(src);
+  const at = (n: string) => (exports[n] as Exported)();
+  // The same object at the same address, every time.
+  assert.equal(val(at("a")), val(at("b")));
+  assert.equal(val(at("a")), val(at("a")));
+  assert.equal(val(at("c")), val(at("d")));
+  // $ and the bare value are the two static variants of one function.
+  assert.notEqual(val(at("a")), val(at("plain")));
+});
+
+test("compiler closures: delay records live on a stack segment, reclaimed at the definition boundary", () => {
+  const src = [
+    "add : x y ? x + y",
+    "use : h ? @h 1",
+    "f : x ? use $[add x]", // a delay built and forced inside one evaluation
+  ].join("\n");
+  const { exports } = runWasm(src);
+  const f = exports["f"] as Exported;
+  // Twenty thousand evaluations: records that piled
+  // up on a heap would exhaust the module's one page
+  // long before this finishes.
+  for (let i = 0; i < 20000; i++) {
+    assert.equal(val(f(5n)), 6n);
+  }
+});
+
+test("compiler closures: the boundary snapshot is a deep copy — a returned delay survives later records", () => {
+  const src = [
+    "add : x y ? x + y",
+    "use : h ? @h 1",
+    "churn : x ? use $[add x]",
+    "mk : x ? $[add x]",
+    "d : mk 5",
+    "e : $[add 100]", // built after d's delay; must not disturb the snapshot
+    "r : @d 37",
+    "s : @e 1",
+    "force : h ? @h 37",
+  ].join("\n");
+  const { exports } = runWasm(src);
+  const at = (n: string) => (exports[n] as Exported)();
+  assert.equal(val(at("r")), 42n);
+  assert.equal(val(at("s")), 101n);
+  // The same, held outside any evaluation while the
+  // delay stack churns underneath it.
+  const [dAddr] = at("d");
+  const churn = exports["churn"] as Exported;
+  for (let i = 0; i < 50; i++) assert.equal(val(churn(100n)), 101n);
+  assert.equal(val((exports["force"] as Exported)(dAddr as bigint)), 42n);
+});
+
+test("compiler closures: snapshots traverse sequences — a held row survives later evaluations", () => {
+  const src = [
+    "add : x y ? x + y",
+    "use : h ? @h 1",
+    "churn : x ? use $[add x]", // builds a delay of its own in every evaluation
+    "row : [$[add 5] $[add 5]]", // one element shape throughout: the snapshot walks it
+    "elem : s ? s ' 0",
+    "force : h ? @h 37",
+    "go : h ? @h 37",
+    "r : go (row ' 1)", // in one evaluation, extraction and force need no snapshot
+  ].join("\n");
+  const { exports } = runWasm(src);
+  const at = (n: string) => (exports[n] as Exported)();
+  assert.equal(val(at("r")), 42n);
+  // Hold the row's snapshot outside any evaluation,
+  // churn the delay stack with other evaluations
+  // (their records land where the row's were built),
+  // and the snapshot's element still forces to 42.
+  const [rowAddr] = at("row");
+  const churn = exports["churn"] as Exported;
+  for (let i = 0; i < 50; i++) assert.equal(val(churn(100n)), 101n);
+  const [elemAddr] = (exports["elem"] as Exported)(rowAddr as bigint);
+  assert.equal(val((exports["force"] as Exported)(elemAddr as bigint)), 42n);
+});

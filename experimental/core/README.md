@@ -483,16 +483,34 @@ the coproduct added behind it — the captured
 arguments first, then the added ones, in order (the
 designer's statement of the pair, 2026-12-01). A
 delay is a record in the linear memory (function
-index, arity, captured count, captured values),
-bump-allocated from a heap pointer; a partial
-application is the same delay without the `$`, and
-a bracketed row spreads over the mouths
+index, arity, captured count, captured values); a
+partial application is the same delay without the
+`$`, and a bracketed row spreads over the mouths
 (`@p [3 4]`). Captured arguments must be arguments
 that cannot be `!_` (a `!_` at a mouth vanishes and
 shifts the rest, which would change the count).
-(The delays are linear enough to live on a stack
-alone; that simplification is deliberately not
-taken, 2026-12-01.) Reading a delay back: a function
+Where delays live (the designer's points,
+2026-12-01): synthetic functions are interned by
+syntax tree — the same point-free chain or
+anonymous lambda, written twice, is one function at
+one address — and a bare function value is that
+function's static object at the bottom of memory,
+written once by a data segment and never
+overwritten, so `$inc` is the same address in every
+lift. A delay with captured values is pushed on a
+delay stack growing down from the top of the page:
+one evaluation (a call at depth 0) owns a segment,
+nested calls share it and copy nothing, and when
+the evaluation ends its result is snapshotted into
+the heap — the deep copy a definition
+(`name : value`) takes of its object at the
+definition's place — and the segment is reclaimed.
+A result whose shape the snapshot cannot traverse
+(a delay whose target only the record knows, a
+sequence of mixed shapes) leaves its segment
+standing. Fewer definitions, fewer snapshots:
+point-free flow is the fast path, by design.
+Reading a delay back: a function
 input is a parameter holding a delay's address (an
 Input is an address, and the address is its type),
 and `@f` forces it — the record is read, the
