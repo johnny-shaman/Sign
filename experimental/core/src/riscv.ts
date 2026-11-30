@@ -7,12 +7,15 @@
  * but the output is real machine code — and the
  * machine has an address space, so `#` writes go to
  * real addresses and the UART at 0x10000000 is one of
- * them. RAM starts at 0x80000000; the heap cell is
- * at 0x80100000, the heap grows up from 0x80101000,
- * the dynamic-force scratch sits at 0x801FE000, and
- * the stack grows down from 0x80200000. A run ends
- * by writing the pass code 0x5555 to the test
- * finisher at 0x100000, which makes QEMU exit.
+ * them. RAM starts at 0x80000000; the cells (heap
+ * pointer, delay-stack pointer, call depth) sit at
+ * 0x80100000, the static function objects and then
+ * the heap occupy 0x80101000 up, the delay stack
+ * grows down from the dynamic-force scratch at
+ * 0x801FE000, and the stack grows down from
+ * 0x80200000. A run ends by writing the pass code
+ * 0x5555 to the test finisher at 0x100000, which
+ * makes QEMU exit.
  *
  * The whole slice, in the WASM stage's order:
  *
@@ -29,16 +32,30 @@
  *    limit); parameters are spilled to an
  *    s0-addressed frame.
  *
- * 2. Closures. A closure value is a delay record in
- *    the heap: function index, arity, captured
- *    count, addressed flag, captured values. `$`
- *    lifts a function together with all the
- *    arguments already given to it; `@` forces,
- *    counting the coproduct added behind (captured
- *    first, then added). A function input's record
- *    is read back and dispatched by a compare chain
- *    over the function indices. Compositions are
- *    unnamed functions, like anonymous lambdas.
+ * 2. Closures. A closure value is a delay record:
+ *    function index, arity, captured count, addressed
+ *    flag, captured values. `$` lifts a function
+ *    together with all the arguments already given to
+ *    it; `@` forces, counting the coproduct added
+ *    behind (captured first, then added). A function
+ *    input's record is read back and dispatched by a
+ *    compare chain over the function indices.
+ *    Compositions are unnamed functions, like
+ *    anonymous lambdas. Where the records live is the
+ *    WASM stage's discipline, ported: synthetic
+ *    functions are interned by syntax tree — the same
+ *    chain or lambda written twice is one function —
+ *    and a bare function value is that function's
+ *    static object at the heap's bottom, written once
+ *    by the entry code and never overwritten. A delay
+ *    with captured values is pushed on the delay
+ *    stack: one evaluation (a call at depth 0) owns a
+ *    segment, nested calls share it, and when the
+ *    evaluation ends its result is snapshotted into
+ *    the heap — the deep copy a definition takes of
+ *    its object — and the segment is reclaimed. A
+ *    result whose shape the snapshot cannot traverse
+ *    leaves its segment standing.
  *
  * 3. Block bodies, sequences, structures, defaults:
  *    as in the WASM stage — procedures and branches;
@@ -94,7 +111,10 @@ const STACK_TOP = 0x80200000n;
 const UART = 0x10000000n;
 const FINISHER = 0x100000n;
 const HEAP_CELL = 0x80100000n;
+const DSP_CELL = 0x80100008n; // the delay stack's pointer cell
+const DEPTH_CELL = 0x80100010n; // the call depth cell
 const HEAP_BASE = 0x80101000n;
+const STATIC_BASE = HEAP_BASE; // the static function objects, then the heap
 const SCRATCH = 0x801fe000n; // dynamic force: chosen values, then added values
 
 /* Register numbers. */
@@ -338,8 +358,8 @@ type DefInfo =
 interface CheckEnv {
   readonly params: ReadonlyMap<string, ParamKind>;
   readonly infos: ReadonlyMap<string, DefInfo>;
-  readonly anon: ReadonlyMap<Tree, string>;
-  readonly syn: ReadonlyMap<Tree, string>;
+  readonly anon: ReadonlyMap<string, string>;
+  readonly syn: ReadonlyMap<string, string>;
 }
 
 function spine(tree: Tree): { head: Tree; args: Tree[] } {
@@ -464,14 +484,14 @@ function liftDen(tree: Tree, env: CheckEnv): ClosureDen | { reason: string } {
     return den ?? { reason: "lifting a name that is not a compiled function" };
   }
   if (tree.type === "lambda") {
-    const name = env.anon.get(tree);
+    const name = env.anon.get(treeKey(tree));
     if (name === undefined) return { reason: "an anonymous function lifted (a later piece)" };
     return env.infos.has(name)
       ? { target: name, caps: [] }
       : { reason: "an anonymous function lifted (a later piece)" };
   }
   if (tree.type === "compose") {
-    const name = env.syn.get(tree);
+    const name = env.syn.get(treeKey(tree));
     if (name === undefined || !env.infos.has(name)) {
       return { reason: "a composition outside the compiled slice" };
     }
@@ -768,13 +788,13 @@ function checkExpr(tree: Tree, env: CheckEnv): Check {
     case "bracket":
       return checkExpr(tree.inner, env);
     case "lambda": {
-      const name = env.anon.get(tree);
+      const name = env.anon.get(treeKey(tree));
       return name !== undefined && env.infos.has(name)
         ? { kind: "closure", den: { target: name, caps: [] } }
         : { reason: "an anonymous function outside the compiled slice" };
     }
     case "compose": {
-      const name = env.syn.get(tree);
+      const name = env.syn.get(treeKey(tree));
       return name !== undefined && env.infos.has(name)
         ? { kind: "closure", den: { target: name, caps: [] } }
         : { reason: "a composition outside the compiled slice" };
@@ -1019,8 +1039,8 @@ function scanParamNeeds(
 function composeFnInfo(
   tree: Extract<Tree, { type: "compose" }>,
   infos: ReadonlyMap<string, DefInfo>,
-  anon: ReadonlyMap<Tree, string>,
-  syn: ReadonlyMap<Tree, string>,
+  anon: ReadonlyMap<string, string>,
+  syn: ReadonlyMap<string, string>,
 ): { info: DefInfo } | { reason: string } {
   const env: CheckEnv = { params: new Map(), infos, anon, syn };
   const dens: ClosureDen[] = [];
@@ -1119,8 +1139,8 @@ function checkBody(body: BlockBody, env: CheckEnv): Check {
 function defInfo(
   tree: Tree,
   infos: ReadonlyMap<string, DefInfo>,
-  anon: ReadonlyMap<Tree, string>,
-  syn: ReadonlyMap<Tree, string>,
+  anon: ReadonlyMap<string, string>,
+  syn: ReadonlyMap<string, string>,
 ): { info: DefInfo } | { reason: string } {
   const shape = defShape(tree);
   if (shape.reason !== undefined) return { reason: shape.reason };
@@ -1300,15 +1320,36 @@ function defInfo(
   };
 }
 
+/** The structural key of a syntax tree: two trees
+ *  with the same shape and text share a key, wherever
+ *  they were written. Row line numbers are not part
+ *  of a tree's identity. Synthetic functions are
+ *  interned by this key — the same point-free chain
+ *  or anonymous lambda, written twice, is one
+ *  function at one address. */
+function treeKey(tree: Tree): string {
+  return JSON.stringify(tree, (k, v) => (k === "line" ? undefined : v));
+}
+
 function collectSynthetics(roots: readonly Tree[]): {
-  anon: Map<Tree, string>;
-  syn: Map<Tree, string>;
+  anon: Map<string, string>;
+  syn: Map<string, string>;
+  reps: Map<string, Tree>;
 } {
-  const anon = new Map<Tree, string>();
-  const syn = new Map<Tree, string>();
+  const anon = new Map<string, string>();
+  const syn = new Map<string, string>();
+  const reps = new Map<string, Tree>();
   const walk = (tree: Tree): void => {
-    if (tree.type === "lambda" && !anon.has(tree)) anon.set(tree, `anon#${anon.size}`);
-    if (tree.type === "compose" && !syn.has(tree)) syn.set(tree, `syn#${syn.size}`);
+    if (tree.type === "lambda" && !anon.has(treeKey(tree))) {
+      const name = `anon#${anon.size}`;
+      anon.set(treeKey(tree), name);
+      reps.set(name, tree);
+    }
+    if (tree.type === "compose" && !syn.has(treeKey(tree))) {
+      const name = `syn#${syn.size}`;
+      syn.set(treeKey(tree), name);
+      reps.set(name, tree);
+    }
     for (const v of Object.values(tree)) {
       if (Array.isArray(v)) {
         for (const x of v) {
@@ -1320,7 +1361,7 @@ function collectSynthetics(roots: readonly Tree[]): {
     }
   };
   for (const r of roots) walk(r);
-  return { anon, syn };
+  return { anon, syn, reps };
 }
 
 /* ------------------------------------------------------------------ */
@@ -1333,8 +1374,8 @@ function collectSynthetics(roots: readonly Tree[]): {
 interface REmit {
   readonly a: Asm;
   readonly infos: ReadonlyMap<string, DefInfo>;
-  readonly anon: ReadonlyMap<Tree, string>;
-  readonly syn: ReadonlyMap<Tree, string>;
+  readonly anon: ReadonlyMap<string, string>;
+  readonly syn: ReadonlyMap<string, string>;
   readonly index: ReadonlyMap<string, number>;
   readonly fnNames: readonly string[];
   readonly params: ReadonlyMap<string, ParamKind>;
@@ -1373,10 +1414,32 @@ function emitAlloc(a: Asm, sizeReg: number): void {
   a.emit(sd(T2, T4, 0));
 }
 
+/** Push `sizeReg` bytes on the delay stack; the
+ *  record's base lands in t6. The delay stack grows
+ *  down from under the dynamic-force scratch; an
+ *  evaluation's records live between its base and
+ *  the pointer, and the boundary snapshot at a
+ *  definition (see the module header) is what lets
+ *  the region be reused. Clobbers t4, t6 (and reads
+ *  sizeReg, which must be neither). */
+function emitAllocDelay(a: Asm, sizeReg: number): void {
+  a.li(T4, DSP_CELL);
+  a.emit(ld(T6, T4, 0));
+  a.emit(sub(T6, T6, sizeReg));
+  a.emit(sd(T6, T4, 0));
+}
+
 /** Build a delay record from the values of the first
  *  `nCaps` pair slots currently on the stack (of
  *  `total` pairs pushed). Leaves (record, 1) in
- *  (a0, a1); the stack is left as it was. */
+ *  (a0, a1); the stack is left as it was. A record
+ *  with no captured values is not built at all: a
+ *  bare function value is the function's static
+ *  object, one per function and addressed flag, laid
+ *  at the heap's bottom by the entry code and never
+ *  overwritten — the same function, lifted anywhere,
+ *  is the same address. A record with captured
+ *  values is pushed on the delay stack. */
 function buildRecordFromStack(
   a: Asm,
   fnIndex: number,
@@ -1385,8 +1448,13 @@ function buildRecordFromStack(
   total: number,
   addressed: 0 | 1,
 ): void {
+  if (nCaps === 0) {
+    a.li(A0, STATIC_BASE + BigInt(fnIndex * 64 + addressed * 32));
+    a.li(A1, 1n);
+    return;
+  }
   a.li(T0, BigInt((4 + nCaps) * 8));
-  emitAlloc(a, T0);
+  emitAllocDelay(a, T0);
   a.li(T1, BigInt(fnIndex));
   a.emit(sd(T1, T6, 0));
   a.li(T1, BigInt(arity));
@@ -1463,7 +1531,7 @@ function emit(e: REmit, tree: Tree): void {
       return;
     case "lambda":
     case "compose": {
-      const name = tree.type === "lambda" ? e.anon.get(tree) : e.syn.get(tree);
+      const name = tree.type === "lambda" ? e.anon.get(treeKey(tree)) : e.syn.get(treeKey(tree));
       const info = name !== undefined ? e.infos.get(name) : undefined;
       if (name === undefined || info?.kind !== "fn") throw new Error("emit: synthetic outside the slice");
       buildRecordFromStack(a, e.index.get(name) as number, info.arity, 0, 0, 0);
@@ -2442,7 +2510,7 @@ function emitDynamicForceInline(e: REmit, added: number, checkAddressed: boolean
   a.emit(sd(T4, SP, 0)); // keep the total over the allocation
   a.emit(slli(T0, T4, 3));
   a.emit(addi(T0, T0, 32));
-  emitAlloc(a, T0); // the new record in t6
+  emitAllocDelay(a, T0); // the new record in t6, on the delay stack
   a.emit(ld(T4, SP, 0));
   a.emit(addi(SP, SP, 16));
   a.emit(ld(T0, T5, 0));
@@ -2786,13 +2854,15 @@ function emitPrintPair(a: Asm): void {
 
 /** Copy the delay record at a0 into a fresh record
  *  with the addressed flag in a1; the new record's
- *  address comes back in a0. */
+ *  address comes back in a0. The copy is an
+ *  evaluation-local record, so it is pushed on the
+ *  delay stack. */
 function emitCopyrec(a: Asm): void {
   a.here("copyrec");
   a.emit(ld(T3, A0, 16)); // the captured count
   a.emit(slli(T0, T3, 3));
   a.emit(addi(T0, T0, 32));
-  emitAlloc(a, T0); // the new record in t6
+  emitAllocDelay(a, T0); // the new record in t6
   a.emit(addi(T5, T3, 4)); // the word count
   a.li(T1, 0n);
   const loop = "copyrec_loop";
@@ -2906,6 +2976,267 @@ function emitStoreSeq(a: Asm): void {
   a.emit(ret());
 }
 
+/** Can the boundary snapshot traverse this shape
+ *  completely? A closure needs its denotation, with
+ *  every captured argument's shape traversable in
+ *  turn; a sequence needs its element shape; a
+ *  structure, its fields'. Anything less, and the
+ *  evaluation's delay stack is left standing — its
+ *  records stay where they were built — rather than
+ *  copied blind. Cyclic denotations (delays delaying
+ *  each other by name) count as untraversable. */
+function fullyShaped(ok: CheckOk, env: CheckEnv, seen: Set<ClosureDen> = new Set()): boolean {
+  switch (ok.kind) {
+    case "int":
+    case "addr":
+      return true;
+    case "closure": {
+      if (ok.den === undefined || seen.has(ok.den)) return false;
+      seen.add(ok.den);
+      const r = ok.den.caps.every((t) => {
+        const c = checkExpr(t, env);
+        return !("reason" in c) && fullyShaped(c, env, seen);
+      });
+      seen.delete(ok.den);
+      return r;
+    }
+    case "seq":
+      return ok.elem !== undefined && fullyShaped(ok.elem, env, seen);
+    case "struct":
+      return ok.fields.every((f) => fullyShaped(f.kind, env, seen));
+  }
+}
+
+/** The frame slots the definition boundary keeps, as
+ *  offsets from the frame pointer. */
+interface BoundarySlots {
+  /** 1 when this call is the depth-0 boundary. */
+  readonly bnd: number;
+  /** The delay-stack pointer at entry (boundary only). */
+  readonly base: number;
+  /** The result pair, spilled across the snapshot. */
+  readonly resV: number;
+  readonly resF: number;
+  /** The delay-stack pointer when the snapshot began. */
+  readonly segLo: number;
+}
+
+/** The boundary prologue: a call at depth 0 owns a
+ *  delay-stack segment — remember where it starts —
+ *  and every call counts the depth. Runs after the
+ *  frame is set up, before the body. */
+function emitBoundaryPrologue(a: Asm, s: BoundarySlots): void {
+  a.li(T4, DEPTH_CELL);
+  a.emit(ld(T0, T4, 0)); // the depth
+  a.emit(sltu(T1, ZERO, T0)); // depth > 0
+  a.emit(xori(T1, T1, 1)); // is the boundary
+  a.emit(sd(T1, FP, s.bnd));
+  const inner = a.uniq("bndIn");
+  a.beqz(T1, inner);
+  a.li(T4, DSP_CELL);
+  a.emit(ld(T2, T4, 0));
+  a.emit(sd(T2, FP, s.base));
+  a.here(inner);
+  a.emit(addi(T0, T0, 1));
+  a.li(T4, DEPTH_CELL);
+  a.emit(sd(T0, T4, 0));
+}
+
+/** Copy the object whose address is in t5 into the
+ *  heap: the snapshot a definition takes of its
+ *  object (deep copy). The copied address comes back
+ *  in t5. A delay record built in the dying segment
+ *  [segLo, base) is copied, with everything it
+ *  captured traversed in turn; a record from
+ *  anywhere else — the heap, the static function
+ *  objects, an outer segment — is already permanent
+ *  and keeps its address. A sequence or structure
+ *  record itself lives on the heap, but its elements
+ *  and fields may point into the dying segment, so a
+ *  container whose shape holds delays is always
+ *  traversed and re-laid in the heap with the copied
+ *  children inside. The copies go to the heap, never
+ *  into the segment itself: a copy laid over an
+ *  original that has not been read yet would corrupt
+ *  the traversal. The shape drives the copy; only
+ *  fully shaped values reach here. Clobbers t0-t4
+ *  and t6; the machine stack is left as it was. */
+function emitCopyValueR(e: REmit, shape: CheckOk, ctx: { base: number; segLo: number }): void {
+  const a = e.a;
+  const env = checkEnvOf(e);
+  if (shape.kind === "int" || shape.kind === "addr") return;
+  if (shape.kind === "closure") {
+    const den = shape.den as ClosureDen;
+    const n = den.caps.length;
+    const done = a.uniq("cpyDone");
+    a.emit(ld(T0, FP, ctx.segLo));
+    a.bltu(T5, T0, done); // below the segment: permanent
+    a.emit(ld(T0, FP, ctx.base));
+    a.bgeu(T5, T0, done); // at or above the base: an outer segment
+    a.emit(addi(SP, SP, -16));
+    a.emit(sd(T5, SP, 0)); // the source record
+    den.caps.forEach((t, i) => {
+      const capShape = checkExpr(t, env) as CheckOk;
+      a.emit(ld(T0, SP, 16 * i)); // the source (i copies above it)
+      a.emit(ld(T5, T0, (4 + i) * 8));
+      emitCopyValueR(e, capShape, ctx);
+      a.emit(addi(SP, SP, -16));
+      a.emit(sd(T5, SP, 0)); // the copied cap
+    });
+    a.li(T0, BigInt((4 + n) * 8));
+    emitAlloc(a, T0); // the copy, on the heap, in t6
+    a.emit(ld(T0, SP, 16 * n)); // the source
+    for (let s = 0; s < 4; s++) {
+      a.emit(ld(T1, T0, 8 * s));
+      a.emit(sd(T1, T6, 8 * s));
+    }
+    for (let i = n - 1; i >= 0; i--) {
+      a.emit(ld(T1, SP, 0));
+      a.emit(addi(SP, SP, 16));
+      a.emit(sd(T1, T6, (4 + i) * 8));
+    }
+    a.emit(mv(T5, T6));
+    a.emit(addi(SP, SP, 16)); // drop the source slot
+    a.here(done);
+    return;
+  }
+  if (shape.kind === "seq") {
+    const elem = shape.elem as CheckOk;
+    if (elem.kind === "int" || elem.kind === "addr") return; // nothing inside can dangle
+    // A workspace on the stack: i at 0, the length
+    // at 8, the copy at 16, the source at 24.
+    a.emit(addi(SP, SP, -32));
+    a.emit(sd(T5, SP, 24));
+    a.emit(ld(T0, T5, 0)); // the length
+    a.emit(sd(T0, SP, 8));
+    a.emit(addi(T0, T0, 1));
+    a.emit(slli(T0, T0, 3));
+    emitAlloc(a, T0); // the copy in t6
+    a.emit(sd(T6, SP, 16));
+    a.emit(ld(T0, SP, 8));
+    a.emit(sd(T0, T6, 0));
+    a.emit(sd(ZERO, SP, 0));
+    const loop = a.uniq("cpySeq");
+    const fin = a.uniq("cpySeqD");
+    a.here(loop);
+    a.emit(ld(T1, SP, 0));
+    a.emit(ld(T0, SP, 8));
+    a.branch(5, T1, T0, fin); // bge i, length
+    a.emit(ld(T0, SP, 24));
+    a.emit(slli(T2, T1, 3));
+    a.emit(add(T0, T0, T2));
+    a.emit(ld(T5, T0, 8)); // the element
+    emitCopyValueR(e, elem, ctx);
+    a.emit(ld(T0, SP, 16));
+    a.emit(ld(T1, SP, 0));
+    a.emit(slli(T2, T1, 3));
+    a.emit(add(T0, T0, T2));
+    a.emit(sd(T5, T0, 8)); // the copied element
+    a.emit(ld(T1, SP, 0));
+    a.emit(addi(T1, T1, 1));
+    a.emit(sd(T1, SP, 0));
+    a.j(loop);
+    a.here(fin);
+    a.emit(ld(T5, SP, 16));
+    a.emit(addi(SP, SP, 32));
+    return;
+  }
+  // A structure: the field count, then each field's
+  // (value, flag) — the value copied by its shape,
+  // the flag carried as it stands. A structure of
+  // plain words has nothing inside that can dangle.
+  if (shape.fields.every((f) => f.kind.kind === "int" || f.kind.kind === "addr")) return;
+  const n = shape.fields.length;
+  a.emit(addi(SP, SP, -16));
+  a.emit(sd(T5, SP, 0)); // the source record
+  shape.fields.forEach((f, j) => {
+    a.emit(ld(T0, SP, 16 * j)); // the source (j copies above it)
+    a.emit(ld(T5, T0, (1 + 2 * j) * 8));
+    emitCopyValueR(e, f.kind, ctx);
+    a.emit(addi(SP, SP, -16));
+    a.emit(sd(T5, SP, 0)); // the copied value
+  });
+  a.li(T0, BigInt((1 + 2 * n) * 8));
+  emitAlloc(a, T0); // the copy in t6
+  a.li(T1, BigInt(n));
+  a.emit(sd(T1, T6, 0));
+  for (let j = n - 1; j >= 0; j--) {
+    a.emit(ld(T1, SP, 0));
+    a.emit(addi(SP, SP, 16));
+    a.emit(sd(T1, T6, (1 + 2 * j) * 8)); // the copied value
+    a.emit(ld(T0, SP, 16 * j)); // the source (copies 0..j-1 above it)
+    a.emit(ld(T1, T0, (2 + 2 * j) * 8));
+    a.emit(sd(T1, T6, (2 + 2 * j) * 8)); // the flag, as it stands
+  }
+  a.emit(mv(T5, T6));
+  a.emit(addi(SP, SP, 16)); // drop the source slot
+}
+
+/** The boundary epilogue: spill the result pair,
+ *  balance the depth, and at the boundary snapshot
+ *  the result into the heap and reclaim the segment.
+ *  A shape the snapshot cannot traverse leaves the
+ *  segment standing when the result is present; a
+ *  `!_` result always reclaims. Runs with the result
+ *  pair in (a0, a1) and leaves it there. */
+function emitBoundaryEpilogue(
+  e: REmit,
+  s: BoundarySlots,
+  shape: CheckOk,
+  shaped: boolean,
+): void {
+  const a = e.a;
+  a.emit(sd(A0, FP, s.resV));
+  a.emit(sd(A1, FP, s.resF));
+  a.li(T4, DEPTH_CELL);
+  a.emit(ld(T0, T4, 0));
+  a.emit(addi(T0, T0, -1));
+  a.emit(sd(T0, T4, 0));
+  const done = a.uniq("bndDone");
+  a.emit(ld(T1, FP, s.bnd));
+  a.beqz(T1, done); // a nested call: nothing to do
+  if (shaped) {
+    const reclaim = a.uniq("bndReclaim");
+    a.emit(ld(T0, FP, s.resF));
+    a.beqz(T0, reclaim); // a !_ result: no snapshot
+    a.li(T4, DSP_CELL);
+    a.emit(ld(T0, T4, 0));
+    a.emit(sd(T0, FP, s.segLo)); // the segment's low water
+    a.emit(ld(T5, FP, s.resV));
+    emitCopyValueR(e, shape, { base: s.base, segLo: s.segLo });
+    a.emit(sd(T5, FP, s.resV));
+    a.here(reclaim);
+    a.li(T4, DSP_CELL);
+    a.emit(ld(T0, FP, s.base));
+    a.emit(sd(T0, T4, 0)); // the segment is reclaimed
+  } else {
+    a.emit(ld(T0, FP, s.resF));
+    a.bnez(T0, done); // present but untraversable: leave it standing
+    a.li(T4, DSP_CELL);
+    a.emit(ld(T0, FP, s.base));
+    a.emit(sd(T0, T4, 0));
+  }
+  a.here(done);
+  a.emit(ld(A0, FP, s.resV));
+  a.emit(ld(A1, FP, s.resF));
+}
+
+/** The shape of a definition's result, for the
+ *  boundary snapshot — the WASM stage's reading. */
+function resultShapeOf(info: DefInfo): CheckOk {
+  return info.kind === "fn"
+    ? info.result
+    : info.kind === "closure"
+      ? { kind: "closure", ...(info.den !== undefined ? { den: info.den } : {}) }
+      : info.kind === "seq"
+        ? { kind: "seq", ...(info.elem !== undefined ? { elem: info.elem } : {}) }
+        : info.kind === "struct"
+          ? { kind: "struct", fields: info.fields }
+          : info.kind === "addr"
+            ? { kind: "addr", width: info.width }
+            : { kind: "int" };
+}
+
 function buildElf(code: readonly number[]): Uint8Array {
   const headerSize = 64 + 56;
   const total = headerSize + code.length * 4;
@@ -2945,12 +3276,12 @@ export function compileProgramRiscv(source: string): RiscvCompileResult {
     seen.add(r.name);
     defs.push(r);
   }
-  const { anon, syn } = collectSynthetics(defs.map((d) => d.tree));
+  const { anon, syn, reps } = collectSynthetics(defs.map((d) => d.tree));
   const synNames = new Set(syn.values());
   const entries: { name: string; tree: Tree }[] = [
     ...defs.map((d) => ({ name: d.name, tree: d.tree })),
-    ...[...anon].map(([tree, name]) => ({ name, tree })),
-    ...[...syn].map(([tree, name]) => ({ name, tree })),
+    ...[...anon.values()].map((name) => ({ name, tree: reps.get(name) as Tree })),
+    ...[...syn.values()].map((name) => ({ name, tree: reps.get(name) as Tree })),
   ];
   const infoOf = (en: { name: string; tree: Tree }, map: ReadonlyMap<string, DefInfo>) =>
     synNames.has(en.name)
@@ -2970,7 +3301,7 @@ export function compileProgramRiscv(source: string): RiscvCompileResult {
     }
     const shape = defShape(en.tree);
     if (shape.reason !== undefined) {
-      if (!anon.has(en.tree)) skipped.set(en.name, shape.reason);
+      if (!en.name.startsWith("anon#")) skipped.set(en.name, shape.reason);
     } else if (shape.pattern !== undefined) {
       infos.set(en.name, { kind: "fn", arity: 1, result: { kind: "int" }, params: ["seq"] });
     } else if (shape.rows !== undefined) {
@@ -3019,8 +3350,8 @@ export function compileProgramRiscv(source: string): RiscvCompileResult {
   }
 
   const compiled = defs.filter((d) => infos.has(d.name));
-  const anonLive = [...anon].filter(([, name]) => infos.has(name)).map(([, name]) => name);
-  const synLive = [...syn].filter(([, name]) => infos.has(name)).map(([, name]) => name);
+  const anonLive = [...anon.values()].filter((name) => infos.has(name));
+  const synLive = [...syn.values()].filter((name) => infos.has(name));
   const fnNames = [...compiled.map((d) => d.name), ...anonLive, ...synLive];
   const index = new Map(fnNames.map((n, i) => [n, i] as const));
   const treeOf = new Map(entries.map((en) => [en.name, en.tree] as const));
@@ -3040,13 +3371,35 @@ export function compileProgramRiscv(source: string): RiscvCompileResult {
   const baseEmit: Omit<REmit, "params" | "slots"> = {
     a, infos, anon, syn, index, fnNames,
   };
-  // Entry: the stack, the heap cell, each compiled
-  // value definition in written order with its pair
-  // printed, then the finisher.
+  // Entry: the stack, the cells, the static function
+  // objects (one per function and addressed flag,
+  // written once here and never overwritten), each
+  // compiled value definition in written order with
+  // its pair printed, then the finisher.
+  const staticBytes = fnNames.length * 64;
   a.li(SP, STACK_TOP);
-  a.li(T0, HEAP_BASE);
+  a.li(T0, HEAP_BASE + BigInt(staticBytes));
   a.li(T1, HEAP_CELL);
   a.emit(sd(T0, T1, 0));
+  a.li(T0, SCRATCH);
+  a.li(T1, DSP_CELL);
+  a.emit(sd(T0, T1, 0));
+  a.li(T1, DEPTH_CELL);
+  a.emit(sd(ZERO, T1, 0));
+  fnNames.forEach((name, i) => {
+    const info = infos.get(name) as DefInfo;
+    const arity = info.kind === "fn" ? info.arity : 0;
+    for (const addressed of [0, 1] as const) {
+      a.li(T0, STATIC_BASE + BigInt(i * 64 + addressed * 32));
+      a.li(T1, BigInt(i));
+      a.emit(sd(T1, T0, 0));
+      a.li(T1, BigInt(arity));
+      a.emit(sd(T1, T0, 8));
+      a.emit(sd(ZERO, T0, 16));
+      a.li(T1, BigInt(addressed));
+      a.emit(sd(T1, T0, 24));
+    }
+  });
   for (const d of compiled) {
     if ((infos.get(d.name) as DefInfo).kind === "fn") continue;
     a.jal(RA, `def:${d.name}`);
@@ -3077,26 +3430,36 @@ export function compileProgramRiscv(source: string): RiscvCompileResult {
     a.here(`def:${name}`);
     if (info.kind !== "fn") {
       const e: REmit = { ...baseEmit, params: new Map(), slots: new Map() };
-      a.emit(addi(SP, SP, -16));
+      const slots: BoundarySlots = { bnd: 16, base: 24, resV: 32, resF: 40, segLo: 48 };
+      a.emit(addi(SP, SP, -56));
       a.emit(sd(RA, SP, 0));
+      a.emit(sd(FP, SP, 8));
+      a.emit(mv(FP, SP));
+      emitBoundaryPrologue(a, slots);
       emit(e, tree);
-      a.emit(ld(RA, SP, 0));
-      a.emit(addi(SP, SP, 16));
-      a.emit(ret());
+      const shape = resultShapeOf(info);
+      emitBoundaryEpilogue(e, slots, shape, fullyShaped(shape, checkEnvOf(e)));
+      epilogue(56, 0, 8);
       continue;
     }
     if (synNames.has(name)) {
       // A composition: a plain frame, the stages
       // forced in written order.
       const k = info.arity;
-      const frame = 8 * k + 16;
+      const frame = 8 * k + 56;
+      const slots: BoundarySlots = {
+        bnd: 8 * k + 16, base: 8 * k + 24, resV: 8 * k + 32, resF: 8 * k + 40, segLo: 8 * k + 48,
+      };
       a.emit(addi(SP, SP, -frame));
       for (let i = 0; i < k; i++) a.emit(sd(A(i), SP, 8 * i));
       a.emit(sd(RA, SP, 8 * k));
       a.emit(sd(FP, SP, 8 * k + 8));
       a.emit(mv(FP, SP));
       const e: REmit = { ...baseEmit, params: new Map(), slots: new Map() };
+      emitBoundaryPrologue(a, slots);
       emitComposeBody(e, tree as Extract<Tree, { type: "compose" }>, k);
+      const shape = resultShapeOf(info);
+      emitBoundaryEpilogue(e, slots, shape, fullyShaped(shape, checkEnvOf(e)));
       epilogue(frame, 8 * k, 8 * k + 8);
       continue;
     }
@@ -3119,16 +3482,26 @@ export function compileProgramRiscv(source: string): RiscvCompileResult {
         kinds.set(p, s?.has("closure") === true ? "closure" : s?.has("seq") === true ? "seq" : "int");
       }
       const slots = new Map(names.map((n, j) => [n, { v: 16 * j, f: 16 * j + 8 }] as const));
-      const frame = 16 * names.length + 16;
+      const frame = 16 * names.length + 56;
+      const bslots: BoundarySlots = {
+        bnd: 16 * names.length + 16,
+        base: 16 * names.length + 24,
+        resV: 16 * names.length + 32,
+        resF: 16 * names.length + 40,
+        segLo: 16 * names.length + 48,
+      };
       a.emit(addi(SP, SP, -frame));
       a.emit(sd(RA, SP, 16 * names.length));
       a.emit(sd(FP, SP, 16 * names.length + 8));
       a.emit(mv(FP, SP));
       const e: REmit = { ...baseEmit, params: kinds, slots };
+      emitBoundaryPrologue(a, bslots);
       a.emit(mv(T5, A0)); // the sequence being projected
       projectPattern(e, shape.pattern, slots);
       if (body.type === "block") emitBlock(e, body);
       else emit(e, body);
+      const rshape = resultShapeOf(info);
+      emitBoundaryEpilogue(e, bslots, rshape, fullyShaped(rshape, checkEnvOf(e)));
       epilogue(frame, 16 * names.length, 16 * names.length + 8);
       continue;
     }
@@ -3140,7 +3513,10 @@ export function compileProgramRiscv(source: string): RiscvCompileResult {
       const kinds = new Map(names.map((n, i) => [n, info.params[i] as ParamKind] as const));
       const slots = new Map(names.map((n, i) => [n, { v: 16 * i, f: 16 * i + 8 }] as const));
       const k = names.length;
-      const frame = 16 * k + 16;
+      const frame = 16 * k + 56;
+      const bslots: BoundarySlots = {
+        bnd: 16 * k + 16, base: 16 * k + 24, resV: 16 * k + 32, resF: 16 * k + 40, segLo: 16 * k + 48,
+      };
       a.emit(addi(SP, SP, -frame));
       for (let i = 0; i < k; i++) {
         a.emit(sd(A(2 * i), SP, 16 * i));
@@ -3150,6 +3526,7 @@ export function compileProgramRiscv(source: string): RiscvCompileResult {
       a.emit(sd(FP, SP, 16 * k + 8));
       a.emit(mv(FP, SP));
       const e: REmit = { ...baseEmit, params: kinds, slots };
+      emitBoundaryPrologue(a, bslots);
       const epi = a.uniq("defaultsEpi");
       const voidRet = a.uniq("defaultsVoid");
       rows.forEach((r, i) => {
@@ -3174,6 +3551,8 @@ export function compileProgramRiscv(source: string): RiscvCompileResult {
       a.li(A0, 0n);
       a.li(A1, 0n);
       a.here(epi);
+      const rshape = resultShapeOf(info);
+      emitBoundaryEpilogue(e, bslots, rshape, fullyShaped(rshape, checkEnvOf(e)));
       epilogue(frame, 16 * k, 16 * k + 8);
       continue;
     }
@@ -3182,15 +3561,21 @@ export function compileProgramRiscv(source: string): RiscvCompileResult {
     const kinds = new Map(names.map((n, i) => [n, info.params[i] as ParamKind] as const));
     const slots = new Map(names.map((n, i) => [n, { v: 8 * i }] as const));
     const k = names.length;
-    const frame = 8 * k + 16;
+    const frame = 8 * k + 56;
+    const bslots: BoundarySlots = {
+      bnd: 8 * k + 16, base: 8 * k + 24, resV: 8 * k + 32, resF: 8 * k + 40, segLo: 8 * k + 48,
+    };
     a.emit(addi(SP, SP, -frame));
     for (let i = 0; i < k; i++) a.emit(sd(A(i), SP, 8 * i));
     a.emit(sd(RA, SP, 8 * k));
     a.emit(sd(FP, SP, 8 * k + 8));
     a.emit(mv(FP, SP));
     const e: REmit = { ...baseEmit, params: kinds, slots };
+    emitBoundaryPrologue(a, bslots);
     if (body.type === "block") emitBlock(e, body);
     else emit(e, body);
+    const rshape = resultShapeOf(info);
+    emitBoundaryEpilogue(e, bslots, rshape, fullyShaped(rshape, checkEnvOf(e)));
     epilogue(frame, 8 * k, 8 * k + 8);
   }
 

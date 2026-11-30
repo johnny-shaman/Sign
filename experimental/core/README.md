@@ -619,14 +619,25 @@ division by zero carry the value stage's readings,
 and recursion really stops. Plain lambdas take one
 argument per mouth in a0-a7 (eight at most),
 parameters spilled to an s0-addressed frame.
-Closures are delay records in a bump-allocated
-heap (function index, arity, captured count,
-addressed flag, captured values): `$` lifts with
-all the arguments already given, `@` forces with
-the coproduct added behind, and a function input's
-record is dispatched by a compare chain over the
-indices. Compositions and anonymous lambdas are
-unnamed functions. Block bodies, sequence records
+Closures are delay records (function index, arity,
+captured count, addressed flag, captured values):
+`$` lifts with all the arguments already given,
+`@` forces with the coproduct added behind, and a
+function input's record is dispatched by a compare
+chain over the indices. Compositions and anonymous
+lambdas are unnamed functions. Where the records
+live matches the WASM stage: synthetic functions
+are interned by syntax tree, a bare function value
+is the function's static object at the heap's
+bottom (written once by the entry code, never
+overwritten), a delay with captured values is
+pushed on a delay stack growing down from the
+dynamic-force scratch, and an evaluation's result
+is snapshotted into the heap at the definition
+boundary — the deep copy a definition takes of its
+object — before the segment is reclaimed. A result
+whose shape the snapshot cannot traverse leaves
+its segment standing. Block bodies, sequence records
 (a length slot, then the elements; a computed `!_`
 element drops), literal-key gets, folds, the R35
 spread and vessel pattern seats follow; structure

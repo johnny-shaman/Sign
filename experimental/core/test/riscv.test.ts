@@ -295,3 +295,76 @@ test("riscv: addresses and # — the store proc writes, gets read, the UART is a
     "2147549200", "2147549200", "66", "16",
   ]);
 });
+
+test("riscv: a bare function value is one static object, shared by every lift", { skip: qemuSkip }, () => {
+  const src = [
+    "inc : x ? x + 1",
+    "dbl : x ? x * 2",
+    "a : $inc",
+    "b : $inc",
+    "c : $[inc dbl]",
+    "d : $[inc dbl]",
+  ].join("\n");
+  const lines = runQemu(src);
+  // a and b are the same static object (inc is the
+  // first function: its addressed variant sits at
+  // the static base + 32); c and d are the interned
+  // composition's object — the same chain, written
+  // twice, is one function at one address.
+  assert.equal(lines[0], (0x80101000n + 32n).toString());
+  assert.equal(lines[1], lines[0]);
+  assert.equal(lines[3], lines[2]);
+  assert.notEqual(lines[2], lines[0]);
+});
+
+test("riscv: the boundary snapshot is a deep copy — a returned delay survives later records", { skip: qemuSkip }, () => {
+  const src = [
+    "add : x y ? x + y",
+    "mk : x ? $[add x]",
+    "p5 : mk 5",
+    "use : h ? @h 1",
+    "churn : x ? use $[add x]",
+    "k1 : churn 100",
+    "k2 : churn 200",
+    "k3 : churn 300",
+    "force : h ? @h 37",
+    "r : force p5",
+  ].join("\n");
+  const lines = runQemu(src);
+  // p5 prints its snapshot's address; the churn
+  // evaluations build their delays where p5's was
+  // built, so only the snapshot keeps p5 at 42.
+  assert.match(lines[0] as string, /^[0-9]+$/);
+  assert.deepEqual(lines.slice(1), ["101", "201", "301", "42"]);
+});
+
+test("riscv: snapshots traverse sequences — a held row survives later evaluations", { skip: qemuSkip }, () => {
+  const src = [
+    "add : x y ? x + y",
+    "row : [$[add 5] $[add 5]]",
+    "use : h ? @h 1",
+    "churn : x ? use $[add x]",
+    "k1 : churn 100",
+    "k2 : churn 200",
+    "go : h ? @h 37",
+    "e0 : go (row ' 0)",
+    "e1 : go (row ' 1)",
+  ].join("\n");
+  const lines = runQemu(src);
+  assert.match(lines[0] as string, /^[0-9]+$/);
+  assert.deepEqual(lines.slice(1), ["101", "201", "42", "42"]);
+});
+
+test("riscv: delay-stack bookkeeping holds across many evaluations", { skip: qemuSkip }, () => {
+  // Each definition is its own evaluation: its delay
+  // segment is reclaimed at the boundary, so two
+  // thousand of them run in the same region, each
+  // still forcing its own delay correctly.
+  const defs = ["add : x y ? x + y", "use : h ? @h 1", "churn : x ? use $[add x]"];
+  for (let i = 0; i < 2000; i++) defs.push(`u${i} : churn ${i}`);
+  const lines = runQemu(defs.join("\n"));
+  assert.equal(lines.length, 2000);
+  assert.equal(lines[0], "1");
+  assert.equal(lines[999], "1000");
+  assert.equal(lines[1999], "2000");
+});
