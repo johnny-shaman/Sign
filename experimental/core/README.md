@@ -578,15 +578,12 @@ type per arity, function, memory, global, export
 and code sections — with no assembler dependency.
 Everything outside the slice is listed
 in `skipped` with its reason, never guessed at: the
-compiler's form of not-yet. Sequences, structures,
-addresses and `#` writes wait for
-theirs (an address will meet the linear memory, and
-the act of a write belongs to the compiler stage, as
-its answer is V12 in the spec). One known divergence:
-WASM i64 arithmetic wraps on overflow, where the
-value stage answers `!_` with an int-overflow notice
-— wrap (C's way) or pay for checks is a
-compiler-stage decision, not taken here.
+compiler's form of not-yet. One settled difference
+from the value stage: WASM i64 arithmetic wraps on
+overflow, where the value stage answers `!_` with
+an int-overflow notice. Wrapping is the user's
+ruling for the compiled stage (2026-12-01) — C's
+way, as he put it.
 
 ## Run
 

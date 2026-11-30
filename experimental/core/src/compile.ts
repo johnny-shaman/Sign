@@ -205,16 +205,11 @@
  * Everything outside the slice is not guessed at: it
  * is listed in `skipped` with its reason, the
  * compiler's form of the interpreter's not-yet.
- * Patterns and defaults wait for their
- * pieces. Sequences, structures, addresses and writes
- * belong to later pieces still (a `#` write is the
- * compiler stage's act, as its answer is V12 in the
- * spec). One known divergence: WASM i64 arithmetic
- * wraps on overflow, where the value stage answers
- * `!_` with an int-overflow notice — whether the
- * compiled stage wraps (C's way) or pays for checks
- * is a decision for the compiler stage, not taken
- * here.
+ * One settled difference from the value stage: WASM
+ * i64 arithmetic wraps on overflow, where the value
+ * stage answers `!_` with an int-overflow notice.
+ * Wrapping is the user's ruling for the compiled
+ * stage (2026-12-01) — C's way, as he put it.
  *
  * The module is encoded directly, with no assembler
  * dependency: a type section (one type per arity,

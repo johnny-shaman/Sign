@@ -681,3 +681,14 @@ test("compiler addresses: a function address is not a write target, and a differ
   assert.ok(result.skipped.some((s) => s.name === "bad"));
   assert.throws(() => compileProgram("q : (0x10 + 0x8) # 5"), /not a place \(G21\)/);
 });
+
+test("compiler: Int arithmetic wraps on overflow (the user's ruling, C's way)", () => {
+  const src = [
+    "mx : 9223372036854775807",
+    "over : mx + 1", // wraps to the i64 minimum, where the value stage answers !_ + int-overflow
+    "under : (0 - 9223372036854775807 - 1) - 1", // and back again
+  ].join("\n");
+  const { exports } = runWasm(src);
+  assert.equal(val((exports["over"] as Exported)()), -(2n ** 63n));
+  assert.equal(val((exports["under"] as Exported)()), 9223372036854775807n);
+});
