@@ -271,10 +271,19 @@ chars, and functions.
   not remembered — it runs again when pulled. An idle
   loop meets the work cutoff the same way. A smaller
   limit therefore yields the true answer or a cutoff,
-  never a wrong answer. (The evaluator is JS-recursive
-  where alpha1 runs its own stack machine; if the
-  engine's stack gives out first, that is converted to
-  the depth cutoff, keeping the same contract.)
+  never a wrong answer. The evaluator rides its own
+  stack machine, as alpha1 does: every evaluation is a
+  generator, the generators sit on an array, and one
+  driver loop turns them — a yielded request pushes, a
+  return pops and hands the value back, a throw is
+  delivered down the stack so the catches inside the
+  evaluation see it as a call stack would deliver it.
+  The depth a program reaches is therefore bounded by
+  the limits and by memory, not by the JS stack; only
+  the reader's recursion over the source's shape, and
+  printing a deep value, still ride the engine's stack,
+  and an engine stack failure there is converted to the
+  depth cutoff, keeping the same contract.
 - The wheel-stops (V10, stopped as V12 not-yet, as the
   spec orders them — a limit exceeded first arrives
   first): a tail loop that returns to a state it already

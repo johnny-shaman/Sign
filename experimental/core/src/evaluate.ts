@@ -41,9 +41,11 @@
  * Not in this subset (refused by name, V12 — never silently
  * answered): computed keys of `'`, the content beyond an
  * address and the answer of a `#` write, and
- * `|…|`/`||…||` enclosures. The evaluator is JS-recursive;
- * alpha1's own-stack machine is the reader's and value
- * stage's later piece.
+ * `|…|`/`||…||` enclosures. The value stage rides its own
+ * stack (generators on an array, turned by one loop), so
+ * the depth a program reaches is bounded by the limits
+ * and by memory; the reader's recursion over the source's
+ * shape remains.
  */
 
 import { printBody, printParamRow, readProgram, RANGE_FAMILY, type BlockBody, type ParamRow, type PatternElem, type Tree } from "./syntax.js";
@@ -333,6 +335,19 @@ function numOf(v: Value): number | undefined {
   return v.type === "float" ? v.value : v.type === "int" ? Number(v.value) : v.type === "char" ? v.code : undefined;
 }
 
+/** A request to evaluate one tree, handed to the driver:
+ *  the evaluator's own stack is an array of generators
+ *  turned by one loop, so the depth a program reaches is
+ *  bounded by the limits and by memory, not by the JS
+ *  stack (the spec's own-stack machine, value_spec V10). */
+interface EvalRequest {
+  readonly tree: Tree;
+  readonly env: Env | undefined;
+  readonly line: number;
+}
+
+type EvalGen<T = Value> = Generator<EvalRequest, T, Value>;
+
 class Evaluator {
   private readonly defs = new Map<string, DefCell>();
   private readonly notices: Notice[] = [];
@@ -362,14 +377,54 @@ class Evaluator {
     return { type: "int", value: n };
   }
 
+  /** Turn a stack of evaluation generators with one loop:
+   *  a yielded request pushes a fresh generator, a return
+   *  pops and hands the value back, and a throw is
+   *  delivered to the next generator down, so the catches
+   *  inside the evaluation (the trampoline's, a
+   *  definition's) see it exactly as a call stack would
+   *  deliver it. */
+  private drive(first: EvalGen): Value {
+    const stack: EvalGen[] = [first];
+    let incoming: Value = VOID;
+    let pending: { readonly error: unknown } | undefined;
+    while (stack.length > 0) {
+      const top = stack[stack.length - 1] as EvalGen;
+      let step: IteratorResult<EvalRequest, Value>;
+      try {
+        if (pending !== undefined) {
+          const { error } = pending;
+          pending = undefined;
+          step = top.throw(error);
+        } else {
+          step = top.next(incoming);
+        }
+      } catch (error) {
+        stack.pop();
+        if (stack.length === 0) throw error;
+        pending = { error };
+        continue;
+      }
+      if (step.done === true) {
+        stack.pop();
+        incoming = step.value;
+        if (stack.length === 0) return incoming;
+      } else {
+        const req = step.value;
+        stack.push(this.evalCounted(req.tree, req.env, req.line));
+      }
+    }
+    throw new Error("unreachable");
+  }
+
   /** Evaluate a file definition once (V9), on demand or on its line. */
-  private evalDefinition(cell: DefCell): Value {
+  private *evalDefinition(cell: DefCell): EvalGen {
     if (cell.state === "done") return cell.value;
     if (cell.state === "not-yet") throw new SignNotYetError(cell.line, "definition did not evaluate");
     if (cell.state === "running") throw new SignNotYetError(cell.line, "definition cycle (V12)");
     cell.state = "running";
     try {
-      const value = this.eval(cell.tree, undefined, cell.line);
+      const value = (yield { tree: cell.tree, env: undefined, line: cell.line });
       cell.value = value;
       cell.state = "done";
       return value;
@@ -379,46 +434,52 @@ class Evaluator {
     }
   }
 
-  private lookup(name: string, env: Env | undefined, line: number): Value {
+  private *lookup(name: string, env: Env | undefined, line: number): EvalGen {
     for (let e = env; e !== undefined; e = e.parent) {
       const hit = e.vars.get(name);
       if (hit !== undefined) return hit;
     }
     const cell = this.defs.get(name);
     if (cell === undefined) return VOID; // undefined name: a name of !_ (R21)
-    return this.evalDefinition(cell);
+    return yield* this.evalDefinition(cell);
   }
 
   /** A leftover whole function at an evaluation site is !_ (V4). */
-  private atSite(value: Value, site: boolean, line: number): Value {
+  private *atSite(value: Value, site: boolean, line: number): EvalGen {
     if (!site || value.type !== "fn") return value;
     // A leftover partial whose open mouths all carry defaults is
     // filled and run (R107); any other leftover function is !_.
-    return this.fillDefaults(value, line) ?? VOID;
+    return (yield* this.fillDefaults(value, line)) ?? VOID;
   }
 
-  eval(tree: Tree, env: Env | undefined, line: number): Value {
+  /** One evaluation, counted: the depth and the running
+   *  line's amount of computation (V10). Where both limits
+   *  trip at the same place, the depth cutoff is reported. */
+  private *evalCounted(tree: Tree, env: Env | undefined, line: number): EvalGen {
     this.depth += 1;
     if (this.depth > this.nestLimit) {
       this.depth -= 1;
       throw new ResourceDepthError();
     }
-    // The running line's amount of computation (V10): counted
-    // per line, and where both limits trip at the same place
-    // the depth cutoff is the one reported.
     this.work += 1;
     if (this.work > this.workLimit) {
       this.depth -= 1;
       throw new ResourceWorkError();
     }
     try {
-      return this.evalInner(tree, env, line);
+      return yield* this.evalInner(tree, env, line);
     } finally {
       this.depth -= 1;
     }
   }
 
-  private evalInner(tree: Tree, env: Env | undefined, line: number): Value {
+  /** A plain line of a file: evaluate, then the site reading. */
+  private *evalLine(tree: Tree, line: number): EvalGen {
+    const value = yield { tree, env: undefined, line };
+    return yield* this.atSite(value, true, line);
+  }
+
+  private *evalInner(tree: Tree, env: Env | undefined, line: number): EvalGen {
     switch (tree.type) {
       case "literal": {
         const text = tree.text;
@@ -461,22 +522,22 @@ class Evaluator {
       case "unit":
         return IDENTITY;
       case "name":
-        return this.lookup(tree.text, env, line);
+        return yield* this.lookup(tree.text, env, line);
       case "struct":
-        return this.evalStruct(tree.fields, env, line);
+        return yield* this.evalStruct(tree.fields, env, line);
       case "bracket": {
         const inner = tree.inner;
         if (inner.type === "construct") {
           const items: Value[] = [];
           for (const item of inner.items) {
-            const value = this.eval(item, env, line);
+            const value = (yield { tree: item, env: env, line: line });
             if (value.type !== "void") items.push(value);
           }
           if (items.length === 0) return VOID; // a length-0 flow is !_ (R84)
           if (items.length === 1) return items[0] as Value;
           return { type: "seq", items };
         }
-        const single = this.eval(inner, env, line);
+        const single = (yield { tree: inner, env: env, line: line });
         // [x] ≅ x for a plain single term, and a bracket around a
         // function is grouping; but a bracket around a bracket is a
         // vessel holding one vessel: [[1 2]] is a List of one List,
@@ -500,13 +561,13 @@ class Evaluator {
           },
         };
       case "pointfree":
-        return this.pointfreeValue(tree, env, line, false);
+        return yield* this.pointfreeValue(tree, env, line, false);
       case "marked":
-        return this.evalMarked(tree, env, line);
+        return yield* this.evalMarked(tree, env, line);
       case "construct": {
         const items: Value[] = [];
         for (const item of tree.items) {
-          const value = this.eval(item, env, line);
+          const value = (yield { tree: item, env: env, line: line });
           if (value.type === "fn" && items.some((v) => v.type !== "fn")) {
             continue; // a function stacked on values is !_ and disappears (V4)
           }
@@ -519,11 +580,14 @@ class Evaluator {
         return { type: "seq", items: live };
       }
       case "product":
-        return this.evalProduct(tree.items, env, line);
+        return yield* this.evalProduct(tree.items, env, line);
       case "compose": {
-        const stages = tree.stages
-          .map((stage) => this.eval(stage, env, line))
-          .filter((stage) => stage.type !== "void");
+        const stageValues: Value[] = [];
+        for (const stage of tree.stages) {
+          const value = yield { tree: stage, env, line };
+          if (value.type !== "void") stageValues.push(value);
+        }
+        const stages = stageValues;
         if (stages.length === 0) return IDENTITY;
         for (const stage of stages) {
           if (stage.type !== "fn") throw new SignNotYetError(line, "compose stage is not a function");
@@ -531,12 +595,12 @@ class Evaluator {
         return { type: "fn", fn: { kind: "compose", stages } };
       }
       case "apply": {
-        const fn = this.eval(tree.fn, env, line);
-        const arg = this.eval(tree.arg, env, line);
-        return this.applyOrStack(fn, arg, tree.arg, line);
+        const fn = (yield { tree: tree.fn, env: env, line: line });
+        const arg = (yield { tree: tree.arg, env: env, line: line });
+        return yield* this.applyOrStack(fn, arg, tree.arg, line);
       }
       case "infix":
-        return this.evalInfix(tree, env, line);
+        return yield* this.evalInfix(tree, env, line);
     }
   }
 
@@ -547,7 +611,7 @@ class Evaluator {
    * in, an argument written as a bracket stays one element
    * (its 段). A function head is applied.
    */
-  private applyOrStack(fn: Value, arg: Value, argTree: Tree, line: number): Value {
+  private *applyOrStack(fn: Value, arg: Value, argTree: Tree, line: number): EvalGen {
     if (arg.type === "void") return fn;
     if (fn.type === "void") return arg;
     if (fn.type !== "fn") {
@@ -557,7 +621,7 @@ class Evaluator {
       else items.push(arg);
       return items.length === 1 ? (items[0] as Value) : { type: "seq", items };
     }
-    return this.applyValue(fn, arg, line);
+    return yield* this.applyValue(fn, arg, line);
   }
 
   /**
@@ -568,7 +632,7 @@ class Evaluator {
    * tail recursion is bounded by the line's work, not by
    * depth. Any other call runs as usual.
    */
-  private runBody(body: Tree | BlockBody, env: Env, line: number): Value {
+  private *runBody(body: Tree | BlockBody, env: Env, line: number): EvalGen {
     // The wheel-stops (V10, stopped as V12 not-yet): a call
     // is fixed by its function and its actual arguments, so
     // re-entering a call that is still being answered, or a
@@ -583,7 +647,7 @@ class Evaluator {
     }
     this.activeCalls.add(entryKey);
     try {
-      return this.runBodyLoop(body, env, line, entryKey);
+      return yield* this.runBodyLoop(body, env, line, entryKey);
     } finally {
       this.activeCalls.delete(entryKey);
     }
@@ -615,7 +679,17 @@ class Evaluator {
 
   private activeCalls = new Set<string>();
 
-  private runBodyLoop(body: Tree | BlockBody, env: Env, line: number, entryKey: string): Value {
+  /** The end of a tail chain: the pending edge decisions
+   *  apply in reverse catch order, then the accumulated
+   *  site reading (runBodyLoop's finish, as a method so it
+   *  can itself yield). */
+  private *finishTail(value: Value, pending: readonly ((value: Value) => Value)[], site: boolean, line: number): EvalGen {
+    let v = value;
+    for (let i = pending.length - 1; i >= 0; i--) v = (pending[i] as (value: Value) => Value)(v);
+    return site ? yield* this.atSite(v, true, line) : v;
+  }
+
+  private *runBodyLoop(body: Tree | BlockBody, env: Env, line: number, entryKey: string): EvalGen {
     let cur: { readonly body: Tree | BlockBody; readonly env: Env } = { body, env };
     let site = false;
     const pending: ((value: Value) => Value)[] = [];
@@ -625,24 +699,20 @@ class Evaluator {
     let tortoise = entryKey;
     let power = 1;
     let lam = 0;
-    const finish = (value: Value): Value => {
-      let v = value;
-      for (let i = pending.length - 1; i >= 0; i--) v = (pending[i] as (value: Value) => Value)(v);
-      return site ? this.atSite(v, true, line) : v;
-    };
+    const finish = (value: Value): EvalGen => this.finishTail(value, pending, site, line);
     for (;;) {
       try {
         const value = cur.body.type === "block"
-          ? this.evalBlockTail(cur.body, cur.env)
-          : this.evalTail(cur.body, cur.env, line, false);
-        return finish(value);
+          ? yield* this.evalBlockTail(cur.body, cur.env)
+          : yield* this.evalTail(cur.body, cur.env, line, false);
+        return yield* finish(value);
       } catch (error) {
         if (!(error instanceof TailCallSignal)) throw error;
         site = site || error.site;
         if (error.combine !== undefined) pending.push(error.combine);
         const bound = this.bindFull(error.fn, error.arg, line);
         if (bound === undefined) {
-          return finish(this.applyValue(error.fn, error.arg, line));
+          return yield* finish(yield* this.applyValue(error.fn, error.arg, line));
         }
         const stateKey = this.callKey(bound.body, bound.env);
         lam += 1;
@@ -660,37 +730,37 @@ class Evaluator {
   }
 
   /** Evaluate a tree in tail position (see runBody). */
-  private evalTail(tree: Tree, env: Env | undefined, line: number, site: boolean, combine?: (value: Value) => Value): Value {
+  private *evalTail(tree: Tree, env: Env | undefined, line: number, site: boolean, combine?: (value: Value) => Value): EvalGen {
     switch (tree.type) {
       case "apply": {
         // An identity at the head or the tail of the call is
         // transparent: the other side holds the tail (V10).
-        if (tree.fn.type === "unit") return this.evalTail(tree.arg, env, line, site, combine); // _ (f x)
-        if (tree.arg.type === "unit") return this.evalTail(tree.fn, env, line, site, combine); // f x _
+        if (tree.fn.type === "unit") return yield* this.evalTail(tree.arg, env, line, site, combine); // _ (f x)
+        if (tree.arg.type === "unit") return yield* this.evalTail(tree.fn, env, line, site, combine); // f x _
         if (tree.fn.type === "apply") {
           // A call with a term behind it: read the later
           // term first — if it is !_, the inner call is
           // the tail itself (the void drops at the mouth).
-          const arg = this.eval(tree.arg, env, line);
-          if (arg.type === "void") return this.evalTail(tree.fn, env, line, site, combine);
-          const fn = this.eval(tree.fn, env, line);
+          const arg = (yield { tree: tree.arg, env: env, line: line });
+          if (arg.type === "void") return yield* this.evalTail(tree.fn, env, line, site, combine);
+          const fn = (yield { tree: tree.fn, env: env, line: line });
           if (fn.type === "fn") throw new TailCallSignal(fn, arg, site, combine);
-          return this.applyOrStack(fn, arg, tree.arg, line);
+          return yield* this.applyOrStack(fn, arg, tree.arg, line);
         }
-        const fn = this.eval(tree.fn, env, line);
-        if (fn.type === "fn" && fn.fn.kind === "identity") return this.evalTail(tree.arg, env, line, site, combine);
-        const arg = this.eval(tree.arg, env, line);
+        const fn = (yield { tree: tree.fn, env: env, line: line });
+        if (fn.type === "fn" && fn.fn.kind === "identity") return yield* this.evalTail(tree.arg, env, line, site, combine);
+        const arg = (yield { tree: tree.arg, env: env, line: line });
         if (arg.type === "void") {
           // A call whose later terms are all !_ is the tail
           // itself: the void term drops at the mouth (V3).
-          return this.evalTail(tree.fn, env, line, site, combine);
+          return yield* this.evalTail(tree.fn, env, line, site, combine);
         }
         if (fn.type === "fn") throw new TailCallSignal(fn, arg, site, combine);
-        return this.applyOrStack(fn, arg, tree.arg, line);
+        return yield* this.applyOrStack(fn, arg, tree.arg, line);
       }
       case "construct": {
         const items = tree.items;
-        if (items.length === 1) return this.evalTail(items[0] as Tree, env, line, site, combine);
+        if (items.length === 1) return yield* this.evalTail(items[0] as Tree, env, line, site, combine);
         // A call whose later terms all drop is the tail
         // itself (V10): the terms behind it are !_ — or
         // the identity stacked behind it in `f x _`. Walk
@@ -704,48 +774,48 @@ class Evaluator {
             ci = i;
             break;
           }
-          if (item.type !== "unit" && this.eval(item, env, line).type !== "void") break;
+          if (item.type !== "unit" && (yield { tree: item, env: env, line: line }).type !== "void") break;
         }
         if (ci >= 0) {
           let clear = true;
           for (const item of items.slice(0, ci)) {
-            if (this.eval(item, env, line).type !== "void") {
+            if ((yield { tree: item, env: env, line: line }).type !== "void") {
               clear = false;
               break;
             }
           }
-          if (clear) return this.evalTail(items[ci] as Tree, env, line, site, combine);
+          if (clear) return yield* this.evalTail(items[ci] as Tree, env, line, site, combine);
         }
-        return this.eval(tree, env, line);
+        return (yield { tree: tree, env: env, line: line });
       }
       case "product":
-        return this.evalProductTail(tree.items, [], env, line, site, combine);
+        return yield* this.evalProductTail(tree.items, [], env, line, site, combine);
       case "bracket":
         // A bracket at the root is transparent: the call
         // inside is still the body's last act.
-        return this.evalTail(tree.inner, env, line, site, combine);
+        return yield* this.evalTail(tree.inner, env, line, site, combine);
       case "infix": {
         if (tree.op === "&") {
-          const l = this.atSite(this.eval(tree.left, env, line), true, line);
+          const l = yield* this.atSite((yield { tree: tree.left, env: env, line: line }), true, line);
           if (l.type === "void") return VOID; // short-circuit, as in evalInfix
-          return this.evalTail(tree.right, env, line, true, combine); // an & operand is a site (V4)
+          return yield* this.evalTail(tree.right, env, line, true, combine); // an & operand is a site (V4)
         }
         if (tree.op === "|") {
-          const l = this.eval(tree.left, env, line);
-          if (l.type === "void") return this.evalTail(tree.right, env, line, site, combine);
+          const l = (yield { tree: tree.left, env: env, line: line });
+          if (l.type === "void") return yield* this.evalTail(tree.right, env, line, site, combine);
           if (l.type !== "fn") return l; // a value on the left wins, the right is not read (V7)
           // A whole function on the left: the right still
           // holds the tail — its answer stands unless it is
           // !_ (then the function) or a function (then !_).
           const decide = (v: Value): Value => (v.type === "void" ? l : v.type === "fn" ? VOID : v);
-          const r = this.evalTail(tree.right, env, line, site, thenCombine(combine, decide));
+          const r = yield* this.evalTail(tree.right, env, line, site, thenCombine(combine, decide));
           return decide(r);
         }
-        if (tree.op === ";") return this.evalXorTail(tree, env, line, site, combine);
-        return this.eval(tree, env, line);
+        if (tree.op === ";") return yield* this.evalXorTail(tree, env, line, site, combine);
+        return (yield { tree: tree, env: env, line: line });
       }
       default:
-        return this.eval(tree, env, line);
+        return (yield { tree: tree, env: env, line: line });
     }
   }
 
@@ -754,28 +824,28 @@ class Evaluator {
    *  or a value on the other edge still leaves the call in
    *  return position, with the xor decision (V7) deferred
    *  to the chain's final answer. */
-  private evalXorTail(tree: Extract<Tree, { type: "infix" }>, env: Env | undefined, line: number, site: boolean, combine?: (value: Value) => Value): Value {
+  private *evalXorTail(tree: Extract<Tree, { type: "infix" }>, env: Env | undefined, line: number, site: boolean, combine?: (value: Value) => Value): EvalGen {
     if (this.isTailCandidate(tree.left)) {
       // The later edge is read first (V10): void drops, a
       // whole function defers the xor decision.
-      const r = this.eval(tree.right, env, line);
-      if (r.type === "void") return this.evalTail(tree.left, env, line, site, combine);
+      const r = (yield { tree: tree.right, env: env, line: line });
+      if (r.type === "void") return yield* this.evalTail(tree.left, env, line, site, combine);
       if (r.type === "fn") {
         const decide = (v: Value): Value => (v.type === "void" ? r : v.type === "fn" ? VOID : v);
-        const l = this.evalTail(tree.left, env, line, site, thenCombine(combine, decide));
+        const l = yield* this.evalTail(tree.left, env, line, site, thenCombine(combine, decide));
         return decide(l);
       }
-      return this.eval(tree, env, line); // a value on the right: no return position
+      return (yield { tree: tree, env: env, line: line }); // a value on the right: no return position
     }
-    const l = this.eval(tree.left, env, line);
-    if (l.type === "void") return this.evalTail(tree.right, env, line, site, combine);
+    const l = (yield { tree: tree.left, env: env, line: line });
+    if (l.type === "void") return yield* this.evalTail(tree.right, env, line, site, combine);
     const decide = (v: Value): Value => {
       if (v.type === "void") return l;
       const lValue = l.type !== "fn";
       const rValue = v.type !== "fn";
       return lValue === rValue ? VOID : lValue ? l : v;
     };
-    const r = this.evalTail(tree.right, env, line, site, thenCombine(combine, decide));
+    const r = yield* this.evalTail(tree.right, env, line, site, thenCombine(combine, decide));
     return decide(r);
   }
 
@@ -814,7 +884,7 @@ class Evaluator {
    * enclosing product (a bracketed product on the last
    * edge continues the same search).
    */
-  private evalProductTail(items: readonly Tree[], outer: readonly Value[], env: Env | undefined, line: number, site: boolean, combine?: (value: Value) => Value): Value {
+  private *evalProductTail(items: readonly Tree[], outer: readonly Value[], env: Env | undefined, line: number, site: boolean, combine?: (value: Value) => Value): EvalGen {
     let ci = -1;
     let cu: Tree | undefined;
     for (let i = items.length - 1; i >= 0; i--) {
@@ -826,42 +896,42 @@ class Evaluator {
       }
     }
     if (ci === -1 || cu === undefined) {
-      return this.productOf([...outer, ...items.map((item) => this.eval(item, env, line))]);
+      return this.productOf([...outer, ...(yield* this.evalEach(items, env, line))]);
     }
-    const later = items.slice(ci + 1).map((item) => this.eval(item, env, line));
+    const later = yield* this.evalEach(items.slice(ci + 1), env, line);
     if (later.some((v) => v.type !== "void")) {
-      return this.productOf([...outer, ...items.map((item) => this.eval(item, env, line))]);
+      return this.productOf([...outer, ...(yield* this.evalEach(items, env, line))]);
     }
-    const earlier: Value[] = [...outer, ...items.slice(0, ci).map((item) => this.eval(item, env, line))];
+    const earlier: Value[] = [...outer, ...(yield* this.evalEach(items.slice(0, ci), env, line))];
     const standing = earlier.filter((v) => v.type !== "void");
     if (standing.some((v) => v.type !== "fn")) {
-      return this.productOf([...earlier, this.eval(items[ci] as Tree, env, line), ...later]);
+      return this.productOf([...earlier, (yield { tree: items[ci] as Tree, env: env, line: line }), ...later]);
     }
     if (cu.type === "product") {
-      return this.evalProductTail(cu.items, earlier, env, line, site, combine);
+      return yield* this.evalProductTail(cu.items, earlier, env, line, site, combine);
     }
     if (standing.length === 1) {
       const only = standing[0] as Value;
       const decide = (v: Value): Value => (v.type === "void" ? only : v);
-      const value = this.evalTail(items[ci] as Tree, env, line, site, thenCombine(combine, decide));
+      const value = yield* this.evalTail(items[ci] as Tree, env, line, site, thenCombine(combine, decide));
       return decide(value);
     }
-    return this.evalTail(items[ci] as Tree, env, line, site, combine);
+    return yield* this.evalTail(items[ci] as Tree, env, line, site, combine);
   }
 
   /** Evaluate a block body in tail position (see runBody):
    *  only the last row, or a branch in last place, holds the
    *  tail — a branch value of !_ moves to the next branch,
    *  so an earlier branch's call is not the body's last act. */
-  private evalBlockTail(body: BlockBody, env: Env | undefined): Value {
+  private *evalBlockTail(body: BlockBody, env: Env | undefined): EvalGen {
     const rows = body.rows;
     if (!rows.some((r) => r.type === "branch")) {
       let result: Value = VOID;
       for (let i = 0; i < rows.length; i += 1) {
         const row = rows[i] as BlockBody["rows"][number];
         if (row.type !== "row") continue;
-        if (i === rows.length - 1) return this.evalTail(row.tree, env, row.line, true); // a row is a site (V8)
-        const value = this.atSite(this.eval(row.tree, env, row.line), true, row.line);
+        if (i === rows.length - 1) return yield* this.evalTail(row.tree, env, row.line, true); // a row is a site (V8)
+        const value = yield* this.atSite((yield { tree: row.tree, env: env, line: row.line }), true, row.line);
         if (value.type === "void") return VOID;
         result = value;
       }
@@ -872,13 +942,13 @@ class Evaluator {
       const last = i === rows.length - 1;
       if (row.type === "row") {
         // The default row (validated to be last by the reader).
-        return last ? this.evalTail(row.tree, env, row.line, false) : this.eval(row.tree, env, row.line);
+        return last ? yield* this.evalTail(row.tree, env, row.line, false) : (yield { tree: row.tree, env: env, line: row.line });
       }
-      const cond = this.atSite(this.eval(row.cond, env, row.line), true, row.line);
+      const cond = yield* this.atSite((yield { tree: row.cond, env: env, line: row.line }), true, row.line);
       if (cond.type === "void") continue;
       const value = row.value.type === "block"
-        ? (last ? this.evalBlockTail(row.value, env) : this.evalBlock(row.value, env))
-        : (last ? this.evalTail(row.value, env, row.line, false) : this.eval(row.value, env, row.line));
+        ? (last ? yield* this.evalBlockTail(row.value, env) : yield* this.evalBlock(row.value, env))
+        : (last ? yield* this.evalTail(row.value, env, row.line, false) : (yield { tree: row.value, env: env, line: row.line }));
       if (value.type === "void") continue; // a !_ branch value moves to the next branch
       return value;
     }
@@ -932,11 +1002,11 @@ class Evaluator {
    * notice. Field values are not evaluation sites, so a field can
    * hold a function as it is.
    */
-  private evalStruct(
+  private *evalStruct(
     fields: readonly { readonly name: string; readonly value: Tree }[],
     env: Env | undefined,
     line: number,
-  ): Value {
+  ): EvalGen {
     const vars = new Map<string, Value>();
     const fieldEnv: Env = { vars, parent: env };
     const names = new Set(fields.map((f) => f.name));
@@ -966,7 +1036,7 @@ class Evaluator {
         vars.set(name, VOID);
         this.notice(line, "name-cycle");
       } else {
-        vars.set(name, this.eval((byName.get(name) as { value: Tree }).value, fieldEnv, line));
+        vars.set(name, (yield { tree: (byName.get(name) as { value: Tree }).value, env: fieldEnv, line: line }));
       }
     }
     return { type: "struct", fields: fields.map((f) => [f.name, vars.get(f.name) ?? VOID] as const) };
@@ -979,13 +1049,13 @@ class Evaluator {
    * condition holds and whose value is not `!_` wins; a trailing
    * bare row is the default.
    */
-  private evalBlock(body: BlockBody, env: Env | undefined): Value {
+  private *evalBlock(body: BlockBody, env: Env | undefined): EvalGen {
     const rows = body.rows;
     if (!rows.some((r) => r.type === "branch")) {
       let result: Value = VOID;
       for (const row of rows) {
         if (row.type !== "row") continue;
-        const value = this.atSite(this.eval(row.tree, env, row.line), true, row.line);
+        const value = yield* this.atSite((yield { tree: row.tree, env: env, line: row.line }), true, row.line);
         if (value.type === "void") return VOID;
         result = value;
       }
@@ -994,31 +1064,31 @@ class Evaluator {
     for (const row of rows) {
       if (row.type === "row") {
         // The default row (validated to be last by the reader).
-        return this.eval(row.tree, env, row.line);
+        return (yield { tree: row.tree, env: env, line: row.line });
       }
-      const cond = this.atSite(this.eval(row.cond, env, row.line), true, row.line);
+      const cond = yield* this.atSite((yield { tree: row.cond, env: env, line: row.line }), true, row.line);
       if (cond.type === "void") continue;
       const value = row.value.type === "block"
-        ? this.evalBlock(row.value, env)
-        : this.eval(row.value, env, row.line);
+        ? yield* this.evalBlock(row.value, env)
+        : (yield { tree: row.value, env: env, line: row.line });
       if (value.type === "void") continue; // a !_ branch value moves to the next branch
       return value;
     }
     return VOID;
   }
 
-  private pointfreeValue(
+  private *pointfreeValue(
     tree: Extract<Tree, { type: "pointfree" }>,
     env: Env | undefined,
     line: number,
     map: boolean,
-  ): Value {
+  ): EvalGen {
     if (RANGE_FAMILY.has(tree.op)) {
       // A range point-free is a plain two-argument function (R32).
       if (map && tree.args.length === 0) {
         throw new SignNotYetError(line, `a two-argument [${tree.op},] cannot map`);
       }
-      const fixed = tree.args.length === 0 ? undefined : this.eval(tree.args[0] as Tree, env, line);
+      const fixed = tree.args.length === 0 ? undefined : (yield { tree: tree.args[0] as Tree, env: env, line: line });
       return {
         type: "fn",
         fn: {
@@ -1048,21 +1118,21 @@ class Evaluator {
       return { type: "fn", fn: { kind: "fold", op: tree.op } };
     }
     const fixedTree = tree.args[0] as Tree;
-    const fixed = this.eval(fixedTree, env, line);
+    const fixed = (yield { tree: fixedTree, env: env, line: line });
     return {
       type: "fn",
       fn: { kind: "pointfree", op: tree.op, fixed, missing: tree.missing, map },
     };
   }
 
-  private evalMarked(tree: Extract<Tree, { type: "marked" }>, env: Env | undefined, line: number): Value {
+  private *evalMarked(tree: Extract<Tree, { type: "marked" }>, env: Env | undefined, line: number): EvalGen {
     const marks = tree.marks.join(" ");
     if (marks === ",map") {
       if (tree.core.type !== "pointfree") throw new SignNotYetError(line, "map mark on a non-point-free core");
-      return this.pointfreeValue(tree.core, env, line, true);
+      return yield* this.pointfreeValue(tree.core, env, line, true);
     }
     if (tree.marks.length === 1 && tree.marks[0] === "#") {
-      return this.eval(tree.core, env, line); // export mark: the value is the core's
+      return (yield { tree: tree.core, env: env, line: line }); // export mark: the value is the core's
     }
     if (tree.marks.length === 1 && tree.marks[0] === "-") {
       // Prefix negation (V5): only cores the arithmetic line covers.
@@ -1071,7 +1141,7 @@ class Evaluator {
       if (core.type === "name" && this.defs.has(core.text)) {
         throw new SignNotYetError(line, "negation of a definition name (V5, V12)");
       }
-      const value = this.eval(core, env, line);
+      const value = (yield { tree: core, env: env, line: line });
       if (value.type === "void") return VOID;
       if (value.type === "fn") return VOID; // an operator straight on a function: no solution (R87)
       if (value.type === "place") {
@@ -1087,7 +1157,7 @@ class Evaluator {
     }
     if (tree.marks.length === 1 && tree.marks[0] === "!!") {
       // Bit-not: over Int and chars, in the 64-bit width.
-      const value = this.eval(tree.core, env, line);
+      const value = (yield { tree: tree.core, env: env, line: line });
       if (value.type === "void") return VOID;
       if (value.type === "place") return { type: "place", at: (~value.at) & ADDR_MASK, width: value.width }; // an address's bits, unsigned (R62)
       if (value.type === "int") return this.int(line, ~value.value);
@@ -1100,7 +1170,7 @@ class Evaluator {
       // else is one element. A string spreads into its chars.
       // (As a `'` key the same tree is read literally in evalGet
       // and never reaches here.)
-      const value = this.eval(tree.core, env, line);
+      const value = (yield { tree: tree.core, env: env, line: line });
       if (value.type !== "str") return value;
       const chars = charsOf(value.text);
       if (chars.length === 0) return VOID;
@@ -1113,8 +1183,8 @@ class Evaluator {
       // On an address it is the same address (μ); on anything
       // else it is !_ with a notice — no address is made.
       const inner = tree.marks.length === 1
-        ? this.eval(tree.core, env, line)
-        : this.eval({ ...tree, marks: tree.marks.slice(1) }, env, line);
+        ? (yield { tree: tree.core, env: env, line: line })
+        : (yield { tree: { ...tree, marks: tree.marks.slice(1) }, env: env, line: line });
       if (inner.type === "fn") return { type: "addr", target: inner, key: this.valueKey(inner, new Set()) };
       if (inner.type === "addr") return inner; // $$inc is $inc (μ)
       this.notice(line, "dollar-non-function");
@@ -1125,8 +1195,8 @@ class Evaluator {
       // The remaining marks (a written `$` under the `@`) are read
       // first, so `@$inc` works as written.
       const inner = tree.marks.length === 1
-        ? this.eval(tree.core, env, line)
-        : this.eval({ ...tree, marks: tree.marks.slice(1) }, env, line);
+        ? (yield { tree: tree.core, env: env, line: line })
+        : (yield { tree: { ...tree, marks: tree.marks.slice(1) }, env: env, line: line });
       if (inner.type === "addr") return inner.target;
       if (inner.type === "void") return VOID; // @_ of a !_ -known thing is !_ (R78)
       throw new SignNotYetError(line, "@ of a value that is not an address");
@@ -1400,8 +1470,8 @@ class Evaluator {
     throw new SignNotYetError(line, "a comparison fold over values with no common order");
   }
 
-  private evalGet(tree: Extract<Tree, { type: "infix" }>, env: Env | undefined, line: number): Value {
-    const target = this.eval(tree.left, env, line);
+  private *evalGet(tree: Extract<Tree, { type: "infix" }>, env: Env | undefined, line: number): EvalGen {
+    const target = (yield { tree: tree.left, env: env, line: line });
     const keyTree = tree.right;
     if (keyTree.type === "unit") return VOID; // the key `_` (R26)
     const key = this.readKey(keyTree, line);
@@ -1497,8 +1567,16 @@ class Evaluator {
     return at(1) === undefined ? VOID : target;
   }
 
-  private evalProduct(items: readonly Tree[], env: Env | undefined, line: number): Value {
-    return this.productOf(items.map((item) => this.eval(item, env, line)));
+  private *evalProduct(items: readonly Tree[], env: Env | undefined, line: number): EvalGen {
+    return this.productOf(yield* this.evalEach(items, env, line));
+  }
+
+  /** Evaluate a row of trees in order (a helper for the
+   *  places a `.map` used to serve). */
+  private *evalEach(items: readonly Tree[], env: Env | undefined, line: number): EvalGen<Value[]> {
+    const values: Value[] = [];
+    for (const item of items) values.push(yield { tree: item, env, line });
+    return values;
   }
 
   /** The product of already-read edges (V4/R61): void
@@ -1517,10 +1595,10 @@ class Evaluator {
     return { type: "seq", items: standing };
   }
 
-  private evalInfix(tree: Extract<Tree, { type: "infix" }>, env: Env | undefined, line: number): Value {
+  private *evalInfix(tree: Extract<Tree, { type: "infix" }>, env: Env | undefined, line: number): EvalGen {
     const { op, left, right } = tree;
 
-    if (op === "'") return this.evalGet(tree, env, line);
+    if (op === "'") return yield* this.evalGet(tree, env, line);
 
     if (op === "#") {
       // A write through a place: the write itself is the
@@ -1530,9 +1608,9 @@ class Evaluator {
     }
 
     if (op === "&") {
-      const l = this.atSite(this.eval(left, env, line), true, line);
+      const l = yield* this.atSite((yield { tree: left, env: env, line: line }), true, line);
       if (l.type === "void") return VOID; // short-circuit: the right is not read
-      return this.atSite(this.eval(right, env, line), true, line);
+      return yield* this.atSite((yield { tree: right, env: env, line: line }), true, line);
     }
 
     if (op === "|" || op === ";") {
@@ -1540,10 +1618,10 @@ class Evaluator {
       // drops out first, leaving the other edge as it stands
       // (V7). For `|`, a value on the left wins and the right
       // is not read at all.
-      const l = this.eval(left, env, line);
-      if (l.type === "void") return this.eval(right, env, line);
+      const l = (yield { tree: left, env: env, line: line });
+      if (l.type === "void") return (yield { tree: right, env: env, line: line });
       if (op === "|" && l.type !== "fn") return l;
-      const r = this.eval(right, env, line);
+      const r = (yield { tree: right, env: env, line: line });
       if (r.type === "void") return l;
       if (op === "|") {
         if (r.type !== "fn") return r; // a value on the right wins over a function
@@ -1558,17 +1636,17 @@ class Evaluator {
     if (COMPARISONS.has(op)) {
       // Three-term range: ((a cmp b) cmp c) gives the middle (V6).
       if (left.type === "infix" && COMPARISONS.has(left.op) && left.op !== "=" && left.op !== "==" && left.op !== "!=" && left.op !== "!==" && op !== "!=" && op !== "!==") {
-        const a = this.eval(left.left, env, line);
-        const b = this.eval(left.right, env, line);
-        const c = this.eval(right, env, line);
+        const a = (yield { tree: left.left, env: env, line: line });
+        const b = (yield { tree: left.right, env: env, line: line });
+        const c = (yield { tree: right, env: env, line: line });
         if (a.type === "void" || b.type === "void" || c.type === "void") return VOID;
         if (a.type !== "int" || b.type !== "int" || c.type !== "int") {
           throw new SignNotYetError(line, "range over non-Int (V12)");
         }
         return this.compare(left.op, a.value, b.value) && this.compare(op, b.value, c.value) ? b : VOID;
       }
-      const l = this.atSite(this.eval(left, env, line), true, line);
-      const r = this.atSite(this.eval(right, env, line), true, line);
+      const l = yield* this.atSite((yield { tree: left, env: env, line: line }), true, line);
+      const r = yield* this.atSite((yield { tree: right, env: env, line: line }), true, line);
       if (l.type === "void" || r.type === "void") return VOID;
       if ((op === "==" || op === "!==") && isAddress(l) !== isAddress(r)) {
         // An address beside a number, or beside a value that
@@ -1642,26 +1720,26 @@ class Evaluator {
     }
 
     if (ARITHMETIC.has(op)) {
-      const l = this.atSite(this.eval(left, env, line), true, line);
-      const r = this.atSite(this.eval(right, env, line), true, line);
+      const l = yield* this.atSite((yield { tree: left, env: env, line: line }), true, line);
+      const r = yield* this.atSite((yield { tree: right, env: env, line: line }), true, line);
       return this.arithmetic(op, l, r, line);
     }
 
     if (BIT_OPS.has(op)) {
-      const l = this.atSite(this.eval(left, env, line), true, line);
-      const r = this.atSite(this.eval(right, env, line), true, line);
+      const l = yield* this.atSite((yield { tree: left, env: env, line: line }), true, line);
+      const r = yield* this.atSite((yield { tree: right, env: env, line: line }), true, line);
       return this.bitArithmetic(op, l, r, line);
     }
 
     if (RANGE_FAMILY.has(op)) {
-      const l = this.eval(left, env, line);
-      const r = this.eval(right, env, line);
+      const l = (yield { tree: left, env: env, line: line });
+      const r = (yield { tree: right, env: env, line: line });
       return this.rangeInfix(op, l, r, line);
     }
 
     if (op === "@") {
       // The mirror of the projection (R26): `k @ x` is `x ' k`.
-      return this.evalGet({ type: "infix", op: "'", opName: "get_prop", left: right, right: left }, env, line);
+      return yield* this.evalGet({ type: "infix", op: "'", opName: "get_prop", left: right, right: left }, env, line);
     }
 
     throw new SignNotYetError(line, `operator ${op} (infix # … are V12)`);
@@ -1975,7 +2053,7 @@ class Evaluator {
     return BIT_OPS.has(op) ? this.bitArithmetic(op, l, r, line) : this.arithmetic(op, l, r, line);
   }
 
-  private applyValue(fn: Value, arg: Value, line: number): Value {
+  private *applyValue(fn: Value, arg: Value, line: number): EvalGen {
     if (fn.type !== "fn") throw new SignNotYetError(line, "applying a non-function");
     const f = fn.fn;
     switch (f.kind) {
@@ -1985,7 +2063,7 @@ class Evaluator {
         let current = arg;
         for (const stage of f.stages) {
           if (current.type === "void") return VOID;
-          current = this.applyValue(stage, current, line);
+          current = yield* this.applyValue(stage, current, line);
         }
         return current;
       }
@@ -2006,7 +2084,7 @@ class Evaluator {
           const mapped: Value[] = [];
           for (const item of items) {
             const single: Value = { type: "fn", fn: { ...f, map: false } };
-            const v = this.applyValue(single, item, line);
+            const v = yield* this.applyValue(single, item, line);
             if (v.type !== "void") mapped.push(v);
           }
           if (mapped.length === 0) return VOID;
@@ -2040,7 +2118,7 @@ class Evaluator {
           const mapped: Value[] = [];
           for (const item of items) {
             const single: Value = { type: "fn", fn: { ...f, map: false } };
-            const v = this.applyValue(single, item, line);
+            const v = yield* this.applyValue(single, item, line);
             if (v.type !== "void") mapped.push(v);
           }
           if (mapped.length === 0) return VOID;
@@ -2068,13 +2146,13 @@ class Evaluator {
         return this.compare(f.op, l.value, r.value) ? l : VOID;
       }
       case "lambda": {
-        if (f.rows !== undefined) return this.applyRows(f, arg, line);
-        if (f.pattern !== undefined) return this.applyPattern(f, arg, line);
+        if (f.rows !== undefined) return yield* this.applyRows(f, arg, line);
+        if (f.pattern !== undefined) return yield* this.applyPattern(f, arg, line);
         const bound = [...f.bound, arg];
         const remaining = f.params.length - bound.length;
         // A sequence argument feeds several mouths at once (R35).
         if (arg.type === "seq" && f.bound.length === 0 && f.params.length > 1) {
-          return this.applyLambdaSeq(f, arg.items, line);
+          return yield* this.applyLambdaSeq(f, arg.items, line);
         }
         if (remaining > 0) {
           return { type: "fn", fn: { ...f, bound } };
@@ -2082,7 +2160,7 @@ class Evaluator {
         const vars = new Map<string, Value>();
         f.params.forEach((param, i) => vars.set(param, bound[i] as Value));
         const callEnv: Env = { vars, parent: f.env };
-        return this.runBody(f.body, callEnv, line);
+        return yield* this.runBody(f.body, callEnv, line);
       }
     }
   }
@@ -2093,11 +2171,11 @@ class Evaluator {
    * sequence argument spreads over the rows while more than one
    * row is open; surplus stacks behind the result (R35).
    */
-  private applyRows(
+  private *applyRows(
     f: Extract<FnValue, { kind: "lambda" }>,
     arg: Value,
     line: number,
-  ): Value {
+  ): EvalGen {
     const rows = f.rows as readonly ParamRow[];
     const remaining = rows.length - f.bound.length;
     const items = arg.type === "seq" && remaining > 1 ? [...arg.items] : [arg];
@@ -2107,7 +2185,7 @@ class Evaluator {
     }
     const taken = bound.slice(0, rows.length);
     const surplus = bound.slice(rows.length);
-    const result = this.evalRowsBody(f, taken, line);
+    const result = yield* this.evalRowsBody(f, taken, line);
     if (surplus.length === 0) return result;
     const out = [result, ...surplus].filter((v) => v.type !== "void");
     if (out.length === 0) return VOID;
@@ -2128,16 +2206,16 @@ class Evaluator {
     this.projectPattern(row.elems, items, vars);
   }
 
-  private evalRowsBody(
+  private *evalRowsBody(
     f: Extract<FnValue, { kind: "lambda" }>,
     taken: readonly Value[],
     line: number,
-  ): Value {
+  ): EvalGen {
     const rows = f.rows as readonly ParamRow[];
     const vars = new Map<string, Value>();
     rows.forEach((row, i) => this.bindRow(row, taken[i] as Value, vars));
     const callEnv: Env = { vars, parent: f.env };
-    return this.runBody(f.body, callEnv, line);
+    return yield* this.runBody(f.body, callEnv, line);
   }
 
   /**
@@ -2146,7 +2224,7 @@ class Evaluator {
    * body runs (R107); the reader does not paste defaults at
    * call sites (P3). Any other leftover function becomes !_.
    */
-  private fillDefaults(value: Value, line: number): Value | undefined {
+  private *fillDefaults(value: Value, line: number): EvalGen<Value | undefined> {
     if (value.type !== "fn") return undefined;
     const f = value.fn;
     if (f.kind !== "lambda" || f.rows === undefined) return undefined;
@@ -2159,11 +2237,11 @@ class Evaluator {
     for (const row of unfilled) {
       const nameRow = row as Extract<ParamRow, { type: "name" }>;
       const env: Env = { vars, parent: f.env };
-      const dv = this.eval(nameRow.default as Tree, env, line);
+      const dv = (yield { tree: nameRow.default as Tree, env: env, line: line });
       vars.set(nameRow.name, dv);
       taken.push(dv);
     }
-    return this.evalRowsBody(f, taken, line);
+    return yield* this.evalRowsBody(f, taken, line);
   }
 
   /**
@@ -2172,11 +2250,11 @@ class Evaluator {
    * a missing name is !_ (R91), a spread name takes the rest as one
    * List, and a nested bracket projects into a nested vessel.
    */
-  private applyPattern(
+  private *applyPattern(
     f: Extract<FnValue, { kind: "lambda" }>,
     arg: Value,
     line: number,
-  ): Value {
+  ): EvalGen {
     const vars = new Map<string, Value>();
     if (arg.type === "struct") {
       // A structure is received by name, never by position (§3.5):
@@ -2187,7 +2265,7 @@ class Evaluator {
       this.projectPattern(f.pattern as readonly PatternElem[], items, vars);
     }
     const callEnv: Env = { vars, parent: f.env };
-    return this.runBody(f.body, callEnv, line);
+    return yield* this.runBody(f.body, callEnv, line);
   }
 
   private projectPattern(
@@ -2240,11 +2318,11 @@ class Evaluator {
     }
   }
 
-  private applyLambdaSeq(
+  private *applyLambdaSeq(
     f: Extract<FnValue, { kind: "lambda" }>,
     items: readonly Value[],
     line: number,
-  ): Value {
+  ): EvalGen {
     const vars = new Map<string, Value>();
     const taken = items.slice(0, f.params.length);
     f.params.forEach((param, i) => {
@@ -2265,7 +2343,7 @@ class Evaluator {
         },
       };
     }
-    const result = this.runBody(f.body, { vars, parent: f.env }, line);
+    const result = yield* this.runBody(f.body, { vars, parent: f.env }, line);
     const rest = items.slice(f.params.length);
     if (rest.length === 0) return result;
     // Surplus arguments stack behind the answer (R35).
@@ -2292,10 +2370,10 @@ class Evaluator {
       try {
         if (row.type === "define") {
           const cell = this.defs.get(row.name) as DefCell;
-          const value = this.evalDefinition(cell);
+          const value = this.drive(this.evalDefinition(cell));
           values.push({ line: row.line, text: row.text, value });
         } else {
-          const value = this.atSite(this.eval(row.tree, undefined, row.line), true, row.line);
+          const value = this.drive(this.evalLine(row.tree, row.line));
           values.push({ line: row.line, text: row.text, value });
         }
       } catch (error) {
@@ -2308,11 +2386,13 @@ class Evaluator {
           this.notice(row.line, "resource-work");
           values.push({ line: row.line, text: row.text, value: VOID });
         } else if (error instanceof RangeError) {
-          // The subset's evaluator is JS-recursive, so the
-          // engine's own stack can give out before the depth
-          // limit does; that is the depth cutoff arriving by
-          // another road — the line's answer is !_ either way,
-          // never a wrong value (V10's soundness).
+          // The value stage rides its own stack now, so an
+          // engine RangeError can only arrive from the
+          // reader's source-shape recursion or from
+          // printing a deep value; either way it is the
+          // depth cutoff arriving by another road — the
+          // line's answer is !_ , never a wrong value
+          // (V10's soundness).
           this.notice(row.line, "resource-depth");
           values.push({ line: row.line, text: row.text, value: VOID });
         } else {

@@ -646,3 +646,12 @@ test("gets on an address: shifts and the unseen List of places; the content is t
   const write = evaluateProgram("(0x10 ' [1 ~ 3]) # [7 8 9]");
   assert.equal(write.values[0]?.notYet !== undefined, true); // the answer of # is V12
 });
+
+test("the value stage rides its own stack: depth is bounded by the limit, not by the JS stack", () => {
+  const src = "sum : n ? (n < 1 & 0) | n + sum (n - 1)\nsum 20000";
+  const raised = evaluateProgram(src, { nestLimit: 1000000 });
+  assert.deepEqual(raised.values.map((v) => printValue(v.value as never)), ["<function>", "200010000"]); // the true answer, deep as it is
+  const limited = evaluateProgram(src);
+  assert.deepEqual(limited.values.map((v) => printValue(v.value as never)), ["<function>", "!_"]); // the limit decides, and the answer is never wrong
+  assert.deepEqual(limited.notices.map((n) => n.reason), ["resource-depth"]);
+});
