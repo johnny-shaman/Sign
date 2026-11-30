@@ -373,10 +373,11 @@ function parseCore(segment: string, line: number, defs: ReadonlyMap<string, { tr
     // A bracket spread over lines (R117) arrives with ⏎ row
     // marks: rows that are all `name : value` make a structure
     // with several fields; anything else is one expression
-    // spread over lines and is rejoined.
-    let effective = innerText;
+    // spread over lines and is rejoined — a single row keeps
+    // no marks either.
     const rowTexts = splitTopRows(innerText);
     if (rowTexts.length === 0) return { type: "literal", text: "[]" };
+    let effective = rowTexts.join(" ");
     if (rowTexts.length > 1) {
       const rowTrees = rowTexts.map((rt) => parseLineExpression(rt, line, defs));
       const isField = (t: Tree): boolean =>
@@ -1273,7 +1274,7 @@ export function readProgram(source: string): ReadResult {
         throw new SignSyntaxError(L.line, "before a bracket that closes lines above it, put a line break (R117)");
       }
       const openHere = stack.find((e) => e.line === L.line);
-      if (openHere !== undefined && text.slice(openHere.index + 1).trim() !== "") {
+      if (openHere !== undefined && text.slice(openHere.index + 1).replace(/[\s([{]/gu, "") !== "") {
         throw new SignSyntaxError(L.line, "after a bracket that continues on the next line, put a line break (R117)");
       }
     }

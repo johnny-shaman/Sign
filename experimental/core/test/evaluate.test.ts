@@ -482,3 +482,12 @@ test("a plain arithmetic bracket reads with and without line breaks alike", () =
   assert.deepEqual(lineValues("[1 + 2 * 3]"), ["7"]);
   assert.deepEqual(lineValues("[\n\t1 +\n\t\t2 * 3\n]"), ["7"]);
 });
+
+test("a bracket in the middle of an expression spreads over lines too", () => {
+  assert.deepEqual(lineValues("(1 + 2) * 3"), ["9"]);
+  assert.deepEqual(lineValues("(\n\t1 + 2\n) * 3"), ["9"]);
+  assert.deepEqual(lineValues("[\n\t1 + 2\n] * 3"), ["9"]);
+  // Stacked openers share the opening line, as stacked
+  // closers share the closing line.
+  assert.deepEqual(lineValues("((\n\t1 + 2\n) * 3)"), ["9"]);
+});
