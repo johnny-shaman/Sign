@@ -6,7 +6,9 @@
  * value is its delay record's address: `$` lifts a
  * function together with the arguments it has already
  * been given, and `@` forces it with the coproduct
- * added behind — captured first, then added. What is
+ * added behind — captured first, then added. A
+ * function input is a delay's address too, and `@f`
+ * reads its record back to force it. What is
  * outside the slice is listed as skipped, with its
  * reason — the compiler's form of not-yet.
  *
@@ -42,6 +44,9 @@ const program = [
   "q : $[add 10]",
   "r : @q 5",
   "r2 : @p [3 4]",
+  "use : f x ? @f x",
+  "ua : use $inc 41",
+  "ub : use $[add 10] 5",
   "z : 2 < 1",
   "rng : 1 ~ 5",
 ].join("\n");
@@ -73,6 +78,13 @@ for (const name of compiled) {
     console.log(
       `wasm export ${name} : () => ${present === 1 ? `delay at ${at}` : "!_"}`,
     );
+    continue;
+  }
+  if (name === "use") {
+    // A function input is an address; calling `use`
+    // with numbers would read a record that is not
+    // there. It is exercised through ua and ub instead.
+    console.log("wasm export use : (delay, x) => forced — see ua and ub");
     continue;
   }
   const arity = arities[name] as number;

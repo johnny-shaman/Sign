@@ -48,21 +48,44 @@
  *    ones, in order (the designer's statement of the
  *    pair, 2026-12-01). A delay is a record in the
  *    linear memory — function index, arity, captured
- *    count, captured values — bump-allocated from a
- *    heap pointer. A partial application is the same
- *    delay without the `$`: `plus1 : add 1` is a
- *    closure, and applying it (or forcing `@q`, where
- *    `q : $[add 10]`) feeds the captured arguments
- *    first. Captured arguments must be arguments that
- *    cannot be `!_` (a `!_` at a mouth vanishes and
- *    shifts the rest, which would change the count);
- *    a capture that may be `!_` is skipped by name.
- *    What is still missing: forcing a delay whose
- *    target is not static — a function input `@f`,
- *    whose record must be read back — and lifting an
- *    anonymous function. Those are the next closure
- *    piece; the records written here are exactly what
- *    it will read.
+ *    count, an addressed flag, captured values —
+ *    bump-allocated from a heap pointer. A partial
+ *    application is the same delay without the `$`:
+ *    `plus1 : add 1` is a closure, and applying it (or
+ *    forcing `@q`, where `q : $[add 10]`) feeds the
+ *    captured arguments first. Captured arguments must
+ *    be arguments that cannot be `!_` (a `!_` at a
+ *    mouth vanishes and shifts the rest, which would
+ *    change the count); a capture that may be `!_` is
+ *    skipped by name. (The designer notes the delays
+ *    are linear enough to live on a stack alone; that
+ *    simplification is deliberately not taken —
+ *    2026-12-01.)
+ *
+ * 5. Closures — reading a delay back. A function
+ *    input is a parameter holding a delay's address
+ *    (an Input is an address; the address is its
+ *    type), and `@f` forces it: the record is read,
+ *    the captured arguments go first and the added
+ *    ones behind them, through a table and
+ *    call_indirect dispatched on the record's arity.
+ *    A parameter used under `@` is a function input;
+ *    used as a number it is a number; used as both,
+ *    the definition is skipped. A delay made by `$`
+ *    is addressed, and only an addressed delay can be
+ *    `@`-forced — a bare function value cannot, as in
+ *    the value stage, where `@` of a non-address is
+ *    not-yet (here the compiled answer is `!_`). `@f`
+ *    as a value hands back the function itself: a
+ *    copy of the record with the flag cleared. An
+ *    anonymous function under a lift (`$[x ? x * 3]`)
+ *    is compiled as an unnamed module function. A
+ *    dynamic force's result is taken as an Int — the
+ *    operations at the use site are the contract, as
+ *    everywhere in this stage; overshooting the
+ *    record's arity answers `!_` at an Int site, where
+ *    the value stage stacks the surplus into a
+ *    construct.
  *
  * Division and remainder are the truncating ones
  * (i64.div_s / i64.rem_s), as in the value stage.
@@ -84,8 +107,9 @@
  * The module is encoded directly, with no assembler
  * dependency: a type section (one type per arity,
  * `(i64^k) -> (i64, i32)`), a function section, a
- * one-page memory, a heap-pointer global, an export
- * section and a code section.
+ * function table, a one-page memory, a heap-pointer
+ * global, an export section, an element section and
+ * a code section.
  */
 
 import { readProgram } from "./syntax.js";
@@ -164,8 +188,8 @@ const BINOP: ReadonlyMap<string, number> = new Map([
 const COMPARE: ReadonlyMap<string, number> = new Map([
   ["<", 0x53], // i64.lt_s
   ["<=", 0x57], // i64.le_s
-  [">", 0x5b], // i64.gt_s
-  [">=", 0x5f], // i64.ge_s
+  [">", 0x55], // i64.gt_s
+  [">=", 0x59], // i64.ge_s
   ["=", 0x51], // i64.eq
   ["==", 0x51],
   ["!=", 0x52], // i64.ne
@@ -194,11 +218,15 @@ type Check = CheckOk | { readonly reason: string };
 interface FnInfo {
   readonly arity: number;
   readonly result: CheckOk;
+  /** The kind of each mouth: a parameter used under
+   *  `@` is a function input (it holds a delay's
+   *  address); any other use makes it an Int. */
+  readonly params: readonly ("int" | "closure")[];
 }
 
 type DefInfo =
   | { readonly kind: "int"; readonly neverVoid: boolean }
-  | { readonly kind: "fn"; readonly arity: number; readonly result: CheckOk }
+  | { readonly kind: "fn"; readonly arity: number; readonly result: CheckOk; readonly params: readonly ("int" | "closure")[] }
   | {
       readonly kind: "closure";
       readonly den?: ClosureDen;
@@ -207,8 +235,11 @@ type DefInfo =
     };
 
 interface CheckEnv {
-  readonly params: ReadonlySet<string>;
+  readonly params: ReadonlyMap<string, "int" | "closure">;
   readonly infos: ReadonlyMap<string, DefInfo>;
+  /** Anonymous lambdas found under lifts, by tree
+   *  identity, with their module-function names. */
+  readonly anon: ReadonlyMap<Tree, string>;
 }
 
 /** Flatten an application spine: the head and its
@@ -290,17 +321,25 @@ function denOfName(name: string, env: CheckEnv): ClosureDen | undefined {
 }
 
 /** The closure a `$` lifts its core to: a name, or a
- *  bracket around a name or a partial application. */
+ *  bracket around a name or a partial application, or
+ *  an anonymous function (compiled unnamed). */
 function liftDen(tree: Tree, env: CheckEnv): ClosureDen | { reason: string } {
   if (tree.type === "name") {
     const den = denOfName(tree.text, env);
     return den ?? { reason: "lifting a name that is not a compiled function" };
   }
-  if (tree.type === "lambda") return { reason: "an anonymous function lifted (a later piece)" };
+  if (tree.type === "lambda") {
+    const name = env.anon.get(tree);
+    if (name === undefined) return { reason: "an anonymous function lifted (a later piece)" };
+    return env.infos.has(name)
+      ? { target: name, caps: [] }
+      : { reason: "an anonymous function lifted (a later piece)" };
+  }
   if (tree.type === "bracket") {
     const inner = tree.inner;
-    if (inner.type === "apply" || inner.type === "name") return liftDen(inner, env);
-    if (inner.type === "lambda") return { reason: "an anonymous function lifted (a later piece)" };
+    if (inner.type === "apply" || inner.type === "name" || inner.type === "lambda") {
+      return liftDen(inner, env);
+    }
     return { reason: "lifting a form that is not a function" };
   }
   if (tree.type === "apply") {
@@ -361,31 +400,53 @@ function markedDen(
 /** Check an application whose head denotes a closure
  *  (or a bare function name): the counts decide —
  *  saturating gives the target's result, undershooting
- *  gives a closure with the added arguments captured. */
+ *  gives a closure with the added arguments captured.
+ *  Each argument is checked against its seat: a
+ *  function input takes a closure, an Int seat takes
+ *  an Int. */
 function checkApplyDen(den: ClosureDen, args: readonly Tree[], env: CheckEnv): Check {
   const target = targetInfo(den, env);
   if (target === undefined) return { reason: "a name outside the compiled slice" };
   const total = den.caps.length + args.length;
   if (total > target.arity) return { reason: "more arguments than the function takes" };
-  for (const arg of [...den.caps, ...args]) {
-    const c = checkExpr(arg, env);
+  const seat = (expr: Tree, at: number): Check | undefined => {
+    const c = checkExpr(expr, env);
     if ("reason" in c) return c;
-    if (c.kind !== "int") return { reason: "capturing a function as an argument (a later piece)" };
+    const want = target.params[at] ?? "int";
+    if (want === "closure" && c.kind !== "closure") {
+      return { reason: "a number where a function input goes" };
+    }
+    if (want === "int" && c.kind !== "int") {
+      return { reason: "a function as an argument (a later piece)" };
+    }
+    return undefined;
+  };
+  for (let i = 0; i < den.caps.length; i++) {
+    const bad = seat(den.caps[i] as Tree, i);
+    if (bad !== undefined) return bad;
+  }
+  for (let j = 0; j < args.length; j++) {
+    const bad = seat(args[j] as Tree, den.caps.length + j);
+    if (bad !== undefined) return bad;
   }
   if (total < target.arity) {
-    for (const arg of [...den.caps, ...args]) {
-      if (mayBeVoid(arg, env)) {
+    for (const expr of [...den.caps, ...args]) {
+      const c = checkExpr(expr, env);
+      if (!("reason" in c) && c.kind === "int" && mayBeVoid(expr, env)) {
         return { reason: "an argument that may be !_ would be captured (a later piece)" };
       }
     }
     return { kind: "closure", den: { target: den.target, caps: [...den.caps, ...args] } };
   }
-  for (const arg of args) {
-    const c = checkExpr(arg, env);
-    if ("reason" in c) return c;
-    if (c.kind !== "int") return { reason: "a function as an argument (a later piece)" };
-  }
   return target.result;
+}
+
+/** The name a tree denotes when it is a bare name
+ *  under any number of brackets. */
+function bareName(tree: Tree): string | undefined {
+  if (tree.type === "name") return tree.text;
+  if (tree.type === "bracket") return bareName(tree.inner);
+  return undefined;
 }
 
 /** The slice's check of a tree: the kind it compiles
@@ -400,7 +461,8 @@ function checkExpr(tree: Tree, env: CheckEnv): Check {
         : { kind: "int" };
     }
     case "name": {
-      if (env.params.has(tree.text)) return { kind: "int" };
+      const pk = env.params.get(tree.text);
+      if (pk !== undefined) return pk === "closure" ? { kind: "closure" } : { kind: "int" };
       const info = env.infos.get(tree.text);
       if (info === undefined) return { reason: "a name outside the compiled slice" };
       if (info.kind === "int") return { kind: "int" };
@@ -418,7 +480,15 @@ function checkExpr(tree: Tree, env: CheckEnv): Check {
       }
       if (head === "$" || head === "@") {
         const den = markedDen(tree.marks, tree.core, env);
-        return "reason" in den ? den : { kind: "closure", den };
+        if (!("reason" in den)) return { kind: "closure", den };
+        // A function input under the marks: `$f` is the
+        // address itself, `@f` the function it holds —
+        // both are the delay, read back dynamically.
+        const name = bareName(tree.core);
+        if (name !== undefined && env.params.get(name) === "closure") {
+          return { kind: "closure" };
+        }
+        return den;
       }
       return { reason: "a marked form outside the slice" };
     }
@@ -451,8 +521,21 @@ function checkExpr(tree: Tree, env: CheckEnv): Check {
       }
       if (head.type === "marked" && (head.marks[0] === "@" || head.marks[0] === "$")) {
         const den = markedDen(head.marks, head.core, env);
-        if ("reason" in den) return den;
-        return checkApplyDen(den, args, env);
+        if (!("reason" in den)) return checkApplyDen(den, args, env);
+        // Forcing a function input: the record is read
+        // back and the added arguments go behind the
+        // captured ones. Its result is taken as an Int
+        // (the operations at the use site are the
+        // contract).
+        const name = bareName(head.core);
+        if (name !== undefined && env.params.get(name) === "closure") {
+          for (const arg of args) {
+            const c = checkExpr(arg, env);
+            if ("reason" in c) return c;
+          }
+          return { kind: "int" };
+        }
+        return den;
       }
       if (head.type === "bracket") {
         const inner = checkExpr(head, env);
@@ -496,8 +579,22 @@ interface FnEmit {
   readonly out: number[];
   readonly locals: ("i64" | "i32")[];
   readonly params: ReadonlyMap<string, number>;
+  readonly paramKinds: ReadonlyMap<string, "int" | "closure">;
   readonly index: ReadonlyMap<string, number>;
   readonly infos: ReadonlyMap<string, DefInfo>;
+  readonly anon: ReadonlyMap<Tree, string>;
+  /** Byte offset of the dynamic-force argument
+   *  scratch, at the top of the memory page; the
+   *  dispatch's chosen values sit in a second block
+   *  right above it. */
+  readonly scratch: number;
+  readonly scratch2: number;
+  /** The arities a dynamic force may dispatch to. */
+  readonly aritiesPresent: readonly number[];
+}
+
+function checkEnvOf(e: FnEmit): CheckEnv {
+  return { params: e.paramKinds, infos: e.infos, anon: e.anon };
 }
 
 function allocLocal(e: FnEmit, type: "i64" | "i32"): number {
@@ -529,9 +626,17 @@ function voidPair(e: FnEmit, t: { v: number; f: number }): void {
  *  denotation whose captured values have been evaluated
  *  into the given i64 locals; leaves the pair (address,
  *  present) on the stack. The record: function index,
- *  arity, captured count, captured values — i64 slots,
- *  bump-allocated from the heap global. */
-function buildRecord(e: FnEmit, den: ClosureDen, capValues: readonly number[]): void {
+ *  arity, captured count, addressed flag, captured
+ *  values — i64 slots, bump-allocated from the heap
+ *  global. The flag is 1 when the delay was made by
+ *  `$` (only an addressed delay can be `@`-forced),
+ *  0 when it is a bare function value. */
+function buildRecord(
+  e: FnEmit,
+  den: ClosureDen,
+  capValues: readonly number[],
+  addressed: 0 | 1,
+): void {
   const arity = (e.infos.get(den.target) as { arity: number }).arity;
   const ptr = allocLocal(e, "i32");
   e.out.push(0x23, 0x00, 0x21, ...uleb(ptr)); // global.get $heap -> ptr
@@ -543,11 +648,171 @@ function buildRecord(e: FnEmit, den: ClosureDen, capValues: readonly number[]): 
   store(0, [0x42, ...sleb(BigInt(e.index.get(den.target) as number))]);
   store(1, [0x42, ...sleb(BigInt(arity))]);
   store(2, [0x42, ...sleb(BigInt(capValues.length))]);
-  capValues.forEach((local, i) => store(3 + i, [0x20, ...uleb(local)]));
-  const size = (3 + capValues.length) * 8;
+  store(3, [0x42, BigInt(addressed) === 1n ? 0x01 : 0x00]);
+  capValues.forEach((local, i) => store(4 + i, [0x20, ...uleb(local)]));
+  const size = (4 + capValues.length) * 8;
   e.out.push(0x23, 0x00, 0x41, ...sleb(BigInt(size)), 0x6a, 0x24, 0x00); // heap += size
   e.out.push(0x20, ...uleb(ptr), 0xad); // i64.extend_i32_u
   e.out.push(0x41, 0x01); // present
+}
+
+/** Load one i64 slot of the record at an i32 pointer
+ *  local; leaves the value on the stack. */
+function loadSlot(e: FnEmit, ptr: number, slot: number): void {
+  e.out.push(0x20, ...uleb(ptr));
+  if (slot > 0) e.out.push(0x41, ...sleb(BigInt(slot * 8)), 0x6a); // i32.add
+  e.out.push(0x29, 0x03, 0x00); // i64.load align=3 offset=0
+}
+
+/** Copy the delay record at an i64 address local into
+ *  a fresh record with the given addressed flag;
+ *  leaves the pair (new address, present). Used when
+ *  a function input changes state under `$` or `@`:
+ *  `$f` is the address itself made addressable, `@f`
+ *  as a value is the function, flag cleared. */
+function emitCopyRecord(e: FnEmit, addrLocal: number, addressed: 0 | 1): void {
+  const src = allocLocal(e, "i32");
+  e.out.push(0x20, ...uleb(addrLocal), 0xa7, 0x21, ...uleb(src)); // i32.wrap_i64
+  const ncap = freshTemp(e);
+  loadSlot(e, src, 2);
+  e.out.push(0x21, ...uleb(ncap.v), 0x41, 0x01, 0x21, ...uleb(ncap.f));
+  const size = freshTemp(e); // (4 + ncap) * 8, as i64
+  e.out.push(
+    0x42, 0x04, 0x20, ...uleb(ncap.v), 0x7c, 0x42, 0x08, 0x7e, 0x21, ...uleb(size.v),
+    0x41, 0x01, 0x21, ...uleb(size.f),
+  );
+  const dst = allocLocal(e, "i32");
+  e.out.push(0x23, 0x00, 0x21, ...uleb(dst)); // heap -> dst
+  e.out.push(0x23, 0x00, 0x20, ...uleb(size.v), 0xa7, 0x6a, 0x24, 0x00); // heap += size
+  e.out.push(0x20, ...uleb(dst), 0x20, ...uleb(src), 0x20, ...uleb(size.v), 0xa7);
+  e.out.push(0xfc, 0x0a, 0x00, 0x00); // memory.copy
+  e.out.push(0x20, ...uleb(dst), 0x41, 0x18, 0x6a, 0x42, addressed === 1 ? 0x01 : 0x00, 0x37, 0x03, 0x00);
+  e.out.push(0x20, ...uleb(dst), 0xad, 0x41, 0x01); // (address, present)
+}
+
+/** Force a delay whose record is read back at run
+ *  time — a function input. The captured arguments go
+ *  first and the added ones behind them, as with a
+ *  static force; the counts are the record's own.
+ *  Undershooting copies the record and appends;
+ *  saturating dispatches on the arity through
+ *  call_indirect; overshooting answers `!_` at an Int
+ *  site. With `checkAddressed`, a record that was not
+ *  made by `$` answers `!_` — `@` takes an address,
+ *  and in the value stage anything else is not-yet. */
+function emitDynamicForce(
+  e: FnEmit,
+  addrLocal: number,
+  argTemps: readonly { v: number; f: number }[],
+  checkAddressed: boolean,
+): void {
+  const ptr = allocLocal(e, "i32");
+  e.out.push(0x20, ...uleb(addrLocal), 0xa7, 0x21, ...uleb(ptr)); // i32.wrap_i64
+  const head = (slot: number): { v: number; f: number } => {
+    const t = freshTemp(e);
+    loadSlot(e, ptr, slot);
+    e.out.push(0x21, ...uleb(t.v), 0x41, 0x01, 0x21, ...uleb(t.f));
+    return t;
+  };
+  const funcidx = head(0);
+  const arityT = head(1);
+  const ncap = head(2);
+  const flag = head(3);
+  // The added arguments wait in the scratch, so the
+  // dispatch can pick each position from either side.
+  argTemps.forEach((t, j) => {
+    e.out.push(0x41, ...sleb(BigInt(e.scratch + j * 8)), 0x20, ...uleb(t.v), 0x37, 0x03, 0x00);
+  });
+  const knew = argTemps.length;
+  const total = freshTemp(e);
+  e.out.push(
+    0x20, ...uleb(ncap.v), 0x42, ...sleb(BigInt(knew)), 0x7c, 0x21, ...uleb(total.v),
+    0x41, 0x01, 0x21, ...uleb(total.f),
+  );
+  const r = freshTemp(e);
+  const anyVoid: number[] = [];
+  argTemps.forEach((t, i) => {
+    anyVoid.push(0x20, ...uleb(t.f));
+    if (i > 0) anyVoid.push(0x71); // i32.and
+  });
+  if (argTemps.length === 0) anyVoid.push(0x41, 0x01);
+  e.out.push(...anyVoid, 0x04, 0x40); // if every added argument is present
+  if (checkAddressed) {
+    e.out.push(0x20, ...uleb(flag.v), 0x50, 0x04, 0x40); // if the flag is zero (i64.eqz)
+    voidPair(e, r);
+    e.out.push(0x05); // else
+  }
+  // total < arity: a bigger delay — copy the record,
+  // append the added values, recount.
+  e.out.push(0x20, ...uleb(total.v), 0x20, ...uleb(arityT.v), 0x53, 0x04, 0x40); // i64.lt_s
+  {
+    const size = freshTemp(e);
+    e.out.push(
+      0x42, 0x04, 0x20, ...uleb(total.v), 0x7c, 0x42, 0x08, 0x7e, 0x21, ...uleb(size.v),
+      0x41, 0x01, 0x21, ...uleb(size.f),
+    );
+    const dst = allocLocal(e, "i32");
+    e.out.push(0x23, 0x00, 0x21, ...uleb(dst));
+    e.out.push(0x23, 0x00, 0x20, ...uleb(size.v), 0xa7, 0x6a, 0x24, 0x00); // heap += size
+    e.out.push(0x20, ...uleb(dst), 0x20, ...uleb(ptr), 0x20, ...uleb(size.v), 0xa7, 0xfc, 0x0a, 0x00, 0x00); // memory.copy
+    argTemps.forEach((t, j) => {
+      // address: dst + 32 + ncap*8 + j*8
+      e.out.push(0x20, ...uleb(dst), 0x41, 0x20, 0x6a);
+      e.out.push(0x20, ...uleb(ncap.v), 0xa7, 0x41, 0x08, 0x6c, 0x6a); // i32.mul
+      if (j > 0) e.out.push(0x41, ...sleb(BigInt(j * 8)), 0x6a);
+      e.out.push(0x20, ...uleb(t.v), 0x37, 0x03, 0x00); // i64.store
+    });
+    // slot 2 (count) := total ; slot 3 (flag) := 0
+    e.out.push(0x20, ...uleb(dst), 0x41, 0x10, 0x6a, 0x20, ...uleb(total.v), 0x37, 0x03, 0x00);
+    e.out.push(0x20, ...uleb(dst), 0x41, 0x18, 0x6a, 0x42, 0x00, 0x37, 0x03, 0x00);
+    e.out.push(0x20, ...uleb(dst), 0xad, 0x21, ...uleb(r.v), 0x41, 0x01, 0x21, ...uleb(r.f));
+  }
+  e.out.push(0x05); // else
+  // total > arity: `!_` at an Int site.
+  e.out.push(0x20, ...uleb(total.v), 0x20, ...uleb(arityT.v), 0x55, 0x04, 0x40); // i64.gt_s
+  voidPair(e, r);
+  e.out.push(0x05); // else: saturating — dispatch on the arity
+  {
+    // Nested ifs, one per arity present; innermost
+    // else is `!_` (a record of an unknown arity).
+    const dispatch = (i: number): void => {
+      if (i >= e.aritiesPresent.length) {
+        voidPair(e, r);
+        return;
+      }
+      const k = e.aritiesPresent[i] as number;
+      e.out.push(0x20, ...uleb(arityT.v), 0x42, ...sleb(BigInt(k)), 0x51, 0x04, 0x40); // i64.eq, if
+      for (let pos = 0; pos < k; pos++) {
+        loadSlot(e, ptr, 4 + pos); // the captured side
+        // the added side: scratch + (pos - ncap) * 8
+        e.out.push(0x41, ...sleb(BigInt(e.scratch)), 0x41, ...sleb(BigInt(pos)), 0x20, ...uleb(ncap.v), 0xa7, 0x6b, 0x41, 0x08, 0x6c, 0x6a); // i32.sub, i32.mul, i32.add
+        e.out.push(0x29, 0x03, 0x00); // i64.load
+        e.out.push(0x42, ...sleb(BigInt(pos)), 0x20, ...uleb(ncap.v), 0x53); // i64.lt_s
+        e.out.push(0x1c, 0x01, 0x7e); // select, one result type: i64
+        const val = freshTemp(e);
+        e.out.push(0x21, ...uleb(val.v), 0x41, 0x01, 0x21, ...uleb(val.f));
+        // Stash the chosen value in the second scratch
+        // block, in order, for the call.
+        e.out.push(0x41, ...sleb(BigInt(e.scratch2 + pos * 8)), 0x20, ...uleb(val.v), 0x37, 0x03, 0x00);
+      }
+      for (let pos = 0; pos < k; pos++) {
+        e.out.push(0x41, ...sleb(BigInt(e.scratch2 + pos * 8)), 0x29, 0x03, 0x00); // i64.load
+      }
+      e.out.push(0x20, ...uleb(funcidx.v), 0xa7, 0x11, ...uleb(k), 0x00); // call_indirect, type k, table 0
+      spill(e, r);
+      e.out.push(0x05); // else
+      dispatch(i + 1);
+      e.out.push(0x0b); // end
+    };
+    dispatch(0);
+  }
+  e.out.push(0x0b); // end (total > arity)
+  e.out.push(0x0b); // end (total < arity)
+  if (checkAddressed) e.out.push(0x0b); // end (addressed check)
+  e.out.push(0x05); // else: an added argument was !_
+  voidPair(e, r);
+  e.out.push(0x0b); // end
+  load(e, r);
 }
 
 /** Evaluate argument expressions into temp pairs. */
@@ -584,7 +849,7 @@ function emitForce(e: FnEmit, den: ClosureDen, argTemps: readonly { v: number; f
 
 /** Emit the instructions computing a tree's pair. */
 function emit(e: FnEmit, tree: Tree): void {
-  const env: CheckEnv = { params: new Set(e.params.keys()), infos: e.infos };
+  const env: CheckEnv = checkEnvOf(e);
   switch (tree.type) {
     case "literal":
       e.out.push(0x42, ...sleb(BigInt(tree.text)), 0x41, 0x01); // i64.const, present
@@ -597,7 +862,7 @@ function emit(e: FnEmit, tree: Tree): void {
       }
       const info = e.infos.get(tree.text);
       if (info?.kind === "fn") {
-        buildRecord(e, { target: tree.text, caps: [] }, []); // the function as a delay
+        buildRecord(e, { target: tree.text, caps: [] }, [], 0); // the function as a delay
         return;
       }
       e.out.push(0x10, ...uleb(e.index.get(tree.text) as number)); // call (leaves a pair)
@@ -619,12 +884,19 @@ function emit(e: FnEmit, tree: Tree): void {
         return;
       }
       if (head === "$" || head === "@") {
-        // Lifting into a delay, or taking one out as a
-        // value: either way the value is the delay of
-        // what the marks denote.
-        const den = markedDen(tree.marks, tree.core, env) as ClosureDen;
-        const capTemps = emitArgs(e, den.caps);
-        buildRecord(e, den, capTemps.map((t) => t.v));
+        const den = markedDen(tree.marks, tree.core, env);
+        if (!("reason" in den)) {
+          const capTemps = emitArgs(e, den.caps);
+          buildRecord(e, den, capTemps.map((t) => t.v), head === "$" ? 1 : 0);
+          return;
+        }
+        // A function input under the marks: a copy of
+        // its record, addressed when `$` is outermost.
+        const name = bareName(tree.core) as string;
+        const a = freshTemp(e);
+        e.out.push(0x20, ...uleb(e.params.get(name) as number), 0x41, 0x01);
+        spill(e, a);
+        emitCopyRecord(e, a.v, head === "$" ? 1 : 0);
         return;
       }
       throw new Error("emit called outside the slice");
@@ -642,8 +914,19 @@ function emit(e: FnEmit, tree: Tree): void {
         return;
       }
       if (head.type === "marked" && (head.marks[0] === "@" || head.marks[0] === "$")) {
-        const den = markedDen(head.marks, head.core, env) as ClosureDen;
-        finishApply(e, den, args, argTemps);
+        const den = markedDen(head.marks, head.core, env);
+        if (!("reason" in den)) {
+          finishApply(e, den, args, argTemps);
+          return;
+        }
+        // Forcing a function input: read its record
+        // back. A plain `@f` takes an address (checked);
+        // `@$f` already holds the function itself.
+        const name = bareName(head.core) as string;
+        const a = freshTemp(e);
+        e.out.push(0x20, ...uleb(e.params.get(name) as number), 0x41, 0x01);
+        spill(e, a);
+        emitDynamicForce(e, a.v, argTemps, head.marks.length === 1 && head.marks[0] === "@");
         return;
       }
       if (head.type === "bracket") {
@@ -667,10 +950,10 @@ function finishApply(
   args: readonly Tree[],
   argTemps: readonly { v: number; f: number }[],
 ): void {
-  const target = targetInfo(den, { params: new Set(), infos: e.infos }) as FnInfo;
+  const target = targetInfo(den, checkEnvOf(e)) as FnInfo;
   if (den.caps.length + args.length < target.arity) {
     const capTemps = emitArgs(e, den.caps);
-    buildRecord(e, den, [...capTemps.map((t) => t.v), ...argTemps.map((t) => t.v)]);
+    buildRecord(e, den, [...capTemps.map((t) => t.v), ...argTemps.map((t) => t.v)], 0);
     return;
   }
   emitForce(e, den, argTemps);
@@ -822,18 +1105,93 @@ function compareInto(e: FnEmit, op: string, a: { v: number }, b: { v: number }):
   e.out.push(0x20, ...uleb(a.v), 0x20, ...uleb(b.v), opcode);
 }
 
+/** Names bound by a pattern seat, recursively. */
+function patternNames(elems: readonly unknown[], out: Set<string>): void {
+  for (const el of elems) {
+    const e = el as { type?: string; name?: string; elems?: unknown[] };
+    if (e.name !== undefined) out.add(e.name);
+    if (e.elems !== undefined) patternNames(e.elems, out);
+  }
+}
+
+/** Scan a lambda body for how each parameter is used:
+ *  under a `$`/`@` denotation it is a function input;
+ *  anywhere else it is an Int. Nested lambdas shadow. */
+function scanParamNeeds(
+  body: Tree,
+  params: readonly string[],
+): Map<string, Set<"int" | "closure">> {
+  const needs = new Map<string, Set<"int" | "closure">>();
+  const add = (name: string, kind: "int" | "closure", active: ReadonlySet<string>): void => {
+    if (!active.has(name)) return;
+    let s = needs.get(name);
+    if (s === undefined) needs.set(name, (s = new Set()));
+    s.add(kind);
+  };
+  const children = (tree: Tree, active: ReadonlySet<string>, denote: boolean): void => {
+    for (const v of Object.values(tree)) {
+      if (Array.isArray(v)) {
+        for (const x of v) {
+          if (typeof x === "object" && x !== null && "type" in x) walk(x as Tree, active, denote);
+        }
+      } else if (typeof v === "object" && v !== null && "type" in v) {
+        walk(v as Tree, active, denote);
+      }
+    }
+  };
+  const walk = (tree: Tree, active: ReadonlySet<string>, denote: boolean): void => {
+    if (tree.type === "name") {
+      add(tree.text, denote ? "closure" : "int", active);
+      return;
+    }
+    if (tree.type === "lambda") {
+      const inner = new Set(active);
+      for (const p of tree.params) inner.delete(p);
+      if (tree.pattern !== undefined) {
+        const bound = new Set<string>();
+        patternNames(tree.pattern, bound);
+        for (const b of bound) inner.delete(b);
+      }
+      if (tree.body.type !== "block") walk(tree.body, inner, false);
+      return;
+    }
+    if (tree.type === "marked" && (tree.marks[0] === "$" || tree.marks[0] === "@")) {
+      walk(tree.core, active, true);
+      return;
+    }
+    if (denote && tree.type === "apply") {
+      walk(tree.fn, active, true);
+      walk(tree.arg, active, false);
+      return;
+    }
+    children(tree, active, denote && tree.type === "bracket");
+  };
+  walk(body, new Set(params), false);
+  return needs;
+}
+
 /** One definition's info from the current round's
  *  infos, or the reason it leaves the slice. */
 function defInfo(
   tree: Tree,
   infos: ReadonlyMap<string, DefInfo>,
+  anon: ReadonlyMap<Tree, string>,
 ): { info: DefInfo } | { reason: string } {
   const shape = defShape(tree);
   if (shape.reason !== undefined) return { reason: shape.reason };
   if (shape.params !== undefined) {
     if (tree.type !== "lambda") return { reason: "a form outside the slice" };
     if (tree.body.type === "block") return { reason: "a block body (a later piece)" };
-    const env: CheckEnv = { params: new Set(shape.params), infos };
+    const needs = scanParamNeeds(tree.body, shape.params);
+    const kinds = new Map<string, "int" | "closure">();
+    for (const p of shape.params) {
+      const s = needs.get(p);
+      if (s !== undefined && s.size > 1) {
+        return { reason: "a parameter used as both a number and a function input (a later piece)" };
+      }
+      kinds.set(p, s?.has("closure") === true ? "closure" : "int");
+    }
+    const env: CheckEnv = { params: kinds, infos, anon };
     const c = checkExpr(tree.body, env);
     if ("reason" in c) return c;
     // A result denotation whose captured arguments
@@ -843,12 +1201,19 @@ function defInfo(
     const result: CheckOk =
       c.kind === "closure" &&
       c.den !== undefined &&
-      c.den.caps.some((cap) => mentionsAny(cap, env.params))
+      c.den.caps.some((cap) => mentionsAny(cap, new Set(shape.params)))
         ? { kind: "closure" }
         : c;
-    return { info: { kind: "fn", arity: shape.params.length, result } };
+    return {
+      info: {
+        kind: "fn",
+        arity: shape.params.length,
+        result,
+        params: shape.params.map((p) => kinds.get(p) as "int" | "closure"),
+      },
+    };
   }
-  const env: CheckEnv = { params: new Set(), infos };
+  const env: CheckEnv = { params: new Map(), infos, anon };
   const c = checkExpr(tree, env);
   if ("reason" in c) return c;
   if (c.kind === "int") return { info: { kind: "int", neverVoid: !mayBeVoid(tree, env) } };
@@ -871,13 +1236,56 @@ function defInfo(
   };
 }
 
+/** Anonymous lambdas sitting under a lift, anywhere in
+ *  the given trees: each becomes an unnamed module
+ *  function, named here by a spelling no Sign
+ *  identifier can take. */
+function collectAnon(roots: readonly Tree[]): Map<Tree, string> {
+  const anon = new Map<Tree, string>();
+  const walk = (tree: Tree): void => {
+    if (tree.type === "marked" && (tree.marks[0] === "$" || tree.marks[0] === "@")) {
+      let core: Tree = tree.core;
+      while (core.type === "bracket") core = core.inner;
+      if (core.type === "lambda" && !anon.has(core)) {
+        anon.set(core, `anon#${anon.size}`);
+      }
+    }
+    for (const v of Object.values(tree)) {
+      if (Array.isArray(v)) {
+        for (const x of v) {
+          if (typeof x === "object" && x !== null && "type" in x) walk(x as Tree);
+        }
+      } else if (typeof v === "object" && v !== null && "type" in v) {
+        walk(v as Tree);
+      }
+    }
+  };
+  for (const r of roots) walk(r);
+  return anon;
+}
+
 /** Compile a Sign source to a WebAssembly module, for
  *  the slice the operations determine. Definitions
  *  outside the slice are listed in `skipped`, never
  *  guessed at. */
 export function compileProgram(source: string): CompileResult {
   const { rows } = readProgram(source);
-  const defs = rows.filter((r) => r.type === "define");
+  // A name defined twice keeps its first definition
+  // (the value stage resolves the same way); a second
+  // one would set the fixed point oscillating.
+  const seen = new Set<string>();
+  type DefineRow = Extract<(typeof rows)[number], { type: "define" }>;
+  const defs: DefineRow[] = [];
+  for (const r of rows) {
+    if (r.type !== "define" || seen.has(r.name)) continue;
+    seen.add(r.name);
+    defs.push(r);
+  }
+  const anon = collectAnon(defs.map((d) => d.tree));
+  const entries: { name: string; tree: Tree }[] = [
+    ...defs.map((d) => ({ name: d.name, tree: d.tree })),
+    ...[...anon].map(([tree, name]) => ({ name, tree })),
+  ];
 
   // The slice, in two phases over the definitions'
   // kinds. Phase A resolves kinds: rounds re-derive
@@ -890,43 +1298,52 @@ export function compileProgram(source: string): CompileResult {
   // removed with its reason, until nothing changes.
   const skipped = new Map<string, string>();
   let infos = new Map<string, DefInfo>();
-  for (const d of defs) {
-    const shape = defShape(d.tree);
-    if (shape.reason !== undefined) skipped.set(d.name, shape.reason);
-    else if (shape.params !== undefined) {
-      infos.set(d.name, { kind: "fn", arity: shape.params.length, result: { kind: "int" } });
-    } else infos.set(d.name, { kind: "int", neverVoid: false });
+  for (const en of entries) {
+    const shape = defShape(en.tree);
+    if (shape.reason !== undefined) {
+      if (!anon.has(en.tree)) skipped.set(en.name, shape.reason);
+    } else if (shape.params !== undefined) {
+      infos.set(en.name, {
+        kind: "fn",
+        arity: shape.params.length,
+        result: { kind: "int" },
+        params: shape.params.map(() => "int" as const),
+      });
+    } else infos.set(en.name, { kind: "int", neverVoid: false });
   }
-  for (let round = 0; round <= defs.length + 2; round++) {
+  for (let round = 0; round <= entries.length + 2; round++) {
     const next = new Map<string, DefInfo>();
-    for (const d of defs) {
-      const provisional = infos.get(d.name);
+    for (const en of entries) {
+      const provisional = infos.get(en.name);
       if (provisional === undefined) continue;
-      const got = defInfo(d.tree, infos);
-      next.set(d.name, "reason" in got ? provisional : got.info);
+      const got = defInfo(en.tree, infos, anon);
+      next.set(en.name, "reason" in got ? provisional : got.info);
     }
     const stable = JSON.stringify([...next]) === JSON.stringify([...infos]);
     infos = next;
     if (stable) break;
   }
-  for (let changed = true; changed; ) {
+  for (let pass = 0, changed = true; changed && pass <= entries.length + 2; pass++) {
     changed = false;
-    for (const d of defs) {
-      if (!infos.has(d.name)) continue;
-      const got = defInfo(d.tree, infos);
+    for (const en of entries) {
+      if (!infos.has(en.name)) continue;
+      const got = defInfo(en.tree, infos, anon);
       if ("reason" in got) {
-        infos.delete(d.name);
-        skipped.set(d.name, got.reason);
+        infos.delete(en.name);
+        if (!anon.has(en.tree)) skipped.set(en.name, got.reason);
         changed = true;
-      } else if (JSON.stringify(got.info) !== JSON.stringify(infos.get(d.name))) {
-        infos.set(d.name, got.info);
+      } else if (JSON.stringify(got.info) !== JSON.stringify(infos.get(en.name))) {
+        infos.set(en.name, got.info);
         changed = true;
       }
     }
   }
 
   const compiled = defs.filter((d) => infos.has(d.name));
-  const index = new Map(compiled.map((d, i) => [d.name, i] as const));
+  const anonLive = [...anon].filter(([, name]) => infos.has(name)).map(([, name]) => name);
+  const fnNames = [...compiled.map((d) => d.name), ...anonLive];
+  const index = new Map(fnNames.map((n, i) => [n, i] as const));
+  const treeOf = new Map(entries.map((en) => [en.name, en.tree] as const));
   const arities: Record<string, number> = {};
   const closures: string[] = [];
   for (const d of compiled) {
@@ -941,11 +1358,23 @@ export function compileProgram(source: string): CompileResult {
   }
   const maxArity = Math.max(
     0,
-    ...compiled.map((d) => {
-      const info = infos.get(d.name) as DefInfo;
+    ...fnNames.map((n) => {
+      const info = infos.get(n) as DefInfo;
       return info.kind === "fn" ? info.arity : 0;
     }),
   );
+  const aritiesPresent = [
+    ...new Set(
+      fnNames
+        .map((n) => infos.get(n) as DefInfo)
+        .filter((i) => i.kind === "fn")
+        .map((i) => (i as FnInfo).arity),
+    ),
+  ].sort((a, b) => a - b);
+  // Dynamic-force scratch at the top of the page: the
+  // added arguments, then the dispatch's chosen values.
+  const scratch = 65536 - 8 * (2 * maxArity + 4);
+  const scratch2 = scratch + 8 * maxArity;
 
   // One type per arity: (i64^k) -> (i64, i32); type k
   // is arity k.
@@ -965,31 +1394,53 @@ export function compileProgram(source: string): CompileResult {
   const funcs = section(
     3,
     vec(
-      compiled.map((d) => {
-        const info = infos.get(d.name) as DefInfo;
+      fnNames.map((n) => {
+        const info = infos.get(n) as DefInfo;
         return uleb(info.kind === "fn" ? info.arity : 0);
       }),
     ),
   );
+  const table = section(4, vec([[0x70, 0x00, ...uleb(fnNames.length)]])); // funcref table
   const memory = section(5, vec([[0x00, 0x01]])); // one page, for delay records
   const globals = section(6, vec([[0x7f, 0x01, 0x41, 0x00, 0x0b]])); // $heap: mutable i32 = 0
   const exportsSection = section(
     7,
     vec(compiled.map((d, i) => [...nameBytes(d.name), 0x00, ...uleb(i)])),
   );
+  const elements = section(
+    9,
+    vec([[0x00, 0x41, 0x00, 0x0b, ...vec(fnNames.map((_, i) => uleb(i)))]]),
+  );
   const codes = section(
     10,
     vec(
-      compiled.map((d) => {
-        const info = infos.get(d.name) as DefInfo;
-        const shape = defShape(d.tree);
+      fnNames.map((name) => {
+        const tree = treeOf.get(name) as Tree;
+        const info = infos.get(name) as DefInfo;
+        const shape = defShape(tree);
         const params = new Map((shape.params ?? []).map((p, i) => [p, i] as const));
-        const e: FnEmit = { out: [], locals: [], params, index, infos };
+        const paramKinds = new Map<string, "int" | "closure">(
+          info.kind === "fn"
+            ? (shape.params ?? []).map((p, i) => [p, info.params[i] ?? "int"] as const)
+            : [],
+        );
+        const e: FnEmit = {
+          out: [],
+          locals: [],
+          params,
+          paramKinds,
+          index,
+          infos,
+          anon,
+          scratch,
+          scratch2,
+          aritiesPresent,
+        };
         if (info.kind === "closure" && info.den !== undefined) {
           const capTemps = emitArgs(e, info.den.caps);
-          buildRecord(e, info.den, capTemps.map((t) => t.v));
+          buildRecord(e, info.den, capTemps.map((t) => t.v), info.addressed ? 1 : 0);
         } else {
-          const bodyTree = d.tree.type === "lambda" ? (d.tree.body as Tree) : d.tree;
+          const bodyTree = tree.type === "lambda" ? (tree.body as Tree) : tree;
           emit(e, bodyTree);
         }
         // Local declarations: runs of equal types.
@@ -1006,7 +1457,7 @@ export function compileProgram(source: string): CompileResult {
   );
   const wasm = new Uint8Array([
     0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, // magic, version
-    ...types, ...funcs, ...memory, ...globals, ...exportsSection, ...codes,
+    ...types, ...funcs, ...table, ...memory, ...globals, ...exportsSection, ...elements, ...codes,
   ]);
   return {
     wasm,

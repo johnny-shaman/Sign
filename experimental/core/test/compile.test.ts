@@ -149,6 +149,64 @@ test("compiler closures: $ lifts with the arguments, @ forces with the coproduct
   assert.ok(skipped.some((s) => s.name === "mv"));
 });
 
+test("compiler branches: > and >= compare as written", () => {
+  const { exports } = runWasm(
+    ["gt : 5 > 3", "ge : 5 >= 6", "ge2 : 6 >= 6", "lt : 3 < 5"].join("\n"),
+  );
+  assert.equal(val((exports["gt"] as Exported)()), 5n);
+  assert.equal(val((exports["ge"] as Exported)()), undefined);
+  assert.equal(val((exports["ge2"] as Exported)()), 6n);
+  assert.equal(val((exports["lt"] as Exported)()), 3n);
+});
+
+test("compiler closures: a function input is forced by reading its record back", () => {
+  const src = [
+    "inc : x ? x + 1",
+    "add : m n ? m + n",
+    "use : f x ? @f x", // f is an input: an address
+    "a : use $inc 41", // the address of inc, forced
+    "b : use $[add 10] 5", // captured 10 first, then 5
+    "e : use $[x ? x * 3] 7", // an anonymous function, lifted
+    "w : use $[add 1] 100",
+  ].join("\n");
+  const { exports } = runWasm(src);
+  assert.equal(val((exports["a"] as Exported)()), 42n);
+  assert.equal(val((exports["b"] as Exported)()), 15n);
+  assert.equal(val((exports["e"] as Exported)()), 21n);
+  assert.equal(val((exports["w"] as Exported)()), 101n);
+});
+
+test("compiler closures: only an addressed delay can be @-forced", () => {
+  // tw hands back the function itself (@f as a value);
+  // forcing THAT with @ is not-yet in the value stage
+  // (@ of a value that is not an address) and answers
+  // !_ here.
+  const src = [
+    "inc : x ? x + 1",
+    "tw : f ? @f",
+    "g : tw $inc", // a delay, as before
+    "use2 : h ? @h 100",
+    "d : use2 (tw $inc)",
+  ].join("\n");
+  const { exports } = runWasm(src);
+  assert.equal((exports["g"] as Exported)()[1], 1);
+  assert.equal(val((exports["d"] as Exported)()), undefined);
+});
+
+test("compiler closures: a dynamic force that undershoots builds the bigger delay", () => {
+  const src = [
+    "add3 : a b c ? a + b + c",
+    "part : f ? @f 1", // one argument added behind the captured ones
+    "s : part $[add3 10 20]", // saturates: 10 + 20 + 1
+    "r : part $[add3 10]", // undershoots: a delay of two captures plus the added 1
+  ].join("\n");
+  const { exports } = runWasm(src);
+  assert.equal(val((exports["s"] as Exported)()), 31n);
+  const [at, present] = (exports["r"] as Exported)();
+  assert.equal(present, 1);
+  assert.equal(at % 8n, 0n); // a record address, as the result-as-Int reading gives
+});
+
 test("compiler closures: a capture that may be !_ is skipped by name", () => {
   // A !_ at a mouth vanishes and shifts the rest, which
   // would change the captured count — the delay cannot

@@ -453,7 +453,7 @@ inputs in hand.
 ## Compiler (`src/compile.ts`) — WebAssembly
 
 The compiler stage, aimed first at WASM (the user's
-choice, 2026-11-30; QEMU later). Four pieces so
+choice, 2026-11-30; QEMU later). Five pieces so
 far. Values: a definition built from Int literals,
 `+ - * / %`, and names of other compiled definitions
 becomes a WebAssembly function exported under its
@@ -490,11 +490,26 @@ a bracketed row spreads over the mouths
 (`@p [3 4]`). Captured arguments must be arguments
 that cannot be `!_` (a `!_` at a mouth vanishes and
 shifts the rest, which would change the count).
-Forcing a delay whose target is not static — a
-function input `@f`, whose record must be read
-back — and lifting an anonymous function wait for
-the next closure piece; the records written here
-are exactly what it will read.
+(The delays are linear enough to live on a stack
+alone; that simplification is deliberately not
+taken, 2026-12-01.) Reading a delay back: a function
+input is a parameter holding a delay's address (an
+Input is an address, and the address is its type),
+and `@f` forces it — the record is read, the
+captured arguments go first and the added ones
+behind them, dispatched on the record's own arity
+through a function table. A delay made by `$` is
+addressed, and only an addressed delay can be
+`@`-forced; `@f` as a value hands back the function
+itself, a copy of the record with the flag cleared,
+and forcing that answers `!_` here where the value
+stage says not-yet. An anonymous function under a
+lift (`$[x ? x * 3]`) is compiled as an unnamed
+module function. A dynamic force's result is taken
+as an Int — the operations at the use site are the
+contract — and overshooting the record's arity
+answers `!_` at an Int site, where the value stage
+stacks the surplus into a construct.
 Running the exports gives the same values as the
 interpreter (division and remainder are the
 truncating `i64.div_s` / `i64.rem_s`, as in the
