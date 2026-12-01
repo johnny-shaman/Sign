@@ -995,6 +995,38 @@ test("compiler inputs: an Int input is handed in through its cell, and read at c
   assert.equal(val(((instance2.exports as Record<string, Exported>)["n"] as Exported)()), 2n);
 });
 
+test("compiler shared values: a definition standing on an input is shared; the input's own name stays live", async () => {
+  // An input is handed in before the first call,
+  // and a definition is evaluated where it stands:
+  // n (standing on k) and m (standing on n) keep
+  // the answers they first computed, even if the
+  // host later writes another k into the cell. The
+  // input's own name is no definition's prisoner —
+  // a function body mentioning k reads the cell at
+  // every call. A fresh instance reads afresh.
+  const src = ["n : k + 1", "m : n + n", "f : x ? k + x"].join("\n");
+  const st = ["f : A -> A", "m : A", "n : A", "`このファイルで定義されていない名前（入力）`", "k : Int"].join("\n");
+  let kCell = 0;
+  let view: DataView | undefined;
+  const { exports, result } = runWasmInputs(src, st, (mem, inputs) => {
+    view = mem;
+    kCell = cellOf(inputs, "k");
+    mem.setBigInt64(kCell, 21n, true);
+  });
+  assert.deepEqual(result.skipped, []);
+  assert.equal(val((exports["n"] as Exported)()), 22n);
+  assert.equal(val((exports["m"] as Exported)()), 44n);
+  assert.equal(val((exports["f"] as Exported)(0n)), 21n);
+  (view as DataView).setBigInt64(kCell, 100n, true);
+  assert.equal(val((exports["n"] as Exported)()), 22n);
+  assert.equal(val((exports["m"] as Exported)()), 44n);
+  assert.equal(val((exports["f"] as Exported)(0n)), 100n);
+  const instance2 = new WebAssembly.Instance(new WebAssembly.Module(result.wasm), {});
+  const mem2 = new DataView((instance2.exports as { memory: { buffer: ArrayBuffer } }).memory.buffer);
+  mem2.setBigInt64(kCell, 1n, true);
+  assert.equal(val(((instance2.exports as Record<string, Exported>)["n"] as Exported)()), 2n);
+});
+
 test("compiler inputs: a Char input, and a sequence of chars handed in as a record", async () => {
   const src = [
     "up : ch + 1", // a char handed in, shifted: a char
@@ -1256,6 +1288,38 @@ test("compiler tail calls: a branch arm whose call can answer !_ still falls thr
   assert.deepEqual(skipped, []);
   assert.equal(val((exports["r3"] as Exported)()), 42n);
   assert.equal(val((exports["r4"] as Exported)()), undefined);
+});
+
+test("compiler shared values: a definition is computed once, however many references stand on it", () => {
+  // Each definition doubles the one before: read
+  // naively, a30's value costs 2^30 evaluations.
+  // Shared, it costs thirty-one — the value stage's
+  // reading, where a definition is evaluated where
+  // it stands and the object is then simply there.
+  const lines = ["a0 : 1"];
+  for (let i = 1; i <= 30; i++) lines.push(`a${i} : a${i - 1} + a${i - 1}`);
+  const { exports, skipped } = runWasm(lines.join("\n"));
+  assert.deepEqual(skipped, []);
+  assert.equal(val((exports["a30"] as Exported)()), 1073741824n);
+  assert.equal(val((exports["a30"] as Exported)()), 1073741824n);
+  assert.equal(val((exports["a17"] as Exported)()), 131072n);
+});
+
+test("compiler shared values: a value first computed inside a call stands for later references", () => {
+  // r's call computes v from inside use's body —
+  // nested, not at a boundary — and the stored
+  // record must still read back whole afterwards.
+  const src = [
+    "v : [10 20 30]",
+    "use : x ? (v ' 0) + x",
+    "r : use 5",
+    "pick : v ' 1",
+  ].join("\n");
+  const { exports, skipped } = runWasm(src);
+  assert.deepEqual(skipped, []);
+  assert.equal(val((exports["r"] as Exported)()), 15n);
+  assert.equal(val((exports["pick"] as Exported)()), 20n);
+  assert.equal(val((exports["r"] as Exported)()), 15n);
 });
 
 test("compiler kinds: a sequence returned through a bare-call cycle needs no identity wrapper", () => {

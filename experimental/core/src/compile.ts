@@ -79,6 +79,25 @@
  *    Fewer definitions, fewer snapshots: point-free
  *    flow is the fast path, by design.
  *
+ *    A value definition is computed once and then
+ *    shared, as in the value stage, where a name is
+ *    evaluated where it stands and the object is
+ *    simply there afterwards: its wrapper keeps the
+ *    first answer in a cell above the statics and
+ *    later references read the cell. A definition
+ *    standing on an input is shared like any other —
+ *    an input is handed in before the first call,
+ *    and the input's own name still reads its cell
+ *    at every reference; only a definition whose
+ *    computing writes with `#` is recomputed at
+ *    each reference, as before, so a write happens
+ *    as often as it did. A value stored from inside
+ *    a call may point into the call's delay segment,
+ *    so the store marks the segment dirty and the
+ *    outermost boundary leaves it standing, the
+ *    same courtesy an untraversable shape already
+ *    receives.
+ *
  * 5. Closures — reading a delay back. A function
  *    input is a parameter holding a delay's address
  *    (an Input is an address; the address is its
@@ -1415,6 +1434,14 @@ interface FnEmit {
    *  (return_call), so a chain of tail calls runs in
    *  constant stack under the one outermost wrapper. */
   readonly rawIndex: ReadonlyMap<string, number>;
+  /** The shared-value cell of a definition that is
+   *  computed once and then read back: the byte
+   *  address of its (value, present, done) triple of
+   *  i64 words, for the names that have one. A tail
+   *  call enters such a definition through its
+   *  wrapper, not its raw twin — the wrapper is
+   *  where the shared value lives. */
+  readonly memoCells: ReadonlyMap<string, number>;
   /** Definitions proven to answer a present value on
    *  every path (a greatest fixpoint over the settled
    *  table). A branch arm whose value calls one can
@@ -2179,7 +2206,14 @@ function emit(e: FnEmit, tree: Tree, tail = false): void {
         return;
       }
       if (tail) {
-        e.out.push(0x12, ...uleb(e.rawIndex.get(tree.text) as number)); // return_call the raw twin
+        // A shared value definition is entered through
+        // its wrapper even in tail position: the pair
+        // the wrapper answers is the raw twin's own,
+        // read from the cell once it stands.
+        const target = e.memoCells.has(tree.text)
+          ? (e.index.get(tree.text) as number)
+          : (e.rawIndex.get(tree.text) as number);
+        e.out.push(0x12, ...uleb(target)); // return_call
       } else {
         e.out.push(0x10, ...uleb(e.index.get(tree.text) as number)); // call (leaves a pair)
       }
@@ -3998,6 +4032,127 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
       }
     }
   }
+  // Which value definitions are computed once and
+  // shared by every later reference. A definition
+  // whose computing writes output is recomputed at
+  // each reference instead, so its writes happen as
+  // often as they did before sharing: it is tainted.
+  // Taint starts at any body that writes with `#`
+  // and spreads to every definition whose body
+  // mentions a tainted name outside its own
+  // binders. The walk is syntactic and conservative
+  // — a get's key is walked too, though the slice
+  // only ever emits literal keys — because
+  // under-tainting would drop a write.
+  const memoNames: string[] = [];
+  {
+    const refsOf = new Map<string, { refs: Set<string>; writes: boolean }>();
+    function walkTree(
+      t: Tree,
+      bound: ReadonlySet<string>,
+      acc: { refs: Set<string>; writes: boolean },
+    ): void {
+      switch (t.type) {
+        case "name":
+          if (!bound.has(t.text)) acc.refs.add(t.text);
+          return;
+        case "literal":
+        case "unit":
+        case "void":
+          return;
+        case "bracket":
+          walkTree(t.inner, bound, acc);
+          return;
+        case "lambda": {
+          const inner = new Set(bound);
+          for (const p of t.params) inner.add(p);
+          if (t.pattern !== undefined) patternNames(t.pattern, inner);
+          const rows = t.seats ?? t.rows;
+          if (rows !== undefined) {
+            for (const r of rows) for (const n of seatNames(r)) inner.add(n);
+            for (const r of rows) {
+              if (r.type === "name" && r.default !== undefined) walkTree(r.default, inner, acc);
+            }
+          }
+          walkBody(t.body, inner, acc);
+          return;
+        }
+        case "struct": {
+          const inner = new Set(bound);
+          for (const f of t.fields) inner.add(f.name);
+          for (const f of t.fields) walkTree(f.value, inner, acc);
+          return;
+        }
+        case "infix":
+          if (t.op === "#") acc.writes = true;
+          walkTree(t.left, bound, acc);
+          walkTree(t.right, bound, acc);
+          return;
+        case "product":
+        case "construct":
+          for (const item of t.items) walkTree(item, bound, acc);
+          return;
+        case "compose":
+          for (const s of t.stages) walkTree(s, bound, acc);
+          return;
+        case "apply":
+          walkTree(t.fn, bound, acc);
+          walkTree(t.arg, bound, acc);
+          return;
+        case "pointfree":
+          for (const a of t.args) walkTree(a, bound, acc);
+          return;
+        case "marked":
+          walkTree(t.core, bound, acc);
+          return;
+      }
+    }
+    function walkBody(
+      body: Tree | BlockBody,
+      bound: ReadonlySet<string>,
+      acc: { refs: Set<string>; writes: boolean },
+    ): void {
+      if (body.type === "block") {
+        for (const row of body.rows) {
+          if (row.type === "row") walkTree(row.tree, bound, acc);
+          else {
+            walkTree(row.cond, bound, acc);
+            walkBody(row.value, bound, acc);
+          }
+        }
+        return;
+      }
+      walkTree(body, bound, acc);
+    }
+    for (const en of entries) {
+      if (!infos.has(en.name)) continue;
+      const acc = { refs: new Set<string>(), writes: false };
+      walkTree(en.tree, new Set(), acc);
+      refsOf.set(en.name, acc);
+    }
+    const tainted = new Set<string>();
+    for (const [name, acc] of refsOf) if (acc.writes) tainted.add(name);
+    for (let changed = true; changed; ) {
+      changed = false;
+      for (const [name, acc] of refsOf) {
+        if (tainted.has(name)) continue;
+        for (const r of acc.refs) {
+          if (tainted.has(r)) {
+            tainted.add(name);
+            changed = true;
+            break;
+          }
+        }
+      }
+    }
+    const inputNames = new Set(inputSigs.map(([n]) => n));
+    for (const n of fnNames) {
+      const info = infos.get(n) as DefInfo;
+      if (info.kind === "fn" || info.kind === "closure") continue;
+      if (inputNames.has(n) || tainted.has(n)) continue;
+      memoNames.push(n);
+    }
+  }
   const arities: Record<string, number> = {};
   const closures: string[] = [];
   const sequences: string[] = [];
@@ -4075,6 +4230,17 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
   const inputCells = new Map<string, number>(
     inputSigs.map(([name], i) => [name, staticBytes + 8 * i] as const),
   );
+  // The shared-value cells sit right above the input
+  // cells, one (value, present, done) triple of i64
+  // words per shared definition, in the same safe
+  // ground: the heap starts above them and only
+  // grows away. Memory starts zeroed, so every done
+  // word starts at "not computed yet".
+  const memoCells = new Map<string, number>(
+    memoNames.map(
+      (name, j) => [name, staticBytes + 8 * inputSigs.length + 24 * j] as const,
+    ),
+  );
 
   // One type per arity: (i64^k) -> (i64, i32); type k
   // is arity k. Then one pair type per defaulted
@@ -4119,15 +4285,17 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
   // memory: one record per function and addressed
   // flag, 32 bytes each, written once by the data
   // segment and never overwritten. The input cells
-  // sit right above them, and the heap for sequence
-  // and structure records starts above the cells; the
-  // delay stack starts under the scratch.
+  // and the shared-value cells sit right above them,
+  // and the heap for sequence and structure records
+  // starts above the cells; the delay stack starts
+  // under the scratch.
   const globals = section(
     6,
     vec([
-      [0x7f, 0x01, 0x41, ...sleb(BigInt(staticBytes + 8 * inputSigs.length)), 0x0b], // $heap: mutable i32 (starts above the input cells)
+      [0x7f, 0x01, 0x41, ...sleb(BigInt(staticBytes + 8 * inputSigs.length + 24 * memoNames.length)), 0x0b], // $heap: mutable i32 (starts above the input and shared-value cells)
       [0x7f, 0x01, 0x41, ...sleb(BigInt(scratch)), 0x0b], // $dsp: mutable i32, the delay stack pointer (starts under the scratch)
       [0x7f, 0x01, 0x41, 0x00, 0x0b], // $depth: mutable i32, the call depth
+      [0x7f, 0x01, 0x41, 0x00, 0x0b], // $memoDirty: mutable i32, a shared value was stored from inside the current call
     ]),
   );
   const staticData: number[] = [];
@@ -4233,6 +4401,7 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
       paramKinds,
       index,
       rawIndex,
+      memoCells,
       neverVoid,
       infos,
       anon,
@@ -4292,6 +4461,9 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
     // traverse leaves the segment standing instead.
     // The wrapper forwards its arguments to the raw
     // twin and runs the boundary around its answer.
+    // A shared value definition's wrapper first looks
+    // in its cell: once the value stands there, the
+    // boundary is not entered at all.
     const e = makeEmit();
     const shapeEnv = checkEnvOf(e);
     const resultShape: CheckOk =
@@ -4313,6 +4485,10 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
     const resV = allocLocal(e, "i64");
     const resF = allocLocal(e, "i32");
     const segLo = allocLocal(e, "i32");
+    const memoCell = memoCells.get(name);
+    if (memoCell !== undefined) {
+      e.out.push(0x41, ...sleb(BigInt(memoCell + 16)), 0x29, 0x03, 0x00, 0x50, 0x04, 0x40); // if the cell's done word is zero
+    }
     e.out.push(0x23, 0x02, 0x45, 0x04, 0x40, 0x23, 0x01, 0x21, ...uleb(base), 0x0b); // if $depth == 0 { base = $dsp }
     e.out.push(0x23, 0x02, 0x41, 0x01, 0x6a, 0x24, 0x02); // $depth++
     e.out.push(0x02, 0x00); // block (type 0: () -> (i64, i32))
@@ -4324,6 +4500,9 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
     e.out.push(0x21, ...uleb(resF), 0x21, ...uleb(resV));
     e.out.push(0x23, 0x02, 0x41, 0x01, 0x6b, 0x24, 0x02); // $depth--
     e.out.push(0x23, 0x02, 0x45, 0x04, 0x40); // if $depth == 0
+    e.out.push(0x23, 0x03, 0x04, 0x40); // if $memoDirty: a shared value was stored from inside this call
+    e.out.push(0x41, 0x00, 0x24, 0x03); // $memoDirty = 0 — and the segment is left standing under the stored value
+    e.out.push(0x05); // else
     if (shaped) {
       e.out.push(0x20, ...uleb(resF), 0x04, 0x40); // if the result is present
       e.out.push(0x23, 0x01, 0x21, ...uleb(segLo)); // segLo = $dsp
@@ -4336,7 +4515,26 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
       e.out.push(0x20, ...uleb(base), 0x24, 0x01); // $dsp = base
       e.out.push(0x0b);
     }
+    e.out.push(0x0b); // end if $memoDirty
     e.out.push(0x0b); // end if $depth == 0
+    if (memoCell !== undefined) {
+      // Stand the value in its cell for every later
+      // reference: the value, its present word, and
+      // the done word last. A store made from inside
+      // another call (the depth is not back to zero)
+      // marks the segment dirty, so the outermost
+      // boundary leaves it standing rather than
+      // reclaiming ground the stored value may point
+      // into.
+      e.out.push(0x41, ...sleb(BigInt(memoCell)), 0x20, ...uleb(resV), 0x37, 0x03, 0x00); // the cell's value = resV
+      e.out.push(0x41, ...sleb(BigInt(memoCell + 8)), 0x20, ...uleb(resF), 0xad, 0x37, 0x03, 0x00); // the cell's present word = resF
+      e.out.push(0x41, ...sleb(BigInt(memoCell + 16)), 0x42, 0x01, 0x37, 0x03, 0x00); // the cell's done word = 1
+      e.out.push(0x23, 0x02, 0x41, 0x00, 0x4a, 0x04, 0x40, 0x41, 0x01, 0x24, 0x03, 0x0b); // if $depth > 0 { $memoDirty = 1 }
+      e.out.push(0x05); // else: the value already stands
+      e.out.push(0x41, ...sleb(BigInt(memoCell)), 0x29, 0x03, 0x00, 0x21, ...uleb(resV)); // resV = the cell's value
+      e.out.push(0x41, ...sleb(BigInt(memoCell + 8)), 0x29, 0x03, 0x00, 0xa7, 0x21, ...uleb(resF)); // resF = the cell's present word
+      e.out.push(0x0b); // end if the done word is zero
+    }
     e.out.push(0x20, ...uleb(resV), 0x20, ...uleb(resF)); // the result pair
     const wrapper = frame(e);
     return { wrapper, raw };

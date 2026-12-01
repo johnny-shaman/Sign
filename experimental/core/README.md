@@ -801,26 +801,55 @@ against the known answer and the TS compiler's own
 compilation of the same program; a program with no
 definitions emits the bare eight-byte module
 header. See examples/demo-selfhost.ts. Stage 3 is
-under way: the mini parser has grown to cover
-compiler.sn's own source — pattern-seat headers,
-indented block bodies with branch rows, gets and
-open and bounded slices, comparisons, `&` and `|`,
+complete: the mini parser covers compiler.sn's own
+source — pattern-seat headers, indented block
+bodies with branch rows, gets and open and bounded
+slices, comparisons, `&` and `|`, products,
 negative literals — and the lexer's and parser's
 state and streams are cons cells throughout, so
 nothing is copied per character or per token. The
-two scale walls that stood in the way are down:
-the TS compiler emits real tail calls (the
-wrapper/raw split above), and the cons streams
-make the walks linear. Measured: the compiled
-compiler.sn now lexes and parses its own full
-source — all 175 definitions, with the signature
-table and the pattern table — inside the compiled
-stage. What remains for the fixpoint is the
-generator: the emitted convention must grow
+generator grew to the full emitted convention:
 memory, sequence records, (value, present) pairs,
-pattern prologues and inputs before compiler.sn
-can compile itself, and the bootstrap comparison
-(C2 against C3) can run.
+pattern prologues and inputs (the k-th input's
+cell at address 8 + 8k, read at use time). The
+bootstrap comparison has run: C1 (the TS compiler)
+compiles compiler.sn; C2 — that compiler compiling
+its own 65 KB source — is a valid 532,276-byte
+module; C3, C2 compiling the same source, is
+byte-for-byte identical to C2. The fixpoint holds,
+and C2 also compiles the spec programs with the
+expected answers (the harness checks both, in
+`test/selfhost.test.ts`; see
+examples/demo-selfhost3.ts). Three pieces carried
+it there. The TS compiler computes a value
+definition once and shares the answer (a memo cell
+per definition, written on first use; a definition
+standing on an input is shared the same way, while
+the input's own name still reads its cell at every
+reference — definitions standing on it keep their
+first answers within an instance). The
+Sign-written generator emits `return_call` for a
+call in tail position — a function body's root, a
+bare row, or a branch row that is last or whose
+value can never answer `!_` — backed by a
+never-void analysis over the program being
+compiled (a greatest fixpoint, mirroring the TS
+compiler's); compiler.sn was written for this, its
+walks anchored on literal-bearing packs. And the
+emitted locals are sized by the body tree's actual
+depth (block and projection work areas first, then
+ten slots per expression depth used), so emitted
+frames stay small enough for the deep walks to fit
+the host stack. Two smaller shapings matter at
+this scale: `len` probes large sequences at
+literal positions (65536…1048576) and slices once
+instead of walking slice by slice, which had made
+reading the code section's length a quadratic copy;
+and the inputs list is computed once at module
+assembly and threaded into the per-definition
+generator, where referring back to the parsed
+program per definition re-ran the whole front end
+per definition in the self-compiled stage.
 How compiler.sn is written records several standing
 boundaries of the two stages, worth keeping with
 it. Lists of sequences are cons cells — `[item,
@@ -840,7 +869,14 @@ time: a one-element bracket is the element itself
 in both stages, so a one-code accumulator and a
 value definition's parameter vessel are built as
 slice records (`(push [0] n) ' 1~`), whose length
-reads 1 in both stages. The `src` input is a
+reads 1 in both stages. In the emitted stage a
+spread projection over a scalar answers the scalar
+itself at position 0 (and the empty rest past it),
+matching the TS stage, where a bracket around a
+scalar is transparent and the scalar stands as its
+own single element — this is what lets a
+one-element byte fragment written as a bracket
+reach a sequence seat whole. The `src` input is a
 sequence of Int code points, not of chars: a char
 flowing through a parameter seat is kinded Int by
 this checker (its seat reading has no char kind),

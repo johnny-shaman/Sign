@@ -17,7 +17,6 @@ declare const WebAssembly: {
 };
 
 type PairExported = (...args: bigint[]) => [bigint, number];
-type BareExported = (...args: bigint[]) => bigint;
 
 const compilerSource = readFileSync(
   new URL("../../selfhost/compiler.sn", import.meta.url),
@@ -52,20 +51,21 @@ function compileTheCompiler(): { module: object; srcCell: number } {
 
 /** Run the Sign-written compiler over a program text:
  *  hand the text in through the src input's cell (a
- *  sequence record laid high in freshly grown memory —
- *  the module's heap grows up from page 1 without a
- *  bound of its own, and compiling even a small program
- *  allocates past a page or two, so the record sits
- *  clear of its reach), call its `bytes` export, and
- *  read the emitted byte sequence back out of its
+ *  sequence record laid near the top of generously
+ *  grown memory — the module's heap grows up from the
+ *  statics without a bound of its own, and the stage-3
+ *  code generator's accumulator copying allocates
+ *  megabytes even for a small program, so the record
+ *  sits clear of its reach), call its `bytes` export,
+ *  and read the emitted byte sequence back out of its
  *  memory. */
 function runSignCompiler(programText: string): Uint8Array {
   const { module, srcCell: cell } = compileTheCompiler();
   const instance = new WebAssembly.Instance(module, {});
   const memory = (instance.exports as { memory: WebAssemblyMemory }).memory;
-  memory.grow(64);
+  memory.grow(16384);
   const mem = new DataView(memory.buffer);
-  const recAddr = 4_000_000;
+  const recAddr = 16384 * 65536 - 1_000_000;
   const codes = [...programText].map((c) => c.codePointAt(0) as number);
   mem.setBigInt64(recAddr, BigInt(codes.length), true);
   codes.forEach((code, i) => mem.setBigInt64(recAddr + 8 * (i + 1), BigInt(code), true));
@@ -91,9 +91,12 @@ interface WebAssemblyMemory {
 /** Compile a spec program with BOTH compilers — the
  *  Sign-written one (through runSignCompiler) and the TS
  *  one — and check that every export answers the same.
- *  The emitted module's exports answer a bare i64; the
- *  TS module's answer a (value, present) pair, unwrapped
- *  here. Function exports are applied to sample args. */
+ *  Both modules' exports answer a (value, present) pair
+ *  (the Sign-written compiler's output convention grew
+ *  to match in stage 3). The emitted module's heap starts
+ *  at address 65536, past its single declared page, so
+ *  its memory is grown before any export runs. Function
+ *  exports are applied to sample args. */
 function checkProgram(
   file: string,
   samples: Readonly<Record<string, readonly bigint[]>>,
@@ -102,18 +105,23 @@ function checkProgram(
   const programText = readFileSync(new URL(`../../selfhost/spec/${file}`, import.meta.url), "utf8");
   const emitted = runSignCompiler(programText);
   const emittedInst = new WebAssembly.Instance(new WebAssembly.Module(emitted), {});
-  const emittedExports = emittedInst.exports as Record<string, BareExported>;
+  const emittedMemory = (emittedInst.exports as { memory?: WebAssemblyMemory }).memory;
+  assert.ok(emittedMemory !== undefined, "emitted module has no memory export");
+  emittedMemory.grow(64);
+  const emittedExports = emittedInst.exports as Record<string, PairExported>;
   const ts = compileProgram(programText);
   const tsInst = new WebAssembly.Instance(new WebAssembly.Module(ts.wasm), {});
   const tsExports = tsInst.exports as Record<string, PairExported>;
   for (const [name, want] of Object.entries(expected)) {
     const args = samples[name] ?? [];
-    const bare = emittedExports[name];
-    assert.ok(bare !== undefined, `emitted module has no export ${name}`);
-    assert.equal(bare(...args), want, `${file}: emitted ${name}(${args.join(", ")})`);
-    const pair = tsExports[name];
-    assert.ok(pair !== undefined, `TS module has no export ${name}`);
-    const [value, present] = pair(...args);
+    const pair = emittedExports[name];
+    assert.ok(pair !== undefined, `emitted module has no export ${name}`);
+    const [eValue, ePresent] = pair(...args);
+    assert.equal(ePresent, 1, `${file}: emitted ${name} answered !_`);
+    assert.equal(eValue, want, `${file}: emitted ${name}(${args.join(", ")})`);
+    const tsPair = tsExports[name];
+    assert.ok(tsPair !== undefined, `TS module has no export ${name}`);
+    const [value, present] = tsPair(...args);
     assert.equal(present, 1, `${file}: TS ${name} answered !_`);
     assert.equal(value, want, `${file}: TS ${name}(${args.join(", ")})`);
   }
@@ -135,6 +143,25 @@ test("self-hosting stage 2: prog3 (nested calls on both sides)", () => {
   );
 });
 
+test("self-hosting stage 3: prog4 (gets, slices, comparisons, blocks, patterns)", () => {
+  checkProgram(
+    "prog4.sn",
+    { lt: [3n, 5n], mx: [2n, 7n] },
+    {
+      g: 30n, c: 60n, o1: 50n, b1: 90n, s1: 10n, s2: 90n,
+      lt: 1n, mx: 7n, c1: 1n, c2: 0n, c3: 7n, c4: 7n, n1: 109n,
+    },
+  );
+});
+
+test("self-hosting stage 3: prog5 (constructs, products, & |, branch fall-through)", () => {
+  checkProgram(
+    "prog5.sn",
+    { fb: [1n] },
+    { n1: 5n, n2: 7n, n3: 3n, u1: 10n, a1: 7n, a2: 7n, fb: 42n, f1: 42n, f2: 42n, ng: -5n, md: 1n },
+  );
+});
+
 test("self-hosting stage 2: a program with no definitions compiles to the bare module header", () => {
   // The text handed in is a lone newline: a truly empty
   // text cannot be handed in at all — an empty sequence
@@ -143,4 +170,65 @@ test("self-hosting stage 2: a program with no definitions compiles to the bare m
   // has no definitions and exercises the same path.
   const emitted = runSignCompiler("\n");
   assert.deepEqual([...emitted], [0, 97, 115, 109, 1, 0, 0, 0]);
+});
+
+/** Run a compiler module's `bytes` over a program text
+ *  with room for a full bootstrap: the module's heap
+ *  grows up from the statics without a bound of its own,
+ *  and compiling compiler.sn itself allocates gigabytes,
+ *  so memory is grown to the i32 ceiling and the input
+ *  record sits a megabyte below the top. `cell` is the
+ *  address of the cell the caller must write the input
+ *  record's address into (the TS compiler reports it in
+ *  its inputs; the Sign-written compiler's convention is
+ *  8 + 8k for the k-th input, and src is its only one). */
+function runBytesBig(
+  module: object,
+  cell: number,
+  programText: string,
+): Uint8Array {
+  const instance = new WebAssembly.Instance(module, {});
+  const memory = (instance.exports as { memory: WebAssemblyMemory }).memory;
+  memory.grow(65535);
+  const mem = new DataView(memory.buffer);
+  const recAddr = memory.buffer.byteLength - 1_000_000;
+  const codes = [...programText].map((c) => c.codePointAt(0) as number);
+  mem.setBigInt64(recAddr, BigInt(codes.length), true);
+  codes.forEach((code, i) => mem.setBigInt64(recAddr + 8 * (i + 1), BigInt(code), true));
+  mem.setBigInt64(cell, BigInt(recAddr), true);
+  const bytesFn = (instance.exports as Record<string, PairExported>)["bytes"];
+  assert.ok(bytesFn !== undefined, "no bytes export");
+  const [addr, present] = bytesFn();
+  assert.equal(present, 1, "the compiler answered !_ for its own source");
+  const out = new DataView(memory.buffer);
+  const len = Number(out.getBigInt64(Number(addr), true));
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i += 1) {
+    bytes[i] = Number(out.getBigInt64(Number(addr) + 8 * (i + 1), true));
+  }
+  return bytes;
+}
+
+test("self-hosting stage 3: bootstrap fixpoint — the Sign-written compiler compiles itself, byte for byte", () => {
+  const { module, srcCell } = compileTheCompiler();
+  // C2: the TS compiler's compilation of compiler.sn,
+  // itself compiled by that compiler over its own source.
+  const c2 = runBytesBig(module, srcCell, compilerSource);
+  const c2Module = new WebAssembly.Module(c2);
+  // C3: C2 compiled over the same source. Its src input
+  // cell sits at 8 + 8*0 by the emitted convention.
+  const c3 = runBytesBig(c2Module, 8, compilerSource);
+  assert.deepEqual(c3, c2, "stage-3 output differs from stage-2 (no fixpoint)");
+  // And C2's own output answers a spec program correctly.
+  const prog1 = readFileSync(new URL("../../selfhost/spec/prog1.sn", import.meta.url), "utf8");
+  const emitted = runBytesBig(c2Module, 8, prog1);
+  const inst = new WebAssembly.Instance(new WebAssembly.Module(emitted), {});
+  const emittedMemory = (inst.exports as { memory: WebAssemblyMemory }).memory;
+  emittedMemory.grow(64);
+  const exports2 = inst.exports as Record<string, PairExported>;
+  const xFn = exports2["x"];
+  const rFn = exports2["r"];
+  assert.ok(xFn !== undefined && rFn !== undefined, "C2's prog1 module lacks x/r");
+  assert.deepEqual(xFn(), [46n, 1]);
+  assert.deepEqual(rFn(), [138n, 1]);
 });
