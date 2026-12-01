@@ -58,7 +58,7 @@ test("compiler seed: Int definitions become WASM functions with the interpreter'
 });
 
 test("compiler seed: what is outside the slice is listed, never guessed", () => {
-  const src = ["inc : x ? x + 1", "s : `hi`", "g : inc 5", "pt :", "\tx : 3"].join("\n");
+  const src = ["inc : x ? x + 1", "s : 1.5", "g : inc 5", "pt :", "\tx : 3"].join("\n");
   const { compiled, skipped } = compileProgram(src);
   assert.deepEqual(compiled, ["inc", "g", "pt"]);
   assert.deepEqual(
@@ -68,7 +68,7 @@ test("compiler seed: what is outside the slice is listed, never guessed", () => 
 });
 
 test("compiler seed: a definition using a skipped name is skipped with it", () => {
-  const { compiled, skipped } = compileProgram(["s : `hi`", "h : s + 1", "ok : 2"].join("\n"));
+  const { compiled, skipped } = compileProgram(["s : 1.5", "h : s + 1", "ok : 2"].join("\n"));
   assert.deepEqual(compiled, ["ok"]);
   assert.deepEqual(
     skipped.map((s) => s.name),
@@ -776,4 +776,132 @@ test("compiler closures: snapshots traverse sequences — a held row survives la
   for (let i = 0; i < 50; i++) assert.equal(val(churn(100n)), 101n);
   const [elemAddr] = (exports["elem"] as Exported)(rowAddr as bigint);
   assert.equal(val((exports["force"] as Exported)(elemAddr as bigint)), 42n);
+});
+
+test("compiler strings: char literals are code points, and a char shifted by a number stays a char", () => {
+  const src = [
+    "c0 : \\a", // a char's value is its code point
+    "up : \\a + 1", // one char shifted by a number: a char
+    "down : \\z - 25", // ... back to \a
+    "both : \\a + \\b", // two chars: a number
+    "neg : -\\a", // a negated char is a number
+    "sh : \\a && 96", // a char's bits, as a number
+    "far : \\a + 1114015", // a shift out of the code points: !_
+    "gap : \\a + 55295", // a shift into the surrogate gap: !_
+  ].join("\n");
+  const { exports, skipped } = runWasm(src);
+  assert.deepEqual(skipped, []);
+  const at = (n: string) => (exports[n] as Exported)();
+  assert.equal(val(at("c0")), 97n);
+  assert.equal(val(at("up")), 98n);
+  assert.equal(val(at("down")), 97n);
+  assert.equal(val(at("both")), 195n);
+  assert.equal(val(at("neg")), -97n);
+  assert.equal(val(at("sh")), 96n);
+  assert.equal(val(at("far")), undefined);
+  assert.equal(val(at("gap")), undefined);
+  // The value stage reads the same forms the same way.
+  const { values } = evaluateProgram(src);
+  const byName = new Map(values.map((v) => [v.text.split(" :")[0] as string, v.value]));
+  assert.equal(byName.get("up")?.type, "char");
+  assert.equal(byName.get("both")?.type, "int");
+  assert.equal(byName.get("far")?.type, "void");
+});
+
+test("compiler strings: a string is a List of chars — gets, slices and folds walk it", () => {
+  const src = [
+    "s : `Hi`",
+    "s0 : s ' 0",
+    "s1 : s ' 1",
+    "s2 : s ' 2", // outside: !_
+    "sl : s ' [0~1] ' 1", // a slice of a string, read on
+    "one : s ' [0] ' 0", // the one-position key (R79)
+    "last : s ' -1",
+    "mix : [\\a \\b] ' 1", // a written row of chars
+    "word : `abc` ' 2",
+    "cs : [+] `ab`", // a fold over the codes
+    "eq1 : [=] `aaa`", // all equal: the first char
+    "eq2 : [=] `aba`", // not all equal: !_
+    "own : \\a ' 0", // a char reads as a List of length 1
+    "own2 : \\a ' 1",
+  ].join("\n");
+  const { exports, skipped } = runWasm(src);
+  assert.deepEqual(skipped, []);
+  const at = (n: string) => (exports[n] as Exported)();
+  assert.equal(val(at("s0")), 72n);
+  assert.equal(val(at("s1")), 105n);
+  assert.equal(val(at("s2")), undefined);
+  assert.equal(val(at("sl")), 105n);
+  assert.equal(val(at("one")), 72n);
+  assert.equal(val(at("last")), 105n);
+  assert.equal(val(at("mix")), 98n);
+  assert.equal(val(at("word")), 99n);
+  assert.equal(val(at("cs")), 195n);
+  assert.equal(val(at("eq1")), 97n);
+  assert.equal(val(at("eq2")), undefined);
+  assert.equal(val(at("own")), 97n);
+  assert.equal(val(at("own2")), undefined);
+});
+
+test("compiler strings: strings and chars flow through functions, forwarded whole", () => {
+  const src = [
+    "first:",
+    "\t\ts",
+    "\t? s ' 0",
+    "fwd:", // a pure forwarder: its seat is the seat it fills
+    "\t\tt",
+    "\t? first t",
+    "both:", // forwarded and gotten-from in one body: still a sequence
+    "\t\tt",
+    "\t? [first t, t ' 1] ' 0",
+    "nxt:",
+    "\t\tc",
+    "\t? c + 1",
+    "r : fwd `Hi`",
+    "r2 : both `Hi`",
+    "r3 : nxt \\a", // a char at a number seat is its code
+  ].join("\n");
+  const { exports, skipped } = runWasm(src);
+  assert.deepEqual(skipped, []);
+  const at = (n: string) => (exports[n] as Exported)();
+  assert.equal(val(at("r")), 72n);
+  assert.equal(val(at("r2")), 72n);
+  assert.equal(val(at("r3")), 98n);
+});
+
+test("compiler strings: # writes a string's chars in order, and a char writes its code", () => {
+  const src = [
+    "w : 01x9000 # `Hi`", // a byte place: the codes land as bytes
+    "r0 : 01x9000 ' 0",
+    "r1 : 01x9001 ' 0",
+    "wc : 01x9100 # \\A", // a char writes its code
+    "rc : 01x9100 ' 0",
+  ].join("\n");
+  const { exports, skipped } = runWasm(src);
+  assert.deepEqual(skipped, []);
+  const at = (n: string) => (exports[n] as Exported)();
+  assert.equal(val(at("w")), 36864n); // the destination address (案1)
+  assert.equal(val(at("r0")), 72n);
+  assert.equal(val(at("r1")), 105n);
+  assert.equal(val(at("wc")), 37120n);
+  assert.equal(val(at("rc")), 65n);
+});
+
+test("compiler strings: recursion walks a string by slices — length and a char count", () => {
+  const src = [
+    "sumRow : s ? ((s ' 0) & (s ' 0) + sumRow (s ' 1~)) | 0",
+    "tot : sumRow [1 2 3]",
+    "len : s ? ((s ' 0) & 1 + len (s ' 1~)) | 0",
+    "cntA : s ? ((s ' 0) & (((s ' 0) = \\a & 1) | 0) + cntA (s ' 1~)) | 0",
+    "n1 : len `hello`",
+    "n2 : cntA `banana`",
+    "n3 : len ``", // an empty string is !_ here, as an empty row is
+  ].join("\n");
+  const { exports, skipped } = runWasm(src);
+  assert.deepEqual(skipped, []);
+  const at = (n: string) => (exports[n] as Exported)();
+  assert.equal(val(at("tot")), 6n);
+  assert.equal(val(at("n1")), 5n);
+  assert.equal(val(at("n2")), 3n);
+  assert.equal(val(at("n3")), undefined);
 });

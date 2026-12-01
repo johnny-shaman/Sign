@@ -403,6 +403,7 @@ interface ClosureDen {
  *  when it is one kind throughout. */
 type CheckOk =
   | { readonly kind: "int" }
+  | { readonly kind: "char" }
   | { readonly kind: "addr"; readonly width: number }
   | { readonly kind: "closure"; readonly den?: ClosureDen }
   | { readonly kind: "seq"; readonly elem?: CheckOk }
@@ -470,6 +471,7 @@ function fillsByDefaults(info: FnInfo, total: number): boolean {
 
 type DefInfo =
   | { readonly kind: "int"; readonly neverVoid: boolean }
+  | { readonly kind: "char"; readonly neverVoid: boolean }
   | { readonly kind: "addr"; readonly neverVoid: boolean; readonly width: number }
   | { readonly kind: "seq"; readonly neverVoid: boolean; readonly elem?: CheckOk }
   | {
@@ -563,7 +565,14 @@ function looksAddr(tree: Tree, env: CheckEnv): boolean {
 function mayBeVoid(tree: Tree, env: CheckEnv): boolean {
   switch (tree.type) {
     case "literal":
-      return !/^-?[0-9]+$/.test(tree.text) && addrOfLiteral(tree.text) === undefined;
+      // An Int, an address, a char and a string are
+      // written values: present as they stand.
+      return (
+        !/^-?[0-9]+$/.test(tree.text) &&
+        addrOfLiteral(tree.text) === undefined &&
+        !tree.text.startsWith("`") &&
+        !tree.text.startsWith("\\")
+      );
     case "name": {
       if (env.params.has(tree.text)) return false;
       const info = env.infos.get(tree.text);
@@ -717,7 +726,7 @@ function checkApplyDen(den: ClosureDen, args: readonly Tree[], env: CheckEnv): C
     if (want === "closure" && c.kind !== "closure") {
       return { reason: "a number where a function input goes" };
     }
-    if (want === "seq" && c.kind !== "seq" && c.kind !== "int") {
+    if (want === "seq" && c.kind !== "seq" && c.kind !== "int" && c.kind !== "char") {
       return {
         reason:
           target.pattern !== undefined && c.kind === "struct"
@@ -725,7 +734,7 @@ function checkApplyDen(den: ClosureDen, args: readonly Tree[], env: CheckEnv): C
             : "a function where a sequence goes",
       };
     }
-    if (want === "int" && c.kind !== "int") {
+    if (want === "int" && c.kind !== "int" && c.kind !== "char") {
       return {
         reason:
           c.kind === "seq"
@@ -867,6 +876,15 @@ function checkGet(tree: Extract<Tree, { type: "infix" }>, env: CheckEnv): Check 
   }
   if (key.kind === "name") return { kind: "int" }; // no such field on a sequence or a number: !_
   if (c.kind === "int") return { kind: "int" }; // a scalar reads as a sequence of length 1
+  if (c.kind === "char") {
+    // A char reads as a List of length 1 (§2): a get
+    // that lands on its one position answers the char
+    // itself; any other answers !_.
+    if (key.kind === "pos" || key.kind === "one") {
+      return key.at === 0 || key.at === -1 ? { kind: "char" } : { kind: "int" };
+    }
+    return sliceIndicesOf(1, key.from, key.to).length > 0 ? { kind: "char" } : { kind: "int" };
+  }
   if (key.kind === "pos") return c.elem ?? { kind: "int" };
   return { kind: "seq", ...(c.elem !== undefined ? { elem: c.elem } : {}) };
 }
@@ -926,11 +944,11 @@ function checkOutput(tree: Extract<Tree, { type: "infix" }>, env: CheckEnv): Che
   if (l.kind !== "addr") return { reason: "writing to a value that is not a place" };
   const r = checkExpr(tree.right, env);
   if ("reason" in r) return r;
-  if (r.kind === "int" || r.kind === "addr") return { kind: "addr", width: l.width };
+  if (r.kind === "int" || r.kind === "addr" || r.kind === "char") return { kind: "addr", width: l.width };
   if (
     r.kind === "seq" &&
     r.elem !== undefined &&
-    (r.elem.kind === "int" || r.elem.kind === "addr")
+    (r.elem.kind === "int" || r.elem.kind === "addr" || r.elem.kind === "char")
   ) {
     return { kind: "addr", width: l.width };
   }
@@ -972,6 +990,17 @@ function checkExpr(tree: Tree, env: CheckEnv): Check {
       if (tree.text.startsWith("-") && addrOfLiteral(tree.text.slice(1)) !== undefined) {
         return { kind: "int" };
       }
+      // A char literal: its value is its code point,
+      // its kind stays Char — the operations decide
+      // what a char may do (types.ts says the same).
+      if (tree.text.startsWith("\\")) {
+        return tree.text.slice(1).codePointAt(0) === undefined
+          ? { reason: "an empty char literal" }
+          : { kind: "char" };
+      }
+      // A string literal is a List of chars (§2): a
+      // sequence record whose elements are chars.
+      if (tree.text.startsWith("`")) return { kind: "seq", elem: { kind: "char" } };
       return { reason: "not an Int literal" };
     }
     case "name": {
@@ -982,6 +1011,7 @@ function checkExpr(tree: Tree, env: CheckEnv): Check {
       const info = env.infos.get(tree.text);
       if (info === undefined) return { reason: "a name outside the compiled slice" };
       if (info.kind === "int") return { kind: "int" };
+      if (info.kind === "char") return { kind: "char" };
       if (info.kind === "addr") return { kind: "addr", width: info.width };
       if (info.kind === "seq") {
         return { kind: "seq", ...(info.elem !== undefined ? { elem: info.elem } : {}) };
@@ -1035,11 +1065,13 @@ function checkExpr(tree: Tree, env: CheckEnv): Check {
         const c = checkExpr(tree.core, env);
         if ("reason" in c) return c;
         if (c.kind === "addr") return { kind: "int" }; // no arrow out of an address: !_
+        if (c.kind === "char") return { kind: "int" }; // a negated char is a number
         return c.kind === "int" ? c : { reason: "negating a function (a later piece)" };
       }
       if (tree.marks.length === 1 && head === "!!") {
         const c = checkExpr(tree.core, env);
         if ("reason" in c) return c;
+        if (c.kind === "char") return { kind: "int" }; // a char's bits, as a number
         return c.kind === "int" || c.kind === "addr"
           ? c
           : { reason: "bit-not of a value that is not a word (a later piece)" };
@@ -1087,7 +1119,16 @@ function checkExpr(tree: Tree, env: CheckEnv): Check {
       for (const c of [lc, rc]) {
         if (c.kind === "seq") return { reason: "a sequence as an operand (a later piece)" };
         if (c.kind === "struct") return { reason: "a structure as an operand (a later piece)" };
-        if (c.kind !== "int") return { reason: "a function as an operand (a later piece)" };
+        if (c.kind !== "int" && c.kind !== "char") return { reason: "a function as an operand (a later piece)" };
+      }
+      // The value stage's own determination: shifting
+      // one char by a number (+ or -) gives a char;
+      // every other combination gives a number.
+      if (
+        (tree.op === "+" || tree.op === "-") &&
+        (lc.kind === "char") !== (rc.kind === "char")
+      ) {
+        return { kind: "char" };
       }
       return { kind: "int" };
     }
@@ -1098,6 +1139,7 @@ function checkExpr(tree: Tree, env: CheckEnv): Check {
         const c = checkExpr(rawArgs[0] as Tree, env);
         if ("reason" in c) return c;
         if (c.kind === "closure") return { reason: "a fold over a function (a later piece)" };
+        if (c.kind === "char") return c; // over a char, a fold answers the char itself
         if (c.kind === "addr") return c; // over a scalar, a fold answers the scalar itself
         if (c.kind === "seq" && c.elem?.kind === "addr") {
           return { reason: "a fold over addresses (a later piece)" };
@@ -1110,7 +1152,7 @@ function checkExpr(tree: Tree, env: CheckEnv): Check {
         }
         const info = env.infos.get(head.text);
         if (info === undefined) return { reason: "a name outside the compiled slice" };
-        if (info.kind === "int" || info.kind === "seq" || info.kind === "struct" || info.kind === "addr") return { reason: "applying a value" };
+        if (info.kind === "int" || info.kind === "char" || info.kind === "seq" || info.kind === "struct" || info.kind === "addr") return { reason: "applying a value" };
         const den = info.kind === "fn" ? { target: head.text, caps: [] } : info.den;
         if (den === undefined) {
           return { reason: "applying a closure whose target is not static (a later piece)" };
@@ -1368,6 +1410,7 @@ function emitCopyRecord(e: FnEmit, addrLocal: number, addressed: 0 | 1): void {
 function fullyShaped(ok: CheckOk, env: CheckEnv, seen: Set<ClosureDen> = new Set()): boolean {
   switch (ok.kind) {
     case "int":
+    case "char":
     case "addr":
       return true;
     case "closure": {
@@ -1414,7 +1457,7 @@ interface CopyCtx {
  *  Returns a local holding the value's address
  *  afterwards. */
 function emitCopyValue(e: FnEmit, shape: CheckOk, src: number, ctx: CopyCtx, env: CheckEnv): number {
-  if (shape.kind === "int" || shape.kind === "addr") return src;
+  if (shape.kind === "int" || shape.kind === "char" || shape.kind === "addr") return src;
   const srcPtr = allocLocal(e, "i32");
   e.out.push(0x20, ...uleb(src), 0xa7, 0x21, ...uleb(srcPtr)); // wrap the address
   const dst = allocLocal(e, "i32");
@@ -1456,7 +1499,7 @@ function emitCopyValue(e: FnEmit, shape: CheckOk, src: number, ctx: CopyCtx, env
   }
   if (shape.kind === "seq") {
     const elem = shape.elem as CheckOk;
-    if (elem.kind === "int" || elem.kind === "addr") return src; // nothing inside can dangle
+    if (elem.kind === "int" || elem.kind === "char" || elem.kind === "addr") return src; // nothing inside can dangle
     const len = loadFrom(0);
     lay([0x20, ...uleb(len), 0x42, 0x01, 0x7c, 0x42, 0x08, 0x7e, 0xa7]); // (1 + len) * 8, as i32
     storeTo(0, [0x20, ...uleb(len)]);
@@ -1481,7 +1524,7 @@ function emitCopyValue(e: FnEmit, shape: CheckOk, src: number, ctx: CopyCtx, env
   // (value, flag) — the value copied by its shape,
   // the flag carried as it stands. A structure of
   // plain words has nothing inside that can dangle.
-  if (shape.fields.every((f) => f.kind.kind === "int" || f.kind.kind === "addr")) return src;
+  if (shape.fields.every((f) => f.kind.kind === "int" || f.kind.kind === "char" || f.kind.kind === "addr")) return src;
   const fieldLocals = shape.fields.map((f, j) => emitCopyValue(e, f.kind, loadFrom(1 + 2 * j), ctx, env));
   lay([0x41, ...sleb(BigInt(8 * (1 + 2 * shape.fields.length)))]);
   storeTo(0, [0x42, ...sleb(BigInt(shape.fields.length))]);
@@ -1753,7 +1796,8 @@ function emitArgsFor(
     emit(e, arg);
     spill(e, t);
     const seat = target.params[seatOffset + j] ?? "int";
-    if (seat === "seq" && (checkExpr(arg, env) as CheckOk).kind === "int") {
+    const argKind = (checkExpr(arg, env) as CheckOk).kind;
+    if (seat === "seq" && (argKind === "int" || argKind === "char")) {
       buildSeq(e, [t]);
       const w = freshTemp(e);
       spill(e, w);
@@ -1828,6 +1872,23 @@ function emit(e: FnEmit, tree: Tree): void {
       }
       if (tree.text.startsWith("-") && addrOfLiteral(tree.text.slice(1)) !== undefined) {
         e.out.push(0x42, 0x00, 0x41, 0x00); // a negated address: !_
+        return;
+      }
+      if (tree.text.startsWith("\\")) {
+        // A char literal: its code point, present.
+        const code = tree.text.slice(1).codePointAt(0) as number;
+        e.out.push(0x42, ...sleb(BigInt(code)), 0x41, 0x01);
+        return;
+      }
+      if (tree.text.startsWith("`")) {
+        // A string is a List of chars: a sequence
+        // record of the chars' code points, in order.
+        const temps = [...tree.text.slice(1, -1)].map((ch) => {
+          const t = freshTemp(e);
+          setPair(e, t, [0x42, ...sleb(BigInt(ch.codePointAt(0) as number))], [0x41, 0x01]);
+          return t;
+        });
+        buildSeq(e, temps);
         return;
       }
       e.out.push(0x42, ...sleb(BigInt(tree.text)), 0x41, 0x01); // i64.const, present
@@ -2216,7 +2277,7 @@ function emitGet(e: FnEmit, tree: Extract<Tree, { type: "infix" }>): void {
     e.out.push(0x42, 0x00, 0x41, 0x00); // no such field: !_
     return;
   }
-  if (targetKind === "int") {
+  if (targetKind === "int" || targetKind === "char") {
     // A scalar: position 0 (or -1) is itself, a slice
     // starting there includes it; anything else is !_.
     const hits = key.kind === "slice" ? key.from === 0 || key.from === -1 : key.at === 0 || key.at === -1;
@@ -2327,7 +2388,8 @@ function emitFold(e: FnEmit, fold: Extract<Tree, { type: "pointfree" }>, argTree
   const arg = freshTemp(e);
   emit(e, argTree);
   spill(e, arg);
-  if ((checkExpr(argTree, env) as CheckOk).kind === "int") {
+  const argKind = (checkExpr(argTree, env) as CheckOk).kind;
+  if (argKind === "int" || argKind === "char") {
     load(e, arg);
     return;
   }
@@ -2592,6 +2654,23 @@ function emitInfix(e: FnEmit, tree: Extract<Tree, { type: "infix" }>): void {
   e.out.push(0x05); // else: a is !_ — the answer is b
   e.out.push(0x20, ...uleb(b.v), 0x21, ...uleb(r.v), 0x20, ...uleb(b.f), 0x21, ...uleb(r.f));
   e.out.push(0x0b); // end
+  if ((checkExpr(tree, checkEnvOf(e)) as CheckOk).kind === "char") {
+    // A shifted char must stay a code point: outside
+    // the range (or in the surrogate gap) the value
+    // stage answers !_ with an int-overflow notice.
+    // A genuine char always passes; only a computed
+    // shift can fall out.
+    e.out.push(
+      0x20, ...uleb(r.f),
+      0x20, ...uleb(r.v), 0x42, 0x00, 0x59, // 0 <= v
+      0x20, ...uleb(r.v), 0x42, ...sleb(0x10ffffn), 0x57, // v <= 0x10FFFF
+      0x71, 0x71, // and, and
+      0x20, ...uleb(r.v), 0x42, ...sleb(0xd800n), 0x53, // v < 0xD800
+      0x20, ...uleb(r.v), 0x42, ...sleb(0xdfffn), 0x55, // v > 0xDFFF
+      0x72, // or
+      0x71, 0x21, ...uleb(r.f),
+    );
+  }
   load(e, r);
 }
 
@@ -2861,6 +2940,7 @@ function patternNames(elems: readonly unknown[], out: Set<string>): void {
 function scanParamNeeds(
   body: Tree,
   params: readonly string[],
+  infos?: ReadonlyMap<string, DefInfo>,
 ): Map<string, Set<ParamKind>> {
   const needs = new Map<string, Set<ParamKind>>();
   const add = (name: string, kind: ParamKind, active: ReadonlySet<string>): void => {
@@ -2909,6 +2989,32 @@ function scanParamNeeds(
     if (tree.type === "apply" && isFoldHead(tree.fn)) {
       walk(tree.arg, active, "seq");
       return;
+    }
+    if (tree.type === "apply" && infos !== undefined) {
+      // An application of a known function: an
+      // argument's need is the need of the seat it
+      // fills — a parameter forwarded into a sequence
+      // seat is a sequence, into a function seat a
+      // function input, whatever else it is used as.
+      // A written vessel in the first position spreads
+      // over the mouths (R35) and shifts the seats, so
+      // that one shape keeps the plain walk below.
+      const { head, args } = spine(tree);
+      const info =
+        head.type === "name" && !active.has(head.text) ? infos.get(head.text) : undefined;
+      if (
+        info?.kind === "fn" &&
+        info.pattern === undefined &&
+        args.length >= 1 &&
+        args.length <= info.arity &&
+        !(args[0]?.type === "bracket" && args[0].inner.type === "construct")
+      ) {
+        for (let j = 0; j < args.length; j++) {
+          const seatKind = info.params[j] ?? "int";
+          walk(args[j] as Tree, active, seatKind === "int" ? undefined : seatKind);
+        }
+        return;
+      }
     }
     if (denote === "closure" && tree.type === "apply") {
       walk(tree.fn, active, "closure");
@@ -3048,7 +3154,7 @@ function defInfo(
     patternNames(shape.pattern, bound);
     const spreads = new Set<string>();
     collectSpreads(shape.pattern, spreads);
-    const needs = scanParamNeeds(tree.body as Tree, [...bound]);
+    const needs = scanParamNeeds(tree.body as Tree, [...bound], infos);
     const kinds = new Map<string, ParamKind>();
     for (const p of bound) {
       if (spreads.has(p)) {
@@ -3088,10 +3194,10 @@ function defInfo(
       (r): r is Extract<ParamRow, { type: "name" }> => r.type === "name",
     );
     const names = rows.map((r) => r.name);
-    const needs = scanParamNeeds(tree.body as Tree, names);
+    const needs = scanParamNeeds(tree.body as Tree, names, infos);
     for (const r of rows) {
       if (r.default !== undefined) {
-        const dn = scanParamNeeds(r.default, names);
+        const dn = scanParamNeeds(r.default, names, infos);
         for (const [k, v] of dn) {
           const cur = needs.get(k) ?? new Set<ParamKind>();
           for (const x of v) cur.add(x);
@@ -3132,7 +3238,7 @@ function defInfo(
   }
   if (shape.params !== undefined) {
     if (tree.type !== "lambda") return { reason: "a form outside the slice" };
-    const needs = scanParamNeeds(tree.body as Tree, shape.params);
+    const needs = scanParamNeeds(tree.body as Tree, shape.params, infos);
     const kinds = new Map<string, ParamKind>();
     for (const p of shape.params) {
       const s = needs.get(p);
@@ -3171,6 +3277,7 @@ function defInfo(
   const c = checkExpr(tree, env);
   if ("reason" in c) return c;
   if (c.kind === "int") return { info: { kind: "int", neverVoid: !mayBeVoid(tree, env) } };
+  if (c.kind === "char") return { info: { kind: "char", neverVoid: !mayBeVoid(tree, env) } };
   if (c.kind === "addr") {
     return { info: { kind: "addr", neverVoid: !mayBeVoid(tree, env), width: c.width } };
   }
@@ -3295,6 +3402,22 @@ export function compileProgram(source: string): CompileResult {
   // whose check fails against the surviving infos is
   // removed with its reason, until nothing changes.
   const skipped = new Map<string, string>();
+  // A provisional seat is the body's own reading of
+  // the parameter, taken seat-blind: a parameter the
+  // body reads as a sequence or as a function input is
+  // provisionally one, so a recursive call meets
+  // honest seats from the first round on.
+  const provKinds = (body: Tree, names: readonly string[]): Map<string, ParamKind> => {
+    const needs = scanParamNeeds(body, names);
+    return new Map(
+      names.map((p) => {
+        const s = needs.get(p);
+        const kind: ParamKind =
+          s?.has("closure") === true ? "closure" : s?.has("seq") === true ? "seq" : "int";
+        return [p, kind] as const;
+      }),
+    );
+  };
   let infos = new Map<string, DefInfo>();
   for (const en of entries) {
     if (synNames.has(en.name)) {
@@ -3307,19 +3430,26 @@ export function compileProgram(source: string): CompileResult {
     } else if (shape.pattern !== undefined) {
       infos.set(en.name, { kind: "fn", arity: 1, result: { kind: "int" }, params: ["seq"] });
     } else if (shape.rows !== undefined) {
+      const body = (en.tree as Extract<Tree, { type: "lambda" }>).body as Tree;
+      const names = shape.rows
+        .filter((r): r is Extract<ParamRow, { type: "name" }> => r.type === "name")
+        .map((r) => r.name);
+      const prov = provKinds(body, names);
       infos.set(en.name, {
         kind: "fn",
         arity: shape.rows.length,
         result: { kind: "int" },
-        params: shape.rows.map(() => "int" as const),
+        params: shape.rows.map((r) => (r.type === "name" ? (prov.get(r.name) as ParamKind) : "int")),
         defaults: shape.rows.map((r) => (r.type === "name" ? r.default : undefined)),
       });
     } else if (shape.params !== undefined) {
+      const body = (en.tree as Extract<Tree, { type: "lambda" }>).body as Tree;
+      const prov = provKinds(body, shape.params);
       infos.set(en.name, {
         kind: "fn",
         arity: shape.params.length,
         result: { kind: "int" },
-        params: shape.params.map(() => "int" as const),
+        params: shape.params.map((p) => prov.get(p) as ParamKind),
       });
     } else infos.set(en.name, { kind: "int", neverVoid: false });
   }
@@ -3566,7 +3696,9 @@ export function compileProgram(source: string): CompileResult {
                   ? { kind: "struct", fields: info.fields }
                   : info.kind === "addr"
                     ? { kind: "addr", width: info.width }
-                    : { kind: "int" };
+                    : info.kind === "char"
+                      ? { kind: "char" }
+                      : { kind: "int" };
         const shaped = fullyShaped(resultShape, shapeEnv);
         const base = allocLocal(e, "i32");
         const resV = allocLocal(e, "i64");

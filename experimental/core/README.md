@@ -588,6 +588,34 @@ order — a row of length n is stored exactly n
 times — and a successful write answers the
 destination address; a write that does not
 happen answers `!_`.
+Chars and strings: a char literal compiles to its
+code point, its kind staying Char. The value
+stage's determination holds — one char shifted by
+a number (`+` or `-`) is a char again, checked
+against the code points (outside them, or in the
+surrogate gap, the answer is `!_`); every other
+combination, a negation and a bit-not included,
+is a number. A string is a List of chars (§2): a
+sequence record of code points, so gets, slices
+and folds walk it as they walk any row, a char
+reads as a list of length 1 — itself — and an
+empty string is `!_`, as an empty row is. A `#`
+write of a string stores its chars in order at
+the place's width; a char writes its code. A
+parameter's kind is read from the seats it fills
+as well as from its own uses, so a string
+forwarded whole into a sequence seat stays a
+sequence, and provisional seats are the body's
+own seat-blind reading, so recursion by slices
+settles from the first round. One boundary
+stands: the reader folds a row into an
+application by the arities of the definitions
+above it, so a call to a multi-mouth function
+not yet defined there — a function calling
+itself with several mouths included — stays a
+row here; recursion over a string goes by
+slices, one mouth at a time, until that fold is
+revisited.
 Running the exports gives the same values as the
 interpreter (division and remainder are the
 truncating `i64.div_s` / `i64.rem_s`, as in the
