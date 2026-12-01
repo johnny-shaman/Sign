@@ -627,6 +627,104 @@ function mayBeVoid(tree: Tree, env: CheckEnv): boolean {
   }
 }
 
+/** The environment of the tail-call analysis: the
+ *  names that arrive as parameters (any of them can
+ *  be `!_`), the check environment, and the set of
+ *  definitions currently proven never to answer `!_`. */
+interface VoidEnv {
+  readonly params: ReadonlySet<string>;
+  readonly cenv: CheckEnv;
+  readonly neverVoid: ReadonlySet<string>;
+}
+
+/** Whether a tree can answer `!_` — the tail-call
+ *  analysis. Conservative wherever mayBeVoid is, and
+ *  stricter in two places: a parameter name can be
+ *  `!_` (it arrives as a pair, and V3 lets it vanish),
+ *  and an application is read as the call it makes
+ *  (a partial application in fact answers a present
+ *  record, but reading it as a call only ever costs
+ *  a tail call, never soundness). A branch block is
+ *  present whenever its default is: a matched branch
+ *  whose value is `!_` falls through to it, and a
+ *  branch answering present is present itself. */
+function treeMayVoid(t: Tree | BlockBody, ve: VoidEnv): boolean {
+  if (t.type === "block") {
+    const rows = t.rows;
+    if (!rows.some((r) => r.type === "branch")) {
+      return rows.some((r) => r.type === "row" && treeMayVoid(r.tree, ve));
+    }
+    let bare: Tree | undefined;
+    for (const r of rows) if (r.type === "row") bare = r.tree;
+    return bare === undefined ? true : treeMayVoid(bare, ve);
+  }
+  switch (t.type) {
+    case "apply": {
+      const { head } = spine(t);
+      if (head.type !== "name") return true;
+      const info = ve.cenv.infos.get(head.text);
+      return info?.kind === "fn" ? !ve.neverVoid.has(head.text) : true;
+    }
+    case "name": {
+      if (ve.params.has(t.text)) return true;
+      const info = ve.cenv.infos.get(t.text);
+      if (info?.kind === "fn") return false; // a delay record, present as it stands
+      return !ve.neverVoid.has(t.text);
+    }
+    case "construct":
+    case "product":
+      return t.items.every((item) => treeMayVoid(item, ve));
+    case "bracket":
+      return treeMayVoid(t.inner, ve);
+    default:
+      return mayBeVoid(t, ve.cenv);
+  }
+}
+
+/** Whether a tree standing in a verbatim tail
+ *  position — its pair becomes the function's answer
+ *  exactly as it stands — may be emitted with tail
+ *  calls inside it. At a branch arm the position is
+ *  verbatim only when the tree can never answer `!_`
+ *  (a `!_` there would have fallen through to the
+ *  next arm), which is the test applied here; the
+ *  caller passes tail unconditionally only where the
+ *  pair already flows verbatim today (a body root, a
+ *  block's default row). A block or bracket delegates
+ *  to what it wraps. */
+function tailEligible(t: Tree | BlockBody, ve: VoidEnv): boolean {
+  if (t.type === "block") return !treeMayVoid(t, ve);
+  switch (t.type) {
+    case "apply": {
+      const { head, args } = spine(t);
+      if (head.type !== "name") return false;
+      const info = ve.cenv.infos.get(head.text);
+      if (info?.kind !== "fn" || !ve.neverVoid.has(head.text)) return false;
+      const den = denOfName(head.text, ve.cenv);
+      if (den === undefined) return false;
+      const total = den.caps.length + spreadArgs(den, args, ve.cenv).length;
+      return total >= info.arity || fillsByDefaults(info, total);
+    }
+    case "name": {
+      if (ve.params.has(t.text)) return false;
+      const info = ve.cenv.infos.get(t.text);
+      return info !== undefined && info.kind !== "fn" && ve.neverVoid.has(t.text);
+    }
+    case "bracket":
+      return tailEligible(t.inner, ve);
+    default:
+      return false;
+  }
+}
+
+function voidEnvOf(e: FnEmit): VoidEnv {
+  return {
+    params: new Set([...e.params.keys(), ...e.patternLocals.keys()]),
+    cenv: checkEnvOf(e),
+    neverVoid: e.neverVoid,
+  };
+}
+
 /** The denotation of a definition name read as a
  *  closure, when it has one. */
 function denOfName(name: string, env: CheckEnv): ClosureDen | undefined {
@@ -1307,6 +1405,23 @@ interface FnEmit {
   readonly params: ReadonlyMap<string, number>;
   readonly paramKinds: ReadonlyMap<string, ParamKind>;
   readonly index: ReadonlyMap<string, number>;
+  /** The raw twin's function index per name. Every
+   *  definition is emitted twice: a wrapper (at
+   *  `index`), which owns the definition boundary —
+   *  the call-depth bookkeeping and the snapshot —
+   *  and a raw twin (at `rawIndex`), which holds the
+   *  body itself. A call in tail position replaces
+   *  the current raw frame with the callee's raw twin
+   *  (return_call), so a chain of tail calls runs in
+   *  constant stack under the one outermost wrapper. */
+  readonly rawIndex: ReadonlyMap<string, number>;
+  /** Definitions proven to answer a present value on
+   *  every path (a greatest fixpoint over the settled
+   *  table). A branch arm whose value calls one can
+   *  never fall through on `!_`, so that call may be
+   *  emitted as a tail call without changing what the
+   *  block answers. */
+  readonly neverVoid: ReadonlySet<string>;
   readonly infos: ReadonlyMap<string, DefInfo>;
   readonly anon: ReadonlyMap<string, string>;
   readonly syn: ReadonlyMap<string, string>;
@@ -1935,8 +2050,19 @@ function emitArgs(e: FnEmit, args: readonly Tree[]): { v: number; f: number }[] 
 /** Emit a saturating force of a denotation: the
  *  captured arguments first, then the added ones, in
  *  order — and only when every added argument is
- *  present. Leaves the result pair on the stack. */
-function emitForce(e: FnEmit, den: ClosureDen, argTemps: readonly { v: number; f: number }[]): void {
+ *  present. Leaves the result pair on the stack.
+ *  With `tail`, the pair is this function's own
+ *  answer: when the force happens, it replaces this
+ *  raw frame with the callee's raw twin (return_call)
+ *  instead of calling; when an argument is `!_` the
+ *  force still answers the void pair on the stack,
+ *  exactly as the plain path does. */
+function emitForce(
+  e: FnEmit,
+  den: ClosureDen,
+  argTemps: readonly { v: number; f: number }[],
+  tail = false,
+): void {
   const target = targetInfo(den, checkEnvOf(e)) as FnInfo;
   const capTemps = emitArgsFor(e, target, 0, den.caps);
   const r = freshTemp(e);
@@ -1953,6 +2079,10 @@ function emitForce(e: FnEmit, den: ClosureDen, argTemps: readonly { v: number; f
       all.push(z);
     }
     for (const t of all) e.out.push(0x20, ...uleb(t.v), 0x20, ...uleb(t.f));
+    if (tail) {
+      e.out.push(0x12, ...uleb(e.rawIndex.get(den.target) as number)); // return_call the raw twin
+      return;
+    }
     e.out.push(0x10, ...uleb(e.index.get(den.target) as number)); // call
     spill(e, r);
     load(e, r);
@@ -1965,6 +2095,14 @@ function emitForce(e: FnEmit, den: ClosureDen, argTemps: readonly { v: number; f
   });
   e.out.push(0x04, 0x40); // if
   for (const t of flags) e.out.push(0x20, ...uleb(t.v));
+  if (tail) {
+    e.out.push(0x12, ...uleb(e.rawIndex.get(den.target) as number)); // return_call the raw twin
+    e.out.push(0x05); // else
+    voidPair(e, r);
+    e.out.push(0x0b); // end
+    load(e, r);
+    return;
+  }
   e.out.push(0x10, ...uleb(e.index.get(den.target) as number)); // call
   spill(e, r);
   e.out.push(0x05); // else
@@ -1973,8 +2111,17 @@ function emitForce(e: FnEmit, den: ClosureDen, argTemps: readonly { v: number; f
   load(e, r);
 }
 
-/** Emit the instructions computing a tree's pair. */
-function emit(e: FnEmit, tree: Tree): void {
+/** Emit the instructions computing a tree's pair.
+ *  With `tail`, the pair the tree computes is the
+ *  function's own answer, flowing verbatim to its
+ *  return: a call standing here may replace this
+ *  raw frame with the callee's (return_call). The
+ *  caller passes tail only where that flow already
+ *  holds — a body root, a block's default row — or
+ *  where tailEligible has proven the tree can never
+ *  answer `!_` (a branch arm, whose `!_` would have
+ *  fallen through). */
+function emit(e: FnEmit, tree: Tree, tail = false): void {
   const env: CheckEnv = checkEnvOf(e);
   switch (tree.type) {
     case "literal": {
@@ -2031,7 +2178,11 @@ function emit(e: FnEmit, tree: Tree): void {
         buildRecord(e, { target: tree.text, caps: [] }, [], 0); // the function as a delay
         return;
       }
-      e.out.push(0x10, ...uleb(e.index.get(tree.text) as number)); // call (leaves a pair)
+      if (tail) {
+        e.out.push(0x12, ...uleb(e.rawIndex.get(tree.text) as number)); // return_call the raw twin
+      } else {
+        e.out.push(0x10, ...uleb(e.index.get(tree.text) as number)); // call (leaves a pair)
+      }
       return;
     }
     case "bracket":
@@ -2042,7 +2193,7 @@ function emit(e: FnEmit, tree: Tree): void {
         buildSeq(e, temps);
         return;
       }
-      emit(e, tree.inner);
+      emit(e, tree.inner, tail);
       return;
     case "lambda":
     case "compose": {
@@ -2137,14 +2288,14 @@ function emit(e: FnEmit, tree: Tree): void {
       if (head.type === "name") {
         const den = denOfName(head.text, env) as ClosureDen;
         const args = spreadArgs(den, rawArgs, env);
-        finishApply(e, den, args, emitArgs(e, args));
+        finishApply(e, den, args, emitArgs(e, args), tail);
         return;
       }
       if (head.type === "marked" && (head.marks[0] === "@" || head.marks[0] === "$")) {
         const den = markedDen(head.marks, head.core, env);
         if (!("reason" in den)) {
           const args = spreadArgs(den, rawArgs, env);
-          finishApply(e, den, args, emitArgs(e, args));
+          finishApply(e, den, args, emitArgs(e, args), tail);
           return;
         }
         const args = expandArgs(rawArgs);
@@ -2162,7 +2313,7 @@ function emit(e: FnEmit, tree: Tree): void {
       if (head.type === "bracket" || head.type === "compose" || head.type === "lambda") {
         const inner = checkExpr(head, env) as { kind: "closure"; den: ClosureDen };
         const args = spreadArgs(inner.den, rawArgs, env);
-        finishApply(e, inner.den, args, emitArgs(e, args));
+        finishApply(e, inner.den, args, emitArgs(e, args), tail);
         return;
       }
       throw new Error("emit called outside the slice");
@@ -2180,6 +2331,7 @@ function finishApply(
   den: ClosureDen,
   args: readonly Tree[],
   argTemps: readonly { v: number; f: number }[],
+  tail = false,
 ): void {
   const target = targetInfo(den, checkEnvOf(e)) as FnInfo;
   const env = checkEnvOf(e);
@@ -2203,7 +2355,7 @@ function finishApply(
     buildRecord(e, den, [...capTemps.map((t) => t.v), ...wrapped.map((t) => t.v)], 0);
     return;
   }
-  emitForce(e, den, wrapped);
+  emitForce(e, den, wrapped, tail);
 }
 
 /** A composition's body: the parameters feed the
@@ -2215,6 +2367,7 @@ function emitComposeChain(
   e: FnEmit,
   tree: Extract<Tree, { type: "compose" }>,
   arity: number,
+  tail = false,
 ): void {
   const env = checkEnvOf(e);
   const dens = tree.stages.map((s) => liftDen(s, env) as ClosureDen);
@@ -2226,11 +2379,11 @@ function emitComposeChain(
     temps.push(t);
   }
   let cur = freshTemp(e);
-  emitForce(e, dens[0] as ClosureDen, temps);
+  emitForce(e, dens[0] as ClosureDen, temps, tail && dens.length === 1);
   spill(e, cur);
   for (let i = 1; i < dens.length; i++) {
     const next = freshTemp(e);
-    emitForce(e, dens[i] as ClosureDen, [cur]);
+    emitForce(e, dens[i] as ClosureDen, [cur], tail && i === dens.length - 1);
     spill(e, next);
     cur = next;
   }
@@ -2245,34 +2398,43 @@ function emitComposeChain(
  *  answers; the trailing bare row is the default, and
  *  no branch answering leaves `!_`. A branch value may
  *  itself be a block. */
-function emitBlock(e: FnEmit, body: BlockBody): void {
+function emitBlock(e: FnEmit, body: BlockBody, tail = false): void {
   const rows = body.rows;
   const result = freshTemp(e);
+  const ve = tail ? voidEnvOf(e) : undefined;
   voidPair(e, result);
   if (!rows.some((r) => r.type === "branch")) {
     e.out.push(0x02, 0x40); // block
-    for (const row of rows) {
-      if (row.type !== "row") continue;
+    rows.forEach((row, i) => {
+      if (row.type !== "row") return;
       const t = freshTemp(e);
-      emit(e, row.tree);
+      // Only the last row's pair leaves the block, and
+      // only when it can never be !_ (a !_ row ends
+      // the block with the canonical void pair, which
+      // a tail call would not reproduce).
+      emit(e, row.tree, tail && i === rows.length - 1 && tailEligible(row.tree, ve as VoidEnv));
       spill(e, t);
       e.out.push(0x20, ...uleb(t.f), 0x45, 0x04, 0x40); // if the row is !_
       voidPair(e, result);
       e.out.push(0x0c, 0x01); // br out of the block
       e.out.push(0x0b); // end if
       setPair(e, result, [0x20, ...uleb(t.v)], [0x20, ...uleb(t.f)]);
-    }
+    });
     e.out.push(0x0b); // end block
     load(e, result);
     return;
   }
   const taken = allocLocal(e, "i32");
   e.out.push(0x41, 0x00, 0x21, ...uleb(taken)); // taken = 0
-  for (const row of rows) {
+  rows.forEach((row, i) => {
     e.out.push(0x20, ...uleb(taken), 0x45, 0x04, 0x40); // if not taken
     if (row.type === "row") {
       const t = freshTemp(e);
-      emit(e, row.tree);
+      // The default row: its pair becomes the block's
+      // answer exactly as it stands — but only from
+      // the trailing row, whose answer nothing after
+      // it can override.
+      emit(e, row.tree, tail && i === rows.length - 1);
       spill(e, t);
       setPair(e, result, [0x20, ...uleb(t.v)], [0x20, ...uleb(t.f)]);
     } else {
@@ -2281,8 +2443,12 @@ function emitBlock(e: FnEmit, body: BlockBody): void {
       spill(e, ct);
       e.out.push(0x20, ...uleb(ct.f), 0x04, 0x40); // if the condition holds
       const vt = freshTemp(e);
-      if (row.value.type === "block") emitBlock(e, row.value);
-      else emit(e, row.value);
+      // A branch arm's !_ falls through to the next
+      // arm, so its calls are tail calls only when
+      // the value can never be !_ (tailEligible).
+      const elig = tail && tailEligible(row.value, ve as VoidEnv);
+      if (row.value.type === "block") emitBlock(e, row.value, elig);
+      else emit(e, row.value, elig);
       spill(e, vt);
       e.out.push(0x20, ...uleb(vt.f), 0x04, 0x40); // if the value is not !_
       setPair(e, result, [0x20, ...uleb(vt.v)], [0x20, ...uleb(vt.f)]);
@@ -2291,7 +2457,7 @@ function emitBlock(e: FnEmit, body: BlockBody): void {
       e.out.push(0x0b); // end if (condition)
     }
     e.out.push(0x0b); // end if (not taken)
-  }
+  });
   load(e, result);
 }
 
@@ -3591,6 +3757,89 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
       }),
     );
   };
+  // A provisional RESULT kind, seeded from the body's
+  // own shape: a definition whose arm is plainly a
+  // sequence — a wide construct or product, an open
+  // slice, a sequence parameter returned whole — is
+  // provisionally a sequence, and so is one whose arm
+  // is a bare call into a definition already seeded
+  // that way (evidence propagates to a fixpoint). A
+  // recursive call meets its own seed from the first
+  // round on, so a cycle of definitions returning a
+  // sequence through one another resolves without an
+  // identity wrapper faking the kind. The seed is only
+  // a starting point: Phase A still has to derive it,
+  // and Phase B still prunes a definition whose check
+  // fails against the settled table.
+  const seqEvidence = new Map<string, boolean>();
+  {
+    const armsOf = (tree: Tree): Tree[] => {
+      const out: Tree[] = [];
+      const walk = (b: Tree | BlockBody): void => {
+        if (b.type === "block") {
+          for (const r of b.rows) walk(r.type === "branch" ? r.value : r.tree);
+        } else out.push(b);
+      };
+      walk(tree.type === "lambda" ? tree.body : tree);
+      return out;
+    };
+    const syntacticSeq = (t: Tree, seqParams: ReadonlySet<string>): boolean => {
+      switch (t.type) {
+        case "construct":
+        case "product":
+          return t.items.length >= 2;
+        case "bracket":
+          return (
+            (t.inner.type === "construct" || t.inner.type === "product") &&
+            t.inner.items.length >= 2
+          );
+        case "marked":
+          return t.marks.includes("_~");
+        case "infix":
+          return t.op === "'" && t.right.type === "marked";
+        case "name":
+          return seqParams.has(t.text);
+        default:
+          return false;
+      }
+    };
+    const bareTarget = (t: Tree): string | undefined => {
+      if (t.type === "name") return t.text;
+      if (t.type === "apply") {
+        const { head } = spine(t);
+        return head.type === "name" ? head.text : undefined;
+      }
+      return undefined;
+    };
+    const seqParamsOf = (tree: Tree): ReadonlySet<string> => {
+      if (tree.type !== "lambda") return new Set();
+      const shape = defShape(tree);
+      const seatRows = seatListOf(shape);
+      const names =
+        shape.params ??
+        (seatRows !== undefined ? seatRows.flatMap((r) => seatNames(r)) : []);
+      const prov = provKinds(tree.body as Tree, names);
+      return new Set(names.filter((n) => prov.get(n) === "seq"));
+    };
+    for (const en of entries) {
+      const sp = seqParamsOf(en.tree);
+      seqEvidence.set(en.name, armsOf(en.tree).some((a) => syntacticSeq(a, sp)));
+    }
+    for (let changed = true; changed; ) {
+      changed = false;
+      for (const en of entries) {
+        if (seqEvidence.get(en.name) === true) continue;
+        const hit = armsOf(en.tree).some((a) => {
+          const target = bareTarget(a);
+          return target !== undefined && seqEvidence.get(target) === true;
+        });
+        if (hit) {
+          seqEvidence.set(en.name, true);
+          changed = true;
+        }
+      }
+    }
+  }
   let infos = new Map<string, DefInfo>();
   for (const en of entries) {
     if (synNames.has(en.name)) {
@@ -3608,7 +3857,7 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
       infos.set(en.name, {
         kind: "fn",
         arity: seatRows.length,
-        result: { kind: "int" },
+        result: seqEvidence.get(en.name) === true ? { kind: "seq" } : { kind: "int" },
         params: seatRows.map((r) => (r.type === "bracket" ? "seq" : (prov.get(r.name) as ParamKind))),
         ...(shape.rows !== undefined
           ? { defaults: seatRows.map((r) => (r.type === "name" ? r.default : undefined)) }
@@ -3620,7 +3869,7 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
       infos.set(en.name, {
         kind: "fn",
         arity: shape.params.length,
-        result: { kind: "int" },
+        result: seqEvidence.get(en.name) === true ? { kind: "seq" } : { kind: "int" },
         params: shape.params.map((p) => prov.get(p) as ParamKind),
       });
     } else infos.set(en.name, { kind: "int", neverVoid: false });
@@ -3665,6 +3914,70 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
   const fnNames = [...compiled.map((d) => d.name), ...anonLive, ...synLive, ...inputSigs.map(([n]) => n)];
   const index = new Map(fnNames.map((n, i) => [n, i] as const));
   const treeOf = new Map(entries.map((en) => [en.name, en.tree] as const));
+  const rawIndex = new Map(fnNames.map((n, i) => [n, i + fnNames.length] as const));
+  // Which definitions can never answer `!_`: start
+  // from every compiled name (and every input, whose
+  // header states it present) and disqualify any
+  // whose body can answer `!_` under the current set,
+  // to a fixpoint. The property is coinductive — a
+  // recursive definition stands as long as every arm
+  // stands — so the greatest fixpoint is the honest
+  // one, and treeMayVoid is conservative at every
+  // step, so a name leaves the set on any doubt. A
+  // closure definition's value is a record, present
+  // as it stands, and is never disqualified.
+  const neverVoid = new Set<string>();
+  {
+    const veOf = new Map<string, VoidEnv>();
+    for (const en of entries) {
+      const info = infos.get(en.name);
+      if (info === undefined) continue;
+      const shape = defShape(en.tree);
+      const seatRows = seatListOf(shape);
+      const paramNames = synNames.has(en.name)
+        ? Array.from({ length: info.kind === "fn" ? info.arity : 0 }, (_, i) => `#${i}`)
+        : info.kind === "fn" && seatRows !== undefined
+          ? seatRows.map((r, i) => (r.type === "name" ? r.name : `#${i}`))
+          : (shape.params ?? []);
+      const paramKinds = new Map<string, ParamKind>(
+        info.kind === "fn"
+          ? paramNames.map((p, i) => [p, info.params[i] ?? "int"] as const)
+          : [],
+      );
+      const paramSet = new Set(paramNames);
+      if (info.kind === "fn" && info.patterns !== undefined) {
+        const bound = new Set<string>();
+        for (const pat of info.patterns) {
+          if (pat !== undefined) patternNames(pat, bound);
+        }
+        for (const b of bound) {
+          paramSet.add(b);
+          if (!paramKinds.has(b)) paramKinds.set(b, "seq");
+        }
+      }
+      veOf.set(en.name, {
+        params: paramSet,
+        cenv: { params: paramKinds, infos, anon, syn },
+        neverVoid,
+      });
+    }
+    for (const en of entries) if (infos.has(en.name)) neverVoid.add(en.name);
+    for (const [name] of inputSigs) neverVoid.add(name);
+    for (let changed = true; changed; ) {
+      changed = false;
+      for (const name of [...neverVoid]) {
+        const ve = veOf.get(name);
+        if (ve === undefined) continue; // an input: stated present
+        if (infos.get(name)?.kind === "closure") continue; // a record is present
+        const tree = treeOf.get(name) as Tree;
+        const body = tree.type === "lambda" ? tree.body : tree;
+        if (treeMayVoid(body, ve)) {
+          neverVoid.delete(name);
+          changed = true;
+        }
+      }
+    }
+  }
   const arities: Record<string, number> = {};
   const closures: string[] = [];
   const sequences: string[] = [];
@@ -3767,17 +4080,18 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
       ]),
     ]),
   );
+  // Every definition is emitted twice — a wrapper
+  // and its raw twin, at the same type (see rawIndex).
+  const typeIdxOf = (n: string): number[] => {
+    const info = infos.get(n) as DefInfo;
+    if (info.kind === "fn" && isDefaulted(n)) {
+      return uleb(pairTypes.get(info.arity) as number);
+    }
+    return uleb(info.kind === "fn" ? info.arity : 0);
+  };
   const funcs = section(
     3,
-    vec(
-      fnNames.map((n) => {
-        const info = infos.get(n) as DefInfo;
-        if (info.kind === "fn" && isDefaulted(n)) {
-          return uleb(pairTypes.get(info.arity) as number);
-        }
-        return uleb(info.kind === "fn" ? info.arity : 0);
-      }),
-    ),
+    vec([...fnNames.map(typeIdxOf), ...fnNames.map(typeIdxOf)]),
   );
   const table = section(4, vec([[0x70, 0x00, ...uleb(fnNames.length)]])); // funcref table
   const memory = section(5, vec([[0x00, 0x01]])); // one page: statics, heap, delay stack, scratch
@@ -3824,174 +4138,192 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
     9,
     vec([[0x00, 0x41, 0x00, 0x0b, ...vec(fnNames.map((_, i) => uleb(i)))]]),
   );
+  const built = fnNames.map((name): { wrapper: number[]; raw: number[] } => {
+    const inputCell = inputCells.get(name);
+    if (inputCell !== undefined) {
+      // An input: the value the host handed in
+      // through the cell — a number or a character
+      // itself, or a sequence record's address.
+      // The name is always present. The raw twin is
+      // the same leaf.
+      const body = [0x00, 0x41, ...sleb(BigInt(inputCell)), 0x29, 0x03, 0x00, 0x41, 0x01, 0x0b];
+      const framed = [...uleb(body.length), ...body];
+      return { wrapper: framed, raw: framed };
+    }
+    const tree = treeOf.get(name) as Tree;
+    const info = infos.get(name) as DefInfo;
+    const shape = defShape(tree);
+    const seatRows = seatListOf(shape);
+    const paramNames = synNames.has(name)
+      ? Array.from({ length: info.kind === "fn" ? info.arity : 0 }, (_, i) => `#${i}`)
+      : info.kind === "fn" && seatRows !== undefined
+        ? seatRows.map((r, i) => (r.type === "name" ? r.name : `#${i}`))
+        : (shape.params ?? []);
+    // A defaulted function's WASM arguments are
+    // (value, flag) pairs: value locals are even,
+    // flag locals odd.
+    const defaulted =
+      info.kind === "fn" && info.defaults?.some((d) => d !== undefined) === true;
+    const params = new Map(
+      paramNames.map((p, i) => [p, defaulted ? 2 * i : i] as const),
+    );
+    const paramFlags = new Map(
+      defaulted ? paramNames.map((p, i) => [p, 2 * i + 1] as const) : [],
+    );
+    const paramCount = defaulted ? 2 * paramNames.length : paramNames.length;
+    const paramKinds = new Map<string, ParamKind>(
+      info.kind === "fn"
+        ? paramNames.map((p, i) => [p, info.params[i] ?? "int"] as const)
+        : [],
+    );
+    // A pattern seat's bound names are not WASM
+    // parameters — the prologue projects them into
+    // locals of their own — but a kind question in
+    // the body can still name them (a bare row asks
+    // whether an element flows into the row).
+    // Answer with the kinds the checker derived:
+    // a spread name is the rest of a sequence; the
+    // others follow the body's own reading.
+    if (info.kind === "fn" && info.patterns !== undefined && tree.type === "lambda") {
+      const bound = new Set<string>();
+      const spreads = new Set<string>();
+      for (const pat of info.patterns) {
+        if (pat === undefined) continue;
+        patternNames(pat, bound);
+        collectSpreads(pat, spreads);
+      }
+      const needs = scanParamNeeds(tree.body as Tree, [...bound], infos);
+      for (const p of bound) {
+        if (paramKinds.has(p)) continue;
+        const s = needs.get(p);
+        paramKinds.set(
+          p,
+          spreads.has(p) || s?.has("seq") === true
+            ? "seq"
+            : s?.has("closure") === true
+              ? "closure"
+              : "int",
+        );
+      }
+    }
+    const makeEmit = (): FnEmit => ({
+      out: [],
+      locals: [],
+      params,
+      paramKinds,
+      index,
+      rawIndex,
+      neverVoid,
+      infos,
+      anon,
+      syn,
+      scratch,
+      scratch2,
+      aritiesPresent,
+      patternLocals: new Map(),
+      paramFlags,
+      paramCount,
+      defaultedIndices,
+      pairTypes,
+    });
+    // Local declarations: runs of equal types.
+    const frame = (e: FnEmit): number[] => {
+      const groups: number[] = [];
+      for (const t of e.locals) {
+        if (groups.length >= 2 && groups[groups.length - 1] === (t === "i64" ? 0x7e : 0x7f)) {
+          groups[groups.length - 2] = (groups[groups.length - 2] as number) + 1;
+        } else groups.push(1, t === "i64" ? 0x7e : 0x7f);
+      }
+      const body = [...uleb(groups.length / 2), ...groups, ...e.out, 0x0b];
+      return [...uleb(body.length), ...body];
+    };
+    // The raw twin: the body itself, emitted with
+    // tail calls at its verbatim positions. It does
+    // no boundary bookkeeping — the wrapper that
+    // entered the chain owns the segment.
+    const re = makeEmit();
+    if (info.kind === "closure" && info.den !== undefined) {
+      const capTemps = emitArgs(re, info.den.caps);
+      buildRecord(re, info.den, capTemps.map((t) => t.v), info.addressed ? 1 : 0);
+    } else if (synNames.has(name)) {
+      emitComposeChain(re, tree as Extract<Tree, { type: "compose" }>, info.kind === "fn" ? info.arity : 0, true);
+    } else {
+      if (info.kind === "fn" && info.patterns !== undefined) {
+        info.patterns.forEach((pat, i) => {
+          if (pat !== undefined) emitPatternPrologue(re, pat, defaulted ? 2 * i : i);
+        });
+      }
+      if (defaulted && info.kind === "fn" && info.defaults !== undefined) {
+        emitDefaultsPrologue(re, paramNames, info.defaults);
+      }
+      const bodyTree = tree.type === "lambda" ? tree.body : tree;
+      if (bodyTree.type === "block") emitBlock(re, bodyTree, true);
+      else emit(re, bodyTree, true);
+    }
+    const raw = frame(re);
+    // The wrapper: the definition boundary. An
+    // evaluation that starts here (call depth 0)
+    // owns a delay-stack segment. Nested calls share
+    // the segment and copy nothing; when the
+    // outermost call ends, its result is snapshotted
+    // into the heap — the deep copy a definition
+    // takes of its object — and the segment is
+    // reclaimed. A shape the snapshot cannot
+    // traverse leaves the segment standing instead.
+    // The wrapper forwards its arguments to the raw
+    // twin and runs the boundary around its answer.
+    const e = makeEmit();
+    const shapeEnv = checkEnvOf(e);
+    const resultShape: CheckOk =
+      info.kind === "fn"
+        ? info.result
+        : info.kind === "closure"
+          ? { kind: "closure", ...(info.den !== undefined ? { den: info.den } : {}) }
+          : info.kind === "seq"
+            ? { kind: "seq", ...(info.elem !== undefined ? { elem: info.elem } : {}) }
+            : info.kind === "struct"
+              ? { kind: "struct", fields: info.fields }
+              : info.kind === "addr"
+                ? { kind: "addr", width: info.width }
+                : info.kind === "char"
+                  ? { kind: "char" }
+                  : { kind: "int" };
+    const shaped = fullyShaped(resultShape, shapeEnv);
+    const base = allocLocal(e, "i32");
+    const resV = allocLocal(e, "i64");
+    const resF = allocLocal(e, "i32");
+    const segLo = allocLocal(e, "i32");
+    e.out.push(0x23, 0x02, 0x45, 0x04, 0x40, 0x23, 0x01, 0x21, ...uleb(base), 0x0b); // if $depth == 0 { base = $dsp }
+    e.out.push(0x23, 0x02, 0x41, 0x01, 0x6a, 0x24, 0x02); // $depth++
+    e.out.push(0x02, 0x00); // block (type 0: () -> (i64, i32))
+    for (let i = 0; i < paramCount; i++) e.out.push(0x20, ...uleb(i)); // the arguments, as they arrived
+    e.out.push(0x10, ...uleb(rawIndex.get(name) as number)); // call the raw twin
+    e.out.push(0x0b); // end the body block
+    // Spill the result pair, balance the depth,
+    // and at the boundary snapshot and reclaim.
+    e.out.push(0x21, ...uleb(resF), 0x21, ...uleb(resV));
+    e.out.push(0x23, 0x02, 0x41, 0x01, 0x6b, 0x24, 0x02); // $depth--
+    e.out.push(0x23, 0x02, 0x45, 0x04, 0x40); // if $depth == 0
+    if (shaped) {
+      e.out.push(0x20, ...uleb(resF), 0x04, 0x40); // if the result is present
+      e.out.push(0x23, 0x01, 0x21, ...uleb(segLo)); // segLo = $dsp
+      const copied = emitCopyValue(e, resultShape, resV, { base, segLo }, shapeEnv);
+      e.out.push(0x20, ...uleb(copied), 0x21, ...uleb(resV));
+      e.out.push(0x0b); // end if present
+      e.out.push(0x20, ...uleb(base), 0x24, 0x01); // $dsp = base: the segment is reclaimed
+    } else {
+      e.out.push(0x20, ...uleb(resF), 0x45, 0x04, 0x40); // if the result is !_
+      e.out.push(0x20, ...uleb(base), 0x24, 0x01); // $dsp = base
+      e.out.push(0x0b);
+    }
+    e.out.push(0x0b); // end if $depth == 0
+    e.out.push(0x20, ...uleb(resV), 0x20, ...uleb(resF)); // the result pair
+    const wrapper = frame(e);
+    return { wrapper, raw };
+  });
   const codes = section(
     10,
-    vec(
-      fnNames.map((name) => {
-        const inputCell = inputCells.get(name);
-        if (inputCell !== undefined) {
-          // An input: the value the host handed in
-          // through the cell — a number or a character
-          // itself, or a sequence record's address.
-          // The name is always present.
-          const body = [0x00, 0x41, ...sleb(BigInt(inputCell)), 0x29, 0x03, 0x00, 0x41, 0x01, 0x0b];
-          return [...uleb(body.length), ...body];
-        }
-        const tree = treeOf.get(name) as Tree;
-        const info = infos.get(name) as DefInfo;
-        const shape = defShape(tree);
-        const seatRows = seatListOf(shape);
-        const paramNames = synNames.has(name)
-          ? Array.from({ length: info.kind === "fn" ? info.arity : 0 }, (_, i) => `#${i}`)
-          : info.kind === "fn" && seatRows !== undefined
-            ? seatRows.map((r, i) => (r.type === "name" ? r.name : `#${i}`))
-            : (shape.params ?? []);
-        // A defaulted function's WASM arguments are
-        // (value, flag) pairs: value locals are even,
-        // flag locals odd.
-        const defaulted =
-          info.kind === "fn" && info.defaults?.some((d) => d !== undefined) === true;
-        const params = new Map(
-          paramNames.map((p, i) => [p, defaulted ? 2 * i : i] as const),
-        );
-        const paramFlags = new Map(
-          defaulted ? paramNames.map((p, i) => [p, 2 * i + 1] as const) : [],
-        );
-        const paramCount = defaulted ? 2 * paramNames.length : paramNames.length;
-        const paramKinds = new Map<string, ParamKind>(
-          info.kind === "fn"
-            ? paramNames.map((p, i) => [p, info.params[i] ?? "int"] as const)
-            : [],
-        );
-        // A pattern seat's bound names are not WASM
-        // parameters — the prologue projects them into
-        // locals of their own — but a kind question in
-        // the body can still name them (a bare row asks
-        // whether an element flows into the row).
-        // Answer with the kinds the checker derived:
-        // a spread name is the rest of a sequence; the
-        // others follow the body's own reading.
-        if (info.kind === "fn" && info.patterns !== undefined && tree.type === "lambda") {
-          const bound = new Set<string>();
-          const spreads = new Set<string>();
-          for (const pat of info.patterns) {
-            if (pat === undefined) continue;
-            patternNames(pat, bound);
-            collectSpreads(pat, spreads);
-          }
-          const needs = scanParamNeeds(tree.body as Tree, [...bound], infos);
-          for (const p of bound) {
-            if (paramKinds.has(p)) continue;
-            const s = needs.get(p);
-            paramKinds.set(
-              p,
-              spreads.has(p) || s?.has("seq") === true
-                ? "seq"
-                : s?.has("closure") === true
-                  ? "closure"
-                  : "int",
-            );
-          }
-        }
-        const e: FnEmit = {
-          out: [],
-          locals: [],
-          params,
-          paramKinds,
-          index,
-          infos,
-          anon,
-          syn,
-          scratch,
-          scratch2,
-          aritiesPresent,
-          patternLocals: new Map(),
-          paramFlags,
-          paramCount,
-          defaultedIndices,
-          pairTypes,
-        };
-        // The definition boundary: an evaluation that
-        // starts here (call depth 0) owns a delay-stack
-        // segment. Nested calls share the segment and
-        // copy nothing; when the outermost call ends,
-        // its result is snapshotted into the heap — the
-        // deep copy a definition takes of its object —
-        // and the segment is reclaimed. A shape the
-        // snapshot cannot traverse leaves the segment
-        // standing instead.
-        const shapeEnv = checkEnvOf(e);
-        const resultShape: CheckOk =
-          info.kind === "fn"
-            ? info.result
-            : info.kind === "closure"
-              ? { kind: "closure", ...(info.den !== undefined ? { den: info.den } : {}) }
-              : info.kind === "seq"
-                ? { kind: "seq", ...(info.elem !== undefined ? { elem: info.elem } : {}) }
-                : info.kind === "struct"
-                  ? { kind: "struct", fields: info.fields }
-                  : info.kind === "addr"
-                    ? { kind: "addr", width: info.width }
-                    : info.kind === "char"
-                      ? { kind: "char" }
-                      : { kind: "int" };
-        const shaped = fullyShaped(resultShape, shapeEnv);
-        const base = allocLocal(e, "i32");
-        const resV = allocLocal(e, "i64");
-        const resF = allocLocal(e, "i32");
-        const segLo = allocLocal(e, "i32");
-        e.out.push(0x23, 0x02, 0x45, 0x04, 0x40, 0x23, 0x01, 0x21, ...uleb(base), 0x0b); // if $depth == 0 { base = $dsp }
-        e.out.push(0x23, 0x02, 0x41, 0x01, 0x6a, 0x24, 0x02); // $depth++
-        e.out.push(0x02, 0x00); // block (type 0: () -> (i64, i32))
-        if (info.kind === "closure" && info.den !== undefined) {
-          const capTemps = emitArgs(e, info.den.caps);
-          buildRecord(e, info.den, capTemps.map((t) => t.v), info.addressed ? 1 : 0);
-        } else if (synNames.has(name)) {
-          emitComposeChain(e, tree as Extract<Tree, { type: "compose" }>, info.kind === "fn" ? info.arity : 0);
-        } else {
-          if (info.kind === "fn" && info.patterns !== undefined) {
-            info.patterns.forEach((pat, i) => {
-              if (pat !== undefined) emitPatternPrologue(e, pat, defaulted ? 2 * i : i);
-            });
-          }
-          if (defaulted && info.kind === "fn" && info.defaults !== undefined) {
-            emitDefaultsPrologue(e, paramNames, info.defaults);
-          }
-          const bodyTree = tree.type === "lambda" ? tree.body : tree;
-          if (bodyTree.type === "block") emitBlock(e, bodyTree);
-          else emit(e, bodyTree);
-        }
-        e.out.push(0x0b); // end the body block
-        // Spill the result pair, balance the depth,
-        // and at the boundary snapshot and reclaim.
-        e.out.push(0x21, ...uleb(resF), 0x21, ...uleb(resV));
-        e.out.push(0x23, 0x02, 0x41, 0x01, 0x6b, 0x24, 0x02); // $depth--
-        e.out.push(0x23, 0x02, 0x45, 0x04, 0x40); // if $depth == 0
-        if (shaped) {
-          e.out.push(0x20, ...uleb(resF), 0x04, 0x40); // if the result is present
-          e.out.push(0x23, 0x01, 0x21, ...uleb(segLo)); // segLo = $dsp
-          const copied = emitCopyValue(e, resultShape, resV, { base, segLo }, shapeEnv);
-          e.out.push(0x20, ...uleb(copied), 0x21, ...uleb(resV));
-          e.out.push(0x0b); // end if present
-          e.out.push(0x20, ...uleb(base), 0x24, 0x01); // $dsp = base: the segment is reclaimed
-        } else {
-          e.out.push(0x20, ...uleb(resF), 0x45, 0x04, 0x40); // if the result is !_
-          e.out.push(0x20, ...uleb(base), 0x24, 0x01); // $dsp = base
-          e.out.push(0x0b);
-        }
-        e.out.push(0x0b); // end if $depth == 0
-        e.out.push(0x20, ...uleb(resV), 0x20, ...uleb(resF)); // the result pair
-        // Local declarations: runs of equal types.
-        const groups: number[] = [];
-        for (const t of e.locals) {
-          if (groups.length >= 2 && groups[groups.length - 1] === (t === "i64" ? 0x7e : 0x7f)) {
-            groups[groups.length - 2] = (groups[groups.length - 2] as number) + 1;
-          } else groups.push(1, t === "i64" ? 0x7e : 0x7f);
-        }
-        const body = [...uleb(groups.length / 2), ...groups, ...e.out, 0x0b];
-        return [...uleb(body.length), ...body];
-      }),
-    ),
+    vec([...built.map((b) => b.wrapper), ...built.map((b) => b.raw)]),
   );
   const wasm = new Uint8Array([
     0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, // magic, version

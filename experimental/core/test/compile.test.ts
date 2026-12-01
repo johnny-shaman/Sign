@@ -1207,3 +1207,72 @@ test("compiler sequences: a bare row splices sequence items in, a bracket keeps 
   assert.equal(byName("pair"), "5 6 7 8");
   assert.equal(byName("r3"), "1 2 [5 6]");
 });
+
+test("compiler tail calls: a default-row recursion runs a million deep in constant stack", () => {
+  const src = [
+    "down : n ?",
+    "\tn = 0 : 0",
+    "\tdown (n - 1)",
+    "r1 : down 1000000",
+  ].join("\n");
+  const { exports, skipped } = runWasm(src);
+  assert.deepEqual(skipped, []);
+  assert.equal(val((exports["r1"] as Exported)()), 0n);
+});
+
+test("compiler tail calls: a branch arm calling a never-void cycle is a tail call too", () => {
+  // hop2's branch arm calls skip2; the pair {hop2, skip2}
+  // can never answer !_ (the default is a literal, and
+  // every other answer is one of the pair's own calls),
+  // so the arm's !_ fall-through is provably dead and
+  // the call replaces the frame.
+  const src = [
+    "hop2 : n ?",
+    "\tn > 0 : skip2 n",
+    "\t7",
+    "skip2 : n ? hop2 (n - 1)",
+    "r2 : hop2 1000000",
+  ].join("\n");
+  const { exports, skipped } = runWasm(src);
+  assert.deepEqual(skipped, []);
+  assert.equal(val((exports["r2"] as Exported)()), 7n);
+});
+
+test("compiler tail calls: a branch arm whose call can answer !_ still falls through", () => {
+  // maybe can answer !_ (a get outside its sequence),
+  // so fall's arm keeps the plain call and the !_
+  // falls through to the default, as the value stage
+  // reads it.
+  const src = [
+    "maybe : n ?",
+    "\tn = 0 : [5] ' 9",
+    "fall : n ?",
+    "\tn > 0 : maybe 0",
+    "\t42",
+    "r3 : fall 1",
+    "r4 : maybe 0",
+  ].join("\n");
+  const { exports, skipped } = runWasm(src);
+  assert.deepEqual(skipped, []);
+  assert.equal(val((exports["r3"] as Exported)()), 42n);
+  assert.equal(val((exports["r4"] as Exported)()), undefined);
+});
+
+test("compiler kinds: a sequence returned through a bare-call cycle needs no identity wrapper", () => {
+  // go's only arm is a bare call; disp answers a
+  // sequence on one arm and go's own answer on the
+  // other. The provisional result kind is seeded from
+  // the body's shape and propagated through the bare
+  // calls, so the cycle derives as a sequence.
+  const src = [
+    "go : [~s] ? disp s",
+    "disp : [~s] ?",
+    "\t(s ' 0) = 0 : [9, 9]",
+    "\tgo (s ' 1~)",
+    "len2 : [~s] ? s ' 1",
+    "r : len2 (go [0, 7])",
+  ].join("\n");
+  const { exports, skipped } = runWasm(src);
+  assert.deepEqual(skipped, []);
+  assert.equal(val((exports["r"] as Exported)()), 9n);
+});

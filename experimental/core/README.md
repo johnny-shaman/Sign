@@ -737,6 +737,36 @@ heap starts over them and only grows away. A host
 laying a sequence record for an input must likewise
 place it clear of the heap's reach — high in grown
 memory, as the self-host harness does.
+Tail calls: every definition is emitted twice — a
+wrapper, which owns the definition boundary (the
+call-depth bookkeeping and the snapshot above),
+and a raw twin holding the body itself. A call
+whose pair flows verbatim to the function's own
+return — at a body root, or at a block's trailing
+default row — replaces the current raw frame with
+the callee's raw twin (`return_call`), so a chain
+of such calls runs in constant stack under the one
+outermost wrapper; a million-deep tail recursion
+is a test, not a hope. A branch arm's value is
+verbatim only when it can never answer `!_` (a
+`!_` there falls through to the next arm), so arm
+calls tail only for definitions proven never to
+answer `!_`: a greatest fixpoint over the settled
+table, conservative at every step — a parameter
+can be `!_`, a get can miss, an application is
+read as the call it makes. A force whose arguments
+include a `!_` still answers the void pair without
+calling, tail position or not. Two kind
+mechanisms feed this: the provisional result kind
+is seeded from the body's own shape (a wide
+construct, an open slice, a sequence parameter
+returned whole) and propagated through bare calls,
+so a cycle of definitions returning a sequence
+through one another — the self-host lexer's shape —
+derives its kind with no identity wrapper faking
+it; the seed is a starting point only, still
+derived by the rounds and still pruned by the
+settling pass when the check fails.
 
 ## Self-hosting (`selfhost/compiler.sn`)
 
