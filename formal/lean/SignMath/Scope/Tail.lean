@@ -9,7 +9,7 @@ while を置く。`!_` は `Option` の `none`。
   数・取り出した数・積んだ枠の数・取り出した枠の数の4つに1ずつ数える。
 - 末尾の呼び出しに入る1歩 `TailEnter st m` は、枠を積む1歩（`enter`）のうち、積みのいちばん上が
   呼ぶ側の枠である物（`m.PushesFrame ∧ TopFrame st.stk`）。
-- 1歩 `StepT` は2本。`keep` は `Step` の1歩のうち `TailEnter` でない物で、28 本の規則をそのまま
+- 1歩 `StepT` は2本。`keep` は `Step` の1歩のうち `TailEnter` でない物で、32 本の規則をそのまま
   持つ。`swap` は、`enter` と同じ前提（`p.Admits` と、席が余り無く置けること）で、上の枠を呼ばれた
   側の枠に替え、その本体に入る。席が置けない時の `short` は `keep` に残る（枠を積む1歩は `enter`
   だけ、`frame_push_enters`）。
@@ -22,19 +22,27 @@ while を置く。`!_` は `Option` の `none`。
 - 印 root の不変 `St.RootInv`（`TopKont`・`Place.KontTop`・`Kont.KontTop`・`RootKonts`）。
 - 自分を末尾で呼ぶ関数 `TailSelf`（式 `TailE`・本体 `TailB`）と、回っている間の形 `TailInv`（継ぎ
   `TailK`・積み `TailStk`）。
-- 呼び出しの無い式の値 `Expr.cfVal`（式の字面から読む関数）。
+- 呼び出しの無い式（`Expr.CallFree`。呼び出しと後置 `~` の無い式）の値 `Expr.cfVal`（式の字面から
+  読む関数）。
 - 次の枠 `nextSeat ps w : Option (Option (Frame V n))`。値に並びがあるか、席の後ろに余りが出れば
-  `none`（大きい歩みにも規則が無い所。`stuck_seq`・`stuck_rest`）。席が置けなければ `some none`。
-  置ければ `some (some 枠)`。並びかどうかは `Bool` の関数と `if` で見る。
+  `none`。席が置けなければ `some none`。置ければ `some (some 枠)`。並びかどうかは `Bool` の関数と
+  `if` で見る。
+- 席の並びを最後の実引数に置いた呼び出しの形を見る `Bool` の関数 `seqLastB ps x us`：仮引数が裸の口
+  だけで、呼び出しの無い実引数 `us` を周の枠 `x` で読んだ最初の並びの値が、最後の実引数の席の値で、
+  長さの約束を満たし、前の値から `!_` を除いて数えた残りの口が2つ以上なら `true`（`seqLastGo`）。
 - while `WhileR test upd`：`test x = some o` なら `o` で抜け（`exit`）、`upd x = some none` なら
   `!_` で抜け（`void`）、`upd x = some (some x')` なら `x'` で回る（`next`）。抜けずに回った枠の
   軌道 `Rounds`。
 - 末尾の自分の呼び出しで回る本体の2つの形 `WhileForm`：1行 `g | f us` と、腕1つ `c : x` と既定の行
   `f us`。`g`・`c`・`x`・`us` に呼び出しは無く、席の条件は置かない。while の次の状態は
-  `whileNext P f us x := nextSeat (P f).params (us.map (·.cfVal x))`。
+  `whileNext P f us x`。周の枠 `x` で `seqLastB` が `true` なら `some none`、ほかは
+  `nextSeat (P f).params (us.map (·.cfVal x))`。
 
 模型の範囲：
 - Stack の機械の上に立ち、木に無い物は機械にも無い。
+- 問1 の繋ぎ・後置 `~`・席の並びを最後の実引数に置いた呼び出しの規則の出どころと、長さの約束が立つ
+  範囲と、規則を置かない所は、`Core.lean` の頭書きにある。替える機械は、それらを写した `Stack.lean`
+  の1歩（`argCat`・`argSeqLast`・`tildeIn`・`tildeOut`）を `keep` にそのまま持つ。
 - 末尾の呼び出しは、積みの上の枠を替える1歩で回す（問い「「while に畳んでも、積んだ分だけ取り
   出すを破らない」を N.5 の定理に起こしていい？」に U〔答え〕[2026-11-29 06:42:59 c05aba40]
   「起こす」）。
@@ -55,8 +63,8 @@ while を置く。`!_` は `Option` の `none`。
 - 模型の式には、`,`・`;`・並置の合成・括り・id の節が無い。だから V10 の返す所のうち、`,`・`;`
   の辺、`(f x)`、`_ (f x)`、`f x _` は、模型では名指せない。模型には関数の値も無い
   （`bare_fn_void`）ので、V10 の「`|` の左が丸ごとの関数でも」の行の答えは、模型の外にある。
-- 腕の値と既定の行が末尾であることは、`Stack.lean` と同じく、11-19 の枝の決め（問い
-  「枝にも「潰すのは境目だけ」を当てる？」に U〔答え〕[2026-11-19 22:28:23 00bff48a]
+- 腕の値と既定の行が末尾であることは、`Stack.lean` と同じく、11-19 の枝の決め（問いと選択肢の文が
+  主の Claude の物の問い「枝にも「潰すのは境目だけ」を当てる？」に U〔答え〕[2026-11-19 22:28:23 00bff48a]
   「枝にも当てる」）の側に立つ。仕様の V8 は鎖の読みで、最後でない枝の値を末尾でないとする。仕様の
   V10 の上限の値の節は、`tv`（`tv : n ?` ⏎ `⇥n > 0 : tv (n - 1)` ⏎ `⇥0`）を最後でない枝の再帰に
   挙げ、上限 10,000 で約 5000 段とする。模型では `tv` は `TailSelf` で、枠1つで回る（例の
@@ -68,10 +76,16 @@ while を置く。`!_` は `Option` の `none`。
 - 1行の形 `g | f us` では、末尾の呼び出しは `|` の右にある。そこに置いた、既定値の口だけが開いた
   呼び出しを埋めるのは、`Stack.lean` が決まっていないと名指した所の、模型の側（`seat`）。腕の形では、
   末尾の呼び出しは既定の行にある。
-- 末尾の実引数のせいで `!_` で抜けるのは、周の枠で `test` が `none` で、次の席が置けない時（値に
-  並びが無く、`seat` が `none`）。`!_` を除いた値の数が裸の口の数より少なければ、そうなる
-  （`seat_none_of_few`。十分条件で、口のある関数は、実引数を1つも受けなければ（既定値の口だけでも）
-  置けない。R107、`seat psD [] = none`）。腕の形では、腕の値が `!_` の時も `exit` で `!_` になる。
+- 末尾の実引数のせいで `!_` で抜けるのは、周の枠で `test` が `none` で、次の状態が `some none` の
+  時。それは2つ。
+  - 末尾の呼び出しが、席の並びを最後の実引数に置いた形の時（`seqLastB`。Core の
+    `Eval.callSeqLast`）。周の枠の席の並びは、前置 `~` で1項にして渡した器（`pa ~vs` の a）で、どう
+    来たかは模型の外（例の `clFr`）。枠が席の並びの出どころを持たないことで同じ規則が当たる形の名指しは、
+    `Core.lean` の頭書きにある。
+  - 次の席が置けない時（値に並びが無く、`seat` が `none`）。`!_` を除いた値の数が裸の口の数より
+    少なければ、そうなる（`seat_none_of_few`。十分条件で、口のある関数は、実引数を1つも受けなければ
+    （既定値の口だけでも）置けない。R107、`seat psD [] = none`）。
+- 腕の形では、腕の値が `!_` の時も `exit` で `!_` になる。
 - 入れない物：止まる・止まらないの下限（燃料・Rice）・打ち切り（V10 の深さと量）・アイドルと同じ
   実引数の輪（V12 のまだ）・末尾でない再帰の深さ・M 節・トランポリンの形・相互再帰と `@$f` で
   自分を呼ぶ形の while・参照の口と呼ぶ側の置き場・何本もの積み（chunkStack）・機械から導出を作る
@@ -114,10 +128,11 @@ while を置く。`!_` は `Option` の `none`。
 - 決定性：1歩は1つに決まり（`stepT_det`）、同じ状態から始めたどの2つの走りも、片方がもう片方を
   延ばした物（`runT_prefix`）。
 - N.5(b)（大きい歩みの導出から）：導出のある式は、印が求める物を満たせば、どの積みの上からでも、
-  大きい歩みの答えを持って `ReturnsT` で呼ぶ側へ戻る（`eval_runT_at`・`evalArgs_runT`・
-  `evalB_runT`・`evalArms_runT`。系に `eval_runT`・`eval_runT_frame`・`body_returnsT`・
-  `eval_runT_nil`）。空の積みで走らせると、積みの機械と同じ答えで空の積みへ戻り、空の積みへ答えを
-  持って戻るどの走りの答えもそれ（`same_answer`）。
+  大きい歩みの答えを持って `ReturnsT` で呼ぶ側へ戻る（`eval_runT_at`・`evalArgs_runT_on`・
+  `evalB_runT`・`evalArms_runT`。系に `evalArgs_runT`・`eval_runT`・`eval_runT_frame`・`body_returnsT`・
+  `eval_runT_nil`）。実引数の並びの走りは、後ろに残りの実引数があっても同じ（`evalArgs_runT_on`）。
+  空の積みで走らせると、積みの機械と同じ答えで空の積みへ戻り、空の積みへ答えを持って戻るどの走りの
+  答えもそれ（`same_answer`）。
   - 釣り合い：替える1歩を1と1に数えるのは定義で、釣り合いは作り（`runT_length` と、始めと終わりの
     積み）から出る。導出が足すのは、走りが着くことと、その答えが大きい歩みの答えであること。
     中身で示すのは、替えても答えが変わらないこと（`same_answer`）と、回っている間は積みの枠の数が
@@ -135,17 +150,22 @@ while を置く。`!_` は `Option` の `none`。
   積みの枠の数は `s` の分より1つ多い（`tailStk_frames`・`tail_one_frame`）。止まらない走り
   （`lp 0`）にもそのまま当たる。
 - N.5(d)：呼び出しの無い式の答えは、その字面から読んだ値（`cfVal_eval`）で、呼び出しの無い実引数の
-  導出の値の並びは `us.map (·.cfVal fr)`（`evalArgs_cfVal`）。`WhileForm` の関数は、自分を末尾で
-  呼ぶだけで回る（`whileForm_tailSelf`）。`WhileForm` の本体では、周の枠の上の本体の答えを1度潰した
-  物と、その枠から始めた while の答えが等しい（`body_while`・`while_body`）。呼び出しの答えは、
+  導出の値の並びは `us.map (·.cfVal fr)`（`evalArgs_cfVal`）。呼び出しの無い実引数 `us` では、周の枠
+  `x` の `seqLastB` が `true` なのは、`f us` が `x` で席の並びを最後の実引数に置いた形（`SeqLast`）の
+  時だけ（`seqLastB_iff`）。その時、`f us` の答えは `!_`（`seqLast_eval`）で、while の次の状態は
+  `some none`（`whileNext_seqLast`）。`WhileForm` の関数は、自分を末尾で呼ぶだけで回る
+  （`whileForm_tailSelf`）。`WhileForm` の本体では、周の枠の上の本体の答えを1度潰した物と、その枠から
+  始めた while の答えが等しい（`body_while`・`while_body`）。呼び出しの答えは、
   `seat` で置いた枠を初めの状態にし、末尾の実引数の値から置いた枠を次の状態にして、`test` で抜ける
-  while の答え。初めの席が置けなければ `!_`（`call_while`。仮定は `WhileForm` だけ）。while の答えは、
+  while の答え。初めの席が置けなければ `!_`、初めの呼び出しが席の並びを最後の実引数に置いた形
+  （`SeqLast`）なら `!_`（`call_while`。仮定は `WhileForm` だけ）。while の答えは、
   替える機械が本体を `f` の枠と `s` の真上で走らせて `s` へ渡す答えで、取り出した数と取り出した枠の
   数は、積んだ数と積んだ枠の数より1つ多い（`while_runT`）。
 - N.4(d)：軌道の各点に、替える機械は同じ積みの上の本体の入口として、数えの釣り合った走りで
   着く（`round_runT`・`rounds_runT`）。
-- N.5(e)：周の枠で `test` が `none` で（末尾の呼び出しへ進む時）、末尾の実引数の値から次の席が置け
-  なければ、while は次の周の本体に入らずに `!_` で抜ける（`while_void`）。`!_` を除いた値の数が裸の
+- N.5(e)：周の枠で `test` が `none` で（末尾の呼び出しへ進む時）、次の状態が `some none` なら
+  （末尾の呼び出しが席の並びを最後の実引数に置いた形か、末尾の実引数の値に並びが無く次の席が置けない
+  時）、while は次の周の本体に入らずに `!_` で抜ける（`while_void`）。`!_` を除いた値の数が裸の
   口の数より少なければ、席は置けない（`seat_none_of_few`。十分条件）。裸の口だけの関数で、値の数が口
   の数以下で、どれかが `!_` なら、席は置けない（`bare_void_seat`）。裸の口だけの関数で、末尾の実引数
   が口の数以下で、周の枠で `test` が `none` で、末尾の実引数の値が並びでなく、どれかが `!_` なら、
@@ -174,6 +194,13 @@ while を置く。`!_` は `Option` の `none`。
   - `tv 3` は 0 で、替える機械でも 0 を持って空の積みへ戻る。`tv` は `TailSelf` で、席の値が 3 の
     本体の入口から、`tv` の枠1つの積みのまま、替える1歩で席の値が 2 の本体の入口に着く。どの本体の
     入口でも積みは `tv` の枠1つで、空の積みへ戻るまで、積みの枠は1つ。
+  - `add (pp 3)` と `add (pp 3)~` は、替える機械でも 6 を持って空の積みへ戻る。枠 `frS` の `add a` は、
+    1歩 `argSeqLast` で `!_` を持って空の積みへ戻る。
+  - `cl`（`cl : a b c ? (a < 0 & 0) | cl (a - 1) c`、裸の口3つ）の、席 c に並び `2 3` を持つ周の枠
+    `clFr` では、末尾の `cl (a - 1) c` は席の並びを最後の実引数に置いた形で（`seqLastB`。前の値は1つで、
+    残りの口は2つ）、その答えは `!_`。while は `!_` で抜け、替える機械も本体から `!_` を持って空の
+    積みへ戻る。c が 5 の周の枠では、末尾の実引数の値が2つで席が置けず、次の状態も `some none`。a が
+    -1 の周の枠では、while は 0 で抜ける。
 -/
 
 namespace SignMath.Scope
@@ -228,7 +255,7 @@ def TopFrame {V : Type} : List (Ent V) → Prop
 def TailEnter {V : Type} (st : St V) (m : Move V) : Prop := m.PushesFrame ∧ TopFrame st.stk
 
 /-- 定義 N.5(b)：替える機械の1歩（2本）。
-- `keep`：`Step` の1歩のうち、末尾の呼び出しに入る1歩（`TailEnter`）でない物。28 本の
+- `keep`：`Step` の1歩のうち、末尾の呼び出しに入る1歩（`TailEnter`）でない物。32 本の
   規則をそのまま持つ。
 - `swap`：`enter` と同じ前提（`p.Admits` と、席が余り無く置けること）で、積みの上の枠 `frame g gfr`
   を呼ばれた側の枠に替え、その本体に入る。
@@ -290,10 +317,11 @@ def Place.KontTop {V : Type} : Place → List (Ent V) → Prop
   | .eval, _ => True
   | .root, s => TopKont s
 
-/-- 継ぎが、その下の積みに求める物。実引数・`@` の先・`|` の左の継ぎは、持っている印の求める物を
+/-- 継ぎが、その下の積みに求める物。実引数・後置 `~`・`@` の先・`|` の左の継ぎは、持っている印の求める物を
 求める。ほかの継ぎは何も求めない。 -/
 def Kont.KontTop {V : Type} {k : Nat} : Kont V k → List (Ent V) → Prop
-  | .arg p _ _ _, l => p.KontTop l
+  | .arg p _ _ _ _, l => p.KontTop l
+  | .tilde p, l => p.KontTop l
   | .callAt p _, l => p.KontTop l
   | .orR p _, l => p.KontTop l
   | _, _ => True
@@ -1070,20 +1098,53 @@ theorem eval_runT_at {V : Type} {P : Prog V} :
   | _, _, _, _, .addrOf _ => fun _ _ s =>
     returnsT_of_ret (balT_stay (over_self s) Step.addrOf (balT_refl (over_self s)))
   | _, _, _, _, .call ha hs hb => by
-    have ihA := evalArgs_runT ha
+    have ihA := evalArgs_runT_on ha
     have ihB := evalB_runT hb
     intro p hok s
-    exact returnsT_prefix (balT_stay (over_self s) Step.call (ihA p _ [] s))
+    have hA := ihA p [] [] s
+    rw [List.append_nil] at hA
+    exact returnsT_prefix (balT_stay (over_self s) Step.call hA)
       (returnsT_enter (admits_of_placeOk ha hok) hs (fun s' => ihB s') s)
   | _, _, _, _, .callShort ha hs => by
-    have ihA := evalArgs_runT ha
+    have ihA := evalArgs_runT_on ha
     intro p hok s
     cases p with
     | eval =>
+      have hA := ihA .eval [] [] s
+      rw [List.append_nil] at hA
       exact returnsT_of_ret (balT_stay (over_self s) Step.call
-        (balT_trans (ihA .eval _ [] s)
+        (balT_trans hA
           (balT_stay (over_self s) (Step.short hs) (balT_refl (over_self s)))))
     | root => exact (root_not_short ha hok hs).elim
+  | _, _, _, _, .callSeqLast (fr := fr) (f := f) (i := i) (w := w) has hpre hfi hl hb hn => by
+    have ihA := evalArgs_runT_on hpre
+    intro p hok s
+    cases p with
+    | root =>
+      change RootOk P _ _ at hok
+      cases hok with
+      | call ha _ _ => exact absurd ha (seqLast_no_args ⟨_, _, _, _, has, hpre, hfi, hl, hb, hn⟩)
+    | eval =>
+      subst has
+      have hk := balT_kont (over_self s) (Step.argIn (P := P) (p := .eval) (f := f) (w := [] ++ w)
+        (a := .var i) (as := []) (fr := fr) (s := s))
+        (balT_stay (over_self _) Step.var (balT_refl (over_self _)))
+      rw [hfi] at hk
+      exact returnsT_of_ret (balT_stay (over_self s) Step.call
+        (balT_trans (ihA .eval [] [.var i] s)
+          (balT_trans hk
+            (balT_stay (over_self s) (Step.argSeqLast hl hb hn) (balT_refl (over_self s))))))
+  | _, _, _, _, .postTilde he hl hd hr => by
+    have ihE := eval_runT_at he
+    intro p hok s
+    subst hr
+    cases p with
+    | eval =>
+      exact returnsT_of_ret (balT_trans (balT_kontT (over_self s) Step.tildeIn (ihE .eval trivial _))
+        (balT_stay (over_self s) (Step.tildeOut (p := .eval) ⟨hl, hd⟩) (balT_refl (over_self s))))
+    | root =>
+      change RootOk P _ _ at hok
+      cases hok
   | _, _, _, _, .callAt he hc => by
     have ihE := eval_runT_at he
     have ihC := eval_runT_at hc
@@ -1121,22 +1182,55 @@ theorem eval_runT_at {V : Type} {P : Prog V} :
       (balT_trans (balT_kontT (over_self s) Step.opMid (ihB .eval trivial _))
         (balT_stay (over_self s) Step.opOut (balT_refl (over_self s)))))
 
-/-- 定理 N.5(b)：実引数の並びの導出があれば、実引数を読む状態は、`s` の上を数えの釣り合った
-走りで、読み終えた値の後ろに実引数の値を足し、残りの実引数の無い状態に着く。 -/
-theorem evalArgs_runT {V : Type} {P : Prog V} :
-    ∀ {k : Nat} {fr : Frame V k} {as : List (Expr V k)} {w : List (Option (Val V))},
-      EvalArgs P fr as w →
-      ∀ (p : Place) (f : FnName) (w₀ : List (Option (Val V))) (s : List (Ent V)),
-        ∃ n nf, RunTOn P s (.args p f w₀ as fr s) (.args p f (w₀ ++ w) [] fr s) n n nf nf
-  | _, _, _, _, .nil => fun _ _ w₀ s => by
+/-- 定理 N.5(b)：関数 `f` を呼ぶ実引数の並びの導出があれば、`f` の実引数を読む状態は、`s` の上を
+数えの釣り合った走りで、読み終えた値の後ろに実引数の値を足し、後ろの実引数 `rest` が残った状態に
+着く。 -/
+theorem evalArgs_runT_on {V : Type} {P : Prog V} :
+    ∀ {f : FnName} {k : Nat} {fr : Frame V k} {as : List (Expr V k)} {w : List (Option (Val V))},
+      EvalArgs P f fr as w →
+      ∀ (p : Place) (w₀ : List (Option (Val V))) (rest : List (Expr V k)) (s : List (Ent V)),
+        ∃ n nf, RunTOn P s (.args p f w₀ (as ++ rest) fr s) (.args p f (w₀ ++ w) rest fr s) n n nf nf
+  | _, _, _, _, _, .nil => fun _ w₀ _ s => by
     rw [List.append_nil]
     exact balT_refl (over_self s)
-  | _, _, _, _, .cons he hns hro ha => by
+  | _, _, _, _, _, .cons he hns hro ha => by
     have ihE := eval_runT_at he
-    have ihA := evalArgs_runT ha
-    intro p f w₀ s
+    have ihA := evalArgs_runT_on ha
+    intro p w₀ rest s
     have h := balT_trans (balT_kontT (over_self s) Step.argIn (ihE .root hro _))
-      (balT_stay (over_self s) (Step.argOut hns) (ihA p f (w₀ ++ [_]) s))
+      (balT_stay (over_self s) (Step.argOut hns) (ihA p (w₀ ++ [_]) rest s))
+    rw [List.append_assoc] at h
+    exact h
+  | _, _, _, _, _, .cat (f := f) (fr := fr) (e := e) (as := as) (xs := xs) he hc hro hb hl hd ha hw => by
+    have ihE := eval_runT_at he
+    have ihA := evalArgs_runT_on ha
+    intro p w₀ rest s
+    subst hw
+    have hst : Step P (.resume (.arg p f w₀ (as ++ rest) e.recv) (some (.seq xs)) fr s) .stay
+        (.args p f (w₀ ++ xs.map some) (as ++ rest) fr s) := by
+      rw [recv_callRoot hc]
+      exact Step.argCat hb hl hd
+    have h := balT_trans (balT_kontT (over_self s) Step.argIn (ihE .root hro _))
+      (balT_stay (over_self s) hst (ihA p (w₀ ++ xs.map some) rest s))
+    rw [List.append_assoc] at h
+    exact h
+  | _, _, _, _, _, .catTilde (f := f) (fr := fr) (e := e) (as := as) (xs := xs) he hc hro hb hl hd ha
+      hw => by
+    have ihE := eval_runT_at he
+    have ihA := evalArgs_runT_on ha
+    intro p w₀ rest s
+    subst hw
+    have hst : Step P (.resume (.arg p f w₀ (as ++ rest) (Expr.postTilde e).recv)
+        (some (.seq (lower1 xs))) fr s) .stay
+        (.args p f (w₀ ++ (lower1 xs).map some) (as ++ rest) fr s) := by
+      rw [recv_tilde_callRoot hc]
+      exact Step.argCat hb (lower1_long hl) hd
+    have hin : ∀ s' : List (Ent V), ReturnsT P s' (.ev .root (.postTilde e) fr s')
+        (some (.seq (lower1 xs))) := fun s' =>
+      returnsT_of_ret (balT_trans (balT_kontT (over_self s') Step.tildeIn (ihE .root hro _))
+        (balT_stay (over_self s') (Step.tildeOut (p := .root) hl) (balT_refl (over_self s'))))
+    have h := balT_trans (balT_kontT (over_self s) Step.argIn (hin _))
+      (balT_stay (over_self s) hst (ihA p (w₀ ++ (lower1 xs).map some) rest s))
     rw [List.append_assoc] at h
     exact h
 
@@ -1185,6 +1279,16 @@ end
 
 section
 variable {V : Type} {P : Prog V}
+
+/-- 定理 N.5(b)：関数 `f` を呼ぶ実引数の並びの導出があれば、`f` の実引数を読む状態は、`s` の上を
+数えの釣り合った走りで、読み終えた値の後ろに実引数の値を足し、残りの実引数の無い状態に着く。 -/
+theorem evalArgs_runT {f : FnName} {k : Nat} {fr : Frame V k} {as : List (Expr V k)}
+    {w : List (Option (Val V))} (h : EvalArgs P f fr as w) (p : Place) (w₀ : List (Option (Val V)))
+    (s : List (Ent V)) :
+    ∃ n nf, RunTOn P s (.args p f w₀ as fr s) (.args p f (w₀ ++ w) [] fr s) n n nf nf := by
+  have h' := evalArgs_runT_on h p w₀ [] s
+  rw [List.append_nil] at h'
+  exact h'
 
 /-- 系 N.5(b)：積みの頭が枠でなければ、導出のある式は印 `eval` で、`s` の上を数えの釣り合った
 走りで、大きい歩みの答えを持って `s` へ戻る。 -/
@@ -1255,12 +1359,12 @@ theorem same_answer {k : Nat} {fr : Frame V k} {e : Expr V k} {r : Option (Val V
 無く置ければ、呼び出しは `s` の真上に呼ばれた側の枠を積んで本体に入る。積んだ数と積んだ枠の数は、
 取り出した数と取り出した枠の数より1つ多い。 -/
 theorem call_on_frameT {k : Nat} {fr : Frame V k} {p : Place} {f : FnName} {as : List (Expr V k)}
-    {w : List (Option (Val V))} {sfr : List (Val V × Src)} (ha : EvalArgs P fr as w)
+    {w : List (Option (Val V))} {sfr : List (Val V × Src)} (ha : EvalArgs P f fr as w)
     (hp : p.Admits (P f) w) (hs : seat (P f).params w = some (sfr, [])) {s : List (Ent V)}
     (hn : ¬ TopFrame s) :
     ∃ n nf, RunTOn P s (.ev p (.call f as) fr s)
       (.evB (P f).body (seatFrame hs) (.frame f (seatFrame hs) :: s)) (n + 1) n (nf + 1) nf := by
-  obtain ⟨n, nf, h⟩ := evalArgs_runT ha p f [] s
+  obtain ⟨n, nf, h⟩ := evalArgs_runT ha p [] s
   have h1 : RunTOn P s (.ev p (.call f as) fr s) (.args p f [] as fr s) 0 0 0 0 :=
     RunTOn.step (stepT_stay Step.call) (over_self s) (RunTOn.refl (over_self s))
   have h2 : RunTOn P s (.args p f w [] fr s)
@@ -1274,13 +1378,13 @@ theorem call_on_frameT {k : Nat} {fr : Frame V k} {p : Place} {f : FnName} {as :
 許し、席が余り無く置ければ、呼び出しはその枠を呼ばれた側の枠に替えて本体に入る。走りはその下の `t`
 の上で、積んだ数と取り出した数、積んだ枠の数と取り出した枠の数は等しい。 -/
 theorem tail_call_swaps {k : Nat} {fr : Frame V k} {p : Place} {f : FnName} {as : List (Expr V k)}
-    {w : List (Option (Val V))} {sfr : List (Val V × Src)} (ha : EvalArgs P fr as w)
+    {w : List (Option (Val V))} {sfr : List (Val V × Src)} (ha : EvalArgs P f fr as w)
     (hp : p.Admits (P f) w) (hs : seat (P f).params w = some (sfr, [])) {g : FnName} {k' : Nat}
     (gfr : Frame V k') (t : List (Ent V)) :
     ∃ n nf, RunTOn P t (.ev p (.call f as) fr (.frame g gfr :: t))
       (.evB (P f).body (seatFrame hs) (.frame f (seatFrame hs) :: t)) (n + 1) (n + 1) (nf + 1)
         (nf + 1) := by
-  obtain ⟨n, nf, h⟩ := evalArgs_runT ha p f [] (.frame g gfr :: t)
+  obtain ⟨n, nf, h⟩ := evalArgs_runT ha p [] (.frame g gfr :: t)
   have h1 : RunTOn P (.frame g gfr :: t) (.ev p (.call f as) fr (.frame g gfr :: t))
       (.args p f [] as fr (.frame g gfr :: t)) 0 0 0 0 :=
     RunTOn.step (stepT_stay Step.call) (over_self _) (RunTOn.refl (over_self _))
@@ -1349,7 +1453,7 @@ def TailSelf {V : Type} (P : Prog V) (f : FnName) : Prop := TailB f (P f).body
 - 腕の継ぎ：腕の値と残りの腕が `TailB` で、継ぎの下がちょうど `frame f fr :: s`。
 - 実引数の継ぎ：`f` の呼び出しの物で、残りの実引数に呼び出しが無く、継ぎの下がちょうど
   `frame f fr :: s`。
-- `@` の先の継ぎは無い。 -/
+- `@` の先の継ぎと後置 `~` の継ぎは無い。 -/
 def TailK {V : Type} (f : FnName) (s : List (Ent V)) {k : Nat} (fr : Frame V k) :
     Kont V k → List (Ent V) → Prop
   | .andR b, l => b.CallFree ∨ (TailE f b ∧ l = .frame f fr :: s)
@@ -1357,7 +1461,8 @@ def TailK {V : Type} (f : FnName) (s : List (Ent V)) {k : Nat} (fr : Frame V k) 
   | .opL _ b, _ => b.CallFree
   | .opR _ _, _ => True
   | .arm b arms d, l => TailB f b ∧ TailB f (.cases arms d) ∧ l = .frame f fr :: s
-  | .arg _ g _ as, l => g = f ∧ (∀ a ∈ as, a.CallFree) ∧ l = .frame f fr :: s
+  | .arg _ g _ as _, l => g = f ∧ (∀ a ∈ as, a.CallFree) ∧ l = .frame f fr :: s
+  | .tilde _, _ => False
   | .callAt _ _, _ => False
 
 /-- 回っている間の積みの形：上から、`TailK` を満たす継ぎをいくつか、`f` の枠1つ、`s` の順に
@@ -1480,6 +1585,14 @@ theorem stepT_tailInv {f : FnName} (hT : TailSelf P f) {s : List (Ent V)} {st st
       · subst h
         exact (not_over_cons _ _ ho).elim
     | argOut _ => exact hi.1
+    | argCat _ _ _ => exact hi.1
+    | argSeqLast _ _ _ => exact Or.inl hi.2
+    | tildeIn =>
+      rcases hi with ⟨hc, _⟩ | ⟨he, _⟩
+      · exact hc.elim
+      · cases he with
+        | free hc => exact hc.elim
+    | tildeOut _ => exact hi.1.elim
     | atOut => exact hi.1.elim
     | andVoid => exact Or.inl hi.2
     | andVal =>
@@ -1596,10 +1709,11 @@ def seqFreeB {V : Type} : List (Option (Val V)) → Bool
   | r :: w => notSeqB r && seqFreeB w
 
 /-- 定義 N.5(d)：末尾の実引数の値 `w` から置く次の枠。
-- 値に並びがあれば `none`。
+- 値に並びがあれば `none`。末尾の呼び出しが席の並びを最後の実引数に置いた形の時は、`whileNext` が
+  先に `seqLastB` で `some none` を返す。ほかの並びの値は、大きい歩みが規則を置かない所（呼び出しの
+  無い実引数の受け方は `bare` か `one` で、機械は `stuck_bare`・`stuck_seq` で止まる）。
 - 並びが無ければ `seat` を見る。`seat` が `none` なら `some none`（席が置けない）。余り無く置ければ
-  `some (some 枠)`。席の後ろに余りが出れば `none`。
-- `none` の2つは、大きい歩みが規則を置かない所（`stuck_seq`・`stuck_rest`）。 -/
+  `some (some 枠)`。席の後ろに余りが出れば `none`（大きい歩みが規則を置かない所、`stuck_rest`）。 -/
 def nextSeat {V : Type} {n : Nat} (ps : Params V 0 n) (w : List (Option (Val V))) :
     Option (Option (Frame V n)) :=
   if seqFreeB w = true then
@@ -1644,11 +1758,40 @@ inductive WhileForm {V : Type} (P : Prog V) (f : FnName) :
       (∀ u ∈ us, u.CallFree) →
       WhileForm P f (fun fr => (c.cfVal fr).map fun _ => x.cfVal fr) us
 
-/-- 定義 N.5(d)：while の次の状態。周の枠 `x` で読んだ末尾の実引数 `us` の値から、`nextSeat` で
+/-- 式が席なら `true`。 -/
+def Expr.isVarB {V : Type} {k : Nat} : Expr V k → Bool
+  | .var _ => true
+  | _ => false
+
+/-- 値が長さの約束を満たす値なら `true`。`!_` は `false`。 -/
+def optLongB {V : Type} : Option (Val V) → Bool
+  | some v => v.longB
+  | none => false
+
+/-- 呼び出しの無い実引数 `us` を枠 `x` で左から読み、最初の並びの値の所で、その実引数が席で、後ろに
+実引数が無く、その値が長さの約束を満たし、それより前の値（`w` に足していく）から `!_` を除いて
+数えた数に 2 を足しても口の数 `n` を超えなければ `true`。並びの値が無ければ `false`。 -/
+def seqLastGo {V : Type} {k : Nat} (x : Frame V k) (n : Nat) :
+    List (Option (Val V)) → List (Expr V k) → Bool
+  | _, [] => false
+  | w, u :: us =>
+    bif notSeqB (u.cfVal x) then seqLastGo x n (w ++ [u.cfVal x]) us
+    else u.isVarB && us.isEmpty && optLongB (u.cfVal x) && decide ((dropVoid w).length + 2 ≤ n)
+
+/-- 末尾の実引数 `us` の呼び出しが、周の枠 `x` で、席の並びを最後の実引数に置いた呼び出しの形かを
+見る：仮引数が裸の口だけで、`seqLastGo` が `true`。呼び出しの無い実引数では、`true` なのは `SeqLast` の
+形の時だけ（`seqLastB_iff`）で、その時の呼び出しの答えは `!_`（`seqLast_eval`）。呼び出しのある実引数
+では、`cfVal` が呼び出しの値を `!_` と読むので、`SeqLast` と合うとは限らない。 -/
+def seqLastB {V : Type} {n : Nat} (ps : Params V 0 n) (x : Frame V n) (us : List (Expr V n)) :
+    Bool :=
+  ps.allBareB && seqLastGo x n [] us
+
+/-- 定義 N.5(d)：while の次の状態。周の枠 `x` で末尾の呼び出しが席の並びを最後の実引数に置いた形
+（`seqLastB`）なら `some none`。ほかは、周の枠 `x` で読んだ末尾の実引数 `us` の値から、`nextSeat` で
 置く枠。 -/
 def whileNext {V : Type} (P : Prog V) (f : FnName) (us : List (Expr V (P f).n))
     (x : Frame V (P f).n) : Option (Option (Frame V (P f).n)) :=
-  nextSeat (P f).params (us.map (·.cfVal x))
+  bif seqLastB (P f).params x us then some none else nextSeat (P f).params (us.map (·.cfVal x))
 
 /-- 裸の口の数。 -/
 def Params.nBare {V : Type} : {k n : Nat} → Params V k n → Nat
@@ -1705,9 +1848,9 @@ theorem cf_rootOk {k : Nat} {fr : Frame V k} :
     | some x => rw [h] at iha; exact RootOk.orS iha ra
 
 /-- 呼び出しの無い実引数は、どの値も並びでなければ、値の並び `us.map (·.cfVal fr)` で読める。 -/
-theorem cf_evalArgs {k : Nat} {fr : Frame V k} :
+theorem cf_evalArgs {f : FnName} {k : Nat} {fr : Frame V k} :
     ∀ (us : List (Expr V k)), (∀ u ∈ us, u.CallFree) → (∀ u ∈ us, NotSeq (u.cfVal fr)) →
-      EvalArgs P fr us (us.map (·.cfVal fr))
+      EvalArgs P f fr us (us.map (·.cfVal fr))
   | [], _, _ => EvalArgs.nil
   | u :: us, hc, hn =>
     EvalArgs.cons (cfVal_eval u (hc u (List.mem_cons_self ..)))
@@ -1739,10 +1882,18 @@ theorem seqFreeB_iff : ∀ {w : List (Option (Val V))}, seqFreeB w = true ↔ �
     · intro h
       exact ⟨h r (List.mem_cons_self ..), fun x hx => h x (List.mem_cons_of_mem _ hx)⟩
 
-/-- 呼び出しの無い実引数の導出の値の並びは、`us.map (·.cfVal fr)`。 -/
-theorem evalArgs_cfVal {k : Nat} {fr : Frame V k} :
+/-- 呼び出しの根は、呼び出しの無い式でない。 -/
+theorem callRoot_not_free {k : Nat} {e : Expr V k} (h : CallRoot e) : ¬ e.CallFree := by
+  cases e with
+  | call _ _ => exact fun hc => hc
+  | _ => exact False.elim h
+
+/-- 呼び出しの無い実引数の導出の値の並びは、`us.map (·.cfVal fr)`。根が呼び出しの実引数と、それに
+後置 `~` を付けた実引数は呼び出しの無い式でないので、`EvalArgs.cat`・`EvalArgs.catTilde` の導出は
+ここに無い。 -/
+theorem evalArgs_cfVal {f : FnName} {k : Nat} {fr : Frame V k} :
     ∀ {us : List (Expr V k)} {w : List (Option (Val V))}, (∀ u ∈ us, u.CallFree) →
-      EvalArgs P fr us w → w = us.map (·.cfVal fr)
+      EvalArgs P f fr us w → w = us.map (·.cfVal fr)
   | [], _, _, h => by
     cases h
     rfl
@@ -1754,17 +1905,13 @@ theorem evalArgs_cfVal {k : Nat} {fr : Frame V k} :
       subst h1
       subst h2
       rfl
+    | cat _ hcr _ _ _ _ _ _ => exact absurd (hc _ (List.mem_cons_self ..)) (callRoot_not_free hcr)
+    | catTilde _ _ _ _ _ _ _ _ => exact False.elim (hc _ (List.mem_cons_self ..))
 
-/-- 実引数の導出の値の列は、どの値も並びでない。 -/
-theorem evalArgs_seqFree {k : Nat} {fr : Frame V k} :
-    ∀ {as : List (Expr V k)} {w : List (Option (Val V))}, EvalArgs P fr as w → seqFreeB w = true
-  | _, _, .nil => rfl
-  | _, _, .cons _ hn _ ha => by
-    have h1 := notSeqB_iff.mpr hn
-    have h2 := evalArgs_seqFree ha
-    show (notSeqB _ && seqFreeB _) = true
-    rw [h1, h2]
-    all_goals rfl
+/-- 実引数の導出の値の列は、どの値も並びでない（Core の `evalArgs_notSeq`）。 -/
+theorem evalArgs_seqFree {f : FnName} {k : Nat} {fr : Frame V k} :
+    ∀ {as : List (Expr V k)} {w : List (Option (Val V))}, EvalArgs P f fr as w → seqFreeB w = true :=
+  fun h => seqFreeB_iff.mpr (evalArgs_notSeq h)
 
 /-- 並びの要素の像は、像の並びの要素。 -/
 theorem mem_map_at {α β : Type} (g : α → β) {a : α} : ∀ {l : List α}, a ∈ l → g a ∈ l.map g
@@ -1786,9 +1933,9 @@ theorem mem_map_inv {α β : Type} {g : α → β} {b : β} :
       exact ⟨x, List.Mem.tail _ hx, he⟩
 
 /-- 呼び出しの無い実引数は、値に並びが無ければ、その値の並びで読める。 -/
-theorem cf_evalArgs_seqFree {k : Nat} {fr : Frame V k} (us : List (Expr V k))
+theorem cf_evalArgs_seqFree {f : FnName} {k : Nat} {fr : Frame V k} (us : List (Expr V k))
     (hc : ∀ u ∈ us, u.CallFree) (hq : seqFreeB (us.map (·.cfVal fr)) = true) :
-    EvalArgs P fr us (us.map (·.cfVal fr)) :=
+    EvalArgs P f fr us (us.map (·.cfVal fr)) :=
   cf_evalArgs us hc (fun _ hu => seqFreeB_iff.mp hq _ (mem_map_at (·.cfVal fr) hu))
 
 /-- `Option.map` の答えが値なら、もとも値で、その像が答え。 -/
@@ -1923,6 +2070,189 @@ theorem nextSeat_void_inv {n : Nat} {ps : Params V 0 n} {w : List (Option (Val V
     · cases h
   · cases h
 
+/-- 実引数の値に並びが無ければ、`seqLastGo` は `false`。 -/
+theorem seqLastGo_free {k : Nat} {x : Frame V k} {n : Nat} :
+    ∀ {us : List (Expr V k)} (w₀ : List (Option (Val V))), seqFreeB (us.map (·.cfVal x)) = true →
+      seqLastGo x n w₀ us = false
+  | [], _, _ => rfl
+  | u :: us, w₀, h => by
+    have h' : (notSeqB (u.cfVal x) && seqFreeB (us.map (·.cfVal x))) = true := h
+    rw [Bool.and_eq_true] at h'
+    show (bif notSeqB (u.cfVal x) then seqLastGo x n (w₀ ++ [u.cfVal x]) us
+      else u.isVarB && us.isEmpty && optLongB (u.cfVal x) &&
+        decide ((dropVoid w₀).length + 2 ≤ n)) = false
+    rw [h'.1]
+    exact seqLastGo_free _ h'.2
+
+/-- `seqLastGo` が `true` なら、実引数は前の並びと最後の席 `i` に分かれ、前の値は並びでなく、席の
+値は長さの約束を満たす並びで、`w₀` と前の値から `!_` を除いて数えた数に 2 を足しても `n` を
+超えない。 -/
+theorem seqLastGo_split {k : Nat} {x : Frame V k} {n : Nat} :
+    ∀ {us : List (Expr V k)} (w₀ : List (Option (Val V))), seqLastGo x n w₀ us = true →
+      ∃ (pre : List (Expr V k)) (i : Fin k) (ys : List (Val V)),
+        us = pre ++ [.var i] ∧ (∀ u ∈ pre, NotSeq (u.cfVal x)) ∧ x.get i = .seq ys ∧
+          Val.Long (.seq ys) ∧ (dropVoid (w₀ ++ pre.map (·.cfVal x))).length + 2 ≤ n
+  | [], _, h => Bool.noConfusion (h : false = true)
+  | u :: us, w₀, h => by
+    have h' : (bif notSeqB (u.cfVal x) then seqLastGo x n (w₀ ++ [u.cfVal x]) us
+        else u.isVarB && us.isEmpty && optLongB (u.cfVal x) &&
+          decide ((dropVoid w₀).length + 2 ≤ n)) = true := h
+    cases hq : notSeqB (u.cfVal x) with
+    | true =>
+      rw [hq] at h'
+      obtain ⟨pre, i, ys, hs, hp, hi, hl, hn⟩ := seqLastGo_split (w₀ ++ [u.cfVal x]) h'
+      refine ⟨u :: pre, i, ys, congrArg (List.cons u) hs, ?_, hi, hl, ?_⟩
+      · intro y hy
+        cases hy with
+        | head => exact notSeqB_iff.mp hq
+        | tail _ hy => exact hp y hy
+      · rw [List.append_assoc] at hn
+        exact hn
+    | false =>
+      rw [hq] at h'
+      cases u with
+      | var i =>
+        have h2 : (us.isEmpty && (x.get i).longB && decide ((dropVoid w₀).length + 2 ≤ n)) = true :=
+          h'
+        rw [Bool.and_eq_true, Bool.and_eq_true] at h2
+        obtain ⟨⟨he, hlb⟩, hn⟩ := h2
+        have hn' : (dropVoid w₀).length + 2 ≤ n := of_decide_eq_true hn
+        cases us with
+        | cons _ _ => exact Bool.noConfusion (he : false = true)
+        | nil =>
+          cases hg : x.get i with
+          | seq ys =>
+            have hlb' : (x.get i).longB = true := hlb
+            rw [hg] at hlb'
+            refine ⟨[], i, ys, rfl, (fun _ hy => by cases hy), hg, (longB_iff _).mp hlb', ?_⟩
+            rw [List.map_nil, List.append_nil]
+            exact hn'
+          | atom a =>
+            have hq' : notSeqB (some (x.get i)) = false := hq
+            rw [hg] at hq'
+            exact Bool.noConfusion (hq' : true = false)
+          | addr g =>
+            have hq' : notSeqB (some (x.get i)) = false := hq
+            rw [hg] at hq'
+            exact Bool.noConfusion (hq' : true = false)
+      | _ => exact Bool.noConfusion (h' : false = true)
+
+/-- 呼び出しの無い前の実引数 `pre` に導出があり、最後の席 `i` の値が長さの約束を満たす並びで、`w₀` と
+前の値から `!_` を除いて数えた数に 2 を足しても `n` を超えなければ、`seqLastGo` は `true`。 -/
+theorem seqLastGo_of_split {f : FnName} {k : Nat} {x : Frame V k} {n : Nat} {i : Fin k}
+    {ys : List (Val V)} (hfi : x.get i = .seq ys) (hl : Val.Long (.seq ys)) :
+    ∀ {pre : List (Expr V k)} {w : List (Option (Val V))} (w₀ : List (Option (Val V))),
+      (∀ u ∈ pre, u.CallFree) → EvalArgs P f x pre w → (dropVoid (w₀ ++ w)).length + 2 ≤ n →
+        seqLastGo x n w₀ (pre ++ [.var i]) = true
+  | [], _, w₀, _, h, hn => by
+    cases h
+    rw [List.append_nil] at hn
+    show (bif notSeqB (some (x.get i)) then seqLastGo x n (w₀ ++ [some (x.get i)]) []
+      else (Expr.var i : Expr V k).isVarB && ([] : List (Expr V k)).isEmpty &&
+        optLongB (some (x.get i)) && decide ((dropVoid w₀).length + 2 ≤ n)) = true
+    rw [hfi]
+    show ((Val.seq ys).longB && decide ((dropVoid w₀).length + 2 ≤ n)) = true
+    rw [(longB_iff _).mpr hl]
+    exact decide_eq_true hn
+  | u :: pre, _, w₀, hc, h, hn => by
+    cases h with
+    | cons he hns _ ha =>
+      have hv := eval_det (cfVal_eval (P := P) (fr := x) u (hc u (List.mem_cons_self ..))) _ he
+      subst hv
+      show (bif notSeqB (u.cfVal x) then seqLastGo x n (w₀ ++ [u.cfVal x]) (pre ++ [.var i])
+        else u.isVarB && (pre ++ [Expr.var i]).isEmpty && optLongB (u.cfVal x) &&
+          decide ((dropVoid w₀).length + 2 ≤ n)) = true
+      rw [notSeqB_iff.mpr hns]
+      exact seqLastGo_of_split hfi hl (w₀ ++ [u.cfVal x])
+        (fun y hy => hc y (List.mem_cons_of_mem _ hy)) ha (by rw [List.append_assoc]; exact hn)
+    | cat _ hcr _ _ _ _ _ _ => exact absurd (hc _ (List.mem_cons_self ..)) (callRoot_not_free hcr)
+    | catTilde _ _ _ _ _ _ _ _ => exact False.elim (hc _ (List.mem_cons_self ..))
+
+/-- while の次の状態を、`seqLastB` の答えで開いた形。 -/
+theorem whileNext_eq {f : FnName} (us : List (Expr V (P f).n)) (x : Frame V (P f).n) :
+    whileNext P f us x = (bif seqLastB (P f).params x us then some none else
+      nextSeat (P f).params (us.map (·.cfVal x))) := rfl
+
+/-- 末尾の実引数の値に並びが無ければ、while の次の状態は `nextSeat` の答え。 -/
+theorem whileNext_free {f : FnName} {us : List (Expr V (P f).n)} {x : Frame V (P f).n}
+    (hq : seqFreeB (us.map (·.cfVal x)) = true) :
+    whileNext P f us x = nextSeat (P f).params (us.map (·.cfVal x)) := by
+  have hc : seqLastB (P f).params x us = false := by
+    show ((P f).params.allBareB && seqLastGo x (P f).n [] us) = false
+    rw [seqLastGo_free [] hq, Bool.and_false]
+  rw [whileNext_eq, hc]
+  all_goals rfl
+
+/-- 末尾の実引数に呼び出しが無く、その呼び出しが周の枠 `x` で、席の並びを最後の実引数に置いた
+呼び出しの形（`SeqLast`）なら、while の次の状態は `some none`。 -/
+theorem whileNext_seqLast {f : FnName} {us : List (Expr V (P f).n)} {x : Frame V (P f).n}
+    (hus : ∀ u ∈ us, u.CallFree) (hc : SeqLast P x f us) : whileNext P f us x = some none := by
+  obtain ⟨pre, i, w, ys, has, hpre, hfi, hl, hb, hn⟩ := hc
+  subst has
+  have hcl : seqLastB (P f).params x (pre ++ [.var i]) = true := by
+    show ((P f).params.allBareB && seqLastGo x (P f).n [] (pre ++ [.var i])) = true
+    rw [hb]
+    exact seqLastGo_of_split hfi hl [] (fun u hu => hus u (List.mem_append_left _ hu)) hpre hn
+  rw [whileNext_eq, hcl]
+  all_goals rfl
+
+/-- 末尾の実引数に呼び出しが無く、周の枠 `x` で `seqLastB` が `true` なら、`f us` の答えは `!_`
+（`Eval.callSeqLast`）。 -/
+theorem seqLast_eval {f : FnName} {us : List (Expr V (P f).n)} {x : Frame V (P f).n}
+    (hus : ∀ u ∈ us, u.CallFree) (h : seqLastB (P f).params x us = true) :
+    Eval P x (.call f us) none := by
+  have h' : ((P f).params.allBareB && seqLastGo x (P f).n [] us) = true := h
+  rw [Bool.and_eq_true] at h'
+  obtain ⟨pre, i, ys, hs, hp, hi, hl, hn⟩ := seqLastGo_split [] h'.2
+  have hpc : ∀ u ∈ pre, u.CallFree := fun u hu => hus u (by rw [hs]; exact List.mem_append_left _ hu)
+  exact Eval.callSeqLast hs (cf_evalArgs pre hpc hp) hi hl h'.1 hn
+
+/-- 末尾の実引数に呼び出しが無ければ、周の枠 `x` で `seqLastB` が `true` なのは、`f us` が席の並びを
+最後の実引数に置いた呼び出しの形（`SeqLast`）の時だけ。 -/
+theorem seqLastB_iff {f : FnName} {us : List (Expr V (P f).n)} {x : Frame V (P f).n}
+    (hus : ∀ u ∈ us, u.CallFree) : seqLastB (P f).params x us = true ↔ SeqLast P x f us := by
+  constructor
+  · intro h
+    have h' : ((P f).params.allBareB && seqLastGo x (P f).n [] us) = true := h
+    rw [Bool.and_eq_true] at h'
+    obtain ⟨pre, i, ys, hs, hp, hi, hl, hn⟩ := seqLastGo_split [] h'.2
+    have hpc : ∀ u ∈ pre, u.CallFree :=
+      fun u hu => hus u (by rw [hs]; exact List.mem_append_left _ hu)
+    exact ⟨pre, i, _, ys, hs, cf_evalArgs pre hpc hp, hi, hl, h'.1, hn⟩
+  · intro hc
+    obtain ⟨pre, i, w, ys, has, hpre, hfi, hl, hb, hn⟩ := hc
+    subst has
+    show ((P f).params.allBareB && seqLastGo x (P f).n [] (pre ++ [.var i])) = true
+    rw [hb]
+    exact seqLastGo_of_split hfi hl [] (fun u hu => hus u (List.mem_append_left _ hu)) hpre hn
+
+/-- while の次の状態が `some none` なら、`seqLastB` が `true` か、値に並びが無く `seat` が
+`none`。 -/
+theorem whileNext_void_inv {f : FnName} {us : List (Expr V (P f).n)} {x : Frame V (P f).n}
+    (h : whileNext P f us x = some none) :
+    seqLastB (P f).params x us = true ∨
+      (seqFreeB (us.map (·.cfVal x)) = true ∧ seat (P f).params (us.map (·.cfVal x)) = none) := by
+  rw [whileNext_eq] at h
+  cases hc : seqLastB (P f).params x us with
+  | true => exact Or.inl rfl
+  | false =>
+    rw [hc] at h
+    exact Or.inr (nextSeat_void_inv (h : nextSeat (P f).params (us.map (·.cfVal x)) = some none))
+
+/-- while の次の状態が `some (some x')` なら、`nextSeat` の答えも `some (some x')`。 -/
+theorem whileNext_next_inv {f : FnName} {us : List (Expr V (P f).n)} {x x' : Frame V (P f).n}
+    (h : whileNext P f us x = some (some x')) :
+    nextSeat (P f).params (us.map (·.cfVal x)) = some (some x') := by
+  rw [whileNext_eq] at h
+  cases hc : seqLastB (P f).params x us with
+  | true =>
+    rw [hc] at h
+    have h' : (some none : Option (Option (Frame V (P f).n))) = some (some x') := h
+    cases h'
+  | false =>
+    rw [hc] at h
+    exact (h : nextSeat (P f).params (us.map (·.cfVal x)) = some (some x'))
+
 /-- `test` と `upd` を、どの状態でも同じ答えの関数に置き替えても、while の答えは同じ。 -/
 theorem whileR_congr {S A : Type} {test test' : S → Option (Option A)}
     {upd upd' : S → Option (Option S)}
@@ -1981,7 +2311,10 @@ theorem while_body {f : FnName} {test : Frame V (P f).n → Option (Option (Val 
         cases ht'
         exact ⟨_, EvalB.cases (EvalArms.pick hcx (EvalB.expr (cfVal_eval xe hx))), rfl⟩
   | @void x ht hu =>
-    obtain ⟨hq, hseat⟩ := nextSeat_void_inv hu
+    have hvoid : (∀ u ∈ us, u.CallFree) → Eval P x (.call f us) none := fun hus => by
+      rcases whileNext_void_inv hu with hc | ⟨hq, hseat⟩
+      · exact seqLast_eval hus hc
+      · exact Eval.callShort (cf_evalArgs_seqFree us hus hq) hseat
     cases hF with
     | @line g _ hb hg hus =>
       rw [hb]
@@ -1993,8 +2326,7 @@ theorem while_body {f : FnName} {test : Frame V (P f).n → Option (Option (Val 
         cases ht'
       | none =>
         rw [hgv] at hgx
-        exact ⟨_, EvalB.expr (Eval.orN hgx (Eval.callShort (cf_evalArgs_seqFree us hus hq) hseat)),
-          rfl⟩
+        exact ⟨_, EvalB.expr (Eval.orN hgx (hvoid hus)), rfl⟩
     | @arm c xe _ hb hc hx hus =>
       rw [hb]
       have hcx := cfVal_eval (P := P) (fr := x) c hc
@@ -2006,11 +2338,10 @@ theorem while_body {f : FnName} {test : Frame V (P f).n → Option (Option (Val 
         cases ht'
       | none =>
         rw [hcv] at hcx
-        exact ⟨_, EvalB.cases (EvalArms.skip hcx
-          (EvalArms.dflt (Eval.callShort (cf_evalArgs_seqFree us hus hq) hseat))), rfl⟩
+        exact ⟨_, EvalB.cases (EvalArms.skip hcx (EvalArms.dflt (hvoid hus))), rfl⟩
   | @next x x' r ht hu _ ih =>
     obtain ⟨o, hbo, ho⟩ := ih
-    obtain ⟨hq, sfr, hs, hx'⟩ := nextSeat_inv hu
+    obtain ⟨hq, sfr, hs, hx'⟩ := nextSeat_inv (whileNext_next_inv hu)
     subst hx'
     cases hF with
     | @line g _ hb hg hus =>
@@ -2278,7 +2609,8 @@ theorem bw_eval {V : Type} {P : Prog V} {f : FnName}
       cases h2
       have hw := evalArgs_cfVal (whileForm_us hF) ha
       subst hw
-      exact WhileR.next ht (nextSeat_some (evalArgs_seqFree ha) hs) (ihB _ rfl)
+      have hq := evalArgs_seqFree ha
+      exact WhileR.next ht ((whileNext_free hq).trans (nextSeat_some hq hs)) (ihB _ rfl)
   | _, _, _, _, .callShort ha hs => by
     refine ⟨fun fr' h => ?_, fun fr' h ht => ?_⟩
     · obtain ⟨hk, hh⟩ := Sigma.mk.inj h
@@ -2292,7 +2624,30 @@ theorem bw_eval {V : Type} {P : Prog V} {f : FnName}
       cases h2
       have hw := evalArgs_cfVal (whileForm_us hF) ha
       subst hw
-      exact WhileR.void ht (nextSeat_void (evalArgs_seqFree ha) hs)
+      have hq := evalArgs_seqFree ha
+      exact WhileR.void ht ((whileNext_free hq).trans (nextSeat_void hq hs))
+  | _, _, _, _, .callSeqLast has hpre hfi hl hb hn => by
+    refine ⟨fun fr' h => ?_, fun fr' h ht => ?_⟩
+    · obtain ⟨hk, hh⟩ := Sigma.mk.inj h
+      subst hk
+      obtain ⟨g, he, _⟩ := whileForm_expr hF (Prod.mk.inj (eq_of_heq hh)).2
+      cases he
+    · obtain ⟨hk, hh⟩ := Sigma.mk.inj h
+      subst hk
+      obtain ⟨h1, h2⟩ := Prod.mk.inj (eq_of_heq hh)
+      subst h1
+      cases h2
+      exact WhileR.void ht
+        (whileNext_seqLast (whileForm_us hF) ⟨_, _, _, _, has, hpre, hfi, hl, hb, hn⟩)
+  | _, _, _, _, .postTilde _ _ _ _ => by
+    refine ⟨fun fr' h => ?_, fun fr' h _ => ?_⟩
+    · obtain ⟨hk, hh⟩ := Sigma.mk.inj h
+      subst hk
+      obtain ⟨g, he, _⟩ := whileForm_expr hF (Prod.mk.inj (eq_of_heq hh)).2
+      cases he
+    · obtain ⟨hk, hh⟩ := Sigma.mk.inj h
+      subst hk
+      cases (Prod.mk.inj (eq_of_heq hh)).2
   | _, _, _, _, .callAt _ _ => by
     refine ⟨fun fr' h => ?_, fun fr' h _ => ?_⟩
     · obtain ⟨hk, hh⟩ := Sigma.mk.inj h
@@ -2460,28 +2815,35 @@ theorem body_while {f : FnName} {test : Frame V (P f).n → Option (Option (Val 
   bw_evalB hF h fr rfl
 
 /-- 定理 N.5(d)：呼び出しの答えは、`seat` で置いた枠を初めの状態にし、末尾の実引数の値から置いた
-枠を次の状態にして、`test` で抜ける while の答え。初めの席が置けなければ `!_`。 -/
+枠を次の状態にして、`test` で抜ける while の答え。初めの席が置けなければ `!_`。初めの呼び出しが
+席の並びを最後の実引数に置いた形（`SeqLast`）なら `!_`。 -/
 theorem call_while {f : FnName} {test : Frame V (P f).n → Option (Option (Val V))}
     {us : List (Expr V (P f).n)} (hF : WhileForm P f test us)
     {k : Nat} {fr : Frame V k} {as : List (Expr V k)} {r : Option (Val V)} :
-    Eval P fr (.call f as) r ↔ ∃ w, EvalArgs P fr as w ∧
-      ((seat (P f).params w = none ∧ r = none) ∨
-        ∃ sfr, ∃ hs : seat (P f).params w = some (sfr, []),
-          WhileR test (whileNext P f us) (seatFrame hs) r) := by
+    Eval P fr (.call f as) r ↔
+      (∃ w, EvalArgs P f fr as w ∧
+        ((seat (P f).params w = none ∧ r = none) ∨
+          ∃ sfr, ∃ hs : seat (P f).params w = some (sfr, []),
+            WhileR test (whileNext P f us) (seatFrame hs) r)) ∨
+      (SeqLast P fr f as ∧ r = none) := by
   rw [call_iff]
   constructor
-  · intro ⟨w, ha, h⟩
-    refine ⟨w, ha, ?_⟩
-    rcases h with h | ⟨sfr, hs, o, hb, hr⟩
-    · exact Or.inl h
-    · subst hr
-      exact Or.inr ⟨sfr, hs, body_while hF hb⟩
-  · intro ⟨w, ha, h⟩
-    refine ⟨w, ha, ?_⟩
-    rcases h with h | ⟨sfr, hs, hw⟩
-    · exact Or.inl h
-    · obtain ⟨o, hb, ho⟩ := while_body hF hw
-      exact Or.inr ⟨sfr, hs, o, hb, ho.symm⟩
+  · intro h
+    rcases h with ⟨w, ha, h⟩ | hc
+    · refine Or.inl ⟨w, ha, ?_⟩
+      rcases h with h | ⟨sfr, hs, o, hb, hr⟩
+      · exact Or.inl h
+      · subst hr
+        exact Or.inr ⟨sfr, hs, body_while hF hb⟩
+    · exact Or.inr hc
+  · intro h
+    rcases h with ⟨w, ha, h⟩ | hc
+    · refine Or.inl ⟨w, ha, ?_⟩
+      rcases h with h | ⟨sfr, hs, hw⟩
+      · exact Or.inl h
+      · obtain ⟨o, hb, ho⟩ := while_body hF hw
+        exact Or.inr ⟨sfr, hs, o, hb, ho.symm⟩
+    · exact Or.inr hc
 
 /-- 定理 N.4(d)：1周。周の枠 `x` で `test` が `none`、次の枠が `x'` なら、替える機械は `x` の
 本体の入口から、本体で読んだ末尾の実引数の値を `seat` で席に置いた枠 `x'` へ替えて、同じ積み `s`
@@ -2491,9 +2853,9 @@ theorem round_runT {f : FnName} {test : Frame V (P f).n → Option (Option (Val 
     (ht : test x = none) (hu : whileNext P f us x = some (some x')) (s : List (Ent V)) :
     ∃ n nf, RunTOn P s (.evB (P f).body x (.frame f x :: s))
       (.evB (P f).body x' (.frame f x' :: s)) n n nf nf := by
-  obtain ⟨hq, sfr, hs, hx'⟩ := nextSeat_inv hu
+  obtain ⟨hq, sfr, hs, hx'⟩ := nextSeat_inv (whileNext_next_inv hu)
   subst hx'
-  have ha := cf_evalArgs_seqFree (P := P) (fr := x) us (whileForm_us hF) hq
+  have ha := cf_evalArgs_seqFree (P := P) (f := f) (fr := x) us (whileForm_us hF) hq
   obtain ⟨n₃, nf₃, h3⟩ := tail_call_swaps (p := .eval) (g := f) ha trivial hs x s
   cases hF with
   | @line g _ hb hg _ =>
@@ -2558,9 +2920,10 @@ theorem while_runT {f : FnName} {test : Frame V (P f).n → Option (Option (Val 
   rw [← ho]
   exact body_returnsT hb f s
 
-/-- 定理 N.5(e)：末尾の実引数のせいで `!_` で抜ける。周の枠 `x` で `test` が `none` で、末尾の
-実引数の値から次の席が置けなければ（`whileNext` が `some none`。値に並びが無く、`seat` が
-`none`）、while は次の周の本体に入らずに `!_` で抜け、本体の答えを1度潰した物も `!_`。 -/
+/-- 定理 N.5(e)：末尾の実引数のせいで `!_` で抜ける。周の枠 `x` で `test` が `none` で、次の状態が
+`some none` なら（`whileNext` が `some none`。末尾の呼び出しが席の並びを最後の実引数に置いた形
+（`seqLastB`）か、末尾の実引数の値に並びが無く `seat` が `none`）、while は次の周の本体に入らずに
+`!_` で抜け、本体の答えを1度潰した物も `!_`。 -/
 theorem while_void {f : FnName} {test : Frame V (P f).n → Option (Option (Val V))}
     {us : List (Expr V (P f).n)} (hF : WhileForm P f test us)
     {x : Frame V (P f).n} (ht : test x = none) (hu : whileNext P f us x = some none) :
@@ -2585,12 +2948,12 @@ theorem while_void_bare {f : FnName} {test : Frame V (P f).n → Option (Option 
       obtain ⟨u, hu, he⟩ := mem_map_inv hr
       rw [← he]
       exact hns u hu)
-  exact while_void hF ht (nextSeat_void hq hs)
+  exact while_void hF ht ((whileNext_free hq).trans (nextSeat_void hq hs))
 
 /-- 実引数の導出があり、席が置けなければ（`seat` が `none`）、呼び出しの答えは `!_` で、替える
 機械でも、どの積みの上からでも `!_` を持って `ReturnsT` で呼ぶ側へ戻る。 -/
 theorem void_exit {k : Nat} {fr : Frame V k} {f : FnName} {as : List (Expr V k)}
-    {w : List (Option (Val V))} (ha : EvalArgs P fr as w) (hs : seat (P f).params w = none) :
+    {w : List (Option (Val V))} (ha : EvalArgs P f fr as w) (hs : seat (P f).params w = none) :
     Eval P fr (.call f as) none ∧ ∀ s, ReturnsT P s (.ev .eval (.call f as) fr s) none :=
   ⟨Eval.callShort ha hs, fun s => eval_runT_at (Eval.callShort ha hs) .eval trivial s⟩
 
@@ -2819,7 +3182,7 @@ example (m : MoveT Int) (st' : St Int) :
 /-- `f2 (f2 1) 1 2` を替える機械で空の積みで走らせると、積みの機械と同じ所（実引数の根 `f2 1` の
 実引数 1 を読み終えた所）に、外の呼び出しの実引数の継ぎ1つを積んだ積みで着く。 -/
 example : ∃ a b af bf, RunT exP (.ev .eval (.call 0 [.call 0 [.lit 1], .lit 1, .lit 2]) fr0 [])
-    (.args .root 0 [some (.atom 1)] [] fr0 [.kont fr0 (.arg .eval 0 [] [.lit 1, .lit 2])])
+    (.args .root 0 [some (.atom 1)] [] fr0 [.kont fr0 (.arg .eval 0 [] [.lit 1, .lit 2] .cat)])
     a b af bf :=
   ⟨_, _, _, _, .step (stepT_stay Step.call) (.step (stepT_pushK Step.argIn)
     (.step (stepT_stay Step.call) (.step (stepT_pushK Step.argIn) (.step (stepT_stay Step.lit)
@@ -2827,7 +3190,7 @@ example : ∃ a b af bf, RunT exP (.ev .eval (.call 0 [.call 0 [.lit 1], .lit 1,
 
 /-- `f2 (f2 1) 1 2`：替える機械でも、実引数の根 `f2 1` の実引数を読み終えた所からの1歩は無い。 -/
 example (m : MoveT Int) (st' : St Int) :
-    ¬ StepT exP (.args .root 0 [some (.atom 1)] [] fr0 [.kont fr0 (.arg .eval 0 [] [.lit 1, .lit 2])])
+    ¬ StepT exP (.args .root 0 [some (.atom 1)] [] fr0 [.kont fr0 (.arg .eval 0 [] [.lit 1, .lit 2] .cat)])
       m st' :=
   stepT_stuck_iff.mpr (stuck_root (fun hp => absurd hp.2 (by decide))) m st'
 
@@ -2838,8 +3201,8 @@ example : ∃ n nf, RunT tlP (.ev .eval (.call 0 [.lit 3]) fr0 []) (.ret (some (
 /-- `sc m` は `tri m`：`call_while` の ← からも出る。 -/
 example (m : Nat) : Eval tlP fr0 (.call 0 [.lit (m : Int)]) (some (.atom (tri m))) := by
   refine (call_while sc_whileForm).mpr
-    ⟨[some (.atom (m : Int))], .cons (.lit _) trivial (.lit _) .nil,
-      Or.inr ⟨[(.atom (m : Int), .arg), (.atom 0, .dflt)], rfl, ?_⟩⟩
+    (Or.inl ⟨[some (.atom (m : Int))], .cons (.lit _) trivial (.lit _) .nil,
+      Or.inr ⟨[(.atom (m : Int), .arg), (.atom 0, .dflt)], rfl, ?_⟩⟩)
   have h := sc_while m 0 ⟨[.atom (m : Int), .atom 0], rfl⟩ rfl
   rw [Int.zero_add] at h
   exact h
@@ -2870,10 +3233,10 @@ example : Eval tlP fr0 (.call 0 [.prim ltI (.lit 3) (.lit 2), .lit 7]) (some (.a
     rfl
   have h28 : (0 : Int) + tri 7 = 28 := rfl
   rw [h28] at hw
-  exact (call_while sc_whileForm).mpr ⟨[none, some (.atom 7)],
+  exact (call_while sc_whileForm).mpr (Or.inl ⟨[none, some (.atom 7)],
     .cons (Eval.prim (Eval.lit 3) (Eval.lit 2) rfl) trivial (.prim _ _ _)
       (.cons (Eval.lit 7) trivial (.lit 7) .nil),
-    Or.inr ⟨[(.atom 7, .arg), (.atom 0, .dflt)], rfl, hw⟩⟩
+    Or.inr ⟨[(.atom 7, .arg), (.atom 0, .dflt)], rfl, hw⟩⟩)
 
 /-- 腕の形の `sc`（`tlP` の名前 1）の本体は、腕1つと既定の行の形。 -/
 theorem scA_whileForm : WhileForm tlP 1
@@ -2920,7 +3283,8 @@ theorem cnt_void : Eval tlP fr0 (.call 2 [.lit 3]) none := by
 /-- `cnt 3` の答え `!_` から、`call_while` の → で、席の値が 3 の枠から始めた while の答えも `!_`。 -/
 example : WhileR (fun fr => (cntG.cfVal fr).map some) (whileNext tlP 2 cntUs)
     (⟨[.atom 3], rfl⟩ : Frame Int 1) none := by
-  obtain ⟨w, ha, h⟩ := (call_while cnt_whileForm).mp cnt_void
+  obtain ⟨w, ha, h⟩ := ((call_while cnt_whileForm).mp cnt_void).resolve_right
+    (fun ⟨hc, _⟩ => seqLast_no_args (g := 2) hc (EvalArgs.cons (.lit _) trivial (.lit _) .nil))
   have hw : w = [some (.atom 3)] := evalArgs_cfVal (fun u hu => by
     cases hu with
     | head => trivial
@@ -2993,7 +3357,7 @@ theorem tv_body : ∀ (m : Nat) (fr : Frame Int 1), fr.1 = [.atom (m : Int)] →
     have hc : Eval tlP (⟨[.atom ((m + 1 : Nat) : Int)], hl⟩ : Frame Int 1)
         (.prim gtI (.var ⟨0, by decide⟩) (.lit 0)) (some (.atom ((m + 1 : Nat) : Int))) :=
       Eval.prim (Eval.var _) (Eval.lit 0) (gtI_succ m).symm
-    have ha : EvalArgs tlP (⟨[.atom ((m + 1 : Nat) : Int)], hl⟩ : Frame Int 1)
+    have ha : EvalArgs tlP 3 (⟨[.atom ((m + 1 : Nat) : Int)], hl⟩ : Frame Int 1)
         [.prim subI (.var ⟨0, by decide⟩) (.lit 1)] [some (.atom (((m + 1 : Nat) : Int) - 1))] :=
       .cons (Eval.prim (Eval.var _) (Eval.lit 1) rfl) trivial (.prim _ _ _) .nil
     have hb := tv_body m ⟨[.atom (((m + 1 : Nat) : Int) - 1)], rfl⟩
@@ -3028,7 +3392,7 @@ example : ∃ n nf, RunTOn tlP []
       (.ev .eval (.call 3 [.prim subI (.var ⟨0, by decide⟩) (.lit 1)]) (⟨[.atom 3], rfl⟩ : Frame Int 1)
         [.frame 3 (⟨[.atom 3], rfl⟩ : Frame Int 1)]) 0 0 0 0 :=
     RunTOn.step (stepT_stay Step.bodyExpr) (over_self _) (RunTOn.refl (over_self _))
-  have ha : EvalArgs tlP (⟨[.atom 3], rfl⟩ : Frame Int 1) [.prim subI (.var ⟨0, by decide⟩) (.lit 1)]
+  have ha : EvalArgs tlP 3 (⟨[.atom 3], rfl⟩ : Frame Int 1) [.prim subI (.var ⟨0, by decide⟩) (.lit 1)]
       [some (.atom 2)] :=
     .cons (Eval.prim (Eval.var _) (Eval.lit 1) rfl) trivial (.prim _ _ _) .nil
   obtain ⟨n₃, nf₃, h3⟩ := tail_call_swaps (p := .eval) (f := 3) (g := 3) ha trivial
@@ -3042,6 +3406,78 @@ example {fr₀ : Frame Int (tlP 3).n} {st : St Int} {a c af cf : Nat}
     (h : RunTOn tlP [] (.evB (tlP 3).body fr₀ [.frame 3 fr₀]) st a c af cf) :
     frames st.stk = 1 ∨ ∃ r, st = .ret r [] :=
   tail_one_frame tv_tailSelf h
+
+/-- `add (pp 3)` は、替える機械でも 6 を持って空の積みへ戻る（大きい歩みの導出 `add_pp3` から）。 -/
+example : ∃ n nf, RunT rcP (.ev .eval (.call 0 [.call 1 [.lit 3]]) fr0 [])
+    (.ret (some (.atom 6)) []) n n nf nf :=
+  eval_runT_nil add_pp3
+
+/-- `add (pp 3)~` は、替える機械でも 6 を持って空の積みへ戻る（大きい歩みの導出 `add_pp3_tilde`
+から）。 -/
+example : ∃ n nf, RunT rcP (.ev .eval (.call 0 [.postTilde (.call 1 [.lit 3])]) fr0 [])
+    (.ret (some (.atom 6)) []) n n nf nf :=
+  eval_runT_nil add_pp3_tilde
+
+/-- 枠 `frS`（席 a に並び `1 2`）の `add a` を替える機械で空の積みで走らせると、a の並びが実引数の継ぎに
+戻った所の1歩 `argSeqLast` で、`!_` を持って空の積みへ戻る。 -/
+example : ∃ a b af bf, RunT rcP (.ev .eval (.call 0 [.var ⟨0, by decide⟩]) frS []) (.ret none [])
+    a b af bf :=
+  ⟨_, _, _, _, .step (stepT_stay Step.call) (.step (stepT_pushK Step.argIn)
+    (.step (stepT_stay Step.var) (.step (stepT_pop Step.popKont)
+      (.step (stepT_stay (Step.argSeqLast (xs := [.atom 1, .atom 2]) ((longB_iff _).mp rfl) rfl
+        (by decide))) (.refl _)))))⟩
+
+/-- `cl` の1行の `|` の左 `a < 0 & 0`。 -/
+def clG : Expr Int 3 := .and (.prim ltI (.var ⟨0, by decide⟩) (.lit 0)) (.lit 0)
+
+/-- `cl` の末尾の実引数 `a - 1` と `c`。 -/
+def clUs : List (Expr Int 3) := [.prim subI (.var ⟨0, by decide⟩) (.lit 1), .var ⟨2, by decide⟩]
+
+/-- while の例のプログラム。名前 0 は `cl : a b c ? (a < 0 & 0) | cl (a - 1) c`（裸の口3つ）。ほかの
+名前の関数は、口が無く 0 を返す。 -/
+def clP : Prog Int
+  | 0 => ⟨3, psABC, .expr (.or clG (.call 0 clUs))⟩
+  | _ => ⟨0, .nil, .expr (.lit 0)⟩
+
+/-- `cl` の本体は1行の形 `g | f us`。 -/
+theorem cl_whileForm : WhileForm clP 0 (fun fr => (clG.cfVal fr).map some) clUs :=
+  WhileForm.line rfl ⟨⟨trivial, trivial⟩, trivial⟩ (by
+    intro u hu
+    cases hu with
+    | head => exact ⟨trivial, trivial⟩
+    | tail _ hu =>
+      cases hu with
+      | head => trivial
+      | tail _ hu => cases hu)
+
+/-- 席 a に 1、b に 0、c に並び `2 3` を持つ `cl` の周の枠。席の並びは、前置 `~` で1項にして渡した器で、
+どう来たかは模型の外。 -/
+def clFr : Frame Int 3 := ⟨[.atom 1, .atom 0, .seq [.atom 2, .atom 3]], rfl⟩
+
+/-- 周の枠 `clFr` では、末尾の `cl (a - 1) c` は席の並びを最後の実引数に置いた形で（`seqLastB` が
+`true`。前の実引数の値は1つで、残りの口は2つ）、その答えは `!_`（`seqLast_eval`）。 -/
+example : seqLastB (clP 0).params clFr clUs = true ∧ Eval clP clFr (.call 0 clUs) none :=
+  ⟨rfl, seqLast_eval (whileForm_us cl_whileForm) rfl⟩
+
+/-- 周の枠 `clFr` では `test` が `none` で、次の状態は `some none` なので、while は次の周の本体に入らずに
+`!_` で抜け、本体の答えを1度潰した物も `!_`（`while_void`）。 -/
+example : WhileR (fun fr => (clG.cfVal fr).map some) (whileNext clP 0 clUs) clFr none ∧
+    ∃ o, EvalB clP clFr (clP 0).body o ∧ o.join = none :=
+  while_void cl_whileForm rfl rfl
+
+/-- その周の枠から替える機械で本体を走らせ始めると、`!_` を持って空の積みへ戻る（`while_runT`）。 -/
+example : ∃ n nf, RunTOn clP [] (.evB (clP 0).body clFr [.frame 0 clFr]) (.ret none [])
+    n (n + 1) nf (nf + 1) :=
+  while_runT cl_whileForm (WhileR.void rfl rfl) []
+
+/-- 周の枠の c が 5 なら、末尾の実引数の値は2つで、裸の口3つの席は置けず（`seat` が `none`）、次の状態も
+`some none`。 -/
+example : whileNext clP 0 clUs (⟨[.atom 1, .atom 0, .atom 5], rfl⟩ : Frame Int 3) = some none := rfl
+
+/-- 周の枠の a が -1 なら、`test` が値 0 で、while は 0 で抜ける。 -/
+example : WhileR (fun fr => (clG.cfVal fr).map some) (whileNext clP 0 clUs)
+    (⟨[.atom (-1), .atom 0, .seq [.atom 2, .atom 3]], rfl⟩ : Frame Int 3) (some (.atom 0)) :=
+  WhileR.exit rfl
 
 end TailExamples
 
