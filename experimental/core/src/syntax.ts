@@ -140,7 +140,7 @@ export type Tree =
   | { readonly type: "unit" }
   | { readonly type: "void" }
   | { readonly type: "bracket"; readonly inner: Tree }
-  | { readonly type: "lambda"; readonly params: readonly string[]; readonly body: Tree | BlockBody; readonly pattern?: readonly PatternElem[]; readonly rows?: readonly ParamRow[] }
+  | { readonly type: "lambda"; readonly params: readonly string[]; readonly body: Tree | BlockBody; readonly pattern?: readonly PatternElem[]; readonly rows?: readonly ParamRow[]; readonly seats?: readonly ParamRow[] }
   | { readonly type: "pointfree"; readonly op: string; readonly args: readonly Tree[]; readonly missing: "left" | "right" }
   | { readonly type: "infix"; readonly op: string; readonly opName: string; readonly left: Tree; readonly right: Tree }
   | { readonly type: "product"; readonly items: readonly Tree[] }
@@ -203,6 +203,7 @@ export function printTree(tree: Tree): string {
     case "bracket":
       return `[${printTree(tree.inner)}]`;
     case "lambda":
+      if (tree.seats !== undefined) return `(? [${tree.seats.map((s) => (s.type === "name" ? s.name : printPattern(s.elems))).join(" ")}] ${printBody(tree.body)})`;
       if (tree.rows !== undefined) return `(? [{${tree.rows.map(printParamRow).join(" ⏎ ")}}] ${printBody(tree.body)})`;
       return tree.pattern !== undefined
         ? `(? [${printPattern(tree.pattern)}] ${printBody(tree.body)})`
@@ -677,7 +678,7 @@ function kindOf(tree: Tree, defs: ReadonlyMap<string, DefEntry>): Kind {
 function remainingArity(tree: Tree, defs: ReadonlyMap<string, DefEntry>, seen: ReadonlySet<string> = new Set()): number | undefined {
   switch (tree.type) {
     case "lambda":
-      return tree.rows !== undefined ? tree.rows.length : tree.pattern !== undefined ? 1 : tree.params.length;
+      return tree.rows !== undefined ? tree.rows.length : tree.seats !== undefined ? tree.seats.length : tree.pattern !== undefined ? 1 : tree.params.length;
     case "pointfree":
       return RANGE_FAMILY.has(tree.op) || PLAIN_TWO_ARG.has(tree.op) ? 2 - tree.args.length : 1;
     case "unit":
@@ -707,7 +708,7 @@ function remainingArity(tree: Tree, defs: ReadonlyMap<string, DefEntry>, seen: R
 
 /** Remaining arity for the functions this subset can count; 1 otherwise. */
 function arityOf(tree: Tree, defs: ReadonlyMap<string, DefEntry>): number {
-  if (tree.type === "lambda") return tree.rows !== undefined ? tree.rows.length : tree.params.length;
+  if (tree.type === "lambda") return tree.rows !== undefined ? tree.rows.length : tree.seats !== undefined ? tree.seats.length : tree.params.length;
   if (tree.type === "pointfree") {
     // The range family and the other non-folding two-argument
     // operators read as plain two-argument functions (R32);
@@ -736,7 +737,7 @@ function plainArity(tree: Tree, defs: ReadonlyMap<string, DefEntry>, seen: Reado
     case "lambda":
       // A parameter-block function is not a plain head: its open
       // mouths may carry defaults (R107/G19), so no hole reading.
-      return tree.pattern !== undefined || tree.rows !== undefined ? undefined : tree.params.length;
+      return tree.pattern !== undefined || tree.rows !== undefined || tree.seats !== undefined ? undefined : tree.params.length;
     case "bracket":
       return plainArity(tree.inner, defs, seen);
     case "name": {
@@ -1152,9 +1153,9 @@ function parseExpressionItems(items: readonly Item[], line: number, defs: Readon
       if (op === undefined || !ops.includes(op)) return left;
       pos += 1;
       if (op === "?") {
-        const { params, pattern } = lambdaParams(left, line);
+        const { params, pattern, seats } = lambdaParams(left, line);
         const body = parseLevel(level); // lambda is right-associative
-        left = { type: "lambda", params, body, ...(pattern !== undefined ? { pattern } : {}) };
+        left = { type: "lambda", params, body, ...(pattern !== undefined ? { pattern } : {}), ...(seats !== undefined ? { seats } : {}) };
         continue;
       }
       if (op === ":") {
@@ -1229,11 +1230,27 @@ function patternNames(elems: readonly PatternElem[]): string[] {
 /**
  * The left of `?`: bare names make a plain function; one bracket
  * makes a bracket function whose pattern is the receiving (R64).
+ * A row mixing bare names and brackets — the way the .sn sources
+ * write `d [~s]` and `[~ts] i h [~ls]` — makes a function of
+ * seats: each item is one mouth, a name binds its thing whole,
+ * and a bracket is one reference seat whose inside is how the
+ * received thing is taken apart (in a sense, its type). The
+ * seats ride as ParamRows, the parameter block's own seat
+ * shape, only without defaults (a default lives in a block).
  */
-function lambdaParams(left: Tree, line: number): { params: string[]; pattern?: PatternElem[] } {
+function lambdaParams(left: Tree, line: number): { params: string[]; pattern?: PatternElem[]; seats?: ParamRow[] } {
   if (left.type === "bracket") {
     const pattern = patternElems(left.inner, line);
     return { params: patternNames(pattern), pattern };
+  }
+  if (left.type === "construct" && left.items.some((item) => item.type === "bracket")) {
+    const seats: ParamRow[] = left.items.map((item) => {
+      if (item.type === "name") return { type: "name", name: item.text } as ParamRow;
+      if (item.type === "bracket") return { type: "bracket", elems: patternElems(item.inner, line) } as ParamRow;
+      throw new SignSyntaxError(line, "lambda parameters must be names or bracket seats");
+    });
+    const params = seats.flatMap((seat) => (seat.type === "name" ? [seat.name] : patternNames(seat.elems)));
+    return { params, seats };
   }
   return { params: collectParams(left, line) };
 }
@@ -1303,7 +1320,7 @@ function splitBranch(text: string): { cond: string; value: string } | undefined 
 }
 
 /** Read a parameter list (`x`, `x y`, `[a b]`) into names / a pattern. */
-function paramsOf(text: string, line: number, defs: ReadonlyMap<string, DefEntry>): { params: string[]; pattern?: PatternElem[] } {
+function paramsOf(text: string, line: number, defs: ReadonlyMap<string, DefEntry>): { params: string[]; pattern?: PatternElem[]; seats?: ParamRow[] } {
   const expr = parseLineExpression(text.trim(), line, defs);
   return lambdaParams(expr, line);
 }
@@ -1524,9 +1541,9 @@ export function readProgram(source: string, header?: ReadonlyMap<string, HeaderS
           blockRows.push({ type: "branch", line: L.line, cond, value: nested.body });
           i = nested.next;
         } else if (/\?\s*$/u.test(split.value)) {
-          const { params, pattern } = paramsOf(split.value.slice(0, split.value.lastIndexOf("?")), L.line, defs);
+          const { params, pattern, seats } = paramsOf(split.value.slice(0, split.value.lastIndexOf("?")), L.line, defs);
           const nested = parseBlock(i + 1, blockIndent, defs);
-          blockRows.push({ type: "branch", line: L.line, cond, value: { type: "lambda", params, body: nested.body, ...(pattern !== undefined ? { pattern } : {}) } });
+          blockRows.push({ type: "branch", line: L.line, cond, value: { type: "lambda", params, body: nested.body, ...(pattern !== undefined ? { pattern } : {}), ...(seats !== undefined ? { seats } : {}) } });
           i = nested.next;
         } else {
           const value = resolveBracket(parseLineExpression(split.value, L.line, defs), L.line);
@@ -1666,9 +1683,9 @@ export function readProgram(source: string, header?: ReadonlyMap<string, HeaderS
           return { type: "struct", fields: nested.fields } as Tree;
         }
         if (/\?\s*$/u.test(rf.valueText)) {
-          const { params, pattern } = paramsOf(rf.valueText.slice(0, rf.valueText.lastIndexOf("?")), rf.line, defs);
+          const { params, pattern, seats } = paramsOf(rf.valueText.slice(0, rf.valueText.lastIndexOf("?")), rf.line, defs);
           const nested = parseBlock(rf.blockStart, blockIndent, defs);
-          return { type: "lambda", params, body: nested.body, ...(pattern !== undefined ? { pattern } : {}) } as Tree;
+          return { type: "lambda", params, body: nested.body, ...(pattern !== undefined ? { pattern } : {}), ...(seats !== undefined ? { seats } : {}) } as Tree;
         }
         return resolveBracket(parseLineExpression(rf.valueText, rf.line, defs), rf.line);
       });
@@ -1827,8 +1844,8 @@ export function readProgram(source: string, header?: ReadonlyMap<string, HeaderS
       if (/\?\s*$/u.test(rhs)) {
         // A block-bodied definition: `name : params ?`, with the
         // body in the indented block below.
-        const { params, pattern } = paramsOf(rhs.slice(0, rhs.lastIndexOf("?")), line, definitions);
-        const spread = pattern !== undefined ? { pattern } : {};
+        const { params, pattern, seats } = paramsOf(rhs.slice(0, rhs.lastIndexOf("?")), line, definitions);
+        const spread = { ...(pattern !== undefined ? { pattern } : {}), ...(seats !== undefined ? { seats } : {}) };
         definitions.set(name, { tree: { type: "lambda", params, body: { type: "unit" }, ...spread }, kind: "L" });
         const nested = parseBlock(i + 1, 0);
         const tree: Tree = { type: "lambda", params, body: nested.body, ...spread };

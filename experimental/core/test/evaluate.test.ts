@@ -698,3 +698,25 @@ test("a # write: a function address on the left is a level mismatch; the write i
     [3], // only the function address; the literal place is a place
   );
 });
+
+test("mixed headers: names and bracket seats in one row evaluate seat by seat", () => {
+  const src = [
+    "tw : d [~s] ?",
+    "\td + (s ' 0)",
+    "tw 10 [7 8 9]",
+    "(tw 1) [2]", // a partial application fills the seats across calls
+  ].join("\n");
+  assert.deepEqual(lineValues(src), ["17", "3"]);
+});
+
+test("mixed headers: the inline seats read as the parameter block's rows", () => {
+  // The seats ride the rows' machinery (R35 spreading
+  // included): the two writings of one function agree.
+  const inline = ["tk : [c ~rest] k ?", "\tc + k", "tk [5 6 7] 100"].join("\n");
+  const block = ["tk :", "\t\t[c ~rest]", "\t\tk", "\t? c + k", "tk [5 6 7] 100"].join("\n");
+  assert.deepEqual(lineValues(inline), ["11 7 100"]);
+  // The block's bare `tk :` header line stands in the
+  // values as the function itself; the call reads the
+  // same either way.
+  assert.deepEqual(lineValues(block), ["<function>", "11 7 100"]);
+});

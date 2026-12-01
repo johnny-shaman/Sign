@@ -367,14 +367,15 @@ const FOLD_OPS = new Set(["+", "*", "<", "<=", ">", ">=", "=", "=="]);
  *  a sequence argument spreads over the mouths of a
  *  plain function with more than one mouth, when it
  *  comes first (R35) — a written vessel in the first
- *  position opens into its elements. A pattern seat,
- *  a one-mouth function, and every later position
- *  take the sequence as one argument. */
+ *  position opens into its elements. A bracket seat
+ *  in the first position, a one-mouth function, and
+ *  every later position take the sequence as one
+ *  argument. */
 function spreadArgs(den: ClosureDen, rawArgs: readonly Tree[], env: CheckEnv): Tree[] {
   const target = targetInfo(den, env);
   if (
     target === undefined ||
-    target.pattern !== undefined ||
+    target.patterns?.[0] !== undefined ||
     target.arity <= 1 ||
     den.caps.length > 0 ||
     rawArgs.length === 0
@@ -459,10 +460,12 @@ interface FnInfo {
   readonly arity: number;
   readonly result: CheckOk;
   readonly params: readonly ParamKind[];
-  /** A vessel pattern seat: the function's one
-   *  argument is a sequence, projected by this pattern
-   *  into the names the body uses. */
-  readonly pattern?: readonly PatternElem[];
+  /** The pattern of each bracket (reference) seat,
+   *  aligned with the mouths; undefined at a name seat
+   *  and absent when no seat is a bracket. A bracket
+   *  seat's argument is a sequence, projected by its
+   *  pattern into the names the body uses. */
+  readonly patterns?: readonly (readonly PatternElem[] | undefined)[];
   /** A parameter block's defaults, aligned with the
    *  mouths (undefined where a mouth has none). A
    *  function with any default takes (value, flag)
@@ -498,7 +501,7 @@ type DefInfo =
       readonly arity: number;
       readonly result: CheckOk;
       readonly params: readonly ParamKind[];
-      readonly pattern?: readonly PatternElem[];
+      readonly patterns?: readonly (readonly PatternElem[] | undefined)[];
       readonly defaults?: readonly (Tree | undefined)[];
     }
   | {
@@ -743,7 +746,7 @@ function checkApplyDen(den: ClosureDen, args: readonly Tree[], env: CheckEnv): C
     if (want === "seq" && c.kind !== "seq" && c.kind !== "int" && c.kind !== "char") {
       return {
         reason:
-          target.pattern !== undefined && c.kind === "struct"
+          target.patterns !== undefined && c.kind === "struct"
             ? "a structure at a pattern seat (a later piece)"
             : "a function where a sequence goes",
       };
@@ -1226,19 +1229,40 @@ function defShape(tree: Tree): {
   params: readonly string[] | undefined;
   pattern?: readonly PatternElem[];
   rows?: readonly ParamRow[];
+  seats?: readonly ParamRow[];
   reason?: string;
 } {
   if (tree.type !== "lambda") return { params: undefined };
   if (tree.pattern !== undefined) return { params: undefined, pattern: tree.pattern };
-  if (tree.rows !== undefined) {
-    // A parameter block: one mouth per row. A bracket
-    // row is a reference seat of its own; it waits.
-    if (tree.rows.some((r) => r.type === "bracket")) {
-      return { params: undefined, reason: "a bracket row in a parameter block (a later piece)" };
-    }
-    return { params: undefined, rows: tree.rows };
-  }
+  if (tree.rows !== undefined) return { params: undefined, rows: tree.rows };
+  if (tree.seats !== undefined) return { params: undefined, seats: tree.seats };
   return { params: tree.params };
+}
+
+/** A lambda's mouths as one seat list: a lone bracket
+ *  is one bracket seat; a parameter block's rows and a
+ *  mixed header's seats already are seat lists; plain
+ *  names are name seats. Undefined when the shape is
+ *  not a function's. */
+function seatListOf(shape: {
+  params: readonly string[] | undefined;
+  pattern?: readonly PatternElem[];
+  rows?: readonly ParamRow[];
+  seats?: readonly ParamRow[];
+}): readonly ParamRow[] | undefined {
+  if (shape.pattern !== undefined) return [{ type: "bracket", elems: shape.pattern }];
+  if (shape.rows !== undefined) return shape.rows;
+  if (shape.seats !== undefined) return shape.seats;
+  if (shape.params !== undefined) return shape.params.map((name) => ({ type: "name", name }) as ParamRow);
+  return undefined;
+}
+
+/** The names one seat binds, in order. */
+function seatNames(seat: ParamRow): string[] {
+  if (seat.type === "name") return [seat.name];
+  const names = new Set<string>();
+  patternNames(seat.elems, names);
+  return [...names];
 }
 
 /** The names a pattern binds to the rest of a
@@ -2987,6 +3011,11 @@ function scanParamNeeds(
         patternNames(tree.pattern, bound);
         for (const b of bound) inner.delete(b);
       }
+      if (tree.seats !== undefined) {
+        const bound = new Set<string>();
+        for (const seat of tree.seats) if (seat.type === "bracket") patternNames(seat.elems, bound);
+        for (const b of bound) inner.delete(b);
+      }
       walk(tree.body as Tree, inner, undefined);
       return;
     }
@@ -3018,7 +3047,7 @@ function scanParamNeeds(
         head.type === "name" && !active.has(head.text) ? infos.get(head.text) : undefined;
       if (
         info?.kind === "fn" &&
-        info.pattern === undefined &&
+        info.patterns === undefined &&
         args.length >= 1 &&
         args.length <= info.arity &&
         !(args[0]?.type === "bracket" && args[0].inner.type === "construct")
@@ -3195,22 +3224,26 @@ function defInfo(
         ? { kind: "closure" }
         : c;
     return {
-      info: { kind: "fn", arity: 1, result, params: ["seq"], pattern: shape.pattern },
+      info: { kind: "fn", arity: 1, result, params: ["seq"], patterns: [shape.pattern] },
     };
   }
-  if (shape.rows !== undefined) {
+  if (shape.rows !== undefined || shape.seats !== undefined) {
     if (tree.type !== "lambda") return { reason: "a form outside the slice" };
-    // A parameter block: one mouth per row, and a
-    // default is read with the earlier mouths bound —
-    // kinds are collected from the body and from every
-    // default alike.
-    const rows = shape.rows.filter(
-      (r): r is Extract<ParamRow, { type: "name" }> => r.type === "name",
-    );
-    const names = rows.map((r) => r.name);
+    // One mouth per seat: a parameter block's rows, or a
+    // mixed header's seats (the same list without
+    // defaults). A name seat binds its thing whole; a
+    // bracket seat is a reference seat, projected by its
+    // pattern the way a lone bracket is. A default is
+    // read with the earlier mouths bound — kinds are
+    // collected from the body and from every default
+    // alike.
+    const seatRows = (shape.rows ?? shape.seats) as readonly ParamRow[];
+    const names = seatRows.flatMap((r) => seatNames(r));
+    const spreads = new Set<string>();
+    for (const r of seatRows) if (r.type === "bracket") collectSpreads(r.elems, spreads);
     const needs = scanParamNeeds(tree.body as Tree, names, infos);
-    for (const r of rows) {
-      if (r.default !== undefined) {
+    for (const r of seatRows) {
+      if (r.type === "name" && r.default !== undefined) {
         const dn = scanParamNeeds(r.default, names, infos);
         for (const [k, v] of dn) {
           const cur = needs.get(k) ?? new Set<ParamKind>();
@@ -3221,6 +3254,10 @@ function defInfo(
     }
     const kinds = new Map<string, ParamKind>();
     for (const p of names) {
+      if (spreads.has(p)) {
+        kinds.set(p, "seq"); // the rest of the sequence is a sequence
+        continue;
+      }
       const s = needs.get(p);
       if (s !== undefined && s.size > 1) {
         return {
@@ -3240,13 +3277,17 @@ function defInfo(
       c.den.caps.some((cap) => mentionsAny(cap, new Set(names)))
         ? { kind: "closure" }
         : c;
+    const patterns = seatRows.map((r) => (r.type === "bracket" ? r.elems : undefined));
     return {
       info: {
         kind: "fn",
-        arity: names.length,
+        arity: seatRows.length,
         result,
-        params: names.map((p) => kinds.get(p) as ParamKind),
-        defaults: rows.map((r) => r.default),
+        params: seatRows.map((r) => (r.type === "bracket" ? "seq" : (kinds.get(r.name) as ParamKind))),
+        ...(patterns.some((p) => p !== undefined) ? { patterns } : {}),
+        ...(shape.rows !== undefined
+          ? { defaults: seatRows.map((r) => (r.type === "name" ? r.default : undefined)) }
+          : {}),
       },
     };
   }
@@ -3466,20 +3507,19 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
     const shape = defShape(en.tree);
     if (shape.reason !== undefined) {
       if (!en.name.startsWith("anon#")) skipped.set(en.name, shape.reason);
-    } else if (shape.pattern !== undefined) {
-      infos.set(en.name, { kind: "fn", arity: 1, result: { kind: "int" }, params: ["seq"] });
-    } else if (shape.rows !== undefined) {
+    } else if (shape.pattern !== undefined || shape.rows !== undefined || shape.seats !== undefined) {
+      const seatRows = seatListOf(shape) as readonly ParamRow[];
       const body = (en.tree as Extract<Tree, { type: "lambda" }>).body as Tree;
-      const names = shape.rows
-        .filter((r): r is Extract<ParamRow, { type: "name" }> => r.type === "name")
-        .map((r) => r.name);
+      const names = seatRows.flatMap((r) => seatNames(r));
       const prov = provKinds(body, names);
       infos.set(en.name, {
         kind: "fn",
-        arity: shape.rows.length,
+        arity: seatRows.length,
         result: { kind: "int" },
-        params: shape.rows.map((r) => (r.type === "name" ? (prov.get(r.name) as ParamKind) : "int")),
-        defaults: shape.rows.map((r) => (r.type === "name" ? r.default : undefined)),
+        params: seatRows.map((r) => (r.type === "bracket" ? "seq" : (prov.get(r.name) as ParamKind))),
+        ...(shape.rows !== undefined
+          ? { defaults: seatRows.map((r) => (r.type === "name" ? r.default : undefined)) }
+          : {}),
       });
     } else if (shape.params !== undefined) {
       const body = (en.tree as Extract<Tree, { type: "lambda" }>).body as Tree;
@@ -3701,13 +3741,12 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
         const tree = treeOf.get(name) as Tree;
         const info = infos.get(name) as DefInfo;
         const shape = defShape(tree);
+        const seatRows = seatListOf(shape);
         const paramNames = synNames.has(name)
           ? Array.from({ length: info.kind === "fn" ? info.arity : 0 }, (_, i) => `#${i}`)
-          : info.kind === "fn" && info.pattern !== undefined
-            ? ["#0"]
-            : shape.rows !== undefined
-              ? shape.rows.map((r) => (r.type === "name" ? r.name : ""))
-              : (shape.params ?? []);
+          : info.kind === "fn" && seatRows !== undefined
+            ? seatRows.map((r, i) => (r.type === "name" ? r.name : `#${i}`))
+            : (shape.params ?? []);
         // A defaulted function's WASM arguments are
         // (value, flag) pairs: value locals are even,
         // flag locals odd.
@@ -3781,8 +3820,10 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
         } else if (synNames.has(name)) {
           emitComposeChain(e, tree as Extract<Tree, { type: "compose" }>, info.kind === "fn" ? info.arity : 0);
         } else {
-          if (info.kind === "fn" && info.pattern !== undefined) {
-            emitPatternPrologue(e, info.pattern, 0);
+          if (info.kind === "fn" && info.patterns !== undefined) {
+            info.patterns.forEach((pat, i) => {
+              if (pat !== undefined) emitPatternPrologue(e, pat, defaulted ? 2 * i : i);
+            });
           }
           if (defaulted && info.kind === "fn" && info.defaults !== undefined) {
             emitDefaultsPrologue(e, paramNames, info.defaults);

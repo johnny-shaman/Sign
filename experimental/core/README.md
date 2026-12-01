@@ -230,6 +230,18 @@ chars, and functions.
   spread row, like any mouth — hand it a whole vessel by
   wrapping once more (`mix [[1 2]]`).
 
+- Mixed headers: a parameter row may mix bare names and
+  bracket seats in one line — `d [~s] ? …`,
+  `[~ts] i h [~ls] ? …` — the way the .sn sources write
+  them. Each item is one mouth: a name binds its thing
+  whole, and a bracket is one reference seat whose
+  inside is how the received thing is taken apart (in
+  a sense, its type). The seats are the parameter
+  block's rows without defaults — application, spread
+  (R35) and surplus read exactly as the block's — and
+  passing is always the bare value: brackets live only
+  on the receiving side.
+
 - Multi-line brackets (R117): a multi-line bracket stands
   on its own lines — after the opening bracket the line
   ends, every row is on its own line, and before the
@@ -630,7 +642,12 @@ parameter block is one mouth per row; a function
 with defaults takes (value, flag) pairs, and a
 call the defaults complete is filled by its
 prologue, each default read with the earlier
-mouths bound (R107).
+mouths bound (R107). A mixed header's seats and a
+parameter block's bracket rows compile the same
+way: each bracket seat is projected by its own
+pattern prologue, at its own seat (the value local,
+doubled for a defaulted function), before the body
+runs.
 Addresses and writes: a literal address is an
 unsigned word with a born width; its arithmetic
 mirrors the value stage (the mix and the overflow
@@ -729,6 +746,10 @@ records keep each field's (value, flag) pair, and
 parameter-block defaults are filled in the
 prologue from (value, flag) argument pairs (R107;
 four mouths at most, two registers per pair).
+Mixed headers (names and bracket seats in one
+row) read and evaluate, but their bracket seats
+wait here for the per-seat prologue port; a
+parameter block's bracket rows wait with them.
 Literal addresses are unsigned words with a born
 width, their arithmetic is the value stage's
 place arithmetic, and a get reads the machine's

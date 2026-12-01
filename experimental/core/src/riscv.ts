@@ -950,6 +950,14 @@ function defShape(tree: Tree): {
 } {
   if (tree.type !== "lambda") return { params: undefined };
   if (tree.pattern !== undefined) return { params: undefined, pattern: tree.pattern };
+  if (tree.seats !== undefined) {
+    // A mixed header's bracket seats wait for the
+    // per-seat pattern prologue to be ported here.
+    if (tree.seats.some((s) => s.type === "bracket")) {
+      return { params: undefined, reason: "a bracket seat in a mixed parameter header (a later piece)" };
+    }
+    return { params: undefined, rows: tree.seats };
+  }
   if (tree.rows !== undefined) {
     if (tree.rows.some((r) => r.type === "bracket")) {
       return { params: undefined, reason: "a bracket row in a parameter block (a later piece)" };

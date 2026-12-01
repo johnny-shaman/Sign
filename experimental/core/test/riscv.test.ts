@@ -368,3 +368,10 @@ test("riscv: delay-stack bookkeeping holds across many evaluations", { skip: qem
   assert.equal(lines[999], "1000");
   assert.equal(lines[1999], "2000");
 });
+
+test("riscv: a mixed header's bracket seats wait; the rest of the file runs", { skip: qemuSkip }, () => {
+  const src = ["a : 40", "tw : d [~s] ? d + (s ' 0)", "b : a + 2"].join("\n");
+  const { skipped } = compileProgramRiscv(src);
+  assert.ok(skipped.some((s) => s.name === "tw"));
+  assert.deepEqual(runQemu(src), ["40", "42"]);
+});

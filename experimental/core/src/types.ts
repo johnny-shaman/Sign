@@ -511,6 +511,12 @@ function typeOf(tree: Tree, env: Env, pt: Pointed = NO_POINTED): Type {
           else for (const n of patternNames(row.elems)) paramNames.add(n);
         }
       }
+      if (tree.seats !== undefined) {
+        for (const seat of tree.seats) {
+          if (seat.type === "name") paramNames.add(seat.name);
+          else for (const n of patternNames(seat.elems)) paramNames.add(n);
+        }
+      }
       const build = (lookup: (name: string) => Type): { seats: Type[]; bind: [string, Type][] } => {
         if (tree.rows !== undefined) {
           const seats: Type[] = [];
@@ -532,6 +538,26 @@ function typeOf(tree: Tree, env: Env, pt: Pointed = NO_POINTED): Type {
               bind.push([row.name, seat]);
             } else {
               const inner = patternSeat(row.elems, lookup);
+              seats.push(inner.seat);
+              bind.push(...inner.bind);
+            }
+          }
+          return { seats, bind };
+        }
+        if (tree.seats !== undefined) {
+          // A mixed inline header: one seat per item, a
+          // name seat as the rows' name rows read, a bracket
+          // seat by its pattern — only no defaults, since a
+          // default lives in a parameter block.
+          const seats: Type[] = [];
+          const bind: [string, Type][] = [];
+          for (const seat of tree.seats) {
+            if (seat.type === "name") {
+              const t = lookup(seat.name);
+              seats.push(t);
+              bind.push([seat.name, t]);
+            } else {
+              const inner = patternSeat(seat.elems, lookup);
               seats.push(inner.seat);
               bind.push(...inner.bind);
             }

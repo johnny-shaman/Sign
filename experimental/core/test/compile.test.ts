@@ -598,12 +598,16 @@ test("compiler defaults: a plain parameter block spreads like any mouths; a stru
     "mix :",
     "\t\t[a b]",
     "\t\ty : 1",
-    "\t? a + b + y", // a bracket row in a parameter block waits
+    "\t? a + b + y", // a bracket row is a reference seat among the rows
+    "mx : mix [1 2]", // the seat takes the vessel; y defaults
+    "mx2 : mix [1 2] 10",
   ].join("\n");
   const { exports, result } = runWasm(src);
   assert.equal(val((exports["sp"] as Exported)()), 13n);
+  assert.equal(val((exports["mx"] as Exported)()), 4n);
+  assert.equal(val((exports["mx2"] as Exported)()), 13n);
   assert.ok(result.skipped.some((s) => s.name === "bad"));
-  assert.ok(result.skipped.some((s) => s.name === "mix"));
+  assert.ok(!result.skipped.some((s) => s.name === "mix"));
 });
 
 test("compiler addresses: address arithmetic stays in the unsigned word, as the value stage reads it", () => {
@@ -1094,4 +1098,43 @@ test("compiler inputs: what the header leaves open is not handed in, and a defin
     headerFromTypeFile(["n : A", "`入力`", "k : Int"].join("\n")),
   );
   assert.deepEqual(unused.inputs, []);
+});
+
+test("compiler seats: a mixed header compiles — bracket seats among names", () => {
+  const src = [
+    "tw : d [~s] ?",
+    "\td + (s ' 0)",
+    "r1 : tw 10 [7 8 9]",
+    "tk : [c ~rest] k ?",
+    "\tc + k + (rest ' 0)",
+    "r2 : tk [5 6 7] 100", // the bracket seat takes the vessel whole
+    "pick : [~ts] i [~ls] ?",
+    "\t(ts ' 1) + (ls ' 0) + i",
+    "pk : pick [10 20 30] 5 [7 8]",
+    "hold : $tw",
+    "fr : @hold [10 [7 8 9]]", // a seats function forced through a vessel
+  ].join("\n");
+  const { exports, result } = runWasm(src);
+  assert.deepEqual(result.skipped, []);
+  assert.equal(val((exports["r1"] as Exported)()), 17n);
+  assert.equal(val((exports["r2"] as Exported)()), 111n);
+  assert.equal(val((exports["pk"] as Exported)()), 32n);
+  assert.equal(val((exports["fr"] as Exported)()), 17n);
+});
+
+test("compiler seats: a self-call over a bracket seat folds with the .st header", async () => {
+  const { deriveHeader } = await import("../src/types.js");
+  const src = [
+    "cd : n [~s] ?",
+    "\tn = 0 : s ' 0",
+    "\tcd (n - 1) (s ' 1~)",
+    "r : cd 2 [10 20 30]",
+  ].join("\n");
+  const { header, text } = deriveHeader(src);
+  assert.equal(text, ["cd : A -> [A ~A] -> ?", "r  : ?"].join("\n"));
+  const result = compileProgram(src, header);
+  assert.deepEqual(result.skipped, []);
+  const instance = new WebAssembly.Instance(new WebAssembly.Module(result.wasm), {});
+  const exports = instance.exports as Record<string, Exported | undefined>;
+  assert.equal(val((exports["r"] as Exported)()), 30n);
 });

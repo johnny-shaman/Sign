@@ -184,6 +184,7 @@ type FnValue =
       readonly params: readonly string[];
       readonly pattern?: readonly PatternElem[];
       readonly rows?: readonly ParamRow[];
+      readonly seats?: readonly ParamRow[];
       readonly body: Tree | BlockBody;
       readonly env: Env | undefined;
       readonly bound: readonly Value[];
@@ -555,6 +556,7 @@ class Evaluator {
             params: tree.params,
             ...(tree.pattern !== undefined ? { pattern: tree.pattern } : {}),
             ...(tree.rows !== undefined ? { rows: tree.rows } : {}),
+            ...(tree.seats !== undefined ? { seats: tree.seats } : {}),
             body: tree.body,
             env,
             bound: [],
@@ -966,12 +968,13 @@ class Evaluator {
     if (fnValue.type !== "fn" || fnValue.fn.kind !== "lambda") return undefined;
     const f = fnValue.fn;
     const vars = new Map<string, Value>();
-    if (f.rows !== undefined) {
-      const remaining = f.rows.length - f.bound.length;
+    const seatRows = f.rows ?? f.seats;
+    if (seatRows !== undefined) {
+      const remaining = seatRows.length - f.bound.length;
       const items = arg.type === "seq" && remaining > 1 ? [...arg.items] : [arg];
       const bound = [...f.bound, ...items];
-      if (bound.length !== f.rows.length) return undefined;
-      f.rows.forEach((row, i) => this.bindRow(row, bound[i] as Value, vars));
+      if (bound.length !== seatRows.length) return undefined;
+      seatRows.forEach((row, i) => this.bindRow(row, bound[i] as Value, vars));
       return { body: f.body, env: { vars, parent: f.env } };
     }
     if (f.pattern !== undefined) {
@@ -1832,7 +1835,9 @@ class Evaluator {
       case "lambda": {
         const head = f.rows !== undefined
           ? f.rows.map(printParamRow).join(" ⏎ ")
-          : f.pattern !== undefined ? JSON.stringify(f.pattern) : f.params.join(" ");
+          : f.seats !== undefined
+            ? f.seats.map((s) => (s.type === "name" ? s.name : JSON.stringify(s.elems))).join(" ")
+            : f.pattern !== undefined ? JSON.stringify(f.pattern) : f.params.join(" ");
         const bound = f.bound.map((v) => this.valueKey(v, seen)).join(" ");
         return `lambda(${head})[${bound}]${this.envKey(f.env, seen)}{${printBody(f.body)}}`;
       }
@@ -2151,7 +2156,7 @@ class Evaluator {
         return this.compare(f.op, l.value, r.value) ? l : VOID;
       }
       case "lambda": {
-        if (f.rows !== undefined) return yield* this.applyRows(f, arg, line);
+        if (f.rows !== undefined || f.seats !== undefined) return yield* this.applyRows(f, arg, line);
         if (f.pattern !== undefined) return yield* this.applyPattern(f, arg, line);
         const bound = [...f.bound, arg];
         const remaining = f.params.length - bound.length;
@@ -2181,7 +2186,7 @@ class Evaluator {
     arg: Value,
     line: number,
   ): EvalGen {
-    const rows = f.rows as readonly ParamRow[];
+    const rows = (f.rows ?? f.seats) as readonly ParamRow[];
     const remaining = rows.length - f.bound.length;
     const items = arg.type === "seq" && remaining > 1 ? [...arg.items] : [arg];
     const bound = [...f.bound, ...items];
@@ -2216,7 +2221,7 @@ class Evaluator {
     taken: readonly Value[],
     line: number,
   ): EvalGen {
-    const rows = f.rows as readonly ParamRow[];
+    const rows = (f.rows ?? f.seats) as readonly ParamRow[];
     const vars = new Map<string, Value>();
     rows.forEach((row, i) => this.bindRow(row, taken[i] as Value, vars));
     const callEnv: Env = { vars, parent: f.env };

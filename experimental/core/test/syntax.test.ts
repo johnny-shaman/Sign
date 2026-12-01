@@ -295,3 +295,14 @@ test("reader: an input's type lives in the header — a call to it folds", async
   const header = headerFromTypeFile("w : Int -> Int");
   assert.equal(printTree(readProgram("r: w 5", header).rows[0]?.tree as never), "(apply w 5)");
 });
+
+test("reader: a mixed header — names and bracket seats in one row", () => {
+  const src = ["tw : d [~s] ?", "\ts", "g2 : [~ts] i [~ls] ?", "\tts"].join("\n");
+  const { rows } = readProgram(src);
+  assert.equal(printTree(rows[0]?.tree as never), "(? [d [~s]] (block s))");
+  assert.equal(printTree(rows[1]?.tree as never), "(? [[~ts] i [~ls]] (block ts))");
+  // Each item is one mouth: a call folds per seat, the way
+  // the .sn sources call `take_word d (s ' 1~)`.
+  const call = readProgram("tw : d [~s] ? s\nr : tw 0 [1 2 3]");
+  assert.equal(printTree(call.rows[1]?.tree as never), "(apply (apply tw 0) [(construct 1 2 3)])");
+});

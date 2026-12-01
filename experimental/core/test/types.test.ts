@@ -329,3 +329,11 @@ test("type file: the .st sits beside its source and reads back as its header", (
   const { rows } = readProgram(src, header);
   assert.equal(printTree(rows[0]?.tree as never), "(apply (apply add2 3) 4)");
 });
+
+test("type file: a mixed header's seats — a bracket seat is one arrow step", () => {
+  const src = ["tw : d [~s] ? d + (s ' 0)", "tk : [c ~rest] k ? c + k"].join("\n");
+  assert.equal(
+    deriveTypes(src).text,
+    ["tw : A -> [A ~A] -> A", "tk : [A ~A] -> A -> A"].join("\n"),
+  );
+});
