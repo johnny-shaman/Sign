@@ -1161,9 +1161,35 @@ export function parseTypeFile(text: string): { lines: TypeLine[]; inputs: TypeLi
  *  one mouth, however many elements it holds, and a
  *  defaulted mouth is still one mouth. An untraced
  *  function (L) states no count. */
+/** The shape of value a host can hand in for an input
+ *  of this type, when the stated type is one: a number
+ *  or a character, or an open sequence of them (a string
+ *  is a sequence of characters). Any other stated type
+ *  — an arrow, an abstract A, a structure — is not a
+ *  shape this header hands to a compiler. */
+function inputShapeOf(type: Type): HeaderSig["input"] {
+  switch (type.kind) {
+    case "int":
+      return { kind: "int" };
+    case "char":
+      return { kind: "char" };
+    case "str":
+      return { kind: "seq", elem: "char" };
+    case "vessel": {
+      if (!type.rest || type.items.length === 0) return undefined;
+      const elem = type.items[0] as Type;
+      if (!type.items.every((i) => i.kind === elem.kind)) return undefined;
+      if (elem.kind === "char") return { kind: "seq", elem: "char" };
+      if (elem.kind === "int") return { kind: "seq", elem: "int" };
+      return undefined;
+    }
+    default:
+      return undefined;
+  }
+}
+
 export function headerOf(lines: readonly TypeLine[], inputs: readonly TypeLine[]): Map<string, HeaderSig> {
-  const out = new Map<string, HeaderSig>();
-  for (const { name, type } of [...inputs, ...lines]) {
+  const sigOf = (type: Type): HeaderSig => {
     if (type.kind === "arrow") {
       let n = 0;
       let cur: Type = type;
@@ -1171,13 +1197,17 @@ export function headerOf(lines: readonly TypeLine[], inputs: readonly TypeLine[]
         n += 1;
         cur = cur.to;
       }
-      out.set(name, { fn: true, arity: n });
-    } else if (type.kind === "L") {
-      out.set(name, { fn: true });
-    } else {
-      out.set(name, { fn: false });
+      return { fn: true, arity: n };
     }
+    if (type.kind === "L") return { fn: true };
+    return { fn: false };
+  };
+  const out = new Map<string, HeaderSig>();
+  for (const { name, type } of inputs) {
+    const input = inputShapeOf(type);
+    out.set(name, input !== undefined ? { ...sigOf(type), input } : sigOf(type));
   }
+  for (const { name, type } of lines) out.set(name, sigOf(type));
   return out;
 }
 
@@ -1192,7 +1222,13 @@ function sameHeader(a: ReadonlyMap<string, HeaderSig>, b: ReadonlyMap<string, He
   if (a.size !== b.size) return false;
   for (const [name, sig] of a) {
     const other = b.get(name);
-    if (other === undefined || other.fn !== sig.fn || other.arity !== sig.arity) return false;
+    if (
+      other === undefined ||
+      other.fn !== sig.fn ||
+      other.arity !== sig.arity ||
+      JSON.stringify(other.input) !== JSON.stringify(sig.input)
+    )
+      return false;
   }
   return true;
 }

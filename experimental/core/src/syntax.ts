@@ -86,6 +86,17 @@ export interface DefEntry {
 export interface HeaderSig {
   readonly fn: boolean;
   readonly arity?: number;
+  /** For a name the file uses without defining it — an
+   *  input, the file's @ side — the shape of value the
+   *  header states for it, when that shape is one a host
+   *  can hand in: a number or a character in a cell, or
+   *  a sequence whose record address a cell holds. Set
+   *  only for inputs; a defined name's value comes from
+   *  its definition, never from a host. */
+  readonly input?:
+    | { readonly kind: "int" }
+    | { readonly kind: "char" }
+    | { readonly kind: "seq"; readonly elem: "int" | "char" };
 }
 
 /** One row of an indented block body (V8): a plain row, or a branch. */

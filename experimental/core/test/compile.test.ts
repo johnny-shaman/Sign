@@ -3,6 +3,7 @@ import { test } from "node:test";
 
 import { compileProgram } from "../src/compile.js";
 import { evaluateProgram, printValue } from "../src/evaluate.js";
+import { headerFromTypeFile } from "../src/types.js";
 
 /** The WebAssembly global, declared locally: the project's
  *  lib set (ES2022 only) does not carry it, and the tests
@@ -934,4 +935,163 @@ test("compiler header: a call above its definition compiles with the header", as
   const instance = new WebAssembly.Instance(new WebAssembly.Module(result.wasm), {});
   const exports = instance.exports as Record<string, Exported | undefined>;
   assert.equal(val((exports["r"] as Exported)()), 7n);
+});
+
+/** Compile with a .st header, instantiate, and let the
+ *  caller hand the inputs in through the exported
+ *  memory before any export is called. */
+function runWasmInputs(
+  source: string,
+  stText: string,
+  fill: (
+    mem: DataView,
+    inputs: readonly { name: string; cell: number; kind: string }[],
+  ) => void,
+): { exports: Record<string, Exported | undefined>; result: ReturnType<typeof compileProgram> } {
+  const result = compileProgram(source, headerFromTypeFile(stText));
+  const instance = new WebAssembly.Instance(new WebAssembly.Module(result.wasm), {});
+  const memory = (instance.exports as { memory: { buffer: ArrayBuffer } }).memory;
+  fill(new DataView(memory.buffer), result.inputs);
+  return { exports: instance.exports as Record<string, Exported | undefined>, result };
+}
+
+const cellOf = (
+  inputs: readonly { name: string; cell: number; kind: string }[],
+  name: string,
+): number => (inputs.find((i) => i.name === name) as { cell: number }).cell;
+
+/** Lay a sequence record ([length, elements…], the
+ *  heap's own layout) at an address in memory. */
+function putSeq(mem: DataView, addr: number, values: readonly bigint[]): void {
+  mem.setBigInt64(addr, BigInt(values.length), true);
+  values.forEach((v, i) => mem.setBigInt64(addr + 8 * (i + 1), v, true));
+}
+
+test("compiler inputs: an Int input is handed in through its cell, and read at call time", async () => {
+  const src = ["n : k + 1", "m : k * 2"].join("\n");
+  const st = ["m : A", "n : A", "`このファイルで定義されていない名前（入力）`", "k : Int"].join("\n");
+  let kCell = 0;
+  const { exports, result } = runWasmInputs(src, st, (mem, inputs) => {
+    kCell = cellOf(inputs, "k");
+    mem.setBigInt64(kCell, 21n, true);
+  });
+  assert.deepEqual(result.skipped, []);
+  assert.deepEqual(
+    result.inputs.map((i) => [i.name, i.kind]),
+    [["k", "int"]],
+  );
+  assert.equal(val((exports["n"] as Exported)()), 22n);
+  assert.equal(val((exports["m"] as Exported)()), 42n);
+  // The value is read when the export is called, not
+  // baked in at compile time: hand in another and the
+  // answers move.
+  const instance2 = new WebAssembly.Instance(new WebAssembly.Module(result.wasm), {});
+  const mem2 = new DataView((instance2.exports as { memory: { buffer: ArrayBuffer } }).memory.buffer);
+  mem2.setBigInt64(kCell, 1n, true);
+  assert.equal(val(((instance2.exports as Record<string, Exported>)["n"] as Exported)()), 2n);
+});
+
+test("compiler inputs: a Char input, and a sequence of chars handed in as a record", async () => {
+  const src = [
+    "up : ch + 1", // a char handed in, shifted: a char
+    "c0 : src ' 0",
+    "last : src ' -1",
+    "past : src ' 3", // outside the handed-in text: !_
+    "sum : [+] src", // a fold over the handed-in codes
+    "whole : src", // the input itself, as a definition
+    "w1 : whole ' 1", // ... and read back through it
+  ].join("\n");
+  const st = [
+    "c0 : A",
+    "last : A",
+    "past : A",
+    "sum : A",
+    "up : A",
+    "w1 : A",
+    "whole : A",
+    "`このファイルで定義されていない名前（入力）`",
+    "ch : Char",
+    "src : [Char ~Char]",
+  ].join("\n");
+  const recAddr = 40960;
+  const { exports, result } = runWasmInputs(src, st, (mem, inputs) => {
+    mem.setBigInt64(cellOf(inputs, "ch"), 97n, true);
+    putSeq(mem, recAddr, [..."Hi!"].map((c) => BigInt(c.codePointAt(0) as number)));
+    mem.setBigInt64(cellOf(inputs, "src"), BigInt(recAddr), true);
+  });
+  assert.deepEqual(result.skipped, []);
+  assert.deepEqual(
+    result.inputs.map((i) => [i.name, i.kind]),
+    [
+      ["ch", "char"],
+      ["src", "seq-char"],
+    ],
+  );
+  const at = (n: string) => (exports[n] as Exported)();
+  assert.equal(val(at("up")), 98n);
+  assert.equal(val(at("c0")), 72n);
+  assert.equal(val(at("last")), 33n);
+  assert.equal(val(at("past")), undefined);
+  assert.equal(val(at("sum")), 210n);
+  // The definition holding the input reads back with
+  // the same codes (its boundary snapshot included).
+  assert.equal(val(at("w1")), 105n);
+});
+
+test("compiler inputs: a sequence of Ints, forwarded through a function", async () => {
+  const src = [
+    "first:",
+    "\t\tt",
+    "\t? t ' 0",
+    "f : first nums",
+    "t : [+] nums",
+  ].join("\n");
+  const st = [
+    "f : A",
+    "first : A -> A",
+    "t : A",
+    "`このファイルで定義されていない名前（入力）`",
+    "nums : [Int ~Int]",
+  ].join("\n");
+  const recAddr = 40960;
+  const { exports, result } = runWasmInputs(src, st, (mem, inputs) => {
+    putSeq(mem, recAddr, [10n, 20n, 30n]);
+    mem.setBigInt64(cellOf(inputs, "nums"), BigInt(recAddr), true);
+  });
+  assert.deepEqual(result.skipped, []);
+  assert.deepEqual(
+    result.inputs.map((i) => [i.name, i.kind]),
+    [["nums", "seq-int"]],
+  );
+  assert.equal(val((exports["f"] as Exported)()), 10n);
+  assert.equal(val((exports["t"] as Exported)()), 60n);
+});
+
+test("compiler inputs: what the header leaves open is not handed in, and a definition wins over an input", async () => {
+  // An input whose stated type is A states no shape a
+  // host can hand in: the definition standing on it is
+  // skipped, as before this piece.
+  const open = compileProgram("n : k + 1", headerFromTypeFile("`入力`\nk : A"));
+  assert.deepEqual(open.inputs, []);
+  assert.deepEqual(
+    open.skipped.map((s) => s.name),
+    ["n"],
+  );
+  // A name the file defines is a definition even when
+  // the header also lists it as an input.
+  const defined = compileProgram(
+    ["k : 5", "n : k + 1"].join("\n"),
+    headerFromTypeFile(["k : Int", "n : A", "`入力`", "k : Int"].join("\n")),
+  );
+  assert.deepEqual(defined.inputs, []);
+  assert.deepEqual(defined.skipped, []);
+  const instance = new WebAssembly.Instance(new WebAssembly.Module(defined.wasm), {});
+  assert.equal(val(((instance.exports as Record<string, Exported>)["n"] as Exported)()), 6n);
+  // An input the program never stands on is not
+  // reported (and gets no cell).
+  const unused = compileProgram(
+    "n : 1",
+    headerFromTypeFile(["n : A", "`入力`", "k : Int"].join("\n")),
+  );
+  assert.deepEqual(unused.inputs, []);
 });

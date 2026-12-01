@@ -267,6 +267,20 @@ export interface CompileResult {
    *  structure record's address. */
   readonly structures: readonly string[];
   readonly skipped: readonly SkippedDef[];
+  /** The inputs the header states and the program
+   *  uses: names the file does not define, whose values
+   *  a host hands in through memory before calling any
+   *  export. Each input has a cell in the module's
+   *  memory (exported as "memory"): an int or char
+   *  input's cell holds the value itself; a sequence
+   *  input's cell holds the address of a sequence
+   *  record ([length, elements…], the heap's own
+   *  layout) that the host has laid in memory. */
+  readonly inputs: readonly {
+    readonly name: string;
+    readonly cell: number;
+    readonly kind: "int" | "char" | "seq-int" | "seq-char";
+  }[];
 }
 
 const I64_MIN = -(2n ** 63n);
@@ -3380,6 +3394,31 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
     seen.add(r.name);
     defs.push(r);
   }
+  // The inputs: names the header states a host hands
+  // in, that this file uses without defining. A name
+  // the file also defines is a definition, not an
+  // input — the definition wins. An input counts only
+  // when some definition's tree stands on it.
+  const defNames = new Set(defs.map((d) => d.name));
+  const treeNames = (tree: Tree, out: Set<string>): void => {
+    if (tree.type === "name") out.add(tree.text);
+    for (const v of Object.values(tree)) {
+      if (Array.isArray(v)) {
+        for (const item of v) if (typeof item === "object" && item !== null) treeNames(item as Tree, out);
+      } else if (typeof v === "object" && v !== null) treeNames(v as Tree, out);
+    }
+  };
+  const usedNames = new Set<string>();
+  for (const d of defs) treeNames(d.tree, usedNames);
+  const inputSigs = [...(header ?? new Map<string, HeaderSig>())].filter(
+    ([name, sig]) => sig.input !== undefined && !defNames.has(name) && usedNames.has(name),
+  );
+  const inputInfoOf = (sig: HeaderSig): DefInfo => {
+    const input = sig.input as NonNullable<HeaderSig["input"]>;
+    if (input.kind === "int") return { kind: "int", neverVoid: true };
+    if (input.kind === "char") return { kind: "char", neverVoid: true };
+    return { kind: "seq", neverVoid: true, elem: { kind: input.elem } };
+  };
   const { anon, syn, reps } = collectSynthetics(defs.map((d) => d.tree));
   const synNames = new Set(syn.values());
   const entries: { name: string; tree: Tree }[] = [
@@ -3453,6 +3492,11 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
       });
     } else infos.set(en.name, { kind: "int", neverVoid: false });
   }
+  // An input's info is stated by the header and never
+  // derived: it stands in the map from the first round
+  // on, so a definition standing on an input resolves
+  // against the shape the host will hand in.
+  for (const [name, sig] of inputSigs) infos.set(name, inputInfoOf(sig));
   for (let round = 0; round <= entries.length + 2; round++) {
     const next = new Map<string, DefInfo>();
     for (const en of entries) {
@@ -3461,6 +3505,7 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
       const got = infoOf(en, infos);
       next.set(en.name, "reason" in got ? provisional : got.info);
     }
+    for (const [name, sig] of inputSigs) next.set(name, inputInfoOf(sig));
     const stable = JSON.stringify([...next]) === JSON.stringify([...infos]);
     infos = next;
     if (stable) break;
@@ -3484,7 +3529,7 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
   const compiled = defs.filter((d) => infos.has(d.name));
   const anonLive = [...anon.values()].filter((name) => infos.has(name));
   const synLive = [...syn.values()].filter((name) => infos.has(name));
-  const fnNames = [...compiled.map((d) => d.name), ...anonLive, ...synLive];
+  const fnNames = [...compiled.map((d) => d.name), ...anonLive, ...synLive, ...inputSigs.map(([n]) => n)];
   const index = new Map(fnNames.map((n, i) => [n, i] as const));
   const treeOf = new Map(entries.map((en) => [en.name, en.tree] as const));
   const arities: Record<string, number> = {};
@@ -3549,6 +3594,15 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
   // added arguments, then the dispatch's chosen values.
   const scratch = 65536 - 8 * (2 * maxArity + 4);
   const scratch2 = scratch + 8 * maxArity;
+  // The input cells sit just under the dynamic-force
+  // scratch, one per input in header order, and the
+  // delay stack starts under them. A host writes each
+  // input's value — or, for a sequence, its record's
+  // address — into the input's cell before calling
+  // any export.
+  const inputCells = new Map<string, number>(
+    inputSigs.map(([name], i) => [name, scratch - 8 * (inputSigs.length - i)] as const),
+  );
 
   // One type per arity: (i64^k) -> (i64, i32); type k
   // is arity k. Then one pair type per defaulted
@@ -3599,7 +3653,7 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
     6,
     vec([
       [0x7f, 0x01, 0x41, ...sleb(BigInt(staticBytes)), 0x0b], // $heap: mutable i32
-      [0x7f, 0x01, 0x41, ...sleb(BigInt(scratch)), 0x0b], // $dsp: mutable i32, the delay stack pointer
+      [0x7f, 0x01, 0x41, ...sleb(BigInt(scratch - 8 * inputSigs.length)), 0x0b], // $dsp: mutable i32, the delay stack pointer (starts under the input cells)
       [0x7f, 0x01, 0x41, 0x00, 0x0b], // $depth: mutable i32, the call depth
     ]),
   );
@@ -3620,7 +3674,12 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
   const data = section(11, vec([[0x00, 0x41, 0x00, 0x0b, ...uleb(staticData.length), ...staticData]]));
   const exportsSection = section(
     7,
-    vec(compiled.map((d, i) => [...nameBytes(d.name), 0x00, ...uleb(i)])),
+    vec([
+      ...compiled.map((d, i) => [...nameBytes(d.name), 0x00, ...uleb(i)]),
+      // The memory is exported so a host can hand the
+      // inputs in (and read what `#` wrote out).
+      [...nameBytes("memory"), 0x02, 0x00],
+    ]),
   );
   const elements = section(
     9,
@@ -3630,6 +3689,15 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
     10,
     vec(
       fnNames.map((name) => {
+        const inputCell = inputCells.get(name);
+        if (inputCell !== undefined) {
+          // An input: the value the host handed in
+          // through the cell — a number or a character
+          // itself, or a sequence record's address.
+          // The name is always present.
+          const body = [0x00, 0x41, ...sleb(BigInt(inputCell)), 0x29, 0x03, 0x00, 0x41, 0x01, 0x0b];
+          return [...uleb(body.length), ...body];
+        }
         const tree = treeOf.get(name) as Tree;
         const info = infos.get(name) as DefInfo;
         const shape = defShape(tree);
@@ -3769,5 +3837,13 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
     skipped: defs
       .filter((d) => !infos.has(d.name))
       .map((d) => ({ name: d.name, reason: skipped.get(d.name) as string })),
+    inputs: inputSigs.map(([name, sig]) => {
+      const input = sig.input as NonNullable<HeaderSig["input"]>;
+      return {
+        name,
+        cell: inputCells.get(name) as number,
+        kind: (input.kind === "seq" ? `seq-${input.elem}` : input.kind) as "int" | "char" | "seq-int" | "seq-char",
+      };
+    }),
   };
 }

@@ -480,6 +480,31 @@ header needs, and the file does not guess the
 rest. An input function's type likewise lives in
 the header: a written `w : Int -> Int` makes
 `w 5` an application.
+An input's stated shape can also be a value a host
+hands in, and then the compiled stage takes it in:
+where the header states an Int, a Char, or an open
+sequence of them (`[Char ~Char]`, `[Int ~Int]`, a
+Str) for a name the file does not define, the
+compiler gives the name a cell in the module's
+memory, just under the dynamic-force scratch, and
+reports it in the result's `inputs` (name, cell,
+kind). The memory is exported as `memory`; before
+calling any export the host writes each input in —
+the value itself for an Int or a Char, or, for a
+sequence, the address of a sequence record
+([length, elements…], the heap's own layout) laid
+in memory — and the name reads it at call time,
+like a definition whose value the host supplies.
+This is the file's @ side made concrete: what
+comes in arrives as an address, and its type is
+the shape the header states. The generator leaves
+an input's shape open (A) unless a range use pins
+an Int, so a hand-in shape is one the `.st` states
+in writing; a shape left open, and an input the
+program never stands on, are not handed in. The
+value stage does not take inputs in — an input
+name there stays undefined, and answers standing
+on it stay `!_` or unapplied.
 
 ## Compiler (`src/compile.ts`) — WebAssembly
 

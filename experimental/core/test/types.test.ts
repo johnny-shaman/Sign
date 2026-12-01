@@ -275,6 +275,35 @@ test("type header: the mouths are counted from the arrow — a bracket seat is o
   assert.deepEqual(headerOf([{ name: "w", type: { kind: "L" } }], []).get("w"), { fn: true });
 });
 
+test("type header: an input's stated shape rides the header — values a host can hand in", () => {
+  const header = headerFromTypeFile(
+    [
+      "main : A",
+      "`このファイルで定義されていない名前（入力）`",
+      "k : Int",
+      "ch : Char",
+      "src : [Char ~Char]",
+      "nums : [Int ~Int]",
+      "txt : Str",
+      "open : A",
+      "fun : Int -> Int",
+    ].join("\n"),
+  );
+  assert.deepEqual(header.get("k"), { fn: false, input: { kind: "int" } });
+  assert.deepEqual(header.get("ch"), { fn: false, input: { kind: "char" } });
+  assert.deepEqual(header.get("src"), { fn: false, input: { kind: "seq", elem: "char" } });
+  assert.deepEqual(header.get("nums"), { fn: false, input: { kind: "seq", elem: "int" } });
+  assert.deepEqual(header.get("txt"), { fn: false, input: { kind: "seq", elem: "char" } });
+  // A stated type that is no hand-in shape carries no
+  // input: an abstract A stays open, an arrow is a
+  // function input (folded, not handed a value).
+  assert.deepEqual(header.get("open"), { fn: false });
+  assert.deepEqual(header.get("fun"), { fn: true, arity: 1 });
+  // A definition never carries an input shape, even
+  // with a hand-in type: its value is its own.
+  assert.deepEqual(header.get("main"), { fn: false });
+});
+
 test("type header: deriveHeader settles with the self-call folded back in", () => {
   const src = ["gcd: a b ? (b = 0) & a | gcd b (a % b)", "r: gcd 12 18"].join("\n");
   const { text, header } = deriveHeader(src);
