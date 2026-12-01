@@ -226,9 +226,11 @@ chars, and functions.
   return site whose only open mouths carry defaults is
   filled with the defaults and the body runs (`t : y ? gq y`
   makes `t 1` = 2); the reader does not paste defaults at
-  call sites. A bracket row receives one element of the
-  spread row, like any mouth — hand it a whole vessel by
-  wrapping once more (`mix [[1 2]]`).
+  call sites. A bracket row does not take an element of
+  a spread: a sequence handed to it is lifted into the
+  seat whole, and its pattern takes the sequence apart
+  (the ~ reading) — `mix [1 2]` gives the seat [1 2];
+  one more wrapping nests one more level.
 
 - Mixed headers: a parameter row may mix bare names and
   bracket seats in one line — `d [~s] ? …`,
@@ -238,9 +240,10 @@ chars, and functions.
   inside is how the received thing is taken apart (in
   a sense, its type). The seats are the parameter
   block's rows without defaults — application, spread
-  (R35) and surplus read exactly as the block's — and
-  passing is always the bare value: brackets live only
-  on the receiving side.
+  (R35) and surplus read exactly as the block's, the
+  bracket seat's whole-lift included — and passing is
+  always the bare value: brackets live only on the
+  receiving side.
 
 - Multi-line brackets (R117): a multi-line bracket stands
   on its own lines — after the opening bracket the line

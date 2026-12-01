@@ -219,7 +219,13 @@ test("parameter blocks: defaults fill the open mouths at a return site (R107)", 
 
 test("parameter blocks: a bracket row is a reference seat among the rows", () => {
   const mix = "mix :\n\t\t[a b]\n\t\ty : 1\n\t? a + b + y\n";
-  assert.deepEqual(lineValues(mix + "mix [[1 2]]"), ["<function>", "4"]); // the seat takes the vessel, y defaults
+  // A sequence handed to the bracket seat is lifted into
+  // it whole (the ~ reading); y fills by its default.
+  assert.deepEqual(lineValues(mix + "mix [1 2]"), ["<function>", "4"]);
+  // One more wrapping nests one more level: a takes the
+  // row [1 2] itself.
+  const lf = "lf :\n\t\t[a b]\n\t\ty : 1\n\t? (a ' 0) + y\n";
+  assert.deepEqual(lineValues(lf + "lf [[1 2]]"), ["<function>", "2"]);
 });
 
 test("parameter blocks: a structure field can hold one (R134)", () => {
@@ -705,18 +711,23 @@ test("mixed headers: names and bracket seats in one row evaluate seat by seat", 
     "\td + (s ' 0)",
     "tw 10 [7 8 9]",
     "(tw 1) [2]", // a partial application fills the seats across calls
+    "pick : [~ts] i [~ls] ?",
+    "\t(ts ' 1) + (ls ' 0) + i",
+    "pick [10 20 30] 5 [7 8]", // each bracket seat lifts its sequence whole
   ].join("\n");
-  assert.deepEqual(lineValues(src), ["17", "3"]);
+  assert.deepEqual(lineValues(src), ["17", "3", "32"]);
 });
 
 test("mixed headers: the inline seats read as the parameter block's rows", () => {
-  // The seats ride the rows' machinery (R35 spreading
-  // included): the two writings of one function agree.
+  // The seats ride the rows' machinery: the two writings
+  // of one function agree. The sequence handed to the
+  // bracket seat is lifted into it whole — c is 5, k is
+  // 100 — it does not spread over the open seats.
   const inline = ["tk : [c ~rest] k ?", "\tc + k", "tk [5 6 7] 100"].join("\n");
   const block = ["tk :", "\t\t[c ~rest]", "\t\tk", "\t? c + k", "tk [5 6 7] 100"].join("\n");
-  assert.deepEqual(lineValues(inline), ["11 7 100"]);
+  assert.deepEqual(lineValues(inline), ["105"]);
   // The block's bare `tk :` header line stands in the
   // values as the function itself; the call reads the
   // same either way.
-  assert.deepEqual(lineValues(block), ["<function>", "11 7 100"]);
+  assert.deepEqual(lineValues(block), ["<function>", "105"]);
 });

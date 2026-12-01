@@ -970,8 +970,7 @@ class Evaluator {
     const vars = new Map<string, Value>();
     const seatRows = f.rows ?? f.seats;
     if (seatRows !== undefined) {
-      const remaining = seatRows.length - f.bound.length;
-      const items = arg.type === "seq" && remaining > 1 ? [...arg.items] : [arg];
+      const items = this.rowItems(f.bound.length, seatRows, arg);
       const bound = [...f.bound, ...items];
       if (bound.length !== seatRows.length) return undefined;
       seatRows.forEach((row, i) => this.bindRow(row, bound[i] as Value, vars));
@@ -2176,10 +2175,25 @@ class Evaluator {
   }
 
   /**
+   * The items one argument contributes to a rows/seats
+   * function's bound row. A sequence spreads over the open
+   * rows (R35) — except at a bracket seat: a sequence handed
+   * to a bracket is lifted into it whole, and the bracket's
+   * pattern takes it apart (the ~ reading). It never spreads
+   * past a bracket seat.
+   */
+  private rowItems(boundCount: number, rows: readonly ParamRow[], arg: Value): Value[] {
+    if (arg.type !== "seq" || rows.length - boundCount <= 1) return [arg];
+    if (rows[boundCount]?.type === "bracket") return [arg];
+    return [...arg.items];
+  }
+
+  /**
    * A parameter-block function (R107) takes one thing per row:
    * a name row binds it, a bracket row projects into it. A
    * sequence argument spreads over the rows while more than one
-   * row is open; surplus stacks behind the result (R35).
+   * row is open; surplus stacks behind the result (R35). At a
+   * bracket row the sequence is lifted in whole instead.
    */
   private *applyRows(
     f: Extract<FnValue, { kind: "lambda" }>,
@@ -2187,8 +2201,7 @@ class Evaluator {
     line: number,
   ): EvalGen {
     const rows = (f.rows ?? f.seats) as readonly ParamRow[];
-    const remaining = rows.length - f.bound.length;
-    const items = arg.type === "seq" && remaining > 1 ? [...arg.items] : [arg];
+    const items = this.rowItems(f.bound.length, rows, arg);
     const bound = [...f.bound, ...items];
     if (bound.length < rows.length) {
       return { type: "fn", fn: { ...f, bound } };
