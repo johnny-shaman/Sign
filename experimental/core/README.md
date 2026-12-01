@@ -524,8 +524,7 @@ on it stay `!_` or unapplied.
 ## Compiler (`src/compile.ts`) — WebAssembly
 
 The compiler stage, aimed first at WASM (the user's
-choice, 2026-11-30; QEMU later). Ten pieces so
-far. Values: a definition built from Int literals,
+choice, 2026-11-30; QEMU later). Values: a definition built from Int literals,
 `+ - * / %`, and names of other compiled definitions
 becomes a WebAssembly function exported under its
 name. Functions: a plain lambda whose body is built
@@ -706,6 +705,111 @@ overflow, where the value stage answers `!_` with
 an int-overflow notice. Wrapping is the user's
 ruling for the compiled stage (2026-12-01) — C's
 way, as he put it.
+Row splicing: a bare row melts the elements of any
+item whose value is a sequence into the row, as the
+value stage reads it — `a b` with `a : [1 2]` and
+`b : [3 4]` is the row `[1 2 3 4]`. An item written
+as a bracket stays one element (a parenthesized row
+is a bracket: its inside is read without splicing),
+and a product never splices. Splicing follows the
+checker's kinds, as the rest of the slice does: an
+item the checker reads as a sequence splices, and a
+name the checker reads as a number is stored whole
+even if a sequence reaches it at runtime. The
+QEMU stage does not splice yet — a follow-on, as
+strings and inputs were before it.
+Inputs: a name the file uses without defining is an
+input; its shape lives in the `.st` header (the
+generator leaves an input's shape open unless a
+range-family use pins it to Int). The module
+exports its memory and gives each input a cell,
+between the static function objects and the heap;
+the host writes the value — or, for a sequence, its
+record's address — into the cell before calling any
+export, and reads the input's function as a call at
+run time, not a baked constant. The cells first sat
+just under the dynamic-force scratch, in the heap's
+growth path: a heavily allocating program overwrote
+them mid-run (measured with the self-host lexer
+below, whose heap crossed them within one token
+pass). They now sit above the statics, where the
+heap starts over them and only grows away. A host
+laying a sequence record for an input must likewise
+place it clear of the heap's reach — high in grown
+memory, as the self-host harness does.
+
+## Self-hosting (`selfhost/compiler.sn`)
+
+The user's plan (2026-12-01): self-host on WASM.
+Stage 1 put strings and chars, the `.st` header and
+inputs into the compiled slice. Stage 2 is
+`selfhost/compiler.sn` — a small compiler written
+in Sign itself (a lexer, a parser and a WASM code
+generator, about a hundred definitions), compiled
+by the TypeScript compiler. The mini language it
+compiles: a program is single-line definitions —
+`name : expr`, or `name : p1 p2 … ? expr` — with Int
+literals, names, `+ - * / %`, parentheses, and calls
+folded by the callee's arity from a signature table
+(a definition's arity is registered before its body
+is parsed, so self-calls fold). No branches, no
+string or char literals in compiled programs, no
+unary minus. The emitted convention is deliberately
+simpler than the TS compiler's: one function per
+definition, exported under its source name, a bare
+i64 in and out — no (value, present) pair, so
+division and remainder by zero trap in the emitted
+code where the TS stage answers `!_`; stage
+comparisons are on answers, not bytes. The harness
+(`test/selfhost.test.ts`) compiles compiler.sn once,
+feeds each spec program (`selfhost/spec/prog1.sn` —
+value defs, a function def and a call; `prog2.sn` —
+parentheses, precedence, a one-mouth call;
+`prog3.sn` — nested calls) through the `src` input,
+instantiates what it emits, and checks every export
+against the known answer and the TS compiler's own
+compilation of the same program; a program with no
+definitions emits the bare eight-byte module
+header. See examples/demo-selfhost.ts. Stage 3 —
+growing the mini slice until compiler.sn compiles
+itself, and comparing the fixpoint — is later work;
+the mini slice does not yet cover compiler.sn's own
+source (pattern seats, branch blocks, strings,
+inputs).
+How compiler.sn is written records several standing
+boundaries of the two stages, worth keeping with
+it. Lists of sequences are cons cells — `[item,
+rest]` pairs chained, empty is Int 0 — because a
+slice or get with exactly one item is that item in
+the value stage, so a flat list of sequences would
+collapse; flat Int streams (tokens, signatures,
+emitted bytes) are safe as they are. A
+sequence-valued component is extracted by a spread
+name in a pattern seat and handled as that name;
+get results are used as Ints or stored whole into
+brackets, because a get on an open-element sequence
+kinds as Int here, and a chained get on it reads
+with scalar semantics. An element a nested pattern
+matches must be a genuine sequence record at run
+time: a one-element bracket is the element itself
+in both stages, so a one-code accumulator and a
+value definition's parameter vessel are built as
+slice records (`(push [0] n) ' 1~`), whose length
+reads 1 in both stages. The `src` input is a
+sequence of Int code points, not of chars: a char
+flowing through a parameter seat is kinded Int by
+this checker (its seat reading has no char kind),
+which flips the char arithmetic readings downstream
+— the memory layout is identical, only the stated
+kind differs. And an empty program text cannot be
+handed in at all: an empty sequence is `!_` in
+Sign, so the input would be void and the lexer
+would never start; a newline-only text stands for
+the empty program in the harness. The spec programs
+are `.sn` files driven by the TS harness; the
+`.snt` contract form (as in `alpha/sign/lexer.snt`,
+whose calls fix the types) waits for the package
+`@` import, unimplemented design in this track.
 
 ## The QEMU stage (`src/riscv.ts`)
 

@@ -1138,3 +1138,72 @@ test("compiler seats: a self-call over a bracket seat folds with the .st header"
   const exports = instance.exports as Record<string, Exported | undefined>;
   assert.equal(val((exports["r"] as Exported)()), 30n);
 });
+
+test("compiler sequences: a bare row splices sequence items in, a bracket keeps them whole", () => {
+  const src = [
+    "a : [1 2]",
+    "b : [3 4]",
+    "r1 : a b", // the bare row splices both in: [1 2 3 4]
+    "r1a : r1 ' 0",
+    "r1b : r1 ' 3",
+    "r1c : r1 ' 4", // past the end: !_
+    "v : [a b]", // a vessel keeps its items whole: [[1 2] [3 4]]
+    "v1 : v ' 0 ' 1",
+    "v2 : v ' 2", // only two items: !_
+    "r2 : (a b) [9]", // a parenthesized row stays whole, as a bracket does: [[a b] 9]
+    "r2a : r2 ' 1",
+    "r2b : r2 ' 2", // two items, not three: the row inside did not splice out
+    "r3 : a [5 6]", // the name splices, the bracket stays: [1 2 [5 6]]
+    "r3a : r3 ' 1",
+    "r3b : r3 ' 3", // three items, not four: [5 6] stayed one element
+    "r4 : 0 (a b) 7", // [0 [a b] 7]
+    "r4a : r4 ' 2",
+    "r4b : r4 ' 3",
+    "push : [~acc] x ? acc [x]",
+    "p1 : push [1 2] 9", // the appended element stays one: [1 2 9]
+    "p1a : p1 ' 2",
+    "cat : [~acc] [~x] ? acc x",
+    "c1 : cat [1 2] [3 4]", // a row of two sequences splices flat: [1 2 3 4]
+    "c1a : c1 ' 3",
+    "c1b : c1 ' 4",
+    "duo : n ? [n (n + 1)]",
+    "pair : duo 5 duo 7", // call answers splice too: [5 6 7 8]
+    "pairA : pair ' 0",
+    "pairB : pair ' 3",
+    "pairC : pair ' 4",
+    "pr : [a, b]", // a product does not splice: [[1 2] [3 4]]
+    "prA : pr ' 0 ' 1",
+    "prB : pr ' 1 ' 0",
+  ].join("\n");
+  const { exports, result } = runWasm(src);
+  assert.deepEqual(result.skipped, []);
+  const at = (n: string) => val((exports[n] as Exported)());
+  assert.equal(at("r1a"), 1n);
+  assert.equal(at("r1b"), 4n);
+  assert.equal(at("r1c"), undefined);
+  assert.equal(at("v1"), 2n);
+  assert.equal(at("v2"), undefined);
+  assert.equal(at("r2a"), 9n);
+  assert.equal(at("r2b"), undefined);
+  assert.equal(at("r3a"), 2n);
+  assert.equal(at("r3b"), undefined);
+  assert.equal(at("r4a"), 7n);
+  assert.equal(at("r4b"), undefined);
+  assert.equal(at("p1a"), 9n);
+  assert.equal(at("c1a"), 4n);
+  assert.equal(at("c1b"), undefined);
+  assert.equal(at("pairA"), 5n);
+  assert.equal(at("pairB"), 8n);
+  assert.equal(at("pairC"), undefined);
+  assert.equal(at("prA"), 2n);
+  assert.equal(at("prB"), 3n);
+  // The value stage reads the same rows the same way.
+  const values = evaluateProgram(src).values;
+  const byName = (n: string) => {
+    const line = values.find((v) => v.text.startsWith(`${n} :`) || v.text.startsWith(`${n}:`));
+    return line?.value !== undefined ? printValue(line.value as never) : undefined;
+  };
+  assert.equal(byName("r1"), "1 2 3 4");
+  assert.equal(byName("pair"), "5 6 7 8");
+  assert.equal(byName("r3"), "1 2 [5 6]");
+});

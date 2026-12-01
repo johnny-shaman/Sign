@@ -232,8 +232,9 @@
  * dependency: a type section (one type per arity,
  * `(i64^k) -> (i64, i32)`), a function section, a
  * function table, a one-page memory (the static
- * function objects, the heap, the delay stack, the
- * dynamic-force scratch), three globals (the heap
+ * function objects, the input cells, the heap, the
+ * delay stack, the dynamic-force scratch), three
+ * globals (the heap
  * pointer, the delay-stack pointer, the call depth),
  * an export section, an element section, a code
  * section and a data section (the static objects).
@@ -991,6 +992,30 @@ function sliceIndicesOf(length: number, from: number, to: number | undefined): n
 
 /** The slice's check of a tree: the kind it compiles
  *  to, or the reason it does not compile. */
+/** The kind of a row of values: a sequence whose
+ *  element kind is what the elements share. In a bare
+ *  row (splice), an unbracketed sequence element
+ *  contributes its own elements to the row, so its
+ *  element kind is what counts; in a vessel or a
+ *  product every element counts as itself. An open
+ *  sequence flowing in leaves the element kind open. */
+function checkRow(items: readonly Tree[], env: CheckEnv, splice: boolean): Check {
+  let elem: CheckOk | undefined;
+  let mixed = false;
+  for (const item of items) {
+    const c = checkExpr(item, env);
+    if ("reason" in c) return c;
+    const contrib = splice && item.type !== "bracket" && c.kind === "seq" ? c.elem : c;
+    if (contrib === undefined) {
+      mixed = true;
+      continue;
+    }
+    if (elem === undefined && !mixed) elem = contrib;
+    else if (JSON.stringify(elem) !== JSON.stringify(contrib)) mixed = true;
+  }
+  return { kind: "seq", ...(elem !== undefined && !mixed ? { elem } : {}) };
+}
+
 function checkExpr(tree: Tree, env: CheckEnv): Check {
   switch (tree.type) {
     case "literal": {
@@ -1038,7 +1063,11 @@ function checkExpr(tree: Tree, env: CheckEnv): Check {
       return info.den !== undefined ? { kind: "closure", den: info.den } : { kind: "closure" };
     }
     case "bracket":
-      return checkExpr(tree.inner, env);
+      // A bracket around a row is a vessel: the row
+      // inside keeps its elements whole (no splicing).
+      return tree.inner.type === "construct"
+        ? checkRow(tree.inner.items, env, false)
+        : checkExpr(tree.inner, env);
     case "lambda": {
       const name = env.anon.get(treeKey(tree));
       return name !== undefined && env.infos.has(name)
@@ -1052,19 +1081,12 @@ function checkExpr(tree: Tree, env: CheckEnv): Check {
         : { reason: "a composition outside the compiled slice" };
     }
     case "construct":
-    case "product": {
-      // A row of values is a sequence; its elements are
-      // stored as the slots of a sequence record.
-      let elem: CheckOk | undefined;
-      let mixed = false;
-      for (const item of tree.items) {
-        const c = checkExpr(item, env);
-        if ("reason" in c) return c;
-        if (elem === undefined && !mixed) elem = c;
-        else if (JSON.stringify(elem) !== JSON.stringify(c)) mixed = true;
-      }
-      return { kind: "seq", ...(elem !== undefined && !mixed ? { elem } : {}) };
-    }
+      // A bare row: an element that is itself a
+      // sequence flows into the row (the value stage
+      // splices it), unless it is written bracketed.
+      return checkRow(tree.items, env, true);
+    case "product":
+      return checkRow(tree.items, env, false);
     case "struct": {
       // A structure: its fields, in written order, each
       // with the kind its value compiles to.
@@ -1758,6 +1780,62 @@ function buildSeq(e: FnEmit, temps: readonly { v: number; f: number }[]): void {
   e.out.push(0x20, ...uleb(count), 0x42, 0x00, 0x55); // present = count > 0
 }
 
+/** Build a sequence record from a bare row's elements:
+ *  as buildSeq, except that an element marked in
+ *  `splice` — an unbracketed element whose kind is a
+ *  sequence — flows into the row: its record's
+ *  elements are copied in, in order, as the value
+ *  stage splices them. A bracketed element, and any
+ *  element of another kind, is stored whole. A `!_`
+ *  element drops out, spliced or not (V3), and a row
+ *  of no elements is `!_` (R84). Leaves the pair
+ *  (address, present). */
+function buildSeqSplice(
+  e: FnEmit,
+  temps: readonly { v: number; f: number }[],
+  splice: readonly boolean[],
+): void {
+  const ptr = allocLocal(e, "i32");
+  const count = allocLocal(e, "i64");
+  e.out.push(0x23, 0x00, 0x21, ...uleb(ptr)); // global.get $heap -> ptr
+  e.out.push(0x42, 0x00, 0x21, ...uleb(count)); // count = 0
+  temps.forEach((t, j) => {
+    e.out.push(0x20, ...uleb(t.f), 0x04, 0x40); // if the element is present
+    if (!(splice[j] as boolean)) {
+      pushSlotAddr(e, ptr, [0x20, ...uleb(count)]);
+      e.out.push(0x20, ...uleb(t.v), 0x37, 0x03, 0x00); // i64.store
+      e.out.push(0x20, ...uleb(count), 0x42, 0x01, 0x7c, 0x21, ...uleb(count)); // count += 1
+    } else {
+      const src = allocLocal(e, "i32");
+      const len = allocLocal(e, "i64");
+      const i = allocLocal(e, "i64");
+      const val = allocLocal(e, "i64");
+      e.out.push(0x20, ...uleb(t.v), 0xa7, 0x21, ...uleb(src)); // src = the element's record
+      e.out.push(0x20, ...uleb(src), 0x29, 0x03, 0x00, 0x21, ...uleb(len)); // len = its length slot
+      e.out.push(0x42, 0x00, 0x21, ...uleb(i)); // i = 0
+      e.out.push(0x02, 0x40, 0x03, 0x40); // block { loop {
+      e.out.push(0x20, ...uleb(i), 0x20, ...uleb(len), 0x59, 0x0d, 0x01); // if i >= len, br out
+      pushSlotAddr(e, src, [0x20, ...uleb(i)]);
+      e.out.push(0x29, 0x03, 0x00, 0x21, ...uleb(val)); // val = src[i]
+      pushSlotAddr(e, ptr, [0x20, ...uleb(count)]);
+      e.out.push(0x20, ...uleb(val), 0x37, 0x03, 0x00); // store it at the row's next slot
+      e.out.push(0x20, ...uleb(count), 0x42, 0x01, 0x7c, 0x21, ...uleb(count)); // count += 1
+      e.out.push(0x20, ...uleb(i), 0x42, 0x01, 0x7c, 0x21, ...uleb(i)); // i += 1
+      e.out.push(0x0c, 0x00); // br loop
+      e.out.push(0x0b, 0x0b); // end loop, end block
+    }
+    e.out.push(0x0b); // end if
+  });
+  e.out.push(0x20, ...uleb(ptr), 0x20, ...uleb(count), 0x37, 0x03, 0x00); // store the length
+  // heap = ptr + 8 * (1 + count)
+  e.out.push(
+    0x20, ...uleb(ptr), 0x20, ...uleb(count), 0x42, 0x01, 0x7c, 0x42, 0x08, 0x7e, 0xa7, 0x6a,
+    0x24, 0x00, // global.set $heap
+  );
+  e.out.push(0x20, ...uleb(ptr), 0xad); // the address, as i64
+  e.out.push(0x20, ...uleb(count), 0x42, 0x00, 0x55); // present = count > 0
+}
+
 /** Build a structure record from field pairs, in
  *  written order, and leave its pair: slot 0 is the
  *  field count, then each field's (value, flag) —
@@ -1957,6 +2035,13 @@ function emit(e: FnEmit, tree: Tree): void {
       return;
     }
     case "bracket":
+      if (tree.inner.type === "construct") {
+        // A vessel: the row inside is stored whole,
+        // element by element, with no splicing.
+        const temps = emitArgs(e, tree.inner.items);
+        buildSeq(e, temps);
+        return;
+      }
       emit(e, tree.inner);
       return;
     case "lambda":
@@ -2017,7 +2102,15 @@ function emit(e: FnEmit, tree: Tree): void {
       }
       throw new Error("emit called outside the slice");
     }
-    case "construct":
+    case "construct": {
+      const temps = emitArgs(e, tree.items);
+      const env = checkEnvOf(e);
+      const splice = tree.items.map(
+        (item) => item.type !== "bracket" && (checkExpr(item, env) as CheckOk).kind === "seq",
+      );
+      buildSeqSplice(e, temps, splice);
+      return;
+    }
     case "product": {
       const temps = emitArgs(e, tree.items);
       buildSeq(e, temps);
@@ -3634,14 +3727,20 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
   // added arguments, then the dispatch's chosen values.
   const scratch = 65536 - 8 * (2 * maxArity + 4);
   const scratch2 = scratch + 8 * maxArity;
-  // The input cells sit just under the dynamic-force
-  // scratch, one per input in header order, and the
-  // delay stack starts under them. A host writes each
-  // input's value — or, for a sequence, its record's
-  // address — into the input's cell before calling
-  // any export.
+  // The input cells sit between the static function
+  // objects and the heap, one per input in header
+  // order. A host writes each input's value — or, for
+  // a sequence, its record's address — into the
+  // input's cell before calling any export. They must
+  // not sit in the heap's growth path: a program that
+  // allocates heavily would overwrite them mid-run
+  // (measured: the self-host lexer's heap crossed the
+  // old cells, just under the scratch, within one
+  // token pass). Above the statics the heap starts
+  // over them and only grows away.
+  const staticBytes = fnNames.length * 64;
   const inputCells = new Map<string, number>(
-    inputSigs.map(([name], i) => [name, scratch - 8 * (inputSigs.length - i)] as const),
+    inputSigs.map(([name], i) => [name, staticBytes + 8 * i] as const),
   );
 
   // One type per arity: (i64^k) -> (i64, i32); type k
@@ -3685,15 +3784,15 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
   // The static function objects fill the bottom of
   // memory: one record per function and addressed
   // flag, 32 bytes each, written once by the data
-  // segment and never overwritten. The heap for
-  // sequence and structure records starts above
-  // them; the delay stack starts under the scratch.
-  const staticBytes = fnNames.length * 64;
+  // segment and never overwritten. The input cells
+  // sit right above them, and the heap for sequence
+  // and structure records starts above the cells; the
+  // delay stack starts under the scratch.
   const globals = section(
     6,
     vec([
-      [0x7f, 0x01, 0x41, ...sleb(BigInt(staticBytes)), 0x0b], // $heap: mutable i32
-      [0x7f, 0x01, 0x41, ...sleb(BigInt(scratch - 8 * inputSigs.length)), 0x0b], // $dsp: mutable i32, the delay stack pointer (starts under the input cells)
+      [0x7f, 0x01, 0x41, ...sleb(BigInt(staticBytes + 8 * inputSigs.length)), 0x0b], // $heap: mutable i32 (starts above the input cells)
+      [0x7f, 0x01, 0x41, ...sleb(BigInt(scratch)), 0x0b], // $dsp: mutable i32, the delay stack pointer (starts under the scratch)
       [0x7f, 0x01, 0x41, 0x00, 0x0b], // $depth: mutable i32, the call depth
     ]),
   );
@@ -3764,6 +3863,36 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
             ? paramNames.map((p, i) => [p, info.params[i] ?? "int"] as const)
             : [],
         );
+        // A pattern seat's bound names are not WASM
+        // parameters — the prologue projects them into
+        // locals of their own — but a kind question in
+        // the body can still name them (a bare row asks
+        // whether an element flows into the row).
+        // Answer with the kinds the checker derived:
+        // a spread name is the rest of a sequence; the
+        // others follow the body's own reading.
+        if (info.kind === "fn" && info.patterns !== undefined && tree.type === "lambda") {
+          const bound = new Set<string>();
+          const spreads = new Set<string>();
+          for (const pat of info.patterns) {
+            if (pat === undefined) continue;
+            patternNames(pat, bound);
+            collectSpreads(pat, spreads);
+          }
+          const needs = scanParamNeeds(tree.body as Tree, [...bound], infos);
+          for (const p of bound) {
+            if (paramKinds.has(p)) continue;
+            const s = needs.get(p);
+            paramKinds.set(
+              p,
+              spreads.has(p) || s?.has("seq") === true
+                ? "seq"
+                : s?.has("closure") === true
+                  ? "closure"
+                  : "int",
+            );
+          }
+        }
         const e: FnEmit = {
           out: [],
           locals: [],
