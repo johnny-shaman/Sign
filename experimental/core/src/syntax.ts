@@ -1483,7 +1483,7 @@ function collectNames(tree: Tree | BlockBody, into: Set<string>): void {
   for (const c of treeChildren(tree)) collectNames(c, into);
 }
 
-export function readProgram(source: string, header?: ReadonlyMap<string, HeaderSig>, options?: { imports?: ReadonlyMap<string, string> }): ReadResult {
+export function readProgram(source: string, header?: ReadonlyMap<string, HeaderSig>, options?: { imports?: ReadonlyMap<string, string>; resolving?: ReadonlySet<string> }): ReadResult {
   const definitions = new Map<string, DefEntry>();
   const lines: ReadLine[] = [];
   const rows: ReadRow[] = [];
@@ -1864,6 +1864,285 @@ export function readProgram(source: string, header?: ReadonlyMap<string, HeaderS
     return a === undefined ? {} : { arity: a };
   };
 
+  type DefineRow = Extract<ReadRow, { type: "define" }>;
+
+  /** Read a package the host hands in by name, once
+   *  per program; undefined when it does not. A package
+   *  that (transitively) names itself is left
+   *  unresolved rather than read forever. */
+  const pkgCache = new Map<string, ReadResult | undefined>();
+  const readPackage = (pkgName: string): ReadResult | undefined => {
+    if (!pkgCache.has(pkgName)) {
+      const pkgSource = options?.imports?.get(pkgName);
+      const resolving = options?.resolving ?? new Set<string>();
+      pkgCache.set(
+        pkgName,
+        pkgSource !== undefined && !resolving.has(pkgName)
+          ? readProgram(pkgSource, undefined, { imports: options?.imports as ReadonlyMap<string, string>, resolving: new Set([...resolving, pkgName]) })
+          : undefined,
+      );
+    }
+    return pkgCache.get(pkgName);
+  };
+
+  /** Spread a package's face here (the `@~` import):
+   *  its marked definitions, in its own order, plus
+   *  the private names their trees refer to,
+   *  transitively — the helpers an exported definition
+   *  cannot stand without. The file's own names
+   *  always win; the first import to bring a name
+   *  wins among imports. */
+  const spreadImport = (pkgName: string, line: number): void => {
+    const pkg = readPackage(pkgName);
+    imports.push({ name: pkgName, resolved: pkg !== undefined });
+    if (pkg === undefined) return;
+    const pkgDefs = new Map<string, DefineRow>();
+    for (const r of pkg.rows) {
+      if (r.type === "define" && !pkgDefs.has(r.name)) pkgDefs.set(r.name, r);
+    }
+    const spread: DefineRow[] = [];
+    const queued = new Set<string>();
+    const queue: DefineRow[] = [];
+    for (const r of pkg.rows) {
+      if (r.type === "define" && r.exportLevel !== undefined && !queued.has(r.name)) {
+        queued.add(r.name);
+        queue.push(r);
+      }
+    }
+    while (queue.length > 0) {
+      const def = queue.shift() as DefineRow;
+      spread.push(def);
+      const refs = new Set<string>();
+      collectNames(def.tree, refs);
+      for (const ref of refs) {
+        const helper = pkgDefs.get(ref);
+        if (helper !== undefined && !queued.has(ref)) {
+          queued.add(ref);
+          queue.push(helper);
+        }
+      }
+    }
+    for (const def of spread) {
+      if (localNames.has(def.name) || spreadNames.has(def.name)) continue;
+      spreadNames.add(def.name);
+      definitions.set(def.name, {
+        tree: def.tree,
+        kind: def.kind,
+        ...(def.exportLevel !== undefined ? { exportLevel: def.exportLevel } : {}),
+      });
+      rows.push({
+        type: "define", line, text: def.text, name: def.name, tree: def.tree, kind: def.kind,
+        ...(def.exportLevel !== undefined ? { exportLevel: def.exportLevel } : {}),
+      });
+    }
+  };
+
+  /** The hidden name a package's definition stands
+   *  under when the package is held as one value:
+   *  nothing of the package leaks into the file's own
+   *  namespace. */
+  const mangle = (pkgName: string, name: string): string => `$pkg$${pkgName}$${name}`;
+
+  /** Rename a package tree's references to the
+   *  package's own definitions into their hidden
+   *  names. A name a lambda binds on the way in is
+   *  the parameter's own, not the package's, and is
+   *  left as written. */
+  const renamePkgRefs = (tree: Tree | BlockBody, pkgNames: ReadonlySet<string>, pkgName: string, bound: ReadonlySet<string>): Tree | BlockBody => {
+    if (tree.type === "block") {
+      return {
+        type: "block",
+        rows: tree.rows.map((row) =>
+          row.type === "row"
+            ? { ...row, tree: renamePkgRefs(row.tree, pkgNames, pkgName, bound) as Tree }
+            : { ...row, cond: renamePkgRefs(row.cond, pkgNames, pkgName, bound) as Tree, value: renamePkgRefs(row.value, pkgNames, pkgName, bound) as Tree | BlockBody },
+        ),
+      };
+    }
+    switch (tree.type) {
+      case "name":
+        return pkgNames.has(tree.text) && !bound.has(tree.text) ? { type: "name", text: mangle(pkgName, tree.text) } : tree;
+      case "literal":
+      case "unit":
+      case "void":
+        return tree;
+      case "bracket":
+        return { type: "bracket", inner: renamePkgRefs(tree.inner, pkgNames, pkgName, bound) as Tree };
+      case "marked":
+        return { type: "marked", marks: tree.marks, core: renamePkgRefs(tree.core, pkgNames, pkgName, bound) as Tree };
+      case "infix":
+        return { ...tree, left: renamePkgRefs(tree.left, pkgNames, pkgName, bound) as Tree, right: renamePkgRefs(tree.right, pkgNames, pkgName, bound) as Tree };
+      case "product":
+      case "construct":
+        return { ...tree, items: tree.items.map((t) => renamePkgRefs(t, pkgNames, pkgName, bound) as Tree) };
+      case "compose":
+        return { ...tree, stages: tree.stages.map((t) => renamePkgRefs(t, pkgNames, pkgName, bound) as Tree) };
+      case "apply":
+        return { ...tree, fn: renamePkgRefs(tree.fn, pkgNames, pkgName, bound) as Tree, arg: renamePkgRefs(tree.arg, pkgNames, pkgName, bound) as Tree };
+      case "pointfree":
+        return { ...tree, args: tree.args.map((t) => renamePkgRefs(t, pkgNames, pkgName, bound) as Tree) };
+      case "struct":
+        return { type: "struct", fields: tree.fields.map((f) => ({ name: f.name, value: renamePkgRefs(f.value, pkgNames, pkgName, bound) as Tree })) };
+      case "lambda": {
+        const inner = new Set(bound);
+        for (const p of tree.params) inner.add(p);
+        if (tree.pattern !== undefined) for (const n of patternNames(tree.pattern)) inner.add(n);
+        if (tree.seats !== undefined) {
+          for (const seat of tree.seats) {
+            if (seat.type === "name") inner.add(seat.name);
+            else for (const n of patternNames(seat.elems)) inner.add(n);
+          }
+        }
+        if (tree.rows !== undefined) {
+          for (const row of tree.rows) {
+            if (row.type === "name") inner.add(row.name);
+            else for (const n of patternNames(row.elems)) inner.add(n);
+          }
+        }
+        return {
+          ...tree,
+          ...(tree.rows !== undefined
+            ? {
+                rows: tree.rows.map((row) =>
+                  row.type === "name" && row.default !== undefined
+                    ? { ...row, default: renamePkgRefs(row.default, pkgNames, pkgName, bound) as Tree }
+                    : row,
+                ),
+              }
+            : {}),
+          body: renamePkgRefs(tree.body, pkgNames, pkgName, inner) as Tree | BlockBody,
+        };
+      }
+    }
+  };
+
+  /** Packages already held as one value in this
+   *  program, by name: the structure their marked
+   *  definitions make. */
+  const pkgStructs = new Map<string, Tree>();
+  /** The structure trees themselves, so a get written
+   *  straight against a package reference — `foo @
+   *  Foo@`, `Foo@ ' foo` — resolves at read time to
+   *  the hidden definition it names. */
+  const pkgStructTrees = new Set<Tree>();
+
+  /** The package as one value: a structure whose
+   *  fields are the package's marked definitions.
+   *  Every definition of the package is registered
+   *  once, under a hidden name, at the line that
+   *  first refers to the package — the package's
+   *  private names stay inside it. */
+  const packageStruct = (pkgName: string, line: number): Tree | undefined => {
+    const hit = pkgStructs.get(pkgName);
+    if (hit !== undefined) return hit;
+    const pkg = readPackage(pkgName);
+    imports.push({ name: pkgName, resolved: pkg !== undefined });
+    if (pkg === undefined) return undefined;
+    const pkgNames = new Set<string>();
+    for (const r of pkg.rows) if (r.type === "define") pkgNames.add(r.name);
+    const fields: StructField[] = [];
+    const seen = new Set<string>();
+    for (const r of pkg.rows) {
+      if (r.type !== "define" || seen.has(r.name)) continue;
+      seen.add(r.name);
+      const renamed = renamePkgRefs(r.tree, pkgNames, pkgName, new Set()) as Tree;
+      definitions.set(mangle(pkgName, r.name), {
+        tree: renamed,
+        kind: r.kind,
+        ...(r.exportLevel !== undefined ? { exportLevel: r.exportLevel } : {}),
+      });
+      rows.push({
+        type: "define", line, text: r.text, name: mangle(pkgName, r.name), tree: renamed, kind: r.kind,
+        ...(r.exportLevel !== undefined ? { exportLevel: r.exportLevel } : {}),
+      });
+      if (r.exportLevel !== undefined) {
+        fields.push({ name: r.name, value: { type: "name", text: mangle(pkgName, r.name) } });
+      }
+    }
+    const tree: Tree = { type: "struct", fields };
+    pkgStructs.set(pkgName, tree);
+    pkgStructTrees.add(tree);
+    return tree;
+  };
+
+  /** Rewrite package references in a read tree: a
+   *  name — or a string — with postfix `@`, whose
+   *  package the host hands in, becomes the package's
+   *  structure. A reference the host does not hand in
+   *  stays as it was read. */
+  const rewritePkgRefs = (tree: Tree | BlockBody, line: number): Tree | BlockBody => {
+    if (tree.type === "block") {
+      return {
+        type: "block",
+        rows: tree.rows.map((row) =>
+          row.type === "row"
+            ? { ...row, tree: rewritePkgRefs(row.tree, line) as Tree }
+            : { ...row, cond: rewritePkgRefs(row.cond, line) as Tree, value: rewritePkgRefs(row.value, line) as Tree | BlockBody },
+        ),
+      };
+    }
+    if (tree.type === "marked" && tree.marks.length === 1 && tree.marks[0] === "_@") {
+      const core = tree.core;
+      const pkgName = core.type === "name" ? core.text : core.type === "literal" ? core.text.replace(/^`|`$/gu, "") : undefined;
+      if (pkgName !== undefined) {
+        const struct = packageStruct(pkgName, line);
+        if (struct !== undefined) return struct;
+      }
+      return tree;
+    }
+    switch (tree.type) {
+      case "name":
+      case "literal":
+      case "unit":
+      case "void":
+        return tree;
+      case "bracket":
+        return { type: "bracket", inner: rewritePkgRefs(tree.inner, line) as Tree };
+      case "marked":
+        return { type: "marked", marks: tree.marks, core: rewritePkgRefs(tree.core, line) as Tree };
+      case "infix": {
+        const left = rewritePkgRefs(tree.left, line) as Tree;
+        const right = rewritePkgRefs(tree.right, line) as Tree;
+        // A get written straight against a package
+        // reference names one of the package's face:
+        // it resolves here, at read time, to the
+        // hidden definition. A name the package does
+        // not mark is not a field, so it cannot be
+        // pulled this way either.
+        if ((tree.op === "@" || tree.op === "'") && left.type === "name" && right.type === "struct" && pkgStructTrees.has(right)) {
+          const field = right.fields.find((f) => f.name === (left as { text: string }).text);
+          if (field !== undefined) return field.value;
+        }
+        return { ...tree, left, right };
+      }
+      case "product":
+      case "construct":
+        return { ...tree, items: tree.items.map((t) => rewritePkgRefs(t, line) as Tree) };
+      case "compose":
+        return { ...tree, stages: tree.stages.map((t) => rewritePkgRefs(t, line) as Tree) };
+      case "apply":
+        return { ...tree, fn: rewritePkgRefs(tree.fn, line) as Tree, arg: rewritePkgRefs(tree.arg, line) as Tree };
+      case "pointfree":
+        return { ...tree, args: tree.args.map((t) => rewritePkgRefs(t, line) as Tree) };
+      case "struct":
+        return { type: "struct", fields: tree.fields.map((f) => ({ name: f.name, value: rewritePkgRefs(f.value, line) as Tree })) };
+      case "lambda":
+        return {
+          ...tree,
+          ...(tree.rows !== undefined
+            ? {
+                rows: tree.rows.map((row) =>
+                  row.type === "name" && row.default !== undefined
+                    ? { ...row, default: rewritePkgRefs(row.default, line) as Tree }
+                    : row,
+                ),
+              }
+            : {}),
+          body: rewritePkgRefs(tree.body, line) as Tree | BlockBody,
+        };
+    }
+  };
+
 
   let i = 0;
   while (i < src.length) {
@@ -1875,65 +2154,18 @@ export function readProgram(source: string, header?: ReadonlyMap<string, HeaderS
     const text = L.text;
     const line = L.line;
 
-    // An import directive: a string naming a package,
-    // with postfix `@~` — read it (@) and spread its
+    // An import directive: a package named with
+    // postfix `@~` — read it (@) and spread its
     // exported bindings here (~). The name is written
-    // as it is, never a path: the host hands sources in
-    // by name (same folder or below, in the file world
-    // this subset runs in). An unresolved name is
-    // recorded and spreads nothing.
-    const importMatch = /^`([^`]+)`@~$/u.exec(text);
+    // as it is, never a path: an identifier for a
+    // package of the same folder (or one the package
+    // manager provides), or a string when the file's
+    // name itself is written. The host hands sources
+    // in by name. An unresolved name is recorded and
+    // spreads nothing.
+    const importMatch = /^`([^`]+)`@~$/u.exec(text) ?? /^([A-Za-z_][A-Za-z0-9_]*)@~$/u.exec(text);
     if (importMatch !== null) {
-      const pkgName = importMatch[1] as string;
-      const pkgSource = options?.imports?.get(pkgName);
-      imports.push({ name: pkgName, resolved: pkgSource !== undefined });
-      if (pkgSource !== undefined) {
-        const pkg = readProgram(pkgSource, undefined, options);
-        type DefineRow = Extract<ReadRow, { type: "define" }>;
-        const pkgDefs = new Map<string, DefineRow>();
-        for (const r of pkg.rows) {
-          if (r.type === "define" && !pkgDefs.has(r.name)) pkgDefs.set(r.name, r);
-        }
-        // The file's face first (its marked definitions,
-        // in its own order), then the private names their
-        // trees refer to, transitively — the helpers an
-        // exported definition cannot stand without.
-        const spread: DefineRow[] = [];
-        const queued = new Set<string>();
-        const queue: DefineRow[] = [];
-        for (const r of pkg.rows) {
-          if (r.type === "define" && r.exportLevel !== undefined && !queued.has(r.name)) {
-            queued.add(r.name);
-            queue.push(r);
-          }
-        }
-        while (queue.length > 0) {
-          const def = queue.shift() as DefineRow;
-          spread.push(def);
-          const refs = new Set<string>();
-          collectNames(def.tree, refs);
-          for (const ref of refs) {
-            const helper = pkgDefs.get(ref);
-            if (helper !== undefined && !queued.has(ref)) {
-              queued.add(ref);
-              queue.push(helper);
-            }
-          }
-        }
-        for (const def of spread) {
-          if (localNames.has(def.name) || spreadNames.has(def.name)) continue;
-          spreadNames.add(def.name);
-          definitions.set(def.name, {
-            tree: def.tree,
-            kind: def.kind,
-            ...(def.exportLevel !== undefined ? { exportLevel: def.exportLevel } : {}),
-          });
-          rows.push({
-            type: "define", line, text: def.text, name: def.name, tree: def.tree, kind: def.kind,
-            ...(def.exportLevel !== undefined ? { exportLevel: def.exportLevel } : {}),
-          });
-        }
-      }
+      spreadImport(importMatch[1] as string, line);
       i++;
       continue;
     }
@@ -1955,14 +2187,15 @@ export function readProgram(source: string, header?: ReadonlyMap<string, HeaderS
         definitions.set(name, { tree: { type: "unit" }, kind: "L", ...keptArity(name) });
         const pb = tryParamBlock(i + 1, 0, definitions);
         if (pb !== undefined) {
-          definitions.set(name, { tree: pb.tree, kind: "L", ...lvl });
-          rows.push({ type: "define", line, text, name, tree: pb.tree, kind: "L", ...lvl });
+          const pbTree = rewritePkgRefs(pb.tree, line) as Tree;
+          definitions.set(name, { tree: pbTree, kind: "L", ...lvl });
+          rows.push({ type: "define", line, text, name, tree: pbTree, kind: "L", ...lvl });
           i = pb.next;
           continue;
         }
         definitions.set(name, { tree: { type: "unit" }, kind: "A", ...keptArity(name) });
         const nested = parseFieldsBlock(i + 1, 0, definitions);
-        const tree: Tree = { type: "struct", fields: nested.fields };
+        const tree = rewritePkgRefs({ type: "struct", fields: nested.fields } as Tree, line) as Tree;
         definitions.set(name, { tree, kind: "A", ...lvl });
         rows.push({ type: "define", line, text, name, tree, kind: "A", ...lvl });
         i = nested.next;
@@ -1975,7 +2208,7 @@ export function readProgram(source: string, header?: ReadonlyMap<string, HeaderS
         const spread = { ...(pattern !== undefined ? { pattern } : {}), ...(seats !== undefined ? { seats } : {}) };
         definitions.set(name, { tree: { type: "lambda", params, body: { type: "unit" }, ...spread }, kind: "L" });
         const nested = parseBlock(i + 1, 0);
-        const tree: Tree = { type: "lambda", params, body: nested.body, ...spread };
+        const tree = rewritePkgRefs({ type: "lambda", params, body: nested.body, ...spread } as Tree, line) as Tree;
         definitions.set(name, { tree, kind: "L", ...lvl });
         rows.push({ type: "define", line, text, name, tree, kind: "L", ...lvl });
         i = nested.next;
@@ -1985,7 +2218,7 @@ export function readProgram(source: string, header?: ReadonlyMap<string, HeaderS
       // (recursion) with kind L while it is being read; a header
       // arity rides along, so the self-call folds by its type.
       definitions.set(name, { tree: { type: "unit" }, kind: "L", ...keptArity(name) });
-      const tree = resolveBracket(parseLineExpression(rhs, line, definitions), line);
+      const tree = rewritePkgRefs(resolveBracket(parseLineExpression(rhs, line, definitions), line), line) as Tree;
       const kind = kindOf(tree, definitions);
       definitions.set(name, { tree, kind, ...lvl });
       rows.push({ type: "define", line, text, name, tree, kind, ...lvl });
@@ -1993,7 +2226,7 @@ export function readProgram(source: string, header?: ReadonlyMap<string, HeaderS
       continue;
     }
 
-    const tree = resolveBracket(parseLineExpression(text, line, definitions), line);
+    const tree = rewritePkgRefs(resolveBracket(parseLineExpression(text, line, definitions), line), line) as Tree;
     const kind = kindOf(tree, definitions);
     lines.push({ line, text, tree, kind });
     rows.push({ type: "line", line, text, tree, kind });

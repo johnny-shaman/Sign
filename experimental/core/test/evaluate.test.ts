@@ -748,3 +748,23 @@ test("packages: an imported file's exported definitions evaluate here; its own n
   // is the one that stands.
   assert.deepEqual(plain("`lib.sn`@~\ninc: x? x * 10\ninc 5\n"), ["50"]);
 });
+
+test("packages: held as one value — the whole structure in an identifier, or one function pulled out of it", () => {
+  const lib = "#foo: x? x + 1\nbase: 40\n#answer: base + 2\nsecret: 99\n";
+  const imports = new Map([["Foo", lib]]);
+  const plain = (source: string): string[] => {
+    const { values } = evaluateProgram(source, { imports });
+    return values
+      .filter((v) => !v.text.includes(":"))
+      .map((v) => (v.notYet !== undefined ? "not-yet" : printValue(v.value as never)));
+  };
+  // One function, pulled into a name and called.
+  assert.deepEqual(plain("foo: foo @ Foo@\nfoo 41\n"), ["42"]);
+  // The whole package held in one identifier; a field
+  // is read out of it.
+  assert.deepEqual(plain("lib: Foo@\nlib ' answer\n"), ["42"]);
+  // The identifier-named spread works the same way.
+  assert.deepEqual(plain("Foo@~\nfoo 41\nanswer\n"), ["42", "42"]);
+  // A private name cannot be pulled: it is not a field.
+  assert.deepEqual(plain("s: secret @ Foo@\ns\n"), ["!_"]);
+});

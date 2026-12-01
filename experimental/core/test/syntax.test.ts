@@ -347,3 +347,48 @@ test("reader: an import never shadows the file's own names; an unresolved import
   assert.deepEqual(lone.imports, [{ name: "nowhere.sn", resolved: false }]);
   assert.deepEqual([...lone.definitions.keys()], ["x"]);
 });
+
+test("reader: an import may name its package by identifier — a same-folder file or a standard library needs no string", () => {
+  const lib = "#inc: x? x + 1\nbase: 40\n#answer: base + 2\nsecret: 99\n";
+  const { definitions, imports } = readProgram("Foo@~\ninc 5\n", undefined, { imports: new Map([["Foo", lib]]) });
+  assert.deepEqual(imports, [{ name: "Foo", resolved: true }]);
+  assert.equal(definitions.get("inc")?.exportLevel, 1);
+  assert.equal(definitions.has("base"), true);
+  assert.equal(definitions.has("secret"), false);
+});
+
+test("reader: a package held as one value — `Name@` reads as the structure of its marked definitions", () => {
+  const lib = "#foo: x? x + 1\nbase: 40\n#answer: base + 2\nsecret: 99\n";
+  const imports = new Map([["Foo", lib]]);
+  // The whole package, held in one identifier.
+  const held = readProgram("lib: Foo@\n", undefined, { imports });
+  assert.deepEqual(held.imports, [{ name: "Foo", resolved: true }]);
+  const libDef = held.definitions.get("lib");
+  assert.equal(libDef?.tree.type, "struct");
+  assert.deepEqual(
+    libDef?.tree.type === "struct" ? libDef.tree.fields.map((f) => f.name) : [],
+    ["foo", "answer"],
+  );
+  // Every definition of the package stands under a
+  // hidden name — even `secret`, which no field names
+  // and so nothing can reach.
+  assert.equal(held.definitions.has("$pkg$Foo$base"), true);
+  assert.equal(held.definitions.has("$pkg$Foo$secret"), true);
+  assert.equal(held.definitions.has("base"), false);
+  assert.equal(held.definitions.has("secret"), false);
+  // One needed function, pulled straight into a name:
+  // the get resolves at read time to the hidden
+  // definition it names.
+  const pulled = readProgram("foo: foo @ Foo@\n", undefined, { imports });
+  assert.equal(printTree(pulled.definitions.get("foo")?.tree as never), "$pkg$Foo$foo");
+  // A private name is not a field: pulling it does not
+  // resolve, and the get stays a get (which finds
+  // nothing in the structure).
+  const denied = readProgram("s: secret @ Foo@\n", undefined, { imports });
+  assert.equal(denied.definitions.get("s")?.tree.type, "infix");
+  // An unresolved package reference is recorded and
+  // stays as read.
+  const lone = readProgram("x: Nope@\n");
+  assert.deepEqual(lone.imports, [{ name: "Nope", resolved: false }]);
+  assert.equal(lone.definitions.get("x")?.tree.type, "marked");
+});

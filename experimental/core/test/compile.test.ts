@@ -1355,3 +1355,18 @@ test("packages: an import spreads into the compiled module too", () => {
   // The unmarked, unneeded `secret` never crossed over.
   assert.equal(exports["secret"], undefined);
 });
+
+test("packages: held as one value compiles too — one function pulled out, or the whole structure held", () => {
+  const lib = "#foo: x? x + 1\nbase: 40\n#answer: base + 2\nsecret: 99\n";
+  const imports = new Map([["Foo", lib]]);
+  const run = (source: string) => {
+    const result = compileProgram(source, undefined, { imports });
+    assert.deepEqual(result.skipped, []);
+    const instance = new WebAssembly.Instance(new WebAssembly.Module(result.wasm), {});
+    return instance.exports as Record<string, Exported | undefined>;
+  };
+  // `foo: foo @ Foo@` — the pulled function, called.
+  assert.equal(val(run("foo: foo @ Foo@\nr: foo 41\n")["r"]?.() as [bigint, number]), 42n);
+  // The whole package in one identifier, a field read out.
+  assert.equal(val(run("lib: Foo@\nr: lib ' answer\n")["r"]?.() as [bigint, number]), 42n);
+});

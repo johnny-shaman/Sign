@@ -899,8 +899,8 @@ The seed of the package system, in the reader, so
 every stage above inherits it. Two marks, told apart
 from their infix/prefix namesakes by position alone:
 the prefix `#` of a definition (the output `#` is
-infix), and the postfix `@` on a string (the force
-`@` is prefix).
+infix), and the postfix `@` on a name or a string
+(the force `@` is prefix).
 
 - **Prefix `#` — the export mark.** A definition
   whose name carries a leading run of `#` is marked
@@ -912,11 +912,11 @@ infix), and the postfix `@` on a string (the force
   use site writes the bare name. The entry and its
   define row carry the level as `exportLevel`;
   unmarked definitions are private to their file.
-- **Postfix `@~` — the import.** A line that is a
-  string naming a package with postfix `@~` —
-  `` `lib.sn`@~ `` — reads the package (@) and
-  spreads its bindings here (~), at read time. What
-  crosses is the file's face: its marked definitions,
+- **Postfix `@~` — the import, spread.** A line
+  naming a package with postfix `@~` — `` `lib.sn`@~
+  `` or, by identifier, `Foo@~` — reads the package
+  (@) and spreads its bindings here (~), at read
+  time. What crosses is the file's face: its marked definitions,
   in its own order, plus the private definitions
   their trees refer to, transitively — a helper an
   exported definition cannot stand without rides
@@ -935,13 +935,39 @@ infix), and the postfix `@` on a string (the force
   and spreads nothing. Nested imports resolve
   through the same map, and a spread definition can
   itself be re-exported by a file that imports it.
+- **Postfix `@` — the package as one value.** The
+  other way to use a package: a name with postfix
+  `@` — `Foo@`, an identifier for a same-folder file
+  or a library the package manager provides (a
+  string names a file the same way) — reads as the
+  package itself, a structure whose fields are its
+  marked definitions. Hold the whole in an
+  identifier (`lib: Foo@`, then `lib ' answer`), or
+  pull one function out of it (`foo: foo @ Foo@` —
+  the infix `@` is the get read backwards, key first).
+  A get written straight against a package reference
+  resolves at read time to the definition it names.
+  Held this way, every definition of the package
+  stands under a hidden name (`$pkg$Foo$…`), its
+  references renamed to match (a name a lambda binds
+  on the way in is the parameter's own and is left):
+  nothing leaks into the file's namespace, and a
+  private name is not a field, so it cannot be
+  pulled either. Two boundaries of the egg: a
+  package reference is resolved where the reader
+  finishes a top-level row (a reference buried in a
+  block body is rewritten with its row, but a call
+  folded before that keeps the reader's fold), and
+  in the compiled module the hidden names still
+  appear in the export list — hidden from the Sign
+  namespace, not yet from the module's face.
 
-Deliberately not here yet: the infix `@` (still
-undecided), marks on structure fields, a contract
-(`.snt`) harness, and the RISC-V stage's read of
-the `imports` option (its `compileProgram` entry
-takes no header or options yet). Demo:
-`examples/demo-package.ts`.
+Deliberately not here yet: marks on structure
+fields, a contract (`.snt`) harness, and the
+RISC-V stage's read of the `imports` option (its
+`compileProgram` entry takes no header or options
+yet). Demos: `examples/demo-package.ts`,
+`examples/demo-package2.ts`.
 
 ## The QEMU stage (`src/riscv.ts`)
 
