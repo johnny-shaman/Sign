@@ -889,8 +889,59 @@ would never start; a newline-only text stands for
 the empty program in the harness. The spec programs
 are `.sn` files driven by the TS harness; the
 `.snt` contract form (as in `alpha/sign/lexer.snt`,
-whose calls fix the types) waits for the package
-`@` import, unimplemented design in this track.
+whose calls fix the types) can now be written with
+the package `@` import below, though no harness
+reads contracts yet.
+
+## Packages — the egg (prefix `#`, postfix `@`)
+
+The seed of the package system, in the reader, so
+every stage above inherits it. Two marks, told apart
+from their infix/prefix namesakes by position alone:
+the prefix `#` of a definition (the output `#` is
+infix), and the postfix `@` on a string (the force
+`@` is prefix).
+
+- **Prefix `#` — the export mark.** A definition
+  whose name carries a leading run of `#` is marked
+  as its file's face: `#` is level 1
+  (export_internal), `##` level 2 (export_external),
+  `###` level 3 (export_pin), following the operator
+  table's own names. The mark is stripped for the
+  name's identity — `#k` and `k` are one name, and a
+  use site writes the bare name. The entry and its
+  define row carry the level as `exportLevel`;
+  unmarked definitions are private to their file.
+- **Postfix `@~` — the import.** A line that is a
+  string naming a package with postfix `@~` —
+  `` `lib.sn`@~ `` — reads the package (@) and
+  spreads its bindings here (~), at read time. What
+  crosses is the file's face: its marked definitions,
+  in its own order, plus the private definitions
+  their trees refer to, transitively — a helper an
+  exported definition cannot stand without rides
+  along, still unmarked; a private name nothing
+  exported needs stays home. The importing file's
+  own definitions always win over a spread of the
+  same name, and the first import to bring a name
+  wins among imports. The name is written as it is,
+  never a path (paths wait for a Sign OS): the host
+  hands sources in by name through the `imports`
+  option of `readProgram` / `evaluateProgram` /
+  `compileProgram` — a map from package name to
+  source text, standing for "the same folder or
+  below". An import the host does not hand in is
+  recorded in the result's `imports` as unresolved
+  and spreads nothing. Nested imports resolve
+  through the same map, and a spread definition can
+  itself be re-exported by a file that imports it.
+
+Deliberately not here yet: the infix `@` (still
+undecided), marks on structure fields, a contract
+(`.snt`) harness, and the RISC-V stage's read of
+the `imports` option (its `compileProgram` entry
+takes no header or options yet). Demo:
+`examples/demo-package.ts`.
 
 ## The QEMU stage (`src/riscv.ts`)
 

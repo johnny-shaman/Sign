@@ -2380,8 +2380,8 @@ class Evaluator {
   }
 
   /** Run one file: rows in order, definitions once (V9). */
-  run(source: string, header?: ReadonlyMap<string, HeaderSig>): EvaluateResult {
-    const { rows } = readProgram(source, header);
+  run(source: string, header?: ReadonlyMap<string, HeaderSig>, imports?: ReadonlyMap<string, string>): EvaluateResult {
+    const { rows } = readProgram(source, header, { ...(imports !== undefined ? { imports } : {}) });
     for (const row of rows) {
       if (row.type === "define") {
         this.defs.set(row.name, { tree: row.tree, line: row.line, state: "pending", value: VOID });
@@ -2433,6 +2433,6 @@ class Evaluator {
  * 10,000 and 20,000,000 units of work per running line,
  * both changeable (tests shrink them).
  */
-export function evaluateProgram(source: string, options?: { nestLimit?: number; workLimit?: number; header?: ReadonlyMap<string, HeaderSig> }): EvaluateResult {
-  return new Evaluator(options?.nestLimit ?? 10000, options?.workLimit ?? 20000000).run(source, options?.header);
+export function evaluateProgram(source: string, options?: { nestLimit?: number; workLimit?: number; header?: ReadonlyMap<string, HeaderSig>; imports?: ReadonlyMap<string, string> }): EvaluateResult {
+  return new Evaluator(options?.nestLimit ?? 10000, options?.workLimit ?? 20000000).run(source, options?.header, options?.imports);
 }

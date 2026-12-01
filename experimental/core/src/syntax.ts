@@ -30,6 +30,13 @@
  *     a name takes the kind of its definition.
  *   - `:` at the top of a line names a definition. It returns no value.
  *     `=` is a comparison, never an assignment.
+ *   - Package marks, told apart by position: a definition name's
+ *     leading `#`/`##`/`###` is the export mark (the file's face;
+ *     stripped for identity, kept as `exportLevel`), and a line
+ *     that is a string with postfix `@~` is an import — the named
+ *     package's exported definitions (and the private helpers
+ *     their trees need) are spread here at read time, when the
+ *     host hands the source in by name through `imports`.
  *   - A line whose head is a backquote string is a comment unless the
  *     closing backquote is followed by a postfix mark or a space
  *     (string_and_comment look-ahead rule, as in the grammar).
@@ -75,6 +82,14 @@ export interface DefEntry {
   readonly tree: Tree;
   readonly kind: Kind;
   readonly arity?: number;
+  /** The export mark a definition's name carries: a
+   *  leading `#` is 1 (export_internal), `##` is 2
+   *  (export_external), `###` is 3 (export_pin) — the
+   *  prefix `#` of package management. The mark is not
+   *  part of the name: `#k` and `k` are one name, and
+   *  the marked definitions are the file's face — what
+   *  an import (postfix `@`) may take. Absent = private. */
+  readonly exportLevel?: number;
 }
 
 /** One name's signature as a type header (a .st file read
@@ -158,13 +173,23 @@ export interface ReadLine {
 
 /** One source row in order: a definition, or a plain line. */
 export type ReadRow =
-  | { readonly type: "define"; readonly line: number; readonly text: string; readonly name: string; readonly tree: Tree; readonly kind: Kind }
+  | { readonly type: "define"; readonly line: number; readonly text: string; readonly name: string; readonly tree: Tree; readonly kind: Kind; readonly exportLevel?: number }
   | { readonly type: "line"; readonly line: number; readonly text: string; readonly tree: Tree; readonly kind: Kind };
 
+/** One import directive a file stated: a string naming
+ *  a package, with postfix `@~` — read it (@) and spread
+ *  its exported bindings here (~). `resolved` says the
+ *  host handed the named source in. */
+export interface ImportRecord {
+  readonly name: string;
+  readonly resolved: boolean;
+}
+
 export interface ReadResult {
-  readonly definitions: ReadonlyMap<string, { readonly tree: Tree; readonly kind: Kind }>;
+  readonly definitions: ReadonlyMap<string, DefEntry>;
   readonly lines: readonly ReadLine[];
   readonly rows: readonly ReadRow[];
+  readonly imports: readonly ImportRecord[];
 }
 
 /** Print a parameter pattern as written: `[a b ~xs]`. */
@@ -1431,10 +1456,44 @@ function checkWritePlaces(tree: Tree, line: number, resolve: (name: string) => T
   for (const c of treeChildren(tree)) checkWritePlaces(c, line, resolve);
 }
 
-export function readProgram(source: string, header?: ReadonlyMap<string, HeaderSig>): ReadResult {
+/** Every name a tree refers to, at any depth — the
+ *  reference walk an import's spread follows, so an
+ *  exported definition's private helpers ride along. */
+function collectNames(tree: Tree | BlockBody, into: Set<string>): void {
+  if (tree.type === "block") {
+    for (const row of tree.rows) {
+      if (row.type === "row") collectNames(row.tree, into);
+      else {
+        collectNames(row.cond, into);
+        collectNames(row.value, into);
+      }
+    }
+    return;
+  }
+  if (tree.type === "name") into.add(tree.text);
+  if (tree.type === "lambda") {
+    if (tree.rows !== undefined) {
+      for (const row of tree.rows) {
+        if (row.type === "name" && row.default !== undefined) collectNames(row.default, into);
+      }
+    }
+    collectNames(tree.body, into);
+    return;
+  }
+  for (const c of treeChildren(tree)) collectNames(c, into);
+}
+
+export function readProgram(source: string, header?: ReadonlyMap<string, HeaderSig>, options?: { imports?: ReadonlyMap<string, string> }): ReadResult {
   const definitions = new Map<string, DefEntry>();
   const lines: ReadLine[] = [];
   const rows: ReadRow[] = [];
+  const imports: ImportRecord[] = [];
+  /** Names this file itself defines (marks stripped) —
+   *  an import never shadows the file's own names. */
+  const localNames = new Set<string>();
+  /** Names an import has already spread here — the
+   *  first import to bring a name wins. */
+  const spreadNames = new Set<string>();
   // Indentation is the leading whitespace run (alpha1 counts TABs;
   // this subset accepts any consistent run and works by relative depth).
   const physical: SrcLine[] = source.split(/\r?\n/u).map((raw, index) => {
@@ -1732,9 +1791,10 @@ export function readProgram(source: string, header?: ReadonlyMap<string, HeaderS
     for (let j = 0; j < src.length; j++) {
       const L = src[j] as SrcLine;
       if (L.skip || L.indent !== 0) continue;
-      const m = /^([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(.*)$/u.exec(L.text);
+      const m = /^#{0,3}([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(.*)$/u.exec(L.text);
       if (m === null || (m[2] as string).startsWith(":")) continue;
       const name = m[1] as string;
+      localNames.add(name);
       const rhs = (m[2] as string).trim();
       if (rhs === "") {
         // A bare header: a parameter block (L) shows a `?`
@@ -1815,11 +1875,78 @@ export function readProgram(source: string, header?: ReadonlyMap<string, HeaderS
     const text = L.text;
     const line = L.line;
 
+    // An import directive: a string naming a package,
+    // with postfix `@~` — read it (@) and spread its
+    // exported bindings here (~). The name is written
+    // as it is, never a path: the host hands sources in
+    // by name (same folder or below, in the file world
+    // this subset runs in). An unresolved name is
+    // recorded and spreads nothing.
+    const importMatch = /^`([^`]+)`@~$/u.exec(text);
+    if (importMatch !== null) {
+      const pkgName = importMatch[1] as string;
+      const pkgSource = options?.imports?.get(pkgName);
+      imports.push({ name: pkgName, resolved: pkgSource !== undefined });
+      if (pkgSource !== undefined) {
+        const pkg = readProgram(pkgSource, undefined, options);
+        type DefineRow = Extract<ReadRow, { type: "define" }>;
+        const pkgDefs = new Map<string, DefineRow>();
+        for (const r of pkg.rows) {
+          if (r.type === "define" && !pkgDefs.has(r.name)) pkgDefs.set(r.name, r);
+        }
+        // The file's face first (its marked definitions,
+        // in its own order), then the private names their
+        // trees refer to, transitively — the helpers an
+        // exported definition cannot stand without.
+        const spread: DefineRow[] = [];
+        const queued = new Set<string>();
+        const queue: DefineRow[] = [];
+        for (const r of pkg.rows) {
+          if (r.type === "define" && r.exportLevel !== undefined && !queued.has(r.name)) {
+            queued.add(r.name);
+            queue.push(r);
+          }
+        }
+        while (queue.length > 0) {
+          const def = queue.shift() as DefineRow;
+          spread.push(def);
+          const refs = new Set<string>();
+          collectNames(def.tree, refs);
+          for (const ref of refs) {
+            const helper = pkgDefs.get(ref);
+            if (helper !== undefined && !queued.has(ref)) {
+              queued.add(ref);
+              queue.push(helper);
+            }
+          }
+        }
+        for (const def of spread) {
+          if (localNames.has(def.name) || spreadNames.has(def.name)) continue;
+          spreadNames.add(def.name);
+          definitions.set(def.name, {
+            tree: def.tree,
+            kind: def.kind,
+            ...(def.exportLevel !== undefined ? { exportLevel: def.exportLevel } : {}),
+          });
+          rows.push({
+            type: "define", line, text: def.text, name: def.name, tree: def.tree, kind: def.kind,
+            ...(def.exportLevel !== undefined ? { exportLevel: def.exportLevel } : {}),
+          });
+        }
+      }
+      i++;
+      continue;
+    }
+
     // A definition: a name, then `:` at the top level (tier 2).
-    const defineMatch = /^([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(.*)$/u.exec(text);
-    if (defineMatch !== null && !(defineMatch[2] as string).startsWith(":")) {
-      const name = defineMatch[1] as string;
-      const rhs = (defineMatch[2] as string).trim();
+    // A leading run of `#` is the export mark (package
+    // management's prefix `#`): it is stripped for the
+    // name's identity and kept as the entry's level.
+    const defineMatch = /^(#{1,3})?([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(.*)$/u.exec(text);
+    if (defineMatch !== null && !(defineMatch[3] as string).startsWith(":")) {
+      const name = defineMatch[2] as string;
+      const lvl = defineMatch[1] !== undefined ? { exportLevel: (defineMatch[1] as string).length } : {};
+      const rhs = (defineMatch[3] as string).trim();
       if (rhs === "") {
         // A bare `name :` header holds either a parameter block
         // (a function with defaults, R107) or a block of fields
@@ -1828,16 +1955,16 @@ export function readProgram(source: string, header?: ReadonlyMap<string, HeaderS
         definitions.set(name, { tree: { type: "unit" }, kind: "L", ...keptArity(name) });
         const pb = tryParamBlock(i + 1, 0, definitions);
         if (pb !== undefined) {
-          definitions.set(name, { tree: pb.tree, kind: "L" });
-          rows.push({ type: "define", line, text, name, tree: pb.tree, kind: "L" });
+          definitions.set(name, { tree: pb.tree, kind: "L", ...lvl });
+          rows.push({ type: "define", line, text, name, tree: pb.tree, kind: "L", ...lvl });
           i = pb.next;
           continue;
         }
         definitions.set(name, { tree: { type: "unit" }, kind: "A", ...keptArity(name) });
         const nested = parseFieldsBlock(i + 1, 0, definitions);
         const tree: Tree = { type: "struct", fields: nested.fields };
-        definitions.set(name, { tree, kind: "A" });
-        rows.push({ type: "define", line, text, name, tree, kind: "A" });
+        definitions.set(name, { tree, kind: "A", ...lvl });
+        rows.push({ type: "define", line, text, name, tree, kind: "A", ...lvl });
         i = nested.next;
         continue;
       }
@@ -1849,8 +1976,8 @@ export function readProgram(source: string, header?: ReadonlyMap<string, HeaderS
         definitions.set(name, { tree: { type: "lambda", params, body: { type: "unit" }, ...spread }, kind: "L" });
         const nested = parseBlock(i + 1, 0);
         const tree: Tree = { type: "lambda", params, body: nested.body, ...spread };
-        definitions.set(name, { tree, kind: "L" });
-        rows.push({ type: "define", line, text, name, tree, kind: "L" });
+        definitions.set(name, { tree, kind: "L", ...lvl });
+        rows.push({ type: "define", line, text, name, tree, kind: "L", ...lvl });
         i = nested.next;
         continue;
       }
@@ -1860,8 +1987,8 @@ export function readProgram(source: string, header?: ReadonlyMap<string, HeaderS
       definitions.set(name, { tree: { type: "unit" }, kind: "L", ...keptArity(name) });
       const tree = resolveBracket(parseLineExpression(rhs, line, definitions), line);
       const kind = kindOf(tree, definitions);
-      definitions.set(name, { tree, kind });
-      rows.push({ type: "define", line, text, name, tree, kind });
+      definitions.set(name, { tree, kind, ...lvl });
+      rows.push({ type: "define", line, text, name, tree, kind, ...lvl });
       i++;
       continue;
     }
@@ -1876,5 +2003,5 @@ export function readProgram(source: string, header?: ReadonlyMap<string, HeaderS
   const resolvePlace = (name: string): Tree | undefined => definitions.get(name)?.tree;
   for (const row of rows) checkWritePlaces(row.tree, row.line, resolvePlace);
 
-  return { definitions, lines, rows };
+  return { definitions, lines, rows, imports };
 }

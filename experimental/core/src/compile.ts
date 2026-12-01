@@ -3715,8 +3715,8 @@ function collectSynthetics(roots: readonly Tree[]): {
  *  the slice the operations determine. Definitions
  *  outside the slice are listed in `skipped`, never
  *  guessed at. */
-export function compileProgram(source: string, header?: ReadonlyMap<string, HeaderSig>): CompileResult {
-  const { rows } = readProgram(source, header);
+export function compileProgram(source: string, header?: ReadonlyMap<string, HeaderSig>, options?: { imports?: ReadonlyMap<string, string> }): CompileResult {
+  const { rows } = readProgram(source, header, { ...(options?.imports !== undefined ? { imports: options.imports } : {}) });
   // A name defined twice keeps its first definition
   // (the value stage resolves the same way); a second
   // one would set the fixed point oscillating.

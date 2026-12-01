@@ -306,3 +306,44 @@ test("reader: a mixed header — names and bracket seats in one row", () => {
   const call = readProgram("tw : d [~s] ? s\nr : tw 0 [1 2 3]");
   assert.equal(printTree(call.rows[1]?.tree as never), "(apply (apply tw 0) [(construct 1 2 3)])");
 });
+
+test("reader: a definition's leading # is the export mark — stripped for identity, kept as a level", () => {
+  const { definitions, rows } = readProgram("#a: 1\n##b: 2\n###c: 3\nd: 4\n");
+  assert.equal(definitions.get("a")?.exportLevel, 1);
+  assert.equal(definitions.get("b")?.exportLevel, 2);
+  assert.equal(definitions.get("c")?.exportLevel, 3);
+  assert.equal(definitions.get("d")?.exportLevel, undefined);
+  // The mark is not part of the name: `#k` defines `k`,
+  // and a use site writes the bare name.
+  const use = readProgram("#k: 41\nk + 1\n");
+  assert.equal(use.rows[0]?.type === "define" && use.rows[0].name, "k");
+  assert.equal(printTree(use.lines[0]?.tree as never), "(add k 1)");
+});
+
+test("reader: an import (`name`@~) spreads the package's exported definitions, helpers riding along", () => {
+  const lib = "#inc: x? x + 1\nbase: 40\n#answer: base + 2\nsecret: 99\n";
+  const main = "`lib.sn`@~\ninc 5\n";
+  const { definitions, imports } = readProgram(main, undefined, { imports: new Map([["lib.sn", lib]]) });
+  assert.deepEqual(imports, [{ name: "lib.sn", resolved: true }]);
+  // The file's face: the two marked definitions, with levels.
+  assert.equal(definitions.get("inc")?.exportLevel, 1);
+  assert.equal(definitions.get("answer")?.exportLevel, 1);
+  // `base` is private but `answer` cannot stand without
+  // it, so it rides along — unmarked.
+  assert.equal(definitions.has("base"), true);
+  assert.equal(definitions.get("base")?.exportLevel, undefined);
+  // `secret` is neither marked nor needed: it stays home.
+  assert.equal(definitions.has("secret"), false);
+});
+
+test("reader: an import never shadows the file's own names; an unresolved import is recorded, not fatal", () => {
+  const lib = "#inc: x? x + 1\n";
+  const main = "`lib.sn`@~\ninc: x? x * 10\n";
+  const { definitions } = readProgram(main, undefined, { imports: new Map([["lib.sn", lib]]) });
+  // The file's own `inc` is the only one: the spread was
+  // skipped, not merged.
+  assert.equal(definitions.get("inc")?.exportLevel, undefined);
+  const lone = readProgram("`nowhere.sn`@~\nx: 1\n");
+  assert.deepEqual(lone.imports, [{ name: "nowhere.sn", resolved: false }]);
+  assert.deepEqual([...lone.definitions.keys()], ["x"]);
+});

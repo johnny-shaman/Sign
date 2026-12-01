@@ -1340,3 +1340,18 @@ test("compiler kinds: a sequence returned through a bare-call cycle needs no ide
   assert.deepEqual(skipped, []);
   assert.equal(val((exports["r"] as Exported)()), 9n);
 });
+
+test("packages: an import spreads into the compiled module too", () => {
+  const lib = "#inc: x? x + 1\nbase: 40\n#answer: base + 2\nsecret: 99\n";
+  const main = "`lib.sn`@~\ndoubled: inc 41\n";
+  const result = compileProgram(main, undefined, { imports: new Map([["lib.sn", lib]]) });
+  assert.deepEqual(result.skipped, []);
+  const instance = new WebAssembly.Instance(new WebAssembly.Module(result.wasm), {});
+  const exports = instance.exports as Record<string, Exported | undefined>;
+  // The package's function, compiled here and callable.
+  assert.equal(val(exports["inc"]?.(5n) as [bigint, number]), 6n);
+  // A local definition standing on the imported one.
+  assert.equal(val(exports["doubled"]?.() as [bigint, number]), 42n);
+  // The unmarked, unneeded `secret` never crossed over.
+  assert.equal(exports["secret"], undefined);
+});

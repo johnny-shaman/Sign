@@ -731,3 +731,20 @@ test("mixed headers: the inline seats read as the parameter block's rows", () =>
   // same either way.
   assert.deepEqual(lineValues(block), ["<function>", "105"]);
 });
+
+test("packages: an imported file's exported definitions evaluate here; its own names win", () => {
+  const lib = "#inc: x? x + 1\nbase: 40\n#answer: base + 2\nsecret: 99\n";
+  const imports = new Map([["lib.sn", lib]]);
+  const plain = (source: string): string[] => {
+    const { values } = evaluateProgram(source, { imports });
+    return values
+      .filter((v) => !v.text.includes(":"))
+      .map((v) => (v.notYet !== undefined ? "not-yet" : printValue(v.value as never)));
+  };
+  // `inc` from the package, and `answer` standing on the
+  // package's private `base` — the helper rode along.
+  assert.deepEqual(plain("`lib.sn`@~\ninc 5\nanswer\n"), ["6", "42"]);
+  // The importing file's own definition of the same name
+  // is the one that stands.
+  assert.deepEqual(plain("`lib.sn`@~\ninc: x? x * 10\ninc 5\n"), ["50"]);
+});
