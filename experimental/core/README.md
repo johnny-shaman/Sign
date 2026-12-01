@@ -449,6 +449,37 @@ operand of the range family is an Int). Inputs are
 listed after the definitions under their own comment
 line, and the definitions are re-derived with the
 inputs in hand.
+The type file is a `.st` file — the source's own
+name with the extension exchanged (`stNameFor`), in
+the same folder — and it is read back in as a
+header, not only kept as a report. The left of an
+arrow is the memory model itself: the mouths in
+the order and shape they lie in, and the right is
+what following the body's operators gives. Read
+with the header (parseTypeFile /
+headerFromTypeFile), each name carries its type
+before the source is read, so the reader folds a
+call by the type the name carries: a multi-mouth
+function calling itself, and a call standing
+above its definition, fold like any other call —
+without the header both stay rows, and the
+compiled stage skips them. deriveHeader generates
+the text and the header together, repeating until
+the header stands still, since a call that only
+folds with the types attached feeds back into the
+signatures. A bracket seat is one mouth of that
+shape, never split into its elements, so a seat
+taken by reference is never curryable into its
+elements' arrows; a defaulted mouth writes its
+default's type after a colon (`gq : A -> A : Int
+-> A`), the way the parameter block writes the
+default itself. One traced limit stands: a
+self-recursive function's result follows its own
+arrow, so it stays `?` — the mouths are what the
+header needs, and the file does not guess the
+rest. An input function's type likewise lives in
+the header: a written `w : Int -> Int` makes
+`w 5` an application.
 
 ## Compiler (`src/compile.ts`) — WebAssembly
 

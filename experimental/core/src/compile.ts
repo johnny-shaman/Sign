@@ -240,7 +240,7 @@
  */
 
 import { readProgram } from "./syntax.js";
-import type { BlockBody, ParamRow, PatternElem, Tree } from "./syntax.js";
+import type { BlockBody, HeaderSig, ParamRow, PatternElem, Tree } from "./syntax.js";
 
 export interface SkippedDef {
   readonly name: string;
@@ -3367,8 +3367,8 @@ function collectSynthetics(roots: readonly Tree[]): {
  *  the slice the operations determine. Definitions
  *  outside the slice are listed in `skipped`, never
  *  guessed at. */
-export function compileProgram(source: string): CompileResult {
-  const { rows } = readProgram(source);
+export function compileProgram(source: string, header?: ReadonlyMap<string, HeaderSig>): CompileResult {
+  const { rows } = readProgram(source, header);
   // A name defined twice keeps its first definition
   // (the value stage resolves the same way); a second
   // one would set the fixed point oscillating.

@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 
-import { deriveTypes, printType } from "../src/types.js";
+import { printTree, readProgram } from "../src/syntax.js";
+import { deriveHeader, deriveTypes, headerFromTypeFile, headerOf, parseTypeFile, printType, stNameFor, type TypeLine } from "../src/types.js";
 
 test("type file: the basic signatures", () => {
   const src = ["inc : x ? x + 1", "add : a b ? a + b", "mk : n ? x ? x + n", "fp : [a b] ? a + b"].join("\n");
@@ -74,7 +78,7 @@ test("type file: point-free forms, products, spreads and defaults", () => {
       "addr : $inc",
       "prod : (A -> A, A -> A)",
       "sp   : [A ~A] -> [[A ~A] [A ~A]]",
-      "gq   : A -> A -> A",
+      "gq   : A -> A : Int -> A",
     ].join("\n"),
   );
 });
@@ -222,4 +226,77 @@ test("type file: an address value is its own type, where the spelling gives it",
       "ad2  : Addr",
     ].join("\n"),
   );
+});
+
+test("type file: a defaulted mouth writes its default's type after a colon", () => {
+  const src = [
+    "gs :",
+    "\t\ta",
+    "\t\tb : `s`",
+    "\t? a",
+    "h :",
+    "\t\tx",
+    "\t\ty : x",
+    "\t? y",
+  ].join("\n");
+  assert.equal(
+    deriveTypes(src).text,
+    ["gs : A -> A : Str -> A", "h  : A -> A : A -> A"].join("\n"),
+  );
+});
+
+test("type file: the .st text parses back to the same signatures", () => {
+  const corpus = [
+    ["inc : x ? x + 1", "mn : [<]", "sel : [<<]", "rng : 1 ~ 5", "addr : $inc", "prod : inc, inc", "sp : [~xs] ? xs, xs", "gq :", "\t\tx", "\t\ty : 1", "\t? x + y"].join("\n"),
+    ["s:", "\tx: 1", "\ty: 2", "get: s ? s ' x"].join("\n"),
+    ["gcd: a b ? (b = 0) & a | gcd b (a % b)", "r: gcd 12 18"].join("\n"),
+    ["inc2: x ? x + 1", "p: $inc2", "ad: 0x10", "w: p ? 1"].join("\n"),
+    ["r: add2 3 4", "add2: a b ? a + b"].join("\n"),
+    ["gq :", "\t\tx", "\t\ty : 1", "\t? x + y", "d : gq 5"].join("\n"),
+  ];
+  const sig = (ls: readonly TypeLine[]): string[] => ls.map((l) => `${l.name}|${printType(l.type)}`);
+  for (const src of corpus) {
+    const derived = deriveTypes(src);
+    const back = parseTypeFile(derived.text);
+    assert.deepEqual(sig(back.lines), sig(derived.lines));
+    assert.deepEqual(sig(back.inputs), sig(derived.inputs));
+  }
+});
+
+test("type header: the mouths are counted from the arrow — a bracket seat is one mouth", () => {
+  const src = ["fp : [a b] ? a + b", "sel : [<<]", "rng : 1 ~ 5", "mix:", "\t\ta", "\t\t[b c]", "\t? a + b + c"].join("\n");
+  const { lines, inputs } = deriveTypes(src);
+  const header = headerOf(lines, inputs);
+  assert.deepEqual(header.get("fp"), { fn: true, arity: 1 });
+  assert.deepEqual(header.get("sel"), { fn: true, arity: 2 });
+  assert.deepEqual(header.get("mix"), { fn: true, arity: 2 });
+  assert.deepEqual(header.get("rng"), { fn: false });
+  // An untraced function states no count.
+  assert.deepEqual(headerOf([{ name: "w", type: { kind: "L" } }], []).get("w"), { fn: true });
+});
+
+test("type header: deriveHeader settles with the self-call folded back in", () => {
+  const src = ["gcd: a b ? (b = 0) & a | gcd b (a % b)", "r: gcd 12 18"].join("\n");
+  const { text, header } = deriveHeader(src);
+  assert.deepEqual(header.get("gcd"), { fn: true, arity: 2 });
+  // The mouths trace; the result follows the function's own
+  // arrow, so it stays `?` — the file does not guess it.
+  assert.equal(text, ["gcd : A -> A -> ?", "r   : ?"].join("\n"));
+});
+
+test("type file: the .st name is the source's name, in the same folder", () => {
+  assert.equal(stNameFor("foo.sign"), "foo.st");
+  assert.equal(stNameFor("dir/foo.sign"), "dir/foo.st");
+  assert.equal(stNameFor("dir/foo"), "dir/foo.st");
+  assert.equal(stNameFor("a.b/c"), "a.b/c.st");
+});
+
+test("type file: the .st sits beside its source and reads back as its header", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sign-st-"));
+  const src = ["r: add2 3 4", "add2: a b ? a + b"].join("\n");
+  writeFileSync(join(dir, "prog.sign"), src);
+  writeFileSync(join(dir, stNameFor("prog.sign")), deriveHeader(src).text);
+  const header = headerFromTypeFile(readFileSync(join(dir, "prog.st"), "utf8"));
+  const { rows } = readProgram(src, header);
+  assert.equal(printTree(rows[0]?.tree as never), "(apply (apply add2 3) 4)");
 });

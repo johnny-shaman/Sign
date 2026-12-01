@@ -64,6 +64,30 @@ export class SignSyntaxError extends Error {
 /** A: a value. L: a function. (The reader's two leaf kinds, §2.) */
 export type Kind = "A" | "L";
 
+/** One definition as the reader knows it while reading: its
+ *  tree (a unit placeholder until the definition itself has
+ *  been read) and its kind. A placeholder may carry the
+ *  arity a type header attaches to the name — the mouths of
+ *  its arrow type, read from the header before the body is
+ *  read. A real tree speaks for itself; the field is then
+ *  absent. */
+export interface DefEntry {
+  readonly tree: Tree;
+  readonly kind: Kind;
+  readonly arity?: number;
+}
+
+/** One name's signature as a type header (a .st file read
+ *  in as a header) states it: whether the name is a
+ *  function, and — when the header traces the arrow — how
+ *  many mouths it has. A bracket seat is one mouth, never
+ *  split into its elements; a defaulted mouth is still a
+ *  mouth. An untraced function (L) gives no count. */
+export interface HeaderSig {
+  readonly fn: boolean;
+  readonly arity?: number;
+}
+
 /** One row of an indented block body (V8): a plain row, or a branch. */
 export type BlockRow =
   | { readonly type: "row"; readonly line: number; readonly tree: Tree }
@@ -365,7 +389,7 @@ function matchInfixAt(chunk: string, at: number): string | undefined {
 }
 
 /** Parse the core of a chunk segment: a bracket, or an atom. */
-function parseCore(segment: string, line: number, defs: ReadonlyMap<string, { tree: Tree; kind: Kind }>): Tree {
+function parseCore(segment: string, line: number, defs: ReadonlyMap<string, DefEntry>): Tree {
   if (segment === "_") return { type: "unit" };
   if (segment === "!_") return { type: "void" };
   const first = segment[0] as string;
@@ -437,7 +461,7 @@ function parseCore(segment: string, line: number, defs: ReadonlyMap<string, { tr
  * `[+ 1]`, `[2 *]`, `[* 2]`, and the mapping forms with a trailing
  * comma (`[* 2,]`). A lone operator (`[+]`) is the folded function.
  */
-function parsePointfree(innerText: string, line: number, defs: ReadonlyMap<string, { tree: Tree; kind: Kind }>): Tree | undefined {
+function parsePointfree(innerText: string, line: number, defs: ReadonlyMap<string, DefEntry>): Tree | undefined {
   let text = innerText;
   let map = false;
   if (text.endsWith(",")) {
@@ -462,7 +486,7 @@ function parsePointfree(innerText: string, line: number, defs: ReadonlyMap<strin
 }
 
 /** Parse one chunk into flat items (usually one term; tight infix splits it). */
-function chunkToItems(chunk: string, line: number, defs: ReadonlyMap<string, { tree: Tree; kind: Kind }>): Item[] {
+function chunkToItems(chunk: string, line: number, defs: ReadonlyMap<string, DefEntry>): Item[] {
   const items: Item[] = [];
   let rest = chunk;
 
@@ -547,7 +571,7 @@ function chunkToItems(chunk: string, line: number, defs: ReadonlyMap<string, { t
 // ---------------------------------------------------------------------------
 
 /** The fields of a structure tree, looking through brackets and names. */
-function structFieldsOf(tree: Tree, defs: ReadonlyMap<string, { tree: Tree; kind: Kind }>, seen: ReadonlySet<string> = new Set()): readonly StructField[] | undefined {
+function structFieldsOf(tree: Tree, defs: ReadonlyMap<string, DefEntry>, seen: ReadonlySet<string> = new Set()): readonly StructField[] | undefined {
   switch (tree.type) {
     case "struct":
       return tree.fields;
@@ -564,7 +588,7 @@ function structFieldsOf(tree: Tree, defs: ReadonlyMap<string, { tree: Tree; kind
 }
 
 /** The kind a literal-key get is born with (R26), when it is visible. */
-function getBirthKind(left: Tree, key: Tree, defs: ReadonlyMap<string, { tree: Tree; kind: Kind }>): Kind | undefined {
+function getBirthKind(left: Tree, key: Tree, defs: ReadonlyMap<string, DefEntry>): Kind | undefined {
   const fields = structFieldsOf(left, defs);
   if (fields === undefined) return undefined;
   let value: Tree | undefined;
@@ -577,7 +601,7 @@ function getBirthKind(left: Tree, key: Tree, defs: ReadonlyMap<string, { tree: T
   return value === undefined ? undefined : kindOf(value, defs);
 }
 
-function kindOf(tree: Tree, defs: ReadonlyMap<string, { tree: Tree; kind: Kind }>): Kind {
+function kindOf(tree: Tree, defs: ReadonlyMap<string, DefEntry>): Kind {
   switch (tree.type) {
     case "struct":
       return "A";
@@ -639,7 +663,7 @@ function kindOf(tree: Tree, defs: ReadonlyMap<string, { tree: Tree; kind: Kind }
  *  (plainArity is the narrower count for plain heads, used
  *  by the hole rules; this one also follows compositions
  *  and gets only as far as their head.) */
-function remainingArity(tree: Tree, defs: ReadonlyMap<string, { tree: Tree; kind: Kind }>, seen: ReadonlySet<string> = new Set()): number | undefined {
+function remainingArity(tree: Tree, defs: ReadonlyMap<string, DefEntry>, seen: ReadonlySet<string> = new Set()): number | undefined {
   switch (tree.type) {
     case "lambda":
       return tree.rows !== undefined ? tree.rows.length : tree.pattern !== undefined ? 1 : tree.params.length;
@@ -652,7 +676,9 @@ function remainingArity(tree: Tree, defs: ReadonlyMap<string, { tree: Tree; kind
     case "name": {
       if (seen.has(tree.text)) return undefined;
       const def = defs.get(tree.text);
-      return def === undefined ? undefined : remainingArity(def.tree, defs, new Set([...seen, tree.text]));
+      if (def === undefined) return undefined;
+      if (def.arity !== undefined) return def.arity;
+      return remainingArity(def.tree, defs, new Set([...seen, tree.text]));
     }
     case "apply": {
       const head = remainingArity(tree.fn, defs, seen);
@@ -669,7 +695,7 @@ function remainingArity(tree: Tree, defs: ReadonlyMap<string, { tree: Tree; kind
 }
 
 /** Remaining arity for the functions this subset can count; 1 otherwise. */
-function arityOf(tree: Tree, defs: ReadonlyMap<string, { tree: Tree; kind: Kind }>): number {
+function arityOf(tree: Tree, defs: ReadonlyMap<string, DefEntry>): number {
   if (tree.type === "lambda") return tree.rows !== undefined ? tree.rows.length : tree.params.length;
   if (tree.type === "pointfree") {
     // The range family and the other non-folding two-argument
@@ -681,7 +707,8 @@ function arityOf(tree: Tree, defs: ReadonlyMap<string, { tree: Tree; kind: Kind 
   if (tree.type === "bracket") return arityOf(tree.inner, defs);
   if (tree.type === "name") {
     const def = defs.get(tree.text);
-    return def === undefined ? 1 : arityOf(def.tree, defs);
+    if (def === undefined) return 1;
+    return def.arity !== undefined ? def.arity : arityOf(def.tree, defs);
   }
   return 1;
 }
@@ -693,7 +720,7 @@ function arityOf(tree: Tree, defs: ReadonlyMap<string, { tree: Tree; kind: Kind 
  * not a plain head and cannot take holes (R16). Undefined when the
  * tree is not a plain function.
  */
-function plainArity(tree: Tree, defs: ReadonlyMap<string, { tree: Tree; kind: Kind }>, seen: ReadonlySet<string> = new Set()): number | undefined {
+function plainArity(tree: Tree, defs: ReadonlyMap<string, DefEntry>, seen: ReadonlySet<string> = new Set()): number | undefined {
   switch (tree.type) {
     case "lambda":
       // A parameter-block function is not a plain head: its open
@@ -773,7 +800,7 @@ function entryTree(entry: StackEntry): Tree {
 
 /** The pattern of a bracket-function head, looking through names
  *  and brackets (undefined for anything else). */
-function headPattern(tree: Tree, defs: ReadonlyMap<string, { tree: Tree; kind: Kind }>, seen: ReadonlySet<string> = new Set()): readonly PatternElem[] | undefined {
+function headPattern(tree: Tree, defs: ReadonlyMap<string, DefEntry>, seen: ReadonlySet<string> = new Set()): readonly PatternElem[] | undefined {
   switch (tree.type) {
     case "lambda":
       return tree.pattern;
@@ -789,7 +816,7 @@ function headPattern(tree: Tree, defs: ReadonlyMap<string, { tree: Tree; kind: K
   }
 }
 
-function newStage(tree: Tree, defs: ReadonlyMap<string, { tree: Tree; kind: Kind }>): ChainStage {
+function newStage(tree: Tree, defs: ReadonlyMap<string, DefEntry>): ChainStage {
   const seat = headPattern(tree, defs) !== undefined;
   const arity = seat ? 1 : arityOf(tree, defs);
   return { fn: tree, fed: [], arityLeft: arity, arityInitial: arity, holeAt: new Map(), ...(seat ? { seat: true } : {}) };
@@ -848,7 +875,7 @@ function feedChain(chain: ChainStage[], arg: Tree, hole = false): StackEntry {
 }
 
 /** Feed one term into a coproduct stack (the §3.3 machine, one step). */
-function feedTerm(stack: StackEntry[], term: Tree, defs: ReadonlyMap<string, { tree: Tree; kind: Kind }>, line: number): void {
+function feedTerm(stack: StackEntry[], term: Tree, defs: ReadonlyMap<string, DefEntry>, line: number): void {
   const top = stack[stack.length - 1];
 
   // A bare `_` fed into a plain function's mouth is a hole (R16/R34):
@@ -961,7 +988,7 @@ function stackTree(stack: readonly StackEntry[], line: number, gen: () => string
   return { type: "construct", items: entries.map((e) => finalizeEntry(e, gen)) };
 }
 
-function parseExpressionItems(items: readonly Item[], line: number, defs: ReadonlyMap<string, { tree: Tree; kind: Kind }>): Tree {
+function parseExpressionItems(items: readonly Item[], line: number, defs: ReadonlyMap<string, DefEntry>): Tree {
   let pos = 0;
   const peek = (): Item | undefined => items[pos];
   const peekOp = (): string | undefined => {
@@ -1201,7 +1228,7 @@ function lambdaParams(left: Tree, line: number): { params: string[]; pattern?: P
 }
 
 /** Parse one line's text (already comment-stripped) into a tree. */
-function parseLineExpression(text: string, line: number, defs: ReadonlyMap<string, { tree: Tree; kind: Kind }>): Tree {
+function parseLineExpression(text: string, line: number, defs: ReadonlyMap<string, DefEntry>): Tree {
   const chunks = splitChunks(text, line);
   if (chunks.length === 0) throw new SignSyntaxError(line, "empty line");
   const items: Item[] = chunks.flatMap((chunk) => chunkToItems(chunk, line, defs));
@@ -1265,7 +1292,7 @@ function splitBranch(text: string): { cond: string; value: string } | undefined 
 }
 
 /** Read a parameter list (`x`, `x y`, `[a b]`) into names / a pattern. */
-function paramsOf(text: string, line: number, defs: ReadonlyMap<string, { tree: Tree; kind: Kind }>): { params: string[]; pattern?: PatternElem[] } {
+function paramsOf(text: string, line: number, defs: ReadonlyMap<string, DefEntry>): { params: string[]; pattern?: PatternElem[] } {
   const expr = parseLineExpression(text.trim(), line, defs);
   return lambdaParams(expr, line);
 }
@@ -1376,8 +1403,8 @@ function checkWritePlaces(tree: Tree, line: number, resolve: (name: string) => T
   for (const c of treeChildren(tree)) checkWritePlaces(c, line, resolve);
 }
 
-export function readProgram(source: string): ReadResult {
-  const definitions = new Map<string, { tree: Tree; kind: Kind }>();
+export function readProgram(source: string, header?: ReadonlyMap<string, HeaderSig>): ReadResult {
+  const definitions = new Map<string, DefEntry>();
   const lines: ReadLine[] = [];
   const rows: ReadRow[] = [];
   // Indentation is the leading whitespace run (alpha1 counts TABs;
@@ -1461,7 +1488,7 @@ export function readProgram(source: string): ReadResult {
    * whose indent is `parentIndent`. A block sits right of an operator
    * (`:` or `?`); rows are plain rows or branches (V8).
    */
-  const parseBlock = (start: number, parentIndent: number, defs: ReadonlyMap<string, { tree: Tree; kind: Kind }> = definitions): { body: BlockBody; next: number } => {
+  const parseBlock = (start: number, parentIndent: number, defs: ReadonlyMap<string, DefEntry> = definitions): { body: BlockBody; next: number } => {
     const blockRows: BlockRow[] = [];
     let blockIndent = -1;
     let i = start;
@@ -1520,7 +1547,7 @@ export function readProgram(source: string): ReadResult {
    * shallower, is `? body`. Returns the lambda tree, or undefined
    * when the block is not shaped like this (then it is fields).
    */
-  const tryParamBlock = (start: number, parentIndent: number, defs: ReadonlyMap<string, { tree: Tree; kind: Kind }>): { tree: Tree; next: number } | undefined => {
+  const tryParamBlock = (start: number, parentIndent: number, defs: ReadonlyMap<string, DefEntry>): { tree: Tree; next: number } | undefined => {
     interface RawRow { line: number; indent: number; text: string }
     const rawRows: RawRow[] = [];
     let i = start;
@@ -1589,7 +1616,7 @@ export function readProgram(source: string): ReadResult {
    * any order and shadow outer names (R133), a field's value can be
    * a nested fields block or a `params ?` block-bodied function.
    */
-  const parseFieldsBlock = (start: number, parentIndent: number, outerDefs: ReadonlyMap<string, { tree: Tree; kind: Kind }>): { fields: StructField[]; next: number } => {
+  const parseFieldsBlock = (start: number, parentIndent: number, outerDefs: ReadonlyMap<string, DefEntry>): { fields: StructField[]; next: number } => {
     // Collect the raw rows first: a row at the block's indent starts
     // a field, deeper lines belong to that field's block value.
     interface RawField { name: string; line: number; valueText: string; blockStart: number }
@@ -1617,7 +1644,7 @@ export function readProgram(source: string): ReadResult {
     if (raw.length === 0) {
       throw new SignSyntaxError(src[start]?.line ?? 1, "an indented block of fields was expected here");
     }
-    const parseValues = (defs: ReadonlyMap<string, { tree: Tree; kind: Kind }>): Tree[] =>
+    const parseValues = (defs: ReadonlyMap<string, DefEntry>): Tree[] =>
       raw.map((rf) => {
         if (rf.valueText === "") {
           // A field's block can be a parameter block (R134 allows
@@ -1722,7 +1749,32 @@ export function readProgram(source: string): ReadResult {
     for (const [name, kind] of guess) {
       definitions.set(name, { tree: { type: "unit" }, kind });
     }
+    // A type header (the .st file, read in as a header)
+    // attaches each name's type before anything is read: a
+    // function name carries its mouths with it, so a call
+    // folds the same wherever it stands — inside its own
+    // definition, or above the definition's line. A name
+    // the source does not define is an input; the header is
+    // where its type lives.
+    if (header !== undefined) {
+      for (const [name, sig] of header) {
+        definitions.set(name, {
+          tree: { type: "unit" },
+          kind: sig.fn ? "L" : "A",
+          ...(sig.arity !== undefined ? { arity: sig.arity } : {}),
+        });
+      }
+    }
   }
+
+  /** The header arity a placeholder registration must
+   *  keep: while a definition is being read, its own name
+   *  still carries the type the header attached. A real
+   *  tree, once read, speaks for itself and drops it. */
+  const keptArity = (name: string): { arity?: number } => {
+    const a = definitions.get(name)?.arity;
+    return a === undefined ? {} : { arity: a };
+  };
 
 
   let i = 0;
@@ -1745,7 +1797,7 @@ export function readProgram(source: string): ReadResult {
         // (a function with defaults, R107) or a block of fields
         // (a structure, §2). The trailing shallower `?` row is
         // what tells them apart.
-        definitions.set(name, { tree: { type: "unit" }, kind: "L" });
+        definitions.set(name, { tree: { type: "unit" }, kind: "L", ...keptArity(name) });
         const pb = tryParamBlock(i + 1, 0, definitions);
         if (pb !== undefined) {
           definitions.set(name, { tree: pb.tree, kind: "L" });
@@ -1753,7 +1805,7 @@ export function readProgram(source: string): ReadResult {
           i = pb.next;
           continue;
         }
-        definitions.set(name, { tree: { type: "unit" }, kind: "A" });
+        definitions.set(name, { tree: { type: "unit" }, kind: "A", ...keptArity(name) });
         const nested = parseFieldsBlock(i + 1, 0, definitions);
         const tree: Tree = { type: "struct", fields: nested.fields };
         definitions.set(name, { tree, kind: "A" });
@@ -1775,8 +1827,9 @@ export function readProgram(source: string): ReadResult {
         continue;
       }
       // Pre-register so the right-hand side can refer to its own name
-      // (recursion) with kind L while it is being read.
-      definitions.set(name, { tree: { type: "unit" }, kind: "L" });
+      // (recursion) with kind L while it is being read; a header
+      // arity rides along, so the self-call folds by its type.
+      definitions.set(name, { tree: { type: "unit" }, kind: "L", ...keptArity(name) });
       const tree = resolveBracket(parseLineExpression(rhs, line, definitions), line);
       const kind = kindOf(tree, definitions);
       definitions.set(name, { tree, kind });

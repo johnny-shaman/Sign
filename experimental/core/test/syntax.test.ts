@@ -251,3 +251,47 @@ test("a # write to a difference or a shifted address is refused where read (G21)
     readProgram(["p5 : 5", "q : $p5", "q # 7", "0x10 # 5", "a : 0x10", "a # 5"].join("\n")),
   );
 });
+
+test("reader: a type header attaches the mouths — a multi-mouth self-call folds", async () => {
+  const { deriveHeader } = await import("../src/types.js");
+  const src = "gcd: a b ? (b = 0) & a | gcd b (a % b)";
+  // Without the header the name carries no type yet while
+  // its own body is read: the self-call stays a row.
+  assert.equal(
+    printTree(readProgram(src).rows[0]?.tree as never),
+    "(? [a b] (or (and [(assign_equal b 0)] a) (construct (apply gcd b) [(mod a b)])))",
+  );
+  const { header } = deriveHeader(src);
+  assert.equal(
+    printTree(readProgram(src, header).rows[0]?.tree as never),
+    "(? [a b] (or (and [(assign_equal b 0)] a) (apply (apply gcd b) [(mod a b)])))",
+  );
+});
+
+test("reader: a call above its definition folds with the header", async () => {
+  const { deriveHeader } = await import("../src/types.js");
+  const src = ["r: add2 3 4", "add2: a b ? a + b"].join("\n");
+  assert.equal(printTree(readProgram(src).rows[0]?.tree as never), "(construct (apply add2 3) 4)");
+  const { header } = deriveHeader(src);
+  assert.equal(printTree(readProgram(src, header).rows[0]?.tree as never), "(apply (apply add2 3) 4)");
+});
+
+test("reader: a bracket seat is one mouth — it is not curried into its elements", async () => {
+  const { deriveHeader } = await import("../src/types.js");
+  const src = ["mix:", "\t\ta", "\t\t[b c]", "\t? a + b + c", "bad: mix 1 2 3"].join("\n");
+  const { header } = deriveHeader(src);
+  assert.deepEqual(header.get("mix"), { fn: true, arity: 2 });
+  // The second mouth takes one term; the third term stacks
+  // into a row instead of feeding an element of the seat.
+  assert.equal(
+    printTree(readProgram(src, header).rows.find((r) => r.type === "define" && r.name === "bad")?.tree as never),
+    "(construct (apply (apply mix 1) 2) 3)",
+  );
+});
+
+test("reader: an input's type lives in the header — a call to it folds", async () => {
+  const { headerFromTypeFile } = await import("../src/types.js");
+  assert.equal(printTree(readProgram("r: w 5").rows[0]?.tree as never), "(construct w 5)");
+  const header = headerFromTypeFile("w : Int -> Int");
+  assert.equal(printTree(readProgram("r: w 5", header).rows[0]?.tree as never), "(apply w 5)");
+});

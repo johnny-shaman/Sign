@@ -68,10 +68,31 @@
  * definitions are then re-derived with the inputs in
  * hand, so a definition that only names an input takes
  * the input's type.
+ *
+ * The derived file is a `.st` file — the source's own
+ * name with the extension exchanged, in the same folder
+ * — and it is not only a report: it is read back in as a
+ * header (parseTypeFile / headerFromTypeFile), attaching
+ * each name's type before the source is read, so a call
+ * folds by the type the name carries rather than by the
+ * definitions read so far. A multi-mouth function
+ * calling itself, or a call standing above its
+ * definition, folds the same as any other call once the
+ * header is in hand; deriveHeader generates the text
+ * and the header together, repeating until the header
+ * stands still. The left of an arrow is the memory
+ * model itself — the mouths in the order and shape they
+ * lie in — and the right is what following the body's
+ * operators gives. A bracket seat is one mouth of that
+ * shape, never split into its elements, so a seat taken
+ * by reference is never curryable into its elements'
+ * arrows. A defaulted mouth writes its default's type
+ * after a colon, the way the parameter block writes the
+ * default itself: `gq : A -> A : Int -> A`.
  */
 
 import { readProgram, RANGE_FAMILY } from "./syntax.js";
-import type { BlockBody, PatternElem, ReadRow, Tree } from "./syntax.js";
+import type { BlockBody, HeaderSig, PatternElem, ReadRow, Tree } from "./syntax.js";
 
 export type Type =
   | { readonly kind: "A" }
@@ -83,6 +104,7 @@ export type Type =
   | { readonly kind: "addr"; readonly at?: string }
   | { readonly kind: "range" }
   | { readonly kind: "arrow"; readonly from: Type; readonly to: Type }
+  | { readonly kind: "defaulted"; readonly seat: Type; readonly def: Type }
   | { readonly kind: "vessel"; readonly items: readonly Type[]; readonly rest: boolean }
   | { readonly kind: "struct"; readonly fields: readonly (readonly [string, Type])[] }
   | { readonly kind: "product"; readonly items: readonly Type[] }
@@ -136,6 +158,8 @@ function isConcrete(t: Type): boolean {
       return t.items.every(isConcrete);
     case "struct":
       return t.fields.every(([, ft]) => isConcrete(ft));
+    case "defaulted":
+      return isConcrete(t.seat);
     default:
       return false;
   }
@@ -167,6 +191,8 @@ export function printType(t: Type): string {
       return "?";
     case "arrow":
       return `${nested(t.from)} -> ${printType(t.to)}`;
+    case "defaulted":
+      return `${nested(t.seat)} : ${nested(t.def)}`;
     case "vessel": {
       const tail = t.items[t.items.length - 1];
       return `[${t.items.map(nested).join(" ")}${t.rest ? ` ~${tail !== undefined ? printType(tail) : "A"}` : ""}]`;
@@ -196,6 +222,8 @@ function lessKnown(t: Type): number {
       return 1;
     case "arrow":
       return lessKnown(t.from) + lessKnown(t.to);
+    case "defaulted":
+      return lessKnown(t.seat) + lessKnown(t.def);
     case "vessel":
     case "product":
       return t.items.reduce((n, x) => n + lessKnown(x), 0);
@@ -210,6 +238,8 @@ function lessKnown(t: Type): number {
  *  An untraced A receives — and is received by — any value
  *  type; two traced types must agree. */
 function matches(a: Type, b: Type): boolean {
+  if (a.kind === "defaulted") return matches(a.seat, b);
+  if (b.kind === "defaulted") return matches(a, b.seat);
   if (a.kind === "unknown" || b.kind === "unknown") return true;
   if (a.kind === "A" || b.kind === "A") {
     // A is any value; it does not receive a function.
@@ -487,8 +517,19 @@ function typeOf(tree: Tree, env: Env, pt: Pointed = NO_POINTED): Type {
           const bind: [string, Type][] = [];
           for (const row of tree.rows) {
             if (row.type === "name") {
-              seats.push(lookup(row.name));
-              bind.push([row.name, lookup(row.name)]);
+              const seat = lookup(row.name);
+              if (row.default !== undefined) {
+                // A defaulted mouth carries its default's type
+                // after a colon, the way the parameter block
+                // itself writes the default (R107); the
+                // default is read with the earlier mouths
+                // bound, as the value stage reads it.
+                const def = typeOf(row.default, childEnv(env, bind));
+                seats.push({ kind: "defaulted", seat, def });
+              } else {
+                seats.push(seat);
+              }
+              bind.push([row.name, seat]);
             } else {
               const inner = patternSeat(row.elems, lookup);
               seats.push(inner.seat);
@@ -921,8 +962,8 @@ function inputType(uses: readonly InputUse[]): Type {
  *  signature per definition, in the order written, then
  *  the inputs the file uses without defining. The source
  *  is read, never modified. */
-export function deriveTypes(source: string): { lines: TypeLine[]; inputs: TypeLine[]; text: string } {
-  const { rows } = readProgram(source);
+export function deriveTypes(source: string, header?: ReadonlyMap<string, HeaderSig>): { lines: TypeLine[]; inputs: TypeLine[]; text: string } {
+  const { rows } = readProgram(source, header);
   const defs = rows.filter((r) => r.type === "define");
   const entries = defs.map((d) => [d.name, d.tree] as const);
   const first = solve(entries, new Map());
@@ -960,4 +1001,221 @@ export function deriveTypes(source: string): { lines: TypeLine[]; inputs: TypeLi
     for (const i of inputs) parts.push(`${i.name.padEnd(width)} : ${printType(i.type)}`);
   }
   return { lines, inputs, text: parts.join("\n") };
+}
+
+/** The .st file a source is paired with: the same name,
+ *  in the same folder, with the extension exchanged for
+ *  `.st` (appended when the source name has none). */
+export function stNameFor(sourceName: string): string {
+  const dot = sourceName.lastIndexOf(".");
+  const slash = Math.max(sourceName.lastIndexOf("/"), sourceName.lastIndexOf("\\"));
+  return dot > slash + 1 ? `${sourceName.slice(0, dot)}.st` : `${sourceName}.st`;
+}
+
+function tokenizeType(text: string): string[] {
+  const toks: string[] = [];
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i] as string;
+    if (/\s/u.test(ch)) { i += 1; continue; }
+    if (ch === "-" && text[i + 1] === ">") { toks.push("->"); i += 2; continue; }
+    if ("[](),:~".includes(ch)) { toks.push(ch); i += 1; continue; }
+    let j = i;
+    while (j < text.length && !/[\s[\](),:~]/u.test(text[j] as string) && !(text[j] === "-" && text[j + 1] === ">")) j += 1;
+    toks.push(text.slice(i, j));
+    i = j;
+  }
+  return toks;
+}
+
+function atomType(tok: string): Type {
+  switch (tok) {
+    case "A": return A;
+    case "L": return L;
+    case "Int": return INT;
+    case "Float": return FLOAT;
+    case "Char": return CHAR;
+    case "Str": return STR;
+    case "Range": return RANGE;
+    case "Addr": return ADDR;
+    case "?": return UNK;
+    default:
+      if (tok.startsWith("$") || /^0x[0-9A-Fa-f]+$/u.test(tok) || /^[0-9]+x[0-9A-Fa-f]+$/u.test(tok)) return addrOf(tok);
+      throw new Error(`a type file holds no type named ${tok}`);
+  }
+}
+
+/** A reader for the printed type file — the .st text read
+ *  back in, so the file serves as a header, not only as a
+ *  report. The grammar is printType's own output read
+ *  back: a seat, then the arrow chain; a seat may carry
+ *  its default after a colon. Inside brackets, an atom
+ *  followed by a colon opens a structure's fields. */
+class TypeParser {
+  private pos = 0;
+  constructor(private readonly toks: readonly string[]) {}
+  atEnd(): boolean { return this.pos >= this.toks.length; }
+  private peek(k = 0): string | undefined { return this.toks[this.pos + k]; }
+  private next(): string {
+    const t = this.toks[this.pos] as string;
+    this.pos += 1;
+    return t;
+  }
+  private expect(tok: string): void {
+    const got = this.next();
+    if (got !== tok) throw new Error(`a type file does not parse: expected ${tok}, found ${got}`);
+  }
+  parseType(): Type {
+    const seat = this.parseSeat();
+    if (this.peek() === "->") {
+      this.next();
+      return arrow(seat, this.parseType());
+    }
+    return seat;
+  }
+  private parseSeat(): Type {
+    const prim = this.parsePrimary();
+    if (this.peek() === ":") {
+      this.next();
+      const def = this.parsePrimary();
+      return { kind: "defaulted", seat: prim, def };
+    }
+    return prim;
+  }
+  private parsePrimary(): Type {
+    const tok = this.next();
+    if (tok === "(") {
+      const first = this.parseType();
+      if (this.peek() === ",") {
+        const items = [first];
+        while (this.peek() === ",") {
+          this.next();
+          items.push(this.parseType());
+        }
+        this.expect(")");
+        return { kind: "product", items };
+      }
+      this.expect(")");
+      return first;
+    }
+    if (tok === "[") return this.parseBracket();
+    return atomType(tok);
+  }
+  private parseBracket(): Type {
+    if (this.peek() === "]") {
+      this.next();
+      return vessel([]);
+    }
+    const first = this.peek() as string;
+    if (/^[A-Za-z_][A-Za-z0-9_]*$/u.test(first) && this.peek(1) === ":") {
+      const fields: [string, Type][] = [];
+      while (this.peek() !== "]") {
+        const name = this.next();
+        this.expect(":");
+        fields.push([name, this.parseType()]);
+      }
+      this.next();
+      return { kind: "struct", fields };
+    }
+    const items: Type[] = [];
+    let rest = false;
+    while (this.peek() !== "]") {
+      if (this.peek() === "~") {
+        this.next();
+        this.parseType(); // the rest marker repeats the last item's type
+        rest = true;
+        break;
+      }
+      items.push(this.parseType());
+    }
+    this.expect("]");
+    return vessel(items, rest);
+  }
+}
+
+/** Read a type file's text back into signatures: the
+ *  definitions, then the inputs under their comment line. */
+export function parseTypeFile(text: string): { lines: TypeLine[]; inputs: TypeLine[] } {
+  const lines: TypeLine[] = [];
+  const inputs: TypeLine[] = [];
+  let inInputs = false;
+  for (const raw of text.split(/\r?\n/u)) {
+    const line = raw.trim();
+    if (line === "") continue;
+    if (line.startsWith("`")) { inInputs = true; continue; }
+    const m = /^([A-Za-z_][A-Za-z0-9_]*)\s+:\s+(.*)$/u.exec(line);
+    if (m === null) throw new Error(`a type file line does not parse: ${line}`);
+    const parser = new TypeParser(tokenizeType(m[2] as string));
+    const type = parser.parseType();
+    if (!parser.atEnd()) throw new Error(`a type file line does not parse: ${line}`);
+    (inInputs ? inputs : lines).push({ name: m[1] as string, type });
+  }
+  return { lines, inputs };
+}
+
+/** The header a type file states: per name, whether it is
+ *  a function and — when the arrow is traced — how many
+ *  mouths it has. The left of the arrow is the memory
+ *  model itself (the mouths in the shape they lie in), so
+ *  the count is all the reader needs: a bracket seat is
+ *  one mouth, however many elements it holds, and a
+ *  defaulted mouth is still one mouth. An untraced
+ *  function (L) states no count. */
+export function headerOf(lines: readonly TypeLine[], inputs: readonly TypeLine[]): Map<string, HeaderSig> {
+  const out = new Map<string, HeaderSig>();
+  for (const { name, type } of [...inputs, ...lines]) {
+    if (type.kind === "arrow") {
+      let n = 0;
+      let cur: Type = type;
+      while (cur.kind === "arrow") {
+        n += 1;
+        cur = cur.to;
+      }
+      out.set(name, { fn: true, arity: n });
+    } else if (type.kind === "L") {
+      out.set(name, { fn: true });
+    } else {
+      out.set(name, { fn: false });
+    }
+  }
+  return out;
+}
+
+/** The header a .st file's text states, ready to hand to
+ *  the reader. */
+export function headerFromTypeFile(text: string): Map<string, HeaderSig> {
+  const { lines, inputs } = parseTypeFile(text);
+  return headerOf(lines, inputs);
+}
+
+function sameHeader(a: ReadonlyMap<string, HeaderSig>, b: ReadonlyMap<string, HeaderSig>): boolean {
+  if (a.size !== b.size) return false;
+  for (const [name, sig] of a) {
+    const other = b.get(name);
+    if (other === undefined || other.fn !== sig.fn || other.arity !== sig.arity) return false;
+  }
+  return true;
+}
+
+/** Generate the .st text for a source and the header it
+ *  states. Generation itself reads with the header in
+ *  hand once a first pass has produced one — a call that
+ *  only folds with the types attached (a multi-mouth
+ *  self-call, a call above its definition) feeds back
+ *  into the signatures — so the passes repeat until the
+ *  header stands still, at most four rounds. */
+export function deriveHeader(source: string): { text: string; header: Map<string, HeaderSig> } {
+  let header: Map<string, HeaderSig> | undefined;
+  let text = "";
+  for (let round = 0; round < 4; round += 1) {
+    const d = deriveTypes(source, header);
+    text = d.text;
+    const next = headerOf(d.lines, d.inputs);
+    if (header !== undefined && sameHeader(header, next)) {
+      header = next;
+      break;
+    }
+    header = next;
+  }
+  return { text, header: header as Map<string, HeaderSig> };
 }

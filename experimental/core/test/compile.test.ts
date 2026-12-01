@@ -905,3 +905,33 @@ test("compiler strings: recursion walks a string by slices — length and a char
   assert.equal(val(at("n2")), 3n);
   assert.equal(val(at("n3")), undefined);
 });
+
+test("compiler header: a multi-mouth self-call compiles with the .st header", async () => {
+  const { deriveHeader } = await import("../src/types.js");
+  const src = ["gcd: a b ? (b = 0) & a | gcd b (a % b)", "r: gcd 12 18"].join("\n");
+  // Without the header the self-call stays a row, and a
+  // sequence as an operand is outside the slice.
+  const plain = compileProgram(src);
+  assert.ok(plain.skipped.some((s) => s.name === "gcd"));
+  const { header } = deriveHeader(src);
+  const result = compileProgram(src, header);
+  assert.deepEqual(result.skipped, []);
+  const instance = new WebAssembly.Instance(new WebAssembly.Module(result.wasm), {});
+  const exports = instance.exports as Record<string, Exported | undefined>;
+  assert.equal(val((exports["r"] as Exported)()), 6n);
+  // The value stage read with the same header agrees; read
+  // without it, the call is a partial application there too.
+  const values = evaluateProgram(src, { header }).values;
+  assert.equal(printValue(values[values.length - 1]?.value as never), "6");
+});
+
+test("compiler header: a call above its definition compiles with the header", async () => {
+  const { deriveHeader } = await import("../src/types.js");
+  const src = ["r: add2 3 4", "add2: a b ? a + b"].join("\n");
+  const { header } = deriveHeader(src);
+  const result = compileProgram(src, header);
+  assert.deepEqual(result.skipped, []);
+  const instance = new WebAssembly.Instance(new WebAssembly.Module(result.wasm), {});
+  const exports = instance.exports as Record<string, Exported | undefined>;
+  assert.equal(val((exports["r"] as Exported)()), 7n);
+});
