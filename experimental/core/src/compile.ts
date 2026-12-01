@@ -3814,12 +3814,32 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
     const seqParamsOf = (tree: Tree): ReadonlySet<string> => {
       if (tree.type !== "lambda") return new Set();
       const shape = defShape(tree);
-      const seatRows = seatListOf(shape);
-      const names =
-        shape.params ??
-        (seatRows !== undefined ? seatRows.flatMap((r) => seatNames(r)) : []);
+      // A name bound by a spread is the rest of a
+      // sequence — a sequence by construction, the
+      // same reading defInfo's derivation gives it.
+      // The seed has to know it too, or a recursive
+      // definition whose one arm returns that name
+      // and whose other arm is the recursive call
+      // itself meets its own provisional kind (a
+      // number) at the merge and never settles.
+      const spreads = new Set<string>();
+      let names: readonly string[] = [];
+      if (shape.pattern !== undefined) {
+        const bound = new Set<string>();
+        patternNames(shape.pattern, bound);
+        collectSpreads(shape.pattern, spreads);
+        names = [...bound];
+      } else if (shape.params !== undefined) {
+        names = shape.params;
+      } else {
+        const seatRows = seatListOf(shape);
+        if (seatRows !== undefined) {
+          names = seatRows.flatMap((r) => seatNames(r));
+          for (const r of seatRows) if (r.type === "bracket") collectSpreads(r.elems, spreads);
+        }
+      }
       const prov = provKinds(tree.body as Tree, names);
-      return new Set(names.filter((n) => prov.get(n) === "seq"));
+      return new Set(names.filter((n) => prov.get(n) === "seq" || spreads.has(n)));
     };
     for (const en of entries) {
       const sp = seqParamsOf(en.tree);

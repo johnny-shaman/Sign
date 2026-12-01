@@ -800,12 +800,27 @@ instantiates what it emits, and checks every export
 against the known answer and the TS compiler's own
 compilation of the same program; a program with no
 definitions emits the bare eight-byte module
-header. See examples/demo-selfhost.ts. Stage 3 —
-growing the mini slice until compiler.sn compiles
-itself, and comparing the fixpoint — is later work;
-the mini slice does not yet cover compiler.sn's own
-source (pattern seats, branch blocks, strings,
-inputs).
+header. See examples/demo-selfhost.ts. Stage 3 is
+under way: the mini parser has grown to cover
+compiler.sn's own source — pattern-seat headers,
+indented block bodies with branch rows, gets and
+open and bounded slices, comparisons, `&` and `|`,
+negative literals — and the lexer's and parser's
+state and streams are cons cells throughout, so
+nothing is copied per character or per token. The
+two scale walls that stood in the way are down:
+the TS compiler emits real tail calls (the
+wrapper/raw split above), and the cons streams
+make the walks linear. Measured: the compiled
+compiler.sn now lexes and parses its own full
+source — all 175 definitions, with the signature
+table and the pattern table — inside the compiled
+stage. What remains for the fixpoint is the
+generator: the emitted convention must grow
+memory, sequence records, (value, present) pairs,
+pattern prologues and inputs before compiler.sn
+can compile itself, and the bootstrap comparison
+(C2 against C3) can run.
 How compiler.sn is written records several standing
 boundaries of the two stages, worth keeping with
 it. Lists of sequences are cons cells — `[item,
