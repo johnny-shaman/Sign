@@ -1,0 +1,770 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { evaluateProgram, printValue } from "../src/evaluate.js";
+
+/** Values of the non-definition lines, printed. */
+function lineValues(source: string): string[] {
+  const { values } = evaluateProgram(source);
+  return values
+    .filter((v) => !v.text.includes(" : "))
+    .map((v) => (v.notYet !== undefined ? "not-yet" : printValue(v.value as never)));
+}
+
+function allValues(source: string): string[] {
+  const { values } = evaluateProgram(source);
+  return values.map((v) => (v.notYet !== undefined ? "not-yet" : printValue(v.value as never)));
+}
+
+test("arithmetic composes through point-free stages: [+ 2] [* 3] 5 = 21", () => {
+  assert.deepEqual(lineValues("[+ 2] [* 3] 5"), ["21"]);
+  assert.deepEqual(lineValues("[+ 1] [* 2] 5"), ["12"]);
+});
+
+test("definitions are functions; names take their values (V9)", () => {
+  assert.deepEqual(
+    allValues("inc : [x ? x + 1]\ninc 5"),
+    ["<function>", "6"],
+  );
+});
+
+test("a sequence is a value; folds and maps read it whole", () => {
+  assert.deepEqual(
+    lineValues("pairs : 1 2 3 4 5\n[+] pairs\n[* 2,] pairs"),
+    ["15", "2 4 6 8 10"],
+  );
+});
+
+test("identity: i : _ applied is the argument itself (V2)", () => {
+  assert.deepEqual(lineValues("i : _\ni 5\ni 1 2 3"), ["5", "1 2 3"]);
+});
+
+test("comparisons give the left side or !_ (V6)", () => {
+  assert.deepEqual(lineValues("0 < 5\n5 < 0\n0 <= 0 < 5\n0 <= 5 < 5"), ["0", "!_", "0", "!_"]);
+  assert.deepEqual(lineValues("1 == 1 == 1\n2 == 3 == 3\n1 == (3 < 2) == 1"), ["1", "!_", "!_"]);
+});
+
+test("!_ is the unit of arithmetic on both sides (V5)", () => {
+  assert.deepEqual(lineValues("(3 < 2) - 2\n3 / (3 < 2)"), ["2", "3"]);
+});
+
+test("division by zero and overflow are !_ with a notice (V5, V11)", () => {
+  const { values, notices } = evaluateProgram("5 / 0\n9223372036854775807 + 1\n2 ^ -1");
+  assert.deepEqual(values.map((v) => printValue(v.value as never)), ["!_", "!_", "!_"]);
+  assert.deepEqual(notices.map((n) => n.reason), ["zero-division", "int-overflow", "no-operation"]);
+});
+
+test("a leftover function at a line root is !_ (V4); id in arithmetic too (R87)", () => {
+  assert.deepEqual(lineValues("inc : [x ? x + 1]\ninc\ni : _\ni + 1\ni == 1"), ["!_", "1", "!_"]);
+});
+
+test("the product's unit law and R61 order (V4)", () => {
+  const src = [
+    "inc : [x ? x + 1]",
+    "double : [x ? x * 2]",
+    "(inc , (3 < 2)) 5",
+    "(inc , double) 5",
+    "(inc , double , double) 5",
+    "((inc , double) , double) 5",
+    "(inc , 3) 5",
+    "1 , 2 , 3",
+  ].join("\n");
+  assert.deepEqual(lineValues(src), ["6", "5", "5", "10", "3 5", "1 2 3"]);
+});
+
+test("logic: & short-circuits, | and ; read function edges (V7)", () => {
+  const src = [
+    "inc : [x ? x + 1]",
+    "double : [x ? x * 2]",
+    "((3 < 2) | inc) 5",
+    "(inc | double) 5",
+    "(inc ; 3) 5",
+    "(inc ; double) 5",
+    "3 ; 4",
+    "(3 < 2) & (5 / 0)",
+  ].join("\n");
+  const { values, notices } = evaluateProgram(src);
+  const printed = values
+    .filter((v) => !v.text.includes(" : "))
+    .map((v) => printValue(v.value as never));
+  assert.deepEqual(printed, ["6", "5", "3 5", "5", "!_", "!_"]);
+  assert.equal(notices.length, 0); // & never read its right side
+});
+
+test("an undefined name is a name of !_ (R21); its mouth swallows nothing else", () => {
+  assert.deepEqual(lineValues("nosuchname\ninc : [x ? x + 1]\ninc (3 < 2)"), ["!_", "!_"]);
+});
+
+test("parameters shadow definitions; outer names still read (V9)", () => {
+  const src = ["x : 5", "g : [x ? x + 1]", "g 2", "x + 1"].join("\n");
+  assert.deepEqual(lineValues(src), ["3", "6"]);
+});
+
+test("partial application and surplus stacking (R35)", () => {
+  const src = ["add : [x y ? x + y]", "add 1 2", "add 1", "[x ? x] 1 2 3"].join("\n");
+  assert.deepEqual(lineValues(src), ["3", "!_", "1 2 3"]);
+});
+
+test("forms outside the subset are refused by name, not answered (V12)", () => {
+  const { values } = evaluateProgram("x : 0r101");
+  assert.equal(values[0]?.notYet !== undefined, true); // a literal form the subset does not read
+});
+
+test("a range is an interval value; == is its data (§3.7)", () => {
+  assert.deepEqual(lineValues("1 ~ 5"), ["1 ~ 5"]);
+  assert.deepEqual(lineValues("5 ~ 1"), ["5 ~ 1"]); // the numbers decreasing — not empty
+  assert.deepEqual(lineValues("(1 ~ 5) == (1 ~ 5)"), ["1 ~ 5"]);
+  assert.deepEqual(lineValues("(1 ~ 5) == (1 ~ 6)"), ["!_"]);
+  assert.deepEqual(lineValues("(5 ~ 1) == (1 ~ 5)"), ["!_"]); // direction is data
+});
+
+test("a range reads as its numbers when gotten (R26)", () => {
+  assert.deepEqual(lineValues("(5 ~ 1) ' 0"), ["5"]);
+  assert.deepEqual(lineValues("(5 ~ 1) ' 1"), ["4"]);
+  assert.deepEqual(lineValues("(1 ~ 3) ' -1"), ["3"]);
+  assert.deepEqual(lineValues("(5 ~ 1) ' 1~"), ["4 3 2 1"]);
+  assert.deepEqual(lineValues("(1 ~ 5) ' [1 ~ 2]"), ["2 3"]);
+});
+
+test("the stepped ranges are open sequences, capped by a following ~ (§3.7)", () => {
+  assert.deepEqual(lineValues("1 ~+ 2"), ["1 ~+ 2"]); // no end: a lazy, open sequence
+  assert.deepEqual(lineValues("(1 ~+ 2 ~ 7) ' 1~"), ["3 5 7"]);
+  assert.deepEqual(lineValues("(1 ~* 2 ~ 256) ' [0 ~ 2]"), ["1 2 4"]);
+  assert.deepEqual(lineValues("(1 ~* 2 ~ 256) ' -1"), ["256"]);
+  assert.deepEqual(lineValues("(10 ~- 3 ~ 1) ' 0~"), ["10 7 4 1"]);
+  assert.deepEqual(lineValues("(8 ~/ 2) ' [0 ~ 2]"), ["8 4 2"]);
+  assert.deepEqual(lineValues("(2 ~^ 2 ~ 256) ' [0 ~ 3]"), ["2 4 16 256"]); // each term raised to the param
+  assert.deepEqual(lineValues("(1 ~+ 2) == (1 ~+ 2)"), ["1 ~+ 2"]);
+  assert.deepEqual(lineValues("(1 ~+ 2) == (1 ~+ 3)"), ["!_"]);
+  assert.deepEqual(lineValues("((1 ~ 5) ~+ 2) ' 0~"), ["1 3 5"]); // re-stepping keeps the end
+});
+
+test("a range point-free is a plain two-argument function (R32)", () => {
+  assert.deepEqual(lineValues("[~+] 1 2"), ["1 ~+ 2"]);
+  assert.deepEqual(lineValues("[1 ~+ 2]"), ["1 ~+ 2"]);
+  assert.deepEqual(lineValues("([~*] 1 2 ~ 100) ' 3"), ["8"]);
+});
+
+test("strings and chars: a string is a List of chars (§2)", () => {
+  assert.deepEqual(lineValues("s : `hello`\ns"), ["`hello`"]);
+  assert.deepEqual(lineValues("\\a"), ["\\a"]);
+  assert.deepEqual(lineValues("`ab` ' 0"), ["\\a"]);
+  assert.deepEqual(lineValues("`ab` ' -1"), ["\\b"]);
+  assert.deepEqual(lineValues("`abc` ' 1~"), ["`bc`"]);
+  assert.deepEqual(lineValues("`abc` ' [2 ~ 0]"), ["`cba`"]); // a descending slice walks back
+  assert.deepEqual(lineValues("`ab` == `ab`"), ["`ab`"]);
+  assert.deepEqual(lineValues("`ab` == [\\a \\b]"), ["`ab`"]); // the same data, written out
+  assert.deepEqual(lineValues("`ab` == `ac`"), ["!_"]);
+  assert.deepEqual(lineValues("`ab` `cd`"), ["`ab` `cd`"]); // a string is one element of a row
+});
+
+test("chars share the arithmetic family with numbers (§0.4)", () => {
+  assert.deepEqual(lineValues("\\a + 1"), ["\\b"]); // shifting one char gives a char
+  assert.deepEqual(lineValues("\\a - \\b"), ["-1"]); // char - char is a number
+  assert.deepEqual(lineValues("\\a < \\b"), ["\\a"]); // chars order by code point
+  assert.deepEqual(lineValues("`a` < `b`"), ["`a`"]); // strings order lexicographically
+  assert.deepEqual(lineValues("[+] `ab`"), ["195"]); // a fold runs over the chars
+});
+
+test("comparison folds: [<] is min, [>] is max, [==] is all-equal (R31)", () => {
+  assert.deepEqual(lineValues("[<] [3 1 2]"), ["1"]);
+  assert.deepEqual(lineValues("[>] [3 1 2]"), ["3"]);
+  assert.deepEqual(lineValues("[<=] [3 1 2]"), ["1"]);
+  assert.deepEqual(lineValues("[>=] [3 1 2]"), ["3"]);
+  assert.deepEqual(lineValues("[<] 5"), ["5"]); // one term is itself
+  assert.deepEqual(lineValues("[==] [2 2 2]"), ["2"]);
+  assert.deepEqual(lineValues("[==] [2 2 3]"), ["!_"]);
+  assert.deepEqual(lineValues("[=] [7 7]"), ["7"]);
+  assert.deepEqual(lineValues("[<] `cab`"), ["\\a"]); // over a string, over its chars
+  assert.deepEqual(lineValues("[>] `cab`"), ["\\c"]);
+});
+
+test("function addresses: $ makes a function into a value, @ lowers it back (R49/R78)", () => {
+  const prog = "inc : x ? x + 1\ndbl : x ? x * 2\n";
+  assert.deepEqual(lineValues(prog + "$inc == $inc"), ["$#6cbeba"]);
+  assert.deepEqual(lineValues(prog + "$inc == $dbl"), ["!_"]);
+  assert.deepEqual(lineValues(prog + "@$inc 5"), ["6"]);
+  assert.deepEqual(lineValues(prog + "use : f x ? @f x\nuse $inc 5"), ["6"]);
+  assert.deepEqual(lineValues(prog + "$$inc == $inc"), ["$#6cbeba"]); // $$inc is $inc (μ)
+  assert.deepEqual(lineValues(prog + "p : $inc\n@p 5"), ["6"]); // an address through a name
+});
+
+test("$ on a value is !_ with a dollar-non-function notice (R99/R100)", () => {
+  const { values, notices } = evaluateProgram("$5");
+  assert.equal(values[0]?.notYet, undefined);
+  assert.equal(printValue(values[0]?.value as never), "!_");
+  assert.deepEqual(notices.map((n) => n.reason), ["dollar-non-function"]);
+});
+
+test("addresses compare by tree identity, not by closure (R62)", () => {
+  const prog = "mk : n ? x ? x + n\na3 : mk 3\nb3 : mk 3\na4 : mk 4\n";
+  const same = lineValues(prog + "$a3 == $b3");
+  assert.notEqual(same[same.length - 1], "!_"); // two separate mk 3 instances are the same tree
+  const diff = lineValues(prog + "$a3 == $a4");
+  assert.equal(diff[diff.length - 1], "!_");
+});
+
+test("the infix @ is the mirror of the projection (R26)", () => {
+  assert.deepEqual(lineValues("1 @ [1 2 3]"), ["2"]);
+  assert.deepEqual(lineValues("pt :\n\tx : 3\n\ty : 4\ny @ pt"), ["[x : 3 y : 4]", "4"]);
+});
+
+test("parameter blocks: defaults fill the open mouths at a return site (R107)", () => {
+  const gq = "gq :\n\t\tx\n\t\ty : 1\n\t? x + y\n";
+  assert.deepEqual(lineValues(gq + "gq 5"), ["<function>", "6"]); // y filled by its default
+  assert.deepEqual(lineValues(gq + "gq 5 10"), ["<function>", "15"]); // both given
+  assert.deepEqual(lineValues(gq + "t : y ? gq y\nt 1"), ["<function>", "2"]); // a partial left at a return fills
+  assert.deepEqual(lineValues(gq + "gq"), ["<function>", "!_"]); // x has no default: a leftover function is !_
+});
+
+test("parameter blocks: a bracket row is a reference seat among the rows", () => {
+  const mix = "mix :\n\t\t[a b]\n\t\ty : 1\n\t? a + b + y\n";
+  // A sequence handed to the bracket seat is lifted into
+  // it whole (the ~ reading); y fills by its default.
+  assert.deepEqual(lineValues(mix + "mix [1 2]"), ["<function>", "4"]);
+  // One more wrapping nests one more level: a takes the
+  // row [1 2] itself.
+  const lf = "lf :\n\t\t[a b]\n\t\ty : 1\n\t? (a ' 0) + y\n";
+  assert.deepEqual(lineValues(lf + "lf [[1 2]]"), ["<function>", "2"]);
+});
+
+test("parameter blocks: a structure field can hold one (R134)", () => {
+  const obj = "obj :\n\tf :\n\t\t\tx\n\t\t\ty : 10\n\t\t? x + y\n";
+  assert.deepEqual(lineValues(obj + "(obj ' f) 5"), ["[f : <function>]", "15"]);
+});
+
+test("multi-line brackets: structures and expressions spread over lines (R117)", () => {
+  assert.deepEqual(lineValues("bb : [\n\tx : 3\n\ty : 4\n]\nbb ' y"), ["4"]);
+  assert.deepEqual(lineValues("bb : [\n\tx : 3\n\ty : 4\n]\nbb ' x"), ["3"]);
+  assert.deepEqual(lineValues("v : [\n\t1 2\n\t3 4\n]\nv"), ["1 2 3 4"]);
+  // The bracket form and the block form are the same data.
+  assert.deepEqual(
+    lineValues("pt :\n\tx : 3\n\ty : 4\nbb : [\n\tx : 3\n\ty : 4\n]\nbb == pt"),
+    ["[x : 3 y : 4]", "[x : 3 y : 4]"],
+  );
+});
+
+test("inside a function block, a structure is written with brackets", () => {
+  // Indented rows in a function block are branches, so a
+  // structure value there is generated on the spot, bracketed.
+  const f = "f : x ?\n\tx > 0 : [\n\t\t\ta : 1\n\t\t\tb : 2\n\t\t]\n\t[\n\t\ta : 0\n\t\tb : 0\n\t]\n";
+  assert.deepEqual(lineValues(f + "f 5"), ["[a : 1 b : 2]"]);
+  assert.deepEqual(lineValues(f + "f -1"), ["[a : 0 b : 0]"]);
+});
+
+test("range keys slice a List (R26)", () => {
+  assert.deepEqual(lineValues("[1 2 3] ' 1~"), ["2 3"]); // k~ : k to the end
+  assert.deepEqual(lineValues("[1 2 3] ' [0 ~ 1]"), ["1 2"]);
+  assert.deepEqual(lineValues("[1 2 3] ' ~1"), ["2"]); // ~k : position k (R79)
+  assert.deepEqual(lineValues("[1 2 3] ' [2 ~ 2]"), ["3"]); // a length-1 slice is the element
+  assert.deepEqual(lineValues("[1 2 3] ' 5~"), ["!_"]); // an empty slice
+  assert.deepEqual(lineValues("[1 2 3] ' [-2 ~ -1]"), ["2 3"]); // negative ends count from the back
+  assert.deepEqual(lineValues("[1 2 3] ' [2 ~ 0]"), ["3 2 1"]); // a descending key walks downward
+});
+
+test("a structure's slice keeps the field names, even at length 1 (R26)", () => {
+  const src = "pt :\n\tx : 3\n\ty : 4\npt ' 1~\npt ' [0 ~ 0]\npt ' 0~\npt ' [1 ~ 0]";
+  assert.deepEqual(lineValues(src), ["[x : 3 y : 4]", "[y : 4]", "[x : 3]", "[x : 3 y : 4]", "[y : 4 x : 3]"]);
+});
+
+test("a postfix or prefix ~ spreads a sequence into the row (R51)", () => {
+  const src = "sub : a b ? a - b\nvs : 3 10\nsub vs~\nsub ~vs\nvs~ 9";
+  assert.deepEqual(lineValues(src), ["-7", "-7", "3 10 9"]);
+});
+
+test("block bodies choose branches, with a default row (V8)", () => {
+  const src = "pr : x ?\n\tx < 0 : 1\n\tx * 2\npr 3\npr -5";
+  assert.deepEqual(lineValues(src), ["6", "1"]);
+});
+
+test("a procedure block stops at a !_ row and returns the last row (V8)", () => {
+  const src = "g : x ?\n\tx < 0\n\t99\ng -1\ng 5";
+  // x < 0 holds for -1 (the comparison gives its left side), so the
+  // procedure continues to 99; for 5 the first row is !_ and it stops.
+  assert.deepEqual(lineValues(src), ["99", "!_"]);
+});
+
+test("a branch whose value is !_ moves to the next branch (V8)", () => {
+  const src = "h : x ?\n\tx > 0 : 5 / (x - x)\n\t7\nh 1";
+  assert.deepEqual(lineValues(src), ["7"]);
+});
+
+test("nested blocks and recursion through a block body (V8, V9)", () => {
+  const src = [
+    "sign : x ?",
+    "\tx < 0 :",
+    "\t\t0 - 1",
+    "\tx == 0 : 0",
+    "\t1",
+    "sign -3",
+    "sign 0",
+    "sign 5",
+    "sum : n ?",
+    "\tn < 1 : 0",
+    "\tn + sum (n - 1)",
+    "sum 5",
+  ].join("\n");
+  assert.deepEqual(lineValues(src), ["-1", "0", "1", "15"]);
+});
+
+test("a tight operator folds into an open chain's last argument (P1)", () => {
+  // The spec's own example: f x + 1 y is f (x + 1) y.
+  const src = "f : [a b ? a * b]\nx : 2\ny : 3\nf x + 1 y";
+  assert.deepEqual(lineValues(src), ["9"]);
+});
+
+test("holes make functions: first, last, and only argument (R16)", () => {
+  const src = [
+    "sub : [a b ? a - b]",
+    "h : sub _ 3",
+    "h 10",
+    "g : sub 10 _",
+    "g 3",
+  ].join("\n");
+  assert.deepEqual(lineValues(src), ["7", "7"]);
+});
+
+test("surplus arguments fill holes from the front (R34, k > n)", () => {
+  const src = "sub : [a b ? a - b]\nsub _ 3 10\nw : sub _ _ 3\nw 10";
+  // sub _ 3 10 is sub 10 3; w is sub 3 _, so w 10 is 3 - 10.
+  assert.deepEqual(lineValues(src), ["7", "-7"]);
+});
+
+test("a hole with unfilled mouths takes the rest as parameters (R34, k < n)", () => {
+  const src = "sub : [a b ? a - b]\np : sub _\np 10 3";
+  assert.deepEqual(lineValues(src), ["7"]);
+});
+
+test("identity readings around holes: R46 composition and R69 trailing `_`", () => {
+  const src = "inc : [x ? x + 1]\ninc _ inc 5\ninc 5 _";
+  assert.deepEqual(lineValues(src), ["7", "6"]);
+});
+
+test("a bracket of values is a vessel; its elements drop computed !_ (器, V3)", () => {
+  const src = "vs : [1 2 3]\nvs\n[1 (3 < 2) 3]";
+  assert.deepEqual(lineValues(src), ["1 2 3", "1 3"]);
+});
+
+test("the product keeps its dimensions: a side of 2+ values is one element (V4)", () => {
+  const src = "1 2 , 3 4\n[1 2] , [3 4]\n1 , 2 3\n1 , 2 , 3";
+  // The written form and the bracketed form are the same value.
+  assert.deepEqual(lineValues(src), ["[1 2] [3 4]", "[1 2] [3 4]", "1 [2 3]", "1 2 3"]);
+});
+
+test("`==` compares sequences deeply (V6)", () => {
+  const src = "[1 2] == [1 2]\n[1 2] == [1 3]\n1 2 , 3 4 == [1 2] , [3 4]";
+  assert.deepEqual(lineValues(src), ["1 2", "!_", "[1 2] [3 4]"]);
+});
+
+test("sequences pass through mouths: spread, whole, and across composition", () => {
+  const src = [
+    "sub : [a b ? a - b]",
+    "sub [10 3]", // a vessel spreads over a plain function's mouths
+    "one : [s ? s]",
+    "one [1 2 3]", // one mouth takes the vessel whole
+    "mk : [x ? x x]",
+    "mk sub 10", // a returned sequence feeds the next stage's mouths
+  ].join("\n");
+  assert.deepEqual(lineValues(src), ["7", "1 2 3", "0"]);
+});
+
+test("folds compute over a vessel (R31)", () => {
+  assert.deepEqual(lineValues("[+] [1 2 3]"), ["6"]);
+});
+
+test("two vessels: the first fills the mouths, the second stacks as one element", () => {
+  const src = [
+    "f : [a b ? a]",
+    "f [1 2] [3 4]", // (construct (apply f [1 2]) [3 4]) in alpha1's tree
+    "g : [a b c ? c]",
+    "g [1 2] [3 4]", // the first vessel spreads over a and b; c takes the second whole
+    "h : [a b ? b]",
+    "h 1 [2 3]", // a vessel sitting as a row element fills one mouth whole
+  ].join("\n");
+  assert.deepEqual(lineValues(src), ["1 [3 4]", "3 4", "2 3"]);
+});
+
+test("a bracket function projects names from the front; a missing name is !_ (R64/R91)", () => {
+  assert.deepEqual(lineValues("fp : [a b c] ? a + b\nfp 1 2\nfp [1 2]"), ["3", "3"]);
+  assert.deepEqual(lineValues("fp : [a b c] ? c\nfp 1 2"), ["!_"]);
+});
+
+test("a spread name takes the rest as one List (R64)", () => {
+  assert.deepEqual(lineValues("wr : [x ~xs] ? xs\nwr 1 2 3"), ["2 3"]);
+});
+
+test("pattern depth mirrors value depth (R64)", () => {
+  const src = "np : [[a b] c] ? a + c\nnp [1 2] 9\nq : [[a b]] ? a - b\nq [[1 2]]";
+  assert.deepEqual(lineValues(src), ["10", "-1"]);
+});
+
+test("one bracket is one reference: [s] projects, a bare s takes the whole", () => {
+  const src = "one : [s] ? s\none [1 2 3]\nuno : s ? s\nuno [1 2 3]";
+  assert.deepEqual(lineValues(src), ["1", "1 2 3"]);
+});
+
+test("a bracket function can have a block body", () => {
+  const src = "fp : [a b] ?\n\ta + b\nfp 1 2";
+  assert.deepEqual(lineValues(src), ["3"]);
+});
+
+test("a structure's fields are gotten by name and by written position (R26/R115)", () => {
+  const src = "pt :\n\tx : 3\n\ty : 4\npt ' y\npt ' 0\npt ' -1\npt ' z";
+  assert.deepEqual(allValues(src), ["[x : 3 y : 4]", "4", "3", "4", "!_"]);
+});
+
+test("fields read each other in any order and shadow outer names (R133)", () => {
+  const src = "x : 100\nobj :\n\tr : sq 5\n\tsq : z ? z * z\n\tsh : x + 1\n\tx : 3\nobj ' r\nobj ' sh";
+  assert.deepEqual(allValues(src), ["100", "[r : 25 sq : <function> sh : 4 x : 3]", "25", "4"]);
+});
+
+test("a cycle among fields is !_ with a name-cycle notice (R133)", () => {
+  const { values, notices } = evaluateProgram("bb :\n\taa : rr + 1\n\trr : aa + 1\nbb ' aa");
+  assert.equal(printValue(values[1]?.value as never), "!_");
+  assert.ok(notices.some((n) => n.reason === "name-cycle"));
+});
+
+test("== on structures is the data being the same, in written order", () => {
+  const src = "[x : 3] == [x : 3]\n[x : 3] == [y : 3]";
+  assert.deepEqual(allValues(src), ["[x : 3]", "!_"]);
+  const blocks = "a :\n\tx : 3\n\ty : 4\nb :\n\ty : 4\n\tx : 3\na == b\na == a";
+  assert.deepEqual(allValues(blocks), ["[x : 3 y : 4]", "[y : 4 x : 3]", "!_", "[x : 3 y : 4]"]);
+});
+
+test("a structure is received by pattern names matching its fields (§3.5)", () => {
+  const src = "pt :\n\tx : 3\n\ty : 4\nf : [x y] ? x + y\nf pt\ng : [x z] ? x + z\ng pt";
+  assert.deepEqual(allValues(src), ["[x : 3 y : 4]", "<function>", "7", "<function>", "3"]);
+});
+
+test("a function field is applied through a bracketed get (R26 birth kind)", () => {
+  const src = "fs :\n\tg : x ? x + 1\n(fs ' g) 5";
+  assert.deepEqual(allValues(src), ["[g : <function>]", "6"]);
+});
+
+test("gets on Lists and scalars: length-1 reading, outside is !_ (R26)", () => {
+  const src = "[1 2 3] ' -1\n[1 2 3] ' 5\n5 ' 0\n5 ' a";
+  assert.deepEqual(lineValues(src), ["3", "!_", "5", "!_"]);
+});
+
+test("float literals and promotion", () => {
+  assert.deepEqual(lineValues("1.5 + 2.25"), ["3.75"]);
+  assert.deepEqual(lineValues("3 * 1.5"), ["4.5"]);
+  assert.deepEqual(lineValues("2.0 + 2.0"), ["4.0"]); // stays visibly a float
+  assert.deepEqual(lineValues("-1.5"), ["-1.5"]);
+});
+
+test("float division is exact, Int division still truncates", () => {
+  assert.deepEqual(lineValues("7.0 / 2"), ["3.5"]);
+  assert.deepEqual(lineValues("7 / 2"), ["3"]);
+});
+
+test("comparisons cross the number family by value; == stays within the kind", () => {
+  assert.deepEqual(lineValues("1.5 < 2"), ["1.5"]);
+  assert.deepEqual(lineValues("2 < 1.5"), ["!_"]);
+  assert.deepEqual(lineValues("2.5 == 2.5"), ["2.5"]);
+  assert.deepEqual(lineValues("1 == 1.0"), ["!_"]);
+  assert.deepEqual(lineValues("[<] [1.5 2 1]"), ["1"]);
+});
+
+test("float failures are !_ with a notice, never a silent infinity", () => {
+  const r = evaluateProgram("1.0 / 0\n(-1) ^ 0.5");
+  assert.deepEqual(r.values.map((v) => printValue(v.value as never)), ["!_", "!_"]);
+  assert.deepEqual(r.notices.map((n) => n.reason), ["zero-division", "no-operation"]);
+});
+
+test("bit operators over Int, in the 64-bit width", () => {
+  assert.deepEqual(lineValues("12 && 10"), ["8"]);
+  assert.deepEqual(lineValues("12 || 10"), ["14"]);
+  assert.deepEqual(lineValues("12 ;; 10"), ["6"]);
+  assert.deepEqual(lineValues("1 << 10"), ["1024"]);
+  assert.deepEqual(lineValues("1024 >> 4"), ["64"]);
+  assert.deepEqual(lineValues("!!5"), ["-6"]);
+  assert.deepEqual(lineValues("!!0"), ["-1"]);
+  assert.deepEqual(lineValues("1 << 64"), ["!_"]); // past the width: no operation
+  assert.deepEqual(lineValues("[&&] [12 10 7]"), ["0"]); // folds fold per symbol
+});
+
+test("a plain arithmetic bracket reads with and without line breaks alike", () => {
+  assert.deepEqual(lineValues("[1 + 2 * 3]"), ["7"]);
+  assert.deepEqual(lineValues("[\n\t1 +\n\t\t2 * 3\n]"), ["7"]);
+});
+
+test("a bracket in the middle of an expression spreads over lines too", () => {
+  assert.deepEqual(lineValues("(1 + 2) * 3"), ["9"]);
+  assert.deepEqual(lineValues("(\n\t1 + 2\n) * 3"), ["9"]);
+  assert.deepEqual(lineValues("[\n\t1 + 2\n] * 3"), ["9"]);
+  // Stacked openers share the opening line, as stacked
+  // closers share the closing line.
+  assert.deepEqual(lineValues("((\n\t1 + 2\n) * 3)"), ["9"]);
+});
+
+test("V10: tail calls loop — depth does not grow, the answer arrives", () => {
+  // The canonical one-line form: the right of a void-left `|`
+  // is a return position.
+  assert.deepEqual(lineValues("f : n ? (n < 1 & 9) | f (n - 1)\nf 5000"), ["9"]);
+  // The block form: the default row is the tail.
+  assert.deepEqual(lineValues("down : n ?\n\tn < 1 : 0\n\tdown (n - 1)\ndown 50000"), ["0"]);
+});
+
+test("V10: the depth cutoff is the line's answer, through every operator", () => {
+  const src = "deep : n ?\n\tn < 1 : 0\n\t1 + (deep (n - 1))\n(deep 100000) | 0\n5 | (deep 100000)\ndeep 100";
+  const r = evaluateProgram(src);
+  assert.deepEqual(
+    r.values.map((v) => printValue(v.value as never)),
+    ["<function>", "!_", "5", "100"], // the | does not rescue a cutoff; an unread right cannot cut; the definition runs again after
+  );
+  assert.deepEqual(r.notices.map((n) => n.reason), ["resource-depth"]);
+});
+
+test("V10: the work cutoff — a heavy computation that would finish is cut, and the next line runs", () => {
+  const r = evaluateProgram("sum : n ? (n < 1 & 0) | n + sum (n - 1)\nsum 100000\n42", { workLimit: 500 });
+  assert.deepEqual(r.values.map((v) => printValue(v.value as never)), ["<function>", "!_", "42"]);
+  assert.deepEqual(r.notices.map((n) => n.reason), ["resource-work"]);
+});
+
+test("V10: soundness — a smaller limit gives the same answer or a cutoff, never a wrong one", () => {
+  const src = "deep : n ?\n\tn < 1 : 0\n\t1 + (deep (n - 1))\ndeep 50";
+  assert.deepEqual(lineValues(src), ["50"]);
+  const cut = evaluateProgram(src, { nestLimit: 100 });
+  assert.deepEqual(cut.values.map((v) => printValue(v.value as never)), ["<function>", "!_"]);
+  assert.deepEqual(cut.notices.map((n) => n.reason), ["resource-depth"]);
+});
+
+test("V7: a value on the left of | means the right is not read at all", () => {
+  const r = evaluateProgram("5 | (1 / 0)");
+  assert.deepEqual(r.values.map((v) => printValue(v.value as never)), ["5"]);
+  assert.deepEqual(r.notices, []); // no zero-division: the right never ran
+});
+
+test("!= is the negation of the tier-13 =, !== of == (V6 by one step)", () => {
+  assert.deepEqual(lineValues("3 != 4"), ["3"]);
+  assert.deepEqual(lineValues("3 != 3"), ["!_"]);
+  assert.deepEqual(lineValues("3 !== 4"), ["3"]);
+  assert.deepEqual(lineValues("[1 2] !== [1 3]"), ["1 2"]);
+  assert.deepEqual(lineValues("[1 2] !== [1 2]"), ["!_"]);
+  assert.deepEqual(lineValues("1.5 != 1.5"), ["!_"]);
+  assert.deepEqual(lineValues("1 != 1.0"), ["!_"]); // = is by value across the number family
+  assert.deepEqual(lineValues("(3 < 2) != 4"), ["!_"]); // a !_ operand absorbs
+  const addrs = evaluateProgram("inc : x ? x + 1\ndbl : x ? x * 2\n$inc !== $dbl\n$inc !== $inc");
+  assert.deepEqual(addrs.values.map((v) => printValue(v.value as never)), ["<function>", "<function>", "$#6cbeba", "!_"]);
+});
+
+test("the negations and shifts are plain two-argument point-free forms, not folds (R32)", () => {
+  assert.deepEqual(lineValues("[!=] 3 4"), ["3"]);
+  assert.deepEqual(lineValues("[!=] 3 3"), ["!_"]);
+  assert.deepEqual(lineValues("[!==] [1 2] [1 3]"), ["1 2"]);
+  assert.deepEqual(lineValues("[!=] 3 4 99"), ["3 99"]); // surplus stacks
+  assert.deepEqual(lineValues("[<<] 3 4"), ["48"]);
+  assert.deepEqual(lineValues("[>>] 64 4"), ["4"]);
+  assert.deepEqual(lineValues("[!= 3] 4"), ["4"]);
+});
+
+test("the ~k / [k] key is the slice of one position, kept as a vessel (R79)", () => {
+  assert.deepEqual(lineValues("[1 2 3] ' ~1"), ["2"]); // prints as its one element
+  assert.deepEqual(lineValues("([1 2 3] ' ~1) == 2"), ["!_"]); // but it is a List of one, not the element
+  assert.deepEqual(lineValues("([1 2 3] ' 1) == 2"), ["2"]); // the plain key is the element
+  assert.deepEqual(lineValues("([1 2 3] ' ~1) == ([9 2 8] ' ~1)"), ["2"]);
+  assert.deepEqual(lineValues("[1 2 3] ' ~-1"), ["3"]); // a negative key counts from the back, and reads at all
+  assert.deepEqual(lineValues("5 ' ~-1"), ["5"]); // a scalar is its own length-1 List
+  assert.deepEqual(lineValues("[1 2 3] ' ~5"), ["!_"]); // outside is !_
+  const src = "pt :\n\tx : 3\n\ty : 4\npt ' [0]\npt ' ~1";
+  assert.deepEqual(lineValues(src), ["[x : 3 y : 4]", "[x : 3]", "[y : 4]"]); // a structure keeps the field name
+});
+
+test("a computed key is refused by name: keys are literals (R26)", () => {
+  const r = evaluateProgram("[1 2 3] ' (1 + 1)");
+  assert.equal(r.values[0]?.notYet !== undefined, true);
+});
+
+test("calls on , and ; edges are returns when the later edges are !_ (V10)", () => {
+  const defs = "inc : x ? x + 1\ndouble : x ? x * 2\nadd : a b ? a + b\nlz : n ? (3 < 2)\n";
+  // The spec's own examples, at a depth the plain reading cannot reach.
+  assert.deepEqual(lineValues(defs + "lc : n ? (n < 1 & 9) | (lc (n - 1) , (3 < 2))\nlc 5000"), ["9"]);
+  assert.deepEqual(lineValues(defs + "lq : n ? (n < 1 & 9) | (inc , double , (add 1 , lq (n - 1)))\nlq 5000"), ["9"]);
+  assert.deepEqual(lineValues(defs + "lr2 : n ? (n < 1 & 9) | inc , double , double , lr2 (n - 1)\nlr2 5000"), ["9"]);
+  // One whole function on an earlier edge stands in when the called answer is !_.
+  assert.deepEqual(lineValues(defs + "(inc , lz 99) 5"), ["6"]);
+  assert.deepEqual(lineValues(defs + "(inc ; lz 99) 5"), ["6"]);
+  assert.deepEqual(lineValues(defs + "(inc ; double ; double ; lz 99) 5"), ["10"]);
+  assert.deepEqual(lineValues(defs + "lw : n ? (n < 1 & 7) | (inc , lw (n - 1))\nlw 5000"), ["7"]);
+  // A term standing behind the call ends the return position: the row accumulates.
+  assert.deepEqual(lineValues(defs + "rw : n ? (n < 1 & 9) | rw (n - 1) 5\nrw 3"), ["9 5 5 5"]);
+});
+
+test("identity-headed and identity-tailed calls, and calls with !_ behind them, are returns (V10)", () => {
+  assert.deepEqual(lineValues("cd : q ? (q < 1 & 0) | _ (cd (q - 1))\ncd 5000"), ["0"]);
+  assert.deepEqual(lineValues("ce : q ? (q < 1 & 0) | ce (q - 1) _\nce 5000"), ["0"]);
+  assert.deepEqual(lineValues("cf : n ? (n < 1 & 9) | cf (n - 1) (3 < 2)\ncf 5000"), ["9"]);
+  assert.deepEqual(lineValues("lv : n ? (n < 1 & 42) | lv (n - 1) ; inc\nlv 5000"), ["<function>", "42"].slice(1));
+});
+
+test("the wheel-stops: idle tail loops and same-argument re-entries stop as V12 not-yet", () => {
+  const idle = evaluateProgram("lp : n ? lp n\nlp 1\n42");
+  assert.match(idle.values[1]?.notYet ?? "", /tail loop returned/);
+  assert.equal(printValue(idle.values[2]?.value as never), "42"); // the next line still runs
+  const mutual = evaluateProgram("f : n ? g n\ng : n ? f n\nf 1");
+  assert.match(mutual.values[2]?.notYet ?? "", /tail loop returned/); // mutual idles are wheels too
+  const period = evaluateProgram("p : n ? p ((n + 1) % 3)\np 0");
+  assert.match(period.values[1]?.notYet ?? "", /tail loop returned/); // a period-3 wheel, found by Brent's method
+  const reentry = evaluateProgram("u : n ? 1 + u n\nu 1\n42");
+  assert.match(reentry.values[1]?.notYet ?? "", /re-entered with the same arguments/);
+  assert.equal(printValue(reentry.values[2]?.value as never), "42");
+});
+
+test("definitions are collected before they are read (P2): mutual recursion and forward references", () => {
+  const src = "even : n ? (n == 0 & 1) | odd (n - 1)\nodd : n ? (n == 0 & 0) | even (n - 1)\neven 10\nodd 7";
+  assert.deepEqual(lineValues(src), ["1", "1"]);
+  assert.deepEqual(lineValues("x : y + 1\ny : 41\nx"), ["42"]);
+});
+
+test("literal addresses: arithmetic, bits and comparisons (R62, R98)", () => {
+  assert.deepEqual(lineValues("0x10\n04x1000"), ["0x10", "0x1000"]); // the width is not part of the value
+  assert.deepEqual(lineValues("0x10 + 0x8"), ["0x18"]);
+  assert.deepEqual(lineValues("0x10 - 0x20"), ["!_"]); // an address has no negative
+  assert.deepEqual(lineValues("0x10 && 0xF"), ["0x0"]);
+  assert.deepEqual(lineValues("!!0xFFF"), ["0xFFFFFFFFFFFFF000"]); // unsigned 64-bit bits
+  assert.deepEqual(lineValues("0x4 * 3"), ["0xC"]); // address * count stays an address
+  assert.deepEqual(lineValues("0x1 << 4"), ["0x10"]); // << k is * 2^k
+  assert.deepEqual(lineValues("0x10 / 0x4"), ["4"]); // address / address is an Int (R98)
+  assert.deepEqual(lineValues("0x10 / 0x3"), ["!_"]); // not exact
+  assert.deepEqual(lineValues("0x10 % 0x6"), ["0x4"]);
+  assert.deepEqual(lineValues("0x10 < 0x20"), ["0x10"]); // unsigned, the witness is the left
+  assert.deepEqual(lineValues("[<] [0x20 0x10]"), ["0x10"]);
+  const mix = evaluateProgram("0x10 + 1\n(0x10 + 1) * 2\n3 * 0x4");
+  assert.deepEqual(mix.values.map((v) => printValue(v.value as never)), ["!_", "!_", "!_"]); // the mix's !_ is carried
+  assert.deepEqual(mix.notices.map((n) => n.reason), ["address-number-mix", "address-number-mix", "address-number-mix"]);
+  const noArrow = evaluateProgram("0x4 * 0x2\n-(0x10)");
+  assert.deepEqual(noArrow.notices.map((n) => n.reason), ["address-without-arrow", "address-without-arrow"]);
+  const lvl = evaluateProgram("inc : x ? x + 1\n$inc + 1\n$inc == 5");
+  assert.deepEqual(lvl.notices.map((n) => n.reason), ["level-mismatch", "address-number-mix"]);
+});
+
+test("gets on an address: shifts and the unseen List of places; the content is the hardware side's", () => {
+  assert.deepEqual(lineValues("0x10 ' 1~"), ["0x11"]); // shifted by one word
+  assert.deepEqual(lineValues("04x1000 ' 1~"), ["0x1004"]); // a word of the born width
+  assert.deepEqual(lineValues("0x10 ' [1 ~ 3]"), ["[0x11 0x12 0x13]"]); // the places at those positions
+  assert.deepEqual(lineValues("0x10 ' ~1"), ["[0x11]"]); // a List of one place
+  assert.deepEqual(lineValues("0x10 ' a\n0x10 ' -1"), ["!_", "!_"]); // no fields, no end
+  assert.deepEqual(lineValues("[0x10 0x20] ' 1"), ["0x20"]); // a vessel of addresses gets as a vessel
+  assert.deepEqual(lineValues("p : 0x10\np ' [0 ~ 1]"), ["[0x10 0x11]"]);
+  const content = evaluateProgram("0x10 ' 0");
+  assert.equal(content.values[0]?.notYet !== undefined, true); // the content beyond is read by the hardware side
+  const write = evaluateProgram("(0x10 ' [1 ~ 3]) # [7 8 9]");
+  assert.equal(write.values[0]?.notYet !== undefined, true); // the answer of # is V12
+});
+
+test("the value stage rides its own stack: depth is bounded by the limit, not by the JS stack", () => {
+  const src = "sum : n ? (n < 1 & 0) | n + sum (n - 1)\nsum 20000";
+  const raised = evaluateProgram(src, { nestLimit: 1000000 });
+  assert.deepEqual(raised.values.map((v) => printValue(v.value as never)), ["<function>", "200010000"]); // the true answer, deep as it is
+  const limited = evaluateProgram(src);
+  assert.deepEqual(limited.values.map((v) => printValue(v.value as never)), ["<function>", "!_"]); // the limit decides, and the answer is never wrong
+  assert.deepEqual(limited.notices.map((n) => n.reason), ["resource-depth"]);
+});
+
+test("a partial application's definition is a function while its mouths are open", () => {
+  // After `plus1 : add 1`, the name is L by birth (alpha1's
+  // add1 row): `plus1 5` is an application, not a construct,
+  // and a bracketed partial application applies too.
+  assert.deepEqual(
+    lineValues("inc : x ? x + 1\nadd : a b ? a + b\nplus1 : add 1\nplus1 5\ngo : x ? plus1 (inc x)\ngo 3\n(add 1) 5"),
+    ["6", "5", "6"],
+  );
+});
+
+test("composition of anonymous functions only, flowing in written order", () => {
+  assert.deepEqual(
+    lineValues(
+      [
+        "c : [x ? x + 1] [y ? y * 2]",
+        "c 5", // (5 + 1) * 2: the first function first (R40)
+        "e : [x ? x + 1] [y ? y * 2] [z ? z - 3]",
+        "e 10", // ((10 + 1) * 2) - 3
+        "([x ? x + 1] [y ? y * 2]) 5", // no name anywhere
+        "chain : [y ? y + 1] [x ? x ~ 5]",
+        "chain 3", // a range at the end of the chain
+        "via : @$([x ? x + 1] [y ? y * 2])", // the whole composition, by address
+        "via 5",
+        "mix : [x ? x + 1] [+]",
+        "mix 10", // a fold as the last stage: one number folds to itself
+      ].join("\n"),
+    ),
+    ["12", "19", "12", "4 ~ 5", "12", "11"],
+  );
+});
+
+test("a # write: a function address on the left is a level mismatch; the write itself is V12", () => {
+  const { values, notices } = evaluateProgram(
+    ["p5 : 5", "q : $p5", "q # 7", "0x10 # 5"].join("\n"),
+  );
+  const notYetLines = values.filter((v) => v.notYet !== undefined).map((v) => v.line);
+  assert.deepEqual(notYetLines, [3, 4]); // both writes refused by name
+  assert.deepEqual(
+    notices.filter((n) => n.reason === "level-mismatch").map((n) => n.line),
+    [3], // only the function address; the literal place is a place
+  );
+});
+
+test("mixed headers: names and bracket seats in one row evaluate seat by seat", () => {
+  const src = [
+    "tw : d [~s] ?",
+    "\td + (s ' 0)",
+    "tw 10 [7 8 9]",
+    "(tw 1) [2]", // a partial application fills the seats across calls
+    "pick : [~ts] i [~ls] ?",
+    "\t(ts ' 1) + (ls ' 0) + i",
+    "pick [10 20 30] 5 [7 8]", // each bracket seat lifts its sequence whole
+  ].join("\n");
+  assert.deepEqual(lineValues(src), ["17", "3", "32"]);
+});
+
+test("mixed headers: the inline seats read as the parameter block's rows", () => {
+  // The seats ride the rows' machinery: the two writings
+  // of one function agree. The sequence handed to the
+  // bracket seat is lifted into it whole — c is 5, k is
+  // 100 — it does not spread over the open seats.
+  const inline = ["tk : [c ~rest] k ?", "\tc + k", "tk [5 6 7] 100"].join("\n");
+  const block = ["tk :", "\t\t[c ~rest]", "\t\tk", "\t? c + k", "tk [5 6 7] 100"].join("\n");
+  assert.deepEqual(lineValues(inline), ["105"]);
+  // The block's bare `tk :` header line stands in the
+  // values as the function itself; the call reads the
+  // same either way.
+  assert.deepEqual(lineValues(block), ["<function>", "105"]);
+});
+
+test("packages: an imported file's exported definitions evaluate here; its own names win", () => {
+  const lib = "#inc: x? x + 1\nbase: 40\n#answer: base + 2\nsecret: 99\n";
+  const imports = new Map([["lib.sn", lib]]);
+  const plain = (source: string): string[] => {
+    const { values } = evaluateProgram(source, { imports });
+    return values
+      .filter((v) => !v.text.includes(":"))
+      .map((v) => (v.notYet !== undefined ? "not-yet" : printValue(v.value as never)));
+  };
+  // `inc` from the package, and `answer` standing on the
+  // package's private `base` — the helper rode along.
+  assert.deepEqual(plain("`lib.sn`@~\ninc 5\nanswer\n"), ["6", "42"]);
+  // The importing file's own definition of the same name
+  // is the one that stands.
+  assert.deepEqual(plain("`lib.sn`@~\ninc: x? x * 10\ninc 5\n"), ["50"]);
+});
+
+test("packages: held as one value — the whole structure in an identifier, or one function pulled out of it", () => {
+  const lib = "#foo: x? x + 1\nbase: 40\n#answer: base + 2\nsecret: 99\n";
+  const imports = new Map([["Foo", lib]]);
+  const plain = (source: string): string[] => {
+    const { values } = evaluateProgram(source, { imports });
+    return values
+      .filter((v) => !v.text.includes(":"))
+      .map((v) => (v.notYet !== undefined ? "not-yet" : printValue(v.value as never)));
+  };
+  // One function, pulled into a name and called.
+  assert.deepEqual(plain("foo: foo @ Foo@\nfoo 41\n"), ["42"]);
+  // The whole package held in one identifier; a field
+  // is read out of it.
+  assert.deepEqual(plain("lib: Foo@\nlib ' answer\n"), ["42"]);
+  // The identifier-named spread works the same way.
+  assert.deepEqual(plain("Foo@~\nfoo 41\nanswer\n"), ["42", "42"]);
+  // A private name cannot be pulled: it is not a field.
+  assert.deepEqual(plain("s: secret @ Foo@\ns\n"), ["!_"]);
+});

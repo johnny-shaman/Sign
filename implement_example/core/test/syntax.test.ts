@@ -1,0 +1,394 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { printTree, readProgram, SignSyntaxError } from "../src/syntax.js";
+
+function onlyTree(source: string): string {
+  const { lines } = readProgram(source);
+  assert.equal(lines.length, 1);
+  return printTree(lines[0]?.tree as never);
+}
+
+test("space is the coproduct: values construct (A A -> construct)", () => {
+  assert.equal(onlyTree("1 2 3"), "(construct 1 2 3)");
+});
+
+test("function then value applies (L A -> apply): [+ 3] 4", () => {
+  assert.equal(onlyTree("[+ 3] 4"), "(apply [+ 3] 4)");
+});
+
+test("functions compose, then the value flows in: [+ 2] [* 3] 5", () => {
+  assert.equal(
+    onlyTree("[+ 2] [* 3] 5"),
+    "(apply (compose [+ 2] [* 3]) 5)",
+  );
+});
+
+test("point-free composition of bare operators: [+] [^ 2]", () => {
+  assert.equal(onlyTree("[+] [^ 2]"), "(compose [+] [^ 2])");
+});
+
+test("comma is the product, looser than the coproduct", () => {
+  assert.equal(onlyTree("1 2 , 3 4"), "(product (construct 1 2) (construct 3 4))");
+  assert.equal(onlyTree("1, 2, 3"), "(product 1 2 3)");
+});
+
+test("`:` names a definition; the name takes the definition's kind", () => {
+  const { definitions, lines } = readProgram(`
+x : -353.15134
+inc : [x ? x + 1]
+inc 5
+`);
+  assert.equal(definitions.get("x")?.kind, "A");
+  assert.equal(definitions.get("inc")?.kind, "L");
+  assert.equal(lines.length, 1);
+  assert.equal(printTree(lines[0]?.tree as never), "(apply inc 5)");
+});
+
+test("a lambda bracket is a function; its body folds infix by tier", () => {
+  const { definitions } = readProgram("sq : [x y ? x ^ 2 + 2 * x * y + y ^ 2]");
+  const def = definitions.get("sq");
+  assert.equal(def?.kind, "L");
+  assert.equal(
+    printTree(def?.tree as never),
+    "[(? [x y] (add (add (pow x 2) (mul (mul 2 x) y)) (pow y 2)))]",
+  );
+});
+
+test("`=` is a comparison, never an assignment", () => {
+  assert.equal(onlyTree("[x = 4] = [x == 4 & x]"), "(assign_equal [(assign_equal x 4)] [(and (equal x 4) x)])");
+});
+
+test("`_` alone is the identity and disappears by the unit law", () => {
+  assert.equal(onlyTree("_ 1 2 3"), "(construct 1 2 3)");
+  assert.equal(onlyTree("_"), "_");
+});
+
+test("a value then a function stacks the function behind (A L, R47)", () => {
+  assert.equal(onlyTree("5 [+ 1]"), "(construct 5 [+ 1])");
+  // …and a value after the stacked function is received by it.
+  assert.equal(onlyTree("5 [+ 1] 3"), "(construct 5 (apply [+ 1] 3))");
+});
+
+test("backquote lines are comments; strings are values", () => {
+  const { definitions, lines } = readProgram(
+    "`これはコメント`\n`閉じの直後が文字なのでコメント`\nHello : `Hello`\nHello",
+  );
+  assert.equal(definitions.get("Hello")?.kind, "A");
+  assert.equal(lines.length, 1);
+  assert.equal(printTree(lines[0]?.tree as never), "Hello");
+});
+
+test("empty brackets are a value (the empty vessel)", () => {
+  const { definitions } = readProgram("none : []");
+  assert.equal(definitions.get("none")?.kind, "A");
+});
+
+test("unbalanced brackets are refused with the line number", () => {
+  assert.throws(
+    () => readProgram("x : 1\n[+ 2"),
+    (error: unknown) => error instanceof SignSyntaxError && error.line === 2,
+  );
+});
+
+test("an indented block under a `?` header is the lambda's body", () => {
+  const { definitions } = readProgram("pr : x ?\n\tx < 0 : 1\n\tx * 2");
+  const def = definitions.get("pr");
+  assert.equal(def?.kind, "L");
+  assert.equal(
+    printTree(def?.tree as never),
+    "(? [x] (block (branch (less x 0) 1) (mul x 2)))",
+  );
+});
+
+test("a branch can hold a nested block", () => {
+  const { definitions } = readProgram("s : x ?\n\tx < 0 :\n\t\t0 - 1\n\t1");
+  assert.equal(
+    printTree(definitions.get("s")?.tree as never),
+    "(? [x] (block (branch (less x 0) (block (sub 0 1))) 1))",
+  );
+});
+
+test("a bare row before or between branches is refused (body-bare-row-between)", () => {
+  assert.throws(
+    () => readProgram("f : x ?\n\tx + 1\n\tx < 0 : 1\n\t2"),
+    (error: unknown) => error instanceof SignSyntaxError && /body-bare-row-between/u.test(error.message),
+  );
+});
+
+test("an indented line without a header is refused", () => {
+  assert.throws(
+    () => readProgram("x : 5\n\t6"),
+    (error: unknown) => error instanceof SignSyntaxError,
+  );
+});
+
+test("a `_` in a plain function's mouth is a hole, rewritten as a lambda (R16)", () => {
+  const { definitions } = readProgram("sub : [a b ? a - b]\nh : sub _ 3");
+  assert.equal(definitions.get("h")?.kind, "L");
+  assert.equal(
+    printTree(definitions.get("h")?.tree as never),
+    "(? [$p0] (apply (apply sub $p0) 3))",
+  );
+});
+
+test("holes keep their positions, and unfilled mouths become parameters (R34, k < n)", () => {
+  const { definitions } = readProgram("sub : [a b ? a - b]\ng : sub 10 _\np : sub _");
+  assert.equal(printTree(definitions.get("g")?.tree as never), "(? [$p0] (apply (apply sub 10) $p0))");
+  assert.equal(printTree(definitions.get("p")?.tree as never), "(? [$p0 $p1] (apply (apply sub $p0) $p1))");
+});
+
+test("a hole followed by a function is G7 when it cannot convert (R46)", () => {
+  assert.throws(
+    () => readProgram("inc : [x ? x + 1]\nf2 : [a b ? a - b]\nf2 _ inc 5"),
+    (error: unknown) => error instanceof SignSyntaxError && /G7/u.test(error.message),
+  );
+});
+
+test("a hole at the last mouth followed by a function composes the identity (R46)", () => {
+  const { lines } = readProgram("inc : [x ? x + 1]\ninc _ inc");
+  assert.equal(printTree(lines[0]?.tree as never), "(compose inc _ inc)");
+});
+
+test("a bracketed parameter is a pattern: one reference seat (R64)", () => {
+  const { definitions, lines } = readProgram("fp : [a b c] ? a\nfp 1 2");
+  assert.equal(printTree(definitions.get("fp")?.tree as never), "(? [[a b c]] a)");
+  // The whole row is the seat's one argument (alpha1's tree shape).
+  assert.equal(printTree(lines[0]?.tree as never), "(apply fp (construct 1 2))");
+});
+
+test("a bracket around a whole lambda stays a plain function", () => {
+  const { definitions } = readProgram("sub : [a b ? a - b]");
+  // The bracket stays in the tree as grouping; the lambda inside has
+  // bare parameters and no pattern.
+  assert.equal(printTree(definitions.get("sub")?.tree as never), "[(? [a b] (sub a b))]");
+});
+
+test("a bare `name :` header holds a block of fields: a structure (§2)", () => {
+  const { definitions } = readProgram("pt :\n\tx : 3\n\ty : 4");
+  assert.equal(definitions.get("pt")?.kind, "A");
+  assert.equal(printTree(definitions.get("pt")?.tree as never), "[x : 3 y : 4]");
+});
+
+test("a bracket holding `name : value` is a one-field structure (§2)", () => {
+  const { definitions } = readProgram("s : [x : 3]");
+  assert.equal(printTree(definitions.get("s")?.tree as never), "[x : 3]");
+});
+
+test("fields stacked on one line are refused (R144)", () => {
+  assert.throws(() => readProgram("s : [x : 3 y : 4]"), SignSyntaxError);
+});
+
+test("a get takes exactly one term as its key (R26)", () => {
+  const { lines } = readProgram("pt :\n\tx : 3\npt ' x 5");
+  assert.equal(printTree(lines[0]?.tree as never), "(construct (get_prop pt x) 5)");
+});
+
+test("a chunk-final ~ or @ is a postfix mark, not an infix missing its side", () => {
+  assert.equal(onlyTree("f vs~"), "(construct f _~vs)");
+  assert.equal(onlyTree("1~5"), "(range 1 5)");
+  assert.equal(onlyTree("x ' 1~"), "(get_prop x _~1)");
+  assert.equal(onlyTree("x ' ~1"), "(get_prop x ~1)");
+});
+
+test("the range family reads at tier 12, and a following ~ caps it", () => {
+  assert.equal(onlyTree("1 ~+ 2"), "(range_arithmetic 1 2)");
+  assert.equal(onlyTree("1 ~* 2 ~ 256"), "(range (range_geometric 1 2) 256)");
+  assert.equal(onlyTree("[1 ~+ 2]"), "[(range_arithmetic 1 2)]");
+  assert.equal(onlyTree("[~+] 1 2"), "(apply (apply [~+] 1) 2)"); // nested applies, as everywhere in this reader
+});
+
+test("a leading @ is a function term: @f x applies (R78)", () => {
+  const { definitions, lines } = readProgram("inc : x ? x + 1\nuse : f x ? @f x\n@$inc 5");
+  assert.equal(printTree((definitions.get("use") as unknown as { tree: never }).tree), "(? [f x] (apply @f x))");
+  assert.equal(printTree(lines[0]?.tree as never), "(apply @$inc 5)");
+});
+
+test("a parameter block reads as a lambda with rows (R107)", () => {
+  const { definitions } = readProgram("gq :\n\t\tx\n\t\ty : 1\n\t? x + y");
+  assert.equal(printTree((definitions.get("gq") as unknown as { tree: never }).tree), "(? [{x ⏎ y : 1}] (add x y))");
+  const mix = readProgram("mix :\n\t\t[a b]\n\t\ty : 1\n\t? a + y");
+  assert.equal(printTree((mix.definitions.get("mix") as unknown as { tree: never }).tree), "(? [{[a b] ⏎ y : 1}] (add a y))");
+});
+
+test("a bracket spread over lines: field rows make a structure (R117)", () => {
+  assert.equal(onlyTree("[\n\tx : 3\n\ty : 4\n]"), "[x : 3 y : 4]");
+  assert.equal(onlyTree("[\n\t1 2\n\t3 4\n]"), "[(construct 1 2 3 4)]");
+  // Field separators are line breaks, always: a field row mixed
+  // with a non-field row is refused, never absorbed.
+  assert.throws(() => readProgram("[\n\tx : 3\n\ty\n]"), SignSyntaxError);
+  // And after a bracket that continues, the line ends: the
+  // first row starts on its own line.
+  assert.throws(() => readProgram("[x : 3\n\ty : 4]"), SignSyntaxError);
+  // And before its closing bracket, a line break too: the
+  // closing bracket starts its own line.
+  assert.throws(() => readProgram("[\n\tx : 3\n\ty : 4]"), SignSyntaxError);
+});
+
+test("two bracket lambdas compose, with no name anywhere", () => {
+  assert.equal(
+    onlyTree("[x ? x + 1] [y ? y * 2]"),
+    "(compose [(? [x] (add x 1))] [(? [y] (mul y 2))])",
+  );
+  assert.equal(
+    onlyTree("[x ? x + 1] [y ? y * 2] [z ? z - 3]"),
+    "(compose [(? [x] (add x 1))] [(? [y] (mul y 2))] [(? [z] (sub z 3))])",
+  );
+});
+
+test("a # write to a difference or a shifted address is refused where read (G21)", () => {
+  assert.throws(
+    () => readProgram(["p5 : 5", "bad : ($p5 - $p5) # 5"].join("\n")),
+    /not a place \(G21\)/,
+  );
+  assert.throws(
+    () => readProgram(["p5 : 5", "sh : $p5 + 0x10", "sh # 5"].join("\n")),
+    /not a place \(G21\)/,
+  );
+  // A bare place, a function address, and a name holding a
+  // literal address all form the write.
+  assert.doesNotThrow(() =>
+    readProgram(["p5 : 5", "q : $p5", "q # 7", "0x10 # 5", "a : 0x10", "a # 5"].join("\n")),
+  );
+});
+
+test("reader: a type header attaches the mouths — a multi-mouth self-call folds", async () => {
+  const { deriveHeader } = await import("../src/types.js");
+  const src = "gcd: a b ? (b = 0) & a | gcd b (a % b)";
+  // Without the header the name carries no type yet while
+  // its own body is read: the self-call stays a row.
+  assert.equal(
+    printTree(readProgram(src).rows[0]?.tree as never),
+    "(? [a b] (or (and [(assign_equal b 0)] a) (construct (apply gcd b) [(mod a b)])))",
+  );
+  const { header } = deriveHeader(src);
+  assert.equal(
+    printTree(readProgram(src, header).rows[0]?.tree as never),
+    "(? [a b] (or (and [(assign_equal b 0)] a) (apply (apply gcd b) [(mod a b)])))",
+  );
+});
+
+test("reader: a call above its definition folds with the header", async () => {
+  const { deriveHeader } = await import("../src/types.js");
+  const src = ["r: add2 3 4", "add2: a b ? a + b"].join("\n");
+  assert.equal(printTree(readProgram(src).rows[0]?.tree as never), "(construct (apply add2 3) 4)");
+  const { header } = deriveHeader(src);
+  assert.equal(printTree(readProgram(src, header).rows[0]?.tree as never), "(apply (apply add2 3) 4)");
+});
+
+test("reader: a bracket seat is one mouth — it is not curried into its elements", async () => {
+  const { deriveHeader } = await import("../src/types.js");
+  const src = ["mix:", "\t\ta", "\t\t[b c]", "\t? a + b + c", "bad: mix 1 2 3"].join("\n");
+  const { header } = deriveHeader(src);
+  assert.deepEqual(header.get("mix"), { fn: true, arity: 2 });
+  // The second mouth takes one term; the third term stacks
+  // into a row instead of feeding an element of the seat.
+  assert.equal(
+    printTree(readProgram(src, header).rows.find((r) => r.type === "define" && r.name === "bad")?.tree as never),
+    "(construct (apply (apply mix 1) 2) 3)",
+  );
+});
+
+test("reader: an input's type lives in the header — a call to it folds", async () => {
+  const { headerFromTypeFile } = await import("../src/types.js");
+  assert.equal(printTree(readProgram("r: w 5").rows[0]?.tree as never), "(construct w 5)");
+  const header = headerFromTypeFile("w : Int -> Int");
+  assert.equal(printTree(readProgram("r: w 5", header).rows[0]?.tree as never), "(apply w 5)");
+});
+
+test("reader: a mixed header — names and bracket seats in one row", () => {
+  const src = ["tw : d [~s] ?", "\ts", "g2 : [~ts] i [~ls] ?", "\tts"].join("\n");
+  const { rows } = readProgram(src);
+  assert.equal(printTree(rows[0]?.tree as never), "(? [d [~s]] (block s))");
+  assert.equal(printTree(rows[1]?.tree as never), "(? [[~ts] i [~ls]] (block ts))");
+  // Each item is one mouth: a call folds per seat, the way
+  // the .sn sources call `take_word d (s ' 1~)`.
+  const call = readProgram("tw : d [~s] ? s\nr : tw 0 [1 2 3]");
+  assert.equal(printTree(call.rows[1]?.tree as never), "(apply (apply tw 0) [(construct 1 2 3)])");
+});
+
+test("reader: a definition's leading # is the export mark — stripped for identity, kept as a level", () => {
+  const { definitions, rows } = readProgram("#a: 1\n##b: 2\n###c: 3\nd: 4\n");
+  assert.equal(definitions.get("a")?.exportLevel, 1);
+  assert.equal(definitions.get("b")?.exportLevel, 2);
+  assert.equal(definitions.get("c")?.exportLevel, 3);
+  assert.equal(definitions.get("d")?.exportLevel, undefined);
+  // The mark is not part of the name: `#k` defines `k`,
+  // and a use site writes the bare name.
+  const use = readProgram("#k: 41\nk + 1\n");
+  assert.equal(use.rows[0]?.type === "define" && use.rows[0].name, "k");
+  assert.equal(printTree(use.lines[0]?.tree as never), "(add k 1)");
+});
+
+test("reader: an import (`name`@~) spreads the package's exported definitions, helpers riding along", () => {
+  const lib = "#inc: x? x + 1\nbase: 40\n#answer: base + 2\nsecret: 99\n";
+  const main = "`lib.sn`@~\ninc 5\n";
+  const { definitions, imports } = readProgram(main, undefined, { imports: new Map([["lib.sn", lib]]) });
+  assert.deepEqual(imports, [{ name: "lib.sn", resolved: true }]);
+  // The file's face: the two marked definitions, with levels.
+  assert.equal(definitions.get("inc")?.exportLevel, 1);
+  assert.equal(definitions.get("answer")?.exportLevel, 1);
+  // `base` is private but `answer` cannot stand without
+  // it, so it rides along — unmarked.
+  assert.equal(definitions.has("base"), true);
+  assert.equal(definitions.get("base")?.exportLevel, undefined);
+  // `secret` is neither marked nor needed: it stays home.
+  assert.equal(definitions.has("secret"), false);
+});
+
+test("reader: an import never shadows the file's own names; an unresolved import is recorded, not fatal", () => {
+  const lib = "#inc: x? x + 1\n";
+  const main = "`lib.sn`@~\ninc: x? x * 10\n";
+  const { definitions } = readProgram(main, undefined, { imports: new Map([["lib.sn", lib]]) });
+  // The file's own `inc` is the only one: the spread was
+  // skipped, not merged.
+  assert.equal(definitions.get("inc")?.exportLevel, undefined);
+  const lone = readProgram("`nowhere.sn`@~\nx: 1\n");
+  assert.deepEqual(lone.imports, [{ name: "nowhere.sn", resolved: false }]);
+  assert.deepEqual([...lone.definitions.keys()], ["x"]);
+});
+
+test("reader: an import may name its package by identifier — a same-folder file or a standard library needs no string", () => {
+  const lib = "#inc: x? x + 1\nbase: 40\n#answer: base + 2\nsecret: 99\n";
+  const { definitions, imports } = readProgram("Foo@~\ninc 5\n", undefined, { imports: new Map([["Foo", lib]]) });
+  assert.deepEqual(imports, [{ name: "Foo", resolved: true }]);
+  assert.equal(definitions.get("inc")?.exportLevel, 1);
+  assert.equal(definitions.has("base"), true);
+  assert.equal(definitions.has("secret"), false);
+});
+
+test("reader: a package held as one value — `Name@` reads as the structure of its marked definitions", () => {
+  const lib = "#foo: x? x + 1\nbase: 40\n#answer: base + 2\nsecret: 99\n";
+  const imports = new Map([["Foo", lib]]);
+  // The whole package, held in one identifier.
+  const held = readProgram("lib: Foo@\n", undefined, { imports });
+  assert.deepEqual(held.imports, [{ name: "Foo", resolved: true }]);
+  const libDef = held.definitions.get("lib");
+  assert.equal(libDef?.tree.type, "struct");
+  assert.deepEqual(
+    libDef?.tree.type === "struct" ? libDef.tree.fields.map((f) => f.name) : [],
+    ["foo", "answer"],
+  );
+  // Every definition of the package stands under a
+  // hidden name — even `secret`, which no field names
+  // and so nothing can reach.
+  assert.equal(held.definitions.has("$pkg$Foo$base"), true);
+  assert.equal(held.definitions.has("$pkg$Foo$secret"), true);
+  assert.equal(held.definitions.has("base"), false);
+  assert.equal(held.definitions.has("secret"), false);
+  // One needed function, pulled straight into a name:
+  // the get resolves at read time to the hidden
+  // definition it names.
+  const pulled = readProgram("foo: foo @ Foo@\n", undefined, { imports });
+  assert.equal(printTree(pulled.definitions.get("foo")?.tree as never), "$pkg$Foo$foo");
+  // A private name is not a field: pulling it does not
+  // resolve, and the get stays a get (which finds
+  // nothing in the structure).
+  const denied = readProgram("s: secret @ Foo@\n", undefined, { imports });
+  assert.equal(denied.definitions.get("s")?.tree.type, "infix");
+  // An unresolved package reference is recorded and
+  // stays as read.
+  const lone = readProgram("x: Nope@\n");
+  assert.deepEqual(lone.imports, [{ name: "Nope", resolved: false }]);
+  assert.equal(lone.definitions.get("x")?.tree.type, "marked");
+});

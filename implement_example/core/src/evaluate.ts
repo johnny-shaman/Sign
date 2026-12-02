@@ -1,0 +1,2438 @@
+/**
+ * The value stage (値の段), piece 1 — a subset of alpha1's V1–V12
+ * (`alpha1/docs/value_spec.md`), evaluating the reader's trees.
+ *
+ * Values (V2): Int (64-bit, held as bigint), `!_` (void), sequences
+ * (2 or more values; a single value is itself), and functions
+ * (lambdas, their partial applications and compositions, point-free
+ * forms, and id).
+ *
+ * Implemented rules:
+ * - V3 folding outcome: a computed `!_` at a value mouth disappears;
+ *   an undefined name is a name whose value is `!_` (R21).
+ * - V4 evaluation sites: at a line root and at operator operands, a
+ *   leftover whole function becomes `!_`; definition right-hand sides
+ *   and bracket interiors are not evaluation sites. The `,` unit law
+ *   and the R61 order (factors read as functions first, void factors
+ *   removed, a single remaining factor stands in the product's place,
+ *   whole-function factors voided together when 2+ remain).
+ * - V5 arithmetic on Int: `!_` is the unit on both sides, division
+ *   truncates toward zero, division by zero / overflow / negative
+ *   exponent give `!_` with an information notice (V11).
+ * - V6 comparisons: holding gives the left side, failing gives `!_`;
+ *   a `!_` on either side gives `!_`; three-term ranges give the
+ *   middle; `=` on Int is `==`.
+ * - V7 logic: `&` short-circuits on a void left; `|` and `;` first
+ *   remove void edges as units, then read whole-function edges.
+ * - V9 definitions: evaluated once, on their own line or when first
+ *   referenced; names resolve innermost-first.
+ *
+ * The vessel is in: a bracket of values is one sequence value, the
+ * product keeps its dimensions (V4.4), `==` compares deeply (V6),
+ * and sequences pass through mouths (spread over a plain function,
+ * whole into one mouth, across composition stages). Bracket
+ * functions receive by pattern (R64): one seat, projections from
+ * the front, a spread name for the rest, nested brackets mirrored.
+ * Structures are in (§2): fields read each other in any order, the
+ * literal-key get projects by name or written position (R26), a
+ * pattern receives a structure by field name, and `==` compares
+ * the data only, in written order.
+ *
+ * Not in this subset (refused by name, V12 — never silently
+ * answered): computed keys of `'`, the content beyond an
+ * address and the answer of a `#` write, and
+ * `|…|`/`||…||` enclosures. The value stage rides its own
+ * stack (generators on an array, turned by one loop), so
+ * the depth a program reaches is bounded by the limits
+ * and by memory; the reader's recursion over the source's
+ * shape remains.
+ */
+
+import { classifyPlace, printBody, printParamRow, readProgram, RANGE_FAMILY, type BlockBody, type HeaderSig, type ParamRow, type PatternElem, type Tree } from "./syntax.js";
+
+/** A form this piece of the value stage does not hold yet (V12). */
+export class SignNotYetError extends Error {
+  readonly line: number;
+  constructor(line: number, what: string) {
+    super(`line ${line}: not yet (interpret-not-yet): ${what}`);
+    this.name = "SignNotYetError";
+    this.line = line;
+  }
+}
+
+class ResourceDepthError extends Error {}
+class ResourceWorkError extends Error {}
+
+/** A tail call asking the body loop to run the next call in
+ *  its place (V10). `site` remembers that the call sat at an
+ *  evaluation site (an `&` operand), so the loop applies the
+ *  site reading to the chain's final value. */
+class TailCallSignal extends Error {
+  constructor(
+    readonly fn: Value,
+    readonly arg: Value,
+    readonly site: boolean,
+    /** How the chain's final answer becomes this body's
+     *  answer when the call sits on a `,` / `;` / `|` edge
+     *  whose other edges still speak (V10). */
+    readonly combine?: (value: Value) => Value,
+  ) {
+    super("tail call");
+  }
+}
+
+/** Compose edge decisions: `inner` speaks first (it is
+ *  closer to the call), then `outer`. */
+function thenCombine(
+  outer: ((value: Value) => Value) | undefined,
+  inner: (value: Value) => Value,
+): (value: Value) => Value {
+  return outer === undefined ? inner : (value) => outer(inner(value));
+}
+
+export type Value =
+  | { readonly type: "int"; readonly value: bigint }
+  | { readonly type: "float"; readonly value: number }
+  | { readonly type: "char"; readonly code: number }
+  | { readonly type: "str"; readonly text: string }
+  | { readonly type: "addr"; readonly target: Value; readonly key: string }
+  | { readonly type: "place"; readonly at: bigint; readonly width: number }
+  | { readonly type: "pview"; readonly base: bigint; readonly width: number; readonly from: number; readonly step: 1 | -1; readonly count: number }
+  | { readonly type: "void"; readonly carried?: boolean }
+  | { readonly type: "seq"; readonly items: readonly Value[] }
+  | { readonly type: "struct"; readonly fields: readonly (readonly [string, Value])[] }
+  | RangeValue
+  | { readonly type: "fn"; readonly fn: FnValue };
+
+/** The 64-bit word an address lives in (R62). */
+const ADDR_MAX = (1n << 64n) - 1n;
+const ADDR_MASK = ADDR_MAX;
+
+/** A `!_` that keeps the address domain (R62): the answer of
+ *  an address mix, an arrowless address operation, an
+ *  address operation that absorbed a `!_`, or a value
+ *  operator applied to a function's address. It behaves as
+ *  `!_` everywhere except at value operators, where it is
+ *  carried — the enclosing operation answers `!_` too. */
+const CARRIED: Value = { type: "void", carried: true };
+const isCarried = (v: Value): boolean => v.type === "void" && v.carried === true;
+const isAddress = (v: Value): boolean => v.type === "place" || v.type === "addr";
+const placeAt = (base: bigint, width: number, pos: number): Value => ({ type: "place", at: base + BigInt(pos) * BigInt(width), width });
+const pviewItems = (v: Extract<Value, { type: "pview" }>): Value[] =>
+  Array.from({ length: v.count }, (_, i) => placeAt(v.base, v.width, v.from + i * v.step));
+
+/**
+ * A range / progression value: the numbers from `start`, stepped
+ * by `op` with `param` (`~` steps by 1 toward `end`). With no
+ * `end` it is an open sequence, evaluated lazily — its numbers
+ * are computed only as far as a get or a slice asks for them.
+ */
+export interface RangeValue {
+  readonly type: "range";
+  readonly start: bigint;
+  readonly op: string;
+  readonly param: bigint;
+  readonly end?: bigint;
+}
+
+function mkRange(start: bigint, op: string, param: bigint, end?: bigint): RangeValue {
+  return end === undefined ? { type: "range", start, op, param } : { type: "range", start, op, param, end };
+}
+
+/** A short display hash of an identity key (6 hex digits). */
+function shortHash(key: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < key.length; i += 1) {
+    h ^= key.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, "0").slice(0, 6);
+}
+
+/** Lexicographic order of two texts by code point: -1, 0 or 1. */
+function compareText(a: string, b: string): number {
+  const ca = [...a];
+  const cb = [...b];
+  for (let i = 0; i < Math.min(ca.length, cb.length); i += 1) {
+    const d = (ca[i] as string).codePointAt(0) as number - ((cb[i] as string).codePointAt(0) as number);
+    if (d !== 0) return d < 0 ? -1 : 1;
+  }
+  return ca.length === cb.length ? 0 : ca.length < cb.length ? -1 : 1;
+}
+
+/** The chars of a string value, as char values. */
+function charsOf(text: string): Value[] {
+  return [...text].map((ch) => ({ type: "char", code: ch.codePointAt(0) as number }) as Value);
+}
+
+/**
+ * A value seen as a List of chars, where it is one: a string is a
+ * List of chars (§2), a sequence of chars is one written out, and
+ * a char is a List of length 1.
+ */
+function charListOf(value: Value): readonly Value[] | undefined {
+  if (value.type === "str") return charsOf(value.text);
+  if (value.type === "char") return [value];
+  if (value.type === "seq" && value.items.every((item) => item.type === "char")) return value.items;
+  return undefined;
+}
+
+type FnValue =
+  | { readonly kind: "identity" }
+  | {
+      readonly kind: "lambda";
+      readonly params: readonly string[];
+      readonly pattern?: readonly PatternElem[];
+      readonly rows?: readonly ParamRow[];
+      readonly seats?: readonly ParamRow[];
+      readonly body: Tree | BlockBody;
+      readonly env: Env | undefined;
+      readonly bound: readonly Value[];
+    }
+  | {
+      readonly kind: "pointfree";
+      readonly op: string;
+      readonly fixed: Value | undefined;
+      readonly missing: "left" | "right";
+      readonly map: boolean;
+    }
+  | { readonly kind: "fold"; readonly op: string }
+  | {
+      readonly kind: "rangeFn";
+      readonly op: string;
+      readonly left: Value | undefined;
+      readonly right: Value | undefined;
+      readonly map: boolean;
+    }
+  | { readonly kind: "compose"; readonly stages: readonly Value[] };
+
+/**
+ * Names a field value reads while it is being evaluated (for the
+ * dependency order in evalStruct). Lambda and block bodies are not
+ * entered: their names read at call time, from the finished map.
+ */
+function collectFieldRefs(tree: Tree, into: Set<string>): void {
+  switch (tree.type) {
+    case "name":
+      into.add(tree.text);
+      break;
+    case "bracket":
+      collectFieldRefs(tree.inner, into);
+      break;
+    case "struct":
+      for (const f of tree.fields) collectFieldRefs(f.value, into);
+      break;
+    case "construct":
+    case "compose":
+      for (const item of tree.type === "construct" ? tree.items : tree.stages) collectFieldRefs(item, into);
+      break;
+    case "product":
+      for (const item of tree.items) collectFieldRefs(item, into);
+      break;
+    case "apply":
+      collectFieldRefs(tree.fn, into);
+      collectFieldRefs(tree.arg, into);
+      break;
+    case "infix":
+      collectFieldRefs(tree.left, into);
+      if (tree.op !== "'") collectFieldRefs(tree.right, into); // a get's key is a literal, not a read
+      break;
+    case "marked":
+      collectFieldRefs(tree.core, into);
+      break;
+    case "pointfree":
+      for (const arg of tree.args) collectFieldRefs(arg, into);
+      break;
+    default:
+      break;
+  }
+}
+
+const VOID: Value = { type: "void" };
+const IDENTITY: Value = { type: "fn", fn: { kind: "identity" } };
+const INT_MIN = -(2n ** 63n);
+const INT_MAX = 2n ** 63n - 1n;
+
+/** A float prints so it stays visibly a float: 4.0, not 4. */
+function printFloat(v: number): string {
+  const s = String(v);
+  return /[.e]/u.test(s) ? s : `${s}.0`;
+}
+
+export function printValue(value: Value): string {
+  switch (value.type) {
+    case "int":
+      return value.value.toString();
+    case "float":
+      return printFloat(value.value);
+    case "char":
+      return `\\${String.fromCodePoint(value.code)}`;
+    case "str":
+      return `\`${value.text}\``;
+    case "addr":
+      return `$#${shortHash(value.key)}`;
+    case "place":
+      // An address value prints as its hex (the width is
+      // not part of the value, R62).
+      return `0x${value.at.toString(16).toUpperCase()}`;
+    case "pview":
+      return `[${pviewItems(value).map((item) => printValue(item)).join(" ")}]`;
+    case "void":
+      return "!_";
+    case "seq":
+      return value.items
+        .map((item) => (item.type === "seq" ? `[${printValue(item)}]` : printValue(item)))
+        .join(" ");
+    case "struct":
+      return `[${value.fields
+        .map(([k, v]) => `${k} : ${v.type === "seq" ? `[${printValue(v)}]` : printValue(v)}`)
+        .join(" ")}]`;
+    case "range":
+      if (value.op === "~") return `${value.start} ~ ${value.end}`;
+      return value.end === undefined
+        ? `${value.start} ${value.op} ${value.param}`
+        : `${value.start} ${value.op} ${value.param} ~ ${value.end}`;
+    case "fn":
+      return "<function>";
+  }
+}
+
+interface Env {
+  readonly vars: ReadonlyMap<string, Value>;
+  readonly parent: Env | undefined;
+}
+
+export interface Notice {
+  readonly line: number;
+  readonly reason: "zero-division" | "int-overflow" | "no-operation" | "resource-depth" | "resource-work" | "name-cycle" | "dollar-non-function" | "address-number-mix" | "address-without-arrow" | "level-mismatch";
+}
+
+export interface LineValue {
+  readonly line: number;
+  readonly text: string;
+  readonly value?: Value;
+  readonly notYet?: string;
+}
+
+export interface EvaluateResult {
+  readonly values: readonly LineValue[];
+  readonly notices: readonly Notice[];
+}
+
+interface DefCell {
+  readonly tree: Tree;
+  readonly line: number;
+  state: "pending" | "running" | "done" | "not-yet";
+  value: Value;
+}
+
+const COMPARISONS = new Set(["<", "<=", ">", ">=", "=", "==", "!=", "!=="]);
+const ARITHMETIC = new Set(["+", "-", "*", "/", "%", "^"]);
+const BIT_OPS = new Set(["&&", "||", ";;", "<<", ">>"]);
+
+/** A value as a JS number, for the float path: Ints and chars
+ *  (by code point) join the number family (§0.4). */
+function numOf(v: Value): number | undefined {
+  return v.type === "float" ? v.value : v.type === "int" ? Number(v.value) : v.type === "char" ? v.code : undefined;
+}
+
+/** A request to evaluate one tree, handed to the driver:
+ *  the evaluator's own stack is an array of generators
+ *  turned by one loop, so the depth a program reaches is
+ *  bounded by the limits and by memory, not by the JS
+ *  stack (the spec's own-stack machine, value_spec V10). */
+interface EvalRequest {
+  readonly tree: Tree;
+  readonly env: Env | undefined;
+  readonly line: number;
+}
+
+type EvalGen<T = Value> = Generator<EvalRequest, T, Value>;
+
+class Evaluator {
+  private readonly defs = new Map<string, DefCell>();
+  private readonly notices: Notice[] = [];
+  private readonly noticeKeys = new Set<string>();
+  private depth = 0;
+  private work = 0;
+  private readonly nestLimit: number;
+  private readonly workLimit: number;
+
+  constructor(nestLimit: number, workLimit: number) {
+    this.nestLimit = nestLimit;
+    this.workLimit = workLimit;
+  }
+
+  private notice(line: number, reason: Notice["reason"]): void {
+    const key = `${line}:${reason}`;
+    if (this.noticeKeys.has(key)) return;
+    this.noticeKeys.add(key);
+    this.notices.push({ line, reason });
+  }
+
+  private int(line: number, n: bigint): Value {
+    if (n < INT_MIN || n > INT_MAX) {
+      this.notice(line, "int-overflow");
+      return VOID;
+    }
+    return { type: "int", value: n };
+  }
+
+  /** Turn a stack of evaluation generators with one loop:
+   *  a yielded request pushes a fresh generator, a return
+   *  pops and hands the value back, and a throw is
+   *  delivered to the next generator down, so the catches
+   *  inside the evaluation (the trampoline's, a
+   *  definition's) see it exactly as a call stack would
+   *  deliver it. */
+  private drive(first: EvalGen): Value {
+    const stack: EvalGen[] = [first];
+    let incoming: Value = VOID;
+    let pending: { readonly error: unknown } | undefined;
+    while (stack.length > 0) {
+      const top = stack[stack.length - 1] as EvalGen;
+      let step: IteratorResult<EvalRequest, Value>;
+      try {
+        if (pending !== undefined) {
+          const { error } = pending;
+          pending = undefined;
+          step = top.throw(error);
+        } else {
+          step = top.next(incoming);
+        }
+      } catch (error) {
+        stack.pop();
+        if (stack.length === 0) throw error;
+        pending = { error };
+        continue;
+      }
+      if (step.done === true) {
+        stack.pop();
+        incoming = step.value;
+        if (stack.length === 0) return incoming;
+      } else {
+        const req = step.value;
+        stack.push(this.evalCounted(req.tree, req.env, req.line));
+      }
+    }
+    throw new Error("unreachable");
+  }
+
+  /** Evaluate a file definition once (V9), on demand or on its line. */
+  private *evalDefinition(cell: DefCell): EvalGen {
+    if (cell.state === "done") return cell.value;
+    if (cell.state === "not-yet") throw new SignNotYetError(cell.line, "definition did not evaluate");
+    if (cell.state === "running") throw new SignNotYetError(cell.line, "definition cycle (V12)");
+    cell.state = "running";
+    try {
+      const value = (yield { tree: cell.tree, env: undefined, line: cell.line });
+      cell.value = value;
+      cell.state = "done";
+      return value;
+    } catch (error) {
+      cell.state = error instanceof SignNotYetError ? "not-yet" : "pending";
+      throw error;
+    }
+  }
+
+  private *lookup(name: string, env: Env | undefined, line: number): EvalGen {
+    for (let e = env; e !== undefined; e = e.parent) {
+      const hit = e.vars.get(name);
+      if (hit !== undefined) return hit;
+    }
+    const cell = this.defs.get(name);
+    if (cell === undefined) return VOID; // undefined name: a name of !_ (R21)
+    return yield* this.evalDefinition(cell);
+  }
+
+  /** A leftover whole function at an evaluation site is !_ (V4). */
+  private *atSite(value: Value, site: boolean, line: number): EvalGen {
+    if (!site || value.type !== "fn") return value;
+    // A leftover partial whose open mouths all carry defaults is
+    // filled and run (R107); any other leftover function is !_.
+    return (yield* this.fillDefaults(value, line)) ?? VOID;
+  }
+
+  /** One evaluation, counted: the depth and the running
+   *  line's amount of computation (V10). Where both limits
+   *  trip at the same place, the depth cutoff is reported. */
+  private *evalCounted(tree: Tree, env: Env | undefined, line: number): EvalGen {
+    this.depth += 1;
+    if (this.depth > this.nestLimit) {
+      this.depth -= 1;
+      throw new ResourceDepthError();
+    }
+    this.work += 1;
+    if (this.work > this.workLimit) {
+      this.depth -= 1;
+      throw new ResourceWorkError();
+    }
+    try {
+      return yield* this.evalInner(tree, env, line);
+    } finally {
+      this.depth -= 1;
+    }
+  }
+
+  /** A plain line of a file: evaluate, then the site reading. */
+  private *evalLine(tree: Tree, line: number): EvalGen {
+    const value = yield { tree, env: undefined, line };
+    return yield* this.atSite(value, true, line);
+  }
+
+  private *evalInner(tree: Tree, env: Env | undefined, line: number): EvalGen {
+    switch (tree.type) {
+      case "literal": {
+        const text = tree.text;
+        if (text === "[]") return IDENTITY; // the empty vessel reads as _ (§2), whose value is id
+        if (/^-?[0-9]+$/u.test(text)) {
+          const n = BigInt(text);
+          if (n < INT_MIN || n > INT_MAX) throw new SignNotYetError(line, "integer literal outside Int (V12)");
+          return { type: "int", value: n };
+        }
+        if (/^-?[0-9]+\.[0-9]+$/u.test(text)) {
+          const v = Number(text);
+          if (!Number.isFinite(v)) throw new SignNotYetError(line, "float literal outside Float (V12)");
+          return { type: "float", value: v };
+        }
+        if (text.startsWith("`")) {
+          // A string literal is a List of chars (§2), held as text.
+          return { type: "str", text: text.slice(1, -1) };
+        }
+        if (text.startsWith("\\")) {
+          const ch = text.slice(1);
+          const code = ch.codePointAt(0);
+          if (code === undefined) throw new SignNotYetError(line, "an empty char literal");
+          return { type: "char", code };
+        }
+        const addrMatch = /^0x([0-9A-Fa-f]+)$/u.exec(text) ?? /^([0-9]+)x([0-9A-Fa-f]+)$/u.exec(text);
+        if (addrMatch !== null) {
+          // A literal address (R62): `0x…`, or width-prefixed
+          // `NxHHHH` — the digits before the x are the width
+          // the address was born with, not part of its value.
+          const width = addrMatch[2] === undefined ? 1 : Number.parseInt(addrMatch[1] as string, 10);
+          const at = BigInt(`0x${addrMatch[addrMatch[2] === undefined ? 1 : 2] as string}`);
+          if (width < 1) throw new SignNotYetError(line, `literal ${text} (an address width starts at 1)`);
+          if (at > ADDR_MAX) throw new SignNotYetError(line, `literal ${text} (an address outside the 64-bit word, V12)`);
+          return { type: "place", at, width };
+        }
+        throw new SignNotYetError(line, `literal ${text} (other literal forms are V12)`);
+      }
+      case "void":
+        return VOID;
+      case "unit":
+        return IDENTITY;
+      case "name":
+        return yield* this.lookup(tree.text, env, line);
+      case "struct":
+        return yield* this.evalStruct(tree.fields, env, line);
+      case "bracket": {
+        const inner = tree.inner;
+        if (inner.type === "construct") {
+          const items: Value[] = [];
+          for (const item of inner.items) {
+            const value = (yield { tree: item, env: env, line: line });
+            if (value.type !== "void") items.push(value);
+          }
+          if (items.length === 0) return VOID; // a length-0 flow is !_ (R84)
+          if (items.length === 1) return items[0] as Value;
+          return { type: "seq", items };
+        }
+        const single = (yield { tree: inner, env: env, line: line });
+        // [x] ≅ x for a plain single term, and a bracket around a
+        // function is grouping; but a bracket around a bracket is a
+        // vessel holding one vessel: [[1 2]] is a List of one List,
+        // so pattern depth mirrors value depth (R64).
+        if (inner.type === "bracket" && single.type !== "fn" && single.type !== "void") {
+          return { type: "seq", items: [single] };
+        }
+        return single; // the interior is not an evaluation site
+      }
+      case "lambda":
+        return {
+          type: "fn",
+          fn: {
+            kind: "lambda",
+            params: tree.params,
+            ...(tree.pattern !== undefined ? { pattern: tree.pattern } : {}),
+            ...(tree.rows !== undefined ? { rows: tree.rows } : {}),
+            ...(tree.seats !== undefined ? { seats: tree.seats } : {}),
+            body: tree.body,
+            env,
+            bound: [],
+          },
+        };
+      case "pointfree":
+        return yield* this.pointfreeValue(tree, env, line, false);
+      case "marked":
+        return yield* this.evalMarked(tree, env, line);
+      case "construct": {
+        const items: Value[] = [];
+        for (const item of tree.items) {
+          const value = (yield { tree: item, env: env, line: line });
+          if (value.type === "fn" && items.some((v) => v.type !== "fn")) {
+            continue; // a function stacked on values is !_ and disappears (V4)
+          }
+          if (value.type === "seq" && item.type !== "bracket") items.push(...value.items);
+          else items.push(value);
+        }
+        const live = items.filter((v) => v.type !== "void");
+        if (live.length === 0) return VOID;
+        if (live.length === 1) return live[0] as Value;
+        return { type: "seq", items: live };
+      }
+      case "product":
+        return yield* this.evalProduct(tree.items, env, line);
+      case "compose": {
+        const stageValues: Value[] = [];
+        for (const stage of tree.stages) {
+          const value = yield { tree: stage, env, line };
+          if (value.type !== "void") stageValues.push(value);
+        }
+        const stages = stageValues;
+        if (stages.length === 0) return IDENTITY;
+        for (const stage of stages) {
+          if (stage.type !== "fn") throw new SignNotYetError(line, "compose stage is not a function");
+        }
+        return { type: "fn", fn: { kind: "compose", stages } };
+      }
+      case "apply": {
+        const fn = (yield { tree: tree.fn, env: env, line: line });
+        const arg = (yield { tree: tree.arg, env: env, line: line });
+        return yield* this.applyOrStack(fn, arg, tree.arg, line);
+      }
+      case "infix":
+        return yield* this.evalInfix(tree, env, line);
+    }
+  }
+
+  /**
+   * An application whose head is a value: a computed `!_` at
+   * the mouth or at the top of the stack disappears (V3);
+   * two values stack — the top value is an answer and flows
+   * in, an argument written as a bracket stays one element
+   * (its 段). A function head is applied.
+   */
+  private *applyOrStack(fn: Value, arg: Value, argTree: Tree, line: number): EvalGen {
+    if (arg.type === "void") return fn;
+    if (fn.type === "void") return arg;
+    if (fn.type !== "fn") {
+      const items: Value[] = [];
+      if (fn.type === "seq") items.push(...fn.items); else items.push(fn);
+      if (arg.type === "seq" && argTree.type !== "bracket") items.push(...arg.items);
+      else items.push(arg);
+      return items.length === 1 ? (items[0] as Value) : { type: "seq", items };
+    }
+    return yield* this.applyValue(fn, arg, line);
+  }
+
+  /**
+   * Run a function body. A call in tail position — the body's
+   * root, inside a root bracket, the right of `&` or of a
+   * void-left `|`, a block's last row or last branch — does
+   * not nest: it hands the next call to this loop (V10), so
+   * tail recursion is bounded by the line's work, not by
+   * depth. Any other call runs as usual.
+   */
+  private *runBody(body: Tree | BlockBody, env: Env, line: number): EvalGen {
+    // The wheel-stops (V10, stopped as V12 not-yet): a call
+    // is fixed by its function and its actual arguments, so
+    // re-entering a call that is still being answered, or a
+    // tail loop returning to a state it already passed, can
+    // never answer. Both are detected here, the one place
+    // every completed call runs its body; if a limit is
+    // exceeded first, the cutoff arrives first, as the spec
+    // orders it.
+    const entryKey = this.callKey(body, env);
+    if (this.activeCalls.has(entryKey)) {
+      throw new SignNotYetError(line, "a call re-entered with the same arguments while it is still being answered (the wheel-stop is V12)");
+    }
+    this.activeCalls.add(entryKey);
+    try {
+      return yield* this.runBodyLoop(body, env, line, entryKey);
+    } finally {
+      this.activeCalls.delete(entryKey);
+    }
+  }
+
+  /** The key of a call being answered: the closure it runs
+   *  in (by identity), the body, and the actual arguments
+   *  bound in the call's own frame. */
+  private callKey(body: Tree | BlockBody, env: Env): string {
+    const seen = new Set<object>();
+    const vars = [...env.vars.entries()]
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([name, v]) => `${name}=${this.valueKey(v, seen)}`)
+      .join(" ");
+    return `${this.envId(env.parent)}|${printBody(body)}|${vars}`;
+  }
+
+  private envIds = new WeakMap<object, number>();
+  private envIdSeq = 0;
+  private envId(env: Env | undefined): number {
+    if (env === undefined) return 0;
+    let id = this.envIds.get(env);
+    if (id === undefined) {
+      id = ++this.envIdSeq;
+      this.envIds.set(env, id);
+    }
+    return id;
+  }
+
+  private activeCalls = new Set<string>();
+
+  /** The end of a tail chain: the pending edge decisions
+   *  apply in reverse catch order, then the accumulated
+   *  site reading (runBodyLoop's finish, as a method so it
+   *  can itself yield). */
+  private *finishTail(value: Value, pending: readonly ((value: Value) => Value)[], site: boolean, line: number): EvalGen {
+    let v = value;
+    for (let i = pending.length - 1; i >= 0; i--) v = (pending[i] as (value: Value) => Value)(v);
+    return site ? yield* this.atSite(v, true, line) : v;
+  }
+
+  private *runBodyLoop(body: Tree | BlockBody, env: Env, line: number, entryKey: string): EvalGen {
+    let cur: { readonly body: Tree | BlockBody; readonly env: Env } = { body, env };
+    let site = false;
+    const pending: ((value: Value) => Value)[] = [];
+    // Brent's method over the chain's states: the tortoise
+    // holds a passed state, teleported at powers of two;
+    // meeting it again means the loop has come back around.
+    let tortoise = entryKey;
+    let power = 1;
+    let lam = 0;
+    const finish = (value: Value): EvalGen => this.finishTail(value, pending, site, line);
+    for (;;) {
+      try {
+        const value = cur.body.type === "block"
+          ? yield* this.evalBlockTail(cur.body, cur.env)
+          : yield* this.evalTail(cur.body, cur.env, line, false);
+        return yield* finish(value);
+      } catch (error) {
+        if (!(error instanceof TailCallSignal)) throw error;
+        site = site || error.site;
+        if (error.combine !== undefined) pending.push(error.combine);
+        const bound = this.bindFull(error.fn, error.arg, line);
+        if (bound === undefined) {
+          return yield* finish(yield* this.applyValue(error.fn, error.arg, line));
+        }
+        const stateKey = this.callKey(bound.body, bound.env);
+        lam += 1;
+        if (stateKey === tortoise) {
+          throw new SignNotYetError(line, "a tail loop returned to a state it already passed (the wheel-stop is V12)");
+        }
+        if (lam === power) {
+          tortoise = stateKey;
+          power *= 2;
+          lam = 0;
+        }
+        cur = bound;
+      }
+    }
+  }
+
+  /** Evaluate a tree in tail position (see runBody). */
+  private *evalTail(tree: Tree, env: Env | undefined, line: number, site: boolean, combine?: (value: Value) => Value): EvalGen {
+    switch (tree.type) {
+      case "apply": {
+        // An identity at the head or the tail of the call is
+        // transparent: the other side holds the tail (V10).
+        if (tree.fn.type === "unit") return yield* this.evalTail(tree.arg, env, line, site, combine); // _ (f x)
+        if (tree.arg.type === "unit") return yield* this.evalTail(tree.fn, env, line, site, combine); // f x _
+        if (tree.fn.type === "apply") {
+          // A call with a term behind it: read the later
+          // term first — if it is !_, the inner call is
+          // the tail itself (the void drops at the mouth).
+          const arg = (yield { tree: tree.arg, env: env, line: line });
+          if (arg.type === "void") return yield* this.evalTail(tree.fn, env, line, site, combine);
+          const fn = (yield { tree: tree.fn, env: env, line: line });
+          if (fn.type === "fn") throw new TailCallSignal(fn, arg, site, combine);
+          return yield* this.applyOrStack(fn, arg, tree.arg, line);
+        }
+        const fn = (yield { tree: tree.fn, env: env, line: line });
+        if (fn.type === "fn" && fn.fn.kind === "identity") return yield* this.evalTail(tree.arg, env, line, site, combine);
+        const arg = (yield { tree: tree.arg, env: env, line: line });
+        if (arg.type === "void") {
+          // A call whose later terms are all !_ is the tail
+          // itself: the void term drops at the mouth (V3).
+          return yield* this.evalTail(tree.fn, env, line, site, combine);
+        }
+        if (fn.type === "fn") throw new TailCallSignal(fn, arg, site, combine);
+        return yield* this.applyOrStack(fn, arg, tree.arg, line);
+      }
+      case "construct": {
+        const items = tree.items;
+        if (items.length === 1) return yield* this.evalTail(items[0] as Tree, env, line, site, combine);
+        // A call whose later terms all drop is the tail
+        // itself (V10): the terms behind it are !_ — or
+        // the identity stacked behind it in `f x _`. Walk
+        // from the back: the first candidate whose later
+        // terms all drop, with no earlier term standing
+        // in the row, holds the tail.
+        let ci = -1;
+        for (let i = items.length - 1; i >= 0; i--) {
+          const item = items[i] as Tree;
+          if (this.isTailCandidate(item)) {
+            ci = i;
+            break;
+          }
+          if (item.type !== "unit" && (yield { tree: item, env: env, line: line }).type !== "void") break;
+        }
+        if (ci >= 0) {
+          let clear = true;
+          for (const item of items.slice(0, ci)) {
+            if ((yield { tree: item, env: env, line: line }).type !== "void") {
+              clear = false;
+              break;
+            }
+          }
+          if (clear) return yield* this.evalTail(items[ci] as Tree, env, line, site, combine);
+        }
+        return (yield { tree: tree, env: env, line: line });
+      }
+      case "product":
+        return yield* this.evalProductTail(tree.items, [], env, line, site, combine);
+      case "bracket":
+        // A bracket at the root is transparent: the call
+        // inside is still the body's last act.
+        return yield* this.evalTail(tree.inner, env, line, site, combine);
+      case "infix": {
+        if (tree.op === "&") {
+          const l = yield* this.atSite((yield { tree: tree.left, env: env, line: line }), true, line);
+          if (l.type === "void") return VOID; // short-circuit, as in evalInfix
+          return yield* this.evalTail(tree.right, env, line, true, combine); // an & operand is a site (V4)
+        }
+        if (tree.op === "|") {
+          const l = (yield { tree: tree.left, env: env, line: line });
+          if (l.type === "void") return yield* this.evalTail(tree.right, env, line, site, combine);
+          if (l.type !== "fn") return l; // a value on the left wins, the right is not read (V7)
+          // A whole function on the left: the right still
+          // holds the tail — its answer stands unless it is
+          // !_ (then the function) or a function (then !_).
+          const decide = (v: Value): Value => (v.type === "void" ? l : v.type === "fn" ? VOID : v);
+          const r = yield* this.evalTail(tree.right, env, line, site, thenCombine(combine, decide));
+          return decide(r);
+        }
+        if (tree.op === ";") return yield* this.evalXorTail(tree, env, line, site, combine);
+        return (yield { tree: tree, env: env, line: line });
+      }
+      default:
+        return (yield { tree: tree, env: env, line: line });
+    }
+  }
+
+  /** `;` in tail position (V10): a void edge drops and the
+   *  other side is the tail as it stands; a whole function
+   *  or a value on the other edge still leaves the call in
+   *  return position, with the xor decision (V7) deferred
+   *  to the chain's final answer. */
+  private *evalXorTail(tree: Extract<Tree, { type: "infix" }>, env: Env | undefined, line: number, site: boolean, combine?: (value: Value) => Value): EvalGen {
+    if (this.isTailCandidate(tree.left)) {
+      // The later edge is read first (V10): void drops, a
+      // whole function defers the xor decision.
+      const r = (yield { tree: tree.right, env: env, line: line });
+      if (r.type === "void") return yield* this.evalTail(tree.left, env, line, site, combine);
+      if (r.type === "fn") {
+        const decide = (v: Value): Value => (v.type === "void" ? r : v.type === "fn" ? VOID : v);
+        const l = yield* this.evalTail(tree.left, env, line, site, thenCombine(combine, decide));
+        return decide(l);
+      }
+      return (yield { tree: tree, env: env, line: line }); // a value on the right: no return position
+    }
+    const l = (yield { tree: tree.left, env: env, line: line });
+    if (l.type === "void") return yield* this.evalTail(tree.right, env, line, site, combine);
+    const decide = (v: Value): Value => {
+      if (v.type === "void") return l;
+      const lValue = l.type !== "fn";
+      const rValue = v.type !== "fn";
+      return lValue === rValue ? VOID : lValue ? l : v;
+    };
+    const r = yield* this.evalTail(tree.right, env, line, site, thenCombine(combine, decide));
+    return decide(r);
+  }
+
+  /** Whether a tail call can be found down this tree's
+   *  return spine (through brackets, products, and the
+   *  right of `&` / `|`, either side of `;`). */
+  private isTailCandidate(tree: Tree): boolean {
+    switch (tree.type) {
+      case "apply":
+      case "product":
+        return true;
+      case "bracket":
+        return this.isTailCandidate(tree.inner);
+      case "infix":
+        if (tree.op === "&" || tree.op === "|") return this.isTailCandidate(tree.right);
+        if (tree.op === ";") return this.isTailCandidate(tree.left) || this.isTailCandidate(tree.right);
+        return false;
+      default:
+        return false;
+    }
+  }
+
+  private unwrapBracket(tree: Tree): Tree {
+    return tree.type === "bracket" ? this.unwrapBracket(tree.inner) : tree;
+  }
+
+  /**
+   * A product in tail position (V10): a call on an edge is
+   * the return when every later edge is !_ — the call is
+   * held, the later edges are read first. Whole functions
+   * on the earlier edges speak only when the called answer
+   * is !_ (one function: it stands in; two or more: the
+   * called answer stands as it is, R61); a value on an
+   * earlier edge ends the return position.
+   * `outer` carries the already-read earlier edges of an
+   * enclosing product (a bracketed product on the last
+   * edge continues the same search).
+   */
+  private *evalProductTail(items: readonly Tree[], outer: readonly Value[], env: Env | undefined, line: number, site: boolean, combine?: (value: Value) => Value): EvalGen {
+    let ci = -1;
+    let cu: Tree | undefined;
+    for (let i = items.length - 1; i >= 0; i--) {
+      const u = this.unwrapBracket(items[i] as Tree);
+      if (u.type === "apply" || u.type === "product") {
+        ci = i;
+        cu = u;
+        break;
+      }
+    }
+    if (ci === -1 || cu === undefined) {
+      return this.productOf([...outer, ...(yield* this.evalEach(items, env, line))]);
+    }
+    const later = yield* this.evalEach(items.slice(ci + 1), env, line);
+    if (later.some((v) => v.type !== "void")) {
+      return this.productOf([...outer, ...(yield* this.evalEach(items, env, line))]);
+    }
+    const earlier: Value[] = [...outer, ...(yield* this.evalEach(items.slice(0, ci), env, line))];
+    const standing = earlier.filter((v) => v.type !== "void");
+    if (standing.some((v) => v.type !== "fn")) {
+      return this.productOf([...earlier, (yield { tree: items[ci] as Tree, env: env, line: line }), ...later]);
+    }
+    if (cu.type === "product") {
+      return yield* this.evalProductTail(cu.items, earlier, env, line, site, combine);
+    }
+    if (standing.length === 1) {
+      const only = standing[0] as Value;
+      const decide = (v: Value): Value => (v.type === "void" ? only : v);
+      const value = yield* this.evalTail(items[ci] as Tree, env, line, site, thenCombine(combine, decide));
+      return decide(value);
+    }
+    return yield* this.evalTail(items[ci] as Tree, env, line, site, combine);
+  }
+
+  /** Evaluate a block body in tail position (see runBody):
+   *  only the last row, or a branch in last place, holds the
+   *  tail — a branch value of !_ moves to the next branch,
+   *  so an earlier branch's call is not the body's last act. */
+  private *evalBlockTail(body: BlockBody, env: Env | undefined): EvalGen {
+    const rows = body.rows;
+    if (!rows.some((r) => r.type === "branch")) {
+      let result: Value = VOID;
+      for (let i = 0; i < rows.length; i += 1) {
+        const row = rows[i] as BlockBody["rows"][number];
+        if (row.type !== "row") continue;
+        if (i === rows.length - 1) return yield* this.evalTail(row.tree, env, row.line, true); // a row is a site (V8)
+        const value = yield* this.atSite((yield { tree: row.tree, env: env, line: row.line }), true, row.line);
+        if (value.type === "void") return VOID;
+        result = value;
+      }
+      return result;
+    }
+    for (let i = 0; i < rows.length; i += 1) {
+      const row = rows[i] as BlockBody["rows"][number];
+      const last = i === rows.length - 1;
+      if (row.type === "row") {
+        // The default row (validated to be last by the reader).
+        return last ? yield* this.evalTail(row.tree, env, row.line, false) : (yield { tree: row.tree, env: env, line: row.line });
+      }
+      const cond = yield* this.atSite((yield { tree: row.cond, env: env, line: row.line }), true, row.line);
+      if (cond.type === "void") continue;
+      const value = row.value.type === "block"
+        ? (last ? yield* this.evalBlockTail(row.value, env) : yield* this.evalBlock(row.value, env))
+        : (last ? yield* this.evalTail(row.value, env, row.line, false) : (yield { tree: row.value, env: env, line: row.line }));
+      if (value.type === "void") continue; // a !_ branch value moves to the next branch
+      return value;
+    }
+    return VOID;
+  }
+
+  /**
+   * Bind a tail call completely, in the caller's place: the
+   * same bindings applyValue makes, but only where the call
+   * is whole — no partial, no surplus — so the loop can run
+   * the callee's body next. Anything else returns undefined
+   * and the call runs as usual.
+   */
+  private bindFull(fnValue: Value, arg: Value, line: number): { readonly body: Tree | BlockBody; readonly env: Env } | undefined {
+    if (fnValue.type !== "fn" || fnValue.fn.kind !== "lambda") return undefined;
+    const f = fnValue.fn;
+    const vars = new Map<string, Value>();
+    const seatRows = f.rows ?? f.seats;
+    if (seatRows !== undefined) {
+      const items = this.rowItems(f.bound.length, seatRows, arg);
+      const bound = [...f.bound, ...items];
+      if (bound.length !== seatRows.length) return undefined;
+      seatRows.forEach((row, i) => this.bindRow(row, bound[i] as Value, vars));
+      return { body: f.body, env: { vars, parent: f.env } };
+    }
+    if (f.pattern !== undefined) {
+      if (arg.type === "struct") {
+        this.projectStructPattern(f.pattern, arg.fields, vars);
+      } else {
+        const items = arg.type === "seq" ? arg.items : arg.type === "str" ? charsOf(arg.text) : arg.type === "pview" ? pviewItems(arg) : [arg];
+        this.projectPattern(f.pattern, items, vars);
+      }
+      return { body: f.body, env: { vars, parent: f.env } };
+    }
+    if (arg.type === "seq" && f.bound.length === 0 && f.params.length > 1) {
+      if (arg.items.length !== f.params.length) return undefined;
+      f.params.forEach((param, i) => vars.set(param, arg.items[i] as Value));
+      return { body: f.body, env: { vars, parent: f.env } };
+    }
+    const bound = [...f.bound, arg];
+    if (bound.length !== f.params.length) return undefined;
+    f.params.forEach((param, i) => vars.set(param, bound[i] as Value));
+    return { body: f.body, env: { vars, parent: f.env } };
+  }
+
+  /**
+   * A structure (§2): fields evaluate in dependency order (they
+   * read each other in any order, R133), in an environment where
+   * the fields shadow outer names and function fields capture the
+   * finished map. A cycle among fields is !_ with a name-cycle
+   * notice. Field values are not evaluation sites, so a field can
+   * hold a function as it is.
+   */
+  private *evalStruct(
+    fields: readonly { readonly name: string; readonly value: Tree }[],
+    env: Env | undefined,
+    line: number,
+  ): EvalGen {
+    const vars = new Map<string, Value>();
+    const fieldEnv: Env = { vars, parent: env };
+    const names = new Set(fields.map((f) => f.name));
+    const deps = new Map<string, string[]>();
+    for (const f of fields) {
+      const refs = new Set<string>();
+      collectFieldRefs(f.value, refs);
+      deps.set(f.name, [...refs].filter((r) => names.has(r) && r !== f.name));
+    }
+    const done = new Set<string>();
+    const order: string[] = [];
+    const cyclic = new Set<string>();
+    const visit = (name: string, path: string[]): void => {
+      if (done.has(name)) return;
+      if (path.includes(name)) {
+        for (const n of path.slice(path.indexOf(name))) cyclic.add(n);
+        return;
+      }
+      for (const dep of deps.get(name) ?? []) visit(dep, [...path, name]);
+      done.add(name);
+      order.push(name);
+    };
+    for (const f of fields) visit(f.name, []);
+    const byName = new Map(fields.map((f) => [f.name, f]));
+    for (const name of order) {
+      if (cyclic.has(name)) {
+        vars.set(name, VOID);
+        this.notice(line, "name-cycle");
+      } else {
+        vars.set(name, (yield { tree: (byName.get(name) as { value: Tree }).value, env: fieldEnv, line: line }));
+      }
+    }
+    return { type: "struct", fields: fields.map((f) => [f.name, vars.get(f.name) ?? VOID] as const) };
+  }
+
+  /**
+   * A block body (V8). With no branches it is a procedure
+   * (`l1 & … & ln`): a `!_` row stops it, the last row's value is
+   * returned. With branches it chooses: the first branch whose
+   * condition holds and whose value is not `!_` wins; a trailing
+   * bare row is the default.
+   */
+  private *evalBlock(body: BlockBody, env: Env | undefined): EvalGen {
+    const rows = body.rows;
+    if (!rows.some((r) => r.type === "branch")) {
+      let result: Value = VOID;
+      for (const row of rows) {
+        if (row.type !== "row") continue;
+        const value = yield* this.atSite((yield { tree: row.tree, env: env, line: row.line }), true, row.line);
+        if (value.type === "void") return VOID;
+        result = value;
+      }
+      return result;
+    }
+    for (const row of rows) {
+      if (row.type === "row") {
+        // The default row (validated to be last by the reader).
+        return (yield { tree: row.tree, env: env, line: row.line });
+      }
+      const cond = yield* this.atSite((yield { tree: row.cond, env: env, line: row.line }), true, row.line);
+      if (cond.type === "void") continue;
+      const value = row.value.type === "block"
+        ? yield* this.evalBlock(row.value, env)
+        : (yield { tree: row.value, env: env, line: row.line });
+      if (value.type === "void") continue; // a !_ branch value moves to the next branch
+      return value;
+    }
+    return VOID;
+  }
+
+  private *pointfreeValue(
+    tree: Extract<Tree, { type: "pointfree" }>,
+    env: Env | undefined,
+    line: number,
+    map: boolean,
+  ): EvalGen {
+    if (RANGE_FAMILY.has(tree.op)) {
+      // A range point-free is a plain two-argument function (R32).
+      if (map && tree.args.length === 0) {
+        throw new SignNotYetError(line, `a two-argument [${tree.op},] cannot map`);
+      }
+      const fixed = tree.args.length === 0 ? undefined : (yield { tree: tree.args[0] as Tree, env: env, line: line });
+      return {
+        type: "fn",
+        fn: {
+          kind: "rangeFn",
+          op: tree.op,
+          left: tree.missing === "right" ? fixed : undefined,
+          right: tree.missing === "left" ? fixed : undefined,
+          map,
+        },
+      };
+    }
+    if (!ARITHMETIC.has(tree.op) && !COMPARISONS.has(tree.op) && !BIT_OPS.has(tree.op) && tree.op !== "'") {
+      throw new SignNotYetError(line, `point-free [${tree.op} …]`);
+    }
+    if (tree.op === "'") throw new SignNotYetError(line, "get point-free [' …] is the vessel piece (V12)");
+    if (tree.args.length === 0) {
+      if (tree.op === "!=" || tree.op === "!==" || tree.op === "<<" || tree.op === ">>") {
+        // The non-folding two-argument operators (R32): a bare
+        // [!=] / [<<] is a plain two-argument function, filled
+        // left then right.
+        if (map) throw new SignNotYetError(line, `a two-argument [${tree.op},] cannot map`);
+        return { type: "fn", fn: { kind: "pointfree", op: tree.op, fixed: undefined, missing: "right", map } };
+      }
+      if (!ARITHMETIC.has(tree.op) && !COMPARISONS.has(tree.op) && !BIT_OPS.has(tree.op)) {
+        throw new SignNotYetError(line, `bare [${tree.op}]`);
+      }
+      return { type: "fn", fn: { kind: "fold", op: tree.op } };
+    }
+    const fixedTree = tree.args[0] as Tree;
+    const fixed = (yield { tree: fixedTree, env: env, line: line });
+    return {
+      type: "fn",
+      fn: { kind: "pointfree", op: tree.op, fixed, missing: tree.missing, map },
+    };
+  }
+
+  private *evalMarked(tree: Extract<Tree, { type: "marked" }>, env: Env | undefined, line: number): EvalGen {
+    const marks = tree.marks.join(" ");
+    if (marks === ",map") {
+      if (tree.core.type !== "pointfree") throw new SignNotYetError(line, "map mark on a non-point-free core");
+      return yield* this.pointfreeValue(tree.core, env, line, true);
+    }
+    if (tree.marks.length === 1 && tree.marks[0] === "#") {
+      return (yield { tree: tree.core, env: env, line: line }); // export mark: the value is the core's
+    }
+    if (tree.marks.length === 1 && tree.marks[0] === "-") {
+      // Prefix negation (V5): only cores the arithmetic line covers.
+      const core = tree.core;
+      if (core.type === "unit") return VOID; // -_ : id with an operator on it, no solution (R87)
+      if (core.type === "name" && this.defs.has(core.text)) {
+        throw new SignNotYetError(line, "negation of a definition name (V5, V12)");
+      }
+      const value = (yield { tree: core, env: env, line: line });
+      if (value.type === "void") return VOID;
+      if (value.type === "fn") return VOID; // an operator straight on a function: no solution (R87)
+      if (value.type === "place") {
+        // An address has no negative: the address domain has
+        // no such arrow (R62).
+        this.notice(line, "address-without-arrow");
+        return CARRIED;
+      }
+      if (value.type === "char") return { type: "int", value: -BigInt(value.code) };
+      if (value.type === "float") return { type: "float", value: -value.value };
+      if (value.type !== "int") throw new SignNotYetError(line, "negation of a sequence (no reading; V6)");
+      return this.int(line, -value.value);
+    }
+    if (tree.marks.length === 1 && tree.marks[0] === "!!") {
+      // Bit-not: over Int and chars, in the 64-bit width.
+      const value = (yield { tree: tree.core, env: env, line: line });
+      if (value.type === "void") return VOID;
+      if (value.type === "place") return { type: "place", at: (~value.at) & ADDR_MASK, width: value.width }; // an address's bits, unsigned (R62)
+      if (value.type === "int") return this.int(line, ~value.value);
+      if (value.type === "char") return this.int(line, ~BigInt(value.code));
+      throw new SignNotYetError(line, "bit-not of a non-number");
+    }
+    if (tree.marks.length === 1 && (tree.marks[0] === "~" || tree.marks[0] === "_~")) {
+      // Spread (R51): the core's value flows into the row — a
+      // sequence spreads over the mouths / the construct, anything
+      // else is one element. A string spreads into its chars.
+      // (As a `'` key the same tree is read literally in evalGet
+      // and never reaches here.)
+      const value = (yield { tree: tree.core, env: env, line: line });
+      if (value.type !== "str") return value;
+      const chars = charsOf(value.text);
+      if (chars.length === 0) return VOID;
+      if (chars.length === 1) return chars[0] as Value;
+      return { type: "seq", items: chars };
+    }
+    if (tree.marks[0] === "$") {
+      // The address of a function (R49/R99): `$` on the passing
+      // side turns a function into a value that can travel.
+      // On an address it is the same address (μ); on anything
+      // else it is !_ with a notice — no address is made.
+      const inner = tree.marks.length === 1
+        ? (yield { tree: tree.core, env: env, line: line })
+        : (yield { tree: { ...tree, marks: tree.marks.slice(1) }, env: env, line: line });
+      if (inner.type === "fn") return { type: "addr", target: inner, key: this.valueKey(inner, new Set()) };
+      if (inner.type === "addr") return inner; // $$inc is $inc (μ)
+      this.notice(line, "dollar-non-function");
+      return VOID;
+    }
+    if (tree.marks[0] === "@") {
+      // `@` lowers an address back to the function it points at.
+      // The remaining marks (a written `$` under the `@`) are read
+      // first, so `@$inc` works as written.
+      const inner = tree.marks.length === 1
+        ? (yield { tree: tree.core, env: env, line: line })
+        : (yield { tree: { ...tree, marks: tree.marks.slice(1) }, env: env, line: line });
+      if (inner.type === "addr") return inner.target;
+      if (inner.type === "void") return VOID; // @_ of a !_ -known thing is !_ (R78)
+      throw new SignNotYetError(line, "@ of a value that is not an address");
+    }
+    throw new SignNotYetError(line, `marks ${marks} (!, !! … are V12)`);
+  }
+
+  /**
+   * Projection with a literal key (R26): a bare name is a field
+   * name (never read from the name table), a literal integer is a
+   * position (negative counts from the back; a structure's
+   * positions are its fields in written order, R115). A missing
+   * field, a name key on a fieldless thing, and a position outside
+   * are `!_`. A value that is neither a List nor a structure reads
+   * as a List of length 1; `!_` reads as length 0; the key `_`
+   * names no field anywhere.
+   */
+  /** A literal key of `'` (R26): a field name, a position, or a range. */
+  private readKey(
+    keyTree: Tree,
+    line: number,
+  ): { kind: "name"; name: string } | { kind: "pos"; at: number } | { kind: "one"; at: number } | { kind: "slice"; from: number; to: number | undefined } {
+    const intOf = (t: Tree): number | undefined =>
+      t.type === "literal" && /^-?\d+$/u.test(t.text) ? Number(t.text) : undefined;
+    if (keyTree.type === "name") return { kind: "name", name: keyTree.text };
+    const pos = intOf(keyTree);
+    if (pos !== undefined) return { kind: "pos", at: pos };
+    if (keyTree.type === "marked" && keyTree.marks.length === 1) {
+      const k = intOf(keyTree.core);
+      if (k !== undefined && keyTree.marks[0] === "_~") return { kind: "slice", from: k, to: undefined }; // k~ : k to the end
+      if (k !== undefined && keyTree.marks[0] === "~") return { kind: "one", at: k }; // ~k : the slice of position k alone (R79)
+    }
+    if (keyTree.type === "bracket") {
+      const inner = keyTree.inner;
+      const innerPos = intOf(inner);
+      if (innerPos !== undefined) return { kind: "one", at: innerPos }; // [k] : the same key as ~k (R79)
+      if (inner.type === "infix" && inner.op === "~") {
+        const a = intOf(inner.left);
+        const b = intOf(inner.right);
+        if (a !== undefined && b !== undefined) return { kind: "slice", from: a, to: b }; // [a ~ b]
+      }
+      if (inner.type === "marked") return this.readKey(inner, line); // [k~], [~k]
+    }
+    throw new SignNotYetError(line, "this key of `'` (only literal keys are read here, R26)");
+  }
+
+  /**
+   * The `~k` / `[k]` key (R79): the slice of one position,
+   * kept as a vessel — a List gives a List of one, a
+   * structure a structure of one field, a scalar (which
+   * reads as a List of length 1) itself. Outside the
+   * position is !_.
+   */
+  private sliceOne(target: Value, at: number, line: number): Value {
+    const pick = (length: number): number | undefined => {
+      const i = at < 0 ? length + at : at;
+      return i >= 0 && i < length ? i : undefined;
+    };
+    if (target.type === "seq") {
+      const i = pick(target.items.length);
+      return i === undefined ? VOID : { type: "seq", items: [target.items[i] as Value] };
+    }
+    if (target.type === "struct") {
+      const i = pick(target.fields.length);
+      return i === undefined ? VOID : { type: "struct", fields: [target.fields[i] as readonly [string, Value]] };
+    }
+    if (target.type === "range") {
+      if (at >= 0) {
+        const term = this.termAt(target, at);
+        return term === undefined ? VOID : { type: "seq", items: [{ type: "int", value: term }] };
+      }
+      const { terms, complete } = this.enumerate(target, 100001);
+      if (!complete) return VOID;
+      const i = terms.length + at;
+      return i < 0 ? VOID : { type: "seq", items: [{ type: "int", value: terms[i] as bigint }] };
+    }
+    if (target.type === "str") {
+      // As with a length-1 slice of a string: the char itself.
+      const chars = charsOf(target.text);
+      const i = pick(chars.length);
+      return i === undefined ? VOID : (chars[i] as Value);
+    }
+    // A scalar (an address too) reads as a List of length 1.
+    return pick(1) === undefined ? VOID : target;
+  }
+
+  /** The indices a slice walks: from `from` toward `to` (to the
+   *  end when `to` is undefined), in the direction the positions
+   *  give — a descending range walks downward. */
+  private sliceIndices(length: number, from: number, to: number | undefined, line: number, limit = Number.POSITIVE_INFINITY): number[] {
+    const norm = (p: number): number => (p < 0 ? length + p : p);
+    const start = norm(from);
+    if (start < 0 || start >= length) return [];
+    const end = to === undefined ? length - 1 : norm(to);
+    const step = end >= start ? 1 : -1;
+    const indices: number[] = [];
+    for (let i = start; i >= 0 && i < length; i += step) {
+      indices.push(i);
+      if (indices.length > limit) {
+        throw new SignNotYetError(line, "a slice this large is not materialized in this subset");
+      }
+      if (i === end) break;
+    }
+    return indices;
+  }
+
+  /** The slice from..to (inclusive; to undefined = to the end). */
+  private slice(target: Value, from: number, to: number | undefined, line: number): Value {
+    if (target.type === "seq") {
+      const idx = this.sliceIndices(target.items.length, from, to, line);
+      if (idx.length === 0) return VOID; // an empty slice is !_
+      const items = idx.map((i) => target.items[i] as Value);
+      return items.length === 1 ? (items[0] as Value) : { type: "seq", items };
+    }
+    if (target.type === "struct") {
+      const idx = this.sliceIndices(target.fields.length, from, to, line);
+      if (idx.length === 0) return VOID;
+      // A structure's slice keeps the field names, even at length 1 (§3.7).
+      return { type: "struct", fields: idx.map((i) => target.fields[i] as readonly [string, Value]) };
+    }
+    if (target.type === "range") {
+      // A range reads as its numbers, in its own direction,
+      // pulled lazily only as far as the key reaches.
+      const needFull = to === undefined || from < 0 || (to !== undefined && to < 0);
+      const maxCount = needFull ? 100001 : Math.max(from, to as number) + 1;
+      const { terms } = this.enumerate(target, maxCount);
+      const asValues = terms.map((t) => ({ type: "int", value: t }) as Value);
+      const idx = this.sliceIndices(asValues.length, from, to, line, 100000);
+      if (idx.length === 0) return VOID;
+      const items = idx.map((i) => asValues[i] as Value);
+      return items.length === 1 ? (items[0] as Value) : { type: "seq", items };
+    }
+    if (target.type === "str") {
+      // A string is a List of chars: a slice is a string again,
+      // and a length-1 slice is the char itself.
+      const chars = charsOf(target.text);
+      const idx = this.sliceIndices(chars.length, from, to, line);
+      if (idx.length === 0) return VOID;
+      if (idx.length === 1) return chars[idx[0] as number] as Value;
+      return {
+        type: "str",
+        text: idx.map((i) => String.fromCodePoint((chars[i] as { code: number }).code)).join(""),
+      };
+    }
+    if (target.type === "int") {
+      return this.sliceIndices(1, from, to, line).length === 0 ? VOID : target; // a scalar reads as length 1
+    }
+    return VOID;
+  }
+
+  /**
+   * The range family (§3.7): `a ~ b` is the interval from a to b;
+   * `a ~+ d`, `a ~- d`, `a ~* r`, `a ~/ r`, `a ~^ e` are open
+   * progressions (lazy sequences) stepping by the operation with
+   * the right operand. A following `~ end` caps a progression;
+   * a stepped operator on a range re-steps it, keeping its end.
+   */
+  private rangeInfix(op: string, l: Value, r: Value, line: number): Value {
+    if (l.type === "void" || r.type === "void") return VOID;
+    if (op === "~") {
+      if (l.type === "range" && r.type === "int") return mkRange(l.start, l.op, l.param, r.value);
+      if (l.type === "int" && r.type === "int") return mkRange(l.value, "~", 1n, r.value);
+    } else {
+      if (l.type === "range" && r.type === "int") return mkRange(l.start, op, r.value, l.end);
+      if (l.type === "int" && r.type === "int") return mkRange(l.value, op, r.value, undefined);
+    }
+    throw new SignNotYetError(line, "a range over non-Int values (V12)");
+  }
+
+  /** The next number of a progression, or undefined where the
+   *  step has no arrow (overflow, division by zero, …). */
+  private rangeNext(range: RangeValue, cur: bigint): bigint | undefined {
+    const fits = (v: bigint): bigint | undefined => (v >= INT_MIN && v <= INT_MAX ? v : undefined);
+    switch (range.op) {
+      case "~":
+        return cur + ((range.end as bigint) >= range.start ? 1n : -1n);
+      case "~+":
+        return fits(cur + range.param);
+      case "~-":
+        return fits(cur - range.param);
+      case "~*":
+        return fits(cur * range.param);
+      case "~/":
+        return range.param === 0n ? undefined : cur / range.param;
+      case "~^": {
+        if (range.param < 0n) return undefined;
+        if (cur >= -1n && cur <= 1n) {
+          if (cur === 0n) return range.param === 0n ? 1n : 0n;
+          if (cur === 1n) return 1n;
+          return range.param % 2n === 0n ? 1n : -1n;
+        }
+        if (range.param > 64n) return undefined; // certainly past 64-bit
+        return fits(cur ** range.param);
+      }
+      default:
+        return undefined;
+    }
+  }
+
+  /** Whether a number has stepped past the range's end. */
+  private rangeCrossed(range: RangeValue, term: bigint): boolean {
+    if (range.end === undefined) return false;
+    return range.end >= range.start ? term > range.end : term < range.end;
+  }
+
+  /**
+   * The numbers of a progression, pulled lazily up to maxCount.
+   * `complete` is false when the count cut the walk (an open
+   * sequence, or one too long to hold). The walk also stops at a
+   * fixed point and where the step has no arrow.
+   */
+  private enumerate(range: RangeValue, maxCount: number): { terms: bigint[]; complete: boolean } {
+    const terms: bigint[] = [];
+    let cur = range.start;
+    for (;;) {
+      if (this.rangeCrossed(range, cur)) return { terms, complete: true };
+      terms.push(cur);
+      if (terms.length >= maxCount) return { terms, complete: false };
+      const next = this.rangeNext(range, cur);
+      if (next === undefined || next === cur) return { terms, complete: true };
+      cur = next;
+    }
+  }
+
+  /** The number at a position of a progression, or undefined. */
+  private termAt(range: RangeValue, index: number): bigint | undefined {
+    if (index < 0 || index > 1000000) return undefined;
+    let cur = range.start;
+    for (let i = 0; ; i += 1) {
+      if (this.rangeCrossed(range, cur)) return undefined;
+      if (i === index) return cur;
+      const next = this.rangeNext(range, cur);
+      if (next === undefined || next === cur) return undefined;
+      cur = next;
+    }
+  }
+
+  /**
+   * A comparison fold (R31): `[<]` / `[<=]` are min, `[>]` /
+   * `[>=]` are max — the extreme value itself, not a witness —
+   * and `[==]` / `[=]` give the common value when all terms are
+   * equal, else `!_`. A `!_` term is the unit of a comparison
+   * and drops out.
+   */
+  private foldCompare(op: string, items: readonly Value[], line: number): Value {
+    let acc: Value | undefined;
+    for (const item of items) {
+      if (item.type === "void") continue;
+      if (acc === undefined) { acc = item; continue; }
+      if (op === "==" || op === "=") {
+        if (!this.deepEqual(acc, item)) return VOID;
+      } else {
+        const cmp = this.orderOf(acc, item, line);
+        if ((op === "<" || op === "<=") ? cmp > 0 : cmp < 0) acc = item;
+      }
+    }
+    return acc ?? VOID;
+  }
+
+  /** The order of two values (-1, 0, 1) where they have one. */
+  private orderOf(a: Value, b: Value, line: number): number {
+    if (a.type === "int" && b.type === "int") return a.value < b.value ? -1 : a.value > b.value ? 1 : 0;
+    if (a.type === "place" && b.type === "place") return a.at < b.at ? -1 : a.at > b.at ? 1 : 0; // addresses order unsigned (R62)
+    if (a.type === "char" && b.type === "char") return a.code < b.code ? -1 : a.code > b.code ? 1 : 0;
+    if (a.type === "str" && b.type === "str") return compareText(a.text, b.text);
+    if (a.type === "float" || b.type === "float") {
+      const na = numOf(a);
+      const nb = numOf(b);
+      if (na !== undefined && nb !== undefined) return na < nb ? -1 : na > nb ? 1 : 0;
+    }
+    throw new SignNotYetError(line, "a comparison fold over values with no common order");
+  }
+
+  private *evalGet(tree: Extract<Tree, { type: "infix" }>, env: Env | undefined, line: number): EvalGen {
+    const target = (yield { tree: tree.left, env: env, line: line });
+    const keyTree = tree.right;
+    if (keyTree.type === "unit") return VOID; // the key `_` (R26)
+    const key = this.readKey(keyTree, line);
+    if (target.type === "void" || target.type === "fn") return VOID;
+    if (target.type === "place") {
+      // An address (R26/R62): a position key reads the
+      // content beyond — unknown here, as with @0x10; a
+      // `k~` key is the address itself, shifted by k words
+      // of its born width; a bounded range key is the
+      // unseen List of the places at those positions.
+      // Name keys and negative keys are !_ — an address
+      // has no fields and no end.
+      if (key.kind === "name") return VOID;
+      if (key.kind === "pos") {
+        if (key.at < 0) return VOID;
+        throw new SignNotYetError(line, "the content beyond an address (read by the hardware side; V12)");
+      }
+      if (key.kind === "one") {
+        if (key.at < 0) return VOID;
+        return { type: "pview", base: target.at, width: target.width, from: key.at, step: 1, count: 1 };
+      }
+      if (key.from < 0 || (key.to !== undefined && key.to < 0)) return VOID;
+      if (key.to === undefined) return placeAt(target.at, target.width, key.from);
+      const step = key.to >= key.from ? 1 : -1;
+      return { type: "pview", base: target.at, width: target.width, from: key.from, step, count: Math.abs(key.to - key.from) + 1 };
+    }
+    if (target.type === "pview") {
+      // The unseen List of places: reading a position
+      // dereferences it (the content, unknown here);
+      // slices and one-position keys stay views.
+      if (key.kind === "name") return VOID;
+      if (key.kind === "pos") {
+        if (key.at < 0 || key.at >= target.count) return VOID;
+        throw new SignNotYetError(line, "the content beyond an address (read by the hardware side; V12)");
+      }
+      if (key.kind === "one") {
+        if (key.at < 0 || key.at >= target.count) return VOID;
+        return { ...target, from: target.from + key.at * target.step, count: 1 };
+      }
+      const step = key.to !== undefined && key.to < key.from ? -1 : 1;
+      const last = key.to === undefined ? target.count - 1 : key.to;
+      const kept: number[] = [];
+      for (let p = key.from; step > 0 ? p <= last : p >= last; p += step) {
+        if (p >= 0 && p < target.count) kept.push(p);
+      }
+      if (kept.length === 0) return VOID;
+      return { ...target, from: target.from + (kept[0] as number) * target.step, step: (target.step * step) as 1 | -1, count: kept.length };
+    }
+    if (key.kind === "slice") return this.slice(target, key.from, key.to, line);
+    if (key.kind === "one") return this.sliceOne(target, key.at, line);
+    const nameKey = key.kind === "name" ? key.name : undefined;
+    const index = key.kind === "pos" ? key.at : undefined;
+    const at = (length: number): number | undefined => {
+      if (index === undefined) return undefined;
+      const i = index < 0 ? length + index : index;
+      return i >= 0 && i < length ? i : undefined;
+    };
+    if (target.type === "struct") {
+      if (nameKey !== undefined) {
+        return target.fields.find(([k]) => k === nameKey)?.[1] ?? VOID;
+      }
+      const i = at(target.fields.length);
+      return i === undefined ? VOID : (target.fields[i] as readonly [string, Value])[1];
+    }
+    if (target.type === "seq") {
+      if (nameKey !== undefined) return VOID;
+      const i = at(target.items.length);
+      return i === undefined ? VOID : (target.items[i] as Value);
+    }
+    if (target.type === "range") {
+      // A range reads as its numbers, in its own direction.
+      if (nameKey !== undefined || index === undefined) return VOID;
+      if (index >= 0) {
+        const term = this.termAt(target, index);
+        return term === undefined ? VOID : { type: "int", value: term };
+      }
+      // A negative position counts from the back, which an open
+      // sequence does not have until it is known to end.
+      const { terms, complete } = this.enumerate(target, 100001);
+      if (!complete) return VOID;
+      const i = terms.length + index;
+      return i < 0 ? VOID : { type: "int", value: terms[i] as bigint };
+    }
+    if (target.type === "str") {
+      // A string is a List of chars (§2).
+      if (nameKey !== undefined) return VOID;
+      const chars = charsOf(target.text);
+      const i = at(chars.length);
+      return i === undefined ? VOID : (chars[i] as Value);
+    }
+    // A scalar reads as a List of length 1.
+    if (nameKey !== undefined) return VOID;
+    return at(1) === undefined ? VOID : target;
+  }
+
+  private *evalProduct(items: readonly Tree[], env: Env | undefined, line: number): EvalGen {
+    return this.productOf(yield* this.evalEach(items, env, line));
+  }
+
+  /** Evaluate a row of trees in order (a helper for the
+   *  places a `.map` used to serve). */
+  private *evalEach(items: readonly Tree[], env: Env | undefined, line: number): EvalGen<Value[]> {
+    const values: Value[] = [];
+    for (const item of items) values.push(yield { tree: item, env, line });
+    return values;
+  }
+
+  /** The product of already-read edges (V4/R61): void
+   *  edges are the unit and drop; one standing edge stands
+   *  in the chain's place; with 2+ standing, whole-function
+   *  edges become !_ together and are not recounted. */
+  private productOf(values: readonly Value[]): Value {
+    const factors = values.filter((v) => v.type !== "void");
+    if (factors.length === 0) return VOID;
+    if (factors.length === 1) return factors[0] as Value;
+    const standing = factors.filter((f) => f.type !== "fn");
+    if (standing.length === 0) return VOID;
+    if (standing.length === 1) return standing[0] as Value;
+    // A factor of 2+ values is one element: `1 2 , 3 4` is two rows,
+    // the same value as `[1 2] , [3 4]` (V4, 段を保つ).
+    return { type: "seq", items: standing };
+  }
+
+  private *evalInfix(tree: Extract<Tree, { type: "infix" }>, env: Env | undefined, line: number): EvalGen {
+    const { op, left, right } = tree;
+
+    if (op === "'") return yield* this.evalGet(tree, env, line);
+
+    if (op === "#") {
+      // A write through a place: the write itself is the
+      // hardware side's act, and its answer is V12 even in
+      // the spec's value stage — refused by name here. A
+      // function address on the left is a level mismatch,
+      // noted where it is written (R62).
+      if (classifyPlace(left, (name) => this.defs.get(name)?.tree) === "function-address") {
+        this.notice(line, "level-mismatch");
+      }
+      throw new SignNotYetError(line, "a write through a place with # (its answer is V12)");
+    }
+
+    if (op === "&") {
+      const l = yield* this.atSite((yield { tree: left, env: env, line: line }), true, line);
+      if (l.type === "void") return VOID; // short-circuit: the right is not read
+      return yield* this.atSite((yield { tree: right, env: env, line: line }), true, line);
+    }
+
+    if (op === "|" || op === ";") {
+      // Edges are read as functions; a void edge is a unit and
+      // drops out first, leaving the other edge as it stands
+      // (V7). For `|`, a value on the left wins and the right
+      // is not read at all.
+      const l = (yield { tree: left, env: env, line: line });
+      if (l.type === "void") return (yield { tree: right, env: env, line: line });
+      if (op === "|" && l.type !== "fn") return l;
+      const r = (yield { tree: right, env: env, line: line });
+      if (r.type === "void") return l;
+      if (op === "|") {
+        if (r.type !== "fn") return r; // a value on the right wins over a function
+        return VOID; // two whole functions
+      }
+      // `;` (xor): exactly one side a value.
+      const lValue = l.type !== "fn";
+      const rValue = r.type !== "fn";
+      return lValue === rValue ? VOID : lValue ? l : r;
+    }
+
+    if (COMPARISONS.has(op)) {
+      // Three-term range: ((a cmp b) cmp c) gives the middle (V6).
+      if (left.type === "infix" && COMPARISONS.has(left.op) && left.op !== "=" && left.op !== "==" && left.op !== "!=" && left.op !== "!==" && op !== "!=" && op !== "!==") {
+        const a = (yield { tree: left.left, env: env, line: line });
+        const b = (yield { tree: left.right, env: env, line: line });
+        const c = (yield { tree: right, env: env, line: line });
+        if (a.type === "void" || b.type === "void" || c.type === "void") return VOID;
+        if (a.type !== "int" || b.type !== "int" || c.type !== "int") {
+          throw new SignNotYetError(line, "range over non-Int (V12)");
+        }
+        return this.compare(left.op, a.value, b.value) && this.compare(op, b.value, c.value) ? b : VOID;
+      }
+      const l = yield* this.atSite((yield { tree: left, env: env, line: line }), true, line);
+      const r = yield* this.atSite((yield { tree: right, env: env, line: line }), true, line);
+      if (l.type === "void" || r.type === "void") return VOID;
+      if ((op === "==" || op === "!==") && isAddress(l) !== isAddress(r)) {
+        // An address beside a number, or beside a value that
+        // is neither address nor number, is the address-number
+        // mix for == and !== too: !_ either way (R62).
+        this.notice(line, "address-number-mix");
+        return CARRIED;
+      }
+      if (op === "==") return this.deepEqual(l, r) ? l : VOID; // deep comparison (V6)
+      if (op === "!==") return this.deepEqual(l, r) ? VOID : l; // its negation: different data, the left stands
+      if (l.type === "place" && r.type === "place") {
+        // Addresses compare unsigned; the witness is the left.
+        if (op === "=" || op === "!=") {
+          const eq = l.at === r.at;
+          return (op === "=" ? eq : !eq) ? l : VOID;
+        }
+        return this.compare(op, l.at, r.at) ? l : VOID;
+      }
+      if (l.type === "place" || r.type === "place") {
+        const other = l.type === "place" ? r : l;
+        if (other.type === "int" || other.type === "char" || other.type === "float") {
+          this.notice(line, "address-number-mix");
+          return CARRIED; // the mix's !_ is carried (R62)
+        }
+        throw new SignNotYetError(line, "an address compared with a non-number (the vessel side is V12)");
+      }
+      if (l.type === "char" && r.type === "char") {
+        // Chars compare by code point; the witness is the left.
+        if (op === "=" || op === "!=") {
+          const eq = l.code === r.code;
+          return (op === "=" ? eq : !eq) ? l : VOID;
+        }
+        return this.compare(op, BigInt(l.code), BigInt(r.code)) ? l : VOID;
+      }
+      if (l.type === "str" && r.type === "str") {
+        const cmp = compareText(l.text, r.text);
+        if (op === "=" || op === "!=") {
+          const eq = cmp === 0;
+          return (op === "=" ? eq : !eq) ? l : VOID;
+        }
+        return this.compare(op, BigInt(cmp), 0n) ? l : VOID;
+      }
+      if (l.type === "float" || r.type === "float") {
+        // Across the number family a comparison is by value;
+        // == stays within the kind (deepEqual, above).
+        const lf = numOf(l);
+        const rf = numOf(r);
+        if (lf === undefined || rf === undefined) {
+          throw new SignNotYetError(line, "a comparison between a float and a non-number (V12)");
+        }
+        const c = lf < rf ? -1 : lf > rf ? 1 : 0;
+        if (op === "=" || op === "!=") {
+          const eq = c === 0;
+          return (op === "=" ? eq : !eq) ? l : VOID;
+        }
+        return (op === "<" ? c < 0 : op === "<=" ? c <= 0 : op === ">" ? c > 0 : c >= 0) ? l : VOID;
+      }
+      if (l.type !== "int" || r.type !== "int") {
+        throw new SignNotYetError(
+          line,
+          op === "=" || op === "!="
+            ? "`=`/`!=` over a sequence (V12; `==`/`!==` compare deeply)"
+            : "an ordering comparison over a sequence has no reading (V6)",
+        );
+      }
+      if (op === "=" || op === "!=") {
+        const eq = l.value === r.value;
+        return (op === "=" ? eq : !eq) ? l : VOID;
+      }
+      return this.compare(op, l.value, r.value) ? l : VOID;
+    }
+
+    if (ARITHMETIC.has(op)) {
+      const l = yield* this.atSite((yield { tree: left, env: env, line: line }), true, line);
+      const r = yield* this.atSite((yield { tree: right, env: env, line: line }), true, line);
+      return this.arithmetic(op, l, r, line);
+    }
+
+    if (BIT_OPS.has(op)) {
+      const l = yield* this.atSite((yield { tree: left, env: env, line: line }), true, line);
+      const r = yield* this.atSite((yield { tree: right, env: env, line: line }), true, line);
+      return this.bitArithmetic(op, l, r, line);
+    }
+
+    if (RANGE_FAMILY.has(op)) {
+      const l = (yield { tree: left, env: env, line: line });
+      const r = (yield { tree: right, env: env, line: line });
+      return this.rangeInfix(op, l, r, line);
+    }
+
+    if (op === "@") {
+      // The mirror of the projection (R26): `k @ x` is `x ' k`.
+      return yield* this.evalGet({ type: "infix", op: "'", opName: "get_prop", left: right, right: left }, env, line);
+    }
+
+    throw new SignNotYetError(line, `operator ${op} (infix # … are V12)`);
+  }
+
+  /** Deep equality for `==` (V6): Ints by value, sequences
+   *  element by element, functions only as the same closure. */
+  private deepEqual(a: Value, b: Value): boolean {
+    if (a.type === "int" && b.type === "int") return a.value === b.value;
+    if (a.type === "place" && b.type === "place") return a.at === b.at; // the width is not part of the value (R62)
+    if (a.type === "pview" && b.type === "pview") {
+      return a.base === b.base && a.width === b.width && a.from === b.from && a.step === b.step && a.count === b.count;
+    }
+    if (a.type === "float" && b.type === "float") return a.value === b.value;
+    if (a.type === "char" && b.type === "char") return a.code === b.code;
+    if (a.type === "str" || b.type === "str") {
+      // A string is a List of chars, so it compares against a
+      // written-out char sequence by the same data.
+      const la = charListOf(a);
+      const lb = charListOf(b);
+      if (la === undefined || lb === undefined) return false;
+      return (
+        la.length === lb.length &&
+        la.every((c, i) => (c as { code: number }).code === (lb[i] as { code: number }).code)
+      );
+    }
+    if (a.type === "seq" && b.type === "seq") {
+      return (
+        a.items.length === b.items.length &&
+        a.items.every((item, i) => this.deepEqual(item, b.items[i] as Value))
+      );
+    }
+    if (a.type === "struct" && b.type === "struct") {
+      // == is the entity's data being the same, nothing else: the
+      // fields in written order, names and values recursively.
+      return (
+        a.fields.length === b.fields.length &&
+        a.fields.every(
+          (f, i) => f[0] === (b.fields[i] as readonly [string, Value])[0] && this.deepEqual(f[1], (b.fields[i] as readonly [string, Value])[1]),
+        )
+      );
+    }
+    if (a.type === "range" && b.type === "range") {
+      return a.start === b.start && a.op === b.op && a.param === b.param && a.end === b.end;
+    }
+    if (a.type === "addr" && b.type === "addr") return a.key === b.key; // tree identity (R62)
+    if (a.type === "fn" && b.type === "fn") {
+      // Functions compare by the identity of their tree (R62),
+      // not by which closure object happens to hold them.
+      return a === b || this.valueKey(a, new Set()) === this.valueKey(b, new Set());
+    }
+    return false;
+  }
+
+  /**
+   * The identity key of a value (R62): for a function, a canonical
+   * reading of its tree — body, bound arguments, and the values
+   * its environment captures. Two functions with the same key are
+   * the same tree. (The full R62 minimization of cycles is
+   * approximated: a cycle back to a function already being read
+   * is written as one placeholder.)
+   */
+  private valueKey(value: Value, seen: Set<object>): string {
+    switch (value.type) {
+      case "int": return `#${value.value}`;
+      case "float": return `float:${printFloat(value.value)}`;
+      case "char": return `\\${value.code}`;
+      case "str": return `\`${value.text}\``;
+      case "void": return "!_";
+      case "seq": return `[${value.items.map((item) => this.valueKey(item, seen)).join(" ")}]`;
+      case "struct": return `[${value.fields.map(([n, v]) => `${n}:${this.valueKey(v, seen)}`).join(" ")}]`;
+      case "range": return printValue(value);
+      case "addr": return `$${this.valueKey(value.target, seen)}`;
+      case "place": return `0x${value.at.toString(16)}`;
+      case "pview": return `pv(${value.base},${value.width},${value.from},${value.step},${value.count})`;
+      case "fn": return this.fnKey(value.fn, seen);
+    }
+  }
+
+  private fnKey(f: FnValue, seen: Set<object>): string {
+    if (seen.has(f)) return "cycle";
+    seen.add(f);
+    switch (f.kind) {
+      case "identity": return "id";
+      case "lambda": {
+        const head = f.rows !== undefined
+          ? f.rows.map(printParamRow).join(" ⏎ ")
+          : f.seats !== undefined
+            ? f.seats.map((s) => (s.type === "name" ? s.name : JSON.stringify(s.elems))).join(" ")
+            : f.pattern !== undefined ? JSON.stringify(f.pattern) : f.params.join(" ");
+        const bound = f.bound.map((v) => this.valueKey(v, seen)).join(" ");
+        return `lambda(${head})[${bound}]${this.envKey(f.env, seen)}{${printBody(f.body)}}`;
+      }
+      case "pointfree":
+        return `pf(${f.op},${f.fixed === undefined ? "" : this.valueKey(f.fixed, seen)},${f.missing},${f.map ? "map" : ""})`;
+      case "fold": return `fold(${f.op})`;
+      case "rangeFn":
+        return `rf(${f.op},${f.left === undefined ? "" : this.valueKey(f.left, seen)},${f.right === undefined ? "" : this.valueKey(f.right, seen)},${f.map ? "map" : ""})`;
+      case "compose": return `comp(${f.stages.map((s) => this.valueKey(s, seen)).join(" ")})`;
+    }
+  }
+
+  private envKey(env: Env | undefined, seen: Set<object>): string {
+    const levels: string[] = [];
+    for (let e = env; e !== undefined; e = e.parent) {
+      const entries = [...e.vars.entries()]
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+        .map(([name, v]) => `${name}=${this.valueKey(v, seen)}`);
+      levels.push(entries.join(" "));
+    }
+    return `<${levels.join("<")}>`;
+  }
+
+  private compare(op: string, a: bigint, b: bigint): boolean {
+    switch (op) {
+      case "<": return a < b;
+      case "<=": return a <= b;
+      case ">": return a > b;
+      case ">=": return a >= b;
+      default: return false;
+    }
+  }
+
+  /**
+   * Address arithmetic (R62, R98). Addresses are unsigned
+   * 64-bit words: address ± address and the bit operations
+   * stay addresses; an address times a count (on its right)
+   * and `<< k` (which is × 2^k) stay addresses; address /
+   * address is an Int quotient and address % address an
+   * address. The forms with no arrow in the address domain
+   * (address × address, shifts by an address, powers, and
+   * the number-first or otherwise mixed forms) answer !_ —
+   * carried, keeping the address domain — with the
+   * address-without-arrow / address-number-mix notice. A !_
+   * arriving on either side is absorbed the same way.
+   */
+  private placeArithmetic(op: string, l: Value, r: Value, line: number): Value {
+    if (l.type === "void" || r.type === "void") return CARRIED; // absorbed (R62)
+    if (l.type === "fn" || r.type === "fn") {
+      this.notice(line, "level-mismatch");
+      return CARRIED;
+    }
+    const lp = l.type === "place" ? l : undefined;
+    const rp = r.type === "place" ? r : undefined;
+    if (lp !== undefined && rp !== undefined) {
+      switch (op) {
+        case "+": return this.placeResult(lp.at + rp.at, lp.width, line);
+        case "-": return this.placeResult(lp.at - rp.at, lp.width, line);
+        case "*": this.notice(line, "address-without-arrow"); return CARRIED;
+        case "/": {
+          if (rp.at === 0n) { this.notice(line, "zero-division"); return CARRIED; }
+          if (lp.at % rp.at !== 0n) { this.notice(line, "no-operation"); return CARRIED; }
+          const q = lp.at / rp.at;
+          if (q > INT_MAX) { this.notice(line, "int-overflow"); return CARRIED; }
+          return { type: "int", value: q };
+        }
+        case "%":
+          if (rp.at === 0n) { this.notice(line, "zero-division"); return CARRIED; }
+          return { type: "place", at: lp.at % rp.at, width: lp.width };
+        case "^": this.notice(line, "address-without-arrow"); return CARRIED;
+        case "&&": return { type: "place", at: lp.at & rp.at, width: lp.width };
+        case "||": return { type: "place", at: lp.at | rp.at, width: lp.width };
+        case ";;": return { type: "place", at: lp.at ^ rp.at, width: lp.width };
+        case "<<": case ">>": this.notice(line, "address-without-arrow"); return CARRIED;
+      }
+    }
+    const num = (v: Value): bigint | undefined =>
+      v.type === "int" ? v.value : v.type === "char" ? BigInt(v.code) : undefined;
+    const ln = lp === undefined ? num(l) : undefined;
+    const rn = rp === undefined ? num(r) : undefined;
+    if (lp !== undefined && rn !== undefined) {
+      if (op === "*") return this.placeResult(lp.at * rn, lp.width, line);
+      if (op === "<<") {
+        if (rn < 0n || rn >= 64n) { this.notice(line, "no-operation"); return CARRIED; }
+        return this.placeResult(lp.at * (1n << rn), lp.width, line);
+      }
+      if (op === "^") { this.notice(line, "address-without-arrow"); return CARRIED; }
+      this.notice(line, "address-number-mix");
+      return CARRIED;
+    }
+    if (rp !== undefined && ln !== undefined) {
+      this.notice(line, "address-number-mix"); // the number-first forms are the mix; write address * count
+      return CARRIED;
+    }
+    throw new SignNotYetError(line, `operator ${op} over an address and a non-number (the vessel side is V12)`);
+  }
+
+  private placeResult(at: bigint, width: number, line: number): Value {
+    if (at < 0n) { this.notice(line, "no-operation"); return CARRIED; }
+    if (at > ADDR_MAX) { this.notice(line, "int-overflow"); return CARRIED; }
+    return { type: "place", at, width };
+  }
+
+  private arithmetic(op: string, l: Value, r: Value, line: number): Value {
+    if (l.type === "place" || r.type === "place") return this.placeArithmetic(op, l, r, line);
+    if (l.type === "addr" || r.type === "addr") {
+      // A value operator on a function's address has no
+      // arrow: !_ , carried (R62).
+      this.notice(line, "level-mismatch");
+      return CARRIED;
+    }
+    if (isCarried(l) || isCarried(r)) return CARRIED; // a carried !_ is carried onward (R62)
+    if (l.type === "void") return r.type === "fn" ? VOID : r; // !_ is the unit on both sides (V5)
+    if (r.type === "void") return l.type === "fn" ? VOID : l;
+    if (l.type === "float" || r.type === "float") {
+      // A float on either side lifts the operation to Float;
+      // Ints and chars join by value. The failures keep the
+      // Int attitude: no silent infinities or NaNs — the
+      // operation has no solution, with a notice.
+      const fa = numOf(l);
+      const fb = numOf(r);
+      if (fa === undefined || fb === undefined) {
+        throw new SignNotYetError(line, "arithmetic over a sequence or function (computation over a sequence is by folds and maps, R31)");
+      }
+      let n: number;
+      switch (op) {
+        case "+": n = fa + fb; break;
+        case "-": n = fa - fb; break;
+        case "*": n = fa * fb; break;
+        case "/":
+          if (fb === 0) { this.notice(line, "zero-division"); return VOID; }
+          n = fa / fb;
+          break;
+        case "%":
+          if (fb === 0) { this.notice(line, "zero-division"); return VOID; }
+          n = fa % fb;
+          break;
+        case "^": n = Math.pow(fa, fb); break;
+        default: throw new SignNotYetError(line, `arithmetic ${op}`);
+      }
+      if (Number.isNaN(n)) { this.notice(line, "no-operation"); return VOID; }
+      if (!Number.isFinite(n)) { this.notice(line, "int-overflow"); return VOID; }
+      return { type: "float", value: n };
+    }
+    // Numbers and chars share one arithmetic family (§0.4): a char
+    // computes by its code point.
+    const a = l.type === "int" ? l.value : l.type === "char" ? BigInt(l.code) : undefined;
+    const b = r.type === "int" ? r.value : r.type === "char" ? BigInt(r.code) : undefined;
+    if (a === undefined || b === undefined) {
+      throw new SignNotYetError(line, "arithmetic over a sequence or function (computation over a sequence is by folds and maps, R31)");
+    }
+    let n: bigint;
+    switch (op) {
+      case "+": n = a + b; break;
+      case "-": n = a - b; break;
+      case "*": n = a * b; break;
+      case "/":
+        if (b === 0n) { this.notice(line, "zero-division"); return VOID; }
+        n = a / b; // bigint division truncates toward zero
+        break;
+      case "%":
+        if (b === 0n) { this.notice(line, "zero-division"); return VOID; }
+        n = a % b;
+        break;
+      case "^":
+        if (b < 0n) { this.notice(line, "no-operation"); return VOID; }
+        n = a ** b;
+        break;
+      default:
+        throw new SignNotYetError(line, `arithmetic ${op}`);
+    }
+    // Shifting one char by a number (+ or -) gives a char; every
+    // other combination gives a number.
+    if ((l.type === "char") !== (r.type === "char") && (op === "+" || op === "-")) {
+      if (n >= 0n && n <= 0x10ffffn && !(n >= 0xd800n && n <= 0xdfffn)) {
+        return { type: "char", code: Number(n) };
+      }
+      this.notice(line, "int-overflow");
+      return VOID;
+    }
+    return this.int(line, n);
+  }
+
+  /**
+   * Bit operations (the doubled and shift spellings): over Int
+   * and chars (by code point), in the 64-bit width. `!_` is the
+   * unit, as in arithmetic. A shift by less than 0 or by the
+   * width or more has no operation.
+   */
+  private bitArithmetic(op: string, l: Value, r: Value, line: number): Value {
+    if (l.type === "place" || r.type === "place") return this.placeArithmetic(op, l, r, line);
+    if (l.type === "addr" || r.type === "addr") {
+      this.notice(line, "level-mismatch");
+      return CARRIED;
+    }
+    if (isCarried(l) || isCarried(r)) return CARRIED;
+    if (l.type === "void") return r.type === "fn" ? VOID : r;
+    if (r.type === "void") return l.type === "fn" ? VOID : l;
+    const a = l.type === "int" ? l.value : l.type === "char" ? BigInt(l.code) : undefined;
+    const b = r.type === "int" ? r.value : r.type === "char" ? BigInt(r.code) : undefined;
+    if (a === undefined || b === undefined) {
+      throw new SignNotYetError(line, "bit operations are over Int and chars (a float has no bits here)");
+    }
+    let n: bigint;
+    switch (op) {
+      case "&&": n = a & b; break;
+      case "||": n = a | b; break;
+      case ";;": n = a ^ b; break;
+      case "<<":
+      case ">>":
+        if (b < 0n || b >= 64n) { this.notice(line, "no-operation"); return VOID; }
+        n = op === "<<" ? a << b : a >> b;
+        break;
+      default:
+        throw new SignNotYetError(line, `bit operator ${op}`);
+    }
+    return this.int(line, n);
+  }
+
+  /** Arithmetic and bit operations behind one dispatch, for
+   *  folds and point-free forms, which fold per symbol (R31). */
+  private numericOp(op: string, l: Value, r: Value, line: number): Value {
+    return BIT_OPS.has(op) ? this.bitArithmetic(op, l, r, line) : this.arithmetic(op, l, r, line);
+  }
+
+  private *applyValue(fn: Value, arg: Value, line: number): EvalGen {
+    if (fn.type !== "fn") throw new SignNotYetError(line, "applying a non-function");
+    const f = fn.fn;
+    switch (f.kind) {
+      case "identity":
+        return arg;
+      case "compose": {
+        let current = arg;
+        for (const stage of f.stages) {
+          if (current.type === "void") return VOID;
+          current = yield* this.applyValue(stage, current, line);
+        }
+        return current;
+      }
+      case "fold": {
+        const items = arg.type === "seq" ? arg.items : arg.type === "str" ? charsOf(arg.text) : arg.type === "pview" ? pviewItems(arg) : [arg];
+        if (COMPARISONS.has(f.op)) return this.foldCompare(f.op, items, line);
+        let acc: Value = VOID;
+        let started = false;
+        for (const item of items) {
+          if (!started) { acc = item; started = true; }
+          else acc = this.numericOp(f.op, acc, item, line);
+        }
+        return started ? acc : VOID;
+      }
+      case "rangeFn": {
+        if (f.map) {
+          const items = arg.type === "seq" ? arg.items : arg.type === "str" ? charsOf(arg.text) : arg.type === "pview" ? pviewItems(arg) : [arg];
+          const mapped: Value[] = [];
+          for (const item of items) {
+            const single: Value = { type: "fn", fn: { ...f, map: false } };
+            const v = yield* this.applyValue(single, item, line);
+            if (v.type !== "void") mapped.push(v);
+          }
+          if (mapped.length === 0) return VOID;
+          if (mapped.length === 1) return mapped[0] as Value;
+          return { type: "seq", items: mapped };
+        }
+        let left = f.left;
+        let right = f.right;
+        const surplus: Value[] = [];
+        const feed = (v: Value): void => {
+          if (left === undefined) left = v;
+          else if (right === undefined) right = v;
+          else surplus.push(v);
+        };
+        // A sequence argument feeds both mouths at once (R35).
+        if (arg.type === "seq" && left === undefined && right === undefined) arg.items.forEach(feed);
+        else feed(arg);
+        if (left === undefined || right === undefined) {
+          return { type: "fn", fn: { ...f, left, right } };
+        }
+        const result = this.rangeInfix(f.op, left, right, line);
+        if (surplus.length === 0) return result;
+        const items = [result, ...surplus].filter((v) => v.type !== "void");
+        if (items.length === 0) return VOID;
+        if (items.length === 1) return items[0] as Value;
+        return { type: "seq", items };
+      }
+      case "pointfree": {
+        if (f.map) {
+          const items = arg.type === "seq" ? arg.items : arg.type === "str" ? charsOf(arg.text) : arg.type === "pview" ? pviewItems(arg) : [arg];
+          const mapped: Value[] = [];
+          for (const item of items) {
+            const single: Value = { type: "fn", fn: { ...f, map: false } };
+            const v = yield* this.applyValue(single, item, line);
+            if (v.type !== "void") mapped.push(v);
+          }
+          if (mapped.length === 0) return VOID;
+          if (mapped.length === 1) return mapped[0] as Value;
+          return { type: "seq", items: mapped };
+        }
+        if (f.fixed === undefined) {
+          // A bare [!=] / [!==]: the first argument fills the left.
+          return { type: "fn", fn: { ...f, fixed: arg, missing: "right" } };
+        }
+        if (ARITHMETIC.has(f.op) || BIT_OPS.has(f.op)) {
+          return f.missing === "left"
+            ? this.numericOp(f.op, arg, f.fixed, line)
+            : this.numericOp(f.op, f.fixed, arg, line);
+        }
+        // One-sided comparison point-free: a predicate (V6 by one step).
+        const l = f.missing === "left" ? arg : f.fixed;
+        const r = f.missing === "left" ? f.fixed : arg;
+        if (l.type === "void" || r.type === "void") return VOID;
+        if (f.op === "==") return this.deepEqual(l, r) ? l : VOID;
+        if (f.op === "!==") return this.deepEqual(l, r) ? VOID : l;
+        if (l.type !== "int" || r.type !== "int") throw new SignNotYetError(line, "point-free comparison over non-Int");
+        if (f.op === "=") return l.value === r.value ? l : VOID;
+        if (f.op === "!=") return l.value !== r.value ? l : VOID;
+        return this.compare(f.op, l.value, r.value) ? l : VOID;
+      }
+      case "lambda": {
+        if (f.rows !== undefined || f.seats !== undefined) return yield* this.applyRows(f, arg, line);
+        if (f.pattern !== undefined) return yield* this.applyPattern(f, arg, line);
+        const bound = [...f.bound, arg];
+        const remaining = f.params.length - bound.length;
+        // A sequence argument feeds several mouths at once (R35).
+        if (arg.type === "seq" && f.bound.length === 0 && f.params.length > 1) {
+          return yield* this.applyLambdaSeq(f, arg.items, line);
+        }
+        if (remaining > 0) {
+          return { type: "fn", fn: { ...f, bound } };
+        }
+        const vars = new Map<string, Value>();
+        f.params.forEach((param, i) => vars.set(param, bound[i] as Value));
+        const callEnv: Env = { vars, parent: f.env };
+        return yield* this.runBody(f.body, callEnv, line);
+      }
+    }
+  }
+
+  /**
+   * The items one argument contributes to a rows/seats
+   * function's bound row. A sequence spreads over the open
+   * rows (R35) — except at a bracket seat: a sequence handed
+   * to a bracket is lifted into it whole, and the bracket's
+   * pattern takes it apart (the ~ reading). It never spreads
+   * past a bracket seat.
+   */
+  private rowItems(boundCount: number, rows: readonly ParamRow[], arg: Value): Value[] {
+    if (arg.type !== "seq" || rows.length - boundCount <= 1) return [arg];
+    if (rows[boundCount]?.type === "bracket") return [arg];
+    return [...arg.items];
+  }
+
+  /**
+   * A parameter-block function (R107) takes one thing per row:
+   * a name row binds it, a bracket row projects into it. A
+   * sequence argument spreads over the rows while more than one
+   * row is open; surplus stacks behind the result (R35). At a
+   * bracket row the sequence is lifted in whole instead.
+   */
+  private *applyRows(
+    f: Extract<FnValue, { kind: "lambda" }>,
+    arg: Value,
+    line: number,
+  ): EvalGen {
+    const rows = (f.rows ?? f.seats) as readonly ParamRow[];
+    const items = this.rowItems(f.bound.length, rows, arg);
+    const bound = [...f.bound, ...items];
+    if (bound.length < rows.length) {
+      return { type: "fn", fn: { ...f, bound } };
+    }
+    const taken = bound.slice(0, rows.length);
+    const surplus = bound.slice(rows.length);
+    const result = yield* this.evalRowsBody(f, taken, line);
+    if (surplus.length === 0) return result;
+    const out = [result, ...surplus].filter((v) => v.type !== "void");
+    if (out.length === 0) return VOID;
+    return out.length === 1 ? (out[0] as Value) : { type: "seq", items: out };
+  }
+
+  /** Bind one received thing to one parameter row. */
+  private bindRow(row: ParamRow, item: Value, vars: Map<string, Value>): void {
+    if (row.type === "name") {
+      vars.set(row.name, item);
+      return;
+    }
+    if (item.type === "struct") {
+      this.projectStructPattern(row.elems, item.fields, vars);
+      return;
+    }
+    const items = item.type === "seq" ? item.items : item.type === "str" ? charsOf(item.text) : [item];
+    this.projectPattern(row.elems, items, vars);
+  }
+
+  private *evalRowsBody(
+    f: Extract<FnValue, { kind: "lambda" }>,
+    taken: readonly Value[],
+    line: number,
+  ): EvalGen {
+    const rows = (f.rows ?? f.seats) as readonly ParamRow[];
+    const vars = new Map<string, Value>();
+    rows.forEach((row, i) => this.bindRow(row, taken[i] as Value, vars));
+    const callEnv: Env = { vars, parent: f.env };
+    return yield* this.runBody(f.body, callEnv, line);
+  }
+
+  /**
+   * At a return site, a partial application whose only open
+   * mouths carry defaults is filled with the defaults and the
+   * body runs (R107); the reader does not paste defaults at
+   * call sites (P3). Any other leftover function becomes !_.
+   */
+  private *fillDefaults(value: Value, line: number): EvalGen<Value | undefined> {
+    if (value.type !== "fn") return undefined;
+    const f = value.fn;
+    if (f.kind !== "lambda" || f.rows === undefined) return undefined;
+    if (f.bound.length >= f.rows.length) return undefined;
+    const unfilled = f.rows.slice(f.bound.length);
+    if (!unfilled.every((r) => r.type === "name" && r.default !== undefined)) return undefined;
+    const taken = [...f.bound];
+    const vars = new Map<string, Value>();
+    f.rows.slice(0, f.bound.length).forEach((row, i) => this.bindRow(row, taken[i] as Value, vars));
+    for (const row of unfilled) {
+      const nameRow = row as Extract<ParamRow, { type: "name" }>;
+      const env: Env = { vars, parent: f.env };
+      const dv = (yield { tree: nameRow.default as Tree, env: env, line: line });
+      vars.set(nameRow.name, dv);
+      taken.push(dv);
+    }
+    return yield* this.evalRowsBody(f, taken, line);
+  }
+
+  /**
+   * A bracket function receives one thing in its one seat and takes
+   * it apart by its pattern (R64): names project from the front and
+   * a missing name is !_ (R91), a spread name takes the rest as one
+   * List, and a nested bracket projects into a nested vessel.
+   */
+  private *applyPattern(
+    f: Extract<FnValue, { kind: "lambda" }>,
+    arg: Value,
+    line: number,
+  ): EvalGen {
+    const vars = new Map<string, Value>();
+    if (arg.type === "struct") {
+      // A structure is received by name, never by position (§3.5):
+      // a pattern name binds the field of that name, or !_.
+      this.projectStructPattern(f.pattern as readonly PatternElem[], arg.fields, vars);
+    } else {
+      const items = arg.type === "seq" ? arg.items : arg.type === "str" ? charsOf(arg.text) : arg.type === "pview" ? pviewItems(arg) : [arg];
+      this.projectPattern(f.pattern as readonly PatternElem[], items, vars);
+    }
+    const callEnv: Env = { vars, parent: f.env };
+    return yield* this.runBody(f.body, callEnv, line);
+  }
+
+  private projectPattern(
+    elems: readonly PatternElem[],
+    items: readonly Value[],
+    vars: Map<string, Value>,
+  ): void {
+    elems.forEach((elem, i) => {
+      switch (elem.type) {
+        case "name":
+          vars.set(elem.name, items[i] ?? VOID);
+          break;
+        case "spread": {
+          const rest = items.slice(i);
+          vars.set(
+            elem.name,
+            rest.length === 0 ? VOID : rest.length === 1 ? (rest[0] as Value) : { type: "seq", items: rest },
+          );
+          break;
+        }
+        case "bracket": {
+          const item = items[i];
+          const sub =
+            item === undefined ? [] : item.type === "seq" ? item.items : [item];
+          this.projectPattern(elem.elems, sub, vars);
+          break;
+        }
+      }
+    });
+  }
+
+  private projectStructPattern(
+    elems: readonly PatternElem[],
+    fields: readonly (readonly [string, Value])[],
+    vars: Map<string, Value>,
+  ): void {
+    const used = new Set<string>();
+    for (const elem of elems) {
+      if (elem.type === "name") {
+        used.add(elem.name);
+        vars.set(elem.name, fields.find(([k]) => k === elem.name)?.[1] ?? VOID);
+      } else if (elem.type === "spread") {
+        const rest = fields.filter(([k]) => !used.has(k));
+        vars.set(elem.name, rest.length === 0 ? VOID : { type: "struct", fields: rest });
+      } else {
+        // A nested bracket matches by position, and a structure is
+        // not received by position: its names are all !_.
+        this.projectStructPattern(elem.elems, [], vars);
+      }
+    }
+  }
+
+  private *applyLambdaSeq(
+    f: Extract<FnValue, { kind: "lambda" }>,
+    items: readonly Value[],
+    line: number,
+  ): EvalGen {
+    const vars = new Map<string, Value>();
+    const taken = items.slice(0, f.params.length);
+    f.params.forEach((param, i) => {
+      const v = taken[i];
+      if (v !== undefined) vars.set(param, v);
+    });
+    if (taken.length < f.params.length) {
+      // Some mouths are still open: a partial function over a shim env
+      // that already holds the taken parameters.
+      return {
+        type: "fn",
+        fn: {
+          kind: "lambda",
+          params: f.params.slice(taken.length),
+          body: f.body,
+          env: { vars, parent: f.env },
+          bound: [],
+        },
+      };
+    }
+    const result = yield* this.runBody(f.body, { vars, parent: f.env }, line);
+    const rest = items.slice(f.params.length);
+    if (rest.length === 0) return result;
+    // Surplus arguments stack behind the answer (R35).
+    const stacked: Value[] = [];
+    if (result.type === "seq") stacked.push(...result.items);
+    else if (result.type !== "void") stacked.push(result);
+    stacked.push(...rest);
+    if (stacked.length === 0) return VOID;
+    if (stacked.length === 1) return stacked[0] as Value;
+    return { type: "seq", items: stacked };
+  }
+
+  /** Run one file: rows in order, definitions once (V9). */
+  run(source: string, header?: ReadonlyMap<string, HeaderSig>, imports?: ReadonlyMap<string, string>): EvaluateResult {
+    const { rows } = readProgram(source, header, { ...(imports !== undefined ? { imports } : {}) });
+    for (const row of rows) {
+      if (row.type === "define") {
+        this.defs.set(row.name, { tree: row.tree, line: row.line, state: "pending", value: VOID });
+      }
+    }
+    const values: LineValue[] = [];
+    for (const row of rows) {
+      this.work = 0; // the amount is counted per running line (V10, V9's separate lines)
+      try {
+        if (row.type === "define") {
+          const cell = this.defs.get(row.name) as DefCell;
+          const value = this.drive(this.evalDefinition(cell));
+          values.push({ line: row.line, text: row.text, value });
+        } else {
+          const value = this.drive(this.evalLine(row.tree, row.line));
+          values.push({ line: row.line, text: row.text, value });
+        }
+      } catch (error) {
+        if (error instanceof SignNotYetError) {
+          values.push({ line: row.line, text: row.text, notYet: error.message });
+        } else if (error instanceof ResourceDepthError) {
+          this.notice(row.line, "resource-depth");
+          values.push({ line: row.line, text: row.text, value: VOID });
+        } else if (error instanceof ResourceWorkError) {
+          this.notice(row.line, "resource-work");
+          values.push({ line: row.line, text: row.text, value: VOID });
+        } else if (error instanceof RangeError) {
+          // The value stage rides its own stack now, so an
+          // engine RangeError can only arrive from the
+          // reader's source-shape recursion or from
+          // printing a deep value; either way it is the
+          // depth cutoff arriving by another road — the
+          // line's answer is !_ , never a wrong value
+          // (V10's soundness).
+          this.notice(row.line, "resource-depth");
+          values.push({ line: row.line, text: row.text, value: VOID });
+        } else {
+          throw error;
+        }
+      }
+    }
+    return { values, notices: this.notices };
+  }
+}
+
+/**
+ * Evaluate a whole source text with the value stage.
+ * The limits are V10's implementation values: nesting depth
+ * 10,000 and 20,000,000 units of work per running line,
+ * both changeable (tests shrink them).
+ */
+export function evaluateProgram(source: string, options?: { nestLimit?: number; workLimit?: number; header?: ReadonlyMap<string, HeaderSig>; imports?: ReadonlyMap<string, string> }): EvaluateResult {
+  return new Evaluator(options?.nestLimit ?? 10000, options?.workLimit ?? 20000000).run(source, options?.header, options?.imports);
+}
