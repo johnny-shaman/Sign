@@ -230,7 +230,7 @@
  *    user's ruling, 2026-12-01); a write whose
  *    place or value is `!_` does not happen and
  *    answers `!_`. An address outside the module's
- *    one page of memory traps, as a write to an
+ *    memory traps, as a write to an
  *    unmapped address faults on hardware. Address
  *    parameters wait (a parameter's width is the
  *    caller's, and does not travel).
@@ -250,7 +250,8 @@
  * The module is encoded directly, with no assembler
  * dependency: a type section (one type per arity,
  * `(i64^k) -> (i64, i32)`), a function section, a
- * function table, a one-page memory (the static
+ * function table, a memory (one page, or as many
+ * pages as the statics need: the static
  * function objects, the input cells, the heap, the
  * delay stack, the dynamic-force scratch), three
  * globals (the heap
@@ -4211,10 +4212,6 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
     list.push(index.get(n) as number);
     defaultedIndices.set(k, list);
   }
-  // Dynamic-force scratch at the top of the page: the
-  // added arguments, then the dispatch's chosen values.
-  const scratch = 65536 - 8 * (2 * maxArity + 4);
-  const scratch2 = scratch + 8 * maxArity;
   // The input cells sit between the static function
   // objects and the heap, one per input in header
   // order. A host writes each input's value — or, for
@@ -4241,6 +4238,21 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
       (name, j) => [name, staticBytes + 8 * inputSigs.length + 24 * j] as const,
     ),
   );
+  const heapStart = staticBytes + 8 * inputSigs.length + 24 * memoNames.length;
+  // The memory holds the statics, the cells, the heap,
+  // the delay stack and the scratch, in that order from
+  // the bottom. Ordinary programs fit in one page and
+  // keep the one-page layout exactly; a program whose
+  // statics outgrow a page (the self-hosted compiler is
+  // one) gets as many whole pages as its statics, cells
+  // and scratch need, so the data segment fits and the
+  // scratch stays above the heap's start.
+  const scratchSize = 8 * (2 * maxArity + 4);
+  const memTop = Math.max(65536, Math.ceil((heapStart + scratchSize) / 65536) * 65536);
+  // Dynamic-force scratch at the top of the memory: the
+  // added arguments, then the dispatch's chosen values.
+  const scratch = memTop - scratchSize;
+  const scratch2 = scratch + 8 * maxArity;
 
   // One type per arity: (i64^k) -> (i64, i32); type k
   // is arity k. Then one pair type per defaulted
@@ -4280,7 +4292,7 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
     vec([...fnNames.map(typeIdxOf), ...fnNames.map(typeIdxOf)]),
   );
   const table = section(4, vec([[0x70, 0x00, ...uleb(fnNames.length)]])); // funcref table
-  const memory = section(5, vec([[0x00, 0x01]])); // one page: statics, heap, delay stack, scratch
+  const memory = section(5, vec([[0x00, ...uleb(memTop / 65536)]])); // statics, cells, heap, delay stack, scratch
   // The static function objects fill the bottom of
   // memory: one record per function and addressed
   // flag, 32 bytes each, written once by the data
@@ -4292,7 +4304,7 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
   const globals = section(
     6,
     vec([
-      [0x7f, 0x01, 0x41, ...sleb(BigInt(staticBytes + 8 * inputSigs.length + 24 * memoNames.length)), 0x0b], // $heap: mutable i32 (starts above the input and shared-value cells)
+      [0x7f, 0x01, 0x41, ...sleb(BigInt(heapStart)), 0x0b], // $heap: mutable i32 (starts above the input and shared-value cells)
       [0x7f, 0x01, 0x41, ...sleb(BigInt(scratch)), 0x0b], // $dsp: mutable i32, the delay stack pointer (starts under the scratch)
       [0x7f, 0x01, 0x41, 0x00, 0x0b], // $depth: mutable i32, the call depth
       [0x7f, 0x01, 0x41, 0x00, 0x0b], // $memoDirty: mutable i32, a shared value was stored from inside the current call

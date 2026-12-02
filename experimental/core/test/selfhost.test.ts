@@ -23,18 +23,25 @@ const compilerSource = readFileSync(
   "utf8",
 );
 
-/** Compile compiler.sn once with the TS compiler. Its one
- *  input is `src`, the source text of the program to
- *  compile, handed in as a sequence of characters: the
- *  header states that shape (the generator leaves an
- *  input's shape open, so the .st line is written here,
- *  the way a beside-the-source .st would state it). */
+/** Compile compiler.sn once with the TS compiler. Its
+ *  inputs are `src`, the source text of the program to
+ *  compile, and `pkgs`, the package bundle the program's
+ *  imports resolve against (one flat sequence of
+ *  [name length, name codes…, source length, source
+ *  codes…] per package; an empty sequence is no
+ *  packages), both handed in as sequences of characters:
+ *  the header states those shapes (the generator leaves
+ *  an input's shape open, so the .st lines are written
+ *  here, the way a beside-the-source .st would state
+ *  them). */
 let compilerModule: object | undefined;
 let srcCell = 0;
-function compileTheCompiler(): { module: object; srcCell: number } {
-  if (compilerModule !== undefined) return { module: compilerModule, srcCell };
+let pkgsCell = 0;
+function compileTheCompiler(): { module: object; srcCell: number; pkgsCell: number } {
+  if (compilerModule !== undefined) return { module: compilerModule, srcCell, pkgsCell };
   const { header } = deriveHeader(compilerSource);
   header.set("src", { fn: false, input: { kind: "seq", elem: "int" } });
+  header.set("pkgs", { fn: false, input: { kind: "seq", elem: "int" } });
   const result = compileProgram(compilerSource, header);
   assert.ok(
     result.compiled.includes("bytes"),
@@ -45,8 +52,24 @@ function compileTheCompiler(): { module: object; srcCell: number } {
   const src = result.inputs.find((i) => i.name === "src");
   assert.ok(src !== undefined, "compiler.sn has no src input");
   srcCell = src.cell;
+  const pkgs = result.inputs.find((i) => i.name === "pkgs");
+  assert.ok(pkgs !== undefined, "compiler.sn has no pkgs input");
+  pkgsCell = pkgs.cell;
   compilerModule = new WebAssembly.Module(result.wasm);
-  return { module: compilerModule, srcCell };
+  return { module: compilerModule, srcCell, pkgsCell };
+}
+
+/** Encode a package bundle the way compiler.sn's pkgs
+ *  input states it: per package, the name's length and
+ *  character codes, then the source's length and codes. */
+function encodeBundle(bundle: ReadonlyMap<string, string>): number[] {
+  const codes: number[] = [];
+  for (const [name, source] of bundle) {
+    const nameCodes = [...name].map((c) => c.codePointAt(0) as number);
+    const sourceCodes = [...source].map((c) => c.codePointAt(0) as number);
+    codes.push(nameCodes.length, ...nameCodes, sourceCodes.length, ...sourceCodes);
+  }
+  return codes;
 }
 
 /** Run the Sign-written compiler over a program text:
@@ -59,8 +82,11 @@ function compileTheCompiler(): { module: object; srcCell: number } {
  *  sits clear of its reach), call its `bytes` export,
  *  and read the emitted byte sequence back out of its
  *  memory. */
-function runSignCompiler(programText: string): Uint8Array {
-  const { module, srcCell: cell } = compileTheCompiler();
+function runSignCompiler(
+  programText: string,
+  bundle?: ReadonlyMap<string, string>,
+): Uint8Array {
+  const { module, srcCell: cell, pkgsCell } = compileTheCompiler();
   const instance = new WebAssembly.Instance(module, {});
   const memory = (instance.exports as { memory: WebAssemblyMemory }).memory;
   memory.grow(16384);
@@ -70,6 +96,11 @@ function runSignCompiler(programText: string): Uint8Array {
   mem.setBigInt64(recAddr, BigInt(codes.length), true);
   codes.forEach((code, i) => mem.setBigInt64(recAddr + 8 * (i + 1), BigInt(code), true));
   mem.setBigInt64(cell, BigInt(recAddr), true);
+  const bundleAddr = 16384 * 65536 - 2_000_000;
+  const bundleCodes = encodeBundle(bundle ?? new Map());
+  mem.setBigInt64(bundleAddr, BigInt(bundleCodes.length), true);
+  bundleCodes.forEach((code, i) => mem.setBigInt64(bundleAddr + 8 * (i + 1), BigInt(code), true));
+  mem.setBigInt64(pkgsCell, BigInt(bundleAddr), true);
   const bytesFn = (instance.exports as Record<string, PairExported>)["bytes"];
   assert.ok(bytesFn !== undefined, "no bytes export");
   const [addr, present] = bytesFn();
@@ -101,15 +132,18 @@ function checkProgram(
   file: string,
   samples: Readonly<Record<string, readonly bigint[]>>,
   expected: Readonly<Record<string, bigint>>,
+  imports?: ReadonlyMap<string, string>,
 ): void {
   const programText = readFileSync(new URL(`../../selfhost/spec/${file}`, import.meta.url), "utf8");
-  const emitted = runSignCompiler(programText);
+  const emitted = runSignCompiler(programText, imports);
   const emittedInst = new WebAssembly.Instance(new WebAssembly.Module(emitted), {});
   const emittedMemory = (emittedInst.exports as { memory?: WebAssemblyMemory }).memory;
   assert.ok(emittedMemory !== undefined, "emitted module has no memory export");
   emittedMemory.grow(64);
   const emittedExports = emittedInst.exports as Record<string, PairExported>;
-  const ts = compileProgram(programText);
+  const ts = compileProgram(programText, undefined, {
+    ...(imports !== undefined ? { imports } : {}),
+  });
   const tsInst = new WebAssembly.Instance(new WebAssembly.Module(ts.wasm), {});
   const tsExports = tsInst.exports as Record<string, PairExported>;
   for (const [name, want] of Object.entries(expected)) {
@@ -162,6 +196,17 @@ test("self-hosting stage 3: prog5 (constructs, products, & |, branch fall-throug
   );
 });
 
+test("self-hosting stage 3: prog6 (packages — spread with @~, a pull and a hold through @)", () => {
+  const foo = readFileSync(new URL("../../selfhost/spec/prog6-foo.sn", import.meta.url), "utf8");
+  const imports = new Map([["Foo", foo]]);
+  checkProgram(
+    "prog6.sn",
+    { foo: [41n] },
+    { foo: 42n, answer: 42n, r1: 42n, r2: 42n, r3: 101n, r4: 42n },
+    imports,
+  );
+});
+
 test("self-hosting stage 2: a program with no definitions compiles to the bare module header", () => {
   // The text handed in is a lone newline: a truly empty
   // text cannot be handed in at all — an empty sequence
@@ -181,21 +226,33 @@ test("self-hosting stage 2: a program with no definitions compiles to the bare m
  *  address of the cell the caller must write the input
  *  record's address into (the TS compiler reports it in
  *  its inputs; the Sign-written compiler's convention is
- *  8 + 8k for the k-th input, and src is its only one). */
+ *  8 + 8k for the k-th input: src at 8, pkgs at 16 — the
+ *  pkgs cell is left 0 when no bundle is given, and
+ *  address 0 reads as an empty sequence). */
 function runBytesBig(
   module: object,
   cell: number,
   programText: string,
+  bundle?: ReadonlyMap<string, string>,
 ): Uint8Array {
   const instance = new WebAssembly.Instance(module, {});
   const memory = (instance.exports as { memory: WebAssemblyMemory }).memory;
-  memory.grow(65535);
+  memory.grow(65536 - memory.buffer.byteLength / 65536);
   const mem = new DataView(memory.buffer);
   const recAddr = memory.buffer.byteLength - 1_000_000;
   const codes = [...programText].map((c) => c.codePointAt(0) as number);
   mem.setBigInt64(recAddr, BigInt(codes.length), true);
   codes.forEach((code, i) => mem.setBigInt64(recAddr + 8 * (i + 1), BigInt(code), true));
   mem.setBigInt64(cell, BigInt(recAddr), true);
+  if (bundle !== undefined) {
+    // A Sign-written compiler's inputs sit at 8 + 8k:
+    // src is input 0 (cell 8), pkgs input 1 (cell 16).
+    const bundleAddr = memory.buffer.byteLength - 2_000_000;
+    const bundleCodes = encodeBundle(bundle);
+    mem.setBigInt64(bundleAddr, BigInt(bundleCodes.length), true);
+    bundleCodes.forEach((code, i) => mem.setBigInt64(bundleAddr + 8 * (i + 1), BigInt(code), true));
+    mem.setBigInt64(16, BigInt(bundleAddr), true);
+  }
   const bytesFn = (instance.exports as Record<string, PairExported>)["bytes"];
   assert.ok(bytesFn !== undefined, "no bytes export");
   const [addr, present] = bytesFn();
@@ -231,4 +288,16 @@ test("self-hosting stage 3: bootstrap fixpoint — the Sign-written compiler com
   assert.ok(xFn !== undefined && rFn !== undefined, "C2's prog1 module lacks x/r");
   assert.deepEqual(xFn(), [46n, 1]);
   assert.deepEqual(rFn(), [138n, 1]);
+  // And C2 compiles a package program (prog6) against a
+  // bundle handed through its pkgs input (cell 16).
+  const prog6 = readFileSync(new URL("../../selfhost/spec/prog6.sn", import.meta.url), "utf8");
+  const foo = readFileSync(new URL("../../selfhost/spec/prog6-foo.sn", import.meta.url), "utf8");
+  const emitted6 = runBytesBig(c2Module, 8, prog6, new Map([["Foo", foo]]));
+  const inst6 = new WebAssembly.Instance(new WebAssembly.Module(emitted6), {});
+  const memory6 = (inst6.exports as { memory: WebAssemblyMemory }).memory;
+  memory6.grow(64);
+  const exports6 = inst6.exports as Record<string, PairExported>;
+  assert.deepEqual(exports6["r1"]?.(), [42n, 1]);
+  assert.deepEqual(exports6["r3"]?.(), [101n, 1]);
+  assert.deepEqual(exports6["r4"]?.(), [42n, 1]);
 });

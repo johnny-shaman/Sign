@@ -893,6 +893,51 @@ whose calls fix the types) can now be written with
 the package `@` import below, though no harness
 reads contracts yet.
 
+The package forms below now live in the
+Sign-written compiler too. A second input, `pkgs`,
+hands it a bundle — one flat sequence of code
+points, `[name length, name codes…, source
+length, source codes…, …]` per package — and the
+front end expands the token stream before parsing:
+an import line spreads the marked definitions of
+that package (with the private helpers their trees
+reach), a pull `foo @ Foo@` is rewritten to the
+hidden name the definition stands under, and a
+hold `Foo@` becomes a synthetic definition whose
+face the program can keep in an identifier. Local
+definitions win over a spread, and the first
+import wins between imports, as in the TS reader.
+Two shapings of the small slice are worth
+recording. A held package is the construct of its
+face's values in field order — the mini parser's
+structures have no named fields, so `lib ' 1`
+reads the first marked value positionally, where
+the TS stage reads a named structure. And a
+definition whose value is a bare function name is
+rewritten, on a second parse with a patched
+signature, into a forwarder call: the small
+generator has no direct path for a name standing
+as a value inside a construct, where the TS stage
+answers with its static function object.
+The fixpoint still holds with all of this inside
+(C2 is now 701,139 bytes; the harness's prog6
+checks the three forms through both compilers).
+Keeping it inside the emitted stage's i32 heap —
+which never frees, so a self-compile lives or
+dies by total allocation — took a discipline
+worth keeping with the source: whole-program
+walks accumulate by prepending and reverse once
+(a snoc append rebuilds its spine per element),
+the never-void fixpoint computes each step once,
+signature lookups return index and arity from one
+walk, byte fragments are joined pairwise rather
+than folded through a growing accumulator, and
+when the bundle is empty the expansion's
+per-segment reference scan and local-name
+collection are skipped outright, since nothing
+can spread or be pulled. See
+`examples/demo-package3.ts`.
+
 ## Packages — the egg (prefix `#`, postfix `@`)
 
 The seed of the package system, in the reader, so
