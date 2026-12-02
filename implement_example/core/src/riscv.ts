@@ -159,6 +159,7 @@ const slt = (rd: number, a: number, b: number): number => rType(0x00, b, a, 2, r
 const sltu = (rd: number, a: number, b: number): number => rType(0x00, b, a, 3, rd, 0x33);
 const addi = (rd: number, a: number, imm: number): number => iType(imm, a, 0, rd, 0x13);
 const xori = (rd: number, a: number, imm: number): number => iType(imm, a, 4, rd, 0x13);
+const andi = (rd: number, a: number, imm: number): number => iType(imm, a, 7, rd, 0x13);
 const slli = (rd: number, a: number, sh: number): number => iType(sh, a, 1, rd, 0x13);
 const srli = (rd: number, a: number, sh: number): number => iType(sh, a, 5, rd, 0x13);
 const ld = (rd: number, a: number, imm: number): number => iType(imm, a, 3, rd, 0x03);
@@ -2805,8 +2806,32 @@ function projectPattern(
   });
 }
 
+/** The UART's line status register: bit 5 (THRE) says
+ *  the transmit holding register is free for the next
+ *  byte, bit 6 (TEMT) that every byte has left. */
+const UART_LSR = 5;
+const LSR_THRE = 0x20;
+const LSR_TEMT = 0x40;
+
+/** Write the byte in `v` to the UART at `base` once the
+ *  holding register is free. A 16550 overwrites a byte
+ *  still waiting there, so writing without the wait
+ *  drops characters whenever the line is slower than
+ *  the core — QEMU's included, whenever the host side
+ *  of `-serial stdio` cannot take a byte at once.
+ *  Clobbers `scratch`. */
+function uartPut(a: Asm, v: number, base: number, scratch: number): void {
+  const wait = a.uniq("uart_wait");
+  a.here(wait);
+  a.emit(lbu(scratch, base, UART_LSR));
+  a.emit(andi(scratch, scratch, LSR_THRE));
+  a.beqz(scratch, wait);
+  a.emit(sb(v, base, 0));
+}
+
 /** The print routine: a0's signed decimal + newline
- *  to the UART. A leaf: clobbers t0-t5 only. */
+ *  to the UART. A leaf: clobbers t0-t5 only (t0 is the
+ *  status scratch once the digits are laid out). */
 function emitPrint(a: Asm): void {
   a.here("print");
   a.emit(addi(T3, ZERO, 0));
@@ -2829,17 +2854,17 @@ function emitPrint(a: Asm): void {
   a.branch(0, T3, ZERO, "print_out");
   a.li(T5, UART);
   a.emit(addi(T4, ZERO, 45));
-  a.emit(sb(T4, T5, 0));
+  uartPut(a, T4, T5, T0);
   a.here("print_out");
   a.li(T5, UART);
   a.here("print_chars");
   a.emit(lb(T4, T2, 0));
-  a.emit(sb(T4, T5, 0));
+  uartPut(a, T4, T5, T0);
   a.emit(addi(T2, T2, 1));
   a.emit(addi(T1, SP, 32));
   a.branch(1, T2, T1, "print_chars");
   a.emit(addi(T4, ZERO, 10));
-  a.emit(sb(T4, T5, 0));
+  uartPut(a, T4, T5, T0);
   a.emit(addi(SP, SP, 32));
   a.emit(ret());
 }
@@ -2852,11 +2877,11 @@ function emitPrintPair(a: Asm): void {
   a.here("print_pair_void");
   a.li(T5, UART);
   a.li(T4, 33n); // '!'
-  a.emit(sb(T4, T5, 0));
+  uartPut(a, T4, T5, T0);
   a.li(T4, 95n); // '_'
-  a.emit(sb(T4, T5, 0));
+  uartPut(a, T4, T5, T0);
   a.li(T4, 10n);
-  a.emit(sb(T4, T5, 0));
+  uartPut(a, T4, T5, T0);
   a.emit(ret());
 }
 
@@ -3413,6 +3438,13 @@ export function compileProgramRiscv(source: string): RiscvCompileResult {
     a.jal(RA, `def:${d.name}`);
     a.jal(RA, "print_pair");
   }
+  // Let the UART drain (TEMT) before the finisher stops
+  // the machine, or the last bytes die with it.
+  a.li(T1, UART);
+  a.here("uart_drain");
+  a.emit(lbu(T0, T1, UART_LSR));
+  a.emit(andi(T0, T0, LSR_TEMT));
+  a.beqz(T0, "uart_drain");
   a.li(T0, FINISHER);
   a.li(T1, 0x5555n);
   a.emit(sw(T1, T0, 0));

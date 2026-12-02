@@ -1158,6 +1158,14 @@ addresses; a row written to a device register is
 written to the register itself, once per element
 in order — either way, exactly the row's length
 of writes.
+The answers the entry code prints go out the way
+a 16550 wants them: each byte waits until the
+line status says the holding register is free
+(THRE), and the line drains (TEMT) before the
+finisher stops the machine — a byte written over
+one still waiting is lost, on QEMU whenever the
+host side of `-serial stdio` lags. A `#` write to
+the UART stays the bare store it is to any place.
 Overflow wraps, as ruled for the compiled stage.
 Run it with:
 
