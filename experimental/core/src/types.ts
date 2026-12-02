@@ -86,7 +86,17 @@
  * of the values it actually answers settle value
  * definitions and the return tails of the functions
  * those answers applied — covered uses only, never
- * extrapolated past them.
+ * extrapolated past them. The left of an arrow is
+ * measured the same way, because a function's left
+ * type is the type of the value passed to it: the
+ * shown calls' arguments settle the seats they agree
+ * on. A bracket seat takes its value whole — an open
+ * sequence pattern keeps its openness and takes the
+ * elements' agreed birth, and a structure passed to
+ * a seat stands on the left as itself, its fields
+ * written as the identifier pairs that carry the
+ * types; a structure's own name is never a type
+ * name, a structure is just the structure type.
  *
  * The derived file is a `.st` file — the source's own
  * name with the extension exchanged, in the same folder
@@ -1105,7 +1115,7 @@ export function deriveTypes(source: string, header?: ReadonlyMap<string, HeaderS
   const solved =
     pointed.size === 0 && inputs.length === 0 ? first : solve(entries, base, pointed);
   const derived = defs.map((d) => ({ name: d.name, type: solved.get(d.name) as Type }));
-  const lines = measureLines(source, header, defs, derived);
+  const lines = measureLines(source, header, defs, derived, solved, pointed);
   const width = Math.max(...[...lines, ...inputs].map((l) => l.name.length), 0);
   const parts = lines.map((l) => `${l.name.padEnd(width)} : ${printType(l.type)}`);
   if (inputs.length > 0) {
@@ -1214,6 +1224,144 @@ function withTail(t: Type, tail: Type): Type {
   return t.kind === "arrow" ? arrow(t.from, withTail(t.to, tail)) : tail;
 }
 
+/** The applications standing in a tree, peeled: each
+ *  apply chain standing on one name, with its
+ *  arguments as the reader folded them — a top
+ *  construct opens into separate arguments, a bracket
+ *  stays one spread argument, as at a call site in
+ *  typeOf. Applications inside the arguments are
+ *  collected too. */
+function applicationsOf(
+  tree: Tree,
+  out: { head: string; args: { t: Tree; spread: boolean }[] }[],
+): void {
+  if (tree.type === "apply") {
+    const raw: Tree[] = [];
+    let head: Tree = tree;
+    while (head.type === "apply") {
+      raw.unshift(head.arg);
+      head = head.fn;
+    }
+    if (head.type === "name") {
+      const args: { t: Tree; spread: boolean }[] = [];
+      const pushArg = (t: Tree, top: boolean): void => {
+        if (top && t.type === "construct") {
+          for (const item of t.items) pushArg(item, false);
+          return;
+        }
+        args.push({
+          t,
+          spread:
+            top &&
+            (t.type === "bracket" ||
+              (t.type === "marked" && t.marks.includes("_~"))),
+        });
+      };
+      for (const a of raw) pushArg(a, true);
+      out.push({ head: head.text, args });
+    } else {
+      applicationsOf(head, out);
+    }
+    for (const a of raw) applicationsOf(a, out);
+    return;
+  }
+  for (const c of childrenOf(tree)) applicationsOf(c, out);
+}
+
+/** An arrow's seats, in order, and the chain rebuilt
+ *  with other seats over the same tail. */
+function seatsOf(t: Type): Type[] {
+  const seats: Type[] = [];
+  let cur = t;
+  while (cur.kind === "arrow") {
+    seats.push(cur.from);
+    cur = cur.to;
+  }
+  return seats;
+}
+function withSeats(t: Type, seats: readonly Type[]): Type {
+  let acc = arrowTail(t);
+  for (let i = seats.length - 1; i >= 0; i -= 1) acc = arrow(seats[i] as Type, acc);
+  return acc;
+}
+
+/** Pair arguments to seats the way an application
+ *  consumes them: a spread vessel that is the whole
+ *  remaining argument opens over the mouths, unless
+ *  the seat itself takes a vessel whole. Returns the
+ *  argument type paired to each seat, where an
+ *  argument reached it. */
+function pairSeats(
+  seats: readonly Type[],
+  args: readonly { t: Type; spread: boolean }[],
+): (Type | undefined)[] {
+  const paired: (Type | undefined)[] = seats.map(() => undefined);
+  const queue = [...args];
+  let si = 0;
+  while (queue.length > 0 && si < seats.length) {
+    const head = queue[0] as { t: Type; spread: boolean };
+    const seat = seats[si] as Type;
+    const core = seat.kind === "defaulted" ? seat.seat : seat;
+    if (head.spread && head.t.kind === "vessel" && core.kind !== "vessel") {
+      queue.splice(0, 1, ...head.t.items.map((t) => ({ t, spread: false })));
+      continue;
+    }
+    paired[si] = head.t;
+    queue.shift();
+    si += 1;
+  }
+  return paired;
+}
+
+/** Settle one seat from the types the shown calls
+ *  passed to it, where they all agree: the left of an
+ *  arrow is the type of the value passed. A plain
+ *  seat takes the agreed type where it traces more
+ *  than the derived seat and the two do not disagree.
+ *  A bracket seat takes its value whole: an open
+ *  sequence pattern keeps its openness and takes the
+ *  elements' agreed birth; a fixed pattern takes the
+ *  agreed vessel — or the agreed structure, whose
+ *  key names carry the field types the pattern opens
+ *  by name. A defaulted seat settles its seat part. */
+function settleSeat(seat: Type, candidates: readonly Type[]): Type {
+  if (candidates.length === 0) return seat;
+  const agreed = candidates[0] as Type;
+  if (!candidates.every((t) => printType(t) === printType(agreed))) return seat;
+  if (agreed.kind === "arrow" || agreed.kind === "L" || agreed.kind === "unknown") return seat;
+  if (seat.kind === "defaulted") {
+    const inner = settleSeat(seat.seat, candidates);
+    return inner === seat.seat ? seat : { kind: "defaulted", seat: inner, def: seat.def };
+  }
+  if (seat.kind === "vessel") {
+    if (seat.rest) {
+      // An open pattern: the elements' births must all
+      // agree across every candidate vessel.
+      let elem: Type | undefined;
+      for (const c of candidates) {
+        if (c.kind !== "vessel") return seat;
+        for (const item of c.items) {
+          if (elem === undefined) elem = item;
+          else if (printType(item) !== printType(elem)) return seat;
+        }
+      }
+      if (elem === undefined) return seat;
+      const cur = seat.items[seat.items.length - 1] ?? A;
+      if (lessKnown(elem) < lessKnown(cur) && matches(elem, cur)) return vessel([elem], true);
+      return seat;
+    }
+    // A fixed pattern states no types of its own when
+    // every element is still untraced: the passed
+    // value's type — a vessel, or a structure whose
+    // pairs carry the types — is the seat's type.
+    if (seat.items.every((i) => i.kind === "A" || i.kind === "unknown")) return agreed;
+    if (lessKnown(agreed) < lessKnown(seat) && matches(agreed, seat)) return agreed;
+    return seat;
+  }
+  if (lessKnown(agreed) < lessKnown(seat) && matches(agreed, seat)) return agreed;
+  return seat;
+}
+
 /** Measure the file's own shown code: run it in the
  *  value stage (bounded, best-effort — a file that
  *  does not run to answers measures nothing) and let
@@ -1222,14 +1370,19 @@ function withTail(t: Type, tail: Type): Type {
  *  where the derived type is still untraced and the
  *  two do not disagree; a function's return tail
  *  takes the birth every measured application of it
- *  in the file agrees on. Nothing measured is
- *  extrapolated: a definition the shown code never
- *  brings to a value keeps its derived type. */
+ *  in the file agrees on; and its seats take the
+ *  types of the values those applications passed —
+ *  the left of an arrow is the passed value's type.
+ *  Nothing measured is extrapolated: a definition
+ *  the shown code never brings to a value keeps its
+ *  derived type. */
 function measureLines(
   source: string,
   header: ReadonlyMap<string, HeaderSig> | undefined,
   defs: readonly { readonly line: number; readonly name: string; readonly tree: Tree }[],
   lines: TypeLine[],
+  solved: Env,
+  pt: Pointed,
 ): TypeLine[] {
   let values: ReadonlyMap<number, Value>;
   try {
@@ -1244,8 +1397,17 @@ function measureLines(
     return lines;
   }
   if (values.size === 0) return lines;
+  const derivedByName = new Map(lines.map((l) => [l.name, l.type] as const));
   const births = new Map<string, Type>();
   const evidence = new Map<string, Type[]>();
+  const seatEvidence = new Map<string, (Type | undefined)[][]>();
+  const argType = (t: Tree): Type => {
+    if (t.type === "name") {
+      const b = births.get(t.text);
+      if (b !== undefined) return b;
+    }
+    return typeOf(t, solved, pt);
+  };
   for (const d of defs) {
     const v = values.get(d.line);
     if (v === undefined) continue;
@@ -1258,20 +1420,52 @@ function measureLines(
       list.push(b);
       evidence.set(head, list);
     }
+    const apps: { head: string; args: { t: Tree; spread: boolean }[] }[] = [];
+    applicationsOf(d.tree, apps);
+    for (const app of apps) {
+      if (app.head === d.name) continue;
+      const callee = derivedByName.get(app.head);
+      if (callee === undefined || callee.kind !== "arrow") continue;
+      const paired = pairSeats(
+        seatsOf(callee),
+        app.args.map((a) => ({ t: argType(a.t), spread: a.spread })),
+      );
+      const list = seatEvidence.get(app.head) ?? [];
+      list.push(paired);
+      seatEvidence.set(app.head, list);
+    }
   }
   if (births.size === 0) return lines;
   return lines.map((l) => {
     const derived = l.type;
     if (derived.kind === "arrow") {
-      const ev = evidence.get(l.name);
-      if (ev === undefined || ev.length === 0) return l;
-      const agreed = ev[0] as Type;
-      if (!ev.every((t) => printType(t) === printType(agreed))) return l;
-      const tail = arrowTail(derived);
-      if (lessKnown(agreed) < lessKnown(tail) && matches(agreed, tail)) {
-        return { name: l.name, type: withTail(derived, agreed) };
+      let type: Type = derived;
+      const perCall = seatEvidence.get(l.name);
+      if (perCall !== undefined && perCall.length > 0) {
+        const seats = seatsOf(type);
+        const settled = seats.map((seat, i) => {
+          const candidates: Type[] = [];
+          for (const paired of perCall) {
+            const c = paired[i];
+            if (c !== undefined) candidates.push(c);
+          }
+          return settleSeat(seat, candidates);
+        });
+        if (settled.some((s, i) => printType(s) !== printType(seats[i] as Type))) {
+          type = withSeats(type, settled);
+        }
       }
-      return l;
+      const ev = evidence.get(l.name);
+      if (ev !== undefined && ev.length > 0) {
+        const agreed = ev[0] as Type;
+        if (ev.every((t) => printType(t) === printType(agreed))) {
+          const tail = arrowTail(type);
+          if (lessKnown(agreed) < lessKnown(tail) && matches(agreed, tail)) {
+            type = withTail(type, agreed);
+          }
+        }
+      }
+      return type === derived ? l : { name: l.name, type };
     }
     if (derived.kind === "L") return l;
     const b = births.get(l.name);

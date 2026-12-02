@@ -550,6 +550,24 @@ keeps its derived type; nothing is extrapolated
 past the covered uses. See
 `examples/demo-types2.ts`.
 
+The left of an arrow is measured by the same
+shown code, because a function's left type is the
+type of the value passed to it: the arguments of
+the shown calls settle the seats they all agree
+on — a literal's birth, or a name argument's own
+measured birth passed along. A bracket seat takes
+its value whole: an open sequence pattern keeps
+its openness and takes the elements' agreed birth
+(`[Int ~Int]`), and a fixed pattern takes the
+passed vessel as it stands. A structure passed to
+a seat stands on the left as itself, its fields
+written as the identifier pairs that carry the
+types — a bracket pattern opens a structure by
+key name, so the key name is the type. The
+structure's own name is not a type name: a
+structure is just the structure type. See
+`examples/demo-types3.ts`.
+
 ## Compiler (`src/compile.ts`) — WebAssembly
 
 The compiler stage, aimed first at WASM (the user's

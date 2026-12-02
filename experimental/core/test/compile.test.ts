@@ -1166,7 +1166,7 @@ test("compiler seats: a self-call over a bracket seat folds with the .st header"
   // The bracket seat is one mouth of the arrow; the result
   // tail is measured from the shown call below (it answers
   // 30, an Int), where derivation alone leaves it open.
-  assert.equal(text, ["cd : A -> [A ~A] -> Int", "r  : Int"].join("\n"));
+  assert.equal(text, ["cd : Int -> [Int ~Int] -> Int", "r  : Int"].join("\n"));
   const result = compileProgram(src, header);
   assert.deepEqual(result.skipped, []);
   const instance = new WebAssembly.Instance(new WebAssembly.Module(result.wasm), {});

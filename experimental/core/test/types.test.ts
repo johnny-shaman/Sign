@@ -284,6 +284,52 @@ test("type file: measured returns settle only where the shown code agrees", () =
   assert.equal(deriveTypes(uncalled).text, ["inc : A -> A", "r   : Int"].join("\n"));
 });
 
+test("type file: the left of an arrow is the passed value's type, measured", () => {
+  // A literal passed at the shown call settles the seat
+  // derivation left open — and a name argument passes
+  // its own measured birth along.
+  const lit = ["id : x ? x", "r : id 41"].join("\n");
+  assert.equal(deriveTypes(lit).text, ["id : Int -> Int", "r  : Int"].join("\n"));
+  const viaName = ["n : 41", "id : x ? x", "r : id n"].join("\n");
+  assert.equal(
+    deriveTypes(viaName).text,
+    ["n  : Int", "id : Int -> Int", "r  : Int"].join("\n"),
+  );
+  // Calls that pass different births disagree: the seat
+  // stays open, like the tail does.
+  const disagree = ["f : x ? x", "a : f 1", "b : f `s`"].join("\n");
+  assert.equal(
+    deriveTypes(disagree).text,
+    ["f : A -> A", "a : Int", "b : Str"].join("\n"),
+  );
+  // A defaulted seat settles its seat part the same way.
+  const def = ["f :", "\t\tx", "\t\ty : 1", "\t? [x y]", "r : f 5 7"].join("\n");
+  assert.equal(
+    deriveTypes(def).text,
+    ["f : Int -> Int : Int -> [Int Int]", "r : [Int Int]"].join("\n"),
+  );
+});
+
+test("type file: a structure's key names carry its types — the seat takes the structure", () => {
+  // A plain seat the shown code hands a structure to:
+  // the arrow's left is the structure itself, its
+  // fields written as the pairs that carry the types.
+  // The structure's own name is not a type name.
+  const plain = ["pt :", "\tx : 3", "\ty : 4", "f : s ? s ' x", "r : f pt"].join("\n");
+  assert.equal(
+    deriveTypes(plain).text,
+    ["pt : [x: Int y: Int]", "f  : [x: Int y: Int] -> Int", "r  : Int"].join("\n"),
+  );
+  // A bracket pattern opens a structure by key name —
+  // the seat still takes the whole passed structure,
+  // pairs and all.
+  const opened = ["pt :", "\tx : 3", "\ty : 4", "f : [y x] ? y - x", "r : f pt"].join("\n");
+  assert.equal(
+    deriveTypes(opened).text,
+    ["pt : [x: Int y: Int]", "f  : [x: Int y: Int] -> Int", "r  : Int"].join("\n"),
+  );
+});
+
 test("type file: a defaulted mouth writes its default's type after a colon", () => {
   const src = [
     "gs :",
@@ -367,7 +413,7 @@ test("type header: deriveHeader settles with the self-call folded back in", () =
   // The mouths trace from the body; the result is measured
   // from the file's own shown call — `gcd 12 18` answers an
   // Int, so the return tail and the caller's type settle.
-  assert.equal(text, ["gcd : A -> A -> Int", "r   : Int"].join("\n"));
+  assert.equal(text, ["gcd : Int -> Int -> Int", "r   : Int"].join("\n"));
 });
 
 test("type file: the .st name is the source's name, in the same folder", () => {
