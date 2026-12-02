@@ -257,11 +257,11 @@ test("type file: an address only read is an input, carrying the address value it
 });
 
 test("type file: the ledger keys on the address value, through a name that holds it", () => {
-  const src = ["uart : 0x10000000", "out : uart # 65", "v : @uart"].join("\n");
+  const src = ["port : 0x10000000", "out : port # 65", "v : @port"].join("\n");
   assert.equal(
     deriveTypes(src).text,
     [
-      "uart : 0x10000000",
+      "port : 0x10000000",
       "out  : 0x10000000",
       "v    : Int",
       "`このファイルが触るアドレス（# で書き、@ で取る）`",

@@ -26,9 +26,9 @@ import { evaluateProgram, printValue } from "../src/evaluate.js";
 import { deriveHeader } from "../src/types.js";
 
 const program = [
-  "uart : 0x10000000",
-  "out : uart # 65",
-  "v : @uart",
+  "port : 0x10000000",
+  "out : port # 65",
+  "v : @port",
   "sense : @0x10000004",
   "gcd : a b ? (b = 0) & a | gcd b (a % b)",
   "r : gcd 12 18",
@@ -44,7 +44,7 @@ console.log("導出した .st:");
 console.log(text);
 const { values } = evaluateProgram(program, { header });
 for (const lv of values) {
-  if (lv.value !== undefined && (lv.text.startsWith("uart") || lv.text.startsWith("r :"))) {
+  if (lv.value !== undefined && (lv.text.startsWith("port") || lv.text.startsWith("r :"))) {
     console.log(`${lv.text}  ==>  ${printValue(lv.value)}`);
   }
 }
