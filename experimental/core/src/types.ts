@@ -69,6 +69,25 @@
  * hand, so a definition that only names an input takes
  * the input's type.
  *
+ * Addresses the file touches stand in their own
+ * section of the file, under the address value itself:
+ * a `#` write to an address declares what stands
+ * there, and an `@` read at the same address value
+ * takes that type back out — the type lives in this
+ * file, keyed by the place, so no type information
+ * needs to ride with a value at run time. An address
+ * the file only reads is an input whose type does not
+ * settle here; its line carries the address value
+ * itself as the type. A successful `#` answers the
+ * destination address, so a write's own type is the
+ * address it writes to. What derivation still leaves
+ * open, the file's own shown code measures: the
+ * source is run in the value stage, and the births
+ * of the values it actually answers settle value
+ * definitions and the return tails of the functions
+ * those answers applied — covered uses only, never
+ * extrapolated past them.
+ *
  * The derived file is a `.st` file — the source's own
  * name with the extension exchanged, in the same folder
  * — and it is not only a report: it is read back in as a
@@ -93,6 +112,7 @@
 
 import { readProgram, RANGE_FAMILY } from "./syntax.js";
 import type { BlockBody, HeaderSig, PatternElem, ReadRow, Tree } from "./syntax.js";
+import { evaluateProgram, type Value } from "./evaluate.js";
 
 export type Type =
   | { readonly kind: "A" }
@@ -123,6 +143,22 @@ const ADDR: Type = { kind: "addr" };
  *  is the type — the spelling the file gives for it. */
 function addrOf(at?: string): Type {
   return at === undefined ? ADDR : { kind: "addr", at };
+}
+
+/** The ledger key of an address term, when the term
+ *  stands for one written address value: a literal
+ *  address as written, or a name whose type is one.
+ *  A `$name` spelling is a function's address — the
+ *  pointed map's own domain — not a ledger key. */
+function addressKeyOf(tree: Tree, env: ReadonlyMap<string, Type>): string | undefined {
+  const s = addressSpelling(tree);
+  if (s !== undefined) return /^[0-9]/.test(s) ? s : undefined;
+  if (tree.type === "bracket") return addressKeyOf(tree.inner, env);
+  if (tree.type === "name") {
+    const t = env.get(tree.text);
+    if (t !== undefined && t.kind === "addr" && t.at !== undefined && /^[0-9]/.test(t.at)) return t.at;
+  }
+  return undefined;
 }
 
 /** The written form of an address a term stands for, when
@@ -389,7 +425,17 @@ function collectPins(body: Tree | BlockBody, env: Env, params: ReadonlySet<strin
  *  at inc's type. An address whose source is not visible
  *  here — a parameter's, above all — points at a type that
  *  lives with the caller: @ is also where a function
- *  comes in as an input. */
+ *  comes in as an input.
+ *
+ *  The same map carries the address ledger, keyed by the
+ *  address value itself (a spelling no name can take, so
+ *  the two key spaces never meet): what a `#` write puts
+ *  at an address is what an `@` read at the same address
+ *  takes out, so the written value's type is the type of
+ *  the read — no type needs to ride with the value at
+ *  run time. An address the file only reads is an input:
+ *  its type does not settle in the file, and the ledger
+ *  carries the address value itself as its type. */
 type Pointed = ReadonlyMap<string, Type>;
 const NO_POINTED: Pointed = new Map();
 
@@ -724,6 +770,15 @@ function markedType(marks: readonly string[], core: Tree, env: Env, pt: Pointed 
       const pointed = pt.get(core.text);
       if (pointed !== undefined) return pointed;
     }
+    // @ at an address value: the ledger says what stands
+    // there — the type a # write to the same address
+    // declared, or the address value itself when the
+    // file only reads the place (an input).
+    const key = addressKeyOf(core, env);
+    if (key !== undefined) {
+      const written = pt.get(key);
+      if (written !== undefined) return written;
+    }
     return UNK;
   }
   if (head === "-") {
@@ -883,7 +938,7 @@ function infixType(op: string, left: Tree, right: Tree, env: Env, pt: Pointed = 
   }
   if (op === "&") return typeOf(right, env, pt);
   if (op === "|" || op === ";") return join(typeOf(left, env, pt), typeOf(right, env, pt));
-  if (op === "#") return UNK;
+  if (op === "#") return typeOf(left, env, pt); // a successful # answers the destination address itself
   if (op === ":") return typeOf(right, env, pt);
   if (op === "+" || op === "-" || op === "*" || op === "/" || op === "%" || op === "^") {
     return arithType(op, typeOf(left, env, pt), typeOf(right, env, pt));
@@ -988,7 +1043,7 @@ function inputType(uses: readonly InputUse[]): Type {
  *  signature per definition, in the order written, then
  *  the inputs the file uses without defining. The source
  *  is read, never modified. */
-export function deriveTypes(source: string, header?: ReadonlyMap<string, HeaderSig>): { lines: TypeLine[]; inputs: TypeLine[]; text: string } {
+export function deriveTypes(source: string, header?: ReadonlyMap<string, HeaderSig>): { lines: TypeLine[]; inputs: TypeLine[]; addresses: TypeLine[]; text: string } {
   const { rows } = readProgram(source, header);
   const defs = rows.filter((r) => r.type === "define");
   const entries = defs.map((d) => [d.name, d.tree] as const);
@@ -1011,6 +1066,36 @@ export function deriveTypes(source: string, header?: ReadonlyMap<string, HeaderS
     const p = pointedOf(tree, new Set());
     if (p !== undefined) pointed.set(name, p);
   }
+  // The address ledger: every # write to one address
+  // value declares what stands at that address, and
+  // every @ read at the same value takes it back out —
+  // the written values' types are solved here and
+  // carried in the same map, keyed by the address value
+  // itself. An address the file only reads is an input:
+  // its type does not settle here, so the ledger
+  // carries the address value itself as its type.
+  // Writes whose values disagree leave the place's
+  // kind as a bare address.
+  const writes = new Map<string, Tree[]>();
+  const reads = new Set<string>();
+  for (const [, tree] of entries) collectAddressUses(tree, first, writes, reads);
+  const addresses: TypeLine[] = [];
+  for (const [key, written] of writes) {
+    let joined: Type | undefined;
+    for (const w of written) {
+      const t = typeOf(w, first, pointed);
+      joined = joined === undefined ? t : join(joined, t);
+    }
+    const type = joined === undefined || joined.kind === "unknown" ? ADDR : joined;
+    addresses.push({ name: key, type });
+    pointed.set(key, type);
+  }
+  for (const key of reads) {
+    if (!pointed.has(key)) {
+      addresses.push({ name: key, type: addrOf(key) });
+      pointed.set(key, addrOf(key));
+    }
+  }
   // The inputs: names used but not defined, typed by
   // their uses; the definitions are re-derived with them
   // in hand.
@@ -1019,14 +1104,184 @@ export function deriveTypes(source: string, header?: ReadonlyMap<string, HeaderS
   const base: Env = new Map(inputs.map((i) => [i.name, i.type] as const));
   const solved =
     pointed.size === 0 && inputs.length === 0 ? first : solve(entries, base, pointed);
-  const lines = defs.map((d) => ({ name: d.name, type: solved.get(d.name) as Type }));
+  const derived = defs.map((d) => ({ name: d.name, type: solved.get(d.name) as Type }));
+  const lines = measureLines(source, header, defs, derived);
   const width = Math.max(...[...lines, ...inputs].map((l) => l.name.length), 0);
   const parts = lines.map((l) => `${l.name.padEnd(width)} : ${printType(l.type)}`);
   if (inputs.length > 0) {
     parts.push("`このファイルで定義されていない名前（入力）`");
     for (const i of inputs) parts.push(`${i.name.padEnd(width)} : ${printType(i.type)}`);
   }
-  return { lines, inputs, text: parts.join("\n") };
+  if (addresses.length > 0) {
+    parts.push("`このファイルが触るアドレス（# で書き、@ で取る）`");
+    const aw = Math.max(...addresses.map((a) => a.name.length), 0);
+    for (const a of addresses) parts.push(`${a.name.padEnd(aw)} : ${printType(a.type)}`);
+  }
+  return { lines, inputs, addresses, text: parts.join("\n") };
+}
+
+/** Collect a file's address traffic: an infix # whose
+ *  left side stands for one address value writes its
+ *  right side to that address; a prefix @ at one
+ *  address value reads the place. */
+function collectAddressUses(tree: Tree, env: Env, writes: Map<string, Tree[]>, reads: Set<string>): void {
+  if (tree.type === "infix" && tree.op === "#") {
+    const key = addressKeyOf(tree.left, env);
+    if (key !== undefined) {
+      const list = writes.get(key) ?? [];
+      list.push(tree.right);
+      writes.set(key, list);
+    }
+  }
+  if (tree.type === "marked" && tree.marks[0] === "@") {
+    const key = addressKeyOf(tree.core, env);
+    if (key !== undefined) reads.add(key);
+  }
+  for (const c of childrenOf(tree)) collectAddressUses(c, env, writes, reads);
+}
+
+/** The birth of a measured value, as a type: the kind
+ *  the value stage itself gives the value. A function,
+ *  a delay, a view and a void have no birth to state
+ *  here, and a sequence too long to spell out is
+ *  stated by its elements' joined birth. */
+function birthOf(v: Value): Type | undefined {
+  switch (v.type) {
+    case "int":
+      return INT;
+    case "float":
+      return FLOAT;
+    case "char":
+      return CHAR;
+    case "str":
+      return STR;
+    case "range":
+      return RANGE;
+    case "place":
+      return addrOf(`0x${v.at.toString(16)}`);
+    case "seq": {
+      if (v.items.length === 0) return vessel([]);
+      const births: Type[] = [];
+      for (const item of v.items) {
+        const b = birthOf(item);
+        if (b === undefined) return undefined;
+        births.push(b);
+      }
+      if (births.length > 32) {
+        let joined: Type | undefined;
+        for (const b of births) joined = joined === undefined ? b : join(joined, b);
+        return vessel([joined ?? A], true);
+      }
+      return vessel(births);
+    }
+    case "struct": {
+      const fields: (readonly [string, Type])[] = [];
+      for (const [name, fv] of v.fields) {
+        const b = birthOf(fv);
+        if (b === undefined) return undefined;
+        fields.push([name, b] as const);
+      }
+      return { kind: "struct", fields };
+    }
+    default:
+      return undefined;
+  }
+}
+
+/** The defined name a definition's tree applies, when
+ *  the tree is an application standing on one name —
+ *  the call whose answer the definition measures. */
+function appliedName(tree: Tree): string | undefined {
+  let head: Tree = tree;
+  let sawApply = false;
+  while (head.type === "apply" || head.type === "bracket") {
+    if (head.type === "apply") {
+      sawApply = true;
+      head = head.fn;
+    } else {
+      head = head.inner;
+    }
+  }
+  return sawApply && head.type === "name" ? head.text : undefined;
+}
+
+/** The tail of an arrow chain — what the function
+ *  answers — and the chain with its tail replaced. */
+function arrowTail(t: Type): Type {
+  return t.kind === "arrow" ? arrowTail(t.to) : t;
+}
+function withTail(t: Type, tail: Type): Type {
+  return t.kind === "arrow" ? arrow(t.from, withTail(t.to, tail)) : tail;
+}
+
+/** Measure the file's own shown code: run it in the
+ *  value stage (bounded, best-effort — a file that
+ *  does not run to answers measures nothing) and let
+ *  the observed births settle what derivation left
+ *  open. A value definition takes its measured birth
+ *  where the derived type is still untraced and the
+ *  two do not disagree; a function's return tail
+ *  takes the birth every measured application of it
+ *  in the file agrees on. Nothing measured is
+ *  extrapolated: a definition the shown code never
+ *  brings to a value keeps its derived type. */
+function measureLines(
+  source: string,
+  header: ReadonlyMap<string, HeaderSig> | undefined,
+  defs: readonly { readonly line: number; readonly name: string; readonly tree: Tree }[],
+  lines: TypeLine[],
+): TypeLine[] {
+  let values: ReadonlyMap<number, Value>;
+  try {
+    const result = evaluateProgram(source, {
+      workLimit: 2_000_000,
+      ...(header !== undefined ? { header } : {}),
+    });
+    const byLine = new Map<number, Value>();
+    for (const lv of result.values) if (lv.value !== undefined) byLine.set(lv.line, lv.value);
+    values = byLine;
+  } catch {
+    return lines;
+  }
+  if (values.size === 0) return lines;
+  const births = new Map<string, Type>();
+  const evidence = new Map<string, Type[]>();
+  for (const d of defs) {
+    const v = values.get(d.line);
+    if (v === undefined) continue;
+    const b = birthOf(v);
+    if (b === undefined) continue;
+    births.set(d.name, b);
+    const head = appliedName(d.tree);
+    if (head !== undefined && head !== d.name) {
+      const list = evidence.get(head) ?? [];
+      list.push(b);
+      evidence.set(head, list);
+    }
+  }
+  if (births.size === 0) return lines;
+  return lines.map((l) => {
+    const derived = l.type;
+    if (derived.kind === "arrow") {
+      const ev = evidence.get(l.name);
+      if (ev === undefined || ev.length === 0) return l;
+      const agreed = ev[0] as Type;
+      if (!ev.every((t) => printType(t) === printType(agreed))) return l;
+      const tail = arrowTail(derived);
+      if (lessKnown(agreed) < lessKnown(tail) && matches(agreed, tail)) {
+        return { name: l.name, type: withTail(derived, agreed) };
+      }
+      return l;
+    }
+    if (derived.kind === "L") return l;
+    const b = births.get(l.name);
+    if (b === undefined) return l;
+    if (printType(b) === printType(derived)) return l;
+    if (lessKnown(b) < lessKnown(derived) && matches(b, derived)) {
+      return { name: l.name, type: b };
+    }
+    return l;
+  });
 }
 
 /** The .st file a source is paired with: the same name,
@@ -1160,23 +1415,25 @@ class TypeParser {
 }
 
 /** Read a type file's text back into signatures: the
- *  definitions, then the inputs under their comment line. */
-export function parseTypeFile(text: string): { lines: TypeLine[]; inputs: TypeLine[] } {
+ *  definitions, then the inputs under their comment
+ *  line, then the addresses under theirs. */
+export function parseTypeFile(text: string): { lines: TypeLine[]; inputs: TypeLine[]; addresses: TypeLine[] } {
   const lines: TypeLine[] = [];
   const inputs: TypeLine[] = [];
-  let inInputs = false;
+  const addresses: TypeLine[] = [];
+  let section = 0;
   for (const raw of text.split(/\r?\n/u)) {
     const line = raw.trim();
     if (line === "") continue;
-    if (line.startsWith("`")) { inInputs = true; continue; }
-    const m = /^([A-Za-z_][A-Za-z0-9_]*)\s+:\s+(.*)$/u.exec(line);
+    if (line.startsWith("`")) { section = line.includes("アドレス") ? 2 : 1; continue; }
+    const m = /^([A-Za-z_][A-Za-z0-9_]*|0x[0-9A-Fa-f]+|[0-9]+x[0-9A-Fa-f]+)\s+:\s+(.*)$/u.exec(line);
     if (m === null) throw new Error(`a type file line does not parse: ${line}`);
     const parser = new TypeParser(tokenizeType(m[2] as string));
     const type = parser.parseType();
     if (!parser.atEnd()) throw new Error(`a type file line does not parse: ${line}`);
-    (inInputs ? inputs : lines).push({ name: m[1] as string, type });
+    (section === 0 ? lines : section === 1 ? inputs : addresses).push({ name: m[1] as string, type });
   }
-  return { lines, inputs };
+  return { lines, inputs, addresses };
 }
 
 /** The header a type file states: per name, whether it is

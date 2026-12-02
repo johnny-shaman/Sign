@@ -488,13 +488,13 @@ taken by reference is never curryable into its
 elements' arrows; a defaulted mouth writes its
 default's type after a colon (`gq : A -> A : Int
 -> A`), the way the parameter block writes the
-default itself. One traced limit stands: a
-self-recursive function's result follows its own
-arrow, so it stays `?` — the mouths are what the
-header needs, and the file does not guess the
-rest. An input function's type likewise lives in
-the header: a written `w : Int -> Int` makes
-`w 5` an application.
+default itself. A self-recursive function's result
+follows its own arrow, so derivation alone leaves
+it `?` — but the file does not guess the rest
+either: it measures it, as the last paragraph of
+this section tells. An input function's type
+likewise lives in the header: a written
+`w : Int -> Int` makes `w 5` an application.
 An input's stated shape can also be a value a host
 hands in, and then the compiled stage takes it in:
 where the header states an Int, a Char, or an open
@@ -520,6 +520,35 @@ program never stands on, are not handed in. The
 value stage does not take inputs in — an input
 name there stays undefined, and answers standing
 on it stay `!_` or unapplied.
+The addresses a file touches stand in their own
+section of the `.st`, keyed by the address value
+itself. Writing to an address with infix `#` is
+plainly a write to that place, and reading with
+prefix `@` at the same address value is plainly a
+take from it — so a `#` write declares the type of
+what stands at the address, and an `@` read takes
+that type back out of the ledger. The type lives
+in the file, at the key of the place; nothing has
+to ride with the value at run time to say what it
+is (no RTTI). A successful `#` answers the
+destination address, so a write's own type is the
+address it writes to. An address the file only
+reads is an input whose type does not settle in
+the file: its ledger line carries the address
+value itself as the type. Writes of disagreeing
+types to one address leave the place stated as a
+bare Addr. And what derivation still leaves open,
+the file's own shown code measures: the source is
+run in the value stage (bounded, best-effort),
+and the births of the values it actually answers
+settle value definitions the derivation left
+untraced, and the return tails of the functions
+those answers applied — every measured application
+agreeing, or the tail stands as derived. A
+definition the shown code never brings to a value
+keeps its derived type; nothing is extrapolated
+past the covered uses. See
+`examples/demo-types2.ts`.
 
 ## Compiler (`src/compile.ts`) — WebAssembly
 

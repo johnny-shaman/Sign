@@ -50,7 +50,7 @@ test("type file: structures give their fields' types to gets", () => {
   ].join("\n");
   assert.equal(
     deriveTypes(src).text,
-    ["pt  : [x: Int y: Int]", "gx  : Int", "fs  : [g: A -> A n: Int]", "six : A"].join("\n"),
+    ["pt  : [x: Int y: Int]", "gx  : Int", "fs  : [g: A -> A n: Int]", "six : Int"].join("\n"),
   );
 });
 
@@ -228,6 +228,62 @@ test("type file: an address value is its own type, where the spelling gives it",
   );
 });
 
+test("type file: a # write declares an address's type, and @ at the same address reads it", () => {
+  const src = ["out : 0x10000000 # 42", "v : @0x10000000"].join("\n");
+  const derived = deriveTypes(src);
+  assert.equal(
+    derived.text,
+    [
+      "out : 0x10000000", // a successful # answers the destination address
+      "v   : Int", // the type the write declared, read back at the same address
+      "`このファイルが触るアドレス（# で書き、@ で取る）`",
+      "0x10000000 : Int",
+    ].join("\n"),
+  );
+  // The address section parses back as its own section.
+  const back = parseTypeFile(derived.text);
+  assert.deepEqual(
+    back.addresses.map((a) => `${a.name}|${printType(a.type)}`),
+    ["0x10000000|Int"],
+  );
+});
+
+test("type file: an address only read is an input, carrying the address value itself as its type", () => {
+  const src = ["v : @0x10000004"].join("\n");
+  assert.equal(
+    deriveTypes(src).text,
+    ["v : 0x10000004", "`このファイルが触るアドレス（# で書き、@ で取る）`", "0x10000004 : 0x10000004"].join("\n"),
+  );
+});
+
+test("type file: the ledger keys on the address value, through a name that holds it", () => {
+  const src = ["uart : 0x10000000", "out : uart # 65", "v : @uart"].join("\n");
+  assert.equal(
+    deriveTypes(src).text,
+    [
+      "uart : 0x10000000",
+      "out  : 0x10000000",
+      "v    : Int",
+      "`このファイルが触るアドレス（# で書き、@ で取る）`",
+      "0x10000000 : Int",
+    ].join("\n"),
+  );
+});
+
+test("type file: measured returns settle only where the shown code agrees", () => {
+  // Two shown calls answering different births: the tail
+  // stays as derived — the file does not pick a side.
+  const disagree = ["id2 : x ? x", "a : id2 1", "b : id2 `s`"].join("\n");
+  assert.equal(
+    deriveTypes(disagree).text,
+    ["id2 : A -> A", "a   : Int", "b   : Str"].join("\n"),
+  );
+  // A function the shown code never applies keeps its
+  // derived tail — nothing is extrapolated.
+  const uncalled = ["inc : x ? x + 1", "r : 5"].join("\n");
+  assert.equal(deriveTypes(uncalled).text, ["inc : A -> A", "r   : Int"].join("\n"));
+});
+
 test("type file: a defaulted mouth writes its default's type after a colon", () => {
   const src = [
     "gs :",
@@ -308,9 +364,10 @@ test("type header: deriveHeader settles with the self-call folded back in", () =
   const src = ["gcd: a b ? (b = 0) & a | gcd b (a % b)", "r: gcd 12 18"].join("\n");
   const { text, header } = deriveHeader(src);
   assert.deepEqual(header.get("gcd"), { fn: true, arity: 2 });
-  // The mouths trace; the result follows the function's own
-  // arrow, so it stays `?` — the file does not guess it.
-  assert.equal(text, ["gcd : A -> A -> ?", "r   : ?"].join("\n"));
+  // The mouths trace from the body; the result is measured
+  // from the file's own shown call — `gcd 12 18` answers an
+  // Int, so the return tail and the caller's type settle.
+  assert.equal(text, ["gcd : A -> A -> Int", "r   : Int"].join("\n"));
 });
 
 test("type file: the .st name is the source's name, in the same folder", () => {
