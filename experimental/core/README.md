@@ -985,6 +985,43 @@ collection are skipped outright, since nothing
 can spread or be pulled. See
 `examples/demo-package3.ts`.
 
+The `.st` ledger is consumed by the Sign-written
+compiler too. A third input, `stText`, hands it the
+program's own `.st` as a flat sequence of code
+points, and where the `.st` speaks, stage 1 builds
+the signature from it — substituted into the
+shape-derived signature in place, entry by entry,
+so the signature stays parallel to the definitions
+(the generator addresses functions by their
+signature position). A `.st` line counts only when
+its type is an arrow chain: a line whose type
+stayed `?` is the mark of "not measured", and the
+shape keeps its say there — the ledger never
+demotes a function the measurement did not cover.
+Where the `.st` gives a definition more mouths
+than its shape — a point-free definition like
+prog7's `f : g 1`, whose `.st` reads `f : Int ->
+Int` — stage 1 rewrites the definition into a
+forwarder over fresh seats, since the small
+generator has no partial application. The fixpoint
+holds with the ledger handed in as well: C2,
+compiled with compiler.sn's own `.st in hand,
+compiles compiler.sn with the same `.st` to
+exactly its own bytes (748,240 of them; the
+harness checks the `.st` fixpoint and prog7
+through both stages). Fitting the `.st` path into
+the same never-freeing heap took the same
+discipline once more, at the two places a flat
+walk hides a quadratic: name lookups — in the
+lexer and in the `.st` reader alike — go through
+a 64-bucket index keyed by the name's first code
+point, the signature merge looks arities up in a
+bucket index keyed by definition id, and `.st`
+lines are accumulated by prepending and reversed
+with a head-word walk (the record-headed reverse
+cannot carry a chain of bare codes). See
+`examples/demo-selfhost4.ts`.
+
 ## Packages — the egg (prefix `#`, postfix `@`)
 
 The seed of the package system, in the reader, so

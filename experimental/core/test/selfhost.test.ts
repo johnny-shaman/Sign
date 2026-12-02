@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import { compileProgram } from "../src/compile.js";
-import { deriveHeader } from "../src/types.js";
+import { deriveHeader, deriveTypes } from "../src/types.js";
 
 /** The WebAssembly global, declared locally: the project's
  *  lib set (ES2022 only) does not carry it, and the tests
@@ -37,11 +37,13 @@ const compilerSource = readFileSync(
 let compilerModule: object | undefined;
 let srcCell = 0;
 let pkgsCell = 0;
-function compileTheCompiler(): { module: object; srcCell: number; pkgsCell: number } {
-  if (compilerModule !== undefined) return { module: compilerModule, srcCell, pkgsCell };
+let stCell = 0;
+function compileTheCompiler(): { module: object; srcCell: number; pkgsCell: number; stCell: number } {
+  if (compilerModule !== undefined) return { module: compilerModule, srcCell, pkgsCell, stCell };
   const { header } = deriveHeader(compilerSource);
   header.set("src", { fn: false, input: { kind: "seq", elem: "int" } });
   header.set("pkgs", { fn: false, input: { kind: "seq", elem: "int" } });
+  header.set("stText", { fn: false, input: { kind: "seq", elem: "int" } });
   const result = compileProgram(compilerSource, header);
   assert.ok(
     result.compiled.includes("bytes"),
@@ -55,8 +57,11 @@ function compileTheCompiler(): { module: object; srcCell: number; pkgsCell: numb
   const pkgs = result.inputs.find((i) => i.name === "pkgs");
   assert.ok(pkgs !== undefined, "compiler.sn has no pkgs input");
   pkgsCell = pkgs.cell;
+  const st = result.inputs.find((i) => i.name === "stText");
+  assert.ok(st !== undefined, "compiler.sn has no stText input");
+  stCell = st.cell;
   compilerModule = new WebAssembly.Module(result.wasm);
-  return { module: compilerModule, srcCell, pkgsCell };
+  return { module: compilerModule, srcCell, pkgsCell, stCell };
 }
 
 /** Encode a package bundle the way compiler.sn's pkgs
@@ -85,8 +90,9 @@ function encodeBundle(bundle: ReadonlyMap<string, string>): number[] {
 function runSignCompiler(
   programText: string,
   bundle?: ReadonlyMap<string, string>,
+  stText?: string,
 ): Uint8Array {
-  const { module, srcCell: cell, pkgsCell } = compileTheCompiler();
+  const { module, srcCell: cell, pkgsCell, stCell } = compileTheCompiler();
   const instance = new WebAssembly.Instance(module, {});
   const memory = (instance.exports as { memory: WebAssemblyMemory }).memory;
   memory.grow(16384);
@@ -101,6 +107,11 @@ function runSignCompiler(
   mem.setBigInt64(bundleAddr, BigInt(bundleCodes.length), true);
   bundleCodes.forEach((code, i) => mem.setBigInt64(bundleAddr + 8 * (i + 1), BigInt(code), true));
   mem.setBigInt64(pkgsCell, BigInt(bundleAddr), true);
+  const stAddr = 16384 * 65536 - 3_000_000;
+  const stCodes = [...(stText ?? "")].map((c) => c.codePointAt(0) as number);
+  mem.setBigInt64(stAddr, BigInt(stCodes.length), true);
+  stCodes.forEach((code, i) => mem.setBigInt64(stAddr + 8 * (i + 1), BigInt(code), true));
+  mem.setBigInt64(stCell, BigInt(stAddr), true);
   const bytesFn = (instance.exports as Record<string, PairExported>)["bytes"];
   assert.ok(bytesFn !== undefined, "no bytes export");
   const [addr, present] = bytesFn();
@@ -207,6 +218,25 @@ test("self-hosting stage 3: prog6 (packages — spread with @~, a pull and a hol
   );
 });
 
+test("self-hosting .st: prog7 (a point-free definition) compiles by its .st", () => {
+  // f's shape says "value" — its definition is a partial
+  // application, with no ? header to count seats from.
+  // Its .st line says Int -> Int (the left measured
+  // from the shown call), and handed in through the
+  // stText input, the Sign-written compiler builds its
+  // signature from the .st and folds the call.
+  const programText = readFileSync(new URL("../../selfhost/spec/prog7.sn", import.meta.url), "utf8");
+  const st = deriveTypes(programText).text;
+  assert.equal(st, ["g : A -> A -> A", "f : Int -> Int", "r : Int"].join("\n"));
+  const emitted = runSignCompiler(programText, undefined, st);
+  const inst = new WebAssembly.Instance(new WebAssembly.Module(emitted), {});
+  const memory = (inst.exports as { memory: WebAssemblyMemory }).memory;
+  memory.grow(64);
+  const exports7 = inst.exports as Record<string, PairExported>;
+  assert.deepEqual(exports7["r"]?.(), [6n, 1]);
+  assert.deepEqual(exports7["f"]?.(5n), [6n, 1]);
+});
+
 test("self-hosting stage 2: a program with no definitions compiles to the bare module header", () => {
   // The text handed in is a lone newline: a truly empty
   // text cannot be handed in at all — an empty sequence
@@ -234,6 +264,8 @@ function runBytesBig(
   cell: number,
   programText: string,
   bundle?: ReadonlyMap<string, string>,
+  stText?: string,
+  stCell = 24,
 ): Uint8Array {
   const instance = new WebAssembly.Instance(module, {});
   const memory = (instance.exports as { memory: WebAssemblyMemory }).memory;
@@ -252,6 +284,16 @@ function runBytesBig(
     mem.setBigInt64(bundleAddr, BigInt(bundleCodes.length), true);
     bundleCodes.forEach((code, i) => mem.setBigInt64(bundleAddr + 8 * (i + 1), BigInt(code), true));
     mem.setBigInt64(16, BigInt(bundleAddr), true);
+  }
+  if (stText !== undefined) {
+    // The .st text rides the third input (cell 24 in a
+    // Sign-written compiler's own convention; the TS
+    // compiler's cell for it is passed in as stCell).
+    const stAddr = memory.buffer.byteLength - 3_000_000;
+    const stCodes = [...stText].map((c) => c.codePointAt(0) as number);
+    mem.setBigInt64(stAddr, BigInt(stCodes.length), true);
+    stCodes.forEach((code, i) => mem.setBigInt64(stAddr + 8 * (i + 1), BigInt(code), true));
+    mem.setBigInt64(stCell, BigInt(stAddr), true);
   }
   const bytesFn = (instance.exports as Record<string, PairExported>)["bytes"];
   assert.ok(bytesFn !== undefined, "no bytes export");
@@ -300,4 +342,26 @@ test("self-hosting stage 3: bootstrap fixpoint — the Sign-written compiler com
   assert.deepEqual(exports6["r1"]?.(), [42n, 1]);
   assert.deepEqual(exports6["r3"]?.(), [101n, 1]);
   assert.deepEqual(exports6["r4"]?.(), [42n, 1]);
+});
+
+test("self-hosting stage 3: the fixpoint holds with the compiler's own .st handed in", () => {
+  const { module, srcCell, stCell } = compileTheCompiler();
+  // The compiler's own .st, derived (and measured) by
+  // the TS side, handed in through the stText input:
+  // the Sign-written compiler reads its signature from
+  // it instead of from the source's shape alone.
+  const st = deriveTypes(compilerSource).text;
+  const c2 = runBytesBig(module, srcCell, compilerSource, undefined, st, stCell);
+  const c2Module = new WebAssembly.Module(c2);
+  const c3 = runBytesBig(c2Module, 8, compilerSource, undefined, st);
+  assert.deepEqual(c3, c2, "with the .st handed in, stage-3 output differs from stage-2 (no fixpoint)");
+  // And the .st-reading compiler compiles prog7 by its
+  // .st, where the shape alone misleads it.
+  const prog7 = readFileSync(new URL("../../selfhost/spec/prog7.sn", import.meta.url), "utf8");
+  const emitted = runBytesBig(c2Module, 8, prog7, undefined, deriveTypes(prog7).text);
+  const inst = new WebAssembly.Instance(new WebAssembly.Module(emitted), {});
+  const memory = (inst.exports as { memory: WebAssemblyMemory }).memory;
+  memory.grow(64);
+  const exports7 = inst.exports as Record<string, PairExported>;
+  assert.deepEqual(exports7["r"]?.(), [6n, 1]);
 });

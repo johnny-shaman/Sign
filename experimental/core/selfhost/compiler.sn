@@ -229,62 +229,103 @@ dropC : [~cell] n ?
 ` pack への get の連なりはコンパイル段では種が落ちるので、名前で受ける。`
 ` 名前表が常に居るので、残りが落ちても pack は潰れない)`
 lexAll : [~s] ?
-	lexFinish (lexGo [[[5, 0], [[0, 0], 0]] noTab (convAll s)])
+	lexFinish (lexGo [[[5, 0], [[0, 0], 0]] noTab (bkOf noTab) (convAll s)])
 
 `名前表を引き継いで字句解析する (パッケージのソースを同じ名前空間で読むため)`
 lexFrom : [~codes] [~tab] ?
-	lexFinish (lexGo [[[5, 0], [[0, 0], 0]] tab codes])
+	lexFinish (lexGo [[[5, 0], [[0, 0], 0]] tab (bkOf tab) codes])
 
 `字句解析の締め: 逆転して溜めたトークンを正順の cons へ戻す`
 lexFinish : [[~rt] [~tab] ~tl] ?
 	[(revCons rt), tab, 0]
 
-lexGo : [[~toks] [~tab] [~rest]] ?
-	(rest ' 1) : lexDisp [toks, tab, rest] (rest ' 0)
-	[toks, tab, 0]
+`名前の索引: 先頭の符号で 64 個のバケツに分けた [id, 符号列] の cons。平たい名前表を毎回歩くと、名前の出現回数 x 表の長さ で割り当てが膨らむ (自己コンパイルの壁の一つ) ので、字句解析の中ではバケツだけを歩く。平たい表は id の割当て (countC) と締めの出力のためにそのまま持つ`
+bkEmpty : bkEmptyGo 64 0
 
-lexDisp : [[~toks] [~tab] [~rest]] n ?
-	n = 10 : lexNl [toks, tab, 0, (tailC rest)]
-	n <= 32 : lexGo [toks, tab, (tailC rest)]
-	isDigit n : lexNum [toks, tab, 0, rest]
-	isNameStart n : lexName [toks, tab, [n, 0], (tailC rest)]
-	n = 96 : lexStr [toks, tab, 0, (tailC rest)]
-	((n = 43) | (n = 45) | (n = 42) | (n = 47) | (n = 37) | (n = 63) | (n = 58) | (n = 40) | (n = 41) | (n = 39) | (n = 61) | (n = 60) | (n = 62) | (n = 38) | (n = 124) | (n = 126) | (n = 44) | (n = 91) | (n = 93) | (n = 35) | (n = 64)) : lexGo [[[3, n], toks], tab, (tailC rest)]
-	lexGo [toks, tab, (tailC rest)]
+bkEmptyGo : n [~acc] ?
+	n > 0 : bkEmptyGo (n - 1) [bkNil, acc]
+	acc
+
+`空のバケツ: 長さ 0 の列そのもの (先頭が数の cons と違って、開いても壊れない)`
+bkNil : ((push [0] 0) ' 1~)
+
+bkOf : [~tab] ?
+	bkOfGo tab 1 bkEmpty
+
+bkOfGo : [~cell] i [~bk] ?
+	(len cell) = 2 : bkOfGo (tailC cell) (i + 1) (bkPut bk ((headW (headC cell)) % 64) [i, (headC cell)])
+	bk
+
+bkPut : [[~b] [~next] ~tl] k [~entry] ?
+	k = 0 : [[entry, b], next]
+	[b, (bkPut next (k - 1) entry)]
+
+findBk : [~bk] [~acc] ?
+	(acc ' 1) : findBkGo bk ((headW acc) % 64) acc
+	-1
+
+findBkGo : [[~b] [~next] ~tl] k [~acc] ?
+	k = 0 : findBkIn b acc
+	findBkGo next (k - 1) acc
+
+findBkIn : [~cell] [~acc] ?
+	(cell ' 1) : findBkInGo (bkEq (headC cell) acc) cell acc
+	-1
+
+findBkInGo : r [~cell] [~acc] ?
+	r = 0 : findBkIn (tailC cell) acc
+	r
+
+bkEq : [eid [~codes] ~tl] [~acc] ?
+	(eqCons codes acc) = 1 : eid
+	0
+
+lexGo : [[~toks] [~tab] [~bk] [~rest]] ?
+	(rest ' 1) : lexDisp [toks, tab, bk, rest] (rest ' 0)
+	[toks, tab, bk, 0]
+
+lexDisp : [[~toks] [~tab] [~bk] [~rest]] n ?
+	n = 10 : lexNl [toks, tab, bk, 0, (tailC rest)]
+	n <= 32 : lexGo [toks, tab, bk, (tailC rest)]
+	isDigit n : lexNum [toks, tab, bk, 0, rest]
+	isNameStart n : lexName [toks, tab, bk, [n, 0], (tailC rest)]
+	n = 96 : lexStr [toks, tab, bk, 0, (tailC rest)]
+	((n = 43) | (n = 45) | (n = 42) | (n = 47) | (n = 37) | (n = 63) | (n = 58) | (n = 40) | (n = 41) | (n = 39) | (n = 61) | (n = 60) | (n = 62) | (n = 38) | (n = 124) | (n = 126) | (n = 44) | (n = 91) | (n = 93) | (n = 35) | (n = 64)) : lexGo [[[3, n], toks], tab, bk, (tailC rest)]
+	lexGo [toks, tab, bk, (tailC rest)]
 
 `改行の直後: 行頭のタブを数えて字下げトークン [5 数] を置く`
-lexNl : [[~toks] [~tab] m [~rest]] ?
-	(rest ' 0) = 9 : lexNl [toks, tab, (m + 1), (tailC rest)]
-	lexGo [[[5, m], [[4, 0], toks]], tab, rest]
+lexNl : [[~toks] [~tab] [~bk] m [~rest]] ?
+	(rest ' 0) = 9 : lexNl [toks, tab, bk, (m + 1), (tailC rest)]
+	lexGo [[[5, m], [[4, 0], toks]], tab, bk, rest]
 
 `文字列 (バッククォートからバッククォートまで) は読み飛ばす: 注釈行がそのまま消える`
 `ただし閉じた直後が @ の時だけ、名前表に符号列を収めて [6 id] トークンを出す (パッケージ参照の名前になる)`
-lexStr : [[~toks] [~tab] acc [~rest]] ?
-	(rest ' 0) = 96 : lexStrDone [toks, tab, acc, (tailC rest)]
-	(rest ' 1) : lexStr [toks, tab, (snocI acc (rest ' 0)), (tailC rest)]
-	lexGo [toks, tab]
+lexStr : [[~toks] [~tab] [~bk] acc [~rest]] ?
+	(rest ' 0) = 96 : lexStrDone [toks, tab, bk, acc, (tailC rest)]
+	(rest ' 1) : lexStr [toks, tab, bk, (snocI acc (rest ' 0)), (tailC rest)]
+	lexGo [toks, tab, bk]
 
-lexStrDone : [[~toks] [~tab] acc [~rest]] ?
-	(rest ' 0) = 64 : lexStrEmit [toks, tab, acc, rest] (find tab acc)
-	lexGo [toks, tab, rest]
+lexStrDone : [[~toks] [~tab] [~bk] acc [~rest]] ?
+	(rest ' 0) = 64 : lexStrEmit [toks, tab, bk, acc, rest] (findBk bk acc)
+	lexGo [toks, tab, bk, rest]
 
-lexStrEmit : [[~toks] [~tab] acc [~rest]] id ?
-	id = -1 : lexGo [[[6, ((countC tab) + 1)], toks], (snoc tab acc), rest]
-	lexGo [[[6, id], toks], tab, rest]
+lexStrEmit : [[~toks] [~tab] [~bk] acc [~rest]] id ?
+	id = -1 : lexGo [[[6, ((countC tab) + 1)], toks], (snoc tab acc), (bkPut bk ((headW acc) % 64) [((countC tab) + 1), acc]), rest]
+	lexGo [[[6, id], toks], tab, bk, rest]
 
-`数の読み: 状態は [トークン列, 名前表, 値, 残りの文字]`
-lexNum : [[~toks] [~tab] m [~rest]] ?
+`数の読み: 状態は [トークン列, 名前表, 索引, 値, 残りの文字]`
+lexNum : [[~toks] [~tab] [~bk] m [~rest]] ?
 	(rest ' 1) :
-		isDigit (rest ' 0) : lexNum [toks, tab, ((m * 10) + ((rest ' 0) - 48)), (tailC rest)]
-		lexGo [[[1, m], toks], tab, rest]
-	lexGo [[[1, m], toks], tab, rest]
+		isDigit (rest ' 0) : lexNum [toks, tab, bk, ((m * 10) + ((rest ' 0) - 48)), (tailC rest)]
+		lexGo [[[1, m], toks], tab, bk, rest]
+	lexGo [[[1, m], toks], tab, bk, rest]
 
-`名前の読み: 状態は [トークン列, 名前表, 符号列, 残りの文字]`
-lexName : [[~toks] [~tab] [~acc] [~rest]] ?
+`名前の読み: 状態は [トークン列, 名前表, 索引, 符号列, 残りの文字]`
+lexName : [[~toks] [~tab] [~bk] [~acc] [~rest]] ?
 	(rest ' 1) :
-		isNameChar (rest ' 0) : lexName [toks, tab, (snocI acc (rest ' 0)), (tailC rest)]
-		lexEmit [toks, tab, acc, rest]
-	lexEmit [toks, tab, acc, rest]
+		isNameChar (rest ' 0) : lexName [toks, tab, bk, (snocI acc (rest ' 0)), (tailC rest)]
+		lexEmit [toks, tab, bk, acc, rest]
+	lexEmit [toks, tab, bk, acc, rest]
 
 `cons の列の末尾に足す (空の列 0 にも足せる)`
 snoc : [~cell] [~x] ?
@@ -300,12 +341,12 @@ appendI : [~cell] x ?
 	((tailC cell) ' 1) : [(headW cell), (appendI (tailC cell) x)]
 	[(headW cell), [x, 0]]
 
-lexEmit : [[~toks] [~tab] [~acc] [~rest]] ?
-	lexEmitGo [toks, tab, acc, rest] (find tab acc)
+lexEmit : [[~toks] [~tab] [~bk] [~acc] [~rest]] ?
+	lexEmitGo [toks, tab, bk, acc, rest] (findBk bk acc)
 
-lexEmitGo : [[~toks] [~tab] [~acc] [~rest]] id ?
-	id = -1 : lexGo [[[2, ((countC tab) + 1)], toks], (snoc tab acc), rest]
-	lexGo [[[2, id], toks], tab, rest]
+lexEmitGo : [[~toks] [~tab] [~bk] [~acc] [~rest]] id ?
+	id = -1 : lexGo [[[2, ((countC tab) + 1)], toks], (snoc tab acc), (bkPut bk ((headW acc) % 64) [((countC tab) + 1), acc]), rest]
+	lexGo [[[2, id], toks], tab, bk, rest]
 
 `字句解析の結果: トークンは [種, 値] の組が平たく並ぶ (先頭の番兵 [0 0] を落とす)`
 lexed : lexAll src
@@ -853,18 +894,148 @@ k3 : [~t] ?
 p3 : [~t] ?
 	(headC (tailC (tailC (tailC t)))) ' 1
 
+`==== .st (型ファイル) の読み取り: 第3入力 stText から署名を作る ====`
+`行は 名前 : 型 の形で、括りの外にある -> の数が口数。コメント行 (バッククォート始まり) とアドレス行 (数字始まり) は飛ばす。名前が表に無い行も飛ばす (表は育てない)`
+
+stSigOf : [~tab] ?
+	(stText ' 0) : stSigSnd (stSigGo (convAll stText) tab (bkOf tab) 0 0)
+	((push [0] 0) ' 1~)
+
+stSigSnd : [[~sts] [~zero] ~tl] ?
+	sts
+
+`符号の cons を行ごとに読む。line は行の符号を snocI で前に積んだ cons (正順)、acc はエントリを前に積んだ cons (逆順で良い: 名前は重ならない)`
+stSigGo : [~cell] [~tab] [~bk] [~line] [~acc] ?
+	(cell ' 1) : stSigChar (headW cell) (tailC cell) tab bk line acc
+	[(stSigLine (revI line 0) tab bk acc), 0]
+
+stSigChar : c [~rest] [~tab] [~bk] [~line] [~acc] ?
+	c = 10 : stSigGo rest tab bk 0 (stSigLine (revI line 0) tab bk acc)
+	stSigGo rest tab bk [c, line] acc
+
+`1行分 (符号の cons) を署名エントリにする。対象外の行は acc のまま`
+stSigLine : [~line] [~tab] [~bk] [~acc] ?
+	(line ' 1) : stSigLineGo line tab bk acc
+	acc
+
+stSigLineGo : [~line] [~tab] [~bk] [~acc] ?
+	(headW line) = 96 : acc
+	((headW line) >= 48) & ((headW line) <= 57) : acc
+	stSigEntry line tab bk acc
+
+`名前 (最初のコロンまで、空白は除く) と型の部分に分けて、[id, 口数] を acc に積む`
+stSigEntry : [~line] [~tab] [~bk] [~acc] ?
+	stSigEntryGo (stSplit line 0) tab bk acc
+
+stSigEntryGo : [[~nm] [~rest] ~tl] [~tab] [~bk] [~acc] ?
+	(nm ' 1) : stSigEntryId (findBk bk nm) (stArityN rest) acc
+	acc
+
+`型が矢印の連なりでない .st 行 (型が ? や Int だけの行) は「測れていない」印で、口数の根拠にはならない。形の口数を潰さないよう、矢印が1本以上ある行だけを取り込む`
+stSigEntryId : id ar [~acc] ?
+	(id > -1) & (ar > 0) : [[id, ar], acc]
+	acc
+
+`行を最初のコロンで割る: [名前の符号の cons, 残りの cons, 0]。コロンが無ければ [0, 0, 0]`
+stSplit : [~cell] [~acc] ?
+	(cell ' 1) :
+		(headW cell) = 58 : [(revI acc 0), (tailC cell), 0]
+		(headW cell) = 32 : stSplit (tailC cell) acc
+		stSplit (tailC cell) [(headW cell), acc]
+	[0, 0, 0]
+
+`符号の cons (先頭が数) を逆転する。revCons は先頭がレコードの cons 専用 (revBlockGo が headC で開くため、数先頭では壊れる) なので、こちらは headW で開く`
+revI : [~cell] [~acc] ?
+	(cell ' 1) : revI (tailC cell) [(headW cell), acc]
+	acc
+
+`型の部分 (符号の cons) で、括りの外にある -> の数を数える`
+stArity : [~cell] d n ?
+	(cell ' 1) : stArityStep (headW cell) (tailC cell) d n
+	[n, 0]
+
+stArityStep : c [~rest] d n ?
+	c = 91 : stArity rest (d + 1) n
+	c = 93 : stArity rest (d - 1) n
+	c = 40 : stArity rest (d + 1) n
+	c = 41 : stArity rest (d - 1) n
+	(c = 45) & (d = 0) : stArityGt rest d n
+	stArity rest d n
+
+stArityGt : [~cell] d n ?
+	(cell ' 1) : stArityGtStep (headW cell) (tailC cell) d n
+	[n, 0]
+
+stArityGtStep : c [~rest] d n ?
+	c = 62 : stArity rest d (n + 1)
+	stArity rest d n
+
+stArityN : [~cell] ?
+	stArityFst (stArity cell 0 0)
+
+stArityFst : [n ~tl] ?
+	n
+
+`署名の合成: .st の口数は、形から作った署名 (buildSig) の同じ名前の項を、その位置のまま置き換える。定義の並びと署名の並びは平行でなければならない (コード生成は署名の中の位置を関数の番号として使うため)。入力の名前は buildSig に無いので署名には入らない (署名に無いことが入力の印)`
+sigWithSt : [~ps] [~sts] [~toks] ?
+	joinSig ps (stMerge (buildSig toks) (stIdxOf sts bkEmpty) 0)
+
+`sts を id % 64 のバケツ索引にする (stArityOf の線形探索は定義数 x sts の長さに膨らむので)`
+stIdxOf : [~sts] [~bk] ?
+	(sts ' 1) : stIdxOf (tailC sts) (stIdxPut bk (headC sts))
+	bk
+
+stIdxPut : [~bk] [~entry] ?
+	bkPut bk ((stIdxKey entry) % 64) entry
+
+stIdxKey : [eid ear ~tl] ?
+	eid
+
+stMerge : [~bs] [~bk] [~acc] ?
+	(bs ' 1) : stMergeStep (headC bs) (tailC bs) bk acc
+	revCons acc
+
+stMergeStep : [bid bar ~tl] [~rest] [~bk] [~acc] ?
+	stMerge rest bk [[bid, (stArityOf bk bid bar)], acc]
+
+stArityOf : [~bk] id fallback ?
+	stArityOfR (stLookup bk id) fallback
+
+stArityOfR : r fallback ?
+	r = -1 : fallback
+	r
+
+stLookup : [~bk] id ?
+	stLookupGo bk (id % 64) id
+
+stLookupGo : [[~b] [~next] ~tl] k id ?
+	k = 0 : stLookupIn b id
+	stLookupGo next (k - 1) id
+
+stLookupIn : [~cell] id ?
+	(cell ' 1) : stLookupInGo (stEqId (headC cell) id) (tailC cell) id
+	-1
+
+stLookupInGo : r [~rest] id ?
+	r = -1 : stLookupIn rest id
+	r
+
+stEqId : [eid ear ~tl] id ?
+	eid = id : ear
+	-1
+
 `==== 段1 (パッケージ展開つき): トークン列 -> [定義, sig, パターン, 印] ====`
 
-stage1Of : [~toks] [~tab] [~res] ?
-	(pkgTab ' 1) : stage1Join (expandToks (tailC toks) tab res (localsOf (tailC toks)))
-	stage1Join (expandToks (tailC toks) tab res 0)
+stage1Of : [~toks] [~tab] [~res] [~sts] ?
+	(pkgTab ' 1) : stage1Join (expandToks (tailC toks) tab res (localsOf (tailC toks))) sts
+	stage1Join [((push [0] 0) ' 1~), ((push [0] 0) ' 1~), ((push [0] 0) ' 1~), (tailC toks), tab, 0] sts
 
-stage1Join : [[~pd] [~pp] [~ps] [~toks] [~tab] ~tl] ?
-	stage1Pass (parseProgram (joinSig ps (buildSig toks)) pd pp ((push [0] 0) ' 1~) toks) pd pp toks tab
+stage1Join : [[~pd] [~pp] [~ps] [~toks] [~tab] ~tl] [~sts] ?
+	stage1Pass (parseProgram (sigWithSt ps sts toks) pd pp ((push [0] 0) ' 1~) toks) pd pp toks tab
 
 `段1の締め: 別名 (値が関数名だけの定義) があれば、その口数を直した sig でもう一度読み直す。別名への呼び出しは、1回目の読みでは名前のまま残ってしまうので`
 stage1Pass : [[~ds] [~sg] [~pt] [~mk] ~tl] [~pd] [~pp] [~toks] [~tab] ?
-	stage1PassGo (fixAliases ds pt sg) pd pp toks tab mk
+	stage1PassGo (fixAliases (countC tab) ds pt sg) pd pp toks tab mk
 
 stage1PassGo : [[~ds2] [~pt2] [~sg2] ch ~tl] [~pd] [~pp] [~toks] [~tab] [~mk] ?
 	ch >= 1 : stage1Fix (parseProgram sg2 pd pp ((push [0] 0) ' 1~) toks) tab
@@ -872,28 +1043,29 @@ stage1PassGo : [[~ds2] [~pt2] [~sg2] ch ~tl] [~pd] [~pp] [~toks] [~tab] [~mk] ?
 
 `2回目の読みの締め: [定義, sig, パターン, 印] の組と名前表を [組, 表, 0] に包む`
 stage1Fix : [[~ds] [~sg] [~pt] [~mk] ~tl] [~tab] ?
-	stage1FixGo (fixAliases ds pt sg) tab mk
+	stage1FixGo (fixAliases (countC tab) ds pt sg) tab mk
 
 stage1FixGo : [[~ds] [~pt] [~sg] ~tl] [~tab] [~mk] ?
 	[[ds, sg, pt, mk, 0], tab, 0]
 
 `値が関数名だけの定義 (別名) を、転送する関数に作り替える: 対象の仮引数と座を持ち、対象をそのまま呼ぶ。引き当て (bar: foo @ Foo@) が隠し名への別名になるので、そのまま呼べる形が要る。戻りは [定義, パターン, sig, 直したか, 0]`
-fixAliases : [~defs] [~pats] [~sig] ?
-	fixAliasesGo defs pats defs pats sig ((push [0] 0) ' 1~) ((push [0] 0) ' 1~) sig 0
+fixAliases : tabLen [~defs] [~pats] [~sig] ?
+	fixAliasesGo tabLen defs pats defs pats sig ((push [0] 0) ' 1~) ((push [0] 0) ' 1~) sig 0
 
-fixAliasesGo : [~all] [~allp] [~defs] [~pats] [~sig] [~ad] [~ap] [~as] ch ?
-	(defs ' 1) : fixAliasOne all allp (headC defs) (headC pats) sig defs pats ad ap as ch
+fixAliasesGo : tabLen [~all] [~allp] [~defs] [~pats] [~sig] [~ad] [~ap] [~as] ch ?
+	(defs ' 1) : fixAliasOne tabLen all allp (headC defs) (headC pats) sig defs pats ad ap as ch
 	[ad, ap, as, ch, 0]
 
-fixAliasOne : [~all] [~allp] [~d] [~p] [~sig] [~defs] [~pats] [~ad] [~ap] [~as] ch ?
-	fixAliasTwo all allp d p sig defs pats ad ap as ch (fixAliasStep all allp d p sig)
+fixAliasOne : tabLen [~all] [~allp] [~d] [~p] [~sig] [~defs] [~pats] [~ad] [~ap] [~as] ch ?
+	fixAliasTwo tabLen all allp d p sig defs pats ad ap as ch (fixAliasStep tabLen all allp d p sig)
 
-fixAliasTwo : [~all] [~allp] [~d] [~p] [~sig] [~defs] [~pats] [~ad] [~ap] [~as] ch [[~nd] [~np] [~ns] nch ~tl] ?
-	fixAliasesGo all allp (tailC defs) (tailC pats) ns (snoc ad nd) (snoc ap np) ns (maxI ch nch)
+fixAliasTwo : tabLen [~all] [~allp] [~d] [~p] [~sig] [~defs] [~pats] [~ad] [~ap] [~as] ch [[~nd] [~np] [~ns] nch ~tl] ?
+	fixAliasesGo tabLen all allp (tailC defs) (tailC pats) ns (snoc ad nd) (snoc ap np) ns (maxI ch nch)
 
 `別名なら [転送定義, 対象の座, sig (口数を直したもの), 1]、違えば元のまま [定義, 座, sig, 0]`
-fixAliasStep : [~all] [~allp] [did [~dps] [~dbd] ~tl] [~p] [~sig] ?
+fixAliasStep : tabLen [~all] [~allp] [did [~dps] [~dbd] ~tl] [~p] [~sig] ?
 	(dbd ' 0) = 2 : fixAliasT all allp did p sig (dbd ' 1)
+	(dbd ' 0) = 4 : fixEtaStep all allp did dps dbd p sig tabLen
 	[[did, dps, dbd], p, sig, 0]
 
 fixAliasT : [~all] [~allp] did [~p] [~sig] fid ?
@@ -908,6 +1080,37 @@ fixAliasL : [~all] [~allp] did [~p] [~sig] fid idx ?
 fixAliasM : [~all] did [~p] [~sig] fid [tfid [~tdps] [~tbody] ~tl] [~tp] ?
 	(seatsPlain tp) = 1 : [[did, tdps, [4, fid, (nameArgs tdps)]], tp, (sigPatch sig did (sigArity sig fid)), 1]
 	[(defAt all did), p, sig, 0]
+
+`ポイントフリーな定義 (本体が部分適用の呼び出し) の口数が署名 (.st) では座より多い時、足りない座を足して呼び出しを完成させる転送に作り替える。新しい座の名前の id は名前表の外 (tabLen + did * 16 + 座番号 + 1) に取るので、どの名前とも衝突しない`
+fixEtaStep : [~all] [~allp] did [~dps] [~dbd] [~p] [~sig] tabLen ?
+	((sigArity sig did) > (countC p)) : fixEtaGo all allp did dps dbd p sig tabLen (sigArity sig did) (countC p)
+	[[did, dps, dbd], p, sig, 0]
+
+fixEtaGo : [~all] [~allp] did [~dps] [tag fid [~args] ~tl] [~p] [~sig] tabLen want have ?
+	fixEtaCall all allp did dps p sig tabLen want have fid args
+
+fixEtaCall : [~all] [~allp] did [~dps] [~p] [~sig] tabLen want have fid [~args] ?
+	(fid = did) : [[did, dps, [4, fid, args]], p, sig, 0]
+	((countC args) + (want - have)) = (sigArity sig fid) : fixEtaMake did dps p sig fid args ((tabLen + (did * 16)) + 1) (want - have)
+	[[did, dps, [4, fid, args]], p, sig, 0]
+
+fixEtaMake : did [~dps] [~p] [~sig] fid [~args] base k ?
+	[[did, (etaParams base 0 k dps), [4, fid, (etaAppend args (etaSeatTrees base k))]], (etaAppend p (etaSeatTrees base k)), sig, 0]
+
+etaParams : base j k [~params] ?
+	(j < k) : etaParams base (j + 1) k (push params (base + j))
+	params
+
+etaSeatTrees : base k ?
+	etaSeatTreesGo base (k - 1) 0
+
+etaSeatTreesGo : base j [~acc] ?
+	(j >= 0) : etaSeatTreesGo base (j - 1) [[2, (base + j)], acc]
+	acc
+
+etaAppend : [~a] [~b] ?
+	(a ' 1) : [(headC a), (etaAppend (tailC a) b)]
+	b
 
 `座が全部ただの名前なら 1 (括りの座は転送できないので別名のままにする)`
 seatsPlain : [~seats] ?
@@ -968,7 +1171,7 @@ pkgStage1Run : [~codes] [~tab] [~res] [~src] ?
 	pkgStage1Run2 codes res (lexFrom src tab)
 
 pkgStage1Run2 : [~codes] [~res] [[~toks] [~tab] ~tl] ?
-	pkgStage1Join (stage1Of toks tab (snoc res codes))
+	pkgStage1Join (stage1Of toks tab (snoc res codes) 0)
 
 pkgStage1Join : [[[~ds] [~sg] [~pt] [~mk] ~ptl] [~tab] ~tl] ?
 	[ds, sg, pt, mk, tab, 0]
@@ -988,9 +1191,17 @@ segSplitGo : [~t] [~acc] ?
 		segSplitGo (tailC t) [(headC t), acc]
 	[acc, ((push [0] 0) ' 1~), 0]
 
+`断片の連結: 断片は千を超えるので、1つずつ繋ぐ再帰は末尾呼び出しにならないと自己コンパイルのスタックが溢れる (旧形は限界まで数断片の余裕しか無かった)。末尾呼び出しにできるのは、決して !_ にならない (nv) 定義の呼び出しだけなので、答えは [0, 連結結果] の組で返して nv に入れる (組は字面を含むので決して !_ にならない)。断片は逆順に積んで最後に revCons で戻す`
 joinSegs : [~cell] ?
-	(cell ' 1) : joinC (headC cell) (joinSegs (tailC cell))
+	(cell ' 1) : joinSegsSnd (joinSegsGo cell 0)
 	((push [0] 0) ' 1~)
+
+joinSegsSnd : [[~zero] [~joined] ~tl] ?
+	joined
+
+joinSegsGo : [~cell] [~acc] ?
+	(cell ' 1) : joinSegsGo (tailC cell) (joinC (revCons (headC cell)) acc)
+	[0, (revCons acc)]
 
 `このファイルで定義される名前 (撒かれた定義より手前の定義が勝つための一覧)`
 localsOf : [~t] ?
@@ -1379,7 +1590,7 @@ defIdByCodes : [~defs] [~tab] [~codes] ?
 stage1 : stage1Go lexed
 
 stage1Go : [[~toks] [~tab] ~tl] ?
-	stage1Of toks tab 0
+	stage1Of toks tab 0 (stSigOf tab)
 
 defs : fst3 (fst3 stage1)
 finalSig : snd3 (fst3 stage1)
@@ -2388,3 +2599,25 @@ bytes : bytesGo stage1
 
 bytesGo : [[~pp] [~tab] ~tl] ?
 	genModule2 (fst3 pp) (trd3 pp) (snd3 pp) tab
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
