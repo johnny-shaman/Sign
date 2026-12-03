@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { compileProgramRiscv } from "../src/riscv.js";
 import type { RiscvCompileResult } from "../src/riscv.js";
 import { evaluateProgram, printValue } from "../src/evaluate.js";
-import { headerFromTypeFile } from "../src/types.js";
+import { deriveHeader, headerFromTypeFile } from "../src/types.js";
 import type { HeaderSig } from "../src/syntax.js";
 
 const HAS_QEMU =
@@ -528,9 +528,10 @@ test("riscv inputs: a Char input and a sequence of chars, read as a compiler rea
 test("riscv inputs: a sequence of Ints, forwarded through a function", { skip: qemuSkip }, () => {
   // (The WASM test forwards through a parameter
   // block; a parameter block with no defaults
-  // crashes this emitter at HEAD — measured, with
-  // or without inputs — so the forwarding here goes
-  // through a pattern seat, which this slice has.)
+  // crashed this emitter at H1 — measured, with or
+  // without inputs. That crash is fixed now, with
+  // its own test below; the forwarding here stays
+  // through a pattern seat, as written.)
   const src = [
     "first : [t ~rest] ? t",
     "f : first nums",
@@ -574,4 +575,131 @@ test("riscv inputs: what the header leaves open is not handed in, and a definiti
   // reported (and gets no cell).
   const unused = compileProgramRiscv("n : 1", headerFromTypeFile(["n : A", "`入力`", "k : Int"].join("\n")));
   assert.deepEqual(unused.inputs, []);
+});
+
+test("riscv header: a recursive walk over an open slice — len and cnt, with the derived header and without one", { skip: qemuSkip }, () => {
+  // demo50's walk, self-contained: the recursive
+  // call hands the open slice `s ' 1~` back to the
+  // function's own sequence seat. At H1 this
+  // emitter seeded every seat as a number, so the
+  // walk met its own seed at the recursive call
+  // and was pruned ("a sequence where a number
+  // goes") — with or without a header. The seeds
+  // are now the body's own readings of its seats,
+  // as on the WASM side (whose suite compiles this
+  // shape with no header at all), so both walks
+  // compile and answer either way; the header's
+  // own part in this piece is the reader's
+  // registration, exercised by the next test.
+  const src = [
+    "len : s ? ((s ' 0) & 1 + len (s ' 1~)) | 0",
+    "cnt : s ? ((s ' 0) & (((s ' 0) = 97 & 1) | 0) + cnt (s ' 1~)) | 0",
+    "n1 : len [1 2 3]",
+    "n2 : cnt [97 98 97]",
+    "n3 : len [5]",
+  ].join("\n");
+  const { header } = deriveHeader(src);
+  assert.deepEqual(compileProgramRiscv(src, header).skipped, []);
+  assert.deepEqual(compileProgramRiscv(src).skipped, []);
+  assert.deepEqual(runQemuInputs(src, header, () => {}), ["3", "2", "1"]);
+  assert.deepEqual(runQemu(src), ["3", "2", "1"]);
+});
+
+test("riscv header: the header speaks at read time — a multi-mouth self-call, and a contradicting arity", { skip: qemuSkip }, () => {
+  // gcd's self-call folds as a call only when the
+  // header has registered gcd's two mouths before
+  // the body is read. The reader is shared with
+  // the WASM stage and the behavior matches it
+  // exactly: without the header the call stays a
+  // row, and the definition is outside the slice.
+  const gcd = ["gcd: a b ? (b = 0) & a | gcd b (a % b)", "r: gcd 12 18"].join("\n");
+  assert.deepEqual(
+    compileProgramRiscv(gcd).skipped.map((s) => s.name),
+    ["gcd", "r"],
+  );
+  const { header } = deriveHeader(gcd);
+  assert.deepEqual(compileProgramRiscv(gcd, header).skipped, []);
+  assert.deepEqual(runQemuInputs(gcd, header, () => {}), ["6"]);
+  // A header arity that contradicts the shape
+  // resolves as on the WASM side: the checker
+  // takes no signature from the header, so a
+  // too-wide arity still compiles — the shape
+  // speaks — and the walk answers by the shape.
+  const walk = [
+    "len : s ? ((s ' 0) & 1 + len (s ' 1~)) | 0",
+    "n1 : len [1 2 3]",
+  ].join("\n");
+  const wide = headerFromTypeFile(["len : A -> A -> A", "n1 : A"].join("\n"));
+  assert.deepEqual(compileProgramRiscv(walk, wide).skipped, []);
+  assert.deepEqual(runQemuInputs(walk, wide, () => {}), ["3"]);
+});
+
+test("riscv header: demo50's walk over a handed-in source — the recursive len and cnt, as written", { skip: qemuSkip }, () => {
+  // The program demo63 had to unroll by hand over
+  // four probed positions, because the recursive
+  // walk was outside the slice. With the seeds
+  // fixed, len and cnt compile as written, over
+  // the input's open slice.
+  const src = [
+    "len : s ? ((s ' 0) & 1 + len (s ' 1~)) | 0",
+    "cnt : s ? ((s ' 0) & (((s ' 0) = ch & 1) | 0) + cnt (s ' 1~)) | 0",
+    "n : len src",
+    "c : cnt src",
+    "top : src ' 0",
+  ].join("\n");
+  const header = headerFromTypeFile(
+    [
+      "c : A",
+      "cnt : [Char ~Char] -> A",
+      "len : [Char ~Char] -> A",
+      "n : A",
+      "top : A",
+      "`このファイルで定義されていない名前（入力）`",
+      "ch : Char",
+      "src : [Char ~Char]",
+    ].join("\n"),
+  );
+  const { inputs, skipped } = compileProgramRiscv(src, header);
+  assert.deepEqual(skipped, []);
+  assert.deepEqual(
+    inputs.map((i) => [i.name, i.kind]),
+    [
+      ["ch", "char"],
+      ["src", "seq-char"],
+    ],
+  );
+  const lines = runQemuInputs(src, header, (elf, r) => {
+    placeSeq(
+      elf,
+      r.inputDataBase + 8,
+      [..."banana"].map((c) => BigInt(c.codePointAt(0) as number)),
+    );
+    putWord(elf, cellOf(r, "src"), BigInt(r.inputDataBase + 8));
+    putWord(elf, cellOf(r, "ch"), BigInt("a".codePointAt(0) as number));
+  });
+  assert.deepEqual(lines, ["6", "3", "98"]);
+});
+
+test("riscv: a parameter block with no defaults compiles and runs — it crashed the emitter", { skip: qemuSkip }, () => {
+  // defInfo derives a no-default block as a plain
+  // function, but the emitter's plain branch read
+  // the mouths from shape.params, which a block
+  // does not carry: compileProgramRiscv threw a
+  // TypeError on this shape, with or without a
+  // header (measured at H1, and noted in the
+  // sequence-of-Ints input test above). The names
+  // now come from the seat rows, as the WASM
+  // emitter takes them from the seat list.
+  const src = [
+    "add2 :",
+    "\t\tx",
+    "\t\ty",
+    "\t? x + y",
+    "r : add2 3 4",
+    "sp : add2 [10 3]", // a written vessel spreads over the block's mouths (R35)
+  ].join("\n");
+  assert.deepEqual(compileProgramRiscv(src).skipped, []);
+  const { header } = deriveHeader(src);
+  assert.deepEqual(compileProgramRiscv(src, header).skipped, []);
+  assert.deepEqual(runQemu(src), ["7", "13"]);
 });

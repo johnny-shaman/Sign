@@ -20,12 +20,10 @@
  * through the empty record at the data area's base.
  *
  * The length and the count are written by probing
- * positions: demo50's recursive walk over an open
- * slice is outside this slice for now (a recursive
- * plain lambda's sequence parameter is seeded as a
- * number in this emitter — measured at HEAD, with
- * or without inputs), so the walk is unrolled over
- * the handed-in text's four positions.
+ * positions, unrolled over the handed-in text's
+ * four positions; demo64 writes the same measures
+ * as demo50's recursive walk over an open slice,
+ * which the shape-seeded kinds port now covers.
  *
  * Run:  node dist/examples/demo-riscv-inputs.js
  * (needs qemu-system-riscv64 on the PATH).

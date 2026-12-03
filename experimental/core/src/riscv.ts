@@ -107,13 +107,31 @@
  *    reads as the WASM side's unplaced input does:
  *    its cell is zero, so a number reads 0 and a
  *    sequence reads through the empty record —
- *    length 0, every get `!_`. What is not ported
- *    yet: function signatures from the header for
- *    defined names (the reader still takes them
- *    from the source's own shape), packages, and
- *    shared-value memoization (a definition here is
- *    recomputed at each reference, as before this
- *    piece).
+ *    length 0, every get `!_`.
+ *
+ * 6. The header, for defined names — the precedence
+ *    is the WASM compiler's, measured against it. The
+ *    header speaks at read time: the (shared) reader
+ *    registers each stated name's kind and mouths
+ *    before anything is read, so a call folds the
+ *    same inside its own definition or above the
+ *    definition's line (a multi-mouth self-call —
+ *    `gcd` — compiles only with the header, here as
+ *    there). The checker itself takes no signature
+ *    from the header: its provisional seeds are the
+ *    body's own readings of its seats and its arms
+ *    (a seat the body reads as a sequence is seeded
+ *    as one; an arm plainly a sequence seeds the
+ *    result), and the settled kinds are derived from
+ *    the shape alone — so a header arity that
+ *    contradicts the shape resolves exactly as on
+ *    the WASM side (a too-wide arity still compiles
+ *    and answers by the shape; a too-narrow one
+ *    leaves the self-call unfolded, as with no
+ *    header at all). What is not ported yet:
+ *    packages, and shared-value memoization (a
+ *    definition here is recomputed at each
+ *    reference, as before this piece).
  *
  * Everything outside the slice is listed in
  * `skipped` with its reason, never guessed at.
@@ -3418,6 +3436,126 @@ export function compileProgramRiscv(
   // kinds against provisional infos; phase B prunes
   // with reasons.
   const skipped = new Map<string, string>();
+  // A provisional seat is the body's own reading of
+  // the parameter, taken seat-blind: a parameter the
+  // body reads as a sequence or as a function input is
+  // provisionally one, so a recursive call meets
+  // honest seats from the first round on. (The WASM
+  // compiler's seed, ported: this emitter used to seed
+  // every seat as a number, so a recursive walk over
+  // its own sequence parameter — demo50's `len` — met
+  // its own seed at the recursive call and was pruned
+  // as "a sequence where a number goes".)
+  const provKinds = (body: Tree, names: readonly string[]): Map<string, ParamKind> => {
+    const needs = scanParamNeeds(body, names);
+    return new Map(
+      names.map((p) => {
+        const s = needs.get(p);
+        const kind: ParamKind =
+          s?.has("closure") === true ? "closure" : s?.has("seq") === true ? "seq" : "int";
+        return [p, kind] as const;
+      }),
+    );
+  };
+  // A provisional RESULT kind, seeded from the body's
+  // own shape: a definition whose arm is plainly a
+  // sequence — a wide construct or product, an open
+  // slice, a sequence parameter returned whole — is
+  // provisionally a sequence, and so is one whose arm
+  // is a bare call into a definition already seeded
+  // that way (evidence propagates to a fixpoint). A
+  // recursive call meets its own seed from the first
+  // round on, so a cycle of definitions returning a
+  // sequence through one another resolves without an
+  // identity wrapper faking the kind. The seed is only
+  // a starting point: Phase A still has to derive it,
+  // and Phase B still prunes a definition whose check
+  // fails against the settled table.
+  const seqEvidence = new Map<string, boolean>();
+  {
+    const armsOf = (tree: Tree): Tree[] => {
+      const out: Tree[] = [];
+      const walk = (b: Tree | BlockBody): void => {
+        if (b.type === "block") {
+          for (const r of b.rows) walk(r.type === "branch" ? r.value : r.tree);
+        } else out.push(b);
+      };
+      walk(tree.type === "lambda" ? tree.body : tree);
+      return out;
+    };
+    const syntacticSeq = (t: Tree, seqParams: ReadonlySet<string>): boolean => {
+      switch (t.type) {
+        case "construct":
+        case "product":
+          return t.items.length >= 2;
+        case "bracket":
+          return (
+            (t.inner.type === "construct" || t.inner.type === "product") &&
+            t.inner.items.length >= 2
+          );
+        case "marked":
+          return t.marks.includes("_~");
+        case "infix":
+          return t.op === "'" && t.right.type === "marked";
+        case "name":
+          return seqParams.has(t.text);
+        default:
+          return false;
+      }
+    };
+    const bareTarget = (t: Tree): string | undefined => {
+      if (t.type === "name") return t.text;
+      if (t.type === "apply") {
+        const { head } = spine(t);
+        return head.type === "name" ? head.text : undefined;
+      }
+      return undefined;
+    };
+    const seqParamsOf = (tree: Tree): ReadonlySet<string> => {
+      if (tree.type !== "lambda") return new Set();
+      const shape = defShape(tree);
+      // A name bound by a spread is the rest of a
+      // sequence — a sequence by construction, the
+      // same reading defInfo's derivation gives it.
+      // The seed has to know it too, or a recursive
+      // definition whose one arm returns that name
+      // and whose other arm is the recursive call
+      // itself meets its own provisional kind (a
+      // number) at the merge and never settles.
+      const spreads = new Set<string>();
+      let names: readonly string[] = [];
+      if (shape.pattern !== undefined) {
+        const bound = new Set<string>();
+        patternNames(shape.pattern, bound);
+        collectSpreads(shape.pattern, spreads);
+        names = [...bound];
+      } else if (shape.rows !== undefined) {
+        names = shape.rows.flatMap((r) => (r.type === "name" ? [r.name] : []));
+      } else if (shape.params !== undefined) {
+        names = shape.params;
+      }
+      const prov = provKinds(tree.body as Tree, names);
+      return new Set(names.filter((n) => prov.get(n) === "seq" || spreads.has(n)));
+    };
+    for (const en of entries) {
+      const sp = seqParamsOf(en.tree);
+      seqEvidence.set(en.name, armsOf(en.tree).some((a) => syntacticSeq(a, sp)));
+    }
+    for (let changed = true; changed; ) {
+      changed = false;
+      for (const en of entries) {
+        if (seqEvidence.get(en.name) === true) continue;
+        const hit = armsOf(en.tree).some((a) => {
+          const target = bareTarget(a);
+          return target !== undefined && seqEvidence.get(target) === true;
+        });
+        if (hit) {
+          seqEvidence.set(en.name, true);
+          changed = true;
+        }
+      }
+    }
+  }
   let infos = new Map<string, DefInfo>();
   for (const en of entries) {
     if (synNames.has(en.name)) {
@@ -3428,21 +3566,34 @@ export function compileProgramRiscv(
     if (shape.reason !== undefined) {
       if (!en.name.startsWith("anon#")) skipped.set(en.name, shape.reason);
     } else if (shape.pattern !== undefined) {
-      infos.set(en.name, { kind: "fn", arity: 1, result: { kind: "int" }, params: ["seq"] });
+      infos.set(en.name, {
+        kind: "fn",
+        arity: 1,
+        result: seqEvidence.get(en.name) === true ? { kind: "seq" } : { kind: "int" },
+        params: ["seq"],
+      });
     } else if (shape.rows !== undefined) {
+      const rows = shape.rows.filter(
+        (r): r is Extract<ParamRow, { type: "name" }> => r.type === "name",
+      );
+      const names = rows.map((r) => r.name);
+      const body = (en.tree as Extract<Tree, { type: "lambda" }>).body as Tree;
+      const prov = provKinds(body, names);
       infos.set(en.name, {
         kind: "fn",
         arity: shape.rows.length,
-        result: { kind: "int" },
-        params: shape.rows.map(() => "int" as const),
+        result: seqEvidence.get(en.name) === true ? { kind: "seq" } : { kind: "int" },
+        params: names.map((n) => prov.get(n) as ParamKind),
         defaults: shape.rows.map((r) => (r.type === "name" ? r.default : undefined)),
       });
     } else if (shape.params !== undefined) {
+      const body = (en.tree as Extract<Tree, { type: "lambda" }>).body as Tree;
+      const prov = provKinds(body, shape.params);
       infos.set(en.name, {
         kind: "fn",
         arity: shape.params.length,
-        result: { kind: "int" },
-        params: shape.params.map(() => "int" as const),
+        result: seqEvidence.get(en.name) === true ? { kind: "seq" } : { kind: "int" },
+        params: shape.params.map((p) => prov.get(p) as ParamKind),
       });
     } else infos.set(en.name, { kind: "int", neverVoid: false });
   }
@@ -3712,8 +3863,24 @@ export function compileProgramRiscv(
       epilogue(frame, 16 * k, 16 * k + 8);
       continue;
     }
-    // A plain lambda.
-    const names = shape.params as readonly string[];
+    // A plain lambda — or a parameter block (or a
+    // mixed header's name seats) with no default
+    // anywhere, which defInfo derives as a plain
+    // function: the pair convention has nothing to
+    // fill, so its arguments travel as plain values
+    // and its mouths are the seat rows' names, in
+    // seat order. (The WASM emitter takes every
+    // function's names from the seat list, so the
+    // shape stands there too.) This branch used to
+    // read shape.params alone, which is undefined
+    // for a rows shape — a no-default parameter
+    // block crashed the emitter on exactly that
+    // read.
+    const names =
+      shape.params ??
+      (shape.rows as readonly ParamRow[])
+        .filter((r): r is Extract<ParamRow, { type: "name" }> => r.type === "name")
+        .map((r) => r.name);
     const kinds = new Map(names.map((n, i) => [n, info.params[i] as ParamKind] as const));
     const slots = new Map(names.map((n, i) => [n, { v: 8 * i }] as const));
     const k = names.length;
