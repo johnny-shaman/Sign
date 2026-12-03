@@ -1,0 +1,41 @@
+`compiler.sn — Sign で書く小さなコンパイラ (セルフホスト第2段)`
+`入力 src (文字の符号 = Int の列) を読み、定義と式のプログラムを WASM バイナリ (bytes) にする`
+`(文字の種はコンパイル段では口を越えると落ちてしまうので、入力は符号の列で受ける)`
+`扱うのは Int 字面・名前・+ - * / %・括弧・複数口の関数定義と呼び出し`
+`分岐の書き分け: Int を返す分岐は1行の & |、列を返す分岐はブロック行で書く`
+`(コンパイル段の切り口では、1行の & | の腕は Int だけ、ブロック行の腕は同じ種で揃える)`
+
+`入口 (エントリポイントは関数ではなく、この main.sn というファイル単位): 各モジュールは # の印で顔を出し、ここで @~ で撒く`
+
+tools@~
+lexer@~
+parser@~
+front@~
+codegen@~
+
+`字句解析の結果: トークンは [種, 値] の組が平たく並ぶ (先頭の番兵 [0 0] を落とす)`
+lexed : lexAll src
+
+tokens : tailC (fst3 lexed)
+
+names : snd3 lexed
+
+`構文解析の結果: 字句解析と構文解析は一度だけ走らせる (コンパイル段では値の定義は参照のたびに再評価されるので、出口の定義は全部 stage1 を一度だけ経由する形にする。stage1 の中では tokens は局所名なので再評価は起きない)`
+stage1 : stage1Go lexed
+
+stage1Go : [[~toks] [~tab] ~tl] ?
+	stage1Of toks tab 0 (stSigOf tab)
+
+defs : fst3 (fst3 stage1)
+
+finalSig : snd3 (fst3 stage1)
+
+defPats : trd3 (fst3 stage1)
+
+inputs2 : inputs2Go stage1
+
+`出力: WASM バイナリのバイト列 (stage1 を一度だけ評価して、その組から全部を取り出す)`
+bytes : bytesGo stage1
+
+bytesGo : [[~pp] [~tab] ~tl] ?
+	genModule2 (fst3 pp) (trd3 pp) (snd3 pp) tab

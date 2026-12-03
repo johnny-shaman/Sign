@@ -1,0 +1,514 @@
+`parser.sn — セルフホスト・コンパイラの構文解析: トークン列 -> 定義の列`
+
+tools@~
+
+`==== 構文解析: トークン列 -> 定義の列 ====`
+`定義: [名前id, 仮引数 (番兵 [0] の後ろに id が並ぶ), 本体の木]`
+`座のパターンは定義と並行な cons (defPats) に、定義ごとに座の木の列で持つ`
+`木: [1 数] / [2 名前id] / [3 演算子符号, 左, 右] 算術 / [4 名前id, 引数の cons 列] 呼び出し`
+`    [5 対象, 位置] get / [6 対象, 始点] 開いたスライス / [7 比較符号, 左, 右] 比較 (61 = / 60 < / 62 > / 6061 <= / 6261 >=)`
+`    [8 左, 右] & / [9 左, 右] | / [15 中身] 括り (中身は木か [16 項目の cons] 構築か [17 要素の cons] 積)`
+`    本体ブロック: [10 行の cons]、行は [11 条件, 値] 分岐 / [12 値] 裸の行`
+`座のパターン: [2 名前id] 名前 / [13 名前id] ~名前 / [14 要素の cons] 括り`
+`シグネチャ: [名前id, 口数] の組が平たく並ぶ (番兵 [0 0] から)`
+`(列の引数は括り座で受け、!_ は決して口に渡さない)`
+
+`仮引数の中の位置 (番兵込み) か -1`
+idxOf : [~s] id i ?
+	((s ' 0) & (((s ' 0) = id) & i | ((s ' 1~ ' 0) & idxOf (s ' 1~) id (i + 1) | -1))) | -1
+
+#indexOf : [~s] id ?
+	idxOf s id 0
+
+`シグネチャから口数を引く: 口数か -1`
+sigArityGo : [~cell] id ?
+	((headC cell) ' 0) = id : (headC cell) ' 1
+	((tailC cell) ' 1) : sigArityGo (tailC cell) id
+	-1
+
+#sigArity : [~sig] id ?
+	sigArityGo sig id
+
+`トークンの流れ (組の cons) の読み: 先頭の組とその先を見る`
+#k0 : [~t] ?
+	(headC t) ' 0
+
+#p0 : [~t] ?
+	(headC t) ' 1
+
+#k1 : [~t] ?
+	(headC (tailC t)) ' 0
+
+#p1 : [~t] ?
+	(headC (tailC t)) ' 1
+
+#k2 : [~t] ?
+	(headC (tailC (tailC t))) ' 0
+
+#p2 : [~t] ?
+	(headC (tailC (tailC t))) ' 1
+
+drop2 : [~t] ?
+	tailC (tailC t)
+
+drop3 : [~t] ?
+	tailC (tailC (tailC t))
+
+`先頭トークンが演算子 code か: 1 / 0`
+isOp : [~t] code ?
+	(((k0 t) = 3) & ((p0 t) = code) & 1) | 0
+
+`行の残りを落として次の行頭へ`
+lineRest : [~t] ?
+	(k0 t) = 4 : tailC t
+	t
+
+`行末まで読み飛ばす (次の行の [5 字下げ] の手前で止まる)`
+skipLine : [~t] ?
+	(k0 t) = 4 : tailC t
+	((tailC t) ' 1) : skipLine (tailC t)
+	((push [0] 0) ' 1~)
+
+`前段: 全定義の口数を先に集める (前方参照の呼び出しを畳めるように)`
+#buildSig : [~t] ?
+	bgFst (buildSigGo ((push [0] 0) ' 1~) t)
+
+`buildSigGo の締めは [sig, 0] の組で返す (末尾の字面 0 が組を !_ でなくし、ループが末尾呼び出しになる)`
+bgFst : [[~s] ~tl] ?
+	s
+
+buildSigGo : [~sig] [~t] ?
+	(k0 t) = 5 :
+		(p0 t) = 0 :
+			((k1 t) = 2) & ((k2 t) = 3) & ((p2 t) = 58) : buildSigDef sig t (scanArity (drop3 t))
+			((k1 t) = 3) & ((p1 t) = 35) : buildSigMark sig t (countOp (tailC t) 35)
+			buildSigGo sig (skipLine t)
+		buildSigGo sig (skipLine t)
+	(k0 t) = 4 : buildSigGo sig (tailC t)
+	[sig, 0]
+
+buildSigDef : [~sig] [~t] [~sa] ?
+	buildSigDefId sig (p1 t) sa t
+
+buildSigDefId : [~sig] id [~sa] [~t] ?
+	(sa ' 1) = 1 : buildSigGo (snoc sig [id, (sa ' 0)]) (skipLine t)
+	buildSigGo (snoc sig [id, 0]) (skipLine t)
+
+`印つき定義行: # の数だけ落として名前と : を確かめる`
+buildSigMark : [~sig] [~t] n ?
+	buildSigMarkGo sig (dropN t (n + 1)) t
+
+buildSigMarkGo : [~sig] [~t2] [~t] ?
+	((k0 t2) = 2) & ((k1 t2) = 3) & ((p1 t2) = 58) : buildSigDefId sig (p0 t2) (scanArity (drop2 t2)) t
+	buildSigGo sig (skipLine t)
+
+`先頭に code の演算子トークンが何個続くか`
+countOp : [~t] code ?
+	countOpGo t code 0
+
+countOpGo : [~t] code n ?
+	((k0 t) = 3) & ((p0 t) = code) : countOpGo (tailC t) code (n + 1)
+	n
+
+#dropN : [~t] n ?
+	n = 0 : t
+	dropN (tailC t) (n - 1)
+
+`定義行の : の後ろを走査して [口数, ? が有ったか] を返す。括りの中の名前は数えない`
+scanArity : [~t] ?
+	scanArityGo 0 0 t
+
+scanArityGo : depth seats [~t] ?
+	(k0 t) = 3 :
+		(p0 t) = 63 :
+			depth = 0 : [seats, 1, 0]
+			scanArityGo depth seats (tailC t)
+		((p0 t) = 91) | ((p0 t) = 40) :
+			depth = 0 : scanArityGo 1 (seats + 1) (tailC t)
+			scanArityGo (depth + 1) seats (tailC t)
+		((p0 t) = 93) | ((p0 t) = 41) : scanArityGo (depth - 1) seats (tailC t)
+		scanArityGo depth seats (tailC t)
+	(k0 t) = 2 :
+		depth = 0 : scanArityGo depth (seats + 1) (tailC t)
+		scanArityGo depth seats (tailC t)
+	[seats, 0, 0]
+
+`戻りの組は [定義, sig, パターン, 印, 0] (末尾の字面 0 が組を !_ でなくし、ループが末尾呼び出しになる)`
+`印は [名前id, レベル] の cons (パッケージとして読まれた時に表に出る定義を決める)`
+#parseProgram : [~sig] [~defs] [~pats] [~marks] [~t] ?
+	(p0 t) : parseProgStep sig defs pats marks t
+	[defs, sig, pats, marks, 0]
+
+parseProgStep : [~sig] [~defs] [~pats] [~marks] [~t] ?
+	(k0 t) = 0 : [defs, sig, pats, marks, 0]
+	(k0 t) = 5 :
+		((p0 t) = 0) & ((k1 t) = 2) : parseOne sig defs pats marks t
+		((p0 t) = 0) & ((k1 t) = 3) & ((p1 t) = 35) : parseOne sig defs pats marks t
+		parseProgram sig defs pats marks (skipLine t)
+	(k0 t) = 4 : parseProgram sig defs pats marks (tailC t)
+	parseOne sig defs pats marks t
+
+parseOne : [~sig] [~defs] [~pats] [~marks] [~t] ?
+	(k0 t) = 5 : parseOneGo sig defs pats marks (parseDef sig (tailC t))
+	parseOneGo sig defs pats marks (parseDef sig t)
+
+`定義の列は cons で持つ (空は 0、番兵は置かない)`
+#appendDef : [~defs] [~d] ?
+	defs ' 1 : appendC defs d
+	[d, 0]
+
+parseOneGo : [~sig] [~defs] [~pats] [~marks] [[~d] dp [~nrest] lv ~tl] ?
+	lv >= 1 : parseOneGoM sig defs pats (snoc marks [(d ' 0), lv]) d dp nrest
+	(nrest ' 1) : parseProgram sig (appendDef defs d) (appendDef pats dp) marks nrest
+	[(appendDef defs d), sig, (appendDef pats dp), marks, 0]
+
+parseOneGoM : [~sig] [~defs] [~pats] [~marks] [~d] dp [~nrest] ?
+	(nrest ' 1) : parseProgram sig (appendDef defs d) (appendDef pats dp) marks nrest
+	[(appendDef defs d), sig, (appendDef pats dp), marks, 0]
+
+parseDef : [~sig] [~t] ?
+	parseDefMark sig t (countOp t 35)
+
+`定義名の前の # (印) を数えて落とす。戻りの組の末尾にレベルが乗る`
+parseDefMark : [~sig] [~t] n ?
+	parseDefGo sig (p0 (dropN t n)) (drop2 (dropN t n)) (scanArity (drop2 (dropN t n))) n
+
+parseDefGo : [~sig] id [~after] [~sa] lv ?
+	(sa ' 1) = 1 : parseDefFun sig id (collectSeatsN (sa ' 0) after) lv
+	defVal sig id after lv
+
+parseDefFun : [~sig] id [[~params] [~seats] [~rest] ~tl] lv ?
+	defFun sig id params seats rest lv
+
+`ヘッダの座をちょうど n 個集める: [仮引数 (番兵つき), 座の木の cons, ? の後ろ]`
+collectSeatsN : n [~t] ?
+	collectSeatsGo [0] 0 n t
+
+collectSeatsGo : [~params] [~seats] n [~t] ?
+	n = 0 :
+		(isOp t 63) = 1 : [params, seats, (tailC t), 0]
+		[params, seats, t, 0]
+	(k0 t) = 2 : collectSeatsGo (push params (p0 t)) (snoc seats [2, (p0 t)]) (n - 1) (tailC t)
+	(isOp t 91) = 1 : collectSeatsBr params seats n (parsePattern (tailC t))
+	[params, seats, t, 0]
+
+collectSeatsBr : [~params] [~seats] n [[~pt] [~pfl] [~prest] ~tl] ?
+	collectSeatsGo (mergeNames params pfl) (snoc seats pt) (n - 1) prest
+
+`cons の名前列を番兵つきの仮引数列へ足す`
+mergeNames : [~params] [~cell] ?
+	(cell ' 1) : mergeNames (push params (cell ' 0)) (tailC cell)
+	params
+
+`座のパターンを読む: [パターンの木, 名前の cons 列, 残り]。t は [ の次から`
+parsePattern : [~t] ?
+	parsePatternGo 0 0 t
+
+parsePatternGo : [~elems] [~flat] [~t] ?
+	(isOp t 93) = 1 : [[14, elems], flat, (tailC t), 0]
+	(isOp t 126) = 1 : parsePatternGo (snoc elems [13, (p1 t)]) (snocI flat (p1 t)) (drop2 t)
+	(k0 t) = 2 : parsePatternGo (snoc elems [2, (p0 t)]) (snocI flat (p0 t)) (tailC t)
+	(isOp t 91) = 1 : parsePatternNest elems flat (parsePattern (tailC t))
+	[[14, elems], flat, t, 0]
+
+parsePatternNest : [~elems] [~flat] [[~pt] [~pfl] [~prest] ~tl] ?
+	parsePatternGo (snoc elems pt) (mergeCons flat pfl) prest
+
+`cons 列どうしをつなぐ (要素は名前の番号: snocI で足す。snoc の括り座だと数が列に包み直される)`
+mergeCons : [~acc] [~cell] ?
+	(cell ' 1) : mergeCons (snocI acc (headW cell)) (tailC cell)
+	acc
+
+defVal : [~sig] id [~after] lv ?
+	defValGo id (parseRow sig [0] after) lv
+
+defValGo : id [[~ptree] [~prest] ~tl] lv ?
+	[[id, ((push [0] 0) ' 1~), ptree], 0, (lineRest prest), lv]
+
+defFun : [~sig] id [~params] [~seats] [~after] lv ?
+	((k0 after) = 4) : defFunBlock sig id params seats (parseBlock sig params (lineRest after) 0) lv
+	defFunLine sig id params seats (parseRow sig params after) lv
+
+defFunLine : [~sig] id [~params] [~seats] [[~ptree] [~prest] ~tl] lv ?
+	[[id, params, ptree], seats, (lineRest prest), lv]
+
+defFunBlock : [~sig] id [~params] [~seats] [[~rows] [~nrest] ~tl] lv ?
+	[[id, params, [10, rows]], seats, nrest, lv]
+
+`字下げブロックを読む: base より深い行を集める。戻りは [行の cons, 残り]`
+parseBlock : [~sig] [~params] [~t] base ?
+	parseBlockGo sig params t base 0
+
+parseBlockGo : [~sig] [~params] [~t] base [~rows] ?
+	(k0 t) = 5 :
+		(p0 t) > base : parseBlockRow sig params base rows (p0 t) (parseRow sig params (tailC t))
+		[rows, t, 0]
+	[rows, t, 0]
+
+parseBlockRow : [~sig] [~params] base [~rows] d [[~etree] [~erest] ~tl] ?
+	((k0 erest) = 3) & ((p0 erest) = 58) : parseBlockBranch sig params base rows d etree (tailC erest)
+	parseBlockGo sig params (lineRest erest) base (snoc rows [12, etree])
+
+parseBlockBranch : [~sig] [~params] base [~rows] d [~cond] [~after] ?
+	((k0 after) = 4) : parseBlockNested sig params base rows d cond (parseBlock sig params (lineRest after) d)
+	parseBlockValue sig params base rows d cond (parseRow sig params after)
+
+parseBlockNested : [~sig] [~params] base [~rows] d [~cond] [[~nrows] [~nrest] ~tl] ?
+	parseBlockGo sig params nrest base (snoc rows [11, cond, [10, nrows]])
+
+parseBlockValue : [~sig] [~params] base [~rows] d [~cond] [[~vtree] [~vrest] ~tl] ?
+	parseBlockGo sig params (lineRest vrest) base (snoc rows [11, cond, vtree])
+
+parseExpr : [~sig] [~params] [~t] ?
+	parseOr sig params t
+
+`行: 式の後ろに因数が続けば構築になる (本体や分岐の値の入り口)`
+parseRow : [~sig] [~params] [~t] ?
+	parseRowGo sig params 0 (parseExpr sig params t)
+
+parseRowGo : [~sig] [~params] [~items] [[~etree] [~erest] ~tl] ?
+	((k0 erest) = 1) | ((k0 erest) = 2) | ((isOp erest 40) = 1) | ((isOp erest 91) = 1) : parseRowGo sig params (snoc items etree) (parseExpr sig params erest)
+	[rowTree (snoc items etree), erest, 0]
+
+rowTree : [~items] ?
+	((tailC items) ' 1) : [16, items]
+	headC items
+
+parseOr : [~sig] [~params] [~t] ?
+	parseOrGo sig params (parseAnd sig params t)
+
+parseOrGo : [~sig] [~params] [[~ptree] [~prest] ~tl] ?
+	(isOp prest 124) = 1 : parseOrRhs sig params ptree (tailC prest)
+	[ptree, prest, 0]
+
+parseOrRhs : [~sig] [~params] [~tree] [~t] ?
+	parseOrGo sig params (joinOr tree (parseAnd sig params t))
+
+joinOr : [~tree] [~mr] ?
+	[[9, tree, (mr ' 0)], (mr ' 1), 0]
+
+parseAnd : [~sig] [~params] [~t] ?
+	parseAndGo sig params (parseCmp sig params t)
+
+parseAndGo : [~sig] [~params] [[~ptree] [~prest] ~tl] ?
+	(isOp prest 38) = 1 : parseAndRhs sig params ptree (tailC prest)
+	[ptree, prest, 0]
+
+parseAndRhs : [~sig] [~params] [~tree] [~t] ?
+	parseAndGo sig params (joinAnd tree (parseCmp sig params t))
+
+joinAnd : [~tree] [~mr] ?
+	[[8, tree, (mr ' 0)], (mr ' 1), 0]
+
+parseCmp : [~sig] [~params] [~t] ?
+	parseCmpGo sig params (parseAdd sig params t)
+
+parseCmpGo : [~sig] [~params] [[~ptree] [~prest] ~tl] ?
+	(isOp prest 61) = 1 : parseCmpRhs sig params ptree 61 (tailC prest)
+	(isOp prest 60) = 1 :
+		(isOp (tailC prest) 61) = 1 : parseCmpRhs sig params ptree 6061 (drop2 prest)
+		parseCmpRhs sig params ptree 60 (tailC prest)
+	(isOp prest 62) = 1 :
+		(isOp (tailC prest) 61) = 1 : parseCmpRhs sig params ptree 6261 (drop2 prest)
+		parseCmpRhs sig params ptree 62 (tailC prest)
+	[ptree, prest, 0]
+
+parseCmpRhs : [~sig] [~params] [~tree] code [~t] ?
+	joinCmp tree code (parseAdd sig params t)
+
+joinCmp : [~tree] code [~mr] ?
+	[[7, code, tree, (mr ' 0)], (mr ' 1), 0]
+
+parseAdd : [~sig] [~params] [~t] ?
+	parseAddGo sig params (parseMul sig params t)
+
+parseAddGo : [~sig] [~params] [[~ptree] [~prest] ~tl] ?
+	((k0 prest) = 3) & (((p0 prest) = 43) | ((p0 prest) = 45)) : parseAddRhs sig params ptree (p0 prest) (tailC prest)
+	[ptree, prest, 0]
+
+parseAddRhs : [~sig] [~params] [~tree] op [~t] ?
+	parseAddGo sig params (joinTree tree op (parseMul sig params t))
+
+parseMul : [~sig] [~params] [~t] ?
+	parseMulGo sig params (parseFactor sig params t)
+
+parseMulGo : [~sig] [~params] [[~ptree] [~prest] ~tl] ?
+	((k0 prest) = 3) & (((p0 prest) = 42) | ((p0 prest) = 47) | ((p0 prest) = 37)) : parseMulRhs sig params ptree (p0 prest) (tailC prest)
+	[ptree, prest, 0]
+
+parseMulRhs : [~sig] [~params] [~tree] op [~t] ?
+	parseMulGo sig params (joinTree tree op (parseFactor sig params t))
+
+joinTree : [~tree] op [~mr] ?
+	[[3, op, tree, (mr ' 0)], (mr ' 1), 0]
+
+parseFactor : [~sig] [~params] [~t] ?
+	parseGetChain sig params (parsePrimary sig params t)
+
+parsePrimary : [~sig] [~params] [~t] ?
+	(k0 t) = 1 : [[1, (p0 t)], (tailC t), 0]
+	(k0 t) = 2 :
+		k1 t : parseName sig params (p0 t) (tailC t)
+		[[2, (p0 t)], (tailC t), 0]
+	(isOp t 40) = 1 : parseParen sig params (tailC t)
+	(isOp t 91) = 1 : parseBracket sig params (tailC t)
+	(isOp t 45) = 1 :
+		((k1 t) = 1) : [[1, (0 - (p1 t))], (drop2 t), 0]
+		[[0], (tailC t), 0]
+	[[0], (tailC t), 0]
+
+`主部の後ろに続く get の連鎖を読む`
+parseGetChain : [~sig] [~params] [[~ptree] [~prest] ~tl] ?
+	(isOp prest 39) = 1 : parseGetKey sig params ptree (tailC prest)
+	[ptree, prest, 0]
+
+parseGetKey : [~sig] [~params] [~tree] [~t] ?
+	(k0 t) = 1 :
+		(isOp (tailC t) 126) = 1 : parseGetChain sig params [[6, tree, (p0 t)], (drop2 t), 0]
+		parseGetChain sig params [[5, tree, (p0 t)], (tailC t), 0]
+	(isOp t 91) = 1 : parseBoundKey sig params tree (parseExpr sig params (tailC t))
+	[[0], t, 0]
+
+`範囲スライスのキー [下 ~ 上] を読む: 木は [18 対象 下の木 上の木]`
+parseBoundKey : [~sig] [~params] [~tree] [[~lo] [~lrest] ~tl] ?
+	(isOp lrest 126) = 1 : parseBoundKeyHi sig params tree lo (parseExpr sig params (tailC lrest))
+	[[0], lrest, 0]
+
+parseBoundKeyHi : [~sig] [~params] [~tree] [~lo] [[~hi] [~hrest] ~tl] ?
+	(isOp hrest 93) = 1 : parseGetChain sig params [[18, tree, lo, hi], (tailC hrest), 0]
+	[[0], hrest, 0]
+
+`括りを読む: カンマで区切られた群の列。各群は因数の並び (構築)`
+parseBracket : [~sig] [~params] [~t] ?
+	parseBracketGo sig params 0 (parseGroup sig params t)
+
+parseBracketGo : [~sig] [~params] [~groups] [[~gtree] [~grest] ~tl] ?
+	(isOp grest 44) = 1 : parseBracketGo sig params (snoc groups gtree) (parseGroup sig params (tailC grest))
+	(isOp grest 93) = 1 : [bracketTree (snoc groups gtree), (tailC grest), 0]
+	[bracketTree (snoc groups gtree), grest, 0]
+
+bracketTree : [~groups] ?
+	((tailC groups) ' 1) : [15, [17, groups]]
+	[15, (headC groups)]
+
+`群は行そのもの: 式と因数の続きまで読む (因子だけだと [(n % 128) + 128] の + 以降が落ちる)`
+parseGroup : [~sig] [~params] [~t] ?
+	parseRow sig params t
+
+parseName : [~sig] [~params] id [~t] ?
+	parseNameGo sig params id t (sigArity sig id) (indexOf params id)
+
+parseNameGo : [~sig] [~params] id [~t] arity pos ?
+	pos >= 1 : [[2, id], t, 0]
+	arity > 0 : parseCall sig params id t arity
+	[[2, id], t, 0]
+
+parseCall : [~sig] [~params] id [~t] arity ?
+	parseCallGo id (parseArgs sig params arity t)
+
+parseCallGo : id [[~args] [~rest] ~tl] ?
+	(args ' 1) : [[4, id, args], rest, 0]
+	[[2, id], rest, 0]
+
+`引数を k 個読む。戻りは [実引数の cons 列, 残りのトークン列]`
+`(木の列は cons で持つ: 1要素の列は木そのものに潰れてしまうため)`
+parseArgs : [~sig] [~params] k [~t] ?
+	k = 0 : [0, t, 0]
+	parseArgsGate sig params k t (k0 t)
+
+`行の終わり (改行・字下げ・列の終わり) では引数を読み始めない: 関数名だけが値になる`
+parseArgsGate : [~sig] [~params] k [~t] k0v ?
+	(k0v = 4) : [((push [0] 0) ' 1~), t, 0]
+	(k0v = 5) : [((push [0] 0) ' 1~), t, 0]
+	k0v : parseArgsStep sig params k t
+	[((push [0] 0) ' 1~), t, 0]
+
+parseArgsStep : [~sig] [~params] k [~t] ?
+	parseArgsGo sig params k (parseFactor sig params t)
+
+parseArgsGo : [~sig] [~params] k [[~ftree] [~frest] ~tl] ?
+	k = 1 : [[ftree, 0], frest, 0]
+	parseArgsGoMore sig params k ftree frest (k0 frest)
+
+parseArgsGoMore : [~sig] [~params] k [~ftree] [~frest] k0v ?
+	(k0v = 4) : [[ftree, 0], frest, 0]
+	(k0v = 5) : [[ftree, 0], frest, 0]
+	k0v : parseArgsJoin ftree (parseArgs sig params (k - 1) frest)
+	[[ftree, 0], frest, 0]
+
+parseArgsJoin : [~tree] [~pa] ?
+	[[tree, (pa ' 0)], (pa ' 1), 0]
+
+parseParen : [~sig] [~params] [~t] ?
+	parseParenGo sig params 0 (parseGroup sig params t)
+
+`括弧も読み段では括りの木 [15 中身] になる (丸括弧と角括弧は同じ括り)。中身は角括弧と同じくカンマで区切られた群の列で、カンマがあれば積になる`
+parseParenGo : [~sig] [~params] [~groups] [[~gtree] [~grest] ~tl] ?
+	(isOp grest 44) = 1 : parseParenGo sig params (snoc groups gtree) (parseGroup sig params (tailC grest))
+	(isOp grest 41) = 1 : [bracketTree (snoc groups gtree), (tailC grest), 0]
+	[bracketTree (snoc groups gtree), grest, 0]
+
+refsName : [~bound] id [~acc] ?
+	(indexOf bound id) >= 0 : acc
+	(memI acc id) = 1 : acc
+	[id, acc]
+
+#refsWalk : [~bound] [~tree] [~acc] ?
+	(tree ' 0) = 1 : acc
+	(tree ' 0) = 2 : refsName bound (tree ' 1) acc
+	(tree ' 0) = 3 : refsBin bound tree acc
+	(tree ' 0) = 7 : refsBin bound tree acc
+	(tree ' 0) = 8 : refsLogic bound tree acc
+	(tree ' 0) = 9 : refsLogic bound tree acc
+	(tree ' 0) = 4 : refsCall bound tree acc
+	(tree ' 0) = 5 : refsGet bound tree acc
+	(tree ' 0) = 6 : refsGet bound tree acc
+	(tree ' 0) = 18 : refsSliceB bound tree acc
+	(tree ' 0) = 15 : refsBracket bound tree acc
+	(tree ' 0) = 16 : refsSeq bound tree acc
+	(tree ' 0) = 17 : refsSeq bound tree acc
+	(tree ' 0) = 10 : refsBlock bound tree acc
+	acc
+
+refsBin : [~bound] [tag x [~l] [~r] ~tl] [~acc] ?
+	refsWalk bound r (refsWalk bound l acc)
+
+refsLogic : [~bound] [tag [~l] [~r] ~tl] [~acc] ?
+	refsWalk bound r (refsWalk bound l acc)
+
+refsCall : [~bound] [tag fid [~args] ~tl] [~acc] ?
+	refsWalkArgs bound args (refsName bound fid acc)
+
+refsWalkArgs : [~bound] [~cell] [~acc] ?
+	(cell ' 1) : refsWalkArgs bound (tailC cell) (refsWalk bound (headC cell) acc)
+	acc
+
+refsGet : [~bound] [tag [~tt] k ~tl] [~acc] ?
+	refsWalk bound tt acc
+
+refsSliceB : [~bound] [tag [~tt] [~lo] [~hi] ~tl] [~acc] ?
+	refsWalk bound hi (refsWalk bound lo (refsWalk bound tt acc))
+
+refsBracket : [~bound] [tag [~inner] ~tl] [~acc] ?
+	refsWalk bound inner acc
+
+refsSeq : [~bound] [tag [~items] ~tl] [~acc] ?
+	refsWalkArgs bound items acc
+
+refsBlock : [~bound] [tag [~rows] ~tl] [~acc] ?
+	refsWalkRows bound rows acc
+
+refsWalkRows : [~bound] [~cell] [~acc] ?
+	(cell ' 1) : refsWalkRows bound (tailC cell) (refsWalkRow bound (headC cell) acc)
+	acc
+
+refsWalkRow : [~bound] [rtag [~x] [~y] ~tl] [~acc] ?
+	rtag = 11 : refsWalk bound y (refsWalk bound x acc)
+	refsWalk bound x acc
+
+#refsDef : [did [~dps] [~dbd] ~tl] [~acc] ?
+	refsWalk dps dbd acc
+
+#refsAllGo : [~cell] [~acc] ?
+	(cell ' 1) : refsAllGo (tailC cell) (refsDef (headC cell) acc)
+	acc

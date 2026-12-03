@@ -1,0 +1,160 @@
+`lexer.sn — セルフホスト・コンパイラの字句解析: 符号の列 -> トークン列と名前表`
+
+tools@~
+
+`==== 字句解析: 文字の列 -> [トークン列, 名前表] ====`
+`トークン: [1 数] / [2 名前id] / [3 演算子符号] / [4 0] 改行 / [5 字下げ数] 行頭の字下げ (列の先頭と改行の直後)`
+`名前表は cons の列: [符号列, 残り] の2要素の列を連ね、終わりは 0`
+`(1要素の列は要素そのものに潰れてしまうので、列の列は cons で持つ)`
+`名前は符号の cons で持つ (1符号でも [符号, 0] のセルになるので潰れない)、名前 id は表の中の位置 (1 から)`
+
+isNameStart : n ?
+	((n >= 65) & (n <= 90) & n) | ((n >= 97) & (n <= 122) & n) | ((n = 95) & n)
+
+isNameChar : n ?
+	(isNameStart n) | ((n >= 48) & (n <= 57) & n)
+
+isDigit : n ?
+	(n >= 48) & (n <= 57) & n
+
+`空の名前表の印: 1要素の列 [0] (数 0 は pack の中でコンパイル段が !_ に落とすので、列で持つ)`
+`読み方は数 0 と同じ: ' 1 は !_ で、snoc は新しいセルに取り替える`
+noTab : (push [0] 0) ' 1~
+
+`入力の列を cons の列へ移す: 512 要素ずつの塊で読む (塊の中は小さいのでスライスで歩ける)`
+`(塊どうしは後ろの塊から組む: convGo の再帰が先に進み、cbFwd が手前の塊をその前に繋ぐ)`
+#convAll : [~s] ?
+	convGo s
+
+convGo : [~s] ?
+	(s ' 512) : convBlock (s ' [0 ~ 511]) (convGo (s ' 512~))
+	convBlock s 0
+
+`塊 (最大512要素) を cons にして、後ろ (tl) へ繋ぐ: 32要素ずつパターンで受け、残りは cbFwd で歩く`
+`(1要素ごとにスライスで歩くと、コピーが二乗に膨れて壁になる)`
+convBlock : [~b] [~tl] ?
+	(b ' 32) : convJoin (take32 b) tl
+	cbFwd b tl
+
+convJoin : [[~cells] [~rest] ~x] [~tl] ?
+	joinW cells (convBlock rest tl)
+
+`塊の先頭32要素を cons にして、残りの列と組で返す (スライスは広がりのコピー1回だけ)`
+take32 : [a b c d e f g h i j k l m n o p q r s t u v w x y z a1 b1 c1 d1 e1 f1 ~rest] ?
+	[[a, [b, [c, [d, [e, [f, [g, [h, [i, [j, [k, [l, [m, [n, [o, [p, [q, [r, [s, [t, [u, [v, [w, [x, [y, [z, [a1, [b1, [c1, [d1, [e1, [f1, 0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]], rest, 0]
+
+`32要素以下の塊を1要素ずつ cons にする (スライスは1要素につき1回: 有無の判定は位置 get で済ます)`
+cbFwd : [~b] [~tl] ?
+	(b ' 1) : [(b ' 0), cbFwd (b ' 1~) tl]
+	(b ' 0) : [(b ' 0), tl]
+	tl
+
+`字句解析の状態は1つの列に pack して、座のパターンで開く: [トークン列, 名前表, 残りの文字]`
+`(!_ の残りを口に渡すと消えてしまうので、pack の中の要素として落とす。`
+` pack への get の連なりはコンパイル段では種が落ちるので、名前で受ける。`
+` 名前表が常に居るので、残りが落ちても pack は潰れない)`
+#lexAll : [~s] ?
+	lexFinish (lexGo [[[5, 0], [[0, 0], 0]] noTab (bkOf noTab) (convAll s)])
+
+`名前表を引き継いで字句解析する (パッケージのソースを同じ名前空間で読むため)`
+#lexFrom : [~codes] [~tab] ?
+	lexFinish (lexGo [[[5, 0], [[0, 0], 0]] tab (bkOf tab) codes])
+
+`字句解析の締め: 逆転して溜めたトークンを正順の cons へ戻す`
+lexFinish : [[~rt] [~tab] ~tl] ?
+	[(revCons rt), tab, 0]
+
+`名前の索引: 先頭の符号で 64 個のバケツに分けた [id, 符号列] の cons。平たい名前表を毎回歩くと、名前の出現回数 x 表の長さ で割り当てが膨らむ (自己コンパイルの壁の一つ) ので、字句解析の中ではバケツだけを歩く。平たい表は id の割当て (countC) と締めの出力のためにそのまま持つ`
+#bkEmpty : bkEmptyGo 64 0
+
+bkEmptyGo : n [~acc] ?
+	n > 0 : bkEmptyGo (n - 1) [bkNil, acc]
+	acc
+
+`空のバケツ: 長さ 0 の列そのもの (先頭が数の cons と違って、開いても壊れない)`
+bkNil : ((push [0] 0) ' 1~)
+
+#bkOf : [~tab] ?
+	bkOfGo tab 1 bkEmpty
+
+bkOfGo : [~cell] i [~bk] ?
+	(len cell) = 2 : bkOfGo (tailC cell) (i + 1) (bkPut bk ((headW (headC cell)) % 64) [i, (headC cell)])
+	bk
+
+#bkPut : [[~b] [~next] ~tl] k [~entry] ?
+	k = 0 : [[entry, b], next]
+	[b, (bkPut next (k - 1) entry)]
+
+#findBk : [~bk] [~acc] ?
+	(acc ' 1) : findBkGo bk ((headW acc) % 64) acc
+	-1
+
+findBkGo : [[~b] [~next] ~tl] k [~acc] ?
+	k = 0 : findBkIn b acc
+	findBkGo next (k - 1) acc
+
+findBkIn : [~cell] [~acc] ?
+	(cell ' 1) : findBkInGo (bkEq (headC cell) acc) cell acc
+	-1
+
+findBkInGo : r [~cell] [~acc] ?
+	r = 0 : findBkIn (tailC cell) acc
+	r
+
+bkEq : [eid [~codes] ~tl] [~acc] ?
+	(eqCons codes acc) = 1 : eid
+	0
+
+lexGo : [[~toks] [~tab] [~bk] [~rest]] ?
+	(rest ' 1) : lexDisp [toks, tab, bk, rest] (rest ' 0)
+	[toks, tab, bk, 0]
+
+lexDisp : [[~toks] [~tab] [~bk] [~rest]] n ?
+	n = 10 : lexNl [toks, tab, bk, 0, (tailC rest)]
+	n <= 32 : lexGo [toks, tab, bk, (tailC rest)]
+	isDigit n : lexNum [toks, tab, bk, 0, rest]
+	isNameStart n : lexName [toks, tab, bk, [n, 0], (tailC rest)]
+	n = 96 : lexStr [toks, tab, bk, 0, (tailC rest)]
+	((n = 43) | (n = 45) | (n = 42) | (n = 47) | (n = 37) | (n = 63) | (n = 58) | (n = 40) | (n = 41) | (n = 39) | (n = 61) | (n = 60) | (n = 62) | (n = 38) | (n = 124) | (n = 126) | (n = 44) | (n = 91) | (n = 93) | (n = 35) | (n = 64)) : lexGo [[[3, n], toks], tab, bk, (tailC rest)]
+	lexGo [toks, tab, bk, (tailC rest)]
+
+`改行の直後: 行頭のタブを数えて字下げトークン [5 数] を置く`
+lexNl : [[~toks] [~tab] [~bk] m [~rest]] ?
+	(rest ' 0) = 9 : lexNl [toks, tab, bk, (m + 1), (tailC rest)]
+	lexGo [[[5, m], [[4, 0], toks]], tab, bk, rest]
+
+`文字列 (バッククォートからバッククォートまで) は読み飛ばす: 注釈行がそのまま消える`
+`ただし閉じた直後が @ の時だけ、名前表に符号列を収めて [6 id] トークンを出す (パッケージ参照の名前になる)`
+lexStr : [[~toks] [~tab] [~bk] acc [~rest]] ?
+	(rest ' 0) = 96 : lexStrDone [toks, tab, bk, acc, (tailC rest)]
+	(rest ' 1) : lexStr [toks, tab, bk, (snocI acc (rest ' 0)), (tailC rest)]
+	lexGo [toks, tab, bk]
+
+lexStrDone : [[~toks] [~tab] [~bk] acc [~rest]] ?
+	(rest ' 0) = 64 : lexStrEmit [toks, tab, bk, acc, rest] (findBk bk acc)
+	lexGo [toks, tab, bk, rest]
+
+lexStrEmit : [[~toks] [~tab] [~bk] acc [~rest]] id ?
+	id = -1 : lexGo [[[6, ((countC tab) + 1)], toks], (snoc tab acc), (bkPut bk ((headW acc) % 64) [((countC tab) + 1), acc]), rest]
+	lexGo [[[6, id], toks], tab, bk, rest]
+
+`数の読み: 状態は [トークン列, 名前表, 索引, 値, 残りの文字]`
+lexNum : [[~toks] [~tab] [~bk] m [~rest]] ?
+	(rest ' 1) :
+		isDigit (rest ' 0) : lexNum [toks, tab, bk, ((m * 10) + ((rest ' 0) - 48)), (tailC rest)]
+		lexGo [[[1, m], toks], tab, bk, rest]
+	lexGo [[[1, m], toks], tab, bk, rest]
+
+`名前の読み: 状態は [トークン列, 名前表, 索引, 符号列, 残りの文字]`
+lexName : [[~toks] [~tab] [~bk] [~acc] [~rest]] ?
+	(rest ' 1) :
+		isNameChar (rest ' 0) : lexName [toks, tab, bk, (snocI acc (rest ' 0)), (tailC rest)]
+		lexEmit [toks, tab, bk, acc, rest]
+	lexEmit [toks, tab, bk, acc, rest]
+
+lexEmit : [[~toks] [~tab] [~bk] [~acc] [~rest]] ?
+	lexEmitGo [toks, tab, bk, acc, rest] (findBk bk acc)
+
+lexEmitGo : [[~toks] [~tab] [~bk] [~acc] [~rest]] id ?
+	id = -1 : lexGo [[[2, ((countC tab) + 1)], toks], (snoc tab acc), (bkPut bk ((headW acc) % 64) [((countC tab) + 1), acc]), rest]
+	lexGo [[[2, id], toks], tab, bk, rest]

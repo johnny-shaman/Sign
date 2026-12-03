@@ -1878,7 +1878,7 @@ export function readProgram(source: string, header?: ReadonlyMap<string, HeaderS
       pkgCache.set(
         pkgName,
         pkgSource !== undefined && !resolving.has(pkgName)
-          ? readProgram(pkgSource, undefined, { imports: options?.imports as ReadonlyMap<string, string>, resolving: new Set([...resolving, pkgName]) })
+          ? readProgram(pkgSource, header, { imports: options?.imports as ReadonlyMap<string, string>, resolving: new Set([...resolving, pkgName]) })
           : undefined,
       );
     }
@@ -1900,7 +1900,6 @@ export function readProgram(source: string, header?: ReadonlyMap<string, HeaderS
     for (const r of pkg.rows) {
       if (r.type === "define" && !pkgDefs.has(r.name)) pkgDefs.set(r.name, r);
     }
-    const spread: DefineRow[] = [];
     const queued = new Set<string>();
     const queue: DefineRow[] = [];
     for (const r of pkg.rows) {
@@ -1911,7 +1910,6 @@ export function readProgram(source: string, header?: ReadonlyMap<string, HeaderS
     }
     while (queue.length > 0) {
       const def = queue.shift() as DefineRow;
-      spread.push(def);
       const refs = new Set<string>();
       collectNames(def.tree, refs);
       for (const ref of refs) {
@@ -1920,6 +1918,20 @@ export function readProgram(source: string, header?: ReadonlyMap<string, HeaderS
           queued.add(ref);
           queue.push(helper);
         }
+      }
+    }
+    // The spread set is the marked face plus its
+    // reference closure, but the rows land in the
+    // package's own order — the order the definitions
+    // were written in — not in closure-discovery
+    // order, so a spread program reads the way the
+    // package file reads.
+    const spread: DefineRow[] = [];
+    const emitted = new Set<string>();
+    for (const r of pkg.rows) {
+      if (r.type === "define" && queued.has(r.name) && !emitted.has(r.name)) {
+        emitted.add(r.name);
+        spread.push(r);
       }
     }
     for (const def of spread) {
