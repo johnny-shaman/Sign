@@ -54,7 +54,7 @@ and `alpha1/docs/coproduct_spec.md`:
   `+ -` (14), `* / %` (15), `^` (16), and so on.
 - Adjacent terms resolve by leaf kind (§3.1): A A -> construct,
   L L -> compose, L A -> apply, A L -> the function is stacked (R47).
-- P1: tiers 1-9 (`:` `?` `;` `|` `&` `==` `!==` `,`) cut the sequence;
+- P1: tiers 1-9 (`:` `?` `;` `|` `&` `==` `,`) cut the sequence;
   tiers 12-22 fold into the terms first — a tight operator combines
   the last element with the next, reaching into an open function
   chain for its last argument (`f x + 1 y` is f (x + 1) y).
@@ -346,14 +346,18 @@ chars, and functions.
   `lc` / `lq` / `lr2` answer 9, `cd` answers 0,
   `(inc , lz n) 5` and `(inc ; lz n) 5` are 6.
 
-- The negations: `!=` denies the tier-13 `=` (by value
-  across the number family, so `1 != 1.0` is `!_`), `!==`
-  denies `==` (the data itself, addresses by tree
-  identity). A `!_` operand absorbs both. As point-free
-  forms they do not fold (R32): `[!=]` is a plain
-  two-argument function, like the shifts `[<<]` / `[>>]`
-  (whose reader arity is now also two, as the spec's
-  non-folding list requires).
+- The negations are abolished (2026-12-04): `!=` and
+  `!==` were negation selectors, and the language does
+  not need them — difference is expressed with the
+  positive `=` / `==` and a `|` fall-through (ask for the
+  side you want, let the other fall through). They were
+  simply deleted from the operator table: an operator
+  cannot follow an operator, so the deleted spellings
+  fail as ordinary read errors (the tight spellings too —
+  `a!=4` does not re-read as a postfix mark plus a
+  shorter infix) and no refusal machinery is kept for
+  them. The shifts `[<<]` / `[>>]` remain the plain
+  two-argument point-free forms of R32.
 
 - The one-position key: `~k` and `[k]` are the same key
   (R79) — the slice of that single position, kept as a
@@ -438,8 +442,12 @@ by `+` stays a char, address arithmetic stays an
 address, an address divided by an address is an Int), a
 get carries the elements' or fields' concrete types, a
 fold written at the call site folds the types too, and
-the range family is Int on both sides and answers a
-Range. A parameter is pinned only by a determining use —
+the range family reads both sides by code and answers
+a Range — of Int terms, or of Char terms when its start
+is a Char, a birth the derivation carries internally
+while the file still spells both `Range` (a get on a
+char-born range derives Char, a slice of it a List of
+Char). A parameter is pinned only by a determining use —
 as an operand of the range family, or in a concrete
 seat of a traced arrow (`torange : x ? x ~ 5` is
 `Int -> Range`, and a caller of it is pinned through the
@@ -463,7 +471,9 @@ uses is defined in the file: such a name is an input —
 it has no birth here, so the reader reads it as a value
 wherever it stands (`w 5` is a construct, not an
 application), and only a determining use pins it (an
-operand of the range family is an Int). Inputs are
+operand of the range family is an Int, unless it stands
+beside a char literal, where the range may be char-born
+and the use pins nothing). Inputs are
 listed after the definitions under their own comment
 line, and the definitions are re-derived with the
 inputs in hand.
@@ -517,7 +527,8 @@ This is the file's @ side made concrete: what
 comes in arrives as an address, and its type is
 the shape the header states. The generator leaves
 an input's shape open (A) unless a range use pins
-an Int, so a hand-in shape is one the `.st` states
+an Int (a range use beside a char literal does not),
+so a hand-in shape is one the `.st` states
 in writing; a shape left open, and an input the
 program never stands on, are not handed in. The
 value stage does not take inputs in — an input
@@ -782,7 +793,8 @@ strings and inputs were before it.
 Inputs: a name the file uses without defining is an
 input; its shape lives in the `.st` header (the
 generator leaves an input's shape open unless a
-range-family use pins it to Int). The module
+range-family use pins it to Int — one beside a char
+literal does not). The module
 exports its memory and gives each input a cell,
 between the static function objects and the heap;
 the host writes the value — or, for a sequence, its

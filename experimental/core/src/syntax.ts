@@ -15,7 +15,7 @@
  *     them a single mark, BRACKET_); the kind of bracket is not read.
  *   - Infix operators are folded by their tier in the operator table
  *     (lower tier binds looser): `:` define (2), `?` lambda (3),
- *     `;` xor (5), `|` or (6), `&` and (7), `==`/`!==` (8),
+ *     `;` xor (5), `|` or (6), `&` and (7), `==` (8),
  *     `,` product (9, right), coproduct (11), `~` range (12),
  *     comparisons (13), `+ -` (14), `* / %` (15), `^` (16, right),
  *     `' @` get (18), `<< >>` (19), `||` (20), `;;` (21), `&&` (22).
@@ -393,10 +393,10 @@ const INFIX_BY_TIER: readonly (readonly string[])[] = [
   [";"], // 5 xor
   ["|"], // 6 or
   ["&"], // 7 and
-  ["==", "!=="], // 8 equal / xnot_equal
+  ["=="], // 8 equal
   [","], // 9 product
   ["~+", "~-", "~*", "~/", "~^", "~"], // 12 range family
-  ["<", "<=", "=", ">=", ">", "!="], // 13 comparisons
+  ["<", "<=", "=", ">=", ">"], // 13 comparisons
   ["+", "-"], // 14
   ["*", "/", "%"], // 15
   ["^"], // 16
@@ -408,11 +408,11 @@ const INFIX_BY_TIER: readonly (readonly string[])[] = [
 ];
 const OP_NAME: Readonly<Record<string, string>> = {
   ":": "define", "?": "lambda", "#": "output", ";": "xor", "|": "or", "&": "and",
-  "==": "equal", "!==": "xnot_equal", ",": "product", "~": "range",
+  "==": "equal", ",": "product", "~": "range",
   "~+": "range_arithmetic", "~-": "range_arithmetic_rev", "~*": "range_geometric",
   "~/": "range_geometric_rev", "~^": "range_power",
   "<": "less", "<=": "less_equal", "=": "assign_equal", ">=": "more_equal",
-  ">": "more", "!=": "not_equal", "+": "add", "-": "sub", "*": "mul",
+  ">": "more", "+": "add", "-": "sub", "*": "mul",
   "/": "div", "%": "mod", "^": "pow", "'": "get_prop", "@": "get_at",
   "<<": "bit_shift_left", ">>": "bit_shift_right", "||": "bit_or",
   ";;": "bit_xor", "&&": "bit_and",
@@ -423,8 +423,12 @@ export const RANGE_FAMILY = new Set(["~", "~+", "~-", "~*", "~/", "~^"]);
 
 /** Point-free operators that do not fold (R32): they read as
  *  plain two-argument functions — the range family, the
- *  shifts, the gets, the negations, and the place `#`. */
-export const PLAIN_TWO_ARG = new Set(["<<", ">>", "'", "@", "!=", "!==", "#"]);
+ *  shifts, the gets, and the place `#`. (The negation
+ *  selectors `!=` / `!==` were abolished 2026-12-04 and
+ *  deleted from the table outright: an operator cannot
+ *  follow an operator, so the deleted spellings fail as
+ *  ordinary read errors and need no refusal entry.) */
+export const PLAIN_TWO_ARG = new Set(["<<", ">>", "'", "@", "#"]);
 const ALL_INFIX = [...INFIX_BY_TIER.flat()].sort((a, b) => b.length - a.length);
 const PREFIX_MARKS = ["###", "##", "#", "!!", "!", "~", "$", "@", "-"];
 const POSTFIX_MARKS = ["!", "~", "@"];
@@ -533,6 +537,35 @@ function parsePointfree(innerText: string, line: number, defs: ReadonlyMap<strin
   return undefined;
 }
 
+/** Whether a segment, stripped of its tight prefix marks
+ *  exactly as pushTerm strips them, ends in a postfix mark.
+ *  An infix found directly behind such a segment in the same
+ *  chunk would be an operator after an operator, which the
+ *  grammar has no reading for — this is what lets a deleted
+ *  operator (`!=`, `!==`, `===`) fail as an ordinary read
+ *  error instead of silently re-reading as a postfix mark
+ *  plus a shorter infix. */
+function endsWithPostfixMark(segment: string): boolean {
+  let seg = segment;
+  for (;;) {
+    const mark = PREFIX_MARKS.find((m) => seg.startsWith(m) && seg.length > m.length);
+    if (mark === undefined) break;
+    if (mark === "-" && /^[0-9]/u.test(seg.slice(1))) break;
+    seg = seg.slice(mark.length);
+  }
+  for (const m of POSTFIX_MARKS) {
+    if (seg.endsWith(m) && seg.length > m.length) {
+      // A char literal's body (`\~`) is not a mark: the mark
+      // character is escaped when an odd run of backslashes
+      // stands directly before it.
+      let backslashes = 0;
+      for (let j = seg.length - m.length - 1; j >= 0 && seg[j] === "\\"; j -= 1) backslashes += 1;
+      if (backslashes % 2 === 0) return true;
+    }
+  }
+  return false;
+}
+
 /** Parse one chunk into flat items (usually one term; tight infix splits it). */
 function chunkToItems(chunk: string, line: number, defs: ReadonlyMap<string, DefEntry>): Item[] {
   const items: Item[] = [];
@@ -601,6 +634,13 @@ function chunkToItems(chunk: string, line: number, defs: ReadonlyMap<string, Def
         // `@` and `~` and `-` tight against a core on one side only are
         // marks, already handled inside pushTerm when the whole chunk is
         // one term. Here both sides exist inside the chunk, so it is infix.
+        // But a segment ending in a postfix mark puts that mark
+        // directly before this operator — an operator after an
+        // operator, which has no reading.
+        const segment = rest.slice(start, i);
+        if (segment !== "" && endsWithPostfixMark(segment)) {
+          throw new SignSyntaxError(line, `an operator cannot follow a postfix mark: ${segment}${op}`);
+        }
         flush(i);
         items.push({ role: "op", op });
         i += op.length;
@@ -1044,7 +1084,7 @@ function parseExpressionItems(items: readonly Item[], line: number, defs: Readon
     return item !== undefined && item.role === "op" ? item.op : undefined;
   };
 
-  // P1: tiers 1-9 (`:` `?` `#` `;` `|` `&` `==` `!==` `,`) cut the sequence;
+  // P1: tiers 1-9 (`:` `?` `#` `;` `|` `&` `==` `,`) cut the sequence;
   // tiers 12-22 fold into the terms first (the segment parser below).
   const LOOSE: readonly (readonly string[])[] = INFIX_BY_TIER.slice(0, 8);
   const TIGHT: readonly (readonly string[])[] = INFIX_BY_TIER.slice(8);

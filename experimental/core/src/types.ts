@@ -802,7 +802,6 @@ function pointfreeType(op: string, fixed: number): Type {
   if (op === "'" || op === "@") return fixed === 0 ? arrow(A, arrow(A, UNK)) : arrow(A, UNK);
   if (op === "#") return arrow(A, arrow(A, UNK));
   if (op === "<<" || op === ">>") return fixed === 0 ? arrow(A, arrow(A, INT)) : arrow(A, INT);
-  if (op === "!=" || op === "!==") return fixed === 0 ? arrow(A, arrow(A, A)) : arrow(A, A);
   if (op === ",") return L;
   if (FOLDING_TWO_ARG.has(op)) return fixed === 0 ? arrow(A, A) : arrow(A, A);
   return UNK;
@@ -1005,8 +1004,8 @@ function infixType(op: string, left: Tree, right: Tree, env: Env, pt: Pointed = 
   if (op === "'") return getType(typeOf(left, env, pt), right);
   if (op === "@") return getType(typeOf(right, env, pt), left);
   if (RANGE_FAMILY.has(op)) return rangeType(left, env, pt);
-  if (op === "==" || op === "!==") return typeOf(left, env, pt);
-  if (op === "<" || op === "<=" || op === "=" || op === ">=" || op === ">" || op === "!=") {
+  if (op === "==") return typeOf(left, env, pt);
+  if (op === "<" || op === "<=" || op === "=" || op === ">=" || op === ">") {
     return typeOf(left, env, pt);
   }
   if (op === "&") return typeOf(right, env, pt);

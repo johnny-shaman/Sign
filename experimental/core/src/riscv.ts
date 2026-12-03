@@ -391,7 +391,7 @@ class Asm {
 
 const INT_BINOP = new Set(["+", "-", "*", "/", "%"]);
 const ADDR_EXTRA: ReadonlySet<string> = new Set(["<<", ">>", "^"]);
-const COMPARE = new Set(["<", "<=", ">", ">=", "=", "==", "!=", "!=="]);
+const COMPARE = new Set(["<", "<=", ">", ">=", "=", "=="]);
 const ORDERING = new Set(["<", "<=", ">", ">="]);
 const LOGIC = new Set(["&", "|", ";"]);
 const FOLD_OPS = new Set(["+", "*", "<", "<=", ">", ">=", "=", "=="]);
@@ -1622,13 +1622,9 @@ function emitCmpReg(a: Asm, op: string, rd: number, x: number, y: number, unsign
       a.emit(unsigned ? sltu(rd, x, y) : slt(rd, x, y));
       a.emit(xori(rd, rd, 1));
       return;
-    default: // "=", "==", "!=", "!=="
+    default: // "=", "=="
       a.emit(xor_(rd, x, y));
-      if (op === "=" || op === "==") {
-        a.emit(iType(1, rd, 3, rd, 0x13)); // sltiu rd, rd, 1 — rd == 0
-      } else {
-        a.emit(sltu(rd, ZERO, rd)); // rd != 0
-      }
+      a.emit(iType(1, rd, 3, rd, 0x13)); // sltiu rd, rd, 1 — rd == 0
       return;
   }
 }
@@ -1986,9 +1982,7 @@ function emitInfix(e: REmit, tree: Extract<Tree, { type: "infix" }>): void {
   if (COMPARE.has(tree.op)) {
     if (
       tree.left.type === "infix" &&
-      ORDERING.has(tree.left.op) &&
-      tree.op !== "!=" &&
-      tree.op !== "!=="
+      ORDERING.has(tree.left.op)
     ) {
       emitCompareChain(e, tree);
     } else {

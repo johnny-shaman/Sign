@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { evaluateProgram, printValue } from "../src/evaluate.js";
+import { SignSyntaxError } from "../src/syntax.js";
 
 /** Values of the non-definition lines, printed. */
 function lineValues(source: string): string[] {
@@ -593,27 +594,47 @@ test("V7: a value on the left of | means the right is not read at all", () => {
   assert.deepEqual(r.notices, []); // no zero-division: the right never ran
 });
 
-test("!= is the negation of the tier-13 =, !== of == (V6 by one step)", () => {
-  assert.deepEqual(lineValues("3 != 4"), ["3"]);
-  assert.deepEqual(lineValues("3 != 3"), ["!_"]);
-  assert.deepEqual(lineValues("3 !== 4"), ["3"]);
-  assert.deepEqual(lineValues("[1 2] !== [1 3]"), ["1 2"]);
-  assert.deepEqual(lineValues("[1 2] !== [1 2]"), ["!_"]);
-  assert.deepEqual(lineValues("1.5 != 1.5"), ["!_"]);
-  assert.deepEqual(lineValues("1 != 1.0"), ["!_"]); // = is by value across the number family
-  assert.deepEqual(lineValues("(3 < 2) != 4"), ["!_"]); // a !_ operand absorbs
-  const addrs = evaluateProgram("inc : x ? x + 1\ndbl : x ? x * 2\n$inc !== $dbl\n$inc !== $inc");
-  assert.deepEqual(addrs.values.map((v) => printValue(v.value as never)), ["<function>", "<function>", "$#6cbeba", "!_"]);
+test("= is by value across the family, == is the data itself (V6)", () => {
+  assert.deepEqual(lineValues("1 = 1.0"), ["1"]); // = is by value across the number family
+  assert.deepEqual(lineValues("1 == 1.0"), ["!_"]); // == stays within the kind: the data differs
+  assert.deepEqual(lineValues("1.5 = 1.5"), ["1.5"]);
+  assert.deepEqual(lineValues("[1 2] == [1 3]"), ["!_"]);
+  assert.deepEqual(lineValues("[1 2] == [1 2]"), ["1 2"]);
+  assert.deepEqual(lineValues("(3 < 2) = 4"), ["!_"]); // a !_ operand absorbs
+  const addrs = evaluateProgram("inc : x ? x + 1\ndbl : x ? x * 2\n$inc == $dbl\n$inc == $inc");
+  assert.deepEqual(addrs.values.map((v) => printValue(v.value as never)), ["<function>", "<function>", "!_", "$#6cbeba"]);
 });
 
-test("the negations and shifts are plain two-argument point-free forms, not folds (R32)", () => {
-  assert.deepEqual(lineValues("[!=] 3 4"), ["3"]);
-  assert.deepEqual(lineValues("[!=] 3 3"), ["!_"]);
-  assert.deepEqual(lineValues("[!==] [1 2] [1 3]"), ["1 2"]);
-  assert.deepEqual(lineValues("[!=] 3 4 99"), ["3 99"]); // surplus stacks
+test("!= and !== are abolished: deleted from the table, they fail to read (2026-12-04)", () => {
+  // Negation selectors are not needed — difference is said
+  // with the positive = / == and a | fall-through. Deleted
+  // outright (no refusal entry): an operator cannot follow
+  // an operator, so every spelling fails as a read error.
+  for (const src of [
+    "3 != 4",
+    "3 !== 4",
+    "[!=] 3 4",
+    "[!==] 3 4",
+    "[!= 3] 4",
+    "a : 3\na!=4", // tight: not a postfix mark plus a shorter infix
+    "a : 3\na!==4",
+    "1 === 1", // === was never in the table and still fails to read
+  ]) {
+    assert.throws(() => evaluateProgram(src), SignSyntaxError, src);
+  }
+  // The spaced postfix mark still reads as it always did
+  // (a mark, not-yet at the value stage).
+  assert.deepEqual(lineValues("a : 3\na! = 4"), ["not-yet"]);
+  // The positive way to ask for the other side of a test:
+  assert.deepEqual(lineValues("x : y ? (y = 2 & 10) | 20\nx 3"), ["20"]);
+  assert.deepEqual(lineValues("x : y ? (y = 2 & 10) | 20\nx 2"), ["10"]);
+});
+
+test("the shifts are plain two-argument point-free forms, not folds (R32)", () => {
   assert.deepEqual(lineValues("[<<] 3 4"), ["48"]);
   assert.deepEqual(lineValues("[>>] 64 4"), ["4"]);
-  assert.deepEqual(lineValues("[!= 3] 4"), ["4"]);
+  assert.deepEqual(lineValues("[<<] 3 4 99"), ["48 99"]); // surplus stacks
+  assert.deepEqual(lineValues("[<< 3] 4"), ["32"]);
 });
 
 test("the ~k / [k] key is the slice of one position, kept as a vessel (R79)", () => {

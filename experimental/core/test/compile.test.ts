@@ -316,7 +316,7 @@ test("compiler branches: comparisons, &, | and ; carry !_ as a present flag", ()
     "dv : 10 / 0", // division by zero: !_ (WASM would trap)
     "dv2 : dv + 1", // and the unit law again: 1
     "eq : 4 = 4", // the witness is the left: 4
-    "ne : 4 != 4", // !_
+    "ne : (4 = 5 & 4)", // a failed positive test, taken by &: !_
   ].join("\n");
   const { exports } = runWasm(src);
   const { values } = evaluateProgram(src);

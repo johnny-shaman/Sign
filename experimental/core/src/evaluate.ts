@@ -347,7 +347,7 @@ interface DefCell {
   value: Value;
 }
 
-const COMPARISONS = new Set(["<", "<=", ">", ">=", "=", "==", "!=", "!=="]);
+const COMPARISONS = new Set(["<", "<=", ">", ">=", "=", "=="]);
 const ARITHMETIC = new Set(["+", "-", "*", "/", "%", "^"]);
 const BIT_OPS = new Set(["&&", "||", ";;", "<<", ">>"]);
 
@@ -1128,9 +1128,9 @@ class Evaluator {
     }
     if (tree.op === "'") throw new SignNotYetError(line, "get point-free [' …] is the vessel piece (V12)");
     if (tree.args.length === 0) {
-      if (tree.op === "!=" || tree.op === "!==" || tree.op === "<<" || tree.op === ">>") {
+      if (tree.op === "<<" || tree.op === ">>") {
         // The non-folding two-argument operators (R32): a bare
-        // [!=] / [<<] is a plain two-argument function, filled
+        // [<<] / [>>] is a plain two-argument function, filled
         // left then right.
         if (map) throw new SignNotYetError(line, `a two-argument [${tree.op},] cannot map`);
         return { type: "fn", fn: { kind: "pointfree", op: tree.op, fixed: undefined, missing: "right", map } };
@@ -1689,7 +1689,7 @@ class Evaluator {
 
     if (COMPARISONS.has(op)) {
       // Three-term range: ((a cmp b) cmp c) gives the middle (V6).
-      if (left.type === "infix" && COMPARISONS.has(left.op) && left.op !== "=" && left.op !== "==" && left.op !== "!=" && left.op !== "!==" && op !== "!=" && op !== "!==") {
+      if (left.type === "infix" && COMPARISONS.has(left.op) && left.op !== "=" && left.op !== "==") {
         const a = (yield { tree: left.left, env: env, line: line });
         const b = (yield { tree: left.right, env: env, line: line });
         const c = (yield { tree: right, env: env, line: line });
@@ -1702,20 +1702,18 @@ class Evaluator {
       const l = yield* this.atSite((yield { tree: left, env: env, line: line }), true, line);
       const r = yield* this.atSite((yield { tree: right, env: env, line: line }), true, line);
       if (l.type === "void" || r.type === "void") return VOID;
-      if ((op === "==" || op === "!==") && isAddress(l) !== isAddress(r)) {
+      if (op === "==" && isAddress(l) !== isAddress(r)) {
         // An address beside a number, or beside a value that
         // is neither address nor number, is the address-number
-        // mix for == and !== too: !_ either way (R62).
+        // mix for == too: !_ either way (R62).
         this.notice(line, "address-number-mix");
         return CARRIED;
       }
       if (op === "==") return this.deepEqual(l, r) ? l : VOID; // deep comparison (V6)
-      if (op === "!==") return this.deepEqual(l, r) ? VOID : l; // its negation: different data, the left stands
       if (l.type === "place" && r.type === "place") {
         // Addresses compare unsigned; the witness is the left.
-        if (op === "=" || op === "!=") {
-          const eq = l.at === r.at;
-          return (op === "=" ? eq : !eq) ? l : VOID;
+        if (op === "=") {
+          return l.at === r.at ? l : VOID;
         }
         return this.compare(op, l.at, r.at) ? l : VOID;
       }
@@ -1729,17 +1727,15 @@ class Evaluator {
       }
       if (l.type === "char" && r.type === "char") {
         // Chars compare by code point; the witness is the left.
-        if (op === "=" || op === "!=") {
-          const eq = l.code === r.code;
-          return (op === "=" ? eq : !eq) ? l : VOID;
+        if (op === "=") {
+          return l.code === r.code ? l : VOID;
         }
         return this.compare(op, BigInt(l.code), BigInt(r.code)) ? l : VOID;
       }
       if (l.type === "str" && r.type === "str") {
         const cmp = compareText(l.text, r.text);
-        if (op === "=" || op === "!=") {
-          const eq = cmp === 0;
-          return (op === "=" ? eq : !eq) ? l : VOID;
+        if (op === "=") {
+          return cmp === 0 ? l : VOID;
         }
         return this.compare(op, BigInt(cmp), 0n) ? l : VOID;
       }
@@ -1752,23 +1748,21 @@ class Evaluator {
           throw new SignNotYetError(line, "a comparison between a float and a non-number (V12)");
         }
         const c = lf < rf ? -1 : lf > rf ? 1 : 0;
-        if (op === "=" || op === "!=") {
-          const eq = c === 0;
-          return (op === "=" ? eq : !eq) ? l : VOID;
+        if (op === "=") {
+          return c === 0 ? l : VOID;
         }
         return (op === "<" ? c < 0 : op === "<=" ? c <= 0 : op === ">" ? c > 0 : c >= 0) ? l : VOID;
       }
       if (l.type !== "int" || r.type !== "int") {
         throw new SignNotYetError(
           line,
-          op === "=" || op === "!="
-            ? "`=`/`!=` over a sequence (V12; `==`/`!==` compare deeply)"
+          op === "="
+            ? "`=` over a sequence (V12; `==` compares deeply)"
             : "an ordering comparison over a sequence has no reading (V6)",
         );
       }
-      if (op === "=" || op === "!=") {
-        const eq = l.value === r.value;
-        return (op === "=" ? eq : !eq) ? l : VOID;
+      if (op === "=") {
+        return l.value === r.value ? l : VOID;
       }
       return this.compare(op, l.value, r.value) ? l : VOID;
     }
@@ -2184,7 +2178,7 @@ class Evaluator {
           return { type: "seq", items: mapped };
         }
         if (f.fixed === undefined) {
-          // A bare [!=] / [!==]: the first argument fills the left.
+          // A bare [<<] / [>>]: the first argument fills the left.
           return { type: "fn", fn: { ...f, fixed: arg, missing: "right" } };
         }
         if (ARITHMETIC.has(f.op) || BIT_OPS.has(f.op)) {
@@ -2197,10 +2191,8 @@ class Evaluator {
         const r = f.missing === "left" ? f.fixed : arg;
         if (l.type === "void" || r.type === "void") return VOID;
         if (f.op === "==") return this.deepEqual(l, r) ? l : VOID;
-        if (f.op === "!==") return this.deepEqual(l, r) ? VOID : l;
         if (l.type !== "int" || r.type !== "int") throw new SignNotYetError(line, "point-free comparison over non-Int");
         if (f.op === "=") return l.value === r.value ? l : VOID;
-        if (f.op === "!=") return l.value !== r.value ? l : VOID;
         return this.compare(f.op, l.value, r.value) ? l : VOID;
       }
       case "lambda": {

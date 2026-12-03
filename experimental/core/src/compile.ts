@@ -438,8 +438,6 @@ const COMPARE: ReadonlyMap<string, number> = new Map([
   [">=", 0x59], // i64.ge_s
   ["=", 0x51], // i64.eq
   ["==", 0x51],
-  ["!=", 0x52], // i64.ne
-  ["!==", 0x52],
 ]);
 
 const ORDERING = new Set(["<", "<=", ">", ">="]);
@@ -448,9 +446,9 @@ const LOGIC = new Set(["&", "|", ";"]);
 /** The folding point-free operators (R31): `[+]` sums,
  *  `[*]` multiplies, `[<]`/`[<=]` take the least,
  *  `[>]`/`[>=]` the greatest, `[=]`/`[==]` answer the
- *  value when all are equal and `!_` when not. The
- *  negations are not folds — they stay two-argument
- *  operators, as in the value stage. */
+ *  value when all are equal and `!_` when not. (There
+ *  are no negation folds: `!=` / `!==` were abolished
+ *  2026-12-04 and deleted from the reader's table.) */
 const FOLD_OPS = new Set(["+", "*", "<", "<=", ">", ">=", "=", "=="]);
 
 /** The arguments a static denotation is applied to:
@@ -3050,7 +3048,7 @@ function emitInfix(e: FnEmit, tree: Extract<Tree, { type: "infix" }>): void {
     // A three-term chain, read as the value stage reads
     // it: ((a c1 b) c2 c) gives the middle when both
     // comparisons hold.
-    if (left.type === "infix" && ORDERING.has(left.op) && op !== "!=" && op !== "!==") {
+    if (left.type === "infix" && ORDERING.has(left.op)) {
       const a = freshTemp(e);
       emit(e, left.left);
       spill(e, a);
@@ -3141,7 +3139,7 @@ function emitInfix(e: FnEmit, tree: Extract<Tree, { type: "infix" }>): void {
 /** Unsigned comparison opcodes for addresses: the
  *  value stage's addresses are unsigned words. */
 const UCOMPARE = new Map<string, number>([
-  ["=", 0x51], ["==", 0x51], ["!=", 0x52], ["!==", 0x52],
+  ["=", 0x51], ["==", 0x51],
   ["<", 0x54], ["<=", 0x58], [">", 0x56], [">=", 0x5a],
 ]);
 

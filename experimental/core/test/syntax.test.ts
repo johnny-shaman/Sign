@@ -191,6 +191,21 @@ test("a chunk-final ~ or @ is a postfix mark, not an infix missing its side", ()
   assert.equal(onlyTree("x ' ~1"), "(get_prop x ~1)");
 });
 
+test("a postfix mark directly before an infix in one chunk is a read error (operator after operator)", () => {
+  // This is what keeps a deleted operator deleted: `a!=4`
+  // must not re-read as (a!) = 4. The spaced writing is a
+  // different text and still reads as a marked term.
+  assert.throws(
+    () => readProgram("a : 3\na!=4"),
+    (error: unknown) => error instanceof SignSyntaxError && /postfix mark/u.test(error.message),
+  );
+  assert.throws(
+    () => readProgram("a : 3\na!==4"),
+    (error: unknown) => error instanceof SignSyntaxError && /postfix mark/u.test(error.message),
+  );
+  assert.equal(onlyTree("a! = 4"), "(assign_equal _!a 4)");
+});
+
 test("the range family reads at tier 12, and a following ~ caps it", () => {
   assert.equal(onlyTree("1 ~+ 2"), "(range_arithmetic 1 2)");
   assert.equal(onlyTree("1 ~* 2 ~ 256"), "(range (range_geometric 1 2) 256)");
