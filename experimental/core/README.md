@@ -1022,6 +1022,53 @@ with a head-word walk (the record-headed reverse
 cannot carry a chain of bare codes). See
 `examples/demo-selfhost4.ts`.
 
+## The i64 premise — memory64 and the FPU
+
+The rebuild of 2026-12-03, on the user's rulings:
+the patch-and-diet direction around the 2^32 heap
+ceiling is dropped, and both emitters are rebuilt
+on the i64 premise, cleanly, from the `.st`
+consumption commit. Both the TypeScript compiler
+and the mini compiler inside `compiler.sn` now
+emit **memory64** modules: addresses are i64 end
+to end (pointer locals, the heap and delay-stack
+globals, `memory.copy`, data offsets), while the
+present flag and table indices stay i32 — they are
+not addresses. The self-compile's heap high water
+(about 3.8 GiB) now runs with headroom instead of
+wrapping into low memory, and no allocation diet
+is load-bearing anymore.
+
+In the same rebuild, **pure-number arithmetic
+rides the maximum-precision FPU**: an infix
+`+ - * / %` whose operands are both Int-kind is
+computed in f64 (convert, compute, saturate back
+to the Int word; `%` as `fa − trunc(fa/fb)·fb`),
+and so are the `[+]` / `[*]` folds and unary
+minus. What stays on the integer unit is what
+carries a representation inside: addresses keep
+their checked word arithmetic, chars keep integer
+arithmetic with code-point range validation, and
+bit operations stay bit operations. Comparisons
+stay exact integer comparisons — they are not
+arithmetic. The type decides which unit an
+operation rides; in the mini compiler the slice
+itself is the guarantee (its infix operators are
+only ever over Int operands). Two honest
+consequences of the FPU ruling: integers are exact
+only to 2^53 (2^53 + 1 rounds to 2^53), and
+overflow saturates instead of wrapping — the
+2026-12-01 wrap ruling is superseded for pure
+numbers, and stays in force nowhere, since address
+arithmetic was always checked rather than
+wrapping. Unit-bearing representations (a
+nanosecond timestamp, say) are a library's
+business, not the kernel's. The bootstrap fixpoint
+holds in the new world: C2 (718,907 bytes, itself
+a memory64 module) compiles `compiler.sn` to
+exactly its own bytes. See
+`examples/demo-selfhost5.ts`.
+
 ## Packages — the egg (prefix `#`, postfix `@`)
 
 The seed of the package system, in the reader, so

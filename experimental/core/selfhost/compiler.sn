@@ -1597,7 +1597,7 @@ finalSig : snd3 (fst3 stage1)
 defPats : trd3 (fst3 stage1)
 
 `==== コード生成 v2: 定義の列 -> WASM バイナリ ====`
-`規約: メモリを export し、ヒープ (アドレス 65536 から) に列レコード [長さ, 要素...] を置く`
+`規約: メモリ (memory64: 番地は i64) を export し、ヒープ (アドレス 65536 から) に列レコード [長さ, 要素...] を置く`
 `全ての関数は (値 i64, present i32) の組を返す。present=0 が !_`
 `引数は座の数だけ i64。入力 (定義されていない名前) は先頭セル列から読む`
 `内部ヘルパ関数を定義関数の後ろに置く: alloc / isSeq / get / slice / spread`
@@ -1614,9 +1614,9 @@ lg : i ?
 ls : i ?
 	cat [33] (uleb i)
 
-`アドレスを i32 に包んで積む (store のアドレス側)`
+`アドレスを積む (memory64: 番地は i64 のまま、包まない)`
 lgw : i ?
-	cat (lg i) (byte 167)
+	lg i
 
 ic : n ?
 	cat [66] (sleb n)
@@ -1635,7 +1635,7 @@ retCallB : i ?
 	cat [18] (uleb i)
 
 loadB : off ?
-	cat [167, 41, 0] (uleb off)
+	cat [41, 0] (uleb off)
 
 storeB : off ?
 	cat [55, 0] (uleb off)
@@ -1684,13 +1684,12 @@ genExports : [~tab] [~cell] i [~acc] ?
 section : id [~content] ?
 	cat (cat [id] (uleb (len content))) content
 
-`演算子の符号 -> WASM 命令バイト`
-opByte2 : op ?
-	op = 43 : 124
-	op = 45 : 125
-	op = 42 : 126
-	op = 47 : 127
-	129
+`演算子の符号 -> f64 命令バイト (純粋な数の算術用: + - * /)`
+f64Byte : op ?
+	op = 43 : 160
+	op = 45 : 161
+	op = 42 : 162
+	163
 
 cmpByte : op ?
 	op = 61 : 81
@@ -2018,12 +2017,20 @@ genName2Input : [~sig] [~inputs] nd [~nmap] sb nid ii ?
 genArith : [~sig] [~inputs] nd [~nmap] sb depth bd [tag opc [~lt] [~rt] ~tl] ?
 	catL [(genExpr2 sig inputs nd nmap sb (depth + 1) bd lt), (stA sb depth), (genExpr2 sig inputs nd nmap sb (depth + 1) bd rt), (stB sb depth), (genArithCombine sb depth opc)]
 
+`純粋な数の算術は FPU (f64) に乗せる (TS 側と同じ 2026-12-03 の決定): i64 -> f64 に変換して計算し、飽和する切り捨てで i64 の語に戻す`
+`この段の木 (符号 3) の演算子は + - * / % だけであり、被演算子はどれも Int の種しか取らない (文字リテラル・アドレスリテラル・浮動小数リテラルはこの段の字句では読めない) ので、種の振り分けは要らない`
 genArithCombine : sb depth opc ?
-	(opc = 47) | (opc = 37) : genDivCombine sb depth (opByte2 opc)
-	catL [(lg (avL sb depth)), (lg (bvL sb depth)), (byte (opByte2 opc)), (ls (avL sb depth)), (lg (apL sb depth)), (lg (bpL sb depth)), (byte 113), (ls (apL sb depth)), (ldA sb depth)]
+	opc = 47 : genDivCombine sb depth
+	opc = 37 : genModCombine sb depth
+	catL [(lg (avL sb depth)), (byte 185), (lg (bvL sb depth)), (byte 185), (byte (f64Byte opc)), [252, 6], (ls (avL sb depth)), (lg (apL sb depth)), (lg (bpL sb depth)), (byte 113), (ls (apL sb depth)), (ldA sb depth)]
 
-genDivCombine : sb depth opb ?
-	catL [(lg (apL sb depth)), (lg (bpL sb depth)), (byte 113), (ls (apL sb depth)), (lg (apL sb depth)), [4, 64], (lg (bvL sb depth)), (byte 80), [4, 64], [65, 0], (ls (apL sb depth)), (byte 5), (lg (avL sb depth)), (lg (bvL sb depth)), (byte opb), (ls (avL sb depth)), (byte 11), (byte 11), (ldA sb depth)]
+`除算: 0 で割れば !_ (FPU の除算に 0 を渡す前に弾く)。商は 0 方向へ切り捨てる`
+genDivCombine : sb depth ?
+	catL [(lg (apL sb depth)), (lg (bpL sb depth)), (byte 113), (ls (apL sb depth)), (lg (apL sb depth)), [4, 64], (lg (bvL sb depth)), (byte 80), [4, 64], [65, 0], (ls (apL sb depth)), (byte 5), (lg (avL sb depth)), (byte 185), (lg (bvL sb depth)), (byte 185), (byte 163), [252, 6], (ls (avL sb depth)), (byte 11), (byte 11), (ldA sb depth)]
+
+`剰余: WASM に f64 の剰余は無いので fa - trunc(fa / fb) * fb で作る (符号は被除数に従う)`
+genModCombine : sb depth ?
+	catL [(lg (apL sb depth)), (lg (bpL sb depth)), (byte 113), (ls (apL sb depth)), (lg (apL sb depth)), [4, 64], (lg (bvL sb depth)), (byte 80), [4, 64], [65, 0], (ls (apL sb depth)), (byte 5), (lg (avL sb depth)), (byte 185), (lg (avL sb depth)), (byte 185), (lg (bvL sb depth)), (byte 185), (byte 163), (byte 157), (lg (bvL sb depth)), (byte 185), (byte 162), (byte 161), [252, 6], (ls (avL sb depth)), (byte 11), (byte 11), (ldA sb depth)]
 
 genCmp : [~sig] [~inputs] nd [~nmap] sb depth bd [tag opc [~lt] [~rt] ~tl] ?
 	catL [(genExpr2 sig inputs nd nmap sb (depth + 1) bd lt), (stA sb depth), (genExpr2 sig inputs nd nmap sb (depth + 1) bd rt), (stB sb depth), (lg (apL sb depth)), (lg (bpL sb depth)), (byte 113), (lg (avL sb depth)), (lg (bvL sb depth)), (byte (cmpByte opc)), (byte 113), (ls (apL sb depth)), (ldA sb depth)]
@@ -2309,7 +2316,7 @@ codeEntry : [~bytes] ?
 
 helperAlloc : [1, 1, 126, 35, 0, 34, 1, 32, 0, 124, 36, 0, 32, 1]
 
-helperIsSeq : [3, 1, 126, 1, 126, 1, 127, 32, 0, 80, 69, 32, 0, 66, 7, 131, 80, 113, 32, 0, 66, 128, 128, 4, 90, 113, 4, 64, 63, 0, 173, 66, 16, 134, 33, 2, 32, 0, 32, 2, 84, 4, 64, 32, 0, 167, 41, 0, 0, 33, 1, 32, 1, 66, 192, 132, 61, 88, 32, 0, 66, 8, 124, 32, 1, 66, 3, 134, 124, 32, 2, 88, 113, 4, 64, 65, 1, 33, 3, 11, 11, 11, 32, 3]
+helperIsSeq : [3, 1, 126, 1, 126, 1, 127, 32, 0, 80, 69, 32, 0, 66, 7, 131, 80, 113, 32, 0, 66, 128, 128, 4, 90, 113, 4, 64, 63, 0, 66, 16, 134, 33, 2, 32, 0, 32, 2, 84, 4, 64, 32, 0, 41, 0, 0, 33, 1, 32, 1, 66, 192, 132, 61, 88, 32, 0, 66, 8, 124, 32, 1, 66, 3, 134, 124, 32, 2, 88, 113, 4, 64, 65, 1, 33, 3, 11, 11, 11, 32, 3]
 
 helperGet : nd ?
 	cat [3, 1, 126, 1, 127, 1, 126] (helperGetBody nd)
@@ -2321,13 +2328,13 @@ helperSlice : nd ?
 	cat [7, 1, 126, 1, 126, 1, 126, 1, 126, 1, 126, 1, 126, 1, 127] (helperSliceBody nd)
 
 helperSliceBody : nd ?
-	catL [(lg 0), (callB (nd + 1)), [4, 64], (lg 0), (loadB 0), (ls 3), (lg 2), (ic -1), (byte 81), [4, 64], (lg 3), (ls 4), (byte 11), (lg 2), (ic -1), (byte 81), (byte 69), [4, 64], (lg 2), (lg 3), (byte 83), [4, 64], (lg 2), (ls 4), (byte 5), (lg 3), (ls 4), (byte 11), (byte 11), (lg 1), (ic 0), (byte 83), [4, 64], (ic 0), (ls 1), (byte 11), (lg 1), (lg 4), (byte 83), [4, 64], (lg 4), (lg 1), (byte 125), (ls 5), (lg 5), (ic 1), (byte 124), (ic 8), (byte 126), (callB nd), (ls 6), (lgw 6), (lg 5), (storeB 0), (ic 0), (ls 7), [2, 64], [3, 64], (lg 7), (lg 5), (byte 83), (byte 69), [13, 1], (lg 6), (lg 7), (ic 1), (byte 124), (ic 3), (byte 134), (byte 124), (byte 167), (lg 0), (lg 1), (lg 7), (byte 124), (ic 1), (byte 124), (ic 3), (byte 134), (byte 124), (loadB 0), (storeB 0), (lg 7), (ic 1), (byte 124), (ls 7), [12, 0], (byte 11), (byte 11), (lg 6), (ls 8), [65, 1], (ls 9), (byte 11), (byte 11), (lg 8), (lg 9)]
+	catL [(lg 0), (callB (nd + 1)), [4, 64], (lg 0), (loadB 0), (ls 3), (lg 2), (ic -1), (byte 81), [4, 64], (lg 3), (ls 4), (byte 11), (lg 2), (ic -1), (byte 81), (byte 69), [4, 64], (lg 2), (lg 3), (byte 83), [4, 64], (lg 2), (ls 4), (byte 5), (lg 3), (ls 4), (byte 11), (byte 11), (lg 1), (ic 0), (byte 83), [4, 64], (ic 0), (ls 1), (byte 11), (lg 1), (lg 4), (byte 83), [4, 64], (lg 4), (lg 1), (byte 125), (ls 5), (lg 5), (ic 1), (byte 124), (ic 8), (byte 126), (callB nd), (ls 6), (lgw 6), (lg 5), (storeB 0), (ic 0), (ls 7), [2, 64], [3, 64], (lg 7), (lg 5), (byte 83), (byte 69), [13, 1], (lg 6), (lg 7), (ic 1), (byte 124), (ic 3), (byte 134), (byte 124), (lg 0), (lg 1), (lg 7), (byte 124), (ic 1), (byte 124), (ic 3), (byte 134), (byte 124), (loadB 0), (storeB 0), (lg 7), (ic 1), (byte 124), (ls 7), [12, 0], (byte 11), (byte 11), (lg 6), (ls 8), [65, 1], (ls 9), (byte 11), (byte 11), (lg 8), (lg 9)]
 
 helperSpread : nd ?
 	cat [5, 1, 126, 1, 126, 1, 126, 1, 126, 1, 126] (helperSpreadBody nd)
 
 helperSpreadBody : nd ?
-	catL [(lg 0), (callB (nd + 1)), [4, 64], (lg 0), (loadB 0), (ls 2), (lg 1), (lg 2), (byte 83), [4, 64], (lg 2), (lg 1), (byte 125), (ls 3), (lg 3), (ic 1), (byte 124), (ic 8), (byte 126), (callB nd), (ls 4), (lgw 4), (lg 3), (storeB 0), (ic 0), (ls 5), [2, 64], [3, 64], (lg 5), (lg 3), (byte 83), (byte 69), [13, 1], (lg 4), (lg 5), (ic 1), (byte 124), (ic 3), (byte 134), (byte 124), (byte 167), (lg 0), (lg 1), (lg 5), (byte 124), (ic 1), (byte 124), (ic 3), (byte 134), (byte 124), (loadB 0), (storeB 0), (lg 5), (ic 1), (byte 124), (ls 5), [12, 0], (byte 11), (byte 11), (lg 4), (ls 6), (byte 11), (byte 5), (lg 1), (ic 0), (byte 81), [4, 64], (lg 0), (ls 6), (byte 11), (byte 11), (lg 6)]
+	catL [(lg 0), (callB (nd + 1)), [4, 64], (lg 0), (loadB 0), (ls 2), (lg 1), (lg 2), (byte 83), [4, 64], (lg 2), (lg 1), (byte 125), (ls 3), (lg 3), (ic 1), (byte 124), (ic 8), (byte 126), (callB nd), (ls 4), (lgw 4), (lg 3), (storeB 0), (ic 0), (ls 5), [2, 64], [3, 64], (lg 5), (lg 3), (byte 83), (byte 69), [13, 1], (lg 4), (lg 5), (ic 1), (byte 124), (ic 3), (byte 134), (byte 124), (lg 0), (lg 1), (lg 5), (byte 124), (ic 1), (byte 124), (ic 3), (byte 134), (byte 124), (loadB 0), (storeB 0), (lg 5), (ic 1), (byte 124), (ls 5), [12, 0], (byte 11), (byte 11), (lg 4), (ls 6), (byte 11), (byte 5), (lg 1), (ic 0), (byte 81), [4, 64], (lg 0), (ls 6), (byte 11), (byte 11), (lg 6)]
 
 genHelpers : nd ?
 	cat (cat (cat (cat (codeEntry helperAlloc) (codeEntry helperIsSeq)) (codeEntry (helperGet nd))) (codeEntry (helperSlice nd))) (codeEntry (helperSpread nd))
@@ -2592,7 +2599,7 @@ genModule2 : [~defs] [~pats] [~sig] [~tab] ?
 	[0, 97, 115, 109, 1, 0, 0, 0]
 
 genModuleGo2 : [~ds] [~pats] [~sig] [~tab] ?
-	cat (cat (cat (cat (cat (cat [0, 97, 115, 109, 1, 0, 0, 0] (section 1 (genTypesContent ds sig))) (section 3 (genFuncsContent ds sig))) (section 5 [1, 0, 1])) (section 6 genGlobalContent)) (section 7 (genExportsContent ds tab))) (section 10 (genCodesContent ds pats sig (nvIds ds pats sig) (inputsList ds sig tab)))
+	cat (cat (cat (cat (cat (cat [0, 97, 115, 109, 1, 0, 0, 0] (section 1 (genTypesContent ds sig))) (section 3 (genFuncsContent ds sig))) (section 5 [1, 4, 1])) (section 6 genGlobalContent)) (section 7 (genExportsContent ds tab))) (section 10 (genCodesContent ds pats sig (nvIds ds pats sig) (inputsList ds sig tab)))
 
 `出力: WASM バイナリのバイト列 (stage1 を一度だけ評価して、その組から全部を取り出す)`
 bytes : bytesGo stage1

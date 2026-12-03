@@ -687,15 +687,21 @@ test("compiler addresses: a function address is not a write target, and a differ
   assert.throws(() => compileProgram("q : (0x10 + 0x8) # 5"), /not a place \(G21\)/);
 });
 
-test("compiler: Int arithmetic wraps on overflow (the user's ruling, C's way)", () => {
+test("compiler: pure Int arithmetic rides the FPU — overflow saturates (the user's ruling, 2026-12-03)", () => {
+  // Supersedes the 2026-12-01 wrap-on-overflow test: a pure
+  // number's arithmetic is computed in f64 and converted back
+  // with a saturating truncation, so past the i64 range the
+  // answer saturates instead of wrapping (the value stage
+  // still answers !_ + int-overflow there). Before this
+  // ruling: over was -(2^63) and under was 2^63 - 1.
   const src = [
     "mx : 9223372036854775807",
-    "over : mx + 1", // wraps to the i64 minimum, where the value stage answers !_ + int-overflow
-    "under : (0 - 9223372036854775807 - 1) - 1", // and back again
+    "over : mx + 1", // f64: (2^63) + 1 rounds to 2^63, saturating back to the i64 maximum
+    "under : (0 - 9223372036854775807 - 1) - 1", // saturates at the i64 minimum and stays there
   ].join("\n");
   const { exports } = runWasm(src);
-  assert.equal(val((exports["over"] as Exported)()), -(2n ** 63n));
-  assert.equal(val((exports["under"] as Exported)()), 9223372036854775807n);
+  assert.equal(val((exports["over"] as Exported)()), 9223372036854775807n);
+  assert.equal(val((exports["under"] as Exported)()), -(2n ** 63n));
 });
 
 test("compiler closures: a bare function value is one static object, shared by every lift", () => {

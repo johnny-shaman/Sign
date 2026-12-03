@@ -95,7 +95,7 @@ function runSignCompiler(
   const { module, srcCell: cell, pkgsCell, stCell } = compileTheCompiler();
   const instance = new WebAssembly.Instance(module, {});
   const memory = (instance.exports as { memory: WebAssemblyMemory }).memory;
-  memory.grow(16384);
+  memory.grow(16384n); // the TS-compiled module's memory is memory64: a BigInt page count
   const mem = new DataView(memory.buffer);
   const recAddr = 16384 * 65536 - 1_000_000;
   const codes = [...programText].map((c) => c.codePointAt(0) as number);
@@ -127,7 +127,10 @@ function runSignCompiler(
 
 interface WebAssemblyMemory {
   readonly buffer: ArrayBuffer;
-  grow: (pages: number) => number;
+  /** A memory64 memory (both compilers' output since
+   *  the i64 migration) takes and returns a BigInt page
+   *  count; a wasm32 memory takes and returns a number. */
+  grow: (pages: number | bigint) => number | bigint;
 }
 
 /** Compile a spec program with BOTH compilers — the
@@ -150,7 +153,7 @@ function checkProgram(
   const emittedInst = new WebAssembly.Instance(new WebAssembly.Module(emitted), {});
   const emittedMemory = (emittedInst.exports as { memory?: WebAssemblyMemory }).memory;
   assert.ok(emittedMemory !== undefined, "emitted module has no memory export");
-  emittedMemory.grow(64);
+  emittedMemory.grow(64n);
   const emittedExports = emittedInst.exports as Record<string, PairExported>;
   const ts = compileProgram(programText, undefined, {
     ...(imports !== undefined ? { imports } : {}),
@@ -231,7 +234,7 @@ test("self-hosting .st: prog7 (a point-free definition) compiles by its .st", ()
   const emitted = runSignCompiler(programText, undefined, st);
   const inst = new WebAssembly.Instance(new WebAssembly.Module(emitted), {});
   const memory = (inst.exports as { memory: WebAssemblyMemory }).memory;
-  memory.grow(64);
+  memory.grow(64n);
   const exports7 = inst.exports as Record<string, PairExported>;
   assert.deepEqual(exports7["r"]?.(), [6n, 1]);
   assert.deepEqual(exports7["f"]?.(5n), [6n, 1]);
@@ -251,7 +254,7 @@ test("self-hosting stage 2: a program with no definitions compiles to the bare m
  *  with room for a full bootstrap: the module's heap
  *  grows up from the statics without a bound of its own,
  *  and compiling compiler.sn itself allocates gigabytes,
- *  so memory is grown to the i32 ceiling and the input
+ *  so memory is grown well past the old i32 ceiling and the input
  *  record sits a megabyte below the top. `cell` is the
  *  address of the cell the caller must write the input
  *  record's address into (the TS compiler reports it in
@@ -269,7 +272,25 @@ function runBytesBig(
 ): Uint8Array {
   const instance = new WebAssembly.Instance(module, {});
   const memory = (instance.exports as { memory: WebAssemblyMemory }).memory;
-  memory.grow(65536 - memory.buffer.byteLength / 65536);
+  // Both compilers' outputs are memory64 now, so the
+  // page count goes as a BigInt (a number is refused).
+  // Grow to the old i32 ceiling first, then — memory64
+  // has no such ceiling — the same again as headroom:
+  // the self-compile's cumulative allocation is no
+  // longer bounded by 2^32, and wrapping used to hide
+  // part of it.
+  const pages = 65536 - memory.buffer.byteLength / 65536;
+  try {
+    memory.grow(pages);
+  } catch {
+    memory.grow(BigInt(pages));
+  }
+  try {
+    memory.grow(BigInt(65536));
+  } catch {
+    // A memory that refuses (a wasm32 one, or an engine
+    // limit) keeps the room it already has.
+  }
   const mem = new DataView(memory.buffer);
   const recAddr = memory.buffer.byteLength - 1_000_000;
   const codes = [...programText].map((c) => c.codePointAt(0) as number);
@@ -323,7 +344,7 @@ test("self-hosting stage 3: bootstrap fixpoint — the Sign-written compiler com
   const emitted = runBytesBig(c2Module, 8, prog1);
   const inst = new WebAssembly.Instance(new WebAssembly.Module(emitted), {});
   const emittedMemory = (inst.exports as { memory: WebAssemblyMemory }).memory;
-  emittedMemory.grow(64);
+  emittedMemory.grow(64n);
   const exports2 = inst.exports as Record<string, PairExported>;
   const xFn = exports2["x"];
   const rFn = exports2["r"];
@@ -337,7 +358,7 @@ test("self-hosting stage 3: bootstrap fixpoint — the Sign-written compiler com
   const emitted6 = runBytesBig(c2Module, 8, prog6, new Map([["Foo", foo]]));
   const inst6 = new WebAssembly.Instance(new WebAssembly.Module(emitted6), {});
   const memory6 = (inst6.exports as { memory: WebAssemblyMemory }).memory;
-  memory6.grow(64);
+  memory6.grow(64n);
   const exports6 = inst6.exports as Record<string, PairExported>;
   assert.deepEqual(exports6["r1"]?.(), [42n, 1]);
   assert.deepEqual(exports6["r3"]?.(), [101n, 1]);
@@ -361,7 +382,7 @@ test("self-hosting stage 3: the fixpoint holds with the compiler's own .st hande
   const emitted = runBytesBig(c2Module, 8, prog7, undefined, deriveTypes(prog7).text);
   const inst = new WebAssembly.Instance(new WebAssembly.Module(emitted), {});
   const memory = (inst.exports as { memory: WebAssemblyMemory }).memory;
-  memory.grow(64);
+  memory.grow(64n);
   const exports7 = inst.exports as Record<string, PairExported>;
   assert.deepEqual(exports7["r"]?.(), [6n, 1]);
 });

@@ -235,17 +235,25 @@
  *    parameters wait (a parameter's width is the
  *    caller's, and does not travel).
  *
- * Division and remainder are the truncating ones
- * (i64.div_s / i64.rem_s), as in the value stage.
+ * Division and remainder are the truncating ones,
+ * as in the value stage: an Int quotient truncates
+ * toward zero, and a remainder takes the dividend's
+ * sign. Division or remainder by zero answers `!_`.
  *
  * Everything outside the slice is not guessed at: it
  * is listed in `skipped` with its reason, the
  * compiler's form of the interpreter's not-yet.
- * One settled difference from the value stage: WASM
- * i64 arithmetic wraps on overflow, where the value
- * stage answers `!_` with an int-overflow notice.
- * Wrapping is the user's ruling for the compiled
- * stage (2026-12-01) — C's way, as he put it.
+ * One settled difference from the value stage: a
+ * pure number's arithmetic rides the FPU (f64), by
+ * the user's ruling (2026-12-03) — the type decides
+ * the unit, and only addresses, chars and bit-words
+ * stay on the integer unit. So an Int result past
+ * the f64's exact range rounds, and one past the
+ * i64 range saturates, where the value stage
+ * answers `!_` with an int-overflow notice. (The
+ * earlier wrap-on-overflow ruling, 2026-12-01, is
+ * superseded for pure numbers by this one; address
+ * arithmetic keeps its own checked integer form.)
  *
  * The module is encoded directly, with no assembler
  * dependency: a type section (one type per arity,
@@ -357,6 +365,67 @@ const BINOP: ReadonlyMap<string, number> = new Map([
   ["||", 0x84], // i64.or
   [";;", 0x85], // i64.xor
 ]);
+
+/** The f64 opcodes for pure-number arithmetic. By the
+ *  user's ruling (2026-12-03), a pure number's
+ *  arithmetic rides the machine's maximum-precision
+ *  FPU — in WASM, f64 — Int arithmetic included: the
+ *  type decides the unit, and only addresses, chars
+ *  and bit-words stay on the integer unit. An Int
+ *  operand converts i64 -> f64, the f64 op runs, and
+ *  the result converts back with a saturating
+ *  truncation (i64.trunc_sat_f64_s), so an
+ *  out-of-range result saturates instead of trapping
+ *  or wrapping; past 2^53 the f64 has already rounded,
+ *  which is the accepted cost of riding the FPU. */
+const F64_BINOP: ReadonlyMap<string, number> = new Map([
+  ["+", 0xa0], // f64.add
+  ["-", 0xa1], // f64.sub
+  ["*", 0xa2], // f64.mul
+  ["/", 0xa3], // f64.div
+]);
+
+/** The arithmetic operators that ride the FPU when
+ *  both operands are pure numbers (kind "int"). The
+ *  bit spellings in BINOP (&&, ||, ;;) are bit-word
+ *  operations and stay on the integer unit, as do
+ *  char operands (kind "char") and addresses (which
+ *  emitAddrInfix handles before this is reached). */
+const PURE_ARITH = new Set(["+", "-", "*", "/", "%"]);
+
+/** The instruction bytes computing a pure-number
+ *  binary operation over the i64 operand locals a
+ *  and b, leaving the i64 result word on the stack.
+ *  Division and remainder by zero are the caller's
+ *  care (emitInfix answers `!_` before this runs, so
+ *  the f64 division here never sees a zero divisor;
+ *  a nonzero Int divisor has magnitude at least 1,
+ *  so the quotient stays finite). WASM has no f64
+ *  remainder opcode: `%` is fa - trunc(fa / fb) * fb
+ *  in the f64 domain, which truncates toward zero
+ *  exactly as the value stage's BigInt remainder
+ *  does (its sign follows the dividend). */
+function pureArithBytes(e: FnEmit, op: string, a: { v: number }, b: { v: number }): number[] {
+  const conv = (v: number): number[] => [0x20, ...uleb(v), 0xb9]; // local.get, f64.convert_i64_s
+  if (op === "%") {
+    const fa = allocLocal(e, "f64");
+    const fb = allocLocal(e, "f64");
+    return [
+      ...conv(a.v), 0x21, ...uleb(fa), // fa = (f64) a
+      ...conv(b.v), 0x21, ...uleb(fb), // fb = (f64) b
+      0x20, ...uleb(fa),
+      0x20, ...uleb(fa), 0x20, ...uleb(fb), 0xa3, 0x9d, // trunc(fa / fb)
+      0x20, ...uleb(fb), 0xa2, // * fb
+      0xa1, // fa - that
+      0xfc, 0x06, // i64.trunc_sat_f64_s
+    ];
+  }
+  return [
+    ...conv(a.v), ...conv(b.v),
+    F64_BINOP.get(op) as number,
+    0xfc, 0x06, // i64.trunc_sat_f64_s
+  ];
+}
 
 /** Operators that stay outside the Int slice (a
  *  power, a shift) but have address readings. */
@@ -1421,7 +1490,7 @@ function collectSpreads(elems: readonly PatternElem[], out: Set<string>): void {
  *  Locals are allocated in order after the parameters. */
 interface FnEmit {
   readonly out: number[];
-  readonly locals: ("i64" | "i32")[];
+  readonly locals: ("i64" | "i32" | "f64")[];
   readonly params: ReadonlyMap<string, number>;
   readonly paramKinds: ReadonlyMap<string, ParamKind>;
   readonly index: ReadonlyMap<string, number>;
@@ -1486,7 +1555,7 @@ function checkEnvOf(e: FnEmit): CheckEnv {
   return { params: e.paramKinds, infos: e.infos, anon: e.anon, syn: e.syn };
 }
 
-function allocLocal(e: FnEmit, type: "i64" | "i32"): number {
+function allocLocal(e: FnEmit, type: "i64" | "i32" | "f64"): number {
   e.locals.push(type);
   return e.paramCount + e.locals.length - 1;
 }
@@ -1512,16 +1581,16 @@ function voidPair(e: FnEmit, t: { v: number; f: number }): void {
 }
 
 /** Allocate bytes on the delay stack and return an
- *  i32 local holding the address. The delay stack
+ *  i64 local holding the address. The delay stack
  *  grows down from under the dynamic-force scratch
  *  at the top of the page; an evaluation's records
  *  live between its base and the stack pointer, and
  *  the boundary copy at a definition (see the module
  *  header) is what lets the region be reused.
- *  `sizeBytes` leaves an i32 size on the stack. */
+ *  `sizeBytes` leaves an i64 size on the stack. */
 function allocDelay(e: FnEmit, sizeBytes: number[]): number {
-  const ptr = allocLocal(e, "i32");
-  e.out.push(0x23, 0x01, ...sizeBytes, 0x6b, 0x21, ...uleb(ptr)); // $dsp - size -> ptr
+  const ptr = allocLocal(e, "i64");
+  e.out.push(0x23, 0x01, ...sizeBytes, 0x7d, 0x21, ...uleb(ptr)); // $dsp - size -> ptr (i64.sub)
   e.out.push(0x20, ...uleb(ptr), 0x24, 0x01); // $dsp = ptr
   return ptr;
 }
@@ -1554,10 +1623,10 @@ function buildRecord(
     return;
   }
   const size = (4 + capValues.length) * 8;
-  const ptr = allocDelay(e, [0x41, ...sleb(BigInt(size))]);
+  const ptr = allocDelay(e, [0x42, ...sleb(BigInt(size))]);
   const store = (slot: number, value: number[]) => {
     e.out.push(0x20, ...uleb(ptr));
-    if (slot > 0) e.out.push(0x41, ...sleb(BigInt(slot * 8)), 0x6a); // i32.add
+    if (slot > 0) e.out.push(0x42, ...sleb(BigInt(slot * 8)), 0x7c); // i64.add
     e.out.push(...value, 0x37, 0x03, 0x00); // i64.store align=3 offset=0
   };
   store(0, [0x42, ...sleb(BigInt(e.index.get(den.target) as number))]);
@@ -1565,15 +1634,15 @@ function buildRecord(
   store(2, [0x42, ...sleb(BigInt(capValues.length))]);
   store(3, [0x42, BigInt(addressed) === 1n ? 0x01 : 0x00]);
   capValues.forEach((local, i) => store(4 + i, [0x20, ...uleb(local)]));
-  e.out.push(0x20, ...uleb(ptr), 0xad); // i64.extend_i32_u
+  e.out.push(0x20, ...uleb(ptr)); // the address (already i64)
   e.out.push(0x41, 0x01); // present
 }
 
-/** Load one i64 slot of the record at an i32 pointer
+/** Load one i64 slot of the record at an i64 pointer
  *  local; leaves the value on the stack. */
 function loadSlot(e: FnEmit, ptr: number, slot: number): void {
   e.out.push(0x20, ...uleb(ptr));
-  if (slot > 0) e.out.push(0x41, ...sleb(BigInt(slot * 8)), 0x6a); // i32.add
+  if (slot > 0) e.out.push(0x42, ...sleb(BigInt(slot * 8)), 0x7c); // i64.add
   e.out.push(0x29, 0x03, 0x00); // i64.load align=3 offset=0
 }
 
@@ -1584,8 +1653,8 @@ function loadSlot(e: FnEmit, ptr: number, slot: number): void {
  *  `$f` is the address itself made addressable, `@f`
  *  as a value is the function, flag cleared. */
 function emitCopyRecord(e: FnEmit, addrLocal: number, addressed: 0 | 1): void {
-  const src = allocLocal(e, "i32");
-  e.out.push(0x20, ...uleb(addrLocal), 0xa7, 0x21, ...uleb(src)); // i32.wrap_i64
+  const src = allocLocal(e, "i64");
+  e.out.push(0x20, ...uleb(addrLocal), 0x21, ...uleb(src)); // the address (already i64)
   const ncap = freshTemp(e);
   loadSlot(e, src, 2);
   e.out.push(0x21, ...uleb(ncap.v), 0x41, 0x01, 0x21, ...uleb(ncap.f));
@@ -1594,11 +1663,11 @@ function emitCopyRecord(e: FnEmit, addrLocal: number, addressed: 0 | 1): void {
     0x42, 0x04, 0x20, ...uleb(ncap.v), 0x7c, 0x42, 0x08, 0x7e, 0x21, ...uleb(size.v),
     0x41, 0x01, 0x21, ...uleb(size.f),
   );
-  const dst = allocDelay(e, [0x20, ...uleb(size.v), 0xa7]); // on the delay stack
-  e.out.push(0x20, ...uleb(dst), 0x20, ...uleb(src), 0x20, ...uleb(size.v), 0xa7);
-  e.out.push(0xfc, 0x0a, 0x00, 0x00); // memory.copy
-  e.out.push(0x20, ...uleb(dst), 0x41, 0x18, 0x6a, 0x42, addressed === 1 ? 0x01 : 0x00, 0x37, 0x03, 0x00);
-  e.out.push(0x20, ...uleb(dst), 0xad, 0x41, 0x01); // (address, present)
+  const dst = allocDelay(e, [0x20, ...uleb(size.v)]); // on the delay stack
+  e.out.push(0x20, ...uleb(dst), 0x20, ...uleb(src), 0x20, ...uleb(size.v));
+  e.out.push(0xfc, 0x0a, 0x00, 0x00); // memory.copy (i64 operands under memory64)
+  e.out.push(0x20, ...uleb(dst), 0x42, 0x18, 0x7c, 0x42, addressed === 1 ? 0x01 : 0x00, 0x37, 0x03, 0x00);
+  e.out.push(0x20, ...uleb(dst), 0x41, 0x01); // (address, present)
 }
 
 /** Can the boundary snapshot traverse this shape
@@ -1634,9 +1703,9 @@ function fullyShaped(ok: CheckOk, env: CheckEnv, seen: Set<ClosureDen> = new Set
 }
 
 interface CopyCtx {
-  /** i32 local: the evaluation's delay-stack base. */
+  /** i64 local: the evaluation's delay-stack base. */
   readonly base: number;
-  /** i32 local: the stack pointer when the copy began. */
+  /** i64 local: the stack pointer when the copy began. */
   readonly segLo: number;
 }
 
@@ -1661,16 +1730,16 @@ interface CopyCtx {
  *  afterwards. */
 function emitCopyValue(e: FnEmit, shape: CheckOk, src: number, ctx: CopyCtx, env: CheckEnv): number {
   if (shape.kind === "int" || shape.kind === "char" || shape.kind === "addr") return src;
-  const srcPtr = allocLocal(e, "i32");
-  e.out.push(0x20, ...uleb(src), 0xa7, 0x21, ...uleb(srcPtr)); // wrap the address
-  const dst = allocLocal(e, "i32");
+  const srcPtr = allocLocal(e, "i64");
+  e.out.push(0x20, ...uleb(src), 0x21, ...uleb(srcPtr)); // the address (already i64)
+  const dst = allocLocal(e, "i64");
   const lay = (sizeBytes: number[]): void => {
     // dst = $heap; $heap = dst + size
-    e.out.push(0x23, 0x00, 0x21, ...uleb(dst), 0x20, ...uleb(dst), ...sizeBytes, 0x6a, 0x24, 0x00);
+    e.out.push(0x23, 0x00, 0x21, ...uleb(dst), 0x20, ...uleb(dst), ...sizeBytes, 0x7c, 0x24, 0x00);
   };
   const storeTo = (slot: number, valueBytes: number[]): void => {
     e.out.push(0x20, ...uleb(dst));
-    if (slot > 0) e.out.push(0x41, ...sleb(BigInt(slot * 8)), 0x6a);
+    if (slot > 0) e.out.push(0x42, ...sleb(BigInt(slot * 8)), 0x7c);
     e.out.push(...valueBytes, 0x37, 0x03, 0x00); // i64.store
   };
   const loadFrom = (slot: number): number => {
@@ -1682,8 +1751,8 @@ function emitCopyValue(e: FnEmit, shape: CheckOk, src: number, ctx: CopyCtx, env
   if (shape.kind === "closure") {
     const out = allocLocal(e, "i64");
     e.out.push(
-      0x20, ...uleb(srcPtr), 0x20, ...uleb(ctx.segLo), 0x4f, // i32.ge_u
-      0x20, ...uleb(srcPtr), 0x20, ...uleb(ctx.base), 0x49, // i32.lt_u
+      0x20, ...uleb(srcPtr), 0x20, ...uleb(ctx.segLo), 0x5a, // i64.ge_u
+      0x20, ...uleb(srcPtr), 0x20, ...uleb(ctx.base), 0x54, // i64.lt_u
       0x71, 0x04, 0x40, // if the record is in the dying segment
     );
     const den = shape.den as ClosureDen;
@@ -1691,10 +1760,10 @@ function emitCopyValue(e: FnEmit, shape: CheckOk, src: number, ctx: CopyCtx, env
       const capShape = checkExpr(t, env) as CheckOk;
       return emitCopyValue(e, capShape, loadFrom(4 + i), ctx, env);
     });
-    lay([0x41, ...sleb(BigInt((4 + den.caps.length) * 8))]);
+    lay([0x42, ...sleb(BigInt((4 + den.caps.length) * 8))]);
     for (let s = 0; s < 4; s++) storeTo(s, [0x20, ...uleb(loadFrom(s))]);
     capLocals.forEach((v, i) => storeTo(4 + i, [0x20, ...uleb(v)]));
-    e.out.push(0x20, ...uleb(dst), 0xad, 0x21, ...uleb(out)); // out = the copy's address
+    e.out.push(0x20, ...uleb(dst), 0x21, ...uleb(out)); // out = the copy's address
     e.out.push(0x05); // else: already permanent
     e.out.push(0x20, ...uleb(src), 0x21, ...uleb(out));
     e.out.push(0x0b); // end if
@@ -1704,7 +1773,7 @@ function emitCopyValue(e: FnEmit, shape: CheckOk, src: number, ctx: CopyCtx, env
     const elem = shape.elem as CheckOk;
     if (elem.kind === "int" || elem.kind === "char" || elem.kind === "addr") return src; // nothing inside can dangle
     const len = loadFrom(0);
-    lay([0x20, ...uleb(len), 0x42, 0x01, 0x7c, 0x42, 0x08, 0x7e, 0xa7]); // (1 + len) * 8, as i32
+    lay([0x20, ...uleb(len), 0x42, 0x01, 0x7c, 0x42, 0x08, 0x7e]); // (1 + len) * 8, as i64
     storeTo(0, [0x20, ...uleb(len)]);
     const i = allocLocal(e, "i64");
     e.out.push(0x42, 0x00, 0x21, ...uleb(i)); // i = 0
@@ -1720,7 +1789,7 @@ function emitCopyValue(e: FnEmit, shape: CheckOk, src: number, ctx: CopyCtx, env
     e.out.push(0x0c, 0x00); // br loop
     e.out.push(0x0b, 0x0b); // end loop, end block
     const out = allocLocal(e, "i64");
-    e.out.push(0x20, ...uleb(dst), 0xad, 0x21, ...uleb(out));
+    e.out.push(0x20, ...uleb(dst), 0x21, ...uleb(out));
     return out;
   }
   // A structure: the field count, then each field's
@@ -1729,14 +1798,14 @@ function emitCopyValue(e: FnEmit, shape: CheckOk, src: number, ctx: CopyCtx, env
   // plain words has nothing inside that can dangle.
   if (shape.fields.every((f) => f.kind.kind === "int" || f.kind.kind === "char" || f.kind.kind === "addr")) return src;
   const fieldLocals = shape.fields.map((f, j) => emitCopyValue(e, f.kind, loadFrom(1 + 2 * j), ctx, env));
-  lay([0x41, ...sleb(BigInt(8 * (1 + 2 * shape.fields.length)))]);
+  lay([0x42, ...sleb(BigInt(8 * (1 + 2 * shape.fields.length)))]);
   storeTo(0, [0x42, ...sleb(BigInt(shape.fields.length))]);
   shape.fields.forEach((f, j) => {
     storeTo(1 + 2 * j, [0x20, ...uleb(fieldLocals[j] as number)]);
     storeTo(2 + 2 * j, [0x20, ...uleb(loadFrom(2 + 2 * j))]);
   });
   const out = allocLocal(e, "i64");
-  e.out.push(0x20, ...uleb(dst), 0xad, 0x21, ...uleb(out));
+  e.out.push(0x20, ...uleb(dst), 0x21, ...uleb(out));
   return out;
 }
 
@@ -1756,8 +1825,8 @@ function emitDynamicForce(
   argTemps: readonly { v: number; f: number }[],
   checkAddressed: boolean,
 ): void {
-  const ptr = allocLocal(e, "i32");
-  e.out.push(0x20, ...uleb(addrLocal), 0xa7, 0x21, ...uleb(ptr)); // i32.wrap_i64
+  const ptr = allocLocal(e, "i64");
+  e.out.push(0x20, ...uleb(addrLocal), 0x21, ...uleb(ptr)); // the address (already i64)
   const head = (slot: number): { v: number; f: number } => {
     const t = freshTemp(e);
     loadSlot(e, ptr, slot);
@@ -1771,7 +1840,7 @@ function emitDynamicForce(
   // The added arguments wait in the scratch, so the
   // dispatch can pick each position from either side.
   argTemps.forEach((t, j) => {
-    e.out.push(0x41, ...sleb(BigInt(e.scratch + j * 8)), 0x20, ...uleb(t.v), 0x37, 0x03, 0x00);
+    e.out.push(0x42, ...sleb(BigInt(e.scratch + j * 8)), 0x20, ...uleb(t.v), 0x37, 0x03, 0x00);
   });
   const knew = argTemps.length;
   const total = freshTemp(e);
@@ -1801,19 +1870,19 @@ function emitDynamicForce(
       0x42, 0x04, 0x20, ...uleb(total.v), 0x7c, 0x42, 0x08, 0x7e, 0x21, ...uleb(size.v),
       0x41, 0x01, 0x21, ...uleb(size.f),
     );
-    const dst = allocDelay(e, [0x20, ...uleb(size.v), 0xa7]);
-    e.out.push(0x20, ...uleb(dst), 0x20, ...uleb(ptr), 0x20, ...uleb(size.v), 0xa7, 0xfc, 0x0a, 0x00, 0x00); // memory.copy
+    const dst = allocDelay(e, [0x20, ...uleb(size.v)]);
+    e.out.push(0x20, ...uleb(dst), 0x20, ...uleb(ptr), 0x20, ...uleb(size.v), 0xfc, 0x0a, 0x00, 0x00); // memory.copy
     argTemps.forEach((t, j) => {
       // address: dst + 32 + ncap*8 + j*8
-      e.out.push(0x20, ...uleb(dst), 0x41, 0x20, 0x6a);
-      e.out.push(0x20, ...uleb(ncap.v), 0xa7, 0x41, 0x08, 0x6c, 0x6a); // i32.mul
-      if (j > 0) e.out.push(0x41, ...sleb(BigInt(j * 8)), 0x6a);
+      e.out.push(0x20, ...uleb(dst), 0x42, 0x20, 0x7c);
+      e.out.push(0x20, ...uleb(ncap.v), 0x42, 0x08, 0x7e, 0x7c); // i64.mul
+      if (j > 0) e.out.push(0x42, ...sleb(BigInt(j * 8)), 0x7c);
       e.out.push(0x20, ...uleb(t.v), 0x37, 0x03, 0x00); // i64.store
     });
     // slot 2 (count) := total ; slot 3 (flag) := 0
-    e.out.push(0x20, ...uleb(dst), 0x41, 0x10, 0x6a, 0x20, ...uleb(total.v), 0x37, 0x03, 0x00);
-    e.out.push(0x20, ...uleb(dst), 0x41, 0x18, 0x6a, 0x42, 0x00, 0x37, 0x03, 0x00);
-    e.out.push(0x20, ...uleb(dst), 0xad, 0x21, ...uleb(r.v), 0x41, 0x01, 0x21, ...uleb(r.f));
+    e.out.push(0x20, ...uleb(dst), 0x42, 0x10, 0x7c, 0x20, ...uleb(total.v), 0x37, 0x03, 0x00);
+    e.out.push(0x20, ...uleb(dst), 0x42, 0x18, 0x7c, 0x42, 0x00, 0x37, 0x03, 0x00);
+    e.out.push(0x20, ...uleb(dst), 0x21, ...uleb(r.v), 0x41, 0x01, 0x21, ...uleb(r.f));
   }
   e.out.push(0x05); // else
   // total > arity: `!_` at an Int site.
@@ -1833,7 +1902,7 @@ function emitDynamicForce(
       for (let pos = 0; pos < k; pos++) {
         loadSlot(e, ptr, 4 + pos); // the captured side
         // the added side: scratch + (pos - ncap) * 8
-        e.out.push(0x41, ...sleb(BigInt(e.scratch)), 0x41, ...sleb(BigInt(pos)), 0x20, ...uleb(ncap.v), 0xa7, 0x6b, 0x41, 0x08, 0x6c, 0x6a); // i32.sub, i32.mul, i32.add
+        e.out.push(0x42, ...sleb(BigInt(e.scratch)), 0x42, ...sleb(BigInt(pos)), 0x20, ...uleb(ncap.v), 0x7d, 0x42, 0x08, 0x7e, 0x7c); // i64.sub, i64.mul, i64.add
         e.out.push(0x29, 0x03, 0x00); // i64.load
         e.out.push(0x42, ...sleb(BigInt(pos)), 0x20, ...uleb(ncap.v), 0x53); // i64.lt_s
         e.out.push(0x1c, 0x01, 0x7e); // select, one result type: i64
@@ -1841,7 +1910,7 @@ function emitDynamicForce(
         e.out.push(0x21, ...uleb(val.v), 0x41, 0x01, 0x21, ...uleb(val.f));
         // Stash the chosen value in the second scratch
         // block, in order, for the call.
-        e.out.push(0x41, ...sleb(BigInt(e.scratch2 + pos * 8)), 0x20, ...uleb(val.v), 0x37, 0x03, 0x00);
+        e.out.push(0x42, ...sleb(BigInt(e.scratch2 + pos * 8)), 0x20, ...uleb(val.v), 0x37, 0x03, 0x00);
       }
       const defIdx = e.defaultedIndices.get(k) ?? [];
       if (defIdx.length > 0 && e.pairTypes.has(k)) {
@@ -1854,20 +1923,20 @@ function emitDynamicForce(
         });
         e.out.push(0x04, 0x40); // if the target is defaulted
         for (let pos = 0; pos < k; pos++) {
-          e.out.push(0x41, ...sleb(BigInt(e.scratch2 + pos * 8)), 0x29, 0x03, 0x00, 0x41, 0x01);
+          e.out.push(0x42, ...sleb(BigInt(e.scratch2 + pos * 8)), 0x29, 0x03, 0x00, 0x41, 0x01);
         }
         e.out.push(0x20, ...uleb(funcidx.v), 0xa7, 0x11, ...uleb(e.pairTypes.get(k) as number), 0x00); // call_indirect, pair type
         spill(e, r);
         e.out.push(0x05); // else
         for (let pos = 0; pos < k; pos++) {
-          e.out.push(0x41, ...sleb(BigInt(e.scratch2 + pos * 8)), 0x29, 0x03, 0x00); // i64.load
+          e.out.push(0x42, ...sleb(BigInt(e.scratch2 + pos * 8)), 0x29, 0x03, 0x00); // i64.load
         }
         e.out.push(0x20, ...uleb(funcidx.v), 0xa7, 0x11, ...uleb(k), 0x00); // call_indirect, type k, table 0
         spill(e, r);
         e.out.push(0x0b); // end
       } else {
         for (let pos = 0; pos < k; pos++) {
-          e.out.push(0x41, ...sleb(BigInt(e.scratch2 + pos * 8)), 0x29, 0x03, 0x00); // i64.load
+          e.out.push(0x42, ...sleb(BigInt(e.scratch2 + pos * 8)), 0x29, 0x03, 0x00); // i64.load
         }
         e.out.push(0x20, ...uleb(funcidx.v), 0xa7, 0x11, ...uleb(k), 0x00); // call_indirect, type k, table 0
         spill(e, r);
@@ -1888,12 +1957,12 @@ function emitDynamicForce(
 }
 
 /** Evaluate argument expressions into temp pairs. */
-/** The i32 address of the slot `index` (an i64 value
- *  left by the given bytes) in the record at an i32
+/** The i64 address of the slot `index` (an i64 value
+ *  left by the given bytes) in the record at an i64
  *  pointer local: slot 0 is the header, the elements
  *  start at slot 1. Leaves the address on the stack. */
 function pushSlotAddr(e: FnEmit, base: number, index: readonly number[]): void {
-  e.out.push(0x20, ...uleb(base), ...index, 0x42, 0x08, 0x7e, 0xa7, 0x6a, 0x41, 0x08, 0x6a);
+  e.out.push(0x20, ...uleb(base), ...index, 0x42, 0x08, 0x7e, 0x7c, 0x42, 0x08, 0x7c);
 }
 
 /** Build a sequence record from evaluated elements:
@@ -1902,7 +1971,7 @@ function pushSlotAddr(e: FnEmit, base: number, index: readonly number[]): void {
  *  (V3), and a sequence of no elements is `!_`
  *  (R84). Leaves the pair (address, present). */
 function buildSeq(e: FnEmit, temps: readonly { v: number; f: number }[]): void {
-  const ptr = allocLocal(e, "i32");
+  const ptr = allocLocal(e, "i64");
   const count = allocLocal(e, "i64");
   e.out.push(0x23, 0x00, 0x21, ...uleb(ptr)); // global.get $heap -> ptr
   e.out.push(0x42, 0x00, 0x21, ...uleb(count)); // count = 0
@@ -1916,10 +1985,10 @@ function buildSeq(e: FnEmit, temps: readonly { v: number; f: number }[]): void {
   e.out.push(0x20, ...uleb(ptr), 0x20, ...uleb(count), 0x37, 0x03, 0x00); // store the length
   // heap = ptr + 8 * (1 + count)
   e.out.push(
-    0x20, ...uleb(ptr), 0x20, ...uleb(count), 0x42, 0x01, 0x7c, 0x42, 0x08, 0x7e, 0xa7, 0x6a,
+    0x20, ...uleb(ptr), 0x20, ...uleb(count), 0x42, 0x01, 0x7c, 0x42, 0x08, 0x7e, 0x7c,
     0x24, 0x00, // global.set $heap
   );
-  e.out.push(0x20, ...uleb(ptr), 0xad); // the address, as i64
+  e.out.push(0x20, ...uleb(ptr)); // the address (already i64)
   e.out.push(0x20, ...uleb(count), 0x42, 0x00, 0x55); // present = count > 0
 }
 
@@ -1938,7 +2007,7 @@ function buildSeqSplice(
   temps: readonly { v: number; f: number }[],
   splice: readonly boolean[],
 ): void {
-  const ptr = allocLocal(e, "i32");
+  const ptr = allocLocal(e, "i64");
   const count = allocLocal(e, "i64");
   e.out.push(0x23, 0x00, 0x21, ...uleb(ptr)); // global.get $heap -> ptr
   e.out.push(0x42, 0x00, 0x21, ...uleb(count)); // count = 0
@@ -1949,11 +2018,11 @@ function buildSeqSplice(
       e.out.push(0x20, ...uleb(t.v), 0x37, 0x03, 0x00); // i64.store
       e.out.push(0x20, ...uleb(count), 0x42, 0x01, 0x7c, 0x21, ...uleb(count)); // count += 1
     } else {
-      const src = allocLocal(e, "i32");
+      const src = allocLocal(e, "i64");
       const len = allocLocal(e, "i64");
       const i = allocLocal(e, "i64");
       const val = allocLocal(e, "i64");
-      e.out.push(0x20, ...uleb(t.v), 0xa7, 0x21, ...uleb(src)); // src = the element's record
+      e.out.push(0x20, ...uleb(t.v), 0x21, ...uleb(src)); // src = the element's record
       e.out.push(0x20, ...uleb(src), 0x29, 0x03, 0x00, 0x21, ...uleb(len)); // len = its length slot
       e.out.push(0x42, 0x00, 0x21, ...uleb(i)); // i = 0
       e.out.push(0x02, 0x40, 0x03, 0x40); // block { loop {
@@ -1972,10 +2041,10 @@ function buildSeqSplice(
   e.out.push(0x20, ...uleb(ptr), 0x20, ...uleb(count), 0x37, 0x03, 0x00); // store the length
   // heap = ptr + 8 * (1 + count)
   e.out.push(
-    0x20, ...uleb(ptr), 0x20, ...uleb(count), 0x42, 0x01, 0x7c, 0x42, 0x08, 0x7e, 0xa7, 0x6a,
+    0x20, ...uleb(ptr), 0x20, ...uleb(count), 0x42, 0x01, 0x7c, 0x42, 0x08, 0x7e, 0x7c,
     0x24, 0x00, // global.set $heap
   );
-  e.out.push(0x20, ...uleb(ptr), 0xad); // the address, as i64
+  e.out.push(0x20, ...uleb(ptr)); // the address (already i64)
   e.out.push(0x20, ...uleb(count), 0x42, 0x00, 0x55); // present = count > 0
 }
 
@@ -1986,11 +2055,11 @@ function buildSeqSplice(
  *  The record's address is the pair's value; the pair
  *  is always present. */
 function buildStruct(e: FnEmit, temps: readonly { v: number; f: number }[]): void {
-  const ptr = allocLocal(e, "i32");
+  const ptr = allocLocal(e, "i64");
   e.out.push(0x23, 0x00, 0x21, ...uleb(ptr)); // global.get $heap
   const storeAt = (slot: number, valueBytes: number[]): void => {
     e.out.push(0x20, ...uleb(ptr));
-    if (slot > 0) e.out.push(0x41, ...sleb(BigInt(slot * 8)), 0x6a);
+    if (slot > 0) e.out.push(0x42, ...sleb(BigInt(slot * 8)), 0x7c);
     e.out.push(...valueBytes, 0x37, 0x03, 0x00); // i64.store
   };
   storeAt(0, [0x42, ...sleb(BigInt(temps.length))]); // slot 0 = the field count
@@ -1999,10 +2068,10 @@ function buildStruct(e: FnEmit, temps: readonly { v: number; f: number }[]): voi
     storeAt(2 + 2 * i, [0x20, ...uleb(t.f), 0xad]); // the flag, as an i64 word
   });
   e.out.push(
-    0x20, ...uleb(ptr), 0x41, ...sleb(BigInt(8 * (1 + 2 * temps.length))), 0x6a,
+    0x20, ...uleb(ptr), 0x42, ...sleb(BigInt(8 * (1 + 2 * temps.length))), 0x7c,
     0x24, 0x00, // heap = ptr + 8 * (1 + 2n)
   );
-  e.out.push(0x20, ...uleb(ptr), 0xad, 0x41, 0x01); // (address, present)
+  e.out.push(0x20, ...uleb(ptr), 0x41, 0x01); // (address, present)
 }
 
 /** Copy a run of a sequence record's elements into a
@@ -2011,7 +2080,7 @@ function buildStruct(e: FnEmit, temps: readonly { v: number; f: number }[]): voi
  *  the pattern's rest are this copy. Leaves the pair
  *  (address, present) — an empty run is `!_`. */
 function emitSeqCopy(e: FnEmit, srcPtr: number, start: number, step: number, count: number): void {
-  const ptr = allocLocal(e, "i32");
+  const ptr = allocLocal(e, "i64");
   const i = allocLocal(e, "i64");
   e.out.push(0x23, 0x00, 0x21, ...uleb(ptr)); // global.get $heap -> ptr
   e.out.push(0x42, 0x00, 0x21, ...uleb(i)); // i = 0
@@ -2031,10 +2100,10 @@ function emitSeqCopy(e: FnEmit, srcPtr: number, start: number, step: number, cou
   e.out.push(0x0b, 0x0b); // end loop, end block
   e.out.push(0x20, ...uleb(ptr), 0x20, ...uleb(count), 0x37, 0x03, 0x00); // store the length
   e.out.push(
-    0x20, ...uleb(ptr), 0x20, ...uleb(count), 0x42, 0x01, 0x7c, 0x42, 0x08, 0x7e, 0xa7, 0x6a,
+    0x20, ...uleb(ptr), 0x20, ...uleb(count), 0x42, 0x01, 0x7c, 0x42, 0x08, 0x7e, 0x7c,
     0x24, 0x00, // global.set $heap
   );
-  e.out.push(0x20, ...uleb(ptr), 0xad);
+  e.out.push(0x20, ...uleb(ptr));
   e.out.push(0x20, ...uleb(count), 0x42, 0x00, 0x55); // present = count > 0
 }
 
@@ -2255,7 +2324,21 @@ function emit(e: FnEmit, tree: Tree, tail = false): void {
         emit(e, tree.core);
         spill(e, a);
         const r = freshTemp(e);
-        e.out.push(0x42, 0x00, 0x20, ...uleb(a.v), 0x7d, 0x21, ...uleb(r.v)); // 0 - a
+        if (!("reason" in cc) && cc.kind === "int") {
+          // A pure number's negation rides the FPU
+          // with the rest of its arithmetic: convert,
+          // f64.neg, saturate back.
+          e.out.push(
+            0x20, ...uleb(a.v), 0xb9, // f64.convert_i64_s
+            0x9a, // f64.neg
+            0xfc, 0x06, // i64.trunc_sat_f64_s
+            0x21, ...uleb(r.v),
+          );
+        } else {
+          // A char's negation is a word operation:
+          // 0 - a on the integer unit.
+          e.out.push(0x42, 0x00, 0x20, ...uleb(a.v), 0x7d, 0x21, ...uleb(r.v)); // 0 - a
+        }
         e.out.push(0x20, ...uleb(a.f), 0x21, ...uleb(r.f));
         load(e, r);
         return;
@@ -2515,8 +2598,8 @@ function emitStructGet(
   fields: readonly { readonly name: string; readonly kind: CheckOk }[],
   t: { v: number; f: number },
 ): void {
-  const ptr = allocLocal(e, "i32");
-  e.out.push(0x20, ...uleb(t.v), 0xa7, 0x21, ...uleb(ptr)); // the record pointer
+  const ptr = allocLocal(e, "i64");
+  e.out.push(0x20, ...uleb(t.v), 0x21, ...uleb(ptr)); // the record pointer
   const fieldPair = (i: number): { v: number; f: number } => {
     const ft = freshTemp(e);
     loadSlot(e, ptr, 1 + 2 * i);
@@ -2617,8 +2700,8 @@ function emitGet(e: FnEmit, tree: Extract<Tree, { type: "infix" }>): void {
     else e.out.push(0x42, 0x00, 0x41, 0x00);
     return;
   }
-  const ptr = allocLocal(e, "i32");
-  e.out.push(0x20, ...uleb(t.v), 0xa7, 0x21, ...uleb(ptr)); // the record pointer
+  const ptr = allocLocal(e, "i64");
+  e.out.push(0x20, ...uleb(t.v), 0x21, ...uleb(ptr)); // the record pointer
   const len = allocLocal(e, "i64");
   loadSlot(e, ptr, 0);
   e.out.push(0x21, ...uleb(len));
@@ -2729,8 +2812,8 @@ function emitFold(e: FnEmit, fold: Extract<Tree, { type: "pointfree" }>, argTree
   const r = freshTemp(e);
   voidPair(e, r);
   e.out.push(0x20, ...uleb(arg.f), 0x04, 0x40); // if the sequence is present
-  const ptr = allocLocal(e, "i32");
-  e.out.push(0x20, ...uleb(arg.v), 0xa7, 0x21, ...uleb(ptr));
+  const ptr = allocLocal(e, "i64");
+  e.out.push(0x20, ...uleb(arg.v), 0x21, ...uleb(ptr));
   const len = allocLocal(e, "i64");
   loadSlot(e, ptr, 0);
   e.out.push(0x21, ...uleb(len));
@@ -2746,10 +2829,29 @@ function emitFold(e: FnEmit, fold: Extract<Tree, { type: "pointfree" }>, argTree
   const el = allocLocal(e, "i64");
   pushSlotAddr(e, ptr, [0x20, ...uleb(i)]);
   e.out.push(0x29, 0x03, 0x00, 0x21, ...uleb(el));
+  // A fold of + or * over pure numbers is the same
+  // arithmetic as the infix spelling, so it rides
+  // the FPU too; over chars it stays on the integer
+  // unit (the elements are words there).
+  const foldCheck = checkExpr(argTree, env) as CheckOk;
+  const foldElem = foldCheck.kind === "seq" ? foldCheck.elem?.kind : undefined;
+  const foldPure = foldElem !== "char" && foldElem !== "addr";
   if (op === "+") {
-    e.out.push(0x20, ...uleb(acc), 0x20, ...uleb(el), 0x7c, 0x21, ...uleb(acc));
+    if (foldPure) {
+      e.out.push(
+        0x20, ...uleb(acc), 0xb9, 0x20, ...uleb(el), 0xb9, 0xa0, 0xfc, 0x06, 0x21, ...uleb(acc),
+      ); // acc = saturate((f64) acc + (f64) el)
+    } else {
+      e.out.push(0x20, ...uleb(acc), 0x20, ...uleb(el), 0x7c, 0x21, ...uleb(acc));
+    }
   } else if (op === "*") {
-    e.out.push(0x20, ...uleb(acc), 0x20, ...uleb(el), 0x7e, 0x21, ...uleb(acc));
+    if (foldPure) {
+      e.out.push(
+        0x20, ...uleb(acc), 0xb9, 0x20, ...uleb(el), 0xb9, 0xa2, 0xfc, 0x06, 0x21, ...uleb(acc),
+      ); // acc = saturate((f64) acc * (f64) el)
+    } else {
+      e.out.push(0x20, ...uleb(acc), 0x20, ...uleb(el), 0x7e, 0x21, ...uleb(acc));
+    }
   } else if (op === "<" || op === "<=") {
     e.out.push(
       0x20, ...uleb(el), 0x20, ...uleb(acc), 0x53, 0x04, 0x40, // if el < acc
@@ -2790,8 +2892,8 @@ function emitFold(e: FnEmit, fold: Extract<Tree, { type: "pointfree" }>, argTree
  *  rest as a sequence of its own, and a nested pattern
  *  reads its element as a sequence in turn. */
 function emitPatternPrologue(e: FnEmit, pattern: readonly PatternElem[], srcAddr: number): void {
-  const ptr = allocLocal(e, "i32");
-  e.out.push(0x20, ...uleb(srcAddr), 0xa7, 0x21, ...uleb(ptr));
+  const ptr = allocLocal(e, "i64");
+  e.out.push(0x20, ...uleb(srcAddr), 0x21, ...uleb(ptr));
   const len = allocLocal(e, "i64");
   loadSlot(e, ptr, 0);
   e.out.push(0x21, ...uleb(len));
@@ -2831,11 +2933,11 @@ function projectPattern(e: FnEmit, elems: readonly PatternElem[], ptr: number, l
     } else {
       // A nested pattern: read the element as a
       // sequence in turn (when it is one).
-      const nptr = allocLocal(e, "i32");
+      const nptr = allocLocal(e, "i64");
       const nlen = allocLocal(e, "i64");
       e.out.push(0x42, 0x00, 0x21, ...uleb(nlen));
       e.out.push(0x20, ...uleb(t.f), 0x04, 0x40); // if the element is present
-      e.out.push(0x20, ...uleb(t.v), 0xa7, 0x21, ...uleb(nptr));
+      e.out.push(0x20, ...uleb(t.v), 0x21, ...uleb(nptr));
       loadSlot(e, nptr, 0);
       e.out.push(0x21, ...uleb(nlen), 0x0b); // end if
       projectPattern(e, el.elems as readonly PatternElem[], nptr, nlen);
@@ -2850,15 +2952,21 @@ function emitInfix(e: FnEmit, tree: Extract<Tree, { type: "infix" }>): void {
     emitOutput(e, tree);
     return;
   }
-  {
-    const env = checkEnvOf(e);
-    const lc = checkExpr(left, env);
-    const rc = checkExpr(right, env);
-    if (!("reason" in lc) && !("reason" in rc) && (lc.kind === "addr" || rc.kind === "addr")) {
-      emitAddrInfix(e, tree, lc, rc);
-      return;
-    }
+  const env = checkEnvOf(e);
+  const lc = checkExpr(left, env);
+  const rc = checkExpr(right, env);
+  if (!("reason" in lc) && !("reason" in rc) && (lc.kind === "addr" || rc.kind === "addr")) {
+    emitAddrInfix(e, tree, lc, rc);
+    return;
   }
+  // A pure-number operation: both operands are Ints
+  // (kind "int"). Char operands keep the integer unit
+  // (a char is a word with a representation inside),
+  // as do the bit spellings below.
+  const pure =
+    PURE_ARITH.has(op) &&
+    !("reason" in lc) && !("reason" in rc) &&
+    lc.kind === "int" && rc.kind === "int";
 
   if (op === "&") {
     // The right is read only when the left is a value;
@@ -2959,26 +3067,23 @@ function emitInfix(e: FnEmit, tree: Extract<Tree, { type: "infix" }>): void {
   emit(e, right);
   spill(e, b);
   const r = freshTemp(e);
+  // The operation itself: a pure number's rides the
+  // FPU (2026-12-03 ruling); anything else — a char
+  // operand, a bit spelling — stays on the integer
+  // unit with the i64 opcode.
+  const arithBytes = pure
+    ? pureArithBytes(e, op, a, b)
+    : [0x20, ...uleb(a.v), 0x20, ...uleb(b.v), BINOP.get(op) as number];
   e.out.push(0x20, ...uleb(a.f), 0x04, 0x40); // if a present
   e.out.push(0x20, ...uleb(b.f), 0x04, 0x40); // if b present
   if (op === "/" || op === "%") {
     e.out.push(0x20, ...uleb(b.v), 0x50, 0x04, 0x40); // if b is zero (i64.eqz)
     voidPair(e, r);
     e.out.push(0x05); // else
-    setPair(
-      e,
-      r,
-      [0x20, ...uleb(a.v), 0x20, ...uleb(b.v), BINOP.get(op) as number],
-      [0x41, 0x01],
-    );
+    setPair(e, r, arithBytes, [0x41, 0x01]);
     e.out.push(0x0b); // end
   } else {
-    setPair(
-      e,
-      r,
-      [0x20, ...uleb(a.v), 0x20, ...uleb(b.v), BINOP.get(op) as number],
-      [0x41, 0x01],
-    );
+    setPair(e, r, arithBytes, [0x41, 0x01]);
   }
   e.out.push(0x05); // else: b is !_ — the answer is a
   e.out.push(0x20, ...uleb(a.v), 0x21, ...uleb(r.v), 0x20, ...uleb(a.f), 0x21, ...uleb(r.f));
@@ -3103,33 +3208,33 @@ function emitAddrInfix(
 }
 
 /** Push the i64 word stored in `width` bytes at the
- *  byte address in the i32 local `dst`, little-endian
+ *  byte address in the i64 local `dst`, little-endian
  *  (bytes past the eighth are not read). */
 function loadWordBytes(e: FnEmit, dst: number, width: number): void {
   e.out.push(0x42, 0x00); // the accumulator
   const n = Math.min(width, 8);
   for (let i = 0; i < n; i++) {
     e.out.push(0x20, ...uleb(dst));
-    if (i > 0) e.out.push(0x41, ...sleb(BigInt(i)), 0x6a); // dst + i
-    e.out.push(0x2d, 0x00, 0x00); // i32.load8_u
-    e.out.push(0xad); // i64.extend_i32_u
+    if (i > 0) e.out.push(0x42, ...sleb(BigInt(i)), 0x7c); // dst + i
+    e.out.push(0x2d, 0x00, 0x00); // i32.load8_u (the byte, as an i32 value)
+    e.out.push(0xad); // i64.extend_i32_u (the byte value, widened)
     if (i > 0) e.out.push(0x42, ...sleb(BigInt(i * 8)), 0x86); // << 8i
     e.out.push(0x84); // i64.or
   }
 }
 
 /** Store the i64 word in the local `value` into
- *  `width` bytes at the byte address in the i32 local
+ *  `width` bytes at the byte address in the i64 local
  *  `dst`, little-endian (bytes past the eighth are
  *  zero — the value has no more bits). */
 function emitStoreBytes(e: FnEmit, dst: number, value: number, width: number): void {
   for (let i = 0; i < width; i++) {
     e.out.push(0x20, ...uleb(dst));
-    if (i > 0) e.out.push(0x41, ...sleb(BigInt(i)), 0x6a); // dst + i
+    if (i > 0) e.out.push(0x42, ...sleb(BigInt(i)), 0x7c); // dst + i
     if (i < 8) {
       e.out.push(0x20, ...uleb(value));
       if (i > 0) e.out.push(0x42, ...sleb(BigInt(i * 8)), 0x88); // shr_u 8i
-      e.out.push(0xa7); // i64.wrap_i32
+      e.out.push(0xa7); // i64.wrap_i32 (the byte value, narrowed for the store)
     } else {
       e.out.push(0x41, 0x00);
     }
@@ -3147,8 +3252,8 @@ function emitAddrGet(e: FnEmit, key: StaticKey, width: number, t: { v: number; f
     return;
   }
   if (key.kind === "pos") {
-    const dst = allocLocal(e, "i32");
-    e.out.push(0x20, ...uleb(t.v), 0x42, ...sleb(BigInt(key.at * width)), 0x7c, 0xa7, 0x21, ...uleb(dst));
+    const dst = allocLocal(e, "i64");
+    e.out.push(0x20, ...uleb(t.v), 0x42, ...sleb(BigInt(key.at * width)), 0x7c, 0x21, ...uleb(dst));
     loadWordBytes(e, dst, width);
     e.out.push(0x20, ...uleb(t.f));
     return;
@@ -3170,25 +3275,28 @@ function emitAddrGet(e: FnEmit, key: StaticKey, width: number, t: { v: number; f
     return;
   }
   // A bounded view: the row of the places it walks.
+  // The walk's count and index are i64 locals here, as
+  // everywhere else in the emitter (they feed address
+  // arithmetic directly).
   const count = Math.abs(key.to - key.from) + 1;
   const step = key.to >= key.from ? 1 : -1;
-  const ptr = allocLocal(e, "i32");
-  const len = allocLocal(e, "i32");
-  const idx = allocLocal(e, "i32");
+  const ptr = allocLocal(e, "i64");
+  const len = allocLocal(e, "i64");
+  const idx = allocLocal(e, "i64");
   e.out.push(0x23, 0x00, 0x21, ...uleb(ptr)); // ptr = heap
-  e.out.push(0x20, ...uleb(t.f), 0x41, ...sleb(BigInt(count)), 0x6c, 0x21, ...uleb(len)); // len = flag * count
-  e.out.push(0x41, 0x00, 0x21, ...uleb(idx));
+  e.out.push(0x20, ...uleb(t.f), 0xad, 0x42, ...sleb(BigInt(count)), 0x7e, 0x21, ...uleb(len)); // len = flag * count (the flag widened to i64)
+  e.out.push(0x42, 0x00, 0x21, ...uleb(idx));
   e.out.push(0x02, 0x40, 0x03, 0x40); // block { loop {
-  e.out.push(0x20, ...uleb(idx), 0x20, ...uleb(len), 0x4f, 0x0d, 0x01); // if idx >=u len, leave
-  e.out.push(0x20, ...uleb(ptr), 0x41, 0x08, 0x20, ...uleb(idx), 0x41, 0x08, 0x6c, 0x6a, 0x6a); // the slot's address
-  e.out.push(0x20, ...uleb(t.v), 0x42, ...sleb(BigInt(key.from)), 0x20, ...uleb(idx), 0xad, 0x42, ...sleb(BigInt(step)), 0x7e, 0x7c, 0x42, ...sleb(BigInt(width)), 0x7e, 0x7c); // the place there
+  e.out.push(0x20, ...uleb(idx), 0x20, ...uleb(len), 0x5a, 0x0d, 0x01); // if idx >=u len, leave
+  e.out.push(0x20, ...uleb(ptr), 0x42, 0x08, 0x20, ...uleb(idx), 0x42, 0x08, 0x7e, 0x7c, 0x7c); // the slot's address
+  e.out.push(0x20, ...uleb(t.v), 0x42, ...sleb(BigInt(key.from)), 0x20, ...uleb(idx), 0x42, ...sleb(BigInt(step)), 0x7e, 0x7c, 0x42, ...sleb(BigInt(width)), 0x7e, 0x7c); // the place there
   e.out.push(0x37, 0x03, 0x00); // i64.store
-  e.out.push(0x20, ...uleb(idx), 0x41, 0x01, 0x6a, 0x21, ...uleb(idx)); // idx += 1
+  e.out.push(0x20, ...uleb(idx), 0x42, 0x01, 0x7c, 0x21, ...uleb(idx)); // idx += 1
   e.out.push(0x0c, 0x00, 0x0b, 0x0b); // again; end loop; end block
-  e.out.push(0x20, ...uleb(ptr), 0x20, ...uleb(len), 0xad, 0x37, 0x03, 0x00); // store the length
-  e.out.push(0x20, ...uleb(ptr), 0x20, ...uleb(len), 0x41, 0x01, 0x6a, 0x41, 0x08, 0x6c, 0x6a, 0x24, 0x00); // heap = ptr + 8 * (1 + len)
-  e.out.push(0x20, ...uleb(ptr), 0xad); // the record's address
-  e.out.push(0x20, ...uleb(len), 0x45, 0x45); // present = len != 0
+  e.out.push(0x20, ...uleb(ptr), 0x20, ...uleb(len), 0x37, 0x03, 0x00); // store the length
+  e.out.push(0x20, ...uleb(ptr), 0x20, ...uleb(len), 0x42, 0x01, 0x7c, 0x42, 0x08, 0x7e, 0x7c, 0x24, 0x00); // heap = ptr + 8 * (1 + len)
+  e.out.push(0x20, ...uleb(ptr)); // the record's address
+  e.out.push(0x20, ...uleb(len), 0x50, 0x45); // present = len != 0 (i64.eqz, then i32.eqz on its flag)
 }
 
 /** A `#` write: when the place and the value both
@@ -3213,23 +3321,23 @@ function emitOutput(e: FnEmit, tree: Extract<Tree, { type: "infix" }>): void {
   spill(e, v);
   const r = freshTemp(e);
   e.out.push(0x20, ...uleb(p.f), 0x20, ...uleb(v.f), 0x71, 0x04, 0x40); // if the write happens
-  const dst = allocLocal(e, "i32");
-  e.out.push(0x20, ...uleb(p.v), 0xa7, 0x21, ...uleb(dst)); // the destination byte address
+  const dst = allocLocal(e, "i64");
+  e.out.push(0x20, ...uleb(p.v), 0x21, ...uleb(dst)); // the destination byte address
   if (rc.kind === "seq") {
-    const ptr = allocLocal(e, "i32");
-    const len = allocLocal(e, "i32");
-    const idx = allocLocal(e, "i32");
+    const ptr = allocLocal(e, "i64");
+    const len = allocLocal(e, "i64");
+    const idx = allocLocal(e, "i64");
     const elem = allocLocal(e, "i64");
-    const edst = allocLocal(e, "i32");
-    e.out.push(0x20, ...uleb(v.v), 0xa7, 0x21, ...uleb(ptr));
-    e.out.push(0x20, ...uleb(ptr), 0x29, 0x03, 0x00, 0xa7, 0x21, ...uleb(len)); // the row's length
-    e.out.push(0x41, 0x00, 0x21, ...uleb(idx));
+    const edst = allocLocal(e, "i64");
+    e.out.push(0x20, ...uleb(v.v), 0x21, ...uleb(ptr));
+    e.out.push(0x20, ...uleb(ptr), 0x29, 0x03, 0x00, 0x21, ...uleb(len)); // the row's length
+    e.out.push(0x42, 0x00, 0x21, ...uleb(idx));
     e.out.push(0x02, 0x40, 0x03, 0x40); // block { loop {
-    e.out.push(0x20, ...uleb(idx), 0x20, ...uleb(len), 0x4f, 0x0d, 0x01); // if idx >=u len, leave
-    e.out.push(0x20, ...uleb(ptr), 0x41, 0x08, 0x20, ...uleb(idx), 0x41, 0x08, 0x6c, 0x6a, 0x6a, 0x29, 0x03, 0x00, 0x21, ...uleb(elem)); // the element
-    e.out.push(0x20, ...uleb(dst), 0x20, ...uleb(idx), 0x41, ...sleb(BigInt(width)), 0x6c, 0x6a, 0x21, ...uleb(edst)); // its destination
+    e.out.push(0x20, ...uleb(idx), 0x20, ...uleb(len), 0x5a, 0x0d, 0x01); // if idx >=u len, leave
+    e.out.push(0x20, ...uleb(ptr), 0x42, 0x08, 0x20, ...uleb(idx), 0x42, 0x08, 0x7e, 0x7c, 0x7c, 0x29, 0x03, 0x00, 0x21, ...uleb(elem)); // the element
+    e.out.push(0x20, ...uleb(dst), 0x20, ...uleb(idx), 0x42, ...sleb(BigInt(width)), 0x7e, 0x7c, 0x21, ...uleb(edst)); // its destination
     emitStoreBytes(e, edst, elem, width);
-    e.out.push(0x20, ...uleb(idx), 0x41, 0x01, 0x6a, 0x21, ...uleb(idx)); // idx += 1
+    e.out.push(0x20, ...uleb(idx), 0x42, 0x01, 0x7c, 0x21, ...uleb(idx)); // idx += 1
     e.out.push(0x0c, 0x00, 0x0b, 0x0b); // again; end loop; end block
   } else {
     emitStoreBytes(e, dst, v.v, width);
@@ -4292,7 +4400,7 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
     vec([...fnNames.map(typeIdxOf), ...fnNames.map(typeIdxOf)]),
   );
   const table = section(4, vec([[0x70, 0x00, ...uleb(fnNames.length)]])); // funcref table
-  const memory = section(5, vec([[0x00, ...uleb(memTop / 65536)]])); // statics, cells, heap, delay stack, scratch
+  const memory = section(5, vec([[0x04, ...uleb(memTop / 65536)]])); // memory64 (i64 addresses), min pages only: statics, cells, heap, delay stack, scratch
   // The static function objects fill the bottom of
   // memory: one record per function and addressed
   // flag, 32 bytes each, written once by the data
@@ -4304,8 +4412,8 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
   const globals = section(
     6,
     vec([
-      [0x7f, 0x01, 0x41, ...sleb(BigInt(heapStart)), 0x0b], // $heap: mutable i32 (starts above the input and shared-value cells)
-      [0x7f, 0x01, 0x41, ...sleb(BigInt(scratch)), 0x0b], // $dsp: mutable i32, the delay stack pointer (starts under the scratch)
+      [0x7e, 0x01, 0x42, ...sleb(BigInt(heapStart)), 0x0b], // $heap: mutable i64 address (starts above the input and shared-value cells)
+      [0x7e, 0x01, 0x42, ...sleb(BigInt(scratch)), 0x0b], // $dsp: mutable i64 address, the delay stack pointer (starts under the scratch)
       [0x7f, 0x01, 0x41, 0x00, 0x0b], // $depth: mutable i32, the call depth
       [0x7f, 0x01, 0x41, 0x00, 0x0b], // $memoDirty: mutable i32, a shared value was stored from inside the current call
     ]),
@@ -4324,7 +4432,7 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
       }
     }
   }
-  const data = section(11, vec([[0x00, 0x41, 0x00, 0x0b, ...uleb(staticData.length), ...staticData]]));
+  const data = section(11, vec([[0x00, 0x42, 0x00, 0x0b, ...uleb(staticData.length), ...staticData]])); // offset expr: i64.const 0 (memory64)
   const exportsSection = section(
     7,
     vec([
@@ -4346,7 +4454,7 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
       // itself, or a sequence record's address.
       // The name is always present. The raw twin is
       // the same leaf.
-      const body = [0x00, 0x41, ...sleb(BigInt(inputCell)), 0x29, 0x03, 0x00, 0x41, 0x01, 0x0b];
+      const body = [0x00, 0x42, ...sleb(BigInt(inputCell)), 0x29, 0x03, 0x00, 0x41, 0x01, 0x0b];
       const framed = [...uleb(body.length), ...body];
       return { wrapper: framed, raw: framed };
     }
@@ -4429,11 +4537,12 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
     });
     // Local declarations: runs of equal types.
     const frame = (e: FnEmit): number[] => {
+      const typeByte = (t: "i64" | "i32" | "f64"): number => (t === "i64" ? 0x7e : t === "i32" ? 0x7f : 0x7c);
       const groups: number[] = [];
       for (const t of e.locals) {
-        if (groups.length >= 2 && groups[groups.length - 1] === (t === "i64" ? 0x7e : 0x7f)) {
+        if (groups.length >= 2 && groups[groups.length - 1] === typeByte(t)) {
           groups[groups.length - 2] = (groups[groups.length - 2] as number) + 1;
-        } else groups.push(1, t === "i64" ? 0x7e : 0x7f);
+        } else groups.push(1, typeByte(t));
       }
       const body = [...uleb(groups.length / 2), ...groups, ...e.out, 0x0b];
       return [...uleb(body.length), ...body];
@@ -4493,13 +4602,13 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
                   ? { kind: "char" }
                   : { kind: "int" };
     const shaped = fullyShaped(resultShape, shapeEnv);
-    const base = allocLocal(e, "i32");
+    const base = allocLocal(e, "i64");
     const resV = allocLocal(e, "i64");
     const resF = allocLocal(e, "i32");
-    const segLo = allocLocal(e, "i32");
+    const segLo = allocLocal(e, "i64");
     const memoCell = memoCells.get(name);
     if (memoCell !== undefined) {
-      e.out.push(0x41, ...sleb(BigInt(memoCell + 16)), 0x29, 0x03, 0x00, 0x50, 0x04, 0x40); // if the cell's done word is zero
+      e.out.push(0x42, ...sleb(BigInt(memoCell + 16)), 0x29, 0x03, 0x00, 0x50, 0x04, 0x40); // if the cell's done word is zero
     }
     e.out.push(0x23, 0x02, 0x45, 0x04, 0x40, 0x23, 0x01, 0x21, ...uleb(base), 0x0b); // if $depth == 0 { base = $dsp }
     e.out.push(0x23, 0x02, 0x41, 0x01, 0x6a, 0x24, 0x02); // $depth++
@@ -4538,13 +4647,13 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
       // boundary leaves it standing rather than
       // reclaiming ground the stored value may point
       // into.
-      e.out.push(0x41, ...sleb(BigInt(memoCell)), 0x20, ...uleb(resV), 0x37, 0x03, 0x00); // the cell's value = resV
-      e.out.push(0x41, ...sleb(BigInt(memoCell + 8)), 0x20, ...uleb(resF), 0xad, 0x37, 0x03, 0x00); // the cell's present word = resF
-      e.out.push(0x41, ...sleb(BigInt(memoCell + 16)), 0x42, 0x01, 0x37, 0x03, 0x00); // the cell's done word = 1
+      e.out.push(0x42, ...sleb(BigInt(memoCell)), 0x20, ...uleb(resV), 0x37, 0x03, 0x00); // the cell's value = resV
+      e.out.push(0x42, ...sleb(BigInt(memoCell + 8)), 0x20, ...uleb(resF), 0xad, 0x37, 0x03, 0x00); // the cell's present word = resF (extended to an i64 word)
+      e.out.push(0x42, ...sleb(BigInt(memoCell + 16)), 0x42, 0x01, 0x37, 0x03, 0x00); // the cell's done word = 1
       e.out.push(0x23, 0x02, 0x41, 0x00, 0x4a, 0x04, 0x40, 0x41, 0x01, 0x24, 0x03, 0x0b); // if $depth > 0 { $memoDirty = 1 }
       e.out.push(0x05); // else: the value already stands
-      e.out.push(0x41, ...sleb(BigInt(memoCell)), 0x29, 0x03, 0x00, 0x21, ...uleb(resV)); // resV = the cell's value
-      e.out.push(0x41, ...sleb(BigInt(memoCell + 8)), 0x29, 0x03, 0x00, 0xa7, 0x21, ...uleb(resF)); // resF = the cell's present word
+      e.out.push(0x42, ...sleb(BigInt(memoCell)), 0x29, 0x03, 0x00, 0x21, ...uleb(resV)); // resV = the cell's value
+      e.out.push(0x42, ...sleb(BigInt(memoCell + 8)), 0x29, 0x03, 0x00, 0xa7, 0x21, ...uleb(resF)); // resF = the cell's present word (wrapped back to an i32 flag)
       e.out.push(0x0b); // end if the done word is zero
     }
     e.out.push(0x20, ...uleb(resV), 0x20, ...uleb(resF)); // the result pair
