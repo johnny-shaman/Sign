@@ -4304,8 +4304,11 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
   // the line is drawn at an expanded size of 8 nodes.
   // The size is the definition body's tree-node
   // count, expanded through other substituted
-  // definitions (the .st carries types, no sizes;
-  // the tree is the measure there is). Only a
+  // definitions (the .st now carries each
+  // definition's own body size in this same count,
+  // in its size section; the tree count here is
+  // that same measure, taken where the tree is in
+  // hand). Only a
   // scalar kind is substituted — an Int or a Char,
   // whose copy no program can tell from the shared
   // word (a float definition is outside this stage's

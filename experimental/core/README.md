@@ -552,6 +552,17 @@ definition the shown code never brings to a value
 keeps its derived type; nothing is extrapolated
 past the covered uses. See
 `examples/demo-types2.ts`.
+A final section of the `.st` records each
+definition's size: the node count of its own body
+tree, in the same count the compiled stage uses.
+That is the information the substitution-versus-
+sharing decision is made on — a small body is
+cheap to write out again at each reference, a
+large one is better computed once and shared.
+Only the definition's own size stands there; the
+expanded size, through other definitions' bodies,
+is the consumer's own computation from these.
+See `examples/demo-types-size.ts`.
 
 The left of an arrow is measured by the same
 shown code, because a function's left type is the
@@ -881,8 +892,10 @@ first answers within an instance). A small,
 scalar, acyclic shared definition is substituted
 instead: a reference emits its body inline (the
 line is an expanded size of 8 tree nodes — the
-.st carries types, no sizes, so the body tree is
-the measure; see examples/bench-substitution.ts
+.st now carries each definition's own body size
+in that same count (its size section, below), so
+the measure the line stands on is the .st's own;
+see examples/bench-substitution.ts
 for the measurements the line stands on), while
 its own wrapper and cell stand for its export
 and for references in tail position. The

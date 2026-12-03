@@ -278,7 +278,7 @@ test("self-hosting .st: prog7 (a point-free definition) compiles by its .st", ()
   // signature from the .st and folds the call.
   const programText = readFileSync(new URL("../../selfhost/spec/prog7.sn", import.meta.url), "utf8");
   const st = deriveTypes(programText).text;
-  assert.equal(st, ["g : A -> A -> A", "f : Int -> Int", "r : Int"].join("\n"));
+  assert.equal(st, ["g : A -> A -> A", "f : Int -> Int", "r : Int", "`定義の大きさ（本体の木のノード数）`", "g : 4", "f : 3", "r : 3"].join("\n"));
   const emitted = runSignCompiler(programText, undefined, st);
   const inst = new WebAssembly.Instance(new WebAssembly.Module(emitted), {});
   const memory = (inst.exports as { memory: WebAssemblyMemory }).memory;

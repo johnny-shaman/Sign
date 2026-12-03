@@ -118,6 +118,17 @@
  * arrows. A defaulted mouth writes its default's type
  * after a colon, the way the parameter block writes the
  * default itself: `gq : A -> A : Int -> A`.
+ *
+ * The file also carries, in a final section, each
+ * definition's size: the node count of its own body
+ * tree, in the same count the compiled stage uses.
+ * That is the information a consumer decides
+ * substitution against sharing on — a small body is
+ * cheap to write out again at each reference, a large
+ * one is better computed once and shared. Only the
+ * definition's own size is recorded; the expanded
+ * size, through other definitions' bodies, is the
+ * consumer's own computation from these.
  */
 
 import { readProgram, RANGE_FAMILY } from "./syntax.js";
@@ -957,10 +968,78 @@ function infixType(op: string, left: Tree, right: Tree, env: Env, pt: Pointed = 
   return bitType(op, typeOf(left, env, pt), typeOf(right, env, pt));
 }
 
-/** One line of the type file: a definition's name and type. */
+/** One line of the type file: a definition's name and type.
+ *  A definition line also carries its `size` — the node
+ *  count of its own body tree (see bodyTreeSize) — the
+ *  measure the .st's size section records. Inputs and
+ *  addresses have no body here, so they carry none. */
 export interface TypeLine {
   readonly name: string;
   readonly type: Type;
+  readonly size?: number;
+}
+
+/** The size of a definition's body: its tree-node count,
+ *  in exactly the count the compiled stage's substitution
+ *  decision uses (compile.ts's treeSize/bodySize). A leaf
+ *  (literal, name, unit, void) is 1; a bracket or a marked
+ *  term is 1 plus its inside; an infix or an application
+ *  is 1 plus both sides (function and argument); a
+ *  product, construct, composition or point-free form is
+ *  1 plus its parts; a structure is 1 plus its fields'
+ *  values; a lambda is 1 plus its seats' defaults plus
+ *  its body; a block body is 1 plus its rows (a plain row
+ *  its tree, a branch row its condition plus its value).
+ *  This is the definition's OWN size only — the expanded
+ *  size, through other definitions, is not recorded. */
+function treeSize(t: Tree): number {
+  switch (t.type) {
+    case "literal":
+    case "name":
+    case "unit":
+    case "void":
+      return 1;
+    case "bracket":
+      return 1 + treeSize(t.inner);
+    case "marked":
+      return 1 + treeSize(t.core);
+    case "infix":
+      return 1 + treeSize(t.left) + treeSize(t.right);
+    case "apply":
+      return 1 + treeSize(t.fn) + treeSize(t.arg);
+    case "product":
+    case "construct":
+      return 1 + t.items.reduce((n, i) => n + treeSize(i), 0);
+    case "compose":
+      return 1 + t.stages.reduce((n, s) => n + treeSize(s), 0);
+    case "pointfree":
+      return 1 + t.args.reduce((n, a) => n + treeSize(a), 0);
+    case "struct":
+      return 1 + t.fields.reduce((n, f) => n + treeSize(f.value), 0);
+    case "lambda": {
+      let n = 1;
+      const rows = t.seats ?? t.rows;
+      if (rows !== undefined) {
+        for (const r of rows) if (r.type === "name" && r.default !== undefined) n += treeSize(r.default);
+      }
+      return n + bodySize(t.body);
+    }
+  }
+}
+
+function bodySize(b: Tree | BlockBody): number {
+  if (b.type !== "block") return treeSize(b);
+  let n = 1;
+  for (const row of b.rows) {
+    n += row.type === "row" ? treeSize(row.tree) : treeSize(row.cond) + bodySize(row.value);
+  }
+  return n;
+}
+
+/** A definition's recorded size: the node count of its
+ *  body tree. */
+function bodyTreeSize(tree: Tree): number {
+  return treeSize(tree);
 }
 
 /** One use of a name the file does not define. */
@@ -1115,7 +1194,16 @@ export function deriveTypes(source: string, header?: ReadonlyMap<string, HeaderS
   const solved =
     pointed.size === 0 && inputs.length === 0 ? first : solve(entries, base, pointed);
   const derived = defs.map((d) => ({ name: d.name, type: solved.get(d.name) as Type }));
-  const lines = measureLines(source, header, defs, derived, solved, pointed);
+  const measured = measureLines(source, header, defs, derived, solved, pointed);
+  // Each definition's own size, from its read tree, in
+  // first-wins order (a repeated name keeps its first
+  // definition's size, as it keeps its first type).
+  const sizeOf = new Map<string, number>();
+  for (const d of defs) if (!sizeOf.has(d.name)) sizeOf.set(d.name, bodyTreeSize(d.tree));
+  const lines: TypeLine[] = measured.map((l) => {
+    const size = sizeOf.get(l.name);
+    return size === undefined ? l : { ...l, size };
+  });
   const width = Math.max(...[...lines, ...inputs].map((l) => l.name.length), 0);
   const parts = lines.map((l) => `${l.name.padEnd(width)} : ${printType(l.type)}`);
   if (inputs.length > 0) {
@@ -1126,6 +1214,10 @@ export function deriveTypes(source: string, header?: ReadonlyMap<string, HeaderS
     parts.push("`このファイルが触るアドレス（# で書き、@ で取る）`");
     const aw = Math.max(...addresses.map((a) => a.name.length), 0);
     for (const a of addresses) parts.push(`${a.name.padEnd(aw)} : ${printType(a.type)}`);
+  }
+  if (lines.length > 0) {
+    parts.push("`定義の大きさ（本体の木のノード数）`");
+    for (const l of lines) parts.push(`${l.name.padEnd(width)} : ${l.size as number}`);
   }
   return { lines, inputs, addresses, text: parts.join("\n") };
 }
@@ -1610,24 +1702,41 @@ class TypeParser {
 
 /** Read a type file's text back into signatures: the
  *  definitions, then the inputs under their comment
- *  line, then the addresses under theirs. */
-export function parseTypeFile(text: string): { lines: TypeLine[]; inputs: TypeLine[]; addresses: TypeLine[] } {
+ *  line, then the addresses under theirs, then the
+ *  sizes under theirs — a size line is a name and a
+ *  plain count, not a type, and it is returned apart
+ *  (the header a file states does not use it). */
+export function parseTypeFile(text: string): { lines: TypeLine[]; inputs: TypeLine[]; addresses: TypeLine[]; sizes: { name: string; size: number }[] } {
   const lines: TypeLine[] = [];
   const inputs: TypeLine[] = [];
   const addresses: TypeLine[] = [];
+  const sizes: { name: string; size: number }[] = [];
   let section = 0;
   for (const raw of text.split(/\r?\n/u)) {
     const line = raw.trim();
     if (line === "") continue;
-    if (line.startsWith("`")) { section = line.includes("アドレス") ? 2 : 1; continue; }
+    if (line.startsWith("`")) {
+      // The size section is checked first: its header
+      // names no address, so the rule below would
+      // otherwise file it under the inputs.
+      if (line.includes("大きさ")) section = 3;
+      else section = line.includes("アドレス") ? 2 : 1;
+      continue;
+    }
     const m = /^([A-Za-z_][A-Za-z0-9_]*|0x[0-9A-Fa-f]+|[0-9]+x[0-9A-Fa-f]+)\s+:\s+(.*)$/u.exec(line);
     if (m === null) throw new Error(`a type file line does not parse: ${line}`);
+    if (section === 3) {
+      const digits = (m[2] as string).trim();
+      if (!/^[0-9]+$/u.test(digits)) throw new Error(`a type file line does not parse: ${line}`);
+      sizes.push({ name: m[1] as string, size: Number(digits) });
+      continue;
+    }
     const parser = new TypeParser(tokenizeType(m[2] as string));
     const type = parser.parseType();
     if (!parser.atEnd()) throw new Error(`a type file line does not parse: ${line}`);
     (section === 0 ? lines : section === 1 ? inputs : addresses).push({ name: m[1] as string, type });
   }
-  return { lines, inputs, addresses };
+  return { lines, inputs, addresses, sizes };
 }
 
 /** The header a type file states: per name, whether it is

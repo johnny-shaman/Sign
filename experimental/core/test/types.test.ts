@@ -11,7 +11,17 @@ test("type file: the basic signatures", () => {
   const src = ["inc : x ? x + 1", "add : a b ? a + b", "mk : n ? x ? x + n", "fp : [a b] ? a + b"].join("\n");
   assert.equal(
     deriveTypes(src).text,
-    ["inc : A -> A", "add : A -> A -> A", "mk  : A -> A -> A", "fp  : [A A] -> A"].join("\n"),
+    [
+      "inc : A -> A",
+      "add : A -> A -> A",
+      "mk  : A -> A -> A",
+      "fp  : [A A] -> A",
+      "`定義の大きさ（本体の木のノード数）`",
+      "inc : 4",
+      "add : 4",
+      "mk  : 5",
+      "fp  : 4",
+    ].join("\n"),
   );
 });
 
@@ -33,6 +43,13 @@ test("type file: the conversion rules are followed through uses", () => {
       "go    : A -> A",
       "comp  : A -> A",
       "alias : A -> A",
+      "`定義の大きさ（本体の木のノード数）`",
+      "inc   : 4",
+      "add   : 4",
+      "plus1 : 3",
+      "go    : 7",
+      "comp  : 3",
+      "alias : 1",
     ].join("\n"),
   );
 });
@@ -50,7 +67,17 @@ test("type file: structures give their fields' types to gets", () => {
   ].join("\n");
   assert.equal(
     deriveTypes(src).text,
-    ["pt  : [x: Int y: Int]", "gx  : Int", "fs  : [g: A -> A n: Int]", "six : Int"].join("\n"),
+    [
+      "pt  : [x: Int y: Int]",
+      "gx  : Int",
+      "fs  : [g: A -> A n: Int]",
+      "six : Int",
+      "`定義の大きさ（本体の木のノード数）`",
+      "pt  : 3",
+      "gx  : 3",
+      "fs  : 6",
+      "six : 6",
+    ].join("\n"),
   );
 });
 
@@ -79,6 +106,15 @@ test("type file: point-free forms, products, spreads and defaults", () => {
       "prod : (A -> A, A -> A)",
       "sp   : [A ~A] -> [[A ~A] [A ~A]]",
       "gq   : A -> A : Int -> A",
+      "`定義の大きさ（本体の木のノード数）`",
+      "inc  : 4",
+      "mn   : 2",
+      "sel  : 2",
+      "rng  : 3",
+      "addr : 2",
+      "prod : 3",
+      "sp   : 4",
+      "gq   : 5",
     ].join("\n"),
   );
 });
@@ -91,7 +127,15 @@ test("type file: what cannot be followed stays unknown, honestly", () => {
   ].join("\n");
   assert.equal(
     deriveTypes(src).text,
-    ["sum   : A -> A", "twice : A -> A -> [A [A A]]", "use   : A -> A -> ?"].join("\n"),
+    [
+      "sum   : A -> A",
+      "twice : A -> A -> [A [A A]]",
+      "use   : A -> A -> ?",
+      "`定義の大きさ（本体の木のノード数）`",
+      "sum   : 16",
+      "twice : 7",
+      "use   : 5",
+    ].join("\n"),
   );
 });
 
@@ -133,6 +177,23 @@ test("type file: concrete types where an operation determines them", () => {
       "torange : Int -> Range",
       "via     : Int -> Range",
       "inc     : A -> A",
+      "`定義の大きさ（本体の木のノード数）`",
+      "three   : 3",
+      "half    : 3",
+      "c       : 1",
+      "s       : 1",
+      "lst     : 5",
+      "second  : 3",
+      "total   : 4",
+      "least   : 4",
+      "rng     : 3",
+      "term    : 3",
+      "ad      : 1",
+      "ad2     : 3",
+      "quot    : 3",
+      "torange : 4",
+      "via     : 4",
+      "inc     : 4",
     ].join("\n"),
   );
 });
@@ -159,6 +220,15 @@ test("type file: @ takes the pointed function's type where the pointing is visib
       "anon  : A -> A",
       "run   : A -> A",
       "use   : A -> A -> ?",
+      "`定義の大きさ（本体の木のノード数）`",
+      "inc   : 4",
+      "p     : 2",
+      "open  : 2",
+      "q     : 1",
+      "open2 : 2",
+      "anon  : 6",
+      "run   : 6",
+      "use   : 5",
     ].join("\n"),
   );
 });
@@ -190,6 +260,13 @@ test("type file: names the file does not define are inputs, typed by their uses"
       "w    : A",
       "w2   : Int",
       "w3   : A",
+      "`定義の大きさ（本体の木のノード数）`",
+      "inc  : 4",
+      "h    : 3",
+      "r    : 3",
+      "v    : 1",
+      "shad : 4",
+      "op   : 2",
     ].join("\n"),
   );
 });
@@ -202,7 +279,15 @@ test("type file: compositions of anonymous functions", () => {
   ].join("\n");
   assert.equal(
     deriveTypes(src).text,
-    ["c     : A -> A", "chain : A -> Range", "via   : A -> A"].join("\n"),
+    [
+      "c     : A -> A",
+      "chain : A -> Range",
+      "via   : A -> A",
+      "`定義の大きさ（本体の木のノード数）`",
+      "c     : 11",
+      "chain : 11",
+      "via   : 13",
+    ].join("\n"),
   );
 });
 
@@ -224,6 +309,13 @@ test("type file: an address value is its own type, where the spelling gives it",
       "ad   : 0x10",
       "wide : 04x1000",
       "ad2  : Addr",
+      "`定義の大きさ（本体の木のノード数）`",
+      "inc  : 4",
+      "p    : 2",
+      "q    : 1",
+      "ad   : 1",
+      "wide : 1",
+      "ad2  : 3",
     ].join("\n"),
   );
 });
@@ -238,6 +330,9 @@ test("type file: a # write declares an address's type, and @ at the same address
       "v   : Int", // the type the write declared, read back at the same address
       "`このファイルが触るアドレス（# で書き、@ で取る）`",
       "0x10000000 : Int",
+      "`定義の大きさ（本体の木のノード数）`",
+      "out : 3",
+      "v   : 2",
     ].join("\n"),
   );
   // The address section parses back as its own section.
@@ -252,7 +347,13 @@ test("type file: an address only read is an input, carrying the address value it
   const src = ["v : @0x10000004"].join("\n");
   assert.equal(
     deriveTypes(src).text,
-    ["v : 0x10000004", "`このファイルが触るアドレス（# で書き、@ で取る）`", "0x10000004 : 0x10000004"].join("\n"),
+    [
+      "v : 0x10000004",
+      "`このファイルが触るアドレス（# で書き、@ で取る）`",
+      "0x10000004 : 0x10000004",
+      "`定義の大きさ（本体の木のノード数）`",
+      "v : 2",
+    ].join("\n"),
   );
 });
 
@@ -266,6 +367,10 @@ test("type file: the ledger keys on the address value, through a name that holds
       "v    : Int",
       "`このファイルが触るアドレス（# で書き、@ で取る）`",
       "0x10000000 : Int",
+      "`定義の大きさ（本体の木のノード数）`",
+      "port : 1",
+      "out  : 3",
+      "v    : 2",
     ].join("\n"),
   );
 });
@@ -276,12 +381,15 @@ test("type file: measured returns settle only where the shown code agrees", () =
   const disagree = ["id2 : x ? x", "a : id2 1", "b : id2 `s`"].join("\n");
   assert.equal(
     deriveTypes(disagree).text,
-    ["id2 : A -> A", "a   : Int", "b   : Str"].join("\n"),
+    ["id2 : A -> A", "a   : Int", "b   : Str", "`定義の大きさ（本体の木のノード数）`", "id2 : 2", "a   : 3", "b   : 3"].join("\n"),
   );
   // A function the shown code never applies keeps its
   // derived tail — nothing is extrapolated.
   const uncalled = ["inc : x ? x + 1", "r : 5"].join("\n");
-  assert.equal(deriveTypes(uncalled).text, ["inc : A -> A", "r   : Int"].join("\n"));
+  assert.equal(
+    deriveTypes(uncalled).text,
+    ["inc : A -> A", "r   : Int", "`定義の大きさ（本体の木のノード数）`", "inc : 4", "r   : 1"].join("\n"),
+  );
 });
 
 test("type file: the left of an arrow is the passed value's type, measured", () => {
@@ -289,24 +397,27 @@ test("type file: the left of an arrow is the passed value's type, measured", () 
   // derivation left open — and a name argument passes
   // its own measured birth along.
   const lit = ["id : x ? x", "r : id 41"].join("\n");
-  assert.equal(deriveTypes(lit).text, ["id : Int -> Int", "r  : Int"].join("\n"));
+  assert.equal(
+    deriveTypes(lit).text,
+    ["id : Int -> Int", "r  : Int", "`定義の大きさ（本体の木のノード数）`", "id : 2", "r  : 3"].join("\n"),
+  );
   const viaName = ["n : 41", "id : x ? x", "r : id n"].join("\n");
   assert.equal(
     deriveTypes(viaName).text,
-    ["n  : Int", "id : Int -> Int", "r  : Int"].join("\n"),
+    ["n  : Int", "id : Int -> Int", "r  : Int", "`定義の大きさ（本体の木のノード数）`", "n  : 1", "id : 2", "r  : 3"].join("\n"),
   );
   // Calls that pass different births disagree: the seat
   // stays open, like the tail does.
   const disagree = ["f : x ? x", "a : f 1", "b : f `s`"].join("\n");
   assert.equal(
     deriveTypes(disagree).text,
-    ["f : A -> A", "a : Int", "b : Str"].join("\n"),
+    ["f : A -> A", "a : Int", "b : Str", "`定義の大きさ（本体の木のノード数）`", "f : 2", "a : 3", "b : 3"].join("\n"),
   );
   // A defaulted seat settles its seat part the same way.
   const def = ["f :", "\t\tx", "\t\ty : 1", "\t? [x y]", "r : f 5 7"].join("\n");
   assert.equal(
     deriveTypes(def).text,
-    ["f : Int -> Int : Int -> [Int Int]", "r : [Int Int]"].join("\n"),
+    ["f : Int -> Int : Int -> [Int Int]", "r : [Int Int]", "`定義の大きさ（本体の木のノード数）`", "f : 6", "r : 5"].join("\n"),
   );
 });
 
@@ -318,7 +429,7 @@ test("type file: a structure's key names carry its types — the seat takes the 
   const plain = ["pt :", "\tx : 3", "\ty : 4", "f : s ? s ' x", "r : f pt"].join("\n");
   assert.equal(
     deriveTypes(plain).text,
-    ["pt : [x: Int y: Int]", "f  : [x: Int y: Int] -> Int", "r  : Int"].join("\n"),
+    ["pt : [x: Int y: Int]", "f  : [x: Int y: Int] -> Int", "r  : Int", "`定義の大きさ（本体の木のノード数）`", "pt : 3", "f  : 4", "r  : 3"].join("\n"),
   );
   // A bracket pattern opens a structure by key name —
   // the seat still takes the whole passed structure,
@@ -326,7 +437,7 @@ test("type file: a structure's key names carry its types — the seat takes the 
   const opened = ["pt :", "\tx : 3", "\ty : 4", "f : [y x] ? y - x", "r : f pt"].join("\n");
   assert.equal(
     deriveTypes(opened).text,
-    ["pt : [x: Int y: Int]", "f  : [x: Int y: Int] -> Int", "r  : Int"].join("\n"),
+    ["pt : [x: Int y: Int]", "f  : [x: Int y: Int] -> Int", "r  : Int", "`定義の大きさ（本体の木のノード数）`", "pt : 3", "f  : 4", "r  : 3"].join("\n"),
   );
 });
 
@@ -343,7 +454,7 @@ test("type file: a defaulted mouth writes its default's type after a colon", () 
   ].join("\n");
   assert.equal(
     deriveTypes(src).text,
-    ["gs : A -> A : Str -> A", "h  : A -> A : A -> A"].join("\n"),
+    ["gs : A -> A : Str -> A", "h  : A -> A : A -> A", "`定義の大きさ（本体の木のノード数）`", "gs : 3", "h  : 3"].join("\n"),
   );
 });
 
@@ -413,7 +524,10 @@ test("type header: deriveHeader settles with the self-call folded back in", () =
   // The mouths trace from the body; the result is measured
   // from the file's own shown call — `gcd 12 18` answers an
   // Int, so the return tail and the caller's type settle.
-  assert.equal(text, ["gcd : Int -> Int -> Int", "r   : Int"].join("\n"));
+  assert.equal(
+    text,
+    ["gcd : Int -> Int -> Int", "r   : Int", "`定義の大きさ（本体の木のノード数）`", "gcd : 16", "r   : 5"].join("\n"),
+  );
 });
 
 test("type file: the .st name is the source's name, in the same folder", () => {
@@ -433,10 +547,64 @@ test("type file: the .st sits beside its source and reads back as its header", (
   assert.equal(printTree(rows[0]?.tree as never), "(apply (apply add2 3) 4)");
 });
 
+test("type file: each definition's own size rides its line and the size section", () => {
+  // Hand-counted by the tree-node rule: a literal is 1,
+  // `6 * 7` is 1 + 1 + 1, a name reference is 1, and a
+  // lambda is 1 plus its body (`x + 1` is 3).
+  const src = ["one : 42", "three : 6 * 7", "base : 40", "k : base + 2", "f : x ? x + 1"].join("\n");
+  const { lines, text } = deriveTypes(src);
+  assert.deepEqual(
+    lines.map((l) => [l.name, l.size]),
+    [
+      ["one", 1],
+      ["three", 3],
+      ["base", 1],
+      ["k", 3], // base + 2: the chain's own body — base's 1 is not folded in here
+      ["f", 4],
+    ],
+  );
+  assert.ok(text.endsWith(["`定義の大きさ（本体の木のノード数）`", "one   : 1", "three : 3", "base  : 1", "k     : 3", "f     : 4"].join("\n")));
+});
+
+test("type file: the size section parses back, apart from the types", () => {
+  const src = ["port : 0x10000000", "out : port # 65", "v : @port", "h : w 5"].join("\n");
+  const derived = deriveTypes(src);
+  const back = parseTypeFile(derived.text);
+  assert.deepEqual(
+    back.sizes,
+    derived.lines.map((l) => ({ name: l.name, size: l.size as number })),
+  );
+  const sig = (ls: readonly TypeLine[]): string[] => ls.map((l) => `${l.name}|${printType(l.type)}`);
+  assert.deepEqual(sig(back.lines), sig(derived.lines));
+  assert.deepEqual(sig(back.inputs), sig(derived.inputs));
+  assert.deepEqual(sig(back.addresses), sig(derived.addresses));
+});
+
+test("type file: the header a .st states is the same with the size section as without it", () => {
+  const src = ["gcd: a b ? (b = 0) & a | gcd b (a % b)", "r: gcd 12 18"].join("\n");
+  const withSizes = deriveTypes(src).text;
+  const cut = withSizes.indexOf("`定義の大きさ（本体の木のノード数）`");
+  assert.ok(cut > 0);
+  const withoutSizes = withSizes.slice(0, cut - 1); // drop the section and its preceding newline
+  assert.deepEqual([...headerFromTypeFile(withSizes)], [...headerFromTypeFile(withoutSizes)]);
+  assert.deepEqual([...headerFromTypeFile(withSizes)], [...deriveHeader(src).header]);
+});
+
+test("type file: a source with no definitions states no size section", () => {
+  for (const src of ["", "5"]) {
+    const derived = deriveTypes(src);
+    assert.deepEqual(derived.lines, []);
+    assert.ok(!derived.text.includes("大きさ"));
+    const back = parseTypeFile(derived.text);
+    assert.deepEqual(back.sizes, []);
+    assert.deepEqual(back.lines, []);
+  }
+});
+
 test("type file: a mixed header's seats — a bracket seat is one arrow step", () => {
   const src = ["tw : d [~s] ? d + (s ' 0)", "tk : [c ~rest] k ? c + k"].join("\n");
   assert.equal(
     deriveTypes(src).text,
-    ["tw : A -> [A ~A] -> A", "tk : [A ~A] -> A -> A"].join("\n"),
+    ["tw : A -> [A ~A] -> A", "tk : [A ~A] -> A -> A", "`定義の大きさ（本体の木のノード数）`", "tw : 7", "tk : 4"].join("\n"),
   );
 });
