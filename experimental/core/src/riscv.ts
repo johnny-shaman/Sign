@@ -128,10 +128,56 @@
  *    the WASM side (a too-wide arity still compiles
  *    and answers by the shape; a too-narrow one
  *    leaves the self-call unfolded, as with no
- *    header at all). What is not ported yet:
- *    packages, and shared-value memoization (a
- *    definition here is recomputed at each
- *    reference, as before this piece).
+ *    header at all).
+ *
+ * 7. Shared values — value-definition memoization,
+ *    ported from the WASM stage with its eligibility
+ *    rule unchanged: a value definition is computed
+ *    once and shared by every later reference,
+ *    unless it is a function or a closure, an input,
+ *    or `#`-tainted — taint starts at any body that
+ *    writes with `#` and spreads to every definition
+ *    whose body mentions a tainted name outside its
+ *    own binders, so a tainted definition is
+ *    recomputed at each reference and its writes
+ *    happen as often as they did before sharing.
+ *    Each shared definition owns a cell of three
+ *    words — value, present, done — laid above the
+ *    static function objects, in definition order;
+ *    the heap starts above the cells and only grows
+ *    away, and the entry code zeroes the cells
+ *    before anything runs (a run is one boot: the
+ *    entry calls each value definition once, in
+ *    written order, and halts). This stage has no
+ *    wrapper/twin split, and needs none: every
+ *    reference and the entry alike arrive through
+ *    `def:<name>`, so a done test at the function's
+ *    head and a store call at its tail cover every
+ *    path — both served by two small shared
+ *    routines, since the code shares its arena
+ *    with the data and per-definition code is kept
+ *    lean.
+ *
+ *    How much of the WASM stage's machinery the
+ *    port needs is decided by this runtime's shape,
+ *    measured against compile.ts: the heap pointer
+ *    never rewinds, but the delay stack DOES — a
+ *    depth-0 boundary snapshots its result into the
+ *    heap and resets the delay-stack pointer,
+ *    reclaiming its segment. A value first computed
+ *    inside a call can therefore point into the
+ *    segment its caller's boundary is about to
+ *    reclaim (a sequence of delays is the plain
+ *    case), so the port keeps the WASM stage's
+ *    dirty word: one word above the cells, set by
+ *    any store made while the depth is not back to
+ *    zero, and a boundary that finds it set clears
+ *    it and leaves its segment standing instead of
+ *    snapshotting and reclaiming. (The self-hosted
+ *    mini stage needed no such word — its runtime
+ *    never reclaims anything. This one does, at
+ *    exactly one place, so exactly one word of the
+ *    machinery crosses over.)
  *
  * Everything outside the slice is listed in
  * `skipped` with its reason, never guessed at.
@@ -1045,6 +1091,14 @@ function patternNames(elems: readonly unknown[], out: Set<string>): void {
   }
 }
 
+/** The names one seat binds, in order. */
+function seatNames(seat: ParamRow): string[] {
+  if (seat.type === "name") return [seat.name];
+  const names = new Set<string>();
+  patternNames(seat.elems, names);
+  return [...names];
+}
+
 function collectSpreads(elems: readonly PatternElem[], out: Set<string>): void {
   for (const el of elems) {
     const e = el as { type?: string; name?: string; elems?: PatternElem[] };
@@ -1463,6 +1517,12 @@ interface REmit {
    *  defaulted mouths); otherwise the flag is the
    *  constant 1. */
   readonly slots: ReadonlyMap<string, { v: number; f?: number }>;
+  /** The shared-value dirty word's address, when
+   *  the program has any shared definition: a store
+   *  made from inside a call sets it, and the next
+   *  depth-0 boundary leaves its delay-stack
+   *  segment standing instead of reclaiming it. */
+  readonly memoDirty: bigint | undefined;
 }
 
 function checkEnvOf(e: REmit): CheckEnv {
@@ -3287,6 +3347,21 @@ function emitBoundaryEpilogue(
   const done = a.uniq("bndDone");
   a.emit(ld(T1, FP, s.bnd));
   a.beqz(T1, done); // a nested call: nothing to do
+  if (e.memoDirty !== undefined) {
+    // A shared value was stored from inside this
+    // evaluation: it may point into this segment,
+    // so the segment stands — no snapshot, no
+    // reclaim — and the word is cleared for the
+    // next boundary. The WASM stage's $memoDirty
+    // discipline, with this runtime's one word.
+    const clean = a.uniq("bndClean");
+    a.li(T4, e.memoDirty);
+    a.emit(ld(T0, T4, 0));
+    a.beqz(T0, clean);
+    a.emit(sd(ZERO, T4, 0));
+    a.j(done);
+    a.here(clean);
+  }
   if (shaped) {
     const reclaim = a.uniq("bndReclaim");
     a.emit(ld(T0, FP, s.resF));
@@ -3311,6 +3386,51 @@ function emitBoundaryEpilogue(
   a.here(done);
   a.emit(ld(A0, FP, s.resV));
   a.emit(ld(A1, FP, s.resF));
+}
+
+/** The shared hit routine: entered by a jump from
+ *  a shared definition's head — so ra still names
+ *  the definition's caller — with t0 at the cell's
+ *  done word, the word known nonzero. The stored
+ *  pair answers as it stands. One copy serves
+ *  every shared definition: the code shares its
+ *  arena with the data (the cells begin a megabyte
+ *  in), so per-definition code is kept lean. */
+function emitMemoHit(a: Asm): void {
+  a.here("memo_hit");
+  a.emit(ld(A0, T0, -16)); // the value
+  a.emit(ld(A1, T0, -8)); // its present word
+  a.emit(ret());
+}
+
+/** The shared store routine: entered by a call
+ *  from a shared definition's tail, with t0 at the
+ *  cell, the computed pair in (a0, a1) and the
+ *  frame still standing. Stands the pair in the
+ *  cell — the value, its present word, and the
+ *  done word last. The boundary epilogue has
+ *  already balanced the depth, so the depth read
+ *  here is the caller's: a store made from inside
+ *  another evaluation (the depth is not zero)
+ *  marks that evaluation's segment dirty, since
+ *  the stored value may point into it, and its
+ *  boundary will leave the segment standing.
+ *  Clobbers t0, t1, t4; the pair is preserved. */
+function emitMemoStore(a: Asm, dirty: bigint): void {
+  a.here("memo_store");
+  a.emit(sd(A0, T0, 0));
+  a.emit(sd(A1, T0, 8));
+  a.li(T1, 1n);
+  a.emit(sd(T1, T0, 16)); // the done word, last
+  const clean = a.uniq("memoStoreClean");
+  a.li(T4, DEPTH_CELL);
+  a.emit(ld(T0, T4, 0));
+  a.beqz(T0, clean);
+  a.li(T0, dirty);
+  a.li(T1, 1n);
+  a.emit(sd(T1, T0, 0));
+  a.here(clean);
+  a.emit(ret());
 }
 
 /** The shape of a definition's result, for the
@@ -3655,6 +3775,128 @@ export function compileProgramRiscv(
   ];
   const index = new Map(fnNames.map((n, i) => [n, i] as const));
   const treeOf = new Map(entries.map((en) => [en.name, en.tree] as const));
+  // Which value definitions are computed once and
+  // shared by every later reference — the WASM
+  // stage's rule, word for word. A definition whose
+  // computing writes output is recomputed at each
+  // reference instead, so its writes happen as
+  // often as they did before sharing: it is tainted.
+  // Taint starts at any body that writes with `#`
+  // and spreads to every definition whose body
+  // mentions a tainted name outside its own
+  // binders. The walk is syntactic and conservative
+  // — a get's key is walked too, though the slice
+  // only ever emits literal keys — because
+  // under-tainting would drop a write.
+  const memoNames: string[] = [];
+  {
+    const refsOf = new Map<string, { refs: Set<string>; writes: boolean }>();
+    function walkTree(
+      t: Tree,
+      bound: ReadonlySet<string>,
+      acc: { refs: Set<string>; writes: boolean },
+    ): void {
+      switch (t.type) {
+        case "name":
+          if (!bound.has(t.text)) acc.refs.add(t.text);
+          return;
+        case "literal":
+        case "unit":
+        case "void":
+          return;
+        case "bracket":
+          walkTree(t.inner, bound, acc);
+          return;
+        case "lambda": {
+          const inner = new Set(bound);
+          for (const p of t.params) inner.add(p);
+          if (t.pattern !== undefined) patternNames(t.pattern, inner);
+          const rows = t.seats ?? t.rows;
+          if (rows !== undefined) {
+            for (const r of rows) for (const n of seatNames(r)) inner.add(n);
+            for (const r of rows) {
+              if (r.type === "name" && r.default !== undefined) walkTree(r.default, inner, acc);
+            }
+          }
+          walkBody(t.body, inner, acc);
+          return;
+        }
+        case "struct": {
+          const inner = new Set(bound);
+          for (const f of t.fields) inner.add(f.name);
+          for (const f of t.fields) walkTree(f.value, inner, acc);
+          return;
+        }
+        case "infix":
+          if (t.op === "#") acc.writes = true;
+          walkTree(t.left, bound, acc);
+          walkTree(t.right, bound, acc);
+          return;
+        case "product":
+        case "construct":
+          for (const item of t.items) walkTree(item, bound, acc);
+          return;
+        case "compose":
+          for (const s of t.stages) walkTree(s, bound, acc);
+          return;
+        case "apply":
+          walkTree(t.fn, bound, acc);
+          walkTree(t.arg, bound, acc);
+          return;
+        case "pointfree":
+          for (const a of t.args) walkTree(a, bound, acc);
+          return;
+        case "marked":
+          walkTree(t.core, bound, acc);
+          return;
+      }
+    }
+    function walkBody(
+      body: Tree | BlockBody,
+      bound: ReadonlySet<string>,
+      acc: { refs: Set<string>; writes: boolean },
+    ): void {
+      if (body.type === "block") {
+        for (const row of body.rows) {
+          if (row.type === "row") walkTree(row.tree, bound, acc);
+          else {
+            walkTree(row.cond, bound, acc);
+            walkBody(row.value, bound, acc);
+          }
+        }
+        return;
+      }
+      walkTree(body, bound, acc);
+    }
+    for (const en of entries) {
+      if (!infos.has(en.name)) continue;
+      const acc = { refs: new Set<string>(), writes: false };
+      walkTree(en.tree, new Set(), acc);
+      refsOf.set(en.name, acc);
+    }
+    const tainted = new Set<string>();
+    for (const [name, acc] of refsOf) if (acc.writes) tainted.add(name);
+    for (let changed = true; changed; ) {
+      changed = false;
+      for (const [name, acc] of refsOf) {
+        if (tainted.has(name)) continue;
+        for (const r of acc.refs) {
+          if (tainted.has(r)) {
+            tainted.add(name);
+            changed = true;
+            break;
+          }
+        }
+      }
+    }
+    const inputNames = new Set(inputSigs.map(([n]) => n));
+    for (const n of fnNames) {
+      const info = infos.get(n) as DefInfo;
+      if (info.kind === "fn" || info.kind === "closure") continue;
+      if (inputNames.has(n) || tainted.has(n)) continue;
+      memoNames.push(n);
+    }
+  }
   const arities: Record<string, number> = {};
   const closures: string[] = [];
   const sequences: string[] = [];
@@ -3667,18 +3909,38 @@ export function compileProgramRiscv(
     else if (info.kind === "struct") structures.push(d.name);
   }
 
+  // The shared-value cells sit right above the
+  // static function objects, one (value, present,
+  // done) triple of words per shared definition, in
+  // the order the eligibility walk found them, with
+  // the dirty word above the last cell. The heap
+  // starts above them all and only grows away, so
+  // nothing a program allocates can overwrite a
+  // stored value — the WASM stage's safe ground,
+  // at this stage's addresses.
+  const staticBytes = fnNames.length * 64;
+  const memoCells = new Map<string, bigint>(
+    memoNames.map(
+      (name, j) => [name, STATIC_BASE + BigInt(staticBytes + 24 * j)] as const,
+    ),
+  );
+  const memoDirty =
+    memoNames.length === 0
+      ? undefined
+      : STATIC_BASE + BigInt(staticBytes + 24 * memoNames.length);
+  const memoBytes = memoNames.length === 0 ? 0 : 24 * memoNames.length + 8;
+
   const a = new Asm();
   const baseEmit: Omit<REmit, "params" | "slots"> = {
-    a, infos, anon, syn, index, fnNames,
+    a, infos, anon, syn, index, fnNames, memoDirty,
   };
   // Entry: the stack, the cells, the static function
   // objects (one per function and addressed flag,
   // written once here and never overwritten), each
   // compiled value definition in written order with
   // its pair printed, then the finisher.
-  const staticBytes = fnNames.length * 64;
   a.li(SP, STACK_TOP);
-  a.li(T0, HEAP_BASE + BigInt(staticBytes));
+  a.li(T0, HEAP_BASE + BigInt(staticBytes + memoBytes));
   a.li(T1, HEAP_CELL);
   a.emit(sd(T0, T1, 0));
   a.li(T0, SCRATCH);
@@ -3686,6 +3948,18 @@ export function compileProgramRiscv(
   a.emit(sd(T0, T1, 0));
   a.li(T1, DEPTH_CELL);
   a.emit(sd(ZERO, T1, 0));
+  if (memoDirty !== undefined) {
+    // The shared-value cells and the dirty word
+    // start zeroed: every done word reads "not
+    // computed yet", and no store is outstanding.
+    const zeroTop = a.uniq("memoZero");
+    a.li(T0, memoCells.get(memoNames[0] as string) as bigint);
+    a.li(T1, memoDirty + 8n);
+    a.here(zeroTop);
+    a.emit(sd(ZERO, T0, 0));
+    a.emit(addi(T0, T0, 8));
+    a.bltu(T0, T1, zeroTop);
+  }
   fnNames.forEach((name, i) => {
     const info = infos.get(name) as DefInfo;
     const arity = info.kind === "fn" ? info.arity : 0;
@@ -3715,6 +3989,10 @@ export function compileProgramRiscv(
   emitCopyrec(a);
   emitStoreScalar(a);
   emitStoreSeq(a);
+  if (memoDirty !== undefined) {
+    emitMemoHit(a);
+    emitMemoStore(a, memoDirty);
+  }
 
   const epilogue = (frame: number, raOff: number, savedOff: number): void => {
     a.emit(ld(RA, FP, raOff));
@@ -3753,6 +4031,25 @@ export function compileProgramRiscv(
     if (info.kind !== "fn") {
       const e: REmit = { ...baseEmit, params: new Map(), slots: new Map() };
       const slots: BoundarySlots = { bnd: 16, base: 24, resV: 32, resF: 40, segLo: 48 };
+      const memoCell = memoCells.get(name);
+      if (memoCell !== undefined) {
+        // A shared definition: if the done word
+        // stands, the shared hit routine answers
+        // the stored pair as it stands — no frame,
+        // no depth count, no boundary. Every
+        // reference and the entry's own call arrive
+        // here, so this one test is the whole fast
+        // path. (A jump, not a branch, and ra left
+        // untouched: the routine may sit a whole
+        // program away, and it returns straight to
+        // this definition's caller.)
+        const body = a.uniq("memoBody");
+        a.li(T0, memoCell + 16n);
+        a.emit(ld(T1, T0, 0)); // the done word
+        a.beqz(T1, body);
+        a.jal(ZERO, "memo_hit");
+        a.here(body);
+      }
       a.emit(addi(SP, SP, -56));
       a.emit(sd(RA, SP, 0));
       a.emit(sd(FP, SP, 8));
@@ -3761,6 +4058,14 @@ export function compileProgramRiscv(
       emit(e, tree);
       const shape = resultShapeOf(info);
       emitBoundaryEpilogue(e, slots, shape, fullyShaped(shape, checkEnvOf(e)));
+      if (memoCell !== undefined) {
+        // Stand the computed pair in the cell, by
+        // way of the shared store routine. ra is
+        // safe to spend on the call: the frame
+        // teardown below reloads it from its slot.
+        a.li(T0, memoCell);
+        a.jal(RA, "memo_store");
+      }
       epilogue(56, 0, 8);
       continue;
     }

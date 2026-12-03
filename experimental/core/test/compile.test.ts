@@ -215,6 +215,63 @@ test("compiler closures: a dynamic force that undershoots builds the bigger dela
   assert.equal(at % 8n, 0n); // a record address, as the result-as-Int reading gives
 });
 
+test("compiler closures: forcing a $ lift with too few arguments returns the captured function", () => {
+  // $add is an addressed delay (unlike a bare function
+  // value, whose force answers !_): @v 9 adds one
+  // argument behind zero captures, undershoots the
+  // two mouths, and hands back add with 9 captured —
+  // present, as a record address. That answer is a
+  // plain function value, not a delay, so forcing IT
+  // answers !_ on every stage.
+  const src = [
+    "add : m n ? m + n",
+    "v : $add",
+    "b : @v 9",
+    "c : @b 5",
+  ].join("\n");
+  const { exports } = runWasm(src);
+  const [at, present] = (exports["b"] as Exported)();
+  assert.equal(present, 1);
+  assert.equal(at % 8n, 0n); // the captured function's record
+  assert.equal(val((exports["c"] as Exported)()), undefined);
+  // The value stage reads b as the function itself,
+  // with 9 in its bound row.
+  const { values } = evaluateProgram(src);
+  const bVal = values.find((v) => v.text.startsWith("b :"))?.value;
+  assert.equal(bVal?.type, "fn");
+  if (bVal?.type === "fn" && bVal.fn.kind === "lambda") {
+    assert.equal(bVal.fn.bound.length, 1);
+    assert.equal(printValue(bVal.fn.bound[0] as never), "9");
+  }
+});
+
+test("compiler closures: $[add 9] forces with no added arguments, $add 9 is a row", () => {
+  // The capture is written $[add 9]: forcing it with
+  // nothing added hands the captured function back,
+  // and forcing it with the last argument computes.
+  const src = [
+    "add : m n ? m + n",
+    "v : $[add 9]",
+    "b : @v",
+    "d : @v 5",
+  ].join("\n");
+  const { exports } = runWasm(src);
+  const [at, present] = (exports["b"] as Exported)();
+  assert.equal(present, 1);
+  assert.equal(at % 8n, 0n);
+  assert.equal(val((exports["d"] as Exported)()), 14n);
+  // Written without the brackets, $add 9 is a row of
+  // the delay and 9 — not a delay at all — so @ of it
+  // is skipped here and answers !_ in the value stage.
+  const row = compileProgram(["add : m n ? m + n", "v : $add 9", "b : @v"].join("\n"));
+  assert.deepEqual(row.compiled, ["add", "v"]);
+  assert.deepEqual(row.skipped.map((s) => s.name), ["b"]);
+  assert.match(row.skipped[0]?.reason ?? "", /not a delay/);
+  const rowValues = evaluateProgram(["add : m n ? m + n", "v : $add 9", "b : @v"].join("\n")).values;
+  assert.equal(rowValues.find((v) => v.text.startsWith("v :"))?.value?.type, "seq");
+  assert.equal(rowValues.find((v) => v.text.startsWith("b :"))?.value, undefined);
+});
+
 test("compiler closures: a capture that may be !_ is skipped by name", () => {
   // A !_ at a mouth vanishes and shifts the rest, which
   // would change the captured count — the delay cannot

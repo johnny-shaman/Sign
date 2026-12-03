@@ -284,6 +284,55 @@ test("riscv: a true delay forces twice, with the added arguments counted each ti
   assert.deepEqual(lines.slice(1), ["14", "15"]);
 });
 
+test("riscv: forcing a $ lift with too few arguments returns the captured function", { skip: qemuSkip }, () => {
+  // $add is an addressed delay (unlike a bare function
+  // value, whose force answers !_): @v 9 undershoots
+  // the two mouths and hands back add with 9 captured,
+  // as a record address. That answer is a plain
+  // function value, not a delay, so @b 5 answers !_ —
+  // the same reading as the WASM and value stages.
+  const src = [
+    "add: x y? x + y",
+    "v: $add",
+    "b: @v 9",
+    "c: @b 5",
+  ].join("\n");
+  const { compiled, closures } = compileProgramRiscv(src);
+  assert.deepEqual(compiled, ["add", "v", "b", "c"]);
+  assert.deepEqual(closures, ["v", "b"]);
+  const lines = runQemu(src);
+  assert.match(lines[0] as string, /^[0-9]+$/); // v, the $ lift
+  assert.match(lines[1] as string, /^[0-9]+$/); // b, the captured function
+  assert.equal(lines[2], "!_"); // c
+});
+
+test("riscv: $[add 9] forces with no added arguments, $add 9 is a row", { skip: qemuSkip }, () => {
+  // The capture is written $[add 9]: forcing it with
+  // nothing added hands the captured function back
+  // (a record address), and with the last argument
+  // it computes.
+  const src = [
+    "add: x y? x + y",
+    "v: $[add 9]",
+    "b: @v",
+    "d: @v 5",
+  ].join("\n");
+  const { compiled, closures } = compileProgramRiscv(src);
+  assert.deepEqual(compiled, ["add", "v", "b", "d"]);
+  assert.deepEqual(closures, ["v", "b"]);
+  const lines = runQemu(src);
+  assert.match(lines[0] as string, /^[0-9]+$/); // v, the delay record
+  assert.match(lines[1] as string, /^[0-9]+$/); // b, the captured function
+  assert.equal(lines[2], "14"); // d
+  // Written without the brackets, $add 9 is a row of
+  // the delay and 9 — not a delay — so @ of it skips,
+  // with the WASM stage's reason.
+  const row = compileProgramRiscv(["add: x y? x + y", "v: $add 9", "b: @v"].join("\n"));
+  assert.deepEqual(row.compiled, ["add", "v"]);
+  assert.deepEqual(row.skipped.map((s) => s.name), ["b"]);
+  assert.match(row.skipped[0]?.reason ?? "", /not a delay/);
+});
+
 test("riscv: branches — comparisons, chains, logic, and recursion that stops", { skip: qemuSkip }, () => {
   const src = [
     "abs : x ? (x < 0 & (0 - x)) | x",
@@ -524,6 +573,125 @@ test("riscv: delay-stack bookkeeping holds across many evaluations", { skip: qem
   assert.equal(lines[0], "1");
   assert.equal(lines[999], "1000");
   assert.equal(lines[1999], "2000");
+});
+
+test("riscv shared values: a definition is computed once, however many references stand on it", { skip: qemuSkip }, () => {
+  // Each definition doubles the one before: read
+  // naively, a30's value costs 2^30 evaluations.
+  // Shared, it costs thirty-one — the value stage's
+  // reading, where a definition is evaluated where
+  // it stands and the object is then simply there.
+  // (Unshared, this run would not finish inside
+  // the harness's timeout at all.)
+  const lines = ["a0 : 1"];
+  for (let i = 1; i <= 30; i++) lines.push(`a${i} : a${i - 1} + a${i - 1}`);
+  const src = lines.join("\n");
+  const { compiled, skipped } = compileProgramRiscv(src);
+  assert.deepEqual(skipped, []);
+  assert.equal(compiled.length, 31);
+  const out = runQemu(src);
+  assert.equal(out.length, 31);
+  assert.equal(out[0], "1");
+  assert.equal(out[17], "131072");
+  assert.equal(out[30], "1073741824");
+});
+
+test("riscv shared values: a value first computed inside a call stands for later references", { skip: qemuSkip }, () => {
+  // r is written before v, so the entry meets r
+  // first: r's evaluation computes v from inside
+  // use's body — nested, not at a boundary — and
+  // the stored record must still read back whole
+  // afterwards, for every definition standing on
+  // it.
+  const src = [
+    "use : x ? (v ' 0) + x",
+    "r : use 5",
+    "v : [10 20 30]",
+    "pick : v ' 1",
+    "sum : (v ' 0) + (v ' 2)",
+  ].join("\n");
+  const lines = runQemu(src);
+  assert.equal(lines[0], "15"); // r
+  assert.match(lines[1] as string, /^[0-9]+$/); // v: its record's address
+  assert.equal(lines[2], "20"); // pick
+  assert.equal(lines[3], "40"); // sum
+});
+
+test("riscv shared values: a row of delays first computed inside a call stands — later evaluations do not overwrite it", { skip: qemuSkip }, () => {
+  // row's elements are delay records, built on the
+  // delay stack of whichever evaluation computes
+  // row first — here, first's. row's store is made
+  // at depth, so it marks first's segment dirty
+  // and the segment stands; the churn evaluations
+  // then build their own records elsewhere, and
+  // row reads back whole. (Measured against a
+  // build with the dirty word disabled: there the
+  // segment is reclaimed, churn 200's record lands
+  // where row's first record stood, and `again`
+  // answers 237 instead of 42.)
+  const src = [
+    "add : x y ? x + y",
+    "use : h ? @h 1",
+    "churn : x ? use $[add x]",
+    "go : h ? @h 37",
+    "first : go (row ' 0)",
+    "row : [$[add 5] $[add 5]]",
+    "k1 : churn 100",
+    "k2 : churn 200",
+    "again : go (row ' 0)",
+    "last : go (row ' 1)",
+  ].join("\n");
+  const lines = runQemu(src);
+  assert.equal(lines[0], "42"); // first
+  assert.match(lines[1] as string, /^[0-9]+$/); // row: its record's address
+  assert.deepEqual(lines.slice(2), ["101", "201", "42", "42"]);
+});
+
+test("riscv shared values: a definition that writes is recomputed at each reference — its writes all happen", { skip: qemuSkip }, () => {
+  // w bumps the word at cell on every evaluation.
+  // Were w shared, the bump would happen once (at
+  // its own line) and r would read 1; recomputed
+  // at each reference — its own line, then a's and
+  // b's evaluations — it happens three times. a
+  // and b are tainted through w, so they are
+  // recomputed too, exactly as on the WASM stage.
+  const src = [
+    "cell : 0x80010000",
+    "w : cell # ((cell ' 0) + 1)",
+    "a : w",
+    "b : w",
+    "r : cell ' 0",
+  ].join("\n");
+  const { compiled, skipped } = compileProgramRiscv(src);
+  assert.deepEqual(skipped, []);
+  assert.deepEqual(compiled, ["cell", "w", "a", "b", "r"]);
+  assert.deepEqual(runQemu(src), [
+    "2147549184", "2147549184", "2147549184", "2147549184", "3",
+  ]);
+});
+
+test("riscv shared values: a definition standing on an input is shared; the input itself is not a definition", { skip: qemuSkip }, () => {
+  // n stands on the input k and is shared — m,
+  // standing on n twice over, reads the one
+  // computed value. k itself is no definition: it
+  // has a cell, not a shared-value slot, it is not
+  // among the compiled definitions, and another
+  // boot with another k placed answers afresh.
+  const src = ["n : k + 1", "m : n + n", "f : x ? k + x"].join("\n");
+  const header = headerFromTypeFile(
+    ["f : A -> A", "m : A", "n : A", "`入力`", "k : Int"].join("\n"),
+  );
+  const { compiled, inputs, skipped } = compileProgramRiscv(src, header);
+  assert.deepEqual(skipped, []);
+  assert.deepEqual(compiled, ["n", "m", "f"]);
+  assert.deepEqual(
+    inputs.map((i) => [i.name, i.kind]),
+    [["k", "int"]],
+  );
+  const placed = runQemuInputs(src, header, (elf, r) => putWord(elf, cellOf(r, "k"), 21n));
+  assert.deepEqual(placed, ["22", "44"]);
+  const replaced = runQemuInputs(src, header, (elf, r) => putWord(elf, cellOf(r, "k"), 1n));
+  assert.deepEqual(replaced, ["2", "4"]);
 });
 
 test("riscv: a mixed header's bracket seats wait; the rest of the file runs", { skip: qemuSkip }, () => {

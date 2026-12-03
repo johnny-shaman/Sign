@@ -1277,9 +1277,19 @@ in a host-filled input data area at 0x81000000
 empty record, so an input the host did not place
 reads as 0 / the empty sequence, as on the WASM
 stage). Header-stated signatures for defined
-names, packages and shared-value memoization
-are not read here yet. Demo:
-`examples/demo-riscv-inputs.ts`.
+names and packages are read here now, in the
+WASM stage's own shapes, and shared-value
+memoization stands beside them: a value
+definition is computed once into its cell —
+with the one dirty word the delay stack's
+rewinding needs here, since a value first
+computed inside a call may point into a
+segment its caller's boundary is about to
+reclaim (a `#`-writing definition is never
+shared, and the taint spreads to everything
+standing on it). Demos:
+`examples/demo-riscv-inputs.ts`,
+`examples/demo-riscv-memo.ts`.
 Run it with:
 
 ```sh
