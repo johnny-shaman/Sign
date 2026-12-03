@@ -356,26 +356,6 @@ function runBytesBig(
   return bytes;
 }
 
-/** The known blocker for the two fixpoint tests below
- *  (measured 2026-12-03, when the compiler was split
- *  into modules): the mini codegen emits no value-def
- *  memoization, so a value definition is re-evaluated
- *  at every reference. `pkgTab` — the decoded package
- *  bundle — costs about 0.25 GiB per evaluation at the
- *  module bundle's scale, and the front end references
- *  it once per non-import segment (the `(pkgTab ' 1)`
- *  guard in expandRefs) plus once per package lookup,
- *  so C2 compiling the modular source over its own
- *  bundle needs well over 100 GiB of cumulative
- *  allocation and dies. C1 (the TS compiler, which does
- *  memoize) compiles the same source fine — that is
- *  the C2 the test after next runs programs through.
- *  The fixpoint tests stay skipped until the
- *  memoization question is decided; everything else in
- *  this file runs. */
-const fixpointSkip =
-  "C2 re-evaluates pkgTab per reference (no value-def memoization in the mini codegen): ~0.25 GiB per evaluation x ~1000 segment guards — the modular self-compile over the bundle does not fit; awaiting a decision on the memoization port";
-
 test("self-hosting modular: C2, built by C1 from main.sn and the module bundle, compiles prog1, prog6 and prog7", () => {
   const { module, srcCell, pkgsCell, stCell } = compileTheCompiler();
   // C2: C1 (the TS-compiled modular compiler) compiles
@@ -421,6 +401,27 @@ test("self-hosting modular: C2, built by C1 from main.sn and the module bundle, 
   assert.deepEqual(exports7["r"]?.(), [6n, 1]);
 });
 
+/** The two fixpoint tests below are skipped for a
+ *  measured, environmental reason (2026-12-03): the
+ *  mini codegen's value-def memoization has landed
+ *  (parity with the TS emitter — a value definition's
+ *  snapshot is computed once and shared), so the old
+ *  blocker is gone: `pkgTab` is decoded once per
+ *  instance, and C2's stage 1 over its own modular
+ *  source and bundle completes at a heap high-water
+ *  of about 3.98 GiB (it used to die inside stage 1
+ *  at >100 GiB of cumulative re-evaluation). What
+ *  remains is the never-freeing mini runtime's total
+ *  appetite for the full bytes() self-compile —
+ *  stage 1's ~3.98 GiB plus the code generator's
+ *  ~2 GiB — which exceeds this sandbox's 6 GiB of
+ *  shared memory: the run traps cleanly at 4 and
+ *  5 GiB memory bounds and is host-killed at 8 GiB.
+ *  On a host with more room the tests are expected
+ *  to pass as written; unskip them there. */
+const fixpointSkip =
+  "C2's full self-compile over the bundle needs stage1 (~3.98 GiB) + codegen (~2 GiB) in one never-freeing heap — over this sandbox's 6 GiB shared memory; the pkgTab re-evaluation wall itself is closed by the memoization parity port";
+
 test(
   "self-hosting stage 3: bootstrap fixpoint — the Sign-written compiler compiles itself, byte for byte",
   { skip: fixpointSkip },
@@ -436,7 +437,7 @@ test(
     // convention, the bundle at 16.
     const c3 = runBytesBig(c2Module, 8, mainSource, moduleSources);
     assert.deepEqual(c3, c2, "stage-3 output differs from stage-2 (no fixpoint)");
-  },
+  }
 );
 
 test(
@@ -454,5 +455,5 @@ test(
     const c2Module = new WebAssembly.Module(c2);
     const c3 = runBytesBig(c2Module, 8, mainSource, moduleSources, st);
     assert.deepEqual(c3, c2, "with the .st handed in, stage-3 output differs from stage-2 (no fixpoint)");
-  },
+  }
 );

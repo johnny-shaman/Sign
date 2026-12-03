@@ -1075,8 +1075,8 @@ The monolith `compiler.sn` is split into modules
 under `selfhost/`, with the entry file `main.sn`
 (the entry point is the file, not a function):
 `tools` (41 definitions), `lexer` (34), `parser`
-(116), `front` (194) and `codegen` (232), plus the
-driver glue in `main.sn` itself (11) — 628
+(116), `front` (194) and `codegen` (245), plus the
+driver glue in `main.sn` itself (11) — 641
 definitions in total. Each module declares its
 dependencies with its own `@~` lines; the import
 graph is acyclic (tools ← lexer, parser ← front,
@@ -1091,20 +1091,43 @@ sub-parses); no second expansion path was added.
 Through the TypeScript compiler the modular
 compiler is complete: it compiles itself from
 `main.sn` plus the bundle with nothing skipped,
-and the resulting C2 (720,770 bytes) compiles the
-spec programs correctly. **The C2-side fixpoint is
-open**: the mini code generator has no value-def
-memoization, so in C2 the bundle table `pkgTab` is
-re-decoded at every reference — over a thousand
-evaluations across a self-compile, a hundred
-gigabytes of cumulative allocation. The
-TypeScript emitter has memoized value definitions
-all along; whether to port that parity into the
-mini generator is left as its own decision. The
-two fixpoint tests in `test/selfhost.test.ts` are
-skipped with this reason stated, and unskipping
-them is a one-line change. See
-`examples/demo-selfhost6.ts`.
+and the resulting C2 (739,108 bytes) compiles the
+spec programs correctly.
+
+The mini code generator now memoizes value
+definitions, at parity with the TypeScript emitter
+— and with the definition semantics itself: a
+definition is a snapshot at its definition point,
+and a name must stay substitutable by its content,
+so computing the snapshot once and sharing it
+preserves the meaning; re-evaluating at every
+reference was the deviation. Each arity-0
+definition is emitted as a wrapper at its own
+index plus a raw twin after all the definitions
+(the helpers move behind the twins); the wrapper
+answers from a 16-byte cell — [value, present,
+done], laid out after the input cells — once the
+twin has filled it. The mini runtime never frees,
+so a stored snapshot simply stands and no
+dirty/depth machinery is needed. Functions are not
+inlined; only value definitions are shared (19 of
+them in the compiler itself). With this, `pkgTab`
+is decoded once per instance instead of once per
+reference, and C2's stage 1 over its own modular
+source and bundle completes at a heap high-water
+of about 3.98 GiB — the hundred-gigabyte
+re-evaluation wall is gone. What keeps the
+C2 == C3 byte comparison from running *in this
+sandbox* is only room: the full `bytes()`
+self-compile holds stage 1's ~3.98 GiB and the
+code generator's ~2 GiB in the same never-freeing
+heap, over this machine's 6 GiB of shared memory
+(it traps cleanly at 4 and 5 GiB memory bounds and
+is host-killed at 8 GiB). The two fixpoint tests
+in `test/selfhost.test.ts` stay skipped with that
+reason stated, to be unskipped on a host with
+more room. See `examples/demo-selfhost6.ts` and
+`examples/demo-selfhost7.ts`.
 
 ## Packages — the egg (prefix `#`, postfix `@`)
 

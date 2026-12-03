@@ -836,26 +836,76 @@ seatCount : [~dps] [~pats] ?
 	(pats ' 1) : countC pats
 	(len dps) - 1
 
-genCode2 : [~sig] [~ds] [did [~dps] [~dbd] ~tl] [~pats] nd [~nv] [~inputs] ?
-	genCode2Go sig ds did dps dbd pats nd nv inputs (seatCount dps pats)
+genCode2 : [~sig] [~ds] [did [~dps] [~dbd] ~tl] [~pats] nd [~nv] [~inputs] [~memos] ?
+	genCode2Go sig ds did dps dbd pats nd nv inputs memos (seatCount dps pats)
 
-genCode2Go : [~sig] [~ds] did [~dps] [~dbd] [~pats] nd [~nv] [~inputs] s ?
-	genCode2Body sig ds did dps dbd pats nd nv inputs s (buildNames dps pats)
+genCode2Go : [~sig] [~ds] did [~dps] [~dbd] [~pats] nd [~nv] [~inputs] [~memos] s ?
+	genCode2Body sig ds did dps dbd pats nd nv inputs memos s (buildNames dps pats)
 
-genCode2Body : [~sig] [~ds] did [~dps] [~dbd] [~pats] nd [~nv] [~inputs] s [~names] ?
-	genCode2Full sig ds did dps dbd pats nd nv inputs s names (nmapGo names s 0 0) (s + (2 * (countC names)))
+genCode2Body : [~sig] [~ds] did [~dps] [~dbd] [~pats] nd [~nv] [~inputs] [~memos] s [~names] ?
+	genCode2Full sig ds did dps dbd pats nd nv inputs memos s names (nmapGo names s 0 0) (s + (2 * (countC names)))
 
-genCode2Full : [~sig] [~ds] did [~dps] [~dbd] [~pats] nd [~nv] [~inputs] s [~names] [~nmap] sb ?
-	cat (genLocals s sb ((dnTree dbd) + 2)) (genBodyWithPrologue sig ds dps dbd pats nd s nmap sb nv inputs)
+genCode2Full : [~sig] [~ds] did [~dps] [~dbd] [~pats] nd [~nv] [~inputs] [~memos] s [~names] [~nmap] sb ?
+	genCode2Wrap ds memos did (memoCellOf memos did) (cat (genLocals s sb ((dnTree dbd) + 2)) (genBodyWithPrologue sig ds dps dbd pats nd s nmap sb nv inputs))
+
+`値定義 (口数 0 の定義) は共有セルで包む: 包みが [包みの符号, 生の符号, 0]、対象外は [符号, 0, 0] を返す。生の双子の番号は定義の個数の後ろ (genCode2Full の nd はヘルパの基底なので、ここでは ds から数え直す)`
+`定義は定義の場所でのスナップショット (deep-copy) であり、名前は中身と置換可能でなければならない。一度だけ計算したスナップショットを共有することは、その意味をそのまま保つ (TS 側の発行系がずっとそうしてきた形との parity)。関数をインライン化はしない`
+genCode2Wrap : [~ds] [~memos] did cell [~body] ?
+	cell >= 0 : [(genWrapper cell ((countC ds) + (memoRawOf memos did))), (codeEntry body), 0]
+	[(codeEntry body), 0, 0]
+
+`値定義に共有セルを割り当てる: 戻りは [割当表, 個数, 0]。セルは入力セルの後ろ (8 + 8 * 入力数) から 16 バイトずつ (値 8 + present 4 + done 4)。この段のヒープは 65536 からで、戻すことは無いので、置いたスナップショットはそのまま残る (TS 側の $memoDirty のような汚れ管理は、段が何も解放しないこの規約では要らない)`
+`対象は口数 0 の定義だけ (関数は対象外)。入力は定義ではないので対象にならず、# の出力はこの段の木には現れないので TS 側の taint (出力する定義の除外) はここでは空虚`
+memoAssign : [~ds] [~sig] [~inputs] ?
+	memoAssignGo ds sig inputs (8 + (8 * (countC inputs))) 0 0
+
+memoAssignGo : [~cell] [~sig] [~inputs] addr j [~acc] ?
+	(cell ' 1) : memoAssignStep (headC cell) sig inputs addr j acc cell
+	[(revCons acc), j, 0]
+
+memoAssignStep : [did [~dps] [~dbd] ~tl] [~sig] [~inputs] addr j [~acc] [~cell] ?
+	((sigArity sig did) = 0) & ((addr + 16) <= 65536) : memoAssignGo (tailC cell) sig inputs (addr + 16) (j + 1) [[did, addr, j], acc]
+	memoAssignGo (tailC cell) sig inputs addr j acc
+
+memoCellOf : [~memos] did ?
+	(memos ' 1) : memoCellStep (headC memos) memos did
+	-1
+
+memoCellStep : [md mc mr ~tl] [~memos] did ?
+	md = did : mc
+	memoCellOf (tailC memos) did
+
+memoRawOf : [~memos] did ?
+	(memos ' 1) : memoRawStep (headC memos) memos did
+	-1
+
+memoRawStep : [md mc mr ~tl] [~memos] did ?
+	md = did : mr
+	memoRawOf (tailC memos) did
+
+`共有セルの包み関数: done が立っていればセルの (値, present) をそのまま返し、立っていなければ生の双子を呼んで、組をセルに置いてから返す (番地は i64 のまま: memory64 では i32.load / i32.store も i64 番地を取る)`
+genWrapper : cell rawIdx ?
+	codeEntry (cat [2, 1, 126, 1, 127] (genWrapperBody cell rawIdx))
+
+genWrapperBody : cell rawIdx ?
+	catL [(ic (cell + 12)), [40, 0, 0], [4, 64], (ic cell), (loadB 0), (ic (cell + 8)), [40, 0, 0], (byte 15), (byte 11), (callB rawIdx), (ls 1), (ls 0), (ic cell), (lg 0), (storeB 0), (ic (cell + 8)), (lg 1), [54, 0, 0], (ic (cell + 12)), (ic32 1), [54, 0, 0], (lg 0), (lg 1)]
 
 genBodyWithPrologue : [~sig] [~ds] [~dps] [~dbd] [~pats] nd s [~nmap] sb [~nv] [~inputs] ?
 	s = 0 : genExprT sig inputs nd nmap sb 0 0 nv ds pats dbd
 	cat (genPrologue sig inputs nd nmap sb dps pats) (genExprT sig inputs nd nmap sb 0 0 nv ds pats dbd)
 
 `符号の断片は cons に積んで、最後に対ごとに潰しながらつなぐ (平たい列への cat の蓄積は二乗に膨らむ)`
-genCodesGo : [~sig] [~ds] [~cell] [~pcell] nd [~nv] [~inputs] [~acc] ?
-	(cell ' 1) : genCodesGo sig ds (tailC cell) (patsTail pcell) nd nv inputs [(codeEntry (genCode2 sig ds (headC cell) (patsHead pcell) nd nv inputs)), acc]
-	acc
+genCodesGo : [~sig] [~ds] [~cell] [~pcell] nd [~nv] [~inputs] [~memos] [~ae] [~ar] ?
+	(cell ' 1) : genCodesStep sig ds (tailC cell) (patsTail pcell) nd nv inputs memos ae ar (genCode2 sig ds (headC cell) (patsHead pcell) nd nv inputs memos)
+	[ae, ar, 0]
+
+genCodesStep : [~sig] [~ds] [~cell] [~pcell] nd [~nv] [~inputs] [~memos] [~ae] [~ar] [[~entry] [~raw] ~etl] ?
+	(raw ' 1) : genCodesGo sig ds cell pcell nd nv inputs memos [entry, ae] [raw, ar]
+	genCodesGo sig ds cell pcell nd nv inputs memos [entry, ae] ar
+
+`包みの列 (定義の順) の後ろに生の双子の列 (定義の順) をつなぐ: 関数節の並びと一致させる`
+genCodesJoin : [[~ae] [~ar] ~tl] ?
+	joinT (joinList (revCons ae) (revCons ar))
 
 joinT : [~fc] ?
 	((tailC fc) ' 1) : joinT (joinRound fc)
@@ -906,20 +956,23 @@ genFuncsGo : [~cell] [~sig] [~acc] ?
 	(cell ' 1) : genFuncsGo (tailC cell) sig (cat acc (uleb (sigArity sig ((headC cell) ' 0))))
 	acc
 
-genFuncsContent : [~ds] [~sig] ?
-	cat (uleb ((countC ds) + 5)) (cat ((genFuncsGo ds sig [0]) ' 1~) (cat (uleb ((maxArityGo sig 0) + 1)) (cat (uleb ((maxArityGo sig 0) + 2)) (cat (uleb ((maxArityGo sig 0) + 3)) (cat (uleb ((maxArityGo sig 0) + 4)) (uleb ((maxArityGo sig 0) + 5)))))))
+genFuncsContent : [~ds] [~sig] nv0 ?
+	cat (uleb ((countC ds) + nv0 + 5)) (cat ((genFuncsGo ds sig [0]) ' 1~) (cat ((repB 0 nv0 [0]) ' 1~) (cat (uleb ((maxArityGo sig 0) + 1)) (cat (uleb ((maxArityGo sig 0) + 2)) (cat (uleb ((maxArityGo sig 0) + 3)) (cat (uleb ((maxArityGo sig 0) + 4)) (uleb ((maxArityGo sig 0) + 5))))))))
 
 genGlobalContent : cat [1, 126, 1, 66] (cat (sleb 65536) [11])
 
 genExportsContent : [~ds] [~tab] ?
 	cat (uleb ((countC ds) + 1)) (cat [6, 109, 101, 109, 111, 114, 121, 2, 0] ((genExports tab ds 0 [0]) ' 1~))
 
-genCodesContent : [~ds] [~pats] [~sig] [~nv] [~inputs] ?
-	cat (uleb ((countC ds) + 5)) (cat (joinT (revCons (genCodesGo sig ds ds pats (countC ds) nv inputs 0))) (genHelpers (countC ds)))
+genCodesContent : [~ds] [~pats] [~sig] [~nv] [~inputs] [~memos] nv0 ?
+	cat (uleb ((countC ds) + nv0 + 5)) (cat (genCodesJoin (genCodesGo sig ds ds pats ((countC ds) + nv0) nv inputs memos 0 0)) (genHelpers ((countC ds) + nv0)))
 
 #genModule2 : [~defs] [~pats] [~sig] [~tab] ?
-	defs ' 1 : genModuleGo2 defs pats sig tab
+	defs ' 1 : genModuleGo3 defs pats sig tab (inputsList defs sig tab)
 	[0, 97, 115, 109, 1, 0, 0, 0]
 
-genModuleGo2 : [~ds] [~pats] [~sig] [~tab] ?
-	cat (cat (cat (cat (cat (cat [0, 97, 115, 109, 1, 0, 0, 0] (section 1 (genTypesContent ds sig))) (section 3 (genFuncsContent ds sig))) (section 5 [1, 4, 1])) (section 6 genGlobalContent)) (section 7 (genExportsContent ds tab))) (section 10 (genCodesContent ds pats sig (nvIds ds pats sig) (inputsList ds sig tab)))
+genModuleGo3 : [~ds] [~pats] [~sig] [~tab] [~inputs] ?
+	genModuleGo4 ds pats sig tab inputs (memoAssign ds sig inputs)
+
+genModuleGo4 : [~ds] [~pats] [~sig] [~tab] [~inputs] [[~memos] nv0 ~mtl] ?
+	cat (cat (cat (cat (cat (cat [0, 97, 115, 109, 1, 0, 0, 0] (section 1 (genTypesContent ds sig))) (section 3 (genFuncsContent ds sig nv0))) (section 5 [1, 4, 1])) (section 6 genGlobalContent)) (section 7 (genExportsContent ds tab))) (section 10 (genCodesContent ds pats sig (nvIds ds pats sig) inputs memos nv0))
