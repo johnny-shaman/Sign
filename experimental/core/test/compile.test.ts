@@ -128,6 +128,23 @@ test("compiler closures: a partial application is a delay with its arguments cap
   assert.notEqual(at, at2);
 });
 
+test("compiler: a repeated definition is inert — the first definition wins", () => {
+  // The def collection keeps the first row of a name;
+  // the value stage now resolves the same way.
+  const src = [
+    "a : 1",
+    "a : 2",
+    "f : x ? x + 1",
+    "f : x ? x + 10",
+    "b : f a",
+  ].join("\n");
+  const { exports, result } = runWasm(src);
+  assert.deepEqual(result.compiled, ["a", "f", "b"]);
+  assert.equal(val((exports["a"] as Exported)()), 1n);
+  assert.equal(val((exports["f"] as Exported)(5n)), 6n);
+  assert.equal(val((exports["b"] as Exported)()), 2n);
+});
+
 test("compiler closures: $ lifts with the arguments, @ forces with the coproduct behind", () => {
   const src = [
     "add : m n ? m + n",
@@ -1422,17 +1439,24 @@ test("packages: an import spreads into the compiled module too", () => {
   assert.equal(exports["secret"], undefined);
 });
 
-test("packages: held as one value compiles too — one function pulled out, or the whole structure held", () => {
+test("packages: a package reference is stopped at the reader — the pull and the hold skip", () => {
   const lib = "#foo: x? x + 1\nbase: 40\n#answer: base + 2\nsecret: 99\n";
   const imports = new Map([["Foo", lib]]);
-  const run = (source: string) => {
-    const result = compileProgram(source, undefined, { imports });
-    assert.deepEqual(result.skipped, []);
-    const instance = new WebAssembly.Instance(new WebAssembly.Module(result.wasm), {});
-    return instance.exports as Record<string, Exported | undefined>;
-  };
-  // `foo: foo @ Foo@` — the pulled function, called.
-  assert.equal(val(run("foo: foo @ Foo@\nr: foo 41\n")["r"]?.() as [bigint, number]), 42n);
-  // The whole package in one identifier, a field read out.
-  assert.equal(val(run("lib: Foo@\nr: lib ' answer\n")["r"]?.() as [bigint, number]), 42n);
+  // For now a package is used by the @~ spread only.
+  // `foo: foo @ Foo@` — the pull brings nothing in:
+  // the definition stays a marked form outside the
+  // slice, and the call standing on it skips with it.
+  const pulled = compileProgram("foo: foo @ Foo@\nr: foo 41\n", undefined, { imports });
+  assert.deepEqual(pulled.compiled, []);
+  assert.deepEqual(pulled.skipped.map((s) => s.name), ["foo", "r"]);
+  // The whole package in one identifier: no structure
+  // is built, the hold and the field read standing on
+  // it skip, and the rest of the file still compiles.
+  const held = compileProgram("lib: Foo@\nr: lib ' answer\nok: 7\n", undefined, { imports });
+  assert.deepEqual(held.compiled, ["ok"]);
+  assert.deepEqual(held.skipped.map((s) => s.name), ["lib", "r"]);
+  const instance = new WebAssembly.Instance(new WebAssembly.Module(held.wasm), {});
+  const exports = instance.exports as Record<string, Exported | undefined>;
+  assert.equal(val(exports["ok"]?.() as [bigint, number]), 7n);
+  assert.equal(exports["lib"], undefined);
 });

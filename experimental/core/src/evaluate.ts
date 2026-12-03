@@ -2384,7 +2384,15 @@ class Evaluator {
     const { rows } = readProgram(source, header, { ...(imports !== undefined ? { imports } : {}) });
     for (const row of rows) {
       if (row.type === "define") {
-        this.defs.set(row.name, { tree: row.tree, line: row.line, state: "pending", value: VOID });
+        // The first definition of a name wins, on every
+        // stage: a repeated definition is inert, so only
+        // the first row of a name is registered. The
+        // running loop below still walks every row, so a
+        // duplicate's own line reports the first
+        // definition's value.
+        if (!this.defs.has(row.name)) {
+          this.defs.set(row.name, { tree: row.tree, line: row.line, state: "pending", value: VOID });
+        }
       }
     }
     const values: LineValue[] = [];

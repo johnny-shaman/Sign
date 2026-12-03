@@ -268,6 +268,22 @@ test("riscv: forcing a struct-extracted function that is also applied answers !_
   assert.equal(lines[3], "!_"); // u: the force answers !_
 });
 
+test("riscv: a repeated definition is inert — the first definition wins", { skip: qemuSkip }, () => {
+  // The def collection keeps the first row of a name,
+  // as on the WASM stage (its seen-name guard is the
+  // same shape); the value stage resolves the same way.
+  const src = [
+    "a: 1",
+    "a: 2",
+    "f: x? x + 1",
+    "f: x? x + 10",
+    "b: f a",
+  ].join("\n");
+  const { compiled } = compileProgramRiscv(src);
+  assert.deepEqual(compiled, ["a", "f", "b"]);
+  assert.deepEqual(runQemu(src), ["1", "2"]); // a, then b = f a from both firsts
+});
+
 test("riscv: a true delay forces twice, with the added arguments counted each time", { skip: qemuSkip }, () => {
   // $[add 5] is an addressed delay: forcing it is
   // the ordinary path, and it stays forceable —
@@ -998,57 +1014,41 @@ test("riscv: packages — a local definition wins over a spread name", { skip: q
   assert.deepEqual(runQemuImports(main, imports), ["40", "42", "50"]);
 });
 
-test("riscv: packages — one function pulled out of a held package (`foo @ Foo@`)", { skip: qemuSkip }, () => {
+test("riscv: packages — a package reference is stopped at the reader (the pull)", { skip: qemuSkip }, () => {
+  // For now a package is used by the @~ spread only:
+  // `foo @ Foo@` brings nothing in, the definition
+  // stays a marked form outside the slice, and the
+  // call standing on it skips with it — the WASM
+  // stage's reading, exactly.
   const lib = "#foo: x? x + 1\nbase: 40\n#answer: base + 2\nsecret: 99\n";
   const imports = new Map([["Foo", lib]]);
   const main = "foo: foo @ Foo@\nr: foo 41\n";
   const result = compileProgramRiscv(main, undefined, { imports });
-  assert.deepEqual(result.skipped, []);
-  // Every definition of the package stands under a
-  // hidden name; the pull resolved at read time to
-  // the hidden definition, so `foo` holds the
-  // function itself, as a bare function name does.
-  assert.deepEqual(result.compiled, ["$pkg$Foo$foo", "$pkg$Foo$base", "$pkg$Foo$answer", "$pkg$Foo$secret", "foo", "r"]);
-  assert.deepEqual(result.closures, ["foo"]);
-  const lines = runQemuImports(main, imports);
-  // The hidden value definitions print first (base,
-  // answer, secret); foo's own line is its function
-  // value's word, which no stage pins down.
-  assert.deepEqual(lines.slice(0, 3), ["40", "42", "99"]);
-  assert.equal(lines.at(-1), "42");
+  assert.deepEqual(result.compiled, []);
+  assert.deepEqual(result.skipped.map((s) => s.name), ["foo", "r"]);
+  assert.deepEqual(readProgram(main, undefined, { imports }).imports, [
+    { name: "Foo", resolved: false, note: "not permitted: a package is used by the @~ spread only, for now" },
+  ]);
 });
 
-test("riscv: packages — a package held as one value (`Foo@`) reads as a structure", { skip: qemuSkip }, () => {
+test("riscv: packages — a package reference is stopped at the reader (the hold)", { skip: qemuSkip }, () => {
+  // `lib: Foo@` builds no structure: the hold and
+  // every read standing on it skip, and the rest of
+  // the file still compiles and runs.
   const lib = "#foo: x? x + 1\nbase: 40\n#answer: base + 2\nsecret: 99\n";
   const imports = new Map([["Foo", lib]]);
-  // Fields read out by name and by position alike:
-  // the face stands in source order, [foo, answer].
-  const gets = "lib: Foo@\nr: lib ' answer\ns: lib ' 1\n";
+  const gets = "lib: Foo@\nr: lib ' answer\ns: lib ' 1\nok: 7\n";
   const held = compileProgramRiscv(gets, undefined, { imports });
-  assert.deepEqual(held.skipped, []);
-  assert.deepEqual(held.structures, ["lib"]);
-  const getLines = runQemuImports(gets, imports);
-  assert.equal(getLines[4], "42"); // r: by name
-  assert.equal(getLines[5], "42"); // s: by position
-  // The function field, taken out by position and
-  // applied where it stands as a name.
+  assert.deepEqual(held.compiled, ["ok"]);
+  assert.deepEqual(held.skipped.map((s) => s.name), ["lib", "r", "s"]);
+  assert.deepEqual(held.structures, []);
+  assert.deepEqual(runQemuImports(gets, imports), ["7"]);
+  // A function field pulled out by position is
+  // stopped the same way, and forcing it is moot.
   const applied = "lib: Foo@\nf: lib ' 0\nt: f 41\n";
   const pulled = compileProgramRiscv(applied, undefined, { imports });
-  assert.deepEqual(pulled.skipped, []);
-  assert.deepEqual(pulled.closures, ["f"]);
-  assert.equal(runQemuImports(applied, imports).at(-1), "42");
-  // Forcing that same function value answers !_ —
-  // it is a function, not a delay — exactly as the
-  // WASM stage answers VOID for it. Forcing it in a
-  // program that also applies it used to hang (the
-  // bare-function-name boundary, reachable with no
-  // packages at all); that is fixed — a bare
-  // function name now emits its static object
-  // instead of a call — and the regression tests
-  // above ("forcing a bare function value answers
-  // !_" and the struct-extracted one) exercise it.
-  const forced = "lib: Foo@\nf: lib ' 0\nu: @f 41\n";
-  assert.equal(runQemuImports(forced, imports).at(-1), "!_");
+  assert.deepEqual(pulled.compiled, []);
+  assert.deepEqual(pulled.skipped.map((s) => s.name), ["lib", "f", "t"]);
 });
 
 test("riscv: packages — an unresolved import is recorded, not fatal", { skip: qemuSkip }, () => {
@@ -1066,7 +1066,9 @@ test("riscv: packages — an unresolved import is recorded, not fatal", { skip: 
   // name that stood on it is skipped as the marked
   // form it stayed, and the rest still runs.
   const held = "x: Nope@\nr: 7\n";
-  assert.deepEqual(readProgram(held).imports, [{ name: "Nope", resolved: false }]);
+  assert.deepEqual(readProgram(held).imports, [
+    { name: "Nope", resolved: false, note: "not permitted: a package is used by the @~ spread only, for now" },
+  ]);
   const heldResult = compileProgramRiscv(held, undefined, { imports: new Map() });
   assert.deepEqual(heldResult.compiled, ["r"]);
   assert.deepEqual(heldResult.skipped.map((s) => s.name), ["x"]);

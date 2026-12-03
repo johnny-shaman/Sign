@@ -164,7 +164,10 @@ chars, and functions.
   chooses the first branch whose condition holds and whose value is
   not `!_`, with one optional default row.
 - V9: definitions evaluate once, on their own line or when first
-  referenced; names resolve innermost-first.
+  referenced; names resolve innermost-first. A repeated
+  definition does not replace the first: the first definition
+  of a name wins, on every stage (the reader, the value stage
+  and both compilers agree).
 
 - Ranges: `a ~ b` is an interval value in either direction
   (`5 ~ 1` is the numbers decreasing, not an empty interval);
@@ -1171,6 +1174,22 @@ infix), and the postfix `@` on a name or a string
   and spreads nothing. Nested imports resolve
   through the same map, and a spread definition can
   itself be re-exported by a file that imports it.
+- **For now, the spread is the only permitted use.**
+  The pull and the hold described in the next bullet
+  are stopped at the reader: a package reference is
+  recorded in the result's `imports` as unresolved,
+  with a note saying why, nothing is brought in and
+  no structure is built — a definition standing on
+  one is skipped by the compilers and stands
+  outside the value stage's reading (its not-yet
+  mark, as an unresolved reference did). The
+  reason is the spread's
+  own: what a spread brings in can still be
+  discarded when nothing stands on it, while a held
+  package's whole marked face would have to be
+  materialized. The next bullet is kept as the
+  record of the form, for when the restriction is
+  lifted.
 - **Postfix `@` — the package as one value.** The
   other way to use a package: a name with postfix
   `@` — `Foo@`, an identifier for a same-folder file

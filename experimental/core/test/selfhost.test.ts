@@ -234,15 +234,39 @@ test("self-hosting stage 3: prog5 (constructs, products, & |, branch fall-throug
   );
 });
 
-test("self-hosting stage 3: prog6 (packages — spread with @~, a pull and a hold through @)", () => {
+test("self-hosting stage 3: prog6 (packages — the spread; the pull and the hold now stop on the TS stage)", () => {
   const foo = readFileSync(new URL("../../selfhost/spec/prog6-foo.sn", import.meta.url), "utf8");
   const imports = new Map([["Foo", foo]]);
-  checkProgram(
-    "prog6.sn",
-    { foo: [41n] },
-    { foo: 42n, answer: 42n, r1: 42n, r2: 42n, r3: 101n, r4: 42n },
-    imports,
-  );
+  const programText = readFileSync(new URL("../../selfhost/spec/prog6.sn", import.meta.url), "utf8");
+  // The Sign-written compiler's front end still
+  // carries the pull and the hold — an unrewritten
+  // package reference traps its parser, so stopping
+  // them there is a piece of its own, not this one —
+  // so the module it emits answers all of prog6 as
+  // written.
+  const emitted = runSignCompiler(programText, imports);
+  const emittedInst = new WebAssembly.Instance(new WebAssembly.Module(emitted), {});
+  const emittedMemory = (emittedInst.exports as { memory?: WebAssemblyMemory }).memory;
+  assert.ok(emittedMemory !== undefined, "emitted module has no memory export");
+  emittedMemory.grow(64n);
+  const emittedExports = emittedInst.exports as Record<string, PairExported>;
+  for (const [name, want] of Object.entries({ answer: 42n, r1: 42n, r2: 42n, r3: 101n, r4: 42n })) {
+    const pair = emittedExports[name];
+    assert.ok(pair !== undefined, `emitted module has no export ${name}`);
+    const [value, present] = pair();
+    assert.equal(present, 1, `prog6: emitted ${name} answered !_`);
+    assert.equal(value, want, `prog6: emitted ${name}`);
+  }
+  const [fooValue, fooPresent] = (emittedExports["foo"] as PairExported)(41n);
+  assert.equal(fooPresent, 1);
+  assert.equal(fooValue, 42n);
+  // The TS stage reads the same program under the
+  // spread-only rule: the spread stands (foo, answer,
+  // r1, r2), and the pull and the hold — and what
+  // stands on them — are skipped at the reader's stop.
+  const ts = compileProgram(programText, undefined, { imports });
+  assert.deepEqual(ts.compiled, ["foo", "base", "answer", "r1", "r2"]);
+  assert.deepEqual(ts.skipped.map((s) => s.name), ["bar", "r3", "lib", "r4"]);
 });
 
 test("self-hosting .st: prog7 (a point-free definition) compiles by its .st", () => {

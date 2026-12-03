@@ -276,6 +276,21 @@ test("reader: a call above its definition folds with the header", async () => {
   assert.equal(printTree(readProgram(src, header).rows[0]?.tree as never), "(apply (apply add2 3) 4)");
 });
 
+test("reader: a repeated definition does not replace the first in the read", () => {
+  // The entry the read keeps for a name is the first
+  // definition's, so a later line is read against the
+  // first definition's kind: with `g` first a value,
+  // `g 1` reads as a construct even when a duplicate
+  // below the first line makes `g` a function — and
+  // the other way around.
+  const valueFirst = readProgram(["g: 5", "g: x? x + 1", "b: g 1"].join("\n"));
+  assert.equal(valueFirst.definitions.get("g")?.kind, "A");
+  assert.equal(valueFirst.rows.find((r) => r.type === "define" && r.name === "b")?.tree.type, "construct");
+  const fnFirst = readProgram(["g: x? x + 1", "g: 5", "b: g 1"].join("\n"));
+  assert.equal(fnFirst.definitions.get("g")?.kind, "L");
+  assert.equal(fnFirst.rows.find((r) => r.type === "define" && r.name === "b")?.tree.type, "apply");
+});
+
 test("reader: a bracket seat is one mouth — it is not curried into its elements", async () => {
   const { deriveHeader } = await import("../src/types.js");
   const src = ["mix:", "\t\ta", "\t\t[b c]", "\t? a + b + c", "bad: mix 1 2 3"].join("\n");
@@ -357,38 +372,49 @@ test("reader: an import may name its package by identifier — a same-folder fil
   assert.equal(definitions.has("secret"), false);
 });
 
-test("reader: a package held as one value — `Name@` reads as the structure of its marked definitions", () => {
+test("reader: a package reference is stopped — for now a package is used by the @~ spread only", () => {
   const lib = "#foo: x? x + 1\nbase: 40\n#answer: base + 2\nsecret: 99\n";
   const imports = new Map([["Foo", lib]]);
-  // The whole package, held in one identifier.
+  const stopped = [{ name: "Foo", resolved: false, note: "not permitted: a package is used by the @~ spread only, for now" }];
+  // The whole package, held in one identifier: the
+  // reference is recorded as not permitted, nothing is
+  // brought in — no hidden definitions, no structure —
+  // and the definition stays the marked form it was
+  // read as. (The spread is the permitted way in: what
+  // it brings can still be discarded when unused,
+  // while a held package's whole face would have to
+  // be materialized.)
   const held = readProgram("lib: Foo@\n", undefined, { imports });
-  assert.deepEqual(held.imports, [{ name: "Foo", resolved: true }]);
-  const libDef = held.definitions.get("lib");
-  assert.equal(libDef?.tree.type, "struct");
-  assert.deepEqual(
-    libDef?.tree.type === "struct" ? libDef.tree.fields.map((f) => f.name) : [],
-    ["foo", "answer"],
-  );
-  // Every definition of the package stands under a
-  // hidden name — even `secret`, which no field names
-  // and so nothing can reach.
-  assert.equal(held.definitions.has("$pkg$Foo$base"), true);
-  assert.equal(held.definitions.has("$pkg$Foo$secret"), true);
-  assert.equal(held.definitions.has("base"), false);
-  assert.equal(held.definitions.has("secret"), false);
-  // One needed function, pulled straight into a name:
-  // the get resolves at read time to the hidden
-  // definition it names.
+  assert.deepEqual(held.imports, stopped);
+  assert.equal(held.definitions.get("lib")?.tree.type, "marked");
+  assert.deepEqual([...held.definitions.keys()], ["lib"]);
+  // One function pulled straight into a name: the get
+  // is stopped the same way, and stays a get.
   const pulled = readProgram("foo: foo @ Foo@\n", undefined, { imports });
-  assert.equal(printTree(pulled.definitions.get("foo")?.tree as never), "$pkg$Foo$foo");
-  // A private name is not a field: pulling it does not
-  // resolve, and the get stays a get (which finds
-  // nothing in the structure).
+  assert.deepEqual(pulled.imports, stopped);
+  assert.equal(pulled.definitions.get("foo")?.tree.type, "infix");
+  assert.deepEqual([...pulled.definitions.keys()], ["foo"]);
+  // A private name's pull is stopped too — no reading
+  // of the package happens at all.
   const denied = readProgram("s: secret @ Foo@\n", undefined, { imports });
+  assert.deepEqual(denied.imports, stopped);
   assert.equal(denied.definitions.get("s")?.tree.type, "infix");
-  // An unresolved package reference is recorded and
-  // stays as read.
+  // Two references to one package record the stop
+  // once.
+  const twice = readProgram("a: Foo@\nb: Foo@\n", undefined, { imports });
+  assert.deepEqual(twice.imports, stopped);
+  // A reference the host does not hand in is recorded
+  // the same way and stays as read.
   const lone = readProgram("x: Nope@\n");
-  assert.deepEqual(lone.imports, [{ name: "Nope", resolved: false }]);
+  assert.deepEqual(lone.imports, [
+    { name: "Nope", resolved: false, note: "not permitted: a package is used by the @~ spread only, for now" },
+  ]);
   assert.equal(lone.definitions.get("x")?.tree.type, "marked");
+  // The stop is only for package references: an
+  // ordinary infix `@` — the reverse get on a plain
+  // value — reads as it always did, and records
+  // nothing.
+  const get = readProgram("r: 1 @ [10 20]\n");
+  assert.deepEqual(get.imports, []);
+  assert.equal(get.definitions.get("r")?.tree.type, "infix");
 });

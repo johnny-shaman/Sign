@@ -28,6 +28,23 @@ test("definitions are functions; names take their values (V9)", () => {
   );
 });
 
+test("a repeated definition is inert: the first definition wins", () => {
+  // Both `a` lines report the first definition's value
+  // (the duplicate's own line included), references
+  // resolve to the first `f`, and `b` is computed from
+  // both firsts — the same answers the compiled stages
+  // give. (A later-wins reading would give a = 2 and
+  // b = 12 here.)
+  const src = [
+    "a : 1",
+    "a : 2",
+    "f : x ? x + 1",
+    "f : x ? x + 10",
+    "b : f a",
+  ].join("\n");
+  assert.deepEqual(allValues(src), ["1", "1", "<function>", "<function>", "2"]);
+});
+
 test("a sequence is a value; folds and maps read it whole", () => {
   assert.deepEqual(
     lineValues("pairs : 1 2 3 4 5\n[+] pairs\n[* 2,] pairs"),
@@ -749,7 +766,7 @@ test("packages: an imported file's exported definitions evaluate here; its own n
   assert.deepEqual(plain("`lib.sn`@~\ninc: x? x * 10\ninc 5\n"), ["50"]);
 });
 
-test("packages: held as one value — the whole structure in an identifier, or one function pulled out of it", () => {
+test("packages: a package reference is stopped at the reader — the pull and the hold stand outside the reading", () => {
   const lib = "#foo: x? x + 1\nbase: 40\n#answer: base + 2\nsecret: 99\n";
   const imports = new Map([["Foo", lib]]);
   const plain = (source: string): string[] => {
@@ -758,13 +775,22 @@ test("packages: held as one value — the whole structure in an identifier, or o
       .filter((v) => !v.text.includes(":"))
       .map((v) => (v.notYet !== undefined ? "not-yet" : printValue(v.value as never)));
   };
-  // One function, pulled into a name and called.
-  assert.deepEqual(plain("foo: foo @ Foo@\nfoo 41\n"), ["42"]);
-  // The whole package held in one identifier; a field
-  // is read out of it.
-  assert.deepEqual(plain("lib: Foo@\nlib ' answer\n"), ["42"]);
-  // The identifier-named spread works the same way.
+  // For now a package is used by the @~ spread only:
+  // one function pulled into a name brings nothing in,
+  // so the call stands on the marked form the reader
+  // left — outside this stage's reading (not-yet),
+  // exactly what an unresolved package reference
+  // answered before the stop.
+  assert.deepEqual(plain("foo: foo @ Foo@\nfoo 41\n"), ["not-yet"]);
+  // The whole package held in one identifier likewise:
+  // no structure was built, so the field read stands
+  // outside the reading too.
+  assert.deepEqual(plain("lib: Foo@\nlib ' answer\n"), ["not-yet"]);
+  // The identifier-named spread works as it always did.
   assert.deepEqual(plain("Foo@~\nfoo 41\nanswer\n"), ["42", "42"]);
-  // A private name cannot be pulled: it is not a field.
-  assert.deepEqual(plain("s: secret @ Foo@\ns\n"), ["!_"]);
+  // A private name's pull is stopped the same way.
+  assert.deepEqual(plain("s: secret @ Foo@\ns\n"), ["not-yet"]);
+  // An ordinary infix `@` is not a package reference:
+  // the reverse get on a plain value still answers.
+  assert.deepEqual(plain("1 @ [10 20]\n"), ["20"]);
 });
