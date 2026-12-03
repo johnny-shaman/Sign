@@ -1601,6 +1601,20 @@ function emit(e: REmit, tree: Tree): void {
         else a.li(A1, 1n);
         return;
       }
+      const info = e.infos.get(tree.text);
+      if (info?.kind === "fn") {
+        // A bare function value is the function's
+        // static object (addressed flag 0), never a
+        // call: calling it would run it on whatever
+        // the argument registers happen to hold, and
+        // the arithmetic answer would stand where a
+        // delay record belongs — a dynamic force
+        // would then read a record's fields out of
+        // unrelated memory. The WASM stage builds
+        // the record the same way.
+        buildRecordFromStack(a, e.index.get(tree.text) as number, info.arity, 0, 0, 0);
+        return;
+      }
       a.jal(RA, `def:${tree.text}`);
       return;
     }

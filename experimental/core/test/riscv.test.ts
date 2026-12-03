@@ -205,6 +205,85 @@ test("riscv: partial applications are delays, and a delay forces", { skip: qemuS
   assert.equal(lines[3], "3");
 });
 
+test("riscv: forcing a bare function value answers !_ — a function is not a delay", { skip: qemuSkip }, () => {
+  // The minimal reproducer, no packages: v holds
+  // the bare function add; the program applies it
+  // and also forces it. A bare function value is
+  // its static object (addressed flag 0), so the
+  // force reads the real flag word and answers !_ —
+  // as the WASM stage does. This used to hang: the
+  // name was emitted as a call, the function ran on
+  // the boot registers, and its arithmetic answer
+  // stood where a delay record belongs, so the
+  // dynamic force read a record's fields out of
+  // unrelated memory and never returned.
+  const applied = [
+    "add: x y? x + y",
+    "v: add",
+    "a: v 1 2",
+    "b: @v 9",
+  ].join("\n");
+  const { compiled, closures } = compileProgramRiscv(applied);
+  assert.deepEqual(compiled, ["add", "v", "a", "b"]);
+  assert.deepEqual(closures, ["v"]);
+  // v prints add's unaddressed static object: add is
+  // the first function, so it sits at the static base.
+  assert.deepEqual(runQemu(applied), [(0x80101000n).toString(), "3", "!_"]);
+  // The force alone, and the force written before
+  // the application, answer the same way.
+  const forceOnly = ["add: x y? x + y", "v: add", "b: @v 9"].join("\n");
+  assert.deepEqual(runQemu(forceOnly), [(0x80101000n).toString(), "!_"]);
+  const forceFirst = ["add: x y? x + y", "v: add", "b: @v 9", "a: v 1 2"].join("\n");
+  assert.deepEqual(runQemu(forceFirst), [(0x80101000n).toString(), "!_", "3"]);
+  // Forcing the function name itself, with no
+  // holding definition in between.
+  const direct = ["inc: x? x + 1", "b: @inc 41"].join("\n");
+  assert.deepEqual(runQemu(direct), ["!_"]);
+});
+
+test("riscv: forcing a struct-extracted function that is also applied answers !_", { skip: qemuSkip }, () => {
+  // The function comes out of a structure's field;
+  // the program both applies the extracted value
+  // and forces it. The stored field is the
+  // function's static object, so the force answers
+  // !_ and the run completes. (The applied line is
+  // a function value, as in the value stage, where
+  // `g 1 2` also answers a function.)
+  const src = [
+    "add: x y? x + y",
+    "box:",
+    "\tf: add",
+    "\tn: 40",
+    "g: box ' f",
+    "t: g 1 2",
+    "u: @g 9",
+  ].join("\n");
+  const { compiled, closures } = compileProgramRiscv(src);
+  assert.deepEqual(compiled, ["add", "box", "g", "t", "u"]);
+  assert.deepEqual(closures, ["g"]);
+  const lines = runQemu(src);
+  assert.match(lines[0] as string, /^[0-9]+$/); // box, a record
+  assert.equal(lines[1], (0x80101000n).toString()); // g: add's static object
+  assert.match(lines[2] as string, /^[0-9]+$/); // t: a function value
+  assert.equal(lines[3], "!_"); // u: the force answers !_
+});
+
+test("riscv: a true delay forces twice, with the added arguments counted each time", { skip: qemuSkip }, () => {
+  // $[add 5] is an addressed delay: forcing it is
+  // the ordinary path, and it stays forceable —
+  // each force counts its own added arguments
+  // behind the captured one.
+  const src = [
+    "add: x y? x + y",
+    "d: $[add 5]",
+    "b: @d 9",
+    "c: @d 10",
+  ].join("\n");
+  const lines = runQemu(src);
+  assert.match(lines[0] as string, /^[0-9]+$/); // d, a delay record
+  assert.deepEqual(lines.slice(1), ["14", "15"]);
+});
+
 test("riscv: branches — comparisons, chains, logic, and recursion that stops", { skip: qemuSkip }, () => {
   const src = [
     "abs : x ? (x < 0 & (0 - x)) | x",
@@ -792,11 +871,14 @@ test("riscv: packages — a package held as one value (`Foo@`) reads as a struct
   assert.equal(runQemuImports(applied, imports).at(-1), "42");
   // Forcing that same function value answers !_ —
   // it is a function, not a delay — exactly as the
-  // WASM stage answers VOID for it. (Forcing it in a
-  // program that also applies it is a separate
-  // measured boundary of this stage's force path,
-  // reachable with no packages at all; it is not
-  // exercised here.)
+  // WASM stage answers VOID for it. Forcing it in a
+  // program that also applies it used to hang (the
+  // bare-function-name boundary, reachable with no
+  // packages at all); that is fixed — a bare
+  // function name now emits its static object
+  // instead of a call — and the regression tests
+  // above ("forcing a bare function value answers
+  // !_" and the struct-extracted one) exercise it.
   const forced = "lib: Foo@\nf: lib ' 0\nu: @f 41\n";
   assert.equal(runQemuImports(forced, imports).at(-1), "!_");
 });
