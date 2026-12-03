@@ -106,8 +106,8 @@ const cases: ReadonlyArray<{
   { name: "block", program: "f : x ?\n\tx > 0 : 1\n\t0" },
   {
     name: "bodyPin",
-    program: "f : x ? x ~ 5",
-    note: "mini parser slice: no infix ~ tier, so the tail never reaches the tree and no pin stands",
+    program: "f : x ? (x ~ 5)",
+    note: "the mini bracket reading stops at the ~ token: the tree holds only [15, [2, x]] and the tail leaks out as phantom defs, so no range tree and no pin stand (pinned in the tests)",
   },
 ];
 

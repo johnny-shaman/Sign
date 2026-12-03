@@ -1196,14 +1196,28 @@ against it (`test/typehost.test.ts`,
 `examples/demo-typehost.ts`) — a self-host alone
 could only check its output against itself.
 
-Two slice divergences are pinned in the tests,
-not smoothed over. The mini parser has no
-product tier outside brackets and no infix `~`
-tier, so those tails never reach a mini tree:
-they read as phantom definitions (an operator
-code for a name, a placeholder body) and are
-filtered out, and what remains is typed as it
-stands. And the module reads its facts the way
+Slice divergences are pinned in the tests, not
+smoothed over. The mini parser has no product
+tier outside brackets, so that tail never reaches
+a mini tree: it reads as a phantom definition (an
+operator code for a name, a placeholder body) and
+is filtered out, and what remains is typed as it
+stands. Ranges are a separate story: a range is
+one bracketed term in Sign — the infix `~` family
+is written inside brackets, and the bare form is
+not valid Sign, so type.sn's filtered output for
+a bare range is pinned simply as its behavior on
+ill-formed input. The bracketed forms are valid
+Sign, but they do not reach a range tree in the
+mini parser either: its bracket reading continues
+only on a comma or the closing bracket, so at the
+`~` token the bracket closes over the left term
+alone (body `[15, [1, 1]]` for `(1 ~ 5)`) and the
+tail leaks out as phantom definitions. The one
+range form with a mini tree of its own is the
+bounded slice key `' [lo ~ hi]` (tree
+`[18, target, lo, hi]`), and that one matches the
+oracle, size included. And the module reads its facts the way
 the compiled stage keeps them: a pats entry
 arrives wrapped in a one-element sequence (the
 parser binds it bare), and records are opened

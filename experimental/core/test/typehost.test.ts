@@ -118,6 +118,7 @@ const corpus: ReadonlyArray<readonly [string, string]> = [
   ["inputUse", "r : src ' 0"],
   ["block", "f : x ?\n\tx > 0 : 1\n\t0"],
   ["get", "v : [10 20]\nr : v ' 1"],
+  ["getKey", "v : [10 20 30]\nr : v ' [0 ~ 1]"],
   ["fwd", "b : a\na : 5"],
 ];
 
@@ -161,17 +162,17 @@ test("type.sn pins the measurement-layer divergence (inc)", () => {
   );
 });
 
-/** Pinned divergences — the mini parser's slice. The mini
- *  parser has no product tier outside brackets and no
- *  infix `~` (range) tier — a settled reading of the
- *  language, not a gap to close — so in a mini tree the
- *  tail after `40` / `1` / `x` never becomes part of the
- *  body: it reads as a phantom definition whose name is
- *  the operator's code and whose body is the placeholder
- *  [0], and type.sn filters those out. What remains is
- *  the head alone, typed and sized as it stands in the
- *  mini tree. TS's reader builds the whole tree, so the
- *  oracle's answers differ; the tests pin type.sn's. */
+/** Pinned divergence — the product outside brackets.
+ *  The mini parser has no product tier outside brackets
+ *  — a settled reading of the language, not a gap to
+ *  close — so in a mini tree the tail after `40` never
+ *  becomes part of the body: it reads as a phantom
+ *  definition whose name is the operator's code and
+ *  whose body is the placeholder [0], and type.sn
+ *  filters those out. What remains is the head alone,
+ *  typed and sized as it stands in the mini tree. TS's
+ *  reader builds the whole tree, so the oracle's answer
+ *  differs; the test pins type.sn's. */
 test("type.sn pins the parser-slice divergence (product outside brackets)", () => {
   const program = "p : 40, 0";
   assert.equal(
@@ -184,7 +185,20 @@ test("type.sn pins the parser-slice divergence (product outside brackets)", () =
   );
 });
 
-test("type.sn pins the parser-slice divergence (range)", () => {
+/** Pinned behavior for ILL-FORMED input — the bare range.
+ *  A range is one bracketed term in Sign: the designer's
+ *  rule is that the infix `~` family is written inside
+ *  brackets (`(1 ~ 5)`, `[x ~ 5]`); written bare in a row
+ *  the syntax contradicts itself, so the bare forms
+ *  below are not valid Sign at all. The mini parser
+ *  therefore never builds a range tree from them: the
+ *  body is the left term alone and the `~ ...` tail
+ *  reads as a phantom definition, which type.sn filters
+ *  out. These tests pin type.sn's output for that
+ *  ill-formed input as it stands — this is not a parser
+ *  limitation, and TS's reader accepting the bare form
+ *  is the looser side. */
+test("type.sn pins the ill-formed bare range", () => {
   const program = "s : 1 ~ 5";
   assert.equal(
     deriveTypes(program).text,
@@ -196,11 +210,12 @@ test("type.sn pins the parser-slice divergence (range)", () => {
   );
 });
 
-test("type.sn pins the parser-slice divergence (range seat pin)", () => {
+test("type.sn pins the ill-formed bare range seat pin", () => {
   // In TS, the range operand pins the seat Int (collectPins)
-  // and the body is a Range; in the mini tree the body is
-  // just the name x — the `~ 5` tail is a phantom def — so
-  // no pin is seen and the return is the seat's own type.
+  // and the body is a Range; the bare writing is not valid
+  // Sign (see above), in the mini tree the body is just
+  // the name x — the `~ 5` tail is a phantom def — so no
+  // pin is seen and the return is the seat's own type.
   const program = "f : x ? x ~ 5";
   assert.equal(
     deriveTypes(program).text,
@@ -211,3 +226,77 @@ test("type.sn pins the parser-slice divergence (range seat pin)", () => {
     ["f : A -> A", "`定義の大きさ（本体の木のノード数）`", "f : 2"].join("\n"),
   );
 });
+
+/** Pinned divergences — the bracketed ranges, by tree
+ *  shape (measured by dumping the mini parse trees, not
+ *  assumed). The bracketed writing IS the valid one, but
+ *  the mini parser's bracket reading (parseBracketGo /
+ *  parseParenGo) continues only on a comma or the
+ *  closing bracket, so at the `~` token it returns the
+ *  bracket holding only the left term: `(1 ~ 5)` and
+ *  `[1 ~ 5]` both parse to the body [15, [1, 1]], and
+ *  `(x ~ 5)` / `[x ~ 5]` to [15, [2, x]]. The `~ ...`
+ *  tail leaks out of the bracket and reads as phantom
+ *  definitions (name = the operator code 126, or 93 for
+ *  a leaked `]`), which type.sn filters. No range tree
+ *  exists in the mini tree for these forms, so neither
+ *  the Range type nor the seat pin can stand here;
+ *  closing this needs the parser's bracket reading to
+ *  learn the range term, which is a parser change and
+ *  outside this piece. The one range form that does
+ *  have a mini tree — the bounded slice key
+ *  `' [lo ~ hi]`, tree [18, target, lo, hi] — is in the
+ *  matching corpus above (getKey). */
+const bracketedPins: ReadonlyArray<
+  readonly [string, string, string, string]
+> = [
+  [
+    "rangeParen",
+    "s : (1 ~ 5)",
+    ["s : Range", "`定義の大きさ（本体の木のノード数）`", "s : 4"].join("\n"),
+    ["s : Int", "`定義の大きさ（本体の木のノード数）`", "s : 2"].join("\n"),
+  ],
+  [
+    "rangeBracket",
+    "s : [1 ~ 5]",
+    ["s : Range", "`定義の大きさ（本体の木のノード数）`", "s : 4"].join("\n"),
+    ["s : Int", "`定義の大きさ（本体の木のノード数）`", "s : 2"].join("\n"),
+  ],
+  [
+    "bodyPinParen",
+    "f : x ? (x ~ 5)",
+    ["f : Int -> Range", "`定義の大きさ（本体の木のノード数）`", "f : 5"].join("\n"),
+    ["f : A -> A", "`定義の大きさ（本体の木のノード数）`", "f : 3"].join("\n"),
+  ],
+  [
+    "bodyPinBracket",
+    "f : x ? [x ~ 5]",
+    ["f : Int -> Range", "`定義の大きさ（本体の木のノード数）`", "f : 5"].join("\n"),
+    ["f : A -> A", "`定義の大きさ（本体の木のノード数）`", "f : 3"].join("\n"),
+  ],
+  [
+    "steppedParen",
+    "s : (1 ~+ 2 ~ 7)",
+    ["s : Range", "`定義の大きさ（本体の木のノード数）`", "s : 6"].join("\n"),
+    ["s : Int", "`定義の大きさ（本体の木のノード数）`", "s : 2"].join("\n"),
+  ],
+  [
+    "steppedBracket (~+)",
+    "s : [1 ~+ 5]",
+    ["s : Range", "`定義の大きさ（本体の木のノード数）`", "s : 4"].join("\n"),
+    ["s : Int", "`定義の大きさ（本体の木のノード数）`", "s : 2"].join("\n"),
+  ],
+  [
+    "steppedBracket (~*)",
+    "s : [1 ~* 3 ~ 81]",
+    ["s : Range", "`定義の大きさ（本体の木のノード数）`", "s : 6"].join("\n"),
+    ["s : Int", "`定義の大きさ（本体の木のノード数）`", "s : 2"].join("\n"),
+  ],
+];
+
+for (const [name, program, oracle, mine] of bracketedPins) {
+  test(`type.sn pins the bracketed range by its mini tree shape (${name})`, () => {
+    assert.equal(deriveTypes(program).text, oracle);
+    assert.equal(runTypeSn(program), mine);
+  });
+}
