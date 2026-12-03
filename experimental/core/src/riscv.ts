@@ -3376,8 +3376,9 @@ function buildElf(code: readonly number[], extra: readonly ElfSegment[] = []): U
 export function compileProgramRiscv(
   source: string,
   header?: ReadonlyMap<string, HeaderSig>,
+  options?: { imports?: ReadonlyMap<string, string> },
 ): RiscvCompileResult {
-  const { rows } = readProgram(source, header);
+  const { rows } = readProgram(source, header, { ...(options?.imports !== undefined ? { imports: options.imports } : {}) });
   const seen = new Set<string>();
   type DefineRow = Extract<(typeof rows)[number], { type: "define" }>;
   const defs: DefineRow[] = [];

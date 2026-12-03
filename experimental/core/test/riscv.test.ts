@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { compileProgramRiscv } from "../src/riscv.js";
 import type { RiscvCompileResult } from "../src/riscv.js";
+import { readProgram } from "../src/syntax.js";
 import { evaluateProgram, printValue } from "../src/evaluate.js";
 import { deriveHeader, headerFromTypeFile } from "../src/types.js";
 import type { HeaderSig } from "../src/syntax.js";
@@ -18,6 +19,22 @@ const qemuSkip = HAS_QEMU ? false : "qemu-system-riscv64 is not installed";
  *  return the lines printed on the UART. */
 function runQemu(source: string): string[] {
   const { elf } = compileProgramRiscv(source);
+  const dir = mkdtempSync(join(tmpdir(), "sign-riscv-"));
+  const path = join(dir, "prog.elf");
+  writeFileSync(path, elf);
+  const out = execFileSync(
+    "qemu-system-riscv64",
+    ["-M", "virt", "-bios", "none", "-kernel", path, "-display", "none", "-monitor", "none", "-serial", "stdio"],
+    { encoding: "utf8", timeout: 15000 },
+  );
+  return out.split("\n").filter((l) => l.length > 0);
+}
+
+/** The same run, with a package map handed to the
+ *  reader: the host's name → source table that the
+ *  `imports` option carries. */
+function runQemuImports(source: string, imports: ReadonlyMap<string, string>): string[] {
+  const { elf } = compileProgramRiscv(source, undefined, { imports });
   const dir = mkdtempSync(join(tmpdir(), "sign-riscv-"));
   const path = join(dir, "prog.elf");
   writeFileSync(path, elf);
@@ -702,4 +719,106 @@ test("riscv: a parameter block with no defaults compiles and runs — it crashed
   const { header } = deriveHeader(src);
   assert.deepEqual(compileProgramRiscv(src, header).skipped, []);
   assert.deepEqual(runQemu(src), ["7", "13"]);
+});
+
+test("riscv: packages — an import spreads the package's marked definitions in, as on the WASM stage", { skip: qemuSkip }, () => {
+  const lib = "#inc: x? x + 1\nbase: 40\n#answer: base + 2\nsecret: 99\n";
+  const main = "`lib.sn`@~\ndoubled: inc 41\nr: inc 5\n";
+  const imports = new Map([["lib.sn", lib]]);
+  const result = compileProgramRiscv(main, undefined, { imports });
+  assert.deepEqual(result.skipped, []);
+  // The face crossed over and the private `base` rode
+  // along (answer stands on it); `secret` — neither
+  // marked nor needed — stayed home.
+  assert.deepEqual(result.compiled, ["inc", "base", "answer", "doubled", "r"]);
+  // The value definitions print in order (inc is a
+  // function and does not print): base, answer, then
+  // the local definitions standing on the spread one.
+  assert.deepEqual(runQemuImports(main, imports), ["40", "42", "42", "6"]);
+});
+
+test("riscv: packages — a local definition wins over a spread name", { skip: qemuSkip }, () => {
+  const lib = "#inc: x? x + 1\nbase: 40\n#answer: base + 2\nsecret: 99\n";
+  const main = "`lib.sn`@~\ninc: x? x * 10\nr: inc 5\n";
+  const imports = new Map([["lib.sn", lib]]);
+  const result = compileProgramRiscv(main, undefined, { imports });
+  assert.deepEqual(result.skipped, []);
+  // The file's own inc is the one compiled — the
+  // spread one was skipped, not merged — while the
+  // rest of the face still crossed over.
+  assert.deepEqual(result.compiled, ["base", "answer", "inc", "r"]);
+  // r answers through the local inc: 5 * 10.
+  assert.deepEqual(runQemuImports(main, imports), ["40", "42", "50"]);
+});
+
+test("riscv: packages — one function pulled out of a held package (`foo @ Foo@`)", { skip: qemuSkip }, () => {
+  const lib = "#foo: x? x + 1\nbase: 40\n#answer: base + 2\nsecret: 99\n";
+  const imports = new Map([["Foo", lib]]);
+  const main = "foo: foo @ Foo@\nr: foo 41\n";
+  const result = compileProgramRiscv(main, undefined, { imports });
+  assert.deepEqual(result.skipped, []);
+  // Every definition of the package stands under a
+  // hidden name; the pull resolved at read time to
+  // the hidden definition, so `foo` holds the
+  // function itself, as a bare function name does.
+  assert.deepEqual(result.compiled, ["$pkg$Foo$foo", "$pkg$Foo$base", "$pkg$Foo$answer", "$pkg$Foo$secret", "foo", "r"]);
+  assert.deepEqual(result.closures, ["foo"]);
+  const lines = runQemuImports(main, imports);
+  // The hidden value definitions print first (base,
+  // answer, secret); foo's own line is its function
+  // value's word, which no stage pins down.
+  assert.deepEqual(lines.slice(0, 3), ["40", "42", "99"]);
+  assert.equal(lines.at(-1), "42");
+});
+
+test("riscv: packages — a package held as one value (`Foo@`) reads as a structure", { skip: qemuSkip }, () => {
+  const lib = "#foo: x? x + 1\nbase: 40\n#answer: base + 2\nsecret: 99\n";
+  const imports = new Map([["Foo", lib]]);
+  // Fields read out by name and by position alike:
+  // the face stands in source order, [foo, answer].
+  const gets = "lib: Foo@\nr: lib ' answer\ns: lib ' 1\n";
+  const held = compileProgramRiscv(gets, undefined, { imports });
+  assert.deepEqual(held.skipped, []);
+  assert.deepEqual(held.structures, ["lib"]);
+  const getLines = runQemuImports(gets, imports);
+  assert.equal(getLines[4], "42"); // r: by name
+  assert.equal(getLines[5], "42"); // s: by position
+  // The function field, taken out by position and
+  // applied where it stands as a name.
+  const applied = "lib: Foo@\nf: lib ' 0\nt: f 41\n";
+  const pulled = compileProgramRiscv(applied, undefined, { imports });
+  assert.deepEqual(pulled.skipped, []);
+  assert.deepEqual(pulled.closures, ["f"]);
+  assert.equal(runQemuImports(applied, imports).at(-1), "42");
+  // Forcing that same function value answers !_ —
+  // it is a function, not a delay — exactly as the
+  // WASM stage answers VOID for it. (Forcing it in a
+  // program that also applies it is a separate
+  // measured boundary of this stage's force path,
+  // reachable with no packages at all; it is not
+  // exercised here.)
+  const forced = "lib: Foo@\nf: lib ' 0\nu: @f 41\n";
+  assert.equal(runQemuImports(forced, imports).at(-1), "!_");
+});
+
+test("riscv: packages — an unresolved import is recorded, not fatal", { skip: qemuSkip }, () => {
+  const main = "`nowhere.sn`@~\nx: 1\nr: x + 1\n";
+  // The reader records the miss in its imports, the
+  // same record the reader's own tests read.
+  assert.deepEqual(readProgram(main).imports, [{ name: "nowhere.sn", resolved: false }]);
+  // The compile carries on with what the file itself
+  // defines, and the run answers.
+  const result = compileProgramRiscv(main, undefined, { imports: new Map() });
+  assert.deepEqual(result.compiled, ["x", "r"]);
+  assert.deepEqual(result.skipped, []);
+  assert.deepEqual(runQemuImports(main, new Map()), ["1", "2"]);
+  // An unresolved hold is recorded the same way; the
+  // name that stood on it is skipped as the marked
+  // form it stayed, and the rest still runs.
+  const held = "x: Nope@\nr: 7\n";
+  assert.deepEqual(readProgram(held).imports, [{ name: "Nope", resolved: false }]);
+  const heldResult = compileProgramRiscv(held, undefined, { imports: new Map() });
+  assert.deepEqual(heldResult.compiled, ["r"]);
+  assert.deepEqual(heldResult.skipped.map((s) => s.name), ["x"]);
+  assert.deepEqual(runQemuImports(held, new Map()), ["7"]);
 });
