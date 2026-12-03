@@ -126,6 +126,11 @@ const pviewItems = (v: Extract<Value, { type: "pview" }>): Value[] =>
  * by `op` with `param` (`~` steps by 1 toward `end`). With no
  * `end` it is an open sequence, evaluated lazily — its numbers
  * are computed only as far as a get or a slice asks for them.
+ * The walk runs over codes; the range's birth (`elem`) follows
+ * its start: a Char start makes a range whose terms are chars,
+ * read and stepped by code point. The end is only a bound and
+ * the param only a count of code steps, so neither carries
+ * the birth.
  */
 export interface RangeValue {
   readonly type: "range";
@@ -133,10 +138,20 @@ export interface RangeValue {
   readonly op: string;
   readonly param: bigint;
   readonly end?: bigint;
+  readonly elem: "int" | "char";
 }
 
-function mkRange(start: bigint, op: string, param: bigint, end?: bigint): RangeValue {
-  return end === undefined ? { type: "range", start, op, param } : { type: "range", start, op, param, end };
+function mkRange(start: bigint, op: string, param: bigint, end: bigint | undefined, elem: "int" | "char"): RangeValue {
+  return end === undefined ? { type: "range", start, op, param, elem } : { type: "range", start, op, param, end, elem };
+}
+
+/** A code point a char can stand for: the same span the
+ *  arithmetic's char answers keep (no surrogate gap). */
+const isCharCode = (n: bigint): boolean => n >= 0n && n <= 0x10ffffn && !(n >= 0xd800n && n <= 0xdfffn);
+
+/** The value one term of a range stands for, in its birth. */
+function rangeTerm(range: RangeValue, code: bigint): Value {
+  return range.elem === "char" ? { type: "char", code: Number(code) } : { type: "int", value: code };
 }
 
 /** A short display hash of an identity key (6 hex digits). */
@@ -287,11 +302,17 @@ export function printValue(value: Value): string {
       return `[${value.fields
         .map(([k, v]) => `${k} : ${v.type === "seq" ? `[${printValue(v)}]` : printValue(v)}`)
         .join(" ")}]`;
-    case "range":
-      if (value.op === "~") return `${value.start} ~ ${value.end}`;
+    case "range": {
+      // A char range spells its start (and its end, when the
+      // end is a code a char can stand for) as char literals;
+      // the param stays a number — it is a count of steps.
+      const show = (n: bigint): string =>
+        value.elem === "char" && isCharCode(n) ? `\\${String.fromCodePoint(Number(n))}` : `${n}`;
+      if (value.op === "~") return `${show(value.start)} ~ ${show(value.end as bigint)}`;
       return value.end === undefined
-        ? `${value.start} ${value.op} ${value.param}`
-        : `${value.start} ${value.op} ${value.param} ~ ${value.end}`;
+        ? `${show(value.start)} ${value.op} ${value.param}`
+        : `${show(value.start)} ${value.op} ${value.param} ~ ${show(value.end)}`;
+    }
     case "fn":
       return "<function>";
   }
@@ -1268,12 +1289,12 @@ class Evaluator {
     if (target.type === "range") {
       if (at >= 0) {
         const term = this.termAt(target, at);
-        return term === undefined ? VOID : { type: "seq", items: [{ type: "int", value: term }] };
+        return term === undefined ? VOID : { type: "seq", items: [rangeTerm(target, term)] };
       }
       const { terms, complete } = this.enumerate(target, 100001);
       if (!complete) return VOID;
       const i = terms.length + at;
-      return i < 0 ? VOID : { type: "seq", items: [{ type: "int", value: terms[i] as bigint }] };
+      return i < 0 ? VOID : { type: "seq", items: [rangeTerm(target, terms[i] as bigint)] };
     }
     if (target.type === "str") {
       // As with a length-1 slice of a string: the char itself.
@@ -1325,7 +1346,7 @@ class Evaluator {
       const needFull = to === undefined || from < 0 || (to !== undefined && to < 0);
       const maxCount = needFull ? 100001 : Math.max(from, to as number) + 1;
       const { terms } = this.enumerate(target, maxCount);
-      const asValues = terms.map((t) => ({ type: "int", value: t }) as Value);
+      const asValues = terms.map((t) => rangeTerm(target, t));
       const idx = this.sliceIndices(asValues.length, from, to, line, 100000);
       if (idx.length === 0) return VOID;
       const items = idx.map((i) => asValues[i] as Value);
@@ -1355,34 +1376,57 @@ class Evaluator {
    * progressions (lazy sequences) stepping by the operation with
    * the right operand. A following `~ end` caps a progression;
    * a stepped operator on a range re-steps it, keeping its end.
+   * The birth follows the start: a Char start makes a range of
+   * chars. The right operand is only ever read by code — an
+   * Int by its value, a Char by its code point — whether it
+   * stands as the end (a bound) or as a step (a count of code
+   * steps), so `(\a ~ 101)` is a char range ending at code 101
+   * and `(97 ~ \e)` an Int range bounded by \e's code.
    */
   private rangeInfix(op: string, l: Value, r: Value, line: number): Value {
     if (l.type === "void" || r.type === "void") return VOID;
-    if (op === "~") {
-      if (l.type === "range" && r.type === "int") return mkRange(l.start, l.op, l.param, r.value);
-      if (l.type === "int" && r.type === "int") return mkRange(l.value, "~", 1n, r.value);
-    } else {
-      if (l.type === "range" && r.type === "int") return mkRange(l.start, op, r.value, l.end);
-      if (l.type === "int" && r.type === "int") return mkRange(l.value, op, r.value, undefined);
+    const codeOf = (v: Value): bigint | undefined =>
+      v.type === "int" ? v.value : v.type === "char" ? BigInt(v.code) : undefined;
+    const rc = codeOf(r);
+    if (rc !== undefined) {
+      if (op === "~") {
+        if (l.type === "range") return mkRange(l.start, l.op, l.param, rc, l.elem);
+        if (l.type === "char") return mkRange(BigInt(l.code), "~", 1n, rc, "char");
+        if (l.type === "int") return mkRange(l.value, "~", 1n, rc, "int");
+      } else {
+        if (l.type === "range") return mkRange(l.start, op, rc, l.end, l.elem);
+        if (l.type === "char") return mkRange(BigInt(l.code), op, rc, undefined, "char");
+        if (l.type === "int") return mkRange(l.value, op, rc, undefined, "int");
+      }
     }
-    throw new SignNotYetError(line, "a range over non-Int values (V12)");
+    throw new SignNotYetError(line, "a range over values with no code (V12)");
   }
 
   /** The next number of a progression, or undefined where the
-   *  step has no arrow (overflow, division by zero, …). */
+   *  step has no arrow (overflow, division by zero, …). In a
+   *  char range a step onto a code no char can stand for (past
+   *  the code space, or in the surrogate gap) has no arrow
+   *  either, so the walk ends there, as an Int walk ends at
+   *  its overflow. */
   private rangeNext(range: RangeValue, cur: bigint): bigint | undefined {
     const fits = (v: bigint): bigint | undefined => (v >= INT_MIN && v <= INT_MAX ? v : undefined);
+    let next: bigint | undefined;
     switch (range.op) {
       case "~":
-        return cur + ((range.end as bigint) >= range.start ? 1n : -1n);
+        next = cur + ((range.end as bigint) >= range.start ? 1n : -1n);
+        break;
       case "~+":
-        return fits(cur + range.param);
+        next = fits(cur + range.param);
+        break;
       case "~-":
-        return fits(cur - range.param);
+        next = fits(cur - range.param);
+        break;
       case "~*":
-        return fits(cur * range.param);
+        next = fits(cur * range.param);
+        break;
       case "~/":
-        return range.param === 0n ? undefined : cur / range.param;
+        next = range.param === 0n ? undefined : cur / range.param;
+        break;
       case "~^": {
         if (range.param < 0n) return undefined;
         if (cur >= -1n && cur <= 1n) {
@@ -1391,11 +1435,14 @@ class Evaluator {
           return range.param % 2n === 0n ? 1n : -1n;
         }
         if (range.param > 64n) return undefined; // certainly past 64-bit
-        return fits(cur ** range.param);
+        next = fits(cur ** range.param);
+        break;
       }
       default:
         return undefined;
     }
+    if (next !== undefined && range.elem === "char" && !isCharCode(next)) return undefined;
+    return next;
   }
 
   /** Whether a number has stepped past the range's end. */
@@ -1548,14 +1595,14 @@ class Evaluator {
       if (nameKey !== undefined || index === undefined) return VOID;
       if (index >= 0) {
         const term = this.termAt(target, index);
-        return term === undefined ? VOID : { type: "int", value: term };
+        return term === undefined ? VOID : rangeTerm(target, term);
       }
       // A negative position counts from the back, which an open
       // sequence does not have until it is known to end.
       const { terms, complete } = this.enumerate(target, 100001);
       if (!complete) return VOID;
       const i = terms.length + index;
-      return i < 0 ? VOID : { type: "int", value: terms[i] as bigint };
+      return i < 0 ? VOID : rangeTerm(target, terms[i] as bigint);
     }
     if (target.type === "str") {
       // A string is a List of chars (§2).
@@ -1790,7 +1837,9 @@ class Evaluator {
       );
     }
     if (a.type === "range" && b.type === "range") {
-      return a.start === b.start && a.op === b.op && a.param === b.param && a.end === b.end;
+      // The birth is part of the data: an Int range over the
+      // same codes is not the same entity as a char range.
+      return a.elem === b.elem && a.start === b.start && a.op === b.op && a.param === b.param && a.end === b.end;
     }
     if (a.type === "addr" && b.type === "addr") return a.key === b.key; // tree identity (R62)
     if (a.type === "fn" && b.type === "fn") {

@@ -198,6 +198,74 @@ test("type file: concrete types where an operation determines them", () => {
   );
 });
 
+test("type file: a char range's terms derive Char, its file form stays Range", () => {
+  // The birth rides inside the derivation only: the .st text
+  // spells both births `Range`, while the gets on a char-born
+  // range derive the Char terms the value stage answers.
+  const src = [
+    "cr : \\a ~ \\e", // a Char start makes a char range
+    "one : cr ' 1", // a single get on it is a Char
+    "terms : cr ' [0 ~ 2]", // a slice of it is a List of Char
+    "ir : 97 ~ \\e", // an Int start bounded by a char's code stays an Int range
+    "ione : ir ' 1",
+    "mixed : \\a ~ 101", // a Char start capped by a code is a char range
+    "mone : mixed ' 4",
+    "step : \\a ~+ 2", // a stepped char range
+    "sone : step ' 3",
+    "cap : x ? x ~ \\e", // beside a char end, the operand is not pinned to Int
+    "asend : x ? \\a ~ x", // and neither is a char range's bound
+  ].join("\n");
+  assert.equal(
+    deriveTypes(src).text,
+    [
+      "cr    : Range",
+      "one   : Char",
+      "terms : [Char ~Char]",
+      "ir    : Range",
+      "ione  : Int",
+      "mixed : Range",
+      "mone  : Char",
+      "step  : Range",
+      "sone  : Char",
+      "cap   : A -> Range",
+      "asend : A -> Range",
+      "`定義の大きさ（本体の木のノード数）`",
+      "cr    : 3",
+      "one   : 3",
+      "terms : 6",
+      "ir    : 3",
+      "ione  : 3",
+      "mixed : 3",
+      "mone  : 3",
+      "step  : 3",
+      "sone  : 3",
+      "cap   : 4",
+      "asend : 4",
+    ].join("\n"),
+  );
+});
+
+test("type file: an input beside a char literal is not pinned to Int", () => {
+  // The pin exception reaches the inputs too: a name standing
+  // as a range operand beside a char literal may be the start
+  // of a char-born range, so its birth is left open (A),
+  // where an Int-beside operand still pins Int.
+  const src = ["r : lo ~ \\z", "s : lo2 ~ 9"].join("\n");
+  assert.equal(
+    deriveTypes(src).text,
+    [
+      "r   : Range",
+      "s   : Range",
+      "`このファイルで定義されていない名前（入力）`",
+      "lo  : A",
+      "lo2 : Int",
+      "`定義の大きさ（本体の木のノード数）`",
+      "r   : 3",
+      "s   : 3",
+    ].join("\n"),
+  );
+});
+
 test("type file: @ takes the pointed function's type where the pointing is visible", () => {
   const src = [
     "inc : x ? x + 1",

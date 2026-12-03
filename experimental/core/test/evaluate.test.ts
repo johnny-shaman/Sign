@@ -162,6 +162,46 @@ test("a range point-free is a plain two-argument function (R32)", () => {
   assert.deepEqual(lineValues("([~*] 1 2 ~ 100) ' 3"), ["8"]);
 });
 
+test("a char range: the birth follows the start, the rest is read by code (§3.7)", () => {
+  assert.deepEqual(lineValues("\\a ~ \\e"), ["\\a ~ \\e"]);
+  assert.deepEqual(lineValues("(\\a ~ \\e) ' 1"), ["\\b"]); // a single get answers a Char
+  assert.deepEqual(lineValues("(\\a ~ \\e) ' [0 ~ 2]"), ["\\a \\b \\c"]); // a slice answers the Char terms
+  assert.deepEqual(lineValues("(\\a ~ \\e) ' 1~"), ["\\b \\c \\d \\e"]);
+  assert.deepEqual(lineValues("(\\a ~ \\e) ' ~1"), ["\\b"]); // the one-position key keeps the vessel
+  assert.deepEqual(lineValues("(\\a ~ \\e) ' -1"), ["\\e"]); // from the back, as with Int ranges
+  assert.deepEqual(lineValues("(\\a ~ \\e) ' 9"), ["!_"]); // past the end, as with Int ranges
+  assert.deepEqual(lineValues("(\\e ~ \\a) ' [0 ~ 4]"), ["\\e \\d \\c \\b \\a"]); // descending walks down
+  assert.deepEqual(lineValues("(\\a ~ \\e) ' [2 ~ 0]"), ["\\c \\b \\a"]); // a descending key walks back
+  // The end is only a bound, read by code, whichever birth it carries.
+  assert.deepEqual(lineValues("(\\a ~ 101) ' 4"), ["\\e"]); // a char range ending at code 101
+  assert.deepEqual(lineValues("(97 ~ \\e) ' 1"), ["98"]); // an Int range bounded by \e's code
+  assert.deepEqual(lineValues("97 ~ \\e"), ["97 ~ 101"]); // and it prints as the Int range it is
+});
+
+test("the stepped char ranges step by code, and re-stepping keeps the end (§3.7)", () => {
+  assert.deepEqual(lineValues("(\\a ~+ 2) ' [0 ~ 3]"), ["\\a \\c \\e \\g"]);
+  assert.deepEqual(lineValues("(\\a ~+ 2 ~ \\g) ' 0~"), ["\\a \\c \\e \\g"]); // capped by a following ~
+  assert.deepEqual(lineValues("((\\a ~ \\z) ~+ 2) ' [0 ~ 3]"), ["\\a \\c \\e \\g"]); // re-stepped, end kept
+  assert.deepEqual(lineValues("((\\a ~ \\z) ~+ 2)"), ["\\a ~+ 2 ~ \\z"]); // and printed in its birth
+  // A step onto a code no char can stand for has no arrow: the
+  // walk ends there, as an Int walk ends at its overflow.
+  assert.deepEqual(lineValues("(\\\uD7FF ~ \\\uE000) ' 0"), ["\\\uD7FF"]); // the surrogate gap is not stepped over
+  assert.deepEqual(lineValues("(\\\uD7FF ~ \\\uE000) ' 1"), ["!_"]);
+});
+
+test("range == is birth-sensitive: the birth is part of the data (V6)", () => {
+  assert.deepEqual(lineValues("(\\a ~ \\e) == (\\a ~ \\e)"), ["\\a ~ \\e"]);
+  assert.deepEqual(lineValues("(\\a ~ \\e) == (97 ~ 101)"), ["!_"]); // the same codes, a different birth
+  assert.deepEqual(lineValues("(97 ~ 101) == (\\a ~ \\e)"), ["!_"]);
+});
+
+test("a range point-free over chars goes through the same path (R32)", () => {
+  assert.deepEqual(lineValues("[~] \\a \\e"), ["\\a ~ \\e"]);
+  assert.deepEqual(lineValues("[~+] \\a 2"), ["\\a ~+ 2"]);
+  assert.deepEqual(lineValues("[\\a ~] \\e"), ["\\a ~ \\e"]); // the start fixed in the bracket
+  assert.deepEqual(lineValues("([~] \\a \\e) ' 0"), ["\\a"]);
+});
+
 test("strings and chars: a string is a List of chars (§2)", () => {
   assert.deepEqual(lineValues("s : `hello`\ns"), ["`hello`"]);
   assert.deepEqual(lineValues("\\a"), ["\\a"]);

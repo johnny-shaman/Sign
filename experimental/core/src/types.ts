@@ -41,9 +41,10 @@
  * operations follow the value stage's own determination
  * (a float makes a float, a char shifted by `+` stays a
  * char, address arithmetic stays an address, an address
- * divided by an address is an Int), the range family is
- * Int on both sides and answers a Range, and a get
- * carries the elements' or fields' concrete types. A
+ * divided by an address is an Int), the range family
+ * reads both sides by code and answers a Range — of Int
+ * terms, or of Char terms when its start is a Char — and
+ * a get carries the elements' or fields' concrete types. A
  * parameter is pinned only by a determining use — as an
  * operand of the range family, or in a concrete seat of
  * a traced arrow. Arithmetic against a literal does not
@@ -62,7 +63,9 @@
  * has no birth in the file, so the reader reads it as a
  * value wherever it stands, and its type is only what a
  * determining use pins: an operand of the range family
- * is an Int; a name only stood with stays A. Inputs are
+ * is an Int (unless it stands beside a char literal,
+ * where the range may be char-born and the use pins
+ * nothing); a name only stood with stays A. Inputs are
  * listed after the
  * definitions, under their own comment line, and the
  * definitions are then re-derived with the inputs in
@@ -143,7 +146,7 @@ export type Type =
   | { readonly kind: "char" }
   | { readonly kind: "str" }
   | { readonly kind: "addr"; readonly at?: string }
-  | { readonly kind: "range" }
+  | { readonly kind: "range"; readonly elem: "int" | "char" }
   | { readonly kind: "arrow"; readonly from: Type; readonly to: Type }
   | { readonly kind: "defaulted"; readonly seat: Type; readonly def: Type }
   | { readonly kind: "vessel"; readonly items: readonly Type[]; readonly rest: boolean }
@@ -198,7 +201,13 @@ function addressSpelling(tree: Tree): string | undefined {
   }
   return undefined;
 }
-const RANGE: Type = { kind: "range" };
+/** A range type: the birth of its terms, which follows the
+ *  range's start (an Int start, or a Char start read by
+ *  code). The type file spells both births the same way —
+ *  `Range` — so the birth is derivation's own knowledge,
+ *  not something the file's text carries. */
+const RANGE: Type = { kind: "range", elem: "int" };
+const RANGE_CHAR: Type = { kind: "range", elem: "char" };
 
 /** A type an operation has fully determined (no A, no L, no ?). */
 function isConcrete(t: Type): boolean {
@@ -402,8 +411,8 @@ function blockTrees(body: BlockBody): Tree[] {
 /** The types a body's uses determine for its parameters.
  *  A parameter is pinned only where an operation decides
  *  the type outright: as an operand of the range family
- *  (Int on both sides, nothing else is read), or in a seat
- *  of a traced arrow whose type is already concrete.
+ *  (Int, unless the use speaks Char — see the walk), or in
+ *  a seat of a traced arrow whose type is already concrete.
  *  Arithmetic against a literal does NOT pin — `x + 1` may
  *  be Int, Char or Float, and the type file does not
  *  choose. Conflicting pins cancel. */
@@ -417,8 +426,27 @@ function collectPins(body: Tree | BlockBody, env: Env, params: ReadonlySet<strin
   };
   const walk = (t: Tree): void => {
     if (t.type === "infix" && RANGE_FAMILY.has(t.op)) {
-      if (t.left.type === "name") pin(t.left.text, INT);
-      if (t.right.type === "name") pin(t.right.text, INT);
+      // A range operand is read by code, so the family pins
+      // Int — with one exception: where the use speaks Char,
+      // an Int pin would contradict the birth the range's
+      // start gives it. The use speaks Char when the other
+      // side derives Char (a char literal above all) or a
+      // char-born range; and a name another use has already
+      // pinned Char keeps that pin. In those cases the use
+      // pins nothing: as a bound the name may be Int or
+      // Char, and as a start its birth is the caller's.
+      const speaksChar = (side: Tree): boolean => {
+        const st = typeOf(side, env);
+        return st.kind === "char" || (st.kind === "range" && st.elem === "char");
+      };
+      const pinOperand = (side: Tree, other: Tree): void => {
+        if (side.type !== "name") return;
+        if (pins.get(side.text)?.kind === "char") return;
+        if (speaksChar(other)) return;
+        pin(side.text, INT);
+      };
+      pinOperand(t.left, t.right);
+      pinOperand(t.right, t.left);
     }
     if (t.type === "apply") {
       const args: Tree[] = [];
@@ -483,6 +511,15 @@ function solve(entries: readonly (readonly [string, Tree])[], base: Env, pt: Poi
       const before = env.get(name) as Type;
       const next = typeOf(tree, env, pt);
       if (printType(next) === printType(before)) {
+        // The printed form does not carry a range's birth,
+        // so a round that only refines the birth — the start
+        // name's type settled since the last round — still
+        // counts as a change; the newer round read a more
+        // settled file.
+        if (next.kind === "range" && before.kind === "range" && next.elem !== before.elem) {
+          env.set(name, next);
+          changed = true;
+        }
         fresh.delete(name);
         continue;
       }
@@ -861,7 +898,10 @@ function getType(target: Type, key: Tree): Type {
   }
   if (kind === "pos" || kind === "one") {
     if (target.kind === "str") return CHAR; // a string indexes as its chars
-    if (target.kind === "range") return kind === "one" ? vessel([INT]) : INT;
+    if (target.kind === "range") {
+      const elem = target.elem === "char" ? CHAR : INT; // a term carries the range's birth
+      return kind === "one" ? vessel([elem]) : elem;
+    }
     if (target.kind === "addr") return kind === "one" ? vessel([ADDR]) : UNK; // the content is the hardware side's
     if (target.kind === "vessel") {
       const pos = keyPos(key);
@@ -885,7 +925,7 @@ function getType(target: Type, key: Tree): Type {
   }
   if (kind === "slice") {
     if (target.kind === "str") return STR;
-    if (target.kind === "range") return vessel([INT], true); // the terms, as a List
+    if (target.kind === "range") return vessel([target.elem === "char" ? CHAR : INT], true); // the terms, as a List
     if (target.kind === "addr") return vessel([ADDR], true); // the unseen List of places
     if (target.kind === "vessel" || target.kind === "A") return target;
     return UNK;
@@ -949,10 +989,22 @@ function bitType(op: string, l: Type, r: Type): Type {
   return INT;
 }
 
+/** The type of a range-family expression: a range whose
+ *  birth follows its start — the left side, which for a
+ *  re-stepped or capped range is the range it already is.
+ *  A start that does not derive Char leaves the birth Int,
+ *  as it was before char ranges were read. */
+function rangeType(left: Tree, env: Env, pt: Pointed): Type {
+  const lt = typeOf(left, env, pt);
+  if (lt.kind === "char") return RANGE_CHAR;
+  if (lt.kind === "range") return lt;
+  return RANGE;
+}
+
 function infixType(op: string, left: Tree, right: Tree, env: Env, pt: Pointed = NO_POINTED): Type {
   if (op === "'") return getType(typeOf(left, env, pt), right);
   if (op === "@") return getType(typeOf(right, env, pt), left);
-  if (RANGE_FAMILY.has(op)) return RANGE;
+  if (RANGE_FAMILY.has(op)) return rangeType(left, env, pt);
   if (op === "==" || op === "!==") return typeOf(left, env, pt);
   if (op === "<" || op === "<=" || op === "=" || op === ">=" || op === ">" || op === "!=") {
     return typeOf(left, env, pt);
@@ -1105,8 +1157,15 @@ function collectInputUses(rows: readonly ReadRow[], defined: ReadonlySet<string>
           return;
         }
         if (RANGE_FAMILY.has(t.op)) {
-          for (const side of [t.left, t.right]) {
-            if (side.type === "name" && !bound.has(side.text)) record(side.text, { kind: "range" });
+          for (const [side, other] of [[t.left, t.right], [t.right, t.left]] as const) {
+            if (side.type === "name" && !bound.has(side.text)) {
+              // The same exception as the parameter pins:
+              // beside a char literal the use does not force
+              // the name to Int — the range may be char-born,
+              // and the name's birth is the caller's to give.
+              const charBeside = other.type === "literal" && literalType(other.text).kind === "char";
+              record(side.text, charBeside ? { kind: "value" } : { kind: "range" });
+            }
           }
         }
         walk(t.left, bound);
@@ -1258,7 +1317,7 @@ function birthOf(v: Value): Type | undefined {
     case "str":
       return STR;
     case "range":
-      return RANGE;
+      return v.elem === "char" ? RANGE_CHAR : RANGE;
     case "place":
       return addrOf(`0x${v.at.toString(16)}`);
     case "seq": {
