@@ -877,7 +877,15 @@ per definition, written on first use; a definition
 standing on an input is shared the same way, while
 the input's own name still reads its cell at every
 reference — definitions standing on it keep their
-first answers within an instance). The
+first answers within an instance). A small,
+scalar, acyclic shared definition is substituted
+instead: a reference emits its body inline (the
+line is an expanded size of 8 tree nodes — the
+.st carries types, no sizes, so the body tree is
+the measure; see examples/bench-substitution.ts
+for the measurements the line stands on), while
+its own wrapper and cell stand for its export
+and for references in tail position. The
 Sign-written generator emits `return_call` for a
 call in tail position — a function body's root, a
 bare row, or a branch row that is last or whose

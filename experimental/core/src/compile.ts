@@ -1512,6 +1512,16 @@ interface FnEmit {
    *  wrapper, not its raw twin — the wrapper is
    *  where the shared value lives. */
   readonly memoCells: ReadonlyMap<string, number>;
+  /** Definitions a reference substitutes: the body
+   *  tree the reference emits inline, with the free
+   *  names of its full expansion (a reference whose
+   *  frame binds one of those names as a parameter
+   *  goes through the cell instead — the inline body
+   *  would capture the parameter). Only small,
+   *  scalar, acyclic shared definitions stand here;
+   *  the definition's own wrapper and cell stand
+   *  regardless. */
+  readonly subst: ReadonlyMap<string, { readonly tree: Tree; readonly refs: ReadonlySet<string> }>;
   /** Definitions proven to answer a present value on
    *  every path (a greatest fixpoint over the settled
    *  table). A branch arm whose value calls one can
@@ -2273,6 +2283,23 @@ function emit(e: FnEmit, tree: Tree, tail = false): void {
       const info = e.infos.get(tree.text);
       if (info?.kind === "fn") {
         buildRecord(e, { target: tree.text, caps: [] }, [], 0); // the function as a delay
+        return;
+      }
+      const sub = tail ? undefined : e.subst.get(tree.text);
+      if (
+        sub !== undefined &&
+        ![...sub.refs].some(
+          (n) => e.params.has(n) || e.patternLocals.has(n) || e.paramFlags.has(n),
+        )
+      ) {
+        // A substituted reference: the definition's
+        // body, emitted here. The snapshot is copied,
+        // which for a scalar word is the sharing
+        // reading itself. A reference in tail
+        // position, and one whose frame binds a name
+        // the body mentions, keeps the cell's path
+        // below.
+        emit(e, sub.tree, false);
         return;
       }
       if (tail) {
@@ -4154,8 +4181,8 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
   // only ever emits literal keys — because
   // under-tainting would drop a write.
   const memoNames: string[] = [];
+  const refsOf = new Map<string, { refs: Set<string>; writes: boolean }>();
   {
-    const refsOf = new Map<string, { refs: Set<string>; writes: boolean }>();
     function walkTree(
       t: Tree,
       bound: ReadonlySet<string>,
@@ -4260,6 +4287,154 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
       if (info.kind === "fn" || info.kind === "closure") continue;
       if (inputNames.has(n) || tainted.has(n)) continue;
       memoNames.push(n);
+    }
+  }
+  // Which shared definitions a reference substitutes
+  // instead of sharing. Substitution and sharing are
+  // the same reading — a definition is a snapshot —
+  // but they pull opposite ways on speed: a reference
+  // through the cell pays a call and a done-check, a
+  // substituted reference pays the body's own cost
+  // again. The bench in examples/bench-substitution.ts
+  // measures the call-and-check at about 2.4 ns a
+  // reference on a hot loop (the all-shared loop runs
+  // ~28 ms where the same loop with the literal
+  // written in runs ~22 ms), and a body of a handful
+  // of nodes costs less than that to recompute — so
+  // the line is drawn at an expanded size of 8 nodes.
+  // The size is the definition body's tree-node
+  // count, expanded through other substituted
+  // definitions (the .st carries types, no sizes;
+  // the tree is the measure there is). Only a
+  // scalar kind is substituted — an Int or a Char,
+  // whose copy no program can tell from the shared
+  // word (a float definition is outside this stage's
+  // slice altogether). A record-valued definition
+  // keeps its cell: a record has an address, and an
+  // address can be observed. Three more guards keep
+  // the copy honest: the expanded body may not read
+  // an input (an input's name is a live read, not a
+  // snapshot — a definition standing on one keeps
+  // the answer it first computed), may not cycle
+  // (its expansion must end), and — checked where a
+  // reference is emitted — may not have a free name
+  // the referencing frame binds as a parameter,
+  // which the inline body would capture. The
+  // definition's own wrapper and cell stand either
+  // way: its export answers through them, and a
+  // reference in tail position, or one whose frame
+  // binds a name the body mentions, goes through
+  // the cell as before.
+  const SUBST_MAX = 8;
+  const subst = new Map<string, { tree: Tree; refs: ReadonlySet<string> }>();
+  {
+    function treeSize(t: Tree): number {
+      switch (t.type) {
+        case "literal":
+        case "name":
+        case "unit":
+        case "void":
+          return 1;
+        case "bracket":
+          return 1 + treeSize(t.inner);
+        case "marked":
+          return 1 + treeSize(t.core);
+        case "infix":
+          return 1 + treeSize(t.left) + treeSize(t.right);
+        case "apply":
+          return 1 + treeSize(t.fn) + treeSize(t.arg);
+        case "product":
+        case "construct":
+          return 1 + t.items.reduce((n, i) => n + treeSize(i), 0);
+        case "compose":
+          return 1 + t.stages.reduce((n, s) => n + treeSize(s), 0);
+        case "pointfree":
+          return 1 + t.args.reduce((n, a) => n + treeSize(a), 0);
+        case "struct":
+          return 1 + t.fields.reduce((n, f) => n + treeSize(f.value), 0);
+        case "lambda": {
+          let n = 1;
+          const rows = t.seats ?? t.rows;
+          if (rows !== undefined) {
+            for (const r of rows) if (r.type === "name" && r.default !== undefined) n += treeSize(r.default);
+          }
+          return n + bodySize(t.body);
+        }
+      }
+    }
+    function bodySize(b: Tree | BlockBody): number {
+      if (b.type !== "block") return treeSize(b);
+      let n = 1;
+      for (const row of b.rows) {
+        n += row.type === "row" ? treeSize(row.tree) : treeSize(row.cond) + bodySize(row.value);
+      }
+      return n;
+    }
+    const inputNames = new Set(inputSigs.map(([n]) => n));
+    const candidates = new Set(
+      memoNames.filter((n) => {
+        const kind = (infos.get(n) as DefInfo).kind;
+        return kind === "int" || kind === "char";
+      }),
+    );
+    // A candidate that reaches itself through other
+    // candidates would expand forever; it and every
+    // candidate standing on it keep the cell.
+    const reachesSelf = (start: string): boolean => {
+      const seen = new Set<string>();
+      const walk = (n: string): boolean => {
+        for (const r of refsOf.get(n)?.refs ?? []) {
+          if (r === start) return true;
+          if (!candidates.has(r) || seen.has(r)) continue;
+          seen.add(r);
+          if (walk(r)) return true;
+        }
+        return false;
+      };
+      return walk(start);
+    };
+    const live = new Set([...candidates].filter((n) => !reachesSelf(n)));
+    // The expanded size and free-name set of a
+    // definition, with references to other live
+    // candidates expanded and every other reference
+    // counted as the one node it is. A definition
+    // leaves the live set while its expansion reads
+    // an input or outgrows the line; removals only
+    // shrink other expansions, so this settles.
+    const expanded = (start: string): { size: number; refs: Set<string> } => {
+      const memo = new Map<string, { size: number; refs: Set<string> }>();
+      const go = (n: string): { size: number; refs: Set<string> } => {
+        const hit = memo.get(n);
+        if (hit !== undefined) return hit;
+        const tree = treeOf.get(n) as Tree;
+        const refs = new Set<string>();
+        let size = treeSize(tree);
+        for (const r of refsOf.get(n)?.refs ?? []) {
+          refs.add(r); // the name node itself is looked up in the frame
+          if (live.has(r)) {
+            const sub = go(r);
+            size += sub.size - 1; // the name node expands into the body
+            for (const x of sub.refs) refs.add(x);
+          }
+        }
+        const out = { size, refs };
+        memo.set(n, out);
+        return out;
+      };
+      return go(start);
+    };
+    for (let changed = true; changed; ) {
+      changed = false;
+      for (const n of [...live]) {
+        const { size, refs } = expanded(n);
+        if (size > SUBST_MAX || [...refs].some((r) => inputNames.has(r))) {
+          live.delete(n);
+          changed = true;
+        }
+      }
+    }
+    for (const n of live) {
+      subst.set(n, { tree: treeOf.get(n) as Tree, refs: expanded(n).refs });
     }
   }
   const arities: Record<string, number> = {};
@@ -4522,6 +4697,7 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
       index,
       rawIndex,
       memoCells,
+      subst,
       neverVoid,
       infos,
       anon,

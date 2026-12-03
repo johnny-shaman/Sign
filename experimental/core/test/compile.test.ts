@@ -1405,6 +1405,108 @@ test("compiler shared values: a value first computed inside a call stands for la
   assert.equal(val((exports["r"] as Exported)()), 15n);
 });
 
+test("compiler substituted values: a small scalar definition answers identically at every reference", () => {
+  // k is small, scalar and acyclic, so a reference
+  // emits its body where it stands instead of
+  // calling through the shared cell. The answers
+  // are the sharing answers, at every reference —
+  // inside a function body, at a definition's own
+  // line, and through the definition's export,
+  // which still answers through its cell.
+  const src = [
+    "k : 6 * 7",
+    "f : x ? x + k + k",
+    "a : f 0",
+    "b : k + k",
+    "deep : f (f 1)",
+  ].join("\n");
+  const { exports, skipped } = runWasm(src);
+  assert.deepEqual(skipped, []);
+  assert.equal(val((exports["k"] as Exported)()), 42n);
+  assert.equal(val((exports["a"] as Exported)()), 84n);
+  assert.equal(val((exports["b"] as Exported)()), 84n);
+  assert.equal(val((exports["deep"] as Exported)()), 169n);
+  assert.equal(val((exports["f"] as Exported)(10n)), 94n);
+});
+
+test("compiler substituted values: a body mentioning a name the frame binds is not substituted there", () => {
+  // k's body mentions g. Inside f, g is a
+  // parameter: substituting k there would let the
+  // inline body read the parameter where the
+  // definition reads the global, so that reference
+  // goes through the cell and k keeps its own
+  // answer (11), while the parameter still reads
+  // as itself.
+  const src = [
+    "g : 10",
+    "k : g + 1",
+    "f : g ? k + g",
+    "r : f 100",
+    "plain : k + g",
+  ].join("\n");
+  const { exports, skipped } = runWasm(src);
+  assert.deepEqual(skipped, []);
+  assert.equal(val((exports["r"] as Exported)()), 111n);
+  assert.equal(val((exports["plain"] as Exported)()), 21n);
+});
+
+test("compiler substituted values: a record-valued definition is still shared — one address at every reference", () => {
+  // A record has an address a program can observe,
+  // so a sequence definition keeps its cell however
+  // small it is: two references read the same
+  // record, not two copies.
+  const src = [
+    "v : [10 20 30]",
+    "a : v",
+    "b : v",
+    "pick : v ' 1",
+  ].join("\n");
+  const { exports, skipped } = runWasm(src);
+  assert.deepEqual(skipped, []);
+  const va = (exports["a"] as Exported)();
+  const vb = (exports["b"] as Exported)();
+  assert.equal(va[1], 1);
+  assert.equal(va[0], vb[0]); // the same record address
+  assert.equal(val((exports["pick"] as Exported)()), 20n);
+});
+
+test("compiler substituted values: a definition that writes is never substituted — its writes happen at each reference", () => {
+  // w bumps the word at cell on every evaluation.
+  // It is small and scalar, but it writes, so it is
+  // #-tainted and no reference substitutes it (or
+  // shares it): its own line, a's evaluation and
+  // b's evaluation write three times in all, and
+  // the read-back counts them — as on the RISC-V
+  // stage.
+  const src = [
+    "cell : 08x8000",
+    "w : cell # ((cell ' 0) + 1)",
+    "a : w",
+    "b : w",
+    "r : cell ' 0",
+  ].join("\n");
+  const { exports, skipped } = runWasm(src);
+  assert.deepEqual(skipped, []);
+  assert.equal(val((exports["w"] as Exported)()), 32768n);
+  assert.equal(val((exports["a"] as Exported)()), 32768n);
+  assert.equal(val((exports["b"] as Exported)()), 32768n);
+  assert.equal(val((exports["r"] as Exported)()), 3n);
+});
+
+test("compiler substituted values: a cyclic pair of definitions is not substituted", () => {
+  // a and b stand on each other: expanding either
+  // would never end, so both keep the cell's path
+  // and the program compiles exactly as it did
+  // before substitution. (Calling a or b is the
+  // program's own recursion; nothing here calls
+  // them.)
+  const src = ["a : b + 1", "b : a + 1", "ok : 7"].join("\n");
+  const { exports, skipped, result } = runWasm(src);
+  assert.deepEqual(result.compiled, ["a", "b", "ok"]);
+  assert.deepEqual(skipped, []);
+  assert.equal(val((exports["ok"] as Exported)()), 7n);
+});
+
 test("compiler kinds: a sequence returned through a bare-call cycle needs no identity wrapper", () => {
   // go's only arm is a bare call; disp answers a
   // sequence on one arm and go's own answer on the
