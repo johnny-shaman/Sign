@@ -1,0 +1,213 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+
+import { compileProgram } from "../src/compile.js";
+import { deriveHeader, deriveTypes } from "../src/types.js";
+
+/** The WebAssembly global, declared locally: the project's
+ *  lib set (ES2022 only) does not carry it, and the tests
+ *  run under Node, where it exists. */
+declare const WebAssembly: {
+  Module: new (bytes: Uint8Array) => object;
+  Instance: new (
+    module: object,
+    imports: Record<string, never>,
+  ) => { readonly exports: Record<string, unknown> };
+};
+
+type PairExported = (...args: bigint[]) => [bigint, number];
+
+interface WebAssemblyMemory {
+  readonly buffer: ArrayBuffer;
+  /** A memory64 memory takes and returns a BigInt page count. */
+  grow: (pages: number | bigint) => number | bigint;
+}
+
+/** type.sn — the Sign-written type derivation (piece T1) —
+ *  is a standalone module: it spreads tools / lexer /
+ *  parser with @~ and derives the .st text of the program
+ *  handed in through its `src` input (a sequence of Int
+ *  code points, the compiler's own convention), answering
+ *  it as the exported value definition `st`, again a
+ *  sequence of Int code points. The flat concatenation
+ *  (module texts joined, then type.sn without its import
+ *  lines) is what the header derivation sees, since
+ *  deriveHeader does not thread imports — the same
+ *  arrangement as the modular compiler's harness. */
+const moduleNames = ["tools", "lexer", "parser"];
+const moduleSources = new Map(
+  moduleNames.map((n) => [
+    n,
+    readFileSync(new URL(`../../selfhost/${n}.sn`, import.meta.url), "utf8"),
+  ]),
+);
+const typeSource = readFileSync(
+  new URL("../../selfhost/type.sn", import.meta.url),
+  "utf8",
+);
+const flatSource =
+  [...moduleSources.values()].join("\n") +
+  "\n" +
+  typeSource
+    .split("\n")
+    .filter((l) => !moduleNames.some((n) => l === `${n}@~`))
+    .join("\n");
+
+let typeModule: object | undefined;
+let srcCell = 0;
+function compileTypeSn(): { module: object; srcCell: number } {
+  if (typeModule !== undefined) return { module: typeModule, srcCell };
+  const { header } = deriveHeader(flatSource);
+  header.set("src", { fn: false, input: { kind: "seq", elem: "int" } });
+  const result = compileProgram(typeSource, header, { imports: moduleSources });
+  assert.ok(
+    result.compiled.includes("st"),
+    `type.sn's st did not compile (skipped: ${result.skipped
+      .map((s) => `${s.name} (${s.reason})`)
+      .join(", ")})`,
+  );
+  const src = result.inputs.find((i) => i.name === "src");
+  assert.ok(src !== undefined, "type.sn has no src input");
+  srcCell = src.cell;
+  typeModule = new WebAssembly.Module(result.wasm);
+  return { module: typeModule, srcCell };
+}
+
+/** Run type.sn over a program text and read the exported
+ *  st text back out of the module's memory. */
+function runTypeSn(programText: string): string {
+  const { module, srcCell: cell } = compileTypeSn();
+  const instance = new WebAssembly.Instance(module, {});
+  const memory = (instance.exports as { memory: WebAssemblyMemory }).memory;
+  memory.grow(16384n);
+  const mem = new DataView(memory.buffer);
+  const recAddr = 16384 * 65536 - 1_000_000;
+  const codes = [...programText].map((c) => c.codePointAt(0) as number);
+  mem.setBigInt64(recAddr, BigInt(codes.length), true);
+  codes.forEach((code, i) => mem.setBigInt64(recAddr + 8 * (i + 1), BigInt(code), true));
+  mem.setBigInt64(cell, BigInt(recAddr), true);
+  const stFn = (instance.exports as Record<string, PairExported>)["st"];
+  assert.ok(stFn !== undefined, "no st export");
+  const [addr, present] = stFn();
+  assert.equal(present, 1, "type.sn answered !_");
+  const out = new DataView(memory.buffer);
+  const len = Number(out.getBigInt64(Number(addr), true));
+  const textCodes: number[] = [];
+  for (let i = 0; i < len; i += 1) {
+    textCodes.push(Number(out.getBigInt64(Number(addr) + 8 * (i + 1), true)));
+  }
+  return String.fromCodePoint(...textCodes);
+}
+
+/** The T1 corpus: programs whose derivation lives entirely
+ *  in the solve layer (the fixed point over typeOf with
+ *  body pins). For each, type.sn's .st text must equal the
+ *  TS oracle's (deriveTypes) byte for byte — definition
+ *  lines, the inputs section, and the size section. */
+const corpus: ReadonlyArray<readonly [string, string]> = [
+  ["lit", "k : 42"],
+  ["arithLit", "k : 6 * 7"],
+  ["chain", "base : 40\nk : base + 2"],
+  ["fnA", "f : x ? x + 1"],
+  ["vessel", "v : [1 2 3]"],
+  ["vesselNames", "a : 1\nv : [a 2]"],
+  ["alias", "a : 5\nb : a"],
+  ["cmp", "a : 3\nb : a < 5"],
+  ["neg", "a : 0 - 5"],
+  ["inputUse", "r : src ' 0"],
+  ["block", "f : x ?\n\tx > 0 : 1\n\t0"],
+  ["get", "v : [10 20]\nr : v ' 1"],
+  ["fwd", "b : a\na : 5"],
+];
+
+for (const [name, program] of corpus) {
+  test(`type.sn derives the oracle's .st for ${name}`, () => {
+    assert.equal(runTypeSn(program), deriveTypes(program).text);
+  });
+}
+
+/** Pinned divergence — the measurement layer is a later
+ *  piece. TS's derivation also MEASURES: it evaluates the
+ *  in-file applications a program shows and pins seats and
+ *  returns by the measured births, so `inc 5` makes inc
+ *  Int -> Int there. type.sn implements only the solve
+ *  layer (measurement needs an evaluator in Sign), so the
+ *  same program derives A -> A / A here. The test pins
+ *  type.sn's text as it stands, and checks the oracle
+ *  really does give the measured answer, so the gap is
+ *  the documented one and not a silent drift. */
+test("type.sn pins the measurement-layer divergence (inc)", () => {
+  const program = "inc : x ? x + 1\nr : inc 5";
+  assert.equal(
+    deriveTypes(program).text,
+    [
+      "inc : Int -> Int",
+      "r   : Int",
+      "`定義の大きさ（本体の木のノード数）`",
+      "inc : 4",
+      "r   : 3",
+    ].join("\n"),
+  );
+  assert.equal(
+    runTypeSn(program),
+    [
+      "inc : A -> A",
+      "r   : A",
+      "`定義の大きさ（本体の木のノード数）`",
+      "inc : 4",
+      "r   : 3",
+    ].join("\n"),
+  );
+});
+
+/** Pinned divergences — the mini parser's slice. The mini
+ *  parser has no product tier outside brackets and no
+ *  infix `~` (range) tier — a settled reading of the
+ *  language, not a gap to close — so in a mini tree the
+ *  tail after `40` / `1` / `x` never becomes part of the
+ *  body: it reads as a phantom definition whose name is
+ *  the operator's code and whose body is the placeholder
+ *  [0], and type.sn filters those out. What remains is
+ *  the head alone, typed and sized as it stands in the
+ *  mini tree. TS's reader builds the whole tree, so the
+ *  oracle's answers differ; the tests pin type.sn's. */
+test("type.sn pins the parser-slice divergence (product outside brackets)", () => {
+  const program = "p : 40, 0";
+  assert.equal(
+    deriveTypes(program).text,
+    ["p : [Int Int]", "`定義の大きさ（本体の木のノード数）`", "p : 3"].join("\n"),
+  );
+  assert.equal(
+    runTypeSn(program),
+    ["p : Int", "`定義の大きさ（本体の木のノード数）`", "p : 1"].join("\n"),
+  );
+});
+
+test("type.sn pins the parser-slice divergence (range)", () => {
+  const program = "s : 1 ~ 5";
+  assert.equal(
+    deriveTypes(program).text,
+    ["s : Range", "`定義の大きさ（本体の木のノード数）`", "s : 3"].join("\n"),
+  );
+  assert.equal(
+    runTypeSn(program),
+    ["s : Int", "`定義の大きさ（本体の木のノード数）`", "s : 1"].join("\n"),
+  );
+});
+
+test("type.sn pins the parser-slice divergence (range seat pin)", () => {
+  // In TS, the range operand pins the seat Int (collectPins)
+  // and the body is a Range; in the mini tree the body is
+  // just the name x — the `~ 5` tail is a phantom def — so
+  // no pin is seen and the return is the seat's own type.
+  const program = "f : x ? x ~ 5";
+  assert.equal(
+    deriveTypes(program).text,
+    ["f : Int -> Range", "`定義の大きさ（本体の木のノード数）`", "f : 4"].join("\n"),
+  );
+  assert.equal(
+    runTypeSn(program),
+    ["f : A -> A", "`定義の大きさ（本体の木のノード数）`", "f : 2"].join("\n"),
+  );
+});

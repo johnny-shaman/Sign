@@ -1153,6 +1153,63 @@ reason stated, to be unskipped on a host with
 more room. See `examples/demo-selfhost6.ts` and
 `examples/demo-selfhost7.ts`.
 
+## The type derivation, self-hosted (`selfhost/type.sn`)
+
+The .st is also generated in Sign now. `type.sn`
+is a standalone module (not yet wired into
+`main.sn`): it spreads `tools`, `lexer` and
+`parser` with `@~`, takes a program through the
+same `src` input as the compiler (a sequence of
+Int code points), and answers the program's .st
+text as its exported value definition `st` —
+definition lines, the inputs section, and the
+size section, in exactly `deriveTypes`' format.
+
+Piece T1 covers the derivation's **solve layer**:
+the fixed point over typeOf (Int leaves, names,
+arithmetic and comparisons, the range family,
+gets into vessels, constructs and products,
+calls against known arrows, block bodies joined
+over their rows), with the pins a body shows (a
+parameter used as a range-family operand is
+pinned Int; an argument passed to a known arrow
+takes that seat's type when it is concrete;
+conflicting pins cancel), the inputs a file uses
+without defining (A, or Int when one is a range
+operand), and each definition's own body size.
+Plain name seats are derived; a bracket or spread
+seat is carried as a vessel of A seats with its
+names bound to A (the arity is right; the inner
+shapes are a later piece), and defaulted seats
+are outside the slice.
+
+The **measurement layer is a later piece**: the
+TS derivation also evaluates the applications a
+program shows and pins seats and returns by the
+measured births (`inc : x ? x + 1` beside
+`r : inc 5` gives `Int -> Int` there, `A -> A`
+here). That layer needs an evaluator in Sign.
+The TypeScript implementation stays the semantic
+oracle throughout: type changes are settled in
+`src/types.ts`, and type.sn's output is proven
+against it (`test/typehost.test.ts`,
+`examples/demo-typehost.ts`) — a self-host alone
+could only check its output against itself.
+
+Two slice divergences are pinned in the tests,
+not smoothed over. The mini parser has no
+product tier outside brackets and no infix `~`
+tier, so those tails never reach a mini tree:
+they read as phantom definitions (an operator
+code for a name, a placeholder body) and are
+filtered out, and what remains is typed as it
+stands. And the module reads its facts the way
+the compiled stage keeps them: a pats entry
+arrives wrapped in a one-element sequence (the
+parser binds it bare), and records are opened
+with patterns rather than get-chains, whose
+results the compiled stage re-wraps.
+
 ## Packages — the egg (prefix `#`, postfix `@`)
 
 The seed of the package system, in the reader, so
