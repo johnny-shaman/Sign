@@ -1199,10 +1199,8 @@ infix), and the postfix `@` on a name or a string
   namespace, not yet from the module's face.
 
 Deliberately not here yet: marks on structure
-fields, a contract (`.snt`) harness, and the
-RISC-V stage's read of the `imports` option (its
-`compileProgram` entry takes no header or options
-yet). Demos: `examples/demo-package.ts`,
+fields and a contract (`.snt`) harness.
+Demos: `examples/demo-package.ts`,
 `examples/demo-package2.ts`.
 
 ## The QEMU stage (`src/riscv.ts`)
@@ -1266,6 +1264,22 @@ written to the register itself, once per element
 in order — either way, exactly the row's length
 of writes.
 Overflow wraps, as ruled for the compiled stage.
+Inputs (the RISC-V stage's first step toward
+compiling the self-hosted compiler): the entry
+now takes the same header the WASM stage takes,
+and a header-declared input the file does not
+define becomes a cell in the cells area — the
+k-th input's cell sits at 0x80100018 + 8k, a
+number input's cell holds the value itself, a
+sequence input's cell holds its record's address
+in a host-filled input data area at 0x81000000
+(the word at its base stays zero, the canonical
+empty record, so an input the host did not place
+reads as 0 / the empty sequence, as on the WASM
+stage). Header-stated signatures for defined
+names, packages and shared-value memoization
+are not read here yet. Demo:
+`examples/demo-riscv-inputs.ts`.
 Run it with:
 
 ```sh

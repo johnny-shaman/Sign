@@ -82,12 +82,45 @@
  *    address (the user's ruling, 案1); a write that
  *    does not happen answers `!_`.
  *
+ * 5. Inputs — the file's @ side, as in the WASM
+ *    stage. A name the header states a host hands
+ *    in, that the file uses without defining, is an
+ *    input: its `def:` leaf loads a cell and answers
+ *    (value, present) — always present, read at call
+ *    time, never baked in. The cells sit in the
+ *    cells area in header order, right after the
+ *    depth cell: the k-th input's cell is at
+ *    0x80100018 + 8k. An Int or Char input's cell
+ *    holds the value itself (a character is its code
+ *    point — this slice has no separate char kind);
+ *    a sequence input's cell holds the address of a
+ *    sequence record ([length, elements…], the
+ *    heap's own layout). The host places the inputs
+ *    before the run: when a program has inputs, the
+ *    ELF carries two extra loadable segments — the
+ *    cells, and an input data area at 0x81000000
+ *    (1 MiB, file-backed zeros) — and the host
+ *    patches the record bytes and the cells into the
+ *    image, laying records from 0x81000008 up (the
+ *    word at 0x81000000 itself stays zero: it is the
+ *    empty record). An input that was not placed
+ *    reads as the WASM side's unplaced input does:
+ *    its cell is zero, so a number reads 0 and a
+ *    sequence reads through the empty record —
+ *    length 0, every get `!_`. What is not ported
+ *    yet: function signatures from the header for
+ *    defined names (the reader still takes them
+ *    from the source's own shape), packages, and
+ *    shared-value memoization (a definition here is
+ *    recomputed at each reference, as before this
+ *    piece).
+ *
  * Everything outside the slice is listed in
  * `skipped` with its reason, never guessed at.
  */
 
 import { readProgram } from "./syntax.js";
-import type { BlockBody, ParamRow, PatternElem, Tree } from "./syntax.js";
+import type { BlockBody, HeaderSig, ParamRow, PatternElem, Tree } from "./syntax.js";
 
 export interface RiscvSkippedDef {
   readonly name: string;
@@ -102,6 +135,22 @@ export interface RiscvCompileResult {
   readonly sequences: readonly string[];
   readonly structures: readonly string[];
   readonly skipped: readonly RiscvSkippedDef[];
+  /** The inputs the header states and the program
+   *  uses, in header order: each has a cell in the
+   *  cells area (its guest address) that a host
+   *  patches into the ELF image before the run — an
+   *  Int or Char input's cell holds the value itself,
+   *  a sequence input's cell holds its record's
+   *  address. */
+  readonly inputs: readonly {
+    readonly name: string;
+    readonly cell: number;
+    readonly kind: "int" | "char" | "seq-int" | "seq-char";
+  }[];
+  /** The guest address of the input data area: the
+   *  host lays sequence records from here + 8 up;
+   *  the word here itself is the empty record. */
+  readonly inputDataBase: number;
 }
 
 const I64_MIN = -(2n ** 63n);
@@ -113,6 +162,9 @@ const FINISHER = 0x100000n;
 const HEAP_CELL = 0x80100000n;
 const DSP_CELL = 0x80100008n; // the delay stack's pointer cell
 const DEPTH_CELL = 0x80100010n; // the call depth cell
+const INPUT_CELLS_BASE = 0x80100018n; // the k-th input's cell: base + 8k, in header order
+const INPUT_DATA_BASE = 0x81000000n; // host-laid sequence records, from base + 8 up
+const INPUT_DATA_SIZE = 0x100000; // the input data area's size (1 MiB)
 const HEAP_BASE = 0x80101000n;
 const STATIC_BASE = HEAP_BASE; // the static function objects, then the heap
 const SCRATCH = 0x801fe000n; // dynamic force: chosen values, then added values
@@ -3245,10 +3297,32 @@ function resultShapeOf(info: DefInfo): CheckOk {
             : { kind: "int" };
 }
 
-function buildElf(code: readonly number[]): Uint8Array {
-  const headerSize = 64 + 56;
-  const total = headerSize + code.length * 4;
-  const out = new Uint8Array(total);
+/** One extra loadable segment: file-backed bytes at
+ *  a guest address — the input cells and the input
+ *  data area, present only when a program has inputs,
+ *  so a host can patch the handed-in values into the
+ *  image before the run. */
+interface ElfSegment {
+  readonly vaddr: bigint;
+  readonly bytes: Uint8Array;
+  readonly flags: number;
+}
+
+function buildElf(code: readonly number[], extra: readonly ElfSegment[] = []): Uint8Array {
+  const phnum = 1 + extra.length;
+  const headerSize = 64 + 56 * phnum;
+  // Lay the segments out after the code, each offset
+  // congruent to its vaddr modulo the page size.
+  const laid: { seg: ElfSegment; offset: number }[] = [];
+  let cursor = headerSize + code.length * 4;
+  for (const seg of extra) {
+    const want = Number(seg.vaddr % 0x1000n);
+    const pad = (want - (cursor % 0x1000) + 0x1000) % 0x1000;
+    cursor += pad;
+    laid.push({ seg, offset: cursor });
+    cursor += seg.bytes.length;
+  }
+  const out = new Uint8Array(cursor);
   const dv = new DataView(out.buffer);
   out.set([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0], 0); // magic, ELF64, LE
   dv.setUint16(16, 2, true); // ET_EXEC
@@ -3260,22 +3334,32 @@ function buildElf(code: readonly number[]): Uint8Array {
   dv.setUint32(48, 0, true); // e_flags
   dv.setUint16(52, 64, true); // ehsize
   dv.setUint16(54, 56, true); // phentsize
-  dv.setUint16(56, 1, true); // phnum
-  const ph = 64;
-  dv.setUint32(ph, 1, true); // PT_LOAD
-  dv.setUint32(ph + 4, 5, true); // R + X
-  dv.setBigUint64(ph + 8, BigInt(headerSize), true); // offset: the code only
-  dv.setBigUint64(ph + 16, RAM_BASE, true); // vaddr
-  dv.setBigUint64(ph + 24, RAM_BASE, true); // paddr
-  dv.setBigUint64(ph + 32, BigInt(code.length * 4), true); // filesz
-  dv.setBigUint64(ph + 40, BigInt(code.length * 4), true); // memsz
-  dv.setBigUint64(ph + 48, 0x1000n, true); // align
+  dv.setUint16(56, phnum, true); // phnum
+  const phdr = (i: number, flags: number, offset: number, vaddr: bigint, size: number): void => {
+    const ph = 64 + 56 * i;
+    dv.setUint32(ph, 1, true); // PT_LOAD
+    dv.setUint32(ph + 4, flags, true);
+    dv.setBigUint64(ph + 8, BigInt(offset), true);
+    dv.setBigUint64(ph + 16, vaddr, true);
+    dv.setBigUint64(ph + 24, vaddr, true); // paddr
+    dv.setBigUint64(ph + 32, BigInt(size), true); // filesz
+    dv.setBigUint64(ph + 40, BigInt(size), true); // memsz
+    dv.setBigUint64(ph + 48, 0x1000n, true); // align
+  };
+  phdr(0, 5, headerSize, RAM_BASE, code.length * 4); // R + X: the code only
+  laid.forEach(({ seg, offset }, i) => {
+    phdr(i + 1, seg.flags, offset, seg.vaddr, seg.bytes.length);
+    out.set(seg.bytes, offset);
+  });
   code.forEach((w, i) => dv.setUint32(headerSize + i * 4, w, true));
   return out;
 }
 
-export function compileProgramRiscv(source: string): RiscvCompileResult {
-  const { rows } = readProgram(source);
+export function compileProgramRiscv(
+  source: string,
+  header?: ReadonlyMap<string, HeaderSig>,
+): RiscvCompileResult {
+  const { rows } = readProgram(source, header);
   const seen = new Set<string>();
   type DefineRow = Extract<(typeof rows)[number], { type: "define" }>;
   const defs: DefineRow[] = [];
@@ -3284,6 +3368,39 @@ export function compileProgramRiscv(source: string): RiscvCompileResult {
     seen.add(r.name);
     defs.push(r);
   }
+  // The inputs: names the header states a host hands
+  // in, that this file uses without defining — the
+  // WASM compiler's rule, word for word. A name the
+  // file also defines is a definition, not an input —
+  // the definition wins. An input counts only when
+  // some definition's tree stands on it.
+  const defNames = new Set(defs.map((d) => d.name));
+  const treeNames = (tree: Tree, out: Set<string>): void => {
+    if (tree.type === "name") out.add(tree.text);
+    for (const v of Object.values(tree)) {
+      if (Array.isArray(v)) {
+        for (const item of v) if (typeof item === "object" && item !== null) treeNames(item as Tree, out);
+      } else if (typeof v === "object" && v !== null) treeNames(v as Tree, out);
+    }
+  };
+  const usedNames = new Set<string>();
+  for (const d of defs) treeNames(d.tree, usedNames);
+  const inputSigs = [...(header ?? new Map<string, HeaderSig>())].filter(
+    ([name, sig]) => sig.input !== undefined && !defNames.has(name) && usedNames.has(name),
+  );
+  // An input's info is stated by the header and never
+  // changes: always present, as the WASM side states
+  // it. A character has no kind of its own in this
+  // slice — its cell holds the code point, which is
+  // an Int word here.
+  const inputInfoOf = (sig: HeaderSig): DefInfo => {
+    const input = sig.input as NonNullable<HeaderSig["input"]>;
+    if (input.kind === "seq") return { kind: "seq", neverVoid: true, elem: { kind: "int" } };
+    return { kind: "int", neverVoid: true };
+  };
+  const inputCells = new Map<string, bigint>(
+    inputSigs.map(([name], i) => [name, INPUT_CELLS_BASE + 8n * BigInt(i)] as const),
+  );
   const { anon, syn, reps } = collectSynthetics(defs.map((d) => d.tree));
   const synNames = new Set(syn.values());
   const entries: { name: string; tree: Tree }[] = [
@@ -3329,6 +3446,7 @@ export function compileProgramRiscv(source: string): RiscvCompileResult {
       });
     } else infos.set(en.name, { kind: "int", neverVoid: false });
   }
+  for (const [name, sig] of inputSigs) infos.set(name, inputInfoOf(sig));
   for (let round = 0; round <= entries.length + 2; round++) {
     const next = new Map<string, DefInfo>();
     for (const en of entries) {
@@ -3337,6 +3455,9 @@ export function compileProgramRiscv(source: string): RiscvCompileResult {
       const got = infoOf(en, infos);
       next.set(en.name, "reason" in got ? provisional : got.info);
     }
+    // The inputs' infos are stated, not derived: they
+    // ride along in every round, as on the WASM side.
+    for (const [name, sig] of inputSigs) next.set(name, inputInfoOf(sig));
     const stable = JSON.stringify([...next]) === JSON.stringify([...infos]);
     infos = next;
     if (stable) break;
@@ -3360,7 +3481,12 @@ export function compileProgramRiscv(source: string): RiscvCompileResult {
   const compiled = defs.filter((d) => infos.has(d.name));
   const anonLive = [...anon.values()].filter((name) => infos.has(name));
   const synLive = [...syn.values()].filter((name) => infos.has(name));
-  const fnNames = [...compiled.map((d) => d.name), ...anonLive, ...synLive];
+  const fnNames = [
+    ...compiled.map((d) => d.name),
+    ...anonLive,
+    ...synLive,
+    ...inputSigs.map(([n]) => n),
+  ];
   const index = new Map(fnNames.map((n, i) => [n, i] as const));
   const treeOf = new Map(entries.map((en) => [en.name, en.tree] as const));
   const arities: Record<string, number> = {};
@@ -3436,6 +3562,28 @@ export function compileProgramRiscv(source: string): RiscvCompileResult {
     const info = infos.get(name) as DefInfo;
     const tree = treeOf.get(name) as Tree;
     a.here(`def:${name}`);
+    const inputCell = inputCells.get(name);
+    if (inputCell !== undefined) {
+      // An input: the value the host handed in through
+      // the cell — a number or a character itself, or
+      // a sequence record's address. The name is
+      // always present, and the cell is read at call
+      // time. A sequence cell still holding zero was
+      // never placed: it reads through the empty
+      // record at the input data area's base, whose
+      // length word is always zero.
+      a.li(T0, inputCell);
+      a.emit(ld(A0, T0, 0));
+      if (info.kind === "seq") {
+        const placed = a.uniq("inputPlaced");
+        a.bnez(A0, placed);
+        a.li(A0, INPUT_DATA_BASE);
+        a.here(placed);
+      }
+      a.li(A1, 1n);
+      a.emit(ret());
+      continue;
+    }
     if (info.kind !== "fn") {
       const e: REmit = { ...baseEmit, params: new Map(), slots: new Map() };
       const slots: BoundarySlots = { bnd: 16, base: 24, resV: 32, resF: 40, segLo: 48 };
@@ -3587,8 +3735,27 @@ export function compileProgramRiscv(source: string): RiscvCompileResult {
     epilogue(frame, 8 * k, 8 * k + 8);
   }
 
+  // With inputs come the two extra loadable
+  // segments: the cells and the input data area,
+  // file-backed zeros a host patches before the run.
+  // Without inputs the ELF is exactly what it was.
+  const extra: ElfSegment[] =
+    inputSigs.length === 0
+      ? []
+      : [
+          {
+            vaddr: INPUT_CELLS_BASE,
+            bytes: new Uint8Array(8 * inputSigs.length),
+            flags: 6, // R + W
+          },
+          {
+            vaddr: INPUT_DATA_BASE,
+            bytes: new Uint8Array(INPUT_DATA_SIZE),
+            flags: 6, // R + W
+          },
+        ];
   return {
-    elf: buildElf(a.finish()),
+    elf: buildElf(a.finish(), extra),
     compiled: compiled.map((d) => d.name),
     arities,
     closures,
@@ -3597,5 +3764,18 @@ export function compileProgramRiscv(source: string): RiscvCompileResult {
     skipped: defs
       .filter((d) => !infos.has(d.name))
       .map((d) => ({ name: d.name, reason: skipped.get(d.name) ?? "outside the slice" })),
+    inputs: inputSigs.map(([name, sig]) => {
+      const input = sig.input as NonNullable<HeaderSig["input"]>;
+      return {
+        name,
+        cell: Number(inputCells.get(name) as bigint),
+        kind: (input.kind === "seq" ? `seq-${input.elem}` : input.kind) as
+          | "int"
+          | "char"
+          | "seq-int"
+          | "seq-char",
+      };
+    }),
+    inputDataBase: Number(INPUT_DATA_BASE),
   };
 }

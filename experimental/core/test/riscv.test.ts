@@ -5,7 +5,10 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { compileProgramRiscv } from "../src/riscv.js";
+import type { RiscvCompileResult } from "../src/riscv.js";
 import { evaluateProgram, printValue } from "../src/evaluate.js";
+import { headerFromTypeFile } from "../src/types.js";
+import type { HeaderSig } from "../src/syntax.js";
 
 const HAS_QEMU =
   spawnSync("qemu-system-riscv64", ["--version"], { encoding: "utf8" }).status === 0;
@@ -18,6 +21,64 @@ function runQemu(source: string): string[] {
   const dir = mkdtempSync(join(tmpdir(), "sign-riscv-"));
   const path = join(dir, "prog.elf");
   writeFileSync(path, elf);
+  const out = execFileSync(
+    "qemu-system-riscv64",
+    ["-M", "virt", "-bios", "none", "-kernel", path, "-display", "none", "-monitor", "none", "-serial", "stdio"],
+    { encoding: "utf8", timeout: 15000 },
+  );
+  return out.split("\n").filter((l) => l.length > 0);
+}
+
+/** Patch bytes into an ELF image at a guest address,
+ *  through the loadable segment that holds it. */
+function patchImage(elf: Uint8Array, vaddr: number, bytes: Uint8Array): void {
+  const dv = new DataView(elf.buffer, elf.byteOffset, elf.byteLength);
+  const phoff = Number(dv.getBigUint64(32, true));
+  const phentsize = dv.getUint16(54, true);
+  const phnum = dv.getUint16(56, true);
+  for (let i = 0; i < phnum; i++) {
+    const ph = phoff + i * phentsize;
+    if (dv.getUint32(ph, true) !== 1) continue; // PT_LOAD
+    const off = Number(dv.getBigUint64(ph + 8, true));
+    const va = Number(dv.getBigUint64(ph + 16, true));
+    const fsz = Number(dv.getBigUint64(ph + 32, true));
+    if (vaddr >= va && vaddr + bytes.length <= va + fsz) {
+      elf.set(bytes, off + (vaddr - va));
+      return;
+    }
+  }
+  throw new Error(`no loadable segment holds 0x${vaddr.toString(16)}`);
+}
+
+function putWord(elf: Uint8Array, vaddr: number, value: bigint): void {
+  const bytes = new Uint8Array(8);
+  new DataView(bytes.buffer).setBigInt64(0, value, true);
+  patchImage(elf, vaddr, bytes);
+}
+
+/** Lay a sequence record ([length, elements…], the
+ *  heap's own layout) at a guest address in the
+ *  image. */
+function placeSeq(elf: Uint8Array, at: number, values: readonly bigint[]): void {
+  putWord(elf, at, BigInt(values.length));
+  values.forEach((v, i) => putWord(elf, at + 8 * (i + 1), v));
+}
+
+const cellOf = (result: RiscvCompileResult, name: string): number =>
+  (result.inputs.find((i) => i.name === name) as { cell: number }).cell;
+
+/** Compile with a header, let the caller patch the
+ *  inputs into the image, then run under QEMU. */
+function runQemuInputs(
+  source: string,
+  header: ReadonlyMap<string, HeaderSig>,
+  place: (elf: Uint8Array, result: RiscvCompileResult) => void,
+): string[] {
+  const result = compileProgramRiscv(source, header);
+  place(result.elf, result);
+  const dir = mkdtempSync(join(tmpdir(), "sign-riscv-"));
+  const path = join(dir, "prog.elf");
+  writeFileSync(path, result.elf);
   const out = execFileSync(
     "qemu-system-riscv64",
     ["-M", "virt", "-bios", "none", "-kernel", path, "-display", "none", "-monitor", "none", "-serial", "stdio"],
@@ -374,4 +435,143 @@ test("riscv: a mixed header's bracket seats wait; the rest of the file runs", { 
   const { skipped } = compileProgramRiscv(src);
   assert.ok(skipped.some((s) => s.name === "tw"));
   assert.deepEqual(runQemu(src), ["40", "42"]);
+});
+
+test("riscv inputs: an Int input is handed in through its cell", { skip: qemuSkip }, () => {
+  const src = ["n : k + 1", "m : k * 2"].join("\n");
+  const header = headerFromTypeFile(["m : A", "n : A", "`入力`", "k : Int"].join("\n"));
+  const { inputs, skipped } = compileProgramRiscv(src, header);
+  assert.deepEqual(skipped, []);
+  assert.deepEqual(
+    inputs.map((i) => [i.name, i.kind]),
+    [["k", "int"]],
+  );
+  // The first input's cell sits right after the
+  // depth cell, in the cells area.
+  assert.equal(inputs[0]?.cell, 0x80100018);
+  const placed = runQemuInputs(src, header, (elf, r) => putWord(elf, cellOf(r, "k"), 21n));
+  assert.deepEqual(placed, ["22", "42"]);
+  // Unplaced, the cell is zero and a number reads 0 —
+  // the WASM side's unplaced reading.
+  assert.deepEqual(runQemuInputs(src, header, () => {}), ["1", "0"]);
+});
+
+test("riscv inputs: a Char input and a sequence of chars, read as a compiler reads its source", { skip: qemuSkip }, () => {
+  const src = [
+    "up : ch + 1", // a char handed in, shifted by one (a code point here)
+    "c0 : src ' 0",
+    "last : src ' -1",
+    "past : src ' 3", // outside the handed-in text: !_
+    "sum : [+] src", // a fold over the handed-in codes
+    "whole : src", // the input itself, as a definition
+    "w1 : whole ' 1", // ... and read back through it
+    // The length and the count, by probing the
+    // positions: demo50's recursive walk over an
+    // open slice waits for a later piece in this
+    // slice (a recursive plain lambda's sequence
+    // parameter is seeded as a number — measured at
+    // HEAD, with or without inputs).
+    "n : ((src ' 2) & 3) | ((src ' 1) & 2) | ((src ' 0) & 1) | 0",
+    "c : (((src ' 0) = ch & 1) | 0) + (((src ' 1) = ch & 1) | 0) + (((src ' 2) = ch & 1) | 0)",
+    "pick : (n > 2 & 100) | 200", // a branch standing on the input's length
+    "pick2 : (n > 5 & 100) | 200",
+  ].join("\n");
+  const header = headerFromTypeFile(
+    [
+      "c : A", "c0 : A", "last : A",
+      "n : A", "past : A", "pick : A", "pick2 : A", "sum : A", "up : A", "w1 : A", "whole : A",
+      "`入力`", "ch : Char", "src : [Char ~Char]",
+    ].join("\n"),
+  );
+  const { inputs, skipped, inputDataBase } = compileProgramRiscv(src, header);
+  assert.deepEqual(skipped, []);
+  assert.deepEqual(
+    inputs.map((i) => [i.name, i.kind]),
+    [
+      ["ch", "char"],
+      ["src", "seq-char"],
+    ],
+  );
+  const lines = runQemuInputs(src, header, (elf, r) => {
+    putWord(elf, cellOf(r, "ch"), 105n); // 'i'
+    placeSeq(elf, r.inputDataBase + 8, [..."Hi!"].map((c) => BigInt(c.codePointAt(0) as number)));
+    putWord(elf, cellOf(r, "src"), BigInt(r.inputDataBase + 8));
+  });
+  assert.deepEqual(lines, [
+    "106", // up: 'i' + 1
+    "72", // c0: 'H'
+    "33", // last: '!'
+    "!_", // past
+    "210", // sum of the codes
+    (inputDataBase + 8).toString(), // whole: the record's address
+    "105", // w1: 'i', read back through the definition
+    "3", // n: the length
+    "1", // c: one 'i' in "Hi!"
+    "100", // pick: n > 2
+    "200", // pick2: n is not > 5
+  ]);
+  // Unplaced, the sequence reads as the empty
+  // record: a get answers !_, the fold over zero
+  // elements answers 0 (the WASM side's reading of
+  // an empty record, measured — it is the all-void
+  // construct, not the empty record, that answers
+  // !_), the length is 0, and `whole` stands on the
+  // empty record at the data area's base.
+  const bare = runQemuInputs(
+    ["c0 : src ' 0", "sum : [+] src", "whole : src", "n : ((src ' 2) & 3) | ((src ' 1) & 2) | ((src ' 0) & 1) | 0"].join("\n"),
+    headerFromTypeFile(["c0 : A", "n : A", "sum : A", "whole : A", "`入力`", "src : [Char ~Char]"].join("\n")),
+    () => {},
+  );
+  assert.deepEqual(bare, ["!_", "0", inputDataBase.toString(), "0"]);
+});
+
+test("riscv inputs: a sequence of Ints, forwarded through a function", { skip: qemuSkip }, () => {
+  // (The WASM test forwards through a parameter
+  // block; a parameter block with no defaults
+  // crashes this emitter at HEAD — measured, with
+  // or without inputs — so the forwarding here goes
+  // through a pattern seat, which this slice has.)
+  const src = [
+    "first : [t ~rest] ? t",
+    "f : first nums",
+    "t : [+] nums",
+  ].join("\n");
+  const header = headerFromTypeFile(
+    ["f : A", "first : A -> A", "t : A", "`入力`", "nums : [Int ~Int]"].join("\n"),
+  );
+  const { inputs, skipped } = compileProgramRiscv(src, header);
+  assert.deepEqual(skipped, []);
+  assert.deepEqual(
+    inputs.map((i) => [i.name, i.kind]),
+    [["nums", "seq-int"]],
+  );
+  const lines = runQemuInputs(src, header, (elf, r) => {
+    placeSeq(elf, r.inputDataBase + 8, [10n, 20n, 30n]);
+    putWord(elf, cellOf(r, "nums"), BigInt(r.inputDataBase + 8));
+  });
+  assert.deepEqual(lines, ["10", "60"]);
+});
+
+test("riscv inputs: what the header leaves open is not handed in, and a definition wins over an input", { skip: qemuSkip }, () => {
+  // An input whose stated type is A states no shape a
+  // host can hand in: the definition standing on it
+  // is skipped, as on the WASM side.
+  const open = compileProgramRiscv("n : k + 1", headerFromTypeFile("`入力`\nk : A"));
+  assert.deepEqual(open.inputs, []);
+  assert.deepEqual(
+    open.skipped.map((s) => s.name),
+    ["n"],
+  );
+  // A name the file defines is a definition even when
+  // the header also lists it as an input.
+  const definedSrc = ["k : 5", "n : k + 1"].join("\n");
+  const definedHeader = headerFromTypeFile(["k : Int", "n : A", "`入力`", "k : Int"].join("\n"));
+  const defined = compileProgramRiscv(definedSrc, definedHeader);
+  assert.deepEqual(defined.inputs, []);
+  assert.deepEqual(defined.skipped, []);
+  assert.deepEqual(runQemuInputs(definedSrc, definedHeader, () => {}), ["5", "6"]);
+  // An input the program never stands on is not
+  // reported (and gets no cell).
+  const unused = compileProgramRiscv("n : 1", headerFromTypeFile(["n : A", "`入力`", "k : Int"].join("\n")));
+  assert.deepEqual(unused.inputs, []);
 });
