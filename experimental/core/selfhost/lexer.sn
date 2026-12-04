@@ -109,12 +109,16 @@ lexGo : [[~toks] [~tab] [~bk] [~rest]] ?
 	(rest ' 1) : lexDisp [toks, tab, bk, rest] (rest ' 0)
 	[toks, tab, bk, 0]
 
+`! は直後が = の時だけ演算子トークン [3 33] になる (!= と !== の頭。複合符号は構文段が繋ぐ)。それ以外の ! (! だけの !_ や後置の !) は今までどおり読み飛ばす`
 lexDisp : [[~toks] [~tab] [~bk] [~rest]] n ?
 	n = 10 : lexNl [toks, tab, bk, 0, (tailC rest)]
 	n <= 32 : lexGo [toks, tab, bk, (tailC rest)]
 	isDigit n : lexNum [toks, tab, bk, 0, rest]
 	isNameStart n : lexName [toks, tab, bk, [n, 0], (tailC rest)]
 	n = 96 : lexStr [toks, tab, bk, 0, (tailC rest)]
+	n = 33 :
+		((tailC rest) ' 0) = 61 : lexGo [[[3, 33], toks], tab, bk, (tailC rest)]
+		lexGo [toks, tab, bk, (tailC rest)]
 	((n = 43) | (n = 45) | (n = 42) | (n = 47) | (n = 37) | (n = 63) | (n = 58) | (n = 40) | (n = 41) | (n = 39) | (n = 61) | (n = 60) | (n = 62) | (n = 38) | (n = 124) | (n = 126) | (n = 44) | (n = 91) | (n = 93) | (n = 35) | (n = 64) | (n = 94)) : lexGo [[[3, n], toks], tab, bk, (tailC rest)]
 	lexGo [toks, tab, bk, (tailC rest)]
 

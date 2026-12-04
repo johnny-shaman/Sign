@@ -316,6 +316,93 @@ test("self-hosting: a range-bodied def answers !_ and its dependents cascade", (
   assert.equal(c["r"]!()[1], 0);
 });
 
+test("self-hosting: != / !== / == — the surviving-side law and right-folded equality chains", () => {
+  // The equality family are right-associative chain
+  // operators on every stage: a OP b OP c reads as
+  // a OP (b OP c). The negations carry the surviving-side
+  // law: exactly one side !_ answers the other side, both
+  // !_ stays !_, and two present sides answer the left
+  // when unequal and !_ when equal. The mini parser folds
+  // the chain right (codes 3361 / 336161 / 6161 on the
+  // tag-7 comparison tree) and the mini codegen combines
+  // the (value, present) pairs by that law; == rides the
+  // same slot comparison as mini's =.
+  const pair = (program: string) => {
+    const inst = new WebAssembly.Instance(
+      new WebAssembly.Module(runSignCompiler(program)),
+      {},
+    );
+    const memory = (inst.exports as { memory?: WebAssemblyMemory }).memory;
+    assert.ok(memory !== undefined, "emitted module has no memory export");
+    memory.grow(64n);
+    return inst.exports as unknown as Record<string, PairExported>;
+  };
+  const p = pair(
+    [
+      "a : 3 != 4",
+      "b : 3 != 3",
+      "c : (3 < 2) != 3",
+      "d : 3 != (3 < 2)",
+      "e : 1 != 2 != 1",
+      "f : 2 = 2 = 2",
+      "g : 1 = 1 = 2",
+      "h : 3 !== 4",
+      "i : 3 !== 3",
+      "j : (3 < 2) !== 3",
+      "k : 3 !== (3 < 2)",
+      "l : 1 !== 2 !== 1",
+      "m : 2 == 2",
+      "n : 2 == 3",
+    ].join("\n"),
+  );
+  assert.deepEqual(p["a"]!(), [3n, 1]);
+  assert.equal(p["b"]!()[1], 0);
+  assert.deepEqual(p["c"]!(), [3n, 1]);
+  assert.deepEqual(p["d"]!(), [3n, 1]);
+  // The right fold distinguishes itself here: read left,
+  // (1 != 2) != 1 would answer !_ — the surviving side of
+  // the outer != is the inner answer 1.
+  assert.deepEqual(p["e"]!(), [1n, 1]);
+  assert.deepEqual(p["f"]!(), [2n, 1]);
+  assert.equal(p["g"]!()[1], 0);
+  assert.deepEqual(p["h"]!(), [3n, 1]);
+  assert.equal(p["i"]!()[1], 0);
+  assert.deepEqual(p["j"]!(), [3n, 1]);
+  assert.deepEqual(p["k"]!(), [3n, 1]);
+  assert.deepEqual(p["l"]!(), [1n, 1]);
+  assert.deepEqual(p["m"]!(), [2n, 1]);
+  assert.equal(p["n"]!()[1], 0);
+  const q = pair("f : x ? x != 3\nr : f 4\ns : f 3");
+  assert.deepEqual(q["r"]!(), [4n, 1]);
+  assert.equal(q["s"]!()[1], 0);
+});
+
+test("self-hosting pins: mini equality over sequences compares the slot, not the structure", () => {
+  // Mini's = has always compared the (value, present)
+  // slot — two separately built [1 2] records sit at
+  // different addresses, so the slot comparison calls
+  // them unequal. != / !== ride the same machinery, so
+  // over sequence values mini answers the surviving side
+  // where the TS stages' deep equality answers !_.
+  // Pinned as the mini slice's reach, the same reach its
+  // = already had; identity against oneself agrees on
+  // every stage.
+  const pair = (program: string) => {
+    const inst = new WebAssembly.Instance(
+      new WebAssembly.Module(runSignCompiler(program)),
+      {},
+    );
+    const memory = (inst.exports as { memory?: WebAssemblyMemory }).memory;
+    assert.ok(memory !== undefined, "emitted module has no memory export");
+    memory.grow(64n);
+    return inst.exports as unknown as Record<string, PairExported>;
+  };
+  const p = pair("v : [1 2]\nw : [1 2] !== [1 2]\nu : v !== v\nz : v != v");
+  assert.equal(p["w"]!()[1], 1);
+  assert.equal(p["u"]!()[1], 0);
+  assert.equal(p["z"]!()[1], 0);
+});
+
 /** The exact nesting of a chained bracketed range: the
  *  fold must build ((a op1 b) op2 c) — the stepped op
  *  binds first, the plain ~ caps the end — mirroring the

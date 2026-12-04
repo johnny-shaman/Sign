@@ -369,9 +369,21 @@ chars, and functions.
   by `=` still fails as an ordinary read error. The
   shifts `[<<]` / `[>>]` and the negations `[!=]` /
   `[!==]` remain the plain two-argument point-free
-  forms of R32. Known divergence: the self-hosted mini
-  parser (selfhost/) does not have `!=` / `!==` yet —
-  a follow-up piece.
+  forms of R32. The self-hosted mini stage has them
+  too: the mini lexer forms a `!` token only directly
+  before `=` (so `!_` and the postfix `!` read as
+  before), the mini parser folds chains of one equality
+  operator (= == != !==, codes 61 / 6161 / 3361 /
+  336161 on its tag-7 tree) to the right, type.sn
+  derives the left type for the new codes with matching
+  sizes, and the mini codegen combines the (value,
+  present) pairs by the surviving-side law. Remaining
+  divergence, pinned in the tests: mini equality over
+  sequence values compares the slot, as its `=` always
+  did — two separately built [1 2] records are unequal
+  there — where the TS stages compare the data itself,
+  so `[1 2] !== [1 2]` answers the left in the mini
+  stage and `!_` on the TS stages.
 
 - The one-position key: `~k` and `[k]` are the same key
   (R79) — the slice of that single position, kept as a

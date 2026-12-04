@@ -135,6 +135,19 @@ const corpus: ReadonlyArray<readonly [string, string]> = [
   ["powBracket", "s : [2 ~^ 3]"],
   // A single get on a range answers the element type.
   ["getOnRange", "s : (1 ~ 9)\nr : s ' 0"],
+  // The equality family (!= / !== / ==): the mini parser
+  // folds a chain of one equality operator to the right,
+  // type.sn derives the left type for every tag-7 node
+  // whatever its code, and the sizes count the nested
+  // comparison nodes — byte-for-byte the TS derivation.
+  ["neqLit", "a : 3\nb : a != 5"],
+  ["xneqLit", "a : 3\nb : a !== 5"],
+  ["eqLit", "a : 3\nb : a == 5"],
+  ["neqFn", "f : x ? x != 3"],
+  ["xneqFn", "f : x ? x !== 3"],
+  ["neqChain", "b : 1 != 2 != 1"],
+  ["neqVessel", "v : [1 2]\nw : v != [1 2]"],
+  ["xneqVessel", "v : [1 2]\nw : v !== [1 2]"],
 ];
 
 for (const [name, program] of corpus) {

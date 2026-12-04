@@ -96,6 +96,7 @@ f64Byte : op ?
 
 cmpByte : op ?
 	op = 61 : 81
+	op = 6161 : 81
 	op = 60 : 83
 	op = 62 : 85
 	op = 6061 : 87
@@ -359,7 +360,9 @@ genDivCombine : sb depth ?
 genModCombine : sb depth ?
 	catL [(lg (apL sb depth)), (lg (bpL sb depth)), (byte 113), (ls (apL sb depth)), (lg (apL sb depth)), [4, 64], (lg (bvL sb depth)), (byte 80), [4, 64], [65, 0], (ls (apL sb depth)), (byte 5), (lg (avL sb depth)), (byte 185), (lg (avL sb depth)), (byte 185), (lg (bvL sb depth)), (byte 185), (byte 163), (byte 157), (lg (bvL sb depth)), (byte 185), (byte 162), (byte 161), [252, 6], (ls (avL sb depth)), (byte 11), (byte 11), (ldA sb depth)]
 
+`比較の締め: 肯定側は両辺が揃った時だけ符号の比べが効き、値は左。否定側 (!= と !==) は残り側の法則で締める: present = (ap ^ bp) | ((ap & bp) & (av != bv))。片方だけあればその側が残り、両方あれば左が (違えば) 残る。値は左があれば左、無ければ右: ap を auxp に退避してから present を書き換え、退避した ap が 0 の時だけ右の値を移す`
 genCmp : [~sig] [~inputs] nd [~nmap] sb depth bd [tag opc [~lt] [~rt] ~tl] ?
+	((opc = 3361) | (opc = 336161)) : catL [(genExpr2 sig inputs nd nmap sb (depth + 1) bd lt), (stA sb depth), (genExpr2 sig inputs nd nmap sb (depth + 1) bd rt), (stB sb depth), (lg (apL sb depth)), (ls (auxpL sb depth)), (lg (apL sb depth)), (lg (bpL sb depth)), (byte 115), (lg (apL sb depth)), (lg (bpL sb depth)), (byte 113), (lg (avL sb depth)), (lg (bvL sb depth)), (byte 82), (byte 113), (byte 114), (ls (apL sb depth)), (lg (auxpL sb depth)), (byte 69), [4, 64], (lg (bvL sb depth)), (ls (avL sb depth)), (byte 11), (ldA sb depth)]
 	catL [(genExpr2 sig inputs nd nmap sb (depth + 1) bd lt), (stA sb depth), (genExpr2 sig inputs nd nmap sb (depth + 1) bd rt), (stB sb depth), (lg (apL sb depth)), (lg (bpL sb depth)), (byte 113), (lg (avL sb depth)), (lg (bvL sb depth)), (byte (cmpByte opc)), (byte 113), (ls (apL sb depth)), (ldA sb depth)]
 
 genAnd2 : [~sig] [~inputs] nd [~nmap] sb depth bd [tag [~lt] [~rt] ~tl] ?

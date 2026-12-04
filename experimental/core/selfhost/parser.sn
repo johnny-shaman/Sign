@@ -6,7 +6,7 @@ tools@~
 `定義: [名前id, 仮引数 (番兵 [0] の後ろに id が並ぶ), 本体の木]`
 `座のパターンは定義と並行な cons (defPats) に、定義ごとに座の木の列で持つ`
 `木: [1 数] / [2 名前id] / [3 演算子符号, 左, 右] 算術 / [4 名前id, 引数の cons 列] 呼び出し`
-`    [5 対象, 位置] get / [6 対象, 始点] 開いたスライス / [7 比較符号, 左, 右] 比較 (61 = / 60 < / 62 > / 6061 <= / 6261 >=)`
+`    [5 対象, 位置] get / [6 対象, 始点] 開いたスライス / [7 比較符号, 左, 右] 比較 (61 = / 6161 == / 3361 != / 336161 !== / 60 < / 62 > / 6061 <= / 6261 >=)。等値族 (= == != !==) の連鎖は右へ畳み、大小族は1つだけ読む (残りは今までどおり落ちる)`
 `    [19 演算子符号, 左, 右] 範囲 (126 ~ / 12643 ~+ / 12645 ~- / 12642 ~* / 12647 ~/ / 12694 ~^): 括りの中でのみ畳まれる (裸の ~ は項にならない)`
 `    [8 左, 右] & / [9 左, 右] | / [15 中身] 括り (中身は木か [16 項目の cons] 構築か [17 要素の cons] 積)`
 `    本体ブロック: [10 行の cons]、行は [11 条件, 値] 分岐 / [12 値] 裸の行`
@@ -305,7 +305,14 @@ parseCmp : [~sig] [~params] [~t] ?
 	parseCmpGo sig params (parseAdd sig params t)
 
 parseCmpGo : [~sig] [~params] [[~ptree] [~prest] ~tl] ?
-	(isOp prest 61) = 1 : parseCmpRhs sig params ptree 61 (tailC prest)
+	(isOp prest 61) = 1 :
+		(isOp (tailC prest) 61) = 1 : parseCmpRhs sig params ptree 6161 (drop2 prest)
+		parseCmpRhs sig params ptree 61 (tailC prest)
+	(isOp prest 33) = 1 :
+		(isOp (tailC prest) 61) = 1 :
+			(isOp (drop2 prest) 61) = 1 : parseCmpRhs sig params ptree 336161 (dropN prest 3)
+			parseCmpRhs sig params ptree 3361 (drop2 prest)
+		[ptree, prest, 0]
 	(isOp prest 60) = 1 :
 		(isOp (tailC prest) 61) = 1 : parseCmpRhs sig params ptree 6061 (drop2 prest)
 		parseCmpRhs sig params ptree 60 (tailC prest)
@@ -315,10 +322,15 @@ parseCmpGo : [~sig] [~params] [[~ptree] [~prest] ~tl] ?
 	[ptree, prest, 0]
 
 parseCmpRhs : [~sig] [~params] [~tree] code [~t] ?
-	joinCmp tree code (parseAdd sig params t)
+	joinCmp sig params tree code (parseAdd sig params t)
 
-joinCmp : [~tree] code [~mr] ?
-	[[7, code, tree, (mr ' 0)], (mr ' 1), 0]
+`等値族 (= == != !==) の連鎖は右へ畳む: a OP b OP c は a OP (b OP c) で、真ん中の項を隣同士で共有する。被演算子の後ろに同じ符号が続けば、joinCmp がまず右側を畳んでから繋ぐ (TS 版の右結合と同じ形)。順序族 (< > <= >=) は従来どおり一回だけ。組は座で開く (get を引数に渡すと段が !_ になる)`
+joinCmp : [~sig] [~params] [~tree] code [[~otree] [~prest] ~tl] ?
+	((code = 61) & ((isOp prest 61) = 1) & ((isOp (tailC prest) 61) = 0)) : joinCmp sig params tree code (parseCmpRhs sig params otree code (tailC prest))
+	((code = 6161) & ((isOp prest 61) = 1) & ((isOp (tailC prest) 61) = 1)) : joinCmp sig params tree code (parseCmpRhs sig params otree code (drop2 prest))
+	((code = 3361) & ((isOp prest 33) = 1) & ((isOp (tailC prest) 61) = 1) & ((isOp (drop2 prest) 61) = 0)) : joinCmp sig params tree code (parseCmpRhs sig params otree code (drop2 prest))
+	((code = 336161) & ((isOp prest 33) = 1) & ((isOp (tailC prest) 61) = 1) & ((isOp (drop2 prest) 61) = 1)) : joinCmp sig params tree code (parseCmpRhs sig params otree code (dropN prest 3))
+	[[7, code, tree, otree], prest, 0]
 
 parseAdd : [~sig] [~params] [~t] ?
 	parseAddGo sig params (parseMul sig params t)
