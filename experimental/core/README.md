@@ -1240,6 +1240,53 @@ reason stated, to be unskipped on a host with
 more room. See `examples/demo-selfhost6.ts` and
 `examples/demo-selfhost7.ts`.
 
+The mini code generator now substitutes too, at
+parity with the TypeScript emitter's Optimization 1
+(above). `front.sn` reads two more things out of
+the .st — whether a definition's type is exactly
+`Int` or `Char`, and its own body size from the
+size section — and carries them on the signature
+entries; with no .st handed in there are no sizes
+and nothing substitutes. The generator computes
+the same expanded sizes the TS consumer computes
+(a definition's own size, plus per reference to
+another live definition that definition's expanded
+size minus one), under the same bounds: a candidate
+that reaches itself through other candidates never
+goes live, rounds remove a definition whose
+expanded size passes 8 or whose expansion touches
+an input, and a reference is inlined only where it
+is not in tail position and neither the name nor
+any name in its expansion is bound in the
+referencing definition (the capture rule — the
+mini counterpart of the TS pinned case, where a
+reference under a same-named parameter reads
+through the cell). Substitution is a body rewrite
+ahead of generation, so a substituted definition's
+own wrapper and cell stand exactly as in the
+memoization paragraph above. Measured on a chained
+probe (`a: 3`, `b: a + 1`, `c: b * 2`, `r: c + c +
+c`, a function body using `c`, and an
+over-threshold definition), every answer is
+unchanged and the emitted bytes grow — 2,845 to
+3,275 on that probe — because in the mini
+convention an inlined body costs more bytes than
+the wrapper call it replaces; the bundle's own
+stage 1 is unchanged at 828,389 bytes with the
+bundle's .st handed in, since every scalar
+candidate in the bundle either stands on an input
+or passes the size line on its own. The parity
+here is semantic, and the TS stage's win is time
+(see `examples/bench-substitution.ts`), not size.
+One supporting change: two whole-program walks in
+the generator (`allIds` and the never-void step)
+now move in 256-definition chunks, in the same
+idiom as `revJoin`, so their stack depth no longer
+grows with the definition count — with that, the
+bundle at 682 definitions still builds C2 at the
+default V8 stack, where the unchunked walks
+overflowed it.
+
 ## The type derivation, self-hosted (`selfhost/type.sn`)
 
 The .st is also generated in Sign now. `type.sn`

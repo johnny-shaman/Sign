@@ -347,6 +347,83 @@ test("self-hosting: a 4+ order chain is an error tree; a 3-term chain keeps the 
   assert.deepEqual(c["x"]!(), [1n, 1]);
 });
 
+test("self-hosting substitution: a chain of small value defs is inlined at reference sites (and inside a function body)", () => {
+  // Optimization 1, ported from the TS compiler: a
+  // memo-eligible Int/Char value def whose expanded size
+  // (its own .st size, references to other live defs
+  // expanded) is at most 8 is generated inline at
+  // non-tail reference sites instead of calling its
+  // memoized wrapper. The def's own wrapper and cell
+  // stand either way. a -> b -> c is a chain, r uses c
+  // three times, and f's body uses c under a parameter.
+  const program = "a: 3\nb: a + 1\nc: b * 2\nr: c + c + c\nf: x? x + c\ns: f 1\n";
+  const st = deriveTypes(program).text;
+  const emitted = runSignCompiler(program, undefined, st);
+  const plain = runSignCompiler(program);
+  assert.notDeepEqual(emitted, plain, "substitution changed the emitted bytes");
+  const inst = new WebAssembly.Instance(new WebAssembly.Module(emitted), {});
+  const memory = (inst.exports as { memory: WebAssemblyMemory }).memory;
+  memory.grow(64n);
+  const ex = inst.exports as Record<string, PairExported>;
+  assert.deepEqual(ex["a"]?.(), [3n, 1]);
+  assert.deepEqual(ex["b"]?.(), [4n, 1]);
+  assert.deepEqual(ex["c"]?.(), [8n, 1]);
+  assert.deepEqual(ex["r"]?.(), [24n, 1]);
+  assert.deepEqual(ex["s"]?.(), [9n, 1]);
+});
+
+test("self-hosting substitution: a def whose expanded size passes 8 is not inlined (the .st compile is byte-identical)", () => {
+  // big's own size alone is 11 > 8, so it never goes
+  // live: every reference keeps calling its wrapper, and
+  // the module compiled with the .st handed in is
+  // byte-for-byte the module compiled without it (the
+  // harness's observable for "not substituted" is the
+  // emitted bytes). The small twin (own size 3) does
+  // substitute, and its bytes differ.
+  const big = "big: 1 + 1 + 1 + 1 + 1 + 1\nu: big + big\n";
+  const bigEmitted = runSignCompiler(big, undefined, deriveTypes(big).text);
+  assert.deepEqual(bigEmitted, runSignCompiler(big));
+  const bigInst = new WebAssembly.Instance(new WebAssembly.Module(bigEmitted), {});
+  const bigMemory = (bigInst.exports as { memory: WebAssemblyMemory }).memory;
+  bigMemory.grow(64n);
+  assert.deepEqual((bigInst.exports as Record<string, PairExported>)["u"]?.(), [12n, 1]);
+  const small = "big: 1 + 1\nu: big + big\n";
+  const smallEmitted = runSignCompiler(small, undefined, deriveTypes(small).text);
+  assert.notDeepEqual(smallEmitted, runSignCompiler(small));
+});
+
+test("self-hosting substitution: a reference under a same-named parameter is not inlined (the capture rule)", () => {
+  // Mirrors the TS compiler's pinned case: k's expansion
+  // mentions g, and f binds a parameter named g, so the
+  // reference to k inside f is NOT substituted (it reads
+  // through the cell, where k = 11); the plain reference
+  // outside f is free to substitute and answers the same.
+  const program = "g: 10\nk: g + 1\nf: g? k + g\nr: f 100\nplain: k + g\n";
+  const st = deriveTypes(program).text;
+  const emitted = runSignCompiler(program, undefined, st);
+  const inst = new WebAssembly.Instance(new WebAssembly.Module(emitted), {});
+  const memory = (inst.exports as { memory: WebAssemblyMemory }).memory;
+  memory.grow(64n);
+  const ex = inst.exports as Record<string, PairExported>;
+  assert.deepEqual(ex["r"]?.(), [111n, 1]);
+  assert.deepEqual(ex["plain"]?.(), [21n, 1]);
+});
+
+test("self-hosting substitution: a cyclic pair of value defs is not substituted and compiles", () => {
+  // a and b reach themselves through each other, so
+  // neither goes live (the TS rule excludes cycle
+  // members); the program still compiles and an
+  // unrelated def answers. (Calling a or b is the
+  // program's own recursion; nothing here calls them.)
+  const program = "a: b + 1\nb: a + 1\nu: 5\n";
+  const st = deriveTypes(program).text;
+  const emitted = runSignCompiler(program, undefined, st);
+  const inst = new WebAssembly.Instance(new WebAssembly.Module(emitted), {});
+  const memory = (inst.exports as { memory: WebAssemblyMemory }).memory;
+  memory.grow(64n);
+  assert.deepEqual((inst.exports as Record<string, PairExported>)["u"]?.(), [5n, 1]);
+});
+
 test("self-hosting: a plain failure body keeps its def and every following def (the failure tree is [0, 0])", () => {
   // The failure trees of parsePrimary / parseGetKey /
   // parseBoundKey are the tag-0 tree [0, 0]. They used
