@@ -1187,8 +1187,10 @@ parameter used as a range-family operand is
 pinned Int; an argument passed to a known arrow
 takes that seat's type when it is concrete;
 conflicting pins cancel), the inputs a file uses
-without defining (A, or Int when one is a range
-operand), and each definition's own body size.
+without defining (all A here — TS also pins an
+input Int when it stands as a range operand;
+type.sn's pins cover seats only), and each
+definition's own body size.
 Plain name seats are derived; a bracket or spread
 seat is carried as a vessel of A seats with its
 names bound to A (the arity is right; the inner
@@ -1214,22 +1216,35 @@ tier outside brackets, so that tail never reaches
 a mini tree: it reads as a phantom definition (an
 operator code for a name, a placeholder body) and
 is filtered out, and what remains is typed as it
-stands. Ranges are a separate story: a range is
-one bracketed term in Sign — the infix `~` family
-is written inside brackets, and the bare form is
-not valid Sign, so type.sn's filtered output for
-a bare range is pinned simply as its behavior on
-ill-formed input. The bracketed forms are valid
-Sign, but they do not reach a range tree in the
-mini parser either: its bracket reading continues
-only on a comma or the closing bracket, so at the
-`~` token the bracket closes over the left term
-alone (body `[15, [1, 1]]` for `(1 ~ 5)`) and the
-tail leaks out as phantom definitions. The one
-range form with a mini tree of its own is the
-bounded slice key `' [lo ~ hi]` (tree
-`[18, target, lo, hi]`), and that one matches the
-oracle, size included. And the module reads its facts the way
+stands. Ranges: a range is one bracketed term in
+Sign — the infix `~` family is written inside
+brackets, and the bare form is not valid Sign, so
+type.sn's filtered output for a bare range is
+pinned simply as its behavior on ill-formed
+input. The bracketed forms now parse: the
+parser's group reading folds a bracketed range
+into a `[19 op, left, right]` tree (operator
+codes 126 / 12643 / 12645 / 12642 / 12647 /
+12694 for `~ ~+ ~- ~* ~/ ~^`, chains nesting to
+the left, operands read as whole rows), type.sn
+derives Range with the seat pin, the sizes count
+bracket + one node per infix + leaves, and all
+of it matches the oracle byte for byte; a single
+get on a range derives Int. Still open on the
+type side: an input name used as a range operand
+is not pinned (above), and slice gets on a range
+— TS answers a bounded slice with the open
+vessel `[Int ~Int]` and an open slice by
+enumerating the terms — have no counterpart in
+type.sn's type language yet. The bounded slice
+key `' [lo ~ hi]` keeps its own tree
+`[18, target, lo, hi]` and matches the oracle,
+size included. Range values stay outside the
+compiled slice: the mini codegen's expression
+fallthrough answers `!_` for the tag-19 tree, so
+a range-bodied def is exported and answers `!_`,
+and dependents cascade (pinned in
+`test/selfhost.test.ts`). And the module reads its facts the way
 the compiled stage keeps them: a pats entry
 arrives wrapped in a one-element sequence (the
 parser binds it bare), and records are opened

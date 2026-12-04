@@ -115,7 +115,7 @@ lexDisp : [[~toks] [~tab] [~bk] [~rest]] n ?
 	isDigit n : lexNum [toks, tab, bk, 0, rest]
 	isNameStart n : lexName [toks, tab, bk, [n, 0], (tailC rest)]
 	n = 96 : lexStr [toks, tab, bk, 0, (tailC rest)]
-	((n = 43) | (n = 45) | (n = 42) | (n = 47) | (n = 37) | (n = 63) | (n = 58) | (n = 40) | (n = 41) | (n = 39) | (n = 61) | (n = 60) | (n = 62) | (n = 38) | (n = 124) | (n = 126) | (n = 44) | (n = 91) | (n = 93) | (n = 35) | (n = 64)) : lexGo [[[3, n], toks], tab, bk, (tailC rest)]
+	((n = 43) | (n = 45) | (n = 42) | (n = 47) | (n = 37) | (n = 63) | (n = 58) | (n = 40) | (n = 41) | (n = 39) | (n = 61) | (n = 60) | (n = 62) | (n = 38) | (n = 124) | (n = 126) | (n = 44) | (n = 91) | (n = 93) | (n = 35) | (n = 64) | (n = 94)) : lexGo [[[3, n], toks], tab, bk, (tailC rest)]
 	lexGo [toks, tab, bk, (tailC rest)]
 
 `改行の直後: 行頭のタブを数えて字下げトークン [5 数] を置く`

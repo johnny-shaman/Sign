@@ -120,6 +120,21 @@ const corpus: ReadonlyArray<readonly [string, string]> = [
   ["get", "v : [10 20]\nr : v ' 1"],
   ["getKey", "v : [10 20 30]\nr : v ' [0 ~ 1]"],
   ["fwd", "b : a\na : 5"],
+  // Bracketed ranges: the parser folds a bracketed range
+  // into a [19 op, left, right] tree (chains nest to the
+  // left), type.sn derives Range with the seat pin, and
+  // the sizes count bracket + one node per infix + leaves
+  // — byte-for-byte the TS derivation.
+  ["rangeParen", "s : (1 ~ 5)"],
+  ["rangeBracket", "s : [1 ~ 5]"],
+  ["bodyPinParen", "f : x ? (x ~ 5)"],
+  ["bodyPinBracket", "f : x ? [x ~ 5]"],
+  ["steppedParen", "s : (1 ~+ 2 ~ 7)"],
+  ["steppedBracket", "s : [1 ~+ 5]"],
+  ["steppedChain", "s : [1 ~* 3 ~ 81]"],
+  ["powBracket", "s : [2 ~^ 3]"],
+  // A single get on a range answers the element type.
+  ["getOnRange", "s : (1 ~ 9)\nr : s ' 0"],
 ];
 
 for (const [name, program] of corpus) {
@@ -227,76 +242,17 @@ test("type.sn pins the ill-formed bare range seat pin", () => {
   );
 });
 
-/** Pinned divergences — the bracketed ranges, by tree
- *  shape (measured by dumping the mini parse trees, not
- *  assumed). The bracketed writing IS the valid one, but
- *  the mini parser's bracket reading (parseBracketGo /
- *  parseParenGo) continues only on a comma or the
- *  closing bracket, so at the `~` token it returns the
- *  bracket holding only the left term: `(1 ~ 5)` and
- *  `[1 ~ 5]` both parse to the body [15, [1, 1]], and
- *  `(x ~ 5)` / `[x ~ 5]` to [15, [2, x]]. The `~ ...`
- *  tail leaks out of the bracket and reads as phantom
- *  definitions (name = the operator code 126, or 93 for
- *  a leaked `]`), which type.sn filters. No range tree
- *  exists in the mini tree for these forms, so neither
- *  the Range type nor the seat pin can stand here;
- *  closing this needs the parser's bracket reading to
- *  learn the range term, which is a parser change and
- *  outside this piece. The one range form that does
- *  have a mini tree — the bounded slice key
- *  `' [lo ~ hi]`, tree [18, target, lo, hi] — is in the
- *  matching corpus above (getKey). */
-const bracketedPins: ReadonlyArray<
-  readonly [string, string, string, string]
-> = [
-  [
-    "rangeParen",
-    "s : (1 ~ 5)",
-    ["s : Range", "`定義の大きさ（本体の木のノード数）`", "s : 4"].join("\n"),
-    ["s : Int", "`定義の大きさ（本体の木のノード数）`", "s : 2"].join("\n"),
-  ],
-  [
-    "rangeBracket",
-    "s : [1 ~ 5]",
-    ["s : Range", "`定義の大きさ（本体の木のノード数）`", "s : 4"].join("\n"),
-    ["s : Int", "`定義の大きさ（本体の木のノード数）`", "s : 2"].join("\n"),
-  ],
-  [
-    "bodyPinParen",
-    "f : x ? (x ~ 5)",
-    ["f : Int -> Range", "`定義の大きさ（本体の木のノード数）`", "f : 5"].join("\n"),
-    ["f : A -> A", "`定義の大きさ（本体の木のノード数）`", "f : 3"].join("\n"),
-  ],
-  [
-    "bodyPinBracket",
-    "f : x ? [x ~ 5]",
-    ["f : Int -> Range", "`定義の大きさ（本体の木のノード数）`", "f : 5"].join("\n"),
-    ["f : A -> A", "`定義の大きさ（本体の木のノード数）`", "f : 3"].join("\n"),
-  ],
-  [
-    "steppedParen",
-    "s : (1 ~+ 2 ~ 7)",
-    ["s : Range", "`定義の大きさ（本体の木のノード数）`", "s : 6"].join("\n"),
-    ["s : Int", "`定義の大きさ（本体の木のノード数）`", "s : 2"].join("\n"),
-  ],
-  [
-    "steppedBracket (~+)",
-    "s : [1 ~+ 5]",
-    ["s : Range", "`定義の大きさ（本体の木のノード数）`", "s : 4"].join("\n"),
-    ["s : Int", "`定義の大きさ（本体の木のノード数）`", "s : 2"].join("\n"),
-  ],
-  [
-    "steppedBracket (~*)",
-    "s : [1 ~* 3 ~ 81]",
-    ["s : Range", "`定義の大きさ（本体の木のノード数）`", "s : 6"].join("\n"),
-    ["s : Int", "`定義の大きさ（本体の木のノード数）`", "s : 2"].join("\n"),
-  ],
-];
-
-for (const [name, program, oracle, mine] of bracketedPins) {
-  test(`type.sn pins the bracketed range by its mini tree shape (${name})`, () => {
-    assert.equal(deriveTypes(program).text, oracle);
-    assert.equal(runTypeSn(program), mine);
-  });
-}
+/** The bracketed ranges used to be pinned divergences
+ *  here (the mini parser's bracket reading stopped at
+ *  the `~` token and the tail leaked out as phantom
+ *  definitions). The parser now folds a bracketed range
+ *  into a [19 op, left, right] tree — see parseGroup in
+ *  selfhost/parser.sn — so those forms live in the
+ *  matching corpus above. What remains pinned in this
+ *  area: a range operand that is an INPUT name is not
+ *  pinned Int by type.sn (its pins cover seats only;
+ *  TS's collectPins pins inputs too), and gets on a
+ *  range beyond the single get — TS answers a bounded
+ *  slice with the open vessel [Int ~Int] and an open
+ *  slice by enumerating the terms — have no counterpart
+ *  in type.sn's type language yet. */

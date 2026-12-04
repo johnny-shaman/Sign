@@ -2,7 +2,7 @@
 `入口はファイル単位: 入力はコンパイラと同じ src (Int の符号の列)、出口は #st (.st テキストの符号の列)`
 `導出は TS 版 types.ts の solve 層の移植: 固定点まで typeOf を回し、座は本体の使い方からのピンで決める`
 `実測層 (示された呼び出しを評価して座と返りを測る層) はまだ無い — それが要るプログラムでは TS 版と答えが分かれる (テストで固定済み)。実測層には Sign で書いた評価器が要るので、後のピース`
-`範囲は括りの中に書くのが言語の決まり (裸の中置 ~ は正しい Sign ではない)。ただし mini パーサの括り読みは ~ のトークンの所で止まるので、括って書いても木に残るのは左の項だけを包んだ [15 ...] で、~ の尻尾は括りの外へ漏れて幽霊定義になり落ちる。だから範囲の型とピンはこのスライスでは立たない (テストで固定済み)。例外は区間スライスのキー ' [下 ~ 上] で、これは [18 対象 下 上] という専用の木になる`
+`範囲は括りの中に書くのが言語の決まり (裸の中置 ~ は正しい Sign ではない)。括った範囲はパーサが [19 符号, 左, 右] の木に畳むので、型は Range、被演算子の名前は Int にピンされ、大きさも TS 版と一致する。裸の ~ は今までどおり項にならず、尻尾は幽霊定義になって落ちる (テストで固定済み)。区間スライスのキー ' [下 ~ 上] は [18 対象 下 上] という専用の木のまま。範囲への単独 get は Int になるが、範囲へのスライス get (TS 版は [Int ~Int] の開いた器を出す) と開いたスライス (TS 版は項を数え上げる) は、この型の言葉に開いた器が無いのでまだ立たない。入力の名前が範囲の被演算子になってもピンは立たない (ピンは座だけが対象: TS 版は入力にも Int を立てる)`
 `括りの外の積も木にならない (既決の切り口): その尻尾も幽霊定義になって落ちる`
 `型はデータで持つ: A=[0,0] / Int=[1,0] / Range=[2,0] / 器=[3, 項目型の cons] / 矢印=[4, 座の型, 返りの型] / 積=[5, 項目型の cons] / ?=[9,0] / ピンの取り消し=[99,0]`
 `大きさは定義本体の木のノード数 (TS 版の treeSize/bodySize と同じ数え方) で、.st の最終節に書く`
@@ -267,6 +267,7 @@ tyPinWalk : [~t] [~genv] [~bids] [~pins] ?
 	(t ' 0) = 6 : tyPinKid1 t genv bids pins
 	(t ' 0) = 15 : tyPinKid1 t genv bids pins
 	(t ' 0) = 18 : tyPinKids3 t genv bids pins
+	(t ' 0) = 19 : tyPinRangeT t genv bids pins
 	(t ' 0) = 16 : tyPinItems t genv bids pins
 	(t ' 0) = 17 : tyPinItems t genv bids pins
 	(t ' 0) = 10 : tyPinRows t genv bids pins
@@ -278,6 +279,10 @@ tyPinBin : [tag op [~l] [~r] ~tl] [~genv] [~bids] [~pins] ?
 tyPinRange : op [~l] [~r] [~bids] [~pins] ?
 	op = 126 : tyPinName r bids (tyPinName l bids pins)
 	pins
+
+`範囲の木 [19 符号, 左, 右]: 両側の被演算子の名前を Int にピンし、中へも歩く (連鎖の入れ子や被演算子の中の使い方を見るため)。段付き (~+ の相手など) でも両側とも Int — TS 版 collectPins と同じ`
+tyPinRangeT : [tag op [~l] [~r] ~tl] [~genv] [~bids] [~pins] ?
+	tyPinWalk r genv bids (tyPinWalk l genv bids (tyPinName r bids (tyPinName l bids pins)))
 
 tyPinName : [~t] [~bids] [~pins] ?
 	(t ' 0) = 2 : tyPinAdd (t ' 1) [1, 0] bids pins
@@ -408,6 +413,7 @@ tyOf : [~t] [~binds] [~genv] ?
 	(t ' 0) = 5 : tyOfGet t binds genv
 	(t ' 0) = 6 : tyOfSlice t binds genv
 	(t ' 0) = 18 : tyOfSliceB t binds genv
+	(t ' 0) = 19 : [2, 0]
 	(t ' 0) = 15 : tyOfBracket t binds genv
 	(t ' 0) = 16 : tyOfItems t binds genv
 	(t ' 0) = 17 : tyOfProd t binds genv
@@ -507,6 +513,7 @@ tyOfGet : [tag [~tt] k ~tl] [~binds] [~genv] ?
 
 tyGetTy : [~tt] k ?
 	(tt ' 0) = 3 : tyGetVessel tt k
+	(tt ' 0) = 2 : [1, 0]
 	(tt ' 0) = 0 : [0, 0]
 	[9, 0]
 
@@ -629,6 +636,7 @@ tySizeOf : [~t] ?
 	(t ' 0) = 5 : tySizeGet t
 	(t ' 0) = 6 : tySizeGet t
 	(t ' 0) = 18 : tySizeSliceB t
+	(t ' 0) = 19 : tySizeBin t
 	(t ' 0) = 15 : tySizeBracket t
 	(t ' 0) = 16 : tySizeItems t
 	(t ' 0) = 17 : tySizeItems t

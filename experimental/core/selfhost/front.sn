@@ -676,6 +676,7 @@ renameTree : [~bound] [~tree] [~map] ?
 	(tree ' 0) = 5 : renameGet bound tree map
 	(tree ' 0) = 6 : renameGet bound tree map
 	(tree ' 0) = 18 : renameSliceB bound tree map
+	(tree ' 0) = 19 : renameBin bound tree map
 	(tree ' 0) = 15 : renameBracket bound tree map
 	(tree ' 0) = 16 : renameSeq bound tree map
 	(tree ' 0) = 17 : renameSeq bound tree map

@@ -7,6 +7,7 @@ tools@~
 `座のパターンは定義と並行な cons (defPats) に、定義ごとに座の木の列で持つ`
 `木: [1 数] / [2 名前id] / [3 演算子符号, 左, 右] 算術 / [4 名前id, 引数の cons 列] 呼び出し`
 `    [5 対象, 位置] get / [6 対象, 始点] 開いたスライス / [7 比較符号, 左, 右] 比較 (61 = / 60 < / 62 > / 6061 <= / 6261 >=)`
+`    [19 演算子符号, 左, 右] 範囲 (126 ~ / 12643 ~+ / 12645 ~- / 12642 ~* / 12647 ~/ / 12694 ~^): 括りの中でのみ畳まれる (裸の ~ は項にならない)`
 `    [8 左, 右] & / [9 左, 右] | / [15 中身] 括り (中身は木か [16 項目の cons] 構築か [17 要素の cons] 積)`
 `    本体ブロック: [10 行の cons]、行は [11 条件, 値] 分岐 / [12 値] 裸の行`
 `座のパターン: [2 名前id] 名前 / [13 名前id] ~名前 / [14 要素の cons] 括り`
@@ -393,7 +394,27 @@ bracketTree : [~groups] ?
 
 `群は行そのもの: 式と因数の続きまで読む (因子だけだと [(n % 128) + 128] の + 以降が落ちる)`
 parseGroup : [~sig] [~params] [~t] ?
-	parseRow sig params t
+	parseGroupRange sig params (parseRow sig params t)
+
+`括りの中では、群の後ろに ~ 族が続けば範囲の木 [19 符号, 左, 右] に畳む。連鎖は左へ入れ子 ([1 ~* 3 ~ 81] は ((1 ~* 3) ~ 81)) で、被演算子は群 (行) そのもの — TS 版でも被演算子は後ろの因数を構築として吸い、加法まで含む。括りの外 (裸の行) では畳まない: 範囲は括った1項としてだけ立つ`
+parseGroupRange : [~sig] [~params] [[~gtree] [~grest] ~tl] ?
+	(isOp grest 126) = 1 : parseGroupRangeOp sig params gtree (rangeOpOf grest)
+	[gtree, grest, 0]
+
+`~ の後ろの符号で段付きを決める: 戻りは [符号, 残り]`
+rangeOpOf : [~t] ?
+	(isOp (tailC t) 43) = 1 : [12643, (drop2 t), 0]
+	(isOp (tailC t) 45) = 1 : [12645, (drop2 t), 0]
+	(isOp (tailC t) 42) = 1 : [12642, (drop2 t), 0]
+	(isOp (tailC t) 47) = 1 : [12647, (drop2 t), 0]
+	(isOp (tailC t) 94) = 1 : [12694, (drop2 t), 0]
+	[126, (tailC t), 0]
+
+parseGroupRangeOp : [~sig] [~params] [~gtree] [code [~orest] ~otl] ?
+	parseGroupRange sig params (joinRange gtree code (parseRow sig params orest))
+
+joinRange : [~gtree] code [~mr] ?
+	[[19, code, gtree, (mr ' 0)], (mr ' 1), 0]
 
 parseName : [~sig] [~params] id [~t] ?
 	parseNameGo sig params id t (sigArity sig id) (indexOf params id)
@@ -464,6 +485,7 @@ refsName : [~bound] id [~acc] ?
 	(tree ' 0) = 5 : refsGet bound tree acc
 	(tree ' 0) = 6 : refsGet bound tree acc
 	(tree ' 0) = 18 : refsSliceB bound tree acc
+	(tree ' 0) = 19 : refsBin bound tree acc
 	(tree ' 0) = 15 : refsBracket bound tree acc
 	(tree ' 0) = 16 : refsSeq bound tree acc
 	(tree ' 0) = 17 : refsSeq bound tree acc

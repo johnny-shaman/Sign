@@ -288,6 +288,156 @@ test("self-hosting .st: prog7 (a point-free definition) compiles by its .st", ()
   assert.deepEqual(exports7["f"]?.(5n), [6n, 1]);
 });
 
+test("self-hosting: a range-bodied def answers !_ and its dependents cascade", () => {
+  // Range values are outside the compiled slice on every
+  // stage. The mini codegen has no skip list: its
+  // expression generator's fallthrough answers (0, !_ )
+  // for a tree it does not know — the tag-19 range tree
+  // lands there — so the def stays exported and answers
+  // !_ at runtime, and a dependent that consumes the
+  // answer's presence answers !_ in turn, while an
+  // unrelated def is unaffected.
+  const pair = (program: string) => {
+    const inst = new WebAssembly.Instance(
+      new WebAssembly.Module(runSignCompiler(program)),
+      {},
+    );
+    const memory = (inst.exports as { memory?: WebAssemblyMemory }).memory;
+    assert.ok(memory !== undefined, "emitted module has no memory export");
+    memory.grow(64n);
+    return inst.exports as unknown as Record<string, PairExported>;
+  };
+  const a = pair("s : (1 ~ 5)\nr : 40 + 2");
+  assert.deepEqual(a["r"]!(), [42n, 1]);
+  assert.equal(a["s"]!()[1], 0);
+  const b = pair("s : (1 ~ 5)\nt : s + 1");
+  assert.equal(b["t"]!()[1], 0);
+  const c = pair("f : x ? (x ~ 5)\nr : f 3");
+  assert.equal(c["r"]!()[1], 0);
+});
+
+/** The exact nesting of a chained bracketed range: the
+ *  fold must build ((a op1 b) op2 c) — the stepped op
+ *  binds first, the plain ~ caps the end — mirroring the
+ *  TS reader's infix nesting. The typehost corpus cannot
+ *  see this (Range and the node count are nesting-blind
+ *  for these forms), so this test dumps the parse tree
+ *  itself: a probe program spreads tools / lexer /
+ *  parser, runs parseProgram over its `src` input, and
+ *  prefix-encodes the first definition's body tree
+ *  (tag, then the op code for a binary node, then the
+ *  children; a number leaf encodes as 1, value). The
+ *  probe is compiled with the TS compiler, the same
+ *  arrangement as type.sn's harness. */
+const treeProbeNames = ["tools", "lexer", "parser"];
+const treeProbeSources = new Map(
+  treeProbeNames.map((n) => [n, moduleSources.get(n) as string]),
+);
+const treeProbeSource = [
+  "tools@~",
+  "lexer@~",
+  "parser@~",
+  "",
+  "pzLexed : lexAll src",
+  "pzTokens : tailC (fst3 pzLexed)",
+  "pzSig : buildSig pzTokens",
+  "pzPp : parseProgram pzSig ((push [0] 0) ' 1~) ((push [0] 0) ' 1~) ((push [0] 0) ' 1~) pzTokens",
+  "pzDefs : defsOf pzPp",
+  "pzDef0 : headC pzDefs",
+  "pzBody : bodyOf pzDef0",
+  "#dump : (encGo pzBody ((push [0] 0) ' 1~)) ' 1~",
+  "",
+  "defsOf : [[~ds] [~sg] ~tl] ?",
+  "\tds",
+  "",
+  "bodyOf : [did [~dps] [~dbd] ~tl] ?",
+  "\tdbd",
+  "",
+  "encGo : [~t] [~acc] ?",
+  "\t(t ' 0) = 1 : push (push acc 1) (t ' 1)",
+  "\t(t ' 0) = 2 : push (push acc 2) (t ' 1)",
+  "\t(t ' 0) = 15 : encBr t acc",
+  "\t(t ' 0) = 19 : encBin t acc",
+  "\t(t ' 0) = 3 : encBin t acc",
+  "\t(t ' 0) = 7 : encBin t acc",
+  "\tpush acc 999",
+  "",
+  "encBr : [tag [~inner] ~tl] [~acc] ?",
+  "\tencGo inner (push acc 15)",
+  "",
+  "encBin : [tag code [~l] [~r] ~tl] [~acc] ?",
+  "\tencGo r (encGo l (push (push acc tag) code))",
+  "",
+].join("\n");
+let treeProbeModule: object | undefined;
+let treeProbeCell = 0;
+function compileTreeProbe(): { module: object; srcCell: number } {
+  if (treeProbeModule !== undefined) return { module: treeProbeModule, srcCell: treeProbeCell };
+  const flat =
+    [...treeProbeSources.values()].join("\n") +
+    "\n" +
+    treeProbeSource
+      .split("\n")
+      .filter((l) => !treeProbeNames.some((n) => l === `${n}@~`))
+      .join("\n");
+  const { header } = deriveHeader(flat);
+  header.set("src", { fn: false, input: { kind: "seq", elem: "int" } });
+  const result = compileProgram(treeProbeSource, header, { imports: treeProbeSources });
+  assert.ok(
+    result.compiled.includes("dump"),
+    `the tree probe's dump did not compile (skipped: ${result.skipped
+      .map((s) => s.name)
+      .join(", ")})`,
+  );
+  const src = result.inputs.find((i) => i.name === "src");
+  assert.ok(src !== undefined, "the tree probe has no src input");
+  treeProbeCell = src.cell;
+  treeProbeModule = new WebAssembly.Module(result.wasm);
+  return { module: treeProbeModule, srcCell: treeProbeCell };
+}
+
+function dumpBodyTree(programText: string): number[] {
+  const { module, srcCell: cell } = compileTreeProbe();
+  const instance = new WebAssembly.Instance(module, {});
+  const memory = (instance.exports as { memory: WebAssemblyMemory }).memory;
+  memory.grow(16384n);
+  const mem = new DataView(memory.buffer);
+  const recAddr = 16384 * 65536 - 1_000_000;
+  const codes = [...programText].map((c) => c.codePointAt(0) as number);
+  mem.setBigInt64(recAddr, BigInt(codes.length), true);
+  codes.forEach((code, i) => mem.setBigInt64(recAddr + 8 * (i + 1), BigInt(code), true));
+  mem.setBigInt64(cell, BigInt(recAddr), true);
+  const dumpFn = (instance.exports as Record<string, PairExported>)["dump"];
+  assert.ok(dumpFn !== undefined, "no dump export");
+  const [addr, present] = dumpFn();
+  assert.equal(present, 1, "the tree probe answered !_");
+  const out = new DataView(memory.buffer);
+  const len = Number(out.getBigInt64(Number(addr), true));
+  const vals: number[] = [];
+  for (let i = 0; i < len; i += 1) {
+    vals.push(Number(out.getBigInt64(Number(addr) + 8 * (i + 1), true)));
+  }
+  return vals;
+}
+
+test("self-hosting parser: a chained bracketed range nests to the left, each op on its own node", () => {
+  // [1 ~* 3 ~ 81] is ((1 ~* 3) ~ 81): bracket 15, the
+  // outer range node carries the plain ~ (126), its left
+  // child is the ~* node (12642) over the leaves 1 and 3,
+  // and 81 is the outer right leaf.
+  assert.deepEqual(dumpBodyTree("s : [1 ~* 3 ~ 81]"), [
+    15, 19, 126, 19, 12642, 1, 1, 1, 3, 1, 81,
+  ]);
+  // (1 ~+ 2 ~ 7) is ((1 ~+ 2) ~ 7), the same shape.
+  assert.deepEqual(dumpBodyTree("s : (1 ~+ 2 ~ 7)"), [
+    15, 19, 126, 19, 12643, 1, 1, 1, 2, 1, 7,
+  ]);
+  // A longer chain keeps nesting left: ((1 ~ 2) ~ 3) ~ 4.
+  assert.deepEqual(dumpBodyTree("s : [1 ~ 2 ~ 3 ~ 4]"), [
+    15, 19, 126, 19, 126, 19, 126, 1, 1, 1, 2, 1, 3, 1, 4,
+  ]);
+});
+
 test("self-hosting stage 2: a program with no definitions compiles to the bare module header", () => {
   // The text handed in is a lone newline: a truly empty
   // text cannot be handed in at all — an empty sequence

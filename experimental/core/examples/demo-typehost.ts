@@ -104,11 +104,7 @@ const cases: ReadonlyArray<{
 }> = [
   { name: "chain", program: "base : 40\nk : base + 2" },
   { name: "block", program: "f : x ?\n\tx > 0 : 1\n\t0" },
-  {
-    name: "bodyPin",
-    program: "f : x ? (x ~ 5)",
-    note: "the mini bracket reading stops at the ~ token: the tree holds only [15, [2, x]] and the tail leaks out as phantom defs, so no range tree and no pin stand (pinned in the tests)",
-  },
+  { name: "bodyPin", program: "f : x ? (x ~ 5)" },
 ];
 
 console.log("--- program ---");
