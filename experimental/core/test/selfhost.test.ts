@@ -316,6 +316,37 @@ test("self-hosting: a range-bodied def answers !_ and its dependents cascade", (
   assert.equal(c["r"]!()[1], 0);
 });
 
+test("self-hosting: a 4+ order chain is an error tree; a 3-term chain keeps the truncated reading (decision A)", () => {
+  // Decision A (2026-12-04): an order chain is three
+  // terms at most. The TS reader refuses a fourth term
+  // (compare-chain); the mini parser instead marks the
+  // body with the error tree [0], so the def stays
+  // exported and answers !_ through the codegen's
+  // outside-slice fallthrough, while a sibling def is
+  // unaffected. A three-term chain keeps mini's long-
+  // standing truncated reading — the first comparison
+  // only, its tail dropped (mini has no middle rule;
+  // that divergence stays pinned, not fixed here).
+  const pair = (program: string) => {
+    const inst = new WebAssembly.Instance(
+      new WebAssembly.Module(runSignCompiler(program)),
+      {},
+    );
+    const memory = (inst.exports as { memory?: WebAssemblyMemory }).memory;
+    assert.ok(memory !== undefined, "emitted module has no memory export");
+    memory.grow(64n);
+    return inst.exports as unknown as Record<string, PairExported>;
+  };
+  const a = pair("x : 1 < 2 < 3 < 4\nr : 40 + 2");
+  assert.equal(a["x"]!()[1], 0);
+  assert.deepEqual(a["r"]!(), [42n, 1]);
+  const b = pair("x : 5 > 4 > 3 > 2\nr : 40 + 2");
+  assert.equal(b["x"]!()[1], 0);
+  assert.deepEqual(b["r"]!(), [42n, 1]);
+  const c = pair("x : 1 < 2 < 3");
+  assert.deepEqual(c["x"]!(), [1n, 1]);
+});
+
 test("self-hosting: != / !== / == — the surviving-side law and right-folded equality chains", () => {
   // The equality family are right-associative chain
   // operators on every stage: a OP b OP c reads as

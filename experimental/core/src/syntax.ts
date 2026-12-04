@@ -1090,6 +1090,38 @@ function parseExpressionItems(items: readonly Item[], line: number, defs: Readon
     // (R26): the next term already belongs after the get.
     let keyOpPending = false;
 
+    // Decision A (2026-12-04): an order chain is a range of
+    // three terms at most. The tier-13 operators this segment
+    // consumes are noted in order; a maximal run of order
+    // operators in one direction (`<` with `<=`, or `>` with
+    // `>=`) may reach two operators, and the third — a
+    // fourth term — is refused (compare-chain). An equality
+    // operator (`=` / `!=`) breaks the run, so a sequence
+    // mixing order and equality keeps its current reading;
+    // tighter operators folded into the terms do not break
+    // it. The counter is shared with parseDetached, which
+    // consumes operators on this segment's behalf.
+    let orderRunDir = 0;
+    let orderRunLen = 0;
+    const noteComparison = (op: string): void => {
+      const dir = op === "<" || op === "<=" ? 1 : op === ">" || op === ">=" ? -1 : 0;
+      if (dir === 0) {
+        if (op === "=" || op === "!=") {
+          orderRunDir = 0;
+          orderRunLen = 0;
+        }
+        return;
+      }
+      if (dir === orderRunDir) orderRunLen += 1;
+      else {
+        orderRunDir = dir;
+        orderRunLen = 1;
+      }
+      if (orderRunLen >= 3) {
+        throw new SignSyntaxError(line, "compare-chain: an order chain is three terms at most");
+      }
+    };
+
     const finishMachine = (): void => {
       if (machine.length > 0) {
         values.push(stackTree(machine, line, genHoleName));
@@ -1132,6 +1164,7 @@ function parseExpressionItems(items: readonly Item[], line: number, defs: Readon
             !RIGHT_ASSOC.has(item.op) &&
             !(boundOp === item.op && EQUALITY_CHAIN_OPS.has(item.op)))
         ) break;
+        noteComparison(item.op);
         pos += 1;
         const right = parseDetached(tier, item.op);
         left = infix(item.op, left, right);
@@ -1163,6 +1196,7 @@ function parseExpressionItems(items: readonly Item[], line: number, defs: Readon
       const op = item.op;
       if (!TIGHT_SET.has(op)) break; // a tier 1-9 operator: the segment ends
       const tier = tierOf(op);
+      noteComparison(op);
 
       // Unwind: the operator takes the open chain's last fed argument
       // as its left operand, and the result is fed back into the chain.

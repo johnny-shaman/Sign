@@ -6,7 +6,7 @@ tools@~
 `定義: [名前id, 仮引数 (番兵 [0] の後ろに id が並ぶ), 本体の木]`
 `座のパターンは定義と並行な cons (defPats) に、定義ごとに座の木の列で持つ`
 `木: [1 数] / [2 名前id] / [3 演算子符号, 左, 右] 算術 / [4 名前id, 引数の cons 列] 呼び出し`
-`    [5 対象, 位置] get / [6 対象, 始点] 開いたスライス / [7 比較符号, 左, 右] 比較 (61 = / 6161 == / 3361 != / 336161 !== / 60 < / 62 > / 6061 <= / 6261 >=)。等値族 (= == != !==) の連鎖は右へ畳み、大小族は1つだけ読む (残りは今までどおり落ちる)`
+`    [5 対象, 位置] get / [6 対象, 始点] 開いたスライス / [7 比較符号, 左, 右] 比較 (61 = / 6161 == / 3361 != / 336161 !== / 60 < / 62 > / 6061 <= / 6261 >=)。等値族 (= == != !==) の連鎖は右へ畳み、大小族は1つだけ読む (残りは今までどおり落ちる)。ただし同方向の順序連鎖が3演算子 (4項) に達したら本体は誤り木 [0, 0] (決定A。TS 版は読み段で compare-chain として断る)`
 `    [19 演算子符号, 左, 右] 範囲 (126 ~ / 12643 ~+ / 12645 ~- / 12642 ~* / 12647 ~/ / 12694 ~^): 括りの中でのみ畳まれる (裸の ~ は項にならない)`
 `    [8 左, 右] & / [9 左, 右] | / [15 中身] 括り (中身は木か [16 項目の cons] 構築か [17 要素の cons] 積)`
 `    本体ブロック: [10 行の cons]、行は [11 条件, 値] 分岐 / [12 値] 裸の行`
@@ -62,7 +62,9 @@ isOp : [~t] code ?
 `行の残りを落として次の行頭へ`
 lineRest : [~t] ?
 	(k0 t) = 4 : tailC t
-	t
+	(k0 t) = 5 : t
+	((tailC t) ' 1) : lineRest (tailC t)
+	((push [0] 0) ' 1~)
 
 `行末まで読み飛ばす (次の行の [5 字下げ] の手前で止まる)`
 skipLine : [~t] ?
@@ -324,12 +326,22 @@ parseCmpGo : [~sig] [~params] [[~ptree] [~prest] ~tl] ?
 parseCmpRhs : [~sig] [~params] [~tree] code [~t] ?
 	joinCmp sig params tree code (parseAdd sig params t)
 
-`等値族 (= == != !==) の連鎖は右へ畳む: a OP b OP c は a OP (b OP c) で、真ん中の項を隣同士で共有する。被演算子の後ろに同じ符号が続けば、joinCmp がまず右側を畳んでから繋ぐ (TS 版の右結合と同じ形)。順序族 (< > <= >=) は従来どおり一回だけ。組は座で開く (get を引数に渡すと段が !_ になる)`
+`等値族 (= == != !==) の連鎖は右へ畳む: a OP b OP c は a OP (b OP c) で、真ん中の項を隣同士で共有する。被演算子の後ろに同じ符号が続けば、joinCmp がまず右側を畳んでから繋ぐ (TS 版の右結合と同じ形)。順序族 (< > <= >=) は従来どおり一回だけ (3項の連鎖も最初の比較だけが残る — 中取りは未実装、既知の相違)。ただし同方向の順序連鎖が3演算子 (4項) に達したら誤り木 [0, 0] (決定A)。組は座で開く (get を引数に渡すと段が !_ になる)`
 joinCmp : [~sig] [~params] [~tree] code [[~otree] [~prest] ~tl] ?
 	((code = 61) & ((isOp prest 61) = 1) & ((isOp (tailC prest) 61) = 0)) : joinCmp sig params tree code (parseCmpRhs sig params otree code (tailC prest))
 	((code = 6161) & ((isOp prest 61) = 1) & ((isOp (tailC prest) 61) = 1)) : joinCmp sig params tree code (parseCmpRhs sig params otree code (drop2 prest))
 	((code = 3361) & ((isOp prest 33) = 1) & ((isOp (tailC prest) 61) = 1) & ((isOp (drop2 prest) 61) = 0)) : joinCmp sig params tree code (parseCmpRhs sig params otree code (drop2 prest))
 	((code = 336161) & ((isOp prest 33) = 1) & ((isOp (tailC prest) 61) = 1) & ((isOp (drop2 prest) 61) = 1)) : joinCmp sig params tree code (parseCmpRhs sig params otree code (dropN prest 3))
+	((code = 60) | (code = 6061)) : ordCheck sig params tree code otree 60 2 prest prest
+	((code = 62) | (code = 6261)) : ordCheck sig params tree code otree 62 2 prest prest
+	((code = 61) | (code = 6161) | (code = 3361) | (code = 336161)) : ordCheck sig params tree code otree 60 3 prest prest
+	((code = 61) | (code = 6161) | (code = 3361) | (code = 336161)) : ordCheck sig params tree code otree 62 3 prest prest
+	[[7, code, tree, otree], prest, 0]
+
+`順序連鎖の検査 (決定A): 比較の後ろに同方向の順序演算子が need 個続けば、その本体は誤り木。続かなければ今までどおりの木と元の残りを返す (順序族の残りは落とされる)。head は方向の先頭符号 (60 昇順 / 62 降順)、need は後ろに必要な順序演算子の総数 (順序の比較自身が1つ目なので 2、等値の比較の後ろでは 3)。t は次の演算子の位置で、項の読み飛ばしは parseAdd の戻りの真ん中 (snd3) で受ける。検査はこの1定義で済ませる (自己コンパイルのスタック余裕が薄いので、定義を増やさない)。誤り木は [0, 0] (タグ 0 の2要素) とする: 素の [0] は空の列と同じ形で、本体に [0] の節がある定義は後続の定義が読み段で落ちる既存の癖がある (parsePrimary の失敗木 [0] でも同じ。そちらは既存のまま)。タグ 0 なので front / codegen では従来どおり範囲外として !_ になる`
+ordCheck : [~sig] [~params] [~tree] code [~otree] head need [~prest] [~t] ?
+	((need = 1) & ((isOp t head) = 1)) : [[0, 0], prest, 0]
+	(isOp t head) = 1 : ordCheck sig params tree code otree head (need - 1) prest (snd3 (parseAdd sig params (dropN t (1 + (isOp (tailC t) 61)))))
 	[[7, code, tree, otree], prest, 0]
 
 parseAdd : [~sig] [~params] [~t] ?

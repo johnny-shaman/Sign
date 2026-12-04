@@ -59,6 +59,8 @@ test("identity: i : _ applied is the argument itself (V2)", () => {
 
 test("comparisons give the left side or !_ (V6)", () => {
   assert.deepEqual(lineValues("0 < 5\n5 < 0\n0 <= 0 < 5\n0 <= 5 < 5"), ["0", "!_", "0", "!_"]);
+  // A three-term order chain answers its middle term.
+  assert.deepEqual(lineValues("1 < 2 < 3\n3 > 2 > 1"), ["2", "2"]);
   assert.deepEqual(lineValues("1 == 1 == 1\n2 == 3 == 3\n1 == (3 < 2) == 1"), ["1", "!_", "!_"]);
 });
 

@@ -385,6 +385,30 @@ chars, and functions.
   so `[1 2] !== [1 2]` answers the left in the mini
   stage and `!_` on the TS stages.
 
+- Decision A (2026-12-04): an order chain of four or
+  more terms is refused. On the TS reader, a maximal
+  same-direction run of order operators (`<` with `<=`,
+  or `>` with `>=`) that reaches three operators throws
+  a `compare-chain` SignSyntaxError — in bare bodies,
+  brackets and function bodies alike; three-term chains
+  keep taking the middle, mixed-direction runs and the
+  equality domain are untouched. The mini parser cannot
+  throw, so a definition body whose comparison is
+  followed by a same-direction order run of three
+  operators in total (counting the comparison itself,
+  and counting a run that follows an equality operator
+  from that operator) gets an error tree (tag 0, the
+  two-slot form `[0, 0]` — a bare `[0]` node in a body
+  makes the mini parser drop the following definitions,
+  a pre-existing quirk the plain failure tree of
+  parsePrimary still has) and answers `!_`, while the
+  rest of the program parses and answers as before.
+  Pinned divergence, unchanged by this decision: the
+  mini stage has no three-term middle rule — a
+  three-term chain keeps only its first comparison
+  (`x : 1 < 2 < 3` answers 1 there, 2 on the TS
+  stages), its tail dropped with the rest of the line.
+
 - The one-position key: `~k` and `[k]` are the same key
   (R79) — the slice of that single position, kept as a
   vessel: a List gives a List of one (so it does not

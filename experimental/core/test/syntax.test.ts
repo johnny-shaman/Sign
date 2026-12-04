@@ -222,6 +222,29 @@ test("equality chains fold right; order chains keep the left fold (2026-12-04)",
   assert.equal(onlyTree("a == b !== c"), "(xnot_equal (equal a b) c)");
 });
 
+test("an order chain of four or more terms is refused at read time (decision A, 2026-12-04)", () => {
+  // The order domain (< <= one way, > >= the other) takes
+  // three terms at most; a maximal same-direction run that
+  // reaches a third operator is a compare-chain refusal,
+  // wherever the chain is read.
+  const refused = (src: string) =>
+    assert.throws(
+      () => readProgram(src),
+      (error: unknown) => error instanceof SignSyntaxError && /compare-chain/u.test(error.message),
+    );
+  refused("x : 1 < 2 < 3 < 4");
+  refused("x : 5 > 4 > 3 > 2");
+  refused("x : (1 < 2 < 3 < 4)");
+  refused("x : 1 <= 2 <= 3 <= 4");
+  refused("f : x ? x < 1 < 2 < 3");
+  refused("x : 1 = 2 < 3 < 4 < 5"); // the maximal order run after `=` still counts
+  // Kept readings: three terms, mixed directions, and the
+  // equality domain at any length are untouched.
+  assert.equal(onlyTree("1 < 2 < 3"), "(less (less 1 2) 3)");
+  assert.equal(onlyTree("1 < 2 > 3 < 4"), "(less (more (less 1 2) 3) 4)");
+  assert.equal(onlyTree("1 = 1 = 1 = 1"), "(assign_equal 1 (assign_equal 1 (assign_equal 1 1)))");
+});
+
 test("the range family reads at tier 12, and a following ~ caps it", () => {
   assert.equal(onlyTree("1 ~+ 2"), "(range_arithmetic 1 2)");
   assert.equal(onlyTree("1 ~* 2 ~ 256"), "(range (range_geometric 1 2) 256)");
