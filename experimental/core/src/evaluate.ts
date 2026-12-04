@@ -347,7 +347,7 @@ interface DefCell {
   value: Value;
 }
 
-const COMPARISONS = new Set(["<", "<=", ">", ">=", "=", "=="]);
+const COMPARISONS = new Set(["<", "<=", ">", ">=", "=", "==", "!=", "!=="]);
 const ARITHMETIC = new Set(["+", "-", "*", "/", "%", "^"]);
 const BIT_OPS = new Set(["&&", "||", ";;", "<<", ">>"]);
 
@@ -1128,10 +1128,12 @@ class Evaluator {
     }
     if (tree.op === "'") throw new SignNotYetError(line, "get point-free [' …] is the vessel piece (V12)");
     if (tree.args.length === 0) {
-      if (tree.op === "<<" || tree.op === ">>") {
+      if (tree.op === "<<" || tree.op === ">>" || tree.op === "!=" || tree.op === "!==") {
         // The non-folding two-argument operators (R32): a bare
         // [<<] / [>>] is a plain two-argument function, filled
-        // left then right.
+        // left then right — and so are the negation selectors
+        // [!=] / [!==], which the reader counts as plain
+        // two-argument forms too.
         if (map) throw new SignNotYetError(line, `a two-argument [${tree.op},] cannot map`);
         return { type: "fn", fn: { kind: "pointfree", op: tree.op, fixed: undefined, missing: "right", map } };
       }
@@ -1701,6 +1703,38 @@ class Evaluator {
       }
       const l = yield* this.atSite((yield { tree: left, env: env, line: line }), true, line);
       const r = yield* this.atSite((yield { tree: right, env: env, line: line }), true, line);
+      if (op === "!=" || op === "!==") {
+        // The negation selectors, under the surviving-side law
+        // (2026-12-04): a `!_` on one side is strictly not
+        // equal to anything that is there, so the surviving
+        // side is the witness and is answered; two `!_`s have
+        // no surviving side. With both sides present, the
+        // answer is the left when unequal, `!_` when equal —
+        // `!=` negating `=` by value, `!==` negating `==`
+        // (the data itself, deepEqual).
+        if (l.type === "void" || r.type === "void") {
+          if (l.type === "void" && r.type === "void") return VOID;
+          return l.type === "void" ? r : l;
+        }
+        if (op === "!==") {
+          if (isAddress(l) !== isAddress(r)) {
+            // The mix `==` answers with the carried `!_` is
+            // strictly unequal here: the left stands.
+            this.notice(line, "address-number-mix");
+            return l;
+          }
+          return this.deepEqual(l, r) ? VOID : l;
+        }
+        if ((l.type === "place") !== (r.type === "place")) {
+          const other = l.type === "place" ? r : l;
+          if (other.type === "int" || other.type === "char" || other.type === "float") {
+            this.notice(line, "address-number-mix");
+            return CARRIED; // the mix's !_ is carried, as for `=` (R62)
+          }
+          throw new SignNotYetError(line, "an address compared with a non-number (the vessel side is V12)");
+        }
+        return this.equalByValue(l, r, line) ? VOID : l;
+      }
       if (l.type === "void" || r.type === "void") return VOID;
       if (op === "==" && isAddress(l) !== isAddress(r)) {
         // An address beside a number, or beside a value that
@@ -1791,6 +1825,28 @@ class Evaluator {
     }
 
     throw new SignNotYetError(line, `operator ${op} (infix # … are V12)`);
+  }
+
+  /** Whether `=` holds between two present values, family by
+   *  family, exactly as the comparison block decides it for
+   *  `=` itself — the decision `!=` negates. The
+   *  address-number mix is the caller's (it answers the
+   *  carried `!_` there, not a boolean); the families `=`
+   *  has no reading over throw here as they do there. */
+  private equalByValue(l: Value, r: Value, line: number): boolean {
+    if (l.type === "place" && r.type === "place") return l.at === r.at;
+    if (l.type === "char" && r.type === "char") return l.code === r.code;
+    if (l.type === "str" && r.type === "str") return compareText(l.text, r.text) === 0;
+    if (l.type === "float" || r.type === "float") {
+      const lf = numOf(l);
+      const rf = numOf(r);
+      if (lf === undefined || rf === undefined) {
+        throw new SignNotYetError(line, "a comparison between a float and a non-number (V12)");
+      }
+      return lf === rf;
+    }
+    if (l.type === "int" && r.type === "int") return l.value === r.value;
+    throw new SignNotYetError(line, "`=` over a sequence (V12; `==` compares deeply)");
   }
 
   /** Deep equality for `==` (V6): Ints by value, sequences
@@ -2189,6 +2245,18 @@ class Evaluator {
         // One-sided comparison point-free: a predicate (V6 by one step).
         const l = f.missing === "left" ? arg : f.fixed;
         const r = f.missing === "left" ? f.fixed : arg;
+        if (f.op === "!=" || f.op === "!==") {
+          // The surviving-side law, as in the infix reading:
+          // [!= !_] and [!_ !=] both pass a present value
+          // through, because a !_ is strictly not equal to it.
+          if (l.type === "void" || r.type === "void") {
+            if (l.type === "void" && r.type === "void") return VOID;
+            return l.type === "void" ? r : l;
+          }
+          if (f.op === "!==") return this.deepEqual(l, r) ? VOID : l;
+          if (l.type !== "int" || r.type !== "int") throw new SignNotYetError(line, "point-free comparison over non-Int");
+          return l.value !== r.value ? l : VOID;
+        }
         if (l.type === "void" || r.type === "void") return VOID;
         if (f.op === "==") return this.deepEqual(l, r) ? l : VOID;
         if (l.type !== "int" || r.type !== "int") throw new SignNotYetError(line, "point-free comparison over non-Int");

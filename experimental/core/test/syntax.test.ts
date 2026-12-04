@@ -191,19 +191,35 @@ test("a chunk-final ~ or @ is a postfix mark, not an infix missing its side", ()
   assert.equal(onlyTree("x ' ~1"), "(get_prop x ~1)");
 });
 
-test("a postfix mark directly before an infix in one chunk is a read error (operator after operator)", () => {
-  // This is what keeps a deleted operator deleted: `a!=4`
-  // must not re-read as (a!) = 4. The spaced writing is a
-  // different text and still reads as a marked term.
-  assert.throws(
-    () => readProgram("a : 3\na!=4"),
-    (error: unknown) => error instanceof SignSyntaxError && /postfix mark/u.test(error.message),
-  );
-  assert.throws(
-    () => readProgram("a : 3\na!==4"),
-    (error: unknown) => error instanceof SignSyntaxError && /postfix mark/u.test(error.message),
-  );
+test("a tight != / !== is one operator, not a postfix mark plus a shorter infix", () => {
+  // The longest match wins in a chunk: `a!=4` segments as
+  // the single operator `!=` (revived 2026-12-04), not as
+  // (a!) = 4. The spaced writing is a different text and
+  // still reads as a marked term plus `=`.
+  const { rows } = readProgram("a : 3\nb : a!=4\nc : a!==4");
+  assert.equal(printTree(rows[1]?.tree as never), "(not_equal a 4)");
+  assert.equal(printTree(rows[2]?.tree as never), "(xnot_equal a 4)");
   assert.equal(onlyTree("a! = 4"), "(assign_equal _!a 4)");
+  // The deleted `===` still fails to read: `==` followed
+  // by `=` has no reading.
+  assert.throws(() => readProgram("x : 1 === 1"), SignSyntaxError);
+});
+
+test("equality chains fold right; order chains keep the left fold (2026-12-04)", () => {
+  // The equality domain: a chain is adjacent pairs sharing
+  // the middle term — a OP (b OP c) — at any length.
+  assert.equal(onlyTree("1 = 1 = 1"), "(assign_equal 1 (assign_equal 1 1))");
+  assert.equal(onlyTree("1 = 1 = 1 = 1"), "(assign_equal 1 (assign_equal 1 (assign_equal 1 1)))");
+  assert.equal(onlyTree("1 == 1 == 1"), "(equal 1 (equal 1 1))");
+  assert.equal(onlyTree("1 != 2 != 1"), "(not_equal 1 (not_equal 2 1))");
+  assert.equal(onlyTree("1 !== 2 !== 1"), "(xnot_equal 1 (xnot_equal 2 1))");
+  // The order domain is untouched: left fold, and a mixed
+  // sequence folds left across different operators — only
+  // a maximal run of ONE equality operator folds right.
+  assert.equal(onlyTree("1 < 2 < 3"), "(less (less 1 2) 3)");
+  assert.equal(onlyTree("1 < 2 = 3"), "(assign_equal (less 1 2) 3)");
+  assert.equal(onlyTree("1 = 2 < 3"), "(less (assign_equal 1 2) 3)");
+  assert.equal(onlyTree("a == b !== c"), "(xnot_equal (equal a b) c)");
 });
 
 test("the range family reads at tier 12, and a following ~ caps it", () => {

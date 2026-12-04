@@ -391,7 +391,7 @@ class Asm {
 
 const INT_BINOP = new Set(["+", "-", "*", "/", "%"]);
 const ADDR_EXTRA: ReadonlySet<string> = new Set(["<<", ">>", "^"]);
-const COMPARE = new Set(["<", "<=", ">", ">=", "=", "=="]);
+const COMPARE = new Set(["<", "<=", ">", ">=", "=", "==", "!=", "!=="]);
 const ORDERING = new Set(["<", "<=", ">", ">="]);
 const LOGIC = new Set(["&", "|", ";"]);
 const FOLD_OPS = new Set(["+", "*", "<", "<=", ">", ">=", "=", "=="]);
@@ -1622,6 +1622,11 @@ function emitCmpReg(a: Asm, op: string, rd: number, x: number, y: number, unsign
       a.emit(unsigned ? sltu(rd, x, y) : slt(rd, x, y));
       a.emit(xori(rd, rd, 1));
       return;
+    case "!=":
+    case "!==":
+      a.emit(xor_(rd, x, y));
+      a.emit(sltu(rd, ZERO, rd)); // rd = (x ^ y) != 0
+      return;
     default: // "=", "=="
       a.emit(xor_(rd, x, y));
       a.emit(iType(1, rd, 3, rd, 0x13)); // sltiu rd, rd, 1 — rd == 0
@@ -1871,6 +1876,23 @@ function emitArith(e: REmit, tree: Extract<Tree, { type: "infix" }>): void {
 function emitCompareSingle(e: REmit, tree: Extract<Tree, { type: "infix" }>): void {
   const a = e.a;
   emitOperands(e, tree);
+  if (tree.op === "!=" || tree.op === "!==") {
+    // The surviving-side law (2026-12-04): exactly one
+    // side present — that side stands; both present —
+    // the left stands when unequal; both absent, or
+    // equal — absent.
+    const end = a.uniq("cmp");
+    const leftVoid = a.uniq("cmpLV");
+    a.beqz(A1, leftVoid);
+    a.beqz(T1, end); // the right is !_ — the left stands as it is
+    emitCmpReg(a, tree.op, A1, A0, T0, false);
+    a.j(end);
+    a.here(leftVoid);
+    a.emit(mv(A0, T0)); // the right stands (its flag too:
+    a.emit(mv(A1, T1)); // both absent leaves the flag 0)
+    a.here(end);
+    return;
+  }
   const end = a.uniq("cmp");
   const isVoid = a.uniq("cmpV");
   a.beqz(A1, isVoid);
@@ -1904,7 +1926,15 @@ function emitCompareChain(e: REmit, tree: Extract<Tree, { type: "infix" }>): voi
   a.beqz(T3, isVoid);
   a.beqz(T1, isVoid);
   emitCmpReg(a, left.op, T5, T4, T2, false);
-  emitCmpReg(a, tree.op, T3, T2, T0, false);
+  if (tree.op === "=" || tree.op === "==" || tree.op === "!=" || tree.op === "!==") {
+    // The value stage's compare() knows only the ordering
+    // operators: a chain whose second leg is an equality
+    // operator never holds (the WASM stage's compareInto
+    // emits the same constant).
+    a.li(T3, 0n);
+  } else {
+    emitCmpReg(a, tree.op, T3, T2, T0, false);
+  }
   a.emit(and_(A1, T5, T3));
   a.emit(mv(A0, T2)); // the witness is the middle
   a.j(end);
@@ -2003,11 +2033,26 @@ function emitAddrInfix(
   emitOperands(e, tree);
   const end = a.uniq("addr");
   const isVoid = a.uniq("addrV");
+  const op = tree.op;
+  if ((op === "!=" || op === "!==") && lc.kind === "addr" && rc.kind === "addr") {
+    // The surviving-side law, before the absorbing reading
+    // below: exactly one side present — that side stands;
+    // both present — the left stands when unequal
+    // (unsigned, as addresses compare).
+    const leftVoid = a.uniq("addrNeV");
+    a.beqz(A1, leftVoid);
+    a.beqz(T1, end); // the right is !_ — the left stands as it is
+    emitCmpReg(a, op, A1, A0, T0, true);
+    a.j(end);
+    a.here(leftVoid);
+    a.emit(mv(A0, T0));
+    a.emit(mv(A1, T1));
+    a.j(end);
+  }
   // An address absorbs !_ rather than treating it
   // as a unit (the value stage's carried void).
   a.beqz(A1, isVoid);
   a.beqz(T1, isVoid);
-  const op = tree.op;
   if (lc.kind === "addr" && rc.kind === "addr") {
     if (COMPARE.has(op)) {
       emitCmpReg(a, op, A1, A0, T0, true); // unsigned; the witness is the left

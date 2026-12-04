@@ -346,18 +346,32 @@ chars, and functions.
   `lc` / `lq` / `lr2` answer 9, `cd` answers 0,
   `(inc , lz n) 5` and `(inc ; lz n) 5` are 6.
 
-- The negations are abolished (2026-12-04): `!=` and
-  `!==` were negation selectors, and the language does
-  not need them — difference is expressed with the
-  positive `=` / `==` and a `|` fall-through (ask for the
-  side you want, let the other fall through). They were
-  simply deleted from the operator table: an operator
-  cannot follow an operator, so the deleted spellings
-  fail as ordinary read errors (the tight spellings too —
-  `a!=4` does not re-read as a postfix mark plus a
-  shorter infix) and no refusal machinery is kept for
-  them. The shifts `[<<]` / `[>>]` remain the plain
-  two-argument point-free forms of R32.
+- The negations are revived as right-associative chain
+  operators (2026-12-04, reversing an abolition earlier
+  the same day): comparisons have two domains. The order
+  family (`<` `>` `<=` `>=`) folds left, and its
+  three-term chain takes the middle. The equality family
+  (`=` `==` `!=` `!==`) folds right: a chain `a OP b OP c`
+  reads as adjacent pairs sharing the middle term,
+  `a OP (b OP c)`, at any length — so `1 != 2 != 1`
+  answers 1, where a left fold would answer `!_`. The
+  negation selectors carry the surviving-side law: a `!_`
+  on one side is strictly not equal to anything that is
+  there, so the surviving side is answered —
+  `(3 < 2) != 3` and `3 != (3 < 2)` both answer 3,
+  `x != !_` answers x, `!_ != !_` answers `!_`. With both
+  sides present, `!=` negates `=` (by value across the
+  family) and `!==` negates `==` (the data itself). The
+  tight spellings segment as single operators again
+  (`a!=4` is `a != 4`, longest match), while the spaced
+  `a! = 4` keeps its factorial reading. `===` remains
+  deleted: it was never in the table, and `==` followed
+  by `=` still fails as an ordinary read error. The
+  shifts `[<<]` / `[>>]` and the negations `[!=]` /
+  `[!==]` remain the plain two-argument point-free
+  forms of R32. Known divergence: the self-hosted mini
+  parser (selfhost/) does not have `!=` / `!==` yet —
+  a follow-up piece.
 
 - The one-position key: `~k` and `[k]` are the same key
   (R79) — the slice of that single position, kept as a

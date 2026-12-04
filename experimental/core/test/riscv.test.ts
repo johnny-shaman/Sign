@@ -362,12 +362,15 @@ test("riscv: branches — comparisons, chains, logic, and recursion that stops",
     "ch : 1 < 2 < 3",
     "eq : 4 == 4",
     "ne : (4 = 5 & 9) | 4",
+    "ne2 : (4 != 5 & 9) | 4", // the revived negation: 9
+    "ne3 : (3 < 2) != 3", // the surviving-side law: 3
+    "ne4 : 1 != 2 != 1", // the right fold: 1
     "x1 : (2 < 1 ; 7)",
     "x2 : (2 < 3 ; 7)",
     "u : (5 / 0) + 3",
   ].join("\n");
   assert.deepEqual(runQemu(src), [
-    "7", "5", "15", "55", "3", "2", "4", "4", "7", "!_", "3",
+    "7", "5", "15", "55", "3", "2", "4", "4", "9", "3", "1", "7", "!_", "3",
   ]);
 });
 

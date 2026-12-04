@@ -317,15 +317,45 @@ test("compiler branches: comparisons, &, | and ; carry !_ as a present flag", ()
     "dv2 : dv + 1", // and the unit law again: 1
     "eq : 4 = 4", // the witness is the left: 4
     "ne : (4 = 5 & 4)", // a failed positive test, taken by &: !_
+    "ne2 : (4 != 5 & 4)", // the revived negation, taken by &: 4
+    "ne3 : (4 != 4 & 4)", // an equal pair under !=: !_
   ].join("\n");
   const { exports } = runWasm(src);
   const { values } = evaluateProgram(src);
   const byName = new Map(values.map((v) => [v.text.split(" :")[0] as string, v]));
-  for (const name of ["pick", "pick2", "z", "w", "xo", "xo2", "ch", "ch2", "dv", "dv2", "eq", "ne"]) {
+  for (const name of ["pick", "pick2", "z", "w", "xo", "xo2", "ch", "ch2", "dv", "dv2", "eq", "ne", "ne2", "ne3"]) {
     const got = val((exports[name] as Exported)());
     const row = byName.get(name);
     // The interpreter's row carries the void value
     // itself; it prints as !_ .
+    const expected =
+      row?.value !== undefined && printValue(row.value) !== "!_" ? printValue(row.value) : undefined;
+    assert.equal(got?.toString(), expected, name);
+  }
+});
+
+test("compiler: != / !== — the surviving-side law and right-folded chains (2026-12-04)", () => {
+  const src = [
+    "ne1 : 3 != 4", // 3
+    "ne2 : 3 != 3", // !_
+    "ne3 : (3 < 2) != 3", // a !_ on the left: the right survives — 3
+    "ne4 : 3 != (3 < 2)", // a !_ on the right: the left survives — 3
+    "ne5 : (3 < 2) != (4 < 2)", // no surviving side: !_
+    "ne6 : 1 != 2 != 1", // the right fold: 1 != (2 != 1) — 1
+    "ne7 : 1 != 2 != 3", // 1
+    "xne1 : 3 !== 4", // 3
+    "xne2 : (3 < 2) !== 3", // 3
+    "eq1 : 1 = 1 = 1", // the right-folded positive chain: 1
+    "eq2 : 1 = 1 = 2", // !_
+    "eq3 : 1 == 1 == 1", // 1
+  ].join("\n");
+  const { exports, skipped } = runWasm(src);
+  assert.deepEqual(skipped, []);
+  const { values } = evaluateProgram(src);
+  const byName = new Map(values.map((v) => [v.text.split(" :")[0] as string, v]));
+  for (const name of ["ne1", "ne2", "ne3", "ne4", "ne5", "ne6", "ne7", "xne1", "xne2", "eq1", "eq2", "eq3"]) {
+    const got = val((exports[name] as Exported)());
+    const row = byName.get(name);
     const expected =
       row?.value !== undefined && printValue(row.value) !== "!_" ? printValue(row.value) : undefined;
     assert.equal(got?.toString(), expected, name);

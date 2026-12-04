@@ -7,6 +7,35 @@ import { test } from "node:test";
 import { printTree, readProgram } from "../src/syntax.js";
 import { deriveHeader, deriveTypes, headerFromTypeFile, headerOf, parseTypeFile, printType, stNameFor, type TypeLine } from "../src/types.js";
 
+test("type file: the revived negations derive the left type (2026-12-04)", () => {
+  const src = [
+    "a : 3 != 4",
+    "b : 3 !== 4",
+    "c : 1 != 2 != 1", // a chain derives the leftmost type
+    "f : x ? x != 2",
+    "g : [!= 3]",
+    "h : [!=]",
+  ].join("\n");
+  assert.equal(
+    deriveTypes(src).text,
+    [
+      "a : Int",
+      "b : Int",
+      "c : Int",
+      "f : A -> A",
+      "g : A -> A",
+      "h : A -> A -> A",
+      "`定義の大きさ（本体の木のノード数）`",
+      "a : 3",
+      "b : 3",
+      "c : 5",
+      "f : 4",
+      "g : 3",
+      "h : 2",
+    ].join("\n"),
+  );
+});
+
 test("type file: the basic signatures", () => {
   const src = ["inc : x ? x + 1", "add : a b ? a + b", "mk : n ? x ? x + n", "fp : [a b] ? a + b"].join("\n");
   assert.equal(

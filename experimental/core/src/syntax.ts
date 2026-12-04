@@ -393,10 +393,10 @@ const INFIX_BY_TIER: readonly (readonly string[])[] = [
   [";"], // 5 xor
   ["|"], // 6 or
   ["&"], // 7 and
-  ["=="], // 8 equal
+  ["==", "!=="], // 8 equal
   [","], // 9 product
   ["~+", "~-", "~*", "~/", "~^", "~"], // 12 range family
-  ["<", "<=", "=", ">=", ">"], // 13 comparisons
+  ["<", "<=", "=", "!=", ">=", ">"], // 13 comparisons
   ["+", "-"], // 14
   ["*", "/", "%"], // 15
   ["^"], // 16
@@ -408,10 +408,10 @@ const INFIX_BY_TIER: readonly (readonly string[])[] = [
 ];
 const OP_NAME: Readonly<Record<string, string>> = {
   ":": "define", "?": "lambda", "#": "output", ";": "xor", "|": "or", "&": "and",
-  "==": "equal", ",": "product", "~": "range",
+  "==": "equal", "!==": "xnot_equal", ",": "product", "~": "range",
   "~+": "range_arithmetic", "~-": "range_arithmetic_rev", "~*": "range_geometric",
   "~/": "range_geometric_rev", "~^": "range_power",
-  "<": "less", "<=": "less_equal", "=": "assign_equal", ">=": "more_equal",
+  "<": "less", "<=": "less_equal", "=": "assign_equal", "!=": "not_equal", ">=": "more_equal",
   ">": "more", "+": "add", "-": "sub", "*": "mul",
   "/": "div", "%": "mod", "^": "pow", "'": "get_prop", "@": "get_at",
   "<<": "bit_shift_left", ">>": "bit_shift_right", "||": "bit_or",
@@ -421,14 +421,24 @@ const RIGHT_ASSOC = new Set([":", "?", "#", ",", "^", "@"]);
 /** The tier-12 range family: `~` and its stepped progressions. */
 export const RANGE_FAMILY = new Set(["~", "~+", "~-", "~*", "~/", "~^"]);
 
+/** The equality family: `=` / `==` and their negations
+ *  `!=` / `!==` are right-associative chain operators — a
+ *  chain `a OP b OP c` reads as adjacent pairs sharing the
+ *  middle term, `a OP (b OP c)`, and folds to the right at
+ *  any length (2026-12-04, the two-domain ruling: the order
+ *  family `<` `>` stays left-associative, its three-term
+ *  chain taking the middle). A maximal run of ONE of these
+ *  operators folds right; mixed operators keep the plain
+ *  left fold. */
+export const EQUALITY_CHAIN_OPS = new Set(["=", "==", "!=", "!=="]);
+
 /** Point-free operators that do not fold (R32): they read as
  *  plain two-argument functions — the range family, the
- *  shifts, the gets, and the place `#`. (The negation
- *  selectors `!=` / `!==` were abolished 2026-12-04 and
- *  deleted from the table outright: an operator cannot
- *  follow an operator, so the deleted spellings fail as
- *  ordinary read errors and need no refusal entry.) */
-export const PLAIN_TWO_ARG = new Set(["<<", ">>", "'", "@", "#"]);
+ *  shifts, the gets, the place `#`, and the negation
+ *  selectors `!=` / `!==` (revived 2026-12-04 as
+ *  right-associative chain operators, after a brief
+ *  abolition earlier the same day). */
+export const PLAIN_TWO_ARG = new Set(["<<", ">>", "'", "@", "#", "!=", "!=="]);
 const ALL_INFIX = [...INFIX_BY_TIER.flat()].sort((a, b) => b.length - a.length);
 const PREFIX_MARKS = ["###", "##", "#", "!!", "!", "~", "$", "@", "-"];
 const POSTFIX_MARKS = ["!", "~", "@"];
@@ -537,35 +547,6 @@ function parsePointfree(innerText: string, line: number, defs: ReadonlyMap<strin
   return undefined;
 }
 
-/** Whether a segment, stripped of its tight prefix marks
- *  exactly as pushTerm strips them, ends in a postfix mark.
- *  An infix found directly behind such a segment in the same
- *  chunk would be an operator after an operator, which the
- *  grammar has no reading for — this is what lets a deleted
- *  operator (`!=`, `!==`, `===`) fail as an ordinary read
- *  error instead of silently re-reading as a postfix mark
- *  plus a shorter infix. */
-function endsWithPostfixMark(segment: string): boolean {
-  let seg = segment;
-  for (;;) {
-    const mark = PREFIX_MARKS.find((m) => seg.startsWith(m) && seg.length > m.length);
-    if (mark === undefined) break;
-    if (mark === "-" && /^[0-9]/u.test(seg.slice(1))) break;
-    seg = seg.slice(mark.length);
-  }
-  for (const m of POSTFIX_MARKS) {
-    if (seg.endsWith(m) && seg.length > m.length) {
-      // A char literal's body (`\~`) is not a mark: the mark
-      // character is escaped when an odd run of backslashes
-      // stands directly before it.
-      let backslashes = 0;
-      for (let j = seg.length - m.length - 1; j >= 0 && seg[j] === "\\"; j -= 1) backslashes += 1;
-      if (backslashes % 2 === 0) return true;
-    }
-  }
-  return false;
-}
-
 /** Parse one chunk into flat items (usually one term; tight infix splits it). */
 function chunkToItems(chunk: string, line: number, defs: ReadonlyMap<string, DefEntry>): Item[] {
   const items: Item[] = [];
@@ -634,13 +615,9 @@ function chunkToItems(chunk: string, line: number, defs: ReadonlyMap<string, Def
         // `@` and `~` and `-` tight against a core on one side only are
         // marks, already handled inside pushTerm when the whole chunk is
         // one term. Here both sides exist inside the chunk, so it is infix.
-        // But a segment ending in a postfix mark puts that mark
-        // directly before this operator — an operator after an
-        // operator, which has no reading.
-        const segment = rest.slice(start, i);
-        if (segment !== "" && endsWithPostfixMark(segment)) {
-          throw new SignSyntaxError(line, `an operator cannot follow a postfix mark: ${segment}${op}`);
-        }
+        // The longest match wins, so `a!=4` segments as `!=`, not as
+        // the postfix `!` plus `=`; the deleted `===` still fails,
+        // because `==` followed by `=` has no reading.
         flush(i);
         items.push({ role: "op", op });
         i += op.length;
@@ -1128,7 +1105,12 @@ function parseExpressionItems(items: readonly Item[], line: number, defs: Readon
 
     // The right operand of an operator that reached into an open
     // chain: one machine element, plus any tighter operators on it.
-    const parseDetached = (boundTier: number): Tree => {
+    // A following operator at the same tier is taken in only when
+    // it continues a right-associative reading: a RIGHT_ASSOC
+    // operator, or the same equality operator the operand was
+    // detached for (a maximal run of one equality operator folds
+    // right).
+    const parseDetached = (boundTier: number, boundOp?: string): Tree => {
       const m: StackEntry[] = [];
       let consumed = false;
       while (peek()?.role === "term") {
@@ -1144,9 +1126,14 @@ function parseExpressionItems(items: readonly Item[], line: number, defs: Readon
         const item = peek();
         if (item === undefined || item.role !== "op" || !TIGHT_SET.has(item.op)) break;
         const tier = tierOf(item.op);
-        if (tier < boundTier || (tier === boundTier && !RIGHT_ASSOC.has(item.op))) break;
+        if (
+          tier < boundTier ||
+          (tier === boundTier &&
+            !RIGHT_ASSOC.has(item.op) &&
+            !(boundOp === item.op && EQUALITY_CHAIN_OPS.has(item.op)))
+        ) break;
         pos += 1;
-        const right = parseDetached(tier);
+        const right = parseDetached(tier, item.op);
         left = infix(item.op, left, right);
       }
       return left;
@@ -1187,7 +1174,7 @@ function parseExpressionItems(items: readonly Item[], line: number, defs: Readon
           stage.holeAt.delete(stage.fed.length - 1);
           const argLeft = stage.fed.pop() as Tree;
           stage.arityLeft += 1;
-          const right = parseDetached(tier);
+          const right = parseDetached(tier, op);
           const combined = infix(op, argLeft, right);
           machine[machine.length - 1] = feedChain(top.chain, combined);
           continue;
@@ -1198,12 +1185,21 @@ function parseExpressionItems(items: readonly Item[], line: number, defs: Readon
       if (values.length === 0) {
         throw new SignSyntaxError(line, "an operator is missing its operand");
       }
-      while (
-        ops.length > 0 &&
-        ((ops[ops.length - 1] as { tier: number }).tier > tier ||
-          ((ops[ops.length - 1] as { tier: number }).tier === tier && !RIGHT_ASSOC.has(op)))
-      ) {
-        resolveOp();
+      // Unwind tighter operators first. At the same tier the
+      // pending operator resolves (the left fold), except when
+      // the incoming operator is right-associative there, or
+      // when pending and incoming are the same equality
+      // operator — a maximal run of one equality operator
+      // folds right, so the pending one stays open.
+      while (ops.length > 0) {
+        const pending = ops[ops.length - 1] as { op: string; tier: number };
+        if (pending.tier > tier) { resolveOp(); continue; }
+        if (
+          pending.tier === tier &&
+          !RIGHT_ASSOC.has(op) &&
+          !(pending.op === op && EQUALITY_CHAIN_OPS.has(op))
+        ) { resolveOp(); continue; }
+        break;
       }
       ops.push({ op, tier });
       if (op === "'") keyOpPending = true;
@@ -1223,6 +1219,15 @@ function parseExpressionItems(items: readonly Item[], line: number, defs: Readon
   const parseLevel = (level: number): Tree => {
     if (level >= LOOSE.length) return parseSegment();
     const ops = LOOSE[level] as readonly string[];
+    // The right side of an equality operator, when the same
+    // operator follows again: the run folds right, each step
+    // sharing the middle term with the next pair.
+    const parseEqualityRun = (op: string): Tree => {
+      const first = parseLevel(level + 1);
+      if (peekOp() !== op) return first;
+      pos += 1;
+      return infix(op, first, parseEqualityRun(op));
+    };
     let left = parseLevel(level + 1);
     for (;;) {
       const op = peekOp();
@@ -1239,6 +1244,13 @@ function parseExpressionItems(items: readonly Item[], line: number, defs: Readon
         // `:` reaching here is read as a plain infix node.
         const right = parseLevel(level);
         left = infix(op, left, right);
+        continue;
+      }
+      if (EQUALITY_CHAIN_OPS.has(op)) {
+        // A run of this one equality operator folds right;
+        // a different operator at this level ends the run and
+        // the loop takes it with the plain left fold.
+        left = infix(op, left, parseEqualityRun(op));
         continue;
       }
       const right = RIGHT_ASSOC.has(op) ? parseLevel(level) : parseLevel(level + 1);

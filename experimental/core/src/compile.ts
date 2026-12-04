@@ -438,6 +438,8 @@ const COMPARE: ReadonlyMap<string, number> = new Map([
   [">=", 0x59], // i64.ge_s
   ["=", 0x51], // i64.eq
   ["==", 0x51],
+  ["!=", 0x52], // i64.ne
+  ["!==", 0x52],
 ]);
 
 const ORDERING = new Set(["<", "<=", ">", ">="]);
@@ -447,8 +449,8 @@ const LOGIC = new Set(["&", "|", ";"]);
  *  `[*]` multiplies, `[<]`/`[<=]` take the least,
  *  `[>]`/`[>=]` the greatest, `[=]`/`[==]` answer the
  *  value when all are equal and `!_` when not. (There
- *  are no negation folds: `!=` / `!==` were abolished
- *  2026-12-04 and deleted from the reader's table.) */
+ *  are no negation folds: `!=` / `!==` are plain
+ *  two-argument forms, R32.) */
 const FOLD_OPS = new Set(["+", "*", "<", "<=", ">", ">=", "=", "=="]);
 
 /** The arguments a static denotation is applied to:
@@ -3075,6 +3077,11 @@ function emitInfix(e: FnEmit, tree: Extract<Tree, { type: "infix" }>): void {
     emit(e, right);
     spill(e, b);
     const r = freshTemp(e);
+    if (op === "!=" || op === "!==") {
+      // The surviving-side law, not the left-witness form.
+      emitNeqPair(e, r, a, b, COMPARE.get(op) as number);
+      return;
+    }
     e.out.push(0x20, ...uleb(a.v), 0x21, ...uleb(r.v)); // the witness is the left
     e.out.push(0x20, ...uleb(a.f), 0x20, ...uleb(b.f), 0x71);
     e.out.push(0x20, ...uleb(a.v), 0x20, ...uleb(b.v), COMPARE.get(op) as number, 0x71);
@@ -3139,7 +3146,7 @@ function emitInfix(e: FnEmit, tree: Extract<Tree, { type: "infix" }>): void {
 /** Unsigned comparison opcodes for addresses: the
  *  value stage's addresses are unsigned words. */
 const UCOMPARE = new Map<string, number>([
-  ["=", 0x51], ["==", 0x51],
+  ["=", 0x51], ["==", 0x51], ["!=", 0x52], ["!==", 0x52],
   ["<", 0x54], ["<=", 0x58], [">", 0x56], [">=", 0x5a],
 ]);
 
@@ -3164,6 +3171,11 @@ function emitAddrInfix(
   spill(e, b);
   const r = freshTemp(e);
   if (COMPARE.has(op)) {
+    if (op === "!=" || op === "!==") {
+      // The surviving-side law, as in the plain reading.
+      emitNeqPair(e, r, a, b, UCOMPARE.get(op) as number);
+      return;
+    }
     e.out.push(0x20, ...uleb(a.v), 0x21, ...uleb(r.v)); // the witness is the left
     e.out.push(0x20, ...uleb(a.f), 0x20, ...uleb(b.f), 0x71);
     e.out.push(0x20, ...uleb(a.v), 0x20, ...uleb(b.v), UCOMPARE.get(op) as number, 0x71);
@@ -3378,14 +3390,44 @@ function emitOutput(e: FnEmit, tree: Extract<Tree, { type: "infix" }>): void {
  *  comparison opcode, or a constant 0 for `=`/`==` in
  *  the second seat of a chain — the value stage's
  *  compare() knows only the ordering operators, and a
- *  chain through `=` never holds. */
+ *  chain through `=` never holds. The negations
+ *  `!=`/`!==` take the constant too: as a chain's second
+ *  leg they are outside compare()'s knowledge there,
+ *  whatever they do as standalone operators. */
 function compareInto(e: FnEmit, op: string, a: { v: number }, b: { v: number }): void {
   const opcode = COMPARE.get(op);
-  if (opcode === undefined || op === "=" || op === "==") {
+  if (opcode === undefined || op === "=" || op === "==" || op === "!=" || op === "!==") {
     e.out.push(0x41, 0x00);
     return;
   }
   e.out.push(0x20, ...uleb(a.v), 0x20, ...uleb(b.v), opcode);
+}
+
+/** Emit a `!=` / `!==` between two temp pairs under the
+ *  surviving-side law: exactly one side present — that
+ *  side stands (value and flag); both present — the
+ *  left stands when the values differ; both absent, or
+ *  both present and equal — absent. The opcode is the
+ *  caller's equality test (i64.ne; for addresses the
+ *  unsigned map's, which is the same instruction). */
+function emitNeqPair(
+  e: FnEmit,
+  r: { v: number; f: number },
+  a: { v: number; f: number },
+  b: { v: number; f: number },
+  opcode: number,
+): void {
+  e.out.push(0x20, ...uleb(a.f), 0x04, 0x40); // if the left is present
+  e.out.push(0x20, ...uleb(a.v), 0x21, ...uleb(r.v));
+  e.out.push(0x05, 0x20, ...uleb(b.v), 0x21, ...uleb(r.v), 0x0b); // else the right's value
+  e.out.push(
+    0x20, ...uleb(a.f), 0x20, ...uleb(b.f), 0x73, // i32.xor: exactly one present
+    0x20, ...uleb(a.f), 0x20, ...uleb(b.f), 0x71, // i32.and: both present
+    0x20, ...uleb(a.v), 0x20, ...uleb(b.v), opcode, // and unequal
+    0x71, 0x72, // and, or
+    0x21, ...uleb(r.f),
+  );
+  load(e, r);
 }
 
 /** Names bound by a pattern seat, recursively. */

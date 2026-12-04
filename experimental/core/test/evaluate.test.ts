@@ -605,29 +605,66 @@ test("= is by value across the family, == is the data itself (V6)", () => {
   assert.deepEqual(addrs.values.map((v) => printValue(v.value as never)), ["<function>", "<function>", "!_", "$#6cbeba"]);
 });
 
-test("!= and !== are abolished: deleted from the table, they fail to read (2026-12-04)", () => {
-  // Negation selectors are not needed — difference is said
-  // with the positive = / == and a | fall-through. Deleted
-  // outright (no refusal entry): an operator cannot follow
-  // an operator, so every spelling fails as a read error.
-  for (const src of [
-    "3 != 4",
-    "3 !== 4",
-    "[!=] 3 4",
-    "[!==] 3 4",
-    "[!= 3] 4",
-    "a : 3\na!=4", // tight: not a postfix mark plus a shorter infix
-    "a : 3\na!==4",
-    "1 === 1", // === was never in the table and still fails to read
-  ]) {
-    assert.throws(() => evaluateProgram(src), SignSyntaxError, src);
-  }
+test("!= and !== are revived as right-associative chain operators (2026-12-04)", () => {
+  // The two domains of comparison: the order family stays
+  // left-associative (a three-term chain takes the middle),
+  // while the equality family — = == != !== — chains to
+  // the right, adjacent pairs sharing the middle term.
+  assert.deepEqual(lineValues("3 != 4"), ["3"]);
+  assert.deepEqual(lineValues("3 != 3"), ["!_"]);
+  assert.deepEqual(lineValues("3 !== 4"), ["3"]);
+  assert.deepEqual(lineValues("3 !== 3"), ["!_"]);
+  assert.deepEqual(lineValues("1 != 1.0"), ["!_"]); // != negates = (by value across the family)
+  assert.deepEqual(lineValues("1 !== 1.0"), ["1"]); // !== negates == (the data itself)
+  // Right association is observable: 1 != (2 != 1) — the
+  // inner pair answers 2, and 1 != 2 answers 1. A left
+  // fold ((1 != 2) != 1) would answer !_.
+  assert.deepEqual(lineValues("1 != 2 != 1"), ["1"]);
+  assert.deepEqual(lineValues("1 != 2 != 3"), ["1"]);
+  assert.deepEqual(lineValues("1 !== 2 !== 1"), ["1"]);
+  // The positive chains through the same right fold:
+  assert.deepEqual(lineValues("1 = 1 = 2"), ["!_"]);
+  assert.deepEqual(lineValues("2 = 2 = 2"), ["2"]);
+  // === stays abolished: it was never in the table and
+  // still fails to read.
+  assert.throws(() => evaluateProgram("1 === 1"), SignSyntaxError);
   // The spaced postfix mark still reads as it always did
   // (a mark, not-yet at the value stage).
   assert.deepEqual(lineValues("a : 3\na! = 4"), ["not-yet"]);
-  // The positive way to ask for the other side of a test:
+  // The positive test with a | fall-through still reads
+  // as it always did, beside the revived negations:
   assert.deepEqual(lineValues("x : y ? (y = 2 & 10) | 20\nx 3"), ["20"]);
   assert.deepEqual(lineValues("x : y ? (y = 2 & 10) | 20\nx 2"), ["10"]);
+});
+
+test("the surviving-side law: a !_ beside != / !== answers the other side (2026-12-04)", () => {
+  // The user's formulas, with (3 < 2) as the !_ at hand:
+  // a !_ is strictly not equal to anything that is there,
+  // so the surviving side is the witness.
+  assert.deepEqual(lineValues("(3 < 2) != 3"), ["3"]);
+  assert.deepEqual(lineValues("3 != (3 < 2)"), ["3"]);
+  assert.deepEqual(lineValues("(3 < 2) !== 3"), ["3"]);
+  assert.deepEqual(lineValues("3 !== (3 < 2)"), ["3"]);
+  assert.deepEqual(lineValues("x : 5\nx != (3 < 2)"), ["5"]); // x != !_ -> x
+  assert.deepEqual(lineValues("x : 5\n(3 < 2) != x"), ["5"]); // !_ != x -> x
+  assert.deepEqual(lineValues("(3 < 2) != (4 < 2)"), ["!_"]); // !_ != !_ -> !_
+  // A structured value survives beside !== on either side:
+  assert.deepEqual(lineValues("x : [1 2]\nx !== (3 < 2)"), ["1 2"]);
+  assert.deepEqual(lineValues("x : [1 2]\n(3 < 2) !== x"), ["1 2"]);
+  // The sections say the same: [!= (3 < 2)] and
+  // [(3 < 2) !=] are the [!= !_] / [!_ !=] forms with the
+  // void written as a failing comparison (a literal !_
+  // term is a mark form, not-yet at this stage for every
+  // operator, = included).
+  assert.deepEqual(lineValues("f : [!= (3 < 2)]\nf 7"), ["7"]);
+  assert.deepEqual(lineValues("g : [(3 < 2) !=]\ng 7"), ["7"]);
+  assert.deepEqual(lineValues("f : [!== (3 < 2)]\nf 7"), ["7"]);
+  assert.deepEqual(lineValues("g : [(3 < 2) !==]\ng 7"), ["7"]);
+  // One-sided and bare sections over present values:
+  assert.deepEqual(lineValues("h : [!= 3]\nh 4"), ["4"]);
+  assert.deepEqual(lineValues("h : [!= 3]\nh 3"), ["!_"]);
+  assert.deepEqual(lineValues("b : [!=]\nb 3 4"), ["3"]);
+  assert.deepEqual(lineValues("b : [!=]\nb 3 3"), ["!_"]);
 });
 
 test("the shifts are plain two-argument point-free forms, not folds (R32)", () => {
