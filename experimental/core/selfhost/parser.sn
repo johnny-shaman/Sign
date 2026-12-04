@@ -338,7 +338,7 @@ joinCmp : [~sig] [~params] [~tree] code [[~otree] [~prest] ~tl] ?
 	((code = 61) | (code = 6161) | (code = 3361) | (code = 336161)) : ordCheck sig params tree code otree 62 3 prest prest
 	[[7, code, tree, otree], prest, 0]
 
-`順序連鎖の検査 (決定A): 比較の後ろに同方向の順序演算子が need 個続けば、その本体は誤り木。続かなければ今までどおりの木と元の残りを返す (順序族の残りは落とされる)。head は方向の先頭符号 (60 昇順 / 62 降順)、need は後ろに必要な順序演算子の総数 (順序の比較自身が1つ目なので 2、等値の比較の後ろでは 3)。t は次の演算子の位置で、項の読み飛ばしは parseAdd の戻りの真ん中 (snd3) で受ける。検査はこの1定義で済ませる (自己コンパイルのスタック余裕が薄いので、定義を増やさない)。誤り木は [0, 0] (タグ 0 の2要素) とする: 素の [0] は空の列と同じ形で、本体に [0] の節がある定義は後続の定義が読み段で落ちる既存の癖がある (parsePrimary の失敗木 [0] でも同じ。そちらは既存のまま)。タグ 0 なので front / codegen では従来どおり範囲外として !_ になる`
+`順序連鎖の検査 (決定A): 比較の後ろに同方向の順序演算子が need 個続けば、その本体は誤り木。続かなければ今までどおりの木と元の残りを返す (順序族の残りは落とされる)。head は方向の先頭符号 (60 昇順 / 62 降順)、need は後ろに必要な順序演算子の総数 (順序の比較自身が1つ目なので 2、等値の比較の後ろでは 3)。t は次の演算子の位置で、項の読み飛ばしは parseAdd の戻りの真ん中 (snd3) で受ける。検査はこの1定義で済ませる (自己コンパイルのスタック余裕が薄いので、定義を増やさない)。誤り木は [0, 0] (タグ 0 の2要素) とする: 素の [0] は空の列と同じ形で、コンパイル段では本体に素の [0] の節がある定義の後ろの定義が全部落ちるため、失敗木は全て (parsePrimary / parseGetKey / parseBoundKey / parseBoundKeyHi も) [0, 0] に揃えてある。タグ 0 なので front / codegen では従来どおり範囲外として !_ になる`
 ordCheck : [~sig] [~params] [~tree] code [~otree] head need [~prest] [~t] ?
 	((need = 1) & ((isOp t head) = 1)) : [[0, 0], prest, 0]
 	(isOp t head) = 1 : ordCheck sig params tree code otree head (need - 1) prest (snd3 (parseAdd sig params (dropN t (1 + (isOp (tailC t) 61)))))
@@ -370,6 +370,7 @@ joinTree : [~tree] op [~mr] ?
 parseFactor : [~sig] [~params] [~t] ?
 	parseGetChain sig params (parsePrimary sig params t)
 
+`失敗の木は [0, 0] (タグ 0 の2要素) とする: 素の [0] は空の列 ((push [0] 0) ' 1~) と同じ形で、コンパイル段では本体に素の [0] の節がある定義の後ろの定義が全部落ちる (値の段では同じコードで正しく読めるので、段の表現の混同)。parseGetKey / parseBoundKey / parseBoundKeyHi の失敗木も同じ形に揃える`
 parsePrimary : [~sig] [~params] [~t] ?
 	(k0 t) = 1 : [[1, (p0 t)], (tailC t), 0]
 	(k0 t) = 2 :
@@ -379,8 +380,8 @@ parsePrimary : [~sig] [~params] [~t] ?
 	(isOp t 91) = 1 : parseBracket sig params (tailC t)
 	(isOp t 45) = 1 :
 		((k1 t) = 1) : [[1, (0 - (p1 t))], (drop2 t), 0]
-		[[0], (tailC t), 0]
-	[[0], (tailC t), 0]
+		[[0, 0], (tailC t), 0]
+	[[0, 0], (tailC t), 0]
 
 `主部の後ろに続く get の連鎖を読む`
 parseGetChain : [~sig] [~params] [[~ptree] [~prest] ~tl] ?
@@ -392,16 +393,16 @@ parseGetKey : [~sig] [~params] [~tree] [~t] ?
 		(isOp (tailC t) 126) = 1 : parseGetChain sig params [[6, tree, (p0 t)], (drop2 t), 0]
 		parseGetChain sig params [[5, tree, (p0 t)], (tailC t), 0]
 	(isOp t 91) = 1 : parseBoundKey sig params tree (parseExpr sig params (tailC t))
-	[[0], t, 0]
+	[[0, 0], t, 0]
 
 `範囲スライスのキー [下 ~ 上] を読む: 木は [18 対象 下の木 上の木]`
 parseBoundKey : [~sig] [~params] [~tree] [[~lo] [~lrest] ~tl] ?
 	(isOp lrest 126) = 1 : parseBoundKeyHi sig params tree lo (parseExpr sig params (tailC lrest))
-	[[0], lrest, 0]
+	[[0, 0], lrest, 0]
 
 parseBoundKeyHi : [~sig] [~params] [~tree] [~lo] [[~hi] [~hrest] ~tl] ?
 	(isOp hrest 93) = 1 : parseGetChain sig params [[18, tree, lo, hi], (tailC hrest), 0]
-	[[0], hrest, 0]
+	[[0, 0], hrest, 0]
 
 `括りを読む: カンマで区切られた群の列。各群は因数の並び (構築)`
 parseBracket : [~sig] [~params] [~t] ?

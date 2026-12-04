@@ -399,15 +399,40 @@ chars, and functions.
   and counting a run that follows an equality operator
   from that operator) gets an error tree (tag 0, the
   two-slot form `[0, 0]` — a bare `[0]` node in a body
-  makes the mini parser drop the following definitions,
-  a pre-existing quirk the plain failure tree of
-  parsePrimary still has) and answers `!_`, while the
+  made the mini parser drop the following definitions,
+  a bug the plain failure trees also had, fixed in the
+  next note) and answers `!_`, while the
   rest of the program parses and answers as before.
   Pinned divergence, unchanged by this decision: the
   mini stage has no three-term middle rule — a
   three-term chain keeps only its first comparison
   (`x : 1 < 2 < 3` answers 1 there, 2 on the TS
   stages), its tail dropped with the rest of the line.
+
+- The bare failure tree is gone (2026-12-04): every
+  failure tree the mini parser emits is `[0, 0]` now.
+  A bare `[0]` node in a body tree — a length-1 record
+  holding only tag 0 — has exactly the shape of the
+  empty sequence the parser itself uses as its no-list
+  sentinel, and in the compiled stage a definition
+  whose body contained one lost every following
+  definition at parse level (the same parser source
+  read under the value stage returned all the defs, so
+  it was a confusion of the compiled stage's
+  representation, not of the parser's logic).
+  parsePrimary (a `-` with no number after it, and the
+  fall-through row), parseGetKey and parseBoundKey
+  produced the bare form, so any unreadable body
+  (`x : -`, `x : 1 + -`, a failed get key inside a
+  function body) triggered it; they emit `[0, 0]`,
+  the form ordCheck already used. The bad def is kept
+  as an outside-slice def answering `!_` (type.sn
+  derives `?` for it) and every following def survives.
+  No defs were added or removed (646 in the bundle);
+  the fixed parser reads the pre-fix bundle to the
+  identical stage-1 fingerprint, and over the post-fix
+  bundle the only node-count changes are the four
+  edited defs' own bodies (+15 nodes in total).
 
 - The one-position key: `~k` and `[k]` are the same key
   (R79) — the slice of that single position, kept as a

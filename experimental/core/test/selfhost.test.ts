@@ -347,6 +347,58 @@ test("self-hosting: a 4+ order chain is an error tree; a 3-term chain keeps the 
   assert.deepEqual(c["x"]!(), [1n, 1]);
 });
 
+test("self-hosting: a plain failure body keeps its def and every following def (the failure tree is [0, 0])", () => {
+  // The failure trees of parsePrimary / parseGetKey /
+  // parseBoundKey are the tag-0 tree [0, 0]. They used
+  // to be the bare [0] — a length-1 record whose only
+  // element is 0, the same shape as the empty sequence
+  // ((push [0] 0) ' 1~). In the compiled stage that
+  // shape made parseProgram stop after the bad def:
+  // the def itself was kept, every following def was
+  // dropped (the same parser code under the value
+  // stage returned them all). With [0, 0] the bad def
+  // stays an outside-slice def — exported, answering
+  // !_ — and the rest of the program is unaffected.
+  const pair = (program: string) => {
+    const inst = new WebAssembly.Instance(
+      new WebAssembly.Module(runSignCompiler(program)),
+      {},
+    );
+    const memory = (inst.exports as { memory?: WebAssemblyMemory }).memory;
+    assert.ok(memory !== undefined, "emitted module has no memory export");
+    memory.grow(64n);
+    return inst.exports as unknown as Record<string, PairExported>;
+  };
+  const a = pair("x : -\nr : 40 + 2");
+  assert.ok(a["x"] !== undefined, "the bad def itself is exported");
+  assert.equal(a["x"]!()[1], 0);
+  assert.deepEqual(a["r"]!(), [42n, 1]);
+  // The failure tree nested inside an arithmetic tree.
+  const b = pair("x : 1 + -\nr : 40 + 2");
+  assert.equal(b["x"]!()[1], 0);
+  assert.deepEqual(b["r"]!(), [42n, 1]);
+  // Two following defs both survive.
+  const c = pair("x : -\ny : 3\nr : 40 + 2");
+  assert.equal(c["x"]!()[1], 0);
+  assert.deepEqual(c["y"]!(), [3n, 1]);
+  assert.deepEqual(c["r"]!(), [42n, 1]);
+  // The function path (defFunLine) funnels into the
+  // same continuation and was hit the same way.
+  const d = pair("f : x ? -\nr : 40 + 2");
+  assert.equal(d["f"]!(5n)[1], 0);
+  assert.deepEqual(d["r"]!(), [42n, 1]);
+  // A failed get key (parseGetKey's failure tree),
+  // inside a function body.
+  const e = pair("v : [10 20]\nf : y ? v ' ?\nr : 40 + 2");
+  assert.equal(e["f"]!(0n)[1], 0);
+  assert.deepEqual(e["r"]!(), [42n, 1]);
+  // A failed bounded key (parseBoundKey's failure
+  // tree: no `~` after the lower bound).
+  const g = pair("v : [10 20]\nf : y ? v ' [1]\nr : 40 + 2");
+  assert.equal(g["f"]!(0n)[1], 0);
+  assert.deepEqual(g["r"]!(), [42n, 1]);
+});
+
 test("self-hosting: != / !== / == — the surviving-side law and right-folded equality chains", () => {
   // The equality family are right-associative chain
   // operators on every stage: a OP b OP c reads as

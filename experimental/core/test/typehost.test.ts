@@ -238,6 +238,24 @@ test("type.sn pins the ill-formed bare range", () => {
   );
 });
 
+test("type.sn keeps the defs after a plain failure body", () => {
+  // A body the mini parser cannot read gets the tag-0
+  // failure tree [0, 0]; the def derives ? (or whatever
+  // the surrounding tree forces) and every following
+  // def still derives. The failure tree used to be the
+  // bare [0] — the empty sequence's shape — and in the
+  // compiled stage every following def was dropped at
+  // parse level, so r's line never appeared at all.
+  assert.equal(
+    runTypeSn("x : -\nr : 40 + 2"),
+    ["x : ?", "r : Int", "`定義の大きさ（本体の木のノード数）`", "x : 1", "r : 3"].join("\n"),
+  );
+  assert.equal(
+    runTypeSn("x : 1 + -\nr : 40 + 2"),
+    ["x : A", "r : Int", "`定義の大きさ（本体の木のノード数）`", "x : 3", "r : 3"].join("\n"),
+  );
+});
+
 test("type.sn pins the ill-formed bare range seat pin", () => {
   // In TS, the range operand pins the seat Int (collectPins)
   // and the body is a Range; the bare writing is not valid
