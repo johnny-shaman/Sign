@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { compileProgramLlvm } from "../src/llvm.js";
 import type { LlvmCompileResult } from "../src/llvm.js";
 import { evaluateProgram } from "../src/evaluate.js";
-import { deriveHeader } from "../src/types.js";
+import { deriveHeader, deriveTypes, parseTypeFile } from "../src/types.js";
 
 /** The runtime assets (startup, UART printer,
  *  linker script) live with the stage's source. */
@@ -595,6 +595,337 @@ test("llvm: the binding law — a function value bound into a mouth, or escaping
     (orResult.skipped.find((s) => s.name === "e") as { reason: string }).reason,
     /may answer a function value/,
   );
+});
+
+/* ------------------------------------------------------------------ */
+/* Piece 3: presence proofs beyond the small cases — function results  */
+/* (rule 1) and counted countdown calls (rule 2). The select counts    */
+/* pinned below were captured from the stage before this piece: a      */
+/* proven call result dropped its consumer's surviving-side selects    */
+/* from 2 to 0 in each showcase, and the near-misses' counts are       */
+/* exactly what they were before, because a wrong kp fact would be a   */
+/* silent miscompile — the present flag is what the void laws read.    */
+/* ------------------------------------------------------------------ */
+
+/** The type file's recorded repetition counts for
+ *  a source, as compileProgramLlvm's third
+ *  argument takes them. */
+function countsOf(source: string): Map<string, number> {
+  return new Map(
+    parseTypeFile(deriveTypes(source).text).counts.map((c) => [c.name, c.count]),
+  );
+}
+
+/** The IR text of one emitted definition (function
+ *  or getter) starting at the given header line. */
+function defIr(ir: string, header: string): string {
+  const start = ir.indexOf(header);
+  assert.ok(start >= 0, `no ${header} in the module`);
+  return ir.slice(start, ir.indexOf("\n}", start));
+}
+
+function selectCount(text: string): number {
+  return (text.match(/= select /g) ?? []).length;
+}
+
+/** Compile with the type file's counts handed in,
+ *  build, and run like runLlvm. */
+function runLlvmCounted(source: string, timeout = 15000): { lines: string[]; result: LlvmCompileResult } {
+  const { header } = deriveHeader(source);
+  const result = compileProgramLlvm(source, header, countsOf(source));
+  assert.deepEqual(
+    result.skipped,
+    [],
+    `expected no skips, got ${JSON.stringify(result.skipped)}`,
+  );
+  const elf = buildElf(result.ir);
+  const out = execFileSync(
+    "qemu-system-riscv64",
+    ["-M", "virt", "-m", "4096", "-bios", "none", "-kernel", elf, "-display", "none", "-monitor", "none", "-serial", "stdio"],
+    { encoding: "utf8", timeout },
+  );
+  return { lines: out.split("\n").filter((l) => l.length > 0), result };
+}
+
+const rule1GetterSrc = [
+  "inc: x ? x + 1",
+  "a: inc 41",
+  "b: a + 1",
+].join("\n");
+
+const rule1BodySrc = [
+  "inc: x ? x + 1",
+  "add2: y ? (inc y) + 1",
+  "r: add2 10",
+].join("\n");
+
+const mutualSrc = [
+  "ev: n ?",
+  "\tn = 0: 1",
+  "\tod (n - 1)",
+  "od: n ?",
+  "\tn = 0: 0",
+  "\tev (n - 1)",
+  "a: ev 10",
+  "c: (ev 10) + 5",
+].join("\n");
+
+const stepCallSrc = [
+  "inc: x ? x + 1",
+  "down: n a ?",
+  "\tn = 0: a",
+  "\tdown (n - 1) (inc a)",
+  "r: down 50 0",
+  "s: r + 1",
+].join("\n");
+
+test("llvm: piece 3 — a proven function result drops the selects around its call results", () => {
+  // Before this piece, a call result was never
+  // known present: b's `a + 1` carried the
+  // surviving-side select and the value select
+  // (2 selects in get.b), and add2's body the same
+  // around `(inc y) + 1` (2 in fn.add2).
+  const getter = compileProgramLlvm(rule1GetterSrc, deriveHeader(rule1GetterSrc).header);
+  assert.deepEqual(getter.skipped, []);
+  assert.equal(selectCount(defIr(getter.ir, "define %pair @get.b")), 0);
+  const body = compileProgramLlvm(rule1BodySrc, deriveHeader(rule1BodySrc).header);
+  assert.deepEqual(body.skipped, []);
+  assert.equal(selectCount(defIr(body.ir, "define %pair @fn.add2")), 0);
+  // Mutual recursion: neither result is provable
+  // alone, the greatest fixpoint proves both —
+  // before, the consumer `(ev 10) + 5` carried 2
+  // selects in get.c.
+  const mutual = compileProgramLlvm(mutualSrc, deriveHeader(mutualSrc).header);
+  assert.deepEqual(mutual.skipped, []);
+  assert.equal(selectCount(defIr(mutual.ir, "define %pair @get.c")), 0);
+  // A countdown whose step is a call: before this
+  // piece the step call was not known present, so
+  // the self-application could not be proven to
+  // bind, and down (with everything standing on
+  // it) was skipped under the binding law. The
+  // result proof is what lets it compile at all.
+  const stepCall = compileProgramLlvm(stepCallSrc, deriveHeader(stepCallSrc).header);
+  assert.deepEqual(stepCall.skipped, []);
+  assert.equal(selectCount(defIr(stepCall.ir, "define %pair @get.s")), 0);
+});
+
+test("llvm: piece 3 — proven results match the interpreter", { skip: toolSkip }, () => {
+  for (const src of [rule1GetterSrc, rule1BodySrc, mutualSrc, stepCallSrc]) {
+    const { lines, result } = runLlvm(src);
+    assert.deepEqual(lines, interpreterLines(src, result.values));
+  }
+  // Stated plainly:
+  assert.deepEqual(runLlvm(rule1GetterSrc).lines, ["42", "43"]);
+  assert.deepEqual(runLlvm(rule1BodySrc).lines, ["12"]);
+  assert.deepEqual(runLlvm(mutualSrc).lines, ["1", "6"]);
+  assert.deepEqual(runLlvm(stepCallSrc).lines, ["50", "51"]);
+});
+
+test("llvm: piece 3 — an arm that divides by a parameter falls through, and the function still proves", { skip: toolSkip }, () => {
+  // The arm `100 / (x - 12)` answers !_ at x = 12,
+  // but a branch arm that answers !_ falls through
+  // to the plain row — the function's answer is
+  // present at every shown call, and the proof
+  // (answer sites, not arms) sees exactly that.
+  const src = [
+    "f: x ?",
+    "\t(x > 10): 100 / (x - 12)",
+    "\tx + 1",
+    "a: f 12",
+    "b: f 20",
+  ].join("\n");
+  const { lines, result } = runLlvm(src);
+  assert.deepEqual(lines, interpreterLines(src, result.values));
+  assert.deepEqual(lines, ["13", "12"]);
+});
+
+/* The all-branch countdown: no plain row ever
+ * answers unconditionally, so rule (1) cannot
+ * prove its result (a call with a negative count
+ * falls off the end and answers !_). Only the
+ * recorded count — the trajectory starts at 5 and
+ * the (n > 0) row carries every positive turn —
+ * proves the counted call in r. */
+const allBranchSrc = [
+  "f: n a ?",
+  "\tn = 0: a",
+  "\t(n > 0): f (n - 1) (a + 1)",
+  "r: f 5 100",
+  "s: r + 1",
+].join("\n");
+
+test("llvm: piece 3 — a counted countdown call is known present only with its count", () => {
+  assert.deepEqual([...countsOf(allBranchSrc)], [["r", 5]]);
+  const { header } = deriveHeader(allBranchSrc);
+  // Without the count handed in, absence is no
+  // fact: s's `r + 1` keeps the general pair
+  // machinery (2 selects, as before this piece).
+  const uncounted = compileProgramLlvm(allBranchSrc, header);
+  assert.deepEqual(uncounted.skipped, []);
+  assert.equal(selectCount(defIr(uncounted.ir, "define %pair @get.s")), 2);
+  // With the count, the counted call is proven and
+  // the selects drop. fn.f itself is untouched:
+  // its two selects are the two comparisons' own.
+  const counted = compileProgramLlvm(allBranchSrc, header, countsOf(allBranchSrc));
+  assert.deepEqual(counted.skipped, []);
+  assert.equal(selectCount(defIr(counted.ir, "define %pair @get.s")), 0);
+  assert.equal(selectCount(defIr(counted.ir, "define %pair @fn.f")), 2);
+  // The count may reach the call through a name.
+  const namedSrc = [
+    "f: n a ?",
+    "\tn = 0: a",
+    "\t(n > 0): f (n - 1) (a + 1)",
+    "t: 5",
+    "r: f t 100",
+    "s: r + 1",
+  ].join("\n");
+  const named = compileProgramLlvm(namedSrc, deriveHeader(namedSrc).header, countsOf(namedSrc));
+  assert.deepEqual(named.skipped, []);
+  assert.equal(selectCount(defIr(named.ir, "define %pair @get.s")), 0);
+  // A count that is not static (a parameter)
+  // records nothing, and nothing is proven: the
+  // machinery stays even with the (empty) counts
+  // handed in.
+  const paramSrc = [
+    "f: n a ?",
+    "\tn = 0: a",
+    "\t(n > 0): f (n - 1) (a + 1)",
+    "g: m ? f m 100",
+    "r: g 5",
+    "s: r + 1",
+  ].join("\n");
+  assert.deepEqual([...countsOf(paramSrc)], []);
+  const param = compileProgramLlvm(paramSrc, deriveHeader(paramSrc).header, countsOf(paramSrc));
+  assert.deepEqual(param.skipped, []);
+  assert.equal(selectCount(defIr(param.ir, "define %pair @get.s")), 2);
+});
+
+test("llvm: piece 3 — counted calls match the interpreter, counted or not", { skip: toolSkip }, () => {
+  const counted = runLlvmCounted(allBranchSrc);
+  assert.deepEqual(counted.lines, interpreterLines(allBranchSrc, counted.result.values));
+  assert.deepEqual(counted.lines, ["105", "106"]);
+  const uncounted = runLlvm(allBranchSrc);
+  assert.deepEqual(uncounted.lines, ["105", "106"]);
+  // The canonical down shape, counted: rule (1)
+  // already proves this one (its plain row is the
+  // self-application), and the count changes
+  // nothing about the answers.
+  const canonSrc = [
+    "down: n a ?",
+    "\tn = 0: a",
+    "\tdown (n - 1) (a + 42)",
+    "r: down 100 0",
+    "s: r + 1",
+  ].join("\n");
+  const canon = runLlvmCounted(canonSrc);
+  assert.deepEqual(canon.lines, interpreterLines(canonSrc, canon.result.values));
+  assert.deepEqual(canon.lines, ["4200", "4201"]);
+  assert.equal(selectCount(defIr(canon.result.ir, "define %pair @get.s")), 0);
+  assert.equal(selectCount(defIr(canon.result.ir, "define %pair @fn.down")), 1);
+});
+
+test("llvm: piece 3 — near-misses keep the pair machinery", () => {
+  // A callee whose plain body divides by a
+  // parameter expression: at x = 12 its result is
+  // !_, so no result fact — fn.f keeps the
+  // division's machinery (4 selects) and the
+  // consumer `(f 12) + 1` keeps the general path
+  // (2 selects), exactly as before this piece.
+  const divSrc = [
+    "f: x ? 100 / (x - 12)",
+    "a: f 12",
+    "b: (f 12) + 1",
+    "c: f 20",
+  ].join("\n");
+  const div = compileProgramLlvm(divSrc, deriveHeader(divSrc).header);
+  assert.deepEqual(div.skipped, []);
+  assert.equal(selectCount(defIr(div.ir, "define %pair @fn.f")), 4);
+  assert.equal(selectCount(defIr(div.ir, "define %pair @get.b")), 2);
+  // A chain through an unproven callee: f's body
+  // consumes (g2 y) with the general path, because
+  // g2's result is not proven — the fact does not
+  // jump a function it cannot prove.
+  const chainSrc = [
+    "g2: x ? 10 / x",
+    "f: y ? (g2 y) + 1",
+    "a: f 0",
+    "b: f 2",
+  ].join("\n");
+  const chain = compileProgramLlvm(chainSrc, deriveHeader(chainSrc).header);
+  assert.deepEqual(chain.skipped, []);
+  assert.equal(selectCount(defIr(chain.ir, "define %pair @fn.f")), 2);
+  // The counted near-miss: the countdown's exit
+  // value calls g, whose result is unproven, so
+  // the trajectory obligation fails — with the
+  // count handed in, s still keeps its 2 selects.
+  const exitSrc = [
+    "g: x ? 10 / x",
+    "cd: n a ?",
+    "\tn = 0: g a",
+    "\t(n > 0): cd (n - 1) (a + 1)",
+    "r: cd 2 (0 - 2)",
+    "s: r + 1",
+  ].join("\n");
+  assert.deepEqual([...countsOf(exitSrc)], [["r", 2]]);
+  const exitCounted = compileProgramLlvm(exitSrc, deriveHeader(exitSrc).header, countsOf(exitSrc));
+  assert.deepEqual(exitCounted.skipped, []);
+  assert.equal(selectCount(defIr(exitCounted.ir, "define %pair @get.s")), 2);
+});
+
+test("llvm: piece 3 — near-misses match the interpreter", { skip: toolSkip }, () => {
+  const divSrc = [
+    "f: x ? 100 / (x - 12)",
+    "a: f 12",
+    "b: (f 12) + 1",
+    "c: f 20",
+  ].join("\n");
+  const div = runLlvm(divSrc);
+  assert.deepEqual(div.lines, interpreterLines(divSrc, div.result.values));
+  assert.deepEqual(div.lines, ["!_", "1", "12"]);
+  const chainSrc = [
+    "g2: x ? 10 / x",
+    "f: y ? (g2 y) + 1",
+    "a: f 0",
+    "b: f 2",
+  ].join("\n");
+  const chain = runLlvm(chainSrc);
+  assert.deepEqual(chain.lines, interpreterLines(chainSrc, chain.result.values));
+  assert.deepEqual(chain.lines, ["1", "6"]);
+  // The counted near-miss, run counted: at the
+  // exit turn the accumulator is 0, g 0 is !_, the
+  // exit arm falls through, no row answers — r is
+  // !_ and s reads it as absent.
+  const exitSrc = [
+    "g: x ? 10 / x",
+    "cd: n a ?",
+    "\tn = 0: g a",
+    "\t(n > 0): cd (n - 1) (a + 1)",
+    "r: cd 2 (0 - 2)",
+    "s: r + 1",
+  ].join("\n");
+  const exit = runLlvmCounted(exitSrc);
+  assert.deepEqual(exit.lines, interpreterLines(exitSrc, exit.result.values));
+  assert.deepEqual(exit.lines, ["!_", "1"]);
+});
+
+test("llvm: piece 3 — a countdown whose step can void on the last turn is still declined", () => {
+  // The step `10 / (n - 1)` is !_ at n = 1, so the
+  // self-application may answer the function
+  // itself: the binding law declines cd (and r
+  // with it) — the recorded count for r does not
+  // rescue a shape the trajectory proof refuses.
+  const src = [
+    "cd: n a ?",
+    "\tn = 0: a",
+    "\tcd (n - 1) (10 / (n - 1))",
+    "r: cd 3 7",
+  ].join("\n");
+  assert.deepEqual([...countsOf(src)], [["r", 3]]);
+  const result = compileProgramLlvm(src, deriveHeader(src).header, countsOf(src));
+  assert.deepEqual(result.compiled, []);
+  const reasons = new Map(result.skipped.map((s) => [s.name, s.reason]));
+  assert.match(reasons.get("cd") as string, /may answer a function value/);
+  assert.match(reasons.get("r") as string, /stands on cd, which is outside the slice/);
 });
 
 test("llvm: the binding law — written partial applications and over-application stay outside the slice", () => {

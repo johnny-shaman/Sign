@@ -30,31 +30,75 @@
  * present — a `!_` arm falls through to the next
  * row, as the value stage reads it.
  *
- * Presence proofs, the small cases (piece 2): a
- * static analysis over the compiled definitions
- * marks a pair "known present" (kp) when the
- * program text alone proves its present flag is 1
- * whenever the expression is evaluated. The facts
- * are only these: a literal (or a value definition
- * whose body is kp under these same rules, by
- * least fixpoint — closed `+ - *` arithmetic over
- * kp operands; `/` only with a nonzero literal
- * divisor) is kp; a function's parameter is kp
- * when EVERY call site in the closed program
- * passes a kp argument for it (greatest fixpoint
- * over call sites); an arithmetic node over two
- * kp operands is kp. A comparison is never kp —
- * its presence depends on its truth. Where both
- * operands of an arithmetic node are kp, the
- * emitter drops the surviving-side selects and
- * emits the plain operation; the pair convention
- * itself is unchanged (a kp pair still carries a
- * present component — the constant 1). Nothing
- * else is claimed: a block body's answer, a call
- * result, and a branch arm's contribution to
- * anything downstream all stay unproven, exactly
- * as the probe (~/workspace/probes/llvm-spike/
- * emit-proven.ts) scoped it.
+ * Presence proofs (pieces 2 and 3): a static
+ * analysis over the compiled definitions marks a
+ * pair "known present" (kp) when the program text
+ * alone proves its present flag is 1 whenever the
+ * expression is evaluated. The designer's rule is
+ * that where a thing's applications are all
+ * carried through, the present component of its
+ * pairs can be erased; the facts below are the
+ * proof-grade cases of it, in the order they were
+ * proven. The small cases first (piece 2): a
+ * literal (or a value definition whose body is kp
+ * under these same rules, by least fixpoint —
+ * closed `+ - *` arithmetic over kp operands; `/`
+ * only with a nonzero literal divisor) is kp; a
+ * function's parameter is kp when EVERY call site
+ * in the closed program passes a kp argument for
+ * it (greatest fixpoint over call sites); an
+ * arithmetic node over two kp operands is kp. A
+ * comparison is never kp — its presence depends
+ * on its truth. Where both operands of an
+ * arithmetic node are kp, the emitter drops the
+ * surviving-side selects and emits the plain
+ * operation; the pair convention itself is
+ * unchanged (a kp pair still carries a present
+ * component — the constant 1).
+ *
+ * Piece 3 adds the next two facts. (1) A
+ * function's RESULT is kp — a call result can be
+ * kp — when every answer site of its body is kp
+ * under the parameter facts (a branch row answers
+ * only with a present value, so a block body's
+ * answer sites are its branch arms' values and
+ * its first plain row), by the same greatest
+ * fixpoint as the parameters; a call is then kp
+ * when the callee's result is kp and every
+ * argument is kp (a void argument would leave the
+ * call partially applied instead of running the
+ * body — the binding law — so all-kp arguments
+ * are part of the claim, not a courtesy). A value
+ * definition whose body thereby becomes kp joins
+ * the kp value definitions by least fixpoint over
+ * the settled function facts. (2) A counted call:
+ * where the type file records a repetition count
+ * for the calling definition (piece 2 of the type
+ * file: statically-determined counts) and the
+ * call is to a countdown-shaped function whose
+ * first argument statically resolves to that
+ * count, the call is kp when every argument is
+ * kp and the countdown's own trajectory is
+ * presence-preserving — the exit row's value is
+ * kp, and the recursive step's arguments are kp,
+ * under the scope where every parameter of the
+ * countdown is present (the trajectory scope: at
+ * a counted call the counter starts at the
+ * recorded count and each turn's arguments are
+ * kp expressions over present parameters, so by
+ * induction on the count the exit row is what
+ * answers, with a present value). Absence of a
+ * recorded count is no fact: the call stays
+ * unproven. A third candidate fact — a value
+ * definition whose type-file type settled to a
+ * scalar, confirmed by a syntactic scan for
+ * void-capable constructs — was evaluated and
+ * dropped: a sound scan refuses exactly the
+ * constructs the rules above already refuse, so
+ * it proved nothing the rules do not (the scan
+ * would have to re-derive kp to be sound, and
+ * the settled type itself is a measurement
+ * summary, not a proof).
  *
  * The pair convention: every compiled function
  * returns an LLVM struct `%pair = { i64, i32 }`
@@ -126,7 +170,7 @@
  */
 
 import { readProgram } from "./syntax.js";
-import { expandLoopRows } from "./expand.js";
+import { expandLoopRows, staticCountOf } from "./expand.js";
 import type { BlockBody, HeaderSig, Tree } from "./syntax.js";
 
 export interface LlvmSkippedDef {
@@ -291,10 +335,11 @@ function checkDef(def: Def, tree: Tree, defs: ReadonlyMap<string, Def>): string 
 }
 
 /* ------------------------------------------------------------------ */
-/* Presence analysis: the small cases. A pair is "known present" (kp)  */
-/* when the program text alone proves its present flag is 1 whenever   */
-/* the expression is evaluated. The derivation is deliberately         */
-/* narrow — see the file header for the exact rules.                   */
+/* Presence analysis. A pair is "known present" (kp) when the program  */
+/* text alone proves its present flag is 1 whenever the expression is  */
+/* evaluated. The derivation is deliberately narrow — see the file     */
+/* header for the exact rules (the small cases, then function results  */
+/* and counted countdown calls).                                       */
 /* ------------------------------------------------------------------ */
 
 interface PresenceInfo {
@@ -304,9 +349,30 @@ interface PresenceInfo {
    *  parameter position: true when every call site
    *  in the closed program passes a kp argument. */
   readonly paramKp: ReadonlyMap<string, readonly boolean[]>;
+  /** Functions whose result is present whenever
+   *  the function is called with every argument
+   *  present (piece 3, rule 1). */
+  readonly resultKp: ReadonlySet<string>;
+  /** Countdown-shaped functions a counted call to
+   *  which — the type file's recorded count for
+   *  the calling definition, the call's first
+   *  argument statically that count — answers
+   *  present when the remaining arguments are
+   *  present (piece 3, rule 2). */
+  readonly countedKp: ReadonlySet<string>;
+  /** The type file's statically-determined
+   *  repetition counts, against the definitions
+   *  that run the repetitions. Absence of a count
+   *  for a definition is no fact. */
+  readonly counts: ReadonlyMap<string, number>;
+  /** A tree's statically-determined count value,
+   *  resolving names through the program's
+   *  definitions (first definition wins). */
+  readonly staticOf: (tree: Tree) => bigint | undefined;
 }
 
 const NO_PARAMS: ReadonlyMap<string, boolean> = new Map();
+const NO_NAMES: ReadonlySet<string> = new Set();
 
 function isNonzeroLiteral(tree: Tree): boolean {
   if (tree.type !== "literal") return false;
@@ -317,13 +383,17 @@ function isNonzeroLiteral(tree: Tree): boolean {
  *  is evaluated, under the given name facts?
  *  `params` maps the enclosing function's parameter
  *  names to their kp flags; any other name is read
- *  against `valueKp`. Conservative by construction:
- *  anything the rules do not cover — a call, a
- *  block, a comparison — is not kp. */
+ *  against the value facts. `siteDef` is the
+ *  definition whose body the expression stands in
+ *  — the counted-call fact is recorded against
+ *  it. Conservative by construction: anything the
+ *  rules do not cover — a block, a comparison, a
+ *  call the facts do not prove — is not kp. */
 function exprKp(
   tree: Tree | BlockBody,
   params: ReadonlyMap<string, boolean>,
-  valueKp: ReadonlySet<string>,
+  info: PresenceInfo,
+  siteDef: string | undefined,
 ): boolean {
   switch (tree.type) {
     case "literal":
@@ -332,31 +402,243 @@ function exprKp(
     case "void":
       return false;
     case "bracket":
-      return exprKp(tree.inner, params, valueKp);
+      return exprKp(tree.inner, params, info, siteDef);
     case "name": {
       const p = params.get(tree.text);
-      return p !== undefined ? p : valueKp.has(tree.text);
+      return p !== undefined ? p : info.valueKp.has(tree.text);
     }
     case "infix": {
       const op = tree.op;
       if (op === "+" || op === "-" || op === "*") {
-        return exprKp(tree.left, params, valueKp) && exprKp(tree.right, params, valueKp);
+        return exprKp(tree.left, params, info, siteDef) && exprKp(tree.right, params, info, siteDef);
       }
       if (op === "/") {
         return (
-          exprKp(tree.left, params, valueKp) &&
-          exprKp(tree.right, params, valueKp) &&
+          exprKp(tree.left, params, info, siteDef) &&
+          exprKp(tree.right, params, info, siteDef) &&
           isNonzeroLiteral(tree.right)
         );
       }
       if (op === "|") {
-        return exprKp(tree.left, params, valueKp) || exprKp(tree.right, params, valueKp);
+        return exprKp(tree.left, params, info, siteDef) || exprKp(tree.right, params, info, siteDef);
       }
       return false; // comparisons: presence depends on truth
     }
+    case "apply": {
+      // A call result is kp only under a proof.
+      // Every argument must be kp first: a void
+      // argument binds nothing, so the call would
+      // answer the (partial) function value instead
+      // of running the body — and in the positions
+      // that read a function value as absent, that
+      // is the void pair, not a present one.
+      const args: Tree[] = [];
+      let head: Tree = tree;
+      while (head.type === "apply") {
+        args.unshift(head.arg);
+        head = head.fn;
+      }
+      if (head.type !== "name") return false;
+      for (const a of args) {
+        if (!exprKp(a, params, info, siteDef)) return false;
+      }
+      // Rule (1): the callee's result is proven
+      // present for all-present-argument calls.
+      if (info.resultKp.has(head.text)) return true;
+      // Rule (2): a counted call to a countdown —
+      // the type file records the count against
+      // this definition, and the call's first
+      // argument statically resolves to it.
+      if (siteDef !== undefined && args.length > 0 && info.countedKp.has(head.text)) {
+        const n = info.counts.get(siteDef);
+        if (n !== undefined && info.staticOf(args[0] as Tree) === BigInt(n)) return true;
+      }
+      return false;
+    }
     default:
-      return false; // apply, block, lambda, ...
+      return false; // block, lambda, ...
   }
+}
+
+/** Is this body's answer present whenever the body
+ *  is evaluated, under the given facts? A plain
+ *  body answers its expression. A block body's
+ *  answer sites are its rows, read in order: a
+ *  branch row answers only when its condition is
+ *  present AND its value is present — so a branch
+ *  row never answers a void value, and it is a
+ *  guaranteed answer exactly when both its
+ *  condition and its value are kp; the first plain
+ *  row answers as it comes. A block of branch rows
+ *  only may answer nothing at all. */
+function bodyResultKp(
+  body: Tree | BlockBody,
+  params: ReadonlyMap<string, boolean>,
+  info: PresenceInfo,
+  siteDef: string | undefined,
+): boolean {
+  if (body.type !== "block") return exprKp(body, params, info, siteDef);
+  for (const row of body.rows) {
+    if (row.type === "branch") {
+      if (
+        row.value.type !== "block" &&
+        exprKp(row.cond, params, info, siteDef) &&
+        exprKp(row.value, params, info, siteDef)
+      ) {
+        return true;
+      }
+    } else {
+      return exprKp(row.tree, params, info, siteDef);
+    }
+  }
+  return false;
+}
+
+/* ------------------------------------------------------------------ */
+/* The counted-call shape (piece 3, rule 2): a countdown function,      */
+/* read strictly. The type file's own countdown reading (types.ts)     */
+/* is looser — it records a number, and a wrong number there costs a   */
+/* measurement, not a miscompile — but a presence proof here must      */
+/* hold of the trajectory itself, so the shape is narrowed to what     */
+/* the induction on the count actually walks: an exit branch testing   */
+/* the first mouth against 0, and the recursion carried either by a    */
+/* plain row holding the self-application (the down shape) or by a     */
+/* branch row whose condition is the first mouth against 0 with `>`,   */
+/* which is true at every positive turn. A plain row before the exit   */
+/* branch declines the proof (it would answer before the counter is   */
+/* ever tested, so the count says nothing about the answer).           */
+/* ------------------------------------------------------------------ */
+
+/** A literal count read without name resolution —
+ *  the type file's own reading of the exit test
+ *  and the decrement. */
+function literalCount(tree: Tree): bigint | undefined {
+  return staticCountOf(tree, () => undefined);
+}
+
+function unbracket(tree: Tree): Tree {
+  let t = tree;
+  while (t.type === "bracket") t = t.inner;
+  return t;
+}
+
+/** Is this condition the countdown's exit test —
+ *  the first mouth equated to a literal 0? */
+function isExitCond(cond: Tree, p0: string): boolean {
+  const c = unbracket(cond);
+  return (
+    c.type === "infix" &&
+    c.op === "=" &&
+    c.left.type === "name" &&
+    c.left.text === p0 &&
+    literalCount(c.right) === 0n
+  );
+}
+
+/** Is this condition true at every positive turn
+ *  of the countdown — the first mouth greater
+ *  than a literal 0? */
+function isPositiveCond(cond: Tree, p0: string): boolean {
+  const c = unbracket(cond);
+  return (
+    c.type === "infix" &&
+    c.op === ">" &&
+    c.left.type === "name" &&
+    c.left.text === p0 &&
+    literalCount(c.right) === 0n
+  );
+}
+
+/** When this tree is a self-application of the
+ *  countdown — an application of `name` whose
+ *  first argument is the first mouth decremented
+ *  by a literal 1 (brackets aside on the argument,
+ *  as the type file reads it) — its arguments;
+ *  otherwise undefined. */
+function selfCountdownCall(tree: Tree | BlockBody, name: string, p0: string): readonly Tree[] | undefined {
+  if (tree.type !== "apply" && tree.type !== "bracket") return undefined;
+  const args: Tree[] = [];
+  let head: Tree = tree;
+  while (head.type === "apply") {
+    args.unshift(head.arg);
+    head = head.fn;
+  }
+  head = unbracket(head);
+  if (head.type !== "name" || head.text !== name || args.length === 0) return undefined;
+  const a0 = unbracket(args[0] as Tree);
+  if (
+    a0.type === "infix" &&
+    a0.op === "-" &&
+    a0.left.type === "name" &&
+    a0.left.text === p0 &&
+    literalCount(a0.right) === 1n
+  ) {
+    return args;
+  }
+  return undefined;
+}
+
+/** The trajectory obligations of the counted-call
+ *  fact, under the trajectory scope (every
+ *  parameter of the countdown present — at a
+ *  counted call the entry arguments are present by
+ *  the call-site rule, and each turn's arguments
+ *  are the self-application's, proven present
+ *  here, so the scope is self-consistent by
+ *  induction on the count): the exit row's value
+ *  is kp; every plain row that can answer is kp
+ *  or is the self-application with kp arguments;
+ *  and some row carries the positive turns — the
+ *  self-application as a plain row, or under a
+ *  condition true at every positive turn. */
+function countedKpHolds(def: Def, info: PresenceInfo): boolean {
+  if (!def.fn || def.params.length === 0 || def.body.type !== "block") return false;
+  const p0 = def.params[0] as string;
+  const traj: ReadonlyMap<string, boolean> = new Map(def.params.map((p) => [p, true]));
+  let exitSeen = false;
+  let carried = false;
+  for (const row of def.body.rows) {
+    if (row.type === "branch") {
+      if (!exitSeen && isExitCond(row.cond, p0)) {
+        exitSeen = true;
+        if (row.value.type === "block") return false;
+        if (!exprKp(row.value, traj, info, def.name)) return false;
+        continue;
+      }
+      // A branch row answers only with a present
+      // value, so it needs no obligation — except
+      // the one carrying the trajectory: under a
+      // condition true at every positive turn, the
+      // self-application's answer is the turn's
+      // answer, present by induction when its
+      // arguments are kp.
+      if (exitSeen && !carried && isPositiveCond(row.cond, p0)) {
+        const call = selfCountdownCall(row.value, def.name, p0);
+        if (call !== undefined) {
+          if (!call.every((a) => exprKp(a, traj, info, def.name))) return false;
+          carried = true;
+        }
+      }
+      continue;
+    }
+    // A plain row answers as it comes. Past the
+    // carrying branch it is dead (the branch
+    // answers every positive turn, the exit row
+    // answers turn 0), so it is not judged.
+    if (carried) continue;
+    if (!exitSeen) return false; // a plain row before the exit branch declines the proof
+    const call = selfCountdownCall(row.tree, def.name, p0);
+    if (call !== undefined) {
+      if (!call.every((a) => exprKp(a, traj, info, def.name))) return false;
+      return true; // this row carries every positive turn; later rows are dead
+    }
+    // A kp plain row answers every positive turn
+    // that reaches it (the rows before it are
+    // branches, which answer only present values);
+    // a non-kp one may answer void.
+    return exprKp(row.tree, traj, info, def.name);
+  }
+  return exitSeen && carried;
 }
 
 /** Visit every full call in a body: each apply chain
@@ -408,60 +690,148 @@ function walkApplies(
  *  definitions of a closed program. Only compiled
  *  definitions take part: a call site in a skipped
  *  definition never runs, so it must not weaken —
- *  or be needed by — the proof. */
-function analyzePresence(compiled: readonly Def[]): PresenceInfo {
+ *  or be needed by — the proof. `counts` is the
+ *  type file's recorded repetition counts (an
+ *  empty map when no type file counts were
+ *  handed in — the counted-call fact then never
+ *  fires), and `trees` the program's definition
+ *  trees, for resolving a count's name chains.
+ *
+ *  The derivation runs in three phases. First the
+ *  small-case value facts, by least fixpoint with
+ *  calls unproven (a definition earns kp only
+ *  from facts already established — sound by
+ *  induction on derivation order). Then the
+ *  function facts — parameters, results, counted
+ *  calls — by one greatest fixpoint: each starts
+ *  optimistic and is removed on counter-evidence,
+ *  judged under the phase's own current facts.
+ *  Sound for this closed world by induction on
+ *  execution: calls out of value definitions pass
+ *  arguments whose kp is derived with no parameter
+ *  assumptions, each expression rule is a true
+ *  semantic implication, and a result fact is
+ *  only ever consumed at a call whose arguments
+ *  are all proven present, so the assumption is
+ *  self-consistent. Finally the value facts are
+ *  extended by least fixpoint over the settled
+ *  function facts: a value definition whose body
+ *  is a proven call (or arithmetic over one)
+ *  earns kp from facts already established, in
+ *  derivation order — never the other way around,
+ *  so no function fact rests on a value fact this
+ *  phase has not yet proven. (A value definition
+ *  the dependency check has left in the compiled
+ *  set cannot stand in a cycle through a function
+ *  back to itself, so the two directions cannot
+ *  justify each other in a circle.) */
+function analyzePresence(
+  compiled: readonly Def[],
+  counts: ReadonlyMap<string, number>,
+  trees: ReadonlyMap<string, Tree>,
+): PresenceInfo {
   const valueDefs = compiled.filter((d) => !d.fn);
   const fnDefs = compiled.filter((d) => d.fn);
-  // Value definitions: least fixpoint (a definition
-  // earns kp only from facts already established —
-  // sound by induction on derivation order).
-  const valueKp = new Set<string>();
+  const staticOf = (tree: Tree): bigint | undefined =>
+    staticCountOf(tree, (name) => trees.get(name));
+
+  // Phase one: the small-case value facts, with
+  // calls unproven.
+  const smallValueKp = new Set<string>();
+  const smallInfo: PresenceInfo = {
+    valueKp: smallValueKp,
+    paramKp: new Map(),
+    resultKp: NO_NAMES,
+    countedKp: NO_NAMES,
+    counts,
+    staticOf,
+  };
   let grew = true;
   while (grew) {
     grew = false;
     for (const d of valueDefs) {
-      if (valueKp.has(d.name)) continue;
-      if (exprKp(d.body, NO_PARAMS, valueKp)) {
-        valueKp.add(d.name);
+      if (smallValueKp.has(d.name)) continue;
+      if (bodyResultKp(d.body, NO_PARAMS, smallInfo, d.name)) {
+        smallValueKp.add(d.name);
         grew = true;
       }
     }
   }
-  // Parameters: greatest fixpoint over call sites
-  // (a position keeps kp only while every call site
-  // passes a kp argument there). Sound for this
-  // closed world by induction on execution: calls
-  // out of value definitions pass arguments whose
-  // kp is derived with no parameter assumptions,
-  // and each expression rule is a true semantic
-  // implication, so the assumption is
-  // self-consistent.
+
+  // Phase two: the function facts, by greatest
+  // fixpoint — parameters over call sites, results
+  // over answer sites, counted calls over their
+  // trajectory obligations.
   const paramKp = new Map<string, boolean[]>();
   for (const d of fnDefs) paramKp.set(d.name, d.params.map(() => true));
+  const resultKp = new Set<string>(fnDefs.map((d) => d.name));
+  const countedKp = new Set<string>(fnDefs.map((d) => d.name));
+  const fnInfo: PresenceInfo = {
+    valueKp: smallValueKp,
+    paramKp,
+    resultKp,
+    countedKp,
+    counts,
+    staticOf,
+  };
+  const scopeOf = (d: Def): Map<string, boolean> => {
+    const scope = new Map<string, boolean>();
+    const flags = paramKp.get(d.name) as boolean[];
+    d.params.forEach((p, i) => scope.set(p, flags[i] as boolean));
+    return scope;
+  };
   let shrank = true;
   while (shrank) {
     shrank = false;
-    const checkBody = (body: Tree | BlockBody, scope: ReadonlyMap<string, boolean>): void => {
+    for (const d of fnDefs) {
+      if (resultKp.has(d.name) && !bodyResultKp(d.body, scopeOf(d), fnInfo, d.name)) {
+        resultKp.delete(d.name);
+        shrank = true;
+      }
+      if (countedKp.has(d.name) && !countedKpHolds(d, fnInfo)) {
+        countedKp.delete(d.name);
+        shrank = true;
+      }
+    }
+    const checkCalls = (body: Tree | BlockBody, scope: ReadonlyMap<string, boolean>, siteDef: string): void => {
       walkApplies(body, (head, args) => {
         const flags = paramKp.get(head);
         if (flags === undefined) return;
         args.forEach((a, i) => {
-          if (i < flags.length && flags[i] === true && !exprKp(a, scope, valueKp)) {
+          if (i < flags.length && flags[i] === true && !exprKp(a, scope, fnInfo, siteDef)) {
             flags[i] = false;
             shrank = true;
           }
         });
       });
     };
-    for (const d of fnDefs) {
-      const scope = new Map<string, boolean>();
-      const flags = paramKp.get(d.name) as boolean[];
-      d.params.forEach((p, i) => scope.set(p, flags[i] as boolean));
-      checkBody(d.body, scope);
-    }
-    for (const d of valueDefs) checkBody(d.body, NO_PARAMS);
+    for (const d of fnDefs) checkCalls(d.body, scopeOf(d), d.name);
+    for (const d of valueDefs) checkCalls(d.body, NO_PARAMS, d.name);
   }
-  return { valueKp, paramKp };
+
+  // Phase three: the value facts extended over
+  // the settled function facts, by least fixpoint.
+  const valueKp = new Set<string>(smallValueKp);
+  const fullInfo: PresenceInfo = {
+    valueKp,
+    paramKp,
+    resultKp,
+    countedKp,
+    counts,
+    staticOf,
+  };
+  grew = true;
+  while (grew) {
+    grew = false;
+    for (const d of valueDefs) {
+      if (valueKp.has(d.name)) continue;
+      if (bodyResultKp(d.body, NO_PARAMS, fullInfo, d.name)) {
+        valueKp.add(d.name);
+        grew = true;
+      }
+    }
+  }
+  return fullInfo;
 }
 
 /* ------------------------------------------------------------------ */
@@ -504,14 +874,17 @@ function mayFnValue(
   node: Tree | BlockBody,
   scope: ReadonlyMap<string, boolean>,
   presence: PresenceInfo,
+  siteDef: string,
 ): boolean {
   switch (node.type) {
     case "block":
       return node.rows.some((row) =>
-        row.type === "branch" ? mayFnValue(row.value, scope, presence) : mayFnValue(row.tree, scope, presence),
+        row.type === "branch"
+          ? mayFnValue(row.value, scope, presence, siteDef)
+          : mayFnValue(row.tree, scope, presence, siteDef),
       );
     case "bracket":
-      return mayFnValue(node.inner, scope, presence);
+      return mayFnValue(node.inner, scope, presence, siteDef);
     case "infix": {
       if (node.op !== "|") return false; // arithmetic and comparisons absorb
       // `|`: a function value on the right passes
@@ -521,9 +894,9 @@ function mayFnValue(
       // function left side absorbs (and filters)
       // instead.
       return (
-        mayFnValue(node.right, scope, presence) &&
-        !mayFnValue(node.left, scope, presence) &&
-        !exprKp(node.left, scope, presence.valueKp)
+        mayFnValue(node.right, scope, presence, siteDef) &&
+        !mayFnValue(node.left, scope, presence, siteDef) &&
+        !exprKp(node.left, scope, presence, siteDef)
       );
     }
     case "apply": {
@@ -536,7 +909,7 @@ function mayFnValue(
       // The slice check has confined every apply
       // chain reaching here to an exact-arity call
       // at a definition name.
-      return args.some((a) => !exprKp(a, scope, presence.valueKp));
+      return args.some((a) => !exprKp(a, scope, presence, siteDef));
     }
     default:
       return false;
@@ -554,10 +927,10 @@ function defMayFnViolation(def: Def, presence: PresenceInfo): boolean {
   const flags = presence.paramKp.get(def.name) ?? def.params.map(() => false);
   const scope = new Map<string, boolean>();
   def.params.forEach((p, i) => scope.set(p, flags[i] as boolean));
-  if (mayFnValue(def.body, scope, presence)) return true;
+  if (mayFnValue(def.body, scope, presence, def.name)) return true;
   let bad = false;
   walkApplies(def.body, (_head, args) => {
-    if (args.some((a) => mayFnValue(a, scope, presence))) bad = true;
+    if (args.some((a) => mayFnValue(a, scope, presence, def.name))) bad = true;
   });
   return bad;
 }
@@ -676,8 +1049,11 @@ function splitPair(g: FnGen, callResult: string): Pair {
   const p = g.fresh("rp.");
   g.emit(`${v} = extractvalue %pair ${callResult}, 0`);
   g.emit(`${p} = extractvalue %pair ${callResult}, 1`);
-  // A call result is never kp on its own (a
-  // parameter's kp is the env's business, below).
+  // A call result is not kp on its own: the
+  // callers that hold a presence proof for the
+  // call (a kp value definition's getter, a call
+  // the analysis proves) upgrade the pair
+  // themselves.
   return { v, p, kp: false };
 }
 
@@ -686,9 +1062,9 @@ interface GenCtx {
   readonly presence: PresenceInfo;
 }
 
-function genArith(g: FnGen, op: string, l: Tree, r: Tree, selfName: string | undefined, ctx: GenCtx): Pair {
-  const L = genExpr(g, l, false, selfName, ctx) as Pair;
-  const R = genExpr(g, r, false, selfName, ctx) as Pair;
+function genArith(g: FnGen, op: string, l: Tree, r: Tree, selfName: string | undefined, site: string | undefined, ctx: GenCtx): Pair {
+  const L = genExpr(g, l, false, selfName, site, ctx) as Pair;
+  const R = genExpr(g, r, false, selfName, site, ctx) as Pair;
   // Proven path: both operands known present — the
   // plain operation, no surviving-side selects.
   // Division also needs a divisor known nonzero
@@ -743,9 +1119,9 @@ function genArith(g: FnGen, op: string, l: Tree, r: Tree, selfName: string | und
   return { v: val, p: pres, kp: false };
 }
 
-function genCompare(g: FnGen, op: string, l: Tree, r: Tree, selfName: string | undefined, ctx: GenCtx): Pair {
-  const L = genExpr(g, l, false, selfName, ctx) as Pair;
-  const R = genExpr(g, r, false, selfName, ctx) as Pair;
+function genCompare(g: FnGen, op: string, l: Tree, r: Tree, selfName: string | undefined, site: string | undefined, ctx: GenCtx): Pair {
+  const L = genExpr(g, l, false, selfName, site, ctx) as Pair;
+  const R = genExpr(g, r, false, selfName, site, ctx) as Pair;
   const lp = pres1(g, L);
   const rp = pres1(g, R);
   const pred =
@@ -767,9 +1143,9 @@ function genCompare(g: FnGen, op: string, l: Tree, r: Tree, selfName: string | u
   return { v: val, p: pres, kp: false };
 }
 
-function genOr(g: FnGen, l: Tree, r: Tree, selfName: string | undefined, ctx: GenCtx): Pair {
-  const L = genExpr(g, l, false, selfName, ctx) as Pair;
-  const R = genExpr(g, r, false, selfName, ctx) as Pair;
+function genOr(g: FnGen, l: Tree, r: Tree, selfName: string | undefined, site: string | undefined, ctx: GenCtx): Pair {
+  const L = genExpr(g, l, false, selfName, site, ctx) as Pair;
+  const R = genExpr(g, r, false, selfName, site, ctx) as Pair;
   // `|` answers the left side when present; a kp
   // left side is always the answer. (Both sides
   // were still generated above — evaluation is
@@ -800,6 +1176,7 @@ function genExpr(
   tree: Tree,
   tail: boolean,
   selfName: string | undefined,
+  site: string | undefined,
   ctx: GenCtx,
 ): Pair | null {
   switch (tree.type) {
@@ -812,7 +1189,7 @@ function genExpr(
     case "unit":
       return { v: "0", p: "1", kp: true };
     case "bracket":
-      return genExpr(g, tree.inner, tail, selfName, ctx);
+      return genExpr(g, tree.inner, tail, selfName, site, ctx);
     case "name": {
       const bound = g.env.get(tree.text);
       if (bound) return bound;
@@ -828,9 +1205,9 @@ function genExpr(
     }
     case "infix": {
       const op = tree.op;
-      if (ARITH_OPS.has(op)) return genArith(g, op, tree.left, tree.right, selfName, ctx);
-      if (COMPARE_OPS.has(op)) return genCompare(g, op, tree.left, tree.right, selfName, ctx);
-      return genOr(g, tree.left, tree.right, selfName, ctx);
+      if (ARITH_OPS.has(op)) return genArith(g, op, tree.left, tree.right, selfName, site, ctx);
+      if (COMPARE_OPS.has(op)) return genCompare(g, op, tree.left, tree.right, selfName, site, ctx);
+      return genOr(g, tree.left, tree.right, selfName, site, ctx);
     }
     case "apply": {
       // Flatten the curried apply chain; the check
@@ -843,7 +1220,7 @@ function genExpr(
         head = head.fn;
       }
       const callee = (head as Extract<Tree, { type: "name" }>).text;
-      const argPairs = args.map((a) => genExpr(g, a, false, selfName, ctx) as Pair);
+      const argPairs = args.map((a) => genExpr(g, a, false, selfName, site, ctx) as Pair);
       const flat = argPairs.map((p) => `i64 ${p.v}, i32 ${p.p}`).join(", ");
       // The binding law: a void argument binds
       // nothing, so a call some of whose arguments
@@ -874,7 +1251,21 @@ function genExpr(
           return null;
         }
         g.emit(`${res} = call %pair ${fnSym(callee)}(${flat})`);
-        return splitPair(g, res);
+        const pair = splitPair(g, res);
+        // A call whose result the presence analysis
+        // proves present — the callee's result fact,
+        // or a counted call to a countdown — carries
+        // the constant flag, like any other kp pair.
+        // The analysis is the single source of the
+        // claim: the expression is re-read under the
+        // environment's own kp flags, which are the
+        // parameter facts the analysis derived.
+        const scope = new Map<string, boolean>();
+        for (const [name, bound] of g.env) scope.set(name, bound.kp);
+        if (exprKp(tree, scope, ctx.presence, site)) {
+          return { v: pair.v, p: "1", kp: true };
+        }
+        return pair;
       }
       if (tail) {
         throw new Error(
@@ -920,11 +1311,11 @@ function genExpr(
  *  row, as the value stage reads it. The plain rows
  *  answer as they come; a block no row answers
  *  answers `!_`. */
-function genBlock(g: FnGen, body: BlockBody, selfName: string | undefined, ctx: GenCtx): void {
+function genBlock(g: FnGen, body: BlockBody, selfName: string | undefined, site: string | undefined, ctx: GenCtx): void {
   body.rows.forEach((row, i) => {
     const last = i === body.rows.length - 1;
     if (row.type === "branch") {
-      const cond = genExpr(g, row.cond, false, selfName, ctx) as Pair;
+      const cond = genExpr(g, row.cond, false, selfName, site, ctx) as Pair;
       const cp = pres1(g, cond);
       const id = g.uniq();
       const take = `take.${id}`;
@@ -932,14 +1323,14 @@ function genBlock(g: FnGen, body: BlockBody, selfName: string | undefined, ctx: 
       const next = `next.${id}`;
       g.emit(`br i1 ${cp}, label %${take}, label %${next}`);
       g.newBlock(take);
-      const val = genExpr(g, row.value as Tree, false, selfName, ctx) as Pair;
+      const val = genExpr(g, row.value as Tree, false, selfName, site, ctx) as Pair;
       const vp = pres1(g, val);
       g.emit(`br i1 ${vp}, label %${yld}, label %${next}`);
       g.newBlock(yld);
       retPair(g, val);
       g.newBlock(next);
     } else {
-      const val = genExpr(g, row.tree, last, selfName, ctx);
+      const val = genExpr(g, row.tree, last, selfName, site, ctx);
       if (val !== null) retPair(g, val);
       if (!last) g.newBlock();
     }
@@ -947,11 +1338,11 @@ function genBlock(g: FnGen, body: BlockBody, selfName: string | undefined, ctx: 
   if (!g.terminated()) retPair(g, { v: "0", p: "0", kp: false });
 }
 
-function genBody(g: FnGen, body: Tree | BlockBody, selfName: string | undefined, ctx: GenCtx): void {
+function genBody(g: FnGen, body: Tree | BlockBody, selfName: string | undefined, site: string | undefined, ctx: GenCtx): void {
   if (body.type === "block") {
-    genBlock(g, body, selfName, ctx);
+    genBlock(g, body, selfName, site, ctx);
   } else {
-    const val = genExpr(g, body, true, selfName, ctx);
+    const val = genExpr(g, body, true, selfName, site, ctx);
     if (val !== null) retPair(g, val);
   }
 }
@@ -961,6 +1352,7 @@ function genBody(g: FnGen, body: Tree | BlockBody, selfName: string | undefined,
 export function compileProgramLlvm(
   source: string,
   header?: ReadonlyMap<string, HeaderSig>,
+  counts?: ReadonlyMap<string, number>,
 ): LlvmCompileResult {
   const { rows: readRows } = readProgram(source, header);
   // The loop -> down expansion: an ordinary loop
@@ -1046,7 +1438,7 @@ export function compileProgramLlvm(
   // runs), so the two cannot disagree about a
   // compiled program.
   {
-    const presence = analyzePresence(defs.filter((d) => d.reason === undefined));
+    const presence = analyzePresence(defs.filter((d) => d.reason === undefined), counts ?? new Map(), trees);
     for (const def of defs) {
       if (def.reason === undefined && defMayFnViolation(def, presence)) {
         def.reason = PARTIAL_REASON;
@@ -1058,7 +1450,7 @@ export function compileProgramLlvm(
   const compiledDefs = defs.filter((d) => d.reason === undefined);
   const ctx: GenCtx = {
     fnArity: new Map(compiledDefs.filter((d) => d.fn).map((d) => [d.name, d.params.length])),
-    presence: analyzePresence(compiledDefs),
+    presence: analyzePresence(compiledDefs, counts ?? new Map(), trees),
   };
   const out: string[] = [];
   out.push(`; Sign LLVM stage — generated module`);
@@ -1103,7 +1495,7 @@ export function compileProgramLlvm(
       g.emit(`store i32 1, ptr ${memoSym(d.name, "done")}`);
       emitRetPair(g, pair);
     };
-    genBody(g, d.body, undefined, ctx);
+    genBody(g, d.body, undefined, d.name, ctx);
     out.push(g.render(`%pair ${getSym(d.name)}()`));
     out.push(``);
   }
@@ -1127,7 +1519,7 @@ export function compileProgramLlvm(
         return `i64 %a${i}.v, i32 %a${i}.p`;
       })
       .join(", ");
-    genBody(g, d.body, d.name, ctx);
+    genBody(g, d.body, d.name, d.name, ctx);
     out.push(g.render(`%pair ${fnSym(d.name)}(${params})`));
     out.push(``);
   }
