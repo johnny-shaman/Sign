@@ -1633,19 +1633,82 @@ the arena is ~1 MiB), the per-reference call
 through `def:<name>` with its memo done test,
 and TCG itself — the family's 137–767 ns a turn
 against the WASM stages' ~73–97 ns a turn under
-a JIT is a cross-runtime indication only. The
-C side of this comparison could not be built:
-the sandbox has no clang, no `ld.lld`, no `llc`
-(only the `libllvm20` runtime library) and no
-RISC-V gcc, and nothing was installed from the
-network. A clang + `ld.lld` install is the
-single blocker; the C programs already exist
-(`~/workspace/probes/bench-mini/c/bench-c.c`)
-and port to a freestanding riscv64 build
-unchanged in meaning, with the same caveat as
-on the WASM side — unbarriered -O2 closed-forms
-these affine loops, so the barrier build is the
-primary C row when it comes.
+a JIT is a cross-runtime indication only.
+
+The C side of this comparison is built now.
+`clang` and `lld` were installed for it (Ubuntu
+clang 18.1.3, LLD 18.1.3 — the sandbox had had
+no RISC-V-capable C compiler on either route,
+only the `libllvm20` runtime library), and the
+same programs were written in C
+(`~/workspace/probes/bench-riscv/c/bench-c-riscv.c`)
+and built freestanding for riscv64 (`--target=
+riscv64 -O2`, a minimal startup and linker
+script mirroring this stage's ELF shape: entry
+at 0x80000000, the stack at 0x80200000, answers
+on the UART, the run ended through the test
+finisher). The driver
+(`~/workspace/probes/bench-riscv/c-bench.mjs`)
+times them under the identical method — same
+QEMU invocation, one process at a time, median
+of seven after a warm run, minus a 0-turn
+control built the same C way — and every
+program's printed lines were verified against
+the Sign side's before timing; `bench-riscv.ts`
+prints the C column from the driver's recorded
+results. The C loop is a real loop, not
+recursion, so one boot runs the full 300,000
+turns (as 30 repetitions of 10,000, printing the
+same lines the Sign side prints). Two findings
+shape the C numbers. The unbarriered -O2 build
+is constant-folded at compile time outright —
+the disassembly shows `main` storing the
+answer's digit bytes and looping only over
+printing them — so its times (~30 ms gross) are
+boot and print cost only and are not tabulated
+as loop performance. And the barrier build, the
+primary row (an empty asm barrier on the
+accumulator keeps the loop; clang
+strength-reduces each turn to a single add, the
+same reduction gcc made on the x86 side), runs
+300,000 turns inside the QEMU process's boot
+noise: gross medians ~30–38 ms against controls
+of ~31–39 ms, direct nets scattered around
+zero. Its quotable rate therefore comes from a
+scaled run — 30,000,000 turns in one boot,
+answers verified the same way, the same control
+subtracted — and is uniform across the family,
+as a single-add loop should be: **A1 0.88,
+A2 0.86, A3 0.70, A4 1.02, B 0.92, C 0.76,
+V 0.85 ns a turn** (0.21–0.31 ms per 300,000
+turns). Head to head, net per 300,000 turns:
+
+| program | Sign RISC-V | C (barrier, scaled rate) |
+|---|---|---|
+| A1 | 230.2 ms (767 ns/turn) | 0.26 ms (0.88 ns/turn) |
+| A2 | 181.3 ms (604 ns/turn) | 0.26 ms (0.86 ns/turn) |
+| A3 | 97.1 ms (324 ns/turn) | 0.21 ms (0.70 ns/turn) |
+| A4 | 178.1 ms (594 ns/turn) | 0.31 ms (1.02 ns/turn) |
+| B | 50.4 ms (168 ns/turn) | 0.28 ms (0.92 ns/turn) |
+| C | 50.7 ms (169 ns/turn) | 0.23 ms (0.76 ns/turn) |
+| V | 41.1 ms (137 ns/turn) | 0.25 ms (0.85 ns/turn) |
+
+The ~2× TCG layout band applies to this
+comparison as it does within the Sign column —
+and does not touch it: the gap is roughly
+160–870× per program, two to three orders of
+magnitude, on the same emulator. What it buys
+on the C side is the turn reduced to one add in
+a register; what the Sign side pays is the
+stage's whole per-turn machinery — a recursive
+call a turn (this stage has no tail calls), a
+per-reference call through `def:<name>` with
+its memo done test, and the (value, present)
+pair every value travels as. This stage is also
+the unoptimized one — no substitution, no
+folding — so the table reads as the distance
+the RISC-V stage has to close, measured, not
+as a property of the language.
 
 ## The type derivation, self-hosted (`selfhost/type.sn`)
 

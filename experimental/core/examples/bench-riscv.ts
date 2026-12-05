@@ -55,20 +55,39 @@
  * half the repetitions is reported as a layout
  * check, not a scaling proof.
  *
- * The C side of this comparison does not exist
- * yet: this sandbox has no clang, no ld.lld, no
- * llc (only the libllvm20 runtime library) and no
- * RISC-V gcc, and nothing was installed from the
- * network. A clang + ld.lld install is the single
- * blocker; the C programs themselves already exist
- * (~/workspace/probes/bench-mini/c/bench-c.c) and
- * port to a freestanding riscv64 build unchanged
- * in meaning.
+ * The C side of this comparison exists now: the
+ * same programs in C (~/workspace/probes/bench-riscv/c/
+ * bench-c-riscv.c), built freestanding for riscv64
+ * with clang + ld.lld (installed for this, 18.1.3)
+ * and timed by the driver in
+ * ~/workspace/probes/bench-riscv/c-bench.mjs under
+ * the identical method — same QEMU invocation, same
+ * UART answers verified line for line, median of
+ * seven, 0-turn control subtracted. This example
+ * prints the C column from that driver's recorded
+ * results (c-results.json beside it); rerun the
+ * driver to refresh them. Two properties of the C
+ * numbers, both verified in the disassembly: the
+ * unbarriered -O2 build is constant-folded at
+ * compile time outright (main stores the answer's
+ * digit bytes and loops only over printing them),
+ * so its times are boot cost only; and the barrier
+ * build's loop — strength-reduced to one add a
+ * turn — runs 300,000 turns inside the QEMU
+ * process's boot noise (direct nets scatter around
+ * zero), so its quotable rate comes from a 100x
+ * scaled run (30,000,000 turns in one boot,
+ * answers verified the same way): 0.70–1.02 ns a
+ * turn across the family, against this stage's
+ * 137–767. Even under the ~2x layout band above,
+ * that is a two-to-three-orders-of-magnitude gap:
+ * a call a turn with a (value, present) pair
+ * against a single add in a register.
  */
 
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { compileProgramRiscv } from "../src/riscv.js";
@@ -229,6 +248,36 @@ function fmt(ms: number): string {
   return `${ms.toFixed(1)} ms`;
 }
 
+/** The C column: the recorded results of the C
+ *  bench driver (~/workspace/probes/bench-riscv/
+ *  c-bench.mjs), read from beside it. Absent on a
+ *  machine that has not run the driver — the bench
+ *  then prints the Sign column only. */
+interface CResults {
+  toolchain: { clang: string; lld: string };
+  barrier: Record<string, { grossMs: number; controlMs: number; netMs: number }>;
+  barrierScaled100: Record<
+    string,
+    { netPer300kMs: number; nsPerTurn: number }
+  >;
+}
+
+function loadCResults(): CResults | undefined {
+  try {
+    const path = join(
+      homedir(),
+      "workspace/probes/bench-riscv/c-results.json",
+    );
+    return JSON.parse(readFileSync(path, "utf8")) as CResults;
+  } catch {
+    return undefined;
+  }
+}
+
+const cResults = loadCResults();
+/** The C driver's program ids, parallel to `programs`. */
+const cIds = ["a1", "a2", "a3", "a4", "b", "c", "v"];
+
 console.log(
   `RISC-V bench: ${REPS} repetitions x ${TURNS} turns = ${REPS * TURNS} turns of loop work per boot,`,
 );
@@ -236,7 +285,7 @@ console.log("wall clock of the QEMU process, median of 7, control-subtracted.\n"
 
 let a1Net: number | undefined;
 
-for (const program of programs) {
+for (const [i, program] of programs.entries()) {
   console.log(`${program.label} — per-repetition answer ${program.perRep}`);
   try {
     const built = build(program.make(TURNS, REPS));
@@ -261,6 +310,16 @@ for (const program of programs) {
     }
   } catch (e) {
     console.log(`  Sign RISC-V: EXCLUDED — ${(e as Error).message}`);
+  }
+  const cId = cIds[i] as string;
+  const direct = cResults?.barrier[cId];
+  const scaled = cResults?.barrierScaled100[cId];
+  if (direct !== undefined && scaled !== undefined) {
+    console.log(
+      `  C RISC-V (barrier, recorded): median ${fmt(direct.grossMs)}, control ${fmt(direct.controlMs)}, ` +
+        `direct net ${fmt(direct.netMs)} — below the boot-noise floor; scaled rate ` +
+        `${scaled.netPer300kMs.toFixed(2)} ms per ${REPS * TURNS} turns (${scaled.nsPerTurn.toFixed(2)} ns/turn)`,
+    );
   }
 }
 
@@ -293,6 +352,13 @@ if (a1Net !== undefined) {
   }
 }
 
-console.log(
-  "\nC RISC-V: not measured — no clang/ld.lld in this sandbox (see the header note).",
-);
+if (cResults !== undefined) {
+  console.log(
+    `\nC RISC-V: measured with ${cResults.toolchain.clang} / ${cResults.toolchain.lld}, ` +
+      "freestanding riscv64 -O2 (recorded run; see the header note).",
+  );
+} else {
+  console.log(
+    "\nC RISC-V: no recorded results found — run ~/workspace/probes/bench-riscv/c-bench.mjs to measure.",
+  );
+}
