@@ -269,6 +269,7 @@
  */
 
 import { readProgram } from "./syntax.js";
+import { expandLoopRows } from "./expand.js";
 import type { BlockBody, HeaderSig, ParamRow, PatternElem, Tree } from "./syntax.js";
 
 export interface SkippedDef {
@@ -3999,7 +4000,12 @@ function collectSynthetics(roots: readonly Tree[]): {
  *  outside the slice are listed in `skipped`, never
  *  guessed at. */
 export function compileProgram(source: string, header?: ReadonlyMap<string, HeaderSig>, options?: { imports?: ReadonlyMap<string, string> }): CompileResult {
-  const { rows } = readProgram(source, header, { ...(options?.imports !== undefined ? { imports: options.imports } : {}) });
+  const { rows: readRows } = readProgram(source, header, { ...(options?.imports !== undefined ? { imports: options.imports } : {}) });
+  // The loop -> down expansion, shared with the
+  // LLVM stage (src/expand.ts): an ordinary loop
+  // writing is compiled as the down form it
+  // expands to. The value stage never sees this.
+  const rows = expandLoopRows(readRows, header ? new Set(header.keys()) : undefined);
   // A name defined twice keeps its first definition
   // (the value stage resolves the same way); a second
   // one would set the fixed point oscillating.

@@ -126,6 +126,7 @@
  */
 
 import { readProgram } from "./syntax.js";
+import { expandLoopRows } from "./expand.js";
 import type { BlockBody, HeaderSig, Tree } from "./syntax.js";
 
 export interface LlvmSkippedDef {
@@ -961,7 +962,12 @@ export function compileProgramLlvm(
   source: string,
   header?: ReadonlyMap<string, HeaderSig>,
 ): LlvmCompileResult {
-  const { rows } = readProgram(source, header);
+  const { rows: readRows } = readProgram(source, header);
+  // The loop -> down expansion: an ordinary loop
+  // writing is compiled as the down form it
+  // expands to (src/expand.ts). The value stage
+  // never sees this; it reads the loop as written.
+  const rows = expandLoopRows(readRows, header ? new Set(header.keys()) : undefined);
   const defs: Def[] = [];
   const byName = new Map<string, Def>();
   for (const r of rows) {
