@@ -1352,21 +1352,24 @@ saturating truncation back, so the compiler's own
 Int arithmetic reproduces the runtime's answers
 exactly (words included — the mini stage's word
 arithmetic is its number treatment, no wrap). The
-fold never produces `!_`: a subtree the value stage
-would answer `!_` for is left as a tree — a zero
-divisor for `/` or `%`, a one-char-side `+` or `-`
-whose result leaves the valid char-code range, an
-arithmetic result that could leave the value
-stage's Int range (the fold bounds its operands:
-below 2^62 in absolute value, 2^31 for a product),
-and a comparison whose answer is `!_` (a present
-comparison folds to its left value). A word leaf
-folds only while its high half is below 2^21, where
-the word is a positive number below 2^53, exact in
-f64 and read the same signed as unsigned; larger
-words (every negative word among them) keep their
-tree and the runtime assembles the i64 word
-exactly. Out of scope: addresses and any `#` / `@`
+fold's refusals split in two: refusals for
+*uncertainty* — an arithmetic result that could
+leave the value stage's Int range (the fold bounds
+its operands: below 2^62 in absolute value, 2^31
+for a product) — keep their trees, while a subtree
+the value stage would certainly answer `!_` for
+now folds to the backend void constant described
+below — a zero divisor for `/` or `%`, a
+one-char-side `+` or `-` whose result leaves the
+valid char-code range, and a comparison both of
+whose operands are present and whose answer is
+`!_` (a present comparison with an answer folds to
+its left value). A word leaf folds only while its
+high half is below 2^21, where the word is a
+positive number below 2^53, exact in f64 and read
+the same signed as unsigned; larger words (every
+negative word among them) keep their tree and the
+runtime assembles the i64 word exactly. Out of scope: addresses and any `#` / `@`
 involvement, strings, sequences and structures
 (their identity is observable), ranges (a range's
 children fold; the range itself never does), gets,
@@ -1391,6 +1394,104 @@ sequence literals whose items are leaves, not
 operator trees — so on the bundle the fold is a
 no-op, and the stage-1 growth over the previous
 piece is the fold machinery's own code.
+
+The fold now folds to void as well. The ruling
+behind it: the front of the language — the surface
+syntax and the tree language — treats an explicit
+void as bad code, so the tree language has no void
+leaf and the parser never produces one; but the
+backend works in (value, present) pairs everywhere,
+so a void constant (present = 0) is a legitimate
+backend representation. The fold — which runs
+inside the generator, after parsing — therefore
+marks a certainly-void subtree with a backend-only
+tree tag, 22, as the two-slot record `[22, 0]`. Two
+slots because a one-item construct collapses into
+its item in the compiled stage's construct building
+(the same family as the bare-`[0]` lesson). Only
+the fold produces the marker; `front.sn` and
+`type.sn` never see it. Generation funnels through
+`genExpr2`, which has an explicit row for tag 22
+emitting the constant pair (value arbitrary,
+present 0) — the same pair its default row already
+emitted for void answers — and every position a
+folded tree can reach (body root, branch-row values
+and conditions, call arguments, construct items,
+get targets and keys, operands) reaches generation
+through that funnel or through presence checks over
+its pairs, so a marker behaves exactly like a
+runtime-computed void: a call argument stores
+present 0 and the call answers `!_`, a branch
+condition with present 0 never takes its row, a
+construct item drops the way any void item drops,
+and a definition body that folds entirely to the
+marker answers `!_` through the memo wrapper and
+the function-body path alike. Where consumers
+classify trees, the marker classifies as a leaf:
+the locals-sizing walk treats it as a leaf (its
+default), and the never-void analysis — which reads
+the raw, unfolded definitions — never meets it, so
+a marker in tail position is generated as an
+ordinary (non-tail) pair, never a `return_call`.
+The fold's own walkers treat the marker as a folded
+leaf whose answer is void. Propagation adds no new
+void determinations — it is exactly the set the
+fold already identified as void in order to refuse:
+arithmetic parents absorb a void child, comparisons
+absorb a void child except `!=` / `!==`, which
+follow the surviving-side law (a void side against
+a present constant folds to that constant; both
+void folds to void; when the surviving side is not
+itself a folded constant the node stands, and the
+runtime's comparison closing applies the same law
+over the pairs). A bracket around a scalar subtree
+is generation-transparent, so the fold passes a
+bracketed child's folded value through — `10 /
+(5 - 5)` now folds fully — while the rebuilt tree
+keeps the bracket. The `&` / `|` combinators
+themselves still stand; their operands may fold to
+the marker. This supersedes the previous piece's
+pins that certainly-void cases stay byte-identical
+to the unfolded compile (for example out-of-range
+char arithmetic, which the value stage answers
+`!_` for): those tests now state answer-equality
+across fold-on, fold-off (`bytesNF`) and the
+expectations, plus a byte difference where a void
+fold happens. Measured: each single-definition
+void program (`1 / 0`, `3 < 2`, `10 / (5 - 5)`,
+`(1 / 0) + 3`, the `!=` forms) compiles to the same
+794-byte marker module, against 843–933 bytes
+unfolded; the bundle's own stage 1 is again
+identical with the fold on and off — 903,863 bytes
+either way, the growth over 896,608 being the
+void-fold machinery's own code — and the bundle is
+now 747 definitions (743 before; the piece adds
+`foldCmpLVoid`, `foldCmpRVoid`, `foldCmpSurv` and
+`foldBracketGo` to `codegen.sn`).
+
+One caution this piece surfaced, recorded here
+because it is not the fold's doing: the stage-1
+front end (`front.sn`'s expansion machinery) has a
+pre-existing, cumulative fragility that the bundle
+sits just below. A compiler built entirely from the
+previous piece's sources also collapses (stage 1
+answers 0–2 definitions instead of the full bundle)
+when fed certain slightly-larger bundle texts, and
+the trigger is hypersensitive — comment text alone
+in `codegen.sn`, in either direction by a few
+characters, flips a build between healthy and
+collapsed, and no single addition is toxic in
+isolation. The exact counter was not identified.
+Two consequences for this piece: `codegen.sn`'s
+fold comments still carry the previous piece's
+"never fold to void" wording in three places, and
+the long `genCmp` comment was dropped, because any
+comment edit near the current text size re-trips
+the collapse; the wording in this README entry is
+the current documentation, and the stale comments
+are a known debt. The fragility itself — stage 1
+processing of a ~46K-token bundle — is a separate
+issue from the fold, and worth its own piece.
 
 ## The type derivation, self-hosted (`selfhost/type.sn`)
 

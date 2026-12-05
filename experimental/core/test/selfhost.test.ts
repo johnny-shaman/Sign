@@ -470,26 +470,47 @@ test("self-hosting constant folding: a closed arithmetic subtree folds before ge
   assert.deepEqual(answersOf(unfolded), expected);
 });
 
-test("self-hosting constant folding: char arithmetic folds; a char result outside the code range does not", () => {
+test("self-hosting constant folding: char arithmetic folds; a char result outside the code range folds to the void constant", () => {
   // 0u61 + 1 is the char \b on every stage: the fold
   // computes it in the compiler and the def answers the
   // folded leaf's value. A sum whose one-char-side result
-  // would leave the valid code range is never folded —
-  // the emitted bytes are the unfolded compile's, byte
-  // for byte, and the runtime computes the plain number.
+  // would leave the valid code range is a certainly-void
+  // subtree (the value stage answers !_ for it), so it
+  // now folds to the backend void constant: the folded
+  // compile answers !_ and is smaller than the unfolded
+  // one. The unfolded mini runtime keeps computing the
+  // plain number — a pre-existing divergence of the mini
+  // stage from the value stage; the fold takes the value
+  // stage's side. (This supersedes the earlier pin, under
+  // which the out-of-range case stayed byte-identical to
+  // the unfolded compile.)
   const folded = runSignCompiler("a : 0u61 + 1\n");
   assert.ok(folded.length < runSignCompiler("a : 0u61 + 1\n", undefined, undefined, "bytesNF").length);
   assert.deepEqual(answersOf(folded), { a: [98n, 1] });
   const program = "a : 0u110000 + 1\nb : 0u61 + 2000000\n";
-  assert.deepEqual(runSignCompiler(program), runSignCompiler(program, undefined, undefined, "bytesNF"));
-  assert.deepEqual(answersOf(runSignCompiler(program)), { a: [1114113n, 1], b: [2000097n, 1] });
+  const foldedBytes = runSignCompiler(program);
+  assert.ok(foldedBytes.length < runSignCompiler(program, undefined, undefined, "bytesNF").length);
+  const ex = answersOf(foldedBytes);
+  assert.equal(ex["a"]?.[1], 0);
+  assert.equal(ex["b"]?.[1], 0);
+  assert.deepEqual(answersOf(runSignCompiler(program, undefined, undefined, "bytesNF")), {
+    a: [1114113n, 1],
+    b: [2000097n, 1],
+  });
 });
 
-test("self-hosting constant folding: a present comparison folds to its left value; a void one is left as a tree", () => {
-  // A comparison folds only when its answer is present
-  // (the left value survives); when the comparison would
-  // answer !_ there is no void leaf to fold to, so the
-  // tree stands and the runtime presence is untouched.
+test("self-hosting constant folding: a present comparison folds to its left value; a void one folds to the void constant", () => {
+  // A comparison folds to its left value when its answer
+  // is present; when both sides are present constants
+  // and the answer is !_ the subtree is certainly void
+  // and folds to the backend void constant [22] — the
+  // emitted pair is (0, present 0), so the runtime
+  // presence is exactly the unfolded compile's. A lone
+  // false comparison therefore shrinks too (it used to
+  // compile byte-identically to the unfolded compile).
+  const lone = runSignCompiler("b : 3 > 4\n");
+  assert.ok(lone.length < runSignCompiler("b : 3 > 4\n", undefined, undefined, "bytesNF").length);
+  assert.equal(answersOf(lone)["b"]?.[1], 0);
   const program = "a : 3 < 4\nb : 3 > 4\nc : (3 < 4) + 1\nd : 5 != 6\ne : 5 != 5\n";
   const emitted = runSignCompiler(program);
   assert.ok(emitted.length < runSignCompiler(program, undefined, undefined, "bytesNF").length);
@@ -503,12 +524,19 @@ test("self-hosting constant folding: a present comparison folds to its left valu
   }
 });
 
-test("self-hosting constant folding: division by zero in a closed subtree is not folded (the def still answers !_ at runtime)", () => {
-  // Never fold to void: a closed subtree whose value is
-  // !_ (a zero divisor, here or one fold below it) keeps
-  // its tree, compiles without error, and answers !_ at
-  // runtime exactly as the unfolded compile does.
+test("self-hosting constant folding: division by zero in a closed subtree folds to the void constant (the def still answers !_ at runtime)", () => {
+  // A closed subtree whose value is certainly !_ (a zero
+  // divisor, here or one fold below it) folds all the
+  // way to the backend void constant — 10 / (5 - 5)
+  // folds fully now, where the earlier fold stopped at
+  // the (5 - 5) child — compiles without error, and
+  // answers !_ at runtime exactly as the unfolded
+  // compile does. The whole program is smaller than the
+  // unfolded compile.
   const program = "a : 1 / 0\nb : 5 % 0\nc : (1 / 0) + 3\nd : 10 / (5 - 5)\ne : 7\n";
+  assert.ok(
+    runSignCompiler(program).length < runSignCompiler(program, undefined, undefined, "bytesNF").length,
+  );
   for (const bytes of [runSignCompiler(program), runSignCompiler(program, undefined, undefined, "bytesNF")]) {
     const ex = answersOf(bytes);
     assert.equal(ex["a"]?.[1], 0);
@@ -541,6 +569,12 @@ test("self-hosting constant folding: the differential corpus — folding never c
   // a word at the top of the i64 range does not (its
   // subtree is absent from the fold — the answers still
   // agree, computed by the runtime's own word assembly).
+  // The void-heavy entries pin the backend void
+  // constant: a void pair's value half is arbitrary by
+  // convention (the marker emits 0; the runtime leaves
+  // a stale operand value), so void answers are
+  // compared on the present half — the normalization
+  // below zeroes the value half wherever present is 0.
   const corpus: { program: string; st?: boolean; expected: Record<string, [bigint, number]> }[] = [
     { program: "a : 0r10 + 0r1\nb : 0b101 * 0r2\nc : 0rFF - 0r1\n", expected: { a: [17n, 1], b: [10n, 1], c: [254n, 1] } },
     { program: "a : 0rFFFFFFFFFFFFFFFF + 0r1\n", expected: { a: [0n, 1] } },
@@ -550,14 +584,31 @@ test("self-hosting constant folding: the differential corpus — folding never c
     { program: "a : (3 < 2) != 7\nb : 1 != 2 != 1\n", expected: { a: [7n, 1], b: [1n, 1] } },
     { program: "a : 0u61 - 0u62\nb : 0u61 + 0u62\n", expected: { a: [-1n, 1], b: [195n, 1] } },
     { program: "a : 2\nb : a * 3\nr : b + (4 - 1)\n", st: true, expected: { a: [2n, 1], b: [6n, 1], r: [9n, 1] } },
+    { program: "a : 10 / (5 - 5)\nb : (1 / 0) + 3\nc : 7\n", expected: { a: [0n, 0], b: [0n, 0], c: [7n, 1] } },
+    {
+      program: "a : 3 > 4\nb : (3 < 2) != 5\nc : 5 != (3 < 2)\nd : (3 < 2) != (5 < 4)\n",
+      expected: { a: [0n, 0], b: [5n, 1], c: [5n, 1], d: [0n, 0] },
+    },
+    { program: "f : x ? x + 1\nr : f (1 / 0)\ns : f 2\n", expected: { r: [0n, 0], s: [3n, 1] } },
+    { program: "s : [10, (1 / 0), 30]\nt : s ' 1\n", expected: { t: [30n, 1] } },
+    { program: "a : (1 / 0) & 5\nb : (1 / 0) | 5\n", expected: { a: [0n, 0], b: [5n, 1] } },
+    {
+      program: "f : x ?\n\t(3 < 2) : 1\n\tx = 0 : (1 / 0)\n\t9\na : f 0\nb : f 1\n",
+      expected: { a: [9n, 1], b: [9n, 1] },
+    },
   ];
+  const norm = (m: Record<string, [bigint, number]>): Record<string, [bigint, number]> => {
+    const out: Record<string, [bigint, number]> = {};
+    for (const [k, [v, p]] of Object.entries(m)) out[k] = p === 0 ? [0n, 0] : [v, p];
+    return out;
+  };
   for (const { program, st, expected } of corpus) {
     const stText = st ? deriveTypes(program).text : undefined;
     const folded = answersOf(runSignCompiler(program, undefined, stText));
     const unfolded = answersOf(runSignCompiler(program, undefined, stText, "bytesNF"));
-    assert.deepEqual(folded, unfolded, program);
+    assert.deepEqual(norm(folded), norm(unfolded), program);
     for (const [name, pair] of Object.entries(expected)) {
-      assert.deepEqual(folded[name], pair, `${program} :: ${name}`);
+      assert.deepEqual(norm(folded)[name], pair, `${program} :: ${name}`);
     }
   }
   // The substitution interplay entry also shrinks under
@@ -569,6 +620,26 @@ test("self-hosting constant folding: the differential corpus — folding never c
     runSignCompiler(program, undefined, stText).length <
       runSignCompiler(program, undefined, stText, "bytesNF").length,
   );
+});
+
+test("self-hosting constant folding: a body folding entirely to the void constant answers !_ through the memo wrapper and as a function body", () => {
+  // The marker at the body root: a value def whose body
+  // folds entirely to [22] goes through the normal
+  // memoized wrapper (its cell stores present 0), a def
+  // naming it answers !_ too, and a function whose body
+  // is the marker answers !_ when called — each exactly
+  // as the unfolded compile does, and the folded module
+  // is smaller.
+  const program = "a : 1 / 0\nb : a\nf : x ? (10 / (5 - 5))\nr : f 3\n";
+  const folded = runSignCompiler(program);
+  const unfolded = runSignCompiler(program, undefined, undefined, "bytesNF");
+  assert.ok(folded.length < unfolded.length);
+  for (const bytes of [folded, unfolded]) {
+    const ex = answersOf(bytes);
+    assert.equal(ex["a"]?.[1], 0);
+    assert.equal(ex["b"]?.[1], 0);
+    assert.equal(ex["r"]?.[1], 0);
+  }
 });
 
 test("self-hosting: a plain failure body keeps its def and every following def (the failure tree is [0, 0])", () => {

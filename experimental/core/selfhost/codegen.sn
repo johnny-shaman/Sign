@@ -310,6 +310,7 @@ genExpr2 : [~sig] [~inputs] nd [~nmap] sb depth bd [~tree] ?
 	(tree ' 0) = 1 : catL [(ic (tree ' 1)), [65, 1]]
 	(tree ' 0) = 21 : catL [(ic (tree ' 1)), [65, 1]]
 	(tree ' 0) = 20 : catL [(ic (tree ' 1)), (ic (tree ' 2)), (ic 32), [134, 132], [65, 1]]
+	(tree ' 0) = 22 : [66, 0, 65, 0]
 	(tree ' 0) = 2 : genName2 sig inputs nd nmap sb tree
 	(tree ' 0) = 3 : genArith sig inputs nd nmap sb depth bd tree
 	(tree ' 0) = 4 : genCall2 sig inputs nd nmap sb depth bd tree
@@ -362,7 +363,6 @@ genDivCombine : sb depth ?
 genModCombine : sb depth ?
 	catL [(lg (apL sb depth)), (lg (bpL sb depth)), (byte 113), (ls (apL sb depth)), (lg (apL sb depth)), [4, 64], (lg (bvL sb depth)), (byte 80), [4, 64], [65, 0], (ls (apL sb depth)), (byte 5), (lg (avL sb depth)), (byte 185), (lg (avL sb depth)), (byte 185), (lg (bvL sb depth)), (byte 185), (byte 163), (byte 157), (lg (bvL sb depth)), (byte 185), (byte 162), (byte 161), [252, 6], (ls (avL sb depth)), (byte 11), (byte 11), (ldA sb depth)]
 
-`比較の締め: 肯定側は両辺が揃った時だけ符号の比べが効き、値は左。否定側 (!= と !==) は残り側の法則で締める: present = (ap ^ bp) | ((ap & bp) & (av != bv))。片方だけあればその側が残り、両方あれば左が (違えば) 残る。値は左があれば左、無ければ右: ap を auxp に退避してから present を書き換え、退避した ap が 0 の時だけ右の値を移す`
 genCmp : [~sig] [~inputs] nd [~nmap] sb depth bd [tag opc [~lt] [~rt] ~tl] ?
 	((opc = 3361) | (opc = 336161)) : catL [(genExpr2 sig inputs nd nmap sb (depth + 1) bd lt), (stA sb depth), (genExpr2 sig inputs nd nmap sb (depth + 1) bd rt), (stB sb depth), (lg (apL sb depth)), (ls (auxpL sb depth)), (lg (apL sb depth)), (lg (bpL sb depth)), (byte 115), (lg (apL sb depth)), (lg (bpL sb depth)), (byte 113), (lg (avL sb depth)), (lg (bvL sb depth)), (byte 82), (byte 113), (byte 114), (ls (apL sb depth)), (lg (auxpL sb depth)), (byte 69), [4, 64], (lg (bvL sb depth)), (ls (avL sb depth)), (byte 11), (ldA sb depth)]
 	catL [(genExpr2 sig inputs nd nmap sb (depth + 1) bd lt), (stA sb depth), (genExpr2 sig inputs nd nmap sb (depth + 1) bd rt), (stB sb depth), (lg (apL sb depth)), (lg (bpL sb depth)), (byte 113), (lg (avL sb depth)), (lg (bvL sb depth)), (byte (cmpByte opc)), (byte 113), (ls (apL sb depth)), (ldA sb depth)]
@@ -1082,6 +1082,7 @@ foldGo : [~tree] ?
 	(tree ' 0) = 1 : [tree, (tree ' 1), 0, 1]
 	(tree ' 0) = 21 : [tree, (tree ' 1), 1, 1]
 	(tree ' 0) = 20 : foldLeafU tree
+	(tree ' 0) = 22 : [tree, 0, 0, 2]
 	(tree ' 0) = 3 : foldArith tree
 	(tree ' 0) = 7 : foldCmp tree
 	(tree ' 0) = 19 : foldBinN tree
@@ -1109,6 +1110,7 @@ foldArithL : op [[~lnt] lv lk lok ~ltl] [~r] ?
 	foldArithR op lnt lv lk lok (foldGo r)
 
 foldArithR : op [~lnt] lv lk lok [[~rnt] rv rk rok ~rtl] ?
+	((lok = 2) | (rok = 2)) : [[22, 0], 0, 0, 2]
 	((lok = 1) & (rok = 1)) : foldArithCalc op lv lk rv rk lnt rnt
 	[[3, op, lnt, rnt], 0, 0, 0]
 
@@ -1117,6 +1119,7 @@ foldArithCalc : op lv lk rv rk [~lnt] [~rnt] ?
 
 foldArithDone : [n kind ok ~tl] op [~lnt] [~rnt] ?
 	ok = 1 : [[1, n], n, kind, 1]
+	ok = 2 : [[22, 0], 0, 0, 2]
 	[[3, op, lnt, rnt], 0, 0, 0]
 
 `算術の値: 戻りは [値, 結果の種, 畳めたか]。畳めない理由は全部ここで落ちる`
@@ -1143,7 +1146,7 @@ foldSum : n lv lk rv rk ?
 
 foldSumChar : n ?
 	(foldCharOk n) = 1 : [n, 1, 1]
-	[0, 0, 0]
+	[0, 0, 2]
 
 foldKindOf : lk rk ?
 	lk = 2 : 2
@@ -1180,13 +1183,13 @@ foldSmall : v ?
 
 `除算と剰余: 割る数が 0 なら値の段でもこの段でも !_ なので畳まない (木のまま残せば実行時に present=0 になる)。商と剰余はコンパイラ自身の / と % で計算する (どちらの段でも f64 経由で 0 方向へ切り捨て、剰余の符号は被除数に従う、という同じ形)`
 foldDiv : lv lk rv rk ?
-	(rv = 0) : [0, 0, 0]
+	(rv = 0) : [0, 0, 2]
 	((foldBound lv) = 0) : [0, 0, 0]
 	((foldBound rv) = 0) : [0, 0, 0]
 	[(lv / rv), (foldKindOf lk rk), 1]
 
 foldMod : lv lk rv rk ?
-	(rv = 0) : [0, 0, 0]
+	(rv = 0) : [0, 0, 2]
 	((foldBound lv) = 0) : [0, 0, 0]
 	((foldBound rv) = 0) : [0, 0, 0]
 	[(lv % rv), (foldKindOf lk rk), 1]
@@ -1200,11 +1203,30 @@ foldCmpL : code [[~lnt] lv lk lok ~ltl] [~r] ?
 
 foldCmpR : code [~lnt] lv lk lok [[~rnt] rv rk rok ~rtl] ?
 	((lok = 1) & (rok = 1)) : foldCmpCalc code lv lk rv lnt rnt
+	((lok = 2) & (rok = 2)) : [[22, 0], 0, 0, 2]
+	(lok = 2) : foldCmpLVoid code lnt rnt rv rk rok
+	(rok = 2) : foldCmpRVoid code lnt lv lk lok rnt
 	[[7, code, lnt, rnt], 0, 0, 0]
 
 foldCmpCalc : code lv lk rv [~lnt] [~rnt] ?
 	(foldCmpOk code lv rv) = 1 : [[1, lv], lv, lk, 1]
+	[[22, 0], 0, 0, 2]
+
+
+foldCmpLVoid : code [~lnt] [~rnt] rv rk rok ?
+	rok = 1 : foldCmpSurv code rnt rv rk
 	[[7, code, lnt, rnt], 0, 0, 0]
+
+
+foldCmpRVoid : code [~lnt] lv lk lok [~rnt] ?
+	lok = 1 : foldCmpSurv code lnt lv lk
+	[[7, code, lnt, rnt], 0, 0, 0]
+
+
+foldCmpSurv : code [~nt] v k ?
+	code = 3361 : [nt, v, k, 1]
+	code = 336161 : [nt, v, k, 1]
+	[[22, 0], 0, 0, 2]
 
 `比較の答えが在るか (在れば 1): = と == は i64 の一致、!= と !== は両辺が在るので「違えば左が残る」、順序は符号付きの比べ (genCmp と cmpByte と同じ)`
 foldCmpOk : code lv rv ?
@@ -1259,7 +1281,11 @@ foldSliceB : [tag [~tt] [~lo] [~hi] ~tl] ?
 	[[tag, (foldTree tt), (foldTree lo), (foldTree hi)], 0, 0, 0]
 
 foldBracket : [tag [~inner] ~tl] ?
-	[[tag, (foldTree inner)], 0, 0, 0]
+	foldBracketGo tag (foldGo inner)
+
+
+foldBracketGo : tag [[~nt] v k ok ~tl] ?
+	[[tag, nt], 0, 0, 0]
 
 foldItems : [tag [~items] ~tl] ?
 	[[tag, (foldList items)], 0, 0, 0]
