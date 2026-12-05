@@ -60,7 +60,7 @@
  * shape remains.
  */
 
-import { classifyPlace, printBody, printParamRow, readProgram, RANGE_FAMILY, type BlockBody, type HeaderSig, type ParamRow, type PatternElem, type Tree } from "./syntax.js";
+import { classifyPlace, printBody, printParamRow, readProgram, RANGE_FAMILY, type BlockBody, type HeaderSig, type ParamRow, type PatternElem, type ReadRow, type Tree } from "./syntax.js";
 
 /** A form this piece of the value stage does not hold yet (V12). */
 export class SignNotYetError extends Error {
@@ -2735,6 +2735,14 @@ class Evaluator {
   /** Run one file: rows in order, definitions once (V9). */
   run(source: string, header?: ReadonlyMap<string, HeaderSig>, imports?: ReadonlyMap<string, string>): EvaluateResult {
     const { rows } = readProgram(source, header, { ...(imports !== undefined ? { imports } : {}) });
+    return this.runRows(rows);
+  }
+
+  /** Run rows the reader already read — the same
+   *  evaluation `run` performs after its read, for a
+   *  caller holding transformed rows (the type stage
+   *  measuring a loop writing's surrogate rows). */
+  runRows(rows: readonly ReadRow[]): EvaluateResult {
     for (const row of rows) {
       if (row.type === "define") {
         // The first definition of a name wins, on every
@@ -2796,4 +2804,13 @@ class Evaluator {
  */
 export function evaluateProgram(source: string, options?: { nestLimit?: number; workLimit?: number; header?: ReadonlyMap<string, HeaderSig>; imports?: ReadonlyMap<string, string> }): EvaluateResult {
   return new Evaluator(options?.nestLimit ?? 10000, options?.workLimit ?? 20000000).run(source, options?.header, options?.imports);
+}
+
+/**
+ * Evaluate rows the reader already read, under the same
+ * limits as evaluateProgram. The rows carry the header's
+ * reading already, so no header is taken here.
+ */
+export function evaluateRows(rows: readonly ReadRow[], options?: { nestLimit?: number; workLimit?: number }): EvaluateResult {
+  return new Evaluator(options?.nestLimit ?? 10000, options?.workLimit ?? 20000000).runRows(rows);
 }

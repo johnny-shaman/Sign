@@ -702,6 +702,40 @@ expanded size, through other definitions' bodies,
 is the consumer's own computation from these.
 See `examples/demo-types-size.ts`.
 
+After the sizes, a last section records the
+repetition counts that are statically determined
+(the designer's ruling, 2026-12-06: a loop count
+is a static fact of the same kind as a size, so
+the type file can hold it instead of the count
+being materialized as a sequence). Two shapes
+are covered: a loop writing whose count resolves
+to a literal — recorded against each fold
+definition, the writing that runs the loop — and
+a countdown recursion (a function whose first
+mouth is tested against 0 and decremented by 1
+at the self-call) applied with a literal, or
+name-chain-to-literal, first argument — recorded
+against the calling definition. A count that is
+not statically determined (a parameter, a
+computed expression, an input) records nothing:
+the line's absence means the count is open —
+the stream/iterator region, where repetition is
+driven by a map over an open range — not that
+the count is zero, and not an error.
+
+The counts are also how a statically-counted
+loop writing is measured: evaluating the writing
+itself materializes the count sequence (at
+30,000,000 turns that alone exhausts the
+sandbox's memory), so derivation runs the
+expanded rows — the loop in its down form, which
+measures in constant space — and reconstructs
+the loop definitions' own sequence births from
+a small-count surrogate's element births and the
+recorded count. The resulting `.st` is byte-for-
+byte the materializing derivation's, apart from
+the counts section itself.
+
 The left of an arrow is measured by the same
 shown code, because a function's left type is the
 type of the value passed to it: the arguments of

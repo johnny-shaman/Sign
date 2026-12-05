@@ -188,21 +188,24 @@ interface LoopPlan {
   readonly count: Tree;
   readonly init: Tree;
   readonly step: Tree;
+  /** The definition whose tree holds the count
+   *  get, and the count argument's tree as written
+   *  in it (the whole tree, for a count definition)
+   *  — the site a surrogate rewrite replaces. */
+  readonly countHolder: DefineRow;
+  readonly countArg: Tree;
+  /** The factored helpers' names, when the
+   *  writing factors them out. */
+  readonly stepsName?: string;
+  readonly cntName?: string;
 }
 
-/**
- * Rewrite every loop idiom in the rows into a
- * generated down definition plus its calls.
- * `reserved` names (a header's keys, when the
- * caller has one) are avoided for the generated
- * names alongside every name the program defines
- * or mentions. Returns the input unchanged when
- * no idiom matches.
- */
-export function expandLoopRows(
-  rows: readonly ReadRow[],
-  reserved?: ReadonlySet<string>,
-): readonly ReadRow[] {
+/** Match every loop idiom in the rows: the plans
+ *  the expansion rewrites from, and the analysis
+ *  the type stage reads the constellations from.
+ *  A plan is claimed only when its helpers are
+ *  claimed by no other plan. */
+function matchLoopPlans(rows: readonly ReadRow[]): LoopPlan[] {
   const defineRows = rows.filter((r): r is DefineRow => r.type === "define");
   const firstDef = new Map<string, DefineRow>();
   const defCount = new Map<string, number>();
@@ -268,14 +271,22 @@ export function expandLoopRows(
     if (mapName === undefined || countArg === undefined) return undefined;
 
     // The count — written inline as the get, or
-    // factored through a count definition.
+    // factored through a count definition. The
+    // site is where the get stands as written:
+    // in this definition's tree (or the steps
+    // definition's), or the count definition's
+    // own tree.
     let count: Tree | undefined;
     let cntRow: DefineRow | undefined;
+    let countHolder: DefineRow = stepsRow ?? accRow;
+    let countSite: Tree = countArg;
     count = matchCount(countArg) ?? (countArg.type === "bracket" ? matchCount(countArg.inner) : undefined);
     if (count === undefined && countArg.type === "name") {
       cntRow = definedOnce(countArg.text);
       if (cntRow === undefined || cntRow.exportLevel !== undefined) return undefined;
       count = matchCount(cntRow.tree);
+      countHolder = cntRow;
+      countSite = cntRow.tree;
     }
     if (count === undefined) return undefined;
 
@@ -309,7 +320,17 @@ export function expandLoopRows(
       collectNames(moved, names);
       for (const n of names) if (helperNames.has(n)) return undefined;
     }
-    return { helpers, folds, count, init, step };
+    return {
+      helpers,
+      folds,
+      count,
+      init,
+      step,
+      countHolder,
+      countArg: countSite,
+      ...(stepsRow !== undefined ? { stepsName: stepsRow.name } : {}),
+      ...(cntRow !== undefined ? { cntName: cntRow.name } : {}),
+    };
   };
 
   const plans: LoopPlan[] = [];
@@ -321,6 +342,23 @@ export function expandLoopRows(
     for (const h of plan.helpers) claimed.add(h);
     plans.push(plan);
   }
+  return plans;
+}
+
+/**
+ * Rewrite every loop idiom in the rows into a
+ * generated down definition plus its calls.
+ * `reserved` names (a header's keys, when the
+ * caller has one) are avoided for the generated
+ * names alongside every name the program defines
+ * or mentions. Returns the input unchanged when
+ * no idiom matches.
+ */
+export function expandLoopRows(
+  rows: readonly ReadRow[],
+  reserved?: ReadonlySet<string>,
+): readonly ReadRow[] {
+  const plans = matchLoopPlans(rows);
   if (plans.length === 0) return rows;
 
   // Fresh names for the generated definitions and
@@ -328,6 +366,16 @@ export function expandLoopRows(
   // defines or mentions and the caller's reserved
   // set, so nothing the generated body says can be
   // shadowed or captured.
+  const firstDef = new Map<string, DefineRow>();
+  for (const r of rows) {
+    if (r.type === "define" && !firstDef.has(r.name)) firstDef.set(r.name, r);
+  }
+  const refsOf = new Map<ReadRow, Set<string>>();
+  for (const r of rows) {
+    const names = new Set<string>();
+    collectNames(r.tree, names);
+    refsOf.set(r, names);
+  }
   const used = new Set<string>([...firstDef.keys(), ...(reserved ?? [])]);
   for (const s of refsOf.values()) for (const n of s) used.add(n);
   const fresh = (base: string): string => {
@@ -411,6 +459,143 @@ export function expandLoopRows(
     out.push(replace.get(r as DefineRow) ?? r);
   }
   return out;
+}
+
+/** One loop constellation, as the type stage
+ *  reads it: the definitions the idiom is made of
+ *  and the trees that move. The accumulator and
+ *  the map are always present; the steps and
+ *  count definitions only in the factored writing. */
+export interface LoopConstellation {
+  readonly accName: string;
+  readonly mapName: string;
+  readonly stepsName?: string;
+  readonly cntName?: string;
+  /** The definitions that fold the accumulator —
+   *  the writings that run the loop. */
+  readonly foldNames: readonly string[];
+  readonly count: Tree;
+  readonly init: Tree;
+  readonly step: Tree;
+}
+
+/** The loop constellations in the rows — the same
+ *  match the expansion rewrites from, stated as
+ *  names and trees for a consumer that measures
+ *  rather than compiles. */
+export function loopConstellations(rows: readonly ReadRow[]): readonly LoopConstellation[] {
+  return matchLoopPlans(rows).map((plan) => ({
+    accName: (plan.helpers[0] as DefineRow).name,
+    mapName: (plan.helpers[1] as DefineRow).name,
+    ...(plan.stepsName !== undefined ? { stepsName: plan.stepsName } : {}),
+    ...(plan.cntName !== undefined ? { cntName: plan.cntName } : {}),
+    foldNames: plan.folds.map((f) => f.name),
+    count: plan.count,
+    init: plan.init,
+    step: plan.step,
+  }));
+}
+
+/** The statically-determined value of a count
+ *  tree, when it is one: a decimal integer literal,
+ *  or a name chain resolving through definitions
+ *  (`resolveName` gives a name's definition tree,
+ *  first definition wins) to one. Anything else —
+ *  a parameter, a computed expression, an input, a
+ *  cycle — is not statically determined, and the
+ *  answer is undefined: the count stays open. */
+export function staticCountOf(
+  tree: Tree,
+  resolveName: (name: string) => Tree | undefined,
+): bigint | undefined {
+  const seen = new Set<string>();
+  let t: Tree = tree;
+  for (;;) {
+    if (t.type === "bracket") {
+      t = t.inner;
+      continue;
+    }
+    if (t.type === "literal") return intLiteral(t);
+    if (t.type === "name") {
+      if (seen.has(t.text)) return undefined;
+      seen.add(t.text);
+      const next = resolveName(t.text);
+      if (next === undefined) return undefined;
+      t = next;
+      continue;
+    }
+    return undefined;
+  }
+}
+
+/** A tree with every subtree structurally equal
+ *  to `target` replaced — the generic rebuild the
+ *  surrogate rewrite walks a definition with. */
+function replaceSubtree(tree: Tree, target: Tree, replacement: Tree): Tree {
+  if (treeEqual(tree, target)) return replacement;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(tree)) {
+    if (Array.isArray(v)) {
+      out[k] = v.map((item) =>
+        typeof item === "object" && item !== null
+          ? replaceSubtree(item as Tree, target, replacement)
+          : item,
+      );
+    } else if (typeof v === "object" && v !== null) {
+      out[k] = replaceSubtree(v as Tree, target, replacement);
+    } else {
+      out[k] = v;
+    }
+  }
+  return out as unknown as Tree;
+}
+
+/** The rows with every statically-determined loop
+ *  count replaced by a small one — the surrogate
+ *  the type stage measures a loop writing by, so
+ *  measuring never materializes the count
+ *  sequence. Only the count inside the count get
+ *  is replaced (both of its written places); a
+ *  definition the count is factored through keeps
+ *  its own value for every other use. Rows of
+ *  constellations whose count is not statically
+ *  determined, and all other rows, are returned
+ *  as they stand. */
+export function loopSurrogateRows(
+  rows: readonly ReadRow[],
+  resolveName: (name: string) => Tree | undefined,
+  smallCount: bigint,
+): readonly ReadRow[] {
+  const lit: Tree = { type: "literal", text: smallCount.toString() };
+  const replaced = new Map<ReadRow, ReadRow>();
+  for (const plan of matchLoopPlans(rows)) {
+    const n = staticCountOf(plan.count, resolveName);
+    if (n === undefined || n < 0n) continue;
+    const arg = plan.countArg;
+    const get = arg.type === "bracket" ? arg.inner : arg;
+    if (get.type !== "infix" || get.op !== "'") continue;
+    // The get's sides may themselves be bracketed
+    // (the reader brackets a parenthesized range);
+    // the rebuild unwraps them as matchCount does
+    // and puts the brackets back as written.
+    const loSide = get.left;
+    const hiSide = get.right;
+    const lo = loSide.type === "bracket" ? loSide.inner : loSide;
+    const hi = hiSide.type === "bracket" ? hiSide.inner : hiSide;
+    if (lo.type !== "infix" || lo.op !== "~" || hi.type !== "infix" || hi.op !== "~") continue;
+    const newLo: Tree = { ...lo, right: lit };
+    const newHi: Tree = { ...hi, right: lit };
+    const newGet: Tree = {
+      ...get,
+      left: loSide.type === "bracket" ? { ...loSide, inner: newLo } : newLo,
+      right: hiSide.type === "bracket" ? { ...hiSide, inner: newHi } : newHi,
+    };
+    const replacement: Tree = arg.type === "bracket" ? { type: "bracket", inner: newGet } : newGet;
+    const holder = plan.countHolder;
+    replaced.set(holder, { ...holder, tree: replaceSubtree(holder.tree, arg, replacement) });
+  }
+  if (replaced.size === 0) return rows;
+  return rows.map((r) => replaced.get(r) ?? r);
 }
 
 /** A mouth name for the generated definition: the

@@ -834,3 +834,199 @@ test("type file: the 0u / 0r / 0b literals — Char, UInt, and the range births"
     ["f : A -> Range", "`定義の大きさ（本体の木のノード数）`", "f : 5"].join("\n"),
   );
 });
+
+/* The repetition counts section (2026-12-06): a
+ * statically-determined count is a fact of the same
+ * kind as a definition's size, so the .st records
+ * it — against the fold definition of a loop
+ * writing, and against the caller of a countdown
+ * recursion. A count that is not statically
+ * determined records nothing. A statically-counted
+ * loop writing is measured without materializing
+ * its count sequence: the golden texts below were
+ * captured from the materializing derivation
+ * before this piece, and the new derivation must
+ * reproduce them byte for byte apart from the
+ * counts section it appends. */
+
+const countHeads = "`繰り返しの回数（静的に決まるもの）`";
+
+function stripCounts(text: string): string {
+  const idx = text.indexOf(countHeads);
+  return idx < 0 ? text : text.slice(0, idx).replace(/\n$/u, "");
+}
+
+const loopA1Counts = (t: number): string =>
+  [
+    "k: 42",
+    "m: [* 0,] [+ (k + k + k + k + k + k + k + k),]",
+    `acc: 0 (m ((0 ~ ${t}) ' [1 ~ ${t}]))~`,
+    "r0: [+] acc",
+  ].join("\n");
+
+const loopA1FactoredCounts = (t: number): string =>
+  [
+    "k: 42",
+    "m: [* 0,] [+ (k + k + k + k + k + k + k + k),]",
+    `cnt: (0 ~ ${t}) ' [1 ~ ${t}]`,
+    "steps: m cnt",
+    "acc: 0 steps~",
+    "r0: [+] acc",
+  ].join("\n");
+
+const downA1Counts = (t: number): string =>
+  [
+    "k: 42",
+    "down: n a?",
+    "\tn = 0: a",
+    "\tdown (n - 1) (a + k + k + k + k + k + k + k + k)",
+    `r0: down ${t} 0`,
+  ].join("\n");
+
+const GOLDEN_COUNTS: Record<string, string> = {
+  "inline-0": "k   : Int\nm   : Int -> A\nacc : [Int A]\nr0  : Int\n`定義の大きさ（本体の木のノード数）`\nk   : 1\nm   : 24\nacc : 16\nr0  : 4",
+  "factored-0": "k     : Int\nm     : A -> A\ncnt   : [Int ~Int]\nsteps : A\nacc   : [Int A]\nr0    : Int\n`定義の大きさ（本体の木のノード数）`\nk     : 1\nm     : 24\ncnt   : 9\nsteps : 3\nacc   : 4\nr0    : 4",
+  "inline-1": "k   : Int\nm   : Int -> A\nacc : [Int Int]\nr0  : Int\n`定義の大きさ（本体の木のノード数）`\nk   : 1\nm   : 24\nacc : 16\nr0  : 4",
+  "factored-1": "k     : Int\nm     : Int -> Int\ncnt   : [Int ~Int]\nsteps : Int\nacc   : [Int Int]\nr0    : Int\n`定義の大きさ（本体の木のノード数）`\nk     : 1\nm     : 24\ncnt   : 9\nsteps : 3\nacc   : 4\nr0    : 4",
+  "inline-2": "k   : Int\nm   : Int -> A\nacc : [Int A]\nr0  : Int\n`定義の大きさ（本体の木のノード数）`\nk   : 1\nm   : 24\nacc : 16\nr0  : 4",
+  "factored-2": "k     : Int\nm     : [Int Int] -> [Int Int]\ncnt   : [Int ~Int]\nsteps : [Int Int]\nacc   : [Int A]\nr0    : Int\n`定義の大きさ（本体の木のノード数）`\nk     : 1\nm     : 24\ncnt   : 9\nsteps : 3\nacc   : 4\nr0    : 4",
+  "inline-10": "k   : Int\nm   : Int -> A\nacc : [Int A]\nr0  : Int\n`定義の大きさ（本体の木のノード数）`\nk   : 1\nm   : 24\nacc : 16\nr0  : 4",
+  "factored-10": "k     : Int\nm     : [Int Int Int Int Int Int Int Int Int Int] -> [Int Int Int Int Int Int Int Int Int Int]\ncnt   : [Int ~Int]\nsteps : [Int Int Int Int Int Int Int Int Int Int]\nacc   : [Int A]\nr0    : Int\n`定義の大きさ（本体の木のノード数）`\nk     : 1\nm     : 24\ncnt   : 9\nsteps : 3\nacc   : 4\nr0    : 4",
+  "inline-100": "k   : Int\nm   : Int -> A\nacc : [Int ~Int]\nr0  : Int\n`定義の大きさ（本体の木のノード数）`\nk   : 1\nm   : 24\nacc : 16\nr0  : 4",
+  "factored-100": "k     : Int\nm     : [Int ~Int] -> [Int ~Int]\ncnt   : [Int ~Int]\nsteps : [Int ~Int]\nacc   : [Int ~Int]\nr0    : Int\n`定義の大きさ（本体の木のノード数）`\nk     : 1\nm     : 24\ncnt   : 9\nsteps : 3\nacc   : 4\nr0    : 4",
+  "inline-10000": "k   : Int\nm   : Int -> A\nacc : [Int ~Int]\nr0  : Int\n`定義の大きさ（本体の木のノード数）`\nk   : 1\nm   : 24\nacc : 16\nr0  : 4",
+  "factored-10000": "k     : Int\nm     : [Int ~Int] -> [Int ~Int]\ncnt   : [Int ~Int]\nsteps : [Int ~Int]\nacc   : [Int ~Int]\nr0    : Int\n`定義の大きさ（本体の木のノード数）`\nk     : 1\nm     : 24\ncnt   : 9\nsteps : 3\nacc   : 4\nr0    : 4",
+  "down-10": "k    : Int\ndown : Int -> Int -> Int\nr0   : Int\n`定義の大きさ（本体の木のノード数）`\nk    : 1\ndown : 31\nr0   : 5",
+  "down-10000": "k    : Int\ndown : Int -> Int -> Int\nr0   : Int\n`定義の大きさ（本体の木のノード数）`\nk    : 1\ndown : 31\nr0   : 5",
+  "loopV-100": "m   : Int -> A\nacc : [Int ~Int]\nr0  : Int\n`定義の大きさ（本体の木のノード数）`\nm   : 24\nacc : 16\nr0  : 4",
+  "loopB-100": "big : Int\nm   : Int -> A\nacc : [Int ~Int]\nr0  : Int\n`定義の大きさ（本体の木のノード数）`\nbig : 159\nm   : 10\nacc : 16\nr0  : 4",
+};
+
+test("type counts: a loop writing's statically-determined count is recorded against its fold definition", () => {
+  const derived = deriveTypes(loopA1Counts(100));
+  assert.deepEqual(derived.counts, [{ name: "r0", count: 100 }]);
+  assert.equal(
+    derived.text,
+    [
+      "k   : Int",
+      "m   : Int -> A",
+      "acc : [Int ~Int]",
+      "r0  : Int",
+      "`定義の大きさ（本体の木のノード数）`",
+      "k   : 1",
+      "m   : 24",
+      "acc : 16",
+      "r0  : 4",
+      countHeads,
+      "r0  : 100",
+    ].join("\n"),
+  );
+  // The counts section parses back, apart from the types.
+  const parsed = parseTypeFile(derived.text);
+  assert.deepEqual(parsed.counts, [{ name: "r0", count: 100 }]);
+  assert.deepEqual(parsed.sizes, [
+    { name: "k", size: 1 },
+    { name: "m", size: 24 },
+    { name: "acc", size: 16 },
+    { name: "r0", size: 4 },
+  ]);
+  // The header a counted file states is the plain one:
+  // the counts, like the sizes, are not header facts.
+  assert.deepEqual([...headerFromTypeFile(derived.text)], [...deriveHeader(loopA1Counts(100)).header]);
+});
+
+test("type counts: the non-materializing measurement reproduces the materializing derivation byte for byte", () => {
+  const cases: [string, string][] = [];
+  for (const t of [0, 1, 2, 10, 100, 10000]) {
+    cases.push([`inline-${t}`, loopA1Counts(t)]);
+    cases.push([`factored-${t}`, loopA1FactoredCounts(t)]);
+  }
+  for (const t of [10, 10000]) cases.push([`down-${t}`, downA1Counts(t)]);
+  const bigBody = Array.from({ length: 40 }, (_, i) => `${i + 1} * ${i + 2}`).join(" + ");
+  cases.push([
+    "loopV-100",
+    ["m: [* 0,] [+ (42 + (((3 < 2) | (4 < 3)) | 0)),]", "acc: 0 (m ((0 ~ 100) ' [1 ~ 100]))~", "r0: [+] acc"].join("\n"),
+  ]);
+  cases.push([
+    "loopB-100",
+    [`big: ${bigBody}`, "m: [* 0,] [+ (big),]", "acc: 0 (m ((0 ~ 100) ' [1 ~ 100]))~", "r0: [+] acc"].join("\n"),
+  ]);
+  for (const [label, src] of cases) {
+    const derived = deriveTypes(src);
+    assert.equal(stripCounts(derived.text), GOLDEN_COUNTS[label], label);
+    const want = label.startsWith("loopV") || label.startsWith("loopB") ? 100 : Number(label.split("-")[1]);
+    assert.deepEqual(derived.counts, [{ name: "r0", count: want }], label);
+  }
+});
+
+test("type counts: a countdown recursion's call counts are recorded against the callers", () => {
+  const down = ["down: n a?", "\tn = 0: a", "\tdown (n - 1) (a + 1)"];
+  // A literal first argument, and a name chain
+  // resolving to a literal definition.
+  assert.deepEqual(deriveTypes([...down, "r: down 5 0", "s: down 9 0"].join("\n")).counts, [
+    { name: "r", count: 5 },
+    { name: "s", count: 9 },
+  ]);
+  assert.deepEqual(deriveTypes([...down, "N: 7", "r: down N 0"].join("\n")).counts, [
+    { name: "r", count: 7 },
+  ]);
+  // A loop writing whose count is a name chain to a
+  // literal records it the same way.
+  assert.deepEqual(
+    deriveTypes(
+      ["k: 42", "N: 6", "m: [* 0,] [+ (k + k),]", "acc: 0 (m ((0 ~ N) ' [1 ~ N]))~", "r0: [+] acc"].join("\n"),
+    ).counts,
+    [{ name: "r0", count: 6 }],
+  );
+});
+
+test("type counts: a count that is not statically determined records nothing", () => {
+  const down = ["down: n a?", "\tn = 0: a", "\tdown (n - 1) (a + 1)"];
+  const open: [string, string][] = [
+    ["a parameter", [...down, "f: n? down n 0"].join("\n")],
+    ["a computed expression", [...down, "r: down (40 + 2) 0"].join("\n")],
+    ["an input name", [...down, "r: down N 0"].join("\n")],
+    ["two different counts in one definition", [...down, "r: [down 3 0, down 4 0]"].join("\n")],
+    [
+      "a loop count resolving to a computed definition",
+      ["k: 42", "N: 40 + 2", "m: [* 0,] [+ (k + k),]", "acc: 0 (m ((0 ~ N) ' [1 ~ N]))~", "r0: [+] acc"].join("\n"),
+    ],
+  ];
+  for (const [label, src] of open) {
+    const derived = deriveTypes(src);
+    assert.deepEqual(derived.counts, [], label);
+    assert.ok(!derived.text.includes(countHeads), label);
+    assert.deepEqual(parseTypeFile(derived.text).counts, [], label);
+  }
+});
+
+test("type counts: a loop writing at 30,000,000 turns derives without materializing its count sequence", () => {
+  // The materializing derivation of this source
+  // OOM'd the sandbox (~2 GB) before this piece: the
+  // count sequence is 30,000,000 sequences' worth of
+  // heap. The statically-counted route measures the
+  // expanded rows and a small-count surrogate
+  // instead, and records the count. (The fold
+  // definition's own line keeps its derived type:
+  // the expanded run's answer for it lies past the
+  // measurement's work bound at this count, exactly
+  // as the hand-written down's does.)
+  const derived = deriveTypes(loopA1Counts(30000000));
+  assert.deepEqual(derived.counts, [{ name: "r0", count: 30000000 }]);
+  assert.equal(
+    derived.text,
+    [
+      "k   : Int",
+      "m   : Int -> A",
+      "acc : [Int ~Int]",
+      "r0  : A",
+      "`定義の大きさ（本体の木のノード数）`",
+      "k   : 1",
+      "m   : 24",
+      "acc : 16",
+      "r0  : 4",
+      countHeads,
+      "r0  : 30000000",
+    ].join("\n"),
+  );
+});

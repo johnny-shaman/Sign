@@ -155,11 +155,34 @@
  * definition's own size is recorded; the expanded
  * size, through other definitions' bodies, is the
  * consumer's own computation from these.
+ *
+ * After the sizes, a last section records the
+ * repetition counts that are statically determined:
+ * a loop writing whose count the file can resolve
+ * to a literal, and a countdown recursion (a first
+ * mouth tested against 0, decremented by 1 at the
+ * self-call) applied with a literal first argument.
+ * The count stands against the definition that runs
+ * the repetition — the fold definition of a loop
+ * writing, the caller of a countdown — as a size
+ * stands against its definition. A count that is
+ * not statically determined (a parameter, a computed
+ * expression, an input) records nothing: the line's
+ * absence is the open case, the stream/iterator
+ * region, not an error. A statically-counted loop
+ * writing is also measured without materializing
+ * its count sequence: the expanded rows (the loop
+ * in its down form, which measures in constant
+ * space) are what the value stage runs, and the
+ * loop definitions' own sequence births are
+ * reconstructed from a small-count surrogate's
+ * element births and the recorded count.
  */
 
 import { readProgram, RANGE_FAMILY } from "./syntax.js";
 import type { BlockBody, HeaderSig, PatternElem, ReadRow, Tree } from "./syntax.js";
-import { evaluateProgram, type Value } from "./evaluate.js";
+import { evaluateProgram, evaluateRows, type Value } from "./evaluate.js";
+import { expandLoopRows, loopConstellations, loopSurrogateRows, staticCountOf, type LoopConstellation } from "./expand.js";
 
 export type Type =
   | { readonly kind: "A" }
@@ -1393,14 +1416,138 @@ function inputType(uses: readonly InputUse[]): Type {
   return uses.some((u) => u.kind === "range") ? INT : A;
 }
 
+/** A literal integer's value, read as a count: a
+ *  literal under brackets, nothing else. */
+function literalCount(tree: Tree): bigint | undefined {
+  return staticCountOf(tree, () => undefined);
+}
+
+/** The first mouth of a countdown-shaped function
+ *  definition, when the definition has that shape:
+ *  a lambda in the plain-params spelling whose block
+ *  body holds an exit branch testing the first mouth
+ *  against 0 and a self-application passing that
+ *  mouth decremented by a literal 1. Any other
+ *  recursion shape is not read as a countdown. */
+function countdownMouth(name: string, tree: Tree): string | undefined {
+  if (tree.type !== "lambda" || tree.params.length === 0) return undefined;
+  const p0 = tree.params[0] as string;
+  if (tree.body.type !== "block") return undefined;
+  let exit = false;
+  let recurses = false;
+  const scan = (t: Tree): void => {
+    const apps: { head: string; args: { t: Tree; spread: boolean }[] }[] = [];
+    applicationsOf(t, apps);
+    for (const app of apps) {
+      if (app.head !== name || app.args.length === 0) continue;
+      let a = (app.args[0] as { t: Tree }).t;
+      while (a.type === "bracket") a = a.inner;
+      if (
+        a.type === "infix" && a.op === "-" &&
+        a.left.type === "name" && a.left.text === p0 &&
+        literalCount(a.right) === 1n
+      ) {
+        recurses = true;
+      }
+    }
+  };
+  for (const row of tree.body.rows) {
+    if (row.type === "branch") {
+      const c = row.cond;
+      if (
+        c.type === "infix" && c.op === "=" &&
+        c.left.type === "name" && c.left.text === p0 &&
+        literalCount(c.right) === 0n
+      ) {
+        exit = true;
+      }
+      if (row.value.type === "block") {
+        for (const t of blockTrees(row.value)) scan(t);
+      } else {
+        scan(row.value);
+      }
+    } else {
+      scan(row.tree);
+    }
+  }
+  return exit && recurses ? p0 : undefined;
+}
+
+/** The statically-determined repetition counts of
+ *  the file, against the definitions that run the
+ *  repetitions:
+ *
+ *  (a) a loop writing (a constellation the loop
+ *  matcher recognizes) whose count resolves to a
+ *  literal — the count stands against each fold
+ *  definition, the writing that runs the loop, as
+ *  a call's count stands against its caller;
+ *
+ *  (b) a countdown-shaped function applied with a
+ *  statically-determined first argument — the
+ *  count stands against the calling definition.
+ *  A definition applying a countdown with several
+ *  different static counts states no one count and
+ *  records nothing.
+ *
+ *  A count that does not resolve — a parameter, a
+ *  computed expression, an input — and a negative
+ *  count record nothing: absence is the open case. */
+function collectCounts(
+  defs: readonly { readonly name: string; readonly tree: Tree }[],
+  constellations: readonly LoopConstellation[],
+  resolveName: (name: string) => Tree | undefined,
+): Map<string, bigint> {
+  const counts = new Map<string, bigint>();
+  const record = (name: string, n: bigint | undefined): void => {
+    if (n === undefined || n < 0n || counts.has(name)) return;
+    counts.set(name, n);
+  };
+  for (const c of constellations) {
+    const n = staticCountOf(c.count, resolveName);
+    for (const f of c.foldNames) record(f, n);
+  }
+  const countdowns = new Set<string>();
+  const seenNames = new Set<string>();
+  for (const d of defs) {
+    if (seenNames.has(d.name)) continue; // the first definition of a name is the name
+    seenNames.add(d.name);
+    if (countdownMouth(d.name, d.tree) !== undefined) countdowns.add(d.name);
+  }
+  if (countdowns.size > 0) {
+    for (const d of defs) {
+      if (counts.has(d.name)) continue;
+      const apps: { head: string; args: { t: Tree; spread: boolean }[] }[] = [];
+      applicationsOf(d.tree, apps);
+      const found = new Set<string>();
+      for (const app of apps) {
+        if (!countdowns.has(app.head) || app.args.length === 0) continue;
+        const n = staticCountOf((app.args[0] as { t: Tree }).t, resolveName);
+        if (n !== undefined && n >= 0n) found.add(n.toString());
+      }
+      if (found.size === 1) record(d.name, BigInt([...found][0] as string));
+    }
+  }
+  return counts;
+}
+
 /** Derive the type file for a whole Sign source: one
  *  signature per definition, in the order written, then
  *  the inputs the file uses without defining. The source
  *  is read, never modified. */
-export function deriveTypes(source: string, header?: ReadonlyMap<string, HeaderSig>): { lines: TypeLine[]; inputs: TypeLine[]; addresses: TypeLine[]; text: string } {
+export function deriveTypes(source: string, header?: ReadonlyMap<string, HeaderSig>): { lines: TypeLine[]; inputs: TypeLine[]; addresses: TypeLine[]; counts: { name: string; count: number }[]; text: string } {
   const { rows } = readProgram(source, header);
   const defs = rows.filter((r) => r.type === "define");
   const entries = defs.map((d) => [d.name, d.tree] as const);
+  // The statically-determined repetition counts,
+  // recorded against the definitions that run the
+  // repetitions (see collectCounts). Names resolve
+  // to their first definition, as on every stage.
+  const firstTree = new Map<string, Tree>();
+  for (const d of defs) if (!firstTree.has(d.name)) firstTree.set(d.name, d.tree);
+  const resolveName = (name: string): Tree | undefined => firstTree.get(name);
+  const constellations = loopConstellations(rows);
+  const counts = collectCounts(defs, constellations, resolveName);
   const first = solve(entries, new Map());
   // The pointed types: a definition holding an address
   // (`p : $inc`, or a name for one) points at the pointed
@@ -1490,7 +1637,8 @@ export function deriveTypes(source: string, header?: ReadonlyMap<string, HeaderS
   const solved =
     pointed.size === 0 && inputs.length === 0 ? first : solve(entries, base, pointed);
   const derived = defs.map((d) => ({ name: d.name, type: solved.get(d.name) as Type }));
-  const measured = measureLines(source, header, defs, derived, solved, pointed);
+  const prepared = prepareMeasure(rows, defs, constellations, resolveName);
+  const measured = measureLines(source, header, defs, derived, solved, pointed, prepared);
   // Each definition's own size, from its read tree, in
   // first-wins order (a repeated name keeps its first
   // definition's size, as it keeps its first type).
@@ -1515,7 +1663,26 @@ export function deriveTypes(source: string, header?: ReadonlyMap<string, HeaderS
     parts.push("`定義の大きさ（本体の木のノード数）`");
     for (const l of lines) parts.push(`${l.name.padEnd(width)} : ${l.size as number}`);
   }
-  return { lines, inputs, addresses, text: parts.join("\n") };
+  // The counts, in the definitions' own order (a
+  // repeated name keeps its first line, as it keeps
+  // its first type and size).
+  const countLines: { name: string; count: number }[] = [];
+  {
+    const seen = new Set<string>();
+    for (const l of lines) {
+      if (seen.has(l.name)) continue;
+      seen.add(l.name);
+      const n = counts.get(l.name);
+      if (n !== undefined) countLines.push({ name: l.name, count: Number(n) });
+    }
+  }
+  if (lines.length > 0 && countLines.length > 0) {
+    parts.push("`繰り返しの回数（静的に決まるもの）`");
+    for (const c of countLines) {
+      parts.push(`${c.name.padEnd(width)} : ${counts.get(c.name) as bigint}`);
+    }
+  }
+  return { lines, inputs, addresses, counts: countLines, text: parts.join("\n") };
 }
 
 /** The element type of the values a sink consumes: a
@@ -1764,6 +1931,151 @@ function settleSeat(seat: Type, candidates: readonly Type[]): Type {
   return seat;
 }
 
+/** A prepared measurement for a file holding a
+ *  statically-counted loop writing: the values to
+ *  measure from, and the loop definitions' births
+ *  stated outright (a name present with an undefined
+ *  birth has none — its evaluated value, if any, is
+ *  not the loop definition's). */
+interface PreparedMeasure {
+  readonly values: ReadonlyMap<number, Value>;
+  readonly birthOverrides: ReadonlyMap<string, Type | undefined>;
+}
+
+/** The small count a loop writing is measured at
+ *  when its own count is statically determined:
+ *  large enough to show the initial value and the
+ *  step as separate elements, small enough that
+ *  materializing it costs nothing. */
+const SURROGATE_COUNT = 2n;
+
+/** The birth of a sequence of `count` copies of one
+ *  element birth, by birthOf's own rule: the copies
+ *  spelled out up to 32, the joined rest form past
+ *  that (the join of copies of one birth is itself). */
+function copiesBirth(elem: Type, count: bigint): Type {
+  if (count <= 32n) return vessel(Array.from({ length: Number(count) }, () => elem));
+  return vessel([elem], true);
+}
+
+/** The birth of the accumulator's sequence — the
+ *  initial value followed by `count` copies of the
+ *  step value — by birthOf's own rule. Past 32
+ *  elements the births join; joining the step's
+ *  birth in reaches its fixed point within a few
+ *  rounds, as join either agrees, absorbs, or
+ *  closes to unknown and then stands still. */
+function accBirth(bInit: Type | undefined, bStep: Type | undefined, count: bigint): Type | undefined {
+  if (bInit === undefined) return undefined;
+  if (count === 0n) return vessel([bInit]);
+  if (bStep === undefined) return undefined;
+  if (count + 1n <= 32n) {
+    return vessel([bInit, ...Array.from({ length: Number(count) }, () => bStep)]);
+  }
+  let joined = join(bInit, bStep);
+  for (let i = 0; i < 4; i += 1) {
+    const next = join(joined, bStep);
+    if (printType(next) === printType(joined)) {
+      joined = next;
+      break;
+    }
+    joined = next;
+  }
+  return vessel([joined], true);
+}
+
+/** Prepare the measurement of a file that holds a
+ *  loop writing whose count is statically
+ *  determined, or undefined when it holds none (the
+ *  caller then measures the source as written).
+ *  Evaluating the loop writing itself would
+ *  materialize the count sequence — at a count of
+ *  tens of millions that is the whole memory — so
+ *  the values are taken from the EXPANDED rows:
+ *  the expansion is the same computation in its
+ *  down form, which measures in constant space, and
+ *  every definition outside the constellation
+ *  stands in it with its own tree and line, the
+ *  fold definitions included (their trees are the
+ *  generated down calls). The loop definitions
+ *  themselves have no expanded counterpart, so
+ *  their sequence births are reconstructed: a
+ *  surrogate evaluation of the writing at a small
+ *  count gives the element births (the count
+ *  sequence's term birth, the step value's, the
+ *  initial value's), and the recorded count states
+ *  how many copies of the step the true sequences
+ *  hold. The reconstruction follows birthOf's own
+ *  shapes: at count 0 the count sequence is void
+ *  and the steps are the map itself; at count 1
+ *  the count sequence collapses to its one term and
+ *  the steps are the one step value; past that the
+ *  sequences are vessels of the count's copies,
+ *  joining into the rest form past 32 elements. */
+function prepareMeasure(
+  rows: readonly ReadRow[],
+  defs: readonly { readonly line: number; readonly name: string; readonly tree: Tree }[],
+  constellations: readonly LoopConstellation[],
+  resolveName: (name: string) => Tree | undefined,
+): PreparedMeasure | undefined {
+  const statics = constellations.filter((c) => {
+    const n = staticCountOf(c.count, resolveName);
+    return n !== undefined && n >= 0n;
+  });
+  if (statics.length === 0) return undefined;
+  const runRows = (rs: readonly ReadRow[]): Map<number, Value> => {
+    const byLine = new Map<number, Value>();
+    try {
+      const result = evaluateRows(rs, { workLimit: 2_000_000 });
+      for (const lv of result.values) if (lv.value !== undefined) byLine.set(lv.line, lv.value);
+    } catch {
+      // Best-effort, as every measurement here: a
+      // run that does not complete measures nothing.
+    }
+    return byLine;
+  };
+  const values = runRows(expandLoopRows(rows));
+  const surrogate = runRows(loopSurrogateRows(rows, resolveName, SURROGATE_COUNT));
+  const surrogateByName = new Map<string, Value>();
+  for (const d of defs) {
+    const v = surrogate.get(d.line);
+    if (v !== undefined && !surrogateByName.has(d.name)) surrogateByName.set(d.name, v);
+  }
+  const elemBirth = (v: Value | undefined): Type | undefined => {
+    if (v === undefined) return undefined;
+    if (v.type !== "seq") return birthOf(v);
+    const first = v.items[0];
+    return first === undefined ? undefined : birthOf(first);
+  };
+  const birthOverrides = new Map<string, Type | undefined>();
+  for (const c of statics) {
+    const n = staticCountOf(c.count, resolveName) as bigint;
+    const accValue = surrogateByName.get(c.accName);
+    const bInit = accValue !== undefined && accValue.type === "seq" ? elemBirth(accValue) : undefined;
+    let bStep: Type | undefined;
+    if (c.stepsName !== undefined) bStep = elemBirth(surrogateByName.get(c.stepsName));
+    if (bStep === undefined && accValue !== undefined && accValue.type === "seq") {
+      const second = accValue.items[1];
+      if (second !== undefined) bStep = birthOf(second);
+    }
+    birthOverrides.set(c.accName, accBirth(bInit, bStep, n));
+    if (c.cntName !== undefined) {
+      const bCnt = elemBirth(surrogateByName.get(c.cntName));
+      birthOverrides.set(
+        c.cntName,
+        n === 0n || bCnt === undefined ? undefined : n === 1n ? bCnt : copiesBirth(bCnt, n),
+      );
+    }
+    if (c.stepsName !== undefined) {
+      birthOverrides.set(
+        c.stepsName,
+        n === 0n || bStep === undefined ? undefined : n === 1n ? bStep : copiesBirth(bStep, n),
+      );
+    }
+  }
+  return { values, birthOverrides };
+}
+
 /** Measure the file's own shown code: run it in the
  *  value stage (bounded, best-effort — a file that
  *  does not run to answers measures nothing) and let
@@ -1777,7 +2089,10 @@ function settleSeat(seat: Type, candidates: readonly Type[]): Type {
  *  the left of an arrow is the passed value's type.
  *  Nothing measured is extrapolated: a definition
  *  the shown code never brings to a value keeps its
- *  derived type. */
+ *  derived type. A prepared measurement (a
+ *  statically-counted loop writing's) supplies the
+ *  values and the loop definitions' births instead
+ *  of running the source as written. */
 function measureLines(
   source: string,
   header: ReadonlyMap<string, HeaderSig> | undefined,
@@ -1785,20 +2100,25 @@ function measureLines(
   lines: TypeLine[],
   solved: Env,
   pt: Pointed,
+  prepared?: PreparedMeasure,
 ): TypeLine[] {
   let values: ReadonlyMap<number, Value>;
-  try {
-    const result = evaluateProgram(source, {
-      workLimit: 2_000_000,
-      ...(header !== undefined ? { header } : {}),
-    });
-    const byLine = new Map<number, Value>();
-    for (const lv of result.values) if (lv.value !== undefined) byLine.set(lv.line, lv.value);
-    values = byLine;
-  } catch {
-    return lines;
+  if (prepared !== undefined) {
+    values = prepared.values;
+  } else {
+    try {
+      const result = evaluateProgram(source, {
+        workLimit: 2_000_000,
+        ...(header !== undefined ? { header } : {}),
+      });
+      const byLine = new Map<number, Value>();
+      for (const lv of result.values) if (lv.value !== undefined) byLine.set(lv.line, lv.value);
+      values = byLine;
+    } catch {
+      return lines;
+    }
+    if (values.size === 0) return lines;
   }
-  if (values.size === 0) return lines;
   const derivedByName = new Map(lines.map((l) => [l.name, l.type] as const));
   const births = new Map<string, Type>();
   const evidence = new Map<string, Type[]>();
@@ -1811,9 +2131,19 @@ function measureLines(
     return typeOf(t, solved, pt);
   };
   for (const d of defs) {
+    // A prepared measurement states a loop
+    // definition's birth outright: present with an
+    // undefined birth, the definition has none, and
+    // its evaluated value (the expanded run's, at
+    // the accumulator's own line) is not its birth.
+    const overridden = prepared?.birthOverrides.has(d.name) ?? false;
     const v = values.get(d.line);
-    if (v === undefined) continue;
-    const b = birthOf(v);
+    if (!overridden && v === undefined) continue;
+    const b = overridden
+      ? (prepared as PreparedMeasure).birthOverrides.get(d.name)
+      : v !== undefined
+        ? birthOf(v)
+        : undefined;
     if (b === undefined) continue;
     births.set(d.name, b);
     const head = appliedName(d.tree);
@@ -2043,32 +2373,40 @@ class TypeParser {
 /** Read a type file's text back into signatures: the
  *  definitions, then the inputs under their comment
  *  line, then the addresses under theirs, then the
- *  sizes under theirs — a size line is a name and a
- *  plain count, not a type, and it is returned apart
- *  (the header a file states does not use it). */
-export function parseTypeFile(text: string): { lines: TypeLine[]; inputs: TypeLine[]; addresses: TypeLine[]; sizes: { name: string; size: number }[] } {
+ *  sizes under theirs, then the repetition counts
+ *  under theirs — a size line and a count line are a
+ *  name and a plain count, not a type, and they are
+ *  returned apart (the header a file states uses
+ *  neither). A definition with no count line has no
+ *  statically-determined count: the absence is the
+ *  open case, not a zero. */
+export function parseTypeFile(text: string): { lines: TypeLine[]; inputs: TypeLine[]; addresses: TypeLine[]; sizes: { name: string; size: number }[]; counts: { name: string; count: number }[] } {
   const lines: TypeLine[] = [];
   const inputs: TypeLine[] = [];
   const addresses: TypeLine[] = [];
   const sizes: { name: string; size: number }[] = [];
+  const counts: { name: string; count: number }[] = [];
   let section = 0;
   for (const raw of text.split(/\r?\n/u)) {
     const line = raw.trim();
     if (line === "") continue;
     if (line.startsWith("`")) {
-      // The size section is checked first: its header
-      // names no address, so the rule below would
-      // otherwise file it under the inputs.
-      if (line.includes("大きさ")) section = 3;
+      // The count and size sections are checked
+      // first: their headers name no address, so the
+      // rule below would otherwise file them under
+      // the inputs.
+      if (line.includes("回数")) section = 4;
+      else if (line.includes("大きさ")) section = 3;
       else section = line.includes("アドレス") ? 2 : 1;
       continue;
     }
     const m = /^([A-Za-z_][A-Za-z0-9_]*|0x[0-9A-Fa-f]+|[0-9]+x[0-9A-Fa-f]+)\s+:\s+(.*)$/u.exec(line);
     if (m === null) throw new Error(`a type file line does not parse: ${line}`);
-    if (section === 3) {
+    if (section === 3 || section === 4) {
       const digits = (m[2] as string).trim();
       if (!/^[0-9]+$/u.test(digits)) throw new Error(`a type file line does not parse: ${line}`);
-      sizes.push({ name: m[1] as string, size: Number(digits) });
+      if (section === 3) sizes.push({ name: m[1] as string, size: Number(digits) });
+      else counts.push({ name: m[1] as string, count: Number(digits) });
       continue;
     }
     const parser = new TypeParser(tokenizeType(m[2] as string));
@@ -2076,7 +2414,7 @@ export function parseTypeFile(text: string): { lines: TypeLine[]; inputs: TypeLi
     if (!parser.atEnd()) throw new Error(`a type file line does not parse: ${line}`);
     (section === 0 ? lines : section === 1 ? inputs : addresses).push({ name: m[1] as string, type });
   }
-  return { lines, inputs, addresses, sizes };
+  return { lines, inputs, addresses, sizes, counts };
 }
 
 /** The header a type file states: per name, whether it is

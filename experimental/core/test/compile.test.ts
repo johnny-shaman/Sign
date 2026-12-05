@@ -1281,7 +1281,10 @@ test("compiler seats: a self-call over a bracket seat folds with the .st header"
   // The bracket seat is one mouth of the arrow; the result
   // tail is measured from the shown call below (it answers
   // 30, an Int), where derivation alone leaves it open.
-  assert.equal(text, ["cd : Int -> [Int ~Int] -> Int", "r  : Int", "`定義の大きさ（本体の木のノード数）`", "cd : 20", "r  : 9"].join("\n"));
+  // cd is a countdown on its first mouth and r applies it
+  // with a literal 2, so the counts section records the
+  // statically-determined count against r.
+  assert.equal(text, ["cd : Int -> [Int ~Int] -> Int", "r  : Int", "`定義の大きさ（本体の木のノード数）`", "cd : 20", "r  : 9", "`繰り返しの回数（静的に決まるもの）`", "r  : 2"].join("\n"));
   const result = compileProgram(src, header);
   assert.deepEqual(result.skipped, []);
   const instance = new WebAssembly.Instance(new WebAssembly.Module(result.wasm), {});
