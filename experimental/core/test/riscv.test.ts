@@ -1094,6 +1094,162 @@ test("riscv: 0r / 0b literals are UInt words — wrap, unsigned division, unsign
   assert.deepEqual(runQemu(src), ["16", "5", "0", "9223372036854775807", "-1", "16", "-1"]);
 });
 
+/** The same QEMU run as runQemu, with a longer
+ *  leash: a deep tail-recursive boot does its work
+ *  in a single run and should not be timed by the
+ *  ordinary harness's 15-second timeout. */
+function runQemuLong(source: string): string[] {
+  const { elf } = compileProgramRiscv(source);
+  const dir = mkdtempSync(join(tmpdir(), "sign-riscv-"));
+  const path = join(dir, "prog.elf");
+  writeFileSync(path, elf);
+  const out = execFileSync(
+    "qemu-system-riscv64",
+    ["-M", "virt", "-bios", "none", "-kernel", path, "-display", "none", "-monitor", "none", "-serial", "stdio"],
+    { encoding: "utf8", timeout: 120000 },
+  );
+  return out.split("\n").filter((l) => l.length > 0);
+}
+
+test("riscv tail calls: a 300,000-turn tail-recursive loop completes in one boot", { skip: qemuSkip }, () => {
+  // Before this piece the loop was ordinary
+  // recursion: each turn's frame (~72 bytes) nested
+  // on the stack growing down from 0x80200000 into
+  // the ~1 MiB arena shared with the heap, and the
+  // run died between 14,500 and 15,000 turns (the
+  // RISC-V bench works around exactly this with
+  // 30 definitions x 10,000 turns). As a tail call
+  // the default row's call tears the raw frame down
+  // and jumps, so all 300,000 turns run in one boot
+  // at constant stack, under the one wrapper that
+  // entered the chain.
+  const src = [
+    "loop : n acc ?",
+    "  n < 1 : acc",
+    "  loop (n - 1) (acc + 1)",
+    "r : loop 300000 0",
+  ].join("\n");
+  assert.deepEqual(compileProgramRiscv(src).skipped, []);
+  assert.deepEqual(runQemuLong(src), ["300000"]);
+  // A tail chain across two functions likewise:
+  // even and odd hand the turn to each other, and
+  // neither frame outlives the hand-off.
+  const mutual = [
+    "even : n ?",
+    "  n < 1 : 1",
+    "  odd (n - 1)",
+    "odd : n ?",
+    "  n < 1 : 0",
+    "  even (n - 1)",
+    "r : even 300000",
+  ].join("\n");
+  assert.deepEqual(compileProgramRiscv(mutual).skipped, []);
+  assert.deepEqual(runQemuLong(mutual), ["1"]);
+});
+
+test("riscv tail calls: branch arms answer as the value stage answers", { skip: qemuSkip }, () => {
+  // Each program's value definitions are compared
+  // against the interpreter's own answers. The
+  // corpus walks the eligibility rule's edges: a
+  // branch arm whose value may be !_ is NOT a tail
+  // call (its !_ still falls through to the next
+  // arm), an arm calling a never-void function is,
+  // a default row flows verbatim (including to a
+  // function the defaults complete, and to a
+  // shared value definition entered through its
+  // wrapper).
+  const corpus: readonly { src: string; names: readonly string[] }[] = [
+    {
+      src: [
+        "count : n acc ?",
+        "  n < 1 : acc",
+        "  count (n - 1) (acc + n)",
+        "s : count 100 0",
+        "t : count 0 7",
+      ].join("\n"),
+      names: ["s", "t"],
+    },
+    {
+      src: [
+        "pick : n ?",
+        "  n < 0 : 5 / 0",
+        "  n * 10",
+        "a : pick (0 - 3)",
+        "b : pick 4",
+      ].join("\n"),
+      names: ["a", "b"],
+    },
+    {
+      src: [
+        "dbl : x ? x * 2",
+        "go : n ?",
+        "  n < 0 : 1 / 0",
+        "  n = 0 : dbl 21",
+        "  99",
+        "x : go 0",
+        "y : go (0 - 1)",
+        "z : go 3",
+      ].join("\n"),
+      names: ["x", "y", "z"],
+    },
+    {
+      src: ["base : 41", "get : x ? base", "r : get 0"].join("\n"),
+      names: ["base", "r"],
+    },
+  ];
+  for (const { src, names } of corpus) {
+    assert.deepEqual(compileProgramRiscv(src).skipped, [], src);
+    const ints = interpreterInts(src);
+    const lines = runQemu(src);
+    assert.deepEqual(
+      lines,
+      names.map((n) => (ints.get(n) as bigint).toString()),
+      src,
+    );
+  }
+  // A default row's tail call to a function the
+  // defaults complete: the padded call happens at
+  // the callee's raw twin and its prologue fills
+  // the open mouth. (Asserted directly, not
+  // through the interpreter: the value stage holds
+  // `gq 4` as a partial application — the compiled
+  // stages fill defaults eagerly at the call, the
+  // value stage at the nearest evaluation site, as
+  // compile.ts's header records.)
+  const defaulted = [
+    "gq :",
+    "\t\tx",
+    "\t\ty : x + 1",
+    "\t? x + y",
+    "wrap : n ?",
+    "  n < 1 : 0",
+    "  gq (n - 1)",
+    "w : wrap 5",
+  ].join("\n");
+  assert.deepEqual(compileProgramRiscv(defaulted).skipped, []);
+  assert.deepEqual(runQemu(defaulted), ["9"]);
+});
+
+test("riscv tail calls: non-tail recursion still nests and answers as before", { skip: qemuSkip }, () => {
+  // sum's recursive call stands inside an addition
+  // and fib's inside two: neither is in tail
+  // position, both still arrive through the
+  // wrapper as ordinary calls, and the answers are
+  // the value stage's.
+  const src = [
+    "sum : n ? (n < 1 & 0) | (n + sum (n - 1))",
+    "fib : n ? (n < 2 & n) | (fib (n - 1) + fib (n - 2))",
+    "s : sum 100",
+    "f : fib 15",
+  ].join("\n");
+  assert.deepEqual(compileProgramRiscv(src).skipped, []);
+  const ints = interpreterInts(src);
+  assert.deepEqual(runQemu(src), [
+    (ints.get("s") as bigint).toString(),
+    (ints.get("f") as bigint).toString(),
+  ]);
+});
+
 test("riscv pins: a 0u char literal is outside the slice, like \\a; bit ops over plain numbers stay outside", () => {
   // The RISC-V slice has never carried char/string
   // literals (\a is refused with this same reason), so

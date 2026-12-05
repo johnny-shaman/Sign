@@ -148,15 +148,40 @@
  *    away, and the entry code zeroes the cells
  *    before anything runs (a run is one boot: the
  *    entry calls each value definition once, in
- *    written order, and halts). This stage has no
- *    wrapper/twin split, and needs none: every
- *    reference and the entry alike arrive through
- *    `def:<name>`, so a done test at the function's
- *    head and a store call at its tail cover every
- *    path — both served by two small shared
- *    routines, since the code shares its arena
- *    with the data and per-definition code is kept
- *    lean.
+ *    written order, and halts). Every reference
+ *    and the entry alike arrive through
+ *    `def:<name>` — the wrapper below — so a done
+ *    test at the wrapper's head and a store call
+ *    at its tail cover every path, both served by
+ *    two small shared routines, since the code
+ *    shares its arena with the data and
+ *    per-definition code is kept lean.
+ *
+ * 8. Tail calls. Every definition is emitted
+ *    twice, as on the WASM stage: a wrapper (at
+ *    `def:`), which owns the definition boundary
+ *    of section 7, and a raw twin (at `raw:`),
+ *    which holds the body itself. RISC-V has no
+ *    return_call: a call in tail position
+ *    evaluates its arguments into the argument
+ *    registers, tears the current raw frame down
+ *    (restore the saved registers, reset the
+ *    stack pointer) and jumps to the callee's raw
+ *    twin without linking, so the callee returns
+ *    straight to the wrapper that entered the
+ *    chain and a chain of tail calls runs in
+ *    constant stack under that one wrapper. The
+ *    eligibility analysis is the WASM stage's,
+ *    ported unchanged: a body root and a block's
+ *    default row flow verbatim; a branch arm and
+ *    a procedure's last row are tail positions
+ *    only when the tree can never answer `!_`
+ *    under the neverVoid greatest fixpoint (a
+ *    `!_` arm would have fallen through); a tail
+ *    reference to a shared value definition still
+ *    enters through its wrapper, where the shared
+ *    value lives. A dynamic force is never a tail
+ *    call, as on the WASM stage.
  *
  *    How much of the WASM stage's machinery the
  *    port needs is decided by this runtime's shape,
@@ -598,6 +623,98 @@ function mayBeVoid(tree: Tree, env: CheckEnv): boolean {
     }
     default:
       return true;
+  }
+}
+
+/** The environment of the tail-call analysis: the
+ *  names that arrive as parameters (any of them can
+ *  be `!_`), the check environment, and the set of
+ *  definitions currently proven never to answer `!_`.
+ *  Ported from the WASM compiler (compile.ts), word
+ *  for word where this stage's kinds allow. */
+interface VoidEnv {
+  readonly params: ReadonlySet<string>;
+  readonly cenv: CheckEnv;
+  readonly neverVoid: ReadonlySet<string>;
+}
+
+/** Whether a tree can answer `!_` — the tail-call
+ *  analysis. Conservative wherever mayBeVoid is, and
+ *  stricter in two places: a parameter name can be
+ *  `!_` (it arrives as a pair, and V3 lets it vanish),
+ *  and an application is read as the call it makes
+ *  (a partial application in fact answers a present
+ *  record, but reading it as a call only ever costs
+ *  a tail call, never soundness). A branch block is
+ *  present whenever its default is: a matched branch
+ *  whose value is `!_` falls through to it, and a
+ *  branch answering present is present itself. */
+function treeMayVoid(t: Tree | BlockBody, ve: VoidEnv): boolean {
+  if (t.type === "block") {
+    const rows = t.rows;
+    if (!rows.some((r) => r.type === "branch")) {
+      return rows.some((r) => r.type === "row" && treeMayVoid(r.tree, ve));
+    }
+    let bare: Tree | undefined;
+    for (const r of rows) if (r.type === "row") bare = r.tree;
+    return bare === undefined ? true : treeMayVoid(bare, ve);
+  }
+  switch (t.type) {
+    case "apply": {
+      const { head } = spine(t);
+      if (head.type !== "name") return true;
+      const info = ve.cenv.infos.get(head.text);
+      return info?.kind === "fn" ? !ve.neverVoid.has(head.text) : true;
+    }
+    case "name": {
+      if (ve.params.has(t.text)) return true;
+      const info = ve.cenv.infos.get(t.text);
+      if (info?.kind === "fn") return false; // a delay record, present as it stands
+      return !ve.neverVoid.has(t.text);
+    }
+    case "construct":
+    case "product":
+      return t.items.every((item) => treeMayVoid(item, ve));
+    case "bracket":
+      return treeMayVoid(t.inner, ve);
+    default:
+      return mayBeVoid(t, ve.cenv);
+  }
+}
+
+/** Whether a tree standing in a verbatim tail
+ *  position — its pair becomes the function's answer
+ *  exactly as it stands — may be emitted with tail
+ *  calls inside it. At a branch arm the position is
+ *  verbatim only when the tree can never answer `!_`
+ *  (a `!_` there would have fallen through to the
+ *  next arm), which is the test applied here; the
+ *  caller passes tail unconditionally only where the
+ *  pair already flows verbatim today (a body root, a
+ *  block's default row). A block or bracket delegates
+ *  to what it wraps. */
+function tailEligible(t: Tree | BlockBody, ve: VoidEnv): boolean {
+  if (t.type === "block") return !treeMayVoid(t, ve);
+  switch (t.type) {
+    case "apply": {
+      const { head, args } = spine(t);
+      if (head.type !== "name") return false;
+      const info = ve.cenv.infos.get(head.text);
+      if (info?.kind !== "fn" || !ve.neverVoid.has(head.text)) return false;
+      const den = denOfName(head.text, ve.cenv);
+      if (den === undefined) return false;
+      const total = den.caps.length + spreadArgs(den, args, ve.cenv).length;
+      return total >= info.arity || fillsByDefaults(info, total);
+    }
+    case "name": {
+      if (ve.params.has(t.text)) return false;
+      const info = ve.cenv.infos.get(t.text);
+      return info !== undefined && info.kind !== "fn" && ve.neverVoid.has(t.text);
+    }
+    case "bracket":
+      return tailEligible(t.inner, ve);
+    default:
+      return false;
   }
 }
 
@@ -1574,10 +1691,65 @@ interface REmit {
    *  depth-0 boundary leaves its delay-stack
    *  segment standing instead of reclaiming it. */
   readonly memoDirty: bigint | undefined;
+  /** Definitions proven to answer a present value
+   *  on every path (the greatest fixpoint over the
+   *  settled table, as on the WASM stage). A branch
+   *  arm whose value calls one can never fall
+   *  through on `!_`, so that call may be emitted
+   *  as a tail call without changing what the
+   *  block answers. */
+  readonly neverVoid: ReadonlySet<string>;
+  /** The shared (memoized) value definitions: a
+   *  tail reference to one enters it through its
+   *  wrapper (`def:`), where the shared value
+   *  lives, exactly as on the WASM stage. */
+  readonly memoNames: ReadonlySet<string>;
+  /** The definitions that have a raw twin
+   *  (`raw:`): every compiled definition except
+   *  the inputs, whose leaf is its wrapper alone. */
+  readonly rawNames: ReadonlySet<string>;
+  /** The frame the body being emitted stands in:
+   *  its size and the saved return address / frame
+   *  pointer's offsets from the frame pointer. A
+   *  tail call tears exactly this frame down and
+   *  jumps, leaving the wrapper that entered the
+   *  chain to answer for the result. Set only
+   *  while a raw twin's body is emitted. */
+  readonly tailFrame?: {
+    readonly frame: number;
+    readonly raOff: number;
+    readonly savedOff: number;
+  };
 }
 
 function checkEnvOf(e: REmit): CheckEnv {
   return { params: e.params, infos: e.infos, anon: e.anon, syn: e.syn };
+}
+
+function voidEnvOf(e: REmit): VoidEnv {
+  return {
+    params: new Set([...e.params.keys(), ...e.slots.keys()]),
+    cenv: checkEnvOf(e),
+    neverVoid: e.neverVoid,
+  };
+}
+
+/** Tear the current raw frame down (restore the
+ *  return address and the caller's frame pointer,
+ *  reset the stack) and jump to `label` without
+ *  linking: the jump's target returns straight to
+ *  this function's wrapper, whose boundary owns
+ *  the chain's result. The argument registers are
+ *  the caller's care — this sequence reads only
+ *  the frame and t6. */
+function emitTailJump(e: REmit, label: string): void {
+  const a = e.a;
+  const tf = e.tailFrame as { frame: number; raOff: number; savedOff: number };
+  a.emit(ld(RA, FP, tf.raOff));
+  a.emit(ld(T6, FP, tf.savedOff));
+  a.emit(addi(SP, FP, tf.frame));
+  a.emit(mv(FP, T6));
+  a.jal(ZERO, label);
 }
 
 function pushPair(a: Asm): void {
@@ -1685,7 +1857,20 @@ function emitCmpReg(a: Asm, op: string, rd: number, x: number, y: number, unsign
   }
 }
 
-function emit(e: REmit, tree: Tree): void {
+/** Emit the instructions computing a tree's pair
+ *  in (a0, a1). With `tail`, the pair the tree
+ *  computes is the function's own answer, flowing
+ *  verbatim to its return: a call standing here
+ *  may tear the raw frame down and jump to the
+ *  callee's raw twin instead of calling, so a
+ *  chain of tail calls runs in constant stack
+ *  under the one outermost wrapper. The caller
+ *  passes tail only where that flow already holds
+ *  — a body root, a block's default row — or
+ *  where tailEligible has proven the tree can
+ *  never answer `!_` (a branch arm, whose `!_`
+ *  would have fallen through). */
+function emit(e: REmit, tree: Tree, tail = false): void {
   const a = e.a;
   const env = checkEnvOf(e);
   switch (tree.type) {
@@ -1736,11 +1921,27 @@ function emit(e: REmit, tree: Tree): void {
         buildRecordFromStack(a, e.index.get(tree.text) as number, info.arity, 0, 0, 0);
         return;
       }
+      if (tail && e.tailFrame !== undefined) {
+        // A shared value definition is entered
+        // through its wrapper even in tail
+        // position: the pair the wrapper answers
+        // is the raw twin's own, read from the
+        // cell once it stands. Any other compiled
+        // definition is entered at its raw twin;
+        // an input has no twin and keeps its leaf.
+        const label = e.memoNames.has(tree.text)
+          ? `def:${tree.text}`
+          : e.rawNames.has(tree.text)
+            ? `raw:${tree.text}`
+            : `def:${tree.text}`;
+        emitTailJump(e, label);
+        return;
+      }
       a.jal(RA, `def:${tree.text}`);
       return;
     }
     case "bracket":
-      emit(e, tree.inner);
+      emit(e, tree.inner, tail);
       return;
     case "lambda":
     case "compose": {
@@ -1764,7 +1965,7 @@ function emit(e: REmit, tree: Tree): void {
       emitInfix(e, tree);
       return;
     case "apply":
-      emitApply(e, tree);
+      emitApply(e, tree, tail);
       return;
     default:
       throw new Error(`emit: ${tree.type} outside the slice`);
@@ -2624,12 +2825,22 @@ function emitFold(
  *  pair slots already on the stack (captured first,
  *  then added). The seats' kinds decide the sequence
  *  wraps; `argKinds` aligns with the pairs when the
- *  arguments were trees. */
+ *  arguments were trees. With `tail`, the force is
+ *  this function's own answer: when it happens, it
+ *  tears the raw frame down and jumps to the
+ *  callee's raw twin instead of calling; when an
+ *  argument is `!_` the force still answers the
+ *  void pair in place, exactly as the plain path
+ *  does. A target with defaults is entered at its
+ *  raw twin the same way — the call always happens
+ *  there, padded with `!_` where mouths are still
+ *  open, and its prologue fills or refuses. */
 function emitForceFromPairs(
   e: REmit,
   den: ClosureDen,
   total: number,
   argKinds: readonly (CheckOk | undefined)[] | undefined,
+  tail = false,
 ): void {
   const a = e.a;
   const env = checkEnvOf(e);
@@ -2640,6 +2851,7 @@ function emitForceFromPairs(
     dropPairs(a, total);
     return;
   }
+  const canTail = tail && e.tailFrame !== undefined;
   const end = a.uniq("force");
   const isVoid = a.uniq("forceV");
   for (let i = 0; i < total; i++) {
@@ -2675,8 +2887,16 @@ function emitForceFromPairs(
     }
   }
   dropPairs(a, total);
-  a.jal(RA, `def:${den.target}`);
-  a.j(end);
+  if (canTail) {
+    // The arguments stand in the registers and the
+    // pair slots are dropped: tear the raw frame
+    // down and jump — the callee's raw twin returns
+    // straight to this function's wrapper.
+    emitTailJump(e, `raw:${den.target}`);
+  } else {
+    a.jal(RA, `def:${den.target}`);
+    a.j(end);
+  }
   a.here(isVoid);
   dropPairs(a, total);
   a.li(A0, 0n);
@@ -2684,7 +2904,7 @@ function emitForceFromPairs(
   a.here(end);
 }
 
-function emitForce(e: REmit, den: ClosureDen, args: readonly Tree[]): void {
+function emitForce(e: REmit, den: ClosureDen, args: readonly Tree[], tail = false): void {
   const env = checkEnvOf(e);
   const all = [...den.caps, ...args];
   for (const t of all) {
@@ -2695,7 +2915,7 @@ function emitForce(e: REmit, den: ClosureDen, args: readonly Tree[]): void {
     const c = checkExpr(t, env);
     return "reason" in c ? undefined : c;
   });
-  emitForceFromPairs(e, den, all.length, kinds);
+  emitForceFromPairs(e, den, all.length, kinds, tail);
 }
 
 /** Force a delay whose record is read back at run
@@ -2848,7 +3068,7 @@ function emitDynamicSite(
   emitDynamicForceInline(e, args.length, mode !== "plain");
 }
 
-function emitApply(e: REmit, tree: Extract<Tree, { type: "apply" }>): void {
+function emitApply(e: REmit, tree: Extract<Tree, { type: "apply" }>, tail = false): void {
   const env = checkEnvOf(e);
   const { head, args: rawArgs } = spine(tree);
   if (isFoldHead(head)) {
@@ -2863,11 +3083,11 @@ function emitApply(e: REmit, tree: Extract<Tree, { type: "apply" }>): void {
     const info = e.infos.get(head.text);
     if (info?.kind === "fn") {
       const den: ClosureDen = { target: head.text, caps: [] };
-      emitForce(e, den, spreadArgs(den, rawArgs, env));
+      emitForce(e, den, spreadArgs(den, rawArgs, env), tail);
       return;
     }
     if (info?.kind === "closure" && info.den !== undefined) {
-      emitForce(e, info.den, spreadArgs(info.den, rawArgs, env));
+      emitForce(e, info.den, spreadArgs(info.den, rawArgs, env), tail);
       return;
     }
     throw new Error("emit: apply outside the slice");
@@ -2875,7 +3095,7 @@ function emitApply(e: REmit, tree: Extract<Tree, { type: "apply" }>): void {
   if (head.type === "marked" && (head.marks[0] === "@" || head.marks[0] === "$")) {
     const den = markedDen(head.marks, head.core, env);
     if (!("reason" in den)) {
-      emitForce(e, den, spreadArgs(den, rawArgs, env));
+      emitForce(e, den, spreadArgs(den, rawArgs, env), tail);
       return;
     }
     const key = head.marks.join(" ");
@@ -2886,7 +3106,7 @@ function emitApply(e: REmit, tree: Extract<Tree, { type: "apply" }>): void {
   if (head.type === "bracket" || head.type === "compose" || head.type === "lambda") {
     const inner = checkExpr(head, env);
     if (!("reason" in inner) && inner.kind === "closure" && inner.den !== undefined) {
-      emitForce(e, inner.den, spreadArgs(inner.den, rawArgs, env));
+      emitForce(e, inner.den, spreadArgs(inner.den, rawArgs, env), tail);
       return;
     }
     throw new Error("emit: apply outside the slice");
@@ -2894,34 +3114,47 @@ function emitApply(e: REmit, tree: Extract<Tree, { type: "apply" }>): void {
   throw new Error("emit: apply outside the slice");
 }
 
-function emitBlock(e: REmit, body: BlockBody): void {
+function emitBlock(e: REmit, body: BlockBody, tail = false): void {
   const a = e.a;
   const end = a.uniq("block");
+  const ve = tail ? voidEnvOf(e) : undefined;
   if (!body.rows.some((r) => r.type === "branch")) {
     // A procedure: rows in order; a !_ row ends it.
     body.rows.forEach((row, i) => {
       if (row.type !== "row") return;
-      emit(e, row.tree);
+      // Only the last row's pair leaves the block,
+      // and only when it can never be !_ (a !_ row
+      // ends the block with the canonical void pair,
+      // which a tail call would not reproduce).
+      emit(e, row.tree, tail && i === body.rows.length - 1 && tailEligible(row.tree, ve as VoidEnv));
       if (i < body.rows.length - 1) a.beqz(A1, end);
     });
     a.here(end);
     return;
   }
-  for (const row of body.rows) {
+  body.rows.forEach((row, i) => {
     if (row.type === "row") {
-      emit(e, row.tree); // the default row
+      // The default row: its pair becomes the
+      // block's answer exactly as it stands — but
+      // only from the trailing row, whose answer
+      // nothing after it can override.
+      emit(e, row.tree, tail && i === body.rows.length - 1);
       a.j(end);
-      continue;
+      return;
     }
     const next = a.uniq("branch");
     emit(e, row.cond);
     a.beqz(A1, next);
-    if (row.value.type === "block") emitBlock(e, row.value);
-    else emit(e, row.value);
+    // A branch arm's !_ falls through to the next
+    // arm, so its calls are tail calls only when
+    // the value can never be !_ (tailEligible).
+    const elig = tail && tailEligible(row.value, ve as VoidEnv);
+    if (row.value.type === "block") emitBlock(e, row.value, elig);
+    else emit(e, row.value, elig);
     a.beqz(A1, next); // a !_ value moves to the next branch
     a.j(end);
     a.here(next);
-  }
+  });
   a.li(A0, 0n);
   a.li(A1, 0n);
   a.here(end);
@@ -2933,12 +3166,18 @@ function emitBlock(e: REmit, body: BlockBody): void {
  *  before. The arguments sit in the frame's slots,
  *  mouth i at byte offset 8*i from the frame
  *  pointer. */
-function emitComposeBody(e: REmit, tree: Extract<Tree, { type: "compose" }>, arity: number): void {
+function emitComposeBody(
+  e: REmit,
+  tree: Extract<Tree, { type: "compose" }>,
+  arity: number,
+  tail = false,
+): void {
   const a = e.a;
   const env = checkEnvOf(e);
   tree.stages.forEach((stage, si) => {
     const den = liftDen(stage, env);
     if ("reason" in den) throw new Error("emit: composition outside the slice");
+    const stageTail = tail && si === tree.stages.length - 1;
     if (si === 0) {
       for (const cap of den.caps) {
         emit(e, cap);
@@ -2949,7 +3188,7 @@ function emitComposeBody(e: REmit, tree: Extract<Tree, { type: "compose" }>, ari
         a.li(A1, 1n);
         pushPair(a);
       }
-      emitForceFromPairs(e, den, den.caps.length + arity, undefined);
+      emitForceFromPairs(e, den, den.caps.length + arity, undefined, stageTail);
     } else {
       // The flowing value is saved beneath the
       // stage's captured pairs, then restacked behind
@@ -2963,7 +3202,7 @@ function emitComposeBody(e: REmit, tree: Extract<Tree, { type: "compose" }>, ari
       a.emit(ld(A0, SP, 16 * n));
       a.emit(ld(A1, SP, 16 * n + 8));
       pushPair(a);
-      emitForceFromPairs(e, den, n + 1, undefined);
+      emitForceFromPairs(e, den, n + 1, undefined, stageTail);
       a.emit(addi(SP, SP, 16)); // the saved slot
     }
   });
@@ -3555,6 +3794,33 @@ function emitMemoStore(a: Asm, dirty: bigint): void {
   a.emit(ret());
 }
 
+/** Whether the boundary snapshot of a shape emits
+ *  no code at all: a scalar has nothing inside it,
+ *  a sequence of scalars nothing that can dangle,
+ *  and a structure of scalars the same — exactly
+ *  the early returns in emitCopyValueR. Any other
+ *  shape's copy is real code (a container's re-lay
+ *  loop, a delay record's traversal). */
+function copyIsEmpty(shape: CheckOk): boolean {
+  switch (shape.kind) {
+    case "int":
+    case "uint":
+    case "addr":
+      return true;
+    case "seq":
+      return (
+        shape.elem !== undefined &&
+        (shape.elem.kind === "int" || shape.elem.kind === "uint" || shape.elem.kind === "addr")
+      );
+    case "struct":
+      return shape.fields.every(
+        (f) => f.kind.kind === "int" || f.kind.kind === "uint" || f.kind.kind === "addr",
+      );
+    case "closure":
+      return false;
+  }
+}
+
 /** The shape of a definition's result, for the
  *  boundary snapshot — the WASM stage's reading. */
 function resultShapeOf(info: DefInfo): CheckOk {
@@ -3899,6 +4165,94 @@ export function compileProgramRiscv(
   ];
   const index = new Map(fnNames.map((n, i) => [n, i] as const));
   const treeOf = new Map(entries.map((en) => [en.name, en.tree] as const));
+  // Which definitions can never answer `!_`: start
+  // from every compiled name (and every input, whose
+  // header states it present) and disqualify any
+  // whose body can answer `!_` under the current set,
+  // to a fixpoint. The property is coinductive — a
+  // recursive definition stands as long as every arm
+  // stands — so the greatest fixpoint is the honest
+  // one, and treeMayVoid is conservative at every
+  // step, so a name leaves the set on any doubt. A
+  // closure definition's value is a record, present
+  // as it stands, and is never disqualified. (The
+  // WASM compiler's analysis, ported; its seat list
+  // is this stage's shape — pattern-bound names take
+  // their kinds from the body's own reading, as in
+  // defInfo, and a parameter block's names are its
+  // name rows'.)
+  const neverVoid = new Set<string>();
+  {
+    const veOf = new Map<string, VoidEnv>();
+    for (const en of entries) {
+      const info = infos.get(en.name);
+      if (info === undefined) continue;
+      const shape = defShape(en.tree);
+      let paramNames: readonly string[] = [];
+      let paramKinds = new Map<string, ParamKind>();
+      if (synNames.has(en.name)) {
+        paramNames = Array.from(
+          { length: info.kind === "fn" ? info.arity : 0 },
+          (_, i) => `#${i}`,
+        );
+      } else if (info.kind === "fn" && shape.pattern !== undefined) {
+        const bound = new Set<string>();
+        patternNames(shape.pattern as readonly unknown[], bound);
+        const spreads = new Set<string>();
+        collectSpreads(shape.pattern, spreads);
+        const body = (en.tree as Extract<Tree, { type: "lambda" }>).body as Tree;
+        const needs = scanParamNeeds(body, [...bound]);
+        paramNames = [...bound];
+        paramKinds = new Map(
+          paramNames.map((p) => {
+            const s = needs.get(p);
+            const kind: ParamKind = spreads.has(p)
+              ? "seq"
+              : s?.has("closure") === true
+                ? "closure"
+                : s?.has("seq") === true
+                  ? "seq"
+                  : "int";
+            return [p, kind] as const;
+          }),
+        );
+      } else if (info.kind === "fn" && shape.rows !== undefined) {
+        const names = shape.rows
+          .filter((r): r is Extract<ParamRow, { type: "name" }> => r.type === "name")
+          .map((r) => r.name);
+        paramNames = names;
+        paramKinds = new Map(
+          names.map((p, i) => [p, info.params[i] ?? "int"] as const),
+        );
+      } else if (info.kind === "fn" && shape.params !== undefined) {
+        paramNames = shape.params;
+        paramKinds = new Map(
+          paramNames.map((p, i) => [p, info.params[i] ?? "int"] as const),
+        );
+      }
+      veOf.set(en.name, {
+        params: new Set(paramNames),
+        cenv: { params: paramKinds, infos, anon, syn },
+        neverVoid,
+      });
+    }
+    for (const en of entries) if (infos.has(en.name)) neverVoid.add(en.name);
+    for (const [name] of inputSigs) neverVoid.add(name);
+    for (let changed = true; changed; ) {
+      changed = false;
+      for (const name of [...neverVoid]) {
+        const ve = veOf.get(name);
+        if (ve === undefined) continue; // an input: stated present
+        if (infos.get(name)?.kind === "closure") continue; // a record is present
+        const tree = treeOf.get(name) as Tree;
+        const body = tree.type === "lambda" ? tree.body : tree;
+        if (treeMayVoid(body, ve)) {
+          neverVoid.delete(name);
+          changed = true;
+        }
+      }
+    }
+  }
   // Which value definitions are computed once and
   // shared by every later reference — the WASM
   // stage's rule, word for word. A definition whose
@@ -4055,9 +4409,20 @@ export function compileProgramRiscv(
   const memoBytes = memoNames.length === 0 ? 0 : 24 * memoNames.length + 8;
 
   const a = new Asm();
-  const baseEmit: Omit<REmit, "params" | "slots"> = {
+  const rawNames = new Set(
+    fnNames.filter((n) => !inputCells.has(n)),
+  );
+  const baseEmit: Omit<REmit, "params" | "slots" | "tailFrame"> = {
     a, infos, anon, syn, index, fnNames, memoDirty,
+    neverVoid,
+    memoNames: new Set(memoNames),
+    rawNames,
   };
+  // The one wrapper frame shape, shared by every
+  // definition: the saved pair, then the boundary
+  // slots — the value definitions' long-standing
+  // layout, now every wrapper's.
+  const wrapperSlots: BoundarySlots = { bnd: 16, base: 24, resV: 32, resF: 40, segLo: 48 };
   // Entry: the stack, the cells, the static function
   // objects (one per function and addressed flag,
   // written once here and never overwritten), each
@@ -4117,6 +4482,33 @@ export function compileProgramRiscv(
     emitMemoHit(a);
     emitMemoStore(a, memoDirty);
   }
+  // The wrappers' boundary bookkeeping, shared:
+  // every wrapper's frame is the same shape (the
+  // slots below), so the prologue and the two
+  // copy-free epilogues are emitted once here and
+  // called, not inlined per definition — the code
+  // shares its arena with the data, and a program
+  // of thousands of definitions must stay lean
+  // (the memo routines' discipline, extended to
+  // the boundary the tail-call split gave every
+  // definition). A result whose snapshot copy is
+  // real code keeps its inline epilogue in the
+  // wrapper; these two cover the rest: a shaped
+  // result the copy passes over (reclaim the
+  // segment) and an unshaped one (a present result
+  // leaves its segment standing).
+  {
+    const e: REmit = { ...baseEmit, params: new Map(), slots: new Map() };
+    a.here("bnd_pro");
+    emitBoundaryPrologue(a, wrapperSlots);
+    a.emit(ret());
+    a.here("bnd_epi_reclaim");
+    emitBoundaryEpilogue(e, wrapperSlots, { kind: "int" }, true);
+    a.emit(ret());
+    a.here("bnd_epi_unshaped");
+    emitBoundaryEpilogue(e, wrapperSlots, { kind: "int" }, false);
+    a.emit(ret());
+  }
 
   const epilogue = (frame: number, raOff: number, savedOff: number): void => {
     a.emit(ld(RA, FP, raOff));
@@ -4124,6 +4516,65 @@ export function compileProgramRiscv(
     a.emit(addi(SP, FP, frame));
     a.emit(mv(FP, T6));
     a.emit(ret());
+  };
+
+  // Every definition is emitted twice, as on the
+  // WASM stage: a wrapper (at `def:`), which owns
+  // the definition boundary — the call-depth
+  // bookkeeping and the snapshot — and a raw twin
+  // (at `raw:`), which holds the body itself. A
+  // call in tail position tears the current raw
+  // frame down and jumps to the callee's raw twin,
+  // so a chain of tail calls runs in constant
+  // stack under the one outermost wrapper, whose
+  // boundary answers for the chain's result (with
+  // the wrapper-owning definition's own result
+  // shape, as on the WASM stage). The wrapper's
+  // frame is the value definitions' long-standing
+  // one: the saved pair, then the boundary slots.
+  // Its setup and prologue read and write only the
+  // frame and the t registers, so the argument
+  // registers reach the raw twin as they arrived.
+  const emitWrapper = (name: string, info: DefInfo, memoCell: bigint | undefined): void => {
+    const e: REmit = { ...baseEmit, params: new Map(), slots: new Map() };
+    if (memoCell !== undefined) {
+      // A shared definition: if the done word
+      // stands, the shared hit routine answers the
+      // stored pair as it stands — no frame, no
+      // depth count, no boundary. Every reference
+      // and the entry's own call arrive here, so
+      // this one test is the whole fast path. (A
+      // jump, not a branch, and ra left untouched:
+      // the routine may sit a whole program away,
+      // and it returns straight to this
+      // definition's caller.)
+      const body = a.uniq("memoBody");
+      a.li(T0, memoCell + 16n);
+      a.emit(ld(T1, T0, 0)); // the done word
+      a.beqz(T1, body);
+      a.jal(ZERO, "memo_hit");
+      a.here(body);
+    }
+    a.emit(addi(SP, SP, -56));
+    a.emit(sd(RA, SP, 0));
+    a.emit(sd(FP, SP, 8));
+    a.emit(mv(FP, SP));
+    a.jal(RA, "bnd_pro");
+    a.jal(RA, `raw:${name}`);
+    const shape = resultShapeOf(info);
+    const shaped = fullyShaped(shape, checkEnvOf(e));
+    if (!shaped) a.jal(RA, "bnd_epi_unshaped");
+    else if (copyIsEmpty(shape)) a.jal(RA, "bnd_epi_reclaim");
+    else emitBoundaryEpilogue(e, wrapperSlots, shape, true);
+    if (memoCell !== undefined) {
+      // Stand the computed pair in the cell, by way
+      // of the shared store routine. ra is safe to
+      // spend on the call: the frame teardown below
+      // reloads it from its slot.
+      a.li(T0, memoCell);
+      a.jal(RA, "memo_store");
+    }
+    epilogue(56, 0, 8);
   };
 
   for (const name of fnNames) {
@@ -4153,64 +4604,49 @@ export function compileProgramRiscv(
       continue;
     }
     if (info.kind !== "fn") {
-      const e: REmit = { ...baseEmit, params: new Map(), slots: new Map() };
-      const slots: BoundarySlots = { bnd: 16, base: 24, resV: 32, resF: 40, segLo: 48 };
-      const memoCell = memoCells.get(name);
-      if (memoCell !== undefined) {
-        // A shared definition: if the done word
-        // stands, the shared hit routine answers
-        // the stored pair as it stands — no frame,
-        // no depth count, no boundary. Every
-        // reference and the entry's own call arrive
-        // here, so this one test is the whole fast
-        // path. (A jump, not a branch, and ra left
-        // untouched: the routine may sit a whole
-        // program away, and it returns straight to
-        // this definition's caller.)
-        const body = a.uniq("memoBody");
-        a.li(T0, memoCell + 16n);
-        a.emit(ld(T1, T0, 0)); // the done word
-        a.beqz(T1, body);
-        a.jal(ZERO, "memo_hit");
-        a.here(body);
-      }
-      a.emit(addi(SP, SP, -56));
+      // The wrapper owns the boundary (and the
+      // shared cell, when this definition has one);
+      // the raw twin holds the body alone, in a
+      // frame of just the saved pair — a value
+      // definition's body names no parameters, so
+      // no slot is read through the frame pointer.
+      emitWrapper(name, info, memoCells.get(name));
+      a.here(`raw:${name}`);
+      a.emit(addi(SP, SP, -16));
       a.emit(sd(RA, SP, 0));
       a.emit(sd(FP, SP, 8));
       a.emit(mv(FP, SP));
-      emitBoundaryPrologue(a, slots);
-      emit(e, tree);
-      const shape = resultShapeOf(info);
-      emitBoundaryEpilogue(e, slots, shape, fullyShaped(shape, checkEnvOf(e)));
-      if (memoCell !== undefined) {
-        // Stand the computed pair in the cell, by
-        // way of the shared store routine. ra is
-        // safe to spend on the call: the frame
-        // teardown below reloads it from its slot.
-        a.li(T0, memoCell);
-        a.jal(RA, "memo_store");
-      }
-      epilogue(56, 0, 8);
+      const e: REmit = {
+        ...baseEmit,
+        params: new Map(),
+        slots: new Map(),
+        tailFrame: { frame: 16, raOff: 0, savedOff: 8 },
+      };
+      emit(e, tree, true);
+      epilogue(16, 0, 8);
       continue;
     }
     if (synNames.has(name)) {
-      // A composition: a plain frame, the stages
-      // forced in written order.
+      // A composition: the wrapper owns the
+      // boundary; the raw twin's plain frame holds
+      // the arguments, the stages forced in written
+      // order.
       const k = info.arity;
-      const frame = 8 * k + 56;
-      const slots: BoundarySlots = {
-        bnd: 8 * k + 16, base: 8 * k + 24, resV: 8 * k + 32, resF: 8 * k + 40, segLo: 8 * k + 48,
-      };
+      const frame = 8 * k + 16;
+      emitWrapper(name, info, undefined);
+      a.here(`raw:${name}`);
       a.emit(addi(SP, SP, -frame));
       for (let i = 0; i < k; i++) a.emit(sd(A(i), SP, 8 * i));
       a.emit(sd(RA, SP, 8 * k));
       a.emit(sd(FP, SP, 8 * k + 8));
       a.emit(mv(FP, SP));
-      const e: REmit = { ...baseEmit, params: new Map(), slots: new Map() };
-      emitBoundaryPrologue(a, slots);
-      emitComposeBody(e, tree as Extract<Tree, { type: "compose" }>, k);
-      const shape = resultShapeOf(info);
-      emitBoundaryEpilogue(e, slots, shape, fullyShaped(shape, checkEnvOf(e)));
+      const e: REmit = {
+        ...baseEmit,
+        params: new Map(),
+        slots: new Map(),
+        tailFrame: { frame, raOff: 8 * k, savedOff: 8 * k + 8 },
+      };
+      emitComposeBody(e, tree as Extract<Tree, { type: "compose" }>, k, true);
       epilogue(frame, 8 * k, 8 * k + 8);
       continue;
     }
@@ -4233,26 +4669,23 @@ export function compileProgramRiscv(
         kinds.set(p, s?.has("closure") === true ? "closure" : s?.has("seq") === true ? "seq" : "int");
       }
       const slots = new Map(names.map((n, j) => [n, { v: 16 * j, f: 16 * j + 8 }] as const));
-      const frame = 16 * names.length + 56;
-      const bslots: BoundarySlots = {
-        bnd: 16 * names.length + 16,
-        base: 16 * names.length + 24,
-        resV: 16 * names.length + 32,
-        resF: 16 * names.length + 40,
-        segLo: 16 * names.length + 48,
-      };
+      const frame = 16 * names.length + 16;
+      emitWrapper(name, info, undefined);
+      a.here(`raw:${name}`);
       a.emit(addi(SP, SP, -frame));
       a.emit(sd(RA, SP, 16 * names.length));
       a.emit(sd(FP, SP, 16 * names.length + 8));
       a.emit(mv(FP, SP));
-      const e: REmit = { ...baseEmit, params: kinds, slots };
-      emitBoundaryPrologue(a, bslots);
+      const e: REmit = {
+        ...baseEmit,
+        params: kinds,
+        slots,
+        tailFrame: { frame, raOff: 16 * names.length, savedOff: 16 * names.length + 8 },
+      };
       a.emit(mv(T5, A0)); // the sequence being projected
       projectPattern(e, shape.pattern, slots);
-      if (body.type === "block") emitBlock(e, body);
-      else emit(e, body);
-      const rshape = resultShapeOf(info);
-      emitBoundaryEpilogue(e, bslots, rshape, fullyShaped(rshape, checkEnvOf(e)));
+      if (body.type === "block") emitBlock(e, body, true);
+      else emit(e, body, true);
       epilogue(frame, 16 * names.length, 16 * names.length + 8);
       continue;
     }
@@ -4264,10 +4697,9 @@ export function compileProgramRiscv(
       const kinds = new Map(names.map((n, i) => [n, info.params[i] as ParamKind] as const));
       const slots = new Map(names.map((n, i) => [n, { v: 16 * i, f: 16 * i + 8 }] as const));
       const k = names.length;
-      const frame = 16 * k + 56;
-      const bslots: BoundarySlots = {
-        bnd: 16 * k + 16, base: 16 * k + 24, resV: 16 * k + 32, resF: 16 * k + 40, segLo: 16 * k + 48,
-      };
+      const frame = 16 * k + 16;
+      emitWrapper(name, info, undefined);
+      a.here(`raw:${name}`);
       a.emit(addi(SP, SP, -frame));
       for (let i = 0; i < k; i++) {
         a.emit(sd(A(2 * i), SP, 16 * i));
@@ -4276,8 +4708,12 @@ export function compileProgramRiscv(
       a.emit(sd(RA, SP, 16 * k));
       a.emit(sd(FP, SP, 16 * k + 8));
       a.emit(mv(FP, SP));
-      const e: REmit = { ...baseEmit, params: kinds, slots };
-      emitBoundaryPrologue(a, bslots);
+      const e: REmit = {
+        ...baseEmit,
+        params: kinds,
+        slots,
+        tailFrame: { frame, raOff: 16 * k, savedOff: 16 * k + 8 },
+      };
       const epi = a.uniq("defaultsEpi");
       const voidRet = a.uniq("defaultsVoid");
       rows.forEach((r, i) => {
@@ -4295,15 +4731,13 @@ export function compileProgramRiscv(
           a.here(filled);
         }
       });
-      if (body.type === "block") emitBlock(e, body);
-      else emit(e, body);
+      if (body.type === "block") emitBlock(e, body, true);
+      else emit(e, body, true);
       a.j(epi);
       a.here(voidRet);
       a.li(A0, 0n);
       a.li(A1, 0n);
       a.here(epi);
-      const rshape = resultShapeOf(info);
-      emitBoundaryEpilogue(e, bslots, rshape, fullyShaped(rshape, checkEnvOf(e)));
       epilogue(frame, 16 * k, 16 * k + 8);
       continue;
     }
@@ -4328,21 +4762,22 @@ export function compileProgramRiscv(
     const kinds = new Map(names.map((n, i) => [n, info.params[i] as ParamKind] as const));
     const slots = new Map(names.map((n, i) => [n, { v: 8 * i }] as const));
     const k = names.length;
-    const frame = 8 * k + 56;
-    const bslots: BoundarySlots = {
-      bnd: 8 * k + 16, base: 8 * k + 24, resV: 8 * k + 32, resF: 8 * k + 40, segLo: 8 * k + 48,
-    };
+    const frame = 8 * k + 16;
+    emitWrapper(name, info, undefined);
+    a.here(`raw:${name}`);
     a.emit(addi(SP, SP, -frame));
     for (let i = 0; i < k; i++) a.emit(sd(A(i), SP, 8 * i));
     a.emit(sd(RA, SP, 8 * k));
     a.emit(sd(FP, SP, 8 * k + 8));
     a.emit(mv(FP, SP));
-    const e: REmit = { ...baseEmit, params: kinds, slots };
-    emitBoundaryPrologue(a, bslots);
-    if (body.type === "block") emitBlock(e, body);
-    else emit(e, body);
-    const rshape = resultShapeOf(info);
-    emitBoundaryEpilogue(e, bslots, rshape, fullyShaped(rshape, checkEnvOf(e)));
+    const e: REmit = {
+      ...baseEmit,
+      params: kinds,
+      slots,
+      tailFrame: { frame, raOff: 8 * k, savedOff: 8 * k + 8 },
+    };
+    if (body.type === "block") emitBlock(e, body, true);
+    else emit(e, body, true);
     epilogue(frame, 8 * k, 8 * k + 8);
   }
 
