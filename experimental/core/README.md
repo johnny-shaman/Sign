@@ -520,7 +520,8 @@ conversion rules through uses: a partial application is
 the rest of the arrow (`plus1 : add 1` is `A -> A`), a
 composition chains arrows, a chained application is
 followed link by link, a get on a structure is the
-field's type, `$` turns a function's type into A, a
+field's type, `$` lifts a function onto the heap as a
+value, typed by the cell that holds it, a
 product keeps its function edges' types, and recursion
 is solved as a fixed point over the definitions. What
 cannot be followed stays `?` rather than being guessed:
@@ -556,11 +557,24 @@ seat). Arithmetic against a literal does not pin:
 `inc : x ? x + 1` stays `A -> A`, because x may be Int,
 Char or Float, and the type file does not choose. An
 address is its own type: where the spelling gives the
-address value — a literal address as written, `$` on a
-name — the signature carries the value itself
-(`p : $inc`, `ad : 0x10`), and the same address reached
-through another name is the same type; an address
-computed in the file keeps the kind Addr.
+address value — a literal address as written — the
+signature carries the value itself (`ad : 0x10`), and
+the same address reached through another name is the
+same type; an address computed in the file keeps the
+kind Addr. A `$` lift is the other address kind: the
+function it lifts lives on the heap as a value, so the
+lift's type is the cell that holds it, `Cell(W)` —
+and where the content is a function, W is the sum of
+the lift's places: the union of the shapes of every
+`$` site of that function in the file, a site's shape
+being the row of the types of the arguments the lift
+has already captured (`$add`'s shape is `[]`,
+`$[add 9]`'s is `[Int]`), spelled `Union(...)` when
+the sites disagree (`p : $inc` is `Cell([])`; two
+sites of different shapes make both sites'
+definitions `Cell(Union([], [Int]))`). A lift the
+file cannot follow to a named function — an anonymous
+function, a parameter's — keeps the address spelling.
 Opening an address takes the pointed function's type
 where the pointing is visible in the file — `$@f`, a
 definition holding `$f` (followed through names), an
@@ -637,22 +651,34 @@ name there stays undefined, and answers standing
 on it stay `!_` or unapplied.
 The addresses a file touches stand in their own
 section of the `.st`, keyed by the address value
-itself. Writing to an address with infix `#` is
-plainly a write to that place, and reading with
-prefix `@` at the same address value is plainly a
-take from it — so a `#` write declares the type of
+itself, and the line states the place's shape —
+how the file touches the place, the type of its
+interaction with memory, in three shapes. Writing
+to an address with infix `#` is plainly a write to
+that place, and reading with prefix `@` at the
+same address value is plainly a take from it. A
+place the file both writes and reads is a heap
+cell, `Cell(W)`: a `#` write declares the type of
 what stands at the address, and an `@` read takes
 that type back out of the ledger. The type lives
 in the file, at the key of the place; nothing has
 to ride with the value at run time to say what it
 is (no RTTI). A successful `#` answers the
 destination address, so a write's own type is the
-address it writes to. An address the file only
-reads is an input whose type does not settle in
-the file: its ledger line carries the address
-value itself as the type. Writes of disagreeing
-types to one address leave the place stated as a
-bare Addr. And what derivation still leaves open,
+address it writes to. A place the file only writes
+is a sink, `Sink(List W)`: the write hands the
+place a list, whose elements the place consumes
+one by one (a scalar write is a list of one), so W
+is the written values' element type. An address
+the file only reads is an input, a stream,
+`Stream(E)`: its elements' type does not settle
+in the file — nothing here writes the place, and
+shown code takes no inputs in — so E stands open
+(`Stream(?)`), and a read there derives `?`. Writes
+of disagreeing types to one address leave the
+shape's content open (`Cell(?)`), the shape itself
+being a fact the file does know. And what
+derivation still leaves open,
 the file's own shown code measures: the source is
 run in the value stage (bounded, best-effort),
 and the births of the values it actually answers

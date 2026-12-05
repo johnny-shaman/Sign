@@ -116,7 +116,7 @@ test("type file: point-free forms, products, spreads and defaults", () => {
     "mn : [<]", // a fold takes one vessel and answers a value
     "sel : [<<]", // a non-folding two-argument form
     "rng : 1 ~ 5",
-    "addr : $inc", // $ turns a function's type into A
+    "addr : $inc", // $ lifts inc onto the heap: the cell that holds it
     "prod : inc, inc", // a product keeps its function edges' types
     "sp : [~xs] ? xs, xs",
     "gq :",
@@ -131,7 +131,7 @@ test("type file: point-free forms, products, spreads and defaults", () => {
       "mn   : A -> A",
       "sel  : A -> A -> Int",
       "rng  : Range",
-      "addr : $inc",
+      "addr : Cell([])",
       "prod : (A -> A, A -> A)",
       "sp   : [A ~A] -> [[A ~A] [A ~A]]",
       "gq   : A -> A : Int -> A",
@@ -298,9 +298,9 @@ test("type file: an input beside a char literal is not pinned to Int", () => {
 test("type file: @ takes the pointed function's type where the pointing is visible", () => {
   const src = [
     "inc : x ? x + 1",
-    "p : $inc", // p holds inc's address
+    "p : $inc", // p holds the cell of inc's lift
     "open : @p", // so @p is inc's type
-    "q : p", // a name for the same address
+    "q : p", // a name for the same cell
     "open2 : @q",
     "anon : @$[x ? x + 1]", // an anonymous function, really applied after opening
     "run : y ? (@p) y",
@@ -310,9 +310,9 @@ test("type file: @ takes the pointed function's type where the pointing is visib
     deriveTypes(src).text,
     [
       "inc   : A -> A",
-      "p     : $inc",
+      "p     : Cell([])",
       "open  : A -> A",
-      "q     : $inc",
+      "q     : Cell([])",
       "open2 : A -> A",
       "anon  : A -> A",
       "run   : A -> A",
@@ -391,8 +391,8 @@ test("type file: compositions of anonymous functions", () => {
 test("type file: an address value is its own type, where the spelling gives it", () => {
   const src = [
     "inc : x ? x + 1",
-    "p : $inc", // the address itself, as written
-    "q : p", // the same address through a name: the same type
+    "p : $inc", // a $ lift: the cell that holds the function, not the bare address
+    "q : p", // the same cell through a name: the same type
     "ad : 0x10", // a literal address as written
     "wide : 04x1000",
     "ad2 : 0x10 + 0x8", // computed here: no single address value to name
@@ -401,8 +401,8 @@ test("type file: an address value is its own type, where the spelling gives it",
     deriveTypes(src).text,
     [
       "inc  : A -> A",
-      "p    : $inc",
-      "q    : $inc",
+      "p    : Cell([])",
+      "q    : Cell([])",
       "ad   : 0x10",
       "wide : 04x1000",
       "ad2  : Addr",
@@ -426,7 +426,7 @@ test("type file: a # write declares an address's type, and @ at the same address
       "out : 0x10000000", // a successful # answers the destination address
       "v   : Int", // the type the write declared, read back at the same address
       "`このファイルが触るアドレス（# で書き、@ で取る）`",
-      "0x10000000 : Int",
+      "0x10000000 : Cell(Int)", // written and read here: a heap cell holding the written type
       "`定義の大きさ（本体の木のノード数）`",
       "out : 3",
       "v   : 2",
@@ -436,18 +436,18 @@ test("type file: a # write declares an address's type, and @ at the same address
   const back = parseTypeFile(derived.text);
   assert.deepEqual(
     back.addresses.map((a) => `${a.name}|${printType(a.type)}`),
-    ["0x10000000|Int"],
+    ["0x10000000|Cell(Int)"],
   );
 });
 
-test("type file: an address only read is an input, carrying the address value itself as its type", () => {
+test("type file: an address only read is an input — a stream whose element type does not settle here", () => {
   const src = ["v : @0x10000004"].join("\n");
   assert.equal(
     deriveTypes(src).text,
     [
-      "v : 0x10000004",
+      "v : ?", // the stream's element type is not the file's to state
       "`このファイルが触るアドレス（# で書き、@ で取る）`",
-      "0x10000004 : 0x10000004",
+      "0x10000004 : Stream(?)",
       "`定義の大きさ（本体の木のノード数）`",
       "v : 2",
     ].join("\n"),
@@ -463,11 +463,89 @@ test("type file: the ledger keys on the address value, through a name that holds
       "out  : 0x10000000",
       "v    : Int",
       "`このファイルが触るアドレス（# で書き、@ で取る）`",
-      "0x10000000 : Int",
+      "0x10000000 : Cell(Int)",
       "`定義の大きさ（本体の木のノード数）`",
       "port : 1",
       "out  : 3",
       "v    : 2",
+    ].join("\n"),
+  );
+});
+
+test("type file: an address only written is a sink, consuming lists of the written element type", () => {
+  // A list write hands its elements over one by one; a
+  // scalar write is a list of one. Either way the sink's
+  // W is the element type — and nothing reads the place,
+  // so no cell is stated.
+  const src = ["lst : 0x10000000 # [65 66]", "one : 0x10000004 # 42"].join("\n");
+  const derived = deriveTypes(src);
+  assert.equal(
+    derived.text,
+    [
+      "lst : 0x10000000", // a successful # answers the destination address
+      "one : 0x10000004",
+      "`このファイルが触るアドレス（# で書き、@ で取る）`",
+      "0x10000000 : Sink(List Int)",
+      "0x10000004 : Sink(List Int)",
+      "`定義の大きさ（本体の木のノード数）`",
+      "lst : 6",
+      "one : 3",
+    ].join("\n"),
+  );
+  const back = parseTypeFile(derived.text);
+  assert.deepEqual(
+    back.addresses.map((a) => `${a.name}|${printType(a.type)}`),
+    ["0x10000000|Sink(List Int)", "0x10000004|Sink(List Int)"],
+  );
+});
+
+test("type file: a $ lift's cell carries the union of the function's lift-site shapes", () => {
+  // One bare site: W is that site's shape, the empty row
+  // of captured arguments.
+  const one = ["inc : x ? x + 1", "p : $inc"].join("\n");
+  assert.equal(
+    deriveTypes(one).text,
+    [
+      "inc : A -> A",
+      "p   : Cell([])",
+      "`定義の大きさ（本体の木のノード数）`",
+      "inc : 4",
+      "p   : 2",
+    ].join("\n"),
+  );
+  // Two sites with different captured rows: W is their
+  // union, and every $ of the function — at either site,
+  // or through a name — carries the same cell type.
+  // Forcing a union-shaped cell still opens the pointed
+  // function, so the shown force measures an Int.
+  const two = ["add : a b ? a + b", "v : $add", "w : $[add 9]", "r : @w 5"].join("\n");
+  assert.equal(
+    deriveTypes(two).text,
+    [
+      "add : A -> A -> A",
+      "v   : Cell(Union([], [Int]))",
+      "w   : Cell(Union([], [Int]))",
+      "r   : Int",
+      "`定義の大きさ（本体の木のノード数）`",
+      "add : 4",
+      "v   : 2",
+      "w   : 5",
+      "r   : 4",
+    ].join("\n"),
+  );
+  // Two sites whose captured rows agree state one shape,
+  // no union.
+  const same = ["add : a b ? a + b", "v : $[add 9]", "w : $[add 10]"].join("\n");
+  assert.equal(
+    deriveTypes(same).text,
+    [
+      "add : A -> A -> A",
+      "v   : Cell([Int])",
+      "w   : Cell([Int])",
+      "`定義の大きさ（本体の木のノード数）`",
+      "add : 4",
+      "v   : 5",
+      "w   : 5",
     ].join("\n"),
   );
 });

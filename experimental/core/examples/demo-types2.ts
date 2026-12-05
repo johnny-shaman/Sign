@@ -4,14 +4,16 @@
  * A type has to live somewhere. Sign puts it in the
  * `.st` file, keyed by the place it belongs to:
  *
- *   - an address value is a key of its own. A `#`
- *     write to an address declares what stands there;
- *     an `@` read at the same address takes that type
- *     back out. Nothing rides with the value at run
- *     time, because the place itself names the type.
- *   - an address the file only reads is an input: its
- *     type does not settle in the file, so its line
- *     carries the address value itself as the type.
+ *   - an address value is a key of its own, and its
+ *     line states the place's shape: written and read
+ *     here, it is a heap cell, `Cell(W)` — a `#` write
+ *     declares what stands there, and an `@` read at
+ *     the same address takes that type back out.
+ *     Nothing rides with the value at run time,
+ *     because the place itself names the type.
+ *   - an address the file only reads is an input, a
+ *     stream: its line is `Stream(E)`, and E does not
+ *     settle in the file, so it stands open.
  *   - a `#` write's own type is the destination
  *     address it answers.
  *   - what derivation still leaves open, the file's

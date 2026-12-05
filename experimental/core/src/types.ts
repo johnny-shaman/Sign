@@ -21,9 +21,12 @@
  *   - a get on a structure whose fields' types are known
  *     is the field's type; a get on a vessel is the
  *     elements' type when they agree;
- *   - `$` turns a function's type into A (an address is a
- *     value); a product of values is A, and a product with
- *     function edges keeps the edges' types as a product.
+ *   - `$` lifts a function onto the heap as a value: its
+ *     type is the cell that holds it, Cell(W) — and a
+ *     function's W is the union of its lift sites'
+ *     shapes (below); a product of values is A, and a
+ *     product with function edges keeps the edges' types
+ *     as a product.
  *
  * What cannot be followed is not guessed: it stays `?`
  * (unknown) in the signature, or L when only "a function"
@@ -51,11 +54,21 @@
  * pin: `x + 1` may be Int, Char or Float, and the type
  * file does not choose. An address is its own type: where
  * the spelling gives the address value — a literal
- * address as written, or `$` on a name — the signature
- * carries the value itself (`p : $inc`, `ad : 0x10`), and
- * the same address through another name is the same
- * type; an address computed in the file keeps the kind
- * Addr, no single value being written there.
+ * address as written — the signature carries the value
+ * itself (`ad : 0x10`), and the same address through
+ * another name is the same type; an address computed in
+ * the file keeps the kind Addr, no single value being
+ * written there. A `$` lift is the other address kind:
+ * the function it lifts lives on the heap as a value, so
+ * the lift's type is the cell that holds it, Cell(W).
+ * Where the content is a function, W is the sum of the
+ * lift's places: the union of the shapes of every `$`
+ * site of that function in the file, a site's shape
+ * being the row of the types of the arguments the lift
+ * has already captured (`$add`'s shape is [], `$[add 9]`'s
+ * is [Int]). A lift the file cannot follow to a named
+ * function — an anonymous function, a parameter's —
+ * keeps the address spelling.
  *
  * Not every line defines a name, and not every name a
  * line uses is defined in the file. A name with no
@@ -73,15 +86,25 @@
  * the input's type.
  *
  * Addresses the file touches stand in their own
- * section of the file, under the address value itself:
- * a `#` write to an address declares what stands
- * there, and an `@` read at the same address value
- * takes that type back out — the type lives in this
- * file, keyed by the place, so no type information
- * needs to ride with a value at run time. An address
- * the file only reads is an input whose type does not
- * settle here; its line carries the address value
- * itself as the type. A successful `#` answers the
+ * section of the file, under the address value itself,
+ * and the line states the place's shape — how the file
+ * touches the place, which is the type of the place's
+ * interaction with memory. A place the file both writes
+ * (`#`) and reads (`@`) is a heap cell, Cell(W), holding
+ * the written values' type: a `#` write to an address
+ * declares what stands there, and an `@` read at the
+ * same address value takes that type back out — the
+ * type lives in this file, keyed by the place, so no
+ * type information needs to ride with a value at run
+ * time. A place the file only writes is a sink,
+ * Sink(List W): the write hands the place a list, whose
+ * elements the place consumes one by one, so W is the
+ * written values' element type. A place the file only
+ * reads is an input, a stream, Stream(E); the elements'
+ * type does not settle here — nothing in the file
+ * writes the place, and shown code takes no inputs in —
+ * so E stands open, `Stream(?)`, and a read there takes
+ * `?` back out. A successful `#` answers the
  * destination address, so a write's own type is the
  * address it writes to. What derivation still leaves
  * open, the file's own shown code measures: the
@@ -153,6 +176,10 @@ export type Type =
   | { readonly kind: "vessel"; readonly items: readonly Type[]; readonly rest: boolean }
   | { readonly kind: "struct"; readonly fields: readonly (readonly [string, Type])[] }
   | { readonly kind: "product"; readonly items: readonly Type[] }
+  | { readonly kind: "cell"; readonly of: Type }
+  | { readonly kind: "sink"; readonly of: Type }
+  | { readonly kind: "stream"; readonly of: Type }
+  | { readonly kind: "union"; readonly items: readonly Type[] }
   | { readonly kind: "unknown" };
 
 const A: Type = { kind: "A" };
@@ -206,6 +233,103 @@ function addressSpelling(tree: Tree): string | undefined {
   }
   return undefined;
 }
+/** The lift site a `$` term stands for, when the term
+ *  lifts a named function: the function's name, and the
+ *  arguments the lift has already captured, as the reader
+ *  folded them — a top construct opens into separate
+ *  arguments, as at a call site in typeOf. The delay the
+ *  lift makes holds the function together with those
+ *  arguments (R49), so the site's shape is the row of
+ *  the captured arguments' types. A lift of anything
+ *  else — an anonymous function, a composition — has no
+ *  name to collect sites under. */
+function liftSiteOf(core: Tree): { name: string; args: Tree[] } | undefined {
+  let t: Tree = core;
+  while (t.type === "bracket") t = t.inner;
+  if (t.type === "name") return { name: t.text, args: [] };
+  if (t.type !== "apply") return undefined;
+  const raw: Tree[] = [];
+  let head: Tree = t;
+  while (head.type === "apply") {
+    raw.unshift(head.arg);
+    head = head.fn;
+  }
+  while (head.type === "bracket") head = head.inner;
+  if (head.type !== "name") return undefined;
+  const args: Tree[] = [];
+  for (const a of raw) {
+    if (a.type === "construct") args.push(...a.items);
+    else args.push(a);
+  }
+  return { name: head.text, args };
+}
+
+/** The head name of the function a `$` term lifts, when
+ *  it lifts a named one — the key under which the lift
+ *  sites' union is carried in the pointed map. */
+function liftHeadOf(core: Tree): string | undefined {
+  return liftSiteOf(core)?.name;
+}
+
+/** Collect a file's `$` lift sites into `record`: for
+ *  each named function the file lifts, the shape of
+ *  every site (the row of its captured arguments' types,
+ *  derived against the file's solved types). A site
+ *  whose head is bound here — a parameter's address —
+ *  is not collected: that function's type lives with
+ *  the caller, like a parameter's `@`. A name the file
+ *  defines as a value is not collected either — `$` of
+ *  it answers `!_` in the value stage, no lift is made.
+ *  A name the file does not define is an input, and the
+ *  `$` itself is the claim that it is a function. The
+ *  walk is the one the ledger's walk makes (childrenOf),
+ *  so a lift standing in a parameter default is not
+ *  collected, as a `#` write there is not. */
+function collectLiftSites(
+  tree: Tree,
+  env: Env,
+  pt: Pointed,
+  bound: ReadonlySet<string>,
+  record: (fn: string, shape: Type) => void,
+): void {
+  if (tree.type === "marked" && tree.marks[0] === "$") {
+    const site = liftSiteOf(tree.core);
+    if (site !== undefined && !bound.has(site.name)) {
+      const fnT = env.get(site.name);
+      if (fnT === undefined || fnT.kind === "arrow" || fnT.kind === "L") {
+        record(site.name, vessel(site.args.map((a) => typeOf(a, env, pt))));
+      }
+    }
+  }
+  if (tree.type === "lambda") {
+    const inner = new Set(bound);
+    for (const n of tree.params) inner.add(n);
+    if (tree.pattern !== undefined) for (const n of patternNames(tree.pattern)) inner.add(n);
+    if (tree.rows !== undefined) {
+      for (const row of tree.rows) {
+        if (row.type === "name") inner.add(row.name);
+        else for (const n of patternNames(row.elems)) inner.add(n);
+      }
+    }
+    if (tree.seats !== undefined) {
+      for (const seat of tree.seats) {
+        if (seat.type === "name") inner.add(seat.name);
+        else for (const n of patternNames(seat.elems)) inner.add(n);
+      }
+    }
+    const bodies = tree.body.type === "block" ? blockTrees(tree.body) : [tree.body];
+    for (const b of bodies) collectLiftSites(b, env, pt, inner, record);
+    return;
+  }
+  if (tree.type === "struct") {
+    const inner = new Set(bound);
+    for (const f of tree.fields) inner.add(f.name);
+    for (const f of tree.fields) collectLiftSites(f.value, env, pt, inner, record);
+    return;
+  }
+  for (const c of childrenOf(tree)) collectLiftSites(c, env, pt, bound, record);
+}
+
 /** A range type: the birth of its terms, which follows the
  *  range's start (an Int start, or a Char start read by
  *  code). The type file spells both births the same way —
@@ -227,7 +351,12 @@ function isConcrete(t: Type): boolean {
       return true;
     case "vessel":
     case "product":
+    case "union":
       return t.items.every(isConcrete);
+    case "cell":
+    case "sink":
+    case "stream":
+      return isConcrete(t.of);
     case "struct":
       return t.fields.every(([, ft]) => isConcrete(ft));
     case "defaulted":
@@ -275,6 +404,14 @@ export function printType(t: Type): string {
       return `[${t.fields.map(([name, ft]) => `${name}: ${printType(ft)}`).join(" ")}]`;
     case "product":
       return `(${t.items.map((item) => printType(item)).join(", ")})`;
+    case "cell":
+      return `Cell(${nested(t.of)})`;
+    case "sink":
+      return `Sink(List ${nested(t.of)})`;
+    case "stream":
+      return `Stream(${nested(t.of)})`;
+    case "union":
+      return `Union(${t.items.map((item) => printType(item)).join(", ")})`;
   }
 }
 
@@ -300,7 +437,12 @@ function lessKnown(t: Type): number {
       return lessKnown(t.seat) + lessKnown(t.def);
     case "vessel":
     case "product":
+    case "union":
       return t.items.reduce((n, x) => n + lessKnown(x), 0);
+    case "cell":
+    case "sink":
+    case "stream":
+      return lessKnown(t.of);
     case "struct":
       return t.fields.reduce((n, [, x]) => n + lessKnown(x), 0);
     default:
@@ -320,6 +462,10 @@ function matches(a: Type, b: Type): boolean {
     const other = a.kind === "A" ? b : a;
     return other.kind !== "arrow" && other.kind !== "L";
   }
+  // A union is received where every member of it is,
+  // and receives whatever any of its members receives.
+  if (a.kind === "union") return a.items.every((item) => matches(item, b));
+  if (b.kind === "union") return b.items.some((item) => matches(a, item));
   if (a.kind !== b.kind) return false;
   if (a.kind === "addr" && b.kind === "addr" && a.at !== undefined && b.at !== undefined) {
     return a.at === b.at; // the address value is the type: a different address is a different type
@@ -327,6 +473,12 @@ function matches(a: Type, b: Type): boolean {
   switch (b.kind) {
     case "arrow":
       return a.kind === "arrow" && matches(a.from, b.from) && matches(a.to, b.to);
+    case "cell":
+      return a.kind === "cell" && matches(a.of, b.of);
+    case "sink":
+      return a.kind === "sink" && matches(a.of, b.of);
+    case "stream":
+      return a.kind === "stream" && matches(a.of, b.of);
     case "vessel": {
       if (a.kind !== "vessel") return false;
       if (!a.rest && !b.rest && a.items.length !== b.items.length) return false;
@@ -486,13 +638,18 @@ function collectPins(body: Tree | BlockBody, env: Env, params: ReadonlySet<strin
  *
  *  The same map carries the address ledger, keyed by the
  *  address value itself (a spelling no name can take, so
- *  the two key spaces never meet): what a `#` write puts
- *  at an address is what an `@` read at the same address
- *  takes out, so the written value's type is the type of
- *  the read — no type needs to ride with the value at
- *  run time. An address the file only reads is an input:
- *  its type does not settle in the file, and the ledger
- *  carries the address value itself as its type. */
+ *  the two key spaces never meet): the ledger states a
+ *  place's shape — Cell(W) where the file writes and
+ *  reads it, Sink(List W) where it only writes, Stream(E)
+ *  where it only reads — and an `@` read at an address
+ *  takes the shape's content type back out, so no type
+ *  needs to ride with the value at run time. An address
+ *  the file only reads is an input: its elements' type
+ *  does not settle in the file, and the ledger carries
+ *  the stream with E open. The map also carries, under
+ *  a function's `$` spelling, the union of that
+ *  function's lift-site shapes — the W of the cell a
+ *  `$` lift of it stands in. */
 type Pointed = ReadonlyMap<string, Type>;
 const NO_POINTED: Pointed = new Map();
 
@@ -834,7 +991,22 @@ function pointfreeType(op: string, fixed: number): Type {
 function markedType(marks: readonly string[], core: Tree, env: Env, pt: Pointed = NO_POINTED): Type {
   if (marks.includes(",map")) return arrow(A, A); // a vessel in, a vessel out
   const head = marks[0] as string;
-  if (head === "$") return addrOf(addressSpelling({ type: "marked", marks, core })); // the address value is the type
+  if (head === "$") {
+    // A lift of a named function: the function lives on
+    // the heap as a value, so the term's type is the cell
+    // that holds it — Cell(W), W the union of the lift
+    // sites' shapes the derivation collected under the
+    // function's $ key in the pointed map. A lift the
+    // collection could not follow to a named function —
+    // an anonymous function, a parameter's — keeps the
+    // address spelling: the address value is the type.
+    const fn = liftHeadOf(core);
+    if (fn !== undefined) {
+      const w = pt.get(`$${fn}`);
+      if (w !== undefined) return { kind: "cell", of: w };
+    }
+    return addrOf(addressSpelling({ type: "marked", marks, core }));
+  }
   if (head === "@") {
     // $@f opens the function f itself — whether the $ is
     // the next mark of the same term, or a marked term
@@ -851,14 +1023,19 @@ function markedType(marks: readonly string[], core: Tree, env: Env, pt: Pointed 
       const pointed = pt.get(core.text);
       if (pointed !== undefined) return pointed;
     }
-    // @ at an address value: the ledger says what stands
-    // there — the type a # write to the same address
-    // declared, or the address value itself when the
-    // file only reads the place (an input).
+    // @ at an address value: the ledger states the
+    // place's shape, and the read takes the shape's
+    // content out — a cell's W, a stream's E. A sink is
+    // write-only: a read there takes nothing the file
+    // can state.
     const key = addressKeyOf(core, env);
     if (key !== undefined) {
-      const written = pt.get(key);
-      if (written !== undefined) return written;
+      const shape = pt.get(key);
+      if (shape !== undefined) {
+        if (shape.kind === "cell" || shape.kind === "stream") return shape.of;
+        if (shape.kind === "sink") return UNK;
+        return shape;
+      }
     }
     return UNK;
   }
@@ -1243,16 +1420,43 @@ export function deriveTypes(source: string, header?: ReadonlyMap<string, HeaderS
     const p = pointedOf(tree, new Set());
     if (p !== undefined) pointed.set(name, p);
   }
+  // The $ lift sites: for every named function the file
+  // lifts, the shapes of its sites — a shape for each
+  // distinct row of captured arguments' types. A lifted
+  // function lives on the heap as a value, in a cell,
+  // and any of the sites' shapes is what a $ of that
+  // function in this file can hold, so the cell's
+  // content type W is their union (a single shape stands
+  // as itself). The union rides the pointed map under
+  // the function's $ spelling — a key no name can take,
+  // as the ledger's address values are.
+  const liftShapes = new Map<string, Type[]>();
+  const recordSite = (fn: string, shape: Type): void => {
+    const list = liftShapes.get(fn) ?? [];
+    if (!list.some((s) => printType(s) === printType(shape))) list.push(shape);
+    liftShapes.set(fn, list);
+  };
+  for (const [, tree] of entries) collectLiftSites(tree, first, pointed, new Set(), recordSite);
+  for (const [fn, shapes] of liftShapes) {
+    pointed.set(`$${fn}`, shapes.length === 1 ? (shapes[0] as Type) : { kind: "union", items: shapes });
+  }
   // The address ledger: every # write to one address
   // value declares what stands at that address, and
   // every @ read at the same value takes it back out —
   // the written values' types are solved here and
   // carried in the same map, keyed by the address value
-  // itself. An address the file only reads is an input:
-  // its type does not settle here, so the ledger
-  // carries the address value itself as its type.
-  // Writes whose values disagree leave the place's
-  // kind as a bare address.
+  // itself. The ledger line states the place's shape —
+  // how the file touches the place. A place the file
+  // both writes and reads is a heap cell, Cell(W),
+  // holding the written values' type; a place it only
+  // writes is a sink, Sink(List W), whose W is the
+  // written values' element type, the list being handed
+  // over element by element; a place it only reads is
+  // an input, a stream, Stream(E), whose element type
+  // does not settle in the file, so E stands open.
+  // Writes whose values disagree leave the shape's
+  // content open — the shape itself is a fact the file
+  // does know.
   const writes = new Map<string, Tree[]>();
   const reads = new Set<string>();
   for (const [, tree] of entries) collectAddressUses(tree, first, writes, reads);
@@ -1263,14 +1467,18 @@ export function deriveTypes(source: string, header?: ReadonlyMap<string, HeaderS
       const t = typeOf(w, first, pointed);
       joined = joined === undefined ? t : join(joined, t);
     }
-    const type = joined === undefined || joined.kind === "unknown" ? ADDR : joined;
+    const content = joined ?? UNK;
+    const type: Type = reads.has(key)
+      ? { kind: "cell", of: content }
+      : { kind: "sink", of: sinkElement(content) };
     addresses.push({ name: key, type });
     pointed.set(key, type);
   }
   for (const key of reads) {
     if (!pointed.has(key)) {
-      addresses.push({ name: key, type: addrOf(key) });
-      pointed.set(key, addrOf(key));
+      const type: Type = { kind: "stream", of: UNK };
+      addresses.push({ name: key, type });
+      pointed.set(key, type);
     }
   }
   // The inputs: names used but not defined, typed by
@@ -1308,6 +1516,18 @@ export function deriveTypes(source: string, header?: ReadonlyMap<string, HeaderS
     for (const l of lines) parts.push(`${l.name.padEnd(width)} : ${l.size as number}`);
   }
   return { lines, inputs, addresses, text: parts.join("\n") };
+}
+
+/** The element type of the values a sink consumes: a
+ *  written sequence is handed to the place element by
+ *  element, so the sink's W is the elements' joined
+ *  type; any other written value is handed over as
+ *  itself, a list of one. */
+function sinkElement(t: Type): Type {
+  if (t.kind !== "vessel") return t;
+  let joined: Type | undefined;
+  for (const item of t.items) joined = joined === undefined ? item : join(joined, item);
+  return joined ?? UNK;
 }
 
 /** Collect a file's address traffic: an infix # whose
@@ -1757,6 +1977,35 @@ class TypeParser {
       return first;
     }
     if (tok === "[") return this.parseBracket();
+    // The interaction shapes: a cell and a stream hold
+    // their content's type in parentheses; a sink holds
+    // the element type of the list it consumes; a union
+    // lists its members the way a product lists its
+    // items.
+    if (tok === "Cell" || tok === "Stream") {
+      this.expect("(");
+      const of = this.parseType();
+      this.expect(")");
+      return tok === "Cell" ? { kind: "cell", of } : { kind: "stream", of };
+    }
+    if (tok === "Sink") {
+      this.expect("(");
+      const list = this.next();
+      if (list !== "List") throw new Error("a type file does not parse: a Sink consumes a List");
+      const of = this.parseType();
+      this.expect(")");
+      return { kind: "sink", of };
+    }
+    if (tok === "Union") {
+      this.expect("(");
+      const items = [this.parseType()];
+      while (this.peek() === ",") {
+        this.next();
+        items.push(this.parseType());
+      }
+      this.expect(")");
+      return { kind: "union", items };
+    }
     return atomType(tok);
   }
   private parseBracket(): Type {
