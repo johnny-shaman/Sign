@@ -68,18 +68,58 @@
  * one void operand answers the surviving side;
  * division by zero answers `!_`; a false
  * comparison answers `!_`; `|` answers the left
- * side when present, else the right. Self-recursive
- * calls in tail position are emitted as `musttail`,
- * which clang accepts on riscv64 and turns into a
- * loop (constant stack).
+ * side when present, else the right.
+ *
+ * The void-argument binding law (the designer's
+ * ruling, 2026-12-05 — Int is control only, so a
+ * control-side presence signal does not decide a
+ * computation-side value's fate): at a call, a
+ * void argument binds nothing. It is skipped; the
+ * present arguments bind the mouths in order,
+ * compressed leftward; and if mouths remain, the
+ * call answers the (partial) function value
+ * itself. This stage has no function values, so a
+ * call that may answer one is handled by where
+ * its result flows — the boundary was measured
+ * against the value stage, not assumed. Where the
+ * result is consumed by an operation that reads a
+ * function value as absent — an operand of
+ * arithmetic, of `|`, or of a comparison, or a
+ * branch condition — the call is generated with a
+ * branch: every argument present runs the call,
+ * and on the other path the pair is the void
+ * pair, which is exactly how those operations
+ * read the function value. Where the function
+ * value would be observable — as a definition's
+ * own answer (a body root, a branch arm's value,
+ * a plain row), or bound into another call's
+ * mouth as an argument — the definition is
+ * skipped with its reason instead of being
+ * approximated. A possibly-partial call in tail
+ * position would make the function value the
+ * enclosing function's own answer, so the same
+ * skip covers it. Arguments the presence analysis
+ * has proven present (kp) cannot be void, so at
+ * an all-kp call site none of this arises and the
+ * call is plain. (compile.ts and riscv.ts still
+ * follow the older force law — a void argument
+ * answers `!_` there; aligning them is a separate
+ * piece.) Self-recursive calls in tail position
+ * are emitted as `musttail`, which clang accepts
+ * on riscv64 and turns into a loop (constant
+ * stack).
  *
  * Outside this piece's slice, each with its skip
  * reason below: FPU arithmetic (floats), UInt and
  * address literals, chars and strings, sequences
  * and structures, compositions and point-free
  * forms, delays and closures (`$` / `@`, function
- * values), pattern seats and parameter defaults,
- * inputs and `#` outputs, and the GiB-scale memory
+ * values — including a call a void argument may
+ * leave partially applied, where the resulting
+ * function value would be observable, and written
+ * partial applications and over-application),
+ * pattern seats and parameter defaults, inputs
+ * and `#` outputs, and the GiB-scale memory
  * layout (the runtime assets still use a small
  * fixed stack; the heap machinery arrives with
  * sequences).
@@ -424,6 +464,104 @@ function analyzePresence(compiled: readonly Def[]): PresenceInfo {
 }
 
 /* ------------------------------------------------------------------ */
+/* The binding law's boundary: which expressions may answer a          */
+/* function value. A call whose argument may be void may leave the     */
+/* callee partially applied, and the call's value is then a function   */
+/* — a value this stage does not represent. Whether that is fatal      */
+/* depends on where the value flows, and the propagation below is      */
+/* the measured one (probes: ~/workspace/probes/llvm-kp/law-probe-b     */
+/* and law-probe-d):                                                   */
+/*                                                                     */
+/* - Arithmetic, comparisons, and a branch condition read a function   */
+/*   value as absent, so a possibly-function value consumed there is   */
+/*   reproduced exactly by the void pair.                              */
+/* - `|` absorbs a function value on its left (the right side is       */
+/*   answered, filtered the same way). On its right, a function        */
+/*   value passes through untouched when the left side can be a        */
+/*   plain void — but not when the left side may itself be a           */
+/*   function value (two function values under `|` answer `!_`).       */
+/* - Everywhere else the function value is observable: as a            */
+/*   definition's own answer, or bound into a call's mouth. A          */
+/*   definition whose body may answer a function value, or that        */
+/*   passes one as a call argument, is skipped (see the pass in        */
+/*   compileProgramLlvm) rather than approximated.                     */
+/* ------------------------------------------------------------------ */
+
+const PARTIAL_REASON =
+  "a call whose argument may be void may answer a function value, which is outside the slice (a later piece)";
+
+/** May this expression's value be a function value
+ *  (rather than an Int-or-void pair)? Judged with
+ *  the presence facts: a call is possibly-partial
+ *  when any argument is not known present. Names
+ *  and parameters are never function values here —
+ *  a definition that could hold one is skipped, so
+ *  no compiled name carries one, and call sites
+ *  that would pass one as an argument are exactly
+ *  what the violation walk below refuses. */
+function mayFnValue(
+  node: Tree | BlockBody,
+  scope: ReadonlyMap<string, boolean>,
+  presence: PresenceInfo,
+): boolean {
+  switch (node.type) {
+    case "block":
+      return node.rows.some((row) =>
+        row.type === "branch" ? mayFnValue(row.value, scope, presence) : mayFnValue(row.tree, scope, presence),
+      );
+    case "bracket":
+      return mayFnValue(node.inner, scope, presence);
+    case "infix": {
+      if (node.op !== "|") return false; // arithmetic and comparisons absorb
+      // `|`: a function value on the right passes
+      // through only over a left side that can be
+      // a plain void — present-provable left sides
+      // always answer themselves, and a possibly-
+      // function left side absorbs (and filters)
+      // instead.
+      return (
+        mayFnValue(node.right, scope, presence) &&
+        !mayFnValue(node.left, scope, presence) &&
+        !exprKp(node.left, scope, presence.valueKp)
+      );
+    }
+    case "apply": {
+      const args: Tree[] = [];
+      let head: Tree = node;
+      while (head.type === "apply") {
+        args.unshift(head.arg);
+        head = head.fn;
+      }
+      // The slice check has confined every apply
+      // chain reaching here to an exact-arity call
+      // at a definition name.
+      return args.some((a) => !exprKp(a, scope, presence.valueKp));
+    }
+    default:
+      return false;
+  }
+}
+
+/** A definition falls outside the slice under the
+ *  binding law when its own answer may be a
+ *  function value, or when it passes a possibly-
+ *  function value into another call's mouth.
+ *  Judged with the presence facts of the set the
+ *  definition was checked in (the weaker facts —
+ *  skipping is conservative and always sound). */
+function defMayFnViolation(def: Def, presence: PresenceInfo): boolean {
+  const flags = presence.paramKp.get(def.name) ?? def.params.map(() => false);
+  const scope = new Map<string, boolean>();
+  def.params.forEach((p, i) => scope.set(p, flags[i] as boolean));
+  if (mayFnValue(def.body, scope, presence)) return true;
+  let bad = false;
+  walkApplies(def.body, (_head, args) => {
+    if (args.some((a) => mayFnValue(a, scope, presence))) bad = true;
+  });
+  return bad;
+}
+
+/* ------------------------------------------------------------------ */
 /* IR generation. Only definitions that passed the check reach here.   */
 /* ------------------------------------------------------------------ */
 
@@ -706,14 +844,66 @@ function genExpr(
       const callee = (head as Extract<Tree, { type: "name" }>).text;
       const argPairs = args.map((a) => genExpr(g, a, false, selfName, ctx) as Pair);
       const flat = argPairs.map((p) => `i64 ${p.v}, i32 ${p.p}`).join(", ");
-      const res = g.fresh("call.");
-      if (tail && selfName === callee) {
-        g.emit(`${res} = musttail call %pair ${fnSym(callee)}(${flat})`);
-        g.emit(`ret %pair ${res}`);
-        return null;
+      // The binding law: a void argument binds
+      // nothing, so a call some of whose arguments
+      // may be void may answer the (partial)
+      // function value instead of running the body.
+      // The slice check has already confined such a
+      // call to positions whose consumer reads a
+      // function value as absent (an operand of
+      // arithmetic, `|` or a comparison, or a
+      // branch condition) — everywhere else its
+      // definition was skipped — so on the path
+      // where not every argument is present, the
+      // pair is the void pair, which is exactly
+      // that absent reading. Arguments the presence
+      // analysis has proven present (kp) cannot be
+      // void: at an all-kp call site the call is
+      // plain. A possibly-partial call never
+      // reaches here in tail position (its function
+      // value would be the enclosing function's own
+      // answer, and that definition was skipped).
+      const unchecked = argPairs.filter((p) => !p.kp);
+      const tailSelf = tail && selfName === callee;
+      if (unchecked.length === 0) {
+        const res = g.fresh("call.");
+        if (tailSelf) {
+          g.emit(`${res} = musttail call %pair ${fnSym(callee)}(${flat})`);
+          g.emit(`ret %pair ${res}`);
+          return null;
+        }
+        g.emit(`${res} = call %pair ${fnSym(callee)}(${flat})`);
+        return splitPair(g, res);
       }
+      if (tail) {
+        throw new Error(
+          "llvm: a possibly-partial call in tail position reached generation (its definition should have been skipped)",
+        );
+      }
+      let allp = pres1(g, unchecked[0] as Pair);
+      for (const p of unchecked.slice(1)) {
+        const next = g.fresh("allp.");
+        g.emit(`${next} = and i1 ${allp}, ${pres1(g, p)}`);
+        allp = next;
+      }
+      const id = g.uniq();
+      const callBlk = `docall.${id}`;
+      const partialBlk = `partial.${id}`;
+      const mergeBlk = `called.${id}`;
+      g.emit(`br i1 ${allp}, label %${callBlk}, label %${partialBlk}`);
+      g.newBlock(callBlk);
+      const res = g.fresh("call.");
       g.emit(`${res} = call %pair ${fnSym(callee)}(${flat})`);
-      return splitPair(g, res);
+      const called = splitPair(g, res);
+      g.emit(`br label %${mergeBlk}`);
+      g.newBlock(partialBlk);
+      g.emit(`br label %${mergeBlk}`);
+      g.newBlock(mergeBlk);
+      const mv = g.fresh("mv.");
+      const mp = g.fresh("mp.");
+      g.emit(`${mv} = phi i64 [ ${called.v}, %${callBlk} ], [ 0, %${partialBlk} ]`);
+      g.emit(`${mp} = phi i32 [ ${called.p}, %${callBlk} ], [ 0, %${partialBlk} ]`);
+      return { v: mv, p: mp, kp: false };
     }
     default:
       // The slice check keeps every other form out;
@@ -819,19 +1009,44 @@ export function compileProgramLlvm(
 
   // Anything standing on a skipped definition is
   // skipped with it.
-  let changed = true;
-  while (changed) {
-    changed = false;
-    for (const def of defs) {
-      if (def.reason !== undefined) continue;
-      for (const dep of def.deps) {
-        if (byName.get(dep)?.reason !== undefined) {
-          def.reason = `it stands on ${dep}, which is outside the slice`;
-          changed = true;
-          break;
+  const pruneStandsOn = (): void => {
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const def of defs) {
+        if (def.reason !== undefined) continue;
+        for (const dep of def.deps) {
+          if (byName.get(dep)?.reason !== undefined) {
+            def.reason = `it stands on ${dep}, which is outside the slice`;
+            changed = true;
+            break;
+          }
         }
       }
     }
+  };
+  pruneStandsOn();
+
+  // The binding law's pass: a definition whose
+  // answer may be a function value (a call a void
+  // argument may leave partially applied), or that
+  // would pass such a value into another call's
+  // mouth, is outside the slice — this stage has
+  // no function values to answer or to bind. The
+  // judgment uses this set's presence facts; the
+  // code generation below re-derives the facts
+  // over the final compiled set, where they can
+  // only be stronger (a skipped call site never
+  // runs), so the two cannot disagree about a
+  // compiled program.
+  {
+    const presence = analyzePresence(defs.filter((d) => d.reason === undefined));
+    for (const def of defs) {
+      if (def.reason === undefined && defMayFnViolation(def, presence)) {
+        def.reason = PARTIAL_REASON;
+      }
+    }
+    pruneStandsOn();
   }
 
   const compiledDefs = defs.filter((d) => d.reason === undefined);

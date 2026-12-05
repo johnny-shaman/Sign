@@ -71,6 +71,23 @@ function runLlvm(source: string, timeout = 15000): { lines: string[]; result: Ll
   return { lines: out.split("\n").filter((l) => l.length > 0), result };
 }
 
+/** Compile, build, and run like runLlvm, but for
+ *  corpora where some definitions are expected to
+ *  be skipped: the caller asserts the skips itself
+ *  and compares only the compiled definitions'
+ *  lines. */
+function runCompiled(source: string, timeout = 15000): { lines: string[]; result: LlvmCompileResult } {
+  const { header } = deriveHeader(source);
+  const result = compileProgramLlvm(source, header);
+  const elf = buildElf(result.ir);
+  const out = execFileSync(
+    "qemu-system-riscv64",
+    ["-M", "virt", "-m", "4096", "-bios", "none", "-kernel", elf, "-display", "none", "-monitor", "none", "-serial", "stdio"],
+    { encoding: "utf8", timeout },
+  );
+  return { lines: out.split("\n").filter((l) => l.length > 0), result };
+}
+
 /** The interpreter's printed answers for the given
  *  definitions, in order: an Int as decimal, a void
  *  as `!_` — the UART's own spellings. */
@@ -330,46 +347,278 @@ test("llvm: proven presence removes the select machinery from A1's loop", () => 
   assert.ok(down.includes("add i64"));
 });
 
-test("llvm: a parameter passed a maybe-void argument at one call site is not known present", { skip: toolSkip }, () => {
+test("llvm: the binding law — a bare void-argument call is skipped, and in a tolerant position it reads as absent", { skip: toolSkip }, () => {
   const src = [
     // Every call site passes a literal: x is kp.
     "inc: x ? x + 1",
     "a: inc 41",
+    // A maybe-void call site in a tolerant
+    // position: the possibly-partial call is
+    // compiled, and its absent reading is what
+    // the arithmetic consumes.
+    "h: x ? x + 10",
+    "p: h 5",
+    "q: (h (1 / 0)) + 0",
     // One of f's call sites passes a maybe-void
-    // argument, so x must NOT be treated as known
-    // present: the comparison in the body reads
-    // the argument's real flag.
+    // argument, so x is not known present.
     "f: x ? x < 100",
     "b: f 5",
+    // A bare void-argument call: the value stage
+    // answers the function f itself, which this
+    // stage cannot print or hold — the definition
+    // is skipped, not approximated.
     "c: f (1 / 0)",
     "d: f 500",
   ].join("\n");
-  const { lines } = runLlvm(src);
-  // Stated plainly: f (1 / 0) is void because the
-  // comparison runs over a void operand. (Had f's
-  // parameter been treated as kp, the comparison
-  // would have read a constant present flag and c
-  // would print the void argument's value slot, 1.)
-  // The value stage reads a void-argument
-  // application as unforced — it answers the
-  // function — so this corpus pins the compiled
-  // stages' law directly; the riscv oracle prints
-  // the same lines for it.
-  assert.deepEqual(lines, ["42", "5", "!_", "!_"]);
+  const { lines, result } = runCompiled(src);
+  const reasons = new Map(result.skipped.map((s) => [s.name, s.reason]));
+  assert.deepEqual([...reasons.keys()], ["c"]);
+  assert.match(reasons.get("c") as string, /may answer a function value/);
+  assert.deepEqual(lines, interpreterLines(src, result.values));
+  // Stated plainly: q is 0 because the partial
+  // application is read as absent by the `+ 0`.
+  // (Had the body run on the void pair — this
+  // stage's pre-law behavior — q would print 10,
+  // the surviving side of the body's own sum.)
+  assert.deepEqual(lines, ["42", "15", "0", "5", "!_"]);
 });
 
 test("llvm: a parameter that is not known present keeps the selects in its body's arithmetic", () => {
   const src = [
     "h: x ? x + 10",
     "a: h 5",
-    "b: h (1 / 0)",
+    // The void-passing call site is compiled (it
+    // sits in a tolerant position), so it counts
+    // in the presence analysis and keeps x
+    // unproven.
+    "e: (h (1 / 0)) + 0",
   ].join("\n");
   const { header } = deriveHeader(src);
   const result = compileProgramLlvm(src, header);
-  // The (1 / 0) call site keeps x unproven, so the
-  // body's `x + 10` is generated with the general
-  // pair machinery: the surviving-side select and
-  // the value select both remain.
+  assert.deepEqual(result.skipped, []);
+  // With x unproven, the body's `x + 10` is
+  // generated with the general pair machinery:
+  // the surviving-side select and the value
+  // select both remain.
   const selects = fnIr(result.ir, "h").match(/= select /g) ?? [];
   assert.ok(selects.length >= 2, fnIr(result.ir, "h"));
+});
+
+/* ------------------------------------------------------------------ */
+/* The void-argument binding law (the designer's ruling, 2026-12-05):  */
+/* a void argument binds nothing — the present arguments bind the      */
+/* mouths in order, compressed leftward, and if mouths remain the      */
+/* call answers the (partial) function value itself. This stage has    */
+/* no function values, so every expected line below is the value       */
+/* stage's own answer (via evaluateProgram), and a definition whose    */
+/* answer would be a function value is skipped with its reason         */
+/* rather than approximated. The boundary — where a function value     */
+/* reads as absent, and where it is observable — was measured in       */
+/* ~/workspace/probes/llvm-kp/law-probe-b and law-probe-d.             */
+/* ------------------------------------------------------------------ */
+
+test("llvm: the binding law — bare void-argument calls are skipped, the rest of the program runs", { skip: toolSkip }, () => {
+  const src = [
+    // Each bare call below answers the function
+    // itself in the value stage (the void argument
+    // binds nothing and mouths remain), whatever
+    // the argument's position or the body's use of
+    // its parameter — so each is skipped here.
+    "g: y ? y + 1",
+    "c: g (1 / 0)",
+    "d: g 5",
+    "h: x y ? x + y",
+    "m: h 3 (1 / 0)",
+    "n: h 3 4",
+    "k: z ? 42",
+    "i: k (1 / 0)",
+    "j: k 9",
+  ].join("\n");
+  const { lines, result } = runCompiled(src);
+  assert.deepEqual(result.values, ["d", "n", "j"]);
+  const reasons = new Map(result.skipped.map((s) => [s.name, s.reason]));
+  assert.deepEqual([...reasons.keys()], ["c", "m", "i"]);
+  for (const name of ["c", "m", "i"]) {
+    assert.match(reasons.get(name) as string, /may answer a function value/);
+  }
+  assert.deepEqual(lines, interpreterLines(src, result.values));
+  assert.deepEqual(lines, ["6", "7", "42"]);
+});
+
+test("llvm: the binding law — a tail call that may partially apply takes its whole chain out of the slice", () => {
+  const src = [
+    // cd 1's tail call has the argument 1 / (1 - 1),
+    // which is void: under the law the call answers
+    // cd itself, so cd's own answer may be a
+    // function value — cd is skipped, and the
+    // definitions standing on it fall with it.
+    "cd: n ?",
+    "\tn = 0: 99",
+    "\tcd (n / (n - 1))",
+    "a: cd 3",
+    "b: cd 0",
+  ].join("\n");
+  const { header } = deriveHeader(src);
+  const result = compileProgramLlvm(src, header);
+  assert.deepEqual(result.compiled, []);
+  const reasons = new Map(result.skipped.map((s) => [s.name, s.reason]));
+  assert.match(reasons.get("cd") as string, /may answer a function value/);
+  assert.match(reasons.get("a") as string, /stands on cd, which is outside the slice/);
+  assert.match(reasons.get("b") as string, /stands on cd, which is outside the slice/);
+});
+
+test("llvm: the binding law — a possibly-partial call branches, and kp call sites stay branch-free", () => {
+  const src = [
+    "g: y ? y + 1",
+    // A tolerant position: the call sits inside
+    // arithmetic, which reads a function value as
+    // absent.
+    "e: (g (1 / 0)) + 1",
+    "d: g 5",
+  ].join("\n");
+  const { header } = deriveHeader(src);
+  const result = compileProgramLlvm(src, header);
+  assert.deepEqual(result.skipped, []);
+  // In e's getter the call stands behind a presence
+  // branch: the call block is reached only when
+  // every argument is present, and the merge phi
+  // carries the void pair — the absent reading —
+  // from the partial side.
+  const getE = result.ir.slice(result.ir.indexOf("define %pair @get.e"));
+  assert.match(getE, /br i1 %\S+, label %docall\.\d+, label %partial\.\d+/);
+  assert.match(getE, /phi i64 \[ %\S+, %docall\.\d+ \], \[ 0, %partial\.\d+ \]/);
+  // d's call site passes a literal: the argument is
+  // kp, so its getter calls g directly — no branch,
+  // no phi. (The A1 structural test above guards
+  // the same exemption inside a loop body.)
+  const getD = result.ir.slice(result.ir.indexOf("define %pair @get.d"));
+  assert.ok(!getD.includes("partial"), getD);
+  assert.ok(getD.includes("call %pair @fn.g(i64 5, i32 1)"), getD);
+});
+
+test("llvm: the binding law — a possibly-partial call in a tolerant position reads as absent", { skip: toolSkip }, () => {
+  const src = [
+    "g : y ? y + 1",
+    // Case 7 of the law probes, inline: the
+    // collapsed function value flows into `+ 1`
+    // and is read as absent — the answer is the
+    // surviving side, 1.
+    "e : (g (1 / 0)) + 1",
+    // The same with a runtime-void argument (not
+    // a literal one): at n = 0 the inner call is
+    // partial and reads as absent; at n = 2 it
+    // runs and answers 6.
+    "f : n ? (g (10 / n)) + 1",
+    "a : f 2",
+    "b : f 0",
+  ].join("\n");
+  const { lines, result } = runLlvm(src);
+  assert.deepEqual(lines, interpreterLines(src, result.values));
+  assert.deepEqual(lines, ["1", "7", "1"]);
+});
+
+test("llvm: the binding law — a definition holding a partial application is skipped, with what stands on it", () => {
+  const src = [
+    "g : y ? y + 1",
+    // c's own answer is the function g itself —
+    // observable, so c is skipped even though the
+    // only use of c below would read it as absent.
+    "c : g (1 / 0)",
+    "e : c + 1",
+  ].join("\n");
+  const { header } = deriveHeader(src);
+  const result = compileProgramLlvm(src, header);
+  assert.deepEqual(result.compiled, ["g"]);
+  const reasons = new Map(result.skipped.map((s) => [s.name, s.reason]));
+  assert.match(reasons.get("c") as string, /may answer a function value/);
+  assert.match(reasons.get("e") as string, /stands on c, which is outside the slice/);
+});
+
+test("llvm: the binding law — a possibly-partial call as a branch condition reads as absent", { skip: toolSkip }, () => {
+  const src = [
+    "g : y ? y + 1",
+    // A function value as a condition does not
+    // take the row (the value stage's reading):
+    // f 0 falls to the default row.
+    "f : x ?",
+    "\tg (1 / 0): 10",
+    "\t20",
+    "a : f 0",
+    // With a present argument the same condition
+    // is a present Int and takes the row; with a
+    // runtime-void argument it is partial again.
+    "f2 : n ?",
+    "\tg (10 / n): 10",
+    "\t20",
+    "b : f2 2",
+    "c2 : f2 0",
+  ].join("\n");
+  const { lines, result } = runLlvm(src);
+  assert.deepEqual(lines, interpreterLines(src, result.values));
+  assert.deepEqual(lines, ["20", "10", "20"]);
+});
+
+test("llvm: the binding law — a function value bound into a mouth, or escaping through |, is declined", () => {
+  // Passed as an argument: the value stage binds
+  // the function into f's mouth (and f's body
+  // happens to read it as absent, answering 1) —
+  // but the value bound is a function, which this
+  // stage cannot place in a mouth, so the
+  // definition is declined rather than
+  // approximated.
+  const srcArg = [
+    "g : y ? y + 1",
+    "f : z ? z + 1",
+    "w : f (g (1 / 0))",
+  ].join("\n");
+  const argResult = compileProgramLlvm(srcArg, deriveHeader(srcArg).header);
+  assert.deepEqual(argResult.compiled, ["g", "f"]);
+  assert.match(
+    (argResult.skipped.find((s) => s.name === "w") as { reason: string }).reason,
+    /may answer a function value/,
+  );
+  // Escaping through `|`: over a plain-void left
+  // side, a function value on the right passes
+  // through untouched (the value stage answers
+  // the function for e) — observable at e's root,
+  // so e is skipped; folded into arithmetic first
+  // (e2), the same value is read as absent and
+  // the definition compiles.
+  const srcOr = [
+    "g : y ? y + 1",
+    "e : (1 / 0) | (g (1 / 0))",
+    "e2 : (((1 / 0) | (g (1 / 0))) | 7) + 1",
+  ].join("\n");
+  const orResult = compileProgramLlvm(srcOr, deriveHeader(srcOr).header);
+  assert.deepEqual(orResult.compiled, ["g", "e2"]);
+  assert.match(
+    (orResult.skipped.find((s) => s.name === "e") as { reason: string }).reason,
+    /may answer a function value/,
+  );
+});
+
+test("llvm: the binding law — written partial applications and over-application stay outside the slice", () => {
+  const src = [
+    "h : x y ? x + y",
+    // Over-application: the reader shapes the
+    // surplus application as a sequence (the
+    // arity-exact call and the remaining items),
+    // and the value stage reads such a chain only
+    // as an unforced application value — forcing
+    // one with arithmetic is not-yet there. There
+    // is no computed shape for this stage to
+    // reproduce; forcing a held partial
+    // application is the $/@ machinery, a later
+    // piece.
+    "w : h (1 / 0) 4 5",
+    // A written partial application is a function
+    // value outright.
+    "u : h 3",
+  ].join("\n");
+  const { header } = deriveHeader(src);
+  const result = compileProgramLlvm(src, header);
+  assert.deepEqual(result.compiled, ["h"]);
+  const reasons = new Map(result.skipped.map((s) => [s.name, s.reason]));
+  assert.match(reasons.get("w") as string, /a sequence is outside the slice/);
+  assert.match(reasons.get("u") as string, /argument count differs/);
 });
