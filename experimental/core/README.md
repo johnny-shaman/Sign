@@ -1493,6 +1493,34 @@ are a known debt. The fragility itself — stage 1
 processing of a ~46K-token bundle — is a separate
 issue from the fold, and worth its own piece.
 
+**Resolved — the "fragility" was the test harness,
+not `front.sn`.** A later investigation found the
+exact counter: the harnesses in
+`test/selfhost.test.ts` wrote the `pkgs` record at
+a fixed address 1,000,000 bytes below the `src`
+record, growing upward, so an encoded bundle longer
+than **124,999 ints** overwrote the src record's
+length word (and then its first characters) with
+the bundle's own tail ints. Stage 1 then lexed a
+corrupted main source and answered 0–2 definitions.
+The current bundle encodes to 124,994 ints — five
+ints of headroom — which is why a few characters of
+growth in either direction flipped the outcome, why
+no single addition was toxic, and why parsing the
+(pristine) text alone was always fine. The compiler
+and `front.sn` were never at fault. Both harness
+sites now lay the input records out from their own
+sizes (src at the top, the bundle record ending a
+slack below it, the .st record below that), and a
+regression test feeds a bundle padded ~6,000 chars
+past the old capacity and pins byte-identical
+stage-1 output. The stale fold comments in
+`codegen.sn` are no longer load-bearing and can be
+repaired whenever convenient (not done in that
+piece). The same fixed-offset pattern still sits in
+`examples/demo-selfhost6.ts` and
+`examples/demo-selfhost7.ts`, outside the suite.
+
 ## The type derivation, self-hosted (`selfhost/type.sn`)
 
 The .st is also generated in Sign now. `type.sn`

@@ -127,13 +127,20 @@ function runSignCompiler(
   mem.setBigInt64(recAddr, BigInt(codes.length), true);
   codes.forEach((code, i) => mem.setBigInt64(recAddr + 8 * (i + 1), BigInt(code), true));
   mem.setBigInt64(cell, BigInt(recAddr), true);
-  const bundleAddr = 16384 * 65536 - 2_000_000;
+  // The bundle record is laid out from its own size, ending
+  // a slack below the src record: a fixed top-2_000_000
+  // start silently overwrote the src record once the
+  // encoded bundle passed 124,999 ints (the 1,000,000-byte
+  // gap), collapsing stage 1 to a def or two — the
+  // threshold the regression test below pins. The .st
+  // record in turn ends a slack below the bundle record.
   const bundleCodes = encodeBundle(bundle ?? new Map());
+  const bundleAddr = recAddr - 8 * (bundleCodes.length + 1) - 8192;
   mem.setBigInt64(bundleAddr, BigInt(bundleCodes.length), true);
   bundleCodes.forEach((code, i) => mem.setBigInt64(bundleAddr + 8 * (i + 1), BigInt(code), true));
   mem.setBigInt64(pkgsCell, BigInt(bundleAddr), true);
-  const stAddr = 16384 * 65536 - 3_000_000;
   const stCodes = [...(stText ?? "")].map((c) => c.codePointAt(0) as number);
+  const stAddr = bundleAddr - 8 * (stCodes.length + 1) - 8192;
   mem.setBigInt64(stAddr, BigInt(stCodes.length), true);
   stCodes.forEach((code, i) => mem.setBigInt64(stAddr + 8 * (i + 1), BigInt(code), true));
   mem.setBigInt64(stCell, BigInt(stAddr), true);
@@ -961,13 +968,18 @@ function runBytesBig(
   mem.setBigInt64(recAddr, BigInt(codes.length), true);
   codes.forEach((code, i) => mem.setBigInt64(recAddr + 8 * (i + 1), BigInt(code), true));
   mem.setBigInt64(cell, BigInt(recAddr), true);
+  let belowSrc = recAddr;
   if (bundle !== undefined) {
     // A Sign-written compiler's inputs sit at 8 + 8k:
     // src is input 0 (cell 8), pkgs input 1 (cell 16) —
     // that is the default pkgsCell; the TS compiler
     // reports its own pkgs cell, passed in by the caller.
-    const bundleAddr = memory.buffer.byteLength - 2_000_000;
+    // Sized from the bundle itself, ending a slack below
+    // the src record (see runSignCompiler: a fixed
+    // top-2_000_000 start overwrote src past 124,999 ints).
     const bundleCodes = encodeBundle(bundle);
+    const bundleAddr = recAddr - 8 * (bundleCodes.length + 1) - 8192;
+    belowSrc = bundleAddr;
     mem.setBigInt64(bundleAddr, BigInt(bundleCodes.length), true);
     bundleCodes.forEach((code, i) => mem.setBigInt64(bundleAddr + 8 * (i + 1), BigInt(code), true));
     mem.setBigInt64(pkgsCell, BigInt(bundleAddr), true);
@@ -976,8 +988,8 @@ function runBytesBig(
     // The .st text rides the third input (cell 24 in a
     // Sign-written compiler's own convention; the TS
     // compiler's cell for it is passed in as stCell).
-    const stAddr = memory.buffer.byteLength - 3_000_000;
     const stCodes = [...stText].map((c) => c.codePointAt(0) as number);
+    const stAddr = belowSrc - 8 * (stCodes.length + 1) - 8192;
     mem.setBigInt64(stAddr, BigInt(stCodes.length), true);
     stCodes.forEach((code, i) => mem.setBigInt64(stAddr + 8 * (i + 1), BigInt(code), true));
     mem.setBigInt64(stCell, BigInt(stAddr), true);
@@ -1038,6 +1050,26 @@ test("self-hosting modular: C2, built by C1 from main.sn and the module bundle, 
   memory7.grow(64n);
   const exports7 = inst7.exports as Record<string, PairExported>;
   assert.deepEqual(exports7["r"]?.(), [6n, 1]);
+});
+
+test("self-hosting regression: a bundle past the old harness capacity compiles whole (the pkgs record no longer overwrites src)", () => {
+  // The harnesses used to start the pkgs record a fixed
+  // 1,000,000 bytes below the src record, so an encoded
+  // bundle past 124,999 ints overwrote the src record's
+  // length word and stage 1 collapsed to a def or two —
+  // hypersensitive to a few chars of bundle growth, and
+  // long misread as a fragility in front.sn's expansion.
+  // The records are now laid out from their own sizes.
+  // This test feeds the bundle with codegen.sn padded by
+  // a 6,000-char comment (encoded size ~131k ints, well
+  // past the old capacity) and pins that C1's stage 1
+  // over it still emits exactly the unpadded C2 bytes.
+  const { module, srcCell, pkgsCell, stCell } = compileTheCompiler();
+  const padded = new Map(moduleSources);
+  padded.set("codegen", (moduleSources.get("codegen") as string) + "\n`pad " + "x".repeat(6000) + "`\n");
+  const c2 = runBytesBig(module, srcCell, mainSource, moduleSources, undefined, stCell, pkgsCell);
+  const c2Padded = runBytesBig(module, srcCell, mainSource, padded, undefined, stCell, pkgsCell);
+  assert.deepEqual(c2Padded, c2, "a bundle past the old capacity changed stage 1's output");
 });
 
 /** The two fixpoint tests below are skipped for a
