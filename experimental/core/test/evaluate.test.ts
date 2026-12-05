@@ -822,6 +822,88 @@ test("a # write: a function address on the left is a level mismatch; the write i
   );
 });
 
+test("the boundary: a function remaining in a value definition's result is !_ (2026-12-05)", () => {
+  // A function is an unfired computation, not data: it
+  // cannot stand as a program result. A definition
+  // written as a function reports the function it
+  // defines; a value definition whose computed value is
+  // a function reports !_. The definition itself keeps
+  // the function — forcing through $/@, references and
+  // the arithmetic absent-reading inside the program
+  // are untouched, and the collapsed call's notice
+  // still lands on its line.
+  const src = [
+    "g : y ? y + 1",
+    "c : g (1 / 0)", // the binding law collapses this to g itself
+    "a : g", // an alias binds the function
+    "e : c + 1", // a function in arithmetic reads as absent: 1
+    "v : $c",
+    "b : @v 5", // forcing the held function computes: 6
+    "g 5",
+  ].join("\n");
+  const { values, notices } = evaluateProgram(src);
+  const byText = new Map(values.map((v) => [v.text, v]));
+  const printed = (text: string): string => printValue(byText.get(text)?.value as never);
+  assert.equal(printed("g : y ? y + 1"), "<function>");
+  assert.equal(printed("c : g (1 / 0)"), "!_");
+  assert.equal(printed("a : g"), "!_");
+  assert.equal(printed("e : c + 1"), "1");
+  assert.equal(printed("b : @v 5"), "6");
+  assert.equal(printed("g 5"), "6");
+  assert.deepEqual(notices, [{ line: 2, reason: "zero-division" }]);
+});
+
+test("the boundary: partial applications, compositions and point-free forms held by value definitions are !_", () => {
+  const src = [
+    "add : a b ? a + b",
+    "plus1 : add 1", // a partial application: !_
+    "plus1 5", // inside the program it still applies: 6
+    "comp : [x ? x + 1] [y ? y * 2]", // a composition: !_
+    "comp 5", // 12
+    "pf : [+ 2]", // a point-free form held by a definition: !_
+    "pf 5", // 7
+    "i : _", // the identity held by a definition: !_
+    "i 5", // 5
+  ].join("\n");
+  assert.deepEqual(allValues(src), [
+    "<function>", "!_", "6", "!_", "12", "!_", "7", "!_", "5",
+  ]);
+});
+
+test("the boundary at a definition line does not fill defaults; a plain line's site reading still does (R107)", () => {
+  // The reported line of a value definition is the flat
+  // boundary reading (a leftover function is !_); the
+  // R107 fill belongs to plain lines' site reading and
+  // is unchanged there.
+  const src = ["h :", "\t\tx : 10", "\t\ty : 1", "\t? x + y", "c : h", "h"].join("\n");
+  const { values } = evaluateProgram(src);
+  assert.equal(printValue(values[0]?.value as never), "<function>"); // h's own definition
+  assert.equal(printValue(values[1]?.value as never), "!_"); // c : h reports !_
+  assert.equal(printValue(values[2]?.value as never), "11"); // the plain line h fills and runs
+});
+
+test("a # write of a function writes nothing and answers !_ (the boundary at #)", () => {
+  // A function is not data: handed to #, there is
+  // nothing to write, and # answers !_ — the designer's
+  // # rule (no write happens, the answer is !_) extended
+  // to functions (2026-12-05). The rule's own case, a
+  // !_ value, answers the same way. A value a write
+  // would carry still refuses by name (V12), and a
+  // sequence containing a function is data-shaped, so
+  // its write refuses exactly as before.
+  const fn = evaluateProgram(["g : y ? y + 1", "0x10 # g"].join("\n"));
+  assert.equal(printValue(fn.values[1]?.value as never), "!_");
+  const partial = evaluateProgram(["add : a b ? a + b", "0x10 # (add 1)"].join("\n"));
+  assert.equal(printValue(partial.values[1]?.value as never), "!_");
+  const voided = evaluateProgram("0x10 # (1 / 0)");
+  assert.equal(printValue(voided.values[0]?.value as never), "!_");
+  assert.deepEqual(voided.notices.map((n) => n.reason), ["zero-division"]);
+  const data = evaluateProgram("0x10 # 5");
+  assert.equal(data.values[0]?.notYet !== undefined, true); // a write that would write: V12
+  const seq = evaluateProgram(["g : y ? y + 1", "0x10 # [7 8 g]"].join("\n"));
+  assert.equal(seq.values[1]?.notYet !== undefined, true); // a sequence is data-shaped: V12, unchanged
+});
+
 test("mixed headers: names and bracket seats in one row evaluate seat by seat", () => {
   const src = [
     "tw : d [~s] ?",

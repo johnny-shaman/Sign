@@ -251,15 +251,20 @@ test("compiler closures: forcing a $ lift with too few arguments returns the cap
   assert.equal(present, 1);
   assert.equal(at % 8n, 0n); // the captured function's record
   assert.equal(val((exports["c"] as Exported)()), undefined);
-  // The value stage reads b as the function itself,
-  // with 9 in its bound row.
+  // The value stage's reported line for b is !_ (the
+  // boundary rule, 2026-12-05): b is a value definition
+  // whose value is a function, and a function remaining
+  // in a program result is not a result. Inside the
+  // program b still IS add with 9 captured — the same
+  // fact, read by lifting b and forcing it with the
+  // last argument: 9 + 5 arrives.
   const { values } = evaluateProgram(src);
   const bVal = values.find((v) => v.text.startsWith("b :"))?.value;
-  assert.equal(bVal?.type, "fn");
-  if (bVal?.type === "fn" && bVal.fn.kind === "lambda") {
-    assert.equal(bVal.fn.bound.length, 1);
-    assert.equal(printValue(bVal.fn.bound[0] as never), "9");
-  }
+  assert.equal(bVal?.type, "void");
+  const forced = evaluateProgram([src, "w : $b", "z : @w 5"].join("\n")).values;
+  const zVal = forced.find((v) => v.text.startsWith("z :"))?.value;
+  assert.equal(zVal?.type, "int");
+  assert.equal(printValue(zVal as never), "14");
 });
 
 test("compiler closures: $[add 9] forces with no added arguments, $add 9 is a row", () => {

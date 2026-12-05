@@ -26,6 +26,15 @@
  *   remove void edges as units, then read whole-function edges.
  * - V9 definitions: evaluated once, on their own line or when first
  *   referenced; names resolve innermost-first.
+ * - The boundary (2026-12-05): a function remaining in a program's
+ *   reported result is `!_` — a function is an unfired computation,
+ *   not data. A definition written as a function reports the
+ *   function it defines; a value definition whose computed value
+ *   is a function (bare, partial, composed) reports `!_` on its
+ *   line, while its cell keeps the function for the program's
+ *   inside. At `#`, a value to write that is `!_` or a function
+ *   means no write is attempted and `#` answers `!_`; any other
+ *   write stays V12 below.
  *
  * The vessel is in: a bracket of values is one sequence value, the
  * product keeps its dimensions (V4.4), `==` compares deeply (V6),
@@ -40,8 +49,8 @@
  *
  * Not in this subset (refused by name, V12 — never silently
  * answered): computed keys of `'`, the content beyond an
- * address and the answer of a `#` write, and
- * `|…|`/`||…||` enclosures. The value stage rides its own
+ * address and the answer of a `#` write that would write,
+ * and `|…|`/`||…||` enclosures. The value stage rides its own
  * stack (generators on an array, turned by one loop), so
  * the depth a program reaches is bounded by the limits
  * and by memory; the reader's recursion over the source's
@@ -360,6 +369,39 @@ interface DefCell {
   readonly line: number;
   state: "pending" | "running" | "done" | "not-yet";
   value: Value;
+}
+
+/** A definition written as a function itself: a lambda,
+ *  under any number of brackets (a bracket is transparent,
+ *  V2) or under an export mark (whose value is the core's).
+ *  Its line reports the function it defines. Any other
+ *  definition binds a value, and the boundary reading
+ *  below applies to it. */
+function isFunctionDefinition(tree: Tree): boolean {
+  switch (tree.type) {
+    case "lambda":
+      return true;
+    case "bracket":
+      return isFunctionDefinition(tree.inner);
+    case "marked":
+      return tree.marks.length === 1 && tree.marks[0] === "#" ? isFunctionDefinition(tree.core) : false;
+    default:
+      return false;
+  }
+}
+
+/** The boundary reading of a definition's reported line
+ *  (2026-12-05): a function that remains in a program's
+ *  result is not a result — a function (a partial
+ *  application and a composition included) is an unfired
+ *  computation, not data, so a value definition whose
+ *  computed value is a function reports `!_` on its line.
+ *  The cell keeps the function itself: inside the program
+ *  it is held, passed with `$`, forced with `@`, and read
+ *  as absent by arithmetic, exactly as before. Only the
+ *  report at the boundary changes. */
+function reportedDefValue(tree: Tree, value: Value): Value {
+  return value.type === "fn" && !isFunctionDefinition(tree) ? VOID : value;
 }
 
 const COMPARISONS = new Set(["<", "<=", ">", ">=", "=", "==", "!=", "!=="]);
@@ -1726,6 +1768,38 @@ class Evaluator {
       if (classifyPlace(left, (name) => this.defs.get(name)?.tree) === "function-address") {
         this.notice(line, "level-mismatch");
       }
+      // The cases where no write is attempted are answered
+      // without the hardware side: the designer's `#` rule
+      // (2026-12-01) answers `!_` when the value to write
+      // is `!_`, and the boundary rule (2026-12-05) extends
+      // it to a function — a function is not data, nothing
+      // can be written, and `#` answers `!_`. The value is
+      // read (with the site reading, as at any value mouth)
+      // to tell which case stands; if it does not come to
+      // a value, or comes to data a write would carry, the
+      // refusal stands exactly as before and the read's own
+      // notices are withdrawn with it, so a refused write
+      // leaves no trace of the read.
+      const noticeCount = this.notices.length;
+      const noticeKeys = new Set(this.noticeKeys);
+      const withdraw = (): void => {
+        this.notices.length = noticeCount;
+        for (const key of [...this.noticeKeys]) {
+          if (!noticeKeys.has(key)) this.noticeKeys.delete(key);
+        }
+      };
+      let written: Value;
+      try {
+        written = yield* this.atSite((yield { tree: right, env: env, line: line }), true, line);
+      } catch (error) {
+        if (error instanceof SignNotYetError) {
+          withdraw();
+          throw new SignNotYetError(line, "a write through a place with # (its answer is V12)");
+        }
+        throw error;
+      }
+      if (written.type === "fn" || written.type === "void") return VOID;
+      withdraw();
       throw new SignNotYetError(line, "a write through a place with # (its answer is V12)");
     }
 
@@ -2658,7 +2732,7 @@ class Evaluator {
         if (row.type === "define") {
           const cell = this.defs.get(row.name) as DefCell;
           const value = this.drive(this.evalDefinition(cell));
-          values.push({ line: row.line, text: row.text, value });
+          values.push({ line: row.line, text: row.text, value: reportedDefValue(cell.tree, value) });
         } else {
           const value = this.drive(this.evalLine(row.tree, row.line));
           values.push({ line: row.line, text: row.text, value });
