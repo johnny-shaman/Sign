@@ -1521,6 +1521,69 @@ piece). The same fixed-offset pattern still sits in
 `examples/demo-selfhost6.ts` and
 `examples/demo-selfhost7.ts`, outside the suite.
 
+The mini stage's optimizations are timed now too
+(`examples/bench-mini.ts`, measured 2026-12-05 in
+this sandbox — medians of seven runs on fresh
+instances, the bench-substitution method; the
+sandbox CPU is shared, so small differences are
+noise and are read as such). The bench runs the
+bench-substitution program family through the
+Sign-written compiler on both axes — substitution
+off/on (no .st vs the program's .st handed in) and
+folding off/on (`bytesNF` vs `bytes`) — with every
+answer checked against the TS stage's before it is
+timed. Headlines: **substitution pays on the mini
+convention as it does on the TS stage.** A1 goes
+from ~35 ms to ~29 ms (300,000 turns, 8 references
+per turn), A2 and A3 by similar margins, and the
+substituted A1 lands on the literal control C's
+~29 ms — a substituted small definition costs what
+the literal costs, the same endpoint the TS bench
+showed (TS: A1 22.0 ≈ C 22.1). A4, over the size
+threshold, is correctly untouched (~35 ms on every
+combination). **Folding's win on this family is
+bytes, not time**: the folded bodies compute once
+either way and the loops' per-turn work is name
+references, so per-turn times are unchanged within
+noise, while modules shrink — B's 119-node body
+folds to one literal (5,890 → 1,629 bytes), A4's
+2,344 → 2,191, A2-with-substitution 2,436 → 2,042
+(the inlined `6 * 7` copies fold away — A2 is the
+fold's signal row, not a confound). The void fold
+reads the same: the void row's module shrinks
+(1,637 → 1,558 bytes) and its time moves by at
+most ~1 ms, within noise. **The mini-vs-TS gap on
+identical programs** is ~1.3× on the A/C loops
+(TS ~22 ms, mini ~29 ms at its best configuration),
+~2× on the void row (5.8 vs ~12 ms), and ~3.3× on
+B (3.0 vs ~10 ms), where per-turn work is thinnest
+and the mini convention's per-turn cost — a call
+through the wrapper plus the allocation the
+never-freeing runtime performs each turn (a
+300,000-turn run touches ~16 MiB, which is why the
+bench grows each timed instance's memory by
+64 MiB) — is most of what remains. As an external
+reference, the same programs in C: this sandbox
+has no C-to-WASM toolchain (gcc 13.3, no wasm
+target), so C was timed natively and is an
+order-of-magnitude reference on a different
+runtime only — gcc -O2 closed-forms the affine
+loops outright (median 0.00 ms; the loop becomes a
+multiplication), and with an empty-asm
+optimization barrier keeping the loop intact it
+strength-reduces each turn to a single add, 0.16
+ms for every program — one to two orders below
+the WASM numbers, on work no WASM stage here
+performs. One discovery the void row made on its
+way in: mini's runtime arithmetic absorbs a void
+operand (`(1 / 0) + 3` answers `!_`), where the
+value stage — and the TS compiled stage with it —
+answers the surviving side (3). That is a
+pre-existing divergence of the mini stage's pair
+arithmetic (its fold corpus pins the mini side);
+the bench's void row is therefore built from
+comparisons and `|` only, where the stages agree.
+
 ## The type derivation, self-hosted (`selfhost/type.sn`)
 
 The .st is also generated in Sign now. `type.sn`
