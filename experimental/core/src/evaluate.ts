@@ -28,13 +28,16 @@
  *   referenced; names resolve innermost-first.
  * - The boundary (2026-12-05): a function remaining in a program's
  *   reported result is `!_` — a function is an unfired computation,
- *   not data. A definition written as a function reports the
- *   function it defines; a value definition whose computed value
- *   is a function (bare, partial, composed) reports `!_` on its
- *   line, while its cell keeps the function for the program's
- *   inside. At `#`, a value to write that is `!_` or a function
- *   means no write is attempted and `#` answers `!_`; any other
- *   write stays V12 below.
+ *   not data. A definition written as a function — in lambda form
+ *   or in a point-free form (a bracketed arrow, the identity, a
+ *   composition of such forms, the mapping comma forms included;
+ *   the designer's ruling, 2026-12-06) — reports the function it
+ *   defines; a value definition whose computed value is a function
+ *   (a partial application, an alias, a composition through
+ *   names) reports `!_` on its line, while its cell keeps the
+ *   function for the program's inside. At `#`, a value to write
+ *   that is `!_` or a function means no write is attempted and
+ *   `#` answers `!_`; any other write stays V12 below.
  *
  * The vessel is in: a bracket of values is one sequence value, the
  * product keeps its dimensions (V4.4), `==` compares deeply (V6),
@@ -371,20 +374,39 @@ interface DefCell {
   value: Value;
 }
 
-/** A definition written as a function itself: a lambda,
- *  under any number of brackets (a bracket is transparent,
- *  V2) or under an export mark (whose value is the core's).
- *  Its line reports the function it defines. Any other
- *  definition binds a value, and the boundary reading
- *  below applies to it. */
+/** A definition written as a function itself, in lambda
+ *  form or in a point-free form (the designer's ruling,
+ *  2026-12-06: a definition whose content is point-free
+ *  is a function definition). The written forms are: a
+ *  lambda; a bracketed arrow or the identity `_` (a
+ *  point-free core, under any number of brackets — a
+ *  bracket is transparent, V2); a composition whose
+ *  stages are all written forms; and any of these under
+ *  the marks that keep the core's function — the export
+ *  mark `#` (whose value is the core's) and the mapping
+ *  mark `,map` (the reader's own wrapper around a
+ *  point-free core, from a trailing comma inside the
+ *  bracket: `[+ 2,]`). A `$` mark is not one of them: it
+ *  makes an address, which is a value. A composition
+ *  through names is not a written form either: a name
+ *  stage is the same shape as a bare-name alias, which
+ *  the boundary reading below covers. Its line reports
+ *  the function it defines. Any other definition binds
+ *  a value, and the boundary reading below applies. */
 function isFunctionDefinition(tree: Tree): boolean {
   switch (tree.type) {
     case "lambda":
+    case "pointfree":
+    case "unit":
       return true;
     case "bracket":
       return isFunctionDefinition(tree.inner);
     case "marked":
-      return tree.marks.length === 1 && tree.marks[0] === "#" ? isFunctionDefinition(tree.core) : false;
+      return tree.marks.length > 0 && tree.marks.every((m) => m === "#" || m === ",map")
+        ? isFunctionDefinition(tree.core)
+        : false;
+    case "compose":
+      return tree.stages.length > 0 && tree.stages.every((s) => isFunctionDefinition(s));
     default:
       return false;
   }
@@ -393,9 +415,10 @@ function isFunctionDefinition(tree: Tree): boolean {
 /** The boundary reading of a definition's reported line
  *  (2026-12-05): a function that remains in a program's
  *  result is not a result — a function (a partial
- *  application and a composition included) is an unfired
- *  computation, not data, so a value definition whose
- *  computed value is a function reports `!_` on its line.
+ *  application, an alias, a composition through names)
+ *  is an unfired computation, not data, so a value
+ *  definition whose computed value is a function
+ *  reports `!_` on its line.
  *  The cell keeps the function itself: inside the program
  *  it is held, passed with `$`, forced with `@`, and read
  *  as absent by arithmetic, exactly as before. Only the

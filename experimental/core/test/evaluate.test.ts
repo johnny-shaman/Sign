@@ -853,21 +853,73 @@ test("the boundary: a function remaining in a value definition's result is !_ (2
   assert.deepEqual(notices, [{ line: 2, reason: "zero-division" }]);
 });
 
-test("the boundary: partial applications, compositions and point-free forms held by value definitions are !_", () => {
+test("the boundary: partial applications, aliases and compositions through names held by value definitions are !_", () => {
   const src = [
     "add : a b ? a + b",
+    "g : y ? y + 1",
     "plus1 : add 1", // a partial application: !_
     "plus1 5", // inside the program it still applies: 6
-    "comp : [x ? x + 1] [y ? y * 2]", // a composition: !_
-    "comp 5", // 12
-    "pf : [+ 2]", // a point-free form held by a definition: !_
-    "pf 5", // 7
-    "i : _", // the identity held by a definition: !_
-    "i 5", // 5
+    "c : g", // a bare-name alias: !_
+    "comp3 : g g", // a composition through names: !_
+    "comp3 5", // inside the program it still applies: 7
+    "comp4 : [+ 1] g", // a composition with a name stage: !_
+    "comp4 5", // 7
   ].join("\n");
   assert.deepEqual(allValues(src), [
-    "<function>", "!_", "6", "!_", "12", "!_", "7", "!_", "5",
+    "<function>", "<function>", "!_", "6", "!_", "!_", "7", "!_", "7",
   ]);
+});
+
+test("a definition whose content is point-free is a function definition (2026-12-06)", () => {
+  // The designer's ruling: a definition whose content
+  // is point-free defines a function, so its line
+  // reports the function it defines — exactly like a
+  // lambda-written definition — while a value
+  // definition that merely computes a function still
+  // reports !_ (the test above). Inside the program
+  // every one of these definitions applies as before.
+  const src = [
+    "pf : [+ 2]", // a bracketed arrow, missing left
+    "pf 5", // 7
+    "f4 : [2 -]", // a bracketed arrow, missing right
+    "f4 5", // -3
+    "i : _", // the identity
+    "i 5", // 5
+    "i2 : [_]", // the bracketed identity
+    "i2 9", // 9
+    "nested : [[+ 2]]", // a doubly bracketed arrow
+    "nested 10", // 12
+    "comp : [x ? x + 1] [y ? y * 2]", // a composition of lambdas
+    "comp 5", // 12
+    "comp2 : [+ 1] [* 2]", // a composition of point-free forms
+    "comp2 5", // 12
+  ].join("\n");
+  assert.deepEqual(allValues(src), [
+    "<function>", "7", "<function>", "-3", "<function>", "5",
+    "<function>", "9", "<function>", "12", "<function>", "12",
+    "<function>", "12",
+  ]);
+});
+
+test("the boundary: the mapping comma forms are written function forms", () => {
+  // A trailing comma inside a bracketed arrow is the
+  // reader's ,map mark on the point-free core ([+ 2,]
+  // is the mapping [+ 2]) — still a written function
+  // form, so the definition reports the function and
+  // maps inside the program.
+  const src = [
+    "cf1 : [+ 2,]",
+    "cf1 [1 2 3]", // maps +2 over the sequence: 3 4 5
+    "cf4 : [2 -,]",
+    "cf4 [10 1]", // maps (2 - _) over the sequence: -8 1
+  ].join("\n");
+  assert.deepEqual(allValues(src), ["<function>", "3 4 5", "<function>", "-8 1"]);
+  // The fold idiom's bracket ([0x10000000 #,]) has the
+  // same tree shape — a ,map mark over a point-free # —
+  // but the value stage refuses to hold that function
+  // at all (V12), so its line is not-yet either way.
+  const wr = evaluateProgram("wr : [0x10000000 #,]");
+  assert.equal(wr.values[0]?.notYet !== undefined, true);
 });
 
 test("the boundary at a definition line does not fill defaults; a plain line's site reading still does (R107)", () => {
