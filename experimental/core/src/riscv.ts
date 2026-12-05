@@ -7,13 +7,22 @@
  * but the output is real machine code — and the
  * machine has an address space, so `#` writes go to
  * real addresses and the UART at 0x10000000 is one of
- * them. RAM starts at 0x80000000; the cells (heap
- * pointer, delay-stack pointer, call depth) sit at
- * 0x80100000, the static function objects and then
- * the heap occupy 0x80101000 up, the delay stack
- * grows down from the dynamic-force scratch at
- * 0x801FE000, and the stack grows down from
- * 0x80200000. A run ends by writing the pass code
+ * them. RAM starts at 0x80000000 and spans 4 GiB
+ * (the harness runs QEMU with `-m 4096`; QEMU only
+ * commits the pages a run actually touches). The
+ * layout, defined once at the constants below: the
+ * code has the first 64 MiB to itself; the cells
+ * (heap pointer, delay-stack pointer, call depth)
+ * sit at 0x84000000; the static function objects
+ * and then the heap occupy 0x84001000 up, and the
+ * delay stack grows down from the dynamic-force
+ * scratch at 0x100000000 — heap and delay stack
+ * share a GiB-scale arena of just under 2 GiB,
+ * growing toward each other; the input data area
+ * sits at 0x140000000; and the stack grows down
+ * from the top of RAM at 0x180000000, with a
+ * GiB-scale region of its own, far from the heap's
+ * growth path. A run ends by writing the pass code
  * 0x5555 to the test finisher at 0x100000, which
  * makes QEMU exit.
  *
@@ -90,7 +99,7 @@
  *    time, never baked in. The cells sit in the
  *    cells area in header order, right after the
  *    depth cell: the k-th input's cell is at
- *    0x80100018 + 8k. An Int or Char input's cell
+ *    0x84000018 + 8k. An Int or Char input's cell
  *    holds the value itself (a character is its code
  *    point — this slice has no separate char kind);
  *    a sequence input's cell holds the address of a
@@ -98,11 +107,11 @@
  *    heap's own layout). The host places the inputs
  *    before the run: when a program has inputs, the
  *    ELF carries two extra loadable segments — the
- *    cells, and an input data area at 0x81000000
+ *    cells, and an input data area at 0x140000000
  *    (1 MiB, file-backed zeros) — and the host
  *    patches the record bytes and the cells into the
- *    image, laying records from 0x81000008 up (the
- *    word at 0x81000000 itself stays zero: it is the
+ *    image, laying records from 0x140000008 up (the
+ *    word at 0x140000000 itself stays zero: it is the
  *    empty record). An input that was not placed
  *    reads as the WASM side's unplaced input does:
  *    its cell is zero, so a number reads 0 and a
@@ -244,19 +253,48 @@ export interface RiscvCompileResult {
 
 const I64_MIN = -(2n ** 63n);
 const I64_MAX = 2n ** 63n - 1n;
+/* The memory map — the one place that defines it.
+ * RAM is 4 GiB from RAM_BASE (the QEMU harness
+ * passes `-m 4096` to match; guest RAM is sparsely
+ * committed, so a run pays only for the pages it
+ * touches). The regions, in address order:
+ *   code          RAM_BASE .. +64 MiB: the emitted
+ *                 code alone, no longer capped by
+ *                 an adjacent cells area.
+ *   cells         +64 MiB, one page: the heap,
+ *                 delay-stack and depth cells, then
+ *                 the input cells in header order.
+ *   heap / delay  HEAP_BASE up and the delay stack
+ *                 down from SCRATCH: a shared arena
+ *                 of just under 2 GiB — the heap
+ *                 bump-allocates and never frees,
+ *                 so this is the room a long run
+ *                 (and one day a self-compile) gets.
+ *   scratch       SCRATCH: the dynamic-force
+ *                 scratch page, at the delay
+ *                 stack's top.
+ *   input data    INPUT_DATA_BASE, 1 MiB: the
+ *                 host-laid sequence records.
+ *   stack         grows down from STACK_TOP (the
+ *                 top of RAM) toward the input data
+ *                 area: a GiB-scale region of its
+ *                 own, far from the heap. */
 const RAM_BASE = 0x80000000n;
-const STACK_TOP = 0x80200000n;
+const RAM_SIZE = 0x100000000n; // 4 GiB
+const CODE_SIZE = 0x4000000n; // 64 MiB of code room
+const CELLS_BASE = RAM_BASE + CODE_SIZE; // 0x84000000
+const STACK_TOP = RAM_BASE + RAM_SIZE; // 0x180000000, the top of RAM
 const UART = 0x10000000n;
 const FINISHER = 0x100000n;
-const HEAP_CELL = 0x80100000n;
-const DSP_CELL = 0x80100008n; // the delay stack's pointer cell
-const DEPTH_CELL = 0x80100010n; // the call depth cell
-const INPUT_CELLS_BASE = 0x80100018n; // the k-th input's cell: base + 8k, in header order
-const INPUT_DATA_BASE = 0x81000000n; // host-laid sequence records, from base + 8 up
+const HEAP_CELL = CELLS_BASE;
+const DSP_CELL = CELLS_BASE + 8n; // the delay stack's pointer cell
+const DEPTH_CELL = CELLS_BASE + 16n; // the call depth cell
+const INPUT_CELLS_BASE = CELLS_BASE + 24n; // the k-th input's cell: base + 8k, in header order
+const INPUT_DATA_BASE = RAM_BASE + 0xc0000000n; // 0x140000000: host-laid sequence records, from base + 8 up
 const INPUT_DATA_SIZE = 0x100000; // the input data area's size (1 MiB)
-const HEAP_BASE = 0x80101000n;
+const HEAP_BASE = CELLS_BASE + 0x1000n; // 0x84001000
 const STATIC_BASE = HEAP_BASE; // the static function objects, then the heap
-const SCRATCH = 0x801fe000n; // dynamic force: chosen values, then added values
+const SCRATCH = RAM_BASE + 0x80000000n; // 0x100000000: dynamic force scratch; the delay stack's top
 
 /* Register numbers. */
 const ZERO = 0;
@@ -3755,7 +3793,7 @@ function emitBoundaryEpilogue(
  *  done word, the word known nonzero. The stored
  *  pair answers as it stands. One copy serves
  *  every shared definition: the code shares its
- *  arena with the data (the cells begin a megabyte
+ *  arena with the data (the cells begin 64 MiB
  *  in), so per-definition code is kept lean. */
 function emitMemoHit(a: Asm): void {
   a.here("memo_hit");

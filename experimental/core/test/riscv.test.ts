@@ -24,7 +24,7 @@ function runQemu(source: string): string[] {
   writeFileSync(path, elf);
   const out = execFileSync(
     "qemu-system-riscv64",
-    ["-M", "virt", "-bios", "none", "-kernel", path, "-display", "none", "-monitor", "none", "-serial", "stdio"],
+    ["-M", "virt", "-m", "4096", "-bios", "none", "-kernel", path, "-display", "none", "-monitor", "none", "-serial", "stdio"],
     { encoding: "utf8", timeout: 15000 },
   );
   return out.split("\n").filter((l) => l.length > 0);
@@ -40,7 +40,7 @@ function runQemuImports(source: string, imports: ReadonlyMap<string, string>): s
   writeFileSync(path, elf);
   const out = execFileSync(
     "qemu-system-riscv64",
-    ["-M", "virt", "-bios", "none", "-kernel", path, "-display", "none", "-monitor", "none", "-serial", "stdio"],
+    ["-M", "virt", "-m", "4096", "-bios", "none", "-kernel", path, "-display", "none", "-monitor", "none", "-serial", "stdio"],
     { encoding: "utf8", timeout: 15000 },
   );
   return out.split("\n").filter((l) => l.length > 0);
@@ -98,7 +98,7 @@ function runQemuInputs(
   writeFileSync(path, result.elf);
   const out = execFileSync(
     "qemu-system-riscv64",
-    ["-M", "virt", "-bios", "none", "-kernel", path, "-display", "none", "-monitor", "none", "-serial", "stdio"],
+    ["-M", "virt", "-m", "4096", "-bios", "none", "-kernel", path, "-display", "none", "-monitor", "none", "-serial", "stdio"],
     { encoding: "utf8", timeout: 15000 },
   );
   return out.split("\n").filter((l) => l.length > 0);
@@ -228,13 +228,13 @@ test("riscv: forcing a bare function value answers !_ — a function is not a de
   assert.deepEqual(closures, ["v"]);
   // v prints add's unaddressed static object: add is
   // the first function, so it sits at the static base.
-  assert.deepEqual(runQemu(applied), [(0x80101000n).toString(), "3", "!_"]);
+  assert.deepEqual(runQemu(applied), [(0x84001000n).toString(), "3", "!_"]);
   // The force alone, and the force written before
   // the application, answer the same way.
   const forceOnly = ["add: x y? x + y", "v: add", "b: @v 9"].join("\n");
-  assert.deepEqual(runQemu(forceOnly), [(0x80101000n).toString(), "!_"]);
+  assert.deepEqual(runQemu(forceOnly), [(0x84001000n).toString(), "!_"]);
   const forceFirst = ["add: x y? x + y", "v: add", "b: @v 9", "a: v 1 2"].join("\n");
-  assert.deepEqual(runQemu(forceFirst), [(0x80101000n).toString(), "!_", "3"]);
+  assert.deepEqual(runQemu(forceFirst), [(0x84001000n).toString(), "!_", "3"]);
   // Forcing the function name itself, with no
   // holding definition in between.
   const direct = ["inc: x? x + 1", "b: @inc 41"].join("\n");
@@ -263,7 +263,7 @@ test("riscv: forcing a struct-extracted function that is also applied answers !_
   assert.deepEqual(closures, ["g"]);
   const lines = runQemu(src);
   assert.match(lines[0] as string, /^[0-9]+$/); // box, a record
-  assert.equal(lines[1], (0x80101000n).toString()); // g: add's static object
+  assert.equal(lines[1], (0x84001000n).toString()); // g: add's static object
   assert.match(lines[2] as string, /^[0-9]+$/); // t: a function value
   assert.equal(lines[3], "!_"); // u: the force answers !_
 });
@@ -398,7 +398,7 @@ test("riscv: closures — $ lifts with its arguments, @ forces, inputs dispatch"
   assert.equal(lines[4], "11");
   // w is an undershot delay: a record address, in the heap.
   assert.match(lines[5] as string, /^[0-9]+$/);
-  assert.ok(BigInt(lines[5] as string) >= 0x80101000n);
+  assert.ok(BigInt(lines[5] as string) >= 0x84001000n);
 });
 
 test("riscv: compositions run their stages in written order", { skip: qemuSkip }, () => {
@@ -536,7 +536,7 @@ test("riscv: a bare function value is one static object, shared by every lift", 
   // the static base + 32); c and d are the interned
   // composition's object — the same chain, written
   // twice, is one function at one address.
-  assert.equal(lines[0], (0x80101000n + 32n).toString());
+  assert.equal(lines[0], (0x84001000n + 32n).toString());
   assert.equal(lines[1], lines[0]);
   assert.equal(lines[3], lines[2]);
   assert.notEqual(lines[2], lines[0]);
@@ -731,7 +731,7 @@ test("riscv inputs: an Int input is handed in through its cell", { skip: qemuSki
   );
   // The first input's cell sits right after the
   // depth cell, in the cells area.
-  assert.equal(inputs[0]?.cell, 0x80100018);
+  assert.equal(inputs[0]?.cell, 0x84000018);
   const placed = runQemuInputs(src, header, (elf, r) => putWord(elf, cellOf(r, "k"), 21n));
   assert.deepEqual(placed, ["22", "42"]);
   // Unplaced, the cell is zero and a number reads 0 —
@@ -1105,7 +1105,7 @@ function runQemuLong(source: string): string[] {
   writeFileSync(path, elf);
   const out = execFileSync(
     "qemu-system-riscv64",
-    ["-M", "virt", "-bios", "none", "-kernel", path, "-display", "none", "-monitor", "none", "-serial", "stdio"],
+    ["-M", "virt", "-m", "4096", "-bios", "none", "-kernel", path, "-display", "none", "-monitor", "none", "-serial", "stdio"],
     { encoding: "utf8", timeout: 120000 },
   );
   return out.split("\n").filter((l) => l.length > 0);
@@ -1115,7 +1115,9 @@ test("riscv tail calls: a 300,000-turn tail-recursive loop completes in one boot
   // Before this piece the loop was ordinary
   // recursion: each turn's frame (~72 bytes) nested
   // on the stack growing down from 0x80200000 into
-  // the ~1 MiB arena shared with the heap, and the
+  // the ~1 MiB arena it then shared with the heap
+  // (the map as it stood before the GiB layout),
+  // and the
   // run died between 14,500 and 15,000 turns (the
   // RISC-V bench works around exactly this with
   // 30 definitions x 10,000 turns). As a tail call
@@ -1266,4 +1268,69 @@ test("riscv pins: a 0u char literal is outside the slice, like \\a; bit ops over
   const pow = compileProgramRiscv("x : 0r2 ^ 0r10");
   assert.deepEqual(pow.compiled, []);
   assert.match(pow.skipped[0]?.reason ?? "", /outside the slice/u);
+});
+
+test("riscv layout: the GiB-scale map — code room, cells, heap base and input data stand far apart", () => {
+  // The layout constants are not exported; their
+  // relationships are read off what the compiler
+  // does hand out: the input cells, the input data
+  // base, and the ELF's own code segment.
+  const src = ["n : k + 1", "inc : x ? x + 1"].join("\n");
+  const header = headerFromTypeFile(["inc : A -> A", "n : A", "`入力`", "k : Int"].join("\n"));
+  const result = compileProgramRiscv(src, header);
+  assert.deepEqual(result.skipped, []);
+  // The cells sit 64 MiB into RAM — the code's own
+  // region — not the old 1 MiB in: the first input's
+  // cell is the cells base + 24 (heap, delay-stack
+  // and depth cells ahead of it).
+  assert.equal(result.inputs[0]?.cell, 0x84000018);
+  assert.equal(result.inputs[0]?.cell - 0x80000000, 64 * 1024 * 1024 + 24);
+  // The input data area sits 3 GiB into RAM, far
+  // above the heap base (the static objects' home,
+  // asserted as 0x84001000 by the bare-function
+  // tests above): over 2.9 GiB of heap headroom
+  // stands between them.
+  assert.equal(result.inputDataBase, 0x140000000);
+  assert.ok(result.inputDataBase - 0x84001000 > 2_900_000_000);
+  // Code headroom, by relationship rather than by
+  // generating a giant program: the 2,000-definition
+  // program of the delay-stack test (ELF 627,708
+  // bytes before this piece, already close to the
+  // old 1 MiB code ceiling) now occupies a small
+  // fraction of the 64 MiB code region.
+  const defs = ["add : x y ? x + y", "use : h ? @h 1", "churn : x ? use $[add x]"];
+  for (let i = 0; i < 2000; i++) defs.push(`u${i} : churn ${i}`);
+  const big = compileProgramRiscv(defs.join("\n"));
+  const dv = new DataView(big.elf.buffer, big.elf.byteOffset, big.elf.byteLength);
+  const codeSize = Number(dv.getBigUint64(64 + 32, true)); // first phdr's filesz
+  assert.equal(Number(dv.getBigUint64(64 + 16, true)), 0x80000000); // the code loads at the RAM base
+  assert.ok(codeSize > 500_000, `the 2,000-def program's code is ${codeSize} bytes`);
+  assert.ok(codeSize * 32 < 64 * 1024 * 1024, `code ${codeSize} leaves the 64 MiB region mostly empty`);
+});
+
+test("riscv layout: allocation well past the old 1 MiB arena — the heap has GiB-scale headroom", { skip: qemuSkip }, () => {
+  // Each turn of the tail-recursive loop builds a
+  // fresh 100-element sequence record on the heap
+  // (101 words, 808 bytes) and folds it; the heap
+  // bump-allocates and never frees, so 20,000 turns
+  // put over 16 MiB through the heap — more than
+  // sixteen times the old arena, whose heap ran
+  // from 0x80101000 into the delay scratch and the
+  // stack inside 1 MiB and could not have held even
+  // a tenth of this. The answer is the value
+  // stage's: every turn's row folded whole, so the
+  // data laid down across the whole run read back
+  // correctly, not just the last turn's.
+  const row = Array.from({ length: 100 }, (_, i) => i + 1).join(" ");
+  const src = [
+    `mk : x ? [${row}]`,
+    "spin : n acc ?",
+    "  n < 1 : acc",
+    "  spin (n - 1) (acc + ([+] (mk n)))",
+    "r : spin 20000 0",
+  ].join("\n");
+  assert.deepEqual(compileProgramRiscv(src).skipped, []);
+  const ints = interpreterInts(src);
+  assert.equal((ints.get("r") as bigint).toString(), "101000000");
+  assert.deepEqual(runQemuLong(src), [(ints.get("r") as bigint).toString()]);
 });

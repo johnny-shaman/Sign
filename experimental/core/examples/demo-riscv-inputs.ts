@@ -4,11 +4,11 @@
  * ported). A name the header states a host hands
  * in, that the file uses without defining, is an
  * input. Its cell sits in the cells area (the k-th
- * input at 0x80100018 + 8k): a Char input's cell
+ * input at 0x84000018 + 8k): a Char input's cell
  * holds the code point, a sequence input's cell
  * holds its record's address. When a program has
  * inputs, the ELF carries the cells and an input
- * data area (0x81000000, 1 MiB) as extra loadable
+ * data area (0x140000000, 1 MiB) as extra loadable
  * segments, and the host patches the records and
  * the cells into the image before the run — here,
  * a small source text and the character to count.
@@ -92,7 +92,7 @@ function run(elf: Uint8Array): string[] {
   writeFileSync(path, elf);
   return execFileSync(
     "qemu-system-riscv64",
-    ["-M", "virt", "-bios", "none", "-kernel", path, "-display", "none", "-monitor", "none", "-serial", "stdio"],
+    ["-M", "virt", "-m", "4096", "-bios", "none", "-kernel", path, "-display", "none", "-monitor", "none", "-serial", "stdio"],
     { encoding: "utf8", timeout: 15000 },
   )
     .split("\n")

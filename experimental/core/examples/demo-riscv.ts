@@ -46,7 +46,7 @@ if (spawnSync("qemu-system-riscv64", ["--version"]).status === 0) {
   writeFileSync(path, elf);
   uart = execFileSync(
     "qemu-system-riscv64",
-    ["-M", "virt", "-bios", "none", "-kernel", path, "-display", "none", "-monitor", "none", "-serial", "stdio"],
+    ["-M", "virt", "-m", "4096", "-bios", "none", "-kernel", path, "-display", "none", "-monitor", "none", "-serial", "stdio"],
     { encoding: "utf8", timeout: 15000 },
   )
     .split("\n")
