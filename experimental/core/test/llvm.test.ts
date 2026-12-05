@@ -257,3 +257,119 @@ test("llvm: tail recursion runs 300,000 turns in one boot", { skip: toolSkip }, 
   const { lines } = runLlvm(loopSource("k", 8, ["k: 42"], 300000), 120000);
   assert.deepEqual(lines, ["42", "100800000"]);
 });
+
+/* ------------------------------------------------------------------ */
+/* Piece 2: proven presence — the small cases. The kp analysis may     */
+/* only drop the surviving-side selects where presence is proven by    */
+/* the program text; everywhere else the general pair machinery, and   */
+/* with it the void laws, must survive untouched.                      */
+/* ------------------------------------------------------------------ */
+
+/** The IR text of one emitted function definition. */
+function fnIr(ir: string, name: string): string {
+  const start = ir.indexOf(`define %pair @fn.${name}`);
+  assert.ok(start >= 0, `no @fn.${name} in the module`);
+  return ir.slice(start, ir.indexOf("\n}", start));
+}
+
+test("llvm: proven presence — kp chains, non-kp definitions, and comparisons match the interpreter", { skip: toolSkip }, () => {
+  const src = [
+    // kp chains over value definitions: a literal,
+    // then closed arithmetic over kp operands.
+    "a : 6 * 7",
+    "b : a + 8",
+    "c : b * a",
+    // A kp dividend over a nonzero literal divisor
+    // takes the proven path; over a literal zero
+    // the division stays void — kp never covers
+    // the divisor's value.
+    "d : a / 2",
+    "e : a / 0",
+    // A non-kp definition: arithmetic over it
+    // keeps the surviving-side law.
+    "z : 1 / 0",
+    "w : z + 3",
+    "w2 : 3 + z",
+    "w3 : z * 9",
+    // Comparisons are never kp: their results feed
+    // arithmetic through the general path, and a
+    // false comparison still answers the surviving
+    // side downstream.
+    "t : (2 < 3)",
+    "u : t + 1",
+    "t2 : (3 < 2)",
+    "u2 : t2 + 1",
+    // `|` on both presence shapes.
+    "v : (5 / 0) | 7",
+    "v2 : 7 | (5 / 0)",
+    // A function whose parameters are kp at every
+    // call site, feeding further kp arithmetic.
+    "add: x y ? x + y",
+    "r: add 20 22",
+    "s: r + 1",
+  ].join("\n");
+  const { lines, result } = runLlvm(src);
+  assert.deepEqual(lines, interpreterLines(src, result.values));
+});
+
+test("llvm: proven presence removes the select machinery from A1's loop", () => {
+  const src = loopSource("k", 8, ["k: 42"], 10);
+  const { header } = deriveHeader(src);
+  const result = compileProgramLlvm(src, header);
+  const down = fnIr(result.ir, "down");
+  // k is a literal definition and both of down's
+  // parameters are present at every call site, so
+  // the eight adds are plain operations — no
+  // surviving-side select remains around them.
+  // The one select left is the `n = 0`
+  // comparison's own value select: a comparison
+  // is never known present.
+  const selects = down.match(/= select /g) ?? [];
+  assert.equal(selects.length, 1, down);
+  assert.ok(down.includes("musttail call %pair @fn.down"));
+  assert.ok(down.includes("add i64"));
+});
+
+test("llvm: a parameter passed a maybe-void argument at one call site is not known present", { skip: toolSkip }, () => {
+  const src = [
+    // Every call site passes a literal: x is kp.
+    "inc: x ? x + 1",
+    "a: inc 41",
+    // One of f's call sites passes a maybe-void
+    // argument, so x must NOT be treated as known
+    // present: the comparison in the body reads
+    // the argument's real flag.
+    "f: x ? x < 100",
+    "b: f 5",
+    "c: f (1 / 0)",
+    "d: f 500",
+  ].join("\n");
+  const { lines } = runLlvm(src);
+  // Stated plainly: f (1 / 0) is void because the
+  // comparison runs over a void operand. (Had f's
+  // parameter been treated as kp, the comparison
+  // would have read a constant present flag and c
+  // would print the void argument's value slot, 1.)
+  // The value stage reads a void-argument
+  // application as unforced — it answers the
+  // function — so this corpus pins the compiled
+  // stages' law directly; the riscv oracle prints
+  // the same lines for it.
+  assert.deepEqual(lines, ["42", "5", "!_", "!_"]);
+});
+
+test("llvm: a parameter that is not known present keeps the selects in its body's arithmetic", () => {
+  const src = [
+    "h: x ? x + 10",
+    "a: h 5",
+    "b: h (1 / 0)",
+  ].join("\n");
+  const { header } = deriveHeader(src);
+  const result = compileProgramLlvm(src, header);
+  // The (1 / 0) call site keeps x unproven, so the
+  // body's `x + 10` is generated with the general
+  // pair machinery: the surviving-side select and
+  // the value select both remain.
+  const selects = fnIr(result.ir, "h").match(/= select /g) ?? [];
+  assert.ok(selects.length >= 2, fnIr(result.ir, "h"));
+});

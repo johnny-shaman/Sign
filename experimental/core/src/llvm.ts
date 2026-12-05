@@ -30,6 +30,32 @@
  * present — a `!_` arm falls through to the next
  * row, as the value stage reads it.
  *
+ * Presence proofs, the small cases (piece 2): a
+ * static analysis over the compiled definitions
+ * marks a pair "known present" (kp) when the
+ * program text alone proves its present flag is 1
+ * whenever the expression is evaluated. The facts
+ * are only these: a literal (or a value definition
+ * whose body is kp under these same rules, by
+ * least fixpoint — closed `+ - *` arithmetic over
+ * kp operands; `/` only with a nonzero literal
+ * divisor) is kp; a function's parameter is kp
+ * when EVERY call site in the closed program
+ * passes a kp argument for it (greatest fixpoint
+ * over call sites); an arithmetic node over two
+ * kp operands is kp. A comparison is never kp —
+ * its presence depends on its truth. Where both
+ * operands of an arithmetic node are kp, the
+ * emitter drops the surviving-side selects and
+ * emits the plain operation; the pair convention
+ * itself is unchanged (a kp pair still carries a
+ * present component — the constant 1). Nothing
+ * else is claimed: a block body's answer, a call
+ * result, and a branch arm's contribution to
+ * anything downstream all stay unproven, exactly
+ * as the probe (~/workspace/probes/llvm-spike/
+ * emit-proven.ts) scoped it.
+ *
  * The pair convention: every compiled function
  * returns an LLVM struct `%pair = { i64, i32 }`
  * (value, present); parameters are flattened pairs
@@ -224,12 +250,190 @@ function checkDef(def: Def, tree: Tree, defs: ReadonlyMap<string, Def>): string 
 }
 
 /* ------------------------------------------------------------------ */
+/* Presence analysis: the small cases. A pair is "known present" (kp)  */
+/* when the program text alone proves its present flag is 1 whenever   */
+/* the expression is evaluated. The derivation is deliberately         */
+/* narrow — see the file header for the exact rules.                   */
+/* ------------------------------------------------------------------ */
+
+interface PresenceInfo {
+  /** Value definitions proven always present. */
+  readonly valueKp: ReadonlySet<string>;
+  /** Per function definition, one flag per
+   *  parameter position: true when every call site
+   *  in the closed program passes a kp argument. */
+  readonly paramKp: ReadonlyMap<string, readonly boolean[]>;
+}
+
+const NO_PARAMS: ReadonlyMap<string, boolean> = new Map();
+
+function isNonzeroLiteral(tree: Tree): boolean {
+  if (tree.type !== "literal") return false;
+  return /^-?\d+$/.test(tree.text) && BigInt(tree.text) !== 0n;
+}
+
+/** Is this expression's value present whenever it
+ *  is evaluated, under the given name facts?
+ *  `params` maps the enclosing function's parameter
+ *  names to their kp flags; any other name is read
+ *  against `valueKp`. Conservative by construction:
+ *  anything the rules do not cover — a call, a
+ *  block, a comparison — is not kp. */
+function exprKp(
+  tree: Tree | BlockBody,
+  params: ReadonlyMap<string, boolean>,
+  valueKp: ReadonlySet<string>,
+): boolean {
+  switch (tree.type) {
+    case "literal":
+    case "unit":
+      return true;
+    case "void":
+      return false;
+    case "bracket":
+      return exprKp(tree.inner, params, valueKp);
+    case "name": {
+      const p = params.get(tree.text);
+      return p !== undefined ? p : valueKp.has(tree.text);
+    }
+    case "infix": {
+      const op = tree.op;
+      if (op === "+" || op === "-" || op === "*") {
+        return exprKp(tree.left, params, valueKp) && exprKp(tree.right, params, valueKp);
+      }
+      if (op === "/") {
+        return (
+          exprKp(tree.left, params, valueKp) &&
+          exprKp(tree.right, params, valueKp) &&
+          isNonzeroLiteral(tree.right)
+        );
+      }
+      if (op === "|") {
+        return exprKp(tree.left, params, valueKp) || exprKp(tree.right, params, valueKp);
+      }
+      return false; // comparisons: presence depends on truth
+    }
+    default:
+      return false; // apply, block, lambda, ...
+  }
+}
+
+/** Visit every full call in a body: each apply chain
+ *  flattened to its head name and argument list,
+ *  recursing into the arguments (and into branch
+ *  conditions and arms). Partial chains along the
+ *  way are not calls — the slice check has already
+ *  confined every apply chain to an exact-arity
+ *  call at its head. */
+function walkApplies(
+  node: Tree | BlockBody,
+  visit: (head: string, args: readonly Tree[]) => void,
+): void {
+  switch (node.type) {
+    case "block":
+      for (const row of node.rows) {
+        if (row.type === "branch") {
+          walkApplies(row.cond, visit);
+          walkApplies(row.value, visit);
+        } else {
+          walkApplies(row.tree, visit);
+        }
+      }
+      return;
+    case "apply": {
+      const args: Tree[] = [];
+      let head: Tree = node;
+      while (head.type === "apply") {
+        args.unshift(head.arg);
+        head = head.fn;
+      }
+      if (head.type === "name") visit(head.text, args);
+      for (const a of args) walkApplies(a, visit);
+      return;
+    }
+    case "infix":
+      walkApplies(node.left, visit);
+      walkApplies(node.right, visit);
+      return;
+    case "bracket":
+      walkApplies(node.inner, visit);
+      return;
+    default:
+      return;
+  }
+}
+
+/** Derive the presence facts over the compiled
+ *  definitions of a closed program. Only compiled
+ *  definitions take part: a call site in a skipped
+ *  definition never runs, so it must not weaken —
+ *  or be needed by — the proof. */
+function analyzePresence(compiled: readonly Def[]): PresenceInfo {
+  const valueDefs = compiled.filter((d) => !d.fn);
+  const fnDefs = compiled.filter((d) => d.fn);
+  // Value definitions: least fixpoint (a definition
+  // earns kp only from facts already established —
+  // sound by induction on derivation order).
+  const valueKp = new Set<string>();
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const d of valueDefs) {
+      if (valueKp.has(d.name)) continue;
+      if (exprKp(d.body, NO_PARAMS, valueKp)) {
+        valueKp.add(d.name);
+        grew = true;
+      }
+    }
+  }
+  // Parameters: greatest fixpoint over call sites
+  // (a position keeps kp only while every call site
+  // passes a kp argument there). Sound for this
+  // closed world by induction on execution: calls
+  // out of value definitions pass arguments whose
+  // kp is derived with no parameter assumptions,
+  // and each expression rule is a true semantic
+  // implication, so the assumption is
+  // self-consistent.
+  const paramKp = new Map<string, boolean[]>();
+  for (const d of fnDefs) paramKp.set(d.name, d.params.map(() => true));
+  let shrank = true;
+  while (shrank) {
+    shrank = false;
+    const checkBody = (body: Tree | BlockBody, scope: ReadonlyMap<string, boolean>): void => {
+      walkApplies(body, (head, args) => {
+        const flags = paramKp.get(head);
+        if (flags === undefined) return;
+        args.forEach((a, i) => {
+          if (i < flags.length && flags[i] === true && !exprKp(a, scope, valueKp)) {
+            flags[i] = false;
+            shrank = true;
+          }
+        });
+      });
+    };
+    for (const d of fnDefs) {
+      const scope = new Map<string, boolean>();
+      const flags = paramKp.get(d.name) as boolean[];
+      d.params.forEach((p, i) => scope.set(p, flags[i] as boolean));
+      checkBody(d.body, scope);
+    }
+    for (const d of valueDefs) checkBody(d.body, NO_PARAMS);
+  }
+  return { valueKp, paramKp };
+}
+
+/* ------------------------------------------------------------------ */
 /* IR generation. Only definitions that passed the check reach here.   */
 /* ------------------------------------------------------------------ */
 
 interface Pair {
   readonly v: string; // i64 SSA name or constant
   readonly p: string; // i32 SSA name or constant (0 = void, 1 = present)
+  /** Statically known present (see the presence
+   *  analysis): the pair's flag is provably 1, and
+   *  `p` is the constant "1". */
+  readonly kp: boolean;
 }
 
 /** An LLVM symbol for a Sign-derived name: bare when
@@ -333,16 +537,34 @@ function splitPair(g: FnGen, callResult: string): Pair {
   const p = g.fresh("rp.");
   g.emit(`${v} = extractvalue %pair ${callResult}, 0`);
   g.emit(`${p} = extractvalue %pair ${callResult}, 1`);
-  return { v, p };
+  // A call result is never kp on its own (a
+  // parameter's kp is the env's business, below).
+  return { v, p, kp: false };
 }
 
 interface GenCtx {
   readonly fnArity: ReadonlyMap<string, number>;
+  readonly presence: PresenceInfo;
 }
 
 function genArith(g: FnGen, op: string, l: Tree, r: Tree, selfName: string | undefined, ctx: GenCtx): Pair {
   const L = genExpr(g, l, false, selfName, ctx) as Pair;
   const R = genExpr(g, r, false, selfName, ctx) as Pair;
+  // Proven path: both operands known present — the
+  // plain operation, no surviving-side selects.
+  // Division also needs a divisor known nonzero
+  // (a nonzero literal), otherwise the result's
+  // presence still depends on the divisor's value.
+  if (L.kp && R.kp && (op !== "/" || isNonzeroLiteral(r))) {
+    const opV = g.fresh("op.");
+    if (op === "/") {
+      g.emit(`${opV} = sdiv i64 ${L.v}, ${R.v}`);
+    } else {
+      const instr = op === "+" ? "add" : op === "-" ? "sub" : "mul";
+      g.emit(`${opV} = ${instr} i64 ${L.v}, ${R.v}`);
+    }
+    return { v: opV, p: "1", kp: true };
+  }
   const lp = pres1(g, L);
   const rp = pres1(g, R);
   const both = g.fresh("both.");
@@ -379,7 +601,7 @@ function genArith(g: FnGen, op: string, l: Tree, r: Tree, selfName: string | und
   }
   const pres = g.fresh("pres32.");
   g.emit(`${pres} = zext i1 ${presI1} to i32`);
-  return { v: val, p: pres };
+  return { v: val, p: pres, kp: false };
 }
 
 function genCompare(g: FnGen, op: string, l: Tree, r: Tree, selfName: string | undefined, ctx: GenCtx): Pair {
@@ -401,21 +623,32 @@ function genCompare(g: FnGen, op: string, l: Tree, r: Tree, selfName: string | u
   g.emit(`${val} = select i1 ${t}, i64 ${L.v}, i64 0`);
   const pres = g.fresh("pres32.");
   g.emit(`${pres} = zext i1 ${t} to i32`);
-  return { v: val, p: pres };
+  // A comparison's presence depends on its truth —
+  // never kp, whatever its operands are.
+  return { v: val, p: pres, kp: false };
 }
 
 function genOr(g: FnGen, l: Tree, r: Tree, selfName: string | undefined, ctx: GenCtx): Pair {
   const L = genExpr(g, l, false, selfName, ctx) as Pair;
   const R = genExpr(g, r, false, selfName, ctx) as Pair;
+  // `|` answers the left side when present; a kp
+  // left side is always the answer. (Both sides
+  // were still generated above — evaluation is
+  // unchanged.)
+  if (L.kp) return { v: L.v, p: "1", kp: true };
   const lp = pres1(g, L);
-  const rp = pres1(g, R);
   const val = g.fresh("val.");
   g.emit(`${val} = select i1 ${lp}, i64 ${L.v}, i64 ${R.v}`);
+  // With the left side unproven, the result is
+  // present exactly when either side is — so a kp
+  // right side makes the result kp outright.
+  if (R.kp) return { v: val, p: "1", kp: true };
+  const rp = pres1(g, R);
   const either = g.fresh("either.");
   g.emit(`${either} = or i1 ${lp}, ${rp}`);
   const pres = g.fresh("pres32.");
   g.emit(`${pres} = zext i1 ${either} to i32`);
-  return { v: val, p: pres };
+  return { v: val, p: pres, kp: false };
 }
 
 /**
@@ -434,11 +667,11 @@ function genExpr(
     case "literal":
       // The check has already confined literals to
       // integers inside the i64 range.
-      return { v: tree.text, p: "1" };
+      return { v: tree.text, p: "1", kp: true };
     case "void":
-      return { v: "0", p: "0" };
+      return { v: "0", p: "0", kp: false };
     case "unit":
-      return { v: "0", p: "1" };
+      return { v: "0", p: "1", kp: true };
     case "bracket":
       return genExpr(g, tree.inner, tail, selfName, ctx);
     case "name": {
@@ -447,7 +680,12 @@ function genExpr(
       // A value definition: reference through the memo getter.
       const res = g.fresh("get.");
       g.emit(`${res} = call %pair ${getSym(tree.text)}()`);
-      return splitPair(g, res);
+      const pair = splitPair(g, res);
+      // A kp value definition: the getter still
+      // runs (the memo discipline is unchanged),
+      // but its present flag is statically 1.
+      if (ctx.presence.valueKp.has(tree.text)) return { v: pair.v, p: "1", kp: true };
+      return pair;
     }
     case "infix": {
       const op = tree.op;
@@ -515,7 +753,7 @@ function genBlock(g: FnGen, body: BlockBody, selfName: string | undefined, ctx: 
       if (!last) g.newBlock();
     }
   });
-  if (!g.terminated()) retPair(g, { v: "0", p: "0" });
+  if (!g.terminated()) retPair(g, { v: "0", p: "0", kp: false });
 }
 
 function genBody(g: FnGen, body: Tree | BlockBody, selfName: string | undefined, ctx: GenCtx): void {
@@ -599,6 +837,7 @@ export function compileProgramLlvm(
   const compiledDefs = defs.filter((d) => d.reason === undefined);
   const ctx: GenCtx = {
     fnArity: new Map(compiledDefs.filter((d) => d.fn).map((d) => [d.name, d.params.length])),
+    presence: analyzePresence(compiledDefs),
   };
   const out: string[] = [];
   out.push(`; Sign LLVM stage — generated module`);
@@ -632,7 +871,7 @@ export function compileProgramLlvm(
     const hp = g.fresh("hp.");
     g.emit(`${hv} = load i64, ptr ${memoSym(d.name, "val")}`);
     g.emit(`${hp} = load i32, ptr ${memoSym(d.name, "pres")}`);
-    retPair(g, { v: hv, p: hp });
+    retPair(g, { v: hv, p: hp, kp: false });
     g.newBlock("calc");
     // Every return out of the body stores the pair
     // into the memo cells and sets the done flag
@@ -651,9 +890,19 @@ export function compileProgramLlvm(
   // Function definitions.
   for (const d of fnDefs) {
     const g = new FnGen();
+    const kpFlags = ctx.presence.paramKp.get(d.name) ?? d.params.map(() => false);
     const params = d.params
       .map((p, i) => {
-        g.env.set(p, { v: `%a${i}.v`, p: `%a${i}.p` });
+        // A kp parameter: every call site passes a
+        // present value, so the pair's flag is the
+        // constant 1 (the declared i32 parameter
+        // remains in the signature, unused).
+        g.env.set(
+          p,
+          kpFlags[i] === true
+            ? { v: `%a${i}.v`, p: "1", kp: true }
+            : { v: `%a${i}.v`, p: `%a${i}.p`, kp: false },
+        );
         return `i64 %a${i}.v, i32 %a${i}.p`;
       })
       .join(", ");
