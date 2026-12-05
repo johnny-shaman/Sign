@@ -133,16 +133,32 @@
  * branch: every argument present runs the call,
  * and on the other path the pair is the void
  * pair, which is exactly how those operations
- * read the function value. Where the function
- * value would be observable — as a definition's
- * own answer (a body root, a branch arm's value,
- * a plain row), or bound into another call's
- * mouth as an argument — the definition is
- * skipped with its reason instead of being
- * approximated. A possibly-partial call in tail
- * position would make the function value the
- * enclosing function's own answer, so the same
- * skip covers it. Arguments the presence analysis
+ * read the function value.
+ *
+ * A value definition's own answer is not an
+ * internal observation: it is the program's
+ * boundary, and the boundary rule (the designer's
+ * ruling, 2026-12-05 — a function remaining in
+ * the final result answers `!_`, implemented in
+ * the value stage first) makes the void pair the
+ * exact answer there too. So a value definition
+ * whose body may answer a function value compiles
+ * (the boundary piece): its getter's pair is the
+ * void pair exactly on the paths where the value
+ * is a function, and the entry prints `!_` for
+ * it, as the value stage reports. A definition
+ * that merely stands on such a definition in a
+ * tolerant position compiles with it. What stays
+ * skipped is a function value observed INSIDE
+ * the program: bound into another call's mouth
+ * as an argument (the mouth would hold a function
+ * this stage cannot represent), or answered by a
+ * function definition (its callers would receive
+ * it). A possibly-partial call in a function
+ * definition's tail position would make the
+ * function value the enclosing function's own
+ * answer, so the same skip covers it. Arguments
+ * the presence analysis
  * has proven present (kp) cannot be void, so at
  * an all-kp call site none of this arises and the
  * call is plain. (compile.ts and riscv.ts still
@@ -160,8 +176,10 @@
  * forms, delays and closures (`$` / `@`, function
  * values — including a call a void argument may
  * leave partially applied, where the resulting
- * function value would be observable, and written
- * partial applications and over-application),
+ * function value would be observed inside the
+ * program (bound into a call's mouth, or answered
+ * by a function definition), and written partial
+ * applications and over-application),
  * pattern seats and parameter defaults, inputs
  * and `#` outputs, and the GiB-scale memory
  * layout (the runtime assets still use a small
@@ -841,62 +859,161 @@ function analyzePresence(
 /* — a value this stage does not represent. Whether that is fatal      */
 /* depends on where the value flows, and the propagation below is      */
 /* the measured one (probes: ~/workspace/probes/llvm-kp/law-probe-b     */
-/* and law-probe-d):                                                   */
+/* and law-probe-d, and ~/workspace/probes/llvm-boundary2):             */
 /*                                                                     */
 /* - Arithmetic, comparisons, and a branch condition read a function   */
 /*   value as absent, so a possibly-function value consumed there is   */
 /*   reproduced exactly by the void pair.                              */
 /* - `|` absorbs a function value on its left (the right side is       */
-/*   answered, filtered the same way). On its right, a function        */
-/*   value passes through untouched when the left side can be a        */
-/*   plain void — but not when the left side may itself be a           */
-/*   function value (two function values under `|` answer `!_`).       */
-/* - Everywhere else the function value is observable: as a            */
-/*   definition's own answer, or bound into a call's mouth. A          */
-/*   definition whose body may answer a function value, or that        */
-/*   passes one as a call argument, is skipped (see the pass in        */
-/*   compileProgramLlvm) rather than approximated.                     */
+/*   answered, filtered the same way): on the paths where the left     */
+/*   side is itself a function value, the pair under it answers `!_`   */
+/*   (two function values under `|` answer `!_`). On the paths where   */
+/*   the left side is a plain void, a function value on the right      */
+/*   passes through untouched — the reading is per path, so the       */
+/*   judgment below asks whether the left side may be a plain void     */
+/*   (not known present, and not definitely a function value), not     */
+/*   whether it may be a function value.                               */
+/* - A value definition's own answer is the program's boundary,        */
+/*   where the boundary rule answers `!_` for a function value:        */
+/*   the void pair is again the exact reading, so such a definition    */
+/*   compiles. The value definitions that may hold a function value    */
+/*   are tracked by name (fnHoldingDefs) for the judgments that do     */
+/*   observe one.                                                      */
+/* - Inside the program the function value is observable: bound into   */
+/*   a call's mouth, or answered by a function definition (whose       */
+/*   callers would receive it). A definition that does either is       */
+/*   skipped (see the pass in compileProgramLlvm) rather than          */
+/*   approximated.                                                     */
 /* ------------------------------------------------------------------ */
 
 const PARTIAL_REASON =
   "a call whose argument may be void may answer a function value, which is outside the slice (a later piece)";
 
+/** Is this expression's value void on every path —
+ *  a fact the `|` judgment needs in its definite
+ *  form? Deliberately narrow: the void literal
+ *  (under brackets), a division by a literal zero,
+ *  a comparison with a definitely-void operand,
+ *  and `|` or closed arithmetic over definitely-
+ *  void sides. Anything else is not claimed. */
+function mustVoid(node: Tree): boolean {
+  switch (node.type) {
+    case "void":
+      return true;
+    case "bracket":
+      return mustVoid(node.inner);
+    case "infix": {
+      if (node.op === "/") {
+        const d = unbracket(node.right);
+        return d.type === "literal" && /^-?\d+$/.test(d.text) && BigInt(d.text) === 0n;
+      }
+      if (COMPARE_OPS.has(node.op)) return mustVoid(node.left) || mustVoid(node.right);
+      // `|` and `+ - *`: a void operand alone is
+      // survived by the other side, so both sides
+      // must be void.
+      return mustVoid(node.left) && mustVoid(node.right);
+    }
+    default:
+      return false;
+  }
+}
+
+/** Is this expression's value a function value on
+ *  every path? A call one of whose arguments is
+ *  definitely void answers a (partial) function
+ *  value under the binding law, whatever the
+ *  callee's body does — that, under brackets, and
+ *  a `|` whose left side is definitely a plain
+ *  void (definitely void, definitely not a
+ *  function) over a definitely-function right
+ *  side, are the definite cases. Anything else is
+ *  not claimed. */
+function definitelyFn(node: Tree): boolean {
+  switch (node.type) {
+    case "bracket":
+      return definitelyFn(node.inner);
+    case "apply": {
+      const args: Tree[] = [];
+      let head: Tree = node;
+      while (head.type === "apply") {
+        args.unshift(head.arg);
+        head = head.fn;
+      }
+      return args.some((a) => mustVoid(a));
+    }
+    case "infix":
+      return (
+        node.op === "|" &&
+        mustVoid(node.left) &&
+        !definitelyFn(node.left) &&
+        definitelyFn(node.right)
+      );
+    default:
+      return false;
+  }
+}
+
+/** May this expression's value be a plain void —
+ *  present neither as a value nor as a function
+ *  value? Over-approximated (it feeds the `|`
+ *  judgment, where claiming it can only widen the
+ *  may-function judgment, never narrow it): a side
+ *  known present never is, and a definitely-
+ *  function side never is; anything else may be. */
+function mayBePlainVoid(
+  node: Tree,
+  scope: ReadonlyMap<string, boolean>,
+  presence: PresenceInfo,
+  siteDef: string,
+): boolean {
+  return !exprKp(node, scope, presence, siteDef) && !definitelyFn(node);
+}
+
 /** May this expression's value be a function value
  *  (rather than an Int-or-void pair)? Judged with
  *  the presence facts: a call is possibly-partial
- *  when any argument is not known present. Names
- *  and parameters are never function values here —
- *  a definition that could hold one is skipped, so
- *  no compiled name carries one, and call sites
- *  that would pass one as an argument are exactly
- *  what the violation walk below refuses. */
+ *  when any argument is not known present. A
+ *  parameter is never a function value here — a
+ *  call site that would pass one is exactly what
+ *  the violation walk below refuses, so no
+ *  compiled parameter carries one. A name that is
+ *  not a parameter reads a value definition: it
+ *  may carry a function value exactly when that
+ *  definition is in `fnNames` (see fnHoldingDefs).
+ *  Monotone in `fnNames`: the `|` side condition
+ *  is judged without it, so the fixpoint that
+ *  derives `fnNames` settles. */
 function mayFnValue(
   node: Tree | BlockBody,
   scope: ReadonlyMap<string, boolean>,
   presence: PresenceInfo,
   siteDef: string,
+  fnNames: ReadonlySet<string>,
 ): boolean {
   switch (node.type) {
     case "block":
       return node.rows.some((row) =>
         row.type === "branch"
-          ? mayFnValue(row.value, scope, presence, siteDef)
-          : mayFnValue(row.tree, scope, presence, siteDef),
+          ? mayFnValue(row.value, scope, presence, siteDef, fnNames)
+          : mayFnValue(row.tree, scope, presence, siteDef, fnNames),
       );
     case "bracket":
-      return mayFnValue(node.inner, scope, presence, siteDef);
+      return mayFnValue(node.inner, scope, presence, siteDef, fnNames);
+    case "name":
+      return !scope.has(node.text) && fnNames.has(node.text);
     case "infix": {
       if (node.op !== "|") return false; // arithmetic and comparisons absorb
       // `|`: a function value on the right passes
-      // through only over a left side that can be
-      // a plain void — present-provable left sides
-      // always answer themselves, and a possibly-
+      // through on the paths where the left side
+      // is a plain void. A known-present left side
+      // always answers itself; a definitely-
       // function left side absorbs (and filters)
-      // instead.
+      // on every path. Anything between may be a
+      // plain void on some path — even when it
+      // may be a function value on another.
       return (
-        mayFnValue(node.right, scope, presence, siteDef) &&
-        !mayFnValue(node.left, scope, presence, siteDef) &&
-        !exprKp(node.left, scope, presence, siteDef)
+        mayFnValue(node.right, scope, presence, siteDef, fnNames) &&
+        mayBePlainVoid(node.left, scope, presence, siteDef)
       );
     }
     case "apply": {
@@ -916,23 +1033,55 @@ function mayFnValue(
   }
 }
 
+/** The value definitions that may hold a function
+ *  value: their bodies may answer one, reading the
+ *  names already known to hold one. Least fixpoint
+ *  — mayFnValue is monotone in this set (its `|`
+ *  side condition does not consult it), so the
+ *  iteration settles, and every member genuinely
+ *  may hold a function value given the members
+ *  derived before it. Judged over the candidate
+ *  compiled set, with that set's presence facts. */
+function fnHoldingDefs(candidates: readonly Def[], presence: PresenceInfo): Set<string> {
+  const holding = new Set<string>();
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const def of candidates) {
+      if (def.fn || holding.has(def.name)) continue;
+      if (mayFnValue(def.body, NO_PARAMS, presence, def.name, holding)) {
+        holding.add(def.name);
+        grew = true;
+      }
+    }
+  }
+  return holding;
+}
+
 /** A definition falls outside the slice under the
- *  binding law when its own answer may be a
- *  function value, or when it passes a possibly-
- *  function value into another call's mouth.
- *  Judged with the presence facts of the set the
- *  definition was checked in (the weaker facts —
- *  skipping is conservative and always sound). */
-function defMayFnViolation(def: Def, presence: PresenceInfo): boolean {
+ *  binding law when a function value would be
+ *  observed inside the program: when it passes a
+ *  possibly-function value into another call's
+ *  mouth, or when it is a function definition whose
+ *  own answer may be one (its callers would receive
+ *  it). A value definition's own answer may be a
+ *  function value freely — that answer is the
+ *  program's boundary, where the boundary rule
+ *  answers the void pair for it. Judged with the
+ *  presence facts of the set the definition was
+ *  checked in (the weaker facts — skipping is
+ *  conservative and always sound). */
+function defMayFnViolation(def: Def, presence: PresenceInfo, fnNames: ReadonlySet<string>): boolean {
   const flags = presence.paramKp.get(def.name) ?? def.params.map(() => false);
   const scope = new Map<string, boolean>();
   def.params.forEach((p, i) => scope.set(p, flags[i] as boolean));
-  if (mayFnValue(def.body, scope, presence, def.name)) return true;
   let bad = false;
   walkApplies(def.body, (_head, args) => {
-    if (args.some((a) => mayFnValue(a, scope, presence, def.name))) bad = true;
+    if (args.some((a) => mayFnValue(a, scope, presence, def.name, fnNames))) bad = true;
   });
-  return bad;
+  if (bad) return true;
+  if (def.fn) return mayFnValue(def.body, scope, presence, def.name, fnNames);
+  return false;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1230,17 +1379,25 @@ function genExpr(
       // call to positions whose consumer reads a
       // function value as absent (an operand of
       // arithmetic, `|` or a comparison, or a
-      // branch condition) — everywhere else its
-      // definition was skipped — so on the path
-      // where not every argument is present, the
-      // pair is the void pair, which is exactly
-      // that absent reading. Arguments the presence
+      // branch condition), or to a value
+      // definition's own answer, where the boundary
+      // rule answers the same void pair — everywhere
+      // the function value would be observed inside
+      // the program, its definition was skipped — so
+      // on the path where not every argument is
+      // present, the pair is the void pair, which is
+      // exactly that absent reading. Arguments the presence
       // analysis has proven present (kp) cannot be
       // void: at an all-kp call site the call is
       // plain. A possibly-partial call never
-      // reaches here in tail position (its function
-      // value would be the enclosing function's own
-      // answer, and that definition was skipped).
+      // reaches here in a function definition's tail
+      // position (its function value would be the
+      // enclosing function's own answer, and that
+      // definition was skipped). In a value
+      // definition's getter, tail position is the
+      // program's boundary, where the boundary rule
+      // answers the void pair for a function value —
+      // exactly the branch-and-phi treatment below.
       const unchecked = argPairs.filter((p) => !p.kp);
       const tailSelf = tail && selfName === callee;
       if (unchecked.length === 0) {
@@ -1267,7 +1424,7 @@ function genExpr(
         }
         return pair;
       }
-      if (tail) {
+      if (tail && selfName !== undefined) {
         throw new Error(
           "llvm: a possibly-partial call in tail position reached generation (its definition should have been skipped)",
         );
@@ -1425,22 +1582,29 @@ export function compileProgramLlvm(
   };
   pruneStandsOn();
 
-  // The binding law's pass: a definition whose
-  // answer may be a function value (a call a void
-  // argument may leave partially applied), or that
-  // would pass such a value into another call's
-  // mouth, is outside the slice — this stage has
-  // no function values to answer or to bind. The
-  // judgment uses this set's presence facts; the
-  // code generation below re-derives the facts
-  // over the final compiled set, where they can
-  // only be stronger (a skipped call site never
-  // runs), so the two cannot disagree about a
-  // compiled program.
+  // The binding law's pass: a definition that
+  // would observe a function value inside the
+  // program — passing one into another call's
+  // mouth, or answering one from a function
+  // definition — is outside the slice; a value
+  // definition whose own answer may be one
+  // compiles, because that answer is the program's
+  // boundary, where the boundary rule answers the
+  // void pair for a function value. The value
+  // definitions that may hold one are derived
+  // first (fnHoldingDefs), so the judgments can
+  // read them by name. The judgments use this
+  // set's presence facts; the code generation
+  // below re-derives the facts over the final
+  // compiled set, where they can only be stronger
+  // (a skipped call site never runs), so the two
+  // cannot disagree about a compiled program.
   {
-    const presence = analyzePresence(defs.filter((d) => d.reason === undefined), counts ?? new Map(), trees);
+    const candidates = defs.filter((d) => d.reason === undefined);
+    const presence = analyzePresence(candidates, counts ?? new Map(), trees);
+    const fnNames = fnHoldingDefs(candidates, presence);
     for (const def of defs) {
-      if (def.reason === undefined && defMayFnViolation(def, presence)) {
+      if (def.reason === undefined && defMayFnViolation(def, presence, fnNames)) {
         def.reason = PARTIAL_REASON;
       }
     }

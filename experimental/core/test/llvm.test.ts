@@ -347,7 +347,7 @@ test("llvm: proven presence removes the select machinery from A1's loop", () => 
   assert.ok(down.includes("add i64"));
 });
 
-test("llvm: the binding law — a bare void-argument call is skipped, and in a tolerant position it reads as absent", { skip: toolSkip }, () => {
+test("llvm: the binding law — a bare void-argument call answers !_ at the boundary, and in a tolerant position it reads as absent", { skip: toolSkip }, () => {
   const src = [
     // Every call site passes a literal: x is kp.
     "inc: x ? x + 1",
@@ -364,23 +364,26 @@ test("llvm: the binding law — a bare void-argument call is skipped, and in a t
     "f: x ? x < 100",
     "b: f 5",
     // A bare void-argument call: the value stage
-    // answers the function f itself, which this
-    // stage cannot print or hold — the definition
-    // is skipped, not approximated.
+    // answers the function f itself for c. That
+    // answer is c's own — the program's boundary —
+    // where the boundary rule answers !_ for a
+    // function left in the final result, so c
+    // compiles and prints !_ (before the boundary
+    // piece it was skipped instead).
     "c: f (1 / 0)",
     "d: f 500",
   ].join("\n");
   const { lines, result } = runCompiled(src);
-  const reasons = new Map(result.skipped.map((s) => [s.name, s.reason]));
-  assert.deepEqual([...reasons.keys()], ["c"]);
-  assert.match(reasons.get("c") as string, /may answer a function value/);
+  assert.deepEqual(result.skipped, []);
   assert.deepEqual(lines, interpreterLines(src, result.values));
   // Stated plainly: q is 0 because the partial
   // application is read as absent by the `+ 0`.
   // (Had the body run on the void pair — this
   // stage's pre-law behavior — q would print 10,
   // the surviving side of the body's own sum.)
-  assert.deepEqual(lines, ["42", "15", "0", "5", "!_"]);
+  // c is !_ by the boundary rule; d is !_ because
+  // 500 < 100 is false.
+  assert.deepEqual(lines, ["42", "15", "0", "5", "!_", "!_"]);
 });
 
 test("llvm: a parameter that is not known present keeps the selects in its body's arithmetic", () => {
@@ -410,20 +413,26 @@ test("llvm: a parameter that is not known present keeps the selects in its body'
 /* mouths in order, compressed leftward, and if mouths remain the      */
 /* call answers the (partial) function value itself. This stage has    */
 /* no function values, so every expected line below is the value       */
-/* stage's own answer (via evaluateProgram), and a definition whose    */
-/* answer would be a function value is skipped with its reason         */
-/* rather than approximated. The boundary — where a function value     */
-/* reads as absent, and where it is observable — was measured in       */
-/* ~/workspace/probes/llvm-kp/law-probe-b and law-probe-d.             */
+/* stage's own answer (via evaluateProgram): a definition whose own    */
+/* answer would be a function value answers !_ for it at the           */
+/* program's boundary (the boundary rule), and only a function value   */
+/* observed inside the program — bound into a mouth, or answered by    */
+/* a function definition — is skipped with its reason rather than      */
+/* approximated. The boundary — where a function value reads as        */
+/* absent, and where it is observable — was measured in                */
+/* ~/workspace/probes/llvm-kp/law-probe-b and law-probe-d, and in      */
+/* ~/workspace/probes/llvm-boundary2 for the boundary piece.           */
 /* ------------------------------------------------------------------ */
 
-test("llvm: the binding law — bare void-argument calls are skipped, the rest of the program runs", { skip: toolSkip }, () => {
+test("llvm: the binding law — bare void-argument calls answer !_ at the boundary, the rest of the program runs", { skip: toolSkip }, () => {
   const src = [
     // Each bare call below answers the function
     // itself in the value stage (the void argument
     // binds nothing and mouths remain), whatever
     // the argument's position or the body's use of
-    // its parameter — so each is skipped here.
+    // its parameter — so at this stage's boundary
+    // each answers !_ (the boundary rule), and
+    // compiles.
     "g: y ? y + 1",
     "c: g (1 / 0)",
     "d: g 5",
@@ -435,14 +444,10 @@ test("llvm: the binding law — bare void-argument calls are skipped, the rest o
     "j: k 9",
   ].join("\n");
   const { lines, result } = runCompiled(src);
-  assert.deepEqual(result.values, ["d", "n", "j"]);
-  const reasons = new Map(result.skipped.map((s) => [s.name, s.reason]));
-  assert.deepEqual([...reasons.keys()], ["c", "m", "i"]);
-  for (const name of ["c", "m", "i"]) {
-    assert.match(reasons.get(name) as string, /may answer a function value/);
-  }
+  assert.deepEqual(result.skipped, []);
+  assert.deepEqual(result.values, ["c", "d", "m", "n", "i", "j"]);
   assert.deepEqual(lines, interpreterLines(src, result.values));
-  assert.deepEqual(lines, ["6", "7", "42"]);
+  assert.deepEqual(lines, ["!_", "6", "!_", "7", "!_", "42"]);
 });
 
 test("llvm: the binding law — a tail call that may partially apply takes its whole chain out of the slice", () => {
@@ -517,21 +522,22 @@ test("llvm: the binding law — a possibly-partial call in a tolerant position r
   assert.deepEqual(lines, ["1", "7", "1"]);
 });
 
-test("llvm: the binding law — a definition holding a partial application is skipped, with what stands on it", () => {
+test("llvm: the binding law — a definition holding a partial application compiles at the boundary, and arithmetic standing on it compiles with it", () => {
   const src = [
     "g : y ? y + 1",
-    // c's own answer is the function g itself —
-    // observable, so c is skipped even though the
-    // only use of c below would read it as absent.
+    // c's own answer is the function g itself.
+    // That answer is the program's boundary, so c
+    // compiles (answering !_ there); the only use
+    // of c below reads it as absent (arithmetic),
+    // so e compiles with it. Before the boundary
+    // piece, both were skipped.
     "c : g (1 / 0)",
     "e : c + 1",
   ].join("\n");
   const { header } = deriveHeader(src);
   const result = compileProgramLlvm(src, header);
-  assert.deepEqual(result.compiled, ["g"]);
-  const reasons = new Map(result.skipped.map((s) => [s.name, s.reason]));
-  assert.match(reasons.get("c") as string, /may answer a function value/);
-  assert.match(reasons.get("e") as string, /stands on c, which is outside the slice/);
+  assert.deepEqual(result.compiled, ["g", "c", "e"]);
+  assert.deepEqual(result.skipped, []);
 });
 
 test("llvm: the binding law — a possibly-partial call as a branch condition reads as absent", { skip: toolSkip }, () => {
@@ -558,7 +564,7 @@ test("llvm: the binding law — a possibly-partial call as a branch condition re
   assert.deepEqual(lines, ["20", "10", "20"]);
 });
 
-test("llvm: the binding law — a function value bound into a mouth, or escaping through |, is declined", () => {
+test("llvm: the binding law — a function value bound into a mouth is declined; one escaping through | answers !_ at the boundary", () => {
   // Passed as an argument: the value stage binds
   // the function into f's mouth (and f's body
   // happens to read it as absent, answering 1) —
@@ -580,21 +586,19 @@ test("llvm: the binding law — a function value bound into a mouth, or escaping
   // Escaping through `|`: over a plain-void left
   // side, a function value on the right passes
   // through untouched (the value stage answers
-  // the function for e) — observable at e's root,
-  // so e is skipped; folded into arithmetic first
-  // (e2), the same value is read as absent and
-  // the definition compiles.
+  // the function for e). At e's own root that is
+  // the program's boundary, so e compiles and
+  // answers !_ there; folded into arithmetic
+  // first (e2), the same value is read as absent
+  // and the definition compiles as before.
   const srcOr = [
     "g : y ? y + 1",
     "e : (1 / 0) | (g (1 / 0))",
     "e2 : (((1 / 0) | (g (1 / 0))) | 7) + 1",
   ].join("\n");
   const orResult = compileProgramLlvm(srcOr, deriveHeader(srcOr).header);
-  assert.deepEqual(orResult.compiled, ["g", "e2"]);
-  assert.match(
-    (orResult.skipped.find((s) => s.name === "e") as { reason: string }).reason,
-    /may answer a function value/,
-  );
+  assert.deepEqual(orResult.compiled, ["g", "e", "e2"]);
+  assert.deepEqual(orResult.skipped, []);
 });
 
 /* ------------------------------------------------------------------ */
@@ -952,4 +956,128 @@ test("llvm: the binding law — written partial applications and over-applicatio
   const reasons = new Map(result.skipped.map((s) => [s.name, s.reason]));
   assert.match(reasons.get("w") as string, /a sequence is outside the slice/);
   assert.match(reasons.get("u") as string, /argument count differs/);
+});
+
+/* ------------------------------------------------------------------ */
+/* The boundary piece: a value definition whose own answer may be a    */
+/* function value compiles, because that answer is the program's       */
+/* boundary, where the boundary rule (the designer's ruling,           */
+/* 2026-12-05) answers !_ for a function remaining in the final         */
+/* result — the void pair is the exact answer, on exactly the paths    */
+/* where the value is a function. Only a function value observed       */
+/* inside the program — bound into a call's mouth, or answered by a    */
+/* function definition — stays outside the slice. Measured against     */
+/* the value stage in ~/workspace/probes/llvm-boundary2.               */
+/* ------------------------------------------------------------------ */
+
+test("llvm: the boundary rule — function values left in final results answer !_", { skip: toolSkip }, () => {
+  const src = [
+    "g: y ? y + 1",
+    // The canonical case: c's value is the
+    // function g itself; at the boundary it
+    // answers !_.
+    "c: g (1 / 0)",
+    "d: g 5",
+    // Consumed only by arithmetic, the held
+    // function value reads as absent.
+    "e: c + 1",
+    "h: x y ? x + y",
+    // A partial application (one mouth bound,
+    // one left open by a void argument) as a
+    // final result answers !_ the same way.
+    "m: h 3 (1 / 0)",
+    "n: h 3 4",
+    // An alias of a function-holding definition
+    // holds the same function, and answers !_
+    // the same way.
+    "a: c",
+  ].join("\n");
+  const { lines, result } = runLlvm(src);
+  assert.deepEqual(lines, interpreterLines(src, result.values));
+  assert.deepEqual(lines, ["!_", "6", "1", "!_", "7", "!_"]);
+});
+
+test("llvm: the boundary rule — a function value transmitted through | answers !_ per path", { skip: toolSkip }, () => {
+  const src = [
+    "f: x ? x / (x - 5)",
+    "h: y ? y + 1",
+    // f 5 is a plain void (the division by zero
+    // inside f), so h passes through | untouched:
+    // c holds the function h, and answers !_ at
+    // the boundary.
+    "c: (f 5) | (h (1 / 0))",
+    // f 10 is present, so | answers it.
+    "d: (f 10) | (h (1 / 0))",
+    // The argument 10 / (3 - 3 + 2) is present at
+    // runtime (it is 5) but not known present, so
+    // the call (f ...) may be partial in the
+    // analysis; at runtime it runs and answers
+    // the plain void, and h passes through again.
+    // The | judgment is per path: a left side
+    // that may be a function value on one path
+    // still transmits on its plain-void paths.
+    "e: (f (10 / (3 - 3 + 2))) | (h (1 / 0))",
+  ].join("\n");
+  const { lines, result } = runLlvm(src);
+  assert.deepEqual(lines, interpreterLines(src, result.values));
+  assert.deepEqual(lines, ["!_", "2", "!_"]);
+});
+
+test("llvm: the boundary rule — a held function value observed inside the program is still declined", () => {
+  const src = [
+    "g: y ? y + 1",
+    "c: g (1 / 0)",
+    "k: z ? z + 1",
+    // Passed on by name into k's mouth: the value
+    // stage binds the function (and k's body
+    // reads it as absent, answering 1) — but the
+    // mouth would hold a function, which this
+    // stage cannot represent, so w is declined
+    // rather than approximated.
+    "w: k c",
+    // A function definition answering the held
+    // function: its callers would receive it.
+    "t: n ? c",
+    "a: t 0",
+    // A function definition whose tail call may
+    // partially apply: its own answer may be the
+    // function value.
+    "u: n ? g (10 / n)",
+    "b: u 2",
+  ].join("\n");
+  const { header } = deriveHeader(src);
+  const result = compileProgramLlvm(src, header);
+  assert.deepEqual(result.compiled, ["g", "c", "k"]);
+  const reasons = new Map(result.skipped.map((s) => [s.name, s.reason]));
+  for (const name of ["w", "t", "u"]) {
+    assert.match(reasons.get(name) as string, /may answer a function value/);
+  }
+  assert.match(reasons.get("a") as string, /stands on t, which is outside the slice/);
+  assert.match(reasons.get("b") as string, /stands on u, which is outside the slice/);
+});
+
+test("llvm: the boundary rule — a composed function is refused by the slice check, and $/@ are outside the slice entirely", () => {
+  const src = [
+    "g: y ? y + 1",
+    // The value stage reports !_ for c (a
+    // composition remaining in the final result),
+    // but this stage refuses the composition tree
+    // itself, in every position — the boundary
+    // piece covers only the function values the
+    // binding law produces inside the pair
+    // slice, and a composition is not one.
+    "c: g g",
+    // Forcing a held value is the $/@ machinery:
+    // the slice has no $/@ at all, so a definition
+    // that would force c is refused at the slice
+    // check, long before the boundary judgment.
+    "s: $[c]",
+  ].join("\n");
+  assert.deepEqual(interpreterLines(src, ["c"]), ["!_"]);
+  const { header } = deriveHeader(src);
+  const result = compileProgramLlvm(src, header);
+  assert.deepEqual(result.compiled, ["g"]);
+  const reasons = new Map(result.skipped.map((s) => [s.name, s.reason]));
+  assert.match(reasons.get("c") as string, /a composition is outside the slice/);
+  assert.match(reasons.get("s") as string, /a marked form outside the slice/);
 });
