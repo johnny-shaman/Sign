@@ -308,6 +308,8 @@ genProjectSub : [~sig] [~inputs] nd [~nmap] sb tgt pd pos [tag [~sub] ~tl] ?
 `==== 式の生成: 木 -> (値, present) を残すバイト列 ====`
 genExpr2 : [~sig] [~inputs] nd [~nmap] sb depth bd [~tree] ?
 	(tree ' 0) = 1 : catL [(ic (tree ' 1)), [65, 1]]
+	(tree ' 0) = 21 : catL [(ic (tree ' 1)), [65, 1]]
+	(tree ' 0) = 20 : catL [(ic (tree ' 1)), (ic (tree ' 2)), (ic 32), [134, 132], [65, 1]]
 	(tree ' 0) = 2 : genName2 sig inputs nd nmap sb tree
 	(tree ' 0) = 3 : genArith sig inputs nd nmap sb depth bd tree
 	(tree ' 0) = 4 : genCall2 sig inputs nd nmap sb depth bd tree

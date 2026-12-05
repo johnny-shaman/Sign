@@ -286,6 +286,30 @@ chars, and functions.
   value stage's later pieces; these are the subset's
   readings, in the open.)
 
+- The code-point and word literals: `0u` followed by
+  hex digits is a Char written by its code point
+  (`0u3042` is あ) — the way to write a char apart from
+  an Int. `0r` followed by hex digits and `0b` followed
+  by binary digits are UInts: a word in the ring
+  mod 2^64, *not* an address (an address is `0x…`).
+  A UInt is its own value birth: arithmetic wraps
+  (`0rFFFFFFFFFFFFFFFF + 0r1` is 0), division and
+  remainder are unsigned, comparisons against an Int
+  read both numerically, and `==` stays birth-sensitive
+  (a UInt is never `==` an Int). The char family rule
+  is read first, so `\a + 0r1` is the Char `\b`. A
+  literal wider than the word denotes its value in the
+  ring; `-0u…` is the Int of the negated code point
+  (as `-\a` is), and `-0r…` negates inside the ring.
+  Malformed forms (`0u` alone, `0b2`) are refused by
+  the reader with a `malformed literal` syntax error.
+  A `0u` code point no char can stand for — above
+  U+10FFFF or in the surrogate gap — is refused as a
+  not-yet, the same rule char arithmetic answers by.
+  (Decisions where the spec is silent, flagged for
+  review: the over-wide literal wraps; the unstandable
+  code point refuses.)
+
 - Resources (V10): tail calls loop in place — a call at
   the body's root, inside a root bracket, at the right of
   `&` or of a void-left `|`, or in a block's last row or
@@ -510,7 +534,9 @@ application's definition was registered as kind A, so
 mouths are open (alpha1's `add1` row), and only a closed
 application is A. Where an operation determines the type
 outright, the signature says so concretely (Int, Float,
-Char, Str, Addr, Range): literals carry their kind,
+Char, Str, Addr, Range, UInt): literals carry their kind
+(a `0u…` literal is a Char, a `0r…` / `0b…` literal a
+UInt, a `0x…` an Addr),
 arithmetic and bit operations follow the value stage's
 own determination (a float makes a float, a char shifted
 by `+` stays a char, address arithmetic stays an
@@ -838,6 +864,24 @@ itself with several mouths included — stays a
 row here; recursion over a string goes by
 slices, one mouth at a time, until that fold is
 revisited.
+The word literals ride the same kinds: a `0u…`
+literal is a Char constant (its code point, with
+the range check above), and a `0r…` / `0b…` literal
+is a UInt — a word on the integer unit, never the
+FPU. UInt arithmetic wraps natively in i64, its
+division and remainder are the unsigned `div_u` /
+`rem_u`, its comparisons the unsigned set, and a
+UInt at an Int parameter seat is the word itself
+(a parameter carries no birth in this stage; the
+body's operations decide). UInt definitions are
+memoized like any value definition but are not
+substituted at reference sites — the substitution
+candidates stay Int and Char, so a UInt is shared
+through its cell. Two UInt boundaries are pinned
+outside the slice: a comparison chain over a UInt
+(the chain machinery is signed today) and a shift
+over plain numbers (only the address domain
+shifts, as for Int).
 Running the exports gives the same values as the
 interpreter (division and remainder are the
 truncating `i64.div_s` / `i64.rem_s`, as in the
@@ -1373,6 +1417,40 @@ parser binds it bare), and records are opened
 with patterns rather than get-chains, whose
 results the compiled stage re-wraps.
 
+The literal family stands in the mini stage too.
+The lexer reads `0u…` as a char token (kind 7) —
+the mini stage's first char literal — and `0r…` /
+`0b…` as a word token (kind 8) carrying the value
+as two 32-bit halves, which accumulate exactly
+under both the value stage's bigints and the
+compiled stages' FPU arithmetic (every
+intermediate stays under 2^37), wrap at 2^64, and
+reassemble into the full word in the codegen
+(lo, then hi shifted up 32 and or-ed in). The
+parser's trees are `[21 code]` and `[20 lo, hi]`;
+a leading `-` negates a char literal into an Int
+leaf and a word literal inside the ring. type.sn's
+type language gained Char and UInt beside Int,
+and a range carries its element kind, so a char
+range's single get derives Char and a range seat
+beside a char-speaking side is not pinned Int —
+the corpus in `test/typehost.test.ts` holds all
+of it byte-for-byte against the oracle. The mini
+stage's pins, recorded in the tests: malformed
+forms fall back to the number-0 + name reading
+(the lexer's standing leniency, the same as
+`0x10`); there is no code-point range check in
+the mini lexer (a `0u` code is carried as a word);
+and mini arithmetic over these literals follows
+the stage's one number path — the FPU path, with
+the signed compares it already emits — so the
+ring's wrap and the char range check are TS-stage
+behaviors the mini stage does not reproduce. A
+`UInt` line in a .st gets no scalar flag in
+front.sn (the substitution candidates mirror the
+TS rule: Int and Char), so a UInt definition is
+shared through its memo cell, not substituted.
+
 ## Packages — the egg (prefix `#`, postfix `@`)
 
 The seed of the package system, in the reader, so
@@ -1524,6 +1602,14 @@ written to the register itself, once per element
 in order — either way, exactly the row's length
 of writes.
 Overflow wraps, as ruled for the compiled stage.
+The `0r…` / `0b…` UInt literals stand here as on
+the WASM stage (wrap natively, `divu` / `remu`,
+unsigned comparisons); a `0u…` char literal is
+outside this slice, refused with the same reason
+as `\a` — this stage has never carried char or
+string literals — and bit operations over plain
+numbers (Int or UInt) stay outside it too, as
+they were.
 Inputs (the RISC-V stage's first step toward
 compiling the self-hosted compiler): the entry
 now takes the same header the WASM stage takes,

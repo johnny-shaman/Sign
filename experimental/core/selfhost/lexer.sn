@@ -4,6 +4,7 @@ tools@~
 
 `==== 字句解析: 文字の列 -> [トークン列, 名前表] ====`
 `トークン: [1 数] / [2 名前id] / [3 演算子符号] / [4 0] 改行 / [5 字下げ数] 行頭の字下げ (列の先頭と改行の直後)`
+`[7 符号位置] は 0u リテラル (Char を符号位置で書いたもの。この段で初めての Char リテラル)、[8 下位32, 上位32] は 0r / 0b リテラル (UInt: 0r は16進、0b は2進で読み、値は下位/上位の32ビットずつに分けて持つ。桁が語を超えたら 2^64 で回る)`
 `名前表は cons の列: [符号列, 残り] の2要素の列を連ね、終わりは 0`
 `(1要素の列は要素そのものに潰れてしまうので、列の列は cons で持つ)`
 `名前は符号の cons で持つ (1符号でも [符号, 0] のセルになるので潰れない)、名前 id は表の中の位置 (1 から)`
@@ -113,6 +114,7 @@ lexGo : [[~toks] [~tab] [~bk] [~rest]] ?
 lexDisp : [[~toks] [~tab] [~bk] [~rest]] n ?
 	n = 10 : lexNl [toks, tab, bk, 0, (tailC rest)]
 	n <= 32 : lexGo [toks, tab, bk, (tailC rest)]
+	n = 48 : lexZero [toks, tab, bk, rest]
 	isDigit n : lexNum [toks, tab, bk, 0, rest]
 	isNameStart n : lexName [toks, tab, bk, [n, 0], (tailC rest)]
 	n = 96 : lexStr [toks, tab, bk, 0, (tailC rest)]
@@ -148,6 +150,51 @@ lexNum : [[~toks] [~tab] [~bk] m [~rest]] ?
 		isDigit (rest ' 0) : lexNum [toks, tab, bk, ((m * 10) + ((rest ' 0) - 48)), (tailC rest)]
 		lexGo [[[1, m], toks], tab, bk, rest]
 	lexGo [[[1, m], toks], tab, bk, rest]
+
+`0 で始まる読み: 次の文字が u / r / b なら 0u / 0r / 0b リテラル、それ以外は普通の数 (0x も今までどおり 0 と名前 x… に分かれる)`
+lexZero : [[~toks] [~tab] [~bk] [~rest]] ?
+	((tailC rest) ' 0) = 117 : lexU [toks, tab, bk, 0, 0, (tailC (tailC rest))]
+	((tailC rest) ' 0) = 114 : lexW [toks, tab, bk, 0, 0, 16, 114, 0, (tailC (tailC rest))]
+	((tailC rest) ' 0) = 98 : lexW [toks, tab, bk, 0, 0, 2, 98, 0, (tailC (tailC rest))]
+	lexNum [toks, tab, bk, 0, rest]
+
+`16進の桁の値 (桁でなければ -1)`
+hexVal : n ?
+	((n >= 48) & (n <= 57)) : n - 48
+	((n >= 65) & (n <= 70)) : n - 55
+	((n >= 97) & (n <= 102)) : n - 87
+	-1
+
+`基数 base での桁の値 (16進か2進。桁でなければ -1)`
+digVal : base n ?
+	base = 16 : hexVal n
+	((n = 48) | (n = 49)) : n - 48
+	-1
+
+`0u の読み: 16進を符号位置に積む。桁が1つも無ければ、この段では断らず 0 と名前 u… として読み直す (0x の読みと同じ寛容さ。TS 版の読み段は綴りを断る)。符号位置の範囲検査もこの段ではしない (語としてそのまま運ぶ)`
+lexU : [[~toks] [~tab] [~bk] m nd [~rest]] ?
+	(rest ' 1) :
+		(hexVal (rest ' 0)) >= 0 : lexU [toks, tab, bk, ((m * 16) + (hexVal (rest ' 0))), (nd + 1), (tailC rest)]
+		nd >= 1 : lexGo [[[7, m], toks], tab, bk, rest]
+		lexName [[[1, 0], toks], tab, bk, [117, 0], rest]
+	nd >= 1 : lexGo [[[7, m], toks], tab, bk, rest]
+	lexName [[[1, 0], toks], tab, bk, [117, 0], rest]
+
+`0r / 0b の読み: 値を下位/上位の32ビットに分けて積む (中間の積は 2^37 未満に収まるので、どの段の算術でも正確)。最後の % が桁あふれの回り (2^64 で回る) そのもの。桁が無ければ 0u と同じ寛容さで読み直す`
+lexW : [[~toks] [~tab] [~bk] hi lo base letter nd [~rest]] ?
+	(rest ' 1) :
+		(digVal base (rest ' 0)) >= 0 : lexW [toks, tab, bk, (wHi hi lo base (digVal base (rest ' 0))), (wLo lo base (digVal base (rest ' 0))), base, letter, (nd + 1), (tailC rest)]
+		nd >= 1 : lexGo [[[8, lo, hi], toks], tab, bk, rest]
+		lexName [[[1, 0], toks], tab, bk, [letter, 0], rest]
+	nd >= 1 : lexGo [[[8, lo, hi], toks], tab, bk, rest]
+	lexName [[[1, 0], toks], tab, bk, [letter, 0], rest]
+
+`語の積み上げ: t = lo * base + d の繰り上がりと残り`
+wHi : hi lo base d ?
+	((hi * base) + (((lo * base) + d) / 4294967296)) % 4294967296
+
+wLo : lo base d ?
+	((lo * base) + d) % 4294967296
 
 `名前の読み: 状態は [トークン列, 名前表, 索引, 符号列, 残りの文字]`
 lexName : [[~toks] [~tab] [~bk] [~acc] [~rest]] ?

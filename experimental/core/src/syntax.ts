@@ -510,6 +510,20 @@ function parseCore(segment: string, line: number, defs: ReadonlyMap<string, DefE
     return { type: "bracket", inner };
   }
   if (/^-?[0-9]/u.test(segment) || segment.startsWith("`") || segment.startsWith("\\")) {
+    // The 0u / 0r / 0b literal family: `0u` followed by hex
+    // digits is a Char written by code point, `0r` followed
+    // by hex digits and `0b` followed by binary digits are
+    // UInts. A segment that opens with one of these
+    // prefixes but carries no digits, or digits outside
+    // the family's base, is refused here — downstream
+    // stages read the birth from the literal's text, so a
+    // malformed spelling must never reach them.
+    const family = /^-?0([urb])(.*)$/u.exec(segment);
+    if (family !== null) {
+      const digits = family[2] as string;
+      const wellFormed = family[1] === "b" ? /^[01]+$/u.test(digits) : /^[0-9A-Fa-f]+$/u.test(digits);
+      if (!wellFormed) throw new SignSyntaxError(line, `malformed literal: ${segment}`);
+    }
     return { type: "literal", text: segment };
   }
   if (/^[A-Za-z_][A-Za-z0-9_]*$/u.test(segment) || /^\p{L}/u.test(segment)) {

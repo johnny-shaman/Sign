@@ -126,7 +126,7 @@ test("partial application and surplus stacking (R35)", () => {
 });
 
 test("forms outside the subset are refused by name, not answered (V12)", () => {
-  const { values } = evaluateProgram("x : 0r101");
+  const { values } = evaluateProgram("x : 0q101");
   assert.equal(values[0]?.notYet !== undefined, true); // a literal form the subset does not read
 });
 
@@ -893,4 +893,74 @@ test("packages: a package reference is stopped at the reader — the pull and th
   // An ordinary infix `@` is not a package reference:
   // the reverse get on a plain value still answers.
   assert.deepEqual(plain("1 @ [10 20]\n"), ["20"]);
+});
+
+test("0u literals are Chars by code point; 0r / 0b literals are UInts", () => {
+  assert.deepEqual(allValues("x : 0u3042"), ["\\あ"]);
+  assert.deepEqual(allValues("x : 0u61"), ["\\a"]);
+  // A UInt prints in its own birth's spelling: 0r + hex.
+  assert.deepEqual(allValues("x : 0r10"), ["0r10"]); // the value 16
+  assert.deepEqual(allValues("x : 0b10"), ["0r2"]);
+  assert.deepEqual(allValues("x : -0u61"), ["-97"]);
+  assert.deepEqual(allValues("x : -0r1"), ["0rFFFFFFFFFFFFFFFF"]);
+});
+
+test("chars ride the number family: char - char is an Int, char + Int is a Char", () => {
+  assert.deepEqual(allValues("x : 0u3042 - 0u3041"), ["1"]);
+  assert.deepEqual(allValues("x : 0u3042 + 1"), ["\\ぃ"]);
+  // The char-birth rule beats the ring when a UInt is
+  // the number: exactly one char side, + or -, stays a
+  // char.
+  assert.deepEqual(allValues("x : \\a + 0r1"), ["\\b"]);
+  assert.deepEqual(allValues("x : 0r1 + \\a"), ["\\b"]);
+});
+
+test("== is birth-sensitive for the new literals, as for every birth", () => {
+  assert.deepEqual(lineValues("0u61 == \\a"), ["\\a"]);
+  assert.deepEqual(lineValues("0u61 == 97"), ["!_"]);
+  assert.deepEqual(lineValues("0r10 == 16"), ["!_"]);
+  assert.deepEqual(lineValues("(0u61 ~ 0u65) == (97 ~ 101)"), ["!_"]);
+});
+
+test("UInt arithmetic wraps at 2^64, divides unsigned, and shifts logically", () => {
+  assert.deepEqual(allValues("x : 0rFFFFFFFFFFFFFFFF + 0r1"), ["0r0"]);
+  assert.deepEqual(allValues("x : 0r0 - 0r1"), ["0rFFFFFFFFFFFFFFFF"]);
+  assert.deepEqual(allValues("x : 0rFFFFFFFFFFFFFFFF * 0r2"), ["0rFFFFFFFFFFFFFFFE"]);
+  assert.deepEqual(allValues("x : 0rFFFFFFFFFFFFFFFF / 0r2"), ["0r7FFFFFFFFFFFFFFF"]);
+  assert.deepEqual(allValues("x : 0rFFFFFFFFFFFFFFFF % 0r10"), ["0rF"]);
+  assert.deepEqual(allValues("x : 0rC && 0rA"), ["0r8"]);
+  assert.deepEqual(allValues("x : 0r1 << 63"), ["0r8000000000000000"]);
+  assert.deepEqual(allValues("x : 0r8000000000000000 >> 63"), ["0r1"]);
+  assert.deepEqual(allValues("x : 0r2 ^ 0r10"), ["0r10000"]);
+  // A literal wider than the word denotes its value in
+  // the ring (the spec's own wrap rule, applied to the
+  // literal itself).
+  assert.deepEqual(allValues("x : 0r10000000000000000"), ["0r0"]);
+});
+
+test("UInt mixes with Int under = and the order comparisons, numerically", () => {
+  assert.deepEqual(lineValues("0r10 = 16"), ["0r10"]);
+  assert.deepEqual(lineValues("-1 < 0r1"), ["-1"]);
+  assert.deepEqual(lineValues("0rFFFFFFFFFFFFFFFF > 0r1"), ["0rFFFFFFFFFFFFFFFF"]);
+});
+
+test("char ranges can be written with 0u endpoints; the birth follows the start", () => {
+  assert.deepEqual(lineValues("(0u61 ~ 0u65) ' 2"), ["\\c"]);
+  assert.deepEqual(lineValues("(0u61 ~ 0u65) ' [1 ~ 3]"), ["\\b \\c \\d"]);
+  // The end is only a bound compared by code: a number
+  // end on a char start is still a char range, and a
+  // char end on a number start is still an Int range.
+  assert.deepEqual(lineValues("(0u61 ~ 101) ' 4"), ["\\e"]);
+  assert.deepEqual(lineValues("(97 ~ 0u65) ' 4"), ["101"]);
+  // A UInt start is an Int-born range over the word.
+  assert.deepEqual(lineValues("(0r61 ~ 0r65) ' 2"), ["99"]);
+});
+
+test("a 0u code point no char can stand for is refused, not answered", () => {
+  // Above U+10FFFF, or in the surrogate gap — the same
+  // rule char arithmetic already answers by (a char
+  // answer never lands there). The refusal is the
+  // stage's named not-yet, not an internal error.
+  assert.deepEqual(allValues("x : 0u110000"), ["not-yet"]);
+  assert.deepEqual(allValues("x : 0uD800"), ["not-yet"]);
 });

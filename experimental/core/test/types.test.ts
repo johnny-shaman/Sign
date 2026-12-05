@@ -705,3 +705,54 @@ test("type file: a mixed header's seats — a bracket seat is one arrow step", (
     ["tw : A -> [A ~A] -> A", "tk : [A ~A] -> A -> A", "`定義の大きさ（本体の木のノード数）`", "tw : 7", "tk : 4"].join("\n"),
   );
 });
+
+test("type file: the 0u / 0r / 0b literals — Char, UInt, and the range births", () => {
+  const src = [
+    "a : 0u3042", // Char
+    "b : 0u3042 - 0u3041", // char - char is the Int distance
+    "c : 0u3042 + 1", // char + Int stays a Char
+    "d : 0r10", // UInt
+    "e : 0b10", // UInt
+    "f : 0r10 + 0r1", // UInt arithmetic stays UInt
+    "g : -0r1", // negation inside the ring stays UInt
+    "h : -0u61", // a negated char literal is an Int, as -\a is
+    "s : (0u61 ~ 0u65)", // a char range (the .st spells both births Range)
+    "r : s ' 2", // a single get on a char range is a Char
+  ].join("\n");
+  assert.equal(
+    deriveTypes(src).text,
+    [
+      "a : Char",
+      "b : Int",
+      "c : Char",
+      "d : UInt",
+      "e : UInt",
+      "f : UInt",
+      "g : UInt",
+      "h : Int",
+      "s : Range",
+      "r : Char",
+      "`定義の大きさ（本体の木のノード数）`",
+      "a : 1",
+      "b : 3",
+      "c : 3",
+      "d : 1",
+      "e : 1",
+      "f : 3",
+      "g : 1",
+      "h : 1",
+      "s : 4",
+      "r : 3",
+    ].join("\n"),
+  );
+  // The UInt kind parses back out of the file.
+  const parsed = parseTypeFile(deriveTypes(src).text);
+  const dLine = parsed.lines.find((l) => l.name === "d");
+  assert.equal(dLine !== undefined && printType(dLine.type), "UInt");
+  // A range seat is not pinned Int when the other side
+  // speaks Char: the seat stays open, the return Range.
+  assert.equal(
+    deriveTypes("f : x ? (x ~ 0u65)").text,
+    ["f : A -> Range", "`定義の大きさ（本体の木のノード数）`", "f : 5"].join("\n"),
+  );
+});

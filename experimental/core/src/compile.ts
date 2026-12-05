@@ -508,6 +508,7 @@ interface ClosureDen {
  *  when it is one kind throughout. */
 type CheckOk =
   | { readonly kind: "int" }
+  | { readonly kind: "uint" }
   | { readonly kind: "char" }
   | { readonly kind: "addr"; readonly width: number }
   | { readonly kind: "closure"; readonly den?: ClosureDen }
@@ -546,6 +547,31 @@ function addrOfLiteral(text: string): { at: bigint; width: number } | undefined 
  *  any other use makes it an Int. */
 type ParamKind = "int" | "closure" | "seq";
 
+/** The unsigned word of a `0r` / `0b` literal (the
+ *  signed spelling negates in the ring), or undefined
+ *  when the text is not one. The reader has already
+ *  refused malformed spellings, so the digits parse. */
+function uintOfLiteral(text: string): bigint | undefined {
+  const m = /^(-?)0(?:r([0-9A-Fa-f]+)|b([01]+))$/.exec(text);
+  if (m === null) return undefined;
+  const raw = m[2] !== undefined ? BigInt(`0x${m[2] as string}`) : BigInt(`0b${m[3] as string}`);
+  const value = raw & (2n ** 64n - 1n);
+  return (m[1] as string) === "-" ? (value === 0n ? 0n : 2n ** 64n - value) : value;
+}
+
+/** The code point of a `0u` literal (the signed spelling
+ *  is the Int past the code), or undefined when the text
+ *  is not one — or when the code point is one no char
+ *  can stand for (past U+10FFFF, or in the surrogate
+ *  gap), which the value stage refuses by name. */
+function charCodeOfLiteral(text: string): { code: bigint; signed: boolean } | undefined {
+  const m = /^(-?)0u([0-9A-Fa-f]+)$/.exec(text);
+  if (m === null) return undefined;
+  const code = BigInt(`0x${m[2] as string}`);
+  if (code > 0x10ffffn || (code >= 0xd800n && code <= 0xdfffn)) return undefined;
+  return { code, signed: (m[1] as string) === "-" };
+}
+
 interface FnInfo {
   readonly arity: number;
   readonly result: CheckOk;
@@ -578,6 +604,7 @@ function fillsByDefaults(info: FnInfo, total: number): boolean {
 
 type DefInfo =
   | { readonly kind: "int"; readonly neverVoid: boolean }
+  | { readonly kind: "uint"; readonly neverVoid: boolean }
   | { readonly kind: "char"; readonly neverVoid: boolean }
   | { readonly kind: "addr"; readonly neverVoid: boolean; readonly width: number }
   | { readonly kind: "seq"; readonly neverVoid: boolean; readonly elem?: CheckOk }
@@ -931,7 +958,7 @@ function checkApplyDen(den: ClosureDen, args: readonly Tree[], env: CheckEnv): C
     if (want === "closure" && c.kind !== "closure") {
       return { reason: "a number where a function input goes" };
     }
-    if (want === "seq" && c.kind !== "seq" && c.kind !== "int" && c.kind !== "char") {
+    if (want === "seq" && c.kind !== "seq" && c.kind !== "int" && c.kind !== "char" && c.kind !== "uint") {
       return {
         reason:
           target.patterns !== undefined && c.kind === "struct"
@@ -939,7 +966,11 @@ function checkApplyDen(den: ClosureDen, args: readonly Tree[], env: CheckEnv): C
             : "a function where a sequence goes",
       };
     }
-    if (want === "int" && c.kind !== "int" && c.kind !== "char") {
+    // A UInt at a number seat is a word at a word seat,
+    // as a char is: a parameter carries no birth in this
+    // stage, and the body's own operations decide what
+    // the word does there.
+    if (want === "int" && c.kind !== "int" && c.kind !== "char" && c.kind !== "uint") {
       return {
         reason:
           c.kind === "seq"
@@ -1081,6 +1112,7 @@ function checkGet(tree: Extract<Tree, { type: "infix" }>, env: CheckEnv): Check 
   }
   if (key.kind === "name") return { kind: "int" }; // no such field on a sequence or a number: !_
   if (c.kind === "int") return { kind: "int" }; // a scalar reads as a sequence of length 1
+  if (c.kind === "uint") return { kind: "uint" }; // a UInt scalar likewise, keeping its birth
   if (c.kind === "char") {
     // A char reads as a List of length 1 (§2): a get
     // that lands on its one position answers the char
@@ -1149,11 +1181,11 @@ function checkOutput(tree: Extract<Tree, { type: "infix" }>, env: CheckEnv): Che
   if (l.kind !== "addr") return { reason: "writing to a value that is not a place" };
   const r = checkExpr(tree.right, env);
   if ("reason" in r) return r;
-  if (r.kind === "int" || r.kind === "addr" || r.kind === "char") return { kind: "addr", width: l.width };
+  if (r.kind === "int" || r.kind === "uint" || r.kind === "addr" || r.kind === "char") return { kind: "addr", width: l.width };
   if (
     r.kind === "seq" &&
     r.elem !== undefined &&
-    (r.elem.kind === "int" || r.elem.kind === "addr" || r.elem.kind === "char")
+    (r.elem.kind === "int" || r.elem.kind === "uint" || r.elem.kind === "addr" || r.elem.kind === "char")
   ) {
     return { kind: "addr", width: l.width };
   }
@@ -1212,6 +1244,16 @@ function checkExpr(tree: Tree, env: CheckEnv): Check {
           ? { reason: "an Int literal outside the i64 range" }
           : { kind: "int" };
       }
+      // A `0u` literal is a Char written by code point;
+      // the signed spelling is an Int, as -\a is.
+      if (/^-?0u[0-9A-Fa-f]+$/.test(tree.text)) {
+        const cc = charCodeOfLiteral(tree.text);
+        if (cc === undefined) return { reason: "a 0u literal whose code point no char can stand for" };
+        return cc.signed ? { kind: "int" } : { kind: "char" };
+      }
+      // A `0r` / `0b` literal is a UInt: a bit-word, on
+      // the integer unit — never the FPU.
+      if (uintOfLiteral(tree.text) !== undefined) return { kind: "uint" };
       const addr = addrOfLiteral(tree.text);
       if (addr !== undefined) return { kind: "addr", width: addr.width };
       // A signed address spelling reads as a negated
@@ -1240,6 +1282,7 @@ function checkExpr(tree: Tree, env: CheckEnv): Check {
       const info = env.infos.get(tree.text);
       if (info === undefined) return { reason: "a name outside the compiled slice" };
       if (info.kind === "int") return { kind: "int" };
+      if (info.kind === "uint") return { kind: "uint" };
       if (info.kind === "char") return { kind: "char" };
       if (info.kind === "addr") return { kind: "addr", width: info.width };
       if (info.kind === "seq") {
@@ -1292,13 +1335,13 @@ function checkExpr(tree: Tree, env: CheckEnv): Check {
         if ("reason" in c) return c;
         if (c.kind === "addr") return { kind: "int" }; // no arrow out of an address: !_
         if (c.kind === "char") return { kind: "int" }; // a negated char is a number
-        return c.kind === "int" ? c : { reason: "negating a function (a later piece)" };
+        return c.kind === "int" || c.kind === "uint" ? c : { reason: "negating a function (a later piece)" };
       }
       if (tree.marks.length === 1 && head === "!!") {
         const c = checkExpr(tree.core, env);
         if ("reason" in c) return c;
         if (c.kind === "char") return { kind: "int" }; // a char's bits, as a number
-        return c.kind === "int" || c.kind === "addr"
+        return c.kind === "int" || c.kind === "addr" || c.kind === "uint"
           ? c
           : { reason: "bit-not of a value that is not a word (a later piece)" };
       }
@@ -1345,7 +1388,26 @@ function checkExpr(tree: Tree, env: CheckEnv): Check {
       for (const c of [lc, rc]) {
         if (c.kind === "seq") return { reason: "a sequence as an operand (a later piece)" };
         if (c.kind === "struct") return { reason: "a structure as an operand (a later piece)" };
-        if (c.kind !== "int" && c.kind !== "char") return { reason: "a function as an operand (a later piece)" };
+        if (c.kind !== "int" && c.kind !== "char" && c.kind !== "uint") return { reason: "a function as an operand (a later piece)" };
+      }
+      if (
+        COMPARE.has(tree.op) &&
+        tree.left.type === "infix" &&
+        ORDERING.has(tree.left.op)
+      ) {
+        // A three-term chain over a UInt: the value
+        // stage's chain case is Int-only, so the chain
+        // stays outside the slice rather than compile
+        // to the signed reading.
+        const ac = checkExpr(tree.left.left, env);
+        const bc = checkExpr(tree.left.right, env);
+        if (
+          (!("reason" in ac) && ac.kind === "uint") ||
+          (!("reason" in bc) && bc.kind === "uint") ||
+          rc.kind === "uint"
+        ) {
+          return { reason: "a comparison chain over a UInt (a later piece)" };
+        }
       }
       // The value stage's own determination: shifting
       // one char by a number (+ or -) gives a char;
@@ -1356,6 +1418,11 @@ function checkExpr(tree: Tree, env: CheckEnv): Check {
       ) {
         return { kind: "char" };
       }
+      // A UInt on either side keeps the word birth
+      // through the operation — arithmetic and bit
+      // operations answer a UInt, and a comparison's
+      // witness is read as one too.
+      if (lc.kind === "uint" || rc.kind === "uint") return { kind: "uint" };
       return { kind: "int" };
     }
     case "apply": {
@@ -1366,10 +1433,12 @@ function checkExpr(tree: Tree, env: CheckEnv): Check {
         if ("reason" in c) return c;
         if (c.kind === "closure") return { reason: "a fold over a function (a later piece)" };
         if (c.kind === "char") return c; // over a char, a fold answers the char itself
+        if (c.kind === "uint") return c; // over a UInt, a fold answers the UInt itself
         if (c.kind === "addr") return c; // over a scalar, a fold answers the scalar itself
         if (c.kind === "seq" && c.elem?.kind === "addr") {
           return { reason: "a fold over addresses (a later piece)" };
         }
+        if (c.kind === "seq" && c.elem?.kind === "uint") return { kind: "uint" };
         return { kind: "int" }; // over a scalar, a fold answers the scalar itself
       }
       if (head.type === "name") {
@@ -1378,7 +1447,7 @@ function checkExpr(tree: Tree, env: CheckEnv): Check {
         }
         const info = env.infos.get(head.text);
         if (info === undefined) return { reason: "a name outside the compiled slice" };
-        if (info.kind === "int" || info.kind === "char" || info.kind === "seq" || info.kind === "struct" || info.kind === "addr") return { reason: "applying a value" };
+        if (info.kind === "int" || info.kind === "uint" || info.kind === "char" || info.kind === "seq" || info.kind === "struct" || info.kind === "addr") return { reason: "applying a value" };
         const den = info.kind === "fn" ? { target: head.text, caps: [] } : info.den;
         if (den === undefined) {
           return { reason: "applying a closure whose target is not static (a later piece)" };
@@ -1692,6 +1761,7 @@ function emitCopyRecord(e: FnEmit, addrLocal: number, addressed: 0 | 1): void {
 function fullyShaped(ok: CheckOk, env: CheckEnv, seen: Set<ClosureDen> = new Set()): boolean {
   switch (ok.kind) {
     case "int":
+    case "uint":
     case "char":
     case "addr":
       return true;
@@ -1739,7 +1809,7 @@ interface CopyCtx {
  *  Returns a local holding the value's address
  *  afterwards. */
 function emitCopyValue(e: FnEmit, shape: CheckOk, src: number, ctx: CopyCtx, env: CheckEnv): number {
-  if (shape.kind === "int" || shape.kind === "char" || shape.kind === "addr") return src;
+  if (shape.kind === "int" || shape.kind === "uint" || shape.kind === "char" || shape.kind === "addr") return src;
   const srcPtr = allocLocal(e, "i64");
   e.out.push(0x20, ...uleb(src), 0x21, ...uleb(srcPtr)); // the address (already i64)
   const dst = allocLocal(e, "i64");
@@ -1781,7 +1851,7 @@ function emitCopyValue(e: FnEmit, shape: CheckOk, src: number, ctx: CopyCtx, env
   }
   if (shape.kind === "seq") {
     const elem = shape.elem as CheckOk;
-    if (elem.kind === "int" || elem.kind === "char" || elem.kind === "addr") return src; // nothing inside can dangle
+    if (elem.kind === "int" || elem.kind === "uint" || elem.kind === "char" || elem.kind === "addr") return src; // nothing inside can dangle
     const len = loadFrom(0);
     lay([0x20, ...uleb(len), 0x42, 0x01, 0x7c, 0x42, 0x08, 0x7e]); // (1 + len) * 8, as i64
     storeTo(0, [0x20, ...uleb(len)]);
@@ -1806,7 +1876,7 @@ function emitCopyValue(e: FnEmit, shape: CheckOk, src: number, ctx: CopyCtx, env
   // (value, flag) — the value copied by its shape,
   // the flag carried as it stands. A structure of
   // plain words has nothing inside that can dangle.
-  if (shape.fields.every((f) => f.kind.kind === "int" || f.kind.kind === "char" || f.kind.kind === "addr")) return src;
+  if (shape.fields.every((f) => f.kind.kind === "int" || f.kind.kind === "uint" || f.kind.kind === "char" || f.kind.kind === "addr")) return src;
   const fieldLocals = shape.fields.map((f, j) => emitCopyValue(e, f.kind, loadFrom(1 + 2 * j), ctx, env));
   lay([0x42, ...sleb(BigInt(8 * (1 + 2 * shape.fields.length)))]);
   storeTo(0, [0x42, ...sleb(BigInt(shape.fields.length))]);
@@ -2248,6 +2318,22 @@ function emit(e: FnEmit, tree: Tree, tail = false): void {
         // A char literal: its code point, present.
         const code = tree.text.slice(1).codePointAt(0) as number;
         e.out.push(0x42, ...sleb(BigInt(code)), 0x41, 0x01);
+        return;
+      }
+      const charLit = charCodeOfLiteral(tree.text);
+      if (charLit !== undefined) {
+        // A `0u` literal: the code point, present (the
+        // signed spelling is the Int past the code).
+        const v = charLit.signed ? -charLit.code : charLit.code;
+        e.out.push(0x42, ...sleb(v), 0x41, 0x01);
+        return;
+      }
+      const uintLit = uintOfLiteral(tree.text);
+      if (uintLit !== undefined) {
+        // A `0r` / `0b` literal: the word itself, as the
+        // signed word of the same bits.
+        const bits = uintLit >= 2n ** 63n ? uintLit - 2n ** 64n : uintLit;
+        e.out.push(0x42, ...sleb(bits), 0x41, 0x01);
         return;
       }
       if (tree.text.startsWith("`")) {
@@ -2719,7 +2805,7 @@ function emitGet(e: FnEmit, tree: Extract<Tree, { type: "infix" }>): void {
     e.out.push(0x42, 0x00, 0x41, 0x00); // no such field: !_
     return;
   }
-  if (targetKind === "int" || targetKind === "char") {
+  if (targetKind === "int" || targetKind === "char" || targetKind === "uint") {
     // A scalar: position 0 (or -1) is itself, a slice
     // starting there includes it; anything else is !_.
     const hits = key.kind === "slice" ? key.from === 0 || key.from === -1 : key.at === 0 || key.at === -1;
@@ -2831,7 +2917,7 @@ function emitFold(e: FnEmit, fold: Extract<Tree, { type: "pointfree" }>, argTree
   emit(e, argTree);
   spill(e, arg);
   const argKind = (checkExpr(argTree, env) as CheckOk).kind;
-  if (argKind === "int" || argKind === "char") {
+  if (argKind === "int" || argKind === "char" || argKind === "uint") {
     load(e, arg);
     return;
   }
@@ -2862,7 +2948,11 @@ function emitFold(e: FnEmit, fold: Extract<Tree, { type: "pointfree" }>, argTree
   // unit (the elements are words there).
   const foldCheck = checkExpr(argTree, env) as CheckOk;
   const foldElem = foldCheck.kind === "seq" ? foldCheck.elem?.kind : undefined;
-  const foldPure = foldElem !== "char" && foldElem !== "addr";
+  // A UInt element folds on the integer unit too (a
+  // bit-word does not ride the FPU), and its min/max
+  // folds compare unsigned.
+  const foldPure = foldElem !== "char" && foldElem !== "addr" && foldElem !== "uint";
+  const foldUnsigned = foldElem === "uint";
   if (op === "+") {
     if (foldPure) {
       e.out.push(
@@ -2881,13 +2971,13 @@ function emitFold(e: FnEmit, fold: Extract<Tree, { type: "pointfree" }>, argTree
     }
   } else if (op === "<" || op === "<=") {
     e.out.push(
-      0x20, ...uleb(el), 0x20, ...uleb(acc), 0x53, 0x04, 0x40, // if el < acc
+      0x20, ...uleb(el), 0x20, ...uleb(acc), foldUnsigned ? 0x54 : 0x53, 0x04, 0x40, // if el < acc
       0x20, ...uleb(el), 0x21, ...uleb(acc),
       0x0b,
     );
   } else if (op === ">" || op === ">=") {
     e.out.push(
-      0x20, ...uleb(el), 0x20, ...uleb(acc), 0x55, 0x04, 0x40, // if el > acc
+      0x20, ...uleb(el), 0x20, ...uleb(acc), foldUnsigned ? 0x56 : 0x55, 0x04, 0x40, // if el > acc
       0x20, ...uleb(el), 0x21, ...uleb(acc),
       0x0b,
     );
@@ -3077,14 +3167,21 @@ function emitInfix(e: FnEmit, tree: Extract<Tree, { type: "infix" }>): void {
     emit(e, right);
     spill(e, b);
     const r = freshTemp(e);
+    // A UInt on either side compares unsigned (its word
+    // is the value); the equality bytes are the same in
+    // both maps.
+    const cmpMap =
+      (!("reason" in lc) && lc.kind === "uint") || (!("reason" in rc) && rc.kind === "uint")
+        ? UCOMPARE
+        : COMPARE;
     if (op === "!=" || op === "!==") {
       // The surviving-side law, not the left-witness form.
-      emitNeqPair(e, r, a, b, COMPARE.get(op) as number);
+      emitNeqPair(e, r, a, b, cmpMap.get(op) as number);
       return;
     }
     e.out.push(0x20, ...uleb(a.v), 0x21, ...uleb(r.v)); // the witness is the left
     e.out.push(0x20, ...uleb(a.f), 0x20, ...uleb(b.f), 0x71);
-    e.out.push(0x20, ...uleb(a.v), 0x20, ...uleb(b.v), COMPARE.get(op) as number, 0x71);
+    e.out.push(0x20, ...uleb(a.v), 0x20, ...uleb(b.v), cmpMap.get(op) as number, 0x71);
     e.out.push(0x21, ...uleb(r.f));
     load(e, r);
     return;
@@ -3102,10 +3199,19 @@ function emitInfix(e: FnEmit, tree: Extract<Tree, { type: "infix" }>): void {
   // The operation itself: a pure number's rides the
   // FPU (2026-12-03 ruling); anything else — a char
   // operand, a bit spelling — stays on the integer
-  // unit with the i64 opcode.
+  // unit with the i64 opcode. A UInt operand keeps the
+  // word on the integer unit too, and its division and
+  // remainder are the unsigned ones (the other BINOP
+  // opcodes are sign-agnostic, and i64 arithmetic
+  // wraps at 2^64 on its own — the ring needs no extra
+  // machinery).
+  const uintOp = !("reason" in lc) && !("reason" in rc) && (lc.kind === "uint" || rc.kind === "uint");
   const arithBytes = pure
     ? pureArithBytes(e, op, a, b)
-    : [0x20, ...uleb(a.v), 0x20, ...uleb(b.v), BINOP.get(op) as number];
+    : [
+        0x20, ...uleb(a.v), 0x20, ...uleb(b.v),
+        uintOp && op === "/" ? 0x80 : uintOp && op === "%" ? 0x82 : (BINOP.get(op) as number),
+      ];
   e.out.push(0x20, ...uleb(a.f), 0x04, 0x40); // if a present
   e.out.push(0x20, ...uleb(b.f), 0x04, 0x40); // if b present
   if (op === "/" || op === "%") {
@@ -3801,6 +3907,7 @@ function defInfo(
   const c = checkExpr(tree, env);
   if ("reason" in c) return c;
   if (c.kind === "int") return { info: { kind: "int", neverVoid: !mayBeVoid(tree, env) } };
+  if (c.kind === "uint") return { info: { kind: "uint", neverVoid: !mayBeVoid(tree, env) } };
   if (c.kind === "char") return { info: { kind: "char", neverVoid: !mayBeVoid(tree, env) } };
   if (c.kind === "addr") {
     return { info: { kind: "addr", neverVoid: !mayBeVoid(tree, env), width: c.width } };
@@ -4817,9 +4924,11 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
               ? { kind: "struct", fields: info.fields }
               : info.kind === "addr"
                 ? { kind: "addr", width: info.width }
-                : info.kind === "char"
-                  ? { kind: "char" }
-                  : { kind: "int" };
+                : info.kind === "uint"
+                  ? { kind: "uint" }
+                  : info.kind === "char"
+                    ? { kind: "char" }
+                    : { kind: "int" };
     const shaped = fullyShaped(resultShape, shapeEnv);
     const base = allocLocal(e, "i64");
     const resV = allocLocal(e, "i64");

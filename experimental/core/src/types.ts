@@ -142,6 +142,7 @@ export type Type =
   | { readonly kind: "A" }
   | { readonly kind: "L" }
   | { readonly kind: "int" }
+  | { readonly kind: "uint" }
   | { readonly kind: "float" }
   | { readonly kind: "char" }
   | { readonly kind: "str" }
@@ -158,6 +159,10 @@ const A: Type = { kind: "A" };
 const L: Type = { kind: "L" };
 const UNK: Type = { kind: "unknown" };
 const INT: Type = { kind: "int" };
+/** The UInt kind: the bit-word birth of the `0r` / `0b`
+ *  literals, whose arithmetic wraps at 2^64. Its own
+ *  kind, not an Int — the file spells it UInt. */
+const UINT: Type = { kind: "uint" };
 const FLOAT: Type = { kind: "float" };
 const CHAR: Type = { kind: "char" };
 const STR: Type = { kind: "str" };
@@ -213,6 +218,7 @@ const RANGE_CHAR: Type = { kind: "range", elem: "char" };
 function isConcrete(t: Type): boolean {
   switch (t.kind) {
     case "int":
+    case "uint":
     case "float":
     case "char":
     case "str":
@@ -243,6 +249,8 @@ export function printType(t: Type): string {
       return "L";
     case "int":
       return "Int";
+    case "uint":
+      return "UInt";
     case "float":
       return "Float";
     case "char":
@@ -578,6 +586,14 @@ function literalType(text: string): Type {
   if (/^-?[0-9]+\.[0-9]+$/.test(t)) return FLOAT;
   if (t.startsWith("`")) return STR;
   if (t.startsWith("\\")) return CHAR;
+  // The 0u / 0r / 0b family: `0u` + hex digits is a Char
+  // by code point (the signed spelling is the Int past
+  // the code, as -\a is); `0r` + hex and `0b` + binary
+  // digits are UInts, signed spellings included (the
+  // negation stays in the ring).
+  if (/^0u[0-9A-Fa-f]+$/.test(t)) return CHAR;
+  if (/^-0u[0-9A-Fa-f]+$/.test(t)) return INT;
+  if (/^-?0r[0-9A-Fa-f]+$/.test(t) || /^-?0b[01]+$/.test(t)) return UINT;
   if (/^0x[0-9A-Fa-f]+$/.test(t) || /^[0-9]+x[0-9A-Fa-f]+$/.test(t)) return addrOf(t);
   if (t === "[]") return vessel([]);
   return A;
@@ -848,13 +864,13 @@ function markedType(marks: readonly string[], core: Tree, env: Env, pt: Pointed 
   }
   if (head === "-") {
     const t = typeOf(core, env, pt);
-    if (t.kind === "int" || t.kind === "float") return t;
+    if (t.kind === "int" || t.kind === "float" || t.kind === "uint") return t;
     if (t.kind === "char") return INT; // negating a char gives the Int of its code
     return t.kind === "A" ? A : UNK;
   }
   if (head === "!!") {
     const t = typeOf(core, env, pt);
-    if (t.kind === "int" || t.kind === "addr") return t;
+    if (t.kind === "int" || t.kind === "addr" || t.kind === "uint") return t;
     if (t.kind === "char") return INT;
     return t.kind === "A" ? A : UNK;
   }
@@ -965,15 +981,19 @@ function arithType(op: string, l: Type, r: Type): Type {
       return UNK; // no arrow in the address domain: the answer is a carried void
     }
     const num = l.kind === "addr" ? r : l;
-    if (l.kind === "addr" && (num.kind === "int" || num.kind === "char") && op === "*") return ADDR;
+    if (l.kind === "addr" && (num.kind === "int" || num.kind === "char" || num.kind === "uint") && op === "*") return ADDR;
     return UNK; // address and number mixed: a carried void
   }
   if (l.kind === "A" || r.kind === "A") return A;
-  const num = (t: Type): boolean => t.kind === "int" || t.kind === "float" || t.kind === "char";
+  const num = (t: Type): boolean => t.kind === "int" || t.kind === "float" || t.kind === "char" || t.kind === "uint";
   if (!num(l) || !num(r)) return UNK;
   if (l.kind === "float" || r.kind === "float") return FLOAT;
   const chars = (l.kind === "char" ? 1 : 0) + (r.kind === "char" ? 1 : 0);
   if (chars === 1 && (op === "+" || op === "-")) return CHAR;
+  // A UInt on either side moves the operation into the
+  // ring: the answer is a UInt (the char shift above
+  // keeps its birth rule first, as in the value stage).
+  if (l.kind === "uint" || r.kind === "uint") return UINT;
   return INT;
 }
 
@@ -987,12 +1007,14 @@ function bitType(op: string, l: Type, r: Type): Type {
     if (l.kind === "addr" && r.kind === "addr") {
       return op === "&&" || op === "||" || op === ";;" ? ADDR : UNK;
     }
-    if (l.kind === "addr" && (r.kind === "int" || r.kind === "char") && op === "<<") return ADDR;
+    if (l.kind === "addr" && (r.kind === "int" || r.kind === "char" || r.kind === "uint") && op === "<<") return ADDR;
     return UNK;
   }
   if (l.kind === "A" || r.kind === "A") return A;
-  const word = (t: Type): boolean => t.kind === "int" || t.kind === "char";
+  const word = (t: Type): boolean => t.kind === "int" || t.kind === "char" || t.kind === "uint";
   if (!word(l) || !word(r)) return UNK;
+  // Bit operations with a UInt stay in the word.
+  if (l.kind === "uint" || r.kind === "uint") return UINT;
   return INT;
 }
 
@@ -1317,6 +1339,8 @@ function birthOf(v: Value): Type | undefined {
   switch (v.type) {
     case "int":
       return INT;
+    case "uint":
+      return UINT;
     case "float":
       return FLOAT;
     case "char":
@@ -1666,6 +1690,7 @@ function atomType(tok: string): Type {
     case "A": return A;
     case "L": return L;
     case "Int": return INT;
+    case "UInt": return UINT;
     case "Float": return FLOAT;
     case "Char": return CHAR;
     case "Str": return STR;
@@ -1818,7 +1843,10 @@ export function parseTypeFile(text: string): { lines: TypeLine[]; inputs: TypeLi
  *  or a character, or an open sequence of them (a string
  *  is a sequence of characters). Any other stated type
  *  — an arrow, an abstract A, a structure — is not a
- *  shape this header hands to a compiler. */
+ *  shape this header hands to a compiler. A UInt is not
+ *  a handed-in shape either, for now: the header's
+ *  input kinds carry no word birth, so a UInt-typed
+ *  input name is stated in the file but not handed in. */
 function inputShapeOf(type: Type): HeaderSig["input"] {
   switch (type.kind) {
     case "int":

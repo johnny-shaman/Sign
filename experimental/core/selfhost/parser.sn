@@ -8,6 +8,7 @@ tools@~
 `木: [1 数] / [2 名前id] / [3 演算子符号, 左, 右] 算術 / [4 名前id, 引数の cons 列] 呼び出し`
 `    [5 対象, 位置] get / [6 対象, 始点] 開いたスライス / [7 比較符号, 左, 右] 比較 (61 = / 6161 == / 3361 != / 336161 !== / 60 < / 62 > / 6061 <= / 6261 >=)。等値族 (= == != !==) の連鎖は右へ畳み、大小族は1つだけ読む (残りは今までどおり落ちる)。ただし同方向の順序連鎖が3演算子 (4項) に達したら本体は誤り木 [0, 0] (決定A。TS 版は読み段で compare-chain として断る)`
 `    [19 演算子符号, 左, 右] 範囲 (126 ~ / 12643 ~+ / 12645 ~- / 12642 ~* / 12647 ~/ / 12694 ~^): 括りの中でのみ畳まれる (裸の ~ は項にならない)`
+`    [20 下位32, 上位32] UInt リテラル (0r / 0b) / [21 符号位置] Char リテラル (0u)。-0u は数の葉 [1 -符号位置] になり、-0r / -0b は環の中で打ち消した [20 …] になる (TS 版の読みと同じ)`
 `    [8 左, 右] & / [9 左, 右] | / [15 中身] 括り (中身は木か [16 項目の cons] 構築か [17 要素の cons] 積)`
 `    本体ブロック: [10 行の cons]、行は [11 条件, 値] 分岐 / [12 値] 裸の行`
 `座のパターン: [2 名前id] 名前 / [13 名前id] ~名前 / [14 要素の cons] 括り`
@@ -36,6 +37,14 @@ sigArityGo : [~cell] id ?
 
 #p0 : [~t] ?
 	(headC t) ' 1
+
+`先頭トークンの第3スロット (UInt リテラルの上位32ビット)`
+#p0x : [~t] ?
+	(headC t) ' 2
+
+`次のトークンの第3スロット`
+#p1x : [~t] ?
+	(headC (tailC t)) ' 2
 
 #k1 : [~t] ?
 	(headC (tailC t)) ' 0
@@ -270,7 +279,7 @@ parseRow : [~sig] [~params] [~t] ?
 	parseRowGo sig params 0 (parseExpr sig params t)
 
 parseRowGo : [~sig] [~params] [~items] [[~etree] [~erest] ~tl] ?
-	((k0 erest) = 1) | ((k0 erest) = 2) | ((isOp erest 40) = 1) | ((isOp erest 91) = 1) : parseRowGo sig params (snoc items etree) (parseExpr sig params erest)
+	((k0 erest) = 1) | ((k0 erest) = 2) | ((k0 erest) = 7) | ((k0 erest) = 8) | ((isOp erest 40) = 1) | ((isOp erest 91) = 1) : parseRowGo sig params (snoc items etree) (parseExpr sig params erest)
 	[rowTree (snoc items etree), erest, 0]
 
 rowTree : [~items] ?
@@ -373,6 +382,8 @@ parseFactor : [~sig] [~params] [~t] ?
 `失敗の木は [0, 0] (タグ 0 の2要素) とする: 素の [0] は空の列 ((push [0] 0) ' 1~) と同じ形で、コンパイル段では本体に素の [0] の節がある定義の後ろの定義が全部落ちる (値の段では同じコードで正しく読めるので、段の表現の混同)。parseGetKey / parseBoundKey / parseBoundKeyHi の失敗木も同じ形に揃える`
 parsePrimary : [~sig] [~params] [~t] ?
 	(k0 t) = 1 : [[1, (p0 t)], (tailC t), 0]
+	(k0 t) = 7 : [[21, (p0 t)], (tailC t), 0]
+	(k0 t) = 8 : [[20, (p0 t), (p0x t)], (tailC t), 0]
 	(k0 t) = 2 :
 		k1 t : parseName sig params (p0 t) (tailC t)
 		[[2, (p0 t)], (tailC t), 0]
@@ -380,8 +391,19 @@ parsePrimary : [~sig] [~params] [~t] ?
 	(isOp t 91) = 1 : parseBracket sig params (tailC t)
 	(isOp t 45) = 1 :
 		((k1 t) = 1) : [[1, (0 - (p1 t))], (drop2 t), 0]
+		((k1 t) = 7) : [[1, (0 - (p1 t))], (drop2 t), 0]
+		((k1 t) = 8) : [[20, (negLo (p1 t) (p1x t)), (negHi (p1 t) (p1x t))], (drop2 t), 0]
 		[[0, 0], (tailC t), 0]
 	[[0, 0], (tailC t), 0]
+
+`UInt の環の中の打ち消し: 下位が 0 なら上位だけが回り、下位があれば下位は 2^32 から、上位は 2^32 - 1 から引く`
+negLo : lo hi ?
+	lo = 0 : 0
+	4294967296 - lo
+
+negHi : lo hi ?
+	lo = 0 : (4294967296 - hi) % 4294967296
+	4294967295 - hi
 
 `主部の後ろに続く get の連鎖を読む`
 parseGetChain : [~sig] [~params] [[~ptree] [~prest] ~tl] ?

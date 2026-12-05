@@ -472,3 +472,31 @@ test("reader: a package reference is stopped — for now a package is used by th
   assert.deepEqual(get.imports, []);
   assert.equal(get.definitions.get("r")?.tree.type, "infix");
 });
+
+test("the 0u / 0r / 0b literals read as literals with their births in the text", () => {
+  // 0u… is a Char written by code point, 0r… (hex) and
+  // 0b… (binary) are UInts. The reader keeps them as
+  // literal nodes whose text carries the birth, exactly
+  // as 0x… carries the address birth; the stages below
+  // read the birth off the text.
+  const treeOf = (source: string) => printTree(readProgram(source).definitions.get("x")?.tree as never);
+  assert.equal(treeOf("x : 0u3042"), "0u3042");
+  assert.equal(treeOf("x : 0r10"), "0r10");
+  assert.equal(treeOf("x : 0b10"), "0b10");
+  assert.equal(treeOf("x : -0u61"), "-0u61");
+  assert.equal(treeOf("x : -0r1"), "-0r1");
+});
+
+test("malformed 0u / 0r / 0b literals are refused by the reader, by name", () => {
+  // A malformed form is a SignSyntaxError at read time —
+  // never an internal error, and never a silent misread.
+  // (The grammar's shape requires at least one digit of
+  // the right alphabet after the prefix.)
+  for (const bad of ["0u", "0r", "0b", "0uZZ", "0uG1", "0rXYZ", "0b2", "0b102", "-0u", "-0b2"]) {
+    assert.throws(
+      () => readProgram(`x : ${bad}`),
+      (error: unknown) => error instanceof SignSyntaxError && /malformed literal/u.test(error.message),
+      bad,
+    );
+  }
+});

@@ -403,6 +403,7 @@ interface ClosureDen {
 
 type CheckOk =
   | { readonly kind: "int" }
+  | { readonly kind: "uint" }
   | { readonly kind: "addr"; readonly width: number }
   | { readonly kind: "closure"; readonly den?: ClosureDen }
   | { readonly kind: "seq"; readonly elem?: CheckOk }
@@ -429,6 +430,18 @@ function addrOfLiteral(text: string): { at: bigint; width: number } | undefined 
   return undefined;
 }
 
+/** The unsigned word of a `0r` / `0b` literal (the
+ *  signed spelling negates in the ring), or undefined
+ *  when the text is not one. The reader has already
+ *  refused malformed spellings, so the digits parse. */
+function uintOfLiteral(text: string): bigint | undefined {
+  const m = /^(-?)0(?:r([0-9A-Fa-f]+)|b([01]+))$/.exec(text);
+  if (m === null) return undefined;
+  const raw = m[2] !== undefined ? BigInt(`0x${m[2] as string}`) : BigInt(`0b${m[3] as string}`);
+  const value = raw & (2n ** 64n - 1n);
+  return (m[1] as string) === "-" ? (value === 0n ? 0n : 2n ** 64n - value) : value;
+}
+
 type ParamKind = "int" | "closure" | "seq";
 
 interface FnInfo {
@@ -449,6 +462,7 @@ function fillsByDefaults(info: FnInfo, total: number): boolean {
 
 type DefInfo =
   | { readonly kind: "int"; readonly neverVoid: boolean }
+  | { readonly kind: "uint"; readonly neverVoid: boolean }
   | { readonly kind: "addr"; readonly neverVoid: boolean; readonly width: number }
   | { readonly kind: "seq"; readonly neverVoid: boolean; readonly elem?: CheckOk }
   | {
@@ -681,7 +695,7 @@ function checkApplyDen(den: ClosureDen, args: readonly Tree[], env: CheckEnv): C
     if (want === "closure" && c.kind !== "closure") {
       return { reason: "a number where a function input goes" };
     }
-    if (want === "seq" && c.kind !== "seq" && c.kind !== "int") {
+    if (want === "seq" && c.kind !== "seq" && c.kind !== "int" && c.kind !== "uint") {
       return {
         reason:
           target.pattern !== undefined && c.kind === "struct"
@@ -689,7 +703,9 @@ function checkApplyDen(den: ClosureDen, args: readonly Tree[], env: CheckEnv): C
             : "a function where a sequence goes",
       };
     }
-    if (want === "int" && c.kind !== "int") {
+    // A UInt at a number seat is a word at a word seat,
+    // as on the WASM stage: the body's operations decide.
+    if (want === "int" && c.kind !== "int" && c.kind !== "uint") {
       return {
         reason:
           c.kind === "seq"
@@ -818,6 +834,7 @@ function checkGet(tree: Extract<Tree, { type: "infix" }>, env: CheckEnv): Check 
   }
   if (key.kind === "name") return { kind: "int" };
   if (c.kind === "int") return { kind: "int" };
+  if (c.kind === "uint") return { kind: "uint" }; // a UInt scalar reads as a sequence of length 1
   if (key.kind === "pos") return c.elem ?? { kind: "int" };
   return { kind: "seq", ...(c.elem !== undefined ? { elem: c.elem } : {}) };
 }
@@ -858,11 +875,11 @@ function checkOutput(tree: Extract<Tree, { type: "infix" }>, env: CheckEnv): Che
   if (l.kind !== "addr") return { reason: "writing to a value that is not a place" };
   const r = checkExpr(tree.right, env);
   if ("reason" in r) return r;
-  if (r.kind === "int" || r.kind === "addr") return { kind: "addr", width: l.width };
+  if (r.kind === "int" || r.kind === "uint" || r.kind === "addr") return { kind: "addr", width: l.width };
   if (
     r.kind === "seq" &&
     r.elem !== undefined &&
-    (r.elem.kind === "int" || r.elem.kind === "addr")
+    (r.elem.kind === "int" || r.elem.kind === "uint" || r.elem.kind === "addr")
   ) {
     return { kind: "addr", width: l.width };
   }
@@ -878,6 +895,15 @@ function checkExpr(tree: Tree, env: CheckEnv): Check {
           ? { reason: "an Int literal outside the i64 range" }
           : { kind: "int" };
       }
+      // A `0u` literal is a Char written by code point:
+      // char literals are outside this slice, exactly as
+      // the \a spelling is — refused, never miscompiled.
+      if (/^-?0u[0-9A-Fa-f]+$/.test(tree.text)) {
+        return { reason: "a char literal is outside the slice" };
+      }
+      // A `0r` / `0b` literal is a UInt: a bit-word on
+      // the integer unit.
+      if (uintOfLiteral(tree.text) !== undefined) return { kind: "uint" };
       const addr = addrOfLiteral(tree.text);
       if (addr !== undefined) return { kind: "addr", width: addr.width };
       if (tree.text.startsWith("-") && addrOfLiteral(tree.text.slice(1)) !== undefined) {
@@ -893,6 +919,7 @@ function checkExpr(tree: Tree, env: CheckEnv): Check {
       const info = env.infos.get(tree.text);
       if (info === undefined) return { reason: "a name outside the compiled slice" };
       if (info.kind === "int") return { kind: "int" };
+      if (info.kind === "uint") return { kind: "uint" };
       if (info.kind === "addr") return { kind: "addr", width: info.width };
       if (info.kind === "seq") {
         return { kind: "seq", ...(info.elem !== undefined ? { elem: info.elem } : {}) };
@@ -942,12 +969,12 @@ function checkExpr(tree: Tree, env: CheckEnv): Check {
         const c = checkExpr(tree.core, env);
         if ("reason" in c) return c;
         if (c.kind === "addr") return { kind: "int" };
-        return c.kind === "int" ? c : { reason: "negating a function (a later piece)" };
+        return c.kind === "int" || c.kind === "uint" ? c : { reason: "negating a function (a later piece)" };
       }
       if (tree.marks.length === 1 && head === "!!") {
         const c = checkExpr(tree.core, env);
         if ("reason" in c) return c;
-        return c.kind === "int" || c.kind === "addr"
+        return c.kind === "int" || c.kind === "addr" || c.kind === "uint"
           ? c
           : { reason: "bit-not of a value that is not a word (a later piece)" };
       }
@@ -991,8 +1018,29 @@ function checkExpr(tree: Tree, env: CheckEnv): Check {
       for (const c of [lc, rc]) {
         if (c.kind === "seq") return { reason: "a sequence as an operand (a later piece)" };
         if (c.kind === "struct") return { reason: "a structure as an operand (a later piece)" };
-        if (c.kind !== "int") return { reason: "a function as an operand (a later piece)" };
+        if (c.kind !== "int" && c.kind !== "uint") return { reason: "a function as an operand (a later piece)" };
       }
+      if (
+        COMPARE.has(tree.op) &&
+        tree.left.type === "infix" &&
+        ORDERING.has(tree.left.op)
+      ) {
+        // A three-term chain over a UInt: the value
+        // stage's chain case is Int-only, so the chain
+        // stays outside the slice.
+        const ac = checkExpr(tree.left.left, env);
+        const bc = checkExpr(tree.left.right, env);
+        if (
+          (!("reason" in ac) && ac.kind === "uint") ||
+          (!("reason" in bc) && bc.kind === "uint") ||
+          rc.kind === "uint"
+        ) {
+          return { reason: "a comparison chain over a UInt (a later piece)" };
+        }
+      }
+      // A UInt on either side keeps the word birth
+      // through the operation, as on the WASM stage.
+      if (lc.kind === "uint" || rc.kind === "uint") return { kind: "uint" };
       return { kind: "int" };
     }
     case "apply": {
@@ -1003,9 +1051,11 @@ function checkExpr(tree: Tree, env: CheckEnv): Check {
         if ("reason" in c) return c;
         if (c.kind === "closure") return { reason: "a fold over a function (a later piece)" };
         if (c.kind === "addr") return c;
+        if (c.kind === "uint") return c; // over a UInt, a fold answers the UInt itself
         if (c.kind === "seq" && c.elem?.kind === "addr") {
           return { reason: "a fold over addresses (a later piece)" };
         }
+        if (c.kind === "seq" && c.elem?.kind === "uint") return { kind: "uint" };
         return { kind: "int" };
       }
       if (head.type === "name") {
@@ -1014,7 +1064,7 @@ function checkExpr(tree: Tree, env: CheckEnv): Check {
         }
         const info = env.infos.get(head.text);
         if (info === undefined) return { reason: "a name outside the compiled slice" };
-        if (info.kind === "int" || info.kind === "seq" || info.kind === "struct" || info.kind === "addr") return { reason: "applying a value" };
+        if (info.kind === "int" || info.kind === "uint" || info.kind === "seq" || info.kind === "struct" || info.kind === "addr") return { reason: "applying a value" };
         const den = info.kind === "fn" ? { target: head.text, caps: [] } : info.den;
         if (den === undefined) {
           return { reason: "applying a closure whose target is not static (a later piece)" };
@@ -1418,6 +1468,7 @@ function defInfo(
   const c = checkExpr(tree, env);
   if ("reason" in c) return c;
   if (c.kind === "int") return { info: { kind: "int", neverVoid: !mayBeVoid(tree, env) } };
+  if (c.kind === "uint") return { info: { kind: "uint", neverVoid: !mayBeVoid(tree, env) } };
   if (c.kind === "addr") {
     return { info: { kind: "addr", neverVoid: !mayBeVoid(tree, env), width: c.width } };
   }
@@ -1644,6 +1695,15 @@ function emit(e: REmit, tree: Tree): void {
         a.li(A1, 1n);
         return;
       }
+      const uintLit = uintOfLiteral(tree.text);
+      if (uintLit !== undefined) {
+        // A UInt literal: the word itself, as the signed
+        // word of the same bits.
+        const bits = uintLit >= 2n ** 63n ? uintLit - 2n ** 64n : uintLit;
+        a.li(A0, bits);
+        a.li(A1, 1n);
+        return;
+      }
       const addr = addrOfLiteral(tree.text);
       if (addr !== undefined) {
         a.liu(A0, addr.at);
@@ -1861,8 +1921,21 @@ function emitArith(e: REmit, tree: Extract<Tree, { type: "infix" }>): void {
     a.j(end);
     a.here(nonzero);
   }
-  const opFn = { "+": add, "-": sub, "*": mul, "/": div, "%": rem }[tree.op] as
-    (rd: number, x: number, y: number) => number;
+  // A UInt on either side: division and remainder are
+  // the unsigned ones (add/sub/mul wrap in the word on
+  // their own — the ring needs no extra machinery).
+  const env = checkEnvOf(e);
+  const lc = checkExpr(tree.left, env);
+  const rc = checkExpr(tree.right, env);
+  const uintOp =
+    (!("reason" in lc) && lc.kind === "uint") || (!("reason" in rc) && rc.kind === "uint");
+  const opFn = {
+    "+": add,
+    "-": sub,
+    "*": mul,
+    "/": uintOp ? divu : div,
+    "%": uintOp ? remu : rem,
+  }[tree.op] as (rd: number, x: number, y: number) => number;
   a.emit(opFn(A0, A0, T0));
   a.li(A1, 1n);
   a.j(end);
@@ -1876,6 +1949,12 @@ function emitArith(e: REmit, tree: Extract<Tree, { type: "infix" }>): void {
 function emitCompareSingle(e: REmit, tree: Extract<Tree, { type: "infix" }>): void {
   const a = e.a;
   emitOperands(e, tree);
+  // A UInt on either side compares unsigned.
+  const env = checkEnvOf(e);
+  const lc = checkExpr(tree.left, env);
+  const rc = checkExpr(tree.right, env);
+  const unsigned =
+    (!("reason" in lc) && lc.kind === "uint") || (!("reason" in rc) && rc.kind === "uint");
   if (tree.op === "!=" || tree.op === "!==") {
     // The surviving-side law (2026-12-04): exactly one
     // side present — that side stands; both present —
@@ -1885,7 +1964,7 @@ function emitCompareSingle(e: REmit, tree: Extract<Tree, { type: "infix" }>): vo
     const leftVoid = a.uniq("cmpLV");
     a.beqz(A1, leftVoid);
     a.beqz(T1, end); // the right is !_ — the left stands as it is
-    emitCmpReg(a, tree.op, A1, A0, T0, false);
+    emitCmpReg(a, tree.op, A1, A0, T0, unsigned);
     a.j(end);
     a.here(leftVoid);
     a.emit(mv(A0, T0)); // the right stands (its flag too:
@@ -1897,7 +1976,7 @@ function emitCompareSingle(e: REmit, tree: Extract<Tree, { type: "infix" }>): vo
   const isVoid = a.uniq("cmpV");
   a.beqz(A1, isVoid);
   a.beqz(T1, isVoid);
-  emitCmpReg(a, tree.op, A1, A0, T0, false); // the witness is the left value
+  emitCmpReg(a, tree.op, A1, A0, T0, unsigned); // the witness is the left value
   a.j(end);
   a.here(isVoid);
   a.li(A1, 0n);
@@ -2179,7 +2258,7 @@ function emitGet(e: REmit, tree: Extract<Tree, { type: "infix" }>): void {
   if ("reason" in lc) throw new Error("emit: get outside the slice");
   const end = a.uniq("get");
 
-  if (lc.kind === "int") {
+  if (lc.kind === "int" || lc.kind === "uint") {
     emit(e, tree.left);
     if (key.kind === "name") {
       a.li(A1, 0n);
@@ -2482,6 +2561,9 @@ function emitFold(
   a.emit(ld(T5, SP, 0)); // the record
   a.emit(ld(T0, T5, 0)); // its length
   const op = fold.op;
+  // A UInt element folds unsigned in its min/max, the
+  // way its comparisons do.
+  const foldUnsigned = kc.elem?.kind === "uint";
   // t2: the accumulator; t3: the all-equal flag (for
   // the equality folds); t1: the index.
   if (op === "+") {
@@ -2506,13 +2588,13 @@ function emitFold(
   else if (op === "*") a.emit(mul(T2, T2, T6));
   else if (op === "<" || op === "<=") {
     const skip = a.uniq("foldSkip");
-    a.emit(slt(T4, T6, T2));
+    a.emit(foldUnsigned ? sltu(T4, T6, T2) : slt(T4, T6, T2));
     a.beqz(T4, skip);
     a.emit(mv(T2, T6));
     a.here(skip);
   } else if (op === ">" || op === ">=") {
     const skip = a.uniq("foldSkip");
-    a.emit(slt(T4, T2, T6));
+    a.emit(foldUnsigned ? sltu(T4, T2, T6) : slt(T4, T2, T6));
     a.beqz(T4, skip);
     a.emit(mv(T2, T6));
     a.here(skip);
@@ -3179,6 +3261,7 @@ function emitStoreSeq(a: Asm): void {
 function fullyShaped(ok: CheckOk, env: CheckEnv, seen: Set<ClosureDen> = new Set()): boolean {
   switch (ok.kind) {
     case "int":
+    case "uint":
     case "addr":
       return true;
     case "closure": {
@@ -3255,7 +3338,7 @@ function emitBoundaryPrologue(a: Asm, s: BoundarySlots): void {
 function emitCopyValueR(e: REmit, shape: CheckOk, ctx: { base: number; segLo: number }): void {
   const a = e.a;
   const env = checkEnvOf(e);
-  if (shape.kind === "int" || shape.kind === "addr") return;
+  if (shape.kind === "int" || shape.kind === "uint" || shape.kind === "addr") return;
   if (shape.kind === "closure") {
     const den = shape.den as ClosureDen;
     const n = den.caps.length;
@@ -3293,7 +3376,7 @@ function emitCopyValueR(e: REmit, shape: CheckOk, ctx: { base: number; segLo: nu
   }
   if (shape.kind === "seq") {
     const elem = shape.elem as CheckOk;
-    if (elem.kind === "int" || elem.kind === "addr") return; // nothing inside can dangle
+    if (elem.kind === "int" || elem.kind === "uint" || elem.kind === "addr") return; // nothing inside can dangle
     // A workspace on the stack: i at 0, the length
     // at 8, the copy at 16, the source at 24.
     a.emit(addi(SP, SP, -32));
@@ -3336,7 +3419,7 @@ function emitCopyValueR(e: REmit, shape: CheckOk, ctx: { base: number; segLo: nu
   // (value, flag) — the value copied by its shape,
   // the flag carried as it stands. A structure of
   // plain words has nothing inside that can dangle.
-  if (shape.fields.every((f) => f.kind.kind === "int" || f.kind.kind === "addr")) return;
+  if (shape.fields.every((f) => f.kind.kind === "int" || f.kind.kind === "uint" || f.kind.kind === "addr")) return;
   const n = shape.fields.length;
   a.emit(addi(SP, SP, -16));
   a.emit(sd(T5, SP, 0)); // the source record
@@ -3485,7 +3568,9 @@ function resultShapeOf(info: DefInfo): CheckOk {
           ? { kind: "struct", fields: info.fields }
           : info.kind === "addr"
             ? { kind: "addr", width: info.width }
-            : { kind: "int" };
+            : info.kind === "uint"
+              ? { kind: "uint" }
+              : { kind: "int" };
 }
 
 /** One extra loadable segment: file-backed bytes at

@@ -1592,3 +1592,88 @@ test("packages: a package reference is stopped at the reader — the pull and th
   assert.equal(val(exports["ok"]?.() as [bigint, number]), 7n);
   assert.equal(exports["lib"], undefined);
 });
+
+test("compiler literals: 0u is a char constant, 0r / 0b are UInt word constants", () => {
+  const src = [
+    "a : 0u3042", // the code point itself, as a word
+    "b : 0r10",
+    "c : 0b10",
+    "d : -0r1", // the ring negation: the all-ones word
+    "e : -0u61", // a negated char literal is the Int -97
+    "u : 0rFFFFFFFFFFFFFFFF",
+    "w : u + 0r1", // a memoized UInt def, wrapping through its cell
+  ].join("\n");
+  const { exports, skipped } = runWasm(src);
+  assert.deepEqual(skipped, []);
+  assert.equal(val(exports["a"]!()), 12354n);
+  assert.equal(val(exports["b"]!()), 16n);
+  assert.equal(val(exports["c"]!()), 2n);
+  assert.equal(val(exports["d"]!()), -1n);
+  assert.equal(val(exports["e"]!()), -97n);
+  assert.equal(val(exports["w"]!()), 0n);
+});
+
+test("compiler UInt: arithmetic wraps, division and comparison are unsigned", () => {
+  const src = [
+    "w : 0rFFFFFFFFFFFFFFFF + 0r1",
+    "s : 0r0 - 0r1",
+    "d : 0rFFFFFFFFFFFFFFFF / 0r2", // unsigned: 2^63 - 1 (signed would be 0)
+    "m : 0rFFFFFFFFFFFFFFFF % 0r10",
+    "g : 0rFFFFFFFFFFFFFFFF > 0r1", // unsigned holds; the witness is the left word
+    "l : 0r1 > 0rFFFFFFFFFFFFFFFF", // unsigned fails -> !_
+    "q : 0r10 = 16", // = reads a UInt and an Int numerically
+    "f : u ? u + 0r1",
+    "r : f 0rFFFFFFFFFFFFFFFF", // a UInt at an Int seat is the word itself
+    "sf : [+] [0r10 0r20]", // a fold over UInts stays on the integer unit
+    "sm : [<] [0rFFFFFFFFFFFFFFFF 0r1]", // the unsigned minimum
+  ].join("\n");
+  const { exports, skipped } = runWasm(src);
+  assert.deepEqual(skipped, []);
+  assert.equal(val(exports["w"]!()), 0n);
+  assert.equal(val(exports["s"]!()), -1n);
+  assert.equal(val(exports["d"]!()), 9223372036854775807n);
+  assert.equal(val(exports["m"]!()), 15n);
+  assert.equal(val(exports["g"]!()), -1n);
+  assert.equal(val(exports["l"]!()), undefined);
+  assert.equal(val(exports["q"]!()), 16n);
+  assert.equal(val(exports["r"]!()), 0n);
+  assert.equal(val(exports["sf"]!()), 48n);
+  assert.equal(val(exports["sm"]!()), 1n);
+});
+
+test("compiler chars: 0u constants take part in char arithmetic and ==", () => {
+  const src = [
+    "p : 0u3042 + 1", // the next code point
+    "d : 0u3042 - 0u3041", // the Int distance
+    "e : 0u61 == \\a", // the same char, either spelling
+    "o : 0u10FFFF + 1", // past the last code point -> !_
+    "y : (3 < 2)",
+    "n : y != 0r5", // the surviving-side law hands the UInt through
+  ].join("\n");
+  const { exports, skipped } = runWasm(src);
+  assert.deepEqual(skipped, []);
+  assert.equal(val(exports["p"]!()), 12355n);
+  assert.equal(val(exports["d"]!()), 1n);
+  assert.equal(val(exports["e"]!()), 97n);
+  assert.equal(val(exports["o"]!()), undefined);
+  assert.equal(val(exports["n"]!()), 5n);
+});
+
+test("compiler pins: UInt chains, plain-number shifts, and unstandable 0u codes stay outside the slice", () => {
+  // A comparison chain over a UInt is a later piece
+  // (the chain machinery is signed today), a shift over
+  // plain numbers is outside both compiled stages (only
+  // the address domain shifts), and a 0u code point no
+  // char can stand for is refused like the value stage
+  // refuses it. Each is skipped with its reason, never
+  // miscompiled.
+  const chain = compileProgram("x : 1 < 0r2 < 3");
+  assert.deepEqual(chain.compiled, []);
+  assert.match(chain.skipped[0]?.reason ?? "", /comparison chain over a UInt/u);
+  const shift = compileProgram("x : 0r1 << 3");
+  assert.deepEqual(shift.compiled, []);
+  assert.match(shift.skipped[0]?.reason ?? "", /outside the slice/u);
+  const bad = compileProgram("x : 0u110000");
+  assert.deepEqual(bad.compiled, []);
+  assert.match(bad.skipped[0]?.reason ?? "", /no char can stand for/u);
+});

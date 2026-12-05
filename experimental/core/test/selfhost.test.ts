@@ -878,3 +878,82 @@ test(
     assert.deepEqual(c3, c2, "with the .st handed in, stage-3 output differs from stage-2 (no fixpoint)");
   }
 );
+
+test("self-hosting: the mini lexer reads 0u / 0r / 0b literals (its first char literal)", () => {
+  // 0u… is the mini stage's first char literal: the
+  // lexer emits a char token and the codegen lays the
+  // code point down as a word, like a number. A 0r / 0b
+  // literal travels as two 32-bit halves (lo, hi) and
+  // the codegen reassembles the full 64-bit word, so an
+  // all-ones UInt is the word -1. Small-value arithmetic
+  // agrees with every other stage.
+  const pair = (program: string) => {
+    const inst = new WebAssembly.Instance(
+      new WebAssembly.Module(runSignCompiler(program)),
+      {},
+    );
+    const memory = (inst.exports as { memory?: WebAssemblyMemory }).memory;
+    assert.ok(memory !== undefined, "emitted module has no memory export");
+    memory.grow(64n);
+    return inst.exports as unknown as Record<string, PairExported>;
+  };
+  const p = pair(
+    [
+      "a : 0u3042",
+      "b : 0r10",
+      "c : 0b101",
+      "d : 0rFFFFFFFFFFFFFFFF",
+      "e : 0rFFFFFFFFFFFFFFFF + 0r1",
+      "f : -0r1",
+      "g : -0u61",
+      "v : [0r1 0r2]",
+      "r : v ' 1",
+      "fn : x ? x + 0r1",
+      "call : fn 0r10",
+      "big : 0r10000000000000000", // wider than the word: wraps at lex time
+    ].join("\n"),
+  );
+  assert.deepEqual(p["a"]!(), [12354n, 1]);
+  assert.deepEqual(p["b"]!(), [16n, 1]);
+  assert.deepEqual(p["c"]!(), [5n, 1]);
+  assert.deepEqual(p["d"]!(), [-1n, 1]);
+  assert.deepEqual(p["e"]!(), [0n, 1]);
+  assert.deepEqual(p["f"]!(), [-1n, 1]);
+  assert.deepEqual(p["g"]!(), [-97n, 1]);
+  assert.deepEqual(p["r"]!(), [2n, 1]);
+  assert.deepEqual(p["call"]!(), [17n, 1]);
+  assert.deepEqual(p["big"]!(), [0n, 1]);
+});
+
+test("self-hosting pins: mini arithmetic over the new literals follows the stage's number treatment", () => {
+  // The mini codegen has no kind tracking: every number
+  // rides the stage's one arithmetic path (the FPU
+  // path), so a UInt sum that must wrap in the ring
+  // instead rounds like a float, and the mini
+  // comparisons stay the signed i64 compares the stage
+  // already emits. The TS stages answer the ring value;
+  // the mini stage's answer is pinned as it stands.
+  const pair = (program: string) => {
+    const inst = new WebAssembly.Instance(
+      new WebAssembly.Module(runSignCompiler(program)),
+      {},
+    );
+    const memory = (inst.exports as { memory?: WebAssemblyMemory }).memory;
+    assert.ok(memory !== undefined, "emitted module has no memory export");
+    memory.grow(64n);
+    return inst.exports as unknown as Record<string, PairExported>;
+  };
+  // -2^63 + 1 rounds back to -2^63 on the FPU path; the
+  // ring answer (TS stages) is -9223372036854775807.
+  const w = pair("w : 0r8000000000000000 + 0r1");
+  assert.deepEqual(w["w"]!(), [-(2n ** 63n), 1]);
+  // A malformed form falls back to the number-0 + name
+  // reading — exactly how the mini lexer has always
+  // treated 0x10 (0 followed by the name x10); the TS
+  // reader refuses these forms by name instead. The def
+  // still stands, and the following defs are unaffected.
+  const z = pair("z : 0u\nr : 40 + 2");
+  assert.ok(z["z"] !== undefined, "the def itself is exported");
+  assert.equal(z["z"]!()[1], 1);
+  assert.deepEqual(z["r"]!(), [42n, 1]);
+});

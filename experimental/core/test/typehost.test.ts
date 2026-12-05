@@ -148,6 +148,31 @@ const corpus: ReadonlyArray<readonly [string, string]> = [
   ["neqChain", "b : 1 != 2 != 1"],
   ["neqVessel", "v : [1 2]\nw : v != [1 2]"],
   ["xneqVessel", "v : [1 2]\nw : v !== [1 2]"],
+  // The 0u / 0r / 0b literals: the mini lexer carries a
+  // char literal (token 7, tree 21) and a UInt literal
+  // (token 8, tree 20, two 32-bit halves) — the mini
+  // stage's first char literal. type.sn's type language
+  // gained Char and UInt beside Int, and a range carries
+  // its element kind, so a char range's single get
+  // derives Char; a range seat is not pinned Int when
+  // the other side speaks Char. All byte-for-byte the
+  // TS derivation, sizes included.
+  ["uintCharLit", "x : 0u3042"],
+  ["uintCharDiff", "x : 0u3042 - 0u3041"],
+  ["uintCharPlus", "x : 0u3042 + 1"],
+  ["uintCharNeg", "x : -0u61"],
+  ["uintR", "x : 0r10"],
+  ["uintB", "x : 0b10"],
+  ["uintArith", "x : 0r10 + 0r1"],
+  ["uintMix", "x : 0r10 + 1"],
+  ["uintNeg", "x : -0r1"],
+  ["uintVessel", "v : [0r1 0r2]"],
+  ["uintGetVessel", "v : [0r1 0r2]\nr : v ' 1"],
+  ["uintRange", "s : (0u61 ~ 0u65)"],
+  ["uintRangeGet", "s : (0u61 ~ 0u65)\nr : s ' 2"],
+  ["uintPinGuard", "f : x ? (x ~ 0u65)"],
+  ["uintPinInt", "f : x ? (x ~ 101)"],
+  ["uintFnBody", "f : u ? u + 0r1"],
 ];
 
 for (const [name, program] of corpus) {
@@ -287,3 +312,35 @@ test("type.sn pins the ill-formed bare range seat pin", () => {
  *  slice with the open vessel [Int ~Int] and an open
  *  slice by enumerating the terms — have no counterpart
  *  in type.sn's type language yet. */
+
+/** Pinned divergence — a slice get on a range, for the
+ *  char birth as for the Int birth. TS answers a bounded
+ *  slice get on a range with the open vessel of the
+ *  element kind ([Char ~Char] here); type.sn's type
+ *  language has no open vessel, so the slice get derives
+ *  ? there — the same standing gap the Int ranges have
+ *  (the single get, which needs no vessel, matches:
+ *  see the uintRangeGet corpus entry). */
+test("type.sn pins the range-slice divergence for a char range", () => {
+  const program = "s : (0u61 ~ 0u65)\nr : s ' [1 ~ 3]";
+  assert.equal(
+    deriveTypes(program).text,
+    [
+      "s : Range",
+      "r : [Char ~Char]",
+      "`定義の大きさ（本体の木のノード数）`",
+      "s : 4",
+      "r : 6",
+    ].join("\n"),
+  );
+  assert.equal(
+    runTypeSn(program),
+    [
+      "s : Range",
+      "r : ?",
+      "`定義の大きさ（本体の木のノード数）`",
+      "s : 4",
+      "r : 6",
+    ].join("\n"),
+  );
+});

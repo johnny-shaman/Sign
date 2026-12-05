@@ -1077,3 +1077,37 @@ test("riscv: packages — an unresolved import is recorded, not fatal", { skip: 
   assert.deepEqual(heldResult.skipped.map((s) => s.name), ["x"]);
   assert.deepEqual(runQemuImports(held, new Map()), ["7"]);
 });
+
+test("riscv: 0r / 0b literals are UInt words — wrap, unsigned division, unsigned comparison", { skip: qemuSkip }, () => {
+  const src = [
+    "a : 0r10",
+    "b : 0b101",
+    "c : 0rFFFFFFFFFFFFFFFF + 0r1", // wraps to 0
+    "d : 0rFFFFFFFFFFFFFFFF / 0r2", // divu: 2^63 - 1
+    "e : 0rFFFFFFFFFFFFFFFF > 0r1", // unsigned holds; the witness word prints signed
+    "f : 0r10 = 16", // = reads a UInt and an Int numerically; witness 16
+    "g : -0r1", // the ring negation: the all-ones word
+  ].join("\n");
+  const { compiled, skipped } = compileProgramRiscv(src);
+  assert.deepEqual(compiled, ["a", "b", "c", "d", "e", "f", "g"]);
+  assert.deepEqual(skipped, []);
+  assert.deepEqual(runQemu(src), ["16", "5", "0", "9223372036854775807", "-1", "16", "-1"]);
+});
+
+test("riscv pins: a 0u char literal is outside the slice, like \\a; bit ops over plain numbers stay outside", () => {
+  // The RISC-V slice has never carried char/string
+  // literals (\a is refused with this same reason), so
+  // 0u… is refused with it rather than miscompiled.
+  // Bit operations over plain numbers (Int or UInt) are
+  // likewise outside this stage — only the address
+  // domain has them.
+  const chr = compileProgramRiscv("x : 0u3042");
+  assert.deepEqual(chr.compiled, []);
+  assert.equal(chr.skipped[0]?.reason, "a char literal is outside the slice");
+  const bits = compileProgramRiscv("x : 0r5 && 0r3");
+  assert.deepEqual(bits.compiled, []);
+  assert.match(bits.skipped[0]?.reason ?? "", /outside the slice/u);
+  const pow = compileProgramRiscv("x : 0r2 ^ 0r10");
+  assert.deepEqual(pow.compiled, []);
+  assert.match(pow.skipped[0]?.reason ?? "", /outside the slice/u);
+});

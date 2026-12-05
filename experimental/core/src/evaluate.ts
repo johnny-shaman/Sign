@@ -92,6 +92,7 @@ function thenCombine(
 
 export type Value =
   | { readonly type: "int"; readonly value: bigint }
+  | { readonly type: "uint"; readonly value: bigint }
   | { readonly type: "float"; readonly value: number }
   | { readonly type: "char"; readonly code: number }
   | { readonly type: "str"; readonly text: string }
@@ -267,6 +268,15 @@ const VOID: Value = { type: "void" };
 const IDENTITY: Value = { type: "fn", fn: { kind: "identity" } };
 const INT_MIN = -(2n ** 63n);
 const INT_MAX = 2n ** 63n - 1n;
+/** A UInt is a bit-word: its value always stands in
+ *  [0, 2^64) and its arithmetic wraps at 2^64. It is its
+ *  own birth, not an Int — an Int's arithmetic answers
+ *  !_ past its range instead of wrapping, and == is
+ *  birth-sensitive, so neither the int variant (which
+ *  cannot carry the wrap) nor the place variant (an
+ *  address domain, with its own carried-!_ absorption)
+ *  can stand in for it. */
+const UINT_MASK = 2n ** 64n - 1n;
 
 /** A float prints so it stays visibly a float: 4.0, not 4. */
 function printFloat(v: number): string {
@@ -278,6 +288,11 @@ export function printValue(value: Value): string {
   switch (value.type) {
     case "int":
       return value.value.toString();
+    case "uint":
+      // A UInt prints in its 0r spelling, the way an
+      // address prints in its 0x spelling: the birth
+      // stays visible.
+      return `0r${value.value.toString(16).toUpperCase()}`;
     case "float":
       return printFloat(value.value);
     case "char":
@@ -354,7 +369,13 @@ const BIT_OPS = new Set(["&&", "||", ";;", "<<", ">>"]);
 /** A value as a JS number, for the float path: Ints and chars
  *  (by code point) join the number family (§0.4). */
 function numOf(v: Value): number | undefined {
-  return v.type === "float" ? v.value : v.type === "int" ? Number(v.value) : v.type === "char" ? v.code : undefined;
+  return v.type === "float"
+    ? v.value
+    : v.type === "int" || v.type === "uint"
+      ? Number(v.value)
+      : v.type === "char"
+        ? v.code
+        : undefined;
 }
 
 /** A request to evaluate one tree, handed to the driver:
@@ -397,6 +418,12 @@ class Evaluator {
       return VOID;
     }
     return { type: "int", value: n };
+  }
+
+  /** A UInt answer: the value taken in the ring Z/2^64 —
+   *  where an Int overflows to !_, a UInt wraps. */
+  private uint(n: bigint): Value {
+    return { type: "uint", value: n & UINT_MASK };
   }
 
   /** Turn a stack of evaluation generators with one loop:
@@ -525,6 +552,39 @@ class Evaluator {
           const code = ch.codePointAt(0);
           if (code === undefined) throw new SignNotYetError(line, "an empty char literal");
           return { type: "char", code };
+        }
+        const charMatch = /^(-?)0u([0-9A-Fa-f]+)$/u.exec(text);
+        if (charMatch !== null) {
+          // `0u` + hex digits: a Char written by code point
+          // (0u3042 is あ). A code point no char can stand
+          // for (past U+10FFFF, or in the surrogate gap) is
+          // refused, the way char arithmetic refuses to
+          // land there. The signed spelling is the Int
+          // past the code, the way -\a is -97.
+          const code = BigInt(`0x${charMatch[2] as string}`);
+          if (!isCharCode(code)) {
+            throw new SignNotYetError(line, `literal ${text} (a code point no char can stand for)`);
+          }
+          return (charMatch[1] as string) === "-"
+            ? { type: "int", value: -code }
+            : { type: "char", code: Number(code) };
+        }
+        const uintMatch = /^(-?)0(?:r([0-9A-Fa-f]+)|b([01]+))$/u.exec(text);
+        if (uintMatch !== null) {
+          // `0r` + hex digits, `0b` + binary digits: a
+          // UInt. The digits are read in the ring, so a
+          // literal wider than the word wraps, the way
+          // UInt arithmetic wraps. The signed spelling
+          // negates in the ring and stays a UInt.
+          const raw =
+            uintMatch[2] !== undefined
+              ? BigInt(`0x${uintMatch[2] as string}`)
+              : BigInt(`0b${uintMatch[3] as string}`);
+          const value = raw & UINT_MASK;
+          return {
+            type: "uint",
+            value: (uintMatch[1] as string) === "-" ? (value === 0n ? 0n : 2n ** 64n - value) : value,
+          };
         }
         const addrMatch = /^0x([0-9A-Fa-f]+)$/u.exec(text) ?? /^([0-9]+)x([0-9A-Fa-f]+)$/u.exec(text);
         if (addrMatch !== null) {
@@ -1177,6 +1237,7 @@ class Evaluator {
       }
       if (value.type === "char") return { type: "int", value: -BigInt(value.code) };
       if (value.type === "float") return { type: "float", value: -value.value };
+      if (value.type === "uint") return this.uint(-value.value); // negation in the ring stays a UInt
       if (value.type !== "int") throw new SignNotYetError(line, "negation of a sequence (no reading; V6)");
       return this.int(line, -value.value);
     }
@@ -1185,6 +1246,7 @@ class Evaluator {
       const value = (yield { tree: tree.core, env: env, line: line });
       if (value.type === "void") return VOID;
       if (value.type === "place") return { type: "place", at: (~value.at) & ADDR_MASK, width: value.width }; // an address's bits, unsigned (R62)
+      if (value.type === "uint") return this.uint(~value.value); // a UInt's bit-not stays in the word
       if (value.type === "int") return this.int(line, ~value.value);
       if (value.type === "char") return this.int(line, ~BigInt(value.code));
       throw new SignNotYetError(line, "bit-not of a non-number");
@@ -1388,17 +1450,21 @@ class Evaluator {
   private rangeInfix(op: string, l: Value, r: Value, line: number): Value {
     if (l.type === "void" || r.type === "void") return VOID;
     const codeOf = (v: Value): bigint | undefined =>
-      v.type === "int" ? v.value : v.type === "char" ? BigInt(v.code) : undefined;
+      v.type === "int" || v.type === "uint" ? v.value : v.type === "char" ? BigInt(v.code) : undefined;
     const rc = codeOf(r);
     if (rc !== undefined) {
+      // A UInt is read by its word, so it stands as a number
+      // here: a UInt start is an Int-born range over the
+      // word's value (the birth follows the start, and a
+      // UInt is not a Char).
       if (op === "~") {
         if (l.type === "range") return mkRange(l.start, l.op, l.param, rc, l.elem);
         if (l.type === "char") return mkRange(BigInt(l.code), "~", 1n, rc, "char");
-        if (l.type === "int") return mkRange(l.value, "~", 1n, rc, "int");
+        if (l.type === "int" || l.type === "uint") return mkRange(l.value, "~", 1n, rc, "int");
       } else {
         if (l.type === "range") return mkRange(l.start, op, rc, l.end, l.elem);
         if (l.type === "char") return mkRange(BigInt(l.code), op, rc, undefined, "char");
-        if (l.type === "int") return mkRange(l.value, op, rc, undefined, "int");
+        if (l.type === "int" || l.type === "uint") return mkRange(l.value, op, rc, undefined, "int");
       }
     }
     throw new SignNotYetError(line, "a range over values with no code (V12)");
@@ -1727,7 +1793,7 @@ class Evaluator {
         }
         if ((l.type === "place") !== (r.type === "place")) {
           const other = l.type === "place" ? r : l;
-          if (other.type === "int" || other.type === "char" || other.type === "float") {
+          if (other.type === "int" || other.type === "char" || other.type === "float" || other.type === "uint") {
             this.notice(line, "address-number-mix");
             return CARRIED; // the mix's !_ is carried, as for `=` (R62)
           }
@@ -1753,7 +1819,7 @@ class Evaluator {
       }
       if (l.type === "place" || r.type === "place") {
         const other = l.type === "place" ? r : l;
-        if (other.type === "int" || other.type === "char" || other.type === "float") {
+        if (other.type === "int" || other.type === "char" || other.type === "float" || other.type === "uint") {
           this.notice(line, "address-number-mix");
           return CARRIED; // the mix's !_ is carried (R62)
         }
@@ -1787,18 +1853,26 @@ class Evaluator {
         }
         return (op === "<" ? c < 0 : op === "<=" ? c <= 0 : op === ">" ? c > 0 : c >= 0) ? l : VOID;
       }
-      if (l.type !== "int" || r.type !== "int") {
-        throw new SignNotYetError(
-          line,
-          op === "="
-            ? "`=` over a sequence (V12; `==` compares deeply)"
-            : "an ordering comparison over a sequence has no reading (V6)",
-        );
+      if (
+        (l.type === "int" || l.type === "uint") &&
+        (r.type === "int" || r.type === "uint")
+      ) {
+        // Ints and UInts compare by mathematical value: the
+        // Int by its signed value, the UInt by its unsigned
+        // word — so 0r10 = 16 holds, and a negative Int
+        // stands below every UInt. The witness is the left,
+        // as it stands (a UInt witness stays a UInt).
+        if (op === "=") {
+          return l.value === r.value ? l : VOID;
+        }
+        return this.compare(op, l.value, r.value) ? l : VOID;
       }
-      if (op === "=") {
-        return l.value === r.value ? l : VOID;
-      }
-      return this.compare(op, l.value, r.value) ? l : VOID;
+      throw new SignNotYetError(
+        line,
+        op === "="
+          ? "`=` over a sequence (V12; `==` compares deeply)"
+          : "an ordering comparison over a sequence has no reading (V6)",
+      );
     }
 
     if (ARITHMETIC.has(op)) {
@@ -1846,6 +1920,12 @@ class Evaluator {
       return lf === rf;
     }
     if (l.type === "int" && r.type === "int") return l.value === r.value;
+    if (
+      (l.type === "int" || l.type === "uint") &&
+      (r.type === "int" || r.type === "uint")
+    ) {
+      return l.value === r.value;
+    }
     throw new SignNotYetError(line, "`=` over a sequence (V12; `==` compares deeply)");
   }
 
@@ -1853,6 +1933,7 @@ class Evaluator {
    *  element by element, functions only as the same closure. */
   private deepEqual(a: Value, b: Value): boolean {
     if (a.type === "int" && b.type === "int") return a.value === b.value;
+    if (a.type === "uint" && b.type === "uint") return a.value === b.value;
     if (a.type === "place" && b.type === "place") return a.at === b.at; // the width is not part of the value (R62)
     if (a.type === "pview" && b.type === "pview") {
       return a.base === b.base && a.width === b.width && a.from === b.from && a.step === b.step && a.count === b.count;
@@ -1911,6 +1992,7 @@ class Evaluator {
   private valueKey(value: Value, seen: Set<object>): string {
     switch (value.type) {
       case "int": return `#${value.value}`;
+      case "uint": return `0r${value.value.toString(16)}`;
       case "float": return `float:${printFloat(value.value)}`;
       case "char": return `\\${value.code}`;
       case "str": return `\`${value.text}\``;
@@ -2013,7 +2095,7 @@ class Evaluator {
       }
     }
     const num = (v: Value): bigint | undefined =>
-      v.type === "int" ? v.value : v.type === "char" ? BigInt(v.code) : undefined;
+      v.type === "int" || v.type === "uint" ? v.value : v.type === "char" ? BigInt(v.code) : undefined;
     const ln = lp === undefined ? num(l) : undefined;
     const rn = rp === undefined ? num(r) : undefined;
     if (lp !== undefined && rn !== undefined) {
@@ -2081,11 +2163,54 @@ class Evaluator {
       return { type: "float", value: n };
     }
     // Numbers and chars share one arithmetic family (§0.4): a char
-    // computes by its code point.
-    const a = l.type === "int" ? l.value : l.type === "char" ? BigInt(l.code) : undefined;
-    const b = r.type === "int" ? r.value : r.type === "char" ? BigInt(r.code) : undefined;
+    // computes by its code point, a UInt by its unsigned word.
+    const a = l.type === "int" || l.type === "uint" ? l.value : l.type === "char" ? BigInt(l.code) : undefined;
+    const b = r.type === "int" || r.type === "uint" ? r.value : r.type === "char" ? BigInt(r.code) : undefined;
     if (a === undefined || b === undefined) {
       throw new SignNotYetError(line, "arithmetic over a sequence or function (computation over a sequence is by folds and maps, R31)");
+    }
+    if (l.type === "uint" || r.type === "uint") {
+      // A UInt on either side moves the operation into the ring
+      // Z/2^64: the sides are read as words (an Int by its
+      // two's-complement word) and the answer wraps instead of
+      // overflowing to !_. Division and remainder are the
+      // unsigned ones. The one exception is the char shift,
+      // which keeps its birth rule — exactly one char side with
+      // + or - answers a Char — ahead of the ring.
+      if ((l.type === "char") !== (r.type === "char") && (op === "+" || op === "-")) {
+        const n = op === "+" ? a + b : a - b;
+        if (isCharCode(n)) return { type: "char", code: Number(n) };
+        this.notice(line, "int-overflow");
+        return VOID;
+      }
+      const ua = a & UINT_MASK;
+      const ub = b & UINT_MASK;
+      switch (op) {
+        case "+": return this.uint(ua + ub);
+        case "-": return this.uint(ua - ub);
+        case "*": return this.uint(ua * ub);
+        case "/":
+          if (ub === 0n) { this.notice(line, "zero-division"); return VOID; }
+          return this.uint(ua / ub);
+        case "%":
+          if (ub === 0n) { this.notice(line, "zero-division"); return VOID; }
+          return this.uint(ua % ub);
+        case "^": {
+          // Exponentiation in the ring: square-and-multiply
+          // with the mask keeps every intermediate a word, so
+          // even a full-width exponent finishes in 64 steps.
+          let result = 1n;
+          let base = ua;
+          let e = ub;
+          while (e > 0n) {
+            if ((e & 1n) === 1n) result = (result * base) & UINT_MASK;
+            base = (base * base) & UINT_MASK;
+            e >>= 1n;
+          }
+          return { type: "uint", value: result };
+        }
+        default: throw new SignNotYetError(line, `arithmetic ${op}`);
+      }
     }
     let n: bigint;
     switch (op) {
@@ -2134,10 +2259,32 @@ class Evaluator {
     if (isCarried(l) || isCarried(r)) return CARRIED;
     if (l.type === "void") return r.type === "fn" ? VOID : r;
     if (r.type === "void") return l.type === "fn" ? VOID : l;
-    const a = l.type === "int" ? l.value : l.type === "char" ? BigInt(l.code) : undefined;
-    const b = r.type === "int" ? r.value : r.type === "char" ? BigInt(r.code) : undefined;
+    const a = l.type === "int" || l.type === "uint" ? l.value : l.type === "char" ? BigInt(l.code) : undefined;
+    const b = r.type === "int" || r.type === "uint" ? r.value : r.type === "char" ? BigInt(r.code) : undefined;
     if (a === undefined || b === undefined) {
       throw new SignNotYetError(line, "bit operations are over Int and chars (a float has no bits here)");
+    }
+    if (l.type === "uint" || r.type === "uint") {
+      // Bit operations with a UInt on either side stay in the
+      // word: the sides are read as words, the answer is
+      // masked to 64 bits and stays a UInt, and >> is the
+      // logical shift of the word. A shift count at or past
+      // the width has no operation, as over Int.
+      let n: bigint;
+      switch (op) {
+        case "&&": n = a & b; break;
+        case "||": n = a | b; break;
+        case ";;": n = a ^ b; break;
+        case "<<":
+        case ">>": {
+          const count = b & UINT_MASK;
+          if (count >= 64n) { this.notice(line, "no-operation"); return VOID; }
+          n = op === "<<" ? a << count : (a & UINT_MASK) >> count;
+          break;
+        }
+        default: throw new SignNotYetError(line, `bit operator ${op}`);
+      }
+      return this.uint(n);
     }
     let n: bigint;
     switch (op) {
