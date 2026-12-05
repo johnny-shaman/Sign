@@ -1584,6 +1584,69 @@ arithmetic (its fold corpus pins the mini side);
 the bench's void row is therefore built from
 comparisons and `|` only, where the stages agree.
 
+The same family is timed on the RISC-V stage now
+(`examples/bench-riscv.ts`, measured 2026-12-05 in
+this sandbox, QEMU 8.2.2's `virt` machine, the
+test harness's own conventions — the emitted ELF
+boots bare-metal, answers on the UART, and ends
+through the test finisher). This stage has no
+tail calls, so the loop is ordinary recursion and
+its depth is the turn count — and the stack is
+the binding limit: it grows down from 0x80200000
+into the ~1 MiB arena it shares with the heap at
+~72 bytes a frame, and measured, 14,500 turns of
+nesting completes with the right answer while
+15,000 never finishes (the stack reaches the
+cells and the machine does not come back). Each
+bench program therefore runs the loop as 30
+separate value definitions of 10,000 turns — the
+same 300,000 turns of work per boot, at a depth
+safely below the cliff. The timing is the QEMU
+process's wall clock, median of seven runs after
+a warm run, one process at a time, minus a
+0-turn control that pays the same boot, entry
+and UART printing (~35–42 ms); every program's
+printed lines were verified against the known
+answers before timing, and none was excluded.
+Net per 300,000 turns: **A1 230 ms, A2 181 ms,
+A4 178 ms, A3 97 ms, B 50 ms, C 51 ms, V 41 ms**
+(767 down to 137 ns a turn). One measurement
+property qualifies every one of those figures:
+under TCG the same binary is reproducible (two
+full bench runs agreed within a few percent per
+program), but a different binary doing identical
+work lands up to ~2× away — adding an unrelated
+dummy definition to A1 halved its gross time
+(269 → 127 ms), and splitting A1's turns
+60 × 5,000 instead of 30 × 10,000 measured
+162 ms against 269 ms. Differences inside that
+band are translated-code layout, not program
+structure; in particular the WASM stages'
+endpoint — a substituted or shared reference
+costing what the literal costs — does not
+reproduce measurably here, because reshaping a
+binary moves either side by as much as the
+A1-to-C gap in the table. What limits this
+stage, in order: the recursion depth cap above
+(the GiB-scale memory map is still unported, so
+the arena is ~1 MiB), the per-reference call
+through `def:<name>` with its memo done test,
+and TCG itself — the family's 137–767 ns a turn
+against the WASM stages' ~73–97 ns a turn under
+a JIT is a cross-runtime indication only. The
+C side of this comparison could not be built:
+the sandbox has no clang, no `ld.lld`, no `llc`
+(only the `libllvm20` runtime library) and no
+RISC-V gcc, and nothing was installed from the
+network. A clang + `ld.lld` install is the
+single blocker; the C programs already exist
+(`~/workspace/probes/bench-mini/c/bench-c.c`)
+and port to a freestanding riscv64 build
+unchanged in meaning, with the same caveat as
+on the WASM side — unbarriered -O2 closed-forms
+these affine loops, so the barrier build is the
+primary C row when it comes.
+
 ## The type derivation, self-hosted (`selfhost/type.sn`)
 
 The .st is also generated in Sign now. `type.sn`
