@@ -853,15 +853,15 @@ seatCount : [~dps] [~pats] ?
 	(pats ' 1) : countC pats
 	(len dps) - 1
 
-genCode2 : [~sig] [~ds] [did [~dps] [~dbd] ~tl] [~pats] nd [~nv] [~inputs] [~memos] [~subs] ?
-	genCode2Go sig ds did dps dbd pats nd nv inputs memos (seatCount dps pats) subs
+genCode2 : [~sig] [~ds] [did [~dps] [~dbd] ~tl] [~pats] nd [~nv] [~inputs] [~memos] [~subs] fold ?
+	genCode2Go sig ds did dps dbd pats nd nv inputs memos (seatCount dps pats) subs fold
 
-genCode2Go : [~sig] [~ds] did [~dps] [~dbd] [~pats] nd [~nv] [~inputs] [~memos] s [~subs] ?
-	genCode2Body sig ds did dps dbd pats nd nv inputs memos s (buildNames dps pats) subs
+genCode2Go : [~sig] [~ds] did [~dps] [~dbd] [~pats] nd [~nv] [~inputs] [~memos] s [~subs] fold ?
+	genCode2Body sig ds did dps dbd pats nd nv inputs memos s (buildNames dps pats) subs fold
 
-genCode2Body : [~sig] [~ds] did [~dps] [~dbd] [~pats] nd [~nv] [~inputs] [~memos] s [~names] [~subs] ?
-	(subs ' 1) : genCode2Full sig ds did dps (substWalk subs names ds pats sig nv 1 dbd) pats nd nv inputs memos s names (nmapGo names s 0 0) (s + (2 * (countC names)))
-	genCode2Full sig ds did dps dbd pats nd nv inputs memos s names (nmapGo names s 0 0) (s + (2 * (countC names)))
+genCode2Body : [~sig] [~ds] did [~dps] [~dbd] [~pats] nd [~nv] [~inputs] [~memos] s [~names] [~subs] fold ?
+	(subs ' 1) : genCode2Full sig ds did dps (foldMaybe fold (substWalk subs names ds pats sig nv 1 dbd)) pats nd nv inputs memos s names (nmapGo names s 0 0) (s + (2 * (countC names)))
+	genCode2Full sig ds did dps (foldMaybe fold dbd) pats nd nv inputs memos s names (nmapGo names s 0 0) (s + (2 * (countC names)))
 
 genCode2Full : [~sig] [~ds] did [~dps] [~dbd] [~pats] nd [~nv] [~inputs] [~memos] s [~names] [~nmap] sb ?
 	genCode2Wrap ds memos did (memoCellOf memos did) (cat (genLocals s sb ((dnTree dbd) + 2)) (genBodyWithPrologue sig ds dps dbd pats nd s nmap sb nv inputs))
@@ -1064,20 +1064,239 @@ substNameTest : cap [~ebd] nid [~subs] [~names] [~ds] [~pats] [~sig] [~nv] ?
 	cap = 1 : [2, nid]
 	substWalk subs names ds pats sig nv 0 ebd
 
+`==== 定数畳み込み (最適化2): 閉じたスカラー部分木は、生成の前に値へ畳む ====`
+`置換の後ろで本体をもう一度歩く (genCode2Body が foldMaybe 経由で呼ぶ)。畳めるのは、葉が全部リテラル (符号1 の数、符号21 の文字、符号20 の語) で、演算が符号3 の算術 (+ - * / %) と符号7 の比較だけの部分木。畳んだ結果は常に符号1 の葉 [1, n] として置く: 符号3 と符号7 はどちらも genConsModeIn ではスカラーの側で符号1 も同じ側だが、符号20 と符号21 は isSeq の検査に落ちるので、結果を文字や語の葉で置くと、構築の中では値がたまたまヒープの番地に見える時に振る舞いが変わってしまう。値そのものはこの段の実行時の意味論で計算する: 純粋な数の算術はどちらの段でも f64 に乗り、飽和する切り捨てで語に戻る (genArithCombine と compile.ts の pureArithBytes が同じ形) ので、コンパイラ自身の Int 算術で計算すれば実行時の答えと一致する。値の段 (evaluate.ts) が !_ を返す所では畳まない: 0 での除算と剰余、文字と数の + - で結果が文字の符号位置から外れる時、Int の範囲を超える時 (+ - / % は被演算子の絶対値が 2^62 未満、* は 2^31 以下に限ることで、値の段の答えが必ず在ることを保証する)。比較は、この段の符号の比較 (符号付き i64。!= と !== は両辺が在るので「違えば左が残る」) で答えが在る (左が残る) 時だけ左の葉に畳み、答えが !_ の時は木のまま残す (void の葉は無いので、畳んで消すことはしない)。語の葉は上位が 2^21 未満の時だけ畳む: その範囲では語は 2^53 未満の正の数として f64 でも正確で、符号付きの読みと一致する。それ以上の語 (負の語を含む) は、実行時の i64 の組み立て (genExpr2 の shl と or) に任せる。^ はこの段の木には現れない (構文段は符号3 で ^ を作らない。~^ は範囲の符号19 で、範囲は畳まない)。番地と # と @、文字列、列と構造と範囲、get、& と |、名前と呼び出しは畳まない (名前は置換の領分)`
 
+foldMaybe : fold [~tree] ?
+	fold = 1 : foldTree tree
+	tree
+
+foldTree : [~tree] ?
+	foldTreeGo (foldGo tree)
+
+foldTreeGo : [[~nt] v k ok ~tl] ?
+	nt
+
+`畳みの歩行: 戻りは [畳んだ木, 値, 種, 畳めたか]。種は 0 = 数、1 = 文字、2 = 語。畳めない節は子だけ畳んで組み直し、値と種は 0 で返す`
+foldGo : [~tree] ?
+	(tree ' 0) = 1 : [tree, (tree ' 1), 0, 1]
+	(tree ' 0) = 21 : [tree, (tree ' 1), 1, 1]
+	(tree ' 0) = 20 : foldLeafU tree
+	(tree ' 0) = 3 : foldArith tree
+	(tree ' 0) = 7 : foldCmp tree
+	(tree ' 0) = 19 : foldBinN tree
+	(tree ' 0) = 8 : foldLogic tree
+	(tree ' 0) = 9 : foldLogic tree
+	(tree ' 0) = 4 : foldCall tree
+	(tree ' 0) = 5 : foldGet tree
+	(tree ' 0) = 6 : foldGet tree
+	(tree ' 0) = 18 : foldSliceB tree
+	(tree ' 0) = 15 : foldBracket tree
+	(tree ' 0) = 16 : foldItems tree
+	(tree ' 0) = 17 : foldItems tree
+	(tree ' 0) = 10 : foldBlock tree
+	[tree, 0, 0, 0]
+
+`語の葉: 上位が 2^21 未満なら、語は正のまま f64 でも正確に読める`
+foldLeafU : [tag lo hi ~tl] ?
+	hi < 2097152 : [[tag, lo, hi], (lo + (hi * 4294967296)), 2, 1]
+	[[tag, lo, hi], 0, 2, 0]
+
+foldArith : [tag op [~l] [~r] ~tl] ?
+	foldArithL op (foldGo l) r
+
+foldArithL : op [[~lnt] lv lk lok ~ltl] [~r] ?
+	foldArithR op lnt lv lk lok (foldGo r)
+
+foldArithR : op [~lnt] lv lk lok [[~rnt] rv rk rok ~rtl] ?
+	((lok = 1) & (rok = 1)) : foldArithCalc op lv lk rv rk lnt rnt
+	[[3, op, lnt, rnt], 0, 0, 0]
+
+foldArithCalc : op lv lk rv rk [~lnt] [~rnt] ?
+	foldArithDone (foldArithEval op lv lk rv rk) op lnt rnt
+
+foldArithDone : [n kind ok ~tl] op [~lnt] [~rnt] ?
+	ok = 1 : [[1, n], n, kind, 1]
+	[[3, op, lnt, rnt], 0, 0, 0]
+
+`算術の値: 戻りは [値, 結果の種, 畳めたか]。畳めない理由は全部ここで落ちる`
+foldArithEval : op lv lk rv rk ?
+	op = 43 : foldPlus lv lk rv rk
+	op = 45 : foldMinus lv lk rv rk
+	op = 42 : foldTimes lv lk rv rk
+	op = 47 : foldDiv lv lk rv rk
+	op = 37 : foldMod lv lk rv rk
+	[0, 0, 0]
+
+foldPlus : lv lk rv rk ?
+	foldSum (lv + rv) lv lk rv rk
+
+foldMinus : lv lk rv rk ?
+	foldSum (lv - rv) lv lk rv rk
+
+`+ と -: 片方だけが文字なら、結果が文字の符号位置の中に無ければ値の段では !_ なので畳まない。文字の規則に掛からなければ、語が混ざれば結果は語、他は数`
+foldSum : n lv lk rv rk ?
+	((foldBound lv) = 0) : [0, 0, 0]
+	((foldBound rv) = 0) : [0, 0, 0]
+	(((foldIsChar lk) + (foldIsChar rk)) = 1) : foldSumChar n
+	[n, (foldKindOf lk rk), 1]
+
+foldSumChar : n ?
+	(foldCharOk n) = 1 : [n, 1, 1]
+	[0, 0, 0]
+
+foldKindOf : lk rk ?
+	lk = 2 : 2
+	rk = 2 : 2
+	0
+
+foldIsChar : k ?
+	k = 1 : 1
+	0
+
+`文字の符号位置か (evaluate.ts の isCharCode と同じ範囲: 0 から 0x10FFFF まで、サロゲートの D800 から DFFF を除く)`
+foldCharOk : n ?
+	(n < 0) : 0
+	(n > 1114111) : 0
+	((n >= 55296) & (n <= 57343)) : 0
+	1
+
+`値の段の Int に収まることの保証のための境: 絶対値が 2^62 未満なら、和も差も商も Int の範囲を超えない`
+foldBound : v ?
+	(v <= -4611686018427387904) : 0
+	(v >= 4611686018427387904) : 0
+	1
+
+foldTimes : lv lk rv rk ?
+	((foldSmall lv) = 0) : [0, 0, 0]
+	((foldSmall rv) = 0) : [0, 0, 0]
+	[(lv * rv), (foldKindOf lk rk), 1]
+
+`積の境: 絶対値が 2^31 以下なら、積は 2^62 以下で値の段の Int に収まる`
+foldSmall : v ?
+	(v < -2147483648) : 0
+	(v > 2147483648) : 0
+	1
+
+`除算と剰余: 割る数が 0 なら値の段でもこの段でも !_ なので畳まない (木のまま残せば実行時に present=0 になる)。商と剰余はコンパイラ自身の / と % で計算する (どちらの段でも f64 経由で 0 方向へ切り捨て、剰余の符号は被除数に従う、という同じ形)`
+foldDiv : lv lk rv rk ?
+	(rv = 0) : [0, 0, 0]
+	((foldBound lv) = 0) : [0, 0, 0]
+	((foldBound rv) = 0) : [0, 0, 0]
+	[(lv / rv), (foldKindOf lk rk), 1]
+
+foldMod : lv lk rv rk ?
+	(rv = 0) : [0, 0, 0]
+	((foldBound lv) = 0) : [0, 0, 0]
+	((foldBound rv) = 0) : [0, 0, 0]
+	[(lv % rv), (foldKindOf lk rk), 1]
+
+`比較: この段の符号の比較で答えが在る時だけ、左の値の葉に畳む`
+foldCmp : [tag code [~l] [~r] ~tl] ?
+	foldCmpL code (foldGo l) r
+
+foldCmpL : code [[~lnt] lv lk lok ~ltl] [~r] ?
+	foldCmpR code lnt lv lk lok (foldGo r)
+
+foldCmpR : code [~lnt] lv lk lok [[~rnt] rv rk rok ~rtl] ?
+	((lok = 1) & (rok = 1)) : foldCmpCalc code lv lk rv lnt rnt
+	[[7, code, lnt, rnt], 0, 0, 0]
+
+foldCmpCalc : code lv lk rv [~lnt] [~rnt] ?
+	(foldCmpOk code lv rv) = 1 : [[1, lv], lv, lk, 1]
+	[[7, code, lnt, rnt], 0, 0, 0]
+
+`比較の答えが在るか (在れば 1): = と == は i64 の一致、!= と !== は両辺が在るので「違えば左が残る」、順序は符号付きの比べ (genCmp と cmpByte と同じ)`
+foldCmpOk : code lv rv ?
+	code = 61 : foldEq lv rv
+	code = 6161 : foldEq lv rv
+	code = 3361 : foldNe lv rv
+	code = 336161 : foldNe lv rv
+	code = 60 : foldLt lv rv
+	code = 62 : foldGt lv rv
+	code = 6061 : foldLe lv rv
+	code = 6261 : foldGe lv rv
+	0
+
+foldEq : lv rv ?
+	(lv = rv) : 1
+	0
+
+foldNe : lv rv ?
+	(lv = rv) : 0
+	1
+
+foldLt : lv rv ?
+	(lv < rv) : 1
+	0
+
+foldGt : lv rv ?
+	(lv > rv) : 1
+	0
+
+foldLe : lv rv ?
+	(lv <= rv) : 1
+	0
+
+foldGe : lv rv ?
+	(lv >= rv) : 1
+	0
+
+`畳めない節は、子だけ畳んで組み直す (substWalk と同じ形の歩行)`
+foldBinN : [tag x [~l] [~r] ~tl] ?
+	[[tag, x, (foldTree l), (foldTree r)], 0, 0, 0]
+
+foldLogic : [tag [~l] [~r] ~tl] ?
+	[[tag, (foldTree l), (foldTree r)], 0, 0, 0]
+
+foldCall : [tag fid [~args] ~tl] ?
+	[[tag, fid, (foldList args)], 0, 0, 0]
+
+foldGet : [tag [~tt] k ~tl] ?
+	[[tag, (foldTree tt), k], 0, 0, 0]
+
+foldSliceB : [tag [~tt] [~lo] [~hi] ~tl] ?
+	[[tag, (foldTree tt), (foldTree lo), (foldTree hi)], 0, 0, 0]
+
+foldBracket : [tag [~inner] ~tl] ?
+	[[tag, (foldTree inner)], 0, 0, 0]
+
+foldItems : [tag [~items] ~tl] ?
+	[[tag, (foldList items)], 0, 0, 0]
+
+foldList : [~cell] ?
+	(cell ' 1) : [(foldTree (headC cell)), (foldList (tailC cell))]
+	((push [0] 0) ' 1~)
+
+foldBlock : [tag [~rows] ~tl] ?
+	[[tag, (foldRows rows)], 0, 0, 0]
+
+foldRows : [~cell] ?
+	(cell ' 1) : [(foldRow (headC cell)), (foldRows (tailC cell))]
+	((push [0] 0) ' 1~)
+
+foldRow : [~row] ?
+	(row ' 0) = 11 : foldRowB row
+	foldRowV row
+
+foldRowB : [tag [~c] [~v] ~tl] ?
+	[tag, (foldTree c), (foldTree v)]
+
+foldRowV : [tag [~v] ~tl] ?
+	[tag, (foldTree v)]
 
 genBodyWithPrologue : [~sig] [~ds] [~dps] [~dbd] [~pats] nd s [~nmap] sb [~nv] [~inputs] ?
 	s = 0 : genExprT sig inputs nd nmap sb 0 0 nv ds pats dbd
 	cat (genPrologue sig inputs nd nmap sb dps pats) (genExprT sig inputs nd nmap sb 0 0 nv ds pats dbd)
 
 `符号の断片は cons に積んで、最後に対ごとに潰しながらつなぐ (平たい列への cat の蓄積は二乗に膨らむ)`
-genCodesGo : [~sig] [~ds] [~cell] [~pcell] nd [~nv] [~inputs] [~memos] [~ae] [~ar] [~subs] ?
-	(cell ' 1) : genCodesStep sig ds (tailC cell) (patsTail pcell) nd nv inputs memos ae ar (genCode2 sig ds (headC cell) (patsHead pcell) nd nv inputs memos subs) subs
+genCodesGo : [~sig] [~ds] [~cell] [~pcell] nd [~nv] [~inputs] [~memos] [~ae] [~ar] [~subs] fold ?
+	(cell ' 1) : genCodesStep sig ds (tailC cell) (patsTail pcell) nd nv inputs memos ae ar (genCode2 sig ds (headC cell) (patsHead pcell) nd nv inputs memos subs fold) subs fold
 	[ae, ar, 0]
 
-genCodesStep : [~sig] [~ds] [~cell] [~pcell] nd [~nv] [~inputs] [~memos] [~ae] [~ar] [[~entry] [~raw] ~etl] [~subs] ?
-	(raw ' 1) : genCodesGo sig ds cell pcell nd nv inputs memos [entry, ae] [raw, ar] subs
-	genCodesGo sig ds cell pcell nd nv inputs memos [entry, ae] ar subs
+genCodesStep : [~sig] [~ds] [~cell] [~pcell] nd [~nv] [~inputs] [~memos] [~ae] [~ar] [[~entry] [~raw] ~etl] [~subs] fold ?
+	(raw ' 1) : genCodesGo sig ds cell pcell nd nv inputs memos [entry, ae] [raw, ar] subs fold
+	genCodesGo sig ds cell pcell nd nv inputs memos [entry, ae] ar subs fold
 
 `包みの列 (定義の順) の後ろに生の双子の列 (定義の順) をつなぐ: 関数節の並びと一致させる`
 genCodesJoin : [[~ae] [~ar] ~tl] ?
@@ -1140,15 +1359,20 @@ genGlobalContent : cat [1, 126, 1, 66] (cat (sleb 65536) [11])
 genExportsContent : [~ds] [~tab] ?
 	cat (uleb ((countC ds) + 1)) (cat [6, 109, 101, 109, 111, 114, 121, 2, 0] ((genExports tab ds 0 [0]) ' 1~))
 
-genCodesContent : [~ds] [~pats] [~sig] [~nv] [~inputs] [~memos] nv0 [~subs] ?
-	cat (uleb ((countC ds) + nv0 + 5)) (cat (genCodesJoin (genCodesGo sig ds ds pats ((countC ds) + nv0) nv inputs memos 0 0 subs)) (genHelpers ((countC ds) + nv0)))
+genCodesContent : [~ds] [~pats] [~sig] [~nv] [~inputs] [~memos] nv0 [~subs] fold ?
+	cat (uleb ((countC ds) + nv0 + 5)) (cat (genCodesJoin (genCodesGo sig ds ds pats ((countC ds) + nv0) nv inputs memos 0 0 subs fold)) (genHelpers ((countC ds) + nv0)))
 
 #genModule2 : [~defs] [~pats] [~sig] [~tab] ?
-	defs ' 1 : genModuleGo3 defs pats sig tab (inputsList defs sig tab)
+	defs ' 1 : genModuleGo3 defs pats sig tab (inputsList defs sig tab) 1
 	[0, 97, 115, 109, 1, 0, 0, 0]
 
-genModuleGo3 : [~ds] [~pats] [~sig] [~tab] [~inputs] ?
-	genModuleGo4 ds pats sig tab inputs (memoAssign ds sig inputs)
+`定数畳み込みを止めた入口 (差分の検証用: 畳む前の生成と答えもバイトも比べるために、main.sn の bytesNF がこちらを呼ぶ)`
+#genModule2NF : [~defs] [~pats] [~sig] [~tab] ?
+	defs ' 1 : genModuleGo3 defs pats sig tab (inputsList defs sig tab) 0
+	[0, 97, 115, 109, 1, 0, 0, 0]
 
-genModuleGo4 : [~ds] [~pats] [~sig] [~tab] [~inputs] [[~memos] nv0 ~mtl] ?
-	cat (cat (cat (cat (cat (cat [0, 97, 115, 109, 1, 0, 0, 0] (section 1 (genTypesContent ds sig))) (section 3 (genFuncsContent ds sig nv0))) (section 5 [1, 4, 1])) (section 6 genGlobalContent)) (section 7 (genExportsContent ds tab))) (section 10 (genCodesContent ds pats sig (nvIds ds pats sig) inputs memos nv0 (substLive ds sig inputs memos)))
+genModuleGo3 : [~ds] [~pats] [~sig] [~tab] [~inputs] fold ?
+	genModuleGo4 ds pats sig tab inputs (memoAssign ds sig inputs) fold
+
+genModuleGo4 : [~ds] [~pats] [~sig] [~tab] [~inputs] [[~memos] nv0 ~mtl] fold ?
+	cat (cat (cat (cat (cat (cat [0, 97, 115, 109, 1, 0, 0, 0] (section 1 (genTypesContent ds sig))) (section 3 (genFuncsContent ds sig nv0))) (section 5 [1, 4, 1])) (section 6 genGlobalContent)) (section 7 (genExportsContent ds tab))) (section 10 (genCodesContent ds pats sig (nvIds ds pats sig) inputs memos nv0 (substLive ds sig inputs memos) fold))

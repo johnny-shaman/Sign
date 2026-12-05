@@ -39,3 +39,9 @@ bytes : bytesGo stage1
 
 bytesGo : [[~pp] [~tab] ~tl] ?
 	genModule2 (fst3 pp) (trd3 pp) (snd3 pp) tab
+
+`畳まない出力: 定数畳み込みを止めた生成 (差分の検証用に、bytes と並べて出す)`
+bytesNF : bytesNFGo stage1
+
+bytesNFGo : [[~pp] [~tab] ~tl] ?
+	genModule2NF (fst3 pp) (trd3 pp) (snd3 pp) tab

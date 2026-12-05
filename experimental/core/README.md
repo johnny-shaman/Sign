@@ -1331,6 +1331,67 @@ bundle at 682 definitions still builds C2 at the
 default V8 stack, where the unchunked walks
 overflowed it.
 
+The mini code generator now folds constants too
+(Optimization 2). After the substitution rewrite,
+a second body rewrite evaluates a subtree whose
+leaves are all literals — a number (tag 1), a `0u`
+char (tag 21), a `0r` / `0b` word (tag 20) — and
+whose operators are the arithmetic family
+(`+ - * / %`) or a comparison (tag 7), and replaces
+it with the one literal leaf `[1, n]`. The folded
+leaf is always a number leaf, never a char or word
+leaf: tags 3 and 7 are scalar-class in the
+generator's construct classification just as tag 1
+is, while tags 20 and 21 fall to the runtime
+sequence check, so folding to a char or word leaf
+could change a construct's behavior when the value
+happens to look like a heap address. The fold's
+arithmetic is the stage's own: both emitters run
+pure-number arithmetic through the f64 unit with a
+saturating truncation back, so the compiler's own
+Int arithmetic reproduces the runtime's answers
+exactly (words included — the mini stage's word
+arithmetic is its number treatment, no wrap). The
+fold never produces `!_`: a subtree the value stage
+would answer `!_` for is left as a tree — a zero
+divisor for `/` or `%`, a one-char-side `+` or `-`
+whose result leaves the valid char-code range, an
+arithmetic result that could leave the value
+stage's Int range (the fold bounds its operands:
+below 2^62 in absolute value, 2^31 for a product),
+and a comparison whose answer is `!_` (a present
+comparison folds to its left value). A word leaf
+folds only while its high half is below 2^21, where
+the word is a positive number below 2^53, exact in
+f64 and read the same signed as unsigned; larger
+words (every negative word among them) keep their
+tree and the runtime assembles the i64 word
+exactly. Out of scope: addresses and any `#` / `@`
+involvement, strings, sequences and structures
+(their identity is observable), ranges (a range's
+children fold; the range itself never does), gets,
+the `&` / `|` combinators (their operands fold;
+the combinator stands), names and calls (names are
+the substitution rewrite's business), and `^` —
+which has no tag-3 form in the mini tree at all.
+Measured: a five-definition arithmetic probe
+compiles to 1,670 bytes against 2,213 unfolded;
+a name- or get-bearing body with no closed subtree
+compiles byte-identically to the unfolded compile;
+and the differential corpus in
+`test/selfhost.test.ts` (the same compiler with
+folding disabled, through the `bytesNF` export)
+shows every answer unchanged. The bundle's own
+stage 1 is byte-identical with the fold on and off
+(896,608 bytes either way): the compiler's bodies
+contain no closed scalar subtrees of the in-scope
+shapes — their constant arithmetic is all
+name-bearing, and their constant tables are
+sequence literals whose items are leaves, not
+operator trees — so on the bundle the fold is a
+no-op, and the stage-1 growth over the previous
+piece is the fold machinery's own code.
+
 ## The type derivation, self-hosted (`selfhost/type.sn`)
 
 The .st is also generated in Sign now. `type.sn`
