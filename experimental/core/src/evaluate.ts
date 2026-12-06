@@ -1862,6 +1862,22 @@ class Evaluator {
     }
 
     if (COMPARISONS.has(op)) {
+      // A literal `!_` standing as an operand of `=` or
+      // `==` stays refused: absence is tested by the
+      // presence machinery (`&` guards, branch
+      // fall-through), never by equality against the
+      // void — that comparison form was not sanctioned
+      // when the literal became a term (2026-12-06). A
+      // produced `!_` is an ordinary value here and
+      // keeps the standing answers below; `!=` / `!==`
+      // are not equality and keep their surviving-side
+      // law for the literal too.
+      if (
+        (op === "=" || op === "==") &&
+        (this.unwrapBracket(left).type === "void" || this.unwrapBracket(right).type === "void")
+      ) {
+        throw new SignNotYetError(line, "equality against a literal !_ (absence is tested by presence, not by comparison)");
+      }
       // Three-term range: ((a cmp b) cmp c) gives the middle (V6).
       if (left.type === "infix" && COMPARISONS.has(left.op) && left.op !== "=" && left.op !== "==") {
         const a = (yield { tree: left.left, env: env, line: line });

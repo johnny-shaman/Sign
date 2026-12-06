@@ -1066,6 +1066,10 @@ function checkExpr(tree: Tree, env: CheckEnv): Check {
       }
       return { reason: "not an Int literal" };
     }
+    case "void":
+      // The literal `!_`: a void pair, of the integer
+      // family like a produced `!_`.
+      return { kind: "int" };
     case "name": {
       const pk = env.params.get(tree.text);
       if (pk !== undefined) {
@@ -1937,6 +1941,11 @@ function emit(e: REmit, tree: Tree, tail = false): void {
       a.li(A1, 0n);
       return;
     }
+    case "void":
+      // The literal `!_`: the void pair itself.
+      a.li(A0, 0n);
+      a.li(A1, 0n);
+      return;
     case "name": {
       const slot = e.slots.get(tree.text);
       if (slot !== undefined) {

@@ -571,6 +571,11 @@ function chunkToItems(chunk: string, line: number, defs: ReadonlyMap<string, Def
     const marks: string[] = [];
     // Tight prefix marks (R2), closest to the core binds last in the list.
     for (;;) {
+      // `!_` written whole is the void term itself (parseCore
+      // reads it as one), not the `!` mark standing on `_`:
+      // the literal calls the prescribed value — the unit
+      // of an operation, the default of a mouth (2026-12-06).
+      if (seg === "!_") break;
       const mark = PREFIX_MARKS.find((m) => seg.startsWith(m) && seg.length > m.length);
       if (mark === undefined) break;
       // `-` before a digit is part of the number, not a mark.

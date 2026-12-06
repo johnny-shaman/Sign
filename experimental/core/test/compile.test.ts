@@ -3,7 +3,7 @@ import { test } from "node:test";
 
 import { compileProgram } from "../src/compile.js";
 import { evaluateProgram, printValue } from "../src/evaluate.js";
-import { headerFromTypeFile } from "../src/types.js";
+import { deriveHeader, headerFromTypeFile } from "../src/types.js";
 
 /** The WebAssembly global, declared locally: the project's
  *  lib set (ES2022 only) does not carry it, and the tests
@@ -1686,4 +1686,46 @@ test("compiler pins: UInt chains, plain-number shifts, and unstandable 0u codes 
   const bad = compileProgram("x : 0u110000");
   assert.deepEqual(bad.compiled, []);
   assert.match(bad.skipped[0]?.reason ?? "", /no char can stand for/u);
+});
+
+test("compiler: a literal !_ compiles as the void pair, exactly as a produced !_ does", () => {
+  // The literal calls the prescribed value
+  // (2026-12-06): in the compiled stage it is the
+  // void pair itself, and every answer agrees with
+  // the same program written with a produced !_.
+  const programs: readonly (readonly [string, readonly string[]])[] = [
+    ["x : V\ny : x + 3\nz : V * 9\nw : 0 - V", ["x", "y", "z", "w"]],
+    ["a : V != 3\nb : 3 != V", ["a", "b"]],
+    ["h :\n\t\tx : 10\n\t\ty : 1\n\t? x + y\nd : h V\ne : h 5 V", ["d", "e"]],
+    ["f : n ?\n\tV : 1\n\t2\nr : f 9", ["r"]],
+    ["w : 0x10000000 # V", ["w"]],
+  ];
+  const answers = (tpl: string, names: readonly string[], fill: string): string[] => {
+    const { exports, skipped } = runWasm(tpl.replaceAll("V", fill));
+    assert.deepEqual(skipped, [], `${fill} in ${tpl}`);
+    return names.map((n) => {
+      const r = (exports[n] as Exported)();
+      return r[1] === 1 ? String(r[0]) : "!_";
+    });
+  };
+  for (const [tpl, names] of programs) {
+    assert.deepEqual(answers(tpl, names, "!_"), answers(tpl, names, "(1 / 0)"), tpl);
+  }
+  // And the answers are the value stage's own.
+  const src = "x : !_\ny : x + 3\nz : !_ * 9\nw : 0 - !_";
+  assert.deepEqual(answers(src, ["x", "y", "z", "w"], "!_"), ["!_", "3", "9", "0"]);
+});
+
+test("compiler: a literal !_ under a derived header agrees too", () => {
+  const src = "x : !_\ny : x + 3\nz : !_ * 9";
+  const { header } = deriveHeader(src);
+  const result = compileProgram(src, header);
+  assert.deepEqual(result.skipped, []);
+  const instance = new WebAssembly.Instance(new WebAssembly.Module(result.wasm), {});
+  const exports = instance.exports as Record<string, Exported | undefined>;
+  const read = (n: string): string => {
+    const r = (exports[n] as Exported)();
+    return r[1] === 1 ? String(r[0]) : "!_";
+  };
+  assert.deepEqual([read("x"), read("y"), read("z")], ["!_", "3", "9"]);
 });

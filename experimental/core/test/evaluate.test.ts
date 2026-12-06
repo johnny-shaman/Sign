@@ -1121,3 +1121,121 @@ test("a 0u code point no char can stand for is refused, not answered", () => {
   assert.deepEqual(allValues("x : 0u110000"), ["not-yet"]);
   assert.deepEqual(allValues("x : 0uD800"), ["not-yet"]);
 });
+
+test("a literal !_ is a term: it calls the prescribed value (2026-12-06)", () => {
+  // The designer's ruling: writing !_ explicitly is
+  // the sanctioned way to call a prescribed value —
+  // the unit of an operation, the default of a mouth.
+  // At a mouth the literal binds nothing, exactly as
+  // a produced !_ does: the vanished seat falls to
+  // its default, and present arguments compress.
+  const H = "h :\n\t\tx : 10\n\t\ty : 1\n\t? x + y\n";
+  assert.deepEqual(allValues(H + "h !_"), ["<function>", "11"]);
+  // A definition holding the call keeps the function;
+  // the plain line using it fills the defaults and runs.
+  assert.deepEqual(allValues(H + "d : h !_\nd"), ["<function>", "<function>", "11"]);
+  assert.deepEqual(allValues(H + "h 5 !_"), ["<function>", "6"]); // y falls to its default
+  assert.deepEqual(allValues(H + "h !_ 5"), ["<function>", "6"]); // 5 binds the first mouth, as with h (1 / 0) 5
+  // In an operation the literal calls the unit.
+  assert.deepEqual(lineValues("x : 5\nx + !_"), ["5"]);
+  assert.deepEqual(lineValues("!_ + 3"), ["3"]);
+  assert.deepEqual(lineValues("!_ * 9"), ["9"]);
+  assert.deepEqual(lineValues("0 - !_"), ["0"]);
+  // The negation selectors keep their surviving-side
+  // law for the literal too (they are not equality).
+  assert.deepEqual(lineValues("!_ != 3"), ["3"]);
+  assert.deepEqual(lineValues("3 != !_"), ["3"]);
+  assert.deepEqual(lineValues("!_ !== 3"), ["3"]);
+  // A # write of the literal writes nothing and
+  // answers !_ (the decided # rule).
+  assert.deepEqual(lineValues("0x10000000 # !_"), ["!_"]);
+  // A definition body, a sequence element, a plain line.
+  assert.deepEqual(allValues("x : !_\nx"), ["!_", "!_"]);
+  assert.deepEqual(lineValues("[1 !_ 3]"), ["1 3"]);
+  assert.deepEqual(lineValues("!_"), ["!_"]);
+});
+
+test("a literal !_ agrees with a produced !_ position by position", () => {
+  // The pair corpus: each source is run with the
+  // literal and with a produced !_ in the same place;
+  // every line's answer must be identical.
+  const H = "h :\n\t\tx : 10\n\t\ty : 1\n\t? x + y\n";
+  const pairs: readonly string[] = [
+    H + "h V",
+    H + "d : h V\nd",
+    H + "h 5 V",
+    H + "h V 5",
+    "x : 5\nx + V",
+    "V + 3",
+    "V * 9",
+    "0 - V",
+    "V - 5",
+    "V / 2",
+    "V % 3",
+    "V && 5",
+    "V << 2",
+    "V ^ 2",
+    "V | 7",
+    "7 | V",
+    "5 & V",
+    "V & 5",
+    "5 ; V",
+    "V != 3",
+    "3 != V",
+    "V !== 3",
+    "V < 3",
+    "3 > V",
+    "0x10000000 # V",
+    "x : V\nx",
+    "[1 V 3]",
+    "[V]",
+    "V",
+    // A bare !_ as a branch condition is NOT the
+    // refused equality form: the condition is simply
+    // void, so the row does not fire — the presence
+    // machinery itself, exactly as a produced !_.
+    "f : n ?\n\tV : 1\n\t2\nf 9",
+    "f : n ?\n\tn = 9 : V\n\t2\nf 9",
+    "-V",
+    "!!V",
+    "[V]~",
+    "V ' 0",
+    "s :\n\ta : V\n\tb : 2\ns",
+    "g : y ? y + V\ng 5",
+    "(V ~ 5) ' 0",
+    "$V",
+    "@V",
+    "~V",
+  ];
+  for (const tpl of pairs) {
+    assert.deepEqual(
+      allValues(tpl.replaceAll("V", "!_")),
+      allValues(tpl.replaceAll("V", "(1 / 0)")),
+      tpl,
+    );
+  }
+  // The one written form that does not follow: a
+  // postfix mark written tight on the literal still
+  // reads as marks standing on _ (the ! is taken as
+  // the prefix mark before the postfix is seen). The
+  // bracketed spelling, pinned in the corpus above,
+  // is the written form for a spread of the literal.
+  assert.deepEqual(allValues("[1 2] !_~"), ["not-yet"]);
+});
+
+test("equality against a literal !_ stays refused (2026-12-06)", () => {
+  // Absence is tested by the presence machinery (&
+  // guards, branch fall-through), never by equality
+  // against the void: that comparison form was not
+  // sanctioned when the literal became a term, and
+  // it is not presented as an absence test. A
+  // produced !_ in the same positions is an ordinary
+  // value and keeps its standing answers.
+  assert.deepEqual(allValues("x : 5\nx = !_"), ["5", "not-yet"]);
+  assert.deepEqual(allValues("x : 5\nx == !_"), ["5", "not-yet"]);
+  assert.deepEqual(allValues("x : 5\nx = [!_]"), ["5", "not-yet"]);
+  assert.deepEqual(allValues("x : 5\n!_ = x"), ["5", "not-yet"]);
+  assert.deepEqual(allValues("x : 5\n1 = !_ = 1"), ["5", "not-yet"]);
+  assert.deepEqual(allValues("x : 5\nx = (1 / 0)"), ["5", "!_"]);
+  assert.deepEqual(allValues("x : 5\nx == (1 / 0)"), ["5", "!_"]);
+});

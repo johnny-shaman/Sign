@@ -1060,3 +1060,15 @@ test("type counts: a loop writing at 30,000,000 turns derives without materializ
     ].join("\n"),
   );
 });
+
+test("a literal !_ in a derivation records no birth for it", () => {
+  // The literal is a void: a void has no birth, so
+  // the definition it bodies records A, and its
+  // size is the one node it is. A produced !_ in
+  // the same place records its computation's birth
+  // (Int) instead — the two spellings are different
+  // definitions, and the file says so. Neither
+  // derivation crashes.
+  assert.equal(deriveTypes("x : !_\ny : x + 3").text, "x : A\ny : Int\nsizes\nx : 1\ny : 3");
+  assert.equal(deriveTypes("x : (1 / 0)\ny : x + 3").text, "x : Int\ny : Int\nsizes\nx : 4\ny : 3");
+});

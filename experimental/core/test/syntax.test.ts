@@ -500,3 +500,19 @@ test("malformed 0u / 0r / 0b literals are refused by the reader, by name", () =>
     );
   }
 });
+
+test("a written !_ reads as the void term, not as the ! mark on _", () => {
+  // The literal is one core (parseCore has always
+  // carried the shape); the reader's mark stripping
+  // no longer takes its ! away (2026-12-06). Marks
+  // written on the literal keep it as their core.
+  const { definitions } = readProgram("x : !_");
+  assert.equal(definitions.get("x")?.tree.type, "void");
+  const marked = readProgram("y : -!_").definitions.get("y")?.tree;
+  assert.equal(marked?.type, "marked");
+  if (marked?.type === "marked") assert.equal(marked.core.type, "void");
+  // A ! before anything else is still the mark.
+  const other = readProgram("z : !w").definitions.get("z")?.tree;
+  assert.equal(other?.type, "marked");
+  if (other?.type === "marked") assert.equal(other.core.type, "name");
+});

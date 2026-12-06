@@ -1334,3 +1334,19 @@ test("riscv layout: allocation well past the old 1 MiB arena — the heap has Gi
   assert.equal((ints.get("r") as bigint).toString(), "101000000");
   assert.deepEqual(runQemuLong(src), [(ints.get("r") as bigint).toString()]);
 });
+
+test("riscv: a literal !_ runs as the void pair, exactly as a produced !_ does", { skip: qemuSkip }, () => {
+  // The literal calls the prescribed value
+  // (2026-12-06): on this stage it is the void pair
+  // itself, and the printed answers agree with the
+  // produced form's, line for line.
+  const tpl = ["x : V", "y : x + 3", "z : V * 9", "w : 0 - V", "a : V != 3", "b : 3 != V"].join("\n");
+  const lit = runQemu(tpl.replaceAll("V", "!_"));
+  assert.deepEqual(lit, ["!_", "3", "9", "0", "3", "3"]);
+  assert.deepEqual(lit, runQemu(tpl.replaceAll("V", "(1 / 0)")));
+  // A bare !_ as a branch condition: the row does
+  // not fire (it is not the refused equality form).
+  const cond = "f : n ?\n\tV : 1\n\t2\nr : f 9";
+  assert.deepEqual(runQemu(cond.replaceAll("V", "!_")), ["2"]);
+  assert.deepEqual(runQemu(cond.replaceAll("V", "(1 / 0)")), ["2"]);
+});

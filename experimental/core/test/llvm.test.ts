@@ -1103,3 +1103,42 @@ test("llvm: the boundary rule — a composed function is refused by the slice ch
   assert.match(reasons.get("c") as string, /a composition is outside the slice/);
   assert.match(reasons.get("s") as string, /a marked form outside the slice/);
 });
+
+test("llvm: a literal !_ is the void pair, exactly as a produced !_ is", { skip: toolSkip }, () => {
+  // The literal calls the prescribed value
+  // (2026-12-06): this stage already carried the
+  // void tree's pair, so the literal needs no new
+  // machinery — the answers are the interpreter's.
+  const tpl = "x : V\ny : x + 3\nz : V * 9\nw : 0 - V";
+  for (const fill of ["!_", "(1 / 0)"]) {
+    const src = tpl.replaceAll("V", fill);
+    assert.deepEqual(runLlvm(src).lines, interpreterLines(src, ["x", "y", "z", "w"]), fill);
+  }
+  // A bare !_ as a branch condition: the row does
+  // not fire (it is not the refused equality form).
+  const cond = "f : n ?\n\tV : 1\n\t2\nr : f 9";
+  for (const fill of ["!_", "(1 / 0)"]) {
+    assert.deepEqual(runLlvm(cond.replaceAll("V", fill)).lines, ["2"], fill);
+  }
+});
+
+test("llvm: where the slice refuses a produced !_ it refuses the literal with the same reason", () => {
+  // != is outside this stage's slice, and parameter
+  // defaults are too: the literal changes neither
+  // fact, and the skip sets are identical by name
+  // and reason.
+  const programs = [
+    "a : V != 3\nb : 3 != V",
+    "h :\n\t\tx : 10\n\t\ty : 1\n\t? x + y\nd : h V\ne : h 5 V",
+    "down : n a ?\n\tn = 0 : a\n\tdown (n - 1) (a + V + 7)\nr : down 3 0",
+  ];
+  for (const tpl of programs) {
+    const skips = (fill: string) => {
+      const src = tpl.replaceAll("V", fill);
+      const { header } = deriveHeader(src);
+      return compileProgramLlvm(src, header).skipped;
+    };
+    assert.deepEqual(skips("!_"), skips("(1 / 0)"), tpl);
+    assert.ok(skips("!_").length > 0, tpl);
+  }
+});

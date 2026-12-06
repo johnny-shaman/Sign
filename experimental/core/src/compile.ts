@@ -1275,6 +1275,11 @@ function checkExpr(tree: Tree, env: CheckEnv): Check {
       if (tree.text.startsWith("`")) return { kind: "seq", elem: { kind: "char" } };
       return { reason: "not an Int literal" };
     }
+    case "void":
+      // The literal `!_`: a void pair, of the integer
+      // family like a produced `!_` (a division by
+      // zero checks as an Int).
+      return { kind: "int" };
     case "name": {
       const pk = env.params.get(tree.text);
       if (pk !== undefined) {
@@ -2351,6 +2356,10 @@ function emit(e: FnEmit, tree: Tree, tail = false): void {
       e.out.push(0x42, ...sleb(BigInt(tree.text)), 0x41, 0x01); // i64.const, present
       return;
     }
+    case "void":
+      // The literal `!_`: the void pair itself.
+      e.out.push(0x42, 0x00, 0x41, 0x00);
+      return;
     case "name": {
       const pl = e.patternLocals.get(tree.text);
       if (pl !== undefined) {
