@@ -1,0 +1,1557 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { compileProgramLlvm } from "../src/llvm.js";
+import type { LlvmCompileResult } from "../src/llvm.js";
+import { evaluateProgram, printValue } from "../src/evaluate.js";
+import { deriveHeader, deriveTypes, parseTypeFile } from "../src/types.js";
+
+/** The runtime assets (startup, UART printer,
+ *  linker script) live with the stage's source. */
+const ASSET_DIR = join(dirname(fileURLToPath(import.meta.url)), "../../src/llvm");
+
+const HAS_CLANG =
+  spawnSync("clang", ["--version"], { encoding: "utf8" }).status === 0;
+const HAS_QEMU =
+  spawnSync("qemu-system-riscv64", ["--version"], { encoding: "utf8" }).status === 0;
+const toolSkip =
+  !HAS_CLANG || !HAS_QEMU
+    ? "clang and/or qemu-system-riscv64 is not installed"
+    : false;
+
+/** Turn IR text into a freestanding riscv64 ELF
+ *  with clang + lld and the stage's runtime assets:
+ *  entry at 0x80000000, answers on the UART, the
+ *  test finisher ends the run. */
+function buildElf(ir: string): string {
+  const dir = mkdtempSync(join(tmpdir(), "sign-llvm-"));
+  const ll = join(dir, "prog.ll");
+  const elf = join(dir, "prog.elf");
+  writeFileSync(ll, ir);
+  execFileSync(
+    "clang",
+    [
+      "--target=riscv64", "-march=rv64gc", "-mabi=lp64d", "-mcmodel=medany",
+      "-O2", "-ffreestanding", "-nostdlib", "-static",
+      // The module states its own triple; clang's
+      // --target spelling canonicalizes differently
+      // and warns about overriding it.
+      "-Wno-override-module",
+      ll, join(ASSET_DIR, "rt.c"), join(ASSET_DIR, "start.S"),
+      "-fuse-ld=lld", "-Wl,-T," + join(ASSET_DIR, "link.ld"), "-Wl,--no-relax",
+      "-o", elf,
+    ],
+    { encoding: "utf8", timeout: 60000 },
+  );
+  return elf;
+}
+
+/** Compile, build, run under QEMU's virt machine,
+ *  and return the lines printed on the UART plus
+ *  the compile result. Asserts nothing was skipped:
+ *  the run corpora are inside the slice. */
+function runLlvm(source: string, timeout = 15000): { lines: string[]; result: LlvmCompileResult } {
+  const { header } = deriveHeader(source);
+  const result = compileProgramLlvm(source, header);
+  assert.deepEqual(
+    result.skipped,
+    [],
+    `expected no skips, got ${JSON.stringify(result.skipped)}`,
+  );
+  const elf = buildElf(result.ir);
+  const out = execFileSync(
+    "qemu-system-riscv64",
+    ["-M", "virt", "-m", "4096", "-bios", "none", "-kernel", elf, "-display", "none", "-monitor", "none", "-serial", "stdio"],
+    { encoding: "utf8", timeout },
+  );
+  return { lines: out.split("\n").filter((l) => l.length > 0), result };
+}
+
+/** Compile, build, and run like runLlvm, but for
+ *  corpora where some definitions are expected to
+ *  be skipped: the caller asserts the skips itself
+ *  and compares only the compiled definitions'
+ *  lines. */
+function runCompiled(source: string, timeout = 15000): { lines: string[]; result: LlvmCompileResult } {
+  const { header } = deriveHeader(source);
+  const result = compileProgramLlvm(source, header);
+  const elf = buildElf(result.ir);
+  const out = execFileSync(
+    "qemu-system-riscv64",
+    ["-M", "virt", "-m", "4096", "-bios", "none", "-kernel", elf, "-display", "none", "-monitor", "none", "-serial", "stdio"],
+    { encoding: "utf8", timeout },
+  );
+  return { lines: out.split("\n").filter((l) => l.length > 0), result };
+}
+
+/** The interpreter's printed answers for the given
+ *  definitions, in order: an Int as decimal, a void
+ *  as `!_` — the UART's own spellings. A function
+ *  value takes the void spelling too: this stage
+ *  holds no function values, so at its boundary a
+ *  held function is the void pair, printed `!_` —
+ *  where the value stage's own report of the same
+ *  definition may be `<function>` (an application,
+ *  an alias or a composition whose value is a
+ *  function is a function definition there, since
+ *  the ruling of 2026-12-06). The held value is the
+ *  same; each stage spells it at its own boundary. */
+function interpreterLines(source: string, names: readonly string[]): string[] {
+  const { values } = evaluateProgram(source);
+  const byName = new Map<string, string>();
+  for (const v of values) {
+    // A definition line's text is `name : …` or
+    // `name: …`, depending on how it was written.
+    const name = (v.text.split(" : ")[0] as string).split(":")[0]?.trim() as string;
+    if (v.value?.type === "int") byName.set(name, v.value.value.toString());
+    else if (v.value?.type === "void") byName.set(name, "!_");
+    else if (v.value?.type === "fn") byName.set(name, "!_");
+  }
+  return names.map((n) => {
+    const s = byName.get(n);
+    assert.ok(s !== undefined, `the interpreter has no Int/void answer for ${n}`);
+    return s;
+  });
+}
+
+/* The bench family, shaped as in examples/bench-riscv.ts
+ * but with one repetition: this stage has real tail
+ * calls, so a single deep loop is one boot. */
+function loopSource(constant: string, refs: number, prelude: string[], turns: number): string {
+  const adds = Array.from({ length: refs }, () => constant).join(" + ");
+  return [
+    ...prelude,
+    "down: n a?",
+    "\tn = 0: a",
+    `\tdown (n - 1) (a + ${adds})`,
+    `r0: down ${turns} 0`,
+  ].join("\n");
+}
+
+function voidSource(turns: number): string {
+  return [
+    "down: n a?",
+    "\tn = 0: a",
+    "\tdown (n - 1) (a + 42 + (((3 < 2) | (4 < 3)) | 0))",
+    `r0: down ${turns} 0`,
+  ].join("\n");
+}
+
+const bigBody = Array.from({ length: 40 }, (_, i) => `${i + 1} * ${i + 2}`).join(" + ");
+
+const benchPrograms: {
+  label: string;
+  make: (turns: number) => string;
+  preludeLines: string[];
+  perTurn: bigint;
+}[] = [
+  { label: "A1", make: (t) => loopSource("k", 8, ["k: 42"], t), preludeLines: ["42"], perTurn: 336n },
+  { label: "A2", make: (t) => loopSource("k", 8, ["k: 6 * 7"], t), preludeLines: ["42"], perTurn: 336n },
+  { label: "A3", make: (t) => loopSource("k", 8, ["base: 40", "k: base + 2"], t), preludeLines: ["40", "42"], perTurn: 336n },
+  { label: "A4", make: (t) => loopSource("k", 8, ["k: (6 * 7) + (8 * 9) + (10 * 11) + (12 * 13)"], t), preludeLines: ["380"], perTurn: 3040n },
+  { label: "B", make: (t) => loopSource("big", 1, [`big: ${bigBody}`], t), preludeLines: ["22960"], perTurn: 22960n },
+  { label: "C", make: (t) => loopSource("42", 8, [], t), preludeLines: [], perTurn: 336n },
+  { label: "V", make: (t) => voidSource(t), preludeLines: [], perTurn: 42n },
+];
+
+test("llvm: the module carries the bench slice's shape", () => {
+  const src = loopSource("k", 8, ["k: 42"], 10);
+  const { header } = deriveHeader(src);
+  const result = compileProgramLlvm(src, header);
+  assert.deepEqual(result.skipped, []);
+  assert.deepEqual(result.compiled, ["k", "down", "r0"]);
+  assert.deepEqual(result.values, ["k", "r0"]);
+  assert.deepEqual(result.arities, { down: 2 });
+  assert.ok(result.ir.includes("%pair = type { i64, i32 }"));
+  assert.ok(result.ir.includes("@memo.k.done = internal global i32 0"));
+  // The countdown is erased (piece 4): fn.down is
+  // its closed form — a multiply, no self-call.
+  // (Before piece 4 this asserted the musttail
+  // self-call the erasure removes.)
+  const down = fnIr(result.ir, "down");
+  assert.ok(!down.includes("musttail"), down);
+  assert.ok(down.includes("mul i64"), down);
+});
+
+test("llvm: definitions outside the slice are skipped with reasons", () => {
+  const src = ["s : `text`", "t : s", "m : 10 % 3", "a : 6 * 7"].join("\n");
+  const { header } = deriveHeader(src);
+  const result = compileProgramLlvm(src, header);
+  assert.deepEqual(result.compiled, ["a"]);
+  assert.deepEqual(result.values, ["a"]);
+  const reasons = new Map(result.skipped.map((s) => [s.name, s.reason]));
+  assert.equal(reasons.size, 3);
+  assert.match(reasons.get("s") as string, /string literal is outside the slice/);
+  assert.match(reasons.get("t") as string, /stands on s, which is outside the slice/);
+  assert.match(reasons.get("m") as string, /operator % is outside the slice/);
+});
+
+test("llvm: the question = over composites and the char mix are outside the slice, by name (2026-12-06)", () => {
+  // The value stage answers the question `=` over
+  // composites by identity now; this slice carries
+  // neither sequences nor char literals, so the
+  // definitions are skipped with their standing
+  // reasons rather than miscompiled.
+  const seq = compileProgramLlvm("a : [1 2]\nsame : a = a");
+  const seqReasons = new Map(seq.skipped.map((s) => [s.name, s.reason]));
+  assert.equal(seqReasons.get("a"), "a sequence is outside the slice (a later piece)");
+  assert.equal(seqReasons.get("same"), "it stands on a, which is outside the slice");
+  const chr = compileProgramLlvm("ci : \\a = 97");
+  assert.deepEqual(chr.compiled, []);
+  assert.equal(chr.skipped[0]?.reason, "a char literal is outside the slice");
+});
+
+test("llvm: structures and ranges — the void rulings' forms skip with the family's standing reasons (2026-12-06)", () => {
+  // Structures and range values are outside this slice
+  // as they stand; the void-field structure and the
+  // void-end range of the 2026-12-06 rulings skip with
+  // the same named reasons as their present forms —
+  // nothing is miscompiled.
+  const st = compileProgramLlvm("s :\n\ta : 1 / 0\n\tb : 2\nw : s ' b");
+  const stReasons = new Map(st.skipped.map((s) => [s.name, s.reason]));
+  assert.equal(stReasons.get("s"), "a structure is outside the slice (a later piece)");
+  assert.equal(stReasons.get("w"), "the operator ' is outside the slice (a later piece)");
+  const rg = compileProgramLlvm("r : (1 ~+ 2 ~ (1 / 0))\nw : 3");
+  assert.deepEqual(rg.compiled, ["w"]);
+  assert.deepEqual(rg.skipped.map((s) => [s.name, s.reason]), [
+    ["r", "the operator ~ is outside the slice (a later piece)"],
+  ]);
+});
+
+test("llvm: a program with skipped definitions still runs its compiled part", { skip: toolSkip }, () => {
+  const src = ["s : `text`", "t : s", "a : 6 * 7"].join("\n");
+  const { header } = deriveHeader(src);
+  const result = compileProgramLlvm(src, header);
+  assert.deepEqual(result.compiled, ["a"]);
+  const elf = buildElf(result.ir);
+  const out = execFileSync(
+    "qemu-system-riscv64",
+    ["-M", "virt", "-m", "4096", "-bios", "none", "-kernel", elf, "-display", "none", "-monitor", "none", "-serial", "stdio"],
+    { encoding: "utf8", timeout: 15000 },
+  );
+  assert.deepEqual(out.split("\n").filter((l) => l.length > 0), ["42"]);
+});
+
+test("llvm: QEMU runs the bench family and prints the known answers", { skip: toolSkip }, () => {
+  const TURNS = 30000;
+  for (const program of benchPrograms) {
+    const { lines } = runLlvm(program.make(TURNS), 60000);
+    assert.deepEqual(
+      lines,
+      [...program.preludeLines, (program.perTurn * BigInt(TURNS)).toString()],
+      `${program.label}: got ${JSON.stringify(lines)}`,
+    );
+  }
+});
+
+test("llvm: arithmetic and chained value definitions match the interpreter", { skip: toolSkip }, () => {
+  const src = [
+    "a : 6 * 7",
+    "b : a + 8",
+    "c : 100 / 7",
+    "d : (0 - 7) / 2",
+    "e : 0 - 123456789",
+    "h : (3 + 4) * (10 - 25)",
+    "base : 40",
+    "k : base + 2",
+    "m : k * k - b",
+  ].join("\n");
+  const { lines, result } = runLlvm(src);
+  assert.deepEqual(lines, interpreterLines(src, result.values));
+});
+
+test("llvm: the void laws match the interpreter", { skip: toolSkip }, () => {
+  const src = [
+    "a : 5 / 0",
+    "b : (5 / 0) + 3",
+    "c : 3 + (5 / 0)",
+    "d : (3 < 2)",
+    "e : ((3 < 2) | 7)",
+    "f : ((3 < 2) * 9)",
+    "g : 0 - 5 / 0",
+    "h : (2 < 3)",
+    "i : ((5 / 0) | (6 / 0))",
+    "j : (5 / 0) / 3",
+  ].join("\n");
+  const { lines, result } = runLlvm(src);
+  assert.deepEqual(lines, interpreterLines(src, result.values));
+});
+
+test("llvm: functions and branch blocks match the interpreter — a !_ arm falls through", { skip: toolSkip }, () => {
+  const src = [
+    "inc: x ? x + 1",
+    "a: inc 41",
+    "down: n a?",
+    "\tn = 0: a",
+    "\tdown (n - 1) (a + 42)",
+    "r: down 100 0",
+    "f: n?",
+    "\tn = 0: 7",
+    "\tn = 1: 5 / 0",
+    "\t40",
+    "b: f 0",
+    "c: f 1",
+    "d: f 2",
+  ].join("\n");
+  const { lines, result } = runLlvm(src);
+  assert.deepEqual(lines, interpreterLines(src, result.values));
+  // The fall-through, stated plainly: f 1's arm is
+  // 5 / 0, so f 1 answers the default row's 40.
+  assert.deepEqual(lines, ["42", "4200", "7", "40", "40"]);
+});
+
+test("llvm: a shared value definition is referenced through its memo getter", { skip: toolSkip }, () => {
+  const src = loopSource("k", 8, ["k: 42"], 10);
+  const { header } = deriveHeader(src);
+  const result = compileProgramLlvm(src, header);
+  // Every one of the loop body's eight references
+  // goes through the getter (the entry's own call
+  // is a ninth), and the getter is the done-test.
+  const getterCalls = result.ir.match(/call %pair @get\.k\(\)/g) ?? [];
+  assert.ok(getterCalls.length >= 8, `expected >= 8 getter calls, got ${getterCalls.length}`);
+  assert.ok(result.ir.includes("@memo.k.done"));
+  const { lines } = runLlvm(src);
+  assert.deepEqual(lines, ["42", "3360"]);
+});
+
+test("llvm: tail recursion runs 300,000 turns in one boot", { skip: toolSkip }, () => {
+  const { lines } = runLlvm(loopSource("k", 8, ["k: 42"], 300000), 120000);
+  assert.deepEqual(lines, ["42", "100800000"]);
+});
+
+/* ------------------------------------------------------------------ */
+/* Piece 2: proven presence — the small cases. The kp analysis may     */
+/* only drop the surviving-side selects where presence is proven by    */
+/* the program text; everywhere else the general pair machinery, and   */
+/* with it the void laws, must survive untouched.                      */
+/* ------------------------------------------------------------------ */
+
+/** The IR text of one emitted function definition. */
+function fnIr(ir: string, name: string): string {
+  const start = ir.indexOf(`define %pair @fn.${name}`);
+  assert.ok(start >= 0, `no @fn.${name} in the module`);
+  return ir.slice(start, ir.indexOf("\n}", start));
+}
+
+test("llvm: proven presence — kp chains, non-kp definitions, and comparisons match the interpreter", { skip: toolSkip }, () => {
+  const src = [
+    // kp chains over value definitions: a literal,
+    // then closed arithmetic over kp operands.
+    "a : 6 * 7",
+    "b : a + 8",
+    "c : b * a",
+    // A kp dividend over a nonzero literal divisor
+    // takes the proven path; over a literal zero
+    // the division stays void — kp never covers
+    // the divisor's value.
+    "d : a / 2",
+    "e : a / 0",
+    // A non-kp definition: arithmetic over it
+    // keeps the surviving-side law.
+    "z : 1 / 0",
+    "w : z + 3",
+    "w2 : 3 + z",
+    "w3 : z * 9",
+    // Comparisons are never kp: their results feed
+    // arithmetic through the general path, and a
+    // false comparison still answers the surviving
+    // side downstream.
+    "t : (2 < 3)",
+    "u : t + 1",
+    "t2 : (3 < 2)",
+    "u2 : t2 + 1",
+    // `|` on both presence shapes.
+    "v : (5 / 0) | 7",
+    "v2 : 7 | (5 / 0)",
+    // A function whose parameters are kp at every
+    // call site, feeding further kp arithmetic.
+    "add: x y ? x + y",
+    "r: add 20 22",
+    "s: r + 1",
+  ].join("\n");
+  const { lines, result } = runLlvm(src);
+  assert.deepEqual(lines, interpreterLines(src, result.values));
+});
+
+test("llvm: proven presence removes the select machinery from A1's loop, and piece 4 erases the loop itself", () => {
+  const src = loopSource("k", 8, ["k: 42"], 10);
+  const { header } = deriveHeader(src);
+  const result = compileProgramLlvm(src, header);
+  const down = fnIr(result.ir, "down");
+  // k is a literal definition and both of down's
+  // parameters are present at every call site, so
+  // the eight adds are plain operations — no
+  // surviving-side select remains around them.
+  // Before piece 4 the one select left was the
+  // `n = 0` comparison's own value select (a
+  // comparison is never known present); the
+  // countdown erasure removes the loop wholesale,
+  // comparison and all, leaving the closed form:
+  // the increment's adds, one multiply, one add.
+  const selects = down.match(/= select /g) ?? [];
+  assert.equal(selects.length, 0, down);
+  assert.ok(!down.includes("musttail"), down);
+  assert.ok(down.includes("mul i64"), down);
+  assert.ok(down.includes("add i64"), down);
+});
+
+test("llvm: the binding law — a bare void-argument call answers !_ at the boundary, and in a tolerant position it reads as absent", { skip: toolSkip }, () => {
+  const src = [
+    // Every call site passes a literal: x is kp.
+    "inc: x ? x + 1",
+    "a: inc 41",
+    // A maybe-void call site in a tolerant
+    // position: the possibly-partial call is
+    // compiled, and its absent reading is what
+    // the arithmetic consumes.
+    "h: x ? x + 10",
+    "p: h 5",
+    "q: (h (1 / 0)) + 0",
+    // One of f's call sites passes a maybe-void
+    // argument, so x is not known present.
+    "f: x ? x < 100",
+    "b: f 5",
+    // A bare void-argument call: the value stage
+    // answers the function f itself for c (an
+    // application whose value is a function is a
+    // function definition there). That answer is
+    // c's own — the program's boundary — where this
+    // stage, holding no function values, answers
+    // the void pair for it, so c compiles and
+    // prints !_ (before the boundary piece it was
+    // skipped instead).
+    "c: f (1 / 0)",
+    "d: f 500",
+  ].join("\n");
+  const { lines, result } = runCompiled(src);
+  assert.deepEqual(result.skipped, []);
+  assert.deepEqual(lines, interpreterLines(src, result.values));
+  // Stated plainly: q is 0 because the partial
+  // application is read as absent by the `+ 0`.
+  // (Had the body run on the void pair — this
+  // stage's pre-law behavior — q would print 10,
+  // the surviving side of the body's own sum.)
+  // c is !_ by the boundary rule; d is !_ because
+  // 500 < 100 is false.
+  assert.deepEqual(lines, ["42", "15", "0", "5", "!_", "!_"]);
+});
+
+test("llvm: a parameter that is not known present keeps the selects in its body's arithmetic", () => {
+  const src = [
+    "h: x ? x + 10",
+    "a: h 5",
+    // The void-passing call site is compiled (it
+    // sits in a tolerant position), so it counts
+    // in the presence analysis and keeps x
+    // unproven.
+    "e: (h (1 / 0)) + 0",
+  ].join("\n");
+  const { header } = deriveHeader(src);
+  const result = compileProgramLlvm(src, header);
+  assert.deepEqual(result.skipped, []);
+  // With x unproven, the body's `x + 10` is
+  // generated with the general pair machinery:
+  // the surviving-side select and the value
+  // select both remain.
+  const selects = fnIr(result.ir, "h").match(/= select /g) ?? [];
+  assert.ok(selects.length >= 2, fnIr(result.ir, "h"));
+});
+
+/* ------------------------------------------------------------------ */
+/* The void-argument binding law (the designer's ruling, 2026-12-05):  */
+/* a void argument binds nothing — the present arguments bind the      */
+/* mouths in order, compressed leftward, and if mouths remain the      */
+/* call answers the (partial) function value itself. This stage has    */
+/* no function values, so every expected line below is the value       */
+/* stage's own answer (via evaluateProgram), spelled as this stage    */
+/* spells it: the value stage reports the function itself for an       */
+/* application or alias whose value is one (a function definition,    */
+/* since the ruling of 2026-12-06), while at this stage's boundary a   */
+/* held function is the void pair and prints !_. Only a function       */
+/* value observed inside the program — bound into a mouth, or          */
+/* answered by a function definition — is skipped with its reason      */
+/* rather than approximated. The boundary — where a function value     */
+/* reads as absent, and where it is observable — was measured in       */
+/* ~/workspace/probes/llvm-kp/law-probe-b and law-probe-d, and in      */
+/* ~/workspace/probes/llvm-boundary2 for the boundary piece.           */
+/* ------------------------------------------------------------------ */
+
+test("llvm: the binding law — bare void-argument calls answer !_ at the boundary, the rest of the program runs", { skip: toolSkip }, () => {
+  const src = [
+    // Each bare call below answers the function
+    // itself in the value stage (the void argument
+    // binds nothing and mouths remain), whatever
+    // the argument's position or the body's use of
+    // its parameter — so at this stage's boundary
+    // each answers !_ (the boundary rule), and
+    // compiles.
+    "g: y ? y + 1",
+    "c: g (1 / 0)",
+    "d: g 5",
+    "h: x y ? x + y",
+    "m: h 3 (1 / 0)",
+    "n: h 3 4",
+    "k: z ? 42",
+    "i: k (1 / 0)",
+    "j: k 9",
+  ].join("\n");
+  const { lines, result } = runCompiled(src);
+  assert.deepEqual(result.skipped, []);
+  assert.deepEqual(result.values, ["c", "d", "m", "n", "i", "j"]);
+  assert.deepEqual(lines, interpreterLines(src, result.values));
+  assert.deepEqual(lines, ["!_", "6", "!_", "7", "!_", "42"]);
+});
+
+test("llvm: the binding law — a tail call that may partially apply takes its whole chain out of the slice", () => {
+  const src = [
+    // cd 1's tail call has the argument 1 / (1 - 1),
+    // which is void: under the law the call answers
+    // cd itself, so cd's own answer may be a
+    // function value — cd is skipped, and the
+    // definitions standing on it fall with it.
+    "cd: n ?",
+    "\tn = 0: 99",
+    "\tcd (n / (n - 1))",
+    "a: cd 3",
+    "b: cd 0",
+  ].join("\n");
+  const { header } = deriveHeader(src);
+  const result = compileProgramLlvm(src, header);
+  assert.deepEqual(result.compiled, []);
+  const reasons = new Map(result.skipped.map((s) => [s.name, s.reason]));
+  assert.match(reasons.get("cd") as string, /may answer a function value/);
+  assert.match(reasons.get("a") as string, /stands on cd, which is outside the slice/);
+  assert.match(reasons.get("b") as string, /stands on cd, which is outside the slice/);
+});
+
+test("llvm: the binding law — a possibly-partial call branches, and kp call sites stay branch-free", () => {
+  const src = [
+    "g: y ? y + 1",
+    // A tolerant position: the call sits inside
+    // arithmetic, which reads a function value as
+    // absent.
+    "e: (g (1 / 0)) + 1",
+    "d: g 5",
+  ].join("\n");
+  const { header } = deriveHeader(src);
+  const result = compileProgramLlvm(src, header);
+  assert.deepEqual(result.skipped, []);
+  // In e's getter the call stands behind a presence
+  // branch: the call block is reached only when
+  // every argument is present, and the merge phi
+  // carries the void pair — the absent reading —
+  // from the partial side.
+  const getE = result.ir.slice(result.ir.indexOf("define %pair @get.e"));
+  assert.match(getE, /br i1 %\S+, label %docall\.\d+, label %partial\.\d+/);
+  assert.match(getE, /phi i64 \[ %\S+, %docall\.\d+ \], \[ 0, %partial\.\d+ \]/);
+  // d's call site passes a literal: the argument is
+  // kp, so its getter calls g directly — no branch,
+  // no phi. (The A1 structural test above guards
+  // the same exemption inside a loop body.)
+  const getD = result.ir.slice(result.ir.indexOf("define %pair @get.d"));
+  assert.ok(!getD.includes("partial"), getD);
+  assert.ok(getD.includes("call %pair @fn.g(i64 5, i32 1)"), getD);
+});
+
+test("llvm: the binding law — a possibly-partial call in a tolerant position reads as absent", { skip: toolSkip }, () => {
+  const src = [
+    "g : y ? y + 1",
+    // Case 7 of the law probes, inline: the
+    // collapsed function value flows into `+ 1`
+    // and is read as absent — the answer is the
+    // surviving side, 1.
+    "e : (g (1 / 0)) + 1",
+    // The same with a runtime-void argument (not
+    // a literal one): at n = 0 the inner call is
+    // partial and reads as absent; at n = 2 it
+    // runs and answers 6.
+    "f : n ? (g (10 / n)) + 1",
+    "a : f 2",
+    "b : f 0",
+  ].join("\n");
+  const { lines, result } = runLlvm(src);
+  assert.deepEqual(lines, interpreterLines(src, result.values));
+  assert.deepEqual(lines, ["1", "7", "1"]);
+});
+
+test("llvm: the binding law — a definition holding a partial application compiles at the boundary, and arithmetic standing on it compiles with it", () => {
+  const src = [
+    "g : y ? y + 1",
+    // c's own answer is the function g itself.
+    // That answer is the program's boundary, so c
+    // compiles (answering !_ there); the only use
+    // of c below reads it as absent (arithmetic),
+    // so e compiles with it. Before the boundary
+    // piece, both were skipped.
+    "c : g (1 / 0)",
+    "e : c + 1",
+  ].join("\n");
+  const { header } = deriveHeader(src);
+  const result = compileProgramLlvm(src, header);
+  assert.deepEqual(result.compiled, ["g", "c", "e"]);
+  assert.deepEqual(result.skipped, []);
+});
+
+test("llvm: the binding law — a possibly-partial call as a branch condition reads as absent", { skip: toolSkip }, () => {
+  const src = [
+    "g : y ? y + 1",
+    // A function value as a condition does not
+    // take the row (the value stage's reading):
+    // f 0 falls to the default row.
+    "f : x ?",
+    "\tg (1 / 0): 10",
+    "\t20",
+    "a : f 0",
+    // With a present argument the same condition
+    // is a present Int and takes the row; with a
+    // runtime-void argument it is partial again.
+    "f2 : n ?",
+    "\tg (10 / n): 10",
+    "\t20",
+    "b : f2 2",
+    "c2 : f2 0",
+  ].join("\n");
+  const { lines, result } = runLlvm(src);
+  assert.deepEqual(lines, interpreterLines(src, result.values));
+  assert.deepEqual(lines, ["20", "10", "20"]);
+});
+
+test("llvm: the binding law — a function value bound into a mouth is declined; one escaping through | answers !_ at the boundary", () => {
+  // Passed as an argument: the value stage binds
+  // the function into f's mouth (and f's body
+  // happens to read it as absent, answering 1) —
+  // but the value bound is a function, which this
+  // stage cannot place in a mouth, so the
+  // definition is declined rather than
+  // approximated.
+  const srcArg = [
+    "g : y ? y + 1",
+    "f : z ? z + 1",
+    "w : f (g (1 / 0))",
+  ].join("\n");
+  const argResult = compileProgramLlvm(srcArg, deriveHeader(srcArg).header);
+  assert.deepEqual(argResult.compiled, ["g", "f"]);
+  assert.match(
+    (argResult.skipped.find((s) => s.name === "w") as { reason: string }).reason,
+    /may answer a function value/,
+  );
+  // Escaping through `|`: over a plain-void left
+  // side, a function value on the right passes
+  // through untouched (the value stage answers
+  // the function for e). At e's own root that is
+  // the program's boundary, so e compiles and
+  // answers !_ there; folded into arithmetic
+  // first (e2), the same value is read as absent
+  // and the definition compiles as before.
+  const srcOr = [
+    "g : y ? y + 1",
+    "e : (1 / 0) | (g (1 / 0))",
+    "e2 : (((1 / 0) | (g (1 / 0))) | 7) + 1",
+  ].join("\n");
+  const orResult = compileProgramLlvm(srcOr, deriveHeader(srcOr).header);
+  assert.deepEqual(orResult.compiled, ["g", "e", "e2"]);
+  assert.deepEqual(orResult.skipped, []);
+});
+
+/* ------------------------------------------------------------------ */
+/* Piece 3: presence proofs beyond the small cases — function results  */
+/* (rule 1) and counted countdown calls (rule 2). The select counts    */
+/* pinned below were captured from the stage before this piece: a      */
+/* proven call result dropped its consumer's surviving-side selects    */
+/* from 2 to 0 in each showcase, and the near-misses' counts are       */
+/* exactly what they were before, because a wrong kp fact would be a   */
+/* silent miscompile — the present flag is what the void laws read.    */
+/* ------------------------------------------------------------------ */
+
+/** The type file's recorded repetition counts for
+ *  a source, as compileProgramLlvm's third
+ *  argument takes them. */
+function countsOf(source: string): Map<string, number> {
+  return new Map(
+    parseTypeFile(deriveTypes(source).text).counts.map((c) => [c.name, c.count]),
+  );
+}
+
+/** The IR text of one emitted definition (function
+ *  or getter) starting at the given header line. */
+function defIr(ir: string, header: string): string {
+  const start = ir.indexOf(header);
+  assert.ok(start >= 0, `no ${header} in the module`);
+  return ir.slice(start, ir.indexOf("\n}", start));
+}
+
+function selectCount(text: string): number {
+  return (text.match(/= select /g) ?? []).length;
+}
+
+/** Compile with the type file's counts handed in,
+ *  build, and run like runLlvm. */
+function runLlvmCounted(source: string, timeout = 15000): { lines: string[]; result: LlvmCompileResult } {
+  const { header } = deriveHeader(source);
+  const result = compileProgramLlvm(source, header, countsOf(source));
+  assert.deepEqual(
+    result.skipped,
+    [],
+    `expected no skips, got ${JSON.stringify(result.skipped)}`,
+  );
+  const elf = buildElf(result.ir);
+  const out = execFileSync(
+    "qemu-system-riscv64",
+    ["-M", "virt", "-m", "4096", "-bios", "none", "-kernel", elf, "-display", "none", "-monitor", "none", "-serial", "stdio"],
+    { encoding: "utf8", timeout },
+  );
+  return { lines: out.split("\n").filter((l) => l.length > 0), result };
+}
+
+const rule1GetterSrc = [
+  "inc: x ? x + 1",
+  "a: inc 41",
+  "b: a + 1",
+].join("\n");
+
+const rule1BodySrc = [
+  "inc: x ? x + 1",
+  "add2: y ? (inc y) + 1",
+  "r: add2 10",
+].join("\n");
+
+const mutualSrc = [
+  "ev: n ?",
+  "\tn = 0: 1",
+  "\tod (n - 1)",
+  "od: n ?",
+  "\tn = 0: 0",
+  "\tev (n - 1)",
+  "a: ev 10",
+  "c: (ev 10) + 5",
+].join("\n");
+
+const stepCallSrc = [
+  "inc: x ? x + 1",
+  "down: n a ?",
+  "\tn = 0: a",
+  "\tdown (n - 1) (inc a)",
+  "r: down 50 0",
+  "s: r + 1",
+].join("\n");
+
+test("llvm: piece 3 — a proven function result drops the selects around its call results", () => {
+  // Before this piece, a call result was never
+  // known present: b's `a + 1` carried the
+  // surviving-side select and the value select
+  // (2 selects in get.b), and add2's body the same
+  // around `(inc y) + 1` (2 in fn.add2).
+  const getter = compileProgramLlvm(rule1GetterSrc, deriveHeader(rule1GetterSrc).header);
+  assert.deepEqual(getter.skipped, []);
+  assert.equal(selectCount(defIr(getter.ir, "define %pair @get.b")), 0);
+  const body = compileProgramLlvm(rule1BodySrc, deriveHeader(rule1BodySrc).header);
+  assert.deepEqual(body.skipped, []);
+  assert.equal(selectCount(defIr(body.ir, "define %pair @fn.add2")), 0);
+  // Mutual recursion: neither result is provable
+  // alone, the greatest fixpoint proves both —
+  // before, the consumer `(ev 10) + 5` carried 2
+  // selects in get.c.
+  const mutual = compileProgramLlvm(mutualSrc, deriveHeader(mutualSrc).header);
+  assert.deepEqual(mutual.skipped, []);
+  assert.equal(selectCount(defIr(mutual.ir, "define %pair @get.c")), 0);
+  // A countdown whose step is a call: before this
+  // piece the step call was not known present, so
+  // the self-application could not be proven to
+  // bind, and down (with everything standing on
+  // it) was skipped under the binding law. The
+  // result proof is what lets it compile at all.
+  const stepCall = compileProgramLlvm(stepCallSrc, deriveHeader(stepCallSrc).header);
+  assert.deepEqual(stepCall.skipped, []);
+  assert.equal(selectCount(defIr(stepCall.ir, "define %pair @get.s")), 0);
+});
+
+test("llvm: piece 3 — proven results match the interpreter", { skip: toolSkip }, () => {
+  for (const src of [rule1GetterSrc, rule1BodySrc, mutualSrc, stepCallSrc]) {
+    const { lines, result } = runLlvm(src);
+    assert.deepEqual(lines, interpreterLines(src, result.values));
+  }
+  // Stated plainly:
+  assert.deepEqual(runLlvm(rule1GetterSrc).lines, ["42", "43"]);
+  assert.deepEqual(runLlvm(rule1BodySrc).lines, ["12"]);
+  assert.deepEqual(runLlvm(mutualSrc).lines, ["1", "6"]);
+  assert.deepEqual(runLlvm(stepCallSrc).lines, ["50", "51"]);
+});
+
+test("llvm: piece 3 — an arm that divides by a parameter falls through, and the function still proves", { skip: toolSkip }, () => {
+  // The arm `100 / (x - 12)` answers !_ at x = 12,
+  // but a branch arm that answers !_ falls through
+  // to the plain row — the function's answer is
+  // present at every shown call, and the proof
+  // (answer sites, not arms) sees exactly that.
+  const src = [
+    "f: x ?",
+    "\t(x > 10): 100 / (x - 12)",
+    "\tx + 1",
+    "a: f 12",
+    "b: f 20",
+  ].join("\n");
+  const { lines, result } = runLlvm(src);
+  assert.deepEqual(lines, interpreterLines(src, result.values));
+  assert.deepEqual(lines, ["13", "12"]);
+});
+
+/* The all-branch countdown: no plain row ever
+ * answers unconditionally, so rule (1) cannot
+ * prove its result (a call with a negative count
+ * falls off the end and answers !_). Only the
+ * recorded count — the trajectory starts at 5 and
+ * the (n > 0) row carries every positive turn —
+ * proves the counted call in r. */
+const allBranchSrc = [
+  "f: n a ?",
+  "\tn = 0: a",
+  "\t(n > 0): f (n - 1) (a + 1)",
+  "r: f 5 100",
+  "s: r + 1",
+].join("\n");
+
+test("llvm: piece 3 — a counted countdown call is known present only with its count", () => {
+  assert.deepEqual([...countsOf(allBranchSrc)], [["r", 5]]);
+  const { header } = deriveHeader(allBranchSrc);
+  // Without the count handed in, absence is no
+  // fact: s's `r + 1` keeps the general pair
+  // machinery (2 selects, as before this piece).
+  const uncounted = compileProgramLlvm(allBranchSrc, header);
+  assert.deepEqual(uncounted.skipped, []);
+  assert.equal(selectCount(defIr(uncounted.ir, "define %pair @get.s")), 2);
+  // With the count, the counted call is proven and
+  // the selects drop. fn.f's own two selects were
+  // the two comparisons' own — since piece 4 the
+  // countdown erasure replaces f's body with its
+  // closed form (the all-branch shape is inside
+  // the erasure proof too), so they are gone with
+  // the loop; the counted-call assertions on get.s
+  // above are this piece's point and are unchanged.
+  const counted = compileProgramLlvm(allBranchSrc, header, countsOf(allBranchSrc));
+  assert.deepEqual(counted.skipped, []);
+  assert.equal(selectCount(defIr(counted.ir, "define %pair @get.s")), 0);
+  assert.equal(selectCount(defIr(counted.ir, "define %pair @fn.f")), 0);
+  // The count may reach the call through a name.
+  const namedSrc = [
+    "f: n a ?",
+    "\tn = 0: a",
+    "\t(n > 0): f (n - 1) (a + 1)",
+    "t: 5",
+    "r: f t 100",
+    "s: r + 1",
+  ].join("\n");
+  const named = compileProgramLlvm(namedSrc, deriveHeader(namedSrc).header, countsOf(namedSrc));
+  assert.deepEqual(named.skipped, []);
+  assert.equal(selectCount(defIr(named.ir, "define %pair @get.s")), 0);
+  // A count that is not static (a parameter)
+  // records nothing, and nothing is proven: the
+  // machinery stays even with the (empty) counts
+  // handed in.
+  const paramSrc = [
+    "f: n a ?",
+    "\tn = 0: a",
+    "\t(n > 0): f (n - 1) (a + 1)",
+    "g: m ? f m 100",
+    "r: g 5",
+    "s: r + 1",
+  ].join("\n");
+  assert.deepEqual([...countsOf(paramSrc)], []);
+  const param = compileProgramLlvm(paramSrc, deriveHeader(paramSrc).header, countsOf(paramSrc));
+  assert.deepEqual(param.skipped, []);
+  assert.equal(selectCount(defIr(param.ir, "define %pair @get.s")), 2);
+});
+
+test("llvm: piece 3 — counted calls match the interpreter, counted or not", { skip: toolSkip }, () => {
+  const counted = runLlvmCounted(allBranchSrc);
+  assert.deepEqual(counted.lines, interpreterLines(allBranchSrc, counted.result.values));
+  assert.deepEqual(counted.lines, ["105", "106"]);
+  const uncounted = runLlvm(allBranchSrc);
+  assert.deepEqual(uncounted.lines, ["105", "106"]);
+  // The canonical down shape, counted: rule (1)
+  // already proves this one (its plain row is the
+  // self-application), and the count changes
+  // nothing about the answers.
+  const canonSrc = [
+    "down: n a ?",
+    "\tn = 0: a",
+    "\tdown (n - 1) (a + 42)",
+    "r: down 100 0",
+    "s: r + 1",
+  ].join("\n");
+  const canon = runLlvmCounted(canonSrc);
+  assert.deepEqual(canon.lines, interpreterLines(canonSrc, canon.result.values));
+  assert.deepEqual(canon.lines, ["4200", "4201"]);
+  assert.equal(selectCount(defIr(canon.result.ir, "define %pair @get.s")), 0);
+  // fn.down's one select was its exit comparison's
+  // own; since piece 4 the countdown is erased, so
+  // the closed form has none.
+  assert.equal(selectCount(defIr(canon.result.ir, "define %pair @fn.down")), 0);
+});
+
+test("llvm: piece 3 — near-misses keep the pair machinery", () => {
+  // A callee whose plain body divides by a
+  // parameter expression: at x = 12 its result is
+  // !_, so no result fact — fn.f keeps the
+  // division's machinery (4 selects) and the
+  // consumer `(f 12) + 1` keeps the general path
+  // (2 selects), exactly as before this piece.
+  const divSrc = [
+    "f: x ? 100 / (x - 12)",
+    "a: f 12",
+    "b: (f 12) + 1",
+    "c: f 20",
+  ].join("\n");
+  const div = compileProgramLlvm(divSrc, deriveHeader(divSrc).header);
+  assert.deepEqual(div.skipped, []);
+  assert.equal(selectCount(defIr(div.ir, "define %pair @fn.f")), 4);
+  assert.equal(selectCount(defIr(div.ir, "define %pair @get.b")), 2);
+  // A chain through an unproven callee: f's body
+  // consumes (g2 y) with the general path, because
+  // g2's result is not proven — the fact does not
+  // jump a function it cannot prove.
+  const chainSrc = [
+    "g2: x ? 10 / x",
+    "f: y ? (g2 y) + 1",
+    "a: f 0",
+    "b: f 2",
+  ].join("\n");
+  const chain = compileProgramLlvm(chainSrc, deriveHeader(chainSrc).header);
+  assert.deepEqual(chain.skipped, []);
+  assert.equal(selectCount(defIr(chain.ir, "define %pair @fn.f")), 2);
+  // The counted near-miss: the countdown's exit
+  // value calls g, whose result is unproven, so
+  // the trajectory obligation fails — with the
+  // count handed in, s still keeps its 2 selects.
+  const exitSrc = [
+    "g: x ? 10 / x",
+    "cd: n a ?",
+    "\tn = 0: g a",
+    "\t(n > 0): cd (n - 1) (a + 1)",
+    "r: cd 2 (0 - 2)",
+    "s: r + 1",
+  ].join("\n");
+  assert.deepEqual([...countsOf(exitSrc)], [["r", 2]]);
+  const exitCounted = compileProgramLlvm(exitSrc, deriveHeader(exitSrc).header, countsOf(exitSrc));
+  assert.deepEqual(exitCounted.skipped, []);
+  assert.equal(selectCount(defIr(exitCounted.ir, "define %pair @get.s")), 2);
+});
+
+test("llvm: piece 3 — near-misses match the interpreter", { skip: toolSkip }, () => {
+  const divSrc = [
+    "f: x ? 100 / (x - 12)",
+    "a: f 12",
+    "b: (f 12) + 1",
+    "c: f 20",
+  ].join("\n");
+  const div = runLlvm(divSrc);
+  assert.deepEqual(div.lines, interpreterLines(divSrc, div.result.values));
+  assert.deepEqual(div.lines, ["!_", "1", "12"]);
+  const chainSrc = [
+    "g2: x ? 10 / x",
+    "f: y ? (g2 y) + 1",
+    "a: f 0",
+    "b: f 2",
+  ].join("\n");
+  const chain = runLlvm(chainSrc);
+  assert.deepEqual(chain.lines, interpreterLines(chainSrc, chain.result.values));
+  assert.deepEqual(chain.lines, ["1", "6"]);
+  // The counted near-miss, run counted: at the
+  // exit turn the accumulator is 0, g 0 is !_, the
+  // exit arm falls through, no row answers — r is
+  // !_ and s reads it as absent.
+  const exitSrc = [
+    "g: x ? 10 / x",
+    "cd: n a ?",
+    "\tn = 0: g a",
+    "\t(n > 0): cd (n - 1) (a + 1)",
+    "r: cd 2 (0 - 2)",
+    "s: r + 1",
+  ].join("\n");
+  const exit = runLlvmCounted(exitSrc);
+  assert.deepEqual(exit.lines, interpreterLines(exitSrc, exit.result.values));
+  assert.deepEqual(exit.lines, ["!_", "1"]);
+});
+
+test("llvm: piece 3 — a countdown whose step can void on the last turn is still declined", () => {
+  // The step `10 / (n - 1)` is !_ at n = 1, so the
+  // self-application may answer the function
+  // itself: the binding law declines cd (and r
+  // with it) — the recorded count for r does not
+  // rescue a shape the trajectory proof refuses.
+  const src = [
+    "cd: n a ?",
+    "\tn = 0: a",
+    "\tcd (n - 1) (10 / (n - 1))",
+    "r: cd 3 7",
+  ].join("\n");
+  assert.deepEqual([...countsOf(src)], [["r", 3]]);
+  const result = compileProgramLlvm(src, deriveHeader(src).header, countsOf(src));
+  assert.deepEqual(result.compiled, []);
+  const reasons = new Map(result.skipped.map((s) => [s.name, s.reason]));
+  assert.match(reasons.get("cd") as string, /may answer a function value/);
+  assert.match(reasons.get("r") as string, /stands on cd, which is outside the slice/);
+});
+
+test("llvm: the binding law — written partial applications and over-application stay outside the slice", () => {
+  const src = [
+    "h : x y ? x + y",
+    // Over-application: the reader shapes the
+    // surplus application as a sequence (the
+    // arity-exact call and the remaining items),
+    // and the value stage reads such a chain only
+    // as an unforced application value — forcing
+    // one with arithmetic is not-yet there. There
+    // is no computed shape for this stage to
+    // reproduce; forcing a held partial
+    // application is the $/@ machinery, a later
+    // piece.
+    "w : h (1 / 0) 4 5",
+    // A written partial application is a function
+    // value outright.
+    "u : h 3",
+  ].join("\n");
+  const { header } = deriveHeader(src);
+  const result = compileProgramLlvm(src, header);
+  assert.deepEqual(result.compiled, ["h"]);
+  const reasons = new Map(result.skipped.map((s) => [s.name, s.reason]));
+  assert.match(reasons.get("w") as string, /a sequence is outside the slice/);
+  assert.match(reasons.get("u") as string, /argument count differs/);
+});
+
+/* ------------------------------------------------------------------ */
+/* The boundary piece: a value definition whose own answer may be a    */
+/* function value compiles, because that answer is the program's       */
+/* boundary, where a function remaining in the final result is not a   */
+/* data answer (the boundary rule, the designer's ruling, 2026-12-05)  */
+/* — the void pair is the exact answer, on exactly the paths where     */
+/* the value is a function. The value stage reports the function       */
+/* itself for these definitions (an application, an alias or a         */
+/* composition whose value is a function is a function definition      */
+/* there, since the ruling of 2026-12-06); this stage holds no         */
+/* function values, so its boundary answer stays the void pair. Only   */
+/* a function value observed inside the program — bound into a call's  */
+/* mouth, or answered by a function definition — stays outside the     */
+/* slice. Measured against the value stage in                          */
+/* ~/workspace/probes/llvm-boundary2.                                  */
+/* ------------------------------------------------------------------ */
+
+test("llvm: the boundary rule — function values left in final results answer !_", { skip: toolSkip }, () => {
+  const src = [
+    "g: y ? y + 1",
+    // The canonical case: c's value is the
+    // function g itself; the value stage reports
+    // the function for it, and at this stage's
+    // boundary it answers !_.
+    "c: g (1 / 0)",
+    "d: g 5",
+    // Consumed only by arithmetic, the held
+    // function value reads as absent.
+    "e: c + 1",
+    "h: x y ? x + y",
+    // A partial application (one mouth bound,
+    // one left open by a void argument) as a
+    // final result answers !_ the same way.
+    "m: h 3 (1 / 0)",
+    "n: h 3 4",
+    // An alias of a function-holding definition
+    // holds the same function, and answers !_
+    // at this stage's boundary the same way.
+    "a: c",
+  ].join("\n");
+  const { lines, result } = runLlvm(src);
+  assert.deepEqual(lines, interpreterLines(src, result.values));
+  assert.deepEqual(lines, ["!_", "6", "1", "!_", "7", "!_"]);
+});
+
+test("llvm: the boundary rule — a function value transmitted through | answers !_ per path", { skip: toolSkip }, () => {
+  const src = [
+    "f: x ? x / (x - 5)",
+    "h: y ? y + 1",
+    // f 5 is a plain void (the division by zero
+    // inside f), so h passes through | untouched:
+    // c holds the function h, and answers !_ at
+    // the boundary.
+    "c: (f 5) | (h (1 / 0))",
+    // f 10 is present, so | answers it.
+    "d: (f 10) | (h (1 / 0))",
+    // The argument 10 / (3 - 3 + 2) is present at
+    // runtime (it is 5) but not known present, so
+    // the call (f ...) may be partial in the
+    // analysis; at runtime it runs and answers
+    // the plain void, and h passes through again.
+    // The | judgment is per path: a left side
+    // that may be a function value on one path
+    // still transmits on its plain-void paths.
+    "e: (f (10 / (3 - 3 + 2))) | (h (1 / 0))",
+  ].join("\n");
+  const { lines, result } = runLlvm(src);
+  assert.deepEqual(lines, interpreterLines(src, result.values));
+  assert.deepEqual(lines, ["!_", "2", "!_"]);
+});
+
+test("llvm: the boundary rule — a held function value observed inside the program is still declined", () => {
+  const src = [
+    "g: y ? y + 1",
+    "c: g (1 / 0)",
+    "k: z ? z + 1",
+    // Passed on by name into k's mouth: the value
+    // stage binds the function (and k's body
+    // reads it as absent, answering 1) — but the
+    // mouth would hold a function, which this
+    // stage cannot represent, so w is declined
+    // rather than approximated.
+    "w: k c",
+    // A function definition answering the held
+    // function: its callers would receive it.
+    "t: n ? c",
+    "a: t 0",
+    // A function definition whose tail call may
+    // partially apply: its own answer may be the
+    // function value.
+    "u: n ? g (10 / n)",
+    "b: u 2",
+  ].join("\n");
+  const { header } = deriveHeader(src);
+  const result = compileProgramLlvm(src, header);
+  assert.deepEqual(result.compiled, ["g", "c", "k"]);
+  const reasons = new Map(result.skipped.map((s) => [s.name, s.reason]));
+  for (const name of ["w", "t", "u"]) {
+    assert.match(reasons.get(name) as string, /may answer a function value/);
+  }
+  assert.match(reasons.get("a") as string, /stands on t, which is outside the slice/);
+  assert.match(reasons.get("b") as string, /stands on u, which is outside the slice/);
+});
+
+test("llvm: the boundary rule — a composed function is refused by the slice check, and $/@ are outside the slice entirely", () => {
+  const src = [
+    "g: y ? y + 1",
+    // The value stage reports the function for c
+    // (a composition is a function definition
+    // there, since the ruling of 2026-12-06), but
+    // this stage refuses the composition tree
+    // itself, in every position — the boundary
+    // piece covers only the function values the
+    // binding law produces inside the pair
+    // slice, and a composition is not one.
+    "c: g g",
+    // Forcing a held value is the $/@ machinery:
+    // the slice has no $/@ at all, so a definition
+    // that would force c is refused at the slice
+    // check, long before the boundary judgment.
+    "s: $[c]",
+  ].join("\n");
+  const cVal = evaluateProgram(src).values.find((v) => v.text.startsWith("c:"))?.value;
+  assert.equal(printValue(cVal as never), "<function>");
+  const { header } = deriveHeader(src);
+  const result = compileProgramLlvm(src, header);
+  assert.deepEqual(result.compiled, ["g"]);
+  const reasons = new Map(result.skipped.map((s) => [s.name, s.reason]));
+  assert.match(reasons.get("c") as string, /a composition is outside the slice/);
+  assert.match(reasons.get("s") as string, /a marked form outside the slice/);
+});
+
+test("llvm: a literal !_ is the void pair, exactly as a produced !_ is", { skip: toolSkip }, () => {
+  // The literal calls the prescribed value
+  // (2026-12-06): this stage already carried the
+  // void tree's pair, so the literal needs no new
+  // machinery — the answers are the interpreter's.
+  const tpl = "x : V\ny : x + 3\nz : V * 9\nw : 0 - V";
+  for (const fill of ["!_", "(1 / 0)"]) {
+    const src = tpl.replaceAll("V", fill);
+    assert.deepEqual(runLlvm(src).lines, interpreterLines(src, ["x", "y", "z", "w"]), fill);
+  }
+  // A bare !_ as a branch condition: the row does
+  // not fire (it is not the refused equality form).
+  const cond = "f : n ?\n\tV : 1\n\t2\nr : f 9";
+  for (const fill of ["!_", "(1 / 0)"]) {
+    assert.deepEqual(runLlvm(cond.replaceAll("V", fill)).lines, ["2"], fill);
+  }
+});
+
+test("llvm: where the slice refuses a produced !_ it refuses the literal with the same reason", () => {
+  // != is outside this stage's slice, and parameter
+  // defaults are too: the literal changes neither
+  // fact, and the skip sets are identical by name
+  // and reason.
+  const programs = [
+    "a : V != 3\nb : 3 != V",
+    "h :\n\t\tx : 10\n\t\ty : 1\n\t? x + y\nd : h V\ne : h 5 V",
+    "down : n a ?\n\tn = 0 : a\n\tdown (n - 1) (a + V + 7)\nr : down 3 0",
+  ];
+  for (const tpl of programs) {
+    const skips = (fill: string) => {
+      const src = tpl.replaceAll("V", fill);
+      const { header } = deriveHeader(src);
+      return compileProgramLlvm(src, header).skipped;
+    };
+    assert.deepEqual(skips("!_"), skips("(1 / 0)"), tpl);
+    assert.ok(skips("!_").length > 0, tpl);
+  }
+});
+
+test("llvm: != over composites is outside the slice, by name (2026-12-06)", () => {
+  // The value stage answers `!=` over composites by
+  // the identity reading negated now; this stage's
+  // slice carries neither a sequence as an operand
+  // nor the != operator at all, so the definition is
+  // skipped with its standing reason — the same
+  // posture as for `=`.
+  const src = "a : [1 2]\nb : [1 2]\nw : a != b";
+  const { header } = deriveHeader(src);
+  const { compiled, skipped } = compileProgramLlvm(src, header);
+  assert.deepEqual(compiled, []);
+  assert.deepEqual(
+    skipped.filter((s) => s.name === "w").map((s) => s.reason),
+    ["the operator != is outside the slice (a later piece)"],
+  );
+});
+
+test("llvm: the unit form carries the subject, as the value stage answers (2026-12-06)", { skip: toolSkip }, () => {
+  // A literal 0 or 1 beside a subject expression: a
+  // true comparison carries the subject's value, not
+  // the left's — and the carried value flows into
+  // arithmetic, as in the value stage.
+  const src = [
+    "x : 5",
+    "a : 0 < x",
+    "b : 1 <= x",
+    "v : (0 < x) + 1",
+    "y : 0 - 3",
+    "c : 0 > y",
+    "z : 7",
+    "d : 5 < z", // a non-unit bound keeps the left
+    "e : 0 < 5", // a unit beside a bare literal keeps the left
+    "m : 2",
+    "k : 0 < m < 3",
+    "n : 1 < x", // not a unit form: the unit 1 pairs only with <= / >=
+    "o : 1 > x", // likewise — it does not hold, so !_
+  ].join("\n");
+  const { lines, result } = runLlvm(src);
+  assert.deepEqual(lines, interpreterLines(src, result.values));
+  assert.deepEqual(lines, ["5", "5", "5", "6", "-3", "-3", "7", "5", "0", "2", "2", "1", "!_"]);
+});
+
+test("llvm: chains compose through comparisons here; the unit form reaches the middle only through its first link (2026-12-06)", { skip: toolSkip }, () => {
+  // This stage has no chain node: a chain composes
+  // two comparisons, and the composed answer carries
+  // the first comparison's value — for a non-unit
+  // first link that is the first term (5 below), a
+  // standing divergence from the value stage's
+  // middle (7) that this piece does not touch. With
+  // a unit first link, the first comparison now
+  // carries its subject, so the composed answer is
+  // the middle term, agreeing with the value stage.
+  const plain = runLlvm("m : 7\nw : 5 < m < 10");
+  assert.deepEqual(plain.lines, ["7", "5"]);
+  const unit = runLlvm("m : 7\nw : 0 < m < 10");
+  assert.deepEqual(unit.lines, ["7", "7"]);
+});
+
+test("llvm: the unit form's other spellings are outside the slice, by name (2026-12-06)", () => {
+  // The Float spelling of a unit and a UInt subject
+  // stand outside this slice with their standing
+  // reasons, as any float or UInt literal does.
+  const fl = compileProgramLlvm("x : 5\nw : 0.0 < x", deriveHeader("x : 5\nw : 0.0 < x").header);
+  assert.deepEqual(
+    fl.skipped.map((s) => [s.name, s.reason]),
+    [["w", "a float literal is outside the slice (a later piece)"]],
+  );
+  const un = compileProgramLlvm("u : 0r10\nw : 0 < u", deriveHeader("u : 0r10\nw : 0 < u").header);
+  assert.deepEqual(
+    un.skipped.map((s) => [s.name, s.reason]),
+    [
+      ["u", "a UInt literal is outside the slice (a later piece)"],
+      ["w", "it stands on u, which is outside the slice"],
+    ],
+  );
+});
+
+test("llvm: a point-free unit form is outside the slice, by name (2026-12-06)", () => {
+  // The value stage's point-free core answers its
+  // subject under the unit mark now; point-free
+  // forms — and with them compositions — are outside
+  // this slice altogether, so the definitions are
+  // skipped with their standing reasons rather than
+  // miscompiled.
+  const def = compileProgramLlvm("p : [0 <]\nw : p 5", deriveHeader("p : [0 <]\nw : p 5").header);
+  assert.deepEqual(def.compiled, []);
+  assert.deepEqual(
+    def.skipped.map((s) => [s.name, s.reason]),
+    [
+      ["p", "a point-free form is outside the slice (a later piece)"],
+      ["w", "a value definition called as a function is outside the slice"],
+    ],
+  );
+  const inline = compileProgramLlvm("w : [0 <] 5", deriveHeader("w : [0 <] 5").header);
+  assert.deepEqual(
+    inline.skipped.map((s) => [s.name, s.reason]),
+    [["w", "a call whose head is not a name is outside the slice (a later piece)"]],
+  );
+});
+
+/* ------------------------------------------------------------------ */
+/* Piece 4: countdown erasure. Where a countdown's whole effect is     */
+/* provably its closed form — an affine update with a closed, known-   */
+/* present increment; both mouths present at every call site; every    */
+/* entry passing a statically-known non-negative count — the function  */
+/* is generated as acc0 + n * c and no loop is emitted. Outside the    */
+/* proof the loop stands, silently. The pins below are the erased      */
+/* shapes' IR (no self-call, a multiply), the near-misses' IR (the     */
+/* musttail loop intact), and the answers: erased, loop twin and       */
+/* interpreter in agreement across counts, and the closed form         */
+/* wrapping exactly as the loop wraps where the ring overflows.        */
+/* ------------------------------------------------------------------ */
+
+/** The lines of the named value definitions of a
+ *  run, in the order named. */
+function linesFor(source: string, names: readonly string[]): string[] {
+  const { lines, result } = runLlvm(source);
+  return names.map((n) => {
+    const i = result.values.indexOf(n);
+    assert.ok(i >= 0, `${n} is not a compiled value of the program`);
+    return lines[i] as string;
+  });
+}
+
+test("llvm: countdown erasure — the bench family's loops are closed forms", () => {
+  for (const program of benchPrograms) {
+    const src = program.make(10);
+    const { header } = deriveHeader(src);
+    const result = compileProgramLlvm(src, header);
+    assert.deepEqual(result.skipped, [], program.label);
+    const down = fnIr(result.ir, "down");
+    assert.ok(!down.includes("musttail"), `${program.label}: ${down}`);
+    assert.ok(!down.includes("call %pair @fn.down"), `${program.label}: ${down}`);
+    assert.ok(down.includes("mul i64"), `${program.label}: ${down}`);
+  }
+  // The all-branch carrying shape is inside the
+  // proof too (its carrying row stands under the
+  // positive condition).
+  const allBranch = compileProgramLlvm(allBranchSrc, deriveHeader(allBranchSrc).header);
+  const f = fnIr(allBranch.ir, "f");
+  assert.ok(!f.includes("musttail"), f);
+  assert.ok(f.includes("mul i64"), f);
+  // The `c + acc` spelling of the update, and a
+  // zero increment, erase as well.
+  const cAcc = [
+    "down: n a?",
+    "\tn = 0: a",
+    "\tdown (n - 1) (42 + a)",
+    "r: down 10 0",
+  ].join("\n");
+  const cAccResult = compileProgramLlvm(cAcc, deriveHeader(cAcc).header);
+  assert.ok(!fnIr(cAccResult.ir, "down").includes("musttail"));
+  const zero = [
+    "down: n a?",
+    "\tn = 0: a",
+    "\tdown (n - 1) a",
+    "r: down 10 3",
+  ].join("\n");
+  const zeroResult = compileProgramLlvm(zero, deriveHeader(zero).header);
+  const zeroDown = fnIr(zeroResult.ir, "down");
+  assert.ok(!zeroDown.includes("musttail"), zeroDown);
+  assert.ok(!zeroDown.includes("mul i64"), zeroDown);
+  // The loop writing itself: the fold idiom
+  // expands to a countdown, and the countdown
+  // erases — the generated fn.down is a multiply
+  // and an add, nothing else.
+  const idiom = [
+    "m: [* 0,] [+ 42,]",
+    "acc: 0 (m ((0 ~ 30) ' [1 ~ 30]))~",
+    "r: [+] acc",
+  ].join("\n");
+  const idiomResult = compileProgramLlvm(idiom, deriveHeader(idiom).header);
+  assert.deepEqual(idiomResult.skipped, []);
+  const idiomDown = fnIr(idiomResult.ir, "down");
+  assert.ok(!idiomDown.includes("musttail"), idiomDown);
+  assert.ok(idiomDown.includes("mul i64 %a0.v, 42"), idiomDown);
+});
+
+test("llvm: countdown erasure — near-misses keep the loop", () => {
+  const keep = (src: string, name = "down") => {
+    const { header } = deriveHeader(src);
+    const result = compileProgramLlvm(src, header);
+    assert.deepEqual(result.skipped, [], src);
+    assert.ok(
+      fnIr(result.ir, name).includes("musttail"),
+      `${name} should keep its loop:\n${src}`,
+    );
+  };
+  // A counter-dependent step: the triangular form
+  // (a later generalization, not this piece).
+  keep(["down: n a?", "\tn = 0: a", "\tdown (n - 1) (a + n)", "r: down 10 0"].join("\n"));
+  // A geometric update.
+  keep(["down: n a?", "\tn = 0: a", "\tdown (n - 1) (a * 2)", "r: down 10 1"].join("\n"));
+  // A step carried by a call.
+  keep(stepCallSrc);
+  // The exit row answers more than the accumulator.
+  keep(["down: n a?", "\tn = 0: a + 1", "\tdown (n - 1) (a + 42)", "r: down 10 0"].join("\n"));
+  // Another branch row could answer mid-trajectory.
+  keep(["down: n a?", "\tn = 0: a", "\tn = 5: 999", "\tdown (n - 1) (a + 42)", "r: down 10 0"].join("\n"));
+  // An entry count the statics cannot read: the
+  // same values, passed through a computed
+  // expression — the loop twin of the erased
+  // programs below.
+  keep(["t: 10", "down: n a?", "\tn = 0: a", "\tdown (n - 1) (a + 42)", "r: down (t + 0) 0"].join("\n"));
+  // An entry count that is a caller's parameter.
+  keep(["down: n a?", "\tn = 0: a", "\tdown (n - 1) (a + 42)", "g: m ? down m 0", "r: g 5"].join("\n"));
+  // A statically-known negative count: the loop
+  // never answers it, so the closed form must not
+  // either. (IR only — the program is not run.)
+  keep(["down: n a?", "\tn = 0: a", "\tdown (n - 1) (a + 42)", "r: down (0 - 5) 0"].join("\n"));
+  // More than one accumulator: three mouths.
+  keep(["d3: n a b?", "\tn = 0: a", "\td3 (n - 1) (a + 1) b", "r: d3 10 0 0"].join("\n"), "d3");
+});
+
+test("llvm: countdown erasure — erased and loop twins answer alike, and match the interpreter", { skip: toolSkip }, () => {
+  // Each shape stands in one program at several
+  // counts (0, 1, and up); the twin is the same
+  // program with every entry count passed through
+  // a computed expression, which misses the proof
+  // and keeps the loop. The erased program's
+  // lines are the interpreter's; the twin's lines
+  // for the same definitions are the erased ones.
+  const shapes: { erased: string; twin: string; names: string[] }[] = [
+    {
+      erased: [
+        "k: 42",
+        "down: n a?",
+        "\tn = 0: a",
+        "\tdown (n - 1) (a + k + k)",
+        "r0: down 0 0",
+        "r1: down 1 0",
+        "r2: down 2 0",
+        "r7: down 7 0",
+        "r1000: down 1000 0",
+      ].join("\n"),
+      twin: [
+        "k: 42",
+        "t0: 0", "t1: 1", "t2: 2", "t7: 7", "t1000: 1000",
+        "down: n a?",
+        "\tn = 0: a",
+        "\tdown (n - 1) (a + k + k)",
+        "r0: down (t0 + 0) 0",
+        "r1: down (t1 + 0) 0",
+        "r2: down (t2 + 0) 0",
+        "r7: down (t7 + 0) 0",
+        "r1000: down (t1000 + 0) 0",
+      ].join("\n"),
+      names: ["r0", "r1", "r2", "r7", "r1000"],
+    },
+    {
+      erased: [
+        "down: n a?",
+        "\tn = 0: a",
+        "\tdown (n - 1) (42 + a)",
+        "r0: down 0 5",
+        "r1: down 1 5",
+        "r7: down 7 5",
+      ].join("\n"),
+      twin: [
+        "t0: 0", "t1: 1", "t7: 7",
+        "down: n a?",
+        "\tn = 0: a",
+        "\tdown (n - 1) (42 + a)",
+        "r0: down (t0 + 0) 5",
+        "r1: down (t1 + 0) 5",
+        "r7: down (t7 + 0) 5",
+      ].join("\n"),
+      names: ["r0", "r1", "r7"],
+    },
+    {
+      erased: [
+        "down: n a?",
+        "\tn = 0: a",
+        "\tdown (n - 1) (a + 42 + (((3 < 2) | (4 < 3)) | 0))",
+        "r0: down 0 0",
+        "r1: down 1 0",
+        "r7: down 7 0",
+      ].join("\n"),
+      twin: [
+        "t0: 0", "t1: 1", "t7: 7",
+        "down: n a?",
+        "\tn = 0: a",
+        "\tdown (n - 1) (a + 42 + (((3 < 2) | (4 < 3)) | 0))",
+        "r0: down (t0 + 0) 0",
+        "r1: down (t1 + 0) 0",
+        "r7: down (t7 + 0) 0",
+      ].join("\n"),
+      names: ["r0", "r1", "r7"],
+    },
+    {
+      erased: [
+        "down: n a?",
+        "\tn = 0: a",
+        "\tdown (n - 1) a",
+        "r0: down 0 7",
+        "r9: down 9 7",
+      ].join("\n"),
+      twin: [
+        "t0: 0", "t9: 9",
+        "down: n a?",
+        "\tn = 0: a",
+        "\tdown (n - 1) a",
+        "r0: down (t0 + 0) 7",
+        "r9: down (t9 + 0) 7",
+      ].join("\n"),
+      names: ["r0", "r9"],
+    },
+  ];
+  for (const shape of shapes) {
+    const erasedRun = runLlvm(shape.erased);
+    assert.deepEqual(
+      erasedRun.lines,
+      interpreterLines(shape.erased, erasedRun.result.values),
+      shape.erased,
+    );
+    assert.deepEqual(linesFor(shape.twin, shape.names), linesFor(shape.erased, shape.names));
+  }
+  // The loop writing, erased end to end.
+  const idiom = [
+    "m: [* 0,] [+ 42,]",
+    "acc: 0 (m ((0 ~ 30) ' [1 ~ 30]))~",
+    "r: [+] acc",
+  ].join("\n");
+  assert.deepEqual(runLlvm(idiom).lines, ["1260"]);
+});
+
+test("llvm: countdown erasure — the closed form wraps exactly as the loop wraps", { skip: toolSkip }, () => {
+  // The increment is 2^62: three turns overflow
+  // the ring, four wrap it whole. This stage's
+  // arithmetic is wrapping i64, in which n adds
+  // of c and the product n * c are the same word
+  // — the erased program and its loop twin print
+  // the same lines. (The value stage reads the
+  // same source differently: its Int sum overflows
+  // to !_ mid-trajectory, the void sum binds
+  // nothing under the binding law, and the call
+  // answers the held function — !_ at the
+  // boundary, for both counts. That is a
+  // divergence of the stage's standing wrapping
+  // arithmetic from the value stage's bounded
+  // Int, and the loop twin shares it exactly;
+  // the erasure adds none.)
+  const step = "a + 4611686018427387904";
+  const erased = [
+    "down: n a?",
+    "\tn = 0: a",
+    `\tdown (n - 1) (${step})`,
+    "r3: down 3 0",
+    "r4: down 4 0",
+  ].join("\n");
+  const twin = [
+    "t3: 3", "t4: 4",
+    "down: n a?",
+    "\tn = 0: a",
+    `\tdown (n - 1) (${step})`,
+    "r3: down (t3 + 0) 0",
+    "r4: down (t4 + 0) 0",
+  ].join("\n");
+  assert.deepEqual(runLlvm(erased).lines, ["-4611686018427387904", "0"]);
+  assert.deepEqual(linesFor(twin, ["r3", "r4"]), ["-4611686018427387904", "0"]);
+  assert.deepEqual(interpreterLines(erased, ["r3", "r4"]), ["!_", "!_"]);
+});

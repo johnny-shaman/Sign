@@ -1,0 +1,204 @@
+`tools.sn — セルフホスト・コンパイラの道具: セルへの操作と基本部品 (main.sn から @~ で撒かれる)`
+
+`==== 道具 ====`
+
+`入力の要素は既に符号 (Int) なので、文字への変換は要らない (符号の読みはそのまま使う)`
+
+`列の長さ`
+`長さ: 大きい列は字句どおりの位置で当たりを付けて尾を1回だけ切り、残りを塊で歩く (尾のスライスを繰り返すと二乗に膨らむ)`
+#len : [~s] ?
+	(s ' 1048576) : (1048576 + (len (s ' 1048576~)))
+	(s ' 524288) : (524288 + (len (s ' 524288~)))
+	(s ' 262144) : (262144 + (len (s ' 262144~)))
+	(s ' 131072) : (131072 + (len (s ' 131072~)))
+	(s ' 65536) : (65536 + (len (s ' 65536~)))
+	cntFst (lenGo s 0)
+
+lenGo : [~s] i ?
+	(s ' 4096) : lenGo (s ' 4096~) (i + 4096)
+	lenGo64 s i
+
+lenGo64 : [~s] i ?
+	(s ' 64) : lenGo64 (s ' 64~) (i + 64)
+	lenGo1 s i
+
+lenGo1 : [~s] i ?
+	(s ' 1) : lenGo1 (s ' 1~) (i + 1)
+	(s ' 0) : [i + 1, 0]
+	[i, 0]
+
+`名前の符号 cons 同士の一致: 1 / 0 (頭は数なので headW で受け、尾は tailC で歩く: スライスで歩くと二乗になる)`
+#eqCons : [~a] [~b] ?
+	(a ' 1) & (b ' 1) :
+		((headW a) = (headW b)) : eqCons (tailC a) (tailC b)
+		0
+	(a ' 1) : 0
+	(b ' 1) : 0
+	1
+
+`符号なし LEB128 (1要素の列は数に潰れるので、[n] の腕は push と切り落としで列の種に揃える)`
+#uleb : n ?
+	n < 128 : (push [0] n) ' 1~
+	cat [(n % 128) + 128] (uleb (n / 128))
+
+`i64.const 用の符号付き LEB128 (v1 は非負のみ: 字面は非負)`
+#sleb : n ?
+	slebDone n : (push [0] (slebLast n)) ' 1~
+	cat [(slebLow n) + 128] (sleb (slebRest n))
+
+`1 バイトで収まる範囲なら 1 を、そうでなければ !_ を返す`
+slebDone : n ?
+	(n >= 0) & (n < 64) : 1
+	(n < 0) & (n >= -64) : 1
+
+`最終バイト (負なら 128 を足して符号ビットを立てる)`
+slebLast : n ?
+	n < 0 : n + 128
+	n
+
+`下位 7 ビット (符号なし)`
+slebLow : n ?
+	((n % 128) + 128) % 128
+
+`下位 7 ビットを取り除いた残り`
+slebRest : n ?
+	(n - (slebLow n)) / 128
+
+`バイト列の繰り返し (push 経由で平たく足す: 括弧の行は入れ子になってしまう)`
+#repB : b k [~acc] ?
+	k = 0 : acc
+	repB b (k - 1) (push acc b)
+
+`列の末尾に1要素を足す (行の重ねは裸の行でだけ効くので、関数越しにする)`
+`(相手を括りで渡すと、列でも1要素のまま残る)`
+#push : [~acc] x ?
+	acc [x]
+
+`列の末尾に相手の要素を溶かし込む (トークンの平たい流れ用)`
+`(x も括り座で受ける: 名前の席だと、列を渡すときに「数に列」が立ってしまう)`
+#cat : [~acc] [~x] ?
+	acc x
+
+`cons セルと組の部品は、get ではなく括りのパターンで取り出す`
+`(コンパイル段では、開いた列への get の結果は「数」の種になってしまい、`
+` 列として渡すと包み直されて壊れる。パターンの ~ 名前は列の種のまま残る)`
+#headC : [[~h] [~t] ~tl] ?
+	h
+
+`末尾が 0 (空の印) のときは、コンパイル段では ~ が !_ に束縛してしまうので、列の種のまま戻して返す`
+`(先頭は名前の要素で受ける: 数が先頭の cons では、括りの射影が数をアドレスとして読んでしまう)`
+#tailC : [h [~t] ~tl] ?
+	t ' 0 : t
+	((push [0] 0) ' 1~)
+
+`cons の先頭を語のまま取る (先頭が数でも列でも、射影せずに要素そのものを返す)`
+#headW : [w [~t] ~tl] ?
+	w
+
+#fst3 : [[~a] [~b] ~tl] ?
+	a ' 0 : a
+	((push [0] 0) ' 1~)
+
+#snd3 : [[~a] [~b] ~tl] ?
+	b ' 0 : b
+	((push [0] 0) ' 1~)
+
+#trd3 : [[~a] [~b] [~c] ~tl] ?
+	c ' 0 : c
+	((push [0] 0) ' 1~)
+
+`名前表から符号列を探す: 位置 (id, 1 から) か -1`
+`ブロック形で書く: 中置形だと再帰呼び出しが | の被演算子になり末尾呼び出しにならず、表が長いと積み上がる`
+findGo : [~cell] [~acc] i ?
+	(cell ' 1) :
+		((headW (headC cell)) = (acc ' 0)) :
+			((eqCons (headC cell) acc) = 1) : i
+			findGo (tailC cell) acc (i + 1)
+		findGo (tailC cell) acc (i + 1)
+	-1
+
+#find : [~tab] [~acc] ?
+	findGo tab acc 1
+
+`cons の列の要素数 (セルの有無は ' 1 で見る: 数は ' 0 で自分自身を返すので)`
+`数え上げも末尾呼び出しで回す: 締めは [n, 0] の組で返し cntFst で開ける (数は名前要素で受ける: 広げると !_)`
+#countC : [~cell] ?
+	cntFst (countCGo cell 0)
+
+cntFst : [n ~tl] ?
+	n
+
+countCGo : [~cell] n ?
+	(cell ' 1) : countCGo (tailC cell) (n + 1)
+	[n, 0]
+
+`cons の列の末尾に1要素を足す`
+#appendC : [~cell] [~x] ?
+	((tailC cell) ' 1) : [(headW cell), (appendC (tailC cell) x)]
+	[(headW cell), [x, 0]]
+
+`cons 列どうしを繋ぐ (頭が数でも良いように headW で受ける)`
+#joinW : [~a] [~b] ?
+	(a ' 1) : [(headW a), joinW (tailC a) b]
+	b
+
+`cons の列を逆転させる: 256 セルずつの塊で返す (深い再帰にしない)`
+#revCons : [~cell] ?
+	revJoin cell 0
+
+revJoin : [~cell] [~acc] ?
+	(cell ' 1) : revJoin (dropC cell 256) (joinC (revBlock cell 256) acc)
+	acc
+
+revBlock : [~cell] n ?
+	revBlockGo cell n 0
+
+#revBlockGo : [~cell] n [~acc] ?
+	((cell ' 1) & (n > 0)) : revBlockGo (tailC cell) (n - 1) [(headC cell), acc]
+	acc
+
+`cons 列どうしを繋ぐ (a の後ろに b)`
+#joinC : [~a] [~b] ?
+	(a ' 1) : [(headC a), joinC (tailC a) b]
+	b
+
+`cons の列を n セル落とす`
+#dropC : [~cell] n ?
+	((cell ' 1) & (n > 0)) : dropC (tailC cell) (n - 1)
+	cell
+
+`cons の列の末尾に足す (空の列 0 にも足せる)`
+#snoc : [~cell] [~x] ?
+	cell ' 1 : appendC cell x
+	[x, 0]
+
+`cons の列の末尾に数を足す (x は名前の席で受ける: 括り座だと数が1要素の列に包み直されてしまう)`
+#snocI : [~cell] x ?
+	cell ' 1 : appendI cell x
+	[x, 0]
+
+#appendI : [~cell] x ?
+	((tailC cell) ' 1) : [(headW cell), (appendI (tailC cell) x)]
+	[(headW cell), [x, 0]]
+
+#joinList : [~a] [~b] ?
+	(b ' 1) : joinList (snoc a (headC b)) (tailC b)
+	a
+
+`名前表 (cons の列) から id (1 から) の符号列を引く`
+#nthC : [~cell] n ?
+	n = 0 : headC cell
+	nthC (tailC cell) (n - 1)
+
+`入力 (定義されていない名前) の収集: 本体に出る名前から、局所名と定義名を除く`
+#memI : [~cell] id ?
+	(cell ' 1) : memIStep cell id
+	0
+
+memIStep : [~cell] id ?
+	(headW cell) = id : 1
+	memI (tailC cell) id
+
+#maxI : a b ?
+	a >= b : a
+	b
