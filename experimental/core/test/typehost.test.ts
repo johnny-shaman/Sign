@@ -198,7 +198,7 @@ test("type.sn pins the measurement-layer divergence (inc)", () => {
     [
       "inc : Int -> Int",
       "r   : Int",
-      "`定義の大きさ（本体の木のノード数）`",
+      "sizes",
       "inc : 4",
       "r   : 3",
     ].join("\n"),
@@ -208,7 +208,7 @@ test("type.sn pins the measurement-layer divergence (inc)", () => {
     [
       "inc : A -> A",
       "r   : A",
-      "`定義の大きさ（本体の木のノード数）`",
+      "sizes",
       "inc : 4",
       "r   : 3",
     ].join("\n"),
@@ -230,11 +230,11 @@ test("type.sn pins the parser-slice divergence (product outside brackets)", () =
   const program = "p : 40, 0";
   assert.equal(
     deriveTypes(program).text,
-    ["p : [Int Int]", "`定義の大きさ（本体の木のノード数）`", "p : 3"].join("\n"),
+    ["p : [Int Int]", "sizes", "p : 3"].join("\n"),
   );
   assert.equal(
     runTypeSn(program),
-    ["p : Int", "`定義の大きさ（本体の木のノード数）`", "p : 1"].join("\n"),
+    ["p : Int", "sizes", "p : 1"].join("\n"),
   );
 });
 
@@ -255,11 +255,11 @@ test("type.sn pins the ill-formed bare range", () => {
   const program = "s : 1 ~ 5";
   assert.equal(
     deriveTypes(program).text,
-    ["s : Range", "`定義の大きさ（本体の木のノード数）`", "s : 3"].join("\n"),
+    ["s : Range", "sizes", "s : 3"].join("\n"),
   );
   assert.equal(
     runTypeSn(program),
-    ["s : Int", "`定義の大きさ（本体の木のノード数）`", "s : 1"].join("\n"),
+    ["s : Int", "sizes", "s : 1"].join("\n"),
   );
 });
 
@@ -273,11 +273,11 @@ test("type.sn keeps the defs after a plain failure body", () => {
   // parse level, so r's line never appeared at all.
   assert.equal(
     runTypeSn("x : -\nr : 40 + 2"),
-    ["x : ?", "r : Int", "`定義の大きさ（本体の木のノード数）`", "x : 1", "r : 3"].join("\n"),
+    ["x : ?", "r : Int", "sizes", "x : 1", "r : 3"].join("\n"),
   );
   assert.equal(
     runTypeSn("x : 1 + -\nr : 40 + 2"),
-    ["x : A", "r : Int", "`定義の大きさ（本体の木のノード数）`", "x : 3", "r : 3"].join("\n"),
+    ["x : A", "r : Int", "sizes", "x : 3", "r : 3"].join("\n"),
   );
 });
 
@@ -290,11 +290,11 @@ test("type.sn pins the ill-formed bare range seat pin", () => {
   const program = "f : x ? x ~ 5";
   assert.equal(
     deriveTypes(program).text,
-    ["f : Int -> Range", "`定義の大きさ（本体の木のノード数）`", "f : 4"].join("\n"),
+    ["f : Int -> Range", "sizes", "f : 4"].join("\n"),
   );
   assert.equal(
     runTypeSn(program),
-    ["f : A -> A", "`定義の大きさ（本体の木のノード数）`", "f : 2"].join("\n"),
+    ["f : A -> A", "sizes", "f : 2"].join("\n"),
   );
 });
 
@@ -328,7 +328,7 @@ test("type.sn pins the range-slice divergence for a char range", () => {
     [
       "s : Range",
       "r : [Char ~Char]",
-      "`定義の大きさ（本体の木のノード数）`",
+      "sizes",
       "s : 4",
       "r : 6",
     ].join("\n"),
@@ -338,7 +338,7 @@ test("type.sn pins the range-slice divergence for a char range", () => {
     [
       "s : Range",
       "r : ?",
-      "`定義の大きさ（本体の木のノード数）`",
+      "sizes",
       "s : 4",
       "r : 6",
     ].join("\n"),

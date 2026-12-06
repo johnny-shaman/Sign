@@ -80,7 +80,7 @@
  * where the range may be char-born and the use pins
  * nothing); a name only stood with stays A. Inputs are
  * listed after the
- * definitions, under their own comment line, and the
+ * definitions, under their own marker line, and the
  * definitions are then re-derived with the inputs in
  * hand, so a definition that only names an input takes
  * the input's type.
@@ -145,7 +145,22 @@
  * after a colon, the way the parameter block writes the
  * default itself: `gq : A -> A : Int -> A`.
  *
- * The file also carries, in a final section, each
+ * The file's own skeleton is fixed. The definitions
+ * stand first, unmarked; each section after them is
+ * introduced by a marker line — a line holding
+ * exactly one of the format's reserved words,
+ * `inputs`, `addresses`, `sizes`, `counts`, and
+ * nothing else. The file is machine-generated and
+ * never handwritten, so it holds no comments: these
+ * words are reserved in this format, not in the
+ * language (Sign itself has no reserved words), and
+ * a reader matches a marker whole, never by part.
+ * A lone word that is not a marker is a format
+ * error, not content — every content line carries
+ * ` : `, so a marker-shaped line this reader does
+ * not know means a file it does not know.
+ *
+ * The file also carries, in its own section, each
  * definition's size: the node count of its own body
  * tree, in the same count the compiled stage uses.
  * That is the information a consumer decides
@@ -156,7 +171,7 @@
  * size, through other definitions' bodies, is the
  * consumer's own computation from these.
  *
- * After the sizes, a last section records the
+ * After the sizes, a final section records the
  * repetition counts that are statically determined:
  * a loop writing whose count the file can resolve
  * to a literal, and a countdown recursion (a first
@@ -1651,16 +1666,16 @@ export function deriveTypes(source: string, header?: ReadonlyMap<string, HeaderS
   const width = Math.max(...[...lines, ...inputs].map((l) => l.name.length), 0);
   const parts = lines.map((l) => `${l.name.padEnd(width)} : ${printType(l.type)}`);
   if (inputs.length > 0) {
-    parts.push("`このファイルで定義されていない名前（入力）`");
+    parts.push("inputs");
     for (const i of inputs) parts.push(`${i.name.padEnd(width)} : ${printType(i.type)}`);
   }
   if (addresses.length > 0) {
-    parts.push("`このファイルが触るアドレス（# で書き、@ で取る）`");
+    parts.push("addresses");
     const aw = Math.max(...addresses.map((a) => a.name.length), 0);
     for (const a of addresses) parts.push(`${a.name.padEnd(aw)} : ${printType(a.type)}`);
   }
   if (lines.length > 0) {
-    parts.push("`定義の大きさ（本体の木のノード数）`");
+    parts.push("sizes");
     for (const l of lines) parts.push(`${l.name.padEnd(width)} : ${l.size as number}`);
   }
   // The counts, in the definitions' own order (a
@@ -1677,7 +1692,7 @@ export function deriveTypes(source: string, header?: ReadonlyMap<string, HeaderS
     }
   }
   if (lines.length > 0 && countLines.length > 0) {
-    parts.push("`繰り返しの回数（静的に決まるもの）`");
+    parts.push("counts");
     for (const c of countLines) {
       parts.push(`${c.name.padEnd(width)} : ${counts.get(c.name) as bigint}`);
     }
@@ -2371,15 +2386,21 @@ class TypeParser {
 }
 
 /** Read a type file's text back into signatures: the
- *  definitions, then the inputs under their comment
- *  line, then the addresses under theirs, then the
- *  sizes under theirs, then the repetition counts
- *  under theirs — a size line and a count line are a
- *  name and a plain count, not a type, and they are
- *  returned apart (the header a file states uses
- *  neither). A definition with no count line has no
- *  statically-determined count: the absence is the
- *  open case, not a zero. */
+ *  definitions first, then each section under its
+ *  marker line — the format's reserved words `inputs`,
+ *  `addresses`, `sizes`, `counts`, each standing
+ *  alone on its line. A size line and a count line
+ *  are a name and a plain count, not a type, and
+ *  they are returned apart (the header a file states
+ *  uses neither). A definition with no count line
+ *  has no statically-determined count: the absence
+ *  is the open case, not a zero. A lone word that is
+ *  not a marker is no content line either — every
+ *  content line carries ` : ` — so it falls to the
+ *  line check below and is refused as a format
+ *  error: the file is machine-generated, and an
+ *  unknown marker means a file this reader does
+ *  not know. */
 export function parseTypeFile(text: string): { lines: TypeLine[]; inputs: TypeLine[]; addresses: TypeLine[]; sizes: { name: string; size: number }[]; counts: { name: string; count: number }[] } {
   const lines: TypeLine[] = [];
   const inputs: TypeLine[] = [];
@@ -2390,16 +2411,12 @@ export function parseTypeFile(text: string): { lines: TypeLine[]; inputs: TypeLi
   for (const raw of text.split(/\r?\n/u)) {
     const line = raw.trim();
     if (line === "") continue;
-    if (line.startsWith("`")) {
-      // The count and size sections are checked
-      // first: their headers name no address, so the
-      // rule below would otherwise file them under
-      // the inputs.
-      if (line.includes("回数")) section = 4;
-      else if (line.includes("大きさ")) section = 3;
-      else section = line.includes("アドレス") ? 2 : 1;
-      continue;
-    }
+    // A marker line is exactly one reserved word and
+    // nothing else; it only switches the section.
+    if (line === "inputs") { section = 1; continue; }
+    if (line === "addresses") { section = 2; continue; }
+    if (line === "sizes") { section = 3; continue; }
+    if (line === "counts") { section = 4; continue; }
     const m = /^([A-Za-z_][A-Za-z0-9_]*|0x[0-9A-Fa-f]+|[0-9]+x[0-9A-Fa-f]+)\s+:\s+(.*)$/u.exec(line);
     if (m === null) throw new Error(`a type file line does not parse: ${line}`);
     if (section === 3 || section === 4) {

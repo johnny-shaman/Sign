@@ -589,7 +589,7 @@ application), and only a determining use pins it (an
 operand of the range family is an Int, unless it stands
 beside a char literal, where the range may be char-born
 and the use pins nothing). Inputs are
-listed after the definitions under their own comment
+listed after the definitions under their own marker
 line, and the definitions are re-derived with the
 inputs in hand.
 The type file is a `.st` file — the source's own
@@ -649,6 +649,20 @@ program never stands on, are not handed in. The
 value stage does not take inputs in — an input
 name there stays undefined, and answers standing
 on it stay `!_` or unapplied.
+The `.st`'s own skeleton is fixed: the definitions
+stand first, unmarked, and each section after them
+is introduced by a marker line — a line holding
+exactly one of the format's reserved words,
+`inputs`, `addresses`, `sizes`, `counts`, and
+nothing else. The file is machine-generated and
+never handwritten, so it holds no comments: the
+four words are reserved in this format, not in
+the language (Sign itself has no reserved words),
+and a reader matches a marker whole, never by
+part. A lone word that is not a marker is a
+format error, not content — every content line
+carries ` : `, so a marker-shaped line a reader
+does not know means a file it does not know.
 The addresses a file touches stand in their own
 section of the `.st`, keyed by the address value
 itself, and the line states the place's shape —
@@ -690,7 +704,7 @@ definition the shown code never brings to a value
 keeps its derived type; nothing is extrapolated
 past the covered uses. See
 `examples/demo-types2.ts`.
-A final section of the `.st` records each
+The `sizes` section of the `.st` records each
 definition's size: the node count of its own body
 tree, in the same count the compiled stage uses.
 That is the information the substitution-versus-
@@ -702,7 +716,8 @@ expanded size, through other definitions' bodies,
 is the consumer's own computation from these.
 See `examples/demo-types-size.ts`.
 
-After the sizes, a last section records the
+After the sizes, a final section — the `counts`
+section — records the
 repetition counts that are statically determined
 (the designer's ruling, 2026-12-06: a loop count
 is a static fact of the same kind as a size, so

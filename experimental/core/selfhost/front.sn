@@ -118,7 +118,7 @@ p3 : [~t] ?
 	(headC (tailC (tailC (tailC t)))) ' 1
 
 `==== .st (型ファイル) の読み取り: 第3入力 stText から署名を作る ====`
-`行は 名前 : 型 の形で、括りの外にある -> の数が口数。コメント行 (バッククォート始まり) とアドレス行 (数字始まり) は飛ばす。名前が表に無い行も飛ばす (表は育てない)`
+`行は 名前 : 型 の形で、括りの外にある -> の数が口数。節は目印行 (書式の予約語だけが立つ行) で切り替え、アドレス行 (数字始まり) は飛ばす。名前が表に無い行も飛ばす (表は育てない)`
 
 `戻りは [sts, szs, 0]: sts は [id, 口数] の cons、szs は [id, 自分の大きさ] の cons (大きさの節に載る名前のうち、定義の節で型が Int か Char ちょうどだった名前だけ — 置換の候補の印と大きさ。TS 側で .st の大きさの節が消費側の計算の材料になるという取り決めの、読み手側)`
 #stSigOf : [~tab] ?
@@ -142,13 +142,12 @@ stSigLine : [~line] [~tab] [~bk] [~st] ?
 	(line ' 1) : stSigLineGo line tab bk st
 	st
 
-`見出し行 (バッククォート始まり) の行は、今いる節を決める: 大 (22823) があれば大きさの節、ア (12450) があればアドレスの節、入 (20837) があれば入力の節、回 (22238) があれば回数の節。どれも無ければ今の節のまま (定義の節の見出しはこの形)`
+`目印行は、今いる節を決める: 行全体が書式の予約語と一致した時だけ節が移る (inputs が入力の節、addresses がアドレスの節、sizes が大きさの節、counts が回数の節)。部分一致や含む含まないでは決めない — 目印は行そのもの`
 stSigLineGo : [~line] [~tab] [~bk] [[~sts] [~scl] [~szs] sec] ?
-	((headW line) = 96) & ((memI line 22823) = 1) : [sts, scl, szs, 3]
-	((headW line) = 96) & ((memI line 12450) = 1) : [sts, scl, szs, 2]
-	((headW line) = 96) & ((memI line 20837) = 1) : [sts, scl, szs, 1]
-	((headW line) = 96) & ((memI line 22238) = 1) : [sts, scl, szs, 4]
-	(headW line) = 96 : [sts, scl, szs, sec]
+	(eqCons line [105, [110, [112, [117, [116, [115, 0]]]]]]) = 1 : [sts, scl, szs, 1]
+	(eqCons line [97, [100, [100, [114, [101, [115, [115, [101, [115, 0]]]]]]]]]) = 1 : [sts, scl, szs, 2]
+	(eqCons line [115, [105, [122, [101, [115, 0]]]]]) = 1 : [sts, scl, szs, 3]
+	(eqCons line [99, [111, [117, [110, [116, [115, 0]]]]]]) = 1 : [sts, scl, szs, 4]
 	((headW line) >= 48) & ((headW line) <= 57) : [sts, scl, szs, sec]
 	stSigEntry line tab bk [sts, scl, szs, sec]
 

@@ -698,7 +698,7 @@ test("riscv shared values: a definition standing on an input is shared; the inpu
   // boot with another k placed answers afresh.
   const src = ["n : k + 1", "m : n + n", "f : x ? k + x"].join("\n");
   const header = headerFromTypeFile(
-    ["f : A -> A", "m : A", "n : A", "`入力`", "k : Int"].join("\n"),
+    ["f : A -> A", "m : A", "n : A", "inputs", "k : Int"].join("\n"),
   );
   const { compiled, inputs, skipped } = compileProgramRiscv(src, header);
   assert.deepEqual(skipped, []);
@@ -722,7 +722,7 @@ test("riscv: a mixed header's bracket seats wait; the rest of the file runs", { 
 
 test("riscv inputs: an Int input is handed in through its cell", { skip: qemuSkip }, () => {
   const src = ["n : k + 1", "m : k * 2"].join("\n");
-  const header = headerFromTypeFile(["m : A", "n : A", "`入力`", "k : Int"].join("\n"));
+  const header = headerFromTypeFile(["m : A", "n : A", "inputs", "k : Int"].join("\n"));
   const { inputs, skipped } = compileProgramRiscv(src, header);
   assert.deepEqual(skipped, []);
   assert.deepEqual(
@@ -763,7 +763,7 @@ test("riscv inputs: a Char input and a sequence of chars, read as a compiler rea
     [
       "c : A", "c0 : A", "last : A",
       "n : A", "past : A", "pick : A", "pick2 : A", "sum : A", "up : A", "w1 : A", "whole : A",
-      "`入力`", "ch : Char", "src : [Char ~Char]",
+      "inputs", "ch : Char", "src : [Char ~Char]",
     ].join("\n"),
   );
   const { inputs, skipped, inputDataBase } = compileProgramRiscv(src, header);
@@ -802,7 +802,7 @@ test("riscv inputs: a Char input and a sequence of chars, read as a compiler rea
   // empty record at the data area's base.
   const bare = runQemuInputs(
     ["c0 : src ' 0", "sum : [+] src", "whole : src", "n : ((src ' 2) & 3) | ((src ' 1) & 2) | ((src ' 0) & 1) | 0"].join("\n"),
-    headerFromTypeFile(["c0 : A", "n : A", "sum : A", "whole : A", "`入力`", "src : [Char ~Char]"].join("\n")),
+    headerFromTypeFile(["c0 : A", "n : A", "sum : A", "whole : A", "inputs", "src : [Char ~Char]"].join("\n")),
     () => {},
   );
   assert.deepEqual(bare, ["!_", "0", inputDataBase.toString(), "0"]);
@@ -821,7 +821,7 @@ test("riscv inputs: a sequence of Ints, forwarded through a function", { skip: q
     "t : [+] nums",
   ].join("\n");
   const header = headerFromTypeFile(
-    ["f : A", "first : A -> A", "t : A", "`入力`", "nums : [Int ~Int]"].join("\n"),
+    ["f : A", "first : A -> A", "t : A", "inputs", "nums : [Int ~Int]"].join("\n"),
   );
   const { inputs, skipped } = compileProgramRiscv(src, header);
   assert.deepEqual(skipped, []);
@@ -840,7 +840,7 @@ test("riscv inputs: what the header leaves open is not handed in, and a definiti
   // An input whose stated type is A states no shape a
   // host can hand in: the definition standing on it
   // is skipped, as on the WASM side.
-  const open = compileProgramRiscv("n : k + 1", headerFromTypeFile("`入力`\nk : A"));
+  const open = compileProgramRiscv("n : k + 1", headerFromTypeFile("inputs\nk : A"));
   assert.deepEqual(open.inputs, []);
   assert.deepEqual(
     open.skipped.map((s) => s.name),
@@ -849,14 +849,14 @@ test("riscv inputs: what the header leaves open is not handed in, and a definiti
   // A name the file defines is a definition even when
   // the header also lists it as an input.
   const definedSrc = ["k : 5", "n : k + 1"].join("\n");
-  const definedHeader = headerFromTypeFile(["k : Int", "n : A", "`入力`", "k : Int"].join("\n"));
+  const definedHeader = headerFromTypeFile(["k : Int", "n : A", "inputs", "k : Int"].join("\n"));
   const defined = compileProgramRiscv(definedSrc, definedHeader);
   assert.deepEqual(defined.inputs, []);
   assert.deepEqual(defined.skipped, []);
   assert.deepEqual(runQemuInputs(definedSrc, definedHeader, () => {}), ["5", "6"]);
   // An input the program never stands on is not
   // reported (and gets no cell).
-  const unused = compileProgramRiscv("n : 1", headerFromTypeFile(["n : A", "`入力`", "k : Int"].join("\n")));
+  const unused = compileProgramRiscv("n : 1", headerFromTypeFile(["n : A", "inputs", "k : Int"].join("\n")));
   assert.deepEqual(unused.inputs, []);
 });
 
@@ -937,7 +937,7 @@ test("riscv header: demo50's walk over a handed-in source — the recursive len 
       "len : [Char ~Char] -> A",
       "n : A",
       "top : A",
-      "`このファイルで定義されていない名前（入力）`",
+      "inputs",
       "ch : Char",
       "src : [Char ~Char]",
     ].join("\n"),
@@ -1276,7 +1276,7 @@ test("riscv layout: the GiB-scale map — code room, cells, heap base and input 
   // does hand out: the input cells, the input data
   // base, and the ELF's own code segment.
   const src = ["n : k + 1", "inc : x ? x + 1"].join("\n");
-  const header = headerFromTypeFile(["inc : A -> A", "n : A", "`入力`", "k : Int"].join("\n"));
+  const header = headerFromTypeFile(["inc : A -> A", "n : A", "inputs", "k : Int"].join("\n"));
   const result = compileProgramRiscv(src, header);
   assert.deepEqual(result.skipped, []);
   // The cells sit 64 MiB into RAM — the code's own

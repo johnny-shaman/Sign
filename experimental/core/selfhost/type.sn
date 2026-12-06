@@ -777,9 +777,10 @@ tyTxtComma : [44, [32, 0]]
 
 tyColonSpace : [32, [58, [32, 0]]]
 
-tyHeadInputs : [96, [12371, [12398, [12501, [12449, [12452, [12523, [12391, [23450, [32681, [12373, [12428, [12390, [12356, [12394, [12356, [21517, [21069, [65288, [20837, [21147, [65289, [96, 0]]]]]]]]]]]]]]]]]]]]]]]
+`節の目印は書式の予約語だけが立つ行 (.st にコメントは入らない: 目印は文ではなく語そのもの)`
+tyMarkInputs : [105, [110, [112, [117, [116, [115, 0]]]]]]
 
-tyHeadSizes : [96, [23450, [32681, [12398, [22823, [12365, [12373, [65288, [26412, [20307, [12398, [26408, [12398, [12494, [12540, [12489, [25968, [65289, [96, 0]]]]]]]]]]]]]]]]]]]
+tyMarkSizes : [115, [105, [122, [101, [115, 0]]]]]
 
 tyPrint : [~t] ?
 	(t ' 0) = 0 : tyTxtA
@@ -861,8 +862,8 @@ tyAllLines : [~good] [~inids] [~genv] [~tab] w ?
 
 tyLinesJoin : [~dl] [~il] [~sl] ndefs ?
 	ndefs = 0 : dl
-	(il ' 1) : joinC (joinC (snoc dl tyHeadInputs) il) [tyHeadSizes, sl]
-	joinC dl [tyHeadSizes, sl]
+	(il ' 1) : joinC (joinC (snoc dl tyMarkInputs) il) [tyMarkSizes, sl]
+	joinC dl [tyMarkSizes, sl]
 
 tyWidth : [~good] [~inids] [~tab] ?
 	maxI (tyWidthDefs good tab) (tyWidthIds inids tab)

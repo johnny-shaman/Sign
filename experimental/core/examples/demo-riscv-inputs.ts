@@ -47,7 +47,7 @@ const st = [
   "c : A",
   "n : A",
   "top : A",
-  "`このファイルで定義されていない名前（入力）`",
+  "inputs",
   "ch : Char",
   "src : [Char ~Char]",
 ].join("\n");

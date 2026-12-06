@@ -286,7 +286,7 @@ test("self-hosting .st: prog7 (a point-free definition) compiles by its .st", ()
   // signature from the .st and folds the call.
   const programText = readFileSync(new URL("../../selfhost/spec/prog7.sn", import.meta.url), "utf8");
   const st = deriveTypes(programText).text;
-  assert.equal(st, ["g : A -> A -> A", "f : Int -> Int", "r : Int", "`定義の大きさ（本体の木のノード数）`", "g : 4", "f : 3", "r : 3"].join("\n"));
+  assert.equal(st, ["g : A -> A -> A", "f : Int -> Int", "r : Int", "sizes", "g : 4", "f : 3", "r : 3"].join("\n"));
   const emitted = runSignCompiler(programText, undefined, st);
   const inst = new WebAssembly.Instance(new WebAssembly.Module(emitted), {});
   const memory = (inst.exports as { memory: WebAssemblyMemory }).memory;
@@ -1210,35 +1210,39 @@ test("self-hosting pins: mini arithmetic over the new literals follows the stage
 
 test("self-hosting .st: a counts-section line is never read as a size", () => {
   // Regression for the .st counts section (piece 2).
-  // front.sn's section walk decided the current section
-  // by single-kanji markers (大 sizes, ア addresses,
-  // 入 inputs); the counts heading `繰り返しの回数…`
-  // carries none of them, so the section stayed at
-  // "sizes" and count lines were indexed AS SIZES. The
-  // real size line, indexed later, shadowed the count in
-  // the bucket lookup — an accident of insertion order,
-  // not a format guarantee. Here k's true size is 20 and
-  // its recorded count is 2: with k's size line removed
-  // from the derived .st, the pre-fix compiler read the
-  // count 2 as k's size, judged k's expanded size small,
-  // substituted k at its reference sites, and emitted
-  // different bytes (2960 vs the 2069 of the no-.st
-  // compile, measured). After the fix the counts heading
-  // moves the walk to its own section state (4) whose
-  // lines are dropped, so the hand-adjusted .st compiles
-  // exactly like no .st at all — and with the real size
-  // present, the counts section changes nothing either.
+  // A count line and a size line have the same shape
+  // (`name : N`), so only the section tells them
+  // apart: front.sn's walk switches sections on the
+  // marker lines (the format's reserved words, matched
+  // whole) and drops the counts section's lines
+  // outright. (In the old prose-heading format the
+  // walk matched single kanji, the counts heading
+  // carried none of the sizes marker's, and count
+  // lines were indexed AS SIZES — the real size line,
+  // indexed later, shadowed the count in the bucket
+  // lookup, an accident of insertion order, not a
+  // format guarantee.) Here k's true size is 20 and
+  // its recorded count is 2: with k's size line
+  // removed from the derived .st, a walk that filed
+  // the count under sizes would read 2 as k's size,
+  // judge k's expanded size small, substitute k at
+  // its reference sites, and emit different bytes
+  // (2960 vs the 2069 of the no-.st compile, measured
+  // in the old format). With the marker walk the
+  // hand-adjusted .st compiles exactly like no .st
+  // at all — and with the real size present, the
+  // counts section changes nothing either.
   const program =
     "down : n a ?\n\tn = 0 : a\n\tdown (n - 1) (a + 1)\n" +
     "k : (down 2 0) + 1 + 1 + 1 + 1 + 1 + 1 + 1\nu : k + k\n";
   const st = deriveTypes(program).text;
   const lines = st.split("\n");
-  assert.ok(lines.some((l) => l.includes("繰り返し")), "the derived .st has a counts section");
+  assert.ok(lines.includes("counts"), "the derived .st has a counts section");
   assert.ok(lines.some((l) => /^k\s+:\s+2$/.test(l)), "the counts section records k : 2 (the countdown entry call inside k)");
   assert.ok(lines.some((l) => /^k\s+:\s+20$/.test(l)), "the sizes section records k : 20");
   const dropCounts = (text: string) => {
     const ls = text.split("\n");
-    const at = ls.findIndex((l) => l.includes("繰り返し"));
+    const at = ls.findIndex((l) => l === "counts");
     return at < 0 ? text : ls.slice(0, at).join("\n");
   };
   const noKSize = lines.filter((l) => !/^k\s+:\s+20$/.test(l)).join("\n");

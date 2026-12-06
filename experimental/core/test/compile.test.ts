@@ -1088,7 +1088,7 @@ function putSeq(mem: DataView, addr: number, values: readonly bigint[]): void {
 
 test("compiler inputs: an Int input is handed in through its cell, and read at call time", async () => {
   const src = ["n : k + 1", "m : k * 2"].join("\n");
-  const st = ["m : A", "n : A", "`このファイルで定義されていない名前（入力）`", "k : Int"].join("\n");
+  const st = ["m : A", "n : A", "inputs", "k : Int"].join("\n");
   let kCell = 0;
   const { exports, result } = runWasmInputs(src, st, (mem, inputs) => {
     kCell = cellOf(inputs, "k");
@@ -1120,7 +1120,7 @@ test("compiler shared values: a definition standing on an input is shared; the i
   // a function body mentioning k reads the cell at
   // every call. A fresh instance reads afresh.
   const src = ["n : k + 1", "m : n + n", "f : x ? k + x"].join("\n");
-  const st = ["f : A -> A", "m : A", "n : A", "`このファイルで定義されていない名前（入力）`", "k : Int"].join("\n");
+  const st = ["f : A -> A", "m : A", "n : A", "inputs", "k : Int"].join("\n");
   let kCell = 0;
   let view: DataView | undefined;
   const { exports, result } = runWasmInputs(src, st, (mem, inputs) => {
@@ -1160,7 +1160,7 @@ test("compiler inputs: a Char input, and a sequence of chars handed in as a reco
     "up : A",
     "w1 : A",
     "whole : A",
-    "`このファイルで定義されていない名前（入力）`",
+    "inputs",
     "ch : Char",
     "src : [Char ~Char]",
   ].join("\n");
@@ -1201,7 +1201,7 @@ test("compiler inputs: a sequence of Ints, forwarded through a function", async 
     "f : A",
     "first : A -> A",
     "t : A",
-    "`このファイルで定義されていない名前（入力）`",
+    "inputs",
     "nums : [Int ~Int]",
   ].join("\n");
   const recAddr = 40960;
@@ -1222,7 +1222,7 @@ test("compiler inputs: what the header leaves open is not handed in, and a defin
   // An input whose stated type is A states no shape a
   // host can hand in: the definition standing on it is
   // skipped, as before this piece.
-  const open = compileProgram("n : k + 1", headerFromTypeFile("`入力`\nk : A"));
+  const open = compileProgram("n : k + 1", headerFromTypeFile("inputs\nk : A"));
   assert.deepEqual(open.inputs, []);
   assert.deepEqual(
     open.skipped.map((s) => s.name),
@@ -1232,7 +1232,7 @@ test("compiler inputs: what the header leaves open is not handed in, and a defin
   // the header also lists it as an input.
   const defined = compileProgram(
     ["k : 5", "n : k + 1"].join("\n"),
-    headerFromTypeFile(["k : Int", "n : A", "`入力`", "k : Int"].join("\n")),
+    headerFromTypeFile(["k : Int", "n : A", "inputs", "k : Int"].join("\n")),
   );
   assert.deepEqual(defined.inputs, []);
   assert.deepEqual(defined.skipped, []);
@@ -1242,7 +1242,7 @@ test("compiler inputs: what the header leaves open is not handed in, and a defin
   // reported (and gets no cell).
   const unused = compileProgram(
     "n : 1",
-    headerFromTypeFile(["n : A", "`入力`", "k : Int"].join("\n")),
+    headerFromTypeFile(["n : A", "inputs", "k : Int"].join("\n")),
   );
   assert.deepEqual(unused.inputs, []);
 });
@@ -1284,7 +1284,7 @@ test("compiler seats: a self-call over a bracket seat folds with the .st header"
   // cd is a countdown on its first mouth and r applies it
   // with a literal 2, so the counts section records the
   // statically-determined count against r.
-  assert.equal(text, ["cd : Int -> [Int ~Int] -> Int", "r  : Int", "`定義の大きさ（本体の木のノード数）`", "cd : 20", "r  : 9", "`繰り返しの回数（静的に決まるもの）`", "r  : 2"].join("\n"));
+  assert.equal(text, ["cd : Int -> [Int ~Int] -> Int", "r  : Int", "sizes", "cd : 20", "r  : 9", "counts", "r  : 2"].join("\n"));
   const result = compileProgram(src, header);
   assert.deepEqual(result.skipped, []);
   const instance = new WebAssembly.Instance(new WebAssembly.Module(result.wasm), {});

@@ -48,14 +48,14 @@ console.log(program);
 
 // The header, written beside the source as its .st:
 // the definitions' signatures, then the inputs under
-// their comment line, with the shapes a host hands in.
+// their marker line, with the shapes a host hands in.
 const st = [
   "c   : A",
   "cnt : [Char ~Char] -> A",
   "len : [Char ~Char] -> A",
   "n   : A",
   "top : A",
-  "`このファイルで定義されていない名前（入力）`",
+  "inputs",
   "ch  : Char",
   "src : [Char ~Char]",
 ].join("\n");
