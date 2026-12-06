@@ -1623,6 +1623,31 @@ test("compiler literals: 0u is a char constant, 0r / 0b are UInt word constants"
   assert.equal(val(exports["w"]!()), 0n);
 });
 
+test("compiler: the question = over composites is outside the slice, by name; the char mix agrees (2026-12-06)", () => {
+  // The value stage answers the question `=` over
+  // composites by identity now; the compiled slice
+  // has never carried a composite as a comparison
+  // operand, so those definitions are skipped with
+  // their standing reasons rather than miscompiled.
+  const seq = compileProgram("a : [1 2]\nsame : a = a");
+  assert.deepEqual(seq.compiled, ["a"]);
+  assert.deepEqual(seq.skipped.map((s) => [s.name, s.reason]), [["same", "a sequence as an operand (a later piece)"]]);
+  const struct = compileProgram("s :\n\tx : 1\nss : s = s");
+  assert.deepEqual(struct.skipped.map((s) => [s.name, s.reason]), [["ss", "a structure as an operand (a later piece)"]]);
+  const fnAddr = compileProgram("f : x ? x + 1\ndd : $f = $f");
+  assert.deepEqual(fnAddr.skipped.map((s) => [s.name, s.reason]), [["dd", "a function as an operand (a later piece)"]]);
+  // The char mix is in the slice, and its answers
+  // agree with the value stage: by the char's code.
+  const src = ["a : \\a = 97", "b : \\a = 98", "c : 97 = \\a", "d : \\a = 0r61", "e : \\a = 0r62"].join("\n");
+  const { exports, skipped } = runWasm(src);
+  assert.deepEqual(skipped, []);
+  assert.equal(val(exports["a"]!()), 97n);
+  assert.equal(val(exports["b"]!()), undefined);
+  assert.equal(val(exports["c"]!()), 97n);
+  assert.equal(val(exports["d"]!()), 97n);
+  assert.equal(val(exports["e"]!()), undefined);
+});
+
 test("compiler UInt: arithmetic wraps, division and comparison are unsigned", () => {
   const src = [
     "w : 0rFFFFFFFFFFFFFFFF + 0r1",

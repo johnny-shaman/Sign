@@ -184,6 +184,21 @@ test("llvm: definitions outside the slice are skipped with reasons", () => {
   assert.match(reasons.get("m") as string, /operator % is outside the slice/);
 });
 
+test("llvm: the question = over composites and the char mix are outside the slice, by name (2026-12-06)", () => {
+  // The value stage answers the question `=` over
+  // composites by identity now; this slice carries
+  // neither sequences nor char literals, so the
+  // definitions are skipped with their standing
+  // reasons rather than miscompiled.
+  const seq = compileProgramLlvm("a : [1 2]\nsame : a = a");
+  const seqReasons = new Map(seq.skipped.map((s) => [s.name, s.reason]));
+  assert.equal(seqReasons.get("a"), "a sequence is outside the slice (a later piece)");
+  assert.equal(seqReasons.get("same"), "it stands on a, which is outside the slice");
+  const chr = compileProgramLlvm("ci : \\a = 97");
+  assert.deepEqual(chr.compiled, []);
+  assert.equal(chr.skipped[0]?.reason, "a char literal is outside the slice");
+});
+
 test("llvm: a program with skipped definitions still runs its compiled part", { skip: toolSkip }, () => {
   const src = ["s : `text`", "t : s", "a : 6 * 7"].join("\n");
   const { header } = deriveHeader(src);

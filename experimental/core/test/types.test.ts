@@ -36,6 +36,19 @@ test("type file: the revived negations derive the left type (2026-12-04)", () =>
   );
 });
 
+test("type file: derivation over the identity `=` does not crash (2026-12-06)", () => {
+  // The question `=` over composites is identity in
+  // the value stage now; derivation measures those
+  // programs like any other — the identity def
+  // carries its sequence's birth, the char mix its
+  // Char.
+  const src = ["a : [1 2]", "same : a = a", "ci : \\a = 97"].join("\n");
+  assert.equal(
+    deriveTypes(src).text,
+    ["a    : [Int Int]", "same : [Int Int]", "ci   : Char", "sizes", "a    : 4", "same : 3", "ci   : 3"].join("\n"),
+  );
+});
+
 test("type file: the skeleton — marker lines, no comments, reserved words exact", () => {
   // The .st is machine-generated and never
   // handwritten, so it holds no comments: sections

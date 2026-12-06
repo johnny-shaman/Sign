@@ -1945,6 +1945,7 @@ class Evaluator {
           this.notice(line, "address-number-mix");
           return CARRIED; // the mix's !_ is carried (R62)
         }
+        if (op === "=") return VOID; // an address and a value of another kind are never the same one
         throw new SignNotYetError(line, "an address compared with a non-number (the vessel side is V12)");
       }
       if (l.type === "char" && r.type === "char") {
@@ -1976,6 +1977,24 @@ class Evaluator {
         return (op === "<" ? c < 0 : op === "<=" ? c <= 0 : op === ">" ? c > 0 : c >= 0) ? l : VOID;
       }
       if (
+        op === "=" &&
+        ((l.type === "char" && (r.type === "int" || r.type === "uint")) ||
+          (r.type === "char" && (l.type === "int" || l.type === "uint")))
+      ) {
+        // A char beside an Int or a UInt: the reference
+        // guide puts chars and the Number family in the one
+        // target set of `=` (Number系Atom・文字・Address),
+        // and a char beside a Float already compares by
+        // value in the float family above — so the mix
+        // compares by the magnitude the char carries, its
+        // code. (The sources name the target set, not the
+        // mixed case in so many words; this is the one
+        // judgment call of the identity piece, 2026-12-06.)
+        const lm = l.type === "char" ? BigInt(l.code) : (l as { value: bigint }).value;
+        const rm = r.type === "char" ? BigInt(r.code) : (r as { value: bigint }).value;
+        return lm === rm ? l : VOID;
+      }
+      if (
         (l.type === "int" || l.type === "uint") &&
         (r.type === "int" || r.type === "uint")
       ) {
@@ -1989,12 +2008,20 @@ class Evaluator {
         }
         return this.compare(op, l.value, r.value) ? l : VOID;
       }
-      throw new SignNotYetError(
-        line,
-        op === "="
-          ? "`=` over a sequence (V12; `==` compares deeply)"
-          : "an ordering comparison over a sequence has no reading (V6)",
-      );
+      if (op === "=") {
+        // The question `=` over everything else is
+        // identity (2026-12-06): not "do the contents
+        // agree" — that is `==`'s question, answered
+        // deeply above — but "is it the same one?". A
+        // sequence, a structure, a range descriptor or a
+        // function value that reaches here answers with
+        // itself when both sides are the one object, and
+        // `!_` when they are two, however much their
+        // contents agree; values of different kinds are
+        // never the same one.
+        return this.sameOne(l, r) ? l : VOID;
+      }
+      throw new SignNotYetError(line, "an ordering comparison over a sequence has no reading (V6)");
     }
 
     if (ARITHMETIC.has(op)) {
@@ -2027,8 +2054,11 @@ class Evaluator {
    *  family, exactly as the comparison block decides it for
    *  `=` itself — the decision `!=` negates. The
    *  address-number mix is the caller's (it answers the
-   *  carried `!_` there, not a boolean); the families `=`
-   *  has no reading over throw here as they do there. */
+   *  carried `!_` there, not a boolean). Over composites
+   *  this helper still refuses, as it always did: the
+   *  identity reading `=` gained there (2026-12-06) was
+   *  not extended to `!=`, whose law is decided
+   *  separately. */
   private equalByValue(l: Value, r: Value, line: number): boolean {
     if (l.type === "place" && r.type === "place") return l.at === r.at;
     if (l.type === "char" && r.type === "char") return l.code === r.code;
@@ -2049,6 +2079,26 @@ class Evaluator {
       return l.value === r.value;
     }
     throw new SignNotYetError(line, "`=` over a sequence (V12; `==` compares deeply)");
+  }
+
+  /** Identity for the question `=` (2026-12-06): whether
+   *  two values are the same one, not whether their
+   *  contents agree (that is `==`'s question, deepEqual).
+   *  A lifted function's identity is its address key (R62:
+   *  the same tree lives at the same address); a place
+   *  view's identity is the view itself — base, width,
+   *  from, step, count — as a place's identity is its
+   *  address; every other composite is the object it is,
+   *  so two separately built sequences, structures or
+   *  range descriptors are two, however equal their
+   *  contents, and values of different kinds are never
+   *  the same one. */
+  private sameOne(l: Value, r: Value): boolean {
+    if (l.type === "addr" && r.type === "addr") return l.key === r.key;
+    if (l.type === "pview" && r.type === "pview") {
+      return l.base === r.base && l.width === r.width && l.from === r.from && l.step === r.step && l.count === r.count;
+    }
+    return l === r;
   }
 
   /** Deep equality for `==` (V6): Ints by value, sequences

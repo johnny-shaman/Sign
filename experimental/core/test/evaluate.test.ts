@@ -64,6 +64,74 @@ test("comparisons give the left side or !_ (V6)", () => {
   assert.deepEqual(lineValues("1 == 1 == 1\n2 == 3 == 3\n1 == (3 < 2) == 1"), ["1", "!_", "!_"]);
 });
 
+test("the question = over composites is identity: the same one, not the same contents (2026-12-06)", () => {
+  // `==` asks whether the contents all agree; the question
+  // `=` asks whether it is the same one — the same address,
+  // the same object. Two separately built sequences with
+  // agreeing contents are two.
+  assert.deepEqual(lineValues("a : [1 2]\na = a"), ["1 2"]);
+  assert.deepEqual(lineValues("a : [1 2]\nb : a\na = b"), ["1 2"]); // an alias holds the same one
+  assert.deepEqual(lineValues("[1 2] = [1 2]"), ["!_"]);
+  assert.deepEqual(lineValues("[1 2] = [1 3]"), ["!_"]);
+  assert.deepEqual(lineValues("[1 2] == [1 2]"), ["1 2"]); // == still compares the contents themselves
+  assert.deepEqual(lineValues("[1 2] = 3\n3 = [1 2]"), ["!_", "!_"]); // different kinds are never the same one
+  // A slice a definition holds is one object; two slices
+  // of the same source are two.
+  assert.deepEqual(lineValues("a : [1 2 3]\nb : a ' [0 ~ 1]\nb = b"), ["1 2"]);
+  assert.deepEqual(lineValues("a : [1 2 3]\na ' [0 ~ 1] = a ' [0 ~ 1]"), ["!_"]);
+  // Chains fold right, identity per adjacent pair.
+  assert.deepEqual(lineValues("a : [1 2]\na = a = a"), ["1 2"]);
+  assert.deepEqual(lineValues("[1 2] = [1 2] = [1 2]"), ["!_"]);
+});
+
+test("identity for structures, ranges and function addresses (2026-12-06)", () => {
+  assert.deepEqual(allValues("s :\n\tx : 1\n\ty : 2\ns = s"), ["[x : 1 y : 2]", "[x : 1 y : 2]"]);
+  assert.deepEqual(allValues("s :\n\tx : 1\nt :\n\tx : 1\ns = t"), ["[x : 1]", "[x : 1]", "!_"]); // equal contents, two structures
+  assert.deepEqual(allValues("s :\n\tx : 1\nt :\n\tx : 1\ns == t"), ["[x : 1]", "[x : 1]", "[x : 1]"]);
+  assert.deepEqual(lineValues("r : (1 ~ 5)\nr = r"), ["1 ~ 5"]);
+  assert.deepEqual(lineValues("(1 ~ 5) = (1 ~ 5)"), ["!_"]); // two descriptors
+  assert.deepEqual(lineValues("r : (1 ~ 5)\nr = (r ~ 5)"), ["!_"]); // re-stepping builds a new descriptor
+  assert.deepEqual(lineValues("(1 ~ 5) = [1 2 3 4 5]"), ["!_"]);
+  // A lifted function's identity is its address (R62):
+  // two instances of the same tree live at the same one.
+  const prog = "mk : n ? x ? x + n\na3 : mk 3\nb3 : mk 3\na4 : mk 4\n";
+  const same = lineValues(prog + "$a3 = $b3");
+  assert.notEqual(same[same.length - 1], "!_");
+  assert.notEqual(same[same.length - 1], "not-yet");
+  const diff = lineValues(prog + "$a3 = $a4");
+  assert.equal(diff[diff.length - 1], "!_");
+  assert.deepEqual(lineValues("f : x ? x\n$f = 0x1000"), ["!_"]); // a function's address and a place are not the same one
+});
+
+test("a char beside an Int or a UInt compares by its code (2026-12-06)", () => {
+  // The reference guide puts chars and the Number family
+  // in the one target set of `=`, and a char beside a
+  // Float already compared by value; the Int/UInt mix
+  // follows the same reading — the magnitude the char
+  // carries is its code.
+  assert.deepEqual(lineValues("\\a = 97\n97 = \\a\n\\a = 98"), ["\\a", "97", "!_"]);
+  assert.deepEqual(lineValues("\\a = 0r61\n\\a = 0r62"), ["\\a", "!_"]);
+  assert.deepEqual(lineValues("\\a = 97 = 97.0"), ["\\a"]); // the chain holds through the family
+  assert.deepEqual(lineValues("\\a == 97"), ["!_"]); // == stays within the kind
+});
+
+test("identity in branch conditions; a produced !_ beside = answers !_ (2026-12-06)", () => {
+  // Recursion termination reads `=` over present
+  // parameters exactly as before.
+  const down = "down : n a ?\n\tn = 0 : a\n\tdown (n - 1) (a + 1)\ndown 5 0";
+  assert.deepEqual(allValues(down), ["<function>", "5"]);
+  // The branch question over a sequence is the identity
+  // question: the same object takes the branch, an
+  // equal-but-separate one does not.
+  assert.deepEqual(allValues("a : [1 2]\nf : x ?\n\tx = a : 10\n\t20\nf a"), ["1 2", "<function>", "10"]);
+  assert.deepEqual(allValues("a : [1 2]\nf : x ?\n\tx = [1 2] : 10\n\t20\nf a"), ["1 2", "<function>", "20"]);
+  // A produced !_ is not the same as anything, not even
+  // another produced !_.
+  assert.deepEqual(lineValues("x : 5\nx = (1 / 0)"), ["!_"]);
+  assert.deepEqual(lineValues("(1 / 0) = (2 / 0)"), ["!_"]);
+  assert.deepEqual(lineValues("x : 5\nx == (1 / 0)"), ["!_"]);
+});
+
 test("!_ is the unit of arithmetic on both sides (V5)", () => {
   assert.deepEqual(lineValues("(3 < 2) - 2\n3 / (3 < 2)"), ["2", "3"]);
 });
