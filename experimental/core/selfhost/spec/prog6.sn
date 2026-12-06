@@ -1,0 +1,7 @@
+Foo@~
+r1: foo 41
+r2: answer
+bar: foo @ Foo@
+r3: bar 100
+lib: Foo@
+r4: lib ' 1

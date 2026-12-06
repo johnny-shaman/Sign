@@ -1,0 +1,16 @@
+{
+  "description": "Experimental minimal core for Sign: opaque identifiers, verb arrows, composition, identity, declared equalities, Yoneda profiles. Not a replacement for alpha1.",
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.6.3"
+  },
+  "name": "sign-core-experimental",
+  "private": true,
+  "scripts": {
+    "build": "tsc",
+    "test": "tsc && node --test dist/test/core.test.js dist/test/syntax.test.js dist/test/evaluate.test.js dist/test/types.test.js dist/test/compile.test.js dist/test/riscv.test.js dist/test/llvm.test.js dist/test/selfhost.test.js dist/test/typehost.test.js dist/test/loop-expand.test.js",
+    "typecheck": "tsc --noEmit"
+  },
+  "type": "module",
+  "version": "0.1.0"
+}
