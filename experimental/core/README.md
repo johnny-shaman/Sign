@@ -102,7 +102,18 @@ to a plain function spreads over its mouths, one mouth takes it
 whole, and a sequence returned by one composition stage feeds the
 next stage's mouths. Infix arithmetic and ordering over a sequence
 have no reading (computation over a sequence is by folds and
-maps, R31); `=` over a sequence stays refused, as in alpha1.
+maps, R31). The question `=` over a composite is identity
+(2026-12-06, superseding alpha1's refusal): `==` asks whether
+the contents all agree, `=` asks whether it is the same one —
+a sequence, structure, range descriptor or lifted function
+answers with itself when both sides are the one object (a
+lifted function's identity is its R62 address), and `!_` when
+they are two, however much their contents agree. A char beside
+an Int or a UInt compares by its code, as a char beside a Float
+already did. `!=` is the same question negated — not the same
+one — through the same identity, exactly as `!==` negates the
+deep `==`; the void surviving-side law beside either operator
+is unchanged.
 
 Bracket functions are in (R64): a parameter written with one
 bracket is one reference seat. The seat gathers the whole row

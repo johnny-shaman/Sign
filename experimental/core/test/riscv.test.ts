@@ -1285,6 +1285,21 @@ test("riscv pins: the question = over composites and the char mix are outside th
   assert.equal(chr.skipped[0]?.reason, "not an Int literal");
 });
 
+test("riscv pins: != over composites and the char mix are outside the slice, by name (2026-12-06)", () => {
+  // The value stage answers `!=` over composites by
+  // the identity reading negated now; this stage's
+  // slice has never carried a composite as a
+  // comparison operand (nor char literals at all),
+  // so the definitions are skipped with their
+  // standing reasons — the same posture as for `=`.
+  const seq = compileProgramRiscv("a : [1 2]\nb : [1 2]\nw : a != b");
+  assert.deepEqual(seq.compiled, ["a", "b"]);
+  assert.deepEqual(seq.skipped.map((s) => [s.name, s.reason]), [["w", "a sequence as an operand (a later piece)"]]);
+  const chr = compileProgramRiscv("ci : \\a != 97");
+  assert.deepEqual(chr.compiled, []);
+  assert.equal(chr.skipped[0]?.reason, "not an Int literal");
+});
+
 test("riscv layout: the GiB-scale map — code room, cells, heap base and input data stand far apart", () => {
   // The layout constants are not exported; their
   // relationships are read off what the compiler

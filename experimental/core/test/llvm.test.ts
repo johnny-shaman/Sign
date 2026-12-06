@@ -1157,3 +1157,20 @@ test("llvm: where the slice refuses a produced !_ it refuses the literal with th
     assert.ok(skips("!_").length > 0, tpl);
   }
 });
+
+test("llvm: != over composites is outside the slice, by name (2026-12-06)", () => {
+  // The value stage answers `!=` over composites by
+  // the identity reading negated now; this stage's
+  // slice carries neither a sequence as an operand
+  // nor the != operator at all, so the definition is
+  // skipped with its standing reason — the same
+  // posture as for `=`.
+  const src = "a : [1 2]\nb : [1 2]\nw : a != b";
+  const { header } = deriveHeader(src);
+  const { compiled, skipped } = compileProgramLlvm(src, header);
+  assert.deepEqual(compiled, []);
+  assert.deepEqual(
+    skipped.filter((s) => s.name === "w").map((s) => s.reason),
+    ["the operator != is outside the slice (a later piece)"],
+  );
+});

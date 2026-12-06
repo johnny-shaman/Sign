@@ -132,6 +132,53 @@ test("identity in branch conditions; a produced !_ beside = answers !_ (2026-12-
   assert.deepEqual(lineValues("x : 5\nx == (1 / 0)"), ["!_"]);
 });
 
+test("!= over composites is the identity reading negated: not the same one (2026-12-06)", () => {
+  // `!=` is the negation of the question `=`, exactly
+  // as `!==` is the negation of the deep `==`: over a
+  // sequence, a structure, a range descriptor or a
+  // function address it asks "not the same one?" —
+  // the left when they are two, `!_` when they are
+  // one. The first pair is the divergence point: two
+  // sequences whose contents agree are two for `!=`
+  // and one for `!==`.
+  assert.deepEqual(lineValues("a : [1 2]\nb : [1 2]\na != b"), ["1 2"]);
+  assert.deepEqual(lineValues("a : [1 2]\nb : [1 2]\na !== b"), ["!_"]);
+  assert.deepEqual(lineValues("a : [1 2]\na != a"), ["!_"]);
+  assert.deepEqual(lineValues("a : [1 2]\nb : a\na != b"), ["!_"]); // an alias holds the same one
+  assert.deepEqual(lineValues("[1 2] != [1 3]"), ["1 2"]);
+  assert.deepEqual(lineValues("[1 2] != 3"), ["1 2"]); // different kinds are never the same one
+  // Ranges: two descriptors are two; the one descriptor is one.
+  assert.deepEqual(lineValues("(1 ~ 5) != (1 ~ 5)"), ["1 ~ 5"]);
+  assert.deepEqual(lineValues("r : (1 ~ 5)\nr != r"), ["!_"]);
+  assert.deepEqual(lineValues("(1 ~ 5) !== (1 ~ 5)"), ["!_"]);
+  // Structures likewise.
+  assert.deepEqual(allValues("s :\n\tx : 1\nt :\n\tx : 1\ns != t"), ["[x : 1]", "[x : 1]", "[x : 1]"]);
+  assert.deepEqual(allValues("s :\n\tx : 1\ns != s"), ["[x : 1]", "!_"]);
+  // A lifted function's identity is its address (R62):
+  // the same tree lives at the same one, so != between
+  // two instances of it is `!_`, and against another
+  // tree's address it is the address itself.
+  const prog = "mk : n ? x ? x + n\na3 : mk 3\nb3 : mk 3\na4 : mk 4\n";
+  const same = lineValues(prog + "$a3 != $b3");
+  assert.equal(same[same.length - 1], "!_");
+  const diff = lineValues(prog + "$a3 != $a4");
+  assert.notEqual(diff[diff.length - 1], "!_");
+  assert.notEqual(diff[diff.length - 1], "not-yet");
+  // An address beside a composite is never the same
+  // one either; the address-number mix keeps its
+  // carried `!_` and is untouched.
+  assert.deepEqual(lineValues("0x1000 != [1 2]"), ["0x1000"]);
+  // The char mix negates the `=` reading, by code.
+  assert.deepEqual(lineValues("\\a != 97\n\\a != 98\n\\a != 0r61"), ["!_", "\\a", "!_"]);
+  // Chains fold right, identity per adjacent pair.
+  assert.deepEqual(lineValues("a : [1 2]\nb : [1 2]\na != b != a"), ["1 2"]);
+  assert.deepEqual(lineValues("a : [1 2]\nb : [1 2]\na != a != b"), ["!_"]);
+  // The void law stands beside composites untouched:
+  // a produced !_ is strictly not equal to what is there.
+  assert.deepEqual(lineValues("(3 < 2) != [1 2]"), ["1 2"]);
+  assert.deepEqual(lineValues("[1 2] != (3 < 2)"), ["1 2"]);
+});
+
 test("!_ is the unit of arithmetic on both sides (V5)", () => {
   assert.deepEqual(lineValues("(3 < 2) - 2\n3 / (3 < 2)"), ["2", "3"]);
 });
@@ -723,11 +770,15 @@ test("the surviving-side law: a !_ beside != / !== answers the other side (2026-
   assert.deepEqual(lineValues("x : [1 2]\n(3 < 2) !== x"), ["1 2"]);
   // The sections say the same: [!= (3 < 2)] and
   // [(3 < 2) !=] are the [!= !_] / [!_ !=] forms with the
-  // void written as a failing comparison (a literal !_
-  // term is a mark form, not-yet at this stage for every
-  // operator, = included).
+  // void written as a failing comparison; since the
+  // literal became a term (2026-12-06) they also stand
+  // as written, and the invariant the designer named —
+  // [!_ !=] and [!= !_] are the identity function — is
+  // carried by the void law alone.
   assert.deepEqual(lineValues("f : [!= (3 < 2)]\nf 7"), ["7"]);
   assert.deepEqual(lineValues("g : [(3 < 2) !=]\ng 7"), ["7"]);
+  assert.deepEqual(lineValues("f : [!_ !=]\nf 7"), ["7"]);
+  assert.deepEqual(lineValues("g : [!= !_]\ng 7"), ["7"]);
   assert.deepEqual(lineValues("f : [!== (3 < 2)]\nf 7"), ["7"]);
   assert.deepEqual(lineValues("g : [(3 < 2) !==]\ng 7"), ["7"]);
   // One-sided and bare sections over present values:

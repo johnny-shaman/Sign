@@ -49,6 +49,19 @@ test("type file: derivation over the identity `=` does not crash (2026-12-06)", 
   );
 });
 
+test("type file: derivation over the identity `!=` does not crash (2026-12-06)", () => {
+  // `!=` over composites is the identity reading
+  // negated in the value stage now; derivation
+  // measures those programs like any other — the
+  // != definitions carry their left side's birth,
+  // the char mix its Char.
+  const src = ["a : [1 2]", "b : [1 2]", "w : a != b", "v : a != a", "ci : \\a != 98"].join("\n");
+  assert.equal(
+    deriveTypes(src).text,
+    ["a  : [Int Int]", "b  : [Int Int]", "w  : [Int Int]", "v  : [Int Int]", "ci : Char", "sizes", "a  : 4", "b  : 4", "w  : 3", "v  : 3", "ci : 3"].join("\n"),
+  );
+});
+
 test("type file: the skeleton — marker lines, no comments, reserved words exact", () => {
   // The .st is machine-generated and never
   // handwritten, so it holds no comments: sections

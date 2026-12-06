@@ -1919,7 +1919,12 @@ class Evaluator {
             this.notice(line, "address-number-mix");
             return CARRIED; // the mix's !_ is carried, as for `=` (R62)
           }
-          throw new SignNotYetError(line, "an address compared with a non-number (the vessel side is V12)");
+          // An address beside a value of another kind is
+          // never the same one — the `=` branch below
+          // answers `!_` for the pair — so the negation
+          // answers the left (2026-12-06: `!=` over
+          // composites is the identity reading negated).
+          return l;
         }
         return this.equalByValue(l, r, line) ? VOID : l;
       }
@@ -2055,10 +2060,13 @@ class Evaluator {
    *  `=` itself — the decision `!=` negates. The
    *  address-number mix is the caller's (it answers the
    *  carried `!_` there, not a boolean). Over composites
-   *  this helper still refuses, as it always did: the
-   *  identity reading `=` gained there (2026-12-06) was
-   *  not extended to `!=`, whose law is decided
-   *  separately. */
+   *  the decision is identity, through the same sameOne
+   *  the comparison block's `=` fall-through uses, so
+   *  the two operators cannot drift apart on what "the
+   *  same one" means: `!=` over a sequence, a structure,
+   *  a range descriptor or a function address is "not
+   *  the same one", exactly as `!==` is the negation of
+   *  the deep `==` (designer's direction, 2026-12-06). */
   private equalByValue(l: Value, r: Value, line: number): boolean {
     if (l.type === "place" && r.type === "place") return l.at === r.at;
     if (l.type === "char" && r.type === "char") return l.code === r.code;
@@ -2071,6 +2079,17 @@ class Evaluator {
       }
       return lf === rf;
     }
+    if (
+      (l.type === "char" && (r.type === "int" || r.type === "uint")) ||
+      (r.type === "char" && (l.type === "int" || l.type === "uint"))
+    ) {
+      // The char mix, as the comparison block decides
+      // it for `=`: by the magnitude the char carries,
+      // its code.
+      const lm = l.type === "char" ? BigInt(l.code) : (l as { value: bigint }).value;
+      const rm = r.type === "char" ? BigInt(r.code) : (r as { value: bigint }).value;
+      return lm === rm;
+    }
     if (l.type === "int" && r.type === "int") return l.value === r.value;
     if (
       (l.type === "int" || l.type === "uint") &&
@@ -2078,7 +2097,11 @@ class Evaluator {
     ) {
       return l.value === r.value;
     }
-    throw new SignNotYetError(line, "`=` over a sequence (V12; `==` compares deeply)");
+    // Everything else is a composite, and the question
+    // there is identity: `=` holds exactly when the two
+    // are the same one (sameOne, as the comparison
+    // block's own fall-through decides).
+    return this.sameOne(l, r);
   }
 
   /** Identity for the question `=` (2026-12-06): whether
