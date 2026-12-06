@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import { compileProgram } from "../src/compile.js";
-import { deriveHeader, deriveTypes } from "../src/types.js";
+import { deriveHeader, deriveTypes, parseTypeFile } from "../src/types.js";
 
 /** The WebAssembly global, declared locally: the project's
  *  lib set (ES2022 only) does not carry it, and the tests
@@ -1206,4 +1206,190 @@ test("self-hosting pins: mini arithmetic over the new literals follows the stage
   assert.ok(z["z"] !== undefined, "the def itself is exported");
   assert.equal(z["z"]!()[1], 1);
   assert.deepEqual(z["r"]!(), [42n, 1]);
+});
+
+test("self-hosting .st: a counts-section line is never read as a size", () => {
+  // Regression for the .st counts section (piece 2).
+  // front.sn's section walk decided the current section
+  // by single-kanji markers (大 sizes, ア addresses,
+  // 入 inputs); the counts heading `繰り返しの回数…`
+  // carries none of them, so the section stayed at
+  // "sizes" and count lines were indexed AS SIZES. The
+  // real size line, indexed later, shadowed the count in
+  // the bucket lookup — an accident of insertion order,
+  // not a format guarantee. Here k's true size is 20 and
+  // its recorded count is 2: with k's size line removed
+  // from the derived .st, the pre-fix compiler read the
+  // count 2 as k's size, judged k's expanded size small,
+  // substituted k at its reference sites, and emitted
+  // different bytes (2960 vs the 2069 of the no-.st
+  // compile, measured). After the fix the counts heading
+  // moves the walk to its own section state (4) whose
+  // lines are dropped, so the hand-adjusted .st compiles
+  // exactly like no .st at all — and with the real size
+  // present, the counts section changes nothing either.
+  const program =
+    "down : n a ?\n\tn = 0 : a\n\tdown (n - 1) (a + 1)\n" +
+    "k : (down 2 0) + 1 + 1 + 1 + 1 + 1 + 1 + 1\nu : k + k\n";
+  const st = deriveTypes(program).text;
+  const lines = st.split("\n");
+  assert.ok(lines.some((l) => l.includes("繰り返し")), "the derived .st has a counts section");
+  assert.ok(lines.some((l) => /^k\s+:\s+2$/.test(l)), "the counts section records k : 2 (the countdown entry call inside k)");
+  assert.ok(lines.some((l) => /^k\s+:\s+20$/.test(l)), "the sizes section records k : 20");
+  const dropCounts = (text: string) => {
+    const ls = text.split("\n");
+    const at = ls.findIndex((l) => l.includes("繰り返し"));
+    return at < 0 ? text : ls.slice(0, at).join("\n");
+  };
+  const noKSize = lines.filter((l) => !/^k\s+:\s+20$/.test(l)).join("\n");
+  const plain = runSignCompiler(program);
+  assert.deepEqual(
+    runSignCompiler(program, undefined, noKSize),
+    plain,
+    "a count line must not act as a size once the real size line is gone",
+  );
+  assert.deepEqual(runSignCompiler(program, undefined, dropCounts(noKSize)), plain);
+  assert.deepEqual(runSignCompiler(program, undefined, st), plain, "k is too big to substitute either way");
+  assert.deepEqual(runSignCompiler(program, undefined, dropCounts(st)), plain);
+  const inst = new WebAssembly.Instance(new WebAssembly.Module(plain), {});
+  const memory = (inst.exports as { memory: WebAssemblyMemory }).memory;
+  memory.grow(64n);
+  assert.deepEqual((inst.exports as Record<string, PairExported>)["u"]?.(), [18n, 1]);
+});
+
+// A driver program that spreads the front half of the
+// bundle (no codegen) and exports stage 1's counts
+// element — front.sn's own repetition counts, obtained
+// by its methods 1+2 — flattened to a plain sequence of
+// Ints in sig order (-1 where no count is static). It
+// exists so the facility can be observed from the test
+// side without running the whole compiler.
+const countsDriverSource = [
+  "tools@~",
+  "lexer@~",
+  "parser@~",
+  "front@~",
+  "",
+  "lexed : lexAll src",
+  "stage1 : stage1Drv lexed",
+  "stage1Drv : [[~toks] [~tab] ~tl] ?",
+  "\tstage1Of toks tab 0 (stSigOf tab)",
+  "counts : countsDrv stage1",
+  "countsDrv : [[~pp] [~tab] ~tl] ?",
+  // The bundle's empty-list idiom ((push [0] 0) ' 1~)
+  // is a list-end marker — a record whose ' 1 is void —
+  // not a length-exact empty sequence: read as a
+  // sequence it is [0]. The flattened result therefore
+  // carries that marker as a phantom head element, and
+  // the closing ' 1~ slices it off.
+  "\t(flatCounts (pickCounts pp) ((push [0] 0) ' 1~)) ' 1~",
+  "pickCounts : [[~a] [~b] [~c] [~d] [~cn] ~tl] ?",
+  "\tcn",
+  "flatCounts : [~cell] [~acc] ?",
+  "\t(cell ' 1) : flatCounts (tailC cell) (push acc (cntVal (headC cell)))",
+  "\tacc",
+  "cntVal : [eid en ~tl] ?",
+  "\ten",
+  "",
+].join("\n");
+
+let countsDriver: { wasm: Uint8Array; cells: Map<string, number> } | undefined;
+function compileCountsDriver(): { wasm: Uint8Array; cells: Map<string, number> } {
+  if (countsDriver) return countsDriver;
+  const flatSource = [
+    ...moduleNames.map((n) => readFileSync(new URL(`../../selfhost/${n}.sn`, import.meta.url), "utf8")),
+    countsDriverSource,
+  ].join("\n");
+  const { header } = deriveHeader(flatSource);
+  for (const inputName of ["src", "pkgs", "stText"]) {
+    header.set(inputName, { fn: false, input: { kind: "seq", elem: "int" } });
+  }
+  const compiled = compileProgram(countsDriverSource, header, { imports: moduleSources });
+  assert.ok(
+    compiled.compiled.includes("counts"),
+    `counts was skipped: ${compiled.skipped.map((s) => `${s.name}: ${s.reason}`).join("; ")}`,
+  );
+  const cells = new Map(compiled.inputs.map((i) => [i.name, i.cell]));
+  countsDriver = { wasm: compiled.wasm, cells };
+  return countsDriver;
+}
+
+function runCountsDriver(program: string): number[] {
+  const { wasm, cells } = compileCountsDriver();
+  const inst = new WebAssembly.Instance(new WebAssembly.Module(wasm), {});
+  const memory = (inst.exports as { memory: WebAssemblyMemory }).memory;
+  memory.grow(16384n);
+  const view = new DataView(memory.buffer);
+  // The input cells hold the ADDRESSES of the input
+  // records (the runSignCompiler convention): the src
+  // record sits near the top of memory, the (empty)
+  // pkgs and stText records below it, each laid out
+  // from its own size.
+  const writeRec = (addr: number, codes: number[]) => {
+    view.setBigInt64(addr, BigInt(codes.length), true);
+    codes.forEach((c, i) => view.setBigInt64(addr + 8 * (i + 1), BigInt(c), true));
+  };
+  const srcAddr = 16384 * 65536 - 1_000_000;
+  writeRec(srcAddr, [...program].map((ch) => ch.codePointAt(0)!));
+  const pkgsAddr = srcAddr - 8 - 8192;
+  writeRec(pkgsAddr, []);
+  const stAddr = pkgsAddr - 8 - 8192;
+  writeRec(stAddr, []);
+  view.setBigInt64(cells.get("src")!, BigInt(srcAddr), true);
+  view.setBigInt64(cells.get("pkgs")!, BigInt(pkgsAddr), true);
+  view.setBigInt64(cells.get("stText")!, BigInt(stAddr), true);
+  const [addr, present] = (inst.exports as { counts: () => [bigint, number] }).counts();
+  assert.equal(present, 1, "the counts export answers !_");
+  const len = Number(view.getBigInt64(Number(addr), true));
+  return Array.from({ length: len }, (_, i) =>
+    Number(view.getBigInt64(Number(addr) + 8 + 8 * i, true)),
+  );
+}
+
+test("self-hosting counts: front.sn's own counts agree with the .st counts section", () => {
+  // The down writing of the bench family. The .st
+  // records the count against each CALLER (r, r0, …);
+  // front.sn's facility records it against the recursive
+  // function itself, from the same evidence: method 1
+  // (down is recursive — its name occurs in its own body)
+  // and method 2 (the first call outside down's own
+  // definition, whose first argument is the literal).
+  const down = "down : n a ?\n\tn = 0 : a\n\tdown (n - 1) (a + 1)\n";
+  const small = down + "r : down 7 0\n";
+  assert.deepEqual(runCountsDriver(small), [7, -1]);
+  assert.equal(parseTypeFile(deriveTypes(small).text).counts.find((e) => e.name === "r")?.count, 7);
+  const bench = down + Array.from({ length: 30 }, (_, i) => `r${i} : down 10000 0`).join("\n") + "\n";
+  const benchCounts = runCountsDriver(bench);
+  assert.equal(benchCounts.length, 31);
+  assert.equal(benchCounts[0], 10000);
+  assert.ok(benchCounts.slice(1).every((c) => c === -1));
+  const stCounts = parseTypeFile(deriveTypes(bench).text).counts;
+  assert.equal(stCounts.length, 30);
+  assert.equal(stCounts.find((e) => e.name === "r0")?.count, 10000);
+});
+
+test("self-hosting counts: the facility's open cases record nothing", () => {
+  const down = "down : n a ?\n\tn = 0 : a\n\tdown (n - 1) (a + 1)\n";
+  // A countdown with no call site at all: no first call,
+  // no count.
+  assert.deepEqual(runCountsDriver(down), [-1]);
+  // The first call's count argument is a name, not a
+  // literal. The .st resolves the name chain
+  // (staticCountOf) and records 5 against r; front.sn's
+  // method 2, as ruled, reads literals only, so it
+  // records nothing. The difference is pinned here, not
+  // smoothed over.
+  const named = down + "n : 5\nr : down n 0\n";
+  assert.deepEqual(runCountsDriver(named), [-1, -1, -1]);
+  assert.equal(parseTypeFile(deriveTypes(named).text).counts.find((e) => e.name === "r")?.count, 5);
+  // A recursive function that is not a countdown shape.
+  assert.deepEqual(runCountsDriver("f : x ? f (x + 1)\nr : f 5\n"), [-1, -1]);
+  // The loop writing of A1 has no recursive function at
+  // all — its repetition is a fold, whose count is the
+  // .st loop matcher's business (and method 3's, the
+  // interpreter route, which is not built). The facility
+  // records nothing; the .st records r0.
+  const loop = "k : 42\nm : [* 0,] [+ (k + k),]\nacc : 0 (m ((0 ~ 3) ' [1 ~ 3]))~\nr0 : [+] acc\n";
+  assert.deepEqual(runCountsDriver(loop), [-1, -1, -1, -1]);
+  assert.equal(parseTypeFile(deriveTypes(loop).text).counts.find((e) => e.name === "r0")?.count, 3);
 });
