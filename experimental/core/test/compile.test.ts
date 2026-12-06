@@ -251,16 +251,18 @@ test("compiler closures: forcing a $ lift with too few arguments returns the cap
   assert.equal(present, 1);
   assert.equal(at % 8n, 0n); // the captured function's record
   assert.equal(val((exports["c"] as Exported)()), undefined);
-  // The value stage's reported line for b is !_ (the
-  // boundary rule, 2026-12-05): b is a value definition
-  // whose value is a function, and a function remaining
-  // in a program result is not a result. Inside the
-  // program b still IS add with 9 captured — the same
-  // fact, read by lifting b and forcing it with the
-  // last argument: 9 + 5 arrives.
+  // The value stage's reported line for b is the
+  // function itself: b's body is an application, and
+  // since the ruling of 2026-12-06 an application
+  // whose value is a function is a function
+  // definition, so its line reports the function it
+  // defines. Inside the program b still IS add with
+  // 9 captured — the same fact, read by lifting b
+  // and forcing it with the last argument: 9 + 5
+  // arrives.
   const { values } = evaluateProgram(src);
   const bVal = values.find((v) => v.text.startsWith("b :"))?.value;
-  assert.equal(bVal?.type, "void");
+  assert.equal(bVal?.type, "fn");
   const forced = evaluateProgram([src, "w : $b", "z : @w 5"].join("\n")).values;
   const zVal = forced.find((v) => v.text.startsWith("z :"))?.value;
   assert.equal(zVal?.type, "int");

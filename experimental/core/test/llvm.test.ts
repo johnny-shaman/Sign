@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { compileProgramLlvm } from "../src/llvm.js";
 import type { LlvmCompileResult } from "../src/llvm.js";
-import { evaluateProgram } from "../src/evaluate.js";
+import { evaluateProgram, printValue } from "../src/evaluate.js";
 import { deriveHeader, deriveTypes, parseTypeFile } from "../src/types.js";
 
 /** The runtime assets (startup, UART printer,
@@ -90,7 +90,16 @@ function runCompiled(source: string, timeout = 15000): { lines: string[]; result
 
 /** The interpreter's printed answers for the given
  *  definitions, in order: an Int as decimal, a void
- *  as `!_` — the UART's own spellings. */
+ *  as `!_` — the UART's own spellings. A function
+ *  value takes the void spelling too: this stage
+ *  holds no function values, so at its boundary a
+ *  held function is the void pair, printed `!_` —
+ *  where the value stage's own report of the same
+ *  definition may be `<function>` (an application,
+ *  an alias or a composition whose value is a
+ *  function is a function definition there, since
+ *  the ruling of 2026-12-06). The held value is the
+ *  same; each stage spells it at its own boundary. */
 function interpreterLines(source: string, names: readonly string[]): string[] {
   const { values } = evaluateProgram(source);
   const byName = new Map<string, string>();
@@ -100,6 +109,7 @@ function interpreterLines(source: string, names: readonly string[]): string[] {
     const name = (v.text.split(" : ")[0] as string).split(":")[0]?.trim() as string;
     if (v.value?.type === "int") byName.set(name, v.value.value.toString());
     else if (v.value?.type === "void") byName.set(name, "!_");
+    else if (v.value?.type === "fn") byName.set(name, "!_");
   }
   return names.map((n) => {
     const s = byName.get(n);
@@ -364,12 +374,14 @@ test("llvm: the binding law — a bare void-argument call answers !_ at the boun
     "f: x ? x < 100",
     "b: f 5",
     // A bare void-argument call: the value stage
-    // answers the function f itself for c. That
-    // answer is c's own — the program's boundary —
-    // where the boundary rule answers !_ for a
-    // function left in the final result, so c
-    // compiles and prints !_ (before the boundary
-    // piece it was skipped instead).
+    // answers the function f itself for c (an
+    // application whose value is a function is a
+    // function definition there). That answer is
+    // c's own — the program's boundary — where this
+    // stage, holding no function values, answers
+    // the void pair for it, so c compiles and
+    // prints !_ (before the boundary piece it was
+    // skipped instead).
     "c: f (1 / 0)",
     "d: f 500",
   ].join("\n");
@@ -413,13 +425,15 @@ test("llvm: a parameter that is not known present keeps the selects in its body'
 /* mouths in order, compressed leftward, and if mouths remain the      */
 /* call answers the (partial) function value itself. This stage has    */
 /* no function values, so every expected line below is the value       */
-/* stage's own answer (via evaluateProgram): a definition whose own    */
-/* answer would be a function value answers !_ for it at the           */
-/* program's boundary (the boundary rule), and only a function value   */
-/* observed inside the program — bound into a mouth, or answered by    */
-/* a function definition — is skipped with its reason rather than      */
-/* approximated. The boundary — where a function value reads as        */
-/* absent, and where it is observable — was measured in                */
+/* stage's own answer (via evaluateProgram), spelled as this stage    */
+/* spells it: the value stage reports the function itself for an       */
+/* application or alias whose value is one (a function definition,    */
+/* since the ruling of 2026-12-06), while at this stage's boundary a   */
+/* held function is the void pair and prints !_. Only a function       */
+/* value observed inside the program — bound into a mouth, or          */
+/* answered by a function definition — is skipped with its reason      */
+/* rather than approximated. The boundary — where a function value     */
+/* reads as absent, and where it is observable — was measured in       */
 /* ~/workspace/probes/llvm-kp/law-probe-b and law-probe-d, and in      */
 /* ~/workspace/probes/llvm-boundary2 for the boundary piece.           */
 /* ------------------------------------------------------------------ */
@@ -961,21 +975,27 @@ test("llvm: the binding law — written partial applications and over-applicatio
 /* ------------------------------------------------------------------ */
 /* The boundary piece: a value definition whose own answer may be a    */
 /* function value compiles, because that answer is the program's       */
-/* boundary, where the boundary rule (the designer's ruling,           */
-/* 2026-12-05) answers !_ for a function remaining in the final         */
-/* result — the void pair is the exact answer, on exactly the paths    */
-/* where the value is a function. Only a function value observed       */
-/* inside the program — bound into a call's mouth, or answered by a    */
-/* function definition — stays outside the slice. Measured against     */
-/* the value stage in ~/workspace/probes/llvm-boundary2.               */
+/* boundary, where a function remaining in the final result is not a   */
+/* data answer (the boundary rule, the designer's ruling, 2026-12-05)  */
+/* — the void pair is the exact answer, on exactly the paths where     */
+/* the value is a function. The value stage reports the function       */
+/* itself for these definitions (an application, an alias or a         */
+/* composition whose value is a function is a function definition      */
+/* there, since the ruling of 2026-12-06); this stage holds no         */
+/* function values, so its boundary answer stays the void pair. Only   */
+/* a function value observed inside the program — bound into a call's  */
+/* mouth, or answered by a function definition — stays outside the     */
+/* slice. Measured against the value stage in                          */
+/* ~/workspace/probes/llvm-boundary2.                                  */
 /* ------------------------------------------------------------------ */
 
 test("llvm: the boundary rule — function values left in final results answer !_", { skip: toolSkip }, () => {
   const src = [
     "g: y ? y + 1",
     // The canonical case: c's value is the
-    // function g itself; at the boundary it
-    // answers !_.
+    // function g itself; the value stage reports
+    // the function for it, and at this stage's
+    // boundary it answers !_.
     "c: g (1 / 0)",
     "d: g 5",
     // Consumed only by arithmetic, the held
@@ -989,7 +1009,7 @@ test("llvm: the boundary rule — function values left in final results answer !
     "n: h 3 4",
     // An alias of a function-holding definition
     // holds the same function, and answers !_
-    // the same way.
+    // at this stage's boundary the same way.
     "a: c",
   ].join("\n");
   const { lines, result } = runLlvm(src);
@@ -1059,9 +1079,10 @@ test("llvm: the boundary rule — a held function value observed inside the prog
 test("llvm: the boundary rule — a composed function is refused by the slice check, and $/@ are outside the slice entirely", () => {
   const src = [
     "g: y ? y + 1",
-    // The value stage reports !_ for c (a
-    // composition remaining in the final result),
-    // but this stage refuses the composition tree
+    // The value stage reports the function for c
+    // (a composition is a function definition
+    // there, since the ruling of 2026-12-06), but
+    // this stage refuses the composition tree
     // itself, in every position — the boundary
     // piece covers only the function values the
     // binding law produces inside the pair
@@ -1073,7 +1094,8 @@ test("llvm: the boundary rule — a composed function is refused by the slice ch
     // check, long before the boundary judgment.
     "s: $[c]",
   ].join("\n");
-  assert.deepEqual(interpreterLines(src, ["c"]), ["!_"]);
+  const cVal = evaluateProgram(src).values.find((v) => v.text.startsWith("c:"))?.value;
+  assert.equal(printValue(cVal as never), "<function>");
   const { header } = deriveHeader(src);
   const result = compileProgramLlvm(src, header);
   assert.deepEqual(result.compiled, ["g"]);

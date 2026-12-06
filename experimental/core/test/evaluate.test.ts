@@ -826,8 +826,11 @@ test("the boundary: a function remaining in a value definition's result is !_ (2
   // A function is an unfired computation, not data: it
   // cannot stand as a program result. A definition
   // written as a function reports the function it
-  // defines; a value definition whose computed value is
-  // a function reports !_. The definition itself keeps
+  // defines — and since the ruling of 2026-12-06 an
+  // application or an alias whose value is a function
+  // is a function definition too, so c (the binding law
+  // collapses the call to g itself) and a (the alias)
+  // report the function. The definition itself keeps
   // the function — forcing through $/@, references and
   // the arithmetic absent-reading inside the program
   // are untouched, and the collapsed call's notice
@@ -845,38 +848,57 @@ test("the boundary: a function remaining in a value definition's result is !_ (2
   const byText = new Map(values.map((v) => [v.text, v]));
   const printed = (text: string): string => printValue(byText.get(text)?.value as never);
   assert.equal(printed("g : y ? y + 1"), "<function>");
-  assert.equal(printed("c : g (1 / 0)"), "!_");
-  assert.equal(printed("a : g"), "!_");
+  assert.equal(printed("c : g (1 / 0)"), "<function>");
+  assert.equal(printed("a : g"), "<function>");
   assert.equal(printed("e : c + 1"), "1");
   assert.equal(printed("b : @v 5"), "6");
   assert.equal(printed("g 5"), "6");
   assert.deepEqual(notices, [{ line: 2, reason: "zero-division" }]);
 });
 
-test("the boundary: partial applications, aliases and compositions through names held by value definitions are !_", () => {
+test("the boundary: partial applications, aliases and compositions through names are function definitions (2026-12-06)", () => {
+  // The designer's ruling: these forms define
+  // functions, so their lines report the function —
+  // exactly like a lambda-written definition — while
+  // inside the program they apply as before, and a
+  // body of another shape that merely computes a
+  // function still reports !_ (the tests around this
+  // one). The cell keeps the function either way:
+  // lifting a partial application and forcing it
+  // computes as before.
   const src = [
     "add : a b ? a + b",
     "g : y ? y + 1",
-    "plus1 : add 1", // a partial application: !_
+    "plus1 : add 1", // a partial application: <function>
     "plus1 5", // inside the program it still applies: 6
-    "c : g", // a bare-name alias: !_
-    "comp3 : g g", // a composition through names: !_
+    "c : g", // a bare-name alias: <function>
+    "comp3 : g g", // a composition through names: <function>
     "comp3 5", // inside the program it still applies: 7
-    "comp4 : [+ 1] g", // a composition with a name stage: !_
+    "comp4 : [+ 1] g", // a composition with a name stage: <function>
     "comp4 5", // 7
+    "d : g 5", // an application whose value is not a function reports the value: 6
+    "n : 42", // a bare value under an alias-shaped name reports as before
+    "m : n", // an alias of a value reports the value: 42
   ].join("\n");
   assert.deepEqual(allValues(src), [
-    "<function>", "<function>", "!_", "6", "!_", "!_", "7", "!_", "7",
+    "<function>", "<function>", "<function>", "6", "<function>", "<function>", "7", "<function>", "7",
+    "6", "42", "42",
   ]);
+  const lifted = evaluateProgram(
+    ["add : a b ? a + b", "plus1 : add 1", "w : $plus1", "s : @w 5"].join("\n"),
+  );
+  const sVal = lifted.values.find((v) => v.text.startsWith("s :"))?.value;
+  assert.equal(sVal?.type, "int");
+  assert.equal(printValue(sVal as never), "6"); // forcing the lifted partial application computes
 });
 
 test("a definition whose content is point-free is a function definition (2026-12-06)", () => {
   // The designer's ruling: a definition whose content
   // is point-free defines a function, so its line
   // reports the function it defines — exactly like a
-  // lambda-written definition — while a value
-  // definition that merely computes a function still
-  // reports !_ (the test above). Inside the program
+  // lambda-written definition — while a definition
+  // whose body has another shape and merely computes
+  // a function still reports !_. Inside the program
   // every one of these definitions applies as before.
   const src = [
     "pf : [+ 2]", // a bracketed arrow, missing left
@@ -922,15 +944,16 @@ test("the boundary: the mapping comma forms are written function forms", () => {
   assert.equal(wr.values[0]?.notYet !== undefined, true);
 });
 
-test("the boundary at a definition line does not fill defaults; a plain line's site reading still does (R107)", () => {
-  // The reported line of a value definition is the flat
-  // boundary reading (a leftover function is !_); the
-  // R107 fill belongs to plain lines' site reading and
-  // is unchanged there.
+test("an alias of an all-defaults function reports the function; a plain line's site reading still fills defaults (R107)", () => {
+  // c : h is an alias — a function definition since
+  // the ruling of 2026-12-06 — so its line reports
+  // the function as it stands: no default is filled
+  // at a definition line. The R107 fill belongs to
+  // plain lines' site reading and is unchanged there.
   const src = ["h :", "\t\tx : 10", "\t\ty : 1", "\t? x + y", "c : h", "h"].join("\n");
   const { values } = evaluateProgram(src);
   assert.equal(printValue(values[0]?.value as never), "<function>"); // h's own definition
-  assert.equal(printValue(values[1]?.value as never), "!_"); // c : h reports !_
+  assert.equal(printValue(values[1]?.value as never), "<function>"); // c : h reports the function
   assert.equal(printValue(values[2]?.value as never), "11"); // the plain line h fills and runs
 });
 

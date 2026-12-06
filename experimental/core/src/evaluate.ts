@@ -374,30 +374,38 @@ interface DefCell {
   value: Value;
 }
 
-/** A definition written as a function itself, in lambda
- *  form or in a point-free form (the designer's ruling,
- *  2026-12-06: a definition whose content is point-free
- *  is a function definition). The written forms are: a
- *  lambda; a bracketed arrow or the identity `_` (a
- *  point-free core, under any number of brackets — a
- *  bracket is transparent, V2); a composition whose
- *  stages are all written forms; and any of these under
- *  the marks that keep the core's function — the export
- *  mark `#` (whose value is the core's) and the mapping
- *  mark `,map` (the reader's own wrapper around a
- *  point-free core, from a trailing comma inside the
- *  bracket: `[+ 2,]`). A `$` mark is not one of them: it
- *  makes an address, which is a value. A composition
- *  through names is not a written form either: a name
- *  stage is the same shape as a bare-name alias, which
- *  the boundary reading below covers. Its line reports
- *  the function it defines. Any other definition binds
- *  a value, and the boundary reading below applies. */
+/** A definition written as a function itself. The
+ *  written forms are: a lambda; a bracketed arrow or
+ *  the identity `_` (a point-free core, under any
+ *  number of brackets — a bracket is transparent,
+ *  V2); a composition, whatever its stages; and any
+ *  of these under the marks that keep the core's
+ *  function — the export mark `#` (whose value is
+ *  the core's) and the mapping mark `,map` (the
+ *  reader's own wrapper around a point-free core,
+ *  from a trailing comma inside the bracket:
+ *  `[+ 2,]`). The designer's ruling of 2026-12-06
+ *  adds the forms whose shape alone used to be
+ *  ambiguous: an application (a partial application,
+ *  or a call that answers the function itself under
+ *  the void-argument binding law) and a bare name
+ *  (an alias) are function definitions too. For
+ *  those forms the classification bites only when
+ *  the computed value is a function (see
+ *  reportedDefValue): when it is not, ordinary
+ *  value reporting applies, so `d : g 5` still
+ *  reports 6. A `$` mark is not one of the
+ *  function-keeping marks: it makes an address,
+ *  which is a value. Any other definition binds a
+ *  value, and the boundary reading below applies. */
 function isFunctionDefinition(tree: Tree): boolean {
   switch (tree.type) {
     case "lambda":
     case "pointfree":
     case "unit":
+    case "compose":
+    case "apply":
+    case "name":
       return true;
     case "bracket":
       return isFunctionDefinition(tree.inner);
@@ -405,8 +413,6 @@ function isFunctionDefinition(tree: Tree): boolean {
       return tree.marks.length > 0 && tree.marks.every((m) => m === "#" || m === ",map")
         ? isFunctionDefinition(tree.core)
         : false;
-    case "compose":
-      return tree.stages.length > 0 && tree.stages.every((s) => isFunctionDefinition(s));
     default:
       return false;
   }
@@ -414,11 +420,14 @@ function isFunctionDefinition(tree: Tree): boolean {
 
 /** The boundary reading of a definition's reported line
  *  (2026-12-05): a function that remains in a program's
- *  result is not a result — a function (a partial
- *  application, an alias, a composition through names)
- *  is an unfired computation, not data, so a value
- *  definition whose computed value is a function
- *  reports `!_` on its line.
+ *  result is not a result — a function is an unfired
+ *  computation, not data, so a value definition whose
+ *  computed value is a function reports `!_` on its
+ *  line. What remains a value definition is the
+ *  complement of the written forms above: a body of
+ *  another shape (a branch, a get, a sequence, a `#`
+ *  write, a `|` that transmits a function, …) that
+ *  happens to hold a function still reports `!_`.
  *  The cell keeps the function itself: inside the program
  *  it is held, passed with `$`, forced with `@`, and read
  *  as absent by arithmetic, exactly as before. Only the
