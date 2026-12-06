@@ -117,6 +117,46 @@
  *   caveat above); within this session, product,
  *   probe and C were all measured under the same
  *   conditions.
+ *
+ * RESULTS (2026-12-06, the countdown-erasure run;
+ * same method and scale; the C columns are the
+ * recorded ones, the barrier column as above and
+ * the runtime-count column of
+ * ~/workspace/probes/bench-riscv/c-runtime-bench.mjs):
+ *
+ *   program  erased?  Sign net ns/turn   C barrier   C runtime-count
+ *   A1       yes      0.08               0.84        0.03
+ *   A2       yes      0.04               0.90        0.04
+ *   A3       yes      0.01               1.03        0.11
+ *   A4       yes      0.02               1.12       -0.09
+ *   B        yes      0.05               1.04        0.07
+ *   C        yes      0.01               0.93        0.12
+ *   V        yes     -0.03 (≈0, floor)   0.83        0.03
+ *
+ *   Every member of the family is inside the
+ *   erasure proof, so fn.down is generated as its
+ *   closed form and no loop is emitted at all.
+ *   The disassembly (A1, this session): fn.down
+ *   is 24 instructions with 0 backward branches —
+ *   the only branches left are the memo getter's
+ *   forward done-tests, inlined — and its
+ *   computation is the increment fold followed by
+ *   `mul a0, a1, a0` (a1 = 336, a0 = the count,
+ *   delivered at runtime as fn.down's first
+ *   argument) and `add a0, a0, a2` (the initial
+ *   accumulator). Before the erasure the same
+ *   function's -O2 code kept two backward-branch
+ *   countdown loops (clang had already
+ *   strength-reduced the accumulation to a mul,
+ *   but the countdown itself stood). The shape
+ *   now matches the C runtime-count bench's
+ *   verdict for its column — the loop deleted
+ *   outright, `ld` + `mul` the residue — and the
+ *   timings sit at the same floor as that column:
+ *   the erasure is a structural fact (no loop in
+ *   the code), not a measurable speed difference
+ *   at this scale, exactly as the first run's
+ *   reading said of the bare countdown.
  */
 
 import { execFileSync, spawnSync } from "node:child_process";
@@ -273,6 +313,60 @@ function skipsOf(source: string): string {
   return result.skipped.map((s) => `${s.name} (${s.reason})`).join(", ");
 }
 
+/** The shape of fn.down in a built module: since
+ *  the countdown erasure (llvm.ts piece 4), a
+ *  proven countdown is generated as its closed
+ *  form — no self-call, no musttail, a multiply —
+ *  and an unproven one keeps the loop. */
+function downShape(ir: string): { erased: boolean; selects: number } {
+  const start = ir.indexOf("define %pair @fn.down");
+  if (start < 0) return { erased: false, selects: 0 };
+  const body = ir.slice(start, ir.indexOf("\n}", start));
+  return {
+    erased: !body.includes("musttail") && !body.includes("call %pair @fn.down"),
+    selects: (body.match(/= select /g) ?? []).length,
+  };
+}
+
+/** Disassemble fn.down of a built ELF and measure
+ *  it: the instruction count, and the backward
+ *  branches (a branch to an earlier address — a
+ *  loop). After the erasure the only branches in
+ *  fn.down are the memo getters' forward
+ *  done-tests; the count itself arrives as the
+ *  function's first argument, at runtime. */
+function disassembleDown(elfPath: string): { instructions: number; backwardBranches: number; core: string[] } | undefined {
+  const objdump = ["llvm-objdump-18", "llvm-objdump"].find(
+    (tool) => spawnSync(tool, ["--version"], { encoding: "utf8" }).status === 0,
+  );
+  if (objdump === undefined) return undefined;
+  const out = execFileSync(objdump, ["-d", elfPath], { encoding: "utf8", timeout: 60000 });
+  const lines = out.split("\n");
+  const start = lines.findIndex((l) => l.includes("<fn.down>:"));
+  if (start < 0) return undefined;
+  const body: string[] = [];
+  for (let i = start + 1; i < lines.length; i++) {
+    const l = lines[i] as string;
+    if (l.trim() === "" || /^\s*[0-9a-f]+ </.test(l)) break;
+    body.push(l);
+  }
+  const instr = body.filter((l) => /^\s*[0-9a-f]+:/.test(l));
+  let backward = 0;
+  const core: string[] = [];
+  for (const l of instr) {
+    const m = /^(\s*)([0-9a-f]+):\s+(?:[0-9a-f]{2} )+\s*\t(\S+)\s*(.*)$/.exec(l);
+    if (m === null) continue;
+    const addr = parseInt(m[2] as string, 16);
+    const text = `${m[3]} ${m[4]}`.trim();
+    const target = /0x([0-9a-f]+)/.exec(m[4] as string);
+    if (/^(beq|bne|blt|bge|bltu|bgeu|beqz|bnez|j|jal)$/.test(m[3] as string) && target !== null) {
+      if (parseInt(target[1] as string, 16) < addr) backward++;
+    }
+    if (/^(mul|add|ret)$/.test(m[3] as string)) core.push(text);
+  }
+  return { instructions: instr.length, backwardBranches: backward, core };
+}
+
 /** One QEMU run of an already-built ELF: the wall
  *  clock of the process and its UART lines. The
  *  -m 4096 is the test harness's: the stage's
@@ -357,7 +451,34 @@ function loadCResults(): CResults | undefined {
   }
 }
 
+/** The C runtime-count column: the same C programs
+ *  with the turn count delivered at runtime (an
+ *  extern in a separate translation unit, no LTO —
+ *  ~/workspace/probes/bench-riscv/c-runtime-bench.mjs).
+ *  Its disassembly verdict was that clang deletes
+ *  the loop entirely, leaving `ld` + `mul` per
+ *  repetition; it is the apples-to-apples column
+ *  for the erased fn.down, whose count likewise
+ *  arrives at runtime (as the function's first
+ *  argument). */
+interface CRuntimeResults {
+  runtime: Record<string, { nsPerTurn: number }>;
+}
+
+function loadCRuntimeResults(): CRuntimeResults | undefined {
+  try {
+    const path = join(
+      homedir(),
+      "workspace/probes/bench-riscv/c-runtime-results.json",
+    );
+    return JSON.parse(readFileSync(path, "utf8")) as CRuntimeResults;
+  } catch {
+    return undefined;
+  }
+}
+
 const cResults = loadCResults();
+const cRuntimeResults = loadCRuntimeResults();
 /** The C driver's program ids, parallel to `programs`. */
 const cIds = ["a1", "a2", "a3", "a4", "b", "c", "v"];
 
@@ -392,6 +513,21 @@ for (const [i, program] of programs.entries()) {
       ...program.preludeLines,
       (program.perTurn * BigInt(TURNS)).toString(),
     ];
+    const shape = downShape(scaled.result.ir);
+    console.log(
+      shape.erased
+        ? `  countdown: ERASED — fn.down is the closed form (no self-call, ${shape.selects} selects in fn.down)`
+        : `  countdown: KEPT — fn.down still loops (${shape.selects} selects in fn.down)`,
+    );
+    if (program.label.startsWith("A1")) {
+      const dis = disassembleDown(scaled.path);
+      if (dis !== undefined) {
+        console.log(
+          `  fn.down disassembly: ${dis.instructions} instructions, ${dis.backwardBranches} backward branches (loops); ` +
+            `the count arrives as fn.down's first argument and the computation is: ${dis.core.join(" ; ")}`,
+        );
+      }
+    }
     const median = bench(scaled.path, expectedLines);
     const control = build(program.make(0));
     if (control === undefined) {
@@ -414,6 +550,13 @@ for (const [i, program] of programs.entries()) {
               `Sign/C ratio ${(nsPerTurn / cScaled.nsPerTurn).toFixed(2)}x`
           : `  C (barrier, recorded): ${cScaled.nsPerTurn.toFixed(2)} ns/turn — ` +
               `the Sign net is at/below the boot-noise floor (≈0 ns/turn), no ratio`,
+      );
+    }
+    const cRuntime = cRuntimeResults?.runtime[cId];
+    if (cRuntime !== undefined) {
+      console.log(
+        `  C (runtime count, recorded): ${cRuntime.nsPerTurn.toFixed(2)} ns/turn — ` +
+          `clang closed-forms that column too (ld + mul per repetition, no loop)`,
       );
     }
   } catch (e) {

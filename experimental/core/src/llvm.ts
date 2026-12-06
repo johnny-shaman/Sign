@@ -100,6 +100,50 @@
  * the settled type itself is a measurement
  * summary, not a proof).
  *
+ * Countdown erasure (piece 4): where a countdown's
+ * whole effect is provably its closed form, the
+ * loop is not emitted at all — the function body
+ * is `acc0 + n * c`, with no countdown and no loop
+ * branch. The proof (closedFormOf, below) reads
+ * the counted-call shape for values, not only
+ * presence: a function of two mouths — a counter
+ * and an accumulator — whose block body is the
+ * exit branch (the counter against 0, answering
+ * the accumulator itself) and the carrying row
+ * (the self-application decrementing the counter
+ * by 1), with no other row that could answer. The
+ * accumulator's update must be a `+` chain in
+ * which the accumulator stands exactly once and
+ * every other operand is closed (it mentions
+ * neither mouth) and known present under the
+ * trajectory scope, so every turn adds the same
+ * present increment by a plain add. Both mouths
+ * must be known present at every call site, and
+ * every entry into the function — every call site
+ * in the compiled program but the recursion step
+ * itself — must pass a first argument that
+ * statically resolves to a non-negative count: a
+ * negative count is the one entry the loop never
+ * answers (it descends forever) and the closed
+ * form would answer it, so an entry the statics
+ * cannot read declines the erasure. The closed
+ * form is computed in the stage's own arithmetic,
+ * plain wrapping i64: in the ring Z/2^64 the
+ * identity is exact — n wrapping adds of c are
+ * the wrapping product n * c, bit for bit, at
+ * every magnitude (measured against a loop twin
+ * at counts whose product overflows the ring) —
+ * so no range restriction rides on the proof,
+ * unlike a saturating arithmetic, where the
+ * iterated clamps and the clamped product can
+ * part. Shapes outside the proof keep the loop,
+ * silently: a counter-dependent step (the
+ * triangular forms are a later generalization),
+ * a geometric update (`acc * c`), a step carried
+ * by a call, more than one accumulator, an exit
+ * value that is not the accumulator itself, an
+ * opaque entry count.
+ *
  * The pair convention: every compiled function
  * returns an LLVM struct `%pair = { i64, i32 }`
  * (value, present); parameters are flattened pairs
@@ -659,6 +703,193 @@ function countedKpHolds(def: Def, info: PresenceInfo): boolean {
   return exitSeen && carried;
 }
 
+/* ------------------------------------------------------------------ */
+/* Countdown erasure (piece 4): the closed form of a countdown whose    */
+/* effect is provably only that form — see the file header for the     */
+/* proof's statement. The shape readers are the counted-call shape's   */
+/* own (isExitCond, isPositiveCond, selfCountdownCall), read here for  */
+/* values: the exit row must answer the accumulator itself, and no     */
+/* row but the exit branch and the carrying row may stand in the       */
+/* body, because any other row could answer mid-trajectory with a      */
+/* value the closed form does not have.                                */
+/* ------------------------------------------------------------------ */
+
+/** Every name a tree mentions. (An over-approx-
+ *  imation where binders are concerned — the safe
+ *  direction here; the compiled slice has no
+ *  nested binders, so a name node is a use.) */
+function collectTreeNames(node: unknown, out: Set<string>): void {
+  if (typeof node !== "object" || node === null) return;
+  const rec = node as Record<string, unknown>;
+  if (rec["type"] === "name" && typeof rec["text"] === "string") out.add(rec["text"]);
+  for (const v of Object.values(rec)) {
+    if (Array.isArray(v)) {
+      for (const item of v) collectTreeNames(item, out);
+    } else {
+      collectTreeNames(v, out);
+    }
+  }
+}
+
+/** The operands of a `+` chain, flattened, with
+ *  brackets aside at every joint: the spine the
+ *  accumulator's update must take. */
+function plusOperands(tree: Tree): Tree[] {
+  const t = unbracket(tree);
+  if (t.type === "infix" && t.op === "+") {
+    return [...plusOperands(t.left), ...plusOperands(t.right)];
+  }
+  return [t];
+}
+
+/** The increment operands of a carrying self-
+ *  application, when its accumulator argument is
+ *  the affine shape: a `+` chain standing on the
+ *  accumulator exactly once, every other operand
+ *  closed (it mentions neither mouth) and known
+ *  present under the trajectory scope (both
+ *  mouths present), so every turn adds the same
+ *  present increment by plain adds. The operands
+ *  sum to the per-turn increment; an empty list
+ *  is a zero increment (the update is the
+ *  accumulator itself). Undefined outside the
+ *  shape. */
+function incrementOperands(
+  args: readonly Tree[],
+  def: Def,
+  info: PresenceInfo,
+): readonly Tree[] | undefined {
+  if (args.length !== def.params.length) return undefined;
+  const p0 = def.params[0] as string;
+  const p1 = def.params[1] as string;
+  const traj: ReadonlyMap<string, boolean> = new Map(def.params.map((p) => [p, true]));
+  const increments: Tree[] = [];
+  let accSeen = 0;
+  for (const operand of plusOperands(args[1] as Tree)) {
+    if (operand.type === "name" && operand.text === p1) {
+      accSeen++;
+      continue;
+    }
+    const names = new Set<string>();
+    collectTreeNames(operand, names);
+    if (names.has(p0) || names.has(p1)) return undefined;
+    if (!exprKp(operand, traj, info, def.name)) return undefined;
+    increments.push(operand);
+  }
+  return accSeen === 1 ? increments : undefined;
+}
+
+/** Does every entry into this countdown pass a
+ *  statically-known non-negative count? Every
+ *  call site in the compiled program is an entry
+ *  but the recursion step itself — inside the
+ *  function, a call whose first argument is the
+ *  counter decremented by a literal 1 (any other
+ *  self-call is judged as an entry like any
+ *  other). Each entry's first argument must
+ *  statically resolve — a literal, or a name
+ *  chain through the program's definitions — to
+ *  a count >= 0. A first argument that is the
+ *  caller's own parameter denotes the parameter,
+ *  not any definition it might share a name with,
+ *  so it is not static, whatever the name chain
+ *  would say. */
+function entriesAreCounted(
+  def: Def,
+  compiled: readonly Def[],
+  info: PresenceInfo,
+): boolean {
+  const p0 = def.params[0] as string;
+  let ok = true;
+  for (const caller of compiled) {
+    const callerParams = new Set(caller.params);
+    walkApplies(caller.body, (head, args) => {
+      if (!ok || head !== def.name || args.length === 0) return;
+      const a0 = unbracket(args[0] as Tree);
+      if (
+        caller === def &&
+        a0.type === "infix" &&
+        a0.op === "-" &&
+        a0.left.type === "name" &&
+        a0.left.text === p0 &&
+        literalCount(a0.right) === 1n
+      ) {
+        return; // the recursion step itself
+      }
+      if (a0.type === "name" && callerParams.has(a0.text)) {
+        ok = false;
+        return;
+      }
+      const n = info.staticOf(args[0] as Tree);
+      if (n === undefined || n < 0n) ok = false;
+    });
+  }
+  return ok;
+}
+
+/** The closed form of a countdown definition,
+ *  when the erasure proof holds: the increment
+ *  operands whose sum each turn adds. Undefined
+ *  — the loop stands — outside the proven shape.
+ *  Judged over the compiled definitions with
+ *  their presence facts: a call site in a skipped
+ *  definition never runs, so it is no entry. */
+function closedFormOf(
+  def: Def,
+  compiled: readonly Def[],
+  info: PresenceInfo,
+): readonly Tree[] | undefined {
+  if (!def.fn || def.params.length !== 2 || def.body.type !== "block") return undefined;
+  // Both mouths present at every call site: the
+  // trajectory the proof walks starts from a
+  // present counter and a present accumulator,
+  // and the closed form's pair is statically
+  // present, as the loop's answer is under them.
+  const flags = info.paramKp.get(def.name);
+  if (flags === undefined || flags.some((f) => !f)) return undefined;
+  const p0 = def.params[0] as string;
+  const p1 = def.params[1] as string;
+  let exitSeen = false;
+  let increments: readonly Tree[] | undefined;
+  for (const row of def.body.rows) {
+    if (row.type === "branch") {
+      if (!exitSeen && isExitCond(row.cond, p0)) {
+        // The base case answers the accumulator
+        // itself — nothing computed on the way
+        // out, or the closed form would owe it.
+        if (row.value.type === "block") return undefined;
+        const value = unbracket(row.value);
+        if (value.type !== "name" || value.text !== p1) return undefined;
+        exitSeen = true;
+        continue;
+      }
+      if (exitSeen && increments === undefined && isPositiveCond(row.cond, p0)) {
+        const call = selfCountdownCall(row.value, def.name, p0);
+        if (call === undefined) return undefined;
+        increments = incrementOperands(call, def, info);
+        if (increments === undefined) return undefined;
+        continue;
+      }
+      // Any other branch row could answer a
+      // positive turn with its own value.
+      return undefined;
+    }
+    // A plain row answers as it comes. Before the
+    // exit branch it would answer before the
+    // counter is ever tested; after the carrying
+    // row this proof does not read it as dead —
+    // the carrying self-application is the only
+    // plain row.
+    if (!exitSeen || increments !== undefined) return undefined;
+    const call = selfCountdownCall(row.tree, def.name, p0);
+    if (call === undefined) return undefined;
+    increments = incrementOperands(call, def, info);
+    if (increments === undefined) return undefined;
+  }
+  if (!exitSeen || increments === undefined) return undefined;
+  return entriesAreCounted(def, compiled, info) ? increments : undefined;
+}
+
 /** Visit every full call in a body: each apply chain
  *  flattened to its head name and argument list,
  *  recursing into the arguments (and into branch
@@ -1209,6 +1440,10 @@ function splitPair(g: FnGen, callResult: string): Pair {
 interface GenCtx {
   readonly fnArity: ReadonlyMap<string, number>;
   readonly presence: PresenceInfo;
+  /** Countdown definitions whose loop is erased
+   *  (piece 4): name -> the increment operands of
+   *  the proven closed form (see closedFormOf). */
+  readonly closedForms: ReadonlyMap<string, readonly Tree[]>;
 }
 
 function genArith(g: FnGen, op: string, l: Tree, r: Tree, selfName: string | undefined, site: string | undefined, ctx: GenCtx): Pair {
@@ -1544,6 +1779,46 @@ function genBody(g: FnGen, body: Tree | BlockBody, selfName: string | undefined,
   }
 }
 
+/** Generate a proven countdown's closed form in
+ *  place of its loop: acc0 + n * c, where c is the
+ *  sum of the increment operands, each generated
+ *  once at the entry instead of once per turn.
+ *  The arithmetic is the stage's own wrapping
+ *  i64, in which the closed form is the loop's
+ *  exact value at every count (see the analysis);
+ *  the pair is statically present, as the loop's
+ *  answer is under the proof's trajectory scope.
+ *  A zero increment answers the accumulator as it
+ *  stands. The environment already holds the
+ *  parameter pairs; the counter is the function's
+ *  first mouth, delivered at runtime like any
+ *  argument — the closed form is what the
+ *  function computes from it, once. */
+function genClosedForm(g: FnGen, def: Def, increments: readonly Tree[], ctx: GenCtx): void {
+  const counter = g.env.get(def.params[0] as string) as Pair;
+  const acc = g.env.get(def.params[1] as string) as Pair;
+  if (increments.length === 0) {
+    retPair(g, acc);
+    return;
+  }
+  let sum: string | undefined;
+  for (const operand of increments) {
+    const pair = genExpr(g, operand, false, def.name, def.name, ctx) as Pair;
+    if (sum === undefined) {
+      sum = pair.v;
+    } else {
+      const next = g.fresh("inc.");
+      g.emit(`${next} = add i64 ${sum}, ${pair.v}`);
+      sum = next;
+    }
+  }
+  const prod = g.fresh("cf.");
+  g.emit(`${prod} = mul i64 ${counter.v}, ${sum as string}`);
+  const val = g.fresh("cf.");
+  g.emit(`${val} = add i64 ${acc.v}, ${prod}`);
+  retPair(g, { v: val, p: "1", kp: true });
+}
+
 /* ------------------------------------------------------------------ */
 
 export function compileProgramLlvm(
@@ -1652,9 +1927,22 @@ export function compileProgramLlvm(
   }
 
   const compiledDefs = defs.filter((d) => d.reason === undefined);
+  const presence = analyzePresence(compiledDefs, counts ?? new Map(), trees);
+  // Countdown erasure (piece 4): the countdowns
+  // whose whole effect the proof shows is their
+  // closed form are generated as that form, with
+  // no loop. Judged over the compiled definitions
+  // with the final presence facts — the same set
+  // and facts generation reads.
+  const closedForms = new Map<string, readonly Tree[]>();
+  for (const d of compiledDefs) {
+    const increments = closedFormOf(d, compiledDefs, presence);
+    if (increments !== undefined) closedForms.set(d.name, increments);
+  }
   const ctx: GenCtx = {
     fnArity: new Map(compiledDefs.filter((d) => d.fn).map((d) => [d.name, d.params.length])),
-    presence: analyzePresence(compiledDefs, counts ?? new Map(), trees),
+    presence,
+    closedForms,
   };
   const out: string[] = [];
   out.push(`; Sign LLVM stage — generated module`);
@@ -1723,7 +2011,12 @@ export function compileProgramLlvm(
         return `i64 %a${i}.v, i32 %a${i}.p`;
       })
       .join(", ");
-    genBody(g, d.body, d.name, d.name, ctx);
+    const increments = ctx.closedForms.get(d.name);
+    if (increments !== undefined) {
+      genClosedForm(g, d, increments, ctx);
+    } else {
+      genBody(g, d.body, d.name, d.name, ctx);
+    }
     out.push(g.render(`%pair ${fnSym(d.name)}(${params})`));
     out.push(``);
   }

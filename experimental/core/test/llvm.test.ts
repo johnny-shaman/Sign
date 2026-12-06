@@ -168,7 +168,13 @@ test("llvm: the module carries the bench slice's shape", () => {
   assert.deepEqual(result.arities, { down: 2 });
   assert.ok(result.ir.includes("%pair = type { i64, i32 }"));
   assert.ok(result.ir.includes("@memo.k.done = internal global i32 0"));
-  assert.ok(result.ir.includes("musttail call %pair @fn.down"));
+  // The countdown is erased (piece 4): fn.down is
+  // its closed form — a multiply, no self-call.
+  // (Before piece 4 this asserted the musttail
+  // self-call the erasure removes.)
+  const down = fnIr(result.ir, "down");
+  assert.ok(!down.includes("musttail"), down);
+  assert.ok(down.includes("mul i64"), down);
 });
 
 test("llvm: definitions outside the slice are skipped with reasons", () => {
@@ -354,7 +360,7 @@ test("llvm: proven presence — kp chains, non-kp definitions, and comparisons m
   assert.deepEqual(lines, interpreterLines(src, result.values));
 });
 
-test("llvm: proven presence removes the select machinery from A1's loop", () => {
+test("llvm: proven presence removes the select machinery from A1's loop, and piece 4 erases the loop itself", () => {
   const src = loopSource("k", 8, ["k: 42"], 10);
   const { header } = deriveHeader(src);
   const result = compileProgramLlvm(src, header);
@@ -363,13 +369,17 @@ test("llvm: proven presence removes the select machinery from A1's loop", () => 
   // parameters are present at every call site, so
   // the eight adds are plain operations — no
   // surviving-side select remains around them.
-  // The one select left is the `n = 0`
-  // comparison's own value select: a comparison
-  // is never known present.
+  // Before piece 4 the one select left was the
+  // `n = 0` comparison's own value select (a
+  // comparison is never known present); the
+  // countdown erasure removes the loop wholesale,
+  // comparison and all, leaving the closed form:
+  // the increment's adds, one multiply, one add.
   const selects = down.match(/= select /g) ?? [];
-  assert.equal(selects.length, 1, down);
-  assert.ok(down.includes("musttail call %pair @fn.down"));
-  assert.ok(down.includes("add i64"));
+  assert.equal(selects.length, 0, down);
+  assert.ok(!down.includes("musttail"), down);
+  assert.ok(down.includes("mul i64"), down);
+  assert.ok(down.includes("add i64"), down);
 });
 
 test("llvm: the binding law — a bare void-argument call answers !_ at the boundary, and in a tolerant position it reads as absent", { skip: toolSkip }, () => {
@@ -797,12 +807,17 @@ test("llvm: piece 3 — a counted countdown call is known present only with its 
   assert.deepEqual(uncounted.skipped, []);
   assert.equal(selectCount(defIr(uncounted.ir, "define %pair @get.s")), 2);
   // With the count, the counted call is proven and
-  // the selects drop. fn.f itself is untouched:
-  // its two selects are the two comparisons' own.
+  // the selects drop. fn.f's own two selects were
+  // the two comparisons' own — since piece 4 the
+  // countdown erasure replaces f's body with its
+  // closed form (the all-branch shape is inside
+  // the erasure proof too), so they are gone with
+  // the loop; the counted-call assertions on get.s
+  // above are this piece's point and are unchanged.
   const counted = compileProgramLlvm(allBranchSrc, header, countsOf(allBranchSrc));
   assert.deepEqual(counted.skipped, []);
   assert.equal(selectCount(defIr(counted.ir, "define %pair @get.s")), 0);
-  assert.equal(selectCount(defIr(counted.ir, "define %pair @fn.f")), 2);
+  assert.equal(selectCount(defIr(counted.ir, "define %pair @fn.f")), 0);
   // The count may reach the call through a name.
   const namedSrc = [
     "f: n a ?",
@@ -854,7 +869,10 @@ test("llvm: piece 3 — counted calls match the interpreter, counted or not", { 
   assert.deepEqual(canon.lines, interpreterLines(canonSrc, canon.result.values));
   assert.deepEqual(canon.lines, ["4200", "4201"]);
   assert.equal(selectCount(defIr(canon.result.ir, "define %pair @get.s")), 0);
-  assert.equal(selectCount(defIr(canon.result.ir, "define %pair @fn.down")), 1);
+  // fn.down's one select was its exit comparison's
+  // own; since piece 4 the countdown is erased, so
+  // the closed form has none.
+  assert.equal(selectCount(defIr(canon.result.ir, "define %pair @fn.down")), 0);
 });
 
 test("llvm: piece 3 — near-misses keep the pair machinery", () => {
@@ -1256,4 +1274,267 @@ test("llvm: a point-free unit form is outside the slice, by name (2026-12-06)", 
     inline.skipped.map((s) => [s.name, s.reason]),
     [["w", "a call whose head is not a name is outside the slice (a later piece)"]],
   );
+});
+
+/* ------------------------------------------------------------------ */
+/* Piece 4: countdown erasure. Where a countdown's whole effect is     */
+/* provably its closed form — an affine update with a closed, known-   */
+/* present increment; both mouths present at every call site; every    */
+/* entry passing a statically-known non-negative count — the function  */
+/* is generated as acc0 + n * c and no loop is emitted. Outside the    */
+/* proof the loop stands, silently. The pins below are the erased      */
+/* shapes' IR (no self-call, a multiply), the near-misses' IR (the     */
+/* musttail loop intact), and the answers: erased, loop twin and       */
+/* interpreter in agreement across counts, and the closed form         */
+/* wrapping exactly as the loop wraps where the ring overflows.        */
+/* ------------------------------------------------------------------ */
+
+/** The lines of the named value definitions of a
+ *  run, in the order named. */
+function linesFor(source: string, names: readonly string[]): string[] {
+  const { lines, result } = runLlvm(source);
+  return names.map((n) => {
+    const i = result.values.indexOf(n);
+    assert.ok(i >= 0, `${n} is not a compiled value of the program`);
+    return lines[i] as string;
+  });
+}
+
+test("llvm: countdown erasure — the bench family's loops are closed forms", () => {
+  for (const program of benchPrograms) {
+    const src = program.make(10);
+    const { header } = deriveHeader(src);
+    const result = compileProgramLlvm(src, header);
+    assert.deepEqual(result.skipped, [], program.label);
+    const down = fnIr(result.ir, "down");
+    assert.ok(!down.includes("musttail"), `${program.label}: ${down}`);
+    assert.ok(!down.includes("call %pair @fn.down"), `${program.label}: ${down}`);
+    assert.ok(down.includes("mul i64"), `${program.label}: ${down}`);
+  }
+  // The all-branch carrying shape is inside the
+  // proof too (its carrying row stands under the
+  // positive condition).
+  const allBranch = compileProgramLlvm(allBranchSrc, deriveHeader(allBranchSrc).header);
+  const f = fnIr(allBranch.ir, "f");
+  assert.ok(!f.includes("musttail"), f);
+  assert.ok(f.includes("mul i64"), f);
+  // The `c + acc` spelling of the update, and a
+  // zero increment, erase as well.
+  const cAcc = [
+    "down: n a?",
+    "\tn = 0: a",
+    "\tdown (n - 1) (42 + a)",
+    "r: down 10 0",
+  ].join("\n");
+  const cAccResult = compileProgramLlvm(cAcc, deriveHeader(cAcc).header);
+  assert.ok(!fnIr(cAccResult.ir, "down").includes("musttail"));
+  const zero = [
+    "down: n a?",
+    "\tn = 0: a",
+    "\tdown (n - 1) a",
+    "r: down 10 3",
+  ].join("\n");
+  const zeroResult = compileProgramLlvm(zero, deriveHeader(zero).header);
+  const zeroDown = fnIr(zeroResult.ir, "down");
+  assert.ok(!zeroDown.includes("musttail"), zeroDown);
+  assert.ok(!zeroDown.includes("mul i64"), zeroDown);
+  // The loop writing itself: the fold idiom
+  // expands to a countdown, and the countdown
+  // erases — the generated fn.down is a multiply
+  // and an add, nothing else.
+  const idiom = [
+    "m: [* 0,] [+ 42,]",
+    "acc: 0 (m ((0 ~ 30) ' [1 ~ 30]))~",
+    "r: [+] acc",
+  ].join("\n");
+  const idiomResult = compileProgramLlvm(idiom, deriveHeader(idiom).header);
+  assert.deepEqual(idiomResult.skipped, []);
+  const idiomDown = fnIr(idiomResult.ir, "down");
+  assert.ok(!idiomDown.includes("musttail"), idiomDown);
+  assert.ok(idiomDown.includes("mul i64 %a0.v, 42"), idiomDown);
+});
+
+test("llvm: countdown erasure — near-misses keep the loop", () => {
+  const keep = (src: string, name = "down") => {
+    const { header } = deriveHeader(src);
+    const result = compileProgramLlvm(src, header);
+    assert.deepEqual(result.skipped, [], src);
+    assert.ok(
+      fnIr(result.ir, name).includes("musttail"),
+      `${name} should keep its loop:\n${src}`,
+    );
+  };
+  // A counter-dependent step: the triangular form
+  // (a later generalization, not this piece).
+  keep(["down: n a?", "\tn = 0: a", "\tdown (n - 1) (a + n)", "r: down 10 0"].join("\n"));
+  // A geometric update.
+  keep(["down: n a?", "\tn = 0: a", "\tdown (n - 1) (a * 2)", "r: down 10 1"].join("\n"));
+  // A step carried by a call.
+  keep(stepCallSrc);
+  // The exit row answers more than the accumulator.
+  keep(["down: n a?", "\tn = 0: a + 1", "\tdown (n - 1) (a + 42)", "r: down 10 0"].join("\n"));
+  // Another branch row could answer mid-trajectory.
+  keep(["down: n a?", "\tn = 0: a", "\tn = 5: 999", "\tdown (n - 1) (a + 42)", "r: down 10 0"].join("\n"));
+  // An entry count the statics cannot read: the
+  // same values, passed through a computed
+  // expression — the loop twin of the erased
+  // programs below.
+  keep(["t: 10", "down: n a?", "\tn = 0: a", "\tdown (n - 1) (a + 42)", "r: down (t + 0) 0"].join("\n"));
+  // An entry count that is a caller's parameter.
+  keep(["down: n a?", "\tn = 0: a", "\tdown (n - 1) (a + 42)", "g: m ? down m 0", "r: g 5"].join("\n"));
+  // A statically-known negative count: the loop
+  // never answers it, so the closed form must not
+  // either. (IR only — the program is not run.)
+  keep(["down: n a?", "\tn = 0: a", "\tdown (n - 1) (a + 42)", "r: down (0 - 5) 0"].join("\n"));
+  // More than one accumulator: three mouths.
+  keep(["d3: n a b?", "\tn = 0: a", "\td3 (n - 1) (a + 1) b", "r: d3 10 0 0"].join("\n"), "d3");
+});
+
+test("llvm: countdown erasure — erased and loop twins answer alike, and match the interpreter", { skip: toolSkip }, () => {
+  // Each shape stands in one program at several
+  // counts (0, 1, and up); the twin is the same
+  // program with every entry count passed through
+  // a computed expression, which misses the proof
+  // and keeps the loop. The erased program's
+  // lines are the interpreter's; the twin's lines
+  // for the same definitions are the erased ones.
+  const shapes: { erased: string; twin: string; names: string[] }[] = [
+    {
+      erased: [
+        "k: 42",
+        "down: n a?",
+        "\tn = 0: a",
+        "\tdown (n - 1) (a + k + k)",
+        "r0: down 0 0",
+        "r1: down 1 0",
+        "r2: down 2 0",
+        "r7: down 7 0",
+        "r1000: down 1000 0",
+      ].join("\n"),
+      twin: [
+        "k: 42",
+        "t0: 0", "t1: 1", "t2: 2", "t7: 7", "t1000: 1000",
+        "down: n a?",
+        "\tn = 0: a",
+        "\tdown (n - 1) (a + k + k)",
+        "r0: down (t0 + 0) 0",
+        "r1: down (t1 + 0) 0",
+        "r2: down (t2 + 0) 0",
+        "r7: down (t7 + 0) 0",
+        "r1000: down (t1000 + 0) 0",
+      ].join("\n"),
+      names: ["r0", "r1", "r2", "r7", "r1000"],
+    },
+    {
+      erased: [
+        "down: n a?",
+        "\tn = 0: a",
+        "\tdown (n - 1) (42 + a)",
+        "r0: down 0 5",
+        "r1: down 1 5",
+        "r7: down 7 5",
+      ].join("\n"),
+      twin: [
+        "t0: 0", "t1: 1", "t7: 7",
+        "down: n a?",
+        "\tn = 0: a",
+        "\tdown (n - 1) (42 + a)",
+        "r0: down (t0 + 0) 5",
+        "r1: down (t1 + 0) 5",
+        "r7: down (t7 + 0) 5",
+      ].join("\n"),
+      names: ["r0", "r1", "r7"],
+    },
+    {
+      erased: [
+        "down: n a?",
+        "\tn = 0: a",
+        "\tdown (n - 1) (a + 42 + (((3 < 2) | (4 < 3)) | 0))",
+        "r0: down 0 0",
+        "r1: down 1 0",
+        "r7: down 7 0",
+      ].join("\n"),
+      twin: [
+        "t0: 0", "t1: 1", "t7: 7",
+        "down: n a?",
+        "\tn = 0: a",
+        "\tdown (n - 1) (a + 42 + (((3 < 2) | (4 < 3)) | 0))",
+        "r0: down (t0 + 0) 0",
+        "r1: down (t1 + 0) 0",
+        "r7: down (t7 + 0) 0",
+      ].join("\n"),
+      names: ["r0", "r1", "r7"],
+    },
+    {
+      erased: [
+        "down: n a?",
+        "\tn = 0: a",
+        "\tdown (n - 1) a",
+        "r0: down 0 7",
+        "r9: down 9 7",
+      ].join("\n"),
+      twin: [
+        "t0: 0", "t9: 9",
+        "down: n a?",
+        "\tn = 0: a",
+        "\tdown (n - 1) a",
+        "r0: down (t0 + 0) 7",
+        "r9: down (t9 + 0) 7",
+      ].join("\n"),
+      names: ["r0", "r9"],
+    },
+  ];
+  for (const shape of shapes) {
+    const erasedRun = runLlvm(shape.erased);
+    assert.deepEqual(
+      erasedRun.lines,
+      interpreterLines(shape.erased, erasedRun.result.values),
+      shape.erased,
+    );
+    assert.deepEqual(linesFor(shape.twin, shape.names), linesFor(shape.erased, shape.names));
+  }
+  // The loop writing, erased end to end.
+  const idiom = [
+    "m: [* 0,] [+ 42,]",
+    "acc: 0 (m ((0 ~ 30) ' [1 ~ 30]))~",
+    "r: [+] acc",
+  ].join("\n");
+  assert.deepEqual(runLlvm(idiom).lines, ["1260"]);
+});
+
+test("llvm: countdown erasure — the closed form wraps exactly as the loop wraps", { skip: toolSkip }, () => {
+  // The increment is 2^62: three turns overflow
+  // the ring, four wrap it whole. This stage's
+  // arithmetic is wrapping i64, in which n adds
+  // of c and the product n * c are the same word
+  // — the erased program and its loop twin print
+  // the same lines. (The value stage reads the
+  // same source differently: its Int sum overflows
+  // to !_ mid-trajectory, the void sum binds
+  // nothing under the binding law, and the call
+  // answers the held function — !_ at the
+  // boundary, for both counts. That is a
+  // divergence of the stage's standing wrapping
+  // arithmetic from the value stage's bounded
+  // Int, and the loop twin shares it exactly;
+  // the erasure adds none.)
+  const step = "a + 4611686018427387904";
+  const erased = [
+    "down: n a?",
+    "\tn = 0: a",
+    `\tdown (n - 1) (${step})`,
+    "r3: down 3 0",
+    "r4: down 4 0",
+  ].join("\n");
+  const twin = [
+    "t3: 3", "t4: 4",
+    "down: n a?",
+    "\tn = 0: a",
+    `\tdown (n - 1) (${step})`,
+    "r3: down (t3 + 0) 0",
+    "r4: down (t4 + 0) 0",
+  ].join("\n");
+  assert.deepEqual(runLlvm(erased).lines, ["-4611686018427387904", "0"]);
+  assert.deepEqual(linesFor(twin, ["r3", "r4"]), ["-4611686018427387904", "0"]);
+  assert.deepEqual(interpreterLines(erased, ["r3", "r4"]), ["!_", "!_"]);
 });

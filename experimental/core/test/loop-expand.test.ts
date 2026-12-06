@@ -252,13 +252,19 @@ test("loop-expand: the LLVM stage compiles the loop writing to the down writing'
   const down = compileProgramLlvm(downSource(A1, 10), deriveHeader(downSource(A1, 10)).header);
   assert.equal(factored.ir, down.ir);
   // And the generated down has the hand-written
-  // one's shape: one select (the `n = 0`
-  // comparison's own), the musttail self-call.
+  // one's shape: since the countdown erasure
+  // (piece 4 of the LLVM stage) both are the
+  // closed form — no select, no musttail
+  // self-call, a multiply. (Before the erasure
+  // this pinned the loop's shape: one select,
+  // the `n = 0` comparison's own, and the
+  // musttail self-call.)
   const start = down.ir.indexOf("define %pair @fn.down");
   assert.ok(start >= 0, "no @fn.down in the module");
   const body = down.ir.slice(start, down.ir.indexOf("\n}", start));
-  assert.equal((body.match(/= select /g) ?? []).length, 1, body);
-  assert.ok(body.includes("musttail call %pair @fn.down"));
+  assert.equal((body.match(/= select /g) ?? []).length, 0, body);
+  assert.ok(!body.includes("musttail"), body);
+  assert.ok(body.includes("mul i64"), body);
 });
 
 test("loop-expand: the LLVM stage answers the loop writing and the down writing alike", { skip: toolSkip }, () => {
