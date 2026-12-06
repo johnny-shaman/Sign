@@ -62,6 +62,81 @@ test("type file: derivation over the identity `!=` does not crash (2026-12-06)",
   );
 });
 
+test("type file: the unit forms record the subject's birth (2026-12-06)", () => {
+  // The six unit forms answer the subject in the value
+  // stage, so the record follows the subject's birth —
+  // a Float subject records Float, a UInt subject its
+  // word. `1 < x` is not a unit form and `5 < x` has no
+  // unit: both keep the left's birth, as does an Int
+  // subject (whose record never moved).
+  const src = ["x : 5.5", "a : 0 < x", "b : 0 > x", "c : 0 <= x", "d : 0 >= x", "e : 1 <= x", "f : 1 >= x", "g : 1 < x", "h : 5 < x", "i : 7", "j : 0 < i"].join("\n");
+  assert.equal(
+    deriveTypes(src).text,
+    [
+      "x : Float",
+      "a : Float",
+      "b : Float",
+      "c : Float",
+      "d : Float",
+      "e : Float",
+      "f : Float",
+      "g : Int",
+      "h : Int",
+      "i : Int",
+      "j : Int",
+      "sizes",
+      "x : 1",
+      "a : 3",
+      "b : 3",
+      "c : 3",
+      "d : 3",
+      "e : 3",
+      "f : 3",
+      "g : 3",
+      "h : 3",
+      "i : 1",
+      "j : 3",
+    ].join("\n"),
+  );
+  // A Char beside an Int unit is a mix the value stage
+  // leaves unread, so no subject is carried and the
+  // record keeps the left's birth; beside a
+  // Float-spelled unit the mix is read by code and the
+  // Char is carried. A chain is taken whole by the
+  // range reading: its record is the leftmost term's
+  // birth, and the unit rule never reaches a link.
+  const mixes = ["u : 0r10", "w : 0 < u", "c : \\a", "m : 0 < c", "n : 0.0 < c", "x : 5.5", "k : 0 < x < 10"].join("\n");
+  assert.equal(
+    deriveTypes(mixes).text,
+    [
+      "u : UInt",
+      "w : UInt",
+      "c : Char",
+      "m : Int",
+      "n : Char",
+      "x : Float",
+      "k : Int",
+      "sizes",
+      "u : 1",
+      "w : 3",
+      "c : 1",
+      "m : 3",
+      "n : 3",
+      "x : 1",
+      "k : 5",
+    ].join("\n"),
+  );
+  // In a function body the record follows the subject
+  // through the open seat, as a subject written on the
+  // left already does: measured at a Float call, the
+  // arrow and the result are Float.
+  const body = ["f : x ? 0 < x", "r : f 5.5"].join("\n");
+  assert.equal(
+    deriveTypes(body).text,
+    ["f : Float -> Float", "r : Float", "sizes", "f : 4", "r : 3"].join("\n"),
+  );
+});
+
 test("type file: the skeleton — marker lines, no comments, reserved words exact", () => {
   // The .st is machine-generated and never
   // handwritten, so it holds no comments: sections

@@ -1245,14 +1245,109 @@ function rangeType(left: Tree, env: Env, pt: Pointed): Type {
   return RANGE;
 }
 
+const ORDER_OPS = new Set(["<", "<=", ">", ">="]);
+
+const COMPARISON_OPS = new Set(["<", "<=", "=", ">=", ">", "==", "!=", "!=="]);
+
+function unwrapBracket(tree: Tree): Tree {
+  return tree.type === "bracket" ? unwrapBracket(tree.inner) : tree;
+}
+
+/** The unit a literal tree carries, when it is the
+ *  number family's 0 or 1 written as a literal, in the
+ *  Int spelling or the Float spelling (0.0 / 1.0) —
+ *  the value decides, so -0, whose value is 0, is the
+ *  unit 0 too. The word spellings (0r… / 0b…) are
+ *  bit-words on the control side, not the number
+ *  family's units, and never answer here; neither
+ *  does a 0u… char, whose text is not a number
+ *  spelling. This is the value stage's own reading
+ *  (evaluate.ts's unitLiteralValue), mirrored so the
+ *  two cannot drift on what a unit is. */
+function unitLiteralValue(tree: Tree): number | undefined {
+  const t = unwrapBracket(tree);
+  if (t.type !== "literal") return undefined;
+  if (/^-?[0-9]+$/u.test(t.text)) {
+    const n = BigInt(t.text);
+    return n === 0n ? 0 : n === 1n ? 1 : undefined;
+  }
+  if (/^-?[0-9]+\.[0-9]+$/u.test(t.text)) {
+    const v = Number(t.text);
+    return v === 0 ? 0 : v === 1 ? 1 : undefined;
+  }
+  return undefined;
+}
+
+/** Whether a tree is a bare literal (any spelling). */
+function isBareLiteral(tree: Tree): boolean {
+  return unwrapBracket(tree).type === "literal";
+}
+
+/** Whether a standalone two-term order comparison is
+ *  one of the six unit forms (2026-12-06): the unit on
+ *  the left, a subject expression (not itself a bare
+ *  literal) on the right — `0 < x`, `0 > x`, `0 <= x`,
+ *  `0 >= x` (the unit 0 pairs with all four operators)
+ *  and `1 <= x`, `1 >= x` (the unit 1 pairs only with
+ *  the inclusive operators). `1 < x` and `1 > x` are
+ *  NOT unit forms. The value stage's orderWitness
+ *  decides by this same procedure; the type file
+ *  mirrors it so the record can follow the witness. */
+function isUnitForm(op: string, left: Tree, right: Tree): boolean {
+  const lu = unitLiteralValue(left);
+  if (lu === undefined) return false;
+  if (unitLiteralValue(right) !== undefined || isBareLiteral(right)) return false;
+  // The unit 0 pairs with every order operator; the
+  // unit 1 only with the inclusive pair.
+  if (lu === 1 && op !== "<=" && op !== ">=") return false;
+  return true;
+}
+
+/** The recorded type of a comparison: the birth of the
+ *  value the comparison answers with. The standing
+ *  witness is the left, so the record is the left's
+ *  type — except the unit forms, whose witness is the
+ *  subject: there the record is the subject's birth,
+ *  for the subjects the value stage actually carries
+ *  (the number family and an open A; a Char subject
+ *  only beside a Float-spelled unit, the one mix the
+ *  value stage reads by code). Where the value stage
+ *  leaves the mix unread (a Char beside an Int unit,
+ *  a string, a place, a vessel), no subject is carried
+ *  and the record keeps the left's type, as it stands.
+ *  A chain — a comparison whose left is itself a
+ *  comparison — is taken whole by the value stage's
+ *  range reading before any link's witness is
+ *  consulted, so the unit rule never reaches a link:
+ *  the chain's record is the left spine's end, the
+ *  leftmost term's type, exactly as the standing left
+ *  recursion has always recorded it. */
+function comparisonType(op: string, left: Tree, right: Tree, env: Env, pt: Pointed): Type {
+  if (
+    left.type === "infix" &&
+    COMPARISON_OPS.has(left.op) &&
+    left.op !== "=" &&
+    left.op !== "=="
+  ) {
+    let spine: Tree = left;
+    while (spine.type === "infix" && COMPARISON_OPS.has(spine.op)) spine = spine.left;
+    return typeOf(spine, env, pt);
+  }
+  if (ORDER_OPS.has(op) && isUnitForm(op, left, right)) {
+    const lt = typeOf(left, env, pt);
+    const rt = typeOf(right, env, pt);
+    if (rt.kind === "int" || rt.kind === "float" || rt.kind === "uint" || rt.kind === "A") return rt;
+    if (rt.kind === "char" && lt.kind === "float") return rt;
+    return lt;
+  }
+  return typeOf(left, env, pt);
+}
+
 function infixType(op: string, left: Tree, right: Tree, env: Env, pt: Pointed = NO_POINTED): Type {
   if (op === "'") return getType(typeOf(left, env, pt), right);
   if (op === "@") return getType(typeOf(right, env, pt), left);
   if (RANGE_FAMILY.has(op)) return rangeType(left, env, pt);
-  if (op === "==" || op === "!==") return typeOf(left, env, pt);
-  if (op === "<" || op === "<=" || op === "=" || op === "!=" || op === ">=" || op === ">") {
-    return typeOf(left, env, pt);
-  }
+  if (COMPARISON_OPS.has(op)) return comparisonType(op, left, right, env, pt);
   if (op === "&") return typeOf(right, env, pt);
   if (op === "|" || op === ";") return join(typeOf(left, env, pt), typeOf(right, env, pt));
   if (op === "#") return typeOf(left, env, pt); // a successful # answers the destination address itself
