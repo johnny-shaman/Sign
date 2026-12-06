@@ -103,8 +103,9 @@ test("type file: the unit forms record the subject's birth (2026-12-06)", () => 
   // record keeps the left's birth; beside a
   // Float-spelled unit the mix is read by code and the
   // Char is carried. A chain is taken whole by the
-  // range reading: its record is the leftmost term's
-  // birth, and the unit rule never reaches a link.
+  // range reading and answers its middle term, so its
+  // record is the middle term's birth (k), and the
+  // unit rule never reaches a link.
   const mixes = ["u : 0r10", "w : 0 < u", "c : \\a", "m : 0 < c", "n : 0.0 < c", "x : 5.5", "k : 0 < x < 10"].join("\n");
   assert.equal(
     deriveTypes(mixes).text,
@@ -115,7 +116,7 @@ test("type file: the unit forms record the subject's birth (2026-12-06)", () => 
       "m : Int",
       "n : Char",
       "x : Float",
-      "k : Int",
+      "k : Float",
       "sizes",
       "u : 1",
       "w : 3",
@@ -134,6 +135,55 @@ test("type file: the unit forms record the subject's birth (2026-12-06)", () => 
   assert.equal(
     deriveTypes(body).text,
     ["f : Float -> Float", "r : Float", "sizes", "f : 4", "r : 3"].join("\n"),
+  );
+});
+
+test("type file: a chain records the birth of the term it answers (2026-12-06)", () => {
+  // The range reading answers the middle term of a
+  // three-term chain, so the record is the middle
+  // term's birth — Float, UInt, Char, or an open A —
+  // not the leftmost term's, which stood here before
+  // and parted from the carried value whenever the
+  // two differed (the designer's ruling: record what
+  // the chain answers). A center sharing the
+  // leftmost's birth (g) records as it always did.
+  const centers = ["x : 5.5", "a : 0 < x < 10", "b : 10 > x > 0", "c : 0 <= x < 10", "u : 0r10", "d : 0 < u < 100", "h : \\a", "e : 0 < h < 100", "i : 7", "g : 0 < i < 10"].join("\n");
+  assert.equal(
+    deriveTypes(centers).text,
+    [
+      "x : Float", "a : Float", "b : Float", "c : Float", "u : UInt", "d : UInt", "h : Char", "e : Char", "i : Int", "g : Int",
+      "sizes",
+      "x : 1", "a : 5", "b : 5", "c : 5", "u : 1", "d : 5", "h : 1", "e : 5", "i : 1", "g : 5",
+    ].join("\n"),
+  );
+  // An open center stays open: the input's A is the
+  // record, not the leftmost literal's Int.
+  assert.equal(
+    deriveTypes("w : 0 < y < 10").text,
+    ["w : A", "inputs", "y : A", "sizes", "w : 5"].join("\n"),
+  );
+  // In a function body the arrow's answer is the
+  // center term: measured at an Int call, the seat
+  // and the result are Int together.
+  const fnbody = ["f : x ? 0 < x < 10", "r : f 5"].join("\n");
+  assert.equal(
+    deriveTypes(fnbody).text,
+    ["f : Int -> Int", "r : Int", "sizes", "f : 6", "r : 3"].join("\n"),
+  );
+  // The equality chains already agree and are
+  // untouched: they fold right and answer the
+  // leftmost term, which is what the record has
+  // always taken — a Float leftmost records Float
+  // through `=` and `!=` chains alike, and a deep
+  // `==` chain records the sequence it answers.
+  const eqchains = ["x : 5.0", "a : x = 5 = 5", "b : x != 5 != 6", "s : [1 2] == [1 2] == [1 2]"].join("\n");
+  assert.equal(
+    deriveTypes(eqchains).text,
+    [
+      "x : Float", "a : Float", "b : Float", "s : [Int Int]",
+      "sizes",
+      "x : 1", "a : 5", "b : 5", "s : 14",
+    ].join("\n"),
   );
 });
 

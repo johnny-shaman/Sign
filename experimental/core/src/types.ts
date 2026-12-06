@@ -1318,10 +1318,15 @@ function isUnitForm(op: string, left: Tree, right: Tree): boolean {
  *  A chain — a comparison whose left is itself a
  *  comparison — is taken whole by the value stage's
  *  range reading before any link's witness is
- *  consulted, so the unit rule never reaches a link:
- *  the chain's record is the left spine's end, the
- *  leftmost term's type, exactly as the standing left
- *  recursion has always recorded it. */
+ *  consulted, so the unit rule never reaches a link.
+ *  The range reading answers the middle term — in
+ *  tree shape, the outer node's `left.right` (for a
+ *  deeper nesting, the term the outermost reading
+ *  answers) — so the record is that term's birth
+ *  (2026-12-06, the designer's ruling: the record
+ *  follows what the chain answers; the leftmost
+ *  term's birth stood here before, and parted from
+ *  the carried value whenever the two differed). */
 function comparisonType(op: string, left: Tree, right: Tree, env: Env, pt: Pointed): Type {
   if (
     left.type === "infix" &&
@@ -1329,9 +1334,7 @@ function comparisonType(op: string, left: Tree, right: Tree, env: Env, pt: Point
     left.op !== "=" &&
     left.op !== "=="
   ) {
-    let spine: Tree = left;
-    while (spine.type === "infix" && COMPARISON_OPS.has(spine.op)) spine = spine.left;
-    return typeOf(spine, env, pt);
+    return typeOf(left.right, env, pt);
   }
   if (ORDER_OPS.has(op) && isUnitForm(op, left, right)) {
     const lt = typeOf(left, env, pt);
