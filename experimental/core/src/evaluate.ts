@@ -137,7 +137,14 @@ const ADDR_MASK = ADDR_MAX;
  *  address operation that absorbed a `!_`, or a value
  *  operator applied to a function's address. It behaves as
  *  `!_` everywhere except at value operators, where it is
- *  carried — the enclosing operation answers `!_` too. */
+ *  carried — the enclosing operation answers `!_` too.
+ *  Reading B (2026-12-06): each layer has its own absence
+ *  and its own law. This is the address layer's void, born
+ *  by the boundary rule — an address computation whose
+ *  result is not a standing place (a value on a
+ *  size-divisible memory boundary) answers it — and a
+ *  void crossing layers voids the crossing operation
+ *  entirely, in either direction. */
 const CARRIED: Value = { type: "void", carried: true };
 const isCarried = (v: Value): boolean => v.type === "void" && v.carried === true;
 const isAddress = (v: Value): boolean => v.type === "place" || v.type === "addr";
@@ -1453,6 +1460,15 @@ class Evaluator {
       // side turns a function into a value that can travel.
       // On an address it is the same address (μ); on anything
       // else it is !_ with a notice — no address is made.
+      // `$`, `@` and `#` are three faces of one relation —
+      // the binding between an address and its content — as
+      // power, root and log are three faces of b^e = x
+      // (2026-12-06): `$` names a function by an address, `@`
+      // (below) lowers an address back to its content, and
+      // `#` (in evalInfix) establishes the binding by
+      // writing. A void on any face means the relation does
+      // not stand, and every face answers !_ — on this face,
+      // the !_ with its notice above.
       const inner = tree.marks.length === 1
         ? (yield { tree: tree.core, env: env, line: line })
         : (yield { tree: { ...tree, marks: tree.marks.slice(1) }, env: env, line: line });
@@ -1469,7 +1485,7 @@ class Evaluator {
         ? (yield { tree: tree.core, env: env, line: line })
         : (yield { tree: { ...tree, marks: tree.marks.slice(1) }, env: env, line: line });
       if (inner.type === "addr") return inner.target;
-      if (inner.type === "void") return VOID; // @_ of a !_ -known thing is !_ (R78)
+      if (inner.type === "void") return VOID; // @_ of a !_ is !_ (R78) — named by the one-relation rule stated at `$` above: no binding stands at a void address, so there is nothing to lower
       throw new SignNotYetError(line, "@ of a value that is not an address");
     }
     throw new SignNotYetError(line, `marks ${marks} (!, !! … are V12)`);
@@ -1940,6 +1956,17 @@ class Evaluator {
       // refusal stands exactly as before and the read's own
       // notices are withdrawn with it, so a refused write
       // leaves no trace of the read.
+      // The address face of the one-relation rule (stated
+      // at `$` in evalMarked) is recorded here as a
+      // decision: a `#` whose ADDRESS is `!_` establishes
+      // no binding — nothing is written and `#` answers
+      // `!_` (2026-12-06). This stage does not read the
+      // left side — a would-write `#` is V12 however the
+      // target reads, and a difference or shifted spelling
+      // of the target is refused at read (G21) — so the
+      // void address cannot be separated behaviorally yet;
+      // the decision stands as the documented rule
+      // alongside the V12 posture.
       const noticeCount = this.notices.length;
       const noticeKeys = new Set(this.noticeKeys);
       const withdraw = (): void => {
@@ -2392,7 +2419,12 @@ class Evaluator {
    * the number-first or otherwise mixed forms) answer !_ —
    * carried, keeping the address domain — with the
    * address-without-arrow / address-number-mix notice. A !_
-   * arriving on either side is absorbed the same way.
+   * arriving on either side is absorbed the same way: a
+   * plain (value-layer) !_ absorbed here is the symmetric
+   * crossing rule (2026-12-06) — a void crossing layers
+   * voids the crossing operation in either direction, the
+   * other direction being a carried !_ meeting a value
+   * operator (see arithmetic).
    */
   private placeArithmetic(op: string, l: Value, r: Value, line: number): Value {
     if (l.type === "void" || r.type === "void") return CARRIED; // absorbed (R62)
@@ -2459,7 +2491,7 @@ class Evaluator {
       this.notice(line, "level-mismatch");
       return CARRIED;
     }
-    if (isCarried(l) || isCarried(r)) return CARRIED; // a carried !_ is carried onward (R62)
+    if (isCarried(l) || isCarried(r)) return CARRIED; // a carried !_ is carried onward (R62): the address layer's void crossing into a value operator voids the crossing (2026-12-06)
     if (l.type === "void") return r.type === "fn" ? VOID : r; // the surviving-side law (V5): the !_ operand binds nothing
     if (r.type === "void") return l.type === "fn" ? VOID : l;
     if (l.type === "float" || r.type === "float") {

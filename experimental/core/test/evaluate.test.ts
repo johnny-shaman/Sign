@@ -1068,6 +1068,96 @@ test("literal addresses: arithmetic, bits and comparisons (R62, R98)", () => {
   assert.deepEqual(lvl.notices.map((n) => n.reason), ["level-mismatch", "address-number-mix"]);
 });
 
+/** Printed answers with the void's flavor kept: `!_C` is
+ *  the address layer's carried void, `!_` the plain one. */
+function flavorValues(source: string): string[] {
+  const { values } = evaluateProgram(source);
+  return values
+    .filter((v) => !v.text.includes(" : "))
+    .map((v) => {
+      if (v.notYet !== undefined) return "not-yet";
+      const value = v.value as { type: string; carried?: boolean };
+      if (value.type === "void") return value.carried === true ? "!_C" : "!_";
+      return printValue(v.value as never);
+    });
+}
+
+test("the reverse crossing: a value-layer !_ at an address operator answers the address layer's !_ (2026-12-06)", () => {
+  // Reading B (2026-12-06): each layer has its own absence
+  // and its own law, and a void crossing layers voids the
+  // crossing operation in either direction. A plain !_ —
+  // the value layer's absence — arriving at an address
+  // operation is answered by the address layer's own
+  // (carried) void, exactly as a carried !_ poisons a
+  // value operator; the crossing answer keeps the flavor
+  // onward. Comparisons and the presence machinery are
+  // flavor-blind and answer the plain !_ (the != / !==
+  // selectors and | answer by their own laws — the
+  // surviving side, a standing value — so they are not
+  // crossing cells and are not pinned here).
+  const V = "(1 / 0)";
+  for (const src of [
+    `0x10 + ${V}`, `0x10 - ${V}`, `${V} + 0x10`, `${V} - 0x10`,
+    `0x10 * ${V}`, `0x10 / ${V}`, `0x10 % ${V}`, `${V} % 0x10`,
+    `0x10 && ${V}`, `0x10 || ${V}`, `0x10 ;; ${V}`, `0x10 << ${V}`, `${V} << 0x10`, `0x10 ^ ${V}`,
+    `(0x10 + ${V}) + 5`,
+  ]) {
+    assert.deepEqual(flavorValues(src), ["!_C"], src);
+  }
+  for (const src of [
+    `0x10 = ${V}`, `0x10 == ${V}`, `0x10 < ${V}`, `0x10 <= ${V}`, `0x10 > ${V}`, `0x10 >= ${V}`,
+    `${V} = 0x10`, `0x10 & ${V}`, `${V} & 0x10`,
+  ]) {
+    assert.deepEqual(flavorValues(src), ["!_"], src);
+  }
+});
+
+test("within the address layer: its own !_ is absorbed by its own arithmetic (2026-12-06)", () => {
+  // The address layer treats its own void by one rule in
+  // its own arithmetic: the operation answers the layer's
+  // void, carried onward. Outside that arithmetic the
+  // flavor does not survive: a comparison answers a fresh
+  // plain !_, the unary marks answer the plain !_, and &
+  // answers the plain !_ — the same flavor-blindness the
+  // void matrix measured everywhere else.
+  const C = "(0x10 - 0x20)";
+  for (const src of [
+    `${C} + 5`, `5 + ${C}`, `${C} + 0x10`, `0x10 + ${C}`, `${C} - 0x10`, `0x10 - ${C}`,
+    `${C} * 0x10`, `${C} * 3`, `0x10 * ${C}`, `${C} && 0xFF`, `${C} << 2`, `${C} + ${C}`,
+    `(${C} + 5) + 7`,
+  ]) {
+    assert.deepEqual(flavorValues(src), ["!_C"], src);
+  }
+  for (const src of [
+    `${C} = 0x10`, `${C} == 0x10`, `${C} < 0x10`, `${C} = ${C}`, `-(${C})`, `!!(${C})`, `${C} & 7`,
+  ]) {
+    assert.deepEqual(flavorValues(src), ["!_"], src);
+  }
+});
+
+test("the @/#/$ relation: a void on any face answers !_ (2026-12-06)", () => {
+  // One relation, three faces (2026-12-06): `$` names a
+  // function by an address, `@` lowers an address back to
+  // its content, `#` establishes the binding by writing —
+  // as power, root and log are three faces of b^e = x. A
+  // void on any face means the relation does not stand,
+  // and every face answers !_ — plain or carried alike:
+  // the flavor does not cross into the relation's answers.
+  const V = "(1 / 0)";
+  const C = "(0x10 - 0x20)";
+  for (const src of [`$${V}`, `@${V}`, `$${C}`, `@${C}`, `0x10 # ${C}`]) {
+    assert.deepEqual(flavorValues(src), ["!_"], src);
+  }
+  // The address face: a `#` whose address is !_ writes
+  // nothing and answers !_ by the same rule (the decision
+  // is recorded at the `#` site in evaluate.ts). The stage
+  // does not read the left side today — a would-write `#`
+  // is V12 however the target reads — so the posture
+  // pinned here is the refusal, with the decision standing
+  // as the documented rule beside it.
+  assert.deepEqual(flavorValues(`${V} # 5`), ["not-yet"]);
+});
+
 test("gets on an address: shifts and the unseen List of places; the content is the hardware side's", () => {
   assert.deepEqual(lineValues("0x10 ' 1~"), ["0x11"]); // shifted by one word
   assert.deepEqual(lineValues("04x1000 ' 1~"), ["0x1004"]); // a word of the born width
