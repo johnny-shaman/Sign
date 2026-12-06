@@ -10,13 +10,13 @@ tools@~
 `名前は符号の cons で持つ (1符号でも [符号, 0] のセルになるので潰れない)、名前 id は表の中の位置 (1 から)`
 
 isNameStart : n ?
-	((n >= 65) & (n <= 90) & n) | ((n >= 97) & (n <= 122) & n) | ((n = 95) & n)
+	((n >= 0u41) & (n <= 0u5A) & n) | ((n >= 0u61) & (n <= 0u7A) & n) | ((n = 0u5F) & n)
 
 isNameChar : n ?
-	(isNameStart n) | ((n >= 48) & (n <= 57) & n)
+	(isNameStart n) | ((n >= 0u30) & (n <= 0u39) & n)
 
 isDigit : n ?
-	(n >= 48) & (n <= 57) & n
+	(n >= 0u30) & (n <= 0u39) & n
 
 `空の名前表の印: 1要素の列 [0] (数 0 は pack の中でコンパイル段が !_ に落とすので、列で持つ)`
 `読み方は数 0 と同じ: ' 1 は !_ で、snoc は新しいセルに取り替える`
@@ -110,34 +110,34 @@ lexGo : [[~toks] [~tab] [~bk] [~rest]] ?
 	(rest ' 1) : lexDisp [toks, tab, bk, rest] (rest ' 0)
 	[toks, tab, bk, 0]
 
-`! は直後が = の時だけ演算子トークン [3 33] になる (!= と !== の頭。複合符号は構文段が繋ぐ)。それ以外の ! (! だけの !_ や後置の !) は今までどおり読み飛ばす`
+`! は直後が = の時だけ演算子トークン [3 0u21] になる (!= と !== の頭。複合符号は構文段が繋ぐ)。それ以外の ! (! だけの !_ や後置の !) は今までどおり読み飛ばす`
 lexDisp : [[~toks] [~tab] [~bk] [~rest]] n ?
-	n = 10 : lexNl [toks, tab, bk, 0, (tailC rest)]
-	n <= 32 : lexGo [toks, tab, bk, (tailC rest)]
-	n = 48 : lexZero [toks, tab, bk, rest]
+	n = 0u0A : lexNl [toks, tab, bk, 0, (tailC rest)]
+	n <= 0u20 : lexGo [toks, tab, bk, (tailC rest)]
+	n = 0u30 : lexZero [toks, tab, bk, rest]
 	isDigit n : lexNum [toks, tab, bk, 0, rest]
 	isNameStart n : lexName [toks, tab, bk, [n, 0], (tailC rest)]
-	n = 96 : lexStr [toks, tab, bk, 0, (tailC rest)]
-	n = 33 :
-		((tailC rest) ' 0) = 61 : lexGo [[[3, 33], toks], tab, bk, (tailC rest)]
+	n = 0u60 : lexStr [toks, tab, bk, 0, (tailC rest)]
+	n = 0u21 :
+		((tailC rest) ' 0) = 0u3D : lexGo [[[3, 0u21], toks], tab, bk, (tailC rest)]
 		lexGo [toks, tab, bk, (tailC rest)]
-	((n = 43) | (n = 45) | (n = 42) | (n = 47) | (n = 37) | (n = 63) | (n = 58) | (n = 40) | (n = 41) | (n = 39) | (n = 61) | (n = 60) | (n = 62) | (n = 38) | (n = 124) | (n = 126) | (n = 44) | (n = 91) | (n = 93) | (n = 35) | (n = 64) | (n = 94)) : lexGo [[[3, n], toks], tab, bk, (tailC rest)]
+	((n = 0u2B) | (n = 0u2D) | (n = 0u2A) | (n = 0u2F) | (n = 0u25) | (n = 0u3F) | (n = 0u3A) | (n = 0u28) | (n = 0u29) | (n = 0u27) | (n = 0u3D) | (n = 0u3C) | (n = 0u3E) | (n = 0u26) | (n = 0u7C) | (n = 0u7E) | (n = 0u2C) | (n = 0u5B) | (n = 0u5D) | (n = 0u23) | (n = 0u40) | (n = 0u5E)) : lexGo [[[3, n], toks], tab, bk, (tailC rest)]
 	lexGo [toks, tab, bk, (tailC rest)]
 
 `改行の直後: 行頭のタブを数えて字下げトークン [5 数] を置く`
 lexNl : [[~toks] [~tab] [~bk] m [~rest]] ?
-	(rest ' 0) = 9 : lexNl [toks, tab, bk, (m + 1), (tailC rest)]
+	(rest ' 0) = 0u09 : lexNl [toks, tab, bk, (m + 1), (tailC rest)]
 	lexGo [[[5, m], [[4, 0], toks]], tab, bk, rest]
 
 `文字列 (バッククォートからバッククォートまで) は読み飛ばす: 注釈行がそのまま消える`
 `ただし閉じた直後が @ の時だけ、名前表に符号列を収めて [6 id] トークンを出す (パッケージ参照の名前になる)`
 lexStr : [[~toks] [~tab] [~bk] acc [~rest]] ?
-	(rest ' 0) = 96 : lexStrDone [toks, tab, bk, acc, (tailC rest)]
+	(rest ' 0) = 0u60 : lexStrDone [toks, tab, bk, acc, (tailC rest)]
 	(rest ' 1) : lexStr [toks, tab, bk, (snocI acc (rest ' 0)), (tailC rest)]
 	lexGo [toks, tab, bk]
 
 lexStrDone : [[~toks] [~tab] [~bk] acc [~rest]] ?
-	(rest ' 0) = 64 : lexStrEmit [toks, tab, bk, acc, rest] (findBk bk acc)
+	(rest ' 0) = 0u40 : lexStrEmit [toks, tab, bk, acc, rest] (findBk bk acc)
 	lexGo [toks, tab, bk, rest]
 
 lexStrEmit : [[~toks] [~tab] [~bk] acc [~rest]] id ?
@@ -153,22 +153,22 @@ lexNum : [[~toks] [~tab] [~bk] m [~rest]] ?
 
 `0 で始まる読み: 次の文字が u / r / b なら 0u / 0r / 0b リテラル、それ以外は普通の数 (0x も今までどおり 0 と名前 x… に分かれる)`
 lexZero : [[~toks] [~tab] [~bk] [~rest]] ?
-	((tailC rest) ' 0) = 117 : lexU [toks, tab, bk, 0, 0, (tailC (tailC rest))]
-	((tailC rest) ' 0) = 114 : lexW [toks, tab, bk, 0, 0, 16, 114, 0, (tailC (tailC rest))]
-	((tailC rest) ' 0) = 98 : lexW [toks, tab, bk, 0, 0, 2, 98, 0, (tailC (tailC rest))]
+	((tailC rest) ' 0) = 0u75 : lexU [toks, tab, bk, 0, 0, (tailC (tailC rest))]
+	((tailC rest) ' 0) = 0u72 : lexW [toks, tab, bk, 0, 0, 16, 0u72, 0, (tailC (tailC rest))]
+	((tailC rest) ' 0) = 0u62 : lexW [toks, tab, bk, 0, 0, 2, 0u62, 0, (tailC (tailC rest))]
 	lexNum [toks, tab, bk, 0, rest]
 
 `16進の桁の値 (桁でなければ -1)`
 hexVal : n ?
-	((n >= 48) & (n <= 57)) : n - 48
-	((n >= 65) & (n <= 70)) : n - 55
-	((n >= 97) & (n <= 102)) : n - 87
+	((n >= 0u30) & (n <= 0u39)) : n - 48
+	((n >= 0u41) & (n <= 0u46)) : n - 55
+	((n >= 0u61) & (n <= 0u66)) : n - 87
 	-1
 
 `基数 base での桁の値 (16進か2進。桁でなければ -1)`
 digVal : base n ?
 	base = 16 : hexVal n
-	((n = 48) | (n = 49)) : n - 48
+	((n = 0u30) | (n = 0u31)) : n - 48
 	-1
 
 `0u の読み: 16進を符号位置に積む。桁が1つも無ければ、この段では断らず 0 と名前 u… として読み直す (0x の読みと同じ寛容さ。TS 版の読み段は綴りを断る)。符号位置の範囲検査もこの段ではしない (語としてそのまま運ぶ)`
@@ -176,9 +176,9 @@ lexU : [[~toks] [~tab] [~bk] m nd [~rest]] ?
 	(rest ' 1) :
 		(hexVal (rest ' 0)) >= 0 : lexU [toks, tab, bk, ((m * 16) + (hexVal (rest ' 0))), (nd + 1), (tailC rest)]
 		nd >= 1 : lexGo [[[7, m], toks], tab, bk, rest]
-		lexName [[[1, 0], toks], tab, bk, [117, 0], rest]
+		lexName [[[1, 0], toks], tab, bk, [0u75, 0], rest]
 	nd >= 1 : lexGo [[[7, m], toks], tab, bk, rest]
-	lexName [[[1, 0], toks], tab, bk, [117, 0], rest]
+	lexName [[[1, 0], toks], tab, bk, [0u75, 0], rest]
 
 `0r / 0b の読み: 値を下位/上位の32ビットに分けて積む (中間の積は 2^37 未満に収まるので、どの段の算術でも正確)。最後の % が桁あふれの回り (2^64 で回る) そのもの。桁が無ければ 0u と同じ寛容さで読み直す`
 lexW : [[~toks] [~tab] [~bk] hi lo base letter nd [~rest]] ?
