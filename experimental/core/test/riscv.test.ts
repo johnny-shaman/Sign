@@ -497,7 +497,179 @@ test("riscv: structures keep their fields' flags; defaults fill in order", { ski
   assert.equal(lines[1], "3");
   assert.equal(lines[2], "4");
   assert.match(lines[3] as string, /^[0-9]+$/);
-  assert.deepEqual(lines.slice(4), ["7", "!_", "11", "15", "!_"]);
+  // d3 (gq (5 / 0) 10) answers 21 since the binding
+  // law (2026-12-06): the !_ argument binds nothing,
+  // 10 binds x, and y's default x + 1 = 11 fills.
+  // (The old force law answered !_ here.)
+  assert.deepEqual(lines.slice(4), ["7", "!_", "11", "15", "21"]);
+});
+
+test("riscv: the binding law — a !_ argument binds nothing (2026-12-06)", { skip: qemuSkip }, () => {
+  // The same differential corpus as the WASM stage's,
+  // against the value stage. h's mouths both carry
+  // defaults: a !_ argument binds nothing, the
+  // present ones bind in order, and the defaults
+  // fill what is left — the body runs.
+  const h = [
+    "h :",
+    "\t\tx : 10",
+    "\t\ty : 1",
+    "\t? x + y",
+    "a : h (1 / 0)",
+    "b : h 5 (2 < 1)",
+    "c : h (2 < 1) 5",
+    "d : h (1 / 0) (1 / 0)",
+  ].join("\n");
+  // (The literal !_ spellings of the WASM corpus are
+  // outside this stage's slice: it never ported the
+  // literal !_ term, and skips those defs by name.)
+  assert.deepEqual(runQemu(h), ["11", "6", "6", "11"]);
+  // A mixed function (first mouth bare, second
+  // defaulted): the !_ compresses out and the
+  // present argument binds the FIRST mouth.
+  const m = [
+    "m :",
+    "\t\tx",
+    "\t\ty : 1",
+    "\t? x + y",
+    "a : m (1 / 0) 5",
+    "b : m 5 (1 / 0)",
+    "c : m (1 / 0)",
+  ].join("\n");
+  assert.deepEqual(runQemu(m), ["6", "6", "!_"]);
+  // The mirror (first defaulted, second bare): one
+  // present argument never completes it, so each
+  // def holds the function itself — on this stage a
+  // held function prints as its record's address
+  // (the stage's standing spelling, as with pt and
+  // bad above): a is m2's own static object, the
+  // very address the bare alias prints; b and c are
+  // records holding the one present argument.
+  const m2 = [
+    "m2 :",
+    "\t\tx : 10",
+    "\t\ty",
+    "\t? x + y",
+    "a : m2 (1 / 0)",
+    "bare : m2",
+    "b : m2 5 (1 / 0)",
+    "c : m2 (1 / 0) 5",
+  ].join("\n");
+  const m2l = runQemu(m2);
+  assert.equal(m2l[0], m2l[1]); // a is m2 itself
+  // b and c are written-saturating defs: the partial
+  // stands in the cell, and the def's own pair is
+  // read at its root the way the boundary reads it.
+  assert.equal(m2l[2], "!_");
+  assert.equal(m2l[3], "!_");
+  // A no-default function: the application answers
+  // the function itself. A value def holding it
+  // reports !_ at the boundary while its cell keeps
+  // it (an operand reads it as absent); all-!_
+  // against add answers add itself, the very object
+  // the bare alias names; a lift of the vanished
+  // call is the addressed static object, and forcing
+  // it runs the body.
+  const g = [
+    "add : x y ? x + y",
+    "g : x ? x + 1",
+    "c : g (1 / 0)",
+    "e : c + 1",
+    "z : (g (1 / 0)) + 1",
+    "bad : add (2 < 1)",
+    "bare : add",
+    "use : bad 5",
+    "v : $[g (1 / 0)]",
+    "v2 : $g",
+    "w : @v 5",
+  ].join("\n");
+  const gl = runQemu(g);
+  assert.equal(gl[0], "!_");
+  assert.equal(gl[1], "1");
+  assert.equal(gl[2], "1");
+  assert.equal(gl[3], gl[4]); // bad is add itself
+  assert.equal(gl[5], "!_"); // use, at the boundary
+  assert.equal(gl[6], gl[7]); // the lift is $g itself
+  assert.equal(gl[8], "6");
+  // A dynamic force compresses its added arguments
+  // the same way.
+  const dyn = ["f : x ? x + 1", "p : $f", "a : @p (1 / 0)", "b : @p 2"].join("\n");
+  const dynl = runQemu(dyn);
+  assert.match(dynl[0] as string, /^[0-9]+$/); // p, the addressed object
+  assert.deepEqual(dynl.slice(1), ["!_", "3"]);
+  // A branch condition that answers a function is
+  // not taken: the condition reads as absent there.
+  const br = ["g : x ? x + 1", "f : n ?", "\tg (1 / 0) : 10", "\t20", "a : f 0"].join("\n");
+  assert.deepEqual(runQemu(br), ["20"]);
+});
+
+test("riscv: a vessel after a !_ argument spreads over the mouths; only a possible shift across seat kinds is skipped by name", { skip: qemuSkip }, () => {
+  // The binding law's spread (R35 in the value
+  // stage), as on the WASM stage: a sequence
+  // argument spreads over the name seats when it
+  // becomes the first PRESENT argument with nothing
+  // bound yet — and a `!_` argument before it binds
+  // nothing, so a vessel written after
+  // certainly-`!_` arguments is in that same place.
+  // (An earlier reading of this shape as a "seat
+  // shift" was wrong: the vessel never lands whole
+  // on a seat at all.) The seat checks judge each
+  // argument at the seat it lands on, and the wrap
+  // at emission follows the same landing seat.
+  {
+    // The over-application shape: the `!_` compresses
+    // out, [1 2] spreads (a = 1, b = 2, the body
+    // answers 3), and the leftover written argument
+    // 7 stacks behind the answer — the sequence
+    // `3 7`, exactly the value stage's reading. A
+    // sequence prints as its record address on this
+    // stage, so the elements are read back with
+    // gets.
+    const src = ["h : a b ? a + (b ' 0)", "d : h (1 / 0) [1 2] 7", "e0 : d ' 0", "e1 : d ' 1"].join("\n");
+    const { compiled, skipped } = compileProgramRiscv(src);
+    assert.ok(compiled.includes("d"));
+    assert.deepEqual(skipped, []);
+    const lines = runQemu(src);
+    assert.match(lines[0] as string, /^[0-9]+$/);
+    assert.deepEqual(lines.slice(1), ["3", "7"]);
+  }
+  {
+    // The smaller shape: the vessel spreads and the
+    // body runs. (This block pinned `!_` under the
+    // old divergence — the partial-application
+    // reading of a vessel that never spread.)
+    const src = ["f :", "\t\tx", "\t\ty", "\t? x + (y ' 0)", "d : f (1 / 0) [1 2]"].join("\n");
+    assert.deepEqual(runQemu(src), ["3"]);
+  }
+  {
+    // The shift refusal itself, on a case that
+    // genuinely triggers it: v may be `!_` (the get
+    // can miss), so the scalar 9 MAY land on a's
+    // sequence seat — unwrapped, since its landing
+    // seat when v is present is a number seat — and
+    // the shifted call still stands (b's default
+    // completes it), so the body would read 9 as a
+    // record. Skipped by name. (The value stage
+    // answers 14: v is `!_` on this run, 9 binds a,
+    // b's default fills.)
+    const F = ["f :", "\t\ta", "\t\tb : 5", "\t? (a ' 0) + b"].join("\n");
+    const src = ["s : [7]", "v : s ' 5", F, "d : f v 9"].join("\n");
+    const { compiled, skipped } = compileProgramRiscv(src);
+    assert.ok(!compiled.includes("d"));
+    assert.match(skipped.find((s) => s.name === "d")?.reason ?? "", /shift across seat kinds/);
+    // The certainly-`!_` first argument is not a
+    // possible shift: 9 lands on a's seat on every
+    // run, the wrap follows it there, and the call
+    // runs — 9 as a one-element sequence, b filled
+    // by its default.
+    assert.deepEqual(runQemu(F + "\nd : f (1 / 0) 9"), ["14"]);
+    // And where the shifted call cannot stand (b
+    // has no default), no refusal: the answer is
+    // the partial application, read as !_ at the
+    // boundary.
+    const G = ["g :", "\t\ta", "\t\tb", "\t? (a ' 0) + b"].join("\n");
+    assert.deepEqual(runQemu(["s : [7]", "v : s ' 5", G, "d : g v 9"].join("\n")), ["7", "!_", "!_"]);
+  }
 });
 
 test("riscv: addresses and # — the store proc writes, gets read, the UART is a place", { skip: qemuSkip }, () => {

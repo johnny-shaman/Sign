@@ -296,18 +296,21 @@ test("compiler closures: $[add 9] forces with no added arguments, $add 9 is a ro
   assert.equal(rowValues.find((v) => v.text.startsWith("b :"))?.value, undefined);
 });
 
-test("compiler closures: a capture that may be !_ is skipped by name", () => {
-  // A !_ at a mouth vanishes and shifts the rest, which
-  // would change the captured count — the delay cannot
-  // be built honestly yet.
-  const src = ["add : m n ? m + n", "bad : add (2 < 1)", "use : bad 5"].join("\n");
-  const { compiled, skipped } = compileProgram(src);
-  assert.deepEqual(compiled, ["add"]);
-  assert.deepEqual(
-    skipped.map((s) => s.name),
-    ["bad", "use"],
-  );
-  assert.match(skipped[0]?.reason ?? "", /may be !_/);
+test("compiler closures: a capture that may be !_ binds nothing — the delay holds the present arguments only", () => {
+  // The binding law (2026-12-05): a !_ argument binds
+  // nothing, so the capture compresses — bad holds
+  // add bare (the very static object an alias holds),
+  // where the old force law skipped the definition
+  // by name. use binds 5 behind the vanished capture
+  // and holds the partial application; as an
+  // Int-kind definition its boundary pair is !_ —
+  // this stage's spelling for a held function.
+  const src = ["add : m n ? m + n", "bad : add (2 < 1)", "bare : add", "use : bad 5"].join("\n");
+  const { exports, skipped, result } = runWasm(src);
+  assert.deepEqual(result.compiled, ["add", "bad", "bare", "use"]);
+  assert.deepEqual(skipped, []);
+  assert.equal(val((exports["bad"] as Exported)()), val((exports["bare"] as Exported)()));
+  assert.equal(val((exports["use"] as Exported)()), undefined);
 });
 
 test("compiler branches: comparisons, &, | and ; carry !_ as a present flag", () => {
@@ -383,13 +386,19 @@ test("compiler branches: recursion written with & and | really terminates", () =
   assert.equal(val((exports["f10"] as Exported)()), 55n);
 });
 
-test("compiler branches: a !_ argument stops the application", () => {
+test("compiler branches: a !_ argument binds nothing — the application answers the function itself", () => {
   const src = ["inc : x ? x + 1", "q : inc (2 < 1)", "r : q + 1"].join("\n");
   const { exports } = runWasm(src);
-  // The compiled rule: a !_ at a mouth stops the
-  // application and the answer is !_ (the value stage
-  // keeps a partial application there instead — the
-  // closure piece's; at an Int site it drops to !_).
+  // The binding law (2026-12-05): the !_ binds
+  // nothing and inc's mouth stays open, so the
+  // application answers inc itself — the value stage
+  // keeps the function for q. q is an Int-kind
+  // definition here, so its boundary pair is !_ (a
+  // held function is not data at the boundary), and
+  // r reads q as absent: the unit law gives 1. (The
+  // old compiled rule — a !_ at a mouth stops the
+  // application — answered the same two values by
+  // refusing the call instead.)
   assert.equal(val((exports["q"] as Exported)()), undefined);
   assert.equal(val((exports["r"] as Exported)()), 1n);
 });
@@ -681,7 +690,7 @@ test("compiler defaults: a parameter block's defaults fill the open mouths (R107
       "a : gq 5", // y fills with x + 1, read with x bound
       "b : gq 5 10", // both given
       "c : gq 5 (2 < 1)", // a vanished argument leaves its seat to the default
-      "d : gq (2 < 1) 7", // a vanished argument at a plain mouth: !_
+      "d : gq (2 < 1) 7", // a vanished argument binds nothing: 7 binds the plain mouth x, y's default fills
       "e : @$gq 5", // a lifted defaulted function, forced with one argument
       "use2 : f ? @f [5 10]",
       "u : use2 $gq", // forced back through a function input (the pair dispatch)
@@ -690,7 +699,7 @@ test("compiler defaults: a parameter block's defaults fill the open mouths (R107
   assert.equal(val((exports["a"] as Exported)()), 11n);
   assert.equal(val((exports["b"] as Exported)()), 15n);
   assert.equal(val((exports["c"] as Exported)()), 11n);
-  assert.equal(val((exports["d"] as Exported)()), undefined);
+  assert.equal(val((exports["d"] as Exported)()), 15n);
   assert.equal(val((exports["e"] as Exported)()), 11n);
   assert.equal(val((exports["u"] as Exported)()), 15n);
 });
@@ -1817,6 +1826,216 @@ test("compiler: a literal !_ compiles as the void pair, exactly as a produced !_
   // And the answers are the value stage's own.
   const src = "x : !_\ny : x + 3\nz : !_ * 9\nw : 0 - !_";
   assert.deepEqual(answers(src, ["x", "y", "z", "w"], "!_"), ["!_", "3", "9", "0"]);
+});
+
+test("compiler: the binding law — a !_ argument binds nothing (2026-12-06)", () => {
+  // The designer's ruling (2026-12-05): a void
+  // argument binds nothing; the present arguments
+  // bind the mouths in order; the mouths still open
+  // then decide — every one defaulted, the body
+  // runs; some mouth without a default, the answer
+  // is the function itself with the present
+  // arguments bound. A held function is not data at
+  // a definition's boundary: an Int-kind definition
+  // holding one answers !_ there, and reads as
+  // absent at an operand site. The void's origin —
+  // a division by zero, a failed comparison, the
+  // literal — changes nothing.
+  const H = "h :\n\t\tx : 10\n\t\ty : 1\n\t? x + y\n";
+  {
+    // All mouths defaulted: every compression lands
+    // on the defaults.
+    const src = H + ["a : h (1 / 0)", "b : h 5 (2 < 1)", "c : h (2 < 1) 5", "d : h !_", "e : h 5 !_"].join("\n");
+    const { exports, skipped } = runWasm(src);
+    assert.deepEqual(skipped, []);
+    assert.equal(val((exports["a"] as Exported)()), 11n);
+    assert.equal(val((exports["b"] as Exported)()), 6n);
+    // Compression, not padding: 5 binds x (not y).
+    assert.equal(val((exports["c"] as Exported)()), 6n);
+    assert.equal(val((exports["d"] as Exported)()), 11n);
+    assert.equal(val((exports["e"] as Exported)()), 6n);
+  }
+  {
+    // Mixed mouths (x plain, y defaulted): a void
+    // first argument compresses, and the present one
+    // binds the FIRST mouth; a void against both
+    // mouths leaves the plain one open.
+    const M = "m :\n\t\tx\n\t\ty : 1\n\t? x + y\n";
+    const src = M + ["a : m (1 / 0) 5", "b : m 5 (1 / 0)", "c : m (1 / 0)"].join("\n");
+    const { exports, skipped } = runWasm(src);
+    assert.deepEqual(skipped, []);
+    assert.equal(val((exports["a"] as Exported)()), 6n);
+    assert.equal(val((exports["b"] as Exported)()), 6n);
+    assert.equal(val((exports["c"] as Exported)()), undefined);
+    // The mirror mix (x defaulted, y plain): nothing
+    // compresses into a run — the plain mouth is
+    // always the one left open.
+    const M2 = "m2 :\n\t\tx : 10\n\t\ty\n\t? x + y\n";
+    const src2 = M2 + ["bare : m2", "a : m2 (1 / 0)", "b : m2 5 (1 / 0)", "c : m2 (1 / 0) 5"].join("\n");
+    const r2 = runWasm(src2);
+    assert.deepEqual(r2.skipped, []);
+    assert.equal(val((r2.exports["a"] as Exported)()), val((r2.exports["bare"] as Exported)()));
+    assert.equal(val((r2.exports["b"] as Exported)()), undefined);
+    assert.equal(val((r2.exports["c"] as Exported)()), undefined);
+  }
+  {
+    // No defaults: the answer is the function
+    // itself. Through the boundary it reads !_ for
+    // an Int-kind definition, as absent at an
+    // operand, and as the very delay a lift makes
+    // when the definition is a closure.
+    const src = [
+      "g : y ? y + 1",
+      "c : g (1 / 0)",
+      "e : c + 1",
+      "z : (g (1 / 0)) + 1",
+      "v : $[g (1 / 0)]",
+      "u : $g",
+      "w : @v 5",
+      "add : m n ? m + n",
+      "p : add (1 / 0) 5",
+      "q : add 5 (1 / 0)",
+    ].join("\n");
+    const { exports, skipped } = runWasm(src);
+    assert.deepEqual(skipped, []);
+    assert.equal(val((exports["c"] as Exported)()), undefined);
+    assert.equal(val((exports["e"] as Exported)()), 1n);
+    assert.equal(val((exports["z"] as Exported)()), 1n);
+    // The lift of the application is the lift of g:
+    // the same addressed static object.
+    assert.equal(val((exports["v"] as Exported)()), val((exports["u"] as Exported)()));
+    // And forcing it runs g.
+    assert.equal(val((exports["w"] as Exported)()), 6n);
+    assert.equal(val((exports["p"] as Exported)()), undefined);
+    assert.equal(val((exports["q"] as Exported)()), undefined);
+  }
+  {
+    // A branch condition that answers a function is
+    // not taken: the condition reads as absent there.
+    const src = ["g : x ? x + 1", "f : n ?", "\tg (1 / 0) : 10", "\t20", "a : f 0"].join("\n");
+    const { exports, skipped } = runWasm(src);
+    assert.deepEqual(skipped, []);
+    assert.equal(val((exports["a"] as Exported)()), 20n);
+  }
+  {
+    // A dynamic force compresses the same way: a
+    // void added argument binds nothing, where the
+    // old force answered !_ for the whole force.
+    const src = ["f : x ? x + 1", "p : $f", "q : @p (1 / 0)", "r : @p 2"].join("\n");
+    const { exports, skipped } = runWasm(src);
+    assert.deepEqual(skipped, []);
+    assert.equal(val((exports["q"] as Exported)()), undefined);
+    assert.equal(val((exports["r"] as Exported)()), 3n);
+  }
+});
+
+test("compiler: a vessel after a !_ argument spreads over the mouths; only a possible shift across seat kinds is skipped by name", () => {
+  // The binding law's spread (R35 in the value
+  // stage): a sequence argument spreads over the
+  // name seats when it becomes the first PRESENT
+  // argument with nothing bound yet — and a `!_`
+  // argument before it binds nothing, so a vessel
+  // written after certainly-`!_` arguments is in
+  // that same place. (An earlier reading of this
+  // shape as a "seat shift" was wrong: the vessel
+  // never lands whole on a seat at all.) The seat
+  // checks judge each argument at the seat it lands
+  // on, and the wrap at emission follows the same
+  // landing seat.
+  const seqOf = (
+    exports: Record<string, unknown>,
+    name: string,
+  ): bigint[] => {
+    const r = (exports[name] as Exported)();
+    assert.equal(r[1], 1);
+    const memory = (exports as { memory: { buffer: ArrayBuffer } }).memory;
+    const dv = new DataView(memory.buffer);
+    const addr = Number(r[0]);
+    const len = Number(dv.getBigInt64(addr, true));
+    const out: bigint[] = [];
+    for (let i = 0; i < len; i++) out.push(dv.getBigInt64(addr + 8 + 8 * i, true));
+    return out;
+  };
+  {
+    // The over-application shape: the `!_` compresses
+    // out, [1 2] spreads (a = 1, b = 2, the body
+    // answers 3), and the leftover written argument
+    // 7 stacks behind the answer — the sequence
+    // `3 7`, exactly the value stage's reading.
+    const src = ["h : a b ? a + (b ' 0)", "d : h (1 / 0) [1 2] 7"].join("\n");
+    const { exports, skipped } = runWasm(src);
+    assert.deepEqual(skipped, []);
+    assert.deepEqual(seqOf(exports as Record<string, unknown>, "d"), [3n, 7n]);
+    const { values } = evaluateProgram("h : a b ? a + (b ' 0)\nh (1 / 0) [1 2] 7");
+    const hv = values[values.length - 1]?.value;
+    if (hv === undefined) throw new Error("no value-stage answer");
+    assert.equal(printValue(hv), "3 7");
+  }
+  {
+    // The smaller shape, against a sequence seat and
+    // against plain number seats alike.
+    for (const body of ["x + (y ' 0)", "x + y"]) {
+      const src = [`f : x y ? ${body}`, "d : f (1 / 0) [1 2]"].join("\n");
+      const { exports, skipped } = runWasm(src);
+      assert.deepEqual(skipped, [], body);
+      assert.equal(val((exports["d"] as Exported)()), 3n, body);
+    }
+    // A spread that leaves a mouth open answers the
+    // function itself: held by an Int-kind definition
+    // it reads as !_ at the boundary, and as absent
+    // at an operand site.
+    const src = ["f : x y z ? x + y + z", "d : f (1 / 0) [1 2]", "e : d + 1"].join("\n");
+    const { exports, skipped } = runWasm(src);
+    assert.deepEqual(skipped, []);
+    assert.equal(val((exports["d"] as Exported)()), undefined);
+    assert.equal(val((exports["e"] as Exported)()), 1n);
+    // A spread past the arity is refused with the
+    // plain path's own refusal (`f [1 2 3]` alike):
+    // over-application out of a spread is outside
+    // the compiled slice on both paths.
+    for (const call of ["f (1 / 0) [1 2 3]", "f [1 2 3]"]) {
+      const over = compileProgram(["f : x y ? x + y", `d : ${call}`].join("\n"));
+      assert.ok(!over.compiled.includes("d"), call);
+      assert.match(over.skipped.find((s) => s.name === "d")?.reason ?? "", /more arguments than the function takes/, call);
+    }
+  }
+  {
+    // The shift refusal itself, on a case that
+    // genuinely triggers it: v may be `!_` (the get
+    // can miss), so the scalar 9 MAY land on a's
+    // sequence seat — unwrapped, since its landing
+    // seat when v is present is a number seat — and
+    // the shifted call still stands (b's default
+    // completes it), so the body would read 9 as a
+    // record. Skipped by name. (The value stage
+    // answers 14: v is `!_` on this run, 9 binds a,
+    // b's default fills.)
+    const F = "f :\n\t\ta\n\t\tb : 5\n\t? (a ' 0) + b\n";
+    const src = "s : [7]\nv : s ' 5\n" + F + "d : f v 9";
+    const { result } = runWasm(src);
+    assert.ok(!result.compiled.includes("d"));
+    assert.match(result.skipped.find((s) => s.name === "d")?.reason ?? "", /shift across seat kinds/);
+    const { values } = evaluateProgram("s : [7]\nv : s ' 5\n" + F + "f v 9");
+    const vv = values[values.length - 1]?.value;
+    if (vv === undefined) throw new Error("no value-stage answer");
+    assert.equal(printValue(vv), "14");
+    // The certainly-`!_` first argument is not a
+    // possible shift: 9 lands on a's seat on every
+    // run, the wrap follows it there, and the call
+    // runs — 9 as a one-element sequence, b filled
+    // by its default.
+    const det = runWasm(F + "d : f (1 / 0) 9");
+    assert.deepEqual(det.skipped, []);
+    assert.equal(val((det.exports["d"] as Exported)()), 14n);
+    // And where the shifted call cannot stand (b
+    // has no default), no refusal: the answer is the
+    // partial application, read as !_ at the
+    // boundary.
+    const G = "g :\n\t\ta\n\t\tb\n\t? (a ' 0) + b\n";
+    const part = runWasm("s : [7]\nv : s ' 5\n" + G + "d : g v 9");
+    assert.deepEqual(part.skipped, []);
+    assert.equal(val((part.exports["d"] as Exported)()), undefined);
+  }
 });
 
 test("compiler: a literal !_ under a derived header agrees too", () => {

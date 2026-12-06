@@ -460,11 +460,15 @@ const FOLD_OPS = new Set(["+", "*", "<", "<=", ">", ">=", "=", "=="]);
 /** The arguments a static denotation is applied to:
  *  a sequence argument spreads over the mouths of a
  *  plain function with more than one mouth, when it
- *  comes first (R35) — a written vessel in the first
- *  position opens into its elements. A bracket seat
- *  in the first position, a one-mouth function, and
- *  every later position take the sequence as one
- *  argument. */
+ *  is the first PRESENT argument and nothing is bound
+ *  yet (R35) — a written vessel in that place opens
+ *  into its elements. The binding law puts a vessel
+ *  written after certainly-`!_` arguments in that
+ *  same place: they bind nothing, so the vessel is
+ *  still the first argument that binds. A bracket
+ *  seat in the first position, a one-mouth function,
+ *  and every position after a binding argument take
+ *  the sequence as one argument. */
 function spreadArgs(den: ClosureDen, rawArgs: readonly Tree[], env: CheckEnv): Tree[] {
   const target = targetInfo(den, env);
   if (
@@ -476,11 +480,22 @@ function spreadArgs(den: ClosureDen, rawArgs: readonly Tree[], env: CheckEnv): T
   ) {
     return [...rawArgs];
   }
-  const first = rawArgs[0] as Tree;
-  if (first.type === "bracket" && first.inner.type === "construct") {
-    return [...first.inner.items, ...rawArgs.slice(1)];
+  const out: Tree[] = [];
+  let open = true;
+  for (const arg of rawArgs) {
+    if (open && arg.type === "bracket" && arg.inner.type === "construct") {
+      out.push(...arg.inner.items);
+      // A spread whose elements are all certainly
+      // `!_` binds nothing (the vessel is empty in
+      // effect): the next vessel is in the same
+      // place. Anything else binds, and closes it.
+      open = arg.inner.items.every((item) => certainlyVoid(item, env));
+      continue;
+    }
+    out.push(arg);
+    open = open && certainlyVoid(arg, env);
   }
-  return [...rawArgs];
+  return out;
 }
 
 /** A fold written as an application head: a bracket
@@ -641,6 +656,15 @@ interface CheckEnv {
   /** Composition trees, by identity, with their
    *  module-function names. */
   readonly syn: ReadonlyMap<string, string>;
+  /** The definitions the neverVoid fixpoint has
+   *  proved never answer `!_` — present only in the
+   *  passes that run after the fixpoint (the binding
+   *  law's second classification pass, and emission).
+   *  The law's refusals are inert without it: judged
+   *  bluntly they would refuse the stage's own
+   *  workload, whose calls are may-be-`!_` only by
+   *  the conservative reading. */
+  readonly neverVoid?: ReadonlySet<string> | undefined;
 }
 
 /** Flatten an application spine: the head and its
@@ -704,11 +728,13 @@ function mayBeVoid(tree: Tree, env: CheckEnv): boolean {
   switch (tree.type) {
     case "literal":
       // An Int, an address, a char and a string are
-      // written values: present as they stand.
+      // written values: present as they stand — all
+      // but the empty string, which is a sequence of
+      // no elements and so `!_` itself (R84).
       return (
         !/^-?[0-9]+$/.test(tree.text) &&
         addrOfLiteral(tree.text) === undefined &&
-        !tree.text.startsWith("`") &&
+        !(tree.text.startsWith("`") && tree.text !== "``") &&
         !tree.text.startsWith("\\")
       );
     case "name": {
@@ -734,6 +760,14 @@ function mayBeVoid(tree: Tree, env: CheckEnv): boolean {
         ? mayBeVoid(tree.core, env)
         : true;
     case "infix": {
+      if (tree.op === "'" && isRangeTree(tree.right)) {
+        // A get with a range index answers a slice of
+        // its base: present exactly when the base is.
+        // (An element get, by contrast, can miss.)
+        const lc = checkExpr(tree.left, env);
+        if ("reason" in lc || lc.kind !== "seq") return true;
+        return mayBeVoid(tree.left, env);
+      }
       if (!BINOP.has(tree.op)) return true;
       if (looksAddr(tree.left, env) || looksAddr(tree.right, env)) return true;
       if (mayBeVoid(tree.left, env) || mayBeVoid(tree.right, env)) return true;
@@ -742,19 +776,233 @@ function mayBeVoid(tree: Tree, env: CheckEnv): boolean {
       }
       return false;
     }
+    case "apply": {
+      // A call to a function the neverVoid fixpoint
+      // proved never answers `!_` — its pair is
+      // present whatever it answers (a value, or the
+      // record of a partial application). Without
+      // the fixpoint's set in the environment the
+      // blunt reading stands.
+      if (env.neverVoid === undefined) return true;
+      const { head } = spine(tree);
+      if (head.type !== "name") return true;
+      const den = denOfName(head.text, env);
+      return den === undefined || !env.neverVoid.has(den.target);
+    }
     default:
       return true;
   }
 }
 
+/** Whether binding exactly `k` of a function's
+ *  mouths — the present arguments, after the `!_`
+ *  ones are compressed out — completes the call:
+ *  either every mouth is bound, or every mouth still
+ *  open carries a default the prologue can fill
+ *  (R107). This is the dividing line of the
+ *  void-argument binding law (the designer's
+ *  caution, 2026-12-06: 規定値の有無が分かれ目 —
+ *  whether each remaining mouth has a default). */
+function completableAt(info: FnInfo, k: number): boolean {
+  if (k >= info.arity) return true;
+  if (info.defaults === undefined) return false;
+  for (let i = k; i < info.arity; i++) {
+    if (info.defaults[i] === undefined) return false;
+  }
+  return true;
+}
+
+/** Is this tree a range — the index of a get that
+ *  answers a slice? The written forms: a from-range
+ *  or to-range mark over a term, or a bracket around
+ *  a `~` chain (whose head may itself be a stepped
+ *  `~+`/`~*` link). */
+function isRangeTree(tree: Tree): boolean {
+  if (tree.type === "marked") {
+    return tree.marks.length === 1 && (tree.marks[0] === "_~" || tree.marks[0] === "~");
+  }
+  if (tree.type === "bracket" && tree.inner.type === "infix") {
+    return tree.inner.op === "~" || tree.inner.op.startsWith("~");
+  }
+  return false;
+}
+
+/** Can this argument tree answer `!_` at run time,
+ *  for the binding law's counting? A tree whose kind
+ *  is a closure or a structure is a present value as
+ *  it stands (a record, a vessel); anything else
+ *  follows mayBeVoid. (A name bound by a pattern
+ *  seat counts as present here, as a parameter does:
+ *  a `!_` arising there still compresses at run
+ *  time — only this static judgment may miss it.)
+ *  One get is sharper than mayBeVoid's blunt
+ *  reading: a get with a range index answers a
+ *  slice of its base — a present sequence exactly
+ *  when the base is present. */
+function argMayBeVoid(tree: Tree, env: CheckEnv): boolean {
+  // A bracket is transparent to every judgment here
+  // (checkExpr and mayBeVoid both read through it),
+  // and an argument written in one — a branch row's
+  // value, say — keeps the wrapper on its tree.
+  while (tree.type === "bracket") tree = tree.inner;
+  const c = checkExpr(tree, env);
+  if ("reason" in c) return true;
+  if (c.kind === "closure" || c.kind === "struct") return false;
+  if (tree.type === "infix" && tree.op === "'" && isRangeTree(tree.right)) {
+    const lc = checkExpr(tree.left, env);
+    if (!("reason" in lc) && lc.kind === "seq") return argMayBeVoid(tree.left, env);
+  }
+  return mayBeVoid(tree, env);
+}
+
+/** Is this tree's value `!_` on EVERY run? A narrow,
+ *  sound under-approximation: the literal itself, and
+ *  a division or remainder by the literal 0 whose
+ *  dividend is certainly present (a `!_` dividend
+ *  answers the divisor instead — `/` takes the other
+ *  side as its prescribed value). Everything else is
+ *  left open: too narrow only loses cases, it never
+ *  misjudges one. The binding law's bookkeeping uses
+ *  it to tell a deterministic vacancy (the arguments
+ *  after it land one seat earlier, always) from a
+ *  possible one (they may land on either seat). */
+function certainlyVoid(tree: Tree, env: CheckEnv): boolean {
+  switch (tree.type) {
+    case "void":
+      return true;
+    case "bracket":
+      return certainlyVoid(tree.inner, env);
+    case "infix":
+      return (
+        (tree.op === "/" || tree.op === "%") &&
+        tree.right.type === "literal" &&
+        /^-?[0-9]+$/.test(tree.right.text) &&
+        BigInt(tree.right.text) === 0n &&
+        certainlyPresent(tree.left, env)
+      );
+    default:
+      return false;
+  }
+}
+
+/** Is this tree's value present on EVERY run? The
+ *  companion under-approximation: the written
+ *  literals `mayBeVoid` counts present, parameters
+ *  (a mouth never holds `!_`), value definitions the
+ *  derivation proved never answer `!_`, a structure,
+ *  a vessel with a certainly-present element, and
+ *  `+` / `-` / `*` over certainly-present operands. */
+function certainlyPresent(tree: Tree, env: CheckEnv): boolean {
+  switch (tree.type) {
+    case "literal":
+      return !mayBeVoid(tree, env);
+    case "name": {
+      if (env.params.has(tree.text)) return true;
+      const info = env.infos.get(tree.text);
+      return (
+        (info?.kind === "int" || info?.kind === "seq" || info?.kind === "struct" || info?.kind === "addr") &&
+        info.neverVoid
+      );
+    }
+    case "bracket":
+      return certainlyPresent(tree.inner, env);
+    case "struct":
+      return true; // a structure is present, whatever its fields hold
+    case "construct":
+    case "product":
+      return tree.items.some((item) => certainlyPresent(item, env));
+    case "infix":
+      return (
+        (tree.op === "+" || tree.op === "-" || tree.op === "*") &&
+        certainlyPresent(tree.left, env) &&
+        certainlyPresent(tree.right, env)
+      );
+    default:
+      return false;
+  }
+}
+
+/** The binding law's static shadow: may this
+ *  application answer the function itself — a
+ *  partial application as a value? Exactly when
+ *  some argument may be `!_` and the present count
+ *  can land on a number of bound mouths that the
+ *  defaults do not complete. (A written undershoot
+ *  is not this: its closure kind already says the
+ *  answer is a function.) */
+function mayFnApply(den: ClosureDen, args: readonly Tree[], env: CheckEnv): boolean {
+  const target = targetInfo(den, env);
+  if (target === undefined) return false;
+  const all = [...den.caps, ...args];
+  let voidable = 0;
+  for (const t of all) if (argMayBeVoid(t, env)) voidable++;
+  if (voidable === 0) return false;
+  const total = all.length;
+  for (let k = Math.max(0, total - voidable); k <= Math.min(total, target.arity); k++) {
+    if (!completableAt(target, k)) return true;
+  }
+  return false;
+}
+
+/** May this tree's value be a function — the partial
+ *  application the binding law answers when a call's
+ *  present arguments do not complete it? Only an
+ *  application (or a bracket around one) can newly
+ *  answer a function this way. A name answers what
+ *  its definition answers, and a definition that may
+ *  hold a function is converted at its own root, so
+ *  a reference already reads as the boundary does. */
+function treeMayAnswerFn(tree: Tree, env: CheckEnv): boolean {
+  if (tree.type === "bracket") return treeMayAnswerFn(tree.inner, env);
+  if (tree.type === "infix") {
+    // The transmitting operators: `|` answers its
+    // left as it stands, and its right when the left
+    // is `!_`; `&` answers its right when the left
+    // stands; `;` answers the side that stands. A
+    // function value flows out along those paths.
+    if (tree.op === "|") {
+      return (
+        treeMayAnswerFn(tree.left, env) ||
+        (treeMayAnswerFn(tree.right, env) && mayBeVoid(tree.left, env))
+      );
+    }
+    if (tree.op === "&") return treeMayAnswerFn(tree.right, env);
+    if (tree.op === ";") return treeMayAnswerFn(tree.left, env) || treeMayAnswerFn(tree.right, env);
+    return false;
+  }
+  if (tree.type !== "apply") return false;
+  const { head, args: rawArgs } = spine(tree);
+  if (isFoldHead(head)) return false;
+  let den: ClosureDen | undefined;
+  if (head.type === "name") {
+    den = denOfName(head.text, env);
+  } else if (head.type === "marked" && (head.marks[0] === "@" || head.marks[0] === "$")) {
+    const d = markedDen(head.marks, head.core, env);
+    if (!("reason" in d)) den = d;
+  } else if (head.type === "bracket" || head.type === "compose" || head.type === "lambda") {
+    const inner = checkExpr(head, env);
+    if (!("reason" in inner) && inner.kind === "closure") den = inner.den;
+  }
+  if (den === undefined) return false;
+  return mayFnApply(den, spreadArgs(den, rawArgs, env), env);
+}
+
 /** The environment of the tail-call analysis: the
  *  names that arrive as parameters (any of them can
  *  be `!_`), the check environment, and the set of
- *  definitions currently proven never to answer `!_`. */
+ *  definitions currently proven never to answer `!_`.
+ *  The binding law's fixpoint additionally marks the
+ *  parameters that are present as they stand
+ *  (`presentParams`): a plain mouth's value and a
+ *  spread's binding always arrive present — only a
+ *  pattern's element positions can bind `!_` (a
+ *  missing element). The tail-call analysis leaves
+ *  the field unset and keeps its blunter reading. */
 interface VoidEnv {
   readonly params: ReadonlySet<string>;
   readonly cenv: CheckEnv;
   readonly neverVoid: ReadonlySet<string>;
+  readonly presentParams?: ReadonlySet<string>;
 }
 
 /** Whether a tree can answer `!_` — the tail-call
@@ -786,6 +1034,7 @@ function treeMayVoid(t: Tree | BlockBody, ve: VoidEnv): boolean {
       return info?.kind === "fn" ? !ve.neverVoid.has(head.text) : true;
     }
     case "name": {
+      if (ve.presentParams?.has(t.text)) return false;
       if (ve.params.has(t.text)) return true;
       const info = ve.cenv.infos.get(t.text);
       if (info?.kind === "fn") return false; // a delay record, present as it stands
@@ -954,7 +1203,16 @@ function checkApplyDen(den: ClosureDen, args: readonly Tree[], env: CheckEnv): C
   const target = targetInfo(den, env);
   if (target === undefined) return { reason: "a name outside the compiled slice" };
   const total = den.caps.length + args.length;
-  if (total > target.arity) return { reason: "more arguments than the function takes" };
+  const all = [...den.caps, ...args];
+  let voidable = 0;
+  for (const t of all) if (argMayBeVoid(t, env)) voidable++;
+  // Over-application is refused only when the present
+  // count must pass the arity: a `!_` argument binds
+  // nothing (the binding law), so a written count
+  // above the arity can still land within it.
+  if (total > target.arity && total - voidable > target.arity) {
+    return { reason: "more arguments than the function takes" };
+  }
   const seat = (expr: Tree, at: number): Check | undefined => {
     const c = checkExpr(expr, env);
     if ("reason" in c) return c;
@@ -986,15 +1244,136 @@ function checkApplyDen(den: ClosureDen, args: readonly Tree[], env: CheckEnv): C
                 : "a function as an argument (a later piece)",
       };
     }
+    // A call that may answer the function itself (the
+    // binding law) is not refused here: its answer is
+    // a present record — the partial application,
+    // materialized by the force machinery — and a
+    // record can be bound to any mouth, as any record
+    // on a foreign seat is bound (the reading the
+    // shift check below takes). What is refused is an
+    // argument KNOWN to be a function at a seat whose
+    // kind promises a value — the kind checks above,
+    // which judge the argument's own kind, not a
+    // call's possible answer. (treeMayAnswerFn still
+    // governs the two places where a function answer
+    // changes what a definition IS: the def-root
+    // conversion and the substitution exclusion.)
     return undefined;
   };
-  for (let i = 0; i < den.caps.length; i++) {
-    const bad = seat(den.caps[i] as Tree, i);
+  // The seat an argument is judged at is the seat it
+  // LANDS on: a certainly-`!_` argument binds nothing
+  // (it is not judged at all — no seat ever sees it),
+  // and the arguments after it land one seat earlier
+  // for each such vacancy before them, on every run.
+  // A merely possible `!_` leaves the written seat in
+  // place: the argument may land there, and the shift
+  // check below guards the other landings.
+  const cvBefore: number[] = [];
+  {
+    let n = 0;
+    for (const t of all) {
+      cvBefore.push(n);
+      if (certainlyVoid(t, env)) n++;
+    }
+  }
+  for (let i = 0; i < all.length; i++) {
+    if (certainlyVoid(all[i] as Tree, env)) continue;
+    const bad = seat(all[i] as Tree, i - (cvBefore[i] as number));
     if (bad !== undefined) return bad;
   }
-  for (let j = 0; j < args.length; j++) {
-    const bad = seat(args[j] as Tree, den.caps.length + j);
-    if (bad !== undefined) return bad;
+  // The binding law compresses: a `!_` argument binds
+  // nothing and the present ones shift left over the
+  // mouths. A shift is refused only where it would
+  // make the callee READ A SCALAR AS A RECORD while
+  // its body runs: a pattern seat's projection and a
+  // sequence or function seat's operations
+  // dereference the value that lands on them, so a
+  // scalar landing there — without the wrap its
+  // written seat would have given it — would be read
+  // as an address. Two conditions must both hold: the
+  // scalar actually lands on such a seat, and the
+  // shifted call still STANDS (every mouth bound or
+  // defaulted), so the body runs with the shifted
+  // binding. Where the shifted call does not stand,
+  // its answer is the partial application's record
+  // and the scalar only ever sits in it as a captured
+  // value; a later force binds the captures by the
+  // positions they then occupy, under that call's own
+  // seat treatment. A certainly-`!_` argument is not
+  // a shift at all: it vacates deterministically, so
+  // the seat checks above judge every later argument
+  // at the seat it lands on, and only a possible `!_`
+  // leaves a landing open for this check to guard.
+  // The other shifts stand outright: a record landing
+  // on a scalar seat is
+  // read as its address (a wrong number, never a
+  // dereference), a scalar landing on a scalar seat
+  // keeps its bits, and a wrapped scalar arrives as
+  // a record wherever it lands. Like the seat checks
+  // above, the check is live only with the fixpoint's
+  // set in the environment.
+  if (env.neverVoid !== undefined) {
+    const scalar = (k: string): boolean =>
+      k === "int" || k === "uint" || k === "char" || k === "addr";
+    const kinds: string[] = all.map((t) => {
+      const c = checkExpr(t, env);
+      return "reason" in c ? "seq" : c.kind;
+    });
+    // A certainly-`!_` argument is not a possible
+    // shift: it vacates its place on every run, so
+    // the arguments after it land deterministically
+    // one seat earlier per vacancy — the seat checks
+    // above already judged them there, and the wrap
+    // at emission follows the same landing seat. Only
+    // a merely possible `!_` leaves a landing open.
+    const certain: boolean[] = all.map((t) => certainlyVoid(t, env));
+    const voidable: boolean[] = all.map((t, i) => !certain[i] && argMayBeVoid(t, env));
+    const totalBindings = total - certain.filter(Boolean).length;
+    for (let i = 0; i < all.length; i++) {
+      if (certain[i] || !scalar(kinds[i] as string)) continue;
+      // The seat this argument lands on when every
+      // merely possible `!_` before it is present (its
+      // wrap at emission is placed by this seat).
+      const base = i - (cvBefore[i] as number);
+      const written = target.params[base] ?? "int";
+      if (written === "seq") continue; // wrapped at its landing seat
+      let vBefore = 0;
+      for (let j = 0; j < i; j++) if (voidable[j]) vBefore++;
+      if (vBefore === 0) continue;
+      let vAfter = 0;
+      for (let j = i + 1; j < all.length; j++) if (voidable[j]) vAfter++;
+      for (let s = base - vBefore; s < base; s++) {
+        const seatKind = target.params[s] ?? "int";
+        if (
+          target.patterns?.[s] === undefined &&
+          seatKind !== "seq" &&
+          seatKind !== "closure"
+        ) {
+          continue;
+        }
+        // Landing arg i on seat s drops exactly
+        // base - s of the possible-`!_` arguments
+        // before it; the ones after it are free, so
+        // the binding count of such a subset ranges
+        // over [totalBindings - (base - s) - vAfter,
+        // totalBindings - (base - s)]. The body runs
+        // only if one of those counts completes the
+        // call.
+        const dropped = base - s;
+        const kMax = totalBindings - dropped;
+        const kMin = kMax - vAfter;
+        let completes = false;
+        for (let k = Math.max(0, kMin); k <= Math.min(kMax, target.arity); k++) {
+          if (completableAt(target, k)) {
+            completes = true;
+            break;
+          }
+        }
+        if (completes) {
+          return { reason: "a !_ argument could shift across seat kinds (a later piece)" };
+        }
+      }
+    }
   }
   if (total < target.arity) {
     // A call the defaults complete is answered by
@@ -1002,12 +1381,11 @@ function checkApplyDen(den: ClosureDen, args: readonly Tree[], env: CheckEnv): C
     // where the value stage fills at the nearest
     // evaluation site.
     if (fillsByDefaults(target, total)) return target.result;
-    for (const expr of [...den.caps, ...args]) {
-      const c = checkExpr(expr, env);
-      if (!("reason" in c) && c.kind !== "closure" && mayBeVoid(expr, env)) {
-        return { reason: "an argument that may be !_ would be captured (a later piece)" };
-      }
-    }
+    // A `!_` among the captured arguments binds
+    // nothing: the record the force builds holds
+    // only the present ones, compressed in order
+    // (the binding law), so a capture that may be
+    // `!_` is no longer refused.
     return { kind: "closure", den: { target: den.target, caps: [...den.caps, ...args] } };
   }
   return target.result;
@@ -1607,6 +1985,13 @@ interface FnEmit {
    *  emitted as a tail call without changing what the
    *  block answers. */
   readonly neverVoid: ReadonlySet<string>;
+  /** The binding law's neverVoid set: the same
+   *  fixpoint under the binding discipline's
+   *  parameter reading (see compileProgram). The
+   *  check environment of emission carries this one,
+   *  so the law's judgments at emit time are the
+   *  ones the second classification pass made. */
+  readonly lawNeverVoid: ReadonlySet<string>;
   readonly infos: ReadonlyMap<string, DefInfo>;
   readonly anon: ReadonlyMap<string, string>;
   readonly syn: ReadonlyMap<string, string>;
@@ -1640,7 +2025,7 @@ interface FnEmit {
 }
 
 function checkEnvOf(e: FnEmit): CheckEnv {
-  return { params: e.paramKinds, infos: e.infos, anon: e.anon, syn: e.syn };
+  return { params: e.paramKinds, infos: e.infos, anon: e.anon, syn: e.syn, neverVoid: e.lawNeverVoid };
 }
 
 function allocLocal(e: FnEmit, type: "i64" | "i32" | "f64"): number {
@@ -1724,6 +2109,80 @@ function buildRecord(
   capValues.forEach((local, i) => store(4 + i, [0x20, ...uleb(local)]));
   e.out.push(0x20, ...uleb(ptr)); // the address (already i64)
   e.out.push(0x41, 0x01); // present
+}
+
+/** Build a delay record from evaluated argument
+ *  pairs under the binding law: a `!_` pair binds
+ *  nothing, so only the present values are captured,
+ *  compressed in order — and if none are present the
+ *  record is the function's static object, exactly
+ *  as a bare lift's. With no argument that may be
+ *  `!_`, this is buildRecord as it stands. Used
+ *  where a denotation's captured arguments are
+ *  materialized as a value: a `$` lift, and a closure
+ *  definition's own record. (A force's record path
+ *  compresses the same way, in emitBindForce.) */
+function buildRecordCompressed(
+  e: FnEmit,
+  den: ClosureDen,
+  capTemps: readonly { v: number; f: number }[],
+  addressed: 0 | 1,
+): void {
+  const env = checkEnvOf(e);
+  if (!den.caps.some((t) => argMayBeVoid(t, env))) {
+    buildRecord(e, den, capTemps.map((t) => t.v), addressed);
+    return;
+  }
+  const arity = (e.infos.get(den.target) as { arity: number }).arity;
+  const total = capTemps.length;
+  // Compress the present values into slots on the
+  // delay stack, counting them.
+  const slots = allocDelay(e, [0x42, ...sleb(BigInt(total * 8))]);
+  const k = allocLocal(e, "i64");
+  e.out.push(0x42, 0x00, 0x21, ...uleb(k)); // k = 0
+  for (const t of capTemps) {
+    e.out.push(0x20, ...uleb(t.f), 0x04, 0x40); // if the argument is present
+    e.out.push(0x20, ...uleb(slots), 0x20, ...uleb(k), 0x42, 0x08, 0x7e, 0x7c); // slots + k*8
+    e.out.push(0x20, ...uleb(t.v), 0x37, 0x03, 0x00); // i64.store
+    e.out.push(0x20, ...uleb(k), 0x42, 0x01, 0x7c, 0x21, ...uleb(k)); // k += 1
+    e.out.push(0x0b); // end if
+  }
+  const r = freshTemp(e);
+  e.out.push(0x02, 0x40); // block
+  e.out.push(0x20, ...uleb(k), 0x50, 0x04, 0x40); // if k == 0 (i64.eqz)
+  {
+    const at = (e.index.get(den.target) as number) * 64 + addressed * 32;
+    e.out.push(0x42, ...sleb(BigInt(at)), 0x21, ...uleb(r.v), 0x41, 0x01, 0x21, ...uleb(r.f));
+  }
+  e.out.push(0x0c, 0x01); // br out of the block (past the record build below)
+  e.out.push(0x0b); // end if
+  {
+    const size = freshTemp(e);
+    e.out.push(
+      0x42, 0x04, 0x20, ...uleb(k), 0x7c, 0x42, 0x08, 0x7e, 0x21, ...uleb(size.v),
+      0x41, 0x01, 0x21, ...uleb(size.f),
+    );
+    const ptr = allocDelay(e, [0x20, ...uleb(size.v)]);
+    const store = (slot: number, value: number[]) => {
+      e.out.push(0x20, ...uleb(ptr));
+      if (slot > 0) e.out.push(0x42, ...sleb(BigInt(slot * 8)), 0x7c); // i64.add
+      e.out.push(...value, 0x37, 0x03, 0x00); // i64.store align=3 offset=0
+    };
+    store(0, [0x42, ...sleb(BigInt(e.index.get(den.target) as number))]);
+    store(1, [0x42, ...sleb(BigInt(arity))]);
+    store(2, [0x20, ...uleb(k)]);
+    store(3, [0x42, addressed === 1 ? 0x01 : 0x00]);
+    for (let i = 0; i < total; i++) {
+      e.out.push(0x42, ...sleb(BigInt(i)), 0x20, ...uleb(k), 0x53, 0x04, 0x40); // if i < k (i64.lt_s)
+      e.out.push(0x20, ...uleb(ptr), 0x42, ...sleb(BigInt((4 + i) * 8)), 0x7c);
+      loadSlot(e, slots, i);
+      e.out.push(0x37, 0x03, 0x00); // i64.store
+      e.out.push(0x0b); // end if
+    }
+    e.out.push(0x20, ...uleb(ptr), 0x21, ...uleb(r.v), 0x41, 0x01, 0x21, ...uleb(r.f));
+  }
+  e.out.push(0x0b); // end block
+  load(e, r);
 }
 
 /** Load one i64 slot of the record at an i64 pointer
@@ -1931,20 +2390,28 @@ function emitDynamicForce(
   argTemps.forEach((t, j) => {
     e.out.push(0x42, ...sleb(BigInt(e.scratch + j * 8)), 0x20, ...uleb(t.v), 0x37, 0x03, 0x00);
   });
-  const knew = argTemps.length;
+  // The binding law at a dynamic force: a `!_` added
+  // argument binds nothing, so the added values are
+  // compacted in the scratch before the counts are
+  // taken — the force then proceeds exactly as if
+  // the `!_` arguments had not been written. (Before
+  // the law, any `!_` added argument answered `!_`
+  // for the whole force.)
+  const present = freshTemp(e);
+  e.out.push(0x42, 0x00, 0x21, ...uleb(present.v), 0x41, 0x01, 0x21, ...uleb(present.f));
+  argTemps.forEach((t) => {
+    e.out.push(0x20, ...uleb(t.f), 0x04, 0x40); // if the argument is present
+    e.out.push(0x42, ...sleb(BigInt(e.scratch)), 0x20, ...uleb(present.v), 0x42, 0x08, 0x7e, 0x7c); // scratch + present*8
+    e.out.push(0x20, ...uleb(t.v), 0x37, 0x03, 0x00); // i64.store
+    e.out.push(0x20, ...uleb(present.v), 0x42, 0x01, 0x7c, 0x21, ...uleb(present.v)); // present += 1
+    e.out.push(0x0b); // end if
+  });
   const total = freshTemp(e);
   e.out.push(
-    0x20, ...uleb(ncap.v), 0x42, ...sleb(BigInt(knew)), 0x7c, 0x21, ...uleb(total.v),
+    0x20, ...uleb(ncap.v), 0x20, ...uleb(present.v), 0x7c, 0x21, ...uleb(total.v),
     0x41, 0x01, 0x21, ...uleb(total.f),
   );
   const r = freshTemp(e);
-  const anyVoid: number[] = [];
-  argTemps.forEach((t, i) => {
-    anyVoid.push(0x20, ...uleb(t.f));
-    if (i > 0) anyVoid.push(0x71); // i32.and
-  });
-  if (argTemps.length === 0) anyVoid.push(0x41, 0x01);
-  e.out.push(...anyVoid, 0x04, 0x40); // if every added argument is present
   if (checkAddressed) {
     e.out.push(0x20, ...uleb(flag.v), 0x50, 0x04, 0x40); // if the flag is zero (i64.eqz)
     voidPair(e, r);
@@ -1962,11 +2429,17 @@ function emitDynamicForce(
     const dst = allocDelay(e, [0x20, ...uleb(size.v)]);
     e.out.push(0x20, ...uleb(dst), 0x20, ...uleb(ptr), 0x20, ...uleb(size.v), 0xfc, 0x0a, 0x00, 0x00); // memory.copy
     argTemps.forEach((t, j) => {
+      // The compacted added values, in order: the
+      // j-th stands in the scratch only when j is
+      // below the present count.
+      e.out.push(0x42, ...sleb(BigInt(j)), 0x20, ...uleb(present.v), 0x53, 0x04, 0x40); // if j < present (i64.lt_s)
       // address: dst + 32 + ncap*8 + j*8
       e.out.push(0x20, ...uleb(dst), 0x42, 0x20, 0x7c);
       e.out.push(0x20, ...uleb(ncap.v), 0x42, 0x08, 0x7e, 0x7c); // i64.mul
       if (j > 0) e.out.push(0x42, ...sleb(BigInt(j * 8)), 0x7c);
-      e.out.push(0x20, ...uleb(t.v), 0x37, 0x03, 0x00); // i64.store
+      e.out.push(0x42, ...sleb(BigInt(e.scratch + j * 8)), 0x29, 0x03, 0x00); // i64.load the compacted value
+      e.out.push(0x37, 0x03, 0x00); // i64.store
+      e.out.push(0x0b); // end if
     });
     // slot 2 (count) := total ; slot 3 (flag) := 0
     e.out.push(0x20, ...uleb(dst), 0x42, 0x10, 0x7c, 0x20, ...uleb(total.v), 0x37, 0x03, 0x00);
@@ -2039,9 +2512,6 @@ function emitDynamicForce(
   e.out.push(0x0b); // end (total > arity)
   e.out.push(0x0b); // end (total < arity)
   if (checkAddressed) e.out.push(0x0b); // end (addressed check)
-  e.out.push(0x05); // else: an added argument was !_
-  voidPair(e, r);
-  e.out.push(0x0b); // end
   load(e, r);
 }
 
@@ -2200,19 +2670,30 @@ function emitSeqCopy(e: FnEmit, srcPtr: number, start: number, step: number, cou
  *  target: an Int at a sequence mouth is wrapped into
  *  a sequence of one, as a scalar reads in the value
  *  stage. `seatOffset` is where these trees start in
- *  the target's mouths (0 for captured arguments). */
+ *  the target's mouths (0 for captured arguments).
+ *  On the binding law's path (`landingSeats`), the
+ *  wrap follows the seat the argument LANDS on: a
+ *  certainly-`!_` tree before it binds nothing, so
+ *  the argument takes the seat one earlier per such
+ *  vacancy — the same landing the check judged. (The
+ *  composition path keeps the written seats: there a
+ *  `!_` argument stops the flow rather than shifting
+ *  the rest.) */
 function emitArgsFor(
   e: FnEmit,
   target: FnInfo,
   seatOffset: number,
   trees: readonly Tree[],
+  landingSeats = false,
 ): { v: number; f: number }[] {
   const env = checkEnvOf(e);
+  let vacated = 0;
   return trees.map((arg, j) => {
     const t = freshTemp(e);
     emit(e, arg);
     spill(e, t);
-    const seat = target.params[seatOffset + j] ?? "int";
+    const seat = target.params[seatOffset + j - vacated] ?? "int";
+    if (landingSeats && certainlyVoid(arg, env)) vacated++;
     const argKind = (checkExpr(arg, env) as CheckOk).kind;
     if (seat === "seq" && (argKind === "int" || argKind === "char")) {
       buildSeq(e, [t]);
@@ -2237,7 +2718,12 @@ function emitArgs(e: FnEmit, args: readonly Tree[]): { v: number; f: number }[] 
  *  captured arguments first, then the added ones, in
  *  order — and only when every added argument is
  *  present. Leaves the result pair on the stack.
- *  With `tail`, the pair is this function's own
+ *  This is the COMPOSITION channel's force: a stage
+ *  is fed the flowing value, and a `!_` there stops
+ *  the flow (the composition's own reading, pinned
+ *  since the composition piece). Applications go
+ *  through emitBindForce instead, under the binding
+ *  law. With `tail`, the pair is this function's own
  *  answer: when the force happens, it replaces this
  *  raw frame with the callee's raw twin (return_call)
  *  instead of calling; when an argument is `!_` the
@@ -2297,6 +2783,157 @@ function emitForce(
   load(e, r);
 }
 
+/** Emit a call under the void-argument binding law
+ *  (the designer's ruling, 2026-12-05): a `!_`
+ *  argument binds nothing. The present arguments
+ *  are compressed, in order, over the mouths; then
+ *  the mouths still open decide — every one carries
+ *  a default, and the call happens with the defaults
+ *  filled by the prologue; or some mouth has no
+ *  default, and the answer is the function itself,
+ *  a delay holding the present arguments bound.
+ *  An over-count (possible when a written count
+ *  above the arity compresses back within it, and
+ *  the arguments in fact all stand) answers `!_` at
+ *  an Int site, as a dynamic force's does.
+ *  With `site`, the site reads a function value as
+ *  absent (an operand, a condition, a definition's
+ *  own boundary): the partial outcome is the void
+ *  pair there, and no record is built for it.
+ *  When no argument may be `!_`, the present count
+ *  is the written count and this is the plain force
+ *  it always was. (Composition keeps its own force:
+ *  a `!_` in its flow stops the flow — a separate
+ *  channel, in emitForce.) */
+function emitBindForce(
+  e: FnEmit,
+  den: ClosureDen,
+  args: readonly Tree[],
+  argTemps: readonly { v: number; f: number }[],
+  tail = false,
+  site = false,
+): void {
+  const env = checkEnvOf(e);
+  const target = targetInfo(den, env) as FnInfo;
+  const capTemps = emitArgsFor(e, target, 0, den.caps, true);
+  const all = [...capTemps, ...argTemps];
+  const total = all.length;
+  const pairTaking = target.defaults?.some((d) => d !== undefined) === true;
+  const r = freshTemp(e);
+  // The call, with the bound mouths standing in
+  // temps: a pair-taking target is padded with the
+  // void pair over the mouths still open (all of
+  // them defaulted — completableAt decided), and
+  // its prologue fills them; a value-taking target
+  // is saturated by the count itself. The outcome
+  // is spilled into r (a tail call returns directly
+  // and never reaches the spill).
+  const callInto = (temps: readonly { v: number; f: number }[]): void => {
+    if (pairTaking) {
+      const padded = [...temps];
+      while (padded.length < target.arity) {
+        const z = freshTemp(e);
+        voidPair(e, z);
+        padded.push(z);
+      }
+      for (const t of padded) e.out.push(0x20, ...uleb(t.v), 0x20, ...uleb(t.f));
+    } else {
+      for (const t of temps) e.out.push(0x20, ...uleb(t.v));
+    }
+    if (tail) {
+      e.out.push(0x12, ...uleb(e.rawIndex.get(den.target) as number)); // return_call the raw twin
+      return;
+    }
+    e.out.push(0x10, ...uleb(e.index.get(den.target) as number)); // call
+    spill(e, r);
+  };
+  // The general path: compress the pairs into slots
+  // on the delay stack, counting the present ones;
+  // the count then chooses the outcome, one branch
+  // per count. Every outcome is spilled into r.
+  const emitCompressed = (): void => {
+    const slots = allocDelay(e, [0x42, ...sleb(BigInt(total * 8))]);
+    const kLocal = allocLocal(e, "i64");
+    e.out.push(0x42, 0x00, 0x21, ...uleb(kLocal)); // k = 0
+    for (const t of all) {
+      e.out.push(0x20, ...uleb(t.f), 0x04, 0x40); // if the argument is present
+      e.out.push(0x20, ...uleb(slots), 0x20, ...uleb(kLocal), 0x42, 0x08, 0x7e, 0x7c); // slots + k*8
+      e.out.push(0x20, ...uleb(t.v), 0x37, 0x03, 0x00); // i64.store
+      e.out.push(0x20, ...uleb(kLocal), 0x42, 0x01, 0x7c, 0x21, ...uleb(kLocal)); // k += 1
+      e.out.push(0x0b); // end if
+    }
+    const slotTemps = (count: number): { v: number; f: number }[] => {
+      const temps: { v: number; f: number }[] = [];
+      for (let i = 0; i < count; i++) {
+        const t = freshTemp(e);
+        loadSlot(e, slots, i);
+        e.out.push(0x21, ...uleb(t.v), 0x41, 0x01, 0x21, ...uleb(t.f));
+        temps.push(t);
+      }
+      return temps;
+    };
+    e.out.push(0x02, 0x40); // block
+    for (let k = total; k >= 0; k--) {
+      e.out.push(0x20, ...uleb(kLocal), 0x42, ...sleb(BigInt(k)), 0x51, 0x04, 0x40); // if kLocal == k (i64.eq)
+      if (k > target.arity) {
+        voidPair(e, r);
+      } else if (completableAt(target, k)) {
+        callInto(slotTemps(k));
+      } else if (site) {
+        voidPair(e, r);
+      } else {
+        buildRecord(e, den, slotTemps(k).map((t) => t.v), 0);
+        spill(e, r);
+      }
+      e.out.push(0x0c, 0x01); // br out of the block
+      e.out.push(0x0b); // end if
+    }
+    e.out.push(0x0b); // end block
+  };
+  let voidable = 0;
+  for (const t of [...den.caps, ...args]) if (argMayBeVoid(t, env)) voidable++;
+  if (voidable === 0) {
+    // The present count should be the written count.
+    if (total > target.arity) {
+      voidPair(e, r);
+      load(e, r);
+      return;
+    }
+    if (!completableAt(target, total)) {
+      buildRecord(e, den, all.map((t) => t.v), 0);
+      return;
+    }
+    if (pairTaking) {
+      // The prologue is driven by the pairs' own
+      // flags, so the call is safe as it stands.
+      callInto(all);
+      load(e, r);
+      return;
+    }
+    // A value-taking target reads its arguments as
+    // values, so a pair that is `!_` despite the
+    // static judgment must not enter the body: the
+    // pairs' own flags guard the call, and a `!_`
+    // among them falls into the compression below.
+    e.out.push(0x02, 0x40); // block
+    all.forEach((t, i) => {
+      e.out.push(0x20, ...uleb(t.f));
+      if (i > 0) e.out.push(0x71); // i32.and
+    });
+    if (all.length === 0) e.out.push(0x41, 0x01);
+    e.out.push(0x04, 0x40); // if every argument is present
+    callInto(all);
+    e.out.push(0x0c, 0x01); // br out of the block
+    e.out.push(0x0b); // end if
+    emitCompressed();
+    e.out.push(0x0b); // end block
+    load(e, r);
+    return;
+  }
+  emitCompressed();
+  load(e, r);
+}
+
 /** Emit the instructions computing a tree's pair.
  *  With `tail`, the pair the tree computes is the
  *  function's own answer, flowing verbatim to its
@@ -2307,7 +2944,7 @@ function emitForce(
  *  where tailEligible has proven the tree can never
  *  answer `!_` (a branch arm, whose `!_` would have
  *  fallen through). */
-function emit(e: FnEmit, tree: Tree, tail = false): void {
+function emit(e: FnEmit, tree: Tree, tail = false, site = false): void {
   const env: CheckEnv = checkEnvOf(e);
   switch (tree.type) {
     case "literal": {
@@ -2423,7 +3060,7 @@ function emit(e: FnEmit, tree: Tree, tail = false): void {
         buildSeq(e, temps);
         return;
       }
-      emit(e, tree.inner, tail);
+      emit(e, tree.inner, tail, site);
       return;
     case "lambda":
     case "compose": {
@@ -2483,7 +3120,7 @@ function emit(e: FnEmit, tree: Tree, tail = false): void {
         const den = markedDen(tree.marks, tree.core, env);
         if (!("reason" in den)) {
           const capTemps = emitArgs(e, den.caps);
-          buildRecord(e, den, capTemps.map((t) => t.v), head === "$" ? 1 : 0);
+          buildRecordCompressed(e, den, capTemps, head === "$" ? 1 : 0);
           return;
         }
         // A function input under the marks: a copy of
@@ -2532,14 +3169,14 @@ function emit(e: FnEmit, tree: Tree, tail = false): void {
       if (head.type === "name") {
         const den = denOfName(head.text, env) as ClosureDen;
         const args = spreadArgs(den, rawArgs, env);
-        finishApply(e, den, args, emitArgs(e, args), tail);
+        finishApply(e, den, args, emitArgs(e, args), tail, site);
         return;
       }
       if (head.type === "marked" && (head.marks[0] === "@" || head.marks[0] === "$")) {
         const den = markedDen(head.marks, head.core, env);
         if (!("reason" in den)) {
           const args = spreadArgs(den, rawArgs, env);
-          finishApply(e, den, args, emitArgs(e, args), tail);
+          finishApply(e, den, args, emitArgs(e, args), tail, site);
           return;
         }
         const args = expandArgs(rawArgs);
@@ -2557,7 +3194,7 @@ function emit(e: FnEmit, tree: Tree, tail = false): void {
       if (head.type === "bracket" || head.type === "compose" || head.type === "lambda") {
         const inner = checkExpr(head, env) as { kind: "closure"; den: ClosureDen };
         const args = spreadArgs(inner.den, rawArgs, env);
-        finishApply(e, inner.den, args, emitArgs(e, args), tail);
+        finishApply(e, inner.den, args, emitArgs(e, args), tail, site);
         return;
       }
       throw new Error("emit called outside the slice");
@@ -2567,22 +3204,33 @@ function emit(e: FnEmit, tree: Tree, tail = false): void {
   }
 }
 
-/** The tail of an application: saturating is a force;
- *  undershooting captures the added arguments into a
- *  new delay, behind the ones already captured. */
+/** The tail of an application: the force under the
+ *  binding law (emitBindForce) — saturating calls,
+ *  undershooting captures the present arguments
+ *  into a new delay, behind the ones already
+ *  captured. With `site`, a partial outcome reads
+ *  as absent instead of answering the delay. */
 function finishApply(
   e: FnEmit,
   den: ClosureDen,
   args: readonly Tree[],
   argTemps: readonly { v: number; f: number }[],
   tail = false,
+  site = false,
 ): void {
   const target = targetInfo(den, checkEnvOf(e)) as FnInfo;
   const env = checkEnvOf(e);
   // An Int at a sequence mouth is wrapped into a
-  // sequence of one, as a scalar reads.
+  // sequence of one, as a scalar reads. The mouth is
+  // the one the argument LANDS on: the captures and
+  // the arguments before it that are certainly `!_`
+  // bind nothing, so it lands one seat earlier per
+  // such vacancy — the landing the check judged.
+  let vacated = 0;
+  for (const cap of den.caps) if (certainlyVoid(cap, env)) vacated++;
   const wrapped = argTemps.map((t, j) => {
-    const seat = target.params[den.caps.length + j] ?? "int";
+    const seat = target.params[den.caps.length + j - vacated] ?? "int";
+    if (certainlyVoid(args[j] as Tree, env)) vacated++;
     if (seat === "seq" && (checkExpr(args[j] as Tree, env) as CheckOk).kind === "int") {
       buildSeq(e, [t]);
       const w = freshTemp(e);
@@ -2591,15 +3239,7 @@ function finishApply(
     }
     return t;
   });
-  if (
-    den.caps.length + args.length < target.arity &&
-    !fillsByDefaults(target, den.caps.length + args.length)
-  ) {
-    const capTemps = emitArgsFor(e, target, 0, den.caps);
-    buildRecord(e, den, [...capTemps.map((t) => t.v), ...wrapped.map((t) => t.v)], 0);
-    return;
-  }
-  emitForce(e, den, wrapped, tail);
+  emitBindForce(e, den, args, wrapped, tail, site);
 }
 
 /** A composition's body: the parameters feed the
@@ -2655,8 +3295,11 @@ function emitBlock(e: FnEmit, body: BlockBody, tail = false): void {
       // Only the last row's pair leaves the block, and
       // only when it can never be !_ (a !_ row ends
       // the block with the canonical void pair, which
-      // a tail call would not reproduce).
-      emit(e, row.tree, tail && i === rows.length - 1 && tailEligible(row.tree, ve as VoidEnv));
+      // a tail call would not reproduce). A procedure
+      // row is read at a site: a row answering the
+      // function itself (the binding law) ends the
+      // block with `!_`, as the value stage reads it.
+      emit(e, row.tree, tail && i === rows.length - 1 && tailEligible(row.tree, ve as VoidEnv), true);
       spill(e, t);
       e.out.push(0x20, ...uleb(t.f), 0x45, 0x04, 0x40); // if the row is !_
       voidPair(e, result);
@@ -2683,7 +3326,10 @@ function emitBlock(e: FnEmit, body: BlockBody, tail = false): void {
       setPair(e, result, [0x20, ...uleb(t.v)], [0x20, ...uleb(t.f)]);
     } else {
       const ct = freshTemp(e);
-      emit(e, row.cond);
+      // A condition is read at a site: a function
+      // value there does not take the row, as the
+      // value stage reads it.
+      emit(e, row.cond, false, true);
       spill(e, ct);
       e.out.push(0x20, ...uleb(ct.f), 0x04, 0x40); // if the condition holds
       const vt = freshTemp(e);
@@ -3147,13 +3793,17 @@ function emitInfix(e: FnEmit, tree: Extract<Tree, { type: "infix" }>): void {
 
   if (op === "&") {
     // The right is read only when the left is a value;
-    // the answer is the right as it stands.
+    // the answer is the right as it stands. The left
+    // is read for its presence only — a function
+    // there is present, as it stands — while the
+    // right IS the answer, so a function it answers
+    // reads as absent, as at any site.
     const a = freshTemp(e);
     emit(e, left);
     spill(e, a);
     const r = freshTemp(e);
     e.out.push(0x20, ...uleb(a.f), 0x04, 0x40); // if left present
-    emit(e, right);
+    emit(e, right, false, true);
     spill(e, r);
     e.out.push(0x05); // else
     voidPair(e, r);
@@ -3165,7 +3815,11 @@ function emitInfix(e: FnEmit, tree: Extract<Tree, { type: "infix" }>): void {
   if (op === "|") {
     // A value on the left wins and the right is not
     // read; a `!_` on the left leaves the right as it
-    // stands.
+    // stands. A function value is a value here: it
+    // wins on the left, and passes through untouched
+    // on the right — the `|` transmits it, per path,
+    // as the value stage does, so neither side is
+    // read at a site.
     const a = freshTemp(e);
     emit(e, left);
     spill(e, a);
@@ -3202,13 +3856,13 @@ function emitInfix(e: FnEmit, tree: Extract<Tree, { type: "infix" }>): void {
     // comparisons hold.
     if (left.type === "infix" && ORDERING.has(left.op)) {
       const a = freshTemp(e);
-      emit(e, left.left);
+      emit(e, left.left, false, true);
       spill(e, a);
       const b = freshTemp(e);
-      emit(e, left.right);
+      emit(e, left.right, false, true);
       spill(e, b);
       const c = freshTemp(e);
-      emit(e, right);
+      emit(e, right, false, true);
       spill(e, c);
       const r = freshTemp(e);
       e.out.push(0x20, ...uleb(b.v), 0x21, ...uleb(r.v)); // the witness is the middle
@@ -3221,10 +3875,10 @@ function emitInfix(e: FnEmit, tree: Extract<Tree, { type: "infix" }>): void {
       return;
     }
     const a = freshTemp(e);
-    emit(e, left);
+    emit(e, left, false, true);
     spill(e, a);
     const b = freshTemp(e);
-    emit(e, right);
+    emit(e, right, false, true);
     spill(e, b);
     const r = freshTemp(e);
     // A UInt on either side compares unsigned (its word
@@ -3252,12 +3906,14 @@ function emitInfix(e: FnEmit, tree: Extract<Tree, { type: "infix" }>): void {
   }
 
   // Arithmetic: `!_` is the unit on both sides; a
-  // division or remainder by zero answers `!_`.
+  // division or remainder by zero answers `!_`. The
+  // operands are read at a site: a function value
+  // there is absent, and the unit law does the rest.
   const a = freshTemp(e);
-  emit(e, left);
+  emit(e, left, false, true);
   spill(e, a);
   const b = freshTemp(e);
-  emit(e, right);
+  emit(e, right, false, true);
   spill(e, b);
   const r = freshTemp(e);
   // The operation itself: a pure number's rides the
@@ -3721,8 +4377,9 @@ function composeFnInfo(
   infos: ReadonlyMap<string, DefInfo>,
   anon: ReadonlyMap<string, string>,
   syn: ReadonlyMap<string, string>,
+  lawSet?: ReadonlySet<string>,
 ): { info: DefInfo } | { reason: string } {
-  const env: CheckEnv = { params: new Map(), infos, anon, syn };
+  const env: CheckEnv = { params: new Map(), infos, anon, syn, neverVoid: lawSet };
   const dens: ClosureDen[] = [];
   for (const stage of tree.stages) {
     const d = liftDen(stage, env);
@@ -3827,6 +4484,7 @@ function defInfo(
   infos: ReadonlyMap<string, DefInfo>,
   anon: ReadonlyMap<string, string>,
   syn: ReadonlyMap<string, string>,
+  lawSet?: ReadonlySet<string>,
 ): { info: DefInfo } | { reason: string } {
   const shape = defShape(tree);
   if (shape.reason !== undefined) return { reason: shape.reason };
@@ -3853,7 +4511,7 @@ function defInfo(
       }
       kinds.set(p, s?.has("closure") === true ? "closure" : s?.has("seq") === true ? "seq" : "int");
     }
-    const env: CheckEnv = { params: kinds, infos, anon, syn };
+    const env: CheckEnv = { params: kinds, infos, anon, syn, neverVoid: lawSet };
     const c = tree.body.type === "block" ? checkBody(tree.body, env) : checkExpr(tree.body, env);
     if ("reason" in c) return c;
     const result: CheckOk =
@@ -3907,7 +4565,7 @@ function defInfo(
       }
       kinds.set(p, s?.has("closure") === true ? "closure" : s?.has("seq") === true ? "seq" : "int");
     }
-    const env: CheckEnv = { params: kinds, infos, anon, syn };
+    const env: CheckEnv = { params: kinds, infos, anon, syn, neverVoid: lawSet };
     const c = tree.body.type === "block" ? checkBody(tree.body, env) : checkExpr(tree.body, env);
     if ("reason" in c) return c;
     const result: CheckOk =
@@ -3945,7 +4603,7 @@ function defInfo(
       }
       kinds.set(p, s?.has("closure") === true ? "closure" : s?.has("seq") === true ? "seq" : "int");
     }
-    const env: CheckEnv = { params: kinds, infos, anon, syn };
+    const env: CheckEnv = { params: kinds, infos, anon, syn, neverVoid: lawSet };
     const c = tree.body.type === "block" ? checkBody(tree.body, env) : checkExpr(tree.body, env);
     if ("reason" in c) return c;
     // A result denotation whose captured arguments
@@ -3967,7 +4625,7 @@ function defInfo(
       },
     };
   }
-  const env: CheckEnv = { params: new Map(), infos, anon, syn };
+  const env: CheckEnv = { params: new Map(), infos, anon, syn, neverVoid: lawSet };
   const c = checkExpr(tree, env);
   if ("reason" in c) return c;
   if (c.kind === "int") return { info: { kind: "int", neverVoid: !mayBeVoid(tree, env) } };
@@ -4112,10 +4770,14 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
     ...[...anon.values()].map((name) => ({ name, tree: reps.get(name) as Tree })),
     ...[...syn.values()].map((name) => ({ name, tree: reps.get(name) as Tree })),
   ];
+  // The binding law's refusals stay inert until the
+  // neverVoid fixpoint below has run: this set is
+  // what infoOf hands to every check from then on.
+  let lawSet: ReadonlySet<string> | undefined;
   const infoOf = (en: { name: string; tree: Tree }, map: ReadonlyMap<string, DefInfo>) =>
     synNames.has(en.name)
-      ? composeFnInfo(en.tree as Extract<Tree, { type: "compose" }>, map, anon, syn)
-      : defInfo(en.tree, map, anon, syn);
+      ? composeFnInfo(en.tree as Extract<Tree, { type: "compose" }>, map, anon, syn, lawSet)
+      : defInfo(en.tree, map, anon, syn, lawSet);
 
   // The slice, in two phases over the definitions'
   // kinds. Phase A resolves kinds: rounds re-derive
@@ -4298,29 +4960,7 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
     infos = next;
     if (stable) break;
   }
-  for (let pass = 0, changed = true; changed && pass <= entries.length + 2; pass++) {
-    changed = false;
-    for (const en of entries) {
-      if (!infos.has(en.name)) continue;
-      const got = infoOf(en, infos);
-      if ("reason" in got) {
-        infos.delete(en.name);
-        skipped.set(en.name, got.reason);
-        changed = true;
-      } else if (JSON.stringify(got.info) !== JSON.stringify(infos.get(en.name))) {
-        infos.set(en.name, got.info);
-        changed = true;
-      }
-    }
-  }
-
-  const compiled = defs.filter((d) => infos.has(d.name));
-  const anonLive = [...anon.values()].filter((name) => infos.has(name));
-  const synLive = [...syn.values()].filter((name) => infos.has(name));
-  const fnNames = [...compiled.map((d) => d.name), ...anonLive, ...synLive, ...inputSigs.map(([n]) => n)];
-  const index = new Map(fnNames.map((n, i) => [n, i] as const));
   const treeOf = new Map(entries.map((en) => [en.name, en.tree] as const));
-  const rawIndex = new Map(fnNames.map((n, i) => [n, i + fnNames.length] as const));
   // Which definitions can never answer `!_`: start
   // from every compiled name (and every input, whose
   // header states it present) and disqualify any
@@ -4333,8 +4973,25 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
   // closure definition's value is a record, present
   // as it stands, and is never disqualified.
   const neverVoid = new Set<string>();
+  // The binding law's own neverVoid set, computed
+  // alongside: the same greatest fixpoint, but its
+  // parameter reading is the binding discipline's —
+  // a plain mouth's value arrives present (a pair
+  // that reaches the body at all is present: the
+  // prologue fills it or the call does not stand),
+  // and a spread's binding is the sequence itself;
+  // only a pattern's element positions can bind `!_`,
+  // where an element is missing. The tail-call set
+  // above keeps its blunter reading (any parameter
+  // may vanish), which its own soundness argument
+  // is stated in; the law's refusals need the
+  // sharper one, or they refuse the stage's own
+  // workload — every helper that answers a parameter
+  // or a slice of one.
+  const lawNeverVoid = new Set<string>();
   {
     const veOf = new Map<string, VoidEnv>();
+    const lawVeOf = new Map<string, VoidEnv>();
     for (const en of entries) {
       const info = infos.get(en.name);
       if (info === undefined) continue;
@@ -4351,20 +5008,34 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
           : [],
       );
       const paramSet = new Set(paramNames);
+      const lawMayVoid = new Set<string>();
+      const lawPresent = new Set(paramNames);
       if (info.kind === "fn" && info.patterns !== undefined) {
         const bound = new Set<string>();
+        const spreads = new Set<string>();
         for (const pat of info.patterns) {
-          if (pat !== undefined) patternNames(pat, bound);
+          if (pat !== undefined) {
+            patternNames(pat, bound);
+            collectSpreads(pat, spreads);
+          }
         }
         for (const b of bound) {
           paramSet.add(b);
           if (!paramKinds.has(b)) paramKinds.set(b, "seq");
+          if (spreads.has(b)) lawPresent.add(b);
+          else lawMayVoid.add(b);
         }
       }
       veOf.set(en.name, {
         params: paramSet,
-        cenv: { params: paramKinds, infos, anon, syn },
+        cenv: { params: paramKinds, infos, anon, syn, neverVoid },
         neverVoid,
+      });
+      lawVeOf.set(en.name, {
+        params: lawMayVoid,
+        presentParams: lawPresent,
+        cenv: { params: paramKinds, infos, anon, syn, neverVoid: lawNeverVoid },
+        neverVoid: lawNeverVoid,
       });
     }
     for (const en of entries) if (infos.has(en.name)) neverVoid.add(en.name);
@@ -4383,7 +5054,56 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
         }
       }
     }
+    for (const en of entries) if (infos.has(en.name)) lawNeverVoid.add(en.name);
+    for (const [name] of inputSigs) lawNeverVoid.add(name);
+    for (let changed = true; changed; ) {
+      changed = false;
+      for (const name of [...lawNeverVoid]) {
+        const ve = lawVeOf.get(name);
+        if (ve === undefined) continue; // an input: stated present
+        if (infos.get(name)?.kind === "closure") continue; // a record is present
+        const tree = treeOf.get(name) as Tree;
+        const body = tree.type === "lambda" ? tree.body : tree;
+        if (treeMayVoid(body, ve)) {
+          lawNeverVoid.delete(name);
+          changed = true;
+        }
+      }
+    }
   }
+  // The binding law's second pass: with the
+  // fixpoint's set in hand, the law's refusals go
+  // live (lawSet is what infoOf now hands on), and
+  // phase B runs once more — a definition the law
+  // refuses is pruned with its reason, and its
+  // dependents follow, exactly as in the first
+  // pruning. Judged with the set, the refusals bite
+  // only where a `!_` can truly arise; the stage's
+  // own workload, whose calls the blunt reading
+  // called may-be-`!_`, stands.
+  lawSet = lawNeverVoid;
+  for (let pass = 0, changed = true; changed && pass <= entries.length + 2; pass++) {
+    changed = false;
+    for (const en of entries) {
+      if (!infos.has(en.name)) continue;
+      const got = infoOf(en, infos);
+      if ("reason" in got) {
+        infos.delete(en.name);
+        skipped.set(en.name, got.reason);
+        changed = true;
+      } else if (JSON.stringify(got.info) !== JSON.stringify(infos.get(en.name))) {
+        infos.set(en.name, got.info);
+        changed = true;
+      }
+    }
+  }
+  const compiled = defs.filter((d) => infos.has(d.name));
+  const anonLive = [...anon.values()].filter((name) => infos.has(name));
+  const synLive = [...syn.values()].filter((name) => infos.has(name));
+  const fnNames = [...compiled.map((d) => d.name), ...anonLive, ...synLive, ...inputSigs.map(([n]) => n)];
+  const index = new Map(fnNames.map((n, i) => [n, i] as const));
+  const rawIndex = new Map(fnNames.map((n, i) => [n, i + fnNames.length] as const));
+
   // Which value definitions are computed once and
   // shared by every later reference. A definition
   // whose computing writes output is recomputed at
@@ -4593,7 +5313,15 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
     const candidates = new Set(
       memoNames.filter((n) => {
         const kind = (infos.get(n) as DefInfo).kind;
-        return kind === "int" || kind === "char";
+        if (kind !== "int" && kind !== "char") return false;
+        // A definition whose body may answer the
+        // function itself (the binding law) is read
+        // through its cell: the conversion to the
+        // boundary's pair stands at the definition's
+        // own root, and a substituted reference would
+        // re-emit the body away from that root.
+        const env: CheckEnv = { params: new Map(), infos, anon, syn, neverVoid: lawSet };
+        return !treeMayAnswerFn(treeOf.get(n) as Tree, env);
       }),
     );
     // A candidate that reaches itself through other
@@ -4918,6 +5646,7 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
       memoCells,
       subst,
       neverVoid,
+      lawNeverVoid,
       infos,
       anon,
       syn,
@@ -4949,7 +5678,7 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
     const re = makeEmit();
     if (info.kind === "closure" && info.den !== undefined) {
       const capTemps = emitArgs(re, info.den.caps);
-      buildRecord(re, info.den, capTemps.map((t) => t.v), info.addressed ? 1 : 0);
+      buildRecordCompressed(re, info.den, capTemps, info.addressed ? 1 : 0);
     } else if (synNames.has(name)) {
       emitComposeChain(re, tree as Extract<Tree, { type: "compose" }>, info.kind === "fn" ? info.arity : 0, true);
     } else {
@@ -4963,7 +5692,14 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
       }
       const bodyTree = tree.type === "lambda" ? tree.body : tree;
       if (bodyTree.type === "block") emitBlock(re, bodyTree, true);
-      else emit(re, bodyTree, true);
+      // A value definition's own root is its boundary:
+      // a body that may answer the function itself
+      // (the binding law) reads as absent there, as
+      // the value stage's boundary rule has it — the
+      // definition's pair is the void pair, and every
+      // reference reads that same pair. A function
+      // definition's body answers as it stands.
+      else emit(re, bodyTree, true, info.kind !== "fn" && info.kind !== "closure");
     }
     const raw = frame(re);
     // The wrapper: the definition boundary. An
