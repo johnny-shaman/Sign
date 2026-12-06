@@ -223,6 +223,12 @@ type FnValue =
       readonly fixed: Value | undefined;
       readonly missing: "left" | "right";
       readonly map: boolean;
+      /** The unit mark: the fixed side is the left
+       *  operand and was written as the unit literal
+       *  0 or 1, in a form the unit pairs with — the
+       *  core answers its subject, as its infix
+       *  spelling does (see pointfreeValue). */
+      readonly unitForm?: boolean;
     }
   | { readonly kind: "fold"; readonly op: string }
   | {
@@ -1339,9 +1345,31 @@ class Evaluator {
     }
     const fixedTree = tree.args[0] as Tree;
     const fixed = (yield { tree: fixedTree, env: env, line: line });
+    // The unit mark (2026-12-06): the record below
+    // carries only the fixed VALUE, which cannot tell
+    // a unit literal from a name that happens to hold
+    // 0 — so the mark is taken here, where the
+    // spelling still stands. A core whose fixed side
+    // is the left operand and was written as the unit
+    // literal, in a form the unit pairs with (the
+    // unit 0 with every order operator, the unit 1
+    // only with the inclusive pair — orderWitness's
+    // own pairing), is a unit form and answers its
+    // subject, exactly as the infix spelling does.
+    const unit = tree.missing === "right" && ORDER_OPS.has(tree.op)
+      ? this.unitLiteralValue(fixedTree)
+      : undefined;
+    const unitForm = unit !== undefined && (unit === 0 || tree.op === "<=" || tree.op === ">=");
     return {
       type: "fn",
-      fn: { kind: "pointfree", op: tree.op, fixed, missing: tree.missing, map },
+      fn: {
+        kind: "pointfree",
+        op: tree.op,
+        fixed,
+        missing: tree.missing,
+        map,
+        ...(unitForm ? { unitForm: true } : {}),
+      },
     };
   }
 
@@ -2285,7 +2313,7 @@ class Evaluator {
         return `lambda(${head})[${bound}]${this.envKey(f.env, seen)}{${printBody(f.body)}}`;
       }
       case "pointfree":
-        return `pf(${f.op},${f.fixed === undefined ? "" : this.valueKey(f.fixed, seen)},${f.missing},${f.map ? "map" : ""})`;
+        return `pf(${f.op},${f.fixed === undefined ? "" : this.valueKey(f.fixed, seen)},${f.missing},${f.map ? "map" : ""}${f.unitForm === true ? ",unit" : ""})`;
       case "fold": return `fold(${f.op})`;
       case "rangeFn":
         return `rf(${f.op},${f.left === undefined ? "" : this.valueKey(f.left, seen)},${f.right === undefined ? "" : this.valueKey(f.right, seen)},${f.map ? "map" : ""})`;
@@ -2671,7 +2699,10 @@ class Evaluator {
         if (f.op === "==") return this.deepEqual(l, r) ? l : VOID;
         if (l.type !== "int" || r.type !== "int") throw new SignNotYetError(line, "point-free comparison over non-Int");
         if (f.op === "=") return l.value === r.value ? l : VOID;
-        return this.compare(f.op, l.value, r.value) ? l : VOID;
+        // A unit-form core answers its subject — the
+        // argument on the right — as its infix spelling
+        // does; every other core answers the left.
+        return this.compare(f.op, l.value, r.value) ? (f.unitForm === true ? r : l) : VOID;
       }
       case "lambda": {
         if (f.rows !== undefined || f.seats !== undefined) return yield* this.applyRows(f, arg, line);

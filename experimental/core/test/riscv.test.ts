@@ -1502,6 +1502,28 @@ test("riscv: the unit form answers the subject, as the value stage does (2026-12
   assert.deepEqual(fl.skipped.map((s) => [s.name, s.reason]), [["w", "not an Int literal"]]);
 });
 
+test("riscv pins: a point-free unit form is outside the slice, by name (2026-12-06)", () => {
+  // The value stage's point-free core answers its
+  // subject under the unit mark now; this stage's
+  // slice has never carried a one-sided point-free
+  // form at all (arithmetic ones included), so the
+  // definitions are skipped with their standing
+  // reasons rather than miscompiled — the same
+  // posture as for the composite comparisons above.
+  // Bare folds are in the slice and stay.
+  const def = compileProgramRiscv("p : [0 <]\nw : p 5");
+  assert.deepEqual(def.compiled, []);
+  assert.deepEqual(def.skipped.map((s) => [s.name, s.reason]), [
+    ["p", "a form outside the slice"],
+    ["w", "a name outside the compiled slice"],
+  ]);
+  const inline = compileProgramRiscv("w : [0 <] 5");
+  assert.deepEqual(inline.skipped.map((s) => [s.name, s.reason]), [["w", "a form outside the slice"]]);
+  const fold = compileProgramRiscv("w : [<] [3 1 2]");
+  assert.deepEqual(fold.skipped, []);
+  assert.deepEqual(fold.compiled, ["w"]);
+});
+
 test("riscv layout: the GiB-scale map — code room, cells, heap base and input data stand far apart", () => {
   // The layout constants are not exported; their
   // relationships are read off what the compiler

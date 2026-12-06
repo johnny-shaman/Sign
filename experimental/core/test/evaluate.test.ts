@@ -125,6 +125,57 @@ test("the unit form's witness flows into the surrounding operators (2026-12-06)"
   assert.deepEqual(lineValues("x : 5\n[0 < x]"), ["5"]);
 });
 
+test("the unit form in point-free spelling: [0 <] answers its subject (2026-12-06)", () => {
+  // A point-free comparison answers exactly what the
+  // infix comparison of the same spelling answers. A
+  // core whose fixed side was written as the unit
+  // literal carries the unit mark from its tree — the
+  // record holds only the fixed value, which cannot
+  // tell a unit literal from a name holding 0 — so
+  // the six unit forms filter the subject here too.
+  // The unit 0 pairs with all four operators.
+  assert.deepEqual(lineValues("[0 <] 5\n[0 <] 0\n[0 <] (0 - 3)"), ["5", "!_", "!_"]);
+  assert.deepEqual(lineValues("[0 >] (0 - 3)\n[0 >] 5"), ["-3", "!_"]);
+  assert.deepEqual(lineValues("[0 <=] 5\n[0 <=] 0\n[0 <=] (0 - 3)"), ["5", "0", "!_"]);
+  assert.deepEqual(lineValues("[0 >=] (0 - 3)\n[0 >=] 5"), ["-3", "!_"]);
+  // The unit 1 pairs only with the inclusive
+  // operators; [1 <] and [1 >] are not unit forms and
+  // keep the standing witness, answering the fixed 1.
+  assert.deepEqual(lineValues("[1 <=] 5\n[1 <=] 0\n[1 >=] 0\n[1 >=] 5"), ["5", "!_", "0", "!_"]);
+  assert.deepEqual(lineValues("[1 <] 5\n[1 <] 0\n[1 >] 0\n[1 >] 5"), ["1", "!_", "1", "!_"]);
+  // The unit on the right: the argument is the
+  // subject on the left of the spelled comparison,
+  // which the standing witness already answers —
+  // the strict pairings with 1 included.
+  assert.deepEqual(lineValues("[< 0] (0 - 3)\n[< 0] 5\n[> 0] 5\n[<= 1] 0\n[>= 1] 5\n[< 1] 0\n[> 1] 5"), ["-3", "!_", "5", "0", "5", "0", "5"]);
+  // Non-unit fixed sides are unchanged, on either side.
+  assert.deepEqual(lineValues("[5 <] 7\n[5 <] 3\n[< 5] 3\n[2 <=] 3\n[>= 5] 7"), ["5", "!_", "3", "2", "7"]);
+  // The mark comes from the tree: a name that holds
+  // 0 is not the unit literal, and a fixed side that
+  // is an expression is not one either; a bracketed
+  // unit literal is, as in the infix reading.
+  assert.deepEqual(allValues("x : 0\n[x <] 5"), ["0", "0"]);
+  assert.deepEqual(allValues("x : 0\n[x + 0 <] 5"), ["0", "0"]);
+  assert.deepEqual(lineValues("[(0) <] 5"), ["5"]);
+  // The subject may itself be a unit value: it is
+  // answered by role, as a named subject is in infix.
+  assert.deepEqual(lineValues("[0 <] 1"), ["1"]);
+  // The mark rides the record: through a definition,
+  // a composition, and the ,map mark.
+  assert.deepEqual(allValues("p : [0 <]\np 5\np 0"), ["<function>", "5", "!_"]);
+  assert.deepEqual(lineValues("[0 <] [* 2] 3\n[* 2] [0 <] 3"), ["6", "6"]);
+  assert.deepEqual(lineValues("s : [0 5 -3 7]\n[0 <,] s"), ["5 7"]);
+  // A !_ argument compares with nothing: the
+  // application answers !_, as before.
+  assert.deepEqual(lineValues("[0 <] (1 / 0)"), ["!_"]);
+  // The point-free comparison path reads Ints only —
+  // a standing boundary of the path, unchanged: a
+  // Float-spelled unit, a Float or UInt subject, and
+  // a word-spelled fixed side all stay unread there,
+  // where the infix path reads them.
+  assert.deepEqual(lineValues("[0.0 <] 5\n[1.0 <=] 5\n[0 <] 5.5\n[0 <] 0r10\n[0r0 <] 5"), ["not-yet", "not-yet", "not-yet", "not-yet", "not-yet"]);
+});
+
 test("the question = over composites is identity: the same one, not the same contents (2026-12-06)", () => {
   // `==` asks whether the contents all agree; the question
   // `=` asks whether it is the same one — the same address,

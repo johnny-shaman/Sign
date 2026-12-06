@@ -1735,6 +1735,28 @@ test("compiler: the unit form answers the subject, as the value stage does (2026
   assert.equal(val(ch.exports["w"]!()), 98n);
 });
 
+test("compiler: a point-free unit form is outside the slice, by name (2026-12-06)", () => {
+  // The value stage's point-free core answers its
+  // subject under the unit mark now; this slice has
+  // never carried a one-sided point-free form at all
+  // (arithmetic ones included), so those definitions
+  // are skipped with their standing reason rather
+  // than miscompiled — the same posture as for the
+  // composite comparisons above. Bare folds are in
+  // the slice and stay.
+  const def = compileProgram("p : [0 <]\nw : p 5");
+  assert.deepEqual(def.compiled, []);
+  assert.deepEqual(def.skipped.map((s) => [s.name, s.reason]), [
+    ["p", "a form outside the slice"],
+    ["w", "a name outside the compiled slice"],
+  ]);
+  const inline = compileProgram("w : [0 <] 5");
+  assert.deepEqual(inline.skipped.map((s) => [s.name, s.reason]), [["w", "a form outside the slice"]]);
+  const fold = compileProgram("w : [<] [3 1 2]");
+  assert.deepEqual(fold.skipped, []);
+  assert.deepEqual(fold.compiled, ["w"]);
+});
+
 test("compiler UInt: arithmetic wraps, division and comparison are unsigned", () => {
   const src = [
     "w : 0rFFFFFFFFFFFFFFFF + 0r1",

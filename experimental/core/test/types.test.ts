@@ -138,6 +138,33 @@ test("type file: the unit forms record the subject's birth (2026-12-06)", () => 
   );
 });
 
+test("type file: a point-free unit form records the subject it answers (2026-12-06)", () => {
+  // A point-free comparison's arrow is A -> A in this
+  // derivation — the record follows the argument —
+  // and the value stage's point-free core now answers
+  // its subject under the unit mark, so for the Int
+  // subjects the path reads, the record and the
+  // carried value agree: Int in, Int out. A Float or
+  // UInt subject stays open (A): the point-free path
+  // reads Ints only there, so no birth is claimed and
+  // none parts from the record.
+  const def = ["p : [0 <]", "w : p 5"].join("\n");
+  assert.equal(
+    deriveTypes(def).text,
+    ["p : Int -> Int", "w : Int", "sizes", "p : 3", "w : 3"].join("\n"),
+  );
+  const named = ["x : 5", "w : [0 <] x"].join("\n");
+  assert.equal(
+    deriveTypes(named).text,
+    ["x : Int", "w : Int", "sizes", "x : 1", "w : 5"].join("\n"),
+  );
+  const open = ["x : 5.5", "w : [0 <] x"].join("\n");
+  assert.equal(
+    deriveTypes(open).text,
+    ["x : Float", "w : A", "sizes", "x : 1", "w : 5"].join("\n"),
+  );
+});
+
 test("type file: a chain records the birth of the term it answers (2026-12-06)", () => {
   // The range reading answers the middle term of a
   // three-term chain, so the record is the middle

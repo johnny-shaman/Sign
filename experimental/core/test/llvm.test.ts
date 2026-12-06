@@ -1234,3 +1234,26 @@ test("llvm: the unit form's other spellings are outside the slice, by name (2026
     ],
   );
 });
+
+test("llvm: a point-free unit form is outside the slice, by name (2026-12-06)", () => {
+  // The value stage's point-free core answers its
+  // subject under the unit mark now; point-free
+  // forms — and with them compositions — are outside
+  // this slice altogether, so the definitions are
+  // skipped with their standing reasons rather than
+  // miscompiled.
+  const def = compileProgramLlvm("p : [0 <]\nw : p 5", deriveHeader("p : [0 <]\nw : p 5").header);
+  assert.deepEqual(def.compiled, []);
+  assert.deepEqual(
+    def.skipped.map((s) => [s.name, s.reason]),
+    [
+      ["p", "a point-free form is outside the slice (a later piece)"],
+      ["w", "a value definition called as a function is outside the slice"],
+    ],
+  );
+  const inline = compileProgramLlvm("w : [0 <] 5", deriveHeader("w : [0 <] 5").header);
+  assert.deepEqual(
+    inline.skipped.map((s) => [s.name, s.reason]),
+    [["w", "a call whose head is not a name is outside the slice (a later piece)"]],
+  );
+});
