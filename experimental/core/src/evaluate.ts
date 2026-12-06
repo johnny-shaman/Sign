@@ -694,6 +694,15 @@ class Evaluator {
           const at = BigInt(`0x${addrMatch[addrMatch[2] === undefined ? 1 : 2] as string}`);
           if (width < 1) throw new SignNotYetError(line, `literal ${text} (an address width starts at 1)`);
           if (at > ADDR_MAX) throw new SignNotYetError(line, `literal ${text} (an address outside the 64-bit word, V12)`);
+          // The boundary rule reaches the literal too
+          // (2026-12-06): a width-prefixed place whose
+          // address is not divisible by its width names no
+          // standing place. The answer is the address
+          // layer's semantic one — the carried !_, the way
+          // `0x10 - 0x20` answers !_ — not a reader refusal:
+          // the spelling is well-formed; the place it names
+          // does not stand.
+          if (at % BigInt(width) !== 0n) { this.notice(line, "no-operation"); return CARRIED; }
           return { type: "place", at, width };
         }
         throw new SignNotYetError(line, `literal ${text} (other literal forms are V12)`);
@@ -1436,7 +1445,15 @@ class Evaluator {
       // Bit-not: over Int and chars, in the 64-bit width.
       const value = (yield { tree: tree.core, env: env, line: line });
       if (value.type === "void") return VOID; // the unary row, as at negation: !_ in gives !_ out
-      if (value.type === "place") return { type: "place", at: (~value.at) & ADDR_MASK, width: value.width }; // an address's bits, unsigned (R62)
+      if (value.type === "place") {
+        // An address's bits, unsigned (R62) — but the
+        // complemented bits are a place birth like any
+        // other, and the boundary rule gates it: off the
+        // width's grid, the answer is the carried !_.
+        const at = (~value.at) & ADDR_MASK;
+        if (at % BigInt(value.width) !== 0n) { this.notice(line, "no-operation"); return CARRIED; }
+        return { type: "place", at, width: value.width };
+      }
       if (value.type === "uint") return this.uint(~value.value); // a UInt's bit-not stays in the word
       if (value.type === "int") return this.int(line, ~value.value);
       if (value.type === "char") return this.int(line, ~BigInt(value.code));
@@ -2448,11 +2465,14 @@ class Evaluator {
         }
         case "%":
           if (rp.at === 0n) { this.notice(line, "zero-division"); return CARRIED; }
-          return { type: "place", at: lp.at % rp.at, width: lp.width };
+          return this.placeResult(lp.at % rp.at, lp.width, line);
         case "^": this.notice(line, "address-without-arrow"); return CARRIED;
-        case "&&": return { type: "place", at: lp.at & rp.at, width: lp.width };
-        case "||": return { type: "place", at: lp.at | rp.at, width: lp.width };
-        case ";;": return { type: "place", at: lp.at ^ rp.at, width: lp.width };
+        // The bit constructions stand or fall by the same
+        // boundary rule as every other place birth: they
+        // are routed through placeResult (2026-12-06).
+        case "&&": return this.placeResult(lp.at & rp.at, lp.width, line);
+        case "||": return this.placeResult(lp.at | rp.at, lp.width, line);
+        case ";;": return this.placeResult(lp.at ^ rp.at, lp.width, line);
         case "<<": case ">>": this.notice(line, "address-without-arrow"); return CARRIED;
       }
     }
@@ -2480,6 +2500,12 @@ class Evaluator {
   private placeResult(at: bigint, width: number, line: number): Value {
     if (at < 0n) { this.notice(line, "no-operation"); return CARRIED; }
     if (at > ADDR_MAX) { this.notice(line, "int-overflow"); return CARRIED; }
+    // The boundary rule (2026-12-06): a place stands iff
+    // its address is on a size-divisible memory boundary
+    // for its width. A result off the grid is not a
+    // standing place, and the computation answers the
+    // address layer's own void. Width 1 is vacuous.
+    if (at % BigInt(width) !== 0n) { this.notice(line, "no-operation"); return CARRIED; }
     return { type: "place", at, width };
   }
 

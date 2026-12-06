@@ -1158,6 +1158,48 @@ test("the @/#/$ relation: a void on any face answers !_ (2026-12-06)", () => {
   assert.deepEqual(flavorValues(`${V} # 5`), ["not-yet"]);
 });
 
+test("the boundary rule: a place off its width's grid is not born (2026-12-06)", () => {
+  // The address layer's void is born by the address
+  // layer's own rule (reading B, 2026-12-06): an address
+  // computation whose result is not on a size-divisible
+  // memory boundary — not a standing place for its
+  // width — answers the carried !_. Every place birth
+  // passes the one gate: placeResult (+, -, * count,
+  // << k), the % and bit constructions, the !! mark's
+  // place branch, and the width-prefixed literal itself.
+  for (const src of [
+    "04x1000 - 0x3", // 0xFFD, % 4 = 1
+    "04x1000 + 0x3", // 0x1003
+    "04x1000 - 04x3", // same width, still off the grid
+    "02x1000 - 0x1", // width 2: 0xFFF
+    "04x1000 % 0x7", // the % construction: 0x1
+    "04x1000 ;; 0x2", // the ;; construction: 0x1002
+    "04x1000 || 0x2", // the || construction: 0x1002
+    "3x1002 && 3xFFF", // the && construction: 0x2, % 3 = 2
+    "!!04x1000", // the !! branch: …EFFF, % 4 = 3
+    "04x1002", // the literal itself names no standing place
+    "(04x1000 - 0x3) + 5", // the gate's answer is carried onward
+    "(04x1002) + 5",
+  ]) {
+    assert.deepEqual(flavorValues(src), ["!_C"], src);
+  }
+  // A get on the gated answer is the plain !_ (a get on
+  // a void), as with any void target.
+  assert.deepEqual(flavorValues("(04x1000 - 0x3) ' 1~"), ["!_"]);
+  assert.deepEqual(flavorValues("(04x1002) ' 1~"), ["!_"]);
+  // The standing controls do not move: aligned results
+  // are born as before, and width 1 is vacuous — plain
+  // 0x… places are untouched everywhere.
+  assert.deepEqual(lineValues("04x1000 - 0x4"), ["0xFFC"]);
+  assert.deepEqual(lineValues("04x1000 + 04x4"), ["0x1004"]);
+  assert.deepEqual(lineValues("04x1000 * 3"), ["0x3000"]);
+  assert.deepEqual(lineValues("04x1000 << 1"), ["0x2000"]);
+  assert.deepEqual(lineValues("2x1000 - 0x2"), ["0xFFE"]);
+  assert.deepEqual(lineValues("04x1000 ;; 04x4"), ["0x1004"]);
+  assert.deepEqual(lineValues("04x1000 && 0x2"), ["0x0"]);
+  assert.deepEqual(lineValues("!!0x10"), ["0xFFFFFFFFFFFFFFEF"]);
+});
+
 test("gets on an address: shifts and the unseen List of places; the content is the hardware side's", () => {
   assert.deepEqual(lineValues("0x10 ' 1~"), ["0x11"]); // shifted by one word
   assert.deepEqual(lineValues("04x1000 ' 1~"), ["0x1004"]); // a word of the born width
