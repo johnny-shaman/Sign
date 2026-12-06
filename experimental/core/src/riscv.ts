@@ -2194,6 +2194,46 @@ function emitArith(e: REmit, tree: Extract<Tree, { type: "infix" }>): void {
   a.here(end);
 }
 
+/** The unit a literal tree carries, when it is the
+ *  number family's 0 or 1 written as a literal: Int or
+ *  Float spelling (the value decides, so -0 is the
+ *  unit 0 too). Word spellings are bit-words, not
+ *  units — the value stage's reading, mirrored. */
+function unitLiteralValue(tree: Tree): number | undefined {
+  if (tree.type === "bracket") return unitLiteralValue(tree.inner);
+  if (tree.type !== "literal") return undefined;
+  if (/^-?[0-9]+$/u.test(tree.text)) {
+    const n = BigInt(tree.text);
+    return n === 0n ? 0 : n === 1n ? 1 : undefined;
+  }
+  if (/^-?[0-9]+\.[0-9]+$/u.test(tree.text)) {
+    const v = Number(tree.text);
+    return v === 0 ? 0 : v === 1 ? 1 : undefined;
+  }
+  return undefined;
+}
+
+/** Whether a tree is a bare literal (any spelling). */
+function isBareLiteral(tree: Tree): boolean {
+  return tree.type === "bracket" ? isBareLiteral(tree.inner) : tree.type === "literal";
+}
+
+/** The unit form's witness choice, mirroring the value
+ *  stage (2026-12-06): in one of the six unit forms —
+ *  the unit on the left, a subject expression (not a
+ *  bare literal) on the right, the unit 0 with any
+ *  order operator or the unit 1 with only `<=` / `>=`
+ *  — the answer's value is the subject's, not the
+ *  left's. `1 < x` and `1 > x` are not unit forms and
+ *  keep the left. */
+function unitFormSubjectOnRight(op: string, left: Tree, right: Tree): boolean {
+  if (!ORDERING.has(op)) return false;
+  const lu = unitLiteralValue(left);
+  if (lu === undefined) return false;
+  if (unitLiteralValue(right) !== undefined || isBareLiteral(right)) return false;
+  return lu === 0 || op === "<=" || op === ">=";
+}
+
 function emitCompareSingle(e: REmit, tree: Extract<Tree, { type: "infix" }>): void {
   const a = e.a;
   emitOperands(e, tree);
@@ -2225,6 +2265,12 @@ function emitCompareSingle(e: REmit, tree: Extract<Tree, { type: "infix" }>): vo
   a.beqz(A1, isVoid);
   a.beqz(T1, isVoid);
   emitCmpReg(a, tree.op, A1, A0, T0, unsigned); // the witness is the left value
+  if (unitFormSubjectOnRight(tree.op, tree.left, tree.right)) {
+    // The unit form: the subject on the right is the
+    // witness. (When the comparison fails the flag is
+    // 0 and the value is inert, as it is for the left.)
+    a.emit(mv(A0, T0));
+  }
   a.j(end);
   a.here(isVoid);
   a.li(A1, 0n);

@@ -1268,6 +1268,44 @@ function genArith(g: FnGen, op: string, l: Tree, r: Tree, selfName: string | und
   return { v: val, p: pres, kp: false };
 }
 
+/** The unit a literal tree carries, when it is the
+ *  number family's 0 or 1 written as a literal: Int or
+ *  Float spelling (the value decides, so -0 is the
+ *  unit 0 too). Word spellings are bit-words, not
+ *  units — the value stage's reading, mirrored.
+ *  (Float spellings are outside this slice at the
+ *  checker, so only the Int spellings reach the helper
+ *  here.) */
+function unitLiteralValue(tree: Tree): number | undefined {
+  const t = unbracket(tree);
+  if (t.type !== "literal") return undefined;
+  if (/^-?[0-9]+$/u.test(t.text)) {
+    const n = BigInt(t.text);
+    return n === 0n ? 0 : n === 1n ? 1 : undefined;
+  }
+  if (/^-?[0-9]+\.[0-9]+$/u.test(t.text)) {
+    const v = Number(t.text);
+    return v === 0 ? 0 : v === 1 ? 1 : undefined;
+  }
+  return undefined;
+}
+
+/** The unit form's carried-value choice, mirroring the
+ *  value stage (2026-12-06): in one of the six unit
+ *  forms — the unit on the left, a subject expression
+ *  (not a bare literal) on the right, the unit 0 with
+ *  any order operator or the unit 1 with only `<=` /
+ *  `>=` — a true comparison carries the subject's
+ *  value, not the left's. `1 < x` and `1 > x` are not
+ *  unit forms and keep the left. */
+function unitFormSubjectOnRight(op: string, left: Tree, right: Tree): boolean {
+  if (op !== "<" && op !== "<=" && op !== ">" && op !== ">=") return false;
+  const lu = unitLiteralValue(left);
+  if (lu === undefined) return false;
+  if (unitLiteralValue(right) !== undefined || unbracket(right).type === "literal") return false;
+  return lu === 0 || op === "<=" || op === ">=";
+}
+
 function genCompare(g: FnGen, op: string, l: Tree, r: Tree, selfName: string | undefined, site: string | undefined, ctx: GenCtx): Pair {
   const L = genExpr(g, l, false, selfName, site, ctx) as Pair;
   const R = genExpr(g, r, false, selfName, site, ctx) as Pair;
@@ -1282,9 +1320,11 @@ function genCompare(g: FnGen, op: string, l: Tree, r: Tree, selfName: string | u
   const t = g.fresh("t.");
   g.emit(`${t} = and i1 ${both}, ${c}`);
   // A true comparison carries the left value (only its
-  // presence is ever consumed in this slice); false is void.
+  // presence is ever consumed in this slice) — or the
+  // subject's, under the unit form; false is void.
+  const carried = unitFormSubjectOnRight(op, l, r) ? R.v : L.v;
   const val = g.fresh("val.");
-  g.emit(`${val} = select i1 ${t}, i64 ${L.v}, i64 0`);
+  g.emit(`${val} = select i1 ${t}, i64 ${carried}, i64 0`);
   const pres = g.fresh("pres32.");
   g.emit(`${pres} = zext i1 ${t} to i32`);
   // A comparison's presence depends on its truth —

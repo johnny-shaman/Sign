@@ -64,6 +64,67 @@ test("comparisons give the left side or !_ (V6)", () => {
   assert.deepEqual(lineValues("1 == 1 == 1\n2 == 3 == 3\n1 == (3 < 2) == 1"), ["1", "!_", "!_"]);
 });
 
+test("the unit form: a literal 0 or 1 beside a subject answers the subject (2026-12-06)", () => {
+  // The spellings of the same bound check agree: in
+  // the unit forms the unit side is a bound, not the
+  // subject, so the comparison filters the subject.
+  assert.deepEqual(lineValues("x : 5\n0 < x\nx > 0\n1 <= x\nx >= 1"), ["5", "5", "5", "5"]);
+  assert.deepEqual(lineValues("x : 5\n0 <= x\n1 >= x"), ["5", "!_"]);
+  assert.deepEqual(lineValues("x : 0\n0 < x\n1 <= x\n0 <= x"), ["!_", "!_", "0"]);
+  assert.deepEqual(lineValues("x : 0 - 3\nx < 0\n0 > x\n0 >= x"), ["-3", "-3", "-3"]);
+  // The unit 1 pairs only with the inclusive
+  // operators: `1 < x` and `1 > x` are not unit forms
+  // and keep the standing left witness.
+  assert.deepEqual(lineValues("x : 5\n1 < x\n1 > x"), ["1", "!_"]);
+  // The Float spellings of the units carry the same rule.
+  assert.deepEqual(lineValues("x : 5\n0.0 < x\n1.0 <= x\n1.0 < x"), ["5", "5", "1.0"]);
+  // The subject may be any non-literal expression, and
+  // its own value is the answer.
+  assert.deepEqual(lineValues("x : 0\n0 < x + 1"), ["1"]);
+  assert.deepEqual(lineValues("x : 4\n0 < (x + 1)"), ["5"]);
+  assert.deepEqual(lineValues("x : 5.5\n0 < x"), ["5.5"]);
+  assert.deepEqual(lineValues("u : 0r10\n0 < u"), ["0r10"]);
+  // Only the units 0 and 1: any other literal bound keeps
+  // the left witness.
+  assert.deepEqual(lineValues("x : 7\n5 < x"), ["5"]);
+  assert.deepEqual(lineValues("x : 5\nx < 10"), ["5"]);
+  // A unit beside a bare literal is a constant
+  // proposition, not a condition on a subject: the left
+  // stands. Two units likewise.
+  assert.deepEqual(lineValues("0 < 5\n0 < 1\n1 > 0\n0 <= 0\n5 > 0"), ["0", "0", "1", "0", "5"]);
+  // The word spellings are bit-words, not the number
+  // family's units: they keep the left witness.
+  assert.deepEqual(lineValues("x : 5\n0r0 < x\n0r1 <= x"), ["0r0", "0r1"]);
+  // A unit beside a kind the order comparison does not
+  // read (a char) stays unread, as before.
+  assert.deepEqual(lineValues("c : \\b\n0 < c"), ["not-yet"]);
+  // Chains are untouched: the range reading still
+  // answers the middle term.
+  assert.deepEqual(lineValues("x : 2\n0 < x < 3"), ["2"]);
+  assert.deepEqual(lineValues("x : 7\n5 < x < 10"), ["7"]);
+});
+
+test("the unit form's witness flows into the surrounding operators (2026-12-06)", () => {
+  // An arithmetic operand: the subject flows in; the
+  // failed side stays !_ and feeds the prescribed value,
+  // exactly as before.
+  assert.deepEqual(lineValues("x : 5\n(0 < x) + 1"), ["6"]);
+  assert.deepEqual(lineValues("x : 0 - 3\n(0 < x) + 1"), ["1"]);
+  assert.deepEqual(lineValues("x : 0 - 3\n(x < 0) + 1"), ["-2"]);
+  // A rescue: the held side is the subject now.
+  assert.deepEqual(lineValues("x : 5\n(0 < x) | 7"), ["5"]);
+  assert.deepEqual(lineValues("x : 0 - 3\n(0 < x) | 7"), ["7"]);
+  // A guard reads presence only: unchanged either way.
+  assert.deepEqual(lineValues("x : 5\n(0 < x) & 9"), ["9"]);
+  assert.deepEqual(lineValues("x : 0 - 3\n(0 < x) & 9"), ["!_"]);
+  // A call argument: the subject is what is passed; a
+  // failed check passes nothing, as before.
+  assert.deepEqual(lineValues("f : y ? y * 10\nx : 5\nf (0 < x)"), ["50"]);
+  assert.deepEqual(lineValues("f : y ? y * 10\nx : 0 - 3\nf (0 < x)"), ["!_"]);
+  // A sequence element.
+  assert.deepEqual(lineValues("x : 5\n[0 < x]"), ["5"]);
+});
+
 test("the question = over composites is identity: the same one, not the same contents (2026-12-06)", () => {
   // `==` asks whether the contents all agree; the question
   // `=` asks whether it is the same one — the same address,

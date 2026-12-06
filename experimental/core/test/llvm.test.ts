@@ -1174,3 +1174,63 @@ test("llvm: != over composites is outside the slice, by name (2026-12-06)", () =
     ["the operator != is outside the slice (a later piece)"],
   );
 });
+
+test("llvm: the unit form carries the subject, as the value stage answers (2026-12-06)", { skip: toolSkip }, () => {
+  // A literal 0 or 1 beside a subject expression: a
+  // true comparison carries the subject's value, not
+  // the left's — and the carried value flows into
+  // arithmetic, as in the value stage.
+  const src = [
+    "x : 5",
+    "a : 0 < x",
+    "b : 1 <= x",
+    "v : (0 < x) + 1",
+    "y : 0 - 3",
+    "c : 0 > y",
+    "z : 7",
+    "d : 5 < z", // a non-unit bound keeps the left
+    "e : 0 < 5", // a unit beside a bare literal keeps the left
+    "m : 2",
+    "k : 0 < m < 3",
+    "n : 1 < x", // not a unit form: the unit 1 pairs only with <= / >=
+    "o : 1 > x", // likewise — it does not hold, so !_
+  ].join("\n");
+  const { lines, result } = runLlvm(src);
+  assert.deepEqual(lines, interpreterLines(src, result.values));
+  assert.deepEqual(lines, ["5", "5", "5", "6", "-3", "-3", "7", "5", "0", "2", "2", "1", "!_"]);
+});
+
+test("llvm: chains compose through comparisons here; the unit form reaches the middle only through its first link (2026-12-06)", { skip: toolSkip }, () => {
+  // This stage has no chain node: a chain composes
+  // two comparisons, and the composed answer carries
+  // the first comparison's value — for a non-unit
+  // first link that is the first term (5 below), a
+  // standing divergence from the value stage's
+  // middle (7) that this piece does not touch. With
+  // a unit first link, the first comparison now
+  // carries its subject, so the composed answer is
+  // the middle term, agreeing with the value stage.
+  const plain = runLlvm("m : 7\nw : 5 < m < 10");
+  assert.deepEqual(plain.lines, ["7", "5"]);
+  const unit = runLlvm("m : 7\nw : 0 < m < 10");
+  assert.deepEqual(unit.lines, ["7", "7"]);
+});
+
+test("llvm: the unit form's other spellings are outside the slice, by name (2026-12-06)", () => {
+  // The Float spelling of a unit and a UInt subject
+  // stand outside this slice with their standing
+  // reasons, as any float or UInt literal does.
+  const fl = compileProgramLlvm("x : 5\nw : 0.0 < x", deriveHeader("x : 5\nw : 0.0 < x").header);
+  assert.deepEqual(
+    fl.skipped.map((s) => [s.name, s.reason]),
+    [["w", "a float literal is outside the slice (a later piece)"]],
+  );
+  const un = compileProgramLlvm("u : 0r10\nw : 0 < u", deriveHeader("u : 0r10\nw : 0 < u").header);
+  assert.deepEqual(
+    un.skipped.map((s) => [s.name, s.reason]),
+    [
+      ["u", "a UInt literal is outside the slice (a later piece)"],
+      ["w", "it stands on u, which is outside the slice"],
+    ],
+  );
+});

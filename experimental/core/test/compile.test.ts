@@ -1675,6 +1675,57 @@ test("compiler: != over composites is outside the slice, by name; the char mix a
   assert.equal(val(exports["e"]!()), 97n);
 });
 
+test("compiler: the unit form answers the subject, as the value stage does (2026-12-06)", () => {
+  // A literal 0 or 1 beside a subject expression: the
+  // compiled comparison's witness is the subject, the
+  // same reading the value stage gives.
+  const src = [
+    "x : 5",
+    "a : 0 < x",
+    "b : 1 <= x",
+    "y : 0 - 3",
+    "c : 0 > y",
+    "z : 7",
+    "d : 5 < z", // a non-unit bound keeps the left witness
+    "e : 0 < 5", // a unit beside a bare literal keeps the left
+    "u : 0r10",
+    "g : 0 < u", // a UInt subject answers its word
+    "h : 0r0 < x", // a word spelling is not the unit: the left stands
+    "i : (0 < x) + 1", // the witness flows into arithmetic
+    "j : (0 < y) + 1", // the failed side stays !_ and feeds 1
+    "m : 2",
+    "k : 0 < m < 3", // a chain still answers the middle
+    "n : 1 < x", // not a unit form: the unit 1 pairs only with <= / >=
+    "o : 1 > x", // likewise — it does not hold, so !_
+  ].join("\n");
+  const { exports, skipped } = runWasm(src);
+  assert.deepEqual(skipped, []);
+  assert.equal(val(exports["a"]!()), 5n);
+  assert.equal(val(exports["b"]!()), 5n);
+  assert.equal(val(exports["c"]!()), -3n);
+  assert.equal(val(exports["d"]!()), 5n);
+  assert.equal(val(exports["e"]!()), 0n);
+  assert.equal(val(exports["g"]!()), 16n);
+  assert.equal(val(exports["h"]!()), 0n);
+  assert.equal(val(exports["i"]!()), 6n);
+  assert.equal(val(exports["j"]!()), 1n);
+  assert.equal(val(exports["k"]!()), 2n);
+  assert.equal(val(exports["n"]!()), 1n);
+  assert.equal(val(exports["o"]!()), undefined);
+  // The Float spellings stand outside this slice, by
+  // name — the same skip the stage gives any float
+  // literal.
+  const fl = compileProgram("x : 5\nw : 0.0 < x");
+  assert.deepEqual(fl.skipped.map((s) => [s.name, s.reason]), [["w", "not an Int literal"]]);
+  // A char subject: this slice reads a char beside an
+  // Int by its code (the value stage leaves the mix
+  // unread), and the unit form follows where the
+  // comparison is read — the subject answers.
+  const ch = runWasm("c : \\b\nw : 0 < c");
+  assert.deepEqual(ch.skipped, []);
+  assert.equal(val(ch.exports["w"]!()), 98n);
+});
+
 test("compiler UInt: arithmetic wraps, division and comparison are unsigned", () => {
   const src = [
     "w : 0rFFFFFFFFFFFFFFFF + 0r1",

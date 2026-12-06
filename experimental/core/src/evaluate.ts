@@ -437,6 +437,7 @@ function reportedDefValue(tree: Tree, value: Value): Value {
 }
 
 const COMPARISONS = new Set(["<", "<=", ">", ">=", "=", "==", "!=", "!=="]);
+const ORDER_OPS = new Set(["<", "<=", ">", ">="]);
 const ARITHMETIC = new Set(["+", "-", "*", "/", "%", "^"]);
 const BIT_OPS = new Set(["&&", "||", ";;", "<<", ">>"]);
 
@@ -1027,6 +1028,66 @@ class Evaluator {
 
   private unwrapBracket(tree: Tree): Tree {
     return tree.type === "bracket" ? this.unwrapBracket(tree.inner) : tree;
+  }
+
+  /** The unit a literal tree carries, when it is the
+   *  number family's 0 or 1 written as a literal, in the
+   *  Int spelling or the Float spelling (0.0 / 1.0) —
+   *  the value decides, so -0, whose value is 0, is the
+   *  unit 0 too. The word spellings (0r… / 0b…) are
+   *  bit-words on the control side, not the number
+   *  family's units, and never answer here; neither
+   *  does a 0u… char, whose text is not a number
+   *  spelling. */
+  private unitLiteralValue(tree: Tree): number | undefined {
+    const t = this.unwrapBracket(tree);
+    if (t.type !== "literal") return undefined;
+    if (/^-?[0-9]+$/u.test(t.text)) {
+      const n = BigInt(t.text);
+      return n === 0n ? 0 : n === 1n ? 1 : undefined;
+    }
+    if (/^-?[0-9]+\.[0-9]+$/u.test(t.text)) {
+      const v = Number(t.text);
+      return v === 0 ? 0 : v === 1 ? 1 : undefined;
+    }
+    return undefined;
+  }
+
+  /** Whether a tree is a bare literal (any spelling). */
+  private isBareLiteral(tree: Tree): boolean {
+    return this.unwrapBracket(tree).type === "literal";
+  }
+
+  /**
+   * The witness of a standalone two-term order comparison
+   * (the unit form, 2026-12-06). The standing witness is
+   * the left; but in the six unit forms — the unit on the
+   * left, a subject expression (not itself a bare
+   * literal) on the right — the unit side is a bound, not
+   * the subject, and the comparison answers the subject:
+   * `0 < x`, `0 > x`, `0 <= x`, `0 >= x` (the unit 0
+   * pairs with all four operators) and `1 <= x`, `1 >= x`
+   * (the unit 1 pairs only with the inclusive operators).
+   * `1 < x` and `1 > x` are NOT unit forms: they keep the
+   * left witness, answering 1 when they hold. A subject
+   * written on the left already answers itself under the
+   * standing witness (`x < 0`, `x >= 1`), so no form
+   * with the unit on the right moves. Any other literal
+   * bound keeps the left witness (`5 < x` answers 5);
+   * both sides units, or a unit beside a bare literal
+   * (`0 < 5`, a constant proposition), keeps the left.
+   * Chains never reach this helper: the range reading
+   * takes them first, so the rule cannot leak into a link.
+   */
+  private orderWitness(op: string, left: Tree, right: Tree, l: Value, r: Value): Value {
+    if (!ORDER_OPS.has(op)) return l;
+    const lu = this.unitLiteralValue(left);
+    if (lu === undefined) return l;
+    if (this.unitLiteralValue(right) !== undefined || this.isBareLiteral(right)) return l;
+    // The unit 0 pairs with every order operator; the
+    // unit 1 only with the inclusive pair.
+    if (lu === 1 && op !== "<=" && op !== ">=") return l;
+    return r;
   }
 
   /**
@@ -1929,6 +1990,12 @@ class Evaluator {
         return this.equalByValue(l, r, line) ? VOID : l;
       }
       if (l.type === "void" || r.type === "void") return VOID;
+      // The witness an order comparison answers with when
+      // it holds: the left, or the subject under the unit
+      // form (see orderWitness). Branches whose kinds can
+      // never stand beside a number literal (places, chars,
+      // strings) keep the left, as the helper returns it.
+      const witness = this.orderWitness(op, left, right, l, r);
       if (op === "==" && isAddress(l) !== isAddress(r)) {
         // An address beside a number, or beside a value that
         // is neither address nor number, is the address-number
@@ -1979,7 +2046,7 @@ class Evaluator {
         if (op === "=") {
           return c === 0 ? l : VOID;
         }
-        return (op === "<" ? c < 0 : op === "<=" ? c <= 0 : op === ">" ? c > 0 : c >= 0) ? l : VOID;
+        return (op === "<" ? c < 0 : op === "<=" ? c <= 0 : op === ">" ? c > 0 : c >= 0) ? witness : VOID;
       }
       if (
         op === "=" &&
@@ -2007,11 +2074,12 @@ class Evaluator {
         // Int by its signed value, the UInt by its unsigned
         // word — so 0r10 = 16 holds, and a negative Int
         // stands below every UInt. The witness is the left,
-        // as it stands (a UInt witness stays a UInt).
+        // as it stands (a UInt witness stays a UInt) — or
+        // the subject under the unit form.
         if (op === "=") {
           return l.value === r.value ? l : VOID;
         }
-        return this.compare(op, l.value, r.value) ? l : VOID;
+        return this.compare(op, l.value, r.value) ? witness : VOID;
       }
       if (op === "=") {
         // The question `=` over everything else is

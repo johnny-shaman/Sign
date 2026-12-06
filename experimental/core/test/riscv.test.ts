@@ -1300,6 +1300,36 @@ test("riscv pins: != over composites and the char mix are outside the slice, by 
   assert.equal(chr.skipped[0]?.reason, "not an Int literal");
 });
 
+test("riscv: the unit form answers the subject, as the value stage does (2026-12-06)", { skip: qemuSkip }, () => {
+  // The six unit forms carry the subject on this
+  // stage too; `1 < x` is not one of them and keeps
+  // the left witness. A UInt subject answers its
+  // word; a word spelling is not the unit.
+  const src = [
+    "x : 5",
+    "a : 0 < x",
+    "b : 1 <= x",
+    "v : (0 < x) + 1",
+    "y : 0 - 3",
+    "c : 0 > y",
+    "z : 7",
+    "d : 5 < z", // a non-unit bound keeps the left witness
+    "e : 0 < 5", // a unit beside a bare literal keeps the left
+    "n : 1 < x", // not a unit form: the unit 1 pairs only with <= / >=
+    "u : 0r10",
+    "g : 0 < u",
+    "h : 0r0 < x", // a word spelling is not the unit: the left stands
+    "m : 2",
+    "k : 0 < m < 3", // a chain still answers the middle
+  ].join("\n");
+  assert.deepEqual(runQemu(src), ["5", "5", "5", "6", "-3", "-3", "7", "5", "0", "1", "16", "16", "0", "2", "2"]);
+  // The Float spelling of a unit is outside this
+  // slice, by name — the same skip any float literal
+  // gets.
+  const fl = compileProgramRiscv("x : 5\nw : 0.0 < x");
+  assert.deepEqual(fl.skipped.map((s) => [s.name, s.reason]), [["w", "not an Int literal"]]);
+});
+
 test("riscv layout: the GiB-scale map — code room, cells, heap base and input data stand far apart", () => {
   // The layout constants are not exported; their
   // relationships are read off what the compiler

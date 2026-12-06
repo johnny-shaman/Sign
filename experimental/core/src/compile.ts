@@ -23,8 +23,11 @@
  * 3. Branches. Every compiled function returns a pair
  *    (i64 value, i32 present): the present flag is how
  *    `!_` is placed. With it, the comparisons
- *    `< <= > >= = == != !==` (the witness is the left;
- *    a three-term chain gives the middle), and the
+ *    `< <= > >= = == != !==` (the witness is the left,
+ *    or the subject under the unit form — the literal
+ *    0 with any order operator, or the literal 1 with
+ *    `<=` / `>=`, beside a subject expression; a
+ *    three-term chain gives the middle), and the
  *    logic operators `&`, `|` and `;` compile with the
  *    value stage's own readings: `&` and `|` do not
  *    read the side that cannot matter (so recursion
@@ -3072,6 +3075,53 @@ function projectPattern(e: FnEmit, elems: readonly PatternElem[], ptr: number, l
   });
 }
 
+function unbracket(tree: Tree): Tree {
+  return tree.type === "bracket" ? unbracket(tree.inner) : tree;
+}
+
+/** The unit a literal tree carries, when it is the
+ *  number family's 0 or 1 written as a literal: Int or
+ *  Float spelling (the value decides, so -0 is the
+ *  unit 0 too). Word spellings (0r… / 0b…) are
+ *  bit-words, not units — the same reading as the
+ *  value stage's unit form. */
+function unitLiteralValue(tree: Tree): number | undefined {
+  const t = unbracket(tree);
+  if (t.type !== "literal") return undefined;
+  if (/^-?[0-9]+$/u.test(t.text)) {
+    const n = BigInt(t.text);
+    return n === 0n ? 0 : n === 1n ? 1 : undefined;
+  }
+  if (/^-?[0-9]+\.[0-9]+$/u.test(t.text)) {
+    const v = Number(t.text);
+    return v === 0 ? 0 : v === 1 ? 1 : undefined;
+  }
+  return undefined;
+}
+
+/** Whether a tree is a bare literal (any spelling). */
+function isBareLiteral(tree: Tree): boolean {
+  return unbracket(tree).type === "literal";
+}
+
+/** The unit form's witness choice, mirroring the value
+ *  stage (2026-12-06): in one of the six unit forms —
+ *  the unit on the left, a subject expression (not a
+ *  bare literal) on the right, the unit 0 with any
+ *  order operator or the unit 1 with only `<=` / `>=`
+ *  — the answer's value is the subject's, not the
+ *  left's. Every other shape keeps the left witness:
+ *  `1 < x` and `1 > x` are not unit forms, and a unit
+ *  on the right answers the left anyway, so only the
+ *  left-unit case can move. */
+function unitFormSubjectOnRight(op: string, left: Tree, right: Tree): boolean {
+  if (!ORDERING.has(op)) return false;
+  const lu = unitLiteralValue(left);
+  if (lu === undefined) return false;
+  if (unitLiteralValue(right) !== undefined || isBareLiteral(right)) return false;
+  return lu === 0 || op === "<=" || op === ">=";
+}
+
 function emitInfix(e: FnEmit, tree: Extract<Tree, { type: "infix" }>): void {
   const { op, left, right } = tree;
 
@@ -3189,7 +3239,11 @@ function emitInfix(e: FnEmit, tree: Extract<Tree, { type: "infix" }>): void {
       emitNeqPair(e, r, a, b, cmpMap.get(op) as number);
       return;
     }
-    e.out.push(0x20, ...uleb(a.v), 0x21, ...uleb(r.v)); // the witness is the left
+    // The witness is the left — or the subject, under
+    // the unit form (a literal 0 or 1 on the left beside
+    // a subject expression answers the subject).
+    const wv = unitFormSubjectOnRight(op, left, right) ? b.v : a.v;
+    e.out.push(0x20, ...uleb(wv), 0x21, ...uleb(r.v));
     e.out.push(0x20, ...uleb(a.f), 0x20, ...uleb(b.f), 0x71);
     e.out.push(0x20, ...uleb(a.v), 0x20, ...uleb(b.v), cmpMap.get(op) as number, 0x71);
     e.out.push(0x21, ...uleb(r.f));
