@@ -1,0 +1,1375 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { compileProgram } from "../src/compile.js";
+import { evaluateProgram, printValue } from "../src/evaluate.js";
+import { headerFromTypeFile } from "../src/types.js";
+
+/** The WebAssembly global, declared locally: the project's
+ *  lib set (ES2022 only) does not carry it, and the tests
+ *  run under Node, where it exists. */
+declare const WebAssembly: {
+  Module: new (bytes: Uint8Array) => object;
+  Instance: new (
+    module: object,
+    imports: Record<string, never>,
+  ) => { readonly exports: Record<string, unknown> };
+};
+
+type Exported = (...args: bigint[]) => [bigint, number];
+
+function runWasm(source: string): {
+  exports: Record<string, Exported | undefined>;
+  skipped: readonly { name: string }[];
+  result: ReturnType<typeof compileProgram>;
+} {
+  const result = compileProgram(source);
+  const instance = new WebAssembly.Instance(new WebAssembly.Module(result.wasm), {});
+  return { exports: instance.exports as Record<string, Exported | undefined>, skipped: result.skipped, result };
+}
+
+/** A compiled result read as the value stage reads it:
+ *  the number, or undefined for `!_`. */
+function val(r: [bigint, number]): bigint | undefined {
+  return r[1] === 1 ? r[0] : undefined;
+}
+
+test("compiler seed: Int definitions become WASM functions with the interpreter's values", () => {
+  const src = [
+    "a : 3",
+    "b : a + 4",
+    "c : b * 2 - 1",
+    "d : 7 / 2", // truncating division, as in the value stage
+    "e : -7 / 2",
+    "m : 7 % 3",
+    "big : 9223372036854775807",
+  ].join("\n");
+  const { exports } = runWasm(src);
+  const { values } = evaluateProgram(src);
+  const byName = new Map(values.map((v) => [v.text.split(" :")[0] as string, v]));
+  for (const name of ["a", "b", "c", "d", "e", "m", "big"]) {
+    const fn = exports[name];
+    assert.equal(typeof fn, "function");
+    const value = byName.get(name)?.value;
+    if (value === undefined) throw new Error(`no interpreter value for ${name}`);
+    assert.equal(val((fn as Exported)())?.toString(), printValue(value));
+  }
+  assert.equal(val((exports["d"] as Exported)()), 3n);
+  assert.equal(val((exports["e"] as Exported)()), -3n);
+});
+
+test("compiler seed: what is outside the slice is listed, never guessed", () => {
+  const src = ["inc : x ? x + 1", "s : 1.5", "g : inc 5", "pt :", "\tx : 3"].join("\n");
+  const { compiled, skipped } = compileProgram(src);
+  assert.deepEqual(compiled, ["inc", "g", "pt"]);
+  assert.deepEqual(
+    skipped.map((s) => s.name),
+    ["s"],
+  );
+});
+
+test("compiler seed: a definition using a skipped name is skipped with it", () => {
+  const { compiled, skipped } = compileProgram(["s : 1.5", "h : s + 1", "ok : 2"].join("\n"));
+  assert.deepEqual(compiled, ["ok"]);
+  assert.deepEqual(
+    skipped.map((s) => s.name),
+    ["s", "h"],
+  );
+});
+
+test("compiler functions: plain lambdas become WASM functions, and values may use them", () => {
+  const src = [
+    "inc : x ? x + 1",
+    "add : m n ? m + n",
+    "go : x ? add (inc x) 10",
+    "g5 : go 5",
+  ].join("\n");
+  const { exports } = runWasm(src);
+  assert.equal(val((exports["inc"] as Exported)(5n)), 6n);
+  assert.equal(val((exports["add"] as Exported)(3n, 4n)), 7n);
+  assert.equal(val((exports["go"] as Exported)(5n)), 16n);
+  assert.equal(val((exports["g5"] as Exported)()), 16n);
+  const { arities } = compileProgram(src);
+  assert.deepEqual(arities, { inc: 1, add: 2, go: 1, g5: 0 });
+});
+
+test("compiler functions: parameters shadow definitions", () => {
+  const src = ["a : 100", "f : a ? a + 1", "r : f 1"].join("\n");
+  const { exports } = runWasm(src);
+  assert.equal(val((exports["f"] as Exported)(1n)), 2n);
+  assert.equal(val((exports["r"] as Exported)()), 2n);
+});
+
+test("compiler closures: a partial application is a delay with its arguments captured", () => {
+  const src = [
+    "add : m n ? m + n",
+    "plus1 : add 1",
+    "u : plus1 5",
+    "h : add", // an alias is the same delay, uncaptured
+    "hu : h 3 4",
+    "add3 : a b c ? a + b + c",
+    "p1 : add3 1", // delays of delays: the captured
+    "p2 : p1 2", // arguments accumulate in order
+    "v : p2 3",
+    "sp : add [3 4]", // a bracketed row spreads over the mouths
+  ].join("\n");
+  const { exports } = runWasm(src);
+  assert.equal(val((exports["u"] as Exported)()), 6n);
+  assert.equal(val((exports["hu"] as Exported)()), 7n);
+  assert.equal(val((exports["v"] as Exported)()), 6n);
+  assert.equal(val((exports["sp"] as Exported)()), 7n);
+  const { closures, arities } = compileProgram(src);
+  assert.deepEqual(closures, ["plus1", "h", "p1", "p2"]);
+  assert.equal(arities["plus1"], 1);
+  assert.equal(arities["p2"], 1);
+  // Each delay lives at its own record address.
+  const at = (exports["plus1"] as Exported)()[0];
+  const at2 = (exports["p1"] as Exported)()[0];
+  assert.notEqual(at, at2);
+});
+
+test("compiler closures: $ lifts with the arguments, @ forces with the coproduct behind", () => {
+  const src = [
+    "add : m n ? m + n",
+    "p : $add", // lifted with no arguments yet
+    "q : $[add 10]", // lifted with 10 already captured
+    "r : @q 5", // forced: 10 first, then the added 5
+    "r2 : @p [3 4]", // a multi-mouth force feeds a row
+    "w : @$add [20 22]", // out of the lift, forced at once
+    "mk : x ? $[add x]", // a delay built inside a body
+    "m : mk 10",
+  ].join("\n");
+  const { exports } = runWasm(src);
+  assert.equal(val((exports["r"] as Exported)()), 15n);
+  assert.equal(val((exports["r2"] as Exported)()), 7n);
+  assert.equal(val((exports["w"] as Exported)()), 42n);
+  // m holds a delay (its record address); forcing a
+  // delay whose target is not static is the next piece.
+  assert.equal((exports["m"] as Exported)()[1], 1);
+  // m 5 reads as a construct in the interpreter too —
+  // a sequence of the delay and 5 — and constructs
+  // compile since the sequences piece.
+  const more = compileProgram([...src.split("\n"), "mv : m 5", "mv1 : mv ' 1"].join("\n"));
+  assert.ok(more.compiled.includes("mv"));
+  const inst = new WebAssembly.Instance(new WebAssembly.Module(more.wasm), {});
+  const mvExports = inst.exports as Record<string, Exported>;
+  assert.equal((mvExports["mv"] as Exported)()[1], 1);
+  assert.equal(val((mvExports["mv1"] as Exported)()), 5n);
+});
+
+test("compiler branches: > and >= compare as written", () => {
+  const { exports } = runWasm(
+    ["gt : 5 > 3", "ge : 5 >= 6", "ge2 : 6 >= 6", "lt : 3 < 5"].join("\n"),
+  );
+  assert.equal(val((exports["gt"] as Exported)()), 5n);
+  assert.equal(val((exports["ge"] as Exported)()), undefined);
+  assert.equal(val((exports["ge2"] as Exported)()), 6n);
+  assert.equal(val((exports["lt"] as Exported)()), 3n);
+});
+
+test("compiler closures: a function input is forced by reading its record back", () => {
+  const src = [
+    "inc : x ? x + 1",
+    "add : m n ? m + n",
+    "use : f x ? @f x", // f is an input: an address
+    "a : use $inc 41", // the address of inc, forced
+    "b : use $[add 10] 5", // captured 10 first, then 5
+    "e : use $[x ? x * 3] 7", // an anonymous function, lifted
+    "w : use $[add 1] 100",
+  ].join("\n");
+  const { exports } = runWasm(src);
+  assert.equal(val((exports["a"] as Exported)()), 42n);
+  assert.equal(val((exports["b"] as Exported)()), 15n);
+  assert.equal(val((exports["e"] as Exported)()), 21n);
+  assert.equal(val((exports["w"] as Exported)()), 101n);
+});
+
+test("compiler closures: only an addressed delay can be @-forced", () => {
+  // tw hands back the function itself (@f as a value);
+  // forcing THAT with @ is not-yet in the value stage
+  // (@ of a value that is not an address) and answers
+  // !_ here.
+  const src = [
+    "inc : x ? x + 1",
+    "tw : f ? @f",
+    "g : tw $inc", // a delay, as before
+    "use2 : h ? @h 100",
+    "d : use2 (tw $inc)",
+  ].join("\n");
+  const { exports } = runWasm(src);
+  assert.equal((exports["g"] as Exported)()[1], 1);
+  assert.equal(val((exports["d"] as Exported)()), undefined);
+});
+
+test("compiler closures: a dynamic force that undershoots builds the bigger delay", () => {
+  const src = [
+    "add3 : a b c ? a + b + c",
+    "part : f ? @f 1", // one argument added behind the captured ones
+    "s : part $[add3 10 20]", // saturates: 10 + 20 + 1
+    "r : part $[add3 10]", // undershoots: a delay of two captures plus the added 1
+  ].join("\n");
+  const { exports } = runWasm(src);
+  assert.equal(val((exports["s"] as Exported)()), 31n);
+  const [at, present] = (exports["r"] as Exported)();
+  assert.equal(present, 1);
+  assert.equal(at % 8n, 0n); // a record address, as the result-as-Int reading gives
+});
+
+test("compiler closures: a capture that may be !_ is skipped by name", () => {
+  // A !_ at a mouth vanishes and shifts the rest, which
+  // would change the captured count — the delay cannot
+  // be built honestly yet.
+  const src = ["add : m n ? m + n", "bad : add (2 < 1)", "use : bad 5"].join("\n");
+  const { compiled, skipped } = compileProgram(src);
+  assert.deepEqual(compiled, ["add"]);
+  assert.deepEqual(
+    skipped.map((s) => s.name),
+    ["bad", "use"],
+  );
+  assert.match(skipped[0]?.reason ?? "", /may be !_/);
+});
+
+test("compiler branches: comparisons, &, | and ; carry !_ as a present flag", () => {
+  const src = [
+    "pick : (3 < 5 & 42) | 7", // the branch idiom: 42
+    "pick2 : (5 < 3 & 42) | 7", // the other side: 7
+    "z : 2 < 1", // a failed comparison is !_
+    "w : z + 10", // !_ is the unit of arithmetic: 10
+    "xo : 5 ; 6", // xor with two values: !_
+    "xo2 : (2 < 1) ; 6", // xor with one: 6
+    "ch : 1 < 2 < 3", // a three-term chain gives the middle: 2
+    "ch2 : 1 < 2 < 2", // a failing chain: !_
+    "dv : 10 / 0", // division by zero: !_ (WASM would trap)
+    "dv2 : dv + 1", // and the unit law again: 1
+    "eq : 4 = 4", // the witness is the left: 4
+    "ne : 4 != 4", // !_
+  ].join("\n");
+  const { exports } = runWasm(src);
+  const { values } = evaluateProgram(src);
+  const byName = new Map(values.map((v) => [v.text.split(" :")[0] as string, v]));
+  for (const name of ["pick", "pick2", "z", "w", "xo", "xo2", "ch", "ch2", "dv", "dv2", "eq", "ne"]) {
+    const got = val((exports[name] as Exported)());
+    const row = byName.get(name);
+    // The interpreter's row carries the void value
+    // itself; it prints as !_ .
+    const expected =
+      row?.value !== undefined && printValue(row.value) !== "!_" ? printValue(row.value) : undefined;
+    assert.equal(got?.toString(), expected, name);
+  }
+});
+
+test("compiler branches: recursion written with & and | really terminates", () => {
+  const src = [
+    "sum : n ? (n < 1 & 0) | n + sum (n - 1)",
+    "fib : n ? (n < 2 & n) | fib (n - 1) + fib (n - 2)",
+    "s5 : sum 5",
+    "f10 : fib 10",
+  ].join("\n");
+  const { exports } = runWasm(src);
+  assert.equal(val((exports["sum"] as Exported)(5n)), 15n);
+  assert.equal(val((exports["fib"] as Exported)(10n)), 55n);
+  assert.equal(val((exports["s5"] as Exported)()), 15n);
+  assert.equal(val((exports["f10"] as Exported)()), 55n);
+});
+
+test("compiler branches: a !_ argument stops the application", () => {
+  const src = ["inc : x ? x + 1", "q : inc (2 < 1)", "r : q + 1"].join("\n");
+  const { exports } = runWasm(src);
+  // The compiled rule: a !_ at a mouth stops the
+  // application and the answer is !_ (the value stage
+  // keeps a partial application there instead — the
+  // closure piece's; at an Int site it drops to !_).
+  assert.equal(val((exports["q"] as Exported)()), undefined);
+  assert.equal(val((exports["r"] as Exported)()), 1n);
+});
+
+test("compiler composition: stages run in written order, the value flowing on", () => {
+  const src = [
+    "inc : x ? x + 1",
+    "dbl : x ? x * 2",
+    "tri : x ? x + 3",
+    "c : inc dbl",
+    "c5 : c 5", // (5 + 1) * 2
+    "c3 : inc dbl tri",
+    "c3v : c3 5", // ((5 + 1) * 2) + 3
+    "add : m n ? m + n",
+    "comp : [add 10] dbl", // a partial application is a stage
+    "cp : comp 5", // (10 + 5) * 2
+    "d : [inc dbl] tri", // a composition is a stage
+    "dv : d 5",
+  ].join("\n");
+  const { exports, result } = runWasm(src);
+  assert.ok(result.closures.includes("c"));
+  assert.equal(val((exports["c5"] as Exported)()), 12n);
+  assert.equal(val((exports["c3v"] as Exported)()), 15n);
+  assert.equal(val((exports["cp"] as Exported)()), 30n);
+  assert.equal(val((exports["dv"] as Exported)()), 15n);
+});
+
+test("compiler composition: a lifted composition is forced like any delay", () => {
+  const src = [
+    "inc : x ? x + 1",
+    "dbl : x ? x * 2",
+    "via : @$[inc dbl]",
+    "v5 : via 5",
+    "use : f x ? @f x",
+    "u5 : use $[inc dbl] 5",
+    "w : inc dbl 5", // applied where it stands
+  ].join("\n");
+  const { exports } = runWasm(src);
+  assert.equal(val((exports["v5"] as Exported)()), 12n);
+  assert.equal(val((exports["u5"] as Exported)()), 12n);
+  assert.equal(val((exports["w"] as Exported)()), 12n);
+});
+
+test("compiler composition: a !_ in the flow stops it; a stage that takes two waits", () => {
+  const src = [
+    "inc : x ? x + 1",
+    "dbl : x ? x * 2",
+    "add : m n ? m + n",
+    "voidc : (x ? x < 1 & 7) dbl",
+    "vc : voidc 5", // the first stage answers !_ at 5
+    "vc0 : voidc 0", // 7 flows into dbl
+    "bad : inc add", // add takes two; the flow holds one
+  ].join("\n");
+  const { exports, result } = runWasm(src);
+  assert.equal(val((exports["vc"] as Exported)()), undefined);
+  assert.equal(val((exports["vc0"] as Exported)()), 14n);
+  assert.ok(result.skipped.some((s) => s.name === "bad"));
+});
+
+test("compiler blocks: branches try in order, a !_ value falls through, the bare row is the default", () => {
+  const src = [
+    "abs : x ?",
+    "  x < 0 : -x",
+    "  x",
+    "sgn : x ?",
+    "  x < 0 : -1",
+    "  x = 0 : 0",
+    "  1",
+    "fall : x ?",
+    "  x < 0 : 2 < 1", // the condition holds, the value is !_
+    "  x * 3",
+    "nest : x ?",
+    "  x < 0 :",
+    "    0 - 1", // a branch value that is itself a block
+    "  x = 0 : 0",
+    "  1",
+    "a5 : abs -5",
+    "s2 : sgn 0",
+    "f1 : fall -2",
+    "n1 : nest -3",
+  ].join("\n");
+  const { exports } = runWasm(src);
+  assert.equal(val((exports["a5"] as Exported)()), 5n);
+  assert.equal(val((exports["abs"] as Exported)(-7n)), 7n);
+  assert.equal(val((exports["s2"] as Exported)()), 0n);
+  assert.equal(val((exports["sgn"] as Exported)(4n)), 1n);
+  assert.equal(val((exports["f1"] as Exported)()), -6n);
+  assert.equal(val((exports["n1"] as Exported)()), -1n);
+});
+
+test("compiler blocks: a procedure runs its rows in order and a !_ row stops it", () => {
+  const src = [
+    "proc : x ?",
+    "  x + 1",
+    "  x * 10", // the last row answers
+    "stop : x ?",
+    "  x < 1", // !_ at 5: the block stops there
+    "  x + 100",
+    "add : m n ? m + n",
+    "use2 : f ?",
+    "  @f 1",
+    "  @f 2", // a function input forced inside a block
+    "p : proc 3",
+    "st : stop 0",
+    "st2 : stop 5",
+    "u2 : use2 $[add 10]",
+  ].join("\n");
+  const { exports } = runWasm(src);
+  assert.equal(val((exports["p"] as Exported)()), 30n);
+  assert.equal(val((exports["st"] as Exported)()), 100n);
+  assert.equal(val((exports["st2"] as Exported)()), undefined);
+  assert.equal(val((exports["u2"] as Exported)()), 12n);
+});
+
+test("compiler blocks: recursion and closure answers through a block body", () => {
+  const src = [
+    "add : m n ? m + n",
+    "sum : n ?",
+    "  n < 1 : 0",
+    "  n + sum (n - 1)",
+    "pick : x ?",
+    "  x < 0 : add 1",
+    "  add 2", // branches answering different delays
+    "abs : x ?",
+    "  x < 0 : -x",
+    "  x",
+    "use : f x ? @f x",
+    "s5 : sum 5",
+    "ua : use $abs -7", // a block-bodied function, lifted and forced
+  ].join("\n");
+  const { exports, result } = runWasm(src);
+  assert.equal(val((exports["s5"] as Exported)()), 15n);
+  assert.equal(val((exports["ua"] as Exported)()), 7n);
+  const neg = (exports["pick"] as Exported)(-3n);
+  const pos = (exports["pick"] as Exported)(3n);
+  assert.equal(neg[1], 1);
+  assert.equal(pos[1], 1);
+  assert.notEqual(neg[0], pos[0]); // two different delay records
+  assert.ok(result.compiled.includes("pick"));
+});
+
+test("compiler sequences: vessels are records — elements drop, gets pick, scalars read as one", () => {
+  const src = [
+    "v : [10 20 30]",
+    "a : v ' 0",
+    "b : v ' -1",
+    "c : v ' 5", // outside: !_
+    "d1 : v ' [0] ' 0", // the one-position key (R79), read on
+    "e : [1 (2 < 1) 3]", // a !_ element drops (V3)
+    "e1 : e ' 1",
+    "s1 : [1 2 3 4] ' [0~1] ' 1", // a slice, read on
+    "s2 : [1 2 3 4] ' 2~ ' 0", // from a position to the end
+    "s3 : [1 2 3 4] ' [3~1] ' 2", // a descending slice
+    "s4 : [1 2 3 4] ' [9~0]", // a slice starting outside: !_
+    "ng : [[1 2] [3 4]] ' 0 ' 1", // gets chain through vessels
+    "sc : 5 ' 0", // a scalar reads as a sequence of length 1
+    "sc2 : 5 ' 1",
+    "w : 1 2 3", // a written row is a sequence too
+    "w2 : w ' 2",
+  ].join("\n");
+  const { exports, result } = runWasm(src);
+  assert.equal(val((exports["a"] as Exported)()), 10n);
+  assert.equal(val((exports["b"] as Exported)()), 30n);
+  assert.equal(val((exports["c"] as Exported)()), undefined);
+  assert.equal(val((exports["d1"] as Exported)()), 10n);
+  assert.equal(val((exports["e1"] as Exported)()), 3n);
+  assert.equal(val((exports["s1"] as Exported)()), 2n);
+  assert.equal(val((exports["s2"] as Exported)()), 3n);
+  assert.equal(val((exports["s3"] as Exported)()), 2n);
+  assert.equal(val((exports["s4"] as Exported)()), undefined);
+  assert.equal(val((exports["ng"] as Exported)()), 2n);
+  assert.equal(val((exports["sc"] as Exported)()), 5n);
+  assert.equal(val((exports["sc2"] as Exported)()), undefined);
+  assert.equal(val((exports["w2"] as Exported)()), 3n);
+  assert.ok(result.sequences.includes("v"));
+  assert.ok(result.sequences.includes("w"));
+});
+
+test("compiler sequences: folds combine in order, and a vessel spreads only into a plain multi-mouth function", () => {
+  const src = [
+    "v : [10 20 30]",
+    "sum : xs ? [+] xs",
+    "s1 : sum v",
+    "s2 : sum 5", // over a scalar, the scalar itself
+    "mn : [<] v",
+    "mx : [>] v",
+    "eq : [==] [2 2 2]",
+    "eq2 : [==] [2 2 3]",
+    "add : m n ? m + n",
+    "sp : add [10 3]", // a written vessel spreads over the mouths (R35)
+    "pt : add [10]", // fewer elements: a partial application
+    "pt5 : pt 5",
+    "one : a ? a + 1",
+    "ow : one [5 6]", // a one-mouth function takes the vessel whole: outside
+  ].join("\n");
+  const { exports, result } = runWasm(src);
+  assert.equal(val((exports["s1"] as Exported)()), 60n);
+  assert.equal(val((exports["s2"] as Exported)()), 5n);
+  assert.equal(val((exports["mn"] as Exported)()), 10n);
+  assert.equal(val((exports["mx"] as Exported)()), 30n);
+  assert.equal(val((exports["eq"] as Exported)()), 2n);
+  assert.equal(val((exports["eq2"] as Exported)()), undefined);
+  assert.equal(val((exports["sp"] as Exported)()), 13n);
+  assert.equal(val((exports["pt5"] as Exported)()), 15n);
+  assert.ok(result.skipped.some((s) => s.name === "ow"));
+});
+
+test("compiler sequences: a pattern seat projects the vessel — a missing element binds !_", () => {
+  const src = [
+    "f : [a b] ? a + b",
+    "f1 : f [1 2]",
+    "f2 : f [1]", // b is !_ — the unit in arithmetic
+    "f3 : f [1 2 3]", // extra elements are not read
+    "f4 : f 5", // a scalar reads as a sequence of one
+    "g : [a ~r] ? [+] r",
+    "g1 : g [1 2 3]", // the rest, folded
+    "h : [[a b] c] ? a + b + c",
+    "h1 : h [[1 2] 3]", // a nested pattern
+    "fst : [a b] ? a",
+    "fv : fst [7 8]",
+  ].join("\n");
+  const { exports } = runWasm(src);
+  assert.equal(val((exports["f1"] as Exported)()), 3n);
+  assert.equal(val((exports["f2"] as Exported)()), 1n);
+  assert.equal(val((exports["f3"] as Exported)()), 3n);
+  assert.equal(val((exports["f4"] as Exported)()), 5n);
+  assert.equal(val((exports["g1"] as Exported)()), 5n);
+  assert.equal(val((exports["h1"] as Exported)()), 6n);
+  assert.equal(val((exports["fv"] as Exported)()), 7n);
+});
+
+test("compiler structures: fields are (value, flag) pairs — a !_ field is kept, gets read by name and position", () => {
+  const src = [
+    "pt :",
+    "  x : 3",
+    "  y : 4",
+    "gx : pt ' x",
+    "gy : pt ' y",
+    "gz : pt ' z", // no such field: !_
+    "gp : pt ' 1", // positions are the fields in written order
+    "gm : pt ' -1",
+    "one : pt ' [0] ' x", // a one-position slice keeps its field
+    "sl : pt ' [1~0] ' x", // a descending slice reverses the fields
+    "vf :",
+    "  a : 2 < 1", // a field whose value is !_ is kept as a field
+    "  b : 9",
+    "va : vf ' a",
+    "vb : vf ' b",
+    "inner :",
+    "  v : 7",
+    "outer :",
+    "  p : inner",
+    "  k : 1",
+    "ov : outer ' p ' v", // gets chain through structures
+    "mk : n ? [",
+    "  x : n",
+    "  y : n * 10",
+    "]",
+    "mkv : mk 5 ' y", // a function answering a structure
+    "inc : x ? x + 1",
+    "hold :",
+    "  f : $inc",
+    "  n : 3",
+    "hf : @(hold ' f) 41", // a field holding a delay, forced
+    "vv : [pt pt] ' 1 ' y", // structures inside a vessel
+  ].join("\n");
+  const { exports, result } = runWasm(src);
+  assert.equal(val((exports["gx"] as Exported)()), 3n);
+  assert.equal(val((exports["gy"] as Exported)()), 4n);
+  assert.equal(val((exports["gz"] as Exported)()), undefined);
+  assert.equal(val((exports["gp"] as Exported)()), 4n);
+  assert.equal(val((exports["gm"] as Exported)()), 4n);
+  assert.equal(val((exports["one"] as Exported)()), 3n);
+  assert.equal(val((exports["sl"] as Exported)()), 3n);
+  assert.equal(val((exports["va"] as Exported)()), undefined);
+  assert.equal(val((exports["vb"] as Exported)()), 9n);
+  assert.equal(val((exports["ov"] as Exported)()), 7n);
+  assert.equal(val((exports["mkv"] as Exported)()), 50n);
+  assert.equal(val((exports["hf"] as Exported)()), 42n);
+  assert.equal(val((exports["vv"] as Exported)()), 4n);
+  assert.ok(result.structures.includes("pt"));
+});
+
+test("compiler defaults: a parameter block's defaults fill the open mouths (R107)", () => {
+  const gq = "gq :\n\t\tx\n\t\ty : x + 1\n\t? x + y\n";
+  const src =
+    gq +
+    [
+      "a : gq 5", // y fills with x + 1, read with x bound
+      "b : gq 5 10", // both given
+      "c : gq 5 (2 < 1)", // a vanished argument leaves its seat to the default
+      "d : gq (2 < 1) 7", // a vanished argument at a plain mouth: !_
+      "e : @$gq 5", // a lifted defaulted function, forced with one argument
+      "use2 : f ? @f [5 10]",
+      "u : use2 $gq", // forced back through a function input (the pair dispatch)
+    ].join("\n");
+  const { exports } = runWasm(src);
+  assert.equal(val((exports["a"] as Exported)()), 11n);
+  assert.equal(val((exports["b"] as Exported)()), 15n);
+  assert.equal(val((exports["c"] as Exported)()), 11n);
+  assert.equal(val((exports["d"] as Exported)()), undefined);
+  assert.equal(val((exports["e"] as Exported)()), 11n);
+  assert.equal(val((exports["u"] as Exported)()), 15n);
+});
+
+test("compiler defaults: a plain parameter block spreads like any mouths; a structure waits at a pattern seat", () => {
+  const src = [
+    "add2 :",
+    "\t\tx",
+    "\t\ty",
+    "\t? x + y",
+    "sp : add2 [10 3]", // a written vessel spreads over the rows (R35)
+    "pt :",
+    "  x : 3",
+    "take : [x y] ? x + y",
+    "bad : take pt", // a pattern seat projects a sequence, not a structure
+    "mix :",
+    "\t\t[a b]",
+    "\t\ty : 1",
+    "\t? a + b + y", // a bracket row is a reference seat among the rows
+    "mx : mix [1 2]", // the seat takes the vessel; y defaults
+    "mx2 : mix [1 2] 10",
+  ].join("\n");
+  const { exports, result } = runWasm(src);
+  assert.equal(val((exports["sp"] as Exported)()), 13n);
+  assert.equal(val((exports["mx"] as Exported)()), 4n);
+  assert.equal(val((exports["mx2"] as Exported)()), 13n);
+  assert.ok(result.skipped.some((s) => s.name === "bad"));
+  assert.ok(!result.skipped.some((s) => s.name === "mix"));
+});
+
+test("compiler addresses: address arithmetic stays in the unsigned word, as the value stage reads it", () => {
+  const src = [
+    "s1 : 0x10 + 0x8", // 0x18
+    "s2 : 0x10 - 0x20", // below zero: !_
+    "s3 : 0x10 * 0x2", // two addresses multiplied: no arrow, !_
+    "s4 : 0x10 * 3", // an address times a count stays an address
+    "s5 : 3 * 0x10", // a number first is the mix: !_
+    "s6 : 0x30 / 0x10", // an exact division is a number
+    "s7 : 0x31 / 0x10", // an inexact one is !_
+    "s8 : 0x10 && 0x1F", // bit-combination stays an address
+    "s9 : 0x10 << 2", // shifted by a count
+    "s10 : 0x10 << 64", // a count outside the word: !_
+    "s11 : -0x10", // a negated address: !_
+    "hi : 0x8000000000000000 > 0x1", // comparisons are unsigned: the witness is the left
+  ].join("\n");
+  const { exports } = runWasm(src);
+  const at = (n: string) => (exports[n] as Exported)();
+  assert.equal(val(at("s1")), 24n);
+  assert.equal(val(at("s2")), undefined);
+  assert.equal(val(at("s3")), undefined);
+  assert.equal(val(at("s4")), 48n);
+  assert.equal(val(at("s5")), undefined);
+  assert.equal(val(at("s6")), 3n);
+  assert.equal(val(at("s7")), undefined);
+  assert.equal(val(at("s8")), 16n);
+  assert.equal(val(at("s9")), 64n);
+  assert.equal(val(at("s10")), undefined);
+  assert.equal(val(at("s11")), undefined);
+  assert.equal(val(at("hi")), -(2n ** 63n)); // the bits of 0x8000000000000000
+});
+
+test("compiler addresses: views walk the places, and # writes into the module's memory", () => {
+  const src = [
+    "vv : 0x10 ' [0~2]", // the row of the places there
+    "v1 : vv ' 1",
+    "shf : 0x10 ' 2~", // the address itself, shifted by two words
+    "w : 08x8000 # 4660", // a write answers its destination (案1)
+    "rd : 08x8000 ' 0", // and the word reads back
+    "wl : 08x8100 # [11 22 33]", // a row is written in order, once per element
+    "r0 : 08x8100 ' 0",
+    "r1 : 08x8100 ' 1",
+    "r2 : 08x8100 ' 2",
+    "wf : 08x8200 # (2 < 1)", // a vanished value writes nothing and answers !_
+    "rf : 08x8200 ' 0",
+    "base : 08x8300",
+    "cw : base ' 2~ # 77", // a shifted place is a write target
+    "cr : 08x8310 ' 0",
+    "chain : 08x8400 # 08x8500 # 9", // writes chain: the inner answer is an address to write
+    "ca : 08x8500 ' 0",
+    "cb : 08x8400 ' 0",
+  ].join("\n");
+  const { exports } = runWasm(src);
+  const at = (n: string) => (exports[n] as Exported)();
+  assert.equal(val(at("v1")), 17n);
+  assert.equal(val(at("shf")), 18n);
+  assert.equal(val(at("w")), 32768n);
+  assert.equal(val(at("rd")), 4660n);
+  assert.equal(val(at("wl")), 33024n);
+  assert.equal(val(at("r0")), 11n);
+  assert.equal(val(at("r1")), 22n);
+  assert.equal(val(at("r2")), 33n);
+  assert.equal(val(at("wf")), undefined);
+  assert.equal(val(at("rf")), 0n);
+  assert.equal(val(at("cw")), 33552n);
+  assert.equal(val(at("cr")), 77n);
+  assert.equal(val(at("chain")), 33792n);
+  assert.equal(val(at("ca")), 9n);
+  assert.equal(val(at("cb")), 34048n);
+});
+
+test("compiler addresses: a function address is not a write target, and a difference is refused by the reader (G21)", () => {
+  const src = ["inc : x ? x + 1", "bad : $inc # 5"].join("\n");
+  const { result } = runWasm(src);
+  assert.ok(result.skipped.some((s) => s.name === "bad"));
+  assert.throws(() => compileProgram("q : (0x10 + 0x8) # 5"), /not a place \(G21\)/);
+});
+
+test("compiler: Int arithmetic wraps on overflow (the user's ruling, C's way)", () => {
+  const src = [
+    "mx : 9223372036854775807",
+    "over : mx + 1", // wraps to the i64 minimum, where the value stage answers !_ + int-overflow
+    "under : (0 - 9223372036854775807 - 1) - 1", // and back again
+  ].join("\n");
+  const { exports } = runWasm(src);
+  assert.equal(val((exports["over"] as Exported)()), -(2n ** 63n));
+  assert.equal(val((exports["under"] as Exported)()), 9223372036854775807n);
+});
+
+test("compiler closures: a bare function value is one static object, shared by every lift", () => {
+  const src = [
+    "inc : x ? x + 1",
+    "dbl : x ? x * 2",
+    "a : $inc",
+    "b : $inc",
+    "c : $[inc dbl]",
+    "d : $[inc dbl]", // the same point-free chain, written twice: interned to one function, one object
+    "plain : inc", // a bare function as a value is the unaddressed object
+  ].join("\n");
+  const { exports } = runWasm(src);
+  const at = (n: string) => (exports[n] as Exported)();
+  // The same object at the same address, every time.
+  assert.equal(val(at("a")), val(at("b")));
+  assert.equal(val(at("a")), val(at("a")));
+  assert.equal(val(at("c")), val(at("d")));
+  // $ and the bare value are the two static variants of one function.
+  assert.notEqual(val(at("a")), val(at("plain")));
+});
+
+test("compiler closures: delay records live on a stack segment, reclaimed at the definition boundary", () => {
+  const src = [
+    "add : x y ? x + y",
+    "use : h ? @h 1",
+    "f : x ? use $[add x]", // a delay built and forced inside one evaluation
+  ].join("\n");
+  const { exports } = runWasm(src);
+  const f = exports["f"] as Exported;
+  // Twenty thousand evaluations: records that piled
+  // up on a heap would exhaust the module's one page
+  // long before this finishes.
+  for (let i = 0; i < 20000; i++) {
+    assert.equal(val(f(5n)), 6n);
+  }
+});
+
+test("compiler closures: the boundary snapshot is a deep copy — a returned delay survives later records", () => {
+  const src = [
+    "add : x y ? x + y",
+    "use : h ? @h 1",
+    "churn : x ? use $[add x]",
+    "mk : x ? $[add x]",
+    "d : mk 5",
+    "e : $[add 100]", // built after d's delay; must not disturb the snapshot
+    "r : @d 37",
+    "s : @e 1",
+    "force : h ? @h 37",
+  ].join("\n");
+  const { exports } = runWasm(src);
+  const at = (n: string) => (exports[n] as Exported)();
+  assert.equal(val(at("r")), 42n);
+  assert.equal(val(at("s")), 101n);
+  // The same, held outside any evaluation while the
+  // delay stack churns underneath it.
+  const [dAddr] = at("d");
+  const churn = exports["churn"] as Exported;
+  for (let i = 0; i < 50; i++) assert.equal(val(churn(100n)), 101n);
+  assert.equal(val((exports["force"] as Exported)(dAddr as bigint)), 42n);
+});
+
+test("compiler closures: snapshots traverse sequences — a held row survives later evaluations", () => {
+  const src = [
+    "add : x y ? x + y",
+    "use : h ? @h 1",
+    "churn : x ? use $[add x]", // builds a delay of its own in every evaluation
+    "row : [$[add 5] $[add 5]]", // one element shape throughout: the snapshot walks it
+    "elem : s ? s ' 0",
+    "force : h ? @h 37",
+    "go : h ? @h 37",
+    "r : go (row ' 1)", // in one evaluation, extraction and force need no snapshot
+  ].join("\n");
+  const { exports } = runWasm(src);
+  const at = (n: string) => (exports[n] as Exported)();
+  assert.equal(val(at("r")), 42n);
+  // Hold the row's snapshot outside any evaluation,
+  // churn the delay stack with other evaluations
+  // (their records land where the row's were built),
+  // and the snapshot's element still forces to 42.
+  const [rowAddr] = at("row");
+  const churn = exports["churn"] as Exported;
+  for (let i = 0; i < 50; i++) assert.equal(val(churn(100n)), 101n);
+  const [elemAddr] = (exports["elem"] as Exported)(rowAddr as bigint);
+  assert.equal(val((exports["force"] as Exported)(elemAddr as bigint)), 42n);
+});
+
+test("compiler strings: char literals are code points, and a char shifted by a number stays a char", () => {
+  const src = [
+    "c0 : \\a", // a char's value is its code point
+    "up : \\a + 1", // one char shifted by a number: a char
+    "down : \\z - 25", // ... back to \a
+    "both : \\a + \\b", // two chars: a number
+    "neg : -\\a", // a negated char is a number
+    "sh : \\a && 96", // a char's bits, as a number
+    "far : \\a + 1114015", // a shift out of the code points: !_
+    "gap : \\a + 55295", // a shift into the surrogate gap: !_
+  ].join("\n");
+  const { exports, skipped } = runWasm(src);
+  assert.deepEqual(skipped, []);
+  const at = (n: string) => (exports[n] as Exported)();
+  assert.equal(val(at("c0")), 97n);
+  assert.equal(val(at("up")), 98n);
+  assert.equal(val(at("down")), 97n);
+  assert.equal(val(at("both")), 195n);
+  assert.equal(val(at("neg")), -97n);
+  assert.equal(val(at("sh")), 96n);
+  assert.equal(val(at("far")), undefined);
+  assert.equal(val(at("gap")), undefined);
+  // The value stage reads the same forms the same way.
+  const { values } = evaluateProgram(src);
+  const byName = new Map(values.map((v) => [v.text.split(" :")[0] as string, v.value]));
+  assert.equal(byName.get("up")?.type, "char");
+  assert.equal(byName.get("both")?.type, "int");
+  assert.equal(byName.get("far")?.type, "void");
+});
+
+test("compiler strings: a string is a List of chars — gets, slices and folds walk it", () => {
+  const src = [
+    "s : `Hi`",
+    "s0 : s ' 0",
+    "s1 : s ' 1",
+    "s2 : s ' 2", // outside: !_
+    "sl : s ' [0~1] ' 1", // a slice of a string, read on
+    "one : s ' [0] ' 0", // the one-position key (R79)
+    "last : s ' -1",
+    "mix : [\\a \\b] ' 1", // a written row of chars
+    "word : `abc` ' 2",
+    "cs : [+] `ab`", // a fold over the codes
+    "eq1 : [=] `aaa`", // all equal: the first char
+    "eq2 : [=] `aba`", // not all equal: !_
+    "own : \\a ' 0", // a char reads as a List of length 1
+    "own2 : \\a ' 1",
+  ].join("\n");
+  const { exports, skipped } = runWasm(src);
+  assert.deepEqual(skipped, []);
+  const at = (n: string) => (exports[n] as Exported)();
+  assert.equal(val(at("s0")), 72n);
+  assert.equal(val(at("s1")), 105n);
+  assert.equal(val(at("s2")), undefined);
+  assert.equal(val(at("sl")), 105n);
+  assert.equal(val(at("one")), 72n);
+  assert.equal(val(at("last")), 105n);
+  assert.equal(val(at("mix")), 98n);
+  assert.equal(val(at("word")), 99n);
+  assert.equal(val(at("cs")), 195n);
+  assert.equal(val(at("eq1")), 97n);
+  assert.equal(val(at("eq2")), undefined);
+  assert.equal(val(at("own")), 97n);
+  assert.equal(val(at("own2")), undefined);
+});
+
+test("compiler strings: strings and chars flow through functions, forwarded whole", () => {
+  const src = [
+    "first:",
+    "\t\ts",
+    "\t? s ' 0",
+    "fwd:", // a pure forwarder: its seat is the seat it fills
+    "\t\tt",
+    "\t? first t",
+    "both:", // forwarded and gotten-from in one body: still a sequence
+    "\t\tt",
+    "\t? [first t, t ' 1] ' 0",
+    "nxt:",
+    "\t\tc",
+    "\t? c + 1",
+    "r : fwd `Hi`",
+    "r2 : both `Hi`",
+    "r3 : nxt \\a", // a char at a number seat is its code
+  ].join("\n");
+  const { exports, skipped } = runWasm(src);
+  assert.deepEqual(skipped, []);
+  const at = (n: string) => (exports[n] as Exported)();
+  assert.equal(val(at("r")), 72n);
+  assert.equal(val(at("r2")), 72n);
+  assert.equal(val(at("r3")), 98n);
+});
+
+test("compiler strings: # writes a string's chars in order, and a char writes its code", () => {
+  const src = [
+    "w : 01x9000 # `Hi`", // a byte place: the codes land as bytes
+    "r0 : 01x9000 ' 0",
+    "r1 : 01x9001 ' 0",
+    "wc : 01x9100 # \\A", // a char writes its code
+    "rc : 01x9100 ' 0",
+  ].join("\n");
+  const { exports, skipped } = runWasm(src);
+  assert.deepEqual(skipped, []);
+  const at = (n: string) => (exports[n] as Exported)();
+  assert.equal(val(at("w")), 36864n); // the destination address (案1)
+  assert.equal(val(at("r0")), 72n);
+  assert.equal(val(at("r1")), 105n);
+  assert.equal(val(at("wc")), 37120n);
+  assert.equal(val(at("rc")), 65n);
+});
+
+test("compiler strings: recursion walks a string by slices — length and a char count", () => {
+  const src = [
+    "sumRow : s ? ((s ' 0) & (s ' 0) + sumRow (s ' 1~)) | 0",
+    "tot : sumRow [1 2 3]",
+    "len : s ? ((s ' 0) & 1 + len (s ' 1~)) | 0",
+    "cntA : s ? ((s ' 0) & (((s ' 0) = \\a & 1) | 0) + cntA (s ' 1~)) | 0",
+    "n1 : len `hello`",
+    "n2 : cntA `banana`",
+    "n3 : len ``", // an empty string is !_ here, as an empty row is
+  ].join("\n");
+  const { exports, skipped } = runWasm(src);
+  assert.deepEqual(skipped, []);
+  const at = (n: string) => (exports[n] as Exported)();
+  assert.equal(val(at("tot")), 6n);
+  assert.equal(val(at("n1")), 5n);
+  assert.equal(val(at("n2")), 3n);
+  assert.equal(val(at("n3")), undefined);
+});
+
+test("compiler header: a multi-mouth self-call compiles with the .st header", async () => {
+  const { deriveHeader } = await import("../src/types.js");
+  const src = ["gcd: a b ? (b = 0) & a | gcd b (a % b)", "r: gcd 12 18"].join("\n");
+  // Without the header the self-call stays a row, and a
+  // sequence as an operand is outside the slice.
+  const plain = compileProgram(src);
+  assert.ok(plain.skipped.some((s) => s.name === "gcd"));
+  const { header } = deriveHeader(src);
+  const result = compileProgram(src, header);
+  assert.deepEqual(result.skipped, []);
+  const instance = new WebAssembly.Instance(new WebAssembly.Module(result.wasm), {});
+  const exports = instance.exports as Record<string, Exported | undefined>;
+  assert.equal(val((exports["r"] as Exported)()), 6n);
+  // The value stage read with the same header agrees; read
+  // without it, the call is a partial application there too.
+  const values = evaluateProgram(src, { header }).values;
+  assert.equal(printValue(values[values.length - 1]?.value as never), "6");
+});
+
+test("compiler header: a call above its definition compiles with the header", async () => {
+  const { deriveHeader } = await import("../src/types.js");
+  const src = ["r: add2 3 4", "add2: a b ? a + b"].join("\n");
+  const { header } = deriveHeader(src);
+  const result = compileProgram(src, header);
+  assert.deepEqual(result.skipped, []);
+  const instance = new WebAssembly.Instance(new WebAssembly.Module(result.wasm), {});
+  const exports = instance.exports as Record<string, Exported | undefined>;
+  assert.equal(val((exports["r"] as Exported)()), 7n);
+});
+
+/** Compile with a .st header, instantiate, and let the
+ *  caller hand the inputs in through the exported
+ *  memory before any export is called. */
+function runWasmInputs(
+  source: string,
+  stText: string,
+  fill: (
+    mem: DataView,
+    inputs: readonly { name: string; cell: number; kind: string }[],
+  ) => void,
+): { exports: Record<string, Exported | undefined>; result: ReturnType<typeof compileProgram> } {
+  const result = compileProgram(source, headerFromTypeFile(stText));
+  const instance = new WebAssembly.Instance(new WebAssembly.Module(result.wasm), {});
+  const memory = (instance.exports as { memory: { buffer: ArrayBuffer } }).memory;
+  fill(new DataView(memory.buffer), result.inputs);
+  return { exports: instance.exports as Record<string, Exported | undefined>, result };
+}
+
+const cellOf = (
+  inputs: readonly { name: string; cell: number; kind: string }[],
+  name: string,
+): number => (inputs.find((i) => i.name === name) as { cell: number }).cell;
+
+/** Lay a sequence record ([length, elements…], the
+ *  heap's own layout) at an address in memory. */
+function putSeq(mem: DataView, addr: number, values: readonly bigint[]): void {
+  mem.setBigInt64(addr, BigInt(values.length), true);
+  values.forEach((v, i) => mem.setBigInt64(addr + 8 * (i + 1), v, true));
+}
+
+test("compiler inputs: an Int input is handed in through its cell, and read at call time", async () => {
+  const src = ["n : k + 1", "m : k * 2"].join("\n");
+  const st = ["m : A", "n : A", "`このファイルで定義されていない名前（入力）`", "k : Int"].join("\n");
+  let kCell = 0;
+  const { exports, result } = runWasmInputs(src, st, (mem, inputs) => {
+    kCell = cellOf(inputs, "k");
+    mem.setBigInt64(kCell, 21n, true);
+  });
+  assert.deepEqual(result.skipped, []);
+  assert.deepEqual(
+    result.inputs.map((i) => [i.name, i.kind]),
+    [["k", "int"]],
+  );
+  assert.equal(val((exports["n"] as Exported)()), 22n);
+  assert.equal(val((exports["m"] as Exported)()), 42n);
+  // The value is read when the export is called, not
+  // baked in at compile time: hand in another and the
+  // answers move.
+  const instance2 = new WebAssembly.Instance(new WebAssembly.Module(result.wasm), {});
+  const mem2 = new DataView((instance2.exports as { memory: { buffer: ArrayBuffer } }).memory.buffer);
+  mem2.setBigInt64(kCell, 1n, true);
+  assert.equal(val(((instance2.exports as Record<string, Exported>)["n"] as Exported)()), 2n);
+});
+
+test("compiler shared values: a definition standing on an input is shared; the input's own name stays live", async () => {
+  // An input is handed in before the first call,
+  // and a definition is evaluated where it stands:
+  // n (standing on k) and m (standing on n) keep
+  // the answers they first computed, even if the
+  // host later writes another k into the cell. The
+  // input's own name is no definition's prisoner —
+  // a function body mentioning k reads the cell at
+  // every call. A fresh instance reads afresh.
+  const src = ["n : k + 1", "m : n + n", "f : x ? k + x"].join("\n");
+  const st = ["f : A -> A", "m : A", "n : A", "`このファイルで定義されていない名前（入力）`", "k : Int"].join("\n");
+  let kCell = 0;
+  let view: DataView | undefined;
+  const { exports, result } = runWasmInputs(src, st, (mem, inputs) => {
+    view = mem;
+    kCell = cellOf(inputs, "k");
+    mem.setBigInt64(kCell, 21n, true);
+  });
+  assert.deepEqual(result.skipped, []);
+  assert.equal(val((exports["n"] as Exported)()), 22n);
+  assert.equal(val((exports["m"] as Exported)()), 44n);
+  assert.equal(val((exports["f"] as Exported)(0n)), 21n);
+  (view as DataView).setBigInt64(kCell, 100n, true);
+  assert.equal(val((exports["n"] as Exported)()), 22n);
+  assert.equal(val((exports["m"] as Exported)()), 44n);
+  assert.equal(val((exports["f"] as Exported)(0n)), 100n);
+  const instance2 = new WebAssembly.Instance(new WebAssembly.Module(result.wasm), {});
+  const mem2 = new DataView((instance2.exports as { memory: { buffer: ArrayBuffer } }).memory.buffer);
+  mem2.setBigInt64(kCell, 1n, true);
+  assert.equal(val(((instance2.exports as Record<string, Exported>)["n"] as Exported)()), 2n);
+});
+
+test("compiler inputs: a Char input, and a sequence of chars handed in as a record", async () => {
+  const src = [
+    "up : ch + 1", // a char handed in, shifted: a char
+    "c0 : src ' 0",
+    "last : src ' -1",
+    "past : src ' 3", // outside the handed-in text: !_
+    "sum : [+] src", // a fold over the handed-in codes
+    "whole : src", // the input itself, as a definition
+    "w1 : whole ' 1", // ... and read back through it
+  ].join("\n");
+  const st = [
+    "c0 : A",
+    "last : A",
+    "past : A",
+    "sum : A",
+    "up : A",
+    "w1 : A",
+    "whole : A",
+    "`このファイルで定義されていない名前（入力）`",
+    "ch : Char",
+    "src : [Char ~Char]",
+  ].join("\n");
+  const recAddr = 40960;
+  const { exports, result } = runWasmInputs(src, st, (mem, inputs) => {
+    mem.setBigInt64(cellOf(inputs, "ch"), 97n, true);
+    putSeq(mem, recAddr, [..."Hi!"].map((c) => BigInt(c.codePointAt(0) as number)));
+    mem.setBigInt64(cellOf(inputs, "src"), BigInt(recAddr), true);
+  });
+  assert.deepEqual(result.skipped, []);
+  assert.deepEqual(
+    result.inputs.map((i) => [i.name, i.kind]),
+    [
+      ["ch", "char"],
+      ["src", "seq-char"],
+    ],
+  );
+  const at = (n: string) => (exports[n] as Exported)();
+  assert.equal(val(at("up")), 98n);
+  assert.equal(val(at("c0")), 72n);
+  assert.equal(val(at("last")), 33n);
+  assert.equal(val(at("past")), undefined);
+  assert.equal(val(at("sum")), 210n);
+  // The definition holding the input reads back with
+  // the same codes (its boundary snapshot included).
+  assert.equal(val(at("w1")), 105n);
+});
+
+test("compiler inputs: a sequence of Ints, forwarded through a function", async () => {
+  const src = [
+    "first:",
+    "\t\tt",
+    "\t? t ' 0",
+    "f : first nums",
+    "t : [+] nums",
+  ].join("\n");
+  const st = [
+    "f : A",
+    "first : A -> A",
+    "t : A",
+    "`このファイルで定義されていない名前（入力）`",
+    "nums : [Int ~Int]",
+  ].join("\n");
+  const recAddr = 40960;
+  const { exports, result } = runWasmInputs(src, st, (mem, inputs) => {
+    putSeq(mem, recAddr, [10n, 20n, 30n]);
+    mem.setBigInt64(cellOf(inputs, "nums"), BigInt(recAddr), true);
+  });
+  assert.deepEqual(result.skipped, []);
+  assert.deepEqual(
+    result.inputs.map((i) => [i.name, i.kind]),
+    [["nums", "seq-int"]],
+  );
+  assert.equal(val((exports["f"] as Exported)()), 10n);
+  assert.equal(val((exports["t"] as Exported)()), 60n);
+});
+
+test("compiler inputs: what the header leaves open is not handed in, and a definition wins over an input", async () => {
+  // An input whose stated type is A states no shape a
+  // host can hand in: the definition standing on it is
+  // skipped, as before this piece.
+  const open = compileProgram("n : k + 1", headerFromTypeFile("`入力`\nk : A"));
+  assert.deepEqual(open.inputs, []);
+  assert.deepEqual(
+    open.skipped.map((s) => s.name),
+    ["n"],
+  );
+  // A name the file defines is a definition even when
+  // the header also lists it as an input.
+  const defined = compileProgram(
+    ["k : 5", "n : k + 1"].join("\n"),
+    headerFromTypeFile(["k : Int", "n : A", "`入力`", "k : Int"].join("\n")),
+  );
+  assert.deepEqual(defined.inputs, []);
+  assert.deepEqual(defined.skipped, []);
+  const instance = new WebAssembly.Instance(new WebAssembly.Module(defined.wasm), {});
+  assert.equal(val(((instance.exports as Record<string, Exported>)["n"] as Exported)()), 6n);
+  // An input the program never stands on is not
+  // reported (and gets no cell).
+  const unused = compileProgram(
+    "n : 1",
+    headerFromTypeFile(["n : A", "`入力`", "k : Int"].join("\n")),
+  );
+  assert.deepEqual(unused.inputs, []);
+});
+
+test("compiler seats: a mixed header compiles — bracket seats among names", () => {
+  const src = [
+    "tw : d [~s] ?",
+    "\td + (s ' 0)",
+    "r1 : tw 10 [7 8 9]",
+    "tk : [c ~rest] k ?",
+    "\tc + k + (rest ' 0)",
+    "r2 : tk [5 6 7] 100", // the bracket seat takes the vessel whole
+    "pick : [~ts] i [~ls] ?",
+    "\t(ts ' 1) + (ls ' 0) + i",
+    "pk : pick [10 20 30] 5 [7 8]",
+    "hold : $tw",
+    "fr : @hold [10 [7 8 9]]", // a seats function forced through a vessel
+  ].join("\n");
+  const { exports, result } = runWasm(src);
+  assert.deepEqual(result.skipped, []);
+  assert.equal(val((exports["r1"] as Exported)()), 17n);
+  assert.equal(val((exports["r2"] as Exported)()), 111n);
+  assert.equal(val((exports["pk"] as Exported)()), 32n);
+  assert.equal(val((exports["fr"] as Exported)()), 17n);
+});
+
+test("compiler seats: a self-call over a bracket seat folds with the .st header", async () => {
+  const { deriveHeader } = await import("../src/types.js");
+  const src = [
+    "cd : n [~s] ?",
+    "\tn = 0 : s ' 0",
+    "\tcd (n - 1) (s ' 1~)",
+    "r : cd 2 [10 20 30]",
+  ].join("\n");
+  const { header, text } = deriveHeader(src);
+  // The bracket seat is one mouth of the arrow; the result
+  // tail is measured from the shown call below (it answers
+  // 30, an Int), where derivation alone leaves it open.
+  assert.equal(text, ["cd : Int -> [Int ~Int] -> Int", "r  : Int"].join("\n"));
+  const result = compileProgram(src, header);
+  assert.deepEqual(result.skipped, []);
+  const instance = new WebAssembly.Instance(new WebAssembly.Module(result.wasm), {});
+  const exports = instance.exports as Record<string, Exported | undefined>;
+  assert.equal(val((exports["r"] as Exported)()), 30n);
+});
+
+test("compiler sequences: a bare row splices sequence items in, a bracket keeps them whole", () => {
+  const src = [
+    "a : [1 2]",
+    "b : [3 4]",
+    "r1 : a b", // the bare row splices both in: [1 2 3 4]
+    "r1a : r1 ' 0",
+    "r1b : r1 ' 3",
+    "r1c : r1 ' 4", // past the end: !_
+    "v : [a b]", // a vessel keeps its items whole: [[1 2] [3 4]]
+    "v1 : v ' 0 ' 1",
+    "v2 : v ' 2", // only two items: !_
+    "r2 : (a b) [9]", // a parenthesized row stays whole, as a bracket does: [[a b] 9]
+    "r2a : r2 ' 1",
+    "r2b : r2 ' 2", // two items, not three: the row inside did not splice out
+    "r3 : a [5 6]", // the name splices, the bracket stays: [1 2 [5 6]]
+    "r3a : r3 ' 1",
+    "r3b : r3 ' 3", // three items, not four: [5 6] stayed one element
+    "r4 : 0 (a b) 7", // [0 [a b] 7]
+    "r4a : r4 ' 2",
+    "r4b : r4 ' 3",
+    "push : [~acc] x ? acc [x]",
+    "p1 : push [1 2] 9", // the appended element stays one: [1 2 9]
+    "p1a : p1 ' 2",
+    "cat : [~acc] [~x] ? acc x",
+    "c1 : cat [1 2] [3 4]", // a row of two sequences splices flat: [1 2 3 4]
+    "c1a : c1 ' 3",
+    "c1b : c1 ' 4",
+    "duo : n ? [n (n + 1)]",
+    "pair : duo 5 duo 7", // call answers splice too: [5 6 7 8]
+    "pairA : pair ' 0",
+    "pairB : pair ' 3",
+    "pairC : pair ' 4",
+    "pr : [a, b]", // a product does not splice: [[1 2] [3 4]]
+    "prA : pr ' 0 ' 1",
+    "prB : pr ' 1 ' 0",
+  ].join("\n");
+  const { exports, result } = runWasm(src);
+  assert.deepEqual(result.skipped, []);
+  const at = (n: string) => val((exports[n] as Exported)());
+  assert.equal(at("r1a"), 1n);
+  assert.equal(at("r1b"), 4n);
+  assert.equal(at("r1c"), undefined);
+  assert.equal(at("v1"), 2n);
+  assert.equal(at("v2"), undefined);
+  assert.equal(at("r2a"), 9n);
+  assert.equal(at("r2b"), undefined);
+  assert.equal(at("r3a"), 2n);
+  assert.equal(at("r3b"), undefined);
+  assert.equal(at("r4a"), 7n);
+  assert.equal(at("r4b"), undefined);
+  assert.equal(at("p1a"), 9n);
+  assert.equal(at("c1a"), 4n);
+  assert.equal(at("c1b"), undefined);
+  assert.equal(at("pairA"), 5n);
+  assert.equal(at("pairB"), 8n);
+  assert.equal(at("pairC"), undefined);
+  assert.equal(at("prA"), 2n);
+  assert.equal(at("prB"), 3n);
+  // The value stage reads the same rows the same way.
+  const values = evaluateProgram(src).values;
+  const byName = (n: string) => {
+    const line = values.find((v) => v.text.startsWith(`${n} :`) || v.text.startsWith(`${n}:`));
+    return line?.value !== undefined ? printValue(line.value as never) : undefined;
+  };
+  assert.equal(byName("r1"), "1 2 3 4");
+  assert.equal(byName("pair"), "5 6 7 8");
+  assert.equal(byName("r3"), "1 2 [5 6]");
+});
+
+test("compiler tail calls: a default-row recursion runs a million deep in constant stack", () => {
+  const src = [
+    "down : n ?",
+    "\tn = 0 : 0",
+    "\tdown (n - 1)",
+    "r1 : down 1000000",
+  ].join("\n");
+  const { exports, skipped } = runWasm(src);
+  assert.deepEqual(skipped, []);
+  assert.equal(val((exports["r1"] as Exported)()), 0n);
+});
+
+test("compiler tail calls: a branch arm calling a never-void cycle is a tail call too", () => {
+  // hop2's branch arm calls skip2; the pair {hop2, skip2}
+  // can never answer !_ (the default is a literal, and
+  // every other answer is one of the pair's own calls),
+  // so the arm's !_ fall-through is provably dead and
+  // the call replaces the frame.
+  const src = [
+    "hop2 : n ?",
+    "\tn > 0 : skip2 n",
+    "\t7",
+    "skip2 : n ? hop2 (n - 1)",
+    "r2 : hop2 1000000",
+  ].join("\n");
+  const { exports, skipped } = runWasm(src);
+  assert.deepEqual(skipped, []);
+  assert.equal(val((exports["r2"] as Exported)()), 7n);
+});
+
+test("compiler tail calls: a branch arm whose call can answer !_ still falls through", () => {
+  // maybe can answer !_ (a get outside its sequence),
+  // so fall's arm keeps the plain call and the !_
+  // falls through to the default, as the value stage
+  // reads it.
+  const src = [
+    "maybe : n ?",
+    "\tn = 0 : [5] ' 9",
+    "fall : n ?",
+    "\tn > 0 : maybe 0",
+    "\t42",
+    "r3 : fall 1",
+    "r4 : maybe 0",
+  ].join("\n");
+  const { exports, skipped } = runWasm(src);
+  assert.deepEqual(skipped, []);
+  assert.equal(val((exports["r3"] as Exported)()), 42n);
+  assert.equal(val((exports["r4"] as Exported)()), undefined);
+});
+
+test("compiler shared values: a definition is computed once, however many references stand on it", () => {
+  // Each definition doubles the one before: read
+  // naively, a30's value costs 2^30 evaluations.
+  // Shared, it costs thirty-one — the value stage's
+  // reading, where a definition is evaluated where
+  // it stands and the object is then simply there.
+  const lines = ["a0 : 1"];
+  for (let i = 1; i <= 30; i++) lines.push(`a${i} : a${i - 1} + a${i - 1}`);
+  const { exports, skipped } = runWasm(lines.join("\n"));
+  assert.deepEqual(skipped, []);
+  assert.equal(val((exports["a30"] as Exported)()), 1073741824n);
+  assert.equal(val((exports["a30"] as Exported)()), 1073741824n);
+  assert.equal(val((exports["a17"] as Exported)()), 131072n);
+});
+
+test("compiler shared values: a value first computed inside a call stands for later references", () => {
+  // r's call computes v from inside use's body —
+  // nested, not at a boundary — and the stored
+  // record must still read back whole afterwards.
+  const src = [
+    "v : [10 20 30]",
+    "use : x ? (v ' 0) + x",
+    "r : use 5",
+    "pick : v ' 1",
+  ].join("\n");
+  const { exports, skipped } = runWasm(src);
+  assert.deepEqual(skipped, []);
+  assert.equal(val((exports["r"] as Exported)()), 15n);
+  assert.equal(val((exports["pick"] as Exported)()), 20n);
+  assert.equal(val((exports["r"] as Exported)()), 15n);
+});
+
+test("compiler kinds: a sequence returned through a bare-call cycle needs no identity wrapper", () => {
+  // go's only arm is a bare call; disp answers a
+  // sequence on one arm and go's own answer on the
+  // other. The provisional result kind is seeded from
+  // the body's shape and propagated through the bare
+  // calls, so the cycle derives as a sequence.
+  const src = [
+    "go : [~s] ? disp s",
+    "disp : [~s] ?",
+    "\t(s ' 0) = 0 : [9, 9]",
+    "\tgo (s ' 1~)",
+    "len2 : [~s] ? s ' 1",
+    "r : len2 (go [0, 7])",
+  ].join("\n");
+  const { exports, skipped } = runWasm(src);
+  assert.deepEqual(skipped, []);
+  assert.equal(val((exports["r"] as Exported)()), 9n);
+});
+
+test("packages: an import spreads into the compiled module too", () => {
+  const lib = "#inc: x? x + 1\nbase: 40\n#answer: base + 2\nsecret: 99\n";
+  const main = "`lib.sn`@~\ndoubled: inc 41\n";
+  const result = compileProgram(main, undefined, { imports: new Map([["lib.sn", lib]]) });
+  assert.deepEqual(result.skipped, []);
+  const instance = new WebAssembly.Instance(new WebAssembly.Module(result.wasm), {});
+  const exports = instance.exports as Record<string, Exported | undefined>;
+  // The package's function, compiled here and callable.
+  assert.equal(val(exports["inc"]?.(5n) as [bigint, number]), 6n);
+  // A local definition standing on the imported one.
+  assert.equal(val(exports["doubled"]?.() as [bigint, number]), 42n);
+  // The unmarked, unneeded `secret` never crossed over.
+  assert.equal(exports["secret"], undefined);
+});
+
+test("packages: held as one value compiles too — one function pulled out, or the whole structure held", () => {
+  const lib = "#foo: x? x + 1\nbase: 40\n#answer: base + 2\nsecret: 99\n";
+  const imports = new Map([["Foo", lib]]);
+  const run = (source: string) => {
+    const result = compileProgram(source, undefined, { imports });
+    assert.deepEqual(result.skipped, []);
+    const instance = new WebAssembly.Instance(new WebAssembly.Module(result.wasm), {});
+    return instance.exports as Record<string, Exported | undefined>;
+  };
+  // `foo: foo @ Foo@` — the pulled function, called.
+  assert.equal(val(run("foo: foo @ Foo@\nr: foo 41\n")["r"]?.() as [bigint, number]), 42n);
+  // The whole package in one identifier, a field read out.
+  assert.equal(val(run("lib: Foo@\nr: lib ' answer\n")["r"]?.() as [bigint, number]), 42n);
+});

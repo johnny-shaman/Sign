@@ -1,0 +1,442 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+
+import { printTree, readProgram } from "../src/syntax.js";
+import { deriveHeader, deriveTypes, headerFromTypeFile, headerOf, parseTypeFile, printType, stNameFor, type TypeLine } from "../src/types.js";
+
+test("type file: the basic signatures", () => {
+  const src = ["inc : x ? x + 1", "add : a b ? a + b", "mk : n ? x ? x + n", "fp : [a b] ? a + b"].join("\n");
+  assert.equal(
+    deriveTypes(src).text,
+    ["inc : A -> A", "add : A -> A -> A", "mk  : A -> A -> A", "fp  : [A A] -> A"].join("\n"),
+  );
+});
+
+test("type file: the conversion rules are followed through uses", () => {
+  const src = [
+    "inc : x ? x + 1",
+    "add : a b ? a + b",
+    "plus1 : add 1", // a partial application: the rest of the arrow
+    "go : x ? plus1 (inc x)", // a chained application
+    "comp : inc inc", // a composition of two traced arrows
+    "alias : inc", // a bare name takes the definition's type
+  ].join("\n");
+  assert.equal(
+    deriveTypes(src).text,
+    [
+      "inc   : A -> A",
+      "add   : A -> A -> A",
+      "plus1 : A -> A",
+      "go    : A -> A",
+      "comp  : A -> A",
+      "alias : A -> A",
+    ].join("\n"),
+  );
+});
+
+test("type file: structures give their fields' types to gets", () => {
+  const src = [
+    "pt :",
+    "\tx : 3",
+    "\ty : 4",
+    "gx : pt ' x",
+    "fs :",
+    "\tg : v ? v + 1",
+    "\tn : 7",
+    "six : (fs ' g) 5",
+  ].join("\n");
+  assert.equal(
+    deriveTypes(src).text,
+    ["pt  : [x: Int y: Int]", "gx  : Int", "fs  : [g: A -> A n: Int]", "six : Int"].join("\n"),
+  );
+});
+
+test("type file: point-free forms, products, spreads and defaults", () => {
+  const src = [
+    "inc : x ? x + 1",
+    "mn : [<]", // a fold takes one vessel and answers a value
+    "sel : [<<]", // a non-folding two-argument form
+    "rng : 1 ~ 5",
+    "addr : $inc", // $ turns a function's type into A
+    "prod : inc, inc", // a product keeps its function edges' types
+    "sp : [~xs] ? xs, xs",
+    "gq :",
+    "\t\tx",
+    "\t\ty : 1",
+    "\t? x + y",
+  ].join("\n");
+  assert.equal(
+    deriveTypes(src).text,
+    [
+      "inc  : A -> A",
+      "mn   : A -> A",
+      "sel  : A -> A -> Int",
+      "rng  : Range",
+      "addr : $inc",
+      "prod : (A -> A, A -> A)",
+      "sp   : [A ~A] -> [[A ~A] [A ~A]]",
+      "gq   : A -> A : Int -> A",
+    ].join("\n"),
+  );
+});
+
+test("type file: what cannot be followed stays unknown, honestly", () => {
+  const src = [
+    "sum : n ? (n < 1 & 0) | n + sum (n - 1)", // recursion, traced through the fixed point
+    "twice : f x ? f (f x)", // a parameter is A by birth: the reader reads a construct, and so does the type
+    "use : f x ? @f x", // opening a parameter's address: the pointed function's type is not visible
+  ].join("\n");
+  assert.equal(
+    deriveTypes(src).text,
+    ["sum   : A -> A", "twice : A -> A -> [A [A A]]", "use   : A -> A -> ?"].join("\n"),
+  );
+});
+
+test("type file: concrete types where an operation determines them", () => {
+  const src = [
+    "three : 1 + 2",
+    "half : 1.5 * 2",
+    "c : \\a",
+    "s : `ab`",
+    "lst : [1 2 3]",
+    "second : lst ' 1", // a get carries the elements' type
+    "total : [+] lst", // a fold at the call site folds the types too
+    "least : [<] lst",
+    "rng : 1 ~ 5",
+    "term : rng ' 2", // a range's term is an Int
+    "ad : 0x10",
+    "ad2 : 0x10 + 0x8", // address arithmetic stays an address
+    "quot : 0x10 / 0x4", // an address divided by an address is an Int
+    "torange : x ? x ~ 5", // the range family pins its operands to Int
+    "via : y ? torange y", // a traced arrow's concrete seat pins too
+    "inc : x ? x + 1", // arithmetic against a literal does NOT pin
+  ].join("\n");
+  assert.equal(
+    deriveTypes(src).text,
+    [
+      "three   : Int",
+      "half    : Float",
+      "c       : Char",
+      "s       : Str",
+      "lst     : [Int Int Int]",
+      "second  : Int",
+      "total   : Int",
+      "least   : Int",
+      "rng     : Range",
+      "term    : Int",
+      "ad      : 0x10",
+      "ad2     : Addr",
+      "quot    : Int",
+      "torange : Int -> Range",
+      "via     : Int -> Range",
+      "inc     : A -> A",
+    ].join("\n"),
+  );
+});
+
+test("type file: @ takes the pointed function's type where the pointing is visible", () => {
+  const src = [
+    "inc : x ? x + 1",
+    "p : $inc", // p holds inc's address
+    "open : @p", // so @p is inc's type
+    "q : p", // a name for the same address
+    "open2 : @q",
+    "anon : @$[x ? x + 1]", // an anonymous function, really applied after opening
+    "run : y ? (@p) y",
+    "use : f x ? @f x", // a parameter's address: an input — its type lives with the caller
+  ].join("\n");
+  assert.equal(
+    deriveTypes(src).text,
+    [
+      "inc   : A -> A",
+      "p     : $inc",
+      "open  : A -> A",
+      "q     : $inc",
+      "open2 : A -> A",
+      "anon  : A -> A",
+      "run   : A -> A",
+      "use   : A -> A -> ?",
+    ].join("\n"),
+  );
+});
+
+test("type file: names the file does not define are inputs, typed by their uses", () => {
+  const src = [
+    "inc : x ? x + 1",
+    "h : w 5", // w has no birth here: the reader reads a construct, not an application
+    "r : w2 ~ 9", // the range family pins its operand to Int
+    "v : w",
+    "shad : w ? w + 1", // this w is a parameter, not an input
+    "op : @w3", // opening an input's address: the pointed type lives outside
+  ].join("\n");
+  const { inputs, text } = deriveTypes(src);
+  assert.deepEqual(
+    inputs.map((i) => `${i.name} : ${printType(i.type)}`),
+    ["w : A", "w2 : Int", "w3 : A"],
+  );
+  assert.equal(
+    text,
+    [
+      "inc  : A -> A",
+      "h    : [A Int]",
+      "r    : Range",
+      "v    : A",
+      "shad : A -> A",
+      "op   : ?",
+      "`このファイルで定義されていない名前（入力）`",
+      "w    : A",
+      "w2   : Int",
+      "w3   : A",
+    ].join("\n"),
+  );
+});
+
+test("type file: compositions of anonymous functions", () => {
+  const src = [
+    "c : [x ? x + 1] [y ? y * 2]",
+    "chain : [y ? y + 1] [x ? x ~ 5]", // the last stage answers a Range
+    "via : @$([x ? x + 1] [y ? y * 2])", // @ opens the whole composition
+  ].join("\n");
+  assert.equal(
+    deriveTypes(src).text,
+    ["c     : A -> A", "chain : A -> Range", "via   : A -> A"].join("\n"),
+  );
+});
+
+test("type file: an address value is its own type, where the spelling gives it", () => {
+  const src = [
+    "inc : x ? x + 1",
+    "p : $inc", // the address itself, as written
+    "q : p", // the same address through a name: the same type
+    "ad : 0x10", // a literal address as written
+    "wide : 04x1000",
+    "ad2 : 0x10 + 0x8", // computed here: no single address value to name
+  ].join("\n");
+  assert.equal(
+    deriveTypes(src).text,
+    [
+      "inc  : A -> A",
+      "p    : $inc",
+      "q    : $inc",
+      "ad   : 0x10",
+      "wide : 04x1000",
+      "ad2  : Addr",
+    ].join("\n"),
+  );
+});
+
+test("type file: a # write declares an address's type, and @ at the same address reads it", () => {
+  const src = ["out : 0x10000000 # 42", "v : @0x10000000"].join("\n");
+  const derived = deriveTypes(src);
+  assert.equal(
+    derived.text,
+    [
+      "out : 0x10000000", // a successful # answers the destination address
+      "v   : Int", // the type the write declared, read back at the same address
+      "`このファイルが触るアドレス（# で書き、@ で取る）`",
+      "0x10000000 : Int",
+    ].join("\n"),
+  );
+  // The address section parses back as its own section.
+  const back = parseTypeFile(derived.text);
+  assert.deepEqual(
+    back.addresses.map((a) => `${a.name}|${printType(a.type)}`),
+    ["0x10000000|Int"],
+  );
+});
+
+test("type file: an address only read is an input, carrying the address value itself as its type", () => {
+  const src = ["v : @0x10000004"].join("\n");
+  assert.equal(
+    deriveTypes(src).text,
+    ["v : 0x10000004", "`このファイルが触るアドレス（# で書き、@ で取る）`", "0x10000004 : 0x10000004"].join("\n"),
+  );
+});
+
+test("type file: the ledger keys on the address value, through a name that holds it", () => {
+  const src = ["port : 0x10000000", "out : port # 65", "v : @port"].join("\n");
+  assert.equal(
+    deriveTypes(src).text,
+    [
+      "port : 0x10000000",
+      "out  : 0x10000000",
+      "v    : Int",
+      "`このファイルが触るアドレス（# で書き、@ で取る）`",
+      "0x10000000 : Int",
+    ].join("\n"),
+  );
+});
+
+test("type file: measured returns settle only where the shown code agrees", () => {
+  // Two shown calls answering different births: the tail
+  // stays as derived — the file does not pick a side.
+  const disagree = ["id2 : x ? x", "a : id2 1", "b : id2 `s`"].join("\n");
+  assert.equal(
+    deriveTypes(disagree).text,
+    ["id2 : A -> A", "a   : Int", "b   : Str"].join("\n"),
+  );
+  // A function the shown code never applies keeps its
+  // derived tail — nothing is extrapolated.
+  const uncalled = ["inc : x ? x + 1", "r : 5"].join("\n");
+  assert.equal(deriveTypes(uncalled).text, ["inc : A -> A", "r   : Int"].join("\n"));
+});
+
+test("type file: the left of an arrow is the passed value's type, measured", () => {
+  // A literal passed at the shown call settles the seat
+  // derivation left open — and a name argument passes
+  // its own measured birth along.
+  const lit = ["id : x ? x", "r : id 41"].join("\n");
+  assert.equal(deriveTypes(lit).text, ["id : Int -> Int", "r  : Int"].join("\n"));
+  const viaName = ["n : 41", "id : x ? x", "r : id n"].join("\n");
+  assert.equal(
+    deriveTypes(viaName).text,
+    ["n  : Int", "id : Int -> Int", "r  : Int"].join("\n"),
+  );
+  // Calls that pass different births disagree: the seat
+  // stays open, like the tail does.
+  const disagree = ["f : x ? x", "a : f 1", "b : f `s`"].join("\n");
+  assert.equal(
+    deriveTypes(disagree).text,
+    ["f : A -> A", "a : Int", "b : Str"].join("\n"),
+  );
+  // A defaulted seat settles its seat part the same way.
+  const def = ["f :", "\t\tx", "\t\ty : 1", "\t? [x y]", "r : f 5 7"].join("\n");
+  assert.equal(
+    deriveTypes(def).text,
+    ["f : Int -> Int : Int -> [Int Int]", "r : [Int Int]"].join("\n"),
+  );
+});
+
+test("type file: a structure's key names carry its types — the seat takes the structure", () => {
+  // A plain seat the shown code hands a structure to:
+  // the arrow's left is the structure itself, its
+  // fields written as the pairs that carry the types.
+  // The structure's own name is not a type name.
+  const plain = ["pt :", "\tx : 3", "\ty : 4", "f : s ? s ' x", "r : f pt"].join("\n");
+  assert.equal(
+    deriveTypes(plain).text,
+    ["pt : [x: Int y: Int]", "f  : [x: Int y: Int] -> Int", "r  : Int"].join("\n"),
+  );
+  // A bracket pattern opens a structure by key name —
+  // the seat still takes the whole passed structure,
+  // pairs and all.
+  const opened = ["pt :", "\tx : 3", "\ty : 4", "f : [y x] ? y - x", "r : f pt"].join("\n");
+  assert.equal(
+    deriveTypes(opened).text,
+    ["pt : [x: Int y: Int]", "f  : [x: Int y: Int] -> Int", "r  : Int"].join("\n"),
+  );
+});
+
+test("type file: a defaulted mouth writes its default's type after a colon", () => {
+  const src = [
+    "gs :",
+    "\t\ta",
+    "\t\tb : `s`",
+    "\t? a",
+    "h :",
+    "\t\tx",
+    "\t\ty : x",
+    "\t? y",
+  ].join("\n");
+  assert.equal(
+    deriveTypes(src).text,
+    ["gs : A -> A : Str -> A", "h  : A -> A : A -> A"].join("\n"),
+  );
+});
+
+test("type file: the .st text parses back to the same signatures", () => {
+  const corpus = [
+    ["inc : x ? x + 1", "mn : [<]", "sel : [<<]", "rng : 1 ~ 5", "addr : $inc", "prod : inc, inc", "sp : [~xs] ? xs, xs", "gq :", "\t\tx", "\t\ty : 1", "\t? x + y"].join("\n"),
+    ["s:", "\tx: 1", "\ty: 2", "get: s ? s ' x"].join("\n"),
+    ["gcd: a b ? (b = 0) & a | gcd b (a % b)", "r: gcd 12 18"].join("\n"),
+    ["inc2: x ? x + 1", "p: $inc2", "ad: 0x10", "w: p ? 1"].join("\n"),
+    ["r: add2 3 4", "add2: a b ? a + b"].join("\n"),
+    ["gq :", "\t\tx", "\t\ty : 1", "\t? x + y", "d : gq 5"].join("\n"),
+  ];
+  const sig = (ls: readonly TypeLine[]): string[] => ls.map((l) => `${l.name}|${printType(l.type)}`);
+  for (const src of corpus) {
+    const derived = deriveTypes(src);
+    const back = parseTypeFile(derived.text);
+    assert.deepEqual(sig(back.lines), sig(derived.lines));
+    assert.deepEqual(sig(back.inputs), sig(derived.inputs));
+  }
+});
+
+test("type header: the mouths are counted from the arrow — a bracket seat is one mouth", () => {
+  const src = ["fp : [a b] ? a + b", "sel : [<<]", "rng : 1 ~ 5", "mix:", "\t\ta", "\t\t[b c]", "\t? a + b + c"].join("\n");
+  const { lines, inputs } = deriveTypes(src);
+  const header = headerOf(lines, inputs);
+  assert.deepEqual(header.get("fp"), { fn: true, arity: 1 });
+  assert.deepEqual(header.get("sel"), { fn: true, arity: 2 });
+  assert.deepEqual(header.get("mix"), { fn: true, arity: 2 });
+  assert.deepEqual(header.get("rng"), { fn: false });
+  // An untraced function states no count.
+  assert.deepEqual(headerOf([{ name: "w", type: { kind: "L" } }], []).get("w"), { fn: true });
+});
+
+test("type header: an input's stated shape rides the header — values a host can hand in", () => {
+  const header = headerFromTypeFile(
+    [
+      "main : A",
+      "`このファイルで定義されていない名前（入力）`",
+      "k : Int",
+      "ch : Char",
+      "src : [Char ~Char]",
+      "nums : [Int ~Int]",
+      "txt : Str",
+      "open : A",
+      "fun : Int -> Int",
+    ].join("\n"),
+  );
+  assert.deepEqual(header.get("k"), { fn: false, input: { kind: "int" } });
+  assert.deepEqual(header.get("ch"), { fn: false, input: { kind: "char" } });
+  assert.deepEqual(header.get("src"), { fn: false, input: { kind: "seq", elem: "char" } });
+  assert.deepEqual(header.get("nums"), { fn: false, input: { kind: "seq", elem: "int" } });
+  assert.deepEqual(header.get("txt"), { fn: false, input: { kind: "seq", elem: "char" } });
+  // A stated type that is no hand-in shape carries no
+  // input: an abstract A stays open, an arrow is a
+  // function input (folded, not handed a value).
+  assert.deepEqual(header.get("open"), { fn: false });
+  assert.deepEqual(header.get("fun"), { fn: true, arity: 1 });
+  // A definition never carries an input shape, even
+  // with a hand-in type: its value is its own.
+  assert.deepEqual(header.get("main"), { fn: false });
+});
+
+test("type header: deriveHeader settles with the self-call folded back in", () => {
+  const src = ["gcd: a b ? (b = 0) & a | gcd b (a % b)", "r: gcd 12 18"].join("\n");
+  const { text, header } = deriveHeader(src);
+  assert.deepEqual(header.get("gcd"), { fn: true, arity: 2 });
+  // The mouths trace from the body; the result is measured
+  // from the file's own shown call — `gcd 12 18` answers an
+  // Int, so the return tail and the caller's type settle.
+  assert.equal(text, ["gcd : Int -> Int -> Int", "r   : Int"].join("\n"));
+});
+
+test("type file: the .st name is the source's name, in the same folder", () => {
+  assert.equal(stNameFor("foo.sign"), "foo.st");
+  assert.equal(stNameFor("dir/foo.sign"), "dir/foo.st");
+  assert.equal(stNameFor("dir/foo"), "dir/foo.st");
+  assert.equal(stNameFor("a.b/c"), "a.b/c.st");
+});
+
+test("type file: the .st sits beside its source and reads back as its header", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sign-st-"));
+  const src = ["r: add2 3 4", "add2: a b ? a + b"].join("\n");
+  writeFileSync(join(dir, "prog.sign"), src);
+  writeFileSync(join(dir, stNameFor("prog.sign")), deriveHeader(src).text);
+  const header = headerFromTypeFile(readFileSync(join(dir, "prog.st"), "utf8"));
+  const { rows } = readProgram(src, header);
+  assert.equal(printTree(rows[0]?.tree as never), "(apply (apply add2 3) 4)");
+});
+
+test("type file: a mixed header's seats — a bracket seat is one arrow step", () => {
+  const src = ["tw : d [~s] ? d + (s ' 0)", "tk : [c ~rest] k ? c + k"].join("\n");
+  assert.equal(
+    deriveTypes(src).text,
+    ["tw : A -> [A ~A] -> A", "tk : [A ~A] -> A -> A"].join("\n"),
+  );
+});
