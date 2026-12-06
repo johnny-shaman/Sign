@@ -7,6 +7,7 @@
 `型はデータで持つ: A=[0,0] / Int=[1,0] / Range=[2, 要素の種] (要素の種は生まれ: 1=Int / 6=Char。印字はどちらも Range) / 器=[3, 項目型の cons] / 矢印=[4, 座の型, 返りの型] / 積=[5, 項目型の cons] / Char=[6,0] / UInt=[7,0] / ?=[9,0] / ピンの取り消し=[99,0]`
 `0u リテラルは Char、0r / 0b リテラルは UInt の型になる (木は [21 符号位置] / [20 下位, 上位])。範囲の生まれは開始側で決まる: 開始が Char なら要素の種は 6、Int / UInt なら 1`
 `大きさは定義本体の木のノード数 (TS 版の treeSize/bodySize と同じ数え方) で、.st の最終節に書く`
+`比較の記録は答える値の生まれ: 単位形 (左が単位 0 / 1、右が対象) では対象の生まれ、連鎖では中央の項の生まれ、それ以外は左の生まれ (TS 版 comparisonType と同じ判断を tyOfCmp に写した)。ただし順序連鎖の木そのものはパーサが最初の比較だけを残すので (parser.sn の既知の相違)、連鎖の記録が中央に届くのは左に比較の木が立つ形の時だけで、書かれた連鎖では大きさも含めて TS 版と分かれる`
 
 tools@~
 lexer@~
@@ -483,8 +484,78 @@ tyArithMixUint : [~a] [~b] ?
 	((a ' 0) = 1) | ((b ' 0) = 1) | ((a ' 0) = 7) | ((b ' 0) = 7) : [7, 0]
 	[9, 0]
 
+`比較の型: 答える値の生まれを記録する (TS 版 comparisonType の写し)。立っている witness は左だが、単位形では対象が答えるので対象の生まれを記録する。連鎖 — 左そのものが比較の木 — は範囲の読みが全体を先に取るので、中央の項 (左の木の右の子) の生まれを記録し、単位形の判定は輪の中には届かない`
 tyOfCmp : [tag code [~l] [~r] ~tl] [~binds] [~genv] ?
+	((l ' 0) = 7) & ((tyCmpChainCode (l ' 1)) = 1) : tyOfCmpCenter l binds genv
+	tyOfCmpFlat code l r binds genv
+
+`連鎖の左に立つ比較の符号か: = (61) と == (6161) は右へ畳む側なので除き、それ以外の比較符号は全部含む (TS 版の枝の形: COMPARISON_OPS から = と == を除いたもの)`
+tyCmpChainCode : code ?
+	(code = 61) | (code = 6161) : 0
+	1
+
+`連鎖の記録は中央の項: 左の比較の木の右の子の型`
+tyOfCmpCenter : [tag code [~l] [~r] ~tl] [~binds] [~genv] ?
+	tyOf r binds genv
+
+tyOfCmpFlat : code [~l] [~r] [~binds] [~genv] ?
+	((tyIsOrder code) = 1) & ((tyIsUnitForm code l r) = 1) : tyOfCmpUnit l r binds genv
 	tyOf l binds genv
+
+`順序族の符号か (< 60 / <= 6061 / > 62 / >= 6261)`
+tyIsOrder : code ?
+	(code = 60) | (code = 6061) | (code = 62) | (code = 6261) : 1
+	0
+
+`単位形の記録: 対象の生まれが運ばれる側 (Int / UInt / A) ならそれ、でなければ左の生まれ。TS 版では Char の対象は Float 綴りの単位の横でだけ運ばれるが、この段の型の言葉には Float が無く単位リテラルは常に Int になるので、Char の対象はここでは運ばれない (Int 綴りの単位の横で Char が運ばれない TS 版の読みと一致する)`
+tyOfCmpUnit : [~l] [~r] [~binds] [~genv] ?
+	tyOfCmpUnitGo (tyOf l binds genv) (tyOf r binds genv)
+
+tyOfCmpUnitGo : [~lt] [~rt] ?
+	(rt ' 0) = 1 : rt
+	(rt ' 0) = 7 : rt
+	(rt ' 0) = 0 : rt
+	lt
+
+`単位形か: 左が単位リテラル (0 か 1) で、右がリテラルでない対象の式で、単位 1 の時は含む演算子 (<= / >=) の時だけ (TS 版 isUnitForm の写し)`
+tyIsUnitForm : code [~l] [~r] ?
+	tyIsUnitFormU code r (tyUnitVal l)
+
+tyIsUnitFormU : code [~r] lu ?
+	lu < 0 : 0
+	(tyUnitVal r) >= 0 : 0
+	(tyBareLit r) = 1 : 0
+	lu = 1 : tyIsUnitFormOne code
+	1
+
+`単位 1 が組になるのは含む演算子だけ`
+tyIsUnitFormOne : code ?
+	(code = 6061) | (code = 6261) : 1
+	0
+
+`木が運ぶ単位: 括りを剥がした先が数のリテラルで、その値が 0 か 1 の時だけその値。語の綴り (0r / 0b は木 20、0u は木 21) は単位ではない。単位でなければ -1 (TS 版 unitLiteralValue の写し: この段の数リテラルは FPU の値そのものなので、Int 綴りも Float 綴りも同じ葉に届く)`
+tyUnitVal : [~t] ?
+	(t ' 0) = 15 : tyUnitValBr t
+	(t ' 0) = 1 : tyUnitValNum (t ' 1)
+	-1
+
+`括りの中身は get で掴まずパターンで開く (木は cons の形なので、計算した get でレコードを掴むとコンパイル段で化ける)`
+tyUnitValBr : [tag [~inner] ~tl] ?
+	tyUnitVal inner
+
+tyUnitValNum : v ?
+	v = 0 : 0
+	v = 1 : 1
+	-1
+
+`木が剥いたリテラルそのものか (数の葉 1 / 語の葉 20 / 文字の葉 21。TS 版 isBareLiteral の写し)`
+tyBareLit : [~t] ?
+	(t ' 0) = 15 : tyBareLitBr t
+	((t ' 0) = 1) | ((t ' 0) = 20) | ((t ' 0) = 21) : 1
+	0
+
+tyBareLitBr : [tag [~inner] ~tl] ?
+	tyBareLit inner
 
 tyOfAnd : [tag [~l] [~r] ~tl] [~binds] [~genv] ?
 	tyOf r binds genv

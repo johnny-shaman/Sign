@@ -173,6 +173,36 @@ const corpus: ReadonlyArray<readonly [string, string]> = [
   ["uintPinGuard", "f : x ? (x ~ 0u65)"],
   ["uintPinInt", "f : x ? (x ~ 101)"],
   ["uintFnBody", "f : u ? u + 0r1"],
+  // The unit forms and the chain rule (the comparison
+  // record follows the value the comparison ANSWERS).
+  // A comparison whose left is a unit literal (0 with
+  // all four order operators, 1 with the inclusive
+  // pair) and whose right is a subject expression
+  // records the SUBJECT's birth when the value stage
+  // carries it (the number family and open A); the
+  // excluded pair (1 < x, 1 > x) and a non-unit bound
+  // (5 < x) record the left as before, a word-spelled
+  // 0r0 is not a unit, a bracketed literal subject is
+  // bare (no form), and a vessel subject is not
+  // carried. An equality chain records the leftmost,
+  // as it always did. All byte-for-byte the TS
+  // derivation; the Float births and the order chains
+  // are pinned divergences below.
+  ["unitFormUInt", "u : 0r10\nw : 0 < u"],
+  ["unitFormSixUInt", "u : 0r10\na : 0 < u\nb : 0 > u\nc : 0 <= u\nd : 0 >= u\ne : 1 <= u\nf : 1 >= u"],
+  ["unitFormSixOpen", "a : 0 < y\nb : 0 > y\nc : 0 <= y\nd : 0 >= y\ne : 1 <= y\nf : 1 >= y"],
+  ["unitFormOpen", "w : 0 < y"],
+  ["unitFormIntSubject", "i : 7\nj : 0 < i"],
+  ["unitFormExcluded", "x : 5\ng : 1 < x\nh : 5 < x"],
+  ["unitFormCharMix", "c : 0u61\nm : 0 < c"],
+  ["unitFormWordUnit", "x : 5\nw : 0r0 < x"],
+  ["unitFormNegZero", "u : 0r10\nw : -0 < u"],
+  ["unitFormBody", "f : x ? 0 < x"],
+  ["unitFormSubjectExpr", "u : 0r10\nw : 0 < u + 1"],
+  ["unitFormLitRight", "w : 0 < 5"],
+  ["unitFormVesselSubject", "v : [1 2]\nw : 0 < v"],
+  ["unitFormBracketedWord", "w : 0 < [0r10]"],
+  ["chainEqLeftmost", "w : 1 = 2 = 1"],
 ];
 
 for (const [name, program] of corpus) {
@@ -342,5 +372,126 @@ test("type.sn pins the range-slice divergence for a char range", () => {
       "s : 4",
       "r : 6",
     ].join("\n"),
+  );
+});
+
+/** Pinned divergence — a Float subject under a unit
+ *  form. The unit-form rule itself is at parity (the
+ *  corpus above): the record follows the subject's
+ *  birth on both sides. What differs is the birth the
+ *  subject carries before the rule runs: the mini
+ *  lexer has no decimal point, so `5.5` reads as the
+ *  two-term construct [5 5] — a vessel of two Ints —
+ *  and type.sn's type language has no Float kind. The
+ *  vessel is not a carried subject, so a falls back to
+ *  the unit's Int here, where TS carries the Float. */
+test("type.sn pins the Float-subject divergence under a unit form", () => {
+  const program = "x : 5.5\na : 0 < x";
+  assert.equal(
+    deriveTypes(program).text,
+    ["x : Float", "a : Float", "sizes", "x : 1", "a : 3"].join("\n"),
+  );
+  assert.equal(
+    runTypeSn(program),
+    ["x : [Int Int]", "a : Int", "sizes", "x : 3", "a : 3"].join("\n"),
+  );
+});
+
+/** Pinned divergence — a Char subject beside a
+ *  Float-spelled unit, the one spelling whose unit
+ *  form carries a Char subject in TS. `0.0` never
+ *  reaches a mini tree (no decimal point in the mini
+ *  lexer): it reads as the construct [0 0], so n's
+ *  body is a vessel of two Ints, not a comparison at
+ *  all. Beside an Int-spelled unit the Char subject is
+ *  not carried on either side (unitFormCharMix). */
+test("type.sn pins the Float-spelled unit divergence for a char subject", () => {
+  const program = "c : 0u61\nn : 0.0 < c";
+  assert.equal(
+    deriveTypes(program).text,
+    ["c : Char", "n : Char", "sizes", "c : 1", "n : 3"].join("\n"),
+  );
+  assert.equal(
+    runTypeSn(program),
+    ["c : Char", "n : [Int Int]", "sizes", "c : 1", "n : 5"].join("\n"),
+  );
+});
+
+/** Pinned divergences — order chains. The chain rule
+ *  (a chain records its CENTER term's birth) is
+ *  implemented in type.sn's tyOfCmp, mirroring the
+ *  oracle's branch order, but the mini parser never
+ *  builds a chain tree: parseCmp keeps only the first
+ *  comparison of an order chain and the tail leaks
+ *  out as a phantom definition (parser.sn's own
+ *  documented divergence — the center-taking reading
+ *  is not implemented there). So the .st is derived
+ *  from the first link alone: where that link is
+ *  itself a unit form carrying the center's birth,
+ *  the TYPE now agrees and only the size counts the
+ *  dropped tail (the first three tests); where it is
+ *  not — a Char center beside an Int-spelled unit,
+ *  which the unit-form gate does not carry, and a
+ *  descending chain whose first link has no unit on
+ *  the left — the record differs as well (the last
+ *  two). The gap lives in the parser, not in the
+ *  comparison typing. */
+test("type.sn pins the order-chain divergence (open center)", () => {
+  const program = "w : 0 < y < 10";
+  assert.equal(
+    deriveTypes(program).text,
+    ["w : A", "inputs", "y : A", "sizes", "w : 5"].join("\n"),
+  );
+  assert.equal(
+    runTypeSn(program),
+    ["w : A", "inputs", "y : A", "sizes", "w : 3"].join("\n"),
+  );
+});
+
+test("type.sn pins the order-chain divergence (Int center)", () => {
+  const program = "i : 7\ng : 0 < i < 10";
+  assert.equal(
+    deriveTypes(program).text,
+    ["i : Int", "g : Int", "sizes", "i : 1", "g : 5"].join("\n"),
+  );
+  assert.equal(
+    runTypeSn(program),
+    ["i : Int", "g : Int", "sizes", "i : 1", "g : 3"].join("\n"),
+  );
+});
+
+test("type.sn pins the order-chain divergence (UInt center)", () => {
+  const program = "u : 0r10\nd : 0 < u < 100";
+  assert.equal(
+    deriveTypes(program).text,
+    ["u : UInt", "d : UInt", "sizes", "u : 1", "d : 5"].join("\n"),
+  );
+  assert.equal(
+    runTypeSn(program),
+    ["u : UInt", "d : UInt", "sizes", "u : 1", "d : 3"].join("\n"),
+  );
+});
+
+test("type.sn pins the order-chain divergence (Char center)", () => {
+  const program = "h : 0u61\ne : 0 < h < 100";
+  assert.equal(
+    deriveTypes(program).text,
+    ["h : Char", "e : Char", "sizes", "h : 1", "e : 5"].join("\n"),
+  );
+  assert.equal(
+    runTypeSn(program),
+    ["h : Char", "e : Int", "sizes", "h : 1", "e : 3"].join("\n"),
+  );
+});
+
+test("type.sn pins the order-chain divergence (descending)", () => {
+  const program = "u : 0r10\nd : 10 > u > 0";
+  assert.equal(
+    deriveTypes(program).text,
+    ["u : UInt", "d : UInt", "sizes", "u : 1", "d : 5"].join("\n"),
+  );
+  assert.equal(
+    runTypeSn(program),
+    ["u : UInt", "d : Int", "sizes", "u : 1", "d : 3"].join("\n"),
   );
 });
