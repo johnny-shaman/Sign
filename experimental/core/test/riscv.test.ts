@@ -471,7 +471,7 @@ test("riscv: sequences — builds, gets, slices, folds, spread, pattern seats", 
   ]);
 });
 
-test("riscv: structures keep their fields' flags; defaults fill in order", { skip: qemuSkip }, () => {
+test("riscv: structures hold the fields that stand; defaults fill in order", { skip: qemuSkip }, () => {
   const src = [
     "pt :",
     "\tx : 3",
@@ -502,6 +502,40 @@ test("riscv: structures keep their fields' flags; defaults fill in order", { ski
   // 10 binds x, and y's default x + 1 = 11 fills.
   // (The old force law answered !_ here.)
   assert.deepEqual(lines.slice(4), ["7", "!_", "11", "15", "21"]);
+});
+
+test("riscv: a !_ field is not in the structure — positions shift, an all-!_ structure is !_ (ruling, 2026-12-06)", { skip: qemuSkip }, () => {
+  // The same alignment as the WASM stage's: a field
+  // whose value is certainly !_ leaves the shape, a
+  // field that may be !_ is skipped by name (a compiled
+  // shape is static), and a structure whose fields all
+  // drop answers !_ itself.
+  const src = [
+    "s :",
+    "\ta : 1 / 0", // certainly !_ : not in the structure
+    "\tb : 7",
+    "p0 : s ' 0", // positions count the kept fields: b stands at 0
+    "p1 : s ' 1", // past the kept fields: !_
+    "na : s ' a", // the dropped field reads as a missing field
+    "af :",
+    "\ta : 1 / 0",
+    "\tb : 1 / 0", // every field drops: the structure is !_
+  ].join("\n");
+  const lines = runQemu(src);
+  assert.match(lines[0] as string, /^[0-9]+$/); // s, a record
+  assert.deepEqual(lines.slice(1), ["7", "!_", "!_", "!_"]);
+  const open = compileProgramRiscv("mf :\n\ta : 2 < 1\n\tb : 9\nmv : mf ' b");
+  assert.deepEqual(open.skipped.map((s) => [s.name, s.reason]), [
+    ["mf", "a structure field that may be !_ (a later piece)"],
+    ["mv", "a name outside the compiled slice"],
+  ]);
+  // Range values are outside this slice as they stand;
+  // the void-end forms skip with the family's reasons.
+  const range = compileProgramRiscv("r : (1 ~+ 2 ~ (1 / 0))\nw : 3");
+  assert.deepEqual(range.skipped.map((s) => [s.name, s.reason]), [
+    ["r", "the operator ~+ is outside the slice"],
+  ]);
+  assert.deepEqual(range.compiled, ["w"]);
 });
 
 test("riscv: the binding law — a !_ argument binds nothing (2026-12-06)", { skip: qemuSkip }, () => {

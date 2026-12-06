@@ -386,6 +386,43 @@ test("the stepped ranges are open sequences, capped by a following ~ (§3.7)", (
   assert.deepEqual(lineValues("((1 ~ 5) ~+ 2) ' 0~"), ["1 3 5"]); // re-stepping keeps the end
 });
 
+test("a !_ range end leaves the descriptor open; a !_ start or step still voids it (ruling, 2026-12-06)", () => {
+  // The end is the one part whose absence the values
+  // themselves settle: the descriptor stands open, as
+  // the same range written without an end, and every
+  // consumption answers as the open range's does. A
+  // walk stops at the first !_ value the step produces
+  // (here the Int-overflow step), the last present
+  // value being the final element — the pop.
+  const V = "(1 / 0)";
+  assert.deepEqual(
+    allValues(`r : (1 ~+ 2 ~ ${V})\nr ' 0\nr ' 3\nr ' [0 ~ 2]`),
+    ["1 ~+ 2", "1", "7", "1 3 5"],
+  );
+  assert.deepEqual(lineValues(`(9223372036854775806 ~+ 5 ~ ${V}) ' 0`), ["9223372036854775806"]);
+  assert.deepEqual(lineValues(`(9223372036854775806 ~+ 5 ~ ${V}) ' 1`), ["!_"]);
+  assert.deepEqual(lineValues(`(9223372036854775806 ~+ 5 ~ ${V}) ' -1`), ["9223372036854775806"]);
+  assert.deepEqual(lineValues(`(9223372036854775806 ~+ 5 ~ ${V}) ' [0 ~ 3]`), ["9223372036854775806"]);
+  // The interval spelling settles to the open stepped
+  // form; a char start settles by its code, as written.
+  assert.deepEqual(lineValues(`(5 ~ ${V})`), ["5 ~+ 1"]);
+  assert.deepEqual(lineValues(`(\\a ~ ${V})`), ["\\a ~+ 1"]);
+  // A !_ cap on an already-bounded range contributes
+  // nothing: the range stands as it was, and a real
+  // cap written after it still applies.
+  assert.deepEqual(lineValues(`((1 ~ 5) ~ ${V}) ' -1`), ["5"]);
+  assert.deepEqual(lineValues(`((5 ~ ${V}) ~ 9) ' -1`), ["9"]);
+  // The void-end descriptor IS the open descriptor:
+  // deep equality holds against its open twin.
+  assert.deepEqual(lineValues(`(5 ~ ${V}) == (5 ~+ 1)`), ["5 ~+ 1"]);
+  // The point-free path settles the same way.
+  assert.deepEqual(lineValues(`[~ ${V}] 5`), ["5 ~+ 1"]);
+  // A !_ start or a !_ step still voids the whole
+  // descriptor at construction, unchanged.
+  assert.deepEqual(lineValues(`(${V} ~ 5)`), ["!_"]);
+  assert.deepEqual(lineValues(`(5 ~+ ${V})`), ["!_"]);
+});
+
 test("a range point-free is a plain two-argument function (R32)", () => {
   assert.deepEqual(lineValues("[~+] 1 2"), ["1 ~+ 2"]);
   assert.deepEqual(lineValues("[1 ~+ 2]"), ["1 ~+ 2"]);
@@ -716,6 +753,50 @@ test("== on structures is the data being the same, in written order", () => {
   assert.deepEqual(allValues(src), ["[x : 3]", "!_"]);
   const blocks = "a :\n\tx : 3\n\ty : 4\nb :\n\ty : 4\n\tx : 3\na == b\na == a";
   assert.deepEqual(allValues(blocks), ["[x : 3 y : 4]", "[y : 4 x : 3]", "!_", "[x : 3 y : 4]"]);
+});
+
+test("a !_ field is not in the structure (ruling, 2026-12-06)", () => {
+  // A field whose value is !_ drops at construction,
+  // exactly as a sequence drops a !_ member (R84):
+  // printing shows only the fields that stand, a get
+  // of the dropped field answers as a missing field's
+  // does, and positions count the kept fields only.
+  const src = "s :\n\ta : 1 / 0\n\tb : 2\ns ' a\ns ' b\ns ' 0\ns ' 1";
+  assert.deepEqual(allValues(src), ["[b : 2]", "!_", "2", "2", "!_"]);
+  // Two structures differing only by a !_ field are
+  // deep-equal now (the standing field used to poison
+  // == for the whole structure).
+  const twins = "a :\n\tx : 1 / 0\n\ty : 2\nb :\n\ty : 2\na == b";
+  assert.deepEqual(allValues(twins), ["[y : 2]", "[y : 2]", "[y : 2]"]);
+  // A structure whose every field is !_ is !_ itself,
+  // as an all-!_ sequence is.
+  assert.deepEqual(allValues("s :\n\ta : 1 / 0\n\tb : 1 / 0"), ["!_"]);
+  // A pattern seat receives a dropped field exactly
+  // as it receives a missing one.
+  const seat = "s :\n\ta : 1 / 0\n\tb : 2\nf : [a b] ? b\ng : f s";
+  const missing = "s :\n\tb : 2\nf : [a b] ? b\ng : f s";
+  assert.deepEqual(allValues(seat), ["[b : 2]", "<function>", "2"]);
+  assert.deepEqual(allValues(seat), allValues(missing));
+  // A field holding a function stands; the drop is
+  // recursive through nested structures; a field that
+  // reads a dropped field reads !_ (the surviving
+  // side answers, as everywhere).
+  assert.deepEqual(
+    allValues("s :\n\tg : x ? x + 1\n\tz : 1 / 0\n(s ' g) 5"),
+    ["[g : <function>]", "6"],
+  );
+  assert.deepEqual(
+    allValues("s :\n\ta :\n\t\tx : 1 / 0\n\t\ty : 3\n\tb : 2"),
+    ["[a : [y : 3] b : 2]"],
+  );
+  assert.deepEqual(allValues("s :\n\ta : 1 / 0\n\tb : a + 1"), ["[b : 1]"]);
+});
+
+test("the unary marks at !_: - and !! answer !_ (ruling, 2026-12-06)", () => {
+  // The unary row of the void table, confirmed as it
+  // stands: void in → void out, where the binary
+  // operators answer the surviving side.
+  assert.deepEqual(lineValues("-(1 / 0)\n!!(1 / 0)\n-5\n!!5"), ["!_", "!_", "-5", "-6"]);
 });
 
 test("a structure is received by pattern names matching its fields (§3.5)", () => {

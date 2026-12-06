@@ -72,8 +72,12 @@
  *    elements; a computed `!_` element drops);
  *    literal-key gets; folds; a written row spreading
  *    over a plain function's mouths (R35); vessel
- *    pattern seats; structure records whose fields
- *    keep their (value, flag) pairs; parameter-block
+ *    pattern seats; structure records holding the
+ *    fields that stand as (value, flag) pairs (a
+ *    field whose value is !_ is not in the structure
+ *    — ruling, 2026-12-06 — so a certainly-!_ field
+ *    leaves the shape and a field that may be !_ is
+ *    outside the slice); parameter-block
  *    defaults filled in the prologue (R107), with
  *    (value, flag) argument pairs in the registers —
  *    at most four mouths, as pairs take two
@@ -653,7 +657,10 @@ function mayBeVoid(tree: Tree, env: CheckEnv): boolean {
         : true;
     }
     case "struct":
-      return false;
+      // A structure is !_ only when every field drops:
+      // a field whose value is !_ is not in the structure
+      // (ruling, 2026-12-06), as with a sequence's items.
+      return tree.fields.every((f) => mayBeVoid(f.value, env));
     case "construct":
     case "product":
       return tree.items.every((item) => mayBeVoid(item, env));
@@ -713,8 +720,9 @@ function argMayBeVoid(tree: Tree, env: CheckEnv): boolean {
  *  sound under-approximation: the literal itself, and
  *  a division or remainder by the literal 0 whose
  *  dividend is certainly present (a `!_` dividend
- *  answers the divisor instead — `/` takes the other
- *  side as its prescribed value). Everything else is
+ *  answers the divisor instead — the surviving side
+ *  answers, as the surviving-side law states).
+ *  Everything else is
  *  left open: too narrow only loses cases, it never
  *  misjudges one. The binding law's bookkeeping uses
  *  it to tell a deterministic vacancy (the arguments
@@ -727,6 +735,11 @@ function certainlyVoid(tree: Tree, env: CheckEnv): boolean {
       return true;
     case "bracket":
       return certainlyVoid(tree.inner, env);
+    case "struct":
+      // A structure whose fields are all certainly !_ is
+      // certainly !_ itself: every field drops (ruling,
+      // 2026-12-06), as an all-void sequence is !_.
+      return tree.fields.every((f) => certainlyVoid(f.value, env));
     case "infix":
       return (
         (tree.op === "/" || tree.op === "%") &&
@@ -744,8 +757,9 @@ function certainlyVoid(tree: Tree, env: CheckEnv): boolean {
  *  companion under-approximation: the written
  *  literals `mayBeVoid` counts present, parameters
  *  (a mouth never holds `!_`), value definitions the
- *  derivation proved never answer `!_`, a structure,
- *  a vessel with a certainly-present element, and
+ *  derivation proved never answer `!_`, a structure
+ *  with a certainly-present field, a vessel with a
+ *  certainly-present element, and
  *  `+` / `-` / `*` over certainly-present operands.
  *  (Ported from compile.ts.) */
 function certainlyPresent(tree: Tree, env: CheckEnv): boolean {
@@ -767,7 +781,10 @@ function certainlyPresent(tree: Tree, env: CheckEnv): boolean {
     case "bracket":
       return certainlyPresent(tree.inner, env);
     case "struct":
-      return true; // a structure is present, whatever its fields hold
+      // A structure stands when one field stands: the
+      // fields that drop are the !_ ones (ruling,
+      // 2026-12-06), as with a vessel's elements.
+      return tree.fields.some((f) => certainlyPresent(f.value, env));
     case "construct":
     case "product":
       return tree.items.some((item) => certainlyPresent(item, env));
@@ -780,6 +797,41 @@ function certainlyPresent(tree: Tree, env: CheckEnv): boolean {
     default:
       return false;
   }
+}
+
+/** How a structure field's presence settles, for the
+ *  shape the checker carries (ruling, 2026-12-06):
+ *  "drops" when the value is certainly `!_` (the field
+ *  is not in the structure), "stands" when it is
+ *  certainly present, "open" when the value settles
+ *  it at runtime — an open field is outside the
+ *  slice, a compiled shape being static. The forms
+ *  the blunt approximations miss are read directly:
+ *  a written literal stands as it stands (the empty
+ *  string aside — it is `!_` itself, R84), a `$`
+ *  lift stands as the address it answers, and a
+ *  function value — the function a name denotes, a
+ *  point-free form — stands as it stands, a field
+ *  not being an evaluation site.
+ *  (Ported from compile.ts.) */
+function fieldPresence(tree: Tree, env: CheckEnv): "drops" | "stands" | "open" {
+  if (certainlyVoid(tree, env)) return "drops";
+  if (tree.type === "bracket") return fieldPresence(tree.inner, env);
+  if (tree.type === "literal") return tree.text === "``" ? "drops" : "stands";
+  if (tree.type === "marked") {
+    const key = tree.marks.join(" ");
+    if (key === "$" || key === "$ $" || key === "@ $") {
+      return "reason" in markedDen(tree.marks, tree.core, env) ? "open" : "stands";
+    }
+  }
+  // A function value stands as it stands — a field is
+  // not an evaluation site, so the function a name or
+  // a point-free form denotes is present in the field
+  // (the check below still gates the slice).
+  if (tree.type === "name" && env.infos.get(tree.text)?.kind === "fn") return "stands";
+  if (tree.type === "pointfree") return "stands";
+  if (certainlyPresent(tree, env)) return "stands";
+  return mayBeVoid(tree, env) ? "open" : "stands";
 }
 
 /** The binding law's static shadow: may this
@@ -1419,12 +1471,27 @@ function checkExpr(tree: Tree, env: CheckEnv): Check {
       return { kind: "seq", ...(elem !== undefined && !mixed ? { elem } : {}) };
     }
     case "struct": {
+      // A structure: its fields, in written order, each
+      // with the kind its value compiles to. A field
+      // whose value is certainly !_ is not in the
+      // structure (the value stage drops it — ruling,
+      // 2026-12-06), so it leaves the shape here too;
+      // a field that may be !_ settles the shape at
+      // runtime, and a compiled shape is static, so the
+      // construction is outside the slice, by name. A
+      // structure whose fields all drop answers !_ —
+      // it checks as the scalar a certainly-!_ value
+      // checks as, and its emission is the !_ pair.
       const fields: { name: string; kind: CheckOk }[] = [];
       for (const f of tree.fields) {
+        const presence = fieldPresence(f.value, env);
+        if (presence === "drops") continue;
         const c = checkExpr(f.value, env);
         if ("reason" in c) return c;
+        if (presence === "open") return { reason: "a structure field that may be !_ (a later piece)" };
         fields.push({ name: f.name, kind: c });
       }
+      if (fields.length === 0) return { kind: "int" };
       return { kind: "struct", fields };
     }
     case "marked": {
@@ -2372,9 +2439,21 @@ function emit(e: REmit, tree: Tree, tail = false, site = false): void {
     case "product":
       emitSeqBuild(e, tree.items);
       return;
-    case "struct":
-      emitStructBuild(e, tree.fields);
+    case "struct": {
+      // The record holds the fields the checker kept:
+      // a certainly-!_ field is not in the structure
+      // (ruling, 2026-12-06), and a structure whose
+      // fields all drop answers !_ itself.
+      const env = checkEnvOf(e);
+      const kept = tree.fields.filter((f) => fieldPresence(f.value, env) !== "drops");
+      if (kept.length === 0) {
+        a.li(A0, 0n);
+        a.li(A1, 0n); // the void pair itself
+        return;
+      }
+      emitStructBuild(e, kept);
       return;
+    }
     case "marked":
       emitMarked(e, tree);
       return;

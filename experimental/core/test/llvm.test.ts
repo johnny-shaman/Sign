@@ -205,6 +205,23 @@ test("llvm: the question = over composites and the char mix are outside the slic
   assert.equal(chr.skipped[0]?.reason, "a char literal is outside the slice");
 });
 
+test("llvm: structures and ranges — the void rulings' forms skip with the family's standing reasons (2026-12-06)", () => {
+  // Structures and range values are outside this slice
+  // as they stand; the void-field structure and the
+  // void-end range of the 2026-12-06 rulings skip with
+  // the same named reasons as their present forms —
+  // nothing is miscompiled.
+  const st = compileProgramLlvm("s :\n\ta : 1 / 0\n\tb : 2\nw : s ' b");
+  const stReasons = new Map(st.skipped.map((s) => [s.name, s.reason]));
+  assert.equal(stReasons.get("s"), "a structure is outside the slice (a later piece)");
+  assert.equal(stReasons.get("w"), "the operator ' is outside the slice (a later piece)");
+  const rg = compileProgramLlvm("r : (1 ~+ 2 ~ (1 / 0))\nw : 3");
+  assert.deepEqual(rg.compiled, ["w"]);
+  assert.deepEqual(rg.skipped.map((s) => [s.name, s.reason]), [
+    ["r", "the operator ~ is outside the slice (a later piece)"],
+  ]);
+});
+
 test("llvm: a program with skipped definitions still runs its compiled part", { skip: toolSkip }, () => {
   const src = ["s : `text`", "t : s", "a : 6 * 7"].join("\n");
   const { header } = deriveHeader(src);

@@ -630,7 +630,7 @@ test("compiler sequences: a pattern seat projects the vessel — a missing eleme
   assert.equal(val((exports["fv"] as Exported)()), 7n);
 });
 
-test("compiler structures: fields are (value, flag) pairs — a !_ field is kept, gets read by name and position", () => {
+test("compiler structures: fields are (value, flag) pairs — a certainly-!_ field is dropped, gets read by name and position", () => {
   const src = [
     "pt :",
     "  x : 3",
@@ -643,10 +643,11 @@ test("compiler structures: fields are (value, flag) pairs — a !_ field is kept
     "one : pt ' [0] ' x", // a one-position slice keeps its field
     "sl : pt ' [1~0] ' x", // a descending slice reverses the fields
     "vf :",
-    "  a : 2 < 1", // a field whose value is !_ is kept as a field
+    "  a : 1 / 0", // a field whose value is certainly !_ is not in the structure (ruling, 2026-12-06)
     "  b : 9",
-    "va : vf ' a",
+    "va : vf ' a", // the dropped field reads as a missing field: !_
     "vb : vf ' b",
+    "vp : vf ' 0", // positions count the kept fields only: b stands at 0
     "inner :",
     "  v : 7",
     "outer :",
@@ -675,11 +676,56 @@ test("compiler structures: fields are (value, flag) pairs — a !_ field is kept
   assert.equal(val((exports["sl"] as Exported)()), 3n);
   assert.equal(val((exports["va"] as Exported)()), undefined);
   assert.equal(val((exports["vb"] as Exported)()), 9n);
+  assert.equal(val((exports["vp"] as Exported)()), 9n);
   assert.equal(val((exports["ov"] as Exported)()), 7n);
   assert.equal(val((exports["mkv"] as Exported)()), 50n);
   assert.equal(val((exports["hf"] as Exported)()), 42n);
   assert.equal(val((exports["vv"] as Exported)()), 4n);
   assert.ok(result.structures.includes("pt"));
+});
+
+test("compiler structures: a field that may be !_ is skipped by name; an all-!_ structure answers !_ (ruling, 2026-12-06)", () => {
+  // The value stage drops a !_ field, so which fields
+  // stand is settled by the field values. A compiled
+  // shape is static: a field that may be !_ (a failing
+  // comparison, a get that can miss) cannot be held,
+  // and the construction is skipped by name — where a
+  // certainly-!_ field simply leaves the shape (the
+  // structures test above) and an all-!_ structure
+  // answers !_ itself.
+  const src = [
+    "mf :",
+    "  a : 2 < 1", // a comparison: may be !_
+    "  b : 9",
+    "mv : mf ' b", // a dependent of a skipped definition
+    "af :",
+    "  a : 1 / 0",
+    "  b : 1 / 0", // every field certainly !_ : the structure is !_
+    "ok : 5",
+  ].join("\n");
+  const { exports, result } = runWasm(src);
+  assert.deepEqual(result.skipped.map((s) => [s.name, s.reason]), [
+    ["mf", "a structure field that may be !_ (a later piece)"],
+    ["mv", "a name outside the compiled slice"],
+  ]);
+  assert.equal(val((exports["af"] as Exported)()), undefined); // !_ itself
+  assert.equal(val((exports["ok"] as Exported)()), 5n);
+});
+
+test("compiler ranges: a void end is the range family's standing skip — the operators are outside the slice", () => {
+  // Range values are outside this slice as they stand;
+  // the void-end forms (ruling, 2026-12-06) skip with
+  // the same named reasons as every range form.
+  const stepped = compileProgram("r : (1 ~+ 2 ~ (1 / 0))\nw : 3");
+  assert.deepEqual(stepped.skipped.map((s) => [s.name, s.reason]), [
+    ["r", "the operator ~+ is outside the slice"],
+  ]);
+  assert.deepEqual(stepped.compiled, ["w"]);
+  const interval = compileProgram("r : (5 ~ (1 / 0))\nw : 3");
+  assert.deepEqual(interval.skipped.map((s) => [s.name, s.reason]), [
+    ["r", "the operator ~ is outside the slice"],
+  ]);
+  assert.deepEqual(interval.compiled, ["w"]);
 });
 
 test("compiler defaults: a parameter block's defaults fill the open mouths (R107)", () => {

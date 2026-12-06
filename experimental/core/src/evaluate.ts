@@ -16,9 +16,20 @@
  *   and the R61 order (factors read as functions first, void factors
  *   removed, a single remaining factor stands in the product's place,
  *   whole-function factors voided together when 2+ remain).
- * - V5 arithmetic on Int: `!_` is the unit on both sides, division
- *   truncates toward zero, division by zero / overflow / negative
- *   exponent give `!_` with an information notice (V11).
+ * - V5 arithmetic on Int: the surviving-side law — a `!_`
+ *   operand binds nothing and the operation completes with
+ *   the present operand, the arithmetic face of the binding
+ *   law. (Statement settled, 2026-12-06: the prescribed-value
+ *   reading was a coincidence of `+` and `*`, the two
+ *   operations whose units — 0 and 1 — are exactly where
+ *   unit-substitution and surviving-side agree; for `-`,
+ *   `/`, `%` and the shifts they part, and the surviving
+ *   side is the law.) Division truncates toward zero,
+ *   division by zero / overflow / negative exponent give
+ *   `!_` with an information notice (V11). The unary row
+ *   of the same table: `-` and `!!` have no surviving
+ *   side, so a `!_` operand gives `!_` — void in, void out
+ *   (confirmed, 2026-12-06).
  * - V6 comparisons: holding gives the left side, failing gives `!_`;
  *   a `!_` on either side gives `!_`; three-term ranges give the
  *   middle; `=` on Int is `==`.
@@ -1224,7 +1235,13 @@ class Evaluator {
    * the fields shadow outer names and function fields capture the
    * finished map. A cycle among fields is !_ with a name-cycle
    * notice. Field values are not evaluation sites, so a field can
-   * hold a function as it is.
+   * hold a function as it is. A field whose value is !_ is not in
+   * the structure (ruling, 2026-12-06): a structure drops its
+   * absent members exactly as a sequence drops its void items
+   * (R84), so the get of a dropped field answers as a missing
+   * field's does and `==` is not poisoned by an absent field.
+   * A structure whose fields are all !_ is !_ itself, as an
+   * all-void sequence is.
    */
   private *evalStruct(
     fields: readonly { readonly name: string; readonly value: Tree }[],
@@ -1263,7 +1280,11 @@ class Evaluator {
         vars.set(name, (yield { tree: (byName.get(name) as { value: Tree }).value, env: fieldEnv, line: line }));
       }
     }
-    return { type: "struct", fields: fields.map((f) => [f.name, vars.get(f.name) ?? VOID] as const) };
+    const live = fields
+      .map((f) => [f.name, vars.get(f.name) ?? VOID] as const)
+      .filter(([, v]) => v.type !== "void");
+    if (live.length === 0) return VOID; // every field absent: the structure is !_ (R84)
+    return { type: "struct", fields: live };
   }
 
   /**
@@ -1390,7 +1411,7 @@ class Evaluator {
         throw new SignNotYetError(line, "negation of a definition name (V5, V12)");
       }
       const value = (yield { tree: core, env: env, line: line });
-      if (value.type === "void") return VOID;
+      if (value.type === "void") return VOID; // the unary row of the void table: no surviving side, !_ in gives !_ out
       if (value.type === "fn") return VOID; // an operator straight on a function: no solution (R87)
       if (value.type === "place") {
         // An address has no negative: the address domain has
@@ -1407,7 +1428,7 @@ class Evaluator {
     if (tree.marks.length === 1 && tree.marks[0] === "!!") {
       // Bit-not: over Int and chars, in the 64-bit width.
       const value = (yield { tree: tree.core, env: env, line: line });
-      if (value.type === "void") return VOID;
+      if (value.type === "void") return VOID; // the unary row, as at negation: !_ in gives !_ out
       if (value.type === "place") return { type: "place", at: (~value.at) & ADDR_MASK, width: value.width }; // an address's bits, unsigned (R62)
       if (value.type === "uint") return this.uint(~value.value); // a UInt's bit-not stays in the word
       if (value.type === "int") return this.int(line, ~value.value);
@@ -1609,9 +1630,27 @@ class Evaluator {
    * stands as the end (a bound) or as a step (a count of code
    * steps), so `(\a ~ 101)` is a char range ending at code 101
    * and `(97 ~ \e)` an Int range bounded by \e's code.
+   * A !_ start or a !_ step leaves nothing to walk from or
+   * by, and the descriptor is !_. A !_ end does not kill the
+   * descriptor (ruling, 2026-12-06): the extent is settled by
+   * the values at consumption — the walk runs from the start
+   * by the step and stops at the first value the step cannot
+   * reach (an Int overflow, a code no char can stand for),
+   * the last present value being the final element. A !_
+   * cap on a range already standing contributes nothing, and
+   * an interval capped by !_ is the open progression by 1 —
+   * the descriptor an open range already is, consumed
+   * exactly as one.
    */
   private rangeInfix(op: string, l: Value, r: Value, line: number): Value {
-    if (l.type === "void" || r.type === "void") return VOID;
+    if (l.type === "void") return VOID; // a !_ start: no descriptor stands
+    if (r.type === "void") {
+      if (op !== "~") return VOID; // a !_ step: nothing to walk by
+      if (l.type === "range") return l; // a !_ cap contributes nothing
+      if (l.type === "char") return mkRange(BigInt(l.code), "~+", 1n, undefined, "char");
+      if (l.type === "int" || l.type === "uint") return mkRange(l.value, "~+", 1n, undefined, "int");
+      return VOID;
+    }
     const codeOf = (v: Value): bigint | undefined =>
       v.type === "int" || v.type === "uint" ? v.value : v.type === "char" ? BigInt(v.code) : undefined;
     const rc = codeOf(r);
@@ -2421,7 +2460,7 @@ class Evaluator {
       return CARRIED;
     }
     if (isCarried(l) || isCarried(r)) return CARRIED; // a carried !_ is carried onward (R62)
-    if (l.type === "void") return r.type === "fn" ? VOID : r; // !_ is the unit on both sides (V5)
+    if (l.type === "void") return r.type === "fn" ? VOID : r; // the surviving-side law (V5): the !_ operand binds nothing
     if (r.type === "void") return l.type === "fn" ? VOID : l;
     if (l.type === "float" || r.type === "float") {
       // A float on either side lifts the operation to Float;
@@ -2548,7 +2587,7 @@ class Evaluator {
       return CARRIED;
     }
     if (isCarried(l) || isCarried(r)) return CARRIED;
-    if (l.type === "void") return r.type === "fn" ? VOID : r;
+    if (l.type === "void") return r.type === "fn" ? VOID : r; // the surviving-side law, as in arithmetic (V5)
     if (r.type === "void") return l.type === "fn" ? VOID : l;
     const a = l.type === "int" || l.type === "uint" ? l.value : l.type === "char" ? BigInt(l.code) : undefined;
     const b = r.type === "int" || r.type === "uint" ? r.value : r.type === "char" ? BigInt(r.code) : undefined;
