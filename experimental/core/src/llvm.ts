@@ -4,14 +4,25 @@
  * for real machines only; WASM stays direct code
  * generation in compile.ts and the self-host). The
  * IR is text; a host turns it into a freestanding
- * riscv64 ELF with clang + lld and the runtime
- * assets in src/llvm/ (a startup that enters at
- * 0x80000000, a UART printer, and a linker script
- * that places .eh_frame explicitly — LLVM emits it
- * for the IR functions, and lld's orphan placement
- * would otherwise put it at the RAM base, where
- * QEMU's `-bios none` boot jumps, ahead of the
- * entry code).
+ * binary with clang + lld and the runtime assets
+ * in src/llvm/. Two targets stand side by side
+ * (the designer's direction, 2026-12-07: the
+ * backend is the dedicated line, and LLVM's point
+ * is target freedom — generated code also runs
+ * natively on this host): riscv64, bare metal under
+ * QEMU (a startup that enters at 0x80000000, a UART
+ * printer, and a linker script that places
+ * .eh_frame explicitly — LLVM emits it for the IR
+ * functions, and lld's orphan placement would
+ * otherwise put it at the RAM base, where QEMU's
+ * `-bios none` boot jumps, ahead of the entry
+ * code), and x86-64 Linux (a startup that calls
+ * the entry from the kernel-provided stack, a
+ * printer writing to stdout with the write
+ * syscall). The module body is target-free: only
+ * the target triple / datalayout header lines name
+ * a target, chosen by compileProgramLlvm's target
+ * argument, whose default is riscv64.
  *
  * src/riscv.ts stays the QEMU-verified behavior
  * oracle for this stage: the same slice discipline
@@ -239,6 +250,12 @@ export interface LlvmSkippedDef {
   readonly name: string;
   readonly reason: string;
 }
+
+/** The machine the module is generated for. The
+ *  module body is the same for both; only the
+ *  header's target triple / datalayout lines (and
+ *  the runtime assets a host links) differ. */
+export type LlvmTarget = "riscv64" | "x86-64";
 
 export interface LlvmCompileResult {
   /** The module's LLVM IR text. */
@@ -1825,6 +1842,7 @@ export function compileProgramLlvm(
   source: string,
   header?: ReadonlyMap<string, HeaderSig>,
   counts?: ReadonlyMap<string, number>,
+  target: LlvmTarget = "riscv64",
 ): LlvmCompileResult {
   const { rows: readRows } = readProgram(source, header);
   // The loop -> down expansion: an ordinary loop
@@ -1946,8 +1964,17 @@ export function compileProgramLlvm(
   };
   const out: string[] = [];
   out.push(`; Sign LLVM stage — generated module`);
-  out.push(`target datalayout = "e-m:e-p:64:64-i64:64-i128:128-n64-S128"`);
-  out.push(`target triple = "riscv64-unknown-elf"`);
+  // The module's only target-specific lines: the
+  // header. Everything below them — the pair
+  // convention, the memo getters, the functions,
+  // the entry — is target-free IR.
+  if (target === "x86-64") {
+    out.push(`target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"`);
+    out.push(`target triple = "x86_64-pc-linux-gnu"`);
+  } else {
+    out.push(`target datalayout = "e-m:e-p:64:64-i64:64-i128:128-n64-S128"`);
+    out.push(`target triple = "riscv64-unknown-elf"`);
+  }
   out.push(`%pair = type { i64, i32 }`);
   out.push(`declare void @sign_print_result(i64, i32)`);
   out.push(``);

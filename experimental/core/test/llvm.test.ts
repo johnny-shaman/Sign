@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { compileProgramLlvm } from "../src/llvm.js";
-import type { LlvmCompileResult } from "../src/llvm.js";
+import type { LlvmCompileResult, LlvmTarget } from "../src/llvm.js";
 import { evaluateProgram, printValue } from "../src/evaluate.js";
 import { deriveHeader, deriveTypes, parseTypeFile } from "../src/types.js";
 
@@ -22,16 +22,41 @@ const toolSkip =
   !HAS_CLANG || !HAS_QEMU
     ? "clang and/or qemu-system-riscv64 is not installed"
     : false;
+/** The x86-64 runs are native: clang alone gates
+ *  them, no emulator. */
+const toolSkipX64 = !HAS_CLANG ? "clang is not installed" : false;
 
-/** Turn IR text into a freestanding riscv64 ELF
- *  with clang + lld and the stage's runtime assets:
- *  entry at 0x80000000, answers on the UART, the
- *  test finisher ends the run. */
-function buildElf(ir: string): string {
+/** Turn IR text into a freestanding binary with
+ *  clang + lld and the stage's runtime assets for
+ *  the target. riscv64: an ELF entered at
+ *  0x80000000, answers on the UART, the test
+ *  finisher ends the run. x86-64: a static Linux
+ *  executable whose startup calls the entry and
+ *  whose printer writes the answers to stdout. */
+function buildElf(ir: string, target: LlvmTarget = "riscv64"): string {
   const dir = mkdtempSync(join(tmpdir(), "sign-llvm-"));
   const ll = join(dir, "prog.ll");
-  const elf = join(dir, "prog.elf");
   writeFileSync(ll, ir);
+  if (target === "x86-64") {
+    const exe = join(dir, "prog");
+    execFileSync(
+      "clang",
+      [
+        "--target=x86_64-pc-linux-gnu",
+        "-O2", "-ffreestanding", "-nostdlib", "-static",
+        // The module states its own triple; clang's
+        // --target spelling canonicalizes differently
+        // and warns about overriding it.
+        "-Wno-override-module",
+        ll, join(ASSET_DIR, "rt-x64.c"), join(ASSET_DIR, "start-x64.S"),
+        "-fuse-ld=lld",
+        "-o", exe,
+      ],
+      { encoding: "utf8", timeout: 60000 },
+    );
+    return exe;
+  }
+  const elf = join(dir, "prog.elf");
   execFileSync(
     "clang",
     [
@@ -50,25 +75,37 @@ function buildElf(ir: string): string {
   return elf;
 }
 
+/** Run a built binary and return its answer lines:
+ *  under QEMU's virt machine for riscv64, directly
+ *  for x86-64. The contract is the same: one line
+ *  per value definition, a present value as signed
+ *  decimal, a void one as `!_`. */
+function runBinary(path: string, target: LlvmTarget, timeout: number): string[] {
+  const out =
+    target === "x86-64"
+      ? execFileSync(path, [], { encoding: "utf8", timeout })
+      : execFileSync(
+          "qemu-system-riscv64",
+          ["-M", "virt", "-m", "4096", "-bios", "none", "-kernel", path, "-display", "none", "-monitor", "none", "-serial", "stdio"],
+          { encoding: "utf8", timeout },
+        );
+  return out.split("\n").filter((l) => l.length > 0);
+}
+
 /** Compile, build, run under QEMU's virt machine,
  *  and return the lines printed on the UART plus
  *  the compile result. Asserts nothing was skipped:
  *  the run corpora are inside the slice. */
-function runLlvm(source: string, timeout = 15000): { lines: string[]; result: LlvmCompileResult } {
+function runLlvm(source: string, timeout = 15000, target: LlvmTarget = "riscv64"): { lines: string[]; result: LlvmCompileResult } {
   const { header } = deriveHeader(source);
-  const result = compileProgramLlvm(source, header);
+  const result = compileProgramLlvm(source, header, undefined, target);
   assert.deepEqual(
     result.skipped,
     [],
     `expected no skips, got ${JSON.stringify(result.skipped)}`,
   );
-  const elf = buildElf(result.ir);
-  const out = execFileSync(
-    "qemu-system-riscv64",
-    ["-M", "virt", "-m", "4096", "-bios", "none", "-kernel", elf, "-display", "none", "-monitor", "none", "-serial", "stdio"],
-    { encoding: "utf8", timeout },
-  );
-  return { lines: out.split("\n").filter((l) => l.length > 0), result };
+  const elf = buildElf(result.ir, target);
+  return { lines: runBinary(elf, target, timeout), result };
 }
 
 /** Compile, build, and run like runLlvm, but for
@@ -76,16 +113,11 @@ function runLlvm(source: string, timeout = 15000): { lines: string[]; result: Ll
  *  be skipped: the caller asserts the skips itself
  *  and compares only the compiled definitions'
  *  lines. */
-function runCompiled(source: string, timeout = 15000): { lines: string[]; result: LlvmCompileResult } {
+function runCompiled(source: string, timeout = 15000, target: LlvmTarget = "riscv64"): { lines: string[]; result: LlvmCompileResult } {
   const { header } = deriveHeader(source);
-  const result = compileProgramLlvm(source, header);
-  const elf = buildElf(result.ir);
-  const out = execFileSync(
-    "qemu-system-riscv64",
-    ["-M", "virt", "-m", "4096", "-bios", "none", "-kernel", elf, "-display", "none", "-monitor", "none", "-serial", "stdio"],
-    { encoding: "utf8", timeout },
-  );
-  return { lines: out.split("\n").filter((l) => l.length > 0), result };
+  const result = compileProgramLlvm(source, header, undefined, target);
+  const elf = buildElf(result.ir, target);
+  return { lines: runBinary(elf, target, timeout), result };
 }
 
 /** The interpreter's printed answers for the given
@@ -690,21 +722,16 @@ function selectCount(text: string): number {
 
 /** Compile with the type file's counts handed in,
  *  build, and run like runLlvm. */
-function runLlvmCounted(source: string, timeout = 15000): { lines: string[]; result: LlvmCompileResult } {
+function runLlvmCounted(source: string, timeout = 15000, target: LlvmTarget = "riscv64"): { lines: string[]; result: LlvmCompileResult } {
   const { header } = deriveHeader(source);
-  const result = compileProgramLlvm(source, header, countsOf(source));
+  const result = compileProgramLlvm(source, header, countsOf(source), target);
   assert.deepEqual(
     result.skipped,
     [],
     `expected no skips, got ${JSON.stringify(result.skipped)}`,
   );
-  const elf = buildElf(result.ir);
-  const out = execFileSync(
-    "qemu-system-riscv64",
-    ["-M", "virt", "-m", "4096", "-bios", "none", "-kernel", elf, "-display", "none", "-monitor", "none", "-serial", "stdio"],
-    { encoding: "utf8", timeout },
-  );
-  return { lines: out.split("\n").filter((l) => l.length > 0), result };
+  const elf = buildElf(result.ir, target);
+  return { lines: runBinary(elf, target, timeout), result };
 }
 
 const rule1GetterSrc = [
@@ -1308,8 +1335,8 @@ test("llvm: a point-free unit form is outside the slice, by name (2026-12-06)", 
 
 /** The lines of the named value definitions of a
  *  run, in the order named. */
-function linesFor(source: string, names: readonly string[]): string[] {
-  const { lines, result } = runLlvm(source);
+function linesFor(source: string, names: readonly string[], target: LlvmTarget = "riscv64"): string[] {
+  const { lines, result } = runLlvm(source, 15000, target);
   return names.map((n) => {
     const i = result.values.indexOf(n);
     assert.ok(i >= 0, `${n} is not a compiled value of the program`);
@@ -1554,4 +1581,421 @@ test("llvm: countdown erasure — the closed form wraps exactly as the loop wrap
   assert.deepEqual(runLlvm(erased).lines, ["-4611686018427387904", "0"]);
   assert.deepEqual(linesFor(twin, ["r3", "r4"]), ["-4611686018427387904", "0"]);
   assert.deepEqual(interpreterLines(erased, ["r3", "r4"]), ["!_", "!_"]);
+});
+
+/* ------------------------------------------------------------------ */
+/* The x86-64 target (2026-12-07): the same corpus, run natively on   */
+/* this host. The module body is target-free — the target argument    */
+/* changes only the header's triple / datalayout lines — so every     */
+/* answer below is the riscv64 run's answer and the value stage's.    */
+/* The riscv64 tests above keep their own pins; these are the same    */
+/* programs through the native build (clang + the x64 runtime         */
+/* assets, no emulator).                                              */
+/* ------------------------------------------------------------------ */
+
+test("llvm: the x86-64 target changes only the module header", () => {
+  const src = loopSource("k", 8, ["k: 42"], 10);
+  const { header } = deriveHeader(src);
+  const rv = compileProgramLlvm(src, header);
+  const x64 = compileProgramLlvm(src, header, undefined, "x86-64");
+  assert.ok(rv.ir.includes(`target triple = "riscv64-unknown-elf"`), rv.ir);
+  assert.ok(x64.ir.includes(`target triple = "x86_64-pc-linux-gnu"`), x64.ir);
+  // Lines 0-2 are the comment and the two header
+  // lines; everything from %pair down is identical.
+  const body = (ir: string) => ir.split("\n").slice(3).join("\n");
+  assert.equal(body(x64.ir), body(rv.ir));
+  assert.deepEqual(x64.compiled, rv.compiled);
+  assert.deepEqual(x64.values, rv.values);
+  assert.deepEqual(x64.arities, rv.arities);
+  assert.deepEqual(x64.skipped, rv.skipped);
+});
+
+test("llvm x86-64: the bench family runs natively and prints the known answers", { skip: toolSkipX64 }, () => {
+  const TURNS = 30000;
+  for (const program of benchPrograms) {
+    const { lines } = runLlvm(program.make(TURNS), 60000, "x86-64");
+    assert.deepEqual(
+      lines,
+      [...program.preludeLines, (program.perTurn * BigInt(TURNS)).toString()],
+      `${program.label}: got ${JSON.stringify(lines)}`,
+    );
+  }
+});
+
+test("llvm x86-64: arithmetic, the void laws, and functions with branch blocks match the interpreter", { skip: toolSkipX64 }, () => {
+  const arith = [
+    "a : 6 * 7",
+    "b : a + 8",
+    "c : 100 / 7",
+    "d : (0 - 7) / 2",
+    "e : 0 - 123456789",
+    "h : (3 + 4) * (10 - 25)",
+    "base : 40",
+    "k : base + 2",
+    "m : k * k - b",
+  ].join("\n");
+  const arithRun = runLlvm(arith, 15000, "x86-64");
+  assert.deepEqual(arithRun.lines, interpreterLines(arith, arithRun.result.values));
+  const voids = [
+    "a : 5 / 0",
+    "b : (5 / 0) + 3",
+    "c : 3 + (5 / 0)",
+    "d : (3 < 2)",
+    "e : ((3 < 2) | 7)",
+    "f : ((3 < 2) * 9)",
+    "g : 0 - 5 / 0",
+    "h : (2 < 3)",
+    "i : ((5 / 0) | (6 / 0))",
+    "j : (5 / 0) / 3",
+  ].join("\n");
+  const voidRun = runLlvm(voids, 15000, "x86-64");
+  assert.deepEqual(voidRun.lines, interpreterLines(voids, voidRun.result.values));
+  const fns = [
+    "inc: x ? x + 1",
+    "a: inc 41",
+    "down: n a?",
+    "\tn = 0: a",
+    "\tdown (n - 1) (a + 42)",
+    "r: down 100 0",
+    "f: n?",
+    "\tn = 0: 7",
+    "\tn = 1: 5 / 0",
+    "\t40",
+    "b: f 0",
+    "c: f 1",
+    "d: f 2",
+  ].join("\n");
+  const fnRun = runLlvm(fns, 15000, "x86-64");
+  assert.deepEqual(fnRun.lines, interpreterLines(fns, fnRun.result.values));
+  assert.deepEqual(fnRun.lines, ["42", "4200", "7", "40", "40"]);
+});
+
+test("llvm x86-64: a program with skipped definitions still runs its compiled part natively", { skip: toolSkipX64 }, () => {
+  const src = ["s : `text`", "t : s", "a : 6 * 7"].join("\n");
+  const { lines, result } = runCompiled(src, 15000, "x86-64");
+  assert.deepEqual(result.compiled, ["a"]);
+  assert.deepEqual(lines, ["42"]);
+});
+
+test("llvm x86-64: musttail — a non-erased tail loop runs 300,000 turns in one process, and mutual tail calls answer", { skip: toolSkipX64 }, () => {
+  // The count arrives through a computed expression,
+  // so the erasure proof misses and fn.down is a
+  // real musttail loop: 300,000 turns on a constant
+  // stack, natively.
+  const loop = [
+    "t: 300000",
+    "down: n a?",
+    "\tn = 0: a",
+    "\tdown (n - 1) (a + 42)",
+    "r: down (t + 0) 0",
+  ].join("\n");
+  assert.deepEqual(runLlvm(loop, 60000, "x86-64").lines, ["300000", "12600000"]);
+  // Mutual tail recursion crosses between two
+  // functions; the musttail shape must hold there
+  // too.
+  const mutual = runLlvm(mutualSrc, 15000, "x86-64");
+  assert.deepEqual(mutual.lines, interpreterLines(mutualSrc, mutual.result.values));
+  assert.deepEqual(mutual.lines, ["1", "6"]);
+});
+
+test("llvm x86-64: proven presence and counted calls match the interpreter", { skip: toolSkipX64 }, () => {
+  const src = [
+    "a : 6 * 7",
+    "b : a + 8",
+    "c : b * a",
+    "d : a / 2",
+    "e : a / 0",
+    "z : 1 / 0",
+    "w : z + 3",
+    "w2 : 3 + z",
+    "w3 : z * 9",
+    "t : (2 < 3)",
+    "u : t + 1",
+    "t2 : (3 < 2)",
+    "u2 : t2 + 1",
+    "v : (5 / 0) | 7",
+    "v2 : 7 | (5 / 0)",
+    "add: x y ? x + y",
+    "r: add 20 22",
+    "s: r + 1",
+  ].join("\n");
+  const run = runLlvm(src, 15000, "x86-64");
+  assert.deepEqual(run.lines, interpreterLines(src, run.result.values));
+  const counted = runLlvmCounted(allBranchSrc, 15000, "x86-64");
+  assert.deepEqual(counted.lines, ["105", "106"]);
+  const uncounted = runLlvm(allBranchSrc, 15000, "x86-64");
+  assert.deepEqual(uncounted.lines, ["105", "106"]);
+  const canonSrc = [
+    "down: n a ?",
+    "\tn = 0: a",
+    "\tdown (n - 1) (a + 42)",
+    "r: down 100 0",
+    "s: r + 1",
+  ].join("\n");
+  const canon = runLlvmCounted(canonSrc, 15000, "x86-64");
+  assert.deepEqual(canon.lines, ["4200", "4201"]);
+});
+
+test("llvm x86-64: the binding law matches the interpreter", { skip: toolSkipX64 }, () => {
+  const tolerant = [
+    "inc: x ? x + 1",
+    "a: inc 41",
+    "h: x ? x + 10",
+    "p: h 5",
+    "q: (h (1 / 0)) + 0",
+    "f: x ? x < 100",
+    "b: f 5",
+    "c: f (1 / 0)",
+    "d: f 500",
+  ].join("\n");
+  const tolerantRun = runCompiled(tolerant, 15000, "x86-64");
+  assert.deepEqual(tolerantRun.result.skipped, []);
+  assert.deepEqual(tolerantRun.lines, interpreterLines(tolerant, tolerantRun.result.values));
+  assert.deepEqual(tolerantRun.lines, ["42", "15", "0", "5", "!_", "!_"]);
+  const bare = [
+    "g: y ? y + 1",
+    "c: g (1 / 0)",
+    "d: g 5",
+    "h: x y ? x + y",
+    "m: h 3 (1 / 0)",
+    "n: h 3 4",
+    "k: z ? 42",
+    "i: k (1 / 0)",
+    "j: k 9",
+  ].join("\n");
+  const bareRun = runCompiled(bare, 15000, "x86-64");
+  assert.deepEqual(bareRun.result.skipped, []);
+  assert.deepEqual(bareRun.lines, ["!_", "6", "!_", "7", "!_", "42"]);
+  const absent = [
+    "g : y ? y + 1",
+    "e : (g (1 / 0)) + 1",
+    "f : n ? (g (10 / n)) + 1",
+    "a : f 2",
+    "b : f 0",
+  ].join("\n");
+  assert.deepEqual(runLlvm(absent, 15000, "x86-64").lines, ["1", "7", "1"]);
+  const cond = [
+    "g : y ? y + 1",
+    "f : x ?",
+    "\tg (1 / 0): 10",
+    "\t20",
+    "a : f 0",
+    "f2 : n ?",
+    "\tg (10 / n): 10",
+    "\t20",
+    "b : f2 2",
+    "c2 : f2 0",
+  ].join("\n");
+  assert.deepEqual(runLlvm(cond, 15000, "x86-64").lines, ["20", "10", "20"]);
+});
+
+test("llvm x86-64: the boundary rule matches the interpreter", { skip: toolSkipX64 }, () => {
+  const held = [
+    "g: y ? y + 1",
+    "c: g (1 / 0)",
+    "d: g 5",
+    "e: c + 1",
+    "h: x y ? x + y",
+    "m: h 3 (1 / 0)",
+    "n: h 3 4",
+    "a: c",
+  ].join("\n");
+  const heldRun = runLlvm(held, 15000, "x86-64");
+  assert.deepEqual(heldRun.lines, interpreterLines(held, heldRun.result.values));
+  assert.deepEqual(heldRun.lines, ["!_", "6", "1", "!_", "7", "!_"]);
+  const through = [
+    "f: x ? x / (x - 5)",
+    "h: y ? y + 1",
+    "c: (f 5) | (h (1 / 0))",
+    "d: (f 10) | (h (1 / 0))",
+    "e: (f (10 / (3 - 3 + 2))) | (h (1 / 0))",
+  ].join("\n");
+  const throughRun = runLlvm(through, 15000, "x86-64");
+  assert.deepEqual(throughRun.lines, interpreterLines(through, throughRun.result.values));
+  assert.deepEqual(throughRun.lines, ["!_", "2", "!_"]);
+});
+
+test("llvm x86-64: a literal !_ is the void pair natively, exactly as a produced !_ is", { skip: toolSkipX64 }, () => {
+  const tpl = "x : V\ny : x + 3\nz : V * 9\nw : 0 - V";
+  for (const fill of ["!_", "(1 / 0)"]) {
+    const src = tpl.replaceAll("V", fill);
+    assert.deepEqual(runLlvm(src, 15000, "x86-64").lines, interpreterLines(src, ["x", "y", "z", "w"]), fill);
+  }
+  const cond = "f : n ?\n\tV : 1\n\t2\nr : f 9";
+  for (const fill of ["!_", "(1 / 0)"]) {
+    assert.deepEqual(runLlvm(cond.replaceAll("V", fill), 15000, "x86-64").lines, ["2"], fill);
+  }
+});
+
+test("llvm x86-64: the unit form carries the subject, and chains compose as on riscv64", { skip: toolSkipX64 }, () => {
+  const src = [
+    "x : 5",
+    "a : 0 < x",
+    "b : 1 <= x",
+    "v : (0 < x) + 1",
+    "y : 0 - 3",
+    "c : 0 > y",
+    "z : 7",
+    "d : 5 < z",
+    "e : 0 < 5",
+    "m : 2",
+    "k : 0 < m < 3",
+    "n : 1 < x",
+    "o : 1 > x",
+  ].join("\n");
+  const { lines, result } = runLlvm(src, 15000, "x86-64");
+  assert.deepEqual(lines, interpreterLines(src, result.values));
+  assert.deepEqual(lines, ["5", "5", "5", "6", "-3", "-3", "7", "5", "0", "2", "2", "1", "!_"]);
+  const plain = runLlvm("m : 7\nw : 5 < m < 10", 15000, "x86-64");
+  assert.deepEqual(plain.lines, ["7", "5"]);
+  const unit = runLlvm("m : 7\nw : 0 < m < 10", 15000, "x86-64");
+  assert.deepEqual(unit.lines, ["7", "7"]);
+});
+
+test("llvm x86-64: countdown erasure — erased and loop twins answer alike natively, and the closed form wraps as the loop wraps", { skip: toolSkipX64 }, () => {
+  const shapes: { erased: string; twin: string; names: string[] }[] = [
+    {
+      erased: [
+        "k: 42",
+        "down: n a?",
+        "\tn = 0: a",
+        "\tdown (n - 1) (a + k + k)",
+        "r0: down 0 0",
+        "r1: down 1 0",
+        "r2: down 2 0",
+        "r7: down 7 0",
+        "r1000: down 1000 0",
+      ].join("\n"),
+      twin: [
+        "k: 42",
+        "t0: 0", "t1: 1", "t2: 2", "t7: 7", "t1000: 1000",
+        "down: n a?",
+        "\tn = 0: a",
+        "\tdown (n - 1) (a + k + k)",
+        "r0: down (t0 + 0) 0",
+        "r1: down (t1 + 0) 0",
+        "r2: down (t2 + 0) 0",
+        "r7: down (t7 + 0) 0",
+        "r1000: down (t1000 + 0) 0",
+      ].join("\n"),
+      names: ["r0", "r1", "r2", "r7", "r1000"],
+    },
+    {
+      erased: [
+        "down: n a?",
+        "\tn = 0: a",
+        "\tdown (n - 1) (42 + a)",
+        "r0: down 0 5",
+        "r1: down 1 5",
+        "r7: down 7 5",
+      ].join("\n"),
+      twin: [
+        "t0: 0", "t1: 1", "t7: 7",
+        "down: n a?",
+        "\tn = 0: a",
+        "\tdown (n - 1) (42 + a)",
+        "r0: down (t0 + 0) 5",
+        "r1: down (t1 + 0) 5",
+        "r7: down (t7 + 0) 5",
+      ].join("\n"),
+      names: ["r0", "r1", "r7"],
+    },
+    {
+      erased: [
+        "down: n a?",
+        "\tn = 0: a",
+        "\tdown (n - 1) a",
+        "r0: down 0 7",
+        "r9: down 9 7",
+      ].join("\n"),
+      twin: [
+        "t0: 0", "t9: 9",
+        "down: n a?",
+        "\tn = 0: a",
+        "\tdown (n - 1) a",
+        "r0: down (t0 + 0) 7",
+        "r9: down (t9 + 0) 7",
+      ].join("\n"),
+      names: ["r0", "r9"],
+    },
+  ];
+  for (const shape of shapes) {
+    const erasedRun = runLlvm(shape.erased, 15000, "x86-64");
+    assert.deepEqual(
+      erasedRun.lines,
+      interpreterLines(shape.erased, erasedRun.result.values),
+      shape.erased,
+    );
+    assert.deepEqual(
+      linesFor(shape.twin, shape.names, "x86-64"),
+      linesFor(shape.erased, shape.names, "x86-64"),
+    );
+  }
+  const idiom = [
+    "m: [* 0,] [+ 42,]",
+    "acc: 0 (m ((0 ~ 30) ' [1 ~ 30]))~",
+    "r: [+] acc",
+  ].join("\n");
+  assert.deepEqual(runLlvm(idiom, 15000, "x86-64").lines, ["1260"]);
+  const step = "a + 4611686018427387904";
+  const erased = [
+    "down: n a?",
+    "\tn = 0: a",
+    `\tdown (n - 1) (${step})`,
+    "r3: down 3 0",
+    "r4: down 4 0",
+  ].join("\n");
+  const twin = [
+    "t3: 3", "t4: 4",
+    "down: n a?",
+    "\tn = 0: a",
+    `\tdown (n - 1) (${step})`,
+    "r3: down (t3 + 0) 0",
+    "r4: down (t4 + 0) 0",
+  ].join("\n");
+  assert.deepEqual(runLlvm(erased, 15000, "x86-64").lines, ["-4611686018427387904", "0"]);
+  assert.deepEqual(linesFor(twin, ["r3", "r4"], "x86-64"), ["-4611686018427387904", "0"]);
+});
+
+const HAS_OBJDUMP =
+  spawnSync("llvm-objdump-18", ["--version"], { encoding: "utf8" }).status === 0;
+
+test("llvm x86-64: the erased fn.down has no backward branch in the native binary", {
+  skip: !HAS_CLANG || !HAS_OBJDUMP ? "clang and/or llvm-objdump-18 is not installed" : false,
+}, () => {
+  // The IR-level erasure pins are target-independent
+  // (the module body is identical); this is the same
+  // fact at the machine level for the native build:
+  // inside fn.down's own address range, no jump goes
+  // backward — there is no loop. (A jump OUT of the
+  // range, e.g. a sibling call to a memo getter, is
+  // not a branch of the loop and is not counted.)
+  const src = loopSource("k", 8, ["k: 42"], 10);
+  const { header } = deriveHeader(src);
+  const result = compileProgramLlvm(src, header, undefined, "x86-64");
+  const exe = buildElf(result.ir, "x86-64");
+  const out = execFileSync("llvm-objdump-18", ["-d", exe], { encoding: "utf8", timeout: 60000 });
+  const lines = out.split("\n");
+  const start = lines.findIndex((l) => l.includes("<fn.down>:"));
+  assert.ok(start >= 0, "no fn.down in the disassembly");
+  const startAddr = parseInt((lines[start] as string).split(" ")[0] as string, 16);
+  let backward = 0;
+  let instructions = 0;
+  for (let i = start + 1; i < lines.length; i++) {
+    const l = lines[i] as string;
+    if (l.trim() === "" || /^\s*[0-9a-f]+ </.test(l)) break;
+    const m = /^\s*([0-9a-f]+):\s+(?:[0-9a-f]{2} )+\s*([a-z0-9.]+)\s*(.*)$/.exec(l);
+    if (m === null) continue;
+    instructions++;
+    if ((m[2] as string).startsWith("j")) {
+      const t = /0x([0-9a-f]+)/.exec(m[3] as string);
+      if (t !== null) {
+        const targetAddr = parseInt(t[1] as string, 16);
+        const addr = parseInt(m[1] as string, 16);
+        if (targetAddr < addr && targetAddr >= startAddr) backward++;
+      }
+    }
+  }
+  assert.ok(instructions > 0, "fn.down disassembly was empty");
+  assert.equal(backward, 0);
 });
