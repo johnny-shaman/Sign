@@ -388,6 +388,85 @@
  * structure argument is outside the slice
  * already, so no compiled pattern ever meets one.
  *
+ * Row-level calls (piece 8): the reader folds a
+ * row's terms into a call only as far as the
+ * callee's arity is known where the row is read —
+ * from an earlier definition, from the
+ * definition's own pre-registration, or from the
+ * type header (the reader's doctrine: a header
+ * name carries its mouths with it, so a call
+ * folds the same wherever it stands). A call to
+ * a function defined below its caller, read
+ * without a header — or with a header that
+ * leaves the function untraced, its arrow
+ * unstated — folds one term and stacks the rest:
+ * the tree is a construction whose item is a
+ * partial application with the remaining terms
+ * beside it, and the checks below refused it as
+ * an argument-count mismatch. That stacked tree
+ * is not the row's reading — the row is a call,
+ * the ordinary writing of the language (the
+ * self-host bundle calls forward throughout) —
+ * so a completion pass over the read rows
+ * (completeRowCalls, below) rebuilds the apply
+ * chains the full-knowledge fold builds, and
+ * every later pass reads them as the ordinary
+ * calls they are. The completion mirrors the
+ * fold's own arithmetic on the tree: a plain or
+ * rows-form callee whose chain has fed m of its
+ * M mouths absorbs the following items as its
+ * remaining arguments, up to M, and items past
+ * the Mth stay stacked (an over-application
+ * stacks behind the call's answer, exactly the
+ * construction the full-knowledge fold leaves).
+ * A bracket-function (pattern-form) callee is
+ * left exactly as it stands: the fold feeds its
+ * one seat exactly one term when the callee's
+ * tree is not yet known — the seat's gathering
+ * of the segment's remaining terms into one
+ * construction is a reading the reader performs
+ * only with the callee's tree already in hand
+ * (a definition above its call, or the
+ * definition's own pre-registration), and those
+ * rows reach this pass already gathered; the
+ * header, which traces a pattern definition as
+ * a plain one-arrow type, does not carry the
+ * seat form either, so a forward bare call to a
+ * pattern definition reads the same stacked
+ * way under every reading this stage answers
+ * to (`pick 3 4` forward is the construction
+ * [pick 3, 4], answering `13 4` — not the
+ * gathered call).
+ * Absorption stops at a term of the reader's
+ * kind L — a function term: a lambda, a
+ * point-free form, a composition, the identity,
+ * a name denoting a function, a partial
+ * application (mouths still open), an `@`
+ * lowering, or a form standing on one — and at
+ * an application standing directly in the
+ * segment whose head denotes a function,
+ * whatever its remaining arity (its head term
+ * was a function entry of its own: `f 1 g 2`
+ * reads as a composition under full knowledge,
+ * never as `f 1 (g 2)`; the same application
+ * inside a bracket is one term, a value when
+ * the call is closed). In the
+ * fold such a term does not feed the open chain:
+ * it composes with it, or stacks as a function
+ * entry of its own. (A hole is the same stop in
+ * the other direction: a fed hole is rewritten
+ * by the reader as a lambda, not an argument,
+ * so a chain already carrying a bare hole is
+ * left as it stands too.) A name the walk is
+ * inside the scope of (a parameter, a pattern
+ * name, a structure field) is never a callee,
+ * and a get's key is not walked (the value stage
+ * reads keys literally, R26). What the
+ * completion never touches: a written partial
+ * application (a bare apply chain — there is no
+ * construction to complete) and a complete call
+ * with items stacked behind it.
+ *
  * Outside this piece's slice, each with its skip
  * reason below: FPU arithmetic (floats), UInt and
  * address literals, structures,
@@ -404,9 +483,9 @@
  * still use a small fixed stack).
  */
 
-import { readProgram } from "./syntax.js";
+import { PLAIN_TWO_ARG, RANGE_FAMILY, readProgram } from "./syntax.js";
 import { expandLoopRows, staticCountOf } from "./expand.js";
-import type { BlockBody, HeaderSig, ParamRow, PatternElem, Tree } from "./syntax.js";
+import type { BlockBody, HeaderSig, ParamRow, PatternElem, ReadRow, Tree } from "./syntax.js";
 
 export interface LlvmSkippedDef {
   readonly name: string;
@@ -496,6 +575,311 @@ function mouthsOf(tree: Extract<Tree, { type: "lambda" }>): readonly Mouth[] {
     );
   }
   return tree.params.map((name) => ({ kind: "name", name }) as Mouth);
+}
+
+/* ------------------------------------------------------------------ */
+/* Row-level calls (piece 8): complete the constructions a partial     */
+/* fold left behind into the apply chains the full-knowledge fold      */
+/* builds — see the file header for the reading and its guards.        */
+/* ------------------------------------------------------------------ */
+
+function completeRowCalls(rows: readonly ReadRow[]): readonly ReadRow[] {
+  const firstTree = new Map<string, Tree>();
+  for (const r of rows) {
+    if (r.type === "define" && !firstTree.has(r.name)) firstTree.set(r.name, r.tree);
+  }
+  /** The lambda definitions (first wins): their
+   *  mouth counts, and which are the
+   *  bracket-function (pattern) form — those are
+   *  never completed (see the file header: a
+   *  forward pattern call's stacked tree is
+   *  already its full-knowledge reading). */
+  const callee = new Map<string, { mouths: number; pattern: boolean }>();
+  for (const [name, tree] of firstTree) {
+    if (tree.type === "lambda") {
+      callee.set(name, { mouths: mouthsOf(tree).length, pattern: tree.pattern !== undefined });
+    }
+  }
+  /** Whether a definition's tree denotes a
+   *  function (the reader's kind L): a lambda, a
+   *  point-free form or a composition, a bracket
+   *  around one, or an alias of one. */
+  const denotesFn = (tree: Tree, seen: ReadonlySet<string>): boolean => {
+    switch (tree.type) {
+      case "lambda":
+      case "pointfree":
+      case "compose":
+        return true;
+      case "bracket":
+        return denotesFn(tree.inner, seen);
+      case "name": {
+        if (seen.has(tree.text)) return false;
+        const target = firstTree.get(tree.text);
+        return target !== undefined && denotesFn(target, new Set([...seen, tree.text]));
+      }
+      default:
+        return false;
+    }
+  };
+  const fnNames = new Set<string>();
+  for (const [name, tree] of firstTree) {
+    if (denotesFn(tree, new Set([name]))) fnNames.add(name);
+  }
+  /** The mouths a function tree still has open —
+   *  the reader's remainingArity, read off the
+   *  program's own definitions (the
+   *  full-knowledge fold's view). Undefined for
+   *  the heads whose arity cannot be counted. */
+  const remainingOf = (tree: Tree, seen: ReadonlySet<string>): number | undefined => {
+    switch (tree.type) {
+      case "lambda":
+        return tree.rows !== undefined
+          ? tree.rows.length
+          : tree.seats !== undefined
+            ? tree.seats.length
+            : tree.pattern !== undefined
+              ? 1
+              : tree.params.length;
+      case "pointfree":
+        return RANGE_FAMILY.has(tree.op) || PLAIN_TWO_ARG.has(tree.op)
+          ? 2 - tree.args.length
+          : 1;
+      case "unit":
+        return 1;
+      case "bracket":
+        return remainingOf(tree.inner, seen);
+      case "name": {
+        if (seen.has(tree.text)) return undefined;
+        const target = firstTree.get(tree.text);
+        return target === undefined
+          ? undefined
+          : remainingOf(target, new Set([...seen, tree.text]));
+      }
+      case "apply": {
+        const head = remainingOf(tree.fn, seen);
+        return head !== undefined && head >= 1 ? head - 1 : undefined;
+      }
+      case "compose":
+        return tree.stages.length > 0
+          ? remainingOf(tree.stages[0] as Tree, seen)
+          : undefined;
+      case "marked":
+        return tree.marks.includes("$") ? undefined : remainingOf(tree.core, seen);
+      default:
+        return undefined;
+    }
+  };
+  /** A term of the reader's kind L — a function
+   *  term, which the fold does not feed an open
+   *  call chain (it composes with the chain, or
+   *  stacks as a function entry of its own): a
+   *  lambda, a point-free form, a composition,
+   *  the identity, a name denoting a function, a
+   *  partial application (mouths still open), an
+   *  `@` lowering, or a form standing on one.
+   *  The reader's kindOf, mirrored over the
+   *  program's definitions; a name bound in the
+   *  walk's scope is a value term, as the
+   *  compiled stages read it. (A get's birth
+   *  kind is the one case not mirrored: a gotten
+   *  function is outside this slice either way,
+   *  and the binding-law pass refuses it where
+   *  it would be bound.)
+   *
+   *  One case is read by position, not content:
+   *  an application standing DIRECTLY in the
+   *  segment (entry = true) whose head denotes
+   *  a function was a function entry of its own
+   *  in the fold — its head term composed or
+   *  stacked, and no earlier chain absorbed it —
+   *  whatever its remaining arity: the row
+   *  `f 1 g 2` reads as a composition under full
+   *  knowledge, never as `f 1 (g 2)`. The same
+   *  application inside a bracket is one term,
+   *  whose kind is its content's (a closed call
+   *  is a value), as the fold reads `(g 2)`. */
+  const kindL = (tree: Tree, locals: ReadonlySet<string>, entry: boolean): boolean => {
+    switch (tree.type) {
+      case "lambda":
+      case "pointfree":
+      case "compose":
+      case "unit":
+        return true;
+      case "bracket":
+        return kindL(tree.inner, locals, false);
+      case "name":
+        return !locals.has(tree.text) && fnNames.has(tree.text);
+      case "marked":
+        if (tree.marks[0] === "@") return true;
+        return tree.marks.includes("$") ? false : kindL(tree.core, locals, false);
+      case "infix":
+        return tree.op === "&" || tree.op === "|" || tree.op === ";"
+          ? kindL(tree.left, locals, false) || kindL(tree.right, locals, false)
+          : false;
+      case "product":
+        return tree.items.some((item) => kindL(item, locals, false));
+      case "apply": {
+        let head: Tree = tree;
+        while (head.type === "apply") head = head.fn;
+        if (head.type === "name" && locals.has(head.text)) return false;
+        if (entry) {
+          return head.type === "name"
+            ? fnNames.has(head.text)
+            : head.type === "bracket" ||
+                head.type === "lambda" ||
+                head.type === "pointfree" ||
+                head.type === "compose";
+        }
+        const left = remainingOf(tree, new Set());
+        return left !== undefined && left > 0;
+      }
+      default:
+        return false;
+    }
+  };
+  /** The apply chain a tree is, unrolled: its
+   *  head and its arguments in order. A tree
+   *  that is not an application unrolls to
+   *  itself with no arguments. */
+  const unroll = (tree: Tree): { head: Tree; args: Tree[] } => {
+    const args: Tree[] = [];
+    let head: Tree = tree;
+    while (head.type === "apply") {
+      args.unshift(head.arg);
+      head = head.fn;
+    }
+    return { head, args };
+  };
+  /** Complete the constructions among one
+   *  segment's items, left to right: an item
+   *  that is a partial application of a
+   *  definition absorbs the items the fold
+   *  would have fed it. */
+  const completeItems = (
+    items: readonly Tree[],
+    locals: ReadonlySet<string>,
+  ): { items: Tree[]; fired: boolean } => {
+    const out: Tree[] = [];
+    let fired = false;
+    let i = 0;
+    while (i < items.length) {
+      const item = items[i] as Tree;
+      const { head, args } = unroll(item);
+      const info =
+        head.type === "name" && !locals.has(head.text) ? callee.get(head.text) : undefined;
+      if (
+        info !== undefined &&
+        !info.pattern &&
+        args.length >= 1 &&
+        args.every((a) => a.type !== "unit")
+      ) {
+        if (args.length < info.mouths) {
+          const fed: Tree[] = [...args];
+          let j = i + 1;
+          while (fed.length < info.mouths && j < items.length) {
+            const next = items[j] as Tree;
+            if (kindL(next, locals, true)) break;
+            fed.push(next);
+            j += 1;
+          }
+          if (fed.length > args.length) {
+            let chain: Tree = head;
+            for (const a of fed) chain = { type: "apply", fn: chain, arg: a };
+            out.push(chain);
+            fired = true;
+            i = j;
+            continue;
+          }
+        }
+      }
+      out.push(item);
+      i += 1;
+    }
+    return { items: out, fired };
+  };
+
+  function walkBody(body: Tree | BlockBody, locals: ReadonlySet<string>): Tree | BlockBody {
+    if (body.type !== "block") return walk(body, locals);
+    return {
+      type: "block",
+      rows: body.rows.map((row) => {
+        if (row.type === "row") return { ...row, tree: walk(row.tree, locals) };
+        return {
+          ...row,
+          cond: walk(row.cond, locals),
+          value:
+            row.value.type === "block"
+              ? (walkBody(row.value, locals) as BlockBody)
+              : walk(row.value, locals),
+        };
+      }),
+    };
+  }
+
+  function walk(tree: Tree, locals: ReadonlySet<string>): Tree {
+    switch (tree.type) {
+      case "construct": {
+        const items = tree.items.map((item) => walk(item, locals));
+        const done = completeItems(items, locals);
+        return done.fired && done.items.length === 1
+          ? (done.items[0] as Tree)
+          : { type: "construct", items: done.items };
+      }
+      case "product":
+        return { type: "product", items: tree.items.map((item) => walk(item, locals)) };
+      case "apply":
+        return { type: "apply", fn: walk(tree.fn, locals), arg: walk(tree.arg, locals) };
+      case "bracket":
+        return { type: "bracket", inner: walk(tree.inner, locals) };
+      case "infix":
+        // A get's key is read literally (R26),
+        // never as a value: it is not walked.
+        return tree.op === "'"
+          ? { ...tree, left: walk(tree.left, locals) }
+          : { ...tree, left: walk(tree.left, locals), right: walk(tree.right, locals) };
+      case "compose":
+        return { type: "compose", stages: tree.stages.map((s) => walk(s, locals)) };
+      case "pointfree":
+        return { ...tree, args: tree.args.map((a) => walk(a, locals)) };
+      case "marked":
+        return { ...tree, core: walk(tree.core, locals) };
+      case "struct": {
+        const inner = new Set([...locals, ...tree.fields.map((f) => f.name)]);
+        return {
+          type: "struct",
+          fields: tree.fields.map((f) => ({ ...f, value: walk(f.value, inner) })),
+        };
+      }
+      case "lambda": {
+        const inner = new Set([...locals, ...tree.params]);
+        const rowsOf = tree.rows ?? tree.seats;
+        if (rowsOf !== undefined) {
+          for (const row of rowsOf) {
+            if (row.type === "bracket") for (const n of patternNamesOf(row.elems)) inner.add(n);
+          }
+        }
+        if (tree.pattern !== undefined) {
+          for (const n of patternNamesOf(tree.pattern)) inner.add(n);
+        }
+        const withBody: Tree = { ...tree, body: walkBody(tree.body, inner) };
+        if (tree.rows !== undefined) {
+          return {
+            ...withBody,
+            rows: tree.rows.map((row) =>
+              row.type === "name" && row.default !== undefined
+                ? { ...row, default: walk(row.default, inner) }
+                : row,
+            ),
+          } as Tree;
+        }
+        return withBody;
+      }
+      default:
+        return tree;
+    }
+  }
+
+  return rows.map((r) => ({ ...r, tree: walk(r.tree, new Set()) }));
 }
 
 /* ------------------------------------------------------------------ */
@@ -4566,7 +4950,12 @@ export function compileProgramLlvm(
   // writing is compiled as the down form it
   // expands to (src/expand.ts). The value stage
   // never sees this; it reads the loop as written.
-  const rows = expandLoopRows(readRows, header ? new Set(header.keys()) : undefined);
+  // Then the row-level call completion (piece 8):
+  // the constructions a partial fold left behind
+  // become the calls they read as.
+  const rows = completeRowCalls(
+    expandLoopRows(readRows, header ? new Set(header.keys()) : undefined),
+  );
   const defs: Def[] = [];
   const byName = new Map<string, Def>();
   for (const r of rows) {

@@ -2815,6 +2815,337 @@ test("llvm: pattern-seat positions this slice does not read are refused by name 
   }
 });
 
+/* ------------------------------------------------------------------ */
+/* Row-level calls (piece 8). The reader folds a
+ * row's terms into a call only as far as the
+ * callee's arity is known at read time; a call
+ * on a definition the reader has not reached
+ * yet — the self-host bundle's dominant form,
+ * `lenGo1 s i` and its kin — stands in the tree
+ * as a construction whose first item is a
+ * shorter application. A type header carries
+ * each function's mouths with it, so under the
+ * header (the .st reading) the same rows fold
+ * into the full chains: the header reading is
+ * the language's reading of these programs.
+ * This stage completes the chains itself, from
+ * the program's own definitions, so a program
+ * compiles WITHOUT a header to the calls the
+ * header reading makes. The corpus below is
+ * therefore compiled with no header at all, and
+ * its answers are the value stage's answers
+ * under the derived header. */
+
+/** Compile with NO header — the reading piece 8
+ *  completes — build, run, and return the lines
+ *  plus the compile result. */
+function runLlvmNoHeader(
+  source: string,
+  timeout = 15_000,
+  target: LlvmTarget = "riscv64",
+): { lines: string[]; result: ReturnType<typeof compileProgramLlvm> } {
+  const result = compileProgramLlvm(source, undefined, undefined, target);
+  assert.deepEqual(
+    result.skipped,
+    [],
+    `expected no skips, got ${JSON.stringify(result.skipped)}`,
+  );
+  const elf = buildElf(result.ir, target);
+  return { lines: runBinary(elf, target, timeout), result };
+}
+
+/** The value stage's answers for `names`, read
+ *  under the derived header — the full-knowledge
+ *  reading the no-header compilation must agree
+ *  with. A function value is spelled `!_`, as at
+ *  every boundary. */
+function headerValueLines(source: string, names: readonly string[]): string[] {
+  const { header } = deriveHeader(source);
+  const { values } = evaluateProgram(source, { header });
+  const byName = new Map<string, string>();
+  for (const v of values) {
+    const name = (v.text.split(" : ")[0] as string).split(":")[0]?.trim() as string;
+    if (v.notYet !== undefined || v.value === undefined) continue;
+    byName.set(name, v.value.type === "fn" ? "!_" : printValue(v.value));
+  }
+  return names.map((n) => {
+    const s = byName.get(n);
+    assert.ok(s !== undefined, `the value stage has no answer for ${n}`);
+    return s;
+  });
+}
+
+function reasonsOfNoHeader(source: string): { compiled: readonly string[]; reasons: Map<string, string> } {
+  const result = compileProgramLlvm(source);
+  return {
+    compiled: result.compiled,
+    reasons: new Map(result.skipped.map((s) => [s.name, s.reason] as const)),
+  };
+}
+
+const ROW_CALL_PROGRAMS: { label: string; source: string }[] = [
+  {
+    // The parent's stub case, and the seats-form
+    // and plain callees called in bare form —
+    // forward, so the reader leaves constructions
+    // and this stage completes them. p1 is a
+    // pattern-form callee called forward: its one
+    // seat takes the first term only and the rest
+    // stack — the header reading, which traces a
+    // pattern definition as a plain one-arrow
+    // type and so carries no seat form to gather
+    // with (the gathered reading of a bare
+    // pattern call is the reader's own, for a
+    // callee already defined: the next program);
+    // p3 is the same stacked reading with a value
+    // in front of the head; x is the plain form
+    // with a value in front.
+    label: "stub, bare seats and stacked pattern calls",
+    source: [
+      "lenGo : [~s] i ?",
+      "\tstub s i",
+      "stub : [~s] i ?",
+      "\ti + 100",
+      "r : lenGo [7 8] 5",
+      "p1 : pick 3 4",
+      "p2 : duo 5 6",
+      "p3 : [9 pick 1 5]",
+      "pick : [a b] ?",
+      "\ta + (b * 10)",
+      "duo : a b ?",
+      "\ta * 10 + b",
+      "x : [7 duo 1 5]",
+      // A value definition's name at a
+      // construction's head stays a construction.
+      "v : 7",
+      "x2 : [v 1 2]",
+    ].join("\n"),
+  },
+  {
+    // A pattern-form callee defined ABOVE its
+    // bare call: the reader itself gathers the
+    // following terms into the seat's one
+    // argument (the seat-stage reading), with or
+    // without a header — the tree reaches this
+    // stage already gathered, and completion
+    // has nothing to do. q2 is the same call
+    // inside a construction, a value in front.
+    label: "a pattern-seat callee already defined: the reader gathers",
+    source: [
+      "pick : [a b] ?",
+      "\ta + (b * 10)",
+      "q1 : pick 3 4",
+      "q2 : [9 pick 1 5]",
+    ].join("\n"),
+  },
+  {
+    // The binding law in bare form: the void
+    // item among the terms completion gathers
+    // binds nothing, the present items bind in
+    // order — v2's gathered call leaves a mouth
+    // open, so the definition holds the partial
+    // function and answers as the void pair;
+    // v3's void item stands behind the completed
+    // call, stacks, and drops at the construction
+    // (the same shape with the partial function
+    // stacked instead is refused — see the
+    // refusals below).
+    label: "void-item compression in bare form",
+    source: [
+      "v2 : f 1 (1 / 0) 3",
+      "v3 : g 1 3 (1 / 0)",
+      "f : a b c ?",
+      "\t(a * 100) + ((b * 10) + c)",
+      "g : a b ?",
+      "\t(a * 10) + b",
+    ].join("\n"),
+  },
+  {
+    // A countdown in the bundle's bare style:
+    // the entry call and the wrapper's call are
+    // both forward bare rows; the self-call is
+    // bracketed, as the bundle writes it.
+    label: "countdown in bare style",
+    source: [
+      "d : down 500 0",
+      "wrap : n ?",
+      "\tdown n 0",
+      "w : wrap 300",
+      "down : n a ?",
+      "\tn = 0 : a",
+      "\tdown (n - 1) (a + 1)",
+    ].join("\n"),
+  },
+  {
+    // The bundle's own shapes, as far as this
+    // stage's presence discipline carries them:
+    // the len-style chunk walker of tools.sn (a
+    // chunk row, then single steps — lenGo and
+    // lenGo1 folded into one definition, since
+    // the bare handoff between two walkers is
+    // refused by the presence discipline, pinned
+    // below), its recursive calls standing under
+    // `+`, the absorbing position this stage's
+    // proofs cover; and push / headC / tailC /
+    // headW verbatim from tools.sn, with headC
+    // called at the boundary. (The walkers that
+    // pass a call result onward — countCGo's
+    // bare recursion over (tailC cell), findGo —
+    // meet the presence discipline, not the call
+    // reading; see the refusals.)
+    label: "the bundle's walkers — len-style, headC/tailC verbatim",
+    source: [
+      "r : walk [1 2 3 4 5 6 7 8 9 10]",
+      "walk : [~s] ?",
+      "\t(s ' 4) : 4 + walk (s ' 4~)",
+      "\t(s ' 1) : 1 + walk (s ' 1~)",
+      "\t(s ' 0) : 1",
+      "\t0",
+      "push : [~acc] x ?",
+      "\tacc [x]",
+      "#headC : [[~h] [~t] ~tl] ?",
+      "\th",
+      "#tailC : [h [~t] ~tl] ?",
+      "\tt ' 0 : t",
+      "\t((push [0] 0) ' 1~)",
+      "#headW : [w [~t] ~tl] ?",
+      "\tw",
+      "h1 : headC [[10] [[20] [[30] 0]]]",
+    ].join("\n"),
+  },
+];
+
+for (const { label, source } of ROW_CALL_PROGRAMS) {
+  test(`llvm row-level calls: ${label} (riscv64)`, () => {
+    const { lines, result } = runLlvmNoHeader(source, 30_000, "riscv64");
+    assert.deepEqual(lines, headerValueLines(source, result.values));
+  });
+  test(`llvm row-level calls: ${label} (x86-64)`, () => {
+    const { lines, result } = runLlvmNoHeader(source, 30_000, "x86-64");
+    assert.deepEqual(lines, headerValueLines(source, result.values));
+  });
+}
+
+test("llvm row-level calls: the headline answers, spelled out", () => {
+  // The stub case: stub s i completes to the
+  // two-mouth call, and the answer is 105.
+  const stub = ROW_CALL_PROGRAMS[0]!.source;
+  assert.deepEqual(runLlvmNoHeader(stub, 30_000, "riscv64").lines, ["105", "13 4", "56", "9 11 5", "7 15", "7", "7 1 2"]);
+  assert.deepEqual(runLlvmNoHeader(stub, 30_000, "x86-64").lines, ["105", "13 4", "56", "9 11 5", "7 15", "7", "7 1 2"]);
+  // The gathered reading, the callee defined
+  // above the call: 43, and [9 51] inside the
+  // construction.
+  const gathered = ROW_CALL_PROGRAMS[1]!.source;
+  assert.deepEqual(runLlvmNoHeader(gathered, 30_000, "riscv64").lines, ["43", "9 51"]);
+  // The walkers: the length is 10, and headC of
+  // the first cell is its head record, [10].
+  const walkers = ROW_CALL_PROGRAMS[4]!.source;
+  assert.deepEqual(runLlvmNoHeader(walkers, 30_000, "riscv64").lines, ["10", "10"]);
+});
+
+test("llvm row-level calls: completion makes the no-header module the header module", () => {
+  // For these programs the completed trees are
+  // the header reading's trees, so the emitted
+  // module is the header compilation's module,
+  // line for line below the target header.
+  const stub = ROW_CALL_PROGRAMS[0]!.source;
+  const { header } = deriveHeader(stub);
+  const withHeader = compileProgramLlvm(stub, header, undefined, "riscv64");
+  const without = compileProgramLlvm(stub, undefined, undefined, "riscv64");
+  assert.deepEqual(without.skipped, []);
+  assert.deepEqual(withHeader.skipped, []);
+  assert.equal(without.ir, withHeader.ir);
+});
+
+test("llvm row-level calls: the refusals kept, by name", () => {
+  // A written partial application stays refused,
+  // forward as backward: one term after the name
+  // is a bare application, not a construction,
+  // and completion never extends a call the
+  // program wrote short.
+  {
+    const { compiled, reasons } = reasonsOfNoHeader("u : h 3\nh : a b ?\n\ta + b");
+    assert.deepEqual(compiled, ["h"]);
+    assert.equal(reasons.get("u"), "a call whose argument count differs from the definition's is outside the slice (a later piece)");
+  }
+  // A completed call that over-applies: the
+  // chain fills, the trailing item stacks, and
+  // the call may answer the partial function
+  // under the binding law — refused with the
+  // standing reason, as in the bracketed form.
+  {
+    const { compiled, reasons } = reasonsOfNoHeader("w : h (1 / 0) 4 5\nh : a b ?\n\ta + b");
+    assert.deepEqual(compiled, ["h"]);
+    assert.equal(reasons.get("w"), "a call whose argument may be void may answer a function value, which is outside the slice (a later piece)");
+  }
+  // A function term among the following items
+  // stops the absorption: `f 1 g 2` is not
+  // `f 1 (g 2)` — under full knowledge the row
+  // reads as a composition — so the construction
+  // stands and its partial head is refused as
+  // the partial application it is.
+  {
+    const { compiled, reasons } = reasonsOfNoHeader("r : f 1 g 2\nf : a b ?\n\t(a * 10) + b\ng : x ?\n\tx + 100");
+    assert.deepEqual(compiled, ["f", "g"]);
+    assert.equal(reasons.get("r"), "a call whose argument count differs from the definition's is outside the slice (a later piece)");
+  }
+  // A point-free term stops the absorption the
+  // same way.
+  {
+    const { compiled, reasons } = reasonsOfNoHeader("r : f 1 [+ 2]\nf : a b ?\n\t(a * 10) + b");
+    assert.deepEqual(compiled, ["f"]);
+    assert.equal(reasons.get("r"), "a call whose argument count differs from the definition's is outside the slice (a later piece)");
+  }
+  // A pattern-form callee's forward call is
+  // never completed (its seat takes the first
+  // term, the rest stack — the header reading);
+  // a point-free term among the stacked items
+  // is refused as the function term it is.
+  {
+    const { compiled, reasons } = reasonsOfNoHeader("r : pick 3 [+ 2]\npick : [a b] ?\n\ta + b");
+    assert.deepEqual(compiled, ["pick"]);
+    assert.equal(reasons.get("r"), "a point-free form is outside the slice (a later piece)");
+  }
+  // A gathered call whose void item compresses
+  // to a partial function, with a further item
+  // stacked behind it: the function would be
+  // stored into the construction — refused, as
+  // in the bracketed form. (The same call as a
+  // definition's whole body compiles, answering
+  // as the void pair: see v2 in the corpus.)
+  {
+    const { compiled, reasons } = reasonsOfNoHeader("v1 : f 1 (1 / 0) 3 4\nf : a b c ?\n\t(a * 100) + ((b * 10) + c)");
+    assert.deepEqual(compiled, ["f"]);
+    assert.equal(reasons.get("v1"), "a call whose argument may be void may answer a function value, which is outside the slice (a later piece)");
+  }
+  // The bundle's walker recursion, read as the
+  // call it is and refused by the PRESENCE
+  // discipline, not the call reading: countCGo's
+  // bare branch-value call carries (tailC cell),
+  // whose presence this stage's proofs do not
+  // cover, so the call may answer a function.
+  // Completion's work is visible in the refusal
+  // moving here from the argument count.
+  {
+    const src = [
+      "countC : [~cell] ?",
+      "\tcountCGo cell 0",
+      "countCGo : [~cell] n ?",
+      "\t(cell ' 1) : countCGo (tailC cell) (n + 1)",
+      "\tn",
+      "push : [~acc] x ?",
+      "\tacc [x]",
+      "#tailC : [h [~t] ~tl] ?",
+      "\tt ' 0 : t",
+      "\t((push [0] 0) ' 1~)",
+    ].join("\n");
+    const { compiled, reasons } = reasonsOfNoHeader(src);
+    assert.deepEqual(compiled, ["push", "tailC"]);
+    assert.equal(reasons.get("countCGo"), "a call whose argument may be void may answer a function value, which is outside the slice (a later piece)");
+    assert.equal(reasons.get("countC"), "it stands on countCGo, which is outside the slice");
+  }
+});
+
 test("llvm: pattern seats in the IR — one pair per mouth, the prologue reads the record's slots", () => {
   const src = "f : [a b] ? a + (b * 10)\ng : [a b] [c d] ? a + b + c + d\nr : f [3 4]\ns : g [1 2] [3 4]";
   const { header } = deriveHeader(src);
