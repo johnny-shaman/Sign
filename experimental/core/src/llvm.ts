@@ -224,22 +224,75 @@
  * on riscv64 and turns into a loop (constant
  * stack).
  *
+ * Sequences (piece 5): the slice grows a heap. A
+ * sequence value is a record on a bump-allocated
+ * heap — [length, elements...] at an 8-byte
+ * stride, never freed, the compiled stages'
+ * standing convention — living in a 256 MiB area
+ * the module declares and each target's runtime
+ * provides (the riscv64 linker script reserves it
+ * outside .bss, so no boot pays the startup's
+ * hand-zeroing for it; the x86-64 runtime defines
+ * it as a .bss array), with the bump pointer an IR
+ * global, so the same IR serves both targets. The
+ * pair convention is unchanged: a sequence's i64
+ * is its record pointer, and its presence is its
+ * construction's presence. What a definition's
+ * expressions build and read is judged by a shape
+ * analysis (analyzeShapes, below) alongside the
+ * presence analysis — scalar, exact (a
+ * construction whose length and element shapes
+ * are all statically known), homogeneous
+ * sequence, or unknown — and a definition whose
+ * arithmetic or comparison would consume a
+ * sequence or a value of unknown shape, whose get
+ * would read a value of unknown shape, whose bare
+ * construction would splice a value of unknown
+ * shape, or whose own answer's shape is not known
+ * well enough to print, is skipped with its
+ * reason, as the slice discipline requires.
+ * Construction and gets mirror compile.ts's slice
+ * semantics: a bracket construction is a vessel
+ * (no splicing), a bare construction splices
+ * unbracketed sequence items, void elements drop,
+ * and a built record never collapses to its
+ * single element (the value stage collapses a
+ * one-element construction to the element itself;
+ * the compiled stages keep the record — the
+ * absorbed divergence compile.ts already carries:
+ * printing and in-range gets agree, and
+ * arithmetic over a sequence is refused by shape
+ * there too). A get's key is a literal, read
+ * statically as the value stage reads it (R26);
+ * a scalar target reads as a sequence of length
+ * 1; a position answers the element, a
+ * one-position key and a slice answer a fresh
+ * record; an out-of-range position, and a slice
+ * starting at or past the end, answer `!_`.
+ * Sequence answers print through a runtime walker
+ * (sign_print_seq in both runtime C files) driven
+ * by a shape descriptor the emitter derives from
+ * the analysis, matching printValue's format —
+ * elements space-joined, nested sequences
+ * bracketed. The GiB-scale memory layout stays a
+ * later piece: the heap area is a fixed 256 MiB
+ * and its exhaustion is unchecked, as in the
+ * other compiled stages.
+ *
  * Outside this piece's slice, each with its skip
  * reason below: FPU arithmetic (floats), UInt and
- * address literals, chars and strings, sequences
- * and structures, compositions and point-free
- * forms, delays and closures (`$` / `@`, function
- * values — including a call a void argument may
- * leave partially applied, where the resulting
- * function value would be observed inside the
- * program (bound into a call's mouth, or answered
- * by a function definition), and written partial
- * applications and over-application),
- * pattern seats and parameter defaults, inputs
- * and `#` outputs, and the GiB-scale memory
- * layout (the runtime assets still use a small
- * fixed stack; the heap machinery arrives with
- * sequences).
+ * address literals, chars and strings, structures,
+ * compositions and point-free forms, delays and
+ * closures (`$` / `@`, function values — including
+ * a call a void argument may leave partially
+ * applied, where the resulting function value
+ * would be observed inside the program (bound
+ * into a call's mouth, or answered by a function
+ * definition), and written partial applications
+ * and over-application), pattern seats and
+ * parameter defaults, inputs and `#` outputs, and
+ * the GiB-scale memory layout (the runtime assets
+ * still use a small fixed stack).
  */
 
 import { readProgram } from "./syntax.js";
@@ -304,6 +357,64 @@ function literalReason(text: string): string | undefined {
   return "a literal outside the slice";
 }
 
+/** A `'` key read statically, as the value stage's
+ *  readKey reads it (R26): keys are literals. A
+ *  computed key is outside the slice. Ported from
+ *  compile.ts's staticKey, which mirrors readKey. */
+type StaticKey =
+  | { readonly kind: "name"; readonly name: string }
+  | { readonly kind: "pos"; readonly at: number }
+  | { readonly kind: "one"; readonly at: number }
+  | { readonly kind: "slice"; readonly from: number; readonly to?: number };
+
+function staticKey(tree: Tree): StaticKey | undefined {
+  const intOf = (t: Tree): number | undefined =>
+    t.type === "literal" && /^-?\d+$/.test(t.text) ? Number(t.text) : undefined;
+  if (tree.type === "name") return { kind: "name", name: tree.text };
+  const pos = intOf(tree);
+  if (pos !== undefined) return { kind: "pos", at: pos };
+  if (tree.type === "marked" && tree.marks.length === 1) {
+    const k = intOf(tree.core);
+    if (k !== undefined && tree.marks[0] === "_~") return { kind: "slice", from: k };
+    if (k !== undefined && tree.marks[0] === "~") return { kind: "one", at: k };
+    return undefined;
+  }
+  if (tree.type === "bracket") {
+    const inner = tree.inner;
+    const innerPos = intOf(inner);
+    if (innerPos !== undefined) return { kind: "one", at: innerPos };
+    if (inner.type === "infix" && inner.op === "~") {
+      const a = intOf(inner.left);
+      const b = intOf(inner.right);
+      return a !== undefined && b !== undefined ? { kind: "slice", from: a, to: b } : undefined;
+    }
+    if (inner.type === "marked") return staticKey(inner);
+    return undefined;
+  }
+  return undefined;
+}
+
+/** The indices a slice keeps over a sequence of
+ *  the given length, the value stage's own walk
+ *  (compile.ts's sliceIndicesOf): negative bounds
+ *  count from the end, a start at or past the end
+ *  keeps nothing, the end is inclusive and the
+ *  walk clamps in bounds, and the direction
+ *  follows the positions. */
+function sliceIndicesOf(length: number, from: number, to: number | undefined): number[] {
+  const norm = (p: number): number => (p < 0 ? length + p : p);
+  const start = norm(from);
+  if (start < 0 || start >= length) return [];
+  const end = to === undefined ? length - 1 : norm(to);
+  const step = end >= start ? 1 : -1;
+  const indices: number[] = [];
+  for (let i = start; i >= 0 && i < length; i += step) {
+    indices.push(i);
+    if (i === end) break;
+  }
+  return indices;
+}
+
 function checkTree(
   tree: Tree,
   locals: ReadonlySet<string>,
@@ -328,6 +439,20 @@ function checkTree(
     }
     case "infix": {
       const op = tree.op;
+      if (op === "'") {
+        // A get: the target is checked as a value;
+        // the key is a literal, read statically
+        // (R26) — a bare name in key position is a
+        // field name, never a reference, so it
+        // contributes no dependency. The unit key
+        // answers `!_` for every target.
+        const targetReason = checkTree(tree.left, locals, defs, deps);
+        if (targetReason !== undefined) return targetReason;
+        if (tree.right.type === "unit") return undefined;
+        return staticKey(tree.right) === undefined
+          ? "a computed key of ' (a later piece)"
+          : undefined;
+      }
       if (!ARITH_OPS.has(op) && !COMPARE_OPS.has(op) && op !== "|") {
         return `the operator ${op} is outside the slice (a later piece)`;
       }
@@ -363,8 +488,17 @@ function checkTree(
       return "a structure is outside the slice (a later piece)";
     case "product":
       return "a product is outside the slice (a later piece)";
-    case "construct":
-      return "a sequence is outside the slice (a later piece)";
+    case "construct": {
+      // A sequence construction: each item is
+      // checked as a value. Whether the items'
+      // shapes let the construction stand is the
+      // shape pass's judgment, not this one's.
+      for (const item of tree.items) {
+        const reason = checkTree(item, locals, defs, deps);
+        if (reason !== undefined) return reason;
+      }
+      return undefined;
+    }
     case "compose":
       return "a composition is outside the slice (a later piece)";
     case "pointfree":
@@ -503,6 +637,16 @@ function exprKp(
       }
       return false; // comparisons: presence depends on truth
     }
+    case "construct":
+      // A construction with at least one item,
+      // every item kp, answers a present record:
+      // each item contributes at least one element
+      // (a present sequence is nonempty), so the
+      // count is at least 1 on every path.
+      return (
+        tree.items.length > 0 &&
+        tree.items.every((it) => exprKp(it, params, info, siteDef))
+      );
     case "apply": {
       // A call result is kp only under a proof.
       // Every argument must be kp first: a void
@@ -947,6 +1091,13 @@ function walkApplies(
     case "bracket":
       walkApplies(node.inner, visit);
       return;
+    case "construct":
+      // A call inside a construction item is a
+      // call site like any other: its arguments
+      // are judged, and a countdown called there
+      // is an entry.
+      for (const item of node.items) walkApplies(item, visit);
+      return;
     default:
       return;
   }
@@ -1098,6 +1249,663 @@ function analyzePresence(
     }
   }
   return fullInfo;
+}
+
+/* ------------------------------------------------------------------ */
+/* Shape analysis (piece 5): what kind of value an expression's pair   */
+/* carries — a scalar (an Int-or-void pair, never a record pointer),   */
+/* an exact sequence (a record whose length and element shapes are     */
+/* statically known), a homogeneous sequence (a record whose elements  */
+/* share one shape), or unknown. The claims describe THIS stage's      */
+/* records: a construction always builds a record here, so a          */
+/* construction's shape is a record shape even where the value stage   */
+/* would collapse a one-element construction to the element itself.    */
+/* The analysis is a fixpoint over the compiled definitions in the     */
+/* presence analysis's style: value definitions from their bodies,     */
+/* function results from their bodies under the parameter claims,      */
+/* and parameters from the shapes of the arguments at every call       */
+/* site. A claim is only ever used where it is sound for the compiled  */
+/* runtime: an exact claim fixes a record that is built once (a        */
+/* value definition, a function's answer), and a parameter claim is    */
+/* the join over every call site, so it holds of every record a        */
+/* caller can pass. Where two shapes meet and neither covers the       */
+/* other, the join is the unknown shape — the safe claim, whose        */
+/* consumers the violation pass below refuses.                         */
+/* ------------------------------------------------------------------ */
+
+type Shape =
+  | { readonly kind: "scalar" }
+  | { readonly kind: "any" }
+  | { readonly kind: "seq"; readonly elem: Shape | "mixed" }
+  | { readonly kind: "exact"; readonly elems: readonly Shape[] };
+
+const SCALAR: Shape = { kind: "scalar" };
+const ANY: Shape = { kind: "any" };
+
+/** Exact shapes are capped: past this many
+ *  elements the claim degrades to the homogeneous
+ *  sequence over the same elements. An exact claim
+ *  is materialized — in the analysis's rounds and
+ *  in the printer's descriptor — so an unbounded
+ *  one would make a splice-doubling program's
+ *  shapes grow with its records. Nothing is lost
+ *  but the static reading of positions: generation
+ *  reads lengths at runtime, and printing a
+ *  homogeneous sequence needs only the element
+ *  descriptor. */
+const EXACT_SHAPE_CAP = 1024;
+
+/** Exact shapes are also depth-capped: a recursive
+ *  builder whose result nests one level deeper per
+ *  call would otherwise grow its claim a level per
+ *  derivation round without bound. Past the cap
+ *  the claim degrades (to the homogeneous sequence
+ *  over the same elements, or the unknown shape at
+ *  a join) — such a result has no finite descriptor
+ *  anyway, and the printing pass refuses it. */
+const SHAPE_DEPTH_CAP = 8;
+
+function shapeDepth(s: Shape): number {
+  switch (s.kind) {
+    case "scalar":
+    case "any":
+      return 0;
+    case "seq":
+      return s.elem === "mixed" ? 1 : 1 + shapeDepth(s.elem);
+    case "exact":
+      return 1 + Math.max(0, ...s.elems.map(shapeDepth));
+  }
+}
+
+/** The join of two element shapes: a shape both
+ *  sides' elements satisfy, or "mixed" when no
+ *  single shape covers them (a scalar beside a
+ *  sequence, above all). */
+function joinElem(a: Shape | "mixed", b: Shape | "mixed"): Shape | "mixed" {
+  if (a === "mixed" || b === "mixed") return "mixed";
+  const j = joinShapes(a, b);
+  return j === undefined || j.kind === "any" ? "mixed" : j;
+}
+
+/** The element shape of a list of shapes folded
+ *  together — what a record built from elements
+ *  of these shapes can claim of each element. */
+function foldElems(elems: readonly (Shape | "mixed")[]): Shape | "mixed" {
+  let acc: Shape | "mixed" | undefined;
+  for (const e of elems) acc = acc === undefined ? e : joinElem(acc, e);
+  return acc ?? "mixed";
+}
+
+/** The join of two shapes, with `undefined` the
+ *  not-yet-claimed identity. Exact shapes join
+ *  pointwise at equal length and degrade to a
+ *  homogeneous sequence otherwise; a scalar beside
+ *  a sequence is the unknown shape. */
+function joinShapes(a: Shape | undefined, b: Shape | undefined): Shape | undefined {
+  if (a === undefined) return b;
+  if (b === undefined) return a;
+  if (a.kind === "any" || b.kind === "any") return ANY;
+  if (a.kind === "scalar" && b.kind === "scalar") return SCALAR;
+  if (a.kind === "scalar" || b.kind === "scalar") return ANY;
+  if (a.kind === "seq" && b.kind === "seq") {
+    return { kind: "seq", elem: joinElem(a.elem, b.elem) };
+  }
+  if (a.kind === "exact" && b.kind === "exact") {
+    if (a.elems.length !== b.elems.length) {
+      return { kind: "seq", elem: foldElems([...a.elems, ...b.elems]) };
+    }
+    const elems: Shape[] = [];
+    for (let i = 0; i < a.elems.length; i++) {
+      const j = joinElem(a.elems[i] as Shape, b.elems[i] as Shape);
+      if (j === "mixed") return { kind: "seq", elem: "mixed" };
+      elems.push(j);
+    }
+    return { kind: "exact", elems };
+  }
+  const ex = (a.kind === "exact" ? a : b) as Extract<Shape, { kind: "exact" }>;
+  const sq = (a.kind === "seq" ? a : b) as Extract<Shape, { kind: "seq" }>;
+  return { kind: "seq", elem: joinElem(foldElems(ex.elems), sq.elem) };
+}
+
+function sameShapeOpt(a: Shape | undefined, b: Shape | undefined): boolean {
+  if (a === undefined || b === undefined) return a === b;
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+/** The element shape a spliced item contributes:
+ *  the elements of its record, one level down. */
+function elemShapeOf(shape: Shape): Shape | "mixed" {
+  if (shape.kind === "seq") return shape.elem;
+  if (shape.kind === "exact") return foldElems(shape.elems);
+  return "mixed";
+}
+
+interface ShapeState {
+  readonly values: ReadonlyMap<string, Shape | undefined>;
+  readonly results: ReadonlyMap<string, Shape | undefined>;
+  readonly presence: PresenceInfo;
+}
+
+interface ShapeInfo {
+  /** Per value definition, the shape of its
+   *  answer (unknown where nothing could be
+   *  claimed). */
+  readonly valueShapes: ReadonlyMap<string, Shape>;
+  /** Per function definition, one shape per
+   *  parameter position: the join over every call
+   *  site's argument. */
+  readonly paramShapes: ReadonlyMap<string, readonly Shape[]>;
+  /** Per function definition, the shape of its
+   *  answer under the parameter claims. */
+  readonly resultShapes: ReadonlyMap<string, Shape>;
+  readonly presence: PresenceInfo;
+}
+
+/** The shape of a construction's record, vessel or
+ *  bare. A vessel's items stand as elements whole;
+ *  a bare construction splices an unbracketed
+ *  sequence item's elements in. When every item is
+ *  known present and every contribution's length
+ *  is static, the record's shape is exact; where a
+ *  spliced item's length is runtime, or an item
+ *  may drop, the record is a homogeneous sequence
+ *  over the contributions' element shapes. */
+function constructionShape(
+  items: readonly Tree[],
+  vessel: boolean,
+  env: ReadonlyMap<string, Shape | undefined>,
+  kpScope: ReadonlyMap<string, boolean>,
+  state: ShapeState,
+  siteDef: string,
+): Shape | undefined {
+  const contribs = items.map((item) => {
+    const shape = shapeOf(item, env, kpScope, state, siteDef);
+    const splice =
+      shape !== undefined &&
+      !vessel &&
+      item.type !== "bracket" &&
+      (shape.kind === "seq" || shape.kind === "exact");
+    return { shape, splice };
+  });
+  // An item whose shape is not yet claimed leaves
+  // the whole construction unclaimed: its elements
+  // are among the record's elements either way.
+  if (contribs.some((c) => c.shape === undefined)) return undefined;
+  const known = contribs as { shape: Shape; splice: boolean }[];
+  if (items.every((it) => exprKp(it, kpScope, state.presence, siteDef))) {
+    const elems: Shape[] = [];
+    let statik = true;
+    for (const c of known) {
+      if (!c.splice) elems.push(c.shape);
+      else if (c.shape.kind === "exact") elems.push(...c.shape.elems);
+      else {
+        statik = false;
+        break;
+      }
+    }
+    // A record with no elements is never present,
+    // so it carries no pointer; the scalar claim
+    // is the honest one. (The reader's
+    // constructions always have items.)
+    if (statik) {
+      if (elems.length === 0) return SCALAR;
+      if (elems.length > EXACT_SHAPE_CAP) return { kind: "seq", elem: foldElems(elems) };
+      if (elems.some((e) => shapeDepth(e) >= SHAPE_DEPTH_CAP)) {
+        return { kind: "seq", elem: foldElems(elems) };
+      }
+      return { kind: "exact", elems };
+    }
+  }
+  return {
+    kind: "seq",
+    elem: foldElems(known.map((c) => (c.splice ? elemShapeOf(c.shape) : c.shape))),
+  };
+}
+
+/** The shape of a get's answer, from its target's
+ *  shape and its statically-read key. Mirrors the
+ *  generation: a scalar target answers a scalar; a
+ *  position into an exact record is read off
+ *  statically (out of range is the void pair, a
+ *  scalar claim); a slice of an exact record is
+ *  the exact subsequence. */
+function getShape(
+  tree: Extract<Tree, { type: "infix" }>,
+  env: ReadonlyMap<string, Shape | undefined>,
+  kpScope: ReadonlyMap<string, boolean>,
+  state: ShapeState,
+  siteDef: string,
+): Shape | undefined {
+  if (tree.right.type === "unit") return SCALAR;
+  const key = staticKey(tree.right);
+  if (key === undefined || key.kind === "name") return SCALAR;
+  const t = shapeOf(tree.left, env, kpScope, state, siteDef);
+  if (t === undefined) return undefined;
+  switch (t.kind) {
+    case "scalar":
+      return SCALAR;
+    case "any":
+      return ANY;
+    case "seq": {
+      if (key.kind === "pos") return t.elem === "mixed" ? ANY : t.elem;
+      if (key.kind === "one") {
+        return t.elem === "mixed"
+          ? { kind: "seq", elem: "mixed" }
+          : { kind: "exact", elems: [t.elem] };
+      }
+      return { kind: "seq", elem: t.elem };
+    }
+    case "exact": {
+      if (key.kind === "slice") {
+        const idx = sliceIndicesOf(t.elems.length, key.from, key.to);
+        if (idx.length === 0) return SCALAR;
+        return { kind: "exact", elems: idx.map((i) => t.elems[i] as Shape) };
+      }
+      const at = key.at < 0 ? t.elems.length + key.at : key.at;
+      if (at < 0 || at >= t.elems.length) return SCALAR;
+      const e = t.elems[at] as Shape;
+      return key.kind === "pos" ? e : { kind: "exact", elems: [e] };
+    }
+  }
+}
+
+/** The shape of an expression's pair under the
+ *  given claims — or undefined, no claim yet,
+ *  while the derivation is still settling (a name
+ *  or a call whose claim has not been derived, and
+ *  anything resting on one). The finalized claims
+ *  (analyzeShapes) widen a still-unclaimed shape
+ *  to the unknown shape, so readers of a ShapeInfo
+ *  always see a claim; shapeOfTotal is that
+ *  reading. Anything the rules do not cover is the
+ *  unknown shape — the safe claim. */
+function shapeOf(
+  tree: Tree | BlockBody,
+  env: ReadonlyMap<string, Shape | undefined>,
+  kpScope: ReadonlyMap<string, boolean>,
+  state: ShapeState,
+  siteDef: string,
+): Shape | undefined {
+  switch (tree.type) {
+    case "literal":
+    case "void":
+    case "unit":
+      return SCALAR;
+    case "name":
+      // A parameter shadows any definition of the
+      // same name.
+      return env.has(tree.text) ? env.get(tree.text) : state.values.get(tree.text);
+    case "bracket": {
+      const inner = tree.inner;
+      if (inner.type === "construct") {
+        return constructionShape(inner.items, true, env, kpScope, state, siteDef);
+      }
+      if (inner.type === "bracket") {
+        // A bracket around a bracket is a vessel
+        // holding one vessel (R64): a record of
+        // exactly the inner value — claimed
+        // homogeneously once the depth cap is
+        // reached.
+        const s = shapeOf(inner, env, kpScope, state, siteDef);
+        if (s === undefined) return undefined;
+        return shapeDepth(s) >= SHAPE_DEPTH_CAP ? { kind: "seq", elem: s } : { kind: "exact", elems: [s] };
+      }
+      return shapeOf(inner, env, kpScope, state, siteDef);
+    }
+    case "construct":
+      return constructionShape(tree.items, false, env, kpScope, state, siteDef);
+    case "infix": {
+      if (tree.op === "'") return getShape(tree, env, kpScope, state, siteDef);
+      if (tree.op === "|") {
+        // `|` answers one of its sides, so its
+        // shape is the sides' join. An unclaimed
+        // side contributes nothing yet (the join's
+        // identity): a side resting on the very
+        // claim under derivation arrives a round
+        // later, and the rounds run until no claim
+        // moves, so the settled join is the full
+        // one. (Reading an unclaimed side as the
+        // unknown shape instead would poison the
+        // join permanently — the unknown shape is
+        // sticky — and reading it as a claim would
+        // deadlock self-referential derivations.)
+        return joinShapes(
+          shapeOf(tree.left, env, kpScope, state, siteDef),
+          shapeOf(tree.right, env, kpScope, state, siteDef),
+        );
+      }
+      return SCALAR; // arithmetic and comparisons answer a scalar or void
+    }
+    case "apply": {
+      let head: Tree = tree;
+      while (head.type === "apply") head = head.fn;
+      if (head.type !== "name") return ANY;
+      return state.results.get(head.text);
+    }
+    case "block": {
+      // The answer sites, as in bodyResultKp: the
+      // branch arms' values and the first plain
+      // row; rows past it never answer. The sites
+      // join with the unclaimed shape as identity,
+      // as for `|`: a tail-recursive row's site
+      // rests on the very result claim under
+      // derivation, and a base site elsewhere in
+      // the block bootstraps it a round later.
+      // A block no site claims at all stays
+      // unclaimed.
+      let acc: Shape | undefined;
+      for (const row of tree.rows) {
+        if (row.type === "branch") {
+          if (row.value.type === "block") return ANY;
+          acc = joinShapes(acc, shapeOf(row.value, env, kpScope, state, siteDef));
+        } else {
+          acc = joinShapes(acc, shapeOf(row.tree, env, kpScope, state, siteDef));
+          return acc;
+        }
+      }
+      return acc;
+    }
+    default:
+      return ANY; // lambda, pointfree, compose, struct, product, marked
+  }
+}
+
+/** shapeOf over finalized claims: a still-
+ *  unclaimed shape reads as the unknown shape. */
+function shapeOfTotal(
+  tree: Tree | BlockBody,
+  env: ReadonlyMap<string, Shape | undefined>,
+  kpScope: ReadonlyMap<string, boolean>,
+  state: ShapeState,
+  siteDef: string,
+): Shape {
+  return shapeOf(tree, env, kpScope, state, siteDef) ?? ANY;
+}
+
+/** Derive the shape claims over the compiled
+ *  definitions, by rounds from no claims: each
+ *  round re-reads every body under the previous
+ *  round's claims (Jacobi-style, so a round's
+ *  claims never rest on themselves). The claims
+ *  move from unset to concrete and, on conflicting
+ *  evidence, to unknown; the rounds are capped,
+ *  and a derivation that has not settled by the
+ *  cap has its record claims widened to unknown —
+ *  the violation pass then refuses their
+ *  consumers, so an unsettled derivation costs
+ *  coverage, never soundness. */
+function analyzeShapes(compiled: readonly Def[], presence: PresenceInfo): ShapeInfo {
+  const valueDefs = compiled.filter((d) => !d.fn);
+  const fnDefs = compiled.filter((d) => d.fn);
+  let values = new Map<string, Shape | undefined>(valueDefs.map((d) => [d.name, undefined]));
+  let results = new Map<string, Shape | undefined>(fnDefs.map((d) => [d.name, undefined]));
+  let params = new Map<string, (Shape | undefined)[]>(
+    fnDefs.map((d) => [d.name, d.params.map(() => undefined)]),
+  );
+  const kpScopeOf = (d: Def): Map<string, boolean> => {
+    const scope = new Map<string, boolean>();
+    const flags = presence.paramKp.get(d.name) ?? d.params.map(() => false);
+    d.params.forEach((p, i) => scope.set(p, flags[i] as boolean));
+    return scope;
+  };
+  const envOf = (d: Def, from: ReadonlyMap<string, readonly (Shape | undefined)[]>): Map<string, Shape | undefined> => {
+    const env = new Map<string, Shape | undefined>();
+    if (d.fn) {
+      const arr = from.get(d.name) as readonly (Shape | undefined)[];
+      d.params.forEach((p, i) => env.set(p, arr[i]));
+    }
+    return env;
+  };
+  const maxRounds = 4 * compiled.length + 16;
+  let converged = false;
+  for (let round = 0; round < maxRounds; round++) {
+    const state: ShapeState = { values, results, presence };
+    let changed = false;
+    const newValues = new Map(values);
+    const newResults = new Map(results);
+    const newParams = new Map<string, (Shape | undefined)[]>(
+      [...params].map(([k, v]) => [k, [...v]]),
+    );
+    for (const d of valueDefs) {
+      const s = shapeOf(d.body, envOf(d, params), NO_PARAMS, state, d.name);
+      if (!sameShapeOpt(s, values.get(d.name))) {
+        newValues.set(d.name, s);
+        changed = true;
+      }
+    }
+    for (const d of fnDefs) {
+      const rs = shapeOf(d.body, envOf(d, params), kpScopeOf(d), state, d.name);
+      if (!sameShapeOpt(rs, results.get(d.name))) {
+        newResults.set(d.name, rs);
+        changed = true;
+      }
+      const arr = newParams.get(d.name) as (Shape | undefined)[];
+      d.params.forEach((_, i) => {
+        let ev: Shape | undefined;
+        for (const caller of compiled) {
+          walkApplies(caller.body, (head, args) => {
+            if (head === d.name && i < args.length) {
+              ev = joinShapes(
+                ev,
+                shapeOf(args[i] as Tree, envOf(caller, params), kpScopeOf(caller), state, caller.name),
+              );
+            }
+          });
+        }
+        if (!sameShapeOpt(ev, arr[i])) {
+          arr[i] = ev;
+          changed = true;
+        }
+      });
+    }
+    values = newValues;
+    results = newResults;
+    params = newParams;
+    if (!changed) {
+      converged = true;
+      break;
+    }
+  }
+  if (!converged) {
+    const widen = (s: Shape | undefined): Shape | undefined =>
+      s !== undefined && (s.kind === "seq" || s.kind === "exact") ? ANY : s;
+    for (const [k, v] of values) values.set(k, widen(v));
+    for (const [k, v] of results) results.set(k, widen(v));
+    for (const arr of params.values()) {
+      arr.forEach((s, i) => {
+        arr[i] = widen(s);
+      });
+    }
+  }
+  // A function no compiled definition calls has no
+  // call-site evidence, and no caller can observe
+  // its parameters: the claim is vacuous, and the
+  // scalar claim — the one under which the widest
+  // bodies still generate — is the honest one.
+  // (The presence analysis's parameter facts are
+  // optimistic in the same situation, for the same
+  // reason.) Without this, an uncalled function's
+  // body would be judged against the unknown shape
+  // and refused for a call that never happens.
+  {
+    const called = new Set<string>();
+    for (const d of compiled) {
+      walkApplies(d.body, (head) => {
+        called.add(head);
+      });
+    }
+    for (const d of fnDefs) {
+      if (called.has(d.name)) continue;
+      const arr = params.get(d.name) as (Shape | undefined)[];
+      arr.forEach((_, i) => {
+        arr[i] = SCALAR;
+      });
+    }
+  }
+  const fin = (s: Shape | undefined): Shape => s ?? ANY;
+  return {
+    valueShapes: new Map([...values].map(([k, v]) => [k, fin(v)] as const)),
+    paramShapes: new Map([...params].map(([k, v]) => [k, v.map(fin)] as const)),
+    resultShapes: new Map([...results].map(([k, v]) => [k, fin(v)] as const)),
+    presence,
+  };
+}
+
+/** Can the runtime's sequence printer walk this
+ *  shape — does every element position have a
+ *  known shape of its own? */
+function shapePrintable(shape: Shape): boolean {
+  switch (shape.kind) {
+    case "scalar":
+      return true;
+    case "any":
+      return false;
+    case "seq":
+      return shape.elem !== "mixed" && shapePrintable(shape.elem);
+    case "exact":
+      return shape.elems.every(shapePrintable);
+  }
+}
+
+/** The printer's descriptor for a printable shape:
+ *  `n` a scalar, `S` over one element descriptor a
+ *  homogeneous sequence, `E<count>:` over the
+ *  concatenated element descriptors an exact one.
+ *  Self-delimiting, so the runtime walker reads it
+ *  without a table. */
+function descriptorOf(shape: Shape): string {
+  switch (shape.kind) {
+    case "scalar":
+      return "n";
+    case "seq":
+      return `S${descriptorOf(shape.elem as Shape)}`;
+    case "exact":
+      return `E${shape.elems.length}:${shape.elems.map(descriptorOf).join("")}`;
+    case "any":
+      throw new Error("llvm: no descriptor for an unknown shape");
+  }
+}
+
+const SEQ_OPERAND_REASON = "a sequence as an operand (a later piece)";
+const ANY_OPERAND_REASON = "a value of unknown shape as an operand (a later piece)";
+const GET_TARGET_REASON = "a get on a value whose shape is not known (a later piece)";
+const SPLICE_REASON = "a sequence construction over a value whose shape is not known (a later piece)";
+const SEQ_PRINT_REASON = "a sequence answer whose element shapes are not known (a later piece)";
+const ANY_ANSWER_REASON = "an answer whose shape is not known (a later piece)";
+
+/** The definitions the shape claims refuse: an
+ *  arithmetic or comparison operand that may
+ *  carry a record (or a value of unknown shape) —
+ *  the operation reads a scalar, and this stage
+ *  does not reproduce the value stage's readings
+ *  over records; a get whose target's shape is
+ *  unknown (the generation would not know whether
+ *  the pair's i64 is a record pointer at all); a
+ *  bare construction splicing a value of unknown
+ *  shape; and a value definition whose own answer
+ *  the printer cannot walk. Judged over the
+ *  candidate set with that set's claims, in the
+ *  binding-law pass's style: the caller prunes and
+ *  re-derives until the set is stable. */
+function shapeViolations(
+  compiled: readonly Def[],
+  shapes: ShapeInfo,
+): Map<string, string> {
+  const bad = new Map<string, string>();
+  const state: ShapeState = {
+    values: shapes.valueShapes,
+    results: shapes.resultShapes,
+    presence: shapes.presence,
+  };
+  for (const def of compiled) {
+    const env = new Map<string, Shape | undefined>();
+    if (def.fn) {
+      const arr = shapes.paramShapes.get(def.name) as readonly Shape[];
+      def.params.forEach((p, i) => env.set(p, arr[i]));
+    }
+    const kpScope = new Map<string, boolean>();
+    const flags = shapes.presence.paramKp.get(def.name) ?? def.params.map(() => false);
+    def.params.forEach((p, i) => kpScope.set(p, flags[i] as boolean));
+    let reason: string | undefined;
+    const note = (r: string): void => {
+      if (reason === undefined) reason = r;
+    };
+    const visit = (node: Tree | BlockBody, inBrackets: boolean): void => {
+      if (reason !== undefined) return;
+      switch (node.type) {
+        case "block":
+          for (const row of node.rows) {
+            if (row.type === "branch") {
+              visit(row.cond, false);
+              visit(row.value, false);
+            } else {
+              visit(row.tree, false);
+            }
+          }
+          return;
+        case "bracket":
+          visit(node.inner, true);
+          return;
+        case "construct": {
+          if (!inBrackets) {
+            for (const item of node.items) {
+              if (item.type === "bracket") continue;
+              if (shapeOfTotal(item, env, kpScope, state, def.name).kind === "any") {
+                note(SPLICE_REASON);
+                return;
+              }
+            }
+          }
+          for (const item of node.items) visit(item, false);
+          return;
+        }
+        case "infix": {
+          const op = node.op;
+          if (ARITH_OPS.has(op) || COMPARE_OPS.has(op)) {
+            for (const side of [node.left, node.right]) {
+              const s = shapeOfTotal(side, env, kpScope, state, def.name);
+              if (s.kind === "seq" || s.kind === "exact") {
+                note(SEQ_OPERAND_REASON);
+                return;
+              }
+              if (s.kind === "any") {
+                note(ANY_OPERAND_REASON);
+                return;
+              }
+            }
+          } else if (op === "'") {
+            if (shapeOfTotal(node.left, env, kpScope, state, def.name).kind === "any") {
+              note(GET_TARGET_REASON);
+              return;
+            }
+          }
+          visit(node.left, false);
+          visit(node.right, false);
+          return;
+        }
+        case "apply": {
+          let head: Tree = node;
+          while (head.type === "apply") {
+            visit(head.arg, false);
+            head = head.fn;
+          }
+          return;
+        }
+        default:
+          return;
+      }
+    };
+    visit(def.body, false);
+    if (reason === undefined && !def.fn) {
+      const s = shapes.valueShapes.get(def.name) as Shape;
+      if (s.kind === "any") reason = ANY_ANSWER_REASON;
+      else if ((s.kind === "seq" || s.kind === "exact") && !shapePrintable(s)) {
+        reason = SEQ_PRINT_REASON;
+      }
+    }
+    if (reason !== undefined) bad.set(def.name, reason);
+  }
+  return bad;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1328,6 +2136,45 @@ function defMayFnViolation(def: Def, presence: PresenceInfo, fnNames: ReadonlySe
     if (args.some((a) => mayFnValue(a, scope, presence, def.name, fnNames))) bad = true;
   });
   if (bad) return true;
+  // A construction item that may be a function
+  // value would store it into a record — observed
+  // inside the program, like a mouth binding —
+  // even when the construction is a value
+  // definition's own answer (the record crosses
+  // the boundary carrying the function inside it,
+  // and this stage's printer has no spelling for
+  // it). This is what keeps an over-application
+  // chain standing on a possibly-partial call
+  // outside the slice.
+  const storesFn = (node: Tree | BlockBody): boolean => {
+    switch (node.type) {
+      case "block":
+        return node.rows.some((row) =>
+          row.type === "branch"
+            ? storesFn(row.cond) || storesFn(row.value)
+            : storesFn(row.tree),
+        );
+      case "bracket":
+        return storesFn(node.inner);
+      case "construct":
+        return node.items.some(
+          (item) => mayFnValue(item, scope, presence, def.name, fnNames) || storesFn(item),
+        );
+      case "infix":
+        return storesFn(node.left) || storesFn(node.right);
+      case "apply": {
+        let head: Tree = node;
+        while (head.type === "apply") {
+          if (storesFn(head.arg)) return true;
+          head = head.fn;
+        }
+        return false;
+      }
+      default:
+        return false;
+    }
+  };
+  if (storesFn(def.body)) return true;
   if (def.fn) return mayFnValue(def.body, scope, presence, def.name, fnNames);
   return false;
 }
@@ -1370,6 +2217,12 @@ class FnGen {
   private cur = 0;
   private n = 0;
   env = new Map<string, Pair>();
+  /** The shape claims for the enclosing
+   *  definition's parameters (empty for a memo
+   *  getter): generation reads a get target's and
+   *  a construction item's shape from here, and
+   *  from the context's claims for the rest. */
+  shapeEnv = new Map<string, Shape>();
   /** When set, retPair routes through this hook
    *  instead of returning directly (a memo getter's
    *  store-on-the-way-out). */
@@ -1396,6 +2249,23 @@ class FnGen {
 
   emit(s: string): void {
     (this.blocks[this.cur] as { lines: string[] }).lines.push(`  ${s}`);
+  }
+
+  /** The label of the block currently being
+   *  emitted into (a phi's incoming-block name). */
+  curLabel(): string {
+    return (this.blocks[this.cur] as { label: string }).label;
+  }
+
+  /** An i64 alloca placed in the entry block, for
+   *  state a construction's copy loops carry
+   *  across blocks (a write cursor). The entry
+   *  block dominates every use, wherever in the
+   *  function the need arises. */
+  entryAlloca(): string {
+    const name = this.fresh("cur.");
+    (this.blocks[0] as { lines: string[] }).lines.unshift(`  ${name} = alloca i64`);
+    return name;
   }
 
   /** Whether the current block already ends in a
@@ -1457,10 +2327,36 @@ function splitPair(g: FnGen, callResult: string): Pair {
 interface GenCtx {
   readonly fnArity: ReadonlyMap<string, number>;
   readonly presence: PresenceInfo;
+  /** The shape claims generation reads (piece 5):
+   *  a get target's shape, a construction item's
+   *  shape, and the descriptor a sequence-valued
+   *  definition prints by. */
+  readonly shapes: ShapeInfo;
   /** Countdown definitions whose loop is erased
    *  (piece 4): name -> the increment operands of
    *  the proven closed form (see closedFormOf). */
   readonly closedForms: ReadonlyMap<string, readonly Tree[]>;
+}
+
+/** The shape claims in the shapeOf reader's own
+ *  terms (a finalized ShapeInfo's maps are already
+ *  total: an unset claim was widened to unknown). */
+function shapeStateOf(ctx: GenCtx): ShapeState {
+  return {
+    values: ctx.shapes.valueShapes,
+    results: ctx.shapes.resultShapes,
+    presence: ctx.presence,
+  };
+}
+
+/** The kp scope of the function under generation,
+ *  from its environment's pairs — the parameter
+ *  facts the presence analysis derived, as
+ *  genExpr's call case already reads them. */
+function kpScopeOfGen(g: FnGen): Map<string, boolean> {
+  const scope = new Map<string, boolean>();
+  for (const [name, bound] of g.env) scope.set(name, bound.kp);
+  return scope;
 }
 
 function genArith(g: FnGen, op: string, l: Tree, r: Tree, selfName: string | undefined, site: string | undefined, ctx: GenCtx): Pair {
@@ -1607,6 +2503,454 @@ function genOr(g: FnGen, l: Tree, r: Tree, selfName: string | undefined, site: s
   return { v: val, p: pres, kp: false };
 }
 
+/* ------------------------------------------------------------------ */
+/* The heap and sequences (piece 5). The bump pointer is an IR global   */
+/* over the area the module declares in its own section; a record is   */
+/* [length, elements...] at an 8-byte stride. Generation follows the   */
+/* shape claims: a pair whose shape is a record shape carries a        */
+/* record pointer in its i64 whenever it is present, and every load    */
+/* from a record is guarded by the pair's presence, because a void     */
+/* pair's i64 is no pointer.                                           */
+/* ------------------------------------------------------------------ */
+
+/** Bump-allocate `slots` i64 slots on the heap and
+ *  answer the record's base pointer. Exhaustion is
+ *  unchecked, as in the other compiled stages. */
+function genAlloc(g: FnGen, slots: string): string {
+  const hp = g.fresh("hp.");
+  g.emit(`${hp} = load ptr, ptr @sign_heap_ptr`);
+  const bytes = g.fresh("hsz.");
+  g.emit(`${bytes} = mul i64 ${slots}, 8`);
+  const next = g.fresh("hnext.");
+  g.emit(`${next} = getelementptr i8, ptr ${hp}, i64 ${bytes}`);
+  g.emit(`store ptr ${next}, ptr @sign_heap_ptr`);
+  return hp;
+}
+
+function heapStore(g: FnGen, base: string, idx: string, val: string): void {
+  const p = g.fresh("slot.");
+  g.emit(`${p} = getelementptr i64, ptr ${base}, i64 ${idx}`);
+  g.emit(`store i64 ${val}, ptr ${p}`);
+}
+
+function heapLoad(g: FnGen, base: string, idx: string): string {
+  const p = g.fresh("slot.");
+  g.emit(`${p} = getelementptr i64, ptr ${base}, i64 ${idx}`);
+  const v = g.fresh("ld.");
+  g.emit(`${v} = load i64, ptr ${p}`);
+  return v;
+}
+
+function ptrToInt(g: FnGen, base: string): string {
+  const v = g.fresh("pt.");
+  g.emit(`${v} = ptrtoint ptr ${base} to i64`);
+  return v;
+}
+
+function intToPtr(g: FnGen, v: string): string {
+  const p = g.fresh("bp.");
+  g.emit(`${p} = inttoptr i64 ${v} to ptr`);
+  return p;
+}
+
+/** Generate a sequence construction: the items are
+ *  generated in order (their own allocations
+ *  happen first), the total count is computed, one
+ *  record is allocated, and the items are copied
+ *  in — a spliced item by a copy loop over its
+ *  record, a single item under its presence. Void
+ *  items drop; an all-void construction answers
+ *  the void pair over a zero-length record. The
+ *  record never collapses to a single element
+ *  (compile.ts's posture, mirrored). */
+function genConstruction(
+  g: FnGen,
+  items: readonly Tree[],
+  vessel: boolean,
+  selfName: string | undefined,
+  site: string | undefined,
+  ctx: GenCtx,
+): Pair {
+  const state = shapeStateOf(ctx);
+  const kpScope = kpScopeOfGen(g);
+  const contribs = items.map((item) => {
+    const pair = genExpr(g, item, false, selfName, site, ctx) as Pair;
+    const shape = shapeOfTotal(item, g.shapeEnv, kpScope, state, site as string);
+    const splice =
+      !vessel && item.type !== "bracket" && (shape.kind === "seq" || shape.kind === "exact");
+    return { pair, splice, len: undefined as string | undefined };
+  });
+  // The total element count. A spliced item
+  // contributes its record's length — 0 when the
+  // item is void, so the length load is guarded by
+  // the item's presence.
+  let total = "0";
+  for (const c of contribs) {
+    let add: string;
+    if (c.splice) {
+      if (c.pair.kp) {
+        c.len = heapLoad(g, intToPtr(g, c.pair.v), "0");
+      } else {
+        const id = g.uniq();
+        const fromBlk = g.curLabel();
+        const lenBlk = `slen.${id}`;
+        const doneBlk = `slend.${id}`;
+        g.emit(`br i1 ${pres1(g, c.pair)}, label %${lenBlk}, label %${doneBlk}`);
+        g.newBlock(lenBlk);
+        const l = heapLoad(g, intToPtr(g, c.pair.v), "0");
+        g.emit(`br label %${doneBlk}`);
+        g.newBlock(doneBlk);
+        const phi = g.fresh("slen.");
+        g.emit(`${phi} = phi i64 [ ${l}, %${lenBlk} ], [ 0, %${fromBlk} ]`);
+        c.len = phi;
+      }
+      add = c.len;
+    } else if (c.pair.kp) {
+      add = "1";
+    } else {
+      const z = g.fresh("cnt.");
+      g.emit(`${z} = zext i1 ${pres1(g, c.pair)} to i64`);
+      add = z;
+    }
+    const t = g.fresh("tot.");
+    g.emit(`${t} = add i64 ${total}, ${add}`);
+    total = t;
+  }
+  const slots = g.fresh("slots.");
+  g.emit(`${slots} = add i64 ${total}, 1`);
+  const base = genAlloc(g, slots);
+  heapStore(g, base, "0", total);
+  // The write cursor rides an entry-block alloca,
+  // so the copy loops below need no phi for it.
+  const cursor = g.entryAlloca();
+  g.emit(`store i64 0, ptr ${cursor}`);
+  const copyOne = (val: string): void => {
+    const cur = g.fresh("curv.");
+    g.emit(`${cur} = load i64, ptr ${cursor}`);
+    const at = g.fresh("cat.");
+    g.emit(`${at} = add i64 ${cur}, 1`);
+    heapStore(g, base, at, val);
+    g.emit(`store i64 ${at}, ptr ${cursor}`);
+  };
+  for (const c of contribs) {
+    if (c.splice) {
+      const len = c.len as string;
+      const src = intToPtr(g, c.pair.v);
+      const id = g.uniq();
+      const hdrBlk = `scp.${id}`;
+      const bodyBlk = `scpb.${id}`;
+      const exitBlk = `scpx.${id}`;
+      const entryBlk = g.curLabel();
+      g.emit(`br label %${hdrBlk}`);
+      g.newBlock(hdrBlk);
+      const i = g.fresh("si.");
+      const inext = g.fresh("snext.");
+      g.emit(`${i} = phi i64 [ 0, %${entryBlk} ], [ ${inext}, %${bodyBlk} ]`);
+      const more = g.fresh("smore.");
+      g.emit(`${more} = icmp slt i64 ${i}, ${len}`);
+      g.emit(`br i1 ${more}, label %${bodyBlk}, label %${exitBlk}`);
+      g.newBlock(bodyBlk);
+      const sidx = g.fresh("sidx.");
+      g.emit(`${sidx} = add i64 ${i}, 1`);
+      const e = heapLoad(g, src, sidx);
+      copyOne(e);
+      g.emit(`${inext} = add i64 ${i}, 1`);
+      g.emit(`br label %${hdrBlk}`);
+      g.newBlock(exitBlk);
+    } else if (c.pair.kp) {
+      copyOne(c.pair.v);
+    } else {
+      const id = g.uniq();
+      const putBlk = `cput.${id}`;
+      const doneBlk = `cdone.${id}`;
+      g.emit(`br i1 ${pres1(g, c.pair)}, label %${putBlk}, label %${doneBlk}`);
+      g.newBlock(putBlk);
+      copyOne(c.pair.v);
+      g.emit(`br label %${doneBlk}`);
+      g.newBlock(doneBlk);
+    }
+  }
+  const pv = ptrToInt(g, base);
+  if (contribs.length > 0 && contribs.every((c) => c.pair.kp)) {
+    // Every item is present, and a present sequence
+    // holds at least one element, so the record is
+    // nonempty on every path: the pair is kp.
+    return { v: pv, p: "1", kp: true };
+  }
+  const has = g.fresh("has.");
+  g.emit(`${has} = icmp ne i64 ${total}, 0`);
+  const pres = g.fresh("pres32.");
+  g.emit(`${pres} = zext i1 ${has} to i32`);
+  return { v: pv, p: pres, kp: false };
+}
+
+/** Generate a bracket around a bracket: a vessel
+ *  holding one vessel (R64) — a record of exactly
+ *  the inner pair's value, present exactly when it
+ *  is. */
+function genWrap(
+  g: FnGen,
+  tree: Tree,
+  selfName: string | undefined,
+  site: string | undefined,
+  ctx: GenCtx,
+): Pair {
+  const inner = genExpr(
+    g,
+    (tree as Extract<Tree, { type: "bracket" }>).inner,
+    false,
+    selfName,
+    site,
+    ctx,
+  ) as Pair;
+  if (inner.kp) {
+    const base = genAlloc(g, "2");
+    heapStore(g, base, "0", "1");
+    heapStore(g, base, "1", inner.v);
+    return { v: ptrToInt(g, base), p: "1", kp: true };
+  }
+  const id = g.uniq();
+  const wrapBlk = `wrap.${id}`;
+  const skipBlk = `wrapn.${id}`;
+  const doneBlk = `wrapd.${id}`;
+  g.emit(`br i1 ${pres1(g, inner)}, label %${wrapBlk}, label %${skipBlk}`);
+  g.newBlock(wrapBlk);
+  const base = genAlloc(g, "2");
+  heapStore(g, base, "0", "1");
+  heapStore(g, base, "1", inner.v);
+  const pv = ptrToInt(g, base);
+  g.emit(`br label %${doneBlk}`);
+  g.newBlock(skipBlk);
+  g.emit(`br label %${doneBlk}`);
+  g.newBlock(doneBlk);
+  const mv = g.fresh("wv.");
+  const mp = g.fresh("wp.");
+  g.emit(`${mv} = phi i64 [ ${pv}, %${wrapBlk} ], [ 0, %${skipBlk} ]`);
+  g.emit(`${mp} = phi i32 [ 1, %${wrapBlk} ], [ 0, %${skipBlk} ]`);
+  return { v: mv, p: mp, kp: false };
+}
+
+/** Generate a get over a record target whose pair
+ *  is present (the caller guards the void path):
+ *  a position answers the element, a one-position
+ *  key a fresh one-element record, a slice a fresh
+ *  record of the kept run — the value stage's
+ *  answers, with compile.ts's slice math. */
+function genGetRecord(
+  g: FnGen,
+  T: Pair,
+  key: Exclude<StaticKey, { kind: "name" }>,
+  tShape: Shape,
+): Pair {
+  const base = intToPtr(g, T.v);
+  const len = tShape.kind === "exact" ? `${tShape.elems.length}` : heapLoad(g, base, "0");
+  if (key.kind === "pos" || key.kind === "one") {
+    // An index beyond the i64-safe range is beyond
+    // every record this stage can build.
+    if (!Number.isSafeInteger(key.at)) return { v: "0", p: "0", kp: false };
+    let idx = `${key.at}`;
+    if (key.at < 0) {
+      const v = g.fresh("idx.");
+      g.emit(`${v} = add i64 ${len}, ${key.at}`);
+      idx = v;
+    }
+    const ge = g.fresh("ge.");
+    g.emit(`${ge} = icmp sge i64 ${idx}, 0`);
+    const lt = g.fresh("lt.");
+    g.emit(`${lt} = icmp slt i64 ${idx}, ${len}`);
+    const inr = g.fresh("inr.");
+    g.emit(`${inr} = and i1 ${ge}, ${lt}`);
+    if (key.kind === "pos") {
+      const cidx = g.fresh("cidx.");
+      g.emit(`${cidx} = select i1 ${inr}, i64 ${idx}, i64 0`);
+      const slot = g.fresh("slot.");
+      g.emit(`${slot} = add i64 ${cidx}, 1`);
+      const elem = heapLoad(g, base, slot);
+      const v = g.fresh("gv.");
+      g.emit(`${v} = select i1 ${inr}, i64 ${elem}, i64 0`);
+      const p = g.fresh("gp.");
+      g.emit(`${p} = zext i1 ${inr} to i32`);
+      return { v, p, kp: false };
+    }
+    const id = g.uniq();
+    const oneBlk = `one.${id}`;
+    const noneBlk = `onen.${id}`;
+    const doneBlk = `oned.${id}`;
+    g.emit(`br i1 ${inr}, label %${oneBlk}, label %${noneBlk}`);
+    g.newBlock(oneBlk);
+    const slot = g.fresh("slot.");
+    g.emit(`${slot} = add i64 ${idx}, 1`);
+    const elem = heapLoad(g, base, slot);
+    const dst = genAlloc(g, "2");
+    heapStore(g, dst, "0", "1");
+    heapStore(g, dst, "1", elem);
+    const pv = ptrToInt(g, dst);
+    g.emit(`br label %${doneBlk}`);
+    g.newBlock(noneBlk);
+    g.emit(`br label %${doneBlk}`);
+    g.newBlock(doneBlk);
+    const mv = g.fresh("ov.");
+    const mp = g.fresh("op.");
+    g.emit(`${mv} = phi i64 [ ${pv}, %${oneBlk} ], [ 0, %${noneBlk} ]`);
+    g.emit(`${mp} = phi i32 [ 1, %${oneBlk} ], [ 0, %${noneBlk} ]`);
+    return { v: mv, p: mp, kp: false };
+  }
+  // A slice: the kept run's start, step and count,
+  // computed as compile.ts computes them.
+  const clampKey = (n: number): string => {
+    const c = !Number.isFinite(n)
+      ? n > 0
+        ? 9007199254740991
+        : -9007199254740991
+      : Math.max(-9007199254740991, Math.min(9007199254740991, Math.trunc(n)));
+    return `${c}`;
+  };
+  const norm = (raw: string, literalValue: number): string => {
+    if (literalValue >= 0) return raw;
+    const v = g.fresh("nrm.");
+    g.emit(`${v} = add i64 ${len}, ${raw}`);
+    return v;
+  };
+  const start = norm(clampKey(key.from), key.from);
+  let end: string;
+  if (key.to === undefined) {
+    const v = g.fresh("end.");
+    g.emit(`${v} = sub i64 ${len}, 1`);
+    end = v;
+  } else {
+    end = norm(clampKey(key.to), key.to);
+  }
+  const fwd = g.fresh("fwd.");
+  g.emit(`${fwd} = icmp sge i64 ${end}, ${start}`);
+  const lm1 = g.fresh("lm1.");
+  g.emit(`${lm1} = sub i64 ${len}, 1`);
+  const upl = g.fresh("upl.");
+  g.emit(`${upl} = icmp slt i64 ${end}, ${lm1}`);
+  const up = g.fresh("up.");
+  g.emit(`${up} = select i1 ${upl}, i64 ${end}, i64 ${lm1}`);
+  const dnl = g.fresh("dnl.");
+  g.emit(`${dnl} = icmp sgt i64 ${end}, 0`);
+  const dn = g.fresh("dn.");
+  g.emit(`${dn} = select i1 ${dnl}, i64 ${end}, i64 0`);
+  const last = g.fresh("last.");
+  g.emit(`${last} = select i1 ${fwd}, i64 ${up}, i64 ${dn}`);
+  const sge = g.fresh("sge.");
+  g.emit(`${sge} = icmp sge i64 ${start}, 0`);
+  const slt = g.fresh("slt.");
+  g.emit(`${slt} = icmp slt i64 ${start}, ${len}`);
+  const startIn = g.fresh("sin.");
+  g.emit(`${startIn} = and i1 ${sge}, ${slt}`);
+  const step = g.fresh("step.");
+  g.emit(`${step} = select i1 ${fwd}, i64 1, i64 -1`);
+  const diff = g.fresh("diff.");
+  g.emit(`${diff} = sub i64 ${last}, ${start}`);
+  const neg = g.fresh("neg.");
+  g.emit(`${neg} = icmp slt i64 ${diff}, 0`);
+  const ndiff = g.fresh("ndiff.");
+  g.emit(`${ndiff} = sub i64 0, ${diff}`);
+  const abs = g.fresh("abs.");
+  g.emit(`${abs} = select i1 ${neg}, i64 ${ndiff}, i64 ${diff}`);
+  const cnt1 = g.fresh("cnt1.");
+  g.emit(`${cnt1} = add i64 ${abs}, 1`);
+  const count = g.fresh("count.");
+  g.emit(`${count} = select i1 ${startIn}, i64 ${cnt1}, i64 0`);
+  const slots = g.fresh("slots.");
+  g.emit(`${slots} = add i64 ${count}, 1`);
+  const dst = genAlloc(g, slots);
+  heapStore(g, dst, "0", count);
+  const id = g.uniq();
+  const hdrBlk = `slc.${id}`;
+  const bodyBlk = `slcb.${id}`;
+  const exitBlk = `slcx.${id}`;
+  const entryBlk = g.curLabel();
+  g.emit(`br label %${hdrBlk}`);
+  g.newBlock(hdrBlk);
+  const i = g.fresh("ci.");
+  const inext = g.fresh("cnext.");
+  g.emit(`${i} = phi i64 [ 0, %${entryBlk} ], [ ${inext}, %${bodyBlk} ]`);
+  const more = g.fresh("cmore.");
+  g.emit(`${more} = icmp slt i64 ${i}, ${count}`);
+  g.emit(`br i1 ${more}, label %${bodyBlk}, label %${exitBlk}`);
+  g.newBlock(bodyBlk);
+  const off = g.fresh("coff.");
+  g.emit(`${off} = mul i64 ${step}, ${i}`);
+  const sidx = g.fresh("csidx.");
+  g.emit(`${sidx} = add i64 ${start}, ${off}`);
+  const sslot = g.fresh("cslot.");
+  g.emit(`${sslot} = add i64 ${sidx}, 1`);
+  const e = heapLoad(g, base, sslot);
+  const dslot = g.fresh("cdslot.");
+  g.emit(`${dslot} = add i64 ${i}, 1`);
+  heapStore(g, dst, dslot, e);
+  g.emit(`${inext} = add i64 ${i}, 1`);
+  g.emit(`br label %${hdrBlk}`);
+  g.newBlock(exitBlk);
+  const has = g.fresh("has.");
+  g.emit(`${has} = icmp sgt i64 ${count}, 0`);
+  const pv0 = ptrToInt(g, dst);
+  const v = g.fresh("gv.");
+  g.emit(`${v} = select i1 ${has}, i64 ${pv0}, i64 0`);
+  const p = g.fresh("gp.");
+  g.emit(`${p} = zext i1 ${has} to i32`);
+  return { v, p, kp: false };
+}
+
+/** Generate a get. The key is a literal, read
+ *  statically at the check: a name key and the
+ *  unit key answer `!_` for every target (R26), a
+ *  scalar target reads as a sequence of length 1,
+ *  and a record target goes through genGetRecord
+ *  under its presence. */
+function genGet(
+  g: FnGen,
+  tree: Extract<Tree, { type: "infix" }>,
+  selfName: string | undefined,
+  site: string | undefined,
+  ctx: GenCtx,
+): Pair {
+  const keyTree = tree.right;
+  if (keyTree.type === "unit") {
+    genExpr(g, tree.left, false, selfName, site, ctx);
+    return { v: "0", p: "0", kp: false };
+  }
+  const key = staticKey(keyTree) as StaticKey;
+  if (key.kind === "name") {
+    genExpr(g, tree.left, false, selfName, site, ctx);
+    return { v: "0", p: "0", kp: false };
+  }
+  const T = genExpr(g, tree.left, false, selfName, site, ctx) as Pair;
+  const tShape = shapeOfTotal(tree.left, g.shapeEnv, kpScopeOfGen(g), shapeStateOf(ctx), site as string);
+  if (tShape.kind === "scalar") {
+    // A scalar is a sequence of length 1: position
+    // 0 (or -1) is itself, a slice starting there
+    // includes it; anything else is `!_`
+    // (compile.ts's reading).
+    const hits =
+      key.kind === "slice" ? key.from === 0 || key.from === -1 : key.at === 0 || key.at === -1;
+    return hits ? T : { v: "0", p: "0", kp: false };
+  }
+  if (!T.kp) {
+    const id = g.uniq();
+    const bodyBlk = `get.${id}`;
+    const voidBlk = `getn.${id}`;
+    const doneBlk = `getd.${id}`;
+    g.emit(`br i1 ${pres1(g, T)}, label %${bodyBlk}, label %${voidBlk}`);
+    g.newBlock(bodyBlk);
+    const R = genGetRecord(g, T, key, tShape);
+    const rEndBlk = g.curLabel();
+    g.emit(`br label %${doneBlk}`);
+    g.newBlock(voidBlk);
+    g.emit(`br label %${doneBlk}`);
+    g.newBlock(doneBlk);
+    const mv = g.fresh("gv.");
+    const mp = g.fresh("gp.");
+    g.emit(`${mv} = phi i64 [ ${R.v}, %${rEndBlk} ], [ 0, %${voidBlk} ]`);
+    g.emit(`${mp} = phi i32 [ ${R.p}, %${rEndBlk} ], [ 0, %${voidBlk} ]`);
+    return { v: mv, p: mp, kp: false };
+  }
+  return genGetRecord(g, T, key, tShape);
+}
+
 /**
  * Generate an expression. Returns the pair, or null
  * when the expression was a tail call that already
@@ -1629,8 +2973,16 @@ function genExpr(
       return { v: "0", p: "0", kp: false };
     case "unit":
       return { v: "0", p: "1", kp: true };
-    case "bracket":
-      return genExpr(g, tree.inner, tail, selfName, site, ctx);
+    case "bracket": {
+      const inner = tree.inner;
+      if (inner.type === "construct") {
+        return genConstruction(g, inner.items, true, selfName, site, ctx);
+      }
+      if (inner.type === "bracket") return genWrap(g, tree, selfName, site, ctx);
+      return genExpr(g, inner, tail, selfName, site, ctx);
+    }
+    case "construct":
+      return genConstruction(g, tree.items, false, selfName, site, ctx);
     case "name": {
       const bound = g.env.get(tree.text);
       if (bound) return bound;
@@ -1648,6 +3000,7 @@ function genExpr(
       const op = tree.op;
       if (ARITH_OPS.has(op)) return genArith(g, op, tree.left, tree.right, selfName, site, ctx);
       if (COMPARE_OPS.has(op)) return genCompare(g, op, tree.left, tree.right, selfName, site, ctx);
+      if (op === "'") return genGet(g, tree, selfName, site, ctx);
       return genOr(g, tree.left, tree.right, selfName, site, ctx);
     }
     case "apply": {
@@ -1944,8 +3297,50 @@ export function compileProgramLlvm(
     pruneStandsOn();
   }
 
-  const compiledDefs = defs.filter((d) => d.reason === undefined);
-  const presence = analyzePresence(compiledDefs, counts ?? new Map(), trees);
+  // The shape pass (piece 5): a definition whose
+  // expressions would consume a value in a way its
+  // shape does not allow — a sequence or an
+  // unknown shape at an operation that reads a
+  // scalar, a get on an unknown shape, a splice of
+  // an unknown shape, an answer the printer cannot
+  // walk — is outside the slice. Judged in the
+  // binding-law pass's style: prune what stands on
+  // the refused, re-derive the facts over the
+  // smaller set (they can only strengthen), and
+  // judge again, until the set is stable.
+  let compiledDefs = defs.filter((d) => d.reason === undefined);
+  let presence = analyzePresence(compiledDefs, counts ?? new Map(), trees);
+  let shapes = analyzeShapes(compiledDefs, presence);
+  for (;;) {
+    const bad = shapeViolations(compiledDefs, shapes);
+    if (bad.size === 0) break;
+    // A definition standing on one refused in this
+    // same round is pruned with the standing-on
+    // reason, not judged twice: its judgment was
+    // made in a world where that definition still
+    // stood. (If a round would mark nothing this
+    // way — mutually dependent refusals — every
+    // refusal is marked, so the loop progresses.)
+    const badNames = new Set(bad.keys());
+    let marked = 0;
+    for (const def of compiledDefs) {
+      const reason = bad.get(def.name);
+      if (reason === undefined || def.reason !== undefined) continue;
+      if ([...def.deps].some((d) => badNames.has(d))) continue;
+      def.reason = reason;
+      marked++;
+    }
+    if (marked === 0) {
+      for (const def of compiledDefs) {
+        const reason = bad.get(def.name);
+        if (reason !== undefined && def.reason === undefined) def.reason = reason;
+      }
+    }
+    pruneStandsOn();
+    compiledDefs = defs.filter((d) => d.reason === undefined);
+    presence = analyzePresence(compiledDefs, counts ?? new Map(), trees);
+    shapes = analyzeShapes(compiledDefs, presence);
+  }
   // Countdown erasure (piece 4): the countdowns
   // whose whole effect the proof shows is their
   // closed form are generated as that form, with
@@ -1960,6 +3355,7 @@ export function compileProgramLlvm(
   const ctx: GenCtx = {
     fnArity: new Map(compiledDefs.filter((d) => d.fn).map((d) => [d.name, d.params.length])),
     presence,
+    shapes,
     closedForms,
   };
   const out: string[] = [];
@@ -1977,10 +3373,37 @@ export function compileProgramLlvm(
   }
   out.push(`%pair = type { i64, i32 }`);
   out.push(`declare void @sign_print_result(i64, i32)`);
+  out.push(`declare void @sign_print_seq(i64, i32, ptr)`);
+  // The heap (piece 5): a 256 MiB area the module
+  // declares and each target's runtime provides —
+  // the riscv64 linker script reserves it outside
+  // .bss (so no boot pays the startup's hand-
+  // zeroing for it; a record's slots are read only
+  // after the construction that wrote them), the
+  // x86-64 runtime defines it as a .bss array (the
+  // kernel zeroes it) — and the bump pointer over
+  // it, an IR global. Both lines are target-free,
+  // like the rest of the body.
+  out.push(`@sign_heap_area = external global [268435456 x i8], align 16`);
+  out.push(`@sign_heap_ptr = internal global ptr @sign_heap_area`);
   out.push(``);
 
   const valueDefs = compiledDefs.filter((d) => !d.fn);
   const fnDefs = compiledDefs.filter((d) => d.fn);
+
+  // The shape descriptors the sequence printer
+  // walks, one global per distinct descriptor.
+  const descGlobals = new Map<string, string>();
+  for (const d of valueDefs) {
+    const shape = shapes.valueShapes.get(d.name) as Shape;
+    if (shape.kind !== "seq" && shape.kind !== "exact") continue;
+    const desc = descriptorOf(shape);
+    if (descGlobals.has(desc)) continue;
+    const global = sym(`.shp.${descGlobals.size}`);
+    descGlobals.set(desc, global);
+    out.push(`${global} = private unnamed_addr constant [${desc.length + 1} x i8] c"${desc}\\00"`);
+  }
+  if (descGlobals.size > 0) out.push(``);
 
   // Memo cells for value definitions.
   for (const d of valueDefs) {
@@ -2022,6 +3445,8 @@ export function compileProgramLlvm(
   // Function definitions.
   for (const d of fnDefs) {
     const g = new FnGen();
+    const paramShapes = ctx.shapes.paramShapes.get(d.name) ?? d.params.map(() => ANY);
+    d.params.forEach((p, i) => g.shapeEnv.set(p, paramShapes[i] as Shape));
     const kpFlags = ctx.presence.paramKp.get(d.name) ?? d.params.map(() => false);
     const params = d.params
       .map((p, i) => {
@@ -2058,7 +3483,17 @@ export function compileProgramLlvm(
       const res = g.fresh("r.");
       g.emit(`${res} = call %pair ${getSym(d.name)}()`);
       const pair = splitPair(g, res);
-      g.emit(`call void @sign_print_result(i64 ${pair.v}, i32 ${pair.p})`);
+      // A sequence-valued definition prints through
+      // the runtime's sequence walker, under the
+      // descriptor its shape derived; a scalar one
+      // through the plain printer, as before.
+      const shape = ctx.shapes.valueShapes.get(d.name) as Shape;
+      if (shape.kind === "seq" || shape.kind === "exact") {
+        const dg = descGlobals.get(descriptorOf(shape)) as string;
+        g.emit(`call void @sign_print_seq(i64 ${pair.v}, i32 ${pair.p}, ptr ${dg})`);
+      } else {
+        g.emit(`call void @sign_print_result(i64 ${pair.v}, i32 ${pair.p})`);
+      }
     }
     g.emit(`ret void`);
     out.push(g.render(`void @main()`));

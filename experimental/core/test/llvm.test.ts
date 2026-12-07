@@ -150,6 +150,29 @@ function interpreterLines(source: string, names: readonly string[]): string[] {
   });
 }
 
+/** The value stage's printed answers for the given
+ *  definitions, in order, spelled by printValue
+ *  itself — the spelling sequence answers need
+ *  (a sequence prints as its items space-joined,
+ *  nested sequences bracketed). A function value
+ *  takes the void spelling, as in interpreterLines:
+ *  at this stage's boundary a held function is the
+ *  void pair. */
+function valueLines(source: string, names: readonly string[]): string[] {
+  const { values } = evaluateProgram(source);
+  const byName = new Map<string, string>();
+  for (const v of values) {
+    const name = (v.text.split(" : ")[0] as string).split(":")[0]?.trim() as string;
+    if (v.notYet !== undefined || v.value === undefined) continue;
+    byName.set(name, v.value.type === "fn" ? "!_" : printValue(v.value));
+  }
+  return names.map((n) => {
+    const s = byName.get(n);
+    assert.ok(s !== undefined, `the value stage has no answer for ${n}`);
+    return s;
+  });
+}
+
 /* The bench family, shaped as in examples/bench-riscv.ts
  * but with one repetition: this stage has real tail
  * calls, so a single deep loop is one boot. */
@@ -222,16 +245,18 @@ test("llvm: definitions outside the slice are skipped with reasons", () => {
   assert.match(reasons.get("m") as string, /operator % is outside the slice/);
 });
 
-test("llvm: the question = over composites and the char mix are outside the slice, by name (2026-12-06)", () => {
+test("llvm: the question = over composites is refused by shape, and the char mix is outside the slice, by name (2026-12-06, updated 2026-12-07)", () => {
   // The value stage answers the question `=` over
-  // composites by identity now; this slice carries
-  // neither sequences nor char literals, so the
-  // definitions are skipped with their standing
-  // reasons rather than miscompiled.
+  // composites by identity now. Sequences are in
+  // the slice since piece 5, so `a` compiles; the
+  // identity reading over a sequence operand is
+  // not — the shape pass refuses `same` with the
+  // operand reason rather than miscompiling it.
+  // The char mix is outside the slice as it stood.
   const seq = compileProgramLlvm("a : [1 2]\nsame : a = a");
+  assert.deepEqual(seq.compiled, ["a"]);
   const seqReasons = new Map(seq.skipped.map((s) => [s.name, s.reason]));
-  assert.equal(seqReasons.get("a"), "a sequence is outside the slice (a later piece)");
-  assert.equal(seqReasons.get("same"), "it stands on a, which is outside the slice");
+  assert.equal(seqReasons.get("same"), "a sequence as an operand (a later piece)");
   const chr = compileProgramLlvm("ci : \\a = 97");
   assert.deepEqual(chr.compiled, []);
   assert.equal(chr.skipped[0]?.reason, "a char literal is outside the slice");
@@ -246,7 +271,9 @@ test("llvm: structures and ranges — the void rulings' forms skip with the fami
   const st = compileProgramLlvm("s :\n\ta : 1 / 0\n\tb : 2\nw : s ' b");
   const stReasons = new Map(st.skipped.map((s) => [s.name, s.reason]));
   assert.equal(stReasons.get("s"), "a structure is outside the slice (a later piece)");
-  assert.equal(stReasons.get("w"), "the operator ' is outside the slice (a later piece)");
+  // The get itself is in the slice since piece 5;
+  // w stands on the structure it would read.
+  assert.equal(stReasons.get("w"), "it stands on s, which is outside the slice");
   const rg = compileProgramLlvm("r : (1 ~+ 2 ~ (1 / 0))\nw : 3");
   assert.deepEqual(rg.compiled, ["w"]);
   assert.deepEqual(rg.skipped.map((s) => [s.name, s.reason]), [
@@ -366,6 +393,13 @@ test("llvm: tail recursion runs 300,000 turns in one boot", { skip: toolSkip }, 
 function fnIr(ir: string, name: string): string {
   const start = ir.indexOf(`define %pair @fn.${name}`);
   assert.ok(start >= 0, `no @fn.${name} in the module`);
+  return ir.slice(start, ir.indexOf("\n}", start));
+}
+
+/** The IR text of one emitted memo getter. */
+function getterIr(ir: string, name: string): string {
+  const start = ir.indexOf(`define %pair @get.${name}`);
+  assert.ok(start >= 0, `no @get.${name} in the module`);
   return ir.slice(start, ir.indexOf("\n}", start));
 }
 
@@ -1028,14 +1062,16 @@ test("llvm: the binding law — written partial applications and over-applicatio
     "h : x y ? x + y",
     // Over-application: the reader shapes the
     // surplus application as a sequence (the
-    // arity-exact call and the remaining items),
-    // and the value stage reads such a chain only
-    // as an unforced application value — forcing
-    // one with arithmetic is not-yet there. There
-    // is no computed shape for this stage to
-    // reproduce; forcing a held partial
-    // application is the $/@ machinery, a later
-    // piece.
+    // arity-exact call and the remaining items).
+    // Sequences are in the slice since piece 5,
+    // but this one's first element is the
+    // possibly-partial call `h (1 / 0) 4`, whose
+    // value may be a function — stored into a
+    // record it would be observed inside the
+    // program, so w is refused with the
+    // partial-application reason below. (Forcing
+    // a held partial application is the $/@
+    // machinery, a later piece.)
     "w : h (1 / 0) 4 5",
     // A written partial application is a function
     // value outright.
@@ -1045,7 +1081,7 @@ test("llvm: the binding law — written partial applications and over-applicatio
   const result = compileProgramLlvm(src, header);
   assert.deepEqual(result.compiled, ["h"]);
   const reasons = new Map(result.skipped.map((s) => [s.name, s.reason]));
-  assert.match(reasons.get("w") as string, /a sequence is outside the slice/);
+  assert.match(reasons.get("w") as string, /may answer a function value/);
   assert.match(reasons.get("u") as string, /argument count differs/);
 });
 
@@ -1220,17 +1256,17 @@ test("llvm: where the slice refuses a produced !_ it refuses the literal with th
   }
 });
 
-test("llvm: != over composites is outside the slice, by name (2026-12-06)", () => {
+test("llvm: != over composites is outside the slice, by name (2026-12-06, updated 2026-12-07)", () => {
   // The value stage answers `!=` over composites by
-  // the identity reading negated now; this stage's
-  // slice carries neither a sequence as an operand
-  // nor the != operator at all, so the definition is
-  // skipped with its standing reason — the same
-  // posture as for `=`.
+  // the identity reading negated now; the !=
+  // operator is outside this stage's slice, so the
+  // definition is skipped with its standing reason
+  // — the same posture as for `=`. The sequences
+  // themselves compile since piece 5.
   const src = "a : [1 2]\nb : [1 2]\nw : a != b";
   const { header } = deriveHeader(src);
   const { compiled, skipped } = compileProgramLlvm(src, header);
-  assert.deepEqual(compiled, []);
+  assert.deepEqual(compiled, ["a", "b"]);
   assert.deepEqual(
     skipped.filter((s) => s.name === "w").map((s) => s.reason),
     ["the operator != is outside the slice (a later piece)"],
@@ -1998,4 +2034,250 @@ test("llvm x86-64: the erased fn.down has no backward branch in the native binar
   }
   assert.ok(instructions > 0, "fn.down disassembly was empty");
   assert.equal(backward, 0);
+});
+
+/* ------------------------------------------------------------------ */
+/* Piece 5: heap sequences. Records live on a bump-allocated heap     */
+/* (8-byte stride, never freed); a sequence value's pair carries the  */
+/* record pointer. Construction drops void elements, gets and slices */
+/* mirror the value stage, sequence answers print by shape            */
+/* descriptor through the runtime's sequence printer, and the         */
+/* recursive-walk idiom (head + open slice) compiles and runs.        */
+/* ------------------------------------------------------------------ */
+
+const seqPrograms: { label: string; src: string }[] = [
+  {
+    label: "literals and their printing, nested sequences included",
+    src: [
+      "a : [1 2 3]",
+      "b : [10 (0 - 20) 300]",
+      "c : [[1 2] [3 4]]",
+      "d : [1 [2 3] 4]",
+      "e : [[5]]",
+      "f : [(1 2)]",
+      "g : [[[1 2]]]",
+    ].join("\n"),
+  },
+  {
+    label: "gets: positions, one-keys, out-of-range, name and unit keys",
+    src: [
+      "a : [10 20 30 40]",
+      "p0 : a ' 0",
+      "p2 : a ' 2",
+      "pm : a ' -1",
+      "oob : a ' 4",
+      "oobm : a ' -5",
+      "one1 : a ' ~1",
+      "oneb : a ' [2]",
+      "onem : a ' ~-1",
+      "oneo : a ' ~4",
+      "nk : a ' zz",
+      "uk : a ' _",
+    ].join("\n"),
+  },
+  {
+    label: "slices: open, bounded, descending, past the end",
+    src: [
+      "a : [10 20 30 40]",
+      "s1 : a ' 1~",
+      "s0 : a ' 0~",
+      "s4 : a ' 4~",
+      "b01 : a ' [0 ~ 1]",
+      "b31 : a ' [3 ~ 1]",
+      "b09 : a ' [0 ~ 9]",
+      "b59 : a ' [5 ~ 9]",
+      "bneg : a ' [-2 ~ -1]",
+      "bdesc : a ' [-1 ~ -3]",
+      "tail : a ' 1~",
+      "head : tail ' 0",
+      "u : (a ' 1~) ' 0",
+    ].join("\n"),
+  },
+  {
+    label: "gets on a scalar read it as a sequence of one",
+    src: [
+      "v : 7",
+      "z : v ' 0",
+      "o : v ' 1",
+      "m : v ' -1",
+      "one : v ' ~0",
+      "os : v ' 0~",
+      "os1 : v ' 1~",
+      "bs : v ' [0 ~ 0]",
+    ].join("\n"),
+  },
+  {
+    label: "void elements drop; an all-void construction is void",
+    src: [
+      "a : [1 (1 / 0) 3]",
+      "b : [(1 / 0) (2 / 0)]",
+      "c : [1 (5 < 3) 3]",
+      "d : [1 (1 / 0)]",
+    ].join("\n"),
+  },
+  {
+    label: "a bracket is a vessel; a bare construction splices",
+    src: [
+      "s : [1 2]",
+      "v : [s 5]",
+      "w : s 5",
+      "vv : [s s]",
+      "ww : s s",
+    ].join("\n"),
+  },
+  {
+    label: "functions over sequences: the recursive walk, builders, nested gets",
+    src: [
+      "sum : s ? (s ' 0) + sum (s ' 1~)",
+      "len : s ?",
+      "\ts ' 1~ : 1 + len (s ' 1~)",
+      "\t1",
+      "a : [1 2 3 4]",
+      "t : sum a",
+      "b : [7 8 9]",
+      "l : len b",
+      "swap : s ? [(s ' 1) (s ' 0)]",
+      "sw : swap [10 20]",
+      "mk : x ? [x (x + 1)]",
+      "m : mk 5",
+      "deep : x ? x ' 0 ' 1",
+      "dp : deep [[1 2] [3 4]]",
+    ].join("\n"),
+  },
+  {
+    label: "sequence definitions are shared: aliases, vessels, slices of them",
+    src: [
+      "a : [1 2 3]",
+      "b : a",
+      "c : [a a]",
+      "d : a ' 1~",
+      "e : b ' 0",
+    ].join("\n"),
+  },
+];
+
+for (const target of ["riscv64", "x86-64"] as const) {
+  test(`llvm: heap sequences match the value stage (${target})`, { skip: target === "riscv64" ? toolSkip : toolSkipX64 }, () => {
+    for (const { label, src } of seqPrograms) {
+      const { lines, result } = runLlvm(src, 30000, target);
+      assert.deepEqual(lines, valueLines(src, result.values), `${label} (${target})`);
+    }
+  });
+}
+
+test("llvm: a sequence walk at a nontrivial size (1000 elements, both targets)", { skip: toolSkip }, () => {
+  const big = Array.from({ length: 1000 }, (_, i) => i + 1).join(" ");
+  const src = `sum : s ? (s ' 0) + sum (s ' 1~)\nbig : [${big}]\ntot : sum big`;
+  for (const target of ["riscv64", "x86-64"] as const) {
+    const { lines, result } = runLlvm(src, 60000, target);
+    assert.deepEqual(lines, valueLines(src, result.values), target);
+    assert.equal(lines[lines.length - 1], "500500", target);
+  }
+});
+
+test("llvm: sequence machinery in the IR — heap globals, the bump in a getter, descriptors, target parity", () => {
+  const src = "a : [1 2 3]\nb : a\nc : [[1 2] [3 4]]";
+  const { header } = deriveHeader(src);
+  const riscv = compileProgramLlvm(src, header, undefined, "riscv64");
+  assert.deepEqual(riscv.skipped, []);
+  // The heap: an external area the target's
+  // runtime provides, and the bump pointer in the
+  // IR, initialized to the area.
+  assert.ok(riscv.ir.includes("@sign_heap_area = external global [268435456 x i8], align 16"), riscv.ir);
+  assert.ok(riscv.ir.includes("@sign_heap_ptr = internal global ptr @sign_heap_area"), riscv.ir);
+  // A construction's getter bumps the heap.
+  assert.ok(getterIr(riscv.ir, "a").includes("@sign_heap_ptr"), getterIr(riscv.ir, "a"));
+  // The alias's getter builds nothing: the record
+  // is built once, by a's getter (memoization).
+  const getB = getterIr(riscv.ir, "b");
+  assert.ok(!getB.includes("@sign_heap_ptr"), getB);
+  assert.ok(getB.includes("call %pair @get.a"), getB);
+  // The nested answer's shape descriptor rides as
+  // a string constant: exact of two exacts of two
+  // scalars.
+  assert.ok(riscv.ir.includes('c"E2:E2:nnE2:nn\\00"'), riscv.ir);
+  // The module body below the target header is
+  // byte-identical between targets, heap lines
+  // included.
+  const x64 = compileProgramLlvm(src, header, undefined, "x86-64");
+  assert.equal(
+    x64.ir.split("\n").slice(3).join("\n"),
+    riscv.ir.split("\n").slice(3).join("\n"),
+  );
+});
+
+test("llvm: sequence positions this slice does not read are refused by name", () => {
+  const reasonsOf = (src: string) => {
+    const { header } = deriveHeader(src);
+    const { compiled, skipped } = compileProgramLlvm(src, header);
+    return { compiled, reasons: new Map(skipped.map((s) => [s.name, s.reason])) };
+  };
+  // A sequence as an arithmetic or comparison
+  // operand: the pair's value is a record pointer,
+  // and this stage does not read records there.
+  // (The WASM stage refuses the same positions by
+  // kind; the value stage's one-item collapse —
+  // `(a ' 1~) + 1` answering 3 for a two-element a
+  // — is that stage's reading, and compiled stages
+  // keep the record.)
+  {
+    const { compiled, reasons } = reasonsOf("a : [1 2]\nw : a + 1\nv : a < a\nu : (a ' 1~) + 1");
+    assert.deepEqual(compiled, ["a"]);
+    assert.equal(reasons.get("w"), "a sequence as an operand (a later piece)");
+    assert.equal(reasons.get("v"), "a sequence as an operand (a later piece)");
+    assert.equal(reasons.get("u"), "a sequence as an operand (a later piece)");
+  }
+  // A get whose target's shape is not known: the
+  // parameter is fed both a sequence and a scalar,
+  // so no single reading of the get exists.
+  {
+    const { compiled, reasons } = reasonsOf("f : x ? x ' 0\na : f [1 2]\nb : f 5");
+    assert.deepEqual(compiled, []);
+    assert.equal(reasons.get("f"), "a get on a value whose shape is not known (a later piece)");
+    assert.equal(reasons.get("a"), "it stands on f, which is outside the slice");
+    assert.equal(reasons.get("b"), "it stands on f, which is outside the slice");
+  }
+  // The same get in a function nobody calls is not
+  // refused: with no call sites the parameter's
+  // claim is vacuous (as the presence facts are),
+  // and the body is read under the scalar claim.
+  {
+    const { compiled } = reasonsOf("f : x ? x ' 0");
+    assert.deepEqual(compiled, ["f"]);
+  }
+  // A sequence answer whose element shapes mix a
+  // scalar slot with a sequence slot cannot be
+  // printed by descriptor, so it is refused rather
+  // than misprinted.
+  {
+    const { compiled, reasons } = reasonsOf("a : [(1 < 2) [1 2] 3]");
+    assert.deepEqual(compiled, []);
+    assert.equal(reasons.get("a"), "a sequence answer whose element shapes are not known (a later piece)");
+  }
+  // A computed key is not a key this stage reads.
+  {
+    const { reasons } = reasonsOf("a : [1 2]\nw : a ' (1 + 0)");
+    assert.equal(reasons.get("w"), "a computed key of ' (a later piece)");
+  }
+  // A recursive builder whose result nests one
+  // level deeper per call has no finite shape
+  // descriptor: the function itself compiles (its
+  // body only builds records), but a definition
+  // answering with its result is refused — the
+  // claim is widened past the depth cap and no
+  // descriptor can print it.
+  {
+    const { compiled, reasons } = reasonsOf("b : n ?\n\tn = 0 : [0]\n\t[n (b (n - 1))]\nr : b 3");
+    assert.deepEqual(compiled, ["b"]);
+    assert.equal(reasons.get("r"), "an answer whose shape is not known (a later piece)");
+  }
+  // A sequence into arithmetic through a parameter:
+  // the call sites settle the parameter's shape,
+  // and the operand is refused inside the function.
+  {
+    const { compiled, reasons } = reasonsOf("f : s ? s + 1\na : f [1 2]");
+    assert.deepEqual(compiled, []);
+    assert.equal(reasons.get("f"), "a sequence as an operand (a later piece)");
+    assert.equal(reasons.get("a"), "it stands on f, which is outside the slice");
+  }
 });
