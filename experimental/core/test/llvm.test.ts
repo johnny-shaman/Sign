@@ -233,33 +233,43 @@ test("llvm: the module carries the bench slice's shape", () => {
 });
 
 test("llvm: definitions outside the slice are skipped with reasons", () => {
-  const src = ["s : `text`", "t : s", "m : 10 % 3", "a : 6 * 7"].join("\n");
+  // (The string-literal example this test used
+  // through piece 5 is in the slice since piece 6;
+  // the float spelling carries the same posture.)
+  const src = ["s : 1.5", "t : s", "m : 10 % 3", "a : 6 * 7"].join("\n");
   const { header } = deriveHeader(src);
   const result = compileProgramLlvm(src, header);
   assert.deepEqual(result.compiled, ["a"]);
   assert.deepEqual(result.values, ["a"]);
   const reasons = new Map(result.skipped.map((s) => [s.name, s.reason]));
   assert.equal(reasons.size, 3);
-  assert.match(reasons.get("s") as string, /string literal is outside the slice/);
+  assert.match(reasons.get("s") as string, /float literal is outside the slice/);
   assert.match(reasons.get("t") as string, /stands on s, which is outside the slice/);
   assert.match(reasons.get("m") as string, /operator % is outside the slice/);
 });
 
-test("llvm: the question = over composites is refused by shape, and the char mix is outside the slice, by name (2026-12-06, updated 2026-12-07)", () => {
+test("llvm: the question = over composites is refused by shape; the char mix compiles for = and is refused for order, by name (2026-12-06, updated 2026-12-07)", () => {
   // The value stage answers the question `=` over
   // composites by identity now. Sequences are in
   // the slice since piece 5, so `a` compiles; the
   // identity reading over a sequence operand is
   // not — the shape pass refuses `same` with the
   // operand reason rather than miscompiling it.
-  // The char mix is outside the slice as it stood.
+  // Chars are in the slice since piece 6: the
+  // char mix for `=` (read by code, as the value
+  // stage reads it) compiles, and the order mix —
+  // which the value stage has not read yet — is
+  // refused by name instead.
   const seq = compileProgramLlvm("a : [1 2]\nsame : a = a");
   assert.deepEqual(seq.compiled, ["a"]);
   const seqReasons = new Map(seq.skipped.map((s) => [s.name, s.reason]));
   assert.equal(seqReasons.get("same"), "a sequence as an operand (a later piece)");
   const chr = compileProgramLlvm("ci : \\a = 97");
-  assert.deepEqual(chr.compiled, []);
-  assert.equal(chr.skipped[0]?.reason, "a char literal is outside the slice");
+  assert.deepEqual(chr.compiled, ["ci"]);
+  assert.deepEqual(chr.skipped, []);
+  const ord = compileProgramLlvm("co : \\a < 98");
+  assert.deepEqual(ord.compiled, []);
+  assert.equal(ord.skipped[0]?.reason, "an order comparison of a char with a number is outside the slice (a later piece)");
 });
 
 test("llvm: structures and ranges — the void rulings' forms skip with the family's standing reasons (2026-12-06)", () => {
@@ -282,7 +292,9 @@ test("llvm: structures and ranges — the void rulings' forms skip with the fami
 });
 
 test("llvm: a program with skipped definitions still runs its compiled part", { skip: toolSkip }, () => {
-  const src = ["s : `text`", "t : s", "a : 6 * 7"].join("\n");
+  // (Re-based on a float spelling in piece 6: the
+  // string literal this used is in the slice now.)
+  const src = ["s : 1.5", "t : s", "a : 6 * 7"].join("\n");
   const { header } = deriveHeader(src);
   const result = compileProgramLlvm(src, header);
   assert.deepEqual(result.compiled, ["a"]);
@@ -1707,7 +1719,9 @@ test("llvm x86-64: arithmetic, the void laws, and functions with branch blocks m
 });
 
 test("llvm x86-64: a program with skipped definitions still runs its compiled part natively", { skip: toolSkipX64 }, () => {
-  const src = ["s : `text`", "t : s", "a : 6 * 7"].join("\n");
+  // (Re-based on a float spelling in piece 6: the
+  // string literal this used is in the slice now.)
+  const src = ["s : 1.5", "t : s", "a : 6 * 7"].join("\n");
   const { lines, result } = runCompiled(src, 15000, "x86-64");
   assert.deepEqual(result.compiled, ["a"]);
   assert.deepEqual(lines, ["42"]);
@@ -2280,4 +2294,290 @@ test("llvm: sequence positions this slice does not read are refused by name", ()
     assert.equal(reasons.get("f"), "a sequence as an operand (a later piece)");
     assert.equal(reasons.get("a"), "it stands on f, which is outside the slice");
   }
+});
+
+/* ------------------------------------------------------------------ */
+/* Piece 6: chars and strings. A char's pair carries its code point;   */
+/* the shape analysis carries the birth (char / string / text /        */
+/* birthless), and the runtime walker prints each answer as            */
+/* printValue spells it. The corpus below is matched against the       */
+/* value stage on both targets, as the sequence corpus is.             */
+/* ------------------------------------------------------------------ */
+
+const charPrograms: { label: string; src: string }[] = [
+  {
+    label: "char literals: the backslash form, 0u codes (incl. non-ASCII), the signed 0u Int",
+    src: ["a : \\a", "b : 0u3042", "c : 0u61", "d : -0u61", "e : 0u1F600"].join("\n"),
+  },
+  {
+    label: "char arithmetic births: one char side under + / - is a char, the rest read codes as Ints",
+    src: [
+      "a : \\a + 1",
+      "b : \\a - \\b",
+      "c : 97 - \\a",
+      "d : \\a + \\b",
+      "e : \\a * 2",
+      "f : \\a / 2",
+      "h : \\a + 1114015",
+      "i : (1 / 0) + \\a",
+      "j : \\a - 96",
+      "k : \\a + (1 / 0)",
+    ].join("\n"),
+  },
+  {
+    label: "char comparisons: order by code, = by code across the mix, == birth-sensitive",
+    src: [
+      "a : \\a < \\b",
+      "b : \\a = 97",
+      "c : 97 = \\a",
+      "d : \\a == 97",
+      "e : \\a == \\a",
+      "f : \\a < \\a",
+      "g : (\\a < \\a) | \\b",
+      "h : (5 < 3) | 9",
+    ].join("\n"),
+  },
+  {
+    label: "char void laws: a char-born void is survived, and rescued by a char",
+    src: ["a : (\\a + 1114015) | \\z", "b : \\a + (1 / 0)", "c : (1 / 0) + \\a"].join("\n"),
+  },
+  {
+    label: "string literals print backquoted at every length; an alias keeps the birth",
+    src: ["s : `abc`", "e : ``", "one : `x`", "t : s", "u : `a b`", "uni : `あいう`", "astr : `😀a`"].join("\n"),
+  },
+  {
+    label: "string gets and slices: positions answer chars, slices answer texts (the char at length 1)",
+    src: [
+      "s : `abc`",
+      "a : s ' 0",
+      "b : s ' -1",
+      "c : s ' 3",
+      "d : s ' [1]",
+      "e : s ' ~1",
+      "f : s ' (0 ~ 1)",
+      "g : s ' (0 ~ 0)",
+      "h : s ' 1~",
+      "i : s ' (2 ~ 0)",
+      "j : s ' 3~",
+      "k : s ' (1 ~ 1)",
+      "u : s ' (0 ~ 2)",
+    ].join("\n"),
+  },
+  {
+    label: "a char target answers itself at positions and one-keys, and !_ at every slice",
+    src: ["a : \\a ' 0", "b : \\a ' 1", "c : \\a ' [0]", "d : \\a ' (0 ~ 0)", "e : \\a ' 0~", "f : \\a ' -1"].join("\n"),
+  },
+  {
+    label: "slices of slices: a slice on a length-1 text is !_ (the target is a char there)",
+    src: [
+      "s : `abc`",
+      "a : (s ' (0 ~ 0)) ' (0 ~ 0)",
+      "b : (s ' (0 ~ 0)) ' 0",
+      "c : (s ' 1~) ' (0 ~ 0)",
+      "d : (s ' 1~) ' (0 ~ 1)",
+      "e : (s ' (0 ~ 1)) ' (1 ~ 1)",
+    ].join("\n"),
+  },
+  {
+    label: "char sequences print as char forms — only the string birth prints as a string",
+    src: [
+      "v : [\\a \\b]",
+      "w : [\\a 98]",
+      "x : [\\a `bc`]",
+      "y : [`a` \\b]",
+      "z : v ' 0",
+      "n : [[\\a \\b] [\\c]]",
+      "m : [`ab` [\\x 1]]",
+      "q : [[`q`]]",
+      "uni : [0u1F600 0u3042]",
+    ].join("\n"),
+  },
+  {
+    label: "mixed constructions from known-present definitions keep their exact shapes",
+    src: ["c : \\a", "s : `hi`", "a : [c 120]", "b : [s c]", "d : [c s]", "e : [c \\b]"].join("\n"),
+  },
+  {
+    label: "text elements in homogeneous company print by the text rule",
+    src: ["s : `abc`", "a : [(s ' (0 ~ 0)) (s ' (1 ~ 1))]", "b : [(s ' 1~) (s ' (0 ~ 1))]"].join("\n"),
+  },
+  {
+    label: "strings through functions: identity, head, tail, a one-position slice",
+    src: [
+      "id : s ? s",
+      "r : id `hey`",
+      "head : s ? s ' 0",
+      "h : head `hey`",
+      "rest : s ? s ' 1~",
+      "t : rest `hey`",
+      "one : s ? s ' (0 ~ 0)",
+      "o : one `hey`",
+    ].join("\n"),
+  },
+  {
+    label: "walks over a string's codes: sum, length, and a char count, recursing on slices",
+    src: [
+      "sum : s ?",
+      "\ts ' 0 : ((s ' 0) * 1) + (sum (s ' 1~))",
+      "\t0",
+      "tot : sum `abc`",
+      "len : s ?",
+      "\ts ' 0 : 1 + (len (s ' 1~))",
+      "\t0",
+      "l : len `hello`",
+      "cnt : s x ?",
+      "\t(s ' 0) = x : 1 + (cnt (s ' 1~) x)",
+      "\ts ' 0 : 0 + (cnt (s ' 1~) x)",
+      "\t0",
+      "n : cnt `banana` \\a",
+    ].join("\n"),
+  },
+  {
+    label: "builders over strings: a swap of positions, and a record of codes",
+    src: [
+      "swap : s ? [(s ' 1) (s ' 0)]",
+      "w : swap `ab`",
+      "codes : s ? [((s ' 0) * 1) ((s ' 1) * 1)]",
+      "k : codes `ab`",
+      "k2 : codes `a`",
+    ].join("\n"),
+  },
+  {
+    label: "char arithmetic over parameters, and a char carried through a countdown",
+    src: [
+      "bump : c ? c + 1",
+      "r : bump \\a",
+      "sh : c k ? c + k",
+      "q : sh \\a 2",
+      "id3 : c n ?",
+      "\tn = 0 : c",
+      "\tid3 c (n - 1)",
+      "r3 : id3 \\a 3",
+    ].join("\n"),
+  },
+];
+
+for (const target of ["riscv64", "x86-64"] as const) {
+  test(`llvm: chars and strings match the value stage (${target})`, { skip: target === "riscv64" ? toolSkip : toolSkipX64 }, () => {
+    for (const { label, src } of charPrograms) {
+      const { lines, result } = runLlvm(src, 30000, target);
+      assert.deepEqual(lines, valueLines(src, result.values), `${label} (${target})`);
+    }
+  });
+}
+
+test("llvm: char and string positions this slice does not read are refused by name (piece 6)", () => {
+  const reasonsOf = (src: string) => {
+    const { header } = deriveHeader(src);
+    const { compiled, skipped } = compileProgramLlvm(src, header);
+    return { compiled, reasons: new Map(skipped.map((s) => [s.name, s.reason])) };
+  };
+  // A 0u spelling past the code points, or in the
+  // surrogate gap, names no char.
+  for (const bad of ["0u110000", "0uD800"]) {
+    const { compiled, reasons } = reasonsOf(`z : ${bad}`);
+    assert.deepEqual(compiled, []);
+    assert.equal(reasons.get("z"), "a 0u literal whose code point no char can stand for");
+  }
+  // An order comparison between a char and a
+  // number: the value stage has not read the mix
+  // (its `=` and `==` read a char by its code, and
+  // those compile — see the corpus). The unit
+  // spellings are the same mix.
+  for (const src of ["m : \\a < 98", "m : 0 < \\b", "m : 1 <= \\b"]) {
+    const { compiled, reasons } = reasonsOf(src);
+    assert.deepEqual(compiled, []);
+    assert.equal(reasons.get("m"), "an order comparison of a char with a number is outside the slice (a later piece)", src);
+  }
+  // A string as an operand — arithmetic, order,
+  // and equality alike (the value stage compares
+  // strings lexicographically; this slice does not
+  // read them there yet).
+  for (const src of ["q : `ab` + 1", "q : `a` < `b`", "q : `ab` = `ab`"]) {
+    const { compiled, reasons } = reasonsOf(src);
+    assert.deepEqual(compiled, []);
+    assert.equal(reasons.get("q"), "a string as an operand (a later piece)", src);
+  }
+  // A `|` joining a char-born side and a
+  // number-born side: the answer may bear either
+  // birth, and no descriptor prints both.
+  for (const src of ["g : (5 < 3) | \\a", "h : \\b | 5"]) {
+    const { compiled, reasons } = reasonsOf(src);
+    assert.deepEqual(compiled, []);
+    assert.equal(reasons.get(src[0] as string), "an answer whose shape is not known (a later piece)", src);
+  }
+  // The birthless join itself: a string rescued by
+  // one of its own slices may bear either birth.
+  {
+    const { compiled, reasons } = reasonsOf("s : `abc`\ny : s ' (5 ~ 9)\nz : y | s");
+    assert.deepEqual(compiled, ["s", "y"]);
+    assert.equal(reasons.get("z"), "an answer whose shape is not known (a later piece)");
+  }
+  // Char arithmetic over a get: the get may be
+  // void, and then the surviving side — a number —
+  // is the answer, so the answer's birth is not
+  // statically a char. The function compiles; a
+  // definition answering with its result does not.
+  {
+    const { compiled, reasons } = reasonsOf("bump : s ?\n\ts ' 0 : (s ' 0) + 1\n\t0u0\nb1 : bump `abc`");
+    assert.deepEqual(compiled, ["bump"]);
+    assert.equal(reasons.get("b1"), "an answer whose shape is not known (a later piece)");
+  }
+  // A construction mixing births over a
+  // possibly-void item: the item may drop, so no
+  // exact shape stands, and the births do not join
+  // into a printable element claim.
+  {
+    const { compiled, reasons } = reasonsOf("s : `abc`\nm : [s ' (0 ~ 0) 120]");
+    assert.deepEqual(compiled, ["s"]);
+    assert.equal(reasons.get("m"), "a sequence answer whose element shapes are not known (a later piece)");
+  }
+  // A countdown whose update is char-born: the
+  // update's presence turns on each turn's
+  // code-point validity, so the update is never
+  // known present, the recursive call may answer
+  // a partial function, and the binding law
+  // refuses the function (the countdown erasure
+  // declines the same shape for the same reason).
+  {
+    const { compiled, reasons } = reasonsOf("down : n a ?\n\tn = 0 : a\n\tdown (n - 1) ((a * 1) + \\a)\nr : down 3 \\a");
+    assert.deepEqual(compiled, []);
+    assert.equal(
+      reasons.get("down"),
+      "a call whose argument may be void may answer a function value, which is outside the slice (a later piece)",
+    );
+  }
+  // A recursive builder over a string, whose
+  // recursive call would be stored into the
+  // record it builds: the binding law's standing
+  // boundary, refused as it is over sequences.
+  {
+    const { compiled, reasons } = reasonsOf("b : s ?\n\ts ' 1~ : [(s ' 0) (b (s ' 1~))]\n\t[s ' 0]\nr : b `abc`");
+    assert.deepEqual(compiled, []);
+    assert.equal(
+      reasons.get("b"),
+      "a call whose argument may be void may answer a function value, which is outside the slice (a later piece)",
+    );
+  }
+});
+
+test("llvm: the char and string machinery in the IR — the char printer declared, descriptors for each birth", () => {
+  const src = "c : \\a\ns : `ab`\nt : s ' 1~\nw : [(s ' 0) (s ' 1)]";
+  const { header } = deriveHeader(src);
+  const result = compileProgramLlvm(src, header, undefined, "riscv64");
+  assert.deepEqual(result.skipped, []);
+  assert.ok(result.ir.includes("declare void @sign_print_char(i64, i32)"), result.ir);
+  // The entry routes the char definition to the
+  // char printer and the record definitions to
+  // the walker under their descriptors: `t` the
+  // string, `x` its slice (a text), `Sc` a
+  // homogeneous sequence of chars.
+  assert.ok(result.ir.includes("call void @sign_print_char(i64"), result.ir);
+  const descs = [...result.ir.matchAll(/c"([a-zA-Z0-9:]+)\\00"/g)].map((m) => m[1]);
+  assert.ok(descs.includes("t"), JSON.stringify(descs));
+  assert.ok(descs.includes("x"), JSON.stringify(descs));
+  assert.ok(descs.includes("Sc"), JSON.stringify(descs));
+  // The module body below the header stays
+  // byte-identical between targets, as before.
+  const x64 = compileProgramLlvm(src, header, undefined, "x86-64");
+  assert.equal(x64.ir.split("\n").slice(3).join("\n"), result.ir.split("\n").slice(3).join("\n"));
 });

@@ -279,9 +279,68 @@
  * and its exhaustion is unchecked, as in the
  * other compiled stages.
  *
+ * Chars and strings (piece 6): a char value is
+ * its code point in the pair's i64, born exactly
+ * as the value stage bears it — the literal
+ * spellings `\a` and `0u…` (a signed `0u…` is the
+ * Int past the code, as there), and the
+ * arithmetic births: exactly one char side under
+ * `+` or `-` answers a char when the result is a
+ * code point a char can stand for and `!_`
+ * otherwise, every other combination reads the
+ * codes as Ints. The shape analysis carries the
+ * birth: a char claim beside the scalar one, so
+ * `+`/`-` over a char side emits the code-point
+ * validity check the birth requires, and a char
+ * answer prints in its char form (`\` and the
+ * character, UTF-8 encoded by the runtime). A
+ * string literal is a heap record of its chars,
+ * as a sequence is, but the value stage bears it
+ * as its own kind (a `str`, printed backquoted),
+ * distinct from a sequence of chars (which prints
+ * as char forms, element by element) — so the
+ * shape analysis keeps the two births apart: a
+ * string claim for the literal-born records, and
+ * a text claim for a string's slices, which the
+ * value stage bears as strings again except that
+ * a length-1 slice is the char itself. The two
+ * claims join to a third, birthless one — a char
+ * record readable as either but printable as
+ * neither (at length 1 the births print
+ * differently, and no runtime mark tells them
+ * apart), so an answer of that claim is refused
+ * while the recursive walk over a string, whose
+ * parameter is fed literals from outside and
+ * slices from within, still derives. The
+ * runtime walker prints each by its descriptor:
+ * a string always backquoted, a text backquoted
+ * except at length 1, where it prints the char,
+ * and a homogeneous sequence of chars as char
+ * forms — printValue's spellings, cell for cell.
+ * Gets and slices flow through the sequence
+ * machinery with the target's birth read off its
+ * shape; a char target answers itself at a
+ * position or one-position key and `!_` at every
+ * slice, as the value stage's get table reads it,
+ * and a slice on a text is guarded on the
+ * record's length, since the target may be a
+ * char the value stage bears bare.
+ * Named refusals where the stages part: an order
+ * comparison between a char and a number (the
+ * value stage has not read it yet; compile.ts's
+ * slice reads it by code — this stage refuses),
+ * a string as an arithmetic or comparison
+ * operand (string comparisons included), a `|`
+ * joining a char-born and a number-born side
+ * (their prints and births differ, so the join's
+ * shape is unknown), and — a standing boundary of
+ * the binding law, not of this piece — a
+ * recursive builder whose recursive call would
+ * be stored into the record it builds.
+ *
  * Outside this piece's slice, each with its skip
  * reason below: FPU arithmetic (floats), UInt and
- * address literals, chars and strings, structures,
+ * address literals, structures,
  * compositions and point-free forms, delays and
  * closures (`$` / `@`, function values — including
  * a call a void argument may leave partially
@@ -344,13 +403,41 @@ interface Def {
 const ARITH_OPS = new Set(["+", "-", "*", "/"]);
 const COMPARE_OPS = new Set(["<", ">", "<=", ">=", "=", "=="]);
 
+/** Whether a code point is one a Char can stand
+ *  for: 0..0x10FFFF outside the surrogate gap —
+ *  the value stage's isCharCode, the test the
+ *  char birth of `+` / `-` answers by. */
+function isCharCode(n: number): boolean {
+  return n >= 0 && n <= 0x10ffff && !(n >= 0xd800 && n <= 0xdfff);
+}
+
+/** A `0u…` literal read as a character code, as
+ *  compile.ts's charCodeOfLiteral reads it: the
+ *  code and whether the spelling is signed (a
+ *  signed spelling is the Int past the code, not
+ *  a Char). Undefined when the spelling is not a
+ *  `0u` form at all, or when no char can stand
+ *  for its code. */
+function charCodeOfLiteral(text: string): { code: number; signed: boolean } | undefined {
+  const m = /^(-?)0u([0-9A-Fa-f]+)$/.exec(text);
+  if (m === null) return undefined;
+  const code = parseInt(m[2] as string, 16);
+  if (!isCharCode(code)) return undefined;
+  return { code, signed: (m[1] as string) === "-" };
+}
+
 function literalReason(text: string): string | undefined {
   if (/^-?\d+$/.test(text)) {
     const v = BigInt(text);
     return v < I64_MIN || v > I64_MAX ? "an Int literal outside the i64 range" : undefined;
   }
-  if (text.startsWith("`")) return "a string literal is outside the slice (a later piece)";
-  if (text.startsWith("0u") || text.startsWith("\\")) return "a char literal is outside the slice";
+  if (text.startsWith("`")) return undefined; // a string literal: a record of chars (piece 6)
+  if (text.startsWith("\\")) {
+    // The `\c` spelling: the backslash and the one character it names.
+    return text.length >= 2 ? undefined : "an empty char literal is outside the slice";
+  }
+  if (charCodeOfLiteral(text) !== undefined) return undefined; // a `0u…` char, or its signed Int
+  if (/^-?0u/.test(text)) return "a 0u literal whose code point no char can stand for";
   if (text.startsWith("0r") || text.startsWith("0b")) return "a UInt literal is outside the slice (a later piece)";
   if (text.startsWith("0x")) return "an address literal is outside the slice (a later piece)";
   if (text.includes(".")) return "a float literal is outside the slice (a later piece)";
@@ -582,6 +669,11 @@ interface PresenceInfo {
    *  resolving names through the program's
    *  definitions (first definition wins). */
   readonly staticOf: (tree: Tree) => bigint | undefined;
+  /** The birth claims (piece 6): whether a value
+   *  is Int-born, char-born, or neither — the
+   *  fact the char-born `+` / `-` presence rule
+   *  and the countdown erasure's decline read. */
+  readonly births: BirthInfo;
 }
 
 const NO_PARAMS: ReadonlyMap<string, boolean> = new Map();
@@ -622,7 +714,26 @@ function exprKp(
     }
     case "infix": {
       const op = tree.op;
-      if (op === "+" || op === "-" || op === "*") {
+      if (op === "+" || op === "-") {
+        // A char-born `+` / `-` — exactly one char
+        // side, by the birth claims — is present
+        // only when the result is a code point a
+        // char can stand for, a fact of the values
+        // rather than the text; it is kp only when
+        // both operands are literals, where the
+        // outcome is decidable here. (Every other
+        // birth is an Int whenever both sides are
+        // present, so the standing rule holds.)
+        if (birthOfTree(tree, birthResolver(info, siteDef), info.births) === "char") {
+          const lv = literalScalarValue(unbracket(tree.left));
+          const rv = literalScalarValue(unbracket(tree.right));
+          if (lv === undefined || rv === undefined) return false;
+          const n = op === "+" ? lv + rv : lv - rv;
+          return n >= 0n && n <= 0x10ffffn && !(n >= 0xd800n && n <= 0xdfffn);
+        }
+        return exprKp(tree.left, params, info, siteDef) && exprKp(tree.right, params, info, siteDef);
+      }
+      if (op === "*") {
         return exprKp(tree.left, params, info, siteDef) && exprKp(tree.right, params, info, siteDef);
       }
       if (op === "/") {
@@ -935,6 +1046,14 @@ function incrementOperands(
     collectTreeNames(operand, names);
     if (names.has(p0) || names.has(p1)) return undefined;
     if (!exprKp(operand, traj, info, def.name)) return undefined;
+    // A char-born increment (piece 6) makes the
+    // accumulator's presence turn on each turn's
+    // code-point validity — the trajectory leaves
+    // the code range mid-count — so the closed
+    // form would misread it; decline.
+    if (birthOfTree(operand, (n) => info.births.values.get(n), info.births) === "char") {
+      return undefined;
+    }
     increments.push(operand);
   }
   return accSeen === 1 ? increments : undefined;
@@ -1142,11 +1261,200 @@ function walkApplies(
  *  set cannot stand in a cycle through a function
  *  back to itself, so the two directions cannot
  *  justify each other in a circle.) */
+/* ------------------------------------------------------------------ */
+/* Birth analysis (piece 6): whether an expression's present value is  */
+/* Int-born, char-born, or neither ("other" — a record, a string, a    */
+/* function value, or a mix no one birth covers). The births follow    */
+/* the value stage's arithmetic table: exactly one char side under     */
+/* `+` / `-` bears a char, every other arithmetic combination an Int,  */
+/* a comparison bears its carried side's birth, and `|` joins its      */
+/* sides (a mixed join is "other"). The claims are derived like the    */
+/* shape claims — value definitions and function results from their    */
+/* bodies, parameters from the arguments at every call site, by        */
+/* rounds — and read by exactly two consumers: the presence rule       */
+/* for a char-born `+` / `-` (its presence turns on the result's       */
+/* code-point validity, so text alone proves it only for literal       */
+/* operands), and the countdown erasure, which declines a char-born    */
+/* increment (the accumulator's validity would fail mid-trajectory).  */
+/* A parameter of a function no call site reaches claims the Int       */
+/* birth — the vacuous reading, as the shape analysis claims a         */
+/* scalar there.                                                       */
+/* ------------------------------------------------------------------ */
+
+type Birth = "int" | "char" | "other";
+
+interface BirthInfo {
+  readonly values: ReadonlyMap<string, Birth>;
+  readonly params: ReadonlyMap<string, ReadonlyMap<string, Birth>>;
+  readonly results: ReadonlyMap<string, Birth>;
+}
+
+function joinBirth(a: Birth | undefined, b: Birth | undefined): Birth | undefined {
+  if (a === undefined) return b;
+  if (b === undefined) return a;
+  return a === b ? a : "other";
+}
+
+/** The birth of an expression under a name
+ *  resolver — or undefined, no claim yet, while
+ *  the derivation is settling. */
+function birthOfTree(
+  tree: Tree | BlockBody,
+  resolve: (name: string) => Birth | undefined,
+  state: {
+    readonly values: ReadonlyMap<string, Birth | undefined>;
+    readonly results: ReadonlyMap<string, Birth | undefined>;
+  },
+): Birth | undefined {
+  switch (tree.type) {
+    case "literal": {
+      const s = literalShape(tree.text);
+      return s.kind === "char" ? "char" : s.kind === "scalar" ? "int" : "other";
+    }
+    case "void":
+    case "unit":
+      return "other";
+    case "name":
+      return resolve(tree.text);
+    case "bracket":
+      return birthOfTree(tree.inner, resolve, state);
+    case "infix": {
+      const op = tree.op;
+      if (op === "+" || op === "-" || op === "*" || op === "/") {
+        const l = birthOfTree(tree.left, resolve, state);
+        const r = birthOfTree(tree.right, resolve, state);
+        if (l === undefined || r === undefined) return undefined;
+        if (l === "other" || r === "other") return "other";
+        return (op === "+" || op === "-") && (l === "char") !== (r === "char") ? "char" : "int";
+      }
+      if (COMPARE_OPS.has(op)) {
+        const carried = unitFormSubjectOnRight(op, tree.left, tree.right) ? tree.right : tree.left;
+        return birthOfTree(carried, resolve, state);
+      }
+      if (op === "|") {
+        return joinBirth(birthOfTree(tree.left, resolve, state), birthOfTree(tree.right, resolve, state));
+      }
+      return "other"; // a get: never kp, never an increment operand
+    }
+    case "apply": {
+      let head: Tree = tree;
+      while (head.type === "apply") head = head.fn;
+      if (head.type !== "name") return "other";
+      return state.results.get(head.text);
+    }
+    case "block": {
+      let acc: Birth | undefined;
+      for (const row of tree.rows) {
+        if (row.type === "branch") {
+          if (row.value.type === "block") return "other";
+          acc = joinBirth(acc, birthOfTree(row.value, resolve, state));
+        } else {
+          acc = joinBirth(acc, birthOfTree(row.tree, resolve, state));
+          return acc;
+        }
+      }
+      return acc;
+    }
+    default:
+      return "other";
+  }
+}
+
+/** The name resolver for births inside the body
+ *  of `siteDef`: its parameters first (a parameter
+ *  shadows any definition of the same name), then
+ *  the value definitions' births. */
+function birthResolver(info: PresenceInfo, siteDef: string | undefined): (name: string) => Birth | undefined {
+  const pm = siteDef !== undefined ? info.births.params.get(siteDef) : undefined;
+  return (name) => (pm !== undefined && pm.has(name) ? pm.get(name) : info.births.values.get(name));
+}
+
+/** A literal's scalar value for the decidable
+ *  char-birth reading: an Int by its digits, a
+ *  char by its code (a signed `0u…` by the Int
+ *  past the code). Undefined for any other form. */
+function literalScalarValue(tree: Tree): bigint | undefined {
+  if (tree.type !== "literal") return undefined;
+  if (/^-?\d+$/.test(tree.text)) return BigInt(tree.text);
+  const cc = charCodeOfLiteral(tree.text);
+  if (cc !== undefined) return cc.signed ? -BigInt(cc.code) : BigInt(cc.code);
+  if (tree.text.startsWith("\\") && tree.text.length >= 2) {
+    const cp = tree.text.slice(1).codePointAt(0);
+    return cp === undefined ? undefined : BigInt(cp);
+  }
+  return undefined;
+}
+
+function analyzeBirths(compiled: readonly Def[]): BirthInfo {
+  const values = new Map<string, Birth | undefined>();
+  const results = new Map<string, Birth | undefined>();
+  const params = new Map<string, Map<string, Birth | undefined>>();
+  const byName = new Map(compiled.map((d) => [d.name, d] as const));
+  const called = new Set<string>();
+  for (const d of compiled) {
+    if (d.fn) params.set(d.name, new Map(d.params.map((p) => [p, undefined] as const)));
+  }
+  const state = { values, results };
+  const resolverFor = (d: Def): ((name: string) => Birth | undefined) => {
+    const pm = params.get(d.name);
+    return (name) =>
+      d.fn && pm !== undefined && pm.has(name) ? pm.get(name) : values.get(name);
+  };
+  const cap = 4 * compiled.length + 16;
+  for (let round = 0; round < cap; round++) {
+    let moved = false;
+    const put = (m: Map<string, Birth | undefined>, k: string, v: Birth | undefined): void => {
+      if (m.get(k) !== v) {
+        m.set(k, v);
+        moved = true;
+      }
+    };
+    for (const d of compiled) {
+      const b = birthOfTree(d.body, resolverFor(d), state);
+      if (d.fn) put(results, d.name, b);
+      else put(values, d.name, b);
+    }
+    for (const d of compiled) {
+      const resolve = resolverFor(d);
+      walkApplies(d.body, (head, args) => {
+        const callee = byName.get(head);
+        if (callee === undefined || !callee.fn) return;
+        called.add(head);
+        const pm = params.get(head) as Map<string, Birth | undefined>;
+        args.forEach((a, i) => {
+          if (i >= callee.params.length) return;
+          const p = callee.params[i] as string;
+          put(pm, p, joinBirth(pm.get(p), birthOfTree(a, resolve, state)));
+        });
+      });
+    }
+    if (!moved) break;
+  }
+  const fin = (b: Birth | undefined): Birth => b ?? "other";
+  return {
+    values: new Map([...values].map(([k, v]) => [k, fin(v)] as const)),
+    results: new Map([...results].map(([k, v]) => [k, fin(v)] as const)),
+    params: new Map(
+      compiled
+        .filter((d) => d.fn)
+        .map((d) => {
+          const pm = params.get(d.name) as Map<string, Birth | undefined>;
+          const vacuous = !called.has(d.name);
+          return [
+            d.name,
+            new Map(d.params.map((p) => [p, vacuous ? "int" : fin(pm.get(p))] as const)),
+          ] as const;
+        }),
+    ),
+  };
+}
+
 function analyzePresence(
   compiled: readonly Def[],
   counts: ReadonlyMap<string, number>,
   trees: ReadonlyMap<string, Tree>,
 ): PresenceInfo {
+  const births = analyzeBirths(compiled);
   const valueDefs = compiled.filter((d) => !d.fn);
   const fnDefs = compiled.filter((d) => d.fn);
   const staticOf = (tree: Tree): bigint | undefined =>
@@ -1162,6 +1470,7 @@ function analyzePresence(
     countedKp: NO_NAMES,
     counts,
     staticOf,
+    births,
   };
   let grew = true;
   while (grew) {
@@ -1190,6 +1499,7 @@ function analyzePresence(
     countedKp,
     counts,
     staticOf,
+    births,
   };
   const scopeOf = (d: Def): Map<string, boolean> => {
     const scope = new Map<string, boolean>();
@@ -1236,6 +1546,7 @@ function analyzePresence(
     countedKp,
     counts,
     staticOf,
+    births,
   };
   grew = true;
   while (grew) {
@@ -1271,15 +1582,47 @@ function analyzePresence(
 /* caller can pass. Where two shapes meet and neither covers the       */
 /* other, the join is the unknown shape — the safe claim, whose        */
 /* consumers the violation pass below refuses.                         */
+/*                                                                     */
+/* Piece 6 adds the birth claims the value stage's chars and strings   */
+/* need: a char (a code point in a scalar pair, printed in char        */
+/* form), a string (a record of chars born as a string literal,        */
+/* printed backquoted at every length), and a text (a record of        */
+/* chars born as a string's slice, printed backquoted except at       */
+/* length 1, where it is the char itself). The births are kept         */
+/* apart because their prints differ: a char sequence built as a       */
+/* construction is a seq over char, not a string, and a string and      */
+/* a text of length 1 print differently, so their join is unknown.     */
+/* A char beside a number is unknown too — the two read alike as       */
+/* operands but print and bear differently, so no one claim covers     */
+/* a value that may be either.                                         */
 /* ------------------------------------------------------------------ */
 
 type Shape =
   | { readonly kind: "scalar" }
+  | { readonly kind: "char" }
+  | { readonly kind: "string" }
+  | { readonly kind: "text" }
+  | { readonly kind: "textish" }
   | { readonly kind: "any" }
   | { readonly kind: "seq"; readonly elem: Shape | "mixed" }
   | { readonly kind: "exact"; readonly elems: readonly Shape[] };
 
 const SCALAR: Shape = { kind: "scalar" };
+const CHAR: Shape = { kind: "char" };
+const STRING: Shape = { kind: "string" };
+const TEXT: Shape = { kind: "text" };
+/** A record of chars whose birth — string or
+ *  text — is not statically known: the join of a
+ *  string claim and a text claim. It reads
+ *  exactly as either does (gets, slices), but no
+ *  descriptor prints it, so an answer claimed
+ *  textish is refused: at length 1 the two births
+ *  print differently, and this stage carries no
+ *  runtime birth mark. The claim exists so the
+ *  recursive walk over a string — whose parameter
+ *  is fed the literal from outside and slices of
+ *  itself from within — still derives. */
+const TEXTISH: Shape = { kind: "textish" };
 const ANY: Shape = { kind: "any" };
 
 /** Exact shapes are capped: past this many
@@ -1308,8 +1651,13 @@ const SHAPE_DEPTH_CAP = 8;
 function shapeDepth(s: Shape): number {
   switch (s.kind) {
     case "scalar":
+    case "char":
     case "any":
       return 0;
+    case "string":
+    case "text":
+    case "textish":
+      return 1;
     case "seq":
       return s.elem === "mixed" ? 1 : 1 + shapeDepth(s.elem);
     case "exact":
@@ -1345,6 +1693,19 @@ function joinShapes(a: Shape | undefined, b: Shape | undefined): Shape | undefin
   if (a === undefined) return b;
   if (b === undefined) return a;
   if (a.kind === "any" || b.kind === "any") return ANY;
+  // The birth claims (piece 6): a char joins only with
+  // itself — a char beside a number, and either beside
+  // a record, has no covering claim. The record births
+  // join among themselves to the birthless claim
+  // (textish): a string beside a text, whose length-1
+  // prints differ, is readable as either but printable
+  // as neither.
+  if (a.kind === "char" || b.kind === "char") return a.kind === b.kind ? CHAR : ANY;
+  const birthRecord = (k: Shape["kind"]): boolean => k === "string" || k === "text" || k === "textish";
+  if (birthRecord(a.kind) || birthRecord(b.kind)) {
+    if (a.kind === b.kind) return a;
+    return birthRecord(a.kind) && birthRecord(b.kind) ? TEXTISH : ANY;
+  }
   if (a.kind === "scalar" && b.kind === "scalar") return SCALAR;
   if (a.kind === "scalar" || b.kind === "scalar") return ANY;
   if (a.kind === "seq" && b.kind === "seq") {
@@ -1484,6 +1845,21 @@ function getShape(
   switch (t.kind) {
     case "scalar":
       return SCALAR;
+    case "char":
+      // A char target answers itself at a position
+      // or a one-position key; every slice is `!_`
+      // (the value stage's slice has no char row —
+      // only numbers read as length-1 lists there).
+      return key.kind === "slice" ? SCALAR : CHAR;
+    case "string":
+    case "text":
+    case "textish":
+      // A string's positions and one-position keys
+      // answer the char; a slice is a text (a
+      // string again, except at length 1, where it
+      // is the char itself).
+      if (key.kind === "pos" || key.kind === "one") return CHAR;
+      return TEXT;
     case "any":
       return ANY;
     case "seq": {
@@ -1519,6 +1895,64 @@ function getShape(
  *  always see a claim; shapeOfTotal is that
  *  reading. Anything the rules do not cover is the
  *  unknown shape — the safe claim. */
+/** The shape a literal's spelling bears: a
+ *  string literal is a string, the char spellings
+ *  (`\c`, an unsigned `0u…`) are chars, and the
+ *  rest — numbers, and a signed `0u…`, which is
+ *  the Int past the code — are scalars. */
+function literalShape(text: string): Shape {
+  if (text.startsWith("`")) return STRING;
+  if (text.startsWith("\\")) return text.length >= 2 ? CHAR : SCALAR;
+  const cc = charCodeOfLiteral(text);
+  if (cc !== undefined) return cc.signed ? SCALAR : CHAR;
+  return SCALAR;
+}
+
+/** The shape an arithmetic expression's pair
+ *  carries, by the value stage's births: with
+ *  both sides present, exactly one char side
+ *  under `+` or `-` bears a char and every other
+ *  combination an Int; and by the surviving-side
+ *  law, a side that may be void lets the other
+ *  side's birth through whole — so the claim is
+ *  the join of the outcomes, and a char outcome
+ *  beside a number outcome is unknown. An
+ *  operand that may carry a record claims a
+ *  scalar here; the violation pass refuses the
+ *  definition, and the claim only keeps the
+ *  derivation moving. */
+function arithShape(
+  tree: Extract<Tree, { type: "infix" }>,
+  env: ReadonlyMap<string, Shape | undefined>,
+  kpScope: ReadonlyMap<string, boolean>,
+  state: ShapeState,
+  siteDef: string,
+): Shape | undefined {
+  const l = shapeOf(tree.left, env, kpScope, state, siteDef);
+  const r = shapeOf(tree.right, env, kpScope, state, siteDef);
+  if (l === undefined && r === undefined) return undefined;
+  const scalarish = (s: Shape): boolean => s.kind === "scalar" || s.kind === "char";
+  // An unclaimed operand contributes the claimed
+  // one's birth, as an unclaimed side of `|`
+  // contributes nothing to its join: a
+  // self-referential claim (a recursive call as an
+  // operand) bootstraps from the claimed side, and
+  // the rounds recompute from the settled claims,
+  // so the fixpoint is the full computation.
+  const lb = l ?? (r as Shape);
+  const rb = r ?? (l as Shape);
+  if (!scalarish(lb) || !scalarish(rb)) return SCALAR;
+  let out: Shape =
+    (tree.op === "+" || tree.op === "-") && (lb.kind === "char") !== (rb.kind === "char") ? CHAR : SCALAR;
+  if (!exprKp(tree.right, kpScope, state.presence, siteDef)) {
+    out = out.kind === lb.kind ? out : ANY;
+  }
+  if (!exprKp(tree.left, kpScope, state.presence, siteDef)) {
+    out = out.kind === rb.kind ? out : ANY;
+  }
+  return out;
+}
+
 function shapeOf(
   tree: Tree | BlockBody,
   env: ReadonlyMap<string, Shape | undefined>,
@@ -1528,6 +1962,7 @@ function shapeOf(
 ): Shape | undefined {
   switch (tree.type) {
     case "literal":
+      return literalShape(tree.text);
     case "void":
     case "unit":
       return SCALAR;
@@ -1574,7 +2009,22 @@ function shapeOf(
           shapeOf(tree.right, env, kpScope, state, siteDef),
         );
       }
-      return SCALAR; // arithmetic and comparisons answer a scalar or void
+      if (ARITH_OPS.has(tree.op)) return arithShape(tree, env, kpScope, state, siteDef);
+      if (COMPARE_OPS.has(tree.op)) {
+        // A comparison carries one of its sides
+        // whole (the left, or the subject under a
+        // unit form), so its shape is the carried
+        // side's — a scalar or a char; a carried
+        // record is refused by the violation pass
+        // and claims a scalar here, as does a
+        // carried side not yet claimed (the rounds
+        // recompute once it settles).
+        const carried = unitFormSubjectOnRight(tree.op, tree.left, tree.right) ? tree.right : tree.left;
+        const cs = shapeOf(carried, env, kpScope, state, siteDef);
+        if (cs === undefined) return SCALAR;
+        return cs.kind === "scalar" || cs.kind === "char" ? cs : SCALAR;
+      }
+      return SCALAR; // the remaining infixes answer a scalar or void
     }
     case "apply": {
       let head: Tree = tree;
@@ -1757,7 +2207,11 @@ function analyzeShapes(compiled: readonly Def[], presence: PresenceInfo): ShapeI
 function shapePrintable(shape: Shape): boolean {
   switch (shape.kind) {
     case "scalar":
+    case "char":
+    case "string":
+    case "text":
       return true;
+    case "textish":
     case "any":
       return false;
     case "seq":
@@ -1768,25 +2222,35 @@ function shapePrintable(shape: Shape): boolean {
 }
 
 /** The printer's descriptor for a printable shape:
- *  `n` a scalar, `S` over one element descriptor a
- *  homogeneous sequence, `E<count>:` over the
- *  concatenated element descriptors an exact one.
- *  Self-delimiting, so the runtime walker reads it
- *  without a table. */
+ *  `n` a scalar, `c` a char, `t` a string, `x` a
+ *  text (a string's slice), `S` over one element
+ *  descriptor a homogeneous sequence, `E<count>:`
+ *  over the concatenated element descriptors an
+ *  exact one. Self-delimiting, so the runtime
+ *  walker reads it without a table. */
 function descriptorOf(shape: Shape): string {
   switch (shape.kind) {
     case "scalar":
       return "n";
+    case "char":
+      return "c";
+    case "string":
+      return "t";
+    case "text":
+      return "x";
     case "seq":
       return `S${descriptorOf(shape.elem as Shape)}`;
     case "exact":
       return `E${shape.elems.length}:${shape.elems.map(descriptorOf).join("")}`;
+    case "textish":
     case "any":
       throw new Error("llvm: no descriptor for an unknown shape");
   }
 }
 
 const SEQ_OPERAND_REASON = "a sequence as an operand (a later piece)";
+const STRING_OPERAND_REASON = "a string as an operand (a later piece)";
+const ORDER_MIX_REASON = "an order comparison of a char with a number is outside the slice (a later piece)";
 const ANY_OPERAND_REASON = "a value of unknown shape as an operand (a later piece)";
 const GET_TARGET_REASON = "a get on a value whose shape is not known (a later piece)";
 const SPLICE_REASON = "a sequence construction over a value whose shape is not known (a later piece)";
@@ -1862,16 +2326,35 @@ function shapeViolations(
         case "infix": {
           const op = node.op;
           if (ARITH_OPS.has(op) || COMPARE_OPS.has(op)) {
-            for (const side of [node.left, node.right]) {
-              const s = shapeOfTotal(side, env, kpScope, state, def.name);
+            const sides = [node.left, node.right].map((side) =>
+              shapeOfTotal(side, env, kpScope, state, def.name),
+            );
+            for (const s of sides) {
               if (s.kind === "seq" || s.kind === "exact") {
                 note(SEQ_OPERAND_REASON);
+                return;
+              }
+              if (s.kind === "string" || s.kind === "text" || s.kind === "textish") {
+                note(STRING_OPERAND_REASON);
                 return;
               }
               if (s.kind === "any") {
                 note(ANY_OPERAND_REASON);
                 return;
               }
+            }
+            // An order comparison reads a char and a
+            // number by different births and the
+            // value stage has not read the mix (its
+            // `=` and `==` read a char by its code,
+            // and those compile); refuse it by name.
+            // (`=` / `==` are not order comparisons.)
+            if (
+              (op === "<" || op === ">" || op === "<=" || op === ">=") &&
+              ((sides[0] as Shape).kind === "char") !== ((sides[1] as Shape).kind === "char")
+            ) {
+              note(ORDER_MIX_REASON);
+              return;
             }
           } else if (op === "'") {
             if (shapeOfTotal(node.left, env, kpScope, state, def.name).kind === "any") {
@@ -1898,7 +2381,7 @@ function shapeViolations(
     visit(def.body, false);
     if (reason === undefined && !def.fn) {
       const s = shapes.valueShapes.get(def.name) as Shape;
-      if (s.kind === "any") reason = ANY_ANSWER_REASON;
+      if (s.kind === "any" || s.kind === "textish") reason = ANY_ANSWER_REASON;
       else if ((s.kind === "seq" || s.kind === "exact") && !shapePrintable(s)) {
         reason = SEQ_PRINT_REASON;
       }
@@ -2359,9 +2842,41 @@ function kpScopeOfGen(g: FnGen): Map<string, boolean> {
   return scope;
 }
 
+/** The code-point validity test a char-born
+ *  result answers by (piece 6): 0..0x10FFFF
+ *  outside the surrogate gap, as an i1 over the
+ *  value. */
+function genCharValid(g: FnGen, v: string): string {
+  const lo = g.fresh("cv.");
+  g.emit(`${lo} = icmp sge i64 ${v}, 0`);
+  const hi = g.fresh("cv.");
+  g.emit(`${hi} = icmp sle i64 ${v}, 1114111`);
+  const below = g.fresh("cv.");
+  g.emit(`${below} = icmp slt i64 ${v}, 55296`);
+  const above = g.fresh("cv.");
+  g.emit(`${above} = icmp sgt i64 ${v}, 57343`);
+  const gap = g.fresh("cv.");
+  g.emit(`${gap} = or i1 ${below}, ${above}`);
+  const inRange = g.fresh("cv.");
+  g.emit(`${inRange} = and i1 ${lo}, ${hi}`);
+  const valid = g.fresh("cv.");
+  g.emit(`${valid} = and i1 ${inRange}, ${gap}`);
+  return valid;
+}
+
 function genArith(g: FnGen, op: string, l: Tree, r: Tree, selfName: string | undefined, site: string | undefined, ctx: GenCtx): Pair {
   const L = genExpr(g, l, false, selfName, site, ctx) as Pair;
   const R = genExpr(g, r, false, selfName, site, ctx) as Pair;
+  // The char birth (piece 6): exactly one char
+  // side under `+` / `-` bears a char, whose
+  // presence turns on the result being a code
+  // point a char can stand for; the surviving
+  // side's birth is untouched by the check.
+  const state = shapeStateOf(ctx);
+  const charBirth =
+    (op === "+" || op === "-") &&
+    (shapeOfTotal(l, g.shapeEnv, kpScopeOfGen(g), state, site as string).kind === "char") !==
+      (shapeOfTotal(r, g.shapeEnv, kpScopeOfGen(g), state, site as string).kind === "char");
   // Proven path: both operands known present — the
   // plain operation, no surviving-side selects.
   // Division also needs a divisor known nonzero
@@ -2374,6 +2889,12 @@ function genArith(g: FnGen, op: string, l: Tree, r: Tree, selfName: string | und
     } else {
       const instr = op === "+" ? "add" : op === "-" ? "sub" : "mul";
       g.emit(`${opV} = ${instr} i64 ${L.v}, ${R.v}`);
+    }
+    if (charBirth) {
+      const valid = genCharValid(g, opV);
+      const pres = g.fresh("pres32.");
+      g.emit(`${pres} = zext i1 ${valid} to i32`);
+      return { v: opV, p: pres, kp: false };
     }
     return { v: opV, p: "1", kp: true };
   }
@@ -2410,6 +2931,15 @@ function genArith(g: FnGen, op: string, l: Tree, r: Tree, selfName: string | und
   } else {
     presI1 = g.fresh("pres.");
     g.emit(`${presI1} = or i1 ${lp}, ${rp}`);
+    if (charBirth) {
+      // With both sides present the char birth's
+      // validity decides; a lone survivor stands
+      // as it is.
+      const valid = genCharValid(g, opV);
+      const cp = g.fresh("pres.");
+      g.emit(`${cp} = select i1 ${both}, i1 ${valid}, i1 ${presI1}`);
+      presI1 = cp;
+    }
   }
   const pres = g.fresh("pres32.");
   g.emit(`${pres} = zext i1 ${presI1} to i32`);
@@ -2457,6 +2987,17 @@ function unitFormSubjectOnRight(op: string, left: Tree, right: Tree): boolean {
 function genCompare(g: FnGen, op: string, l: Tree, r: Tree, selfName: string | undefined, site: string | undefined, ctx: GenCtx): Pair {
   const L = genExpr(g, l, false, selfName, site, ctx) as Pair;
   const R = genExpr(g, r, false, selfName, site, ctx) as Pair;
+  // Deep equality is birth-sensitive (piece 6):
+  // `==` between a char-born side and a
+  // number-born side is `!_` on every path, even
+  // where the codes agree. The operands have
+  // still evaluated; the answer is the void pair.
+  if (op === "==") {
+    const state = shapeStateOf(ctx);
+    const lc = shapeOfTotal(l, g.shapeEnv, kpScopeOfGen(g), state, site as string).kind === "char";
+    const rc = shapeOfTotal(r, g.shapeEnv, kpScopeOfGen(g), state, site as string).kind === "char";
+    if (lc !== rc) return { v: "0", p: "0", kp: false };
+  }
   const lp = pres1(g, L);
   const rp = pres1(g, R);
   const pred =
@@ -2744,6 +3285,12 @@ function genGetRecord(
 ): Pair {
   const base = intToPtr(g, T.v);
   const len = tShape.kind === "exact" ? `${tShape.elems.length}` : heapLoad(g, base, "0");
+  // On a string or a text, a one-position key
+  // answers the char itself, as a position does —
+  // the value stage's sliceOne reads a string's
+  // one-key as the char, where a sequence's
+  // one-key keeps the vessel.
+  const oneAsPos = key.kind === "one" && (tShape.kind === "string" || tShape.kind === "text");
   if (key.kind === "pos" || key.kind === "one") {
     // An index beyond the i64-safe range is beyond
     // every record this stage can build.
@@ -2760,7 +3307,7 @@ function genGetRecord(
     g.emit(`${lt} = icmp slt i64 ${idx}, ${len}`);
     const inr = g.fresh("inr.");
     g.emit(`${inr} = and i1 ${ge}, ${lt}`);
-    if (key.kind === "pos") {
+    if (key.kind === "pos" || oneAsPos) {
       const cidx = g.fresh("cidx.");
       g.emit(`${cidx} = select i1 ${inr}, i64 ${idx}, i64 0`);
       const slot = g.fresh("slot.");
@@ -2920,22 +3467,41 @@ function genGet(
   }
   const T = genExpr(g, tree.left, false, selfName, site, ctx) as Pair;
   const tShape = shapeOfTotal(tree.left, g.shapeEnv, kpScopeOfGen(g), shapeStateOf(ctx), site as string);
-  if (tShape.kind === "scalar") {
+  if (tShape.kind === "scalar" || tShape.kind === "char") {
     // A scalar is a sequence of length 1: position
     // 0 (or -1) is itself, a slice starting there
     // includes it; anything else is `!_`
-    // (compile.ts's reading).
+    // (compile.ts's reading). A char answers
+    // itself at a position or one-position key
+    // too, but every slice is `!_` — the value
+    // stage's slice table has no char row.
     const hits =
-      key.kind === "slice" ? key.from === 0 || key.from === -1 : key.at === 0 || key.at === -1;
+      tShape.kind === "char"
+        ? key.kind !== "slice" && (key.at === 0 || key.at === -1)
+        : key.kind === "slice"
+          ? key.from === 0 || key.from === -1
+          : key.at === 0 || key.at === -1;
     return hits ? T : { v: "0", p: "0", kp: false };
   }
-  if (!T.kp) {
+  // A slice on a text (or a birthless char record):
+  // the target may be a char — a length-1 slice's
+  // answer, which this stage carries as a record
+  // of length 1 — and a slice on a char is `!_` in
+  // the value stage, so the record read is guarded
+  // on the length.
+  const charSlice = (tShape.kind === "text" || tShape.kind === "textish") && key.kind === "slice";
+  const recordGet = (): Pair => {
+    if (!charSlice) return genGetRecord(g, T, key, tShape);
+    const base = intToPtr(g, T.v);
+    const len = heapLoad(g, base, "0");
+    const isOne = g.fresh("isone.");
+    g.emit(`${isOne} = icmp eq i64 ${len}, 1`);
     const id = g.uniq();
-    const bodyBlk = `get.${id}`;
-    const voidBlk = `getn.${id}`;
-    const doneBlk = `getd.${id}`;
-    g.emit(`br i1 ${pres1(g, T)}, label %${bodyBlk}, label %${voidBlk}`);
-    g.newBlock(bodyBlk);
+    const recBlk = `getr.${id}`;
+    const voidBlk = `getv.${id}`;
+    const doneBlk = `getm.${id}`;
+    g.emit(`br i1 ${isOne}, label %${voidBlk}, label %${recBlk}`);
+    g.newBlock(recBlk);
     const R = genGetRecord(g, T, key, tShape);
     const rEndBlk = g.curLabel();
     g.emit(`br label %${doneBlk}`);
@@ -2947,8 +3513,42 @@ function genGet(
     g.emit(`${mv} = phi i64 [ ${R.v}, %${rEndBlk} ], [ 0, %${voidBlk} ]`);
     g.emit(`${mp} = phi i32 [ ${R.p}, %${rEndBlk} ], [ 0, %${voidBlk} ]`);
     return { v: mv, p: mp, kp: false };
+  };
+  if (!T.kp) {
+    const id = g.uniq();
+    const bodyBlk = `get.${id}`;
+    const voidBlk = `getn.${id}`;
+    const doneBlk = `getd.${id}`;
+    g.emit(`br i1 ${pres1(g, T)}, label %${bodyBlk}, label %${voidBlk}`);
+    g.newBlock(bodyBlk);
+    const R = recordGet();
+    const rEndBlk = g.curLabel();
+    g.emit(`br label %${doneBlk}`);
+    g.newBlock(voidBlk);
+    g.emit(`br label %${doneBlk}`);
+    g.newBlock(doneBlk);
+    const mv = g.fresh("gv.");
+    const mp = g.fresh("gp.");
+    g.emit(`${mv} = phi i64 [ ${R.v}, %${rEndBlk} ], [ 0, %${voidBlk} ]`);
+    g.emit(`${mp} = phi i32 [ ${R.p}, %${rEndBlk} ], [ 0, %${voidBlk} ]`);
+    return { v: mv, p: mp, kp: false };
   }
-  return genGetRecord(g, T, key, tShape);
+  return recordGet();
+}
+
+/** A string literal: a fresh heap record of its
+ *  chars' codes, always present — an empty string
+ *  is a present record of length 0, so the record
+ *  is built directly, not through the
+ *  construction's presence rule. Each evaluation
+ *  builds a fresh record, as the value stage
+ *  bears a fresh string. */
+function genStringLiteral(g: FnGen, text: string): Pair {
+  const codes = [...text.slice(1, -1)].map((ch) => ch.codePointAt(0) as number);
+  const base = genAlloc(g, `${codes.length + 1}`);
+  heapStore(g, base, "0", `${codes.length}`);
+  codes.forEach((code, i) => heapStore(g, base, `${i + 1}`, `${code}`));
+  return { v: ptrToInt(g, base), p: "1", kp: true };
 }
 
 /**
@@ -2965,10 +3565,22 @@ function genExpr(
   ctx: GenCtx,
 ): Pair | null {
   switch (tree.type) {
-    case "literal":
+    case "literal": {
       // The check has already confined literals to
-      // integers inside the i64 range.
+      // integers inside the i64 range, char
+      // spellings, and string literals. A char's
+      // pair carries its code; a signed `0u…`
+      // carries the Int past the code; a string
+      // builds its record of chars on the heap.
+      if (tree.text.startsWith("`")) return genStringLiteral(g, tree.text);
+      const cc = charCodeOfLiteral(tree.text);
+      if (cc !== undefined) return { v: `${cc.signed ? -cc.code : cc.code}`, p: "1", kp: true };
+      if (tree.text.startsWith("\\")) {
+        const cp = tree.text.slice(1).codePointAt(0) as number;
+        return { v: `${cp}`, p: "1", kp: true };
+      }
       return { v: tree.text, p: "1", kp: true };
+    }
     case "void":
       return { v: "0", p: "0", kp: false };
     case "unit":
@@ -3374,6 +3986,7 @@ export function compileProgramLlvm(
   out.push(`%pair = type { i64, i32 }`);
   out.push(`declare void @sign_print_result(i64, i32)`);
   out.push(`declare void @sign_print_seq(i64, i32, ptr)`);
+  out.push(`declare void @sign_print_char(i64, i32)`);
   // The heap (piece 5): a 256 MiB area the module
   // declares and each target's runtime provides —
   // the riscv64 linker script reserves it outside
@@ -3396,7 +4009,7 @@ export function compileProgramLlvm(
   const descGlobals = new Map<string, string>();
   for (const d of valueDefs) {
     const shape = shapes.valueShapes.get(d.name) as Shape;
-    if (shape.kind !== "seq" && shape.kind !== "exact") continue;
+    if (shape.kind !== "seq" && shape.kind !== "exact" && shape.kind !== "string" && shape.kind !== "text") continue;
     const desc = descriptorOf(shape);
     if (descGlobals.has(desc)) continue;
     const global = sym(`.shp.${descGlobals.size}`);
@@ -3485,12 +4098,17 @@ export function compileProgramLlvm(
       const pair = splitPair(g, res);
       // A sequence-valued definition prints through
       // the runtime's sequence walker, under the
-      // descriptor its shape derived; a scalar one
-      // through the plain printer, as before.
+      // descriptor its shape derived; a char through
+      // the char printer; a scalar one through the
+      // plain printer, as before. A string or text
+      // definition walks as a record too, under its
+      // own descriptor letter.
       const shape = ctx.shapes.valueShapes.get(d.name) as Shape;
-      if (shape.kind === "seq" || shape.kind === "exact") {
+      if (shape.kind === "seq" || shape.kind === "exact" || shape.kind === "string" || shape.kind === "text") {
         const dg = descGlobals.get(descriptorOf(shape)) as string;
         g.emit(`call void @sign_print_seq(i64 ${pair.v}, i32 ${pair.p}, ptr ${dg})`);
+      } else if (shape.kind === "char") {
+        g.emit(`call void @sign_print_char(i64 ${pair.v}, i32 ${pair.p})`);
       } else {
         g.emit(`call void @sign_print_result(i64 ${pair.v}, i32 ${pair.p})`);
       }

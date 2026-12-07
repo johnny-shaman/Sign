@@ -65,15 +65,16 @@ void sign_print_result(long long v, int present) {
  * printValue) — a sequence's elements space-joined,
  * an element that is itself a sequence bracketed.
  * The emitter hands the walker a shape descriptor
- * for the definition's record: `n` a scalar, `S`
- * over one element descriptor a homogeneous
- * sequence, `E<count>:` over the concatenated
- * element descriptors an exact one. A record is
- * [length, elements...] of long longs; an element
- * whose descriptor is a sequence is itself a
- * record pointer carried in the slot. */
+ * for the definition's record: `n` a scalar, `c` a
+ * char, `t` a string, `x` a text (a string's
+ * slice), `S` over one element descriptor a
+ * homogeneous sequence, `E<count>:` over the
+ * concatenated element descriptors an exact one.
+ * A record is [length, elements...] of long longs;
+ * an element whose descriptor is a sequence is
+ * itself a record pointer carried in the slot. */
 static const char *desc_skip(const char *d) {
-  if (*d == 'n') return d + 1;
+  if (*d == 'n' || *d == 'c' || *d == 't' || *d == 'x') return d + 1;
   if (*d == 'S') return desc_skip(d + 1);
   /* 'E': skip the count, the colon, and that many
    * element descriptors. */
@@ -116,9 +117,79 @@ static void print_seq_body(const long long *rec, const char *d) {
   }
 }
 
+/* Char printing (piece 6): a char is the backslash
+ * and the character itself, UTF-8 encoded — the
+ * value stage's printValue spelling (a `\` and
+ * String.fromCodePoint of the code). A string
+ * prints backquoted at every length; a text (a
+ * string's slice) prints backquoted except at
+ * length 1, where it is the char itself. */
+static void print_code(long long code) {
+  unsigned long long u = (unsigned long long)code;
+  if (u < 0x80) {
+    out_putc((char)u);
+  } else if (u < 0x800) {
+    out_putc((char)(0xc0 | (u >> 6)));
+    out_putc((char)(0x80 | (u & 0x3f)));
+  } else if (u < 0x10000) {
+    out_putc((char)(0xe0 | (u >> 12)));
+    out_putc((char)(0x80 | ((u >> 6) & 0x3f)));
+    out_putc((char)(0x80 | (u & 0x3f)));
+  } else {
+    out_putc((char)(0xf0 | (u >> 18)));
+    out_putc((char)(0x80 | ((u >> 12) & 0x3f)));
+    out_putc((char)(0x80 | ((u >> 6) & 0x3f)));
+    out_putc((char)(0x80 | (u & 0x3f)));
+  }
+}
+
+static void print_char(long long v) {
+  out_putc('\\');
+  print_code(v);
+}
+
+void sign_print_char(long long v, int present) {
+  if (!present) {
+    out_putc('!');
+    out_putc('_');
+    out_putc('\n');
+    return;
+  }
+  print_char(v);
+  out_putc('\n');
+}
+
+static void print_string_body(const long long *rec) {
+  long len = (long)rec[0];
+  long i;
+  out_putc('`');
+  for (i = 0; i < len; i++) print_code(rec[1 + i]);
+  out_putc('`');
+}
+
+static void print_text_body(const long long *rec) {
+  if ((long)rec[0] == 1) {
+    print_char(rec[1]);
+    return;
+  }
+  print_string_body(rec);
+}
+
 static void print_elem(long long v, const char *d) {
   if (*d == 'n') {
     print_i64_digits(v);
+    return;
+  }
+  if (*d == 'c') {
+    print_char(v);
+    return;
+  }
+  if (*d == 't') {
+    print_string_body((const long long *)v);
+    return;
+  }
+  if (*d == 'x') {
+    print_text_body((const long long *)v);
     return;
   }
   out_putc('[');
@@ -133,6 +204,12 @@ void sign_print_seq(long long v, int present, const char *desc) {
     out_putc('\n');
     return;
   }
-  print_seq_body((const long long *)v, desc);
+  if (*desc == 't') {
+    print_string_body((const long long *)v);
+  } else if (*desc == 'x') {
+    print_text_body((const long long *)v);
+  } else {
+    print_seq_body((const long long *)v, desc);
+  }
   out_putc('\n');
 }
