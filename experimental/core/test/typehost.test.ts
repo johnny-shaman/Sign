@@ -127,6 +127,16 @@ const corpus: ReadonlyArray<readonly [string, string]> = [
   // — byte-for-byte the TS derivation.
   ["rangeParen", "s : (1 ~ 5)"],
   ["rangeBracket", "s : [1 ~ 5]"],
+  // The {} bracket kind: the mini lexer used to skip
+  // { and } entirely, so a {} form read as if the
+  // brackets were not there. They are bracket tokens
+  // now and read through the same path as [] and (),
+  // so the derivation — the tree has no bracket kind —
+  // is the oracle's, byte for byte.
+  ["braceGroup", "k : {6 * 7}"],
+  ["braceVessel", "v : {1 2 3}"],
+  ["braceRange", "s : {1 ~ 5}"],
+  ["braceGetKey", "v : [10 20 30]\nr : v ' {0 ~ 1}"],
   ["bodyPinParen", "f : x ? (x ~ 5)"],
   ["bodyPinBracket", "f : x ? [x ~ 5]"],
   ["steppedParen", "s : (1 ~+ 2 ~ 7)"],
@@ -290,6 +300,20 @@ test("type.sn pins the ill-formed bare range", () => {
   assert.equal(
     runTypeSn(program),
     ["s : Int", "sizes", "s : 1"].join("\n"),
+  );
+});
+
+test("type.sn pins the mismatched close as a failure body", () => {
+  // The TS reader refuses a closing bracket of the
+  // wrong kind ("bracket does not span the whole
+  // term"). The mini parser marks the bracket with the
+  // error tree [0, 0] instead — the same failure shape
+  // as a plain failure body — so the def derives ? and
+  // every following def still derives.
+  assert.throws(() => deriveTypes("x : [1 + 2)"));
+  assert.equal(
+    runTypeSn("x : [1 + 2)\nr : 40 + 2"),
+    ["x : ?", "r : Int", "sizes", "x : 1", "r : 3"].join("\n"),
   );
 });
 

@@ -355,6 +355,107 @@ test("self-hosting: a 4+ order chain is an error tree; a 3-term chain keeps the 
   assert.deepEqual(c["x"]!(), [1n, 1]);
 });
 
+test("self-hosting brackets: {}, [] and () are one mark — identical bytes and answers in every position", () => {
+  // The TS reader treats () [] {} as a single bracket
+  // mark: the kind leaves no trace in the tree. The mini
+  // lexer used to skip { and } entirely (no tokens), so
+  // a {} form read as if the brackets were not there;
+  // the mini parser now lexes them as bracket tokens and
+  // reads all three kinds the same way, so the trees —
+  // and therefore the emitted bytes — are identical
+  // across spellings. The program below
+  // exercises grouping, a sequence/product, a pattern
+  // seat (the lambda head), a ~ pattern, a call argument,
+  // a bounded-slice key, a bracketed range and nesting;
+  // a mixed-spelling program must emit the same bytes as
+  // its single-kind rewriting too.
+  const shape = (open: string, close: string) =>
+    [
+      `a : ${open}10 20 30 40${close}`,
+      "g : a ' 2",
+      `s : ${open}10, 20, 30${close}`,
+      "x : s ' 1",
+      `f : ${open}p q${close} ? p + q`,
+      `r : f ${open}3, 4${close}`,
+      `h : ${open}hd ~tl${close} ? hd`,
+      "y : h a",
+      `v : a ' ${open}1 ~ 2${close}`,
+      "z : v ' 0",
+      `n : ${open}${open}1 + 2${close} * 3${close}`,
+      `w : ${open}1 ~ 5${close}`,
+    ].join("\n");
+  const bytes: Uint8Array[] = [];
+  const answers: Record<string, PairExported>[] = [];
+  for (const [open, close] of [["[", "]"], ["{", "}"], ["(", ")"]] as const) {
+    const emitted = runSignCompiler(shape(open, close));
+    bytes.push(emitted);
+    const inst = new WebAssembly.Instance(new WebAssembly.Module(emitted), {});
+    const memory = (inst.exports as { memory?: WebAssemblyMemory }).memory;
+    assert.ok(memory !== undefined, "emitted module has no memory export");
+    memory.grow(64n);
+    answers.push(inst.exports as Record<string, PairExported>);
+  }
+  assert.deepEqual(bytes[1], bytes[0], "{} spelling must emit the [] bytes");
+  assert.deepEqual(bytes[2], bytes[0], "() spelling must emit the [] bytes");
+  for (const exports_ of answers) {
+    assert.deepEqual(exports_["g"]!(), [30n, 1]);
+    assert.deepEqual(exports_["x"]!(), [20n, 1]);
+    assert.deepEqual(exports_["r"]!(), [7n, 1]);
+    assert.deepEqual(exports_["y"]!(), [10n, 1]);
+    assert.deepEqual(exports_["z"]!(), [20n, 1]);
+    assert.deepEqual(exports_["n"]!(), [9n, 1]);
+    // A range value is outside the compiled slice on
+    // every stage: the def stays exported and answers !_.
+    assert.equal(exports_["w"]!()[1], 0);
+  }
+  const mixed = runSignCompiler("x : [{1 + 2} * (3 + 1)]");
+  const uniform = runSignCompiler("x : [[1 + 2] * [3 + 1]]");
+  assert.deepEqual(mixed, uniform, "mixed spellings must emit the single-kind bytes");
+});
+
+test("self-hosting brackets: a closing bracket of the wrong kind is a read failure (the error tree [0, 0])", () => {
+  // The one place the bracket kind matters in the TS
+  // reader: the closing bracket must match the opening
+  // kind, else the read fails ("bracket does not span
+  // the whole term"). The mini parser used to accept
+  // any close for any open (the stray close was dropped
+  // with the rest of the line, and the tree was the same
+  // as the correctly closed one). Now a wrong-kind close
+  // makes the bracket the error tree [0, 0] — mini's
+  // shape for a read failure — so the def stays exported
+  // and answers !_ while a sibling def is unaffected.
+  const pair = (program: string) => {
+    const inst = new WebAssembly.Instance(
+      new WebAssembly.Module(runSignCompiler(program)),
+      {},
+    );
+    const memory = (inst.exports as { memory?: WebAssemblyMemory }).memory;
+    assert.ok(memory !== undefined, "emitted module has no memory export");
+    memory.grow(64n);
+    return inst.exports as unknown as Record<string, PairExported>;
+  };
+  for (const bad of ["[1 + 2)", "{1 + 2]", "(1 + 2}", "[1 + 2}", "{1 + 2)", "(1 + 2]"]) {
+    const e = pair(`x : ${bad}\nr : 40 + 2`);
+    assert.equal(e["x"]!()[1], 0, `${bad}: the def must answer !_`);
+    assert.deepEqual(e["r"]!(), [42n, 1], `${bad}: the sibling must be unaffected`);
+  }
+  // The same rule at a pattern seat and at a
+  // bounded-slice key: the def built on the mismatched
+  // bracket must not stand as if the close were right.
+  const p = pair("f : [a b) ? a + b\nr : f [3, 4]\ns : 40 + 2");
+  assert.deepEqual(p["s"]!(), [42n, 1]);
+  assert.ok(
+    p["r"] === undefined || p["r"]!()[1] === 0,
+    "a call through a mismatched pattern seat must not answer as the correct seat would (7)",
+  );
+  const k = pair("a : [10 20 30 40]\nv : a ' [1 ~ 2}\nr : 40 + 2");
+  assert.deepEqual(k["r"]!(), [42n, 1]);
+  assert.ok(
+    k["v"] === undefined || k["v"]!()[1] === 0,
+    "a slice keyed by a mismatched bracket must not answer as the correct key would",
+  );
+});
+
 test("self-hosting substitution: a chain of small value defs is inlined at reference sites (and inside a function body)", () => {
   // Optimization 1, ported from the TS compiler: a
   // memo-eligible Int/Char value def whose expanded size
