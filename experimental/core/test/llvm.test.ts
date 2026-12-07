@@ -2581,3 +2581,258 @@ test("llvm: the char and string machinery in the IR — the char printer declare
   const x64 = compileProgramLlvm(src, header, undefined, "x86-64");
   assert.equal(x64.ir.split("\n").slice(3).join("\n"), result.ir.split("\n").slice(3).join("\n"));
 });
+
+// Piece 7: parameter pattern seats. A bracket
+// mouth takes its argument whole (R35: no spread
+// at a bracket seat) and the entry prologue
+// projects it positionally: a missing element
+// binds the void pair, a spread binds the rest
+// (zero items the void pair, one item the element
+// itself, more a fresh record — the compiled
+// stages keep a length-1 record, the absorbed
+// divergence), a nested pattern projects its
+// element again (a scalar element as a length-1).
+// Every program below was measured against the
+// value stage first; the answers are derived
+// from the interpreter by runLlvm itself.
+const patternPrograms: ReadonlyArray<readonly [string, string]> = [
+  // Positional destructuring.
+  ["destructuring", "f : [a b] ? a + (b * 10)\nr : f [3 4]"],
+  // A short argument: the missing name reads as
+  // void, and the surviving-side law carries the
+  // body (c * 100 answers 100).
+  ["short argument", "f : [a b c] ? a + (b * 10) + (c * 100)\nr : f [3 4]"],
+  // A short argument arriving as a record built
+  // by a slice, not a written vessel.
+  ["short record from a slice", "s : [7 8 9]\nf : [a b c] ? a + (b * 10) + (c * 100)\nr : f (s ' [0 ~ 1])"],
+  // A scalar argument lifts as a length-1: the
+  // first name binds it, the rest are void.
+  ["scalar argument", "f : [a b] ? a + (b * 10)\nr : f 3"],
+  ["pattern over zero", "f : [x xs] ? x + 1\nr : f 0"],
+  // A long argument: elements past the pattern
+  // are not read.
+  ["long argument", "f : [a b] ? a + (b * 10)\nr : f [3 4 5 6]"],
+  // A void element inside the sequence drops at
+  // construction, so the positions shift before
+  // the seat ever sees them.
+  ["void element shifts positions", "f : [a b c] ? a + (b * 10) + (c * 100)\nr : f [3 (1 / 0) 5]"],
+  // A wholly void argument binds nothing (the
+  // binding law): the definition holds the
+  // function itself, which the boundary reports.
+  ["void argument holds the function", "f : [a b] ? a + b\nr : f (1 / 0)"],
+  // Bare arguments collect into the one mouth.
+  ["bare arguments collect", "f : [a b] ? a + (b * 10)\nr : f 3 4"],
+  // The spread: the rest as a sequence, as one
+  // element, and as nothing.
+  ["spread rest, many", "f : [a ~t] ? t\nr : f [1 2 3]"],
+  ["spread rest, one", "g : [a ~t] ? t ' 0\nr : g [1 2]"],
+  ["spread rest, none", "f : [a b ~t] ? t\nr : f [1 2]"],
+  // A pattern over a string projects its chars;
+  // a spread over a string binds a sequence of
+  // chars, never a string.
+  ["string pattern", "f : [a b] ? a + b\nr : f `ab`"],
+  ["spread over a string", "f : [x ~xs] ? xs\nr : f `abc`"],
+  // Nested patterns: over a record element, over
+  // a scalar element (read as a length-1), and
+  // one level down again.
+  ["nested pattern", "f : [[a b] c] ? a + (b * 10) + (c * 100)\nr : f [[3 4] 5]"],
+  ["nested pattern over a scalar element", "f : [[a b] c] ? a + (b * 10) + (c * 100)\nr : f [3 5]"],
+  ["nested pattern, one mouth", "f : [[a b]] ? a + (b * 10)\nr : f [[[7] 8]]"],
+  ["nested spread", "f : [a [~t] ~tl] ? t\nr : f [1 [2 3] 4 5]"],
+  // The bundle's cell-taking shape: both halves
+  // of a construction-built cell bound by nested
+  // spreads.
+  ["cell halves", "headC : [[~h] [~t] ~tl] ? h\nr : headC [[10 20] [30] 40]"],
+  // A cons cell read one level: head and tail
+  // element as separate definitions.
+  ["cell head and tail element", "hd : [x xs] ? x\ntl : [x xs] ? xs ' 0\nc : [9 [8 7]]\na : hd c\nb : tl c"],
+  // A pattern seat beside plain name seats, in
+  // the seats form and in the parameter block.
+  ["pattern beside name seats", "h : x [a b] ? x + a + (b * 10)\nr : h 1 [3 4]"],
+  ["parameter block bracket row", "h :\n\t\t[x y]\n\t\tz\n\t? x + y + z\nr : h [3 4] 10"],
+  ["parameter block bracket row, short", "h :\n\t\t[x y]\n\t\tz\n\t? x + y + z\nr : h [3] 10"],
+  // A pattern mouth fed by a sequence-valued
+  // name, and a spread's record handed on to
+  // another pattern function.
+  ["pattern over a sequence name", "f : [a ~xs] ? xs ' 0\ns : [1 2 3]\nr : f s"],
+  ["spread handed to a pattern function", "g : [a b] ? a + (b * 10)\nf : [x ~t] ? g t\nr : f [0 3 4]"],
+  // Two pattern mouths.
+  ["two pattern mouths", "f : [a b] [c d] ? a + b + c + d\nr : f [1 2] [3 4]"],
+  // The walkers: recursion at an operator
+  // position over the spread's rest.
+  ["spread walk, sum", "sum : [x ~xs] ?\n\txs ' 0 : x + (sum xs)\n\tx\nr : sum [1 2 3 4]"],
+  ["spread walk, length", "len : [x ~xs] ?\n\txs ' 0 : 1 + (len xs)\n\t1\nr : len [5 6 7]"],
+];
+
+for (const target of ["riscv64", "x86-64"] as const) {
+  test(`llvm: pattern seats match the value stage (${target})`, { skip: target === "riscv64" ? toolSkip : toolSkipX64 }, () => {
+    for (const [label, source] of patternPrograms) {
+      const { lines, result } = runLlvm(source, undefined, target);
+      assert.deepEqual(lines, valueLines(source, result.values), label);
+    }
+  });
+}
+
+test("llvm: pattern-seat walks at depth (1000 elements, both targets)", { skip: toolSkip }, () => {
+  const big = Array.from({ length: 1000 }, (_, i) => i + 1).join(" ");
+  const source = `sum : [x ~xs] ?\n\txs ' 0 : x + (sum xs)\n\tx\nlen : [x ~xs] ?\n\txs ' 0 : 1 + (len xs)\n\t1\nbig : [${big}]\ntot : sum big\nn : len big`;
+  for (const target of ["riscv64", "x86-64"] as const) {
+    if (target === "x86-64" && toolSkipX64) continue;
+    const { lines, result } = runLlvm(source, 120_000, target);
+    assert.deepEqual(lines, valueLines(source, result.values), target);
+  }
+});
+
+test("llvm: pattern-seat positions this slice does not read are refused by name (piece 7)", () => {
+  const reasonsOf = (src: string) => {
+    const { header } = deriveHeader(src);
+    const { compiled, skipped } = compileProgramLlvm(src, header);
+    return { compiled, reasons: new Map(skipped.map((s) => [s.name, s.reason])) };
+  };
+  const PATTERN_SHAPE = "a pattern seat over a value whose shape is not known (a later piece)";
+  const SPREAD = "a sequence argument that would spread over the callee's name seats is outside the slice (a later piece)";
+  const PARTIAL = "a call whose argument may be void may answer a function value, which is outside the slice (a later piece)";
+  // R35: a sequence argument at a name seat of a
+  // multi-mouth function SPREADS in the value
+  // stage (g [1 2] 3 answers `2 3` there). This
+  // stage used to compile the call as if the
+  // sequence landed whole on the first mouth —
+  // a live miscompile, answering 3. It is now
+  // refused by name wherever the landing mouths
+  // (after the binding law's compression) include
+  // a spreading one: written vessels, sequence-
+  // valued names, sequences shifted left by a
+  // void argument, and the rows form alike.
+  {
+    const { compiled, reasons } = reasonsOf("g : a b ? b\nr : g [1 2] 3");
+    assert.deepEqual(compiled, ["g"]);
+    assert.equal(reasons.get("r"), SPREAD);
+  }
+  {
+    const { compiled, reasons } = reasonsOf("s : [1 2]\nh : x y ? y ' 0\nr : h s 3");
+    assert.deepEqual(compiled, ["s", "h"]);
+    assert.equal(reasons.get("r"), SPREAD);
+  }
+  {
+    const { compiled, reasons } = reasonsOf("h : x y ? y ' 0\nr : h (1 / 0) [1 2]");
+    assert.deepEqual(compiled, ["h"]);
+    assert.equal(reasons.get("r"), SPREAD);
+  }
+  {
+    const { compiled, reasons } = reasonsOf("h :\n\t\tx\n\t\ty\n\t? y ' 0\nr : h [3 4] [5 6]");
+    assert.deepEqual(compiled, ["h"]);
+    assert.equal(reasons.get("r"), SPREAD);
+  }
+  // The spread runs up to a bracket seat without
+  // crossing it: here the first sequence would
+  // spread over the name seat x (the bracket seat
+  // behind it takes the NEXT element whole in the
+  // value stage — `17 [5 6]`), so the call is
+  // refused for the spread at x already.
+  {
+    const { compiled, reasons } = reasonsOf("h : x [a b] ? a + (b * 10)\nr : h [3 4] [5 6]");
+    assert.deepEqual(compiled, ["h"]);
+    assert.equal(reasons.get("r"), SPREAD);
+  }
+  // A pattern mouth fed both a record and a
+  // scalar (a one-term bracket IS the scalar)
+  // has no claim: the pair carries no tag to read
+  // the two apart in the prologue.
+  {
+    const { compiled, reasons } = reasonsOf("f : [a b] ? a + b\nr1 : f [1 2]\nr2 : f 3");
+    assert.deepEqual(compiled, []);
+    assert.equal(reasons.get("f"), PATTERN_SHAPE);
+  }
+  {
+    const { compiled, reasons } = reasonsOf("f : [a b] ? a\nr1 : f `ab`\nr2 : f [1 2]");
+    assert.deepEqual(compiled, []);
+    assert.equal(reasons.get("f"), PATTERN_SHAPE);
+  }
+  // The Int-0-terminated cons walk: the tail
+  // position holds a cell at some calls and the
+  // Int 0 terminator at others — a record-or-
+  // scalar union no positional claim covers, so
+  // the seat is refused by name. (The walk over a
+  // flat sequence through the spread compiles;
+  // see the corpus.) The bare-tail form of the
+  // same walk is refused one pass earlier, by the
+  // binding law: its tail call's argument is a
+  // pattern-bound name, never provably present,
+  // so the call may answer the function itself.
+  {
+    const { compiled, reasons } = reasonsOf("sum : [x xs] ?\n\txs = 0 : x\n\tx + (sum xs)\nr : sum [1 [2 [3 0]]]");
+    assert.deepEqual(compiled, []);
+    assert.equal(reasons.get("sum"), PATTERN_SHAPE);
+    assert.equal(reasons.get("r"), "an answer whose shape is not known (a later piece)");
+  }
+  {
+    const { compiled, reasons } = reasonsOf("sum : [x xs] ?\n\txs = 0 : x\n\tsum xs\nr : sum [1 [2 [3 0]]]");
+    assert.deepEqual(compiled, []);
+    assert.equal(reasons.get("sum"), PARTIAL);
+  }
+  // A self-call at an answer site whose arguments
+  // are rebuilt from pattern-bound names: the
+  // result's presence cannot be proven (the proof
+  // would need the pattern names present, which
+  // the conservative scope never claims), so the
+  // binding law refuses it — the same posture as
+  // a slice-argument tail call at a plain seat.
+  {
+    const { compiled, reasons } = reasonsOf("sw : [a b] n ?\n\tn = 0 : a\n\tsw [b a] (n - 1)\nr : sw [1 2] 3");
+    assert.deepEqual(compiled, []);
+    assert.equal(reasons.get("sw"), PARTIAL);
+  }
+  // A nested pattern whose element position is a
+  // record at one call site and a scalar at
+  // another: the nested names claim nothing, and
+  // the body's arithmetic refuses them.
+  {
+    const { compiled, reasons } = reasonsOf("f : [[a b] c] ? a + (b * 10) + (c * 100)\nr1 : f [[3 4] 5]\nr2 : f [3 5]");
+    assert.deepEqual(compiled, []);
+    assert.equal(reasons.get("f"), "a value of unknown shape as an operand (a later piece)");
+  }
+  // A defaulted name row beside a bracket row:
+  // defaults stay outside the slice (the measured
+  // reader fact is that a bracket row itself
+  // cannot carry one), so the definition is
+  // refused with the standing reason, and the
+  // short call with it.
+  {
+    const { compiled, reasons } = reasonsOf("h :\n\t\t[x y]\n\t\tz : 100\n\t? x + y + z\nr : h [3 4]");
+    assert.deepEqual(compiled, []);
+    assert.equal(reasons.get("h"), "a parameter default is outside the slice (a later piece)");
+    assert.equal(reasons.get("r"), "a call whose argument count differs from the definition's is outside the slice (a later piece)");
+  }
+  // An alias of a pattern function is refused
+  // with the standing function-as-value reasons —
+  // the uniform posture for every function alias
+  // in this stage, not a pattern-specific one.
+  {
+    const { compiled, reasons } = reasonsOf("f : [a b] ? a + b\ng : f\nr : g [3 4]");
+    assert.deepEqual(compiled, ["f"]);
+    assert.equal(reasons.get("g"), "a function used as a value is outside the slice (a later piece)");
+    assert.equal(reasons.get("r"), "a value definition called as a function is outside the slice");
+  }
+});
+
+test("llvm: pattern seats in the IR — one pair per mouth, the prologue reads the record's slots", () => {
+  const src = "f : [a b] ? a + (b * 10)\ng : [a b] [c d] ? a + b + c + d\nr : f [3 4]\ns : g [1 2] [3 4]";
+  const { header } = deriveHeader(src);
+  const result = compileProgramLlvm(src, header, undefined, "riscv64");
+  assert.deepEqual(result.skipped, []);
+  // A pattern mouth is ONE mouth: the signature
+  // carries one pair for it, however many names
+  // the pattern binds.
+  assert.ok(fnIr(result.ir, "f").startsWith("define %pair @fn.f(i64 %a0.v, i32 %a0.p)"), fnIr(result.ir, "f"));
+  assert.ok(fnIr(result.ir, "g").startsWith("define %pair @fn.g(i64 %a0.v, i32 %a0.p, i64 %a1.v, i32 %a1.p)"), fnIr(result.ir, "g"));
+  // The prologue reads the argument record's
+  // slots (a getelementptr walk and loads)
+  // before the body's arithmetic.
+  const body = fnIr(result.ir, "f");
+  assert.ok(body.includes("getelementptr i64, ptr"), body);
+  assert.ok(body.includes("load i64"), body);
+  // The module body below the header stays
+  // byte-identical between targets, as before.
+  const x64 = compileProgramLlvm(src, header, undefined, "x86-64");
+  assert.equal(x64.ir.split("\n").slice(3).join("\n"), result.ir.split("\n").slice(3).join("\n"));
+});

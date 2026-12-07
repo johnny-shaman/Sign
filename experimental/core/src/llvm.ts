@@ -338,6 +338,56 @@
  * recursive builder whose recursive call would
  * be stored into the record it builds.
  *
+ * Pattern seats (piece 7): a function's mouth may
+ * be a bracket pattern — the bracket-function form
+ * (`f : [a b] ? …`, one mouth), a bracket seat
+ * among seats, or a bracket row of the parameter
+ * block — and the emitter's entry prologue takes
+ * the argument apart into the pattern's names,
+ * each a pair, exactly as the value stage's
+ * projection reads it (measured against
+ * src/evaluate.ts): a name at position i binds
+ * the item there or `!_` when the argument has
+ * fewer; a spread (`~name`) at position i binds
+ * the rest — `!_` when none remains, and a fresh
+ * record of the run otherwise (at a run of one
+ * the value stage binds the element itself; the
+ * compiled stages keep the record, the absorbed
+ * divergence compile.ts's prologue already
+ * carries, as for slices); a nested bracket
+ * projects recursively, a scalar or char argument
+ * reading as a sequence of length 1 and a string
+ * argument as its chars (a spread over a string
+ * binds a sequence of chars, never a string).
+ * Elements past the pattern are not read. The
+ * argument itself is taken whole: a sequence
+ * argument spreads over a call's mouths only at
+ * name seats with more than one mouth still open
+ * (R35), so a sequence-shaped argument that could
+ * land where the value stage would spread it —
+ * its landing mouth is read off the arguments
+ * before it that are not known present, since a
+ * void argument binds nothing and the sequence
+ * shifts left — is refused by name, as is a
+ * pattern mouth whose argument's shape is not
+ * known (the prologue cannot tell whether the
+ * pair's i64 is a record pointer at all). The
+ * analyses see through the prologue: the shape
+ * claims project the argument's claim into the
+ * pattern's names position by position, and the
+ * presence analysis derives, per mouth, a minimum
+ * item count over the call sites, from which a
+ * pattern name's known-presence is read where its
+ * position is covered at every call site (a
+ * nested pattern's names are claimed only by the
+ * shape side, the conservative split). A bracket
+ * seat carries no default — the reader's row type
+ * has none — and a defaulted name row beside one
+ * keeps the standing refusal of defaults.
+ * Structure patterns are not a separate case: a
+ * structure argument is outside the slice
+ * already, so no compiled pattern ever meets one.
+ *
  * Outside this piece's slice, each with its skip
  * reason below: FPU arithmetic (floats), UInt and
  * address literals, structures,
@@ -348,15 +398,15 @@
  * would be observed inside the program (bound
  * into a call's mouth, or answered by a function
  * definition), and written partial applications
- * and over-application), pattern seats and
- * parameter defaults, inputs and `#` outputs, and
+ * and over-application), parameter defaults,
+ * inputs and `#` outputs, and
  * the GiB-scale memory layout (the runtime assets
  * still use a small fixed stack).
  */
 
 import { readProgram } from "./syntax.js";
 import { expandLoopRows, staticCountOf } from "./expand.js";
-import type { BlockBody, HeaderSig, Tree } from "./syntax.js";
+import type { BlockBody, HeaderSig, ParamRow, PatternElem, Tree } from "./syntax.js";
 
 export interface LlvmSkippedDef {
   readonly name: string;
@@ -386,13 +436,66 @@ export interface LlvmCompileResult {
 const I64_MIN = -(2n ** 63n);
 const I64_MAX = 2n ** 63n - 1n;
 
+/** One mouth of a function definition: what one
+ *  argument binds. A name mouth binds the argument
+ *  whole; a pattern mouth (piece 7) takes it apart
+ *  by its bracket pattern — the bracket-function
+ *  form is a single pattern mouth, and a bracket
+ *  seat or bracket row among name mouths is one
+ *  pattern mouth among them. */
+type Mouth =
+  | { readonly kind: "name"; readonly name: string }
+  | { readonly kind: "pattern"; readonly elems: readonly PatternElem[] };
+
 interface Def {
   readonly name: string;
   readonly fn: boolean;
+  /** Every name the parameters bind, flattened —
+   *  a pattern mouth contributes its pattern's
+   *  names. */
   readonly params: readonly string[];
+  /** The mouths, one per argument: arity is the
+   *  mouth count, not the name count. */
+  readonly mouths: readonly Mouth[];
+  /** How the mouths were written: a plain lambda
+   *  (names only), the rows/seats form (either may
+   *  carry bracket mouths), or the bracket-function
+   *  form (one pattern mouth). The R35 spread
+   *  reading differs between the plain form (a
+   *  sequence spreads only onto an untouched
+   *  function) and the rows form (it spreads over
+   *  the open name rows), so the distinction is
+   *  kept. */
+  readonly form: "plain" | "rows" | "pattern";
   readonly body: Tree | BlockBody;
   readonly deps: Set<string>;
   reason: string | undefined;
+}
+
+/** The names a pattern binds, in order. */
+function patternNamesOf(elems: readonly PatternElem[]): string[] {
+  const out: string[] = [];
+  for (const e of elems) {
+    if (e.type === "bracket") out.push(...patternNamesOf(e.elems));
+    else out.push(e.name);
+  }
+  return out;
+}
+
+/** A lambda tree's mouths, in order. */
+function mouthsOf(tree: Extract<Tree, { type: "lambda" }>): readonly Mouth[] {
+  if (tree.pattern !== undefined) {
+    return [{ kind: "pattern", elems: tree.pattern }];
+  }
+  const rows: readonly ParamRow[] | undefined = tree.rows ?? tree.seats;
+  if (rows !== undefined) {
+    return rows.map((row) =>
+      row.type === "name"
+        ? ({ kind: "name", name: row.name } as Mouth)
+        : ({ kind: "pattern", elems: row.elems } as Mouth),
+    );
+  }
+  return tree.params.map((name) => ({ kind: "name", name }) as Mouth);
 }
 
 /* ------------------------------------------------------------------ */
@@ -559,7 +662,7 @@ function checkTree(
       const target = defs.get(head.text);
       if (target === undefined) return "a name outside the compiled slice";
       if (!target.fn) return "a value definition called as a function is outside the slice";
-      if (target.params.length !== args.length) {
+      if (target.mouths.length !== args.length) {
         return "a call whose argument count differs from the definition's is outside the slice (a later piece)";
       }
       deps.add(head.text);
@@ -620,14 +723,22 @@ function checkBody(
 /** A definition's own slice reading: its shape
  *  (parameter seats, for a function) and its body.
  *  Records the definition names the body stands on
- *  into `deps`. */
+ *  into `deps`. Pattern seats are in the slice
+ *  (piece 7): the bracket-function form, a bracket
+ *  seat among seats, and a bracket row of the
+ *  parameter block all compile, their names locals
+ *  like any parameter's. A parameter default stays
+ *  outside — a bracket row cannot carry one (the
+ *  reader's row type has no default field on it),
+ *  and a defaulted name row is refused beside
+ *  bracket rows exactly as beside name rows. */
 function checkDef(def: Def, tree: Tree, defs: ReadonlyMap<string, Def>): string | undefined {
   let locals: ReadonlySet<string> = new Set();
   if (tree.type === "lambda") {
-    if (tree.pattern !== undefined) return "a pattern seat is outside the slice (a later piece)";
     for (const row of [...(tree.rows ?? []), ...(tree.seats ?? [])]) {
-      if (row.type === "bracket") return "a bracket seat is outside the slice (a later piece)";
-      if (row.default !== undefined) return "a parameter default is outside the slice (a later piece)";
+      if (row.type === "name" && row.default !== undefined) {
+        return "a parameter default is outside the slice (a later piece)";
+      }
     }
     locals = new Set(tree.params);
   }
@@ -645,9 +756,9 @@ function checkDef(def: Def, tree: Tree, defs: ReadonlyMap<string, Def>): string 
 interface PresenceInfo {
   /** Value definitions proven always present. */
   readonly valueKp: ReadonlySet<string>;
-  /** Per function definition, one flag per
-   *  parameter position: true when every call site
-   *  in the closed program passes a kp argument. */
+  /** Per function definition, one flag per mouth
+   *  (piece 7): true when every call site in the
+   *  closed program passes a kp argument for it. */
   readonly paramKp: ReadonlyMap<string, readonly boolean[]>;
   /** Functions whose result is present whenever
    *  the function is called with every argument
@@ -674,6 +785,16 @@ interface PresenceInfo {
    *  fact the char-born `+` / `-` presence rule
    *  and the countdown erasure's decline read. */
   readonly births: BirthInfo;
+  /** Per function definition, one count per mouth
+   *  (piece 7): the minimum number of items the
+   *  mouth's argument holds whenever it is
+   *  present, over every call site — the fact a
+   *  pattern name's known-presence is read from
+   *  (its position covered at every call site).
+   *  A mouth no call site reaches claims an
+   *  unbounded count, vacuously, as its presence
+   *  flag is vacuously true. */
+  readonly paramMinItems: ReadonlyMap<string, readonly number[]>;
 }
 
 const NO_PARAMS: ReadonlyMap<string, boolean> = new Map();
@@ -926,7 +1047,12 @@ function selfCountdownCall(tree: Tree | BlockBody, name: string, p0: string): re
  *  self-application as a plain row, or under a
  *  condition true at every positive turn. */
 function countedKpHolds(def: Def, info: PresenceInfo): boolean {
-  if (!def.fn || def.params.length === 0 || def.body.type !== "block") return false;
+  // The trajectory is read over mouth names: a
+  // pattern mouth's names may be void where the
+  // trajectory scope claims every parameter
+  // present, so a definition with one is outside
+  // the shape (piece 7).
+  if (!def.fn || def.form !== "plain" || def.params.length === 0 || def.body.type !== "block") return false;
   const p0 = def.params[0] as string;
   const traj: ReadonlyMap<string, boolean> = new Map(def.params.map((p) => [p, true]));
   let exitSeen = false;
@@ -1119,7 +1245,10 @@ function closedFormOf(
   compiled: readonly Def[],
   info: PresenceInfo,
 ): readonly Tree[] | undefined {
-  if (!def.fn || def.params.length !== 2 || def.body.type !== "block") return undefined;
+  // Two name mouths, as in countedKpHolds: a
+  // pattern mouth's names are not the trajectory's
+  // mouths (piece 7).
+  if (!def.fn || def.form !== "plain" || def.params.length !== 2 || def.body.type !== "block") return undefined;
   // Both mouths present at every call site: the
   // trajectory the proof walks starts from a
   // present counter and a present accumulator,
@@ -1385,6 +1514,87 @@ function literalScalarValue(tree: Tree): bigint | undefined {
   return undefined;
 }
 
+/** The item trees of an argument written as a
+ *  vessel — a bracket around a construction, or
+ *  around another bracket (a vessel holding one
+ *  vessel) — or undefined when the argument is not
+ *  written that way. A vessel's items stand as
+ *  elements whole, so their births are the
+ *  elements' births exactly. */
+function vesselItemsOf(tree: Tree): readonly Tree[] | undefined {
+  if (tree.type !== "bracket") return undefined;
+  const inner = tree.inner;
+  if (inner.type === "construct") return inner.items;
+  if (inner.type === "bracket") return [inner];
+  return undefined;
+}
+
+/** The birth claims a pattern's names take from
+ *  one call site's argument (piece 7), joined into
+ *  `out`. The presence rule for a char-born `+` /
+ *  `-` is the consumer that must not miss a char:
+ *  claiming an Int where the value may be a char
+ *  would let that rule prove a presence the
+ *  code-point validity can deny, so the claims
+ *  here err toward char — a char claimed where the
+ *  value is an Int only costs the proof, never
+ *  the answer. A vessel argument's items are exact
+ *  (each item's own birth, read recursively for a
+ *  nested pattern). Any other argument offers only
+ *  its own birth: position 0 of an Int- or
+ *  char-born argument is that birth (the length-1
+ *  reading); an element of a value of any other
+ *  birth — a record's element, which may be a
+ *  char — claims char. A spread claims its first
+ *  element's claim: when the rest is a record
+ *  instead, every operand that reads the birth is
+ *  refused by shape, so the element's claim is
+ *  the one that can be consumed. */
+function patternBirthClaims(
+  elems: readonly PatternElem[],
+  arg: Tree,
+  resolve: (name: string) => Birth | undefined,
+  state: {
+    readonly values: ReadonlyMap<string, Birth | undefined>;
+    readonly results: ReadonlyMap<string, Birth | undefined>;
+  },
+  out: Map<string, Birth | undefined>,
+): void {
+  /** The birth of position i of a value of birth
+   *  `b`: position 0 is the value itself under the
+   *  length-1 reading; a later position of an Int-
+   *  or char-born value is void (its birth is
+   *  moot, read as other); a later position of any
+   *  other value is a record's element, which may
+   *  be a char. */
+  const atPos = (b: Birth | undefined, i: number): Birth | undefined =>
+    i === 0 ? b : b === "int" || b === "char" ? "other" : "char";
+  const argBirth = birthOfTree(arg, resolve, state);
+  const walk = (
+    els: readonly PatternElem[],
+    birthAt: (i: number) => Birth | undefined,
+    items: readonly Tree[] | undefined,
+  ): void => {
+    els.forEach((elem, i) => {
+      const item = items?.[i];
+      if (elem.type === "bracket") {
+        if (item !== undefined) {
+          patternBirthClaims(elem.elems, item, resolve, state, out);
+        } else {
+          walk(elem.elems, (j) => atPos(birthAt(i), j), undefined);
+        }
+        return;
+      }
+      const claim =
+        item !== undefined ? birthOfTree(item, resolve, state) : birthAt(i);
+      if (claim !== undefined) {
+        out.set(elem.name, joinBirth(out.get(elem.name), claim));
+      }
+    });
+  };
+  walk(elems, (i) => atPos(argBirth, i), vesselItemsOf(arg));
+}
+
 function analyzeBirths(compiled: readonly Def[]): BirthInfo {
   const values = new Map<string, Birth | undefined>();
   const results = new Map<string, Birth | undefined>();
@@ -1422,9 +1632,17 @@ function analyzeBirths(compiled: readonly Def[]): BirthInfo {
         called.add(head);
         const pm = params.get(head) as Map<string, Birth | undefined>;
         args.forEach((a, i) => {
-          if (i >= callee.params.length) return;
-          const p = callee.params[i] as string;
-          put(pm, p, joinBirth(pm.get(p), birthOfTree(a, resolve, state)));
+          const mouth = callee.mouths[i];
+          if (mouth === undefined) return;
+          if (mouth.kind === "name") {
+            put(pm, mouth.name, joinBirth(pm.get(mouth.name), birthOfTree(a, resolve, state)));
+            return;
+          }
+          // A pattern mouth: the argument's birth is
+          // distributed over the pattern's names.
+          const claims = new Map<string, Birth | undefined>();
+          patternBirthClaims(mouth.elems, a, resolve, state, claims);
+          for (const [n, b] of claims) put(pm, n, joinBirth(pm.get(n), b));
         });
       });
     }
@@ -1471,6 +1689,7 @@ function analyzePresence(
     counts,
     staticOf,
     births,
+    paramMinItems: new Map(),
   };
   let grew = true;
   while (grew) {
@@ -1489,7 +1708,7 @@ function analyzePresence(
   // over answer sites, counted calls over their
   // trajectory obligations.
   const paramKp = new Map<string, boolean[]>();
-  for (const d of fnDefs) paramKp.set(d.name, d.params.map(() => true));
+  for (const d of fnDefs) paramKp.set(d.name, d.mouths.map(() => true));
   const resultKp = new Set<string>(fnDefs.map((d) => d.name));
   const countedKp = new Set<string>(fnDefs.map((d) => d.name));
   const fnInfo: PresenceInfo = {
@@ -1500,13 +1719,9 @@ function analyzePresence(
     counts,
     staticOf,
     births,
+    paramMinItems: new Map(),
   };
-  const scopeOf = (d: Def): Map<string, boolean> => {
-    const scope = new Map<string, boolean>();
-    const flags = paramKp.get(d.name) as boolean[];
-    d.params.forEach((p, i) => scope.set(p, flags[i] as boolean));
-    return scope;
-  };
+  const scopeOf = (d: Def): Map<string, boolean> => scopeOfPresence(d, fnInfo);
   let shrank = true;
   while (shrank) {
     shrank = false;
@@ -1539,7 +1754,7 @@ function analyzePresence(
   // Phase three: the value facts extended over
   // the settled function facts, by least fixpoint.
   const valueKp = new Set<string>(smallValueKp);
-  const fullInfo: PresenceInfo = {
+  const settled: PresenceInfo = {
     valueKp,
     paramKp,
     resultKp,
@@ -1547,19 +1762,238 @@ function analyzePresence(
     counts,
     staticOf,
     births,
+    paramMinItems: new Map(),
   };
   grew = true;
   while (grew) {
     grew = false;
     for (const d of valueDefs) {
       if (valueKp.has(d.name)) continue;
-      if (bodyResultKp(d.body, NO_PARAMS, fullInfo, d.name)) {
+      if (bodyResultKp(d.body, NO_PARAMS, settled, d.name)) {
         valueKp.add(d.name);
         grew = true;
       }
     }
   }
-  return fullInfo;
+  // The minimum item counts (piece 7) are read off
+  // the settled facts: they judge call-site
+  // arguments by the presence rules above, and no
+  // presence rule reads them back.
+  return { ...settled, paramMinItems: analyzeMinItems(compiled, settled) };
+}
+
+/** The name scope the presence derivation itself
+ *  judges a function body under: a name mouth takes
+ *  its mouth's flag; a pattern mouth's names are
+ *  NOT claimed here — whether a pattern name is
+ *  present turns on its position's coverage, a
+ *  fact read off the settled counts by
+ *  scopeOfNames, and the derivation stays sound
+ *  (only weaker) without it. */
+function scopeOfPresence(def: Def, presence: PresenceInfo): Map<string, boolean> {
+  const scope = new Map<string, boolean>();
+  if (!def.fn) return scope;
+  const flags = presence.paramKp.get(def.name) ?? def.mouths.map(() => false);
+  def.mouths.forEach((m, i) => {
+    if (m.kind === "name") scope.set(m.name, flags[i] as boolean);
+    else for (const n of patternNamesOf(m.elems)) scope.set(n, false);
+  });
+  return scope;
+}
+
+/** The name scope the settled facts support, for
+ *  the judgments made over them (the binding-law
+ *  pass, the shape pass): a pattern name is known
+ *  present when its mouth is known present and
+ *  its position is covered at every call site —
+ *  the mouth's minimum item count exceeds the
+ *  position, for a name and for a spread alike
+ *  (a spread binds a present rest exactly when an
+ *  item remains). A nested pattern's names are
+ *  not claimed: their coverage turns on the
+ *  element's own count, which this fact does not
+ *  carry — the shape side claims them instead,
+ *  where the element's shape is known. */
+function scopeOfNames(def: Def, presence: PresenceInfo): Map<string, boolean> {
+  const scope = new Map<string, boolean>();
+  if (!def.fn) return scope;
+  const flags = presence.paramKp.get(def.name) ?? def.mouths.map(() => false);
+  const mins = presence.paramMinItems.get(def.name) ?? def.mouths.map(() => 0);
+  def.mouths.forEach((m, i) => {
+    if (m.kind === "name") {
+      scope.set(m.name, flags[i] as boolean);
+      return;
+    }
+    const covered = (flags[i] as boolean) && (mins[i] as number) > 0;
+    m.elems.forEach((elem, pos) => {
+      const here = covered && (mins[i] as number) > pos;
+      if (elem.type === "bracket") {
+        for (const n of patternNamesOf(elem.elems)) scope.set(n, false);
+      } else {
+        scope.set(elem.name, here);
+      }
+    });
+  });
+  return scope;
+}
+
+/* ------------------------------------------------------------------ */
+/* Minimum item counts (piece 7): how many items a present value of    */
+/* an expression holds at least — a scalar or a char holds one (the    */
+/* length-1 reading a pattern projects by), a string its characters,   */
+/* a vessel the items known present in it, a bare construction the     */
+/* contributions known present in it (a present item contributes at    */
+/* least one element, spliced or not). Derived over the compiled       */
+/* definitions from the settled presence facts, by rounds from the     */
+/* unbounded claim: a value definition's and a function's result       */
+/* counts come from their bodies, a mouth's count is the minimum over  */
+/* its call sites' arguments, and a pattern-bound name's own count is  */
+/* not claimed (an element may be an empty string) — the safe 0. The   */
+/* rounds only lower claims, so they settle; the cap is a safety net   */
+/* whose fallback is the safe 0.                                       */
+/* ------------------------------------------------------------------ */
+
+function analyzeMinItems(
+  compiled: readonly Def[],
+  presence: PresenceInfo,
+): Map<string, readonly number[]> {
+  const valueDefs = compiled.filter((d) => !d.fn);
+  const fnDefs = compiled.filter((d) => d.fn);
+  const valueMin = new Map<string, number>(valueDefs.map((d) => [d.name, Infinity]));
+  const resultMin = new Map<string, number>(fnDefs.map((d) => [d.name, Infinity]));
+  const mouthMin = new Map<string, number[]>(
+    fnDefs.map((d) => [d.name, d.mouths.map(() => Infinity)]),
+  );
+  const byName = new Map(compiled.map((d) => [d.name, d] as const));
+
+  /** The count a name stands for inside `site`'s
+   *  body: a name mouth's parameter reads its
+   *  mouth's count (the argument IS the value); a
+   *  pattern-bound name is not claimed; any other
+   *  name reads its definition's count. */
+  const resolveFor = (site: Def): ((name: string) => number) => {
+    const mouthOf = new Map<string, number>();
+    site.mouths.forEach((m, i) => {
+      if (m.kind === "name") mouthOf.set(m.name, i);
+    });
+    return (name) => {
+      const mi = mouthOf.get(name);
+      if (mi !== undefined) return (mouthMin.get(site.name) as number[])[mi] as number;
+      if (site.params.includes(name)) return 0; // a pattern-bound name
+      return valueMin.get(name) ?? resultMin.get(name) ?? 0;
+    };
+  };
+
+  const argMin = (tree: Tree | BlockBody, site: Def): number => {
+    const scope = scopeOfPresence(site, presence);
+    const go = (t: Tree | BlockBody): number => {
+      switch (t.type) {
+        case "literal":
+          // A string literal holds its characters;
+          // every other literal is one scalar.
+          return t.text.startsWith("`") ? [...t.text.slice(1, -1)].length : 1;
+        case "void":
+          return 0;
+        case "unit":
+          return 1;
+        case "name":
+          return resolveFor(site)(t.text);
+        case "bracket": {
+          const inner = t.inner;
+          if (inner.type === "construct") {
+            // A vessel: one element per present item.
+            return inner.items.filter((it) => exprKp(it, scope, presence, site.name)).length;
+          }
+          if (inner.type === "bracket") return exprKp(inner, scope, presence, site.name) ? 1 : 0;
+          return go(inner);
+        }
+        case "construct":
+          // A bare construction: a present item
+          // contributes at least one element.
+          return t.items.filter((it) => exprKp(it, scope, presence, site.name)).length;
+        case "infix": {
+          if (t.op === "'") {
+            if (t.right.type === "unit") return 0;
+            const key = staticKey(t.right);
+            // A one-position key answers a record of
+            // exactly one; a position answers an
+            // element (unclaimed); a slice may be
+            // empty.
+            return key !== undefined && key.kind === "one" ? 1 : 0;
+          }
+          if (t.op === "|") return Math.min(go(t.left), go(t.right));
+          return 1; // arithmetic and comparisons answer a scalar
+        }
+        case "apply": {
+          let head: Tree = t;
+          while (head.type === "apply") head = head.fn;
+          if (head.type !== "name") return 0;
+          return resultMin.get(head.text) ?? 0;
+        }
+        case "block": {
+          // The answer sites, as in bodyResultKp:
+          // the minimum over the sites that can
+          // answer — a block that answers at all
+          // answers through one of them.
+          let acc: number | undefined;
+          for (const row of t.rows) {
+            if (row.type === "branch") {
+              if (row.value.type === "block") return 0;
+              const v = go(row.value);
+              acc = acc === undefined ? v : Math.min(acc, v);
+            } else {
+              const v = go(row.tree);
+              return acc === undefined ? v : Math.min(acc, v);
+            }
+          }
+          return acc ?? 0;
+        }
+        default:
+          return 0;
+      }
+    };
+    return go(tree);
+  };
+
+  const cap = 4 * compiled.length + 16;
+  let settled = false;
+  for (let round = 0; round < cap; round++) {
+    let moved = false;
+    const put = (m: Map<string, number>, k: string, v: number): void => {
+      if (m.get(k) !== v) {
+        m.set(k, v);
+        moved = true;
+      }
+    };
+    for (const d of valueDefs) put(valueMin, d.name, argMin(d.body, d));
+    for (const d of fnDefs) put(resultMin, d.name, argMin(d.body, d));
+    for (const d of fnDefs) {
+      const arr = mouthMin.get(d.name) as number[];
+      d.mouths.forEach((_, i) => {
+        let ev = Infinity;
+        for (const caller of compiled) {
+          walkApplies(caller.body, (head, args) => {
+            if (head === d.name && i < args.length) {
+              ev = Math.min(ev, argMin(args[i] as Tree, caller));
+            }
+          });
+        }
+        if (arr[i] !== ev) {
+          arr[i] = ev;
+          moved = true;
+        }
+      });
+    }
+    if (!moved) {
+      settled = true;
+      break;
+    }
+  }
+  if (!settled) {
+    // The safe fallback: no coverage is claimed.
+    for (const arr of mouthMin.values()) arr.forEach((_, i) => (arr[i] = 0));
+  }
+  return mouthMin;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1753,8 +2187,8 @@ interface ShapeInfo {
    *  claimed). */
   readonly valueShapes: ReadonlyMap<string, Shape>;
   /** Per function definition, one shape per
-   *  parameter position: the join over every call
-   *  site's argument. */
+   *  mouth (piece 7): the join over every call
+   *  site's argument for that mouth. */
   readonly paramShapes: ReadonlyMap<string, readonly Shape[]>;
   /** Per function definition, the shape of its
    *  answer under the parameter claims. */
@@ -2072,6 +2506,98 @@ function shapeOfTotal(
   return shapeOf(tree, env, kpScope, state, siteDef) ?? ANY;
 }
 
+/** The shape of the element at position i of a
+ *  value of the given shape — what a pattern's
+ *  name at that position, or a nested pattern
+ *  there, takes apart (piece 7). A position past
+ *  an exact record's end, and any position past
+ *  the first of a scalar or a char, binds `!_` —
+ *  the scalar claim, as an out-of-range get
+ *  claims. A string's positions are its chars. */
+function elemShapeAt(shape: Shape, i: number): Shape {
+  switch (shape.kind) {
+    case "exact":
+      return i < shape.elems.length ? (shape.elems[i] as Shape) : SCALAR;
+    case "seq":
+      return shape.elem === "mixed" ? ANY : shape.elem;
+    case "string":
+    case "text":
+    case "textish":
+      return CHAR;
+    case "scalar":
+    case "char":
+      return i === 0 ? shape : SCALAR;
+    case "any":
+      return ANY;
+  }
+}
+
+/** The shape of the rest a spread at position i
+ *  binds (piece 7): the run from i, as the slice
+ *  generation builds it — a fresh record of the
+ *  run (at a run of one, a record of the one
+ *  element; the value stage binds the element
+ *  itself there, the compiled stages' absorbed
+ *  divergence), `!_` when no item remains, the
+ *  argument itself at position 0 of a sequence,
+ *  and a sequence of chars over a string or a
+ *  text (the value stage bears a spread over a
+ *  string as a sequence of chars, never a
+ *  string). */
+function restShapeAt(shape: Shape, i: number): Shape {
+  switch (shape.kind) {
+    case "exact": {
+      const rest = shape.elems.slice(i);
+      if (rest.length === 0) return SCALAR;
+      return { kind: "exact", elems: rest };
+    }
+    case "seq":
+      return i === 0 ? shape : { kind: "seq", elem: shape.elem };
+    case "string":
+    case "text":
+    case "textish":
+      return { kind: "seq", elem: CHAR };
+    case "scalar":
+    case "char":
+      return i === 0 ? shape : SCALAR;
+    case "any":
+      return ANY;
+  }
+}
+
+/** Project a shape through a pattern into the
+ *  claims of the pattern's names (piece 7): a
+ *  name takes its position's element shape, a
+ *  spread the rest's shape, a nested bracket the
+ *  projection of its position's element shape.
+ *  The same projection drives the analysis's
+ *  environments, the violation pass, and the
+ *  emitter's prologue claims. */
+function projectShape(shape: Shape, elems: readonly PatternElem[], out: Map<string, Shape>): void {
+  elems.forEach((elem, i) => {
+    if (elem.type === "name") out.set(elem.name, elemShapeAt(shape, i));
+    else if (elem.type === "spread") out.set(elem.name, restShapeAt(shape, i));
+    else projectShape(elemShapeAt(shape, i), elem.elems, out);
+  });
+}
+
+/** projectShape under a claim still being
+ *  derived: an unclaimed argument shape leaves
+ *  every name unclaimed. */
+function projectShapeOpt(
+  shape: Shape | undefined,
+  elems: readonly PatternElem[],
+  out: Map<string, Shape | undefined>,
+): void {
+  if (shape === undefined) {
+    for (const n of patternNamesOf(elems)) out.set(n, undefined);
+    return;
+  }
+  const total = new Map<string, Shape>();
+  projectShape(shape, elems, total);
+  for (const [n, s] of total) out.set(n, s);
+}
+
 /** Derive the shape claims over the compiled
  *  definitions, by rounds from no claims: each
  *  round re-reads every body under the previous
@@ -2089,20 +2615,22 @@ function analyzeShapes(compiled: readonly Def[], presence: PresenceInfo): ShapeI
   const fnDefs = compiled.filter((d) => d.fn);
   let values = new Map<string, Shape | undefined>(valueDefs.map((d) => [d.name, undefined]));
   let results = new Map<string, Shape | undefined>(fnDefs.map((d) => [d.name, undefined]));
+  // The parameter claims are per mouth (piece 7):
+  // a pattern mouth's names claim the projection
+  // of its mouth's claim, derived wherever the
+  // claims are read.
   let params = new Map<string, (Shape | undefined)[]>(
-    fnDefs.map((d) => [d.name, d.params.map(() => undefined)]),
+    fnDefs.map((d) => [d.name, d.mouths.map(() => undefined)]),
   );
-  const kpScopeOf = (d: Def): Map<string, boolean> => {
-    const scope = new Map<string, boolean>();
-    const flags = presence.paramKp.get(d.name) ?? d.params.map(() => false);
-    d.params.forEach((p, i) => scope.set(p, flags[i] as boolean));
-    return scope;
-  };
+  const kpScopeOf = (d: Def): Map<string, boolean> => scopeOfNames(d, presence);
   const envOf = (d: Def, from: ReadonlyMap<string, readonly (Shape | undefined)[]>): Map<string, Shape | undefined> => {
     const env = new Map<string, Shape | undefined>();
     if (d.fn) {
       const arr = from.get(d.name) as readonly (Shape | undefined)[];
-      d.params.forEach((p, i) => env.set(p, arr[i]));
+      d.mouths.forEach((m, i) => {
+        if (m.kind === "name") env.set(m.name, arr[i]);
+        else projectShapeOpt(arr[i], m.elems, env);
+      });
     }
     return env;
   };
@@ -2130,7 +2658,7 @@ function analyzeShapes(compiled: readonly Def[], presence: PresenceInfo): ShapeI
         changed = true;
       }
       const arr = newParams.get(d.name) as (Shape | undefined)[];
-      d.params.forEach((_, i) => {
+      d.mouths.forEach((_, i) => {
         let ev: Shape | undefined;
         for (const caller of compiled) {
           walkApplies(caller.body, (head, args) => {
@@ -2250,6 +2778,9 @@ function descriptorOf(shape: Shape): string {
 
 const SEQ_OPERAND_REASON = "a sequence as an operand (a later piece)";
 const STRING_OPERAND_REASON = "a string as an operand (a later piece)";
+const PATTERN_SHAPE_REASON = "a pattern seat over a value whose shape is not known (a later piece)";
+const SPREAD_REASON =
+  "a sequence argument that would spread over the callee's name seats is outside the slice (a later piece)";
 const ORDER_MIX_REASON = "an order comparison of a char with a number is outside the slice (a later piece)";
 const ANY_OPERAND_REASON = "a value of unknown shape as an operand (a later piece)";
 const GET_TARGET_REASON = "a get on a value whose shape is not known (a later piece)";
@@ -2281,18 +2812,79 @@ function shapeViolations(
     results: shapes.resultShapes,
     presence: shapes.presence,
   };
+  const byName = new Map(compiled.map((d) => [d.name, d] as const));
   for (const def of compiled) {
     const env = new Map<string, Shape | undefined>();
     if (def.fn) {
       const arr = shapes.paramShapes.get(def.name) as readonly Shape[];
-      def.params.forEach((p, i) => env.set(p, arr[i]));
+      def.mouths.forEach((m, i) => {
+        if (m.kind === "name") env.set(m.name, arr[i]);
+        else {
+          const total = new Map<string, Shape>();
+          projectShape(arr[i] as Shape, m.elems, total);
+          for (const [n, s] of total) env.set(n, s);
+        }
+      });
     }
-    const kpScope = new Map<string, boolean>();
-    const flags = shapes.presence.paramKp.get(def.name) ?? def.params.map(() => false);
-    def.params.forEach((p, i) => kpScope.set(p, flags[i] as boolean));
+    const kpScope = scopeOfNames(def, shapes.presence);
     let reason: string | undefined;
     const note = (r: string): void => {
       if (reason === undefined) reason = r;
+    };
+    // A pattern mouth over a value of unknown shape
+    // (piece 7): the prologue could not tell whether
+    // the pair's i64 is a record pointer at all.
+    if (def.fn) {
+      const arr = shapes.paramShapes.get(def.name) as readonly Shape[];
+      def.mouths.forEach((m, i) => {
+        if (m.kind === "pattern" && (arr[i] as Shape).kind === "any") {
+          note(PATTERN_SHAPE_REASON);
+        }
+      });
+    }
+    /** Would a sequence argument landing at mouth
+     *  j of the callee spread there (R35)? The
+     *  value stage spreads a sequence over the open
+     *  name rows of a rows/seats function while
+     *  more than one row is open, and over a plain
+     *  function's mouths only onto an untouched
+     *  function; at a bracket seat, at the last
+     *  seat, and at a bracket-function's one seat
+     *  it is taken whole. */
+    const spreadsAt = (callee: Def, j: number): boolean => {
+      const mouth = callee.mouths[j];
+      if (mouth === undefined || callee.form === "pattern") return false;
+      if (callee.form === "plain") return j === 0 && callee.mouths.length > 1;
+      return j < callee.mouths.length - 1 && mouth.kind === "name";
+    };
+    /** A sequence-shaped argument at a position
+     *  where the value stage would spread it over
+     *  the callee's mouths cannot be generated: the
+     *  compiled call passes one pair per mouth, so
+     *  the record would have to be taken apart at
+     *  the call site. The argument's landing mouth
+     *  is not its written position — a void
+     *  argument before it binds nothing, and the
+     *  sequence shifts left over the mouths — so
+     *  every landing the presence facts allow is
+     *  judged. Strings never spread (the value
+     *  stage's spread reads sequences only). */
+    const checkSpread = (callee: Def, args: readonly Tree[]): void => {
+      args.forEach((arg, i) => {
+        if (reason !== undefined) return;
+        const s = shapeOfTotal(arg, env, kpScope, state, def.name);
+        if (s.kind !== "seq" && s.kind !== "exact" && s.kind !== "any") return;
+        let lo = 0;
+        for (let k = 0; k < i; k++) {
+          if (exprKp(args[k] as Tree, kpScope, state.presence, def.name)) lo++;
+        }
+        for (let j = lo; j <= i; j++) {
+          if (spreadsAt(callee, j)) {
+            note(SPREAD_REASON);
+            return;
+          }
+        }
+      });
     };
     const visit = (node: Tree | BlockBody, inBrackets: boolean): void => {
       if (reason !== undefined) return;
@@ -2367,11 +2959,20 @@ function shapeViolations(
           return;
         }
         case "apply": {
+          const args: Tree[] = [];
           let head: Tree = node;
           while (head.type === "apply") {
-            visit(head.arg, false);
+            args.unshift(head.arg);
             head = head.fn;
           }
+          if (head.type === "name") {
+            const callee = byName.get(head.text);
+            if (callee !== undefined && callee.fn) checkSpread(callee, args);
+          }
+          // The arguments are visited outermost
+          // first, as this walk has always read a
+          // call chain.
+          for (const a of [...args].reverse()) visit(a, false);
           return;
         }
         default:
@@ -2611,9 +3212,7 @@ function fnHoldingDefs(candidates: readonly Def[], presence: PresenceInfo): Set<
  *  checked in (the weaker facts — skipping is
  *  conservative and always sound). */
 function defMayFnViolation(def: Def, presence: PresenceInfo, fnNames: ReadonlySet<string>): boolean {
-  const flags = presence.paramKp.get(def.name) ?? def.params.map(() => false);
-  const scope = new Map<string, boolean>();
-  def.params.forEach((p, i) => scope.set(p, flags[i] as boolean));
+  const scope = scopeOfNames(def, presence);
   let bad = false;
   walkApplies(def.body, (_head, args) => {
     if (args.some((a) => mayFnValue(a, scope, presence, def.name, fnNames))) bad = true;
@@ -3551,6 +4150,159 @@ function genStringLiteral(g: FnGen, text: string): Pair {
   return { v: ptrToInt(g, base), p: "1", kp: true };
 }
 
+/** Is position i of a value of this shape covered
+ *  — present whenever the value is present? An
+ *  exact record's covered positions are its own; a
+ *  homogeneous sequence's first position is
+ *  covered (a present record is nonempty), as is
+ *  a text's (its record holds at least one char);
+ *  a string may be empty, and a birthless char
+ *  record may be a string, so neither covers a
+ *  position. The same coverage, read off the rest,
+ *  says whether a spread's rest is present. */
+function positionCovered(shape: Shape, i: number): boolean {
+  switch (shape.kind) {
+    case "exact":
+      return i < shape.elems.length;
+    case "seq":
+    case "text":
+      return i === 0;
+    default:
+      return false;
+  }
+}
+
+/** Project an argument pair through a pattern
+ *  into pairs for the pattern's names (piece 7) —
+ *  the emitter's half of the value stage's
+ *  projection, driven by the argument's shape
+ *  claim, as the shape analysis projects the same
+ *  claim into the same names. A scalar or char
+ *  argument reads as a sequence of length 1:
+ *  position 0 is the argument itself and every
+ *  later position is void. A record argument is
+ *  read under its presence: a void argument binds
+ *  every name void (at a function's entry the
+ *  argument is present on every path that reaches
+ *  the body — the call sites branch on it — so a
+ *  known-present argument skips the guard, and for
+ *  the rest the guard is emitted and dead at
+ *  runtime, which keeps every load honest pair by
+ *  pair). */
+function genProjectPairs(
+  g: FnGen,
+  elems: readonly PatternElem[],
+  pair: Pair,
+  shape: Shape,
+): Map<string, Pair> {
+  const out = new Map<string, Pair>();
+  const bindVoid = (els: readonly PatternElem[]): void => {
+    for (const e of els) {
+      if (e.type === "bracket") bindVoid(e.elems);
+      else out.set(e.name, { v: "0", p: "0", kp: false });
+    }
+  };
+  if (shape.kind === "scalar" || shape.kind === "char") {
+    elems.forEach((elem, i) => {
+      if (i > 0) {
+        if (elem.type === "bracket") bindVoid(elem.elems);
+        else out.set(elem.name, { v: "0", p: "0", kp: false });
+        return;
+      }
+      if (elem.type === "bracket") {
+        for (const [n, q] of genProjectPairs(g, elem.elems, pair, shape)) out.set(n, q);
+      } else {
+        out.set(elem.name, pair);
+      }
+    });
+    return out;
+  }
+  if (!pair.kp) {
+    const id = g.uniq();
+    const haveBlk = `proj.${id}`;
+    const voidBlk = `projv.${id}`;
+    const doneBlk = `projd.${id}`;
+    g.emit(`br i1 ${pres1(g, pair)}, label %${haveBlk}, label %${voidBlk}`);
+    g.newBlock(haveBlk);
+    const inner = new Map<string, Pair>();
+    genProjectRecord(g, elems, pair, shape, inner);
+    const haveEnd = g.curLabel();
+    g.emit(`br label %${doneBlk}`);
+    g.newBlock(voidBlk);
+    g.emit(`br label %${doneBlk}`);
+    g.newBlock(doneBlk);
+    for (const n of patternNamesOf(elems)) {
+      const hp = inner.get(n) as Pair;
+      const mv = g.fresh("pv.");
+      const mp = g.fresh("pp.");
+      g.emit(`${mv} = phi i64 [ ${hp.v}, %${haveEnd} ], [ 0, %${voidBlk} ]`);
+      g.emit(`${mp} = phi i32 [ ${hp.p}, %${haveEnd} ], [ 0, %${voidBlk} ]`);
+      out.set(n, { v: mv, p: mp, kp: false });
+    }
+    return out;
+  }
+  genProjectRecord(g, elems, pair, shape, out);
+  return out;
+}
+
+/** The record half of the projection: the argument
+ *  is present, its record is read position by
+ *  position — a covered position loads outright, an
+ *  uncovered one loads under the length, a spread
+ *  takes the rest through the slice generation,
+ *  and a nested bracket recurses on its element's
+ *  pair and shape. */
+function genProjectRecord(
+  g: FnGen,
+  elems: readonly PatternElem[],
+  pair: Pair,
+  shape: Shape,
+  out: Map<string, Pair>,
+): void {
+  const base = intToPtr(g, pair.v);
+  const len = shape.kind === "exact" ? `${shape.elems.length}` : heapLoad(g, base, "0");
+  const elementPair = (i: number): Pair => {
+    if (positionCovered(shape, i)) {
+      const v = heapLoad(g, base, `${i + 1}`);
+      return { v, p: "1", kp: true };
+    }
+    const lt = g.fresh("lt.");
+    g.emit(`${lt} = icmp slt i64 ${i}, ${len}`);
+    const cidx = g.fresh("cidx.");
+    g.emit(`${cidx} = select i1 ${lt}, i64 ${i}, i64 0`);
+    const slot = g.fresh("slot.");
+    g.emit(`${slot} = add i64 ${cidx}, 1`);
+    const loaded = heapLoad(g, base, slot);
+    const v = g.fresh("ev.");
+    g.emit(`${v} = select i1 ${lt}, i64 ${loaded}, i64 0`);
+    const p = g.fresh("ep.");
+    g.emit(`${p} = zext i1 ${lt} to i32`);
+    return { v, p, kp: false };
+  };
+  elems.forEach((elem, i) => {
+    if (elem.type === "name") {
+      out.set(elem.name, elementPair(i));
+    } else if (elem.type === "spread") {
+      const rest = genGetRecord(g, pair, { kind: "slice", from: i }, shape);
+      out.set(elem.name, positionCovered(shape, i) ? { v: rest.v, p: "1", kp: true } : rest);
+    } else {
+      const inner = genProjectPairs(g, elem.elems, elementPair(i), elemShapeAt(shape, i));
+      for (const [n, q] of inner) out.set(n, q);
+    }
+  });
+}
+
+/** A pattern mouth's entry prologue: the pattern's
+ *  names take their pairs from the projection and
+ *  their shape claims from the same projection of
+ *  the mouth's claim. */
+function genPatternPrologue(g: FnGen, elems: readonly PatternElem[], pair: Pair, shape: Shape): void {
+  const claims = new Map<string, Shape>();
+  projectShape(shape, elems, claims);
+  for (const [n, s] of claims) g.shapeEnv.set(n, s);
+  for (const [n, p] of genProjectPairs(g, elems, pair, shape)) g.env.set(n, p);
+}
+
 /**
  * Generate an expression. Returns the pair, or null
  * when the expression was a tail call that already
@@ -3822,8 +4574,22 @@ export function compileProgramLlvm(
     const tree = r.tree;
     const def: Def =
       tree.type === "lambda"
-        ? { name: r.name, fn: true, params: tree.params, body: tree.body, deps: new Set(), reason: undefined }
-        : { name: r.name, fn: false, params: [], body: tree, deps: new Set(), reason: undefined };
+        ? {
+            name: r.name,
+            fn: true,
+            params: tree.params,
+            mouths: mouthsOf(tree),
+            form:
+              tree.pattern !== undefined
+                ? "pattern"
+                : tree.rows !== undefined || tree.seats !== undefined
+                  ? "rows"
+                  : "plain",
+            body: tree.body,
+            deps: new Set(),
+            reason: undefined,
+          }
+        : { name: r.name, fn: false, params: [], mouths: [], form: "plain", body: tree, deps: new Set(), reason: undefined };
     defs.push(def);
     byName.set(r.name, def);
   }
@@ -3965,7 +4731,7 @@ export function compileProgramLlvm(
     if (increments !== undefined) closedForms.set(d.name, increments);
   }
   const ctx: GenCtx = {
-    fnArity: new Map(compiledDefs.filter((d) => d.fn).map((d) => [d.name, d.params.length])),
+    fnArity: new Map(compiledDefs.filter((d) => d.fn).map((d) => [d.name, d.mouths.length])),
     presence,
     shapes,
     closedForms,
@@ -4058,24 +4824,28 @@ export function compileProgramLlvm(
   // Function definitions.
   for (const d of fnDefs) {
     const g = new FnGen();
-    const paramShapes = ctx.shapes.paramShapes.get(d.name) ?? d.params.map(() => ANY);
-    d.params.forEach((p, i) => g.shapeEnv.set(p, paramShapes[i] as Shape));
-    const kpFlags = ctx.presence.paramKp.get(d.name) ?? d.params.map(() => false);
-    const params = d.params
-      .map((p, i) => {
-        // A kp parameter: every call site passes a
-        // present value, so the pair's flag is the
-        // constant 1 (the declared i32 parameter
-        // remains in the signature, unused).
-        g.env.set(
-          p,
-          kpFlags[i] === true
-            ? { v: `%a${i}.v`, p: "1", kp: true }
-            : { v: `%a${i}.v`, p: `%a${i}.p`, kp: false },
-        );
-        return `i64 %a${i}.v, i32 %a${i}.p`;
-      })
-      .join(", ");
+    const paramShapes = ctx.shapes.paramShapes.get(d.name) ?? d.mouths.map(() => ANY);
+    const kpFlags = ctx.presence.paramKp.get(d.name) ?? d.mouths.map(() => false);
+    // The signature is per mouth (piece 7): one
+    // flattened pair per argument, whether the
+    // mouth binds it whole or takes it apart.
+    const params = d.mouths.map((_, i) => `i64 %a${i}.v, i32 %a${i}.p`).join(", ");
+    d.mouths.forEach((m, i) => {
+      // A kp mouth: every call site passes a
+      // present value, so the pair's flag is the
+      // constant 1 (the declared i32 parameter
+      // remains in the signature, unused).
+      const pair: Pair =
+        kpFlags[i] === true
+          ? { v: `%a${i}.v`, p: "1", kp: true }
+          : { v: `%a${i}.v`, p: `%a${i}.p`, kp: false };
+      if (m.kind === "name") {
+        g.env.set(m.name, pair);
+        g.shapeEnv.set(m.name, paramShapes[i] as Shape);
+      } else {
+        genPatternPrologue(g, m.elems, pair, paramShapes[i] as Shape);
+      }
+    });
     const increments = ctx.closedForms.get(d.name);
     if (increments !== undefined) {
       genClosedForm(g, d, increments, ctx);
@@ -4121,7 +4891,7 @@ export function compileProgramLlvm(
     ir: out.join("\n") + "\n",
     compiled: compiledDefs.map((d) => d.name),
     values: valueDefs.map((d) => d.name),
-    arities: Object.fromEntries(fnDefs.map((d) => [d.name, d.params.length])),
+    arities: Object.fromEntries(fnDefs.map((d) => [d.name, d.mouths.length])),
     skipped: defs
       .filter((d) => d.reason !== undefined)
       .map((d) => ({ name: d.name, reason: d.reason as string })),
