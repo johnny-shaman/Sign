@@ -71,7 +71,7 @@
  *    bottom of memory, written once by the data
  *    segment and never overwritten. A delay with
  *    captured values is pushed on a delay stack
- *    growing down from the top of the page: one
+ *    growing down from the top of the memory arena: one
  *    evaluation (a call at depth 0) owns a segment,
  *    nested calls share it and copy nothing, and
  *    when the evaluation ends its result is
@@ -96,11 +96,13 @@
  *    computing writes with `#` is recomputed at
  *    each reference, as before, so a write happens
  *    as often as it did. A value stored from inside
- *    a call may point into the call's delay segment,
- *    so the store marks the segment dirty and the
- *    outermost boundary leaves it standing, the
- *    same courtesy an untraversable shape already
- *    receives.
+ *    a call may point into the call's delay segment:
+ *    a fully shaped value is snapshotted into the
+ *    heap at the store itself, so nothing it holds
+ *    can dangle; an untraversable shape instead
+ *    marks the segment dirty and the outermost
+ *    boundary leaves it standing, the same courtesy
+ *    an untraversable result already receives.
  *
  * 5. Closures — reading a delay back. A function
  *    input is a parameter holding a delay's address
@@ -2063,7 +2065,7 @@ interface FnEmit {
   readonly anon: ReadonlyMap<string, string>;
   readonly syn: ReadonlyMap<string, string>;
   /** Byte offset of the dynamic-force argument
-   *  scratch, at the top of the memory page; the
+   *  scratch, at the top of the memory arena; the
    *  dispatch's chosen values sit in a second block
    *  right above it. */
   readonly scratch: number;
@@ -2123,7 +2125,7 @@ function voidPair(e: FnEmit, t: { v: number; f: number }): void {
 /** Allocate bytes on the delay stack and return an
  *  i64 local holding the address. The delay stack
  *  grows down from under the dynamic-force scratch
- *  at the top of the page; an evaluation's records
+ *  at the top of the arena; an evaluation's records
  *  live between its base and the stack pointer, and
  *  the boundary copy at a definition (see the module
  *  header) is what lets the region be reused.
@@ -5550,14 +5552,28 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
   const heapStart = staticBytes + 8 * inputSigs.length + 24 * memoNames.length;
   // The memory holds the statics, the cells, the heap,
   // the delay stack and the scratch, in that order from
-  // the bottom. Ordinary programs fit in one page and
-  // keep the one-page layout exactly; a program whose
-  // statics outgrow a page (the self-hosted compiler is
-  // one) gets as many whole pages as its statics, cells
-  // and scratch need, so the data segment fits and the
-  // scratch stays above the heap's start.
+  // the bottom — but the arena is GiB-scale: the memory
+  // declares at least 4 GiB (the old i32 ceiling), the
+  // heap grows up from the cells, and the delay stack
+  // and the scratch sit at the arena's top, growing
+  // down. The low layout (statics, cells, heap start)
+  // is exactly what it always was; only the top moved.
+  // The window used to be sized from the statics alone
+  // — for the self-hosted compiler, a 26,392-byte gap
+  // between the heap's start and the delay stack's
+  // origin — and one evaluation's delay traffic (the
+  // lexer's, ~20 bytes per source character, left
+  // standing by memoized stores) drove $dsp through
+  // zero and trapped: the delay window, not the heap,
+  // was the ceiling on input size (measured,
+  // probes/heap-phases). A declared minimum is a
+  // reservation, not a commitment — engines map the
+  // arena without touching its pages — and hosts may
+  // still grow the memory past the arena, as the
+  // self-host harness grows it for the input records
+  // it parks at the top.
   const scratchSize = 8 * (2 * maxArity + 4);
-  const memTop = Math.max(65536, Math.ceil((heapStart + scratchSize) / 65536) * 65536);
+  const memTop = Math.max(65536 * 65536, Math.ceil((heapStart + scratchSize) / 65536) * 65536);
   // Dynamic-force scratch at the top of the memory: the
   // added arguments, then the dispatch's chosen values.
   const scratch = memTop - scratchSize;
@@ -5819,6 +5835,15 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
     const resF = allocLocal(e, "i32");
     const segLo = allocLocal(e, "i64");
     const memoCell = memoCells.get(name);
+    // For a shared value's store from inside another
+    // call: whether the stored value was snapshotted
+    // into the heap at the store (so the segment need
+    // not be left standing under it), and the store-
+    // time copy's window — every delay record now
+    // live sits in [$dsp, the stack's origin).
+    const storeClean = memoCell !== undefined ? allocLocal(e, "i32") : 0;
+    const storeSegLo = memoCell !== undefined && shaped ? allocLocal(e, "i64") : 0;
+    const storeBase = memoCell !== undefined && shaped ? allocLocal(e, "i64") : 0;
     if (memoCell !== undefined) {
       e.out.push(0x42, ...sleb(BigInt(memoCell + 16)), 0x29, 0x03, 0x00, 0x50, 0x04, 0x40); // if the cell's done word is zero
     }
@@ -5855,14 +5880,37 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
       // reference: the value, its present word, and
       // the done word last. A store made from inside
       // another call (the depth is not back to zero)
-      // marks the segment dirty, so the outermost
-      // boundary leaves it standing rather than
-      // reclaiming ground the stored value may point
-      // into.
+      // may leave the stored value pointing into the
+      // call's delay segment, which the outermost
+      // boundary would then reclaim — so an
+      // untraversable shape marks the segment dirty
+      // and the boundary leaves it standing. A fully
+      // shaped value is instead snapshotted into the
+      // heap here, at the store: the copy's window is
+      // [$dsp, the delay stack's origin), which holds
+      // every delay record now live (a record is built
+      // on the stack or stands as a static object;
+      // nothing a shared value can hold points
+      // anywhere else), the cell and the returned pair
+      // both take the copy, and no dirt is marked. A
+      // !_ store's value word is never read, so it
+      // needs no snapshot either.
+      e.out.push(0x41, 0x00, 0x21, ...uleb(storeClean)); // storeClean = 0
+      if (shaped) {
+        e.out.push(0x23, 0x02, 0x41, 0x00, 0x4a, 0x04, 0x40); // if $depth > 0
+        e.out.push(0x41, 0x01, 0x21, ...uleb(storeClean)); // storeClean = 1
+        e.out.push(0x20, ...uleb(resF), 0x04, 0x40); // if the result is present
+        e.out.push(0x23, 0x01, 0x21, ...uleb(storeSegLo)); // storeSegLo = $dsp
+        e.out.push(0x42, ...sleb(BigInt(scratch)), 0x21, ...uleb(storeBase)); // storeBase = the delay stack's origin
+        const copied = emitCopyValue(e, resultShape, resV, { base: storeBase, segLo: storeSegLo }, shapeEnv);
+        e.out.push(0x20, ...uleb(copied), 0x21, ...uleb(resV));
+        e.out.push(0x0b); // end if present
+        e.out.push(0x0b); // end if $depth > 0
+      }
       e.out.push(0x42, ...sleb(BigInt(memoCell)), 0x20, ...uleb(resV), 0x37, 0x03, 0x00); // the cell's value = resV
       e.out.push(0x42, ...sleb(BigInt(memoCell + 8)), 0x20, ...uleb(resF), 0xad, 0x37, 0x03, 0x00); // the cell's present word = resF (extended to an i64 word)
       e.out.push(0x42, ...sleb(BigInt(memoCell + 16)), 0x42, 0x01, 0x37, 0x03, 0x00); // the cell's done word = 1
-      e.out.push(0x23, 0x02, 0x41, 0x00, 0x4a, 0x04, 0x40, 0x41, 0x01, 0x24, 0x03, 0x0b); // if $depth > 0 { $memoDirty = 1 }
+      e.out.push(0x23, 0x02, 0x41, 0x00, 0x4a, 0x20, ...uleb(storeClean), 0x45, 0x71, 0x04, 0x40, 0x41, 0x01, 0x24, 0x03, 0x0b); // if $depth > 0 and the store was not snapshotted { $memoDirty = 1 }
       e.out.push(0x05); // else: the value already stands
       e.out.push(0x42, ...sleb(BigInt(memoCell)), 0x29, 0x03, 0x00, 0x21, ...uleb(resV)); // resV = the cell's value
       e.out.push(0x42, ...sleb(BigInt(memoCell + 8)), 0x29, 0x03, 0x00, 0xa7, 0x21, ...uleb(resF)); // resF = the cell's present word (wrapped back to an i32 flag)

@@ -906,6 +906,29 @@ test("compiler closures: delay records live on a stack segment, reclaimed at the
   }
 });
 
+test("compiler closures: one evaluation's delay traffic is not bounded by a low window", () => {
+  // Each turn builds an addressed delay ($[add n])
+  // and forces it, all inside one evaluation (the
+  // single call to r): the records accumulate in the
+  // evaluation's segment until its boundary —
+  // 3,000 turns × 40 bytes = 120,000 bytes of delay
+  // traffic, several times the old window between
+  // the heap's start and the delay stack's origin
+  // (65,192 bytes for this module), which drove $dsp
+  // through zero and trapped. The delay stack now
+  // sits at the top of a 4 GiB arena, so the segment
+  // has room; the answer is the value stage's.
+  const src = [
+    "add : x y ? x + y",
+    "use : h ? @h 1",
+    "go : n acc ?\n\tn = 0 : acc\n\tgo (n - 1) (acc + (use $[add n]))",
+    "r : go 3000 0",
+  ].join("\n");
+  const { exports, skipped } = runWasm(src);
+  assert.deepEqual(skipped, []);
+  assert.equal(val((exports["r"] as Exported)()), 4504500n);
+});
+
 test("compiler closures: the boundary snapshot is a deep copy — a returned delay survives later records", () => {
   const src = [
     "add : x y ? x + y",
@@ -928,6 +951,42 @@ test("compiler closures: the boundary snapshot is a deep copy — a returned del
   const churn = exports["churn"] as Exported;
   for (let i = 0; i < 50; i++) assert.equal(val(churn(100n)), 101n);
   assert.equal(val((exports["force"] as Exported)(dAddr as bigint)), 42n);
+});
+
+test("compiler closures: a shared value stored inside a call is snapshotted at the store", () => {
+  // bag is a shared (memoized) structure whose field
+  // holds a delay. It is first computed inside r's
+  // evaluation, at depth > 0, so its cell is stored
+  // from inside a call: the store snapshots the
+  // field's record into the heap, r's boundary
+  // reclaims the segment, and the churn evaluations
+  // reuse its ground — the field read back from the
+  // cell afterwards must still force to its own
+  // answer. (Before the store-time snapshot, such a
+  // store marked the segment dirty and left it
+  // standing instead; the answer is the same either
+  // way, which is the point: reclamation must not
+  // change it.)
+  const src = [
+    "add : x y ? x + y",
+    "use : h ? @h 1",
+    "churn : x ? use $[add x]",
+    "bag :",
+    "  f : $[add 5]",
+    "  n : 7",
+    "go : h ? @h 37",
+    "r : go (bag ' f)",
+    "a : go (bag ' f)",
+    "n : bag ' n",
+  ].join("\n");
+  const { exports, skipped } = runWasm(src);
+  assert.deepEqual(skipped, []);
+  const at = (n: string) => (exports[n] as Exported)();
+  assert.equal(val(at("r")), 42n);
+  const churn = exports["churn"] as Exported;
+  for (let i = 0; i < 50; i++) assert.equal(val(churn(100n)), 101n);
+  assert.equal(val(at("a")), 42n);
+  assert.equal(val(at("n")), 7n);
 });
 
 test("compiler closures: snapshots traverse sequences — a held row survives later evaluations", () => {
