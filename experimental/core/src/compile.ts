@@ -273,10 +273,12 @@
  * function table, a memory (one page, or as many
  * pages as the statics need: the static
  * function objects, the input cells, the heap, the
- * delay stack, the dynamic-force scratch), three
+ * delay stack, the dynamic-force scratch), five
  * globals (the heap
- * pointer, the delay-stack pointer, the call depth),
- * an export section, an element section, a code
+ * pointer, the delay-stack pointer, the call depth,
+ * the shared-store flag, the heap-region
+ * high-water), an export section, an element
+ * section, a code
  * section and a data section (the static objects).
  */
 
@@ -2424,6 +2426,200 @@ function emitCopyValue(e: FnEmit, shape: CheckOk, src: number, ctx: CopyCtx, env
   const out = allocLocal(e, "i64");
   e.out.push(0x20, ...uleb(dst), 0x21, ...uleb(out));
   return out;
+}
+
+/** Can a heap region carry this shape's value out?
+ *  The region copy below walks a value's records by
+ *  their shape, so the shape must be traversable —
+ *  and it must hold no closure: a closure's record
+ *  lives on the delay stack or stands as a static
+ *  object, its captures may reach anywhere, and the
+ *  delay discipline already has charge of it. A
+ *  value holding a closure keeps the heap it was
+ *  built in, as does a shape the copy cannot walk
+ *  (the caller checks fullyShaped first): a cyclic
+ *  shape, like a cons chain's, is never region
+ *  eligible. */
+function regionShapeOk(ok: CheckOk): boolean {
+  switch (ok.kind) {
+    case "int":
+    case "uint":
+    case "char":
+    case "addr":
+      return true;
+    case "closure":
+      return false;
+    case "seq":
+      return ok.elem !== undefined && regionShapeOk(ok.elem);
+    case "struct":
+      return ok.fields.every((f) => regionShapeOk(f.kind));
+  }
+}
+
+/** Copy the part of a value that a heap region
+ *  owns — the records at or above `base`, an i64
+ *  local holding the address the heap will reset
+ *  to — into the heap at its current top, and
+ *  return a local holding the value's address
+ *  afterwards. A record below the base is
+ *  permanent: it was laid before the region
+ *  opened, or it is a shared value's snapshot
+ *  the region must keep (the base is raised past
+ *  those) — and a record's slots are written
+ *  once, when it is built, so what an older
+ *  record points at was laid earlier still. It
+ *  keeps its address and the walk does not
+ *  descend into it: a shared record the result
+ *  mentions stays the one record, at the one
+ *  address its cell names. A record at or above
+ *  the base is re-laid at the top, its children
+ *  copied in turn; the copies land above
+ *  everything the region built, so a copy never
+ *  overruns an original that has not been read
+ *  yet. Scalars are the value itself. Only
+ *  region shapes reach here (regionShapeOk on
+ *  top of fullyShaped). Raw addresses are
+ *  carried as values, never followed: an address
+ *  into the region is the caller's own affair,
+ *  exactly as an address into a reclaimed delay
+ *  segment is. */
+function emitRegionCopy(e: FnEmit, shape: CheckOk, src: number, base: number): number {
+  if (shape.kind === "int" || shape.kind === "uint" || shape.kind === "char" || shape.kind === "addr") return src;
+  // A closure never reaches here: regionShapeOk
+  // keeps every shape holding one out of a region.
+  if (shape.kind === "closure") return src;
+  const srcPtr = allocLocal(e, "i64");
+  e.out.push(0x20, ...uleb(src), 0x21, ...uleb(srcPtr)); // the address (already i64)
+  const out = allocLocal(e, "i64");
+  const dst = allocLocal(e, "i64");
+  const lay = (sizeBytes: number[]): void => {
+    // dst = $heap; $heap = dst + size
+    e.out.push(0x23, 0x00, 0x21, ...uleb(dst), 0x20, ...uleb(dst), ...sizeBytes, 0x7c, 0x24, 0x00);
+  };
+  const storeTo = (slot: number, valueBytes: number[]): void => {
+    e.out.push(0x20, ...uleb(dst));
+    if (slot > 0) e.out.push(0x42, ...sleb(BigInt(slot * 8)), 0x7c);
+    e.out.push(...valueBytes, 0x37, 0x03, 0x00); // i64.store
+  };
+  const loadFrom = (slot: number): number => {
+    const v = allocLocal(e, "i64");
+    loadSlot(e, srcPtr, slot);
+    e.out.push(0x21, ...uleb(v));
+    return v;
+  };
+  const scalar = (k: CheckOk["kind"]): boolean =>
+    k === "int" || k === "uint" || k === "char" || k === "addr";
+  e.out.push(
+    0x20, ...uleb(srcPtr), 0x20, ...uleb(base), 0x5a, 0x04, 0x40, // if the record stands in the region
+  );
+  if (shape.kind === "seq") {
+    const elem = shape.elem as CheckOk;
+    const len = loadFrom(0);
+    lay([0x20, ...uleb(len), 0x42, 0x01, 0x7c, 0x42, 0x08, 0x7e]); // (1 + len) * 8, as i64
+    storeTo(0, [0x20, ...uleb(len)]);
+    const i = allocLocal(e, "i64");
+    e.out.push(0x42, 0x00, 0x21, ...uleb(i)); // i = 0
+    e.out.push(0x02, 0x40, 0x03, 0x40); // block { loop {
+    e.out.push(0x20, ...uleb(i), 0x20, ...uleb(len), 0x59, 0x0d, 0x01); // if i >= len, br out
+    const ev = allocLocal(e, "i64");
+    pushSlotAddr(e, srcPtr, [0x20, ...uleb(i)]);
+    e.out.push(0x29, 0x03, 0x00, 0x21, ...uleb(ev)); // the element
+    const nv = scalar(elem.kind) ? ev : emitRegionCopy(e, elem, ev, base);
+    pushSlotAddr(e, dst, [0x20, ...uleb(i)]);
+    e.out.push(0x20, ...uleb(nv), 0x37, 0x03, 0x00); // store the copy
+    e.out.push(0x20, ...uleb(i), 0x42, 0x01, 0x7c, 0x21, ...uleb(i)); // i += 1
+    e.out.push(0x0c, 0x00); // br loop
+    e.out.push(0x0b, 0x0b); // end loop, end block
+  } else {
+    // A structure: the field count, then each
+    // field's (value, flag) — the value copied by
+    // its shape, the flag carried as it stands.
+    const fieldLocals = shape.fields.map((f, j) =>
+      scalar(f.kind.kind) ? loadFrom(1 + 2 * j) : emitRegionCopy(e, f.kind, loadFrom(1 + 2 * j), base),
+    );
+    lay([0x42, ...sleb(BigInt(8 * (1 + 2 * shape.fields.length)))]);
+    storeTo(0, [0x42, ...sleb(BigInt(shape.fields.length))]);
+    shape.fields.forEach((f, j) => {
+      storeTo(1 + 2 * j, [0x20, ...uleb(fieldLocals[j] as number)]);
+      storeTo(2 + 2 * j, [0x20, ...uleb(loadFrom(2 + 2 * j))]);
+    });
+  }
+  e.out.push(0x20, ...uleb(dst), 0x21, ...uleb(out)); // out = the copy's address
+  e.out.push(0x05); // else: below the mark, already permanent
+  e.out.push(0x20, ...uleb(src), 0x21, ...uleb(out));
+  e.out.push(0x0b); // end if
+  return out;
+}
+
+/** Adjust a region copy's addresses after the
+ *  copy has been moved down to the region's base.
+ *  The copy occupied [copyLo, copyHi) — i64 locals
+ *  — and now stands delta lower, but every slot
+ *  the shape knows holds a record address still
+ *  names the old place. Walk the moved value by
+ *  its shape (`root` is an i64 local holding the
+ *  record's new address) and lower each address
+ *  that falls in the copied range by delta,
+ *  descending into the child at its new address
+ *  in turn. An address outside the range names
+ *  something the copy does not own — a permanent
+ *  record, a static object — and stands as it
+ *  is. Scalar slots are values, not addresses,
+ *  and are never touched. */
+function emitRegionRelocate(
+  e: FnEmit,
+  shape: CheckOk,
+  root: number,
+  copyLo: number,
+  copyHi: number,
+  delta: number,
+): void {
+  const scalar = (k: CheckOk["kind"]): boolean =>
+    k === "int" || k === "uint" || k === "char" || k === "addr";
+  const adjust = (childShape: CheckOk, addr: number, slotAddr: readonly number[]): void => {
+    const moved = allocLocal(e, "i64");
+    e.out.push(
+      0x20, ...uleb(addr), 0x20, ...uleb(copyLo), 0x5a, // addr >= copyLo
+      0x20, ...uleb(addr), 0x20, ...uleb(copyHi), 0x54, // addr < copyHi
+      0x71, 0x04, 0x40, // if the address names a copied record
+    );
+    e.out.push(0x20, ...uleb(addr), 0x20, ...uleb(delta), 0x7d, 0x21, ...uleb(moved)); // moved = addr - delta
+    e.out.push(...slotAddr, 0x20, ...uleb(moved), 0x37, 0x03, 0x00); // the slot takes the new address
+    emitRegionRelocate(e, childShape, moved, copyLo, copyHi, delta);
+    e.out.push(0x0b); // end if
+  };
+  if (shape.kind === "seq") {
+    const elem = shape.elem as CheckOk;
+    if (scalar(elem.kind)) return;
+    const len = allocLocal(e, "i64");
+    loadSlot(e, root, 0);
+    e.out.push(0x21, ...uleb(len));
+    const i = allocLocal(e, "i64");
+    e.out.push(0x42, 0x00, 0x21, ...uleb(i)); // i = 0
+    e.out.push(0x02, 0x40, 0x03, 0x40); // block { loop {
+    e.out.push(0x20, ...uleb(i), 0x20, ...uleb(len), 0x59, 0x0d, 0x01); // if i >= len, br out
+    const addr = allocLocal(e, "i64");
+    pushSlotAddr(e, root, [0x20, ...uleb(i)]);
+    e.out.push(0x29, 0x03, 0x00, 0x21, ...uleb(addr)); // the element's address
+    adjust(elem, addr, [
+      0x20, ...uleb(root), 0x20, ...uleb(i), 0x42, 0x08, 0x7e, 0x7c, 0x42, 0x08, 0x7c, // root + i * 8 + 8
+    ]);
+    e.out.push(0x20, ...uleb(i), 0x42, 0x01, 0x7c, 0x21, ...uleb(i)); // i += 1
+    e.out.push(0x0c, 0x00); // br loop
+    e.out.push(0x0b, 0x0b); // end loop, end block
+    return;
+  }
+  if (shape.kind === "struct") {
+    shape.fields.forEach((f, j) => {
+      if (scalar(f.kind.kind)) return;
+      const addr = allocLocal(e, "i64");
+      loadSlot(e, root, 1 + 2 * j);
+      e.out.push(0x21, ...uleb(addr));
+      adjust(f.kind, addr, [
+        0x20, ...uleb(root), 0x42, ...sleb(BigInt((1 + 2 * j) * 8)), 0x7c,
+      ]);
+    });
+  }
 }
 
 /** Force a delay whose record is read back at run
@@ -5633,6 +5829,7 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
       [0x7e, 0x01, 0x42, ...sleb(BigInt(scratch)), 0x0b], // $dsp: mutable i64 address, the delay stack pointer (starts under the scratch)
       [0x7f, 0x01, 0x41, 0x00, 0x0b], // $depth: mutable i32, the call depth
       [0x7f, 0x01, 0x41, 0x00, 0x0b], // $memoDirty: mutable i32, a shared value was stored from inside the current call
+      [0x7e, 0x01, 0x42, ...sleb(BigInt(heapStart)), 0x0b], // $regionHigh: mutable i64, the heap-region high-water — the end of the highest shared-value snapshot a region must keep
     ]),
   );
   const staticData: number[] = [];
@@ -5811,6 +6008,32 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
     // A shared value definition's wrapper first looks
     // in its cell: once the value stands there, the
     // boundary is not entered at all.
+    //
+    // The wrapper is also a heap region. It records
+    // the heap pointer when it is entered, and when
+    // it leaves — at any depth, not only the
+    // outermost — a result whose shape the region
+    // copy can walk (fully shaped, no closure in
+    // it) is carried out and the heap pointer is
+    // reset behind it: everything the call built
+    // that the result does not hold is released
+    // where it stands. What can still name region
+    // memory at the boundary is accounted for: the
+    // returned value (copied out, below), a shared
+    // value stored from inside the call (its cell
+    // is immortal, so its snapshot sets the
+    // high-water $regionHigh and the reset starts
+    // above it), a delay (its record lives on the
+    // delay stack, and a shape holding one is not
+    // region eligible), and the cells and statics
+    // (laid below any mark by construction). A tail
+    // call hands the region to the callee's raw
+    // twin, as it hands the segment: the wrapper
+    // that entered the chain runs the boundary
+    // around the chain's answer. A shape the copy
+    // cannot walk — a cons chain's cyclic shape
+    // above all — keeps the heap it was built in,
+    // and the region simply never opens.
     const e = makeEmit();
     const shapeEnv = checkEnvOf(e);
     const resultShape: CheckOk =
@@ -5830,6 +6053,14 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
                     ? { kind: "char" }
                     : { kind: "int" };
     const shaped = fullyShaped(resultShape, shapeEnv);
+    const regionOk = shaped && regionShapeOk(resultShape);
+    const regionRecord = regionOk && (resultShape.kind === "seq" || resultShape.kind === "struct");
+    const mark = regionOk ? allocLocal(e, "i64") : 0;
+    const rBase = regionOk ? allocLocal(e, "i64") : 0;
+    const copyLo = regionRecord ? allocLocal(e, "i64") : 0;
+    const copyHi = regionRecord ? allocLocal(e, "i64") : 0;
+    const copySize = regionRecord ? allocLocal(e, "i64") : 0;
+    const delta = regionRecord ? allocLocal(e, "i64") : 0;
     const base = allocLocal(e, "i64");
     const resV = allocLocal(e, "i64");
     const resF = allocLocal(e, "i32");
@@ -5848,6 +6079,7 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
       e.out.push(0x42, ...sleb(BigInt(memoCell + 16)), 0x29, 0x03, 0x00, 0x50, 0x04, 0x40); // if the cell's done word is zero
     }
     e.out.push(0x23, 0x02, 0x45, 0x04, 0x40, 0x23, 0x01, 0x21, ...uleb(base), 0x0b); // if $depth == 0 { base = $dsp }
+    if (regionOk) e.out.push(0x23, 0x00, 0x21, ...uleb(mark)); // mark = $heap: the region opens
     e.out.push(0x23, 0x02, 0x41, 0x01, 0x6a, 0x24, 0x02); // $depth++
     e.out.push(0x02, 0x00); // block (type 0: () -> (i64, i32))
     for (let i = 0; i < paramCount; i++) e.out.push(0x20, ...uleb(i)); // the arguments, as they arrived
@@ -5875,6 +6107,44 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
     }
     e.out.push(0x0b); // end if $memoDirty
     e.out.push(0x0b); // end if $depth == 0
+    if (regionOk) {
+      // The region closes. The base the heap may
+      // reset to is the mark, raised past every
+      // shared-value snapshot taken while the
+      // region was open (the high-water), and
+      // never past the heap as it stands. The
+      // result is copied out above the heap's top
+      // first — a copy never overruns an original
+      // that has not been read — then moved down
+      // to the base and its addresses adjusted;
+      // the heap pointer is reset behind it.
+      e.out.push(0x20, ...uleb(mark), 0x21, ...uleb(rBase)); // rBase = mark
+      e.out.push(0x23, 0x04, 0x20, ...uleb(rBase), 0x5a, 0x04, 0x40, 0x23, 0x04, 0x21, ...uleb(rBase), 0x0b); // if $regionHigh >= rBase { rBase = $regionHigh }
+      e.out.push(0x20, ...uleb(rBase), 0x23, 0x00, 0x5a, 0x04, 0x40, 0x23, 0x00, 0x21, ...uleb(rBase), 0x0b); // if rBase >= $heap { rBase = $heap }
+      if (regionRecord) {
+        e.out.push(0x20, ...uleb(resF), 0x04, 0x40); // if the result is present
+        e.out.push(0x23, 0x00, 0x21, ...uleb(copyLo)); // copyLo = $heap
+        const movedRoot = emitRegionCopy(e, resultShape, resV, rBase);
+        e.out.push(0x20, ...uleb(movedRoot), 0x21, ...uleb(resV));
+        e.out.push(0x23, 0x00, 0x21, ...uleb(copyHi)); // copyHi = $heap
+        e.out.push(0x20, ...uleb(copyHi), 0x20, ...uleb(copyLo), 0x7d, 0x21, ...uleb(copySize)); // copySize = copyHi - copyLo
+        e.out.push(0x20, ...uleb(copySize), 0x42, 0x00, 0x55, 0x04, 0x40); // if copySize > 0
+        e.out.push(0x20, ...uleb(copyLo), 0x20, ...uleb(rBase), 0x7d, 0x21, ...uleb(delta)); // delta = copyLo - rBase
+        e.out.push(0x20, ...uleb(delta), 0x42, 0x00, 0x55, 0x04, 0x40); // if delta > 0
+        e.out.push(0x20, ...uleb(rBase), 0x20, ...uleb(copyLo), 0x20, ...uleb(copySize), 0xfc, 0x0a, 0x00, 0x00); // memory.copy: the copy moves down to the base
+        emitRegionRelocate(e, resultShape, rBase, copyLo, copyHi, delta);
+        e.out.push(0x20, ...uleb(rBase), 0x21, ...uleb(resV)); // the result stands at the base
+        e.out.push(0x0b); // end if delta > 0
+        e.out.push(0x0b); // end if copySize > 0
+        e.out.push(0x20, ...uleb(rBase), 0x20, ...uleb(copySize), 0x7c, 0x24, 0x00); // $heap = rBase + copySize
+        e.out.push(0x05); // else: a !_ result carries nothing out
+        e.out.push(0x20, ...uleb(rBase), 0x24, 0x00); // $heap = rBase
+        e.out.push(0x0b); // end if present
+      } else {
+        e.out.push(0x20, ...uleb(rBase), 0x24, 0x00); // $heap = rBase: a scalar result carries nothing out
+      }
+      e.out.push(0x23, 0x04, 0x23, 0x00, 0x56, 0x04, 0x40, 0x23, 0x00, 0x24, 0x04, 0x0b); // if $regionHigh > $heap { $regionHigh = $heap }
+    }
     if (memoCell !== undefined) {
       // Stand the value in its cell for every later
       // reference: the value, its present word, and
@@ -5911,6 +6181,15 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
       e.out.push(0x42, ...sleb(BigInt(memoCell + 8)), 0x20, ...uleb(resF), 0xad, 0x37, 0x03, 0x00); // the cell's present word = resF (extended to an i64 word)
       e.out.push(0x42, ...sleb(BigInt(memoCell + 16)), 0x42, 0x01, 0x37, 0x03, 0x00); // the cell's done word = 1
       e.out.push(0x23, 0x02, 0x41, 0x00, 0x4a, 0x20, ...uleb(storeClean), 0x45, 0x71, 0x04, 0x40, 0x41, 0x01, 0x24, 0x03, 0x0b); // if $depth > 0 and the store was not snapshotted { $memoDirty = 1 }
+      // A store from inside another call stands in
+      // its cell past every boundary the call is
+      // nested in: raise the region high-water past
+      // everything the heap holds now — the stored
+      // value and its snapshot included — so no
+      // enclosing region's reset reclaims under it.
+      e.out.push(0x23, 0x02, 0x41, 0x00, 0x4a, 0x04, 0x40); // if $depth > 0
+      e.out.push(0x23, 0x00, 0x23, 0x04, 0x5a, 0x04, 0x40, 0x23, 0x00, 0x24, 0x04, 0x0b); // if $heap >= $regionHigh { $regionHigh = $heap }
+      e.out.push(0x0b); // end if $depth > 0
       e.out.push(0x05); // else: the value already stands
       e.out.push(0x42, ...sleb(BigInt(memoCell)), 0x29, 0x03, 0x00, 0x21, ...uleb(resV)); // resV = the cell's value
       e.out.push(0x42, ...sleb(BigInt(memoCell + 8)), 0x29, 0x03, 0x00, 0xa7, 0x21, ...uleb(resF)); // resF = the cell's present word (wrapped back to an i32 flag)
