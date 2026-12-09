@@ -1347,8 +1347,10 @@ patsTail : [~pcell] ?
 	zeroNames
 
 `包まれたパターン表の項目をほどく ([X] の形なら X、cons ならそのまま、無ければ空)`
+`(X が数の 0 のときは項目そのものを返す: [0] を括りの射影でほどくと、コンパイル段では数がアドレスとして読まれて消えてしまう。pats の消費者は (pats ' 1) の有無でしか読まないので、[0] のまま渡しても読みは変わらない)`
 patsEntryOf : [~entry] ?
 	(entry ' 1) : entry
+	((entry ' 0) = 0) : entry
 	(entry ' 0) : patsUnwrap entry
 	entry ' 1~
 
