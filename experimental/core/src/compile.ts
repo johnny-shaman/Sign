@@ -1286,6 +1286,16 @@ let feederHarvest: Map<string, (MouthKind | undefined)[]> | null = null;
  *  harvest round. */
 let composeVetoes: Set<string> | null = null;
 
+/** The spine-reuse harvest, parallel to feederHarvest:
+ *  per pattern mouth, whether every argument that can
+ *  land on it is fresh-spined (see feederFresh). Null
+ *  outside a harvest round. */
+let feederFreshHarvest: Map<string, boolean[]> | null = null;
+
+/** The fresh-return fixpoint (see bodyFresh), live
+ *  only while a harvest round runs. */
+let freshReturnTable: ReadonlyMap<string, boolean> | null = null;
+
 function mouthKindOf(c: CheckOk): MouthKind {
   // The value stage opens an element as a sequence
   // exactly when the element is one; every other kind
@@ -1368,18 +1378,344 @@ function feederKind(arg: Tree, env: CheckEnv): MouthKind {
   return UNKNOWN_MK;
 }
 
+/** Whether a `'` key is a slice key: a slice
+ *  materializes a fresh record wherever its source
+ *  lived, while a plain get transmits an element (or
+ *  the scalar itself) that was born earlier. */
+function isSliceKey(tree: Tree): boolean {
+  return staticKey(tree)?.kind === "slice";
+}
+
+/** Whether the value a tree answers, when it is a
+ *  sequence, is guaranteed a record born in this very
+ *  evaluation of the tree — the spine-reuse gate A.
+ *  A construct / product / slice materializes a fresh
+ *  record; a scalar is wrapped into one by the caller
+ *  (the wrap is the caller's own, built for this call);
+ *  a call answers a fresh record when its target is
+ *  proven fresh-returning. Names, plain gets, and
+ *  transmissions of a non-fresh side pass a
+ *  pre-existing vessel through, and a vessel that may
+ *  be stored into a delay record (a captured argument,
+ *  or an argument of a call that may not complete) can
+ *  be presented more than once, so it is not fresh
+ *  either: presented twice, two answers could be held
+ *  against each other. */
+function feederFresh(arg: Tree, env: CheckEnv): boolean {
+  if (treeMayAnswerFn(arg, env)) return false;
+  const c = checkExpr(arg, env);
+  if ("reason" in c) return false;
+  if (c.kind === "int" || c.kind === "char" || c.kind === "uint") return true;
+  if (c.kind !== "seq") return false;
+  return seqAnswerFresh(arg, env);
+}
+
+function seqAnswerFresh(tree: Tree, env: CheckEnv): boolean {
+  const t = unbracket(tree);
+  switch (t.type) {
+    case "construct":
+    case "product":
+      // A one-item row collapses to the item itself in
+      // the value stage, so it is worth what the item
+      // is worth; any wider row materializes a record.
+      return t.items.length === 1 ? seqAnswerFresh(t.items[0] as Tree, env) : true;
+    case "infix": {
+      if (t.op === "'") return isSliceKey(t.right);
+      if (t.op === "|" || t.op === "&" || t.op === ";") {
+        return seqAnswerFresh(t.left, env) && seqAnswerFresh(t.right, env);
+      }
+      return false;
+    }
+    case "apply": {
+      const { head } = spine(t);
+      if (isFoldHead(head) || head.type !== "name") return false;
+      const den = denOfName(head.text, env);
+      if (den === undefined || den.caps.length > 0) return false;
+      return freshReturnTable !== null && freshReturnTable.get(den.target) === true;
+    }
+    default:
+      return false;
+  }
+}
+
+/** The definition a name application runs, for the
+ *  fresh-return fixpoint: the name itself when it is a
+ *  function; a closure's target when nothing is
+ *  captured (a captured value can flow to the answer,
+ *  and it was born outside the call). */
+function freshTargetOf(name: string, infos: ReadonlyMap<string, DefInfo>): string | undefined {
+  const info = infos.get(name);
+  if (info?.kind === "fn") return name;
+  if (info?.kind === "closure" && info.den !== undefined && info.den.caps.length === 0) {
+    return info.den.target;
+  }
+  return undefined;
+}
+
+/** The fresh-return fixpoint's step: whether a body,
+ *  whenever it answers a sequence, answers one whose
+ *  spine was born inside the call — for any inputs.
+ *  A name (a parameter, a pattern binding, a
+ *  definition's value) and a plain get's element were
+ *  born earlier; constructions, slices, and calls to
+ *  fresh-returning definitions are born here. The
+ *  reading is vacuous for bodies that never answer a
+ *  sequence, which is fine: the table is consulted
+ *  only for sequence-kinded feeders. */
+function bodyFresh(
+  t: Tree | BlockBody,
+  table: ReadonlyMap<string, boolean>,
+  infos: ReadonlyMap<string, DefInfo>,
+): boolean {
+  if (t.type === "block") {
+    const answers = blockAnswers(t);
+    return answers !== null && answers.every((a) => bodyFresh(a, table, infos));
+  }
+  switch (t.type) {
+    case "literal":
+    case "unit":
+    case "void":
+      return true;
+    case "bracket":
+      return bodyFresh(t.inner, table, infos);
+    case "construct":
+    case "product":
+      return t.items.length === 1 ? bodyFresh(t.items[0] as Tree, table, infos) : true;
+    case "infix": {
+      if (t.op === "'") return isSliceKey(t.right);
+      if (t.op === "|" || t.op === "&" || t.op === ";") {
+        return bodyFresh(t.left, table, infos) && bodyFresh(t.right, table, infos);
+      }
+      // Every other infix answers a scalar (or a
+      // range), never a pre-existing sequence.
+      return true;
+    }
+    case "apply": {
+      const { head } = spine(t);
+      if (isFoldHead(head) || head.type !== "name") return false;
+      const target = freshTargetOf(head.text, infos);
+      return target !== undefined && table.get(target) === true;
+    }
+    case "lambda":
+      return bodyFresh(t.body, table, infos);
+    case "compose": {
+      const last = t.stages[t.stages.length - 1];
+      if (last === undefined) return false;
+      if (last.type === "name") {
+        const target = freshTargetOf(last.text, infos);
+        return target !== undefined && table.get(target) === true;
+      }
+      return bodyFresh(last, table, infos);
+    }
+    default:
+      return false;
+  }
+}
+
+/** The trees that can be a block's answer: every
+ *  branch value and the fall-through row of a branch
+ *  block (recursing into nested blocks); the last row
+ *  of a procedure block. Null when the shape is
+ *  neither. */
+function blockAnswers(t: BlockBody): Tree[] | null {
+  const rows = t.rows;
+  if (rows.some((r) => r.type === "branch")) {
+    const out: Tree[] = [];
+    for (const r of rows) {
+      if (r.type === "branch") {
+        if (r.value.type === "block") {
+          const inner = blockAnswers(r.value);
+          if (inner === null) return null;
+          out.push(...inner);
+        } else out.push(r.value);
+      } else out.push(r.tree);
+    }
+    return out;
+  }
+  const last = rows[rows.length - 1];
+  return last !== undefined && last.type === "row" ? [last.tree] : null;
+}
+
+/** Whether a name occurs anywhere in a tree, under
+ *  any binder — the blunt occurrence check the
+ *  dismantle analysis uses for captures, where any
+ *  mention is an escape. */
+function treeMentions(t: Tree | BlockBody, name: string): boolean {
+  if (t.type === "block") {
+    return t.rows.some((r) =>
+      r.type === "branch" ? treeMentions(r.cond, name) || treeMentions(r.value, name) : treeMentions(r.tree, name),
+    );
+  }
+  switch (t.type) {
+    case "name":
+      return t.text === name;
+    case "literal":
+    case "unit":
+    case "void":
+      return false;
+    case "bracket":
+      return treeMentions(t.inner, name);
+    case "lambda":
+      return (
+        treeMentions(t.body, name) ||
+        [...(t.rows ?? []), ...(t.seats ?? [])].some(
+          (r) => r.type === "name" && r.default !== undefined && treeMentions(r.default, name),
+        )
+      );
+    case "pointfree":
+      return t.args.some((a) => treeMentions(a, name));
+    case "infix":
+      return treeMentions(t.left, name) || treeMentions(t.right, name);
+    case "product":
+    case "construct":
+      return t.items.some((i) => treeMentions(i, name));
+    case "compose":
+      return t.stages.some((s) => treeMentions(s, name));
+    case "apply":
+      return treeMentions(t.fn, name) || treeMentions(t.arg, name);
+    case "marked":
+      return treeMentions(t.core, name);
+    case "struct":
+      return t.fields.some((f) => treeMentions(f.value, name));
+  }
+}
+
+/** The dismantle analysis (spine-reuse gate B): walk a
+ *  body in one of three contexts — "ans" (the tree's
+ *  value flows on as a value), "read" (the tree is
+ *  taken apart: a splice item of a bare row, a fold's
+ *  source, a get's target, a discarded procedure row),
+ *  "elem" (the value is stored or compared: an element
+ *  of a bracket / product / structure, a call argument,
+ *  an operand). The spread binding may occur only in
+ *  "read" contexts; everywhere else the vessel itself
+ *  would escape. A lambda that does not shadow the
+ *  name captures it, which is an escape by mention. */
+function dismantleWalk(t: Tree | BlockBody, name: string, ctx: "ans" | "read" | "elem"): boolean {
+  if (t.type === "block") {
+    const rows = t.rows;
+    const branchy = rows.some((r) => r.type === "branch");
+    return rows.every((r, idx) => {
+      if (r.type === "branch") {
+        return dismantleWalk(r.cond, name, "elem") && dismantleWalk(r.value, name, ctx);
+      }
+      const isAnswer = branchy || idx === rows.length - 1;
+      return dismantleWalk(r.tree, name, isAnswer ? ctx : "read");
+    });
+  }
+  switch (t.type) {
+    case "name":
+      return t.text !== name || ctx === "read";
+    case "literal":
+    case "unit":
+    case "void":
+      return true;
+    case "pointfree":
+      return t.args.every((a) => dismantleWalk(a, name, "elem"));
+    case "bracket":
+      return dismantleWalk(t.inner, name, "elem");
+    case "construct":
+      // A bare row splices its items (each is read for
+      // its elements); a row inside an element context
+      // is a bracket's inner, whose items are elements.
+      return t.items.every((i) => dismantleWalk(i, name, ctx === "elem" ? "elem" : "read"));
+    case "product":
+      return t.items.every((i) => dismantleWalk(i, name, "elem"));
+    case "struct":
+      return t.fields.every((f) => dismantleWalk(f.value, name, "elem"));
+    case "infix": {
+      if (t.op === "'") {
+        return dismantleWalk(t.left, name, "read") && dismantleWalk(t.right, name, "elem");
+      }
+      return dismantleWalk(t.left, name, "ans") && dismantleWalk(t.right, name, "ans");
+    }
+    case "apply": {
+      const { head, args } = spine(t);
+      if (isFoldHead(head)) {
+        return dismantleWalk(head, name, "elem") && args.every((a) => dismantleWalk(a, name, "read"));
+      }
+      let cur: Tree = t;
+      while (cur.type === "apply") {
+        if (!dismantleWalk(cur.arg, name, "ans")) return false;
+        cur = cur.fn;
+      }
+      return dismantleWalk(cur, name, "elem");
+    }
+    case "lambda": {
+      const bound = new Set<string>(t.params);
+      if (t.pattern !== undefined) patternNames(t.pattern, bound);
+      const rows = [...(t.rows ?? []), ...(t.seats ?? [])];
+      for (const r of rows) {
+        if (r.type === "name") bound.add(r.name);
+        else patternNames(r.elems, bound);
+      }
+      if (bound.has(name)) {
+        // The inner binder's own binding: only its
+        // defaults can still reach our vessel.
+        return rows.every(
+          (r) => r.type !== "name" || r.default === undefined || dismantleWalk(r.default, name, "elem"),
+        );
+      }
+      return !treeMentions(t, name);
+    }
+    case "compose":
+    case "marked":
+      return !treeMentions(t, name);
+  }
+}
+
+/** Whether the spread binding `name` of a definition
+ *  is dismantle-only: bound by that one spread alone,
+ *  unmentioned by the definition's defaults, and used
+ *  in the body only where it is taken apart. */
+function dismantleOnlyDef(
+  tree: Tree,
+  info: FnInfo,
+  name: string,
+): boolean {
+  const seats = seatListOf(defShape(tree));
+  if (seats === undefined) return false;
+  let bindings = 0;
+  for (const seat of seats) {
+    for (const n of seatNames(seat)) if (n === name) bindings++;
+  }
+  if (bindings !== 1) return false;
+  if (info.defaults !== undefined) {
+    for (const d of info.defaults) {
+      if (d !== undefined && treeMentions(d, name)) return false;
+    }
+  }
+  const body = tree.type === "lambda" ? tree.body : tree;
+  return dismantleWalk(body, name, "ans");
+}
+
 /** Record, for every pattern mouth of the target, the
  *  kinds of the arguments that can land on it — the
  *  landing accounting mirrors the binding law's shift
  *  check below: a certainly-`!_` argument binds
  *  nothing, and a voidable one can pull each later
  *  argument one mouth earlier. */
-function recordFeeders(name: string, target: FnInfo, all: readonly Tree[], env: CheckEnv): void {
+function recordFeeders(
+  name: string,
+  target: FnInfo,
+  all: readonly Tree[],
+  env: CheckEnv,
+  capCount: number,
+  mayStore: boolean,
+): void {
   const harvest = feederHarvest as Map<string, (MouthKind | undefined)[]>;
   let slots = harvest.get(name);
   if (slots === undefined) {
     slots = [];
     harvest.set(name, slots);
+  }
+  let freshSlots: boolean[] | undefined;
+  if (feederFreshHarvest !== null) {
+    freshSlots = feederFreshHarvest.get(name);
+    if (freshSlots === undefined) {
+      freshSlots = [];
+      feederFreshHarvest.set(name, freshSlots);
+    }
   }
   let cvBefore = 0;
   let vBefore = 0;
@@ -1387,11 +1723,19 @@ function recordFeeders(name: string, target: FnInfo, all: readonly Tree[], env: 
     const arg = all[i] as Tree;
     if (!certainlyVoid(arg, env)) {
       const base = i - cvBefore;
+      // A captured argument, and any argument of a call
+      // that may not complete, can be stored into a
+      // delay record and presented again at a later
+      // force — never fresh, however it is spelled.
+      const argFresh = i < capCount || mayStore ? false : feederFresh(arg, env);
       for (let m = Math.max(0, base - vBefore); m <= base; m++) {
         if (target.patterns?.[m] === undefined) continue;
         const contrib = feederKind(arg, env);
         const cur = slots[m];
         slots[m] = cur === undefined ? contrib : joinMouthKind(cur, contrib);
+        if (freshSlots !== undefined) {
+          freshSlots[m] = (freshSlots[m] ?? true) && argFresh;
+        }
       }
     }
     if (certainlyVoid(arg, env)) cvBefore++;
@@ -1405,7 +1749,7 @@ function checkApplyDen(den: ClosureDen, args: readonly Tree[], env: CheckEnv): C
   const total = den.caps.length + args.length;
   const all = [...den.caps, ...args];
   if (feederHarvest !== null && target.patterns !== undefined) {
-    recordFeeders(den.target, target, all, env);
+    recordFeeders(den.target, target, all, env, den.caps.length, mayFnApply(den, all, env));
   }
   let voidable = 0;
   for (const t of all) if (argMayBeVoid(t, env)) voidable++;
@@ -3895,13 +4239,19 @@ function emitFold(e: FnEmit, fold: Extract<Tree, { type: "pointfree" }>, argTree
  *  extra elements are not read, a spread binds the
  *  rest as a sequence of its own, and a nested pattern
  *  reads its element as a sequence in turn. */
-function emitPatternPrologue(e: FnEmit, pattern: readonly PatternElem[], srcAddr: number, kt?: MouthKind): void {
+function emitPatternPrologue(
+  e: FnEmit,
+  pattern: readonly PatternElem[],
+  srcAddr: number,
+  kt?: MouthKind,
+  reuse?: boolean,
+): void {
   const ptr = allocLocal(e, "i64");
   e.out.push(0x20, ...uleb(srcAddr), 0x21, ...uleb(ptr));
   const len = allocLocal(e, "i64");
   loadSlot(e, ptr, 0);
   e.out.push(0x21, ...uleb(len));
-  projectPattern(e, pattern, ptr, len, kt, 0);
+  projectPattern(e, pattern, ptr, len, kt, 0, reuse === true);
 }
 
 function projectPattern(
@@ -3911,9 +4261,22 @@ function projectPattern(
   len: number,
   kt: MouthKind | undefined,
   depth: number,
+  reuse = false,
 ): void {
   elems.forEach((el, i) => {
     if (el.type === "spread") {
+      if (depth === 0 && i === 0 && elems.length === 1 && reuse) {
+        // Spine reuse: the pattern is the whole vessel
+        // and a gate proved the vessel's identity
+        // unobservable, so the binding takes the
+        // incoming record itself — present exactly
+        // when it is non-empty, as the copy's pair was.
+        const t = freshTemp(e);
+        e.out.push(0x20, ...uleb(ptr), 0x21, ...uleb(t.v));
+        e.out.push(0x20, ...uleb(len), 0x42, 0x00, 0x55, 0x21, ...uleb(t.f)); // present = len > 0
+        e.patternLocals.set(el.name, t);
+        return;
+      }
       const start = allocLocal(e, "i64");
       const step = allocLocal(e, "i64");
       const count = allocLocal(e, "i64");
@@ -5507,6 +5870,12 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
   // nodes, so every call to them is a static
   // denotation the harvest sees.
   const patternKinds = new Map<string, readonly (MouthKind | undefined)[]>();
+  // Spine reuse, per pattern mouth: the whole-vessel
+  // spread may bind the incoming record itself when a
+  // gate proves the vessel's identity unobservable
+  // (see feederFresh / dismantleOnlyDef). Computed in
+  // the same round as the kinds, under the same vetoes.
+  const patternReuse = new Map<string, readonly boolean[]>();
   {
     const patNames: string[] = [];
     for (const [name, info] of infos) {
@@ -5524,17 +5893,67 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
           }
         }
       }
+      // The fresh-return fixpoint over the surviving
+      // function definitions (monotone: entries only
+      // ever turn true).
+      const freshTable = new Map<string, boolean>();
+      for (const en of liveEntries) {
+        if (infos.get(en.name)?.kind === "fn") freshTable.set(en.name, false);
+      }
+      let grew = true;
+      while (grew) {
+        grew = false;
+        for (const en of liveEntries) {
+          if (freshTable.get(en.name) !== false) continue;
+          if (bodyFresh(en.tree, freshTable, infos)) {
+            freshTable.set(en.name, true);
+            grew = true;
+          }
+        }
+      }
       const harvest = new Map<string, (MouthKind | undefined)[]>();
+      const freshHarvest = new Map<string, boolean[]>();
       feederHarvest = harvest;
+      feederFreshHarvest = freshHarvest;
+      freshReturnTable = freshTable;
       composeVetoes = vetoed;
       try {
         for (const en of liveEntries) infoOf(en, infos);
       } finally {
         feederHarvest = null;
+        feederFreshHarvest = null;
+        freshReturnTable = null;
         composeVetoes = null;
       }
+      const entryByName = new Map(liveEntries.map((en) => [en.name, en] as const));
       for (const name of patNames) {
-        if (!vetoed.has(name)) patternKinds.set(name, harvest.get(name) ?? []);
+        if (vetoed.has(name)) continue;
+        patternKinds.set(name, harvest.get(name) ?? []);
+        const info = infos.get(name);
+        if (info?.kind !== "fn" || info.patterns === undefined) continue;
+        const kinds = patternKinds.get(name) ?? [];
+        const fresh = freshHarvest.get(name) ?? [];
+        const entry = entryByName.get(name);
+        const reuse: boolean[] = [];
+        info.patterns.forEach((pat, m) => {
+          if (pat === undefined || pat.length !== 1) return;
+          const only = pat[0] as PatternElem;
+          if (only.type !== "spread") return;
+          // The kind fence: a genuine vessel must be
+          // what arrives — a feeder that may answer a
+          // function contributes unknown, and the gate
+          // stays shut (the copy path is byte-identical
+          // there, as the bracket law left it).
+          if (kinds[m]?.t !== "record") return;
+          if (fresh[m] === true) {
+            reuse[m] = true;
+            return;
+          }
+          if (entry !== undefined && dismantleOnlyDef(entry.tree, info, only.name)) {
+            reuse[m] = true;
+          }
+        });
+        if (reuse.some((r) => r === true)) patternReuse.set(name, reuse);
       }
     }
   }
@@ -6139,7 +6558,9 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
     } else {
       if (info.kind === "fn" && info.patterns !== undefined) {
         info.patterns.forEach((pat, i) => {
-          if (pat !== undefined) emitPatternPrologue(re, pat, defaulted ? 2 * i : i, patternKinds.get(name)?.[i]);
+          if (pat !== undefined) {
+            emitPatternPrologue(re, pat, defaulted ? 2 * i : i, patternKinds.get(name)?.[i], patternReuse.get(name)?.[i]);
+          }
         });
       }
       if (defaulted && info.kind === "fn" && info.defaults !== undefined) {
