@@ -2178,3 +2178,99 @@ test("compiler: a literal !_ under a derived header agrees too", () => {
   };
   assert.deepEqual([read("x"), read("y"), read("z")], ["!_", "3", "9"]);
 });
+
+test("bracket law: a scalar at a bracket opening reads as the length-1 vessel of itself", () => {
+  // The designer's ruling (2026-12-09): 「括りの口でリストを
+  // 受けるつもりがスカラーを受けたら、スカラーは長さ1のリスト
+  // として受ける。」 Inside the opening, the first seat binds
+  // the scalar itself and the rest bind !_ — the element is
+  // never read as an address. The openings below are fed by
+  // rows whose element kinds the checker can prove (uniform
+  // rows, and rows of mixed scalars: a char or a word beside
+  // a number is still never a sequence).
+  const src = [
+    "pos : [[x y] w] ? x",
+    "posy : [[x y] w] ? y",
+    "spr : [[~x] w] ? x",
+    "rst : [[a ~b] w] ? a",
+    "rstb : [[a ~b] w] ? b",
+    "deep : [[[x] w] z] ? x",
+    "r1 : pos [7 99]",
+    "r2 : posy [7 99]",
+    "r3 : spr [7 99]",
+    "r4 : rst [7 99]",
+    "r5 : rstb [7 99]",
+    "r6 : deep [[7 8] [9 10]]",
+    "r7 : pos [\\a 99]",
+    "r8 : pos [0r7 99]",
+    "r9 : pos [0 5]", // the bundle's terminator shape: a scalar 0 under a bracket
+    "r10 : spr [0 5]",
+  ].join("\n");
+  const { exports, skipped } = runWasm(src);
+  assert.deepEqual(skipped, []);
+  const v = (n: string) => val((exports[n] as Exported)());
+  assert.equal(v("r1"), 7n);
+  assert.equal(v("r2"), undefined);
+  assert.equal(v("r3"), 7n);
+  assert.equal(v("r4"), 7n);
+  assert.equal(v("r5"), undefined);
+  assert.equal(v("r6"), 7n);
+  assert.equal(v("r7"), 97n);
+  assert.equal(v("r8"), 7n);
+  assert.equal(v("r9"), 0n);
+  assert.equal(v("r10"), 0n);
+});
+
+test("bracket law: a char or a uint at a pattern mouth is wrapped like an int", () => {
+  const src = [
+    "fa : [a b] ? a",
+    "fb : [a b] ? b",
+    "c1 : fa \\a",
+    "c2 : fb \\a",
+    "u1 : fa 0r7",
+    "u2 : fb 0r7",
+  ].join("\n");
+  const { exports, skipped } = runWasm(src);
+  assert.deepEqual(skipped, []);
+  const v = (n: string) => val((exports[n] as Exported)());
+  assert.equal(v("c1"), 97n);
+  assert.equal(v("c2"), undefined);
+  assert.equal(v("u1"), 7n);
+  assert.equal(v("u2"), undefined);
+});
+
+test("bracket law: a nested rest of one over sequence elements binds the element itself", () => {
+  const src = [
+    "f : [[a ~b] w] ? b",
+    "b0 : (f [[[7 8] [9 10]] [[1 2] [3 4]]]) ' 0",
+    "b1 : (f [[[7 8] [9 10]] [[1 2] [3 4]]]) ' 1",
+    "b2 : (f [[[7 8] [9 10]] [[1 2] [3 4]]]) ' 2",
+  ].join("\n");
+  const { exports, skipped } = runWasm(src);
+  assert.deepEqual(skipped, []);
+  const v = (n: string) => val((exports[n] as Exported)());
+  assert.equal(v("b0"), 9n);
+  assert.equal(v("b1"), 10n);
+  assert.equal(v("b2"), undefined);
+});
+
+test("bracket law: the whole-pattern spread copy is the design and stays", () => {
+  // The other half of the designer's ruling (2026-12-09):
+  // a function's own [~a] mouth is a seat that demands a
+  // list, so over a scalar the compiled stage binds the
+  // one-element vessel (an address) where the value stage
+  // binds the element itself. Bundle sources are written
+  // against the vessel. This divergence is deliberate —
+  // the test names it so it is never "fixed" by accident.
+  const src = [
+    "f : [~a] ? a ' 0",
+    "g : [~a] ? a ' 1",
+    "r1 : f 7",
+    "r2 : g 7",
+  ].join("\n");
+  const { exports, skipped } = runWasm(src);
+  assert.deepEqual(skipped, []);
+  const v = (n: string) => val((exports[n] as Exported)());
+  assert.equal(v("r1"), 7n); // the vessel's only element
+  assert.equal(v("r2"), undefined); // and it has no second
+});

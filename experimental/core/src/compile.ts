@@ -1255,11 +1255,158 @@ function markedDen(
  *  Each argument is checked against its seat: a
  *  function input takes a closure, an Int seat takes
  *  an Int. */
+/** The bracket law's kind evidence for one pattern
+ *  mouth: what the harvest (in compileProgram) could
+ *  prove about the values that can reach the mouth,
+ *  stated as a tree mirroring the value stage's own
+ *  discrimination — an element opens as a sequence
+ *  exactly when it is one. `unknown` is the absence
+ *  of proof, never a guess: a mouth whose evidence is
+ *  unknown projects exactly as it always has. */
+type MouthKind =
+  | { readonly t: "nonrecord" }
+  | { readonly t: "record"; readonly elem: MouthKind }
+  | { readonly t: "unknown" };
+
+const NONRECORD_MK: MouthKind = { t: "nonrecord" };
+const UNKNOWN_MK: MouthKind = { t: "unknown" };
+
+/** While a harvest round runs (compileProgram, after
+ *  the pruning fixpoint), checkApplyDen records into
+ *  this map what each argument that can land on a
+ *  pattern mouth is worth, kind-wise. Null at every
+ *  other time, so ordinary checks pay nothing. */
+let feederHarvest: Map<string, (MouthKind | undefined)[]> | null = null;
+
+/** Pattern definitions the harvest must not trust:
+ *  filled by compileProgram's veto scan and by
+ *  composeFnInfo (a composition's first stage can
+ *  feed a pattern mouth from the flowing input, which
+ *  no call site states). Non-null only during a
+ *  harvest round. */
+let composeVetoes: Set<string> | null = null;
+
+function mouthKindOf(c: CheckOk): MouthKind {
+  // The value stage opens an element as a sequence
+  // exactly when the element is one; every other kind
+  // (number, word, char, address, function, structure)
+  // opens as the length-1 vessel of itself.
+  if (c.kind !== "seq") return NONRECORD_MK;
+  return { t: "record", elem: c.elem !== undefined ? mouthKindOf(c.elem) : UNKNOWN_MK };
+}
+
+function joinMouthKind(a: MouthKind, b: MouthKind): MouthKind {
+  if (a.t === "unknown" || b.t === "unknown") return UNKNOWN_MK;
+  if (a.t === "nonrecord" && b.t === "nonrecord") return NONRECORD_MK;
+  if (a.t === "record" && b.t === "record") return { t: "record", elem: joinMouthKind(a.elem, b.elem) };
+  return UNKNOWN_MK;
+}
+
+/** The element kind of the sequence a tree answers,
+ *  walked from the tree itself where it is a row: the
+ *  checker's own `elem` is stated only for homogeneous
+ *  rows, but the harvest's question is coarser — record
+ *  or not — and a row of mixed scalars (a char beside
+ *  a number) answers it fine, item by item. The walk
+ *  over-approximates the elements that can arrive: an
+ *  item that may be `!_` still contributes its kind
+ *  (dropping it could only narrow the set), and an
+ *  unbracketed sequence item contributes its elements,
+ *  as the row splices them in. Anything the walk
+ *  cannot state is unknown. */
+function seqElemKind(tree: Tree, env: CheckEnv): MouthKind {
+  if (tree.type === "bracket") {
+    return tree.inner.type === "construct" ? rowElemKind(tree.inner.items, false, env) : seqElemKind(tree.inner, env);
+  }
+  if (tree.type === "construct") return rowElemKind(tree.items, true, env);
+  if (tree.type === "product") return rowElemKind(tree.items, false, env);
+  const c = checkExpr(tree, env);
+  if ("reason" in c || c.kind !== "seq") return UNKNOWN_MK;
+  return c.elem !== undefined ? mouthKindOf(c.elem) : UNKNOWN_MK;
+}
+
+function rowElemKind(items: readonly Tree[], splice: boolean, env: CheckEnv): MouthKind {
+  let acc: MouthKind | undefined;
+  for (const item of items) {
+    const c = checkExpr(item, env);
+    let contrib: MouthKind;
+    if ("reason" in c) contrib = UNKNOWN_MK;
+    else if (splice && item.type !== "bracket" && c.kind === "seq") contrib = seqElemKind(item, env);
+    else if (c.kind === "seq") contrib = { t: "record", elem: seqElemKind(item, env) };
+    else contrib = NONRECORD_MK;
+    acc = acc === undefined ? contrib : joinMouthKind(acc, contrib);
+    if (acc.t === "unknown") break;
+  }
+  return acc ?? UNKNOWN_MK;
+}
+
+/** What one argument contributes to the pattern mouth
+ *  it lands on: the vessel the mouth receives. A
+ *  sequence argument arrives as itself; a scalar
+ *  argument arrives wrapped into a sequence of one
+ *  (the caller wraps it), whose only element is the
+ *  scalar; a caller's own parameter is worth only its
+ *  seat contract — a sequence seat promises a record
+ *  (its elements unstated), and a plainer seat
+ *  promises nothing, since a parameter kinded by use
+ *  can hold a record. An argument that may answer a
+ *  function contributes nothing provable: a delay
+ *  record's first word is a function index, not a
+ *  length, and reading it as one is the very defect
+ *  this harvest exists to fence off. */
+function feederKind(arg: Tree, env: CheckEnv): MouthKind {
+  if (treeMayAnswerFn(arg, env)) return UNKNOWN_MK;
+  if (arg.type === "name" && env.params.has(arg.text)) {
+    return env.params.get(arg.text) === "seq" ? { t: "record", elem: UNKNOWN_MK } : UNKNOWN_MK;
+  }
+  const c = checkExpr(arg, env);
+  if ("reason" in c) return UNKNOWN_MK;
+  if (c.kind === "seq") return { t: "record", elem: seqElemKind(arg, env) };
+  if (c.kind === "int" || c.kind === "char" || c.kind === "uint") {
+    return { t: "record", elem: NONRECORD_MK };
+  }
+  return UNKNOWN_MK;
+}
+
+/** Record, for every pattern mouth of the target, the
+ *  kinds of the arguments that can land on it — the
+ *  landing accounting mirrors the binding law's shift
+ *  check below: a certainly-`!_` argument binds
+ *  nothing, and a voidable one can pull each later
+ *  argument one mouth earlier. */
+function recordFeeders(name: string, target: FnInfo, all: readonly Tree[], env: CheckEnv): void {
+  const harvest = feederHarvest as Map<string, (MouthKind | undefined)[]>;
+  let slots = harvest.get(name);
+  if (slots === undefined) {
+    slots = [];
+    harvest.set(name, slots);
+  }
+  let cvBefore = 0;
+  let vBefore = 0;
+  for (let i = 0; i < all.length; i++) {
+    const arg = all[i] as Tree;
+    if (!certainlyVoid(arg, env)) {
+      const base = i - cvBefore;
+      for (let m = Math.max(0, base - vBefore); m <= base; m++) {
+        if (target.patterns?.[m] === undefined) continue;
+        const contrib = feederKind(arg, env);
+        const cur = slots[m];
+        slots[m] = cur === undefined ? contrib : joinMouthKind(cur, contrib);
+      }
+    }
+    if (certainlyVoid(arg, env)) cvBefore++;
+    else if (argMayBeVoid(arg, env)) vBefore++;
+  }
+}
+
 function checkApplyDen(den: ClosureDen, args: readonly Tree[], env: CheckEnv): Check {
   const target = targetInfo(den, env);
   if (target === undefined) return { reason: "a name outside the compiled slice" };
   const total = den.caps.length + args.length;
   const all = [...den.caps, ...args];
+  if (feederHarvest !== null && target.patterns !== undefined) {
+    recordFeeders(den.target, target, all, env);
+  }
   let voidable = 0;
   for (const t of all) if (argMayBeVoid(t, env)) voidable++;
   // Over-application is refused only when the present
@@ -2765,7 +2912,7 @@ function emitArgsFor(
     const seat = target.params[seatOffset + j - vacated] ?? "int";
     if (landingSeats && certainlyVoid(arg, env)) vacated++;
     const argKind = (checkExpr(arg, env) as CheckOk).kind;
-    if (seat === "seq" && (argKind === "int" || argKind === "char")) {
+    if (seat === "seq" && (argKind === "int" || argKind === "char" || argKind === "uint")) {
       buildSeq(e, [t]);
       const w = freshTemp(e);
       spill(e, w);
@@ -3300,7 +3447,7 @@ function finishApply(
 ): void {
   const target = targetInfo(den, checkEnvOf(e)) as FnInfo;
   const env = checkEnvOf(e);
-  // An Int at a sequence mouth is wrapped into a
+  // A scalar at a sequence mouth is wrapped into a
   // sequence of one, as a scalar reads. The mouth is
   // the one the argument LANDS on: the captures and
   // the arguments before it that are certainly `!_`
@@ -3311,7 +3458,8 @@ function finishApply(
   const wrapped = argTemps.map((t, j) => {
     const seat = target.params[den.caps.length + j - vacated] ?? "int";
     if (certainlyVoid(args[j] as Tree, env)) vacated++;
-    if (seat === "seq" && (checkExpr(args[j] as Tree, env) as CheckOk).kind === "int") {
+    const argKind = (checkExpr(args[j] as Tree, env) as CheckOk).kind;
+    if (seat === "seq" && (argKind === "int" || argKind === "char" || argKind === "uint")) {
       buildSeq(e, [t]);
       const w = freshTemp(e);
       spill(e, w);
@@ -3747,16 +3895,23 @@ function emitFold(e: FnEmit, fold: Extract<Tree, { type: "pointfree" }>, argTree
  *  extra elements are not read, a spread binds the
  *  rest as a sequence of its own, and a nested pattern
  *  reads its element as a sequence in turn. */
-function emitPatternPrologue(e: FnEmit, pattern: readonly PatternElem[], srcAddr: number): void {
+function emitPatternPrologue(e: FnEmit, pattern: readonly PatternElem[], srcAddr: number, kt?: MouthKind): void {
   const ptr = allocLocal(e, "i64");
   e.out.push(0x20, ...uleb(srcAddr), 0x21, ...uleb(ptr));
   const len = allocLocal(e, "i64");
   loadSlot(e, ptr, 0);
   e.out.push(0x21, ...uleb(len));
-  projectPattern(e, pattern, ptr, len);
+  projectPattern(e, pattern, ptr, len, kt, 0);
 }
 
-function projectPattern(e: FnEmit, elems: readonly PatternElem[], ptr: number, len: number): void {
+function projectPattern(
+  e: FnEmit,
+  elems: readonly PatternElem[],
+  ptr: number,
+  len: number,
+  kt: MouthKind | undefined,
+  depth: number,
+): void {
   elems.forEach((el, i) => {
     if (el.type === "spread") {
       const start = allocLocal(e, "i64");
@@ -3770,9 +3925,29 @@ function projectPattern(e: FnEmit, elems: readonly PatternElem[], ptr: number, l
         0x42, 0x00, 0x21, ...uleb(count),
         0x0b,
       );
-      emitSeqCopy(e, ptr, start, step, count);
       const t = freshTemp(e);
-      spill(e, t);
+      if (depth >= 1 && kt !== undefined && kt.t === "record" && kt.elem.t === "record") {
+        // The value stage's spread over one remaining
+        // element binds the element itself. Where the
+        // vessel's elements are provably sequences,
+        // the compiled stage answers the same: a rest
+        // of one binds the element, any other rest
+        // keeps the copy below. (The whole-pattern
+        // spread at depth 0 is not this case: there the
+        // copy is the design, and stays.)
+        e.out.push(
+          0x20, ...uleb(count), 0x42, 0x01, 0x51, 0x04, 0x40, // if count == 1
+        );
+        pushSlotAddr(e, ptr, [0x20, ...uleb(start)]);
+        e.out.push(0x29, 0x03, 0x00, 0x21, ...uleb(t.v), 0x41, 0x01, 0x21, ...uleb(t.f));
+        e.out.push(0x05); // else
+        emitSeqCopy(e, ptr, start, step, count);
+        spill(e, t);
+        e.out.push(0x0b); // end if
+      } else {
+        emitSeqCopy(e, ptr, start, step, count);
+        spill(e, t);
+      }
       e.patternLocals.set(el.name, t);
       return;
     }
@@ -3787,18 +3962,72 @@ function projectPattern(e: FnEmit, elems: readonly PatternElem[], ptr: number, l
     if (el.type === "name") {
       e.patternLocals.set(el.name, t);
     } else {
-      // A nested pattern: read the element as a
-      // sequence in turn (when it is one).
-      const nptr = allocLocal(e, "i64");
-      const nlen = allocLocal(e, "i64");
-      e.out.push(0x42, 0x00, 0x21, ...uleb(nlen));
-      e.out.push(0x20, ...uleb(t.f), 0x04, 0x40); // if the element is present
-      e.out.push(0x20, ...uleb(t.v), 0x21, ...uleb(nptr));
-      loadSlot(e, nptr, 0);
-      e.out.push(0x21, ...uleb(nlen), 0x0b); // end if
-      projectPattern(e, el.elems as readonly PatternElem[], nptr, nlen);
+      const elemKt = kt !== undefined && kt.t === "record" ? kt.elem : undefined;
+      if (elemKt !== undefined && elemKt.t === "nonrecord") {
+        // The bracket law: the element is provably not
+        // a sequence, so the bracket opens it as the
+        // length-1 vessel of itself — the element is
+        // never read as an address. No branch is
+        // needed for an absent element: the element's
+        // pair already IS the void pair then, which is
+        // what the vessel's first seat binds, and the
+        // value stage's empty vessel binds void at
+        // every seat the same way.
+        projectPatternScalar(e, el.elems as readonly PatternElem[], t);
+      } else {
+        // A nested pattern: read the element as a
+        // sequence in turn (when it is one).
+        const nptr = allocLocal(e, "i64");
+        const nlen = allocLocal(e, "i64");
+        e.out.push(0x42, 0x00, 0x21, ...uleb(nlen));
+        e.out.push(0x20, ...uleb(t.f), 0x04, 0x40); // if the element is present
+        e.out.push(0x20, ...uleb(t.v), 0x21, ...uleb(nptr));
+        loadSlot(e, nptr, 0);
+        e.out.push(0x21, ...uleb(nlen), 0x0b); // end if
+        projectPattern(e, el.elems as readonly PatternElem[], nptr, nlen, elemKt, depth + 1);
+      }
     }
   });
+}
+
+/** The bracket law's scalar opening: the vessel is
+ *  the length-1 sequence of the element itself. The
+ *  first seat binds the element; every later seat
+ *  binds `!_`. A spread at the first seat binds the
+ *  element — the rest of a length-1 vessel is the
+ *  element itself, as the value stage's spread
+ *  answers — and a nested bracket at the first seat
+ *  opens the same vessel again; a nested bracket
+ *  past it opens the empty vessel. */
+function projectPatternScalar(e: FnEmit, elems: readonly PatternElem[], t: { v: number; f: number }): void {
+  elems.forEach((el, i) => {
+    if (el.type === "bracket") {
+      if (i === 0) projectPatternScalar(e, el.elems as readonly PatternElem[], t);
+      else projectPatternVoid(e, el.elems as readonly PatternElem[]);
+      return;
+    }
+    if (i === 0) {
+      e.patternLocals.set(el.name, t);
+    } else {
+      const v = freshTemp(e);
+      voidPair(e, v);
+      e.patternLocals.set(el.name, v);
+    }
+  });
+}
+
+/** Every seat of the pattern binds `!_`: the vessel
+ *  an absent element opens as. */
+function projectPatternVoid(e: FnEmit, elems: readonly PatternElem[]): void {
+  for (const el of elems) {
+    if (el.type === "bracket") {
+      projectPatternVoid(e, el.elems as readonly PatternElem[]);
+    } else {
+      const v = freshTemp(e);
+      voidPair(e, v);
+      e.patternLocals.set(el.name, v);
+    }
+  }
 }
 
 function unbracket(tree: Tree): Tree {
@@ -4473,6 +4702,20 @@ function composeFnInfo(
     if (t === undefined) return { reason: "a name outside the compiled slice" };
     targets.push(t);
   }
+  if (feederHarvest !== null && composeVetoes !== null) {
+    // A composition's first stage receives the flowing
+    // input at the mouths past its captures — a feeder
+    // no call site states. If any of those mouths is a
+    // pattern mouth, the first stage's definition is
+    // vetoed from the bracket law's harvest.
+    const firstT = targets[0] as FnInfo;
+    if (firstT.patterns !== undefined) {
+      const caps = (dens[0] as ClosureDen).caps.length;
+      if (firstT.patterns.some((p, idx) => p !== undefined && idx >= caps)) {
+        composeVetoes.add((dens[0] as ClosureDen).target);
+      }
+    }
+  }
   for (const d of dens) {
     const c = checkApplyDen(d, [], env);
     if ("reason" in c) return c;
@@ -4801,6 +5044,78 @@ function collectSynthetics(roots: readonly Tree[]): {
  *  the slice the operations determine. Definitions
  *  outside the slice are listed in `skipped`, never
  *  guessed at. */
+/** Whether the spine head of an application is the
+ *  bare name `name`, possibly under marks or brackets
+ *  (the three shapes denOfTree resolves to a static
+ *  denotation of that name). */
+function headIsName(head: unknown, name: string): boolean {
+  if (head === null || typeof head !== "object") return false;
+  const h = head as { type?: unknown; text?: unknown; core?: unknown; inner?: unknown };
+  if (h.type === "name") return h.text === name;
+  if (h.type === "marked") return headIsName(h.core, name);
+  if (h.type === "bracket") return headIsName(h.inner, name);
+  return false;
+}
+
+/** The veto scan for the bracket law's harvest: does
+ *  `name` occur in this tree in a position the harvest
+ *  cannot account for? The accounted positions are
+ *  exactly the spine heads of applications outside
+ *  composition/pointfree subtrees — every such
+ *  application is checked through a static denotation,
+ *  so the harvest sees its arguments. Any other
+ *  occurrence (the name as a value, under a get, inside
+ *  a composition whose stages the harvest does not
+ *  model, inside another function's body as a captured
+ *  value, …) means a call can reach the definition
+ *  whose arguments no call site states, and the
+ *  definition's mouths keep no harvested kinds. */
+function treeVetoesPattern(root: Tree | BlockBody, name: string): boolean {
+  const walkHeadInterior = (head: unknown, inCP: boolean): boolean => {
+    // The head is the name under marks/brackets: walk
+    // whatever else the marks/brackets wrap, if anything.
+    if (head === null || typeof head !== "object") return false;
+    const h = head as { type?: unknown; core?: unknown; inner?: unknown };
+    if (h.type === "marked") {
+      const core = h.core as { type?: unknown; text?: unknown };
+      if (core.type === "name" && core.text === name) return false;
+      return headIsName(core, name) ? walkHeadInterior(core, inCP) : walk(core, inCP);
+    }
+    if (h.type === "bracket") {
+      const inner = h.inner as { type?: unknown; text?: unknown };
+      if (inner.type === "name" && inner.text === name) return false;
+      return headIsName(inner, name) ? walkHeadInterior(inner, inCP) : walk(inner, inCP);
+    }
+    return false;
+  };
+  const walk = (n: unknown, inCP: boolean): boolean => {
+    if (n === null || typeof n !== "object") return false;
+    if (Array.isArray(n)) return n.some((x) => walk(x, inCP));
+    const t = n as { type?: unknown };
+    if (t.type === "name") return (n as { text?: unknown }).text === name;
+    if (t.type === "apply") {
+      let head: unknown = n;
+      const args: unknown[] = [];
+      while ((head as { type?: unknown }).type === "apply") {
+        args.push((head as { arg: unknown }).arg);
+        head = (head as { fn: unknown }).fn;
+      }
+      const blessed = !inCP && headIsName(head, name);
+      if (blessed) {
+        if (walkHeadInterior(head, inCP)) return true;
+      } else if (walk(head, inCP)) {
+        return true;
+      }
+      return args.some((a) => walk(a, inCP));
+    }
+    if (t.type === "compose" || t.type === "pointfree") {
+      return Object.values(n as object).some((v) => walk(v, true));
+    }
+    return Object.values(n as object).some((v) => walk(v, inCP));
+  };
+  return walk(root, false);
+}
+
 export function compileProgram(source: string, header?: ReadonlyMap<string, HeaderSig>, options?: { imports?: ReadonlyMap<string, string> }): CompileResult {
   const { rows: readRows } = readProgram(source, header, { ...(options?.imports !== undefined ? { imports: options.imports } : {}) });
   // The loop -> down expansion, shared with the
@@ -5175,6 +5490,51 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
       } else if (JSON.stringify(got.info) !== JSON.stringify(infos.get(en.name))) {
         infos.set(en.name, got.info);
         changed = true;
+      }
+    }
+  }
+  // The bracket law's harvest: with the infos settled,
+  // re-check every surviving definition once with the
+  // harvest live, so checkApplyDen can record what
+  // kinds of values can land on each pattern mouth.
+  // A definition is vetoed — its mouths keep no kinds,
+  // and its projection stays exactly as it was — when
+  // its name occurs anywhere the harvest cannot
+  // account for (treeVetoesPattern), or when a
+  // composition feeds one of its pattern mouths from
+  // the flowing input. Anonymous pattern definitions
+  // need no veto: their names never occur as name
+  // nodes, so every call to them is a static
+  // denotation the harvest sees.
+  const patternKinds = new Map<string, readonly (MouthKind | undefined)[]>();
+  {
+    const patNames: string[] = [];
+    for (const [name, info] of infos) {
+      if (info.kind === "fn" && info.patterns !== undefined) patNames.push(name);
+    }
+    if (patNames.length > 0) {
+      const liveEntries = entries.filter((en) => infos.has(en.name));
+      const vetoed = new Set<string>();
+      for (const name of patNames) {
+        if (name.startsWith("anon#")) continue;
+        for (const en of liveEntries) {
+          if (treeVetoesPattern(en.tree, name)) {
+            vetoed.add(name);
+            break;
+          }
+        }
+      }
+      const harvest = new Map<string, (MouthKind | undefined)[]>();
+      feederHarvest = harvest;
+      composeVetoes = vetoed;
+      try {
+        for (const en of liveEntries) infoOf(en, infos);
+      } finally {
+        feederHarvest = null;
+        composeVetoes = null;
+      }
+      for (const name of patNames) {
+        if (!vetoed.has(name)) patternKinds.set(name, harvest.get(name) ?? []);
       }
     }
   }
@@ -5779,7 +6139,7 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
     } else {
       if (info.kind === "fn" && info.patterns !== undefined) {
         info.patterns.forEach((pat, i) => {
-          if (pat !== undefined) emitPatternPrologue(re, pat, defaulted ? 2 * i : i);
+          if (pat !== undefined) emitPatternPrologue(re, pat, defaulted ? 2 * i : i, patternKinds.get(name)?.[i]);
         });
       }
       if (defaulted && info.kind === "fn" && info.defaults !== undefined) {
