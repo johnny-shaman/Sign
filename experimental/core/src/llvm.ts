@@ -636,6 +636,51 @@
  * row after the run is simply the next row
  * there.
  *
+ * The sharpened -O3 contract (piece 13): the
+ * designer sharpened the specification the same
+ * night (2026-12-10): 「O3では、presenceが証明
+ * されている事を仮定して、強引なコード生成を
+ * 行う。」and「presenceの対について、!_ である
+ * 事を条件分岐するなら、O3だけは挙動が完全に
+ * 別でも良い。」— under -O3 presence is assumed
+ * proven and generation is aggressive; branching
+ * on being `!_` may behave completely differently.
+ * This supersedes piece 11's local-machinery and
+ * surface readings: every presence bit is now
+ * constant-present and every presence test is
+ * deleted, while VALUE computation stays exact.
+ * Branching on values — a comparison row's truth,
+ * a switch run's cases, and a row condition whose
+ * presence is a value fact the record itself
+ * carries (a get's in-range-ness, a sequence
+ * name's nonemptiness: the pattern walk's
+ * termination) — remains exact, generated in
+ * condition position as that value test directly,
+ * as piece 10 generates a comparison's truth.
+ * Branching on presence — fall-through on a void
+ * arm, a rescue firing, arithmetic surviving, a
+ * construction dropping, the surface reporting
+ * `!_`, compression — is wholly outside the
+ * contract and diverges as the assumption
+ * dictates: every arm returns directly, `|`
+ * answers its left, arithmetic is the plain
+ * operation (division the plain sdiv, a zero
+ * divisor outside the contract), constructions
+ * build the full record, gets and pattern
+ * elements load their slot directly with no range
+ * check, a comparison in value position answers
+ * its carried value with the constant bit, value
+ * definitions and the entry are bare like every
+ * internal definition (a void program result
+ * prints its carried value, not `!_`), and an -O3
+ * module contains no `%pair` anywhere. The
+ * divergence cells are pinned loud in the tests,
+ * with the spec named, exactly as piece 11's
+ * were; shapes that would fault under the
+ * assumption (a zero divisor executed, an
+ * out-of-range slot read) are named there, not
+ * executed.
+ *
  * Outside this piece's slice, each with its skip
  * reason below: FPU arithmetic (floats), UInt and
  * address literals, structures,
@@ -670,11 +715,12 @@ export type LlvmTarget = "riscv64" | "x86-64";
 /** The optimization level. "O0" is the default
  *  module: pair convention, binding law, presence
  *  proofs. "O3" is the designer's specification
- *  (piece 11): mouths do not inspect `!_` —
- *  internal definitions take and answer bare
- *  values, absence is delivered by branching
- *  inside bodies and reported only at the
- *  surface. */
+ *  (pieces 11 and 13): presence is assumed proven
+ *  and generation is aggressive — every definition
+ *  is bare, every presence bit constant-present,
+ *  every presence test deleted, value computation
+ *  exact, and branching on being `!_` wholly
+ *  outside the contract. */
 export type LlvmOptLevel = "O0" | "O3";
 
 export interface LlvmCompileResult {
@@ -3876,15 +3922,16 @@ class FnGen {
    *  store-on-the-way-out). */
   retHook?: (pair: Pair) => void;
   /** A bare function under generation (piece 9's
-   *  twin, or an internal definition under the
-   *  -O3 contract, piece 11): the function returns
-   *  a bare i64, so retPair emits `ret i64` with
-   *  the pair's carried value — the dropped
-   *  present component is the constant 1 by the
-   *  result proof (piece 9) or does not cross the
-   *  mouth at all (piece 11). Never set on a memo
-   *  getter (the retHook and the pair surfaces
-   *  keep the pair). */
+   *  twin, or any definition under the sharpened
+   *  -O3 contract, piece 13 — internal definitions,
+   *  memo getters alike): the function returns a
+   *  bare i64, so retPair emits `ret i64` with the
+   *  pair's carried value — the dropped present
+   *  component is the constant 1 by the result
+   *  proof (piece 9) or by the -O3 assumption
+   *  (piece 13). At the default level never set on
+   *  a memo getter (the retHook and the pair
+   *  surfaces keep the pair). */
   bare = false;
 
   constructor() {
@@ -4004,15 +4051,14 @@ interface GenCtx {
    *  kp. These carry a bare twin, and an all-kp
    *  call site calls it directly. */
   readonly bare: ReadonlySet<string>;
-  /** The -O3 contract (piece 11): mouths do not
-   *  inspect `!_` — internal definitions are bare
-   *  unconditionally, calls always run with the
-   *  carried arguments and claim their result
-   *  present, and a comparison's truth is the
-   *  plain icmp with no operand-presence fold.
-   *  Every o3 branch in generation is guarded by
-   *  this flag, so the default module is emitted
-   *  exactly as before. */
+  /** The sharpened -O3 contract (piece 13):
+   *  presence is assumed proven and generation is
+   *  aggressive — every definition bare, every
+   *  generated pair claiming the constant present
+   *  bit, every presence test deleted, value
+   *  computation exact. Every o3 branch in
+   *  generation is guarded by this flag, so the
+   *  default module is emitted exactly as before. */
   readonly o3: boolean;
 }
 
@@ -4077,7 +4123,13 @@ function genArith(g: FnGen, op: string, l: Tree, r: Tree, selfName: string | und
   // Division also needs a divisor known nonzero
   // (a nonzero literal), otherwise the result's
   // presence still depends on the divisor's value.
-  if (L.kp && R.kp && (op !== "/" || isNonzeroLiteral(r))) {
+  // Under the sharpened -O3 contract (piece 13)
+  // presence is assumed proven, so this path is
+  // unconditional: the plain operation, division
+  // the plain sdiv with no zero check (a zero
+  // divisor is outside the contract and traps),
+  // and no char-birth validity check.
+  if (ctx.o3 || (L.kp && R.kp && (op !== "/" || isNonzeroLiteral(r)))) {
     const opV = g.fresh("op.");
     if (op === "/") {
       g.emit(`${opV} = sdiv i64 ${L.v}, ${R.v}`);
@@ -4085,7 +4137,7 @@ function genArith(g: FnGen, op: string, l: Tree, r: Tree, selfName: string | und
       const instr = op === "+" ? "add" : op === "-" ? "sub" : "mul";
       g.emit(`${opV} = ${instr} i64 ${L.v}, ${R.v}`);
     }
-    if (charBirth) {
+    if (charBirth && !ctx.o3) {
       const valid = genCharValid(g, opV);
       const pres = g.fresh("pres32.");
       g.emit(`${pres} = zext i1 ${valid} to i32`);
@@ -4235,11 +4287,29 @@ function genCompareTruth(
 
 function genCompare(g: FnGen, op: string, l: Tree, r: Tree, selfName: string | undefined, site: string | undefined, ctx: GenCtx): Pair {
   const core = genCompareTruth(g, op, l, r, selfName, site, ctx);
-  if (core === undefined) return { v: "0", p: "0", kp: false };
+  if (core === undefined) {
+    // The `==` birth mismatch: static void at the
+    // default level; under the sharpened -O3
+    // contract (piece 13) the carried 0 claimed
+    // present (condition position still reads the
+    // mismatch as false — a value fact, exact).
+    return ctx.o3 ? { v: "0", p: "1", kp: true } : { v: "0", p: "0", kp: false };
+  }
   // A true comparison carries the left value (only its
   // presence is ever consumed in this slice) — or the
   // subject's, under the unit form; false is void.
   const carried = unitFormSubjectOnRight(op, l, r) ? core.R.v : core.L.v;
+  if (ctx.o3) {
+    // The sharpened -O3 contract (piece 13): the
+    // carried value with the constant bit — no
+    // select, no zext. A false comparison's carried
+    // value flows where the oracle's `!_` would
+    // have been branched on: outside the contract,
+    // pinned loud. (The truth icmp above is still
+    // generated: its operands' evaluation is exact,
+    // and the backend deletes the dead icmp.)
+    return { v: carried, p: "1", kp: true };
+  }
   const val = g.fresh("val.");
   g.emit(`${val} = select i1 ${core.t}, i64 ${carried}, i64 0`);
   const pres = g.fresh("pres32.");
@@ -4280,8 +4350,10 @@ function genOr(g: FnGen, l: Tree, r: Tree, selfName: string | undefined, site: s
   // `|` answers the left side when present; a kp
   // left side is always the answer. (Both sides
   // were still generated above — evaluation is
-  // unchanged.)
-  if (L.kp) return { v: L.v, p: "1", kp: true };
+  // unchanged.) Under the sharpened -O3 contract
+  // (piece 13) the left is assumed present: the
+  // rescue never fires, and its test is deleted.
+  if (ctx.o3 || L.kp) return { v: L.v, p: "1", kp: true };
   const lp = pres1(g, L);
   const val = g.fresh("val.");
   g.emit(`${val} = select i1 ${lp}, i64 ${L.v}, i64 ${R.v}`);
@@ -4356,7 +4428,10 @@ function intToPtr(g: FnGen, v: string): string {
  *  items drop; an all-void construction answers
  *  the void pair over a zero-length record. The
  *  record never collapses to a single element
- *  (compile.ts's posture, mirrored). */
+ *  (compile.ts's posture, mirrored). Under the
+ *  sharpened -O3 contract (piece 13) members are
+ *  assumed present: the full record is built with
+ *  no drop tests and claimed present. */
 function genConstruction(
   g: FnGen,
   items: readonly Tree[],
@@ -4382,7 +4457,7 @@ function genConstruction(
   for (const c of contribs) {
     let add: string;
     if (c.splice) {
-      if (c.pair.kp) {
+      if (ctx.o3 || c.pair.kp) {
         c.len = heapLoad(g, intToPtr(g, c.pair.v), "0");
       } else {
         const id = g.uniq();
@@ -4399,7 +4474,7 @@ function genConstruction(
         c.len = phi;
       }
       add = c.len;
-    } else if (c.pair.kp) {
+    } else if (ctx.o3 || c.pair.kp) {
       add = "1";
     } else {
       const z = g.fresh("cnt.");
@@ -4451,7 +4526,7 @@ function genConstruction(
       g.emit(`${inext} = add i64 ${i}, 1`);
       g.emit(`br label %${hdrBlk}`);
       g.newBlock(exitBlk);
-    } else if (c.pair.kp) {
+    } else if (ctx.o3 || c.pair.kp) {
       copyOne(c.pair.v);
     } else {
       const id = g.uniq();
@@ -4465,7 +4540,7 @@ function genConstruction(
     }
   }
   const pv = ptrToInt(g, base);
-  if (contribs.length > 0 && contribs.every((c) => c.pair.kp)) {
+  if (ctx.o3 || (contribs.length > 0 && contribs.every((c) => c.pair.kp))) {
     // Every item is present, and a present sequence
     // holds at least one element, so the record is
     // nonempty on every path: the pair is kp.
@@ -4497,7 +4572,10 @@ function genWrap(
     site,
     ctx,
   ) as Pair;
-  if (inner.kp) {
+  // Under the sharpened -O3 contract (piece 13)
+  // the inner value is assumed present: the vessel
+  // is built directly, its guard deleted.
+  if (ctx.o3 || inner.kp) {
     const base = genAlloc(g, "2");
     heapStore(g, base, "0", "1");
     heapStore(g, base, "1", inner.v);
@@ -4529,15 +4607,29 @@ function genWrap(
  *  a position answers the element, a one-position
  *  key a fresh one-element record, a slice a fresh
  *  record of the kept run — the value stage's
- *  answers, with compile.ts's slice math. */
+ *  answers, with compile.ts's slice math. Under
+ *  the sharpened -O3 contract (piece 13) the slot
+ *  loads directly with no range check and no
+ *  presence bit (an out-of-range read is outside
+ *  the contract), and a slice's descriptor is
+ *  direct arithmetic assuming its start and end
+ *  in range (the step/abs selects are value
+ *  computation and stay; the clamp selects and
+ *  the has-bit go). */
 function genGetRecord(
   g: FnGen,
   T: Pair,
   key: Exclude<StaticKey, { kind: "name" }>,
   tShape: Shape,
+  o3: boolean,
 ): Pair {
   const base = intToPtr(g, T.v);
-  const len = tShape.kind === "exact" ? `${tShape.elems.length}` : heapLoad(g, base, "0");
+  // The length is read only where the generation
+  // below consumes it: a direct -O3 position load
+  // at a nonnegative index never does.
+  const needLen = !(o3 && (key.kind === "pos" || key.kind === "one") && key.at >= 0);
+  const len =
+    tShape.kind === "exact" ? `${tShape.elems.length}` : needLen ? heapLoad(g, base, "0") : "0";
   // On a string or a text, a one-position key
   // answers the char itself, as a position does —
   // the value stage's sliceOne reads a string's
@@ -4546,13 +4638,28 @@ function genGetRecord(
   const oneAsPos = key.kind === "one" && (tShape.kind === "string" || tShape.kind === "text");
   if (key.kind === "pos" || key.kind === "one") {
     // An index beyond the i64-safe range is beyond
-    // every record this stage can build.
-    if (!Number.isSafeInteger(key.at)) return { v: "0", p: "0", kp: false };
+    // every record this stage can build. Under -O3
+    // it answers the carried 0 claimed present
+    // without a load (named: no direct slot exists
+    // to load).
+    if (!Number.isSafeInteger(key.at)) {
+      return o3 ? { v: "0", p: "1", kp: true } : { v: "0", p: "0", kp: false };
+    }
     let idx = `${key.at}`;
     if (key.at < 0) {
       const v = g.fresh("idx.");
       g.emit(`${v} = add i64 ${len}, ${key.at}`);
       idx = v;
+    }
+    if (o3) {
+      const slot = g.fresh("slot.");
+      g.emit(`${slot} = add i64 ${idx}, 1`);
+      const elem = heapLoad(g, base, slot);
+      if (key.kind === "pos" || oneAsPos) return { v: elem, p: "1", kp: true };
+      const dst = genAlloc(g, "2");
+      heapStore(g, dst, "0", "1");
+      heapStore(g, dst, "1", elem);
+      return { v: ptrToInt(g, dst), p: "1", kp: true };
     }
     const ge = g.fresh("ge.");
     g.emit(`${ge} = icmp sge i64 ${idx}, 0`);
@@ -4622,24 +4729,37 @@ function genGetRecord(
   }
   const fwd = g.fresh("fwd.");
   g.emit(`${fwd} = icmp sge i64 ${end}, ${start}`);
-  const lm1 = g.fresh("lm1.");
-  g.emit(`${lm1} = sub i64 ${len}, 1`);
-  const upl = g.fresh("upl.");
-  g.emit(`${upl} = icmp slt i64 ${end}, ${lm1}`);
-  const up = g.fresh("up.");
-  g.emit(`${up} = select i1 ${upl}, i64 ${end}, i64 ${lm1}`);
-  const dnl = g.fresh("dnl.");
-  g.emit(`${dnl} = icmp sgt i64 ${end}, 0`);
-  const dn = g.fresh("dn.");
-  g.emit(`${dn} = select i1 ${dnl}, i64 ${end}, i64 0`);
-  const last = g.fresh("last.");
-  g.emit(`${last} = select i1 ${fwd}, i64 ${up}, i64 ${dn}`);
-  const sge = g.fresh("sge.");
-  g.emit(`${sge} = icmp sge i64 ${start}, 0`);
-  const slt = g.fresh("slt.");
-  g.emit(`${slt} = icmp slt i64 ${start}, ${len}`);
-  const startIn = g.fresh("sin.");
-  g.emit(`${startIn} = and i1 ${sge}, ${slt}`);
+  // The clamp of the end into the record and the
+  // start-in-range test: at the default level they
+  // are the slice's value semantics; under the
+  // sharpened -O3 contract (piece 13) start and
+  // end are assumed in range and the descriptor is
+  // direct — last is the end itself, the count
+  // below unguarded.
+  let last: string;
+  let startIn: string | undefined;
+  if (o3) {
+    last = end;
+  } else {
+    const lm1 = g.fresh("lm1.");
+    g.emit(`${lm1} = sub i64 ${len}, 1`);
+    const upl = g.fresh("upl.");
+    g.emit(`${upl} = icmp slt i64 ${end}, ${lm1}`);
+    const up = g.fresh("up.");
+    g.emit(`${up} = select i1 ${upl}, i64 ${end}, i64 ${lm1}`);
+    const dnl = g.fresh("dnl.");
+    g.emit(`${dnl} = icmp sgt i64 ${end}, 0`);
+    const dn = g.fresh("dn.");
+    g.emit(`${dn} = select i1 ${dnl}, i64 ${end}, i64 0`);
+    last = g.fresh("last.");
+    g.emit(`${last} = select i1 ${fwd}, i64 ${up}, i64 ${dn}`);
+    const sge = g.fresh("sge.");
+    g.emit(`${sge} = icmp sge i64 ${start}, 0`);
+    const slt = g.fresh("slt.");
+    g.emit(`${slt} = icmp slt i64 ${start}, ${len}`);
+    startIn = g.fresh("sin.");
+    g.emit(`${startIn} = and i1 ${sge}, ${slt}`);
+  }
   const step = g.fresh("step.");
   g.emit(`${step} = select i1 ${fwd}, i64 1, i64 -1`);
   const diff = g.fresh("diff.");
@@ -4652,8 +4772,13 @@ function genGetRecord(
   g.emit(`${abs} = select i1 ${neg}, i64 ${ndiff}, i64 ${diff}`);
   const cnt1 = g.fresh("cnt1.");
   g.emit(`${cnt1} = add i64 ${abs}, 1`);
-  const count = g.fresh("count.");
-  g.emit(`${count} = select i1 ${startIn}, i64 ${cnt1}, i64 0`);
+  let count: string;
+  if (o3) {
+    count = cnt1;
+  } else {
+    count = g.fresh("count.");
+    g.emit(`${count} = select i1 ${startIn as string}, i64 ${cnt1}, i64 0`);
+  }
   const slots = g.fresh("slots.");
   g.emit(`${slots} = add i64 ${count}, 1`);
   const dst = genAlloc(g, slots);
@@ -4685,11 +4810,15 @@ function genGetRecord(
   g.emit(`${inext} = add i64 ${i}, 1`);
   g.emit(`br label %${hdrBlk}`);
   g.newBlock(exitBlk);
-  const has = g.fresh("has.");
-  g.emit(`${has} = icmp sgt i64 ${count}, 0`);
+  let has: string | undefined;
+  if (!o3) {
+    has = g.fresh("has.");
+    g.emit(`${has} = icmp sgt i64 ${count}, 0`);
+  }
   const pv0 = ptrToInt(g, dst);
+  if (o3) return { v: pv0, p: "1", kp: true };
   const v = g.fresh("gv.");
-  g.emit(`${v} = select i1 ${has}, i64 ${pv0}, i64 0`);
+  g.emit(`${v} = select i1 ${has as string}, i64 ${pv0}, i64 0`);
   const p = g.fresh("gp.");
   g.emit(`${p} = zext i1 ${has} to i32`);
   return { v, p, kp: false };
@@ -4711,12 +4840,12 @@ function genGet(
   const keyTree = tree.right;
   if (keyTree.type === "unit") {
     genExpr(g, tree.left, false, selfName, site, ctx);
-    return { v: "0", p: "0", kp: false };
+    return ctx.o3 ? { v: "0", p: "1", kp: true } : { v: "0", p: "0", kp: false };
   }
   const key = staticKey(keyTree) as StaticKey;
   if (key.kind === "name") {
     genExpr(g, tree.left, false, selfName, site, ctx);
-    return { v: "0", p: "0", kp: false };
+    return ctx.o3 ? { v: "0", p: "1", kp: true } : { v: "0", p: "0", kp: false };
   }
   const T = genExpr(g, tree.left, false, selfName, site, ctx) as Pair;
   const tShape = shapeOfTotal(tree.left, g.shapeEnv, kpScopeOfGen(g), shapeStateOf(ctx), site as string);
@@ -4734,7 +4863,7 @@ function genGet(
         : key.kind === "slice"
           ? key.from === 0 || key.from === -1
           : key.at === 0 || key.at === -1;
-    return hits ? T : { v: "0", p: "0", kp: false };
+    return hits ? T : ctx.o3 ? { v: "0", p: "1", kp: true } : { v: "0", p: "0", kp: false };
   }
   // A slice on a text (or a birthless char record):
   // the target may be a char — a length-1 slice's
@@ -4742,9 +4871,12 @@ function genGet(
   // of length 1 — and a slice on a char is `!_` in
   // the value stage, so the record read is guarded
   // on the length.
-  const charSlice = (tShape.kind === "text" || tShape.kind === "textish") && key.kind === "slice";
+  // Under the sharpened -O3 contract (piece 13)
+  // the length guard is deleted with every other
+  // presence test: the record read is direct.
+  const charSlice = !ctx.o3 && (tShape.kind === "text" || tShape.kind === "textish") && key.kind === "slice";
   const recordGet = (): Pair => {
-    if (!charSlice) return genGetRecord(g, T, key, tShape);
+    if (!charSlice) return genGetRecord(g, T, key, tShape, ctx.o3);
     const base = intToPtr(g, T.v);
     const len = heapLoad(g, base, "0");
     const isOne = g.fresh("isone.");
@@ -4755,7 +4887,7 @@ function genGet(
     const doneBlk = `getm.${id}`;
     g.emit(`br i1 ${isOne}, label %${voidBlk}, label %${recBlk}`);
     g.newBlock(recBlk);
-    const R = genGetRecord(g, T, key, tShape);
+    const R = genGetRecord(g, T, key, tShape, ctx.o3);
     const rEndBlk = g.curLabel();
     g.emit(`br label %${doneBlk}`);
     g.newBlock(voidBlk);
@@ -4767,7 +4899,7 @@ function genGet(
     g.emit(`${mp} = phi i32 [ ${R.p}, %${rEndBlk} ], [ 0, %${voidBlk} ]`);
     return { v: mv, p: mp, kp: false };
   };
-  if (!T.kp) {
+  if (!ctx.o3 && !T.kp) {
     const id = g.uniq();
     const bodyBlk = `get.${id}`;
     const voidBlk = `getn.${id}`;
@@ -4848,30 +4980,36 @@ function genProjectPairs(
   elems: readonly PatternElem[],
   pair: Pair,
   shape: Shape,
+  ctx: GenCtx,
 ): Map<string, Pair> {
   const out = new Map<string, Pair>();
+  // A name the projection cannot cover binds the
+  // void pair at the default level; under the
+  // sharpened -O3 contract (piece 13) it binds the
+  // carried 0 claimed present.
+  const absent: Pair = ctx.o3 ? { v: "0", p: "1", kp: true } : { v: "0", p: "0", kp: false };
   const bindVoid = (els: readonly PatternElem[]): void => {
     for (const e of els) {
       if (e.type === "bracket") bindVoid(e.elems);
-      else out.set(e.name, { v: "0", p: "0", kp: false });
+      else out.set(e.name, absent);
     }
   };
   if (shape.kind === "scalar" || shape.kind === "char") {
     elems.forEach((elem, i) => {
       if (i > 0) {
         if (elem.type === "bracket") bindVoid(elem.elems);
-        else out.set(elem.name, { v: "0", p: "0", kp: false });
+        else out.set(elem.name, absent);
         return;
       }
       if (elem.type === "bracket") {
-        for (const [n, q] of genProjectPairs(g, elem.elems, pair, shape)) out.set(n, q);
+        for (const [n, q] of genProjectPairs(g, elem.elems, pair, shape, ctx)) out.set(n, q);
       } else {
         out.set(elem.name, pair);
       }
     });
     return out;
   }
-  if (!pair.kp) {
+  if (!ctx.o3 && !pair.kp) {
     const id = g.uniq();
     const haveBlk = `proj.${id}`;
     const voidBlk = `projv.${id}`;
@@ -4879,7 +5017,7 @@ function genProjectPairs(
     g.emit(`br i1 ${pres1(g, pair)}, label %${haveBlk}, label %${voidBlk}`);
     g.newBlock(haveBlk);
     const inner = new Map<string, Pair>();
-    genProjectRecord(g, elems, pair, shape, inner);
+    genProjectRecord(g, elems, pair, shape, inner, ctx);
     const haveEnd = g.curLabel();
     g.emit(`br label %${doneBlk}`);
     g.newBlock(voidBlk);
@@ -4895,7 +5033,7 @@ function genProjectPairs(
     }
     return out;
   }
-  genProjectRecord(g, elems, pair, shape, out);
+  genProjectRecord(g, elems, pair, shape, out, ctx);
   return out;
 }
 
@@ -4912,11 +5050,17 @@ function genProjectRecord(
   pair: Pair,
   shape: Shape,
   out: Map<string, Pair>,
+  ctx: GenCtx,
 ): void {
   const base = intToPtr(g, pair.v);
   const len = shape.kind === "exact" ? `${shape.elems.length}` : heapLoad(g, base, "0");
   const elementPair = (i: number): Pair => {
-    if (positionCovered(shape, i)) {
+    // Under the sharpened -O3 contract (piece 13)
+    // every element loads directly and is claimed
+    // present — no length test, no select, no bit.
+    // A record shorter than the pattern reads past
+    // its end: outside the contract, named.
+    if (ctx.o3 || positionCovered(shape, i)) {
       const v = heapLoad(g, base, `${i + 1}`);
       return { v, p: "1", kp: true };
     }
@@ -4937,24 +5081,83 @@ function genProjectRecord(
     if (elem.type === "name") {
       out.set(elem.name, elementPair(i));
     } else if (elem.type === "spread") {
-      const rest = genGetRecord(g, pair, { kind: "slice", from: i }, shape);
-      out.set(elem.name, positionCovered(shape, i) ? { v: rest.v, p: "1", kp: true } : rest);
+      if (ctx.o3) {
+        out.set(elem.name, genSpreadRest(g, pair, shape, i));
+      } else {
+        const rest = genGetRecord(g, pair, { kind: "slice", from: i }, shape, false);
+        out.set(elem.name, positionCovered(shape, i) ? { v: rest.v, p: "1", kp: true } : rest);
+      }
     } else {
-      const inner = genProjectPairs(g, elem.elems, elementPair(i), elemShapeAt(shape, i));
+      const inner = genProjectPairs(g, elem.elems, elementPair(i), elemShapeAt(shape, i), ctx);
       for (const [n, q] of inner) out.set(n, q);
     }
   });
+}
+
+/** A spread's rest under the sharpened -O3
+ *  contract (piece 13): direct descriptor
+ *  arithmetic assuming the vessel's shape — the
+ *  count is len - i, clamped at 0 by one select so
+ *  an empty rest is a valid length-0 record (the
+ *  walk's condition tests that length as a value;
+ *  the clamp is value arithmetic, not a presence
+ *  test), then the slice copy itself, which is
+ *  representation and stays. An exact shape's
+ *  count is known at compile time. The rest is
+ *  claimed present like every -O3 pair. */
+function genSpreadRest(g: FnGen, pair: Pair, shape: Shape, i: number): Pair {
+  const base = intToPtr(g, pair.v);
+  let count: string;
+  if (shape.kind === "exact") {
+    count = `${Math.max(shape.elems.length - i, 0)}`;
+  } else {
+    const len = heapLoad(g, base, "0");
+    const raw = g.fresh("rcnt.");
+    g.emit(`${raw} = sub i64 ${len}, ${i}`);
+    const gt = g.fresh("rgt.");
+    g.emit(`${gt} = icmp sgt i64 ${len}, ${i}`);
+    count = g.fresh("rcount.");
+    g.emit(`${count} = select i1 ${gt}, i64 ${raw}, i64 0`);
+  }
+  const slots = g.fresh("rslots.");
+  g.emit(`${slots} = add i64 ${count}, 1`);
+  const dst = genAlloc(g, slots);
+  heapStore(g, dst, "0", count);
+  const id = g.uniq();
+  const hdrBlk = `rcp.${id}`;
+  const bodyBlk = `rcpb.${id}`;
+  const exitBlk = `rcpx.${id}`;
+  const entryBlk = g.curLabel();
+  g.emit(`br label %${hdrBlk}`);
+  g.newBlock(hdrBlk);
+  const j = g.fresh("ri.");
+  const jnext = g.fresh("rnext.");
+  g.emit(`${j} = phi i64 [ 0, %${entryBlk} ], [ ${jnext}, %${bodyBlk} ]`);
+  const more = g.fresh("rmore.");
+  g.emit(`${more} = icmp slt i64 ${j}, ${count}`);
+  g.emit(`br i1 ${more}, label %${bodyBlk}, label %${exitBlk}`);
+  g.newBlock(bodyBlk);
+  const sidx = g.fresh("rsidx.");
+  g.emit(`${sidx} = add i64 ${j}, ${i + 1}`);
+  const e = heapLoad(g, base, sidx);
+  const dslot = g.fresh("rdslot.");
+  g.emit(`${dslot} = add i64 ${j}, 1`);
+  heapStore(g, dst, dslot, e);
+  g.emit(`${jnext} = add i64 ${j}, 1`);
+  g.emit(`br label %${hdrBlk}`);
+  g.newBlock(exitBlk);
+  return { v: ptrToInt(g, dst), p: "1", kp: true };
 }
 
 /** A pattern mouth's entry prologue: the pattern's
  *  names take their pairs from the projection and
  *  their shape claims from the same projection of
  *  the mouth's claim. */
-function genPatternPrologue(g: FnGen, elems: readonly PatternElem[], pair: Pair, shape: Shape): void {
+function genPatternPrologue(g: FnGen, elems: readonly PatternElem[], pair: Pair, shape: Shape, ctx: GenCtx): void {
   const claims = new Map<string, Shape>();
   projectShape(shape, elems, claims);
   for (const [n, s] of claims) g.shapeEnv.set(n, s);
-  for (const [n, p] of genProjectPairs(g, elems, pair, shape)) g.env.set(n, p);
+  for (const [n, p] of genProjectPairs(g, elems, pair, shape, ctx)) g.env.set(n, p);
 }
 
 /**
@@ -4988,7 +5191,11 @@ function genExpr(
       return { v: tree.text, p: "1", kp: true };
     }
     case "void":
-      return { v: "0", p: "0", kp: false };
+      // Under the sharpened -O3 contract (piece 13)
+      // even the written `!_` is claimed present:
+      // its carried 0 flows, and branching on its
+      // absence is outside the contract.
+      return ctx.o3 ? { v: "0", p: "1", kp: true } : { v: "0", p: "0", kp: false };
     case "unit":
       return { v: "0", p: "1", kp: true };
     case "bracket": {
@@ -5005,6 +5212,15 @@ function genExpr(
       const bound = g.env.get(tree.text);
       if (bound) return bound;
       // A value definition: reference through the memo getter.
+      if (ctx.o3) {
+        // The sharpened -O3 contract (piece 13):
+        // the getter is bare like every definition,
+        // and its value is claimed present — a void
+        // value definition's carried value flows.
+        const res = g.fresh("get.");
+        g.emit(`${res} = call i64 ${getSym(tree.text)}()`);
+        return { v: res, p: "1", kp: true };
+      }
       const res = g.fresh("get.");
       g.emit(`${res} = call %pair ${getSym(tree.text)}()`);
       const pair = splitPair(g, res);
@@ -5193,6 +5409,10 @@ function genExpr(
  *  the tail-position call is generation-known-
  *  present. */
 function genKp(g: FnGen, tree: Tree, site: string | undefined, ctx: GenCtx): boolean {
+  // Under the sharpened -O3 contract (piece 13)
+  // every generated pair claims the constant
+  // present bit, whatever the tree.
+  if (ctx.o3) return true;
   switch (tree.type) {
     case "literal":
     case "unit":
@@ -5388,7 +5608,10 @@ function switchCaseOf(
   // The arm must return outright under piece 8's
   // rule; a may-answer-`!_` arm with rows behind
   // it breaks the run, its fall-through
-  // continuation not approximated. A nested block
+  // continuation not approximated. Under the
+  // sharpened -O3 contract (piece 13) every arm
+  // returns outright, so such arms join the run
+  // there (genKp answers true). A nested block
   // arm is outside the slice's generation here.
   const arm = row.value;
   if (arm.type === "block") return undefined;
@@ -5438,6 +5661,147 @@ function switchRunAt(
   }
   if (cases.length < 2) return undefined;
   return { subject: first.subject, cases, end };
+}
+
+/** A record's nonemptiness as a value test: load
+ *  the length, compare against 0. */
+function genLenNonzero(g: FnGen, recordValue: string): string {
+  const len = heapLoad(g, intToPtr(g, recordValue), "0");
+  const t = g.fresh("lenz.");
+  g.emit(`${t} = icmp ne i64 ${len}, 0`);
+  return t;
+}
+
+/** A get standing as a row's condition under the
+ *  sharpened -O3 contract (piece 13): its presence
+ *  is a value fact the record itself carries —
+ *  in-range-ness — so condition position generates
+ *  that test directly (one icmp on the length), as
+ *  piece 10 generates a comparison's truth. No
+ *  presence bit is materialized. The static-void
+ *  keys (name, unit) and a scalar/char target's
+ *  miss read false exactly, as value facts. */
+function genGetCondO3(
+  g: FnGen,
+  tree: Extract<Tree, { type: "infix" }>,
+  selfName: string | undefined,
+  site: string | undefined,
+  ctx: GenCtx,
+): string {
+  const keyTree = tree.right;
+  if (keyTree.type === "unit") {
+    genExpr(g, tree.left, false, selfName, site, ctx);
+    return "false";
+  }
+  const key = staticKey(keyTree) as StaticKey;
+  if (key.kind === "name") {
+    genExpr(g, tree.left, false, selfName, site, ctx);
+    return "false";
+  }
+  const T = genExpr(g, tree.left, false, selfName, site, ctx) as Pair;
+  const tShape = shapeOfTotal(tree.left, g.shapeEnv, kpScopeOfGen(g), shapeStateOf(ctx), site as string);
+  if (tShape.kind === "scalar" || tShape.kind === "char") {
+    const hits =
+      tShape.kind === "char"
+        ? key.kind !== "slice" && (key.at === 0 || key.at === -1)
+        : key.kind === "slice"
+          ? key.from === 0 || key.from === -1
+          : key.at === 0 || key.at === -1;
+    return hits ? "true" : "false";
+  }
+  const base = intToPtr(g, T.v);
+  const len = tShape.kind === "exact" ? `${tShape.elems.length}` : heapLoad(g, base, "0");
+  // Position `at` is in range exactly when the
+  // length covers it: at >= 0 needs len > at; a
+  // negative at counts from the end and needs
+  // len >= -at. A slice is present exactly when
+  // its start is in range the same way. An index
+  // beyond the i64-safe range is in range of
+  // nothing this stage builds.
+  const inRange = (at: number): string => {
+    if (!Number.isSafeInteger(at)) return "false";
+    const t = g.fresh("inr.");
+    if (at >= 0) g.emit(`${t} = icmp slt i64 ${at}, ${len}`);
+    else g.emit(`${t} = icmp sge i64 ${len}, ${-at}`);
+    return t;
+  };
+  if (key.kind === "pos" || key.kind === "one") return inRange(key.at);
+  const startIn = inRange(key.from);
+  if ((tShape.kind === "text" || tShape.kind === "textish") && startIn !== "false") {
+    // A slice on a length-1 text is the char slice:
+    // void in the value stage, a value fact here.
+    const notOne = g.fresh("notone.");
+    g.emit(`${notOne} = icmp ne i64 ${len}, 1`);
+    const t = g.fresh("sin.");
+    g.emit(`${t} = and i1 ${startIn}, ${notOne}`);
+    return t;
+  }
+  return startIn;
+}
+
+/** A row's condition under the sharpened -O3
+ *  contract (piece 13). Branching on values stays
+ *  exact: a comparison generates its truth, a get
+ *  its in-range test, a sequence name or a
+ *  construction its length test — value facts the
+ *  record carries, no presence bit anywhere. Every
+ *  other condition — arithmetic, a rescue, a call,
+ *  a void literal, a scalar name — is assumed
+ *  present and its row always taken: branching on
+ *  being `!_` is wholly outside the contract, and
+ *  that divergence is pinned loud in the tests.
+ *  The condition expression is still generated, so
+ *  evaluation (allocations, calls) is exact. */
+function genCondO3(
+  g: FnGen,
+  cond: Tree,
+  selfName: string | undefined,
+  site: string | undefined,
+  ctx: GenCtx,
+): string {
+  if (cond.type === "bracket") {
+    const inner = cond.inner;
+    if (inner.type === "infix" && COMPARE_OPS.has(inner.op)) {
+      return genCompareCond(g, inner.op, inner.left, inner.right, selfName, site, ctx);
+    }
+    if (inner.type === "construct") {
+      const pair = genExpr(g, cond, false, selfName, site, ctx) as Pair;
+      return genLenNonzero(g, pair.v);
+    }
+    if (inner.type === "bracket") {
+      genExpr(g, cond, false, selfName, site, ctx);
+      return "true";
+    }
+    return genCondO3(g, inner, selfName, site, ctx);
+  }
+  if (cond.type === "infix") {
+    if (COMPARE_OPS.has(cond.op)) {
+      return genCompareCond(g, cond.op, cond.left, cond.right, selfName, site, ctx);
+    }
+    if (cond.op === "'") return genGetCondO3(g, cond, selfName, site, ctx);
+    genExpr(g, cond, false, selfName, site, ctx);
+    return "true";
+  }
+  if (cond.type === "name") {
+    const bound = g.env.get(cond.text);
+    if (bound) {
+      const shape = g.shapeEnv.get(cond.text);
+      if (shape?.kind === "seq") return genLenNonzero(g, bound.v);
+      if (shape?.kind === "exact") return shape.elems.length > 0 ? "true" : "false";
+      return "true";
+    }
+    const pair = genExpr(g, cond, false, selfName, site, ctx) as Pair;
+    const shape = ctx.shapes.valueShapes.get(cond.text);
+    if (shape?.kind === "seq") return genLenNonzero(g, pair.v);
+    if (shape?.kind === "exact") return shape.elems.length > 0 ? "true" : "false";
+    return "true";
+  }
+  if (cond.type === "construct") {
+    const pair = genExpr(g, cond, false, selfName, site, ctx) as Pair;
+    return genLenNonzero(g, pair.v);
+  }
+  genExpr(g, cond, false, selfName, site, ctx);
+  return "true";
 }
 
 function genBlock(g: FnGen, body: BlockBody, selfName: string | undefined, site: string | undefined, ctx: GenCtx): void {
@@ -5495,7 +5859,13 @@ function genBlock(g: FnGen, body: BlockBody, selfName: string | undefined, site:
       const condTree =
         row.cond.type === "bracket" && row.cond.inner.type === "infix" ? row.cond.inner : row.cond;
       let cp: string;
-      if (condTree.type === "infix" && COMPARE_OPS.has(condTree.op)) {
+      if (ctx.o3) {
+        // The sharpened -O3 contract (piece 13):
+        // value-fact conditions generate their value
+        // test; every other condition is assumed
+        // present (see genCondO3).
+        cp = genCondO3(g, row.cond, selfName, site, ctx);
+      } else if (condTree.type === "infix" && COMPARE_OPS.has(condTree.op)) {
         cp = genCompareCond(g, condTree.op, condTree.left, condTree.right, selfName, site, ctx);
       } else {
         const cond = genExpr(g, row.cond, false, selfName, site, ctx) as Pair;
@@ -5507,21 +5877,14 @@ function genBlock(g: FnGen, body: BlockBody, selfName: string | undefined, site:
       g.emit(`br i1 ${cp}, label %${take}, label %${next}`);
       g.newBlock(take);
       const arm = row.value as Tree;
-      // Under the -O3 contract an arm whose
-      // generated pair is claim-present — a call
-      // arm above all, its result claimed at the
-      // site — also returns outright (piece 11):
-      // there is no presence crossing a mouth for
-      // the fall-through test to read. An arm with
-      // a locally-born bit (a comparison, a
-      // division, a get) keeps the test below:
-      // that fall-through is the branching
-      // delivering absence, the premise itself.
-      if (
-        last ||
-        exprKp(arm, kpScopeOfGen(g), ctx.presence, site) ||
-        (ctx.o3 && genKp(g, arm, site, ctx))
-      ) {
+      // Under the sharpened -O3 contract (piece 13)
+      // every arm returns directly in tail position:
+      // the fall-through presence test is deleted,
+      // and a void arm's carried value is the
+      // answer where the oracle would fall through —
+      // branching on being `!_` is wholly outside
+      // the contract, pinned loud in the tests.
+      if (ctx.o3 || last || exprKp(arm, kpScopeOfGen(g), ctx.presence, site)) {
         const val = genExpr(g, arm, tailSafeArm(g, arm, selfName, site, ctx), selfName, site, ctx);
         if (val !== null) retPair(g, val);
       } else {
@@ -5539,7 +5902,7 @@ function genBlock(g: FnGen, body: BlockBody, selfName: string | undefined, site:
       if (!last) g.newBlock();
     }
   }
-  if (!g.terminated()) retPair(g, { v: "0", p: "0", kp: false });
+  if (!g.terminated()) retPair(g, ctx.o3 ? { v: "0", p: "1", kp: true } : { v: "0", p: "0", kp: false });
 }
 
 function genBody(g: FnGen, body: Tree | BlockBody, selfName: string | undefined, site: string | undefined, ctx: GenCtx): void {
@@ -5819,7 +6182,11 @@ export function compileProgramLlvm(
     out.push(`target datalayout = "e-m:e-p:64:64-i64:64-i128:128-n64-S128"`);
     out.push(`target triple = "riscv64-unknown-elf"`);
   }
-  out.push(`%pair = type { i64, i32 }`);
+  // Under the sharpened -O3 contract (piece 13)
+  // no definition carries the pair, so the type is
+  // not declared at all: an -O3 module contains no
+  // %pair anywhere.
+  if (!o3) out.push(`%pair = type { i64, i32 }`);
   out.push(`declare void @sign_print_result(i64, i32)`);
   out.push(`declare void @sign_print_seq(i64, i32, ptr)`);
   out.push(`declare void @sign_print_char(i64, i32)`);
@@ -5854,17 +6221,25 @@ export function compileProgramLlvm(
   }
   if (descGlobals.size > 0) out.push(``);
 
-  // Memo cells for value definitions.
+  // Memo cells for value definitions. Under -O3
+  // there is no presence to memoize: val and done
+  // only.
   for (const d of valueDefs) {
     out.push(`${memoSym(d.name, "val")} = internal global i64 0`);
-    out.push(`${memoSym(d.name, "pres")} = internal global i32 0`);
+    if (!o3) out.push(`${memoSym(d.name, "pres")} = internal global i32 0`);
     out.push(`${memoSym(d.name, "done")} = internal global i32 0`);
   }
   if (valueDefs.length > 0) out.push(``);
 
   // Memoized getters: the done-test every reference pays.
+  // Under the sharpened -O3 contract (piece 13) a
+  // getter is bare like every definition: it stores
+  // and answers the carried value alone, claimed
+  // present — a void value definition's carried
+  // value is what the surface prints.
   for (const d of valueDefs) {
     const g = new FnGen();
+    if (o3) g.bare = true;
     const done = g.fresh("done.");
     g.emit(`${done} = load i32, ptr ${memoSym(d.name, "done")}`);
     const isDone = g.fresh("isdone.");
@@ -5872,22 +6247,26 @@ export function compileProgramLlvm(
     g.emit(`br i1 ${isDone}, label %have, label %calc`);
     g.newBlock("have");
     const hv = g.fresh("hv.");
-    const hp = g.fresh("hp.");
     g.emit(`${hv} = load i64, ptr ${memoSym(d.name, "val")}`);
-    g.emit(`${hp} = load i32, ptr ${memoSym(d.name, "pres")}`);
-    retPair(g, { v: hv, p: hp, kp: false });
+    if (o3) {
+      retPair(g, { v: hv, p: "1", kp: true });
+    } else {
+      const hp = g.fresh("hp.");
+      g.emit(`${hp} = load i32, ptr ${memoSym(d.name, "pres")}`);
+      retPair(g, { v: hv, p: hp, kp: false });
+    }
     g.newBlock("calc");
     // Every return out of the body stores the pair
     // into the memo cells and sets the done flag
     // first — the store-on-the-way-out hook.
     g.retHook = (pair: Pair): void => {
       g.emit(`store i64 ${pair.v}, ptr ${memoSym(d.name, "val")}`);
-      g.emit(`store i32 ${pair.p}, ptr ${memoSym(d.name, "pres")}`);
+      if (!o3) g.emit(`store i32 ${pair.p}, ptr ${memoSym(d.name, "pres")}`);
       g.emit(`store i32 1, ptr ${memoSym(d.name, "done")}`);
       emitRetPair(g, pair);
     };
     genBody(g, d.body, undefined, d.name, ctx);
-    out.push(g.render(`%pair ${getSym(d.name)}()`));
+    out.push(g.render(o3 ? `i64 ${getSym(d.name)}() align 32` : `%pair ${getSym(d.name)}()`));
     out.push(``);
   }
 
@@ -5895,18 +6274,16 @@ export function compileProgramLlvm(
   for (const d of fnDefs) {
     const paramShapes = ctx.shapes.paramShapes.get(d.name) ?? d.mouths.map(() => ANY);
     if (o3) {
-      // The -O3 contract (piece 11): an internal
-      // definition is bare unconditionally — piece
-      // 9's twin shape as the only shape, with no
-      // eligibility gate and no wrapper. The
-      // mouths bind as present pairs (a pattern
-      // mouth's prologue reads its record
-      // unguarded, the element pairs keeping their
-      // local bits), the body generates by the
-      // same code as any body under the -O3
-      // claims, and every exit is `ret i64` of
-      // the carried value: absence does not cross
-      // the mouth in either direction.
+      // The sharpened -O3 contract (piece 13): an
+      // internal definition is bare unconditionally
+      // — piece 9's twin shape as the only shape,
+      // with no eligibility gate and no wrapper. The
+      // mouths bind as claimed-present pairs (a
+      // pattern mouth's prologue projects directly,
+      // every element claimed present), the body
+      // generates under the assumption throughout,
+      // and every exit is `ret i64` of the carried
+      // value.
       const g = new FnGen();
       g.bare = true;
       const params = d.mouths.map((_, i) => `i64 %a${i}`).join(", ");
@@ -5916,7 +6293,7 @@ export function compileProgramLlvm(
           g.env.set(m.name, pair);
           g.shapeEnv.set(m.name, paramShapes[i] as Shape);
         } else {
-          genPatternPrologue(g, m.elems, pair, paramShapes[i] as Shape);
+          genPatternPrologue(g, m.elems, pair, paramShapes[i] as Shape, ctx);
         }
       });
       const increments = ctx.closedForms.get(d.name);
@@ -5925,7 +6302,14 @@ export function compileProgramLlvm(
       } else {
         genBody(g, d.body, d.name, d.name, ctx);
       }
-      out.push(g.render(`i64 ${fnSym(d.name)}(${params})`));
+      // Definitions align to 32 under -O3: the
+      // surface shrink shifted loop entry addresses
+      // by 16 bytes and identical loop code measured
+      // 2x slower at the shifted offset on x86-64
+      // (front-end alignment lottery, measured in
+      // probes/o3-sharp); align 32 restores it and
+      // is harmless padding on riscv64.
+      out.push(g.render(`i64 ${fnSym(d.name)}(${params}) align 32`));
       out.push(``);
       continue;
     }
@@ -5952,7 +6336,7 @@ export function compileProgramLlvm(
           t.env.set(m.name, pair);
           t.shapeEnv.set(m.name, paramShapes[i] as Shape);
         } else {
-          genPatternPrologue(t, m.elems, pair, paramShapes[i] as Shape);
+          genPatternPrologue(t, m.elems, pair, paramShapes[i] as Shape, ctx);
         }
       });
       genBody(t, d.body, d.name, d.name, ctx);
@@ -6011,7 +6395,7 @@ export function compileProgramLlvm(
         g.env.set(m.name, pair);
         g.shapeEnv.set(m.name, paramShapes[i] as Shape);
       } else {
-        genPatternPrologue(g, m.elems, pair, paramShapes[i] as Shape);
+        genPatternPrologue(g, m.elems, pair, paramShapes[i] as Shape, ctx);
       }
     });
     const increments = ctx.closedForms.get(d.name);
@@ -6032,8 +6416,19 @@ export function compileProgramLlvm(
     const g = new FnGen();
     for (const d of valueDefs) {
       const res = g.fresh("r.");
-      g.emit(`${res} = call %pair ${getSym(d.name)}()`);
-      const pair = splitPair(g, res);
+      let pair: Pair;
+      if (o3) {
+        // The sharpened -O3 contract (piece 13):
+        // the entry prints the carried value with
+        // the constant present flag — a void program
+        // result prints its carried value, not `!_`,
+        // pinned loud in the tests.
+        g.emit(`${res} = call i64 ${getSym(d.name)}()`);
+        pair = { v: res, p: "1", kp: true };
+      } else {
+        g.emit(`${res} = call %pair ${getSym(d.name)}()`);
+        pair = splitPair(g, res);
+      }
       // A sequence-valued definition prints through
       // the runtime's sequence walker, under the
       // descriptor its shape derived; a char through
