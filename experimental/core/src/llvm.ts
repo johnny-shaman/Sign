@@ -721,17 +721,49 @@
  * length-vs-element (true, but the copy scopes
  * already cover the hot dependency).
  *
+ * Composition and point-free forms (piece 15):
+ * a statically known composition is a static
+ * pipeline — the notation is itself the name, so
+ * no function object is generated. Composition,
+ * alias, partial-application, point-free and
+ * identity definitions desugar to synthetic
+ * lambda definitions whose bodies are the direct
+ * pipeline (captures snapshot into hidden
+ * memoized value definitions), and calls expand
+ * the chain at the call site where the binding
+ * law allows: alias and partial calls always,
+ * composition / point-free / identity calls only
+ * at a known-present input, because compression
+ * happens at the composed mouth before any stage
+ * runs — expanding at a may-void input would run
+ * the first stage on void and answer differently
+ * (measured). Presence, shape, binding-law,
+ * switch lowering and bare-twin / -O3 generation
+ * then see ordinary calls and infix trees. A
+ * pipeline whose intermediate stage may answer
+ * void may itself answer the next stage's
+ * function value; generation answers the void
+ * pair on that path, and callers that would
+ * observe the function inside the program are
+ * refused by the binding-law pass. Named
+ * refusals: mapping point-free forms, a
+ * composition stage whose arity is not one, a
+ * partial capture that may be void, and function
+ * forms stored as values.
+ *
  * Outside this piece's slice, each with its skip
  * reason below: FPU arithmetic (floats), UInt and
  * address literals, structures,
- * compositions and point-free forms, delays and
- * closures (`$` / `@`, function values — including
- * a call a void argument may leave partially
- * applied, where the resulting function value
- * would be observed inside the program (bound
- * into a call's mouth, or answered by a function
- * definition), and written partial applications
- * and over-application), parameter defaults,
+ * mapping point-free forms, multi-mouth
+ * composition stages, partial captures that may
+ * be void, delays and closures (`$` / `@`,
+ * function values — including a call a void
+ * argument may leave partially applied, where
+ * the resulting function value would be observed
+ * inside the program (bound into a call's mouth,
+ * or answered by a function definition), and
+ * function forms stored as values), parameter
+ * defaults,
  * inputs and `#` outputs, and
  * the GiB-scale memory layout (the runtime assets
  * still use a small fixed stack).
@@ -812,6 +844,8 @@ interface Def {
    *  kept. */
   readonly form: "plain" | "rows" | "pattern";
   readonly body: Tree | BlockBody;
+  readonly hidden?: boolean;
+  readonly staticFn?: boolean;
   readonly deps: Set<string>;
   reason: string | undefined;
 }
@@ -1145,6 +1179,645 @@ function completeRowCalls(rows: readonly ReadRow[]): readonly ReadRow[] {
   }
 
   return rows.map((r) => ({ ...r, tree: walk(r.tree, new Set()) }));
+}
+
+
+/* ------------------------------------------------------------------ */
+/* Composition and point-free forms (piece 15): statically-known       */
+/* function forms are desugared to synthetic lambda definitions and    */
+/* direct call pipelines before row-call completion. The designer's    */
+/* principle is that point-free notation is itself the name: no        */
+/* closure object and no indirect call is generated for a static       */
+/* composition. Presence, shape, binding-law, switch and -O3 passes    */
+/* therefore see through the pipeline exactly as through a named       */
+/* chain. Captures in a definition are snapshotted once through a      */
+/* hidden memoized value definition (literal/name captures already     */
+/* are that snapshot); a partial capture that may be void is refused,  */
+/* because binding-law compression means it did not statically drop    */
+/* a mouth. Composition stages admitted here each take one mouth; a    */
+/* multi-mouth stage would leave a partial intermediate, so it is      */
+/* refused by name rather than approximated. Mapping point-free forms  */
+/* likewise stay named refusals in this piece: they need a sequence    */
+/* walker, not a direct pipeline.                                      */
+/* ------------------------------------------------------------------ */
+
+interface StaticFnRefusal {
+  readonly reason: string;
+  readonly arity?: number;
+}
+
+interface DesugaredRows {
+  readonly rows: readonly ReadRow[];
+  readonly refusals: ReadonlyMap<string, StaticFnRefusal>;
+  readonly hidden: ReadonlySet<string>;
+  readonly staticNames: ReadonlySet<string>;
+}
+
+function desugarStaticFunctions(rows: readonly ReadRow[]): DesugaredRows {
+  const firstTree = new Map<string, Tree>();
+  for (const r of rows) {
+    if (r.type === "define" && !firstTree.has(r.name)) firstTree.set(r.name, r.tree);
+  }
+  const usedNames = new Set<string>(firstTree.keys());
+  for (const r of rows) collectTreeNames(r.tree, usedNames);
+  let freshId = 0;
+  const freshName = (base: string): string => {
+    let name = `__sign_${base}_${freshId++}`;
+    while (usedNames.has(name)) name = `__sign_${base}_${freshId++}`;
+    usedNames.add(name);
+    return name;
+  };
+  const hiddenRows: ReadRow[] = [];
+  const hidden = new Set<string>();
+
+  const unwrap = (tree: Tree): Tree => {
+    let t = tree;
+    for (;;) {
+      if (t.type === "bracket") t = t.inner;
+      else if (t.type === "marked" && t.marks.length === 1 && t.marks[0] === "#") t = t.core;
+      else return t;
+    }
+  };
+  const isMap = (tree: Tree): boolean => {
+    const t = tree.type === "bracket" ? tree.inner : tree;
+    return t.type === "marked" && t.marks.includes(",map");
+  };
+  const unroll = (tree: Tree): { head: Tree; args: Tree[] } => {
+    const args: Tree[] = [];
+    let head: Tree = tree;
+    while (head.type === "apply") {
+      args.unshift(head.arg);
+      head = head.fn;
+    }
+    return { head, args };
+  };
+
+  // Arity derivation by rounds. A composition is
+  // admitted only when every stage is known to
+  // take exactly one mouth (a self-stage is the
+  // one cyclic case whose arity the composition
+  // itself fixes at one, when another stage
+  // already proves the pipeline's shape).
+  const arity = new Map<string, number>();
+  for (const [name, tree] of firstTree) {
+    const t = unwrap(tree);
+    if (t.type === "lambda") arity.set(name, mouthsOf(t).length);
+    else if (t.type === "pointfree" || t.type === "unit" || isMap(tree)) arity.set(name, 1);
+  }
+  const stageArity = (tree: Tree, selfName?: string): number | undefined => {
+    const t = unwrap(tree);
+    switch (t.type) {
+      case "unit":
+      case "pointfree":
+        return 1;
+      case "name":
+        return arity.get(t.text) ?? (t.text === selfName ? 1 : undefined);
+      case "compose":
+        return t.stages.every((s) => stageArity(s, selfName) === 1) ? 1 : undefined;
+      case "apply": {
+        const { head, args } = unroll(t);
+        const h = unwrap(head);
+        if (h.type !== "name") return undefined;
+        const target = arity.get(h.text);
+        return target !== undefined && args.length < target ? target - args.length : undefined;
+      }
+      case "lambda":
+        return mouthsOf(t).length;
+      default:
+        return isMap(tree) ? 1 : undefined;
+    }
+  };
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const [name, tree] of firstTree) {
+      if (arity.has(name)) continue;
+      const t = unwrap(tree);
+      let derived: number | undefined;
+      if (t.type === "name") derived = arity.get(t.text);
+      else if (t.type === "compose") {
+        derived = t.stages.every((s) => stageArity(s, name) === 1) ? 1 : undefined;
+      } else if (t.type === "apply") {
+        const { head, args } = unroll(t);
+        const h = unwrap(head);
+        if (h.type === "name") {
+          const target = arity.get(h.text);
+          if (target !== undefined && args.length < target) derived = target - args.length;
+        }
+      }
+      if (derived !== undefined) {
+        arity.set(name, derived);
+        grew = true;
+      }
+    }
+  }
+
+  const denotesFn = (tree: Tree, seen: ReadonlySet<string>): boolean => {
+    const t = unwrap(tree);
+    switch (t.type) {
+      case "lambda":
+      case "pointfree":
+      case "unit":
+      case "compose":
+        return true;
+      case "name": {
+        if (arity.has(t.text)) return true;
+        if (seen.has(t.text)) return false;
+        const target = firstTree.get(t.text);
+        return target !== undefined && denotesFn(target, new Set([...seen, t.text]));
+      }
+      case "apply": {
+        const { head, args } = unroll(t);
+        const h = unwrap(head);
+        return h.type === "name" && arity.has(h.text) && args.length < (arity.get(h.text) as number);
+      }
+      default:
+        return isMap(tree);
+    }
+  };
+
+  const knownPresentCapture = (tree: Tree, seen: ReadonlySet<string> = new Set()): boolean => {
+    const t = unwrap(tree);
+    switch (t.type) {
+      case "literal":
+      case "unit":
+        return literalReason(t.type === "literal" ? t.text : "0") === undefined;
+      case "construct":
+        return t.items.length > 0 && t.items.every((i) => knownPresentCapture(i, seen));
+      case "name": {
+        if (seen.has(t.text) || arity.has(t.text)) return false;
+        const target = firstTree.get(t.text);
+        return target !== undefined && knownPresentCapture(target, new Set([...seen, t.text]));
+      }
+      case "infix":
+        if (t.op === "|") return knownPresentCapture(t.left, seen) || knownPresentCapture(t.right, seen);
+        if (t.op === "+" || t.op === "-" || t.op === "*") {
+          return knownPresentCapture(t.left, seen) && knownPresentCapture(t.right, seen);
+        }
+        if (t.op === "/") {
+          const d = unwrap(t.right);
+          return knownPresentCapture(t.left, seen) && d.type === "literal" && /^-?\d+$/.test(d.text) && BigInt(d.text) !== 0n;
+        }
+        return false;
+      default:
+        return false;
+    }
+  };
+
+  const templates = new Map<string, { params: string[]; body: Tree; always: boolean }>();
+  const expansionStack = new Set<string>();
+  const subst = (tree: Tree, env: ReadonlyMap<string, Tree>): Tree => {
+    switch (tree.type) {
+      case "name":
+        return env.get(tree.text) ?? tree;
+      case "apply":
+        return { type: "apply", fn: subst(tree.fn, env), arg: subst(tree.arg, env) };
+      case "bracket":
+        return { type: "bracket", inner: subst(tree.inner, env) };
+      case "infix":
+        return tree.op === "'"
+          ? { ...tree, left: subst(tree.left, env) }
+          : { ...tree, left: subst(tree.left, env), right: subst(tree.right, env) };
+      case "construct":
+        return { type: "construct", items: tree.items.map((i) => subst(i, env)) };
+      case "product":
+        return { type: "product", items: tree.items.map((i) => subst(i, env)) };
+      default:
+        return tree;
+    }
+  };
+
+  const knownPresentArg = (tree: Tree, presentLocals: ReadonlySet<string>): boolean => {
+    const t = unwrap(tree);
+    if (t.type === "name" && presentLocals.has(t.text)) return true;
+    if (knownPresentCapture(t)) return true;
+    if (t.type === "construct") return t.items.length > 0 && t.items.every((i) => knownPresentArg(i, presentLocals));
+    if (t.type === "infix") {
+      if (t.op === "|") return knownPresentArg(t.left, presentLocals) || knownPresentArg(t.right, presentLocals);
+      if (t.op === "+" || t.op === "-" || t.op === "*") {
+        return knownPresentArg(t.left, presentLocals) && knownPresentArg(t.right, presentLocals);
+      }
+      if (t.op === "/") {
+        const d = unwrap(t.right);
+        return knownPresentArg(t.left, presentLocals) && d.type === "literal" && /^-?\d+$/.test(d.text) && BigInt(d.text) !== 0n;
+      }
+    }
+    return false;
+  };
+
+  // Whether expanding a pipeline tree at a call
+  // site keeps every intermediate mouth fed a
+  // known-present argument. Expansion is an
+  // optimization: it must never turn an admitted
+  // call into a refused one, so a pipeline whose
+  // intermediate stage may answer void (a named
+  // stage feeding the next) stays a call to the
+  // synthetic body, whose tail answers the void
+  // pair on that path.
+  const pipelineSafe = (tree: Tree, presentLocals: ReadonlySet<string>): boolean => {
+    const t = unwrap(tree);
+    switch (t.type) {
+      case "apply": {
+        const { args } = unroll(t);
+        return args.every((a) => knownPresentArg(a, presentLocals));
+      }
+      case "infix":
+        return pipelineSafe(t.left, presentLocals) && pipelineSafe(t.right, presentLocals);
+      default:
+        return true;
+    }
+  };
+
+  // Rewrite applied static heads inside a body to
+  // direct pipelines. Unapplied function forms are
+  // left standing: stored as values, they keep
+  // their named refusals at the slice check.
+  const rewrite = (tree: Tree, locals: ReadonlySet<string>, presentLocals: ReadonlySet<string> = new Set(), selfName?: string): Tree => {
+    switch (tree.type) {
+      case "apply": {
+        const { head, args } = unroll(tree);
+        const h = unwrap(head);
+        const rewrittenArgs = args.map((a) => rewrite(a, locals, presentLocals, selfName));
+        if (h.type === "compose" && args.length === 1 && knownPresentArg(rewrittenArgs[0] as Tree, presentLocals)) {
+          const piped = pipeline(h.stages, rewrittenArgs[0] as Tree, locals, false);
+          const lastStage = unwrap(h.stages[h.stages.length - 1] as Tree);
+          const selfTail = selfName !== undefined && lastStage.type === "name" && lastStage.text === selfName;
+          if (piped !== undefined && (pipelineSafe(piped, presentLocals) || selfTail)) return piped;
+          if (piped !== undefined) {
+            const hoisted = hoistPipeline(h.stages, rewrittenArgs[0] as Tree, locals);
+            if (hoisted !== undefined) return hoisted;
+          }
+        }
+        if ((h.type === "pointfree" || h.type === "unit") && args.length === 1 && knownPresentArg(rewrittenArgs[0] as Tree, presentLocals)) {
+          const staged = stageTree(h, rewrittenArgs[0] as Tree, locals, false);
+          if (staged !== undefined) return staged;
+        }
+        if (h.type === "apply") {
+          const inner = unroll(h);
+          const ih = unwrap(inner.head);
+          if (ih.type === "name" && !locals.has(ih.text)) {
+            const target = arity.get(ih.text);
+            const captures = inner.args.map((a) => rewrite(a, locals, presentLocals, selfName));
+            if (target !== undefined && captures.length + rewrittenArgs.length === target) {
+              let call: Tree = { type: "name", text: ih.text };
+              for (const a of [...captures, ...rewrittenArgs]) call = { type: "apply", fn: call, arg: a };
+              return call;
+            }
+          }
+        }
+        if (
+          h.type === "name" &&
+          !locals.has(h.text) &&
+          templates.has(h.text) &&
+          !expansionStack.has(h.text)
+        ) {
+          const template = templates.get(h.text) as { params: string[]; body: Tree; always: boolean };
+          if (
+            rewrittenArgs.length === template.params.length &&
+            (template.always ||
+              (rewrittenArgs.every((a) => knownPresentArg(a, presentLocals)) &&
+                pipelineSafe(template.body, new Set(template.params))))
+          ) {
+            const env = new Map(template.params.map((p, i) => [p, rewrittenArgs[i] as Tree] as const));
+            expansionStack.add(h.text);
+            try {
+              return rewrite(subst(template.body, env), locals, presentLocals, selfName);
+            } finally {
+              expansionStack.delete(h.text);
+            }
+          }
+        }
+        let call: Tree = rewrite(head, locals, presentLocals, selfName);
+        for (const a of rewrittenArgs) call = { type: "apply", fn: call, arg: a };
+        return call;
+      }
+      case "bracket":
+        return { type: "bracket", inner: rewrite(tree.inner, locals, presentLocals, selfName) };
+      case "infix":
+        return tree.op === "'"
+          ? { ...tree, left: rewrite(tree.left, locals, presentLocals, selfName) }
+          : { ...tree, left: rewrite(tree.left, locals, presentLocals, selfName), right: rewrite(tree.right, locals, presentLocals, selfName) };
+      case "construct":
+        return { type: "construct", items: tree.items.map((i) => rewrite(i, locals, presentLocals, selfName)) };
+      case "product":
+        return { type: "product", items: tree.items.map((i) => rewrite(i, locals, presentLocals, selfName)) };
+      case "compose":
+        return { type: "compose", stages: tree.stages.map((s) => rewrite(s, locals, presentLocals, selfName)) };
+      case "pointfree":
+        return { ...tree, args: tree.args.map((a) => rewrite(a, locals, presentLocals, selfName)) };
+      case "marked":
+        return { ...tree, core: rewrite(tree.core, locals) };
+      case "struct": {
+        const inner = new Set([...locals, ...tree.fields.map((f) => f.name)]);
+        return { type: "struct", fields: tree.fields.map((f) => ({ ...f, value: rewrite(f.value, inner, presentLocals, selfName) })) };
+      }
+      case "lambda": {
+        const inner = new Set([...locals, ...tree.params]);
+        const rowsOf = tree.rows ?? tree.seats;
+        if (rowsOf !== undefined) {
+          for (const row of rowsOf) {
+            if (row.type === "bracket") for (const n of patternNamesOf(row.elems)) inner.add(n);
+          }
+        }
+        if (tree.pattern !== undefined) for (const n of patternNamesOf(tree.pattern)) inner.add(n);
+        const present = new Set<string>();
+        if (tree.pattern === undefined) {
+          const rowsOf2 = tree.rows ?? tree.seats;
+          if (rowsOf2 === undefined) for (const n of tree.params) present.add(n);
+          else for (const row of rowsOf2) if (row.type === "name") present.add(row.name);
+        }
+        return { ...tree, body: rewriteBody(tree.body, inner, present) };
+      }
+      default:
+        return tree;
+    }
+  };
+  const rewriteBody = (body: Tree | BlockBody, locals: ReadonlySet<string>, presentLocals: ReadonlySet<string> = new Set(), selfName?: string): Tree | BlockBody => {
+    if (body.type !== "block") return rewrite(body, locals, presentLocals, selfName);
+    return {
+      type: "block",
+      rows: body.rows.map((row) =>
+        row.type === "row"
+          ? { ...row, tree: rewrite(row.tree, locals, presentLocals, selfName) }
+          : {
+              ...row,
+              cond: rewrite(row.cond, locals, presentLocals, selfName),
+              value: row.value.type === "block" ? (rewriteBody(row.value, locals, presentLocals, selfName) as BlockBody) : rewrite(row.value, locals, presentLocals, selfName),
+            },
+      ),
+    };
+  };
+
+  // Snapshot a definition's capture once. A literal
+  // or a value definition's name already is the
+  // snapshot; anything else is hoisted into a
+  // hidden memoized value definition.
+  const snapshot = (tree: Tree): Tree => {
+    const t = unwrap(tree);
+    if (t.type === "literal" || t.type === "unit") return tree;
+    if (t.type === "name" && !arity.has(t.text) && firstTree.has(t.text)) return tree;
+    const name = freshName("capture");
+    hidden.add(name);
+    hiddenRows.push({
+      type: "define",
+      line: 0,
+      text: `${name}:`,
+      name,
+      tree: rewrite(tree, new Set()),
+      kind: "A",
+    });
+    return { type: "name", text: name };
+  };
+
+  const stageTree = (
+    stage: Tree,
+    input: Tree,
+    locals: ReadonlySet<string>,
+    closed: boolean,
+    selfName?: string,
+  ): Tree | undefined => {
+    const t = unwrap(stage);
+    switch (t.type) {
+      case "unit":
+        return input;
+      case "pointfree": {
+        if (t.args.length > 1) return undefined;
+        if (t.args.length === 0) return input;
+        const capture = closed ? snapshot(t.args[0] as Tree) : rewrite(t.args[0] as Tree, locals);
+        // A unit-form point-free stage ([0 <]) carries
+        // its subject; written as the infix 0 < input
+        // that reading holds only while the subject is
+        // not a bare literal (0 < 5 carries the left).
+        // Where the input is a literal — or becomes one
+        // when a call expands the pipeline — wrap it in
+        // a rescue so the subject stays an expression:
+        // exact at a present input, and a void input
+        // still answers void through the comparison.
+        const unitCapture =
+          capture.type === "literal" && (capture.text === "0" || capture.text === "1");
+        const subject =
+          t.missing === "right" && unitCapture && ["<", "<=", ">", ">="].includes(t.op)
+            ? { type: "infix", op: "|", opName: "|", left: input, right: { type: "literal", text: "0" } } as Tree
+            : input;
+        const left = t.missing === "left" ? input : capture;
+        const right = t.missing === "left" ? capture : subject;
+        return { type: "infix", op: t.op, opName: t.op, left, right };
+      }
+      case "name": {
+        if (locals.has(t.text)) return undefined;
+        if ((arity.get(t.text) ?? (t.text === selfName ? 1 : undefined)) !== 1) return undefined;
+        return { type: "apply", fn: { type: "name", text: t.text }, arg: input };
+      }
+      case "compose":
+        return pipeline(t.stages, input, locals, closed, selfName);
+      case "apply": {
+        const { head, args } = unroll(t);
+        const h = unwrap(head);
+        if (h.type !== "name" || locals.has(h.text)) return undefined;
+        const target = arity.get(h.text);
+        if (target === undefined || target - args.length !== 1) return undefined;
+        if (closed && !args.every((a) => knownPresentCapture(a))) return undefined;
+        let call: Tree = { type: "name", text: h.text };
+        for (const a of args) {
+          call = { type: "apply", fn: call, arg: closed ? snapshot(a) : rewrite(a, locals) };
+        }
+        return { type: "apply", fn: call, arg: input };
+      }
+      default:
+        return undefined;
+    }
+  };
+  const pipeline = (
+    stages: readonly Tree[],
+    input: Tree,
+    locals: ReadonlySet<string>,
+    closed: boolean,
+    selfName?: string,
+  ): Tree | undefined => {
+    let current = input;
+    for (const stage of stages) {
+      const next = stageTree(stage, current, locals, closed, selfName);
+      if (next === undefined) return undefined;
+      current = next;
+    }
+    return current;
+  };
+
+  // An applied composition whose intermediate
+  // stages may answer void cannot expand at the
+  // site (the expansion would feed a possibly-
+  // function value into the next mouth, where the
+  // composed mouth's compression is the semantics).
+  // Hoist it into a hidden static pipeline
+  // definition and call that: the same direct
+  // chain, judged by the same resultMayFn rules
+  // as a named composed definition. Stages
+  // mentioning locals cannot hoist.
+  const mentionsLocal = (tree: unknown, locals: ReadonlySet<string>): boolean => {
+    if (tree === null || typeof tree !== "object") return false;
+    const t = tree as { type?: string; text?: string };
+    if (t.type === "name" && t.text !== undefined && locals.has(t.text)) return true;
+    return Object.values(tree as Record<string, unknown>).some((v) =>
+      Array.isArray(v) ? v.some((i) => mentionsLocal(i, locals)) : mentionsLocal(v, locals),
+    );
+  };
+  const hoistPipeline = (
+    stages: readonly Tree[],
+    input: Tree,
+    locals: ReadonlySet<string>,
+  ): Tree | undefined => {
+    if (stages.some((s) => mentionsLocal(s, locals))) return undefined;
+    const param = freshName("arg");
+    const body = pipeline(stages, { type: "name", text: param }, new Set(), true);
+    if (body === undefined) return undefined;
+    const name = freshName("pipe");
+    hidden.add(name);
+    templates.set(name, { params: [param], body, always: false });
+    hiddenRows.push({
+      type: "define",
+      line: 0,
+      text: `${name}:`,
+      name,
+      tree: { type: "lambda", params: [param], body },
+      kind: "L",
+    });
+    return { type: "apply", fn: { type: "name", text: name }, arg: input };
+  };
+
+  const refusals = new Map<string, StaticFnRefusal>();
+  const outRows: ReadRow[] = [];
+  const deferred: { index: number; make: () => ReadRow }[] = [];
+  const defer = (row: ReadRow, make: () => ReadRow): void => {
+    deferred.push({ index: outRows.length, make });
+    outRows.push(row);
+  };
+  for (const r of rows) {
+    if (r.type !== "define" || firstTree.get(r.name) !== r.tree) {
+      if (r.type === "define") outRows.push(r);
+      else defer(r, () => ({ ...r, tree: rewrite(r.tree, new Set()) }));
+      continue;
+    }
+    const t = unwrap(r.tree);
+    const lambdaOf = (params: string[], body: Tree, always = false): ReadRow => {
+      templates.set(r.name, { params, body, always });
+      const row: ReadRow = { ...r, kind: "L", tree: { type: "lambda", params, body } };
+      defer(row, () => {
+        expansionStack.add(r.name);
+        try {
+          return { ...row, tree: { type: "lambda", params, body: rewrite(body, new Set(params), new Set(params), r.name) } };
+        } finally {
+          expansionStack.delete(r.name);
+        }
+      });
+      return row;
+    };
+    if (isMap(r.tree)) {
+      refusals.set(r.name, {
+        reason: "a mapping point-free form is outside the slice (a later piece)",
+        arity: 1,
+      });
+      outRows.push(r);
+      continue;
+    }
+    if (t.type === "lambda") {
+      const locals = new Set<string>(t.params);
+      const rowsOf = t.rows ?? t.seats;
+      if (rowsOf !== undefined) {
+        for (const row of rowsOf) {
+          if (row.type === "bracket") for (const n of patternNamesOf(row.elems)) locals.add(n);
+        }
+      }
+      if (t.pattern !== undefined) for (const n of patternNamesOf(t.pattern)) locals.add(n);
+      const present = new Set<string>();
+      if (t.pattern === undefined) {
+        const rowsOf2 = t.rows ?? t.seats;
+        if (rowsOf2 === undefined) for (const n of t.params) present.add(n);
+        else for (const row of rowsOf2) if (row.type === "name") present.add(row.name);
+      }
+      defer(r, () => ({ ...r, tree: { ...t, body: rewriteBody(t.body, locals, present, r.name) } }));
+      continue;
+    }
+    if (t.type === "unit" || t.type === "pointfree") {
+      const p = freshName("arg");
+      const body = stageTree(t, { type: "name", text: p }, new Set(), true);
+      if (body === undefined) {
+        refusals.set(r.name, {
+          reason: "a point-free form with more than one captured argument is outside the slice (a later piece)",
+          arity: 1,
+        });
+        outRows.push(r);
+      } else {
+        lambdaOf([p], body);
+      }
+      continue;
+    }
+    if (t.type === "compose") {
+      const p = freshName("arg");
+      const body = pipeline(t.stages, { type: "name", text: p }, new Set(), true, r.name);
+      if (body === undefined) {
+        const multi = t.stages.some((s) => {
+          const a = stageArity(s, r.name);
+          return a !== undefined && a !== 1;
+        });
+        const mayVoidCapture = t.stages.some((s) => {
+          const st = unwrap(s);
+          if (st.type !== "apply") return false;
+          const { args } = unroll(st);
+          return !args.every((a) => knownPresentCapture(a));
+        });
+        refusals.set(r.name, {
+          reason: multi
+            ? "a composition with a stage whose arity is not one is outside the slice (a later piece)"
+            : mayVoidCapture
+              ? "a partial application whose captured argument may be void is outside the slice (a later piece)"
+              : "a composition with a stage outside the slice (a later piece)",
+          arity: 1,
+        });
+        outRows.push(r);
+      } else {
+        lambdaOf([p], body);
+      }
+      continue;
+    }
+    if (t.type === "name" && arity.has(t.text)) {
+      const params = Array.from({ length: arity.get(t.text) as number }, () => freshName("arg"));
+      let call: Tree = { type: "name", text: t.text };
+      for (const p of params) call = { type: "apply", fn: call, arg: { type: "name", text: p } };
+      lambdaOf(params, call, true);
+      continue;
+    }
+    if (t.type === "apply") {
+      const { head, args } = unroll(t);
+      const h = unwrap(head);
+      if (h.type === "name" && arity.has(h.text) && args.length < (arity.get(h.text) as number)) {
+        const remaining = (arity.get(h.text) as number) - args.length;
+        if (!args.every((a) => knownPresentCapture(a))) {
+          refusals.set(r.name, {
+            reason: "a partial application whose captured argument may be void is outside the slice (a later piece)",
+            arity: remaining,
+          });
+          outRows.push(r);
+          continue;
+        }
+        const params = Array.from({ length: remaining }, () => freshName("arg"));
+        let call: Tree = { type: "name", text: h.text };
+        for (const a of args) call = { type: "apply", fn: call, arg: snapshot(a) };
+        for (const p of params) call = { type: "apply", fn: call, arg: { type: "name", text: p } };
+        lambdaOf(params, call, true);
+        continue;
+      }
+    }
+    if (denotesFn(r.tree, new Set([r.name]))) {
+      refusals.set(r.name, {
+        reason: "a cyclic or unresolved function definition is outside the slice (a later piece)",
+      });
+      outRows.push(r);
+      continue;
+    }
+    defer(r, () => ({ ...r, tree: rewrite(r.tree, new Set()) }));
+  }
+  for (const d of deferred) outRows[d.index] = d.make();
+  return { rows: [...hiddenRows, ...outRows], refusals, hidden, staticNames: new Set(templates.keys()) };
 }
 
 /* ------------------------------------------------------------------ */
@@ -2371,6 +3044,7 @@ function analyzePresence(
     paramMinItems: new Map(),
   };
   const scopeOf = (d: Def): Map<string, boolean> => scopeOfPresence(d, fnInfo);
+  const staticNames = new Set(compiled.filter((d) => d.staticFn).map((d) => d.name));
   let shrank = true;
   while (shrank) {
     shrank = false;
@@ -2388,6 +3062,12 @@ function analyzePresence(
       walkApplies(body, (head, args) => {
         const flags = paramKp.get(head);
         if (flags === undefined) return;
+        // A static pipeline's mouths bind only
+        // present arguments: compression happens
+        // at the composed mouth before any stage
+        // runs, so inside the pipeline every mouth
+        // is present whenever the body runs.
+        if (staticNames.has(head)) return;
         args.forEach((a, i) => {
           if (i < flags.length && flags[i] === true && !exprKp(a, scope, fnInfo, siteDef)) {
             flags[i] = false;
@@ -3355,14 +4035,24 @@ function analyzeShapes(compiled: readonly Def[], presence: PresenceInfo): ShapeI
   // body would be judged against the unknown shape
   // and refused for a call that never happens.
   {
-    const called = new Set<string>();
-    for (const d of compiled) {
-      walkApplies(d.body, (head) => {
-        called.add(head);
-      });
+    // Reachability from the surface value
+    // definitions through dependencies: a function
+    // reachable only from unreachable functions is
+    // as vacuous as an uncalled one (a composed
+    // definition with no consumer must not pollute
+    // its stages' parameter claims with the
+    // unknown shape).
+    const byName = new Map(compiled.map((d) => [d.name, d] as const));
+    const reachable = new Set<string>();
+    const stack = valueDefs.filter((d) => !d.hidden).map((d) => d.name);
+    while (stack.length > 0) {
+      const n = stack.pop() as string;
+      if (reachable.has(n)) continue;
+      reachable.add(n);
+      stack.push(...(byName.get(n)?.deps ?? []));
     }
     for (const d of fnDefs) {
-      if (called.has(d.name)) continue;
+      if (reachable.has(d.name)) continue;
       const arr = params.get(d.name) as (Shape | undefined)[];
       arr.forEach((_, i) => {
         arr[i] = SCALAR;
@@ -3778,16 +4468,17 @@ function mayFnValue(
   presence: PresenceInfo,
   siteDef: string,
   fnNames: ReadonlySet<string>,
+  resultMayFn: ReadonlySet<string> = new Set(),
 ): boolean {
   switch (node.type) {
     case "block":
       return node.rows.some((row) =>
         row.type === "branch"
-          ? mayFnValue(row.value, scope, presence, siteDef, fnNames)
-          : mayFnValue(row.tree, scope, presence, siteDef, fnNames),
+          ? mayFnValue(row.value, scope, presence, siteDef, fnNames, resultMayFn)
+          : mayFnValue(row.tree, scope, presence, siteDef, fnNames, resultMayFn),
       );
     case "bracket":
-      return mayFnValue(node.inner, scope, presence, siteDef, fnNames);
+      return mayFnValue(node.inner, scope, presence, siteDef, fnNames, resultMayFn);
     case "name":
       return !scope.has(node.text) && fnNames.has(node.text);
     case "infix": {
@@ -3801,7 +4492,7 @@ function mayFnValue(
       // plain void on some path — even when it
       // may be a function value on another.
       return (
-        mayFnValue(node.right, scope, presence, siteDef, fnNames) &&
+        mayFnValue(node.right, scope, presence, siteDef, fnNames, resultMayFn) &&
         mayBePlainVoid(node.left, scope, presence, siteDef)
       );
     }
@@ -3860,12 +4551,25 @@ function fnHoldingDefs(candidates: readonly Def[], presence: PresenceInfo): Set<
  *  presence facts of the set the definition was
  *  checked in (the weaker facts — skipping is
  *  conservative and always sound). */
-function defMayFnViolation(def: Def, presence: PresenceInfo, fnNames: ReadonlySet<string>): boolean {
+function defMayFnViolation(
+  def: Def,
+  presence: PresenceInfo,
+  fnNames: ReadonlySet<string>,
+  resultMayFn: ReadonlySet<string> = new Set(),
+): boolean {
   const scope = scopeOfNames(def, presence);
   let bad = false;
-  walkApplies(def.body, (_head, args) => {
-    if (args.some((a) => mayFnValue(a, scope, presence, def.name, fnNames))) bad = true;
-  });
+  // Inside a static pipeline the intermediate
+  // mouths are the pipeline's own joints: a stage
+  // answering void leaves the next stage's
+  // function, and generation answers the void
+  // pair there — the function is never observed,
+  // exactly as at the pipeline's answer.
+  if (!def.staticFn) {
+    walkApplies(def.body, (_head, args) => {
+      if (args.some((a) => mayFnValue(a, scope, presence, def.name, fnNames, resultMayFn))) bad = true;
+    });
+  }
   if (bad) return true;
   // A construction item that may be a function
   // value would store it into a record — observed
@@ -3889,7 +4593,7 @@ function defMayFnViolation(def: Def, presence: PresenceInfo, fnNames: ReadonlySe
         return storesFn(node.inner);
       case "construct":
         return node.items.some(
-          (item) => mayFnValue(item, scope, presence, def.name, fnNames) || storesFn(item),
+          (item) => mayFnValue(item, scope, presence, def.name, fnNames, resultMayFn) || storesFn(item),
         );
       case "infix":
         return storesFn(node.left) || storesFn(node.right);
@@ -3906,7 +4610,13 @@ function defMayFnViolation(def: Def, presence: PresenceInfo, fnNames: ReadonlySe
     }
   };
   if (storesFn(def.body)) return true;
-  if (def.fn) return mayFnValue(def.body, scope, presence, def.name, fnNames);
+  // A static pipeline may answer a function
+  // value when an intermediate stage answers
+  // void; its callers are judged by resultMayFn
+  // at their own sites, and generation answers
+  // the void pair on that path (exact in every
+  // position that may consume the call).
+  if (def.fn && !def.staticFn) return mayFnValue(def.body, scope, presence, def.name, fnNames, resultMayFn);
   return false;
 }
 
@@ -3973,6 +4683,15 @@ class FnGen {
    *  a memo getter (the retHook and the pair
    *  surfaces keep the pair). */
   bare = false;
+  /** A static pipeline's body (piece 15): a tail
+   *  call whose argument may be void answers the
+   *  void pair on that path — the intermediate
+   *  stage answered void, so the pipeline's answer
+   *  is the next stage's function value, read as
+   *  absent in every position that may consume
+   *  the call (the binding-law pass judges the
+   *  callers). */
+  allowTailPartial = false;
 
   constructor() {
     this.blocks.push({ label: "entry", lines: [] });
@@ -5467,7 +6186,7 @@ function genExpr(
         }
         return pair;
       }
-      if (tail && selfName !== undefined) {
+      if (tail && selfName !== undefined && !g.allowTailPartial) {
         throw new Error(
           "llvm: a possibly-partial call in tail position reached generation (its definition should have been skipped)",
         );
@@ -6082,14 +6801,16 @@ export function compileProgramLlvm(
   // Then the row-level call completion (piece 8):
   // the constructions a partial fold left behind
   // become the calls they read as.
-  const rows = completeRowCalls(
+  const desugared = desugarStaticFunctions(
     expandLoopRows(readRows, header ? new Set(header.keys()) : undefined),
   );
+  const rows = completeRowCalls(desugared.rows);
   const defs: Def[] = [];
   const byName = new Map<string, Def>();
   for (const r of rows) {
     if (r.type !== "define" || byName.has(r.name)) continue;
     const tree = r.tree;
+    const refusal = desugared.refusals.get(r.name);
     const def: Def =
       tree.type === "lambda"
         ? {
@@ -6104,10 +6825,37 @@ export function compileProgramLlvm(
                   ? "rows"
                   : "plain",
             body: tree.body,
+            hidden: desugared.hidden.has(r.name),
+            staticFn: desugared.staticNames.has(r.name),
             deps: new Set(),
             reason: undefined,
           }
-        : { name: r.name, fn: false, params: [], mouths: [], form: "plain", body: tree, deps: new Set(), reason: undefined };
+        : refusal?.arity !== undefined
+          ? {
+              name: r.name,
+              fn: true,
+              params: Array.from({ length: refusal.arity }, (_, i) => `__sign_refused_${i}`),
+              mouths: Array.from({ length: refusal.arity }, (_, i) => ({
+                kind: "name" as const,
+                name: `__sign_refused_${i}`,
+              })),
+              form: "plain",
+              body: tree,
+              hidden: desugared.hidden.has(r.name),
+              deps: new Set(),
+              reason: undefined,
+            }
+          : {
+              name: r.name,
+              fn: false,
+              params: [],
+              mouths: [],
+              form: "plain",
+              body: tree,
+              hidden: desugared.hidden.has(r.name),
+              deps: new Set(),
+              reason: undefined,
+            };
     defs.push(def);
     byName.set(r.name, def);
   }
@@ -6118,7 +6866,9 @@ export function compileProgramLlvm(
     if (r.type === "define" && !trees.has(r.name)) trees.set(r.name, r.tree);
   }
   for (const def of defs) {
-    def.reason = checkDef(def, trees.get(def.name) as Tree, byName);
+    def.reason =
+      desugared.refusals.get(def.name)?.reason ??
+      checkDef(def, trees.get(def.name) as Tree, byName);
   }
 
   // A value definition whose transitive closure
@@ -6194,8 +6944,20 @@ export function compileProgramLlvm(
     const candidates = defs.filter((d) => d.reason === undefined);
     const presence = analyzePresence(candidates, counts ?? new Map(), trees);
     const fnNames = fnHoldingDefs(candidates, presence);
+    const resultMayFn = new Set<string>();
+    let grewMayFn = true;
+    while (grewMayFn) {
+      grewMayFn = false;
+      for (const def of candidates) {
+        if (!def.staticFn || resultMayFn.has(def.name)) continue;
+        if (mayFnValue(def.body, scopeOfNames(def, presence), presence, def.name, fnNames, resultMayFn)) {
+          resultMayFn.add(def.name);
+          grewMayFn = true;
+        }
+      }
+    }
     for (const def of defs) {
-      if (def.reason === undefined && defMayFnViolation(def, presence, fnNames)) {
+      if (def.reason === undefined && defMayFnViolation(def, presence, fnNames, resultMayFn)) {
         def.reason = PARTIAL_REASON;
       }
     }
@@ -6315,7 +7077,8 @@ export function compileProgramLlvm(
   out.push(`@sign_heap_ptr = internal global ptr @sign_heap_area`);
   out.push(``);
 
-  const valueDefs = compiledDefs.filter((d) => !d.fn);
+  const allValueDefs = compiledDefs.filter((d) => !d.fn);
+  const valueDefs = allValueDefs.filter((d) => !d.hidden);
   const fnDefs = compiledDefs.filter((d) => d.fn);
 
   // The shape descriptors the sequence printer
@@ -6335,12 +7098,12 @@ export function compileProgramLlvm(
   // Memo cells for value definitions. Under -O3
   // there is no presence to memoize: val and done
   // only.
-  for (const d of valueDefs) {
+  for (const d of allValueDefs) {
     out.push(`${memoSym(d.name, "val")} = internal global i64 0`);
     if (!o3) out.push(`${memoSym(d.name, "pres")} = internal global i32 0`);
     out.push(`${memoSym(d.name, "done")} = internal global i32 0`);
   }
-  if (valueDefs.length > 0) out.push(``);
+  if (allValueDefs.length > 0) out.push(``);
 
   // Memoized getters: the done-test every reference pays.
   // Under the sharpened -O3 contract (piece 13) a
@@ -6348,7 +7111,7 @@ export function compileProgramLlvm(
   // and answers the carried value alone, claimed
   // present — a void value definition's carried
   // value is what the surface prints.
-  for (const d of valueDefs) {
+  for (const d of allValueDefs) {
     const g = new FnGen();
     if (o3) g.bare = true;
     const done = g.fresh("done.");
@@ -6397,6 +7160,7 @@ export function compileProgramLlvm(
       // value.
       const g = new FnGen();
       g.bare = true;
+      g.allowTailPartial = d.staticFn === true;
       const params = d.mouths.map((_, i) => `i64 %a${i}`).join(", ");
       d.mouths.forEach((m, i) => {
         const pair: Pair = { v: `%a${i}`, p: "1", kp: true };
@@ -6440,6 +7204,7 @@ export function compileProgramLlvm(
       // they branch on the binding law first).
       const t = new FnGen();
       t.bare = true;
+      t.allowTailPartial = d.staticFn === true;
       const bareParams = d.mouths.map((_, i) => `i64 %b${i}`).join(", ");
       d.mouths.forEach((m, i) => {
         const pair: Pair = { v: `%b${i}`, p: "1", kp: true };
@@ -6488,6 +7253,7 @@ export function compileProgramLlvm(
       continue;
     }
     const g = new FnGen();
+    g.allowTailPartial = d.staticFn === true;
     const kpFlags = ctx.presence.paramKp.get(d.name) ?? d.mouths.map(() => false);
     // The signature is per mouth (piece 7): one
     // flattened pair per argument, whether the
@@ -6580,11 +7346,11 @@ export function compileProgramLlvm(
 
   return {
     ir: out.join("\n") + "\n",
-    compiled: compiledDefs.map((d) => d.name),
+    compiled: compiledDefs.filter((d) => !d.hidden).map((d) => d.name),
     values: valueDefs.map((d) => d.name),
     arities: Object.fromEntries(fnDefs.map((d) => [d.name, d.mouths.length])),
     skipped: defs
-      .filter((d) => d.reason !== undefined)
+      .filter((d) => d.reason !== undefined && !d.hidden)
       .map((d) => ({ name: d.name, reason: d.reason as string })),
   };
 }

@@ -1497,7 +1497,7 @@ test("llvm: piece 3 — a countdown whose step can void on the last turn is stil
   assert.match(reasons.get("r") as string, /stands on cd, which is outside the slice/);
 });
 
-test("llvm: the binding law — written partial applications and over-application stay outside the slice", () => {
+test("llvm: the binding law — a written partial application is a function definition (piece 15); over-application stays outside", () => {
   const src = [
     "h : x y ? x + y",
     // Over-application: the reader shapes the
@@ -1514,15 +1514,16 @@ test("llvm: the binding law — written partial applications and over-applicatio
     // machinery, a later piece.)
     "w : h (1 / 0) 4 5",
     // A written partial application is a function
-    // value outright.
+    // definition outright (piece 15): u is the
+    // specialized direct form, capture 3.
     "u : h 3",
   ].join("\n");
   const { header } = deriveHeader(src);
   const result = compileProgramLlvm(src, header);
-  assert.deepEqual(result.compiled, ["h"]);
+  assert.deepEqual(result.compiled, ["h", "u"]);
+  assert.equal(result.arities['u'], 1);
   const reasons = new Map(result.skipped.map((s) => [s.name, s.reason]));
   assert.match(reasons.get("w") as string, /may answer a function value/);
-  assert.match(reasons.get("u") as string, /argument count differs/);
 });
 
 /* ------------------------------------------------------------------ */
@@ -1629,17 +1630,14 @@ test("llvm: the boundary rule — a held function value observed inside the prog
   assert.match(reasons.get("b") as string, /stands on u, which is outside the slice/);
 });
 
-test("llvm: the boundary rule — a composed function is refused by the slice check, and $/@ are outside the slice entirely", () => {
+test("llvm: the boundary rule — a composed function is a function definition (piece 15), and $/@ are outside the slice entirely", () => {
   const src = [
     "g: y ? y + 1",
     // The value stage reports the function for c
     // (a composition is a function definition
-    // there, since the ruling of 2026-12-06), but
-    // this stage refuses the composition tree
-    // itself, in every position — the boundary
-    // piece covers only the function values the
-    // binding law produces inside the pair
-    // slice, and a composition is not one.
+    // there, since the ruling of 2026-12-06); since
+    // piece 15 this stage generates it as the
+    // static pipeline it is — no function object.
     "c: g g",
     // Forcing a held value is the $/@ machinery:
     // the slice has no $/@ at all, so a definition
@@ -1651,9 +1649,9 @@ test("llvm: the boundary rule — a composed function is refused by the slice ch
   assert.equal(printValue(cVal as never), "<function>");
   const { header } = deriveHeader(src);
   const result = compileProgramLlvm(src, header);
-  assert.deepEqual(result.compiled, ["g"]);
+  assert.deepEqual(result.compiled, ["g", "c"]);
+  assert.equal(result.arities['c'], 1);
   const reasons = new Map(result.skipped.map((s) => [s.name, s.reason]));
-  assert.match(reasons.get("c") as string, /a composition is outside the slice/);
   assert.match(reasons.get("s") as string, /a marked form outside the slice/);
 });
 
@@ -1773,27 +1771,19 @@ test("llvm: the unit form's other spellings are outside the slice, by name (2026
   );
 });
 
-test("llvm: a point-free unit form is outside the slice, by name (2026-12-06)", () => {
+test("llvm: a point-free unit form is a function definition (piece 15, 2026-12-06 ruling)", () => {
   // The value stage's point-free core answers its
-  // subject under the unit mark now; point-free
-  // forms — and with them compositions — are outside
-  // this slice altogether, so the definitions are
-  // skipped with their standing reasons rather than
-  // miscompiled.
+  // subject under the unit mark; since piece 15
+  // this stage generates the point-free form as
+  // the direct infix pipeline it denotes, in
+  // definition position and applied position alike.
   const def = compileProgramLlvm("p : [0 <]\nw : p 5", deriveHeader("p : [0 <]\nw : p 5").header);
-  assert.deepEqual(def.compiled, []);
-  assert.deepEqual(
-    def.skipped.map((s) => [s.name, s.reason]),
-    [
-      ["p", "a point-free form is outside the slice (a later piece)"],
-      ["w", "a value definition called as a function is outside the slice"],
-    ],
-  );
+  assert.deepEqual(def.compiled, ["p", "w"]);
+  assert.equal(def.arities['p'], 1);
+  assert.deepEqual(def.skipped, []);
   const inline = compileProgramLlvm("w : [0 <] 5", deriveHeader("w : [0 <] 5").header);
-  assert.deepEqual(
-    inline.skipped.map((s) => [s.name, s.reason]),
-    [["w", "a call whose head is not a name is outside the slice (a later piece)"]],
-  );
+  assert.deepEqual(inline.compiled, ["w"]);
+  assert.deepEqual(inline.skipped, []);
 });
 
 /* ------------------------------------------------------------------ */
@@ -3229,17 +3219,19 @@ test("llvm: pattern-seat positions this slice does not read are refused by name 
     const { compiled, reasons } = reasonsOf("h :\n\t\t[x y]\n\t\tz : 100\n\t? x + y + z\nr : h [3 4]");
     assert.deepEqual(compiled, []);
     assert.equal(reasons.get("h"), "a parameter default is outside the slice (a later piece)");
-    assert.equal(reasons.get("r"), "a call whose argument count differs from the definition's is outside the slice (a later piece)");
+    // The short call is a partial application
+    // definition since piece 15; it stands on the
+    // refused h.
+    assert.equal(reasons.get("r"), "it stands on h, which is outside the slice");
   }
-  // An alias of a pattern function is refused
-  // with the standing function-as-value reasons —
-  // the uniform posture for every function alias
-  // in this stage, not a pattern-specific one.
+  // An alias of a pattern function is a function
+  // definition since piece 15 — the alias
+  // generates as the direct form, pattern seat
+  // and all.
   {
     const { compiled, reasons } = reasonsOf("f : [a b] ? a + b\ng : f\nr : g [3 4]");
-    assert.deepEqual(compiled, ["f"]);
-    assert.equal(reasons.get("g"), "a function used as a value is outside the slice (a later piece)");
-    assert.equal(reasons.get("r"), "a value definition called as a function is outside the slice");
+    assert.deepEqual(compiled, ["f", "g", "r"]);
+    assert.equal(reasons.size, 0);
   }
 });
 
@@ -3486,15 +3478,16 @@ test("llvm row-level calls: completion makes the no-header module the header mod
 });
 
 test("llvm row-level calls: the refusals kept, by name", () => {
-  // A written partial application stays refused,
-  // forward as backward: one term after the name
-  // is a bare application, not a construction,
-  // and completion never extends a call the
-  // program wrote short.
+  // A written partial application is a function
+  // definition (piece 15), forward as backward:
+  // one term after the name is a bare application,
+  // not a construction, and completion never
+  // extends a call the program wrote short — the
+  // remaining mouth is the definition's own.
   {
     const { compiled, reasons } = reasonsOfNoHeader("u : h 3\nh : a b ?\n\ta + b");
-    assert.deepEqual(compiled, ["h"]);
-    assert.equal(reasons.get("u"), "a call whose argument count differs from the definition's is outside the slice (a later piece)");
+    assert.deepEqual(compiled, ["u", "h"]);
+    assert.equal(reasons.size, 0);
   }
   // A completed call that over-applies: the
   // chain fills, the trailing item stacks, and
@@ -4015,10 +4008,10 @@ test("llvm: piece 13 (-O3) — OUTSIDE THE CONTRACT: a possibly-void call result
 test("llvm: piece 13 (-O3) — the slice's refusals stand under -O3, by name", () => {
   // -O3 narrows the contract; it does not widen
   // the slice. Constructs with no bare meaning in
-  // this stage — `&`, `!=`, a written partial
-  // application (a function value as a value) —
-  // are refused under -O3 with the same names as
-  // at the default level.
+  // this stage — `&`, `!=` — are refused under
+  // -O3 with the same names as at the default
+  // level. (The written partial application inc
+  // compiles at both levels since piece 15.)
   const src = [
     "a: x ? x & 1",
     "b: x ? x != 1",
@@ -4033,7 +4026,7 @@ test("llvm: piece 13 (-O3) — the slice's refusals stand under -O3, by name", (
   assert.deepEqual(o3.skipped, o0.skipped);
   assert.deepEqual(
     o3.skipped.map((s) => s.name),
-    ["a", "b", "inc"],
+    ["a", "b"],
   );
 });
 
@@ -4438,5 +4431,175 @@ test("llvm: piece 14 — the aliasing-sensitive family answers as the value stag
     const want = valueLines(src, names);
     assert.deepEqual(runLlvm(src, 15000, "x86-64").lines, want, `${name} O0`);
     assert.deepEqual(runLlvmO3(src).lines, want, `${name} O3`);
+  }
+});
+
+/* ------------------------------------------------------------------ */
+/* Piece 15: composition and point-free forms. A statically known     */
+/* composition is a static pipeline — the notation is itself the      */
+/* name, so no function object is generated: definitions become       */
+/* direct pipelines, calls expand the chain where the binding law     */
+/* allows, and no indirect call or closure record appears. Measured   */
+/* in ~/workspace/probes/composition.                                 */
+/* ------------------------------------------------------------------ */
+
+test("llvm: piece 15 — composition, alias, partial and point-free family matches the interpreter", { skip: toolSkip }, () => {
+  const src = [
+    "g: x? x + 1",
+    "h: x? x * 2",
+    "k: x? x - 3",
+    "c: g h",
+    "r1: c 5",
+    "co: g [* 2]",
+    "r2: co 5",
+    "inc: [+ 1]",
+    "r3: inc 5",
+    "bare: [+]",
+    "r4: bare 5",
+    "al: g",
+    "r5: al 5",
+    "add: x y? x + y",
+    "pinc: add 1",
+    "r6: pinc 5",
+    "r7: (g h) 5",
+    "r8: (add 1) 5",
+    "r9: [+ 1] 5",
+    "nested: g h k",
+    "r10: nested 5",
+    "inbody: x? (g h) x",
+    "r11: inbody 5",
+    "pbody: x? (add 1) x",
+    "r12: pbody 5",
+    "i: _",
+    "r13: i 5",
+    "ci: _ g",
+    "r14: ci 5",
+    "unit: [0 <]",
+    "r15: unit 5",
+    "cat: [~a] [~b]? a b",
+    "cat12: cat [1 2]",
+    "r16: cat12 [3]",
+    "pf: [a b]? a + b",
+    "pal: pf",
+    "r17: pal [3 4]",
+  ].join("\n");
+  const names = ["r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "r16", "r17"];
+  const want = valueLines(src, names);
+  assert.deepEqual(runLlvm(src).lines, want, "riscv64 O0");
+  assert.deepEqual(runLlvm(src, 15000, "x86-64").lines, want, "x86-64 O0");
+  assert.deepEqual(runLlvmO3(src).lines, want, "x86-64 O3 (value-dependent)");
+});
+
+test("llvm: piece 15 — the binding law through composition: compression at the composed mouth", { skip: toolSkip }, () => {
+  // A void argument binds nothing at the composed
+  // mouth, before any stage runs: the answer is
+  // the function itself, !_ at the boundary and
+  // absent in a tolerant position. A void produced
+  // by an intermediate stage likewise leaves the
+  // next stage's function. Expanding the pipeline
+  // at a may-void input would answer differently
+  // (h (g !_) = 2, measured), so expansion fires
+  // only at known-present inputs.
+  const src = [
+    "g: x? x + 1",
+    "h: x? x * 2",
+    "c: g h",
+    "r1: c (1 / 0)",
+    "r2: (c (1 / 0)) + 1",
+    "z: x? 1 / 0",
+    "cm: z h",
+    "r3: cm 5",
+    "r4: (cm 5) + 1",
+    "add: x y? x + y",
+    "inc: add 1",
+    "r5: inc (1 / 0)",
+    "r6: (inc (1 / 0)) + 1",
+    "al: g",
+    "r7: (al (1 / 0)) + 1",
+    "pf: [+ 1]",
+    "r8: (pf (1 / 0)) + 1",
+    "i: _",
+    "r9: (i (1 / 0)) + 1",
+  ].join("\n");
+  const names = ["r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9"];
+  const want = valueLines(src, names);
+  assert.deepEqual(want, ["!_", "1", "!_", "1", "!_", "1", "1", "1", "1"]);
+  assert.deepEqual(runLlvm(src).lines, want, "riscv64 O0");
+  assert.deepEqual(runLlvm(src, 15000, "x86-64").lines, want, "x86-64 O0");
+  // Under -O3 presence branching is outside the
+  // contract (piece 13); the module stays bare.
+  const o3 = compileProgramLlvm(src, deriveHeader(src).header, undefined, "x86-64", "O3");
+  assert.deepEqual(o3.skipped, []);
+  assert.ok(!o3.ir.includes("%pair"), "O3 module carries no pair");
+});
+
+test("llvm: piece 15 — a static pipeline answer stored drops as void; switch stages stand", { skip: toolSkipX64 }, () => {
+  // Storing a pipeline answer that may be the next
+  // stage's function: the void pair drops from the
+  // construction, exactly as the oracle drops the
+  // function item (r = 9).
+  const stored = compileProgramLlvm(
+    "z: x? 1 / 0\nh: x? x + 1\nc: z h\nr: [(c 5) 9]",
+    deriveHeader("z: x? 1 / 0\nh: x? x + 1\nc: z h\nr: [(c 5) 9]").header,
+    undefined,
+    "x86-64",
+  );
+  assert.deepEqual(stored.compiled, ["z", "h", "c", "r"]);
+  assert.deepEqual(stored.skipped, []);
+  // Branch rows / switch lowering inside a stage
+  // are unchanged by composition around them.
+  const src = [
+    "k: n?",
+    "\tn = 0: 10",
+    "\tn = 1: 20",
+    "\t30",
+    "g: x? x + 1",
+    "c: k g",
+    "r: c 1",
+    "s: c 5",
+  ].join("\n");
+  assert.deepEqual(runLlvm(src, 15000, "x86-64").lines, valueLines(src, ["r", "s"]));
+});
+
+test("llvm: piece 15 — refusals kept, by name", () => {
+  const cases: [string, string, string][] = [
+    ["f: [+ 1,]\nr: f [1 2 3]", "f", "a mapping point-free form is outside the slice (a later piece)"],
+    ["add: x y? x + y\ndbl: x? x * 2\nc: add dbl\nr: (c 3) 4", "c", "a composition with a stage whose arity is not one is outside the slice (a later piece)"],
+    ["add: x y? x + y\ninc: add (1 / 0)\nr: inc 5", "inc", "a partial application whose captured argument may be void is outside the slice (a later piece)"],
+    ["f: [% 2]\nr: f 7", "f", "the operator % is outside the slice (a later piece)"],
+  ];
+  for (const [src, name, reason] of cases) {
+    const result = compileProgramLlvm(src, deriveHeader(src).header, undefined, "x86-64");
+    const found = result.skipped.find((s) => s.name === name);
+    assert.equal(found?.reason, reason, src);
+  }
+});
+
+test("llvm: piece 15 — IR: direct pipeline, no indirect call, musttail through composition", () => {
+  const pipe = compileProgramLlvm(
+    "g: x? x + 1\nh: x? x * 2\nc: g h\nr: c 5",
+    deriveHeader("g: x? x + 1\nh: x? x * 2\nc: g h\nr: c 5").header,
+    undefined,
+    "x86-64",
+  );
+  assert.deepEqual(pipe.skipped, []);
+  // The generated body is the direct chain and
+  // the call site calls it (a named-stage pipeline
+  // expands at the site only where every
+  // intermediate mouth is fed a known-present
+  // argument): no closure record, no indirect call.
+  assert.match(pipe.ir, /define i64 @fnb\.c\(i64 %b0\) \{[^}]*call i64 @fnb\.g\(i64 %b0\)[^}]*call i64 @fnb\.h\(/s);
+  assert.ok(!/call [^\n]*%[a-z][\w.]*\(/.test(pipe.ir), "no indirect call");
+  assert.ok(!/(load|store)[^\n]*@sign_heap_ptr/.test(pipe.ir), "no closure record allocation");
+  // A self-call through composition rewrites to
+  // the direct tail call; a composed pipeline in
+  // tail position keeps its last stage musttail.
+  for (const src of [
+    "dec: x? x - 1\nlp: n?\n\tn = 0: 0\n\t(dec lp) n\nr: lp 5",
+    "dec: x? x - 1\nlp: n?\n\tn = 0: 0\n\tlp (dec n)\nr: lp 5",
+  ]) {
+    const result = compileProgramLlvm(src, deriveHeader(src).header, undefined, "x86-64");
+    assert.deepEqual(result.skipped, []);
+    assert.match(result.ir, /musttail call i64 @fnb\.lp\(/);
   }
 });
