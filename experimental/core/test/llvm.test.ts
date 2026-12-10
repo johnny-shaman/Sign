@@ -3976,3 +3976,217 @@ test("llvm: piece 11 (-O3) — the slice's refusals stand under -O3, by name", (
     ["a", "b", "inc"],
   );
 });
+
+/* Piece 12: switch lowering. A maximal run of
+ * consecutive branch rows that are equality tests
+ * of the same env-bound name against integer or
+ * char constants generates as a real LLVM switch
+ * (the backend picks jump table vs decision
+ * tree); the switch(true) reading is unchanged.
+ * Shapes recognition cannot reproduce exactly —
+ * an expression or value-definition subject
+ * (re-evaluated per row today), a birth-mismatched
+ * `==` row (static void), a may-answer-`!_` arm
+ * with rows behind it (fall-through), order rows,
+ * a single equality row — stay sequential, named
+ * in the pins below. */
+
+test("llvm: piece 12 — equality-row runs answer as the value stage (x86-64)", { skip: toolSkipX64 }, () => {
+  const src = [
+    "pick: x?",
+    "\tx = 1: 10",
+    "\tx = 2: 20",
+    "\tx = 3: 30",
+    "a: pick 1",
+    "b: pick 2",
+    "c: pick 3",
+    "d: pick 9",
+    "withDefault: x?",
+    "\tx = 1: 10",
+    "\tx = 2: 20",
+    "\t77",
+    "e: withDefault 2",
+    "f: withDefault 9",
+    "dup: x?",
+    "\tx = 1: 10",
+    "\tx = 1: 99",
+    "\tx = 2: 20",
+    "g: dup 1",
+    "h: dup 2",
+    "middle: x?",
+    "\tx < 0: 1",
+    "\tx = 1: 10",
+    "\tx = 2: 20",
+    "\tx = 3: 30",
+    "\t77",
+    "i: middle -5",
+    "j: middle 2",
+    "k: middle 9",
+    "sparse: x?",
+    "\tx = -1000000: 10",
+    "\tx = 0: 20",
+    "\tx = 999983: 30",
+    "l: sparse -1000000",
+    "m: sparse 0",
+    "n: sparse 999983",
+    "o: sparse 5",
+    "leftConst: x?",
+    "\t1 = x: 10",
+    "\t2 = x: 20",
+    "\t3 = x: 30",
+    "p: leftConst 3",
+    "deep: x?",
+    "\tx == 1: 10",
+    "\tx == 2: 20",
+    "\tx == 3: 30",
+    "q: deep 2",
+    "mixed: x?",
+    "\tx = 1: 10",
+    "\tx == 2: 20",
+    "\tx = 3: 30",
+    "r: mixed 2",
+    "charSubj: x?",
+    "\tx = 65: 10",
+    "\tx = 66: 20",
+    "\tx = 67: 30",
+    "s: charSubj \\A",
+    "t: charSubj \\C",
+    "charDeep: x?",
+    "\tx == \\A: 10",
+    "\tx == \\B: 20",
+    "\tx == \\C: 30",
+    "u: charDeep \\B",
+    "intCharConst: x?",
+    "\tx = \\A: 10",
+    "\tx = \\B: 20",
+    "\tx = \\C: 30",
+    "v: intCharConst 66",
+    "voidArm: x?",
+    "\tx = 1: 1 / 0",
+    "\tx = 2: 20",
+    "\tx = 3: 30",
+    "\t77",
+    "w: voidArm 1",
+    "x2: voidArm 2",
+    "count: x?",
+    "\tx = 0: 0",
+    "\tx = 1: 1",
+    "\tx = 2: 2",
+    "\tcount (x - 1)",
+    "y: count 5",
+    "guarded: x?",
+    "\tx = 1: 10",
+    "\tx = 2: 20",
+    "\tx = 3: 30",
+    "\t77",
+    "z: (guarded (1 / 0)) | 99",
+    "z2: guarded 9",
+  ].join("\n");
+  const { lines, result } = runLlvm(src, 15000, "x86-64");
+  assert.deepEqual(lines, valueLines(src, result.values));
+  assert.match(result.ir, /switch i64/);
+});
+
+test("llvm: piece 12 — equality-row runs answer as the value stage (riscv64)", { skip: toolSkip }, () => {
+  const src = [
+    "pick: x?",
+    "\tx = 1: 10",
+    "\tx = 2: 20",
+    "\tx = 3: 30",
+    "\t77",
+    "a: pick 1",
+    "b: pick 3",
+    "c: pick 9",
+    "sparse: x?",
+    "\tx = -1000000: 10",
+    "\tx = 999983: 30",
+    "\t77",
+    "d: sparse 999983",
+    "e: sparse 5",
+  ].join("\n");
+  const { lines, result } = runLlvm(src);
+  assert.deepEqual(lines, valueLines(src, result.values));
+  assert.match(result.ir, /switch i64/);
+});
+
+test("llvm: piece 12 (-O3) — switch runs answer as the value stage where absence stays in the branching", { skip: toolSkipX64 }, () => {
+  // Catch-all rows keep every answer present, so
+  // nothing crosses a mouth and -O3 agrees with
+  // the oracle line for line. The all-miss answer
+  // without a catch-all is piece 11's divergence
+  // (absence does not cross back), pinned there.
+  const src = [
+    "pick: x?",
+    "\tx = 1: 10",
+    "\tx = 2: 20",
+    "\tx = 3: 30",
+    "\t77",
+    "a: pick 1",
+    "b: pick 3",
+    "c: pick 9",
+    "sparse: x?",
+    "\tx = -1000000: 10",
+    "\tx = 0: 20",
+    "\tx = 999983: 30",
+    "\t77",
+    "d: sparse 0",
+    "e: sparse 5",
+  ].join("\n");
+  const { lines, result } = runLlvmO3(src);
+  assert.deepEqual(lines, valueLines(src, result.values));
+  assert.match(result.ir, /switch i64/);
+});
+
+test("llvm: piece 12 — the switch is emitted for recognized runs, and only there", () => {
+  const cases: [string, string, boolean][] = [
+    ["dense run", "pick: x?\n\tx = 1: 10\n\tx = 2: 20\n\tx = 3: 30\na: pick 2", true],
+    ["sparse run", "pick: x?\n\tx = -1000000: 10\n\tx = 0: 20\n\tx = 999983: 30\na: pick 0", true],
+    ["two-row run", "pick: x?\n\tx = 1: 10\n\tx = 2: 20\n\t77\na: pick 1", true],
+    ["single equality row", "pick: x?\n\tx = 1: 10\n\t77\na: pick 1", false],
+    ["order rows", "pick: x?\n\tx < 1: 10\n\tx < 2: 20\n\tx < 3: 30\na: pick 1", false],
+    ["expression subject (re-evaluated per row)", "pick: x?\n\t(x + 1) = 1: 10\n\t(x + 1) = 2: 20\n\t(x + 1) = 3: 30\na: pick 1", false],
+    ["value-definition subject (getter per row)", "k: 2\npick: x?\n\tk = 1: 10\n\tk = 2: 20\n\tk = 3: 30\na: pick 0", false],
+    ["different subjects", "f: x y?\n\tx = 1: 10\n\ty = 2: 20\n\tx = 3: 30\n\t77\na: f 1 2", false],
+    ["may-answer-void arms with rows behind", "g: x?\n\tx = 1: 1 / 0\n\tx = 2: 1 / 0\n\t77\na: g 1", false],
+  ];
+  for (const [name, src, want] of cases) {
+    const { header } = deriveHeader(src);
+    for (const lvl of ["O0", "O3"] as const) {
+      const r = compileProgramLlvm(src, header, undefined, "x86-64", lvl);
+      assert.deepEqual(r.skipped, [], `${name} ${lvl} skipped`);
+      assert.equal(/switch i64/.test(r.ir), want, `${name} ${lvl}: switch presence`);
+    }
+  }
+  // Duplicate constants dedupe to one case,
+  // keeping the first row's arm.
+  const dup = "pick: x?\n\tx = 1: 10\n\tx = 1: 99\n\tx = 2: 20\na: pick 1";
+  const { header } = deriveHeader(dup);
+  const r = compileProgramLlvm(dup, header, undefined, "x86-64");
+  assert.equal((r.ir.match(/i64 1, label/g) ?? []).length, 1);
+  assert.doesNotMatch(r.ir, /i64 99/);
+});
+
+test("llvm: piece 12 — a subject not known present is guarded into the switch; -O3 assumes presence", () => {
+  // A possibly-void call site makes the subject
+  // pair unproven: at the default level the switch
+  // is entered only on the subject's presence, a
+  // void subject falling straight to the catch-all
+  // (every row's condition reads void). Under -O3
+  // presence is assumed and no guard is emitted.
+  const src = [
+    "pick: x?",
+    "\tx = 1: 10",
+    "\tx = 2: 20",
+    "\tx = 3: 30",
+    "\t77",
+    "a: (pick (1 / 0)) | 99",
+    "b: pick 2",
+  ].join("\n");
+  const { header } = deriveHeader(src);
+  const o0 = compileProgramLlvm(src, header, undefined, "x86-64");
+  assert.match(o0.ir, /br i1 %p1\.\d+, label %switch\.\d+, label %swnext\.\d+/);
+  assert.match(o0.ir, /switch i64/);
+  const o3 = compileProgramLlvm(src, header, undefined, "x86-64", "O3");
+  assert.match(o3.ir, /switch i64/);
+  assert.doesNotMatch(o3.ir, /label %switch\./);
+});

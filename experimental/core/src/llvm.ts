@@ -584,6 +584,58 @@
  * handling is outside the contract, the
  * designer's accepted trade.
  *
+ * Switch lowering (piece 12): a maximal run of
+ * consecutive branch rows that are equality tests
+ * (`=` or `==`, the constant on either side) of
+ * the same env-bound name against integer or char
+ * constants is generated as a real LLVM `switch`
+ * on the subject's carried value, leaving the
+ * backend to pick a jump table for a dense run
+ * and a decision tree for a sparse one. The
+ * reading is unchanged — rows tested in order, a
+ * hit row returns (the designer's switch(true),
+ * piece 8); this is generation-side recognition
+ * only, and every shape it cannot reproduce
+ * exactly keeps the sequential emission. The
+ * subject must be a name already bound in the
+ * environment (a parameter or pattern name): an
+ * expression subject or a value definition's name
+ * is re-evaluated per row today, and hoisting it
+ * would change the evaluation count silently, so
+ * those rows stay sequential. Birth discipline:
+ * `==` is birth-sensitive, so an `==` row joins
+ * the run only where the births statically agree
+ * (an Int constant against a scalar-shaped
+ * subject, a char constant against a char-shaped
+ * one); a mismatched `==` row — static void
+ * today, its arm dead — breaks the run instead of
+ * being resurrected as a case. `=` compares a
+ * char and an Int by magnitude, so its rows join
+ * freely between a scalar, char or unknown-shaped
+ * subject and either constant; a record-shaped
+ * subject stays sequential (identity against an
+ * Int is the oracle's `!_`, not a pointer
+ * comparison to entrench). An arm joins only
+ * where it returns outright under piece 8's rule
+ * (known present, or the block's last row, or
+ * claim-present under -O3): a may-answer-`!_` arm
+ * with rows behind it breaks the run, its
+ * fall-through continuation not approximated.
+ * Duplicate constants keep the first row (later
+ * duplicates are unreachable once the first arm
+ * returns outright); a run needs at least two
+ * distinct cases. Presence: a subject whose pair
+ * is not known present is guarded — the switch
+ * is entered only on the subject's presence, and
+ * a void subject falls straight to the run's
+ * fall-through, exactly as every row's condition
+ * reading void today; under -O3 presence is
+ * assumed and no guard is emitted. The switch
+ * default is the fall-through block, where the
+ * remaining rows generate as today — a catch-all
+ * row after the run is simply the next row
+ * there.
+ *
  * Outside this piece's slice, each with its skip
  * reason below: FPU arithmetic (floats), UInt and
  * address literals, structures,
@@ -5261,10 +5313,175 @@ function tailSafeArm(g: FnGen, arm: Tree, selfName: string | undefined, site: st
  *  comparison standing as the condition is
  *  generated in condition position (piece 10):
  *  its truth fold alone, no pair. */
+/** One branch row read as a switch case (piece
+ *  12): an equality test of an env-bound name
+ *  against an integer or char constant, whose arm
+ *  returns outright. Undefined where the row is
+ *  not such a case — it then generates
+ *  sequentially, exactly as before. */
+interface SwitchCase {
+  readonly subject: string;
+  readonly value: bigint;
+  readonly arm: Tree;
+}
+
+function switchCaseOf(
+  g: FnGen,
+  body: BlockBody,
+  i: number,
+  site: string | undefined,
+  ctx: GenCtx,
+): SwitchCase | undefined {
+  const row = body.rows[i] as BlockBody["rows"][number];
+  if (row.type !== "branch") return undefined;
+  const condTree =
+    row.cond.type === "bracket" && row.cond.inner.type === "infix" ? row.cond.inner : row.cond;
+  if (condTree.type !== "infix" || (condTree.op !== "=" && condTree.op !== "==")) return undefined;
+  // One side the subject name, the other the
+  // constant; equality is symmetric and the
+  // carried value is not consumed in condition
+  // position, so either spelling is the same case.
+  let subjectTree: Tree;
+  let constTree: Tree;
+  if (condTree.left.type === "name" && g.env.has(condTree.left.text)) {
+    subjectTree = condTree.left;
+    constTree = condTree.right;
+  } else if (condTree.right.type === "name" && g.env.has(condTree.right.text)) {
+    subjectTree = condTree.right;
+    constTree = condTree.left;
+  } else {
+    return undefined;
+  }
+  if (constTree.type !== "literal") return undefined;
+  let value: bigint;
+  let charConst: boolean;
+  if (/^-?\d+$/.test(constTree.text)) {
+    value = BigInt(constTree.text);
+    charConst = false;
+  } else {
+    const cc = charCodeOfLiteral(constTree.text);
+    if (cc !== undefined) {
+      // A signed `0u…` spelling is the Int past the
+      // code, not a Char (piece 6's reading).
+      value = cc.signed ? -BigInt(cc.code) : BigInt(cc.code);
+      charConst = !cc.signed;
+    } else if (constTree.text.startsWith("\\") && constTree.text.length >= 2) {
+      const cp = constTree.text.slice(1).codePointAt(0);
+      if (cp === undefined) return undefined;
+      value = BigInt(cp);
+      charConst = true;
+    } else {
+      return undefined;
+    }
+  }
+  const subject = (subjectTree as Extract<Tree, { type: "name" }>).text;
+  const kind = shapeOfTotal(subjectTree, g.shapeEnv, kpScopeOfGen(g), shapeStateOf(ctx), site as string).kind;
+  if (kind !== "scalar" && kind !== "char" && kind !== "any") return undefined;
+  // Birth discipline: `==` joins only where the
+  // births statically agree. A mismatched `==`
+  // row is static void today; it breaks the run
+  // rather than being resurrected as a case. `=`
+  // compares a char and an Int by magnitude, so
+  // its rows join freely.
+  if (condTree.op === "==" && charConst !== (kind === "char")) return undefined;
+  if (condTree.op === "==" && kind === "any") return undefined;
+  // The arm must return outright under piece 8's
+  // rule; a may-answer-`!_` arm with rows behind
+  // it breaks the run, its fall-through
+  // continuation not approximated. A nested block
+  // arm is outside the slice's generation here.
+  const arm = row.value;
+  if (arm.type === "block") return undefined;
+  const last = i === body.rows.length - 1;
+  if (
+    !last &&
+    !exprKp(arm, kpScopeOfGen(g), ctx.presence, site) &&
+    !(ctx.o3 && genKp(g, arm, site, ctx))
+  ) {
+    return undefined;
+  }
+  return { subject, value, arm };
+}
+
+/** The switch run starting at row i (piece 12): a
+ *  maximal run of consecutive cases on the same
+ *  subject, duplicate constants keeping the first
+ *  row, with at least two distinct cases.
+ *  Undefined where no run starts here — the row
+ *  then generates sequentially, byte for byte as
+ *  before. Recognition consumes no fresh names,
+ *  so a program with no run emits the module of
+ *  before exactly. */
+function switchRunAt(
+  g: FnGen,
+  body: BlockBody,
+  i: number,
+  site: string | undefined,
+  ctx: GenCtx,
+): { subject: string; cases: SwitchCase[]; end: number } | undefined {
+  const first = switchCaseOf(g, body, i, site, ctx);
+  if (first === undefined) return undefined;
+  const cases: SwitchCase[] = [first];
+  const seen = new Set<bigint>([first.value]);
+  let end = i + 1;
+  while (end < body.rows.length) {
+    const c = switchCaseOf(g, body, end, site, ctx);
+    if (c === undefined || c.subject !== first.subject) break;
+    // A duplicate constant's row is unreachable
+    // once the first arm returns outright; the
+    // switch keeps the first case only.
+    if (!seen.has(c.value)) {
+      seen.add(c.value);
+      cases.push(c);
+    }
+    end++;
+  }
+  if (cases.length < 2) return undefined;
+  return { subject: first.subject, cases, end };
+}
+
 function genBlock(g: FnGen, body: BlockBody, selfName: string | undefined, site: string | undefined, ctx: GenCtx): void {
-  body.rows.forEach((row, i) => {
+  for (let i = 0; i < body.rows.length; i++) {
+    const row = body.rows[i] as BlockBody["rows"][number];
     const last = i === body.rows.length - 1;
     if (row.type === "branch") {
+      // Switch lowering (piece 12): a run of
+      // equality rows on one subject generates as
+      // a real LLVM switch; the backend picks the
+      // jump table or the decision tree. A subject
+      // not known present is guarded into the
+      // switch on its presence — a void subject
+      // falls straight to the run's fall-through,
+      // as every row's condition reads void today.
+      // Under -O3 presence is assumed; no guard.
+      // Each case generates its arm in tail
+      // position and returns, as today's take
+      // block does; the default is the fall-through
+      // block, where the remaining rows continue.
+      const run = switchRunAt(g, body, i, site, ctx);
+      if (run !== undefined) {
+        const subject = g.env.get(run.subject) as Pair;
+        const id = g.uniq();
+        const fall = `swnext.${id}`;
+        if (!ctx.o3 && !subject.kp) {
+          const sw = `switch.${id}`;
+          g.emit(`br i1 ${pres1(g, subject)}, label %${sw}, label %${fall}`);
+          g.newBlock(sw);
+        }
+        const caseLabels = run.cases.map((_, k) => `swcase.${id}.${k}`);
+        const table = run.cases
+          .map((c, k) => `i64 ${c.value}, label %${caseLabels[k] as string}`)
+          .join(" ");
+        g.emit(`switch i64 ${subject.v}, label %${fall} [ ${table} ]`);
+        run.cases.forEach((c, k) => {
+          g.newBlock(caseLabels[k] as string);
+          const val = genExpr(g, c.arm, tailSafeArm(g, c.arm, selfName, site, ctx), selfName, site, ctx);
+          if (val !== null) retPair(g, val);
+        });
+        g.newBlock(fall);
+        i = run.end - 1;
+        continue;
+      }
       // A comparison standing as the row's
       // condition is generated in condition
       // position (piece 10): the test below
@@ -5321,7 +5538,7 @@ function genBlock(g: FnGen, body: BlockBody, selfName: string | undefined, site:
       if (val !== null) retPair(g, val);
       if (!last) g.newBlock();
     }
-  });
+  }
   if (!g.terminated()) retPair(g, { v: "0", p: "0", kp: false });
 }
 
