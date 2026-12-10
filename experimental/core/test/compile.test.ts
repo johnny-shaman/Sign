@@ -2274,3 +2274,198 @@ test("bracket law: the whole-pattern spread copy is the design and stays", () =>
   assert.equal(v("r1"), 7n); // the vessel's only element
   assert.equal(v("r2"), undefined); // and it has no second
 });
+
+test("recursion copy rule: one copy before the recursion, overwritten inside", () => {
+  // The designer's ruling (2026-12-10): 「再帰前に
+  // deep-copyを一つだけ取る。それを連続で上書きする。」
+  // A directly self-recursive definition's bracket-seat
+  // vessel is deep-copied once at the outermost entry;
+  // at self-call sites the vessel is handed over as the
+  // recursion's private workspace. These cells pin the
+  // value stage's identity / == verdicts for the shapes
+  // (the oracle cells live in probes/rec-copy): the
+  // workspace never collapses into an outside vessel,
+  // its elements stay the very elements, and a shape
+  // whose mid-turn state escapes keeps its copies.
+  const seqAt = (exports: Record<string, unknown>, addr: bigint): bigint[] => {
+    const memory = (exports as { memory: { buffer: ArrayBuffer } }).memory;
+    const dv = new DataView(memory.buffer);
+    const a = Number(addr);
+    const len = Number(dv.getBigInt64(a, true));
+    const out: bigint[] = [];
+    for (let i = 0; i < len; i++) out.push(dv.getBigInt64(a + 8 + 8 * i, true));
+    return out;
+  };
+  const seqOf = (exports: Record<string, unknown>, name: string): bigint[] => {
+    const r = (exports[name] as Exported)();
+    assert.equal(r[1], 1, name);
+    return seqAt(exports, r[0]);
+  };
+  const present = (exports: Record<string, unknown>, name: string): boolean =>
+    val((exports[name] as Exported)()) !== undefined;
+  // A record read recursively, guided by a shape
+  // template (0 marks a leaf word, a nested array a
+  // sub-record).
+  const readAs = (exports: Record<string, unknown>, addr: bigint, shape: readonly unknown[]): unknown[] => {
+    const words = seqAt(exports, addr);
+    return shape.map((s, i) => (Array.isArray(s) ? readAs(exports, words[i] as bigint, s) : words[i]));
+  };
+  const deepOf = (exports: Record<string, unknown>, name: string, shape: readonly unknown[]): unknown => {
+    const r = (exports[name] as Exported)();
+    assert.equal(r[1], 1, name);
+    return readAs(exports, r[0], shape);
+  };
+  {
+    // R1: a tail walker whose final answer is the
+    // workspace binding itself. The answer is no
+    // outside vessel (identity fails), the caller's
+    // vessel is untouched, and the answer's elements
+    // are the input's very elements.
+    const src = [
+      "tk : [~t] ?",
+      "\t(t ' 2) : tk (t ' 1~)",
+      "\tt",
+      "l1 : [10 20 30]",
+      "r1 : tk l1",
+      "p1 : [=] [r1 l1]",
+      "e1 : [[1 9] [2 9] [3 9]]",
+      "r2 : tk e1",
+      "p2 : [=] [(r2 ' 0) (e1 ' 1)]",
+      "p3 : [=] [r2 e1]",
+    ].join("\n");
+    const { exports, skipped } = runWasm(src);
+    assert.deepEqual(skipped, []);
+    const ex = exports as Record<string, unknown>;
+    assert.deepEqual(seqOf(ex, "r1"), [20n, 30n]);
+    assert.deepEqual(seqOf(ex, "l1"), [10n, 20n, 30n]);
+    assert.equal(present(ex, "p1"), false);
+    assert.equal(present(ex, "p2"), true);
+    assert.equal(present(ex, "p3"), false);
+  }
+  {
+    // R2: the helper-mediated handover (the dropC
+    // shape): the self-call's workspace argument is a
+    // helper call whose answer is the helper's own
+    // workspace. The verdicts match R1's.
+    const src = [
+      "dp : [~t] n ?",
+      "\t((t ' 2) & (n > 0)) : dp (t ' 1~) (n - 1)",
+      "\tt",
+      "wk : [~t] ?",
+      "\t(t ' 2) : wk (dp t 1)",
+      "\tt",
+      "l1 : [10 20 30]",
+      "r1 : wk l1",
+      "p1 : [=] [r1 l1]",
+      "e1 : [[1 9] [2 9] [3 9]]",
+      "r2 : wk e1",
+      "p2 : [=] [(r2 ' 0) (e1 ' 1)]",
+    ].join("\n");
+    const { exports, skipped } = runWasm(src);
+    assert.deepEqual(skipped, []);
+    const ex = exports as Record<string, unknown>;
+    assert.deepEqual(seqOf(ex, "r1"), [20n, 30n]);
+    assert.equal(present(ex, "p1"), false);
+    assert.equal(present(ex, "p2"), true);
+  }
+  {
+    // R3: the two-mouth rebuild walker (the revJoin
+    // shape): the accumulator mouth receives a fresh
+    // product each turn, the cell mouth a slice.
+    const src = [
+      "rj : [~t] [~a] ?",
+      "\t(t ' 2) : rj (t ' 1~) [(t ' 0), a]",
+      "\ta",
+      "e1 : [[1 9] [2 9] [3 9] [4 9]]",
+      "r4 : rj e1 [0]",
+      "p4 : [=] [((r4 ' 1) ' 0) (e1 ' 0)]",
+      "p5 : [=] [r4 e1]",
+    ].join("\n");
+    const { exports, skipped } = runWasm(src);
+    assert.deepEqual(skipped, []);
+    const ex = exports as Record<string, unknown>;
+    // (The compiled stage stores a sequence factor of
+    // a product as the vessel reference, where the
+    // value stage's print splices it: the innermost
+    // [0] stands as a sub-record here. That reading
+    // predates the rule — the same shape reads the
+    // same with the gate shut.)
+    assert.deepEqual(deepOf(ex, "r4", [[0, 0], [[0, 0], [0]]]), [[2n, 9n], [[1n, 9n], [0n]]]);
+    // p4 is the value stage's buried-element identity
+    // (((r4 ' 1) ' 0) is e1's very [1 9]); the compiled
+    // stage's product gets do not carry it — a reading
+    // verified identical with the rule's gate shut, so
+    // it predates the rule and is pinned here as the
+    // compiled stage's standing product behaviour.
+    assert.equal(present(ex, "p4"), false);
+    assert.equal(present(ex, "p5"), false);
+  }
+  {
+    // R4: the escape cell — a mid-turn workspace state
+    // is stored as an element of the answer beside the
+    // recursion. This shape must keep copying: the two
+    // bindings are distinct births, and neither is the
+    // caller's vessel.
+    const src = [
+      "esc : [~t] ?",
+      "\t(t ' 2) : [t, esc (t ' 1~)]",
+      "\tt",
+      "l1 : [10 20 30]",
+      "r1 : esc l1",
+      "p1 : [=] [(r1 ' 0) l1]",
+      "p2 : [=] [(r1 ' 1) (r1 ' 0)]",
+    ].join("\n");
+    const { exports, skipped } = runWasm(src);
+    assert.deepEqual(skipped, []);
+    const ex = exports as Record<string, unknown>;
+    const parts = seqOf(ex, "r1");
+    assert.equal(parts.length, 2);
+    assert.deepEqual(seqAt(ex, parts[0] as bigint), [10n, 20n, 30n]);
+    assert.deepEqual(seqAt(ex, parts[1] as bigint), [20n, 30n]);
+    assert.equal(present(ex, "p1"), false);
+    assert.equal(present(ex, "p2"), false);
+  }
+  {
+    // R5: the condition-3 cell — the self-call's
+    // result and the current workspace side by side,
+    // equal in contents, distinct in birth (the
+    // self-call is non-tail, so it pays its copy
+    // through the wrapper).
+    const src = [
+      "cp : [~t] n ?",
+      "\t(n > 0) : [cp t (n - 1), t]",
+      "\tt",
+      "r1 : cp [7 7] 1",
+      "p1 : [=] [(r1 ' 0) (r1 ' 1)]",
+    ].join("\n");
+    const { exports, skipped } = runWasm(src);
+    assert.deepEqual(skipped, []);
+    const ex = exports as Record<string, unknown>;
+    const sides = seqOf(ex, "r1");
+    assert.equal(sides.length, 2);
+    assert.deepEqual(readAs(ex, sides[0] as bigint, [0, 0]), [7n, 7n]);
+    assert.deepEqual(readAs(ex, sides[1] as bigint, [0, 0]), [7n, 7n]);
+    assert.equal(present(ex, "p1"), false);
+  }
+  {
+    // R7: the cross-mouth handover — the workspace is
+    // passed to the OTHER mouth of the same definition
+    // at the self-call. The receiving binding is that
+    // mouth's own passage, not the workspace itself:
+    // identity with the caller's vessel fails, deep
+    // equality holds.
+    const src = [
+      "xm : [~t] [~a] ?",
+      "\t(t ' 2) : xm (t ' 1~) t",
+      "\ta",
+      "l1 : [10 20 30]",
+      "r1 : xm l1 [0]",
+      "p1 : [=] [r1 l1]",
+    ].join("\n");
+    const { exports, skipped } = runWasm(src);
+    assert.deepEqual(skipped, []);
+    const ex = exports as Record<string, unknown>;
+    assert.deepEqual(seqOf(ex, "r1"), [10n, 20n, 30n]);
+    assert.equal(present(ex, "p1"), false);
+  }
+});

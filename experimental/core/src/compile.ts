@@ -2268,6 +2268,109 @@ function dismantleWalk(t: Tree | BlockBody, name: string, ctx: "ans" | "read" | 
   }
 }
 
+/** Whether the spread binding `name` is bound exactly
+ *  once across the definition's seats and unmentioned
+ *  by its defaults — the same precondition the
+ *  dismantle analysis states. */
+function recBindingOk(tree: Tree, info: FnInfo, name: string): boolean {
+  const seats = seatListOf(defShape(tree));
+  if (seats === undefined) return false;
+  let bindings = 0;
+  for (const seat of seats) {
+    for (const n of seatNames(seat)) if (n === name) bindings++;
+  }
+  if (bindings !== 1) return false;
+  if (info.defaults !== undefined) {
+    for (const d of info.defaults) {
+      if (d !== undefined && treeMentions(d, name)) return false;
+    }
+  }
+  return true;
+}
+
+/** The saturation scan for the recursion copy rule:
+ *  every application of the definition `name`, anywhere
+ *  in the program, is saturated (its spine carries
+ *  exactly the definition's arity of arguments), so
+ *  the definition never forms a delay and none of its
+ *  arguments is ever captured into one. Also counts
+ *  the applications of the name inside its own body —
+ *  its direct self-recursion. An application of a
+ *  local that shadows the name is not the
+ *  definition's. Applications nested inside a marked
+ *  or bracketed head are found by descending into the
+ *  head as well as the arguments. */
+function saturationOf(
+  entries: readonly { readonly name: string; readonly tree: Tree }[],
+  selfTree: Tree,
+  name: string,
+  arity: number,
+): { saturated: boolean; selfCalls: number } {
+  let saturated = true;
+  let selfCalls = 0;
+  const walk = (n: unknown, bound: ReadonlySet<string>, own: boolean): void => {
+    if (n === null || typeof n !== "object") return;
+    if (Array.isArray(n)) {
+      for (const x of n) walk(x, bound, own);
+      return;
+    }
+    const t = n as Tree;
+    if (t.type === "apply") {
+      const { head, args } = spine(t);
+      if (headIsName(head, name) && !bound.has(name)) {
+        if (args.length !== arity) saturated = false;
+        else if (own) selfCalls++;
+      }
+      walk(head, bound, own);
+      for (const a of args) walk(a, bound, own);
+      return;
+    }
+    if (t.type === "lambda") {
+      const inner = new Set<string>(bound);
+      for (const p of t.params) inner.add(p);
+      if (t.pattern !== undefined) patternNames(t.pattern, inner);
+      const rows = [...(t.rows ?? []), ...(t.seats ?? [])];
+      for (const r of rows) {
+        if (r.type === "name") inner.add(r.name);
+        else patternNames(r.elems, inner);
+      }
+      // A seat's default is read in the frame the
+      // lambda is defined in, not under the lambda's
+      // own binders: walk defaults with the outer
+      // bound set, so an application of the definition
+      // there is never mistaken for a local one.
+      for (const r of rows) {
+        if (r.type === "name" && r.default !== undefined) walk(r.default, bound, own);
+      }
+      walk(t.body, inner, own);
+      return;
+    }
+    for (const v of Object.values(t)) walk(v, bound, own);
+  };
+  for (const en of entries) walk(en.tree, new Set<string>(), en.tree === selfTree);
+  return { saturated, selfCalls };
+}
+
+/** Every node reachable from a tree, by identity
+ *  (the recursion copy rule's site certification: a
+ *  self-call's argument trees must be nodes of the
+ *  definition's own tree — a substituted body inlined
+ *  into the frame speaks for its own definition). */
+function collectTreeNodes(root: Tree): Set<object> {
+  const out = new Set<object>();
+  const walk = (n: unknown): void => {
+    if (n === null || typeof n !== "object" || out.has(n)) return;
+    out.add(n);
+    if (Array.isArray(n)) {
+      for (const x of n) walk(x);
+      return;
+    }
+    for (const v of Object.values(n)) walk(v);
+  };
+  walk(root);
+  return out;
+}
+
 /** Whether the spread binding `name` of a definition
  *  is dismantle-only: bound by that one spread alone,
  *  unmentioned by the definition's defaults, and used
@@ -2291,6 +2394,395 @@ function dismantleOnlyDef(
   }
   const body = tree.type === "lambda" ? tree.body : tree;
   return dismantleWalk(body, name, "ans");
+}
+
+/** Provenance of a value for the answer-derivation
+ *  fixpoint: the mouths whose vessel the value may BE
+ *  (the very record bound at the mouth, or an element
+ *  of it), or poison — the value may be a vessel from
+ *  outside the definition's own mouths (a definition's
+ *  shared value, an input, a name the walk cannot
+ *  account for). A fresh provenance (no mouths, not
+ *  poison) is a value born inside the body or a
+ *  scalar. */
+interface Prov {
+  readonly mouths: ReadonlySet<number>;
+  readonly poison: boolean;
+}
+
+const provFresh = (): Prov => ({ mouths: new Set(), poison: false });
+const provPoison = (): Prov => ({ mouths: new Set(), poison: true });
+
+function provUnion(a: Prov, b: Prov): Prov {
+  if (a.poison || b.poison) return provPoison();
+  return { mouths: new Set([...a.mouths, ...b.mouths]), poison: false };
+}
+
+interface ProvCtx {
+  readonly infos: ReadonlyMap<string, DefInfo>;
+  readonly table: ReadonlyMap<string, { readonly mouths: ReadonlySet<number>; readonly ok: boolean }>;
+}
+
+/** The provenance of a tree's value, in an environment
+ *  mapping the enclosing definition's seat names to
+ *  the mouths they bind. Applies compose through the
+ *  fixpoint table: a callee whose answer may be its
+ *  mouth k's vessel hands that derivation to whatever
+ *  was fed to mouth k. Anything the walk cannot
+ *  account for is poison. */
+function provOfValue(t: Tree | BlockBody, env: ReadonlyMap<string, Prov>, ctx: ProvCtx): Prov {
+  if (t.type === "block") return provOfBlock(t, env, ctx);
+  const u = unbracket(t);
+  switch (u.type) {
+    case "name": {
+      const p = env.get(u.text);
+      return p ?? provPoison();
+    }
+    case "literal":
+    case "unit":
+    case "void":
+      return provFresh();
+    case "construct":
+      // A one-item row collapses to the item itself;
+      // any wider row materializes a fresh record.
+      return u.items.length === 1 ? provOfValue(u.items[0] as Tree, env, ctx) : provFresh();
+    case "product":
+    case "struct":
+      return provFresh();
+    case "infix": {
+      if (u.op === "'") return provOfValue(u.left, env, ctx);
+      if (u.op === "&") return provOfValue(u.right, env, ctx);
+      if (u.op === "|" || u.op === ";" || u.op === "!=" || u.op === "!==") {
+        return provUnion(provOfValue(u.left, env, ctx), provOfValue(u.right, env, ctx));
+      }
+      if (u.op === "=" || u.op === "==") return provOfValue(u.left, env, ctx);
+      if (u.op === "<" || u.op === ">" || u.op === "<=" || u.op === ">=") {
+        return provUnion(provOfValue(u.left, env, ctx), provOfValue(u.right, env, ctx));
+      }
+      return provFresh();
+    }
+    case "apply": {
+      const { head, args } = spine(u);
+      if (isFoldHead(head)) {
+        return args.length >= 1 ? provOfValue(args[0] as Tree, env, ctx) : provPoison();
+      }
+      if (head.type !== "name" || env.has(head.text)) return provPoison();
+      const info = ctx.infos.get(head.text);
+      if (info?.kind !== "fn" || args.length !== info.arity) return provPoison();
+      const ent = ctx.table.get(head.text);
+      if (ent === undefined || !ent.ok) return provPoison();
+      let out = provFresh();
+      for (const k of ent.mouths) {
+        const a = args[k];
+        if (a === undefined) return provPoison();
+        out = provUnion(out, provOfValue(a, env, ctx));
+      }
+      return out;
+    }
+    default:
+      return provPoison();
+  }
+}
+
+/** The provenance of a block's answer: any branch's
+ *  value, or the trailing bare row's. Earlier bare
+ *  rows are procedures — their values are discarded. */
+function provOfBlock(t: BlockBody, env: ReadonlyMap<string, Prov>, ctx: ProvCtx): Prov {
+  let out = provFresh();
+  t.rows.forEach((r, idx) => {
+    if (r.type === "branch") out = provUnion(out, provOfValue(r.value, env, ctx));
+    else if (idx === t.rows.length - 1) out = provUnion(out, provOfValue(r.tree, env, ctx));
+  });
+  return out;
+}
+
+/** The seat environment of a definition for the
+ *  provenance walk: every name a seat binds — a bare
+ *  parameter, a pattern's spread and positional names
+ *  alike — derives from that seat's mouth. A name
+ *  seat's default is unioned in: when the default
+ *  fires, the seat reads the default's value instead. */
+function provEnvOf(
+  tree: Tree,
+  info: FnInfo,
+  ctx: ProvCtx,
+): Map<string, Prov> {
+  const env = new Map<string, Prov>();
+  const seats = seatListOf(defShape(tree)) ?? [];
+  seats.forEach((seat, k) => {
+    if (seat.type === "name") {
+      let p: Prov = { mouths: new Set([k]), poison: false };
+      const d = info.defaults?.[k];
+      if (d !== undefined) p = provUnion(p, provOfValue(d, env, ctx));
+      env.set(seat.name, p);
+    } else {
+      for (const n of seatNames(seat)) {
+        env.set(n, { mouths: new Set([k]), poison: false });
+      }
+    }
+  });
+  return env;
+}
+
+/** Whether the tree holds `name` in a capturing
+ *  position: inside a lambda / composition / marked /
+ *  point-free subtree that does not shadow it (the
+ *  value would be stored into a delay or a function),
+ *  or among the arguments of an apply that may not
+ *  complete — an unsaturated application of a known
+ *  definition, or an application whose head is not a
+ *  known definition at all (its arguments are stored
+ *  into the delay it forms). Saturated applications
+ *  of known definitions consume their arguments, so
+ *  the walk simply descends. */
+function captureFree(
+  t: Tree | BlockBody,
+  name: string,
+  infos: ReadonlyMap<string, DefInfo>,
+): boolean {
+  if (t.type === "block") {
+    return t.rows.every((r) =>
+      r.type === "branch" ? captureFree(r.cond, name, infos) && captureFree(r.value, name, infos) : captureFree(r.tree, name, infos),
+    );
+  }
+  switch (t.type) {
+    case "name":
+    case "literal":
+    case "unit":
+    case "void":
+      return true;
+    case "lambda": {
+      const bound = new Set<string>(t.params);
+      if (t.pattern !== undefined) patternNames(t.pattern, bound);
+      const rows = [...(t.rows ?? []), ...(t.seats ?? [])];
+      for (const r of rows) {
+        if (r.type === "name") bound.add(r.name);
+        else patternNames(r.elems, bound);
+      }
+      if (bound.has(name)) {
+        return rows.every(
+          (r) => r.type !== "name" || r.default === undefined || captureFree(r.default, name, infos),
+        );
+      }
+      return !treeMentions(t, name);
+    }
+    case "compose":
+    case "marked":
+    case "pointfree":
+      return !treeMentions(t, name);
+    case "construct":
+    case "product":
+      return t.items.every((i) => captureFree(i, name, infos));
+    case "bracket":
+      return captureFree(t.inner, name, infos);
+    case "struct":
+      return t.fields.every((f) => captureFree(f.value, name, infos));
+    case "infix":
+      return captureFree(t.left, name, infos) && captureFree(t.right, name, infos);
+    case "apply": {
+      const { head, args } = spine(t);
+      let saturated = false;
+      if (!isFoldHead(head) && head.type === "name") {
+        const info = infos.get(head.text);
+        if (info?.kind === "fn" && args.length === info.arity) saturated = true;
+        if (info?.kind === "closure" && info.den !== undefined) {
+          const target = infos.get(info.den.target);
+          if (target?.kind === "fn" && args.length === target.arity - info.den.caps.length) saturated = true;
+        }
+      }
+      if (isFoldHead(head)) saturated = true;
+      if (!saturated) {
+        if (treeMentions(head, name)) return false;
+        return args.every((a) => !treeMentions(a, name));
+      }
+      return captureFree(head, name, infos) && args.every((a) => captureFree(a, name, infos));
+    }
+  }
+}
+
+/** The lineage walk (recursion copy rule, site
+ *  certification): the tree's value is the recursion's
+ *  own workspace lineage — the spread binding itself,
+ *  a get of a lineage value (an element of the
+ *  workspace is the workspace's own), a fresh
+ *  construction over capture-free items, or a
+ *  saturated application whose answer is confined to
+ *  fresh / scalar / derived values (the derivation
+ *  fixpoint) with every derivation mouth fed a
+ *  lineage tree and every other argument merely
+ *  capture-free. Anything else — a bare outside name,
+ *  a delay-forming application, a function value —
+ *  is not lineage. `bound` carries the names inner
+ *  lambdas bind, so an application of a local is
+ *  never read as an application of a definition. */
+function linTree(
+  t: Tree,
+  w: string,
+  infos: ReadonlyMap<string, DefInfo>,
+  deriv: ReadonlyMap<string, { readonly mouths: ReadonlySet<number>; readonly ok: boolean }>,
+  bound: ReadonlySet<string>,
+): boolean {
+  switch (t.type) {
+    case "name":
+      return t.text === w;
+    case "literal":
+    case "unit":
+    case "void":
+      return true;
+    case "infix":
+      if (t.op === "'") return linTree(t.left, w, infos, deriv, bound) && !treeMentions(t.right, w);
+      return false;
+    case "construct":
+    case "product":
+      return t.items.every((i) => captureFree(i, w, infos));
+    case "bracket":
+      return captureFree(t.inner, w, infos);
+    case "struct":
+      return t.fields.every((f) => captureFree(f.value, w, infos));
+    case "apply": {
+      const { head, args } = spine(t);
+      if (isFoldHead(head)) return args.length >= 1 && linTree(args[0] as Tree, w, infos, deriv, bound);
+      if (head.type !== "name" || bound.has(head.text)) return false;
+      const info = infos.get(head.text);
+      if (info?.kind !== "fn" || args.length !== info.arity) return false;
+      const ent = deriv.get(head.text);
+      if (ent === undefined || !ent.ok) return false;
+      return args.every((a, j) => (ent.mouths.has(j) ? linTree(a, w, infos, deriv, bound) : captureFree(a, w, infos)));
+    }
+    case "lambda":
+      // A lambda's value is a function, never the
+      // vessel.
+      return false;
+    default:
+      return false;
+  }
+}
+
+/** The workspace body analysis (recursion copy rule,
+ *  gate): every occurrence of the spread binding
+ *  `name` in the definition's body is one the rule
+ *  allows — a dismantling read, a use (an operand of
+ *  a reading infix, an argument of a saturated
+ *  application: other definitions' mouths are
+ *  disciplined by the harvest joins, so a vessel fed
+ *  from here is copied there unless a gate that never
+ *  returns, stores, or compares covers it), the final
+ *  answer (the name itself, or a direct element /
+ *  factor / field of the answer's construction), or
+ *  an argument of the definition's own saturated
+ *  self-application. The name may never be captured,
+ *  compared by identity, stored below the answer's
+ *  top construction, or read as a call's head.
+ *  Contexts: "ans" (the value flows on as the
+ *  answer), "use" (consumed by a computation),
+ *  "elem" (stored or compared — the name itself is
+ *  forbidden), "ansElem" (a direct element of the
+ *  answer's construction — the name is allowed, one
+ *  level only). */
+function workspaceWalk(
+  t: Tree | BlockBody,
+  name: string,
+  selfName: string,
+  selfArity: number,
+  infos: ReadonlyMap<string, DefInfo>,
+  ctx: "ans" | "use" | "elem" | "ansElem",
+): boolean {
+  if (t.type === "block") {
+    const rows = t.rows;
+    const branchy = rows.some((r) => r.type === "branch");
+    return rows.every((r, idx) => {
+      if (r.type === "branch") {
+        return workspaceWalk(r.cond, name, selfName, selfArity, infos, "elem") && workspaceWalk(r.value, name, selfName, selfArity, infos, ctx);
+      }
+      const isAnswer = branchy || idx === rows.length - 1;
+      return workspaceWalk(r.tree, name, selfName, selfArity, infos, isAnswer ? ctx : "use");
+    });
+  }
+  switch (t.type) {
+    case "name":
+      return t.text !== name || ctx !== "elem";
+    case "literal":
+    case "unit":
+    case "void":
+      return true;
+    case "pointfree":
+      return t.args.every((a) => workspaceWalk(a, name, selfName, selfArity, infos, "elem"));
+    case "bracket":
+      return workspaceWalk(
+        t.inner,
+        name,
+        selfName,
+        selfArity,
+        infos,
+        ctx === "ans" ? "ansElem" : ctx === "use" ? "use" : "elem",
+      );
+    case "construct":
+      return t.items.every((i) =>
+        workspaceWalk(i, name, selfName, selfArity, infos, ctx === "ans" ? "ans" : ctx === "use" ? "use" : "elem"),
+      );
+    case "product":
+      return t.items.every((i) =>
+        workspaceWalk(i, name, selfName, selfArity, infos, ctx === "ans" ? "ansElem" : ctx === "use" ? "use" : "elem"),
+      );
+    case "struct":
+      return t.fields.every((f) =>
+        workspaceWalk(f.value, name, selfName, selfArity, infos, ctx === "ans" ? "ansElem" : ctx === "use" ? "use" : "elem"),
+      );
+    case "infix": {
+      if (t.op === "'") {
+        return workspaceWalk(t.left, name, selfName, selfArity, infos, "use") && workspaceWalk(t.right, name, selfName, selfArity, infos, "elem");
+      }
+      if (t.op === "=") {
+        return workspaceWalk(t.left, name, selfName, selfArity, infos, "elem") && workspaceWalk(t.right, name, selfName, selfArity, infos, "elem");
+      }
+      return workspaceWalk(t.left, name, selfName, selfArity, infos, "use") && workspaceWalk(t.right, name, selfName, selfArity, infos, "use");
+    }
+    case "apply": {
+      const { head, args } = spine(t);
+      if (isFoldHead(head)) {
+        return workspaceWalk(head, name, selfName, selfArity, infos, "elem") && args.every((a) => workspaceWalk(a, name, selfName, selfArity, infos, "use"));
+      }
+      if (head.type === "name" && head.text === selfName && args.length === selfArity) {
+        return args.every((a) => workspaceWalk(a, name, selfName, selfArity, infos, "use"));
+      }
+      // Any other application: a delay-forming one
+      // (unsaturated, or a head that is not a known
+      // definition) stores its arguments' values, so
+      // the name may not occur among them at all.
+      let saturated = false;
+      if (head.type === "name") {
+        const info = infos.get(head.text);
+        if (info?.kind === "fn" && args.length === info.arity) saturated = true;
+        if (info?.kind === "closure" && info.den !== undefined) {
+          const target = infos.get(info.den.target);
+          if (target?.kind === "fn" && args.length === target.arity - info.den.caps.length) saturated = true;
+        }
+      }
+      if (!saturated) {
+        if (treeMentions(head, name)) return false;
+        return args.every((a) => !treeMentions(a, name));
+      }
+      return workspaceWalk(head, name, selfName, selfArity, infos, "elem") && args.every((a) => workspaceWalk(a, name, selfName, selfArity, infos, "use"));
+    }
+    case "lambda": {
+      const bound = new Set<string>(t.params);
+      if (t.pattern !== undefined) patternNames(t.pattern, bound);
+      const rows = [...(t.rows ?? []), ...(t.seats ?? [])];
+      for (const r of rows) {
+        if (r.type === "name") bound.add(r.name);
+        else patternNames(r.elems, bound);
+      }
+      if (bound.has(name)) {
+        return rows.every(
+          (r) => r.type !== "name" || r.default === undefined || workspaceWalk(r.default, name, selfName, selfArity, infos, "elem"),
+        );
+      }
+      return !treeMentions(t, name);
+    }
+    case "compose":
+    case "marked":
+      return !treeMentions(t, name);
+  }
 }
 
 /** The lattice walk's shared context: the checker's
@@ -3696,6 +4188,35 @@ interface FnEmit {
   readonly defaultedIndices: ReadonlyMap<number, readonly number[]>;
   /** The (value, flag)-pair type index, by arity. */
   readonly pairTypes: ReadonlyMap<number, number>;
+  /** The definition whose body this emission belongs
+   *  to (the wrapper and the raw twin of a definition
+   *  both carry its name). The recursion copy rule's
+   *  site certification compares it with a call's
+   *  target: only a call emitted from the target's own
+   *  body can be a self-call. */
+  readonly defName: string;
+  /** The recursion copy rule's workspace mouths, by
+   *  definition name: mouth index -> the spread
+   *  binding's name. A definition standing here has
+   *  its pattern prologue bind the incoming record
+   *  itself at those mouths; the one deep copy is
+   *  paid in its wrapper (and at tail call sites from
+   *  other definitions). See recWorkspaceOf. */
+  readonly recWorkspace: ReadonlyMap<string, ReadonlyMap<number, string>>;
+  /** The answer-provenance fixpoint (see
+   *  answerProvOf): per definition, the mouths its
+   *  answer may be derived from, and whether the
+   *  answer is confined to fresh / scalar / derived
+   *  values. Read by the lineage walk. */
+  readonly deriv: ReadonlyMap<string, { readonly mouths: ReadonlySet<number>; readonly ok: boolean }>;
+  /** Every tree node of the enclosing definition's
+   *  own tree, by identity. A self-call site is
+   *  certified only when its argument trees are nodes
+   *  of the definition itself — a substituted body
+   *  inlined into this frame speaks for its own
+   *  definition, not for this one. Empty unless the
+   *  enclosing definition has a workspace mouth. */
+  readonly selfNodes: ReadonlySet<object>;
 }
 
 function checkEnvOf(e: FnEmit): CheckEnv {
@@ -4341,6 +4862,28 @@ function emitSeqCopy(e: FnEmit, srcPtr: number, start: number, step: number, cou
   e.out.push(0x20, ...uleb(count), 0x42, 0x00, 0x55); // present = count > 0
 }
 
+/** The whole-vessel deep copy, shared by the recursion
+ *  copy rule's two payment points (a wrapper's entry
+ *  copy and an uncertified tail call into a workspace
+ *  definition): copy the record `srcLocal` points at,
+ *  whole, and leave the copy's (address, flag) in a
+ *  fresh temp pair. The flag is the copy's own
+ *  presence (count > 0), as at the pattern seat. */
+function emitWholeCopy(e: FnEmit, srcLocal: number): { v: number; f: number } {
+  const start = allocLocal(e, "i64");
+  const step = allocLocal(e, "i64");
+  const count = allocLocal(e, "i64");
+  e.out.push(
+    0x42, 0x00, 0x21, ...uleb(start),
+    0x42, 0x01, 0x21, ...uleb(step),
+    0x20, ...uleb(srcLocal), 0x29, 0x03, 0x00, 0x21, ...uleb(count), // count = the record's length
+  );
+  const t = freshTemp(e);
+  emitSeqCopy(e, srcLocal, start, step, count);
+  spill(e, t);
+  return t;
+}
+
 /** Evaluate argument trees for the mouths of a known
  *  target: an Int at a sequence mouth is wrapped into
  *  a sequence of one, as a scalar reads in the value
@@ -4487,6 +5030,7 @@ function emitBindForce(
   argTemps: readonly { v: number; f: number }[],
   tail = false,
   site = false,
+  verbatim = false,
 ): void {
   const env = checkEnvOf(e);
   const target = targetInfo(den, env) as FnInfo;
@@ -4495,6 +5039,8 @@ function emitBindForce(
   const total = all.length;
   const pairTaking = target.defaults?.some((d) => d !== undefined) === true;
   const r = freshTemp(e);
+  let voidable = 0;
+  for (const t of [...den.caps, ...args]) if (argMayBeVoid(t, env)) voidable++;
   // The call, with the bound mouths standing in
   // temps: a pair-taking target is padded with the
   // void pair over the mouths still open (all of
@@ -4503,9 +5049,54 @@ function emitBindForce(
   // is saturated by the count itself. The outcome
   // is spilled into r (a tail call returns directly
   // and never reaches the spill).
+  // The recursion copy rule's site certification: a
+  // tail call emitted from the target's own body,
+  // carrying no captured arguments, whose arguments
+  // all land statically (none may be void — the
+  // positional landing is then exact), and whose
+  // argument at the workspace mouth is the recursion's
+  // own lineage (or a fresh-born value, by the
+  // harvest), hands the workspace over without
+  // copying. The argument tree must be a node of the
+  // definition's own tree: a substituted body inlined
+  // into this frame speaks for its own definition,
+  // whose calls are not this recursion's self-calls.
+  const recCertified = (m: number): boolean => {
+    if (e.defName !== den.target || den.caps.length > 0) return false;
+    if (voidable !== 0) return false;
+    const w = e.recWorkspace.get(den.target)?.get(m);
+    const a = args[m];
+    if (w === undefined || a === undefined || !e.selfNodes.has(a)) return false;
+    if (!treeMentions(a, w)) return feederFresh(a, env);
+    return linTree(a, w, e.infos, e.deriv, new Set());
+  };
   const callInto = (temps: readonly { v: number; f: number }[]): void => {
+    let use = temps;
+    // A call that enters the raw twin directly — a
+    // tail call, or a certified verbatim self-call —
+    // passes the wrapper by: where the target keeps a
+    // workspace mouth and this site is not certified
+    // for it, the one copy is paid here, at the mouth,
+    // before the twin is entered.
+    const recMap = e.recWorkspace.get(den.target);
+    if (recMap !== undefined && (tail || (verbatim && e.defName === den.target))) {
+      use = temps.map((t, k) => {
+        // Certification speaks about the written
+        // arguments; it transfers only when the
+        // landing is the full positional one (a
+        // compressed landing shifts the values).
+        if (!recMap.has(k) || (temps.length === total && recCertified(k))) return t;
+        const c = emitWholeCopy(e, t.v);
+        // The copy stands in the caller's pair: its
+        // flag is the caller's own, exactly as the
+        // prologue's copy stood in the caller's
+        // argument.
+        e.out.push(0x20, ...uleb(t.f), 0x21, ...uleb(c.f));
+        return c;
+      });
+    }
     if (pairTaking) {
-      const padded = [...temps];
+      const padded = [...use];
       while (padded.length < target.arity) {
         const z = freshTemp(e);
         voidPair(e, z);
@@ -4513,10 +5104,22 @@ function emitBindForce(
       }
       for (const t of padded) e.out.push(0x20, ...uleb(t.v), 0x20, ...uleb(t.f));
     } else {
-      for (const t of temps) e.out.push(0x20, ...uleb(t.v));
+      for (const t of use) e.out.push(0x20, ...uleb(t.v));
     }
     if (tail) {
       e.out.push(0x12, ...uleb(e.rawIndex.get(den.target) as number)); // return_call the raw twin
+      return;
+    }
+    if (verbatim && recMap !== undefined && e.defName === den.target) {
+      // A verbatim self-call (its pair flows to the
+      // enclosing answer exactly, modulo a branch
+      // arm's presence fall-through) enters the raw
+      // twin by a plain call: the workspace is handed
+      // over, and the boundary stays owned by the
+      // outermost wrapper, under which this frame
+      // already stands.
+      e.out.push(0x10, ...uleb(e.rawIndex.get(den.target) as number)); // call the raw twin
+      spill(e, r);
       return;
     }
     e.out.push(0x10, ...uleb(e.index.get(den.target) as number)); // call
@@ -4565,8 +5168,6 @@ function emitBindForce(
     }
     e.out.push(0x0b); // end block
   };
-  let voidable = 0;
-  for (const t of [...den.caps, ...args]) if (argMayBeVoid(t, env)) voidable++;
   if (voidable === 0) {
     // The present count should be the written count.
     if (total > target.arity) {
@@ -4619,7 +5220,7 @@ function emitBindForce(
  *  where tailEligible has proven the tree can never
  *  answer `!_` (a branch arm, whose `!_` would have
  *  fallen through). */
-function emit(e: FnEmit, tree: Tree, tail = false, site = false): void {
+function emit(e: FnEmit, tree: Tree, tail = false, site = false, verbatim = false): void {
   const env: CheckEnv = checkEnvOf(e);
   switch (tree.type) {
     case "literal": {
@@ -4735,7 +5336,7 @@ function emit(e: FnEmit, tree: Tree, tail = false, site = false): void {
         buildSeq(e, temps);
         return;
       }
-      emit(e, tree.inner, tail, site);
+      emit(e, tree.inner, tail, site, verbatim);
       return;
     case "lambda":
     case "compose": {
@@ -4854,14 +5455,14 @@ function emit(e: FnEmit, tree: Tree, tail = false, site = false): void {
       if (head.type === "name") {
         const den = denOfName(head.text, env) as ClosureDen;
         const args = spreadArgs(den, rawArgs, env);
-        finishApply(e, den, args, emitArgs(e, args), tail, site);
+        finishApply(e, den, args, emitArgs(e, args), tail, site, verbatim);
         return;
       }
       if (head.type === "marked" && (head.marks[0] === "@" || head.marks[0] === "$")) {
         const den = markedDen(head.marks, head.core, env);
         if (!("reason" in den)) {
           const args = spreadArgs(den, rawArgs, env);
-          finishApply(e, den, args, emitArgs(e, args), tail, site);
+          finishApply(e, den, args, emitArgs(e, args), tail, site, verbatim);
           return;
         }
         const args = expandArgs(rawArgs);
@@ -4879,7 +5480,7 @@ function emit(e: FnEmit, tree: Tree, tail = false, site = false): void {
       if (head.type === "bracket" || head.type === "compose" || head.type === "lambda") {
         const inner = checkExpr(head, env) as { kind: "closure"; den: ClosureDen };
         const args = spreadArgs(inner.den, rawArgs, env);
-        finishApply(e, inner.den, args, emitArgs(e, args), tail, site);
+        finishApply(e, inner.den, args, emitArgs(e, args), tail, site, verbatim);
         return;
       }
       throw new Error("emit called outside the slice");
@@ -4902,6 +5503,7 @@ function finishApply(
   argTemps: readonly { v: number; f: number }[],
   tail = false,
   site = false,
+  verbatim = false,
 ): void {
   const target = targetInfo(den, checkEnvOf(e)) as FnInfo;
   const env = checkEnvOf(e);
@@ -4925,7 +5527,7 @@ function finishApply(
     }
     return t;
   });
-  emitBindForce(e, den, args, wrapped, tail, site);
+  emitBindForce(e, den, args, wrapped, tail, site, verbatim);
 }
 
 /** A composition's body: the parameters feed the
@@ -4968,7 +5570,7 @@ function emitComposeChain(
  *  answers; the trailing bare row is the default, and
  *  no branch answering leaves `!_`. A branch value may
  *  itself be a block. */
-function emitBlock(e: FnEmit, body: BlockBody, tail = false): void {
+function emitBlock(e: FnEmit, body: BlockBody, tail = false, verbatim = false): void {
   const rows = body.rows;
   const result = freshTemp(e);
   const ve = tail ? voidEnvOf(e) : undefined;
@@ -4985,7 +5587,7 @@ function emitBlock(e: FnEmit, body: BlockBody, tail = false): void {
       // row is read at a site: a row answering the
       // function itself (the binding law) ends the
       // block with `!_`, as the value stage reads it.
-      emit(e, row.tree, tail && i === rows.length - 1 && tailEligible(row.tree, ve as VoidEnv), true);
+      emit(e, row.tree, tail && i === rows.length - 1 && tailEligible(row.tree, ve as VoidEnv), true, (tail || verbatim) && i === rows.length - 1);
       spill(e, t);
       e.out.push(0x20, ...uleb(t.f), 0x45, 0x04, 0x40); // if the row is !_
       voidPair(e, result);
@@ -5007,7 +5609,7 @@ function emitBlock(e: FnEmit, body: BlockBody, tail = false): void {
       // answer exactly as it stands — but only from
       // the trailing row, whose answer nothing after
       // it can override.
-      emit(e, row.tree, tail && i === rows.length - 1);
+      emit(e, row.tree, tail && i === rows.length - 1, false, (tail || verbatim) && i === rows.length - 1);
       spill(e, t);
       setPair(e, result, [0x20, ...uleb(t.v)], [0x20, ...uleb(t.f)]);
     } else {
@@ -5023,8 +5625,14 @@ function emitBlock(e: FnEmit, body: BlockBody, tail = false): void {
       // arm, so its calls are tail calls only when
       // the value can never be !_ (tailEligible).
       const elig = tail && tailEligible(row.value, ve as VoidEnv);
-      if (row.value.type === "block") emitBlock(e, row.value, elig);
-      else emit(e, row.value, elig);
+      // The arm's pair flows to the block's answer
+      // exactly, modulo the fall-through below — a
+      // verbatim position for the recursion copy
+      // rule's site certification, whether or not a
+      // return_call is available here.
+      const verb = tail || verbatim;
+      if (row.value.type === "block") emitBlock(e, row.value, elig, verb);
+      else emit(e, row.value, elig, false, verb);
       spill(e, vt);
       e.out.push(0x20, ...uleb(vt.f), 0x04, 0x40); // if the value is not !_
       setPair(e, result, [0x20, ...uleb(vt.v)], [0x20, ...uleb(vt.f)]);
@@ -7075,6 +7683,18 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
   // (see feederFresh / dismantleOnlyDef). Computed in
   // the same round as the kinds, under the same vetoes.
   const patternReuse = new Map<string, readonly boolean[]>();
+  // The recursion copy rule's workspace mouths, by
+  // definition name: mouth index -> the spread
+  // binding's name (see the gate below). A definition
+  // standing here binds the incoming record itself at
+  // those mouths in its raw twin; the one deep copy is
+  // paid in its wrapper, and certified self tail calls
+  // hand the workspace over without copying.
+  const recWorkspace = new Map<string, ReadonlyMap<number, string>>();
+  // The answer-derivation fixpoint for the recursion
+  // copy rule (see provOfValue), filled in the gate
+  // block below.
+  const deriv = new Map<string, { mouths: Set<number>; ok: boolean }>();
   {
     const patNames: string[] = [];
     for (const [name, info] of infos) {
@@ -7258,6 +7878,49 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
         freshHarvest = fh;
       }
       const entryByName = new Map(liveEntries.map((en) => [en.name, en] as const));
+      // The answer-derivation fixpoint (monotone: mouth
+      // sets only grow, ok only falls).
+      for (const en of liveEntries) {
+        if (infos.get(en.name)?.kind === "fn") deriv.set(en.name, { mouths: new Set(), ok: true });
+      }
+      {
+        const pctx: ProvCtx = { infos, table: deriv };
+        for (let changed = true; changed; ) {
+          changed = false;
+          for (const en of liveEntries) {
+            const info = infos.get(en.name);
+            if (info?.kind !== "fn") continue;
+            const ent = deriv.get(en.name) as { mouths: Set<number>; ok: boolean };
+            if (!ent.ok) continue;
+            const env = provEnvOf(en.tree, info, pctx);
+            const body = en.tree.type === "lambda" ? en.tree.body : en.tree;
+            const p = body.type === "block" ? provOfBlock(body, env, pctx) : provOfValue(body, env, pctx);
+            if (p.poison) {
+              ent.ok = false;
+              changed = true;
+              continue;
+            }
+            for (const k of p.mouths) {
+              if (!ent.mouths.has(k)) {
+                ent.mouths.add(k);
+                changed = true;
+              }
+            }
+          }
+        }
+      }
+      // The saturation scan, per surviving pattern
+      // definition (the recursion copy rule's second
+      // gate).
+      const saturation = new Map<string, { saturated: boolean; selfCalls: number }>();
+      for (const name of patNames) {
+        if (vetoed.has(name) || name.startsWith("anon#")) continue;
+        const info = infos.get(name);
+        if (info?.kind !== "fn") continue;
+        const entry = entryByName.get(name);
+        if (entry === undefined) continue;
+        saturation.set(name, saturationOf(liveEntries, entry.tree, name, info.arity));
+      }
       for (const name of patNames) {
         if (vetoed.has(name)) continue;
         const info = infos.get(name);
@@ -7282,6 +7945,7 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
         const fresh = freshHarvest.get(name) ?? [];
         const entry = entryByName.get(name);
         const reuse: boolean[] = [];
+        const recMap = new Map<number, string>();
         info.patterns.forEach((pat, m) => {
           if (pat === undefined || pat.length !== 1) return;
           const only = pat[0] as PatternElem;
@@ -7299,8 +7963,41 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
           if (entry !== undefined && dismantleOnlyDef(entry.tree, info, only.name)) {
             reuse[m] = true;
           }
+          // The recursion copy rule (the designer's
+          // ruling, 2026-12-10): a directly
+          // self-recursive definition whose every
+          // application is saturated — so it never
+          // forms a delay — and whose body keeps the
+          // workspace unobservable (workspaceWalk) may
+          // bind the incoming record itself here; the
+          // one deep copy moves to the wrapper, and
+          // certified self tail calls hand the
+          // workspace over without copying. A mouth
+          // gate A already covers needs no rule (its
+          // vessel is fresh at every entry).
+          const sat = saturation.get(name);
+          if (
+            entry !== undefined &&
+            sat !== undefined &&
+            sat.saturated &&
+            sat.selfCalls > 0 &&
+            only.name !== name &&
+            recBindingOk(entry.tree, info, only.name) &&
+            workspaceWalk(
+              entry.tree.type === "lambda" ? entry.tree.body : entry.tree,
+              only.name,
+              name,
+              info.arity,
+              infos,
+              "ans",
+            )
+          ) {
+            recMap.set(m, only.name);
+            reuse[m] = true;
+          }
         });
         if (reuse.some((r) => r === true)) patternReuse.set(name, reuse);
+        if (recMap.size > 0) recWorkspace.set(name, recMap);
       }
     }
   }
@@ -7879,6 +8576,10 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
       paramCount,
       defaultedIndices,
       pairTypes,
+      defName: name,
+      recWorkspace,
+      deriv,
+      selfNodes: recWorkspace.has(name) ? collectTreeNodes(tree) : new Set<object>(),
     });
     // Local declarations: runs of equal types.
     const frame = (e: FnEmit): number[] => {
@@ -7977,8 +8678,36 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
     }
     e.out.push(0x23, 0x02, 0x45, 0x04, 0x40, 0x23, 0x01, 0x21, ...uleb(base), 0x0b); // if $depth == 0 { base = $dsp }
     e.out.push(0x23, 0x02, 0x41, 0x01, 0x6a, 0x24, 0x02); // $depth++
+    // The recursion copy rule's one copy, paid here,
+    // outside the function: at a workspace mouth the
+    // wrapper hands the raw twin a deep copy of the
+    // incoming vessel, and the recursion overwrites
+    // that copy turn after turn — the function never
+    // distinguishes the first entry from a re-entry.
+    // A pair-taking definition's mouth is copied only
+    // when its argument is present: an absent argument
+    // reads its default in the prologue and no vessel
+    // is handed over. The incoming flag is forwarded
+    // unchanged either way.
+    const recMap = recWorkspace.get(name);
+    const sub = new Map<number, number>();
+    if (recMap !== undefined) {
+      for (const m of recMap.keys()) {
+        if (!defaulted) {
+          sub.set(m, emitWholeCopy(e, m).v);
+        } else {
+          const wl = allocLocal(e, "i64");
+          e.out.push(0x20, ...uleb(2 * m), 0x21, ...uleb(wl)); // wl = the incoming value
+          e.out.push(0x20, ...uleb(2 * m + 1), 0x04, 0x40); // if the argument is present
+          const c = emitWholeCopy(e, 2 * m);
+          e.out.push(0x20, ...uleb(c.v), 0x21, ...uleb(wl)); // wl = the copy
+          e.out.push(0x0b); // end if
+          sub.set(2 * m, wl);
+        }
+      }
+    }
     e.out.push(0x02, 0x00); // block (type 0: () -> (i64, i32))
-    for (let i = 0; i < paramCount; i++) e.out.push(0x20, ...uleb(i)); // the arguments, as they arrived
+    for (let i = 0; i < paramCount; i++) e.out.push(0x20, ...uleb(sub.get(i) ?? i)); // the arguments, as they arrived
     e.out.push(0x10, ...uleb(rawIndex.get(name) as number)); // call the raw twin
     e.out.push(0x0b); // end the body block
     // Spill the result pair, balance the depth,
