@@ -3862,12 +3862,16 @@ test("llvm: piece 13 (-O3) — every definition is bare whole: no %pair anywhere
     assert.ok(!body.includes("i32"), body);
   }
   // The W3 loop: both self-calls are musttail bare
-  // calls, and the branch condition is the plain
-  // icmp — no operand-presence fold (`and i1`)
-  // anywhere in the body.
+  // calls, and the branch condition carries no
+  // operand-presence fold (`and i1`) anywhere in
+  // the body. (Piece 16 supersedes the plain-icmp
+  // spelling pinned here before: the range proof
+  // licenses the shared subtraction, so the test
+  // reads the difference against 0.)
   const w3 = defIr(result.ir, "define i64 @fn.w3(i64 %a0, i64 %a1)");
   assert.equal(w3.split("musttail call i64 @fn.w3").length - 1, 2, w3);
-  assert.ok(w3.includes("icmp slt i64 %a1, 1000000007"), w3);
+  assert.match(w3, /%dsub\.\d+ = sub i64 %a1, 1000000007/);
+  assert.match(w3, /icmp slt i64 %dsub\.\d+, 0/);
   assert.ok(!w3.includes("and i1"), w3);
   // The pattern walk: the get condition is the
   // length value test, the element and rest are
@@ -4602,4 +4606,141 @@ test("llvm: piece 15 — IR: direct pipeline, no indirect call, musttail through
     assert.deepEqual(result.skipped, []);
     assert.match(result.ir, /musttail call i64 @fnb\.lp\(/);
   }
+});
+
+/* ------------------------------------------------------------------ */
+/* Piece 16: range analysis and the shared subtraction. An interval    */
+/* over i64 per mouth and result proves where x-K cannot overflow;     */
+/* there a branch row comparing x against K computes the difference   */
+/* once and tests it against 0, and an exact `x - K` later in the      */
+/* body reuses it. Measured in ~/workspace/probes/range: the W3        */
+/* step's 4 instructions become 3; nsw neither folds nor survives      */
+/* the shared form, so none is emitted. Unproven sites emit as         */
+/* before.                                                             */
+/* ------------------------------------------------------------------ */
+
+test("llvm: piece 16 — IR: the proven W3 step shares its subtraction, at both levels", () => {
+  const forms = [
+    // The branch-row form: the invariant x in
+    // [0, 2K) is found by the fixpoint (widening
+    // thresholds from the program's literals).
+    ["w3: n x?", "\tn = 0: x", "\tx < 1000000007: w3 (n - 1) (x * 2 + 1)",
+     "\tw3 (n - 1) (x - 1000000007)", "r: w3 1000 1"].join("\n"),
+    // The step form: the invariant crosses the
+    // step/w3 call boundary through mouth and
+    // result intervals.
+    ["step: x?", "\tx < 1000000007: x * 2 + 1", "\tx - 1000000007",
+     "w3: n x?", "\tn = 0: x", "\tw3 (n - 1) (step x)", "r: w3 1000 1"].join("\n"),
+  ];
+  for (const src of forms) {
+    for (const lvl of ["O0", "O3"] as const) {
+      const result = compileProgramLlvm(src, deriveHeader(src).header, undefined, "x86-64", lvl);
+      assert.deepEqual(result.skipped, []);
+      // The difference is computed once, tested
+      // against 0, and reused by the arm's
+      // subtraction: one `sub` of K in the module,
+      // no compare against K, no nsw anywhere.
+      assert.match(result.ir, /%dsub\.\d+ = sub i64 %[ab]\d+, 1000000007/);
+      assert.match(result.ir, /icmp slt i64 %dsub\.\d+, 0/);
+      assert.equal((result.ir.match(/sub i64 %[ab]\d+, 1000000007/g) ?? []).length, 1, lvl);
+      assert.ok(!/icmp s\w+ i64 %[ab]\d+, 1000000007/.test(result.ir), `${lvl}: no compare against K`);
+      assert.ok(!/\bnsw\b/.test(result.ir), `${lvl}: no nsw`);
+    }
+  }
+});
+
+test("llvm: piece 16 — IR: no proof, no shared form", () => {
+  const cases: [string, string][] = [
+    // A second call site outside the invariant
+    // widens the mouth past the proof: the
+    // INT64_MIN entry is the shared-subtraction
+    // probe's divergence cell, and it must keep
+    // the compare against K.
+    ["entry outside the invariant",
+     ["f: x?", "\tx < 1000000007: 1", "\tx - 1000000007",
+      "a: f 5", "b: f -9223372036854775808"].join("\n")],
+    // The fall-through refinement is gated on the
+    // arm answering present: this arm is a
+    // comparison, which may answer void and fall
+    // through with x < K, so the invariant the
+    // refinement would state is not claimed and
+    // the mouth widens past the proof.
+    ["may-void arm blocks the refinement",
+     ["h: n x?", "\tn = 0: x", "\tx < 1000000007: x < 5",
+      "\th (n - 1) (x - 1000000007)", "r: h 3 2000000000"].join("\n")],
+    // A mouth no live call site reaches is the
+    // full range.
+    ["unreached mouth",
+     ["f: x?", "\tx < 1000000007: x * 2 + 1", "\tx - 1000000007", "r: 1"].join("\n")],
+  ];
+  for (const [name, src] of cases) {
+    for (const lvl of ["O0", "O3"] as const) {
+      const result = compileProgramLlvm(src, deriveHeader(src).header, undefined, "x86-64", lvl);
+      assert.deepEqual(result.skipped, [], name);
+      assert.ok(!/dsub/.test(result.ir), `${name} ${lvl}: no shared subtraction`);
+      assert.match(result.ir, /icmp slt i64 %[ab]\d+, 1000000007/, `${name} ${lvl}`);
+    }
+  }
+});
+
+test("llvm: piece 16 — the boundary family answers as the value stage (O0 and -O3)", { skip: toolSkipX64 }, () => {
+  const cases: [string, string, string[]][] = [
+    ["boundary values of the proven step",
+      ["f: x?", "\tx < 1000000007: x * 2 + 1", "\tx - 1000000007",
+       "a: f 1000000007", "b: f 1000000006", "c: f 0", "d: f 2000000013"].join("\n"),
+      ["a", "b", "c", "d"]],
+    ["greater-or-equal form",
+      ["f: x?", "\tx >= 1000000007: x - 1000000007", "\tx * 2 + 1",
+       "a: f 2000000013", "b: f 5"].join("\n"),
+      ["a", "b"]],
+    ["literal on the left",
+      ["f: x?", "\t1000000007 > x: x * 2 + 1", "\tx - 1000000007",
+       "a: f 5", "b: f 2000000013"].join("\n"),
+      ["a", "b"]],
+    ["negative K",
+      ["f: x?", "\tx < -100: x + 1", "\tx - -100", "a: f -200", "b: f 0"].join("\n"),
+      ["a", "b"]],
+    ["less-or-equal and greater forms",
+      ["f: x?", "\tx <= 100: x + 1", "\tx - 100", "a: f 100", "b: f 101",
+       "g: x?", "\tx > 100: x - 100", "\tx + 1", "c: g 101", "d: g 100"].join("\n"),
+      ["a", "b", "c", "d"]],
+    ["the W3 loop, both forms",
+      ["w3: n x?", "\tn = 0: x", "\tx < 1000000007: w3 (n - 1) (x * 2 + 1)",
+       "\tw3 (n - 1) (x - 1000000007)", "r: w3 1000 1"].join("\n"),
+      ["r"]],
+    ["the W3 loop through a step definition",
+      ["step: x?", "\tx < 1000000007: x * 2 + 1", "\tx - 1000000007",
+       "w3: n x?", "\tn = 0: x", "\tw3 (n - 1) (step x)", "r: w3 1000 1"].join("\n"),
+      ["r"]],
+    // No proof stands here, and the answers are
+    // the oracle's at the extremes — the naive
+    // shared form would answer the wrapped
+    // difference at INT64_MIN.
+    ["the divergence cell stays exact",
+      ["f: x?", "\tx < 1000000007: 1", "\tx - 1000000007",
+       "a: f 5", "b: f -9223372036854775808", "c: f 9223372036854775807"].join("\n"),
+      ["a", "b", "c"]],
+  ];
+  for (const [name, src, names] of cases) {
+    const want = interpreterLines(src, names);
+    assert.deepEqual(runLlvm(src, 15000, "x86-64").lines, want, `${name} O0`);
+    assert.deepEqual(runLlvmO3(src).lines, want, `${name} O3`);
+  }
+  // The may-void arm fall-through at the default
+  // level: the arm comparison answers void at
+  // x = 999999993 and the plain row runs. Under
+  // the sharpened -O3 contract (piece 13) the arm
+  // returns directly and its carried value is the
+  // answer — branching on being `!_` is outside
+  // that contract, pinned here as its behavior.
+  const mayVoid = ["h: n x?", "\tn = 0: x", "\tx < 1000000007: x < 5",
+    "\th (n - 1) (x - 1000000007)", "r: h 3 2000000000"].join("\n");
+  assert.deepEqual(runLlvm(mayVoid, 15000, "x86-64").lines, interpreterLines(mayVoid, ["r"]), "may-void arm O0");
+  assert.deepEqual(runLlvmO3(mayVoid).lines, ["999999993"], "may-void arm O3: carried value, outside the contract");
+  // The proven loop on riscv64 too: the shared
+  // form is target-free IR, and the answer is
+  // the oracle's there.
+  const w3 = ["w3: n x?", "\tn = 0: x", "\tx < 1000000007: w3 (n - 1) (x * 2 + 1)",
+    "\tw3 (n - 1) (x - 1000000007)", "r: w3 1000 1"].join("\n");
+  assert.deepEqual(runLlvm(w3, 15000, "riscv64").lines, interpreterLines(w3, ["r"]), "w3 riscv64");
 });

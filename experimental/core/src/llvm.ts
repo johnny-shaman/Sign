@@ -751,6 +751,31 @@
  * partial capture that may be void, and function
  * forms stored as values.
  *
+ * Range analysis and the shared subtraction
+ * (piece 16): an interval over i64 for every
+ * mouth and result — the value whenever present
+ * — derived by fixpoint over the compiled
+ * definitions, widening on thresholds drawn from
+ * the program's literals so a loop invariant like
+ * the W3 step's x in [0, 2K) is landed on, not
+ * widened away. Every rule errs to the full
+ * range: an unreached mouth, a compressing call,
+ * a pattern name, a get, wrapping bounds. The
+ * one consumer: a branch row comparing a
+ * known-present mouth x against a literal K,
+ * where the interval proves x-K cannot overflow,
+ * computes the difference once and tests it
+ * against 0 — exactly the comparison under the
+ * proof, and the subtraction's flag is the test,
+ * where comparing the unmodified x and
+ * subtracting in the arm costs a separate
+ * compare (measured: the W3 step's 4 instructions
+ * become 3; nsw neither folds nor survives the
+ * shared form, so no nsw is emitted). An exact
+ * `x - K` later in the body reuses the
+ * difference. Unproven sites emit as before,
+ * byte for byte, at either opt level.
+ *
  * Outside this piece's slice, each with its skip
  * reason below: FPU arithmetic (floats), UInt and
  * address literals, structures,
@@ -3326,6 +3351,500 @@ function analyzeMinItems(
 }
 
 /* ------------------------------------------------------------------ */
+/* Range analysis (piece 16): an interval over i64 for every mouth     */
+/* and every definition's result — the value whenever it is present;   */
+/* absence claims nothing. The one consumer is the shared-subtraction  */
+/* emission in genBlock: where a branch row compares a mouth x         */
+/* against a literal K and an arm subtracts K from x, a proof that     */
+/* x-K cannot overflow makes testing the subtraction against 0 exact   */
+/* (the naive shared form the shared-subtraction probe measured at 3   */
+/* instructions against today's 4, inexact without the proof under     */
+/* this stage's wrapping arithmetic; nsw does not pay — the backend    */
+/* does not fold icmp+sub(nsw), and nsw on the shared subtraction      */
+/* canonicalizes it back). A range claim that is wrong is a silent     */
+/* wrong answer, so every rule below errs to the full i64 range: a     */
+/* mouth no call site reaches, a call whose arguments may compress,    */
+/* a pattern-projected name, a get, a division by a non-literal, and   */
+/* arithmetic whose bounds would wrap are all the full range or join   */
+/* it. The fixpoint widens with thresholds drawn from the program's    */
+/* literals, so an invariant like the W3 loop's x in [0, 2K) is a      */
+/* threshold the iteration lands on, not widened away.                 */
+/* ------------------------------------------------------------------ */
+
+/** An interval over i64; undefined is bottom — no
+ *  present value is claimed (a void expression, a
+ *  dead refinement). */
+type Interval = { readonly lo: bigint; readonly hi: bigint } | undefined;
+
+const RANGE_TOP: Interval = { lo: I64_MIN, hi: I64_MAX };
+
+function joinInterval(a: Interval, b: Interval): Interval {
+  if (a === undefined) return b;
+  if (b === undefined) return a;
+  return { lo: a.lo < b.lo ? a.lo : b.lo, hi: a.hi > b.hi ? a.hi : b.hi };
+}
+
+function sameInterval(a: Interval, b: Interval): boolean {
+  if (a === undefined || b === undefined) return a === b;
+  return a.lo === b.lo && a.hi === b.hi;
+}
+
+/** The interval of an arithmetic result, or top
+ *  where the bounds would wrap past i64 — the
+ *  stage's arithmetic is wrapping, so a wrapped
+ *  bound claims nothing. Bottom stays bottom: an
+ *  operand that never answers present leaves the
+ *  operation's own answer to the survival join
+ *  the caller adds. */
+function arithInterval(op: string, l: Interval, r: Interval, rTree: Tree): Interval {
+  if (l === undefined || r === undefined) return undefined;
+  let lo: bigint;
+  let hi: bigint;
+  if (op === "+") {
+    lo = l.lo + r.lo;
+    hi = l.hi + r.hi;
+  } else if (op === "-") {
+    lo = l.lo - r.hi;
+    hi = l.hi - r.lo;
+  } else if (op === "*") {
+    const ps = [l.lo * r.lo, l.lo * r.hi, l.hi * r.lo, l.hi * r.hi];
+    lo = ps.reduce((a, b) => (a < b ? a : b));
+    hi = ps.reduce((a, b) => (a > b ? a : b));
+  } else {
+    // Division: only a nonzero literal divisor
+    // bounds the quotient (truncation toward zero
+    // is monotone in the dividend). Any other
+    // divisor is the full range.
+    const c = literalScalarValue(unbracket(rTree));
+    if (c === undefined || c === 0n) return RANGE_TOP;
+    const q1 = l.lo / c;
+    const q2 = l.hi / c;
+    lo = q1 < q2 ? q1 : q2;
+    hi = q1 > q2 ? q1 : q2;
+  }
+  if (lo < I64_MIN || hi > I64_MAX) return RANGE_TOP;
+  return { lo, hi };
+}
+
+interface RangeInfo {
+  /** Per function definition, one interval per
+   *  mouth: the argument's value whenever it is
+   *  present, over every call site. */
+  readonly mouth: ReadonlyMap<string, readonly Interval[]>;
+  /** Per definition, its result's interval
+   *  whenever present. */
+  readonly result: ReadonlyMap<string, Interval>;
+}
+
+/** A comparison read as a bound on one name: the
+ *  name, the operator normalized to name-on-left,
+ *  and the literal — or undefined where the
+ *  condition is not a name against a literal. */
+function boundOf(cond: Tree): { name: string; op: string; k: bigint } | undefined {
+  const c = unbracket(cond);
+  if (c.type !== "infix" || !COMPARE_OPS.has(c.op)) return undefined;
+  const flip: Record<string, string> = { "<": ">", ">": "<", "<=": ">=", ">=": "<=", "=": "=", "==": "==" };
+  if (c.left.type === "name") {
+    const k = literalScalarValue(unbracket(c.right));
+    if (k !== undefined) return { name: c.left.text, op: c.op, k };
+  }
+  if (c.right.type === "name") {
+    const k = literalScalarValue(unbracket(c.left));
+    if (k !== undefined) return { name: c.right.text, op: flip[c.op] as string, k };
+  }
+  return undefined;
+}
+
+/** Refine an environment by a branch condition's
+ *  truth (sense true: the arm runs; false: the
+ *  row fell through). Only a name-against-literal
+ *  bound refines; anything else leaves the
+ *  environment as it stands. Undefined is a dead
+ *  environment — the bound excludes every value
+ *  the name can hold, so the path never runs.
+ *  The refinement claims the value whenever the
+ *  name is present: on the arm path the condition
+ *  held, so the name was present and bounded; on
+ *  the fall-through path a present name failed
+ *  the bound, and an absent name claims nothing. */
+function refineRange(
+  env: ReadonlyMap<string, Interval>,
+  cond: Tree,
+  sense: boolean,
+): ReadonlyMap<string, Interval> | undefined {
+  const b = boundOf(cond);
+  if (b === undefined || !env.has(b.name)) return env;
+  const negate: Record<string, string> = { "<": ">=", ">=": "<", "<=": ">", ">": "<=", "=": "!=", "==": "!=" };
+  const op = sense ? b.op : (negate[b.op] as string);
+  if (op === "!=") return env;
+  const cur = env.get(b.name) as Interval;
+  if (cur === undefined) return undefined;
+  let { lo, hi } = cur;
+  if (op === "<") hi = hi < b.k - 1n ? hi : b.k - 1n;
+  else if (op === "<=") hi = hi < b.k ? hi : b.k;
+  else if (op === ">") lo = lo > b.k + 1n ? lo : b.k + 1n;
+  else if (op === ">=") lo = lo > b.k ? lo : b.k;
+  else {
+    lo = lo > b.k ? lo : b.k;
+    hi = hi < b.k ? hi : b.k;
+  }
+  if (lo > hi) return undefined;
+  if (lo === cur.lo && hi === cur.hi) return env;
+  const next = new Map(env);
+  next.set(b.name, { lo, hi });
+  return next;
+}
+
+function analyzeRanges(compiled: readonly Def[], presence: PresenceInfo): RangeInfo {
+  const byName = new Map(compiled.map((d) => [d.name, d]));
+  // Widening thresholds from the program's
+  // literals: around each constant c, and around
+  // its double — the W3 invariant's 2K-1 is the
+  // double of the comparison's own K, less one.
+  const thresholds = new Set<bigint>([I64_MIN, I64_MAX, -1n, 0n, 1n]);
+  const collectLiterals = (node: unknown): void => {
+    if (node === null || typeof node !== "object") return;
+    const t = node as Tree;
+    if (t.type === "literal") {
+      const v = literalScalarValue(t);
+      if (v !== undefined) {
+        for (const c of [v - 1n, v, v + 1n, 2n * v - 1n, 2n * v, 2n * v + 1n, -v]) {
+          if (c >= I64_MIN && c <= I64_MAX) thresholds.add(c);
+        }
+      }
+      return;
+    }
+    for (const v of Object.values(node)) collectLiterals(v);
+  };
+  for (const d of compiled) collectLiterals(d.body);
+  const sorted = [...thresholds].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const widen = (oldI: Interval, joined: Interval): Interval => {
+    if (oldI === undefined || joined === undefined) return joined;
+    let { lo, hi } = oldI;
+    if (joined.lo < lo) {
+      lo = I64_MIN;
+      for (const t of sorted) if (t <= joined.lo && t > lo) lo = t;
+    }
+    if (joined.hi > hi) {
+      hi = I64_MAX;
+      for (const t of sorted) if (t >= joined.hi && t < hi) hi = t;
+    }
+    return { lo, hi };
+  };
+
+  const mouth = new Map<string, Interval[]>();
+  const result = new Map<string, Interval>();
+  for (const d of compiled) {
+    mouth.set(d.name, d.mouths.map(() => undefined));
+    result.set(d.name, undefined);
+  }
+  // Only definitions reachable from the entry —
+  // the printed value definitions, through their
+  // dependencies — ever run. A dead definition's
+  // call sites contribute nothing (its mouths are
+  // the full range, and letting it speak would
+  // poison live callees with that), and a mouth
+  // no live call site reaches claims the full
+  // range: the body is generated all the same,
+  // and nothing in the closed program bounds what
+  // it would be handed. Both are static, settled
+  // before the rounds.
+  const live = new Set<string>();
+  const stack = compiled.filter((d) => !d.fn && !d.hidden).map((d) => d.name);
+  while (stack.length > 0) {
+    const n = stack.pop() as string;
+    if (live.has(n) || !byName.has(n)) continue;
+    live.add(n);
+    stack.push(...(byName.get(n) as Def).deps);
+  }
+  const reached = new Set<string>();
+  const collectCalls = (node: unknown): void => {
+    if (node === null || typeof node !== "object") return;
+    const t = node as Tree;
+    if (t.type === "apply") {
+      let head: Tree = t;
+      while (head.type === "apply") head = head.fn;
+      if (head.type === "name" && byName.get(head.text)?.fn) reached.add(head.text);
+    }
+    for (const v of Object.values(node)) collectCalls(v);
+  };
+  for (const d of compiled) if (live.has(d.name)) collectCalls(d.body);
+  for (const d of compiled) {
+    if (d.fn && !reached.has(d.name)) {
+      mouth.set(d.name, d.mouths.map(() => RANGE_TOP));
+    }
+  }
+
+  const scopeOf = (def: Def): Map<string, boolean> => scopeOfPresence(def, presence);
+  const envOf = (def: Def): Map<string, Interval> => {
+    const env = new Map<string, Interval>();
+    const ivs = mouth.get(def.name) as Interval[];
+    def.mouths.forEach((m, i) => {
+      if (m.kind === "name") env.set(m.name, ivs[i]);
+      else for (const n of patternNamesOf(m.elems)) env.set(n, RANGE_TOP);
+    });
+    return env;
+  };
+
+  const intervalOf = (
+    tree: Tree,
+    env: ReadonlyMap<string, Interval>,
+    scope: ReadonlyMap<string, boolean>,
+    siteDef: string,
+  ): Interval => {
+    switch (tree.type) {
+      case "literal": {
+        const v = literalScalarValue(tree);
+        return v === undefined ? RANGE_TOP : { lo: v, hi: v };
+      }
+      case "unit":
+        return { lo: 0n, hi: 0n };
+      case "void":
+        return undefined;
+      case "bracket":
+        return intervalOf(tree.inner, env, scope, siteDef);
+      case "name": {
+        if (env.has(tree.text)) return env.get(tree.text);
+        const def = byName.get(tree.text);
+        if (def !== undefined && !def.fn) return result.get(tree.text);
+        return RANGE_TOP;
+      }
+      case "infix": {
+        const op = tree.op;
+        if (ARITH_OPS.has(op)) {
+          const l = intervalOf(tree.left, env, scope, siteDef);
+          const r = intervalOf(tree.right, env, scope, siteDef);
+          const own = arithInterval(op, l, r, tree.right);
+          // The surviving side: with a possibly-void
+          // operand, a present answer may be either
+          // operand itself. Both operands known
+          // present, the operation's own interval is
+          // the whole claim.
+          if (
+            exprKp(tree.left, scope, presence, siteDef) &&
+            exprKp(tree.right, scope, presence, siteDef)
+          ) {
+            return own;
+          }
+          return joinInterval(joinInterval(own, l), r);
+        }
+        if (COMPARE_OPS.has(op)) {
+          // Present only when it holds, carrying
+          // the left value — or the subject's,
+          // under the unit form.
+          const carried = unitFormSubjectOnRight(op, tree.left, tree.right) ? tree.right : tree.left;
+          return intervalOf(carried, env, scope, siteDef);
+        }
+        if (op === "|") {
+          return joinInterval(
+            intervalOf(tree.left, env, scope, siteDef),
+            intervalOf(tree.right, env, scope, siteDef),
+          );
+        }
+        return RANGE_TOP;
+      }
+      case "apply": {
+        let head: Tree = tree;
+        while (head.type === "apply") head = head.fn;
+        if (head.type === "name" && byName.get(head.text)?.fn) return result.get(head.text);
+        return RANGE_TOP;
+      }
+      default:
+        return RANGE_TOP;
+    }
+  };
+
+  // The fall-through refinement is sound only
+  // where the arm cannot answer void: a row also
+  // falls through when its condition held and its
+  // arm answered `!_`, and on that path the
+  // negated bound claims nothing. An arm the
+  // presence facts prove present whenever it
+  // answers (exprKp over the greatest-fixpoint
+  // result facts) leaves the negated bound as the
+  // only fall-through path — for a name-against-
+  // literal condition, a void condition is the
+  // name itself absent, which the present-value
+  // claim reads vacuously.
+  const fallThrough = (
+    env: ReadonlyMap<string, Interval>,
+    row: Extract<BlockBody["rows"][number], { type: "branch" }>,
+    scope: ReadonlyMap<string, boolean>,
+    siteDef: string,
+  ): ReadonlyMap<string, Interval> | undefined => {
+    if (row.value.type === "block") return env;
+    if (!exprKp(row.value, scope, presence, siteDef)) return env;
+    return refineRange(env, row.cond, false);
+  };
+
+  const bodyInterval = (
+    body: Tree | BlockBody,
+    env: ReadonlyMap<string, Interval>,
+    scope: ReadonlyMap<string, boolean>,
+    siteDef: string,
+  ): Interval => {
+    if (body.type !== "block") return intervalOf(body, env, scope, siteDef);
+    let acc: Interval = undefined;
+    let cur: ReadonlyMap<string, Interval> | undefined = env;
+    for (const row of body.rows) {
+      if (cur === undefined) break;
+      if (row.type === "branch") {
+        const armEnv = refineRange(cur, row.cond, true);
+        if (armEnv !== undefined) {
+          acc = joinInterval(acc, bodyInterval(row.value, armEnv, scope, siteDef));
+        }
+        cur = fallThrough(cur, row, scope, siteDef);
+      } else {
+        acc = joinInterval(acc, intervalOf(row.tree, cur, scope, siteDef));
+      }
+    }
+    return acc;
+  };
+
+  // Call contributions, gathered under each
+  // body's refinements: a call in an arm is read
+  // with the arm's environment, a call in a
+  // condition with the environment before it.
+  const contributions = new Map<string, Interval[]>();
+  let verifying = false;
+  let bottomKpArg = false;
+  const walkCalls = (
+    node: Tree | BlockBody,
+    env: ReadonlyMap<string, Interval>,
+    scope: ReadonlyMap<string, boolean>,
+    siteDef: string,
+  ): void => {
+    if (node.type === "block") {
+      let cur: ReadonlyMap<string, Interval> | undefined = env;
+      for (const row of node.rows) {
+        if (cur === undefined) return;
+        if (row.type === "branch") {
+          walkCalls(row.cond, cur, scope, siteDef);
+          const armEnv = refineRange(cur, row.cond, true);
+          if (armEnv !== undefined) walkCalls(row.value, armEnv, scope, siteDef);
+          cur = fallThrough(cur, row, scope, siteDef);
+        } else {
+          walkCalls(row.tree, cur, scope, siteDef);
+        }
+      }
+      return;
+    }
+    if (node.type === "apply") {
+      const args: Tree[] = [];
+      let head: Tree = node;
+      while (head.type === "apply") {
+        args.unshift(head.arg);
+        head = head.fn;
+      }
+      if (head.type === "name") {
+        const callee = byName.get(head.text);
+        if (callee !== undefined && callee.fn && reached.has(callee.name)) {
+          const into = contributions.get(callee.name) as Interval[];
+          const positional =
+            args.length === callee.mouths.length &&
+            args.every((a) => exprKp(a, scope, presence, siteDef));
+          callee.mouths.forEach((_, i) => {
+            if (!positional) {
+              into[i] = RANGE_TOP;
+              return;
+            }
+            // A bottom argument interval contributes
+            // nothing yet: early rounds read mouths
+            // still at bottom, and the contribution
+            // grows with them. A bottom that survives
+            // to the settled facts under a
+            // known-present argument would contradict
+            // one of the two analyses — the
+            // verification pass below catches that
+            // and claims nothing at all.
+            const argI = intervalOf(args[i] as Tree, env, scope, siteDef);
+            if (verifying && argI === undefined) bottomKpArg = true;
+            into[i] = joinInterval(into[i], argI);
+          });
+        }
+      }
+      for (const a of args) walkCalls(a, env, scope, siteDef);
+      if (head.type !== "name") walkCalls(head, env, scope, siteDef);
+      return;
+    }
+    // Every other form: walk the child trees the
+    // form carries, under the same environment.
+    const walkChild = (v: unknown): void => {
+      if (v === null || typeof v !== "object") return;
+      const t = v as Tree;
+      if (typeof t.type === "string") {
+        walkCalls(t, env, scope, siteDef);
+        return;
+      }
+      for (const x of Object.values(v)) walkChild(x);
+    };
+    for (const v of Object.values(node)) walkChild(v);
+  };
+
+  // The cap scales with the threshold count: a
+  // bound descending one threshold per round (a
+  // countdown mouth under many small constants)
+  // needs a round per threshold crossed before it
+  // lands, and cutting it short would drop every
+  // proof in the program to the full range.
+  let settled = false;
+  for (let round = 0; round < 64 + sorted.length && !settled; round++) {
+    for (const d of compiled) {
+      if (d.fn && reached.has(d.name)) {
+        contributions.set(d.name, d.mouths.map(() => undefined));
+      }
+    }
+    for (const d of compiled) {
+      if (live.has(d.name)) walkCalls(d.body, envOf(d), scopeOf(d), d.name);
+    }
+    settled = true;
+    const widening = round >= 3;
+    for (const d of compiled) {
+      const joinedResult = bodyInterval(d.body, envOf(d), scopeOf(d), d.name);
+      const nextResult = widening ? widen(result.get(d.name), joinedResult) : joinedResult;
+      if (!sameInterval(nextResult, result.get(d.name))) {
+        result.set(d.name, nextResult);
+        settled = false;
+      }
+      if (!d.fn || !reached.has(d.name)) continue;
+      const into = contributions.get(d.name) as Interval[];
+      const cur = mouth.get(d.name) as Interval[];
+      const next = cur.map((oldI, i) => (widening ? widen(oldI, into[i]) : into[i]));
+      if (next.some((iv, i) => !sameInterval(iv, cur[i]))) {
+        mouth.set(d.name, next);
+        settled = false;
+      }
+    }
+  }
+  if (settled) {
+    // Verification: a known-present argument whose
+    // interval is still bottom under the settled
+    // facts contradicts the presence analysis;
+    // claim nothing rather than a bound built on
+    // the contradiction.
+    for (const d of compiled) {
+      if (d.fn && reached.has(d.name)) {
+        contributions.set(d.name, d.mouths.map(() => undefined));
+      }
+    }
+    verifying = true;
+    for (const d of compiled) {
+      if (live.has(d.name)) walkCalls(d.body, envOf(d), scopeOf(d), d.name);
+    }
+    verifying = false;
+    if (bottomKpArg) settled = false;
+  }
+  if (!settled) {
+    // The safe fallback: no bound is claimed.
+    for (const d of compiled) {
+      mouth.set(d.name, d.mouths.map(() => RANGE_TOP));
+      result.set(d.name, RANGE_TOP);
+    }
+  }
+  return { mouth, result };
+}
+
+/* ------------------------------------------------------------------ */
 /* Shape analysis (piece 5): what kind of value an expression's pair   */
 /* carries — a scalar (an Int-or-void pair, never a record pointer),   */
 /* an exact sequence (a record whose length and element shapes are     */
@@ -4692,6 +5211,15 @@ class FnGen {
    *  the call (the binding-law pass judges the
    *  callers). */
   allowTailPartial = false;
+  /** Shared subtractions (piece 16): a proven
+   *  branch row's d = x - K, stashed by name and
+   *  K with the subject's SSA value, for an exact
+   *  `x - K` later in the body to reuse. The
+   *  condition block dominates every later block
+   *  of the body (nested block arms are outside
+   *  the slice), so the stash never outlives its
+   *  dominance. */
+  sharedSubs = new Map<string, { subjectV: string; d: string }>();
 
   constructor() {
     this.blocks.push({ label: "entry", lines: [] });
@@ -4828,6 +5356,14 @@ interface GenCtx {
    *  used, so a scalar program's module carries
    *  no metadata at all. */
   readonly meta: { copyScopes: number; lengthRange: boolean };
+  /** The range claims (piece 16): mouth and
+   *  result intervals the shared-subtraction
+   *  emission proves its no-overflow from. */
+  readonly ranges: RangeInfo;
+  /** The compiled definitions by name, for the
+   *  shared-subtraction recognition's mouth
+   *  lookup at a branch row. */
+  readonly defs: ReadonlyMap<string, Def>;
 }
 
 /** The shape claims in the shapeOf reader's own
@@ -4874,6 +5410,28 @@ function genCharValid(g: FnGen, v: string): string {
 }
 
 function genArith(g: FnGen, op: string, l: Tree, r: Tree, selfName: string | undefined, site: string | undefined, ctx: GenCtx): Pair {
+  // A shared subtraction (piece 16): an exact
+  // `x - K` whose difference a proven branch row
+  // already computed for its test reuses that
+  // value — the wrapping subtraction's own
+  // answer, present as the proven path below
+  // would claim it. A char-born subtraction
+  // keeps its validity check and never reuses.
+  if (op === "-") {
+    const lt = unbracket(l);
+    const k = literalScalarValue(unbracket(r));
+    if (lt.type === "name" && k !== undefined && k !== 0n) {
+      const hit = g.sharedSubs.get(`${lt.text}\0${k}`);
+      const bound = g.env.get(lt.text);
+      if (hit !== undefined && bound !== undefined && bound.v === hit.subjectV && bound.kp) {
+        const state = shapeStateOf(ctx);
+        const charBirth =
+          (shapeOfTotal(l, g.shapeEnv, kpScopeOfGen(g), state, site as string).kind === "char") !==
+          (shapeOfTotal(r, g.shapeEnv, kpScopeOfGen(g), state, site as string).kind === "char");
+        if (!charBirth) return { v: hit.d, p: "1", kp: true };
+      }
+    }
+  }
   const L = genExpr(g, l, false, selfName, site, ctx) as Pair;
   const R = genExpr(g, r, false, selfName, site, ctx) as Pair;
   // The char birth (piece 6): exactly one char
@@ -6492,6 +7050,77 @@ function switchRunAt(
   return { subject: first.subject, cases, end };
 }
 
+/** The shared subtraction (piece 16): a branch
+ *  row comparing a known-present name mouth x
+ *  against a nonzero literal K, where x's range
+ *  at the row — its mouth interval refined by
+ *  the earlier rows' fall-through, under the
+ *  same arm-presence gate the analysis reads —
+ *  proves x-K cannot overflow. The difference is
+ *  computed once, before the branch, and the
+ *  test reads it against 0: under the proof that
+ *  is exactly the comparison, and the flag the
+ *  subtraction sets is the test, where comparing
+ *  the unmodified x and subtracting in the arm
+ *  costs a separate compare (measured in
+ *  probes/range: 3 instructions against 4; nsw
+ *  does not fold and undoes the shared form, so
+ *  the subtraction carries no flag). The
+ *  difference is stashed for an exact `x - K`
+ *  later in the body to reuse. Undefined — with
+ *  nothing emitted and no fresh name consumed —
+ *  where the shape or the proof does not stand,
+ *  and the row generates as before, byte for
+ *  byte. Equality rows are switch lowering's;
+ *  this is the order comparisons' form. */
+function sharedSubCond(
+  g: FnGen,
+  body: BlockBody,
+  i: number,
+  site: string | undefined,
+  ctx: GenCtx,
+): string | undefined {
+  if (site === undefined) return undefined;
+  const def = ctx.defs.get(site);
+  if (def === undefined || !def.fn) return undefined;
+  const row = body.rows[i] as BlockBody["rows"][number];
+  if (row.type !== "branch") return undefined;
+  const condTree =
+    row.cond.type === "bracket" && row.cond.inner.type === "infix" ? row.cond.inner : row.cond;
+  if (condTree.type !== "infix") return undefined;
+  if (condTree.op !== "<" && condTree.op !== "<=" && condTree.op !== ">" && condTree.op !== ">=") {
+    return undefined;
+  }
+  const b = boundOf(condTree);
+  if (b === undefined || b.k === 0n) return undefined;
+  const mouthIndex = def.mouths.findIndex((m) => m.kind === "name" && m.name === b.name);
+  if (mouthIndex < 0) return undefined;
+  const bound = g.env.get(b.name);
+  if (bound === undefined || !bound.kp) return undefined;
+  const mouthInterval = (ctx.ranges.mouth.get(site) as readonly Interval[])[mouthIndex];
+  if (mouthInterval === undefined) return undefined;
+  let env: ReadonlyMap<string, Interval> | undefined = new Map([[b.name, mouthInterval]]);
+  const scope = scopeOfPresence(def, ctx.presence);
+  for (let j = 0; j < i && env !== undefined; j++) {
+    const prev = body.rows[j] as BlockBody["rows"][number];
+    if (prev.type !== "branch" || prev.value.type === "block") continue;
+    if (!exprKp(prev.value, scope, ctx.presence, site)) continue;
+    env = refineRange(env, prev.cond, false);
+  }
+  if (env === undefined) return undefined;
+  const iv = env.get(b.name) as Interval;
+  if (iv === undefined) return undefined;
+  const noOverflow = b.k > 0n ? iv.lo >= I64_MIN + b.k : iv.hi <= I64_MAX + b.k;
+  if (!noOverflow) return undefined;
+  const d = g.fresh("dsub.");
+  g.emit(`${d} = sub i64 ${bound.v}, ${b.k}`);
+  g.sharedSubs.set(`${b.name}\0${b.k}`, { subjectV: bound.v, d });
+  const pred = b.op === "<" ? "slt" : b.op === "<=" ? "sle" : b.op === ">" ? "sgt" : "sge";
+  const t = g.fresh("cmp.");
+  g.emit(`${t} = icmp ${pred} i64 ${d}, 0`);
+  return t;
+}
+
 /** A record's nonemptiness as a value test: load
  *  the length, compare against 0. */
 function genLenNonzero(g: FnGen, ctx: GenCtx, recordValue: string): string {
@@ -6688,7 +7317,16 @@ function genBlock(g: FnGen, body: BlockBody, selfName: string | undefined, site:
       const condTree =
         row.cond.type === "bracket" && row.cond.inner.type === "infix" ? row.cond.inner : row.cond;
       let cp: string;
-      if (ctx.o3) {
+      // The shared subtraction (piece 16): where
+      // the range proof stands, the row's test
+      // reads the difference against 0 — at either
+      // level, since the -O3 contract assumes
+      // presence, not no-overflow, and the proof
+      // is what makes the value exact there too.
+      const shared = sharedSubCond(g, body, i, site, ctx);
+      if (shared !== undefined) {
+        cp = shared;
+      } else if (ctx.o3) {
         // The sharpened -O3 contract (piece 13):
         // value-fact conditions generate their value
         // test; every other condition is assumed
@@ -7033,6 +7671,9 @@ export function compileProgramLlvm(
       bare.add(d.name);
     }
   }
+  // Range claims (piece 16), judged over the same
+  // final set and facts generation reads.
+  const ranges = analyzeRanges(compiledDefs, presence);
   const ctx: GenCtx = {
     fnArity: new Map(compiledDefs.filter((d) => d.fn).map((d) => [d.name, d.mouths.length])),
     presence,
@@ -7041,6 +7682,8 @@ export function compileProgramLlvm(
     bare,
     o3,
     meta: { copyScopes: 0, lengthRange: false },
+    ranges,
+    defs: new Map(compiledDefs.map((d) => [d.name, d])),
   };
   const out: string[] = [];
   out.push(`; Sign LLVM stage — generated module`);
