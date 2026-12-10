@@ -576,6 +576,219 @@ test("llvm: piece 9 — a branch family over a bare twin matches the interpreter
   assert.ok(result.ir.includes("@fnb.pick"), result.ir);
 });
 
+/* ------------------------------------------------------------------ */
+/* Piece 10: condition-position comparisons — a branch row's test      */
+/* consumes only its condition's presence, so a comparison standing    */
+/* as the condition is generated as its truth fold alone (operands,    */
+/* icmp, presence fold): no carried-value select, no zext / icmp-ne    */
+/* round trip through i32. The fold is genCompare's own core, so the  */
+/* presence read is the pair's presence exactly — void operands,      */
+/* unit forms, the `==` birth mismatch, and composed chains included. */
+/* A comparison anywhere else keeps the pair whole.                    */
+/* ------------------------------------------------------------------ */
+
+test("llvm: piece 10 — a comparison standing as a branch condition builds no pair for it", () => {
+  // A fully-proven def (its body stands in the bare
+  // twin): the w3 step shape. The condition fold is
+  // cmp / and / and and the branch reads the bit
+  // directly — no select and no zext anywhere in
+  // the twin (its arms are plain arithmetic over a
+  // kp operand, which builds neither either).
+  const stepSrc = [
+    "step: x?",
+    "\tx < 1000000007: x * 2 + 1",
+    "\tx - 1000000007",
+    "r: step 1",
+  ].join("\n");
+  const step = compileProgramLlvm(stepSrc, deriveHeader(stepSrc).header);
+  assert.deepEqual(step.skipped, []);
+  const twin = bodyIr(step.ir, "step");
+  assert.ok(twin.includes("icmp slt"), twin);
+  assert.ok(!twin.includes("select"), twin);
+  assert.ok(!twin.includes("zext"), twin);
+  // The same shape in a pair body (an unproven
+  // mouth — one site passes a produced void — so
+  // no twin): the condition still builds no pair,
+  // while the pair function's own machinery
+  // (insertvalue returns) is untouched.
+  const pairSrc = [
+    "f: x y?",
+    "\tx < y: 10",
+    "\t20",
+    "a: f 1 2",
+    "b: f (1 / 0) 2",
+  ].join("\n");
+  const pair = compileProgramLlvm(pairSrc, deriveHeader(pairSrc).header);
+  assert.deepEqual(pair.skipped, []);
+  const body = bodyIr(pair.ir, "f");
+  assert.ok(body.includes("icmp slt"), body);
+  assert.ok(!body.includes("select"), body);
+  assert.ok(!body.includes("zext"), body);
+  // A chain condition: only the outermost
+  // comparison takes the condition path — the
+  // inner comparison's carried value feeds the
+  // outer fold, so its pair stands whole (exactly
+  // one select and one zext, the inner's; before
+  // this piece there were two of each).
+  const chainSrc = ["f: x?", "\t0 <= x < 5: 10", "\t20", "r: f 3"].join("\n");
+  const chain = compileProgramLlvm(chainSrc, deriveHeader(chainSrc).header);
+  assert.deepEqual(chain.skipped, []);
+  const chainBody = bodyIr(chain.ir, "f");
+  assert.equal(selectCount(chainBody), 1, chainBody);
+  assert.equal((chainBody.match(/= zext /g) ?? []).length, 1, chainBody);
+});
+
+test("llvm: piece 10 — a comparison in value position keeps its pair whole", { skip: toolSkip }, () => {
+  // The pair path is untouched where the value is
+  // genuinely consumed: a returned comparison
+  // still builds its carried-value select and its
+  // i32 presence, and answers as the interpreter.
+  const src = ["f: x? x < 5", "a: f 3", "b: f 7", "g: x? 0 < x", "c: g 3", "d: g 0"].join("\n");
+  const { lines, result } = runLlvm(src);
+  assert.deepEqual(lines, interpreterLines(src, result.values));
+  assert.deepEqual(lines, ["3", "!_", "3", "!_"]);
+  const body = bodyIr(result.ir, "f");
+  assert.equal(selectCount(body), 1, body);
+  assert.ok(body.includes("zext"), body);
+});
+
+test("llvm: piece 10 — the condition family matches the interpreter", { skip: toolSkip }, () => {
+  const src = [
+    // Holding / not holding.
+    "f: x?",
+    "\tx < 5: 10",
+    "\t20",
+    "a: f 3",
+    "b: f 7",
+    // Unit forms in condition position: presence
+    // only (as values they would carry the
+    // subject — the value-position pin above).
+    "g: x?",
+    "\t0 < x: 10",
+    "\t20",
+    "c: g 3",
+    "d: g 0",
+    "h: x?",
+    "\t1 <= x: 10",
+    "\t20",
+    "e: h 1",
+    "i: h 0",
+    // A produced-void operand: the comparison is
+    // !_ and the row falls through, on either side
+    // and for equality alike.
+    "k: x?",
+    "\tx < (1 / 0): 10",
+    "\t20",
+    "j: k 3",
+    "m: x?",
+    "\t(1 / 0) < x: 10",
+    "\t20",
+    "n: m 3",
+    "o: x?",
+    "\tx = (1 / 0): 10",
+    "\t20",
+    "p: o 3",
+    // The `==` birth mismatch: a char-born side
+    // against a number is !_ on every path, so
+    // the row falls through even where the codes
+    // agree (65 against 0u41).
+    "q: x?",
+    "\tx == 0u41: 10",
+    "\t20",
+    "s: q 65",
+    // A bracketed comparison condition: the
+    // reader's grouping, passed through.
+    "t: x?",
+    "\t(x < 5): 10",
+    "\t20",
+    "u: t 3",
+    "v: t 9",
+    // An arm answering !_ with rows behind it:
+    // the arm's pair is genuinely consumed by the
+    // fall-through, exactly as before.
+    "w: x?",
+    "\tx < 5: 1 / 0",
+    "\t20",
+    "y: w 3",
+    "z: w 9",
+    // An arm that IS a comparison: its value is
+    // the row's answer, so it keeps the pair —
+    // holding it answers the carried value, a
+    // false arm falls through.
+    "aa: x?",
+    "\tx = 0: (x < 5)",
+    "\t20",
+    "ab: aa 0",
+    "ac: aa 1",
+    "ad: x?",
+    "\tx = 0: (x < 0)",
+    "\t20",
+    "ae: ad 0",
+    // A unit-first-link chain condition: the
+    // composed presence is the oracle's middle
+    // presence (the first link carries its
+    // subject), so the family agrees outright.
+    "af: x?",
+    "\t0 <= x < 5: 10",
+    "\t20",
+    "ag: af 3",
+    "ah: af 7",
+    "ai: af (0 - 1)",
+    // An equality chain condition: presence is
+    // the pairwise reading on both stages.
+    "aj: a b c?",
+    "\ta = b = c: 10",
+    "\t20",
+    "ak: aj 5 5 5",
+    "al: aj 5 5 6",
+    "am: aj 5 6 5",
+    // A condition that is a call answering a
+    // comparison is not a comparison tree: the
+    // pair path, unchanged.
+    "an: x? x < 5",
+    "ao: x?",
+    "\tan x: 10",
+    "\t20",
+    "ap: ao 3",
+    "aq: ao 9",
+  ].join("\n");
+  const { lines, result } = runLlvm(src);
+  assert.deepEqual(lines, interpreterLines(src, result.values));
+  assert.deepEqual(lines, [
+    "10", "20", // f
+    "10", "20", // g
+    "10", "20", // h
+    "20", // j: void right operand falls through
+    "20", // n: void left operand falls through
+    "20", // p: void equality operand falls through
+    "20", // s: == birth mismatch falls through
+    "10", "20", // t: bracketed condition
+    "20", "20", // w: void arm falls through; not holding
+    "0", "20", // aa: the arm comparison answers its carried 0; row misses
+    "20", // ae: a false comparison arm falls through
+    "10", "20", "20", // af: unit chain holds / past the end / below
+    "10", "20", "20", // aj: equality chain
+    "10", "20", // ao: call condition
+  ]);
+});
+
+test("llvm: piece 10 — a plain chain condition keeps the stage's composed presence", { skip: toolSkip }, () => {
+  // The standing chain divergence (see the chain
+  // pin at piece 6's tests) reaches condition
+  // position unchanged: with no chain node, the
+  // outer comparison compares the first link's
+  // carried value, so x < y < 9 with x=1, y=12
+  // takes the row here (the composed presence
+  // (1<12) && (1<9)) where the value stage's
+  // middle reading falls through ((1<12) &&
+  // (12<9)). Piece 10 reproduces today's pair
+  // presence by construction; it does not settle
+  // the divergence.
+  const src = ["f: x y?", "\tx < y < 9: 10", "\t20", "a: f 1 12", "b: f 1 5"].join("\n");
+  const { lines } = runLlvm(src);
+  assert.deepEqual(lines, ["10", "10"]);
+});
+
 test("llvm: a shared value definition is referenced through its memo getter", { skip: toolSkip }, () => {
   const src = loopSource("k", 8, ["k: 42"], 10);
   const { header } = deriveHeader(src);

@@ -192,6 +192,35 @@
  * their loop is already gone, so there is no
  * per-turn pair left to erase.
  *
+ * Condition-position comparisons (piece 10): a
+ * branch row's condition is consumed only as a
+ * test — the row is taken exactly when the
+ * condition's pair is present — so a comparison
+ * standing as a row's condition (bare, or under
+ * the single bracket the reader groups it with,
+ * which generation passes through) is generated
+ * by genCompareCond: the operands and the truth
+ * fold (both operands present, and the
+ * comparison holding), and nothing else. The
+ * carried-value select and the zext / icmp-ne
+ * round trip through i32 that the pair path
+ * emits are not built. The presence branched on
+ * is the pair's own, by construction —
+ * genCompare and genCompareCond share the
+ * genCompareTruth core — so a void operand, a
+ * comparison not holding, a unit form, and a
+ * composed chain read exactly as the pair reads
+ * today (in a chain only the outermost
+ * comparison takes the condition path: its
+ * operands stay on the pair path, an inner
+ * comparison's carried value being genuinely
+ * consumed by the outer fold). A comparison
+ * anywhere else — an operand, a branch arm, a
+ * returned value — keeps the pair whole: its
+ * value is genuinely consumed there. A
+ * double-bracketed condition is a wrap, not a
+ * grouping, and keeps the pair path with it.
+ *
  * The pair convention: every compiled function
  * returns an LLVM struct `%pair = { i64, i32 }`
  * (value, present); parameters are flattened pairs
@@ -4023,7 +4052,23 @@ function unitFormSubjectOnRight(op: string, left: Tree, right: Tree): boolean {
   return lu === 0 || op === "<=" || op === ">=";
 }
 
-function genCompare(g: FnGen, op: string, l: Tree, r: Tree, selfName: string | undefined, site: string | undefined, ctx: GenCtx): Pair {
+/** The truth bit of a comparison: both operands
+ *  present, and the comparison holding — which is
+ *  exactly the presence of the pair genCompare
+ *  builds, as an i1. Generates the operands and
+ *  the fold, nothing else. Answers undefined where
+ *  genCompare answers the void pair before any
+ *  fold: the `==` birth mismatch below, whose
+ *  operands have still evaluated. */
+function genCompareTruth(
+  g: FnGen,
+  op: string,
+  l: Tree,
+  r: Tree,
+  selfName: string | undefined,
+  site: string | undefined,
+  ctx: GenCtx,
+): { L: Pair; R: Pair; t: string } | undefined {
   const L = genExpr(g, l, false, selfName, site, ctx) as Pair;
   const R = genExpr(g, r, false, selfName, site, ctx) as Pair;
   // Deep equality is birth-sensitive (piece 6):
@@ -4035,7 +4080,7 @@ function genCompare(g: FnGen, op: string, l: Tree, r: Tree, selfName: string | u
     const state = shapeStateOf(ctx);
     const lc = shapeOfTotal(l, g.shapeEnv, kpScopeOfGen(g), state, site as string).kind === "char";
     const rc = shapeOfTotal(r, g.shapeEnv, kpScopeOfGen(g), state, site as string).kind === "char";
-    if (lc !== rc) return { v: "0", p: "0", kp: false };
+    if (lc !== rc) return undefined;
   }
   const lp = pres1(g, L);
   const rp = pres1(g, R);
@@ -4047,17 +4092,48 @@ function genCompare(g: FnGen, op: string, l: Tree, r: Tree, selfName: string | u
   g.emit(`${both} = and i1 ${lp}, ${rp}`);
   const t = g.fresh("t.");
   g.emit(`${t} = and i1 ${both}, ${c}`);
+  return { L, R, t };
+}
+
+function genCompare(g: FnGen, op: string, l: Tree, r: Tree, selfName: string | undefined, site: string | undefined, ctx: GenCtx): Pair {
+  const core = genCompareTruth(g, op, l, r, selfName, site, ctx);
+  if (core === undefined) return { v: "0", p: "0", kp: false };
   // A true comparison carries the left value (only its
   // presence is ever consumed in this slice) — or the
   // subject's, under the unit form; false is void.
-  const carried = unitFormSubjectOnRight(op, l, r) ? R.v : L.v;
+  const carried = unitFormSubjectOnRight(op, l, r) ? core.R.v : core.L.v;
   const val = g.fresh("val.");
-  g.emit(`${val} = select i1 ${t}, i64 ${carried}, i64 0`);
+  g.emit(`${val} = select i1 ${core.t}, i64 ${carried}, i64 0`);
   const pres = g.fresh("pres32.");
-  g.emit(`${pres} = zext i1 ${t} to i32`);
+  g.emit(`${pres} = zext i1 ${core.t} to i32`);
   // A comparison's presence depends on its truth —
   // never kp, whatever its operands are.
   return { v: val, p: pres, kp: false };
+}
+
+/** A comparison in branch-condition position
+ *  (piece 10): the row's test consumes only the
+ *  pair's presence, so generate the truth bit and
+ *  nothing else — no carried-value select, no
+ *  zext / icmp-ne round trip through i32. The bit
+ *  is the pair's presence by construction (the
+ *  shared genCompareTruth core): a void operand,
+ *  a comparison not holding, a unit form, and a
+ *  composed chain — whose inner comparison stays
+ *  on the pair path, its carried value feeding
+ *  this fold — all read exactly as the pair reads
+ *  today. */
+function genCompareCond(
+  g: FnGen,
+  op: string,
+  l: Tree,
+  r: Tree,
+  selfName: string | undefined,
+  site: string | undefined,
+  ctx: GenCtx,
+): string {
+  const core = genCompareTruth(g, op, l, r, selfName, site, ctx);
+  return core === undefined ? "false" : core.t;
 }
 
 function genOr(g: FnGen, l: Tree, r: Tree, selfName: string | undefined, site: string | undefined, ctx: GenCtx): Pair {
@@ -5060,13 +5136,34 @@ function tailSafeArm(g: FnGen, arm: Tree, selfName: string | undefined, site: st
  *  answers the block's own `!_`). The presence test
  *  and its yield block remain only for an arm that
  *  may answer `!_` with rows behind it, where the
- *  fall-through genuinely consumes the pair. */
+ *  fall-through genuinely consumes the pair. The
+ *  row's own test is a presence test, so a
+ *  comparison standing as the condition is
+ *  generated in condition position (piece 10):
+ *  its truth fold alone, no pair. */
 function genBlock(g: FnGen, body: BlockBody, selfName: string | undefined, site: string | undefined, ctx: GenCtx): void {
   body.rows.forEach((row, i) => {
     const last = i === body.rows.length - 1;
     if (row.type === "branch") {
-      const cond = genExpr(g, row.cond, false, selfName, site, ctx) as Pair;
-      const cp = pres1(g, cond);
+      // A comparison standing as the row's
+      // condition is generated in condition
+      // position (piece 10): the test below
+      // consumes only its presence, so no pair is
+      // built for it. A single bracket around the
+      // comparison is the reader's grouping, which
+      // generation passes through, so it takes the
+      // same path; every other condition shape —
+      // a name, a call, a `|`, a double bracket's
+      // wrap — keeps the pair path and its pres1.
+      const condTree =
+        row.cond.type === "bracket" && row.cond.inner.type === "infix" ? row.cond.inner : row.cond;
+      let cp: string;
+      if (condTree.type === "infix" && COMPARE_OPS.has(condTree.op)) {
+        cp = genCompareCond(g, condTree.op, condTree.left, condTree.right, selfName, site, ctx);
+      } else {
+        const cond = genExpr(g, row.cond, false, selfName, site, ctx) as Pair;
+        cp = pres1(g, cond);
+      }
       const id = g.uniq();
       const take = `take.${id}`;
       const next = `next.${id}`;
