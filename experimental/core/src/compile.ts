@@ -2636,7 +2636,17 @@ function linTree(
     case "product":
       return t.items.every((i) => captureFree(i, w, infos));
     case "bracket":
-      return captureFree(t.inner, w, infos);
+      // A bracket is transparent: its value is its
+      // inner tree's value, so lineage is whatever
+      // the inner tree's lineage is. (This case once
+      // read captureFree of the inner tree, which
+      // certified any parenthesized application that
+      // did not capture the binding — including a
+      // helper answering an outside vessel, whose
+      // record then became the workspace uncopied.
+      // Caught by the shallow condition's S6 cell,
+      // 2026-12-10.)
+      return linTree(t.inner, w, infos, deriv, bound);
     case "struct":
       return t.fields.every((f) => captureFree(f.value, w, infos));
     case "apply": {
@@ -2653,6 +2663,94 @@ function linTree(
       // A lambda's value is a function, never the
       // vessel.
       return false;
+    default:
+      return false;
+  }
+}
+
+/** The private-birth walk (recursion shallow
+ *  condition, site certification): the tree's value
+ *  is a birth private to the recursion — a record
+ *  born inside the definition's own history, reachable
+ *  under no identifier outside its frames — so handing
+ *  it over as the workspace cannot be observed through
+ *  any outside name. The designer (2026-12-10):
+ *  「再帰の時も、識別子が引数値に無いなら
+ *  shallow-copy出来る。」 The walk runs only on trees
+ *  that never mention the workspace binding (names are
+ *  the only channels to a binding, so such a tree's
+ *  value cannot be derived from the workspace); the
+ *  sentence's 識別子 is read as any identifier through
+ *  which the value is reachable from outside the
+ *  recursion — a definition's name is such an
+ *  identifier (measured: a global vessel handed over
+ *  shallow would answer `=` against its name, where
+ *  the oracle's passage replaces the spine), and so
+ *  is a bare seat's binding (the caller's very vessel;
+ *  no passage privatizes it) and an element seat's
+ *  (the caller's very element). What qualifies is a
+ *  whole-vessel spread binding of another mouth of
+ *  the same definition: its entry passage replaced
+ *  the spine (or bound a fresh feeder, or the wrapper
+ *  copy of a fellow workspace mouth), so the record
+ *  was born at this definition's entry and is held
+ *  only here — and, derived from such bindings, a
+ *  saturated application whose answer is confined
+ *  (the derivation fixpoint) with every derivation
+ *  mouth fed a private tree and every other argument
+ *  merely capture-free of the private names, a
+ *  fresh-spined construction, and the one-item
+ *  collapse of a private tree. A plain get is NOT
+ *  private: its value is an element, reachable
+ *  through its source vessel from outside. A fold's
+ *  answer is a reduction (or an element), never the
+ *  vessel itself, so a fold head is refused here —
+ *  the lineage walk's fold case has no analogue.
+ *  Transmissions have no case: a sequence as an
+ *  operand of `|` / `&` / `;` is refused by the
+ *  checker in this stage, so no transmission of a
+ *  vessel can stand at a self-call argument at all;
+ *  the walk can grow those cases when the checker
+ *  admits the shape. */
+function privTree(
+  t: Tree,
+  privates: ReadonlySet<string>,
+  infos: ReadonlyMap<string, DefInfo>,
+  deriv: ReadonlyMap<string, { readonly mouths: ReadonlySet<number>; readonly ok: boolean }>,
+  bound: ReadonlySet<string>,
+): boolean {
+  switch (t.type) {
+    case "name":
+      return privates.has(t.text) && !bound.has(t.text);
+    case "literal":
+    case "unit":
+    case "void":
+      return true;
+    case "infix":
+      return false;
+    case "construct":
+    case "product":
+      // A one-item row collapses to the item itself
+      // in the value stage, so it is worth what the
+      // item is worth; any wider row materializes a
+      // fresh record — a birth at this very site.
+      return t.items.length === 1 ? privTree(t.items[0] as Tree, privates, infos, deriv, bound) : true;
+    case "bracket":
+      return privTree(t.inner, privates, infos, deriv, bound);
+    case "apply": {
+      const { head, args } = spine(t);
+      if (isFoldHead(head)) return false;
+      if (head.type !== "name" || bound.has(head.text)) return false;
+      const info = infos.get(head.text);
+      if (info?.kind !== "fn" || args.length !== info.arity) return false;
+      const ent = deriv.get(head.text);
+      if (ent === undefined || !ent.ok) return false;
+      return args.every((a, j) =>
+        ent.mouths.has(j)
+          ? privTree(a, privates, infos, deriv, bound)
+          : [...privates].every((p) => captureFree(a, p, infos)),
+      );
+    }
     default:
       return false;
   }
@@ -4203,6 +4301,14 @@ interface FnEmit {
    *  paid in its wrapper (and at tail call sites from
    *  other definitions). See recWorkspaceOf. */
   readonly recWorkspace: ReadonlyMap<string, ReadonlyMap<number, string>>;
+  /** The recursion shallow condition's private
+   *  bindings, by definition name and workspace
+   *  mouth: the names of the definition's OTHER
+   *  whole-vessel spread bindings (each bound exactly
+   *  once in the signature). A self-call argument
+   *  built from these alone is a birth private to
+   *  the recursion (see privTree). */
+  readonly recPrivates: ReadonlyMap<string, ReadonlyMap<number, ReadonlySet<string>>>;
   /** The answer-provenance fixpoint (see
    *  answerProvOf): per definition, the mouths its
    *  answer may be derived from, and whether the
@@ -5061,13 +5167,23 @@ function emitBindForce(
   // definition's own tree: a substituted body inlined
   // into this frame speaks for its own definition,
   // whose calls are not this recursion's self-calls.
+  // An argument that never mentions the workspace
+  // binding may also hand over when it is a birth
+  // private to the recursion (the shallow condition,
+  // see privTree): its value cannot be derived from
+  // the workspace, and no identifier outside the
+  // recursion reaches it.
   const recCertified = (m: number): boolean => {
     if (e.defName !== den.target || den.caps.length > 0) return false;
     if (voidable !== 0) return false;
     const w = e.recWorkspace.get(den.target)?.get(m);
     const a = args[m];
     if (w === undefined || a === undefined || !e.selfNodes.has(a)) return false;
-    if (!treeMentions(a, w)) return feederFresh(a, env);
+    if (!treeMentions(a, w)) {
+      if (feederFresh(a, env)) return true;
+      const privates = e.recPrivates.get(den.target)?.get(m);
+      return privates !== undefined && privates.size > 0 && privTree(a, privates, e.infos, e.deriv, new Set());
+    }
     return linTree(a, w, e.infos, e.deriv, new Set());
   };
   const callInto = (temps: readonly { v: number; f: number }[]): void => {
@@ -7691,6 +7807,7 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
   // paid in its wrapper, and certified self tail calls
   // hand the workspace over without copying.
   const recWorkspace = new Map<string, ReadonlyMap<number, string>>();
+  const recPrivates = new Map<string, ReadonlyMap<number, ReadonlySet<string>>>();
   // The answer-derivation fixpoint for the recursion
   // copy rule (see provOfValue), filled in the gate
   // block below.
@@ -7997,7 +8114,43 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
           }
         });
         if (reuse.some((r) => r === true)) patternReuse.set(name, reuse);
-        if (recMap.size > 0) recWorkspace.set(name, recMap);
+        if (recMap.size > 0) {
+          recWorkspace.set(name, recMap);
+          // The recursion shallow condition's private
+          // bindings, per workspace mouth: the names
+          // of the definition's OTHER whole-vessel
+          // spread seats, each bound exactly once in
+          // the signature. Such a binding was born at
+          // this definition's entry passage — gate B
+          // cannot also hold for it (its walk reads a
+          // call argument as an escape, and the sites
+          // this serves are call arguments), gate A
+          // binds a fresh feeder, a fellow workspace
+          // mouth binds the wrapper's copy, and an
+          // ungated mouth binds the prologue's copy:
+          // every road ends at a record born inside
+          // the recursion, held under no outside name.
+          if (entry !== undefined && info.patterns !== undefined) {
+            const seats = seatListOf(defShape(entry.tree));
+            const bindCount = new Map<string, number>();
+            if (seats !== undefined) {
+              for (const s of seats) for (const n of seatNames(s)) bindCount.set(n, (bindCount.get(n) ?? 0) + 1);
+            }
+            const wholeSpreads = new Map<number, string>();
+            info.patterns.forEach((pat, j) => {
+              if (pat === undefined || pat.length !== 1) return;
+              const only = pat[0] as PatternElem;
+              if (only.type === "spread" && bindCount.get(only.name) === 1) wholeSpreads.set(j, only.name);
+            });
+            const privMap = new Map<number, ReadonlySet<string>>();
+            for (const m of recMap.keys()) {
+              const set = new Set<string>();
+              for (const [j, n] of wholeSpreads) if (j !== m) set.add(n);
+              if (set.size > 0) privMap.set(m, set);
+            }
+            if (privMap.size > 0) recPrivates.set(name, privMap);
+          }
+        }
       }
     }
   }
@@ -8578,6 +8731,7 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
       pairTypes,
       defName: name,
       recWorkspace,
+      recPrivates,
       deriv,
       selfNodes: recWorkspace.has(name) ? collectTreeNodes(tree) : new Set<object>(),
     });

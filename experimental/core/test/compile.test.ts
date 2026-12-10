@@ -2469,3 +2469,196 @@ test("recursion copy rule: one copy before the recursion, overwritten inside", (
     assert.equal(present(ex, "p1"), false);
   }
 });
+
+test("recursion shallow condition: private births hand over without copying", () => {
+  // The designer's ruling (2026-12-10): 「再帰の時も、
+  // 識別子が引数値に無いならshallow-copy出来る。」 At a
+  // self-call whose workspace argument never mentions
+  // the workspace binding, the copy may also be skipped
+  // when the argument is a birth private to the
+  // recursion: another mouth's whole-vessel spread
+  // binding (born at this definition's entry passage),
+  // or a value derived from one through a confined
+  // helper or the one-item collapse.
+  // These cells pin the value stage's identity / ==
+  // verdicts (the oracle cells live in
+  // probes/rec-shallow): the handed-over vessel never
+  // collapses into an outside vessel, and the shapes
+  // that must keep copying — a global vessel, an
+  // element seat's binding, an unconfined helper —
+  // keep their verdicts too.
+  const seqAt = (exports: Record<string, unknown>, addr: bigint): bigint[] => {
+    const memory = (exports as { memory: { buffer: ArrayBuffer } }).memory;
+    const dv = new DataView(memory.buffer);
+    const a = Number(addr);
+    const len = Number(dv.getBigInt64(a, true));
+    const out: bigint[] = [];
+    for (let i = 0; i < len; i++) out.push(dv.getBigInt64(a + 8 + 8 * i, true));
+    return out;
+  };
+  const seqOf = (exports: Record<string, unknown>, name: string): bigint[] => {
+    const r = (exports[name] as Exported)();
+    assert.equal(r[1], 1, name);
+    return seqAt(exports, r[0]);
+  };
+  const present = (exports: Record<string, unknown>, name: string): boolean =>
+    val((exports[name] as Exported)()) !== undefined;
+  {
+    // S2: the self-call's workspace argument is the
+    // binding of the OTHER spread mouth. It was born
+    // at this definition's entry passage, so handing
+    // it over is unobservable: the answer is identical
+    // to neither caller vessel, and its elements are
+    // the input's very elements.
+    const src = [
+      "sw2 : [~t] [~a] n ?",
+      "\t(n > 0) : sw2 a a (n - 1)",
+      "\tt",
+      "l1 : [10 20 30]",
+      "l2 : [7 8 9]",
+      "r1 : sw2 l1 l2 1",
+      "p1 : [=] [r1 l2]",
+      "p2 : [=] [r1 l1]",
+      "e2 : [[7 9] [8 9]]",
+      "r2 : sw2 [10 20 30] e2 1",
+      "p3 : [=] [(r2 ' 0) (e2 ' 0)]",
+    ].join("\n");
+    const { exports, skipped } = runWasm(src);
+    assert.deepEqual(skipped, []);
+    const ex = exports as Record<string, unknown>;
+    assert.deepEqual(seqOf(ex, "r1"), [7n, 8n, 9n]);
+    assert.equal(present(ex, "p1"), false);
+    assert.equal(present(ex, "p2"), false);
+    assert.equal(present(ex, "p3"), true);
+  }
+  {
+    // S4: the argument reaches the workspace through
+    // a confined helper (hd answers its own spread
+    // binding; the derivation fixpoint confines it).
+    const src = [
+      "hd : [~s] ? s",
+      "sw4 : [~t] [~a] n ?",
+      "\t(n > 0) : sw4 (hd a) a (n - 1)",
+      "\tt",
+      "l2 : [7 8 9]",
+      "r1 : sw4 [10 20 30] l2 1",
+      "p1 : [=] [r1 l2]",
+    ].join("\n");
+    const { exports, skipped } = runWasm(src);
+    assert.deepEqual(skipped, []);
+    const ex = exports as Record<string, unknown>;
+    assert.deepEqual(seqOf(ex, "r1"), [7n, 8n, 9n]);
+    assert.equal(present(ex, "p1"), false);
+  }
+  {
+    // S8: the one-item bracket collapse of the
+    // private binding hands over the same way.
+    // (S7, a transmission of the binding, has no
+    // compiled shape: a sequence as an operand of
+    // `|` is refused by the checker — pinned in the
+    // S3-style block below.)
+    const src = [
+      "sw8 : [~t] [~a] n ?",
+      "\t(n > 0) : sw8 [a] a (n - 1)",
+      "\tt",
+      "l2 : [7 8 9]",
+      "r8 : sw8 [10 20 30] l2 1",
+      "p8 : [=] [r8 l2]",
+    ].join("\n");
+    const { exports, skipped } = runWasm(src);
+    assert.deepEqual(skipped, []);
+    const ex = exports as Record<string, unknown>;
+    assert.deepEqual(seqOf(ex, "r8"), [7n, 8n, 9n]);
+    assert.equal(present(ex, "p8"), false);
+  }
+  {
+    // S7: a transmission of a vessel (`a | [0]`) —
+    // the compiled checker refuses a sequence as an
+    // operand, so no such self-call site exists.
+    const src = [
+      "sw7 : [~t] [~a] n ?",
+      "\t(n > 0) : sw7 (a | [0]) a (n - 1)",
+      "\tt",
+      "l2 : [7 8 9]",
+      "r7 : sw7 [10 20 30] l2 1",
+    ].join("\n");
+    const { skipped } = runWasm(src);
+    assert.ok(skipped.some((s) => s.name === "sw7"), JSON.stringify(skipped));
+  }
+  {
+    // S1: the argument is a global definition's
+    // vessel — an outside identifier reaches it, so
+    // the copy stays and the answer is not the
+    // global's vessel.
+    const src = [
+      "v2 : [7 8 9]",
+      "sw1 : [~t] n ?",
+      "\t(n > 0) : sw1 v2 (n - 1)",
+      "\tt",
+      "r1 : sw1 [10 20 30] 1",
+      "p1 : [=] [r1 v2]",
+    ].join("\n");
+    const { exports, skipped } = runWasm(src);
+    assert.deepEqual(skipped, []);
+    const ex = exports as Record<string, unknown>;
+    assert.deepEqual(seqOf(ex, "r1"), [7n, 8n, 9n]);
+    assert.equal(present(ex, "p1"), false);
+  }
+  {
+    // S6: the argument mentions the workspace through
+    // an unconfined helper (hu may answer the global
+    // v2): the derivation fence keeps the copy.
+    const src = [
+      "v2 : [7 8 9]",
+      "hu : [~s] ?",
+      "\t(s ' 2) : v2",
+      "\ts",
+      "sw6 : [~t] n ?",
+      "\t(n > 0) : sw6 (hu t) (n - 1)",
+      "\tt",
+      "r1 : sw6 [10 20 30] 1",
+      "p1 : [=] [r1 v2]",
+    ].join("\n");
+    const { exports, skipped } = runWasm(src);
+    assert.deepEqual(skipped, []);
+    const ex = exports as Record<string, unknown>;
+    assert.deepEqual(seqOf(ex, "r1"), [7n, 8n, 9n]);
+    assert.equal(present(ex, "p1"), false);
+  }
+  {
+    // S9: the argument is an element seat's binding
+    // (x binds the caller's very element) — never a
+    // private birth, so it is not handed over as the
+    // workspace: the identity probe stays void. (The
+    // compiled stage's contents reading of this
+    // element feeder is the standing len-1 wrap,
+    // unchanged by this rule; only the identity
+    // verdict is pinned here.)
+    const src = [
+      "sw9 : [~t] [x ~r] n ?",
+      "\t(n > 0) : sw9 x [0 [0]] (n - 1)",
+      "\tt",
+      "e1 : [[7 8 9] [4 5 6]]",
+      "r1 : sw9 [10 20 30] e1 1",
+      "p1 : [=] [r1 (e1 ' 0)]",
+    ].join("\n");
+    const { exports, skipped } = runWasm(src);
+    assert.deepEqual(skipped, []);
+    const ex = exports as Record<string, unknown>;
+    assert.equal(present(ex, "p1"), false);
+  }
+  {
+    // S3: a vessel at a bare seat — the compiled
+    // checker refuses the shape outright, so no
+    // self-call site of this form exists to certify.
+    const src = [
+      "sw3 : [~t] s n ?",
+      "\t(n > 0) : sw3 s s (n - 1)",
+      "\tt",
+      "l2 : [7 8 9]",
+      "r1 : sw3 [10 20 30] l2 1",
+    ].join("\n");
+    const { skipped } = runWasm(src);
+    assert.ok(skipped.some((s) => s.name === "sw3"), JSON.stringify(skipped));
+  }
+});
