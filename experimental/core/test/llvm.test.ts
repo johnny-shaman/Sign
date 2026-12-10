@@ -434,9 +434,11 @@ test("llvm: branch rows return directly where the reading allows — the family 
   // The branch arm's self-call stands in return
   // position: both of sum's self-calls are
   // musttail, none is a plain call feeding a
-  // presence test.
-  const sum = fnIr(result.ir, "sum");
-  const selfCalls = sum.split("\n").filter((l) => l.includes("call %pair @fn.sum"));
+  // presence test. (sum is fully proven, so its
+  // body stands in its bare twin, piece 9; the
+  // pair fn.sum is the wrapper.)
+  const sum = bodyIr(result.ir, "sum");
+  const selfCalls = sum.split("\n").filter((l) => l.includes("call i64 @fnb.sum"));
   assert.equal(selfCalls.length, 2, sum);
   assert.ok(
     selfCalls.every((l) => l.includes("musttail")),
@@ -459,8 +461,8 @@ test("llvm x86-64: recursion through a branch row runs 30,000,000 turns — the 
   const { header } = deriveHeader(src);
   const result = compileProgramLlvm(src, header, undefined, "x86-64");
   assert.deepEqual(result.skipped, []);
-  const w3 = fnIr(result.ir, "w3");
-  const selfCalls = w3.split("\n").filter((l) => l.includes("call %pair @fn.w3"));
+  const w3 = bodyIr(result.ir, "w3");
+  const selfCalls = w3.split("\n").filter((l) => l.includes("call i64 @fnb.w3"));
   assert.equal(selfCalls.length, 2, w3);
   assert.ok(
     selfCalls.every((l) => l.includes("musttail")),
@@ -470,6 +472,108 @@ test("llvm x86-64: recursion through a branch row runs 30,000,000 turns — the 
   // The answer the C reference computes for the
   // same recurrence (bench-o3's cross-check).
   assert.deepEqual(lines, ["262435202"]);
+});
+
+/* ------------------------------------------------------------------ */
+/* Piece 9: presence erasure — a definition whose every mouth and      */
+/* whose result the presence analysis proves carries a bare twin:      */
+/* bare values in, a bare value out, no present component anywhere     */
+/* inside. The pair function remains as the wrapper that tests the     */
+/* incoming flags once. A definition with even one unproven mouth      */
+/* or result keeps the pair convention whole.                          */
+/* ------------------------------------------------------------------ */
+
+test("llvm: piece 9 — a fully-proven recursive definition runs bare internally", { skip: toolSkip }, () => {
+  const src = [
+    "sum: n a?",
+    "\tn = 0: a",
+    "\tsum (n - 1) (a + n)",
+    "r: sum 100 0",
+  ].join("\n");
+  const { lines, result } = runLlvm(src);
+  assert.deepEqual(lines, interpreterLines(src, result.values));
+  assert.deepEqual(lines, ["5050"]);
+  // The twin: a bare signature, and the pair
+  // type nowhere in its body — the self-call
+  // loop passes values alone (the branch
+  // condition's own presence is body-internal
+  // machinery, not the calling convention).
+  const twin = bodyIr(result.ir, "sum");
+  assert.ok(twin.startsWith("define i64 @fnb.sum(i64 %b0, i64 %b1)"), twin);
+  assert.ok(!twin.includes("%pair"), twin);
+  const selfCalls = twin.split("\n").filter((l) => l.includes("call i64 @fnb.sum"));
+  assert.equal(selfCalls.length, 1, twin);
+  assert.ok(selfCalls.every((l) => l.includes("musttail") && !l.includes("i32")), twin);
+  // The wrapper keeps the pair signature, tests
+  // the flags once, and its absent block answers
+  // the void pair without calling the twin.
+  const wrap = fnIr(result.ir, "sum");
+  assert.ok(wrap.startsWith("define %pair @fn.sum(i64 %a0.v, i32 %a0.p, i64 %a1.v, i32 %a1.p)"), wrap);
+  assert.ok(wrap.includes("call i64 @fnb.sum(i64 %a0.v, i64 %a1.v)"), wrap);
+  const absent = wrap.slice(wrap.indexOf("\nabsent.") + 1);
+  assert.ok(!absent.includes("@fnb.sum"), absent);
+  assert.ok(absent.includes("i32 0, 1"), absent);
+  // A caller that proves its arguments at its
+  // site — the memo getter, passing literals —
+  // calls the twin directly.
+  assert.ok(getterIr(result.ir, "r").includes("call i64 @fnb.sum(i64 100, i64 0)"), getterIr(result.ir, "r"));
+});
+
+test("llvm: piece 9 — a partially-proven definition keeps the pair whole", { skip: toolSkip }, () => {
+  // An unproven RESULT: a comparison's presence
+  // depends on its truth, so no result fact —
+  // big keeps the pair, and there is no twin.
+  const cmpSrc = ["big: x ? x > 10", "r: big 20", "s: big 5"].join("\n");
+  const cmp = runLlvm(cmpSrc);
+  assert.deepEqual(cmp.lines, interpreterLines(cmpSrc, cmp.result.values));
+  assert.deepEqual(cmp.lines, ["20", "!_"]);
+  assert.ok(!cmp.result.ir.includes("@fnb.big"), cmp.result.ir);
+  assert.ok(fnIr(cmp.result.ir, "big").includes("ret %pair"), fnIr(cmp.result.ir, "big"));
+  // An unproven MOUTH: one call site passes a
+  // possibly-void argument, so f's mouth is not
+  // kp even though its result is — f keeps the
+  // pair whole too.
+  const mouthSrc = ["f: x ? x + 1", "a: f 5", "b: (f (1 / 0)) | 7"].join("\n");
+  const mouth = runLlvm(mouthSrc);
+  assert.deepEqual(mouth.lines, interpreterLines(mouthSrc, mouth.result.values));
+  assert.deepEqual(mouth.lines, ["6", "7"]);
+  assert.ok(!mouth.result.ir.includes("@fnb.f"), mouth.result.ir);
+});
+
+test("llvm: piece 9 — a void argument at the pair surface still answers !_ without entering", { skip: toolSkip }, () => {
+  // The pair surface's binding law is unchanged:
+  // a void argument binds nothing, the call
+  // answers the function value, and the boundary
+  // reads it as !_ — in a value definition's own
+  // answer outright, and as the absent side of an
+  // arithmetic operand (the surviving side
+  // answers).
+  const src = ["f: x ? x + 1", "r: f (1 / 0)", "s: (f (2 / 0)) + 10", "t: f 41"].join("\n");
+  const { lines, result } = runLlvm(src);
+  assert.deepEqual(lines, interpreterLines(src, result.values));
+  assert.deepEqual(lines, ["!_", "10", "42"]);
+});
+
+test("llvm: piece 9 — a branch family over a bare twin matches the interpreter", { skip: toolSkip }, () => {
+  // pick is fully proven, so its body stands in
+  // the twin — including the branch arm that may
+  // answer !_ (n = 1), whose presence test and
+  // fall-through the twin keeps: the arm never
+  // yields, the plain row answers.
+  const src = [
+    "pick: n x?",
+    "\tn = 0: x",
+    "\tn = 1: 1 / 0",
+    "\tpick (n - 1) (x + 1)",
+    "a: pick 0 10",
+    "b: pick 1 10",
+    "c: pick 2 10",
+    "d: pick 3 10",
+  ].join("\n");
+  const { lines, result } = runLlvm(src);
+  assert.deepEqual(lines, interpreterLines(src, result.values));
+  assert.deepEqual(lines, ["10", "11", "12", "13"]);
+  assert.ok(result.ir.includes("@fnb.pick"), result.ir);
 });
 
 test("llvm: a shared value definition is referenced through its memo getter", { skip: toolSkip }, () => {
@@ -503,6 +607,17 @@ function fnIr(ir: string, name: string): string {
   const start = ir.indexOf(`define %pair @fn.${name}`);
   assert.ok(start >= 0, `no @fn.${name} in the module`);
   return ir.slice(start, ir.indexOf("\n}", start));
+}
+
+/** The IR text of the definition that holds a
+ *  function's body: the bare twin for a
+ *  fully-proven definition (piece 9 — the pair
+ *  function is then only its wrapper), else the
+ *  pair function itself. */
+function bodyIr(ir: string, name: string): string {
+  const start = ir.indexOf(`define i64 @fnb.${name}`);
+  if (start >= 0) return ir.slice(start, ir.indexOf("\n}", start));
+  return fnIr(ir, name);
 }
 
 /** The IR text of one emitted memo getter. */
@@ -920,7 +1035,10 @@ test("llvm: piece 3 — a proven function result drops the selects around its ca
   assert.equal(selectCount(defIr(getter.ir, "define %pair @get.b")), 0);
   const body = compileProgramLlvm(rule1BodySrc, deriveHeader(rule1BodySrc).header);
   assert.deepEqual(body.skipped, []);
-  assert.equal(selectCount(defIr(body.ir, "define %pair @fn.add2")), 0);
+  // add2 is fully proven (piece 9), so its body
+  // stands in its bare twin; the selects are
+  // counted there.
+  assert.equal(selectCount(defIr(body.ir, "define i64 @fnb.add2")), 0);
   // Mutual recursion: neither result is provable
   // alone, the greatest fixpoint proves both —
   // before, the consumer `(ev 10) + 5` carried 2
@@ -1549,7 +1667,7 @@ test("llvm: countdown erasure — near-misses keep the loop", () => {
     const result = compileProgramLlvm(src, header);
     assert.deepEqual(result.skipped, [], src);
     assert.ok(
-      fnIr(result.ir, name).includes("musttail"),
+      bodyIr(result.ir, name).includes("musttail"),
       `${name} should keep its loop:\n${src}`,
     );
   };
