@@ -533,6 +533,57 @@
  * construction to complete) and a complete call
  * with items stacked behind it.
  *
+ * The -O3 contract (piece 11): compileProgramLlvm
+ * takes an opt-level option; the default emits
+ * exactly the module above. Under -O3 the
+ * designer's specification holds (2026-12-10):
+ * mouths do not inspect `!_` — absence is
+ * described inside the conditional branching (a
+ * void condition falls through, a void arm falls
+ * through, an all-miss block answers `!_`), so it
+ * is delivered by control flow and never needs
+ * inspection at a mouth. Presence is therefore
+ * born at branching (and at the other local void
+ * sources: a comparison not holding, division by
+ * zero, a get out of range, a char birth out of
+ * range, an all-void construction) and dies at
+ * mouths: an internal definition takes bare
+ * values and binds them as present, a call always
+ * runs with its arguments' carried values (the
+ * binding law's compression is not performed, and
+ * no call answers a function value, so the
+ * binding-law refusal pass does not run), and a
+ * call's result is claimed present at the site —
+ * the callee's absence, if its branching
+ * all-missed, does not cross back. Inside a body
+ * the local pair machinery stands exactly as
+ * above — branch rows test locally-born
+ * presence, `|` rescues on it, arithmetic
+ * survives on it, constructions drop on it —
+ * because that machinery is the branching
+ * delivering absence; what -O3 removes is only
+ * presence crossing a mouth. A comparison's
+ * truth is the plain icmp on the carried
+ * operands, with no operand-presence fold: a
+ * void operand is a possibly-void value consumed
+ * without branching, outside the contract. The
+ * surface keeps its pair shape — value
+ * definitions, memo getters, the entry — and
+ * the surface presence bit is produced by the
+ * getter body's own branching and local
+ * machinery, so a void program result computed
+ * there still answers `!_` exactly as at the
+ * default level; absence forwarded across a
+ * mouth to the surface is the contract's
+ * divergence, pinned loud in the tests, never
+ * hidden. This is piece 9's erasure in its
+ * general form: not per-definition proof, but
+ * the optimization tier's contract — programs
+ * written branch-inclusively answer identically,
+ * and behaviour that relies on mouth-level void
+ * handling is outside the contract, the
+ * designer's accepted trade.
+ *
  * Outside this piece's slice, each with its skip
  * reason below: FPU arithmetic (floats), UInt and
  * address literals, structures,
@@ -563,6 +614,16 @@ export interface LlvmSkippedDef {
  *  header's target triple / datalayout lines (and
  *  the runtime assets a host links) differ. */
 export type LlvmTarget = "riscv64" | "x86-64";
+
+/** The optimization level. "O0" is the default
+ *  module: pair convention, binding law, presence
+ *  proofs. "O3" is the designer's specification
+ *  (piece 11): mouths do not inspect `!_` —
+ *  internal definitions take and answer bare
+ *  values, absence is delivered by branching
+ *  inside bodies and reported only at the
+ *  surface. */
+export type LlvmOptLevel = "O0" | "O3";
 
 export interface LlvmCompileResult {
   /** The module's LLVM IR text. */
@@ -3762,12 +3823,16 @@ class FnGen {
    *  instead of returning directly (a memo getter's
    *  store-on-the-way-out). */
   retHook?: (pair: Pair) => void;
-  /** A bare twin under generation (piece 9): the
-   *  function returns a bare i64, so retPair emits
-   *  `ret i64` with the pair's value — the dropped
+  /** A bare function under generation (piece 9's
+   *  twin, or an internal definition under the
+   *  -O3 contract, piece 11): the function returns
+   *  a bare i64, so retPair emits `ret i64` with
+   *  the pair's carried value — the dropped
    *  present component is the constant 1 by the
-   *  result proof. Never set on a memo getter (the
-   *  retHook and the pair surfaces keep the pair). */
+   *  result proof (piece 9) or does not cross the
+   *  mouth at all (piece 11). Never set on a memo
+   *  getter (the retHook and the pair surfaces
+   *  keep the pair). */
   bare = false;
 
   constructor() {
@@ -3887,6 +3952,16 @@ interface GenCtx {
    *  kp. These carry a bare twin, and an all-kp
    *  call site calls it directly. */
   readonly bare: ReadonlySet<string>;
+  /** The -O3 contract (piece 11): mouths do not
+   *  inspect `!_` — internal definitions are bare
+   *  unconditionally, calls always run with the
+   *  carried arguments and claim their result
+   *  present, and a comparison's truth is the
+   *  plain icmp with no operand-presence fold.
+   *  Every o3 branch in generation is guarded by
+   *  this flag, so the default module is emitted
+   *  exactly as before. */
+  readonly o3: boolean;
 }
 
 /** The shape claims in the shapeOf reader's own
@@ -4082,10 +4157,21 @@ function genCompareTruth(
     const rc = shapeOfTotal(r, g.shapeEnv, kpScopeOfGen(g), state, site as string).kind === "char";
     if (lc !== rc) return undefined;
   }
-  const lp = pres1(g, L);
-  const rp = pres1(g, R);
   const pred =
     op === "<" ? "slt" : op === ">" ? "sgt" : op === "<=" ? "sle" : op === ">=" ? "sge" : "eq";
+  if (ctx.o3) {
+    // The -O3 contract (piece 11): the truth is
+    // the plain icmp on the carried operands —
+    // no operand-presence fold. A void operand
+    // is a possibly-void value consumed without
+    // branching, outside the contract; its
+    // carried value is what compares.
+    const c = g.fresh("cmp.");
+    g.emit(`${c} = icmp ${pred} i64 ${L.v}, ${R.v}`);
+    return { L, R, t: c };
+  }
+  const lp = pres1(g, L);
+  const rp = pres1(g, R);
   const c = g.fresh("cmp.");
   g.emit(`${c} = icmp ${pred} i64 ${L.v}, ${R.v}`);
   const both = g.fresh("both.");
@@ -4895,6 +4981,31 @@ function genExpr(
       }
       const callee = (head as Extract<Tree, { type: "name" }>).text;
       const argPairs = args.map((a) => genExpr(g, a, false, selfName, site, ctx) as Pair);
+      if (ctx.o3) {
+        // The -O3 contract (piece 11): the mouth
+        // does not inspect `!_`. The call always
+        // runs, with the arguments' carried
+        // values — the binding law's compression
+        // is not performed, so a void argument
+        // binds its carried value instead of
+        // binding nothing (outside the contract,
+        // pinned loud in the tests) — and the
+        // result is claimed present at the site:
+        // the callee's absence, if its branching
+        // all-missed, does not cross back. A tail
+        // self-call is a musttail bare call
+        // unconditionally: no possibly-partial
+        // call exists under the contract.
+        const bareArgs = argPairs.map((p) => `i64 ${p.v}`).join(", ");
+        const res = g.fresh("call.");
+        if (tail && selfName === callee && g.bare) {
+          g.emit(`${res} = musttail call i64 ${fnSym(callee)}(${bareArgs})`);
+          g.emit(`ret i64 ${res}`);
+          return null;
+        }
+        g.emit(`${res} = call i64 ${fnSym(callee)}(${bareArgs})`);
+        return { v: res, p: "1", kp: true };
+      }
       const flat = argPairs.map((p) => `i64 ${p.v}, i32 ${p.p}`).join(", ");
       // The binding law: a void argument binds
       // nothing, so a call some of whose arguments
@@ -5066,6 +5177,11 @@ function genKp(g: FnGen, tree: Tree, site: string | undefined, ctx: GenCtx): boo
       return false;
     }
     case "apply": {
+      // Under the -O3 contract a call's result is
+      // claimed present at the site (piece 11), so
+      // the generated pair always carries the
+      // constant flag.
+      if (ctx.o3) return true;
       const args: Tree[] = [];
       let head: Tree = tree;
       while (head.type === "apply") {
@@ -5105,6 +5221,10 @@ function tailTarget(tree: Tree): Tree {
  *  generation-known-present. */
 function tailSafeArm(g: FnGen, arm: Tree, selfName: string | undefined, site: string | undefined, ctx: GenCtx): boolean {
   if (selfName === undefined) return true;
+  // Under the -O3 contract no call is
+  // possibly-partial (piece 11): a tail-position
+  // call always runs, so tail is always safe.
+  if (ctx.o3) return true;
   const target = tailTarget(arm);
   if (target.type !== "apply") return true;
   const args: Tree[] = [];
@@ -5170,7 +5290,21 @@ function genBlock(g: FnGen, body: BlockBody, selfName: string | undefined, site:
       g.emit(`br i1 ${cp}, label %${take}, label %${next}`);
       g.newBlock(take);
       const arm = row.value as Tree;
-      if (last || exprKp(arm, kpScopeOfGen(g), ctx.presence, site)) {
+      // Under the -O3 contract an arm whose
+      // generated pair is claim-present — a call
+      // arm above all, its result claimed at the
+      // site — also returns outright (piece 11):
+      // there is no presence crossing a mouth for
+      // the fall-through test to read. An arm with
+      // a locally-born bit (a comparison, a
+      // division, a get) keeps the test below:
+      // that fall-through is the branching
+      // delivering absence, the premise itself.
+      if (
+        last ||
+        exprKp(arm, kpScopeOfGen(g), ctx.presence, site) ||
+        (ctx.o3 && genKp(g, arm, site, ctx))
+      ) {
         const val = genExpr(g, arm, tailSafeArm(g, arm, selfName, site, ctx), selfName, site, ctx);
         if (val !== null) retPair(g, val);
       } else {
@@ -5247,7 +5381,9 @@ export function compileProgramLlvm(
   header?: ReadonlyMap<string, HeaderSig>,
   counts?: ReadonlyMap<string, number>,
   target: LlvmTarget = "riscv64",
+  optLevel: LlvmOptLevel = "O0",
 ): LlvmCompileResult {
+  const o3 = optLevel === "O3";
   const { rows: readRows } = readProgram(source, header);
   // The loop -> down expansion: an ordinary loop
   // writing is compiled as the down form it
@@ -5355,7 +5491,16 @@ export function compileProgramLlvm(
   // compiled set, where they can only be stronger
   // (a skipped call site never runs), so the two
   // cannot disagree about a compiled program.
-  {
+  // Under the -O3 contract (piece 11) the pass
+  // does not run: no mouth inspects `!_`, so no
+  // call answers a function value and there is
+  // nothing to observe — a definition refused
+  // here at the default level compiles with the
+  // bare meaning, diverging from the oracle
+  // exactly where a void argument would have
+  // compressed (outside the contract, pinned
+  // loud in the tests).
+  if (!o3) {
     const candidates = defs.filter((d) => d.reason === undefined);
     const presence = analyzePresence(candidates, counts ?? new Map(), trees);
     const fnNames = fnHoldingDefs(candidates, presence);
@@ -5442,6 +5587,7 @@ export function compileProgramLlvm(
     shapes,
     closedForms,
     bare,
+    o3,
   };
   const out: string[] = [];
   out.push(`; Sign LLVM stage — generated module`);
@@ -5531,6 +5677,41 @@ export function compileProgramLlvm(
   // Function definitions.
   for (const d of fnDefs) {
     const paramShapes = ctx.shapes.paramShapes.get(d.name) ?? d.mouths.map(() => ANY);
+    if (o3) {
+      // The -O3 contract (piece 11): an internal
+      // definition is bare unconditionally — piece
+      // 9's twin shape as the only shape, with no
+      // eligibility gate and no wrapper. The
+      // mouths bind as present pairs (a pattern
+      // mouth's prologue reads its record
+      // unguarded, the element pairs keeping their
+      // local bits), the body generates by the
+      // same code as any body under the -O3
+      // claims, and every exit is `ret i64` of
+      // the carried value: absence does not cross
+      // the mouth in either direction.
+      const g = new FnGen();
+      g.bare = true;
+      const params = d.mouths.map((_, i) => `i64 %a${i}`).join(", ");
+      d.mouths.forEach((m, i) => {
+        const pair: Pair = { v: `%a${i}`, p: "1", kp: true };
+        if (m.kind === "name") {
+          g.env.set(m.name, pair);
+          g.shapeEnv.set(m.name, paramShapes[i] as Shape);
+        } else {
+          genPatternPrologue(g, m.elems, pair, paramShapes[i] as Shape);
+        }
+      });
+      const increments = ctx.closedForms.get(d.name);
+      if (increments !== undefined) {
+        genClosedForm(g, d, increments, ctx);
+      } else {
+        genBody(g, d.body, d.name, d.name, ctx);
+      }
+      out.push(g.render(`i64 ${fnSym(d.name)}(${params})`));
+      out.push(``);
+      continue;
+    }
     if (ctx.bare.has(d.name)) {
       // A fully-proven definition (piece 9): the
       // body is generated once, in the bare twin —

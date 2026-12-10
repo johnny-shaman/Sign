@@ -3595,3 +3595,384 @@ test("llvm: pattern seats in the IR — one pair per mouth, the prologue reads t
   const x64 = compileProgramLlvm(src, header, undefined, "x86-64");
   assert.equal(x64.ir.split("\n").slice(3).join("\n"), result.ir.split("\n").slice(3).join("\n"));
 });
+
+/* Piece 11: the -O3 contract. The designer's
+ * specification (2026-12-10): under -O3, mouths
+ * do not inspect `!_` — 「毎回、口で !_ を見なくて
+ * すむから早くなる。仕方ない。-O3 オプションの
+ * 場合の仕様という事で」. Absence is described
+ * inside the conditional branching (a void
+ * condition falls through, a void arm falls
+ * through, an all-miss block answers `!_`), so it
+ * is delivered by control flow and never needs
+ * inspection at a mouth. Internal definitions are
+ * bare unconditionally (piece 9's twin shape with
+ * no eligibility gate and no wrapper), calls
+ * always run with the carried arguments and claim
+ * their result present, and a comparison's truth
+ * is the plain icmp with no operand-presence
+ * fold. Inside a body the local pair machinery
+ * stands — that machinery is the branching
+ * delivering absence. The surface (value
+ * definitions, memo getters, the entry) keeps its
+ * pair shape, and the surface presence bit is
+ * produced by the getter body's own machinery.
+ * Programs written branch-inclusively answer
+ * identically; behaviour that relies on
+ * mouth-level void handling is outside the
+ * contract — the designer's accepted trade. The
+ * divergence cells below are pinned LOUD, with
+ * the spec named: they are the contract's edge,
+ * never a silent wrong answer. */
+
+/** Compile under the -O3 contract (piece 11),
+ *  build, run, and return the answer lines plus
+ *  the compile result. Asserts nothing was
+ *  skipped, like runLlvm. */
+function runLlvmO3(source: string, timeout = 15000, target: LlvmTarget = "x86-64"): { lines: string[]; result: LlvmCompileResult } {
+  const { header } = deriveHeader(source);
+  const result = compileProgramLlvm(source, header, undefined, target, "O3");
+  assert.deepEqual(
+    result.skipped,
+    [],
+    `expected no skips under -O3, got ${JSON.stringify(result.skipped)}`,
+  );
+  const elf = buildElf(result.ir, target);
+  return { lines: runBinary(elf, target, timeout), result };
+}
+
+/** Compile under the -O3 contract only (no run):
+ *  for IR evidence and the refusal pins. */
+function compileO3(source: string, target: LlvmTarget = "x86-64"): LlvmCompileResult {
+  const { header } = deriveHeader(source);
+  return compileProgramLlvm(source, header, undefined, target, "O3");
+}
+
+test("llvm: piece 11 — the default level is the module of before (explicit O0 = default, byte for byte)", () => {
+  const src = [
+    "sum: n a?", "\tn = 0: a", "\tsum (n - 1) (a + n)", "r: sum 100 0",
+    "big: x ? x > 10", "s: big 20", "t: big 5",
+    "f: x y ? x - y", "u: f 10 (1 / 0)",
+  ].join("\n");
+  const { header } = deriveHeader(src);
+  const implicit = compileProgramLlvm(src, header, undefined, "x86-64");
+  const explicit = compileProgramLlvm(src, header, undefined, "x86-64", "O0");
+  assert.equal(explicit.ir, implicit.ir);
+  assert.deepEqual(explicit.compiled, implicit.compiled);
+  assert.deepEqual(explicit.skipped, implicit.skipped);
+  // And -O3 is a different module: the option is
+  // not a no-op wearing a flag.
+  const o3 = compileProgramLlvm(src, header, undefined, "x86-64", "O3");
+  assert.notEqual(o3.ir, implicit.ir);
+});
+
+test("llvm: piece 11 (-O3) — the branch-inclusive family answers as the value stage", { skip: toolSkipX64 }, () => {
+  // Branch rows with present conditions, a void
+  // condition falling through, a void arm falling
+  // through, an all-miss block, recursion through
+  // branch rows (pick's void arm mid-recursion,
+  // sum's guarded row), and the W3 shape: absence
+  // described inside the branching, delivered by
+  // control flow — the premise's own family, so
+  // -O3 and the oracle agree line for line. The
+  // one all-miss answer (d) is forwarded across a
+  // mouth to the surface, so it is NOT in this
+  // family; it is pinned as a divergence below.
+  const src = [
+    "f: n?", "\tn = 0: 10", "\tn = 1: 20", "\t30", "a: f 0", "b: f 2",
+    "h: n?", "\t5 / 0: 99", "\tn = 0: 7", "\t8", "e: h 0", "i: h 1",
+    "k: n?", "\tn = 0: 5 / 0", "\tn = 0: 11", "\t12", "j: k 0", "l: k 1",
+    "pick: n x?", "\tn = 0: x", "\tn = 1: 1 / 0", "\tpick (n - 1) (x + 1)", "c: pick 2 10",
+    "sum: n a?", "\tn = 0: a", "\tn > 3: sum (n - 1) (a + n)", "\tsum (n - 1) (a + 1)", "u: sum 5 0",
+    "w3: n x?", "\tn = 0: x", "\tx < 1000000007: w3 (n - 1) (x * 2 + 1)", "\tw3 (n - 1) (x - 1000000007)", "r: w3 1000 1",
+  ].join("\n");
+  const { lines, result } = runLlvmO3(src);
+  assert.deepEqual(lines, valueLines(src, result.values));
+  // The default level answers the same lines on
+  // this family: the contract narrows nothing
+  // here.
+  const o0 = runLlvm(src, 15000, "x86-64");
+  assert.deepEqual(lines, o0.lines);
+});
+
+test("llvm: piece 11 (-O3) — the branch-inclusive family on riscv64 answers as the value stage", { skip: toolSkip }, () => {
+  const src = [
+    "k: n?", "\tn = 0: 5 / 0", "\tn = 0: 11", "\t12", "j: k 0", "l: k 1",
+    "w3: n x?", "\tn = 0: x", "\tx < 1000000007: w3 (n - 1) (x * 2 + 1)", "\tw3 (n - 1) (x - 1000000007)", "r: w3 1000 1",
+  ].join("\n");
+  const { lines, result } = runLlvmO3(src, 15000, "riscv64");
+  assert.deepEqual(lines, valueLines(src, result.values));
+});
+
+test("llvm: piece 11 (-O3) — the surface still reports !_ where the getter's own machinery is void", { skip: toolSkipX64 }, () => {
+  // The boundary keeps ONE presence bit at the
+  // surface, produced by the getter body's own
+  // branching and local machinery: a false
+  // comparison, a division by zero, a get out of
+  // range, an all-void construction, and a name
+  // standing on a void value definition all still
+  // answer `!_` exactly as at the default level.
+  const src = [
+    "a: 1 / 0",
+    "b: 3 < 2",
+    "d: (1 / 0) | 9",
+    "e: [1 !_ 3]",
+    "xs: [10 20]",
+    "f: xs ' 5",
+    "g: a",
+    "h: [1 / 0]",
+  ].join("\n");
+  const { lines, result } = runLlvmO3(src);
+  assert.deepEqual(lines, ["!_", "!_", "9", "1 3", "10 20", "!_", "!_", "!_"]);
+  assert.deepEqual(lines, valueLines(src, result.values));
+});
+
+test("llvm: piece 11 (-O3) — local rescue, arithmetic survival and construction drop stand inside a body", { skip: toolSkipX64 }, () => {
+  // Absence born and consumed inside one body —
+  // `|` rescue on a locally-void left, arithmetic
+  // surviving on a locally-void operand, a
+  // construction dropping a locally-void item —
+  // is the branching delivering absence, so it
+  // answers as the oracle under -O3. Only absence
+  // crossing a mouth is outside the contract.
+  const src = [
+    "a: (1 / 0) | 9",
+    "b: (3 < 2) | 9",
+    "c: (1 / 0) + 5",
+    "d: 5 + (2 / 0)",
+    "e: [1 (1 / 0) 3]",
+    "f: x ? (x / (x - x)) | 42",
+    "g: f 3",
+  ].join("\n");
+  const { lines, result } = runLlvmO3(src);
+  assert.deepEqual(lines, valueLines(src, result.values));
+});
+
+test("llvm: piece 11 (-O3) — pattern seats and sequence walks answer as the value stage", { skip: toolSkipX64 }, () => {
+  // A pattern mouth binds bare and its prologue
+  // reads the record unguarded; the element pairs
+  // keep their local bits. The walk is written
+  // branch-inclusively: the absence of `rest` is
+  // described in a condition row before `rest`
+  // crosses the mouth, so the recursion only ever
+  // hands over a present record. (The other
+  // writing — `x: x + (walk rest)` over a `0` row —
+  // terminates at the default level by compression:
+  // the empty slice is void, the mouth binds
+  // nothing, and arithmetic survives on `x`. That
+  // is mouth-level void handling, outside the -O3
+  // contract; under -O3 it recurses on the carried
+  // 0 and faults, the contract's UB cell, named
+  // here and not executed.)
+  const src = [
+    "fst: [a b] ? a",
+    "r: fst [7 8]",
+    "walk: [x ~rest] ?",
+    "\trest: x + (walk rest)",
+    "\tx",
+    "d: walk [10 20 30]",
+    "xs: [1 2 3]",
+    "ys: xs [4 5]",
+    "e: ys ' 4",
+    "f: xs ' [1~]",
+  ].join("\n");
+  const { lines, result } = runLlvmO3(src);
+  assert.deepEqual(lines, valueLines(src, result.values));
+});
+
+test("llvm: piece 11 (-O3) — internal definitions are bare whole: no pair, no flag, no wrapper", () => {
+  const src = [
+    "f: n?", "\tn = 0: 10", "\tn = 1: 20", "\t30", "a: f 0",
+    "big: x ? x > 10", "s: big 20",
+    "w3: n x?", "\tn = 0: x", "\tx < 1000000007: w3 (n - 1) (x * 2 + 1)", "\tw3 (n - 1) (x - 1000000007)", "r: w3 1000 1",
+  ].join("\n");
+  const result = compileO3(src);
+  assert.deepEqual(result.skipped, []);
+  // No twin, no wrapper: piece 9's bare shape is
+  // the only shape an internal definition takes.
+  assert.ok(!result.ir.includes("@fnb."), result.ir);
+  assert.ok(!result.ir.includes("call %pair @fn."), result.ir);
+  // Every internal definition: bare signature, one
+  // i64 per mouth, no flag parameter, no %pair in
+  // the body, exits are `ret i64`. A body whose
+  // answer is a value-position comparison (`big`)
+  // still builds that comparison's local pair —
+  // the carried-value select and the bit's zext,
+  // dead at the `ret i64` and deleted by the
+  // backend — because the local machinery is the
+  // branching delivering absence; what no body
+  // holds is a flag that crossed a mouth.
+  for (const sig of [
+    "define i64 @fn.f(i64 %a0)",
+    "define i64 @fn.big(i64 %a0)",
+    "define i64 @fn.w3(i64 %a0, i64 %a1)",
+  ]) {
+    const body = defIr(result.ir, sig);
+    assert.ok(!body.includes("%pair"), body);
+    assert.ok(!body.includes("ret %pair"), body);
+    assert.ok(!body.includes("%a0.p"), body);
+  }
+  // Pure branch bodies hold no i32 at all: no
+  // flag is materialized where absence is only
+  // ever delivered by control flow.
+  for (const sig of [
+    "define i64 @fn.f(i64 %a0)",
+    "define i64 @fn.w3(i64 %a0, i64 %a1)",
+  ]) {
+    const body = defIr(result.ir, sig);
+    assert.ok(!body.includes("i32"), body);
+  }
+  // The W3 loop: both self-calls are musttail bare
+  // calls, and the branch condition is the plain
+  // icmp — no operand-presence fold (`and i1`)
+  // anywhere in the body.
+  const w3 = defIr(result.ir, "define i64 @fn.w3(i64 %a0, i64 %a1)");
+  assert.equal(w3.split("musttail call i64 @fn.w3").length - 1, 2, w3);
+  assert.ok(w3.includes("icmp slt i64 %a1, 1000000007"), w3);
+  assert.ok(!w3.includes("and i1"), w3);
+  // The surface keeps its pair shape: getters
+  // answer %pair and the entry prints through the
+  // same runtime calls as at the default level.
+  assert.ok(result.ir.includes("define %pair @get.a()"), result.ir);
+  assert.ok(result.ir.includes("call void @sign_print_result"), result.ir);
+});
+
+test("llvm: piece 11 (-O3) — a value-definition reference keeps the surface pair (the named exception)", () => {
+  // The one %pair an internal body can still hold
+  // under -O3: a reference to a value definition
+  // calls its memo getter, which is surface and
+  // keeps the pair shape — the bit is real and is
+  // kept, so `k`'s absence still propagates
+  // inside the body. Only mouths stop looking.
+  const src = ["k: 1 / 0", "f: x ? x + k", "r: f 1"].join("\n");
+  const result = compileO3(src);
+  assert.deepEqual(result.skipped, []);
+  const body = defIr(result.ir, "define i64 @fn.f(i64 %a0)");
+  assert.ok(body.includes("call %pair @get.k()"), body);
+});
+
+test("llvm: piece 11 (-O3) — OUTSIDE THE CONTRACT: a void argument at a mouth binds its carried value (no compression)", { skip: toolSkipX64 }, () => {
+  // THE SPEC, named: under -O3 mouths do not
+  // inspect `!_`, so the binding law's compression
+  // is not performed. At the default level `g`
+  // here is refused by name (a possibly-partial
+  // call would answer a function value) and `r`
+  // answers the boundary `!_`; the oracle holds a
+  // function value for both. Under -O3 the call
+  // always runs: `1 / 0`'s carried value (the
+  // safe divisor's 1) binds at the mouth, so both
+  // answer 10 - 1 = 9. A program that relies on
+  // compression at a mouth is outside the -O3
+  // contract — this pin is that edge, stated, not
+  // a silent wrong answer.
+  const src = [
+    "f: x y ? x - y",
+    "r: f 10 (1 / 0)",
+    "g: x ? f x (1 / 0)",
+    "s: g 10",
+  ].join("\n");
+  const { header } = deriveHeader(src);
+  const o0 = compileProgramLlvm(src, header, undefined, "x86-64");
+  assert.deepEqual(
+    o0.skipped.map((s) => s.name),
+    ["g", "s"],
+  );
+  assert.equal(
+    o0.skipped[0]?.reason,
+    "a call whose argument may be void may answer a function value, which is outside the slice (a later piece)",
+  );
+  const { lines, result } = runLlvmO3(src);
+  assert.deepEqual(result.values, ["r", "s"]);
+  assert.deepEqual(lines, ["9", "9"]);
+  assert.deepEqual(valueLines(src, result.values), ["!_", "!_"]);
+});
+
+test("llvm: piece 11 (-O3) — OUTSIDE THE CONTRACT: absence forwarded across a mouth does not fall through and does not reach the surface", { skip: toolSkipX64 }, () => {
+  // THE SPEC, named: `g 9` all-misses inside `g`'s
+  // branching. At the default level that absence
+  // crosses back: `f`'s arm falls through to 77,
+  // `r` answers `!_`, and the rescue answers 7.
+  // Under -O3 no channel carries the bit back
+  // across the mouth — the call's result is
+  // claimed present with its carried value (the
+  // all-miss block's 0) — so the arm is taken, the
+  // surface prints 0, and the rescue keeps its
+  // left. Absence must be described inside the
+  // branching that consumes it; forwarding it
+  // across a mouth is outside the contract.
+  const src = [
+    "g: n?", "\tn = 0: 1", "\tn = 1: 2",
+    "f: n?", "\tn = 5: g 9", "\t77",
+    "a: f 5", "b: f 1",
+    "r: g 9",
+    "s: (g 9) | 7",
+  ].join("\n");
+  const { lines, result } = runLlvmO3(src);
+  assert.deepEqual(lines, ["0", "77", "0", "0"]);
+  assert.deepEqual(valueLines(src, result.values), ["77", "77", "!_", "7"]);
+});
+
+test("llvm: piece 11 (-O3) — OUTSIDE THE CONTRACT: a void comparison operand compares by its carried value", { skip: toolSkipX64 }, () => {
+  // THE SPEC, named: a comparison's truth under
+  // -O3 is the plain icmp on the carried operands,
+  // with no operand-presence fold. `1 / 0` is a
+  // possibly-void value consumed without
+  // branching — outside the contract — so its
+  // carried value (1) is what compares: 0 < 1
+  // holds where the oracle's void operand makes
+  // the condition fall through, and the
+  // value-position comparison answers its carried
+  // subject 0 with a present bit where the oracle
+  // answers `!_`.
+  const src = [
+    "f: x?", "\tx < (1 / 0): 10", "\t20", "a: f 0", "b: f 3",
+    "g: x? x < (1 / 0)", "c: g 0",
+  ].join("\n");
+  const { lines, result } = runLlvmO3(src);
+  assert.deepEqual(lines, ["10", "20", "0"]);
+  assert.deepEqual(valueLines(src, result.values), ["20", "20", "!_"]);
+});
+
+test("llvm: piece 11 (-O3) — OUTSIDE THE CONTRACT: a possibly-void call result inside a construction is not dropped", { skip: toolSkipX64 }, () => {
+  // THE SPEC, named: a construction drops a
+  // locally-void item under -O3 exactly as at the
+  // default level (pinned above), but a call
+  // result is claimed present at the site, so an
+  // all-miss inside the callee contributes its
+  // carried 0 to the sequence instead of dropping
+  // out. The possibly-void value was consumed
+  // without branching — outside the contract.
+  const src = [
+    "g: n?", "\tn = 0: 1", "\tn = 1: 2",
+    "xs: [g 9]",
+    "ys: [1 g 9 3]",
+  ].join("\n");
+  const { lines, result } = runLlvmO3(src);
+  assert.deepEqual(lines, ["0", "1 0 3"]);
+  assert.deepEqual(valueLines(src, result.values), ["!_", "1 3"]);
+});
+
+test("llvm: piece 11 (-O3) — the slice's refusals stand under -O3, by name", () => {
+  // -O3 narrows the contract; it does not widen
+  // the slice. Constructs with no bare meaning in
+  // this stage — `&`, `!=`, a written partial
+  // application (a function value as a value) —
+  // are refused under -O3 with the same names as
+  // at the default level.
+  const src = [
+    "a: x ? x & 1",
+    "b: x ? x != 1",
+    "inc: add 1",
+    "add: x y ? x + y",
+    "d: 5",
+  ].join("\n");
+  const { header } = deriveHeader(src);
+  const o0 = compileProgramLlvm(src, header, undefined, "x86-64");
+  const o3 = compileProgramLlvm(src, header, undefined, "x86-64", "O3");
+  assert.deepEqual(o3.compiled, o0.compiled);
+  assert.deepEqual(o3.skipped, o0.skipped);
+  assert.deepEqual(
+    o3.skipped.map((s) => s.name),
+    ["a", "b", "inc"],
+  );
+});
