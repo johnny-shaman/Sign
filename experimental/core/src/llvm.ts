@@ -681,6 +681,46 @@
  * out-of-range slot read) are named there, not
  * executed.
  *
+ * Aliasing metadata (piece 14): the snapshot
+ * discipline, stated to the backend. Records are
+ * immutable after construction — every heap store
+ * in this stage targets a fresh bump allocation
+ * that has not escaped, and nothing writes through
+ * a mouth — but a record travels as an i64, so no
+ * mouth can carry a pointer attribute (the
+ * Rust-&mut-noalias form has nothing to attach
+ * to), and the backend cannot see the discipline
+ * through the inttoptr: it versions copy loops
+ * with a runtime overlap check. What is provable
+ * is therefore encoded at the accesses, each fact
+ * true under the semantics at the default level
+ * (this is O2-tier work; -O3 emits the same
+ * metadata, its licence covering the shapes where
+ * a direct load reads a non-record): a copy loop's
+ * destination is a fresh allocation made after
+ * the source record exists on a never-reused bump
+ * heap, so the two are disjoint — one alias scope
+ * per copy site, source loads `!noalias`,
+ * destination stores `!alias.scope`, no claim
+ * between sites (a later copy's source may be an
+ * earlier copy's destination); every record base
+ * and slot is 8-aligned (align-16 area, 8-byte
+ * allocation multiples, 8-byte stride), so heap
+ * loads and stores carry `align 8`; and a length
+ * slot is stored once, at construction, with a
+ * count that is nonnegative by construction, so a
+ * length load carries `!range [0, 2^63)`. Surveyed
+ * and not emitted: a noalias-return allocator
+ * function (clang inlines it and the attribute
+ * does not reach the copy loop — measured), a
+ * memcpy intrinsic in place of the loops (same
+ * disjointness, but a generation change, not
+ * metadata), `!invariant.load` (a record is
+ * written during construction, possibly in the
+ * activation that later loads it), and TBAA
+ * length-vs-element (true, but the copy scopes
+ * already cover the hot dependency).
+ *
  * Outside this piece's slice, each with its skip
  * reason below: FPU arithmetic (floats), UInt and
  * address literals, structures,
@@ -4060,6 +4100,15 @@ interface GenCtx {
    *  generation is guarded by this flag, so the
    *  default module is emitted exactly as before. */
   readonly o3: boolean;
+  /** Aliasing-metadata bookkeeping (piece 14),
+   *  filled during generation and read at module
+   *  assembly: how many copy-site alias scopes
+   *  were allocated, and whether any length load
+   *  cited the shared !range node — the metadata
+   *  definitions are emitted only for what was
+   *  used, so a scalar program's module carries
+   *  no metadata at all. */
+  readonly meta: { copyScopes: number; lengthRange: boolean };
 }
 
 /** The shape claims in the shapeOf reader's own
@@ -4393,18 +4442,61 @@ function genAlloc(g: FnGen, slots: string): string {
   return hp;
 }
 
-function heapStore(g: FnGen, base: string, idx: string, val: string): void {
+/** Heap accesses carry `align 8` (piece 14): the
+ *  heap area is align 16, every allocation is a
+ *  multiple of 8 bytes, and slots are an 8-byte
+ *  stride, so every record base and every slot is
+ *  8-aligned. `meta` is an optional metadata
+ *  suffix (a copy loop's alias scope, below). */
+function heapStore(g: FnGen, base: string, idx: string, val: string, meta = ""): void {
   const p = g.fresh("slot.");
   g.emit(`${p} = getelementptr i64, ptr ${base}, i64 ${idx}`);
-  g.emit(`store i64 ${val}, ptr ${p}`);
+  g.emit(`store i64 ${val}, ptr ${p}, align 8${meta}`);
 }
 
-function heapLoad(g: FnGen, base: string, idx: string): string {
+function heapLoad(g: FnGen, base: string, idx: string, meta = ""): string {
   const p = g.fresh("slot.");
   g.emit(`${p} = getelementptr i64, ptr ${base}, i64 ${idx}`);
   const v = g.fresh("ld.");
-  g.emit(`${v} = load i64, ptr ${p}`);
+  g.emit(`${v} = load i64, ptr ${p}, align 8${meta}`);
   return v;
+}
+
+/** A record's length load (piece 14): slot 0 is
+ *  stored exactly once, at construction, with a
+ *  count that is nonnegative by construction (a
+ *  total, a clamped count, a string length, 1),
+ *  and a published record is never written again,
+ *  so the load answers [0, 2^63) — the shared
+ *  !range node !1, defined at module assembly
+ *  when any length load cited it. */
+function heapLen(g: FnGen, ctx: GenCtx, base: string): string {
+  ctx.meta.lengthRange = true;
+  return heapLoad(g, base, "0", ", !range !1");
+}
+
+/** One copy site's alias scope (piece 14): the
+ *  metadata list id the site's source loads cite
+ *  as `!noalias` and its destination stores as
+ *  `!alias.scope`. The claim is the bump heap's
+ *  freshness: the destination is allocated after
+ *  the source record exists, the bump pointer
+ *  only moves forward, and memory is never
+ *  reused, so within the heap area (exhaustion
+ *  already unchecked in this stage) the
+ *  destination cannot overlap the source. One
+ *  scope per site, so no claim is made between
+ *  sites — a later copy's source may be an
+ *  earlier copy's destination record, and the
+ *  same site in a later activation copies from a
+ *  record an earlier activation built. Metadata
+ *  layout: !0 is the scope domain, !1 the length
+ *  !range, and site k's scope node and list are
+ *  !(2+2k) and !(3+2k), defined at module
+ *  assembly. */
+function freshCopyScope(ctx: GenCtx): string {
+  const k = ctx.meta.copyScopes++;
+  return `!${3 + 2 * k}`;
 }
 
 function ptrToInt(g: FnGen, base: string): string {
@@ -4458,7 +4550,7 @@ function genConstruction(
     let add: string;
     if (c.splice) {
       if (ctx.o3 || c.pair.kp) {
-        c.len = heapLoad(g, intToPtr(g, c.pair.v), "0");
+        c.len = heapLen(g, ctx, intToPtr(g, c.pair.v));
       } else {
         const id = g.uniq();
         const fromBlk = g.curLabel();
@@ -4466,7 +4558,7 @@ function genConstruction(
         const doneBlk = `slend.${id}`;
         g.emit(`br i1 ${pres1(g, c.pair)}, label %${lenBlk}, label %${doneBlk}`);
         g.newBlock(lenBlk);
-        const l = heapLoad(g, intToPtr(g, c.pair.v), "0");
+        const l = heapLen(g, ctx, intToPtr(g, c.pair.v));
         g.emit(`br label %${doneBlk}`);
         g.newBlock(doneBlk);
         const phi = g.fresh("slen.");
@@ -4493,14 +4585,21 @@ function genConstruction(
   // so the copy loops below need no phi for it.
   const cursor = g.entryAlloca();
   g.emit(`store i64 0, ptr ${cursor}`);
-  const copyOne = (val: string): void => {
+  const copyOne = (val: string, meta = ""): void => {
     const cur = g.fresh("curv.");
     g.emit(`${cur} = load i64, ptr ${cursor}`);
     const at = g.fresh("cat.");
     g.emit(`${at} = add i64 ${cur}, 1`);
-    heapStore(g, base, at, val);
+    heapStore(g, base, at, val, meta);
     g.emit(`store i64 ${at}, ptr ${cursor}`);
   };
+  // The splice copy loops' alias scope (piece 14):
+  // one per construction — every splice source is a
+  // record that existed before this destination was
+  // allocated, so no splice load aliases a splice
+  // store into it. Allocated only where a splice
+  // actually copies.
+  const spliceScope = contribs.some((c) => c.splice) ? freshCopyScope(ctx) : undefined;
   for (const c of contribs) {
     if (c.splice) {
       const len = c.len as string;
@@ -4521,8 +4620,8 @@ function genConstruction(
       g.newBlock(bodyBlk);
       const sidx = g.fresh("sidx.");
       g.emit(`${sidx} = add i64 ${i}, 1`);
-      const e = heapLoad(g, src, sidx);
-      copyOne(e);
+      const e = heapLoad(g, src, sidx, `, !noalias ${spliceScope as string}`);
+      copyOne(e, `, !alias.scope ${spliceScope as string}`);
       g.emit(`${inext} = add i64 ${i}, 1`);
       g.emit(`br label %${hdrBlk}`);
       g.newBlock(exitBlk);
@@ -4621,15 +4720,16 @@ function genGetRecord(
   T: Pair,
   key: Exclude<StaticKey, { kind: "name" }>,
   tShape: Shape,
-  o3: boolean,
+  ctx: GenCtx,
 ): Pair {
+  const o3 = ctx.o3;
   const base = intToPtr(g, T.v);
   // The length is read only where the generation
   // below consumes it: a direct -O3 position load
   // at a nonnegative index never does.
   const needLen = !(o3 && (key.kind === "pos" || key.kind === "one") && key.at >= 0);
   const len =
-    tShape.kind === "exact" ? `${tShape.elems.length}` : needLen ? heapLoad(g, base, "0") : "0";
+    tShape.kind === "exact" ? `${tShape.elems.length}` : needLen ? heapLen(g, ctx, base) : "0";
   // On a string or a text, a one-position key
   // answers the char itself, as a position does —
   // the value stage's sliceOne reads a string's
@@ -4783,6 +4883,12 @@ function genGetRecord(
   g.emit(`${slots} = add i64 ${count}, 1`);
   const dst = genAlloc(g, slots);
   heapStore(g, dst, "0", count);
+  // The slice copy loop's alias scope (piece 14):
+  // the destination is fresh, the source record
+  // older — disjoint on the bump heap, in either
+  // direction (step -1 copies the same disjoint
+  // ranges backwards).
+  const copyScope = freshCopyScope(ctx);
   const id = g.uniq();
   const hdrBlk = `slc.${id}`;
   const bodyBlk = `slcb.${id}`;
@@ -4803,10 +4909,10 @@ function genGetRecord(
   g.emit(`${sidx} = add i64 ${start}, ${off}`);
   const sslot = g.fresh("cslot.");
   g.emit(`${sslot} = add i64 ${sidx}, 1`);
-  const e = heapLoad(g, base, sslot);
+  const e = heapLoad(g, base, sslot, `, !noalias ${copyScope}`);
   const dslot = g.fresh("cdslot.");
   g.emit(`${dslot} = add i64 ${i}, 1`);
-  heapStore(g, dst, dslot, e);
+  heapStore(g, dst, dslot, e, `, !alias.scope ${copyScope}`);
   g.emit(`${inext} = add i64 ${i}, 1`);
   g.emit(`br label %${hdrBlk}`);
   g.newBlock(exitBlk);
@@ -4876,9 +4982,9 @@ function genGet(
   // presence test: the record read is direct.
   const charSlice = !ctx.o3 && (tShape.kind === "text" || tShape.kind === "textish") && key.kind === "slice";
   const recordGet = (): Pair => {
-    if (!charSlice) return genGetRecord(g, T, key, tShape, ctx.o3);
+    if (!charSlice) return genGetRecord(g, T, key, tShape, ctx);
     const base = intToPtr(g, T.v);
-    const len = heapLoad(g, base, "0");
+    const len = heapLen(g, ctx, base);
     const isOne = g.fresh("isone.");
     g.emit(`${isOne} = icmp eq i64 ${len}, 1`);
     const id = g.uniq();
@@ -4887,7 +4993,7 @@ function genGet(
     const doneBlk = `getm.${id}`;
     g.emit(`br i1 ${isOne}, label %${voidBlk}, label %${recBlk}`);
     g.newBlock(recBlk);
-    const R = genGetRecord(g, T, key, tShape, ctx.o3);
+    const R = genGetRecord(g, T, key, tShape, ctx);
     const rEndBlk = g.curLabel();
     g.emit(`br label %${doneBlk}`);
     g.newBlock(voidBlk);
@@ -5053,7 +5159,7 @@ function genProjectRecord(
   ctx: GenCtx,
 ): void {
   const base = intToPtr(g, pair.v);
-  const len = shape.kind === "exact" ? `${shape.elems.length}` : heapLoad(g, base, "0");
+  const len = shape.kind === "exact" ? `${shape.elems.length}` : heapLen(g, ctx, base);
   const elementPair = (i: number): Pair => {
     // Under the sharpened -O3 contract (piece 13)
     // every element loads directly and is claimed
@@ -5082,9 +5188,9 @@ function genProjectRecord(
       out.set(elem.name, elementPair(i));
     } else if (elem.type === "spread") {
       if (ctx.o3) {
-        out.set(elem.name, genSpreadRest(g, pair, shape, i));
+        out.set(elem.name, genSpreadRest(g, pair, shape, i, ctx));
       } else {
-        const rest = genGetRecord(g, pair, { kind: "slice", from: i }, shape, false);
+        const rest = genGetRecord(g, pair, { kind: "slice", from: i }, shape, ctx);
         out.set(elem.name, positionCovered(shape, i) ? { v: rest.v, p: "1", kp: true } : rest);
       }
     } else {
@@ -5105,13 +5211,13 @@ function genProjectRecord(
  *  representation and stays. An exact shape's
  *  count is known at compile time. The rest is
  *  claimed present like every -O3 pair. */
-function genSpreadRest(g: FnGen, pair: Pair, shape: Shape, i: number): Pair {
+function genSpreadRest(g: FnGen, pair: Pair, shape: Shape, i: number, ctx: GenCtx): Pair {
   const base = intToPtr(g, pair.v);
   let count: string;
   if (shape.kind === "exact") {
     count = `${Math.max(shape.elems.length - i, 0)}`;
   } else {
-    const len = heapLoad(g, base, "0");
+    const len = heapLen(g, ctx, base);
     const raw = g.fresh("rcnt.");
     g.emit(`${raw} = sub i64 ${len}, ${i}`);
     const gt = g.fresh("rgt.");
@@ -5123,6 +5229,10 @@ function genSpreadRest(g: FnGen, pair: Pair, shape: Shape, i: number): Pair {
   g.emit(`${slots} = add i64 ${count}, 1`);
   const dst = genAlloc(g, slots);
   heapStore(g, dst, "0", count);
+  // The rest copy loop's alias scope (piece 14):
+  // fresh destination, older source record —
+  // disjoint on the bump heap.
+  const copyScope = freshCopyScope(ctx);
   const id = g.uniq();
   const hdrBlk = `rcp.${id}`;
   const bodyBlk = `rcpb.${id}`;
@@ -5139,10 +5249,10 @@ function genSpreadRest(g: FnGen, pair: Pair, shape: Shape, i: number): Pair {
   g.newBlock(bodyBlk);
   const sidx = g.fresh("rsidx.");
   g.emit(`${sidx} = add i64 ${j}, ${i + 1}`);
-  const e = heapLoad(g, base, sidx);
+  const e = heapLoad(g, base, sidx, `, !noalias ${copyScope}`);
   const dslot = g.fresh("rdslot.");
   g.emit(`${dslot} = add i64 ${j}, 1`);
-  heapStore(g, dst, dslot, e);
+  heapStore(g, dst, dslot, e, `, !alias.scope ${copyScope}`);
   g.emit(`${jnext} = add i64 ${j}, 1`);
   g.emit(`br label %${hdrBlk}`);
   g.newBlock(exitBlk);
@@ -5665,8 +5775,8 @@ function switchRunAt(
 
 /** A record's nonemptiness as a value test: load
  *  the length, compare against 0. */
-function genLenNonzero(g: FnGen, recordValue: string): string {
-  const len = heapLoad(g, intToPtr(g, recordValue), "0");
+function genLenNonzero(g: FnGen, ctx: GenCtx, recordValue: string): string {
+  const len = heapLen(g, ctx, intToPtr(g, recordValue));
   const t = g.fresh("lenz.");
   g.emit(`${t} = icmp ne i64 ${len}, 0`);
   return t;
@@ -5710,7 +5820,7 @@ function genGetCondO3(
     return hits ? "true" : "false";
   }
   const base = intToPtr(g, T.v);
-  const len = tShape.kind === "exact" ? `${tShape.elems.length}` : heapLoad(g, base, "0");
+  const len = tShape.kind === "exact" ? `${tShape.elems.length}` : heapLen(g, ctx, base);
   // Position `at` is in range exactly when the
   // length covers it: at >= 0 needs len > at; a
   // negative at counts from the end and needs
@@ -5766,7 +5876,7 @@ function genCondO3(
     }
     if (inner.type === "construct") {
       const pair = genExpr(g, cond, false, selfName, site, ctx) as Pair;
-      return genLenNonzero(g, pair.v);
+      return genLenNonzero(g, ctx, pair.v);
     }
     if (inner.type === "bracket") {
       genExpr(g, cond, false, selfName, site, ctx);
@@ -5786,19 +5896,19 @@ function genCondO3(
     const bound = g.env.get(cond.text);
     if (bound) {
       const shape = g.shapeEnv.get(cond.text);
-      if (shape?.kind === "seq") return genLenNonzero(g, bound.v);
+      if (shape?.kind === "seq") return genLenNonzero(g, ctx, bound.v);
       if (shape?.kind === "exact") return shape.elems.length > 0 ? "true" : "false";
       return "true";
     }
     const pair = genExpr(g, cond, false, selfName, site, ctx) as Pair;
     const shape = ctx.shapes.valueShapes.get(cond.text);
-    if (shape?.kind === "seq") return genLenNonzero(g, pair.v);
+    if (shape?.kind === "seq") return genLenNonzero(g, ctx, pair.v);
     if (shape?.kind === "exact") return shape.elems.length > 0 ? "true" : "false";
     return "true";
   }
   if (cond.type === "construct") {
     const pair = genExpr(g, cond, false, selfName, site, ctx) as Pair;
-    return genLenNonzero(g, pair.v);
+    return genLenNonzero(g, ctx, pair.v);
   }
   genExpr(g, cond, false, selfName, site, ctx);
   return "true";
@@ -6168,6 +6278,7 @@ export function compileProgramLlvm(
     closedForms,
     bare,
     o3,
+    meta: { copyScopes: 0, lengthRange: false },
   };
   const out: string[] = [];
   out.push(`; Sign LLVM stage — generated module`);
@@ -6448,6 +6559,23 @@ export function compileProgramLlvm(
     }
     g.emit(`ret void`);
     out.push(g.render(`void @main()`));
+  }
+
+  // Aliasing metadata definitions (piece 14),
+  // emitted only for what generation used: !0 the
+  // copy scopes' domain, !1 the length loads'
+  // !range [0, 2^63), and per copy site k the
+  // scope node !(2+2k) with its access list
+  // !(3+2k). A scalar program's module carries
+  // none of it.
+  if (ctx.meta.copyScopes > 0 || ctx.meta.lengthRange) {
+    out.push(``);
+    if (ctx.meta.copyScopes > 0) out.push(`!0 = !{!"sign.copy.domain"}`);
+    if (ctx.meta.lengthRange) out.push(`!1 = !{i64 0, i64 -9223372036854775808}`);
+    for (let k = 0; k < ctx.meta.copyScopes; k++) {
+      out.push(`!${2 + 2 * k} = !{!${2 + 2 * k}, !0, !"sign.copy.dst.${k}"}`);
+      out.push(`!${3 + 2 * k} = !{!${2 + 2 * k}}`);
+    }
   }
 
   return {

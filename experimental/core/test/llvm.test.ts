@@ -4315,3 +4315,128 @@ test("llvm: piece 12 — a subject not known present is guarded into the switch;
   assert.match(o3.ir, /switch i64/);
   assert.doesNotMatch(o3.ir, /label %switch\./);
 });
+
+/* Piece 14 — aliasing metadata: the snapshot discipline stated
+ * to the backend. Records are immutable after construction and
+ * every heap store targets a fresh bump allocation, but a
+ * record travels as an i64, so no mouth can carry a pointer
+ * attribute; what is provable is encoded at the accesses.
+ * A copy loop's destination is allocated after its source
+ * record exists on a never-reused bump heap, so the two are
+ * disjoint: one alias scope per copy site, source loads
+ * !noalias, destination stores !alias.scope. Every slot is
+ * 8-aligned (align-16 area, 8-byte multiples and stride):
+ * align 8 on heap accesses. A length slot is stored once
+ * with a nonnegative count: !range [0, 2^63) on length loads.
+ * Exact semantics at the default level; -O3 emits the same
+ * metadata under its licence. */
+
+test("llvm: piece 14 — copy loops carry alias scopes, length loads carry !range, heap accesses align 8", () => {
+  const big64 = Array.from({ length: 64 }, (_, i) => i + 1).join(" ");
+  const cases: [string, string][] = [
+    // Spread-rest copy (the pattern walk).
+    ["spread rest", ["sum: [x ~xs]?", "\txs ' 0: x + (sum xs)", "\tx", `big: [${big64}]`, "r: sum big"].join("\n")],
+    // Slice copy.
+    ["slice", ["big: [1 2 3 4 5 6 7 8]", "a: big ' 1~", "r: a ' 0"].join("\n")],
+    // Construction splice copy.
+    ["construction splice", ["a: [1 2 3]", "b: a 4 5", "r: b ' 4"].join("\n")],
+  ];
+  for (const [name, src] of cases) {
+    const { header } = deriveHeader(src);
+    for (const lvl of ["O0", "O3"] as const) {
+      for (const target of ["x86-64", "riscv64"] as const) {
+        const r = compileProgramLlvm(src, header, undefined, target, lvl);
+        assert.deepEqual(r.skipped, [], `${name} ${lvl} ${target} skipped`);
+        assert.match(r.ir, /load i64, ptr %slot\.\d+, align 8, !noalias !\d+/, `${name} ${lvl} ${target}: copy source load scoped`);
+        assert.match(r.ir, /store i64 %ld\.\d+, ptr %slot\.\d+, align 8, !alias\.scope !\d+/, `${name} ${lvl} ${target}: copy destination store scoped`);
+        assert.match(r.ir, /!0 = !\{!"sign\.copy\.domain"\}/, `${name} ${lvl} ${target}: scope domain defined`);
+        // Every heap load/store is align 8: no bare
+        // slot access remains.
+        assert.doesNotMatch(r.ir, /(?:load i64, ptr|store i64 [^,]+, ptr) %slot\.\d+,(?! align 8)/, `${name} ${lvl} ${target}: unaligned heap access`);
+      }
+    }
+  }
+  // The walk's length loads carry the range, and
+  // the range node is defined once.
+  const walk = cases[0]?.[1] as string;
+  const { header } = deriveHeader(walk);
+  const r = compileProgramLlvm(walk, header, undefined, "x86-64");
+  assert.match(r.ir, /load i64, ptr %slot\.\d+, align 8, !range !1/);
+  assert.match(r.ir, /!1 = !\{i64 0, i64 -9223372036854775808\}/);
+});
+
+test("llvm: piece 14 — one scope per copy site, and no scope where no copy runs", () => {
+  // Two slice sites: two scope nodes, and the two
+  // copy loops cite different lists — no claim is
+  // made between sites, since the second copy's
+  // source is the first copy's destination record.
+  const two = ["big: [1 2 3 4 5 6 7 8]", "a: big ' 1~", "b: a ' 1~", "r: (a ' 0) + (b ' 0)"].join("\n");
+  const { header } = deriveHeader(two);
+  const r = compileProgramLlvm(two, header, undefined, "x86-64");
+  assert.deepEqual(r.skipped, []);
+  const scopes = r.ir.match(/!"sign\.copy\.dst\.\d+"/g) ?? [];
+  assert.equal(scopes.length, 2, r.ir);
+  const cited = new Set([...r.ir.matchAll(/!noalias !(\d+)/g)].map((m) => m[1]));
+  assert.equal(cited.size, 2, r.ir);
+  // A scalar program carries no metadata at all.
+  const scalar = "f: x? x + 1\na: f 2";
+  const sh = deriveHeader(scalar).header;
+  for (const lvl of ["O0", "O3"] as const) {
+    const sr = compileProgramLlvm(scalar, sh, undefined, "x86-64", lvl);
+    assert.doesNotMatch(sr.ir, /alias\.scope|!noalias|!range|sign\.copy/, `scalar ${lvl} carries metadata`);
+  }
+  // Construction without a splice: stores are
+  // align 8 but unscoped — the scope claim belongs
+  // to copy loops, not to construction as such.
+  const plain = "a: [1 2 3]\nr: a ' 1";
+  const ph = deriveHeader(plain).header;
+  const pr = compileProgramLlvm(plain, ph, undefined, "x86-64");
+  assert.doesNotMatch(pr.ir, /alias\.scope|!noalias/, pr.ir);
+  assert.match(pr.ir, /store i64 1, ptr %slot\.\d+, align 8/);
+});
+
+test("llvm: piece 14 — the aliasing-sensitive family answers as the value stage (O0 and -O3)", { skip: toolSkipX64 }, () => {
+  // The same vessel at two mouths (f xs xs — no
+  // entry copy separates mouths in this stage, so
+  // the aliasing is real and must stay observable
+  // exactly as the oracle reads it), copy chains
+  // whose source is an earlier copy's destination,
+  // a reverse slice, and construction splices read
+  // back beside their originals: the metadata must
+  // not move any answer.
+  const big64 = Array.from({ length: 64 }, (_, i) => i + 1).join(" ");
+  const cases: [string, string, string[]][] = [
+    ["same vessel, two spread mouths",
+      ["both: [~xs] [~ys]? ((xs ' 0) + (ys ' 1)) + ((xs ' 2) + (ys ' 3))",
+       "big: [10 20 30 40]", "r: both big big", "s: both big [1 2 3 4]"].join("\n"),
+      ["big", "r", "s"]],
+    ["same vessel, two pattern mouths",
+      ["both: [a ~as] [b ~bs]? a + b + ((as ' 0) | 0) + ((bs ' 0) | 0)",
+       "big: [10 20 30 40]", "r: both big big"].join("\n"),
+      ["big", "r"]],
+    ["slice chain",
+      [`big: [${big64}]`, "a: big ' 1~", "b: a ' 1~", "c: b ' 1~",
+       "sum: [x ~xs]?", "\txs ' 0: x + (sum xs)", "\tx",
+       "r: (sum a) + (sum b) + (sum c) + (sum big)"].join("\n"),
+      ["big", "a", "b", "c", "r"]],
+    ["splice chain",
+      ["a: [1 2 3]", "b: a 4 5", "c: b 6 7", "d: c 8 9 10",
+       "r: (d ' 0) + (d ' 9) + (a ' 0) + (b ' 4) + (c ' 6)", "keep: d"].join("\n"),
+      ["a", "b", "c", "d", "r", "keep"]],
+    ["reverse slice",
+      ["big: [1 2 3 4 5 6 7 8]", "rev: big ' (7 ~ 0)",
+       "sum: [x ~xs]?", "\txs ' 0: x + (sum xs)", "\tx",
+       "r: (sum rev) + (rev ' 0) * 100 + (big ' 0)"].join("\n"),
+      ["big", "rev", "r"]],
+    ["construction splice beside originals",
+      ["a: [1 2 3]", "b: [4 5 6]", "joined: a b 7",
+       "sum: [x ~xs]?", "\txs ' 0: x + (sum xs)", "\tx",
+       "r: (sum joined) + (sum a) + (sum b)", "keep: joined"].join("\n"),
+      ["a", "b", "joined", "r", "keep"]],
+  ];
+  for (const [name, src, names] of cases) {
+    const want = valueLines(src, names);
+    assert.deepEqual(runLlvm(src, 15000, "x86-64").lines, want, `${name} O0`);
+    assert.deepEqual(runLlvmO3(src).lines, want, `${name} O3`);
+  }
+});
