@@ -375,6 +375,103 @@ test("llvm: functions and branch blocks match the interpreter — a !_ arm falls
   assert.deepEqual(lines, ["42", "4200", "7", "40", "40"]);
 });
 
+test("llvm: branch rows return directly where the reading allows — the family matches the interpreter", { skip: toolSkip }, () => {
+  const src = [
+    // First row hits, later row hits, default row.
+    "f: n?",
+    "\tn = 0: 10",
+    "\tn = 1: 20",
+    "\t30",
+    "a: f 0",
+    "b: f 1",
+    "c: f 2",
+    // All rows miss: the block answers !_.
+    "g: n?",
+    "\tn = 0: 1",
+    "\tn = 1: 2",
+    "d: g 5",
+    // A void condition falls through.
+    "h: n?",
+    "\t5 / 0: 99",
+    "\tn = 0: 7",
+    "\t8",
+    "e: h 0",
+    "i: h 1",
+    // A void arm value falls through to the next
+    // row — the pair is genuinely consumed there.
+    "k: n?",
+    "\tn = 0: 5 / 0",
+    "\tn = 0: 11",
+    "\t12",
+    "j: k 0",
+    "l: k 1",
+    // A known-present arm returns outright, with
+    // rows behind it.
+    "m: n?",
+    "\tn = 0: 3 + 4",
+    "\tn = 0: 100",
+    "\t200",
+    "n: m 0",
+    "o: m 1",
+    // The last row's arm answering !_ answers the
+    // block's own !_.
+    "p: n?",
+    "\tn = 1: 5",
+    "\tn = 0: 5 / 0",
+    "q: p 0",
+    "s: p 1",
+    "t: p 2",
+    // A self-call in a branch arm.
+    "sum: n a?",
+    "\tn = 0: a",
+    "\tn > 3: sum (n - 1) (a + n)",
+    "\tsum (n - 1) (a + 1)",
+    "u: sum 5 0",
+  ].join("\n");
+  const { lines, result } = runLlvm(src);
+  assert.deepEqual(lines, interpreterLines(src, result.values));
+  assert.deepEqual(lines, ["10", "20", "30", "!_", "7", "8", "11", "12", "7", "200", "!_", "5", "!_", "12"]);
+  // The branch arm's self-call stands in return
+  // position: both of sum's self-calls are
+  // musttail, none is a plain call feeding a
+  // presence test.
+  const sum = fnIr(result.ir, "sum");
+  const selfCalls = sum.split("\n").filter((l) => l.includes("call %pair @fn.sum"));
+  assert.equal(selfCalls.length, 2, sum);
+  assert.ok(
+    selfCalls.every((l) => l.includes("musttail")),
+    sum,
+  );
+});
+
+test("llvm x86-64: recursion through a branch row runs 30,000,000 turns — the arm's self-call is a tail call", { skip: toolSkipX64 }, () => {
+  // The bench-o3 branch-row shape, un-reshaped:
+  // before the switch(true) emission its branch-row
+  // self-call was a plain call and the binary died
+  // of stack growth at 3M turns.
+  const src = [
+    "w3: n x?",
+    "\tn = 0: x",
+    "\tx < 1000000007: w3 (n - 1) (x * 2 + 1)",
+    "\tw3 (n - 1) (x - 1000000007)",
+    "r: w3 30000000 1",
+  ].join("\n");
+  const { header } = deriveHeader(src);
+  const result = compileProgramLlvm(src, header, undefined, "x86-64");
+  assert.deepEqual(result.skipped, []);
+  const w3 = fnIr(result.ir, "w3");
+  const selfCalls = w3.split("\n").filter((l) => l.includes("call %pair @fn.w3"));
+  assert.equal(selfCalls.length, 2, w3);
+  assert.ok(
+    selfCalls.every((l) => l.includes("musttail")),
+    w3,
+  );
+  const { lines } = runLlvm(src, 120000, "x86-64");
+  // The answer the C reference computes for the
+  // same recurrence (bench-o3's cross-check).
+  assert.deepEqual(lines, ["262435202"]);
+});
+
 test("llvm: a shared value definition is referenced through its memo getter", { skip: toolSkip }, () => {
   const src = loopSource("k", 8, ["k: 42"], 10);
   const { header } = deriveHeader(src);

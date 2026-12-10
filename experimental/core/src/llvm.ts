@@ -4855,12 +4855,127 @@ function genExpr(
   }
 }
 
+/** Will the pair generation returns for this tree
+ *  carry the constant present flag? A sound
+ *  under-reading of the generators' own kp returns
+ *  (a tree it cannot prove is answered false, even
+ *  where a generator might in fact return kp — a
+ *  get, a comparison), used to decide where tail
+ *  position may be handed to a branch arm:
+ *  generation answers a possibly-partial call with
+ *  the void pair instead of running it, and in
+ *  tail position that path is a hard error, so
+ *  tail may be passed only where every argument of
+ *  the tail-position call is generation-known-
+ *  present. */
+function genKp(g: FnGen, tree: Tree, site: string | undefined, ctx: GenCtx): boolean {
+  switch (tree.type) {
+    case "literal":
+    case "unit":
+      return true;
+    case "void":
+      return false;
+    case "name": {
+      const bound = g.env.get(tree.text);
+      return bound ? bound.kp : ctx.presence.valueKp.has(tree.text);
+    }
+    case "bracket":
+      return genKp(g, tree.inner, site, ctx);
+    case "construct":
+      return tree.items.length > 0 && tree.items.every((it) => genKp(g, it, site, ctx));
+    case "infix": {
+      const op = tree.op;
+      if (ARITH_OPS.has(op)) {
+        if (!genKp(g, tree.left, site, ctx) || !genKp(g, tree.right, site, ctx)) return false;
+        if (op === "/" && !isNonzeroLiteral(tree.right)) return false;
+        if (op === "+" || op === "-") {
+          // A char-born `+` / `-` answers by the
+          // result's validity, never by the constant
+          // flag (see genArith).
+          const state = shapeStateOf(ctx);
+          const scope = kpScopeOfGen(g);
+          const charBirth =
+            (shapeOfTotal(tree.left, g.shapeEnv, scope, state, site as string).kind === "char") !==
+            (shapeOfTotal(tree.right, g.shapeEnv, scope, state, site as string).kind === "char");
+          if (charBirth) return false;
+        }
+        return true;
+      }
+      if (op === "|") return genKp(g, tree.left, site, ctx) || genKp(g, tree.right, site, ctx);
+      return false;
+    }
+    case "apply": {
+      const args: Tree[] = [];
+      let head: Tree = tree;
+      while (head.type === "apply") {
+        args.unshift(head.arg);
+        head = head.fn;
+      }
+      if (head.type !== "name") return false;
+      return (
+        args.every((a) => genKp(g, a, site, ctx)) &&
+        exprKp(tree, kpScopeOfGen(g), ctx.presence, site)
+      );
+    }
+    default:
+      return false;
+  }
+}
+
+/** The subterm tail position reaches from here:
+ *  generation passes the tail flag through a
+ *  bracket only when its inner is neither a
+ *  construction (which drops it) nor a bracket
+ *  (which a wrap drops). */
+function tailTarget(tree: Tree): Tree {
+  let t = tree;
+  while (t.type === "bracket" && t.inner.type !== "construct" && t.inner.type !== "bracket") {
+    t = t.inner;
+  }
+  return t;
+}
+
+/** May a branch arm be generated in tail position?
+ *  In a memo getter (no self name) tail is inert in
+ *  generation — it neither musttails nor errors.
+ *  In a function, tail reaches only the apply at
+ *  the arm's tail target, and that apply must not
+ *  be possibly-partial: every one of its arguments
+ *  generation-known-present. */
+function tailSafeArm(g: FnGen, arm: Tree, selfName: string | undefined, site: string | undefined, ctx: GenCtx): boolean {
+  if (selfName === undefined) return true;
+  const target = tailTarget(arm);
+  if (target.type !== "apply") return true;
+  const args: Tree[] = [];
+  let head: Tree = target;
+  while (head.type === "apply") {
+    args.unshift(head.arg);
+    head = head.fn;
+  }
+  if (head.type !== "name") return false;
+  return args.every((a) => genKp(g, a, site, ctx));
+}
+
 /** Generate a block body: a branch row answers only
  *  when its condition is present AND its value is
  *  present — a `!_` arm falls through to the next
  *  row, as the value stage reads it. The plain rows
  *  answer as they come; a block no row answers
- *  answers `!_`. */
+ *  answers `!_`.
+ *
+ *  The block stands in return position (a function
+ *  body or a memo getter's), and its rows are read
+ *  as the designer's switch (true): a row that hits
+ *  returns its value. So an arm whose value is
+ *  known present returns it outright — generated in
+ *  tail position, where a self-call is a musttail
+ *  call rather than a plain call feeding a presence
+ *  test — and the last row's arm returns its pair
+ *  outright too (an arm answering `!_` there
+ *  answers the block's own `!_`). The presence test
+ *  and its yield block remain only for an arm that
+ *  may answer `!_` with rows behind it, where the
+ *  fall-through genuinely consumes the pair. */
 function genBlock(g: FnGen, body: BlockBody, selfName: string | undefined, site: string | undefined, ctx: GenCtx): void {
   body.rows.forEach((row, i) => {
     const last = i === body.rows.length - 1;
@@ -4869,15 +4984,21 @@ function genBlock(g: FnGen, body: BlockBody, selfName: string | undefined, site:
       const cp = pres1(g, cond);
       const id = g.uniq();
       const take = `take.${id}`;
-      const yld = `yield.${id}`;
       const next = `next.${id}`;
       g.emit(`br i1 ${cp}, label %${take}, label %${next}`);
       g.newBlock(take);
-      const val = genExpr(g, row.value as Tree, false, selfName, site, ctx) as Pair;
-      const vp = pres1(g, val);
-      g.emit(`br i1 ${vp}, label %${yld}, label %${next}`);
-      g.newBlock(yld);
-      retPair(g, val);
+      const arm = row.value as Tree;
+      if (last || exprKp(arm, kpScopeOfGen(g), ctx.presence, site)) {
+        const val = genExpr(g, arm, tailSafeArm(g, arm, selfName, site, ctx), selfName, site, ctx);
+        if (val !== null) retPair(g, val);
+      } else {
+        const val = genExpr(g, arm, false, selfName, site, ctx) as Pair;
+        const vp = pres1(g, val);
+        const yld = `yield.${id}`;
+        g.emit(`br i1 ${vp}, label %${yld}, label %${next}`);
+        g.newBlock(yld);
+        retPair(g, val);
+      }
       g.newBlock(next);
     } else {
       const val = genExpr(g, row.tree, last, selfName, site, ctx);
