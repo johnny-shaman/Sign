@@ -2697,3 +2697,100 @@ test("compiler dynamic index: runtime position, and runtime name over statically
     ["a", "a name outside the compiled slice"],
   ]);
 });
+
+test("asserted mouth kinds: the designer's axiom opens headC by length (2026-12-11)", () => {
+  // Route 1 of the march cure. The bundle's cons
+  // chains reach headC as a length-2 cell (element 0
+  // a record) or the length-1 terminator record
+  // (element 0 the scalar 0); the harvest's join
+  // allows a length-1 vessel with a record element,
+  // so without the assertion the compiled stage
+  // reads the terminator's 0 as a record address and
+  // k1 voids where the value stage answers 0 — the
+  // march's ignition link. The assertion excludes
+  // the shape the program never produces. It is an
+  // axiom, trusted as written.
+  const src = [
+    "push : [~acc] x ? acc [x]",
+    "#headC : [[~h] [~t] ~tl] ?",
+    "\th",
+    "#tailC : [h [~t] ~tl] ?",
+    "\tt ' 0 : t",
+    "\t((push [0] 0) ' 1~)",
+    "k1 : [~seg] ? (headC (tailC seg)) ' 0",
+    "r : k1 [[5, 0], 0]",
+    "cellHead : (headC [[7, 0], 0]) ' 0",
+    "termHead : (headC ((push [0] 0) ' 1~)) ' 0",
+    "termSecond : (headC ((push [0] 0) ' 1~)) ' 1",
+  ].join("\n");
+  const run = (header?: ReturnType<typeof headerFromTypeFile>) => {
+    const result = compileProgram(src, header);
+    const instance = new WebAssembly.Instance(new WebAssembly.Module(result.wasm), {});
+    const exports = instance.exports as Record<string, Exported | undefined>;
+    return {
+      skipped: result.skipped.map((s) => s.name),
+      v: (n: string) => val((exports[n] as Exported)()),
+    };
+  };
+  // Without the axiom: the standing divergence.
+  const bare = run(undefined);
+  assert.deepEqual(bare.skipped, []);
+  assert.equal(bare.v("r"), undefined); // k1 voids: the march link
+  assert.equal(bare.v("cellHead"), 7n);
+  // With the axiom: k1 answers the value stage's 0,
+  // present; a real cell opens as before. At the
+  // terminator headC answers the [0] vessel where
+  // the value stage answers 0 — the asserted scalar
+  // opening binds the vessel at the spread seat (the
+  // copy invariant), so fields read the same either
+  // way: ' 0 is 0, ' 1 is !_.
+  const asserted = run(
+    headerFromTypeFile("assertions\nheadC.0 : shapes 1 [scalar] 2 [record(?) ?]\n"),
+  );
+  assert.deepEqual(asserted.skipped, []);
+  assert.equal(asserted.v("r"), 0n);
+  assert.equal(asserted.v("cellHead"), 7n);
+  assert.equal(asserted.v("termHead"), 0n);
+  assert.equal(asserted.v("termSecond"), undefined);
+});
+
+test("asserted mouth kinds: a wrong axiom is a silent wrong answer, pinned (2026-12-11)", () => {
+  // The price of the axiom surface, stated plainly:
+  // no static check distinguishes a true exclusion
+  // from a false one. Asserting the opposite shapes
+  // compiles cleanly and answers wrong — a record
+  // address where the value stage answers 7. This
+  // test pins that behavior so the price is never
+  // forgotten; assertions stay few and named.
+  const src = [
+    "#headC : [[~h] [~t] ~tl] ?",
+    "\th",
+    "cellHead : (headC [[7, 0], 0]) ' 0",
+  ].join("\n");
+  const result = compileProgram(
+    src,
+    headerFromTypeFile("assertions\nheadC.0 : shapes 1 [record(?)] 2 [scalar ?]\n"),
+  );
+  assert.deepEqual(result.skipped, []);
+  const instance = new WebAssembly.Instance(new WebAssembly.Module(result.wasm), {});
+  const exports = instance.exports as Record<string, Exported | undefined>;
+  const got = val((exports["cellHead"] as Exported)());
+  assert.notEqual(got, 7n); // silently wrong, by the axiom's own statement
+  assert.notEqual(got, undefined); // and present: nothing announces it
+});
+
+test("asserted mouth kinds: a misaimed axiom is refused loudly (2026-12-11)", () => {
+  const src = ["f : x ? x + 1", "r : f 1"].join("\n");
+  // f's mouth is not a pattern mouth: the axiom's
+  // subject does not exist, and silence would hide a
+  // stale assertion.
+  assert.throws(
+    () => compileProgram(src, headerFromTypeFile("assertions\nf.0 : scalar\n")),
+    /not a pattern mouth/u,
+  );
+  // An assertion for a name the file does not define
+  // is ignored, as every other header entry for an
+  // absent name is.
+  const ok = compileProgram(src, headerFromTypeFile("assertions\nghost.0 : scalar\n"));
+  assert.deepEqual(ok.skipped, []);
+});

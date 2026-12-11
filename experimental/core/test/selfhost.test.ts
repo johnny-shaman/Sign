@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import { compileProgram } from "../src/compile.js";
-import { deriveHeader, deriveTypes, parseTypeFile } from "../src/types.js";
+import { deriveHeader, deriveTypes, parseAssertedKind, parseTypeFile } from "../src/types.js";
+import type { HeaderSig } from "../src/syntax.js";
 
 /** The WebAssembly global, declared locally: the project's
  *  lib set (ES2022 only) does not carry it, and the tests
@@ -44,6 +45,31 @@ const flatSource =
     .filter((l) => !moduleNames.some((n) => l === `${n}@~`))
     .join("\n");
 
+/** The designer's axiom for the bundle (route 1,
+ *  2026-12-11): every vessel reaching headC's mouth
+ *  is either the length-1 terminator record, whose
+ *  element 0 is a scalar, or a length-2 cons cell,
+ *  whose element 0 is a record. The harvest cannot
+ *  prove this — its join allows a length-1 vessel
+ *  with a record element, which the bundle's chains
+ *  never produce — and without it the compiled
+ *  stage reads the terminator's scalar 0 as a record
+ *  address, manufactures a void at k1, and marches.
+ *  An assertion is trusted as written: if this fact
+ *  ever stops holding of the bundle sources, the
+ *  compiled compiler answers silently wrong. It is
+ *  attached here, where the bundle's header is
+ *  assembled, the way a beside-the-source .st
+ *  `assertions` section would state it:
+ *  headC.0 : shapes 1 [scalar] 2 [record(?) ?] */
+function attachBundleAxioms(header: Map<string, HeaderSig>): void {
+  const prev = header.get("headC") ?? { fn: true };
+  header.set("headC", {
+    ...prev,
+    assertedMouths: [parseAssertedKind("shapes 1 [scalar] 2 [record(?) ?]")],
+  });
+}
+
 /** Compile the modular compiler once with the TS
  *  compiler: main.sn is the program text, the five
  *  modules ride the imports map, and the header is
@@ -65,6 +91,7 @@ let stCell = 0;
 function compileTheCompiler(): { module: object; srcCell: number; pkgsCell: number; stCell: number } {
   if (compilerModule !== undefined) return { module: compilerModule, srcCell, pkgsCell, stCell };
   const { header } = deriveHeader(flatSource);
+  attachBundleAxioms(header);
   header.set("src", { fn: false, input: { kind: "seq", elem: "int" } });
   header.set("pkgs", { fn: false, input: { kind: "seq", elem: "int" } });
   header.set("stText", { fn: false, input: { kind: "seq", elem: "int" } });
@@ -954,6 +981,7 @@ function compileTreeProbe(): { module: object; srcCell: number } {
       .filter((l) => !treeProbeNames.some((n) => l === `${n}@~`))
       .join("\n");
   const { header } = deriveHeader(flat);
+  attachBundleAxioms(header);
   header.set("src", { fn: false, input: { kind: "seq", elem: "int" } });
   const result = compileProgram(treeProbeSource, header, { imports: treeProbeSources });
   assert.ok(
@@ -1406,6 +1434,7 @@ function compileCountsDriver(): { wasm: Uint8Array; cells: Map<string, number> }
     countsDriverSource,
   ].join("\n");
   const { header } = deriveHeader(flatSource);
+  attachBundleAxioms(header);
   for (const inputName of ["src", "pkgs", "stText"]) {
     header.set(inputName, { fn: false, input: { kind: "seq", elem: "int" } });
   }

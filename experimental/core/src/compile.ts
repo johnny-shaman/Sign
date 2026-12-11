@@ -282,7 +282,7 @@
 
 import { readProgram } from "./syntax.js";
 import { expandLoopRows } from "./expand.js";
-import type { BlockBody, HeaderSig, ParamRow, PatternElem, Tree } from "./syntax.js";
+import type { AssertedKind, BlockBody, HeaderSig, ParamRow, PatternElem, Tree } from "./syntax.js";
 
 export interface SkippedDef {
   readonly name: string;
@@ -1298,6 +1298,33 @@ interface ShapeAlt {
 const NONRECORD_MK: MouthKind = { t: "nonrecord" };
 const UNKNOWN_MK: MouthKind = { t: "unknown" };
 
+/** A designer-asserted kind (AssertedKind, the
+ *  header's axiom surface) as the harvest's own kind.
+ *  The conversion is exact — scalar is nonrecord, the
+ *  shapes alternatives and tail carry over — because
+ *  the assertion replaces the harvested join at its
+ *  mouth (see compileProgram): what the designer
+ *  states is what the projection trusts, no more and
+ *  no less. A wrong assertion is a silent wrong
+ *  answer; that price is stated where assertions are
+ *  declared, and pinned in the tests. */
+function assertedMouthKind(kind: AssertedKind): MouthKind {
+  switch (kind.t) {
+    case "scalar":
+      return NONRECORD_MK;
+    case "unknown":
+      return UNKNOWN_MK;
+    case "record":
+      return { t: "record", elem: assertedMouthKind(kind.elem) };
+    case "shapes":
+      return {
+        t: "shapes",
+        alts: kind.alts.map((a) => ({ len: a.len, pos: a.pos.map(assertedMouthKind) })),
+        ...(kind.tail !== undefined ? { tail: assertedMouthKind(kind.tail) } : {}),
+      };
+  }
+}
+
 /** Bottom of the kind lattice: no answers yet. The
  *  join identity — a derivation in progress reads a
  *  recursive call as bottom and climbs (see
@@ -1407,6 +1434,7 @@ type OpeningPlan =
   | { readonly mode: "old" }
   | { readonly mode: "absent" }
   | { readonly mode: "scalar" }
+  | { readonly mode: "scalarVessel" }
   | { readonly mode: "record"; readonly elem: MouthKind }
   | {
       readonly mode: "byLength";
@@ -1419,9 +1447,25 @@ const OLD_PLAN: OpeningPlan = { mode: "old" };
 /** The opening for an element whose value kind is
  *  `k`: a scalar opens as the vessel of itself, a
  *  vessel opens as a vessel, an unstated kind keeps
- *  the standing code. */
-function planFromKind(k: MouthKind): OpeningPlan {
-  if (k.t === "nonrecord") return { mode: "scalar" };
+ *  the standing code. A scalar the DESIGNER ASSERTED
+ *  opens as `scalarVessel` instead: the same vessel
+ *  of itself, but a spread seat binds that vessel
+ *  (a length-1 copy) rather than the element. The
+ *  asserted mouth is one the harvest could not
+ *  prove, and its spread names are sequence-kinded
+ *  in the checker — binding the bare scalar there
+ *  breaks the copy invariant the compiled stage's
+ *  consumers are written against (a downstream get
+ *  reads the scalar as a record address and voids
+ *  where the value stage answers the element). The
+ *  vessel binding is the whole-pattern spread copy's
+ *  divergence, one level down: at the bundle's
+ *  terminator headC answers the [0] vessel where the
+ *  value stage answers 0, and every consumer that
+ *  opens it reads the same fields either way. A
+ *  PROVED scalar keeps the oracle-exact binding. */
+function planFromKind(k: MouthKind, asserted = false): OpeningPlan {
+  if (k.t === "nonrecord") return asserted ? { mode: "scalarVessel" } : { mode: "scalar" };
   if (k.t === "record" || k.t === "shapes") return { mode: "record", elem: k };
   return OLD_PLAN;
 }
@@ -1430,40 +1474,40 @@ function planFromKind(k: MouthKind): OpeningPlan {
  *  vessel of kind `kt`, for one stated vessel length
  *  (`len` null = a length no alternative lists, which
  *  only the homogeneous tail can describe). */
-function planAtLength(kt: MouthKind, i: number, len: number | null): OpeningPlan {
+function planAtLength(kt: MouthKind, i: number, len: number | null, asserted = false): OpeningPlan {
   const parts = vesselParts(kt);
   if (parts === null) return OLD_PLAN;
   if (len !== null) {
     const alt = parts.alts.find((x) => x.len === len);
     if (alt !== undefined) {
       if (len <= i) return { mode: "absent" };
-      return planFromKind(alt.pos[i] as MouthKind);
+      return planFromKind(alt.pos[i] as MouthKind, asserted);
     }
     if (parts.tail === undefined) return OLD_PLAN; // a length that cannot arrive
     if (len <= i) return { mode: "absent" };
-    return planFromKind(parts.tail);
+    return planFromKind(parts.tail, asserted);
   }
   // An unlisted length: only the tail speaks for it,
   // and both openings bind `!_` for an absent element
   // the same way, so the tail's plan covers the short
   // lengths too.
   if (parts.tail === undefined) return OLD_PLAN;
-  return planFromKind(parts.tail);
+  return planFromKind(parts.tail, asserted);
 }
 
 /** The opening plan for the element at seat `i` of a
  *  vessel of kind `kt` (the bracket law, with the
  *  lattice's length separation where the kind states
  *  one). */
-function openingPlan(kt: MouthKind | undefined, i: number): OpeningPlan {
+function openingPlan(kt: MouthKind | undefined, i: number, asserted = false): OpeningPlan {
   if (kt === undefined || kt.t === "unknown" || kt.t === "bottom" || kt.t === "either") return OLD_PLAN;
-  if (kt.t === "nonrecord") return i === 0 ? { mode: "scalar" } : { mode: "absent" };
-  if (kt.t === "record") return planFromKind(kt.elem);
-  const fallback = planAtLength(kt, i, null);
+  if (kt.t === "nonrecord") return i === 0 ? planFromKind(kt, asserted) : { mode: "absent" };
+  if (kt.t === "record") return planFromKind(kt.elem, asserted);
+  const fallback = planAtLength(kt, i, null, asserted);
   const cases: (readonly [number, OpeningPlan])[] = [];
   let uniform = true;
   for (const alt of kt.alts) {
-    const p = planAtLength(kt, i, alt.len);
+    const p = planAtLength(kt, i, alt.len, asserted);
     cases.push([alt.len, p] as const);
     if (JSON.stringify(p) !== JSON.stringify(fallback)) uniform = false;
   }
@@ -6274,13 +6318,14 @@ function emitPatternPrologue(
   srcAddr: number,
   kt?: MouthKind,
   reuse?: boolean,
+  asserted = false,
 ): void {
   const ptr = allocLocal(e, "i64");
   e.out.push(0x20, ...uleb(srcAddr), 0x21, ...uleb(ptr));
   const len = allocLocal(e, "i64");
   loadSlot(e, ptr, 0);
   e.out.push(0x21, ...uleb(len));
-  projectPattern(e, pattern, ptr, len, kt, 0, reuse === true);
+  projectPattern(e, pattern, ptr, len, kt, 0, reuse === true, undefined, asserted);
 }
 
 /** Bind a pattern name to a computed pair. Under a
@@ -6313,6 +6358,7 @@ function projectPattern(
   depth: number,
   reuse = false,
   targets?: ReadonlyMap<string, { v: number; f: number }>,
+  asserted = false,
 ): void {
   elems.forEach((el, i) => {
     if (el.type === "spread") {
@@ -6376,9 +6422,9 @@ function projectPattern(
     if (el.type === "name") {
       bindPatternTarget(e, targets, el.name, t);
     } else {
-      const plan = openingPlan(kt, i);
+      const plan = openingPlan(kt, i, asserted);
       if (targets !== undefined || plan.mode !== "byLength") {
-        emitOpening(e, el.elems as readonly PatternElem[], t, len, plan, depth, targets);
+        emitOpening(e, el.elems as readonly PatternElem[], t, len, plan, depth, targets, asserted);
       } else {
         // A branching plan: allocate one target temp
         // per name the bracket binds, so every
@@ -6391,7 +6437,7 @@ function projectPattern(
           voidPair(e, tmp);
           inner.set(n, tmp);
         }
-        emitOpening(e, el.elems as readonly PatternElem[], t, len, plan, depth, inner);
+        emitOpening(e, el.elems as readonly PatternElem[], t, len, plan, depth, inner, asserted);
         for (const [n, tmp] of inner) e.patternLocals.set(n, tmp);
       }
     }
@@ -6421,10 +6467,14 @@ function emitOpening(
   plan: OpeningPlan,
   depth: number,
   targets?: ReadonlyMap<string, { v: number; f: number }>,
+  asserted = false,
 ): void {
   switch (plan.mode) {
     case "scalar":
       projectPatternScalar(e, elems, t, targets);
+      return;
+    case "scalarVessel":
+      projectPatternScalar(e, elems, t, targets, true);
       return;
     case "absent":
       projectPatternVoid(e, elems, targets);
@@ -6432,12 +6482,12 @@ function emitOpening(
     case "byLength": {
       const emitCases = (idx: number): void => {
         if (idx >= plan.cases.length) {
-          emitOpening(e, elems, t, len, plan.fallback, depth, targets);
+          emitOpening(e, elems, t, len, plan.fallback, depth, targets, asserted);
           return;
         }
         const [l, sub] = plan.cases[idx] as readonly [number, OpeningPlan];
         e.out.push(0x20, ...uleb(len), 0x42, ...sleb(BigInt(l)), 0x51, 0x04, 0x40); // if len == l
-        emitOpening(e, elems, t, len, sub, depth, targets);
+        emitOpening(e, elems, t, len, sub, depth, targets, asserted);
         e.out.push(0x05); // else
         emitCases(idx + 1);
         e.out.push(0x0b); // end if
@@ -6453,7 +6503,7 @@ function emitOpening(
       e.out.push(0x20, ...uleb(t.v), 0x21, ...uleb(nptr));
       loadSlot(e, nptr, 0);
       e.out.push(0x21, ...uleb(nlen), 0x0b); // end if
-      projectPattern(e, elems, nptr, nlen, plan.mode === "record" ? plan.elem : undefined, depth + 1, false, targets);
+      projectPattern(e, elems, nptr, nlen, plan.mode === "record" ? plan.elem : undefined, depth + 1, false, targets, asserted);
     }
   }
 }
@@ -6472,14 +6522,25 @@ function projectPatternScalar(
   elems: readonly PatternElem[],
   t: { v: number; f: number },
   targets?: ReadonlyMap<string, { v: number; f: number }>,
+  vesselSpread = false,
 ): void {
   elems.forEach((el, i) => {
     if (el.type === "bracket") {
-      if (i === 0) projectPatternScalar(e, el.elems as readonly PatternElem[], t, targets);
+      if (i === 0) projectPatternScalar(e, el.elems as readonly PatternElem[], t, targets, vesselSpread);
       else projectPatternVoid(e, el.elems as readonly PatternElem[], targets);
       return;
     }
-    if (i === 0) {
+    if (i === 0 && el.type === "spread" && vesselSpread) {
+      // The asserted scalar opening (see planFromKind):
+      // the spread binds the length-1 vessel of the
+      // element — a fresh copy, present exactly when
+      // the element is — so sequence-kinded consumers
+      // open a record, never the scalar as an address.
+      const v = freshTemp(e);
+      buildSeq(e, [t]);
+      spill(e, v);
+      bindPatternTarget(e, targets, el.name, v);
+    } else if (i === 0) {
       bindPatternTarget(e, targets, el.name, t);
     } else {
       const v = freshTemp(e);
@@ -7993,6 +8054,44 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
   // need no veto: their names never occur as name
   // nodes, so every call to them is a static
   // denotation the harvest sees.
+  // Designer-asserted mouth kinds (the header's axiom
+  // surface — see AssertedKind): collected here, where
+  // the infos are settled, so an assertion naming a
+  // mouth that is not a pattern mouth of a compiled
+  // definition is refused loudly instead of silently
+  // doing nothing. An assertion for a name this file
+  // does not define is ignored, as every other header
+  // entry for an absent name is; an assertion for a
+  // definition the slice skipped is an error, since
+  // the axiom's subject is gone. Seeded into every
+  // harvest round below, REPLACING the harvested join
+  // at the asserted mouth: the join is exactly what
+  // the assertion exists to exclude a shape from, so
+  // joining the assertion in would re-dilute it. The
+  // price is stated at the declaration: a wrong or
+  // stale assertion is a silent wrong answer.
+  const asserted = new Map<string, ReadonlyMap<number, MouthKind>>();
+  for (const [name, sig] of header ?? new Map<string, HeaderSig>()) {
+    if (sig.assertedMouths === undefined) continue;
+    const mouths = new Map<number, MouthKind>();
+    sig.assertedMouths.forEach((kind, m) => {
+      if (kind === undefined) return;
+      const info = infos.get(name);
+      if (info === undefined) {
+        if (defNames.has(name))
+          throw new Error(
+            `an asserted mouth kind names ${name}.${m}, but ${name} did not compile`,
+          );
+        return;
+      }
+      if (info.kind !== "fn" || info.patterns?.[m] === undefined)
+        throw new Error(
+          `an asserted mouth kind names ${name}.${m}, which is not a pattern mouth`,
+        );
+      mouths.set(m, assertedMouthKind(kind));
+    });
+    if (mouths.size > 0) asserted.set(name, mouths);
+  }
   const patternKinds = new Map<string, readonly (MouthKind | undefined)[]>();
   // Spine reuse, per pattern mouth: the whole-vessel
   // spread may bind the incoming record itself when a
@@ -8118,6 +8217,18 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
           kindResultTable = null;
           kindEntries = null;
         }
+        // The designer's axioms replace the harvested
+        // join at their mouths, every round, so the
+        // derivation below (bindings, results) reads
+        // the asserted fact and it flows downstream
+        // like any proved kind. Replacement, never a
+        // join: joining would re-admit the shape the
+        // assertion excludes.
+        for (const [name, mouths] of asserted) {
+          const slots = h.get(name) ?? [];
+          for (const [m, kind] of mouths) slots[m] = kind;
+          h.set(name, slots);
+        }
         return [h, fh];
       };
       for (let round = 0; round < 6; round++) {
@@ -8240,9 +8351,23 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
         saturation.set(name, saturationOf(liveEntries, entry.tree, name, info.arity));
       }
       for (const name of patNames) {
-        if (vetoed.has(name)) continue;
         const info = infos.get(name);
-        const slots = harvest.get(name) ?? [];
+        const assertion = asserted.get(name);
+        // A vetoed definition's harvested slots are
+        // unaccounted and state nothing — unless the
+        // designer asserted a mouth: the axiom covers
+        // every arrival, including the ones the harvest
+        // cannot see, so the asserted slots stand (the
+        // seed already replaced them in the harvest).
+        // The reuse and recursion-copy gates below
+        // still skip a vetoed definition: they rest on
+        // harvest accounting (freshness), which no
+        // assertion replaces.
+        if (vetoed.has(name) && assertion === undefined) continue;
+        const harvested = harvest.get(name) ?? [];
+        const slots = vetoed.has(name)
+          ? harvested.map((k, m) => (assertion?.has(m) === true ? k : undefined))
+          : harvested;
         // Feeder slots state value kinds; a pattern
         // mouth receives its value wrapped (a scalar in
         // a length-1 vessel), so the mouth kinds apply
@@ -8258,6 +8383,7 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
             return rk !== undefined && info?.kind === "fn" && info.patterns?.[m] !== undefined ? wrapPatternValue(rk) : rk;
           }),
         );
+        if (vetoed.has(name)) continue;
         if (info?.kind !== "fn" || info.patterns === undefined) continue;
         const kinds = patternKinds.get(name) ?? [];
         const fresh = freshHarvest.get(name) ?? [];
@@ -8962,7 +9088,7 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
       if (info.kind === "fn" && info.patterns !== undefined) {
         info.patterns.forEach((pat, i) => {
           if (pat !== undefined) {
-            emitPatternPrologue(re, pat, defaulted ? 2 * i : i, patternKinds.get(name)?.[i], patternReuse.get(name)?.[i]);
+            emitPatternPrologue(re, pat, defaulted ? 2 * i : i, patternKinds.get(name)?.[i], patternReuse.get(name)?.[i], asserted.get(name)?.has(i) === true);
           }
         });
       }

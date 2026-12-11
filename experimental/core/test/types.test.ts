@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { printTree, readProgram } from "../src/syntax.js";
-import { deriveHeader, deriveTypes, headerFromTypeFile, headerOf, parseTypeFile, printType, stNameFor, type TypeLine } from "../src/types.js";
+import { deriveHeader, deriveTypes, headerFromTypeFile, headerOf, parseAssertedKind, parseTypeFile, printAssertedKind, printType, stNameFor, type TypeLine } from "../src/types.js";
 
 test("type file: the revived negations derive the left type (2026-12-04)", () => {
   const src = [
@@ -1262,4 +1262,58 @@ test("dynamic index types: position mouth pins Int, answer is the elements' join
     ["pt :", "\tx : 3", "\ty : `s`", "f : [~k] ? pt ' k~"].join("\n"),
   );
   assert.match(mixed.text, /^f\s+: \[A ~A\] -> \?$/mu);
+});
+
+test("assertions section: designer axioms parse, print, and ride the header (2026-12-11)", () => {
+  // The .st `assertions` section states mouth kinds
+  // the designer asserts where derivation cannot
+  // prove them. It is never derived: deriveTypes
+  // writes no such section, and a file carrying one
+  // reads back with the axioms attached to the
+  // header signatures they name.
+  const text = [
+    "headC : [[A ~A] [A ~A] ~[A ~A]] -> [A ~A]",
+    "assertions",
+    "headC.0 : shapes 1 [scalar] 2 [record(?) ?]",
+    "patsUnwrap.0 : record(scalar)",
+  ].join("\n");
+  const parsed = parseTypeFile(text);
+  assert.deepEqual(
+    parsed.assertions.map((a) => `${a.name}.${a.mouth} : ${printAssertedKind(a.kind)}`),
+    [
+      "headC.0 : shapes 1 [scalar] 2 [record(?) ?]",
+      "patsUnwrap.0 : record(scalar)",
+    ],
+  );
+  const header = headerFromTypeFile(text);
+  assert.equal(
+    printAssertedKind(header.get("headC")?.assertedMouths?.[0] as never),
+    "shapes 1 [scalar] 2 [record(?) ?]",
+  );
+  // A name with no type line still carries its axiom.
+  assert.equal(
+    printAssertedKind(header.get("patsUnwrap")?.assertedMouths?.[0] as never),
+    "record(scalar)",
+  );
+  // Round-trip of every spelling, nested shapes in
+  // parentheses where they would otherwise merge.
+  for (const spelling of [
+    "?",
+    "scalar",
+    "record(record(scalar))",
+    "shapes 1 [scalar] 2 [record(?) ?] tail ?",
+    "shapes 2 [(shapes 1 [scalar]) ?]",
+  ]) {
+    assert.equal(printAssertedKind(parseAssertedKind(spelling)), spelling);
+  }
+  // A malformed axiom is a format error, refused
+  // loudly — never misread.
+  assert.throws(() => parseAssertedKind("shapes 2 [scalar]"), /does not parse/u);
+  assert.throws(() => parseAssertedKind("record scalar"), /does not parse/u);
+  assert.throws(
+    () => parseTypeFile("assertions\nheadC : scalar"),
+    /does not parse/u,
+  );
+  // Derivation never invents an axiom.
+  assert.ok(!deriveTypes("f : [[~h] ~tl] ? h").text.includes("assertions"));
 });

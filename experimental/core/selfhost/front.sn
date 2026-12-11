@@ -128,7 +128,7 @@ p3 : [~t] ?
 stSigPair : [[[~sts] [~scl] [~szs] sec] ~tl] ?
 	[sts, szs, 0]
 
-`符号の cons を行ごとに読む。line は行の符号を snocI で前に積んだ cons (正順)、st は [sts, scl, szs, 節] の組 (scl は Int/Char の値定義の名前の cons、節は 0=定義 1=入力 2=アドレス 3=大きさ 4=回数 (読み飛ばすだけの節: front.sn は回数を .st からは得ない。節として立てるのは、回数の行を大きさの行と取り違えて索引に入れないため))`
+`符号の cons を行ごとに読む。line は行の符号を snocI で前に積んだ cons (正順)、st は [sts, scl, szs, 節] の組 (scl は Int/Char の値定義の名前の cons、節は 0=定義 1=入力 2=アドレス 3=大きさ 4=回数 5=断言 (読み飛ばすだけの節: front.sn は回数を .st からは得ないし、設計者の断言 (assertions) も消費しない — 断言の恩恵は TS 段のコンパイルだけにあり、mini 段では march が残る。節として立てるのは、回数や断言の行を大きさの行と取り違えて索引に入れないため))`
 stSigGo : [~cell] [~tab] [~bk] [~line] [~st] ?
 	(cell ' 1) : stSigChar (headW cell) (tailC cell) tab bk line st
 	[(stSigLine (revI line 0) tab bk st), 0]
@@ -142,12 +142,13 @@ stSigLine : [~line] [~tab] [~bk] [~st] ?
 	(line ' 1) : stSigLineGo line tab bk st
 	st
 
-`目印行は、今いる節を決める: 行全体が書式の予約語と一致した時だけ節が移る (inputs が入力の節、addresses がアドレスの節、sizes が大きさの節、counts が回数の節)。部分一致や含む含まないでは決めない — 目印は行そのもの`
+`目印行は、今いる節を決める: 行全体が書式の予約語と一致した時だけ節が移る (inputs が入力の節、addresses がアドレスの節、sizes が大きさの節、counts が回数の節、assertions が断言の節)。部分一致や含む含まないでは決めない — 目印は行そのもの`
 stSigLineGo : [~line] [~tab] [~bk] [[~sts] [~scl] [~szs] sec] ?
 	(eqCons line [105, [110, [112, [117, [116, [115, 0]]]]]]) = 1 : [sts, scl, szs, 1]
 	(eqCons line [97, [100, [100, [114, [101, [115, [115, [101, [115, 0]]]]]]]]]) = 1 : [sts, scl, szs, 2]
 	(eqCons line [115, [105, [122, [101, [115, 0]]]]]) = 1 : [sts, scl, szs, 3]
 	(eqCons line [99, [111, [117, [110, [116, [115, 0]]]]]]) = 1 : [sts, scl, szs, 4]
+	(eqCons line [97, [115, [115, [101, [114, [116, [105, [111, [110, [115, 0]]]]]]]]]]) = 1 : [sts, scl, szs, 5]
 	((headW line) >= 48) & ((headW line) <= 57) : [sts, scl, szs, sec]
 	stSigEntry line tab bk [sts, scl, szs, sec]
 
@@ -159,9 +160,9 @@ stSigEntryGo : [[~nm] [~rest] ~tl] [~tab] [~bk] [~st] ?
 	(nm ' 1) : stSigEntryId (findBk bk nm) rest st
 	st
 
-`節ごとに振り分ける。回数の節 (4) の行はどこにも積まない (front.sn の回数は自前の方法で得るもので、.st の回数節は読む対象ではない。ここで落とすことが、回数の数字が大きさとして索引に入らない保証になる)。大きさの節では、定義の節で Int/Char と印された名前なら [id, 大きさ] を szs に積む。定義の節では、型が矢印の連なりでない行 (型が ? や Int だけの行) は「測れていない」印で口数の根拠にはならないので、矢印が1本以上ある行だけを取り込む。それとは別に、型が Int か Char ちょうどの行は、大きさを受ける名前として印す (値定義の置換の候補)`
+`節ごとに振り分ける。回数の節 (4) と断言の節 (5) の行はどこにも積まない (front.sn の回数は自前の方法で得るもので、.st の回数節は読む対象ではない。設計者の断言も mini 段は消費しない。ここで落とすことが、回数の数字や断言の行が大きさとして索引に入らない保証になる)。大きさの節では、定義の節で Int/Char と印された名前なら [id, 大きさ] を szs に積む。定義の節では、型が矢印の連なりでない行 (型が ? や Int だけの行) は「測れていない」印で口数の根拠にはならないので、矢印が1本以上ある行だけを取り込む。それとは別に、型が Int か Char ちょうどの行は、大きさを受ける名前として印す (値定義の置換の候補)`
 stSigEntryId : id [~rest] [[~sts] [~scl] [~szs] sec] ?
-	sec = 4 : [sts, scl, szs, sec]
+	((sec = 4) | (sec = 5)) : [sts, scl, szs, sec]
 	(sec = 3) & ((memI scl id) = 1) : [sts, scl, [[id, (stNumGo rest 0)], szs], sec]
 	sec = 3 : [sts, scl, szs, sec]
 	id < 0 : [sts, scl, szs, sec]

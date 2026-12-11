@@ -149,9 +149,10 @@
  * stand first, unmarked; each section after them is
  * introduced by a marker line — a line holding
  * exactly one of the format's reserved words,
- * `inputs`, `addresses`, `sizes`, `counts`, and
- * nothing else. The file is machine-generated and
- * never handwritten, so it holds no comments: these
+ * `inputs`, `addresses`, `sizes`, `counts`,
+ * `assertions`, and nothing else. The file is
+ * machine-generated and never handwritten, so it
+ * holds no comments: these
  * words are reserved in this format, not in the
  * language (Sign itself has no reserved words), and
  * a reader matches a marker whole, never by part.
@@ -192,10 +193,26 @@
  * loop definitions' own sequence births are
  * reconstructed from a small-count surrogate's
  * element births and the recorded count.
+ *
+ * One section is not derived at all: `assertions`
+ * holds mouth kinds the designer states as axioms
+ * (see AssertedKind in syntax.ts) — `headC.0 :
+ * shapes 1 [scalar] 2 [record(?) ?]` says every
+ * vessel reaching headC's mouth 0 is the length-1
+ * terminator with a scalar element or a length-2
+ * cell with a record element. Generation never
+ * writes this section (an axiom is not a measurement)
+ * and never reads it back into a derivation; a host
+ * that regenerates the file carries the section
+ * across itself, the way it carries the file. The
+ * section stands apart so an axiom is never mistaken
+ * for a derived type: a wrong assertion is a silent
+ * wrong answer, and the format makes the designer
+ * sign it in its own place.
  */
 
 import { readProgram, RANGE_FAMILY } from "./syntax.js";
-import type { BlockBody, HeaderSig, PatternElem, ReadRow, Tree } from "./syntax.js";
+import type { AssertedKind, BlockBody, HeaderSig, PatternElem, ReadRow, Tree } from "./syntax.js";
 import { evaluateProgram, evaluateRows, type Value } from "./evaluate.js";
 import { expandLoopRows, loopConstellations, loopSurrogateRows, staticCountOf, type LoopConstellation } from "./expand.js";
 
@@ -2528,10 +2545,110 @@ class TypeParser {
   }
 }
 
+/** One designer-asserted mouth kind as the .st
+ *  `assertions` section states it: the definition,
+ *  the mouth's index, and the asserted kind. An
+ *  axiom, not a derivation — see AssertedKind. */
+export interface AssertionLine {
+  readonly name: string;
+  readonly mouth: number;
+  readonly kind: AssertedKind;
+}
+
+/** The .st spelling of an asserted kind: `?` no claim,
+ *  `scalar` a non-vessel, `record(K)` a vessel of
+ *  element kind K, `shapes 1 [K] 2 [K K] tail K` a
+ *  vessel separated by length. */
+export function printAssertedKind(kind: AssertedKind): string {
+  switch (kind.t) {
+    case "unknown":
+      return "?";
+    case "scalar":
+      return "scalar";
+    case "record":
+      return `record(${printAssertedKind(kind.elem)})`;
+    case "shapes": {
+      // A shapes kind in an alternative's position
+      // stands in parentheses: bare, its alternatives
+      // would read as the outer kind's own.
+      const atPos = (k: AssertedKind): string =>
+        k.t === "shapes" ? `(${printAssertedKind(k)})` : printAssertedKind(k);
+      const alts = kind.alts.map(
+        (a) => `${a.len} [${a.pos.map(atPos).join(" ")}]`,
+      );
+      if (kind.tail !== undefined) alts.push(`tail ${printAssertedKind(kind.tail)}`);
+      return `shapes ${alts.join(" ")}`;
+    }
+  }
+}
+
+/** Read one asserted kind's .st spelling back. The
+ *  grammar is printAssertedKind's own output; anything
+ *  else is a format error, refused loudly — an axiom
+ *  misread is worse than an axiom refused. */
+export function parseAssertedKind(text: string): AssertedKind {
+  const toks = tokenizeType(text);
+  let pos = 0;
+  const peek = (): string | undefined => toks[pos];
+  const next = (): string => {
+    const t = toks[pos] as string;
+    pos += 1;
+    return t;
+  };
+  const parse = (): AssertedKind => {
+    const tok = next();
+    if (tok === "(") {
+      const inner = parse();
+      if (next() !== ")") throw new Error(`an asserted kind does not parse: ${text}`);
+      return inner;
+    }
+    if (tok === "?") return { t: "unknown" };
+    if (tok === "scalar") return { t: "scalar" };
+    if (tok === "record") {
+      if (next() !== "(") throw new Error(`an asserted kind does not parse: ${text}`);
+      const elem = parse();
+      if (next() !== ")") throw new Error(`an asserted kind does not parse: ${text}`);
+      return { t: "record", elem };
+    }
+    if (tok === "shapes") {
+      const alts: { len: number; pos: AssertedKind[] }[] = [];
+      let tail: AssertedKind | undefined;
+      while (peek() !== undefined && peek() !== "]" && peek() !== ")") {
+        if (peek() === "tail") {
+          next();
+          tail = parse();
+          break;
+        }
+        const lenTok = next();
+        if (!/^[0-9]+$/u.test(lenTok)) throw new Error(`an asserted kind does not parse: ${text}`);
+        const len = Number(lenTok);
+        if (next() !== "[") throw new Error(`an asserted kind does not parse: ${text}`);
+        const positions: AssertedKind[] = [];
+        while (peek() !== "]") {
+          if (peek() === undefined) throw new Error(`an asserted kind does not parse: ${text}`);
+          positions.push(parse());
+        }
+        next();
+        if (positions.length !== len)
+          throw new Error(
+            `an asserted kind does not parse: a length-${len} alternative states ${positions.length} positions: ${text}`,
+          );
+        alts.push({ len, pos: positions });
+      }
+      if (alts.length === 0) throw new Error(`an asserted kind does not parse: ${text}`);
+      return tail === undefined ? { t: "shapes", alts } : { t: "shapes", alts, tail };
+    }
+    throw new Error(`an asserted kind does not parse: ${text}`);
+  };
+  const kind = parse();
+  if (pos !== toks.length) throw new Error(`an asserted kind does not parse: ${text}`);
+  return kind;
+}
+
 /** Read a type file's text back into signatures: the
  *  definitions first, then each section under its
  *  marker line — the format's reserved words `inputs`,
- *  `addresses`, `sizes`, `counts`, each standing
+ *  `addresses`, `sizes`, `counts`, `assertions`, each standing
  *  alone on its line. A size line and a count line
  *  are a name and a plain count, not a type, and
  *  they are returned apart (the header a file states
@@ -2544,12 +2661,13 @@ class TypeParser {
  *  error: the file is machine-generated, and an
  *  unknown marker means a file this reader does
  *  not know. */
-export function parseTypeFile(text: string): { lines: TypeLine[]; inputs: TypeLine[]; addresses: TypeLine[]; sizes: { name: string; size: number }[]; counts: { name: string; count: number }[] } {
+export function parseTypeFile(text: string): { lines: TypeLine[]; inputs: TypeLine[]; addresses: TypeLine[]; sizes: { name: string; size: number }[]; counts: { name: string; count: number }[]; assertions: AssertionLine[] } {
   const lines: TypeLine[] = [];
   const inputs: TypeLine[] = [];
   const addresses: TypeLine[] = [];
   const sizes: { name: string; size: number }[] = [];
   const counts: { name: string; count: number }[] = [];
+  const assertions: AssertionLine[] = [];
   let section = 0;
   for (const raw of text.split(/\r?\n/u)) {
     const line = raw.trim();
@@ -2560,6 +2678,22 @@ export function parseTypeFile(text: string): { lines: TypeLine[]; inputs: TypeLi
     if (line === "addresses") { section = 2; continue; }
     if (line === "sizes") { section = 3; continue; }
     if (line === "counts") { section = 4; continue; }
+    if (line === "assertions") { section = 5; continue; }
+    if (section === 5) {
+      // An assertion line names a mouth: the
+      // definition, a dot, the mouth's index, then
+      // the asserted kind. Designer-stated, never
+      // derived; a line that does not parse is a
+      // format error, refused loudly.
+      const am = /^([A-Za-z_][A-Za-z0-9_]*)\.([0-9]+)\s+:\s+(.*)$/u.exec(line);
+      if (am === null) throw new Error(`a type file line does not parse: ${line}`);
+      assertions.push({
+        name: am[1] as string,
+        mouth: Number(am[2] as string),
+        kind: parseAssertedKind(am[3] as string),
+      });
+      continue;
+    }
     const m = /^([A-Za-z_][A-Za-z0-9_]*|0x[0-9A-Fa-f]+|[0-9]+x[0-9A-Fa-f]+)\s+:\s+(.*)$/u.exec(line);
     if (m === null) throw new Error(`a type file line does not parse: ${line}`);
     if (section === 3 || section === 4) {
@@ -2574,7 +2708,7 @@ export function parseTypeFile(text: string): { lines: TypeLine[]; inputs: TypeLi
     if (!parser.atEnd()) throw new Error(`a type file line does not parse: ${line}`);
     (section === 0 ? lines : section === 1 ? inputs : addresses).push({ name: m[1] as string, type });
   }
-  return { lines, inputs, addresses, sizes, counts };
+  return { lines, inputs, addresses, sizes, counts, assertions };
 }
 
 /** The header a type file states: per name, whether it is
@@ -2615,7 +2749,11 @@ function inputShapeOf(type: Type): HeaderSig["input"] {
   }
 }
 
-export function headerOf(lines: readonly TypeLine[], inputs: readonly TypeLine[]): Map<string, HeaderSig> {
+export function headerOf(
+  lines: readonly TypeLine[],
+  inputs: readonly TypeLine[],
+  assertions: readonly AssertionLine[] = [],
+): Map<string, HeaderSig> {
   const sigOf = (type: Type): HeaderSig => {
     if (type.kind === "arrow") {
       let n = 0;
@@ -2635,14 +2773,25 @@ export function headerOf(lines: readonly TypeLine[], inputs: readonly TypeLine[]
     out.set(name, input !== undefined ? { ...sigOf(type), input } : sigOf(type));
   }
   for (const { name, type } of lines) out.set(name, sigOf(type));
+  // Designer assertions ride the signature of the
+  // definition they name. A name with no type line
+  // still gets a signature — an assertion states a
+  // function mouth, so the name is a function — but
+  // no arity is invented for it.
+  for (const a of assertions) {
+    const prev = out.get(a.name) ?? { fn: true };
+    const mouths: (AssertedKind | undefined)[] = [...(prev.assertedMouths ?? [])];
+    mouths[a.mouth] = a.kind;
+    out.set(a.name, { ...prev, assertedMouths: mouths });
+  }
   return out;
 }
 
 /** The header a .st file's text states, ready to hand to
  *  the reader. */
 export function headerFromTypeFile(text: string): Map<string, HeaderSig> {
-  const { lines, inputs } = parseTypeFile(text);
-  return headerOf(lines, inputs);
+  const { lines, inputs, assertions } = parseTypeFile(text);
+  return headerOf(lines, inputs, assertions);
 }
 
 function sameHeader(a: ReadonlyMap<string, HeaderSig>, b: ReadonlyMap<string, HeaderSig>): boolean {
@@ -2653,7 +2802,8 @@ function sameHeader(a: ReadonlyMap<string, HeaderSig>, b: ReadonlyMap<string, He
       other === undefined ||
       other.fn !== sig.fn ||
       other.arity !== sig.arity ||
-      JSON.stringify(other.input) !== JSON.stringify(sig.input)
+      JSON.stringify(other.input) !== JSON.stringify(sig.input) ||
+      JSON.stringify(other.assertedMouths) !== JSON.stringify(sig.assertedMouths)
     )
       return false;
   }

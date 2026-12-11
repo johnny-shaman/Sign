@@ -104,9 +104,55 @@ export interface DefEntry {
  *  many mouths it has. A bracket seat is one mouth, never
  *  split into its elements; a defaulted mouth is still a
  *  mouth. An untraced function (L) gives no count. */
+/** A mouth kind the DESIGNER ASSERTS, in the header,
+ *  where the compiler's own harvest cannot prove it.
+ *  This is an axiom surface, stated plainly: the
+ *  harvest joins every feeder it can account for, and
+ *  the join sometimes allows a shape the program in
+ *  fact never produces (a length-1 vessel with a
+ *  record element reaching a cons-chain mouth, say).
+ *  No static check can distinguish that true exclusion
+ *  from a false one, so an assertion is trusted
+ *  exactly as written — a wrong or stale assertion is
+ *  a SILENT WRONG ANSWER, the one failure class this
+ *  compiler otherwise refuses. Assertions are
+ *  therefore kept few, named, and attached to the
+ *  definition whose mouth they describe; the .st
+ *  spelling stands in its own `assertions` section so
+ *  an axiom never masquerades as a derived type.
+ *
+ *  The kind states what values can arrive at the
+ *  mouth, before the pattern wrap: `scalar` is a
+ *  non-vessel (number, word, char, address, function,
+ *  structure — opened as the length-1 vessel of
+ *  itself), `record` a vessel of the stated element
+ *  kind, `shapes` a vessel separated by length (each
+ *  alternative an exact length with the element kind
+ *  at every position, `tail` the element kind for
+ *  lengths no alternative lists), `unknown` no claim.
+ *  A length no alternative lists and no tail covers
+ *  is unasserted: the standing projection applies
+ *  there, exactly as without an assertion. */
+export type AssertedKind =
+  | { readonly t: "scalar" }
+  | { readonly t: "record"; readonly elem: AssertedKind }
+  | {
+      readonly t: "shapes";
+      readonly alts: readonly {
+        readonly len: number;
+        readonly pos: readonly AssertedKind[];
+      }[];
+      readonly tail?: AssertedKind;
+    }
+  | { readonly t: "unknown" };
+
 export interface HeaderSig {
   readonly fn: boolean;
   readonly arity?: number;
+  /** Designer-asserted mouth kinds (see AssertedKind),
+   *  one slot per mouth in order; an absent slot
+   *  asserts nothing. AXIOM: trusted as written. */
+  readonly assertedMouths?: readonly (AssertedKind | undefined)[];
   /** For a name the file uses without defining it — an
    *  input, the file's @ side — the shape of value the
    *  header states for it, when that shape is one a host
