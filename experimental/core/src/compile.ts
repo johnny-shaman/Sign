@@ -8856,7 +8856,7 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
   // The memory holds the statics, the cells, the heap,
   // the delay stack and the scratch, in that order from
   // the bottom — but the arena is GiB-scale: the memory
-  // declares at least 4 GiB (the old i32 ceiling), the
+  // declares at least 8 GiB, the
   // heap grows up from the cells, and the delay stack
   // and the scratch sit at the arena's top, growing
   // down. The low layout (statics, cells, heap start)
@@ -8869,14 +8869,24 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
   // standing by memoized stores) drove $dsp through
   // zero and trapped: the delay window, not the heap,
   // was the ceiling on input size (measured,
-  // probes/heap-phases). A declared minimum is a
+  // probes/heap-phases). The top was 4 GiB (the old
+  // i32 ceiling) until the ladder climb of 2026-12-11
+  // measured C1 compiling its own bundle: stage 1
+  // ends at a heap of 3.46 GiB and the whole bytes()
+  // run at 5.45 GiB — past the 4 GiB top, through
+  // where the delay stack sat. That run survived
+  // (no live delay segment in the heap's path), but
+  // the collision is latent unsoundness, not room.
+  // 8 GiB puts the delay stack clear of the appetite
+  // (probes/ladder).
+  // A declared minimum is a
   // reservation, not a commitment — engines map the
   // arena without touching its pages — and hosts may
   // still grow the memory past the arena, as the
   // self-host harness grows it for the input records
   // it parks at the top.
   const scratchSize = 8 * (2 * maxArity + 4);
-  const memTop = Math.max(65536 * 65536, Math.ceil((heapStart + scratchSize) / 65536) * 65536);
+  const memTop = Math.max(2 * 65536 * 65536, Math.ceil((heapStart + scratchSize) / 65536) * 65536);
   // Dynamic-force scratch at the top of the memory: the
   // added arguments, then the dispatch's chosen values.
   const scratch = memTop - scratchSize;

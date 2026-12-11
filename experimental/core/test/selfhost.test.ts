@@ -1074,16 +1074,20 @@ function runBytesBig(
   const memory = (instance.exports as { memory: WebAssemblyMemory }).memory;
   // Both compilers' outputs are memory64 now, so the
   // page count goes as a BigInt (a number is refused).
-  // Grow to the old i32 ceiling first, then — memory64
-  // has no such ceiling — the same again as headroom:
-  // the self-compile's cumulative allocation is no
+  // Grow to the old i32 ceiling first (the TS
+  // compiler's arena already declares 8 GiB, so this
+  // is a no-op for C1), then — memory64 has no such
+  // ceiling — the same again as headroom: the
+  // self-compile's cumulative allocation is no
   // longer bounded by 2^32, and wrapping used to hide
   // part of it.
   const pages = 65536 - memory.buffer.byteLength / 65536;
-  try {
-    memory.grow(pages);
-  } catch {
-    memory.grow(BigInt(pages));
+  if (pages > 0) {
+    try {
+      memory.grow(pages);
+    } catch {
+      memory.grow(BigInt(pages));
+    }
   }
   try {
     memory.grow(BigInt(65536));

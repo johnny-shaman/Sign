@@ -916,7 +916,7 @@ test("compiler closures: one evaluation's delay traffic is not bounded by a low 
   // the heap's start and the delay stack's origin
   // (65,192 bytes for this module), which drove $dsp
   // through zero and trapped. The delay stack now
-  // sits at the top of a 4 GiB arena, so the segment
+  // sits at the top of an 8 GiB arena, so the segment
   // has room; the answer is the value stage's.
   const src = [
     "add : x y ? x + y",
