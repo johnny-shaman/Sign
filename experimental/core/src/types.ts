@@ -623,6 +623,16 @@ function collectPins(body: Tree | BlockBody, env: Env, params: ReadonlySet<strin
     else pins.set(name, t);
   };
   const walk = (t: Tree): void => {
+    if (
+      t.type === "infix" && t.op === "'" &&
+      t.right.type === "marked" && t.right.marks[0] === "dynpos" &&
+      t.right.core.type === "name"
+    ) {
+      // A dynamic position is a number received at a
+      // bare mouth: the use decides Int outright (a
+      // non-Int key names no place).
+      pin(t.right.core.text, INT);
+    }
     if (t.type === "infix" && RANGE_FAMILY.has(t.op)) {
       // A range operand is read by code, so the family pins
       // Int — with one exception: where the use speaks Char,
@@ -1095,8 +1105,13 @@ function markedType(marks: readonly string[], core: Tree, env: Env, pt: Pointed 
 
 /** Classify a get's key the way the value stage reads it:
  *  a literal name, a literal position, the one-position key
- *  (`~k` / `[k]`), a slice (a range key), or anything else. */
-function keyKind(key: Tree): "name" | "pos" | "one" | "slice" | "other" {
+ *  (`~k` / `[k]`), a slice (a range key), a dynamic key
+ *  (designer, 2026-12-11: a bare mouth's number is a
+ *  dynamic position, `k~` over a whole-vessel binding a
+ *  dynamic name — the reader marks both), or anything else. */
+function keyKind(key: Tree): "name" | "pos" | "one" | "slice" | "dynpos" | "dynname" | "other" {
+  if (key.type === "marked" && key.marks.length === 1 && key.marks[0] === "dynpos") return "dynpos";
+  if (key.type === "marked" && key.marks.length === 1 && key.marks[0] === "dynname") return "dynname";
   if (key.type === "name") return "name";
   if (key.type === "literal") return /^[+-]?[0-9]+$/.test(key.text.trim()) ? "pos" : "other";
   if (key.type === "marked" && key.marks[0] === "~") return keyKind(key.core) === "pos" ? "one" : "other";
@@ -1129,6 +1144,31 @@ function keyPos(key: Tree): number | undefined {
  *  thing's type is the birth of the field or element. */
 function getType(target: Type, key: Tree): Type {
   const kind = keyKind(key);
+  if (kind === "dynpos" || kind === "dynname") {
+    // A dynamic key can land on any element or field,
+    // so the answer type is their join — recorded
+    // honestly, never extrapolated past the covered
+    // shape. A dynamic name on a fieldless target,
+    // and a dynamic position on an address (the
+    // content is the hardware side's), stay unknown.
+    if (target.kind === "struct") {
+      const types = target.fields.map(([, t]) => t);
+      return types.length === 0 ? UNK : types.reduce(join);
+    }
+    if (kind === "dynname") return UNK;
+    if (target.kind === "str") return CHAR;
+    if (target.kind === "range") return target.elem === "char" ? CHAR : INT;
+    if (target.kind === "vessel") {
+      const joined = target.items.length === 0 ? UNK : target.items.reduce(join);
+      return target.rest ? join(joined, A) : joined;
+    }
+    if (target.kind === "A") return A;
+    if (
+      target.kind === "int" || target.kind === "char" ||
+      target.kind === "float" || target.kind === "uint"
+    ) return target; // a scalar reads as a List of one
+    return UNK;
+  }
   if (kind === "name") {
     if (target.kind !== "struct") return UNK;
     const field = target.fields.find(([name]) => name === keyName(key));
@@ -1491,7 +1531,12 @@ function collectInputUses(rows: readonly ReadRow[], defined: ReadonlySet<string>
       }
       case "infix": {
         if (t.op === "'") {
-          walk(t.left, bound); // the key is literal, not a name use
+          walk(t.left, bound); // a literal key is not a name use
+          // A dynamic key reads its mouth.
+          if (
+            t.right.type === "marked" &&
+            (t.right.marks[0] === "dynpos" || t.right.marks[0] === "dynname")
+          ) walk(t.right.core, bound);
           return;
         }
         if (t.op === "@") {

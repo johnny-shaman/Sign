@@ -1931,6 +1931,25 @@ function staticKey(tree: Tree): StaticKey | undefined {
   return undefined;
 }
 
+/** A dynamic key of `'` (designer, 2026-12-11), as
+ *  the reader marked it from the mouth's receiving
+ *  form: `dynpos` is a bare mouth's name (a position);
+ *  `dynname` is `k~` over a whole-vessel binding (a
+ *  field name). Structures are outside this slice,
+ *  so a dynamic name get is refused by name below;
+ *  a dynamic position generates. */
+function dynKey(tree: Tree): { kind: "dynpos" | "dynname"; name: string } | undefined {
+  if (
+    tree.type === "marked" &&
+    tree.marks.length === 1 &&
+    (tree.marks[0] === "dynpos" || tree.marks[0] === "dynname") &&
+    tree.core.type === "name"
+  ) {
+    return { kind: tree.marks[0], name: tree.core.text };
+  }
+  return undefined;
+}
+
 /** The indices a slice keeps over a sequence of
  *  the given length, the value stage's own walk
  *  (compile.ts's sliceIndicesOf): negative bounds
@@ -1986,6 +2005,15 @@ function checkTree(
         const targetReason = checkTree(tree.left, locals, defs, deps);
         if (targetReason !== undefined) return targetReason;
         if (tree.right.type === "unit") return undefined;
+        const dyn = dynKey(tree.right);
+        if (dyn !== undefined) {
+          if (dyn.kind === "dynname") {
+            return "a dynamic name get is outside the slice: structures are outside the slice (a later piece)";
+          }
+          return locals.has(dyn.name)
+            ? undefined
+            : "a dynamic position key whose mouth is not in scope (a later piece)";
+        }
         return staticKey(tree.right) === undefined
           ? "a computed key of ' (a later piece)"
           : undefined;
@@ -4120,6 +4148,33 @@ function getShape(
   siteDef: string,
 ): Shape | undefined {
   if (tree.right.type === "unit") return SCALAR;
+  const dyn = dynKey(tree.right);
+  if (dyn !== undefined) {
+    // A dynamic position answers an element of the
+    // target, whichever it lands on; a dynamic name
+    // is refused at the check and claims a scalar.
+    if (dyn.kind === "dynname") return SCALAR;
+    const t = shapeOf(tree.left, env, kpScope, state, siteDef);
+    if (t === undefined) return undefined;
+    switch (t.kind) {
+      case "scalar":
+        return SCALAR;
+      case "char":
+        return CHAR;
+      case "string":
+      case "text":
+      case "textish":
+        return CHAR;
+      case "any":
+        return ANY;
+      case "seq":
+        return t.elem === "mixed" ? ANY : t.elem;
+      case "exact": {
+        const folded = foldElems(t.elems);
+        return folded === "mixed" ? ANY : folded;
+      }
+    }
+  }
   const key = staticKey(tree.right);
   if (key === undefined || key.kind === "name") return SCALAR;
   const t = shapeOf(tree.left, env, kpScope, state, siteDef);
@@ -6207,6 +6262,100 @@ function genGetRecord(
   return { v, p, kp: false };
 }
 
+/** Generate a dynamic-position get: the bare
+ *  mouth's number is the position, normalized
+ *  against the length (negative counts from the
+ *  back) and range-checked at the default level;
+ *  under -O3 the slot loads directly, presence
+ *  assumed, as a literal position does. A scalar
+ *  target answers itself at 0 or -1. A dynamic
+ *  name get never reaches here (refused at the
+ *  check: structures are outside the slice). */
+function genDynGet(
+  g: FnGen,
+  tree: Extract<Tree, { type: "infix" }>,
+  dyn: { kind: "dynpos" | "dynname"; name: string },
+  selfName: string | undefined,
+  site: string | undefined,
+  ctx: GenCtx,
+): Pair {
+  const T = genExpr(g, tree.left, false, selfName, site, ctx) as Pair;
+  const K = genExpr(g, { type: "name", text: dyn.name }, false, selfName, site, ctx) as Pair;
+  const tShape = shapeOfTotal(tree.left, g.shapeEnv, kpScopeOfGen(g), shapeStateOf(ctx), site as string);
+  if (tShape.kind === "scalar" || tShape.kind === "char") {
+    const eq0 = g.fresh("eq0.");
+    g.emit(`${eq0} = icmp eq i64 ${K.v}, 0`);
+    const eqm = g.fresh("eqm.");
+    g.emit(`${eqm} = icmp eq i64 ${K.v}, -1`);
+    const hit = g.fresh("hit.");
+    g.emit(`${hit} = or i1 ${eq0}, ${eqm}`);
+    const v = g.fresh("gv.");
+    g.emit(`${v} = select i1 ${hit}, i64 ${T.v}, i64 0`);
+    if (ctx.o3) return { v, p: "1", kp: true };
+    const hp = g.fresh("hp.");
+    g.emit(`${hp} = zext i1 ${hit} to i32`);
+    const p1 = g.fresh("gp.");
+    g.emit(`${p1} = and i32 ${hp}, ${T.p}`);
+    const p = g.fresh("gp.");
+    g.emit(`${p} = and i32 ${p1}, ${K.p}`);
+    return { v, p, kp: false };
+  }
+  const recordGet = (): Pair => {
+    const base = intToPtr(g, T.v);
+    const len = tShape.kind === "exact" ? `${tShape.elems.length}` : heapLen(g, ctx, base);
+    const neg = g.fresh("neg.");
+    g.emit(`${neg} = icmp slt i64 ${K.v}, 0`);
+    const fromBack = g.fresh("idxb.");
+    g.emit(`${fromBack} = add i64 ${len}, ${K.v}`);
+    const idx = g.fresh("idx.");
+    g.emit(`${idx} = select i1 ${neg}, i64 ${fromBack}, i64 ${K.v}`);
+    if (ctx.o3) {
+      const slot = g.fresh("slot.");
+      g.emit(`${slot} = add i64 ${idx}, 1`);
+      const elem = heapLoad(g, base, slot);
+      return { v: elem, p: "1", kp: true };
+    }
+    const ge = g.fresh("ge.");
+    g.emit(`${ge} = icmp sge i64 ${idx}, 0`);
+    const lt = g.fresh("lt.");
+    g.emit(`${lt} = icmp slt i64 ${idx}, ${len}`);
+    const inr = g.fresh("inr.");
+    g.emit(`${inr} = and i1 ${ge}, ${lt}`);
+    const cidx = g.fresh("cidx.");
+    g.emit(`${cidx} = select i1 ${inr}, i64 ${idx}, i64 0`);
+    const slot = g.fresh("slot.");
+    g.emit(`${slot} = add i64 ${cidx}, 1`);
+    const elem = heapLoad(g, base, slot);
+    const v = g.fresh("gv.");
+    g.emit(`${v} = select i1 ${inr}, i64 ${elem}, i64 0`);
+    const p = g.fresh("gp.");
+    g.emit(`${p} = zext i1 ${inr} to i32`);
+    return { v, p, kp: false };
+  };
+  if (!ctx.o3 && (!T.kp || !K.kp)) {
+    const id = g.uniq();
+    const bodyBlk = `get.${id}`;
+    const voidBlk = `getn.${id}`;
+    const doneBlk = `getd.${id}`;
+    const both = g.fresh("both.");
+    g.emit(`${both} = and i1 ${pres1(g, T)}, ${pres1(g, K)}`);
+    g.emit(`br i1 ${both}, label %${bodyBlk}, label %${voidBlk}`);
+    g.newBlock(bodyBlk);
+    const R = recordGet();
+    const rEndBlk = g.curLabel();
+    g.emit(`br label %${doneBlk}`);
+    g.newBlock(voidBlk);
+    g.emit(`br label %${doneBlk}`);
+    g.newBlock(doneBlk);
+    const mv = g.fresh("gv.");
+    const mp = g.fresh("gp.");
+    g.emit(`${mv} = phi i64 [ ${R.v}, %${rEndBlk} ], [ 0, %${voidBlk} ]`);
+    g.emit(`${mp} = phi i32 [ ${R.p}, %${rEndBlk} ], [ 0, %${voidBlk} ]`);
+    return { v: mv, p: mp, kp: false };
+  }
+  return recordGet();
+}
+
 /** Generate a get. The key is a literal, read
  *  statically at the check: a name key and the
  *  unit key answer `!_` for every target (R26), a
@@ -6225,6 +6374,8 @@ function genGet(
     genExpr(g, tree.left, false, selfName, site, ctx);
     return ctx.o3 ? { v: "0", p: "1", kp: true } : { v: "0", p: "0", kp: false };
   }
+  const dyn = dynKey(keyTree);
+  if (dyn !== undefined) return genDynGet(g, tree, dyn, selfName, site, ctx);
   const key = staticKey(keyTree) as StaticKey;
   if (key.kind === "name") {
     genExpr(g, tree.left, false, selfName, site, ctx);
@@ -7150,6 +7301,40 @@ function genGetCondO3(
   if (keyTree.type === "unit") {
     genExpr(g, tree.left, false, selfName, site, ctx);
     return "false";
+  }
+  const dyn = dynKey(keyTree);
+  if (dyn !== undefined) {
+    // A dynamic position in condition position: its
+    // in-range-ness is the value test, as a literal
+    // position's is. (A dynamic name get is refused
+    // at the check and never reaches here.)
+    const T = genExpr(g, tree.left, false, selfName, site, ctx) as Pair;
+    const K = genExpr(g, { type: "name", text: dyn.name }, false, selfName, site, ctx) as Pair;
+    const tShape = shapeOfTotal(tree.left, g.shapeEnv, kpScopeOfGen(g), shapeStateOf(ctx), site as string);
+    if (tShape.kind === "scalar" || tShape.kind === "char") {
+      const eq0 = g.fresh("eq0.");
+      g.emit(`${eq0} = icmp eq i64 ${K.v}, 0`);
+      const eqm = g.fresh("eqm.");
+      g.emit(`${eqm} = icmp eq i64 ${K.v}, -1`);
+      const hit = g.fresh("hit.");
+      g.emit(`${hit} = or i1 ${eq0}, ${eqm}`);
+      return hit;
+    }
+    const base = intToPtr(g, T.v);
+    const len = tShape.kind === "exact" ? `${tShape.elems.length}` : heapLen(g, ctx, base);
+    const neg = g.fresh("neg.");
+    g.emit(`${neg} = icmp slt i64 ${K.v}, 0`);
+    const fromBack = g.fresh("idxb.");
+    g.emit(`${fromBack} = add i64 ${len}, ${K.v}`);
+    const idx = g.fresh("idx.");
+    g.emit(`${idx} = select i1 ${neg}, i64 ${fromBack}, i64 ${K.v}`);
+    const ge = g.fresh("ge.");
+    g.emit(`${ge} = icmp sge i64 ${idx}, 0`);
+    const lt = g.fresh("lt.");
+    g.emit(`${lt} = icmp slt i64 ${idx}, ${len}`);
+    const inr = g.fresh("inr.");
+    g.emit(`${inr} = and i1 ${ge}, ${lt}`);
+    return inr;
   }
   const key = staticKey(keyTree) as StaticKey;
   if (key.kind === "name") {

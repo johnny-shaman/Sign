@@ -1498,3 +1498,34 @@ test("self-hosting counts: the facility's open cases record nothing", () => {
   assert.deepEqual(runCountsDriver(loop), [-1, -1, -1, -1]);
   assert.equal(parseTypeFile(deriveTypes(loop).text).counts.find((e) => e.name === "r0")?.count, 3);
 });
+
+test("self-hosting: a dynamic index key is mini's pinned divergence — error tree, sibling unaffected (2026-12-11)", () => {
+  // The TS stages read a bare mouth's name in key
+  // position as a dynamic position and `k~` over a
+  // whole-vessel binding as a dynamic name (designer,
+  // 2026-12-11). The mini parser reads no name key at
+  // all (parseGetKey takes a literal or a bracketed
+  // bound), so both forms land on its error tree: the
+  // def stays exported and a sibling def is
+  // unaffected. Measured (2026-12-11, via the saved
+  // C1): the position form's get falls through to
+  // the target vessel itself (present, an address —
+  // not the element), the name form answers !_.
+  // Parity is a later piece; the divergence is
+  // pinned here, not silent.
+  const pair = (program: string) => {
+    const inst = new WebAssembly.Instance(
+      new WebAssembly.Module(runSignCompiler(program)),
+      {},
+    );
+    const memory = (inst.exports as { memory?: WebAssemblyMemory }).memory;
+    assert.ok(memory !== undefined, "emitted module has no memory export");
+    memory.grow(64n);
+    return inst.exports as unknown as Record<string, PairExported>;
+  };
+  const a = pair("g : [~xs] i ? xs ' i\nr : g [10 20] 1\ns : 40 + 2");
+  assert.deepEqual(a["s"]!(), [42n, 1]);
+  const r = a["r"]!();
+  assert.equal(r[1], 1);
+  assert.notEqual(r[0], 20n);
+});

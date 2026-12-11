@@ -2662,3 +2662,38 @@ test("recursion shallow condition: private births hand over without copying", ()
     assert.ok(skipped.some((s) => s.name === "sw3"), JSON.stringify(skipped));
   }
 });
+
+test("compiler dynamic index: runtime position, and runtime name over statically known fields (2026-12-11)", () => {
+  const src = [
+    "g : [~xs] i ? xs ' i",
+    "a : g [10 20 30] 1",
+    "b : g [10 20 30] 5",
+    "c : g [10 20 30] -1",
+    "pt :",
+    "\tx : 3",
+    "\ty : 4",
+    "f : [~k] ? pt ' k~",
+    "d : f `y`",
+    "e : f `z`",
+    "h : f \\x",
+  ].join("\n");
+  const { exports, skipped } = runWasm(src);
+  assert.deepEqual(skipped, []);
+  assert.equal(val((exports["a"] as Exported)()), 20n);
+  assert.equal(val((exports["b"] as Exported)()), undefined);
+  assert.equal(val((exports["c"] as Exported)()), 30n);
+  assert.equal(val((exports["d"] as Exported)()), 4n);
+  assert.equal(val((exports["e"] as Exported)()), undefined);
+  assert.equal(val((exports["h"] as Exported)()), 3n);
+  // The spec's whole form: a structure received at a
+  // pattern seat has no statically known fields here
+  // (its record carries no names), so the dynamic
+  // name get is refused by name, never guessed.
+  const whole = compileProgram(
+    ["pt :", "\tx : 3", "f : [~p] [~k] ? p ' k~", "a : f pt `x`"].join("\n"),
+  );
+  assert.deepEqual(whole.skipped.map((s) => [s.name, s.reason]), [
+    ["f", "a dynamic name get on a target whose fields are not statically known (a later piece)"],
+    ["a", "a name outside the compiled slice"],
+  ]);
+});

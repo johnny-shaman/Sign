@@ -62,7 +62,10 @@
  * the data only, in written order.
  *
  * Not in this subset (refused by name, V12 — never silently
- * answered): computed keys of `'`, the content beyond an
+ * answered): computed keys of `'` beyond the dynamic
+ * forms (a bare mouth's number as position, a name by
+ * reference peeled `k~` as field name — designer,
+ * 2026-12-11), the content beyond an
  * address and the answer of a `#` write that would write,
  * and `|…|`/`||…||` enclosures. The value stage rides its own
  * stack (generators on an array, turned by one loop), so
@@ -287,7 +290,14 @@ function collectFieldRefs(tree: Tree, into: Set<string>): void {
       break;
     case "infix":
       collectFieldRefs(tree.left, into);
-      if (tree.op !== "'") collectFieldRefs(tree.right, into); // a get's key is a literal, not a read
+      // A get's literal key is not a read; a dynamic key
+      // (dynpos/dynname, marked by the reader from the
+      // mouth's receiving form) reads its mouth.
+      if (tree.op !== "'") collectFieldRefs(tree.right, into);
+      else if (
+        tree.right.type === "marked" &&
+        (tree.right.marks[0] === "dynpos" || tree.right.marks[0] === "dynname")
+      ) collectFieldRefs(tree.right.core, into);
       break;
     case "marked":
       collectFieldRefs(tree.core, into);
@@ -1826,7 +1836,48 @@ class Evaluator {
     const target = (yield { tree: tree.left, env: env, line: line });
     const keyTree = tree.right;
     if (keyTree.type === "unit") return VOID; // the key `_` (R26)
-    const key = this.readKey(keyTree, line);
+    // The dynamic keys (designer, 2026-12-11): the
+    // reader marks a bare mouth's name in key position
+    // `dynpos` — a number is not received by reference,
+    // so it is a position — and `k~` over a whole-vessel
+    // binding `dynname` — the name, received by
+    // reference and peeled one stage, is the field
+    // name. A dynamic position that is not an Int, and
+    // a dynamic name that is not text (a string, a
+    // char, a sequence of chars — what `[~k]` receives
+    // for `` `x` `` / `` `xy` `` / `[\x \y]`), name no
+    // place: `!_`, as an absent field or an outside
+    // position is. From here the key is the literal
+    // key it resolved to.
+    let key: ReturnType<Evaluator["readKey"]>;
+    if (
+      keyTree.type === "marked" &&
+      keyTree.marks.length === 1 &&
+      (keyTree.marks[0] === "dynpos" || keyTree.marks[0] === "dynname")
+    ) {
+      const keyValue = (yield { tree: keyTree.core, env: env, line: line });
+      if (keyTree.marks[0] === "dynpos") {
+        if (keyValue.type !== "int") return VOID;
+        const at = keyValue.value > 2147483647n
+          ? 2147483647
+          : keyValue.value < -2147483648n
+            ? -2147483648
+            : Number(keyValue.value);
+        key = { kind: "pos", at };
+      } else {
+        const text = keyValue.type === "str"
+          ? keyValue.text
+          : keyValue.type === "char"
+            ? String.fromCodePoint(keyValue.code)
+            : keyValue.type === "seq" && keyValue.items.every((item) => item.type === "char")
+              ? keyValue.items.map((item) => String.fromCodePoint((item as { code: number }).code)).join("")
+              : undefined;
+        if (text === undefined) return VOID;
+        key = { kind: "name", name: text };
+      }
+    } else {
+      key = this.readKey(keyTree, line);
+    }
     if (target.type === "void" || target.type === "fn") return VOID;
     if (target.type === "place") {
       // An address (R26/R62): a position key reads the

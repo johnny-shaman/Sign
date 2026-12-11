@@ -1250,3 +1250,16 @@ test("a literal !_ in a derivation records no birth for it", () => {
   assert.equal(deriveTypes("x : !_\ny : x + 3").text, "x : A\ny : Int\nsizes\nx : 1\ny : 3");
   assert.equal(deriveTypes("x : (1 / 0)\ny : x + 3").text, "x : Int\ny : Int\nsizes\nx : 4\ny : 3");
 });
+
+test("dynamic index types: position mouth pins Int, answer is the elements' join (2026-12-11)", () => {
+  const derived = deriveTypes(
+    ["xs : [10 20]", "g : [~xs] i ? xs ' i", "a : g xs 1"].join("\n"),
+  );
+  assert.match(derived.text, /^g\s+: \[Int ~Int\] -> Int -> Int$/mu);
+  // Fields that disagree do not join: the record
+  // stays unknown rather than extrapolating.
+  const mixed = deriveTypes(
+    ["pt :", "\tx : 3", "\ty : `s`", "f : [~k] ? pt ' k~"].join("\n"),
+  );
+  assert.match(mixed.text, /^f\s+: \[A ~A\] -> \?$/mu);
+});

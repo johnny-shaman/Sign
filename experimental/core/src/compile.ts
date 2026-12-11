@@ -3676,6 +3676,39 @@ function staticKey(tree: Tree): StaticKey | undefined {
   return undefined;
 }
 
+/** A dynamic key of `'` (designer, 2026-12-11), as
+ *  the reader marked it from the mouth's receiving
+ *  form: `dynpos` is a bare mouth's name — a number
+ *  is not received by reference, so it is a position;
+ *  `dynname` is `k~` over a whole-vessel binding —
+ *  the name, received by reference and peeled one
+ *  stage, is the field name. */
+function dynKey(tree: Tree): { kind: "dynpos" | "dynname"; name: string } | undefined {
+  if (
+    tree.type === "marked" &&
+    tree.marks.length === 1 &&
+    (tree.marks[0] === "dynpos" || tree.marks[0] === "dynname") &&
+    tree.core.type === "name"
+  ) {
+    return { kind: tree.marks[0], name: tree.core.text };
+  }
+  return undefined;
+}
+
+/** The one kind every field of a structure answers,
+ *  where they agree: a dynamic key can land on any
+ *  field, so its answer kind is the fields' common
+ *  kind, and fields that disagree are a later piece
+ *  (no union kind stands here). */
+function commonFieldKind(
+  fields: readonly { readonly name: string; readonly kind: CheckOk }[],
+): CheckOk | undefined {
+  const first = fields[0]?.kind;
+  if (first === undefined) return undefined;
+  const same = (a: CheckOk, b: CheckOk): boolean => JSON.stringify(a) === JSON.stringify(b);
+  return fields.every((f) => same(f.kind, first)) ? first : undefined;
+}
+
 /** A get (`'`): the target is read as a sequence — a
  *  scalar is a sequence of length 1 — and the key is
  *  a literal. A position answers the element, the
@@ -3686,6 +3719,40 @@ function staticKey(tree: Tree): StaticKey | undefined {
  *  it is read on as a sequence). */
 function checkGet(tree: Extract<Tree, { type: "infix" }>, env: CheckEnv): Check {
   if (tree.right.type === "unit") return { kind: "int" }; // the key _ is always !_ (R26)
+  const dyn = dynKey(tree.right);
+  if (dyn !== undefined) {
+    const c = checkExpr(tree.left, env);
+    if ("reason" in c) return c;
+    if (c.kind === "closure") return { reason: "a get on a function (a later piece)" };
+    if (dyn.kind === "dynname") {
+      // The name is matched at run time against the
+      // fields the checker knows: a structure's record
+      // carries no names, so a target whose fields are
+      // not statically known cannot be opened by a
+      // dynamic name here (a structure at a pattern
+      // seat is already refused at its call sites).
+      if (c.kind === "struct") {
+        const kind = commonFieldKind(c.fields);
+        return kind ?? { reason: "a dynamic name get over fields of different kinds (a later piece)" };
+      }
+      if (c.kind === "int" || c.kind === "char" || c.kind === "uint" || c.kind === "addr") {
+        return { kind: "int" }; // no fields there: !_
+      }
+      return { reason: "a dynamic name get on a target whose fields are not statically known (a later piece)" };
+    }
+    // dynpos: the bare mouth's number is the position.
+    if (c.kind === "addr") {
+      return { reason: "a dynamic position get on an address (a later piece)" };
+    }
+    if (c.kind === "struct") {
+      const kind = commonFieldKind(c.fields);
+      return kind ?? { reason: "a dynamic position get over fields of different kinds (a later piece)" };
+    }
+    if (c.kind === "int") return { kind: "int" };
+    if (c.kind === "uint") return { kind: "uint" };
+    if (c.kind === "char") return { kind: "char" };
+    return c.elem ?? { kind: "int" };
+  }
   const key = staticKey(tree.right);
   if (key === undefined) return { reason: "a computed key of ' (a later piece)" };
   const c = checkExpr(tree.left, env);
@@ -5850,9 +5917,133 @@ function emitDefaultsPrologue(
   });
 }
 
+/** A dynamic get: the key mouth's pair is read at run
+ *  time. A dynamic position normalizes against the
+ *  length (negative counts from the back, as a
+ *  literal position does) and answers `!_` outside.
+ *  A dynamic name is matched, char by char, against
+ *  the statically known field names — the record
+ *  itself carries no names — and answers `!_` where
+ *  no field bears it. The checker has already refused
+ *  the shapes this does not hold. */
+function emitDynGet(
+  e: FnEmit,
+  tree: Extract<Tree, { type: "infix" }>,
+  dyn: { kind: "dynpos" | "dynname"; name: string },
+): void {
+  const env = checkEnvOf(e);
+  const targetCheck = checkExpr(tree.left, env) as CheckOk;
+  const t = freshTemp(e);
+  emit(e, tree.left);
+  spill(e, t);
+  const keyT = freshTemp(e);
+  emit(e, { type: "name", text: dyn.name });
+  spill(e, keyT);
+  const r = freshTemp(e);
+  voidPair(e, r);
+  // if the target and the key are both present
+  e.out.push(0x20, ...uleb(t.f), 0x20, ...uleb(keyT.f), 0x71, 0x04, 0x40);
+  if (targetCheck.kind === "struct") {
+    const ptr = allocLocal(e, "i64");
+    e.out.push(0x20, ...uleb(t.v), 0x21, ...uleb(ptr));
+    const fieldPair = (i: number): { v: number; f: number } => {
+      const ft = freshTemp(e);
+      loadSlot(e, ptr, 1 + 2 * i);
+      e.out.push(0x21, ...uleb(ft.v));
+      loadSlot(e, ptr, 2 + 2 * i);
+      e.out.push(0xa7, 0x20, ...uleb(t.f), 0x71, 0x21, ...uleb(ft.f));
+      return ft;
+    };
+    if (dyn.kind === "dynpos") {
+      const idx = allocLocal(e, "i64");
+      // idx = key < 0 ? fields.length + key : key
+      e.out.push(
+        0x42, ...sleb(BigInt(targetCheck.fields.length)), 0x20, ...uleb(keyT.v), 0x7c,
+        0x20, ...uleb(keyT.v),
+        0x20, ...uleb(keyT.v), 0x42, 0x00, 0x53, // key < 0
+        0x1c, 0x01, 0x7e, 0x21, ...uleb(idx),
+      );
+      targetCheck.fields.forEach((_, i) => {
+        e.out.push(0x20, ...uleb(idx), 0x42, ...sleb(BigInt(i)), 0x51, 0x04, 0x40); // if idx == i
+        const ft = fieldPair(i);
+        e.out.push(0x20, ...uleb(ft.v), 0x21, ...uleb(r.v), 0x20, ...uleb(ft.f), 0x21, ...uleb(r.f));
+        e.out.push(0x0b);
+      });
+    } else {
+      const keyPtr = allocLocal(e, "i64");
+      e.out.push(0x20, ...uleb(keyT.v), 0x21, ...uleb(keyPtr));
+      const taken = allocLocal(e, "i32");
+      e.out.push(0x41, 0x00, 0x21, ...uleb(taken));
+      targetCheck.fields.forEach((field, i) => {
+        const chars = [...field.name];
+        // if not taken, and the key's length is the
+        // field name's, and every char matches: take it.
+        // Nested ifs, so no slot past the key record is
+        // read before its length has spoken.
+        e.out.push(0x20, ...uleb(taken), 0x45, 0x04, 0x40); // if !taken
+        loadSlot(e, keyPtr, 0);
+        e.out.push(0x42, ...sleb(BigInt(chars.length)), 0x51, 0x04, 0x40); // if len matches
+        chars.forEach((ch, j) => {
+          loadSlot(e, keyPtr, 1 + j);
+          e.out.push(0x42, ...sleb(BigInt(ch.codePointAt(0) as number)), 0x51, 0x04, 0x40);
+        });
+        const ft = fieldPair(i);
+        e.out.push(
+          0x20, ...uleb(ft.v), 0x21, ...uleb(r.v),
+          0x20, ...uleb(ft.f), 0x21, ...uleb(r.f),
+          0x41, 0x01, 0x21, ...uleb(taken),
+        );
+        chars.forEach(() => e.out.push(0x0b));
+        e.out.push(0x0b, 0x0b);
+      });
+    }
+  } else if (dyn.kind === "dynname") {
+    // A scalar or an address has no fields: !_ stands.
+  } else if (targetCheck.kind === "int" || targetCheck.kind === "char" || targetCheck.kind === "uint") {
+    // A scalar reads as a sequence of length 1:
+    // position 0 or -1 is itself.
+    e.out.push(
+      0x20, ...uleb(keyT.v), 0x42, 0x00, 0x51,
+      0x20, ...uleb(keyT.v), 0x42, 0x7f, 0x51,
+      0x72, 0x04, 0x40, // if key == 0 or key == -1
+    );
+    e.out.push(0x20, ...uleb(t.v), 0x21, ...uleb(r.v), 0x20, ...uleb(t.f), 0x21, ...uleb(r.f));
+    e.out.push(0x0b);
+  } else {
+    // A sequence: normalize, range-check, load.
+    const ptr = allocLocal(e, "i64");
+    e.out.push(0x20, ...uleb(t.v), 0x21, ...uleb(ptr));
+    const len = allocLocal(e, "i64");
+    loadSlot(e, ptr, 0);
+    e.out.push(0x21, ...uleb(len));
+    const idx = allocLocal(e, "i64");
+    e.out.push(
+      0x20, ...uleb(len), 0x20, ...uleb(keyT.v), 0x7c,
+      0x20, ...uleb(keyT.v),
+      0x20, ...uleb(keyT.v), 0x42, 0x00, 0x53,
+      0x1c, 0x01, 0x7e, 0x21, ...uleb(idx),
+    );
+    e.out.push(
+      0x42, 0x00, 0x20, ...uleb(idx), 0x57, // 0 <= idx
+      0x20, ...uleb(idx), 0x20, ...uleb(len), 0x53, // idx < len
+      0x71, 0x04, 0x40,
+    );
+    pushSlotAddr(e, ptr, [0x20, ...uleb(idx)]);
+    e.out.push(0x29, 0x03, 0x00, 0x21, ...uleb(r.v), 0x41, 0x01, 0x21, ...uleb(r.f));
+    e.out.push(0x0b);
+  }
+  e.out.push(0x0b); // end if present
+  load(e, r);
+}
+
 function emitGet(e: FnEmit, tree: Extract<Tree, { type: "infix" }>): void {
   if (tree.right.type === "unit") {
     e.out.push(0x42, 0x00, 0x41, 0x00); // the key _ is always !_
+    return;
+  }
+  const dyn = dynKey(tree.right);
+  if (dyn !== undefined) {
+    emitDynGet(e, tree, dyn);
     return;
   }
   const key = staticKey(tree.right) as StaticKey;
@@ -6915,9 +7106,15 @@ function scanParamNeeds(
       return;
     }
     if (tree.type === "infix" && tree.op === "'") {
-      // A get's target is read as a sequence; its key
-      // is a literal (R21) and no use at all.
+      // A get's target is read as a sequence; a literal
+      // key (R21) is no use at all. A dynamic key uses
+      // its mouth: a position is a number, a name is a
+      // vessel of chars.
       walk(tree.left, active, "seq");
+      const dyn = dynKey(tree.right);
+      if (dyn !== undefined) {
+        add(dyn.name, dyn.kind === "dynpos" ? "int" : "seq", active);
+      }
       return;
     }
     if (tree.type === "apply" && isFoldHead(tree.fn)) {
@@ -7526,7 +7723,11 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
         case "marked":
           return t.marks.includes("_~");
         case "infix":
-          return t.op === "'" && t.right.type === "marked";
+          return (
+            t.op === "'" &&
+            t.right.type === "marked" &&
+            (t.right.marks[0] === "_~" || t.right.marks[0] === "~")
+          );
         case "name":
           return seqParams.has(t.text);
         default:

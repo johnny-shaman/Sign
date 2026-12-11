@@ -4744,3 +4744,56 @@ test("llvm: piece 16 — the boundary family answers as the value stage (O0 and 
     "\tw3 (n - 1) (x - 1000000007)", "r: w3 1000 1"].join("\n");
   assert.deepEqual(runLlvm(w3, 15000, "riscv64").lines, interpreterLines(w3, ["r"]), "w3 riscv64");
 });
+
+test("llvm: dynamic position index — bare mouth number opens the vessel (2026-12-11)", { skip: toolSkipX64 }, () => {
+  const src = [
+    "g : [~xs] i ? xs ' i",
+    "a : g [10 20 30] 1",
+    "b : g [10 20 30] 5",
+    "c : g [10 20 30] -1",
+    "d : g [10 20 30] -4",
+  ].join("\n");
+  assert.deepEqual(runLlvm(src, 15000, "x86-64").lines, interpreterLines(src, ["a", "b", "c", "d"]));
+  // Under -O3 the slot loads directly (presence
+  // assumed): in-range positions answer as the
+  // oracle; an out-of-range dynamic read is outside
+  // the contract and is not executed here.
+  const inRange = [
+    "g : [~xs] i ? xs ' i",
+    "a : g [10 20 30] 1",
+    "c : g [10 20 30] -1",
+  ].join("\n");
+  assert.deepEqual(runLlvmO3(inRange).lines, interpreterLines(inRange, ["a", "c"]));
+  // Condition position: in-range-ness is the value
+  // test at both levels.
+  const cond = [
+    "h : [~xs] i ?",
+    "\txs ' i : 111",
+    "\t222",
+    "a : h [10 20] 1",
+    "b : h [10 20] 5",
+  ].join("\n");
+  assert.deepEqual(runLlvm(cond, 15000, "x86-64").lines, interpreterLines(cond, ["a", "b"]));
+  assert.deepEqual(runLlvmO3(cond).lines, interpreterLines(cond, ["a", "b"]));
+  // A dynamic get inside a composed stage: the
+  // mouth name travels with the synthetic pipeline.
+  const composed = [
+    "xs : [10 20 30]",
+    "g : i ? xs ' i",
+    "h : [+ 1] g",
+    "a : h 0",
+    "b : h 5",
+  ].join("\n");
+  assert.deepEqual(runLlvm(composed, 15000, "x86-64").lines, ["10 20 30", "20", "!_"]);
+  // A dynamic name get is refused by name:
+  // structures are outside this slice.
+  const nameSrc = ["pt :", "\tx : 3", "f : [~p] [~k] ? p ' k~", "a : f pt `x`"].join("\n");
+  const { header } = deriveHeader(nameSrc);
+  const refused = compileProgramLlvm(nameSrc, header, undefined, "x86-64");
+  assert.ok(
+    refused.skipped.some(
+      (s) => s.name === "f" && /dynamic name get is outside the slice/u.test(s.reason),
+    ),
+    JSON.stringify(refused.skipped),
+  );
+});
