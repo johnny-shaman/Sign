@@ -142,3 +142,18 @@ test("phaseio merge: differing duplicate and arity conflict refuse loudly", () =
   const arity = moduleData(["fa"], [{ name: "fa", arity: 2n, body: { tag: 1, scalars: [7n], subs: [] } }]);
   assert.throws(() => mergeStage1([encodeStage1(a), encodeStage1(arity)]), /arity conflict/);
 });
+
+test("phaseio: analysis seats 15/16 and extended sig length 5 round-trip", () => {
+  const data = moduleData(["fa"], [{ name: "fa", arity: 1n, body: { tag: 1, scalars: [7n], subs: [] } }]);
+  data.pats.items[0] = {
+    items: [
+      { tag: 15, id: 1n },
+      { tag: 16, h: 1n, t: 1n, shapes: { items: [[1n, 1n], [2n, 2n]], terminator: 0 } },
+    ],
+    terminator: 0,
+  };
+  data.sig.items[0] = { id: 1n, arity: 1n, size: -1n, raw: 3n, mask: 5n };
+  const words = encodeStage1(data);
+  assert.deepEqual(decodeStage1(words), data);
+  assert.deepEqual(encodeStage1(decodeStage1(words)), words);
+});

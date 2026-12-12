@@ -59,7 +59,11 @@ class Reader {
 
 /** Serialize stage1's live output to content words
  *  (the FileStream region length word is the stream's). */
-export function serializeStage1(memory: { buffer: ArrayBuffer }, roots: Stage1Roots): bigint[] {
+export function serializeStage1(
+  memory: { buffer: ArrayBuffer },
+  roots: Stage1Roots,
+  options?: { pats?: "vessel" | "seats" },
+): bigint[] {
   const r = new Reader(memory);
   const out: bigint[] = [VERSION];
 
@@ -100,7 +104,7 @@ export function serializeStage1(memory: { buffer: ArrayBuffer }, roots: Stage1Ro
         if (s.length !== 3) throw new Error(`phaseio: tree tag ${tag} length ${s.length}`);
         sub(1); sub(2);
         break;
-      case 4: // [4, fid, args cons]
+      case 4: case 23: // [tag, fid, args cons]
         if (s.length !== 3) throw new Error(`phaseio: call tree length ${s.length}`);
         scalar(1); cons(s[2] as bigint, "call args", (a) => tree(a));
         break;
@@ -137,9 +141,17 @@ export function serializeStage1(memory: { buffer: ArrayBuffer }, roots: Stage1Ro
     const s = r.record(addr, "seat pattern");
     const tag = s[0] as bigint;
     out.push(tag);
-    if (tag === 2n || tag === 13n) {
+    if (tag === 2n || tag === 13n || tag === 15n) {
       if (s.length !== 2) throw new Error(`phaseio: seat tag ${tag} length ${s.length}`);
       out.push(s[1] as bigint);
+    } else if (tag === 16n) {
+      if (s.length !== 4) throw new Error(`phaseio: byLength seat length ${s.length}`);
+      out.push(s[1] as bigint, s[2] as bigint);
+      cons(s[3] as bigint, "byLength seat shapes", (pair) => {
+        const ps = r.record(pair, "shape pair");
+        if (ps.length !== 2) throw new Error(`phaseio: shape pair length ${ps.length}`);
+        out.push(ps[0] as bigint, ps[1] as bigint);
+      });
     } else if (tag === 14n) {
       if (s.length !== 2) throw new Error(`phaseio: bracket seat length ${s.length}`);
       cons(s[1] as bigint, "bracket seat elements", (el) => seat(el));
@@ -160,6 +172,14 @@ export function serializeStage1(memory: { buffer: ArrayBuffer }, roots: Stage1Ro
   cons(roots.pats, "pats", (entry) => {
     if (entry === 0n) { out.push(0n); return; }
     const s = r.record(entry, "pat entry");
+    if (options?.pats === "seats") {
+      // Analysis pats (asPats/roPats/rwPats output): the entry
+      // is the seat cons itself, or the [0] empty vessel.
+      if (s.length === 1 && s[0] === 0n) { out.push(0n); return; }
+      out.push(1n);
+      cons(entry, "pat seats", (el) => seat(el));
+      return;
+    }
     if (s.length !== 1) throw new Error(`phaseio: pat entry length ${s.length}`);
     out.push(1n);
     cons(s[0] as bigint, "pat seats", (el) => seat(el));
@@ -170,6 +190,8 @@ export function serializeStage1(memory: { buffer: ArrayBuffer }, roots: Stage1Ro
     out.push(BigInt(s.length));
     if (s.length === 2) {
       out.push(s[0] as bigint, s[1] as bigint);
+    } else if (s.length === 5) {
+      out.push(s[0] as bigint, s[1] as bigint, s[2] as bigint, s[3] as bigint, s[4] as bigint);
     } else if (s.length === 4) {
       out.push(s[0] as bigint, s[1] as bigint, s[2] as bigint);
       cons(s[3] as bigint, "sig assertions", (a) => {
@@ -202,6 +224,7 @@ export function deserializeStage1(
   memory: { buffer: ArrayBuffer },
   words: readonly bigint[],
   base = 65536n,
+  options?: { pats?: "vessel" | "seats" },
 ): { roots: Stage1Roots; top: bigint } {
   const view = new DataView(memory.buffer);
   let at = 0;
@@ -246,7 +269,7 @@ export function deserializeStage1(
         const l = tree(); const rgt = tree();
         return alloc([tag, l, rgt]);
       }
-      case 4: {
+      case 4: case 23: {
         const fid = next(); const args = cons(tree);
         return alloc([tag, fid, args]);
       }
@@ -271,7 +294,12 @@ export function deserializeStage1(
 
   const seat = (): bigint => {
     const tag = next();
-    if (tag === 2n || tag === 13n) return alloc([tag, next()]);
+    if (tag === 2n || tag === 13n || tag === 15n) return alloc([tag, next()]);
+    if (tag === 16n) {
+      const h = next(); const t = next();
+      const shapes = cons(() => alloc([next(), next()]));
+      return alloc([tag, h, t, shapes]);
+    }
     if (tag === 14n) return alloc([tag, cons(seat)]);
     throw new Error(`phaseio: unknown seat tag ${tag} in phase file (refused)`);
   };
@@ -287,14 +315,16 @@ export function deserializeStage1(
 
   const pats = cons(() => {
     const kind = next();
-    if (kind === 0n) return 0n;
+    if (kind === 0n) return options?.pats === "seats" ? alloc([0n]) : 0n;
     if (kind !== 1n) throw new Error("phaseio: bad pat entry kind (refused)");
-    return alloc([cons(seat)]);
+    const seats = cons(seat);
+    return options?.pats === "seats" ? seats : alloc([seats]);
   });
 
   const sig = cons(() => {
     const length = next();
     if (length === 2n) return alloc([next(), next()]);
+    if (length === 5n) return alloc([next(), next(), next(), next(), next()]);
     if (length !== 4n) throw new Error(`phaseio: sig entry length ${length} in phase file (refused)`);
     const id = next(); const arity = next(); const size = next();
     const assertions = cons(() => {
@@ -335,12 +365,13 @@ export interface PhaseTree {
   /** cons slot where the tag carries one (call args, rows, items) */
   cons?: PhaseCons<PhaseTree>;
 }
-export interface PhaseSeat { tag: number; id?: bigint; seats?: PhaseCons<PhaseSeat> }
+export interface PhaseSeat { tag: number; id?: bigint; seats?: PhaseCons<PhaseSeat>; h?: bigint; t?: bigint; shapes?: PhaseCons<[bigint, bigint]> }
 export interface PhaseDef { id: bigint; params: bigint[]; body: PhaseTree }
 export interface PhaseSig {
   id: bigint; arity: bigint;
   size?: bigint;
   assertions?: PhaseCons<{ mouth: bigint; shapes: PhaseCons<[bigint, bigint]> }>;
+  raw?: bigint; mask?: bigint;
 }
 export interface Stage1Data {
   defs: PhaseCons<PhaseDef>;
@@ -374,7 +405,7 @@ class WordReader {
         t.scalars.push(this.next()); t.subs.push(this.tree(), this.tree()); break;
       case 8: case 9: case 11:
         t.subs.push(this.tree(), this.tree()); break;
-      case 4:
+      case 4: case 23:
         t.scalars.push(this.next()); t.cons = this.cons(() => this.tree()); break;
       case 5: case 6:
         t.subs.push(this.tree()); t.scalars.push(this.next()); break;
@@ -391,7 +422,12 @@ class WordReader {
   }
   seat(): PhaseSeat {
     const tag = Number(this.next());
-    if (tag === 2 || tag === 13) return { tag, id: this.next() };
+    if (tag === 2 || tag === 13 || tag === 15) return { tag, id: this.next() };
+    if (tag === 16) {
+      const h = this.next(); const t = this.next();
+      const shapes = this.cons<[bigint, bigint]>(() => [this.next(), this.next()]);
+      return { tag, h, t, shapes };
+    }
     if (tag === 14) return { tag, seats: this.cons(() => this.seat()) };
     throw new Error(`phaseio: unknown seat tag ${tag} in phase file (refused)`);
   }
@@ -417,6 +453,7 @@ export function decodeStage1(words: readonly bigint[]): Stage1Data {
   const sig = r.cons<PhaseSig>(() => {
     const length = r.next();
     if (length === 2n) return { id: r.next(), arity: r.next() };
+    if (length === 5n) return { id: r.next(), arity: r.next(), size: r.next(), raw: r.next(), mask: r.next() };
     if (length !== 4n) throw new Error(`phaseio: sig entry length ${length} in phase file (refused)`);
     const id = r.next(); const arity = r.next(); const size = r.next();
     const assertions = r.cons(() => {
@@ -450,7 +487,7 @@ export function encodeStage1(data: Stage1Data): bigint[] {
         out.push(t.scalars[0] as bigint); tree(t.subs[0] as PhaseTree); tree(t.subs[1] as PhaseTree); break;
       case 8: case 9: case 11:
         tree(t.subs[0] as PhaseTree); tree(t.subs[1] as PhaseTree); break;
-      case 4:
+      case 4: case 23:
         out.push(t.scalars[0] as bigint); cons(t.cons as PhaseCons<PhaseTree>, tree); break;
       case 5: case 6:
         tree(t.subs[0] as PhaseTree); out.push(t.scalars[0] as bigint); break;
@@ -466,7 +503,11 @@ export function encodeStage1(data: Stage1Data): bigint[] {
   };
   const seat = (s: PhaseSeat): void => {
     out.push(BigInt(s.tag));
-    if (s.tag === 2 || s.tag === 13) out.push(s.id as bigint);
+    if (s.tag === 2 || s.tag === 13 || s.tag === 15) out.push(s.id as bigint);
+    else if (s.tag === 16) {
+      out.push(s.h as bigint, s.t as bigint);
+      cons(s.shapes as PhaseCons<[bigint, bigint]>, (pair) => out.push(pair[0], pair[1]));
+    }
     else if (s.tag === 14) cons(s.seats as PhaseCons<PhaseSeat>, seat);
     else throw new Error(`phaseio: unknown seat tag ${s.tag} (refused, not approximated)`);
   };
@@ -481,6 +522,7 @@ export function encodeStage1(data: Stage1Data): bigint[] {
   });
   cons(data.sig, (s) => {
     if (s.size === undefined) { out.push(2n, s.id, s.arity); return; }
+    if (s.raw !== undefined) { out.push(5n, s.id, s.arity, s.size, s.raw, s.mask as bigint); return; }
     out.push(4n, s.id, s.arity, s.size);
     cons(s.assertions as PhaseCons<{ mouth: bigint; shapes: PhaseCons<[bigint, bigint]> }>, (a) => {
       out.push(a.mouth);
@@ -523,7 +565,7 @@ export function mergeStage1(
     if (a.tag !== b.tag || a.scalars.length !== b.scalars.length || a.subs.length !== b.subs.length) return false;
     for (let i = 0; i < a.scalars.length; i++) {
       const x = a.scalars[i] as bigint; const y = b.scalars[i] as bigint;
-      const isId = (a.tag === 2 || a.tag === 4) && i === 0;
+      const isId = (a.tag === 2 || a.tag === 4 || a.tag === 23) && i === 0;
       if (isId && x > BigInt(globalTab.length)) {
         if (syn.get(x) === undefined) syn.set(x, y);
         if (syn.get(x) !== y) return false;
@@ -547,6 +589,19 @@ export function mergeStage1(
       const as = a.seats as PhaseCons<PhaseSeat>; const bs = b.seats as PhaseCons<PhaseSeat>;
       return as.terminator === bs.terminator && as.items.length === bs.items.length
         && as.items.every((s, i) => eqSeat(s, bs.items[i] as PhaseSeat, syn));
+    }
+    if (a.tag === 16) {
+      const eqId = (x: bigint, y: bigint): boolean => {
+        if (x > BigInt(globalTab.length)) {
+          if (syn.get(x) === undefined) syn.set(x, y);
+          return syn.get(x) === y;
+        }
+        return x === y;
+      };
+      const ash = a.shapes as PhaseCons<[bigint, bigint]>; const bsh = b.shapes as PhaseCons<[bigint, bigint]>;
+      return eqId(a.h as bigint, b.h as bigint) && eqId(a.t as bigint, b.t as bigint)
+        && ash.terminator === bsh.terminator && ash.items.length === bsh.items.length
+        && ash.items.every((p, i) => p[0] === (bsh.items[i] as [bigint, bigint])[0] && p[1] === (bsh.items[i] as [bigint, bigint])[1]);
     }
     const x = a.id as bigint; const y = b.id as bigint;
     if (x > BigInt(globalTab.length)) {
@@ -581,7 +636,7 @@ export function mergeStage1(
     const remapTree = (t: PhaseTree): PhaseTree => {
       const out: PhaseTree = {
         tag: t.tag,
-        scalars: t.scalars.map((s, i) => ((t.tag === 2 || t.tag === 4) && i === 0 ? remap(s) : s)),
+        scalars: t.scalars.map((s, i) => ((t.tag === 2 || t.tag === 4 || t.tag === 23) && i === 0 ? remap(s) : s)),
         subs: t.subs.map(remapTree),
       };
       if (t.cons !== undefined) {
@@ -591,7 +646,9 @@ export function mergeStage1(
     };
     const remapSeat = (s: PhaseSeat): PhaseSeat => (s.tag === 14
       ? { tag: 14, seats: { items: (s.seats as PhaseCons<PhaseSeat>).items.map(remapSeat), terminator: (s.seats as PhaseCons<PhaseSeat>).terminator } }
-      : { tag: s.tag, id: remap(s.id as bigint) });
+      : s.tag === 16
+        ? { tag: 16, h: remap(s.h as bigint), t: remap(s.t as bigint), shapes: s.shapes as PhaseCons<[bigint, bigint]> }
+        : { tag: s.tag, id: remap(s.id as bigint) });
 
     data.defs.items.forEach((def, i) => {
       const id = remap(def.id);

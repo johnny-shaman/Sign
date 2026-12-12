@@ -673,7 +673,8 @@ codeEntry : [~bytes] ?
 
 helperAlloc : [1, 1, 126, 35, 0, 34, 1, 32, 0, 124, 36, 0, 32, 1]
 
-helperIsSeq : [3, 1, 126, 1, 126, 1, 127, 32, 0, 80, 69, 32, 0, 66, 7, 131, 80, 113, 32, 0, 66, 128, 128, 4, 90, 113, 4, 64, 63, 0, 66, 16, 134, 33, 2, 32, 0, 32, 2, 84, 4, 64, 32, 0, 41, 0, 0, 33, 1, 32, 1, 66, 192, 132, 61, 88, 32, 0, 66, 8, 124, 32, 1, 66, 3, 134, 124, 32, 2, 88, 113, 4, 64, 65, 1, 33, 3, 11, 11, 11, 32, 3]
+`列かどうかの判定: 番地がヒープ範囲で長さが上限未満。長さ上限はバイト列 (コード節は1.27MB) を切らない大きさにする`
+helperIsSeq : [3, 1, 126, 1, 126, 1, 127, 32, 0, 80, 69, 32, 0, 66, 7, 131, 80, 113, 32, 0, 66, 128, 128, 4, 90, 113, 4, 64, 63, 0, 66, 16, 134, 33, 2, 32, 0, 32, 2, 84, 4, 64, 32, 0, 41, 0, 0, 33, 1, 32, 1, 66, 128, 194, 215, 47, 88, 32, 0, 66, 8, 124, 32, 1, 66, 3, 134, 124, 32, 2, 88, 113, 4, 64, 65, 1, 33, 3, 11, 11, 11, 32, 3]
 
 helperGet : nd ?
 	cat [3, 1, 126, 1, 127, 1, 126] (helperGetBody nd)
@@ -1888,8 +1889,9 @@ rwFresh : [~t] [~fr] [~sig] ?
 	(t ' 0) = 23 : rwFreshCall t fr sig
 	0
 
+`& の答えは !_ になりうるので | 0 で present な 0/1 に正規化する (行の積が !_ だと次の行へ落ち抜けて不動点が振動する)`
 rwFreshCall : [tag fid [~args] ~tl] [~fr] [~sig] ?
-	((roMemBk fr fid) = 1) & ((roArityOk sig fid (countC args)) = 1)
+	(((roMemBk fr fid) = 1) & ((roArityOk sig fid (countC args)) = 1)) | 0
 
 rwFreshItemsOf : [tag [~items] ~tl] [~fr] [~sig] ?
 	(countC items) = 1 : rwFresh (headC items) fr sig
@@ -1899,7 +1901,7 @@ rwFreshBracket : [tag [~inner] ~tl] [~fr] [~sig] ?
 	rwFresh inner fr sig
 
 rwFreshLogic : [tag [~l] [~r] ~tl] [~fr] [~sig] ?
-	((rwFresh l fr sig) = 1) & ((rwFresh r fr sig) = 1)
+	(((rwFresh l fr sig) = 1) & ((rwFresh r fr sig) = 1)) | 0
 
 rwFreshBlock : [tag [~rows] ~tl] [~fr] [~sig] ?
 	rwFreshRows rows (roBranchy rows) fr sig
