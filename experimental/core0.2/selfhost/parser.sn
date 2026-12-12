@@ -43,21 +43,22 @@ sigArityGo : [~cell] id ?
 #p0x : [[k p x] ~rest] ?
 	x
 
+`次のトークンを見る: 入れ子の括り座で一度にほどく。内側の名前は定義名と重ねない (重ねると読み段が断る)。流れの終わりでは要素が数0か不在になり、射影は !_ を製造しうるので | 0 で受ける (codegen の0要素の番と対)`
 `次のトークンの第3スロット`
-#p1x : [~t] ?
-	headC (tailC t) ' 2
+#p1x : [[k p] [[a b x] ~r2] ~rest] ?
+	x | 0
 
-#k1 : [~t] ?
-	headC (tailC t) ' 0
+#k1 : [[k p] [[a b] ~r2] ~rest] ?
+	a | 0
 
-#p1 : [~t] ?
-	headC (tailC t) ' 1
+#p1 : [[k p] [[a b] ~r2] ~rest] ?
+	b | 0
 
-#k2 : [~t] ?
-	headC (tailC (tailC t)) ' 0
+#k2 : [[k p] [[a b] [[c d] ~r3] ~r2] ~rest] ?
+	c | 0
 
-#p2 : [~t] ?
-	headC (tailC (tailC t)) ' 1
+#p2 : [[k p] [[a b] [[c d] ~r3] ~r2] ~rest] ?
+	d | 0
 
 drop2 : [~t] ?
 	tailC (tailC t)

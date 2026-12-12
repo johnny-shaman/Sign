@@ -2794,3 +2794,34 @@ test("asserted mouth kinds: a misaimed axiom is refused loudly (2026-12-11)", ()
   const ok = compileProgram(src, headerFromTypeFile("assertions\nghost.0 : scalar\n"));
   assert.deepEqual(ok.skipped, []);
 });
+
+test("nested pattern seat over a scalar 0 element opens as the scalar (2026-12-13)", () => {
+  // The parser's k1 shape: a cons cell whose tail is
+  // the scalar 0 (stream end) or the [0] sentinel.
+  // The nested seat's element is that 0; reading it
+  // as a record address manufactures a void at the
+  // first inner seat, and a void there sends the
+  // consumer marching. The value stage answers 0,
+  // present, for the tail-0 cell, and !_ for the
+  // sentinel (the seat is absent there) — the
+  // compiled stage now answers the same, with no
+  // assertion needed for this seat.
+  const src = [
+    "push : [~acc] x ? acc [x]",
+    "#tailC : [h [~t] ~tl] ?",
+    "\tt ' 0 : t",
+    "\t((push [0] 0) ' 1~)",
+    "#k1 : [[k p] [[a b] ~r2] ~rest] ?",
+    "\ta",
+    "r1 : k1 [[5, 0], [[7, 0], 0]]",
+    "r2 : k1 [[5, 0], 0]",
+    "r3 : k1 (tailC [[5, 0], 0])",
+    "r4 : k1 ((push [0] 0) ' 1~)",
+  ].join("\n");
+  const { exports, skipped } = runWasm(src);
+  assert.deepEqual(skipped, []);
+  assert.equal(val((exports["r1"] as Exported)()), 7n);
+  assert.equal(val((exports["r2"] as Exported)()), 0n);
+  assert.equal(val((exports["r3"] as Exported)()), undefined);
+  assert.equal(val((exports["r4"] as Exported)()), undefined);
+});

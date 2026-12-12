@@ -6496,6 +6496,35 @@ function emitOpening(
       return;
     }
     default: {
+      // A present element whose value is 0 is the
+      // scalar 0, never a record: no record stands at
+      // address 0 (the statics do). Reading it as an
+      // address loads the statics' first word as a
+      // length and manufactures a void at the first
+      // seat — the terminator scalar of a cons chain
+      // (a tail of 0, the [0] sentinel's head) is
+      // exactly this element, and a void there sends
+      // the consumer marching. Open it as the scalar
+      // it is; every other present element keeps the
+      // standing record reading, and an absent
+      // element keeps the empty vessel. The mini
+      // stage's genProjectSub guards the same seat.
+      const fresh = new Map<string, { v: number; f: number }>();
+      const inner: ReadonlyMap<string, { v: number; f: number }> = targets ?? fresh;
+      if (targets === undefined) {
+        const names = new Set<string>();
+        patternNames(elems, names);
+        for (const n of names) {
+          const tmp = freshTemp(e);
+          voidPair(e, tmp);
+          fresh.set(n, tmp);
+        }
+      }
+      e.out.push(
+        0x20, ...uleb(t.f), 0x20, ...uleb(t.v), 0x50, 0x71, 0x04, 0x40,
+      ); // if present && value == 0
+      projectPatternScalar(e, elems, t, inner);
+      e.out.push(0x05); // else
       const nptr = allocLocal(e, "i64");
       const nlen = allocLocal(e, "i64");
       e.out.push(0x42, 0x00, 0x21, ...uleb(nlen));
@@ -6503,7 +6532,11 @@ function emitOpening(
       e.out.push(0x20, ...uleb(t.v), 0x21, ...uleb(nptr));
       loadSlot(e, nptr, 0);
       e.out.push(0x21, ...uleb(nlen), 0x0b); // end if
-      projectPattern(e, elems, nptr, nlen, plan.mode === "record" ? plan.elem : undefined, depth + 1, false, targets, asserted);
+      projectPattern(e, elems, nptr, nlen, plan.mode === "record" ? plan.elem : undefined, depth + 1, false, inner, asserted);
+      e.out.push(0x0b); // end if
+      if (targets === undefined) {
+        for (const [n, tmp] of inner) e.patternLocals.set(n, tmp);
+      }
     }
   }
 }

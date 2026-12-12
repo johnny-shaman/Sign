@@ -309,8 +309,44 @@ bindProjName : [~nmap] sb tgt pos id nd ?
 bindProjSpread : [~nmap] sb tgt pos id nd ?
 	catL [lg tgt, ic pos, callB (nd + 4), ls (localOf nmap id), [65, 1], ls (localOf nmap id + 1)]
 
+`入れ子の座の射影: 要素が在って値が0なら、それは数0であって器ではない (番地0に器は立たない)。helperGet の数圧縮は pos 0 で数自身を返すが、要素そのものが0のとき下の射影は get(0, 0) になって !_ を製造する — cons の終端 (尾の0、番兵 [0] の頭) がちょうどこの要素で、!_ が消費者を行進させる。0の要素は数の開きで束縛する: 先頭の座は要素の組そのもの、残りは !_、スプレッドは空。要素が無いときも同じ束縛で合う (組は (0, 0))。TS 段の emitOpening の同じ座の番と対`
 genProjectSub : [~sig] [~inputs] nd [~nmap] sb tgt pd pos [tag [~sub] ~tl] ?
-	catL [lg tgt, ic pos, callB (nd + 2), ls (projPL sb pd), ls (projVL sb pd), genProjectGo sig inputs nd nmap sb (projVL sb pd) sub pd + 1 0 [0] ' 1~]
+	catL [lg tgt, ic pos, callB (nd + 2), ls (projPL sb pd), ls (projVL sb pd), lg (projVL sb pd), byte 80, [4, 64], (genScalarGo nd nmap sb pd sub 0 [0] ' 1~), byte 5, (genProjectGo sig inputs nd nmap sb (projVL sb pd) sub pd + 1 0 [0] ' 1~), byte 11]
+
+`数の開きの束縛: 先頭の座だけ要素の組 (projV, projP) を束縛し、残りは !_ (スプレッドは空の列)。入れ子の括りは先頭なら同じ開きを繰り返し、残りは全部 !_`
+genScalarGo : nd [~nmap] sb pd [~cell] pos [~acc] ?
+	cell ' 1 : genScalarGo nd nmap sb pd (tailC cell) pos + 1 (cat acc (genScalarElem nd nmap sb pd pos (headC cell)))
+	acc
+
+genScalarElem : nd [~nmap] sb pd pos [~el] ?
+	el ' 0 = 2 : genScalarName nmap sb pd pos (el ' 1)
+	el ' 0 = 13 : genScalarSpread nmap sb pd pos (el ' 1)
+	el ' 0 = 15 : genScalarSpread nmap sb pd pos (el ' 1)
+	genScalarSub nd nmap sb pd pos el
+
+genScalarName : [~nmap] sb pd pos id ?
+	pos = 0 : catL [lg (projVL sb pd), ls (localOf nmap id), lg (projPL sb pd), ls (localOf nmap id + 1)]
+	catL [ic 0, ls (localOf nmap id), [65, 0], ls (localOf nmap id + 1)]
+
+genScalarSpread : [~nmap] sb pd pos id ?
+	catL [ic 0, ls (localOf nmap id), [65, 1], ls (localOf nmap id + 1)]
+
+genScalarSub : nd [~nmap] sb pd pos [tag [~sub] ~tl] ?
+	pos = 0 : genScalarGo nd nmap sb pd sub 0 [0] ' 1~
+	genVoidGo nmap sub [0] ' 1~
+
+genVoidGo : [~nmap] [~cell] [~acc] ?
+	cell ' 1 : genVoidGo nmap (tailC cell) (cat acc (genVoidElem nmap (headC cell)))
+	acc
+
+genVoidElem : [~nmap] [~el] ?
+	el ' 0 = 2 : catL [ic 0, ls (localOf nmap (el ' 1)), [65, 0], ls (localOf nmap (el ' 1) + 1)]
+	el ' 0 = 13 : catL [ic 0, ls (localOf nmap (el ' 1)), [65, 1], ls (localOf nmap (el ' 1) + 1)]
+	el ' 0 = 15 : catL [ic 0, ls (localOf nmap (el ' 1)), [65, 1], ls (localOf nmap (el ' 1) + 1)]
+	genVoidSub nmap el
+
+genVoidSub : [~nmap] [tag [~sub] ~tl] ?
+	genVoidGo nmap sub [0] ' 1~
 
 `==== 式の生成: 木 -> (値, present) を残すバイト列 ====`
 genExpr2 : [~sig] [~inputs] nd [~nmap] sb depth bd [~tree] ?
