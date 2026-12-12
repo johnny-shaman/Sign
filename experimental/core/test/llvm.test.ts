@@ -25,6 +25,14 @@ const toolSkip =
 /** The x86-64 runs are native: clang alone gates
  *  them, no emulator. */
 const toolSkipX64 = !HAS_CLANG ? "clang is not installed" : false;
+/** The AArch64 runs cross-compile with clang and
+ *  execute under qemu-aarch64 (user mode). */
+const HAS_QEMU_A64 =
+  spawnSync("qemu-aarch64", ["--version"], { encoding: "utf8" }).status === 0;
+const toolSkipA64 =
+  !HAS_CLANG || !HAS_QEMU_A64
+    ? "clang and/or qemu-aarch64 is not installed"
+    : false;
 
 /** Turn IR text into a freestanding binary with
  *  clang + lld and the stage's runtime assets for
@@ -56,6 +64,22 @@ function buildElf(ir: string, target: LlvmTarget = "riscv64"): string {
     );
     return exe;
   }
+  if (target === "aarch64") {
+    const exe = join(dir, "prog");
+    execFileSync(
+      "clang",
+      [
+        "--target=aarch64-unknown-linux-gnu",
+        "-O2", "-ffreestanding", "-nostdlib", "-static",
+        "-Wno-override-module",
+        ll, join(ASSET_DIR, "rt-aarch64.c"), join(ASSET_DIR, "start-aarch64.S"),
+        "-fuse-ld=lld",
+        "-o", exe,
+      ],
+      { encoding: "utf8", timeout: 60000 },
+    );
+    return exe;
+  }
   const elf = join(dir, "prog.elf");
   execFileSync(
     "clang",
@@ -77,14 +101,17 @@ function buildElf(ir: string, target: LlvmTarget = "riscv64"): string {
 
 /** Run a built binary and return its answer lines:
  *  under QEMU's virt machine for riscv64, directly
- *  for x86-64. The contract is the same: one line
+ *  for x86-64, under qemu-aarch64 user mode for
+ *  AArch64. The contract is the same: one line
  *  per value definition, a present value as signed
  *  decimal, a void one as `!_`. */
 function runBinary(path: string, target: LlvmTarget, timeout: number): string[] {
   const out =
     target === "x86-64"
       ? execFileSync(path, [], { encoding: "utf8", timeout })
-      : execFileSync(
+      : target === "aarch64"
+        ? execFileSync("qemu-aarch64", [path], { encoding: "utf8", timeout })
+        : execFileSync(
           "qemu-system-riscv64",
           ["-M", "virt", "-m", "4096", "-bios", "none", "-kernel", path, "-display", "none", "-monitor", "none", "-serial", "stdio"],
           { encoding: "utf8", timeout },
@@ -4796,4 +4823,68 @@ test("llvm: dynamic position index — bare mouth number opens the vessel (2026-
     ),
     JSON.stringify(refused.skipped),
   );
+});
+
+/* ------------------------------------------------------------------ */
+/* The AArch64 target (2026-12-12): the third machine. The module     */
+/* body is target-free — the target argument changes only the        */
+/* header's triple / datalayout lines — so the answers below are     */
+/* the riscv64 / x86-64 runs' answers and the value stage's. The     */
+/* build cross-compiles with clang + the AArch64 runtime assets      */
+/* (rt-aarch64.c / start-aarch64.S, the x86-64 Linux shape) and      */
+/* executes under qemu-aarch64 user mode.                            */
+/* ------------------------------------------------------------------ */
+
+test("llvm: the aarch64 target changes only the module header", () => {
+  const src = loopSource("k", 8, ["k: 42"], 10);
+  const { header } = deriveHeader(src);
+  const rv = compileProgramLlvm(src, header);
+  const a64 = compileProgramLlvm(src, header, undefined, "aarch64");
+  assert.ok(a64.ir.includes(`target triple = "aarch64-unknown-linux-gnu"`), a64.ir);
+  assert.ok(
+    a64.ir.includes(
+      `target datalayout = "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128"`,
+    ),
+    a64.ir,
+  );
+  // Lines 0-2 are the comment and the two header
+  // lines; everything from %pair down is identical.
+  const body = (ir: string) => ir.split("\n").slice(3).join("\n");
+  assert.equal(body(a64.ir), body(rv.ir));
+  assert.deepEqual(a64.compiled, rv.compiled);
+  assert.deepEqual(a64.values, rv.values);
+  assert.deepEqual(a64.arities, rv.arities);
+  assert.deepEqual(a64.skipped, rv.skipped);
+});
+
+test("llvm aarch64: arithmetic, the void laws, sequences, and functions with branch blocks match the interpreter", { skip: toolSkipA64 }, () => {
+  const src = [
+    "a : 6 * 7",
+    "b : a + 8",
+    "c : 100 / 7",
+    "d : (0 - 7) / 2",
+    "v : 5 / 0",
+    "w : ((3 < 2) | 7)",
+    "xs : [10 20 30]",
+    "r : xs ' 1",
+    "down: n acc?",
+    "\tn = 0: acc",
+    "\tdown (n - 1) (acc + n)",
+    "s : down 100 0",
+  ].join("\n");
+  const run = runLlvm(src, 30000, "aarch64");
+  // interpreterLines speaks Int/void only; the
+  // sequence line is pinned explicitly with the rest.
+  assert.deepEqual(run.lines, ["42", "50", "14", "-3", "!_", "7", "10 20 30", "20", "5050"]);
+});
+
+test("llvm aarch64: musttail — a non-erased tail loop runs 300,000 turns in one process", { skip: toolSkipA64 }, () => {
+  const loop = [
+    "t: 300000",
+    "down: n a?",
+    "\tn = 0: a",
+    "\tdown (n - 1) (a + 42)",
+    "r: down (t + 0) 0",
+  ].join("\n");
+  assert.deepEqual(runLlvm(loop, 60000, "aarch64").lines, ["300000", "12600000"]);
 });
