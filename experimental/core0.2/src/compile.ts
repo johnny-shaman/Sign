@@ -4434,6 +4434,24 @@ interface FnEmit {
    *  definition, not for this one. Empty unless the
    *  enclosing definition has a workspace mouth. */
   readonly selfNodes: ReadonlySet<object>;
+  /** Pure one-mouth pattern projections (headC/tailC
+   *  shape): a repeated call on the same name inside
+   *  one expression, read only through a get, is
+   *  computed once (projection CSE). The shared
+   *  vessel never escapes as a value, so identity
+   *  cannot observe the sharing. */
+  readonly projFns: ReadonlySet<string>;
+  /** CSE cache for the expression being emitted:
+   *  pure projection vessels and scalar gets, by
+   *  key. Cleared at each top-level emit; entries
+   *  made inside a conditional arm do not leak out
+   *  (the & and | cases restore the outer cache). */
+  cse: Map<string, { v: number; f: number }>;
+  cseDepth: number;
+  /** Keys occurring at least twice in the top-level
+   *  expression being emitted — caching a single
+   *  occurrence only adds a spill. */
+  cseWanted: ReadonlySet<string>;
 }
 
 function checkEnvOf(e: FnEmit): CheckEnv {
@@ -5448,6 +5466,80 @@ function emitBindForce(
  *  answer `!_` (a branch arm, whose `!_` would have
  *  fallen through). */
 function emit(e: FnEmit, tree: Tree, tail = false, site = false, verbatim = false): void {
+  if (e.cseDepth === 0) {
+    e.cse.clear();
+    const counts = new Map<string, number>();
+    const scan = (t: Tree): void => {
+      if (t.type === "infix" && t.op === "'") {
+        const left = t.left.type === "bracket" ? t.left.inner : t.left;
+        if (left.type === "apply" && left.fn.type === "name" && left.arg.type === "name" && e.projFns.has(left.fn.text)) {
+          const k = `proj:${left.fn.text}:${left.arg.text}`;
+          counts.set(k, (counts.get(k) ?? 0) + 1);
+        }
+        if (t.left.type === "name") {
+          const k = staticKey(t.right);
+          if (k !== undefined && k.kind === "pos") {
+            const key = `get:${t.left.text}:${k.at}`;
+            counts.set(key, (counts.get(key) ?? 0) + 1);
+          }
+        }
+      }
+      for (const v of Object.values(t)) {
+        if (Array.isArray(v)) for (const i of v) if (typeof i === "object" && i !== null && "type" in i) scan(i as Tree);
+        else if (typeof v === "object" && v !== null && "type" in v) scan(v as Tree);
+      }
+    };
+    scan(tree);
+    e.cseWanted = new Set([...counts].filter(([, n]) => n >= 2).map(([k]) => k));
+  }
+  // Projection CSE, first form: a get over a pure
+  // projection call on a name — (headC cell) ' 1 and
+  // (headC cell) ' 5 share the one vessel. The vessel
+  // is read only through gets here, never answered
+  // as a value, so its identity is unobservable.
+  if (tree.type === "infix" && tree.op === "'") {
+    const left = tree.left.type === "bracket" ? tree.left.inner : tree.left;
+    if (left.type === "apply" && left.fn.type === "name" && left.arg.type === "name" && e.projFns.has(left.fn.text) && staticKey(tree.right) !== undefined && e.cseWanted.has(`proj:${left.fn.text}:${left.arg.text}`)) {
+      const key = `proj:${left.fn.text}:${left.arg.text}`;
+      let t = e.cse.get(key);
+      if (t === undefined) {
+        t = freshTemp(e);
+        e.cseDepth++;
+        try { emitTree(e, left); } finally { e.cseDepth--; }
+        spill(e, t);
+        e.cse.set(key, t);
+      }
+      e.cseDepth++;
+      try { emitGet(e, tree, t); } finally { e.cseDepth--; }
+      return;
+    }
+    // Second form: a scalar get on a name — the pair
+    // is a word and a flag, sharing it is invisible.
+    if (tree.left.type === "name" && (e.params.has(tree.left.text) || e.patternLocals.has(tree.left.text))) {
+      const k = staticKey(tree.right);
+      if (k !== undefined && k.kind === "pos") {
+        const c = checkExpr(tree, checkEnvOf(e));
+        if (!("reason" in c) && (c.kind === "int" || c.kind === "char" || c.kind === "uint")) {
+          const key = `get:${tree.left.text}:${k.at}`;
+          if (!e.cseWanted.has(key)) { e.cseDepth++; try { emitGet(e, tree); } finally { e.cseDepth--; } return; }
+          const hit = e.cse.get(key);
+          if (hit !== undefined) { load(e, hit); return; }
+          const t = freshTemp(e);
+          e.cseDepth++;
+          try { emitGet(e, tree); } finally { e.cseDepth--; }
+          spill(e, t);
+          e.cse.set(key, t);
+          load(e, t);
+          return;
+        }
+      }
+    }
+  }
+  e.cseDepth++;
+  try { emitTree(e, tree, tail, site, verbatim); } finally { e.cseDepth--; }
+}
+
+function emitTree(e: FnEmit, tree: Tree, tail = false, site = false, verbatim = false): void {
   const env: CheckEnv = checkEnvOf(e);
   switch (tree.type) {
     case "literal": {
@@ -6080,7 +6172,7 @@ function emitDynGet(
   load(e, r);
 }
 
-function emitGet(e: FnEmit, tree: Extract<Tree, { type: "infix" }>): void {
+function emitGet(e: FnEmit, tree: Extract<Tree, { type: "infix" }>, pre?: { v: number; f: number }): void {
   if (tree.right.type === "unit") {
     e.out.push(0x42, 0x00, 0x41, 0x00); // the key _ is always !_
     return;
@@ -6094,9 +6186,11 @@ function emitGet(e: FnEmit, tree: Extract<Tree, { type: "infix" }>): void {
   const env = checkEnvOf(e);
   const targetCheck = checkExpr(tree.left, env) as CheckOk;
   const targetKind = targetCheck.kind;
-  const t = freshTemp(e);
-  emit(e, tree.left);
-  spill(e, t);
+  const t = pre ?? freshTemp(e);
+  if (pre === undefined) {
+    emit(e, tree.left);
+    spill(e, t);
+  }
   if (targetCheck.kind === "struct") {
     emitStructGet(e, key, targetCheck.fields, t);
     return;
@@ -6683,7 +6777,10 @@ function emitInfix(e: FnEmit, tree: Extract<Tree, { type: "infix" }>): void {
     spill(e, a);
     const r = freshTemp(e);
     e.out.push(0x20, ...uleb(a.f), 0x04, 0x40); // if left present
+    const savedCse = e.cse;
+    e.cse = new Map(savedCse);
     emit(e, right, false, true);
+    e.cse = savedCse;
     spill(e, r);
     e.out.push(0x05); // else
     voidPair(e, r);
@@ -6706,7 +6803,10 @@ function emitInfix(e: FnEmit, tree: Extract<Tree, { type: "infix" }>): void {
     const r = freshTemp(e);
     e.out.push(0x20, ...uleb(a.v), 0x21, ...uleb(r.v), 0x20, ...uleb(a.f), 0x21, ...uleb(r.f));
     e.out.push(0x20, ...uleb(a.f), 0x45, 0x04, 0x40); // if left is !_
+    const savedCse = e.cse;
+    e.cse = new Map(savedCse);
     emit(e, right);
+    e.cse = savedCse;
     spill(e, r);
     e.out.push(0x0b); // end
     load(e, r);
@@ -7938,6 +8038,53 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
     if (stable) break;
   }
   const treeOf = new Map(entries.map((en) => [en.name, en.tree] as const));
+  // Pure one-mouth pattern projections for CSE: a
+  // definition whose single bracket seat destructures
+  // the vessel and whose body only reads the bound
+  // names (and calls other pure definitions) — the
+  // headC/tailC/headW shape. Computed as a least
+  // fixpoint over body purity; any doubt (output,
+  // force, delay marks, unknown names, nested
+  // functions) leaves the name out.
+  const projFns = new Set<string>();
+  {
+    const pureBody = (t: Tree | BlockBody, bound: ReadonlySet<string>): boolean => {
+      if (t.type === "block") return t.rows.every((r) => r.type === "row" ? pureBody(r.tree, bound) : pureBody(r.cond, bound) && pureBody(r.value, bound));
+      switch (t.type) {
+        case "literal": case "unit": case "void": return true;
+        case "name": return bound.has(t.text);
+        case "bracket": return pureBody(t.inner, bound);
+        case "construct": case "product": return t.items.every((i) => pureBody(i, bound));
+        case "infix": return t.op !== "#" && t.op !== "@" && pureBody(t.left, bound) && pureBody(t.right, bound);
+        case "apply": {
+          const { head, args } = spine(t);
+          return head.type === "name" && pureFns.has(head.text) && args.every((a) => pureBody(a, bound));
+        }
+        default: return false;
+      }
+    };
+    const pureFns = new Set<string>();
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const en of entries) {
+        if (pureFns.has(en.name) || en.tree.type !== "lambda") continue;
+        const shape = defShape(en.tree);
+        const seats = seatListOf(shape);
+        if (seats === undefined) continue;
+        const bound = new Set<string>();
+        for (const seat of seats) {
+          if (seat.type === "name") bound.add(seat.name);
+          else patternNames(seat.elems, bound);
+        }
+        if (pureBody(en.tree.body, bound)) {
+          pureFns.add(en.name);
+          grew = true;
+          if (seats.length === 1 && seats[0]?.type === "bracket") projFns.add(en.name);
+        }
+      }
+    }
+  }
   // Which definitions can never answer `!_`: start
   // from every compiled name (and every input, whose
   // header states it present) and disqualify any
@@ -9104,6 +9251,10 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
       recPrivates,
       deriv,
       selfNodes: recWorkspace.has(name) ? collectTreeNodes(tree) : new Set<object>(),
+      projFns,
+      cse: new Map(),
+      cseDepth: 0,
+      cseWanted: new Set(),
     });
     // Local declarations: runs of equal types.
     const frame = (e: FnEmit): number[] => {

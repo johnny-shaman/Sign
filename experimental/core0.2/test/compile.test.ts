@@ -2825,3 +2825,27 @@ test("nested pattern seat over a scalar 0 element opens as the scalar (2026-12-1
   assert.equal(val((exports["r3"] as Exported)()), undefined);
   assert.equal(val((exports["r4"] as Exported)()), undefined);
 });
+
+test("projection CSE: repeated pure projection under gets and scalar gets share one computation", () => {
+  const src = [
+    "headC : [[~h] [~t] ~tl] ?",
+    "\th",
+    "tailC : [h [~t] ~tl] ?",
+    "\tt ' 0 : t",
+    "\tpush [0] 0 ' 1~",
+    "push : [~acc] x ?",
+    "\tacc [x]",
+    "f : [~cell] ?",
+    "\t(headC cell) ' 0 + (headC cell) ' 1 + (tailC cell) ' 0",
+    "hh : [~x] ?",
+    "\tx ' 0 + x ' 0",
+    "r1 : f [[7, 8], [9, 0], 0]",
+    "r3 : hh [5 6]",
+  ].join("\n");
+  const { exports, skipped } = runWasm(src);
+  assert.deepEqual(skipped, []);
+  assert.equal(val((exports["r1"] as Exported)()), 24n);
+  assert.equal(val((exports["r3"] as Exported)()), 10n);
+  const { values } = evaluateProgram(src);
+  assert.equal(printValue(values[values.length - 2]?.value as never), "24");
+});
