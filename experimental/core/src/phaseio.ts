@@ -310,3 +310,365 @@ export function deserializeStage1(
   if (at !== words.length) throw new Error(`phaseio: ${words.length - at} trailing words in phase file (refused)`);
   return { roots: { defs, pats, sig, tab }, top };
 }
+
+/**
+ * Per-module cut inside stage1 (2026-12-12): each module's
+ * package expansion runs in its own fresh heap and crosses
+ * as a phase file; the merge below joins them in import
+ * order. Name ids are tab positions and depend on lex
+ * order, so ids are remapped by name into one global tab.
+ * Defs are first-wins by name (standing duplicate rule);
+ * a duplicate def or pat that differs after remapping, or
+ * a sig arity conflict, throws loudly — the merge never
+ * silently picks between different meanings. Eta synthetic
+ * seat ids (beyond the tab) are remapped per input and
+ * alpha-normalized when duplicates are compared.
+ */
+
+export interface PhaseCons<T> { items: T[]; terminator: 0 | 1 }
+export interface PhaseTree {
+  tag: number;
+  /** scalar slots in order (op, position, literal parts, call fid, name id) */
+  scalars: bigint[];
+  /** subtree slots in order */
+  subs: PhaseTree[];
+  /** cons slot where the tag carries one (call args, rows, items) */
+  cons?: PhaseCons<PhaseTree>;
+}
+export interface PhaseSeat { tag: number; id?: bigint; seats?: PhaseCons<PhaseSeat> }
+export interface PhaseDef { id: bigint; params: bigint[]; body: PhaseTree }
+export interface PhaseSig {
+  id: bigint; arity: bigint;
+  size?: bigint;
+  assertions?: PhaseCons<{ mouth: bigint; shapes: PhaseCons<[bigint, bigint]> }>;
+}
+export interface Stage1Data {
+  defs: PhaseCons<PhaseDef>;
+  pats: PhaseCons<PhaseCons<PhaseSeat> | null>;
+  sig: PhaseCons<PhaseSig>;
+  tab: PhaseCons<PhaseCons<bigint>>;
+}
+
+class WordReader {
+  at = 0;
+  constructor(private words: readonly bigint[]) {}
+  next(): bigint {
+    if (this.at >= this.words.length) throw new Error("phaseio: word stream ended early (refused)");
+    return this.words[this.at++] as bigint;
+  }
+  cons<T>(item: () => T): PhaseCons<T> {
+    const count = Number(this.next());
+    const terminator = this.next();
+    if (count < 0 || (terminator !== 0n && terminator !== 1n)) throw new Error("phaseio: bad cons header (refused)");
+    return { items: Array.from({ length: count }, item), terminator: Number(terminator) as 0 | 1 };
+  }
+  tree(): PhaseTree {
+    const tag = Number(this.next());
+    const t: PhaseTree = { tag, scalars: [], subs: [] };
+    switch (tag) {
+      case 0: case 1: case 2: case 21: case 22:
+        t.scalars.push(this.next()); break;
+      case 20:
+        t.scalars.push(this.next(), this.next()); break;
+      case 3: case 7: case 19:
+        t.scalars.push(this.next()); t.subs.push(this.tree(), this.tree()); break;
+      case 8: case 9: case 11:
+        t.subs.push(this.tree(), this.tree()); break;
+      case 4:
+        t.scalars.push(this.next()); t.cons = this.cons(() => this.tree()); break;
+      case 5: case 6:
+        t.subs.push(this.tree()); t.scalars.push(this.next()); break;
+      case 10: case 16: case 17:
+        t.cons = this.cons(() => this.tree()); break;
+      case 12: case 15:
+        t.subs.push(this.tree()); break;
+      case 18:
+        t.subs.push(this.tree(), this.tree(), this.tree()); break;
+      default:
+        throw new Error(`phaseio: unknown tree tag ${tag} in phase file (refused)`);
+    }
+    return t;
+  }
+  seat(): PhaseSeat {
+    const tag = Number(this.next());
+    if (tag === 2 || tag === 13) return { tag, id: this.next() };
+    if (tag === 14) return { tag, seats: this.cons(() => this.seat()) };
+    throw new Error(`phaseio: unknown seat tag ${tag} in phase file (refused)`);
+  }
+}
+
+/** Decode phase-file words into structured stage1 data. */
+export function decodeStage1(words: readonly bigint[]): Stage1Data {
+  const r = new WordReader(words);
+  if (r.next() !== VERSION) throw new Error("phaseio: unknown phase-file version (refused)");
+  const defs = r.cons<PhaseDef>(() => {
+    const id = r.next();
+    const paramCount = Number(r.next());
+    if (paramCount < 0) throw new Error("phaseio: bad params length (refused)");
+    const params = Array.from({ length: paramCount }, () => r.next());
+    return { id, params, body: r.tree() };
+  });
+  const pats = r.cons<PhaseCons<PhaseSeat> | null>(() => {
+    const kind = r.next();
+    if (kind === 0n) return null;
+    if (kind !== 1n) throw new Error("phaseio: bad pat entry kind (refused)");
+    return r.cons(() => r.seat());
+  });
+  const sig = r.cons<PhaseSig>(() => {
+    const length = r.next();
+    if (length === 2n) return { id: r.next(), arity: r.next() };
+    if (length !== 4n) throw new Error(`phaseio: sig entry length ${length} in phase file (refused)`);
+    const id = r.next(); const arity = r.next(); const size = r.next();
+    const assertions = r.cons(() => {
+      const mouth = r.next();
+      const shapes = r.cons<[bigint, bigint]>(() => [r.next(), r.next()]);
+      return { mouth, shapes };
+    });
+    return { id, arity, size, assertions };
+  });
+  const tab = r.cons<PhaseCons<bigint>>(() => r.cons(() => r.next()));
+  if (r.at !== words.length) throw new Error(`phaseio: ${words.length - r.at} trailing words in phase file (refused)`);
+  return { defs, pats, sig, tab };
+}
+
+/** Encode structured stage1 data back to phase-file words.
+ *  Pat seat cons terminator is not carried in Stage1Data
+ *  (seats list only); it re-encodes as scalar-0 terminator,
+ *  matching how pat seats are built. Tab code cons likewise. */
+export function encodeStage1(data: Stage1Data): bigint[] {
+  const out: bigint[] = [VERSION];
+  const cons = <T,>(c: PhaseCons<T>, item: (v: T) => void): void => {
+    out.push(BigInt(c.items.length), BigInt(c.terminator));
+    for (const v of c.items) item(v);
+  };
+  const tree = (t: PhaseTree): void => {
+    out.push(BigInt(t.tag));
+    switch (t.tag) {
+      case 0: case 1: case 2: case 20: case 21: case 22:
+        out.push(...t.scalars); break;
+      case 3: case 7: case 19:
+        out.push(t.scalars[0] as bigint); tree(t.subs[0] as PhaseTree); tree(t.subs[1] as PhaseTree); break;
+      case 8: case 9: case 11:
+        tree(t.subs[0] as PhaseTree); tree(t.subs[1] as PhaseTree); break;
+      case 4:
+        out.push(t.scalars[0] as bigint); cons(t.cons as PhaseCons<PhaseTree>, tree); break;
+      case 5: case 6:
+        tree(t.subs[0] as PhaseTree); out.push(t.scalars[0] as bigint); break;
+      case 10: case 16: case 17:
+        cons(t.cons as PhaseCons<PhaseTree>, tree); break;
+      case 12: case 15:
+        tree(t.subs[0] as PhaseTree); break;
+      case 18:
+        tree(t.subs[0] as PhaseTree); tree(t.subs[1] as PhaseTree); tree(t.subs[2] as PhaseTree); break;
+      default:
+        throw new Error(`phaseio: unknown tree tag ${t.tag} (refused, not approximated)`);
+    }
+  };
+  const seat = (s: PhaseSeat): void => {
+    out.push(BigInt(s.tag));
+    if (s.tag === 2 || s.tag === 13) out.push(s.id as bigint);
+    else if (s.tag === 14) cons(s.seats as PhaseCons<PhaseSeat>, seat);
+    else throw new Error(`phaseio: unknown seat tag ${s.tag} (refused, not approximated)`);
+  };
+  cons(data.defs, (d) => {
+    out.push(d.id, BigInt(d.params.length), ...d.params);
+    tree(d.body);
+  });
+  cons(data.pats, (p) => {
+    if (p === null) { out.push(0n); return; }
+    out.push(1n);
+    cons(p, seat);
+  });
+  cons(data.sig, (s) => {
+    if (s.size === undefined) { out.push(2n, s.id, s.arity); return; }
+    out.push(4n, s.id, s.arity, s.size);
+    cons(s.assertions as PhaseCons<{ mouth: bigint; shapes: PhaseCons<[bigint, bigint]> }>, (a) => {
+      out.push(a.mouth);
+      cons(a.shapes, (pair) => out.push(pair[0], pair[1]));
+    });
+  });
+  cons(data.tab, (codes) => cons(codes, (c) => out.push(c)));
+  return out;
+}
+
+/** Merge per-module stage1 phase files in import order.
+ *  First def of a name wins; duplicates must agree. */
+export function mergeStage1(
+  inputs: readonly (readonly bigint[])[],
+  options?: { stubInputs?: readonly boolean[] },
+): bigint[] {
+  const datas = inputs.map(decodeStage1);
+  // Global tab: union of names by code sequence, first appearance.
+  const globalTab: bigint[][] = [];
+  const globalId = new Map<string, bigint>();
+  const nameKey = (codes: readonly bigint[]): string => codes.join(",");
+  for (const data of datas) {
+    for (const codes of data.tab.items) {
+      const key = nameKey(codes.items);
+      if (!globalId.has(key)) {
+        globalTab.push(codes.items);
+        globalId.set(key, BigInt(globalTab.length));
+      }
+    }
+  }
+  let nextSynthetic = BigInt(globalTab.length) + 1n;
+  const mergedDefs: PhaseDef[] = [];
+  const mergedPats: (PhaseCons<PhaseSeat> | null)[] = [];
+  const mergedSig: PhaseSig[] = [];
+  const keptAt = new Map<bigint, number>();
+
+  // Alpha-normalized equality: synthetic ids (> global tab)
+  // compare by order of first appearance within the def.
+  const eqTree = (a: PhaseTree, b: PhaseTree, syn: Map<bigint, bigint>): boolean => {
+    if (a.tag !== b.tag || a.scalars.length !== b.scalars.length || a.subs.length !== b.subs.length) return false;
+    for (let i = 0; i < a.scalars.length; i++) {
+      const x = a.scalars[i] as bigint; const y = b.scalars[i] as bigint;
+      const isId = (a.tag === 2 || a.tag === 4) && i === 0;
+      if (isId && x > BigInt(globalTab.length)) {
+        if (syn.get(x) === undefined) syn.set(x, y);
+        if (syn.get(x) !== y) return false;
+      } else if (x !== y) return false;
+    }
+    for (let i = 0; i < a.subs.length; i++) {
+      if (!eqTree(a.subs[i] as PhaseTree, b.subs[i] as PhaseTree, syn)) return false;
+    }
+    if ((a.cons === undefined) !== (b.cons === undefined)) return false;
+    if (a.cons !== undefined && b.cons !== undefined) {
+      if (a.cons.terminator !== b.cons.terminator || a.cons.items.length !== b.cons.items.length) return false;
+      for (let i = 0; i < a.cons.items.length; i++) {
+        if (!eqTree(a.cons.items[i] as PhaseTree, b.cons.items[i] as PhaseTree, syn)) return false;
+      }
+    }
+    return true;
+  };
+  const eqSeat = (a: PhaseSeat, b: PhaseSeat, syn: Map<bigint, bigint>): boolean => {
+    if (a.tag !== b.tag) return false;
+    if (a.tag === 14) {
+      const as = a.seats as PhaseCons<PhaseSeat>; const bs = b.seats as PhaseCons<PhaseSeat>;
+      return as.terminator === bs.terminator && as.items.length === bs.items.length
+        && as.items.every((s, i) => eqSeat(s, bs.items[i] as PhaseSeat, syn));
+    }
+    const x = a.id as bigint; const y = b.id as bigint;
+    if (x > BigInt(globalTab.length)) {
+      if (syn.get(x) === undefined) syn.set(x, y);
+      return syn.get(x) === y;
+    }
+    return x === y;
+  };
+
+  datas.forEach((data, inputIndex) => {
+    if (data.pats.items.length !== data.defs.items.length) {
+      throw new Error(`phaseio: input ${inputIndex} pats/defs not parallel (refused)`);
+    }
+    if (data.sig.items.length !== data.defs.items.length) {
+      throw new Error(`phaseio: input ${inputIndex} sig/defs not parallel (${data.sig.items.length} vs ${data.defs.items.length}, refused)`);
+    }
+    const tabLen = BigInt(data.tab.items.length);
+    const synthetic = new Map<bigint, bigint>();
+    const remap = (id: bigint): bigint => {
+      if (id === 0n) return 0n;
+      if (id >= 1n && id <= tabLen) {
+        const codes = (data.tab.items[Number(id) - 1] as PhaseCons<bigint>).items;
+        return globalId.get(nameKey(codes)) as bigint;
+      }
+      if (id > tabLen) {
+        let mapped = synthetic.get(id);
+        if (mapped === undefined) { mapped = nextSynthetic++; synthetic.set(id, mapped); }
+        return mapped;
+      }
+      throw new Error(`phaseio: input ${inputIndex} bad name id ${id} (refused)`);
+    };
+    const remapTree = (t: PhaseTree): PhaseTree => {
+      const out: PhaseTree = {
+        tag: t.tag,
+        scalars: t.scalars.map((s, i) => ((t.tag === 2 || t.tag === 4) && i === 0 ? remap(s) : s)),
+        subs: t.subs.map(remapTree),
+      };
+      if (t.cons !== undefined) {
+        out.cons = { items: t.cons.items.map(remapTree), terminator: t.cons.terminator };
+      }
+      return out;
+    };
+    const remapSeat = (s: PhaseSeat): PhaseSeat => (s.tag === 14
+      ? { tag: 14, seats: { items: (s.seats as PhaseCons<PhaseSeat>).items.map(remapSeat), terminator: (s.seats as PhaseCons<PhaseSeat>).terminator } }
+      : { tag: s.tag, id: remap(s.id as bigint) });
+
+    data.defs.items.forEach((def, i) => {
+      const id = remap(def.id);
+      const remapped: PhaseDef = {
+        id,
+        params: def.params.map((p) => remap(p)),
+        body: remapTree(def.body),
+      };
+      const pat = data.pats.items[i] as PhaseCons<PhaseSeat> | null;
+      const remappedPat = pat === null ? null
+        : { items: pat.items.map(remapSeat), terminator: pat.terminator };
+      const sigEntry = data.sig.items[i] as PhaseSig;
+      if (remap(sigEntry.id) !== id) {
+        throw new Error(`phaseio: input ${inputIndex} sig/defs id mismatch at ${i} (refused)`);
+      }
+      // Normalize to the stMerge shape [id, arity, size,
+      // assertions]: spread entries from an unfixed front
+      // arrive len2, and codegen's assertion reader opens
+      // the fourth seat unconditionally (march if absent).
+      const remappedSig: PhaseSig = sigEntry.size === undefined
+        ? { id, arity: sigEntry.arity, size: -1n, assertions: { items: [], terminator: 1 } }
+        : { ...sigEntry, id };
+      const at = keptAt.get(id);
+      if (at === undefined) {
+        keptAt.set(id, mergedDefs.length);
+        mergedDefs.push(remapped);
+        mergedPats.push(remappedPat);
+        mergedSig.push(remappedSig);
+        return;
+      }
+      const kept = mergedDefs[at] as PhaseDef;
+      const syn = new Map<bigint, bigint>();
+      const paramsEq = kept.params.length === remapped.params.length
+        && kept.params.every((p, j) => {
+          const q = remapped.params[j] as bigint;
+          if (p > BigInt(globalTab.length)) {
+            if (syn.get(p) === undefined) syn.set(p, q);
+            return syn.get(p) === q;
+          }
+          return p === q;
+        });
+      const keptPat = mergedPats[at] as PhaseCons<PhaseSeat> | null;
+      const patsEq = (keptPat === null && remappedPat === null)
+        || (keptPat !== null && remappedPat !== null
+          && keptPat.terminator === remappedPat.terminator
+          && keptPat.items.length === remappedPat.items.length
+          && keptPat.items.every((s, j) => eqSeat(s, remappedPat.items[j] as PhaseSeat, syn)));
+      if (!paramsEq || !patsEq || !eqTree(kept.body, remapped.body, syn)) {
+        // A stub input carries only sig knowledge (dummy
+        // bodies so the last module parses calls correctly
+        // without expanding every package in one heap);
+        // its duplicates lose to the real defs by design.
+        if (options?.stubInputs?.[inputIndex] !== true) {
+          const codes = globalTab[Number(id) - 1] as bigint[];
+          const name = String.fromCodePoint(...codes.map(Number));
+          throw new Error(`phaseio: duplicate def ${name} differs between inputs (refused, not first-wins over different meanings)`);
+        }
+      }
+      const keptSig = mergedSig[at] as PhaseSig;
+      if (keptSig.arity !== remappedSig.arity) {
+        throw new Error(`phaseio: sig arity conflict for def id ${id} (refused)`);
+      }
+      if (keptSig.size === undefined && remappedSig.size !== undefined) {
+        mergedSig[at] = remappedSig;
+      } else if (keptSig.size !== undefined && remappedSig.size !== undefined
+        && (keptSig.size !== remappedSig.size
+          || JSON.stringify(keptSig.assertions, (_, v) => (typeof v === "bigint" ? String(v) : v))
+            !== JSON.stringify(remappedSig.assertions, (_, v) => (typeof v === "bigint" ? String(v) : v)))) {
+        throw new Error(`phaseio: sig size/assertions conflict for def id ${id} (refused)`);
+      }
+    });
+  });
+
+  return encodeStage1({
+    defs: { items: mergedDefs, terminator: 0 },
+    pats: { items: mergedPats, terminator: 0 },
+    sig: { items: mergedSig, terminator: 0 },
+    tab: { items: globalTab.map((codes) => ({ items: codes, terminator: 0 as const })), terminator: 0 },
+  });
+}

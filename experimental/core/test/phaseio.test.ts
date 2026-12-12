@@ -5,7 +5,10 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { FileStream } from "../src/fileio.js";
-import { deserializeStage1, serializeStage1, type Stage1Roots } from "../src/phaseio.js";
+import {
+  decodeStage1, deserializeStage1, encodeStage1, mergeStage1, serializeStage1,
+  type PhaseTree, type Stage1Data, type Stage1Roots,
+} from "../src/phaseio.js";
 
 /** Phase files (2026-12-12): stage1's live output
  *  (defs, pats, sig, tab) written to a words file and
@@ -98,4 +101,44 @@ test("phaseio: unknown tree tag and trailing words refuse, never approximate", (
   const { memory: m2, roots: good } = fixture();
   const words = serializeStage1(m2, good);
   assert.throws(() => deserializeStage1(heap().memory, [...words, 7n], BASE), /trailing words/);
+});
+
+/** Per-module merge: ids remap by name, first def wins,
+ *  duplicates must agree, len2 sig normalizes to the
+ *  stMerge shape, conflicts refuse loudly. */
+function moduleData(tabNames: string[], defs: { name: string; arity: bigint; body: PhaseTree }[]): Stage1Data {
+  const idOf = (n: string): bigint => BigInt(tabNames.indexOf(n) + 1);
+  return {
+    defs: { items: defs.map((d) => ({ id: idOf(d.name), params: [0n], body: d.body })), terminator: 0 },
+    pats: { items: defs.map(() => ({ items: [], terminator: 0 as const })), terminator: 0 },
+    sig: { items: defs.map((d) => ({ id: idOf(d.name), arity: d.arity })), terminator: 0 },
+    tab: {
+      items: tabNames.map((n) => ({ items: [...n].map((c) => BigInt(c.codePointAt(0) as number)), terminator: 0 as const })),
+      terminator: 0,
+    },
+  };
+}
+
+test("phaseio merge: remaps ids by name, first wins, pads sig to four slots", () => {
+  const callFa: PhaseTree = { tag: 4, scalars: [2n], subs: [], cons: { items: [], terminator: 0 } };
+  const a = moduleData(["fa", "x"], [{ name: "fa", arity: 1n, body: { tag: 1, scalars: [7n], subs: [] } }]);
+  // beta tab order differs: fb=1, fa=2; fa duplicate identical, fb calls fa (id 2 here).
+  const b = moduleData(["fb", "fa"], [
+    { name: "fa", arity: 1n, body: { tag: 1, scalars: [7n], subs: [] } },
+    { name: "fb", arity: 1n, body: callFa },
+  ]);
+  const merged = decodeStage1(mergeStage1([encodeStage1(a), encodeStage1(b)]));
+  assert.deepEqual(merged.defs.items.map((d) => d.id), [1n, 3n]);
+  const fb = merged.defs.items[1] as (typeof merged.defs.items)[number];
+  assert.equal(fb.body.scalars[0], 1n); // call remapped to global fa id
+  assert.ok(merged.sig.items.every((s) => s.size === -1n && s.assertions?.items.length === 0));
+  assert.deepEqual(encodeStage1(decodeStage1(encodeStage1(merged))), encodeStage1(merged));
+});
+
+test("phaseio merge: differing duplicate and arity conflict refuse loudly", () => {
+  const a = moduleData(["fa"], [{ name: "fa", arity: 1n, body: { tag: 1, scalars: [7n], subs: [] } }]);
+  const diff = moduleData(["fa"], [{ name: "fa", arity: 1n, body: { tag: 1, scalars: [8n], subs: [] } }]);
+  assert.throws(() => mergeStage1([encodeStage1(a), encodeStage1(diff)]), /duplicate def fa differs/);
+  const arity = moduleData(["fa"], [{ name: "fa", arity: 2n, body: { tag: 1, scalars: [7n], subs: [] } }]);
+  assert.throws(() => mergeStage1([encodeStage1(a), encodeStage1(arity)]), /arity conflict/);
 });

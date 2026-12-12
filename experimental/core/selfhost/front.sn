@@ -817,9 +817,26 @@ sigPatch : [~sig] id arity ?
 	(sig ' 1) : sigPatchHit (headC sig) sig id arity
 	((push [0] 0) ' 1~)
 
-sigPatchHit : [eid ear ~tl] [~sig] id arity ?
-	eid = id : [[id, arity], (sigPatch (tailC sig) id arity)]
-	[[eid, ear], (sigPatch (tailC sig) id arity)]
+sigPatchHit : [~e] [~sig] id arity ?
+	(e ' 0) = id : [(sigEntryArity e arity), (sigPatch (tailC sig) id arity)]
+	[e, (sigPatch (tailC sig) id arity)]
+
+`sig 項は常に [id, 口数, 大きさ, 断言] の4要素 (stMerge の形)。撒かれた定義の項を2要素で作ると、断言を読む側 (codegen の asEntryAssert) が欠けた座を開いて march する。生産側で形を揃える`
+sigEntryArity : [~e] arity ?
+	(e ' 3) : [(e ' 0), arity, (e ' 2), (e ' 3)]
+	[(e ' 0), arity, -1, ((push [0] 0) ' 1~)]
+
+sigEntryFull : [~sg] id ?
+	(sg ' 1) : sigEntryFullHit (headC sg) sg id
+	[id, -1, -1, ((push [0] 0) ' 1~)]
+
+sigEntryFullHit : [~e] [~sg] id ?
+	(e ' 0) = id : sigEntryNorm e
+	sigEntryFull (tailC sg) id
+
+sigEntryNorm : [~e] ?
+	(e ' 3) : e
+	[(e ' 0), (e ' 1), -1, ((push [0] 0) ' 1~)]
 
 joinSig : [~sig] [~extra] ?
 	(extra ' 1) : joinSig (snoc sig (headC extra)) (tailC extra)
@@ -959,7 +976,7 @@ joinIds : [~done] [~ki] ?
 	done
 
 sigEntries : [~sg] [~ids] [~acc] ?
-	(ids ' 1) : sigEntries sg (tailC ids) (snoc acc [(headW ids), (sigArity sg (headW ids))])
+	(ids ' 1) : sigEntries sg (tailC ids) (snoc acc (sigEntryFull sg (headW ids)))
 	acc
 
 markIds : [~marks] [~acc] ?
