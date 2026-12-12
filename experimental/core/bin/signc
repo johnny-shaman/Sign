@@ -1,0 +1,3 @@
+#!/bin/sh
+# signc command wrapper. Node >= 22 (memory64) required.
+exec node --stack-size=262144 "$(dirname "$0")/signc.mjs" "$@"
