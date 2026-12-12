@@ -65,6 +65,8 @@
  * above or refused with a line number.
  */
 
+import { OPERATOR_TABLE } from "./operators.js";
+
 export class SignSyntaxError extends Error {
   override readonly name = "SignSyntaxError";
   readonly line: number;
@@ -434,40 +436,20 @@ type Item =
   | { readonly role: "term"; readonly tree: Tree }
   | { readonly role: "op"; readonly op: string };
 
-const INFIX_BY_TIER: readonly (readonly string[])[] = [
-  [":"], // 2 define
-  ["?"], // 3 lambda
-  ["#"], // 4 output
-  [";"], // 5 xor
-  ["|"], // 6 or
-  ["&"], // 7 and
-  ["==", "!=="], // 8 equal
-  [","], // 9 product
-  ["~+", "~-", "~*", "~/", "~^", "~"], // 12 range family
-  ["<", "<=", "=", "!=", ">=", ">"], // 13 comparisons
-  ["+", "-"], // 14
-  ["*", "/", "%"], // 15
-  ["^"], // 16
-  ["'", "@"], // 18 get
-  ["<<", ">>"], // 19
-  ["||"], // 20
-  [";;"], // 21
-  ["&&"], // 22
-];
-const OP_NAME: Readonly<Record<string, string>> = {
-  ":": "define", "?": "lambda", "#": "output", ";": "xor", "|": "or", "&": "and",
-  "==": "equal", "!==": "xnot_equal", ",": "product", "~": "range",
-  "~+": "range_arithmetic", "~-": "range_arithmetic_rev", "~*": "range_geometric",
-  "~/": "range_geometric_rev", "~^": "range_power",
-  "<": "less", "<=": "less_equal", "=": "assign_equal", "!=": "not_equal", ">=": "more_equal",
-  ">": "more", "+": "add", "-": "sub", "*": "mul",
-  "/": "div", "%": "mod", "^": "pow", "'": "get_prop", "@": "get_at",
-  "<<": "bit_shift_left", ">>": "bit_shift_right", "||": "bit_or",
-  ";;": "bit_xor", "&&": "bit_and",
-};
-const RIGHT_ASSOC = new Set([":", "?", "#", ",", "^", "@"]);
+// The operator table lives in lib/operators.sn as a
+// structure (2026-12-12 separation); src/operators.ts is
+// generated from it and everything below is derived, so
+// the reader holds no second copy of the table.
+const INFIX_BY_TIER: readonly (readonly string[])[] = (() => {
+  const tiers = [...new Set(OPERATOR_TABLE.map((r) => r.tier))].sort((a, b) => a - b);
+  return tiers.map((tier) => OPERATOR_TABLE.filter((r) => r.tier === tier).map((r) => r.spelling));
+})();
+const OP_NAME: Readonly<Record<string, string>> = Object.fromEntries(
+  OPERATOR_TABLE.map((r) => [r.spelling, r.arrow]),
+);
+const RIGHT_ASSOC = new Set(OPERATOR_TABLE.filter((r) => r.assoc === "right").map((r) => r.spelling));
 /** The tier-12 range family: `~` and its stepped progressions. */
-export const RANGE_FAMILY = new Set(["~", "~+", "~-", "~*", "~/", "~^"]);
+export const RANGE_FAMILY = new Set(OPERATOR_TABLE.filter((r) => r.range).map((r) => r.spelling));
 
 /** The equality family: `=` / `==` and their negations
  *  `!=` / `!==` are right-associative chain operators — a
@@ -478,7 +460,7 @@ export const RANGE_FAMILY = new Set(["~", "~+", "~-", "~*", "~/", "~^"]);
  *  chain taking the middle). A maximal run of ONE of these
  *  operators folds right; mixed operators keep the plain
  *  left fold. */
-export const EQUALITY_CHAIN_OPS = new Set(["=", "==", "!=", "!=="]);
+export const EQUALITY_CHAIN_OPS = new Set(OPERATOR_TABLE.filter((r) => r.chain).map((r) => r.spelling));
 
 /** Point-free operators that do not fold (R32): they read as
  *  plain two-argument functions — the range family, the
@@ -486,7 +468,7 @@ export const EQUALITY_CHAIN_OPS = new Set(["=", "==", "!=", "!=="]);
  *  selectors `!=` / `!==` (revived 2026-12-04 as
  *  right-associative chain operators, after a brief
  *  abolition earlier the same day). */
-export const PLAIN_TWO_ARG = new Set(["<<", ">>", "'", "@", "#", "!=", "!=="]);
+export const PLAIN_TWO_ARG = new Set(OPERATOR_TABLE.filter((r) => r.plain).map((r) => r.spelling));
 const ALL_INFIX = [...INFIX_BY_TIER.flat()].sort((a, b) => b.length - a.length);
 const PREFIX_MARKS = ["###", "##", "#", "!!", "!", "~", "$", "@", "-"];
 const POSTFIX_MARKS = ["!", "~", "@"];
@@ -2374,6 +2356,12 @@ export function readProgram(source: string, header?: ReadonlyMap<string, HeaderS
     else definedHere.add(name);
   };
 
+  // The operators load declaration (`operators.sn`@~):
+  // the table is auto-loaded normally, but a definition
+  // of an operator's arrow name written BEFORE the
+  // declaration is authoritative (2026-12-12 overload
+  // design, aligning with overload-before-stdlib-import).
+  let operatorsLoadLine = -1;
   let i = 0;
   while (i < src.length) {
     const L = src[i] as SrcLine;
@@ -2395,6 +2383,9 @@ export function readProgram(source: string, header?: ReadonlyMap<string, HeaderS
     // spreads nothing.
     const importMatch = /^`([^`]+)`@~$/u.exec(text) ?? /^([A-Za-z_][A-Za-z0-9_]*)@~$/u.exec(text);
     if (importMatch !== null) {
+      if ((importMatch[1] === "operators.sn" || importMatch[1] === "operators") && operatorsLoadLine === -1) {
+        operatorsLoadLine = line;
+      }
       spreadImport(importMatch[1] as string, line);
       i++;
       continue;
@@ -2496,6 +2487,115 @@ export function readProgram(source: string, header?: ReadonlyMap<string, HeaderS
   }
   for (const [name, entry] of definitions) {
     definitions.set(name, { ...entry, tree: dyn(entry.tree, 0) });
+  }
+
+  // Operator overload, first slice: arrow names defined
+  // before the load declaration replace the operator's
+  // arrow for everything written after it. An infix use
+  // becomes a call of the named function; a point-free
+  // form becomes a lambda calling it, so [+ 2] and the
+  // name `add` are one arrow. Rows before the
+  // declaration keep the ordinary reading — that is the
+  // grab-the-ordinary-arrow-first pattern: define
+  // `plus` with ordinary `+`, then `add` in terms of
+  // `plus`, then declare the load. Without a declaration
+  // the table is auto-loaded and no overload stands.
+  // Core and presence-shaped operators (define, lambda,
+  // output, product, get, range family, & | ;) are not
+  // overloadable in this slice: their reading is the
+  // structure itself, not a two-argument arrow.
+  if (operatorsLoadLine !== -1) {
+    const overloadable = new Map(
+      OPERATOR_TABLE.filter((r) => !r.range && ![":", "?", "#", ",", "'", "@", "&", "|", ";"].includes(r.spelling))
+        .map((r) => [r.arrow, r.spelling] as const),
+    );
+    const overrides = new Map<string, string>();
+    for (const row of rows) {
+      if (row.type === "define" && row.line < operatorsLoadLine && overloadable.has(row.name) && !overrides.has(row.name)) {
+        overrides.set(overloadable.get(row.name) as string, row.name);
+      }
+    }
+    if (overrides.size > 0) {
+      let fresh = 0;
+      const call = (arrow: string, a: Tree, b: Tree): Tree => ({
+        type: "apply",
+        fn: { type: "apply", fn: { type: "name", text: arrow }, arg: a },
+        arg: b,
+      });
+      const rewrite = (tree: Tree): Tree => {
+        switch (tree.type) {
+          case "infix": {
+            const arrow = overrides.get(tree.op);
+            const left = rewrite(tree.left);
+            const right = rewrite(tree.right);
+            return arrow === undefined ? { ...tree, left, right } : call(arrow, left, right);
+          }
+          case "pointfree": {
+            const arrow = overrides.get(tree.op);
+            if (arrow === undefined) return { ...tree, args: tree.args.map(rewrite) };
+            if (tree.args.length === 0) return { type: "name", text: arrow };
+            const fixed = rewrite(tree.args[0] as Tree);
+            const param = `$op${fresh++}`;
+            const body = tree.missing === "left"
+              ? call(arrow, { type: "name", text: param }, fixed)
+              : call(arrow, fixed, { type: "name", text: param });
+            return { type: "lambda", params: [param], body };
+          }
+          case "struct":
+            return { ...tree, fields: tree.fields.map((f) => ({ ...f, value: rewrite(f.value) })) };
+          case "bracket":
+            return { ...tree, inner: rewrite(tree.inner) };
+          case "lambda":
+            return {
+              ...tree,
+              body: tree.body.type === "block"
+                ? { ...tree.body, rows: tree.body.rows.map((r) => r.type === "row"
+                    ? { ...r, tree: rewrite(r.tree) }
+                    : { ...r, cond: rewrite(r.cond), value: r.value.type === "block"
+                        ? { ...r.value, rows: r.value.rows.map((br) => br.type === "row" ? { ...br, tree: rewrite(br.tree) } : br) }
+                        : rewrite(r.value) }) }
+                : rewrite(tree.body),
+            };
+          case "product":
+            return { ...tree, items: tree.items.map(rewrite) };
+          case "construct":
+            return { ...tree, items: tree.items.map(rewrite) };
+          case "compose":
+            return { ...tree, stages: tree.stages.map(rewrite) };
+          case "apply":
+            return { ...tree, fn: rewrite(tree.fn), arg: rewrite(tree.arg) };
+          case "marked":
+            // A mapping point-free keeps its ordinary
+            // reading in this slice (the map mark's
+            // machinery is point-free-shaped).
+            return tree.marks.includes(",map") ? tree : { ...tree, core: rewrite(tree.core) };
+          default:
+            return tree;
+        }
+      };
+      const defineLine = new Map<string, number>();
+      for (const row of rows) {
+        if (row.type === "define" && !defineLine.has(row.name)) defineLine.set(row.name, row.line);
+        if (row.line > operatorsLoadLine) {
+          const at = rows.indexOf(row);
+          const tree = rewrite(row.tree);
+          rows[at] = { ...row, tree, kind: kindOf(tree, definitions) };
+        }
+      }
+      for (let l = 0; l < lines.length; l++) {
+        const row = lines[l] as ReadLine;
+        if (row.line > operatorsLoadLine) {
+          const tree = rewrite(row.tree);
+          lines[l] = { ...row, tree, kind: kindOf(tree, definitions) };
+        }
+      }
+      for (const [name, entry] of definitions) {
+        if ((defineLine.get(name) ?? -1) > operatorsLoadLine) {
+          const tree = rewrite(entry.tree);
+          definitions.set(name, { ...entry, tree, kind: kindOf(tree, definitions) });
+        }
+      }
+    }
   }
 
   return { definitions, lines, rows, imports };

@@ -1,0 +1,280 @@
+`operators.sn — 演算子テーブル (2026-12-12 分離)
+`テーブルは構造体。欄が演算子一つで、綴り・段・結合・矢印の名前を持つ。
+`普段は自動で読み込まれる。読み込み宣言 (`operators.sn`@~) の前に
+`矢印の名前で書かれた定義があれば、それが正になる (overload)。
+`chain: 等値の右結合連鎖。plain: ポイントフリーが素の二引数関数 (R32)。
+`range: 範囲の家族 (tier 12)。
+
+#operators:
+  define:
+    spelling: `:`
+    tier: 2
+    assoc: `right`
+    arrow: `define`
+    chain: 0
+    plain: 0
+    range: 0
+  lambda:
+    spelling: `?`
+    tier: 3
+    assoc: `right`
+    arrow: `lambda`
+    chain: 0
+    plain: 0
+    range: 0
+  output:
+    spelling: `#`
+    tier: 4
+    assoc: `right`
+    arrow: `output`
+    chain: 0
+    plain: 1
+    range: 0
+  xor:
+    spelling: `;`
+    tier: 5
+    assoc: `left`
+    arrow: `xor`
+    chain: 0
+    plain: 0
+    range: 0
+  or:
+    spelling: `|`
+    tier: 6
+    assoc: `left`
+    arrow: `or`
+    chain: 0
+    plain: 0
+    range: 0
+  and:
+    spelling: `&`
+    tier: 7
+    assoc: `left`
+    arrow: `and`
+    chain: 0
+    plain: 0
+    range: 0
+  equal:
+    spelling: `==`
+    tier: 8
+    assoc: `left`
+    arrow: `equal`
+    chain: 1
+    plain: 0
+    range: 0
+  xnot_equal:
+    spelling: `!==`
+    tier: 8
+    assoc: `left`
+    arrow: `xnot_equal`
+    chain: 1
+    plain: 1
+    range: 0
+  product:
+    spelling: `,`
+    tier: 9
+    assoc: `right`
+    arrow: `product`
+    chain: 0
+    plain: 0
+    range: 0
+  range_arithmetic:
+    spelling: `~+`
+    tier: 12
+    assoc: `left`
+    arrow: `range_arithmetic`
+    chain: 0
+    plain: 0
+    range: 1
+  range_arithmetic_rev:
+    spelling: `~-`
+    tier: 12
+    assoc: `left`
+    arrow: `range_arithmetic_rev`
+    chain: 0
+    plain: 0
+    range: 1
+  range_geometric:
+    spelling: `~*`
+    tier: 12
+    assoc: `left`
+    arrow: `range_geometric`
+    chain: 0
+    plain: 0
+    range: 1
+  range_geometric_rev:
+    spelling: `~/`
+    tier: 12
+    assoc: `left`
+    arrow: `range_geometric_rev`
+    chain: 0
+    plain: 0
+    range: 1
+  range_power:
+    spelling: `~^`
+    tier: 12
+    assoc: `left`
+    arrow: `range_power`
+    chain: 0
+    plain: 0
+    range: 1
+  range:
+    spelling: `~`
+    tier: 12
+    assoc: `left`
+    arrow: `range`
+    chain: 0
+    plain: 0
+    range: 1
+  less:
+    spelling: `<`
+    tier: 13
+    assoc: `left`
+    arrow: `less`
+    chain: 0
+    plain: 0
+    range: 0
+  less_equal:
+    spelling: `<=`
+    tier: 13
+    assoc: `left`
+    arrow: `less_equal`
+    chain: 0
+    plain: 0
+    range: 0
+  assign_equal:
+    spelling: `=`
+    tier: 13
+    assoc: `left`
+    arrow: `assign_equal`
+    chain: 1
+    plain: 0
+    range: 0
+  not_equal:
+    spelling: `!=`
+    tier: 13
+    assoc: `left`
+    arrow: `not_equal`
+    chain: 1
+    plain: 1
+    range: 0
+  more_equal:
+    spelling: `>=`
+    tier: 13
+    assoc: `left`
+    arrow: `more_equal`
+    chain: 0
+    plain: 0
+    range: 0
+  more:
+    spelling: `>`
+    tier: 13
+    assoc: `left`
+    arrow: `more`
+    chain: 0
+    plain: 0
+    range: 0
+  add:
+    spelling: `+`
+    tier: 14
+    assoc: `left`
+    arrow: `add`
+    chain: 0
+    plain: 0
+    range: 0
+  sub:
+    spelling: `-`
+    tier: 14
+    assoc: `left`
+    arrow: `sub`
+    chain: 0
+    plain: 0
+    range: 0
+  mul:
+    spelling: `*`
+    tier: 15
+    assoc: `left`
+    arrow: `mul`
+    chain: 0
+    plain: 0
+    range: 0
+  div:
+    spelling: `/`
+    tier: 15
+    assoc: `left`
+    arrow: `div`
+    chain: 0
+    plain: 0
+    range: 0
+  mod:
+    spelling: `%`
+    tier: 15
+    assoc: `left`
+    arrow: `mod`
+    chain: 0
+    plain: 0
+    range: 0
+  pow:
+    spelling: `^`
+    tier: 16
+    assoc: `right`
+    arrow: `pow`
+    chain: 0
+    plain: 0
+    range: 0
+  get_prop:
+    spelling: `'`
+    tier: 18
+    assoc: `left`
+    arrow: `get_prop`
+    chain: 0
+    plain: 1
+    range: 0
+  get_at:
+    spelling: `@`
+    tier: 18
+    assoc: `right`
+    arrow: `get_at`
+    chain: 0
+    plain: 1
+    range: 0
+  bit_shift_left:
+    spelling: `<<`
+    tier: 19
+    assoc: `left`
+    arrow: `bit_shift_left`
+    chain: 0
+    plain: 1
+    range: 0
+  bit_shift_right:
+    spelling: `>>`
+    tier: 19
+    assoc: `left`
+    arrow: `bit_shift_right`
+    chain: 0
+    plain: 1
+    range: 0
+  bit_or:
+    spelling: `||`
+    tier: 20
+    assoc: `left`
+    arrow: `bit_or`
+    chain: 0
+    plain: 0
+    range: 0
+  bit_xor:
+    spelling: `;;`
+    tier: 21
+    assoc: `left`
+    arrow: `bit_xor`
+    chain: 0
+    plain: 0
+    range: 0
+  bit_and:
+    spelling: `&&`
+    tier: 22
+    assoc: `left`
+    arrow: `bit_and`
+    chain: 0
+    plain: 0
+    range: 0
