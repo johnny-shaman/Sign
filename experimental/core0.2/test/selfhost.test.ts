@@ -1562,3 +1562,47 @@ test("self-hosting: a dynamic index key is mini's pinned divergence — error tr
   assert.equal(r[1], 1);
   assert.notEqual(r[0], 20n);
 });
+
+test("self-hosting heap list: scalar and old-record release keep answers (2026-12-13)", () => {
+  // The mini heap is a bidirectional list with mark/release
+  // at scalar-result (rel=1, mark before args) and
+  // old-record-result (rel=2, mark after args) call sites,
+  // deep pin at memo store. These programs exercise all
+  // three: a scalar call whose arg record is freed, an
+  // identity/head call returning an old record that must
+  // survive release, and a memo value read after garbage
+  // churn. Answers are the pre-port answers.
+  const pair = (program: string) => {
+    const inst = new WebAssembly.Instance(
+      new WebAssembly.Module(runSignCompiler(program)),
+      {},
+    );
+    const memory = (inst.exports as { memory?: WebAssemblyMemory }).memory;
+    assert.ok(memory !== undefined, "emitted module has no memory export");
+    memory.grow(64n);
+    return inst.exports as unknown as Record<string, PairExported>;
+  };
+  const prog = [
+    "ident : x ?",
+    "\tx",
+    "hd : [~xs] ?",
+    "\txs ' 0",
+    "wrap : x ?",
+    "\tident [x, x + 1]",
+    "burn : n acc ?",
+    "\tn = 0 : acc",
+    "\tburn (n - 1) (acc + ((hd [n, n * 2]) + (ident n)))",
+    "shared : [200, 199]",
+    "r : burn 100000 0",
+    "r2 : (wrap 41) ' 1",
+    "r3 : (ident [5, 6]) ' 1",
+    "r4 : (hd [[7, 8], 9]) ' 1",
+    "r5 : (shared ' 0) + (shared ' 1)",
+  ].join("\n");
+  const a = pair(prog);
+  assert.deepEqual(a["r"]!(), [10000100000n, 1]);
+  assert.deepEqual(a["r2"]!(), [42n, 1]);
+  assert.deepEqual(a["r3"]!(), [6n, 1]);
+  assert.deepEqual(a["r4"]!(), [8n, 1]);
+  assert.deepEqual(a["r5"]!(), [399n, 1]);
+});

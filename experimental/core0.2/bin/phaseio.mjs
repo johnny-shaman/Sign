@@ -1,5 +1,3 @@
-// Copied from dist/src/phaseio.js for the sign driver
-// (source of truth: ../src/phaseio.ts). Refresh on format change.
 /**
  * Phase files (2026-12-12, designer direction: compiler
  * intermediate results written to files one by one).
@@ -231,8 +229,8 @@ export function serializeStage1(memory, roots, options) {
         if (s.length === 2) {
             out.push(s[0], s[1]);
         }
-        else if (s.length === 5) {
-            out.push(s[0], s[1], s[2], s[3], s[4]);
+        else if (s.length === 6) {
+            out.push(s[0], s[1], s[2], s[3], s[4], s[5]);
         }
         else if (s.length === 4) {
             out.push(s[0], s[1], s[2]);
@@ -386,8 +384,8 @@ export function deserializeStage1(memory, words, base = 65536n, options) {
         const length = next();
         if (length === 2n)
             return alloc([next(), next()]);
-        if (length === 5n)
-            return alloc([next(), next(), next(), next(), next()]);
+        if (length === 6n)
+            return alloc([next(), next(), next(), next(), next(), next()]);
         if (length !== 4n)
             throw new Error(`phaseio: sig entry length ${length} in phase file (refused)`);
         const id = next();
@@ -515,8 +513,8 @@ export function decodeStage1(words) {
         const length = r.next();
         if (length === 2n)
             return { id: r.next(), arity: r.next() };
-        if (length === 5n)
-            return { id: r.next(), arity: r.next(), size: r.next(), raw: r.next(), mask: r.next() };
+        if (length === 6n)
+            return { id: r.next(), arity: r.next(), size: r.next(), raw: r.next(), mask: r.next(), rel: r.next() };
         if (length !== 4n)
             throw new Error(`phaseio: sig entry length ${length} in phase file (refused)`);
         const id = r.next();
@@ -628,7 +626,7 @@ export function encodeStage1(data) {
             return;
         }
         if (s.raw !== undefined) {
-            out.push(5n, s.id, s.arity, s.size, s.raw, s.mask);
+            out.push(6n, s.id, s.arity, s.size, s.raw, s.mask, s.rel);
             return;
         }
         out.push(4n, s.id, s.arity, s.size);

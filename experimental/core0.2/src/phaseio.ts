@@ -190,8 +190,8 @@ export function serializeStage1(
     out.push(BigInt(s.length));
     if (s.length === 2) {
       out.push(s[0] as bigint, s[1] as bigint);
-    } else if (s.length === 5) {
-      out.push(s[0] as bigint, s[1] as bigint, s[2] as bigint, s[3] as bigint, s[4] as bigint);
+    } else if (s.length === 6) {
+      out.push(s[0] as bigint, s[1] as bigint, s[2] as bigint, s[3] as bigint, s[4] as bigint, s[5] as bigint);
     } else if (s.length === 4) {
       out.push(s[0] as bigint, s[1] as bigint, s[2] as bigint);
       cons(s[3] as bigint, "sig assertions", (a) => {
@@ -324,7 +324,7 @@ export function deserializeStage1(
   const sig = cons(() => {
     const length = next();
     if (length === 2n) return alloc([next(), next()]);
-    if (length === 5n) return alloc([next(), next(), next(), next(), next()]);
+    if (length === 6n) return alloc([next(), next(), next(), next(), next(), next()]);
     if (length !== 4n) throw new Error(`phaseio: sig entry length ${length} in phase file (refused)`);
     const id = next(); const arity = next(); const size = next();
     const assertions = cons(() => {
@@ -371,7 +371,7 @@ export interface PhaseSig {
   id: bigint; arity: bigint;
   size?: bigint;
   assertions?: PhaseCons<{ mouth: bigint; shapes: PhaseCons<[bigint, bigint]> }>;
-  raw?: bigint; mask?: bigint;
+  raw?: bigint; mask?: bigint; rel?: bigint;
 }
 export interface Stage1Data {
   defs: PhaseCons<PhaseDef>;
@@ -453,7 +453,7 @@ export function decodeStage1(words: readonly bigint[]): Stage1Data {
   const sig = r.cons<PhaseSig>(() => {
     const length = r.next();
     if (length === 2n) return { id: r.next(), arity: r.next() };
-    if (length === 5n) return { id: r.next(), arity: r.next(), size: r.next(), raw: r.next(), mask: r.next() };
+    if (length === 6n) return { id: r.next(), arity: r.next(), size: r.next(), raw: r.next(), mask: r.next(), rel: r.next() };
     if (length !== 4n) throw new Error(`phaseio: sig entry length ${length} in phase file (refused)`);
     const id = r.next(); const arity = r.next(); const size = r.next();
     const assertions = r.cons(() => {
@@ -522,7 +522,7 @@ export function encodeStage1(data: Stage1Data): bigint[] {
   });
   cons(data.sig, (s) => {
     if (s.size === undefined) { out.push(2n, s.id, s.arity); return; }
-    if (s.raw !== undefined) { out.push(5n, s.id, s.arity, s.size, s.raw, s.mask as bigint); return; }
+    if (s.raw !== undefined) { out.push(6n, s.id, s.arity, s.size, s.raw, s.mask as bigint, s.rel as bigint); return; }
     out.push(4n, s.id, s.arity, s.size);
     cons(s.assertions as PhaseCons<{ mouth: bigint; shapes: PhaseCons<[bigint, bigint]> }>, (a) => {
       out.push(a.mouth);

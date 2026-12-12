@@ -166,7 +166,8 @@ function workerAnalyze(cfg) {
   const needed = step("rwNeeded", () => c.inst.exports.rwNeeded(defs, patsR, gates, fr, sig));
   const patsW = step("rwPats", () => c.inst.exports.rwPats(defs, patsR, gates, needed));
   const ds2 = step("rwDefs", () => c.inst.exports.rwDefs(defs, patsR, gates, needed, fr, sig));
-  const sigPair = step("rwSig", () => c.inst.exports.rwSig(ds2, sig, memos, gates, needed));
+  const rels = step("hlRels", () => c.inst.exports.hlRels(ds2, patsW, sig, gates, needed, memos));
+  const sigPair = step("rwSig", () => c.inst.exports.rwSig(ds2, sig, memos, gates, needed, rels));
   const sig2 = c.mem().getBigInt64(Number(sigPair) + 8, true);
   const rawCount = Number(c.mem().getBigInt64(Number(sigPair) + 16, true));
   const ds2count = consItems(c, ds2).length;

@@ -8,7 +8,7 @@
   "private": true,
   "scripts": {
     "build": "tsc",
-    "test": "tsc && node --test dist/test/core.test.js dist/test/syntax.test.js dist/test/evaluate.test.js dist/test/types.test.js dist/test/compile.test.js dist/test/riscv.test.js dist/test/llvm.test.js dist/test/selfhost.test.js dist/test/typehost.test.js dist/test/loop-expand.test.js dist/test/fileio.test.js dist/test/phaseio.test.js dist/test/operators.test.js",
+    "test": "tsc && node --test dist/test/core.test.js dist/test/syntax.test.js dist/test/evaluate.test.js dist/test/types.test.js dist/test/compile.test.js dist/test/riscv.test.js dist/test/llvm.test.js dist/test/selfhost.test.js dist/test/typehost.test.js dist/test/loop-expand.test.js dist/test/fileio.test.js dist/test/phaseio.test.js dist/test/operators.test.js dist/test/wasm2llvm.test.js",
     "typecheck": "tsc --noEmit"
   },
   "type": "module",

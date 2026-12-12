@@ -13,9 +13,17 @@
  * (sign_heap_area, 256 MiB): a plain .bss array —
  * the kernel zeroes it, and a record's slots are
  * read only after the construction that wrote
- * them. (The riscv64 runtime reserves the same
- * area in its linker script instead.) */
+ * them. (A 16 GiB .bss area segfaults the x64
+ * tests — relocation/addressing — so the growable
+ * heap lives in rt-x64-harness.c's mmap instead.) */
 __attribute__((aligned(16))) unsigned char sign_heap_area[268435456];
+
+/* Input cells / byte channel for harness use: three
+ * i64 cells (pkgs/src/stText in the compiler
+ * convention) and a raw byte writer on stdout. */
+static long long sign_input_cell_values[3];
+long long sign_input_cell(int i) { return sign_input_cell_values[i]; }
+void sign_set_input_cell(int i, long long v) { sign_input_cell_values[i] = v; }
 
 static long sys_write(int fd, const char *buf, unsigned long len) {
   long ret;
@@ -27,6 +35,13 @@ static long sys_write(int fd, const char *buf, unsigned long len) {
 }
 
 static void out_putc(char c) { sys_write(1, &c, 1); }
+void sign_write_bytes(const unsigned char *buf, unsigned long len) {
+  while (len) {
+    long n = sys_write(1, (const char *)buf, len);
+    if (n <= 0) return;
+    buf += n; len -= (unsigned long)n;
+  }
+}
 
 static void print_i64_digits(long long v) {
   char buf[24];

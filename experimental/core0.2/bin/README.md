@@ -69,3 +69,21 @@ embedded fixpoint binary byte-for-byte in ~42 s.
   bundle exceeds a 6 GiB heap.
 - `--split` output can differ in bytes from direct output
   (stub/merge defs are retained); answers agree where tested.
+
+## Native x64 harness
+
+`sign-native.mjs` drives a compiler rung natively: the rung's
+WASM is AOT-translated to LLVM IR (`wasm2llvm.mjs`, mini
+convention subset, loud refusal outside it), built by clang
+with `src/llvm/rt-x64-harness.c` (file-backed 32 GiB virtual
+memory, delay stack relocated to 24 GiB, input cells, words
+phase files), and run through the same per-module stage1 /
+merge / analyze / gen cuts in fresh native workers.
+
+Verified 2026-12-13: C3 (heap-list compiler) native split
+compile of the bundle produced C4 byte-identical to C3
+(1,411,381B, sha256 be6a35fc…) — fixpoint reached natively
+where the wasm ladder OOMed at stage1-codegen (heap
+8.68 GiB, RSS 5.24 GiB file-backed). The embed above is
+that fixpoint. Native medium --cut is byte-identical to
+the wasm driver.

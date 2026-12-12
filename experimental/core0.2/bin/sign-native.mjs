@@ -1,0 +1,186 @@
+#!/usr/bin/env node
+// sign-native — drive a Sign compiler rung as a native x64
+// worker (WASM -> LLVM IR via wasm2llvm.mjs, clang -O2,
+// rt-x64-harness.c) through the same phase cuts as bin/sign.mjs:
+// per-module stage1 in fresh processes, JS merge, analyze/gen
+// cut. This is the ladder harness: each rung's WASM is AOT
+// built once (cached by sha256) and then compiles the next
+// rung natively, avoiding wasm64 heap overhead in the sandbox.
+//
+// Usage:
+//   sign-native --compiler rung.wasm input.sn [-o out.wasm]
+//               [--st file.st] [--pkgs dir] [--split | --cut]
+//               [--keep-dir dir] [--quiet]
+import { readFileSync, writeFileSync, readdirSync, mkdtempSync, rmSync, existsSync, mkdirSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { tmpdir } from "node:os";
+import { join, basename, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+import { translateWasm } from "./wasm2llvm.mjs";
+import { mergeStage1, decodeStage1 } from "./phaseio.mjs";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const sha256 = (b) => createHash("sha256").update(b).digest("hex");
+
+export function buildWorker(compilerWasmPath, cells = [8, 16, 24]) {
+  const bytes = readFileSync(compilerWasmPath);
+  const sha = sha256(bytes);
+  const runtimePath = join(HERE, "..", "src", "llvm", "rt-x64-harness.c");
+  const buildKey = sha256(Buffer.concat([bytes, readFileSync(runtimePath),
+    readFileSync(join(HERE, "wasm2llvm.mjs"))]));
+  const dir = join(tmpdir(), `sign-native-${buildKey.slice(0, 16)}`);
+  const worker = join(dir, "worker");
+  if (!existsSync(worker)) {
+    mkdirSync(dir, { recursive: true });
+    const ll = join(dir, "compiler.ll");
+    writeFileSync(ll, translateWasm(bytes, cells, 24n << 30n));
+    execFileSync("clang", ["-O2", ll, runtimePath, "-o", worker, "-lpthread", "-lm"],
+      { stdio: ["ignore", "inherit", "inherit"] });
+  }
+  return { worker, sha, size: bytes.length };
+}
+
+function runWorker(worker, args) {
+  const t0 = Date.now();
+  const out = execFileSync(worker, args, { encoding: "utf8", maxBuffer: 1 << 24 });
+  const stats = JSON.parse(out.trim().split("\n").at(-1));
+  return { ...stats, wall_ms: Date.now() - t0 };
+}
+
+function writeWords(path, words) {
+  const buf = Buffer.alloc(8 * (words.length + 1));
+  buf.writeBigInt64LE(BigInt(words.length), 0);
+  words.forEach((w, i) => buf.writeBigInt64LE(BigInt(w), 8 * (i + 1)));
+  writeFileSync(path, buf);
+}
+function readWords(path) {
+  const buf = readFileSync(path);
+  const n = Number(buf.readBigInt64LE(0));
+  const out = [];
+  for (let i = 0; i < n; i++) out.push(buf.readBigInt64LE(8 * (i + 1)));
+  return out;
+}
+
+function stubSource(words) {
+  const d = decodeStage1(words);
+  const name = (id) => String.fromCodePoint(...d.tab.items[Number(id) - 1].items.map(Number));
+  const lines = [];
+  for (const s of d.sig.items) {
+    const n = name(s.id);
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(n)) continue;
+    const arity = Number(s.arity);
+    lines.push(arity === 0 ? `#${n} : 0`
+      : `#${n} : ${Array.from({ length: arity }, (_, i) => `q${i}`).join(" ")} ? 0`);
+  }
+  return lines.join("\n") + "\n";
+}
+
+export function compileNative({ compiler, srcPath, pkgsDir, stPath, mode, keepDir, log }) {
+  const { worker, sha, size } = buildWorker(compiler);
+  const dir = keepDir ?? mkdtempSync(join(tmpdir(), "sign-native-"));
+  mkdirSync(dir, { recursive: true });
+  const phases = [];
+  const run = (label, args) => {
+    const stats = runWorker(worker, args);
+    phases.push({ label, ...stats });
+    if (log) log(label, stats);
+    return stats;
+  };
+  const genFromWords = (wordsPath) => {
+    const cut = join(dir, "cut.words");
+    const side = join(dir, "cut.json");
+    const out = join(dir, "out.wasm");
+    run("analyze", ["analyze", "--words", wordsPath, "--cut", cut, "--side", side]);
+    run("gen", ["gen", "--cut", cut, "--side", side, "--out", out]);
+    return readFileSync(out);
+  };
+  let bytes;
+  try {
+    if (mode === "direct") {
+      const out = join(dir, "out.wasm");
+      const args = ["bytes", "--src", srcPath, "--out", out];
+      if (pkgsDir) args.push("--pkgs", pkgsDir);
+      if (stPath) args.push("--st", stPath);
+      run("bytes", args);
+      bytes = readFileSync(out);
+    } else if (mode === "cut") {
+      const words = join(dir, "stage1.words");
+      const args = ["stage1", "--src", srcPath, "--out", words];
+      if (pkgsDir) args.push("--pkgs", pkgsDir);
+      if (stPath) args.push("--st", stPath);
+      run("stage1", args);
+      bytes = genFromWords(words);
+    } else if (mode === "split") {
+      if (!pkgsDir) throw new Error("--split needs --pkgs");
+      const src = readFileSync(srcPath, "utf8");
+      const spreadOrder = [...src.matchAll(/^([A-Za-z_][A-Za-z0-9_]*)@~/gm)].map((m) => m[1]);
+      const pkgNames = readdirSync(pkgsDir).filter((f) => f.endsWith(".sn")).map((f) => basename(f, ".sn"));
+      const names = [...new Set([...spreadOrder.filter((n) => pkgNames.includes(n)),
+        ...pkgNames.sort()])];
+      const wordsFiles = [];
+      for (const name of names) {
+        const modSrc = join(dir, `${name}-src.sn`);
+        writeFileSync(modSrc, `${name}@~\n`);
+        const words = join(dir, `${name}.words`);
+        run(`stage1-${name}`, ["stage1", "--src", modSrc, "--pkgs", pkgsDir, "--out", words]);
+        wordsFiles.push(words);
+      }
+      const stubDir = join(dir, "stubs");
+      mkdirSync(stubDir, { recursive: true });
+      names.forEach((name, i) => {
+        writeFileSync(join(stubDir, `${name}.sn`), stubSource(readWords(wordsFiles[i])));
+      });
+      const mainWords = join(dir, "main.words");
+      const args = ["stage1", "--src", srcPath, "--pkgs", stubDir, "--out", mainWords];
+      if (stPath) args.push("--st", stPath);
+      run("stage1-main", args);
+      const inputs = [...wordsFiles, mainWords].map(readWords);
+      const merged = mergeStage1(inputs, { stubInputs: [...names.map(() => false), true] });
+      const mergedWords = join(dir, "merged.words");
+      writeWords(mergedWords, merged);
+      phases.push({ label: "merge", words: merged.length });
+      if (log) log("merge", { words: merged.length });
+      bytes = genFromWords(mergedWords);
+    } else {
+      throw new Error(`unknown mode ${mode}`);
+    }
+  } finally {
+    if (!keepDir) rmSync(dir, { recursive: true, force: true });
+  }
+  new WebAssembly.Module(bytes);
+  return { bytes, phases, compilerSha: sha, compilerSize: size, worker };
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  const argv = process.argv.slice(2);
+  let compiler = null, input = null, out = null, stPath = null, pkgsDir = null;
+  let mode = "direct", keepDir = null, quiet = false;
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === "--compiler") compiler = argv[++i];
+    else if (a === "-o") out = argv[++i];
+    else if (a === "--st") stPath = argv[++i];
+    else if (a === "--pkgs") pkgsDir = argv[++i];
+    else if (a === "--split") mode = "split";
+    else if (a === "--cut") mode = "cut";
+    else if (a === "--keep-dir") keepDir = argv[++i];
+    else if (a === "--quiet" || a === "-q") quiet = true;
+    else if (a.startsWith("-")) { console.error(`sign-native: unknown option ${a}`); process.exit(2); }
+    else if (input === null) input = a;
+    else { console.error(`sign-native: unexpected argument ${a}`); process.exit(2); }
+  }
+  if (!compiler || !input) {
+    console.error("usage: sign-native --compiler rung.wasm input.sn [-o out.wasm] [--st f] [--pkgs dir] [--split|--cut]");
+    process.exit(2);
+  }
+  out ??= join(dirname(input), `${basename(input).replace(/\.sn$/, "")}.wasm`);
+  const t0 = Date.now();
+  const { bytes, phases } = compileNative({
+    compiler, srcPath: input, pkgsDir, stPath, mode, keepDir,
+    log: quiet ? null : (label, s) => console.error(
+      `${label}: heap ${s.heap ?? "-"} rss_kb ${s.rss_kb ?? "-"} ms ${s.ms ?? s.wall_ms ?? "-"}`),
+  });
+  writeFileSync(out, bytes);
+  console.log(`${out}: ${bytes.length}B sha256 ${sha256(bytes)} (${mode}, ${Date.now() - t0}ms, phases ${phases.length})`);
+}
