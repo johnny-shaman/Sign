@@ -104,9 +104,55 @@ export interface DefEntry {
  *  many mouths it has. A bracket seat is one mouth, never
  *  split into its elements; a defaulted mouth is still a
  *  mouth. An untraced function (L) gives no count. */
+/** A mouth kind the DESIGNER ASSERTS, in the header,
+ *  where the compiler's own harvest cannot prove it.
+ *  This is an axiom surface, stated plainly: the
+ *  harvest joins every feeder it can account for, and
+ *  the join sometimes allows a shape the program in
+ *  fact never produces (a length-1 vessel with a
+ *  record element reaching a cons-chain mouth, say).
+ *  No static check can distinguish that true exclusion
+ *  from a false one, so an assertion is trusted
+ *  exactly as written — a wrong or stale assertion is
+ *  a SILENT WRONG ANSWER, the one failure class this
+ *  compiler otherwise refuses. Assertions are
+ *  therefore kept few, named, and attached to the
+ *  definition whose mouth they describe; the .st
+ *  spelling stands in its own `assertions` section so
+ *  an axiom never masquerades as a derived type.
+ *
+ *  The kind states what values can arrive at the
+ *  mouth, before the pattern wrap: `scalar` is a
+ *  non-vessel (number, word, char, address, function,
+ *  structure — opened as the length-1 vessel of
+ *  itself), `record` a vessel of the stated element
+ *  kind, `shapes` a vessel separated by length (each
+ *  alternative an exact length with the element kind
+ *  at every position, `tail` the element kind for
+ *  lengths no alternative lists), `unknown` no claim.
+ *  A length no alternative lists and no tail covers
+ *  is unasserted: the standing projection applies
+ *  there, exactly as without an assertion. */
+export type AssertedKind =
+  | { readonly t: "scalar" }
+  | { readonly t: "record"; readonly elem: AssertedKind }
+  | {
+      readonly t: "shapes";
+      readonly alts: readonly {
+        readonly len: number;
+        readonly pos: readonly AssertedKind[];
+      }[];
+      readonly tail?: AssertedKind;
+    }
+  | { readonly t: "unknown" };
+
 export interface HeaderSig {
   readonly fn: boolean;
   readonly arity?: number;
+  /** Designer-asserted mouth kinds (see AssertedKind),
+   *  one slot per mouth in order; an absent slot
+   *  asserts nothing. AXIOM: trusted as written. */
+  readonly assertedMouths?: readonly (AssertedKind | undefined)[];
   /** For a name the file uses without defining it — an
    *  input, the file's @ side — the shape of value the
    *  header states for it, when that shape is one a host
@@ -262,6 +308,8 @@ export function printTree(tree: Tree): string {
     case "apply":
       return `(apply ${printTree(tree.fn)} ${printTree(tree.arg)})`;
     case "marked": {
+      if (tree.marks.length === 1 && tree.marks[0] === "dynpos") return printTree(tree.core);
+      if (tree.marks.length === 1 && tree.marks[0] === "dynname") return `${printTree(tree.core)}~`;
       if (tree.marks.length === 1 && tree.marks[0] === ",map") {
         const printed = printTree(tree.core);
         return printed.endsWith("]") ? `${printed.slice(0, -1)},]` : `${printed},`;
@@ -1599,6 +1647,159 @@ function collectNames(tree: Tree | BlockBody, into: Set<string>): void {
   for (const c of treeChildren(tree)) collectNames(c, into);
 }
 
+/** How a mouth received its name, for the dynamic
+ *  index reading (designer, 2026-12-11): a number is
+ *  not received by reference, so a bare mouth's name
+ *  in key position is a dynamic position
+ *  (`[~xs] i ? xs ' i`); a name is a vessel received
+ *  by reference and peeled one stage, so `k~` where
+ *  k is a whole-vessel spread binding is a dynamic
+ *  field name (`[~p] [~k] ? p ' k~`). The meanings
+ *  separate by how the key was received. A pattern
+ *  projection is neither: its name in key position
+ *  keeps the field-name reading. The rewrite marks
+ *  the two dynamic keys (`dynpos` / `dynname`) so
+ *  every stage reads them explicitly; every other
+ *  key stays literal (R26), and the crossed forms —
+ *  a whole-vessel name unpeeled in key position, a
+ *  bare mouth's name peeled — are refused by name. */
+type MouthKind = "bare" | "whole" | "proj";
+
+function mouthKindsOf(elems: readonly PatternElem[], into: Map<string, MouthKind>): void {
+  for (const elem of elems) {
+    if (elem.type === "name") into.set(elem.name, "proj");
+    else if (elem.type === "spread") into.set(elem.name, "whole");
+    else mouthKindsOf(elem.elems, into);
+  }
+}
+
+function rewriteDynKeys(
+  tree: Tree | BlockBody,
+  line: number,
+  scope: ReadonlyMap<string, MouthKind>,
+): Tree | BlockBody {
+  if (tree.type === "block") {
+    return {
+      type: "block",
+      rows: tree.rows.map((row) =>
+        row.type === "row"
+          ? { ...row, tree: rewriteDynKeys(row.tree, row.line, scope) as Tree }
+          : {
+              ...row,
+              cond: rewriteDynKeys(row.cond, row.line, scope) as Tree,
+              value: rewriteDynKeys(row.value, row.line, scope) as Tree | BlockBody,
+            },
+      ),
+    };
+  }
+  switch (tree.type) {
+    case "name":
+    case "literal":
+    case "unit":
+    case "void":
+      return tree;
+    case "bracket":
+      return { type: "bracket", inner: rewriteDynKeys(tree.inner, line, scope) as Tree };
+    case "marked":
+      return { type: "marked", marks: tree.marks, core: rewriteDynKeys(tree.core, line, scope) as Tree };
+    case "product":
+    case "construct":
+      return { ...tree, items: tree.items.map((t) => rewriteDynKeys(t, line, scope) as Tree) };
+    case "compose":
+      return { ...tree, stages: tree.stages.map((t) => rewriteDynKeys(t, line, scope) as Tree) };
+    case "apply":
+      return {
+        ...tree,
+        fn: rewriteDynKeys(tree.fn, line, scope) as Tree,
+        arg: rewriteDynKeys(tree.arg, line, scope) as Tree,
+      };
+    case "pointfree":
+      return { ...tree, args: tree.args.map((t) => rewriteDynKeys(t, line, scope) as Tree) };
+    case "struct":
+      return {
+        type: "struct",
+        fields: tree.fields.map((f) => ({ name: f.name, value: rewriteDynKeys(f.value, line, scope) as Tree })),
+      };
+    case "infix": {
+      const left = rewriteDynKeys(tree.left, line, scope) as Tree;
+      if (tree.op !== "'") {
+        return { ...tree, left, right: rewriteDynKeys(tree.right, line, scope) as Tree };
+      }
+      const key = tree.right;
+      if (key.type === "name") {
+        const kind = scope.get(key.text);
+        if (kind === "bare") {
+          return { ...tree, left, right: { type: "marked", marks: ["dynpos"], core: key } };
+        }
+        if (kind === "whole") {
+          throw new SignSyntaxError(
+            line,
+            `a name received by reference is peeled one stage in key position: write ${key.text}~ (dynamic name index)`,
+          );
+        }
+        return { ...tree, left };
+      }
+      if (
+        key.type === "marked" &&
+        key.marks.length === 1 &&
+        key.marks[0] === "_~" &&
+        key.core.type === "name"
+      ) {
+        const kind = scope.get(key.core.text);
+        if (kind === "whole") {
+          return { ...tree, left, right: { type: "marked", marks: ["dynname"], core: key.core } };
+        }
+        if (kind === "bare") {
+          throw new SignSyntaxError(
+            line,
+            `a number is not received by reference: ${key.core.text}~ does not peel a bare mouth (dynamic position is written ${key.core.text})`,
+          );
+        }
+        return { ...tree, left };
+      }
+      return { ...tree, left, right: rewriteDynKeys(key, line, scope) as Tree };
+    }
+    case "lambda": {
+      const inner = new Map(scope);
+      let rows = tree.rows;
+      if (rows !== undefined) {
+        // A default reads the mouths before it (R107):
+        // rewrite each default under the scope so far,
+        // then bind its own row.
+        const out: ParamRow[] = [];
+        for (const row of rows) {
+          if (row.type === "name") {
+            out.push(
+              row.default !== undefined
+                ? { ...row, default: rewriteDynKeys(row.default, line, inner) as Tree }
+                : row,
+            );
+            inner.set(row.name, "bare");
+          } else {
+            mouthKindsOf(row.elems, inner);
+            out.push(row);
+          }
+        }
+        rows = out;
+      } else if (tree.seats !== undefined) {
+        for (const seat of tree.seats) {
+          if (seat.type === "name") inner.set(seat.name, "bare");
+          else mouthKindsOf(seat.elems, inner);
+        }
+      } else if (tree.pattern !== undefined) {
+        mouthKindsOf(tree.pattern, inner);
+      } else {
+        for (const p of tree.params) inner.set(p, "bare");
+      }
+      return {
+        ...tree,
+        ...(rows !== undefined ? { rows } : {}),
+        body: rewriteDynKeys(tree.body, line, inner),
+      };
+    }
+  }
+}
+
 export function readProgram(source: string, header?: ReadonlyMap<string, HeaderSig>, options?: { imports?: ReadonlyMap<string, string>; resolving?: ReadonlySet<string> }): ReadResult {
   const definitions = new Map<string, DefEntry>();
   const lines: ReadLine[] = [];
@@ -2272,6 +2473,30 @@ export function readProgram(source: string, header?: ReadonlyMap<string, HeaderS
 
   const resolvePlace = (name: string): Tree | undefined => definitions.get(name)?.tree;
   for (const row of rows) checkWritePlaces(row.tree, row.line, resolvePlace);
+
+  // The dynamic-index reading: mouth scope decides
+  // what a name in key position means (see
+  // rewriteDynKeys). Applied once, at the door, so
+  // every stage sees the same marked keys.
+  const rewritten = new WeakMap<Tree, Tree>();
+  const dyn = (tree: Tree, line: number): Tree => {
+    const hit = rewritten.get(tree);
+    if (hit !== undefined) return hit;
+    const out = rewriteDynKeys(tree, line, new Map()) as Tree;
+    rewritten.set(tree, out);
+    return out;
+  };
+  for (let r = 0; r < rows.length; r++) {
+    const row = rows[r] as ReadRow;
+    rows[r] = { ...row, tree: dyn(row.tree, row.line) };
+  }
+  for (let l = 0; l < lines.length; l++) {
+    const row = lines[l] as ReadLine;
+    lines[l] = { ...row, tree: dyn(row.tree, row.line) };
+  }
+  for (const [name, entry] of definitions) {
+    definitions.set(name, { ...entry, tree: dyn(entry.tree, 0) });
+  }
 
   return { definitions, lines, rows, imports };
 }

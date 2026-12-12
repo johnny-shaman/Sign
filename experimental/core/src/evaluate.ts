@@ -62,7 +62,10 @@
  * the data only, in written order.
  *
  * Not in this subset (refused by name, V12 — never silently
- * answered): computed keys of `'`, the content beyond an
+ * answered): computed keys of `'` beyond the dynamic
+ * forms (a bare mouth's number as position, a name by
+ * reference peeled `k~` as field name — designer,
+ * 2026-12-11), the content beyond an
  * address and the answer of a `#` write that would write,
  * and `|…|`/`||…||` enclosures. The value stage rides its own
  * stack (generators on an array, turned by one loop), so
@@ -85,6 +88,21 @@ export class SignNotYetError extends Error {
 
 class ResourceDepthError extends Error {}
 class ResourceWorkError extends Error {}
+
+/** A host device bound at a place address (2026-12-12,
+ *  file-IO stream piece): the output/input proc that
+ *  absorbs device difference. The region protocol is
+ *  words at the place's width; index 0 is the first word
+ *  at the bound base. A read past the written words, a
+ *  failed device, and a refused write all answer `!_` —
+ *  not-yet, end, and failure are the presence coproduct's
+ *  absent side, one answer. Without a bound device the
+ *  standing V12 refusal for `#` and address content is
+ *  unchanged. */
+export interface PlaceDevice {
+  readWord(index: number): bigint | undefined;
+  writeWords(index: number, words: readonly bigint[]): boolean;
+}
 
 /** A tail call asking the body loop to run the next call in
  *  its place (V10). `site` remembers that the call sat at an
@@ -287,7 +305,14 @@ function collectFieldRefs(tree: Tree, into: Set<string>): void {
       break;
     case "infix":
       collectFieldRefs(tree.left, into);
-      if (tree.op !== "'") collectFieldRefs(tree.right, into); // a get's key is a literal, not a read
+      // A get's literal key is not a read; a dynamic key
+      // (dynpos/dynname, marked by the reader from the
+      // mouth's receiving form) reads its mouth.
+      if (tree.op !== "'") collectFieldRefs(tree.right, into);
+      else if (
+        tree.right.type === "marked" &&
+        (tree.right.marks[0] === "dynpos" || tree.right.marks[0] === "dynname")
+      ) collectFieldRefs(tree.right.core, into);
       break;
     case "marked":
       collectFieldRefs(tree.core, into);
@@ -498,10 +523,27 @@ class Evaluator {
   private work = 0;
   private readonly nestLimit: number;
   private readonly workLimit: number;
+  private readonly devices: ReadonlyMap<bigint, PlaceDevice>;
 
-  constructor(nestLimit: number, workLimit: number) {
+  constructor(nestLimit: number, workLimit: number, devices?: ReadonlyMap<bigint, PlaceDevice>) {
     this.nestLimit = nestLimit;
     this.workLimit = workLimit;
+    this.devices = devices ?? new Map();
+  }
+
+  /** The device whose region holds this place, and the
+   *  word index of the place inside it. The nearest base
+   *  at or below the address wins; the offset must land
+   *  on the place's width. */
+  private deviceAt(at: bigint, width: number): { device: PlaceDevice; index: number } | undefined {
+    let best: { base: bigint; device: PlaceDevice } | undefined;
+    for (const [base, device] of this.devices) {
+      if (base <= at && (best === undefined || base > best.base)) best = { base, device };
+    }
+    if (best === undefined) return undefined;
+    const offset = at - best.base;
+    if (width <= 0 || offset % BigInt(width) !== 0n) return undefined;
+    return { device: best.device, index: Number(offset / BigInt(width)) };
   }
 
   private notice(line: number, reason: Notice["reason"]): void {
@@ -1826,7 +1868,48 @@ class Evaluator {
     const target = (yield { tree: tree.left, env: env, line: line });
     const keyTree = tree.right;
     if (keyTree.type === "unit") return VOID; // the key `_` (R26)
-    const key = this.readKey(keyTree, line);
+    // The dynamic keys (designer, 2026-12-11): the
+    // reader marks a bare mouth's name in key position
+    // `dynpos` — a number is not received by reference,
+    // so it is a position — and `k~` over a whole-vessel
+    // binding `dynname` — the name, received by
+    // reference and peeled one stage, is the field
+    // name. A dynamic position that is not an Int, and
+    // a dynamic name that is not text (a string, a
+    // char, a sequence of chars — what `[~k]` receives
+    // for `` `x` `` / `` `xy` `` / `[\x \y]`), name no
+    // place: `!_`, as an absent field or an outside
+    // position is. From here the key is the literal
+    // key it resolved to.
+    let key: ReturnType<Evaluator["readKey"]>;
+    if (
+      keyTree.type === "marked" &&
+      keyTree.marks.length === 1 &&
+      (keyTree.marks[0] === "dynpos" || keyTree.marks[0] === "dynname")
+    ) {
+      const keyValue = (yield { tree: keyTree.core, env: env, line: line });
+      if (keyTree.marks[0] === "dynpos") {
+        if (keyValue.type !== "int") return VOID;
+        const at = keyValue.value > 2147483647n
+          ? 2147483647
+          : keyValue.value < -2147483648n
+            ? -2147483648
+            : Number(keyValue.value);
+        key = { kind: "pos", at };
+      } else {
+        const text = keyValue.type === "str"
+          ? keyValue.text
+          : keyValue.type === "char"
+            ? String.fromCodePoint(keyValue.code)
+            : keyValue.type === "seq" && keyValue.items.every((item) => item.type === "char")
+              ? keyValue.items.map((item) => String.fromCodePoint((item as { code: number }).code)).join("")
+              : undefined;
+        if (text === undefined) return VOID;
+        key = { kind: "name", name: text };
+      }
+    } else {
+      key = this.readKey(keyTree, line);
+    }
     if (target.type === "void" || target.type === "fn") return VOID;
     if (target.type === "place") {
       // An address (R26/R62): a position key reads the
@@ -1839,6 +1922,13 @@ class Evaluator {
       if (key.kind === "name") return VOID;
       if (key.kind === "pos") {
         if (key.at < 0) return VOID;
+        // A host-bound device place reads its word; past
+        // the written words, and on a failed device, !_.
+        const bound = this.deviceAt(target.at, target.width);
+        if (bound !== undefined) {
+          const word = bound.device.readWord(bound.index + key.at);
+          return word === undefined ? VOID : { type: "int", value: word };
+        }
         throw new SignNotYetError(line, "the content beyond an address (read by the hardware side; V12)");
       }
       if (key.kind === "one") {
@@ -1857,6 +1947,11 @@ class Evaluator {
       if (key.kind === "name") return VOID;
       if (key.kind === "pos") {
         if (key.at < 0 || key.at >= target.count) return VOID;
+        const bound = this.deviceAt(target.base, target.width);
+        if (bound !== undefined) {
+          const word = bound.device.readWord(bound.index + target.from + key.at * target.step);
+          return word === undefined ? VOID : { type: "int", value: word };
+        }
         throw new SignNotYetError(line, "the content beyond an address (read by the hardware side; V12)");
       }
       if (key.kind === "one") {
@@ -1953,6 +2048,26 @@ class Evaluator {
     if (op === "'") return yield* this.evalGet(tree, env, line);
 
     if (op === "#") {
+      // A write to a host-bound device place (2026-12-12):
+      // the proc absorbs the device; the write carries a
+      // word or a row of words (chars by code point, birth
+      // erased as in the final binary), answers the
+      // destination place on success and !_ on failure.
+      // A void or function value writes nothing, !_ as
+      // below. Unbound places keep the V12 posture.
+      if (this.devices.size > 0) {
+        const target = yield { tree: left, env: env, line: line };
+        if (target.type === "place") {
+          const bound = this.deviceAt(target.at, target.width);
+          if (bound !== undefined) {
+            const written = yield* this.atSite((yield { tree: right, env: env, line: line }), true, line);
+            if (written.type === "fn" || written.type === "void") return VOID;
+            const words = deviceWords(written);
+            if (words === undefined) return VOID;
+            return bound.device.writeWords(bound.index, words) ? target : VOID;
+          }
+        }
+      }
       // A write through a place: the write itself is the
       // hardware side's act, and its answer is V12 even in
       // the spec's value stage — refused by name here. A
@@ -3096,8 +3211,32 @@ class Evaluator {
  * 10,000 and 20,000,000 units of work per running line,
  * both changeable (tests shrink them).
  */
-export function evaluateProgram(source: string, options?: { nestLimit?: number; workLimit?: number; header?: ReadonlyMap<string, HeaderSig>; imports?: ReadonlyMap<string, string> }): EvaluateResult {
-  return new Evaluator(options?.nestLimit ?? 10000, options?.workLimit ?? 20000000).run(source, options?.header, options?.imports);
+export function evaluateProgram(source: string, options?: { nestLimit?: number; workLimit?: number; header?: ReadonlyMap<string, HeaderSig>; imports?: ReadonlyMap<string, string>; devices?: ReadonlyMap<bigint, PlaceDevice> }): EvaluateResult {
+  return new Evaluator(options?.nestLimit ?? 10000, options?.workLimit ?? 20000000, options?.devices).run(source, options?.header, options?.imports);
+}
+
+/** The words a `#` write to a bound device carries: a
+ *  word, a row of words, or text by code point. Anything
+ *  else is not data a write carries: undefined, and the
+ *  write answers !_ without writing. */
+function deviceWords(value: Value): bigint[] | undefined {
+  const one = (v: Value): bigint | undefined =>
+    v.type === "int" || v.type === "uint" ? v.value
+    : v.type === "char" ? BigInt(v.code)
+    : v.type === "place" ? v.at
+    : undefined;
+  if (value.type === "str") return [...value.text].map((ch) => BigInt(ch.codePointAt(0) as number));
+  if (value.type === "seq") {
+    const words: bigint[] = [];
+    for (const item of value.items) {
+      const word = one(item);
+      if (word === undefined) return undefined;
+      words.push(word);
+    }
+    return words;
+  }
+  const word = one(value);
+  return word === undefined ? undefined : [word];
 }
 
 /**
