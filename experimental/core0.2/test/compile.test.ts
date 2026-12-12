@@ -2849,3 +2849,31 @@ test("projection CSE: repeated pure projection under gets and scalar gets share 
   const { values } = evaluateProgram(src);
   assert.equal(printValue(values[values.length - 2]?.value as never), "24");
 });
+
+test("projection CSE: a branch condition and its arm share one scope", () => {
+  const src = [
+    "headC : [[~h] [~t] ~tl] ?",
+    "\th",
+    "tailC : [h [~t] ~tl] ?",
+    "\tt ' 0 : t",
+    "\tpush [0] 0 ' 1~",
+    "push : [~acc] x ?",
+    "\tacc [x]",
+    "f : [~cell] ?",
+    "\t(headC cell) ' 0 : (headC cell) ' 0 + (headC cell) ' 1",
+    "\t7",
+    "hh : [~x] ?",
+    "\tx ' 0 : x ' 0 + x ' 1",
+    "\t0",
+    "r1 : f [[7, 8], [9, 0], 0]",
+    "r2 : hh [5 6]",
+    "r3 : hh [0 6]",
+  ].join("\n");
+  const { exports, skipped } = runWasm(src);
+  assert.deepEqual(skipped, []);
+  assert.equal(val((exports["r1"] as Exported)()), 15n);
+  assert.equal(val((exports["r2"] as Exported)()), 11n);
+  assert.equal(val((exports["r3"] as Exported)()), 6n);
+  const { values } = evaluateProgram(src);
+  assert.deepEqual(values.slice(-3).map((v) => printValue(v.value as never)), ["15", "11", "6"]);
+});

@@ -4441,9 +4441,10 @@ interface FnEmit {
    *  vessel never escapes as a value, so identity
    *  cannot observe the sharing. */
   readonly projFns: ReadonlySet<string>;
-  /** CSE cache for the expression being emitted:
-   *  pure projection vessels and scalar gets, by
-   *  key. Cleared at each top-level emit; entries
+  /** CSE cache for the scope being emitted: pure
+   *  projection vessels and name gets, by key.
+   *  Cleared at each top-level emit; a branch row's
+   *  condition and arm share one scope, and entries
    *  made inside a conditional arm do not leak out
    *  (the & and | cases restore the outer cache). */
   cse: Map<string, { v: number; f: number }>;
@@ -4452,6 +4453,13 @@ interface FnEmit {
    *  expression being emitted — caching a single
    *  occurrence only adds a spill. */
   cseWanted: ReadonlySet<string>;
+  /** Projection keys with exactly one bare (value)
+   *  occurrence beside at least one get occurrence:
+   *  the bare occurrence may load the vessel the get
+   *  computed, because only one copy ever escapes as
+   *  a value, so identity cannot observe the sharing.
+   *  Two bare occurrences never share. */
+  cseBareWanted: ReadonlySet<string>;
 }
 
 function checkEnvOf(e: FnEmit): CheckEnv {
@@ -5465,32 +5473,63 @@ function emitBindForce(
  *  where tailEligible has proven the tree can never
  *  answer `!_` (a branch arm, whose `!_` would have
  *  fallen through). */
+/** The CSE keys worth caching across a set of trees
+ *  read as one scope (one expression, or a branch
+ *  row's condition and arm together): get-over-
+ *  projection and name-get keys occurring at least
+ *  twice, plus projection keys whose single bare
+ *  occurrence stands beside a get occurrence. */
+function cseWantedOf(e: FnEmit, trees: readonly unknown[]): { wanted: Set<string>; bareWanted: Set<string> } {
+  const counts = new Map<string, number>();
+  const bare = new Map<string, number>();
+  const scan = (t: unknown): void => {
+    if (t === null || typeof t !== "object") return;
+    const node = t as Tree;
+    if (node.type === "infix" && node.op === "'") {
+      const left = node.left.type === "bracket" ? node.left.inner : node.left;
+      if (left.type === "apply" && left.fn.type === "name" && left.arg.type === "name" && e.projFns.has(left.fn.text)) {
+        const k = `proj:${left.fn.text}:${left.arg.text}`;
+        counts.set(k, (counts.get(k) ?? 0) + 1);
+        scan(node.right);
+        return;
+      }
+      if (node.left.type === "name") {
+        const k = staticKey(node.right);
+        if (k !== undefined && k.kind === "pos") {
+          const key = `get:${node.left.text}:${k.at}`;
+          counts.set(key, (counts.get(key) ?? 0) + 1);
+        }
+      }
+    } else if (
+      node.type === "apply" && node.fn.type === "name" && node.arg.type === "name" && e.projFns.has(node.fn.text)
+    ) {
+      const k = `proj:${node.fn.text}:${node.arg.text}`;
+      bare.set(k, (bare.get(k) ?? 0) + 1);
+      return;
+    }
+    for (const v of Object.values(node)) {
+      if (Array.isArray(v)) for (const i of v) scan(i);
+      else scan(v);
+    }
+  };
+  for (const t of trees) scan(t);
+  const wanted = new Set([...counts].filter(([, n]) => n >= 2).map(([k]) => k));
+  const bareWanted = new Set<string>();
+  for (const [k, n] of bare) {
+    if (n === 1 && (counts.get(k) ?? 0) >= 1) {
+      wanted.add(k);
+      bareWanted.add(k);
+    }
+  }
+  return { wanted, bareWanted };
+}
+
 function emit(e: FnEmit, tree: Tree, tail = false, site = false, verbatim = false): void {
   if (e.cseDepth === 0) {
     e.cse.clear();
-    const counts = new Map<string, number>();
-    const scan = (t: Tree): void => {
-      if (t.type === "infix" && t.op === "'") {
-        const left = t.left.type === "bracket" ? t.left.inner : t.left;
-        if (left.type === "apply" && left.fn.type === "name" && left.arg.type === "name" && e.projFns.has(left.fn.text)) {
-          const k = `proj:${left.fn.text}:${left.arg.text}`;
-          counts.set(k, (counts.get(k) ?? 0) + 1);
-        }
-        if (t.left.type === "name") {
-          const k = staticKey(t.right);
-          if (k !== undefined && k.kind === "pos") {
-            const key = `get:${t.left.text}:${k.at}`;
-            counts.set(key, (counts.get(key) ?? 0) + 1);
-          }
-        }
-      }
-      for (const v of Object.values(t)) {
-        if (Array.isArray(v)) for (const i of v) if (typeof i === "object" && i !== null && "type" in i) scan(i as Tree);
-        else if (typeof v === "object" && v !== null && "type" in v) scan(v as Tree);
-      }
-    };
-    scan(tree);
-    e.cseWanted = new Set([...counts].filter(([, n]) => n >= 2).map(([k]) => k));
+    const { wanted, bareWanted } = cseWantedOf(e, [tree]);
+    e.cseWanted = wanted;
+    e.cseBareWanted = bareWanted;
   }
   // Projection CSE, first form: a get over a pure
   // projection call on a name — (headC cell) ' 1 and
@@ -5513,13 +5552,18 @@ function emit(e: FnEmit, tree: Tree, tail = false, site = false, verbatim = fals
       try { emitGet(e, tree, t); } finally { e.cseDepth--; }
       return;
     }
-    // Second form: a scalar get on a name — the pair
-    // is a word and a flag, sharing it is invisible.
+    // Second form: a position get on a name — the
+    // pair is a word and a flag, and a repeated load
+    // of the same slot answers the same word, scalar
+    // or vessel pointer alike, so sharing it is
+    // invisible. Address and closure targets stay
+    // out: an address read can observe a write, and
+    // a closure get is not a slot load.
     if (tree.left.type === "name" && (e.params.has(tree.left.text) || e.patternLocals.has(tree.left.text))) {
       const k = staticKey(tree.right);
       if (k !== undefined && k.kind === "pos") {
-        const c = checkExpr(tree, checkEnvOf(e));
-        if (!("reason" in c) && (c.kind === "int" || c.kind === "char" || c.kind === "uint")) {
+        const c = checkExpr(tree.left, checkEnvOf(e));
+        if (!("reason" in c) && c.kind !== "addr" && c.kind !== "closure") {
           const key = `get:${tree.left.text}:${k.at}`;
           if (!e.cseWanted.has(key)) { e.cseDepth++; try { emitGet(e, tree); } finally { e.cseDepth--; } return; }
           const hit = e.cse.get(key);
@@ -5534,6 +5578,29 @@ function emit(e: FnEmit, tree: Tree, tail = false, site = false, verbatim = fals
         }
       }
     }
+  }
+  // Third form: the single bare projection beside a
+  // get occurrence (the branch-row shape: the
+  // condition reads (tailC cell) ' 1, the arm passes
+  // tailC cell on). One copy escapes as a value, so
+  // loading the vessel the get computed — or
+  // computing it here for the get to read — cannot
+  // be observed by identity. Tail position keeps
+  // its return_call and does not share.
+  if (
+    !tail && tree.type === "apply" && tree.fn.type === "name" && tree.arg.type === "name" &&
+    e.projFns.has(tree.fn.text) && e.cseBareWanted.has(`proj:${tree.fn.text}:${tree.arg.text}`)
+  ) {
+    const key = `proj:${tree.fn.text}:${tree.arg.text}`;
+    const hit = e.cse.get(key);
+    if (hit !== undefined) { load(e, hit); return; }
+    const t = freshTemp(e);
+    e.cseDepth++;
+    try { emitTree(e, tree, false, site, verbatim); } finally { e.cseDepth--; }
+    spill(e, t);
+    e.cse.set(key, t);
+    load(e, t);
+    return;
   }
   e.cseDepth++;
   try { emitTree(e, tree, tail, site, verbatim); } finally { e.cseDepth--; }
@@ -5932,6 +5999,21 @@ function emitBlock(e: FnEmit, body: BlockBody, tail = false, verbatim = false): 
       spill(e, t);
       setPair(e, result, [0x20, ...uleb(t.v)], [0x20, ...uleb(t.f)]);
     } else {
+      // The condition and the arm are one CSE scope:
+      // the condition is always read before the arm,
+      // and both stand under the same not-taken guard,
+      // so a projection or get the condition computed
+      // dominates the arm. Entries made in the row do
+      // not leak to later rows (the outer cache is
+      // restored), and outer entries carry in.
+      const savedCse = e.cse;
+      const savedWanted = e.cseWanted;
+      const savedBareWanted = e.cseBareWanted;
+      const rowScope = cseWantedOf(e, [row.cond, row.value]);
+      e.cse = new Map(savedCse);
+      e.cseWanted = new Set([...savedWanted, ...rowScope.wanted]);
+      e.cseBareWanted = new Set([...savedBareWanted, ...rowScope.bareWanted]);
+      e.cseDepth++;
       const ct = freshTemp(e);
       // A condition is read at a site: a function
       // value there does not take the row, as the
@@ -5952,6 +6034,10 @@ function emitBlock(e: FnEmit, body: BlockBody, tail = false, verbatim = false): 
       const verb = tail || verbatim;
       if (row.value.type === "block") emitBlock(e, row.value, elig, verb);
       else emit(e, row.value, elig, false, verb);
+      e.cseDepth--;
+      e.cse = savedCse;
+      e.cseWanted = savedWanted;
+      e.cseBareWanted = savedBareWanted;
       spill(e, vt);
       e.out.push(0x20, ...uleb(vt.f), 0x04, 0x40); // if the value is not !_
       setPair(e, result, [0x20, ...uleb(vt.v)], [0x20, ...uleb(vt.f)]);
@@ -9255,6 +9341,7 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
       cse: new Map(),
       cseDepth: 0,
       cseWanted: new Set(),
+      cseBareWanted: new Set(),
     });
     // Local declarations: runs of equal types.
     const frame = (e: FnEmit): number[] => {
