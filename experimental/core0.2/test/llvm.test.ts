@@ -3905,11 +3905,12 @@ test("llvm: piece 13 (-O3) — every definition is bare whole: no %pair anywhere
   // direct — no presence select, no zext bit, no
   // slice-descriptor clamp selects beyond the rest
   // count's one value clamp and the heap-list
-  // link sink's one select (core0.2).
+  // allocation's branch-free selects (core0.2:
+  // free-list probe, bump/node choice, link sink).
   const sum = defIr(result.ir, "define i64 @fn.sum(i64 %a0)");
   assert.ok(!sum.includes("zext"), sum);
   assert.ok(!sum.includes("pres"), sum);
-  assert.equal(sum.split("select").length - 1, 2, sum);
+  assert.equal(sum.split("= select").length - 1, 13, sum);
   // The entry prints through the same runtime calls
   // as at the default level, with the constant flag.
   assert.ok(result.ir.includes("call void @sign_print_result(i64"), result.ir);
@@ -4917,6 +4918,8 @@ test("llvm heap list: list globals and release only where the heap is used", () 
     assert.ok(r.ir.includes("@sign_heap_tail = internal global ptr null"), r.ir);
     assert.ok(r.ir.includes("hrel.head."), r.ir);
     assert.ok(r.ir.includes("hpin."), r.ir);
+    assert.ok(r.ir.includes("@sign_heap_free"), r.ir);
+    assert.ok(r.ir.includes("hrel.push."), r.ir);
   }
 });
 
@@ -4957,4 +4960,30 @@ test("llvm heap list: identity and memo escape survive release", { skip: toolSki
   ].join("\n");
   const lines = runLlvm(src, 60000, "x86-64").lines;
   assert.equal(lines[lines.length - 1], "18");
+});
+
+test("llvm heap list: holes below pinned nodes are freed and reused", { skip: toolSkipX64 }, () => {
+  // Each phase tail-recurses 200,000 turns building
+  // a 65-slot record per turn (musttail: no inner
+  // release), then first-accesses a memoized table,
+  // pinning its node above ~100 MB of garbage in
+  // the same release segment. Release must unlink
+  // past the pin and free-list the holes for exact-
+  // size reuse; stopping at the pin (first slice)
+  // leaks every phase's garbage past the area.
+  const row = Array.from({ length: 64 }, () => "1").join(" ");
+  const lines: string[] = ["sum: [x ~xs]?", "\txs ' 0: x + (sum xs)", "\tx"];
+  for (let i = 0; i < 8; i++) lines.push(`t${i}: [${i + 1} ${i + 2} ${i + 3}]`);
+  for (let i = 0; i < 8; i++) {
+    lines.push(`ph${i}: n a?`);
+    lines.push(`\tn = 0: a + ((t${i} ' 0) | 0)`);
+    lines.push(`\tph${i} (n - 1) (a + ((sum [${row}]) | 0))`);
+  }
+  lines.push("r: " + Array.from({ length: 8 }, (_, i) => `(ph${i} 200000 0)`).join(" + "));
+  const src = lines.join("\n");
+  const expected = String(8 * 200000 * 64 + 36);
+  const out = runLlvm(src, 60000, "x86-64").lines;
+  assert.equal(out[out.length - 1], expected);
+  const out3 = runLlvmO3(src, 60000, "x86-64").lines;
+  assert.equal(out3[out3.length - 1], expected);
 });

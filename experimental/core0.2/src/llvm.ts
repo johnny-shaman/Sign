@@ -5917,38 +5917,80 @@ function analyzeHeapRelease(
  *  header is [prev, next, slots] with the pin bit
  *  (1<<62) clear; the previous tail's next slot
  *  is linked through a scratch sink when there is
- *  no previous node, so allocation stays
- *  branch-free. Exhaustion is unchecked, as in
- *  the other compiled stages. */
+ *  no previous node. Hole reuse (core0.2
+ *  continuation): release past a pinned node
+ *  unlinks the freed nodes below it onto an
+ *  exact-size free list (64 buckets by slots&63,
+ *  head checked for exact size); an allocation
+ *  whose bucket head matches pops and relinks
+ *  that node instead of bumping. The choice is
+ *  branch-free (selects only), so allocation
+ *  never changes the current block — callers
+ *  that phi over the block they allocated in
+ *  stay valid. A reused node's ground is dead
+ *  by the same reachability argument as release
+ *  itself. Exhaustion is unchecked, as in the
+ *  other compiled stages. */
 function genAlloc(g: FnGen, slots: string): string {
+  const bk = g.fresh("hbk.");
+  g.emit(`${bk} = and i64 ${slots}, 63`);
+  const bkp = g.fresh("hbkp.");
+  g.emit(`${bkp} = getelementptr ptr, ptr @sign_heap_free, i64 ${bk}`);
+  const head = g.fresh("hfhead.");
+  g.emit(`${head} = load ptr, ptr ${bkp}, align 8`);
+  const headNull = g.fresh("hfnone.");
+  g.emit(`${headNull} = icmp eq ptr ${head}, null`);
+  const headSafe = g.fresh("hfsafe.");
+  g.emit(`${headSafe} = select i1 ${headNull}, ptr @sign_heap_scratch, ptr ${head}`);
+  const hszp = g.fresh("hfszp.");
+  g.emit(`${hszp} = getelementptr i64, ptr ${headSafe}, i64 2`);
+  const hsz = g.fresh("hfsz.");
+  g.emit(`${hsz} = load i64, ptr ${hszp}, align 8`);
+  const hslots = g.fresh("hfslots.");
+  g.emit(`${hslots} = and i64 ${hsz}, 4611686018427387903`);
+  const exact0 = g.fresh("hfexact0.");
+  g.emit(`${exact0} = icmp eq i64 ${hslots}, ${slots}`);
+  const exact = g.fresh("hfexact.");
+  g.emit(`${exact} = select i1 ${headNull}, i1 false, i1 ${exact0}`);
+  const hnx = g.fresh("hfnx.");
+  g.emit(`${hnx} = getelementptr i64, ptr ${headSafe}, i64 1`);
+  const hnext = g.fresh("hfnext.");
+  g.emit(`${hnext} = load ptr, ptr ${hnx}, align 8`);
+  const newHead = g.fresh("hfnewhead.");
+  g.emit(`${newHead} = select i1 ${exact}, ptr ${hnext}, ptr ${head}`);
+  g.emit(`store ptr ${newHead}, ptr ${bkp}, align 8`);
   const hp = g.fresh("hp.");
   g.emit(`${hp} = load ptr, ptr @sign_heap_ptr`);
   const bytes = g.fresh("hsz.");
   g.emit(`${bytes} = mul i64 ${slots}, 8`);
   const total = g.fresh("htot.");
   g.emit(`${total} = add i64 ${bytes}, 24`);
-  const next = g.fresh("hnext.");
-  g.emit(`${next} = getelementptr i8, ptr ${hp}, i64 ${total}`);
-  g.emit(`store ptr ${next}, ptr @sign_heap_ptr`);
+  const bumpNext = g.fresh("hbumpnext.");
+  g.emit(`${bumpNext} = getelementptr i8, ptr ${hp}, i64 ${total}`);
+  const newPtr = g.fresh("hnewptr.");
+  g.emit(`${newPtr} = select i1 ${exact}, ptr ${hp}, ptr ${bumpNext}`);
+  g.emit(`store ptr ${newPtr}, ptr @sign_heap_ptr`);
+  const node = g.fresh("hnode.");
+  g.emit(`${node} = select i1 ${exact}, ptr ${head}, ptr ${hp}`);
   const tail = g.fresh("htail.");
   g.emit(`${tail} = load ptr, ptr @sign_heap_tail`);
-  g.emit(`store ptr ${tail}, ptr ${hp}, align 8`);
+  g.emit(`store ptr ${tail}, ptr ${node}, align 8`);
   const nx = g.fresh("hnx.");
-  g.emit(`${nx} = getelementptr i64, ptr ${hp}, i64 1`);
+  g.emit(`${nx} = getelementptr i64, ptr ${node}, i64 1`);
   g.emit(`store ptr null, ptr ${nx}, align 8`);
   const szp = g.fresh("hszp.");
-  g.emit(`${szp} = getelementptr i64, ptr ${hp}, i64 2`);
+  g.emit(`${szp} = getelementptr i64, ptr ${node}, i64 2`);
   g.emit(`store i64 ${slots}, ptr ${szp}, align 8`);
-  const isNull = g.fresh("hnone.");
-  g.emit(`${isNull} = icmp eq ptr ${tail}, null`);
+  const tailNull = g.fresh("hnone.");
+  g.emit(`${tailNull} = icmp eq ptr ${tail}, null`);
   const tnx = g.fresh("htnx.");
   g.emit(`${tnx} = getelementptr i64, ptr ${tail}, i64 1`);
   const dst = g.fresh("hlink.");
-  g.emit(`${dst} = select i1 ${isNull}, ptr @sign_heap_scratch, ptr ${tnx}`);
-  g.emit(`store ptr ${hp}, ptr ${dst}, align 8`);
-  g.emit(`store ptr ${hp}, ptr @sign_heap_tail`);
+  g.emit(`${dst} = select i1 ${tailNull}, ptr @sign_heap_scratch, ptr ${tnx}`);
+  g.emit(`store ptr ${node}, ptr ${dst}, align 8`);
+  g.emit(`store ptr ${node}, ptr @sign_heap_tail`);
   const base = g.fresh("hbase.");
-  g.emit(`${base} = getelementptr i8, ptr ${hp}, i64 24`);
+  g.emit(`${base} = getelementptr i8, ptr ${node}, i64 24`);
   return base;
 }
 
@@ -5962,31 +6004,44 @@ function genHeapMark(g: FnGen): string {
 
 /** Delete from the back of the heap list,
  *  unconditionally and GC-less: walk the tail
- *  backwards via prev links, freeing unpinned
- *  nodes, stopping at the mark or at a pinned
- *  node (a memoized record — the phase-crossing
- *  escape, kept by mid-list standing; nodes
- *  before it leak this slice, no free-list
- *  reuse). The bump high-water resets to the
- *  surviving tail node's end, so the contiguous
- *  freed segment is the next allocation's
- *  ground. */
+ *  backwards via prev links to the mark, freeing
+ *  unpinned nodes and unlinking them past any
+ *  pinned node (a memoized record — the
+ *  phase-crossing escape, kept by mid-list
+ *  standing; survivors are relinked in order).
+ *  Freed nodes in the contiguous segment at the
+ *  bump top are reclaimed by resetting the bump
+ *  pointer (contiguity checked node by node
+ *  against the old bump); freed nodes below a
+ *  pinned survivor — the holes — go onto the
+ *  exact-size free list for genAlloc to reuse.
+ *  A node is never both bump-reclaimed and
+ *  free-listed: contiguity breaks at the first
+ *  survivor, and only non-contiguous freed nodes
+ *  are pushed. */
 function genHeapRelease(g: FnGen, mark: string): void {
   const id = g.uniq();
   const head = `hrel.head.${id}`;
   const check = `hrel.check.${id}`;
-  const step = `hrel.step.${id}`;
+  const free = `hrel.free.${id}`;
+  const push = `hrel.push.${id}`;
+  const survive = `hrel.survive.${id}`;
   const done = `hrel.done.${id}`;
-  const empty = `hrel.empty.${id}`;
-  const bump = `hrel.bump.${id}`;
-  const end = `hrel.end.${id}`;
   const t0 = g.fresh("ht0.");
   g.emit(`${t0} = load ptr, ptr @sign_heap_tail`);
+  const bump0 = g.fresh("hbump0.");
+  g.emit(`${bump0} = load ptr, ptr @sign_heap_ptr`);
   const fromBlk = g.curLabel();
   g.emit(`br label %${head}`);
   g.newBlock(head);
   const t = g.fresh("ht.");
-  g.emit(`${t} = phi ptr [ ${t0}, %${fromBlk} ], [ %htprev.${id}, %${step} ]`);
+  g.emit(`${t} = phi ptr [ ${t0}, %${fromBlk} ], [ %htprevF.${id}, %${free} ], [ %htprevF.${id}, %${push} ], [ %htprevS.${id}, %${survive} ]`);
+  const nextSurv = g.fresh("hnsurv.");
+  g.emit(`${nextSurv} = phi ptr [ null, %${fromBlk} ], [ ${nextSurv}, %${free} ], [ ${nextSurv}, %${push} ], [ ${t}, %${survive} ]`);
+  const lastSurv = g.fresh("hlsurv.");
+  g.emit(`${lastSurv} = phi ptr [ null, %${fromBlk} ], [ ${lastSurv}, %${free} ], [ ${lastSurv}, %${push} ], [ %hlsurvS.${id}, %${survive} ]`);
+  const expect = g.fresh("hexpect.");
+  g.emit(`${expect} = phi ptr [ ${bump0}, %${fromBlk} ], [ %hexpectF.${id}, %${free} ], [ %hexpectF.${id}, %${push} ], [ ${expect}, %${survive} ]`);
   const atMark = g.fresh("hmarkeq.");
   g.emit(`${atMark} = icmp eq ptr ${t}, ${mark}`);
   g.emit(`br i1 ${atMark}, label %${done}, label %${check}`);
@@ -5999,39 +6054,66 @@ function genHeapRelease(g: FnGen, mark: string): void {
   g.emit(`${pin} = and i64 ${sz}, 4611686018427387904`);
   const isPin = g.fresh("hispin.");
   g.emit(`${isPin} = icmp ne i64 ${pin}, 0`);
-  g.emit(`br i1 ${isPin}, label %${done}, label %${step}`);
-  g.newBlock(step);
-  g.emit(`%htprev.${id} = load ptr, ptr ${t}, align 8`);
-  g.emit(`br label %${head}`);
-  g.newBlock(done);
-  const ft = g.fresh("hft.");
-  g.emit(`${ft} = phi ptr [ ${t}, %${head} ], [ ${t}, %${check} ]`);
-  g.emit(`store ptr ${ft}, ptr @sign_heap_tail`);
-  const isNull = g.fresh("hnone.");
-  g.emit(`${isNull} = icmp eq ptr ${ft}, null`);
-  g.emit(`br i1 ${isNull}, label %${empty}, label %${bump}`);
-  g.newBlock(empty);
-  g.emit(`store ptr @sign_heap_area, ptr @sign_heap_ptr`);
-  g.emit(`br label %${end}`);
-  g.newBlock(bump);
-  const fnx = g.fresh("hfnx.");
-  g.emit(`${fnx} = getelementptr i64, ptr ${ft}, i64 1`);
-  g.emit(`store ptr null, ptr ${fnx}, align 8`);
-  const fszp = g.fresh("hfszp.");
-  g.emit(`${fszp} = getelementptr i64, ptr ${ft}, i64 2`);
-  const fsz = g.fresh("hfsz.");
-  g.emit(`${fsz} = load i64, ptr ${fszp}, align 8`);
+  g.emit(`br i1 ${isPin}, label %${survive}, label %${free}`);
+  g.newBlock(free);
+  g.emit(`%htprevF.${id} = load ptr, ptr ${t}, align 8`);
   const slots = g.fresh("hfslots.");
-  g.emit(`${slots} = and i64 ${fsz}, 4611686018427387903`);
+  g.emit(`${slots} = and i64 ${sz}, 4611686018427387903`);
   const bytes = g.fresh("hfbytes.");
   g.emit(`${bytes} = mul i64 ${slots}, 8`);
   const total = g.fresh("hftot.");
   g.emit(`${total} = add i64 ${bytes}, 24`);
-  const fend = g.fresh("hfend.");
-  g.emit(`${fend} = getelementptr i8, ptr ${ft}, i64 ${total}`);
-  g.emit(`store ptr ${fend}, ptr @sign_heap_ptr`);
-  g.emit(`br label %${end}`);
-  g.newBlock(end);
+  const nodeEnd = g.fresh("hfend.");
+  g.emit(`${nodeEnd} = getelementptr i8, ptr ${t}, i64 ${total}`);
+  const contiguous = g.fresh("hfcont.");
+  g.emit(`${contiguous} = icmp eq ptr ${nodeEnd}, ${expect}`);
+  g.emit(`%hexpectF.${id} = select i1 ${contiguous}, ptr ${t}, ptr ${expect}`);
+  g.emit(`br i1 ${contiguous}, label %${head}, label %${push}`);
+  g.newBlock(push);
+  const bk = g.fresh("hbk.");
+  g.emit(`${bk} = and i64 ${slots}, 63`);
+  const bkp = g.fresh("hbkp.");
+  g.emit(`${bkp} = getelementptr ptr, ptr @sign_heap_free, i64 ${bk}`);
+  const fhead = g.fresh("hfhead.");
+  g.emit(`${fhead} = load ptr, ptr ${bkp}, align 8`);
+  const tnx = g.fresh("htnx.");
+  g.emit(`${tnx} = getelementptr i64, ptr ${t}, i64 1`);
+  g.emit(`store ptr ${fhead}, ptr ${tnx}, align 8`);
+  g.emit(`store ptr ${t}, ptr ${bkp}, align 8`);
+  g.emit(`br label %${head}`);
+  g.newBlock(survive);
+  g.emit(`%htprevS.${id} = load ptr, ptr ${t}, align 8`);
+  const snx = g.fresh("hsnx.");
+  g.emit(`${snx} = getelementptr i64, ptr ${t}, i64 1`);
+  g.emit(`store ptr ${nextSurv}, ptr ${snx}, align 8`);
+  const nsNull = g.fresh("hnsnone.");
+  g.emit(`${nsNull} = icmp eq ptr ${nextSurv}, null`);
+  const nsprev = g.fresh("hnsprev.");
+  g.emit(`${nsprev} = select i1 ${nsNull}, ptr @sign_heap_scratch, ptr ${nextSurv}`);
+  g.emit(`store ptr ${t}, ptr ${nsprev}, align 8`);
+  const lsNull = g.fresh("hlsnone.");
+  g.emit(`${lsNull} = icmp eq ptr ${lastSurv}, null`);
+  g.emit(`%hlsurvS.${id} = select i1 ${lsNull}, ptr ${t}, ptr ${lastSurv}`);
+  g.emit(`br label %${head}`);
+  g.newBlock(done);
+  const markNull = g.fresh("hmnone.");
+  g.emit(`${markNull} = icmp eq ptr ${mark}, null`);
+  const markNx = g.fresh("hmnx.");
+  g.emit(`${markNx} = getelementptr i64, ptr ${mark}, i64 1`);
+  const markDst = g.fresh("hmdst.");
+  g.emit(`${markDst} = select i1 ${markNull}, ptr @sign_heap_scratch, ptr ${markNx}`);
+  g.emit(`store ptr ${nextSurv}, ptr ${markDst}, align 8`);
+  const nsNull2 = g.fresh("hnsnone2.");
+  g.emit(`${nsNull2} = icmp eq ptr ${nextSurv}, null`);
+  const nsprev2 = g.fresh("hnsprev2.");
+  g.emit(`${nsprev2} = select i1 ${nsNull2}, ptr @sign_heap_scratch, ptr ${nextSurv}`);
+  g.emit(`store ptr ${mark}, ptr ${nsprev2}, align 8`);
+  const lsNull2 = g.fresh("hlsnone2.");
+  g.emit(`${lsNull2} = icmp eq ptr ${lastSurv}, null`);
+  const newTail = g.fresh("hntail.");
+  g.emit(`${newTail} = select i1 ${lsNull2}, ptr ${mark}, ptr ${lastSurv}`);
+  g.emit(`store ptr ${newTail}, ptr @sign_heap_tail`);
+  g.emit(`store ptr ${expect}, ptr @sign_heap_ptr`);
 }
 
 /** Pin a record's heap-list node: the memo
@@ -8223,7 +8305,8 @@ export function compileProgramLlvm(
   // scalar module's IR is unchanged.
   if (ctx.heapUsed) {
     out.push(`@sign_heap_tail = internal global ptr null`);
-    out.push(`@sign_heap_scratch = internal global ptr null`);
+    out.push(`@sign_heap_scratch = internal global [3 x ptr] zeroinitializer, align 8`);
+    out.push(`@sign_heap_free = internal global [64 x ptr] zeroinitializer, align 8`);
   }
   out.push(``);
 
