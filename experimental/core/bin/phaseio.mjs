@@ -1,4 +1,4 @@
-// Copied from dist/src/phaseio.js for the signc driver
+// Copied from dist/src/phaseio.js for the sign driver
 // (source of truth: ../src/phaseio.ts). Refresh on format change.
 /**
  * Phase files (2026-12-12, designer direction: compiler

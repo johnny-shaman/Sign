@@ -1,4 +1,4 @@
-# signc — Sign compiler driver
+# sign — Sign compiler driver
 
 The compiler inside is the self-hosted fixpoint binary
 (C3 == C4 byte-identical, 2026-12-12, 1,289,898B,
@@ -13,14 +13,14 @@ phase files between fresh processes.
 ## Usage
 
 ```sh
-bin/signc input.sn [-o out.wasm] [--st file.st] [--pkgs dir]
+bin/sign input.sn [-o out.wasm] [--st file.st] [--pkgs dir]
           [--split | --cut] [--quiet]
-bin/signc --version
+bin/sign --version
 ```
 
 Requires Node >= 22 (memory64). After cloning, `chmod +x
-bin/signc` once (or call `sh bin/signc ...` / `node
-bin/signc.mjs ...`).
+bin/sign` once (or call `sh bin/sign ...` / `node
+bin/sign.mjs ...`).
 
 - `--pkgs dir`: every `*.sn` in the directory is a package,
   spread from source with `name@~`.
@@ -49,8 +49,8 @@ embedded fixpoint binary byte-for-byte in ~42 s.
 
 ## Files
 
-- `signc` — shell wrapper (sets the V8 stack size).
-- `signc.mjs` — the driver (CLI, workers, stub/merge glue).
+- `sign` — shell wrapper (sets the V8 stack size).
+- `sign.mjs` — the driver (CLI, workers, stub/merge glue).
 - `compiler-wasm.mjs` — generated embed; do not edit by hand.
 - `make-compiler-wasm.mjs` — regenerate the embed from a new
   fixpoint wasm: `node bin/make-compiler-wasm.mjs <wasm>`.
