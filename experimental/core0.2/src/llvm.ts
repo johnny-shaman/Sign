@@ -295,10 +295,18 @@
  * stack).
  *
  * Sequences (piece 5): the slice grows a heap. A
- * sequence value is a record on a bump-allocated
- * heap — [length, elements...] at an 8-byte
- * stride, never freed, the compiled stages'
- * standing convention — living in a 256 MiB area
+ * sequence value is a record on a heap —
+ * [length, elements...] at an 8-byte stride.
+ * core0.2 first slice: allocations are nodes of
+ * a bidirectional linked list (header [prev,
+ * next, slots|pin] before the record base) over
+ * a bump high-water pointer, and a call whose
+ * result shape is scalar releases from the back
+ * of the list to a mark taken before its
+ * arguments — GC-less deletion where the freed
+ * pointers are provably unreachable (memoized
+ * records pin their node; see genHeapRelease).
+ * Living in a 256 MiB area
  * the module declares and each target's runtime
  * provides (the riscv64 linker script reserves it
  * outside .bss, so no boot pays the startup's
@@ -702,8 +710,10 @@
  * metadata, its licence covering the shapes where
  * a direct load reads a non-record): a copy loop's
  * destination is a fresh allocation made after
- * the source record exists on a never-reused bump
- * heap, so the two are disjoint — one alias scope
+ * the source record exists, and the heap-list
+ * allocator never hands out live memory (release
+ * frees only provably unreachable nodes), so the
+ * two are disjoint — one alias scope
  * per copy site, source loads `!noalias`,
  * destination stores `!alias.scope`, no claim
  * between sites (a later copy's source may be an
@@ -5423,6 +5433,18 @@ interface GenCtx {
    *  shared-subtraction recognition's mouth
    *  lookup at a branch row. */
   readonly defs: ReadonlyMap<string, Def>;
+  /** core0.2 heap list: callees whose call sites
+   *  mark the heap list tail before the arguments
+   *  and release from the back after the call
+   *  (may allocate, scalar/char result, program
+   *  gate in analyzeHeapRelease). Empty when the
+   *  program never allocates, so scalar modules
+   *  stay byte-identical. */
+  readonly heapRelease: ReadonlySet<string>;
+  /** Whether any compiled definition may allocate
+   *  a heap record — gates the tail/scratch
+   *  globals so scalar modules carry neither. */
+  readonly heapUsed: boolean;
 }
 
 /** The shape claims in the shapeOf reader's own
@@ -5755,27 +5777,290 @@ function genOr(g: FnGen, l: Tree, r: Tree, selfName: string | undefined, site: s
 }
 
 /* ------------------------------------------------------------------ */
-/* The heap and sequences (piece 5). The bump pointer is an IR global   */
-/* over the area the module declares in its own section; a record is   */
-/* [length, elements...] at an 8-byte stride. Generation follows the   */
-/* shape claims: a pair whose shape is a record shape carries a        */
-/* record pointer in its i64 whenever it is present, and every load    */
-/* from a record is guarded by the pair's presence, because a void     */
-/* pair's i64 is no pointer.                                           */
+/* The heap and sequences (piece 5; core0.2 heap list). The bump       */
+/* pointer is an IR global over the area the module declares in its    */
+/* own section; a record is [length, elements...] at an 8-byte         */
+/* stride. Every allocation is a node of a bidirectional linked        */
+/* list: a 3-slot header [prev, next, slots|pin] stands before the     */
+/* record base, @sign_heap_tail holds the last node, and a scalar-     */
+/* result call releases from the back to a mark (genHeapRelease).      */
+/* Generation follows the shape claims: a pair whose shape is a        */
+/* record shape carries a record pointer in its i64 whenever it is     */
+/* present, and every load from a record is guarded by the pair's      */
+/* presence, because a void pair's i64 is no pointer.                  */
 /* ------------------------------------------------------------------ */
 
-/** Bump-allocate `slots` i64 slots on the heap and
- *  answer the record's base pointer. Exhaustion is
- *  unchecked, as in the other compiled stages. */
+/** Which definitions may allocate a heap record,
+ *  transitively: a construction, product, struct,
+ *  string literal, get (slice copy), pattern
+ *  mouth (spread-rest copy), a call to a
+ *  may-allocate definition, or a reference to a
+ *  may-allocate value definition (its getter).
+ *  A sound over-reading: dead branches count. */
+function analyzeMayAlloc(defs: readonly Def[]): Set<string> {
+  const byName = new Map(defs.map((d) => [d.name, d]));
+  const direct = new Map<string, { alloc: boolean; refs: Set<string> }>();
+  const walk = (node: unknown, acc: { alloc: boolean; refs: Set<string> }): void => {
+    if (node === null || typeof node !== "object") return;
+    if (Array.isArray(node)) {
+      for (const x of node) walk(x, acc);
+      return;
+    }
+    const t = node as { type?: string; text?: string; op?: string; inner?: unknown };
+    switch (t.type) {
+      case "construct":
+      case "product":
+      case "struct":
+      case "lambda":
+      case "compose":
+      case "pointfree":
+        acc.alloc = true;
+        break;
+      case "literal":
+        if (typeof t.text === "string" && t.text.startsWith("`")) acc.alloc = true;
+        break;
+      case "infix":
+        if (t.op === "'") acc.alloc = true;
+        break;
+      case "bracket": {
+        const inner = t.inner as { type?: string } | undefined;
+        if (inner?.type === "bracket" || inner?.type === "construct") acc.alloc = true;
+        break;
+      }
+      case "name":
+        if (typeof t.text === "string" && byName.has(t.text)) acc.refs.add(t.text);
+        break;
+      default:
+        break;
+    }
+    for (const v of Object.values(node)) walk(v, acc);
+  };
+  for (const d of defs) {
+    const acc = { alloc: d.mouths.some((m) => m.kind === "pattern"), refs: new Set<string>() };
+    walk(d.body, acc);
+    direct.set(d.name, acc);
+  }
+  const may = new Set<string>();
+  for (let changed = true; changed; ) {
+    changed = false;
+    for (const d of defs) {
+      if (may.has(d.name)) continue;
+      const acc = direct.get(d.name) as { alloc: boolean; refs: Set<string> };
+      if (acc.alloc || [...acc.refs].some((r) => may.has(r))) {
+        may.add(d.name);
+        changed = true;
+      }
+    }
+  }
+  return may;
+}
+
+/** The heap-list release eligibility (core0.2
+ *  first slice). A call site marks the list tail
+ *  before its arguments and releases from the
+ *  back after the call when the callee may
+ *  allocate and its result shape is scalar or
+ *  char — no record escapes by return. The
+ *  program gate keeps the pin shallow and sound:
+ *  every value definition's shape is scalar,
+ *  char, a record of scalar/char elements, or a
+ *  string/text; an unknown or nested-element
+ *  value shape could smuggle a record pointer
+ *  into a memo cell past the pin, so the whole
+ *  program then keeps the never-free reading.
+ *  Safety: allocations after the mark are
+ *  reachable after the call only via the result
+ *  (scalar — no), a memo cell (its record pins
+ *  its node, genHeapPin), an element of a
+ *  surviving record (the container is allocated
+ *  after its elements, so it too stands after
+ *  the mark unless memo-pinned, and pinned
+ *  containers hold scalar elements by the gate;
+ *  no heap store ever targets a record older
+ *  than the value stored), or a pointer carried
+ *  in a scalar (record pointers flow only in
+ *  record-shaped pairs). Freed pointers are
+ *  therefore unreachable and reuse cannot flip
+ *  an identity (`=`) observation. */
+function analyzeHeapRelease(
+  defs: readonly Def[],
+  shapes: ShapeInfo,
+  mayAlloc: ReadonlySet<string>,
+): Set<string> {
+  const scalarElem = (s: Shape | "mixed"): boolean =>
+    s !== "mixed" && (s.kind === "scalar" || s.kind === "char");
+  for (const d of defs) {
+    if (d.fn) continue;
+    const s = shapes.valueShapes.get(d.name) as Shape;
+    const ok =
+      s.kind === "scalar" ||
+      s.kind === "char" ||
+      s.kind === "string" ||
+      s.kind === "text" ||
+      s.kind === "textish" ||
+      (s.kind === "seq" && scalarElem(s.elem)) ||
+      (s.kind === "exact" && s.elems.every(scalarElem));
+    if (!ok) return new Set();
+  }
+  const out = new Set<string>();
+  for (const d of defs) {
+    if (!d.fn || !mayAlloc.has(d.name)) continue;
+    const r = shapes.resultShapes.get(d.name) as Shape;
+    if (r.kind === "scalar" || r.kind === "char") out.add(d.name);
+  }
+  return out;
+}
+
+/** Allocate a record of `slots` i64 slots as a
+ *  node of the bidirectional heap list and answer
+ *  the record's base pointer (node + 24). The
+ *  header is [prev, next, slots] with the pin bit
+ *  (1<<62) clear; the previous tail's next slot
+ *  is linked through a scratch sink when there is
+ *  no previous node, so allocation stays
+ *  branch-free. Exhaustion is unchecked, as in
+ *  the other compiled stages. */
 function genAlloc(g: FnGen, slots: string): string {
   const hp = g.fresh("hp.");
   g.emit(`${hp} = load ptr, ptr @sign_heap_ptr`);
   const bytes = g.fresh("hsz.");
   g.emit(`${bytes} = mul i64 ${slots}, 8`);
+  const total = g.fresh("htot.");
+  g.emit(`${total} = add i64 ${bytes}, 24`);
   const next = g.fresh("hnext.");
-  g.emit(`${next} = getelementptr i8, ptr ${hp}, i64 ${bytes}`);
+  g.emit(`${next} = getelementptr i8, ptr ${hp}, i64 ${total}`);
   g.emit(`store ptr ${next}, ptr @sign_heap_ptr`);
-  return hp;
+  const tail = g.fresh("htail.");
+  g.emit(`${tail} = load ptr, ptr @sign_heap_tail`);
+  g.emit(`store ptr ${tail}, ptr ${hp}, align 8`);
+  const nx = g.fresh("hnx.");
+  g.emit(`${nx} = getelementptr i64, ptr ${hp}, i64 1`);
+  g.emit(`store ptr null, ptr ${nx}, align 8`);
+  const szp = g.fresh("hszp.");
+  g.emit(`${szp} = getelementptr i64, ptr ${hp}, i64 2`);
+  g.emit(`store i64 ${slots}, ptr ${szp}, align 8`);
+  const isNull = g.fresh("hnone.");
+  g.emit(`${isNull} = icmp eq ptr ${tail}, null`);
+  const tnx = g.fresh("htnx.");
+  g.emit(`${tnx} = getelementptr i64, ptr ${tail}, i64 1`);
+  const dst = g.fresh("hlink.");
+  g.emit(`${dst} = select i1 ${isNull}, ptr @sign_heap_scratch, ptr ${tnx}`);
+  g.emit(`store ptr ${hp}, ptr ${dst}, align 8`);
+  g.emit(`store ptr ${hp}, ptr @sign_heap_tail`);
+  const base = g.fresh("hbase.");
+  g.emit(`${base} = getelementptr i8, ptr ${hp}, i64 24`);
+  return base;
+}
+
+/** The heap-list mark: the current tail node,
+ *  taken before an eligible call's arguments. */
+function genHeapMark(g: FnGen): string {
+  const mark = g.fresh("hmark.");
+  g.emit(`${mark} = load ptr, ptr @sign_heap_tail`);
+  return mark;
+}
+
+/** Delete from the back of the heap list,
+ *  unconditionally and GC-less: walk the tail
+ *  backwards via prev links, freeing unpinned
+ *  nodes, stopping at the mark or at a pinned
+ *  node (a memoized record — the phase-crossing
+ *  escape, kept by mid-list standing; nodes
+ *  before it leak this slice, no free-list
+ *  reuse). The bump high-water resets to the
+ *  surviving tail node's end, so the contiguous
+ *  freed segment is the next allocation's
+ *  ground. */
+function genHeapRelease(g: FnGen, mark: string): void {
+  const id = g.uniq();
+  const head = `hrel.head.${id}`;
+  const check = `hrel.check.${id}`;
+  const step = `hrel.step.${id}`;
+  const done = `hrel.done.${id}`;
+  const empty = `hrel.empty.${id}`;
+  const bump = `hrel.bump.${id}`;
+  const end = `hrel.end.${id}`;
+  const t0 = g.fresh("ht0.");
+  g.emit(`${t0} = load ptr, ptr @sign_heap_tail`);
+  const fromBlk = g.curLabel();
+  g.emit(`br label %${head}`);
+  g.newBlock(head);
+  const t = g.fresh("ht.");
+  g.emit(`${t} = phi ptr [ ${t0}, %${fromBlk} ], [ %htprev.${id}, %${step} ]`);
+  const atMark = g.fresh("hmarkeq.");
+  g.emit(`${atMark} = icmp eq ptr ${t}, ${mark}`);
+  g.emit(`br i1 ${atMark}, label %${done}, label %${check}`);
+  g.newBlock(check);
+  const szp = g.fresh("hszp.");
+  g.emit(`${szp} = getelementptr i64, ptr ${t}, i64 2`);
+  const sz = g.fresh("hsz.");
+  g.emit(`${sz} = load i64, ptr ${szp}, align 8`);
+  const pin = g.fresh("hpin.");
+  g.emit(`${pin} = and i64 ${sz}, 4611686018427387904`);
+  const isPin = g.fresh("hispin.");
+  g.emit(`${isPin} = icmp ne i64 ${pin}, 0`);
+  g.emit(`br i1 ${isPin}, label %${done}, label %${step}`);
+  g.newBlock(step);
+  g.emit(`%htprev.${id} = load ptr, ptr ${t}, align 8`);
+  g.emit(`br label %${head}`);
+  g.newBlock(done);
+  const ft = g.fresh("hft.");
+  g.emit(`${ft} = phi ptr [ ${t}, %${head} ], [ ${t}, %${check} ]`);
+  g.emit(`store ptr ${ft}, ptr @sign_heap_tail`);
+  const isNull = g.fresh("hnone.");
+  g.emit(`${isNull} = icmp eq ptr ${ft}, null`);
+  g.emit(`br i1 ${isNull}, label %${empty}, label %${bump}`);
+  g.newBlock(empty);
+  g.emit(`store ptr @sign_heap_area, ptr @sign_heap_ptr`);
+  g.emit(`br label %${end}`);
+  g.newBlock(bump);
+  const fnx = g.fresh("hfnx.");
+  g.emit(`${fnx} = getelementptr i64, ptr ${ft}, i64 1`);
+  g.emit(`store ptr null, ptr ${fnx}, align 8`);
+  const fszp = g.fresh("hfszp.");
+  g.emit(`${fszp} = getelementptr i64, ptr ${ft}, i64 2`);
+  const fsz = g.fresh("hfsz.");
+  g.emit(`${fsz} = load i64, ptr ${fszp}, align 8`);
+  const slots = g.fresh("hfslots.");
+  g.emit(`${slots} = and i64 ${fsz}, 4611686018427387903`);
+  const bytes = g.fresh("hfbytes.");
+  g.emit(`${bytes} = mul i64 ${slots}, 8`);
+  const total = g.fresh("hftot.");
+  g.emit(`${total} = add i64 ${bytes}, 24`);
+  const fend = g.fresh("hfend.");
+  g.emit(`${fend} = getelementptr i8, ptr ${ft}, i64 ${total}`);
+  g.emit(`store ptr ${fend}, ptr @sign_heap_ptr`);
+  g.emit(`br label %${end}`);
+  g.newBlock(end);
+}
+
+/** Pin a record's heap-list node: the memo
+ *  getter's store is the phase-crossing escape,
+ *  so the node stands mid-list and release walks
+ *  stop at it. Guarded on a non-null carried
+ *  value (a void record answer carries 0). */
+function genHeapPin(g: FnGen, pair: Pair): void {
+  const id = g.uniq();
+  const pinBlk = `hpin.${id}`;
+  const endBlk = `hpin.end.${id}`;
+  const nz = g.fresh("hnz.");
+  g.emit(`${nz} = icmp ne i64 ${pair.v}, 0`);
+  const fromBlk = g.curLabel();
+  g.emit(`br i1 ${nz}, label %${pinBlk}, label %${endBlk}`);
+  g.newBlock(pinBlk);
+  const base = intToPtr(g, pair.v);
+  const node = g.fresh("hnode.");
+  g.emit(`${node} = getelementptr i8, ptr ${base}, i64 -24`);
+  const szp = g.fresh("hszp.");
+  g.emit(`${szp} = getelementptr i64, ptr ${node}, i64 2`);
+  const sz = g.fresh("hsz.");
+  g.emit(`${sz} = load i64, ptr ${szp}, align 8`);
+  const pinned = g.fresh("hpinned.");
+  g.emit(`${pinned} = or i64 ${sz}, 4611686018427387904`);
+  g.emit(`store i64 ${pinned}, ptr ${szp}, align 8`);
+  g.emit(`br label %${endBlk}`);
+  g.newBlock(endBlk);
+  void fromBlk;
 }
 
 /** Heap accesses carry `align 8` (piece 14): the
@@ -6221,7 +6506,7 @@ function genGetRecord(
   heapStore(g, dst, "0", count);
   // The slice copy loop's alias scope (piece 14):
   // the destination is fresh, the source record
-  // older — disjoint on the bump heap, in either
+  // older — disjoint on the heap list, in either
   // direction (step -1 copies the same disjoint
   // ranges backwards).
   const copyScope = freshCopyScope(ctx);
@@ -6663,7 +6948,7 @@ function genSpreadRest(g: FnGen, pair: Pair, shape: Shape, i: number, ctx: GenCt
   heapStore(g, dst, "0", count);
   // The rest copy loop's alias scope (piece 14):
   // fresh destination, older source record —
-  // disjoint on the bump heap.
+  // disjoint on the heap list.
   const copyScope = freshCopyScope(ctx);
   const id = g.uniq();
   const hdrBlk = `rcp.${id}`;
@@ -6790,6 +7075,14 @@ function genExpr(
         head = head.fn;
       }
       const callee = (head as Extract<Tree, { type: "name" }>).text;
+      // Heap-list release (core0.2): an eligible
+      // callee's call site marks the list tail
+      // before the arguments (their allocations
+      // die with the call too) and deletes from
+      // the back after the call returns — every
+      // path except a musttail self-call, whose
+      // frame is the loop itself.
+      const heapMark = ctx.heapRelease.has(callee) ? genHeapMark(g) : undefined;
       const argPairs = args.map((a) => genExpr(g, a, false, selfName, site, ctx) as Pair);
       if (ctx.o3) {
         // The -O3 contract (piece 11): the mouth
@@ -6814,6 +7107,7 @@ function genExpr(
           return null;
         }
         g.emit(`${res} = call i64 ${fnSym(callee)}(${bareArgs})`);
+        if (heapMark !== undefined) genHeapRelease(g, heapMark);
         return { v: res, p: "1", kp: true };
       }
       const flat = argPairs.map((p) => `i64 ${p.v}, i32 ${p.p}`).join(", ");
@@ -6870,6 +7164,7 @@ function genExpr(
             return null;
           }
           g.emit(`${res} = call i64 ${fnbSym(callee)}(${bareArgs})`);
+          if (heapMark !== undefined) genHeapRelease(g, heapMark);
           const scope = new Map<string, boolean>();
           for (const [name, bound] of g.env) scope.set(name, bound.kp);
           if (exprKp(tree, scope, ctx.presence, site)) {
@@ -6883,6 +7178,7 @@ function genExpr(
           return null;
         }
         g.emit(`${res} = call %pair ${fnSym(callee)}(${flat})`);
+        if (heapMark !== undefined) genHeapRelease(g, heapMark);
         const pair = splitPair(g, res);
         // A call whose result the presence analysis
         // proves present — the callee's result fact,
@@ -6927,6 +7223,11 @@ function genExpr(
       const mp = g.fresh("mp.");
       g.emit(`${mv} = phi i64 [ ${called.v}, %${callBlk} ], [ 0, %${partialBlk} ]`);
       g.emit(`${mp} = phi i32 [ ${called.p}, %${callBlk} ], [ 0, %${partialBlk} ]`);
+      // The partial path allocated only the
+      // arguments; their records are as dead as
+      // the called path's — one release at the
+      // merge covers both.
+      if (heapMark !== undefined) genHeapRelease(g, heapMark);
       return { v: mv, p: mp, kp: false };
     }
     default:
@@ -7863,6 +8164,10 @@ export function compileProgramLlvm(
   // Range claims (piece 16), judged over the same
   // final set and facts generation reads.
   const ranges = analyzeRanges(compiledDefs, presence);
+  // Heap-list claims (core0.2), judged over the
+  // same final set and facts generation reads.
+  const mayAlloc = analyzeMayAlloc(compiledDefs);
+  const heapRelease = analyzeHeapRelease(compiledDefs, shapes, mayAlloc);
   const ctx: GenCtx = {
     fnArity: new Map(compiledDefs.filter((d) => d.fn).map((d) => [d.name, d.mouths.length])),
     presence,
@@ -7873,6 +8178,8 @@ export function compileProgramLlvm(
     meta: { copyScopes: 0, lengthRange: false },
     ranges,
     defs: new Map(compiledDefs.map((d) => [d.name, d])),
+    heapRelease,
+    heapUsed: mayAlloc.size > 0,
   };
   const out: string[] = [];
   out.push(`; Sign LLVM stage — generated module`);
@@ -7910,6 +8217,14 @@ export function compileProgramLlvm(
   // like the rest of the body.
   out.push(`@sign_heap_area = external global [268435456 x i8], align 16`);
   out.push(`@sign_heap_ptr = internal global ptr @sign_heap_area`);
+  // The heap list's tail node and the link sink
+  // for the first allocation (core0.2) — only
+  // where the program allocates at all, so a
+  // scalar module's IR is unchanged.
+  if (ctx.heapUsed) {
+    out.push(`@sign_heap_tail = internal global ptr null`);
+    out.push(`@sign_heap_scratch = internal global ptr null`);
+  }
   out.push(``);
 
   const allValueDefs = compiledDefs.filter((d) => !d.fn);
@@ -7969,6 +8284,19 @@ export function compileProgramLlvm(
     // into the memo cells and sets the done flag
     // first — the store-on-the-way-out hook.
     g.retHook = (pair: Pair): void => {
+      // A memoized record escapes every call
+      // boundary: pin its heap-list node so
+      // release walks stop at it (core0.2).
+      const shape = ctx.shapes.valueShapes.get(d.name) as Shape;
+      if (
+        shape.kind === "seq" ||
+        shape.kind === "exact" ||
+        shape.kind === "string" ||
+        shape.kind === "text" ||
+        shape.kind === "textish"
+      ) {
+        genHeapPin(g, pair);
+      }
       g.emit(`store i64 ${pair.v}, ptr ${memoSym(d.name, "val")}`);
       if (!o3) g.emit(`store i32 ${pair.p}, ptr ${memoSym(d.name, "pres")}`);
       g.emit(`store i32 1, ptr ${memoSym(d.name, "done")}`);

@@ -3904,11 +3904,12 @@ test("llvm: piece 13 (-O3) — every definition is bare whole: no %pair anywhere
   // length value test, the element and rest are
   // direct — no presence select, no zext bit, no
   // slice-descriptor clamp selects beyond the rest
-  // count's one value clamp.
+  // count's one value clamp and the heap-list
+  // link sink's one select (core0.2).
   const sum = defIr(result.ir, "define i64 @fn.sum(i64 %a0)");
   assert.ok(!sum.includes("zext"), sum);
   assert.ok(!sum.includes("pres"), sum);
-  assert.equal(sum.split("select").length - 1, 1, sum);
+  assert.equal(sum.split("select").length - 1, 2, sum);
   // The entry prints through the same runtime calls
   // as at the default level, with the constant flag.
   assert.ok(result.ir.includes("call void @sign_print_result(i64"), result.ir);
@@ -4887,4 +4888,73 @@ test("llvm aarch64: musttail — a non-erased tail loop runs 300,000 turns in on
     "r: down (t + 0) 0",
   ].join("\n");
   assert.deepEqual(runLlvm(loop, 60000, "aarch64").lines, ["300000", "12600000"]);
+});
+
+/* ------------------------------------------------------------------ */
+/* core0.2 heap list, first slice: allocations are nodes of a          */
+/* bidirectional linked list (header [prev, next, slots|pin] before    */
+/* the record base); a scalar-result call that may allocate marks      */
+/* the tail before its arguments and deletes from the back after it    */
+/* returns, GC-less. A memoized record pins its node.                  */
+/* ------------------------------------------------------------------ */
+
+test("llvm heap list: list globals and release only where the heap is used", () => {
+  const scalar = "f: x? x * 2 + 1\nr: f 20";
+  const s = compileProgramLlvm(scalar, deriveHeader(scalar).header, undefined, "x86-64");
+  assert.ok(!s.ir.includes("@sign_heap_tail"), s.ir);
+  assert.ok(!s.ir.includes("hrel."), s.ir);
+  const big64 = Array.from({ length: 64 }, (_, i) => i + 1).join(" ");
+  const walk = [
+    "sum: [x ~xs]?",
+    "\txs ' 0: x + (sum xs)",
+    "\tx",
+    `big: [${big64}]`,
+    "r: sum big",
+  ].join("\n");
+  for (const lvl of ["O0", "O3"] as const) {
+    const r = compileProgramLlvm(walk, deriveHeader(walk).header, undefined, "x86-64", lvl);
+    assert.deepEqual(r.skipped, []);
+    assert.ok(r.ir.includes("@sign_heap_tail = internal global ptr null"), r.ir);
+    assert.ok(r.ir.includes("hrel.head."), r.ir);
+    assert.ok(r.ir.includes("hpin."), r.ir);
+  }
+});
+
+test("llvm heap list: pattern walk answers hold and the heap stays bounded", { skip: toolSkipX64 }, () => {
+  const big64 = Array.from({ length: 64 }, (_, i) => i + 1).join(" ");
+  // 200,000 walks allocate ~3.6 GB of slices over
+  // the run — past the 256 MiB area many times —
+  // so completion itself proves deletion from the
+  // back; the memoized `big` record must survive
+  // every release (its node is pinned).
+  const src = [
+    "sum: [x ~xs]?",
+    "\txs ' 0: x + (sum xs)",
+    "\tx",
+    `big: [${big64}]`,
+    "once: a? a + ((sum big) | 0)",
+    "lp: n a?",
+    "\tn = 0: a",
+    "\tlp (n - 1) (once a)",
+    "r: lp 200000 0",
+  ].join("\n");
+  const bigLine = Array.from({ length: 64 }, (_, i) => i + 1).join(" ");
+  assert.deepEqual(runLlvm(src, 60000, "x86-64").lines, [bigLine, "416000000"]);
+  assert.deepEqual(runLlvmO3(src, 60000, "x86-64").lines, [bigLine, "416000000"]);
+});
+
+test("llvm heap list: identity and memo escape survive release", { skip: toolSkipX64 }, () => {
+  // A record built inside a scalar-result call is
+  // freed and its ground reused; a memoized record
+  // read across such calls keeps its contents.
+  const src = [
+    "pick: [~xs]? xs ' 0",
+    "big: [7 8 9]",
+    "b: pick big",
+    "c: pick [4 5 6]",
+    "d: pick big",
+    "r: b + c + d",
+  ].join("\n");
+  const lines = runLlvm(src, 60000, "x86-64").lines;
+  assert.equal(lines[lines.length - 1], "18");
 });
