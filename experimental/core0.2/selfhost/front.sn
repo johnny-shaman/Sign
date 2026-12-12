@@ -1,0 +1,1271 @@
+`front.sn — セルフホスト・コンパイラの前段: パッケージ展開、.st 読み取り、段1`
+
+tools@~
+lexer@~
+parser@~
+
+`==== パッケージ: 前置 # の印と後置 @ (入力 pkgs から名前で引く) ====`
+`入力 pkgs は [名前の長さ, 名前の符号..., ソースの長さ, ソースの符号...] の繰り返しの Int 列`
+`復号した対応表: [名前の符号列, ソースの符号列] の cons`
+
+pkgTab : decodePkgs (convAll pkgs)
+
+`入力の列を cons で歩いて復号する (キーが計算式の get はコンパイル段の範囲外なので、位置では読まない)`
+decodePkgs : [~cell] ?
+	(cell ' 1) : decodePkg cell
+	((push [0] 0) ' 1~)
+
+decodePkg : [~cell] ?
+	decodePkgName (tailC cell) (headW cell)
+
+decodePkgName : [~cell] nl ?
+	decodePkgSrc (codesTake cell nl ((push [0] 0) ' 1~))
+
+decodePkgSrc : [[~name] [~rest] ~tl] ?
+	decodePkgPair name (tailC rest) (headW rest)
+
+decodePkgPair : [~name] [~cell] sl ?
+	decodePkgDone name (codesTake cell sl ((push [0] 0) ' 1~))
+
+decodePkgDone : [~name] [[~src] [~rest] ~tl] ?
+	snoc (decodePkgs rest) [name, src]
+
+`cons の先頭から n 個を符号の cons にして [取った分, 残り, 0] を返す`
+`(前に積んで最後に revI で戻す。snocI で後ろに積むと appendI の再帰が符号の数だけ深くなり、大きなパッケージではスタックが溢れる)`
+codesTake : [~cell] n [~acc] ?
+	n = 0 : [(revTake acc), (normEnd cell), 0]
+	codesTake (tailC cell) (n - 1) (preI acc (headW cell))
+
+`符号を cons の前に積む (空の列レコードの上には [x, 0] のセルとして積む)`
+preI : [~acc] x ?
+	(acc ' 1) : [x, acc]
+	[x, 0]
+
+`前に積んだ符号の cons を正順に戻す (空のときは空の列レコードを返す)`
+`(revI は1セルずつ戻るので、パッケージ全体の符号列では深くなりすぎる。revCons と同じく256セルずつの塊で戻す)`
+revTake : [~acc] ?
+	(acc ' 1) : revTakeJoin acc 0
+	((push [0] 0) ' 1~)
+
+revTakeJoin : [~cell] [~acc] ?
+	(cell ' 1) : revTakeJoin (dropC cell 256) (joinW (revBlockI cell 256) acc)
+	acc
+
+revBlockI : [~cell] n ?
+	revBlockIGo cell n 0
+
+revBlockIGo : [~cell] n [~acc] ?
+	((cell ' 1) & (n > 0)) : revBlockIGo (tailC cell) (n - 1) [(headW cell), acc]
+	acc
+
+`cons の終わり (数 0) を空の列レコードにそろえる (受け手のパターンが列として開けるように)`
+normEnd : [~c] ?
+	(c ' 1) : c
+	((push [0] 0) ' 1~)
+
+pkgSrcOf : [~codes] ?
+	pkgSrcGo pkgTab codes
+
+pkgSrcGo : [~cell] [~codes] ?
+	(cell ' 1) : pkgSrcHit (headC cell) codes cell
+	((push [0] 0) ' 1~)
+
+`項目はパターンで開く (' の結果を列の座へ渡すと包み直されるので)`
+pkgSrcHit : [[~name] [~src] ~tl] [~codes] [~cell] ?
+	(eqCons name codes) = 1 : src
+	pkgSrcGo (tailC cell) codes
+
+pkgHas : [~codes] ?
+	pkgHasGo pkgTab codes
+
+pkgHasGo : [~cell] [~codes] ?
+	(cell ' 1) : pkgHasHit (headC cell) codes cell
+	0
+
+pkgHasHit : [[~name] [~src] ~tl] [~codes] [~cell] ?
+	(eqCons name codes) = 1 : 1
+	pkgHasGo (tailC cell) codes
+
+`符号列の cons の中に有るか`
+memCodes : [~cell] [~codes] ?
+	(cell ' 1) :
+		(eqCons (headC cell) codes) = 1 : 1
+		memCodes (tailC cell) codes
+	0
+
+`名前表の id 番目の符号列`
+tabCodes : [~tab] id ?
+	nthC tab (id - 1)
+
+`名前表に符号列を収める: [id, 表, 0] (既に有ればその id)`
+intern : [~tab] [~codes] ?
+	internGo tab codes (find tab codes)
+
+internGo : [~tab] [~codes] id ?
+	id = -1 : [((countC tab) + 1), (snoc tab codes), 0]
+	[id, tab, 0]
+
+`隠し名の頭: $pkg$ の符号列`
+pkgPrefix : (snocI (snocI (snocI (snocI (snocI 0 36) 112) 107) 103) 36)
+
+hidCodes : [~pkg] [~name] ?
+	joinW (joinW pkgPrefix pkg) (joinW (snocI 0 36) name)
+
+k3 : [~t] ?
+	(headC (tailC (tailC (tailC t)))) ' 0
+
+p3 : [~t] ?
+	(headC (tailC (tailC (tailC t)))) ' 1
+
+`==== .st (型ファイル) の読み取り: 第3入力 stText から署名を作る ====`
+`行は 名前 : 型 の形で、括りの外にある -> の数が口数。節は目印行 (書式の予約語だけが立つ行) で切り替え、アドレス行 (数字始まり) は飛ばす。名前が表に無い行も飛ばす (表は育てない)`
+
+`戻りは [sts, szs, 0]: sts は [id, 口数] の cons、szs は [id, 自分の大きさ] の cons (大きさの節に載る名前のうち、定義の節で型が Int か Char ちょうどだった名前だけ — 置換の候補の印と大きさ。TS 側で .st の大きさの節が消費側の計算の材料になるという取り決めの、読み手側)`
+#stSigOf : [~tab] ?
+	(stText ' 0) : stSigPair (stSigGo (convAll stText) tab (bkOf tab) 0 [((push [0] 0) ' 1~), ((push [0] 0) ' 1~), ((push [0] 0) ' 1~), 0, ((push [0] 0) ' 1~)])
+	[((push [0] 0) ' 1~), ((push [0] 0) ' 1~), ((push [0] 0) ' 1~), 0]
+
+stSigPair : [[[~sts] [~scl] [~szs] sec [~asrt]] ~tl] ?
+	[sts, szs, asrt, 0]
+
+`符号の cons を行ごとに読む。line は行の符号を snocI で前に積んだ cons (正順)、st は [sts, scl, szs, 節] の組 (scl は Int/Char の値定義の名前の cons、節は 0=定義 1=入力 2=アドレス 3=大きさ 4=回数 5=断言 (読み飛ばすだけの節: front.sn は回数を .st からは得ないし、設計者の断言 (assertions) も消費しない — 断言の恩恵は TS 段のコンパイルだけにあり、mini 段では march が残る。節として立てるのは、回数や断言の行を大きさの行と取り違えて索引に入れないため))`
+stSigGo : [~cell] [~tab] [~bk] [~line] [~st] ?
+	(cell ' 1) : stSigChar (headW cell) (tailC cell) tab bk line st
+	[(stSigLine (revI line 0) tab bk st), 0]
+
+stSigChar : c [~rest] [~tab] [~bk] [~line] [~st] ?
+	c = 10 : stSigGo rest tab bk 0 (stSigLine (revI line 0) tab bk st)
+	stSigGo rest tab bk [c, line] st
+
+`1行分 (符号の cons) を署名エントリにする。対象外の行は st のまま`
+stSigLine : [~line] [~tab] [~bk] [~st] ?
+	(line ' 1) : stSigLineGo line tab bk st
+	st
+
+`目印行は、今いる節を決める: 行全体が書式の予約語と一致した時だけ節が移る (inputs が入力の節、addresses がアドレスの節、sizes が大きさの節、counts が回数の節、assertions が断言の節)。部分一致や含む含まないでは決めない — 目印は行そのもの`
+stSigLineGo : [~line] [~tab] [~bk] [[~sts] [~scl] [~szs] sec [~asrt]] ?
+	(eqCons line [105, [110, [112, [117, [116, [115, 0]]]]]]) = 1 : [sts, scl, szs, 1, asrt]
+	(eqCons line [97, [100, [100, [114, [101, [115, [115, [101, [115, 0]]]]]]]]]) = 1 : [sts, scl, szs, 2, asrt]
+	(eqCons line [115, [105, [122, [101, [115, 0]]]]]) = 1 : [sts, scl, szs, 3, asrt]
+	(eqCons line [99, [111, [117, [110, [116, [115, 0]]]]]]) = 1 : [sts, scl, szs, 4, asrt]
+	(eqCons line [97, [115, [115, [101, [114, [116, [105, [111, [110, [115, 0]]]]]]]]]]) = 1 : [sts, scl, szs, 5, asrt]
+	((headW line) >= 48) & ((headW line) <= 57) : [sts, scl, szs, sec, asrt]
+	stSigEntry line tab bk [sts, scl, szs, sec, asrt]
+
+`名前 (最初のコロンまで、空白は除く) と型の部分に分けて、節ごとに振り分ける`
+stSigEntry : [~line] [~tab] [~bk] [~st] ?
+	stSigEntryGo (stSplit line 0) tab bk st
+
+stSigEntryGo : [[~nm] [~rest] ~tl] [~tab] [~bk] [~st] ?
+	(nm ' 1) : stSigEntryGo2 nm rest bk st
+	st
+
+stSigEntryGo2 : [~nm] [~rest] [~bk] [~st] ?
+	(stSec st) = 5 : stAssertEntry nm rest bk st
+	stSigEntryId (findBk bk nm) rest st
+
+stSec : [[~sts] [~scl] [~szs] sec [~asrt]] ?
+	sec
+
+`節ごとに振り分ける。回数の節 (4) と断言の節 (5) の行はどこにも積まない (front.sn の回数は自前の方法で得るもので、.st の回数節は読む対象ではない。設計者の断言も mini 段は消費しない。ここで落とすことが、回数の数字や断言の行が大きさとして索引に入らない保証になる)。大きさの節では、定義の節で Int/Char と印された名前なら [id, 大きさ] を szs に積む。定義の節では、型が矢印の連なりでない行 (型が ? や Int だけの行) は「測れていない」印で口数の根拠にはならないので、矢印が1本以上ある行だけを取り込む。それとは別に、型が Int か Char ちょうどの行は、大きさを受ける名前として印す (値定義の置換の候補)`
+stSigEntryId : id [~rest] [[~sts] [~scl] [~szs] sec [~asrt]] ?
+	(sec = 4) : [sts, scl, szs, sec, asrt]
+	(sec = 3) & ((memI scl id) = 1) : [sts, scl, [[id, (stNumGo rest 0)], szs], sec, asrt]
+	sec = 3 : [sts, scl, szs, sec, asrt]
+	id < 0 : [sts, scl, szs, sec, asrt]
+	(stArityN rest) > 0 : [[[id, (stArityN rest)], sts], scl, szs, sec, asrt]
+	(sec = 0) & (((eqCons rest [32, [73, [110, [116, 0]]]]) = 1) | ((eqCons rest [32, [67, [104, [97, [114, 0]]]]]) = 1)) : [sts, [id, scl], szs, sec, asrt]
+	[sts, scl, szs, sec, asrt]
+
+`断言の節 (assertions): 名前.口番号 : shapes 長さ [種...] ... の行を読む。設計者の断言は公理としてそのまま消費する (TS 段と同じ: 間違った断言は黙った誤答になる。断言は少なく、名前で置く)。ここでは長さごとの先頭要素の種 (1=scalar、2=record、0=不明) だけを [id, 口番号, [[長さ, 種], ...]] として積む。読めない形は積まない`
+stAssertEntry : [~nm] [~rest] [~bk] [~st] ?
+	stAssertEntryGo (stSplitDot nm 0) rest bk st
+
+stAssertEntryGo : [[~name] mouth ~tl] [~rest] [~bk] [[~sts] [~scl] [~szs] sec [~asrt]] ?
+	(findBk bk name) >= 0 : stAssertAdd (findBk bk name) mouth (stShapes rest) sts scl szs sec asrt
+	[sts, scl, szs, sec, asrt]
+
+stAssertAdd : id mouth [~shapes] [~sts] [~scl] [~szs] sec [~asrt] ?
+	(shapes ' 1) : [sts, scl, szs, sec, [[id, mouth, shapes], asrt]]
+	[sts, scl, szs, sec, asrt]
+
+stSplitDot : [~cell] [~acc] ?
+	(cell ' 1) : stSplitDotStep cell acc
+	[(revI acc 0), -1, 0]
+
+stSplitDotStep : [~cell] [~acc] ?
+	(headW cell) = 46 : [(revI acc 0), (stNumGo (tailC cell) 0), 0]
+	stSplitDot (tailC cell) [(headW cell), acc]
+
+stSkipSp : [~cs] ?
+	(cs ' 1) : stSkipSpStep cs
+	cs
+
+stSkipSpStep : [~cs] ?
+	(headW cs) = 32 : stSkipSp (tailC cs)
+	cs
+
+stWord : [~cs] [~acc] ?
+	(cs ' 1) : stWordStep cs acc
+	[(revI acc 0), ((push [0] 0) ' 1~), 0]
+
+stWordStep : [~cs] [~acc] ?
+	(stWordChar (headW cs)) = 1 : stWord (tailC cs) [(headW cs), acc]
+	[(revI acc 0), cs, 0]
+
+stWordChar : c ?
+	((c >= 65) & (c <= 90)) | ((c >= 97) & (c <= 122)) | (c = 63) : 1
+	0
+
+stNumParse : [~cs] n ?
+	(cs ' 1) : stNumParseStep cs n
+	[n, ((push [0] 0) ' 1~), 0]
+
+stNumParseStep : [~cs] n ?
+	((headW cs) >= 48) & ((headW cs) <= 57) : stNumParse (tailC cs) ((n * 10) + ((headW cs) - 48))
+	[n, cs, 0]
+
+stShapes : [~rest] ?
+	stShapesHead (stWord (stSkipSp rest) 0)
+
+stShapesHead : [[~w] [~rest] ~tl] ?
+	(eqCons w [115, [104, [97, [112, [101, [115, 0]]]]]]) = 1 : stShapesGo rest 0
+	((push [0] 0) ' 1~)
+
+stShapesGo : [~cs] [~acc] ?
+	((stSkipSp cs) ' 1) : stShapesStep (stSkipSp cs) acc
+	revCons acc
+
+stShapesStep : [~cs] [~acc] ?
+	((headW cs) >= 48) & ((headW cs) <= 57) : stShapesLen (stNumParse cs 0) acc
+	stShapesTail (stWord cs 0) acc
+
+stShapesTail : [[~w] [~rest] ~tl] [~acc] ?
+	(eqCons w [116, [97, [105, [108, 0]]]]) = 1 : stShapesTailKind rest acc
+	revCons acc
+
+stShapesTailKind : [~rest] [~acc] ?
+	stShapesKindGo (stKind rest) 0 acc
+
+stShapesLen : [n [~rest] ~tl] [~acc] ?
+	stShapesBracket (stSkipSp rest) n acc
+
+stShapesBracket : [~cs] n [~acc] ?
+	(cs ' 1) : stShapesBracketStep cs n acc
+	revCons acc
+
+stShapesBracketStep : [~cs] n [~acc] ?
+	(headW cs) = 91 : stShapesKindGo (stKind (tailC cs)) n acc
+	revCons acc
+
+stShapesKindGo : [kind [~rest] ~tl] n [~acc] ?
+	stShapesGo (stSkipBalanced rest 1) [[n, kind], acc]
+
+stKind : [~cs] ?
+	stKindWord (stWord (stSkipSp cs) 0)
+
+stKindWord : [[~w] [~rest] ~tl] ?
+	(eqCons w [115, [99, [97, [108, [97, [114, 0]]]]]]) = 1 : [1, rest, 0]
+	(eqCons w [114, [101, [99, [111, [114, [100, 0]]]]]]) = 1 : stKindRecord rest
+	[0, rest, 0]
+
+stKindRecord : [~rest] ?
+	((stSkipSp rest) ' 1) : stKindRecordStep (stSkipSp rest)
+	[2, rest, 0]
+
+stKindRecordStep : [~cs] ?
+	(headW cs) = 40 : [2, (stSkipBalanced (tailC cs) 1), 0]
+	[2, cs, 0]
+
+`括りの深さ d の中を読み飛ばし、閉じた直後を返す (d は開いた括りの数)`
+stSkipBalanced : [~cs] d ?
+	d = 0 : cs
+	(cs ' 1) : stSkipBalancedStep cs d
+	cs
+
+stSkipBalancedStep : [~cs] d ?
+	((headW cs) = 91) | ((headW cs) = 40) : stSkipBalanced (tailC cs) (d + 1)
+	((headW cs) = 93) | ((headW cs) = 41) : stSkipBalanced (tailC cs) (d - 1)
+	stSkipBalanced (tailC cs) d
+
+`型の部分の数字を読む (数字でない符号は飛ばす: 先頭の空白など)`
+stNumGo : [~cs] n ?
+	((cs ' 1) & ((headW cs) >= 48)) & ((headW cs) <= 57) : stNumGo (tailC cs) ((n * 10) + ((headW cs) - 48))
+	(cs ' 1) : stNumGo (tailC cs) n
+	n
+
+`行を最初のコロンで割る: [名前の符号の cons, 残りの cons, 0]。コロンが無ければ [0, 0, 0]`
+stSplit : [~cell] [~acc] ?
+	(cell ' 1) :
+		(headW cell) = 58 : [(revI acc 0), (tailC cell), 0]
+		(headW cell) = 32 : stSplit (tailC cell) acc
+		stSplit (tailC cell) [(headW cell), acc]
+	[0, 0, 0]
+
+`符号の cons (先頭が数) を逆転する。revCons は先頭がレコードの cons 専用 (revBlockGo が headC で開くため、数先頭では壊れる) なので、こちらは headW で開く`
+revI : [~cell] [~acc] ?
+	(cell ' 1) : revI (tailC cell) [(headW cell), acc]
+	acc
+
+`型の部分 (符号の cons) で、括りの外にある -> の数を数える`
+stArity : [~cell] d n ?
+	(cell ' 1) : stArityStep (headW cell) (tailC cell) d n
+	[n, 0]
+
+stArityStep : c [~rest] d n ?
+	c = 91 : stArity rest (d + 1) n
+	c = 93 : stArity rest (d - 1) n
+	c = 40 : stArity rest (d + 1) n
+	c = 41 : stArity rest (d - 1) n
+	(c = 45) & (d = 0) : stArityGt rest d n
+	stArity rest d n
+
+stArityGt : [~cell] d n ?
+	(cell ' 1) : stArityGtStep (headW cell) (tailC cell) d n
+	[n, 0]
+
+stArityGtStep : c [~rest] d n ?
+	c = 62 : stArity rest d (n + 1)
+	stArity rest d n
+
+stArityN : [~cell] ?
+	stArityFst (stArity cell 0 0)
+
+stArityFst : [n ~tl] ?
+	n
+
+`署名の合成: .st の口数は、形から作った署名 (buildSig) の同じ名前の項を、その位置のまま置き換える。定義の並びと署名の並びは平行でなければならない (コード生成は署名の中の位置を関数の番号として使うため)。入力の名前は buildSig に無いので署名には入らない (署名に無いことが入力の印)`
+sigWithSt : [~ps] [[~sts] [~szs] [~asrt] ~tl] [~toks] ?
+	joinSig ps (stMerge (buildSig toks) (stIdxOf sts bkEmpty) (stIdxOf szs bkEmpty) asrt 0)
+
+`sts を id % 64 のバケツ索引にする (stArityOf の線形探索は定義数 x sts の長さに膨らむので)`
+stIdxOf : [~sts] [~bk] ?
+	(sts ' 1) : stIdxOf (tailC sts) (stIdxPut bk (headC sts))
+	bk
+
+stIdxPut : [~bk] [~entry] ?
+	bkPut bk ((stIdxKey entry) % 64) entry
+
+stIdxKey : [eid ear ~tl] ?
+	eid
+
+`合成後の項は [id, 口数, 大きさ] (大きさは Int/Char の値定義だけ、無ければ -1。置換の候補の判定に使う)`
+stMerge : [~bs] [~bk] [~bkSz] [~asrt] [~acc] ?
+	(bs ' 1) : stMergeStep (headC bs) (tailC bs) bk bkSz asrt acc
+	revCons acc
+
+`合成後の項は [id, 口数, 大きさ, 断言] (断言は [口番号, shapes] の cons、無ければ 0)`
+stMergeStep : [bid bar ~tl] [~rest] [~bk] [~bkSz] [~asrt] [~acc] ?
+	stMerge rest bk bkSz asrt [[bid, (stArityOf bk bid bar), (stArityOf bkSz bid -1), (stAssertOf asrt bid ((push [0] 0) ' 1~))], acc]
+
+stAssertOf : [~cell] id [~acc] ?
+	(cell ' 1) : stAssertOfStep cell id acc
+	acc
+
+stAssertOfStep : [~cell] id [~acc] ?
+	((headC cell) ' 0) = id : stAssertOfEntry (headC cell) cell id acc
+	stAssertOf (tailC cell) id acc
+
+stAssertOfEntry : [aid mouth [~shapes] ~tl] [~cell] id [~acc] ?
+	stAssertOf (tailC cell) id [[mouth, shapes], acc]
+
+stArityOf : [~bk] id fallback ?
+	stArityOfR (stLookup bk id) fallback
+
+stArityOfR : r fallback ?
+	r = -1 : fallback
+	r
+
+stLookup : [~bk] id ?
+	stLookupGo bk (id % 64) id
+
+stLookupGo : [[~b] [~next] ~tl] k id ?
+	k = 0 : stLookupIn b id
+	stLookupGo next (k - 1) id
+
+stLookupIn : [~cell] id ?
+	(cell ' 1) : stLookupInGo (stEqId (headC cell) id) (tailC cell) id
+	-1
+
+stLookupInGo : r [~rest] id ?
+	r = -1 : stLookupIn rest id
+	r
+
+stEqId : [eid ear ~tl] id ?
+	eid = id : ear
+	-1
+
+`==== 回数: front.sn 自前の取得 (.st の回数節は読まない) ====`
+`回数は3つの方法で得る、という設計者の決め: (1) 関数は再帰関数である (定義の名前があり、自分の木の中が関数で、関数内に同じ名前がある) を見る、(2) 最初の呼び出しがどこで行われるかを見る、(3) interpreter を使って実際に回った回数を見る。ここに実装するのは (1) と (2): 再帰関数で、形がカウントダウン (出口の行が第1の口 = 0 を試し、自分の呼び出しが第1の口 - 1 を渡す。TS 側 types.ts の countdownMouth と同じ形) のものについて、その関数の外にある最初の呼び出しの第1引数が字面なら、それが回数。字面でない最初の呼び出しは記録しない (開いた場合)。名前の連鎖を辿るのは .st 側 (staticCountOf) の領分で、ここは字面だけを見る。(3) はこの束には無い: 束の中に Sign で書いた評価器は無く (type.sn の実測層が作られなかったのと同じ理由)、実測で回数を得る道は開いたまま残す。`
+`戻りは sig と平行な [id, 回数] の cons (静かに決まらない定義は -1)。段1の組の5番目の要素として持つ。消費者はまだいない (コード生成が使うのは .st の大きさと定数畳み込みだけ) — 取得だけをここに置き、消費は後のピースに委ねる`
+
+#recCountsOf : [~defs] [~sig] ?
+	recCountsGo defs defs sig 0
+
+recCountsGo : [~defs] [~all] [~sig] [~acc] ?
+	(defs ' 1) : recCountsGo (tailC defs) all sig [(recCountOf (headC defs) all sig), acc]
+	revCons acc
+
+`1定義分: 再帰関数 (方法1) でなければ -1`
+recCountOf : [~d] [~defs] [~sig] ?
+	recCountHead d defs sig (refsDef d 0)
+
+recCountHead : [did [~dps] [~dbd] ~tl] [~defs] [~sig] [~refs] ?
+	((sigArity sig did) > 0) & ((memI refs did) = 1) : recCountDown did dps dbd defs
+	[did, -1]
+
+`カウントダウン形なら、最初の呼び出し (方法2) の回数を返す`
+recCountDown : did [~dps] [~dbd] [~defs] ?
+	recCountDownGo did defs (cdShape did (firstParam dps) dbd)
+
+recCountDownGo : did [~defs] shape ?
+	shape = 1 : [did, (firstCallCount defs did)]
+	[did, -1]
+
+`仮引数の先頭 (番兵の次)。口が無ければ -1`
+firstParam : [~dps] ?
+	(dps ' 1) : (dps ' 1)
+	-1
+
+`本体がブロックで、出口行と 1 ずつ減る自分の呼び出しの両方を持つか`
+cdShape : did pFst [~dbd] ?
+	cdShapeGo did pFst dbd (dbd ' 0)
+
+cdShapeGo : did pFst [~dbd] tg ?
+	tg = 10 : cdShapeBlock did pFst dbd
+	0
+
+cdShapeBlock : did pFst [tag [~rows] ~tl] ?
+	((cdRowsExit rows pFst) = 1) & ((cdRowsStep rows did pFst) = 1) : 1
+	0
+
+`出口行: 条件が [7 61, [2 第1の口], 字面 0] の分岐行があるか (条件そのものは括りを剥がさない: TS 側と同じ)`
+cdRowsExit : [~rows] pFst ?
+	(rows ' 1) : cdRowsExitGo (headC rows) (tailC rows) pFst
+	0
+
+cdRowsExitGo : [~row] [~rows] pFst ?
+	(cdRowExit row pFst) = 1 : 1
+	cdRowsExit rows pFst
+
+cdRowExit : [rtag [~c] [~v] ~tl] pFst ?
+	rtag = 11 : cdCondExit c pFst
+	0
+
+cdCondExit : [~c] pFst ?
+	cdCondExitGo c pFst (c ' 0)
+
+cdCondExitGo : [~c] pFst tg ?
+	tg = 7 : cdCondExitCmp c pFst
+	0
+
+cdCondExitCmp : [tag op [~l] [~r] ~tl] pFst ?
+	op = 61 :
+		((isNameD l pFst) = 1) & ((isLitU r 0) = 1) : 1
+		0
+	0
+
+`そのまま [2 id] の木か (括りは剥がさない)`
+isNameD : [tag x ~tl] id ?
+	(tag = 2) & (x = id) : 1
+	0
+
+`括りを剥がして [1 n] の字面か`
+isLitU : [~t] n ?
+	isLitUGo t n (t ' 0)
+
+isLitUGo : [~t] n tg ?
+	tg = 15 : isLitUInner t n
+	isLitLeaf t n
+
+isLitUInner : [tag [~inner] ~tl] n ?
+	isLitU inner n
+
+isLitLeaf : [tag x ~tl] n ?
+	(tag = 1) & (x = n) : 1
+	0
+
+`括りを剥がして [3 45, [2 第1の口], 字面 1] か (第1の口 - 1)`
+isDecU : [~t] pFst ?
+	isDecUGo t pFst (t ' 0)
+
+isDecUGo : [~t] pFst tg ?
+	tg = 15 : isDecUInner t pFst
+	tg = 3 : isDecUBin t pFst
+	0
+
+isDecUInner : [tag [~inner] ~tl] pFst ?
+	isDecU inner pFst
+
+isDecUBin : [tag op [~l] [~r] ~tl] pFst ?
+	op = 45 :
+		((isNameD l pFst) = 1) & ((isLitU r 1) = 1) : 1
+		0
+	0
+
+`ブロックの行の中に、減り形の自分の呼び出しがあるか`
+cdRowsStep : [~rows] did pFst ?
+	(rows ' 1) : cdRowsStepGo (headC rows) (tailC rows) did pFst
+	0
+
+cdRowsStepGo : [~row] [~rows] did pFst ?
+	(cdStepRow row did pFst) = 1 : 1
+	cdRowsStep rows did pFst
+
+cdStepRow : [rtag [~x] [~y] ~tl] did pFst ?
+	rtag = 11 : cdStepRowB x y did pFst
+	cdStepIn x did pFst
+
+cdStepRowB : [~x] [~y] did pFst ?
+	(cdStepIn x did pFst) = 1 : 1
+	cdStepIn y did pFst
+
+`木の中を探す (refsWalk と同じタグ dispatch)`
+cdStepIn : [~t] did pFst ?
+	cdStepInGo t did pFst (t ' 0)
+
+cdStepInGo : [~t] did pFst tg ?
+	tg = 4 : cdStepCall t did pFst
+	tg = 3 : cdStepBin t did pFst
+	tg = 7 : cdStepBin t did pFst
+	tg = 19 : cdStepBin t did pFst
+	tg = 8 : cdStepLogic t did pFst
+	tg = 9 : cdStepLogic t did pFst
+	tg = 5 : cdStepGet t did pFst
+	tg = 6 : cdStepGet t did pFst
+	tg = 18 : cdStepSlice t did pFst
+	tg = 15 : cdStepBracket t did pFst
+	tg = 16 : cdStepArgs t did pFst
+	tg = 17 : cdStepArgs t did pFst
+	tg = 10 : cdStepBlock t did pFst
+	0
+
+cdStepBin : [tag x [~l] [~r] ~tl] did pFst ?
+	(cdStepIn l did pFst) = 1 : 1
+	cdStepIn r did pFst
+
+cdStepLogic : [tag [~l] [~r] ~tl] did pFst ?
+	(cdStepIn l did pFst) = 1 : 1
+	cdStepIn r did pFst
+
+cdStepCall : [tag fid [~args] ~tl] did pFst ?
+	fid = did : cdStepCallSelf args did pFst
+	cdStepArgs args did pFst
+
+cdStepCallSelf : [~args] did pFst ?
+	(cdArgDec args pFst) = 1 : 1
+	cdStepArgs args did pFst
+
+cdArgDec : [~args] pFst ?
+	(args ' 1) : isDecU (headC args) pFst
+	0
+
+cdStepArgs : [~cell] did pFst ?
+	(cell ' 1) : cdStepArgsGo (headC cell) (tailC cell) did pFst
+	0
+
+cdStepArgsGo : [~t] [~rest] did pFst ?
+	(cdStepIn t did pFst) = 1 : 1
+	cdStepArgs rest did pFst
+
+cdStepGet : [tag [~tt] k ~tl] did pFst ?
+	cdStepIn tt did pFst
+
+cdStepSlice : [tag [~tt] [~lo] [~hi] ~tl] did pFst ?
+	(cdStepIn tt did pFst) = 1 : 1
+	cdStepSliceGo lo hi did pFst
+
+cdStepSliceGo : [~lo] [~hi] did pFst ?
+	(cdStepIn lo did pFst) = 1 : 1
+	cdStepIn hi did pFst
+
+cdStepBracket : [tag [~inner] ~tl] did pFst ?
+	cdStepIn inner did pFst
+
+cdStepBlock : [tag [~rows] ~tl] did pFst ?
+	cdRowsStep rows did pFst
+
+`方法2: 定義を順に歩き、fid 自身の定義を除いて最初に見つかる fid の呼び出しの、第1引数が字面 (括りを剥がした非負の数) ならその値。見つからなければ -1、見つかっても字面でなければ -1 (開いた場合: その先の呼び出しは見ない)。戻りの符号: -1 = この定義には無い、-2 = 有ったが字面でない`
+firstCallCount : [~defs] fid ?
+	firstCallGo defs fid
+
+firstCallGo : [~defs] fid ?
+	(defs ' 1) : firstCallOne (headC defs) (tailC defs) fid
+	-1
+
+firstCallOne : [did [~dps] [~dbd] ~tl] [~rest] fid ?
+	did = fid : firstCallGo rest fid
+	firstCallHit (firstCallIn dbd fid) rest fid
+
+firstCallHit : r [~rest] fid ?
+	r = -1 : firstCallGo rest fid
+	r = -2 : -1
+	r
+
+`木の中の最初の fid 呼び出しを探す (そのノード自身、次に左から右へ)`
+firstCallIn : [~t] fid ?
+	firstCallInGo t fid (t ' 0)
+
+firstCallInGo : [~t] fid tg ?
+	tg = 4 : fcCall t fid
+	tg = 3 : fcBin t fid
+	tg = 7 : fcBin t fid
+	tg = 19 : fcBin t fid
+	tg = 8 : fcLogic t fid
+	tg = 9 : fcLogic t fid
+	tg = 5 : fcGet t fid
+	tg = 6 : fcGet t fid
+	tg = 18 : fcSlice t fid
+	tg = 15 : fcBracket t fid
+	tg = 16 : fcItems t fid
+	tg = 17 : fcItems t fid
+	tg = 10 : fcBlock t fid
+	-1
+
+fcCall : [tag h [~args] ~tl] fid ?
+	h = fid : fcArgLit args
+	fcItems args fid
+
+fcArgLit : [~args] ?
+	(args ' 1) : fcArgLitGo (headC args)
+	-2
+
+fcArgLitGo : [~a] ?
+	fcArgLitU a (a ' 0)
+
+fcArgLitU : [tag x ~tl] tg ?
+	tg = 15 : fcArgLitGo x
+	tg = 1 : fcNonNeg x
+	-2
+
+fcNonNeg : n ?
+	n >= 0 : n
+	-2
+
+fcBin : [tag x [~l] [~r] ~tl] fid ?
+	fcPick (firstCallIn l fid) r fid
+
+fcLogic : [tag [~l] [~r] ~tl] fid ?
+	fcPick (firstCallIn l fid) r fid
+
+fcPick : a [~t] fid ?
+	a = -1 : firstCallIn t fid
+	a
+
+fcGet : [tag [~tt] k ~tl] fid ?
+	firstCallIn tt fid
+
+fcSlice : [tag [~tt] [~lo] [~hi] ~tl] fid ?
+	fcSliceGo (firstCallIn tt fid) lo hi fid
+
+fcSliceGo : a [~lo] [~hi] fid ?
+	a = -1 : fcPick (firstCallIn lo fid) hi fid
+	a
+
+fcBracket : [tag [~inner] ~tl] fid ?
+	firstCallIn inner fid
+
+fcItems : [~cell] fid ?
+	(cell ' 1) : fcItemsGo (headC cell) (tailC cell) fid
+	-1
+
+fcItemsGo : [~t] [~rest] fid ?
+	fcItemsHit (firstCallIn t fid) rest fid
+
+fcItemsHit : a [~rest] fid ?
+	a = -1 : fcItems rest fid
+	a
+
+fcBlock : [tag [~rows] ~tl] fid ?
+	fcRows rows fid
+
+fcRows : [~rows] fid ?
+	(rows ' 1) : fcRowsGo (headC rows) (tailC rows) fid
+	-1
+
+fcRowsGo : [~row] [~rows] fid ?
+	fcRowsHit (fcRow row fid) rows fid
+
+fcRowsHit : a [~rows] fid ?
+	a = -1 : fcRows rows fid
+	a
+
+fcRow : [rtag [~x] [~y] ~tl] fid ?
+	rtag = 11 : fcPick (firstCallIn x fid) y fid
+	firstCallIn x fid
+
+`==== 段1 (パッケージ展開つき): トークン列 -> [定義, sig, パターン, 印] ====`
+
+#stage1Of : [~toks] [~tab] [~res] [~sts] ?
+	(pkgTab ' 1) : stage1Join (expandToks (tailC toks) tab res (localsOf (tailC toks))) sts
+	stage1Join [((push [0] 0) ' 1~), ((push [0] 0) ' 1~), ((push [0] 0) ' 1~), (tailC toks), tab, 0] sts
+
+stage1Join : [[~pd] [~pp] [~ps] [~toks] [~tab] ~tl] [~sts] ?
+	stage1Pass (parseProgram (sigWithSt ps sts toks) pd pp ((push [0] 0) ' 1~) toks) pd pp toks tab
+
+`段1の締め: 別名 (値が関数名だけの定義) があれば、その口数を直した sig でもう一度読み直す。別名への呼び出しは、1回目の読みでは名前のまま残ってしまうので`
+stage1Pass : [[~ds] [~sg] [~pt] [~mk] ~tl] [~pd] [~pp] [~toks] [~tab] ?
+	stage1PassGo (fixAliases (countC tab) ds pt sg) pd pp toks tab mk
+
+stage1PassGo : [[~ds2] [~pt2] [~sg2] ch ~tl] [~pd] [~pp] [~toks] [~tab] [~mk] ?
+	ch >= 1 : stage1Fix (parseProgram sg2 pd pp ((push [0] 0) ' 1~) toks) tab
+	[[ds2, sg2, pt2, mk, (recCountsOf ds2 sg2), 0], tab, 0]
+
+`2回目の読みの締め: [定義, sig, パターン, 印] の組と名前表を [組, 表, 0] に包む`
+stage1Fix : [[~ds] [~sg] [~pt] [~mk] ~tl] [~tab] ?
+	stage1FixGo (fixAliases (countC tab) ds pt sg) tab mk
+
+stage1FixGo : [[~ds] [~pt] [~sg] ~tl] [~tab] [~mk] ?
+	[[ds, sg, pt, mk, (recCountsOf ds sg), 0], tab, 0]
+
+`値が関数名だけの定義 (別名) を、転送する関数に作り替える: 対象の仮引数と座を持ち、対象をそのまま呼ぶ。引き当て (bar: foo @ Foo@) が隠し名への別名になるので、そのまま呼べる形が要る。戻りは [定義, パターン, sig, 直したか, 0]`
+fixAliases : tabLen [~defs] [~pats] [~sig] ?
+	fixAliasesGo tabLen defs pats defs pats sig ((push [0] 0) ' 1~) ((push [0] 0) ' 1~) sig 0
+
+fixAliasesGo : tabLen [~all] [~allp] [~defs] [~pats] [~sig] [~ad] [~ap] [~as] ch ?
+	(defs ' 1) : fixAliasOne tabLen all allp (headC defs) (headC pats) sig defs pats ad ap as ch
+	[ad, ap, as, ch, 0]
+
+fixAliasOne : tabLen [~all] [~allp] [~d] [~p] [~sig] [~defs] [~pats] [~ad] [~ap] [~as] ch ?
+	fixAliasTwo tabLen all allp d p sig defs pats ad ap as ch (fixAliasStep tabLen all allp d p sig)
+
+fixAliasTwo : tabLen [~all] [~allp] [~d] [~p] [~sig] [~defs] [~pats] [~ad] [~ap] [~as] ch [[~nd] [~np] [~ns] nch ~tl] ?
+	fixAliasesGo tabLen all allp (tailC defs) (tailC pats) ns (snoc ad nd) (snoc ap np) ns (maxI ch nch)
+
+`別名なら [転送定義, 対象の座, sig (口数を直したもの), 1]、違えば元のまま [定義, 座, sig, 0]`
+fixAliasStep : tabLen [~all] [~allp] [did [~dps] [~dbd] ~tl] [~p] [~sig] ?
+	(dbd ' 0) = 2 : fixAliasT all allp did p sig (dbd ' 1)
+	(dbd ' 0) = 4 : fixEtaStep all allp did dps dbd p sig tabLen
+	[[did, dps, dbd], p, sig, 0]
+
+fixAliasT : [~all] [~allp] did [~p] [~sig] fid ?
+	fid = did : [(defAt all did), p, sig, 0]
+	(sigArity sig fid) > 0 : fixAliasL all allp did p sig fid (defIndex all fid 0)
+	[(defAt all did), p, sig, 0]
+
+fixAliasL : [~all] [~allp] did [~p] [~sig] fid idx ?
+	idx >= 0 : fixAliasM all did p sig fid (nthCons all idx) (nthCons allp idx)
+	[(defAt all did), p, sig, 0]
+
+fixAliasM : [~all] did [~p] [~sig] fid [tfid [~tdps] [~tbody] ~tl] [~tp] ?
+	(seatsPlain tp) = 1 : [[did, tdps, [4, fid, (nameArgs tdps)]], tp, (sigPatch sig did (sigArity sig fid)), 1]
+	[(defAt all did), p, sig, 0]
+
+`ポイントフリーな定義 (本体が部分適用の呼び出し) の口数が署名 (.st) では座より多い時、足りない座を足して呼び出しを完成させる転送に作り替える。新しい座の名前の id は名前表の外 (tabLen + did * 16 + 座番号 + 1) に取るので、どの名前とも衝突しない`
+fixEtaStep : [~all] [~allp] did [~dps] [~dbd] [~p] [~sig] tabLen ?
+	((sigArity sig did) > (countC p)) : fixEtaGo all allp did dps dbd p sig tabLen (sigArity sig did) (countC p)
+	[[did, dps, dbd], p, sig, 0]
+
+fixEtaGo : [~all] [~allp] did [~dps] [tag fid [~args] ~tl] [~p] [~sig] tabLen want have ?
+	fixEtaCall all allp did dps p sig tabLen want have fid args
+
+fixEtaCall : [~all] [~allp] did [~dps] [~p] [~sig] tabLen want have fid [~args] ?
+	(fid = did) : [[did, dps, [4, fid, args]], p, sig, 0]
+	((countC args) + (want - have)) = (sigArity sig fid) : fixEtaMake did dps p sig fid args ((tabLen + (did * 16)) + 1) (want - have)
+	[[did, dps, [4, fid, args]], p, sig, 0]
+
+fixEtaMake : did [~dps] [~p] [~sig] fid [~args] base k ?
+	[[did, (etaParams base 0 k dps), [4, fid, (etaAppend args (etaSeatTrees base k))]], (etaAppend p (etaSeatTrees base k)), sig, 0]
+
+etaParams : base j k [~params] ?
+	(j < k) : etaParams base (j + 1) k (push params (base + j))
+	params
+
+etaSeatTrees : base k ?
+	etaSeatTreesGo base (k - 1) 0
+
+etaSeatTreesGo : base j [~acc] ?
+	(j >= 0) : etaSeatTreesGo base (j - 1) [[2, (base + j)], acc]
+	acc
+
+etaAppend : [~a] [~b] ?
+	(a ' 1) : [(headC a), (etaAppend (tailC a) b)]
+	b
+
+`座が全部ただの名前なら 1 (括りの座は転送できないので別名のままにする)`
+seatsPlain : [~seats] ?
+	(seats ' 1) :
+		((headC seats) ' 0) = 2 : seatsPlain (tailC seats)
+		0
+	1
+
+`仮引数の名前列 (番兵の後ろ) を、そのまま呼ぶための引数の木の列にする`
+nameArgs : [~dps] ?
+	nameArgsGo (dps ' 1~)
+
+nameArgsGo : [~s] ?
+	(s ' 1) : [[2, (headW s)], (nameArgsGo (s ' 1~))]
+	(s ' 0) : [[2, (headW s)], 0]
+	((push [0] 0) ' 1~)
+
+`定義の列から id で引く (無ければ 0)`
+defIndex : [~defs] id i ?
+	(defs ' 1) :
+		((headC defs) ' 0) = id : i
+		defIndex (tailC defs) id (i + 1)
+	-1
+
+nthCons : [~cell] i ?
+	i = 0 : headC cell
+	nthCons (tailC cell) (i - 1)
+
+defAt : [~defs] id ?
+	nthCons defs (defIndex defs id 0)
+
+`sig の中の id の口数を書き替える`
+sigPatch : [~sig] id arity ?
+	(sig ' 1) : sigPatchHit (headC sig) sig id arity
+	((push [0] 0) ' 1~)
+
+sigPatchHit : [~e] [~sig] id arity ?
+	(e ' 0) = id : [(sigEntryArity e arity), (sigPatch (tailC sig) id arity)]
+	[e, (sigPatch (tailC sig) id arity)]
+
+`sig 項は常に [id, 口数, 大きさ, 断言] の4要素 (stMerge の形)。撒かれた定義の項を2要素で作ると、断言を読む側 (codegen の asEntryAssert) が欠けた座を開いて march する。生産側で形を揃える`
+sigEntryArity : [~e] arity ?
+	(e ' 3) : [(e ' 0), arity, (e ' 2), (e ' 3)]
+	[(e ' 0), arity, -1, ((push [0] 0) ' 1~)]
+
+sigEntryFull : [~sg] id ?
+	(sg ' 1) : sigEntryFullHit (headC sg) sg id
+	[id, -1, -1, ((push [0] 0) ' 1~)]
+
+sigEntryFullHit : [~e] [~sg] id ?
+	(e ' 0) = id : sigEntryNorm e
+	sigEntryFull (tailC sg) id
+
+sigEntryNorm : [~e] ?
+	(e ' 3) : e
+	[(e ' 0), (e ' 1), -1, ((push [0] 0) ' 1~)]
+
+joinSig : [~sig] [~extra] ?
+	(extra ' 1) : joinSig (snoc sig (headC extra)) (tailC extra)
+	sig
+
+`パッケージ1つを段1まで通す: [定義, sig, パターン, 印, 表, 0]。引けなければ全部 0`
+pkgStage1 : [~codes] [~tab] [~res] ?
+	pkgStage1Go codes tab res (pkgSrcOf codes)
+
+pkgStage1Go : [~codes] [~tab] [~res] [~src] ?
+	(src ' 1) : pkgStage1Run codes tab res src
+	[((push [0] 0) ' 1~), ((push [0] 0) ' 1~), ((push [0] 0) ' 1~), ((push [0] 0) ' 1~), tab, 0]
+
+pkgStage1Run : [~codes] [~tab] [~res] [~src] ?
+	pkgStage1Run2 codes res (lexFrom src tab)
+
+pkgStage1Run2 : [~codes] [~res] [[~toks] [~tab] ~tl] ?
+	pkgStage1Join (stage1Of toks tab (snoc res codes) [((push [0] 0) ' 1~), ((push [0] 0) ' 1~), ((push [0] 0) ' 1~), 0])
+
+pkgStage1Join : [[[~ds] [~sg] [~pt] [~mk] ~ptl] [~tab] ~tl] ?
+	[ds, sg, pt, mk, tab, 0]
+
+`==== トークン列を定義行 (字下げ0の行から次の字下げ0の行まで) に割る ====`
+
+segSplit : [~t] ?
+	segSplitRev (segSplitGo t 0)
+
+`断片は前に積んでから revCons で戻す (snoc の積み直しは断片の長さの二乗に膨らむので)`
+segSplitRev : [[~seg] [~rest] ~tl] ?
+	[(revCons seg), rest, 0]
+
+segSplitGo : [~t] [~acc] ?
+	(t ' 1) :
+		((k0 t) = 4) & ((k1 t) = 5) & ((p1 t) = 0) : [[(headC t), acc], (tailC t), 0]
+		segSplitGo (tailC t) [(headC t), acc]
+	[acc, ((push [0] 0) ' 1~), 0]
+
+`断片の連結: 断片は千を超えるので、1つずつ繋ぐ再帰は末尾呼び出しにならないと自己コンパイルのスタックが溢れる (旧形は限界まで数断片の余裕しか無かった)。末尾呼び出しにできるのは、決して !_ にならない (nv) 定義の呼び出しだけなので、答えは [0, 連結結果] の組で返して nv に入れる (組は字面を含むので決して !_ にならない)。断片は逆順に積んで最後に revCons で戻す`
+joinSegs : [~cell] ?
+	(cell ' 1) : joinSegsSnd (joinSegsGo cell 0)
+	((push [0] 0) ' 1~)
+
+joinSegsSnd : [[~zero] [~joined] ~tl] ?
+	joined
+
+joinSegsGo : [~cell] [~acc] ?
+	(cell ' 1) : joinSegsGo (tailC cell) (joinC (revCons (headC cell)) acc)
+	[0, (revCons acc)]
+
+`このファイルで定義される名前 (撒かれた定義より手前の定義が勝つための一覧)`
+localsOf : [~t] ?
+	locFst (localsWalk t 0)
+
+locFst : [[~acc] ~tl] ?
+	acc
+
+localsWalk : [~t] [~acc] ?
+	(t ' 1) : localsOne (segSplit t) acc
+	[acc, 0]
+
+localsOne : [[~seg] [~rest] ~tl] [~acc] ?
+	localsWalk rest (localsAdd seg acc)
+
+localsAdd : [~seg] [~acc] ?
+	localsAddGo seg acc (segDefId seg)
+
+localsAddGo : [~seg] [~acc] id ?
+	id >= 1 : [id, acc]
+	acc
+
+segDefId : [~seg] ?
+	((k0 seg) = 5) & ((p0 seg) = 0) : segDefIdGo (tailC seg)
+	-1
+
+segDefIdGo : [~t] ?
+	(k0 t) = 2 : segDefColon t
+	((k0 t) = 3) & ((p0 t) = 35) : segDefIdGo (tailC t)
+	-1
+
+segDefColon : [~t] ?
+	((k1 t) = 3) & ((p1 t) = 58) : (p0 t)
+	-1
+
+`行が取り込み行そのものなら、パッケージの符号列を返す (違えば 0)`
+segImport : [~seg] [~tab] ?
+	((k0 seg) = 5) & ((p0 seg) = 0) : segImportGo seg tab (k1 seg)
+	[((push [0] 0) ' 1~), 0, 0]
+
+segImportGo : [~seg] [~tab] k ?
+	((k = 2) | (k = 6)) : segImportMid seg tab
+	[((push [0] 0) ' 1~), 0, 0]
+
+segImportMid : [~seg] [~tab] ?
+	((k2 seg) = 3) & ((p2 seg) = 64) : segImportEnd seg tab
+	[((push [0] 0) ' 1~), 0, 0]
+
+segImportEnd : [~seg] [~tab] ?
+	((k3 seg) = 3) & ((p3 seg) = 126) : segImportTail seg tab (dropN seg 4)
+	[[0], 0, 0]
+
+segImportTail : [~seg] [~tab] [~rest] ?
+	(rest ' 1) :
+		((k0 rest) = 4) & ((p0 rest) = 0) & (((tailC rest) ' 0) = 0) : [(tabCodes tab (p1 seg)), 1, 0]
+		[((push [0] 0) ' 1~), 0, 0]
+	[(tabCodes tab (p1 seg)), 1, 0]
+
+`==== 展開の本走: 行ごとに取り込みを解き、パッケージ参照を書き換える ====`
+`戻りは [先行定義, 先行パターン, 先行sig, 書き換えたトークン列, 表, 0]`
+
+expandToks : [~t] [~tab] [~res] [~locals] ?
+	expandSegs t tab res locals 0 ((push [0] 0) ' 1~) ((push [0] 0) ' 1~) ((push [0] 0) ' 1~) ((push [0] 0) ' 1~) 0
+
+expandSegs : [~t] [~tab] [~res] [~locals] [~done] [~seen] [~pd] [~pp] [~ps] [~out] ?
+	(t ' 1) : expandSeg (segSplit t) tab res locals done seen pd pp ps out
+	[pd, pp, ps, (joinSegs (revCons out)), tab, 0]
+
+expandSeg : [[~seg] [~rest] ~tl] [~tab] [~res] [~locals] [~done] [~seen] [~pd] [~pp] [~ps] [~out] ?
+	expandSegKind (segImport seg tab) seg rest tab res locals done seen pd pp ps out
+
+expandSegKind : [[~codes] ok ~itl] [~seg] [~rest] [~tab] [~res] [~locals] [~done] [~seen] [~pd] [~pp] [~ps] [~out] ?
+	ok = 1 : expandImport codes rest tab res locals done seen pd pp ps out
+	expandRefs seg rest tab res locals done seen pd pp ps out
+
+`取り込み: 印つき定義と、その木が参照する補助定義を撒く`
+expandImport : [~codes] [~rest] [~tab] [~res] [~locals] [~done] [~seen] [~pd] [~pp] [~ps] [~out] ?
+	(memCodes res codes) = 1 : expandSegs rest tab res locals done seen pd pp ps out
+	expandImportGo codes rest tab res locals done seen pd pp ps out (pkgStage1 codes tab res)
+
+expandImportGo : [~codes] [~rest] [~tab] [~res] [~locals] [~done] [~seen] [~pd] [~pp] [~ps] [~out] [[~ds] [~sg] [~pt] [~mk] [~tab1] ~tl] ?
+	expandImportFilter rest tab1 res locals done seen pd pp ps out sg (filterSpread ds pt (spreadFix ds (markIds mk 0)) locals done)
+
+expandImportFilter : [~rest] [~tab] [~res] [~locals] [~done] [~seen] [~pd] [~pp] [~ps] [~out] [~sg] [[~kd] [~kp] [~ki] ~ftl] ?
+	expandSegs rest tab res locals (joinIds done ki) seen (joinList pd kd) (joinList pp kp) (joinList ps (sigEntries sg ki 0)) out
+
+joinIds : [~done] [~ki] ?
+	(ki ' 1) : joinIds (snocI done (headW ki)) (tailC ki)
+	done
+
+sigEntries : [~sg] [~ids] [~acc] ?
+	(ids ' 1) : sigEntries sg (tailC ids) (snoc acc (sigEntryFull sg (headW ids)))
+	acc
+
+markIds : [~marks] [~acc] ?
+	(marks ' 1) : markIds (tailC marks) (snocI acc ((headC marks) ' 0))
+	acc
+
+`印の集合から、参照を辿って届く定義まで広げる`
+spreadFix : [~defs] [~set] ?
+	spreadFixGo defs set (spreadPass defs set)
+
+spreadFixGo : [~defs] [~set] [~set2] ?
+	(countC set2) = (countC set) : set
+	spreadFix defs set2
+
+spreadPass : [~defs] [~set] ?
+	(defs ' 1) :
+		(memI set ((headC defs) ' 0)) = 1 : spreadPass (tailC defs) (addRefs (refsDef (headC defs) 0) set)
+		spreadPass (tailC defs) set
+	set
+
+addRefs : [~refs] [~set] ?
+	(refs ' 1) :
+		(memI set (headW refs)) = 0 : addRefs (tailC refs) (snocI set (headW refs))
+		addRefs (tailC refs) set
+	set
+
+filterSpread : [~defs] [~pats] [~set] [~locals] [~done] ?
+	filterSpreadGo defs pats set locals done ((push [0] 0) ' 1~) ((push [0] 0) ' 1~) ((push [0] 0) ' 1~)
+
+filterSpreadGo : [~defs] [~pats] [~set] [~locals] [~done] [~kd] [~kp] [~ki] ?
+	(defs ' 1) :
+		((memI set ((headC defs) ' 0)) = 1) & ((memI locals ((headC defs) ' 0)) = 0) & ((memI done ((headC defs) ' 0)) = 0) : filterSpreadGo (tailC defs) (tailC pats) set locals done (snoc kd (headC defs)) (snoc kp (headC pats)) (snocI ki ((headC defs) ' 0))
+		filterSpreadGo (tailC defs) (tailC pats) set locals done kd kp ki
+	[kd, kp, ki, 0]
+
+`行の中のパッケージ参照 (引き当てと単体) を集める`
+collectRefs : [~t] [~tab] [~acc] ?
+	(t ' 1) : collectRefs (tailC t) tab (collectRefsAt t tab acc)
+	acc
+
+collectRefsAt : [~t] [~tab] [~acc] ?
+	collectRefsHold t tab (collectRefsPull t tab acc)
+
+collectRefsPull : [~t] [~tab] [~acc] ?
+	((k0 t) = 2) & ((k1 t) = 3) & ((p1 t) = 64) & ((k3 t) = 3) & ((p3 t) = 64) : collectRefsAdd tab (p2 t) acc (k2 t)
+	acc
+
+collectRefsAdd : [~tab] id [~acc] k ?
+	((k = 2) | (k = 6)) : collectRefsAddGo tab acc (tabCodes tab id)
+	acc
+
+collectRefsAddGo : [~tab] [~acc] [~codes] ?
+	(pkgHas codes) = 1 : snoc acc codes
+	acc
+
+collectRefsHold : [~t] [~tab] [~acc] ?
+	((k1 t) = 3) & ((p1 t) = 64) : collectRefsHoldGo t tab acc (k0 t)
+	acc
+
+collectRefsHoldGo : [~t] [~tab] [~acc] k ?
+	((k = 2) | (k = 6)) : collectRefsHoldPk t tab acc
+	acc
+
+collectRefsHoldPk : [~t] [~tab] [~acc] ?
+	((k2 t) = 3) & ((p2 t) = 126) : acc
+	collectRefsAddGo tab acc (tabCodes tab (p0 t))
+
+`参照されたパッケージを全部用意する (隠し定義と構造体の定義を先行定義へ)`
+ensureAll : [~refs] [~infos] [~tab] [~res] [~seen] [~pd] [~pp] [~ps] ?
+	(refs ' 1) : ensureOne (headC refs) (tailC refs) infos tab res seen pd pp ps
+	[infos, tab, seen, pd, pp, ps, 0]
+
+ensureOne : [~codes] [~rest] [~infos] [~tab] [~res] [~seen] [~pd] [~pp] [~ps] ?
+	(memCodes seen codes) = 1 : ensureInfo codes rest infos tab res seen pd pp ps
+	ensureNew codes rest infos tab res seen pd pp ps
+
+ensureInfo : [~codes] [~rest] [~infos] [~tab] [~res] [~seen] [~pd] [~pp] [~ps] ?
+	ensureInfoGo codes rest infos res seen pd pp ps (pkgStage1 codes tab res)
+
+ensureInfoGo : [~codes] [~rest] [~infos] [~res] [~seen] [~pd] [~pp] [~ps] [[~ds] [~sg] [~pt] [~mk] [~tab] ~tl] ?
+	ensureInfoMap codes rest infos res seen pd pp ps ds (pkgMap ds codes tab)
+
+ensureInfoMap : [~codes] [~rest] [~infos] [~res] [~seen] [~pd] [~pp] [~ps] [~ds] [[~map] [~tab] ~mtl] ?
+	ensureInfoStruct codes rest infos res seen pd pp ps ds map (intern tab (joinW pkgPrefix codes))
+
+ensureInfoStruct : [~codes] [~rest] [~infos] [~res] [~seen] [~pd] [~pp] [~ps] [~ds] [~map] [sid [~tab] ~stl] ?
+	ensureAll rest (snoc infos [codes, map, sid, ds]) tab res seen pd pp ps
+
+ensureNew : [~codes] [~rest] [~infos] [~tab] [~res] [~seen] [~pd] [~pp] [~ps] ?
+	ensureNewGo codes rest infos tab res seen pd pp ps (pkgStage1 codes tab res)
+
+ensureNewGo : [~codes] [~rest] [~infos] [~tab] [~res] [~seen] [~pd] [~pp] [~ps] [[~ds] [~sg] [~pt] [~mk] [~tab1] ~tl] ?
+	(dsAny ds) = 1 : ensureNewMap codes rest infos res (snoc seen codes) pd pp ps ds sg pt mk (pkgMap ds codes tab1)
+	ensureAll rest infos tab res seen pd pp ps
+
+`パッケージに定義が1つでもあるか (裸の要素のままでは ' で引けないので、座で受ける)`
+dsAny : [~ds] ?
+	(ds ' 1) : 1
+	0
+
+ensureNewMap : [~codes] [~rest] [~infos] [~res] [~seen] [~pd] [~pp] [~ps] [~ds] [~sg] [~pt] [~mk] [[~map] [~tab] ~mtl] ?
+	ensureNewStruct codes rest infos res seen pd pp ps ds sg pt mk map (intern tab (joinW pkgPrefix codes)) (renameDefs ds map)
+
+ensureNewStruct : [~codes] [~rest] [~infos] [~res] [~seen] [~pd] [~pp] [~ps] [~ds] [~sg] [~pt] [~mk] [~map] [sid [~tab] ~stl] [~rds] ?
+	ensureAll rest (snoc infos [codes, map, sid, ds]) tab res seen (joinDefs pd rds [sid, ((push [0] 0) ' 1~), [16, (structItems ds (markIds mk 0) map 0)]]) (joinList pp (appendDef pt 0)) (joinSigE ps (hidSig ds sg map 0) [sid, 0])
+
+joinDefs : [~pd] [~rds] [~sd] ?
+	(rds ' 1) : joinDefs (snoc pd (headC rds)) (tailC rds) sd
+	snoc pd sd
+
+joinSigE : [~ps] [~es] [~e] ?
+	(es ' 1) : joinSigE (snoc ps (headC es)) (tailC es) e
+	snoc ps e
+
+hidSig : [~defs] [~sig] [~map] [~acc] ?
+	(defs ' 1) : hidSig (tailC defs) sig map (snoc acc [(mapGet map ((headC defs) ' 0)), (sigArity sig ((headC defs) ' 0))])
+	acc
+
+structItems : [~defs] [~mids] [~map] [~acc] ?
+	(defs ' 1) :
+		(memI mids ((headC defs) ' 0)) = 1 : structItems (tailC defs) mids map (snoc acc [2, (mapGet map ((headC defs) ' 0))])
+		structItems (tailC defs) mids map acc
+	acc
+
+`パッケージの定義名 -> 隠し名の対応表を作る: [対応表, 表, 0]`
+pkgMap : [~defs] [~codes] [~tab] ?
+	pkgMapGo defs codes tab ((push [0] 0) ' 1~)
+
+pkgMapGo : [~defs] [~codes] [~tab] [~map] ?
+	(defs ' 1) : pkgMapOne (headC defs) defs codes tab map
+	[map, tab, 0]
+
+pkgMapOne : [~d] [~defs] [~codes] [~tab] [~map] ?
+	pkgMapTwo d defs codes (intern tab (hidCodes codes (tabCodes tab (d ' 0)))) map
+
+pkgMapTwo : [~d] [~defs] [~codes] [hid [~tab] ~tl] [~map] ?
+	pkgMapGo (tailC defs) codes tab (snoc map [(d ' 0), hid])
+
+mapGet : [~map] id ?
+	(map ' 1) :
+		((headC map) ' 0) = id : (headC map) ' 1
+		mapGet (tailC map) id
+	id
+
+`隠し名への改名: 束縛された名前 (仮引数と座の名前) は付け替えない`
+renameDefs : [~defs] [~map] ?
+	(defs ' 1) : [(renameDef (headC defs) map), (renameDefs (tailC defs) map)]
+	((push [0] 0) ' 1~)
+
+renameDef : [did [~dps] [~dbd] ~tl] [~map] ?
+	[(mapGet map did), dps, (renameTree dps dbd map)]
+
+renameTree : [~bound] [~tree] [~map] ?
+	(tree ' 0) = 1 : tree
+	(tree ' 0) = 2 : renameName bound tree map
+	(tree ' 0) = 3 : renameBin bound tree map
+	(tree ' 0) = 7 : renameBin bound tree map
+	(tree ' 0) = 8 : renameLogic bound tree map
+	(tree ' 0) = 9 : renameLogic bound tree map
+	(tree ' 0) = 4 : renameCall bound tree map
+	(tree ' 0) = 5 : renameGet bound tree map
+	(tree ' 0) = 6 : renameGet bound tree map
+	(tree ' 0) = 18 : renameSliceB bound tree map
+	(tree ' 0) = 19 : renameBin bound tree map
+	(tree ' 0) = 15 : renameBracket bound tree map
+	(tree ' 0) = 16 : renameSeq bound tree map
+	(tree ' 0) = 17 : renameSeq bound tree map
+	(tree ' 0) = 10 : renameBlock bound tree map
+	tree
+
+`木の各部はパターンで開く (' の結果を列の座へ渡すと包み直されるので、refsWalk と同じ形にする)`
+renameName : [~bound] [tag id ~tl] [~map] ?
+	[2, (mapName bound id map)]
+
+renameBin : [~bound] [tag x [~l] [~r] ~tl] [~map] ?
+	[tag, x, (renameTree bound l map), (renameTree bound r map)]
+
+renameLogic : [~bound] [tag [~l] [~r] ~tl] [~map] ?
+	[tag, (renameTree bound l map), (renameTree bound r map)]
+
+renameCall : [~bound] [tag fid [~args] ~tl] [~map] ?
+	[tag, (mapName bound fid map), (renameArgs bound args map)]
+
+renameGet : [~bound] [tag [~tt] k ~tl] [~map] ?
+	[tag, (renameTree bound tt map), k]
+
+renameSliceB : [~bound] [tag [~tt] [~lo] [~hi] ~tl] [~map] ?
+	[tag, (renameTree bound tt map), (renameTree bound lo map), (renameTree bound hi map)]
+
+renameBracket : [~bound] [tag [~inner] ~tl] [~map] ?
+	[tag, (renameTree bound inner map)]
+
+renameSeq : [~bound] [tag [~items] ~tl] [~map] ?
+	[tag, (renameArgs bound items map)]
+
+renameBlock : [~bound] [tag [~rows] ~tl] [~map] ?
+	[tag, (renameRows bound rows map)]
+
+renameArgs : [~bound] [~cell] [~map] ?
+	(cell ' 1) : [(renameTree bound (headC cell) map), (renameArgs bound (tailC cell) map)]
+	((push [0] 0) ' 1~)
+
+renameRows : [~bound] [~cell] [~map] ?
+	(cell ' 1) : [(renameRow bound (headC cell) map), (renameRows bound (tailC cell) map)]
+	((push [0] 0) ' 1~)
+
+renameRow : [~bound] [~row] [~map] ?
+	(row ' 0) = 11 : renameRowB bound row map
+	renameRowV bound row map
+
+renameRowB : [~bound] [tag [~c] [~v] ~tl] [~map] ?
+	[tag, (renameTree bound c map), (renameTree bound v map)]
+
+renameRowV : [~bound] [tag [~v] ~tl] [~map] ?
+	[tag, (renameTree bound v map)]
+
+mapName : [~bound] id [~map] ?
+	(indexOf bound id) >= 0 : id
+	mapGet map id
+
+`行の中の引き当てと単体を、隠し名への参照に書き換える`
+expandRefs : [~seg] [~rest] [~tab] [~res] [~locals] [~done] [~seen] [~pd] [~pp] [~ps] [~out] ?
+	(pkgTab ' 1) : expandRefsGo seg rest res locals done seen out (ensureAll (collectRefs seg tab 0) ((push [0] 0) ' 1~) tab res seen pd pp ps)
+	expandSegs rest tab res locals done seen pd pp ps [seg, out]
+
+expandRefsGo : [~seg] [~rest] [~res] [~locals] [~done] [~seen] [~out] [[~infos] [~tab] [~seen1] [~pd] [~pp] [~ps] ~etl] ?
+	expandSegs rest tab res locals done seen1 pd pp ps [(rewriteToks seg infos tab 0), out]
+
+`書き換えは前に積んで最後に revCons で戻す (呼び出し側は acc に 0 を渡す)`
+rewriteToks : [~t] [~infos] [~tab] [~acc] ?
+	revCons (rewriteGo t infos tab acc)
+
+rewriteGo : [~t] [~infos] [~tab] [~acc] ?
+	(t ' 1) : rewriteStep t infos tab acc (pullAt t infos tab)
+	acc
+
+rewriteStep : [~t] [~infos] [~tab] [~acc] hid ?
+	hid >= 0 : rewriteGo (dropN t 4) infos tab [[2, hid], acc]
+	rewriteStepHold t infos tab acc (holdAt t infos tab)
+
+rewriteStepHold : [~t] [~infos] [~tab] [~acc] sid ?
+	sid >= 0 : rewriteGo (dropN t 2) infos tab [[2, sid], acc]
+	rewriteGo (tailC t) infos tab [(headC t), acc]
+
+pullAt : [~t] [~infos] [~tab] ?
+	((k0 t) = 2) & ((k1 t) = 3) & ((p1 t) = 64) & ((k3 t) = 3) & ((p3 t) = 64) : pullAtGo t infos tab (k2 t)
+	-1
+
+pullAtGo : [~t] [~infos] [~tab] k ?
+	((k = 2) | (k = 6)) : pullHid (infoOf infos (tabCodes tab (p2 t))) (tabCodes tab (p0 t)) tab
+	-1
+
+pullHid : [[~info] ok ~itl] [~key] [~tab] ?
+	ok = 1 : pullHidGo info key tab
+	-1
+
+pullHidGo : [[~ec] [~map] [~sid] [~ds] ~tl] [~key] [~tab] ?
+	pullHidMap map key tab (defIdByCodes ds tab key)
+
+pullHidMap : [~map] [~key] [~tab] did ?
+	did >= 1 : mapGet map did
+	-1
+
+holdAt : [~t] [~infos] [~tab] ?
+	((k1 t) = 3) & ((p1 t) = 64) : holdAtGo t infos tab (k0 t)
+	-1
+
+holdAtGo : [~t] [~infos] [~tab] k ?
+	((k = 2) | (k = 6)) : holdAtPk t infos tab
+	-1
+
+holdAtPk : [~t] [~infos] [~tab] ?
+	((k2 t) = 3) & ((p2 t) = 126) : -1
+	holdAtInfo (infoOf infos (tabCodes tab (p0 t)))
+
+holdAtInfo : [[~info] ok ~itl] ?
+	ok = 1 : (info ' 2)
+	-1
+
+infoOf : [~infos] [~codes] ?
+	(infos ' 1) : infoOfHit (headC infos) infos codes
+	[((push [0] 0) ' 1~), 0, 0]
+
+infoOfHit : [[~ec] [~map] [~sid] [~ds] ~tl] [~infos] [~codes] ?
+	(eqCons ec codes) = 1 : [(headC infos), 1, 0]
+	infoOf (tailC infos) codes
+
+defIdByCodes : [~defs] [~tab] [~codes] ?
+	(defs ' 1) :
+		(eqCons (tabCodes tab ((headC defs) ' 0)) codes) = 1 : (headC defs) ' 0
+		defIdByCodes (tailC defs) tab codes
+	-1
