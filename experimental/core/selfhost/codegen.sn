@@ -1394,8 +1394,9 @@ patsUnwrap : [[~x] ~tl] ?
 `==== 背骨再利用 (読み取り専用の口): compile.ts の gate B の移植 ====`
 `括りの口 [~x] は通常、渡された器の背骨を1回コピーして束縛する (bindProjSpread)。本体がその束縛を読み取るだけ (get/スライスの対象、構築への撒き込み、条件の存在、読み取り専用と証明された口への直接の引数) で、器そのものの同一性を観測する場所 (答え・構築の要素・積の要素・比較・算術・未知の口への引数・関数として呼ぶ) に一切現れないなら、コピーは観測できないので、渡された器そのものを束縛してよい (compile.ts の dismantleWalk / 読み取り専用口と同じ法則: 同一性が観測できない所だけ浅くする。最後の使用でも消費はしない)。裸の座は元々そのまま束縛されるので、読み取り専用の導管として候補に入れる (直接の引数の依存先になる)。依存は口同士のグラフになり、最大不動点で解く: 拒否された口に依存する口も落ちる。再帰の自己依存は、他の出現が読み取りだけなら残る。証明された全体スプレッド座は符号15の座に書き換え、プロローグは引数をそのまま束縛する (bindNameSeat と同じ。present はスプレッド束縛と同じく常に1)。スカラーが渡された場合も helperSpread はスカラー自身を返すので、直接束縛と一致する`
 
+`依存はキーの数列なので joinW で繋ぐ (joinC の headC は数頭の cons を器として開き march する)`
 roJoin : [v1 [~d1] ~t1] [v2 [~d2] ~t2] ?
-	[(maxI v1 v2), (joinC d1 d2), 0]
+	[(maxI v1 v2), (joinW d1 d2), 0]
 
 roWalk : [~t] name ctx [~bk] [~sig] ?
 	(t ' 0) = 1 : [0, ((push [0] 0) ' 1~), 0]
@@ -1477,8 +1478,38 @@ roCall : [tag fid [~args] ~tl] name [~bk] [~sig] ?
 	fid = name : [1, ((push [0] 0) ' 1~), 0]
 	roCallArgs args 0 fid name bk sig (roArityOk sig fid (countC args))
 
+`口数のバケツ表: sig を歩く代わりに id % 64 のバケツで引く (sig の背骨コピーが解析の食欲だった)。解析系の sig 引数はこの表を運ぶ`
+arBkOf : [~sig] ?
+	arBkOfGo sig (roBkEmpty 64 0)
+
+arBkOfGo : [~cell] [~bk] ?
+	(cell ' 1) : arBkOfGo (tailC cell) (arPut bk [((headC cell) ' 0), ((headC cell) ' 1)])
+	bk
+
+arPut : [~bk] [~e] ?
+	arPutGo bk ((e ' 0) % 64) e 0
+
+arPutGo : [~cell] k [~e] [~acc] ?
+	k = 0 : joinC (revCons acc) [[[e, (headC cell)], (tailC cell)]]
+	arPutGo (tailC cell) (k - 1) e [(headC cell), acc]
+
+arLookup : [~bk] fid ?
+	arLookupGo bk (fid % 64) fid
+
+arLookupGo : [~cell] k fid ?
+	k = 0 : arLookupBucket (headC cell) fid
+	arLookupGo (tailC cell) (k - 1) fid
+
+arLookupBucket : [~cell] fid ?
+	(cell ' 1) : arLookupStep cell fid
+	-1
+
+arLookupStep : [~cell] fid ?
+	((headC cell) ' 0) = fid : (headC cell) ' 1
+	arLookupBucket (tailC cell) fid
+
 roArityOk : [~sig] fid n ?
-	(sigArity sig fid) = n : 1
+	(arLookup sig fid) = n : 1
 	0
 
 roCallArgs : [~cell] j fid name [~bk] [~sig] ok ?
@@ -1550,7 +1581,7 @@ roCountStep : [~cell] id ?
 	roCountI (tailC cell) id
 
 roSigHas : [~sig] id ?
-	(fnIdx sig id) >= 0 : 1
+	(arLookup sig id) >= 0 : 1
 	0
 
 `候補キーの収集: 全体スプレッド座と裸の座 (pats が無い定義は dps の名前が裸の座)`
@@ -1670,7 +1701,7 @@ roPats : [~ds] [~pats] [~sig] ?
 	roPatsGo ds pats (roKeptBk ds pats sig) 0
 
 roKeptBk : [~ds] [~pats] [~sig] ?
-	roBkOf (roKeysOf (roFix (roEntries ds pats (roBkOf (roCandKeys ds pats)) sig)))
+	roBkOf (roKeysOf (roFix (roEntries ds pats (roBkOf (roCandKeys ds pats)) (arBkOf sig))))
 
 roPatsGo : [~ds] [~pats] [~bk] [~acc] ?
 	(ds ' 1) : roPatsGo (tailC ds) (patsTail pats) bk [roSeatsPat (headC ds) (patsHead pats) bk, acc]
@@ -1889,7 +1920,7 @@ rwFreshRowV : [tag [~v] ~tl] branchy more [~fr] [~sig] ?
 
 `新鮮な背骨を返す定義の集合 (compile.ts の bodyFresh 不動点): 本体がいつ列を答えても、その評価で生まれた背骨である定義`
 rwFreshRet : [~ds] [~sig] ?
-	rwFreshRetRound ds sig 0 (roBkEmpty 64 0)
+	rwFreshRetRound ds (arBkOf sig) 0 (roBkEmpty 64 0)
 
 rwFreshRetRound : [~ds] [~sig] [~ids] [~fr] ?
 	rwFreshRetStep ds sig ids fr (rwFreshRetCollect ds sig fr ((push [0] 0) ' 1~))
@@ -2164,7 +2195,7 @@ rwGatesFilterStep : [~cell] fid [~acc] ?
 	rwGatesFilter (tailC cell) fid acc
 
 rwGates : [~ds] [~pats] [~sig] ?
-	rwGatesGo ds pats sig (roBkEmpty 64 0)
+	rwGatesGo ds pats (arBkOf sig) (roBkEmpty 64 0)
 
 rwGatesGo : [~ds] [~pats] [~sig] [~bk] ?
 	(ds ' 1) : rwGatesGo (tailC ds) (patsTail pats) sig (rwGatesDef (headC ds) (patsHead pats) sig bk)
@@ -2217,7 +2248,7 @@ rwArgOkRec : [~arg] name [~privates] [~fr] [~sig] ?
 
 `証明できる呼び出し場所が一つでもある定義の集合 (包みが要る定義)`
 rwNeeded : [~ds] [~pats] [~gates] [~fr] [~sig] ?
-	rwNeededGo ds pats gates fr sig (roBkEmpty 64 0)
+	rwNeededGo ds pats gates fr (arBkOf sig) (roBkEmpty 64 0)
 
 rwNeededGo : [~ds] [~pats] [~gates] [~fr] [~sig] [~bk] ?
 	(ds ' 1) : rwNeededGo (tailC ds) (patsTail pats) gates fr sig (rwNeededDef (headC ds) (patsHead pats) gates fr sig bk)
@@ -2330,7 +2361,7 @@ rwGateMask : [~fg] ?
 
 `本体の書き換え: 証明できる呼び出しを符号23 (生の双子への直接呼び出し) にする`
 rwDefs : [~ds] [~pats] [~gates] [~needed] [~fr] [~sig] ?
-	rwDefsGo ds pats gates needed fr sig 0
+	rwDefsGo ds pats gates needed fr (arBkOf sig) 0
 
 rwDefsGo : [~ds] [~pats] [~gates] [~needed] [~fr] [~sig] [~acc] ?
 	(ds ' 1) : rwDefsGo (tailC ds) (patsTail pats) gates needed fr sig [rwDef (headC ds) (patsHead pats) gates needed fr sig, acc]
@@ -2563,7 +2594,9 @@ genRawType : [~entry] [~acc] ?
 	(entry ' 3) >= 0 : cat acc (uleb (entry ' 1))
 	acc
 
-genGlobalContent : cat [1, 126, 1, 66] (cat (sleb 65536) [11])
+`global は4つ: heap・遅延スタック (scratch の下)・深さ・memoDirty。1つだけだと遅延を使う束の出力が無効になる`
+genGlobalContent : [~sig] ?
+	cat [4, 126, 1, 66] (cat (sleb 65536) (cat [11, 126, 1, 66] (cat (sleb (8589934592 - (8 * ((2 * (maxArityGo sig 0)) + 4)))) [11, 127, 1, 65, 0, 11, 127, 1, 65, 0, 11])))
 
 genExportsContent : [~ds] [~tab] ?
 	cat (uleb ((countC ds) + 1)) (cat [6, 109, 101, 109, 111, 114, 121, 2, 0] ((genExports tab ds 0 [0]) ' 1~))
@@ -2605,4 +2638,4 @@ genModuleGo4e : [~ds] [~pats] [~tab] [~inputs] [~memos] fold [[~sig2] rawCount ~
 	genModuleGo5 ds pats sig2 tab inputs memos (rawCount - (countC ds)) fold
 
 genModuleGo5 : [~ds] [~pats] [~sig] [~tab] [~inputs] [~memos] nv0 fold ?
-	cat (cat (cat (cat (cat (cat [0, 97, 115, 109, 1, 0, 0, 0] (section 1 (genTypesContent ds sig))) (section 3 (genFuncsContent ds sig nv0))) (section 5 [1, 4, 1])) (section 6 genGlobalContent)) (section 7 (genExportsContent ds tab))) (section 10 (genCodesContent ds pats sig (nvIds ds pats sig) inputs memos nv0 (substLive ds sig inputs memos) fold))
+	cat (cat (cat (cat (cat (cat [0, 97, 115, 109, 1, 0, 0, 0] (section 1 (genTypesContent ds sig))) (section 3 (genFuncsContent ds sig nv0))) (section 5 [1, 4, 128, 128, 8])) (section 6 (genGlobalContent sig))) (section 7 (genExportsContent ds tab))) (section 10 (genCodesContent ds pats sig (nvIds ds pats sig) inputs memos nv0 (substLive ds sig inputs memos) fold))
