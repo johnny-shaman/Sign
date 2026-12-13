@@ -76,7 +76,7 @@ function stubSource(words) {
   return lines.join("\n") + "\n";
 }
 
-export function compileNative({ compiler, srcPath, pkgsDir, stPath, mode, keepDir, log }) {
+export function compileNative({ compiler, srcPath, pkgsDir, stPath, mode, keepDir, log, exportName = "bytes" }) {
   const { worker, sha, size } = buildWorker(compiler);
   const dir = keepDir ?? mkdtempSync(join(tmpdir(), "sign-native-"));
   mkdirSync(dir, { recursive: true });
@@ -99,10 +99,17 @@ export function compileNative({ compiler, srcPath, pkgsDir, stPath, mode, keepDi
   try {
     if (mode === "direct") {
       const out = join(dir, "out.wasm");
-      const args = ["bytes", "--src", srcPath, "--out", out];
+      const args = [exportName, "--src", srcPath, "--out", out];
       if (pkgsDir) args.push("--pkgs", pkgsDir);
       if (stPath) args.push("--st", stPath);
-      run("bytes", args);
+      run(exportName, args);
+      bytes = readFileSync(out);
+    } else if (mode === "stage1") {
+      const out = join(dir, "stage1.words");
+      const args = ["stage1", "--src", srcPath, "--out", out];
+      if (pkgsDir) args.push("--pkgs", pkgsDir);
+      if (stPath) args.push("--st", stPath);
+      run("stage1", args);
       bytes = readFileSync(out);
     } else if (mode === "cut") {
       const words = join(dir, "stage1.words");
@@ -148,14 +155,36 @@ export function compileNative({ compiler, srcPath, pkgsDir, stPath, mode, keepDi
   } finally {
     if (!keepDir) rmSync(dir, { recursive: true, force: true });
   }
-  new WebAssembly.Module(bytes);
+  if (mode !== "stage1") new WebAssembly.Module(bytes);
   return { bytes, phases, compilerSha: sha, compilerSize: size, worker };
+}
+
+/** Run a program's st export (a sequence of Ints) natively:
+ *  the program WASM is AOT-built as a worker (cached), the
+ *  src input cell is cells[1], and the answer sequence is
+ *  returned as BigInts. fullInputs also sets the pkgs and
+ *  stText cells (cells[0] and cells[2]) to empty sequences,
+ *  for programs spreading the front half of the compiler. */
+export function runSeqNative({ compiler, srcPath, cells = [0, 8, 0], fullInputs = false, log }) {
+  const { worker } = buildWorker(compiler, cells);
+  const dir = mkdtempSync(join(tmpdir(), "sign-native-seq-"));
+  try {
+    const out = join(dir, "st.words");
+    const args = ["st", "--src", srcPath, "--out", out];
+    if (fullInputs) args.push("--full-inputs");
+    const stats = runWorker(worker, args);
+    if (log) log("st", stats);
+    return { values: readWords(out), stats, worker };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const argv = process.argv.slice(2);
   let compiler = null, input = null, out = null, stPath = null, pkgsDir = null;
   let mode = "direct", keepDir = null, quiet = false;
+  let exportName = "bytes", seq = false, cells = [0, 8, 0], fullInputs = false;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--compiler") compiler = argv[++i];
@@ -164,6 +193,11 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     else if (a === "--pkgs") pkgsDir = argv[++i];
     else if (a === "--split") mode = "split";
     else if (a === "--cut") mode = "cut";
+    else if (a === "--stage1") mode = "stage1";
+    else if (a === "--export") exportName = argv[++i];
+    else if (a === "--seq") seq = true;
+    else if (a === "--cells") cells = argv[++i].split(",").map(Number);
+    else if (a === "--full-inputs") fullInputs = true;
     else if (a === "--keep-dir") keepDir = argv[++i];
     else if (a === "--quiet" || a === "-q") quiet = true;
     else if (a.startsWith("-")) { console.error(`sign-native: unknown option ${a}`); process.exit(2); }
@@ -171,13 +205,23 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     else { console.error(`sign-native: unexpected argument ${a}`); process.exit(2); }
   }
   if (!compiler || !input) {
-    console.error("usage: sign-native --compiler rung.wasm input.sn [-o out.wasm] [--st f] [--pkgs dir] [--split|--cut]");
+    console.error("usage: sign-native --compiler rung.wasm input.sn [-o out.wasm] [--st f] [--pkgs dir] [--split|--cut|--stage1] [--export bytesNF] | --seq [--cells a,b,c] [--full-inputs]");
     process.exit(2);
   }
   out ??= join(dirname(input), `${basename(input).replace(/\.sn$/, "")}.wasm`);
   const t0 = Date.now();
+  if (seq) {
+    const { values } = runSeqNative({
+      compiler, srcPath: input, cells, fullInputs,
+      log: quiet ? null : (label, s) => console.error(
+        `${label}: heap ${s.heap ?? "-"} rss_kb ${s.rss_kb ?? "-"} ms ${s.ms ?? s.wall_ms ?? "-"}`),
+    });
+    writeWords(out, values);
+    console.log(`${out}: ${values.length} words (seq, ${Date.now() - t0}ms)`);
+    process.exit(0);
+  }
   const { bytes, phases } = compileNative({
-    compiler, srcPath: input, pkgsDir, stPath, mode, keepDir,
+    compiler, srcPath: input, pkgsDir, stPath, mode, keepDir, exportName,
     log: quiet ? null : (label, s) => console.error(
       `${label}: heap ${s.heap ?? "-"} rss_kb ${s.rss_kb ?? "-"} ms ${s.ms ?? s.wall_ms ?? "-"}`),
   });

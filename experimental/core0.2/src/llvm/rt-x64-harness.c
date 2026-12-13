@@ -22,6 +22,11 @@
  *   worker stage1  --src f [--pkgs dir] [--st f] --out words
  *   worker analyze --words f --cut f --side f
  *   worker gen     --cut f --side f --out f
+ *   worker bytesNF --src f [--pkgs dir] [--st f] --out f
+ *   worker st      --src f [--full-inputs] --out words
+ *     (st: call the st export, a sequence of Ints, and
+ *     write it as words; only the src input cell is set
+ *     unless --full-inputs also sets pkgs/stText empty)
  * Prints one JSON stats line (heap, rss_kb, ms) on stdout.
  */
 #define _GNU_SOURCE
@@ -47,21 +52,23 @@ extern const int64_t sign_input_cells[3];
 int64_t sign_heap_top(void);
 void sign_set_heap_top(int64_t);
 int64_t sign_delay_top(void);
-Pair sign_exp_stage1(void);
-Pair sign_exp_bytes(void);
-Pair sign_exp_inputsList(int64_t, int64_t, int64_t);
-Pair sign_exp_memoAssign(int64_t, int64_t, int64_t);
-Pair sign_exp_asPats(int64_t, int64_t, int64_t);
-Pair sign_exp_roPats(int64_t, int64_t, int64_t);
-Pair sign_exp_rwGates(int64_t, int64_t, int64_t);
-Pair sign_exp_rwFreshRet(int64_t, int64_t);
-Pair sign_exp_rwNeeded(int64_t, int64_t, int64_t, int64_t, int64_t);
-Pair sign_exp_rwPats(int64_t, int64_t, int64_t, int64_t);
-Pair sign_exp_rwDefs(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
+__attribute__((weak)) Pair sign_exp_stage1(void);
+__attribute__((weak)) Pair sign_exp_bytes(void);
+__attribute__((weak)) Pair sign_exp_bytesNF(void);
+__attribute__((weak)) Pair sign_exp_st(void);
+__attribute__((weak)) Pair sign_exp_inputsList(int64_t, int64_t, int64_t);
+__attribute__((weak)) Pair sign_exp_memoAssign(int64_t, int64_t, int64_t);
+__attribute__((weak)) Pair sign_exp_asPats(int64_t, int64_t, int64_t);
+__attribute__((weak)) Pair sign_exp_roPats(int64_t, int64_t, int64_t);
+__attribute__((weak)) Pair sign_exp_rwGates(int64_t, int64_t, int64_t);
+__attribute__((weak)) Pair sign_exp_rwFreshRet(int64_t, int64_t);
+__attribute__((weak)) Pair sign_exp_rwNeeded(int64_t, int64_t, int64_t, int64_t, int64_t);
+__attribute__((weak)) Pair sign_exp_rwPats(int64_t, int64_t, int64_t, int64_t);
+__attribute__((weak)) Pair sign_exp_rwDefs(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
 __attribute__((weak)) Pair sign_exp_hlRels(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
-Pair sign_exp_rwSig(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
+__attribute__((weak)) Pair sign_exp_rwSig(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
 __attribute__((weak)) Pair sign_exp_projSig(int64_t, int64_t, int64_t);
-Pair sign_exp_genModuleGo5(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
+__attribute__((weak)) Pair sign_exp_genModuleGo5(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
 
 #define MEM_SIZE (32LL << 30)
 #define INPUT_TOP (28LL << 30)
@@ -492,7 +499,7 @@ static void *run(void *arg) {
   int argc = 0; while (argv[argc]) argc++;
   const char *mode = argv[1];
   t0 = now_ms();
-  if (strcmp(mode, "bytes") == 0 || strcmp(mode, "stage1") == 0) {
+  if (strcmp(mode, "bytes") == 0 || strcmp(mode, "bytesNF") == 0 || strcmp(mode, "stage1") == 0) {
     const char *src_path = opt(argc, argv, "--src");
     const char *pkgs = opt(argc, argv, "--pkgs");
     const char *st_path = opt(argc, argv, "--st");
@@ -501,8 +508,13 @@ static void *run(void *arg) {
     long sl; char *src = read_file(src_path, &sl);
     long stl = 0; char *st = st_path ? read_file(st_path, &stl) : (char *)"";
     set_inputs(src, sl, pkgs, st, stl);
-    if (strcmp(mode, "bytes") == 0) {
-      int64_t addr = must(sign_exp_bytes(), "bytes");
+    if (strcmp(mode, "bytes") == 0 || strcmp(mode, "bytesNF") == 0) {
+      if (strcmp(mode, "bytesNF") == 0 && !sign_exp_bytesNF)
+        die("compiler rung has no bytesNF export");
+      if (strcmp(mode, "bytes") == 0 && !sign_exp_bytes)
+        die("compiler rung has no bytes export");
+      int64_t addr = must(strcmp(mode, "bytesNF") == 0
+                            ? sign_exp_bytesNF() : sign_exp_bytes(), mode);
       int64_t n = cell(addr)[0];
       if (n < 0 || n > 500000000) die("implausible output length");
       unsigned char *bytes = malloc(n);
@@ -511,6 +523,7 @@ static void *run(void *arg) {
       char extra[64]; snprintf(extra, sizeof extra, ",\"bytes\":%lld", (long long)n);
       stats(extra);
     } else {
+      if (!sign_exp_stage1) die("compiler rung has no stage1 export");
       int64_t addr = must(sign_exp_stage1(), "stage1");
       int64_t pp = slot(addr, 0), tab = slot(addr, 1);
       serialize_roots(slot(pp, 0), slot(pp, 2), slot(pp, 1), tab);
@@ -518,7 +531,37 @@ static void *run(void *arg) {
       char extra[64]; snprintf(extra, sizeof extra, ",\"words\":%ld", wn);
       stats(extra);
     }
+  } else if (strcmp(mode, "st") == 0) {
+    const char *src_path = opt(argc, argv, "--src");
+    const char *out = opt(argc, argv, "--out");
+    if (!src_path || !out) die("st needs --src and --out");
+    if (!sign_exp_st) die("program has no st export");
+    long sl; char *src = read_file(src_path, &sl);
+    int full_inputs = 0;
+    for (int i = 0; i < argc; i++)
+      if (strcmp(argv[i], "--full-inputs") == 0) full_inputs = 1;
+    if (full_inputs) {
+      set_inputs(src, sl, NULL, "", 0);
+    } else {
+      *cell(sign_input_cells[1]) = put_text(src, sl);
+    }
+    int64_t addr = must(sign_exp_st(), "st");
+    int64_t n = cell(addr)[0];
+    if (n < 0 || n > 500000000) die("implausible st length");
+    /* words file: length word, then the sequence slots */
+    int64_t *buf = malloc(8 * (n + 1));
+    buf[0] = n;
+    for (int64_t i = 0; i < n; i++) buf[i + 1] = slot(addr, i);
+    write_file(out, buf, 8 * (n + 1));
+    free(buf);
+    char extra[64]; snprintf(extra, sizeof extra, ",\"words\":%lld", (long long)n);
+    stats(extra);
   } else if (strcmp(mode, "analyze") == 0) {
+    if (!sign_exp_inputsList || !sign_exp_memoAssign || !sign_exp_asPats ||
+        !sign_exp_roPats || !sign_exp_rwGates || !sign_exp_rwFreshRet ||
+        !sign_exp_rwNeeded || !sign_exp_rwPats || !sign_exp_rwDefs ||
+        !sign_exp_rwSig)
+      die("compiler rung lacks analyze exports");
     const char *words_path = opt(argc, argv, "--words");
     const char *cut = opt(argc, argv, "--cut");
     const char *side = opt(argc, argv, "--side");
@@ -563,6 +606,7 @@ static void *run(void *arg) {
     char extra[64]; snprintf(extra, sizeof extra, ",\"words\":%ld", wn);
     stats(extra);
   } else if (strcmp(mode, "gen") == 0) {
+    if (!sign_exp_genModuleGo5) die("compiler rung has no genModuleGo5 export");
     const char *cut = opt(argc, argv, "--cut");
     const char *side_path = opt(argc, argv, "--side");
     const char *out = opt(argc, argv, "--out");
@@ -614,14 +658,14 @@ static void *run(void *arg) {
     char extra[64]; snprintf(extra, sizeof extra, ",\"bytes\":%lld", (long long)n);
     stats(extra);
   } else {
-    fprintf(stderr, "usage: worker bytes|stage1|analyze|gen ...\n");
+    fprintf(stderr, "usage: worker bytes|bytesNF|stage1|st|analyze|gen ...\n");
     _exit(2);
   }
   return NULL;
 }
 
 int main(int argc, char **argv) {
-  if (argc < 2) { fprintf(stderr, "usage: worker bytes|stage1|analyze|gen ...\n"); return 2; }
+  if (argc < 2) { fprintf(stderr, "usage: worker bytes|bytesNF|stage1|st|analyze|gen ...\n"); return 2; }
   /* File-backed by default: dirty heap pages evict to a
    * sparse temp file under memory pressure instead of
    * OOM-killing the worker (the sandbox has no swap/zram;

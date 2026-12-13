@@ -97,3 +97,13 @@ package directory for `--split` is the five modules
 selfhost/ itself also splits main/type and merge refuses a
 duplicate `len`. Native medium --cut is byte-identical to
 the wasm driver.
+
+The selfhost / typehost test suites drive this native path
+(`test/native-harness.ts`): the embedded fixpoint compiler
+compiles the spec programs directly (`--export bytesNF` for
+the unfolded generation, `--stage1` for stage-1 words), and
+programs exporting a sequence of Ints as `st` (type.sn, the
+tree probe, the counts driver) are split-compiled once and
+run through the worker's `st` mode (`--seq`, `--cells
+pkgs,src,stText`, `--full-inputs` when pkgs/stText must read
+as empty sequences). Without clang those suites skip, named.
