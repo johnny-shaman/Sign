@@ -4603,7 +4603,7 @@ test("llvm: piece 15 — a static pipeline answer stored drops as void; switch s
 
 test("llvm: piece 15 — refusals kept, by name", () => {
   const cases: [string, string, string][] = [
-    ["f: [+ 1,]\nr: f [1 2 3]", "f", "a mapping point-free form is outside the slice (a later piece)"],
+    ["f: [% 2,]\nr: f [1 2 3]", "f", "a mapping point-free form is outside the slice (a later piece)"],
     ["add: x y? x + y\ndbl: x? x * 2\nc: add dbl\nr: (c 3) 4", "c", "a composition with a stage whose arity is not one is outside the slice (a later piece)"],
     ["add: x y? x + y\ninc: add (1 / 0)\nr: inc 5", "inc", "a partial application whose captured argument may be void is outside the slice (a later piece)"],
     ["f: [% 2]\nr: f 7", "f", "the operator % is outside the slice (a later piece)"],
@@ -5206,4 +5206,24 @@ test("llvm: product/spread cons walk admission — nested cons build (2026-12-13
   const go = bodyIr(ir, "go");
   assert.ok(go.includes("cwalkloop"), go);
   assert.ok(!go.includes("call"), go);
+});
+
+test("llvm: map composition fusion — one map loop, no intermediate (2026-12-13)", { skip: toolSkipX64 }, () => {
+  const src = [
+    "f: [+ 1,]",
+    "g: [* 2,]",
+    "c: f g",
+    "r: c [1 2 3]",
+    "u: ([+ 1,] [* 2,] [1 2 3])",
+    "v: f [1 2 3]",
+  ].join("\n");
+  assert.deepEqual(runLlvm(src, 15000, "x86-64").lines, ["4 6 8", "4 6 8", "2 3 4"]);
+  assert.deepEqual(runLlvmO3(src).lines, ["4 6 8", "4 6 8", "2 3 4"]);
+  const scalar = "f: [+ 1,]\nr: f 5\nw: (f (1/0)) + 1";
+  assert.deepEqual(runLlvm(scalar, 15000, "x86-64").lines, ["6", "1"]);
+  const ir = compileProgramLlvm(src, deriveHeader(src).header, undefined, "x86-64").ir;
+  const c = bodyIr(ir, "c");
+  assert.ok(c.includes("maploop"), c);
+  assert.ok(c.includes("llvm.loop.vectorize.enable"), c);
+  assert.ok(!c.includes("call"), c);
 });

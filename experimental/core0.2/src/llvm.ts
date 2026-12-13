@@ -760,7 +760,10 @@
  * pair on that path, and callers that would
  * observe the function inside the program are
  * refused by the binding-law pass. Named
- * refusals: mapping point-free forms, a
+ * refusals: mapping point-free forms beyond
+ * the affine [+ k,] / [* k,] admission (the
+ * comp-fusion piece, whose composition of maps
+ * fuses into one map loop), a
  * composition stage whose arity is not one, a
  * partial capture that may be void, and function
  * forms stored as values.
@@ -793,7 +796,8 @@
  * Outside this piece's slice, each with its skip
  * reason below: FPU arithmetic (floats), UInt and
  * address literals, structures,
- * mapping point-free forms, multi-mouth
+ * mapping point-free forms beyond the affine
+ * admission, multi-mouth
  * composition stages, partial captures that may
  * be void, delays and closures (`$` / `@`,
  * function values — including a call a void
@@ -885,6 +889,16 @@ interface Def {
   readonly body: Tree | BlockBody;
   readonly hidden?: boolean;
   readonly staticFn?: boolean;
+  /** Composition fusion (comp-fusion piece): a
+   *  mapping point-free definition [+ k,] / [* k,]
+   *  (or a composition of such maps, fused into
+   *  one affine element operation) desugared to a
+   *  one-mouth lambda whose body is the scalar
+   *  affine reading; over a vessel mouth the
+   *  generation is one map loop (genMapWalk), so
+   *  a composition of maps allocates no
+   *  intermediate record. */
+  readonly mapAffine?: { readonly mul: bigint; readonly add: bigint } | undefined;
   readonly deps: Set<string>;
   reason: string | undefined;
 }
@@ -1250,6 +1264,7 @@ interface DesugaredRows {
   readonly refusals: ReadonlyMap<string, StaticFnRefusal>;
   readonly hidden: ReadonlySet<string>;
   readonly staticNames: ReadonlySet<string>;
+  readonly mapAffine: ReadonlyMap<string, { readonly mul: bigint; readonly add: bigint }>;
 }
 
 function desugarStaticFunctions(rows: readonly ReadRow[]): DesugaredRows {
@@ -1280,6 +1295,58 @@ function desugarStaticFunctions(rows: readonly ReadRow[]): DesugaredRows {
   const isMap = (tree: Tree): boolean => {
     const t = tree.type === "bracket" ? tree.inner : tree;
     return t.type === "marked" && t.marks.includes(",map");
+  };
+  // Composition fusion: a mapping point-free form
+  // with one literal capture under + or * is an
+  // affine element operation x |-> mul*x + add.
+  const mapAffineOf = (tree: Tree): { mul: bigint; add: bigint } | undefined => {
+    const t = tree.type === "bracket" ? tree.inner : tree;
+    if (t.type !== "marked" || !t.marks.includes(",map")) return undefined;
+    const core = t.core;
+    if (core.type !== "pointfree" || core.args.length !== 1) return undefined;
+    if (core.op !== "+" && core.op !== "*") return undefined;
+    const lit = literalScalarValue(unbracket(core.args[0] as Tree));
+    if (lit === undefined) return undefined;
+    return core.op === "+" ? { mul: 1n, add: lit } : { mul: lit, add: 0n };
+  };
+  const affineBody = (param: string, aff: { mul: bigint; add: bigint }): Tree => {
+    const x: Tree = { type: "name", text: param };
+    const lit = (v: bigint): Tree => ({ type: "literal", text: v.toString() });
+    if (aff.mul === 1n) return aff.add === 0n ? x : { type: "infix", op: "+", opName: "+", left: x, right: lit(aff.add) };
+    const scaled: Tree = { type: "infix", op: "*", opName: "*", left: x, right: lit(aff.mul) };
+    return aff.add === 0n ? scaled : { type: "infix", op: "+", opName: "+", left: scaled, right: lit(aff.add) };
+  };
+  const mapAffine = new Map<string, { mul: bigint; add: bigint }>();
+  const mapDefAffine = new Map<string, { mul: bigint; add: bigint }>();
+  for (const [name, tree] of firstTree) {
+    const aff = mapAffineOf(tree);
+    if (aff !== undefined) mapDefAffine.set(name, aff);
+  }
+  const stageMapAffine = (stage: Tree): { mul: bigint; add: bigint } | undefined => {
+    const inline = mapAffineOf(stage);
+    if (inline !== undefined) return inline;
+    const t = unwrap(stage);
+    return t.type === "name" ? mapDefAffine.get(t.text) : undefined;
+  };
+  const fuseMaps = (stages: readonly Tree[]): { mul: bigint; add: bigint } | undefined => {
+    let acc = { mul: 1n, add: 0n };
+    for (const stage of stages) {
+      const aff = stageMapAffine(stage);
+      if (aff === undefined) return undefined;
+      acc = { mul: acc.mul * aff.mul, add: acc.add * aff.mul + aff.add };
+    }
+    return acc;
+  };
+  const hoistMap = (aff: { mul: bigint; add: bigint }, input: Tree): Tree => {
+    const param = freshName("arg");
+    const name = freshName("map");
+    hidden.add(name);
+    mapAffine.set(name, aff);
+    hiddenRows.push({
+      type: "define", line: 0, text: `${name}:`, name,
+      tree: { type: "lambda", params: [param], body: affineBody(param, aff) }, kind: "L",
+    });
+    return { type: "apply", fn: { type: "name", text: name }, arg: input };
   };
   const unroll = (tree: Tree): { head: Tree; args: Tree[] } => {
     const args: Tree[] = [];
@@ -1477,6 +1544,14 @@ function desugarStaticFunctions(rows: readonly ReadRow[]): DesugaredRows {
         const { head, args } = unroll(tree);
         const h = unwrap(head);
         const rewrittenArgs = args.map((a) => rewrite(a, locals, presentLocals, selfName));
+        if (args.length === 1 && isMap(head)) {
+          const aff = mapAffineOf(head);
+          if (aff !== undefined) return hoistMap(aff, rewrittenArgs[0] as Tree);
+        }
+        if (h.type === "compose" && args.length === 1) {
+          const fused = fuseMaps(h.stages);
+          if (fused !== undefined) return hoistMap(fused, rewrittenArgs[0] as Tree);
+        }
         if (h.type === "compose" && args.length === 1 && knownPresentArg(rewrittenArgs[0] as Tree, presentLocals)) {
           const piped = pipeline(h.stages, rewrittenArgs[0] as Tree, locals, false);
           const lastStage = unwrap(h.stages[h.stages.length - 1] as Tree);
@@ -1751,11 +1826,24 @@ function desugarStaticFunctions(rows: readonly ReadRow[]): DesugaredRows {
       return row;
     };
     if (isMap(r.tree)) {
-      refusals.set(r.name, {
-        reason: "a mapping point-free form is outside the slice (a later piece)",
-        arity: 1,
-      });
-      outRows.push(r);
+      const aff = mapAffineOf(r.tree);
+      if (aff === undefined) {
+        refusals.set(r.name, {
+          reason: "a mapping point-free form is outside the slice (a later piece)",
+          arity: 1,
+        });
+        outRows.push(r);
+      } else {
+        // Not a template: expanding the scalar body
+        // at a vessel call site would be the wrong
+        // reading; the call stands and genMapWalk
+        // reads the mouth's shape.
+        const p = freshName("arg");
+        mapAffine.set(r.name, aff);
+        defer({ ...r, kind: "L", tree: { type: "lambda", params: [p], body: affineBody(p, aff) } }, () => ({
+          ...r, kind: "L", tree: { type: "lambda", params: [p], body: affineBody(p, aff) },
+        }));
+      }
       continue;
     }
     if (t.type === "lambda") {
@@ -1791,6 +1879,15 @@ function desugarStaticFunctions(rows: readonly ReadRow[]): DesugaredRows {
       continue;
     }
     if (t.type === "compose") {
+      const fused = fuseMaps(t.stages);
+      if (fused !== undefined) {
+        const p = freshName("arg");
+        mapAffine.set(r.name, fused);
+        defer({ ...r, kind: "L", tree: { type: "lambda", params: [p], body: affineBody(p, fused) } }, () => ({
+          ...r, kind: "L", tree: { type: "lambda", params: [p], body: affineBody(p, fused) },
+        }));
+        continue;
+      }
       const p = freshName("arg");
       const body = pipeline(t.stages, { type: "name", text: p }, new Set(), true, r.name);
       if (body === undefined) {
@@ -1856,7 +1953,7 @@ function desugarStaticFunctions(rows: readonly ReadRow[]): DesugaredRows {
     defer(r, () => ({ ...r, tree: rewrite(r.tree, new Set()) }));
   }
   for (const d of deferred) outRows[d.index] = d.make();
-  return { rows: [...hiddenRows, ...outRows], refusals, hidden, staticNames: new Set(templates.keys()) };
+  return { rows: [...hiddenRows, ...outRows], refusals, hidden, staticNames: new Set(templates.keys()), mapAffine };
 }
 
 /* ------------------------------------------------------------------ */
@@ -2140,6 +2237,7 @@ function checkDef(def: Def, tree: Tree, defs: ReadonlyMap<string, Def>): string 
     def.deps.add(def.name);
     return undefined;
   }
+  if (def.mapAffine !== undefined) return undefined;
   return checkBody(def.body, locals, defs, def.deps);
 }
 
@@ -4657,6 +4755,26 @@ function analyzeShapes(compiled: readonly Def[], presence: PresenceInfo): ShapeI
         newResults.set(d.name, consSeedShape(lengths));
       }
     }
+    // Map walk: seed seq claims provisionally so
+    // consumers derive in the same fixpoint; the
+    // settled seeding below restates scalar-only
+    // and mixed call sites honestly.
+    for (const d of fnDefs) {
+      if (d.mapAffine === undefined) continue;
+      let seed = false;
+      for (const caller of compiled) {
+        if (caller.name === d.name) continue;
+        walkApplies(caller.body, (head, args) => {
+          if (head !== d.name || args.length !== 1) return;
+          const sh = shapeOf(args[0] as Tree, envOf(caller, params), kpScopeOf(caller), state, caller.name);
+          if (sh === undefined || sh.kind === "seq" || sh.kind === "exact") seed = true;
+        });
+      }
+      if (seed) {
+        newResults.set(d.name, { kind: "seq", elem: SCALAR });
+        (newParams.get(d.name) as (Shape | undefined)[])[0] = { kind: "seq", elem: SCALAR };
+      }
+    }
     if (
       JSON.stringify([...newValues]) === JSON.stringify([...values]) &&
       JSON.stringify([...newResults]) === JSON.stringify([...results]) &&
@@ -4766,6 +4884,41 @@ function analyzeShapes(compiled: readonly Def[], presence: PresenceInfo): ShapeI
       }
       if (any && ok && lengths.size >= 1) {
         results.set(d.name, consSeedShape(lengths));
+      }
+    }
+  }
+  {
+    const state: ShapeState = { values, results, presence };
+    for (const d of fnDefs) {
+      if (d.mapAffine === undefined) continue;
+      let any = false; let vessel = true;
+      for (const caller of compiled) {
+        if (caller.name === d.name) continue;
+        walkApplies(caller.body, (head, args) => {
+          if (head !== d.name || args.length !== 1) return;
+          any = true;
+          const s = shapeOf(args[0] as Tree, envOf(caller, params), kpScopeOf(caller), state, caller.name);
+          const ok = s !== undefined && ((s.kind === "seq" && s.elem !== "mixed" && (s.elem.kind === "scalar" || s.elem.kind === "char")) || (s.kind === "exact" && s.elems.every((e) => e.kind === "scalar" || e.kind === "char")));
+          if (!ok) vessel = false;
+        });
+      }
+      if (any && vessel) { results.set(d.name, { kind: "seq", elem: SCALAR }); (params.get(d.name) as (Shape | undefined)[])[0] = { kind: "seq", elem: SCALAR }; }
+      else if (any && !vessel) {
+        // Scalar-only sites keep the affine reading;
+        // mixed sites claim unknown and the
+        // violation pass refuses the definition.
+        let scalarOnly = true;
+        for (const caller of compiled) {
+          if (caller.name === d.name) continue;
+          walkApplies(caller.body, (head, args) => {
+            if (head !== d.name || args.length !== 1) return;
+            const sh = shapeOf(args[0] as Tree, envOf(caller, params), kpScopeOf(caller), state, caller.name);
+            if (sh === undefined || (sh.kind !== "scalar" && sh.kind !== "char")) scalarOnly = false;
+          });
+        }
+        const claim: Shape = scalarOnly ? SCALAR : ANY;
+        results.set(d.name, claim);
+        (params.get(d.name) as (Shape | undefined)[])[0] = claim;
       }
     }
   }
@@ -5100,7 +5253,9 @@ function shapeViolations(
           return;
       }
     };
-    visit(def.body, false);
+    if (def.mapAffine !== undefined) {
+      if (def.fn && (shapes.paramShapes.get(def.name)?.[0] as Shape).kind === "any") note(PATTERN_SHAPE_REASON);
+    } else visit(def.body, false);
     if (reason === undefined && !def.fn) {
       const s = shapes.valueShapes.get(def.name) as Shape;
       if (s.kind === "any" || s.kind === "textish") reason = ANY_ANSWER_REASON;
@@ -6014,7 +6169,7 @@ function genOr(g: FnGen, l: Tree, r: Tree, selfName: string | undefined, site: s
  *  may-allocate definition, or a reference to a
  *  may-allocate value definition (its getter).
  *  A sound over-reading: dead branches count. */
-function analyzeMayAlloc(defs: readonly Def[]): Set<string> {
+function analyzeMayAlloc(defs: readonly Def[], shapes?: ShapeInfo): Set<string> {
   const byName = new Map(defs.map((d) => [d.name, d]));
   const direct = new Map<string, { alloc: boolean; refs: Set<string> }>();
   const walk = (node: unknown, acc: { alloc: boolean; refs: Set<string> }): void => {
@@ -6053,7 +6208,7 @@ function analyzeMayAlloc(defs: readonly Def[]): Set<string> {
     for (const v of Object.values(node)) walk(v, acc);
   };
   for (const d of defs) {
-    const acc = { alloc: d.mouths.some((m) => m.kind === "pattern"), refs: new Set<string>() };
+    const acc = { alloc: (d.mapAffine !== undefined && shapes !== undefined && ((shapes.paramShapes.get(d.name)?.[0] as Shape | undefined)?.kind === "seq" || (shapes.paramShapes.get(d.name)?.[0] as Shape | undefined)?.kind === "exact")) || d.mouths.some((m) => m.kind === "pattern"), refs: new Set<string>() };
     walk(d.body, acc);
     direct.set(d.name, acc);
   }
@@ -6089,7 +6244,7 @@ function analyzeMayAlloc(defs: readonly Def[]): Set<string> {
  *  always the safe reading; the only cost of
  *  this narrowing is bounded by one getter
  *  evaluation per value definition. */
-function analyzeMayAllocRecurring(defs: readonly Def[]): Set<string> {
+function analyzeMayAllocRecurring(defs: readonly Def[], shapes?: ShapeInfo): Set<string> {
   const fnNames = new Set(defs.filter((d) => d.fn).map((d) => d.name));
   const direct = new Map<string, { alloc: boolean; refs: Set<string> }>();
   const walk = (node: unknown, acc: { alloc: boolean; refs: Set<string> }): void => {
@@ -6132,7 +6287,7 @@ function analyzeMayAllocRecurring(defs: readonly Def[]): Set<string> {
   };
   for (const d of defs) {
     if (!d.fn) continue;
-    const acc = { alloc: d.mouths.some((m) => m.kind === "pattern"), refs: new Set<string>() };
+    const acc = { alloc: (d.mapAffine !== undefined && shapes !== undefined && ((shapes.paramShapes.get(d.name)?.[0] as Shape | undefined)?.kind === "seq" || (shapes.paramShapes.get(d.name)?.[0] as Shape | undefined)?.kind === "exact")) || d.mouths.some((m) => m.kind === "pattern"), refs: new Set<string>() };
     walk(d.body, acc);
     direct.set(d.name, acc);
   }
@@ -8588,6 +8743,79 @@ function genScanLoop(
   return true;
 }
 
+
+/** Map walk / composition fusion (comp-fusion
+ *  piece): a mapping point-free definition
+ *  [+ k,] / [* k,] — or a composition of such
+ *  maps, fused at desugar into one affine
+ *  element operation — over a vessel mouth is
+ *  one loop: allocate the output record once,
+ *  transform each slot, no intermediate record
+ *  for a composition and no rest copy. A scalar
+ *  mouth declines to the affine body (the
+ *  oracle maps a scalar to a scalar). An absent
+ *  mouth answers the void pair without
+ *  entering (compression at the composed
+ *  mouth, measured in piece 15). */
+function genMapWalk(g: FnGen, def: Def, pair: Pair, shape: Shape, ctx: GenCtx): boolean {
+  const aff = def.mapAffine;
+  if (aff === undefined) return false;
+  if (shape.kind === "exact") {
+    if (!shape.elems.every((e) => e.kind === "scalar" || e.kind === "char")) return false;
+  } else if (shape.kind === "seq") {
+    if (shape.elem === "mixed" || (shape.elem.kind !== "scalar" && shape.elem.kind !== "char")) return false;
+  } else return false;
+  if (!ctx.o3 && !g.bare && !pair.kp) {
+    const id0 = g.uniq();
+    const enterBlk = `mapenter.${id0}`;
+    const absentBlk = `mapabsent.${id0}`;
+    g.emit(`br i1 ${pres1(g, pair)}, label %${enterBlk}, label %${absentBlk}`);
+    g.newBlock(absentBlk);
+    retPair(g, { v: "0", p: "0", kp: false });
+    g.newBlock(enterBlk);
+  }
+  const srcBase = intToPtr(g, pair.v);
+  const len = heapLen(g, ctx, srcBase);
+  const slots = g.fresh("mapslots.");
+  g.emit(`${slots} = add i64 ${len}, 1`);
+  const base = genAlloc(g, slots);
+  heapStore(g, base, "0", len);
+  const scope = freshCopyScope(ctx);
+  const entryBlk = g.curLabel();
+  const id = g.uniq();
+  const loopBlk = `maploop.${id}`;
+  const bodyBlk = `mapbody.${id}`;
+  const exitBlk = `mapexit.${id}`;
+  g.emit(`br label %${loopBlk}`);
+  g.newBlock(loopBlk);
+  const iPhi = g.fresh("mi.");
+  const iNext = g.fresh("minext.");
+  g.emit(`${iPhi} = phi i64 [ 0, %${entryBlk} ], [ ${iNext}, %${bodyBlk} ]`);
+  const cmp = g.fresh("mcmp.");
+  g.emit(`${cmp} = icmp slt i64 ${iPhi}, ${len}`);
+  g.emit(`br i1 ${cmp}, label %${bodyBlk}, label %${exitBlk}`);
+  g.newBlock(bodyBlk);
+  const slot = g.fresh("mslot.");
+  g.emit(`${slot} = add i64 ${iPhi}, 1`);
+  let val = heapLoad(g, srcBase, slot, `, !noalias ${scope}`);
+  if (aff.mul !== 1n) {
+    const scaled = g.fresh("mscaled.");
+    g.emit(`${scaled} = mul i64 ${val}, ${aff.mul}`);
+    val = scaled;
+  }
+  if (aff.add !== 0n) {
+    const shifted = g.fresh("mshifted.");
+    g.emit(`${shifted} = add i64 ${val}, ${aff.add}`);
+    val = shifted;
+  }
+  heapStore(g, base, slot, val, `, !alias.scope ${scope}`);
+  g.emit(`${iNext} = add i64 ${iPhi}, 1`);
+  g.emit(`br label %${loopBlk}, !llvm.loop !{!{!"llvm.loop.vectorize.enable", i1 true}}`);
+  g.newBlock(exitBlk);
+  retPair(g, { v: ptrToInt(g, base), p: "1", kp: true });
+  return true;
+}
+
 /** Walk-fold loop recognition (opt-next piece):
  *  a single pattern mouth definition
  *    sum: [x ~xs]?
@@ -9379,6 +9607,7 @@ export function compileProgramLlvm(
                   : "plain",
             body: tree.body,
             hidden: desugared.hidden.has(r.name),
+            mapAffine: desugared.mapAffine.get(r.name),
             staticFn: desugared.staticNames.has(r.name),
             deps: new Set(),
             reason: undefined,
@@ -9395,6 +9624,7 @@ export function compileProgramLlvm(
               form: "plain",
               body: tree,
               hidden: desugared.hidden.has(r.name),
+            mapAffine: desugared.mapAffine.get(r.name),
               deps: new Set(),
               reason: undefined,
             }
@@ -9406,6 +9636,7 @@ export function compileProgramLlvm(
               form: "plain",
               body: tree,
               hidden: desugared.hidden.has(r.name),
+            mapAffine: desugared.mapAffine.get(r.name),
               deps: new Set(),
               reason: undefined,
             };
@@ -9627,11 +9858,11 @@ export function compileProgramLlvm(
     }
     if (ok) staticRecords.set(d.name, vals);
   }
-  const mayAlloc = analyzeMayAlloc(compiledDefs);
+  const mayAlloc = analyzeMayAlloc(compiledDefs, shapes);
   const heapReleaseInfo = analyzeHeapRelease(
     compiledDefs,
     shapes,
-    analyzeMayAllocRecurring(compiledDefs),
+    analyzeMayAllocRecurring(compiledDefs, shapes),
   );
   const heapRelease = heapReleaseInfo.eligible;
   const ctx: GenCtx = {
@@ -9830,7 +10061,8 @@ export function compileProgramLlvm(
       const params = d.mouths.map((_, i) => `i64 %a${i}`).join(", ");
       if (
         ctx.closedForms.get(d.name) === undefined &&
-        (genWalkFold(g, d, { v: "%a0", p: "1", kp: true }, paramShapes[0] as Shape, ctx) ||
+        (genMapWalk(g, d, { v: "%a0", p: "1", kp: true }, paramShapes[0] as Shape, ctx) ||
+          genWalkFold(g, d, { v: "%a0", p: "1", kp: true }, paramShapes[0] as Shape, ctx) ||
           genAccWalkFold(
             g,
             d,
@@ -9901,6 +10133,7 @@ export function compileProgramLlvm(
       t.allowTailPartial = d.staticFn === true;
       const bareParams = d.mouths.map((_, i) => `i64 %b${i}`).join(", ");
       if (
+        !genMapWalk(t, d, { v: "%b0", p: "1", kp: true }, paramShapes[0] as Shape, ctx) &&
         !genWalkFold(t, d, { v: "%b0", p: "1", kp: true }, paramShapes[0] as Shape, ctx) &&
         !genAccWalkFold(
           t,
@@ -9984,7 +10217,8 @@ export function compileProgramLlvm(
         : { v: "%a1.v", p: "%a1.p", kp: false };
     if (
       ctx.closedForms.get(d.name) === undefined &&
-      (genWalkFold(g, d, walkPair, paramShapes[0] as Shape, ctx) ||
+      (genMapWalk(g, d, walkPair, paramShapes[0] as Shape, ctx) ||
+        genWalkFold(g, d, walkPair, paramShapes[0] as Shape, ctx) ||
         genAccWalkFold(g, d, walkPair, accPair, paramShapes[0] as Shape, ctx) ||
         genBuildWalk(g, d, walkPair, accPair, paramShapes[0] as Shape, ctx) ||
         genConsWalk(g, d, walkPair, paramShapes[0] as Shape, ctx))
