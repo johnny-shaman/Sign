@@ -1638,3 +1638,14 @@ test("riscv: a literal !_ runs as the void pair, exactly as a produced !_ does",
   assert.deepEqual(runQemu(cond.replaceAll("V", "!_")), ["2"]);
   assert.deepEqual(runQemu(cond.replaceAll("V", "(1 / 0)")), ["2"]);
 });
+
+test("riscv: a dynamic key is outside this stage's slice, refused by name (2026-12-11)", () => {
+  // (The spec's mixed header `[~xs] i ?` is refused
+  // earlier in this stage, a pre-existing named gap;
+  // this form reaches the key check.)
+  const dyn = compileProgramRiscv("xs : [10 20]\ng : i ? xs ' i\na : g 1");
+  assert.deepEqual(dyn.skipped.map((s) => [s.name, s.reason]), [
+    ["g", "a dynamic key of ' is outside this stage's slice (a later piece)"],
+    ["a", "a name outside the compiled slice"],
+  ]);
+});

@@ -121,7 +121,7 @@ lexDisp : [[~toks] [~tab] [~bk] [~rest]] n ?
 	n = 0u21 :
 		((tailC rest) ' 0) = 0u3D : lexGo [[[3, 0u21], toks], tab, bk, (tailC rest)]
 		lexGo [toks, tab, bk, (tailC rest)]
-	((n = 0u2B) | (n = 0u2D) | (n = 0u2A) | (n = 0u2F) | (n = 0u25) | (n = 0u3F) | (n = 0u3A) | (n = 0u28) | (n = 0u29) | (n = 0u27) | (n = 0u3D) | (n = 0u3C) | (n = 0u3E) | (n = 0u26) | (n = 0u7C) | (n = 0u7E) | (n = 0u2C) | (n = 0u5B) | (n = 0u5D) | (n = 0u23) | (n = 0u40) | (n = 0u5E)) : lexGo [[[3, n], toks], tab, bk, (tailC rest)]
+	((n = 0u2B) | (n = 0u2D) | (n = 0u2A) | (n = 0u2F) | (n = 0u25) | (n = 0u3F) | (n = 0u3A) | (n = 0u28) | (n = 0u29) | (n = 0u27) | (n = 0u3D) | (n = 0u3C) | (n = 0u3E) | (n = 0u26) | (n = 0u7C) | (n = 0u7E) | (n = 0u2C) | (n = 0u5B) | (n = 0u5D) | (n = 0u7B) | (n = 0u7D) | (n = 0u23) | (n = 0u40) | (n = 0u5E)) : lexGo [[[3, n], toks], tab, bk, (tailC rest)]
 	lexGo [toks, tab, bk, (tailC rest)]
 
 `改行の直後: 行頭のタブを数えて字下げトークン [5 数] を置く`

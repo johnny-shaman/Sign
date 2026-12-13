@@ -122,13 +122,13 @@ p3 : [~t] ?
 
 `戻りは [sts, szs, 0]: sts は [id, 口数] の cons、szs は [id, 自分の大きさ] の cons (大きさの節に載る名前のうち、定義の節で型が Int か Char ちょうどだった名前だけ — 置換の候補の印と大きさ。TS 側で .st の大きさの節が消費側の計算の材料になるという取り決めの、読み手側)`
 #stSigOf : [~tab] ?
-	(stText ' 0) : stSigPair (stSigGo (convAll stText) tab (bkOf tab) 0 [((push [0] 0) ' 1~), ((push [0] 0) ' 1~), ((push [0] 0) ' 1~), 0])
-	[((push [0] 0) ' 1~), ((push [0] 0) ' 1~), 0]
+	(stText ' 0) : stSigPair (stSigGo (convAll stText) tab (bkOf tab) 0 [((push [0] 0) ' 1~), ((push [0] 0) ' 1~), ((push [0] 0) ' 1~), 0, ((push [0] 0) ' 1~)])
+	[((push [0] 0) ' 1~), ((push [0] 0) ' 1~), ((push [0] 0) ' 1~), 0]
 
-stSigPair : [[[~sts] [~scl] [~szs] sec] ~tl] ?
-	[sts, szs, 0]
+stSigPair : [[[~sts] [~scl] [~szs] sec [~asrt]] ~tl] ?
+	[sts, szs, asrt, 0]
 
-`符号の cons を行ごとに読む。line は行の符号を snocI で前に積んだ cons (正順)、st は [sts, scl, szs, 節] の組 (scl は Int/Char の値定義の名前の cons、節は 0=定義 1=入力 2=アドレス 3=大きさ 4=回数 (読み飛ばすだけの節: front.sn は回数を .st からは得ない。節として立てるのは、回数の行を大きさの行と取り違えて索引に入れないため))`
+`符号の cons を行ごとに読む。line は行の符号を snocI で前に積んだ cons (正順)、st は [sts, scl, szs, 節] の組 (scl は Int/Char の値定義の名前の cons、節は 0=定義 1=入力 2=アドレス 3=大きさ 4=回数 5=断言 (読み飛ばすだけの節: front.sn は回数を .st からは得ないし、設計者の断言 (assertions) も消費しない — 断言の恩恵は TS 段のコンパイルだけにあり、mini 段では march が残る。節として立てるのは、回数や断言の行を大きさの行と取り違えて索引に入れないため))`
 stSigGo : [~cell] [~tab] [~bk] [~line] [~st] ?
 	(cell ' 1) : stSigChar (headW cell) (tailC cell) tab bk line st
 	[(stSigLine (revI line 0) tab bk st), 0]
@@ -142,32 +142,151 @@ stSigLine : [~line] [~tab] [~bk] [~st] ?
 	(line ' 1) : stSigLineGo line tab bk st
 	st
 
-`目印行は、今いる節を決める: 行全体が書式の予約語と一致した時だけ節が移る (inputs が入力の節、addresses がアドレスの節、sizes が大きさの節、counts が回数の節)。部分一致や含む含まないでは決めない — 目印は行そのもの`
-stSigLineGo : [~line] [~tab] [~bk] [[~sts] [~scl] [~szs] sec] ?
-	(eqCons line [105, [110, [112, [117, [116, [115, 0]]]]]]) = 1 : [sts, scl, szs, 1]
-	(eqCons line [97, [100, [100, [114, [101, [115, [115, [101, [115, 0]]]]]]]]]) = 1 : [sts, scl, szs, 2]
-	(eqCons line [115, [105, [122, [101, [115, 0]]]]]) = 1 : [sts, scl, szs, 3]
-	(eqCons line [99, [111, [117, [110, [116, [115, 0]]]]]]) = 1 : [sts, scl, szs, 4]
-	((headW line) >= 48) & ((headW line) <= 57) : [sts, scl, szs, sec]
-	stSigEntry line tab bk [sts, scl, szs, sec]
+`目印行は、今いる節を決める: 行全体が書式の予約語と一致した時だけ節が移る (inputs が入力の節、addresses がアドレスの節、sizes が大きさの節、counts が回数の節、assertions が断言の節)。部分一致や含む含まないでは決めない — 目印は行そのもの`
+stSigLineGo : [~line] [~tab] [~bk] [[~sts] [~scl] [~szs] sec [~asrt]] ?
+	(eqCons line [105, [110, [112, [117, [116, [115, 0]]]]]]) = 1 : [sts, scl, szs, 1, asrt]
+	(eqCons line [97, [100, [100, [114, [101, [115, [115, [101, [115, 0]]]]]]]]]) = 1 : [sts, scl, szs, 2, asrt]
+	(eqCons line [115, [105, [122, [101, [115, 0]]]]]) = 1 : [sts, scl, szs, 3, asrt]
+	(eqCons line [99, [111, [117, [110, [116, [115, 0]]]]]]) = 1 : [sts, scl, szs, 4, asrt]
+	(eqCons line [97, [115, [115, [101, [114, [116, [105, [111, [110, [115, 0]]]]]]]]]]) = 1 : [sts, scl, szs, 5, asrt]
+	((headW line) >= 48) & ((headW line) <= 57) : [sts, scl, szs, sec, asrt]
+	stSigEntry line tab bk [sts, scl, szs, sec, asrt]
 
 `名前 (最初のコロンまで、空白は除く) と型の部分に分けて、節ごとに振り分ける`
 stSigEntry : [~line] [~tab] [~bk] [~st] ?
 	stSigEntryGo (stSplit line 0) tab bk st
 
 stSigEntryGo : [[~nm] [~rest] ~tl] [~tab] [~bk] [~st] ?
-	(nm ' 1) : stSigEntryId (findBk bk nm) rest st
+	(nm ' 1) : stSigEntryGo2 nm rest bk st
 	st
 
-`節ごとに振り分ける。回数の節 (4) の行はどこにも積まない (front.sn の回数は自前の方法で得るもので、.st の回数節は読む対象ではない。ここで落とすことが、回数の数字が大きさとして索引に入らない保証になる)。大きさの節では、定義の節で Int/Char と印された名前なら [id, 大きさ] を szs に積む。定義の節では、型が矢印の連なりでない行 (型が ? や Int だけの行) は「測れていない」印で口数の根拠にはならないので、矢印が1本以上ある行だけを取り込む。それとは別に、型が Int か Char ちょうどの行は、大きさを受ける名前として印す (値定義の置換の候補)`
-stSigEntryId : id [~rest] [[~sts] [~scl] [~szs] sec] ?
-	sec = 4 : [sts, scl, szs, sec]
-	(sec = 3) & ((memI scl id) = 1) : [sts, scl, [[id, (stNumGo rest 0)], szs], sec]
-	sec = 3 : [sts, scl, szs, sec]
-	id < 0 : [sts, scl, szs, sec]
-	(stArityN rest) > 0 : [[[id, (stArityN rest)], sts], scl, szs, sec]
-	(sec = 0) & (((eqCons rest [32, [73, [110, [116, 0]]]]) = 1) | ((eqCons rest [32, [67, [104, [97, [114, 0]]]]]) = 1)) : [sts, [id, scl], szs, sec]
-	[sts, scl, szs, sec]
+stSigEntryGo2 : [~nm] [~rest] [~bk] [~st] ?
+	(stSec st) = 5 : stAssertEntry nm rest bk st
+	stSigEntryId (findBk bk nm) rest st
+
+stSec : [[~sts] [~scl] [~szs] sec [~asrt]] ?
+	sec
+
+`節ごとに振り分ける。回数の節 (4) と断言の節 (5) の行はどこにも積まない (front.sn の回数は自前の方法で得るもので、.st の回数節は読む対象ではない。設計者の断言も mini 段は消費しない。ここで落とすことが、回数の数字や断言の行が大きさとして索引に入らない保証になる)。大きさの節では、定義の節で Int/Char と印された名前なら [id, 大きさ] を szs に積む。定義の節では、型が矢印の連なりでない行 (型が ? や Int だけの行) は「測れていない」印で口数の根拠にはならないので、矢印が1本以上ある行だけを取り込む。それとは別に、型が Int か Char ちょうどの行は、大きさを受ける名前として印す (値定義の置換の候補)`
+stSigEntryId : id [~rest] [[~sts] [~scl] [~szs] sec [~asrt]] ?
+	(sec = 4) : [sts, scl, szs, sec, asrt]
+	(sec = 3) & ((memI scl id) = 1) : [sts, scl, [[id, (stNumGo rest 0)], szs], sec, asrt]
+	sec = 3 : [sts, scl, szs, sec, asrt]
+	id < 0 : [sts, scl, szs, sec, asrt]
+	(stArityN rest) > 0 : [[[id, (stArityN rest)], sts], scl, szs, sec, asrt]
+	(sec = 0) & (((eqCons rest [32, [73, [110, [116, 0]]]]) = 1) | ((eqCons rest [32, [67, [104, [97, [114, 0]]]]]) = 1)) : [sts, [id, scl], szs, sec, asrt]
+	[sts, scl, szs, sec, asrt]
+
+`断言の節 (assertions): 名前.口番号 : shapes 長さ [種...] ... の行を読む。設計者の断言は公理としてそのまま消費する (TS 段と同じ: 間違った断言は黙った誤答になる。断言は少なく、名前で置く)。ここでは長さごとの先頭要素の種 (1=scalar、2=record、0=不明) だけを [id, 口番号, [[長さ, 種], ...]] として積む。読めない形は積まない`
+stAssertEntry : [~nm] [~rest] [~bk] [~st] ?
+	stAssertEntryGo (stSplitDot nm 0) rest bk st
+
+stAssertEntryGo : [[~name] mouth ~tl] [~rest] [~bk] [[~sts] [~scl] [~szs] sec [~asrt]] ?
+	(findBk bk name) >= 0 : stAssertAdd (findBk bk name) mouth (stShapes rest) sts scl szs sec asrt
+	[sts, scl, szs, sec, asrt]
+
+stAssertAdd : id mouth [~shapes] [~sts] [~scl] [~szs] sec [~asrt] ?
+	(shapes ' 1) : [sts, scl, szs, sec, [[id, mouth, shapes], asrt]]
+	[sts, scl, szs, sec, asrt]
+
+stSplitDot : [~cell] [~acc] ?
+	(cell ' 1) : stSplitDotStep cell acc
+	[(revI acc 0), -1, 0]
+
+stSplitDotStep : [~cell] [~acc] ?
+	(headW cell) = 46 : [(revI acc 0), (stNumGo (tailC cell) 0), 0]
+	stSplitDot (tailC cell) [(headW cell), acc]
+
+stSkipSp : [~cs] ?
+	(cs ' 1) : stSkipSpStep cs
+	cs
+
+stSkipSpStep : [~cs] ?
+	(headW cs) = 32 : stSkipSp (tailC cs)
+	cs
+
+stWord : [~cs] [~acc] ?
+	(cs ' 1) : stWordStep cs acc
+	[(revI acc 0), ((push [0] 0) ' 1~), 0]
+
+stWordStep : [~cs] [~acc] ?
+	(stWordChar (headW cs)) = 1 : stWord (tailC cs) [(headW cs), acc]
+	[(revI acc 0), cs, 0]
+
+stWordChar : c ?
+	((c >= 65) & (c <= 90)) | ((c >= 97) & (c <= 122)) | (c = 63) : 1
+	0
+
+stNumParse : [~cs] n ?
+	(cs ' 1) : stNumParseStep cs n
+	[n, ((push [0] 0) ' 1~), 0]
+
+stNumParseStep : [~cs] n ?
+	((headW cs) >= 48) & ((headW cs) <= 57) : stNumParse (tailC cs) ((n * 10) + ((headW cs) - 48))
+	[n, cs, 0]
+
+stShapes : [~rest] ?
+	stShapesHead (stWord (stSkipSp rest) 0)
+
+stShapesHead : [[~w] [~rest] ~tl] ?
+	(eqCons w [115, [104, [97, [112, [101, [115, 0]]]]]]) = 1 : stShapesGo rest 0
+	((push [0] 0) ' 1~)
+
+stShapesGo : [~cs] [~acc] ?
+	((stSkipSp cs) ' 1) : stShapesStep (stSkipSp cs) acc
+	revCons acc
+
+stShapesStep : [~cs] [~acc] ?
+	((headW cs) >= 48) & ((headW cs) <= 57) : stShapesLen (stNumParse cs 0) acc
+	stShapesTail (stWord cs 0) acc
+
+stShapesTail : [[~w] [~rest] ~tl] [~acc] ?
+	(eqCons w [116, [97, [105, [108, 0]]]]) = 1 : stShapesTailKind rest acc
+	revCons acc
+
+stShapesTailKind : [~rest] [~acc] ?
+	stShapesKindGo (stKind rest) 0 acc
+
+stShapesLen : [n [~rest] ~tl] [~acc] ?
+	stShapesBracket (stSkipSp rest) n acc
+
+stShapesBracket : [~cs] n [~acc] ?
+	(cs ' 1) : stShapesBracketStep cs n acc
+	revCons acc
+
+stShapesBracketStep : [~cs] n [~acc] ?
+	(headW cs) = 91 : stShapesKindGo (stKind (tailC cs)) n acc
+	revCons acc
+
+stShapesKindGo : [kind [~rest] ~tl] n [~acc] ?
+	stShapesGo (stSkipBalanced rest 1) [[n, kind], acc]
+
+stKind : [~cs] ?
+	stKindWord (stWord (stSkipSp cs) 0)
+
+stKindWord : [[~w] [~rest] ~tl] ?
+	(eqCons w [115, [99, [97, [108, [97, [114, 0]]]]]]) = 1 : [1, rest, 0]
+	(eqCons w [114, [101, [99, [111, [114, [100, 0]]]]]]) = 1 : stKindRecord rest
+	[0, rest, 0]
+
+stKindRecord : [~rest] ?
+	((stSkipSp rest) ' 1) : stKindRecordStep (stSkipSp rest)
+	[2, rest, 0]
+
+stKindRecordStep : [~cs] ?
+	(headW cs) = 40 : [2, (stSkipBalanced (tailC cs) 1), 0]
+	[2, cs, 0]
+
+`括りの深さ d の中を読み飛ばし、閉じた直後を返す (d は開いた括りの数)`
+stSkipBalanced : [~cs] d ?
+	d = 0 : cs
+	(cs ' 1) : stSkipBalancedStep cs d
+	cs
+
+stSkipBalancedStep : [~cs] d ?
+	((headW cs) = 91) | ((headW cs) = 40) : stSkipBalanced (tailC cs) (d + 1)
+	((headW cs) = 93) | ((headW cs) = 41) : stSkipBalanced (tailC cs) (d - 1)
+	stSkipBalanced (tailC cs) d
 
 `型の部分の数字を読む (数字でない符号は飛ばす: 先頭の空白など)`
 stNumGo : [~cs] n ?
@@ -216,8 +335,8 @@ stArityFst : [n ~tl] ?
 	n
 
 `署名の合成: .st の口数は、形から作った署名 (buildSig) の同じ名前の項を、その位置のまま置き換える。定義の並びと署名の並びは平行でなければならない (コード生成は署名の中の位置を関数の番号として使うため)。入力の名前は buildSig に無いので署名には入らない (署名に無いことが入力の印)`
-sigWithSt : [~ps] [[~sts] [~szs] ~tl] [~toks] ?
-	joinSig ps (stMerge (buildSig toks) (stIdxOf sts bkEmpty) (stIdxOf szs bkEmpty) 0)
+sigWithSt : [~ps] [[~sts] [~szs] [~asrt] ~tl] [~toks] ?
+	joinSig ps (stMerge (buildSig toks) (stIdxOf sts bkEmpty) (stIdxOf szs bkEmpty) asrt 0)
 
 `sts を id % 64 のバケツ索引にする (stArityOf の線形探索は定義数 x sts の長さに膨らむので)`
 stIdxOf : [~sts] [~bk] ?
@@ -231,12 +350,24 @@ stIdxKey : [eid ear ~tl] ?
 	eid
 
 `合成後の項は [id, 口数, 大きさ] (大きさは Int/Char の値定義だけ、無ければ -1。置換の候補の判定に使う)`
-stMerge : [~bs] [~bk] [~bkSz] [~acc] ?
-	(bs ' 1) : stMergeStep (headC bs) (tailC bs) bk bkSz acc
+stMerge : [~bs] [~bk] [~bkSz] [~asrt] [~acc] ?
+	(bs ' 1) : stMergeStep (headC bs) (tailC bs) bk bkSz asrt acc
 	revCons acc
 
-stMergeStep : [bid bar ~tl] [~rest] [~bk] [~bkSz] [~acc] ?
-	stMerge rest bk bkSz [[bid, (stArityOf bk bid bar), (stArityOf bkSz bid -1)], acc]
+`合成後の項は [id, 口数, 大きさ, 断言] (断言は [口番号, shapes] の cons、無ければ 0)`
+stMergeStep : [bid bar ~tl] [~rest] [~bk] [~bkSz] [~asrt] [~acc] ?
+	stMerge rest bk bkSz asrt [[bid, (stArityOf bk bid bar), (stArityOf bkSz bid -1), (stAssertOf asrt bid ((push [0] 0) ' 1~))], acc]
+
+stAssertOf : [~cell] id [~acc] ?
+	(cell ' 1) : stAssertOfStep cell id acc
+	acc
+
+stAssertOfStep : [~cell] id [~acc] ?
+	((headC cell) ' 0) = id : stAssertOfEntry (headC cell) cell id acc
+	stAssertOf (tailC cell) id acc
+
+stAssertOfEntry : [aid mouth [~shapes] ~tl] [~cell] id [~acc] ?
+	stAssertOf (tailC cell) id [[mouth, shapes], acc]
 
 stArityOf : [~bk] id fallback ?
 	stArityOfR (stLookup bk id) fallback
@@ -686,9 +817,26 @@ sigPatch : [~sig] id arity ?
 	(sig ' 1) : sigPatchHit (headC sig) sig id arity
 	((push [0] 0) ' 1~)
 
-sigPatchHit : [eid ear ~tl] [~sig] id arity ?
-	eid = id : [[id, arity], (sigPatch (tailC sig) id arity)]
-	[[eid, ear], (sigPatch (tailC sig) id arity)]
+sigPatchHit : [~e] [~sig] id arity ?
+	(e ' 0) = id : [(sigEntryArity e arity), (sigPatch (tailC sig) id arity)]
+	[e, (sigPatch (tailC sig) id arity)]
+
+`sig 項は常に [id, 口数, 大きさ, 断言] の4要素 (stMerge の形)。撒かれた定義の項を2要素で作ると、断言を読む側 (codegen の asEntryAssert) が欠けた座を開いて march する。生産側で形を揃える`
+sigEntryArity : [~e] arity ?
+	(e ' 3) : [(e ' 0), arity, (e ' 2), (e ' 3)]
+	[(e ' 0), arity, -1, ((push [0] 0) ' 1~)]
+
+sigEntryFull : [~sg] id ?
+	(sg ' 1) : sigEntryFullHit (headC sg) sg id
+	[id, -1, -1, ((push [0] 0) ' 1~)]
+
+sigEntryFullHit : [~e] [~sg] id ?
+	(e ' 0) = id : sigEntryNorm e
+	sigEntryFull (tailC sg) id
+
+sigEntryNorm : [~e] ?
+	(e ' 3) : e
+	[(e ' 0), (e ' 1), -1, ((push [0] 0) ' 1~)]
 
 joinSig : [~sig] [~extra] ?
 	(extra ' 1) : joinSig (snoc sig (headC extra)) (tailC extra)
@@ -706,7 +854,7 @@ pkgStage1Run : [~codes] [~tab] [~res] [~src] ?
 	pkgStage1Run2 codes res (lexFrom src tab)
 
 pkgStage1Run2 : [~codes] [~res] [[~toks] [~tab] ~tl] ?
-	pkgStage1Join (stage1Of toks tab (snoc res codes) [((push [0] 0) ' 1~), ((push [0] 0) ' 1~), 0])
+	pkgStage1Join (stage1Of toks tab (snoc res codes) [((push [0] 0) ' 1~), ((push [0] 0) ' 1~), ((push [0] 0) ' 1~), 0])
 
 pkgStage1Join : [[[~ds] [~sg] [~pt] [~mk] ~ptl] [~tab] ~tl] ?
 	[ds, sg, pt, mk, tab, 0]
@@ -828,7 +976,7 @@ joinIds : [~done] [~ki] ?
 	done
 
 sigEntries : [~sg] [~ids] [~acc] ?
-	(ids ' 1) : sigEntries sg (tailC ids) (snoc acc [(headW ids), (sigArity sg (headW ids))])
+	(ids ' 1) : sigEntries sg (tailC ids) (snoc acc (sigEntryFull sg (headW ids)))
 	acc
 
 markIds : [~marks] [~acc] ?

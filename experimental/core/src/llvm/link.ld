@@ -19,4 +19,17 @@ SECTIONS {
     __bss_end = .;
   }
   .eh_frame : { *(.eh_frame*) }
+  /* The heap area the emitted IR declares: 256 MiB
+   * reserved by the script itself and named by the
+   * sign_heap_area symbol, NOLOAD and after .bss,
+   * so the startup's hand-zeroing of
+   * __bss_start..__bss_end does not walk it (the
+   * records' slots are read only after the
+   * construction that wrote them, so the area
+   * needs no clearing). QEMU maps the segment's
+   * full memsz in RAM. */
+  .sign_heap (NOLOAD) : {
+    sign_heap_area = .;
+    . += 268435456;
+  }
 }

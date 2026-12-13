@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import { compileProgram } from "../src/compile.js";
-import { deriveHeader, deriveTypes, parseTypeFile } from "../src/types.js";
+import { deriveHeader, deriveTypes, parseAssertedKind, parseTypeFile } from "../src/types.js";
+import type { HeaderSig } from "../src/syntax.js";
 
 /** The WebAssembly global, declared locally: the project's
  *  lib set (ES2022 only) does not carry it, and the tests
@@ -44,6 +45,31 @@ const flatSource =
     .filter((l) => !moduleNames.some((n) => l === `${n}@~`))
     .join("\n");
 
+/** The designer's axiom for the bundle (route 1,
+ *  2026-12-11): every vessel reaching headC's mouth
+ *  is either the length-1 terminator record, whose
+ *  element 0 is a scalar, or a length-2 cons cell,
+ *  whose element 0 is a record. The harvest cannot
+ *  prove this — its join allows a length-1 vessel
+ *  with a record element, which the bundle's chains
+ *  never produce — and without it the compiled
+ *  stage reads the terminator's scalar 0 as a record
+ *  address, manufactures a void at k1, and marches.
+ *  An assertion is trusted as written: if this fact
+ *  ever stops holding of the bundle sources, the
+ *  compiled compiler answers silently wrong. It is
+ *  attached here, where the bundle's header is
+ *  assembled, the way a beside-the-source .st
+ *  `assertions` section would state it:
+ *  headC.0 : shapes 1 [scalar] 2 [record(?) ?] */
+function attachBundleAxioms(header: Map<string, HeaderSig>): void {
+  const prev = header.get("headC") ?? { fn: true };
+  header.set("headC", {
+    ...prev,
+    assertedMouths: [parseAssertedKind("shapes 1 [scalar] 2 [record(?) ?]")],
+  });
+}
+
 /** Compile the modular compiler once with the TS
  *  compiler: main.sn is the program text, the five
  *  modules ride the imports map, and the header is
@@ -65,6 +91,7 @@ let stCell = 0;
 function compileTheCompiler(): { module: object; srcCell: number; pkgsCell: number; stCell: number } {
   if (compilerModule !== undefined) return { module: compilerModule, srcCell, pkgsCell, stCell };
   const { header } = deriveHeader(flatSource);
+  attachBundleAxioms(header);
   header.set("src", { fn: false, input: { kind: "seq", elem: "int" } });
   header.set("pkgs", { fn: false, input: { kind: "seq", elem: "int" } });
   header.set("stText", { fn: false, input: { kind: "seq", elem: "int" } });
@@ -353,6 +380,107 @@ test("self-hosting: a 4+ order chain is an error tree; a 3-term chain keeps the 
   assert.deepEqual(b["r"]!(), [42n, 1]);
   const c = pair("x : 1 < 2 < 3");
   assert.deepEqual(c["x"]!(), [1n, 1]);
+});
+
+test("self-hosting brackets: {}, [] and () are one mark — identical bytes and answers in every position", () => {
+  // The TS reader treats () [] {} as a single bracket
+  // mark: the kind leaves no trace in the tree. The mini
+  // lexer used to skip { and } entirely (no tokens), so
+  // a {} form read as if the brackets were not there;
+  // the mini parser now lexes them as bracket tokens and
+  // reads all three kinds the same way, so the trees —
+  // and therefore the emitted bytes — are identical
+  // across spellings. The program below
+  // exercises grouping, a sequence/product, a pattern
+  // seat (the lambda head), a ~ pattern, a call argument,
+  // a bounded-slice key, a bracketed range and nesting;
+  // a mixed-spelling program must emit the same bytes as
+  // its single-kind rewriting too.
+  const shape = (open: string, close: string) =>
+    [
+      `a : ${open}10 20 30 40${close}`,
+      "g : a ' 2",
+      `s : ${open}10, 20, 30${close}`,
+      "x : s ' 1",
+      `f : ${open}p q${close} ? p + q`,
+      `r : f ${open}3, 4${close}`,
+      `h : ${open}hd ~tl${close} ? hd`,
+      "y : h a",
+      `v : a ' ${open}1 ~ 2${close}`,
+      "z : v ' 0",
+      `n : ${open}${open}1 + 2${close} * 3${close}`,
+      `w : ${open}1 ~ 5${close}`,
+    ].join("\n");
+  const bytes: Uint8Array[] = [];
+  const answers: Record<string, PairExported>[] = [];
+  for (const [open, close] of [["[", "]"], ["{", "}"], ["(", ")"]] as const) {
+    const emitted = runSignCompiler(shape(open, close));
+    bytes.push(emitted);
+    const inst = new WebAssembly.Instance(new WebAssembly.Module(emitted), {});
+    const memory = (inst.exports as { memory?: WebAssemblyMemory }).memory;
+    assert.ok(memory !== undefined, "emitted module has no memory export");
+    memory.grow(64n);
+    answers.push(inst.exports as Record<string, PairExported>);
+  }
+  assert.deepEqual(bytes[1], bytes[0], "{} spelling must emit the [] bytes");
+  assert.deepEqual(bytes[2], bytes[0], "() spelling must emit the [] bytes");
+  for (const exports_ of answers) {
+    assert.deepEqual(exports_["g"]!(), [30n, 1]);
+    assert.deepEqual(exports_["x"]!(), [20n, 1]);
+    assert.deepEqual(exports_["r"]!(), [7n, 1]);
+    assert.deepEqual(exports_["y"]!(), [10n, 1]);
+    assert.deepEqual(exports_["z"]!(), [20n, 1]);
+    assert.deepEqual(exports_["n"]!(), [9n, 1]);
+    // A range value is outside the compiled slice on
+    // every stage: the def stays exported and answers !_.
+    assert.equal(exports_["w"]!()[1], 0);
+  }
+  const mixed = runSignCompiler("x : [{1 + 2} * (3 + 1)]");
+  const uniform = runSignCompiler("x : [[1 + 2] * [3 + 1]]");
+  assert.deepEqual(mixed, uniform, "mixed spellings must emit the single-kind bytes");
+});
+
+test("self-hosting brackets: a closing bracket of the wrong kind is a read failure (the error tree [0, 0])", () => {
+  // The one place the bracket kind matters in the TS
+  // reader: the closing bracket must match the opening
+  // kind, else the read fails ("bracket does not span
+  // the whole term"). The mini parser used to accept
+  // any close for any open (the stray close was dropped
+  // with the rest of the line, and the tree was the same
+  // as the correctly closed one). Now a wrong-kind close
+  // makes the bracket the error tree [0, 0] — mini's
+  // shape for a read failure — so the def stays exported
+  // and answers !_ while a sibling def is unaffected.
+  const pair = (program: string) => {
+    const inst = new WebAssembly.Instance(
+      new WebAssembly.Module(runSignCompiler(program)),
+      {},
+    );
+    const memory = (inst.exports as { memory?: WebAssemblyMemory }).memory;
+    assert.ok(memory !== undefined, "emitted module has no memory export");
+    memory.grow(64n);
+    return inst.exports as unknown as Record<string, PairExported>;
+  };
+  for (const bad of ["[1 + 2)", "{1 + 2]", "(1 + 2}", "[1 + 2}", "{1 + 2)", "(1 + 2]"]) {
+    const e = pair(`x : ${bad}\nr : 40 + 2`);
+    assert.equal(e["x"]!()[1], 0, `${bad}: the def must answer !_`);
+    assert.deepEqual(e["r"]!(), [42n, 1], `${bad}: the sibling must be unaffected`);
+  }
+  // The same rule at a pattern seat and at a
+  // bounded-slice key: the def built on the mismatched
+  // bracket must not stand as if the close were right.
+  const p = pair("f : [a b) ? a + b\nr : f [3, 4]\ns : 40 + 2");
+  assert.deepEqual(p["s"]!(), [42n, 1]);
+  assert.ok(
+    p["r"] === undefined || p["r"]!()[1] === 0,
+    "a call through a mismatched pattern seat must not answer as the correct seat would (7)",
+  );
+  const k = pair("a : [10 20 30 40]\nv : a ' [1 ~ 2}\nr : 40 + 2");
+  assert.deepEqual(k["r"]!(), [42n, 1]);
+  assert.ok(
+    k["v"] === undefined || k["v"]!()[1] === 0,
+    "a slice keyed by a mismatched bracket must not answer as the correct key would",
+  );
 });
 
 test("self-hosting substitution: a chain of small value defs is inlined at reference sites (and inside a function body)", () => {
@@ -853,6 +981,7 @@ function compileTreeProbe(): { module: object; srcCell: number } {
       .filter((l) => !treeProbeNames.some((n) => l === `${n}@~`))
       .join("\n");
   const { header } = deriveHeader(flat);
+  attachBundleAxioms(header);
   header.set("src", { fn: false, input: { kind: "seq", elem: "int" } });
   const result = compileProgram(treeProbeSource, header, { imports: treeProbeSources });
   assert.ok(
@@ -945,16 +1074,20 @@ function runBytesBig(
   const memory = (instance.exports as { memory: WebAssemblyMemory }).memory;
   // Both compilers' outputs are memory64 now, so the
   // page count goes as a BigInt (a number is refused).
-  // Grow to the old i32 ceiling first, then — memory64
-  // has no such ceiling — the same again as headroom:
-  // the self-compile's cumulative allocation is no
+  // Grow to the old i32 ceiling first (the TS
+  // compiler's arena already declares 8 GiB, so this
+  // is a no-op for C1), then — memory64 has no such
+  // ceiling — the same again as headroom: the
+  // self-compile's cumulative allocation is no
   // longer bounded by 2^32, and wrapping used to hide
   // part of it.
   const pages = 65536 - memory.buffer.byteLength / 65536;
-  try {
-    memory.grow(pages);
-  } catch {
-    memory.grow(BigInt(pages));
+  if (pages > 0) {
+    try {
+      memory.grow(pages);
+    } catch {
+      memory.grow(BigInt(pages));
+    }
   }
   try {
     memory.grow(BigInt(65536));
@@ -1305,6 +1438,7 @@ function compileCountsDriver(): { wasm: Uint8Array; cells: Map<string, number> }
     countsDriverSource,
   ].join("\n");
   const { header } = deriveHeader(flatSource);
+  attachBundleAxioms(header);
   for (const inputName of ["src", "pkgs", "stText"]) {
     header.set(inputName, { fn: false, input: { kind: "seq", elem: "int" } });
   }
@@ -1396,4 +1530,35 @@ test("self-hosting counts: the facility's open cases record nothing", () => {
   const loop = "k : 42\nm : [* 0,] [+ (k + k),]\nacc : 0 (m ((0 ~ 3) ' [1 ~ 3]))~\nr0 : [+] acc\n";
   assert.deepEqual(runCountsDriver(loop), [-1, -1, -1, -1]);
   assert.equal(parseTypeFile(deriveTypes(loop).text).counts.find((e) => e.name === "r0")?.count, 3);
+});
+
+test("self-hosting: a dynamic index key is mini's pinned divergence — error tree, sibling unaffected (2026-12-11)", () => {
+  // The TS stages read a bare mouth's name in key
+  // position as a dynamic position and `k~` over a
+  // whole-vessel binding as a dynamic name (designer,
+  // 2026-12-11). The mini parser reads no name key at
+  // all (parseGetKey takes a literal or a bracketed
+  // bound), so both forms land on its error tree: the
+  // def stays exported and a sibling def is
+  // unaffected. Measured (2026-12-11, via the saved
+  // C1): the position form's get falls through to
+  // the target vessel itself (present, an address —
+  // not the element), the name form answers !_.
+  // Parity is a later piece; the divergence is
+  // pinned here, not silent.
+  const pair = (program: string) => {
+    const inst = new WebAssembly.Instance(
+      new WebAssembly.Module(runSignCompiler(program)),
+      {},
+    );
+    const memory = (inst.exports as { memory?: WebAssemblyMemory }).memory;
+    assert.ok(memory !== undefined, "emitted module has no memory export");
+    memory.grow(64n);
+    return inst.exports as unknown as Record<string, PairExported>;
+  };
+  const a = pair("g : [~xs] i ? xs ' i\nr : g [10 20] 1\ns : 40 + 2");
+  assert.deepEqual(a["s"]!(), [42n, 1]);
+  const r = a["r"]!();
+  assert.equal(r[1], 1);
+  assert.notEqual(r[0], 20n);
 });

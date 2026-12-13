@@ -906,6 +906,29 @@ test("compiler closures: delay records live on a stack segment, reclaimed at the
   }
 });
 
+test("compiler closures: one evaluation's delay traffic is not bounded by a low window", () => {
+  // Each turn builds an addressed delay ($[add n])
+  // and forces it, all inside one evaluation (the
+  // single call to r): the records accumulate in the
+  // evaluation's segment until its boundary —
+  // 3,000 turns × 40 bytes = 120,000 bytes of delay
+  // traffic, several times the old window between
+  // the heap's start and the delay stack's origin
+  // (65,192 bytes for this module), which drove $dsp
+  // through zero and trapped. The delay stack now
+  // sits at the top of an 8 GiB arena, so the segment
+  // has room; the answer is the value stage's.
+  const src = [
+    "add : x y ? x + y",
+    "use : h ? @h 1",
+    "go : n acc ?\n\tn = 0 : acc\n\tgo (n - 1) (acc + (use $[add n]))",
+    "r : go 3000 0",
+  ].join("\n");
+  const { exports, skipped } = runWasm(src);
+  assert.deepEqual(skipped, []);
+  assert.equal(val((exports["r"] as Exported)()), 4504500n);
+});
+
 test("compiler closures: the boundary snapshot is a deep copy — a returned delay survives later records", () => {
   const src = [
     "add : x y ? x + y",
@@ -928,6 +951,42 @@ test("compiler closures: the boundary snapshot is a deep copy — a returned del
   const churn = exports["churn"] as Exported;
   for (let i = 0; i < 50; i++) assert.equal(val(churn(100n)), 101n);
   assert.equal(val((exports["force"] as Exported)(dAddr as bigint)), 42n);
+});
+
+test("compiler closures: a shared value stored inside a call is snapshotted at the store", () => {
+  // bag is a shared (memoized) structure whose field
+  // holds a delay. It is first computed inside r's
+  // evaluation, at depth > 0, so its cell is stored
+  // from inside a call: the store snapshots the
+  // field's record into the heap, r's boundary
+  // reclaims the segment, and the churn evaluations
+  // reuse its ground — the field read back from the
+  // cell afterwards must still force to its own
+  // answer. (Before the store-time snapshot, such a
+  // store marked the segment dirty and left it
+  // standing instead; the answer is the same either
+  // way, which is the point: reclamation must not
+  // change it.)
+  const src = [
+    "add : x y ? x + y",
+    "use : h ? @h 1",
+    "churn : x ? use $[add x]",
+    "bag :",
+    "  f : $[add 5]",
+    "  n : 7",
+    "go : h ? @h 37",
+    "r : go (bag ' f)",
+    "a : go (bag ' f)",
+    "n : bag ' n",
+  ].join("\n");
+  const { exports, skipped } = runWasm(src);
+  assert.deepEqual(skipped, []);
+  const at = (n: string) => (exports[n] as Exported)();
+  assert.equal(val(at("r")), 42n);
+  const churn = exports["churn"] as Exported;
+  for (let i = 0; i < 50; i++) assert.equal(val(churn(100n)), 101n);
+  assert.equal(val(at("a")), 42n);
+  assert.equal(val(at("n")), 7n);
 });
 
 test("compiler closures: snapshots traverse sequences — a held row survives later evaluations", () => {
@@ -2118,4 +2177,620 @@ test("compiler: a literal !_ under a derived header agrees too", () => {
     return r[1] === 1 ? String(r[0]) : "!_";
   };
   assert.deepEqual([read("x"), read("y"), read("z")], ["!_", "3", "9"]);
+});
+
+test("bracket law: a scalar at a bracket opening reads as the length-1 vessel of itself", () => {
+  // The designer's ruling (2026-12-09): 「括りの口でリストを
+  // 受けるつもりがスカラーを受けたら、スカラーは長さ1のリスト
+  // として受ける。」 Inside the opening, the first seat binds
+  // the scalar itself and the rest bind !_ — the element is
+  // never read as an address. The openings below are fed by
+  // rows whose element kinds the checker can prove (uniform
+  // rows, and rows of mixed scalars: a char or a word beside
+  // a number is still never a sequence).
+  const src = [
+    "pos : [[x y] w] ? x",
+    "posy : [[x y] w] ? y",
+    "spr : [[~x] w] ? x",
+    "rst : [[a ~b] w] ? a",
+    "rstb : [[a ~b] w] ? b",
+    "deep : [[[x] w] z] ? x",
+    "r1 : pos [7 99]",
+    "r2 : posy [7 99]",
+    "r3 : spr [7 99]",
+    "r4 : rst [7 99]",
+    "r5 : rstb [7 99]",
+    "r6 : deep [[7 8] [9 10]]",
+    "r7 : pos [\\a 99]",
+    "r8 : pos [0r7 99]",
+    "r9 : pos [0 5]", // the bundle's terminator shape: a scalar 0 under a bracket
+    "r10 : spr [0 5]",
+  ].join("\n");
+  const { exports, skipped } = runWasm(src);
+  assert.deepEqual(skipped, []);
+  const v = (n: string) => val((exports[n] as Exported)());
+  assert.equal(v("r1"), 7n);
+  assert.equal(v("r2"), undefined);
+  assert.equal(v("r3"), 7n);
+  assert.equal(v("r4"), 7n);
+  assert.equal(v("r5"), undefined);
+  assert.equal(v("r6"), 7n);
+  assert.equal(v("r7"), 97n);
+  assert.equal(v("r8"), 7n);
+  assert.equal(v("r9"), 0n);
+  assert.equal(v("r10"), 0n);
+});
+
+test("bracket law: a char or a uint at a pattern mouth is wrapped like an int", () => {
+  const src = [
+    "fa : [a b] ? a",
+    "fb : [a b] ? b",
+    "c1 : fa \\a",
+    "c2 : fb \\a",
+    "u1 : fa 0r7",
+    "u2 : fb 0r7",
+  ].join("\n");
+  const { exports, skipped } = runWasm(src);
+  assert.deepEqual(skipped, []);
+  const v = (n: string) => val((exports[n] as Exported)());
+  assert.equal(v("c1"), 97n);
+  assert.equal(v("c2"), undefined);
+  assert.equal(v("u1"), 7n);
+  assert.equal(v("u2"), undefined);
+});
+
+test("bracket law: a nested rest of one over sequence elements binds the element itself", () => {
+  const src = [
+    "f : [[a ~b] w] ? b",
+    "b0 : (f [[[7 8] [9 10]] [[1 2] [3 4]]]) ' 0",
+    "b1 : (f [[[7 8] [9 10]] [[1 2] [3 4]]]) ' 1",
+    "b2 : (f [[[7 8] [9 10]] [[1 2] [3 4]]]) ' 2",
+  ].join("\n");
+  const { exports, skipped } = runWasm(src);
+  assert.deepEqual(skipped, []);
+  const v = (n: string) => val((exports[n] as Exported)());
+  assert.equal(v("b0"), 9n);
+  assert.equal(v("b1"), 10n);
+  assert.equal(v("b2"), undefined);
+});
+
+test("bracket law: the whole-pattern spread copy is the design and stays", () => {
+  // The other half of the designer's ruling (2026-12-09):
+  // a function's own [~a] mouth is a seat that demands a
+  // list, so over a scalar the compiled stage binds the
+  // one-element vessel (an address) where the value stage
+  // binds the element itself. Bundle sources are written
+  // against the vessel. This divergence is deliberate —
+  // the test names it so it is never "fixed" by accident.
+  const src = [
+    "f : [~a] ? a ' 0",
+    "g : [~a] ? a ' 1",
+    "r1 : f 7",
+    "r2 : g 7",
+  ].join("\n");
+  const { exports, skipped } = runWasm(src);
+  assert.deepEqual(skipped, []);
+  const v = (n: string) => val((exports[n] as Exported)());
+  assert.equal(v("r1"), 7n); // the vessel's only element
+  assert.equal(v("r2"), undefined); // and it has no second
+});
+
+test("recursion copy rule: one copy before the recursion, overwritten inside", () => {
+  // The designer's ruling (2026-12-10): 「再帰前に
+  // deep-copyを一つだけ取る。それを連続で上書きする。」
+  // A directly self-recursive definition's bracket-seat
+  // vessel is deep-copied once at the outermost entry;
+  // at self-call sites the vessel is handed over as the
+  // recursion's private workspace. These cells pin the
+  // value stage's identity / == verdicts for the shapes
+  // (the oracle cells live in probes/rec-copy): the
+  // workspace never collapses into an outside vessel,
+  // its elements stay the very elements, and a shape
+  // whose mid-turn state escapes keeps its copies.
+  const seqAt = (exports: Record<string, unknown>, addr: bigint): bigint[] => {
+    const memory = (exports as { memory: { buffer: ArrayBuffer } }).memory;
+    const dv = new DataView(memory.buffer);
+    const a = Number(addr);
+    const len = Number(dv.getBigInt64(a, true));
+    const out: bigint[] = [];
+    for (let i = 0; i < len; i++) out.push(dv.getBigInt64(a + 8 + 8 * i, true));
+    return out;
+  };
+  const seqOf = (exports: Record<string, unknown>, name: string): bigint[] => {
+    const r = (exports[name] as Exported)();
+    assert.equal(r[1], 1, name);
+    return seqAt(exports, r[0]);
+  };
+  const present = (exports: Record<string, unknown>, name: string): boolean =>
+    val((exports[name] as Exported)()) !== undefined;
+  // A record read recursively, guided by a shape
+  // template (0 marks a leaf word, a nested array a
+  // sub-record).
+  const readAs = (exports: Record<string, unknown>, addr: bigint, shape: readonly unknown[]): unknown[] => {
+    const words = seqAt(exports, addr);
+    return shape.map((s, i) => (Array.isArray(s) ? readAs(exports, words[i] as bigint, s) : words[i]));
+  };
+  const deepOf = (exports: Record<string, unknown>, name: string, shape: readonly unknown[]): unknown => {
+    const r = (exports[name] as Exported)();
+    assert.equal(r[1], 1, name);
+    return readAs(exports, r[0], shape);
+  };
+  {
+    // R1: a tail walker whose final answer is the
+    // workspace binding itself. The answer is no
+    // outside vessel (identity fails), the caller's
+    // vessel is untouched, and the answer's elements
+    // are the input's very elements.
+    const src = [
+      "tk : [~t] ?",
+      "\t(t ' 2) : tk (t ' 1~)",
+      "\tt",
+      "l1 : [10 20 30]",
+      "r1 : tk l1",
+      "p1 : [=] [r1 l1]",
+      "e1 : [[1 9] [2 9] [3 9]]",
+      "r2 : tk e1",
+      "p2 : [=] [(r2 ' 0) (e1 ' 1)]",
+      "p3 : [=] [r2 e1]",
+    ].join("\n");
+    const { exports, skipped } = runWasm(src);
+    assert.deepEqual(skipped, []);
+    const ex = exports as Record<string, unknown>;
+    assert.deepEqual(seqOf(ex, "r1"), [20n, 30n]);
+    assert.deepEqual(seqOf(ex, "l1"), [10n, 20n, 30n]);
+    assert.equal(present(ex, "p1"), false);
+    assert.equal(present(ex, "p2"), true);
+    assert.equal(present(ex, "p3"), false);
+  }
+  {
+    // R2: the helper-mediated handover (the dropC
+    // shape): the self-call's workspace argument is a
+    // helper call whose answer is the helper's own
+    // workspace. The verdicts match R1's.
+    const src = [
+      "dp : [~t] n ?",
+      "\t((t ' 2) & (n > 0)) : dp (t ' 1~) (n - 1)",
+      "\tt",
+      "wk : [~t] ?",
+      "\t(t ' 2) : wk (dp t 1)",
+      "\tt",
+      "l1 : [10 20 30]",
+      "r1 : wk l1",
+      "p1 : [=] [r1 l1]",
+      "e1 : [[1 9] [2 9] [3 9]]",
+      "r2 : wk e1",
+      "p2 : [=] [(r2 ' 0) (e1 ' 1)]",
+    ].join("\n");
+    const { exports, skipped } = runWasm(src);
+    assert.deepEqual(skipped, []);
+    const ex = exports as Record<string, unknown>;
+    assert.deepEqual(seqOf(ex, "r1"), [20n, 30n]);
+    assert.equal(present(ex, "p1"), false);
+    assert.equal(present(ex, "p2"), true);
+  }
+  {
+    // R3: the two-mouth rebuild walker (the revJoin
+    // shape): the accumulator mouth receives a fresh
+    // product each turn, the cell mouth a slice.
+    const src = [
+      "rj : [~t] [~a] ?",
+      "\t(t ' 2) : rj (t ' 1~) [(t ' 0), a]",
+      "\ta",
+      "e1 : [[1 9] [2 9] [3 9] [4 9]]",
+      "r4 : rj e1 [0]",
+      "p4 : [=] [((r4 ' 1) ' 0) (e1 ' 0)]",
+      "p5 : [=] [r4 e1]",
+    ].join("\n");
+    const { exports, skipped } = runWasm(src);
+    assert.deepEqual(skipped, []);
+    const ex = exports as Record<string, unknown>;
+    // (The compiled stage stores a sequence factor of
+    // a product as the vessel reference, where the
+    // value stage's print splices it: the innermost
+    // [0] stands as a sub-record here. That reading
+    // predates the rule — the same shape reads the
+    // same with the gate shut.)
+    assert.deepEqual(deepOf(ex, "r4", [[0, 0], [[0, 0], [0]]]), [[2n, 9n], [[1n, 9n], [0n]]]);
+    // p4 is the value stage's buried-element identity
+    // (((r4 ' 1) ' 0) is e1's very [1 9]); the compiled
+    // stage's product gets do not carry it — a reading
+    // verified identical with the rule's gate shut, so
+    // it predates the rule and is pinned here as the
+    // compiled stage's standing product behaviour.
+    assert.equal(present(ex, "p4"), false);
+    assert.equal(present(ex, "p5"), false);
+  }
+  {
+    // R4: the escape cell — a mid-turn workspace state
+    // is stored as an element of the answer beside the
+    // recursion. This shape must keep copying: the two
+    // bindings are distinct births, and neither is the
+    // caller's vessel.
+    const src = [
+      "esc : [~t] ?",
+      "\t(t ' 2) : [t, esc (t ' 1~)]",
+      "\tt",
+      "l1 : [10 20 30]",
+      "r1 : esc l1",
+      "p1 : [=] [(r1 ' 0) l1]",
+      "p2 : [=] [(r1 ' 1) (r1 ' 0)]",
+    ].join("\n");
+    const { exports, skipped } = runWasm(src);
+    assert.deepEqual(skipped, []);
+    const ex = exports as Record<string, unknown>;
+    const parts = seqOf(ex, "r1");
+    assert.equal(parts.length, 2);
+    assert.deepEqual(seqAt(ex, parts[0] as bigint), [10n, 20n, 30n]);
+    assert.deepEqual(seqAt(ex, parts[1] as bigint), [20n, 30n]);
+    assert.equal(present(ex, "p1"), false);
+    assert.equal(present(ex, "p2"), false);
+  }
+  {
+    // R5: the condition-3 cell — the self-call's
+    // result and the current workspace side by side,
+    // equal in contents, distinct in birth (the
+    // self-call is non-tail, so it pays its copy
+    // through the wrapper).
+    const src = [
+      "cp : [~t] n ?",
+      "\t(n > 0) : [cp t (n - 1), t]",
+      "\tt",
+      "r1 : cp [7 7] 1",
+      "p1 : [=] [(r1 ' 0) (r1 ' 1)]",
+    ].join("\n");
+    const { exports, skipped } = runWasm(src);
+    assert.deepEqual(skipped, []);
+    const ex = exports as Record<string, unknown>;
+    const sides = seqOf(ex, "r1");
+    assert.equal(sides.length, 2);
+    assert.deepEqual(readAs(ex, sides[0] as bigint, [0, 0]), [7n, 7n]);
+    assert.deepEqual(readAs(ex, sides[1] as bigint, [0, 0]), [7n, 7n]);
+    assert.equal(present(ex, "p1"), false);
+  }
+  {
+    // R7: the cross-mouth handover — the workspace is
+    // passed to the OTHER mouth of the same definition
+    // at the self-call. The receiving binding is that
+    // mouth's own passage, not the workspace itself:
+    // identity with the caller's vessel fails, deep
+    // equality holds.
+    const src = [
+      "xm : [~t] [~a] ?",
+      "\t(t ' 2) : xm (t ' 1~) t",
+      "\ta",
+      "l1 : [10 20 30]",
+      "r1 : xm l1 [0]",
+      "p1 : [=] [r1 l1]",
+    ].join("\n");
+    const { exports, skipped } = runWasm(src);
+    assert.deepEqual(skipped, []);
+    const ex = exports as Record<string, unknown>;
+    assert.deepEqual(seqOf(ex, "r1"), [10n, 20n, 30n]);
+    assert.equal(present(ex, "p1"), false);
+  }
+});
+
+test("recursion shallow condition: private births hand over without copying", () => {
+  // The designer's ruling (2026-12-10): 「再帰の時も、
+  // 識別子が引数値に無いならshallow-copy出来る。」 At a
+  // self-call whose workspace argument never mentions
+  // the workspace binding, the copy may also be skipped
+  // when the argument is a birth private to the
+  // recursion: another mouth's whole-vessel spread
+  // binding (born at this definition's entry passage),
+  // or a value derived from one through a confined
+  // helper or the one-item collapse.
+  // These cells pin the value stage's identity / ==
+  // verdicts (the oracle cells live in
+  // probes/rec-shallow): the handed-over vessel never
+  // collapses into an outside vessel, and the shapes
+  // that must keep copying — a global vessel, an
+  // element seat's binding, an unconfined helper —
+  // keep their verdicts too.
+  const seqAt = (exports: Record<string, unknown>, addr: bigint): bigint[] => {
+    const memory = (exports as { memory: { buffer: ArrayBuffer } }).memory;
+    const dv = new DataView(memory.buffer);
+    const a = Number(addr);
+    const len = Number(dv.getBigInt64(a, true));
+    const out: bigint[] = [];
+    for (let i = 0; i < len; i++) out.push(dv.getBigInt64(a + 8 + 8 * i, true));
+    return out;
+  };
+  const seqOf = (exports: Record<string, unknown>, name: string): bigint[] => {
+    const r = (exports[name] as Exported)();
+    assert.equal(r[1], 1, name);
+    return seqAt(exports, r[0]);
+  };
+  const present = (exports: Record<string, unknown>, name: string): boolean =>
+    val((exports[name] as Exported)()) !== undefined;
+  {
+    // S2: the self-call's workspace argument is the
+    // binding of the OTHER spread mouth. It was born
+    // at this definition's entry passage, so handing
+    // it over is unobservable: the answer is identical
+    // to neither caller vessel, and its elements are
+    // the input's very elements.
+    const src = [
+      "sw2 : [~t] [~a] n ?",
+      "\t(n > 0) : sw2 a a (n - 1)",
+      "\tt",
+      "l1 : [10 20 30]",
+      "l2 : [7 8 9]",
+      "r1 : sw2 l1 l2 1",
+      "p1 : [=] [r1 l2]",
+      "p2 : [=] [r1 l1]",
+      "e2 : [[7 9] [8 9]]",
+      "r2 : sw2 [10 20 30] e2 1",
+      "p3 : [=] [(r2 ' 0) (e2 ' 0)]",
+    ].join("\n");
+    const { exports, skipped } = runWasm(src);
+    assert.deepEqual(skipped, []);
+    const ex = exports as Record<string, unknown>;
+    assert.deepEqual(seqOf(ex, "r1"), [7n, 8n, 9n]);
+    assert.equal(present(ex, "p1"), false);
+    assert.equal(present(ex, "p2"), false);
+    assert.equal(present(ex, "p3"), true);
+  }
+  {
+    // S4: the argument reaches the workspace through
+    // a confined helper (hd answers its own spread
+    // binding; the derivation fixpoint confines it).
+    const src = [
+      "hd : [~s] ? s",
+      "sw4 : [~t] [~a] n ?",
+      "\t(n > 0) : sw4 (hd a) a (n - 1)",
+      "\tt",
+      "l2 : [7 8 9]",
+      "r1 : sw4 [10 20 30] l2 1",
+      "p1 : [=] [r1 l2]",
+    ].join("\n");
+    const { exports, skipped } = runWasm(src);
+    assert.deepEqual(skipped, []);
+    const ex = exports as Record<string, unknown>;
+    assert.deepEqual(seqOf(ex, "r1"), [7n, 8n, 9n]);
+    assert.equal(present(ex, "p1"), false);
+  }
+  {
+    // S8: the one-item bracket collapse of the
+    // private binding hands over the same way.
+    // (S7, a transmission of the binding, has no
+    // compiled shape: a sequence as an operand of
+    // `|` is refused by the checker — pinned in the
+    // S3-style block below.)
+    const src = [
+      "sw8 : [~t] [~a] n ?",
+      "\t(n > 0) : sw8 [a] a (n - 1)",
+      "\tt",
+      "l2 : [7 8 9]",
+      "r8 : sw8 [10 20 30] l2 1",
+      "p8 : [=] [r8 l2]",
+    ].join("\n");
+    const { exports, skipped } = runWasm(src);
+    assert.deepEqual(skipped, []);
+    const ex = exports as Record<string, unknown>;
+    assert.deepEqual(seqOf(ex, "r8"), [7n, 8n, 9n]);
+    assert.equal(present(ex, "p8"), false);
+  }
+  {
+    // S7: a transmission of a vessel (`a | [0]`) —
+    // the compiled checker refuses a sequence as an
+    // operand, so no such self-call site exists.
+    const src = [
+      "sw7 : [~t] [~a] n ?",
+      "\t(n > 0) : sw7 (a | [0]) a (n - 1)",
+      "\tt",
+      "l2 : [7 8 9]",
+      "r7 : sw7 [10 20 30] l2 1",
+    ].join("\n");
+    const { skipped } = runWasm(src);
+    assert.ok(skipped.some((s) => s.name === "sw7"), JSON.stringify(skipped));
+  }
+  {
+    // S1: the argument is a global definition's
+    // vessel — an outside identifier reaches it, so
+    // the copy stays and the answer is not the
+    // global's vessel.
+    const src = [
+      "v2 : [7 8 9]",
+      "sw1 : [~t] n ?",
+      "\t(n > 0) : sw1 v2 (n - 1)",
+      "\tt",
+      "r1 : sw1 [10 20 30] 1",
+      "p1 : [=] [r1 v2]",
+    ].join("\n");
+    const { exports, skipped } = runWasm(src);
+    assert.deepEqual(skipped, []);
+    const ex = exports as Record<string, unknown>;
+    assert.deepEqual(seqOf(ex, "r1"), [7n, 8n, 9n]);
+    assert.equal(present(ex, "p1"), false);
+  }
+  {
+    // S6: the argument mentions the workspace through
+    // an unconfined helper (hu may answer the global
+    // v2): the derivation fence keeps the copy.
+    const src = [
+      "v2 : [7 8 9]",
+      "hu : [~s] ?",
+      "\t(s ' 2) : v2",
+      "\ts",
+      "sw6 : [~t] n ?",
+      "\t(n > 0) : sw6 (hu t) (n - 1)",
+      "\tt",
+      "r1 : sw6 [10 20 30] 1",
+      "p1 : [=] [r1 v2]",
+    ].join("\n");
+    const { exports, skipped } = runWasm(src);
+    assert.deepEqual(skipped, []);
+    const ex = exports as Record<string, unknown>;
+    assert.deepEqual(seqOf(ex, "r1"), [7n, 8n, 9n]);
+    assert.equal(present(ex, "p1"), false);
+  }
+  {
+    // S9: the argument is an element seat's binding
+    // (x binds the caller's very element) — never a
+    // private birth, so it is not handed over as the
+    // workspace: the identity probe stays void. (The
+    // compiled stage's contents reading of this
+    // element feeder is the standing len-1 wrap,
+    // unchanged by this rule; only the identity
+    // verdict is pinned here.)
+    const src = [
+      "sw9 : [~t] [x ~r] n ?",
+      "\t(n > 0) : sw9 x [0 [0]] (n - 1)",
+      "\tt",
+      "e1 : [[7 8 9] [4 5 6]]",
+      "r1 : sw9 [10 20 30] e1 1",
+      "p1 : [=] [r1 (e1 ' 0)]",
+    ].join("\n");
+    const { exports, skipped } = runWasm(src);
+    assert.deepEqual(skipped, []);
+    const ex = exports as Record<string, unknown>;
+    assert.equal(present(ex, "p1"), false);
+  }
+  {
+    // S3: a vessel at a bare seat — the compiled
+    // checker refuses the shape outright, so no
+    // self-call site of this form exists to certify.
+    const src = [
+      "sw3 : [~t] s n ?",
+      "\t(n > 0) : sw3 s s (n - 1)",
+      "\tt",
+      "l2 : [7 8 9]",
+      "r1 : sw3 [10 20 30] l2 1",
+    ].join("\n");
+    const { skipped } = runWasm(src);
+    assert.ok(skipped.some((s) => s.name === "sw3"), JSON.stringify(skipped));
+  }
+});
+
+test("compiler dynamic index: runtime position, and runtime name over statically known fields (2026-12-11)", () => {
+  const src = [
+    "g : [~xs] i ? xs ' i",
+    "a : g [10 20 30] 1",
+    "b : g [10 20 30] 5",
+    "c : g [10 20 30] -1",
+    "pt :",
+    "\tx : 3",
+    "\ty : 4",
+    "f : [~k] ? pt ' k~",
+    "d : f `y`",
+    "e : f `z`",
+    "h : f \\x",
+  ].join("\n");
+  const { exports, skipped } = runWasm(src);
+  assert.deepEqual(skipped, []);
+  assert.equal(val((exports["a"] as Exported)()), 20n);
+  assert.equal(val((exports["b"] as Exported)()), undefined);
+  assert.equal(val((exports["c"] as Exported)()), 30n);
+  assert.equal(val((exports["d"] as Exported)()), 4n);
+  assert.equal(val((exports["e"] as Exported)()), undefined);
+  assert.equal(val((exports["h"] as Exported)()), 3n);
+  // The spec's whole form: a structure received at a
+  // pattern seat has no statically known fields here
+  // (its record carries no names), so the dynamic
+  // name get is refused by name, never guessed.
+  const whole = compileProgram(
+    ["pt :", "\tx : 3", "f : [~p] [~k] ? p ' k~", "a : f pt `x`"].join("\n"),
+  );
+  assert.deepEqual(whole.skipped.map((s) => [s.name, s.reason]), [
+    ["f", "a dynamic name get on a target whose fields are not statically known (a later piece)"],
+    ["a", "a name outside the compiled slice"],
+  ]);
+});
+
+test("asserted mouth kinds: the designer's axiom opens headC by length (2026-12-11)", () => {
+  // Route 1 of the march cure. The bundle's cons
+  // chains reach headC as a length-2 cell (element 0
+  // a record) or the length-1 terminator record
+  // (element 0 the scalar 0); the harvest's join
+  // allows a length-1 vessel with a record element,
+  // so without the assertion the compiled stage
+  // reads the terminator's 0 as a record address and
+  // k1 voids where the value stage answers 0 — the
+  // march's ignition link. The assertion excludes
+  // the shape the program never produces. It is an
+  // axiom, trusted as written.
+  const src = [
+    "push : [~acc] x ? acc [x]",
+    "#headC : [[~h] [~t] ~tl] ?",
+    "\th",
+    "#tailC : [h [~t] ~tl] ?",
+    "\tt ' 0 : t",
+    "\t((push [0] 0) ' 1~)",
+    "k1 : [~seg] ? (headC (tailC seg)) ' 0",
+    "r : k1 [[5, 0], 0]",
+    "cellHead : (headC [[7, 0], 0]) ' 0",
+    "termHead : (headC ((push [0] 0) ' 1~)) ' 0",
+    "termSecond : (headC ((push [0] 0) ' 1~)) ' 1",
+  ].join("\n");
+  const run = (header?: ReturnType<typeof headerFromTypeFile>) => {
+    const result = compileProgram(src, header);
+    const instance = new WebAssembly.Instance(new WebAssembly.Module(result.wasm), {});
+    const exports = instance.exports as Record<string, Exported | undefined>;
+    return {
+      skipped: result.skipped.map((s) => s.name),
+      v: (n: string) => val((exports[n] as Exported)()),
+    };
+  };
+  // Without the axiom: the standing divergence.
+  const bare = run(undefined);
+  assert.deepEqual(bare.skipped, []);
+  assert.equal(bare.v("r"), undefined); // k1 voids: the march link
+  assert.equal(bare.v("cellHead"), 7n);
+  // With the axiom: k1 answers the value stage's 0,
+  // present; a real cell opens as before. At the
+  // terminator headC answers the [0] vessel where
+  // the value stage answers 0 — the asserted scalar
+  // opening binds the vessel at the spread seat (the
+  // copy invariant), so fields read the same either
+  // way: ' 0 is 0, ' 1 is !_.
+  const asserted = run(
+    headerFromTypeFile("assertions\nheadC.0 : shapes 1 [scalar] 2 [record(?) ?]\n"),
+  );
+  assert.deepEqual(asserted.skipped, []);
+  assert.equal(asserted.v("r"), 0n);
+  assert.equal(asserted.v("cellHead"), 7n);
+  assert.equal(asserted.v("termHead"), 0n);
+  assert.equal(asserted.v("termSecond"), undefined);
+});
+
+test("asserted mouth kinds: a wrong axiom is a silent wrong answer, pinned (2026-12-11)", () => {
+  // The price of the axiom surface, stated plainly:
+  // no static check distinguishes a true exclusion
+  // from a false one. Asserting the opposite shapes
+  // compiles cleanly and answers wrong — a record
+  // address where the value stage answers 7. This
+  // test pins that behavior so the price is never
+  // forgotten; assertions stay few and named.
+  const src = [
+    "#headC : [[~h] [~t] ~tl] ?",
+    "\th",
+    "cellHead : (headC [[7, 0], 0]) ' 0",
+  ].join("\n");
+  const result = compileProgram(
+    src,
+    headerFromTypeFile("assertions\nheadC.0 : shapes 1 [record(?)] 2 [scalar ?]\n"),
+  );
+  assert.deepEqual(result.skipped, []);
+  const instance = new WebAssembly.Instance(new WebAssembly.Module(result.wasm), {});
+  const exports = instance.exports as Record<string, Exported | undefined>;
+  const got = val((exports["cellHead"] as Exported)());
+  assert.notEqual(got, 7n); // silently wrong, by the axiom's own statement
+  assert.notEqual(got, undefined); // and present: nothing announces it
+});
+
+test("asserted mouth kinds: a misaimed axiom is refused loudly (2026-12-11)", () => {
+  const src = ["f : x ? x + 1", "r : f 1"].join("\n");
+  // f's mouth is not a pattern mouth: the axiom's
+  // subject does not exist, and silence would hide a
+  // stale assertion.
+  assert.throws(
+    () => compileProgram(src, headerFromTypeFile("assertions\nf.0 : scalar\n")),
+    /not a pattern mouth/u,
+  );
+  // An assertion for a name the file does not define
+  // is ignored, as every other header entry for an
+  // absent name is.
+  const ok = compileProgram(src, headerFromTypeFile("assertions\nghost.0 : scalar\n"));
+  assert.deepEqual(ok.skipped, []);
 });

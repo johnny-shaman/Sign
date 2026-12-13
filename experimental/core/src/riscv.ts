@@ -1307,6 +1307,12 @@ function sliceIndicesOf(length: number, from: number, to: number | undefined): n
 
 function checkGet(tree: Extract<Tree, { type: "infix" }>, env: CheckEnv): Check {
   if (tree.right.type === "unit") return { kind: "int" };
+  if (
+    tree.right.type === "marked" &&
+    (tree.right.marks[0] === "dynpos" || tree.right.marks[0] === "dynname")
+  ) {
+    return { reason: "a dynamic key of ' is outside this stage's slice (a later piece)" };
+  }
   const key = staticKey(tree.right);
   if (key === undefined) return { reason: "a computed key of ' (a later piece)" };
   const c = checkExpr(tree.left, env);

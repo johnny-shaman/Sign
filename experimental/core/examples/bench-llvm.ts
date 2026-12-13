@@ -11,6 +11,14 @@
  *   PATH=$HOME/workspace/qemu-local/bin:$PATH \
  *     node dist/examples/bench-llvm.js
  *
+ * With --target=x86-64 the same bench builds with
+ * the x86-64 target and runs natively on the host
+ * (no QEMU): the wall clock is the native process's,
+ * the fn.down disassembly and the C columns — both
+ * RISC-V recordings — are not printed. Timings
+ * across targets are not comparable; each run is
+ * read on its own terms, like the sessions above.
+ *
  * The family is bench-riscv.ts's (same preludes,
  * same loop bodies, same per-turn answers), shaped
  * the way test/llvm.test.ts shapes it: this stage
@@ -167,7 +175,7 @@ import { fileURLToPath } from "node:url";
 
 import { evaluateProgram } from "../src/evaluate.js";
 import { compileProgramLlvm } from "../src/llvm.js";
-import type { LlvmCompileResult } from "../src/llvm.js";
+import type { LlvmCompileResult, LlvmTarget } from "../src/llvm.js";
 import { deriveHeader } from "../src/types.js";
 
 /** The runtime assets (startup, UART printer,
@@ -179,6 +187,14 @@ const ASSET_DIR = join(
 
 const TURNS = 30_000_000;
 const VERIFY_TURNS = 1_000;
+
+/** The bench's target: riscv64 under QEMU by
+ *  default, x86-64 native with --target=x86-64. */
+const TARGET: LlvmTarget =
+  process.argv.find((a) => a.startsWith("--target="))?.slice("--target=".length) ===
+  "x86-64"
+    ? "x86-64"
+    : "riscv64";
 
 /** bench-riscv.ts's loopSource with the repetitions
  *  folded into the single deep loop this stage's
@@ -278,38 +294,53 @@ interface BuiltElf {
 }
 
 /** Compile one source with the product backend and
- *  build the ELF with clang + lld and the stage's
- *  runtime assets — test/llvm.test.ts's buildElf,
- *  unchanged. Returns undefined (with the reasons
- *  printed by the caller) when the backend skips
- *  any definition. */
+ *  build the binary with clang + lld and the stage's
+ *  runtime assets for the bench's target —
+ *  test/llvm.test.ts's buildElf, unchanged. Returns
+ *  undefined (with the reasons printed by the
+ *  caller) when the backend skips any definition. */
 function build(source: string): BuiltElf | undefined {
   const { header } = deriveHeader(source);
-  const result = compileProgramLlvm(source, header);
+  const result = compileProgramLlvm(source, header, undefined, TARGET);
   if (result.skipped.length > 0) return undefined;
   const dir = mkdtempSync(join(tmpdir(), "sign-bench-llvm-"));
   const ll = join(dir, "prog.ll");
-  const elf = join(dir, "prog.elf");
+  const elf = join(dir, TARGET === "x86-64" ? "prog" : "prog.elf");
   writeFileSync(ll, result.ir);
-  execFileSync(
-    "clang",
-    [
-      "--target=riscv64", "-march=rv64gc", "-mabi=lp64d", "-mcmodel=medany",
-      "-O2", "-ffreestanding", "-nostdlib", "-static",
-      "-Wno-override-module",
-      ll, join(ASSET_DIR, "rt.c"), join(ASSET_DIR, "start.S"),
-      "-fuse-ld=lld", "-Wl,-T," + join(ASSET_DIR, "link.ld"), "-Wl,--no-relax",
-      "-o", elf,
-    ],
-    { encoding: "utf8", timeout: 60000 },
-  );
+  if (TARGET === "x86-64") {
+    execFileSync(
+      "clang",
+      [
+        "--target=x86_64-pc-linux-gnu",
+        "-O2", "-ffreestanding", "-nostdlib", "-static",
+        "-Wno-override-module",
+        ll, join(ASSET_DIR, "rt-x64.c"), join(ASSET_DIR, "start-x64.S"),
+        "-fuse-ld=lld",
+        "-o", elf,
+      ],
+      { encoding: "utf8", timeout: 60000 },
+    );
+  } else {
+    execFileSync(
+      "clang",
+      [
+        "--target=riscv64", "-march=rv64gc", "-mabi=lp64d", "-mcmodel=medany",
+        "-O2", "-ffreestanding", "-nostdlib", "-static",
+        "-Wno-override-module",
+        ll, join(ASSET_DIR, "rt.c"), join(ASSET_DIR, "start.S"),
+        "-fuse-ld=lld", "-Wl,-T," + join(ASSET_DIR, "link.ld"), "-Wl,--no-relax",
+        "-o", elf,
+      ],
+      { encoding: "utf8", timeout: 60000 },
+    );
+  }
   return { path: elf, bytes: result.ir.length, result };
 }
 
 /** The skip reasons for a source, for the report. */
 function skipsOf(source: string): string {
   const { header } = deriveHeader(source);
-  const result = compileProgramLlvm(source, header);
+  const result = compileProgramLlvm(source, header, undefined, TARGET);
   return result.skipped.map((s) => `${s.name} (${s.reason})`).join(", ");
 }
 
@@ -367,21 +398,27 @@ function disassembleDown(elfPath: string): { instructions: number; backwardBranc
   return { instructions: instr.length, backwardBranches: backward, core };
 }
 
-/** One QEMU run of an already-built ELF: the wall
- *  clock of the process and its UART lines. The
- *  -m 4096 is the test harness's: the stage's
- *  memory map is GiB-scale. */
+/** One run of an already-built binary: the wall
+ *  clock of the process and its answer lines. For
+ *  riscv64 the process is QEMU and the lines are
+ *  the UART's; the -m 4096 is the test harness's:
+ *  the stage's memory map is GiB-scale. For x86-64
+ *  the binary runs natively and the lines are its
+ *  stdout. */
 function runOnce(path: string): { ms: number; lines: string[] } {
   const t0 = performance.now();
-  const out = spawnSync(
-    "qemu-system-riscv64",
-    ["-M", "virt", "-m", "4096", "-bios", "none", "-kernel", path, "-display", "none", "-monitor", "none", "-serial", "stdio"],
-    { encoding: "utf8", timeout: 300000 },
-  );
+  const out =
+    TARGET === "x86-64"
+      ? spawnSync(path, [], { encoding: "utf8", timeout: 300000 })
+      : spawnSync(
+          "qemu-system-riscv64",
+          ["-M", "virt", "-m", "4096", "-bios", "none", "-kernel", path, "-display", "none", "-monitor", "none", "-serial", "stdio"],
+          { encoding: "utf8", timeout: 300000 },
+        );
   const ms = performance.now() - t0;
   if (out.error !== undefined) throw out.error;
   if (out.status !== 0) {
-    throw new Error(`qemu exited ${out.status}: ${(out.stderr ?? "").slice(0, 200)}`);
+    throw new Error(`run exited ${out.status}: ${(out.stderr ?? "").slice(0, 200)}`);
   }
   return { ms, lines: (out.stdout ?? "").split("\n").filter((l) => l.length > 0) };
 }
@@ -483,9 +520,13 @@ const cRuntimeResults = loadCRuntimeResults();
 const cIds = ["a1", "a2", "a3", "a4", "b", "c", "v"];
 
 console.log(
-  `LLVM bench: one deep loop of ${TURNS} turns per boot (this stage has tail calls),`,
+  `LLVM bench (${TARGET}): one deep loop of ${TURNS} turns per boot (this stage has tail calls),`,
 );
-console.log("wall clock of the QEMU process, median of 7, control-subtracted.\n");
+console.log(
+  TARGET === "x86-64"
+    ? "wall clock of the native process, median of 7, control-subtracted.\n"
+    : "wall clock of the QEMU process, median of 7, control-subtracted.\n",
+);
 
 for (const [i, program] of programs.entries()) {
   console.log(`${program.label} — per-turn answer ${program.perTurn}`);
@@ -519,7 +560,7 @@ for (const [i, program] of programs.entries()) {
         ? `  countdown: ERASED — fn.down is the closed form (no self-call, ${shape.selects} selects in fn.down)`
         : `  countdown: KEPT — fn.down still loops (${shape.selects} selects in fn.down)`,
     );
-    if (program.label.startsWith("A1")) {
+    if (TARGET === "riscv64" && program.label.startsWith("A1")) {
       const dis = disassembleDown(scaled.path);
       if (dis !== undefined) {
         console.log(
@@ -541,30 +582,39 @@ for (const [i, program] of programs.entries()) {
       `  Sign LLVM: median ${fmt(median)}, control ${fmt(controlMedian)}, ` +
         `net ${fmt(net)} per ${TURNS} turns (${nsPerTurn.toFixed(2)} ns/turn), IR ${scaled.bytes} bytes`,
     );
-    const cId = cIds[i] as string;
-    const cScaled = cResults?.barrierScaled100[cId];
-    if (cScaled !== undefined) {
-      console.log(
-        nsPerTurn > 0
-          ? `  C (barrier, recorded): ${cScaled.nsPerTurn.toFixed(2)} ns/turn — ` +
-              `Sign/C ratio ${(nsPerTurn / cScaled.nsPerTurn).toFixed(2)}x`
-          : `  C (barrier, recorded): ${cScaled.nsPerTurn.toFixed(2)} ns/turn — ` +
-              `the Sign net is at/below the boot-noise floor (≈0 ns/turn), no ratio`,
-      );
-    }
-    const cRuntime = cRuntimeResults?.runtime[cId];
-    if (cRuntime !== undefined) {
-      console.log(
-        `  C (runtime count, recorded): ${cRuntime.nsPerTurn.toFixed(2)} ns/turn — ` +
-          `clang closed-forms that column too (ld + mul per repetition, no loop)`,
-      );
+    // The C columns are RISC-V recordings; a native
+    // run does not print them (its numbers would be
+    // read against the wrong machine).
+    if (TARGET === "riscv64") {
+      const cId = cIds[i] as string;
+      const cScaled = cResults?.barrierScaled100[cId];
+      if (cScaled !== undefined) {
+        console.log(
+          nsPerTurn > 0
+            ? `  C (barrier, recorded): ${cScaled.nsPerTurn.toFixed(2)} ns/turn — ` +
+                `Sign/C ratio ${(nsPerTurn / cScaled.nsPerTurn).toFixed(2)}x`
+            : `  C (barrier, recorded): ${cScaled.nsPerTurn.toFixed(2)} ns/turn — ` +
+                `the Sign net is at/below the boot-noise floor (≈0 ns/turn), no ratio`,
+        );
+      }
+      const cRuntime = cRuntimeResults?.runtime[cId];
+      if (cRuntime !== undefined) {
+        console.log(
+          `  C (runtime count, recorded): ${cRuntime.nsPerTurn.toFixed(2)} ns/turn — ` +
+            `clang closed-forms that column too (ld + mul per repetition, no loop)`,
+        );
+      }
     }
   } catch (e) {
     console.log(`  Sign LLVM: EXCLUDED — ${(e as Error).message}`);
   }
 }
 
-if (cResults !== undefined) {
+if (TARGET === "x86-64") {
+  console.log(
+    "\nNative run: no C column — the recorded C results are RISC-V measurements.",
+  );
+} else if (cResults !== undefined) {
   console.log(
     `\nC RISC-V: measured with ${cResults.toolchain.clang} / ${cResults.toolchain.lld}, ` +
       "freestanding riscv64 -O2, barrier build at 100x scale (recorded run; see the header note).",

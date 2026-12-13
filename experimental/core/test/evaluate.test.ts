@@ -1683,3 +1683,59 @@ test("equality against a literal !_ stays refused (2026-12-06)", () => {
   assert.deepEqual(allValues("x : 5\nx = (1 / 0)"), ["5", "!_"]);
   assert.deepEqual(allValues("x : 5\nx == (1 / 0)"), ["5", "!_"]);
 });
+
+test("dynamic index: a bare mouth's number is a position, a name by reference peeled is a field name (2026-12-11)", () => {
+  // The designer's forms: numbers are not received by
+  // reference, so `[~xs] i ? xs ' i` opens the vessel
+  // at a runtime position; a name is received by
+  // reference and peeled one stage, so
+  // `[~p] [~k] ? p ' k~` opens the structure by a
+  // runtime name. Outside / absent is !_.
+  const list = [
+    "g : [~xs] i ? xs ' i",
+    "a : g [10 20 30] 1",
+    "b : g [10 20 30] 5",
+    "c : g [10 20 30] -1",
+    "d : g [10 20 30] -4",
+    "e : g `abc` 1",
+    "f : g 5 0",
+    "h : g 5 1",
+  ].join("\n");
+  assert.deepEqual(allValues(list), ["<function>", "20", "!_", "30", "!_", "\\b", "5", "!_"]);
+  const struct = [
+    "pt :",
+    "\tx : 3",
+    "\ty : 4",
+    "f : [~p] [~k] ? p ' k~",
+    "a : f pt `x`",
+    "b : f pt `y`",
+    "c : f pt `z`",
+    "d : f pt [\\x]",
+    "e : f pt \\y",
+    "f2 : f [10 20] `x`",
+  ].join("\n");
+  assert.deepEqual(allValues(struct), ["[x : 3 y : 4]", "<function>", "3", "4", "!_", "3", "4", "!_"]);
+  // A dynamic position that is not an Int, and a
+  // dynamic name that is not text, name no place.
+  assert.deepEqual(allValues("g : [~xs] i ? xs ' i\na : g [10 20] \\a"), ["<function>", "!_"]);
+  assert.deepEqual(
+    allValues("pt :\n\tx : 3\nf : [~k] ? pt ' k~\na : f [1 2]\nb : f 5"),
+    ["[x : 3]", "<function>", "!_", "!_"],
+  );
+  // Constant-expression keys stay refused (not this piece).
+  assert.deepEqual(allValues("g : [~xs] i ? xs ' (1 + 1)\na : g [10 20] 1"), ["<function>", "not-yet"]);
+  // The static forms are unchanged.
+  assert.deepEqual(
+    allValues("pt :\n\tx : 3\n\ty : 4\na : pt ' x\nb : pt ' [0]\nc : [x ~obj] ? x\nd : c pt"),
+    ["[x : 3 y : 4]", "3", "[x : 3]", "<function>", "3"],
+  );
+  // The crossed forms refuse loudly, by name.
+  assert.throws(
+    () => evaluateProgram("f : [~p] [~k] ? p ' k"),
+    (error: unknown) => error instanceof SignSyntaxError && /peeled one stage/u.test(error.message),
+  );
+  assert.throws(
+    () => evaluateProgram("g : [~xs] i ? xs ' i~"),
+    (error: unknown) => error instanceof SignSyntaxError && /not received by reference/u.test(error.message),
+  );
+});
