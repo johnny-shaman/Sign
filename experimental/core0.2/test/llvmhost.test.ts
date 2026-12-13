@@ -11,7 +11,7 @@ import {
   runSeqNative,
 } from "./native-harness.js";
 
-/** llvm.sn — the Sign-written LLVM IR emitter, second
+/** llvm.sn — the Sign-written LLVM IR emitter, third
  *  slice — is a standalone module in type.sn's shape: it
  *  spreads tools / lexer / parser with @~, reads the
  *  program handed in through its `src` input (Int code
@@ -20,16 +20,26 @@ import {
  *
  *  The slice carries presence pairs `{ i64, i1 }`:
  *  value definitions and function definitions whose
- *  seats are plain names (seats also arrive as pairs),
+ *  seats are plain names or bracket seats
+ *  (`[x ~xs]`, `[x y]`; seats also arrive as pairs),
  *  bodies over Int literals, `!_`, seat names,
- *  zero-arity value names, `+ - *` (a void side
- *  survives on the other), comparisons (equality and
+ *  zero-arity value names, `+ - * / %` (a void side
+ *  survives on the other; division by zero and
+ *  INT_MIN / -1 are void), comparisons (equality and
  *  order families, chains taking the middle), `&`,
- *  `|` rescue, branch blocks, brackets, and calls to
- *  known definitions — a call fires only when every
- *  argument is present, otherwise the pair is void.
- *  A definition outside the slice (vessel, pattern
- *  seat, division, ...) is named in an IR comment
+ *  `|` rescue, branch blocks, brackets, vessel
+ *  construction `[a b c]` (void items drop, scalar
+ *  items only), positional get and open slice over a
+ *  vessel, and calls to known definitions — a call
+ *  fires only when every argument is present,
+ *  otherwise the pair is void. A vessel is a malloc'd
+ *  record `[length, (value, presence) ...]` carried
+ *  as an i64 pointer; the empty vessel is void.
+ *  Scalar/vessel kinds are tracked statically, so a
+ *  kind-mismatched call or operation is outside the
+ *  slice. A definition outside the slice (nested
+ *  vessel, range, structure, ...) is named in an IR
+ *  comment
  *  (`; <name> sign.<id>: outside the slice`) instead
  *  of being silently dropped or guessed at, and so
  *  is a definition calling outside the slice.
@@ -124,16 +134,16 @@ const program = [
   "g : n ? n * n - 1",
   "h : n ? (g n) + (f n 2)",
   "neg : 0 - 5",
-  "bad : [1 2 3]",
+  "bad : [1 ~ 3]",
   "cmp : 1 < 2",
   "usesBad : bad",
   "",
 ].join("\n");
 
-nativeTest("llvm.sn slice 2: arithmetic and comparison pairs match the oracle", () => {
+nativeTest("llvm.sn slice 3: arithmetic and comparison pairs match the oracle", () => {
   const ir = runLlvmSn(program);
   // The slice boundary is named in the IR, not silent:
-  // the vessel and its caller are skipped by name, the
+  // the range and its caller are skipped by name, the
   // comparison is inside the slice now.
   assert.match(ir, /^; bad sign\.\d+: outside the slice$/m);
   assert.match(ir, /^; usesBad sign\.\d+: outside the slice$/m);
@@ -172,7 +182,7 @@ nativeTest("llvm.sn slice 2: arithmetic and comparison pairs match the oracle", 
   ]);
 });
 
-nativeTest("llvm.sn slice 2: presence — void, rescue, chains, surviving arithmetic", () => {
+nativeTest("llvm.sn slice 3: presence — void, rescue, chains, surviving arithmetic", () => {
   const src = [
     "lt : 1 < 2",
     "ge : 2 < 1",
@@ -220,7 +230,7 @@ nativeTest("llvm.sn slice 2: presence — void, rescue, chains, surviving arithm
   });
 });
 
-nativeTest("llvm.sn slice 2: branch blocks, recursion, void-argument calls", () => {
+nativeTest("llvm.sn slice 3: branch blocks, recursion, void-argument calls", () => {
   const src = [
     "abs : n ?",
     "\tn < 0 : 0 - n",
@@ -272,7 +282,7 @@ nativeTest("llvm.sn slice 2: branch blocks, recursion, void-argument calls", () 
   assert.match(lines[8]!, / 0$/);
 });
 
-nativeTest("llvm.sn slice 2: forward reference emits a plain call", () => {
+nativeTest("llvm.sn slice 3: forward reference emits a plain call", () => {
   const src = [
     "twice1 : n ? (step n)",
     "step : n ? n * 2 + 1",
@@ -282,4 +292,113 @@ nativeTest("llvm.sn slice 2: forward reference emits a plain call", () => {
   const ir = runLlvmSn(src);
   const lines = runIr(ir, [`${symbolOf(ir, "answer")}()`]);
   assert.deepEqual(lines, ["43 1"]);
+});
+
+nativeTest("llvm.sn slice 3: division and modulo match the oracle", () => {
+  const src = [
+    "a : 7 / 2",
+    "b : (0 - 7) / 2",
+    "c : 7 % 3",
+    "d : (0 - 7) % 3",
+    "e : 7 / 0",
+    "f : !_ / 5",
+    "g : 5 / !_",
+    "h : 5 % 0",
+    "i : !_ / 0",
+    "p : (32768 * 2) * (32768 * 2)",
+    "j : ((0 - p) * 2147483648) / (0 - 1)",
+    "k : ((0 - p) * 2147483648) % (0 - 1)",
+    "half : n ? n / 2",
+    "m : half 9",
+    "",
+  ].join("\n");
+  const ir = runLlvmSn(src);
+  const names = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "m"];
+  const oracle = new Map(
+    evaluateProgram(src).values.map((v) => [v.text.split(" ")[0]!, v.value]),
+  );
+  const lines = runIr(ir, names.map((n) => `${symbolOf(ir, n)}()`));
+  names.forEach((name, idx) => {
+    const v = oracle.get(name);
+    if (v !== undefined && v.type === "int") {
+      assert.equal(lines[idx], `${v.value.toString()} 1`, name);
+    } else {
+      assert.ok(v === undefined || v.type === "void", `oracle ${name} type`);
+      assert.match(lines[idx]!, / 0$/, `${name} void pair`);
+    }
+  });
+});
+
+nativeTest("llvm.sn slice 3: vessels, get, slice, bracket seats", () => {
+  const src = [
+    "xs : [10 20 30]",
+    "a : xs ' 0",
+    "b : xs ' 2",
+    "c : xs ' 3",
+    "d : [1 !_ 3] ' 1",
+    "ys : [10 20 30] ' 1~",
+    "e : ys ' 0",
+    "sum : [x ~rest] ?",
+    "\trest ' 0 : x + (sum rest)",
+    "\tx",
+    "f : sum xs",
+    "g : sum [5]",
+    "h : sum ys",
+    "pair : [x y] ? x + y",
+    "i : pair [3 4]",
+    "j : pair [3]",
+    "mix : [x y] [u ~us] ? x + u + (sum us)",
+    "k : mix [1 2] [3 4 5]",
+    "tail : [x ~rest] ? rest",
+    "l : (tail [1 2 3]) ' 0",
+    "empty : [1 2] ' 2~",
+    "m : empty ' 0",
+    "n : (tail [9]) ' 0",
+    "badCall : sum 3",
+    "badArith : [1 2] + 1",
+    "nest : [1 [2 3]]",
+    "",
+  ].join("\n");
+  const ir = runLlvmSn(src);
+  // Kind mismatches and nested vessels are named skips,
+  // never silently miscompiled.
+  for (const name of ["badCall", "badArith", "nest"]) {
+    assert.match(ir, new RegExp(`^; ${name} sign\\.\\d+: outside the slice$`, "m"), name);
+    assert.doesNotMatch(ir, new RegExp(`define \\{ i64, i1 \\} @${symbolOf(ir, name)}\\b`), name);
+  }
+  const lines = runIr(ir, [
+    `${symbolOf(ir, "a")}()`,
+    `${symbolOf(ir, "b")}()`,
+    `${symbolOf(ir, "c")}()`,
+    `${symbolOf(ir, "d")}()`,
+    `${symbolOf(ir, "e")}()`,
+    `${symbolOf(ir, "f")}()`,
+    `${symbolOf(ir, "g")}()`,
+    `${symbolOf(ir, "h")}()`,
+    `${symbolOf(ir, "i")}()`,
+    `${symbolOf(ir, "j")}()`,
+    `${symbolOf(ir, "k")}()`,
+    `${symbolOf(ir, "l")}()`,
+    `${symbolOf(ir, "m")}()`,
+    `${symbolOf(ir, "n")}()`,
+    `${symbolOf(ir, "sum")}(0, false)`,
+  ]);
+  assert.deepEqual(lines.slice(0, 14), [
+    "10 1",
+    "30 1",
+    "0 0",
+    "3 1",
+    "20 1",
+    "60 1",
+    "5 1",
+    "50 1",
+    "7 1",
+    "3 1",
+    "13 1",
+    "2 1",
+    "0 0",
+    "0 0",
+  ]);
+  // A void bracket seat destructures to void names.
+  assert.match(lines[14]!, / 0$/);
 });
