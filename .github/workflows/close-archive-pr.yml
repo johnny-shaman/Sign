@@ -1,6 +1,6 @@
 name: Close archive PRs
 on:
-  pull_request:
+  pull_request_target:
     branches: [main]
 permissions:
   pull-requests: write
