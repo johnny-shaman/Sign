@@ -13,7 +13,7 @@ parser@~
 `バイト列の断片 (積で並べたもの) を全部つなぐ`
 catL : [~s] ?
 	s ' 0 : joinT (convAll s)
-	push [0] 0 ' 1~
+	(push [0] 0) ' 1~
 
 `基本のバイト断片`
 lg : i ?
@@ -31,7 +31,7 @@ ic : n ?
 
 `1 バイトだけの列レコード (断片を必ず列として渡すため)`
 byte : n ?
-	push [0] n ' 1~
+	(push [0] n) ' 1~
 
 ic32 : n ?
 	cat [65] (sleb n)
@@ -50,8 +50,8 @@ storeB : off ?
 
 `名前 id から関数番号 (0 から) を引く`
 fnIdxGo : [~cell] id i ?
-	headC cell ' 0 = id : i
-	tailC cell ' 1 : fnIdxGo (tailC cell) id (i + 1)
+	(headC cell) ' 0 = id : i
+	(tailC cell) ' 1 : fnIdxGo (tailC cell) id (i + 1)
 	-1
 
 fnIdx : [~sig] id ?
@@ -62,8 +62,8 @@ fnIdxA : [~sig] id ?
 	fnIdxAGo sig id 0
 
 fnIdxAGo : [~cell] id i ?
-	headC cell ' 0 = id : [i, headC cell ' 1, headC cell ' 5]
-	tailC cell ' 1 : fnIdxAGo (tailC cell) id (i + 1)
+	(headC cell) ' 0 = id : [i, (headC cell) ' 1, (headC cell) ' 5]
+	(tailC cell) ' 1 : fnIdxAGo (tailC cell) id (i + 1)
 	[-1, -1, 0]
 
 `輸出する名前の長さと符号列 (名前は符号の cons で持たれているので、歩いて平たい列に戻す)`
@@ -71,17 +71,17 @@ nameLen : [~e] ?
 	countC e
 
 nameCodes : [~e] ?
-	codesGo e (push [0] 0 ' 1~) ' 1~
+	(codesGo e ((push [0] 0) ' 1~)) ' 1~
 
 codesGo : [~cell] [~acc] ?
-	tailC cell ' 1 : codesGo (tailC cell) (push acc (headW cell))
+	(tailC cell) ' 1 : codesGo (tailC cell) (push acc (headW cell))
 	push acc (headW cell)
 
 genExport : [~tab] [~def] i ?
 	cat (cat (cat (uleb nameLen (nthC tab (def ' 0 - 1))) nameCodes (nthC tab (def ' 0 - 1))) [0]) (uleb i)
 
 genExports : [~tab] [~cell] i [~acc] ?
-	cell ' 1 : genExports tab (tailC cell) i + 1 (cat acc genExport tab (headC cell) i)
+	cell ' 1 : genExports tab (tailC cell) (i + 1) (cat acc genExport tab (headC cell) i)
 	acc
 
 section : id [~content] ?
@@ -164,20 +164,20 @@ localOf : [~nmap] id ?
 	-1
 
 localOfGo : [~cell] id ?
-	headC cell ' 0 = id : headC cell ' 1
+	(headC cell) ' 0 = id : (headC cell) ' 1
 	cell ' 1 : localOfGo (tailC cell) id
 	-1
 
 inputsAsc : [~refs] [~sig] mx i [~acc] ?
-	i <= mx : inputsAsc refs sig mx i + 1 (inputsPick refs sig i acc)
+	i <= mx : inputsAsc refs sig mx (i + 1) (inputsPick refs sig i acc)
 	acc
 
 inputsPick : [~refs] [~sig] i [~acc] ?
-	memI refs i = 1 & fnIdx sig i = -1 : snocI acc i
+	(memI refs i) = 1 & (fnIdx sig i) = -1 : snocI acc i
 	acc
 
 inputsList : [~ds] [~sig] [~tab] ?
-	inputsAsc (refsAllGo ds 0) sig (countC tab) 1 (push [0] 0 ' 1~)
+	inputsAsc (refsAllGo ds 0) sig (countC tab) 1 ((push [0] 0) ' 1~)
 
 inputIndex : [~inputs] id ?
 	inputIndexGo inputs id 0
@@ -187,7 +187,7 @@ inputIndexGo : [~cell] id i ?
 	-1
 
 inputIndexStep : [~cell] id i ?
-	headW cell = id : i
+	(headW cell) = id : i
 	inputIndexGo (tailC cell) id (i + 1)
 
 #inputs2Go : [[~pp] [~tab] ~tl] ?
@@ -231,7 +231,7 @@ buildNames : [~dps] [~pats] ?
 	paramsNames dps
 
 nmapGo : [~cell] s j [~acc] ?
-	cell ' 1 : nmapGo (tailC cell) s j + 1 (snoc acc [headW cell, s + 2 * j])
+	cell ' 1 : nmapGo (tailC cell) s (j + 1) (snoc acc [headW cell, s + 2 * j])
 	acc
 
 `局所変数の型表 (名前の組は i64/i32 の交互、作業領域は位置で決まる)`
@@ -249,36 +249,36 @@ typeOfIdx : s sb idx ?
 	126
 
 localsGo : idx end s sb [~acc] ?
-	idx < end : localsGo idx + 1 end s sb (cat acc [1, typeOfIdx s sb idx])
+	idx < end : localsGo (idx + 1) end s sb (cat acc [1, typeOfIdx s sb idx])
 	acc
 
 `型表は 16 件ずつの塊で作ってつなぐ (平たい列への cat の蓄積は長さの二乗に膨らむので、塊の中だけに閉じ込める)`
 `(締めを [0] の列で返すと、コンパイル段ではそれが長さ1の列として残り、余分な 0 バイトが本体の頭に混ざるので、最後の塊で止める)`
 localsJoin : idx end s sb ?
-	idx + 16 >= end : localsGo idx end s sb [0] ' 1~
-	cat (localsGo idx idx + 16 s sb [0] ' 1~) localsJoin idx + 16 end s sb
+	idx + 16 >= end : (localsGo idx end s sb [0]) ' 1~
+	cat ((localsGo idx (idx + 16) s sb [0]) ' 1~) localsJoin (idx + 16) end s sb
 
 genLocals : s sb cap ?
-	cat (uleb (sb + 56 + 10 * cap - s)) localsJoin s sb + 56 + 10 * cap s sb
+	cat (uleb (sb + 56 + 10 * cap - s)) localsJoin s (sb + 56 + 10 * cap) s sb
 
 `プロローグ: 座の引数をパターンで局所変数へ束縛する`
 bindNameSeat : [~nmap] sb j id ?
-	catL [lg j, ls (localOf nmap id), [65, 1], ls (localOf nmap id + 1)]
+	catL [lg j, ls (localOf nmap id), [65, 1], ls ((localOf nmap id) + 1)]
 
 genPrologue : [~sig] [~inputs] nd [~nmap] sb [~dps] [~pats] ?
-	pats ' 1 : genPrologueSeats sig inputs nd nmap sb 0 pats [0] ' 1~
-	genPrologueNames sig inputs nd nmap sb 0 (dps ' 1~) [0] ' 1~
+	pats ' 1 : (genPrologueSeats sig inputs nd nmap sb 0 pats [0]) ' 1~
+	(genPrologueNames sig inputs nd nmap sb 0 (dps ' 1~) [0]) ' 1~
 
 genPrologueNames : [~sig] [~inputs] nd [~nmap] sb j [~s] [~acc] ?
 	s ' 0 : genPrologueNamesNext sig inputs nd nmap sb j s (cat acc bindNameSeat nmap sb j (s ' 0))
 	acc
 
 genPrologueNamesNext : [~sig] [~inputs] nd [~nmap] sb j [~s] [~acc] ?
-	s ' 1 : genPrologueNames sig inputs nd nmap sb j + 1 s ' 1~ acc
+	s ' 1 : genPrologueNames sig inputs nd nmap sb (j + 1) s ' 1~ acc
 	acc
 
 genPrologueSeats : [~sig] [~inputs] nd [~nmap] sb j [~cell] [~acc] ?
-	cell ' 1 : genPrologueSeats sig inputs nd nmap sb j + 1 (tailC cell) (cat acc (genPrologueSeat sig inputs nd nmap sb j (headC cell)))
+	cell ' 1 : genPrologueSeats sig inputs nd nmap sb (j + 1) (tailC cell) (cat acc (genPrologueSeat sig inputs nd nmap sb j (headC cell)))
 	acc
 
 genPrologueSeat : [~sig] [~inputs] nd [~nmap] sb j [~seat] ?
@@ -287,10 +287,10 @@ genPrologueSeat : [~sig] [~inputs] nd [~nmap] sb j [~seat] ?
 	bindNameSeat nmap sb j (seat ' 1)
 
 genProjectSeat : [~sig] [~inputs] nd [~nmap] sb j [tag [~elems] ~tl] ?
-	genProjectGo sig inputs nd nmap sb j elems 0 0 [0] ' 1~
+	(genProjectGo sig inputs nd nmap sb j elems 0 0 [0]) ' 1~
 
 genProjectGo : [~sig] [~inputs] nd [~nmap] sb tgt [~cell] pd pos [~acc] ?
-	cell ' 1 : genProjectGo sig inputs nd nmap sb tgt (tailC cell) pd pos + 1 (cat acc (genProjectElem sig inputs nd nmap sb tgt pd pos (headC cell)))
+	cell ' 1 : genProjectGo sig inputs nd nmap sb tgt (tailC cell) pd (pos + 1) (cat acc (genProjectElem sig inputs nd nmap sb tgt pd pos (headC cell)))
 	acc
 
 genProjectElem : [~sig] [~inputs] nd [~nmap] sb tgt pd pos [~el] ?
@@ -301,21 +301,21 @@ genProjectElem : [~sig] [~inputs] nd [~nmap] sb tgt pd pos [~el] ?
 
 `背骨再利用の束縛: 要素の器をコピーせずそのまま束縛する (present はスプレッド束縛と同じく常に1)`
 bindProjReuse : [~nmap] sb tgt pos id nd ?
-	catL [lg tgt, ic pos, callB (nd + 2), ls (localOf nmap id + 1), ls (localOf nmap id), [65, 1], ls (localOf nmap id + 1)]
+	catL [lg tgt, ic pos, callB (nd + 2), ls ((localOf nmap id) + 1), ls (localOf nmap id), [65, 1], ls ((localOf nmap id) + 1)]
 
 bindProjName : [~nmap] sb tgt pos id nd ?
-	catL [lg tgt, ic pos, callB (nd + 2), ls (localOf nmap id + 1), ls (localOf nmap id)]
+	catL [lg tgt, ic pos, callB (nd + 2), ls ((localOf nmap id) + 1), ls (localOf nmap id)]
 
 bindProjSpread : [~nmap] sb tgt pos id nd ?
-	catL [lg tgt, ic pos, callB (nd + 4), ls (localOf nmap id), [65, 1], ls (localOf nmap id + 1)]
+	catL [lg tgt, ic pos, callB (nd + 4), ls (localOf nmap id), [65, 1], ls ((localOf nmap id) + 1)]
 
 `入れ子の座の射影: 要素が在って値が0なら、それは数0であって器ではない (番地0に器は立たない)。helperGet の数圧縮は pos 0 で数自身を返すが、要素そのものが0のとき下の射影は get(0, 0) になって !_ を製造する — cons の終端 (尾の0、番兵 [0] の頭) がちょうどこの要素で、!_ が消費者を行進させる。0の要素は数の開きで束縛する: 先頭の座は要素の組そのもの、残りは !_、スプレッドは空。要素が無いときも同じ束縛で合う (組は (0, 0))。TS 段の emitOpening の同じ座の番と対`
 genProjectSub : [~sig] [~inputs] nd [~nmap] sb tgt pd pos [tag [~sub] ~tl] ?
-	catL [lg tgt, ic pos, callB (nd + 2), ls (projPL sb pd), ls (projVL sb pd), lg (projVL sb pd), byte 80, [4, 64], (genScalarGo nd nmap sb pd sub 0 [0] ' 1~), byte 5, (genProjectGo sig inputs nd nmap sb (projVL sb pd) sub pd + 1 0 [0] ' 1~), byte 11]
+	catL [lg tgt, ic pos, callB (nd + 2), ls (projPL sb pd), ls (projVL sb pd), lg (projVL sb pd), byte 80, [4, 64], ((genScalarGo nd nmap sb pd sub 0 [0]) ' 1~), byte 5, ((genProjectGo sig inputs nd nmap sb (projVL sb pd) sub (pd + 1) 0 [0]) ' 1~), byte 11]
 
 `数の開きの束縛: 先頭の座だけ要素の組 (projV, projP) を束縛し、残りは !_ (スプレッドは空の列)。入れ子の括りは先頭なら同じ開きを繰り返し、残りは全部 !_`
 genScalarGo : nd [~nmap] sb pd [~cell] pos [~acc] ?
-	cell ' 1 : genScalarGo nd nmap sb pd (tailC cell) pos + 1 (cat acc (genScalarElem nd nmap sb pd pos (headC cell)))
+	cell ' 1 : genScalarGo nd nmap sb pd (tailC cell) (pos + 1) (cat acc (genScalarElem nd nmap sb pd pos (headC cell)))
 	acc
 
 genScalarElem : nd [~nmap] sb pd pos [~el] ?
@@ -325,28 +325,28 @@ genScalarElem : nd [~nmap] sb pd pos [~el] ?
 	genScalarSub nd nmap sb pd pos el
 
 genScalarName : [~nmap] sb pd pos id ?
-	pos = 0 : catL [lg (projVL sb pd), ls (localOf nmap id), lg (projPL sb pd), ls (localOf nmap id + 1)]
-	catL [ic 0, ls (localOf nmap id), [65, 0], ls (localOf nmap id + 1)]
+	pos = 0 : catL [lg (projVL sb pd), ls (localOf nmap id), lg (projPL sb pd), ls ((localOf nmap id) + 1)]
+	catL [ic 0, ls (localOf nmap id), [65, 0], ls ((localOf nmap id) + 1)]
 
 genScalarSpread : [~nmap] sb pd pos id ?
-	catL [ic 0, ls (localOf nmap id), [65, 1], ls (localOf nmap id + 1)]
+	catL [ic 0, ls (localOf nmap id), [65, 1], ls ((localOf nmap id) + 1)]
 
 genScalarSub : nd [~nmap] sb pd pos [tag [~sub] ~tl] ?
-	pos = 0 : genScalarGo nd nmap sb pd sub 0 [0] ' 1~
-	genVoidGo nmap sub [0] ' 1~
+	pos = 0 : (genScalarGo nd nmap sb pd sub 0 [0]) ' 1~
+	(genVoidGo nmap sub [0]) ' 1~
 
 genVoidGo : [~nmap] [~cell] [~acc] ?
 	cell ' 1 : genVoidGo nmap (tailC cell) (cat acc (genVoidElem nmap (headC cell)))
 	acc
 
 genVoidElem : [~nmap] [~el] ?
-	el ' 0 = 2 : catL [ic 0, ls (localOf nmap (el ' 1)), [65, 0], ls (localOf nmap (el ' 1) + 1)]
-	el ' 0 = 13 : catL [ic 0, ls (localOf nmap (el ' 1)), [65, 1], ls (localOf nmap (el ' 1) + 1)]
-	el ' 0 = 15 : catL [ic 0, ls (localOf nmap (el ' 1)), [65, 1], ls (localOf nmap (el ' 1) + 1)]
+	el ' 0 = 2 : catL [ic 0, ls (localOf nmap (el ' 1)), [65, 0], ls ((localOf nmap (el ' 1)) + 1)]
+	el ' 0 = 13 : catL [ic 0, ls (localOf nmap (el ' 1)), [65, 1], ls ((localOf nmap (el ' 1)) + 1)]
+	el ' 0 = 15 : catL [ic 0, ls (localOf nmap (el ' 1)), [65, 1], ls ((localOf nmap (el ' 1)) + 1)]
 	genVoidSub nmap el
 
 genVoidSub : [~nmap] [tag [~sub] ~tl] ?
-	genVoidGo nmap sub [0] ' 1~
+	(genVoidGo nmap sub [0]) ' 1~
 
 `==== 式の生成: 木 -> (値, present) を残すバイト列 ====`
 genExpr2 : [~sig] [~inputs] nd [~nmap] sb depth bd [~tree] ?
@@ -395,7 +395,7 @@ genName2Input : [~sig] [~inputs] nd [~nmap] sb nid ii ?
 	[66, 0, 65, 0]
 
 genArith : [~sig] [~inputs] nd [~nmap] sb depth bd [tag opc [~lt] [~rt] ~tl] ?
-	catL [genExpr2 sig inputs nd nmap sb depth + 1 bd lt, stA sb depth, genExpr2 sig inputs nd nmap sb depth + 1 bd rt, stB sb depth, genArithCombine sb depth opc]
+	catL [genExpr2 sig inputs nd nmap sb (depth + 1) bd lt, stA sb depth, genExpr2 sig inputs nd nmap sb (depth + 1) bd rt, stB sb depth, genArithCombine sb depth opc]
 
 `純粋な数の算術は FPU (f64) に乗せる (TS 側と同じ 2026-12-03 の決定): i64 -> f64 に変換して計算し、飽和する切り捨てで i64 の語に戻す`
 `この段の木 (符号 3) の演算子は + - * / % だけであり、被演算子はどれも Int の種しか取らない (文字リテラル・アドレスリテラル・浮動小数リテラルはこの段の字句では読めない) ので、種の振り分けは要らない`
@@ -413,29 +413,29 @@ genModCombine : sb depth ?
 	catL [lg (apL sb depth), lg (bpL sb depth), byte 113, ls (apL sb depth), lg (apL sb depth), [4, 64], lg (bvL sb depth), byte 80, [4, 64], [65, 0], ls (apL sb depth), byte 5, lg (avL sb depth), byte 185, lg (avL sb depth), byte 185, lg (bvL sb depth), byte 185, byte 163, byte 157, lg (bvL sb depth), byte 185, byte 162, byte 161, [252, 6], ls (avL sb depth), byte 11, byte 11, ldA sb depth]
 
 genCmp : [~sig] [~inputs] nd [~nmap] sb depth bd [tag opc [~lt] [~rt] ~tl] ?
-	opc = 3361 | opc = 336161 : catL [genExpr2 sig inputs nd nmap sb depth + 1 bd lt, stA sb depth, genExpr2 sig inputs nd nmap sb depth + 1 bd rt, stB sb depth, lg (apL sb depth), ls (auxpL sb depth), lg (apL sb depth), lg (bpL sb depth), byte 115, lg (apL sb depth), lg (bpL sb depth), byte 113, lg (avL sb depth), lg (bvL sb depth), byte 82, byte 113, byte 114, ls (apL sb depth), lg (auxpL sb depth), byte 69, [4, 64], lg (bvL sb depth), ls (avL sb depth), byte 11, ldA sb depth]
-	catL [genExpr2 sig inputs nd nmap sb depth + 1 bd lt, stA sb depth, genExpr2 sig inputs nd nmap sb depth + 1 bd rt, stB sb depth, lg (apL sb depth), lg (bpL sb depth), byte 113, lg (avL sb depth), lg (bvL sb depth), byte (cmpByte opc), byte 113, ls (apL sb depth), ldA sb depth]
+	opc = 3361 | opc = 336161 : catL [genExpr2 sig inputs nd nmap sb (depth + 1) bd lt, stA sb depth, genExpr2 sig inputs nd nmap sb (depth + 1) bd rt, stB sb depth, lg (apL sb depth), ls (auxpL sb depth), lg (apL sb depth), lg (bpL sb depth), byte 115, lg (apL sb depth), lg (bpL sb depth), byte 113, lg (avL sb depth), lg (bvL sb depth), byte 82, byte 113, byte 114, ls (apL sb depth), lg (auxpL sb depth), byte 69, [4, 64], lg (bvL sb depth), ls (avL sb depth), byte 11, ldA sb depth]
+	catL [genExpr2 sig inputs nd nmap sb (depth + 1) bd lt, stA sb depth, genExpr2 sig inputs nd nmap sb (depth + 1) bd rt, stB sb depth, lg (apL sb depth), lg (bpL sb depth), byte 113, lg (avL sb depth), lg (bvL sb depth), byte (cmpByte opc), byte 113, ls (apL sb depth), ldA sb depth]
 
 genAnd2 : [~sig] [~inputs] nd [~nmap] sb depth bd [tag [~lt] [~rt] ~tl] ?
-	catL [genExpr2 sig inputs nd nmap sb depth + 1 bd lt, stA sb depth, genExpr2 sig inputs nd nmap sb depth + 1 bd rt, stB sb depth, lg (bvL sb depth), ls (avL sb depth), lg (apL sb depth), lg (bpL sb depth), byte 113, ls (apL sb depth), ldA sb depth]
+	catL [genExpr2 sig inputs nd nmap sb (depth + 1) bd lt, stA sb depth, genExpr2 sig inputs nd nmap sb (depth + 1) bd rt, stB sb depth, lg (bvL sb depth), ls (avL sb depth), lg (apL sb depth), lg (bpL sb depth), byte 113, ls (apL sb depth), ldA sb depth]
 
 genOr2 : [~sig] [~inputs] nd [~nmap] sb depth bd [tag [~lt] [~rt] ~tl] ?
-	catL [genExpr2 sig inputs nd nmap sb depth + 1 bd lt, stA sb depth, genExpr2 sig inputs nd nmap sb depth + 1 bd rt, stB sb depth, lg (apL sb depth), byte 69, [4, 64], lg (bvL sb depth), ls (avL sb depth), lg (bpL sb depth), ls (apL sb depth), byte 11, ldA sb depth]
+	catL [genExpr2 sig inputs nd nmap sb (depth + 1) bd lt, stA sb depth, genExpr2 sig inputs nd nmap sb (depth + 1) bd rt, stB sb depth, lg (apL sb depth), byte 69, [4, 64], lg (bvL sb depth), ls (avL sb depth), lg (bpL sb depth), ls (apL sb depth), byte 11, ldA sb depth]
 
 genGet2 : [~sig] [~inputs] nd [~nmap] sb depth bd [tag [~tt] pos ~tl] ?
-	catL [genExpr2 sig inputs nd nmap sb depth + 1 bd tt, stA sb depth, lg (apL sb depth), [4, 0], lg (avL sb depth), ic pos, callB (nd + 2), byte 5, [66, 0], [65, 0], byte 11]
+	catL [genExpr2 sig inputs nd nmap sb (depth + 1) bd tt, stA sb depth, lg (apL sb depth), [4, 0], lg (avL sb depth), ic pos, callB (nd + 2), byte 5, [66, 0], [65, 0], byte 11]
 
 genSliceOpen : [~sig] [~inputs] nd [~nmap] sb depth bd [tag [~tt] from ~tl] ?
-	catL [genExpr2 sig inputs nd nmap sb depth + 1 bd tt, stA sb depth, lg (apL sb depth), [4, 0], lg (avL sb depth), ic from, ic -1, callB (nd + 3), byte 5, [66, 0], [65, 0], byte 11]
+	catL [genExpr2 sig inputs nd nmap sb (depth + 1) bd tt, stA sb depth, lg (apL sb depth), [4, 0], lg (avL sb depth), ic from, ic -1, callB (nd + 3), byte 5, [66, 0], [65, 0], byte 11]
 
 genSliceBounded : [~sig] [~inputs] nd [~nmap] sb depth bd [tag [~tt] [~lo] [~hi] ~tl] ?
-	catL [genExpr2 sig inputs nd nmap sb depth + 1 bd tt, stA sb depth, genExpr2 sig inputs nd nmap sb depth + 1 bd lo, stB sb depth, genExpr2 sig inputs nd nmap sb depth + 1 bd hi, ls (auxpL sb depth), ls (auxL sb depth), lg (apL sb depth), lg (bpL sb depth), byte 113, lg (auxpL sb depth), byte 113, ls (apL sb depth), lg (apL sb depth), [4, 0], lg (avL sb depth), lg (bvL sb depth), lg (auxL sb depth), ic 1, byte 124, callB (nd + 3), byte 5, [66, 0], [65, 0], byte 11]
+	catL [genExpr2 sig inputs nd nmap sb (depth + 1) bd tt, stA sb depth, genExpr2 sig inputs nd nmap sb (depth + 1) bd lo, stB sb depth, genExpr2 sig inputs nd nmap sb (depth + 1) bd hi, ls (auxpL sb depth), ls (auxL sb depth), lg (apL sb depth), lg (bpL sb depth), byte 113, lg (auxpL sb depth), byte 113, ls (apL sb depth), lg (apL sb depth), [4, 0], lg (avL sb depth), lg (bvL sb depth), lg (auxL sb depth), ic 1, byte 124, callB (nd + 3), byte 5, [66, 0], [65, 0], byte 11]
 
 genCall2 : [~sig] [~inputs] nd [~nmap] sb depth bd [tag fid [~args] ~tl] ?
 	genCall2Go sig inputs nd nmap sb depth bd fid args (fnIdxA sig fid)
 
 genCall2Go : [~sig] [~inputs] nd [~nmap] sb depth bd fid [~args] [idx arity rel ~ftl] ?
-	idx >= 0 & countC args = arity : genCall2Body sig inputs nd nmap sb depth bd args idx rel
+	idx >= 0 & (countC args) = arity : genCall2Body sig inputs nd nmap sb depth bd args idx rel
 	[66, 0, 65, 0]
 
 `rel=1 (スカラー戻り) は引数の置き場を作る前に印を取り、引数レコードも一緒に消す。rel=2 (古いレコード戻り) は引数評価の後・呼び出しの前に印を取り、相手の内部の屑だけ消す`
@@ -444,69 +444,69 @@ genCall2Body : [~sig] [~inputs] nd [~nmap] sb depth bd [~args] idx rel ?
 	genCall2Core sig inputs nd nmap sb depth bd args idx rel
 
 genCall2Core : [~sig] [~inputs] nd [~nmap] sb depth bd [~args] idx rel ?
-	countC args = 0 : callB idx
-	catL [ic (16 * countC args), callB nd, ls (tgtL sb depth), genCallArgs sig inputs nd nmap sb depth bd args 0, [65, 1], ls (bpL sb depth), genCallOk sig inputs nd nmap sb depth args 0, genRelMark nd sb depth rel, lg (bpL sb depth), [4, 0], genCallLoad sig inputs nd nmap sb depth args 0, callB idx, byte 5, [66, 0], [65, 0], byte 11, genRelFree nd sb depth rel]
+	(countC args) = 0 : callB idx
+	catL [ic (16 * (countC args)), callB nd, ls (tgtL sb depth), genCallArgs sig inputs nd nmap sb depth bd args 0, [65, 1], ls (bpL sb depth), genCallOk sig inputs nd nmap sb depth args 0, genRelMark nd sb depth rel, lg (bpL sb depth), [4, 0], genCallLoad sig inputs nd nmap sb depth args 0, callB idx, byte 5, [66, 0], [65, 0], byte 11, genRelFree nd sb depth rel]
 
 genRelMark : nd sb depth rel ?
 	rel = 2 : catL [callB (nd + 5), ls (auxL sb depth)]
-	push [0] 0 ' 2~
+	(push [0] 0) ' 2~
 
 genRelFree : nd sb depth rel ?
 	rel = 2 : catL [stA sb depth, lg (auxL sb depth), callB (nd + 6), ldA sb depth]
-	push [0] 0 ' 2~
+	(push [0] 0) ' 2~
 
 `末尾位置の呼び出し: 引数が全部立っていれば return_call でそのまま返す (組の片割れが !_ なら通常の組として落ちて、行の落ち抜けを保つ)`
 genCallT : [~sig] [~inputs] nd [~nmap] sb depth bd [tag fid [~args] ~tl] ?
 	genCallTGo sig inputs nd nmap sb depth bd fid args (fnIdxA sig fid)
 
 genCallTGo : [~sig] [~inputs] nd [~nmap] sb depth bd fid [~args] [idx arity rel ~ftl] ?
-	idx >= 0 & countC args = arity : genCallTBody sig inputs nd nmap sb depth bd args idx
+	idx >= 0 & (countC args) = arity : genCallTBody sig inputs nd nmap sb depth bd args idx
 	[66, 0, 65, 0]
 
 genCallTBody : [~sig] [~inputs] nd [~nmap] sb depth bd [~args] idx ?
-	countC args = 0 : retCallB idx
-	catL [ic (16 * countC args), callB nd, ls (tgtL sb depth), genCallArgs sig inputs nd nmap sb depth bd args 0, [65, 1], ls (bpL sb depth), genCallOk sig inputs nd nmap sb depth args 0, lg (bpL sb depth), [4, 0], genCallLoad sig inputs nd nmap sb depth args 0, retCallB idx, byte 5, [66, 0], [65, 0], byte 11]
+	(countC args) = 0 : retCallB idx
+	catL [ic (16 * (countC args)), callB nd, ls (tgtL sb depth), genCallArgs sig inputs nd nmap sb depth bd args 0, [65, 1], ls (bpL sb depth), genCallOk sig inputs nd nmap sb depth args 0, lg (bpL sb depth), [4, 0], genCallLoad sig inputs nd nmap sb depth args 0, retCallB idx, byte 5, [66, 0], [65, 0], byte 11]
 
 `符号23: 生の双子への直接呼び出し (証明できる場所だけ rwWalk が作る)`
 genCallRaw2 : [~sig] [~inputs] nd [~nmap] sb depth bd [tag fid [~args] ~tl] ?
 	genCallRaw2Go sig inputs nd nmap sb depth bd args (fnRawA sig fid)
 
 genCallRaw2Go : [~sig] [~inputs] nd [~nmap] sb depth bd [~args] [rawIdx arity mask rel ~ftl] ?
-	rawIdx >= 0 & countC args = arity : genCall2Body sig inputs nd nmap sb depth bd args rawIdx rel
+	rawIdx >= 0 & (countC args) = arity : genCall2Body sig inputs nd nmap sb depth bd args rawIdx rel
 	[66, 0, 65, 0]
 
 genCallRawT : [~sig] [~inputs] nd [~nmap] sb depth bd [tag fid [~args] ~tl] ?
 	genCallRawTGo sig inputs nd nmap sb depth bd args (fnRawA sig fid)
 
 genCallRawTGo : [~sig] [~inputs] nd [~nmap] sb depth bd [~args] [rawIdx arity mask rel ~ftl] ?
-	rawIdx >= 0 & countC args = arity : genCallTBody sig inputs nd nmap sb depth bd args rawIdx
+	rawIdx >= 0 & (countC args) = arity : genCallTBody sig inputs nd nmap sb depth bd args rawIdx
 	[66, 0, 65, 0]
 
 genCallArgs : [~sig] [~inputs] nd [~nmap] sb depth bd [~cell] j ?
-	cell ' 1 : genCallArgsGo sig inputs nd nmap sb depth bd cell j [0] ' 1~
-	push [0] 0 ' 1~
+	cell ' 1 : (genCallArgsGo sig inputs nd nmap sb depth bd cell j [0]) ' 1~
+	(push [0] 0) ' 1~
 
 genCallArgsGo : [~sig] [~inputs] nd [~nmap] sb depth bd [~cell] j [~acc] ?
-	cell ' 1 : genCallArgsGo sig inputs nd nmap sb depth bd (tailC cell) j + 1 (cat acc (genCallArg sig inputs nd nmap sb depth bd (headC cell) j))
+	cell ' 1 : genCallArgsGo sig inputs nd nmap sb depth bd (tailC cell) (j + 1) (cat acc (genCallArg sig inputs nd nmap sb depth bd (headC cell) j))
 	acc
 
 genCallArg : [~sig] [~inputs] nd [~nmap] sb depth bd [~arg] j ?
-	catL [genExpr2 sig inputs nd nmap sb depth + 1 bd arg, stA sb depth, lgw (tgtL sb depth), lg (avL sb depth), storeB (16 * j), lgw (tgtL sb depth), lg (apL sb depth), byte 173, storeB (16 * j + 8)]
+	catL [genExpr2 sig inputs nd nmap sb (depth + 1) bd arg, stA sb depth, lgw (tgtL sb depth), lg (avL sb depth), storeB (16 * j), lgw (tgtL sb depth), lg (apL sb depth), byte 173, storeB (16 * j + 8)]
 
 genCallOk : [~sig] [~inputs] nd [~nmap] sb depth [~cell] j ?
-	cell ' 1 : genCallOkGo sig inputs nd nmap sb depth cell j [0] ' 1~
-	push [0] 0 ' 1~
+	cell ' 1 : (genCallOkGo sig inputs nd nmap sb depth cell j [0]) ' 1~
+	(push [0] 0) ' 1~
 
 genCallOkGo : [~sig] [~inputs] nd [~nmap] sb depth [~cell] j [~acc] ?
-	cell ' 1 : genCallOkGo sig inputs nd nmap sb depth (tailC cell) j + 1 (cat acc catL [lg (bpL sb depth), lg (tgtL sb depth), loadB (16 * j + 8), byte 80, byte 69, byte 113, ls (bpL sb depth)])
+	cell ' 1 : genCallOkGo sig inputs nd nmap sb depth (tailC cell) (j + 1) (cat acc catL [lg (bpL sb depth), lg (tgtL sb depth), loadB (16 * j + 8), byte 80, byte 69, byte 113, ls (bpL sb depth)])
 	acc
 
 genCallLoad : [~sig] [~inputs] nd [~nmap] sb depth [~cell] j ?
-	cell ' 1 : genCallLoadGo sig inputs nd nmap sb depth cell j [0] ' 1~
-	push [0] 0 ' 1~
+	cell ' 1 : (genCallLoadGo sig inputs nd nmap sb depth cell j [0]) ' 1~
+	(push [0] 0) ' 1~
 
 genCallLoadGo : [~sig] [~inputs] nd [~nmap] sb depth [~cell] j [~acc] ?
-	cell ' 1 : genCallLoadGo sig inputs nd nmap sb depth (tailC cell) j + 1 (cat acc catL [lg (tgtL sb depth), loadB (16 * j)])
+	cell ' 1 : genCallLoadGo sig inputs nd nmap sb depth (tailC cell) (j + 1) (cat acc catL [lg (tgtL sb depth), loadB (16 * j)])
 	acc
 
 `==== 並び (construct): 束ねる。列の項目はほぐして入れる (括りの項目はそのまま) ====`
@@ -520,15 +520,15 @@ genConstructGo : [~sig] [~inputs] nd [~nmap] sb depth bd [~items] n ?
 	catL [ic (32 * n), callB nd, ls (tgtL sb depth), genConsItems sig inputs nd nmap sb depth bd items 0, ic 0, ls (cntL sb depth), genConsTotal sig inputs nd nmap sb depth items 0, lg (cntL sb depth), byte 80, [4, 0], [66, 0], [65, 0], byte 5, genConsBuild sig inputs nd nmap sb depth items, lg (dstL sb depth), [65, 1], byte 11]
 
 genConsItems : [~sig] [~inputs] nd [~nmap] sb depth bd [~cell] i ?
-	cell ' 1 : genConsItemsGo sig inputs nd nmap sb depth bd cell i [0] ' 1~
-	push [0] 0 ' 1~
+	cell ' 1 : (genConsItemsGo sig inputs nd nmap sb depth bd cell i [0]) ' 1~
+	(push [0] 0) ' 1~
 
 genConsItemsGo : [~sig] [~inputs] nd [~nmap] sb depth bd [~cell] i [~acc] ?
-	cell ' 1 : genConsItemsGo sig inputs nd nmap sb depth bd (tailC cell) i + 1 (cat acc (genConsItem sig inputs nd nmap sb depth bd (headC cell) i))
+	cell ' 1 : genConsItemsGo sig inputs nd nmap sb depth bd (tailC cell) (i + 1) (cat acc (genConsItem sig inputs nd nmap sb depth bd (headC cell) i))
 	acc
 
 genConsItem : [~sig] [~inputs] nd [~nmap] sb depth bd [~item] i ?
-	catL [genExpr2 sig inputs nd nmap sb depth + 1 bd item, stA sb depth, genConsMode nd nmap sb depth item, genConsStore sb depth i]
+	catL [genExpr2 sig inputs nd nmap sb (depth + 1) bd item, stA sb depth, genConsMode nd nmap sb depth item, genConsStore sb depth i]
 
 genConsMode : nd [~nmap] sb depth [~item] ?
 	catL [ic 0, ls (cntL sb depth), ic 0, ls (srcL sb depth), lg (apL sb depth), [4, 64], genConsModeIn nd nmap sb depth item, byte 11]
@@ -556,36 +556,36 @@ genConstructNSGo : [~sig] [~inputs] nd [~nmap] sb depth bd [~items] n ?
 	catL [ic (32 * n), callB nd, ls (tgtL sb depth), genConsItemsNS sig inputs nd nmap sb depth bd items 0, ic 0, ls (cntL sb depth), genConsTotal sig inputs nd nmap sb depth items 0, lg (cntL sb depth), byte 80, [4, 0], [66, 0], [65, 0], byte 5, genConsBuild sig inputs nd nmap sb depth items, lg (dstL sb depth), [65, 1], byte 11]
 
 genConsItemsNS : [~sig] [~inputs] nd [~nmap] sb depth bd [~cell] i ?
-	cell ' 1 : genConsItemsNSGo sig inputs nd nmap sb depth bd cell i [0] ' 1~
-	push [0] 0 ' 1~
+	cell ' 1 : (genConsItemsNSGo sig inputs nd nmap sb depth bd cell i [0]) ' 1~
+	(push [0] 0) ' 1~
 
 genConsItemsNSGo : [~sig] [~inputs] nd [~nmap] sb depth bd [~cell] i [~acc] ?
-	cell ' 1 : genConsItemsNSGo sig inputs nd nmap sb depth bd (tailC cell) i + 1 (cat acc (genConsItemNS sig inputs nd nmap sb depth bd (headC cell) i))
+	cell ' 1 : genConsItemsNSGo sig inputs nd nmap sb depth bd (tailC cell) (i + 1) (cat acc (genConsItemNS sig inputs nd nmap sb depth bd (headC cell) i))
 	acc
 
 genConsItemNS : [~sig] [~inputs] nd [~nmap] sb depth bd [~item] i ?
-	catL [genExpr2 sig inputs nd nmap sb depth + 1 bd item, stA sb depth, genConsModeNS sb depth, genConsStore sb depth i]
+	catL [genExpr2 sig inputs nd nmap sb (depth + 1) bd item, stA sb depth, genConsModeNS sb depth, genConsStore sb depth i]
 
 genConsModeNS : sb depth ?
 	catL [ic 0, ls (cntL sb depth), ic 0, ls (srcL sb depth), lg (apL sb depth), [4, 64], ic 1, ls (cntL sb depth), ic 1, ls (srcL sb depth), byte 11]
 
 genConsTotal : [~sig] [~inputs] nd [~nmap] sb depth [~cell] i ?
-	cell ' 1 : genConsTotalGo sig inputs nd nmap sb depth cell i [0] ' 1~
-	push [0] 0 ' 1~
+	cell ' 1 : (genConsTotalGo sig inputs nd nmap sb depth cell i [0]) ' 1~
+	(push [0] 0) ' 1~
 
 genConsTotalGo : [~sig] [~inputs] nd [~nmap] sb depth [~cell] i [~acc] ?
-	cell ' 1 : genConsTotalGo sig inputs nd nmap sb depth (tailC cell) i + 1 (cat acc catL [lg (cntL sb depth), lg (tgtL sb depth), loadB (32 * i + 16), byte 124, ls (cntL sb depth)])
+	cell ' 1 : genConsTotalGo sig inputs nd nmap sb depth (tailC cell) (i + 1) (cat acc catL [lg (cntL sb depth), lg (tgtL sb depth), loadB (32 * i + 16), byte 124, ls (cntL sb depth)])
 	acc
 
 genConsBuild : [~sig] [~inputs] nd [~nmap] sb depth [~items] ?
 	catL [lg (cntL sb depth), ic 1, byte 124, ic 8, byte 126, callB nd, ls (dstL sb depth), lgw (dstL sb depth), lg (cntL sb depth), storeB 0, lg (dstL sb depth), ic 8, byte 124, ls (srcL sb depth), genCopyItems sig inputs nd nmap sb depth items 0]
 
 genCopyItems : [~sig] [~inputs] nd [~nmap] sb depth [~cell] i ?
-	cell ' 1 : genCopyItemsGo sig inputs nd nmap sb depth cell i [0] ' 1~
-	push [0] 0 ' 1~
+	cell ' 1 : (genCopyItemsGo sig inputs nd nmap sb depth cell i [0]) ' 1~
+	(push [0] 0) ' 1~
 
 genCopyItemsGo : [~sig] [~inputs] nd [~nmap] sb depth [~cell] i [~acc] ?
-	cell ' 1 : genCopyItemsGo sig inputs nd nmap sb depth (tailC cell) i + 1 (cat acc (genCopyItem sb depth i))
+	cell ' 1 : genCopyItemsGo sig inputs nd nmap sb depth (tailC cell) (i + 1) (cat acc (genCopyItem sb depth i))
 	acc
 
 genCopyItem : sb depth i ?
@@ -608,33 +608,33 @@ genProductGo : [~sig] [~inputs] nd [~nmap] sb depth bd [~items] n ?
 	catL [ic (16 * n), callB nd, ls (tgtL sb depth), genProdItems sig inputs nd nmap sb depth bd items 0, ic 0, ls (cntL sb depth), genProdCount sig inputs nd nmap sb depth items 0, lg (cntL sb depth), byte 80, [4, 0], [66, 0], [65, 0], byte 5, genProdBuild sig inputs nd nmap sb depth items, lg (dstL sb depth), [65, 1], byte 11]
 
 genProdItems : [~sig] [~inputs] nd [~nmap] sb depth bd [~cell] i ?
-	cell ' 1 : genProdItemsGo sig inputs nd nmap sb depth bd cell i [0] ' 1~
-	push [0] 0 ' 1~
+	cell ' 1 : (genProdItemsGo sig inputs nd nmap sb depth bd cell i [0]) ' 1~
+	(push [0] 0) ' 1~
 
 genProdItemsGo : [~sig] [~inputs] nd [~nmap] sb depth bd [~cell] i [~acc] ?
-	cell ' 1 : genProdItemsGo sig inputs nd nmap sb depth bd (tailC cell) i + 1 (cat acc (genProdItem sig inputs nd nmap sb depth bd (headC cell) i))
+	cell ' 1 : genProdItemsGo sig inputs nd nmap sb depth bd (tailC cell) (i + 1) (cat acc (genProdItem sig inputs nd nmap sb depth bd (headC cell) i))
 	acc
 
 genProdItem : [~sig] [~inputs] nd [~nmap] sb depth bd [~item] i ?
-	catL [genExpr2 sig inputs nd nmap sb depth + 1 bd item, stA sb depth, lgw (tgtL sb depth), lg (avL sb depth), storeB (16 * i), lgw (tgtL sb depth), lg (apL sb depth), byte 173, storeB (16 * i + 8)]
+	catL [genExpr2 sig inputs nd nmap sb (depth + 1) bd item, stA sb depth, lgw (tgtL sb depth), lg (avL sb depth), storeB (16 * i), lgw (tgtL sb depth), lg (apL sb depth), byte 173, storeB (16 * i + 8)]
 
 genProdCount : [~sig] [~inputs] nd [~nmap] sb depth [~cell] i ?
-	cell ' 1 : genProdCountGo sig inputs nd nmap sb depth cell i [0] ' 1~
-	push [0] 0 ' 1~
+	cell ' 1 : (genProdCountGo sig inputs nd nmap sb depth cell i [0]) ' 1~
+	(push [0] 0) ' 1~
 
 genProdCountGo : [~sig] [~inputs] nd [~nmap] sb depth [~cell] i [~acc] ?
-	cell ' 1 : genProdCountGo sig inputs nd nmap sb depth (tailC cell) i + 1 (cat acc catL [lg (cntL sb depth), lg (tgtL sb depth), loadB (16 * i + 8), byte 124, ls (cntL sb depth)])
+	cell ' 1 : genProdCountGo sig inputs nd nmap sb depth (tailC cell) (i + 1) (cat acc catL [lg (cntL sb depth), lg (tgtL sb depth), loadB (16 * i + 8), byte 124, ls (cntL sb depth)])
 	acc
 
 genProdBuild : [~sig] [~inputs] nd [~nmap] sb depth [~items] ?
 	catL [lg (cntL sb depth), ic 1, byte 124, ic 8, byte 126, callB nd, ls (dstL sb depth), lgw (dstL sb depth), lg (cntL sb depth), storeB 0, lg (dstL sb depth), ic 8, byte 124, ls (srcL sb depth), genProdCopy sig inputs nd nmap sb depth items 0]
 
 genProdCopy : [~sig] [~inputs] nd [~nmap] sb depth [~cell] i ?
-	cell ' 1 : genProdCopyGo sig inputs nd nmap sb depth cell i [0] ' 1~
-	push [0] 0 ' 1~
+	cell ' 1 : (genProdCopyGo sig inputs nd nmap sb depth cell i [0]) ' 1~
+	(push [0] 0) ' 1~
 
 genProdCopyGo : [~sig] [~inputs] nd [~nmap] sb depth [~cell] i [~acc] ?
-	cell ' 1 : genProdCopyGo sig inputs nd nmap sb depth (tailC cell) i + 1 (cat acc (genProdCopyItem sb depth i))
+	cell ' 1 : genProdCopyGo sig inputs nd nmap sb depth (tailC cell) (i + 1) (cat acc (genProdCopyItem sb depth i))
 	acc
 
 genProdCopyItem : sb depth i ?
@@ -653,13 +653,13 @@ genBlockRow : [~sig] [~inputs] nd [~nmap] sb depth bd [rtag [~x] [~y] ~tl] ?
 	genBlockBare sig inputs nd nmap sb depth bd x
 
 genBlockBranch : [~sig] [~inputs] nd [~nmap] sb depth bd [~cond] [~value] ?
-	genBlockBranchV sig inputs nd nmap sb depth bd cond (genExpr2 sig inputs nd nmap sb depth + 1 bd value)
+	genBlockBranchV sig inputs nd nmap sb depth bd cond (genExpr2 sig inputs nd nmap sb (depth + 1) bd value)
 
 genBlockBranchV : [~sig] [~inputs] nd [~nmap] sb depth bd [~cond] [~vb] ?
-	catL [lg (blkDL sb bd), byte 69, [4, 64], genExpr2 sig inputs nd nmap sb depth + 1 bd cond, stA sb depth, lg (apL sb depth), [4, 64], vb, stB sb depth, lg (bpL sb depth), [4, 64], lg (bvL sb depth), ls (blkVL sb bd), [65, 1], ls (blkPL sb bd), [65, 1], ls (blkDL sb bd), byte 11, byte 11, byte 11]
+	catL [lg (blkDL sb bd), byte 69, [4, 64], genExpr2 sig inputs nd nmap sb (depth + 1) bd cond, stA sb depth, lg (apL sb depth), [4, 64], vb, stB sb depth, lg (bpL sb depth), [4, 64], lg (bvL sb depth), ls (blkVL sb bd), [65, 1], ls (blkPL sb bd), [65, 1], ls (blkDL sb bd), byte 11, byte 11, byte 11]
 
 genBlockBare : [~sig] [~inputs] nd [~nmap] sb depth bd [~value] ?
-	genBlockBareV sig inputs nd nmap sb depth bd (genExpr2 sig inputs nd nmap sb depth + 1 bd value)
+	genBlockBareV sig inputs nd nmap sb depth bd (genExpr2 sig inputs nd nmap sb (depth + 1) bd value)
 
 genBlockBareV : [~sig] [~inputs] nd [~nmap] sb depth bd [~vb] ?
 	catL [lg (blkDL sb bd), byte 69, [4, 64], vb, ls (blkPL sb bd), ls (blkVL sb bd), [65, 1], ls (blkDL sb bd), byte 11]
@@ -667,7 +667,7 @@ genBlockBareV : [~sig] [~inputs] nd [~nmap] sb depth bd [~vb] ?
 `==== 末尾位置の生成: 組がそのまま関数の答えになる所では return_call を使う ====`
 `分岐行の値は、最後の行か、値が決して !_ にならない (nv) 場合だけ末尾にできる (! なら落ち抜けが要るので)`
 moreQ : [~cell] ?
-	tailC cell ' 1 : 1
+	(tailC cell) ' 1 : 1
 	0
 
 genBlockT : [~sig] [~inputs] nd [~nmap] sb depth bd [~nv] [~ds] [~pats] [tag [~rows] ~tl] ?
@@ -683,8 +683,8 @@ genBlockRowT : [~sig] [~inputs] nd [~nmap] sb depth bd [~nv] [~ds] [~pats] [rtag
 
 genBlockBranchT : [~sig] [~inputs] nd [~nmap] sb depth bd [~nv] [~ds] [~pats] [~cond] [~value] more ?
 	more = 0 : genBlockBranchV sig inputs nd nmap sb depth bd cond (genExprT sig inputs nd nmap sb (depth + 1) bd nv ds pats value)
-	nvValueQ ds pats sig nv value = 1 : genBlockBranchV sig inputs nd nmap sb depth bd cond (genExprT sig inputs nd nmap sb (depth + 1) bd nv ds pats value)
-	genBlockBranchV sig inputs nd nmap sb depth bd cond (genExpr2 sig inputs nd nmap sb depth + 1 bd value)
+	(nvValueQ ds pats sig nv value) = 1 : genBlockBranchV sig inputs nd nmap sb depth bd cond (genExprT sig inputs nd nmap sb (depth + 1) bd nv ds pats value)
+	genBlockBranchV sig inputs nd nmap sb depth bd cond (genExpr2 sig inputs nd nmap sb (depth + 1) bd value)
 
 genExprT : [~sig] [~inputs] nd [~nmap] sb depth bd [~nv] [~ds] [~pats] [~tree] ?
 	tree ' 0 = 4 : genCallT sig inputs nd nmap sb depth bd tree
@@ -712,7 +712,7 @@ nvValueQB : [~ds] [~pats] [~sig] [~nv] [tag [~inner] ~tl] ?
 	nvValueQ ds pats sig nv inner
 
 nvValueQBlock : [~ds] [~pats] [~sig] [~nv] [~t] ?
-	mvTree ds pats sig nv t = 0 : 1
+	(mvTree ds pats sig nv t) = 0 : 1
 	0
 
 `==== 括り: 中身が並び/積なら束ね直し、それ以外は中身の値 ====`
@@ -723,7 +723,7 @@ genBracket2 : [~sig] [~inputs] nd [~nmap] sb depth bd [tag [~inner] ~tl] ?
 
 `==== 内部ヘルパ関数 (定義関数の後ろに並ぶ) ====`
 codeEntry : [~bytes] ?
-	cat (uleb (len bytes + 1)) (cat bytes [11])
+	cat (uleb ((len bytes) + 1)) (cat bytes [11])
 
 `ヒープは双方向リスト: レコード基底の前に [prev, next, slots|pin<<62] の節ヘッダ24バイト。global 4=heapTail (末尾の節)、5=heapFree (64バケツの基底65024、sinkはその直前65016)。allocは正確な大きさの自由リスト (slots&63) を分岐なしselectで探し、外れればbump、末尾へ繋ぐ。引数はバイト数、戻りは基底`
 helperAlloc : [2, 7, 126, 1, 127, 32, 0, 66, 3, 136, 33, 1, 66, 1, 32, 1, 32, 1, 80, 28, 1, 126, 33, 1, 35, 5, 32, 1, 66, 63, 131, 66, 3, 134, 124, 33, 2, 32, 2, 41, 3, 0, 33, 3, 35, 5, 66, 8, 125, 32, 3, 32, 3, 80, 28, 1, 126, 33, 4, 32, 4, 41, 3, 16, 66, 255, 255, 255, 255, 255, 255, 255, 255, 63, 131, 32, 1, 81, 32, 3, 80, 69, 113, 33, 8, 32, 2, 32, 4, 41, 3, 8, 32, 3, 32, 8, 28, 1, 126, 55, 3, 0, 32, 3, 35, 0, 32, 8, 28, 1, 126, 33, 5, 35, 0, 35, 0, 66, 24, 124, 32, 1, 66, 3, 134, 124, 32, 8, 28, 1, 126, 36, 0, 35, 4, 33, 6, 32, 5, 32, 6, 55, 3, 0, 32, 5, 66, 0, 55, 3, 8, 32, 5, 32, 1, 55, 3, 16, 35, 5, 66, 8, 125, 32, 6, 66, 8, 124, 32, 6, 80, 28, 1, 126, 32, 5, 55, 3, 0, 32, 5, 36, 4, 32, 5, 66, 24, 124]
@@ -765,20 +765,20 @@ genHelpers : nd ?
 `木が ! になりうるかを 1/0 で返す。名前は nv な値定義の時だけ ! にならない。呼び出しは相手が nv なら ! にならない (引数の ! は呼び出し側が弾くので見ない)`
 memId : [~cell] id ?
 	cell ' 1 :
-		headW cell = id : 1
+		(headW cell) = id : 1
 		memId (tailC cell) id
 	0
 
 mvName : [~ds] [~pats] [~sig] [~nv] id ?
-	memId nv id = 1 : mvNameVal ds pats sig id
+	(memId nv id) = 1 : mvNameVal ds pats sig id
 	1
 
 mvCall : [~nv] id ?
-	memId nv id = 1 : 0
+	(memId nv id) = 1 : 0
 	1
 
 mvNameVal : [~ds] [~pats] [~sig] id ?
-	fnIdx sig id >= 0 : mvNameValGo ds pats (fnIdx sig id)
+	(fnIdx sig id) >= 0 : mvNameValGo ds pats (fnIdx sig id)
 	1
 
 mvNameValGo : [~ds] [~pats] i ?
@@ -786,7 +786,7 @@ mvNameValGo : [~ds] [~pats] i ?
 	mvNameValGo (tailC ds) (patsTail pats) (i - 1)
 
 mvNameValDef : [did [~dps] [~dbd] ~tl] [~pats] ?
-	seatCount dps pats = 0 : 0
+	(seatCount dps pats) = 0 : 0
 	1
 
 mvTree : [~ds] [~pats] [~sig] [~nv] [~t] ?
@@ -821,22 +821,22 @@ mvItemsT : [~ds] [~pats] [~sig] [~nv] [tag [~items] ~tl] ?
 	mvItems ds pats sig nv items
 
 mvOr : [~ds] [~pats] [~sig] [~nv] [~a] [~b] ?
-	mvTree ds pats sig nv a + mvTree ds pats sig nv b >= 1 : 1
+	(mvTree ds pats sig nv a) + (mvTree ds pats sig nv b) >= 1 : 1
 	0
 
 mvAnd : [~ds] [~pats] [~sig] [~nv] [~a] [~b] ?
-	mvTree ds pats sig nv a * mvTree ds pats sig nv b = 1 : 1
+	(mvTree ds pats sig nv a) * (mvTree ds pats sig nv b) = 1 : 1
 	0
 
 mvItems : [~ds] [~pats] [~sig] [~nv] [~cell] ?
 	cell ' 1 :
-		mvTree ds pats sig nv (headC cell) = 0 : 0
+		(mvTree ds pats sig nv (headC cell)) = 0 : 0
 		mvItems ds pats sig nv (tailC cell)
 	1
 
 mvLastRow : [~ds] [~pats] [~sig] [~nv] [~cell] ?
-	tailC cell ' 1 : mvLastRow ds pats sig nv (tailC cell)
-	headC cell ' 0 = 12 : mvRowVal ds pats sig nv (headC cell)
+	(tailC cell) ' 1 : mvLastRow ds pats sig nv (tailC cell)
+	(headC cell) ' 0 = 12 : mvRowVal ds pats sig nv (headC cell)
 	1
 
 mvRowVal : [~ds] [~pats] [~sig] [~nv] [tag [~v] ~tl] ?
@@ -855,8 +855,8 @@ nvStepBlock : [~ds] [~pats] [~cell] [~sig] [~nv] n [~acc] ?
 	acc
 
 nvStepBlockGo : mv [~def] [~ds] [~pats] [~cell] [~sig] [~nv] n [~acc] ?
-	mv = 0 : nvStepBlock ds pats (tailC cell) sig nv n - 1 [def ' 0, acc]
-	nvStepBlock ds pats (tailC cell) sig nv n - 1 acc
+	mv = 0 : nvStepBlock ds pats (tailC cell) sig nv (n - 1) [def ' 0, acc]
+	nvStepBlock ds pats (tailC cell) sig nv (n - 1) acc
 
 mvBody : [~ds] [~pats] [~sig] [~nv] [did [~dps] [~dbd] ~tl] ?
 	mvTree ds pats sig nv dbd
@@ -865,7 +865,7 @@ nvFix : [~ds] [~pats] [~sig] [~nv] ?
 	nvFixTest ds pats sig nv (nvStep ds pats sig nv)
 
 nvFixTest : [~ds] [~pats] [~sig] [~nv] [~nxt] ?
-	countC nxt = countC nv : nv
+	(countC nxt) = (countC nv) : nv
 	nvFix ds pats sig nxt
 
 `allIds も 256 件ずつの塊で歩く (nvStepGo と同じ理由)。結果は名前の集合なので順序は問わない`
@@ -874,7 +874,7 @@ allIds : [~cell] [~acc] ?
 	acc
 
 allIdsBlock : [~cell] n [~acc] ?
-	cell ' 1 & n > 0 : allIdsBlock (tailC cell) n - 1 [headC cell ' 0, acc]
+	cell ' 1 & n > 0 : allIdsBlock (tailC cell) (n - 1) [(headC cell) ' 0, acc]
 	acc
 
 nvIds : [~ds] [~pats] [~sig] ?
@@ -899,23 +899,23 @@ dnTree : [~t] ?
 	-1
 
 dnBin : [tag opc [~l] [~r] ~tl] ?
-	maxI 0 (maxI (1 + dnTree l) (1 + dnTree r))
+	maxI 0 (maxI (1 + (dnTree l)) (1 + (dnTree r)))
 
 dnLR : [tag [~l] [~r] ~tl] ?
-	maxI 0 (maxI (1 + dnTree l) (1 + dnTree r))
+	maxI 0 (maxI (1 + (dnTree l)) (1 + (dnTree r)))
 
 dnCall : [tag fid [~args] ~tl] ?
 	maxI 0 dnArgs args
 
 dnArgs : [~cell] ?
-	cell ' 1 : maxI (1 + dnTree (headC cell)) dnArgs tailC cell
+	cell ' 1 : maxI (1 + (dnTree (headC cell))) dnArgs tailC cell
 	-1
 
 dnGet : [tag [~tt] pos ~tl] ?
-	maxI 0 (1 + dnTree tt)
+	maxI 0 (1 + (dnTree tt))
 
 dnSliceB : [tag [~tt] [~lo] [~hi] ~tl] ?
-	maxI 0 (maxI (1 + dnTree tt) (maxI (1 + dnTree lo) (1 + dnTree hi)))
+	maxI 0 (maxI (1 + (dnTree tt)) (maxI (1 + (dnTree lo)) (1 + (dnTree hi))))
 
 dnBlock : [tag [~rows] ~tl] ?
 	dnRows rows
@@ -929,10 +929,10 @@ dnRow : [~row] ?
 	dnRowVal row
 
 dnRowBranch : [tag [~cond] [~value] ~tl] ?
-	maxI (1 + dnTree cond) (1 + dnTree value)
+	maxI (1 + (dnTree cond)) (1 + (dnTree value))
 
 dnRowVal : [tag [~value] ~tl] ?
-	1 + dnTree value
+	1 + (dnTree value)
 
 dnWrap : [tag [~inner] ~tl] ?
 	dnTree inner
@@ -943,7 +943,7 @@ dnItemsT : [tag [~items] ~tl] ?
 `==== 定義ごとのコード ====`
 seatCount : [~dps] [~pats] ?
 	pats ' 1 : countC pats
-	len dps - 1
+	(len dps) - 1
 
 genCode2 : [~sig] [~ds] [did [~dps] [~dbd] ~tl] [~pats] nd [~nv] [~inputs] [~memos] [~subs] fold ?
 	genCode2Go sig ds did dps dbd pats nd nv inputs memos (seatCount dps pats) subs fold
@@ -952,8 +952,8 @@ genCode2Go : [~sig] [~ds] did [~dps] [~dbd] [~pats] nd [~nv] [~inputs] [~memos] 
 	genCode2Body sig ds did dps dbd pats nd nv inputs memos s (buildNames dps pats) subs fold
 
 genCode2Body : [~sig] [~ds] did [~dps] [~dbd] [~pats] nd [~nv] [~inputs] [~memos] s [~names] [~subs] fold ?
-	subs ' 1 : genCode2Full sig ds did dps (foldMaybe fold (substWalk subs names ds pats sig nv 1 dbd)) pats nd nv inputs memos s names (nmapGo names s 0 0) (s + 2 * countC names)
-	genCode2Full sig ds did dps (foldMaybe fold dbd) pats nd nv inputs memos s names (nmapGo names s 0 0) (s + 2 * countC names)
+	subs ' 1 : genCode2Full sig ds did dps (foldMaybe fold (substWalk subs names ds pats sig nv 1 dbd)) pats nd nv inputs memos s names (nmapGo names s 0 0) (s + 2 * (countC names))
+	genCode2Full sig ds did dps (foldMaybe fold dbd) pats nd nv inputs memos s names (nmapGo names s 0 0) (s + 2 * (countC names))
 
 genCode2Full : [~sig] [~ds] did [~dps] [~dbd] [~pats] nd [~nv] [~inputs] [~memos] s [~names] [~nmap] sb ?
 	genCode2Wrap ds memos did (memoCellOf memos did) (cat genLocals s sb ((dnTree dbd) + 2) (genBodyWithPrologue sig ds dps dbd pats nd s nmap sb nv inputs)) sig nd
@@ -961,24 +961,24 @@ genCode2Full : [~sig] [~ds] did [~dps] [~dbd] [~pats] nd [~nv] [~inputs] [~memos
 `値定義 (口数 0 の定義) は共有セルで包む: 包みが [包みの符号, 生の符号, 0]、対象外は [符号, 0, 0] を返す。生の双子の番号は定義の個数の後ろ (genCode2Full の nd はヘルパの基底なので、ここでは ds から数え直す)`
 `定義は定義の場所でのスナップショット (deep-copy) であり、名前は中身と置換可能でなければならない。一度だけ計算したスナップショットを共有することは、その意味をそのまま保つ (TS 側の発行系がずっとそうしてきた形との parity)。関数をインライン化はしない`
 genCode2Wrap : [~ds] [~memos] did cell [~body] [~sig] nd ?
-	cell >= 0 : [genWrapper cell (fnRawA sig did ' 0) nd, codeEntry body, 0]
+	cell >= 0 : [genWrapper cell ((fnRawA sig did) ' 0) nd, codeEntry body, 0]
 	genCode2WrapGate did body sig nd
 
 genCode2WrapGate : did [~body] [~sig] nd ?
-	fnRawA sig did ' 2 > 0 : [genGateWrapper (fnRawA sig did ' 1) (fnRawA sig did ' 2) (fnRawA sig did ' 0) nd, codeEntry body, 0]
+	(fnRawA sig did) ' 2 > 0 : [genGateWrapper ((fnRawA sig did) ' 1) ((fnRawA sig did) ' 2) ((fnRawA sig did) ' 0) nd, codeEntry body, 0]
 	[codeEntry body, 0, 0]
 
 `値定義に共有セルを割り当てる: 戻りは [割当表, 個数, 0]。セルは入力セルの後ろ (8 + 8 * 入力数) から 16 バイトずつ (値 8 + present 4 + done 4)。この段のヒープは 65536 からで、戻すことは無いので、置いたスナップショットはそのまま残る (TS 側の $memoDirty のような汚れ管理は、段が何も解放しないこの規約では要らない)`
 `対象は口数 0 の定義だけ (関数は対象外)。入力は定義ではないので対象にならず、# の出力はこの段の木には現れないので TS 側の taint (出力する定義の除外) はここでは空虚`
 memoAssign : [~ds] [~sig] [~inputs] ?
-	memoAssignGo ds sig inputs (8 + 8 * countC inputs) 0 0
+	memoAssignGo ds sig inputs (8 + 8 * (countC inputs)) 0 0
 
 memoAssignGo : [~cell] [~sig] [~inputs] addr j [~acc] ?
 	cell ' 1 : memoAssignStep (headC cell) sig inputs addr j acc cell
 	[revCons acc, j, 0]
 
 memoAssignStep : [did [~dps] [~dbd] ~tl] [~sig] [~inputs] addr j [~acc] [~cell] ?
-	sigArity sig did = 0 & addr + 16 <= 65016 : memoAssignGo (tailC cell) sig inputs addr + 16 j + 1 [[did, addr, j], acc]
+	(sigArity sig did) = 0 & addr + 16 <= 65016 : memoAssignGo (tailC cell) sig inputs (addr + 16) (j + 1) [[did, addr, j], acc]
 	memoAssignGo (tailC cell) sig inputs addr j acc
 
 memoCellOf : [~memos] did ?
@@ -1017,13 +1017,13 @@ substCands : [~ds] [~sig] [~memos] [~cell] [~scell] [~acc] ?
 	revCons acc
 
 substCandAdd : [~d] [~entry] [~memos] [~acc] ?
-	memoCellOf memos (d ' 0) >= 0 & entry ' 2 >= 0 : [[d ' 0, d ' 2, refsDef d 0, entry ' 2], acc]
+	(memoCellOf memos (d ' 0)) >= 0 & entry ' 2 >= 0 : [[d ' 0, d ' 2, refsDef d 0, entry ' 2], acc]
 	acc
 
 `項の cons から id で引く (無ければ空の列: 呼び出し側は ' 1 の有無で見る)`
 substEntryOf : [~tab] id ?
 	tab ' 1 : substEntryStep (headC tab) tab id
-	push [0] 0 ' 1~
+	(push [0] 0) ' 1~
 
 substEntryStep : [~entry] [~tab] id ?
 	entry ' 0 = id : entry
@@ -1031,26 +1031,26 @@ substEntryStep : [~entry] [~tab] id ?
 
 `自分自身に届く候補を除いた、最初の生き残り (届くかは展開の参照の集まりで見る: substExp が集めた参照に自分が入っていれば、自分に届いている)`
 substLive0 : [~cands] [~cell] [~acc] ?
-	cell ' 1 : substLive0Test (substExp cands cands (headC cell ' 0) 0 0) (headC cell) cands cell acc
+	cell ' 1 : substLive0Test (substExp cands cands ((headC cell) ' 0) 0 0) (headC cell) cands cell acc
 	revCons acc
 
 substLive0Test : [sz [~racc] ~tl] [~entry] [~cands] [~cell] [~acc] ?
-	memI racc (entry ' 0) = 1 : substLive0 cands (tailC cell) acc
+	(memI racc (entry ' 0)) = 1 : substLive0 cands (tailC cell) acc
 	substLive0 cands (tailC cell) [entry, acc]
 
 `生きている候補ごとに展開を数え直し、大きさ 8 以下で入力に届かないものだけ残す (残った項の参照は展開の参照に置き換わる)。落とすたびに数え直す不動点で、数が変わらなければ止まる`
 substRound : [~cands] [~inputs] [~live] [~cell] [~acc] ?
-	cell ' 1 : substRoundGo (substExp cands live (headC cell ' 0) 0 0) (headC cell) cands inputs live cell acc
-	countC acc = countC live : revCons acc
+	cell ' 1 : substRoundGo (substExp cands live ((headC cell) ' 0) 0 0) (headC cell) cands inputs live cell acc
+	(countC acc) = (countC live) : revCons acc
 	substRound cands inputs (revCons acc) (revCons acc) 0
 
 substRoundGo : [sz [~erefs] ~tl] [~e] [~cands] [~inputs] [~live] [~cell] [~acc] ?
-	sz <= 8 & substAnyIn erefs inputs = 0 : substRound cands inputs live (tailC cell) [[e ' 0, e ' 1, erefs, e ' 3], acc]
+	sz <= 8 & (substAnyIn erefs inputs) = 0 : substRound cands inputs live (tailC cell) [[e ' 0, e ' 1, erefs, e ' 3], acc]
 	substRound cands inputs live (tailC cell) acc
 
 `展開を数える: 戻りは [展開の大きさ, 展開の参照の cons, 0]。生きている候補への参照の寄与は (その展開の大きさ - 1)、候補でない参照は節点の 1 のまま (自分の大きさに数えてある)。racc は参照を集める cons で、展開の中にも同じものを回す (重なりは有無の検査にしか使わないので、そのまま積む)。seen は今いる展開の名前の cons で、巡回では大きさ 0 で打ち切り、参照側に自分の名前を残す (substLive0 の巡回判定がそれを見る)`
 substExp : [~cands] [~live] id [~racc] [~seen] ?
-	memI seen id = 1 : [0, [id, racc], 0]
+	(memI seen id) = 1 : [0, [id, racc], 0]
 	substExpGo (substEntryOf cands id) cands live racc seen
 
 `項はパターンで開く: get の結果 (参照の cons) を列の座へ渡すと包み直されて参照が消えるので`
@@ -1062,15 +1062,15 @@ substExpFold : [~cands] [~live] [~refs] [~racc] sz [~seen] ?
 	[sz, racc, 0]
 
 substExpFoldGo : r [~cands] [~live] [~refs] [~racc] sz [~seen] ?
-	substEntryOf live r ' 1 : substExpFoldSub (substExp cands live r [r, racc] seen) cands live refs sz seen
+	(substEntryOf live r) ' 1 : substExpFoldSub (substExp cands live r [r, racc] seen) cands live refs sz seen
 	substExpFold cands live (tailC refs) [r, racc] sz seen
 
 substExpFoldSub : [ssz [~sracc] ~tl] [~cands] [~live] [~refs] sz [~seen] ?
-	substExpFold cands live (tailC refs) sracc sz + (ssz - 1) seen
+	substExpFold cands live (tailC refs) sracc (sz + (ssz - 1)) seen
 
 `参照の中に入力の名前が有るか`
 substAnyIn : [~refs] [~inputs] ?
-	refs ' 1 & memI inputs (headW refs) = 1 : 1
+	refs ' 1 & (memI inputs (headW refs)) = 1 : 1
 	refs ' 1 : substAnyIn (tailC refs) inputs
 	0
 
@@ -1126,14 +1126,14 @@ substSeq : [~subs] [~names] [~ds] [~pats] [~sig] [~nv] [tag [~items] ~tl] ?
 
 substList : [~subs] [~names] [~ds] [~pats] [~sig] [~nv] [~cell] ?
 	cell ' 1 : [substWalk subs names ds pats sig nv 0 (headC cell), substList subs names ds pats sig nv (tailC cell)]
-	push [0] 0 ' 1~
+	(push [0] 0) ' 1~
 
 substBlock : [~subs] [~names] [~ds] [~pats] [~sig] [~nv] tail [tag [~rows] ~tl] ?
 	[tag, substRows subs names ds pats sig nv tail rows]
 
 substRows : [~subs] [~names] [~ds] [~pats] [~sig] [~nv] tail [~cell] ?
 	cell ' 1 : [substRow subs names ds pats sig nv tail (headC cell) (moreQ cell), substRows subs names ds pats sig nv tail (tailC cell)]
-	push [0] 0 ' 1~
+	(push [0] 0) ' 1~
 
 substRow : [~subs] [~names] [~ds] [~pats] [~sig] [~nv] tail [~row] more ?
 	row ' 0 = 11 : substRowB subs names ds pats sig nv tail row more
@@ -1150,8 +1150,8 @@ substRowV : [~subs] [~names] [~ds] [~pats] [~sig] [~nv] tail [tag [~v] ~tl] ?
 
 substName : [~subs] [~names] [~ds] [~pats] [~sig] [~nv] tail [tag nid ~tl] ?
 	tail = 1 : [2, nid]
-	memI names nid = 1 : [2, nid]
-	substEntryOf subs nid ' 1 : substNameGo (substEntryOf subs nid) subs names ds pats sig nv nid
+	(memI names nid) = 1 : [2, nid]
+	(substEntryOf subs nid) ' 1 : substNameGo (substEntryOf subs nid) subs names ds pats sig nv nid
 	[2, nid]
 
 `項はパターンで開いて渡す: get の結果を列の座へ渡すと包み直されて木が壊れる (renameTree と同じ注意)。項が見つかったことは substName の行で確かめてある`
@@ -1238,13 +1238,13 @@ foldMinus : lv lk rv rk ?
 
 `+ と -: 片方だけが文字なら、結果が文字の符号位置の中に無ければ値の段では !_ なので畳まない。文字の規則に掛からなければ、語が混ざれば結果は語、他は数`
 foldSum : n lv lk rv rk ?
-	foldBound lv = 0 : [0, 0, 0]
-	foldBound rv = 0 : [0, 0, 0]
-	foldIsChar lk + foldIsChar rk = 1 : foldSumChar n
+	(foldBound lv) = 0 : [0, 0, 0]
+	(foldBound rv) = 0 : [0, 0, 0]
+	(foldIsChar lk) + (foldIsChar rk) = 1 : foldSumChar n
 	[n, foldKindOf lk rk, 1]
 
 foldSumChar : n ?
-	foldCharOk n = 1 : [n, 1, 1]
+	(foldCharOk n) = 1 : [n, 1, 1]
 	[0, 0, 2]
 
 foldKindOf : lk rk ?
@@ -1270,8 +1270,8 @@ foldBound : v ?
 	1
 
 foldTimes : lv lk rv rk ?
-	foldSmall lv = 0 : [0, 0, 0]
-	foldSmall rv = 0 : [0, 0, 0]
+	(foldSmall lv) = 0 : [0, 0, 0]
+	(foldSmall rv) = 0 : [0, 0, 0]
 	[lv * rv, foldKindOf lk rk, 1]
 
 `積の境: 絶対値が 2^31 以下なら、積は 2^62 以下で値の段の Int に収まる`
@@ -1283,14 +1283,14 @@ foldSmall : v ?
 `除算と剰余: 割る数が 0 なら値の段でもこの段でも !_ なので畳まない (木のまま残せば実行時に present=0 になる)。商と剰余はコンパイラ自身の / と % で計算する (どちらの段でも f64 経由で 0 方向へ切り捨て、剰余の符号は被除数に従う、という同じ形)`
 foldDiv : lv lk rv rk ?
 	rv = 0 : [0, 0, 2]
-	foldBound lv = 0 : [0, 0, 0]
-	foldBound rv = 0 : [0, 0, 0]
+	(foldBound lv) = 0 : [0, 0, 0]
+	(foldBound rv) = 0 : [0, 0, 0]
 	[lv / rv, foldKindOf lk rk, 1]
 
 foldMod : lv lk rv rk ?
 	rv = 0 : [0, 0, 2]
-	foldBound lv = 0 : [0, 0, 0]
-	foldBound rv = 0 : [0, 0, 0]
+	(foldBound lv) = 0 : [0, 0, 0]
+	(foldBound rv) = 0 : [0, 0, 0]
 	[lv % rv, foldKindOf lk rk, 1]
 
 `比較: この段の符号の比較で答えが在る時だけ、左の値の葉に畳む`
@@ -1308,7 +1308,7 @@ foldCmpR : code [~lnt] lv lk lok [[~rnt] rv rk rok ~rtl] ?
 	[[7, code, lnt, rnt], 0, 0, 0]
 
 foldCmpCalc : code lv lk rv [~lnt] [~rnt] ?
-	foldCmpOk code lv rv = 1 : [[1, lv], lv, lk, 1]
+	(foldCmpOk code lv rv) = 1 : [[1, lv], lv, lk, 1]
 	[[22, 0], 0, 0, 2]
 
 
@@ -1391,14 +1391,14 @@ foldItems : [tag [~items] ~tl] ?
 
 foldList : [~cell] ?
 	cell ' 1 : [foldTree (headC cell), foldList tailC cell]
-	push [0] 0 ' 1~
+	(push [0] 0) ' 1~
 
 foldBlock : [tag [~rows] ~tl] ?
 	[[tag, foldRows rows], 0, 0, 0]
 
 foldRows : [~cell] ?
 	cell ' 1 : [foldRow (headC cell), foldRows tailC cell]
-	push [0] 0 ' 1~
+	(push [0] 0) ' 1~
 
 foldRow : [~row] ?
 	row ' 0 = 11 : foldRowB row
@@ -1428,13 +1428,13 @@ genCodesJoin : [[~ae] [~ar] ~tl] ?
 	joinT (joinList (revCons ae) (revCons ar))
 
 joinT : [~fc] ?
-	tailC fc ' 1 : joinT (joinRound fc)
+	(tailC fc) ' 1 : joinT (joinRound fc)
 	fc ' 1 : headC fc
-	push [0] 0 ' 1~
+	(push [0] 0) ' 1~
 
 `断片は常に列レコードなので headC で取る (headW は数の種で返るので、cat の列の座へ渡すとコンパイル段で包み直されて壊れる)`
 joinRound : [~fc] ?
-	tailC fc ' 1 : [cat (headC fc) (headC (tailC fc)), joinRound tailC (tailC fc)]
+	(tailC fc) ' 1 : [cat (headC fc) (headC (tailC fc)), joinRound tailC (tailC fc)]
 	fc
 
 patsHead : [~pcell] ?
@@ -1465,10 +1465,10 @@ roJoin : [v1 [~d1] ~t1] [v2 [~d2] ~t2] ?
 	[maxI v1 v2, joinW d1 d2, 0]
 
 roWalk : [~t] name ctx [~bk] [~sig] ?
-	t ' 0 = 1 : [0, (push [0] 0 ' 1~), 0]
-	t ' 0 = 21 : [0, (push [0] 0 ' 1~), 0]
-	t ' 0 = 20 : [0, (push [0] 0 ' 1~), 0]
-	t ' 0 = 22 : [0, (push [0] 0 ' 1~), 0]
+	t ' 0 = 1 : [0, ((push [0] 0) ' 1~), 0]
+	t ' 0 = 21 : [0, ((push [0] 0) ' 1~), 0]
+	t ' 0 = 20 : [0, ((push [0] 0) ' 1~), 0]
+	t ' 0 = 22 : [0, ((push [0] 0) ' 1~), 0]
 	t ' 0 = 2 : roName t name ctx
 	t ' 0 = 3 : roBin t name bk sig
 	t ' 0 = 7 : roBin t name bk sig
@@ -1483,11 +1483,11 @@ roWalk : [~t] name ctx [~bk] [~sig] ?
 	t ' 0 = 16 : roItemsOf t name 1 bk sig
 	t ' 0 = 17 : roItemsOf t name 0 bk sig
 	t ' 0 = 10 : roBlock t name ctx bk sig
-	[1, (push [0] 0 ' 1~), 0]
+	[1, ((push [0] 0) ' 1~), 0]
 
 roName : [tag nid ~tl] name ctx ?
-	nid = name & ctx = 0 : [1, (push [0] 0 ' 1~), 0]
-	[0, (push [0] 0 ' 1~), 0]
+	nid = name & ctx = 0 : [1, ((push [0] 0) ' 1~), 0]
+	[0, ((push [0] 0) ' 1~), 0]
 
 roBin : [tag x [~l] [~r] ~tl] name [~bk] [~sig] ?
 	roJoin (roWalk l name 0 bk sig) (roWalk r name 0 bk sig)
@@ -1511,7 +1511,7 @@ roItemsOf : [tag [~items] ~tl] name ctx [~bk] [~sig] ?
 
 roItems : [~cell] name ctx [~bk] [~sig] ?
 	cell ' 1 : roJoin (roWalk (headC cell) name ctx bk sig) (roItems (tailC cell) name ctx bk sig)
-	[0, (push [0] 0 ' 1~), 0]
+	[0, ((push [0] 0) ' 1~), 0]
 
 roBlock : [tag [~rows] ~tl] name ctx [~bk] [~sig] ?
 	roRows rows name ctx bk sig (roBranchy rows)
@@ -1521,12 +1521,12 @@ roBranchy : [~cell] ?
 	0
 
 roBranchyStep : [~cell] ?
-	headC cell ' 0 = 11 : 1
+	(headC cell) ' 0 = 11 : 1
 	roBranchy (tailC cell)
 
 roRows : [~cell] name ctx [~bk] [~sig] branchy ?
 	cell ' 1 : roJoin (roRow (headC cell) name ctx bk sig branchy (moreQ cell)) (roRows (tailC cell) name ctx bk sig branchy)
-	[0, (push [0] 0 ' 1~), 0]
+	[0, ((push [0] 0) ' 1~), 0]
 
 roRow : [~row] name ctx [~bk] [~sig] branchy more ?
 	row ' 0 = 11 : roRowB row name ctx bk sig
@@ -1541,7 +1541,7 @@ roRowV : [tag [~v] ~tl] name ctx [~bk] [~sig] branchy more ?
 	roWalk v name 1 bk sig
 
 roCall : [tag fid [~args] ~tl] name [~bk] [~sig] ?
-	fid = name : [1, (push [0] 0 ' 1~), 0]
+	fid = name : [1, ((push [0] 0) ' 1~), 0]
 	roCallArgs args 0 fid name bk sig (roArityOk sig fid (countC args))
 
 `口数のバケツ表: sig を歩く代わりに id % 64 のバケツで引く (sig の背骨コピーが解析の食欲だった)。解析系の sig 引数はこの表を運ぶ`
@@ -1549,7 +1549,7 @@ arBkOf : [~sig] ?
 	arBkOfGo sig (roBkEmpty 64 0)
 
 arBkOfGo : [~cell] [~bk] ?
-	cell ' 1 : arBkOfGo (tailC cell) (arPut bk [headC cell ' 0, headC cell ' 1])
+	cell ' 1 : arBkOfGo (tailC cell) (arPut bk [(headC cell) ' 0, (headC cell) ' 1])
 	bk
 
 arPut : [~bk] [~e] ?
@@ -1557,30 +1557,30 @@ arPut : [~bk] [~e] ?
 
 arPutGo : [~cell] k [~e] [~acc] ?
 	k = 0 : joinC (revCons acc) [[[e, headC cell], tailC cell]]
-	arPutGo (tailC cell) k - 1 e [headC cell, acc]
+	arPutGo (tailC cell) (k - 1) e [headC cell, acc]
 
 arLookup : [~bk] fid ?
 	arLookupGo bk (fid % 64) fid
 
 arLookupGo : [~cell] k fid ?
 	k = 0 : arLookupBucket (headC cell) fid
-	arLookupGo (tailC cell) k - 1 fid
+	arLookupGo (tailC cell) (k - 1) fid
 
 arLookupBucket : [~cell] fid ?
 	cell ' 1 : arLookupStep cell fid
 	-1
 
 arLookupStep : [~cell] fid ?
-	headC cell ' 0 = fid : headC cell ' 1
+	(headC cell) ' 0 = fid : (headC cell) ' 1
 	arLookupBucket (tailC cell) fid
 
 roArityOk : [~sig] fid n ?
-	arLookup sig fid = n : 1
+	(arLookup sig fid) = n : 1
 	0
 
 roCallArgs : [~cell] j fid name [~bk] [~sig] ok ?
-	cell ' 1 : roJoin (roCallArg (headC cell) j fid name bk sig ok) (roCallArgs (tailC cell) j + 1 fid name bk sig ok)
-	[0, (push [0] 0 ' 1~), 0]
+	cell ' 1 : roJoin (roCallArg (headC cell) j fid name bk sig ok) (roCallArgs (tailC cell) (j + 1) fid name bk sig ok)
+	[0, ((push [0] 0) ' 1~), 0]
 
 roCallArg : [~arg] j fid name [~bk] [~sig] ok ?
 	arg ' 0 = 2 : roCallArgName arg j fid name bk ok
@@ -1588,17 +1588,17 @@ roCallArg : [~arg] j fid name [~bk] [~sig] ok ?
 
 roCallArgName : [tag nid ~tl] j fid name [~bk] ok ?
 	nid = name : roCallArgSelf j fid bk ok
-	[0, (push [0] 0 ' 1~), 0]
+	[0, ((push [0] 0) ' 1~), 0]
 
 roCallArgSelf : j fid [~bk] ok ?
-	ok = 0 : [1, (push [0] 0 ' 1~), 0]
-	roMemBk bk (fid * 32 + j) = 1 : [0, [fid * 32 + j, 0], 0]
-	[1, (push [0] 0 ' 1~), 0]
+	ok = 0 : [1, ((push [0] 0) ' 1~), 0]
+	(roMemBk bk (fid * 32 + j)) = 1 : [0, [fid * 32 + j, 0], 0]
+	[1, ((push [0] 0) ' 1~), 0]
 
 `候補キーのバケツ集合 (64個。キーは 定義id * 32 + 口番号)`
 roBkEmpty : n [~acc] ?
 	n = 0 : acc
-	roBkEmpty n - 1 [(push [0] 0 ' 1~), acc]
+	roBkEmpty (n - 1) [((push [0] 0) ' 1~), acc]
 
 roBkOf : [~keys] ?
 	roBkOfGo keys (roBkEmpty 64 0)
@@ -1612,14 +1612,14 @@ roBkPut : [~bk] key ?
 
 roBkPutGo : [~cell] k key [~acc] ?
 	k = 0 : joinC (revCons acc) [[[key, headC cell], tailC cell]]
-	roBkPutGo (tailC cell) k - 1 key [headC cell, acc]
+	roBkPutGo (tailC cell) (k - 1) key [headC cell, acc]
 
 roMemBk : [~bk] key ?
 	roMemBkGo bk (key % 64) key
 
 roMemBkGo : [~cell] k key ?
 	k = 0 : memI (headC cell) key
-	roMemBkGo (tailC cell) k - 1 key
+	roMemBkGo (tailC cell) (k - 1) key
 
 `座の形: 全体スプレッド [14, [[13, id], 0]] なら id、それ以外 -1`
 roWholeName : [~seat] ?
@@ -1631,7 +1631,7 @@ roWholeElems : [tag [~elems] ~tl] ?
 	-1
 
 roWholeHead : [~elems] ?
-	tailC elems ' 1 : -1
+	(tailC elems) ' 1 : -1
 	roWholeEl (headC elems)
 
 roWholeEl : [~el] ?
@@ -1643,16 +1643,16 @@ roCountI : [~cell] id ?
 	0
 
 roCountStep : [~cell] id ?
-	headW cell = id : 1 + roCountI (tailC cell) id
+	(headW cell) = id : 1 + (roCountI (tailC cell) id)
 	roCountI (tailC cell) id
 
 roSigHas : [~sig] id ?
-	arLookup sig id >= 0 : 1
+	(arLookup sig id) >= 0 : 1
 	0
 
 `候補キーの収集: 全体スプレッド座と裸の座 (pats が無い定義は dps の名前が裸の座)`
 roCandKeys : [~ds] [~pats] ?
-	roCandKeysGo ds pats (push [0] 0 ' 1~)
+	roCandKeysGo ds pats ((push [0] 0) ' 1~)
 
 roCandKeysGo : [~ds] [~pats] [~acc] ?
 	ds ' 1 : roCandKeysDef (headC ds) (patsHead pats) ds pats acc
@@ -1664,7 +1664,7 @@ roCandKeysDef : [did [~dps] [~dbd] ~tl] [~seats] [~ds] [~pats] [~acc] ?
 	roCandKeysGo (tailC ds) (patsTail pats) acc
 
 roSeatsKeys : [~cell] did j [~acc] ?
-	cell ' 1 : roSeatsKeys (tailC cell) did j + 1 (roSeatKey (headC cell) did j acc)
+	cell ' 1 : roSeatsKeys (tailC cell) did (j + 1) (roSeatKey (headC cell) did j acc)
 	acc
 
 roSeatKey : [~seat] did j [~acc] ?
@@ -1673,13 +1673,13 @@ roSeatKey : [~seat] did j [~acc] ?
 	acc
 
 roDpsKeys : [~cell] did j [~acc] ?
-	cell ' 1 : roDpsKeys cell ' 1~ did j + 1 [did * 32 + j, acc]
+	cell ' 1 : roDpsKeys cell ' 1~ did (j + 1) [did * 32 + j, acc]
 	cell ' 0 : [did * 32 + j, acc]
 	acc
 
 `候補ごとの判定: 本体を歩いて [キー, 種, 拒否, 依存] を作る。種0=全体スプレッド、種1=裸の座`
 roEntries : [~ds] [~pats] [~bk] [~sig] ?
-	roEntriesGo ds pats bk sig (push [0] 0 ' 1~)
+	roEntriesGo ds pats bk sig ((push [0] 0) ' 1~)
 
 roEntriesGo : [~ds] [~pats] [~bk] [~sig] [~acc] ?
 	ds ' 1 : roEntriesDef (headC ds) (patsHead pats) ds pats bk sig acc
@@ -1691,7 +1691,7 @@ roEntriesDef : [did [~dps] [~dbd] ~tl] [~seats] [~ds] [~pats] [~bk] [~sig] [~acc
 	roEntriesGo (tailC ds) (patsTail pats) bk sig acc
 
 roSeatsEntries : [~cell] did j [~dbd] [~names] [~bk] [~sig] [~acc] ?
-	cell ' 1 : roSeatsEntries (tailC cell) did j + 1 dbd names bk sig (roNestedEntries (headC cell) did j dbd names bk sig (roSeatEntry (headC cell) did j dbd names bk sig acc))
+	cell ' 1 : roSeatsEntries (tailC cell) did (j + 1) dbd names bk sig (roNestedEntries (headC cell) did j dbd names bk sig (roSeatEntry (headC cell) did j dbd names bk sig acc))
 	acc
 
 `入れ子の全体スプレッド束縛 [[~h] ...] も読み取り専用なら直接束縛できる (要素の器をコピーしない)。候補キーは口のキーと混ざらないよう大きくずらす`
@@ -1703,11 +1703,11 @@ roNestedElems : [tag [~elems] ~tl] did j [~dbd] [~names] [~bk] [~sig] [~acc] ?
 	roNestedElemsGo elems did j 0 dbd names bk sig acc
 
 roNestedElemsGo : [~cell] did j pos [~dbd] [~names] [~bk] [~sig] [~acc] ?
-	cell ' 1 : roNestedElemsGo (tailC cell) did j pos + 1 dbd names bk sig (roNestedEntry (headC cell) did j pos dbd names bk sig acc)
+	cell ' 1 : roNestedElemsGo (tailC cell) did j (pos + 1) dbd names bk sig (roNestedEntry (headC cell) did j pos dbd names bk sig acc)
 	acc
 
 roNestedEntry : [~el] did j pos [~dbd] [~names] [~bk] [~sig] [~acc] ?
-	asNestedName el >= 0 : [roEntryOf (10000000 + (did * 128 + (j * 8 + pos))) 2 (asNestedName el) dbd names bk sig, acc]
+	(asNestedName el) >= 0 : [roEntryOf (10000000 + (did * 128 + (j * 8 + pos))) 2 (asNestedName el) dbd names bk sig, acc]
 	acc
 
 roSeatEntry : [~seat] did j [~dbd] [~names] [~bk] [~sig] [~acc] ?
@@ -1716,7 +1716,7 @@ roSeatEntry : [~seat] did j [~dbd] [~names] [~bk] [~sig] [~acc] ?
 	acc
 
 roDpsEntries : [~cell] did j [~dbd] [~names] [~bk] [~sig] [~acc] ?
-	cell ' 1 : roDpsEntries cell ' 1~ did j + 1 dbd names bk sig [roEntryOf (did * 32 + j) 1 (cell ' 0) dbd names bk sig, acc]
+	cell ' 1 : roDpsEntries cell ' 1~ did (j + 1) dbd names bk sig [roEntryOf (did * 32 + j) 1 (cell ' 0) dbd names bk sig, acc]
 	cell ' 0 : [roEntryOf (did * 32 + j) 1 (cell ' 0) dbd names bk sig, acc]
 	acc
 
@@ -1724,7 +1724,7 @@ roEntryOf : key kind name [~dbd] [~names] [~bk] [~sig] ?
 	roEntryGo key kind (roWalk dbd name 0 bk sig) (roNameVeto name names sig)
 
 roNameVeto : name [~names] [~sig] ?
-	roCountI names name > 1 : 1
+	(roCountI names name) > 1 : 1
 	roSigHas sig name
 
 roEntryGo : key kind [v [~deps] ~tl] nv ?
@@ -1732,15 +1732,15 @@ roEntryGo : key kind [v [~deps] ~tl] nv ?
 
 `最大不動点: 拒否された物と、落ちた口に依存する物を繰り返し落とす`
 roFix : [~entries] ?
-	roFixStep entries (roFilter entries (roBkOf (roKeysOf entries)) (push [0] 0 ' 1~))
+	roFixStep entries (roFilter entries (roBkOf (roKeysOf entries)) ((push [0] 0) ' 1~))
 
 roFixStep : [~entries] [~kept] ?
-	countC kept = countC entries : kept
+	(countC kept) = (countC entries) : kept
 	roFix kept
 
 roKeysOf : [~cell] ?
-	cell ' 1 : [headC cell ' 0, roKeysOf tailC cell]
-	push [0] 0 ' 1~
+	cell ' 1 : [(headC cell) ' 0, roKeysOf tailC cell]
+	(push [0] 0) ' 1~
 
 roFilter : [~cell] [~bk] [~acc] ?
 	cell ' 1 : roFilter (tailC cell) bk (roFilterOne (headC cell) bk acc)
@@ -1751,7 +1751,7 @@ roFilterOne : [~e] [~bk] [~acc] ?
 	roFilterDeps e bk acc
 
 roFilterDeps : [key kind v [~deps] ~tl] [~bk] [~acc] ?
-	roDepsOk deps bk = 1 : [[key, kind, v, deps], acc]
+	(roDepsOk deps bk) = 1 : [[key, kind, v, deps], acc]
 	acc
 
 roDepsOk : [~cell] [~bk] ?
@@ -1759,7 +1759,7 @@ roDepsOk : [~cell] [~bk] ?
 	1
 
 roDepsOkStep : [~cell] [~bk] ?
-	roMemBk bk (headW cell) = 1 : roDepsOk (tailC cell) bk
+	(roMemBk bk (headW cell)) = 1 : roDepsOk (tailC cell) bk
 	0
 
 `証明された全体スプレッド座を符号15 (直接束縛) に書き換えた pats`
@@ -1778,7 +1778,7 @@ roSeatsPat : [did [~dps] [~dbd] ~tl] [~seats] [~bk] ?
 	seats
 
 roSeatsPatGo : [~cell] did j [~bk] [~acc] ?
-	cell ' 1 : roSeatsPatGo (tailC cell) did j + 1 bk [roSeatPat (headC cell) did j bk, acc]
+	cell ' 1 : roSeatsPatGo (tailC cell) did (j + 1) bk [roSeatPat (headC cell) did j bk, acc]
 	revCons acc
 
 roSeatPat : [~seat] did j [~bk] ?
@@ -1790,19 +1790,19 @@ roNestedPat : [tag [~elems] ~tl] did j [~bk] ?
 	[14, roNestedPatGo elems did j 0 bk 0]
 
 roNestedPatGo : [~cell] did j pos [~bk] [~acc] ?
-	cell ' 1 : roNestedPatGo (tailC cell) did j pos + 1 bk [roNestedPatEl (headC cell) did j pos bk, acc]
+	cell ' 1 : roNestedPatGo (tailC cell) did j (pos + 1) bk [roNestedPatEl (headC cell) did j pos bk, acc]
 	revCons acc
 
 roNestedPatEl : [~el] did j pos [~bk] ?
-	asNestedName el >= 0 : roNestedPatElGo el did j pos bk
+	(asNestedName el) >= 0 : roNestedPatElGo el did j pos bk
 	el
 
 roNestedPatElGo : [~el] did j pos [~bk] ?
-	roMemBk bk (10000000 + (did * 128 + (j * 8 + pos))) = 1 : [15, asNestedName el]
+	(roMemBk bk (10000000 + (did * 128 + (j * 8 + pos)))) = 1 : [15, asNestedName el]
 	el
 
 roSeatPatGo : [~seat] did j [~bk] ?
-	roMemBk bk (did * 32 + j) = 1 : [15, roWholeName seat]
+	(roMemBk bk (did * 32 + j)) = 1 : [15, roWholeName seat]
 	seat
 
 
@@ -1812,7 +1812,7 @@ roSeatPatGo : [~seat] did j [~bk] ?
 
 rwPow2 : j ?
 	j = 0 : 1
-	2 * rwPow2 (j - 1)
+	2 * (rwPow2 (j - 1))
 
 `木が名前を言及するか`
 rwMentions : [~t] name ?
@@ -1834,19 +1834,19 @@ rwMentions : [~t] name ?
 	0
 
 rwMentionsBin : [tag x [~l] [~r] ~tl] name ?
-	rwMentions l name = 1 | rwMentions r name = 1
+	(rwMentions l name) = 1 | (rwMentions r name) = 1
 
 rwMentionsLogic : [tag [~l] [~r] ~tl] name ?
-	rwMentions l name = 1 | rwMentions r name = 1
+	(rwMentions l name) = 1 | (rwMentions r name) = 1
 
 rwMentionsCall : [tag fid [~args] ~tl] name ?
-	fid = name | rwMentionsList args name = 1
+	fid = name | (rwMentionsList args name) = 1
 
 rwMentionsGet : [tag [~tt] k ~tl] name ?
 	rwMentions tt name
 
 rwMentionsSliceB : [tag [~tt] [~lo] [~hi] ~tl] name ?
-	rwMentions tt name = 1 | rwMentions lo name = 1 | rwMentions hi name = 1
+	(rwMentions tt name) = 1 | (rwMentions lo name) = 1 | (rwMentions hi name) = 1
 
 rwMentionsBracket : [tag [~inner] ~tl] name ?
 	rwMentions inner name
@@ -1855,14 +1855,14 @@ rwMentionsItemsOf : [tag [~items] ~tl] name ?
 	rwMentionsList items name
 
 rwMentionsList : [~cell] name ?
-	cell ' 1 : rwMentions (headC cell) name = 1 | rwMentionsList (tailC cell) name = 1
+	cell ' 1 : (rwMentions (headC cell) name) = 1 | (rwMentionsList (tailC cell) name) = 1
 	0
 
 rwMentionsBlock : [tag [~rows] ~tl] name ?
 	rwMentionsRows rows name
 
 rwMentionsRows : [~cell] name ?
-	cell ' 1 : rwMentionsRow (headC cell) name = 1 | rwMentionsRows (tailC cell) name = 1
+	cell ' 1 : (rwMentionsRow (headC cell) name) = 1 | (rwMentionsRows (tailC cell) name) = 1
 	0
 
 rwMentionsRow : [~row] name ?
@@ -1870,7 +1870,7 @@ rwMentionsRow : [~row] name ?
 	rwMentionsRowV row name
 
 rwMentionsRowB : [tag [~c] [~v] ~tl] name ?
-	rwMentions c name = 1 | rwMentions v name = 1
+	(rwMentions c name) = 1 | (rwMentions v name) = 1
 
 rwMentionsRowV : [tag [~v] ~tl] name ?
 	rwMentions v name
@@ -1894,16 +1894,16 @@ rwCaptureFree : [~t] name [~sig] ?
 	1
 
 rwCaptureBin : [tag x [~l] [~r] ~tl] name [~sig] ?
-	rwCaptureFree l name sig = 1 & rwCaptureFree r name sig = 1
+	(rwCaptureFree l name sig) = 1 & (rwCaptureFree r name sig) = 1
 
 rwCaptureLogic : [tag [~l] [~r] ~tl] name [~sig] ?
-	rwCaptureFree l name sig = 1 & rwCaptureFree r name sig = 1
+	(rwCaptureFree l name sig) = 1 & (rwCaptureFree r name sig) = 1
 
 rwCaptureGet : [tag [~tt] k ~tl] name [~sig] ?
 	rwCaptureFree tt name sig
 
 rwCaptureSliceB : [tag [~tt] [~lo] [~hi] ~tl] name [~sig] ?
-	rwCaptureFree tt name sig = 1 & rwCaptureFree lo name sig = 1 & rwCaptureFree hi name sig = 1
+	(rwCaptureFree tt name sig) = 1 & (rwCaptureFree lo name sig) = 1 & (rwCaptureFree hi name sig) = 1
 
 rwCaptureBracket : [tag [~inner] ~tl] name [~sig] ?
 	rwCaptureFree inner name sig
@@ -1912,14 +1912,14 @@ rwCaptureItemsOf : [tag [~items] ~tl] name [~sig] ?
 	rwCaptureList items name sig
 
 rwCaptureList : [~cell] name [~sig] ?
-	cell ' 1 : rwCaptureFree (headC cell) name sig*rwCaptureList (tailC cell) name sig
+	cell ' 1 : (rwCaptureFree (headC cell) name sig)*(rwCaptureList (tailC cell) name sig)
 	1
 
 rwCaptureBlock : [tag [~rows] ~tl] name [~sig] ?
 	rwCaptureRows rows name sig
 
 rwCaptureRows : [~cell] name [~sig] ?
-	cell ' 1 : rwCaptureRow (headC cell) name sig*rwCaptureRows (tailC cell) name sig
+	cell ' 1 : (rwCaptureRow (headC cell) name sig)*(rwCaptureRows (tailC cell) name sig)
 	1
 
 rwCaptureRow : [~row] name [~sig] ?
@@ -1927,15 +1927,15 @@ rwCaptureRow : [~row] name [~sig] ?
 	rwCaptureRowV row name sig
 
 rwCaptureRowB : [tag [~c] [~v] ~tl] name [~sig] ?
-	rwCaptureFree c name sig = 1 & rwCaptureFree v name sig = 1
+	(rwCaptureFree c name sig) = 1 & (rwCaptureFree v name sig) = 1
 
 rwCaptureRowV : [tag [~v] ~tl] name [~sig] ?
 	rwCaptureFree v name sig
 
 rwCaptureCall : [tag fid [~args] ~tl] name [~sig] ?
 	fid = name : 0
-	roArityOk sig fid (countC args) = 1 : rwCaptureList args name sig
-	rwMentionsList args name = 0
+	(roArityOk sig fid (countC args)) = 1 : rwCaptureList args name sig
+	(rwMentionsList args name) = 0
 
 `新鮮な供給か (gate A): その評価で背骨が生まれる形だけ。呼び出しは新鮮な背骨を返す定義 (fr) への飽和した呼び出しだけ`
 rwFresh : [~t] [~fr] [~sig] ?
@@ -1956,23 +1956,23 @@ rwFresh : [~t] [~fr] [~sig] ?
 
 `& の答えは !_ になりうるので | 0 で present な 0/1 に正規化する (行の積が !_ だと次の行へ落ち抜けて不動点が振動する)`
 rwFreshCall : [tag fid [~args] ~tl] [~fr] [~sig] ?
-	roMemBk fr fid = 1 & roArityOk sig fid (countC args) = 1 | 0
+	(roMemBk fr fid) = 1 & (roArityOk sig fid (countC args)) = 1 | 0
 
 rwFreshItemsOf : [tag [~items] ~tl] [~fr] [~sig] ?
-	countC items = 1 : rwFresh (headC items) fr sig
+	(countC items) = 1 : rwFresh (headC items) fr sig
 	1
 
 rwFreshBracket : [tag [~inner] ~tl] [~fr] [~sig] ?
 	rwFresh inner fr sig
 
 rwFreshLogic : [tag [~l] [~r] ~tl] [~fr] [~sig] ?
-	rwFresh l fr sig = 1 & rwFresh r fr sig = 1 | 0
+	(rwFresh l fr sig) = 1 & (rwFresh r fr sig) = 1 | 0
 
 rwFreshBlock : [tag [~rows] ~tl] [~fr] [~sig] ?
 	rwFreshRows rows (roBranchy rows) fr sig
 
 rwFreshRows : [~cell] branchy [~fr] [~sig] ?
-	cell ' 1 : rwFreshRow (headC cell) branchy (moreQ cell) fr sig*rwFreshRows (tailC cell) branchy fr sig
+	cell ' 1 : (rwFreshRow (headC cell) branchy (moreQ cell) fr sig)*(rwFreshRows (tailC cell) branchy fr sig)
 	1
 
 rwFreshRow : [~row] branchy more [~fr] [~sig] ?
@@ -1990,10 +1990,10 @@ rwFreshRet : [~ds] [~sig] ?
 	rwFreshRetRound ds (arBkOf sig) 0 (roBkEmpty 64 0)
 
 rwFreshRetRound : [~ds] [~sig] [~ids] [~fr] ?
-	rwFreshRetStep ds sig ids fr (rwFreshRetCollect ds sig fr (push [0] 0 ' 1~))
+	rwFreshRetStep ds sig ids fr (rwFreshRetCollect ds sig fr ((push [0] 0) ' 1~))
 
 rwFreshRetStep : [~ds] [~sig] [~ids] [~fr] [~nids] ?
-	countC nids = countC ids : fr
+	(countC nids) = (countC ids) : fr
 	rwFreshRetRound ds sig nids (roBkOf nids)
 
 rwFreshRetCollect : [~ds] [~sig] [~fr] [~acc] ?
@@ -2001,7 +2001,7 @@ rwFreshRetCollect : [~ds] [~sig] [~fr] [~acc] ?
 	acc
 
 rwFreshRetDef : [did [~dps] [~dbd] ~tl] [~sig] [~fr] [~acc] ?
-	rwFresh dbd fr sig = 1 : [did, acc]
+	(rwFresh dbd fr sig) = 1 : [did, acc]
 	acc
 
 `作業場の系譜か: 束縛自身、その get/スライス、捕獲の無い構築、括りの内側、答えの全部が系譜のブロック、両辺が系譜の伝達`
@@ -2025,7 +2025,7 @@ rwLinGet : [tag [~tt] k ~tl] name [~sig] ?
 	rwLin tt name sig
 
 rwLinSliceB : [tag [~tt] [~lo] [~hi] ~tl] name [~sig] ?
-	rwLin tt name sig = 1 & rwCaptureFree lo name sig = 1 & rwCaptureFree hi name sig = 1
+	(rwLin tt name sig) = 1 & (rwCaptureFree lo name sig) = 1 & (rwCaptureFree hi name sig) = 1
 
 rwLinItemsOf : [tag [~items] ~tl] name [~sig] ?
 	rwCaptureList items name sig
@@ -2034,13 +2034,13 @@ rwLinBracket : [tag [~inner] ~tl] name [~sig] ?
 	rwLin inner name sig
 
 rwLinLogic : [tag [~l] [~r] ~tl] name [~sig] ?
-	rwLin l name sig = 1 & rwLin r name sig = 1
+	(rwLin l name sig) = 1 & (rwLin r name sig) = 1
 
 rwLinBlock : [tag [~rows] ~tl] name [~sig] ?
 	rwLinRows rows name sig (roBranchy rows)
 
 rwLinRows : [~cell] name [~sig] branchy ?
-	cell ' 1 : rwLinRow (headC cell) name sig branchy (moreQ cell)*rwLinRows (tailC cell) name sig branchy
+	cell ' 1 : (rwLinRow (headC cell) name sig branchy (moreQ cell))*(rwLinRows (tailC cell) name sig branchy)
 	1
 
 rwLinRow : [~row] name [~sig] branchy more ?
@@ -2048,7 +2048,7 @@ rwLinRow : [~row] name [~sig] branchy more ?
 	rwLinRowV row name sig branchy more
 
 rwLinRowB : [tag [~c] [~v] ~tl] name [~sig] ?
-	rwCaptureFree c name sig = 1 & rwLin v name sig = 1
+	(rwCaptureFree c name sig) = 1 & (rwLin v name sig) = 1
 
 rwLinRowV : [tag [~v] ~tl] name [~sig] branchy more ?
 	rwLin v name sig
@@ -2068,20 +2068,20 @@ rwPriv : [~t] [~privates] ?
 	0
 
 rwPrivItemsOf : [tag [~items] ~tl] [~privates] ?
-	countC items = 1 : rwPriv (headC items) privates
+	(countC items) = 1 : rwPriv (headC items) privates
 	1
 
 rwPrivBracket : [tag [~inner] ~tl] [~privates] ?
 	rwPriv inner privates
 
 rwPrivLogic : [tag [~l] [~r] ~tl] [~privates] ?
-	rwPriv l privates = 1 & rwPriv r privates = 1
+	(rwPriv l privates) = 1 & (rwPriv r privates) = 1
 
 rwPrivBlock : [tag [~rows] ~tl] [~privates] ?
 	rwPrivRows rows privates (roBranchy rows)
 
 rwPrivRows : [~cell] [~privates] branchy ?
-	cell ' 1 : rwPrivRow (headC cell) privates branchy (moreQ cell)*rwPrivRows (tailC cell) privates branchy
+	cell ' 1 : (rwPrivRow (headC cell) privates branchy (moreQ cell))*(rwPrivRows (tailC cell) privates branchy)
 	1
 
 rwPrivRow : [~row] [~privates] branchy more ?
@@ -2114,26 +2114,26 @@ rwWs : [~t] name self [~sig] ctx ?
 	t ' 0 = 16 : rwWsConstruct t name self sig ctx
 	t ' 0 = 17 : rwWsProduct t name self sig ctx
 	t ' 0 = 10 : rwWsBlock t name self sig ctx
-	rwMentions t name = 0
+	(rwMentions t name) = 0
 
 rwWsName : [tag nid ~tl] name ctx ?
 	nid = name & ctx = 2 : 0
 	1
 
 rwWsBin : [tag x [~l] [~r] ~tl] name self [~sig] ?
-	rwWs l name self sig 1 = 1 & rwWs r name self sig 1 = 1
+	(rwWs l name self sig 1) = 1 & (rwWs r name self sig 1) = 1
 
 rwWsCmp : [tag x [~l] [~r] ~tl] name self [~sig] ?
-	rwWs l name self sig 2 = 1 & rwWs r name self sig 2 = 1
+	(rwWs l name self sig 2) = 1 & (rwWs r name self sig 2) = 1
 
 rwWsLogic : [tag [~l] [~r] ~tl] name self [~sig] ?
-	rwWs l name self sig 1 = 1 & rwWs r name self sig 1 = 1
+	(rwWs l name self sig 1) = 1 & (rwWs r name self sig 1) = 1
 
 rwWsGet : [tag [~tt] k ~tl] name self [~sig] ?
 	rwWs tt name self sig 1
 
 rwWsSliceB : [tag [~tt] [~lo] [~hi] ~tl] name self [~sig] ?
-	rwWs tt name self sig 1 = 1 & rwWs lo name self sig 2 = 1 & rwWs hi name self sig 2 = 1
+	(rwWs tt name self sig 1) = 1 & (rwWs lo name self sig 2) = 1 & (rwWs hi name self sig 2) = 1
 
 rwWsBracket : [tag [~inner] ~tl] name self [~sig] ctx ?
 	ctx = 0 : rwWs inner name self sig 3
@@ -2151,14 +2151,14 @@ rwWsProduct : [tag [~items] ~tl] name self [~sig] ctx ?
 	rwWsItems items name self sig 2
 
 rwWsItems : [~cell] name self [~sig] ctx ?
-	cell ' 1 : rwWs (headC cell) name self sig ctx*rwWsItems (tailC cell) name self sig ctx
+	cell ' 1 : (rwWs (headC cell) name self sig ctx)*(rwWsItems (tailC cell) name self sig ctx)
 	1
 
 rwWsBlock : [tag [~rows] ~tl] name self [~sig] ctx ?
 	rwWsRows rows name self sig ctx (roBranchy rows)
 
 rwWsRows : [~cell] name self [~sig] ctx branchy ?
-	cell ' 1 : rwWsRow (headC cell) name self sig ctx branchy (moreQ cell)*rwWsRows (tailC cell) name self sig ctx branchy
+	cell ' 1 : (rwWsRow (headC cell) name self sig ctx branchy (moreQ cell))*(rwWsRows (tailC cell) name self sig ctx branchy)
 	1
 
 rwWsRow : [~row] name self [~sig] ctx branchy more ?
@@ -2166,7 +2166,7 @@ rwWsRow : [~row] name self [~sig] ctx branchy more ?
 	rwWsRowV row name self sig ctx branchy more
 
 rwWsRowB : [tag [~c] [~v] ~tl] name self [~sig] ctx ?
-	rwWs c name self sig 2 = 1 & rwWs v name self sig ctx = 1
+	(rwWs c name self sig 2) = 1 & (rwWs v name self sig ctx) = 1
 
 rwWsRowV : [tag [~v] ~tl] name self [~sig] ctx branchy more ?
 	branchy = 1 : rwWs v name self sig ctx
@@ -2175,8 +2175,8 @@ rwWsRowV : [tag [~v] ~tl] name self [~sig] ctx branchy more ?
 
 rwWsCall : [tag fid [~args] ~tl] name self [~sig] ?
 	fid = name : 0
-	roArityOk sig fid (countC args) = 1 : rwWsItems args name self sig 1
-	rwMentionsList args name = 0
+	(roArityOk sig fid (countC args)) = 1 : rwWsItems args name self sig 1
+	(rwMentionsList args name) = 0
 
 `自己再帰か: 飽和した自己呼び出しが本体にある`
 rwSelfRec : [~t] self [~sig] ?
@@ -2196,20 +2196,20 @@ rwSelfRec : [~t] self [~sig] ?
 	0
 
 rwSelfRecCall : [tag fid [~args] ~tl] self [~sig] ?
-	fid = self & roArityOk sig fid (countC args) = 1 : 1
+	fid = self & (roArityOk sig fid (countC args)) = 1 : 1
 	rwSelfRecList args self sig
 
 rwSelfRecBin : [tag x [~l] [~r] ~tl] self [~sig] ?
-	rwSelfRec l self sig = 1 | rwSelfRec r self sig = 1
+	(rwSelfRec l self sig) = 1 | (rwSelfRec r self sig) = 1
 
 rwSelfRecLogic : [tag [~l] [~r] ~tl] self [~sig] ?
-	rwSelfRec l self sig = 1 | rwSelfRec r self sig = 1
+	(rwSelfRec l self sig) = 1 | (rwSelfRec r self sig) = 1
 
 rwSelfRecGet : [tag [~tt] k ~tl] self [~sig] ?
 	rwSelfRec tt self sig
 
 rwSelfRecSliceB : [tag [~tt] [~lo] [~hi] ~tl] self [~sig] ?
-	rwSelfRec tt self sig = 1 | rwSelfRec lo self sig = 1 | rwSelfRec hi self sig = 1
+	(rwSelfRec tt self sig) = 1 | (rwSelfRec lo self sig) = 1 | (rwSelfRec hi self sig) = 1
 
 rwSelfRecBracket : [tag [~inner] ~tl] self [~sig] ?
 	rwSelfRec inner self sig
@@ -2218,14 +2218,14 @@ rwSelfRecItemsOf : [tag [~items] ~tl] self [~sig] ?
 	rwSelfRecList items self sig
 
 rwSelfRecList : [~cell] self [~sig] ?
-	cell ' 1 : rwSelfRec (headC cell) self sig = 1 | rwSelfRecList (tailC cell) self sig = 1
+	cell ' 1 : (rwSelfRec (headC cell) self sig) = 1 | (rwSelfRecList (tailC cell) self sig) = 1
 	0
 
 rwSelfRecBlock : [tag [~rows] ~tl] self [~sig] ?
 	rwSelfRecRows rows self sig
 
 rwSelfRecRows : [~cell] self [~sig] ?
-	cell ' 1 : rwSelfRecRow (headC cell) self sig = 1 | rwSelfRecRows (tailC cell) self sig = 1
+	cell ' 1 : (rwSelfRecRow (headC cell) self sig) = 1 | (rwSelfRecRows (tailC cell) self sig) = 1
 	0
 
 rwSelfRecRow : [~row] self [~sig] ?
@@ -2233,7 +2233,7 @@ rwSelfRecRow : [~row] self [~sig] ?
 	rwSelfRecRowV row self sig
 
 rwSelfRecRowB : [tag [~c] [~v] ~tl] self [~sig] ?
-	rwSelfRec c self sig = 1 | rwSelfRec v self sig = 1
+	(rwSelfRec c self sig) = 1 | (rwSelfRec v self sig) = 1
 
 rwSelfRecRowV : [tag [~v] ~tl] self [~sig] ?
 	rwSelfRec v self sig
@@ -2244,21 +2244,21 @@ rwBkPutE : [~bk] [~e] ?
 
 rwBkPutEGo : [~cell] k [~e] [~acc] ?
 	k = 0 : joinC (revCons acc) [[[e, headC cell], tailC cell]]
-	rwBkPutEGo (tailC cell) k - 1 e [headC cell, acc]
+	rwBkPutEGo (tailC cell) (k - 1) e [headC cell, acc]
 
 rwGatesOf : [~bk] fid ?
 	rwGatesOfGo bk (fid % 64) fid
 
 rwGatesOfGo : [~cell] k fid ?
 	k = 0 : rwGatesFilter (headC cell) fid 0
-	rwGatesOfGo (tailC cell) k - 1 fid
+	rwGatesOfGo (tailC cell) (k - 1) fid
 
 rwGatesFilter : [~cell] fid [~acc] ?
 	cell ' 1 : rwGatesFilterStep cell fid acc
 	acc
 
 rwGatesFilterStep : [~cell] fid [~acc] ?
-	headC cell ' 0 = fid : rwGatesFilter (tailC cell) fid [headC cell, acc]
+	(headC cell) ' 0 = fid : rwGatesFilter (tailC cell) fid [headC cell, acc]
 	rwGatesFilter (tailC cell) fid acc
 
 rwGates : [~ds] [~pats] [~sig] ?
@@ -2273,7 +2273,7 @@ rwGatesDef : [did [~dps] [~dbd] ~tl] [~seats] [~sig] [~bk] ?
 	bk
 
 rwGatesSeats : [~cell] did j [~dbd] [~names] [~sig] [~bk] ?
-	cell ' 1 : rwGatesSeats (tailC cell) did j + 1 dbd names sig (rwGateSeat (headC cell) did j dbd names sig bk)
+	cell ' 1 : rwGatesSeats (tailC cell) did (j + 1) dbd names sig (rwGateSeat (headC cell) did j dbd names sig bk)
 	bk
 
 rwGateSeat : [~seat] did j [~dbd] [~names] [~sig] [~bk] ?
@@ -2281,28 +2281,28 @@ rwGateSeat : [~seat] did j [~dbd] [~names] [~sig] [~bk] ?
 	bk
 
 rwGateSeatGo : [~seat] did j [~dbd] [~names] [~sig] [~bk] ?
-	roNameVeto (roWholeName seat) names sig = 1 : bk
+	(roNameVeto (roWholeName seat) names sig) = 1 : bk
 	rwBkPutE bk [did, j, rwGateKind did (roWholeName seat) dbd sig, roWholeName seat]
 
 rwGateKind : did name [~dbd] [~sig] ?
-	rwSelfRec dbd did sig = 1 & rwWs dbd name did sig 0 = 1 : 2
+	(rwSelfRec dbd did sig) = 1 & (rwWs dbd name did sig 0) = 1 : 2
 	1
 
 `呼び出し側の私的な束縛: 入口で背骨コピーされて生まれた全体スプレッド座だけ。読み取り専用・門の直接束縛は外の器そのものなので私的ではない`
 rwPrivates : [~seats] caller [~gates] ?
-	rwPrivatesGo seats 0 (rwGatesOf gates caller) (push [0] 0 ' 1~)
+	rwPrivatesGo seats 0 (rwGatesOf gates caller) ((push [0] 0) ' 1~)
 
 rwPrivatesGo : [~cell] j [~fg] [~acc] ?
-	cell ' 1 : rwPrivatesGo (tailC cell) j + 1 fg (rwPrivateSeat (headC cell) j fg acc)
+	cell ' 1 : rwPrivatesGo (tailC cell) (j + 1) fg (rwPrivateSeat (headC cell) j fg acc)
 	acc
 
 rwPrivateSeat : [~seat] j [~fg] [~acc] ?
-	(roWholeName seat) >= 0 & rwGateAt fg j = 0 : [roWholeName seat, acc]
+	(roWholeName seat) >= 0 & (rwGateAt fg j) = 0 : [roWholeName seat, acc]
 	acc
 
 `呼び出し場所の証明: 門のある口全部の引数が証明できる`
 rwSiteOk : [~args] [~gates] caller [~privates] [~fr] [~sig] ?
-	gates ' 1 : rwArgOk (nthC args (headC gates ' 1)) (headC gates) caller privates fr sig * rwSiteOk args (tailC gates) caller privates fr sig
+	gates ' 1 : (rwArgOk (nthC args ((headC gates) ' 1)) (headC gates) caller privates fr sig) * (rwSiteOk args (tailC gates) caller privates fr sig)
 	1
 
 rwArgOk : [~arg] [fid j gate name] caller [~privates] [~fr] [~sig] ?
@@ -2311,7 +2311,7 @@ rwArgOk : [~arg] [fid j gate name] caller [~privates] [~fr] [~sig] ?
 	0
 
 rwArgOkRec : [~arg] name [~privates] [~fr] [~sig] ?
-	rwLin arg name sig = 1 | rwPriv arg privates = 1 | rwFresh arg fr sig = 1
+	(rwLin arg name sig) = 1 | (rwPriv arg privates) = 1 | (rwFresh arg fr sig) = 1
 
 `証明できる呼び出し場所が一つでもある定義の集合 (包みが要る定義)`
 rwNeeded : [~ds] [~pats] [~gates] [~fr] [~sig] ?
@@ -2383,7 +2383,7 @@ rwNeededCall : [tag fid [~args] ~tl] caller [~privates] [~gates] [~fr] [~sig] [~
 	rwNeededList args caller privates gates fr sig (rwNeededCallGo fid args caller privates gates fr sig bk)
 
 rwNeededCallGo : fid [~args] caller [~privates] [~gates] [~fr] [~sig] [~bk] ?
-	roArityOk sig fid (countC args) = 0 : bk
+	(roArityOk sig fid (countC args)) = 0 : bk
 	rwNeededCallOk fid args caller privates (rwGatesOf gates fid) fr sig bk
 
 rwNeededCallOk : fid [~args] caller [~privates] [~fg] [~fr] [~sig] [~bk] ?
@@ -2391,7 +2391,7 @@ rwNeededCallOk : fid [~args] caller [~privates] [~fg] [~fr] [~sig] [~bk] ?
 	bk
 
 rwNeededCallSite : fid [~args] caller [~privates] [~fg] [~fr] [~sig] [~bk] ?
-	rwSiteOk args fg caller privates fr sig = 1 : roBkPut bk fid
+	(rwSiteOk args fg caller privates fr sig) = 1 : roBkPut bk fid
 	bk
 
 `包みの要る定義の門のある座を直接束縛 (符号15) に書き換えた pats`
@@ -2403,15 +2403,15 @@ rwPatsGo : [~ds] [~pats] [~gates] [~needed] [~acc] ?
 	revCons acc
 
 rwSeatsPat : [did [~dps] [~dbd] ~tl] [~seats] [~gates] [~needed] ?
-	roMemBk needed did = 0 : seats
+	(roMemBk needed did) = 0 : seats
 	rwSeatsPatGo seats (rwGatesOf gates did) 0 0
 
 rwSeatsPatGo : [~cell] [~fg] j [~acc] ?
-	cell ' 1 : rwSeatsPatGo (tailC cell) fg j + 1 [rwSeatPat (headC cell) fg j, acc]
+	cell ' 1 : rwSeatsPatGo (tailC cell) fg (j + 1) [rwSeatPat (headC cell) fg j, acc]
 	revCons acc
 
 rwSeatPat : [~seat] [~fg] j ?
-	rwGateAt fg j >= 1 : [15, roWholeName seat]
+	(rwGateAt fg j) >= 1 : [15, roWholeName seat]
 	seat
 
 rwGateAt : [~cell] j ?
@@ -2419,11 +2419,11 @@ rwGateAt : [~cell] j ?
 	0
 
 rwGateAtStep : [~cell] j ?
-	headC cell ' 1 = j : headC cell ' 2
+	(headC cell) ' 1 = j : (headC cell) ' 2
 	rwGateAt (tailC cell) j
 
 rwGateMask : [~fg] ?
-	fg ' 1 : rwPow2 (headC fg ' 1) + rwGateMask tailC fg
+	fg ' 1 : (rwPow2 ((headC fg) ' 1)) + (rwGateMask tailC fg)
 	0
 
 `本体の書き換え: 証明できる呼び出しを符号23 (生の双子への直接呼び出し) にする`
@@ -2473,14 +2473,14 @@ rwWalkItemsOf : [tag [~items] ~tl] caller [~privates] [~gates] [~needed] [~fr] [
 
 rwWalkList : [~cell] caller [~privates] [~gates] [~needed] [~fr] [~sig] ?
 	cell ' 1 : [rwWalk (headC cell) caller privates gates needed fr sig, rwWalkList (tailC cell) caller privates gates needed fr sig]
-	push [0] 0 ' 1~
+	(push [0] 0) ' 1~
 
 rwWalkBlock : [tag [~rows] ~tl] caller [~privates] [~gates] [~needed] [~fr] [~sig] ?
 	[tag, rwWalkRows rows caller privates gates needed fr sig]
 
 rwWalkRows : [~cell] caller [~privates] [~gates] [~needed] [~fr] [~sig] ?
 	cell ' 1 : [rwWalkRow (headC cell) caller privates gates needed fr sig, rwWalkRows (tailC cell) caller privates gates needed fr sig]
-	push [0] 0 ' 1~
+	(push [0] 0) ' 1~
 
 rwWalkRow : [~row] caller [~privates] [~gates] [~needed] [~fr] [~sig] ?
 	row ' 0 = 11 : rwWalkRowB row caller privates gates needed fr sig
@@ -2496,12 +2496,12 @@ rwWalkCall : [tag fid [~args] ~tl] caller [~privates] [~gates] [~needed] [~fr] [
 	rwWalkCallGo fid (rwWalkList args caller privates gates needed fr sig) caller privates gates needed fr sig
 
 rwWalkCallGo : fid [~args] caller [~privates] [~gates] [~needed] [~fr] [~sig] ?
-	roMemBk needed fid = 0 : [4, fid, args]
-	roArityOk sig fid (countC args) = 0 : [4, fid, args]
+	(roMemBk needed fid) = 0 : [4, fid, args]
+	(roArityOk sig fid (countC args)) = 0 : [4, fid, args]
 	rwWalkCallSite fid args caller privates (rwGatesOf gates fid) fr sig
 
 rwWalkCallSite : fid [~args] caller [~privates] [~fg] [~fr] [~sig] ?
-	rwSiteOk args fg caller privates fr sig = 1 : [23, fid, args]
+	(rwSiteOk args fg caller privates fr sig) = 1 : [23, fid, args]
 	[4, fid, args]
 
 
@@ -2510,11 +2510,11 @@ hlRels : [~ds] [~pats] [~sig] [~gates] [~needed] [~memos] ?
 	hlRelsOf ds (hlFix ds pats sig gates needed (hlInit ds sig memos bkEmpty)) 0
 
 hlInit : [~ds] [~sig] [~memos] [~bk] ?
-	ds ' 1 : hlInit (tailC ds) (tailC sig) memos (bkPut bk (headC ds ' 0 % 64) [headC ds ' 0, headC sig ' 1, 0, 1, hlMemoFlag memos (headC ds ' 0)])
+	ds ' 1 : hlInit (tailC ds) (tailC sig) memos (bkPut bk ((headC ds) ' 0 % 64) [(headC ds) ' 0, (headC sig) ' 1, 0, 1, hlMemoFlag memos ((headC ds) ' 0)])
 	bk
 
 hlMemoFlag : [~memos] did ?
-	memoCellOf memos did >= 0 : 1
+	(memoCellOf memos did) >= 0 : 1
 	0
 
 hlLookup : [~bk] id ?
@@ -2522,7 +2522,7 @@ hlLookup : [~bk] id ?
 
 hlLookupGo : [~cell] k id ?
 	k = 0 : hlLookupIn (headC cell) id
-	hlLookupGo (tailC cell) k - 1 id
+	hlLookupGo (tailC cell) (k - 1) id
 
 hlLookupIn : [~cell] id ?
 	cell ' 1 : hlLookupStep (headC cell) cell id
@@ -2574,7 +2574,7 @@ hlRoundGo : did [tmay tshape ~ttl] [~seats] [~ds] [~pats] [~sig] [~gates] [~need
 	hlRoundPut did ear ememo (maxI tmay (maxI hlPatMay seats (hlMaskMay did gates needed))) tshape ds pats sig gates needed bk bk2 changed emay eshape
 
 hlMaskMay : did [~gates] [~needed] ?
-	rwMaskOf did gates needed > 0 : 1
+	(rwMaskOf did gates needed) > 0 : 1
 	0
 
 hlRoundPut : did ear ememo may shape [~ds] [~pats] [~sig] [~gates] [~needed] [~bk] [~bk2] changed emay eshape ?
@@ -2585,7 +2585,7 @@ hlChanged : may shape emay eshape ?
 	1
 
 hlRelsOf : [~ds] [~bk] [~acc] ?
-	ds ' 1 : hlRelsOf (tailC ds) bk [hlRelOf (hlLookup bk (headC ds ' 0)), acc]
+	ds ' 1 : hlRelsOf (tailC ds) bk [hlRelOf (hlLookup bk ((headC ds) ' 0)), acc]
 	hlRevI acc 0
 
 `口数のある定義への呼び出しは引数の置き場自体が割り当てなので、may が無くても解放の対象になる。値定義の取得は置き場が無いので may が要り、共有セルがあればpinで生き残るので形を問わない`
@@ -2647,7 +2647,7 @@ hlTree : [~bk] [~names] [~t] ?
 	[0, 0]
 
 hlName : [~bk] [~names] id ?
-	memI names id = 1 : [0, 4]
+	(memI names id) = 1 : [0, 4]
 	hlNameDef (hlLookup bk id)
 
 hlNameDef : [eid ear emay eshape ememo ~tl] ?
@@ -2718,7 +2718,7 @@ hlArgSafe : [amay ashape ~atl] [~bk] [~names] [~cell] ?
 	0
 
 hlArgsMay : [~bk] [~names] [~cell] ?
-	cell ' 1 : maxI (hlTree bk names (headC cell) ' 0) hlArgsMay bk names (tailC cell)
+	cell ' 1 : maxI ((hlTree bk names (headC cell)) ' 0) hlArgsMay bk names (tailC cell)
 	0
 
 hlGet : [~bk] [~names] [tag [~tt] k ~tl] ?
@@ -2730,10 +2730,10 @@ hlGetGo : [tmay tshape ~ttl] ?
 	[tmay, 0]
 
 hlSlice : [~bk] [~names] [tag [~tt] k ~tl] ?
-	[maxI 1 (hlTree bk names tt ' 0), 2]
+	[maxI 1 ((hlTree bk names tt) ' 0), 2]
 
 hlSliceB : [~bk] [~names] [tag [~tt] [~lo] [~hi] ~tl] ?
-	[maxI 1 (maxI (hlTree bk names tt ' 0) (maxI (hlTree bk names lo ' 0) (hlTree bk names hi ' 0))), 2]
+	[maxI 1 (maxI ((hlTree bk names tt) ' 0) (maxI ((hlTree bk names lo) ' 0) ((hlTree bk names hi) ' 0))), 2]
 
 hlBracket : [~bk] [~names] [tag [~inner] ~tl] ?
 	inner ' 0 = 16 : hlItemsOf bk names inner
@@ -2769,11 +2769,11 @@ rwSigGo : [~ds] [~sig] [~memos] [~gates] [~needed] [~rels] raw [~acc] ?
 	[revCons acc, raw, 0]
 
 rwSigDef : [did [~dps] [~dbd] ~tl] [~entry] [~ds] [~sig] [~memos] [~gates] [~needed] [~rels] raw [~acc] ?
-	memoCellOf memos did >= 0 | roMemBk needed did = 1 : rwSigGo (tailC ds) (tailC sig) memos gates needed (tailC rels) raw + 1 [[did, entry ' 1, entry ' 2, raw, rwMaskOf did gates needed, headW rels], acc]
+	(memoCellOf memos did) >= 0 | (roMemBk needed did) = 1 : rwSigGo (tailC ds) (tailC sig) memos gates needed (tailC rels) (raw + 1) [[did, entry ' 1, entry ' 2, raw, rwMaskOf did gates needed, headW rels], acc]
 	rwSigGo (tailC ds) (tailC sig) memos gates needed (tailC rels) raw [[did, entry ' 1, entry ' 2, -1, 0, headW rels], acc]
 
 rwMaskOf : did [~gates] [~needed] ?
-	roMemBk needed did = 1 : rwGateMask (rwGatesOf gates did)
+	(roMemBk needed did) = 1 : rwGateMask (rwGatesOf gates did)
 	0
 
 `拡張 sig から [生の双子の番号, 口数, 門のマスク, 解放可] を引く`
@@ -2785,19 +2785,19 @@ fnRawAGo : [~cell] id ?
 	[-1, -1, 0, 0]
 
 fnRawAStep : [~cell] id ?
-	headC cell ' 0 = id : [headC cell ' 3, headC cell ' 1, headC cell ' 4, headC cell ' 5]
+	(headC cell) ' 0 = id : [(headC cell) ' 3, (headC cell) ' 1, (headC cell) ' 4, (headC cell) ' 5]
 	fnRawAGo (tailC cell) id
 
 `門の包み: 門のある口だけ背骨をコピーして生の双子を呼ぶ。作業領域は present を受ける i32 局所1個`
 genGateWrapper : arity mask rawIdx nd ?
-	codeEntry (cat [0] (cat (genGateArgs 0 arity mask nd [0] ' 1~) callB rawIdx))
+	codeEntry (cat [0] (cat ((genGateArgs 0 arity mask nd [0]) ' 1~) callB rawIdx))
 
 genGateArgs : j arity mask nd [~acc] ?
-	j < arity : genGateArgs j + 1 arity mask nd (cat acc (genGateArg j mask nd arity))
+	j < arity : genGateArgs (j + 1) arity mask nd (cat acc (genGateArg j mask nd arity))
 	acc
 
 genGateArg : j mask nd arity ?
-	mask / rwPow2 j % 2 = 1 : catL [lg j, ic 0, callB (nd + 4)]
+	mask / (rwPow2 j) % 2 = 1 : catL [lg j, ic 0, callB (nd + 4)]
 	lg j
 
 
@@ -2820,15 +2820,15 @@ asEntryAssert : [eid ear esz [~asrt] ~tl] ?
 	asrt
 
 asSeatsPatGo : [~cell] [~asrt] j [~acc] ?
-	cell ' 1 : asSeatsPatGo (tailC cell) asrt j + 1 [asSeatPat (headC cell) (asShapesAt asrt j), acc]
+	cell ' 1 : asSeatsPatGo (tailC cell) asrt (j + 1) [asSeatPat (headC cell) (asShapesAt asrt j), acc]
 	revCons acc
 
 asShapesAt : [~cell] j ?
 	cell ' 1 : asShapesAtStep cell j
-	push [0] 0 ' 1~
+	(push [0] 0) ' 1~
 
 asShapesAtStep : [~cell] j ?
-	headC cell ' 0 = j : asShapesOf (headC cell)
+	(headC cell) ' 0 = j : asShapesOf (headC cell)
 	asShapesAt (tailC cell) j
 
 asShapesOf : [mouth [~shapes] ~tl] ?
@@ -2839,7 +2839,7 @@ asSeatPat : [~seat] [~shapes] ?
 	seat
 
 asSeatPatGo : [~seat] [~shapes] ?
-	asScalarOne shapes = 1 : asSeatShape seat shapes
+	(asScalarOne shapes) = 1 : asSeatShape seat shapes
 	seat
 
 asScalarOne : [~cell] ?
@@ -2847,7 +2847,7 @@ asScalarOne : [~cell] ?
 	0
 
 asScalarOneStep : [~cell] ?
-	headC cell ' 0 = 1 & headC cell ' 1 = 1 : 1
+	(headC cell) ' 0 = 1 & (headC cell) ' 1 = 1 : 1
 	asScalarOne (tailC cell)
 
 `座が [[~h] [~t]] なら [16, h, t, shapes]、それ以外は元の座`
@@ -2856,11 +2856,11 @@ asSeatShape : [~seat] [~shapes] ?
 	seat
 
 asSeatElems : [tag [~elems] ~tl] [~shapes] ?
-	countC elems = 2 : asSeatTwo elems shapes
+	(countC elems) = 2 : asSeatTwo elems shapes
 	[14, elems]
 
 asSeatTwo : [~elems] [~shapes] ?
-	asNestedName (headC elems) >= 0 & asNestedName (headC (tailC elems)) >= 0 : [16, asNestedName (headC elems), asNestedName (headC (tailC elems)), shapes]
+	(asNestedName (headC elems)) >= 0 & (asNestedName (headC (tailC elems))) >= 0 : [16, asNestedName (headC elems), asNestedName (headC (tailC elems)), shapes]
 	[14, elems]
 
 asNestedName : [~el] ?
@@ -2868,7 +2868,7 @@ asNestedName : [~el] ?
 	-1
 
 asNestedElems : [tag [~elems] ~tl] ?
-	countC elems = 1 : asNestedEl (headC elems)
+	(countC elems) = 1 : asNestedEl (headC elems)
 	-1
 
 asNestedEl : [~el] ?
@@ -2880,33 +2880,33 @@ genAssertSeat : [~sig] [~inputs] nd [~nmap] sb j [tag h t [~shapes] ~tl] ?
 	catL [lg j, callB (nd + 1), [4, 64], lg j, loadB 0, ic 1, byte 81, [4, 64], bindAssertOne nmap sb j h t, byte 5, bindProjSpread nmap sb j 0 h nd, bindProjSpread nmap sb j 1 t nd, byte 11, byte 5, bindProjSpread nmap sb j 0 h nd, bindProjSpread nmap sb j 1 t nd, byte 11]
 
 bindAssertOne : [~nmap] sb j h t ?
-	catL [lg j, ls (localOf nmap h), ic32 1, ls (localOf nmap h + 1), ic 0, ls (localOf nmap t), ic32 1, ls (localOf nmap t + 1)]
+	catL [lg j, ls (localOf nmap h), ic32 1, ls ((localOf nmap h) + 1), ic 0, ls (localOf nmap t), ic32 1, ls ((localOf nmap t) + 1)]
 
 
 `==== モジュールの組み立て ====`
 maxArityGo : [~cell] mx ?
-	cell ' 1 : maxArityGo (tailC cell) (maxI mx (headC cell ' 1))
+	cell ' 1 : maxArityGo (tailC cell) (maxI mx ((headC cell) ' 1))
 	mx
 
 arityType : a ?
 	a = 0 : [96, 0, 2, 126, 127]
-	cat (cat (cat [96] (uleb a)) (repB 126 a [0] ' 1~)) [2, 126, 127]
+	cat (cat (cat [96] (uleb a)) ((repB 126 a [0]) ' 1~)) [2, 126, 127]
 
 arityTypesGo : a mx [~acc] ?
-	a <= mx : arityTypesGo a + 1 mx (cat acc arityType a)
+	a <= mx : arityTypesGo (a + 1) mx (cat acc arityType a)
 	acc
 
 helperTypes : [96, 1, 126, 1, 126, 96, 1, 126, 1, 127, 96, 2, 126, 126, 2, 126, 127, 96, 3, 126, 126, 126, 2, 126, 127, 96, 2, 126, 126, 1, 126, 96, 0, 1, 126, 96, 1, 126, 0]
 
 genTypesContent : [~ds] [~sig] ?
-	cat (uleb (maxArityGo sig 0 + 8)) (cat (arityTypesGo 0 (maxArityGo sig 0) [0] ' 1~) helperTypes)
+	cat (uleb ((maxArityGo sig 0) + 8)) (cat ((arityTypesGo 0 (maxArityGo sig 0) [0]) ' 1~) helperTypes)
 
 genFuncsGo : [~cell] [~sig] [~acc] ?
-	cell ' 1 : genFuncsGo (tailC cell) sig (cat acc (uleb (sigArity sig (headC cell ' 0))))
+	cell ' 1 : genFuncsGo (tailC cell) sig (cat acc (uleb (sigArity sig ((headC cell) ' 0))))
 	acc
 
 genFuncsContent : [~ds] [~sig] nv0 ?
-	cat (uleb (countC ds + nv0 + 8)) (cat (genFuncsGo ds sig [0] ' 1~) (cat (genRawTypes sig [0] ' 1~) (cat (uleb (maxArityGo sig 0 + 1)) (cat (uleb (maxArityGo sig 0 + 2)) (cat (uleb (maxArityGo sig 0 + 3)) (cat (uleb (maxArityGo sig 0 + 4)) (cat (uleb (maxArityGo sig 0 + 5)) (cat (uleb (maxArityGo sig 0 + 6)) (cat (uleb (maxArityGo sig 0 + 7)) (uleb (maxArityGo sig 0 + 7)))))))))))
+	cat (uleb ((countC ds) + nv0 + 8)) (cat ((genFuncsGo ds sig [0]) ' 1~) (cat ((genRawTypes sig [0]) ' 1~) (cat (uleb ((maxArityGo sig 0) + 1)) (cat (uleb ((maxArityGo sig 0) + 2)) (cat (uleb ((maxArityGo sig 0) + 3)) (cat (uleb ((maxArityGo sig 0) + 4)) (cat (uleb ((maxArityGo sig 0) + 5)) (cat (uleb ((maxArityGo sig 0) + 6)) (cat (uleb ((maxArityGo sig 0) + 7)) (uleb ((maxArityGo sig 0) + 7)))))))))))
 
 `生の双子の型番号 (定義の順。包みの型は口数そのもの)`
 genRawTypes : [~sig] [~acc] ?
@@ -2919,13 +2919,13 @@ genRawType : [~entry] [~acc] ?
 
 `global は6つ: heap・遅延スタック (scratch の下)・深さ・memoDirty・heapTail・heapFree。自由リストの64バケツは静的領域の65024..65536 (sinkは65016)、ヒープは65536から`
 genGlobalContent : [~sig] ?
-	cat [6, 126, 1, 66] (cat (sleb 65536) (cat [11, 126, 1, 66] (cat (sleb (8589934592 - 8 * (2 * maxArityGo sig 0 + 4))) [11, 127, 1, 65, 0, 11, 127, 1, 65, 0, 11, 126, 1, 66, 0, 11, 126, 1, 66, 128, 252, 3, 11])))
+	cat [6, 126, 1, 66] (cat (sleb 65536) (cat [11, 126, 1, 66] (cat (sleb (8589934592 - 8 * (2 * (maxArityGo sig 0) + 4))) [11, 127, 1, 65, 0, 11, 127, 1, 65, 0, 11, 126, 1, 66, 0, 11, 126, 1, 66, 128, 252, 3, 11])))
 
 genExportsContent : [~ds] [~tab] ?
-	cat (uleb (countC ds + 1)) (cat [6, 109, 101, 109, 111, 114, 121, 2, 0] (genExports tab ds 0 [0] ' 1~))
+	cat (uleb ((countC ds) + 1)) (cat [6, 109, 101, 109, 111, 114, 121, 2, 0] ((genExports tab ds 0 [0]) ' 1~))
 
 genCodesContent : [~ds] [~pats] [~sig] [~nv] [~inputs] [~memos] nv0 [~subs] fold ?
-	cat (uleb (countC ds + nv0 + 8)) (cat (genCodesJoin (genCodesGo sig ds ds pats (countC ds + nv0) nv inputs memos 0 0 subs fold)) (genHelpers (countC ds + nv0)))
+	cat (uleb ((countC ds) + nv0 + 8)) (cat (genCodesJoin (genCodesGo sig ds ds pats ((countC ds) + nv0) nv inputs memos 0 0 subs fold)) (genHelpers ((countC ds) + nv0)))
 
 #genModule2 : [~defs] [~pats] [~sig] [~tab] ?
 	defs ' 1 : genModuleGo3 defs pats sig tab (inputsList defs sig tab) 1
@@ -2961,7 +2961,7 @@ genModuleGo4d2 : [~ds] [~pats] [~sig] [~tab] [~inputs] [~memos] fold [~gates] [~
 	genModuleGo4e ds pats tab inputs memos fold (rwSig ds sig memos gates needed rels)
 
 genModuleGo4e : [~ds] [~pats] [~tab] [~inputs] [~memos] fold [[~sig2] rawCount ~tl] ?
-	genModuleGo5 ds pats sig2 tab inputs memos (rawCount - countC ds) fold
+	genModuleGo5 ds pats sig2 tab inputs memos (rawCount - (countC ds)) fold
 
 genModuleGo5 : [~ds] [~pats] [~sig] [~tab] [~inputs] [~memos] nv0 fold ?
 	cat (cat (cat (cat (cat (cat [0, 97, 115, 109, 1, 0, 0, 0] section 1 (genTypesContent ds sig)) section 3 (genFuncsContent ds sig nv0)) section 5 [1, 4, 128, 128, 8]) section 6 (genGlobalContent sig)) section 7 (genExportsContent ds tab)) section 10 (genCodesContent ds pats sig (nvIds ds pats sig) inputs memos nv0 (substLive ds sig inputs memos) fold)

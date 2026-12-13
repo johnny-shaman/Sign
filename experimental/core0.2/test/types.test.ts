@@ -358,7 +358,7 @@ test("type file: point-free forms, products, spreads and defaults", () => {
 
 test("type file: what cannot be followed stays unknown, honestly", () => {
   const src = [
-    "sum : n ? (n < 1 & 0) | n + sum (n - 1)", // recursion, traced through the fixed point
+    "sum : n ? (n < 1 & 0) | n + (sum (n - 1))", // recursion, traced through the fixed point
     "twice : f x ? f (f x)", // a parameter is A by birth: the reader reads a construct, and so does the type
     "use : f x ? @f x", // opening a parameter's address: the pointed function's type is not visible
   ].join("\n");
@@ -369,7 +369,7 @@ test("type file: what cannot be followed stays unknown, honestly", () => {
       "twice : A -> A -> [A [A A]]",
       "use   : A -> A -> ?",
       "sizes",
-      "sum   : 16",
+      "sum   : 17", // the bracket around the recursive call is a node in the size
       "twice : 7",
       "use   : 5",
     ].join("\n"),

@@ -36,7 +36,7 @@ const program = [
   "torange : x ? x ~ 5",
   "p : $inc",
   "open : @p",
-  "sum : n ? (n < 1 & 0) | n + sum (n - 1)",
+  "sum : n ? (n < 1 & 0) | n + (sum (n - 1))",
   "use : f x ? @f x",
   "h : w 5",
   "r : w2 ~ 9",

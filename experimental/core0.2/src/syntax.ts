@@ -501,7 +501,16 @@ function parseCore(segment: string, line: number, defs: ReadonlyMap<string, DefE
     if (rowTexts.length === 0) return { type: "literal", text: "[]" };
     let effective = rowTexts.join(" ");
     if (rowTexts.length > 1) {
-      const rowTrees = rowTexts.map((rt) => parseLineExpression(rt, line, defs));
+      // A row that does not read alone (an operator waiting
+      // for the next row, say) is not a field row: the whole
+      // bracket is one expression spread over lines.
+      let rowTrees: Tree[] | undefined;
+      try {
+        rowTrees = rowTexts.map((rt) => parseLineExpression(rt, line, defs));
+      } catch {
+        rowTrees = undefined;
+      }
+      if (rowTrees !== undefined) {
       const isField = (t: Tree): boolean =>
         t.type === "infix" && t.op === ":" && t.left.type === "name" &&
         !(t.right.type === "infix" && t.right.op === ":");
@@ -519,6 +528,7 @@ function parseCore(segment: string, line: number, defs: ReadonlyMap<string, DefE
             return { name: (infix.left as Extract<Tree, { type: "name" }>).text, value: infix.right };
           }),
         };
+      }
       }
       effective = rowTexts.join(" ");
     }
@@ -1126,19 +1136,24 @@ function parseExpressionItems(items: readonly Item[], line: number, defs: Readon
   const genHoleName = (): string => `$p${holeCount++}`;
 
   /**
-   * Parse one segment: terms and tier 12-22 operators. Terms fold by
-   * the coproduct machine; a tight operator combines the last element
-   * with the next element — reaching into an open function chain to
-   * take its most recent argument (P1: `f x + 1 y` is f (x + 1) y).
+   * Parse one segment: terms and tier 12-22 operators. The
+   * coproduct (space, tier 11 in this numbering; apply is
+   * 10.4 and add 13 in the guide table's numbering, the
+   * relative order the same) binds LOOSER than every tight
+   * operator, so a segment is a sequence of elements, each
+   * element a tight-operator expression over single terms,
+   * and the elements fold by the coproduct machine (P1).
+   * That is what makes `f x + 1` read f (x + 1) whether or
+   * not the application is already closed, `x + f y` read
+   * (x + f) y, `1 2 + 3` read 1 (2 + 3), and `f xs ' 1`
+   * read f (xs ' 1) — get (tier 18 here, 17 in the guide)
+   * binds stronger than application, so `headC cell ' 0`
+   * is headC (cell ' 0), never (headC cell) ' 0. Loose
+   * operators cut the segment before this: product (9)
+   * and `==` (8) stand outside application, so `f x , y`
+   * is (f x) , y and `f x == y` is (f x) == y.
    */
   const parseSegment = (): Tree => {
-    const values: Tree[] = [];
-    const ops: { op: string; tier: number }[] = [];
-    let machine: StackEntry[] = [];
-    // A pending `'` takes exactly one term as its literal key
-    // (R26): the next term already belongs after the get.
-    let keyOpPending = false;
-
     // Decision A (2026-12-04): an order chain is a range of
     // three terms at most. The tier-13 operators this segment
     // consumes are noted in order; a maximal run of order
@@ -1148,8 +1163,7 @@ function parseExpressionItems(items: readonly Item[], line: number, defs: Readon
     // operator (`=` / `!=`) breaks the run, so a sequence
     // mixing order and equality keeps its current reading;
     // tighter operators folded into the terms do not break
-    // it. The counter is shared with parseDetached, which
-    // consumes operators on this segment's behalf.
+    // it. The counter is segment-wide, as before.
     let orderRunDir = 0;
     let orderRunLen = 0;
     const noteComparison = (op: string): void => {
@@ -1171,132 +1185,65 @@ function parseExpressionItems(items: readonly Item[], line: number, defs: Readon
       }
     };
 
-    const finishMachine = (): void => {
-      if (machine.length > 0) {
-        values.push(stackTree(machine, line, genHoleName));
-        machine = [];
-      }
-    };
-    const resolveOp = (): void => {
-      const { op } = ops.pop() as { op: string; tier: number };
-      const right = values.pop() as Tree;
-      const left = values.pop() as Tree;
-      values.push(infix(op, left, right));
-    };
-
-    // The right operand of an operator that reached into an open
-    // chain: one machine element, plus any tighter operators on it.
-    // A following operator at the same tier is taken in only when
-    // it continues a right-associative reading: a RIGHT_ASSOC
-    // operator, or the same equality operator the operand was
-    // detached for (a maximal run of one equality operator folds
-    // right).
-    const parseDetached = (boundTier: number, boundOp?: string): Tree => {
-      const m: StackEntry[] = [];
-      let consumed = false;
-      while (peek()?.role === "term") {
-        feedTerm(m, (peek() as { tree: Tree }).tree, defs, line);
-        pos += 1;
-        consumed = true;
-        const top = m[m.length - 1] as StackEntry;
-        if (top.kind === "A") break; // the element is complete
-      }
-      if (!consumed) throw new SignSyntaxError(line, "an operator is missing its operand");
-      let left = stackTree(m, line, genHoleName);
-      for (;;) {
-        const item = peek();
-        if (item === undefined || item.role !== "op" || !TIGHT_SET.has(item.op)) break;
-        const tier = tierOf(item.op);
-        if (
-          tier < boundTier ||
-          (tier === boundTier &&
-            !RIGHT_ASSOC.has(item.op) &&
-            !(boundOp === item.op && EQUALITY_CHAIN_OPS.has(item.op)))
-        ) break;
-        noteComparison(item.op);
-        pos += 1;
-        const right = parseDetached(tier, item.op);
-        left = infix(item.op, left, right);
-      }
-      return left;
-    };
-
-    for (;;) {
+    const parsePrimary = (): Tree => {
       const item = peek();
-      if (item === undefined) break;
-      if (item.role === "term") {
-        if (keyOpPending && machine.length > 0) {
-          // The key is complete: resolve the get now and let the
-          // coming term stack after it (alpha1 reads `x ' k v` as
-          // (construct (' x k) v)).
-          finishMachine();
-          while (ops.length > 0) {
-            const wasGet = (ops[ops.length - 1] as { op: string }).op === "'";
-            resolveOp();
-            if (wasGet) break;
-          }
-          keyOpPending = false;
-          machine = [{ tree: values.pop() as Tree, kind: "A" }];
-        }
-        feedTerm(machine, item.tree, defs, line);
-        pos += 1;
-        continue;
-      }
-      const op = item.op;
-      if (!TIGHT_SET.has(op)) break; // a tier 1-9 operator: the segment ends
-      const tier = tierOf(op);
-      noteComparison(op);
-
-      // Unwind: the operator takes the open chain's last fed argument
-      // as its left operand, and the result is fed back into the chain.
-      const top = machine[machine.length - 1];
-      if (top !== undefined && top.kind === "L" && top.chain !== undefined) {
-        const stage = top.chain.find((s) => s.arityLeft > 0);
-        if (stage !== undefined && stage.fed.length > 0) {
-          pos += 1;
-          stage.holeAt.delete(stage.fed.length - 1);
-          const argLeft = stage.fed.pop() as Tree;
-          stage.arityLeft += 1;
-          const right = parseDetached(tier, op);
-          const combined = infix(op, argLeft, right);
-          machine[machine.length - 1] = feedChain(top.chain, combined);
-          continue;
-        }
-      }
-
-      finishMachine();
-      if (values.length === 0) {
+      if (item === undefined || item.role !== "term") {
         throw new SignSyntaxError(line, "an operator is missing its operand");
       }
-      // Unwind tighter operators first. At the same tier the
-      // pending operator resolves (the left fold), except when
-      // the incoming operator is right-associative there, or
-      // when pending and incoming are the same equality
-      // operator — a maximal run of one equality operator
-      // folds right, so the pending one stays open.
-      while (ops.length > 0) {
-        const pending = ops[ops.length - 1] as { op: string; tier: number };
-        if (pending.tier > tier) { resolveOp(); continue; }
-        if (
-          pending.tier === tier &&
-          !RIGHT_ASSOC.has(op) &&
-          !(pending.op === op && EQUALITY_CHAIN_OPS.has(op))
-        ) { resolveOp(); continue; }
-        break;
-      }
-      ops.push({ op, tier });
-      if (op === "'") keyOpPending = true;
       pos += 1;
+      return item.tree;
+    };
+
+    // One element: a tight-operator expression over single
+    // terms, precedence-climbing by tier. At the bound tier
+    // only `sameTierOp` continues — a right-associative
+    // operator (`^`, `@`) or one equality operator folding
+    // its chain right; every other same-tier operator is
+    // left for the caller, which is the left fold.
+    const parseTight = (minTier: number, sameTierOp?: string): Tree => {
+      let left = parsePrimary();
+      for (;;) {
+        const item = peek();
+        if (item === undefined || item.role !== "op" || !TIGHT_SET.has(item.op)) return left;
+        const op = item.op;
+        const tier = tierOf(op);
+        if (tier < minTier) return left;
+        if (tier === minTier && sameTierOp !== undefined && op !== sameTierOp) return left;
+        noteComparison(op);
+        pos += 1;
+        let right: Tree;
+        if (op === "'") {
+          // A get takes exactly one term as its literal key
+          // (R26): `xs ' 1 + 5` is (xs ' 1) + 5, and the
+          // term after the key is the next element
+          // (`x ' k v` is (construct (' x k) v)). The one
+          // continuation inside the key side is the mirror
+          // get `@` at the same tier, right-associative:
+          // `a ' b @ c` keeps its old reading a ' (b @ c).
+          right = parsePrimary();
+          if (peekOp() === "@") {
+            pos += 1;
+            right = infix("@", right, parseTight(tier, "@"));
+          }
+        } else if (RIGHT_ASSOC.has(op) || EQUALITY_CHAIN_OPS.has(op)) {
+          right = parseTight(tier, op);
+        } else {
+          right = parseTight(tier + 1);
+        }
+        left = infix(op, left, right);
+      }
+    };
+
+    const machine: StackEntry[] = [];
+    for (;;) {
+      const item = peek();
+      if (item === undefined || item.role !== "term") break;
+      feedTerm(machine, parseTight(0), defs, line);
     }
-    finishMachine();
-    if (values.length === 0) {
+    if (machine.length === 0) {
       throw new SignSyntaxError(line, "an operator is missing its operand");
     }
-    while (ops.length > 0) resolveOp();
-    if (values.length !== 1) {
-      throw new SignSyntaxError(line, "could not read the whole line");
-    }
-    return values[0] as Tree;
+    return stackTree(machine, line, genHoleName);
   };
 
   const parseLevel = (level: number): Tree => {

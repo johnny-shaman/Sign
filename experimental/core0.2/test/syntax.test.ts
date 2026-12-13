@@ -516,3 +516,26 @@ test("a written !_ reads as the void term, not as the ! mark on _", () => {
   assert.equal(other?.type, "marked");
   if (other?.type === "marked") assert.equal(other.core.type, "name");
 });
+
+test("tight operators bind stronger than application; loose ones stand outside (2026-12-13)", () => {
+  const read = (src: string): string =>
+    readProgram(src).rows.map((r) => printTree(r.tree)).join(" | ");
+  // Add (guide tier 13) over apply (10.4): closed or open,
+  // the operator folds into the last argument.
+  assert.equal(read("f : x? x * 10\nf 3 + 1"), "(? [x] (mul x 10)) | (apply f (add 3 1))");
+  assert.equal(read("f : a b? a * b\nf 2 3 + 1"), "(? [a b] (mul a b)) | (apply (apply f 2) (add 3 1))");
+  // The mirror: x + f y is (x + f) y, the guide's own warning.
+  assert.equal(read("f : x? x * 10\n1 + f 3"), "(? [x] (mul x 10)) | (construct (add 1 f) 3)");
+  // Construct is coproduct too: 1 2 + 3 is 1 (2 + 3).
+  assert.equal(read("1 2 + 3"), "(construct 1 (add 2 3))");
+  // Comparison and range are tight; product and == are loose.
+  assert.equal(read("f : x? x\nf 3 < 5"), "(? [x] x) | (apply f (less 3 5))");
+  assert.equal(read("f : x? x\nf 1 ~ 3"), "(? [x] x) | (apply f (range 1 3))");
+  assert.equal(read("f : x? x * 10\nf 3 , 4"), "(? [x] (mul x 10)) | (product (apply f 3) 4)");
+  assert.equal(read("f : x? x * 10\nf 3 == 40"), "(? [x] (mul x 10)) | (equal (apply f 3) 40)");
+  // Get (guide tier 17) binds stronger than application:
+  // headC cell ' 0 is headC (cell ' 0). Getting a call's
+  // result takes brackets: (headC cell) ' 0.
+  assert.equal(read("f : x? x * 10\nxs : 10 20\nf xs ' 1"), "(? [x] (mul x 10)) | (construct 10 20) | (apply f (get_prop xs 1))");
+  assert.equal(read("xs : 10 20\nxs ' 1 + 5"), "(construct 10 20) | (add (get_prop xs 1) 5)");
+});

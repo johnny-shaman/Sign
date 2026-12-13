@@ -238,6 +238,10 @@ test("self-hosting stage 2: the Sign-written compiler compiles prog1 (value defs
   checkProgram("prog1.sn", { f: [3n, 4n] }, { x: 46n, y: 92n, f: 7n, r: 138n });
 });
 
+test("self-hosting: prog8 (spec reading — tight operators bind stronger than application, == stands outside)", () => {
+  checkProgram("prog8.sn", {}, { answer: 40n, eq: 40n, get1: 200n, cmp: 30n, neg: 299n, neg1: -10n });
+});
+
 test("self-hosting stage 2: prog2 (parentheses, precedence, a one-mouth call)", () => {
   checkProgram("prog2.sn", { g: [5n] }, { g: 25n, s: 55n, t: 25n });
 });

@@ -36,7 +36,7 @@ const program = [
   "`demo48 — 文字と文字列：文字列は文字の List。字句読みの道具がコンパイル段に揃った`",
   "line : `inc : x ? x + 1`",
   "sp : ` ` ' 0",
-  "len : s ? ((s ' 0) & 1 + len (s ' 1~)) | 0",
+  "len : s ? ((s ' 0) & 1 + (len (s ' 1~))) | 0",
   "cntSp : s ? ((s ' 0) & (((s ' 0) = sp & 1) | 0) + cntSp (s ' 1~)) | 0",
   "head : s ? s ' 0",
   "tail : s ? s ' -1",

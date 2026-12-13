@@ -354,9 +354,9 @@ test("riscv: branches — comparisons, chains, logic, and recursion that stops",
     "abs : x ? (x < 0 & (0 - x)) | x",
     "a1 : abs (0 - 7)",
     "a2 : abs 5",
-    "sum : n ? (n < 1 & 0) | (n + sum (n - 1))",
+    "sum : n ? (n < 1 & 0) | (n + (sum (n - 1)))",
     "s5 : sum 5",
-    "fib : n ? (n < 2 & n) | (fib (n - 1) + fib (n - 2))",
+    "fib : n ? (n < 2 & n) | ((fib (n - 1)) + (fib (n - 2)))",
     "f10 : fib 10",
     "w : 3 < 5",
     "ch : 1 < 2 < 3",
@@ -1081,8 +1081,8 @@ test("riscv header: a recursive walk over an open slice — len and cnt, with th
   // own part in this piece is the reader's
   // registration, exercised by the next test.
   const src = [
-    "len : s ? ((s ' 0) & 1 + len (s ' 1~)) | 0",
-    "cnt : s ? ((s ' 0) & (((s ' 0) = 97 & 1) | 0) + cnt (s ' 1~)) | 0",
+    "len : s ? ((s ' 0) & 1 + (len (s ' 1~))) | 0",
+    "cnt : s ? ((s ' 0) & (((s ' 0) = 97 & 1) | 0) + (cnt (s ' 1~))) | 0",
     "n1 : len [1 2 3]",
     "n2 : cnt [97 98 97]",
     "n3 : len [5]",
@@ -1115,7 +1115,7 @@ test("riscv header: the header speaks at read time — a multi-mouth self-call, 
   // too-wide arity still compiles — the shape
   // speaks — and the walk answers by the shape.
   const walk = [
-    "len : s ? ((s ' 0) & 1 + len (s ' 1~)) | 0",
+    "len : s ? ((s ' 0) & 1 + (len (s ' 1~))) | 0",
     "n1 : len [1 2 3]",
   ].join("\n");
   const wide = headerFromTypeFile(["len : A -> A -> A", "n1 : A"].join("\n"));
@@ -1130,8 +1130,8 @@ test("riscv header: demo50's walk over a handed-in source — the recursive len 
   // fixed, len and cnt compile as written, over
   // the input's open slice.
   const src = [
-    "len : s ? ((s ' 0) & 1 + len (s ' 1~)) | 0",
-    "cnt : s ? ((s ' 0) & (((s ' 0) = ch & 1) | 0) + cnt (s ' 1~)) | 0",
+    "len : s ? ((s ' 0) & 1 + (len (s ' 1~))) | 0",
+    "cnt : s ? ((s ' 0) & (((s ' 0) = ch & 1) | 0) + (cnt (s ' 1~))) | 0",
     "n : len src",
     "c : cnt src",
     "top : src ' 0",
@@ -1445,8 +1445,8 @@ test("riscv tail calls: non-tail recursion still nests and answers as before", {
   // wrapper as ordinary calls, and the answers are
   // the value stage's.
   const src = [
-    "sum : n ? (n < 1 & 0) | (n + sum (n - 1))",
-    "fib : n ? (n < 2 & n) | (fib (n - 1) + fib (n - 2))",
+    "sum : n ? (n < 1 & 0) | (n + (sum (n - 1)))",
+    "fib : n ? (n < 2 & n) | ((fib (n - 1)) + (fib (n - 2)))",
     "s : sum 100",
     "f : fib 15",
   ].join("\n");

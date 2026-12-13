@@ -374,8 +374,8 @@ test("compiler: != / !== — the surviving-side law and right-folded chains (202
 
 test("compiler branches: recursion written with & and | really terminates", () => {
   const src = [
-    "sum : n ? (n < 1 & 0) | n + sum (n - 1)",
-    "fib : n ? (n < 2 & n) | fib (n - 1) + fib (n - 2)",
+    "sum : n ? (n < 1 & 0) | n + (sum (n - 1))",
+    "fib : n ? (n < 2 & n) | (fib (n - 1)) + (fib (n - 2))",
     "s5 : sum 5",
     "f10 : fib 10",
   ].join("\n");
@@ -518,7 +518,7 @@ test("compiler blocks: recursion and closure answers through a block body", () =
     "add : m n ? m + n",
     "sum : n ?",
     "  n < 1 : 0",
-    "  n + sum (n - 1)",
+    "  n + (sum (n - 1))",
     "pick : x ?",
     "  x < 0 : add 1",
     "  add 2", // branches answering different delays
@@ -658,7 +658,7 @@ test("compiler structures: fields are (value, flag) pairs — a certainly-!_ fie
     "  x : n",
     "  y : n * 10",
     "]",
-    "mkv : mk 5 ' y", // a function answering a structure
+    "mkv : (mk 5) ' y", // a function answering a structure
     "inc : x ? x + 1",
     "hold :",
     "  f : $inc",
@@ -1125,10 +1125,10 @@ test("compiler strings: # writes a string's chars in order, and a char writes it
 
 test("compiler strings: recursion walks a string by slices — length and a char count", () => {
   const src = [
-    "sumRow : s ? ((s ' 0) & (s ' 0) + sumRow (s ' 1~)) | 0",
+    "sumRow : s ? ((s ' 0) & (s ' 0) + (sumRow (s ' 1~))) | 0",
     "tot : sumRow [1 2 3]",
-    "len : s ? ((s ' 0) & 1 + len (s ' 1~)) | 0",
-    "cntA : s ? ((s ' 0) & (((s ' 0) = \\a & 1) | 0) + cntA (s ' 1~)) | 0",
+    "len : s ? ((s ' 0) & 1 + (len (s ' 1~))) | 0",
+    "cntA : s ? ((s ' 0) & (((s ' 0) = \\a & 1) | 0) + (cntA (s ' 1~))) | 0",
     "n1 : len `hello`",
     "n2 : cntA `banana`",
     "n3 : len ``", // an empty string is !_ here, as an empty row is

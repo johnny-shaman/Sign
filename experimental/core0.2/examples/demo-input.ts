@@ -36,8 +36,8 @@ type Exported = (...args: bigint[]) => [bigint, number];
 
 const program = [
   "`demo50 — 入力：ホストが @ の側から渡したソースを読む`",
-  "len : s ? ((s ' 0) & 1 + len (s ' 1~)) | 0",
-  "cnt : s ? ((s ' 0) & (((s ' 0) = ch & 1) | 0) + cnt (s ' 1~)) | 0",
+  "len : s ? ((s ' 0) & 1 + (len (s ' 1~))) | 0",
+  "cnt : s ? ((s ' 0) & (((s ' 0) = ch & 1) | 0) + (cnt (s ' 1~))) | 0",
   "n : len src",
   "c : cnt src",
   "top : src ' 0",

@@ -12,7 +12,7 @@ export const PROGRAM = [
   "\tx * 2",
   "sum : n ?",
   "\tn < 1 : 0",
-  "\tn + sum (n - 1)",
+  "\tn + (sum (n - 1))",
   "proc : x ?",
   "\tx + 1",
   "\tx * 10",

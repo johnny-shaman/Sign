@@ -9,7 +9,7 @@ import { evaluateProgram, printValue } from "../src/evaluate.js";
 // answered wrongly) when it is not.
 const program = [
   "`自前のスタック機械の例：深い非末尾の再帰`",
-  "sum : n ? (n < 1 & 0) | n + sum (n - 1)",
+  "sum : n ? (n < 1 & 0) | n + (sum (n - 1))",
   "sum 50000",
 ].join("\n");
 

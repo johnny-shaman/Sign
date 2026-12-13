@@ -31,7 +31,7 @@
  *    logic operators `&`, `|` and `;` compile with the
  *    value stage's own readings: `&` and `|` do not
  *    read the side that cannot matter (so recursion
- *    written as `(n < 1 & 0) | n + sum (n - 1)` really
+ *    written as `(n < 1 & 0) | n + (sum (n - 1))` really
  *    terminates), `;` is exactly-one-side, and arithmetic
  *    follows the surviving-side law: a `!_` operand binds
  *    nothing and the present operand answers. Division

@@ -43,8 +43,8 @@ import type { RiscvCompileResult } from "../src/riscv.js";
 import { headerFromTypeFile } from "../src/types.js";
 
 const program = [
-  "len : s ? ((s ' 0) & 1 + len (s ' 1~)) | 0",
-  "cnt : s ? ((s ' 0) & (((s ' 0) = ch & 1) | 0) + cnt (s ' 1~)) | 0",
+  "len : s ? ((s ' 0) & 1 + (len (s ' 1~))) | 0",
+  "cnt : s ? ((s ' 0) & (((s ' 0) = ch & 1) | 0) + (cnt (s ' 1~))) | 0",
   "n : len src",
   "c : cnt src",
   "top : src ' 0",

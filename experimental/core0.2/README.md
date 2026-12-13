@@ -800,7 +800,7 @@ three-term chain (the middle is the witness), and
 `&`, `|` and `;` compile with the value stage's own
 readings: `&` and `|` do not read the side that
 cannot matter, so recursion written as
-`(n < 1 & 0) | n + sum (n - 1)` really terminates;
+`(n < 1 & 0) | n + (sum (n - 1))` really terminates;
 `!_` is the unit of arithmetic; division by zero
 answers `!_` where WASM would trap; and a `!_` at a
 call's mouth stops the application (the partial

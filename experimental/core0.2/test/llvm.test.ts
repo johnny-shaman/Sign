@@ -2587,9 +2587,9 @@ const seqPrograms: { label: string; src: string }[] = [
   {
     label: "functions over sequences: the recursive walk, builders, nested gets",
     src: [
-      "sum : s ? (s ' 0) + sum (s ' 1~)",
+      "sum : s ? (s ' 0) + (sum (s ' 1~))",
       "len : s ?",
-      "\ts ' 1~ : 1 + len (s ' 1~)",
+      "\ts ' 1~ : 1 + (len (s ' 1~))",
       "\t1",
       "a : [1 2 3 4]",
       "t : sum a",
@@ -2626,7 +2626,7 @@ for (const target of ["riscv64", "x86-64"] as const) {
 
 test("llvm: a sequence walk at a nontrivial size (1000 elements, both targets)", { skip: toolSkip }, () => {
   const big = Array.from({ length: 1000 }, (_, i) => i + 1).join(" ");
-  const src = `sum : s ? (s ' 0) + sum (s ' 1~)\nbig : [${big}]\ntot : sum big`;
+  const src = `sum : s ? (s ' 0) + (sum (s ' 1~))\nbig : [${big}]\ntot : sum big`;
   for (const target of ["riscv64", "x86-64"] as const) {
     const { lines, result } = runLlvm(src, 60000, target);
     assert.deepEqual(lines, valueLines(src, result.values), target);
@@ -3444,8 +3444,8 @@ const ROW_CALL_PROGRAMS: { label: string; source: string }[] = [
     source: [
       "r : walk [1 2 3 4 5 6 7 8 9 10]",
       "walk : [~s] ?",
-      "\t(s ' 4) : 4 + walk (s ' 4~)",
-      "\t(s ' 1) : 1 + walk (s ' 1~)",
+      "\t(s ' 4) : 4 + (walk (s ' 4~))",
+      "\t(s ' 1) : 1 + (walk (s ' 1~))",
       "\t(s ' 0) : 1",
       "\t0",
       "push : [~acc] x ?",

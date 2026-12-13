@@ -23,7 +23,7 @@ const program = [
   "inc : x ? x + 1",
   "add : x y ? x + y",
   "b : inc 41",
-  "sum : n ? (n < 1 & 0) | (n + sum (n - 1))",
+  "sum : n ? (n < 1 & 0) | (n + (sum (n - 1)))",
   "s : sum 10",
   "p5 : $[add 5]",
   "w : @p5 37",

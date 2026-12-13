@@ -426,7 +426,7 @@ test("a !_ range end leaves the descriptor open; a !_ start or step still voids 
 test("a range point-free is a plain two-argument function (R32)", () => {
   assert.deepEqual(lineValues("[~+] 1 2"), ["1 ~+ 2"]);
   assert.deepEqual(lineValues("[1 ~+ 2]"), ["1 ~+ 2"]);
-  assert.deepEqual(lineValues("([~*] 1 2 ~ 100) ' 3"), ["8"]);
+  assert.deepEqual(lineValues("(([~*] 1 2) ~ 100) ' 3"), ["8"]);
 });
 
 test("a char range: the birth follows the start, the rest is read by code (§3.7)", () => {
@@ -625,7 +625,7 @@ test("nested blocks and recursion through a block body (V8, V9)", () => {
     "sign 5",
     "sum : n ?",
     "\tn < 1 : 0",
-    "\tn + sum (n - 1)",
+    "\tn + (sum (n - 1))",
     "sum 5",
   ].join("\n");
   assert.deepEqual(lineValues(src), ["-1", "0", "1", "15"]);
@@ -885,7 +885,7 @@ test("V10: the depth cutoff is the line's answer, through every operator", () =>
 });
 
 test("V10: the work cutoff — a heavy computation that would finish is cut, and the next line runs", () => {
-  const r = evaluateProgram("sum : n ? (n < 1 & 0) | n + sum (n - 1)\nsum 100000\n42", { workLimit: 500 });
+  const r = evaluateProgram("sum : n ? (n < 1 & 0) | n + (sum (n - 1))\nsum 100000\n42", { workLimit: 500 });
   assert.deepEqual(r.values.map((v) => printValue(v.value as never)), ["<function>", "!_", "42"]);
   assert.deepEqual(r.notices.map((n) => n.reason), ["resource-work"]);
 });
@@ -1035,7 +1035,7 @@ test("the wheel-stops: idle tail loops and same-argument re-entries stop as V12 
   assert.match(mutual.values[2]?.notYet ?? "", /tail loop returned/); // mutual idles are wheels too
   const period = evaluateProgram("p : n ? p ((n + 1) % 3)\np 0");
   assert.match(period.values[1]?.notYet ?? "", /tail loop returned/); // a period-3 wheel, found by Brent's method
-  const reentry = evaluateProgram("u : n ? 1 + u n\nu 1\n42");
+  const reentry = evaluateProgram("u : n ? 1 + (u n)\nu 1\n42");
   assert.match(reentry.values[1]?.notYet ?? "", /re-entered with the same arguments/);
   assert.equal(printValue(reentry.values[2]?.value as never), "42");
 });
@@ -1215,7 +1215,7 @@ test("gets on an address: shifts and the unseen List of places; the content is t
 });
 
 test("the value stage rides its own stack: depth is bounded by the limit, not by the JS stack", () => {
-  const src = "sum : n ? (n < 1 & 0) | n + sum (n - 1)\nsum 20000";
+  const src = "sum : n ? (n < 1 & 0) | n + (sum (n - 1))\nsum 20000";
   const raised = evaluateProgram(src, { nestLimit: 1000000 });
   assert.deepEqual(raised.values.map((v) => printValue(v.value as never)), ["<function>", "200010000"]); // the true answer, deep as it is
   const limited = evaluateProgram(src);

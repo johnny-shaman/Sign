@@ -37,7 +37,7 @@ const program = [
   "add : m n ? m + n",
   "go : x ? add (inc x) 10",
   "g5 : go 5",
-  "sum : n ? (n < 1 & 0) | n + sum (n - 1)",
+  "sum : n ? (n < 1 & 0) | n + (sum (n - 1))",
   "s5 : sum 5",
   "plus1 : add 1",
   "u : plus1 5",

@@ -12,7 +12,7 @@ const program = [
   "`輪止めの例：前に通った状態へ戻る輪と、同じ実引数の再入`",
   "lp : n ? lp n",
   "lp 1",
-  "u : n ? 1 + u n",
+  "u : n ? 1 + (u n)",
   "u 1",
   "even : n ? (n == 0 & 1) | odd (n - 1)",
   "odd : n ? (n == 0 & 0) | even (n - 1)",

@@ -1,8 +1,11 @@
 # sign — Sign compiler driver
 
 The compiler inside is the self-hosted fixpoint binary
-(C3 == C4 byte-identical, 2026-12-12, 1,289,898B,
-sha256 `0aaf3d9caa6f1ec1db1c246e5ff03e4f7e7485dec7714351a52527f2c8d4f645`),
+(spec-reading migration: tight operators bind stronger than
+application, `==`/`!==` and product loose, get tight;
+C2 == C3 byte-identical via the native split ladder,
+2026-12-13, 1,446,939B,
+sha256 `ef79cb4bb7fa768a15cb224323c452c463d325ab218ee0823329fc46bca65a38`),
 embedded as base64 text in `compiler-wasm.mjs` because the
 repository push path carries UTF-8 text only. The driver
 checks the sha256 before instantiating; a corrupted embed
@@ -41,11 +44,12 @@ bin/sign.mjs ...`).
   main-source spread order, then the `--cut` generation.
   This is the bundle-scale path.
 
-Verified 2026-12-12: a small program compiles and answers
-42; a medium multi-module program answers identically in all
-three modes (direct and --cut byte-identical); the compiler
-bundle itself, compiled through `--split`, reproduces the
-embedded fixpoint binary byte-for-byte in ~42 s.
+Verified 2026-12-13 (spec reading): `f : x ? x * 10` with
+`#answer : f 3 + 1` compiles and answers 40 (the TS oracle
+also answers 40); selfhost/spec/prog8.sn answers
+40/40/200/30/299/-10. The compiler bundle itself, compiled
+through the native `--split` ladder, reproduces the embedded
+fixpoint binary byte-for-byte (C2 == C3).
 
 ## Files
 
@@ -80,10 +84,13 @@ memory, delay stack relocated to 24 GiB, input cells, words
 phase files), and run through the same per-module stage1 /
 merge / analyze / gen cuts in fresh native workers.
 
-Verified 2026-12-13: C3 (heap-list compiler) native split
-compile of the bundle produced C4 byte-identical to C3
-(1,411,381B, sha256 be6a35fc…) — fixpoint reached natively
-where the wasm ladder OOMed at stage1-codegen (heap
-8.68 GiB, RSS 5.24 GiB file-backed). The embed above is
-that fixpoint. Native medium --cut is byte-identical to
+Verified 2026-12-13: the previous fixpoint (1,411,381B,
+sha256 be6a35fc…) compiled the bracketed spec-reading bundle
+to C1 (1,437,136B, bc2dcbb4…); C1 compiled it to C2 and C2
+reproduced itself byte-identically as C3 (1,446,939B,
+ef79cb4b…) — the embed above is that fixpoint. The bundle
+package directory for `--split` is the five modules
+(tools/lexer/parser/front/codegen); pointing `--pkgs` at
+selfhost/ itself also splits main/type and merge refuses a
+duplicate `len`. Native medium --cut is byte-identical to
 the wasm driver.

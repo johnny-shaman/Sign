@@ -20,7 +20,7 @@ isDigit : n ?
 
 `空の名前表の印: 1要素の列 [0] (数 0 は pack の中でコンパイル段が !_ に落とすので、列で持つ)`
 `読み方は数 0 と同じ: ' 1 は !_ で、snoc は新しいセルに取り替える`
-noTab : push [0] 0 ' 1~
+noTab : (push [0] 0) ' 1~
 
 `入力の列を cons の列へ移す: 512 要素ずつの塊で読む (塊の中は小さいのでスライスで歩ける)`
 `(塊どうしは後ろの塊から組む: convGo の再帰が先に進み、cbFwd が手前の塊をその前に繋ぐ)`
@@ -28,7 +28,7 @@ noTab : push [0] 0 ' 1~
 	convGo s
 
 convGo : [~s] ?
-	s ' 512 : convBlock (s ' [0 ~ 511]) convGo s ' 512~
+	s ' 512 : convBlock (s ' [0 ~ 511]) convGo (s ' 512~)
 	convBlock s 0
 
 `塊 (最大512要素) を cons にして、後ろ (tl) へ繋ぐ: 32要素ずつパターンで受け、残りは cbFwd で歩く`
@@ -69,30 +69,30 @@ lexFinish : [[~rt] [~tab] ~tl] ?
 #bkEmpty : bkEmptyGo 64 0
 
 bkEmptyGo : n [~acc] ?
-	n > 0 : bkEmptyGo n - 1 [bkNil, acc]
+	n > 0 : bkEmptyGo (n - 1) [bkNil, acc]
 	acc
 
 `空のバケツ: 長さ 0 の列そのもの (先頭が数の cons と違って、開いても壊れない)`
-bkNil : push [0] 0 ' 1~
+bkNil : (push [0] 0) ' 1~
 
 #bkOf : [~tab] ?
 	bkOfGo tab 1 bkEmpty
 
 bkOfGo : [~cell] i [~bk] ?
-	len cell = 2 : bkOfGo (tailC cell) i + 1 (bkPut bk (headW (headC cell) % 64) [i, headC cell])
+	(len cell) = 2 : bkOfGo (tailC cell) (i + 1) (bkPut bk ((headW (headC cell)) % 64) [i, headC cell])
 	bk
 
 #bkPut : [[~b] [~next] ~tl] k [~entry] ?
 	k = 0 : [[entry, b], next]
-	[b, bkPut next k - 1 entry]
+	[b, bkPut next (k - 1) entry]
 
 #findBk : [~bk] [~acc] ?
-	acc ' 1 : findBkGo bk (headW acc % 64) acc
+	acc ' 1 : findBkGo bk ((headW acc) % 64) acc
 	-1
 
 findBkGo : [[~b] [~next] ~tl] k [~acc] ?
 	k = 0 : findBkIn b acc
-	findBkGo next k - 1 acc
+	findBkGo next (k - 1) acc
 
 findBkIn : [~cell] [~acc] ?
 	cell ' 1 : findBkInGo (bkEq (headC cell) acc) cell acc
@@ -103,7 +103,7 @@ findBkInGo : r [~cell] [~acc] ?
 	r
 
 bkEq : [eid [~codes] ~tl] [~acc] ?
-	eqCons codes acc = 1 : eid
+	(eqCons codes acc) = 1 : eid
 	0
 
 lexGo : [[~toks] [~tab] [~bk] [~rest]] ?
@@ -119,7 +119,7 @@ lexDisp : [[~toks] [~tab] [~bk] [~rest]] n ?
 	isNameStart n : lexName [toks, tab, bk, [n, 0], tailC rest]
 	n = 0u60 : lexStr [toks, tab, bk, 0, tailC rest]
 	n = 0u21 :
-		tailC rest ' 0 = 0u3D : lexGo [[[3, 0u21], toks], tab, bk, tailC rest]
+		(tailC rest) ' 0 = 0u3D : lexGo [[[3, 0u21], toks], tab, bk, tailC rest]
 		lexGo [toks, tab, bk, tailC rest]
 	n = 0u2B | n = 0u2D | n = 0u2A | n = 0u2F | n = 0u25 | n = 0u3F | n = 0u3A | n = 0u28 | n = 0u29 | n = 0u27 | n = 0u3D | n = 0u3C | n = 0u3E | n = 0u26 | n = 0u7C | n = 0u7E | n = 0u2C | n = 0u5B | n = 0u5D | n = 0u7B | n = 0u7D | n = 0u23 | n = 0u40 | n = 0u5E : lexGo [[[3, n], toks], tab, bk, tailC rest]
 	lexGo [toks, tab, bk, tailC rest]
@@ -141,7 +141,7 @@ lexStrDone : [[~toks] [~tab] [~bk] acc [~rest]] ?
 	lexGo [toks, tab, bk, rest]
 
 lexStrEmit : [[~toks] [~tab] [~bk] acc [~rest]] id ?
-	id = -1 : lexGo [[[6, countC tab + 1], toks], snoc tab acc, bkPut bk (headW acc % 64) [countC tab + 1, acc], rest]
+	id = -1 : lexGo [[[6, (countC tab) + 1], toks], snoc tab acc, bkPut bk ((headW acc) % 64) [(countC tab) + 1, acc], rest]
 	lexGo [[[6, id], toks], tab, bk, rest]
 
 `数の読み: 状態は [トークン列, 名前表, 索引, 値, 残りの文字]`
@@ -153,9 +153,9 @@ lexNum : [[~toks] [~tab] [~bk] m [~rest]] ?
 
 `0 で始まる読み: 次の文字が u / r / b なら 0u / 0r / 0b リテラル、それ以外は普通の数 (0x も今までどおり 0 と名前 x… に分かれる)`
 lexZero : [[~toks] [~tab] [~bk] [~rest]] ?
-	tailC rest ' 0 = 0u75 : lexU [toks, tab, bk, 0, 0, tailC (tailC rest)]
-	tailC rest ' 0 = 0u72 : lexW [toks, tab, bk, 0, 0, 16, 0u72, 0, tailC (tailC rest)]
-	tailC rest ' 0 = 0u62 : lexW [toks, tab, bk, 0, 0, 2, 0u62, 0, tailC (tailC rest)]
+	(tailC rest) ' 0 = 0u75 : lexU [toks, tab, bk, 0, 0, tailC (tailC rest)]
+	(tailC rest) ' 0 = 0u72 : lexW [toks, tab, bk, 0, 0, 16, 0u72, 0, tailC (tailC rest)]
+	(tailC rest) ' 0 = 0u62 : lexW [toks, tab, bk, 0, 0, 2, 0u62, 0, tailC (tailC rest)]
 	lexNum [toks, tab, bk, 0, rest]
 
 `16進の桁の値 (桁でなければ -1)`
@@ -174,7 +174,7 @@ digVal : base n ?
 `0u の読み: 16進を符号位置に積む。桁が1つも無ければ、この段では断らず 0 と名前 u… として読み直す (0x の読みと同じ寛容さ。TS 版の読み段は綴りを断る)。符号位置の範囲検査もこの段ではしない (語としてそのまま運ぶ)`
 lexU : [[~toks] [~tab] [~bk] m nd [~rest]] ?
 	rest ' 1 :
-		hexVal (rest ' 0) >= 0 : lexU [toks, tab, bk, m * 16 + hexVal (rest ' 0), nd + 1, tailC rest]
+		(hexVal (rest ' 0)) >= 0 : lexU [toks, tab, bk, m * 16 + (hexVal (rest ' 0)), nd + 1, tailC rest]
 		nd >= 1 : lexGo [[[7, m], toks], tab, bk, rest]
 		lexName [[[1, 0], toks], tab, bk, [0u75, 0], rest]
 	nd >= 1 : lexGo [[[7, m], toks], tab, bk, rest]
@@ -183,7 +183,7 @@ lexU : [[~toks] [~tab] [~bk] m nd [~rest]] ?
 `0r / 0b の読み: 値を下位/上位の32ビットに分けて積む (中間の積は 2^37 未満に収まるので、どの段の算術でも正確)。最後の % が桁あふれの回り (2^64 で回る) そのもの。桁が無ければ 0u と同じ寛容さで読み直す`
 lexW : [[~toks] [~tab] [~bk] hi lo base letter nd [~rest]] ?
 	rest ' 1 :
-		digVal base (rest ' 0) >= 0 : lexW [toks, tab, bk, wHi hi lo base digVal base (rest ' 0), wLo lo base digVal base (rest ' 0), base, letter, nd + 1, tailC rest]
+		(digVal base (rest ' 0)) >= 0 : lexW [toks, tab, bk, wHi hi lo base digVal base (rest ' 0), wLo lo base digVal base (rest ' 0), base, letter, nd + 1, tailC rest]
 		nd >= 1 : lexGo [[[8, lo, hi], toks], tab, bk, rest]
 		lexName [[[1, 0], toks], tab, bk, [letter, 0], rest]
 	nd >= 1 : lexGo [[[8, lo, hi], toks], tab, bk, rest]
@@ -207,5 +207,5 @@ lexEmit : [[~toks] [~tab] [~bk] [~acc] [~rest]] ?
 	lexEmitGo [toks, tab, bk, acc, rest] findBk bk acc
 
 lexEmitGo : [[~toks] [~tab] [~bk] [~acc] [~rest]] id ?
-	id = -1 : lexGo [[[2, countC tab + 1], toks], snoc tab acc, bkPut bk (headW acc % 64) [countC tab + 1, acc], rest]
+	id = -1 : lexGo [[[2, (countC tab) + 1], toks], snoc tab acc, bkPut bk ((headW acc) % 64) [(countC tab) + 1, acc], rest]
 	lexGo [[[2, id], toks], tab, bk, rest]
