@@ -2877,3 +2877,72 @@ test("projection CSE: a branch condition and its arm share one scope", () => {
   const { values } = evaluateProgram(src);
   assert.deepEqual(values.slice(-3).map((v) => printValue(v.value as never)), ["15", "11", "6"]);
 });
+
+test("compiler heap list: pattern walk answers hold and the heap stays bounded (2026-12-13)", () => {
+  // The lockstep port of the llvm/mini heap list:
+  // header nodes, exact-size free list, mark/release
+  // at scalar-result (rel=1) and old-record-result
+  // (rel=2) call sites, deep pin at the memo store.
+  // 50,000 walks allocate ~800 MB of slices over the
+  // run under the old bump heap; the probe record
+  // allocated after the churn stands near the heap
+  // start only if release actually frees.
+  const big64 = Array.from({ length: 64 }, (_, i) => i + 1).join(" ");
+  const src = [
+    "sum: [x ~xs]?",
+    "\txs ' 0: x + (sum xs)",
+    "\tx",
+    `big: [${big64}]`,
+    "once: a? a + ((sum big) | 0)",
+    "lp: n a?",
+    "\tn = 0: a",
+    "\tlp (n - 1) (once a)",
+    "r: lp 50000 0",
+    "probe: [1, 2, 3]",
+  ].join("\n");
+  const { exports, skipped } = runWasm(src);
+  assert.deepEqual(skipped, []);
+  assert.equal(val((exports["r"] as Exported)()), 104000000n);
+  const probe = (exports["probe"] as Exported)();
+  assert.equal(probe[1], 1);
+  assert.ok(probe[0] < 100000n, `probe record at ${probe[0]}: heap not bounded`);
+});
+
+test("compiler heap list: scalar and old-record release keep answers, memo records survive churn (2026-12-13)", () => {
+  const src = [
+    "ident : x ?",
+    "\tx",
+    "hd : [~xs] ?",
+    "\txs ' 0",
+    "headOld : xs ?",
+    "\t(hd [111, 222]) = 111 : xs ' 0",
+    "\txs ' 0",
+    "burn : n acc ?",
+    "\tn = 0 : acc",
+    "\tburn (n - 1) (acc + ((hd [n, n * 2]) + (ident n)))",
+    "step : n acc ?",
+    "\tn = 0 : acc",
+    "\t((headOld big) ' 0) > 0 : step (n - 1) (acc + 1)",
+    "\tstep (n - 1) acc",
+    "big : [[7, 8], [9, 10]]",
+    "pt :",
+    "\tx : [10, 20]",
+    "\ty : 3",
+    "r : burn 100000 0",
+    "r2 : step 100000 0",
+    "r3 : (big ' 1) ' 0",
+    "r4 : (pt ' x) ' 1",
+    "probe: [1, 2, 3]",
+  ].join("\n");
+  const { exports, skipped } = runWasm(src);
+  assert.deepEqual(skipped, []);
+  assert.equal(val((exports["r"] as Exported)()), 10000100000n);
+  assert.equal(val((exports["r2"] as Exported)()), 100000n);
+  // The nested memo records (big's inner vessels,
+  // pt's field vessel) were deep-pinned at their
+  // stores and survive every release above.
+  assert.equal(val((exports["r3"] as Exported)()), 9n);
+  assert.equal(val((exports["r4"] as Exported)()), 20n);
+  const probe = (exports["probe"] as Exported)();
+  assert.ok(probe[0] < 100000n, `probe record at ${probe[0]}: heap not bounded`);
+});

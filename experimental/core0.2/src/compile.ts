@@ -267,15 +267,39 @@
  * superseded for pure numbers by this one; address
  * arithmetic keeps its own checked integer form.)
  *
+ * The heap is a list (core0.2, lockstep with
+ * llvm.ts and codegen.sn's mini convention): every
+ * sequence/structure record is a node with a
+ * 24-byte header [prev, next, slots|pin<<62] before
+ * its base, allocated through a helper that reuses
+ * exact-size holes from a 64-bucket free list. A
+ * call whose result is scalar (rel=1) marks the
+ * list tail before its arguments and releases back
+ * to the mark after it; a call whose result is
+ * provably an old record (rel=2) marks after its
+ * arguments; a value getter releases likewise. A
+ * memo store deep-pins every node its value
+ * reaches, shape-driven, so pinned records survive
+ * release mid-list. Definitions that can write
+ * with `#`, read raw memory, force an unknown
+ * delay, or store into an unshaped memo cell are
+ * never eligible, and neither is anything standing
+ * on them (see analyzeHeap). Tail calls do not
+ * release.
+ *
  * The module is encoded directly, with no assembler
  * dependency: a type section (one type per arity,
- * `(i64^k) -> (i64, i32)`), a function section, a
- * function table, a memory (one page, or as many
- * pages as the statics need: the static
- * function objects, the input cells, the heap, the
- * delay stack, the dynamic-force scratch), three
+ * `(i64^k) -> (i64, i32)`, plus the heap helpers'),
+ * a function section (wrappers, raw twins, then
+ * the four heap helpers), a
+ * function table, a memory (the static
+ * function objects, the input and shared-value
+ * cells, the free-list buckets, the heap, the
+ * delay stack, the dynamic-force scratch), six
  * globals (the heap
- * pointer, the delay-stack pointer, the call depth),
+ * pointer, the delay-stack pointer, the call depth,
+ * the memo-dirty flag, the heap-list tail, the
+ * free-list base),
  * an export section, an element section, a code
  * section and a data section (the static objects).
  */
@@ -4460,6 +4484,25 @@ interface FnEmit {
    *  a value, so identity cannot observe the sharing.
    *  Two bare occurrences never share. */
   cseBareWanted: ReadonlySet<string>;
+  /** Heap-list lockstep (core0.2): the helper
+   *  function indices (alloc/mark/release/pin, after
+   *  the raw twins), the heap's first byte (for pin
+   *  validity), and the release analysis: per-target
+   *  rel (1 scalar-result, mark before arguments;
+   *  2 old-record-result, mark after arguments),
+   *  may-allocate, getter eligibility, def shapes
+   *  and this frame's bound-name shapes. */
+  readonly heapAlloc: number;
+  readonly heapMark: number;
+  readonly heapRelease: number;
+  readonly heapPin: number;
+  readonly heapStart: number;
+  readonly heapRel: ReadonlyMap<string, 1 | 2>;
+  readonly heapMayAlloc: ReadonlySet<string>;
+  readonly heapGetter: ReadonlySet<string>;
+  readonly heapShapes: ReadonlyMap<string, number>;
+  readonly heapMemo: ReadonlySet<string>;
+  readonly boundShapes: ReadonlyMap<string, number>;
 }
 
 function checkEnvOf(e: FnEmit): CheckEnv {
@@ -4489,6 +4532,190 @@ function setPair(e: FnEmit, t: { v: number; f: number }, value: number[], presen
 
 function voidPair(e: FnEmit, t: { v: number; f: number }): void {
   setPair(e, t, [0x42, 0x00], [0x41, 0x00]); // (0, 0)
+}
+
+/** The heap list (core0.2 lockstep with llvm.ts and
+ *  codegen.sn's mini convention): every heap record
+ *  is a node of a bidirectional list, a 24-byte
+ *  header [prev, next, slots|pin<<62] before the
+ *  record base, over the bump pointer $heap (global
+ *  0), with $heapTail (4) the last node and
+ *  $heapFree (5) the base of 64 exact-size free-list
+ *  buckets (slots&63, head checked exact); the sink
+ *  slot at $heapFree-8 absorbs null-link stores.
+ *  Four helper functions stand after the raw twins:
+ *  alloc(bytes)->base, mark()->tail,
+ *  release(mark), pin(value) — the deep pin a memo
+ *  store takes of a sequence-shaped value (shape-
+ *  driven pinning for the other shapes is emitted
+ *  at the store, emitPinValue). Release walks from
+ *  the tail back to the mark: pinned nodes survive
+ *  and relink, freed nodes in the contiguous bump-
+ *  top segment reset the bump pointer, freed holes
+ *  below a survivor go to the free list — never
+ *  both. The bodies are assembled here once; the
+ *  algorithm is llvm.ts's genAlloc/genHeapRelease
+ *  and the mini helpers', byte for byte in spirit. */
+function heapHelperBodies(heapStart: number): { alloc: number[]; mark: number[]; release: number[]; pin: number[] } {
+  const PIN = 1n << 62n;
+  const MASK = PIN - 1n;
+  class A {
+    b: number[] = [];
+    op(...xs: number[]): this { this.b.push(...xs); return this; }
+    lg(i: number): this { return this.op(0x20, ...uleb(i)); }
+    ls(i: number): this { return this.op(0x21, ...uleb(i)); }
+    lt(i: number): this { return this.op(0x22, ...uleb(i)); }
+    gg(i: number): this { return this.op(0x23, ...uleb(i)); }
+    gs(i: number): this { return this.op(0x24, ...uleb(i)); }
+    ic(n: number | bigint): this { return this.op(0x42, ...sleb(BigInt(n))); }
+    load(off = 0): this { return this.op(0x29, 0x03, ...uleb(off)); }
+    store(off = 0): this { return this.op(0x37, 0x03, ...uleb(off)); }
+    sel(): this { return this.op(0x1c, 0x01, 0x7e); }
+  }
+  const alloc = (): number[] => {
+    // param0 bytes; locals 1 slots 2 bk 3 head 4 headSafe 5 node 6 tail; 7 exact i32
+    const a = new A();
+    a.lg(0).ic(3).op(0x88).ls(1); // slots = bytes >> 3
+    a.ic(1).lg(1).lg(1).op(0x50).sel().ls(1); // slots = max(slots, 1)
+    a.gg(5).lg(1).ic(63).op(0x83).ic(3).op(0x86).op(0x7c).ls(2); // bk = heapFree + (slots&63)*8
+    a.lg(2).load().ls(3); // head
+    a.gg(5).ic(8).op(0x7d).lg(3).lg(3).op(0x50).sel().ls(4); // headSafe = head==0 ? sink : head
+    a.lg(4).load(16).ic(MASK).op(0x83).lg(1).op(0x51); // (headSafe.slots & MASK) == slots
+    a.lg(3).op(0x50).op(0x45).op(0x71).ls(7); // exact = that && head != 0
+    a.lg(2).lg(4).load(8).lg(3).lg(7).sel().store(); // bucket = exact ? head.next : head
+    a.lg(3).gg(0).lg(7).sel().ls(5); // node = exact ? head : heap
+    a.gg(0).gg(0).ic(24).op(0x7c).lg(1).ic(3).op(0x86).op(0x7c).lg(7).sel().gs(0); // heap = exact ? heap : heap+24+slots*8
+    a.gg(4).ls(6); // tail
+    a.lg(5).lg(6).store(); // node.prev = tail
+    a.lg(5).ic(0).store(8); // node.next = 0
+    a.lg(5).lg(1).store(16); // node.slots (pin clear)
+    a.gg(5).ic(8).op(0x7d).lg(6).ic(8).op(0x7c).lg(6).op(0x50).sel(); // tail==0 ? sink : tail+8
+    a.lg(5).store(); // *that = node
+    a.lg(5).gs(4); // heapTail = node
+    a.lg(5).ic(24).op(0x7c); // return base
+    return [2, 6, 0x7e, 1, 0x7f, ...a.b, 0x0b];
+  };
+  const release = (): number[] => {
+    // param0 mark; locals 1 t 2 nextSurv 3 lastSurv 4 expect 5 sz 6 prev 7 slots 8 bk
+    const a = new A();
+    a.gg(4).ls(1); a.gg(0).ls(4); a.ic(0).ls(2); a.ic(0).ls(3);
+    a.op(0x02, 0x40, 0x03, 0x40); // block { loop {
+    a.lg(1).lg(0).op(0x51).op(0x0d, 0x01); // if t == mark, done
+    a.lg(1).load(16).ls(5); a.lg(1).load().ls(6); // sz, prev
+    a.lg(5).ic(PIN).op(0x83).op(0x50).op(0x45); // pinned?
+    a.op(0x04, 0x40); // if pinned: survive
+    a.lg(1).lg(2).store(8); // t.next = nextSurv
+    a.gg(5).ic(8).op(0x7d).lg(2).lg(2).op(0x50).sel().lg(1).store(); // (nextSurv==0?sink:nextSurv).prev = t
+    a.lg(1).lg(3).lg(3).op(0x50).sel().ls(3); // lastSurv = lastSurv==0 ? t : lastSurv
+    a.lg(1).ls(2); // nextSurv = t
+    a.op(0x05); // else free
+    a.lg(5).ic(MASK).op(0x83).ls(7); // slots
+    a.lg(1).ic(24).op(0x7c).lg(7).ic(3).op(0x86).op(0x7c).lg(4).op(0x51); // t+24+slots*8 == expect?
+    a.op(0x04, 0x40); // if contiguous at the bump top
+    a.lg(1).ls(4); // expect = t (bump reset, not free-listed)
+    a.op(0x05); // else push the hole
+    a.gg(5).lg(7).ic(63).op(0x83).ic(3).op(0x86).op(0x7c).ls(8);
+    a.lg(1).lg(8).load().store(8); // t.next = bucket head
+    a.lg(8).lg(1).store(); // bucket = t
+    a.op(0x0b, 0x0b); // end if contiguous, end if pinned
+    a.lg(6).ls(1); // t = prev
+    a.op(0x0c, 0x00, 0x0b, 0x0b); // br loop; end loop; end block
+    a.gg(5).ic(8).op(0x7d).lg(0).ic(8).op(0x7c).lg(0).op(0x50).sel().lg(2).store(); // (mark==0?sink:mark+8) = nextSurv
+    a.gg(5).ic(8).op(0x7d).lg(2).lg(2).op(0x50).sel().lg(0).store(); // (nextSurv==0?sink:nextSurv) = mark
+    a.lg(0).lg(3).lg(3).op(0x50).sel().gs(4); // heapTail = lastSurv==0 ? mark : lastSurv
+    a.lg(4).gs(0); // heap = expect
+    return [1, 8, 0x7e, ...a.b, 0x0b];
+  };
+  const pin = (): number[] => {
+    // Deep pin, sequence reading: pin the node and
+    // every element that is itself a heap sequence
+    // node, iteratively (explicit stack below $dsp,
+    // restored by construction — $dsp itself never
+    // moves). A candidate must stand in the heap,
+    // 8-aligned, with a header whose slots are
+    // exactly len+1 and whose prev/next links agree
+    // with its neighbours: a host-laid input record,
+    // a scalar that merely looks like an address, or
+    // a structure/closure record (whose slots are
+    // not len+1) is left alone — pinning is then
+    // retention only, never a write into foreign
+    // memory. Already-pinned subtrees are skipped
+    // (their elements were pinned with them).
+    // param0 v; locals 1 sp 2 dsp0 3 len 4 i 5 sz 6 node
+    const a = new A();
+    a.gg(1).ls(1); a.gg(1).ls(2);
+    a.lg(1).ic(8).op(0x7d).lt(1).lg(0).store(); // push v
+    a.op(0x02, 0x40, 0x03, 0x40); // block { loop {
+    a.lg(1).lg(2).op(0x51).op(0x0d, 0x01); // sp == dsp0: done
+    a.lg(1).load().ls(0); a.lg(1).ic(8).op(0x7c).ls(1); // v = pop
+    // candidate: v >= heapStart+24, v&7==0, v < heap
+    a.lg(0).ic(heapStart + 24).op(0x5a);
+    a.lg(0).ic(7).op(0x83).op(0x50);
+    a.lg(0).gg(0).op(0x54);
+    a.op(0x71, 0x71);
+    a.op(0x04, 0x40); // if candidate
+    a.lg(0).ic(24).op(0x7d).ls(6); // node = v-24
+    a.lg(0).load().ls(3); // len
+    a.lg(6).load(16).ls(5); // sz
+    // record: len <=u 100M, (sz&MASK) == len+1, v+8+len*8 <=u heap
+    a.lg(3).ic(100000000).op(0x58);
+    a.lg(5).ic(MASK).op(0x83).lg(3).ic(1).op(0x7c).op(0x51);
+    a.lg(0).ic(8).op(0x7c).lg(3).ic(3).op(0x86).op(0x7c).gg(0).op(0x58);
+    a.op(0x71, 0x71);
+    a.op(0x04, 0x40); // if record-shaped
+    // links agree: (prev==0 || prev.next==node) && (next==0 || next.prev==node)
+    a.lg(6).load().op(0x50);
+    a.gg(5).ic(8).op(0x7d).lg(6).load().lg(6).load().op(0x50).sel().load(8).lg(6).op(0x51);
+    a.op(0x72);
+    a.lg(6).load(8).op(0x50);
+    a.gg(5).ic(8).op(0x7d).lg(6).load(8).lg(6).load(8).op(0x50).sel().load().lg(6).op(0x51);
+    a.op(0x72, 0x71);
+    a.op(0x04, 0x40); // if links agree
+    a.lg(5).ic(PIN).op(0x83).op(0x50); // not pinned?
+    a.op(0x04, 0x40); // if not pinned
+    a.lg(6).lg(5).ic(PIN).op(0x84).store(16); // pin it
+    a.ic(1).ls(4); // i = 1
+    a.op(0x02, 0x40, 0x03, 0x40); // block { loop { push elements
+    a.lg(4).lg(3).op(0x55).op(0x0d, 0x01); // i > len: done
+    a.lg(1).ic(8).op(0x7d).lt(1);
+    a.lg(0).lg(4).ic(3).op(0x86).op(0x7c).load().store();
+    a.lg(4).ic(1).op(0x7c).ls(4);
+    a.op(0x0c, 0x00, 0x0b, 0x0b);
+    a.op(0x0b); // end if not pinned
+    a.op(0x0b); // end if links
+    a.op(0x0b); // end if record
+    a.op(0x0b); // end if candidate
+    a.op(0x0c, 0x00, 0x0b, 0x0b); // br loop; end loop; end block
+    return [1, 6, 0x7e, ...a.b, 0x0b];
+  };
+  return { alloc: alloc(), mark: [0, 0x23, 0x04, 0x0b], release: release(), pin: pin() };
+}
+
+/** Allocate a heap record of the byte size the
+ *  given expression leaves on the stack; answers
+ *  an i64 local holding the record base. Every
+ *  heap allocation goes through the list helper —
+ *  there is no other bump path left. */
+function emitHeapAlloc(e: FnEmit, sizeBytes: readonly number[]): number {
+  const ptr = allocLocal(e, "i64");
+  e.out.push(...sizeBytes, 0x10, ...uleb(e.heapAlloc), 0x21, ...uleb(ptr)); // call alloc -> ptr
+  return ptr;
+}
+
+/** Take a heap-list mark (the current tail node)
+ *  into a fresh local. */
+function emitHeapMark(e: FnEmit): number {
+  const mark = allocLocal(e, "i64");
+  e.out.push(0x10, ...uleb(e.heapMark), 0x21, ...uleb(mark)); // call mark -> mark
+  return mark;
+}
+
+/** Release the heap list back to a mark: every
+ *  unpinned node allocated since it is freed. The
+ *  caller spills its result pair first — release
+ *  leaves nothing on the stack. */
+function emitHeapRelease(e: FnEmit, mark: number): void {
+  e.out.push(0x20, ...uleb(mark), 0x10, ...uleb(e.heapRelease)); // call release(mark)
 }
 
 /** Allocate bytes on the delay stack and return an
@@ -4720,8 +4947,8 @@ function emitCopyValue(e: FnEmit, shape: CheckOk, src: number, ctx: CopyCtx, env
   e.out.push(0x20, ...uleb(src), 0x21, ...uleb(srcPtr)); // the address (already i64)
   const dst = allocLocal(e, "i64");
   const lay = (sizeBytes: number[]): void => {
-    // dst = $heap; $heap = dst + size
-    e.out.push(0x23, 0x00, 0x21, ...uleb(dst), 0x20, ...uleb(dst), ...sizeBytes, 0x7c, 0x24, 0x00);
+    // dst = alloc(size): a heap-list node, exact size
+    e.out.push(...sizeBytes, 0x10, ...uleb(e.heapAlloc), 0x21, ...uleb(dst));
   };
   const storeTo = (slot: number, valueBytes: number[]): void => {
     e.out.push(0x20, ...uleb(dst));
@@ -4793,6 +5020,179 @@ function emitCopyValue(e: FnEmit, shape: CheckOk, src: number, ctx: CopyCtx, env
   const out = allocLocal(e, "i64");
   e.out.push(0x20, ...uleb(dst), 0x21, ...uleb(out));
   return out;
+}
+
+
+/** Pin one heap node if the value at an i64 local
+ *  truly is that node: in the heap, 8-aligned, a
+ *  header whose slots are exactly the expected
+ *  count, and prev/next links agreeing with the
+ *  neighbours. Anything else — a host-laid input
+ *  record, a static function object, a delay-stack
+ *  record, a scalar that looks like an address —
+ *  is left alone: pinning never writes into memory
+ *  the list does not own. `expected` leaves the
+ *  expected slot count on the stack. */
+function emitPinNode(e: FnEmit, v: number, expected: readonly number[]): void {
+  const node = allocLocal(e, "i64");
+  const sz = allocLocal(e, "i64");
+  const prev = allocLocal(e, "i64");
+  const next = allocLocal(e, "i64");
+  e.out.push(0x20, ...uleb(v), 0x42, 0x18, 0x7d, 0x21, ...uleb(node)); // node = v - 24
+  e.out.push(
+    0x20, ...uleb(v), 0x42, ...sleb(BigInt(e.heapStart + 24)), 0x5a, // v >=u heapStart+24
+    0x20, ...uleb(v), 0x42, 0x07, 0x83, 0x50, // v & 7 == 0
+    0x20, ...uleb(v), 0x23, 0x00, 0x54, // v <u heap
+    0x71, 0x71, 0x04, 0x40, // if candidate
+  );
+  e.out.push(0x20, ...uleb(node), 0x29, 0x03, 0x00, 0x21, ...uleb(prev)); // prev = node[0]
+  loadSlot(e, node, 1);
+  e.out.push(0x21, ...uleb(next)); // next = node[1]
+  loadSlot(e, node, 2);
+  e.out.push(0x21, ...uleb(sz)); // sz = node[2]
+  e.out.push(
+    0x20, ...uleb(sz), 0x42, ...sleb((1n << 62n) - 1n), 0x83, // sz & MASK
+    ...expected, 0x51, // == expected slots
+    0x20, ...uleb(prev), 0x50, // prev == 0
+    // (prev==0 ? sink : prev) + 8, loaded: prev.next when prev stands
+    0x23, 0x05, 0x42, 0x08, 0x7d, 0x20, ...uleb(prev), 0x20, ...uleb(prev), 0x50, 0x1c, 0x01, 0x7e,
+    0x42, 0x08, 0x7c, 0x29, 0x03, 0x00, 0x20, ...uleb(node), 0x51, // == node
+    0x72, // or
+    0x20, ...uleb(next), 0x50, // next == 0
+    0x23, 0x05, 0x42, 0x08, 0x7d, 0x20, ...uleb(next), 0x20, ...uleb(next), 0x50, 0x1c, 0x01, 0x7e,
+    0x29, 0x03, 0x00, 0x20, ...uleb(node), 0x51, // next.prev == node
+    0x72, 0x71, 0x71, 0x04, 0x40, // if slots and links agree
+  );
+  e.out.push(
+    0x20, ...uleb(node), 0x42, 0x10, 0x7c, // node + 16
+    0x20, ...uleb(sz), 0x42, ...sleb(1n << 62n), 0x84, // sz | pin
+    0x37, 0x03, 0x00, // store
+    0x0b, 0x0b, // end ifs
+  );
+}
+
+/** The memo store's deep pin, driven by the value's
+ *  shape (the store is the phase-crossing escape:
+ *  a release in any later call must walk past every
+ *  node the stored value reaches). A sequence pins
+ *  its node and recurses over its elements; a
+ *  structure pins its node and recurses over the
+ *  fields that stand; a closure pins its node when
+ *  it stands on the heap (a snapshot copy) and
+ *  recurses over the captured slots under every
+ *  captured shape — the binding law compresses
+ *  void captures out, shifting the slots, so each
+ *  standing slot is read under each shape and the
+ *  node-validity check keeps a wrong reading from
+ *  writing anywhere. An unshaped value gets the
+ *  generic sequence deep pin (retention only; the
+ *  release analysis keeps eligible calls away from
+ *  unshaped memo stores). The value local holds a
+ *  present pair's word; the caller guards presence. */
+function emitPinValue(e: FnEmit, shape: CheckOk, v: number, env: CheckEnv): void {
+  // A wrong-shape reading (a compressed capture
+  // slot read under another capture's shape) can
+  // hand this walk a scalar word: only an aligned
+  // address inside the arena is ever dereferenced.
+  if (shape.kind === "seq" || shape.kind === "struct" || shape.kind === "closure") {
+    e.out.push(
+      0x20, ...uleb(v), 0x42, 0x07, 0x83, 0x50, // v & 7 == 0
+      0x20, ...uleb(v), 0x42, ...sleb(BigInt(e.scratch)), 0x58, // v <=u scratch (the arena top)
+      0x71, 0x04, 0x40, // if readable
+    );
+    emitPinValueInner(e, shape, v, env);
+    e.out.push(0x0b); // end if readable
+    return;
+  }
+  emitPinValueInner(e, shape, v, env);
+}
+
+function emitPinValueInner(e: FnEmit, shape: CheckOk, v: number, env: CheckEnv): void {
+  switch (shape.kind) {
+    case "int":
+    case "uint":
+    case "char":
+    case "addr":
+      return;
+    case "seq": {
+      if (shape.elem === undefined) {
+        e.out.push(0x20, ...uleb(v), 0x10, ...uleb(e.heapPin)); // generic deep pin
+        return;
+      }
+      const len = allocLocal(e, "i64");
+      e.out.push(0x20, ...uleb(v), 0x29, 0x03, 0x00, 0x21, ...uleb(len)); // len = v[0]
+      emitPinNode(e, v, [0x20, ...uleb(len), 0x42, 0x01, 0x7c]);
+      if (shape.elem.kind === "int" || shape.elem.kind === "uint" || shape.elem.kind === "char" || shape.elem.kind === "addr") return;
+      const i = allocLocal(e, "i64");
+      e.out.push(0x42, 0x00, 0x21, ...uleb(i)); // i = 0
+      // Traverse only a length that fits the arena:
+      // a wrong-shape reading's length word is not
+      // trusted past this bound.
+      e.out.push(
+        0x20, ...uleb(len), 0x42, ...sleb(100000000n), 0x58, // len <=u 100M
+        0x20, ...uleb(v), 0x20, ...uleb(len), 0x42, 0x01, 0x7c, 0x42, 0x08, 0x7e, 0x7c,
+        0x42, ...sleb(BigInt(e.scratch)), 0x58, // v + 8*(len+1) <=u scratch
+        0x71, 0x04, 0x40, // if traversable
+      );
+      e.out.push(0x02, 0x40, 0x03, 0x40); // block { loop {
+      e.out.push(0x20, ...uleb(i), 0x20, ...uleb(len), 0x59, 0x0d, 0x01); // if i >= len, br out
+      const ev = allocLocal(e, "i64");
+      pushSlotAddr(e, v, [0x20, ...uleb(i)]);
+      e.out.push(0x29, 0x03, 0x00, 0x21, ...uleb(ev)); // the element
+      emitPinValue(e, shape.elem, ev, env);
+      e.out.push(0x20, ...uleb(i), 0x42, 0x01, 0x7c, 0x21, ...uleb(i)); // i += 1
+      e.out.push(0x0c, 0x00, 0x0b, 0x0b); // br loop; end loop; end block
+      e.out.push(0x0b); // end if traversable
+      return;
+    }
+    case "struct": {
+      emitPinNode(e, v, [0x42, ...sleb(BigInt(1 + 2 * shape.fields.length))]);
+      shape.fields.forEach((f, j) => {
+        if (f.kind.kind === "int" || f.kind.kind === "uint" || f.kind.kind === "char" || f.kind.kind === "addr") return;
+        const fv = allocLocal(e, "i64");
+        loadSlot(e, v, 1 + 2 * j);
+        e.out.push(0x21, ...uleb(fv));
+        const ff = allocLocal(e, "i64");
+        loadSlot(e, v, 2 + 2 * j);
+        e.out.push(0x21, ...uleb(ff));
+        e.out.push(0x20, ...uleb(ff), 0xa7, 0x04, 0x40); // if the field stands
+        emitPinValue(e, f.kind, fv, env);
+        e.out.push(0x0b);
+      });
+      return;
+    }
+    case "closure": {
+      const den = shape.den;
+      if (den === undefined) {
+        e.out.push(0x20, ...uleb(v), 0x10, ...uleb(e.heapPin)); // generic deep pin
+        return;
+      }
+      // A heap snapshot's slots are 4 + caps; a
+      // delay-stack record fails the heap-range
+      // check and only its captures are read.
+      emitPinNode(e, v, [0x42, ...sleb(BigInt(4 + den.caps.length))]);
+      const capShapes = den.caps.map((t) => checkExpr(t, env)).filter((c): c is CheckOk => !("reason" in c));
+      if (capShapes.length === 0) return;
+      const ncap = allocLocal(e, "i64");
+      loadSlot(e, v, 2);
+      e.out.push(0x21, ...uleb(ncap)); // ncap = v[2]
+      const i = allocLocal(e, "i64");
+      e.out.push(0x42, 0x00, 0x21, ...uleb(i)); // i = 0
+      e.out.push(0x02, 0x40, 0x03, 0x40); // block { loop {
+      e.out.push(
+        0x20, ...uleb(i), 0x20, ...uleb(ncap), 0x59, // i >= ncap
+        0x20, ...uleb(i), 0x42, ...sleb(BigInt(den.caps.length)), 0x59, // i >= caps
+        0x72, 0x0d, 0x01, // either: br out
+      );
+      const cv = allocLocal(e, "i64");
+      pushSlotAddr(e, v, [0x20, ...uleb(i), 0x42, 0x04, 0x7c]);
+      e.out.push(0x29, 0x03, 0x00, 0x21, ...uleb(cv)); // the captured slot
+      for (const cs of capShapes) emitPinValue(e, cs, cv, env);
+      e.out.push(0x20, ...uleb(i), 0x42, 0x01, 0x7c, 0x21, ...uleb(i)); // i += 1
+      e.out.push(0x0c, 0x00, 0x0b, 0x0b);
+      return;
+    }
+  }
 }
 
 /** Force a delay whose record is read back at run
@@ -4968,23 +5368,25 @@ function pushSlotAddr(e: FnEmit, base: number, index: readonly number[]): void {
  *  (V3), and a sequence of no elements is `!_`
  *  (R84). Leaves the pair (address, present). */
 function buildSeq(e: FnEmit, temps: readonly { v: number; f: number }[]): void {
-  const ptr = allocLocal(e, "i64");
+  // Count first, then allocate the exact node: the
+  // header's slots are the record's true size, which
+  // the pin validity check and exact-size reuse read.
   const count = allocLocal(e, "i64");
-  e.out.push(0x23, 0x00, 0x21, ...uleb(ptr)); // global.get $heap -> ptr
   e.out.push(0x42, 0x00, 0x21, ...uleb(count)); // count = 0
   for (const t of temps) {
+    e.out.push(0x20, ...uleb(count), 0x20, ...uleb(t.f), 0xad, 0x7c, 0x21, ...uleb(count)); // count += present
+  }
+  const ptr = emitHeapAlloc(e, [0x20, ...uleb(count), 0x42, 0x01, 0x7c, 0x42, 0x08, 0x7e]); // (1 + count) * 8
+  const idx = allocLocal(e, "i64");
+  e.out.push(0x42, 0x00, 0x21, ...uleb(idx)); // idx = 0
+  for (const t of temps) {
     e.out.push(0x20, ...uleb(t.f), 0x04, 0x40); // if the element is present
-    pushSlotAddr(e, ptr, [0x20, ...uleb(count)]);
+    pushSlotAddr(e, ptr, [0x20, ...uleb(idx)]);
     e.out.push(0x20, ...uleb(t.v), 0x37, 0x03, 0x00); // i64.store
-    e.out.push(0x20, ...uleb(count), 0x42, 0x01, 0x7c, 0x21, ...uleb(count)); // count += 1
+    e.out.push(0x20, ...uleb(idx), 0x42, 0x01, 0x7c, 0x21, ...uleb(idx)); // idx += 1
     e.out.push(0x0b); // end if
   }
   e.out.push(0x20, ...uleb(ptr), 0x20, ...uleb(count), 0x37, 0x03, 0x00); // store the length
-  // heap = ptr + 8 * (1 + count)
-  e.out.push(
-    0x20, ...uleb(ptr), 0x20, ...uleb(count), 0x42, 0x01, 0x7c, 0x42, 0x08, 0x7e, 0x7c,
-    0x24, 0x00, // global.set $heap
-  );
   e.out.push(0x20, ...uleb(ptr)); // the address (already i64)
   e.out.push(0x20, ...uleb(count), 0x42, 0x00, 0x55); // present = count > 0
 }
@@ -5004,16 +5406,28 @@ function buildSeqSplice(
   temps: readonly { v: number; f: number }[],
   splice: readonly boolean[],
 ): void {
-  const ptr = allocLocal(e, "i64");
+  // Count first (a spliced element contributes its
+  // record's length), then allocate the exact node.
   const count = allocLocal(e, "i64");
-  e.out.push(0x23, 0x00, 0x21, ...uleb(ptr)); // global.get $heap -> ptr
   e.out.push(0x42, 0x00, 0x21, ...uleb(count)); // count = 0
   temps.forEach((t, j) => {
     e.out.push(0x20, ...uleb(t.f), 0x04, 0x40); // if the element is present
     if (!(splice[j] as boolean)) {
-      pushSlotAddr(e, ptr, [0x20, ...uleb(count)]);
-      e.out.push(0x20, ...uleb(t.v), 0x37, 0x03, 0x00); // i64.store
       e.out.push(0x20, ...uleb(count), 0x42, 0x01, 0x7c, 0x21, ...uleb(count)); // count += 1
+    } else {
+      e.out.push(0x20, ...uleb(count), 0x20, ...uleb(t.v), 0x29, 0x03, 0x00, 0x7c, 0x21, ...uleb(count)); // count += its length
+    }
+    e.out.push(0x0b); // end if
+  });
+  const ptr = emitHeapAlloc(e, [0x20, ...uleb(count), 0x42, 0x01, 0x7c, 0x42, 0x08, 0x7e]); // (1 + count) * 8
+  const idx = allocLocal(e, "i64");
+  e.out.push(0x42, 0x00, 0x21, ...uleb(idx)); // idx = 0
+  temps.forEach((t, j) => {
+    e.out.push(0x20, ...uleb(t.f), 0x04, 0x40); // if the element is present
+    if (!(splice[j] as boolean)) {
+      pushSlotAddr(e, ptr, [0x20, ...uleb(idx)]);
+      e.out.push(0x20, ...uleb(t.v), 0x37, 0x03, 0x00); // i64.store
+      e.out.push(0x20, ...uleb(idx), 0x42, 0x01, 0x7c, 0x21, ...uleb(idx)); // idx += 1
     } else {
       const src = allocLocal(e, "i64");
       const len = allocLocal(e, "i64");
@@ -5026,9 +5440,9 @@ function buildSeqSplice(
       e.out.push(0x20, ...uleb(i), 0x20, ...uleb(len), 0x59, 0x0d, 0x01); // if i >= len, br out
       pushSlotAddr(e, src, [0x20, ...uleb(i)]);
       e.out.push(0x29, 0x03, 0x00, 0x21, ...uleb(val)); // val = src[i]
-      pushSlotAddr(e, ptr, [0x20, ...uleb(count)]);
+      pushSlotAddr(e, ptr, [0x20, ...uleb(idx)]);
       e.out.push(0x20, ...uleb(val), 0x37, 0x03, 0x00); // store it at the row's next slot
-      e.out.push(0x20, ...uleb(count), 0x42, 0x01, 0x7c, 0x21, ...uleb(count)); // count += 1
+      e.out.push(0x20, ...uleb(idx), 0x42, 0x01, 0x7c, 0x21, ...uleb(idx)); // idx += 1
       e.out.push(0x20, ...uleb(i), 0x42, 0x01, 0x7c, 0x21, ...uleb(i)); // i += 1
       e.out.push(0x0c, 0x00); // br loop
       e.out.push(0x0b, 0x0b); // end loop, end block
@@ -5036,11 +5450,6 @@ function buildSeqSplice(
     e.out.push(0x0b); // end if
   });
   e.out.push(0x20, ...uleb(ptr), 0x20, ...uleb(count), 0x37, 0x03, 0x00); // store the length
-  // heap = ptr + 8 * (1 + count)
-  e.out.push(
-    0x20, ...uleb(ptr), 0x20, ...uleb(count), 0x42, 0x01, 0x7c, 0x42, 0x08, 0x7e, 0x7c,
-    0x24, 0x00, // global.set $heap
-  );
   e.out.push(0x20, ...uleb(ptr)); // the address (already i64)
   e.out.push(0x20, ...uleb(count), 0x42, 0x00, 0x55); // present = count > 0
 }
@@ -5053,8 +5462,7 @@ function buildSeqSplice(
  *  this builder. The record's address is the pair's
  *  value; the pair is always present. */
 function buildStruct(e: FnEmit, temps: readonly { v: number; f: number }[]): void {
-  const ptr = allocLocal(e, "i64");
-  e.out.push(0x23, 0x00, 0x21, ...uleb(ptr)); // global.get $heap
+  const ptr = emitHeapAlloc(e, [0x42, ...sleb(BigInt(8 * (1 + 2 * temps.length)))]);
   const storeAt = (slot: number, valueBytes: number[]): void => {
     e.out.push(0x20, ...uleb(ptr));
     if (slot > 0) e.out.push(0x42, ...sleb(BigInt(slot * 8)), 0x7c);
@@ -5065,10 +5473,6 @@ function buildStruct(e: FnEmit, temps: readonly { v: number; f: number }[]): voi
     storeAt(1 + 2 * i, [0x20, ...uleb(t.v)]);
     storeAt(2 + 2 * i, [0x20, ...uleb(t.f), 0xad]); // the flag, as an i64 word
   });
-  e.out.push(
-    0x20, ...uleb(ptr), 0x42, ...sleb(BigInt(8 * (1 + 2 * temps.length))), 0x7c,
-    0x24, 0x00, // heap = ptr + 8 * (1 + 2n)
-  );
   e.out.push(0x20, ...uleb(ptr), 0x41, 0x01); // (address, present)
 }
 
@@ -5078,13 +5482,14 @@ function buildStruct(e: FnEmit, temps: readonly { v: number; f: number }[]): voi
  *  the pattern's rest are this copy. Leaves the pair
  *  (address, present) — an empty run is `!_`. */
 function emitSeqCopy(e: FnEmit, srcPtr: number, start: number, step: number, count: number): void {
-  const ptr = allocLocal(e, "i64");
+  const n = allocLocal(e, "i64");
+  // n = max(count, 0): a negative count copies nothing
+  e.out.push(0x42, 0x00, 0x20, ...uleb(count), 0x20, ...uleb(count), 0x42, 0x00, 0x53, 0x1c, 0x01, 0x7e, 0x21, ...uleb(n));
+  const ptr = emitHeapAlloc(e, [0x20, ...uleb(n), 0x42, 0x01, 0x7c, 0x42, 0x08, 0x7e]); // (1 + n) * 8
   const i = allocLocal(e, "i64");
-  e.out.push(0x23, 0x00, 0x21, ...uleb(ptr)); // global.get $heap -> ptr
   e.out.push(0x42, 0x00, 0x21, ...uleb(i)); // i = 0
   e.out.push(0x02, 0x40, 0x03, 0x40); // block { loop {
   e.out.push(0x20, ...uleb(i), 0x20, ...uleb(count), 0x59, 0x0d, 0x01); // if i >= count, br out
-  // value = src[start + step * i]
   pushSlotAddr(e, srcPtr, [
     0x20, ...uleb(start), 0x20, ...uleb(step), 0x20, ...uleb(i), 0x7e, 0x7c,
   ]);
@@ -5096,11 +5501,7 @@ function emitSeqCopy(e: FnEmit, srcPtr: number, start: number, step: number, cou
   e.out.push(0x20, ...uleb(i), 0x42, 0x01, 0x7c, 0x21, ...uleb(i)); // i += 1
   e.out.push(0x0c, 0x00); // br loop
   e.out.push(0x0b, 0x0b); // end loop, end block
-  e.out.push(0x20, ...uleb(ptr), 0x20, ...uleb(count), 0x37, 0x03, 0x00); // store the length
-  e.out.push(
-    0x20, ...uleb(ptr), 0x20, ...uleb(count), 0x42, 0x01, 0x7c, 0x42, 0x08, 0x7e, 0x7c,
-    0x24, 0x00, // global.set $heap
-  );
+  e.out.push(0x20, ...uleb(ptr), 0x20, ...uleb(n), 0x37, 0x03, 0x00); // store the length
   e.out.push(0x20, ...uleb(ptr));
   e.out.push(0x20, ...uleb(count), 0x42, 0x00, 0x55); // present = count > 0
 }
@@ -5175,6 +5576,98 @@ function emitArgs(e: FnEmit, args: readonly Tree[]): { v: number; f: number }[] 
   });
 }
 
+
+/** Is this argument's pair present on every run, in
+ *  this frame? The release sites need it where a
+ *  vanished argument could turn the call into a
+ *  partial application whose delay captures the
+ *  surviving argument records: releasing then
+ *  would free records the delay still holds. A
+ *  pattern element name can bind `!_` (a missing
+ *  element), so it never guarantees presence here,
+ *  whatever certainlyPresent's blunter reading says. */
+function heapPresentGuaranteed(e: FnEmit, tree: Tree): boolean {
+  const env = checkEnvOf(e);
+  switch (tree.type) {
+    case "literal":
+      return !mayBeVoid(tree, env);
+    case "name": {
+      if (e.patternLocals.has(tree.text)) return false;
+      if (e.params.has(tree.text)) return true;
+      const info = e.infos.get(tree.text);
+      return (
+        (info?.kind === "int" || info?.kind === "seq" || info?.kind === "struct") && info.neverVoid
+      );
+    }
+    case "bracket":
+      return heapPresentGuaranteed(e, tree.inner);
+    case "struct":
+      return tree.fields.some((f) => heapPresentGuaranteed(e, f.value));
+    case "construct":
+    case "product":
+      return tree.items.some((item) => heapPresentGuaranteed(e, item));
+    case "lambda":
+    case "compose":
+    case "pointfree":
+      return true;
+    case "marked":
+      return tree.marks.length === 1 && tree.marks[0] === "-" ? heapPresentGuaranteed(e, tree.core) : false;
+    case "infix":
+      return (
+        (tree.op === "+" || tree.op === "-" || tree.op === "*") &&
+        heapPresentGuaranteed(e, tree.left) &&
+        heapPresentGuaranteed(e, tree.right)
+      );
+    default:
+      return false;
+  }
+}
+
+/** The release a call site may take, or 0. rel=1
+ *  marks before the arguments (their records die
+ *  with the call); rel=2 marks after them (the
+ *  result is old, the arguments stand, and the
+ *  captured arguments — evaluated after the mark —
+ *  must themselves be scalar-or-old, or the callee
+ *  could hand a fresh capture back). A site that
+ *  reads a partial outcome as absent (`site`) can
+ *  always release: no delay record is built there.
+ *  Elsewhere the call must saturate on every run,
+ *  or the partial delay would capture records the
+ *  release frees. Tail calls never release: the
+ *  frame is replaced, and the staging leak stands
+ *  as it does in the mini convention. */
+function heapSiteRel(
+  e: FnEmit,
+  den: ClosureDen,
+  args: readonly Tree[],
+  tail: boolean,
+  site: boolean,
+): 0 | 1 | 2 {
+  if (tail) return 0;
+  const rel = e.heapRel.get(den.target);
+  if (rel === undefined) return 0;
+  const env = checkEnvOf(e);
+  const target = targetInfo(den, env);
+  if (target === undefined) return 0;
+  const all = [...den.caps, ...args];
+  if (!site) {
+    if (all.length > target.arity || !completableAt(target, all.length)) return 0;
+    if (!all.every((a) => heapPresentGuaranteed(e, a))) return 0;
+  }
+  if (rel === 2) {
+    const ctx: HeapCtx = {
+      infos: e.infos, anon: e.anon, syn: e.syn, shapes: e.heapShapes,
+      memo: e.heapMemo, inputs: new Set(), bound: e.boundShapes, env,
+    };
+    if (!den.caps.every((c) => [1, 3, 4].includes(heapShapeOf(c, ctx)))) return 0;
+  }
+  // Nothing to free when neither the callee nor
+  // the argument/capture evaluation can allocate.
+  if (!e.heapMayAlloc.has(den.target) && !all.some((a) => heapExprMayAlloc(a, e.heapMayAlloc, e.infos))) return 0;
+  return rel;
+}
+
 /** Emit a saturating force of a denotation: the
  *  captured arguments first, then the added ones, in
  *  order — and only when every added argument is
@@ -5197,6 +5690,21 @@ function emitForce(
   tail = false,
 ): void {
   const target = targetInfo(den, checkEnvOf(e)) as FnInfo;
+  // A composition stage whose target is eligible
+  // releases after the stage: the flowing value was
+  // evaluated before the mark and stands either way;
+  // a void anywhere stops the flow with no partial
+  // record built, so no saturation proof is needed.
+  const capCtx: HeapCtx = {
+    infos: e.infos, anon: e.anon, syn: e.syn, shapes: e.heapShapes,
+    memo: e.heapMemo, inputs: new Set(), bound: e.boundShapes, env: checkEnvOf(e),
+  };
+  const relMark = !tail && e.heapRel.has(den.target) &&
+      (e.heapRel.get(den.target) === 1 || den.caps.every((c) => [1, 3, 4].includes(heapShapeOf(c, capCtx)))) &&
+      (e.heapMayAlloc.has(den.target) || den.caps.some((c) => heapExprMayAlloc(c, e.heapMayAlloc, e.infos)))
+    ? emitHeapMark(e)
+    : -1;
+  const cseBefore = new Set(e.cse.keys());
   const capTemps = emitArgsFor(e, target, 0, den.caps);
   const r = freshTemp(e);
   if (target.defaults?.some((d) => d !== undefined) === true) {
@@ -5218,6 +5726,10 @@ function emitForce(
     }
     e.out.push(0x10, ...uleb(e.index.get(den.target) as number)); // call
     spill(e, r);
+    if (relMark >= 0) {
+      emitHeapRelease(e, relMark);
+      for (const k of [...e.cse.keys()]) if (!cseBefore.has(k)) e.cse.delete(k);
+    }
     load(e, r);
     return;
   }
@@ -5241,6 +5753,7 @@ function emitForce(
   e.out.push(0x05); // else
   voidPair(e, r);
   e.out.push(0x0b); // end
+  if (relMark >= 0) emitHeapRelease(e, relMark);
   load(e, r);
 }
 
@@ -5709,6 +6222,16 @@ function emitTree(e: FnEmit, tree: Tree, tail = false, site = false, verbatim = 
           ? (e.index.get(tree.text) as number)
           : (e.rawIndex.get(tree.text) as number);
         e.out.push(0x12, ...uleb(target)); // return_call
+      } else if (e.heapGetter.has(tree.text)) {
+        // An eligible getter: mark before the call,
+        // release after — the computation's garbage
+        // dies, a memoized record stands pinned.
+        const mark = emitHeapMark(e);
+        e.out.push(0x10, ...uleb(e.index.get(tree.text) as number)); // call (leaves a pair)
+        const r = freshTemp(e);
+        spill(e, r);
+        emitHeapRelease(e, mark);
+        load(e, r);
       } else {
         e.out.push(0x10, ...uleb(e.index.get(tree.text) as number)); // call (leaves a pair)
       }
@@ -5838,17 +6361,42 @@ function emitTree(e: FnEmit, tree: Tree, tail = false, site = false, verbatim = 
         emitFold(e, (head as Extract<Tree, { type: "bracket" }>).inner as Extract<Tree, { type: "pointfree" }>, rawArgs[0] as Tree);
         return;
       }
+      const runApply = (den: ClosureDen, args: Tree[]): void => {
+        const rel = heapSiteRel(e, den, args, tail, site);
+        if (rel === 0) {
+          finishApply(e, den, args, emitArgs(e, args), tail, site, verbatim);
+          return;
+        }
+        // rel=1 marks before the arguments; rel=2
+        // after them, so the argument records stand.
+        const mark = rel === 1 ? emitHeapMark(e) : 0;
+        // A projection-CSE vessel first computed
+        // inside the release segment (in an argument
+        // or a capture) is freed by the release, so
+        // its cache entry must not serve a later
+        // occurrence: drop entries created here and
+        // let the later occurrence recompute. Entries
+        // standing before the mark survive release
+        // and keep serving.
+        const cseBefore = new Set(e.cse.keys());
+        const argTemps = emitArgs(e, args);
+        const mark2 = rel === 2 ? emitHeapMark(e) : mark;
+        finishApply(e, den, args, argTemps, false, site, verbatim);
+        const r = freshTemp(e);
+        spill(e, r);
+        emitHeapRelease(e, mark2);
+        for (const k of [...e.cse.keys()]) if (!cseBefore.has(k)) e.cse.delete(k);
+        load(e, r);
+      };
       if (head.type === "name") {
         const den = denOfName(head.text, env) as ClosureDen;
-        const args = spreadArgs(den, rawArgs, env);
-        finishApply(e, den, args, emitArgs(e, args), tail, site, verbatim);
+        runApply(den, spreadArgs(den, rawArgs, env));
         return;
       }
       if (head.type === "marked" && (head.marks[0] === "@" || head.marks[0] === "$")) {
         const den = markedDen(head.marks, head.core, env);
         if (!("reason" in den)) {
-          const args = spreadArgs(den, rawArgs, env);
-          finishApply(e, den, args, emitArgs(e, args), tail, site, verbatim);
+          runApply(den, spreadArgs(den, rawArgs, env));
           return;
         }
         const args = expandArgs(rawArgs);
@@ -5865,8 +6413,7 @@ function emitTree(e: FnEmit, tree: Tree, tail = false, site = false, verbatim = 
       }
       if (head.type === "bracket" || head.type === "compose" || head.type === "lambda") {
         const inner = checkExpr(head, env) as { kind: "closure"; den: ClosureDen };
-        const args = spreadArgs(inner.den, rawArgs, env);
-        finishApply(e, inner.den, args, emitArgs(e, args), tail, site, verbatim);
+        runApply(inner.den, spreadArgs(inner.den, rawArgs, env));
         return;
       }
       throw new Error("emit called outside the slice");
@@ -7210,11 +7757,10 @@ function emitAddrGet(e: FnEmit, key: StaticKey, width: number, t: { v: number; f
   // arithmetic directly).
   const count = Math.abs(key.to - key.from) + 1;
   const step = key.to >= key.from ? 1 : -1;
-  const ptr = allocLocal(e, "i64");
   const len = allocLocal(e, "i64");
   const idx = allocLocal(e, "i64");
-  e.out.push(0x23, 0x00, 0x21, ...uleb(ptr)); // ptr = heap
   e.out.push(0x20, ...uleb(t.f), 0xad, 0x42, ...sleb(BigInt(count)), 0x7e, 0x21, ...uleb(len)); // len = flag * count (the flag widened to i64)
+  const ptr = emitHeapAlloc(e, [0x20, ...uleb(len), 0x42, 0x01, 0x7c, 0x42, 0x08, 0x7e]); // (1 + len) * 8
   e.out.push(0x42, 0x00, 0x21, ...uleb(idx));
   e.out.push(0x02, 0x40, 0x03, 0x40); // block { loop {
   e.out.push(0x20, ...uleb(idx), 0x20, ...uleb(len), 0x5a, 0x0d, 0x01); // if idx >=u len, leave
@@ -7224,7 +7770,6 @@ function emitAddrGet(e: FnEmit, key: StaticKey, width: number, t: { v: number; f
   e.out.push(0x20, ...uleb(idx), 0x42, 0x01, 0x7c, 0x21, ...uleb(idx)); // idx += 1
   e.out.push(0x0c, 0x00, 0x0b, 0x0b); // again; end loop; end block
   e.out.push(0x20, ...uleb(ptr), 0x20, ...uleb(len), 0x37, 0x03, 0x00); // store the length
-  e.out.push(0x20, ...uleb(ptr), 0x20, ...uleb(len), 0x42, 0x01, 0x7c, 0x42, 0x08, 0x7e, 0x7c, 0x24, 0x00); // heap = ptr + 8 * (1 + len)
   e.out.push(0x20, ...uleb(ptr)); // the record's address
   e.out.push(0x20, ...uleb(len), 0x50, 0x45); // present = len != 0 (i64.eqz, then i32.eqz on its flag)
 }
@@ -7877,6 +8422,521 @@ function treeVetoesPattern(root: Tree | BlockBody, name: string): boolean {
     return Object.values(n as object).some((v) => walk(v, inCP));
   };
   return walk(root, false);
+}
+
+
+/** The result shape a definition's wrapper snapshots
+ *  and pins by: its derived kind as a CheckOk. */
+function resultShapeOf(info: DefInfo): CheckOk {
+  return info.kind === "fn"
+    ? info.result
+    : info.kind === "closure"
+      ? { kind: "closure", ...(info.den !== undefined ? { den: info.den } : {}) }
+      : info.kind === "seq"
+        ? { kind: "seq", ...(info.elem !== undefined ? { elem: info.elem } : {}) }
+        : info.kind === "struct"
+          ? { kind: "struct", fields: info.fields }
+          : info.kind === "addr"
+            ? { kind: "addr", width: info.width }
+            : info.kind === "uint"
+              ? { kind: "uint" }
+              : info.kind === "char"
+                ? { kind: "char" }
+                : { kind: "int" };
+}
+
+/** Heap-release eligibility (core0.2 lockstep).
+ *  Shapes, after codegen.sn's hl* family: 1 scalar,
+ *  4 scalar-or-old-record (allocated before entry,
+ *  a pinned memo record, a static object, an input
+ *  record), 2 fresh record, 0 unknown, 3 the join
+ *  identity. A definition is rel=1 when its result
+ *  is scalar (mark before the arguments, release
+ *  after: argument records die with the call) and
+ *  rel=2 when its result shape is 4 (mark after the
+ *  arguments: callee-internal garbage dies, the
+ *  result and the argument records stand). A value
+ *  getter is eligible on the same terms (its memo
+ *  record pins at the store).
+ *
+ *  Soundness rests on the escape taint: a definition
+ *  that can write with `#`, read raw memory through
+ *  an address, force a delay whose target only the
+ *  record knows (its scalar-read result could be a
+ *  record pointer), or store into an unshaped memo
+ *  cell (whose deep pin cannot be shape-driven) is
+ *  never eligible, and neither is anything standing
+ *  on it. Every other escape from a release segment
+ *  is the result (scalar, or old by shape), a memo
+ *  cell (deep-pinned at the store), or an element
+ *  of a surviving record (the container is allocated
+ *  after its elements, so it stands in the segment
+ *  too unless pinned, and a pinned container's
+ *  reachable nodes are pinned with it). Freed
+ *  pointers are therefore unreachable, and reuse
+ *  cannot flip an identity observation. */
+interface HeapAnalysis {
+  readonly rel: ReadonlyMap<string, 1 | 2>;
+  readonly mayAlloc: ReadonlySet<string>;
+  readonly getter: ReadonlySet<string>;
+  readonly shapes: ReadonlyMap<string, number>;
+  readonly boundShapes: ReadonlyMap<string, ReadonlyMap<string, number>>;
+}
+
+function heapJoin(a: number, b: number): number {
+  if (a === 3) return b;
+  if (b === 3 || a === b) return a;
+  if ((a === 1 && b === 4) || (a === 4 && b === 1)) return 4;
+  return 0;
+}
+
+interface HeapCtx {
+  readonly infos: ReadonlyMap<string, DefInfo>;
+  readonly anon: ReadonlyMap<string, string>;
+  readonly syn: ReadonlyMap<string, string>;
+  readonly shapes: ReadonlyMap<string, number>;
+  readonly memo: ReadonlySet<string>;
+  readonly inputs: ReadonlySet<string>;
+  readonly bound: ReadonlyMap<string, number>;
+  readonly env: CheckEnv;
+}
+
+function heapShapeOf(t: Tree | BlockBody, ctx: HeapCtx): number {
+  if (t.type === "block") {
+    const rows = t.rows;
+    if (!rows.some((r) => r.type === "branch")) {
+      let last: Tree | undefined;
+      for (const r of rows) if (r.type === "row") last = r.tree;
+      // A !_ row ends the block with the void pair.
+      return last === undefined ? 1 : heapJoin(1, heapShapeOf(last, ctx));
+    }
+    let shape = 3;
+    let hasDefault = false;
+    for (const r of rows) {
+      if (r.type === "row") {
+        hasDefault = true;
+        shape = heapJoin(shape, heapShapeOf(r.tree, ctx));
+      } else shape = heapJoin(shape, heapShapeOf(r.value, ctx));
+    }
+    return hasDefault ? shape : heapJoin(shape, 1);
+  }
+  switch (t.type) {
+    case "literal":
+      if (t.text.startsWith("`")) return 2; // a string record
+      return addrOfLiteral(t.text) !== undefined ? 0 : 1;
+    case "void":
+    case "unit":
+      return 1;
+    case "name": {
+      const bound = ctx.bound.get(t.text);
+      if (bound !== undefined) return bound;
+      if (ctx.memo.has(t.text) || ctx.inputs.has(t.text)) return 4;
+      const info = ctx.infos.get(t.text);
+      if (info === undefined) return 0;
+      if (info.kind === "fn") return 4; // the static object
+      if (info.kind === "closure") {
+        if (info.den === undefined) return 0;
+        return info.den.caps.every((c) => [1, 3, 4].includes(heapShapeOf(c, ctx))) ? 4 : 0;
+      }
+      return ctx.shapes.get(t.text) ?? 0;
+    }
+    case "bracket":
+      return t.inner.type === "construct" || t.inner.type === "product"
+        ? 2
+        : heapShapeOf(t.inner, ctx);
+    case "construct":
+    case "product":
+    case "struct":
+      return 2;
+    case "lambda":
+    case "compose":
+    case "pointfree":
+      return 4; // a bare function value: the static object
+    case "marked": {
+      if (t.marks.length === 1 && (t.marks[0] === "-" || t.marks[0] === "!!")) return 1;
+      if (t.marks[0] === "$" || t.marks[0] === "@") {
+        const den = markedDen(t.marks, t.core, ctx.env);
+        if ("reason" in den) return 0; // a copied record, captures unknown
+        return den.caps.every((c) => [1, 3, 4].includes(heapShapeOf(c, ctx))) ? 4 : 0;
+      }
+      return 0;
+    }
+    case "infix": {
+      if (t.op === "#") return 0;
+      if (t.op === "'") {
+        if (t.right.type === "unit") return 1;
+        const container = heapShapeOf(t.left, ctx);
+        const dyn = dynKey(t.right);
+        if (dyn !== undefined) return container === 4 ? 4 : container === 1 ? 1 : 0;
+        const key = staticKey(t.right);
+        if (key === undefined) return 0;
+        if (key.kind === "slice" || key.kind === "one") return 2; // a copy
+        return container === 4 ? 4 : container === 1 ? 1 : 0;
+      }
+      if (t.op === "&") return heapShapeOf(t.right, ctx);
+      if (t.op === "|" || t.op === ";") return heapJoin(heapShapeOf(t.left, ctx), heapShapeOf(t.right, ctx));
+      if (BINOP.has(t.op) || COMPARE.has(t.op) || ADDR_EXTRA.has(t.op)) return 1;
+      return 0;
+    }
+    case "apply": {
+      const { head, args: rawArgs } = spine(t);
+      if (isFoldHead(head)) {
+        const op = ((head as Extract<Tree, { type: "bracket" }>).inner as Extract<Tree, { type: "pointfree" }>).op;
+        return op === "=" || op === "==" ? 0 : 1;
+      }
+      let den: ClosureDen | undefined;
+      if (head.type === "name") den = denOfName(head.text, ctx.env);
+      else if (head.type === "marked" && (head.marks[0] === "@" || head.marks[0] === "$")) {
+        const d = markedDen(head.marks, head.core, ctx.env);
+        if (!("reason" in d)) den = d;
+      } else if (head.type === "bracket" || head.type === "compose" || head.type === "lambda") {
+        const name = head.type === "compose" ? ctx.syn.get(treeKey(head)) : head.type === "lambda" ? ctx.anon.get(treeKey(head)) : undefined;
+        if (name !== undefined) den = { target: name, caps: [] };
+        else if (head.type === "bracket") {
+          const inner = heapShapeOf(head, ctx);
+          void inner;
+          return 0;
+        }
+      }
+      if (den === undefined) return 0; // a dynamic force: unknown
+      const target = targetInfo(den, ctx.env);
+      if (target === undefined) return 0;
+      const args = spreadArgs(den, rawArgs, ctx.env);
+      const all = [...den.caps, ...args];
+      const argShapes = all.map((a) => heapShapeOf(a, ctx));
+      const callee = ctx.shapes.get(den.target) ?? 0;
+      let call: number;
+      if (callee === 1) call = 1;
+      else if (callee === 4) call = argShapes.every((s) => s === 1 || s === 3 || s === 4) ? 4 : 0;
+      else if (callee === 2) call = 2;
+      else if (callee === 3) call = 3;
+      else call = 0;
+      // The binding law's partial outcome: a delay
+      // capturing the present arguments. Where it can
+      // stand, the answer may be that delay instead.
+      const total = all.length;
+      const voidable = all.filter((a) => argMayBeVoid(a, ctx.env)).length;
+      let partial = total < target.arity && !completableAt(target, total);
+      if (!partial && voidable > 0) {
+        for (let k = Math.max(0, total - voidable); k <= Math.min(total, target.arity); k++) {
+          if (!completableAt(target, k)) partial = true;
+        }
+      }
+      if (total > target.arity && voidable === 0) return 1; // the void pair
+      if (!partial) return call;
+      const capture = argShapes.every((s) => s === 1 || s === 3 || s === 4) ? 4 : 0;
+      return heapJoin(call, capture);
+    }
+    default:
+      return 0;
+  }
+}
+
+/** May evaluating this tree allocate a heap record
+ *  (directly, or through a may-allocate definition
+ *  it stands on)? Under-approximation only costs a
+ *  missed release. */
+function heapExprMayAlloc(t: unknown, mayAlloc: ReadonlySet<string>, infos: ReadonlyMap<string, DefInfo>): boolean {
+  if (t === null || typeof t !== "object") return false;
+  if (Array.isArray(t)) return t.some((x) => heapExprMayAlloc(x, mayAlloc, infos));
+  const node = t as { type?: string; text?: string; op?: string; right?: Tree; inner?: unknown };
+  switch (node.type) {
+    case "construct":
+    case "product":
+    case "struct":
+      return true;
+    case "literal":
+      if (typeof node.text === "string" && node.text.startsWith("`")) return true;
+      return false;
+    case "infix":
+      if (node.op === "'" && node.right !== undefined) {
+        const k = staticKey(node.right);
+        if (k !== undefined && (k.kind === "slice" || k.kind === "one")) return true;
+      }
+      break;
+    case "name":
+      if (typeof node.text === "string" && mayAlloc.has(node.text)) return true;
+      return false;
+    case "lambda":
+      return false; // the body allocates when called, not at the lift
+    default:
+      break;
+  }
+  void infos;
+  return Object.values(t).some((v) => heapExprMayAlloc(v, mayAlloc, infos));
+}
+
+function analyzeHeap(
+  entries: readonly { name: string; tree: Tree }[],
+  infos: ReadonlyMap<string, DefInfo>,
+  anon: ReadonlyMap<string, string>,
+  syn: ReadonlyMap<string, string>,
+  memoNames: readonly string[],
+  inputNames: ReadonlySet<string>,
+  recWorkspace: ReadonlyMap<string, unknown>,
+  refsOf: ReadonlyMap<string, { refs: ReadonlySet<string> }>,
+): HeapAnalysis {
+  const memo = new Set(memoNames);
+  const live = entries.filter((en) => infos.has(en.name));
+  const emptyEnv: CheckEnv = { params: new Map(), infos, anon, syn };
+  // Memo cells the shape-driven deep pin cannot
+  // traverse: storing into one is an escape.
+  const unshapedMemo = new Set(
+    memoNames.filter((n) => !fullyShaped(resultShapeOf(infos.get(n) as DefInfo), emptyEnv)),
+  );
+  // Bound-name shapes and the check environment of
+  // each definition, as emission will see them.
+  const boundShapes = new Map<string, Map<string, number>>();
+  const envOf = new Map<string, CheckEnv>();
+  for (const en of live) {
+    const info = infos.get(en.name) as DefInfo;
+    const bound = new Map<string, number>();
+    const params = new Map<string, ParamKind>();
+    if (info.kind === "fn") {
+      const shape = defShape(en.tree);
+      const seatRows = seatListOf(shape);
+      const names = [...syn.values()].includes(en.name)
+        ? Array.from({ length: info.arity }, (_, i) => `#${i}`)
+        : seatRows !== undefined
+          ? seatRows.map((r, i) => (r.type === "name" ? r.name : `#${i}`))
+          : (shape.params ?? []);
+      names.forEach((p, i) => {
+        const kind = info.params[i] ?? "int";
+        params.set(p, kind);
+        bound.set(p, kind === "int" ? 1 : 4);
+      });
+      if (info.patterns !== undefined) {
+        for (const pat of info.patterns) {
+          if (pat === undefined) continue;
+          const spreads = new Set<string>();
+          collectSpreads(pat, spreads);
+          const boundNames = new Set<string>();
+          patternNames(pat, boundNames);
+          for (const b of boundNames) {
+            // A spread binds the prologue's copy
+            // (fresh); an element binds a word of the
+            // incoming record (old or scalar).
+            bound.set(b, spreads.has(b) ? 2 : 4);
+            if (!params.has(b) && spreads.has(b)) params.set(b, "seq");
+          }
+        }
+      }
+      // A defaulted seat may bind its default's
+      // value instead of the caller's.
+      if (info.defaults !== undefined) {
+        info.defaults.forEach((d, i) => {
+          const p = names[i];
+          if (d === undefined || p === undefined) return;
+          const ctx: HeapCtx = { infos, anon, syn, shapes: new Map(), memo, inputs: inputNames, bound, env: { params, infos, anon, syn } };
+          bound.set(p, heapJoin(bound.get(p) ?? 4, heapShapeOf(d, ctx)));
+        });
+      }
+    }
+    boundShapes.set(en.name, bound);
+    envOf.set(en.name, { params, infos, anon, syn });
+  }
+  // Dependencies: syntactic references, plus the
+  // anonymous/composition definitions a tree lifts.
+  const depsOf = new Map<string, Set<string>>();
+  const dependents = new Map<string, Set<string>>();
+  for (const en of live) {
+    const deps = new Set<string>([...(refsOf.get(en.name)?.refs ?? [])].filter((r) => infos.has(r)));
+    const walkSyn = (t: unknown): void => {
+      if (t === null || typeof t !== "object") return;
+      if (Array.isArray(t)) { for (const x of t) walkSyn(x); return; }
+      const node = t as Tree;
+      if (node.type === "lambda") {
+        const n = anon.get(treeKey(node));
+        if (n !== undefined && infos.has(n)) deps.add(n);
+        return;
+      }
+      if (node.type === "compose") {
+        const n = syn.get(treeKey(node));
+        if (n !== undefined && infos.has(n)) deps.add(n);
+      }
+      for (const v of Object.values(t)) walkSyn(v);
+    };
+    walkSyn(en.tree);
+    depsOf.set(en.name, deps);
+    for (const d of deps) {
+      const set = dependents.get(d) ?? new Set<string>();
+      set.add(en.name);
+      dependents.set(d, set);
+    }
+  }
+  // The escape taint, direct half.
+  const directBad = (en: { name: string; tree: Tree }): boolean => {
+    const info = infos.get(en.name) as DefInfo;
+    if (resultShapeOf(info).kind === "addr") return true;
+    let bad = false;
+    const env = envOf.get(en.name) as CheckEnv;
+    const walk = (t: Tree | BlockBody, bound: ReadonlySet<string>): void => {
+      if (bad) return;
+      if (t.type === "block") {
+        for (const r of t.rows) {
+          if (r.type === "row") walk(r.tree, bound);
+          else { walk(r.cond, bound); walk(r.value, bound); }
+        }
+        return;
+      }
+      switch (t.type) {
+        case "literal":
+          if (addrOfLiteral(t.text) !== undefined) bad = true;
+          return;
+        case "name":
+          if (!bound.has(t.text) && (unshapedMemo.has(t.text) || infos.get(t.text)?.kind === "addr")) bad = true;
+          return;
+        case "lambda": {
+          const inner = new Set(bound);
+          for (const p of t.params) inner.add(p);
+          if (t.pattern !== undefined) patternNames(t.pattern, inner);
+          const rows = t.seats ?? t.rows;
+          if (rows !== undefined) {
+            for (const r of rows) for (const n of seatNames(r)) inner.add(n);
+            for (const r of rows) if (r.type === "name" && r.default !== undefined) walk(r.default, inner);
+          }
+          walk(t.body, inner);
+          return;
+        }
+        case "struct": {
+          const inner = new Set(bound);
+          for (const f of t.fields) inner.add(f.name);
+          for (const f of t.fields) walk(f.value, inner);
+          return;
+        }
+        case "infix":
+          if (t.op === "#") bad = true;
+          walk(t.left, bound);
+          walk(t.right, bound);
+          return;
+        case "marked": {
+          // A dynamic force: @ of a record only the
+          // record knows. A $ copy of such a record
+          // is not itself an escape (its captures
+          // escape only through a memo store, which
+          // the unshaped-memo taint already covers).
+          if (t.marks.includes("@") && "reason" in markedDen(t.marks, t.core, env)) bad = true;
+          walk(t.core, bound);
+          return;
+        }
+        case "apply": {
+          const { head } = spine(t);
+          if (head.type === "marked" && head.marks.includes("@") && "reason" in markedDen(head.marks, head.core, env)) bad = true;
+          walk(t.fn, bound);
+          walk(t.arg, bound);
+          return;
+        }
+        default:
+          for (const v of Object.values(t)) {
+            if (Array.isArray(v)) for (const x of v) if (typeof x === "object" && x !== null) walk(x as unknown as Tree, bound);
+            else if (typeof v === "object" && v !== null) walk(v as unknown as Tree, bound);
+          }
+          return;
+      }
+    };
+    walk(en.tree, new Set());
+    return bad;
+  };
+  const shapes = new Map<string, number>();
+  const mayAlloc = new Set<string>();
+  const bad = new Set<string>();
+  const synNames = new Set(syn.values());
+  for (const en of live) {
+    const info = infos.get(en.name) as DefInfo;
+    const kind = resultShapeOf(info).kind;
+    shapes.set(en.name, kind === "int" || kind === "uint" || kind === "char" ? 1 : 3);
+    if (directBad(en)) bad.add(en.name);
+  }
+  const directAlloc = (en: { name: string; tree: Tree }): boolean => {
+    const info = infos.get(en.name) as DefInfo;
+    const kind = resultShapeOf(info).kind;
+    if (kind === "seq" || kind === "struct" || kind === "closure") return true; // the boundary/memo snapshot may copy
+    if (recWorkspace.has(en.name)) return true; // the wrapper's workspace copy
+    if (info.kind === "fn" && info.patterns !== undefined) {
+      for (const pat of info.patterns) {
+        if (pat === undefined) continue;
+        const spreads = new Set<string>();
+        collectSpreads(pat, spreads);
+        if (spreads.size > 0) return true; // the prologue's rest copy
+      }
+    }
+    return heapExprMayAlloc(en.tree, new Set(), infos);
+  };
+  const directAllocOf = new Map(live.map((en) => [en.name, directAlloc(en)] as const));
+  // One worklist fixpoint for shapes (join-monotone),
+  // may-allocate and the taint (both monotone sets).
+  const queue = live.map((en) => en.name);
+  const inQueue = new Set(queue);
+  const enqueue = (name: string): void => {
+    for (const d of dependents.get(name) ?? []) {
+      if (!inQueue.has(d)) { inQueue.add(d); queue.push(d); }
+    }
+  };
+  const treeOfLive = new Map(live.map((en) => [en.name, en.tree] as const));
+  while (queue.length > 0) {
+    const name = queue.shift() as string;
+    inQueue.delete(name);
+    const info = infos.get(name) as DefInfo;
+    const tree = treeOfLive.get(name) as Tree;
+    let changed = false;
+    if (!bad.has(name) && [...(depsOf.get(name) ?? [])].some((d) => bad.has(d))) {
+      bad.add(name);
+      changed = true;
+    }
+    if (!mayAlloc.has(name) && (directAllocOf.get(name) === true || [...(depsOf.get(name) ?? [])].some((d) => mayAlloc.has(d)))) {
+      mayAlloc.add(name);
+      changed = true;
+    }
+    const kind = resultShapeOf(info).kind;
+    if (kind !== "int" && kind !== "uint" && kind !== "char") {
+      const ctx: HeapCtx = {
+        infos, anon, syn, shapes, memo, inputs: inputNames,
+        bound: boundShapes.get(name) as Map<string, number>,
+        env: envOf.get(name) as CheckEnv,
+      };
+      let shape: number;
+      if (info.kind === "closure") {
+        shape = info.den === undefined ? 0 : info.den.caps.every((c) => [1, 3, 4].includes(heapShapeOf(c, ctx))) ? 4 : 0;
+      } else if (synNames.has(name) && tree.type === "compose") {
+        // Stages in written order; the flowing value
+        // starts as the caller's (old).
+        let flow = 4;
+        for (const stage of tree.stages) {
+          const den = liftDen(stage, ctx.env);
+          if ("reason" in den) { flow = 0; break; }
+          const s = shapes.get(den.target) ?? 0;
+          const capShapes = den.caps.map((c) => heapShapeOf(c, ctx));
+          flow = s === 1 ? 1 : s === 4 ? ([flow, ...capShapes].every((x) => x === 1 || x === 3 || x === 4) ? 4 : 0) : s;
+        }
+        shape = flow;
+      } else {
+        const body = tree.type === "lambda" ? tree.body : tree;
+        shape = heapShapeOf(body, ctx);
+      }
+      const joined = heapJoin(shapes.get(name) as number, shape);
+      if (joined !== shapes.get(name)) {
+        shapes.set(name, joined);
+        changed = true;
+      }
+    }
+    if (changed) enqueue(name);
+  }
+  const rel = new Map<string, 1 | 2>();
+  const getter = new Set<string>();
+  for (const n of inputNames) shapes.set(n, 4);
+  for (const en of live) {
+    if (bad.has(en.name)) continue;
+    const info = infos.get(en.name) as DefInfo;
+    const kind = resultShapeOf(info).kind;
+    if (info.kind === "fn") {
+      if ((kind === "int" || kind === "uint" || kind === "char") && shapes.get(en.name) === 1) rel.set(en.name, 1);
+      else if (shapes.get(en.name) === 4) rel.set(en.name, 2);
+    } else if (info.kind !== "closure" && mayAlloc.has(en.name)) {
+      if (kind === "int" || kind === "uint" || kind === "char") getter.add(en.name);
+      else if (memo.has(en.name) && !unshapedMemo.has(en.name)) getter.add(en.name);
+    }
+  }
+  return { rel, mayAlloc, getter, shapes, boundShapes };
 }
 
 export function compileProgram(source: string, header?: ReadonlyMap<string, HeaderSig>, options?: { imports?: ReadonlyMap<string, string> }): CompileResult {
@@ -9034,6 +10094,13 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
       subst.set(n, { tree: treeOf.get(n) as Tree, refs: expanded(n).refs });
     }
   }
+  // The heap-list release analysis (see analyzeHeap):
+  // shapes, may-allocate, the escape taint, and the
+  // rel/getter eligibility emission reads.
+  const heap = analyzeHeap(
+    entries, infos, anon, syn, memoNames,
+    new Set(inputSigs.map(([n]) => n)), recWorkspace, refsOf,
+  );
   const arities: Record<string, number> = {};
   const closures: string[] = [];
   const sequences: string[] = [];
@@ -9118,7 +10185,12 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
       (name, j) => [name, staticBytes + 8 * inputSigs.length + 24 * j] as const,
     ),
   );
-  const heapStart = staticBytes + 8 * inputSigs.length + 24 * memoNames.length;
+  // Above the cells stand the heap list's sink slot
+  // and its 64 exact-size free-list buckets, zeroed
+  // with the rest of memory; the heap starts above
+  // them and only grows away.
+  const heapFree = staticBytes + 8 * inputSigs.length + 24 * memoNames.length + 8;
+  const heapStart = heapFree + 64 * 8;
   // The memory holds the statics, the cells, the heap,
   // the delay stack and the scratch, in that order from
   // the bottom — but the arena is GiB-scale: the memory
@@ -9180,8 +10252,12 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
         0x7e,
         0x7f,
       ]),
+      [0x60, 0x01, 0x7e, 0x01, 0x7e], // heap alloc: (i64) -> i64
+      [0x60, 0x00, 0x01, 0x7e], // heap mark: () -> i64
+      [0x60, 0x01, 0x7e, 0x00], // heap release/pin: (i64) -> ()
     ]),
   );
+  const heapTypeBase = maxArity + 1 + defaultedArities.length;
   // Every definition is emitted twice — a wrapper
   // and its raw twin, at the same type (see rawIndex).
   const typeIdxOf = (n: string): number[] => {
@@ -9193,7 +10269,13 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
   };
   const funcs = section(
     3,
-    vec([...fnNames.map(typeIdxOf), ...fnNames.map(typeIdxOf)]),
+    vec([
+      ...fnNames.map(typeIdxOf),
+      ...fnNames.map(typeIdxOf),
+      // The heap helpers, after the raw twins:
+      // alloc, mark, release, pin.
+      uleb(heapTypeBase), uleb(heapTypeBase + 1), uleb(heapTypeBase + 2), uleb(heapTypeBase + 2),
+    ]),
   );
   const table = section(4, vec([[0x70, 0x00, ...uleb(fnNames.length)]])); // funcref table
   const memory = section(5, vec([[0x04, ...uleb(memTop / 65536)]])); // memory64 (i64 addresses), min pages only: statics, cells, heap, delay stack, scratch
@@ -9212,6 +10294,8 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
       [0x7e, 0x01, 0x42, ...sleb(BigInt(scratch)), 0x0b], // $dsp: mutable i64 address, the delay stack pointer (starts under the scratch)
       [0x7f, 0x01, 0x41, 0x00, 0x0b], // $depth: mutable i32, the call depth
       [0x7f, 0x01, 0x41, 0x00, 0x0b], // $memoDirty: mutable i32, a shared value was stored from inside the current call
+      [0x7e, 0x01, 0x42, 0x00, 0x0b], // $heapTail: mutable i64, the heap list's last node (0 = empty)
+      [0x7e, 0x01, 0x42, ...sleb(BigInt(heapFree)), 0x0b], // $heapFree: the free-list buckets' base (sink at -8)
     ]),
   );
   const staticData: number[] = [];
@@ -9342,6 +10426,17 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
       cseDepth: 0,
       cseWanted: new Set(),
       cseBareWanted: new Set(),
+      heapAlloc: 2 * fnNames.length,
+      heapMark: 2 * fnNames.length + 1,
+      heapRelease: 2 * fnNames.length + 2,
+      heapPin: 2 * fnNames.length + 3,
+      heapStart,
+      heapRel: heap.rel,
+      heapMayAlloc: heap.mayAlloc,
+      heapGetter: heap.getter,
+      heapShapes: heap.shapes,
+      heapMemo: new Set(memoNames),
+      boundShapes: heap.boundShapes.get(name) ?? new Map(),
     });
     // Local declarations: runs of equal types.
     const frame = (e: FnEmit): number[] => {
@@ -9526,6 +10621,12 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
         e.out.push(0x0b); // end if present
         e.out.push(0x0b); // end if $depth > 0
       }
+      // The deep pin: the stored value crosses every
+      // later release segment, so every heap node it
+      // reaches is pinned before the cell stands.
+      e.out.push(0x20, ...uleb(resF), 0x04, 0x40); // if the result is present
+      emitPinValue(e, resultShape, resV, shapeEnv);
+      e.out.push(0x0b); // end if present
       e.out.push(0x42, ...sleb(BigInt(memoCell)), 0x20, ...uleb(resV), 0x37, 0x03, 0x00); // the cell's value = resV
       e.out.push(0x42, ...sleb(BigInt(memoCell + 8)), 0x20, ...uleb(resF), 0xad, 0x37, 0x03, 0x00); // the cell's present word = resF (extended to an i64 word)
       e.out.push(0x42, ...sleb(BigInt(memoCell + 16)), 0x42, 0x01, 0x37, 0x03, 0x00); // the cell's done word = 1
@@ -9539,9 +10640,16 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
     const wrapper = frame(e);
     return { wrapper, raw };
   });
+  const heapHelpers = heapHelperBodies(heapStart);
   const codes = section(
     10,
-    vec([...built.map((b) => b.wrapper), ...built.map((b) => b.raw)]),
+    vec([
+      ...built.map((b) => b.wrapper),
+      ...built.map((b) => b.raw),
+      ...[heapHelpers.alloc, heapHelpers.mark, heapHelpers.release, heapHelpers.pin].map(
+        (body) => [...uleb(body.length), ...body],
+      ),
+    ]),
   );
   const wasm = new Uint8Array([
     0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, // magic, version
