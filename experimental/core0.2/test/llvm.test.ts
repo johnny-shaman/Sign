@@ -5167,3 +5167,43 @@ test("llvm: construction walk admission — push accumulator build (2026-12-13)"
   assert.ok(go.includes("llvm.loop.vectorize.enable"), go);
   assert.ok(!go.includes("call"), go);
 });
+
+test("llvm: product/spread cons walk admission — nested cons build (2026-12-13)", { skip: toolSkipX64 }, () => {
+  const spread = [
+    "go: [x ~xs]?",
+    "\txs ' 0: [(x * 2) ~(go xs)]",
+    "\t[x * 2]",
+    "r: go [1 2 3]",
+    "u: ((go [1 2 3]) ' 1) ' 1",
+  ].join("\n");
+  const product = [
+    "go: [x ~xs]?",
+    "\txs ' 0: (x * 2), (go xs)",
+    "\t[x * 2]",
+    "r: go [1 2 3]",
+    "u: (go [7 8 9]) ' 1",
+  ].join("\n");
+  // Both spellings were refused outright before
+  // the recognition (a product / a marked form
+  // outside the slice); the answer is the
+  // oracle's nested cons record, built from the
+  // tail in one backward loop. Varying exact
+  // lengths seed only the shared prefix claim,
+  // so a head get still reads its scalar.
+  const varying = [
+    "go: [x ~xs]?",
+    "\txs ' 0: [(x * 2) ~(go xs)]",
+    "\t[x * 2]",
+    "r: (go [1 2 3]) ' 0",
+    "u: (go [7 8]) ' 0",
+  ].join("\n");
+  assert.deepEqual(runLlvm(spread, 15000, "x86-64").lines, ["2 [4 6]", "6"]);
+  assert.deepEqual(runLlvmO3(spread).lines, ["2 [4 6]", "6"]);
+  assert.deepEqual(runLlvm(product, 15000, "x86-64").lines, ["2 [4 6]", "16 18"]);
+  assert.deepEqual(runLlvmO3(product).lines, ["2 [4 6]", "16 18"]);
+  assert.deepEqual(runLlvm(varying, 15000, "x86-64").lines, ["2", "14"]);
+  const ir = compileProgramLlvm(spread, deriveHeader(spread).header, undefined, "x86-64").ir;
+  const go = bodyIr(ir, "go");
+  assert.ok(go.includes("cwalkloop"), go);
+  assert.ok(!go.includes("call"), go);
+});
