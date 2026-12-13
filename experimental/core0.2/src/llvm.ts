@@ -5289,6 +5289,16 @@ class FnGen {
    *  the slice), so the stash never outlives its
    *  dominance. */
   sharedSubs = new Map<string, { subjectV: string; d: string }>();
+  /** Range environment (array-scan piece): the
+   *  mouth intervals of the definition under
+   *  generation, refined by branch rows as
+   *  genBlock descends into arms and fall-through
+   *  rows. A dynamic get reads its index's
+   *  interval here to elide the negative-index
+   *  normalization and the range selects where
+   *  the proof stands. Undefined until genBlock
+   *  or a dynamic get initializes it. */
+  rangeEnv: ReadonlyMap<string, Interval> | undefined;
 
   constructor() {
     this.blocks.push({ label: "entry", lines: [] });
@@ -5445,6 +5455,14 @@ interface GenCtx {
    *  a heap record — gates the tail/scratch
    *  globals so scalar modules carry neither. */
   readonly heapUsed: boolean;
+  /** Value definitions whose body is a bracketed
+   *  construction of literal scalars/chars: the
+   *  record is a static constant, the memo cells
+   *  start done with its address, and a reference
+   *  loads that address invariantly — no getter
+   *  call in a loop, so the vessel pointer is
+   *  loop-invariant for the backend. */
+  readonly staticRecords: ReadonlyMap<string, readonly bigint[]>;
 }
 
 /** The shape claims in the shapeOf reader's own
@@ -6633,6 +6651,27 @@ function genGetRecord(
   return { v, p, kp: false };
 }
 
+/** The range environment for generation: the
+ *  site definition's mouth intervals, pattern
+ *  names at the full range (as analyzeRanges
+ *  seeds them). Cached on the FnGen; genBlock
+ *  replaces it with refined environments inside
+ *  arms and restores it after. */
+function rangeEnvOf(g: FnGen, site: string | undefined, ctx: GenCtx): ReadonlyMap<string, Interval> {
+  if (g.rangeEnv !== undefined) return g.rangeEnv;
+  const env = new Map<string, Interval>();
+  const def = site !== undefined ? ctx.defs.get(site) : undefined;
+  if (def !== undefined) {
+    const ivs = ctx.ranges.mouth.get(def.name) ?? [];
+    def.mouths.forEach((m, i) => {
+      if (m.kind === "name") env.set(m.name, ivs[i] ?? RANGE_TOP);
+      else for (const n of patternNamesOf(m.elems)) env.set(n, RANGE_TOP);
+    });
+  }
+  g.rangeEnv = env;
+  return env;
+}
+
 /** Generate a dynamic-position get: the bare
  *  mouth's number is the position, normalized
  *  against the length (negative counts from the
@@ -6674,24 +6713,60 @@ function genDynGet(
   const recordGet = (): Pair => {
     const base = intToPtr(g, T.v);
     const len = tShape.kind === "exact" ? `${tShape.elems.length}` : heapLen(g, ctx, base);
-    const neg = g.fresh("neg.");
-    g.emit(`${neg} = icmp slt i64 ${K.v}, 0`);
-    const fromBack = g.fresh("idxb.");
-    g.emit(`${fromBack} = add i64 ${len}, ${K.v}`);
-    const idx = g.fresh("idx.");
-    g.emit(`${idx} = select i1 ${neg}, i64 ${fromBack}, i64 ${K.v}`);
+    // Range-proof elision (array-scan piece): the
+    // index mouth's interval, refined by the
+    // enclosing branch row, may prove the index
+    // nonnegative — the from-the-back normalization
+    // is then the identity — and, against an exact
+    // length, in range, where the range selects and
+    // the carried-value select are identities too.
+    // The interval claims the value whenever the
+    // mouth is present; an absent mouth never
+    // reaches here at the default level (the guard
+    // below branches around), and under -O3
+    // presence is assumed by contract.
+    const iv = rangeEnvOf(g, site, ctx).get(dyn.name);
+    const nonNeg = iv !== undefined && iv.lo >= 0n;
+    const inRange =
+      nonNeg && tShape.kind === "exact" && iv !== undefined && iv.hi < BigInt(tShape.elems.length);
+    let idx: string;
+    if (nonNeg) {
+      idx = K.v;
+    } else {
+      const neg = g.fresh("neg.");
+      g.emit(`${neg} = icmp slt i64 ${K.v}, 0`);
+      const fromBack = g.fresh("idxb.");
+      g.emit(`${fromBack} = add i64 ${len}, ${K.v}`);
+      idx = g.fresh("idx.");
+      g.emit(`${idx} = select i1 ${neg}, i64 ${fromBack}, i64 ${K.v}`);
+    }
     if (ctx.o3) {
       const slot = g.fresh("slot.");
       g.emit(`${slot} = add i64 ${idx}, 1`);
       const elem = heapLoad(g, base, slot);
       return { v: elem, p: "1", kp: true };
     }
-    const ge = g.fresh("ge.");
-    g.emit(`${ge} = icmp sge i64 ${idx}, 0`);
-    const lt = g.fresh("lt.");
-    g.emit(`${lt} = icmp slt i64 ${idx}, ${len}`);
-    const inr = g.fresh("inr.");
-    g.emit(`${inr} = and i1 ${ge}, ${lt}`);
+    if (inRange) {
+      const slot = g.fresh("slot.");
+      g.emit(`${slot} = add i64 ${idx}, 1`);
+      const elem = heapLoad(g, base, slot);
+      if (T.kp && K.kp) return { v: elem, p: "1", kp: true };
+      const p = g.fresh("gp.");
+      g.emit(`${p} = and i32 ${T.p}, ${K.p}`);
+      return { v: elem, p, kp: false };
+    }
+    let inr: string;
+    if (nonNeg) {
+      inr = g.fresh("lt.");
+      g.emit(`${inr} = icmp slt i64 ${idx}, ${len}`);
+    } else {
+      const ge = g.fresh("ge.");
+      g.emit(`${ge} = icmp sge i64 ${idx}, 0`);
+      const lt = g.fresh("lt.");
+      g.emit(`${lt} = icmp slt i64 ${idx}, ${len}`);
+      inr = g.fresh("inr.");
+      g.emit(`${inr} = and i1 ${ge}, ${lt}`);
+    }
     const cidx = g.fresh("cidx.");
     g.emit(`${cidx} = select i1 ${inr}, i64 ${idx}, i64 0`);
     const slot = g.fresh("slot.");
@@ -7120,6 +7195,75 @@ function genExpr(
     case "name": {
       const bound = g.env.get(tree.text);
       if (bound) return bound;
+      // A static literal record: the memo cells
+      // start done, so the reference is one
+      // invariant load of the record's address —
+      // loop-invariant, no getter call.
+      if (ctx.staticRecords.has(tree.text)) {
+        const res = g.fresh("get.");
+        g.emit(`${res} = load i64, ptr ${memoSym(tree.text, "val")}, !invariant.load !{}`);
+        if (ctx.o3 || ctx.presence.valueKp.has(tree.text)) return { v: res, p: "1", kp: true };
+        const hp = g.fresh("getp.");
+        g.emit(`${hp} = load i32, ptr ${memoSym(tree.text, "pres")}, !invariant.load !{}`);
+        return { v: res, p: hp, kp: false };
+      }
+      // A record-shaped value definition: the memo
+      // fast path inline — done-test, invariant
+      // load of the settled cells, the getter only
+      // on the miss. Once done is observed the
+      // cells never change (the store precedes the
+      // done flag, single-threaded), so the loads
+      // are invariant and the vessel pointer can
+      // hoist out of a loop; the construction the
+      // getter carries is not duplicated here.
+      const refShape = ctx.shapes.valueShapes.get(tree.text);
+      if (
+        refShape !== undefined &&
+        (refShape.kind === "exact" || refShape.kind === "seq" || refShape.kind === "string" ||
+          refShape.kind === "text" || refShape.kind === "textish") &&
+        ctx.defs.get(tree.text)?.fn === false
+      ) {
+        const id = g.uniq();
+        const done = g.fresh("done.");
+        g.emit(`${done} = load i32, ptr ${memoSym(tree.text, "done")}`);
+        const isDone = g.fresh("isdone.");
+        g.emit(`${isDone} = icmp ne i32 ${done}, 0`);
+        const haveBlk = `have.${id}`;
+        const missBlk = `miss.${id}`;
+        const joinBlk = `join.${id}`;
+        g.emit(`br i1 ${isDone}, label %${haveBlk}, label %${missBlk}`);
+        g.newBlock(haveBlk);
+        const hv = g.fresh("hv.");
+        g.emit(`${hv} = load i64, ptr ${memoSym(tree.text, "val")}, !invariant.load !{}`);
+        let hp = "1";
+        if (!ctx.o3 && !ctx.presence.valueKp.has(tree.text)) {
+          hp = g.fresh("hp.");
+          g.emit(`${hp} = load i32, ptr ${memoSym(tree.text, "pres")}, !invariant.load !{}`);
+        }
+        g.emit(`br label %${joinBlk}`);
+        g.newBlock(missBlk);
+        let mv: string;
+        let mp = "1";
+        if (ctx.o3) {
+          mv = g.fresh("get.");
+          g.emit(`${mv} = call i64 ${getSym(tree.text)}()`);
+        } else {
+          const res = g.fresh("get.");
+          g.emit(`${res} = call %pair ${getSym(tree.text)}()`);
+          const pair = splitPair(g, res);
+          mv = pair.v;
+          mp = ctx.presence.valueKp.has(tree.text) ? "1" : pair.p;
+        }
+        g.emit(`br label %${joinBlk}`);
+        g.newBlock(joinBlk);
+        const v = g.fresh("get.");
+        g.emit(`${v} = phi i64 [ ${hv}, %${haveBlk} ], [ ${mv}, %${missBlk} ]`);
+        if (ctx.o3) return { v, p: "1", kp: true };
+        if (ctx.presence.valueKp.has(tree.text)) return { v, p: "1", kp: true };
+        const p = g.fresh("getp.");
+        g.emit(`${p} = phi i32 [ ${hp}, %${haveBlk} ], [ ${mp}, %${missBlk} ]`);
+        return { v, p, kp: false };
+      }
       // A value definition: reference through the memo getter.
       if (ctx.o3) {
         // The sharpened -O3 contract (piece 13):
@@ -7835,6 +7979,15 @@ function genCondO3(
 }
 
 function genBlock(g: FnGen, body: BlockBody, selfName: string | undefined, site: string | undefined, ctx: GenCtx): void {
+  // The range environment threading the rows: an
+  // arm generates under its condition's
+  // refinement, later rows under the fall-through
+  // refinement where the arm is proven present
+  // whenever it answers (analyzeRanges' own
+  // fall-through rule — a may-void arm also falls
+  // through with the condition true, so its
+  // negation claims nothing there).
+  let rangeCur: ReadonlyMap<string, Interval> | undefined = rangeEnvOf(g, site, ctx);
   for (let i = 0; i < body.rows.length; i++) {
     const row = body.rows[i] as BlockBody["rows"][number];
     const last = i === body.rows.length - 1;
@@ -7869,7 +8022,14 @@ function genBlock(g: FnGen, body: BlockBody, selfName: string | undefined, site:
         g.emit(`switch i64 ${subject.v}, label %${fall} [ ${table} ]`);
         run.cases.forEach((c, k) => {
           g.newBlock(caseLabels[k] as string);
+          const savedRange = g.rangeEnv;
+          if (rangeCur !== undefined) {
+            const cur = new Map(rangeCur);
+            cur.set(run.subject, { lo: BigInt(c.value), hi: BigInt(c.value) });
+            g.rangeEnv = cur;
+          }
           const val = genExpr(g, c.arm, tailSafeArm(g, c.arm, selfName, site, ctx), selfName, site, ctx);
+          g.rangeEnv = savedRange;
           if (val !== null) retPair(g, val);
         });
         g.newBlock(fall);
@@ -7916,6 +8076,10 @@ function genBlock(g: FnGen, body: BlockBody, selfName: string | undefined, site:
       g.emit(`br i1 ${cp}, label %${take}, label %${next}`);
       g.newBlock(take);
       const arm = row.value as Tree;
+      const savedRange = g.rangeEnv;
+      if (rangeCur !== undefined) {
+        g.rangeEnv = refineRange(rangeCur, row.cond, true) ?? rangeCur;
+      }
       // Under the sharpened -O3 contract (piece 13)
       // every arm returns directly in tail position:
       // the fall-through presence test is deleted,
@@ -7934,6 +8098,11 @@ function genBlock(g: FnGen, body: BlockBody, selfName: string | undefined, site:
         g.newBlock(yld);
         retPair(g, val);
       }
+      g.rangeEnv = savedRange;
+      if (rangeCur !== undefined && exprKp(arm, kpScopeOfGen(g), ctx.presence, site)) {
+        rangeCur = refineRange(rangeCur, row.cond, false);
+        g.rangeEnv = rangeCur;
+      }
       g.newBlock(next);
     } else {
       const val = genExpr(g, row.tree, last, selfName, site, ctx);
@@ -7944,8 +8113,145 @@ function genBlock(g: FnGen, body: BlockBody, selfName: string | undefined, site:
   if (!g.terminated()) retPair(g, ctx.o3 ? { v: "0", p: "1", kp: true } : { v: "0", p: "0", kp: false });
 }
 
+/** Scan-fold loop recognition (array-scan piece):
+ *  a bare two-mouth definition
+ *    scan: i a?
+ *      i < K: scan (i + 1) (a + ((big ' i) | 0))
+ *      a
+ *  is a fold over a record's slots. Tail
+ *  recursion already loops, but the backend
+ *  cannot vectorize a musttail self-call; the
+ *  same computation as an explicit loop over a
+ *  hoisted vessel pointer can (wrapping i64
+ *  addition is associative, so the reduction
+ *  reassociation vectorization performs is
+ *  exact). The proof obligations: the index
+ *  mouth's interval is nonnegative (so every
+ *  turn's index is in [0, K)), the record is a
+ *  known-present value definition of scalar/char
+ *  elements, and either its exact length covers
+ *  K or the length is loaded once and each
+ *  element select reads the rescue the source
+ *  wrote. Anything else generates as before. */
+function genScanLoop(
+  g: FnGen,
+  body: Tree | BlockBody,
+  selfName: string | undefined,
+  site: string | undefined,
+  ctx: GenCtx,
+): boolean {
+  if (!g.bare || selfName === undefined || site !== selfName || body.type !== "block") return false;
+  const def = ctx.defs.get(site);
+  if (def === undefined || def.mouths.length !== 2) return false;
+  const m0 = def.mouths[0] as Def["mouths"][number];
+  const m1 = def.mouths[1] as Def["mouths"][number];
+  if (m0.kind !== "name" || m1.kind !== "name") return false;
+  if (body.rows.length !== 2) return false;
+  const row0 = body.rows[0] as BlockBody["rows"][number];
+  const row1 = body.rows[1] as BlockBody["rows"][number];
+  if (row0.type !== "branch" || row1.type !== "row") return false;
+  const fall = unbracket(row1.tree);
+  if (fall.type !== "name" || fall.text !== m1.name) return false;
+  const cond = unbracket(row0.cond);
+  if (cond.type !== "infix" || cond.op !== "<") return false;
+  const condL = unbracket(cond.left);
+  if (condL.type !== "name" || condL.text !== m0.name) return false;
+  const kVal = literalScalarValue(unbracket(cond.right));
+  if (kVal === undefined || kVal <= 0n || kVal >= I64_MAX) return false;
+  const iv = rangeEnvOf(g, site, ctx).get(m0.name);
+  if (iv === undefined || iv.lo < 0n) return false;
+  const arm = unbracket(row0.value as Tree);
+  if (arm.type !== "apply") return false;
+  const args: Tree[] = [];
+  let head: Tree = arm;
+  while (head.type === "apply") {
+    args.unshift(head.arg);
+    head = head.fn;
+  }
+  if (head.type !== "name" || head.text !== selfName || args.length !== 2) return false;
+  const step = unbracket(args[0] as Tree);
+  if (step.type !== "infix" || step.op !== "+") return false;
+  const stepSides = [unbracket(step.left), unbracket(step.right)];
+  const stepOk =
+    (stepSides[0]?.type === "name" && stepSides[0].text === m0.name &&
+      literalScalarValue(stepSides[1] as Tree) === 1n) ||
+    (stepSides[1]?.type === "name" && stepSides[1].text === m0.name &&
+      literalScalarValue(stepSides[0] as Tree) === 1n);
+  if (!stepOk) return false;
+  const acc = unbracket(args[1] as Tree);
+  if (acc.type !== "infix" || acc.op !== "+") return false;
+  const accSides = [unbracket(acc.left), unbracket(acc.right)];
+  const accIdx = accSides.findIndex((t) => t?.type === "name" && t.text === m1.name);
+  if (accIdx < 0) return false;
+  let elemTree = accSides[1 - accIdx] as Tree;
+  if (elemTree.type === "infix" && elemTree.op === "|") {
+    if (literalScalarValue(unbracket(elemTree.right)) !== 0n) return false;
+    elemTree = unbracket(elemTree.left);
+  }
+  if (elemTree.type !== "infix" || elemTree.op !== "'") return false;
+  const seqTree = unbracket(elemTree.left);
+  if (seqTree.type !== "name" || g.env.has(seqTree.text)) return false;
+  const keyTree = elemTree.right;
+  const dyn = dynKey(keyTree);
+  const keyName = dyn?.name ?? (keyTree.type === "name" ? keyTree.text : undefined);
+  if (keyName !== m0.name) return false;
+  const seqDef = ctx.defs.get(seqTree.text);
+  if (seqDef === undefined || seqDef.fn) return false;
+  if (!ctx.o3 && !ctx.presence.valueKp.has(seqTree.text) && !ctx.staticRecords.has(seqTree.text)) return false;
+  const shape = ctx.shapes.valueShapes.get(seqTree.text);
+  if (shape === undefined) return false;
+  let exactLen: number | undefined;
+  if (shape.kind === "exact") {
+    if (!shape.elems.every((e) => e.kind === "scalar" || e.kind === "char")) return false;
+    exactLen = shape.elems.length;
+  } else if (shape.kind === "seq") {
+    if (shape.elem !== "mixed" && shape.elem.kind !== "scalar" && shape.elem.kind !== "char") return false;
+  } else if (shape.kind !== "string" && shape.kind !== "text") {
+    return false;
+  }
+  const iPair = g.env.get(m0.name) as Pair;
+  const aPair = g.env.get(m1.name) as Pair;
+  const vessel = genExpr(g, seqTree, false, selfName, site, ctx) as Pair;
+  const base = intToPtr(g, vessel.v);
+  const len = exactLen !== undefined && BigInt(exactLen) >= kVal ? undefined : heapLen(g, ctx, base);
+  const entryBlk = g.curLabel();
+  const id = g.uniq();
+  const loopBlk = `scanloop.${id}`;
+  const bodyBlk = `scanbody.${id}`;
+  const exitBlk = `scanexit.${id}`;
+  g.emit(`br label %${loopBlk}`);
+  g.newBlock(loopBlk);
+  const iPhi = g.fresh("i.");
+  const aPhi = g.fresh("acc.");
+  const iNext = g.fresh("inext.");
+  const aNext = g.fresh("accnext.");
+  g.emit(`${iPhi} = phi i64 [ ${iPair.v}, %${entryBlk} ], [ ${iNext}, %${bodyBlk} ]`);
+  g.emit(`${aPhi} = phi i64 [ ${aPair.v}, %${entryBlk} ], [ ${aNext}, %${bodyBlk} ]`);
+  const cmp = g.fresh("cmp.");
+  g.emit(`${cmp} = icmp slt i64 ${iPhi}, ${kVal}`);
+  g.emit(`br i1 ${cmp}, label %${bodyBlk}, label %${exitBlk}`);
+  g.newBlock(bodyBlk);
+  const slot = g.fresh("slot.");
+  g.emit(`${slot} = add i64 ${iPhi}, 1`);
+  let elem = heapLoad(g, base, slot);
+  if (len !== undefined) {
+    const lt = g.fresh("lt.");
+    g.emit(`${lt} = icmp slt i64 ${iPhi}, ${len}`);
+    const sel = g.fresh("elem.");
+    g.emit(`${sel} = select i1 ${lt}, i64 ${elem}, i64 0`);
+    elem = sel;
+  }
+  g.emit(`${aNext} = add i64 ${aPhi}, ${elem}`);
+  g.emit(`${iNext} = add i64 ${iPhi}, 1`);
+  g.emit(`br label %${loopBlk}, !llvm.loop !{!{!"llvm.loop.vectorize.enable", i1 true}}`);
+  g.newBlock(exitBlk);
+  retPair(g, { v: aPhi, p: "1", kp: true });
+  return true;
+}
+
 function genBody(g: FnGen, body: Tree | BlockBody, selfName: string | undefined, site: string | undefined, ctx: GenCtx): void {
   if (body.type === "block") {
+    if (genScanLoop(g, body, selfName, site, ctx)) return;
     genBlock(g, body, selfName, site, ctx);
   } else {
     const val = genExpr(g, body, true, selfName, site, ctx);
@@ -8248,6 +8554,36 @@ export function compileProgramLlvm(
   const ranges = analyzeRanges(compiledDefs, presence);
   // Heap-list claims (core0.2), judged over the
   // same final set and facts generation reads.
+  // Static literal records: a value definition
+  // whose body is a bracketed construction of
+  // literal scalars/chars, exact-shaped. The
+  // record never changes and is the same object
+  // at every reference (the memo discipline), so
+  // a static constant with done preset is the
+  // same value the getter would build — minus
+  // the heap node, which no consumer can observe
+  // (records are immutable; release walks only
+  // allocated nodes, and this one is never
+  // linked). Nested constructions stay on the
+  // getter path.
+  const staticRecords = new Map<string, readonly bigint[]>();
+  for (const d of compiledDefs) {
+    if (d.fn || d.body.type === "block") continue;
+    const shape = shapes.valueShapes.get(d.name);
+    if (shape?.kind !== "exact") continue;
+    const body = d.body;
+    if (body.type !== "bracket" || body.inner.type !== "construct") continue;
+    const vals: bigint[] = [];
+    let ok = body.inner.items.length === shape.elems.length;
+    if (ok) {
+      for (const item of body.inner.items) {
+        const v = literalScalarValue(item);
+        if (v === undefined) { ok = false; break; }
+        vals.push(v);
+      }
+    }
+    if (ok) staticRecords.set(d.name, vals);
+  }
   const mayAlloc = analyzeMayAlloc(compiledDefs);
   const heapRelease = analyzeHeapRelease(compiledDefs, shapes, mayAlloc);
   const ctx: GenCtx = {
@@ -8262,6 +8598,7 @@ export function compileProgramLlvm(
     defs: new Map(compiledDefs.map((d) => [d.name, d])),
     heapRelease,
     heapUsed: mayAlloc.size > 0,
+    staticRecords,
   };
   const out: string[] = [];
   out.push(`; Sign LLVM stage — generated module`);
@@ -8328,10 +8665,27 @@ export function compileProgramLlvm(
   }
   if (descGlobals.size > 0) out.push(``);
 
+  // Static literal records (array-scan piece):
+  // the constant record itself, length slot first
+  // as every record carries.
+  for (const [name, vals] of staticRecords) {
+    const cells = [BigInt(vals.length), ...vals].map((v) => `i64 ${v}`).join(", ");
+    out.push(`${sym(`memo.${name}.record`)} = private unnamed_addr constant [${vals.length + 1} x i64] [${cells}], align 8`);
+  }
+  if (staticRecords.size > 0) out.push(``);
+
   // Memo cells for value definitions. Under -O3
   // there is no presence to memoize: val and done
-  // only.
+  // only. A static record's cells start settled:
+  // val is the constant's address, done is 1.
   for (const d of allValueDefs) {
+    if (staticRecords.has(d.name)) {
+      const rec = sym(`memo.${d.name}.record`);
+      out.push(`${memoSym(d.name, "val")} = internal global i64 ptrtoint (ptr ${rec} to i64)`);
+      if (!o3) out.push(`${memoSym(d.name, "pres")} = internal global i32 1`);
+      out.push(`${memoSym(d.name, "done")} = internal global i32 1`);
+      continue;
+    }
     out.push(`${memoSym(d.name, "val")} = internal global i64 0`);
     if (!o3) out.push(`${memoSym(d.name, "pres")} = internal global i32 0`);
     out.push(`${memoSym(d.name, "done")} = internal global i32 0`);
@@ -8347,6 +8701,23 @@ export function compileProgramLlvm(
   for (const d of allValueDefs) {
     const g = new FnGen();
     if (o3) g.bare = true;
+    if (staticRecords.has(d.name)) {
+      // Settled from the start: the getter is the
+      // invariant load alone, no construction and
+      // no store to contradict it.
+      const hv = g.fresh("hv.");
+      g.emit(`${hv} = load i64, ptr ${memoSym(d.name, "val")}, !invariant.load !{}`);
+      if (o3) {
+        retPair(g, { v: hv, p: "1", kp: true });
+      } else {
+        const hp = g.fresh("hp.");
+        g.emit(`${hp} = load i32, ptr ${memoSym(d.name, "pres")}, !invariant.load !{}`);
+        retPair(g, { v: hv, p: hp, kp: false });
+      }
+      out.push(g.render(o3 ? `i64 ${getSym(d.name)}() align 32` : `%pair ${getSym(d.name)}()`));
+      out.push(``);
+      continue;
+    }
     const done = g.fresh("done.");
     g.emit(`${done} = load i32, ptr ${memoSym(d.name, "done")}`);
     const isDone = g.fresh("isdone.");

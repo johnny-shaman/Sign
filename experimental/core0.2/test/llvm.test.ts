@@ -2644,13 +2644,18 @@ test("llvm: sequence machinery in the IR — heap globals, the bump in a getter,
   // IR, initialized to the area.
   assert.ok(riscv.ir.includes("@sign_heap_area = external global [268435456 x i8], align 16"), riscv.ir);
   assert.ok(riscv.ir.includes("@sign_heap_ptr = internal global ptr @sign_heap_area"), riscv.ir);
-  // A construction's getter bumps the heap.
-  assert.ok(getterIr(riscv.ir, "a").includes("@sign_heap_ptr"), getterIr(riscv.ir, "a"));
-  // The alias's getter builds nothing: the record
-  // is built once, by a's getter (memoization).
+  // A literal construction is a static constant
+  // record (array-scan piece): its getter is the
+  // invariant load alone and bumps nothing. The
+  // nested construction still builds on the heap.
+  assert.ok(riscv.ir.includes("@memo.a.record = private unnamed_addr constant [4 x i64]"), riscv.ir);
+  assert.ok(!getterIr(riscv.ir, "a").includes("@sign_heap_ptr"), getterIr(riscv.ir, "a"));
+  assert.ok(getterIr(riscv.ir, "c").includes("@sign_heap_ptr"), getterIr(riscv.ir, "c"));
+  // The alias's getter builds nothing: it loads
+  // the same static record's address.
   const getB = getterIr(riscv.ir, "b");
   assert.ok(!getB.includes("@sign_heap_ptr"), getB);
-  assert.ok(getB.includes("call %pair @get.a"), getB);
+  assert.ok(getB.includes("load i64, ptr @memo.a.val, !invariant.load"), getB);
   // The nested answer's shape descriptor rides as
   // a string constant: exact of two exacts of two
   // scalars.
@@ -4411,14 +4416,15 @@ test("llvm: piece 14 — one scope per copy site, and no scope where no copy run
     const sr = compileProgramLlvm(scalar, sh, undefined, "x86-64", lvl);
     assert.doesNotMatch(sr.ir, /alias\.scope|!noalias|!range|sign\.copy/, `scalar ${lvl} carries metadata`);
   }
-  // Construction without a splice: stores are
-  // align 8 but unscoped — the scope claim belongs
+  // Construction without a splice: a literal
+  // record is a static constant now (array-scan
+  // piece), unscoped — the scope claim belongs
   // to copy loops, not to construction as such.
   const plain = "a: [1 2 3]\nr: a ' 1";
   const ph = deriveHeader(plain).header;
   const pr = compileProgramLlvm(plain, ph, undefined, "x86-64");
   assert.doesNotMatch(pr.ir, /alias\.scope|!noalias/, pr.ir);
-  assert.match(pr.ir, /store i64 1, ptr %slot\.\d+, align 8/);
+  assert.match(pr.ir, /@memo\.a\.record = private unnamed_addr constant \[4 x i64\]/);
 });
 
 test("llvm: piece 14 — the aliasing-sensitive family answers as the value stage (O0 and -O3)", { skip: toolSkipX64 }, () => {
@@ -4986,4 +4992,59 @@ test("llvm heap list: holes below pinned nodes are freed and reused", { skip: to
   assert.equal(out[out.length - 1], expected);
   const out3 = runLlvmO3(src, 60000, "x86-64").lines;
   assert.equal(out3[out3.length - 1], expected);
+});
+
+test("llvm: array scan — static record, memo fast path, range elision, scan loop (2026-12-13)", { skip: toolSkipX64 }, () => {
+  const big64 = Array.from({ length: 64 }, (_, i) => i + 1).join(" ");
+  const src = [
+    "scan: i a?",
+    "\ti < 64: scan (i + 1) (a + ((big ' i) | 0))",
+    "\ta",
+    `big: [${big64}]`,
+    "r: scan 0 0",
+    "s: scan 60 100",
+    "t: scan 64 7",
+  ].join("\n");
+  assert.deepEqual(runLlvm(src, 15000, "x86-64").lines.slice(1), interpreterLines(src, ["r", "s", "t"]));
+  assert.deepEqual(runLlvmO3(src).lines, ["1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64", "2080", "350", "7"]);
+  const { header } = deriveHeader(src);
+  const ir = compileProgramLlvm(src, header, undefined, "x86-64").ir;
+  // The literal record is a static constant; the
+  // scan body loads its address invariantly, with
+  // no getter call, no negative-index select, and
+  // an explicit vectorizable loop.
+  assert.ok(ir.includes("@memo.big.record = private unnamed_addr constant [65 x i64]"), ir);
+  const scan = bodyIr(ir, "scan");
+  assert.ok(scan.includes("!invariant.load"), scan);
+  assert.ok(!scan.includes("call"), scan);
+  assert.ok(!scan.includes("neg."), scan);
+  assert.ok(scan.includes("llvm.loop.vectorize.enable"), scan);
+  // A runtime-built record takes the memo fast
+  // path: done-test and invariant load inline,
+  // the getter only on the miss.
+  const expr64 = Array.from({ length: 64 }, (_, i) => `(0 + ${i + 1})`).join(" ");
+  const rt = [
+    "scan: i a?",
+    "\ti < 64: scan (i + 1) (a + ((big ' i) | 0))",
+    "\ta",
+    `big: [${expr64}]`,
+    "r: scan 0 0",
+  ].join("\n");
+  assert.deepEqual(runLlvm(rt, 15000, "x86-64").lines.slice(1), interpreterLines(rt, ["r"]));
+  const rtIr = compileProgramLlvm(rt, deriveHeader(rt).header, undefined, "x86-64").ir;
+  const rtScan = bodyIr(rtIr, "scan");
+  assert.ok(rtScan.includes("load i32, ptr @memo.big.done"), rtScan);
+  assert.ok(rtScan.includes("!invariant.load"), rtScan);
+  assert.ok(rtScan.includes("llvm.loop.vectorize.enable"), rtScan);
+  // An unproven index keeps the general dynamic
+  // get: negative counts from the back, out of
+  // range answers void.
+  const dyn = [
+    "g: i? big ' i",
+    "big: [10 20 30]",
+    "a: g -1",
+    "b: g 5",
+    "c: g 0",
+  ].join("\n");
+  assert.deepEqual(runLlvm(dyn, 15000, "x86-64").lines.slice(1), interpreterLines(dyn, ["a", "b", "c"]));
 });
