@@ -5227,3 +5227,47 @@ test("llvm: map composition fusion — one map loop, no intermediate (2026-12-13
   assert.ok(c.includes("llvm.loop.vectorize.enable"), c);
   assert.ok(!c.includes("call"), c);
 });
+
+test("llvm: nested-sum consumer admission — walk-fold over a cons result (2026-12-13)", { skip: toolSkipX64 }, () => {
+  const src = [
+    "go: [x ~xs]?",
+    "\txs ' 0: [(x * 2) ~(go xs)]",
+    "\t[x * 2]",
+    "sum: [y ~ys]?",
+    "\tys ' 0: y + (sum ys)",
+    "\ty",
+    "r: sum (go [1 2 3])",
+    "u: sum [10 [20 30]]",
+  ].join("\n");
+  // The oracle binds the spread rest to the tail
+  // record itself, so the ordinary walk-fold sum
+  // sums the nested cons chain; it was refused
+  // because the mouth claim joined the external
+  // nested claim with the recursive rest claim to
+  // seq-mixed. One exact nested claim at every
+  // external site seeds the mouth, and generation
+  // follows the tail pointers at that static
+  // depth — no rest copy, no recursion call.
+  assert.deepEqual(runLlvm(src, 15000, "x86-64").lines, ["12", "60"]);
+  assert.deepEqual(runLlvmO3(src).lines, ["12", "60"]);
+  const ir = compileProgramLlvm(src, deriveHeader(src).header, undefined, "x86-64").ir;
+  const sum = bodyIr(ir, "sum");
+  assert.ok(sum.includes("nwalkacc"), sum);
+  assert.ok(!sum.includes("call"), sum);
+  // Varying depths keep their named refusal: the
+  // innermost scalar and a tail record are the
+  // same i64 slot, and no runtime test separates
+  // them soundly.
+  const varying = [
+    "go: [x ~xs]?",
+    "\txs ' 0: [(x * 2) ~(go xs)]",
+    "\t[x * 2]",
+    "sum: [y ~ys]?",
+    "\tys ' 0: y + (sum ys)",
+    "\ty",
+    "r: sum (go [1 2 3])",
+    "u: sum (go [7 8])",
+  ].join("\n");
+  const refused = compileProgramLlvm(varying, deriveHeader(varying).header, undefined, "x86-64");
+  assert.ok(refused.skipped.some((s) => s.name === "sum"), JSON.stringify(refused.skipped));
+});

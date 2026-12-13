@@ -4634,6 +4634,50 @@ function projectShapeOpt(
  *  the violation pass then refuses their
  *  consumers, so an unsettled derivation costs
  *  coverage, never soundness. */
+/** The seeded nested-sum claims: a walk-fold
+ *  definition whose every external call site
+ *  passes one and the same exact nested cons
+ *  claim (depth at least two) is claimed at
+ *  that mouth shape with a scalar result —
+ *  the claim the recursion's own rest join
+ *  (seq-mixed) cannot derive. Mixed, varying,
+ *  or runtime-depth sites seed nothing and
+ *  keep their refusal. */
+function nestedSumSeeds(
+  compiled: readonly Def[],
+  fnDefs: readonly Def[],
+  params: ReadonlyMap<string, readonly (Shape | undefined)[]>,
+  state: ShapeState,
+  envOf: (d: Def, from: ReadonlyMap<string, readonly (Shape | undefined)[]>) => Map<string, Shape | undefined>,
+  kpScopeOf: (d: Def) => Map<string, boolean>,
+): Map<string, Shape> {
+  const seeds = new Map<string, Shape>();
+  for (const d of fnDefs) {
+    if (walkFoldParts(d) === undefined) continue;
+    let seed: Shape | undefined;
+    let ok = true;
+    let any = false;
+    for (const caller of compiled) {
+      if (caller.name === d.name) continue;
+      walkApplies(caller.body, (head, args) => {
+        if (head !== d.name || args.length !== 1) return;
+        any = true;
+        const sh = shapeOf(args[0] as Tree, envOf(caller, params), kpScopeOf(caller), state, caller.name);
+        const depth = sh === undefined ? undefined : consChainDepth(sh);
+        if (sh === undefined || depth === undefined || depth < 2) {
+          ok = false;
+        } else if (seed === undefined) {
+          seed = sh;
+        } else if (JSON.stringify(seed) !== JSON.stringify(sh)) {
+          ok = false;
+        }
+      });
+    }
+    if (any && ok && seed !== undefined) seeds.set(d.name, seed);
+  }
+  return seeds;
+}
+
 function analyzeShapes(compiled: readonly Def[], presence: PresenceInfo): ShapeInfo {
   const valueDefs = compiled.filter((d) => !d.fn);
   const fnDefs = compiled.filter((d) => d.fn);
@@ -4754,6 +4798,14 @@ function analyzeShapes(compiled: readonly Def[], presence: PresenceInfo): ShapeI
       if (any && ok && lengths.size >= 1) {
         newResults.set(d.name, consSeedShape(lengths));
       }
+    }
+    // Nested sum: seed the exact nested mouth
+    // claim and scalar result (see
+    // nestedSumSeeds) so the consumer and its
+    // callers derive in the same fixpoint.
+    for (const [name, seed] of nestedSumSeeds(compiled, fnDefs, params, state, envOf, kpScopeOf)) {
+      (newParams.get(name) as (Shape | undefined)[])[0] = seed;
+      newResults.set(name, SCALAR);
     }
     // Map walk: seed seq claims provisionally so
     // consumers derive in the same fixpoint; the
@@ -4885,6 +4937,13 @@ function analyzeShapes(compiled: readonly Def[], presence: PresenceInfo): ShapeI
       if (any && ok && lengths.size >= 1) {
         results.set(d.name, consSeedShape(lengths));
       }
+    }
+  }
+  {
+    const state: ShapeState = { values, results, presence };
+    for (const [name, seed] of nestedSumSeeds(compiled, fnDefs, params, state, envOf, kpScopeOf)) {
+      (params.get(name) as (Shape | undefined)[])[0] = seed;
+      results.set(name, SCALAR);
     }
   }
   {
@@ -5239,6 +5298,28 @@ function shapeViolations(
                 if (!vessel) {
                   note(PATTERN_SHAPE_REASON);
                   return;
+                }
+              }
+            }
+            // Nested sum: generation follows the
+            // tail chain at the seeded claim's
+            // static depth, so an external call
+            // site passing any other shape is
+            // refused by name.
+            if (
+              callee !== undefined &&
+              def.name !== callee.name &&
+              walkFoldParts(callee) !== undefined
+            ) {
+              const claim = (shapes.paramShapes.get(callee.name) as readonly Shape[])[0] as Shape;
+              const depth = consChainDepth(claim);
+              if (depth !== undefined && depth >= 2) {
+                for (const a of args) {
+                  const sh = shapeOfTotal(a, env, kpScope, state, def.name);
+                  if (JSON.stringify(sh) !== JSON.stringify(claim)) {
+                    note(PATTERN_SHAPE_REASON);
+                    return;
+                  }
                 }
               }
             }
@@ -8844,45 +8925,123 @@ function genMapWalk(g: FnGen, def: Def, pair: Pair, shape: Shape, ctx: GenCtx): 
  *  head name). An empty vessel answers void
  *  (the head is absent), a singleton its head.
  *  Anything else generates as before. */
-function genWalkFold(g: FnGen, def: Def, pair: Pair, shape: Shape, ctx: GenCtx): boolean {
-  if (def.mouths.length !== 1 || def.body.type !== "block") return false;
+function walkFoldParts(
+  def: Def,
+): { head: string; rest: string } | undefined {
+  if (def.mouths.length !== 1 || def.body.type !== "block") return undefined;
   const mouth = def.mouths[0] as Def["mouths"][number];
-  if (mouth.kind !== "pattern" || mouth.elems.length !== 2) return false;
+  if (mouth.kind !== "pattern" || mouth.elems.length !== 2) return undefined;
   const headElem = mouth.elems[0] as PatternElem;
   const restElem = mouth.elems[1] as PatternElem;
-  if (headElem.type !== "name" || restElem.type !== "spread") return false;
+  if (headElem.type !== "name" || restElem.type !== "spread") return undefined;
+  const rows = def.body.rows;
+  if (rows.length !== 2) return undefined;
+  const row0 = rows[0] as BlockBody["rows"][number];
+  const row1 = rows[1] as BlockBody["rows"][number];
+  if (row0.type !== "branch" || row1.type !== "row") return undefined;
+  const fall = unbracket(row1.tree);
+  if (fall.type !== "name" || fall.text !== headElem.name) return undefined;
+  const cond = unbracket(row0.cond);
+  if (cond.type !== "infix" || cond.op !== "'") return undefined;
+  const condL = unbracket(cond.left);
+  if (condL.type !== "name" || condL.text !== restElem.name) return undefined;
+  if (literalScalarValue(unbracket(cond.right)) !== 0n) return undefined;
+  const arm = unbracket(row0.value as Tree);
+  if (arm.type !== "infix" || arm.op !== "+") return undefined;
+  const sides = [unbracket(arm.left), unbracket(arm.right)];
+  const headIdx = sides.findIndex((t) => t?.type === "name" && t.text === headElem.name);
+  if (headIdx < 0) return undefined;
+  let rec = sides[1 - headIdx] as Tree;
+  if (rec.type === "infix" && rec.op === "|") {
+    if (literalScalarValue(unbracket(rec.right)) !== 0n) return undefined;
+    rec = unbracket(rec.left);
+  }
+  if (rec.type !== "apply") return undefined;
+  const recFn = unbracket(rec.fn);
+  const recArg = unbracket(rec.arg);
+  if (recFn.type !== "name" || recFn.text !== def.name) return undefined;
+  if (recArg.type !== "name" || recArg.text !== restElem.name) return undefined;
+  return { head: headElem.name, rest: restElem.name };
+}
+
+/** The record depth of an exact nested cons
+ *  claim exact[scalar, exact[scalar, ...]]
+ *  ending in exact[scalar, scalar], or
+ *  undefined where the claim is not that chain.
+ *  Depth one is the flat two-element record;
+ *  a nested sum needs at least two. */
+function consChainDepth(shape: Shape): number | undefined {
+  if (shape.kind !== "exact" || shape.elems.length !== 2) return undefined;
+  if ((shape.elems[0] as Shape).kind !== "scalar") return undefined;
+  const tail = shape.elems[1] as Shape;
+  if (tail.kind === "scalar") return 1;
+  const rest = consChainDepth(tail);
+  return rest === undefined ? undefined : rest + 1;
+}
+
+/** Nested-sum consumer admission: the walk-fold
+ *  sum over a nested cons result. The oracle
+ *  binds the spread rest to the tail record
+ *  itself ([y ~ys] over [2, [4, 6]] binds
+ *  ys = [4, 6]), so the same two rows sum the
+ *  chain — but the shape join of the external
+ *  nested claim with the recursive rest claim
+ *  is seq-mixed, and the flat loop would add
+ *  the tail pointer as an element. Admission
+ *  is only under one exact nested claim at
+ *  every external call site (seeded in
+ *  analyzeShapes): the depth is then static,
+ *  which is what tells the innermost scalar
+ *  from a tail record — at varying depths the
+ *  two are the same i64 slot and no runtime
+ *  test separates them soundly, so varying
+ *  lengths keep their named refusal. The
+ *  generation follows the tail pointers,
+ *  adding each head and the innermost scalar;
+ *  no rest copy, no recursion call, no
+ *  allocation. An absent mouth answers the
+ *  void pair, as the flat walk's does. */
+function genNestedSum(g: FnGen, def: Def, pair: Pair, shape: Shape, ctx: GenCtx): boolean {
+  if (walkFoldParts(def) === undefined) return false;
+  const depth = consChainDepth(shape);
+  if (depth === undefined || depth < 2) return false;
+  if (!pair.kp && !ctx.o3 && !g.bare) {
+    const id0 = g.uniq();
+    const enterBlk = `nwalkenter.${id0}`;
+    const absentBlk = `nwalkabsent.${id0}`;
+    g.emit(`br i1 ${pres1(g, pair)}, label %${enterBlk}, label %${absentBlk}`);
+    g.newBlock(absentBlk);
+    retPair(g, { v: "0", p: "0", kp: false });
+    g.newBlock(enterBlk);
+  }
+  let cur = pair.v;
+  let acc: string | undefined;
+  for (let i = 0; i < depth; i++) {
+    const base = intToPtr(g, cur);
+    const head = heapLoad(g, base, "1");
+    const tail = heapLoad(g, base, "2");
+    if (acc === undefined) {
+      acc = head;
+    } else {
+      const next = g.fresh("nwalkacc.");
+      g.emit(`${next} = add i64 ${acc}, ${head}`);
+      acc = next;
+    }
+    cur = tail;
+  }
+  const total = g.fresh("nwalktotal.");
+  g.emit(`${total} = add i64 ${acc as string}, ${cur}`);
+  retPair(g, { v: total, p: "1", kp: true });
+  return true;
+}
+
+function genWalkFold(g: FnGen, def: Def, pair: Pair, shape: Shape, ctx: GenCtx): boolean {
+  if (walkFoldParts(def) === undefined) return false;
   if (shape.kind === "exact") {
     if (!shape.elems.every((e) => e.kind === "scalar" || e.kind === "char")) return false;
   } else if (shape.kind === "seq") {
     if (shape.elem === "mixed" || (shape.elem.kind !== "scalar" && shape.elem.kind !== "char")) return false;
   } else return false;
-  const rows = def.body.rows;
-  if (rows.length !== 2) return false;
-  const row0 = rows[0] as BlockBody["rows"][number];
-  const row1 = rows[1] as BlockBody["rows"][number];
-  if (row0.type !== "branch" || row1.type !== "row") return false;
-  const fall = unbracket(row1.tree);
-  if (fall.type !== "name" || fall.text !== headElem.name) return false;
-  const cond = unbracket(row0.cond);
-  if (cond.type !== "infix" || cond.op !== "'") return false;
-  const condL = unbracket(cond.left);
-  if (condL.type !== "name" || condL.text !== restElem.name) return false;
-  if (literalScalarValue(unbracket(cond.right)) !== 0n) return false;
-  const arm = unbracket(row0.value as Tree);
-  if (arm.type !== "infix" || arm.op !== "+") return false;
-  const sides = [unbracket(arm.left), unbracket(arm.right)];
-  const headIdx = sides.findIndex((t) => t?.type === "name" && t.text === headElem.name);
-  if (headIdx < 0) return false;
-  let rec = sides[1 - headIdx] as Tree;
-  if (rec.type === "infix" && rec.op === "|") {
-    if (literalScalarValue(unbracket(rec.right)) !== 0n) return false;
-    rec = unbracket(rec.left);
-  }
-  if (rec.type !== "apply") return false;
-  const recFn = unbracket(rec.fn);
-  const recArg = unbracket(rec.arg);
-  if (recFn.type !== "name" || recFn.text !== def.name) return false;
-  if (recArg.type !== "name" || recArg.text !== restElem.name) return false;
   const op = "add";
   if (!pair.kp && !ctx.o3 && !g.bare) {
     // An absent mouth answers the void pair
@@ -10062,6 +10221,7 @@ export function compileProgramLlvm(
       if (
         ctx.closedForms.get(d.name) === undefined &&
         (genMapWalk(g, d, { v: "%a0", p: "1", kp: true }, paramShapes[0] as Shape, ctx) ||
+          genNestedSum(g, d, { v: "%a0", p: "1", kp: true }, paramShapes[0] as Shape, ctx) ||
           genWalkFold(g, d, { v: "%a0", p: "1", kp: true }, paramShapes[0] as Shape, ctx) ||
           genAccWalkFold(
             g,
@@ -10134,6 +10294,7 @@ export function compileProgramLlvm(
       const bareParams = d.mouths.map((_, i) => `i64 %b${i}`).join(", ");
       if (
         !genMapWalk(t, d, { v: "%b0", p: "1", kp: true }, paramShapes[0] as Shape, ctx) &&
+        !genNestedSum(t, d, { v: "%b0", p: "1", kp: true }, paramShapes[0] as Shape, ctx) &&
         !genWalkFold(t, d, { v: "%b0", p: "1", kp: true }, paramShapes[0] as Shape, ctx) &&
         !genAccWalkFold(
           t,
@@ -10218,6 +10379,7 @@ export function compileProgramLlvm(
     if (
       ctx.closedForms.get(d.name) === undefined &&
       (genMapWalk(g, d, walkPair, paramShapes[0] as Shape, ctx) ||
+        genNestedSum(g, d, walkPair, paramShapes[0] as Shape, ctx) ||
         genWalkFold(g, d, walkPair, paramShapes[0] as Shape, ctx) ||
         genAccWalkFold(g, d, walkPair, accPair, paramShapes[0] as Shape, ctx) ||
         genBuildWalk(g, d, walkPair, accPair, paramShapes[0] as Shape, ctx) ||
