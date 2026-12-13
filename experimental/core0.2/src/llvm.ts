@@ -5451,6 +5451,11 @@ interface GenCtx {
    *  program never allocates, so scalar modules
    *  stay byte-identical. */
   readonly heapRelease: ReadonlySet<string>;
+  /** Whether the heap-release program gate stands
+   *  (analyzeHeapRelease): an allocating argument
+   *  at a call site then also marks/releases, even
+   *  when the callee itself never allocates. */
+  readonly heapReleaseGate: boolean;
   /** Whether any compiled definition may allocate
    *  a heap record — gates the tail/scratch
    *  globals so scalar modules carry neither. */
@@ -5873,6 +5878,142 @@ function analyzeMayAlloc(defs: readonly Def[]): Set<string> {
   return may;
 }
 
+/** Which function definitions may allocate
+ *  again on every call — the recurring half of
+ *  analyzeMayAlloc. A reference to a value
+ *  definition allocates at most once (its memo
+ *  getter; a record result pins its node), and a
+ *  position/dynamic/name get only loads: only a
+ *  slice/one get copies. A scan fold over a
+ *  memoized record therefore allocates nothing
+ *  per call, and its call sites need no
+ *  mark/release — the release walk and its
+ *  relink stores were pure per-turn overhead
+ *  there, and interleaving them with the scan
+ *  kept the backend from holding the vector
+ *  reduction in registers. Not releasing is
+ *  always the safe reading; the only cost of
+ *  this narrowing is bounded by one getter
+ *  evaluation per value definition. */
+function analyzeMayAllocRecurring(defs: readonly Def[]): Set<string> {
+  const fnNames = new Set(defs.filter((d) => d.fn).map((d) => d.name));
+  const direct = new Map<string, { alloc: boolean; refs: Set<string> }>();
+  const walk = (node: unknown, acc: { alloc: boolean; refs: Set<string> }): void => {
+    if (node === null || typeof node !== "object") return;
+    if (Array.isArray(node)) {
+      for (const x of node) walk(x, acc);
+      return;
+    }
+    const t = node as { type?: string; text?: string; op?: string; inner?: unknown; right?: Tree };
+    switch (t.type) {
+      case "construct":
+      case "product":
+      case "struct":
+      case "lambda":
+      case "compose":
+      case "pointfree":
+        acc.alloc = true;
+        break;
+      case "literal":
+        if (typeof t.text === "string" && t.text.startsWith("`")) acc.alloc = true;
+        break;
+      case "infix":
+        if (t.op === "'" && t.right !== undefined) {
+          const k = staticKey(t.right);
+          if (k !== undefined && (k.kind === "slice" || k.kind === "one")) acc.alloc = true;
+        }
+        break;
+      case "bracket": {
+        const inner = t.inner as { type?: string } | undefined;
+        if (inner?.type === "bracket" || inner?.type === "construct") acc.alloc = true;
+        break;
+      }
+      case "name":
+        if (typeof t.text === "string" && fnNames.has(t.text)) acc.refs.add(t.text);
+        break;
+      default:
+        break;
+    }
+    for (const v of Object.values(node)) walk(v, acc);
+  };
+  for (const d of defs) {
+    if (!d.fn) continue;
+    const acc = { alloc: d.mouths.some((m) => m.kind === "pattern"), refs: new Set<string>() };
+    walk(d.body, acc);
+    direct.set(d.name, acc);
+  }
+  const may = new Set<string>();
+  for (let changed = true; changed; ) {
+    changed = false;
+    for (const [name, acc] of direct) {
+      if (may.has(name)) continue;
+      if (acc.alloc || [...acc.refs].some((r) => may.has(r))) {
+        may.add(name);
+        changed = true;
+      }
+    }
+  }
+  return may;
+}
+
+/** Does evaluating this argument tree allocate a
+ *  record that dies with the call — a
+ *  construction, a slice/one copy, or a call
+ *  whose record result escapes into the
+ *  argument? A scalar-result call releases its
+ *  own allocations at its own site; a value
+ *  definition reference allocates at most once
+ *  and pins. Conservative syntactic reading. */
+function argAllocates(tree: Tree, ctx: GenCtx): boolean {
+  let found = false;
+  const walk = (node: unknown): void => {
+    if (found || node === null || typeof node !== "object") return;
+    if (Array.isArray(node)) {
+      for (const x of node) walk(x);
+      return;
+    }
+    const t = node as { type?: string; text?: string; op?: string; inner?: unknown; right?: Tree; fn?: Tree };
+    switch (t.type) {
+      case "construct":
+      case "product":
+      case "struct":
+      case "lambda":
+      case "compose":
+      case "pointfree":
+        found = true;
+        return;
+      case "literal":
+        if (typeof t.text === "string" && t.text.startsWith("`")) found = true;
+        return;
+      case "infix":
+        if (t.op === "'" && t.right !== undefined) {
+          const k = staticKey(t.right);
+          if (k !== undefined && (k.kind === "slice" || k.kind === "one")) found = true;
+        }
+        break;
+      case "bracket": {
+        const inner = t.inner as { type?: string } | undefined;
+        if (inner?.type === "bracket" || inner?.type === "construct") found = true;
+        break;
+      }
+      case "apply": {
+        let head: Tree | undefined = node as Tree;
+        while (head?.type === "apply") head = head.fn;
+        if (head?.type === "name") {
+          const r = ctx.shapes.resultShapes.get(head.text);
+          if (r !== undefined && r.kind !== "scalar" && r.kind !== "char") found = true;
+        }
+        break;
+      }
+      default:
+        break;
+    }
+    for (const v of Object.values(node)) walk(v);
+  };
+  walk(tree);
+  return found;
+}
+
 /** The heap-list release eligibility (core0.2
  *  first slice). A call site marks the list tail
  *  before its arguments and releases from the
@@ -5904,7 +6045,7 @@ function analyzeHeapRelease(
   defs: readonly Def[],
   shapes: ShapeInfo,
   mayAlloc: ReadonlySet<string>,
-): Set<string> {
+): { eligible: Set<string>; gate: boolean } {
   const scalarElem = (s: Shape | "mixed"): boolean =>
     s !== "mixed" && (s.kind === "scalar" || s.kind === "char");
   for (const d of defs) {
@@ -5918,7 +6059,7 @@ function analyzeHeapRelease(
       s.kind === "textish" ||
       (s.kind === "seq" && scalarElem(s.elem)) ||
       (s.kind === "exact" && s.elems.every(scalarElem));
-    if (!ok) return new Set();
+    if (!ok) return { eligible: new Set(), gate: false };
   }
   const out = new Set<string>();
   for (const d of defs) {
@@ -5926,7 +6067,7 @@ function analyzeHeapRelease(
     const r = shapes.resultShapes.get(d.name) as Shape;
     if (r.kind === "scalar" || r.kind === "char") out.add(d.name);
   }
-  return out;
+  return { eligible: out, gate: true };
 }
 
 /** Allocate a record of `slots` i64 slots as a
@@ -7308,7 +7449,11 @@ function genExpr(
       // the back after the call returns — every
       // path except a musttail self-call, whose
       // frame is the loop itself.
-      const heapMark = ctx.heapRelease.has(callee) ? genHeapMark(g) : undefined;
+      const heapMark =
+        ctx.heapRelease.has(callee) ||
+        (ctx.heapReleaseGate && args.some((a) => argAllocates(a, ctx)))
+          ? genHeapMark(g)
+          : undefined;
       const argPairs = args.map((a) => genExpr(g, a, false, selfName, site, ctx) as Pair);
       if (ctx.o3) {
         // The -O3 contract (piece 11): the mouth
@@ -8585,7 +8730,12 @@ export function compileProgramLlvm(
     if (ok) staticRecords.set(d.name, vals);
   }
   const mayAlloc = analyzeMayAlloc(compiledDefs);
-  const heapRelease = analyzeHeapRelease(compiledDefs, shapes, mayAlloc);
+  const heapReleaseInfo = analyzeHeapRelease(
+    compiledDefs,
+    shapes,
+    analyzeMayAllocRecurring(compiledDefs),
+  );
+  const heapRelease = heapReleaseInfo.eligible;
   const ctx: GenCtx = {
     fnArity: new Map(compiledDefs.filter((d) => d.fn).map((d) => [d.name, d.mouths.length])),
     presence,
@@ -8597,6 +8747,7 @@ export function compileProgramLlvm(
     ranges,
     defs: new Map(compiledDefs.map((d) => [d.name, d])),
     heapRelease,
+    heapReleaseGate: heapReleaseInfo.gate,
     heapUsed: mayAlloc.size > 0,
     staticRecords,
   };

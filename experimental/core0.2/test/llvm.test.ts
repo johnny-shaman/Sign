@@ -5036,6 +5036,33 @@ test("llvm: array scan — static record, memo fast path, range elision, scan lo
   assert.ok(rtScan.includes("load i32, ptr @memo.big.done"), rtScan);
   assert.ok(rtScan.includes("!invariant.load"), rtScan);
   assert.ok(rtScan.includes("llvm.loop.vectorize.enable"), rtScan);
+  // The scan allocates nothing per call (the
+  // record is memoized once and pinned; a dynamic
+  // get only loads), so its call sites carry no
+  // heap mark/release — that walk was the
+  // remaining per-turn cost (2026-12-13).
+  assert.ok(!rtScan.includes("sign_heap_tail"), rtScan);
+  const once = [
+    "big: [(0 + 1) (0 + 2) (0 + 3)]",
+    "scan: i a?",
+    "\ti < 3: scan (i + 1) (a + ((big ' i) | 0))",
+    "\ta",
+    "once: a? a + ((scan 0 0) | 0)",
+    "r: once 10",
+  ].join("\n");
+  const onceIr = compileProgramLlvm(once, deriveHeader(once).header, undefined, "x86-64").ir;
+  assert.ok(!bodyIr(onceIr, "once").includes("sign_heap_tail"), bodyIr(onceIr, "once"));
+  assert.deepEqual(runLlvm(once, 15000, "x86-64").lines.slice(1), interpreterLines(once, ["r"]));
+  // An allocating argument still marks/releases
+  // at the call site even when the callee never
+  // allocates: the slice copy dies with the call.
+  const argAlloc = [
+    "f: x? x + 1",
+    "r: f (([10 20 30] ' [0]) ' 0)",
+  ].join("\n");
+  const argIr = compileProgramLlvm(argAlloc, deriveHeader(argAlloc).header, undefined, "x86-64").ir;
+  assert.ok(getterIr(argIr, "r").includes("sign_heap_tail"), getterIr(argIr, "r"));
+  assert.deepEqual(runLlvm(argAlloc, 15000, "x86-64").lines, interpreterLines(argAlloc, ["r"]));
   // An unproven index keeps the general dynamic
   // get: negative counts from the back, out of
   // range answers void.
