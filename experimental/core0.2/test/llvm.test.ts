@@ -3905,17 +3905,15 @@ test("llvm: piece 13 (-O3) — every definition is bare whole: no %pair anywhere
   assert.match(w3, /%dsub\.\d+ = sub i64 %a1, 1000000007/);
   assert.match(w3, /icmp slt i64 %dsub\.\d+, 0/);
   assert.ok(!w3.includes("and i1"), w3);
-  // The pattern walk: the get condition is the
-  // length value test, the element and rest are
-  // direct — no presence select, no zext bit, no
-  // slice-descriptor clamp selects beyond the rest
-  // count's one value clamp and the heap-list
-  // allocation's branch-free selects (core0.2:
-  // free-list probe, bump/node choice, link sink).
+  // The pattern walk is a walk-fold loop now
+  // (2026-12-13): the rest is only dismantled, so
+  // no copy, no allocation selects, no zext bit —
+  // an explicit loop over the vessel.
   const sum = defIr(result.ir, "define i64 @fn.sum(i64 %a0)");
   assert.ok(!sum.includes("zext"), sum);
   assert.ok(!sum.includes("pres"), sum);
-  assert.equal(sum.split("= select").length - 1, 13, sum);
+  assert.ok(sum.includes("walkloop"), sum);
+  assert.equal(sum.split("= select").length - 1, 0, sum);
   // The entry prints through the same runtime calls
   // as at the default level, with the constant flag.
   assert.ok(result.ir.includes("call void @sign_print_result(i64"), result.ir);
@@ -4365,8 +4363,9 @@ test("llvm: piece 12 — a subject not known present is guarded into the switch;
 test("llvm: piece 14 — copy loops carry alias scopes, length loads carry !range, heap accesses align 8", () => {
   const big64 = Array.from({ length: 64 }, (_, i) => i + 1).join(" ");
   const cases: [string, string][] = [
-    // Spread-rest copy (the pattern walk).
-    ["spread rest", ["sum: [x ~xs]?", "\txs ' 0: x + (sum xs)", "\tx", `big: [${big64}]`, "r: sum big"].join("\n")],
+    // Spread-rest copy (the rest escapes, so the
+    // walk-fold loop does not apply).
+    ["spread rest", ["tailOf: [x ~xs]?", "\txs ' 0: xs", "\txs", `big: [${big64}]`, "r: (tailOf big) ' 0"].join("\n")],
     // Slice copy.
     ["slice", ["big: [1 2 3 4 5 6 7 8]", "a: big ' 1~", "r: a ' 0"].join("\n")],
     // Construction splice copy.
@@ -4388,8 +4387,10 @@ test("llvm: piece 14 — copy loops carry alias scopes, length loads carry !rang
     }
   }
   // The walk's length loads carry the range, and
-  // the range node is defined once.
-  const walk = cases[0]?.[1] as string;
+  // the range node is defined once. (The walk
+  // itself is a walk-fold loop since 2026-12-13;
+  // its length load is the one cited.)
+  const walk = ["sum: [x ~xs]?", "\txs ' 0: x + (sum xs)", "\tx", `big: [${big64}]`, "r: sum big"].join("\n");
   const { header } = deriveHeader(walk);
   const r = compileProgramLlvm(walk, header, undefined, "x86-64");
   assert.match(r.ir, /load i64, ptr %slot\.\d+, align 8, !range !1/);
@@ -5074,4 +5075,38 @@ test("llvm: array scan — static record, memo fast path, range elision, scan lo
     "c: g 0",
   ].join("\n");
   assert.deepEqual(runLlvm(dyn, 15000, "x86-64").lines.slice(1), interpreterLines(dyn, ["a", "b", "c"]));
+});
+
+test("llvm: walk fold — pattern recursion as explicit loop (2026-12-13)", { skip: toolSkipX64 }, () => {
+  const expr64 = Array.from({ length: 64 }, (_, i) => `(0 + ${i + 1})`).join(" ");
+  const src = [
+    "sum: [x ~xs]?",
+    "\txs ' 0: x + (sum xs)",
+    "\tx",
+    `big: [${expr64}]`,
+    "r: sum big",
+    "u: sum [10 20 30]",
+  ].join("\n");
+  assert.deepEqual(runLlvm(src, 15000, "x86-64").lines.slice(1), ["2080", "60"]);
+  assert.deepEqual(runLlvmO3(src).lines.slice(1), ["2080", "60"]);
+  const ir = compileProgramLlvm(src, deriveHeader(src).header, undefined, "x86-64").ir;
+  const sum = bodyIr(ir, "sum");
+  // The rest is only dismantled, so no spread
+  // copy and no recursive call: an explicit
+  // vectorizable loop over the vessel.
+  assert.ok(sum.includes("walkloop"), sum);
+  assert.ok(sum.includes("llvm.loop.vectorize.enable"), sum);
+  assert.ok(!sum.includes("call"), sum);
+  assert.ok(!sum.includes("sign_heap_tail"), sum);
+  // A rest whose identity is observed (returned)
+  // keeps the general generation with its copy.
+  const esc = [
+    "tailOf: [x ~xs]?",
+    "\txs ' 0: xs",
+    "\txs",
+    "r: tailOf [1 2 3]",
+  ].join("\n");
+  const escIr = compileProgramLlvm(esc, deriveHeader(esc).header, undefined, "x86-64").ir;
+  assert.ok(!bodyIr(escIr, "tailOf").includes("walkloop"), bodyIr(escIr, "tailOf"));
+  assert.deepEqual(runLlvm(esc, 15000, "x86-64").lines, ["2 3"]);
 });

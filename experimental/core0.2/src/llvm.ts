@@ -8394,6 +8394,131 @@ function genScanLoop(
   return true;
 }
 
+/** Walk-fold loop recognition (opt-next piece):
+ *  a single pattern mouth definition
+ *    sum: [x ~xs]?
+ *      xs ' 0: x + (sum xs)
+ *      x
+ *  is a fold over the vessel's slots. The
+ *  general generation copies the spread rest at
+ *  every level (O(L^2) slot copies per walk —
+ *  the pattern walk's whole cost, measured
+ *  2026-12-13: 1153 ns/turn against the array
+ *  scan's 8.8 for the same 64 elements). The
+ *  copy exists so the rest vessel's identity is
+ *  fresh; here the rest is only dismantled by
+ *  the same pattern and its length tested, so
+ *  no identity is observable and the walk is
+ *  the same computation as an explicit loop
+ *  over the hoisted vessel pointer (wrapping
+ *  addition is associative, so
+ *  the reduction reassociation vectorization
+ *  performs is exact). Proof obligations: the
+ *  mouth's shape claim is
+ *  scalar/char elements, the body is exactly
+ *  the two rows above (combine op +, the
+ *  recursive call on the rest name alone, an
+ *  optional | 0 rescue on it, fall-through the
+ *  head name). An empty vessel answers void
+ *  (the head is absent), a singleton its head.
+ *  Anything else generates as before. */
+function genWalkFold(g: FnGen, def: Def, pair: Pair, shape: Shape, ctx: GenCtx): boolean {
+  if (def.mouths.length !== 1 || def.body.type !== "block") return false;
+  const mouth = def.mouths[0] as Def["mouths"][number];
+  if (mouth.kind !== "pattern" || mouth.elems.length !== 2) return false;
+  const headElem = mouth.elems[0] as PatternElem;
+  const restElem = mouth.elems[1] as PatternElem;
+  if (headElem.type !== "name" || restElem.type !== "spread") return false;
+  if (shape.kind === "exact") {
+    if (!shape.elems.every((e) => e.kind === "scalar" || e.kind === "char")) return false;
+  } else if (shape.kind === "seq") {
+    if (shape.elem === "mixed" || (shape.elem.kind !== "scalar" && shape.elem.kind !== "char")) return false;
+  } else return false;
+  const rows = def.body.rows;
+  if (rows.length !== 2) return false;
+  const row0 = rows[0] as BlockBody["rows"][number];
+  const row1 = rows[1] as BlockBody["rows"][number];
+  if (row0.type !== "branch" || row1.type !== "row") return false;
+  const fall = unbracket(row1.tree);
+  if (fall.type !== "name" || fall.text !== headElem.name) return false;
+  const cond = unbracket(row0.cond);
+  if (cond.type !== "infix" || cond.op !== "'") return false;
+  const condL = unbracket(cond.left);
+  if (condL.type !== "name" || condL.text !== restElem.name) return false;
+  if (literalScalarValue(unbracket(cond.right)) !== 0n) return false;
+  const arm = unbracket(row0.value as Tree);
+  if (arm.type !== "infix" || arm.op !== "+") return false;
+  const sides = [unbracket(arm.left), unbracket(arm.right)];
+  const headIdx = sides.findIndex((t) => t?.type === "name" && t.text === headElem.name);
+  if (headIdx < 0) return false;
+  let rec = sides[1 - headIdx] as Tree;
+  if (rec.type === "infix" && rec.op === "|") {
+    if (literalScalarValue(unbracket(rec.right)) !== 0n) return false;
+    rec = unbracket(rec.left);
+  }
+  if (rec.type !== "apply") return false;
+  const recFn = unbracket(rec.fn);
+  const recArg = unbracket(rec.arg);
+  if (recFn.type !== "name" || recFn.text !== def.name) return false;
+  if (recArg.type !== "name" || recArg.text !== restElem.name) return false;
+  const op = "add";
+  if (!pair.kp && !ctx.o3 && !g.bare) {
+    // An absent mouth answers the void pair
+    // without entering (the binding law's
+    // compression at this surface).
+    const id0 = g.uniq();
+    const enterBlk = `walkenter.${id0}`;
+    const absentBlk = `walkabsent.${id0}`;
+    g.emit(`br i1 ${pres1(g, pair)}, label %${enterBlk}, label %${absentBlk}`);
+    g.newBlock(absentBlk);
+    retPair(g, { v: "0", p: "0", kp: false });
+    g.newBlock(enterBlk);
+  }
+  const base = intToPtr(g, pair.v);
+  const len = heapLen(g, ctx, base);
+  const entryBlk = g.curLabel();
+  const id = g.uniq();
+  const loopBlk = `walkloop.${id}`;
+  const bodyBlk = `walkbody.${id}`;
+  const exitBlk = `walkexit.${id}`;
+  g.emit(`br label %${loopBlk}`);
+  g.newBlock(loopBlk);
+  const iPhi = g.fresh("wi.");
+  const aPhi = g.fresh("wacc.");
+  const iNext = g.fresh("winext.");
+  const aNext = g.fresh("waccnext.");
+  const init = "0";
+  g.emit(`${iPhi} = phi i64 [ 0, %${entryBlk} ], [ ${iNext}, %${bodyBlk} ]`);
+  g.emit(`${aPhi} = phi i64 [ ${init}, %${entryBlk} ], [ ${aNext}, %${bodyBlk} ]`);
+  const cmp = g.fresh("wcmp.");
+  g.emit(`${cmp} = icmp slt i64 ${iPhi}, ${len}`);
+  g.emit(`br i1 ${cmp}, label %${bodyBlk}, label %${exitBlk}`);
+  g.newBlock(bodyBlk);
+  const slot = g.fresh("wslot.");
+  g.emit(`${slot} = add i64 ${iPhi}, 1`);
+  const elem = heapLoad(g, base, slot);
+  g.emit(`${aNext} = ${op} i64 ${aPhi}, ${elem}`);
+  g.emit(`${iNext} = add i64 ${iPhi}, 1`);
+  g.emit(`br label %${loopBlk}, !llvm.loop !{!{!"llvm.loop.vectorize.enable", i1 true}}`);
+  g.newBlock(exitBlk);
+  if (ctx.o3 || g.bare) {
+    // Bare exits claim present; the empty
+    // vessel's carried value is the identity,
+    // where the oracle answers void — under
+    // -O3 that is the contract, and a bare twin
+    // only exists where presence is proven, so
+    // the empty case is unreachable there.
+    retPair(g, { v: aPhi, p: "1", kp: true });
+  } else {
+    const has = g.fresh("whas.");
+    g.emit(`${has} = icmp ne i64 ${len}, 0`);
+    const pres = g.fresh("wpres.");
+    g.emit(`${pres} = zext i1 ${has} to i32`);
+    retPair(g, { v: aPhi, p: pres, kp: false });
+  }
+  return true;
+}
+
 function genBody(g: FnGen, body: Tree | BlockBody, selfName: string | undefined, site: string | undefined, ctx: GenCtx): void {
   if (body.type === "block") {
     if (genScanLoop(g, body, selfName, site, ctx)) return;
@@ -8930,20 +9055,27 @@ export function compileProgramLlvm(
       g.bare = true;
       g.allowTailPartial = d.staticFn === true;
       const params = d.mouths.map((_, i) => `i64 %a${i}`).join(", ");
-      d.mouths.forEach((m, i) => {
-        const pair: Pair = { v: `%a${i}`, p: "1", kp: true };
-        if (m.kind === "name") {
-          g.env.set(m.name, pair);
-          g.shapeEnv.set(m.name, paramShapes[i] as Shape);
-        } else {
-          genPatternPrologue(g, m.elems, pair, paramShapes[i] as Shape, ctx);
-        }
-      });
-      const increments = ctx.closedForms.get(d.name);
-      if (increments !== undefined) {
-        genClosedForm(g, d, increments, ctx);
+      if (
+        ctx.closedForms.get(d.name) === undefined &&
+        genWalkFold(g, d, { v: "%a0", p: "1", kp: true }, paramShapes[0] as Shape, ctx)
+      ) {
+        // walk-fold loop generated in place
       } else {
-        genBody(g, d.body, d.name, d.name, ctx);
+        d.mouths.forEach((m, i) => {
+          const pair: Pair = { v: `%a${i}`, p: "1", kp: true };
+          if (m.kind === "name") {
+            g.env.set(m.name, pair);
+            g.shapeEnv.set(m.name, paramShapes[i] as Shape);
+          } else {
+            genPatternPrologue(g, m.elems, pair, paramShapes[i] as Shape, ctx);
+          }
+        });
+        const increments = ctx.closedForms.get(d.name);
+        if (increments !== undefined) {
+          genClosedForm(g, d, increments, ctx);
+        } else {
+          genBody(g, d.body, d.name, d.name, ctx);
+        }
       }
       // Definitions align to 32 under -O3: the
       // surface shrink shifted loop entry addresses
@@ -8974,16 +9106,18 @@ export function compileProgramLlvm(
       t.bare = true;
       t.allowTailPartial = d.staticFn === true;
       const bareParams = d.mouths.map((_, i) => `i64 %b${i}`).join(", ");
-      d.mouths.forEach((m, i) => {
-        const pair: Pair = { v: `%b${i}`, p: "1", kp: true };
-        if (m.kind === "name") {
-          t.env.set(m.name, pair);
-          t.shapeEnv.set(m.name, paramShapes[i] as Shape);
-        } else {
-          genPatternPrologue(t, m.elems, pair, paramShapes[i] as Shape, ctx);
-        }
-      });
-      genBody(t, d.body, d.name, d.name, ctx);
+      if (!genWalkFold(t, d, { v: "%b0", p: "1", kp: true }, paramShapes[0] as Shape, ctx)) {
+        d.mouths.forEach((m, i) => {
+          const pair: Pair = { v: `%b${i}`, p: "1", kp: true };
+          if (m.kind === "name") {
+            t.env.set(m.name, pair);
+            t.shapeEnv.set(m.name, paramShapes[i] as Shape);
+          } else {
+            genPatternPrologue(t, m.elems, pair, paramShapes[i] as Shape, ctx);
+          }
+        });
+        genBody(t, d.body, d.name, d.name, ctx);
+      }
       out.push(t.render(`i64 ${fnbSym(d.name)}(${bareParams})`));
       out.push(``);
       const g = new FnGen();
@@ -9027,27 +9161,38 @@ export function compileProgramLlvm(
     // flattened pair per argument, whether the
     // mouth binds it whole or takes it apart.
     const params = d.mouths.map((_, i) => `i64 %a${i}.v, i32 %a${i}.p`).join(", ");
-    d.mouths.forEach((m, i) => {
-      // A kp mouth: every call site passes a
-      // present value, so the pair's flag is the
-      // constant 1 (the declared i32 parameter
-      // remains in the signature, unused).
-      const pair: Pair =
-        kpFlags[i] === true
-          ? { v: `%a${i}.v`, p: "1", kp: true }
-          : { v: `%a${i}.v`, p: `%a${i}.p`, kp: false };
-      if (m.kind === "name") {
-        g.env.set(m.name, pair);
-        g.shapeEnv.set(m.name, paramShapes[i] as Shape);
-      } else {
-        genPatternPrologue(g, m.elems, pair, paramShapes[i] as Shape, ctx);
-      }
-    });
-    const increments = ctx.closedForms.get(d.name);
-    if (increments !== undefined) {
-      genClosedForm(g, d, increments, ctx);
+    const walkPair: Pair =
+      kpFlags[0] === true
+        ? { v: "%a0.v", p: "1", kp: true }
+        : { v: "%a0.v", p: "%a0.p", kp: false };
+    if (
+      ctx.closedForms.get(d.name) === undefined &&
+      genWalkFold(g, d, walkPair, paramShapes[0] as Shape, ctx)
+    ) {
+      // walk-fold loop generated in place
     } else {
-      genBody(g, d.body, d.name, d.name, ctx);
+      d.mouths.forEach((m, i) => {
+        // A kp mouth: every call site passes a
+        // present value, so the pair's flag is the
+        // constant 1 (the declared i32 parameter
+        // remains in the signature, unused).
+        const pair: Pair =
+          kpFlags[i] === true
+            ? { v: `%a${i}.v`, p: "1", kp: true }
+            : { v: `%a${i}.v`, p: `%a${i}.p`, kp: false };
+        if (m.kind === "name") {
+          g.env.set(m.name, pair);
+          g.shapeEnv.set(m.name, paramShapes[i] as Shape);
+        } else {
+          genPatternPrologue(g, m.elems, pair, paramShapes[i] as Shape, ctx);
+        }
+      });
+      const increments = ctx.closedForms.get(d.name);
+      if (increments !== undefined) {
+        genClosedForm(g, d, increments, ctx);
+      } else {
+        genBody(g, d.body, d.name, d.name, ctx);
+      }
     }
     out.push(g.render(`%pair ${fnSym(d.name)}(${params})`));
     out.push(``);
