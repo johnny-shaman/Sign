@@ -2,7 +2,7 @@
 // sign — compiler driver for the fixpoint Sign compiler.
 //
 // The compiler inside is the self-hosted fixpoint binary
-// (mini cond-arm CSE: C2 == C3 byte-identical via the
+// (mini cond-get/arm-projection CSE: C2 == C3 byte-identical via the
 // native split ladder, 2026-12-13, 1,505,042B, sha256
 // a4c1316e…; see bin/README.md), embedded as base64
 // text in compiler-wasm.mjs and sha256-checked before use.
@@ -170,7 +170,8 @@ function workerAnalyze(cfg) {
   const ds2 = step("rwDefs", () => c.inst.exports.rwDefs(defs, patsR, gates, needed, fr, sig));
   const rels = step("hlRels", () => c.inst.exports.hlRels(ds2, patsW, sig, gates, needed, memos));
   const sigPair = step("rwSig", () => c.inst.exports.rwSig(ds2, sig, memos, gates, needed, rels));
-  const sig2 = c.mem().getBigInt64(Number(sigPair) + 8, true);
+  let sig2 = c.mem().getBigInt64(Number(sigPair) + 8, true);
+  if (c.inst.exports.projSig) sig2 = step("projSig", () => c.inst.exports.projSig(ds2, patsW, sig2));
   const rawCount = Number(c.mem().getBigInt64(Number(sigPair) + 16, true));
   const ds2count = consItems(c, ds2).length;
   const cutWords = serializeStage1(c.memory, { defs: ds2, pats: patsW, sig: sig2, tab }, { pats: "seats" });

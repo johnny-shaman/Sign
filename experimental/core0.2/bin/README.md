@@ -2,7 +2,7 @@
 
 The compiler inside is the self-hosted fixpoint binary
 (spec reading, negative/range reading, and the
-mini cond-arm CSE: a name get tested in a branch
+mini cond-get/arm-projection CSE: a name get tested in a branch
 condition is shared in the arm; C2 == C3 byte-identical
 via the native split ladder, 2026-12-13, 1,505,042B,
 sha256 `a4c1316e290a529059bd62600d6342e2bc2be4e26d569dbc9fb68e40299c484d`),

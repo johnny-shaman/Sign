@@ -229,8 +229,8 @@ export function serializeStage1(memory, roots, options) {
         if (s.length === 2) {
             out.push(s[0], s[1]);
         }
-        else if (s.length === 6) {
-            out.push(s[0], s[1], s[2], s[3], s[4], s[5]);
+        else if (s.length === 6 || s.length === 7) {
+            out.push(...s);
         }
         else if (s.length === 4) {
             out.push(s[0], s[1], s[2]);
@@ -384,8 +384,8 @@ export function deserializeStage1(memory, words, base = 65536n, options) {
         const length = next();
         if (length === 2n)
             return alloc([next(), next()]);
-        if (length === 6n)
-            return alloc([next(), next(), next(), next(), next(), next()]);
+        if (length === 6n || length === 7n)
+            return alloc(Array.from({ length: Number(length) }, () => next()));
         if (length !== 4n)
             throw new Error(`phaseio: sig entry length ${length} in phase file (refused)`);
         const id = next();
@@ -513,8 +513,8 @@ export function decodeStage1(words) {
         const length = r.next();
         if (length === 2n)
             return { id: r.next(), arity: r.next() };
-        if (length === 6n)
-            return { id: r.next(), arity: r.next(), size: r.next(), raw: r.next(), mask: r.next(), rel: r.next() };
+        if (length === 6n || length === 7n)
+            return { id: r.next(), arity: r.next(), size: r.next(), raw: r.next(), mask: r.next(), rel: r.next(), proj: length === 7n ? r.next() : 0n };
         if (length !== 4n)
             throw new Error(`phaseio: sig entry length ${length} in phase file (refused)`);
         const id = r.next();
@@ -626,7 +626,7 @@ export function encodeStage1(data) {
             return;
         }
         if (s.raw !== undefined) {
-            out.push(6n, s.id, s.arity, s.size, s.raw, s.mask, s.rel);
+            out.push(7n, s.id, s.arity, s.size, s.raw, s.mask, s.rel, s.proj ?? 0n);
             return;
         }
         out.push(4n, s.id, s.arity, s.size);

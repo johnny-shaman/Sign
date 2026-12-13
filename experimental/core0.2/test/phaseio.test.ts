@@ -152,7 +152,7 @@ test("phaseio: analysis seats 15/16 and extended sig length 6 round-trip", () =>
     ],
     terminator: 0,
   };
-  data.sig.items[0] = { id: 1n, arity: 1n, size: -1n, raw: 3n, mask: 5n, rel: 1n };
+  data.sig.items[0] = { id: 1n, arity: 1n, size: -1n, raw: 3n, mask: 5n, rel: 1n, proj: 0n };
   const words = encodeStage1(data);
   assert.deepEqual(decodeStage1(words), data);
   assert.deepEqual(encodeStage1(decodeStage1(words)), words);

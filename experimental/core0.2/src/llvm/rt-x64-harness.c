@@ -60,6 +60,7 @@ Pair sign_exp_rwPats(int64_t, int64_t, int64_t, int64_t);
 Pair sign_exp_rwDefs(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
 __attribute__((weak)) Pair sign_exp_hlRels(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
 Pair sign_exp_rwSig(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
+__attribute__((weak)) Pair sign_exp_projSig(int64_t, int64_t, int64_t);
 Pair sign_exp_genModuleGo5(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
 
 #define MEM_SIZE (32LL << 30)
@@ -293,7 +294,7 @@ static void ser_sig(int64_t entry) {
   int64_t n = rec_len(entry, "sig entry");
   wput(n);
   if (n == 2) { wput(slot(entry, 0)); wput(slot(entry, 1)); }
-  else if (n == 6) { for (int i = 0; i < 6; i++) wput(slot(entry, i)); }
+  else if (n == 6 || n == 7) { for (int i = 0; i < n; i++) wput(slot(entry, i)); }
   else if (n == 4) {
     wput(slot(entry, 0)); wput(slot(entry, 1)); wput(slot(entry, 2));
     ser_cons(slot(entry, 3), "sig assertions", ser_assert);
@@ -393,7 +394,7 @@ static int64_t de_assert(void) {
 static int64_t de_sig(void) {
   int64_t len = dnext();
   if (len == 2) { int64_t a = dnext(), b = dnext(); return dalloc((int64_t[]){a, b}, 2); }
-  if (len == 6) { int64_t s[6]; for (int i = 0; i < 6; i++) s[i] = dnext(); return dalloc(s, 6); }
+  if (len == 6 || len == 7) { int64_t s[7]; for (int i = 0; i < len; i++) s[i] = dnext(); return dalloc(s, len); }
   if (len != 4) die("phaseio: sig entry length in phase file (refused)");
   int64_t id = dnext(), arity = dnext(), size = dnext();
   int64_t assertions = de_cons(de_assert);
@@ -538,6 +539,7 @@ static void *run(void *arg) {
     int64_t rels = must(sign_exp_hlRels(ds2, pats_w, roots.sig, gates, needed, memos), "hlRels");
     int64_t sig_pair = must(sign_exp_rwSig(ds2, roots.sig, memos, gates, needed, rels), "rwSig");
     int64_t sig2 = slot(sig_pair, 0);
+    if (sign_exp_projSig) sig2 = must(sign_exp_projSig(ds2, pats_w, sig2), "projSig");
     int64_t raw_count = slot(sig_pair, 1);
     int64_t *ds2_items; long ds2_count = cons_items(ds2, &ds2_items); free(ds2_items);
     serialize_roots(ds2, pats_w, sig2, roots.tab);

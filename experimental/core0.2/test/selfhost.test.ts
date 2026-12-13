@@ -261,6 +261,17 @@ test("self-hosting: prog11 (cond-arm CSE — a name get tested in the condition 
   checkProgram("prog11.sn", {}, { a: 40n, b: 0n, c: 30n, d: 61n, e: 20n, m: 120n });
 });
 
+test("self-hosting: prog12 (cond-get/arm-projection CSE)", () => {
+  // Mini CSE, second slice: a branch row whose condition
+  // is cell ' 1 proves slot1 exists, so arm projections
+  // of the same name inline: headW and get-over-headC
+  // become plain gets (the pair is identical), bare
+  // headC/tailC become tag-25 leaves that reproduce the
+  // copy/sentinel semantics without the call. Answers
+  // include the sentinel tail (c) and a tail walk (e).
+  checkProgram("prog12.sn", {}, { a: 30n, b: 30n, c: 0n, d: 30n, e: 3n });
+});
+
 test("self-hosting stage 2: prog2 (parentheses, precedence, a one-mouth call)", () => {
   checkProgram("prog2.sn", { g: [5n] }, { g: 25n, s: 55n, t: 25n });
 });
