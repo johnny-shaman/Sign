@@ -5110,3 +5110,30 @@ test("llvm: walk fold — pattern recursion as explicit loop (2026-12-13)", { sk
   assert.ok(!bodyIr(escIr, "tailOf").includes("walkloop"), bodyIr(escIr, "tailOf"));
   assert.deepEqual(runLlvm(esc, 15000, "x86-64").lines, ["2 3"]);
 });
+
+test("llvm: accumulator walk fold — explicit acc as loop (2026-12-13)", { skip: toolSkipX64 }, () => {
+  const expr64 = Array.from({ length: 64 }, (_, i) => `(0 + ${i + 1})`).join(" ");
+  const src = [
+    "go: [x ~xs] acc?",
+    "\txs ' 0: go xs (acc + x)",
+    "\tacc + x",
+    `big: [${expr64}]`,
+    "r: go big 100",
+    "u: go [10 20 30] 5",
+    "v: go [7 8] 5",
+  ].join("\n");
+  // The recursive call's acc + x may be void in
+  // the presence analysis, so this shape was
+  // refused at the default level before the
+  // recognition; the loop answers the void pair
+  // for an absent vessel or accumulator instead
+  // of observing the compressed function value.
+  assert.deepEqual(runLlvm(src, 15000, "x86-64").lines.slice(1), ["2180", "65", "20"]);
+  assert.deepEqual(runLlvmO3(src).lines.slice(1), ["2180", "65", "20"]);
+  const ir = compileProgramLlvm(src, deriveHeader(src).header, undefined, "x86-64").ir;
+  const go = bodyIr(ir, "go");
+  assert.ok(go.includes("awalkloop"), go);
+  assert.ok(go.includes("llvm.loop.vectorize.enable"), go);
+  assert.ok(!go.includes("call"), go);
+  assert.ok(!go.includes("sign_heap_tail"), go);
+});

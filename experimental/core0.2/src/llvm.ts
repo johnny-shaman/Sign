@@ -8519,6 +8519,143 @@ function genWalkFold(g: FnGen, def: Def, pair: Pair, shape: Shape, ctx: GenCtx):
   return true;
 }
 
+/** Accumulator walk recognition (opt-next2
+ *  piece): the two-mouth form
+ *    go: [x ~xs] acc?
+ *      xs ' 0: go xs (acc + x)
+ *      acc + x
+ *  is the same fold with the accumulator
+ *  carried explicitly — an empty vessel
+ *  answers the accumulator (the surviving
+ *  side of acc + void), a singleton acc + x.
+ *  The rest is only dismantled by the same
+ *  pattern, so its fresh identity is
+ *  unobservable and the per-level rest copy
+ *  is erasable by that proof, exactly as in
+ *  genWalkFold. The recursive call's second
+ *  argument may be void in the presence
+ *  analysis (the head of an empty vessel), so
+ *  the binding-law pass would refuse the
+ *  definition as a possibly-partial call;
+ *  this exact shape is exempted there,
+ *  because the loop generation below never
+ *  observes a function value: an absent
+ *  vessel or accumulator answers the void
+ *  pair at the surface, which is what every
+ *  consuming context in the slice reads from
+ *  the oracle's compressed function value
+ *  (arithmetic on it answers the surviving
+ *  side; applying it is refused elsewhere). */
+function accWalkParts(def: Def): { head: string; rest: string; acc: string } | undefined {
+  if (def.mouths.length !== 2 || def.body.type !== "block") return undefined;
+  const mouth = def.mouths[0] as Def["mouths"][number];
+  const accMouth = def.mouths[1] as Def["mouths"][number];
+  if (mouth.kind !== "pattern" || mouth.elems.length !== 2) return undefined;
+  if (accMouth.kind !== "name") return undefined;
+  const headElem = mouth.elems[0] as PatternElem;
+  const restElem = mouth.elems[1] as PatternElem;
+  if (headElem.type !== "name" || restElem.type !== "spread") return undefined;
+  const acc = accMouth.name;
+  const isAccPlusHead = (t: Tree): boolean => {
+    const u = unbracket(t);
+    if (u.type !== "infix" || u.op !== "+") return false;
+    const sides = [unbracket(u.left), unbracket(u.right)];
+    const names = sides.map((s) => (s.type === "name" ? s.text : undefined));
+    return (
+      (names[0] === acc && names[1] === headElem.name) ||
+      (names[0] === headElem.name && names[1] === acc)
+    );
+  };
+  const rows = def.body.rows;
+  if (rows.length !== 2) return undefined;
+  const row0 = rows[0] as BlockBody["rows"][number];
+  const row1 = rows[1] as BlockBody["rows"][number];
+  if (row0.type !== "branch" || row1.type !== "row") return undefined;
+  if (!isAccPlusHead(row1.tree)) return undefined;
+  const cond = unbracket(row0.cond);
+  if (cond.type !== "infix" || cond.op !== "'") return undefined;
+  const condL = unbracket(cond.left);
+  if (condL.type !== "name" || condL.text !== restElem.name) return undefined;
+  if (literalScalarValue(unbracket(cond.right)) !== 0n) return undefined;
+  const arm = unbracket(row0.value as Tree);
+  if (arm.type !== "apply") return undefined;
+  const inner = unbracket(arm.fn);
+  if (inner.type !== "apply") return undefined;
+  const fn = unbracket(inner.fn);
+  if (fn.type !== "name" || fn.text !== def.name) return undefined;
+  const arg0 = unbracket(inner.arg);
+  if (arg0.type !== "name" || arg0.text !== restElem.name) return undefined;
+  if (!isAccPlusHead(arm.arg)) return undefined;
+  return { head: headElem.name, rest: restElem.name, acc };
+}
+
+function genAccWalkFold(
+  g: FnGen,
+  def: Def,
+  pair: Pair,
+  accPair: Pair,
+  shape: Shape,
+  ctx: GenCtx,
+): boolean {
+  if (accWalkParts(def) === undefined) return false;
+  if (shape.kind === "exact") {
+    if (!shape.elems.every((e) => e.kind === "scalar" || e.kind === "char")) return false;
+  } else if (shape.kind === "seq") {
+    if (shape.elem === "mixed" || (shape.elem.kind !== "scalar" && shape.elem.kind !== "char")) return false;
+  } else return false;
+  if (!ctx.o3 && !g.bare && (!pair.kp || !accPair.kp)) {
+    // An absent vessel or accumulator answers
+    // the void pair without entering (see the
+    // recognition comment above).
+    const id0 = g.uniq();
+    const enterBlk = `awalkenter.${id0}`;
+    const absentBlk = `awalkabsent.${id0}`;
+    let present = pair.kp ? undefined : pres1(g, pair);
+    if (!accPair.kp) {
+      const accPres = pres1(g, accPair);
+      if (present === undefined) {
+        present = accPres;
+      } else {
+        const both = g.fresh("awboth.");
+        g.emit(`${both} = and i1 ${present}, ${accPres}`);
+        present = both;
+      }
+    }
+    g.emit(`br i1 ${present as string}, label %${enterBlk}, label %${absentBlk}`);
+    g.newBlock(absentBlk);
+    retPair(g, { v: "0", p: "0", kp: false });
+    g.newBlock(enterBlk);
+  }
+  const base = intToPtr(g, pair.v);
+  const len = heapLen(g, ctx, base);
+  const entryBlk = g.curLabel();
+  const id = g.uniq();
+  const loopBlk = `awalkloop.${id}`;
+  const bodyBlk = `awalkbody.${id}`;
+  const exitBlk = `awalkexit.${id}`;
+  g.emit(`br label %${loopBlk}`);
+  g.newBlock(loopBlk);
+  const iPhi = g.fresh("awi.");
+  const aPhi = g.fresh("awacc.");
+  const iNext = g.fresh("awinext.");
+  const aNext = g.fresh("awaccnext.");
+  g.emit(`${iPhi} = phi i64 [ 0, %${entryBlk} ], [ ${iNext}, %${bodyBlk} ]`);
+  g.emit(`${aPhi} = phi i64 [ ${accPair.v}, %${entryBlk} ], [ ${aNext}, %${bodyBlk} ]`);
+  const cmp = g.fresh("awcmp.");
+  g.emit(`${cmp} = icmp slt i64 ${iPhi}, ${len}`);
+  g.emit(`br i1 ${cmp}, label %${bodyBlk}, label %${exitBlk}`);
+  g.newBlock(bodyBlk);
+  const slot = g.fresh("awslot.");
+  g.emit(`${slot} = add i64 ${iPhi}, 1`);
+  const elem = heapLoad(g, base, slot);
+  g.emit(`${aNext} = add i64 ${aPhi}, ${elem}`);
+  g.emit(`${iNext} = add i64 ${iPhi}, 1`);
+  g.emit(`br label %${loopBlk}, !llvm.loop !{!{!"llvm.loop.vectorize.enable", i1 true}}`);
+  g.newBlock(exitBlk);
+  retPair(g, { v: aPhi, p: "1", kp: true });
+  return true;
+}
+
 function genBody(g: FnGen, body: Tree | BlockBody, selfName: string | undefined, site: string | undefined, ctx: GenCtx): void {
   if (body.type === "block") {
     if (genScanLoop(g, body, selfName, site, ctx)) return;
@@ -8743,7 +8880,11 @@ export function compileProgramLlvm(
       }
     }
     for (const def of defs) {
-      if (def.reason === undefined && defMayFnViolation(def, presence, fnNames, resultMayFn)) {
+      if (
+        def.reason === undefined &&
+        accWalkParts(def) === undefined &&
+        defMayFnViolation(def, presence, fnNames, resultMayFn)
+      ) {
         def.reason = PARTIAL_REASON;
       }
     }
@@ -9057,7 +9198,15 @@ export function compileProgramLlvm(
       const params = d.mouths.map((_, i) => `i64 %a${i}`).join(", ");
       if (
         ctx.closedForms.get(d.name) === undefined &&
-        genWalkFold(g, d, { v: "%a0", p: "1", kp: true }, paramShapes[0] as Shape, ctx)
+        (genWalkFold(g, d, { v: "%a0", p: "1", kp: true }, paramShapes[0] as Shape, ctx) ||
+          genAccWalkFold(
+            g,
+            d,
+            { v: "%a0", p: "1", kp: true },
+            { v: "%a1", p: "1", kp: true },
+            paramShapes[0] as Shape,
+            ctx,
+          ))
       ) {
         // walk-fold loop generated in place
       } else {
@@ -9110,7 +9259,17 @@ export function compileProgramLlvm(
       t.bare = true;
       t.allowTailPartial = d.staticFn === true;
       const bareParams = d.mouths.map((_, i) => `i64 %b${i}`).join(", ");
-      if (!genWalkFold(t, d, { v: "%b0", p: "1", kp: true }, paramShapes[0] as Shape, ctx)) {
+      if (
+        !genWalkFold(t, d, { v: "%b0", p: "1", kp: true }, paramShapes[0] as Shape, ctx) &&
+        !genAccWalkFold(
+          t,
+          d,
+          { v: "%b0", p: "1", kp: true },
+          { v: "%b1", p: "1", kp: true },
+          paramShapes[0] as Shape,
+          ctx,
+        )
+      ) {
         d.mouths.forEach((m, i) => {
           const pair: Pair = { v: `%b${i}`, p: "1", kp: true };
           if (m.kind === "name") {
@@ -9169,9 +9328,14 @@ export function compileProgramLlvm(
       kpFlags[0] === true
         ? { v: "%a0.v", p: "1", kp: true }
         : { v: "%a0.v", p: "%a0.p", kp: false };
+    const accPair: Pair =
+      kpFlags[1] === true
+        ? { v: "%a1.v", p: "1", kp: true }
+        : { v: "%a1.v", p: "%a1.p", kp: false };
     if (
       ctx.closedForms.get(d.name) === undefined &&
-      genWalkFold(g, d, walkPair, paramShapes[0] as Shape, ctx)
+      (genWalkFold(g, d, walkPair, paramShapes[0] as Shape, ctx) ||
+        genAccWalkFold(g, d, walkPair, accPair, paramShapes[0] as Shape, ctx))
     ) {
       // walk-fold loop generated in place
     } else {
