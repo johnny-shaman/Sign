@@ -1,0 +1,293 @@
+`llvm.sn — Sign で書く LLVM IR エミッタ第1スライス`
+`入口はファイル単位 (type.sn と同じ形): 入力 src (Int の符号の列) を読み、出口 #ir に LLVM IR テキスト (符号の列) を出す`
+`スライス: i64 の値定義と、素の名前の座だけを持つ関数定義。本体は Int 字面・座の名前・口数0の値定義の名前・+ - *・括り・既知の関数への呼び出しだけ`
+`スライスの外の定義は黙って落とさず、IR のコメント行で skipped と名指しする (診断の通り道が無い段の断り方。誤った IR は出さない)`
+`presence の対はまだ運ばない: 比較・分岐・!_ が要る定義はスライスの外。TS 版 llvm.ts の対の規約への合流は後のピース`
+`記号は名前でなく @sign.<名前id> とし、元の名前は直前のコメント行に残す (名前の綴りが LLVM の識別子に収まらない場合でも壊れないため)`
+`テキストは番兵 0 を頭に置いた符号の列で組み、llCat で繋ぐ (空の列は !_ になってしまうため番兵が要る。計算した符号を cons の頭に置くと積の因子レコードになるため、列のまま持つ)。繋ぎの二乗はこのスライスの大きさでは問題にしない (束規模は後のピース)`
+
+tools@~
+lexer@~
+parser@~
+
+lexed : lexAll src
+
+tokens : tailC (fst3 lexed)
+
+names : snd3 lexed
+
+llSig : buildSig tokens
+
+llPp : parseProgram llSig ((push [0] 0) ' 1~) ((push [0] 0) ' 1~) ((push [0] 0) ' 1~) tokens
+
+llDefs : llPpDefs llPp
+
+llPats : llPpPats llPp
+
+#ir : (llModule llDefs llPats names llSig) ' 1~
+
+llPpDefs : [[~ds] ~tl] ?
+	ds
+
+llPpPats : [[~ds] [~sg] [~pt] ~tl] ?
+	pt
+
+`==== テキストの部品 ====`
+
+llEmpty : [0]
+
+`番兵つきテキスト同士を繋ぐ (右の番兵を落とす。右が番兵だけなら左そのまま: 空の列は !_ で、cat に渡すと全体が !_ になる)`
+llCat : [~a] [~b] ?
+	a ' 0 = 0 & a ' 1 = 0 : llCat (a ' 1~) b
+	b ' 0 = 0 & b ' 1 = 0 : llCat a (b ' 1~)
+	b ' 1 : llCatGo a b
+	a
+
+llCatGo : [~a] [~b] ?
+	a ' 1 : cat a (b ' 1~)
+	b
+
+llDec : n ?
+	n < 0 : llCat (push [0] 45) (llDecPos (0 - n))
+	llDecPos n
+
+llDecPos : n ?
+	n < 10 : push [0] (48 + n)
+	llCat (llDecPos (n / 10)) (push [0] (48 + n % 10))
+
+`'; Sign-written LLVM emitter, first slice: i64 arithmetic definitions\n'`
+llTxtHeader : [0 59 32 83 105 103 110 45 119 114 105 116 116 101 110 32 76 76 86 77 32 101 109 105 116 116 101 114 44 32 102 105 114 115 116 32 115 108 105 99 101 58 32 105 54 52 32 97 114 105 116 104 109 101 116 105 99 32 100 101 102 105 110 105 116 105 111 110 115 10]
+
+`'define i64 @sign.'`
+llTxtDefine : [0 100 101 102 105 110 101 32 105 54 52 32 64 115 105 103 110 46]
+
+`'('`
+llTxtOpen : [0 40]
+
+`') {\nentry:\n'`
+llTxtCloseEntry : [0 41 32 123 10 101 110 116 114 121 58 10]
+
+`'  ret i64 '`
+llTxtRet : [0 32 32 114 101 116 32 105 54 52 32]
+
+`'\n}\n'`
+llTxtEnd : [0 10 125 10]
+
+`'i64 %p'`
+llTxtParam : [0 105 54 52 32 37 112]
+
+`', '`
+llTxtComma : [0 44 32]
+
+`'%t'`
+llTxtTemp : [0 37 116]
+
+`' = '`
+llTxtEq : [0 32 61 32]
+
+`'add i64 '`
+llTxtAdd : [0 97 100 100 32 105 54 52 32]
+
+`'sub i64 '`
+llTxtSub : [0 115 117 98 32 105 54 52 32]
+
+`'mul i64 '`
+llTxtMul : [0 109 117 108 32 105 54 52 32]
+
+`'call i64 @sign.'`
+llTxtCall : [0 99 97 108 108 32 105 54 52 32 64 115 105 103 110 46]
+
+`'i64 '`
+llTxtI64 : [0 105 54 52 32]
+
+`'  '`
+llTxtIndent : [0 32 32]
+
+`'; '`
+llTxtSemi : [0 59 32]
+
+`' '`
+llTxtSpace : [0 32]
+
+`': outside the first slice\n'`
+llTxtSkip : [0 58 32 111 117 116 115 105 100 101 32 116 104 101 32 102 105 114 115 116 32 115 108 105 99 101 10]
+
+`'sign.'`
+llTxtSign : [0 115 105 103 110 46]
+
+`')'`
+llTxtClose : [0 41]
+
+`'\n'`
+llTxtNl : [0 10]
+
+`==== スライスの判定 ====`
+
+`座が全部素の名前か (括り座はスライスの外)`
+llSeatsOk : [~seats] ?
+	seats ' 1 : llSeatsOkStep (headC seats) (tailC seats)
+	1
+
+llSeatsOkStep : [~seat] [~rest] ?
+	seat ' 0 = 2 : llSeatsOk rest
+	0
+
+`本体がスライスの中か: 1 / 0`
+llOk : [~tree] [~params] [~sig] ?
+	tree ' 0 = 1 : 1
+	tree ' 0 = 2 : llOkName (tree ' 1) params sig
+	tree ' 0 = 3 : llOkBin tree params sig
+	tree ' 0 = 4 : llOkCall tree params sig
+	tree ' 0 = 15 : llOk (tree ' 1) params sig
+	0
+
+llOkName : id [~params] [~sig] ?
+	(indexOf params id) >= 1 : 1
+	(sigArity sig id) = 0 : 1
+	0
+
+llOkBin : [~tree] [~params] [~sig] ?
+	tree ' 1 = 43 : llOkBoth tree params sig
+	tree ' 1 = 45 : llOkBoth tree params sig
+	tree ' 1 = 42 : llOkBoth tree params sig
+	0
+
+llOkBoth : [~tree] [~params] [~sig] ?
+	(llOk (tree ' 2) params sig) = 1 & (llOk (tree ' 3) params sig) = 1 : 1
+	0
+
+llOkCall : [~tree] [~params] [~sig] ?
+	(sigArity sig (tree ' 1)) = (countC (tree ' 2)) : llOkArgs (tree ' 2) params sig
+	0
+
+llOkArgs : [~args] [~params] [~sig] ?
+	args ' 1 : llOkArgsStep (headC args) (tailC args) params sig
+	1
+
+llOkArgsStep : [~arg] [~rest] [~params] [~sig] ?
+	(llOk arg params sig) = 1 : llOkArgs rest params sig
+	0
+
+`==== 式の生成: [命令テキスト, 被演算子テキスト, 次の一時番号, 0] ====`
+
+llExpr : [~tree] [~params] [~sig] n ?
+	tree ' 0 = 1 : [llEmpty, llDec (tree ' 1), n, 0]
+	tree ' 0 = 2 : llExprName (tree ' 1) params n
+	tree ' 0 = 3 : llExprBin tree params sig n
+	tree ' 0 = 4 : llExprCall tree params sig n
+	llExpr (tree ' 1) params sig n
+
+llExprName : id [~params] n ?
+	(indexOf params id) >= 1 : [llEmpty, llCat llTxtParamRef (llDec ((indexOf params id) - 1)), n, 0]
+	llCallText id llEmpty n
+
+`座の参照は %p<番号> (引数の宣言側は i64 %p<番号>)`
+llTxtParamRef : [0 37 112]
+
+`呼び出し命令1つ: [命令テキスト, %t<n>, n + 1, 0]。引数テキストは i64 被演算子の並び`
+llCallText : id [~argText] n ?
+	[llCat (llCat (llCat (llCat (llCat (llCat llTxtIndent llTxtTemp) (llDec n)) llTxtEq) llTxtCall) (llDec id)) (llCat (llCat llTxtOpen argText) (llCat llTxtClose llTxtNl)), llCat llTxtTemp (llDec n), n + 1, 0]
+
+llExprBin : [~tree] [~params] [~sig] n ?
+	llExprBinR tree params sig (llExpr (tree ' 2) params sig n)
+
+llExprBinR : [~tree] [~params] [~sig] [[~lt] [~lo] ln ~tl] ?
+	llExprBinJoin tree (llExpr (tree ' 3) params sig ln) lt lo
+
+llExprBinJoin : [~tree] [[~rt] [~ro] rn ~tl] [~lt] [~lo] ?
+	[llCat (llCat lt rt) (llBinText (tree ' 1) lo ro rn), llCat llTxtTemp (llDec rn), rn + 1, 0]
+
+llBinText : op [~lo] [~ro] n ?
+	llCat (llCat (llCat (llCat (llCat (llCat llTxtIndent llTxtTemp) (llDec n)) llTxtEq) (llOpText op)) lo) (llCat (llCat llTxtComma ro) llTxtNl)
+
+llOpText : op ?
+	op = 43 : llTxtAdd
+	op = 45 : llTxtSub
+	llTxtMul
+
+llExprCall : [~tree] [~params] [~sig] n ?
+	llExprCallJoin (tree ' 1) (llArgs (tree ' 2) params sig n)
+
+llExprCallJoin : id [[~at] [~argText] an ~tl] ?
+	llCallJoin at (llCallText id argText an)
+
+llCallJoin : [~at] [[~ct] [~co] cn ~tl] ?
+	[llCat at ct, co, cn, 0]
+
+`引数の並び: [命令テキスト, i64 被演算子の並び, 次の一時番号, 0]`
+llArgs : [~args] [~params] [~sig] n ?
+	args ' 1 : llArgsStep (headC args) (tailC args) params sig n
+	[llEmpty, llEmpty, n, 0]
+
+llArgsStep : [~arg] [~rest] [~params] [~sig] n ?
+	llArgsRest rest params sig (llExpr arg params sig n)
+
+llArgsRest : [~rest] [~params] [~sig] [[~t] [~o] n ~tl] ?
+	rest ' 1 : llArgsJoin t o (llArgs rest params sig n)
+	[t, llCat llTxtI64 o, n, 0]
+
+llArgsJoin : [~t] [~o] [[~rt] [~ro] rn ~tl] ?
+	[llCat t rt, llCat (llCat llTxtI64 o) (llCat llTxtComma ro), rn, 0]
+
+`==== 定義とモジュール ====`
+
+llModule : [~defs] [~pats] [~tab] [~sig] ?
+	llCat llTxtHeader (llModuleGo defs pats tab sig llEmpty)
+
+`seen は出した名前idの列 (先勝ち: 同名の後の定義は skipped として名指しする)`
+llModuleGo : [~defs] [~pats] [~tab] [~sig] [~seen] ?
+	defs ' 1 : llModuleStep (headC defs) (headC pats) (tailC defs) (tailC pats) tab sig seen
+	llEmpty
+
+llModuleStep : [~d] [~p] [~defs] [~pats] [~tab] [~sig] [~seen] ?
+	d ' 0 >= 1 & d ' 0 <= (countC tab) & d ' 2 ' 0 >= 1 : llModuleDef d p defs pats tab sig seen
+	llModuleGo defs pats tab sig seen
+
+llModuleDef : [~d] [~p] [~defs] [~pats] [~tab] [~sig] [~seen] ?
+	(llSeen seen (d ' 0)) = 1 : llCat (llSkipText d tab) (llModuleGo defs pats tab sig seen)
+	llCat (llDefText d p tab sig) (llModuleGo defs pats tab sig push seen (d ' 0))
+
+llSkipText : [~d] [~tab] ?
+	llCat (llCat (llCat (llCat llTxtSemi (llNameText tab (d ' 0))) llTxtSpace) (llCat llTxtSign (llDec (d ' 0)))) llTxtSkip
+
+llDefText : [~d] [~p] [~tab] [~sig] ?
+	(llSeatsOk p) = 1 & (llOk (d ' 2) (d ' 1) sig) = 1 : llDefEmit d tab sig
+	llSkipText d tab
+
+llDefEmit : [~d] [~tab] [~sig] ?
+	llDefJoin d tab (llExpr (d ' 2) (d ' 1) sig 0)
+
+llDefJoin : [~d] [~tab] [[~t] [~o] n ~tl] ?
+	llCat (llDefHead d tab) (llCat t (llCat (llCat llTxtRet o) llTxtEnd))
+
+llDefHead : [~d] [~tab] ?
+	llCat (llCat (llCat (llCat (llCat (llCat (llCat llTxtSemi (llNameText tab (d ' 0))) llTxtSpace) (llCat llTxtSign (llDec (d ' 0)))) llTxtNl) (llCat llTxtDefine (llDec (d ' 0)))) (llCat llTxtOpen (llParams (d ' 1) 1))) llTxtCloseEntry
+
+`引数の宣言の並び: i64 %p0, i64 %p1, ... (params は番兵つきの列)`
+llParams : [~params] i ?
+	i < (len params) : llParamsStep params i
+	llEmpty
+
+llParamsStep : [~params] i ?
+	i + 1 < (len params) : llCat (llCat llTxtParam (llDec (i - 1))) (llCat llTxtComma (llParams params (i + 1)))
+	llCat llTxtParam (llDec (i - 1))
+
+`出した名前idの列に id があるか: 1 / 0`
+llSeen : [~seen] id ?
+	llSeenGo seen id 1
+
+llSeenGo : [~seen] id i ?
+	i < (len seen) : llSeenStep seen id i
+	0
+
+llSeenStep : [~seen] id i ?
+	seen ' i = id : 1
+	llSeenGo seen id (i + 1)
+
+`名前表の符号 cons を番兵つきテキスト列に直す`
+llNameText : [~tab] id ?
+	llNameSeq (nthC tab (id - 1)) [0]
+
+llNameSeq : [~cell] [~acc] ?
+	cell ' 1 : llNameSeq (tailC cell) (push acc (headW cell))
+	acc

@@ -56,6 +56,7 @@ __attribute__((weak)) Pair sign_exp_stage1(void);
 __attribute__((weak)) Pair sign_exp_bytes(void);
 __attribute__((weak)) Pair sign_exp_bytesNF(void);
 __attribute__((weak)) Pair sign_exp_st(void);
+__attribute__((weak)) Pair sign_exp_ir(void);
 __attribute__((weak)) Pair sign_exp_inputsList(int64_t, int64_t, int64_t);
 __attribute__((weak)) Pair sign_exp_memoAssign(int64_t, int64_t, int64_t);
 __attribute__((weak)) Pair sign_exp_asPats(int64_t, int64_t, int64_t);
@@ -531,11 +532,14 @@ static void *run(void *arg) {
       char extra[64]; snprintf(extra, sizeof extra, ",\"words\":%ld", wn);
       stats(extra);
     }
-  } else if (strcmp(mode, "st") == 0) {
+  } else if (strcmp(mode, "st") == 0 || strcmp(mode, "ir") == 0) {
+    /* A sequence-of-Ints export over the src input: st
+       (type.sn) or ir (llvm.sn). The mode names the export. */
+    Pair (*seq_exp)(void) = strcmp(mode, "ir") == 0 ? sign_exp_ir : sign_exp_st;
     const char *src_path = opt(argc, argv, "--src");
     const char *out = opt(argc, argv, "--out");
-    if (!src_path || !out) die("st needs --src and --out");
-    if (!sign_exp_st) die("program has no st export");
+    if (!src_path || !out) die("st/ir needs --src and --out");
+    if (!seq_exp) die("program has no such sequence export");
     long sl; char *src = read_file(src_path, &sl);
     int full_inputs = 0;
     for (int i = 0; i < argc; i++)
@@ -545,9 +549,9 @@ static void *run(void *arg) {
     } else {
       *cell(sign_input_cells[1]) = put_text(src, sl);
     }
-    int64_t addr = must(sign_exp_st(), "st");
+    int64_t addr = must(seq_exp(), mode);
     int64_t n = cell(addr)[0];
-    if (n < 0 || n > 500000000) die("implausible st length");
+    if (n < 0 || n > 500000000) die("implausible sequence length");
     /* words file: length word, then the sequence slots */
     int64_t *buf = malloc(8 * (n + 1));
     buf[0] = n;
@@ -658,14 +662,14 @@ static void *run(void *arg) {
     char extra[64]; snprintf(extra, sizeof extra, ",\"bytes\":%lld", (long long)n);
     stats(extra);
   } else {
-    fprintf(stderr, "usage: worker bytes|bytesNF|stage1|st|analyze|gen ...\n");
+    fprintf(stderr, "usage: worker bytes|bytesNF|stage1|st|ir|analyze|gen ...\n");
     _exit(2);
   }
   return NULL;
 }
 
 int main(int argc, char **argv) {
-  if (argc < 2) { fprintf(stderr, "usage: worker bytes|bytesNF|stage1|st|analyze|gen ...\n"); return 2; }
+  if (argc < 2) { fprintf(stderr, "usage: worker bytes|bytesNF|stage1|st|ir|analyze|gen ...\n"); return 2; }
   /* File-backed by default: dirty heap pages evict to a
    * sparse temp file under memory pressure instead of
    * OOM-killing the worker (the sandbox has no swap/zram;

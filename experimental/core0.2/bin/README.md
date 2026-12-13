@@ -103,7 +103,9 @@ The selfhost / typehost test suites drive this native path
 compiles the spec programs directly (`--export bytesNF` for
 the unfolded generation, `--stage1` for stage-1 words), and
 programs exporting a sequence of Ints as `st` (type.sn, the
-tree probe, the counts driver) are split-compiled once and
-run through the worker's `st` mode (`--seq`, `--cells
+tree probe, the counts driver) or `ir` (llvm.sn, the
+Sign-written LLVM emitter's first slice) are split-compiled
+once and run through the worker's sequence mode (`--seq
+--export st|ir`, `--cells
 pkgs,src,stText`, `--full-inputs` when pkgs/stText must read
 as empty sequences). Without clang those suites skip, named.

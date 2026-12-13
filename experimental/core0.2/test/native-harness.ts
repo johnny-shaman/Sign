@@ -245,8 +245,9 @@ export function stage1WordsNative(
   return readFileSync(out);
 }
 
-/** Run a compiled program's `st` export (a sequence of
- *  Ints) natively over a program text handed in through
+/** Run a compiled program's sequence export (`st`, or
+ *  `ir` for llvm.sn; a sequence of Ints) natively over a
+ *  program text handed in through
  *  its src input. `cells` are the input cell addresses
  *  [pkgs, src, stText] of the compiled program: a lone
  *  src input sits at 8; a program spreading the compiler's
@@ -257,6 +258,7 @@ export function runSeqNative(
   cells: readonly [number, number, number],
   programText: string,
   fullInputs = false,
+  exportName = "st",
 ): bigint[] {
   const wasmPath = join(
     cacheDir,
@@ -266,7 +268,7 @@ export function runSeqNative(
   const out = join(
     cacheDir,
     `seq-${sha256(
-      `${sha256(programWasm)}\0${cells.join(",")}\0${fullInputs}\0${programText}`,
+      `${sha256(programWasm)}\0${cells.join(",")}\0${fullInputs}\0${exportName}\0${programText}`,
     ).slice(0, 16)}.words`,
   );
   if (!existsSync(out)) {
@@ -275,6 +277,8 @@ export function runSeqNative(
       "--compiler",
       wasmPath,
       "--seq",
+      "--export",
+      exportName,
       "--cells",
       cells.join(","),
       textFile(programText, "txt"),

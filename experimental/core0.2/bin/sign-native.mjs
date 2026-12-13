@@ -159,21 +159,22 @@ export function compileNative({ compiler, srcPath, pkgsDir, stPath, mode, keepDi
   return { bytes, phases, compilerSha: sha, compilerSize: size, worker };
 }
 
-/** Run a program's st export (a sequence of Ints) natively:
+/** Run a program's sequence export (st, or ir for llvm.sn;
+ *  a sequence of Ints) natively:
  *  the program WASM is AOT-built as a worker (cached), the
  *  src input cell is cells[1], and the answer sequence is
  *  returned as BigInts. fullInputs also sets the pkgs and
  *  stText cells (cells[0] and cells[2]) to empty sequences,
  *  for programs spreading the front half of the compiler. */
-export function runSeqNative({ compiler, srcPath, cells = [0, 8, 0], fullInputs = false, log }) {
+export function runSeqNative({ compiler, srcPath, cells = [0, 8, 0], fullInputs = false, exportName = "st", log }) {
   const { worker } = buildWorker(compiler, cells);
   const dir = mkdtempSync(join(tmpdir(), "sign-native-seq-"));
   try {
     const out = join(dir, "st.words");
-    const args = ["st", "--src", srcPath, "--out", out];
+    const args = [exportName, "--src", srcPath, "--out", out];
     if (fullInputs) args.push("--full-inputs");
     const stats = runWorker(worker, args);
-    if (log) log("st", stats);
+    if (log) log(exportName, stats);
     return { values: readWords(out), stats, worker };
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -205,7 +206,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     else { console.error(`sign-native: unexpected argument ${a}`); process.exit(2); }
   }
   if (!compiler || !input) {
-    console.error("usage: sign-native --compiler rung.wasm input.sn [-o out.wasm] [--st f] [--pkgs dir] [--split|--cut|--stage1] [--export bytesNF] | --seq [--cells a,b,c] [--full-inputs]");
+    console.error("usage: sign-native --compiler rung.wasm input.sn [-o out.wasm] [--st f] [--pkgs dir] [--split|--cut|--stage1] [--export bytesNF] | --seq [--export st|ir] [--cells a,b,c] [--full-inputs]");
     process.exit(2);
   }
   out ??= join(dirname(input), `${basename(input).replace(/\.sn$/, "")}.wasm`);
@@ -213,6 +214,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   if (seq) {
     const { values } = runSeqNative({
       compiler, srcPath: input, cells, fullInputs,
+      exportName: exportName === "bytes" ? "st" : exportName,
       log: quiet ? null : (label, s) => console.error(
         `${label}: heap ${s.heap ?? "-"} rss_kb ${s.rss_kb ?? "-"} ms ${s.ms ?? s.wall_ms ?? "-"}`),
     });
