@@ -5137,3 +5137,33 @@ test("llvm: accumulator walk fold — explicit acc as loop (2026-12-13)", { skip
   assert.ok(!go.includes("call"), go);
   assert.ok(!go.includes("sign_heap_tail"), go);
 });
+
+test("llvm: construction walk admission — push accumulator build (2026-12-13)", { skip: toolSkipX64 }, () => {
+  const expr64 = Array.from({ length: 64 }, (_, i) => `(0 + ${i + 1})`).join(" ");
+  const src = [
+    "push: [~acc] x?",
+    "\tacc [x]",
+    "go: [x ~xs] [~acc]?",
+    "\txs ' 0: go xs (push acc (x * 2))",
+    "\tpush acc (x * 2)",
+    "sum: [x ~xs]?",
+    "\txs ' 0: x + (sum xs)",
+    "\tx",
+    `big: [${expr64}]`,
+    "r: sum (go big [0 0])",
+    "u: sum (go [10 20 30] [5 5])",
+    "v: (go [7 8] [0 0]) ' 2",
+  ].join("\n");
+  // Refused before the recognition at both
+  // levels (binding law at the default level,
+  // shape pass under -O3); the loop allocates
+  // the output once at its final length.
+  assert.deepEqual(runLlvm(src, 15000, "x86-64").lines.slice(1), ["4160", "130", "14"]);
+  assert.deepEqual(runLlvmO3(src).lines.slice(1), ["4160", "130", "14"]);
+  const ir = compileProgramLlvm(src, deriveHeader(src).header, undefined, "x86-64").ir;
+  const go = bodyIr(ir, "go");
+  assert.ok(go.includes("bwalkcopyloop"), go);
+  assert.ok(go.includes("bwalkfillloop"), go);
+  assert.ok(go.includes("llvm.loop.vectorize.enable"), go);
+  assert.ok(!go.includes("call"), go);
+});

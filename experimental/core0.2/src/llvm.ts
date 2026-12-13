@@ -4593,6 +4593,40 @@ function analyzeShapes(compiled: readonly Def[], presence: PresenceInfo): ShapeI
         }
       });
     }
+    // Construction walk (opt-next3): seed the
+    // result claims the recursion cannot derive,
+    // so parameter claims and consumers derive
+    // from them in the same fixpoint.
+    {
+      const byName2 = new Map(compiled.map((d) => [d.name, d] as const));
+      const seqScalar: Shape = { kind: "seq", elem: SCALAR };
+      for (const d of fnDefs) {
+        const parts = buildWalkParts(d, byName2);
+        if (parts === undefined) continue;
+        newResults.set(d.name, seqScalar);
+        newResults.set(parts.push, seqScalar);
+        // The accumulator mouth's claim too: a
+        // one-element seed construction claims
+        // the scalar shape (the collapse), which
+        // would join with the recursive push
+        // result to the unknown shape. Call sites
+        // are judged vessel-shaped in
+        // shapeViolations, so the claim is the
+        // one generation reads.
+        (newParams.get(d.name) as (Shape | undefined)[])[1] = seqScalar;
+      }
+    }
+    if (
+      JSON.stringify([...newValues]) === JSON.stringify([...values]) &&
+      JSON.stringify([...newResults]) === JSON.stringify([...results]) &&
+      JSON.stringify([...newParams]) === JSON.stringify([...params])
+    ) {
+      values = newValues;
+      results = newResults;
+      params = newParams;
+      converged = true;
+      break;
+    }
     values = newValues;
     results = newResults;
     params = newParams;
@@ -4645,6 +4679,22 @@ function analyzeShapes(compiled: readonly Def[], presence: PresenceInfo): ShapeI
       arr.forEach((_, i) => {
         arr[i] = SCALAR;
       });
+    }
+  }
+  // Construction walk (opt-next3): the result
+  // is a scalar sequence by construction, and
+  // push's claims in that use are stated with
+  // it — the fixpoint above cannot derive them
+  // through the recursion.
+  {
+    const byName2 = new Map(compiled.map((d) => [d.name, d] as const));
+    const seqScalar: Shape = { kind: "seq", elem: SCALAR };
+    for (const d of fnDefs) {
+      const parts = buildWalkParts(d, byName2);
+      if (parts === undefined) continue;
+      results.set(d.name, seqScalar);
+      results.set(parts.push, seqScalar);
+      (params.get(d.name) as (Shape | undefined)[])[1] = seqScalar;
     }
   }
   const fin = (s: Shape | undefined): Shape => s ?? ANY;
@@ -4895,6 +4945,39 @@ function shapeViolations(
           if (head.type === "name") {
             const callee = byName.get(head.text);
             if (callee !== undefined && callee.fn) checkSpread(callee, args);
+            // Construction walk (opt-next3): both
+            // mouths are read as vessels by the
+            // loop generation, so a call site
+            // passing a scalar there is refused —
+            // the accumulator claim is seeded, and
+            // a one-element construction's scalar
+            // shape claim cannot tell it from a
+            // scalar literal; the written form can.
+            if (
+              callee !== undefined &&
+              def.name !== callee.name &&
+              buildWalkParts(callee, byName) !== undefined
+            ) {
+              for (const a of args) {
+                const u = unbracket(a);
+                const sh = shapeOfTotal(a, env, kpScope, state, def.name);
+                // A one-element bracket collapses to
+                // the scalar pair at generation, so
+                // it is not a vessel the loop can
+                // read; refused here by name.
+                const singleton =
+                  (a.type === "bracket" &&
+                    (u.type === "literal" || (u.type === "construct" && u.items.length === 1))) ||
+                  (sh.kind === "exact" && sh.elems.length === 1);
+                if (
+                  singleton ||
+                  (a.type !== "bracket" && u.type !== "construct" && sh.kind !== "seq" && sh.kind !== "exact")
+                ) {
+                  note(PATTERN_SHAPE_REASON);
+                  return;
+                }
+              }
+            }
           }
           // The arguments are visited outermost
           // first, as this walk has always read a
@@ -8656,6 +8739,233 @@ function genAccWalkFold(
   return true;
 }
 
+/** Construction walk admission (opt-next3
+ *  piece): the accumulator-build form
+ *    push: [~acc] x?
+ *      acc [x]
+ *    go: [x ~xs] [~acc]?
+ *      xs ' 0: go xs (push acc (x * 2))
+ *      push acc (x * 2)
+ *  builds a flat record: the accumulator's
+ *  elements, then each input element under
+ *  the element operation (x + k / x * k, k a
+ *  literal). Before this piece the shape was
+ *  refused — the binding-law pass at the
+ *  default level (the recursive call's push
+ *  argument may be void), the shape pass
+ *  under -O3 (push's pattern seat over the
+ *  unknown accumulator shape) — and the
+ *  product/spread cons spellings are outside
+ *  the slice outright. The recognition is
+ *  exact: push's own body is the flat append
+ *  above, the arm and the fall push the same
+ *  element operation. Generation allocates
+ *  the output record once at its final length
+ *  and fills it with two explicit loops (copy
+ *  the accumulator, transform the input), so
+ *  neither the per-level rest copy nor the
+ *  per-level accumulator copy of the general
+ *  generation ever happens; the fresh output
+ *  cannot alias either source (a free-list
+ *  node is dead ground), which the copy-scope
+ *  metadata states. An empty input still
+ *  pushes once, with the head absent: the
+ *  element operation answers its literal (the
+ *  surviving side), measured against the
+ *  oracle. An absent vessel or accumulator
+ *  answers the void pair without entering,
+ *  as in the accumulator walk. The result
+ *  shape is a scalar sequence by construction,
+ *  stated in analyzeShapes, which also states
+ *  push's claims in this use. */
+function buildWalkParts(
+  def: Def,
+  byName: ReadonlyMap<string, Def>,
+): { head: string; rest: string; acc: string; push: string; op: string; lit: bigint } | undefined {
+  if (def.mouths.length !== 2 || def.body.type !== "block") return undefined;
+  const mouth = def.mouths[0] as Def["mouths"][number];
+  const accMouth = def.mouths[1] as Def["mouths"][number];
+  if (mouth.kind !== "pattern" || mouth.elems.length !== 2) return undefined;
+  if (accMouth.kind !== "pattern" || accMouth.elems.length !== 1) return undefined;
+  const headElem = mouth.elems[0] as PatternElem;
+  const restElem = mouth.elems[1] as PatternElem;
+  const accElem = accMouth.elems[0] as PatternElem;
+  if (headElem.type !== "name" || restElem.type !== "spread" || accElem.type !== "spread") return undefined;
+  const acc = accElem.name;
+  const elemOf = (t: Tree): { op: string; lit: bigint } | undefined => {
+    const u = unbracket(t);
+    if (u.type !== "infix" || (u.op !== "+" && u.op !== "*")) return undefined;
+    const sides = [unbracket(u.left), unbracket(u.right)];
+    const hi = sides.findIndex((x) => x.type === "name" && x.text === headElem.name);
+    if (hi < 0) return undefined;
+    const lit = literalScalarValue(sides[1 - hi] as Tree);
+    return lit === undefined ? undefined : { op: u.op, lit };
+  };
+  const pushCall = (t: Tree): { push: string; op: string; lit: bigint } | undefined => {
+    const u = unbracket(t);
+    if (u.type !== "apply") return undefined;
+    const inner = unbracket(u.fn);
+    if (inner.type !== "apply") return undefined;
+    const fn = unbracket(inner.fn);
+    if (fn.type !== "name") return undefined;
+    const arg0 = unbracket(inner.arg);
+    if (arg0.type !== "name" || arg0.text !== acc) return undefined;
+    const e = elemOf(u.arg);
+    return e === undefined ? undefined : { push: fn.text, op: e.op, lit: e.lit };
+  };
+  const rows = def.body.rows;
+  if (rows.length !== 2) return undefined;
+  const row0 = rows[0] as BlockBody["rows"][number];
+  const row1 = rows[1] as BlockBody["rows"][number];
+  if (row0.type !== "branch" || row1.type !== "row") return undefined;
+  const cond = unbracket(row0.cond);
+  if (cond.type !== "infix" || cond.op !== "'") return undefined;
+  const condL = unbracket(cond.left);
+  if (condL.type !== "name" || condL.text !== restElem.name) return undefined;
+  if (literalScalarValue(unbracket(cond.right)) !== 0n) return undefined;
+  const arm = unbracket(row0.value as Tree);
+  if (arm.type !== "apply") return undefined;
+  const armInner = unbracket(arm.fn);
+  if (armInner.type !== "apply") return undefined;
+  const armFn = unbracket(armInner.fn);
+  if (armFn.type !== "name" || armFn.text !== def.name) return undefined;
+  const armArg0 = unbracket(armInner.arg);
+  if (armArg0.type !== "name" || armArg0.text !== restElem.name) return undefined;
+  const armPush = pushCall(arm.arg);
+  const fallPush = pushCall(row1.tree);
+  if (armPush === undefined || fallPush === undefined) return undefined;
+  if (armPush.push !== fallPush.push || armPush.op !== fallPush.op || armPush.lit !== fallPush.lit) return undefined;
+  // push itself: [~a] x? with body `a [x]`.
+  const pushDef = byName.get(armPush.push);
+  if (pushDef === undefined || !pushDef.fn || pushDef.mouths.length !== 2) return undefined;
+  const pm0 = pushDef.mouths[0] as Def["mouths"][number];
+  const pm1 = pushDef.mouths[1] as Def["mouths"][number];
+  if (pm0.kind !== "pattern" || pm0.elems.length !== 1 || pm1.kind !== "name") return undefined;
+  const pAcc = pm0.elems[0] as PatternElem;
+  if (pAcc.type !== "spread") return undefined;
+  const pBodyTree =
+    pushDef.body.type === "block"
+      ? pushDef.body.rows.length === 1 && (pushDef.body.rows[0] as BlockBody["rows"][number]).type === "row"
+        ? ((pushDef.body.rows[0] as BlockBody["rows"][number]) as { tree: Tree }).tree
+        : undefined
+      : pushDef.body;
+  if (pBodyTree === undefined) return undefined;
+  const pBody = unbracket(pBodyTree);
+  if (pBody.type !== "construct" || pBody.items.length !== 2) return undefined;
+  const it0 = unbracket(pBody.items[0] as Tree);
+  const it1 = pBody.items[1] as Tree;
+  if (it0.type !== "name" || it0.text !== pAcc.name) return undefined;
+  if (it1.type !== "bracket") return undefined;
+  const it1u = unbracket(it1);
+  if (it1u.type !== "name" || it1u.text !== pm1.name) return undefined;
+  return { head: headElem.name, rest: restElem.name, acc, push: armPush.push, op: armPush.op, lit: armPush.lit };
+}
+
+function genBuildWalk(
+  g: FnGen,
+  def: Def,
+  pair: Pair,
+  accPair: Pair,
+  shape: Shape,
+  ctx: GenCtx,
+): boolean {
+  const parts = buildWalkParts(def, ctx.defs);
+  if (parts === undefined) return false;
+  if (shape.kind === "exact") {
+    if (!shape.elems.every((e) => e.kind === "scalar" || e.kind === "char")) return false;
+  } else if (shape.kind === "seq") {
+    if (shape.elem === "mixed" || (shape.elem.kind !== "scalar" && shape.elem.kind !== "char")) return false;
+  } else return false;
+  if (!ctx.o3 && !g.bare && (!pair.kp || !accPair.kp)) {
+    const id0 = g.uniq();
+    const enterBlk = `bwalkenter.${id0}`;
+    const absentBlk = `bwalkabsent.${id0}`;
+    let present = pair.kp ? undefined : pres1(g, pair);
+    if (!accPair.kp) {
+      const accPres = pres1(g, accPair);
+      if (present === undefined) {
+        present = accPres;
+      } else {
+        const both = g.fresh("bwboth.");
+        g.emit(`${both} = and i1 ${present}, ${accPres}`);
+        present = both;
+      }
+    }
+    g.emit(`br i1 ${present as string}, label %${enterBlk}, label %${absentBlk}`);
+    g.newBlock(absentBlk);
+    retPair(g, { v: "0", p: "0", kp: false });
+    g.newBlock(enterBlk);
+  }
+  const srcBase = intToPtr(g, pair.v);
+  const srcLen = heapLen(g, ctx, srcBase);
+  const accBase = intToPtr(g, accPair.v);
+  const accLen = heapLen(g, ctx, accBase);
+  const isEmpty = g.fresh("bwempty.");
+  g.emit(`${isEmpty} = icmp eq i64 ${srcLen}, 0`);
+  const pushCount = g.fresh("bwcount.");
+  g.emit(`${pushCount} = select i1 ${isEmpty}, i64 1, i64 ${srcLen}`);
+  const outLen = g.fresh("bwoutlen.");
+  g.emit(`${outLen} = add i64 ${accLen}, ${pushCount}`);
+  const slots = g.fresh("bwslots.");
+  g.emit(`${slots} = add i64 ${outLen}, 1`);
+  const base = genAlloc(g, slots);
+  heapStore(g, base, "0", outLen);
+  const scope = freshCopyScope(ctx);
+  const copyLoop = (from: string, count: string, dstOff: string, transform: boolean, tag: string): void => {
+    const entryBlk = g.curLabel();
+    const id = g.uniq();
+    const loopBlk = `bwalk${tag}loop.${id}`;
+    const bodyBlk = `bwalk${tag}body.${id}`;
+    const exitBlk = `bwalk${tag}exit.${id}`;
+    g.emit(`br label %${loopBlk}`);
+    g.newBlock(loopBlk);
+    const iPhi = g.fresh("bwi.");
+    const iNext = g.fresh("bwinext.");
+    g.emit(`${iPhi} = phi i64 [ 0, %${entryBlk} ], [ ${iNext}, %${bodyBlk} ]`);
+    const cmp = g.fresh("bwcmp.");
+    g.emit(`${cmp} = icmp slt i64 ${iPhi}, ${count}`);
+    g.emit(`br i1 ${cmp}, label %${bodyBlk}, label %${exitBlk}`);
+    g.newBlock(bodyBlk);
+    const sidx = g.fresh("bwslot.");
+    g.emit(`${sidx} = add i64 ${iPhi}, 1`);
+    const elem = heapLoad(g, from, sidx, `, !noalias ${scope}`);
+    let val = elem;
+    if (transform) {
+      val = g.fresh("bwval.");
+      g.emit(`${val} = ${parts.op === "+" ? "add" : "mul"} i64 ${elem}, ${parts.lit}`);
+    }
+    const didx0 = g.fresh("bwdidx.");
+    g.emit(`${didx0} = add i64 ${dstOff}, ${iPhi}`);
+    const didx = g.fresh("bwdslot.");
+    g.emit(`${didx} = add i64 ${didx0}, 1`);
+    heapStore(g, base, didx, val, `, !alias.scope ${scope}`);
+    g.emit(`${iNext} = add i64 ${iPhi}, 1`);
+    g.emit(`br label %${loopBlk}, !llvm.loop !{!{!"llvm.loop.vectorize.enable", i1 true}}`);
+    g.newBlock(exitBlk);
+  };
+  copyLoop(accBase, accLen, "0", false, "copy");
+  // The transform loop runs over the input; on
+  // an empty input the single pushed element is
+  // the literal itself (the absent head's
+  // surviving side), stored directly.
+  const idE = g.uniq();
+  const emptyBlk = `bwalkempty.${idE}`;
+  const fillBlk = `bwalkfill.${idE}`;
+  const doneBlk = `bwalkdone.${idE}`;
+  g.emit(`br i1 ${isEmpty}, label %${emptyBlk}, label %${fillBlk}`);
+  g.newBlock(emptyBlk);
+  const eidx = g.fresh("bweidx.");
+  g.emit(`${eidx} = add i64 ${accLen}, 1`);
+  heapStore(g, base, eidx, `${parts.lit}`, `, !alias.scope ${scope}`);
+  g.emit(`br label %${doneBlk}`);
+  g.newBlock(fillBlk);
+  copyLoop(srcBase, srcLen, accLen, true, "fill");
+  g.emit(`br label %${doneBlk}`);
+  g.newBlock(doneBlk);
+  retPair(g, { v: ptrToInt(g, base), p: "1", kp: true });
+  return true;
+}
+
 function genBody(g: FnGen, body: Tree | BlockBody, selfName: string | undefined, site: string | undefined, ctx: GenCtx): void {
   if (body.type === "block") {
     if (genScanLoop(g, body, selfName, site, ctx)) return;
@@ -8883,6 +9193,7 @@ export function compileProgramLlvm(
       if (
         def.reason === undefined &&
         accWalkParts(def) === undefined &&
+        buildWalkParts(def, byName) === undefined &&
         defMayFnViolation(def, presence, fnNames, resultMayFn)
       ) {
         def.reason = PARTIAL_REASON;
@@ -9206,6 +9517,14 @@ export function compileProgramLlvm(
             { v: "%a1", p: "1", kp: true },
             paramShapes[0] as Shape,
             ctx,
+          ) ||
+          genBuildWalk(
+            g,
+            d,
+            { v: "%a0", p: "1", kp: true },
+            { v: "%a1", p: "1", kp: true },
+            paramShapes[0] as Shape,
+            ctx,
           ))
       ) {
         // walk-fold loop generated in place
@@ -9262,6 +9581,14 @@ export function compileProgramLlvm(
       if (
         !genWalkFold(t, d, { v: "%b0", p: "1", kp: true }, paramShapes[0] as Shape, ctx) &&
         !genAccWalkFold(
+          t,
+          d,
+          { v: "%b0", p: "1", kp: true },
+          { v: "%b1", p: "1", kp: true },
+          paramShapes[0] as Shape,
+          ctx,
+        ) &&
+        !genBuildWalk(
           t,
           d,
           { v: "%b0", p: "1", kp: true },
@@ -9335,7 +9662,8 @@ export function compileProgramLlvm(
     if (
       ctx.closedForms.get(d.name) === undefined &&
       (genWalkFold(g, d, walkPair, paramShapes[0] as Shape, ctx) ||
-        genAccWalkFold(g, d, walkPair, accPair, paramShapes[0] as Shape, ctx))
+        genAccWalkFold(g, d, walkPair, accPair, paramShapes[0] as Shape, ctx) ||
+        genBuildWalk(g, d, walkPair, accPair, paramShapes[0] as Shape, ctx))
     ) {
       // walk-fold loop generated in place
     } else {
