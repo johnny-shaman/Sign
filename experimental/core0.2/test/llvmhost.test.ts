@@ -11,23 +11,29 @@ import {
   runSeqNative,
 } from "./native-harness.js";
 
-/** llvm.sn — the Sign-written LLVM IR emitter, first
+/** llvm.sn — the Sign-written LLVM IR emitter, second
  *  slice — is a standalone module in type.sn's shape: it
  *  spreads tools / lexer / parser with @~, reads the
  *  program handed in through its `src` input (Int code
  *  points), and answers LLVM IR text as the exported
  *  value definition `ir`, again Int code points.
  *
- *  The slice is i64 arithmetic definitions: value
- *  definitions and function definitions whose seats are
- *  plain names, bodies over Int literals, seat names,
- *  zero-arity value names, `+ - *`, brackets, and calls
- *  to known definitions. Presence pairs are not carried
- *  yet, so a definition needing comparison, branching,
- *  or `!_` is outside the slice and is named in an IR
- *  comment (`; skipped` shape: `; <name> sign.<id>:
- *  outside the first slice`) instead of being silently
- *  dropped or guessed at. Symbols are `@sign.<name id>`
+ *  The slice carries presence pairs `{ i64, i1 }`:
+ *  value definitions and function definitions whose
+ *  seats are plain names (seats also arrive as pairs),
+ *  bodies over Int literals, `!_`, seat names,
+ *  zero-arity value names, `+ - *` (a void side
+ *  survives on the other), comparisons (equality and
+ *  order families, chains taking the middle), `&`,
+ *  `|` rescue, branch blocks, brackets, and calls to
+ *  known definitions — a call fires only when every
+ *  argument is present, otherwise the pair is void.
+ *  A definition outside the slice (vessel, pattern
+ *  seat, division, ...) is named in an IR comment
+ *  (`; <name> sign.<id>: outside the slice`) instead
+ *  of being silently dropped or guessed at, and so
+ *  is a definition calling outside the slice.
+ *  Symbols are `@sign.<name id>`
  *  with the source name in the preceding comment, so a
  *  name that is not an LLVM identifier cannot break the
  *  module.
@@ -84,16 +90,18 @@ function runIr(ir: string, calls: string[]): string[] {
     [
       "#include <stdio.h>",
       "#include <stdint.h>",
+      "#include <stdbool.h>",
+      "struct Pair { int64_t v; bool p; };",
       // @sign.<id> is not a C identifier; bind an alias
       // to the emitted symbol with an asm label.
       ...calls.map((call) => {
         const sym = call.split("(")[0]!;
-        return `extern int64_t ${sym.replace(".", "_")}() asm("${sym}");`;
+        return `extern struct Pair ${sym.replace(".", "_")}() asm("${sym}");`;
       }),
       "int main(void) {",
       ...calls.map(
         (call) =>
-          `  printf("%lld\\n", (long long)${call.replace(".", "_")});`,
+          `  { struct Pair r = ${call.replace(".", "_")}; printf("%lld %d\\n", (long long)r.v, (int)r.p); }`,
       ),
       "  return 0;",
       "}",
@@ -118,17 +126,19 @@ const program = [
   "neg : 0 - 5",
   "bad : [1 2 3]",
   "cmp : 1 < 2",
+  "usesBad : bad",
   "",
 ].join("\n");
 
-nativeTest("llvm.sn first slice: Sign-written emitter, clang answers match the oracle", () => {
+nativeTest("llvm.sn slice 2: arithmetic and comparison pairs match the oracle", () => {
   const ir = runLlvmSn(program);
   // The slice boundary is named in the IR, not silent:
-  // the vessel and the comparison are skipped by name.
-  assert.match(ir, /^; bad sign\.\d+: outside the first slice$/m);
-  assert.match(ir, /^; cmp sign\.\d+: outside the first slice$/m);
-  assert.doesNotMatch(ir, new RegExp(`define i64 @${symbolOf(ir, "bad")}\\b`));
-  // Oracle answers for the value definitions.
+  // the vessel and its caller are skipped by name, the
+  // comparison is inside the slice now.
+  assert.match(ir, /^; bad sign\.\d+: outside the slice$/m);
+  assert.match(ir, /^; usesBad sign\.\d+: outside the slice$/m);
+  assert.match(ir, new RegExp(`define \\{ i64, i1 \\} @${symbolOf(ir, "cmp")}\\b`));
+  assert.doesNotMatch(ir, new RegExp(`define \\{ i64, i1 \\} @${symbolOf(ir, "bad")}\\b`));
   const oracle = new Map(
     evaluateProgram(program).values.map((v) => [
       v.text.split(" ")[0]!,
@@ -138,29 +148,131 @@ nativeTest("llvm.sn first slice: Sign-written emitter, clang answers match the o
   const want = (name: string): string => {
     const v = oracle.get(name);
     assert.ok(v !== undefined && v.type === "int", `oracle ${name}`);
-    return v.value.toString();
+    return `${v.value.toString()} 1`;
   };
   const lines = runIr(ir, [
     `${symbolOf(ir, "x")}()`,
     `${symbolOf(ir, "y")}()`,
     `${symbolOf(ir, "r")}()`,
     `${symbolOf(ir, "neg")}()`,
-    `${symbolOf(ir, "f")}(3, 4)`,
-    `${symbolOf(ir, "g")}(5)`,
-    `${symbolOf(ir, "h")}(3)`,
+    `${symbolOf(ir, "cmp")}()`,
+    `${symbolOf(ir, "f")}(3, true, 4, true)`,
+    `${symbolOf(ir, "g")}(5, true)`,
+    `${symbolOf(ir, "h")}(3, true)`,
   ]);
   assert.deepEqual(lines, [
     want("x"),
     want("y"),
     want("r"),
     want("neg"),
-    "7",
-    "24",
-    "13",
+    want("cmp"),
+    "7 1",
+    "24 1",
+    "13 1",
   ]);
 });
 
-nativeTest("llvm.sn first slice: forward reference emits a plain call", () => {
+nativeTest("llvm.sn slice 2: presence — void, rescue, chains, surviving arithmetic", () => {
+  const src = [
+    "lt : 1 < 2",
+    "ge : 2 < 1",
+    "eq : 3 = 3",
+    "ne : 3 != 3",
+    "chain : 0 <= 5 <= 10",
+    "chainBad : 5 < 6 < 1",
+    "mixChain : 1 < 3 > 2",
+    "eqChain : 1 = 1 = 1",
+    "eqChainBad : 2 = 2 = 3",
+    "rescue : !_ | 7",
+    "rescueKeep : 5 | 7",
+    "andVoid : !_ & 7",
+    "andZero : 0 & 7",
+    "surviveL : !_ + 5",
+    "surviveR : 5 * !_",
+    "bothVoid : !_ + !_",
+    "neVoid : !_ != 5",
+    "neBothVoid : !_ != !_",
+    "eqVoid : !_ = !_",
+    "",
+  ].join("\n");
+  const ir = runLlvmSn(src);
+  const names = [
+    "lt", "ge", "eq", "ne", "chain", "chainBad", "mixChain",
+    "eqChain", "eqChainBad", "rescue", "rescueKeep", "andVoid",
+    "andZero", "surviveL", "surviveR", "bothVoid", "neVoid",
+    "neBothVoid", "eqVoid",
+  ];
+  const oracle = new Map(
+    evaluateProgram(src).values.map((v) => [v.text.split(" ")[0]!, v.value]),
+  );
+  const lines = runIr(ir, names.map((n) => `${symbolOf(ir, n)}()`));
+  names.forEach((name, i) => {
+    const v = oracle.get(name);
+    // The oracle leaves a void definition's value
+    // undefined in some shapes (`!_ = !_`); both read
+    // as a void pair here.
+    if (v !== undefined && v.type === "int") {
+      assert.equal(lines[i], `${v.value.toString()} 1`, name);
+    } else {
+      assert.ok(v === undefined || v.type === "void", `oracle ${name} type`);
+      assert.match(lines[i]!, / 0$/, `${name} void pair`);
+    }
+  });
+});
+
+nativeTest("llvm.sn slice 2: branch blocks, recursion, void-argument calls", () => {
+  const src = [
+    "abs : n ?",
+    "\tn < 0 : 0 - n",
+    "\tn",
+    "fib : n ?",
+    "\tn < 2 : n",
+    "\t(fib (n - 1)) + (fib (n - 2))",
+    "pick : n ?",
+    "\tn = 1 : 10",
+    "\tn = 2 : 20",
+    "fallVoid : n ?",
+    "\tn = 1 : 2 < 1",
+    "\t30",
+    "condZero : n ?",
+    "\t0 : 10",
+    "\t20",
+    "boom : n ? boom n",
+    "safe : (boom !_) | 99",
+    "a : abs (0 - 5)",
+    "b : fib 10",
+    "c : pick 9 | 99",
+    "d : fallVoid 1",
+    "e : condZero 7",
+    "",
+  ].join("\n");
+  const ir = runLlvmSn(src);
+  const lines = runIr(ir, [
+    `${symbolOf(ir, "a")}()`,
+    `${symbolOf(ir, "b")}()`,
+    `${symbolOf(ir, "c")}()`,
+    `${symbolOf(ir, "d")}()`,
+    `${symbolOf(ir, "e")}()`,
+    `${symbolOf(ir, "safe")}()`,
+    `${symbolOf(ir, "pick")}(2, true)`,
+    `${symbolOf(ir, "pick")}(9, true)`,
+    `${symbolOf(ir, "abs")}(0, false)`,
+  ]);
+  assert.deepEqual(lines.slice(0, 7), [
+    "5 1",
+    "55 1",
+    "99 1",
+    "30 1",
+    "10 1",
+    "99 1",
+    "20 1",
+  ]);
+  // Fall-through and a void seat are void pairs.
+  assert.match(lines[7]!, / 0$/);
+  assert.match(lines[8]!, / 0$/);
+});
+
+nativeTest("llvm.sn slice 2: forward reference emits a plain call", () => {
   const src = [
     "twice1 : n ? (step n)",
     "step : n ? n * 2 + 1",
@@ -169,5 +281,5 @@ nativeTest("llvm.sn first slice: forward reference emits a plain call", () => {
   ].join("\n");
   const ir = runLlvmSn(src);
   const lines = runIr(ir, [`${symbolOf(ir, "answer")}()`]);
-  assert.deepEqual(lines, ["43"]);
+  assert.deepEqual(lines, ["43 1"]);
 });
