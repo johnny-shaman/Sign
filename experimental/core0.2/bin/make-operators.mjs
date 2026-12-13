@@ -26,7 +26,7 @@ export function parseOperators(text) {
     }
   }
   for (const row of rows) {
-    for (const key of ["spelling", "tier", "assoc", "arrow", "chain", "plain", "range"]) {
+    for (const key of ["spelling", "tier", "assoc", "arrow", "chain", "plain", "range", "code"]) {
       if (row[key] === undefined) throw new Error(`operators.sn: ${row.arrow} is missing ${key}`);
     }
     if (row.assoc !== "left" && row.assoc !== "right") {
@@ -39,7 +39,7 @@ export function parseOperators(text) {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const rows = parseOperators(src);
   const body = rows
-    .map((r) => `  { spelling: ${JSON.stringify(r.spelling)}, tier: ${r.tier}, assoc: ${JSON.stringify(r.assoc)}, arrow: ${JSON.stringify(r.arrow)}, chain: ${r.chain === 1}, plain: ${r.plain === 1}, range: ${r.range === 1} },`)
+    .map((r) => `  { spelling: ${JSON.stringify(r.spelling)}, tier: ${r.tier}, assoc: ${JSON.stringify(r.assoc)}, arrow: ${JSON.stringify(r.arrow)}, chain: ${r.chain === 1}, plain: ${r.plain === 1}, range: ${r.range === 1}, code: ${r.code} },`)
     .join("\n");
   writeFileSync(join(root, "src/operators.ts"), `/**
  * The operator table, generated from lib/operators.sn by
@@ -61,6 +61,9 @@ export interface OperatorRow {
   readonly plain: boolean;
   /** The tier-12 range family. */
   readonly range: boolean;
+  /** The mini parser's tree operator code: the spelling's
+   *  character codes composed (== is 6161, ~+ is 12643). */
+  readonly code: number;
 }
 
 export const OPERATOR_TABLE: readonly OperatorRow[] = [

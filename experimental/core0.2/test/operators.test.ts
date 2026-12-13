@@ -47,6 +47,7 @@ test("operators.sn is the table's home: generated table matches the structure", 
     assert.equal(row["chain"] === 1, table.chain);
     assert.equal(row["plain"] === 1, table.plain);
     assert.equal(row["range"] === 1, table.range);
+    assert.equal(row["code"], table.code);
   });
 });
 
@@ -81,4 +82,74 @@ test("no load declaration: table auto-loads, an `add` definition is just a name"
 test("definition after the load declaration does not overload", () => {
   const src = ["`operators.sn`@~", "add : x y? x - y", "10 + 3"].join("\n");
   assert.deepEqual(lineValues(src), ["13"]);
+});
+
+test("mini opCodes live in the table: parser.sn codes match the rows it reads", () => {
+  const parser = readFileSync(new URL("../../selfhost/parser.sn", import.meta.url), "utf8");
+  const numbers = new Set([...parser.matchAll(/\b[0-9]+\b/gu)].map((m) => Number(m[0])));
+  // The arrows mini parser.sn reads as operators (no pow,
+  // bit family, or @ in mini yet): each row's code must
+  // stand in parser.sn, so table and mini cannot drift.
+  const miniArrows = [
+    "define", "lambda", "output", "or", "and", "equal", "xnot_equal",
+    "product", "range_arithmetic", "range_arithmetic_rev",
+    "range_geometric", "range_geometric_rev", "range_power", "range",
+    "less", "less_equal", "assign_equal", "not_equal", "more_equal",
+    "more", "add", "sub", "mul", "div", "mod", "get_prop",
+  ];
+  for (const arrow of miniArrows) {
+    const row = OPERATOR_TABLE.find((r) => r.arrow === arrow);
+    assert.ok(row !== undefined, arrow);
+    assert.ok(numbers.has(row.code), `${arrow} code ${row.code} stands in parser.sn`);
+  }
+});
+
+test("tier replacement: partial operators structure before the load declaration", () => {
+  const src = [
+    "f : x ? x + 2 * 3",
+    "operators:",
+    "  add:",
+    "    tier: 15",
+    "  mul:",
+    "    tier: 14",
+    "`operators.sn`@~",
+    "f 1",
+    "1 + 2 * 3",
+  ].join("\n");
+  // Before the declaration the ordinary reading stands
+  // (f grabs it); after it, add binds stronger than mul.
+  assert.deepEqual(lineValues(src).slice(-2), ["7", "9"]);
+  // No declaration, or a definition after it: ordinary.
+  const noDecl = src.replace("`operators.sn`@~\n", "");
+  assert.deepEqual(lineValues(noDecl).slice(-1), ["7"]);
+});
+
+test("assoc replacement: sub right, pow left", () => {
+  const src = [
+    "operators:",
+    "  sub:",
+    "    assoc: `right`",
+    "  pow:",
+    "    assoc: `left`",
+    "`operators.sn`@~",
+    "10 - 3 - 2",
+    "2 ^ 3 ^ 2",
+  ].join("\n");
+  assert.deepEqual(lineValues(src).slice(-2), ["9", "64"]);
+});
+
+test("tier/assoc replacement refuses core, chain, and loose tiers by name", () => {
+  const attempt = (row: string, kv: string): string => [
+    "operators:",
+    `  ${row}:`,
+    `    ${kv}`,
+    "`operators.sn`@~",
+    "1",
+  ].join("\n");
+  assert.throws(() => lineValues(attempt("define", "tier: 15")), /cannot move define/);
+  assert.throws(() => lineValues(attempt("equal", "assoc: `right`")), /cannot move equal/);
+  assert.throws(() => lineValues(attempt("range", "tier: 15")), /cannot move range/);
+  assert.throws(() => lineValues(attempt("add", "tier: 11")), /must stay tight/);
+  assert.throws(() => lineValues(attempt("add", "assoc: `sideways`")), /must be `left` or `right`/);
+  assert.throws(() => lineValues(attempt("nope", "tier: 15")), /names no operator arrow/);
 });

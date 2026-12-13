@@ -65,7 +65,7 @@
  * above or refused with a line number.
  */
 
-import { OPERATOR_TABLE } from "./operators.js";
+import { OPERATOR_TABLE, type OperatorRow } from "./operators.js";
 
 export class SignSyntaxError extends Error {
   override readonly name = "SignSyntaxError";
@@ -439,15 +439,101 @@ type Item =
 // The operator table lives in lib/operators.sn as a
 // structure (2026-12-12 separation); src/operators.ts is
 // generated from it and everything below is derived, so
-// the reader holds no second copy of the table.
-const INFIX_BY_TIER: readonly (readonly string[])[] = (() => {
-  const tiers = [...new Set(OPERATOR_TABLE.map((r) => r.tier))].sort((a, b) => a - b);
-  return tiers.map((tier) => OPERATOR_TABLE.filter((r) => r.tier === tier).map((r) => r.spelling));
-})();
-const OP_NAME: Readonly<Record<string, string>> = Object.fromEntries(
-  OPERATOR_TABLE.map((r) => [r.spelling, r.arrow]),
-);
-const RIGHT_ASSOC = new Set(OPERATOR_TABLE.filter((r) => r.assoc === "right").map((r) => r.spelling));
+// the reader holds no second copy of the table. The
+// active table is the generated one, unless a partial
+// `operators:` structure written before the load
+// declaration replaces tier/assoc rows for what follows
+// the declaration (the same authoritative-before-load
+// rule as arrow overload). readProgram resets it, so a
+// nested package read never inherits a replacement.
+interface ActiveOperators {
+  readonly loose: readonly (readonly string[])[];
+  readonly tight: readonly (readonly string[])[];
+  readonly opName: Readonly<Record<string, string>>;
+  readonly rightAssoc: ReadonlySet<string>;
+  readonly allInfix: readonly string[];
+}
+function deriveOperators(table: readonly OperatorRow[]): ActiveOperators {
+  const tiers = [...new Set(table.map((r) => r.tier))].sort((a, b) => a - b);
+  const byTier = tiers.map((tier) => ({
+    tier,
+    ops: table.filter((r) => r.tier === tier).map((r) => r.spelling),
+  }));
+  return {
+    // Space (the coproduct) is tier 11 in this numbering:
+    // loose operators cut the sequence, tight ones fold
+    // into the terms first.
+    loose: byTier.filter((t) => t.tier < 11).map((t) => t.ops),
+    tight: byTier.filter((t) => t.tier > 11).map((t) => t.ops),
+    opName: Object.fromEntries(table.map((r) => [r.spelling, r.arrow])),
+    rightAssoc: new Set(table.filter((r) => r.assoc === "right").map((r) => r.spelling)),
+    allInfix: table.map((r) => r.spelling).sort((a, b) => b.length - a.length),
+  };
+}
+const DEFAULT_OPERATORS = deriveOperators(OPERATOR_TABLE);
+let activeOperators: ActiveOperators = DEFAULT_OPERATORS;
+/**
+ * A partial `operators:` structure replaces tier/assoc
+ * rows: each field names an arrow, its fields are
+ * `tier: <integer>` and/or `assoc: \`left\`|\`right\``.
+ * Only tight two-argument arrows are replaceable in
+ * this slice — core and presence-shaped operators
+ * (define, lambda, output, product, get, range family,
+ * & | ;), and the equality chain family whose fold is
+ * its law, are refused by name rather than misread.
+ * Tier stays on the tight side of space (12..22).
+ */
+function replacedOperators(partial: Tree, line: number): ActiveOperators {
+  if (partial.type !== "struct") {
+    throw new SignSyntaxError(line, "operators replacement must be a structure of arrow rows");
+  }
+  const core = new Set([":", "?", "#", ",", "'", "@", "&", "|", ";"]);
+  const byArrow = new Map(OPERATOR_TABLE.map((r) => [r.arrow, r] as const));
+  const replaced = new Map<string, OperatorRow>();
+  for (const field of partial.fields) {
+    const row = byArrow.get(field.name);
+    if (row === undefined) {
+      throw new SignSyntaxError(line, `operators replacement names no operator arrow: ${field.name}`);
+    }
+    if (replaced.has(field.name)) {
+      throw new SignSyntaxError(line, `operators replacement repeats an arrow: ${field.name}`);
+    }
+    if (row.range || row.chain || core.has(row.spelling)) {
+      throw new SignSyntaxError(line, `operators replacement cannot move ${field.name} (${row.spelling}): core, range, and chain operators keep their reading`);
+    }
+    if (field.value.type !== "struct") {
+      throw new SignSyntaxError(line, `operators replacement row ${field.name} must be a structure with tier/assoc fields`);
+    }
+    let tier = row.tier;
+    let assoc = row.assoc;
+    const seen = new Set<string>();
+    for (const kv of field.value.fields) {
+      if (seen.has(kv.name)) {
+        throw new SignSyntaxError(line, `operators replacement row ${field.name} repeats ${kv.name}`);
+      }
+      seen.add(kv.name);
+      if (kv.name === "tier") {
+        if (kv.value.type !== "literal" || !/^[0-9]+$/u.test(kv.value.text)) {
+          throw new SignSyntaxError(line, `operators replacement tier for ${field.name} must be an integer literal`);
+        }
+        tier = Number(kv.value.text);
+        if (tier < 12 || tier > 22) {
+          throw new SignSyntaxError(line, `operators replacement tier for ${field.name} must stay tight (12..22), got ${tier}`);
+        }
+      } else if (kv.name === "assoc") {
+        if (kv.value.type !== "literal" || (kv.value.text !== "`left`" && kv.value.text !== "`right`")) {
+          throw new SignSyntaxError(line, `operators replacement assoc for ${field.name} must be \`left\` or \`right\``);
+        }
+        assoc = kv.value.text === "`right`" ? "right" : "left";
+      } else {
+        throw new SignSyntaxError(line, `operators replacement row ${field.name} has no ${kv.name} field in this slice (tier/assoc only)`);
+      }
+    }
+    replaced.set(field.name, { ...row, tier, assoc });
+  }
+  return deriveOperators(OPERATOR_TABLE.map((r) => replaced.get(r.arrow) ?? r));
+}
+
 /** The tier-12 range family: `~` and its stepped progressions. */
 export const RANGE_FAMILY = new Set(OPERATOR_TABLE.filter((r) => r.range).map((r) => r.spelling));
 
@@ -469,12 +555,11 @@ export const EQUALITY_CHAIN_OPS = new Set(OPERATOR_TABLE.filter((r) => r.chain).
  *  right-associative chain operators, after a brief
  *  abolition earlier the same day). */
 export const PLAIN_TWO_ARG = new Set(OPERATOR_TABLE.filter((r) => r.plain).map((r) => r.spelling));
-const ALL_INFIX = [...INFIX_BY_TIER.flat()].sort((a, b) => b.length - a.length);
 const PREFIX_MARKS = ["###", "##", "#", "!!", "!", "~", "$", "@", "-"];
 const POSTFIX_MARKS = ["!", "~", "@"];
 
 function matchInfixAt(chunk: string, at: number): string | undefined {
-  for (const op of ALL_INFIX) {
+  for (const op of activeOperators.allInfix) {
     if (chunk.startsWith(op, at)) return op;
   }
   return undefined;
@@ -585,16 +670,16 @@ function parsePointfree(innerText: string, line: number, defs: ReadonlyMap<strin
     text = text.slice(0, -1).trim();
   }
   const wrap = (tree: Tree): Tree => (map ? { type: "marked", marks: [",map"], core: tree } : tree);
-  if (ALL_INFIX.includes(text)) {
+  if (activeOperators.allInfix.includes(text)) {
     return wrap({ type: "pointfree", op: text, args: [], missing: "left" });
   }
   const lead = /^(\S+)\s+(.+)$/u.exec(text);
-  if (lead !== null && ALL_INFIX.includes(lead[1] as string)) {
+  if (lead !== null && activeOperators.allInfix.includes(lead[1] as string)) {
     const arg = parseLineExpression((lead[2] as string).trim(), line, defs);
     return wrap({ type: "pointfree", op: lead[1] as string, args: [arg], missing: "left" });
   }
   const trail = /^(.+)\s+(\S+)$/u.exec(text);
-  if (trail !== null && ALL_INFIX.includes(trail[2] as string)) {
+  if (trail !== null && activeOperators.allInfix.includes(trail[2] as string)) {
     const arg = parseLineExpression((trail[1] as string).trim(), line, defs);
     return wrap({ type: "pointfree", op: trail[2] as string, args: [arg], missing: "right" });
   }
@@ -1122,13 +1207,13 @@ function parseExpressionItems(items: readonly Item[], line: number, defs: Readon
 
   // P1: tiers 1-9 (`:` `?` `#` `;` `|` `&` `==` `,`) cut the sequence;
   // tiers 12-22 fold into the terms first (the segment parser below).
-  const LOOSE: readonly (readonly string[])[] = INFIX_BY_TIER.slice(0, 8);
-  const TIGHT: readonly (readonly string[])[] = INFIX_BY_TIER.slice(8);
+  const LOOSE: readonly (readonly string[])[] = activeOperators.loose;
+  const TIGHT: readonly (readonly string[])[] = activeOperators.tight;
   const TIGHT_SET = new Set(TIGHT.flat());
   const tierOf = (op: string): number => TIGHT.findIndex((ops) => ops.includes(op));
 
   const infix = (op: string, left: Tree, right: Tree): Tree => ({
-    type: "infix", op, opName: OP_NAME[op] as string, left, right,
+    type: "infix", op, opName: activeOperators.opName[op] as string, left, right,
   });
 
   // Generated names for hole rewrites (R16: $p0, $p1, ...).
@@ -1225,7 +1310,7 @@ function parseExpressionItems(items: readonly Item[], line: number, defs: Readon
             pos += 1;
             right = infix("@", right, parseTight(tier, "@"));
           }
-        } else if (RIGHT_ASSOC.has(op) || EQUALITY_CHAIN_OPS.has(op)) {
+        } else if (activeOperators.rightAssoc.has(op) || EQUALITY_CHAIN_OPS.has(op)) {
           right = parseTight(tier, op);
         } else {
           right = parseTight(tier + 1);
@@ -1283,7 +1368,7 @@ function parseExpressionItems(items: readonly Item[], line: number, defs: Readon
         left = infix(op, left, parseEqualityRun(op));
         continue;
       }
-      const right = RIGHT_ASSOC.has(op) ? parseLevel(level) : parseLevel(level + 1);
+      const right = activeOperators.rightAssoc.has(op) ? parseLevel(level) : parseLevel(level + 1);
       if (op === ",") {
         const itemsOut: Tree[] = [
           ...(left.type === "product" ? left.items : [left]),
@@ -1730,6 +1815,16 @@ function rewriteDynKeys(
 }
 
 export function readProgram(source: string, header?: ReadonlyMap<string, HeaderSig>, options?: { imports?: ReadonlyMap<string, string>; resolving?: ReadonlySet<string> }): ReadResult {
+  const priorOperators = activeOperators;
+  activeOperators = DEFAULT_OPERATORS;
+  try {
+    return readProgramInner(source, header, options);
+  } finally {
+    activeOperators = priorOperators;
+  }
+}
+
+function readProgramInner(source: string, header?: ReadonlyMap<string, HeaderSig>, options?: { imports?: ReadonlyMap<string, string>; resolving?: ReadonlySet<string> }): ReadResult {
   const definitions = new Map<string, DefEntry>();
   const lines: ReadLine[] = [];
   const rows: ReadRow[] = [];
@@ -2308,6 +2403,9 @@ export function readProgram(source: string, header?: ReadonlyMap<string, HeaderS
   // of an operator's arrow name written BEFORE the
   // declaration is authoritative (2026-12-12 overload
   // design, aligning with overload-before-stdlib-import).
+  // A partial `operators:` structure before it likewise
+  // replaces tier/assoc rows from the declaration on;
+  // what stands before it keeps the ordinary reading.
   let operatorsLoadLine = -1;
   let i = 0;
   while (i < src.length) {
@@ -2332,6 +2430,12 @@ export function readProgram(source: string, header?: ReadonlyMap<string, HeaderS
     if (importMatch !== null) {
       if ((importMatch[1] === "operators.sn" || importMatch[1] === "operators") && operatorsLoadLine === -1) {
         operatorsLoadLine = line;
+        const partial = rows.find(
+          (r) => r.type === "define" && r.name === "operators" && r.line < line,
+        );
+        if (partial !== undefined && partial.type === "define") {
+          activeOperators = replacedOperators(partial.tree, partial.line);
+        }
       }
       spreadImport(importMatch[1] as string, line);
       i++;
