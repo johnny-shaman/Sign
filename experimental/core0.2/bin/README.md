@@ -2,10 +2,10 @@
 
 The compiler inside is the self-hosted fixpoint binary
 (spec reading, negative/range reading, and the
-comparison-chain fix: order/mixed chains take the middle;
-C1 == C2 byte-identical via the native split ladder,
-2026-12-13, 1,474,618B,
-sha256 `7344bfffb1aacc6f53fa56427c9bfa2b897c5c0b2b43533369524520406702fb`),
+mini cond-arm CSE: a name get tested in a branch
+condition is shared in the arm; C2 == C3 byte-identical
+via the native split ladder, 2026-12-13, 1,505,042B,
+sha256 `a4c1316e290a529059bd62600d6342e2bc2be4e26d569dbc9fb68e40299c484d`),
 embedded as base64 text in `compiler-wasm.mjs` because the
 repository push path carries UTF-8 text only. The driver
 checks the sha256 before instantiating; a corrupted embed
@@ -48,10 +48,11 @@ Verified 2026-12-13: `f : x ? x * 10` with
 `#answer : f 3 + 1` compiles and answers 40 (the TS oracle
 also answers 40); selfhost/spec/prog8.sn answers
 40/40/200/30/299/-10; prog10.sn (comparison chains)
-answers 5/2/3/0/1, and `0 <= 5 <= 10` answers 5. The
+answers 5/2/3/0/1, and `0 <= 5 <= 10` answers 5;
+prog11.sn (cond-arm CSE) answers 40/0/30/61/20/120. The
 compiler bundle itself, compiled through the native
 `--split` ladder, reproduces the embedded fixpoint binary
-byte-for-byte (C1 == C2).
+byte-for-byte (C2 == C3).
 
 ## Files
 

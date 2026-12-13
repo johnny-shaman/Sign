@@ -246,6 +246,21 @@ test("self-hosting: prog10 (comparison chains take the middle)", () => {
   checkProgram("prog10.sn", {}, { mid: 5n, desc: 2n, mix: 3n, mix4: 0n, eq: 1n });
 });
 
+test("self-hosting: prog11 (cond-arm CSE — a name get tested in the condition is shared in the arm)", () => {
+  // Mini CSE, first slice: a branch row whose condition
+  // is a name get (xs ' 1) already holds that pair in the
+  // depth A slot while the arm runs (the arm only uses
+  // deeper slots), so occurrences of the same get in the
+  // arm are rewritten to a load of the cached pair
+  // (tag 24) instead of a fresh helperGet call. The
+  // sharing is identity-invisible — the same word read
+  // from the same immutable record — and the answers
+  // match the TS stage, including the fall-through row
+  // (b), a call argument in the arm (e), and an
+  // occurrence inside a nested block (m).
+  checkProgram("prog11.sn", {}, { a: 40n, b: 0n, c: 30n, d: 61n, e: 20n, m: 120n });
+});
+
 test("self-hosting stage 2: prog2 (parentheses, precedence, a one-mouth call)", () => {
   checkProgram("prog2.sn", { g: [5n] }, { g: 25n, s: 55n, t: 25n });
 });

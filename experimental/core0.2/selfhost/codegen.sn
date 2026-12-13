@@ -368,6 +368,7 @@ genExpr2 : [~sig] [~inputs] nd [~nmap] sb depth bd [~tree] ?
 	tree ' 0 = 16 : genConstructD sig inputs nd nmap sb depth bd tree
 	tree ' 0 = 17 : genProductD sig inputs nd nmap sb depth bd tree
 	tree ' 0 = 18 : genSliceBounded sig inputs nd nmap sb depth bd tree
+	tree ' 0 = 24 : catL [lg (avL sb (tree ' 1)), lg (apL sb (tree ' 1))]
 	[66, 0, 65, 0]
 
 genName2 : [~sig] [~inputs] nd [~nmap] sb depth [tag nid ~tl] ?
@@ -671,7 +672,7 @@ genBlockRow : [~sig] [~inputs] nd [~nmap] sb depth bd [rtag [~x] [~y] ~tl] ?
 	genBlockBare sig inputs nd nmap sb depth bd x
 
 genBlockBranch : [~sig] [~inputs] nd [~nmap] sb depth bd [~cond] [~value] ?
-	genBlockBranchV sig inputs nd nmap sb depth bd cond (genExpr2 sig inputs nd nmap sb (depth + 1) bd value)
+	genBlockBranchV sig inputs nd nmap sb depth bd cond (genExpr2 sig inputs nd nmap sb (depth + 1) bd (cseArm cond value depth))
 
 genBlockBranchV : [~sig] [~inputs] nd [~nmap] sb depth bd [~cond] [~vb] ?
 	catL [lg (blkDL sb bd), byte 69, [4, 64], genExpr2 sig inputs nd nmap sb (depth + 1) bd cond, stA sb depth, lg (apL sb depth), [4, 64], vb, stB sb depth, lg (bpL sb depth), [4, 64], lg (bvL sb depth), ls (blkVL sb bd), [65, 1], ls (blkPL sb bd), [65, 1], ls (blkDL sb bd), byte 11, byte 11, byte 11]
@@ -700,9 +701,9 @@ genBlockRowT : [~sig] [~inputs] nd [~nmap] sb depth bd [~nv] [~ds] [~pats] [rtag
 	genBlockBareV sig inputs nd nmap sb depth bd (genExprT sig inputs nd nmap sb (depth + 1) bd nv ds pats x)
 
 genBlockBranchT : [~sig] [~inputs] nd [~nmap] sb depth bd [~nv] [~ds] [~pats] [~cond] [~value] more ?
-	more = 0 : genBlockBranchV sig inputs nd nmap sb depth bd cond (genExprT sig inputs nd nmap sb (depth + 1) bd nv ds pats value)
-	(nvValueQ ds pats sig nv value) = 1 : genBlockBranchV sig inputs nd nmap sb depth bd cond (genExprT sig inputs nd nmap sb (depth + 1) bd nv ds pats value)
-	genBlockBranchV sig inputs nd nmap sb depth bd cond (genExpr2 sig inputs nd nmap sb (depth + 1) bd value)
+	more = 0 : genBlockBranchV sig inputs nd nmap sb depth bd cond (genExprT sig inputs nd nmap sb (depth + 1) bd nv ds pats (cseArm cond value depth))
+	(nvValueQ ds pats sig nv value) = 1 : genBlockBranchV sig inputs nd nmap sb depth bd cond (genExprT sig inputs nd nmap sb (depth + 1) bd nv ds pats (cseArm cond value depth))
+	genBlockBranchV sig inputs nd nmap sb depth bd cond (genExpr2 sig inputs nd nmap sb (depth + 1) bd (cseArm cond value depth))
 
 genExprT : [~sig] [~inputs] nd [~nmap] sb depth bd [~nv] [~ds] [~pats] [~tree] ?
 	tree ' 0 = 4 : genCallT sig inputs nd nmap sb depth bd tree
@@ -738,6 +739,165 @@ genBracket2 : [~sig] [~inputs] nd [~nmap] sb depth bd [tag [~inner] ~tl] ?
 	inner ' 0 = 16 : genConstructNSD sig inputs nd nmap sb depth bd inner
 	inner ' 0 = 17 : genProductD sig inputs nd nmap sb depth bd inner
 	genExpr2 sig inputs nd nmap sb depth bd inner
+
+`==== cond-arm CSE (最適化3 の第一スライス): 条件の名前 get を腕で共有する ====`
+`分岐行の条件は depth の A 作業領域 (avL/apL) にしまわれ、腕は depth+1 以深の作業領域しか使わない (括りは同じ深さだが腕の根が depth+1 なので以深に閉じる。ブロックの作業領域は別、呼び出し先は自分の局所変数を持つ)。だから条件の組は腕の実行中ずっと A に残り、新しい局所変数もキャッシュの受け渡しも要らない: 腕の木の中で条件と同一の名前 get (符号5、対象は名前、位置は字面) を、A を読むだけの符号24の葉 [24, depth] に書き換える。get の組の共有は同一性に見えない (不変のレコードから同じ語を読み直すだけ。compile.ts の名前 get CSE と同じ規則)。条件が名前 get でない行と、腕に同一の get が無い行は木をそのまま返す (走査は条件が名前 get の行だけ)。入れ子のブロックの中の出現も書き換える: A は入れ子の行の生成でも触られない (入れ子は更に深い作業領域を使う)。符号24は生成の直前にだけ現れる葉で、解析の歩行 (置換・畳み・深さ見積もり) は元の木を見る`
+cseArm : [~cond] [~value] depth ?
+	(cseCondQ cond) = 1 : cseArmGo cond value depth
+	value
+
+cseArmGo : [~cond] [~value] depth ?
+	(cseHas value cond) = 1 : cseRewrite value cond depth
+	value
+
+cseCondQ : [~cond] ?
+	cond ' 0 = 5 : cseCondQGo cond
+	0
+
+cseCondQGo : [tag [~tt] pos ~tl] ?
+	tt ' 0 = 2 : 1
+	0
+
+cseMatch : [~tree] [~cond] ?
+	tree ' 0 = 5 : cseMatchGo tree cond
+	0
+
+cseMatchGo : [tag [~tt] pos ~tl] [~cond] ?
+	tt ' 0 = 2 & (tt ' 1) = ((cond ' 1) ' 1) & pos = (cond ' 2) : 1
+	0
+
+cseHas : [~tree] [~cond] ?
+	(cseMatch tree cond) = 1 : 1
+	tree ' 0 = 3 : cseHasBin tree cond
+	tree ' 0 = 7 : cseHasBin tree cond
+	tree ' 0 = 19 : cseHasBin tree cond
+	tree ' 0 = 8 : cseHasLogic tree cond
+	tree ' 0 = 9 : cseHasLogic tree cond
+	tree ' 0 = 4 : cseHasCall tree cond
+	tree ' 0 = 23 : cseHasCall tree cond
+	tree ' 0 = 5 : cseHasGet tree cond
+	tree ' 0 = 6 : cseHasGet tree cond
+	tree ' 0 = 18 : cseHasSliceB tree cond
+	tree ' 0 = 15 : cseHasBracket tree cond
+	tree ' 0 = 16 : cseHasSeq tree cond
+	tree ' 0 = 17 : cseHasSeq tree cond
+	tree ' 0 = 10 : cseHasBlock tree cond
+	0
+
+cseHasBin : [tag x [~l] [~r] ~tl] [~cond] ?
+	(cseHas l cond) = 1 : 1
+	cseHas r cond
+
+cseHasLogic : [tag [~l] [~r] ~tl] [~cond] ?
+	(cseHas l cond) = 1 : 1
+	cseHas r cond
+
+cseHasCall : [tag fid [~args] ~tl] [~cond] ?
+	cseHasList args cond
+
+cseHasGet : [tag [~tt] k ~tl] [~cond] ?
+	cseHas tt cond
+
+cseHasSliceB : [tag [~tt] [~lo] [~hi] ~tl] [~cond] ?
+	(cseHas tt cond) = 1 : 1
+	(cseHas lo cond) = 1 : 1
+	cseHas hi cond
+
+cseHasBracket : [tag [~inner] ~tl] [~cond] ?
+	cseHas inner cond
+
+cseHasSeq : [tag [~items] ~tl] [~cond] ?
+	cseHasList items cond
+
+cseHasList : [~cell] [~cond] ?
+	cell ' 1 : cseHasListGo cell cond
+	0
+
+cseHasListGo : [~cell] [~cond] ?
+	(cseHas (headC cell) cond) = 1 : 1
+	cseHasList (tailC cell) cond
+
+cseHasBlock : [tag [~rows] ~tl] [~cond] ?
+	cseHasRows rows cond
+
+cseHasRows : [~cell] [~cond] ?
+	cell ' 1 : cseHasRowsGo cell cond
+	0
+
+cseHasRowsGo : [~cell] [~cond] ?
+	(cseHasRow (headC cell) cond) = 1 : 1
+	cseHasRows (tailC cell) cond
+
+cseHasRow : [~row] [~cond] ?
+	row ' 0 = 11 : cseHasRowB row cond
+	cseHasRowV row cond
+
+cseHasRowB : [tag [~c] [~v] ~tl] [~cond] ?
+	(cseHas c cond) = 1 : 1
+	cseHas v cond
+
+cseHasRowV : [tag [~v] ~tl] [~cond] ?
+	cseHas v cond
+
+cseRewrite : [~tree] [~cond] depth ?
+	(cseMatch tree cond) = 1 : [24, depth]
+	tree ' 0 = 3 : cseRewriteBin tree cond depth
+	tree ' 0 = 7 : cseRewriteBin tree cond depth
+	tree ' 0 = 19 : cseRewriteBin tree cond depth
+	tree ' 0 = 8 : cseRewriteLogic tree cond depth
+	tree ' 0 = 9 : cseRewriteLogic tree cond depth
+	tree ' 0 = 4 : cseRewriteCall tree cond depth
+	tree ' 0 = 23 : cseRewriteCall tree cond depth
+	tree ' 0 = 5 : cseRewriteGet tree cond depth
+	tree ' 0 = 6 : cseRewriteGet tree cond depth
+	tree ' 0 = 18 : cseRewriteSliceB tree cond depth
+	tree ' 0 = 15 : cseRewriteBracket tree cond depth
+	tree ' 0 = 16 : cseRewriteSeq tree cond depth
+	tree ' 0 = 17 : cseRewriteSeq tree cond depth
+	tree ' 0 = 10 : cseRewriteBlock tree cond depth
+	tree
+
+cseRewriteBin : [tag x [~l] [~r] ~tl] [~cond] depth ?
+	[tag, x, cseRewrite l cond depth, cseRewrite r cond depth]
+
+cseRewriteLogic : [tag [~l] [~r] ~tl] [~cond] depth ?
+	[tag, cseRewrite l cond depth, cseRewrite r cond depth]
+
+cseRewriteCall : [tag fid [~args] ~tl] [~cond] depth ?
+	[tag, fid, cseRewriteList args cond depth]
+
+cseRewriteGet : [tag [~tt] k ~tl] [~cond] depth ?
+	[tag, cseRewrite tt cond depth, k]
+
+cseRewriteSliceB : [tag [~tt] [~lo] [~hi] ~tl] [~cond] depth ?
+	[tag, cseRewrite tt cond depth, cseRewrite lo cond depth, cseRewrite hi cond depth]
+
+cseRewriteBracket : [tag [~inner] ~tl] [~cond] depth ?
+	[tag, cseRewrite inner cond depth]
+
+cseRewriteSeq : [tag [~items] ~tl] [~cond] depth ?
+	[tag, cseRewriteList items cond depth]
+
+cseRewriteList : [~cell] [~cond] depth ?
+	cell ' 1 : [cseRewrite (headC cell) cond depth, cseRewriteList (tailC cell) cond depth]
+	(push [0] 0) ' 1~
+
+cseRewriteBlock : [tag [~rows] ~tl] [~cond] depth ?
+	[tag, cseRewriteRows rows cond depth]
+
+cseRewriteRows : [~cell] [~cond] depth ?
+	cell ' 1 : [cseRewriteRow (headC cell) cond depth, cseRewriteRows (tailC cell) cond depth]
+	(push [0] 0) ' 1~
+
+cseRewriteRow : [~row] [~cond] depth ?
+	row ' 0 = 11 : cseRewriteRowB row cond depth
+	cseRewriteRowV row cond depth
+
+cseRewriteRowB : [tag [~c] [~v] ~tl] [~cond] depth ?
+	[tag, cseRewrite c cond depth, cseRewrite v cond depth]
+
+cseRewriteRowV : [tag [~v] ~tl] [~cond] depth ?
+	[tag, cseRewrite v cond depth]
 
 `==== 内部ヘルパ関数 (定義関数の後ろに並ぶ) ====`
 codeEntry : [~bytes] ?

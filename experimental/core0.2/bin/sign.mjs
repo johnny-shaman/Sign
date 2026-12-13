@@ -2,9 +2,9 @@
 // sign — compiler driver for the fixpoint Sign compiler.
 //
 // The compiler inside is the self-hosted fixpoint binary
-// (comparison-chain fix: C1 == C2 byte-identical via the
-// native split ladder, 2026-12-13, 1,474,618B, sha256
-// 7344bfff…; see bin/README.md), embedded as base64
+// (mini cond-arm CSE: C2 == C3 byte-identical via the
+// native split ladder, 2026-12-13, 1,505,042B, sha256
+// a4c1316e…; see bin/README.md), embedded as base64
 // text in compiler-wasm.mjs and sha256-checked before use.
 // This driver only feeds inputs and carries phase files; all
 // compilation is done by the Sign-written compiler itself.
