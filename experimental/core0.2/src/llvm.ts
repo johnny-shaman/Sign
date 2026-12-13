@@ -8990,7 +8990,7 @@ export function compileProgramLlvm(
         g.emit(`${hp} = load i32, ptr ${memoSym(d.name, "pres")}, !invariant.load !{}`);
         retPair(g, { v: hv, p: hp, kp: false });
       }
-      out.push(g.render(o3 ? `i64 ${getSym(d.name)}() align 32` : `%pair ${getSym(d.name)}()`));
+      out.push(g.render(o3 ? `i64 ${getSym(d.name)}() align 16` : `%pair ${getSym(d.name)}()`));
       out.push(``);
       continue;
     }
@@ -9033,7 +9033,7 @@ export function compileProgramLlvm(
       emitRetPair(g, pair);
     };
     genBody(g, d.body, undefined, d.name, ctx);
-    out.push(g.render(o3 ? `i64 ${getSym(d.name)}() align 32` : `%pair ${getSym(d.name)}()`));
+    out.push(g.render(o3 ? `i64 ${getSym(d.name)}() align 16` : `%pair ${getSym(d.name)}()`));
     out.push(``);
   }
 
@@ -9077,14 +9077,18 @@ export function compileProgramLlvm(
           genBody(g, d.body, d.name, d.name, ctx);
         }
       }
-      // Definitions align to 32 under -O3: the
-      // surface shrink shifted loop entry addresses
-      // by 16 bytes and identical loop code measured
-      // 2x slower at the shifted offset on x86-64
-      // (front-end alignment lottery, measured in
-      // probes/o3-sharp); align 32 restores it and
-      // is harmless padding on riscv64.
-      out.push(g.render(`i64 ${fnSym(d.name)}(${params}) align 32`));
+      // Definitions align to 16 under -O3 (the
+      // x86-64 default function alignment, stated
+      // explicitly): loop placement is a front-end
+      // alignment lottery — identical loop code
+      // measured 2x slower at a 16-byte-shifted
+      // offset (probes/o3-sharp), and align 32
+      // later put the B workload's inlined loop at
+      // a slow offset again (4.73 vs 4.23 ns/turn,
+      // probes/b-o3). Across W1/W2/W3/A/B/D align
+      // 16 matched or beat align 32 everywhere;
+      // harmless padding on riscv64.
+      out.push(g.render(`i64 ${fnSym(d.name)}(${params}) align 16`));
       out.push(``);
       continue;
     }
