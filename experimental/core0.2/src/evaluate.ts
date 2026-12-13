@@ -1268,7 +1268,9 @@ class Evaluator {
       return { body: f.body, env: { vars, parent: f.env } };
     }
     if (f.pattern !== undefined) {
-      if (arg.type === "struct") {
+      if (arg.type === "range") {
+        this.projectRangePattern(f.pattern, arg, vars);
+      } else if (arg.type === "struct") {
         this.projectStructPattern(f.pattern, arg.fields, vars);
       } else {
         const items = arg.type === "seq" ? arg.items : arg.type === "str" ? charsOf(arg.text) : arg.type === "pview" ? pviewItems(arg) : [arg];
@@ -1465,9 +1467,9 @@ class Evaluator {
       // Prefix negation (V5): only cores the arithmetic line covers.
       const core = tree.core;
       if (core.type === "unit") return VOID; // -_ : id with an operator on it, no solution (R87)
-      if (core.type === "name" && this.defs.has(core.text)) {
-        throw new SignNotYetError(line, "negation of a definition name (V5, V12)");
-      }
+      // -x is sign inversion (designer, 2026-12-13), whether x
+      // is a mouth or a definition name; -3 reads as the
+      // negative literal in the reader.
       const value = (yield { tree: core, env: env, line: line });
       if (value.type === "void") return VOID; // the unary row of the void table: no surviving side, !_ in gives !_ out
       if (value.type === "fn") return VOID; // an operator straight on a function: no solution (R87)
@@ -1508,6 +1510,16 @@ class Evaluator {
       // (As a `'` key the same tree is read literally in evalGet
       // and never reaches here.)
       const value = (yield { tree: tree.core, env: env, line: line });
+      if (value.type === "range") {
+        // Postfix ~ fires the range iterator on the spot
+        // (designer, 2026-12-13): a finite range answers its
+        // terms; an open (infinite) one has no end to fire to,
+        // so the greedy firing is !_ — a contradiction, not a hang.
+        const { terms, complete } = this.enumerate(value, 100001);
+        if (!complete) return VOID;
+        const items = terms.map((t) => rangeTerm(value, t));
+        return items.length === 0 ? VOID : items.length === 1 ? (items[0] as Value) : { type: "seq", items };
+      }
       if (value.type !== "str") return value;
       const chars = charsOf(value.text);
       if (chars.length === 0) return VOID;
@@ -2983,6 +2995,10 @@ class Evaluator {
       vars.set(row.name, item);
       return;
     }
+    if (item.type === "range") {
+      this.projectRangePattern(row.elems, item, vars);
+      return;
+    }
     if (item.type === "struct") {
       this.projectStructPattern(row.elems, item.fields, vars);
       return;
@@ -3041,7 +3057,9 @@ class Evaluator {
     line: number,
   ): EvalGen {
     const vars = new Map<string, Value>();
-    if (arg.type === "struct") {
+    if (arg.type === "range") {
+      this.projectRangePattern(f.pattern as readonly PatternElem[], arg, vars);
+    } else if (arg.type === "struct") {
       // A structure is received by name, never by position (§3.5):
       // a pattern name binds the field of that name, or !_.
       this.projectStructPattern(f.pattern as readonly PatternElem[], arg.fields, vars);
@@ -3073,8 +3091,56 @@ class Evaluator {
         }
         case "bracket": {
           const item = items[i];
+          if (item !== undefined && item.type === "range") {
+            this.projectRangePattern(elem.elems, item, vars);
+            break;
+          }
           const sub =
             item === undefined ? [] : item.type === "seq" ? item.items : [item];
+          this.projectPattern(elem.elems, sub, vars);
+          break;
+        }
+      }
+    });
+  }
+
+  /**
+   * A bracket mouth receiving a range block (designer,
+   * 2026-12-13): the range is an iterator, and destructuring
+   * pulls its terms. The limit is decided from two directions —
+   * the mouth's shape and the range's end. Fixed names pull
+   * only as many terms as they name, so an open range closes
+   * against a fixed mouth ([[x y] ? x + y] [1 ~+ 3] = 5). A
+   * spread name is greedy: it takes the rest whole, so against
+   * an open range its limit never decides and it binds !_ —
+   * infinite list + greedy mouth is a contradiction, answered
+   * as absence, never a hang.
+   */
+  private projectRangePattern(
+    elems: readonly PatternElem[],
+    range: RangeValue,
+    vars: Map<string, Value>,
+  ): void {
+    const greedy = elems.some((e) => e.type === "spread");
+    const { terms, complete } = this.enumerate(range, greedy ? 100001 : elems.length);
+    const items = terms.map((t) => rangeTerm(range, t));
+    elems.forEach((elem, i) => {
+      switch (elem.type) {
+        case "name":
+          vars.set(elem.name, items[i] ?? VOID);
+          break;
+        case "spread": {
+          if (!complete) { vars.set(elem.name, VOID); break; }
+          const rest = items.slice(i);
+          vars.set(
+            elem.name,
+            rest.length === 0 ? VOID : rest.length === 1 ? (rest[0] as Value) : { type: "seq", items: rest },
+          );
+          break;
+        }
+        case "bracket": {
+          const item = items[i];
+          const sub = item === undefined ? [] : item.type === "seq" ? item.items : [item];
           this.projectPattern(elem.elems, sub, vars);
           break;
         }

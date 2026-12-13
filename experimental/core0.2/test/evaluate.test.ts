@@ -429,6 +429,31 @@ test("a range point-free is a plain two-argument function (R32)", () => {
   assert.deepEqual(lineValues("(([~*] 1 2) ~ 100) ' 3"), ["8"]);
 });
 
+test("negative reading and range firing (designer, 2026-12-13)", () => {
+  // -3 is the negative literal, -x is sign inversion (mouth or
+  // definition name), binary - stands with spaces both sides,
+  // and f a -1 keeps -1 as the second argument.
+  assert.deepEqual(lineValues("a : -3\na"), ["-3"]);
+  assert.deepEqual(lineValues("x : 5\n-x"), ["-5"]);
+  assert.deepEqual(lineValues("f : x ? -x\nf 5"), ["-5"]);
+  assert.deepEqual(lineValues("a : 10\nb : 3\na - b"), ["7"]);
+  assert.deepEqual(lineValues("a : 10\nb : 3\na-b"), ["7"]);
+  assert.deepEqual(lineValues("f : a b ? a - b\nf 10 -1"), ["11"]);
+  // A range block is an iterator; a bracket mouth pulls its
+  // terms, the limit decided from both directions. A fixed
+  // mouth closes against an open range; a greedy spread mouth
+  // against an open range never decides and binds !_.
+  assert.deepEqual(lineValues("[[x y] ? x + y] [1 ~+ 3]"), ["5"]);
+  assert.deepEqual(lineValues("[[x y] ? x + y] [1 ~+ 1]"), ["3"]);
+  assert.deepEqual(lineValues("[[x ~xs] ? [* 2,] [+] xs~] [1~10]"), ["108"]);
+  assert.deepEqual(lineValues("[[x ~xs] ? xs] [1 ~+ 1]"), ["!_"]);
+  assert.deepEqual(lineValues("[[~xs] ? xs] [1 ~+ 1]"), ["!_"]);
+  // Postfix ~ fires the iterator on the spot: finite answers
+  // its terms, infinite is !_ (contradiction, not a hang).
+  assert.deepEqual(lineValues("[1 ~ 10]~"), ["1 2 3 4 5 6 7 8 9 10"]);
+  assert.deepEqual(lineValues("[1 ~+ 1]~"), ["!_"]);
+});
+
 test("a char range: the birth follows the start, the rest is read by code (§3.7)", () => {
   assert.deepEqual(lineValues("\\a ~ \\e"), ["\\a ~ \\e"]);
   assert.deepEqual(lineValues("(\\a ~ \\e) ' 1"), ["\\b"]); // a single get answers a Char

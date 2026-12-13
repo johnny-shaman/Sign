@@ -424,6 +424,7 @@ parsePrimary : [~sig] [~params] [~t] ?
 		(k1 t) = 1 : [[1, 0 - (p1 t)], drop2 t, 0]
 		(k1 t) = 7 : [[1, 0 - (p1 t)], drop2 t, 0]
 		(k1 t) = 8 : [[20, negLo (p1 t) p1x t, negHi (p1 t) p1x t], drop2 t, 0]
+		(k1 t) = 2 : [[3, 45, [1, 0], [2, p1 t]], drop2 t, 0]
 		[[0, 0], tailC t, 0]
 	[[0, 0], tailC t, 0]
 
