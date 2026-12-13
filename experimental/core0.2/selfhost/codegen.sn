@@ -412,7 +412,25 @@ genDivCombine : sb depth ?
 genModCombine : sb depth ?
 	catL [lg (apL sb depth), lg (bpL sb depth), byte 113, ls (apL sb depth), lg (apL sb depth), [4, 64], lg (bvL sb depth), byte 80, [4, 64], [65, 0], ls (apL sb depth), byte 5, lg (avL sb depth), byte 185, lg (avL sb depth), byte 185, lg (bvL sb depth), byte 185, byte 163, byte 157, lg (bvL sb depth), byte 185, byte 162, byte 161, [252, 6], ls (avL sb depth), byte 11, byte 11, ldA sb depth]
 
+`比較の連鎖: 左が比較の木で、その符号が = / == でなければ、値の段の3項の読みで生成する ((a code1 b) opc c は、a code1 b と b opc c の両方が順序として立てば中 b、どちらかが等値族なら順序としては立たないので !_、どれか欠ければ !_)。a は左の比較そのものの答え (証人) で、左がさらに連鎖なら再帰で同じ読みになる (2 > 1 > 0 < 5 は 0)。左が = / == の時は通常の比較 (証人は左) のまま`
 genCmp : [~sig] [~inputs] nd [~nmap] sb depth bd [tag opc [~lt] [~rt] ~tl] ?
+	(lt ' 0) = 7 : genCmpChain sig inputs nd nmap sb depth bd opc lt rt
+	genCmpPlain sig inputs nd nmap sb depth bd opc lt rt
+
+genCmpChain : [~sig] [~inputs] nd [~nmap] sb depth bd opc [tag code1 [~a] [~b] ~tl] [~rt] ?
+	code1 = 61 : genCmpPlain sig inputs nd nmap sb depth bd opc [7, code1, a, b] rt
+	code1 = 6161 : genCmpPlain sig inputs nd nmap sb depth bd opc [7, code1, a, b] rt
+	catL [genExpr2 sig inputs nd nmap sb (depth + 1) bd a, stA sb depth, genExpr2 sig inputs nd nmap sb (depth + 1) bd b, stB sb depth, genExpr2 sig inputs nd nmap sb (depth + 1) bd rt, ls (auxpL sb depth), ls (auxL sb depth), lg (apL sb depth), lg (bpL sb depth), byte 113, lg (auxpL sb depth), byte 113, cmpOrdBytes code1 (avL sb depth) (bvL sb depth), byte 113, cmpOrdBytes opc (bvL sb depth) (auxL sb depth), byte 113, ls (apL sb depth), lg (bvL sb depth), ls (avL sb depth), ldA sb depth]
+
+`順序として立たない符号 (等値族) は定数0を置く (値の段の compare が順序以外で偽を返すのと同じ)`
+cmpOrdBytes : code xl yl ?
+	code = 60 : catL [lg xl, lg yl, byte 83]
+	code = 62 : catL [lg xl, lg yl, byte 85]
+	code = 6061 : catL [lg xl, lg yl, byte 87]
+	code = 6261 : catL [lg xl, lg yl, byte 89]
+	[65, 0]
+
+genCmpPlain : [~sig] [~inputs] nd [~nmap] sb depth bd opc [~lt] [~rt] ?
 	opc = 3361 | opc = 336161 : catL [genExpr2 sig inputs nd nmap sb (depth + 1) bd lt, stA sb depth, genExpr2 sig inputs nd nmap sb (depth + 1) bd rt, stB sb depth, lg (apL sb depth), ls (auxpL sb depth), lg (apL sb depth), lg (bpL sb depth), byte 115, lg (apL sb depth), lg (bpL sb depth), byte 113, lg (avL sb depth), lg (bvL sb depth), byte 82, byte 113, byte 114, ls (apL sb depth), lg (auxpL sb depth), byte 69, [4, 64], lg (bvL sb depth), ls (avL sb depth), byte 11, ldA sb depth]
 	catL [genExpr2 sig inputs nd nmap sb (depth + 1) bd lt, stA sb depth, genExpr2 sig inputs nd nmap sb (depth + 1) bd rt, stB sb depth, lg (apL sb depth), lg (bpL sb depth), byte 113, lg (avL sb depth), lg (bvL sb depth), byte (cmpByte opc), byte 113, ls (apL sb depth), ldA sb depth]
 
@@ -1293,9 +1311,38 @@ foldMod : lv lk rv rk ?
 	(foldBound rv) = 0 : [0, 0, 0]
 	[lv % rv, foldKindOf lk rk, 1]
 
-`比較: この段の符号の比較で答えが在る時だけ、左の値の葉に畳む`
+`比較: この段の符号の比較で答えが在る時だけ、左の値の葉に畳む。左が比較の木で符号が = / == でなければ連鎖の読み (genCmp と同じ): a code1 b と b code c が順序として両方立てば中 b の葉、立たなければ !_ の葉。左の比較を先に畳んで証人に潰すと中が消えるので、a / b / c を別々に畳む`
 foldCmp : [tag code [~l] [~r] ~tl] ?
+	(l ' 0) = 7 : foldCmpChain code l r
 	foldCmpL code (foldGo l) r
+
+foldCmpChain : code [tag code1 [~a] [~b] ~tl] [~r] ?
+	code1 = 61 : foldCmpL code (foldGo [7, code1, a, b]) r
+	code1 = 6161 : foldCmpL code (foldGo [7, code1, a, b]) r
+	foldCmpChainA code code1 (foldGo a) b r
+
+foldCmpChainA : code code1 [[~ant] av ak aok ~atl] [~b] [~r] ?
+	foldCmpChainB code code1 ant av ak aok (foldGo b) r
+
+foldCmpChainB : code code1 [~ant] av ak aok [[~bnt] bv bk bok ~btl] [~r] ?
+	foldCmpChainC code code1 ant av ak aok bnt bv bk bok (foldGo r)
+
+foldCmpChainC : code code1 [~ant] av ak aok [~bnt] bv bk bok [[~cnt] cv ck cok ~ctl] ?
+	aok = 1 & bok = 1 & cok = 1 : foldCmpChainCalc code code1 av bv bk cv
+	aok = 2 | bok = 2 | cok = 2 : [[22, 0], 0, 0, 2]
+	[[7, code, [7, code1, ant, bnt], cnt], 0, 0, 0]
+
+foldCmpChainCalc : code code1 av bv bk cv ?
+	(foldOrdOk code1 av bv) = 1 & (foldOrdOk code bv cv) = 1 : [[1, bv], bv, bk, 1]
+	[[22, 0], 0, 0, 2]
+
+`順序として立つか (等値族は立たない: genCmp の cmpOrdBytes と対)`
+foldOrdOk : code x y ?
+	code = 60 : foldLt x y
+	code = 62 : foldGt x y
+	code = 6061 : foldLe x y
+	code = 6261 : foldGe x y
+	0
 
 foldCmpL : code [[~lnt] lv lk lok ~ltl] [~r] ?
 	foldCmpR code lnt lv lk lok (foldGo r)

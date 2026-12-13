@@ -242,6 +242,10 @@ test("self-hosting: prog8 (spec reading — tight operators bind stronger than a
   checkProgram("prog8.sn", {}, { answer: 40n, eq: 40n, get1: 200n, cmp: 30n, neg: 299n, neg1: -10n });
 });
 
+test("self-hosting: prog10 (comparison chains take the middle)", () => {
+  checkProgram("prog10.sn", {}, { mid: 5n, desc: 2n, mix: 3n, mix4: 0n, eq: 1n });
+});
+
 test("self-hosting stage 2: prog2 (parentheses, precedence, a one-mouth call)", () => {
   checkProgram("prog2.sn", { g: [5n] }, { g: 25n, s: 55n, t: 25n });
 });
@@ -355,17 +359,21 @@ test("self-hosting: a range-bodied def answers !_ and its dependents cascade", (
   assert.equal(c["r"]!()[1], 0);
 });
 
-test("self-hosting: a 4+ order chain is an error tree; a 3-term chain keeps the truncated reading (decision A)", () => {
-  // Decision A (2026-12-04): an order chain is three
-  // terms at most. The TS reader refuses a fourth term
-  // (compare-chain); the mini parser instead marks the
-  // body with the error tree [0], so the def stays
-  // exported and answers !_ through the codegen's
-  // outside-slice fallthrough, while a sibling def is
-  // unaffected. A three-term chain keeps mini's long-
-  // standing truncated reading — the first comparison
-  // only, its tail dropped (mini has no middle rule;
-  // that divergence stays pinned, not fixed here).
+test("self-hosting: comparison chains — order/mixed left fold with the middle taken, equality right fold, 4+ order chain is an error tree (decision A)", () => {
+  // The mini parser folds order and mixed chains left
+  // ((a < b) < c) and same-operator equality chains
+  // right, as the TS reader does; genCmp reads the
+  // left-folded tree with the value stage's three-term
+  // rule, so a three-term order chain answers its
+  // middle, a mixed chain answers the oracle's fold,
+  // and a chain whose outer or inner link is equality
+  // family answers !_ where the oracle does. Decision
+  // A (2026-12-04): a same-direction order run reaching
+  // a third operator (four terms) is refused — the TS
+  // reader throws compare-chain; the mini parser marks
+  // the body with the error tree [0, 0], so the def
+  // stays exported and answers !_ while a sibling def
+  // is unaffected.
   const pair = (program: string) => {
     const inst = new WebAssembly.Instance(
       new WebAssembly.Module(runSignCompiler(program)),
@@ -382,8 +390,30 @@ test("self-hosting: a 4+ order chain is an error tree; a 3-term chain keeps the 
   const b = pair("x : 5 > 4 > 3 > 2\nr : 40 + 2");
   assert.equal(b["x"]!()[1], 0);
   assert.deepEqual(b["r"]!(), [42n, 1]);
-  const c = pair("x : 1 < 2 < 3");
-  assert.deepEqual(c["x"]!(), [1n, 1]);
+  const c = pair(
+    [
+      "mid : 0 <= 5 <= 10",
+      "desc : 3 > 2 > 1",
+      "fail : 0 <= 5 < 5",
+      "mix : 1 < 3 > 2",
+      "mix4 : 2 > 1 > 0 < 5",
+      "eqOut : 1 < 2 = 1",
+      "neqIn : 1 != 2 < 3",
+      "eqChain : 1 = 1 = 1",
+      "looseMix : 1 == 1 !== 2",
+      "looseMix2 : 1 !== 2 == 1",
+    ].join("\n"),
+  );
+  assert.deepEqual(c["mid"]!(), [5n, 1]);
+  assert.deepEqual(c["desc"]!(), [2n, 1]);
+  assert.equal(c["fail"]!()[1], 0);
+  assert.deepEqual(c["mix"]!(), [3n, 1]);
+  assert.deepEqual(c["mix4"]!(), [0n, 1]);
+  assert.equal(c["eqOut"]!()[1], 0);
+  assert.equal(c["neqIn"]!()[1], 0);
+  assert.deepEqual(c["eqChain"]!(), [1n, 1]);
+  assert.deepEqual(c["looseMix"]!(), [1n, 1]);
+  assert.deepEqual(c["looseMix2"]!(), [1n, 1]);
 });
 
 test("self-hosting brackets: {}, [] and () are one mark — identical bytes and answers in every position", () => {

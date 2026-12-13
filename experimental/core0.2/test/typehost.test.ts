@@ -441,81 +441,35 @@ test("type.sn pins the Float-spelled unit divergence for a char subject", () => 
   );
 });
 
-/** Pinned divergences — order chains. The chain rule
- *  (a chain records its CENTER term's birth) is
- *  implemented in type.sn's tyOfCmp, mirroring the
- *  oracle's branch order, but the mini parser never
- *  builds a chain tree: parseCmp keeps only the first
- *  comparison of an order chain and the tail leaks
- *  out as a phantom definition (parser.sn's own
- *  documented divergence — the center-taking reading
- *  is not implemented there). So the .st is derived
- *  from the first link alone: where that link is
- *  itself a unit form carrying the center's birth,
- *  the TYPE now agrees and only the size counts the
- *  dropped tail (the first three tests); where it is
- *  not — a Char center beside an Int-spelled unit,
- *  which the unit-form gate does not carry, and a
- *  descending chain whose first link has no unit on
- *  the left — the record differs as well (the last
- *  two). The gap lives in the parser, not in the
- *  comparison typing. */
-test("type.sn pins the order-chain divergence (open center)", () => {
+/** Order chains: the chain rule (a chain records its
+ *  CENTER term's birth) is implemented in type.sn's
+ *  tyOfCmp, mirroring the oracle's branch order, and
+ *  since the 2026-12-13 chain fix the mini parser
+ *  builds the left-folded chain tree, so the written
+ *  chain's record and size now agree with the TS
+ *  oracle — including a Char/UInt center and a
+ *  descending chain, which used to diverge. */
+test("type.sn order chain agrees with the oracle (open center)", () => {
   const program = "w : 0 < y < 10";
-  assert.equal(
-    deriveTypes(program).text,
-    ["w : A", "inputs", "y : A", "sizes", "w : 5"].join("\n"),
-  );
-  assert.equal(
-    runTypeSn(program),
-    ["w : A", "inputs", "y : A", "sizes", "w : 3"].join("\n"),
-  );
+  assert.equal(runTypeSn(program), deriveTypes(program).text);
 });
 
-test("type.sn pins the order-chain divergence (Int center)", () => {
+test("type.sn order chain agrees with the oracle (Int center)", () => {
   const program = "i : 7\ng : 0 < i < 10";
-  assert.equal(
-    deriveTypes(program).text,
-    ["i : Int", "g : Int", "sizes", "i : 1", "g : 5"].join("\n"),
-  );
-  assert.equal(
-    runTypeSn(program),
-    ["i : Int", "g : Int", "sizes", "i : 1", "g : 3"].join("\n"),
-  );
+  assert.equal(runTypeSn(program), deriveTypes(program).text);
 });
 
-test("type.sn pins the order-chain divergence (UInt center)", () => {
+test("type.sn order chain agrees with the oracle (UInt center)", () => {
   const program = "u : 0r10\nd : 0 < u < 100";
-  assert.equal(
-    deriveTypes(program).text,
-    ["u : UInt", "d : UInt", "sizes", "u : 1", "d : 5"].join("\n"),
-  );
-  assert.equal(
-    runTypeSn(program),
-    ["u : UInt", "d : UInt", "sizes", "u : 1", "d : 3"].join("\n"),
-  );
+  assert.equal(runTypeSn(program), deriveTypes(program).text);
 });
 
-test("type.sn pins the order-chain divergence (Char center)", () => {
+test("type.sn order chain agrees with the oracle (Char center)", () => {
   const program = "h : 0u61\ne : 0 < h < 100";
-  assert.equal(
-    deriveTypes(program).text,
-    ["h : Char", "e : Char", "sizes", "h : 1", "e : 5"].join("\n"),
-  );
-  assert.equal(
-    runTypeSn(program),
-    ["h : Char", "e : Int", "sizes", "h : 1", "e : 3"].join("\n"),
-  );
+  assert.equal(runTypeSn(program), deriveTypes(program).text);
 });
 
-test("type.sn pins the order-chain divergence (descending)", () => {
+test("type.sn order chain agrees with the oracle (descending)", () => {
   const program = "u : 0r10\nd : 10 > u > 0";
-  assert.equal(
-    deriveTypes(program).text,
-    ["u : UInt", "d : UInt", "sizes", "u : 1", "d : 5"].join("\n"),
-  );
-  assert.equal(
-    runTypeSn(program),
-    ["u : UInt", "d : Int", "sizes", "u : 1", "d : 3"].join("\n"),
-  );
+  assert.equal(runTypeSn(program), deriveTypes(program).text);
 });
