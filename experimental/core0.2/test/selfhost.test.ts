@@ -29,7 +29,7 @@ type PairExported = (...args: bigint[]) => [bigint, number];
 
 /** The self-hosted compiler is modular: the entry is
  *  the FILE selfhost/main.sn (not a main function),
- *  which spreads the five module files with @~.
+ *  which spreads the six module files with @~.
  *
  *  The harness drives the embedded fixpoint compiler
  *  natively (designer, 2026-12-13: ハーネスを native
@@ -41,7 +41,7 @@ type PairExported = (...args: bigint[]) => [bigint, number];
  *  the compiler under test here is the self-hosted one
  *  itself, and the TS stage remains only as the oracle
  *  the emitted answers are checked against. */
-const moduleNames = ["tools", "lexer", "parser", "front", "codegen"];
+const moduleNames = ["tools", "lexer", "parser", "front", "codegen", "llvm"];
 const moduleSources = new Map(
   moduleNames.map((n) => [
     n,
@@ -1009,20 +1009,20 @@ nativeTest("self-hosting regression: a bundle past the old harness capacity enco
  *  ladder rung (per-module stage 1, merge, analyze, gen)
  *  takes minutes and gigabytes of RSS in this sandbox,
  *  and the ladder is run as its own checkpoint whenever
- *  the compiler sources move (most recently the mini
- *  CSE projection slice: C2 == C3 byte-identical,
- *  1,549,538B). The bodies are the native ladder itself,
+ *  the compiler sources move (most recently the llvm.sn
+ *  main-wiring slice: C1 == C2 byte-identical,
+ *  2,743,992B). The bodies are the native ladder itself,
  *  so unskipping them on a roomier host re-proves the
  *  fixpoint in-suite. */
 const fixpointSkip =
-  "a full native --split ladder rung takes minutes and gigabytes of RSS; the ladder is run as its own checkpoint when the compiler sources move (C2 == C3 byte-identical at the last rung)";
+  "a full native --split ladder rung takes minutes and gigabytes of RSS; the ladder is run as its own checkpoint when the compiler sources move (C1 == C2 byte-identical at the last rung)";
 
 test(
   "self-hosting stage 3: bootstrap fixpoint — the Sign-written compiler compiles itself, byte for byte",
   { skip: fixpointSkip },
   () => {
     // The embedded fixpoint, driven natively in --split
-    // mode over main.sn and the five module bundle,
+    // mode over main.sn and the six module bundle,
     // reproduces itself byte for byte.
     const rebuilt = compileSplitNative(mainSource, moduleSources);
     const embedded = readFileSyncFs(embeddedCompiler());

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,8 +11,9 @@ import {
   runSeqNative,
 } from "./native-harness.js";
 
-/** llvm.sn — the Sign-written LLVM IR emitter, third
- *  slice — is a standalone module in type.sn's shape: it
+/** llvm.sn — the Sign-written LLVM IR emitter, fourth
+ *  slice — is wired into main.sn (llvm@~) and also runs
+ *  standalone in type.sn's shape: it
  *  spreads tools / lexer / parser with @~, reads the
  *  program handed in through its `src` input (Int code
  *  points), and answers LLVM IR text as the exported
@@ -47,6 +48,21 @@ import {
  *  with the source name in the preceding comment, so a
  *  name that is not an LLVM identifier cannot break the
  *  module.
+ *
+ *  Slice 4 adds presence erasure in the TS emitter's kp
+ *  direction: a definition proven always-present (literal,
+ *  closed `+ - *` over kp operands, `/ %` by a nonzero
+ *  literal, kp value name, kp call with kp arguments,
+ *  `&` both kp, `|` either kp, a branch block whose row
+ *  scan reaches a deciding present row; plain seats and
+ *  scalar result only) joins a least fixpoint and gets a
+ *  bare twin `@sign.<id>.bare` taking and returning bare
+ *  i64 beside its pair definition. Kp call sites and kp
+ *  value getters call the twin directly, erasing the
+ *  presence branch/extract/phi. Comparisons, vessels,
+ *  bracket seats, and recursion (no countdown proof) stay
+ *  pair-only — named limits, never guessed. The driver
+ *  reaches the same export as `sign --llvm` (direct mode).
  *
  *  The harness compiles llvm.sn once with the embedded
  *  fixpoint compiler in --split mode over its module
@@ -126,6 +142,45 @@ function runIr(ir: string, calls: string[]): string[] {
   return out.split("\n").filter((l) => l.length > 0);
 }
 
+/** Build the emitted IR and print bare-twin calls
+ *  (plain i64 answers). */
+function runIrBare(ir: string, calls: string[]): string[] {
+  const dir = mkdtempSync(join(tmpdir(), "sign-llvmhost-bare-"));
+  const ll = join(dir, "prog.ll");
+  const c = join(dir, "main.c");
+  const exe = join(dir, "prog");
+  writeFileSync(ll, ir);
+  writeFileSync(
+    c,
+    [
+      "#include <stdio.h>",
+      "#include <stdint.h>",
+      ...calls.map((call) => {
+        const sym = call.split("(")[0]!;
+        const argc = call.includes("()")
+          ? 0
+          : call.split("(")[1]!.split(",").length;
+        const proto = Array.from({ length: argc }, () => "int64_t").join(", ");
+        return `extern int64_t ${sym.replace(/\./g, "_")}(${proto}) asm("${sym}");`;
+      }),
+      "int main(void) {",
+      ...calls.map(
+        (call) =>
+          `  printf("%lld\\n", (long long)${call.replace(/\./g, "_")});`,
+      ),
+      "  return 0;",
+      "}",
+      "",
+    ].join("\n"),
+  );
+  execFileSync("clang", ["-O2", ll, c, "-o", exe], {
+    encoding: "utf8",
+    timeout: 60000,
+  });
+  const out = execFileSync(exe, [], { encoding: "utf8", timeout: 15000 });
+  return out.split("\n").filter((l) => l.length > 0);
+}
+
 const program = [
   "x : 12 + 34",
   "y : x * 2",
@@ -140,7 +195,7 @@ const program = [
   "",
 ].join("\n");
 
-nativeTest("llvm.sn slice 3: arithmetic and comparison pairs match the oracle", () => {
+nativeTest("llvm.sn slice 4: arithmetic and comparison pairs match the oracle", () => {
   const ir = runLlvmSn(program);
   // The slice boundary is named in the IR, not silent:
   // the range and its caller are skipped by name, the
@@ -182,7 +237,7 @@ nativeTest("llvm.sn slice 3: arithmetic and comparison pairs match the oracle", 
   ]);
 });
 
-nativeTest("llvm.sn slice 3: presence — void, rescue, chains, surviving arithmetic", () => {
+nativeTest("llvm.sn slice 4: presence — void, rescue, chains, surviving arithmetic", () => {
   const src = [
     "lt : 1 < 2",
     "ge : 2 < 1",
@@ -230,7 +285,7 @@ nativeTest("llvm.sn slice 3: presence — void, rescue, chains, surviving arithm
   });
 });
 
-nativeTest("llvm.sn slice 3: branch blocks, recursion, void-argument calls", () => {
+nativeTest("llvm.sn slice 4: branch blocks, recursion, void-argument calls", () => {
   const src = [
     "abs : n ?",
     "\tn < 0 : 0 - n",
@@ -282,7 +337,7 @@ nativeTest("llvm.sn slice 3: branch blocks, recursion, void-argument calls", () 
   assert.match(lines[8]!, / 0$/);
 });
 
-nativeTest("llvm.sn slice 3: forward reference emits a plain call", () => {
+nativeTest("llvm.sn slice 4: forward reference emits a plain call", () => {
   const src = [
     "twice1 : n ? (step n)",
     "step : n ? n * 2 + 1",
@@ -294,7 +349,7 @@ nativeTest("llvm.sn slice 3: forward reference emits a plain call", () => {
   assert.deepEqual(lines, ["43 1"]);
 });
 
-nativeTest("llvm.sn slice 3: division and modulo match the oracle", () => {
+nativeTest("llvm.sn slice 4: division and modulo match the oracle", () => {
   const src = [
     "a : 7 / 2",
     "b : (0 - 7) / 2",
@@ -329,7 +384,7 @@ nativeTest("llvm.sn slice 3: division and modulo match the oracle", () => {
   });
 });
 
-nativeTest("llvm.sn slice 3: vessels, get, slice, bracket seats", () => {
+nativeTest("llvm.sn slice 4: vessels, get, slice, bracket seats", () => {
   const src = [
     "xs : [10 20 30]",
     "a : xs ' 0",
@@ -401,4 +456,96 @@ nativeTest("llvm.sn slice 3: vessels, get, slice, bracket seats", () => {
   ]);
   // A void bracket seat destructures to void names.
   assert.match(lines[14]!, / 0$/);
+});
+
+nativeTest("llvm.sn slice 4: kp bare twins erase the pair at proven sites", () => {
+  const src = [
+    "x : 12 + 34",
+    "y : x * 2",
+    "f : a b ? a + b",
+    "r : f x y",
+    "half : n ? n / 2",
+    "m : half 9",
+    "abs : n ?",
+    "\tn < 0 : 0 - n",
+    "\tn",
+    "rescue : !_ | 7",
+    "cmp : 1 < 2",
+    "pick : n ?",
+    "\tn = 1 : 10",
+    "\tn = 2 : 20",
+    "fib : n ?",
+    "\tn < 2 : n",
+    "\t(fib (n - 1)) + (fib (n - 2))",
+    "xs : [10 20 30]",
+    "sum : [h ~rest] ? h",
+    "andVoid : !_ & 7",
+    "survive : !_ + 5",
+    "voidCall : f !_ 3",
+    "",
+  ].join("\n");
+  const ir = runLlvmSn(src);
+  // Proven-present definitions get a bare twin; the
+  // comparison, the fall-through block, recursion, the
+  // vessel, the bracket seat, and the unproven shapes
+  // stay pair-only (named limits).
+  for (const name of ["x", "y", "f", "r", "half", "m", "abs", "rescue"]) {
+    assert.match(
+      ir,
+      new RegExp(`define i64 @${symbolOf(ir, name)}\\.bare\\(`),
+      `${name} bare twin`,
+    );
+  }
+  for (const name of ["cmp", "pick", "fib", "xs", "sum", "andVoid", "survive", "voidCall"]) {
+    assert.doesNotMatch(
+      ir,
+      new RegExp(`define i64 @${symbolOf(ir, name)}\\.bare\\(`),
+      `${name} has no bare twin`,
+    );
+  }
+  // Kp call sites call the twin directly.
+  assert.match(ir, new RegExp(`call i64 @${symbolOf(ir, "f")}\\.bare\\(`));
+  assert.match(ir, new RegExp(`call i64 @${symbolOf(ir, "half")}\\.bare\\(`));
+  const bare = runIrBare(ir, [
+    `${symbolOf(ir, "x")}.bare()`,
+    `${symbolOf(ir, "r")}.bare()`,
+    `${symbolOf(ir, "m")}.bare()`,
+    `${symbolOf(ir, "f")}.bare(3, 4)`,
+    `${symbolOf(ir, "half")}.bare(9)`,
+    `${symbolOf(ir, "abs")}.bare(-5)`,
+    `${symbolOf(ir, "abs")}.bare(5)`,
+    `${symbolOf(ir, "rescue")}.bare()`,
+  ]);
+  assert.deepEqual(bare, ["46", "138", "4", "7", "4", "5", "5", "7"]);
+  const lines = runIr(ir, [
+    `${symbolOf(ir, "r")}()`,
+    `${symbolOf(ir, "survive")}()`,
+    `${symbolOf(ir, "cmp")}()`,
+    `${symbolOf(ir, "voidCall")}()`,
+  ]);
+  assert.deepEqual(lines.slice(0, 3), ["138 1", "5 1", "1 1"]);
+  assert.match(lines[3]!, / 0$/);
+});
+
+nativeTest("llvm.sn slice 4: sign --llvm driver emits IR via the ir export", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sign-llvm-driver-"));
+  const input = join(dir, "prog.sn");
+  const out = join(dir, "prog.ll");
+  writeFileSync(input, "x : 12 + 34\ny : x * 2\n");
+  const signMjs = new URL("../../bin/sign.mjs", import.meta.url).pathname;
+  execFileSync(process.execPath, [signMjs, "--llvm", input, "-o", out, "--quiet"], {
+    encoding: "utf8",
+    timeout: 120000,
+  });
+  const ir = readFileSync(out, "utf8");
+  assert.match(ir, /^; Sign-written LLVM emitter, slice 4/m);
+  assert.match(ir, new RegExp(`define i64 @${symbolOf(ir, "y")}\\.bare\\(`));
+  assert.deepEqual(runIr(ir, [`${symbolOf(ir, "y")}()`]), ["92 1"]);
+  // --split/--cut with --llvm is a named limit, exit 2.
+  const bad = spawnSync(process.execPath, [signMjs, "--llvm", "--split", input], {
+    encoding: "utf8",
+    timeout: 60000,
+  });
+  assert.equal(bad.status, 2);
+  assert.match(bad.stderr, /--llvm is direct-mode only/);
 });

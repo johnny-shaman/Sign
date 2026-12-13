@@ -2,9 +2,10 @@
 // sign — compiler driver for the fixpoint Sign compiler.
 //
 // The compiler inside is the self-hosted fixpoint binary
-// (mini cond-get/arm-projection CSE: C2 == C3 byte-identical via the
-// native split ladder, 2026-12-13, 1,505,042B, sha256
-// a4c1316e…; see bin/README.md), embedded as base64
+// (llvm.sn wired into main.sn with kp bare twins: C1 == C2
+// byte-identical via the native split ladder, 2026-12-14,
+// 2,743,992B, sha256 f4af2df0…; see bin/README.md),
+// embedded as base64
 // text in compiler-wasm.mjs and sha256-checked before use.
 // This driver only feeds inputs and carries phase files; all
 // compilation is done by the Sign-written compiler itself.
@@ -12,10 +13,17 @@
 // Usage:
 //   sign input.sn [-o out.wasm] [--st file.st] [--pkgs dir]
 //                  [--split | --cut] [--quiet]
+//   sign --llvm input.sn [-o out.ll] [--pkgs dir] [--quiet]
 //   sign --version | --help
 //
 // Modes:
 //   direct (default)  one compiler instance, bytes export.
+//   --llvm            one compiler instance, ir export: LLVM
+//                     IR text from the Sign-written emitter
+//                     (llvm.sn, wired into main.sn). Direct
+//                     mode only; --split/--cut phase files
+//                     carry stage1 for bytes generation, not
+//                     ir (named limit).
 //   --cut             stage1 -> analysis -> gen, each in a
 //                     fresh process/heap (phase files).
 //   --split           per-package stage1 in fresh processes,
@@ -96,7 +104,14 @@ function instantiate() {
     for (let i = 0; i < len; i++) out[i] = Number(mem().getBigInt64(Number(addr) + 8 * (i + 1), true));
     return out;
   };
-  return { inst, memory, mem, setInputs, readBytes, heap: () => Number(inst.exports.heapTop.value) };
+  const readSeq = (addr) => {
+    const len = Number(mem().getBigInt64(Number(addr), true));
+    if (!(len >= 0) || len > 500000000) throw new Error(`implausible output length ${len}`);
+    const codes = [];
+    for (let i = 0; i < len; i++) codes.push(Number(mem().getBigInt64(Number(addr) + 8 * (i + 1), true)));
+    return String.fromCodePoint(...codes);
+  };
+  return { inst, memory, mem, setInputs, readBytes, readSeq, heap: () => Number(inst.exports.heapTop.value) };
 }
 
 // ---- words phase files (i64 LE, length word first) --------------
@@ -246,6 +261,17 @@ function compileDirect(src, pkgs, st) {
   return c.readBytes(addr);
 }
 
+function compileLlvmDirect(src, pkgs, st) {
+  const c = instantiate();
+  if (typeof c.inst.exports.ir !== "function") {
+    throw new Error("embedded compiler has no ir export (llvm.sn is not wired into this fixpoint)");
+  }
+  c.setInputs(src, pkgs, st);
+  const [addr, present] = c.inst.exports.ir();
+  if (!present) throw new Error("compiler answered !_ (ir)");
+  return c.readSeq(addr);
+}
+
 function compileCut(src, pkgs, st, dir) {
   const words = join(dir, "stage1.words");
   runWorker("stage1", { src, pkgs, st, outWords: words }, dir, "stage1");
@@ -289,6 +315,7 @@ function compileSplit(src, pkgs, st, dir) {
 const USAGE = `sign — Sign compiler driver (fixpoint compiler ${COMPILER_SHA256.slice(0, 12)}…)
 usage: sign input.sn [-o out.wasm] [--st file.st] [--pkgs dir]
              [--split | --cut] [--quiet]
+       sign --llvm input.sn [-o out.ll] [--pkgs dir] [--quiet]
        sign --version | --help`;
 
 function main(argv) {
@@ -299,7 +326,7 @@ function main(argv) {
     console.log(JSON.stringify(fn(cfg)));
     return;
   }
-  let input = null, out = null, stPath = null, pkgsDir = null, mode = "direct", quiet = false;
+  let input = null, out = null, stPath = null, pkgsDir = null, mode = "direct", quiet = false, llvm = false;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--help" || a === "-h") { console.log(USAGE); return; }
@@ -307,6 +334,7 @@ function main(argv) {
     else if (a === "-o") out = argv[++i];
     else if (a === "--st") stPath = argv[++i];
     else if (a === "--pkgs") pkgsDir = argv[++i];
+    else if (a === "--llvm") llvm = true;
     else if (a === "--split") mode = "split";
     else if (a === "--cut") mode = "cut";
     else if (a === "--quiet" || a === "-q") quiet = true;
@@ -315,6 +343,10 @@ function main(argv) {
     else { console.error(`sign: unexpected argument ${a}\n${USAGE}`); process.exit(2); }
   }
   if (!input) { console.error(USAGE); process.exit(2); }
+  if (llvm && mode !== "direct") {
+    console.error("sign: --llvm is direct-mode only (named limit: --split/--cut phase files carry stage1 for bytes generation, not ir)");
+    process.exit(2);
+  }
   if (!existsSync(input)) { console.error(`sign: no such input ${input}`); process.exit(1); }
   const src = readFileSync(input, "utf8");
   const st = stPath ? readFileSync(stPath, "utf8") : "";
@@ -324,8 +356,20 @@ function main(argv) {
       pkgs[basename(f, ".sn")] = readFileSync(join(pkgsDir, f), "utf8");
     }
   }
-  out ??= join(dirname(input), `${basename(input).replace(/\.sn$/, "")}.wasm`);
+  out ??= join(dirname(input), `${basename(input).replace(/\.sn$/, "")}.${llvm ? "ll" : "wasm"}`);
   const t0 = Date.now();
+  if (llvm) {
+    const ir = compileLlvmDirect(src, pkgs, st);
+    if (!ir.startsWith("; Sign-written LLVM emitter")) {
+      throw new Error("ir export did not answer LLVM IR text");
+    }
+    writeFileSync(out, ir);
+    if (!quiet) {
+      const b = Buffer.from(ir, "utf8");
+      console.log(`${out}: ${b.length}B sha256 ${sha256(b)} (llvm, ${Date.now() - t0}ms)`);
+    }
+    return;
+  }
   let bytes;
   if (mode === "direct") {
     bytes = compileDirect(src, pkgs, st);

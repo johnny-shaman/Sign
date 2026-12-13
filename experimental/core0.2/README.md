@@ -1916,6 +1916,54 @@ front.sn (the substitution candidates mirror the
 TS rule: Int and Char), so a UInt definition is
 shared through its memo cell, not substituted.
 
+## The LLVM emitter, self-hosted (`selfhost/llvm.sn`)
+
+The LLVM IR emitter is also written in Sign and, since
+2026-12-14, wired into the compiler itself: `main.sn`
+spreads it as the sixth module (`llvm@~`, beside
+tools/lexer/parser/front/codegen), and its `#ir` face is
+an export of the fixpoint compiler next to `bytes`. The
+driver reaches it as `sign --llvm input.sn [-o out.ll]`
+(direct mode; `--split`/`--cut` phase files carry stage1
+for bytes generation, not `ir` — a named limit). The same
+file still runs standalone in type.sn's shape, which is
+how `test/llvmhost.test.ts` drives it.
+
+The slice carries presence pairs `{ i64, i1 }` for value
+and function definitions whose seats are plain names or
+bracket seats (`[x ~xs]`, `[x y]`): literals, `!_`, seat
+and value names, `+ - * / %` (a void side survives on the
+other; division by zero and `INT_MIN / -1` are void),
+comparisons and chains, `&`, `|` rescue, branch blocks,
+vessel construction with scalar items, positional get
+and open slice, and calls to known definitions (a call
+fires only when every argument is present). A vessel is
+a malloc'd record carried as an i64 pointer; the empty
+vessel is void. Scalar/vessel kinds are tracked
+statically, and a definition outside the slice — or
+calling outside it — is named in an IR comment
+(`; <name> sign.<id>: outside the slice`), never silently
+dropped or guessed at.
+
+Presence erasure follows the TS emitter's kp direction:
+a definition proven always-present (literal, closed
+`+ - *` over kp operands, `/ %` by a nonzero literal,
+kp value name, kp call with kp arguments, `&` both kp,
+`|` either kp, a branch block whose row scan reaches a
+deciding present row; plain seats and a scalar result
+only) joins a least fixpoint and gets a bare twin
+`@sign.<id>.bare` taking and returning bare i64 beside
+its pair definition. Kp call sites and kp value getters
+call the twin directly, erasing the presence branch,
+extract, and phi there. Comparisons, vessels, bracket
+seats, surviving-side arithmetic, division by a
+non-literal, and recursion (no countdown proof in this
+slice) stay pair-only — named limits of the proof, not
+silent approximations. The twin's body reuses the pair
+body with seat presence `true`, so presence computation
+remains inside the twin; erasure is at the twin ABI and
+the proven call sites, and clang folds the rest.
+
 ## Packages — the egg (prefix `#`, postfix `@`)
 
 The seed of the package system, in the reader, so

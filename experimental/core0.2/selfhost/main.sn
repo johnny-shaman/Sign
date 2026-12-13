@@ -12,6 +12,7 @@ lexer@~
 parser@~
 front@~
 codegen@~
+llvm@~
 
 `字句解析の結果: トークンは [種, 値] の組が平たく並ぶ (先頭の番兵 [0 0] を落とす)`
 lexed : lexAll src
