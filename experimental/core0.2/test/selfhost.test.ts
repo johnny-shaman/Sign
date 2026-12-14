@@ -1011,7 +1011,7 @@ nativeTest("self-hosting regression: a bundle past the old harness capacity enco
  *  and the ladder is run as its own checkpoint whenever
  *  the compiler sources move (most recently the llvm.sn
  *  main-wiring slice: C1 == C2 byte-identical,
- *  2,743,992B). The bodies are the native ladder itself,
+ *  2,748,640B). The bodies are the native ladder itself,
  *  so unskipping them on a roomier host re-proves the
  *  fixpoint in-suite. */
 const fixpointSkip =

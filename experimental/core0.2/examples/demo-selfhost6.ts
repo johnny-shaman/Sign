@@ -2,7 +2,7 @@
  * Demo: the self-hosted compiler, modularized plainly.
  *
  * The monolith compiler.sn is split along its own
- * section boundaries into five module files plus the
+ * section boundaries into six module files plus the
  * entry file — the entry is the FILE main.sn, not a
  * main function (the user's ruling):
  *
@@ -12,7 +12,8 @@
  *     front.sn    package expansion, the .st reader,
  *                 stage 1
  *     codegen.sn  definitions -> the WASM binary
- *     main.sn     the header comment, the five @~
+ *     llvm.sn     definitions -> LLVM IR text
+ *     main.sn     the header comment, the six @~
  *                 spreads, and the driver definitions
  *
  * Each module spreads what it needs with its own @~
@@ -78,7 +79,7 @@ interface Memory {
 }
 
 const selfhost = "../../selfhost/";
-const moduleNames = ["tools", "lexer", "parser", "front", "codegen"];
+const moduleNames = ["tools", "lexer", "parser", "front", "codegen", "llvm"];
 const moduleSources = new Map(
   moduleNames.map((n) => [
     n,
@@ -191,7 +192,7 @@ const cellOf = (name: string): number =>
   (compiled.inputs.find((i) => i.name === name) as { cell: number }).cell;
 const c1Cells = { src: cellOf("src"), pkgs: cellOf("pkgs"), st: cellOf("stText") };
 console.log(
-  `第1段 (TS コンパイラ): main.sn + 5モジュール → C1 ${compiled.wasm.length} バイト (skip ${compiled.skipped.length})`,
+  `第1段 (TS コンパイラ): main.sn + 6モジュール → C1 ${compiled.wasm.length} バイト (skip ${compiled.skipped.length})`,
 );
 const c1Module = new WebAssembly.Module(compiled.wasm);
 const c2 = runBytesBig(c1Module, c1Cells, mainSource, moduleSources);

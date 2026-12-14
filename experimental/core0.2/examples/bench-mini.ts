@@ -90,12 +90,12 @@ interface WebAssemblyMemory {
 }
 
 /** The self-hosted compiler is modular: the entry is
- *  the FILE selfhost/main.sn, which spreads the five
+ *  the FILE selfhost/main.sn, which spreads the six
  *  module files with @~. The flat concatenation is what
  *  the type derivation sees. (The harness path of
  *  test/selfhost.test.ts, replicated the way the demos
  *  replicate it.) */
-const moduleNames = ["tools", "lexer", "parser", "front", "codegen"];
+const moduleNames = ["tools", "lexer", "parser", "front", "codegen", "llvm"];
 const moduleSources = new Map(
   moduleNames.map((n) => [
     n,

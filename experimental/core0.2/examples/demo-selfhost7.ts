@@ -79,7 +79,7 @@ interface Memory {
 }
 
 const selfhost = "../../selfhost/";
-const moduleNames = ["tools", "lexer", "parser", "front", "codegen"];
+const moduleNames = ["tools", "lexer", "parser", "front", "codegen", "llvm"];
 const moduleSources = new Map(
   moduleNames.map((n) => [
     n,
@@ -127,7 +127,7 @@ function functionCount(bytes: Uint8Array): number {
 console.log("--- program ---");
 console.log("`demo62 — 値定義は一度だけ計算して共有する: mini 発行系へのメモ化 parity 移植`");
 const totalDefs = defCount(flatSource);
-console.log(`モジュール化されたコンパイラ: ${totalDefs} 定義 (tools/lexer/parser/front/codegen + main.sn の接着部)`);
+console.log(`モジュール化されたコンパイラ: ${totalDefs} 定義 (tools/lexer/parser/front/codegen/llvm + main.sn の接着部)`);
 
 /** Encode a package bundle the way the compiler's
  *  pkgs input states it. */
@@ -258,7 +258,7 @@ const cellOf = (name: string): number =>
   (compiled.inputs.find((i) => i.name === name) as { cell: number }).cell;
 const c1Cells = { src: cellOf("src"), pkgs: cellOf("pkgs"), st: cellOf("stText") };
 console.log(
-  `第1段 (TS コンパイラ): main.sn + 5モジュール → C1 ${compiled.wasm.length} バイト (skip ${compiled.skipped.length})`,
+  `第1段 (TS コンパイラ): main.sn + 6モジュール → C1 ${compiled.wasm.length} バイト (skip ${compiled.skipped.length})`,
 );
 const c1Module = new WebAssembly.Module(compiled.wasm);
 const c2 = runBytesBig(c1Module, c1Cells, mainSource, moduleSources);

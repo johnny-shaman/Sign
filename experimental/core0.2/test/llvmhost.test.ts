@@ -29,8 +29,8 @@ import {
  *  INT_MIN / -1 are void), comparisons (equality and
  *  order families, chains taking the middle), `&`,
  *  `|` rescue, branch blocks, brackets, vessel
- *  construction `[a b c]` (void items drop, scalar
- *  items only), positional get and open slice over a
+ *  construction `[a b c]` (void items drop, items
+ *  all one depth — nested vessels admitted), positional get and open slice over a
  *  vessel, and calls to known definitions — a call
  *  fires only when every argument is present,
  *  otherwise the pair is void. A vessel is a malloc'd
@@ -38,7 +38,7 @@ import {
  *  as an i64 pointer; the empty vessel is void.
  *  Scalar/vessel kinds are tracked statically, so a
  *  kind-mismatched call or operation is outside the
- *  slice. A definition outside the slice (nested
+ *  slice. A definition outside the slice (mixed-depth
  *  vessel, range, structure, ...) is named in an IR
  *  comment
  *  (`; <name> sign.<id>: outside the slice`) instead
@@ -411,13 +411,20 @@ nativeTest("llvm.sn slice 4: vessels, get, slice, bracket seats", () => {
     "n : (tail [9]) ' 0",
     "badCall : sum 3",
     "badArith : [1 2] + 1",
-    "nest : [1 [2 3]]",
+    "nest : [[1 2] [3 4]]",
+    "o : (nest ' 1) ' 0",
+    "p2 : (nest ' 0) ' 1",
+    "deep : [[[7 8] [9 10]] [[11 12] [13 14]]]",
+    "q : ((deep ' 0) ' 1) ' 0",
+    "r2 : ((nest ' 1~) ' 0) ' 1",
+    "mixed : [1 [2 3]]",
     "",
   ].join("\n");
   const ir = runLlvmSn(src);
-  // Kind mismatches and nested vessels are named skips,
-  // never silently miscompiled.
-  for (const name of ["badCall", "badArith", "nest"]) {
+  // Kind mismatches and mixed-depth vessels are named
+  // skips, never silently miscompiled. Nested vessels
+  // of one depth are admitted (o/p2/q/r2 below).
+  for (const name of ["badCall", "badArith", "mixed"]) {
     assert.match(ir, new RegExp(`^; ${name} sign\\.\\d+: outside the slice$`, "m"), name);
     assert.doesNotMatch(ir, new RegExp(`define \\{ i64, i1 \\} @${symbolOf(ir, name)}\\b`), name);
   }
@@ -437,6 +444,10 @@ nativeTest("llvm.sn slice 4: vessels, get, slice, bracket seats", () => {
     `${symbolOf(ir, "m")}()`,
     `${symbolOf(ir, "n")}()`,
     `${symbolOf(ir, "sum")}(0, false)`,
+    `${symbolOf(ir, "o")}()`,
+    `${symbolOf(ir, "p2")}()`,
+    `${symbolOf(ir, "q")}()`,
+    `${symbolOf(ir, "r2")}()`,
   ]);
   assert.deepEqual(lines.slice(0, 14), [
     "10 1",
@@ -456,6 +467,9 @@ nativeTest("llvm.sn slice 4: vessels, get, slice, bracket seats", () => {
   ]);
   // A void bracket seat destructures to void names.
   assert.match(lines[14]!, / 0$/);
+  // Nested vessels: get peels one depth at a time,
+  // slice keeps the depth.
+  assert.deepEqual(lines.slice(15), ["3 1", "2 1", "9 1", "4 1"]);
 });
 
 nativeTest("llvm.sn slice 4: kp bare twins erase the pair at proven sites", () => {

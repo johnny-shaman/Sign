@@ -918,9 +918,10 @@ llDkEqualStep : [~ea] [~eb] [~a] [~b] ?
 
 `本体の形からの種類の見当: 構築・スライス・器の名前や呼び出しが器なら器`
 llSynKind : [~tree] [~env] [~dk] ?
-	tree ' 0 = 16 : 1
-	tree ' 0 = 6 : 1
-	tree ' 0 = 15 & (tree ' 1) ' 0 = 16 : 1
+	tree ' 0 = 16 : llSynItems (tree ' 1) env dk
+	tree ' 0 = 5 : llSynGet (llSynKind (tree ' 1) env dk)
+	tree ' 0 = 6 : llSynKind (tree ' 1) env dk
+	tree ' 0 = 15 & (tree ' 1) ' 0 = 16 : llSynItems ((tree ' 1) ' 1) env dk
 	tree ' 0 = 15 : llSynKind (tree ' 1) env dk
 	tree ' 0 = 2 : llSynName (tree ' 1) env dk
 	tree ' 0 = 4 : llSynDefKind (tree ' 1) dk
@@ -938,8 +939,20 @@ llSynDefKind : id [~dk] ?
 	0
 
 llSynLogic : [~tree] [~env] [~dk] ?
-	(llSynKind (tree ' 1) env dk) = 1 : 1
-	llSynKind (tree ' 2) env dk
+	llSynMax (llSynKind (tree ' 1) env dk) (llSynKind (tree ' 2) env dk)
+
+llSynGet : k ?
+	k >= 1 : k - 1
+	0
+
+`構築の見当の深さ: 要素の最大の深さ + 1 (空は1)`
+llSynItems : [~items] [~env] [~dk] ?
+	llSynItemsGo items env dk 0
+
+llSynItemsGo : [~items] [~env] [~dk] acc ?
+	items ' 1 : llSynItemsGo (tailC items) env dk (llSynMax acc ((llSynKind (headC items) env dk) + 1))
+	acc >= 1 : acc
+	1
 
 llSynRows : [~rows] [~env] [~dk] acc ?
 	rows ' 1 : llSynRowStep (headC rows) (tailC rows) env dk acc
@@ -953,7 +966,7 @@ llSynMax : a b ?
 	a >= b : a
 	b
 
-`==== 本体の種類判定: 0 スカラー / 1 器 / -1 スライスの外 ====`
+`==== 本体の種類判定: 深さ (0 スカラー / 1 器 / 2 入れ子の器 ...) / -1 スライスの外 ====`
 
 llKind : [~tree] [~ctx] ?
 	tree ' 0 = 1 : 0
@@ -993,27 +1006,37 @@ llKindLogicJoin : a b ?
 	0 - 1
 
 llKindGet : [~tree] [~ctx] ?
-	(llKind (tree ' 1) ctx) = 1 : 0
+	llKindGetGo (llKind (tree ' 1) ctx)
+
+llKindGetGo : k ?
+	k >= 1 : k - 1
 	0 - 1
 
 llKindSlice : [~tree] [~ctx] ?
-	(llKind (tree ' 1) ctx) = 1 : 1
+	llKindSliceGo (llKind (tree ' 1) ctx)
+
+llKindSliceGo : k ?
+	k >= 1 : k
 	0 - 1
 
 llKindBracket : [~tree] [~ctx] ?
 	(tree ' 1) ' 0 = 16 : llKindConstruct (tree ' 1) ctx
 	llKind (tree ' 1) ctx
 
-`構築: 要素は全部スカラー (入れ子の器はスライスの外)。空の構築は器の !_`
+`構築: 要素は全部同じ深さ (入れ子の器も可、混ざるとスライスの外)。空の構築は深さ1の器の !_`
 llKindConstruct : [~tree] [~ctx] ?
 	llKindItems (tree ' 1) ctx
 
 llKindItems : [~items] [~ctx] ?
-	items ' 1 : llKindItemStep (headC items) (tailC items) ctx
+	llKindItemsGo items ctx (0 - 2)
+
+llKindItemsGo : [~items] [~ctx] acc ?
+	items ' 1 : llKindItemsStep (headC items) (tailC items) ctx acc
+	acc >= 0 : acc + 1
 	1
 
-llKindItemStep : [~item] [~rest] [~ctx] ?
-	(llKind item ctx) = 0 : llKindItems rest ctx
+llKindItemsStep : [~item] [~rest] [~ctx] acc ?
+	(llKind item ctx) >= 0 & (acc = 0 - 2 | (llKind item ctx) = acc) : llKindItemsGo rest ctx (llKind item ctx)
 	0 - 1
 
 llKindCall : [~tree] [~ctx] ?
@@ -1337,21 +1360,21 @@ llBareValue : merge [~accT] [~phiV] [~phiP] kind lab [[~vt] [~vv] [~vp] vn vcur 
 	[llCat (llCat accT vt) (llCat (llBrText merge) (llMergeText merge phiV phiP vv vp vcur vn)), llTempRef vn, llTempRef (vn + 1), vn + 2, merge, vlab, llKindJoin kind vk]
 
 `==== 器: 構築・get・スライス ====`
-`器の値はレコードへのポインタを i64 に潰した物で、空の器は null で presence false。要素はスカラーだけ`
+`器の値はレコードへのポインタを i64 に潰した物で、空の器は null で presence false。要素は同じ深さで揃う (入れ子可)`
 
 `構築: 要素を順に @sign.rt.append で足す (! _ の要素は helper が落とす)。最後にポインタを i64 へ`
 llExprConstruct : [~items] [~ctx] n cur lab ?
-	llConstructGo items ctx n cur lab llEmpty llTxtNull
+	llConstructGo items ctx n cur lab llEmpty llTxtNull 1
 
-llConstructGo : [~items] [~ctx] n cur lab [~accT] [~ptr] ?
+llConstructGo : [~items] [~ctx] n cur lab [~accT] [~ptr] kind ?
 	items ' 1 : llConstructStep (headC items) (tailC items) ctx accT ptr (llExpr (headC items) ctx n cur lab)
-	llConstructEnd accT ptr n cur lab
+	llConstructEnd accT ptr n cur lab kind
 
-llConstructStep : [~item] [~rest] [~ctx] [~accT] [~ptr] [[~t] [~v] [~p] n cur lab ~tl] ?
-	llConstructGo rest ctx (n + 1) cur lab (llCat (llCat accT t) (llInst n (llCat (llCat (llCat (llCat (llCat llTxtCallAppend ptr) llTxtComma) (llCat llTxtI64 v)) llTxtComma) (llCat (llCat llTxtI1 p) (llCat llTxtClose llTxtNl))))) (llTempRef n)
+llConstructStep : [~item] [~rest] [~ctx] [~accT] [~ptr] [[~t] [~v] [~p] n cur lab ak] ?
+	llConstructGo rest ctx (n + 1) cur lab (llCat (llCat accT t) (llInst n (llCat (llCat (llCat (llCat (llCat llTxtCallAppend ptr) llTxtComma) (llCat llTxtI64 v)) llTxtComma) (llCat (llCat llTxtI1 p) (llCat llTxtClose llTxtNl))))) (llTempRef n) (ak + 1)
 
-llConstructEnd : [~accT] [~ptr] n cur lab ?
-	[llCat accT (llCat (llInst n (llCat (llCat llTxtPtrToInt ptr) llTxtToI64)) (llInst (n + 1) (llCat (llCat (llCat llTxtIcmpNePtr ptr) llTxtComma) (llCat llTxtNull llTxtNl)))), llTempRef n, llTempRef (n + 1), n + 2, cur, lab, 1]
+llConstructEnd : [~accT] [~ptr] n cur lab kind ?
+	[llCat accT (llCat (llInst n (llCat (llCat llTxtPtrToInt ptr) llTxtToI64)) (llInst (n + 1) (llCat (llCat (llCat llTxtIcmpNePtr ptr) llTxtComma) (llCat llTxtNull llTxtNl)))), llTempRef n, llTempRef (n + 1), n + 2, cur, lab, kind]
 
 `器の被演算子をポインタへ戻し、presence が無ければ null に倒す: [命令テキスト, ポインタの被演算子, 次の一時番号, 0]`
 llVesselPtr : [~v] [~p] n ?
@@ -1370,21 +1393,21 @@ llVesselPtrNext : [[~t] [~ptr] n ~tl] ?
 llExprGet : [~tree] [~ctx] n cur lab ?
 	llGetTarget tree (llExpr (tree ' 1) ctx n cur lab)
 
-llGetTarget : [~tree] [[~t] [~v] [~p] n cur lab ~tl] ?
-	llGetFinish tree t cur lab (llVesselPtr v p n)
+llGetTarget : [~tree] [[~t] [~v] [~p] n cur lab ak] ?
+	llGetFinish tree t cur lab ak (llVesselPtr v p n)
 
-llGetFinish : [~tree] [~t] cur lab [~vp] ?
-	[llCat (llCat t (llVesselPtrText vp)) (llCat3 (llInst (llVesselPtrNext vp) (llCat (llCat (llCat (llCat llTxtCallGet (llVesselPtrOp vp)) llTxtComma) (llCat llTxtI64 (llDec (tree ' 2)))) (llCat llTxtClose llTxtNl))) (llInst ((llVesselPtrNext vp) + 1) (llCat (llCat llTxtExtract (llTempRef (llVesselPtrNext vp))) llTxtExtract0)) (llInst ((llVesselPtrNext vp) + 2) (llCat (llCat llTxtExtract (llTempRef (llVesselPtrNext vp))) llTxtExtract1))), llTempRef ((llVesselPtrNext vp) + 1), llTempRef ((llVesselPtrNext vp) + 2), (llVesselPtrNext vp) + 3, cur, lab, 0]
+llGetFinish : [~tree] [~t] cur lab ak [~vp] ?
+	[llCat (llCat t (llVesselPtrText vp)) (llCat3 (llInst (llVesselPtrNext vp) (llCat (llCat (llCat (llCat llTxtCallGet (llVesselPtrOp vp)) llTxtComma) (llCat llTxtI64 (llDec (tree ' 2)))) (llCat llTxtClose llTxtNl))) (llInst ((llVesselPtrNext vp) + 1) (llCat (llCat llTxtExtract (llTempRef (llVesselPtrNext vp))) llTxtExtract0)) (llInst ((llVesselPtrNext vp) + 2) (llCat (llCat llTxtExtract (llTempRef (llVesselPtrNext vp))) llTxtExtract1))), llTempRef ((llVesselPtrNext vp) + 1), llTempRef ((llVesselPtrNext vp) + 2), (llVesselPtrNext vp) + 3, cur, lab, ak - 1]
 
 `開いたスライス: 残りの器 (空になれば !_)`
 llExprSlice : [~tree] [~ctx] n cur lab ?
 	llSliceTarget tree (llExpr (tree ' 1) ctx n cur lab)
 
-llSliceTarget : [~tree] [[~t] [~v] [~p] n cur lab ~tl] ?
-	llSliceFinish tree t cur lab (llVesselPtr v p n)
+llSliceTarget : [~tree] [[~t] [~v] [~p] n cur lab ak] ?
+	llSliceFinish tree t cur lab ak (llVesselPtr v p n)
 
-llSliceFinish : [~tree] [~t] cur lab [~vp] ?
-	[llCat (llCat t (llVesselPtrText vp)) (llCat3 (llInst (llVesselPtrNext vp) (llCat (llCat (llCat (llCat llTxtCallRest (llVesselPtrOp vp)) llTxtComma) (llCat llTxtI64 (llDec (tree ' 2)))) (llCat llTxtClose llTxtNl))) (llInst ((llVesselPtrNext vp) + 1) (llCat (llCat llTxtPtrToInt (llTempRef (llVesselPtrNext vp))) llTxtToI64)) (llInst ((llVesselPtrNext vp) + 2) (llCat (llCat (llCat llTxtIcmpNePtr (llTempRef (llVesselPtrNext vp))) llTxtComma) (llCat llTxtNull llTxtNl)))), llTempRef ((llVesselPtrNext vp) + 1), llTempRef ((llVesselPtrNext vp) + 2), (llVesselPtrNext vp) + 3, cur, lab, 1]
+llSliceFinish : [~tree] [~t] cur lab ak [~vp] ?
+	[llCat (llCat t (llVesselPtrText vp)) (llCat3 (llInst (llVesselPtrNext vp) (llCat (llCat (llCat (llCat llTxtCallRest (llVesselPtrOp vp)) llTxtComma) (llCat llTxtI64 (llDec (tree ' 2)))) (llCat llTxtClose llTxtNl))) (llInst ((llVesselPtrNext vp) + 1) (llCat (llCat llTxtPtrToInt (llTempRef (llVesselPtrNext vp))) llTxtToI64)) (llInst ((llVesselPtrNext vp) + 2) (llCat (llCat (llCat llTxtIcmpNePtr (llTempRef (llVesselPtrNext vp))) llTxtComma) (llCat llTxtNull llTxtNl)))), llTempRef ((llVesselPtrNext vp) + 1), llTempRef ((llVesselPtrNext vp) + 2), (llVesselPtrNext vp) + 3, cur, lab, ak]
 
 `==== 座の環境の構築 (入口の前置き) ====`
 `[命令テキスト, 環境, 次の一時番号, 0]。素の名前の座は対の参照そのまま、括り座は要素を get、~名前は rest で取り出す`
