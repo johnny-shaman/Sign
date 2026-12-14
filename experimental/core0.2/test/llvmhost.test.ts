@@ -77,8 +77,11 @@ import {
  *  defaults. A bracket seat beside a default, a
  *  vessel default, and a default reading a later
  *  seat stay outside, named.
- *  An uncapped range,
- *  `~/` / `~^`, and re-stepping stay outside.
+ *  `~/` / `~^` steps walk in the same helper (a zero
+ *  divisor, INT_MIN / -1, a negative exponent, an
+ *  exponent over 64 for |term| >= 2, and an overflowing
+ *  power have no next term, as in the oracle). An
+ *  uncapped range and re-stepping stay outside.
  *  A definition outside the slice (mixed-depth
  *  vessel, open range, sibling-referencing structure, ...) is named in an IR
  *  comment
@@ -639,25 +642,52 @@ nativeTest("llvm.sn slice 4: finite ranges — descriptor get, slice, bracket se
     "w : sum ([5 ~ 1] ' 2~)",
     "pair : [x y] ? x + y",
     "p : pair [1 ~+ 3 ~ 10]",
+    // ~/ steps: truncating division, crossed end, a
+    // zero divisor and a fixed point end the walk.
+    "dv1 : [100 ~/ 2 ~ 10] ' 2",
+    "dv2 : [100 ~/ 2 ~ 10] ' 3",
+    "dv3 : [100 ~/ 2 ~ 10] ' 4",
+    "dv4 : [100 ~/ 0 ~ 10] ' 1",
+    // A negative end is written (0 - 10): the mini
+    // token stream carries no adjacency, so `~ -10`
+    // reads as the ~- step there (named divergence).
+    "dv5 : [-7 ~/ 2 ~ (0 - 10)] ' 2",
+    "dv6 : [10 ~/ -2 ~ (0 - 10)] ' 3",
+    "dv7 : [5 ~/ 1 ~ 10] ' 1",
+    "dv8 : sum [100 ~/ 2 ~ 10]",
+    "dv9 : ([100 ~/ 2 ~ 10] ' 1~) ' 1",
+    // ~^ steps: each term raised to the param, the
+    // -1/0/1 terms, a negative or oversized exponent
+    // and an overflowing power end the walk.
+    "pw1 : [2 ~^ 2 ~ 256] ' 3",
+    "pw2 : [2 ~^ 3 ~ 100000] ' 2",
+    "pw3 : [0 ~^ 0 ~ 5] ' 1",
+    "pw4 : [0 ~^ 2 ~ 5] ' 1",
+    "pw5 : [-1 ~^ 2 ~ 5] ' 1",
+    "pw6 : [2 ~^ -1 ~ 5] ' 1",
+    "pw7 : [2 ~^ 65 ~ 9223372036854775807] ' 1",
+    "pw8 : [2 ~^ 10 ~ 9223372036854775807] ' 2",
+    "pw9 : sum [2 ~^ 2 ~ 256]",
+    "pw10 : ([2 ~^ 2 ~ 256] ' 1~) ' 2",
     "open : [1 ~+ 1]",
-    "divStep : [100 ~/ 2 ~ 10]",
-    "powStep : [2 ~^ 3 ~ 100]",
     "voidEnd : [1 ~ !_]",
     "seatEnd : n ? [1 ~ n] ' 0",
     "",
   ].join("\n");
   const ir = runLlvmSn(src);
-  // Uncapped ranges, ~/ / ~^ steps, a void end (an
-  // open progression in the oracle), and an end not
-  // proven present stay outside, named.
-  for (const name of ["open", "divStep", "powStep", "voidEnd", "seatEnd"]) {
+  // Uncapped ranges, a void end (an open progression
+  // in the oracle), and an end not proven present
+  // stay outside, named.
+  for (const name of ["open", "voidEnd", "seatEnd"]) {
     assert.match(ir, new RegExp(`^; ${name} sign\\.\\d+: outside the slice$`, "m"), name);
     assert.doesNotMatch(ir, new RegExp(`define \\{ i64, i1 \\} @${symbolOf(ir, name)}\\b`), name);
   }
   const oracle = new Map(
     evaluateProgram(src).values.map((v) => [v.text.split(" ")[0]!, v.value]),
   );
-  const names = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "s", "t", "u", "v", "w", "p"];
+  const names = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "s", "t", "u", "v", "w", "p",
+    "dv1", "dv2", "dv3", "dv4", "dv5", "dv6", "dv7", "dv8", "dv9",
+    "pw1", "pw2", "pw3", "pw4", "pw5", "pw6", "pw7", "pw8", "pw9", "pw10"];
   const lines = runIr(ir, names.map((n) => `${symbolOf(ir, n)}()`));
   names.forEach((name, idx) => {
     const v = oracle.get(name);

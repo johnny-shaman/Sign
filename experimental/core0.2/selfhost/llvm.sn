@@ -4,7 +4,7 @@
 `スライス: presence の対 { i64, i1 } を運ぶ値定義と関数定義。座は素の名前か括り座 [x ~xs] / [x y] で、座も対で受ける (i64 %p<n>, i1 %q<n>)。器は malloc したレコード [長さ, 要素の (値, presence) の並び] へのポインタを i64 に潰して運び、空の器は !_ (presence false)。要素はスカラーだけ (入れ子の器はスライスの外)。種類 (スカラー / 器) は静的に追い、合わない呼び出し・演算は定義ごと名前付きで落とす`
 `本体は Int 字面・!_・座の名前・口数0の値定義の名前・+ - * / % (片側 !_ は生き残り側、0 除算と INT_MIN / -1 は !_、剰余は被除数の符号)・比較 (等値族・大小族・連鎖は中を取る)・&・|・分岐ブロック・括り・器の構築 [a b c] (! _ の要素は落ちる)・位置 get (器 ' k、範囲外は !_)・開いたスライス (器 ' k~)・既知の関数への呼び出し`
 `呼び出しは引数が全部在る時だけ呼ぶ (欠けた引数の適用は圧縮されて組としては !_ になるため、呼ぶ側へ分岐して合流する)。分岐行は条件が在り値が在る時だけ決まり、値が !_ なら次の行へ落ちる。裸の行は !_ でも決まる`
-`有限の範囲 [a ~ b] / [a ~+ d ~ b] (~- ~* も) は遅延の記述子レコード [長さ -1, 開始, 演算子符号, 刻み, 終端] として器と同じ種類で運び、get / スライス / 括り座は runtime helper が記述子を見て項を歩く (終端は在ることが証明できる形だけ。上限の無い範囲・~/ ~^・再刻みはスライスの外)。構造体は欄がスカラーだけの形を入場する: レコード [-2, 欄数, (名前id, 値, presence) の並び] を種類 50 で運び、!_ の欄は落ち、名前 get・位置 get・スライス (名前を保つ) が helper で読む。欄同士の参照・入れ子の構造体欄・括り座での構造体の受け取りはスライスの外。入力の名前 (定義の無い名前) はスカラーの weak_odr global 対 @sign.input.<id> (既定は void) として宣言し、読む所で load する (host が強い定義で presence ごと置き換える。_ もこの既定で void のまま。器の入力はスライスの外)。# の印の定義は出口 alias @sign.out.<id> を対の定義へ張る。パラメータブロック (R107) の既定値つき座 [28 名前 既定値] はスカラーの座だけ入場する: 呼び側は在る引数を座へ圧縮して割り当て (欠けた既定値座には void の対を渡し、素の座が欠ければ呼ばずに !_ )、受け側は前置きで presence が無ければ既定値をその場で評価して充てる (既定値は手前の座だけ読める。括り座との同居・器の既定値・後ろの座を読む既定値はスライスの外)。全部の座に既定値がある定義は名前だけでも既定値で走る。合成・別名の定義 (c: f g / c: f) は parser が合成座の関数定義へ脱糖するので、普通の定義として入場する (多名前は全部口数1・素の座・スカラー戻りの証明できる形だけ。前方合成・口数2以上・器を返す合成・括り座の合成はスライスの外で名前付き)。スライスの外の定義 (上限の無い範囲など) は黙って落とさず、IR のコメント行で skipped と名指しする。呼び先がスライスの外の定義も、最大不動点で落として同じく名指しする (出ていない記号への呼び出しは出さない)。器の runtime helper (@sign.rt.append / get / rest) はモジュール頭に常に出す`
+`有限の範囲 [a ~ b] / [a ~+ d ~ b] (~- ~* ~/ ~^ も) は遅延の記述子レコード [長さ -1, 開始, 演算子符号, 刻み, 終端] として器と同じ種類で運び、get / スライス / 括り座は runtime helper が記述子を見て項を歩く (終端は在ることが証明できる形だけ。上限の無い範囲・再刻みはスライスの外。~/ は 0 で割る刻みと INT_MIN / -1 で項が無く、~^ は負の指数・64 を超える指数 (|項| >= 2)・溢れる冪で項が無い (オラクルの rangeNext と同じ))。構造体は欄がスカラーだけの形を入場する: レコード [-2, 欄数, (名前id, 値, presence) の並び] を種類 50 で運び、!_ の欄は落ち、名前 get・位置 get・スライス (名前を保つ) が helper で読む。欄同士の参照・入れ子の構造体欄・括り座での構造体の受け取りはスライスの外。入力の名前 (定義の無い名前) はスカラーの weak_odr global 対 @sign.input.<id> (既定は void) として宣言し、読む所で load する (host が強い定義で presence ごと置き換える。_ もこの既定で void のまま。器の入力はスライスの外)。# の印の定義は出口 alias @sign.out.<id> を対の定義へ張る。パラメータブロック (R107) の既定値つき座 [28 名前 既定値] はスカラーの座だけ入場する: 呼び側は在る引数を座へ圧縮して割り当て (欠けた既定値座には void の対を渡し、素の座が欠ければ呼ばずに !_ )、受け側は前置きで presence が無ければ既定値をその場で評価して充てる (既定値は手前の座だけ読める。括り座との同居・器の既定値・後ろの座を読む既定値はスライスの外)。全部の座に既定値がある定義は名前だけでも既定値で走る。合成・別名の定義 (c: f g / c: f) は parser が合成座の関数定義へ脱糖するので、普通の定義として入場する (多名前は全部口数1・素の座・スカラー戻りの証明できる形だけ。前方合成・口数2以上・器を返す合成・括り座の合成はスライスの外で名前付き)。スライスの外の定義 (上限の無い範囲など) は黙って落とさず、IR のコメント行で skipped と名指しする。呼び先がスライスの外の定義も、最大不動点で落として同じく名指しする (出ていない記号への呼び出しは出さない)。器の runtime helper (@sign.rt.append / get / rest) はモジュール頭に常に出す`
 `記号は名前でなく @sign.<名前id> とし、元の名前は直前のコメント行に残す`
 `テキストは番兵 0 を頭に置いた符号の列で組み、llCat で繋ぐ。繋ぎの二乗はこのスライスの大きさでは問題にしない`
 
@@ -904,8 +904,8 @@ llTxtRtRnext39 : [0 110 111 116 115 117 98 58 10]
 `  %ismul = icmp eq i64 %op, 12642`
 llTxtRtRnext40 : [0 32 32 37 105 115 109 117 108 32 61 32 105 99 109 112 32 101 113 32 105 54 52 32 37 111 112 44 32 49 50 54 52 50 10]
 
-`  br i1 %ismul, label %domul, label %void`
-llTxtRtRnext41 : [0 32 32 98 114 32 105 49 32 37 105 115 109 117 108 44 32 108 97 98 101 108 32 37 100 111 109 117 108 44 32 108 97 98 101 108 32 37 118 111 105 100 10]
+`  br i1 %ismul, label %domul, label %notmul`
+llTxtRtRnext41 : [0 32 32 98 114 32 105 49 32 37 105 115 109 117 108 44 32 108 97 98 101 108 32 37 100 111 109 117 108 44 32 108 97 98 101 108 32 37 110 111 116 109 117 108 10]
 
 `domul:`
 llTxtRtRnext42 : [0 100 111 109 117 108 58 10]
@@ -916,44 +916,221 @@ llTxtRtRnext43 : [0 32 32 37 109 117 108 32 61 32 99 97 108 108 32 123 32 105 54
 `  br label %join`
 llTxtRtRnext44 : [0 32 32 98 114 32 108 97 98 101 108 32 37 106 111 105 110 10]
 
+`notmul:`
+llTxtRtRnext45 : [0 110 111 116 109 117 108 58 10]
+
+`  %isdiv = icmp eq i64 %op, 12647`
+llTxtRtRnext46 : [0 32 32 37 105 115 100 105 118 32 61 32 105 99 109 112 32 101 113 32 105 54 52 32 37 111 112 44 32 49 50 54 52 55 10]
+
+`  br i1 %isdiv, label %dodiv, label %notdiv`
+llTxtRtRnext47 : [0 32 32 98 114 32 105 49 32 37 105 115 100 105 118 44 32 108 97 98 101 108 32 37 100 111 100 105 118 44 32 108 97 98 101 108 32 37 110 111 116 100 105 118 10]
+
+`dodiv:`
+llTxtRtRnext48 : [0 100 111 100 105 118 58 10]
+
+`  %pzero = icmp eq i64 %param, 0`
+llTxtRtRnext49 : [0 32 32 37 112 122 101 114 111 32 61 32 105 99 109 112 32 101 113 32 105 54 52 32 37 112 97 114 97 109 44 32 48 10]
+
+`  %cmin = icmp eq i64 %cur, -9223372036854775808`
+llTxtRtRnext50 : [0 32 32 37 99 109 105 110 32 61 32 105 99 109 112 32 101 113 32 105 54 52 32 37 99 117 114 44 32 45 57 50 50 51 51 55 50 48 51 54 56 53 52 55 55 53 56 48 56 10]
+
+`  %pneg1 = icmp eq i64 %param, -1`
+llTxtRtRnext51 : [0 32 32 37 112 110 101 103 49 32 61 32 105 99 109 112 32 101 113 32 105 54 52 32 37 112 97 114 97 109 44 32 45 49 10]
+
+`  %divovf = and i1 %cmin, %pneg1`
+llTxtRtRnext52 : [0 32 32 37 100 105 118 111 118 102 32 61 32 97 110 100 32 105 49 32 37 99 109 105 110 44 32 37 112 110 101 103 49 10]
+
+`  %baddiv = or i1 %pzero, %divovf`
+llTxtRtRnext53 : [0 32 32 37 98 97 100 100 105 118 32 61 32 111 114 32 105 49 32 37 112 122 101 114 111 44 32 37 100 105 118 111 118 102 10]
+
+`  br i1 %baddiv, label %void, label %divok`
+llTxtRtRnext54 : [0 32 32 98 114 32 105 49 32 37 98 97 100 100 105 118 44 32 108 97 98 101 108 32 37 118 111 105 100 44 32 108 97 98 101 108 32 37 100 105 118 111 107 10]
+
+`divok:`
+llTxtRtRnext55 : [0 100 105 118 111 107 58 10]
+
+`  %div = sdiv i64 %cur, %param`
+llTxtRtRnext56 : [0 32 32 37 100 105 118 32 61 32 115 100 105 118 32 105 54 52 32 37 99 117 114 44 32 37 112 97 114 97 109 10]
+
+`  %dr0 = insertvalue { i64, i1 } undef, i64 %div, 0`
+llTxtRtRnext57 : [0 32 32 37 100 114 48 32 61 32 105 110 115 101 114 116 118 97 108 117 101 32 123 32 105 54 52 44 32 105 49 32 125 32 117 110 100 101 102 44 32 105 54 52 32 37 100 105 118 44 32 48 10]
+
+`  %dr = insertvalue { i64, i1 } %dr0, i1 true, 1`
+llTxtRtRnext58 : [0 32 32 37 100 114 32 61 32 105 110 115 101 114 116 118 97 108 117 101 32 123 32 105 54 52 44 32 105 49 32 125 32 37 100 114 48 44 32 105 49 32 116 114 117 101 44 32 49 10]
+
+`  ret { i64, i1 } %dr`
+llTxtRtRnext59 : [0 32 32 114 101 116 32 123 32 105 54 52 44 32 105 49 32 125 32 37 100 114 10]
+
+`notdiv:`
+llTxtRtRnext60 : [0 110 111 116 100 105 118 58 10]
+
+`  %ispow = icmp eq i64 %op, 12694`
+llTxtRtRnext61 : [0 32 32 37 105 115 112 111 119 32 61 32 105 99 109 112 32 101 113 32 105 54 52 32 37 111 112 44 32 49 50 54 57 52 10]
+
+`  br i1 %ispow, label %dopow, label %void`
+llTxtRtRnext62 : [0 32 32 98 114 32 105 49 32 37 105 115 112 111 119 44 32 108 97 98 101 108 32 37 100 111 112 111 119 44 32 108 97 98 101 108 32 37 118 111 105 100 10]
+
+`dopow:`
+llTxtRtRnext63 : [0 100 111 112 111 119 58 10]
+
+`  %pneg = icmp slt i64 %param, 0`
+llTxtRtRnext64 : [0 32 32 37 112 110 101 103 32 61 32 105 99 109 112 32 115 108 116 32 105 54 52 32 37 112 97 114 97 109 44 32 48 10]
+
+`  br i1 %pneg, label %void, label %powchk`
+llTxtRtRnext65 : [0 32 32 98 114 32 105 49 32 37 112 110 101 103 44 32 108 97 98 101 108 32 37 118 111 105 100 44 32 108 97 98 101 108 32 37 112 111 119 99 104 107 10]
+
+`powchk:`
+llTxtRtRnext66 : [0 112 111 119 99 104 107 58 10]
+
+`  %c0 = icmp eq i64 %cur, 0`
+llTxtRtRnext67 : [0 32 32 37 99 48 32 61 32 105 99 109 112 32 101 113 32 105 54 52 32 37 99 117 114 44 32 48 10]
+
+`  %c1 = icmp eq i64 %cur, 1`
+llTxtRtRnext68 : [0 32 32 37 99 49 32 61 32 105 99 109 112 32 101 113 32 105 54 52 32 37 99 117 114 44 32 49 10]
+
+`  %cm1 = icmp eq i64 %cur, -1`
+llTxtRtRnext69 : [0 32 32 37 99 109 49 32 61 32 105 99 109 112 32 101 113 32 105 54 52 32 37 99 117 114 44 32 45 49 10]
+
+`  %small0 = or i1 %c0, %c1`
+llTxtRtRnext70 : [0 32 32 37 115 109 97 108 108 48 32 61 32 111 114 32 105 49 32 37 99 48 44 32 37 99 49 10]
+
+`  %small = or i1 %small0, %cm1`
+llTxtRtRnext71 : [0 32 32 37 115 109 97 108 108 32 61 32 111 114 32 105 49 32 37 115 109 97 108 108 48 44 32 37 99 109 49 10]
+
+`  br i1 %small, label %powsmall, label %powbig`
+llTxtRtRnext72 : [0 32 32 98 114 32 105 49 32 37 115 109 97 108 108 44 32 108 97 98 101 108 32 37 112 111 119 115 109 97 108 108 44 32 108 97 98 101 108 32 37 112 111 119 98 105 103 10]
+
+`powsmall:`
+llTxtRtRnext73 : [0 112 111 119 115 109 97 108 108 58 10]
+
+`  %p0 = icmp eq i64 %param, 0`
+llTxtRtRnext74 : [0 32 32 37 112 48 32 61 32 105 99 109 112 32 101 113 32 105 54 52 32 37 112 97 114 97 109 44 32 48 10]
+
+`  %zeroRes = select i1 %p0, i64 1, i64 0`
+llTxtRtRnext75 : [0 32 32 37 122 101 114 111 82 101 115 32 61 32 115 101 108 101 99 116 32 105 49 32 37 112 48 44 32 105 54 52 32 49 44 32 105 54 52 32 48 10]
+
+`  %prem = srem i64 %param, 2`
+llTxtRtRnext76 : [0 32 32 37 112 114 101 109 32 61 32 115 114 101 109 32 105 54 52 32 37 112 97 114 97 109 44 32 50 10]
+
+`  %peven = icmp eq i64 %prem, 0`
+llTxtRtRnext77 : [0 32 32 37 112 101 118 101 110 32 61 32 105 99 109 112 32 101 113 32 105 54 52 32 37 112 114 101 109 44 32 48 10]
+
+`  %m1Res = select i1 %peven, i64 1, i64 -1`
+llTxtRtRnext78 : [0 32 32 37 109 49 82 101 115 32 61 32 115 101 108 101 99 116 32 105 49 32 37 112 101 118 101 110 44 32 105 54 52 32 49 44 32 105 54 52 32 45 49 10]
+
+`  %sres1 = select i1 %c0, i64 %zeroRes, i64 %m1Res`
+llTxtRtRnext79 : [0 32 32 37 115 114 101 115 49 32 61 32 115 101 108 101 99 116 32 105 49 32 37 99 48 44 32 105 54 52 32 37 122 101 114 111 82 101 115 44 32 105 54 52 32 37 109 49 82 101 115 10]
+
+`  %sres = select i1 %c1, i64 1, i64 %sres1`
+llTxtRtRnext80 : [0 32 32 37 115 114 101 115 32 61 32 115 101 108 101 99 116 32 105 49 32 37 99 49 44 32 105 54 52 32 49 44 32 105 54 52 32 37 115 114 101 115 49 10]
+
+`  %sr0 = insertvalue { i64, i1 } undef, i64 %sres, 0`
+llTxtRtRnext81 : [0 32 32 37 115 114 48 32 61 32 105 110 115 101 114 116 118 97 108 117 101 32 123 32 105 54 52 44 32 105 49 32 125 32 117 110 100 101 102 44 32 105 54 52 32 37 115 114 101 115 44 32 48 10]
+
+`  %sr = insertvalue { i64, i1 } %sr0, i1 true, 1`
+llTxtRtRnext82 : [0 32 32 37 115 114 32 61 32 105 110 115 101 114 116 118 97 108 117 101 32 123 32 105 54 52 44 32 105 49 32 125 32 37 115 114 48 44 32 105 49 32 116 114 117 101 44 32 49 10]
+
+`  ret { i64, i1 } %sr`
+llTxtRtRnext83 : [0 32 32 114 101 116 32 123 32 105 54 52 44 32 105 49 32 125 32 37 115 114 10]
+
+`powbig:`
+llTxtRtRnext84 : [0 112 111 119 98 105 103 58 10]
+
+`  %pbig = icmp sgt i64 %param, 64`
+llTxtRtRnext85 : [0 32 32 37 112 98 105 103 32 61 32 105 99 109 112 32 115 103 116 32 105 54 52 32 37 112 97 114 97 109 44 32 54 52 10]
+
+`  br i1 %pbig, label %void, label %powinit`
+llTxtRtRnext86 : [0 32 32 98 114 32 105 49 32 37 112 98 105 103 44 32 108 97 98 101 108 32 37 118 111 105 100 44 32 108 97 98 101 108 32 37 112 111 119 105 110 105 116 10]
+
+`powinit:`
+llTxtRtRnext87 : [0 112 111 119 105 110 105 116 58 10]
+
+`  br label %powloop`
+llTxtRtRnext88 : [0 32 32 98 114 32 108 97 98 101 108 32 37 112 111 119 108 111 111 112 10]
+
+`powloop:`
+llTxtRtRnext89 : [0 112 111 119 108 111 111 112 58 10]
+
+`  %pi = phi i64 [0, %powinit], [%pinext, %powstep]`
+llTxtRtRnext90 : [0 32 32 37 112 105 32 61 32 112 104 105 32 105 54 52 32 91 48 44 32 37 112 111 119 105 110 105 116 93 44 32 91 37 112 105 110 101 120 116 44 32 37 112 111 119 115 116 101 112 93 10]
+
+`  %pacc = phi i64 [1, %powinit], [%pmulv, %powstep]`
+llTxtRtRnext91 : [0 32 32 37 112 97 99 99 32 61 32 112 104 105 32 105 54 52 32 91 49 44 32 37 112 111 119 105 110 105 116 93 44 32 91 37 112 109 117 108 118 44 32 37 112 111 119 115 116 101 112 93 10]
+
+`  %pdone = icmp eq i64 %pi, %param`
+llTxtRtRnext92 : [0 32 32 37 112 100 111 110 101 32 61 32 105 99 109 112 32 101 113 32 105 54 52 32 37 112 105 44 32 37 112 97 114 97 109 10]
+
+`  br i1 %pdone, label %powdone, label %powstep`
+llTxtRtRnext93 : [0 32 32 98 114 32 105 49 32 37 112 100 111 110 101 44 32 108 97 98 101 108 32 37 112 111 119 100 111 110 101 44 32 108 97 98 101 108 32 37 112 111 119 115 116 101 112 10]
+
+`powstep:`
+llTxtRtRnext94 : [0 112 111 119 115 116 101 112 58 10]
+
+`  %pmul = call { i64, i1 } @llvm.smul.with.overflow.i64(i64 %pacc, i64 %cur)`
+llTxtRtRnext95 : [0 32 32 37 112 109 117 108 32 61 32 99 97 108 108 32 123 32 105 54 52 44 32 105 49 32 125 32 64 108 108 118 109 46 115 109 117 108 46 119 105 116 104 46 111 118 101 114 102 108 111 119 46 105 54 52 40 105 54 52 32 37 112 97 99 99 44 32 105 54 52 32 37 99 117 114 41 10]
+
+`  %pmulov = extractvalue { i64, i1 } %pmul, 1`
+llTxtRtRnext96 : [0 32 32 37 112 109 117 108 111 118 32 61 32 101 120 116 114 97 99 116 118 97 108 117 101 32 123 32 105 54 52 44 32 105 49 32 125 32 37 112 109 117 108 44 32 49 10]
+
+`  %pmulv = extractvalue { i64, i1 } %pmul, 0`
+llTxtRtRnext97 : [0 32 32 37 112 109 117 108 118 32 61 32 101 120 116 114 97 99 116 118 97 108 117 101 32 123 32 105 54 52 44 32 105 49 32 125 32 37 112 109 117 108 44 32 48 10]
+
+`  %pinext = add i64 %pi, 1`
+llTxtRtRnext98 : [0 32 32 37 112 105 110 101 120 116 32 61 32 97 100 100 32 105 54 52 32 37 112 105 44 32 49 10]
+
+`  br i1 %pmulov, label %void, label %powloop`
+llTxtRtRnext99 : [0 32 32 98 114 32 105 49 32 37 112 109 117 108 111 118 44 32 108 97 98 101 108 32 37 118 111 105 100 44 32 108 97 98 101 108 32 37 112 111 119 108 111 111 112 10]
+
+`powdone:`
+llTxtRtRnext100 : [0 112 111 119 100 111 110 101 58 10]
+
+`  %pr0 = insertvalue { i64, i1 } undef, i64 %pacc, 0`
+llTxtRtRnext101 : [0 32 32 37 112 114 48 32 61 32 105 110 115 101 114 116 118 97 108 117 101 32 123 32 105 54 52 44 32 105 49 32 125 32 117 110 100 101 102 44 32 105 54 52 32 37 112 97 99 99 44 32 48 10]
+
+`  %pr = insertvalue { i64, i1 } %pr0, i1 true, 1`
+llTxtRtRnext102 : [0 32 32 37 112 114 32 61 32 105 110 115 101 114 116 118 97 108 117 101 32 123 32 105 54 52 44 32 105 49 32 125 32 37 112 114 48 44 32 105 49 32 116 114 117 101 44 32 49 10]
+
+`  ret { i64, i1 } %pr`
+llTxtRtRnext103 : [0 32 32 114 101 116 32 123 32 105 54 52 44 32 105 49 32 125 32 37 112 114 10]
+
 `join:`
-llTxtRtRnext45 : [0 106 111 105 110 58 10]
+llTxtRtRnext104 : [0 106 111 105 110 58 10]
 
 `  %res = phi { i64, i1 } [%add, %doadd], [%sub, %dosub], [%mul, %domul]`
-llTxtRtRnext46 : [0 32 32 37 114 101 115 32 61 32 112 104 105 32 123 32 105 54 52 44 32 105 49 32 125 32 91 37 97 100 100 44 32 37 100 111 97 100 100 93 44 32 91 37 115 117 98 44 32 37 100 111 115 117 98 93 44 32 91 37 109 117 108 44 32 37 100 111 109 117 108 93 10]
+llTxtRtRnext105 : [0 32 32 37 114 101 115 32 61 32 112 104 105 32 123 32 105 54 52 44 32 105 49 32 125 32 91 37 97 100 100 44 32 37 100 111 97 100 100 93 44 32 91 37 115 117 98 44 32 37 100 111 115 117 98 93 44 32 91 37 109 117 108 44 32 37 100 111 109 117 108 93 10]
 
 `  %ov = extractvalue { i64, i1 } %res, 1`
-llTxtRtRnext47 : [0 32 32 37 111 118 32 61 32 101 120 116 114 97 99 116 118 97 108 117 101 32 123 32 105 54 52 44 32 105 49 32 125 32 37 114 101 115 44 32 49 10]
+llTxtRtRnext106 : [0 32 32 37 111 118 32 61 32 101 120 116 114 97 99 116 118 97 108 117 101 32 123 32 105 54 52 44 32 105 49 32 125 32 37 114 101 115 44 32 49 10]
 
 `  br i1 %ov, label %void, label %ok`
-llTxtRtRnext48 : [0 32 32 98 114 32 105 49 32 37 111 118 44 32 108 97 98 101 108 32 37 118 111 105 100 44 32 108 97 98 101 108 32 37 111 107 10]
+llTxtRtRnext107 : [0 32 32 98 114 32 105 49 32 37 111 118 44 32 108 97 98 101 108 32 37 118 111 105 100 44 32 108 97 98 101 108 32 37 111 107 10]
 
 `ok:`
-llTxtRtRnext49 : [0 111 107 58 10]
+llTxtRtRnext108 : [0 111 107 58 10]
 
 `  %v = extractvalue { i64, i1 } %res, 0`
-llTxtRtRnext50 : [0 32 32 37 118 32 61 32 101 120 116 114 97 99 116 118 97 108 117 101 32 123 32 105 54 52 44 32 105 49 32 125 32 37 114 101 115 44 32 48 10]
+llTxtRtRnext109 : [0 32 32 37 118 32 61 32 101 120 116 114 97 99 116 118 97 108 117 101 32 123 32 105 54 52 44 32 105 49 32 125 32 37 114 101 115 44 32 48 10]
 
 `  %r0 = insertvalue { i64, i1 } undef, i64 %v, 0`
-llTxtRtRnext51 : [0 32 32 37 114 48 32 61 32 105 110 115 101 114 116 118 97 108 117 101 32 123 32 105 54 52 44 32 105 49 32 125 32 117 110 100 101 102 44 32 105 54 52 32 37 118 44 32 48 10]
+llTxtRtRnext110 : [0 32 32 37 114 48 32 61 32 105 110 115 101 114 116 118 97 108 117 101 32 123 32 105 54 52 44 32 105 49 32 125 32 117 110 100 101 102 44 32 105 54 52 32 37 118 44 32 48 10]
 
 `  %r = insertvalue { i64, i1 } %r0, i1 true, 1`
-llTxtRtRnext52 : [0 32 32 37 114 32 61 32 105 110 115 101 114 116 118 97 108 117 101 32 123 32 105 54 52 44 32 105 49 32 125 32 37 114 48 44 32 105 49 32 116 114 117 101 44 32 49 10]
+llTxtRtRnext111 : [0 32 32 37 114 32 61 32 105 110 115 101 114 116 118 97 108 117 101 32 123 32 105 54 52 44 32 105 49 32 125 32 37 114 48 44 32 105 49 32 116 114 117 101 44 32 49 10]
 
 `  ret { i64, i1 } %r`
-llTxtRtRnext53 : [0 32 32 114 101 116 32 123 32 105 54 52 44 32 105 49 32 125 32 37 114 10]
+llTxtRtRnext112 : [0 32 32 114 101 116 32 123 32 105 54 52 44 32 105 49 32 125 32 37 114 10]
 
 `void:`
-llTxtRtRnext54 : [0 118 111 105 100 58 10]
+llTxtRtRnext113 : [0 118 111 105 100 58 10]
 
 `  ret { i64, i1 } { i64 0, i1 false }`
-llTxtRtRnext55 : [0 32 32 114 101 116 32 123 32 105 54 52 44 32 105 49 32 125 32 123 32 105 54 52 32 48 44 32 105 49 32 102 97 108 115 101 32 125 10]
+llTxtRtRnext114 : [0 32 32 114 101 116 32 123 32 105 54 52 44 32 105 49 32 125 32 123 32 105 54 52 32 48 44 32 105 49 32 102 97 108 115 101 32 125 10]
 
 `}`
-llTxtRtRnext56 : [0 125 10]
+llTxtRtRnext115 : [0 125 10]
 
 `runtime helper llTxtRtRnext: 行ごとの定数を平衡に繋ぐ`
-llTxtRtRnext : (llCat (llCat (llCat (llCat (llCat llTxtRtRnext0 (llCat llTxtRtRnext1 llTxtRtRnext2)) (llCat (llCat llTxtRtRnext3 llTxtRtRnext4) (llCat llTxtRtRnext5 llTxtRtRnext6))) (llCat (llCat llTxtRtRnext7 (llCat llTxtRtRnext8 llTxtRtRnext9)) (llCat (llCat llTxtRtRnext10 llTxtRtRnext11) (llCat llTxtRtRnext12 llTxtRtRnext13)))) (llCat (llCat (llCat llTxtRtRnext14 (llCat llTxtRtRnext15 llTxtRtRnext16)) (llCat (llCat llTxtRtRnext17 llTxtRtRnext18) (llCat llTxtRtRnext19 llTxtRtRnext20))) (llCat (llCat llTxtRtRnext21 (llCat llTxtRtRnext22 llTxtRtRnext23)) (llCat (llCat llTxtRtRnext24 llTxtRtRnext25) (llCat llTxtRtRnext26 llTxtRtRnext27))))) (llCat (llCat (llCat (llCat llTxtRtRnext28 (llCat llTxtRtRnext29 llTxtRtRnext30)) (llCat (llCat llTxtRtRnext31 llTxtRtRnext32) (llCat llTxtRtRnext33 llTxtRtRnext34))) (llCat (llCat llTxtRtRnext35 (llCat llTxtRtRnext36 llTxtRtRnext37)) (llCat (llCat llTxtRtRnext38 llTxtRtRnext39) (llCat llTxtRtRnext40 llTxtRtRnext41)))) (llCat (llCat (llCat llTxtRtRnext42 (llCat llTxtRtRnext43 llTxtRtRnext44)) (llCat (llCat llTxtRtRnext45 llTxtRtRnext46) (llCat llTxtRtRnext47 llTxtRtRnext48))) (llCat (llCat (llCat llTxtRtRnext49 llTxtRtRnext50) (llCat llTxtRtRnext51 llTxtRtRnext52)) (llCat (llCat llTxtRtRnext53 llTxtRtRnext54) (llCat llTxtRtRnext55 llTxtRtRnext56))))))
+llTxtRtRnext : (llCat (llCat (llCat (llCat (llCat (llCat llTxtRtRnext0 (llCat llTxtRtRnext1 llTxtRtRnext2)) (llCat (llCat llTxtRtRnext3 llTxtRtRnext4) (llCat llTxtRtRnext5 llTxtRtRnext6))) (llCat (llCat llTxtRtRnext7 (llCat llTxtRtRnext8 llTxtRtRnext9)) (llCat (llCat llTxtRtRnext10 llTxtRtRnext11) (llCat llTxtRtRnext12 llTxtRtRnext13)))) (llCat (llCat (llCat llTxtRtRnext14 (llCat llTxtRtRnext15 llTxtRtRnext16)) (llCat (llCat llTxtRtRnext17 llTxtRtRnext18) (llCat llTxtRtRnext19 llTxtRtRnext20))) (llCat (llCat (llCat llTxtRtRnext21 llTxtRtRnext22) (llCat llTxtRtRnext23 llTxtRtRnext24)) (llCat (llCat llTxtRtRnext25 llTxtRtRnext26) (llCat llTxtRtRnext27 llTxtRtRnext28))))) (llCat (llCat (llCat (llCat llTxtRtRnext29 (llCat llTxtRtRnext30 llTxtRtRnext31)) (llCat (llCat llTxtRtRnext32 llTxtRtRnext33) (llCat llTxtRtRnext34 llTxtRtRnext35))) (llCat (llCat llTxtRtRnext36 (llCat llTxtRtRnext37 llTxtRtRnext38)) (llCat (llCat llTxtRtRnext39 llTxtRtRnext40) (llCat llTxtRtRnext41 llTxtRtRnext42)))) (llCat (llCat (llCat llTxtRtRnext43 (llCat llTxtRtRnext44 llTxtRtRnext45)) (llCat (llCat llTxtRtRnext46 llTxtRtRnext47) (llCat llTxtRtRnext48 llTxtRtRnext49))) (llCat (llCat (llCat llTxtRtRnext50 llTxtRtRnext51) (llCat llTxtRtRnext52 llTxtRtRnext53)) (llCat (llCat llTxtRtRnext54 llTxtRtRnext55) (llCat llTxtRtRnext56 llTxtRtRnext57)))))) (llCat (llCat (llCat (llCat (llCat llTxtRtRnext58 (llCat llTxtRtRnext59 llTxtRtRnext60)) (llCat (llCat llTxtRtRnext61 llTxtRtRnext62) (llCat llTxtRtRnext63 llTxtRtRnext64))) (llCat (llCat llTxtRtRnext65 (llCat llTxtRtRnext66 llTxtRtRnext67)) (llCat (llCat llTxtRtRnext68 llTxtRtRnext69) (llCat llTxtRtRnext70 llTxtRtRnext71)))) (llCat (llCat (llCat llTxtRtRnext72 (llCat llTxtRtRnext73 llTxtRtRnext74)) (llCat (llCat llTxtRtRnext75 llTxtRtRnext76) (llCat llTxtRtRnext77 llTxtRtRnext78))) (llCat (llCat (llCat llTxtRtRnext79 llTxtRtRnext80) (llCat llTxtRtRnext81 llTxtRtRnext82)) (llCat (llCat llTxtRtRnext83 llTxtRtRnext84) (llCat llTxtRtRnext85 llTxtRtRnext86))))) (llCat (llCat (llCat (llCat llTxtRtRnext87 (llCat llTxtRtRnext88 llTxtRtRnext89)) (llCat (llCat llTxtRtRnext90 llTxtRtRnext91) (llCat llTxtRtRnext92 llTxtRtRnext93))) (llCat (llCat llTxtRtRnext94 (llCat llTxtRtRnext95 llTxtRtRnext96)) (llCat (llCat llTxtRtRnext97 llTxtRtRnext98) (llCat llTxtRtRnext99 llTxtRtRnext100)))) (llCat (llCat (llCat llTxtRtRnext101 (llCat llTxtRtRnext102 llTxtRtRnext103)) (llCat (llCat llTxtRtRnext104 llTxtRtRnext105) (llCat llTxtRtRnext106 llTxtRtRnext107))) (llCat (llCat (llCat llTxtRtRnext108 llTxtRtRnext109) (llCat llTxtRtRnext110 llTxtRtRnext111)) (llCat (llCat llTxtRtRnext112 llTxtRtRnext113) (llCat llTxtRtRnext114 llTxtRtRnext115)))))))
 
 `define { i64, i1 } @sign.rt.rget(ptr %p, i64 %idx) {`
 llTxtRtRget0 : [0 100 101 102 105 110 101 32 123 32 105 54 52 44 32 105 49 32 125 32 64 115 105 103 110 46 114 116 46 114 103 101 116 40 112 116 114 32 37 112 44 32 105 54 52 32 37 105 100 120 41 32 123 10]
@@ -1919,7 +2096,7 @@ llKindRangeLeft : [~left] [~ctx] ?
 	0 - 1
 
 llKindRangeStep : [~left] [~ctx] ?
-	((left ' 1) = 12643 | (left ' 1) = 12645 | (left ' 1) = 12642) & (llKind (left ' 2) ctx) = 0 & (llKind (left ' 3) ctx) = 0 : 1
+	((left ' 1) = 12643 | (left ' 1) = 12645 | (left ' 1) = 12642 | (left ' 1) = 12647 | (left ' 1) = 12694) & (llKind (left ' 2) ctx) = 0 & (llKind (left ' 3) ctx) = 0 : 1
 	0 - 1
 
 `構築: 要素は全部同じ深さ (入れ子の器も可、混ざるとスライスの外)。空の構築は深さ1の器の !_`
