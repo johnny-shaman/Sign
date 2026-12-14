@@ -4,8 +4,8 @@ The compiler inside is the self-hosted fixpoint binary
 (the LLVM IR emitter `llvm.sn` wired into `main.sn` as the
 sixth module, with kp presence erasure — bare twins for
 definitions proven always-present; C1 == C2 byte-identical
-via the native split ladder, 2026-12-14, 2,748,640B,
-sha256 `6ea2fc9dc2ecf758b5925f114018494b65c2911d9068d08e1358daef5885af11`),
+via the native split ladder, 2026-12-14, 3,915,691B,
+sha256 `955e8faae0307f64209e0a7267fb28e8245c9ab5e5b3ec11aacd689e4bb42751`),
 embedded as base64 text in `compiler-wasm.mjs` because the
 repository push path carries UTF-8 text only. The driver
 checks the sha256 before instantiating; a corrupted embed
@@ -64,7 +64,7 @@ vessel/sum/half program emits IR with a bare twin for the
 kp `half` (`@sign.5.bare`) and pair-only `sum`/`answer`.
 The compiler bundle itself (six modules), compiled through
 the native `--split` ladder, reproduces the embedded
-fixpoint binary byte-for-byte (C1 == C2, 2,748,640B).
+fixpoint binary byte-for-byte (C1 == C2, 3,915,691B).
 
 ## Files
 
@@ -104,12 +104,14 @@ memory, delay stack relocated to 24 GiB, input cells, words
 phase files), and run through the same per-module stage1 /
 merge / analyze / gen cuts in fresh native workers.
 
-Verified 2026-12-14: the previous fixpoint (1,549,538B,
-sha256 ee136785…) compiled the six-module bundle (llvm.sn
-wired in) to C1 (2,748,640B, 6ea2fc9d…); C1 reproduced
-itself byte-identically as C2 — the embed above is that
-fixpoint. Nested vessels of one depth are admitted by the
-emitter (mixed depth skips by name). The bundle
+Verified 2026-12-14: the previous fixpoint (2,748,640B,
+sha256 6ea2fc9d…) compiled the six-module bundle to C1
+(3,915,691B, 955e8faa…); C1 reproduced itself
+byte-identically as C2 — the embed above is that
+fixpoint. Nested vessels of one depth and finite ranges
+(interval and ~+ ~- ~* stepped, lazy descriptor) are
+admitted by the emitter; mixed depth, open ranges, ~/ ~^
+steps, and unproven-present ends skip by name. The bundle
 package directory for `--split` is the six modules
 (tools/lexer/parser/front/codegen/llvm); pointing `--pkgs` at
 selfhost/ itself also splits main/type and merge refuses a

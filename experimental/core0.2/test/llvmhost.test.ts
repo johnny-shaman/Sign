@@ -38,8 +38,15 @@ import {
  *  as an i64 pointer; the empty vessel is void.
  *  Scalar/vessel kinds are tracked statically, so a
  *  kind-mismatched call or operation is outside the
- *  slice. A definition outside the slice (mixed-depth
- *  vessel, range, structure, ...) is named in an IR
+ *  slice. A finite range `[a ~ b]` / `[a ~+ d ~ b]`
+ *  (`~-` / `~*` too, end proven present) is a lazy
+ *  descriptor record carried at vessel kind; the
+ *  get / rest helpers dispatch on its -1 header and
+ *  walk the terms, so positional get, open slice,
+ *  and bracket seats work over it. An uncapped range,
+ *  `~/` / `~^`, and re-stepping stay outside.
+ *  A definition outside the slice (mixed-depth
+ *  vessel, open range, structure, ...) is named in an IR
  *  comment
  *  (`; <name> sign.<id>: outside the slice`) instead
  *  of being silently dropped or guessed at, and so
@@ -189,7 +196,7 @@ const program = [
   "g : n ? n * n - 1",
   "h : n ? (g n) + (f n 2)",
   "neg : 0 - 5",
-  "bad : [1 ~ 3]",
+  "bad : [1 ~+ 3]",
   "cmp : 1 < 2",
   "usesBad : bad",
   "",
@@ -198,8 +205,9 @@ const program = [
 nativeTest("llvm.sn slice 4: arithmetic and comparison pairs match the oracle", () => {
   const ir = runLlvmSn(program);
   // The slice boundary is named in the IR, not silent:
-  // the range and its caller are skipped by name, the
-  // comparison is inside the slice now.
+  // the open (uncapped) range and its caller are
+  // skipped by name, the comparison is inside the
+  // slice now.
   assert.match(ir, /^; bad sign\.\d+: outside the slice$/m);
   assert.match(ir, /^; usesBad sign\.\d+: outside the slice$/m);
   assert.match(ir, new RegExp(`define \\{ i64, i1 \\} @${symbolOf(ir, "cmp")}\\b`));
@@ -562,4 +570,58 @@ nativeTest("llvm.sn slice 4: sign --llvm driver emits IR via the ir export", () 
   });
   assert.equal(bad.status, 2);
   assert.match(bad.stderr, /--llvm is direct-mode only/);
+});
+
+nativeTest("llvm.sn slice 4: finite ranges — descriptor get, slice, bracket seats", () => {
+  const src = [
+    "r : [1 ~ 5]",
+    "a : r ' 0",
+    "b : r ' 4",
+    "c : r ' 5",
+    "d : [5 ~ 1] ' 1",
+    "e : [1 ~+ 2 ~ 7] ' 2",
+    "f : [1 ~* 2 ~ 256] ' 8",
+    "g : [10 ~- 3 ~ 1] ' 3",
+    "h : [1 ~+ 0 ~ 5] ' 1",
+    "i : [!_ ~ 5] ' 0",
+    "j : [3 ~ 3] ' 0",
+    "sum : [x ~rest] ?",
+    "\trest ' 0 : x + (sum rest)",
+    "\tx",
+    "s : sum [1 ~ 5]",
+    "t : sum [1 ~+ 2 ~ 9]",
+    "u : ([1 ~ 5] ' 1~) ' 0",
+    "v : ([1 ~+ 2 ~ 7] ' 2~) ' 1",
+    "w : sum ([5 ~ 1] ' 2~)",
+    "pair : [x y] ? x + y",
+    "p : pair [1 ~+ 3 ~ 10]",
+    "open : [1 ~+ 1]",
+    "divStep : [100 ~/ 2 ~ 10]",
+    "powStep : [2 ~^ 3 ~ 100]",
+    "voidEnd : [1 ~ !_]",
+    "seatEnd : n ? [1 ~ n] ' 0",
+    "",
+  ].join("\n");
+  const ir = runLlvmSn(src);
+  // Uncapped ranges, ~/ / ~^ steps, a void end (an
+  // open progression in the oracle), and an end not
+  // proven present stay outside, named.
+  for (const name of ["open", "divStep", "powStep", "voidEnd", "seatEnd"]) {
+    assert.match(ir, new RegExp(`^; ${name} sign\\.\\d+: outside the slice$`, "m"), name);
+    assert.doesNotMatch(ir, new RegExp(`define \\{ i64, i1 \\} @${symbolOf(ir, name)}\\b`), name);
+  }
+  const oracle = new Map(
+    evaluateProgram(src).values.map((v) => [v.text.split(" ")[0]!, v.value]),
+  );
+  const names = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "s", "t", "u", "v", "w", "p"];
+  const lines = runIr(ir, names.map((n) => `${symbolOf(ir, n)}()`));
+  names.forEach((name, idx) => {
+    const v = oracle.get(name);
+    if (v !== undefined && v.type === "int") {
+      assert.equal(lines[idx], `${v.value.toString()} 1`, name);
+    } else {
+      assert.ok(v === undefined || v.type === "void", `oracle ${name} type`);
+      assert.match(lines[idx]!, / 0$/, `${name} void pair`);
+    }
+  });
 });

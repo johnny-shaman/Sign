@@ -4,7 +4,7 @@
 // The compiler inside is the self-hosted fixpoint binary
 // (llvm.sn wired into main.sn with kp bare twins: C1 == C2
 // byte-identical via the native split ladder, 2026-12-14,
-// 2,748,640B, sha256 6ea2fc9d…; see bin/README.md),
+// 3,915,691B, sha256 955e8faa…; see bin/README.md),
 // embedded as base64
 // text in compiler-wasm.mjs and sha256-checked before use.
 // This driver only feeds inputs and carries phase files; all
