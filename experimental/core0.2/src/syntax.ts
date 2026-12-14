@@ -1343,13 +1343,22 @@ function parseExpressionItems(items: readonly Item[], line: number, defs: Readon
       pos += 1;
       return infix(op, first, parseEqualityRun(op));
     };
+    const leftStart = pos;
     let left = parseLevel(level + 1);
     for (;;) {
       const op = peekOp();
       if (op === undefined || !ops.includes(op)) return left;
       pos += 1;
       if (op === "?") {
-        const { params, pattern, seats } = lambdaParams(left, line);
+        // The left of `?` binds names; it does not apply
+        // them. Read it again with no known functions, so
+        // a parameter name that is also a function defined
+        // elsewhere in the file (P2 pre-collects kinds)
+        // is not folded into an application head —
+        // `[h t ~tl] ? …` beside a later `h : x ? …`
+        // was refused R64, and `h t ? …` likewise.
+        const bound = parseExpressionItems(items.slice(leftStart, pos - 1), line, new Map());
+        const { params, pattern, seats } = lambdaParams(bound, line);
         const body = parseLevel(level); // lambda is right-associative
         left = { type: "lambda", params, body, ...(pattern !== undefined ? { pattern } : {}), ...(seats !== undefined ? { seats } : {}) };
         continue;
@@ -1403,9 +1412,25 @@ function collectParams(left: Tree, line: number): string[] {
   throw new SignSyntaxError(line, "the left of `?` must be parameter names");
 }
 
+/** The items of a binding sequence. A bracket's inside is
+ *  read as an expression before it is known to stand left
+ *  of `?`, so a name that is also a function defined
+ *  elsewhere folds the following names into an application
+ *  (or a composition of function names). In pattern
+ *  position there is no application reading — the names
+ *  bind — so the fold is unfolded back into the sequence
+ *  as written. Anything that is not a name, bracket, or
+ *  spread still refuses below. */
+function bindingItems(tree: Tree): Tree[] {
+  if (tree.type === "construct") return tree.items.flatMap(bindingItems);
+  if (tree.type === "apply") return [...bindingItems(tree.fn), ...bindingItems(tree.arg)];
+  if (tree.type === "compose") return tree.stages.flatMap(bindingItems);
+  return [tree];
+}
+
 /** Read the inside of a parameter bracket as a pattern (R64). */
 function patternElems(inner: Tree, line: number): PatternElem[] {
-  const items = inner.type === "construct" ? inner.items : [inner];
+  const items = bindingItems(inner);
   const elems: PatternElem[] = items.map((item, i) => {
     if (item.type === "name") return { type: "name", name: item.text } as PatternElem;
     if (item.type === "bracket") return { type: "bracket", elems: patternElems(item.inner, line) } as PatternElem;
@@ -1524,7 +1549,14 @@ function splitBranch(text: string): { cond: string; value: string } | undefined 
 
 /** Read a parameter list (`x`, `x y`, `[a b]`) into names / a pattern. */
 function paramsOf(text: string, line: number, defs: ReadonlyMap<string, DefEntry>): { params: string[]; pattern?: PatternElem[]; seats?: ParamRow[] } {
-  const expr = parseLineExpression(text.trim(), line, defs);
+  // Parameter names bind; they do not apply. Reading
+  // them against the file's definitions folds a name
+  // that is also a function defined elsewhere into an
+  // application head (prog12's `[h [~t] ~tl]` beside
+  // a later `h`), so the left of `?` is read with no
+  // known functions, as in parseLevel's `?` arm.
+  void defs;
+  const expr = parseLineExpression(text.trim(), line, new Map());
   return lambdaParams(expr, line);
 }
 
@@ -2000,7 +2032,8 @@ function readProgramInner(source: string, header?: ReadonlyMap<string, HeaderSig
     const names: string[] = [];
     for (const r of paramRaw) {
       if (r.text.startsWith("[")) {
-        const tree = parseLineExpression(r.text, r.line, defs);
+        // A bracket seat row binds names (see paramsOf).
+        const tree = parseLineExpression(r.text, r.line, new Map());
         if (tree.type !== "bracket") {
           throw new SignSyntaxError(r.line, "a parameter row is a name, a `name : default`, or a bracket of names (R107)");
         }

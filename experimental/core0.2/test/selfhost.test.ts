@@ -166,11 +166,15 @@ nativeTest("self-hosting: prog12 (cond-get/arm-projection CSE)", () => {
   // headC/tailC become tag-25 leaves that reproduce the
   // copy/sentinel semantics without the call. Answers
   // include the sentinel tail (c) and a tail walk (e).
-  // Emitted answers only: the TS reader refuses prog12's
-  // pattern form (R64, a parameter pattern holds names,
-  // nested brackets, and a trailing ~name), so there is
-  // no TS oracle for this program — it was verified
-  // through the driver when the slice landed.
+  // Emitted answers only: the TS reader reads prog12
+  // since the binding-name fix (a pattern name that is
+  // also a later function, `h`, folded into an
+  // application head and refused R64), and the value
+  // oracle answers a/b/c/d/e = 30/30/0/30/3, matching
+  // below. The TS compiler still answers a as an
+  // address and b as 0 (headW's `w` binds the cell,
+  // not its first element), so it is not the oracle
+  // here yet.
   checkProgram("prog12.sn", {}, { a: 30n, b: 30n, c: 0n, d: 30n, e: 3n }, undefined, false);
 });
 
@@ -329,11 +333,12 @@ nativeTest("self-hosting: comparison chains — order/mixed left fold with the m
   assert.equal(c["neqIn"]!()[1], 0);
   assert.deepEqual(c["eqChain"]!(), [1n, 1]);
   assert.deepEqual(c["looseMix"]!(), [1n, 1]);
-  // Pinned divergence (native harness, 2026-12-13): the
-  // mixed loose chain 1 !== 2 == 1 answers !_ under the
-  // seed compiler where the oracle answers 1 — the
-  // left-folded loose chain's outer link does not stand
-  // as genCmp reads it. Pinned as it stands.
+  // The mixed loose chain 1 !== 2 == 1 answers !_ —
+  // the value oracle answers !_ too (measured
+  // 2026-12-15; an earlier pin here claimed the oracle
+  // answered 1, which was wrong). The negative link
+  // does not stand in a chain, as genCmp reads it;
+  // only the parenthesised (1 !== 2) == 1 answers 1.
   assert.deepEqual(c["looseMix2"]!(), [0n, 0]);
 });
 

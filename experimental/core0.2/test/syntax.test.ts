@@ -265,6 +265,29 @@ test("a parameter block reads as a lambda with rows (R107)", () => {
   assert.equal(printTree((mix.definitions.get("mix") as unknown as { tree: never }).tree), "(? [{[a b] ⏎ y : 1}] (add a y))");
 });
 
+test("binding names do not apply: a pattern name that is also a later function (prog12)", () => {
+  // P2 pre-collects every definition's kind, so `h`
+  // below is a known function when tailC's pattern is
+  // read. The names left of `?` bind; they do not
+  // apply — `[h t ~tl]` is a pattern of three names,
+  // not `h` applied to `t`. This refused R64 and left
+  // prog12 with no TS reader at all.
+  const prog = "#tailC : [h [~t] ~tl] ?\n\tt\nh : [~cell] ?\n\tcell\n";
+  const { definitions } = readProgram(prog);
+  assert.equal(
+    printTree((definitions.get("tailC") as unknown as { tree: never }).tree),
+    "(? [[h [~t] ~tl]] (block t))",
+  );
+  // Inline, plain, and parameter-block forms likewise.
+  readProgram("tailC : [h t ~tl] ? t\nh : x ? x\n");
+  readProgram("f : h t ? h\nh : x ? x\n");
+  readProgram("f :\n\t\t[h t]\n\t? h\nh : x ? x\n");
+  // A literal or a non-trailing spread in a pattern
+  // still refuses, application fold or not.
+  assert.throws(() => readProgram("f : [h 5] ? h\nh : x ? x\n"), SignSyntaxError);
+  assert.throws(() => readProgram("f : [~h t] ? t\nh : x ? x\n"), SignSyntaxError);
+});
+
 test("a bracket spread over lines: field rows make a structure (R117)", () => {
   assert.equal(onlyTree("[\n\tx : 3\n\ty : 4\n]"), "[x : 3 y : 4]");
   assert.equal(onlyTree("[\n\t1 2\n\t3 4\n]"), "[(construct 1 2 3 4)]");
