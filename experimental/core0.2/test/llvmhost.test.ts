@@ -51,7 +51,12 @@ import {
  *  get, and open slice (names kept) read it through
  *  helpers. Sibling field references, nested
  *  structure fields, and bracket seats receiving a
- *  structure stay outside. An uncapped range,
+ *  structure stay outside. A scalar input name (no
+ *  definition) is a weak_odr pair global
+ *  @sign.input.<id>, void by default, a strong host
+ *  definition wins; a `#` definition gets an out
+ *  alias @sign.out.<id> to its pair definition.
+ *  An uncapped range,
  *  `~/` / `~^`, and re-stepping stay outside.
  *  A definition outside the slice (mixed-depth
  *  vessel, open range, sibling-referencing structure, ...) is named in an IR
@@ -698,4 +703,65 @@ nativeTest("llvm.sn: structures — scalar fields, name/positional get, slice", 
       assert.match(lines[idx]!, / 0$/, `${name} void pair`);
     }
   });
+});
+
+nativeTest("llvm.sn: scalar inputs are weak_odr globals, # definitions get out aliases", () => {
+  const src = [
+    "x : src + 1",
+    "y : miss | 7",
+    "#answer : x",
+    "#inc : n ? n + src",
+    "bad : [1 ~+ 3]",
+    "#gone : bad",
+    "",
+  ].join("\n");
+  const ir = runLlvmSn(src);
+  // Each undefined name read by an admitted definition
+  // is declared once as a weak_odr pair global (void
+  // by default; a strong host definition wins and
+  // lays the value and its presence there).
+  const inputId = (name: string): string => {
+    const m = ir.match(new RegExp(`^; ${name} sign\\.(\\d+)$`, "m"));
+    assert.ok(m !== null, `input comment for ${name} in:\n${ir}`);
+    assert.match(ir, new RegExp(`^@sign\\.input\\.${m[1]} = weak_odr global \\{ i64, i1 \\} \\{ i64 0, i1 false \\}$`, "m"));
+    return m[1]!;
+  };
+  const srcId = inputId("src");
+  const missId = inputId("miss");
+  // # definitions get an out alias to the pair
+  // definition; a # definition outside the slice is
+  // named as skipped and gets no alias.
+  const answerId = symbolOf(ir, "answer").split(".")[1]!;
+  const incId = symbolOf(ir, "inc").split(".")[1]!;
+  assert.match(ir, new RegExp(`^; #answer sign\\.out\\.${answerId}$`, "m"));
+  assert.match(ir, new RegExp(`^@sign\\.out\\.${answerId} = alias \\{ i64, i1 \\} \\(\\), ptr @sign\\.${answerId}$`, "m"));
+  assert.match(ir, new RegExp(`^@sign\\.out\\.${incId} = alias \\{ i64, i1 \\} \\(i64, i1\\), ptr @sign\\.${incId}$`, "m"));
+  assert.match(ir, /^; gone sign\.\d+: outside the slice$/m);
+  assert.doesNotMatch(ir, /sign\.out\.\d+ = alias[^\n]*gone/);
+  const dir = mkdtempSync(join(tmpdir(), "sign-llvmhost-io-"));
+  const ll = join(dir, "prog.ll");
+  const c = join(dir, "main.c");
+  const exe = join(dir, "prog");
+  writeFileSync(ll, ir);
+  writeFileSync(c, [
+    "#include <stdio.h>",
+    "#include <stdint.h>",
+    "#include <stdbool.h>",
+    "struct Pair { int64_t v; bool p; };",
+    `struct Pair sign_input_${srcId} asm("sign.input.${srcId}") = {41, true};`,
+    `struct Pair sign_input_${missId} asm("sign.input.${missId}") = {0, false};`,
+    `extern struct Pair answer() asm("sign.out.${answerId}");`,
+    `extern struct Pair inc(int64_t, bool) asm("sign.out.${incId}");`,
+    `extern struct Pair y() asm("${symbolOf(ir, "y")}");`,
+    "int main(void) {",
+    "  struct Pair a = answer(); printf(\"%lld %d\\n\", (long long)a.v, (int)a.p);",
+    "  struct Pair b = inc(1, true); printf(\"%lld %d\\n\", (long long)b.v, (int)b.p);",
+    "  struct Pair d = y(); printf(\"%lld %d\\n\", (long long)d.v, (int)d.p);",
+    "  return 0;",
+    "}",
+    "",
+  ].join("\n"));
+  execFileSync("clang", ["-O2", ll, c, "-o", exe], { encoding: "utf8", timeout: 60000 });
+  const out = execFileSync(exe, [], { encoding: "utf8", timeout: 15000 });
+  assert.deepEqual(out.split("\n").filter((l) => l.length > 0), ["42 1", "42 1", "7 1"]);
 });
