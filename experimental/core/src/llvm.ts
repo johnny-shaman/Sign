@@ -5,7 +5,7 @@
  * generation in compile.ts and the self-host). The
  * IR is text; a host turns it into a freestanding
  * binary with clang + lld and the runtime assets
- * in src/llvm/. Two targets stand side by side
+ * in src/llvm/. Three targets stand side by side
  * (the designer's direction, 2026-12-07: the
  * backend is the dedicated line, and LLVM's point
  * is target freedom — generated code also runs
@@ -16,10 +16,14 @@
  * functions, and lld's orphan placement would
  * otherwise put it at the RAM base, where QEMU's
  * `-bios none` boot jumps, ahead of the entry
- * code), and x86-64 Linux (a startup that calls
+ * code), x86-64 Linux (a startup that calls
  * the entry from the kernel-provided stack, a
  * printer writing to stdout with the write
- * syscall). The module body is target-free: only
+ * syscall), and AArch64 Linux (the same shape:
+ * the designer's direction, 2026-12-12 — LLVM's
+ * target freedom means the third machine is a
+ * header and a runtime, not a backend). The
+ * module body is target-free: only
  * the target triple / datalayout header lines name
  * a target, chosen by compileProgramLlvm's target
  * argument, whose default is riscv64.
@@ -804,10 +808,10 @@ export interface LlvmSkippedDef {
 }
 
 /** The machine the module is generated for. The
- *  module body is the same for both; only the
+ *  module body is the same for all three; only the
  *  header's target triple / datalayout lines (and
  *  the runtime assets a host links) differ. */
-export type LlvmTarget = "riscv64" | "x86-64";
+export type LlvmTarget = "riscv64" | "x86-64" | "aarch64";
 
 /** The optimization level. "O0" is the default
  *  module: pair convention, binding law, presence
@@ -7879,6 +7883,9 @@ export function compileProgramLlvm(
   if (target === "x86-64") {
     out.push(`target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"`);
     out.push(`target triple = "x86_64-pc-linux-gnu"`);
+  } else if (target === "aarch64") {
+    out.push(`target datalayout = "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128"`);
+    out.push(`target triple = "aarch64-unknown-linux-gnu"`);
   } else {
     out.push(`target datalayout = "e-m:e-p:64:64-i64:64-i128:128-n64-S128"`);
     out.push(`target triple = "riscv64-unknown-elf"`);
@@ -7897,7 +7904,7 @@ export function compileProgramLlvm(
   // .bss (so no boot pays the startup's hand-
   // zeroing for it; a record's slots are read only
   // after the construction that wrote them), the
-  // x86-64 runtime defines it as a .bss array (the
+  // Linux runtimes define it as a .bss array (the
   // kernel zeroes it) — and the bump pointer over
   // it, an IR global. Both lines are target-free,
   // like the rest of the body.

@@ -1,0 +1,27 @@
+`cond-arm CSE: a name get tested in the branch condition is shared in the arm`
+v : [10 20 30]
+f : [~xs] ?
+	xs ' 1 : (xs ' 1) + (xs ' 1)
+	0
+a : f v
+b : f [7]
+g : [~xs] ?
+	xs ' 0 : (xs ' 0) * 3
+	1
+c : g v
+h : [~xs] ?
+	xs ' 2 : ((xs ' 2) + 1) + (xs ' 2)
+	0
+d : h v
+id : x ?
+	x
+k : [~xs] ?
+	xs ' 1 : id (xs ' 1)
+	0
+e : k v
+n : [~xs] ?
+	xs ' 1 :
+		xs ' 0 : (xs ' 1) + 100
+		0
+	0
+m : n v

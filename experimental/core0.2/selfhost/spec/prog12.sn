@@ -1,0 +1,32 @@
+`cond-get/arm-projection CSE: cond cell ' 1 proves slot1, arm projections inline`
+#headC : [[~h] [~t] ~tl] ?
+	h
+#tailC : [h [~t] ~tl] ?
+	t ' 0 : t
+	(push [0] 0) ' 1~
+#headW : [w [~t] ~tl] ?
+	w
+push : [~acc] x ?
+	acc [x]
+v : [[10 20] [30 40] 0]
+w : [[7 8] 0]
+f : [~cell] ?
+	cell ' 1 : ((headC cell) ' 1) + (headW cell) ' 0
+	0
+a : f v
+g : [~cell] ?
+	cell ' 1 : (headC (tailC cell)) ' 0
+	0
+b : g v
+h : [~cell] ?
+	cell ' 1 : (tailC cell) ' 0
+	0
+c : h w
+sum2 : [~cell] ?
+	cell ' 1 : ((headC cell) ' 0) + ((headC cell) ' 1)
+	0
+d : sum2 v
+cnt : [~cell] n ?
+	cell ' 1 : cnt (tailC cell) (n + 1)
+	n + 1
+e : cnt v 0
