@@ -43,10 +43,18 @@ import {
  *  descriptor record carried at vessel kind; the
  *  get / rest helpers dispatch on its -1 header and
  *  walk the terms, so positional get, open slice,
- *  and bracket seats work over it. An uncapped range,
+ *  and bracket seats work over it. A structure with
+ *  scalar fields (indented rows under a definition or
+ *  in a bracket, or one bracketed field) is a record
+ *  [-2, count, (name id, value, presence) ...] at its
+ *  own kind; a void field drops, name get, positional
+ *  get, and open slice (names kept) read it through
+ *  helpers. Sibling field references, nested
+ *  structure fields, and bracket seats receiving a
+ *  structure stay outside. An uncapped range,
  *  `~/` / `~^`, and re-stepping stay outside.
  *  A definition outside the slice (mixed-depth
- *  vessel, open range, structure, ...) is named in an IR
+ *  vessel, open range, sibling-referencing structure, ...) is named in an IR
  *  comment
  *  (`; <name> sign.<id>: outside the slice`) instead
  *  of being silently dropped or guessed at, and so
@@ -624,6 +632,62 @@ nativeTest("llvm.sn slice 4: finite ranges — descriptor get, slice, bracket se
     evaluateProgram(src).values.map((v) => [v.text.split(" ")[0]!, v.value]),
   );
   const names = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "s", "t", "u", "v", "w", "p"];
+  const lines = runIr(ir, names.map((n) => `${symbolOf(ir, n)}()`));
+  names.forEach((name, idx) => {
+    const v = oracle.get(name);
+    if (v !== undefined && v.type === "int") {
+      assert.equal(lines[idx], `${v.value.toString()} 1`, name);
+    } else {
+      assert.ok(v === undefined || v.type === "void", `oracle ${name} type`);
+      assert.match(lines[idx]!, / 0$/, `${name} void pair`);
+    }
+  });
+});
+
+nativeTest("llvm.sn: structures — scalar fields, name/positional get, slice", () => {
+  const src = [
+    "pt :",
+    "\tx : 3",
+    "\ty : 4",
+    "a : pt ' y",
+    "b : pt ' 0",
+    "c : pt ' z",
+    "d : (pt ' 1~) ' y",
+    "e : (pt ' 1~) ' 0",
+    "s :",
+    "\ta1 : 1 / 0",
+    "\tb1 : 2",
+    "f : s ' 0",
+    "g : s ' a1",
+    "h : [x : 3] ' x",
+    "mk : v ? [",
+    "\ta : v + 1",
+    "\tb : 2",
+    "]",
+    "i : (mk 5) ' a",
+    "bad :",
+    "\tx : 3",
+    "\ty : x + 1",
+    "j : bad ' y",
+    "nest :",
+    "\ta : [x : 3]",
+    "k : nest ' a",
+    "pat : [x y] ? x + y",
+    "l : pat pt",
+    "",
+  ].join("\n");
+  const ir = runLlvmSn(src);
+  // Sibling field references, nested structure fields,
+  // and receiving a structure at a bracket seat stay
+  // outside, named — never guessed at.
+  for (const name of ["bad", "j", "nest", "k", "l"]) {
+    assert.match(ir, new RegExp(`^; ${name} sign\\.\\d+: outside the slice$`, "m"), name);
+    assert.doesNotMatch(ir, new RegExp(`define \\{ i64, i1 \\} @${symbolOf(ir, name)}\\b`), name);
+  }
+  const oracle = new Map(
+    evaluateProgram(src).values.map((v) => [v.text.split(" ")[0]!, v.value]),
+  );
+  const names = ["a", "b", "c", "d", "e", "f", "g", "h", "i"];
   const lines = runIr(ir, names.map((n) => `${symbolOf(ir, n)}()`));
   names.forEach((name, idx) => {
     const v = oracle.get(name);

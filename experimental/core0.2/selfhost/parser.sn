@@ -12,6 +12,7 @@ tools@~
 `    [8 左, 右] & / [9 左, 右] | / [15 中身] 括り (中身は木か [16 項目の cons] 構築か [17 要素の cons] 積)`
 `括りの種類: () [] {} は読み段では一つの印で、種類は木に残らない。ただし閉じ括りは開き括りの種類と一致しなければならず、違う種類の閉じに当たった読みは誤り木 [0, 0] になる (TS 版の読み段が bracket does not span the whole term で断る読みの、この段での表し方)`
 `    本体ブロック: [10 行の cons]、行は [11 条件, 値] 分岐 / [12 値] 裸の行`
+`    [26 欄の cons] 構造体、欄は [名前id, 値の木]。書ける形は、定義の下の字下げ行 (pt: の下に x: 3)、括りの中の字下げ行、1欄の括り [x: 3] だけ (1行に複数欄は TS 版が R144 で断る形で、この段では誤り木)。[27 対象, 名前id] 名前 get`
 `座のパターン: [2 名前id] 名前 / [13 名前id] ~名前 / [14 要素の cons] 括り`
 `シグネチャ: [名前id, 口数] の組が平たく並ぶ (番兵 [0 0] から)`
 `(列の引数は括り座で受け、!_ は決して口に渡さない)`
@@ -59,6 +60,12 @@ sigArityGo : [~cell] id ?
 
 #p2 : [[k p] [[a b] [[c d] ~r3] ~r2] ~rest] ?
 	d | 0
+
+#tok3 : [[k p] [[a b] [[c d] [[e f] ~r4] ~r3] ~r2] ~rest] ?
+	e | 0
+
+#top3 : [[k p] [[a b] [[c d] [[e f] ~r4] ~r3] ~r2] ~rest] ?
+	f | 0
 
 drop2 : [~t] ?
 	tailC (tailC t)
@@ -239,7 +246,26 @@ mergeCons : [~acc] [~cell] ?
 	acc
 
 defVal : [~sig] id [~after] lv ?
+	(k0 after) = 4 & (k1 after) = 5 & (p1 after) > 0 & (k2 after) = 2 & (tok3 after) = 3 & (top3 after) = 58 : defValStruct sig id after lv
 	defValGo id (parseRow sig [0] after) lv
+
+`定義の下の字下げ行が全部 名前: 値 なら構造体 (欄の値は行そのもの。入れ子の構造体欄は値が空行になるので誤り木の欄として残る)`
+defValStruct : [~sig] id [~after] lv ?
+	defValStructGo id (parseStructRows sig [0] (tailC after) 0) lv
+
+defValStructGo : id [[~fields] [~rest] ~tl] lv ?
+	[[id, ((push [0] 0) ' 1~), [26, fields]], 0, rest, lv]
+
+`字下げ行の欄の並び: t は [5 字下げ] から。字下げが base 以下か 名前: で始まらなければ終わり。戻りは [欄の cons, 残り]`
+parseStructRows : [~sig] [~params] [~t] base ?
+	parseStructRowsGo sig params t base 0
+
+parseStructRowsGo : [~sig] [~params] [~t] base [~fields] ?
+	(k0 t) = 5 & (p0 t) > base & (k1 t) = 2 & (k2 t) = 3 & (p2 t) = 58 : parseStructRow sig params t base fields (parseRow sig params (drop3 t))
+	[fields, t, 0]
+
+parseStructRow : [~sig] [~params] [~t] base [~fields] [[~vtree] [~vrest] ~tl] ?
+	parseStructRowsGo sig params (lineRest vrest) base (snoc fields [p1 t, vtree])
 
 defValGo : id [[~ptree] [~prest] ~tl] lv ?
 	[[id, ((push [0] 0) ' 1~), ptree], 0, lineRest prest, lv]
@@ -465,6 +491,7 @@ parseGetChain : [~sig] [~params] [[~ptree] [~prest] ~tl] ?
 	[ptree, prest, 0]
 
 parseGetKey : [~sig] [~params] [~tree] [~t] ?
+	(k0 t) = 2 : parseGetChain sig params [[27, tree, p0 t], tailC t, 0]
 	(k0 t) = 1 :
 		(isOp (tailC t) 126) = 1 : parseGetChain sig params [[6, tree, p0 t], drop2 t, 0]
 		parseGetChain sig params [[5, tree, p0 t], tailC t, 0]
@@ -485,9 +512,32 @@ parseBoundKeyHi : [~sig] [~params] [~tree] close [~lo] [[~hi] [~hrest] ~tl] ?
 
 `括りを読む: () [] {} は一つの印で、どの種類でも同じ括りの木 [15 中身] になる。中身はカンマで区切られた群の列で、カンマがあれば積になる。閉じ括りは開き括りの種類と一致しなければならず、違う種類の閉じに当たったら、その括りは誤り木 [0, 0] になる`
 parseBracket : [~sig] [~params] [~t] ?
+	(k0 t) = 4 & (k1 t) = 5 & (p1 t) > 0 & (k2 t) = 2 & (tok3 t) = 3 & (top3 t) = 58 : parseBracketStruct sig params (parseStructRows sig params (tailC t) 0)
 	parseBracketGo sig params 0 (parseGroup sig params t)
 
+`括りの中の字下げ行の構造体: 欄の並びの後ろは字下げ行と閉じ括りだけ`
+parseBracketStruct : [~sig] [~params] [[~fields] [~rest] ~tl] ?
+	parseBracketStructClose fields (skipIndent rest)
+
+skipIndent : [~t] ?
+	(k0 t) = 5 : tailC t
+	t
+
+parseBracketStructClose : [~fields] [~t] ?
+	(isOp t 93) = 1 : [[15, [26, fields]], tailC t, 0]
+	[[0, 0], t, 0]
+
 parseBracketGo : [~sig] [~params] [~groups] [[~gtree] [~grest] ~tl] ?
+	groups ' 1 : parseBracketGroups sig params groups gtree grest
+	(gtree ' 0) = 2 & (isOp grest 58) = 1 : parseBracketField sig params (gtree ' 1) (parseRow sig params (tailC grest))
+	parseBracketGroups sig params groups gtree grest
+
+`1欄の括り構造体 [x: 3]: 値の後ろは閉じ括りだけ (カンマや次の欄は誤り木)`
+parseBracketField : [~sig] [~params] id [[~vtree] [~vrest] ~tl] ?
+	(isOp vrest 93) = 1 : [[15, [26, snoc 0 [id, vtree]]], tailC vrest, 0]
+	[[0, 0], vrest, 0]
+
+parseBracketGroups : [~sig] [~params] [~groups] [~gtree] [~grest] ?
 	(isOp grest 44) = 1 : parseBracketGo sig params (snoc groups gtree) (parseGroup sig params (tailC grest))
 	(isOp grest 93) = 1 : [bracketTree (snoc groups gtree), tailC grest, 0]
 	(isOp grest 41) = 1 | (isOp grest 125) = 1 : [[0, 0], tailC grest, 0]

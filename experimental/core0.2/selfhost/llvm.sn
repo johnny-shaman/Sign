@@ -4,7 +4,7 @@
 `スライス: presence の対 { i64, i1 } を運ぶ値定義と関数定義。座は素の名前か括り座 [x ~xs] / [x y] で、座も対で受ける (i64 %p<n>, i1 %q<n>)。器は malloc したレコード [長さ, 要素の (値, presence) の並び] へのポインタを i64 に潰して運び、空の器は !_ (presence false)。要素はスカラーだけ (入れ子の器はスライスの外)。種類 (スカラー / 器) は静的に追い、合わない呼び出し・演算は定義ごと名前付きで落とす`
 `本体は Int 字面・!_・座の名前・口数0の値定義の名前・+ - * / % (片側 !_ は生き残り側、0 除算と INT_MIN / -1 は !_、剰余は被除数の符号)・比較 (等値族・大小族・連鎖は中を取る)・&・|・分岐ブロック・括り・器の構築 [a b c] (! _ の要素は落ちる)・位置 get (器 ' k、範囲外は !_)・開いたスライス (器 ' k~)・既知の関数への呼び出し`
 `呼び出しは引数が全部在る時だけ呼ぶ (欠けた引数の適用は圧縮されて組としては !_ になるため、呼ぶ側へ分岐して合流する)。分岐行は条件が在り値が在る時だけ決まり、値が !_ なら次の行へ落ちる。裸の行は !_ でも決まる`
-`有限の範囲 [a ~ b] / [a ~+ d ~ b] (~- ~* も) は遅延の記述子レコード [長さ -1, 開始, 演算子符号, 刻み, 終端] として器と同じ種類で運び、get / スライス / 括り座は runtime helper が記述子を見て項を歩く (終端は在ることが証明できる形だけ。上限の無い範囲・~/ ~^・再刻みはスライスの外)。スライスの外の定義 (構造体・上限の無い範囲・入力や # など) は黙って落とさず、IR のコメント行で skipped と名指しする。呼び先がスライスの外の定義も、最大不動点で落として同じく名指しする (出ていない記号への呼び出しは出さない)。器の runtime helper (@sign.rt.append / get / rest) はモジュール頭に常に出す`
+`有限の範囲 [a ~ b] / [a ~+ d ~ b] (~- ~* も) は遅延の記述子レコード [長さ -1, 開始, 演算子符号, 刻み, 終端] として器と同じ種類で運び、get / スライス / 括り座は runtime helper が記述子を見て項を歩く (終端は在ることが証明できる形だけ。上限の無い範囲・~/ ~^・再刻みはスライスの外)。構造体は欄がスカラーだけの形を入場する: レコード [-2, 欄数, (名前id, 値, presence) の並び] を種類 50 で運び、!_ の欄は落ち、名前 get・位置 get・スライス (名前を保つ) が helper で読む。欄同士の参照・入れ子の構造体欄・括り座での構造体の受け取りはスライスの外。スライスの外の定義 (上限の無い範囲・入力や # など) は黙って落とさず、IR のコメント行で skipped と名指しする。呼び先がスライスの外の定義も、最大不動点で落として同じく名指しする (出ていない記号への呼び出しは出さない)。器の runtime helper (@sign.rt.append / get / rest) はモジュール頭に常に出す`
 `記号は名前でなく @sign.<名前id> とし、元の名前は直前のコメント行に残す`
 `テキストは番兵 0 を頭に置いた符号の列で組み、llCat で繋ぐ。繋ぎの二乗はこのスライスの大きさでは問題にしない`
 
@@ -1184,6 +1184,193 @@ llTxtSdiv : [0 115 100 105 118 32 105 54 52 32]
 `'srem i64 '`
 llTxtSrem : [0 115 114 101 109 32 105 54 52 32]
 
+llTxtRtStruct0 : [0 100 101 102 105 110 101 32 112 116 114 32 64 115 105 103 110 46 114 116 46 115 97 112 112 101 110 100 40 112 116 114 32 37 112 44 32 105 54 52 32 37 110 97 109 101 44 32 105 54 52 32 37 118 44 32 105 49 32 37 112 114 101 115 41 32 123 10]
+llTxtRtStruct1 : [0 101 110 116 114 121 58 10]
+llTxtRtStruct2 : [0 32 32 98 114 32 105 49 32 37 112 114 101 115 44 32 108 97 98 101 108 32 37 103 111 44 32 108 97 98 101 108 32 37 100 111 110 101 10]
+llTxtRtStruct3 : [0 100 111 110 101 58 10]
+llTxtRtStruct4 : [0 32 32 114 101 116 32 112 116 114 32 37 112 10]
+llTxtRtStruct5 : [0 103 111 58 10]
+llTxtRtStruct6 : [0 32 32 37 105 115 110 117 108 108 32 61 32 105 99 109 112 32 101 113 32 112 116 114 32 37 112 44 32 110 117 108 108 10]
+llTxtRtStruct7 : [0 32 32 98 114 32 105 49 32 37 105 115 110 117 108 108 44 32 108 97 98 101 108 32 37 102 114 101 115 104 44 32 108 97 98 101 108 32 37 103 114 111 119 10]
+llTxtRtStruct8 : [0 102 114 101 115 104 58 10]
+llTxtRtStruct9 : [0 32 32 37 102 112 32 61 32 99 97 108 108 32 112 116 114 32 64 109 97 108 108 111 99 40 105 54 52 32 52 48 41 10]
+llTxtRtStruct10 : [0 32 32 115 116 111 114 101 32 105 54 52 32 45 50 44 32 112 116 114 32 37 102 112 10]
+llTxtRtStruct11 : [0 32 32 37 102 99 32 61 32 103 101 116 101 108 101 109 101 110 116 112 116 114 32 105 54 52 44 32 112 116 114 32 37 102 112 44 32 105 54 52 32 49 10]
+llTxtRtStruct12 : [0 32 32 115 116 111 114 101 32 105 54 52 32 49 44 32 112 116 114 32 37 102 99 10]
+llTxtRtStruct13 : [0 32 32 37 102 110 32 61 32 103 101 116 101 108 101 109 101 110 116 112 116 114 32 105 54 52 44 32 112 116 114 32 37 102 112 44 32 105 54 52 32 50 10]
+llTxtRtStruct14 : [0 32 32 115 116 111 114 101 32 105 54 52 32 37 110 97 109 101 44 32 112 116 114 32 37 102 110 10]
+llTxtRtStruct15 : [0 32 32 37 102 118 32 61 32 103 101 116 101 108 101 109 101 110 116 112 116 114 32 105 54 52 44 32 112 116 114 32 37 102 112 44 32 105 54 52 32 51 10]
+llTxtRtStruct16 : [0 32 32 115 116 111 114 101 32 105 54 52 32 37 118 44 32 112 116 114 32 37 102 118 10]
+llTxtRtStruct17 : [0 32 32 37 102 113 32 61 32 103 101 116 101 108 101 109 101 110 116 112 116 114 32 105 54 52 44 32 112 116 114 32 37 102 112 44 32 105 54 52 32 52 10]
+llTxtRtStruct18 : [0 32 32 115 116 111 114 101 32 105 54 52 32 49 44 32 112 116 114 32 37 102 113 10]
+llTxtRtStruct19 : [0 32 32 114 101 116 32 112 116 114 32 37 102 112 10]
+llTxtRtStruct20 : [0 103 114 111 119 58 10]
+llTxtRtStruct21 : [0 32 32 37 99 110 116 112 32 61 32 103 101 116 101 108 101 109 101 110 116 112 116 114 32 105 54 52 44 32 112 116 114 32 37 112 44 32 105 54 52 32 49 10]
+llTxtRtStruct22 : [0 32 32 37 99 110 116 32 61 32 108 111 97 100 32 105 54 52 44 32 112 116 114 32 37 99 110 116 112 10]
+llTxtRtStruct23 : [0 32 32 37 110 101 119 99 110 116 32 61 32 97 100 100 32 105 54 52 32 37 99 110 116 44 32 49 10]
+llTxtRtStruct24 : [0 32 32 37 119 111 114 100 115 48 32 61 32 109 117 108 32 105 54 52 32 37 110 101 119 99 110 116 44 32 51 10]
+llTxtRtStruct25 : [0 32 32 37 119 111 114 100 115 32 61 32 97 100 100 32 105 54 52 32 37 119 111 114 100 115 48 44 32 50 10]
+llTxtRtStruct26 : [0 32 32 37 98 121 116 101 115 32 61 32 109 117 108 32 105 54 52 32 37 119 111 114 100 115 44 32 56 10]
+llTxtRtStruct27 : [0 32 32 37 110 112 32 61 32 99 97 108 108 32 112 116 114 32 64 109 97 108 108 111 99 40 105 54 52 32 37 98 121 116 101 115 41 10]
+llTxtRtStruct28 : [0 32 32 115 116 111 114 101 32 105 54 52 32 45 50 44 32 112 116 114 32 37 110 112 10]
+llTxtRtStruct29 : [0 32 32 37 110 99 112 32 61 32 103 101 116 101 108 101 109 101 110 116 112 116 114 32 105 54 52 44 32 112 116 114 32 37 110 112 44 32 105 54 52 32 49 10]
+llTxtRtStruct30 : [0 32 32 115 116 111 114 101 32 105 54 52 32 37 110 101 119 99 110 116 44 32 112 116 114 32 37 110 99 112 10]
+llTxtRtStruct31 : [0 32 32 98 114 32 108 97 98 101 108 32 37 108 111 111 112 10]
+llTxtRtStruct32 : [0 108 111 111 112 58 10]
+llTxtRtStruct33 : [0 32 32 37 105 32 61 32 112 104 105 32 105 54 52 32 91 48 44 32 37 103 114 111 119 93 44 32 91 37 105 110 101 120 116 44 32 37 98 111 100 121 93 10]
+llTxtRtStruct34 : [0 32 32 37 109 111 114 101 32 61 32 105 99 109 112 32 115 108 116 32 105 54 52 32 37 105 44 32 37 99 110 116 10]
+llTxtRtStruct35 : [0 32 32 98 114 32 105 49 32 37 109 111 114 101 44 32 108 97 98 101 108 32 37 98 111 100 121 44 32 108 97 98 101 108 32 37 116 97 105 108 10]
+llTxtRtStruct36 : [0 98 111 100 121 58 10]
+llTxtRtStruct37 : [0 32 32 37 115 114 99 105 100 120 32 61 32 109 117 108 32 105 54 52 32 37 105 44 32 51 10]
+llTxtRtStruct38 : [0 32 32 37 115 114 99 111 102 102 32 61 32 97 100 100 32 105 54 52 32 37 115 114 99 105 100 120 44 32 50 10]
+llTxtRtStruct39 : [0 32 32 37 115 48 32 61 32 103 101 116 101 108 101 109 101 110 116 112 116 114 32 105 54 52 44 32 112 116 114 32 37 112 44 32 105 54 52 32 37 115 114 99 111 102 102 10]
+llTxtRtStruct40 : [0 32 32 37 119 48 32 61 32 108 111 97 100 32 105 54 52 44 32 112 116 114 32 37 115 48 10]
+llTxtRtStruct41 : [0 32 32 37 100 48 32 61 32 103 101 116 101 108 101 109 101 110 116 112 116 114 32 105 54 52 44 32 112 116 114 32 37 110 112 44 32 105 54 52 32 37 115 114 99 111 102 102 10]
+llTxtRtStruct42 : [0 32 32 115 116 111 114 101 32 105 54 52 32 37 119 48 44 32 112 116 114 32 37 100 48 10]
+llTxtRtStruct43 : [0 32 32 37 111 102 102 49 32 61 32 97 100 100 32 105 54 52 32 37 115 114 99 111 102 102 44 32 49 10]
+llTxtRtStruct44 : [0 32 32 37 115 49 32 61 32 103 101 116 101 108 101 109 101 110 116 112 116 114 32 105 54 52 44 32 112 116 114 32 37 112 44 32 105 54 52 32 37 111 102 102 49 10]
+llTxtRtStruct45 : [0 32 32 37 119 49 32 61 32 108 111 97 100 32 105 54 52 44 32 112 116 114 32 37 115 49 10]
+llTxtRtStruct46 : [0 32 32 37 100 49 32 61 32 103 101 116 101 108 101 109 101 110 116 112 116 114 32 105 54 52 44 32 112 116 114 32 37 110 112 44 32 105 54 52 32 37 111 102 102 49 10]
+llTxtRtStruct47 : [0 32 32 115 116 111 114 101 32 105 54 52 32 37 119 49 44 32 112 116 114 32 37 100 49 10]
+llTxtRtStruct48 : [0 32 32 37 111 102 102 50 32 61 32 97 100 100 32 105 54 52 32 37 115 114 99 111 102 102 44 32 50 10]
+llTxtRtStruct49 : [0 32 32 37 115 50 32 61 32 103 101 116 101 108 101 109 101 110 116 112 116 114 32 105 54 52 44 32 112 116 114 32 37 112 44 32 105 54 52 32 37 111 102 102 50 10]
+llTxtRtStruct50 : [0 32 32 37 119 50 32 61 32 108 111 97 100 32 105 54 52 44 32 112 116 114 32 37 115 50 10]
+llTxtRtStruct51 : [0 32 32 37 100 50 32 61 32 103 101 116 101 108 101 109 101 110 116 112 116 114 32 105 54 52 44 32 112 116 114 32 37 110 112 44 32 105 54 52 32 37 111 102 102 50 10]
+llTxtRtStruct52 : [0 32 32 115 116 111 114 101 32 105 54 52 32 37 119 50 44 32 112 116 114 32 37 100 50 10]
+llTxtRtStruct53 : [0 32 32 37 105 110 101 120 116 32 61 32 97 100 100 32 105 54 52 32 37 105 44 32 49 10]
+llTxtRtStruct54 : [0 32 32 98 114 32 108 97 98 101 108 32 37 108 111 111 112 10]
+llTxtRtStruct55 : [0 116 97 105 108 58 10]
+llTxtRtStruct56 : [0 32 32 37 116 105 100 120 32 61 32 109 117 108 32 105 54 52 32 37 99 110 116 44 32 51 10]
+llTxtRtStruct57 : [0 32 32 37 116 111 102 102 32 61 32 97 100 100 32 105 54 52 32 37 116 105 100 120 44 32 50 10]
+llTxtRtStruct58 : [0 32 32 37 116 110 32 61 32 103 101 116 101 108 101 109 101 110 116 112 116 114 32 105 54 52 44 32 112 116 114 32 37 110 112 44 32 105 54 52 32 37 116 111 102 102 10]
+llTxtRtStruct59 : [0 32 32 115 116 111 114 101 32 105 54 52 32 37 110 97 109 101 44 32 112 116 114 32 37 116 110 10]
+llTxtRtStruct60 : [0 32 32 37 116 118 111 102 102 32 61 32 97 100 100 32 105 54 52 32 37 116 111 102 102 44 32 49 10]
+llTxtRtStruct61 : [0 32 32 37 116 118 32 61 32 103 101 116 101 108 101 109 101 110 116 112 116 114 32 105 54 52 44 32 112 116 114 32 37 110 112 44 32 105 54 52 32 37 116 118 111 102 102 10]
+llTxtRtStruct62 : [0 32 32 115 116 111 114 101 32 105 54 52 32 37 118 44 32 112 116 114 32 37 116 118 10]
+llTxtRtStruct63 : [0 32 32 37 116 113 111 102 102 32 61 32 97 100 100 32 105 54 52 32 37 116 111 102 102 44 32 50 10]
+llTxtRtStruct64 : [0 32 32 37 116 113 32 61 32 103 101 116 101 108 101 109 101 110 116 112 116 114 32 105 54 52 44 32 112 116 114 32 37 110 112 44 32 105 54 52 32 37 116 113 111 102 102 10]
+llTxtRtStruct65 : [0 32 32 115 116 111 114 101 32 105 54 52 32 49 44 32 112 116 114 32 37 116 113 10]
+llTxtRtStruct66 : [0 32 32 114 101 116 32 112 116 114 32 37 110 112 10]
+llTxtRtStruct67 : [0 125 10]
+llTxtRtStruct68 : [0 100 101 102 105 110 101 32 123 32 105 54 52 44 32 105 49 32 125 32 64 115 105 103 110 46 114 116 46 115 112 111 115 40 112 116 114 32 37 112 44 32 105 54 52 32 37 105 100 120 41 32 123 10]
+llTxtRtStruct69 : [0 101 110 116 114 121 58 10]
+llTxtRtStruct70 : [0 32 32 37 105 115 110 117 108 108 32 61 32 105 99 109 112 32 101 113 32 112 116 114 32 37 112 44 32 110 117 108 108 10]
+llTxtRtStruct71 : [0 32 32 98 114 32 105 49 32 37 105 115 110 117 108 108 44 32 108 97 98 101 108 32 37 118 111 105 100 44 32 108 97 98 101 108 32 37 99 104 101 99 107 10]
+llTxtRtStruct72 : [0 118 111 105 100 58 10]
+llTxtRtStruct73 : [0 32 32 114 101 116 32 123 32 105 54 52 44 32 105 49 32 125 32 123 32 105 54 52 32 48 44 32 105 49 32 102 97 108 115 101 32 125 10]
+llTxtRtStruct74 : [0 99 104 101 99 107 58 10]
+llTxtRtStruct75 : [0 32 32 37 99 110 116 112 32 61 32 103 101 116 101 108 101 109 101 110 116 112 116 114 32 105 54 52 44 32 112 116 114 32 37 112 44 32 105 54 52 32 49 10]
+llTxtRtStruct76 : [0 32 32 37 99 110 116 32 61 32 108 111 97 100 32 105 54 52 44 32 112 116 114 32 37 99 110 116 112 10]
+llTxtRtStruct77 : [0 32 32 37 110 101 103 32 61 32 105 99 109 112 32 115 108 116 32 105 54 52 32 37 105 100 120 44 32 48 10]
+llTxtRtStruct78 : [0 32 32 37 98 105 103 32 61 32 105 99 109 112 32 115 103 101 32 105 54 52 32 37 105 100 120 44 32 37 99 110 116 10]
+llTxtRtStruct79 : [0 32 32 37 98 97 100 32 61 32 111 114 32 105 49 32 37 110 101 103 44 32 37 98 105 103 10]
+llTxtRtStruct80 : [0 32 32 98 114 32 105 49 32 37 98 97 100 44 32 108 97 98 101 108 32 37 118 111 105 100 44 32 108 97 98 101 108 32 37 103 111 10]
+llTxtRtStruct81 : [0 103 111 58 10]
+llTxtRtStruct82 : [0 32 32 37 105 100 120 51 32 61 32 109 117 108 32 105 54 52 32 37 105 100 120 44 32 51 10]
+llTxtRtStruct83 : [0 32 32 37 118 111 102 102 32 61 32 97 100 100 32 105 54 52 32 37 105 100 120 51 44 32 51 10]
+llTxtRtStruct84 : [0 32 32 37 118 112 32 61 32 103 101 116 101 108 101 109 101 110 116 112 116 114 32 105 54 52 44 32 112 116 114 32 37 112 44 32 105 54 52 32 37 118 111 102 102 10]
+llTxtRtStruct85 : [0 32 32 37 118 32 61 32 108 111 97 100 32 105 54 52 44 32 112 116 114 32 37 118 112 10]
+llTxtRtStruct86 : [0 32 32 37 113 111 102 102 32 61 32 97 100 100 32 105 54 52 32 37 118 111 102 102 44 32 49 10]
+llTxtRtStruct87 : [0 32 32 37 113 112 32 61 32 103 101 116 101 108 101 109 101 110 116 112 116 114 32 105 54 52 44 32 112 116 114 32 37 112 44 32 105 54 52 32 37 113 111 102 102 10]
+llTxtRtStruct88 : [0 32 32 37 113 119 32 61 32 108 111 97 100 32 105 54 52 44 32 112 116 114 32 37 113 112 10]
+llTxtRtStruct89 : [0 32 32 37 113 32 61 32 105 99 109 112 32 110 101 32 105 54 52 32 37 113 119 44 32 48 10]
+llTxtRtStruct90 : [0 32 32 37 114 48 32 61 32 105 110 115 101 114 116 118 97 108 117 101 32 123 32 105 54 52 44 32 105 49 32 125 32 117 110 100 101 102 44 32 105 54 52 32 37 118 44 32 48 10]
+llTxtRtStruct91 : [0 32 32 37 114 32 61 32 105 110 115 101 114 116 118 97 108 117 101 32 123 32 105 54 52 44 32 105 49 32 125 32 37 114 48 44 32 105 49 32 37 113 44 32 49 10]
+llTxtRtStruct92 : [0 32 32 114 101 116 32 123 32 105 54 52 44 32 105 49 32 125 32 37 114 10]
+llTxtRtStruct93 : [0 125 10]
+llTxtRtStruct94 : [0 100 101 102 105 110 101 32 123 32 105 54 52 44 32 105 49 32 125 32 64 115 105 103 110 46 114 116 46 115 103 101 116 40 112 116 114 32 37 112 44 32 105 54 52 32 37 110 97 109 101 41 32 123 10]
+llTxtRtStruct95 : [0 101 110 116 114 121 58 10]
+llTxtRtStruct96 : [0 32 32 37 105 115 110 117 108 108 32 61 32 105 99 109 112 32 101 113 32 112 116 114 32 37 112 44 32 110 117 108 108 10]
+llTxtRtStruct97 : [0 32 32 98 114 32 105 49 32 37 105 115 110 117 108 108 44 32 108 97 98 101 108 32 37 118 111 105 100 44 32 108 97 98 101 108 32 37 99 104 101 99 107 10]
+llTxtRtStruct98 : [0 118 111 105 100 58 10]
+llTxtRtStruct99 : [0 32 32 114 101 116 32 123 32 105 54 52 44 32 105 49 32 125 32 123 32 105 54 52 32 48 44 32 105 49 32 102 97 108 115 101 32 125 10]
+llTxtRtStruct100 : [0 99 104 101 99 107 58 10]
+llTxtRtStruct101 : [0 32 32 37 99 110 116 112 32 61 32 103 101 116 101 108 101 109 101 110 116 112 116 114 32 105 54 52 44 32 112 116 114 32 37 112 44 32 105 54 52 32 49 10]
+llTxtRtStruct102 : [0 32 32 37 99 110 116 32 61 32 108 111 97 100 32 105 54 52 44 32 112 116 114 32 37 99 110 116 112 10]
+llTxtRtStruct103 : [0 32 32 98 114 32 108 97 98 101 108 32 37 108 111 111 112 10]
+llTxtRtStruct104 : [0 108 111 111 112 58 10]
+llTxtRtStruct105 : [0 32 32 37 105 32 61 32 112 104 105 32 105 54 52 32 91 48 44 32 37 99 104 101 99 107 93 44 32 91 37 105 110 101 120 116 44 32 37 110 101 120 116 93 10]
+llTxtRtStruct106 : [0 32 32 37 109 111 114 101 32 61 32 105 99 109 112 32 115 108 116 32 105 54 52 32 37 105 44 32 37 99 110 116 10]
+llTxtRtStruct107 : [0 32 32 98 114 32 105 49 32 37 109 111 114 101 44 32 108 97 98 101 108 32 37 98 111 100 121 44 32 108 97 98 101 108 32 37 118 111 105 100 10]
+llTxtRtStruct108 : [0 98 111 100 121 58 10]
+llTxtRtStruct109 : [0 32 32 37 105 100 120 51 32 61 32 109 117 108 32 105 54 52 32 37 105 44 32 51 10]
+llTxtRtStruct110 : [0 32 32 37 110 111 102 102 32 61 32 97 100 100 32 105 54 52 32 37 105 100 120 51 44 32 50 10]
+llTxtRtStruct111 : [0 32 32 37 110 112 32 61 32 103 101 116 101 108 101 109 101 110 116 112 116 114 32 105 54 52 44 32 112 116 114 32 37 112 44 32 105 54 52 32 37 110 111 102 102 10]
+llTxtRtStruct112 : [0 32 32 37 110 109 32 61 32 108 111 97 100 32 105 54 52 44 32 112 116 114 32 37 110 112 10]
+llTxtRtStruct113 : [0 32 32 37 104 105 116 32 61 32 105 99 109 112 32 101 113 32 105 54 52 32 37 110 109 44 32 37 110 97 109 101 10]
+llTxtRtStruct114 : [0 32 32 98 114 32 105 49 32 37 104 105 116 44 32 108 97 98 101 108 32 37 103 111 44 32 108 97 98 101 108 32 37 110 101 120 116 10]
+llTxtRtStruct115 : [0 110 101 120 116 58 10]
+llTxtRtStruct116 : [0 32 32 37 105 110 101 120 116 32 61 32 97 100 100 32 105 54 52 32 37 105 44 32 49 10]
+llTxtRtStruct117 : [0 32 32 98 114 32 108 97 98 101 108 32 37 108 111 111 112 10]
+llTxtRtStruct118 : [0 103 111 58 10]
+llTxtRtStruct119 : [0 32 32 37 118 111 102 102 32 61 32 97 100 100 32 105 54 52 32 37 110 111 102 102 44 32 49 10]
+llTxtRtStruct120 : [0 32 32 37 118 112 32 61 32 103 101 116 101 108 101 109 101 110 116 112 116 114 32 105 54 52 44 32 112 116 114 32 37 112 44 32 105 54 52 32 37 118 111 102 102 10]
+llTxtRtStruct121 : [0 32 32 37 118 32 61 32 108 111 97 100 32 105 54 52 44 32 112 116 114 32 37 118 112 10]
+llTxtRtStruct122 : [0 32 32 37 113 111 102 102 32 61 32 97 100 100 32 105 54 52 32 37 118 111 102 102 44 32 49 10]
+llTxtRtStruct123 : [0 32 32 37 113 112 32 61 32 103 101 116 101 108 101 109 101 110 116 112 116 114 32 105 54 52 44 32 112 116 114 32 37 112 44 32 105 54 52 32 37 113 111 102 102 10]
+llTxtRtStruct124 : [0 32 32 37 113 119 32 61 32 108 111 97 100 32 105 54 52 44 32 112 116 114 32 37 113 112 10]
+llTxtRtStruct125 : [0 32 32 37 113 32 61 32 105 99 109 112 32 110 101 32 105 54 52 32 37 113 119 44 32 48 10]
+llTxtRtStruct126 : [0 32 32 37 114 48 32 61 32 105 110 115 101 114 116 118 97 108 117 101 32 123 32 105 54 52 44 32 105 49 32 125 32 117 110 100 101 102 44 32 105 54 52 32 37 118 44 32 48 10]
+llTxtRtStruct127 : [0 32 32 37 114 32 61 32 105 110 115 101 114 116 118 97 108 117 101 32 123 32 105 54 52 44 32 105 49 32 125 32 37 114 48 44 32 105 49 32 37 113 44 32 49 10]
+llTxtRtStruct128 : [0 32 32 114 101 116 32 123 32 105 54 52 44 32 105 49 32 125 32 37 114 10]
+llTxtRtStruct129 : [0 125 10]
+llTxtRtStruct130 : [0 100 101 102 105 110 101 32 112 116 114 32 64 115 105 103 110 46 114 116 46 115 114 101 115 116 40 112 116 114 32 37 112 44 32 105 54 52 32 37 102 114 111 109 41 32 123 10]
+llTxtRtStruct131 : [0 101 110 116 114 121 58 10]
+llTxtRtStruct132 : [0 32 32 37 105 115 110 117 108 108 32 61 32 105 99 109 112 32 101 113 32 112 116 114 32 37 112 44 32 110 117 108 108 10]
+llTxtRtStruct133 : [0 32 32 98 114 32 105 49 32 37 105 115 110 117 108 108 44 32 108 97 98 101 108 32 37 118 111 105 100 44 32 108 97 98 101 108 32 37 99 104 101 99 107 10]
+llTxtRtStruct134 : [0 118 111 105 100 58 10]
+llTxtRtStruct135 : [0 32 32 114 101 116 32 112 116 114 32 110 117 108 108 10]
+llTxtRtStruct136 : [0 99 104 101 99 107 58 10]
+llTxtRtStruct137 : [0 32 32 37 99 110 116 112 32 61 32 103 101 116 101 108 101 109 101 110 116 112 116 114 32 105 54 52 44 32 112 116 114 32 37 112 44 32 105 54 52 32 49 10]
+llTxtRtStruct138 : [0 32 32 37 99 110 116 32 61 32 108 111 97 100 32 105 54 52 44 32 112 116 114 32 37 99 110 116 112 10]
+llTxtRtStruct139 : [0 32 32 37 110 101 103 32 61 32 105 99 109 112 32 115 108 116 32 105 54 52 32 37 102 114 111 109 44 32 48 10]
+llTxtRtStruct140 : [0 32 32 37 115 116 97 114 116 32 61 32 115 101 108 101 99 116 32 105 49 32 37 110 101 103 44 32 105 54 52 32 48 44 32 105 54 52 32 37 102 114 111 109 10]
+llTxtRtStruct141 : [0 32 32 37 101 109 112 116 121 32 61 32 105 99 109 112 32 115 103 101 32 105 54 52 32 37 115 116 97 114 116 44 32 37 99 110 116 10]
+llTxtRtStruct142 : [0 32 32 98 114 32 105 49 32 37 101 109 112 116 121 44 32 108 97 98 101 108 32 37 118 111 105 100 44 32 108 97 98 101 108 32 37 103 111 10]
+llTxtRtStruct143 : [0 103 111 58 10]
+llTxtRtStruct144 : [0 32 32 37 110 101 119 99 110 116 32 61 32 115 117 98 32 105 54 52 32 37 99 110 116 44 32 37 115 116 97 114 116 10]
+llTxtRtStruct145 : [0 32 32 37 119 111 114 100 115 48 32 61 32 109 117 108 32 105 54 52 32 37 110 101 119 99 110 116 44 32 51 10]
+llTxtRtStruct146 : [0 32 32 37 119 111 114 100 115 32 61 32 97 100 100 32 105 54 52 32 37 119 111 114 100 115 48 44 32 50 10]
+llTxtRtStruct147 : [0 32 32 37 98 121 116 101 115 32 61 32 109 117 108 32 105 54 52 32 37 119 111 114 100 115 44 32 56 10]
+llTxtRtStruct148 : [0 32 32 37 110 112 32 61 32 99 97 108 108 32 112 116 114 32 64 109 97 108 108 111 99 40 105 54 52 32 37 98 121 116 101 115 41 10]
+llTxtRtStruct149 : [0 32 32 115 116 111 114 101 32 105 54 52 32 45 50 44 32 112 116 114 32 37 110 112 10]
+llTxtRtStruct150 : [0 32 32 37 110 99 112 32 61 32 103 101 116 101 108 101 109 101 110 116 112 116 114 32 105 54 52 44 32 112 116 114 32 37 110 112 44 32 105 54 52 32 49 10]
+llTxtRtStruct151 : [0 32 32 115 116 111 114 101 32 105 54 52 32 37 110 101 119 99 110 116 44 32 112 116 114 32 37 110 99 112 10]
+llTxtRtStruct152 : [0 32 32 98 114 32 108 97 98 101 108 32 37 108 111 111 112 10]
+llTxtRtStruct153 : [0 108 111 111 112 58 10]
+llTxtRtStruct154 : [0 32 32 37 105 32 61 32 112 104 105 32 105 54 52 32 91 48 44 32 37 103 111 93 44 32 91 37 105 110 101 120 116 44 32 37 98 111 100 121 93 10]
+llTxtRtStruct155 : [0 32 32 37 109 111 114 101 32 61 32 105 99 109 112 32 115 108 116 32 105 54 52 32 37 105 44 32 37 110 101 119 99 110 116 10]
+llTxtRtStruct156 : [0 32 32 98 114 32 105 49 32 37 109 111 114 101 44 32 108 97 98 101 108 32 37 98 111 100 121 44 32 108 97 98 101 108 32 37 100 111 110 101 10]
+llTxtRtStruct157 : [0 98 111 100 121 58 10]
+llTxtRtStruct158 : [0 32 32 37 115 114 99 48 32 61 32 97 100 100 32 105 54 52 32 37 115 116 97 114 116 44 32 37 105 10]
+llTxtRtStruct159 : [0 32 32 37 115 114 99 105 100 120 32 61 32 109 117 108 32 105 54 52 32 37 115 114 99 48 44 32 51 10]
+llTxtRtStruct160 : [0 32 32 37 115 114 99 111 102 102 32 61 32 97 100 100 32 105 54 52 32 37 115 114 99 105 100 120 44 32 50 10]
+llTxtRtStruct161 : [0 32 32 37 100 115 116 105 100 120 32 61 32 109 117 108 32 105 54 52 32 37 105 44 32 51 10]
+llTxtRtStruct162 : [0 32 32 37 100 115 116 111 102 102 32 61 32 97 100 100 32 105 54 52 32 37 100 115 116 105 100 120 44 32 50 10]
+llTxtRtStruct163 : [0 32 32 37 115 48 32 61 32 103 101 116 101 108 101 109 101 110 116 112 116 114 32 105 54 52 44 32 112 116 114 32 37 112 44 32 105 54 52 32 37 115 114 99 111 102 102 10]
+llTxtRtStruct164 : [0 32 32 37 119 48 32 61 32 108 111 97 100 32 105 54 52 44 32 112 116 114 32 37 115 48 10]
+llTxtRtStruct165 : [0 32 32 37 100 48 32 61 32 103 101 116 101 108 101 109 101 110 116 112 116 114 32 105 54 52 44 32 112 116 114 32 37 110 112 44 32 105 54 52 32 37 100 115 116 111 102 102 10]
+llTxtRtStruct166 : [0 32 32 115 116 111 114 101 32 105 54 52 32 37 119 48 44 32 112 116 114 32 37 100 48 10]
+llTxtRtStruct167 : [0 32 32 37 115 111 102 102 49 32 61 32 97 100 100 32 105 54 52 32 37 115 114 99 111 102 102 44 32 49 10]
+llTxtRtStruct168 : [0 32 32 37 115 49 32 61 32 103 101 116 101 108 101 109 101 110 116 112 116 114 32 105 54 52 44 32 112 116 114 32 37 112 44 32 105 54 52 32 37 115 111 102 102 49 10]
+llTxtRtStruct169 : [0 32 32 37 119 49 32 61 32 108 111 97 100 32 105 54 52 44 32 112 116 114 32 37 115 49 10]
+llTxtRtStruct170 : [0 32 32 37 100 111 102 102 49 32 61 32 97 100 100 32 105 54 52 32 37 100 115 116 111 102 102 44 32 49 10]
+llTxtRtStruct171 : [0 32 32 37 100 49 32 61 32 103 101 116 101 108 101 109 101 110 116 112 116 114 32 105 54 52 44 32 112 116 114 32 37 110 112 44 32 105 54 52 32 37 100 111 102 102 49 10]
+llTxtRtStruct172 : [0 32 32 115 116 111 114 101 32 105 54 52 32 37 119 49 44 32 112 116 114 32 37 100 49 10]
+llTxtRtStruct173 : [0 32 32 37 115 111 102 102 50 32 61 32 97 100 100 32 105 54 52 32 37 115 114 99 111 102 102 44 32 50 10]
+llTxtRtStruct174 : [0 32 32 37 115 50 32 61 32 103 101 116 101 108 101 109 101 110 116 112 116 114 32 105 54 52 44 32 112 116 114 32 37 112 44 32 105 54 52 32 37 115 111 102 102 50 10]
+llTxtRtStruct175 : [0 32 32 37 119 50 32 61 32 108 111 97 100 32 105 54 52 44 32 112 116 114 32 37 115 50 10]
+llTxtRtStruct176 : [0 32 32 37 100 111 102 102 50 32 61 32 97 100 100 32 105 54 52 32 37 100 115 116 111 102 102 44 32 50 10]
+llTxtRtStruct177 : [0 32 32 37 100 50 32 61 32 103 101 116 101 108 101 109 101 110 116 112 116 114 32 105 54 52 44 32 112 116 114 32 37 110 112 44 32 105 54 52 32 37 100 111 102 102 50 10]
+llTxtRtStruct178 : [0 32 32 115 116 111 114 101 32 105 54 52 32 37 119 50 44 32 112 116 114 32 37 100 50 10]
+llTxtRtStruct179 : [0 32 32 37 105 110 101 120 116 32 61 32 97 100 100 32 105 54 52 32 37 105 44 32 49 10]
+llTxtRtStruct180 : [0 32 32 98 114 32 108 97 98 101 108 32 37 108 111 111 112 10]
+llTxtRtStruct181 : [0 100 111 110 101 58 10]
+llTxtRtStruct182 : [0 32 32 114 101 116 32 112 116 114 32 37 110 112 10]
+llTxtRtStruct183 : [0 125 10]
+`runtime helper llTxtRtStruct: 行ごとの定数を平衡に繋ぐ`
+llTxtRtStruct : (llCat (llCat (llCat (llCat (llCat (llCat (llCat llTxtRtStruct0 llTxtRtStruct1) (llCat llTxtRtStruct2 (llCat llTxtRtStruct3 llTxtRtStruct4))) (llCat (llCat llTxtRtStruct5 (llCat llTxtRtStruct6 llTxtRtStruct7)) (llCat llTxtRtStruct8 (llCat llTxtRtStruct9 llTxtRtStruct10)))) (llCat (llCat (llCat llTxtRtStruct11 (llCat llTxtRtStruct12 llTxtRtStruct13)) (llCat llTxtRtStruct14 (llCat llTxtRtStruct15 llTxtRtStruct16))) (llCat (llCat llTxtRtStruct17 (llCat llTxtRtStruct18 llTxtRtStruct19)) (llCat llTxtRtStruct20 (llCat llTxtRtStruct21 llTxtRtStruct22))))) (llCat (llCat (llCat (llCat llTxtRtStruct23 llTxtRtStruct24) (llCat llTxtRtStruct25 (llCat llTxtRtStruct26 llTxtRtStruct27))) (llCat (llCat llTxtRtStruct28 (llCat llTxtRtStruct29 llTxtRtStruct30)) (llCat llTxtRtStruct31 (llCat llTxtRtStruct32 llTxtRtStruct33)))) (llCat (llCat (llCat llTxtRtStruct34 (llCat llTxtRtStruct35 llTxtRtStruct36)) (llCat llTxtRtStruct37 (llCat llTxtRtStruct38 llTxtRtStruct39))) (llCat (llCat llTxtRtStruct40 (llCat llTxtRtStruct41 llTxtRtStruct42)) (llCat llTxtRtStruct43 (llCat llTxtRtStruct44 llTxtRtStruct45)))))) (llCat (llCat (llCat (llCat (llCat llTxtRtStruct46 llTxtRtStruct47) (llCat llTxtRtStruct48 (llCat llTxtRtStruct49 llTxtRtStruct50))) (llCat (llCat llTxtRtStruct51 (llCat llTxtRtStruct52 llTxtRtStruct53)) (llCat llTxtRtStruct54 (llCat llTxtRtStruct55 llTxtRtStruct56)))) (llCat (llCat (llCat llTxtRtStruct57 (llCat llTxtRtStruct58 llTxtRtStruct59)) (llCat llTxtRtStruct60 (llCat llTxtRtStruct61 llTxtRtStruct62))) (llCat (llCat llTxtRtStruct63 (llCat llTxtRtStruct64 llTxtRtStruct65)) (llCat llTxtRtStruct66 (llCat llTxtRtStruct67 llTxtRtStruct68))))) (llCat (llCat (llCat (llCat llTxtRtStruct69 llTxtRtStruct70) (llCat llTxtRtStruct71 (llCat llTxtRtStruct72 llTxtRtStruct73))) (llCat (llCat llTxtRtStruct74 (llCat llTxtRtStruct75 llTxtRtStruct76)) (llCat llTxtRtStruct77 (llCat llTxtRtStruct78 llTxtRtStruct79)))) (llCat (llCat (llCat llTxtRtStruct80 (llCat llTxtRtStruct81 llTxtRtStruct82)) (llCat llTxtRtStruct83 (llCat llTxtRtStruct84 llTxtRtStruct85))) (llCat (llCat llTxtRtStruct86 (llCat llTxtRtStruct87 llTxtRtStruct88)) (llCat llTxtRtStruct89 (llCat llTxtRtStruct90 llTxtRtStruct91))))))) (llCat (llCat (llCat (llCat (llCat (llCat llTxtRtStruct92 llTxtRtStruct93) (llCat llTxtRtStruct94 (llCat llTxtRtStruct95 llTxtRtStruct96))) (llCat (llCat llTxtRtStruct97 (llCat llTxtRtStruct98 llTxtRtStruct99)) (llCat llTxtRtStruct100 (llCat llTxtRtStruct101 llTxtRtStruct102)))) (llCat (llCat (llCat llTxtRtStruct103 (llCat llTxtRtStruct104 llTxtRtStruct105)) (llCat llTxtRtStruct106 (llCat llTxtRtStruct107 llTxtRtStruct108))) (llCat (llCat llTxtRtStruct109 (llCat llTxtRtStruct110 llTxtRtStruct111)) (llCat llTxtRtStruct112 (llCat llTxtRtStruct113 llTxtRtStruct114))))) (llCat (llCat (llCat (llCat llTxtRtStruct115 llTxtRtStruct116) (llCat llTxtRtStruct117 (llCat llTxtRtStruct118 llTxtRtStruct119))) (llCat (llCat llTxtRtStruct120 (llCat llTxtRtStruct121 llTxtRtStruct122)) (llCat llTxtRtStruct123 (llCat llTxtRtStruct124 llTxtRtStruct125)))) (llCat (llCat (llCat llTxtRtStruct126 (llCat llTxtRtStruct127 llTxtRtStruct128)) (llCat llTxtRtStruct129 (llCat llTxtRtStruct130 llTxtRtStruct131))) (llCat (llCat llTxtRtStruct132 (llCat llTxtRtStruct133 llTxtRtStruct134)) (llCat llTxtRtStruct135 (llCat llTxtRtStruct136 llTxtRtStruct137)))))) (llCat (llCat (llCat (llCat (llCat llTxtRtStruct138 llTxtRtStruct139) (llCat llTxtRtStruct140 (llCat llTxtRtStruct141 llTxtRtStruct142))) (llCat (llCat llTxtRtStruct143 (llCat llTxtRtStruct144 llTxtRtStruct145)) (llCat llTxtRtStruct146 (llCat llTxtRtStruct147 llTxtRtStruct148)))) (llCat (llCat (llCat llTxtRtStruct149 (llCat llTxtRtStruct150 llTxtRtStruct151)) (llCat llTxtRtStruct152 (llCat llTxtRtStruct153 llTxtRtStruct154))) (llCat (llCat llTxtRtStruct155 (llCat llTxtRtStruct156 llTxtRtStruct157)) (llCat llTxtRtStruct158 (llCat llTxtRtStruct159 llTxtRtStruct160))))) (llCat (llCat (llCat (llCat llTxtRtStruct161 llTxtRtStruct162) (llCat llTxtRtStruct163 (llCat llTxtRtStruct164 llTxtRtStruct165))) (llCat (llCat llTxtRtStruct166 (llCat llTxtRtStruct167 llTxtRtStruct168)) (llCat llTxtRtStruct169 (llCat llTxtRtStruct170 llTxtRtStruct171)))) (llCat (llCat (llCat llTxtRtStruct172 (llCat llTxtRtStruct173 llTxtRtStruct174)) (llCat llTxtRtStruct175 (llCat llTxtRtStruct176 llTxtRtStruct177))) (llCat (llCat llTxtRtStruct178 (llCat llTxtRtStruct179 llTxtRtStruct180)) (llCat llTxtRtStruct181 (llCat llTxtRtStruct182 llTxtRtStruct183))))))))
+
 `'call ptr @sign.rt.append(ptr '`
 llTxtCallAppend : [0 99 97 108 108 32 112 116 114 32 64 115 105 103 110 46 114 116 46 97 112 112 101 110 100 40 112 116 114 32]
 
@@ -1194,6 +1381,18 @@ llTxtCallGet : [0 99 97 108 108 32 123 32 105 54 52 44 32 105 49 32 125 32 64 11
 llTxtCallRange : [0 99 97 108 108 32 112 116 114 32 64 115 105 103 110 46 114 116 46 114 97 110 103 101 40 105 54 52 32]
 
 `'call ptr @sign.rt.rest(ptr '`
+`'call ptr @sign.rt.sappend(ptr '`
+llTxtCallSappend : [0 99 97 108 108 32 112 116 114 32 64 115 105 103 110 46 114 116 46 115 97 112 112 101 110 100 40 112 116 114 32]
+
+`'call { i64, i1 } @sign.rt.sget(ptr '`
+llTxtCallSget : [0 99 97 108 108 32 123 32 105 54 52 44 32 105 49 32 125 32 64 115 105 103 110 46 114 116 46 115 103 101 116 40 112 116 114 32]
+
+`'call { i64, i1 } @sign.rt.spos(ptr '`
+llTxtCallSpos : [0 99 97 108 108 32 123 32 105 54 52 44 32 105 49 32 125 32 64 115 105 103 110 46 114 116 46 115 112 111 115 40 112 116 114 32]
+
+`'call ptr @sign.rt.srest(ptr '`
+llTxtCallSrest : [0 99 97 108 108 32 112 116 114 32 64 115 105 103 110 46 114 116 46 115 114 101 115 116 40 112 116 114 32]
+
 llTxtCallRest : [0 99 97 108 108 32 112 116 114 32 64 115 105 103 110 46 114 116 46 114 101 115 116 40 112 116 114 32]
 
 `'null'`
@@ -1460,6 +1659,8 @@ llDkEqualStep : [~ea] [~eb] [~a] [~b] ?
 
 `本体の形からの種類の見当: 構築・スライス・器の名前や呼び出しが器なら器`
 llSynKind : [~tree] [~env] [~dk] ?
+	tree ' 0 = 26 : 50
+	tree ' 0 = 27 : 0
 	tree ' 0 = 19 : 1
 	tree ' 0 = 16 : llSynItems (tree ' 1) env dk
 	tree ' 0 = 5 : llSynGet (llSynKind (tree ' 1) env dk)
@@ -1485,6 +1686,7 @@ llSynLogic : [~tree] [~env] [~dk] ?
 	llSynMax (llSynKind (tree ' 1) env dk) (llSynKind (tree ' 2) env dk)
 
 llSynGet : k ?
+	k = 50 : 0
 	k >= 1 : k - 1
 	0
 
@@ -1526,6 +1728,79 @@ llKind : [~tree] [~ctx] ?
 	tree ' 0 = 15 : llKindBracket tree ctx
 	tree ' 0 = 16 : llKindConstruct tree ctx
 	tree ' 0 = 19 : llKindRange tree ctx
+	tree ' 0 = 26 : llKindStruct tree ctx
+	tree ' 0 = 27 : llKindNameGet tree ctx
+	0 - 1
+
+`構造体: 欄は全部スカラーで、欄同士の参照はスライスの外 (欄名を読む木は塞ぐ)。種類は 50`
+llKindStruct : [~tree] [~ctx] ?
+	llKindFields (tree ' 1) ctx (llFieldNames (tree ' 1) llEmpty)
+
+llFieldNames : [~fields] [~acc] ?
+	fields ' 1 : llFieldNames (tailC fields) (push acc ((headC fields) ' 0))
+	acc
+
+llKindFields : [~fields] [~ctx] [~names] ?
+	fields ' 1 : llKindFieldStep (headC fields) (tailC fields) ctx names
+	50
+
+llKindFieldStep : [~field] [~rest] [~ctx] [~names] ?
+	(llKind (field ' 1) ctx) = 0 & (llMentions (field ' 1) names) = 0 : llKindFields rest ctx names
+	0 - 1
+
+`木が欄名のどれかを名前として読むか (欄同士の参照はスライスの外)。呼び先の名前は読む側ではないので数えない`
+llMentions : [~tree] [~names] ?
+	tree ' 0 = 2 : llSeen names (tree ' 1)
+	tree ' 0 = 3 : llMentions2 (tree ' 2) (tree ' 3) names
+	tree ' 0 = 4 : llMentionsArgs (tree ' 2) names
+	tree ' 0 = 5 : llMentions (tree ' 1) names
+	tree ' 0 = 6 : llMentions (tree ' 1) names
+	tree ' 0 = 7 : llMentions2 (tree ' 2) (tree ' 3) names
+	tree ' 0 = 8 : llMentions2 (tree ' 1) (tree ' 2) names
+	tree ' 0 = 9 : llMentions2 (tree ' 1) (tree ' 2) names
+	tree ' 0 = 10 : llMentionsRows (tree ' 1) names
+	tree ' 0 = 15 : llMentions (tree ' 1) names
+	tree ' 0 = 16 : llMentionsArgs (tree ' 1) names
+	tree ' 0 = 19 : llMentions2 (tree ' 2) (tree ' 3) names
+	tree ' 0 = 26 : llMentionsFields (tree ' 1) names
+	tree ' 0 = 27 : llMentions (tree ' 1) names
+	0
+
+llMentions2 : [~a] [~b] [~names] ?
+	(llMentions a names) = 1 : 1
+	llMentions b names
+
+llMentionsArgs : [~args] [~names] ?
+	args ' 1 : llMentionsArgsStep (headC args) (tailC args) names
+	0
+
+llMentionsArgsStep : [~arg] [~rest] [~names] ?
+	(llMentions arg names) = 1 : 1
+	llMentionsArgs rest names
+
+llMentionsRows : [~rows] [~names] ?
+	rows ' 1 : llMentionsRowStep (headC rows) (tailC rows) names
+	0
+
+llMentionsRowStep : [~row] [~rest] [~names] ?
+	row ' 0 = 11 : llMentionsRowJoin (llMentions2 (row ' 1) (row ' 2) names) rest names
+	llMentionsRowJoin (llMentions (row ' 1) names) rest names
+
+llMentionsRowJoin : hit [~rest] [~names] ?
+	hit = 1 : 1
+	llMentionsRows rest names
+
+llMentionsFields : [~fields] [~names] ?
+	fields ' 1 : llMentionsFieldStep (headC fields) (tailC fields) names
+	0
+
+llMentionsFieldStep : [~field] [~rest] [~names] ?
+	(llMentions (field ' 1) names) = 1 : 1
+	llMentionsFields rest names
+
+`名前 get: 対象が構造体 (種類 50) の時だけスカラー`
+llKindNameGet : [~tree] [~ctx] ?
+	(llKind (tree ' 1) ctx) = 50 : 0
 	0 - 1
 
 llKindName : id [~ctx] ?
@@ -1553,6 +1828,7 @@ llKindGet : [~tree] [~ctx] ?
 	llKindGetGo (llKind (tree ' 1) ctx)
 
 llKindGetGo : k ?
+	k = 50 : 0
 	k >= 1 : k - 1
 	0 - 1
 
@@ -1560,7 +1836,8 @@ llKindSlice : [~tree] [~ctx] ?
 	llKindSliceGo (llKind (tree ' 1) ctx)
 
 llKindSliceGo : k ?
-	k >= 1 : k
+	k = 50 : 50
+	k >= 1 & k < 50 : k
 	0 - 1
 
 llKindBracket : [~tree] [~ctx] ?
@@ -1648,8 +1925,29 @@ llFixCand : [~defs] [~pats] [~sig] [~sk] [~dk] [~cand] ?
 	llFixStep defs pats sig sk dk cand (llFilterCand defs pats sig sk dk cand llEmpty)
 
 llFixStep : [~defs] [~pats] [~sig] [~sk] [~dk] [~cand] [~next] ?
-	(len next) = (len cand) : cand
+	(llCandEqual cand next) = 1 : cand
 	llFixCand defs pats sig sk dk next
+
+`候補の集合が同じか (長さだけでは、落ちた定義と残った定義が入れ替わっても止まってしまう)`
+llCandEqual : [~a] [~b] ?
+	(len a) = (len b) & (llCandSubset a b) = 1 : 1
+	0
+
+llCandSubset : [~a] [~b] ?
+	llCandSubsetAt a b 1
+
+llCandSubsetAt : [~a] [~b] i ?
+	i < (len a) : llCandSubsetStep a b i (llNthW a i)
+	1
+
+`cons の i 番目を語のまま取る (動的 get は mini では器を返すので使わない)`
+llNthW : [~cell] n ?
+	n = 0 : cell ' 0
+	llNthW (cell ' 1~) (n - 1)
+
+llCandSubsetStep : [~a] [~b] i id ?
+	(llSeen b id) = 1 : llCandSubsetAt a b (i + 1)
+	0
 
 llFilterCand : [~defs] [~pats] [~sig] [~sk] [~dk] [~cand] [~seen] ?
 	defs ' 1 : llFilterStep (headC defs) (headC pats) (tailC defs) (tailC pats) sig sk dk cand seen
@@ -1681,6 +1979,8 @@ llExpr : [~tree] [~ctx] n cur lab ?
 	tree ' 0 = 15 : llExprBracket tree ctx n cur lab
 	tree ' 0 = 16 : llExprConstruct (tree ' 1) ctx n cur lab
 	tree ' 0 = 19 : llExprRange tree ctx n cur lab
+	tree ' 0 = 26 : llExprStruct (tree ' 1) ctx n cur lab
+	tree ' 0 = 27 : llExprNameGet tree ctx n cur lab
 	llExpr (tree ' 1) ctx n cur lab
 
 llExprBracket : [~tree] [~ctx] n cur lab ?
@@ -1945,6 +2245,31 @@ llBareRow : [~row] [~ctx] n cur lab merge [~accT] [~phiV] [~phiP] kind ?
 llBareValue : merge [~accT] [~phiV] [~phiP] kind lab [[~vt] [~vv] [~vp] vn vcur vlab vk] ?
 	[llCat (llCat accT vt) (llCat (llBrText merge) (llMergeText merge phiV phiP vv vp vcur vn)), llTempRef vn, llTempRef (vn + 1), vn + 2, merge, vlab, llKindJoin kind vk]
 
+`==== 構造体: 構築・名前 get ====
+欄を順に @sign.rt.sappend で足す (! _ の欄は helper が落とす)。全部落ちれば null で !_`
+llExprStruct : [~fields] [~ctx] n cur lab ?
+	llStructGo fields ctx n cur lab llEmpty llTxtNull
+
+llStructGo : [~fields] [~ctx] n cur lab [~accT] [~ptr] ?
+	fields ' 1 : llStructStep (headC fields) (tailC fields) ctx accT ptr (llExpr ((headC fields) ' 1) ctx n cur lab)
+	llStructEnd accT ptr n cur lab
+
+llStructStep : [~field] [~rest] [~ctx] [~accT] [~ptr] [[~t] [~v] [~p] n cur lab ak] ?
+	llStructGo rest ctx (n + 1) cur lab (llCat (llCat accT t) (llInst n (llCat7 (llCat llTxtCallSappend ptr) llTxtComma (llCat llTxtI64 (llDec (field ' 0))) llTxtComma (llCat llTxtI64 v) llTxtComma (llCat (llCat llTxtI1 p) (llCat llTxtClose llTxtNl))))) (llTempRef n)
+
+llStructEnd : [~accT] [~ptr] n cur lab ?
+	[llCat accT (llCat (llInst n (llCat (llCat llTxtPtrToInt ptr) llTxtToI64)) (llInst (n + 1) (llCat (llCat (llCat llTxtIcmpNePtr ptr) llTxtComma) (llCat llTxtNull llTxtNl)))), llTempRef n, llTempRef (n + 1), n + 2, cur, lab, 50]
+
+`名前 get: 無い欄と空の構造体は !_ (helper が倒す)`
+llExprNameGet : [~tree] [~ctx] n cur lab ?
+	llNameGetTarget tree (llExpr (tree ' 1) ctx n cur lab)
+
+llNameGetTarget : [~tree] [[~t] [~v] [~p] n cur lab ak] ?
+	llNameGetFinish tree t cur lab (llVesselPtr v p n)
+
+llNameGetFinish : [~tree] [~t] cur lab [~vp] ?
+	[llCat (llCat t (llVesselPtrText vp)) (llCat3 (llInst (llVesselPtrNext vp) (llCat (llCat (llCat (llCat llTxtCallSget (llVesselPtrOp vp)) llTxtComma) (llCat llTxtI64 (llDec (tree ' 2)))) (llCat llTxtClose llTxtNl))) (llInst ((llVesselPtrNext vp) + 1) (llCat (llCat llTxtExtract (llTempRef (llVesselPtrNext vp))) llTxtExtract0)) (llInst ((llVesselPtrNext vp) + 2) (llCat (llCat llTxtExtract (llTempRef (llVesselPtrNext vp))) llTxtExtract1))), llTempRef ((llVesselPtrNext vp) + 1), llTempRef ((llVesselPtrNext vp) + 2), (llVesselPtrNext vp) + 3, cur, lab, 0]
+
 `==== 器: 構築・get・スライス ====`
 `器の値はレコードへのポインタを i64 に潰した物で、空の器は null で presence false。要素は同じ深さで揃う (入れ子可)`
 
@@ -1983,7 +2308,15 @@ llGetTarget : [~tree] [[~t] [~v] [~p] n cur lab ak] ?
 	llGetFinish tree t cur lab ak (llVesselPtr v p n)
 
 llGetFinish : [~tree] [~t] cur lab ak [~vp] ?
-	[llCat (llCat t (llVesselPtrText vp)) (llCat3 (llInst (llVesselPtrNext vp) (llCat (llCat (llCat (llCat llTxtCallGet (llVesselPtrOp vp)) llTxtComma) (llCat llTxtI64 (llDec (tree ' 2)))) (llCat llTxtClose llTxtNl))) (llInst ((llVesselPtrNext vp) + 1) (llCat (llCat llTxtExtract (llTempRef (llVesselPtrNext vp))) llTxtExtract0)) (llInst ((llVesselPtrNext vp) + 2) (llCat (llCat llTxtExtract (llTempRef (llVesselPtrNext vp))) llTxtExtract1))), llTempRef ((llVesselPtrNext vp) + 1), llTempRef ((llVesselPtrNext vp) + 2), (llVesselPtrNext vp) + 3, cur, lab, ak - 1]
+	[llCat (llCat t (llVesselPtrText vp)) (llCat3 (llInst (llVesselPtrNext vp) (llCat (llCat (llCat (llCat (llGetCallText ak) (llVesselPtrOp vp)) llTxtComma) (llCat llTxtI64 (llDec (tree ' 2)))) (llCat llTxtClose llTxtNl))) (llInst ((llVesselPtrNext vp) + 1) (llCat (llCat llTxtExtract (llTempRef (llVesselPtrNext vp))) llTxtExtract0)) (llInst ((llVesselPtrNext vp) + 2) (llCat (llCat llTxtExtract (llTempRef (llVesselPtrNext vp))) llTxtExtract1))), llTempRef ((llVesselPtrNext vp) + 1), llTempRef ((llVesselPtrNext vp) + 2), (llVesselPtrNext vp) + 3, cur, lab, llGetKind ak]
+
+llGetCallText : ak ?
+	ak = 50 : llTxtCallSpos
+	llTxtCallGet
+
+llGetKind : ak ?
+	ak = 50 : 0
+	ak - 1
 
 `開いたスライス: 残りの器 (空になれば !_)`
 llExprSlice : [~tree] [~ctx] n cur lab ?
@@ -1993,7 +2326,11 @@ llSliceTarget : [~tree] [[~t] [~v] [~p] n cur lab ak] ?
 	llSliceFinish tree t cur lab ak (llVesselPtr v p n)
 
 llSliceFinish : [~tree] [~t] cur lab ak [~vp] ?
-	[llCat (llCat t (llVesselPtrText vp)) (llCat3 (llInst (llVesselPtrNext vp) (llCat (llCat (llCat (llCat llTxtCallRest (llVesselPtrOp vp)) llTxtComma) (llCat llTxtI64 (llDec (tree ' 2)))) (llCat llTxtClose llTxtNl))) (llInst ((llVesselPtrNext vp) + 1) (llCat (llCat llTxtPtrToInt (llTempRef (llVesselPtrNext vp))) llTxtToI64)) (llInst ((llVesselPtrNext vp) + 2) (llCat (llCat (llCat llTxtIcmpNePtr (llTempRef (llVesselPtrNext vp))) llTxtComma) (llCat llTxtNull llTxtNl)))), llTempRef ((llVesselPtrNext vp) + 1), llTempRef ((llVesselPtrNext vp) + 2), (llVesselPtrNext vp) + 3, cur, lab, ak]
+	[llCat (llCat t (llVesselPtrText vp)) (llCat3 (llInst (llVesselPtrNext vp) (llCat (llCat (llCat (llCat (llSliceCallText ak) (llVesselPtrOp vp)) llTxtComma) (llCat llTxtI64 (llDec (tree ' 2)))) (llCat llTxtClose llTxtNl))) (llInst ((llVesselPtrNext vp) + 1) (llCat (llCat llTxtPtrToInt (llTempRef (llVesselPtrNext vp))) llTxtToI64)) (llInst ((llVesselPtrNext vp) + 2) (llCat (llCat (llCat llTxtIcmpNePtr (llTempRef (llVesselPtrNext vp))) llTxtComma) (llCat llTxtNull llTxtNl)))), llTempRef ((llVesselPtrNext vp) + 1), llTempRef ((llVesselPtrNext vp) + 2), (llVesselPtrNext vp) + 3, cur, lab, ak]
+
+llSliceCallText : ak ?
+	ak = 50 : llTxtCallSrest
+	llTxtCallRest
 
 `==== 座の環境の構築 (入口の前置き) ====`
 `[命令テキスト, 環境, 次の一時番号, 0]。素の名前の座は対の参照そのまま、括り座は要素を get、~名前は rest で取り出す`
@@ -2157,7 +2494,7 @@ llModuleDk : [~defs] [~pats] [~tab] [~sig] [~sk] [~dk] ?
 	llModuleCand defs pats tab sig sk dk (llCandIds defs pats sig sk dk)
 
 llModuleCand : [~defs] [~pats] [~tab] [~sig] [~sk] [~dk] [~cand] ?
-	llCat (llCat (llCat4 llTxtHeader llTxtOverflowDecl llTxtRtAppend llTxtRtGet) (llCat (llCat llTxtRtRest llTxtRtRange) (llCat (llCat llTxtRtRcrossed llTxtRtRnext) (llCat llTxtRtRget llTxtRtRrest)))) (llModuleGo defs pats tab sig cand llEmpty sk dk (llKpDefs defs pats sig cand dk sk))
+	llCat (llCat (llCat4 llTxtHeader llTxtOverflowDecl llTxtRtAppend llTxtRtGet) (llCat (llCat llTxtRtRest llTxtRtRange) (llCat (llCat llTxtRtRcrossed llTxtRtRnext) (llCat (llCat llTxtRtRget llTxtRtRrest) llTxtRtStruct)))) (llModuleGo defs pats tab sig cand llEmpty sk dk (llKpDefs defs pats sig cand dk sk))
 
 llModuleGo : [~defs] [~pats] [~tab] [~sig] [~cand] [~seen] [~sk] [~dk] [~kp] ?
 	defs ' 1 : llModuleStep (headC defs) (headC pats) (tailC defs) (tailC pats) tab sig cand seen sk dk kp
