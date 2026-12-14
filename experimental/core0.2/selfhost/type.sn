@@ -155,16 +155,9 @@ tyFold : [~seats] [~body] ?
 `==== 座: パターンから座の並びを作る。素の名前座だけがピンの対象で、括り座は A の器になる (T1) ====`
 `座の記述子: [1, 名前id] 素の座 / [2, 要素パターンの cons] 括り座`
 
+`dp は座の cons そのもの (pats のエントリを tyDefType の括りで開いた形)。包み直しを剥がす読みは TS コンパイル段の形に寄せた物で、mini コンパイルでは座そのものを返して素の名前座が [] になっていた (2026-12-15 実測で外した)`
 tySeats : [~dp] ?
-	revCons (tySeatsGo (tyUnwrapPats dp) 0)
-
-`pats のエントリは [座の cons] と1要素の列に包まれて届く (parseOneGo が dp を素の要素で束縛するので、コンパイル段ではレコードが1要素に包み直される)。get で剥がすとその結果がまた包まれるので、パターンで開いて剥がす`
-tyUnwrapPats : [~p] ?
-	tyUnwrapPatsA p 0
-
-tyUnwrapPatsA : [[~s] ~tl] [~acc] ?
-	s ' 1 : s
-	acc
+	revCons (tySeatsGo dp 0)
 
 tySeatsGo : [~cell] [~acc] ?
 	cell ' 1 : tySeatsGo (tailC cell) [tySeatDesc (headC cell), acc]

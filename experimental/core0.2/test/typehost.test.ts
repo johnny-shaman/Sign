@@ -154,43 +154,28 @@ const corpus: ReadonlyArray<readonly [string, string]> = [
   ["unitFormVesselSubject", "v : [1 2]\nw : 0 < v"],
   ["unitFormBracketedWord", "w : 0 < [0r10]"],
   ["chainEqLeftmost", "w : 1 = 2 = 1"],
+  // Bare-name mouths: the seat descriptor reading used
+  // to unwrap a wrapping the TS compile stage added;
+  // under mini compilation that returned the seat itself
+  // and every bare mouth derived [] (pinned 2026-12-13,
+  // closed 2026-12-15 by reading dp as the seat cons it
+  // is). All byte-for-byte the TS derivation.
+  ["fnA", "f : x ? x + 1"],
+  ["block", "f : x ?\n\tx > 0 : 1\n\t0"],
+  ["bodyPinParen", "f : x ? (x ~ 5)"],
+  ["bodyPinBracket", "f : x ? [x ~ 5]"],
+  ["neqFn", "f : x ? x != 3"],
+  ["xneqFn", "f : x ? x !== 3"],
+  ["uintPinGuard", "f : x ? (x ~ 0u65)"],
+  ["uintPinInt", "f : x ? (x ~ 101)"],
+  ["uintFnBody", "f : u ? u + 0r1"],
+  ["unitFormBody", "f : x ? 0 < x"],
+  ["twoMouths", "f : x y ? x + y"],
 ];
 
 for (const [name, program] of corpus) {
   nativeTest(`type.sn derives the oracle's .st for ${name}`, () => {
     assert.equal(runTypeSn(program), deriveTypes(program).text);
-  });
-}
-
-/** Pinned divergence — the mouth seat under the native
- *  harness (surfaced 2026-12-13 when this suite stopped
- *  compiling type.sn with the TS compiler and started
- *  driving the seed fixpoint compiler natively).
- *  Mini-compiled type.sn derives every bare-name mouth
- *  as the empty vessel [] instead of the seat's type
- *  (and a body that is the seat name alone derives ?
- *  where the oracle derives A): the seat descriptor
- *  reading (tySeatDesc / tyUnwrapPats) does not survive
- *  mini compilation as it stands. The oracle's text is
- *  asserted different, so the gap is the documented
- *  one; closing it is a mini-codegen piece of its own,
- *  not a harness adjustment. */
-const pinnedMouth: ReadonlyArray<readonly [string, string, string]> = [
-  ["fnA", "f : x ? x + 1", "f : [] -> A\nsizes\nf : 4"],
-  ["block", "f : x ?\n\tx > 0 : 1\n\t0", "f : [] -> Int\nsizes\nf : 7"],
-  ["bodyPinParen", "f : x ? (x ~ 5)", "f : [] -> Range\nsizes\nf : 5"],
-  ["bodyPinBracket", "f : x ? [x ~ 5]", "f : [] -> Range\nsizes\nf : 5"],
-  ["neqFn", "f : x ? x != 3", "f : [] -> ?\nsizes\nf : 4"],
-  ["xneqFn", "f : x ? x !== 3", "f : [] -> ?\nsizes\nf : 4"],
-  ["uintPinGuard", "f : x ? (x ~ 0u65)", "f : [] -> Range\nsizes\nf : 5"],
-  ["uintPinInt", "f : x ? (x ~ 101)", "f : [] -> Range\nsizes\nf : 5"],
-  ["uintFnBody", "f : u ? u + 0r1", "f : [] -> A\nsizes\nf : 4"],
-  ["unitFormBody", "f : x ? 0 < x", "f : [] -> Int\nsizes\nf : 4"],
-];
-for (const [name, program, pinned] of pinnedMouth) {
-  nativeTest(`type.sn pins the native mouth divergence for ${name}`, () => {
-    assert.notEqual(deriveTypes(program).text, pinned);
-    assert.equal(runTypeSn(program), pinned);
   });
 }
 
@@ -219,8 +204,8 @@ nativeTest("type.sn pins the measurement-layer divergence (inc)", () => {
   assert.equal(
     runTypeSn(program),
     [
-      "inc : [] -> A",
-      "r   : ?",
+      "inc : A -> A",
+      "r   : A",
       "sizes",
       "inc : 4",
       "r   : 3",
@@ -284,8 +269,7 @@ nativeTest("type.sn pins the mismatched close as a failure body", () => {
   // as a plain failure body. Under the native harness
   // (mini-compiled type.sn) the failure def itself is
   // dropped from the derivation and only the following
-  // def derives — the same surfaced divergence as the
-  // mouth seat above, pinned as it stands.
+  // def derives, pinned as it stands.
   assert.throws(() => deriveTypes("x : [1 + 2)"));
   assert.equal(
     runTypeSn("x : [1 + 2)\nr : 40 + 2"),
@@ -327,7 +311,7 @@ nativeTest("type.sn pins the ill-formed bare range seat pin", () => {
   );
   assert.equal(
     runTypeSn(program),
-    ["f : [] -> ?", "sizes", "f : 2"].join("\n"),
+    ["f : A -> A", "sizes", "f : 2"].join("\n"),
   );
 });
 
