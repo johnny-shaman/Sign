@@ -1,0 +1,5 @@
+x : 5
+#negx : -x
+#neg3 : -3
+f : a b ? a - b
+#negarg : f 10 -1

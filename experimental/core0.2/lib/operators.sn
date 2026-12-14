@@ -1,0 +1,318 @@
+`operators.sn — 演算子テーブル (2026-12-12 分離)
+`テーブルは構造体。欄が演算子一つで、綴り・段・結合・矢印の名前を持つ。
+`普段は自動で読み込まれる。読み込み宣言 (`operators.sn`@~) の前に
+`矢印の名前で書かれた定義があれば、それが正になる (overload)。
+`chain: 等値の右結合連鎖。plain: ポイントフリーが素の二引数関数 (R32)。
+`range: 範囲の家族 (tier 12)。code: mini parser の木の演算子符号 (綴りの文字コード合成)。
+`読み込み宣言の前に部分的な operators 構造体を書くと、tier / assoc だけ差し替わる (TS 読み段)。
+`段番号は alpha1 の番号 (空白=余積 11、範囲 12、比較 13、加算 14、get 18)。
+`guide の演算子表は積 (9) より上が1つずつ小さい (適用 10.4、範囲 11、加算 13、get 17) が、
+`相対順序は同じ。空白・前置/後置・囲みはこの表に無く、読み段が持つ。
+
+#operators:
+  define:
+    spelling: `:`
+    tier: 2
+    assoc: `right`
+    arrow: `define`
+    chain: 0
+    plain: 0
+    range: 0
+    code: 58
+  lambda:
+    spelling: `?`
+    tier: 3
+    assoc: `right`
+    arrow: `lambda`
+    chain: 0
+    plain: 0
+    range: 0
+    code: 63
+  output:
+    spelling: `#`
+    tier: 4
+    assoc: `right`
+    arrow: `output`
+    chain: 0
+    plain: 1
+    range: 0
+    code: 35
+  xor:
+    spelling: `;`
+    tier: 5
+    assoc: `left`
+    arrow: `xor`
+    chain: 0
+    plain: 0
+    range: 0
+    code: 59
+  or:
+    spelling: `|`
+    tier: 6
+    assoc: `left`
+    arrow: `or`
+    chain: 0
+    plain: 0
+    range: 0
+    code: 124
+  and:
+    spelling: `&`
+    tier: 7
+    assoc: `left`
+    arrow: `and`
+    chain: 0
+    plain: 0
+    range: 0
+    code: 38
+  equal:
+    spelling: `==`
+    tier: 8
+    assoc: `left`
+    arrow: `equal`
+    chain: 1
+    plain: 0
+    range: 0
+    code: 6161
+  xnot_equal:
+    spelling: `!==`
+    tier: 8
+    assoc: `left`
+    arrow: `xnot_equal`
+    chain: 1
+    plain: 1
+    range: 0
+    code: 336161
+  product:
+    spelling: `,`
+    tier: 9
+    assoc: `right`
+    arrow: `product`
+    chain: 0
+    plain: 0
+    range: 0
+    code: 44
+  range_arithmetic:
+    spelling: `~+`
+    tier: 12
+    assoc: `left`
+    arrow: `range_arithmetic`
+    chain: 0
+    plain: 0
+    range: 1
+    code: 12643
+  range_arithmetic_rev:
+    spelling: `~-`
+    tier: 12
+    assoc: `left`
+    arrow: `range_arithmetic_rev`
+    chain: 0
+    plain: 0
+    range: 1
+    code: 12645
+  range_geometric:
+    spelling: `~*`
+    tier: 12
+    assoc: `left`
+    arrow: `range_geometric`
+    chain: 0
+    plain: 0
+    range: 1
+    code: 12642
+  range_geometric_rev:
+    spelling: `~/`
+    tier: 12
+    assoc: `left`
+    arrow: `range_geometric_rev`
+    chain: 0
+    plain: 0
+    range: 1
+    code: 12647
+  range_power:
+    spelling: `~^`
+    tier: 12
+    assoc: `left`
+    arrow: `range_power`
+    chain: 0
+    plain: 0
+    range: 1
+    code: 12694
+  range:
+    spelling: `~`
+    tier: 12
+    assoc: `left`
+    arrow: `range`
+    chain: 0
+    plain: 0
+    range: 1
+    code: 126
+  less:
+    spelling: `<`
+    tier: 13
+    assoc: `left`
+    arrow: `less`
+    chain: 0
+    plain: 0
+    range: 0
+    code: 60
+  less_equal:
+    spelling: `<=`
+    tier: 13
+    assoc: `left`
+    arrow: `less_equal`
+    chain: 0
+    plain: 0
+    range: 0
+    code: 6061
+  assign_equal:
+    spelling: `=`
+    tier: 13
+    assoc: `left`
+    arrow: `assign_equal`
+    chain: 1
+    plain: 0
+    range: 0
+    code: 61
+  not_equal:
+    spelling: `!=`
+    tier: 13
+    assoc: `left`
+    arrow: `not_equal`
+    chain: 1
+    plain: 1
+    range: 0
+    code: 3361
+  more_equal:
+    spelling: `>=`
+    tier: 13
+    assoc: `left`
+    arrow: `more_equal`
+    chain: 0
+    plain: 0
+    range: 0
+    code: 6261
+  more:
+    spelling: `>`
+    tier: 13
+    assoc: `left`
+    arrow: `more`
+    chain: 0
+    plain: 0
+    range: 0
+    code: 62
+  add:
+    spelling: `+`
+    tier: 14
+    assoc: `left`
+    arrow: `add`
+    chain: 0
+    plain: 0
+    range: 0
+    code: 43
+  sub:
+    spelling: `-`
+    tier: 14
+    assoc: `left`
+    arrow: `sub`
+    chain: 0
+    plain: 0
+    range: 0
+    code: 45
+  mul:
+    spelling: `*`
+    tier: 15
+    assoc: `left`
+    arrow: `mul`
+    chain: 0
+    plain: 0
+    range: 0
+    code: 42
+  div:
+    spelling: `/`
+    tier: 15
+    assoc: `left`
+    arrow: `div`
+    chain: 0
+    plain: 0
+    range: 0
+    code: 47
+  mod:
+    spelling: `%`
+    tier: 15
+    assoc: `left`
+    arrow: `mod`
+    chain: 0
+    plain: 0
+    range: 0
+    code: 37
+  pow:
+    spelling: `^`
+    tier: 16
+    assoc: `right`
+    arrow: `pow`
+    chain: 0
+    plain: 0
+    range: 0
+    code: 94
+  get_prop:
+    spelling: `'`
+    tier: 18
+    assoc: `left`
+    arrow: `get_prop`
+    chain: 0
+    plain: 1
+    range: 0
+    code: 39
+  get_at:
+    spelling: `@`
+    tier: 18
+    assoc: `right`
+    arrow: `get_at`
+    chain: 0
+    plain: 1
+    range: 0
+    code: 64
+  bit_shift_left:
+    spelling: `<<`
+    tier: 19
+    assoc: `left`
+    arrow: `bit_shift_left`
+    chain: 0
+    plain: 1
+    range: 0
+    code: 6060
+  bit_shift_right:
+    spelling: `>>`
+    tier: 19
+    assoc: `left`
+    arrow: `bit_shift_right`
+    chain: 0
+    plain: 1
+    range: 0
+    code: 6262
+  bit_or:
+    spelling: `||`
+    tier: 20
+    assoc: `left`
+    arrow: `bit_or`
+    chain: 0
+    plain: 0
+    range: 0
+    code: 124124
+  bit_xor:
+    spelling: `;;`
+    tier: 21
+    assoc: `left`
+    arrow: `bit_xor`
+    chain: 0
+    plain: 0
+    range: 0
+    code: 5959
+  bit_and:
+    spelling: `&&`
+    tier: 22
+    assoc: `left`
+    arrow: `bit_and`
+    chain: 0
+    plain: 0
+    range: 0
+    code: 3838

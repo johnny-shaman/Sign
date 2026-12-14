@@ -1,0 +1,9 @@
+f : x ? x * 10
+#answer : f 3 + 1
+#eq : f 4 == 40
+xs : [10 20 30]
+#get1 : f xs ' 1
+#cmp : f 3 < 5
+g : a b ? a * 100 + b
+#neg : g 3 -1
+#neg1 : f -1
