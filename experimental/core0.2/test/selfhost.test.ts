@@ -6,7 +6,7 @@ import { compileProgram } from "../src/compile.js";
 import { deriveTypes, parseTypeFile } from "../src/types.js";
 import {
   compileSplitNative,
-  embeddedCompiler,
+  seedCompiler,
   nativeTest,
   runSeqNative,
   runSignCompilerNative,
@@ -31,7 +31,7 @@ type PairExported = (...args: bigint[]) => [bigint, number];
  *  the FILE selfhost/main.sn (not a main function),
  *  which spreads the six module files with @~.
  *
- *  The harness drives the embedded fixpoint compiler
+ *  The harness drives the seed fixpoint compiler
  *  natively (designer, 2026-12-13: ハーネスを native
  *  ドライバー経由に): bin/sign-native.mjs AOT-builds the
  *  fixpoint binary as an x64 worker and feeds it through
@@ -210,7 +210,7 @@ nativeTest("self-hosting stage 3: prog6 (packages — the spread; the pull and t
   const imports = new Map([["Foo", foo]]);
   const programText = readFileSync(new URL("../../selfhost/spec/prog6.sn", import.meta.url), "utf8");
   // Pinned divergence, surfaced by the native harness
-  // (2026-12-13): the embedded fixpoint compiler emits
+  // (2026-12-13): the seed fixpoint compiler emits
   // an invalid module for prog6 (a section shorter than
   // its declared size) — the pull/hold package forms do
   // not survive mini compilation as they stand, where
@@ -331,7 +331,7 @@ nativeTest("self-hosting: comparison chains — order/mixed left fold with the m
   assert.deepEqual(c["looseMix"]!(), [1n, 1]);
   // Pinned divergence (native harness, 2026-12-13): the
   // mixed loose chain 1 !== 2 == 1 answers !_ under the
-  // embedded compiler where the oracle answers 1 — the
+  // seed compiler where the oracle answers 1 — the
   // left-folded loose chain's outer link does not stand
   // as genCmp reads it. Pinned as it stands.
   assert.deepEqual(c["looseMix2"]!(), [0n, 0]);
@@ -959,8 +959,8 @@ nativeTest("self-hosting stage 2: a program with no definitions compiles to the 
   assert.deepEqual([...emitted], [0, 97, 115, 109, 1, 0, 0, 0]);
 });
 
-nativeTest("self-hosting modular: the embedded fixpoint compiler compiles prog1 and prog7", () => {
-  // The compiler under test is the embedded fixpoint
+nativeTest("self-hosting modular: the seed fixpoint compiler compiles prog1 and prog7", () => {
+  // The compiler under test is the seed fixpoint
   // binary itself, driven natively — the rung the ladder
   // proved byte-identical to its own output (C2 == C3).
   // It compiles a plain program (prog1) and a
@@ -1021,12 +1021,12 @@ test(
   "self-hosting stage 3: bootstrap fixpoint — the Sign-written compiler compiles itself, byte for byte",
   { skip: fixpointSkip },
   () => {
-    // The embedded fixpoint, driven natively in --split
+    // The seed fixpoint, driven natively in --split
     // mode over main.sn and the six module bundle,
     // reproduces itself byte for byte.
     const rebuilt = compileSplitNative(mainSource, moduleSources);
-    const embedded = readFileSyncFs(embeddedCompiler());
-    assert.deepEqual(rebuilt, embedded, "the split rebuild differs from the embedded fixpoint");
+    const seed = readFileSyncFs(seedCompiler());
+    assert.deepEqual(rebuilt, seed, "the split rebuild differs from the seed fixpoint");
     const again = compileSplitNative(mainSource, moduleSources, undefined, rebuilt);
     assert.deepEqual(again, rebuilt, "the rebuilt rung does not reproduce itself");
   }

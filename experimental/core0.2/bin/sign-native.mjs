@@ -17,25 +17,27 @@ import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join, basename, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { translateWasm } from "./wasm2llvm.mjs";
+import { translateWasm, TARGETS } from "./wasm2llvm.mjs";
 import { mergeStage1, decodeStage1 } from "./phaseio.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const sha256 = (b) => createHash("sha256").update(b).digest("hex");
 
-export function buildWorker(compilerWasmPath, cells = [8, 16, 24]) {
+export function buildWorker(compilerWasmPath, cells = [8, 16, 24], target = "x64", sysroot = null) {
   const bytes = readFileSync(compilerWasmPath);
   const sha = sha256(bytes);
   const runtimePath = join(HERE, "..", "src", "llvm", "rt-x64-harness.c");
   const buildKey = sha256(Buffer.concat([bytes, readFileSync(runtimePath),
-    readFileSync(join(HERE, "wasm2llvm.mjs"))]));
+    readFileSync(join(HERE, "wasm2llvm.mjs")), Buffer.from(target + (sysroot ?? ""))]));
   const dir = join(tmpdir(), `sign-native-${buildKey.slice(0, 16)}`);
   const worker = join(dir, "worker");
   if (!existsSync(worker)) {
     mkdirSync(dir, { recursive: true });
     const ll = join(dir, "compiler.ll");
-    writeFileSync(ll, translateWasm(bytes, cells, 24n << 30n));
-    execFileSync("clang", ["-O2", ll, runtimePath, "-o", worker, "-lpthread", "-lm"],
+    writeFileSync(ll, translateWasm(bytes, cells, 24n << 30n, target));
+    const ccArgs = ["-O2", "-target", TARGETS[target].triple];
+    if (sysroot) ccArgs.push(`--sysroot=${sysroot}`);
+    execFileSync(process.env.CLANG ?? "clang", [...ccArgs, ll, runtimePath, "-o", worker, "-lpthread", "-lm"],
       { stdio: ["ignore", "inherit", "inherit"] });
   }
   return { worker, sha, size: bytes.length };
@@ -78,6 +80,15 @@ function stubSource(words) {
 
 export function compileNative({ compiler, srcPath, pkgsDir, stPath, mode, keepDir, log, exportName = "bytes" }) {
   const { worker, sha, size } = buildWorker(compiler);
+  return { ...compileWithWorker({ worker, srcPath, pkgsDir, stPath, mode, keepDir, log, exportName }),
+    compilerSha: sha, compilerSize: size };
+}
+
+/** Same phase cuts as compileNative, but the worker is a
+ *  prebuilt native binary (bin/build-native.mjs output) —
+ *  no compiler WASM is read or run. This is the shipped
+ *  driver path: WASM is an output target, never the host. */
+export function compileWithWorker({ worker, srcPath, pkgsDir, stPath, mode, keepDir, log, exportName = "bytes" }) {
   const dir = keepDir ?? mkdtempSync(join(tmpdir(), "sign-native-"));
   mkdirSync(dir, { recursive: true });
   const phases = [];
@@ -155,8 +166,8 @@ export function compileNative({ compiler, srcPath, pkgsDir, stPath, mode, keepDi
   } finally {
     if (!keepDir) rmSync(dir, { recursive: true, force: true });
   }
-  if (mode !== "stage1") new WebAssembly.Module(bytes);
-  return { bytes, phases, compilerSha: sha, compilerSize: size, worker };
+  if (mode !== "stage1" && exportName === "bytes") new WebAssembly.Module(bytes);
+  return { bytes, phases, worker };
 }
 
 /** Run a program's sequence export (st, or ir for llvm.sn;

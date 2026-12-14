@@ -71,7 +71,7 @@ import {
  *  pair-only — named limits, never guessed. The driver
  *  reaches the same export as `sign --llvm` (direct mode).
  *
- *  The harness compiles llvm.sn once with the embedded
+ *  The harness compiles llvm.sn once with the seed
  *  fixpoint compiler in --split mode over its module
  *  bundle and runs its `ir` export natively (the
  *  typehost arrangement); clang then builds the emitted
@@ -555,11 +555,20 @@ nativeTest("llvm.sn slice 4: sign --llvm driver emits IR via the ir export", () 
   const out = join(dir, "prog.ll");
   writeFileSync(input, "x : 12 + 34\ny : x * 2\n");
   const signMjs = new URL("../../bin/sign.mjs", import.meta.url).pathname;
+  const buildNative = new URL("../../bin/build-native.mjs", import.meta.url).pathname;
+  const worker = join(dir, "sign-worker-x64");
+  execFileSync(process.execPath, [buildNative, "--compiler",
+    process.env['SIGN_COMPILER_WASM']!, "--target", "x64", "-o", worker],
+    { encoding: "utf8", timeout: 600000 });
+  const env = { ...process.env, SIGN_WORKER: worker };
   execFileSync(process.execPath, [signMjs, "--llvm", input, "-o", out, "--quiet"], {
     encoding: "utf8",
     timeout: 120000,
+    env,
   });
   const ir = readFileSync(out, "utf8");
+  assert.match(ir, /^; sign --target x64/m);
+  assert.match(ir, /target triple = "x86_64-pc-linux-gnu"/);
   assert.match(ir, /^; Sign-written LLVM emitter, slice 4/m);
   assert.match(ir, new RegExp(`define i64 @${symbolOf(ir, "y")}\\.bare\\(`));
   assert.deepEqual(runIr(ir, [`${symbolOf(ir, "y")}()`]), ["92 1"]);
@@ -567,6 +576,7 @@ nativeTest("llvm.sn slice 4: sign --llvm driver emits IR via the ir export", () 
   const bad = spawnSync(process.execPath, [signMjs, "--llvm", "--split", input], {
     encoding: "utf8",
     timeout: 60000,
+    env,
   });
   assert.equal(bad.status, 2);
   assert.match(bad.stderr, /--llvm is direct-mode only/);

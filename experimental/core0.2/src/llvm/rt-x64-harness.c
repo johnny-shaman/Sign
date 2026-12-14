@@ -35,7 +35,9 @@
 #include <errno.h>
 #include <pthread.h>
 #include <signal.h>
+#ifdef __GLIBC__
 #include <execinfo.h>
+#endif
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -484,9 +486,11 @@ static void stats(const char *extra) {
 
 static char alt_stack[65536];
 static void fault_handler(int sig, siginfo_t *info, void *ctx) {
-  void *bt[40]; int n = backtrace(bt, 40);
   dprintf(2, "sign-native worker: fault %p\n", info->si_addr);
+#ifdef __GLIBC__
+  void *bt[40]; int n = backtrace(bt, 40);
   backtrace_symbols_fd(bt, n, 2);
+#endif
   _exit(139);
 }
 static void *run(void *arg) {
@@ -544,8 +548,11 @@ static void *run(void *arg) {
     int full_inputs = 0;
     for (int i = 0; i < argc; i++)
       if (strcmp(argv[i], "--full-inputs") == 0) full_inputs = 1;
-    if (full_inputs) {
-      set_inputs(src, sl, NULL, "", 0);
+    const char *pkgs = opt(argc, argv, "--pkgs");
+    const char *st_path = opt(argc, argv, "--st");
+    if (full_inputs || pkgs || st_path) {
+      long stl = 0; char *st = st_path ? read_file(st_path, &stl) : (char *)"";
+      set_inputs(src, sl, pkgs, st, stl);
     } else {
       *cell(sign_input_cells[1]) = put_text(src, sl);
     }

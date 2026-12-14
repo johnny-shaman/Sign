@@ -17,7 +17,7 @@ import {
  *  sequence of Int code points.
  *
  *  The harness drives it natively (2026-12-13): type.sn is
- *  compiled once by the embedded fixpoint compiler in
+ *  compiled once by the seed fixpoint compiler in
  *  --split mode over its module bundle, and its `st`
  *  export runs in the native x64 worker (the src input
  *  cell of a lone-input program sits at 8). The TS
@@ -165,7 +165,7 @@ for (const [name, program] of corpus) {
 /** Pinned divergence — the mouth seat under the native
  *  harness (surfaced 2026-12-13 when this suite stopped
  *  compiling type.sn with the TS compiler and started
- *  driving the embedded fixpoint compiler natively).
+ *  driving the seed fixpoint compiler natively).
  *  Mini-compiled type.sn derives every bare-name mouth
  *  as the empty vessel [] instead of the seat's type
  *  (and a body that is the seat name alone derives ?
