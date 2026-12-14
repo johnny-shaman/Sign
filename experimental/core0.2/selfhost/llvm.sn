@@ -4,7 +4,7 @@
 `スライス: presence の対 { i64, i1 } を運ぶ値定義と関数定義。座は素の名前か括り座 [x ~xs] / [x y] で、座も対で受ける (i64 %p<n>, i1 %q<n>)。器は malloc したレコード [長さ, 要素の (値, presence) の並び] へのポインタを i64 に潰して運び、空の器は !_ (presence false)。要素はスカラーだけ (入れ子の器はスライスの外)。種類 (スカラー / 器) は静的に追い、合わない呼び出し・演算は定義ごと名前付きで落とす`
 `本体は Int 字面・!_・座の名前・口数0の値定義の名前・+ - * / % (片側 !_ は生き残り側、0 除算と INT_MIN / -1 は !_、剰余は被除数の符号)・比較 (等値族・大小族・連鎖は中を取る)・&・|・分岐ブロック・括り・器の構築 [a b c] (! _ の要素は落ちる)・位置 get (器 ' k、範囲外は !_)・開いたスライス (器 ' k~)・既知の関数への呼び出し`
 `呼び出しは引数が全部在る時だけ呼ぶ (欠けた引数の適用は圧縮されて組としては !_ になるため、呼ぶ側へ分岐して合流する)。分岐行は条件が在り値が在る時だけ決まり、値が !_ なら次の行へ落ちる。裸の行は !_ でも決まる`
-`有限の範囲 [a ~ b] / [a ~+ d ~ b] (~- ~* も) は遅延の記述子レコード [長さ -1, 開始, 演算子符号, 刻み, 終端] として器と同じ種類で運び、get / スライス / 括り座は runtime helper が記述子を見て項を歩く (終端は在ることが証明できる形だけ。上限の無い範囲・~/ ~^・再刻みはスライスの外)。構造体は欄がスカラーだけの形を入場する: レコード [-2, 欄数, (名前id, 値, presence) の並び] を種類 50 で運び、!_ の欄は落ち、名前 get・位置 get・スライス (名前を保つ) が helper で読む。欄同士の参照・入れ子の構造体欄・括り座での構造体の受け取りはスライスの外。入力の名前 (定義の無い名前) はスカラーの weak_odr global 対 @sign.input.<id> (既定は void) として宣言し、読む所で load する (host が強い定義で presence ごと置き換える。_ もこの既定で void のまま。器の入力はスライスの外)。# の印の定義は出口 alias @sign.out.<id> を対の定義へ張る。合成・別名の定義 (c: f g / c: f) は parser が合成座の関数定義へ脱糖するので、普通の定義として入場する (多名前は全部口数1・素の座・スカラー戻りの証明できる形だけ。前方合成・口数2以上・器を返す合成・括り座の合成はスライスの外で名前付き)。スライスの外の定義 (上限の無い範囲など) は黙って落とさず、IR のコメント行で skipped と名指しする。呼び先がスライスの外の定義も、最大不動点で落として同じく名指しする (出ていない記号への呼び出しは出さない)。器の runtime helper (@sign.rt.append / get / rest) はモジュール頭に常に出す`
+`有限の範囲 [a ~ b] / [a ~+ d ~ b] (~- ~* も) は遅延の記述子レコード [長さ -1, 開始, 演算子符号, 刻み, 終端] として器と同じ種類で運び、get / スライス / 括り座は runtime helper が記述子を見て項を歩く (終端は在ることが証明できる形だけ。上限の無い範囲・~/ ~^・再刻みはスライスの外)。構造体は欄がスカラーだけの形を入場する: レコード [-2, 欄数, (名前id, 値, presence) の並び] を種類 50 で運び、!_ の欄は落ち、名前 get・位置 get・スライス (名前を保つ) が helper で読む。欄同士の参照・入れ子の構造体欄・括り座での構造体の受け取りはスライスの外。入力の名前 (定義の無い名前) はスカラーの weak_odr global 対 @sign.input.<id> (既定は void) として宣言し、読む所で load する (host が強い定義で presence ごと置き換える。_ もこの既定で void のまま。器の入力はスライスの外)。# の印の定義は出口 alias @sign.out.<id> を対の定義へ張る。パラメータブロック (R107) の既定値つき座 [28 名前 既定値] はスカラーの座だけ入場する: 呼び側は在る引数を座へ圧縮して割り当て (欠けた既定値座には void の対を渡し、素の座が欠ければ呼ばずに !_ )、受け側は前置きで presence が無ければ既定値をその場で評価して充てる (既定値は手前の座だけ読める。括り座との同居・器の既定値・後ろの座を読む既定値はスライスの外)。全部の座に既定値がある定義は名前だけでも既定値で走る。合成・別名の定義 (c: f g / c: f) は parser が合成座の関数定義へ脱糖するので、普通の定義として入場する (多名前は全部口数1・素の座・スカラー戻りの証明できる形だけ。前方合成・口数2以上・器を返す合成・括り座の合成はスライスの外で名前付き)。スライスの外の定義 (上限の無い範囲など) は黙って落とさず、IR のコメント行で skipped と名指しする。呼び先がスライスの外の定義も、最大不動点で落として同じく名指しする (出ていない記号への呼び出しは出さない)。器の runtime helper (@sign.rt.append / get / rest) はモジュール頭に常に出す`
 `記号は名前でなく @sign.<名前id> とし、元の名前は直前のコメント行に残す`
 `テキストは番兵 0 を頭に置いた符号の列で組み、llCat で繋ぐ。繋ぎの二乗はこのスライスの大きさでは問題にしない`
 
@@ -1538,6 +1538,7 @@ llSeatsOk : [~seats] ?
 
 llSeatsOkStep : [~seat] [~rest] ?
 	seat ' 0 = 2 : llSeatsOk rest
+	seat ' 0 = 28 : llSeatsOk rest
 	seat ' 0 = 14 & (llElemsOk (seat ' 1)) = 1 : llSeatsOk rest
 	0
 
@@ -1584,6 +1585,34 @@ llDefKindOf : [~ctx] id ?
 llSeatKindsOf : [~ctx] id ?
 	llRegKinds (llRegFind (llCtxSeatKinds ctx) id)
 
+`座の種類表の項は [名前id, 座ごとの種類の cons, 座の cons, 0]。座そのものは既定値の判定と呼び側の割り当てに要る`
+llRegSeats : [id [~kinds] [~seats] ~tl] ?
+	seats
+
+llSeatsOf : [~ctx] id ?
+	llRegSeats (llRegFind (llCtxSeatKinds ctx) id)
+
+llHasDefault : [~seats] ?
+	seats ' 1 : llHasDefaultStep (headC seats) (tailC seats)
+	0
+
+llHasDefaultStep : [~seat] [~rest] ?
+	seat ' 0 = 28 : 1
+	llHasDefault rest
+
+`全部の座に既定値があるか (座が1つ以上あって全部 28)`
+llAllDefault : [~seats] ?
+	seats ' 1 : llAllDefaultGo seats
+	0
+
+llAllDefaultGo : [~seats] ?
+	seats ' 1 : llAllDefaultStep (headC seats) (tailC seats)
+	1
+
+llAllDefaultStep : [~seat] [~rest] ?
+	seat ' 0 = 28 : llAllDefaultGo rest
+	0
+
 llEnvFind : [~env] id ?
 	llEnvFindGo env id
 
@@ -1601,7 +1630,7 @@ llEnvEntryKind : [id kind [~v] [~p] ~tl] ?
 llEnvKindOf : [~env] id ?
 	llEnvEntryKind (llEnvFind env id)
 
-`座の種類表: 先勝ち定義ごとに、座ごとの種類 (素の名前 0 / 括り 1) の cons`
+`座の種類表: 先勝ち定義ごとに、座ごとの種類 (素の名前・既定値 0 / 括り 1) の cons と座の cons`
 llSeatKinds : [~defs] [~pats] ?
 	llSeatKindsGo defs pats llEmpty llEmpty
 
@@ -1610,7 +1639,7 @@ llSeatKindsGo : [~defs] [~pats] [~sk] [~seen] ?
 	sk
 
 llSeatKindsStep : [~d] [~p] [~defs] [~pats] [~sk] [~seen] ?
-	d ' 0 >= 1 & (llSeen seen (d ' 0)) = 0 : llSeatKindsGo defs pats (snoc sk [d ' 0, llSeatKindSeq p, 0]) (push seen (d ' 0))
+	d ' 0 >= 1 & (llSeen seen (d ' 0)) = 0 : llSeatKindsGo defs pats (snoc sk [d ' 0, llSeatKindSeq p, p, 0]) (push seen (d ' 0))
 	llSeatKindsGo defs pats sk seen
 
 llSeatKindSeq : [~seats] ?
@@ -1634,6 +1663,7 @@ llEnvKindsGo : [~seats] [~env] ?
 
 llEnvKindsSeat : [~seat] [~rest] [~env] ?
 	seat ' 0 = 2 : llEnvKindsGo rest (snoc env [seat ' 1, 0, llEmpty, llEmpty, 1])
+	seat ' 0 = 28 : llEnvKindsGo rest (snoc env [seat ' 1, 0, llEmpty, llEmpty, 1])
 	seat ' 0 = 14 : llEnvKindsElems (seat ' 1) rest env
 	llEnvKindsGo rest env
 
@@ -1839,6 +1869,7 @@ llKindName : id [~ctx] ?
 	(llEnvKindOf (llCtxEnv ctx) id) >= 0 : llEnvKindOf (llCtxEnv ctx) id
 	(sigArity (llCtxSig ctx) id) < 0 : 0
 	(sigArity (llCtxSig ctx) id) = 0 & (llSeen (llCtxCand ctx) id) = 1 : llDefKindOf ctx id
+	(sigArity (llCtxSig ctx) id) >= 1 & (llSeen (llCtxCand ctx) id) = 1 & (llAllDefault (llSeatsOf ctx id)) = 1 : llDefKindOf ctx id
 	0 - 1
 
 llKindBin : [~tree] [~ctx] ?
@@ -1908,7 +1939,42 @@ llKindItemsStep : [~item] [~rest] [~ctx] acc ?
 	0 - 1
 
 llKindCall : [~tree] [~ctx] ?
-	(llSeen (llCtxCand ctx) (tree ' 1)) = 1 & (sigArity (llCtxSig ctx) (tree ' 1)) = (countC (tree ' 2)) & (countC (tree ' 2)) >= 1 : llKindArgs (tree ' 2) (llSeatKindsOf ctx (tree ' 1)) ctx (tree ' 1)
+	(llSeen (llCtxCand ctx) (tree ' 1)) = 1 & (countC (tree ' 2)) >= 1 & (countC (tree ' 2)) <= (sigArity (llCtxSig ctx) (tree ' 1)) : llKindCallGo tree ctx
+	0 - 1
+
+llKindCallGo : [~tree] [~ctx] ?
+	(llHasDefault (llSeatsOf ctx (tree ' 1))) = 1 : llKindCallDefault tree ctx
+	(countC (tree ' 2)) = (sigArity (llCtxSig ctx) (tree ' 1)) : llKindArgs (tree ' 2) (llSeatKindsOf ctx (tree ' 1)) ctx (tree ' 1)
+	0 - 1
+
+`既定値のある呼び先: 渡されなかった後ろの座は全部既定値座で、引数は全部スカラー (圧縮でどの座へ行ってもスカラーで揃う)`
+llKindCallDefault : [~tree] [~ctx] ?
+	(llMissingDefault (llSeatsOf ctx (tree ' 1)) (countC (tree ' 2)) 0) = 1 & (llKindsAllZero (llSeatKindsOf ctx (tree ' 1))) = 1 : llKindArgsScalar (tree ' 2) ctx (tree ' 1)
+	0 - 1
+
+llMissingDefault : [~seats] count i ?
+	seats ' 1 : llMissingDefaultStep (headC seats) (tailC seats) count i
+	1
+
+llMissingDefaultStep : [~seat] [~rest] count i ?
+	i < count : llMissingDefault rest count (i + 1)
+	seat ' 0 = 28 : llMissingDefault rest count (i + 1)
+	0
+
+llKindsAllZero : [~kinds] ?
+	kinds ' 1 : llKindsAllZeroStep (headW kinds) (tailC kinds)
+	1
+
+llKindsAllZeroStep : k [~rest] ?
+	k = 0 : llKindsAllZero rest
+	0
+
+llKindArgsScalar : [~args] [~ctx] id ?
+	args ' 1 : llKindArgScalarStep (headC args) (tailC args) ctx id
+	llDefKindOf ctx id
+
+llKindArgScalarStep : [~arg] [~rest] [~ctx] id ?
+	(llKind arg ctx) = 0 : llKindArgsScalar rest ctx id
 	0 - 1
 
 llKindArgs : [~args] [~kinds] [~ctx] id ?
@@ -1940,6 +2006,47 @@ llKindJoin : acc k ?
 	acc = 0 - 2 : k
 	acc = k : acc
 	0 - 1
+
+`既定値の判定: 既定値のある定義は括り座と同居せず、座の名前が重ならず、既定値はスカラーで手前の座だけ読み、自分の定義を呼ばない (後ろの座を読む既定値は、受け側の前置きではまだ束縛が無いのでスライスの外)`
+llDefaultsOk : [~d] [~p] [~sig] [~cand] [~dk] [~sk] ?
+	(llHasDefault p) = 0 : 1
+	llDefaultsWalk d p sig cand dk sk (llSeatNames p [0]) llEmpty [0]
+
+llSeatNames : [~seats] [~acc] ?
+	seats ' 1 : llSeatNamesStep (headC seats) (tailC seats) acc
+	acc
+
+llSeatNamesStep : [~seat] [~rest] [~acc] ?
+	seat ' 0 = 14 : llSeatNames rest (llElemNames (seat ' 1) acc)
+	llSeatNames rest (push acc (seat ' 1))
+
+llElemNames : [~elems] [~acc] ?
+	elems ' 1 : llElemNames (tailC elems) (push acc ((headC elems) ' 1))
+	acc
+
+llDefaultsWalk : [~d] [~seats] [~sig] [~cand] [~dk] [~sk] [~allNames] [~env] [~bound] ?
+	seats ' 1 : llDefaultsSeat d (headC seats) (tailC seats) sig cand dk sk allNames env bound
+	1
+
+llDefaultsSeat : [~d] [~seat] [~rest] [~sig] [~cand] [~dk] [~sk] [~allNames] [~env] [~bound] ?
+	seat ' 0 = 14 : 0
+	(indexOf bound (seat ' 1)) >= 1 : 0
+	seat ' 0 = 28 : llDefaultsDefault d seat rest sig cand dk sk allNames env bound
+	llDefaultsWalk d rest sig cand dk sk allNames (snoc env [seat ' 1, 0, llEmpty, llEmpty, 1]) (push bound (seat ' 1))
+
+llDefaultsDefault : [~d] [~seat] [~rest] [~sig] [~cand] [~dk] [~sk] [~allNames] [~env] [~bound] ?
+	(llKind (seat ' 2) [env, sig, cand, dk, sk, llEmpty, 0]) = 0 & (llFreeOutside (refsWalk bound (seat ' 2) llEmpty) allNames bound (d ' 0)) = 0 : llDefaultsWalk d rest sig cand dk sk allNames (snoc env [seat ' 1, 0, llEmpty, llEmpty, 1]) (push bound (seat ' 1))
+	0
+
+`既定値の自由名のうち、手前の座でない座の名前か自分の定義名があれば 1`
+llFreeOutside : [~free] [~allNames] [~bound] selfId ?
+	free ' 1 : llFreeOutsideStep (headW free) (tailC free) allNames bound selfId
+	0
+
+llFreeOutsideStep : id [~free] [~allNames] [~bound] selfId ?
+	id = selfId : 1
+	(indexOf allNames id) >= 1 & (indexOf bound id) < 1 : 1
+	llFreeOutside free allNames bound selfId
 
 `出す候補の最大不動点: 座が素の名前か括りの先勝ち定義から始め、本体が候補の外を呼ぶ定義を落とし続ける`
 llCandIds : [~defs] [~pats] [~sig] [~sk] [~dk] ?
@@ -1991,7 +2098,7 @@ llFilterStep : [~d] [~p] [~defs] [~pats] [~sig] [~sk] [~dk] [~cand] [~seen] ?
 	llFilterDef d p defs pats sig sk dk cand (push seen (d ' 0))
 
 llFilterDef : [~d] [~p] [~defs] [~pats] [~sig] [~sk] [~dk] [~cand] [~seen] ?
-	(llSeen cand (d ' 0)) = 1 & (llSeatsOk p) = 1 & (llKind (d ' 2) [llEnvKinds p, sig, cand, dk, sk, llEmpty, 0]) >= 0 : push (llFilterCand defs pats sig sk dk cand seen) (d ' 0)
+	(llSeen cand (d ' 0)) = 1 & (llSeatsOk p) = 1 & (llDefaultsOk d p sig cand dk sk) = 1 & (llKind (d ' 2) [llEnvKinds p, sig, cand, dk, sk, llEmpty, 0]) >= 0 : push (llFilterCand defs pats sig sk dk cand seen) (d ' 0)
 	llFilterCand defs pats sig sk dk cand seen
 
 `==== 式の生成: [命令テキスト, 値の被演算子, presence の被演算子, 次の一時番号, 現在のラベル, 次のラベル, 種類] ====`
@@ -2052,6 +2159,7 @@ llExprName : id [~ctx] n cur lab ?
 llExprNameEntry : id [~ctx] n cur lab [eid kind [~v] [~p] ~tl] ?
 	kind >= 0 : [llEmpty, v, p, n, cur, lab, kind]
 	(sigArity (llCtxSig ctx) id) < 0 : llInputLoad id n cur lab
+	(sigArity (llCtxSig ctx) id) >= 1 & (llAllDefault (llSeatsOf ctx id)) = 1 : llCallFinish id (llDefKindOf ctx id) 0 [llEmpty, llVoidPairs (countC (llSeatsOf ctx id)), llTxtTrue, n, cur, lab, 0, llEmpty]
 	(llRegKind (llRegFind (llCtxKp ctx) id)) = 1 : llGetterBare id (llDefKindOf ctx id) n cur lab
 	llGetter id (llDefKindOf ctx id) n cur lab
 
@@ -2204,6 +2312,7 @@ llChainPres : [~t] [~bv] [~rt] [~ap] [~bp] [~cp] [~r1] [~r2] n cur lab ?
 
 `呼び出し: 引数を順に生成し、全部在る時だけ呼んで合流する。結果の種類は呼び先の定義の種類`
 llExprCall : [~tree] [~ctx] n cur lab ?
+	(llHasDefault (llSeatsOf ctx (tree ' 1))) = 1 : llDefCall tree ctx n cur lab (llSeatsOf ctx (tree ' 1))
 	llCallFinish (tree ' 1) (llDefKindOf ctx (tree ' 1)) (llCallBareOk tree ctx) (llArgs (tree ' 2) (llSeatKindsOf ctx (tree ' 1)) ctx n cur lab)
 
 `裸の双子を直接呼べるか: 呼び先が kp で引数が全部 kp の時だけ (座が在るという双子の仮定が証明で満たされる)`
@@ -2242,6 +2351,89 @@ llBareAppend : [~accB] [~v] ?
 llCallFinish : id kind bare [[~at] [~argText] [~allP] n cur lab z [~accB] ~tl] ?
 	bare = 1 : [llCat at (llInst n (llCat (llCat (llCat (llCat (llCat llTxtCallBare (llDec id)) llTxtBareSuffix) llTxtOpen) accB) (llCat llTxtClose llTxtNl))), llTempRef n, llTxtTrue, n + 1, cur, lab, kind]
 	[llCat6 at (llBrCondText allP lab (lab + 1)) (llLabDef lab) (llCat3 (llInst n (llCat (llCat (llCat llTxtCall (llDec id)) llTxtOpen) (llCat argText (llCat llTxtClose llTxtNl)))) (llInst (n + 1) (llCat (llCat llTxtExtract (llTempRef n)) llTxtExtract0)) (llInst (n + 2) (llCat (llCat llTxtExtract (llTempRef n)) llTxtExtract1))) (llBrText (lab + 1)) (llCat3 (llLabDef (lab + 1)) (llInst (n + 3) (llCat llTxtPhiI64 (llCat (llPhiEntry (llTempRef (n + 1)) lab) (llCat llTxtComma (llCat (llPhiEntry llTxtZero cur) llTxtNl))))) (llInst (n + 4) (llCat llTxtPhiI1 (llCat (llPhiEntry (llTempRef (n + 2)) lab) (llCat llTxtComma (llCat (llPhiEntry llTxtFalse cur) llTxtNl)))))), llTempRef (n + 3), llTempRef (n + 4), n + 5, lab + 1, lab + 2, kind]
+
+`全部既定値の定義を名前だけで読む形: 全座へ void の対を渡す`
+llVoidPairs : k ?
+	k > 1 : llCat (llCat llVoidPairText llTxtComma) (llVoidPairs (k - 1))
+	llVoidPairText
+
+llVoidPairText : llCat (llCat (llCat llTxtI64 llTxtZero) llTxtComma) (llCat llTxtI1 llTxtFalse)
+
+`既定値のある呼び先: 引数の対を生成し、在る引数を座へ圧縮して割り当てる (値の段の rows の読み: !_ の引数は何も束縛せず、後ろの引数が前の座へ詰まる)。素の座が欠ければ呼ばずに !_、既定値座が欠ければ void の対を渡して受け側の前置きで充てる`
+llDefCall : [~tree] [~ctx] n cur lab [~seats] ?
+	llDefCallAssign tree ctx seats (llArgPairs (tree ' 2) ctx n cur lab)
+
+llArgPairs : [~args] [~ctx] n cur lab ?
+	llArgPairsGo args ctx n cur lab llEmpty llEmpty
+
+llArgPairsGo : [~args] [~ctx] n cur lab [~text] [~pairs] ?
+	args ' 1 : llArgPairsStep (tailC args) ctx text pairs (llExpr (headC args) ctx n cur lab)
+	[text, pairs, n, cur, lab, 0]
+
+llArgPairsStep : [~rest] [~ctx] [~text] [~pairs] [[~t] [~v] [~p] n cur lab ~tl] ?
+	llArgPairsGo rest ctx n cur lab (llCat text t) (snoc pairs [v, p])
+
+llDefCallAssign : [~tree] [~ctx] [~seats] [[~text] [~pairs] n cur lab ~tl] ?
+	llDefCallCounts tree ctx seats pairs cur lab (llPresentCounts pairs text n)
+
+`引数ごとの「手前に在った引数の数」の被演算子`
+llPresentCounts : [~pairs] [~text] n ?
+	llPresentCountsGo pairs text n llTxtZero llEmpty
+
+llPresentCountsGo : [~pairs] [~text] n [~count] [~counts] ?
+	pairs ' 1 : llPresentCountsStep (headC pairs) (tailC pairs) text n count counts
+	[text, counts, n, 0]
+
+llPresentCountsStep : [~pair] [~rest] [~text] n [~count] [~counts] ?
+	llPresentCountsGo rest (llCat text (llCat (llInst n (llSelectText (pair ' 1) llTxtOne llTxtZero)) (llInst (n + 1) (llCat (llCat (llCat llTxtAdd count) llTxtComma) (llCat (llTempRef n) llTxtNl))))) (n + 2) (llTempRef (n + 1)) (snoc counts count)
+
+llDefCallCounts : [~tree] [~ctx] [~seats] [~pairs] cur lab [[~text] [~counts] n ~tl] ?
+	llSeatAssign [tree ' 1, llDefKindOf ctx (tree ' 1), cur, lab] seats pairs counts text n 0 llEmpty llTxtTrue
+
+llSeatAssign : [~meta] [~seats] [~pairs] [~counts] [~text] n j [~argText] [~fire] ?
+	seats ' 1 : llSeatAssignStep meta (headC seats) (tailC seats) pairs counts j argText fire text n (llSeatCandidateText pairs counts j text n)
+	llSeatAssignFinish meta [text, argText, fire, n, 0, llEmpty]
+
+llSeatAssignFinish : [id kind cur lab] [[~at] [~argText] [~allP] n z [~accB] ~tl] ?
+	llCallFinish id kind 0 [at, argText, allP, n, cur, lab, z, accB]
+
+`候補の対は一時番号で決まる: 引数が在れば最後の select の組、無ければ void の対。候補生成は命令テキストだけを返す`
+llSeatAssignStep : [~meta] [~seat] [~rest] [~pairs] [~counts] j [~argText] [~fire] [~text] n [~candText] ?
+	pairs ' 1 : llSeatAssignStepGo meta seat rest pairs counts j argText fire candText (n + 4 * (countC pairs)) (llTempRef (n + 4 * (countC pairs) - 2)) (llTempRef (n + 4 * (countC pairs) - 1))
+	llSeatAssignStepGo meta seat rest pairs counts j argText fire candText n llTxtZero llTxtFalse
+
+llSeatAssignStepGo : [~meta] [~seat] [~rest] [~pairs] [~counts] j [~argText] [~fire] [~text] n [~v] [~p] ?
+	seat ' 0 = 28 : llSeatAssign meta rest pairs counts text n (j + 1) (llArgAppend argText v p) fire
+	llSeatAssign meta rest pairs counts (llCat text (llInst n (llLogicText llTxtAnd fire p))) (n + 1) (j + 1) (llArgAppend argText v p) (llTempRef n)
+
+`座 j の候補: 手前の在る引数がちょうど j 個の引数が在ればその対、無ければ void の対`
+llSeatCandidateText : [~pairs] [~counts] j [~text] n ?
+	llSeatCandidateGo pairs counts j text n llTxtZero llTxtFalse
+
+llSeatCandidateGo : [~pairs] [~counts] j [~text] n [~v] [~p] ?
+	pairs ' 1 : llSeatCandidateStep (headC pairs) (tailC pairs) (headC counts) (tailC counts) j text n v p
+	text
+
+llSeatCandidateStep : [~pair] [~rest] [~count] [~counts] j [~text] n [~v] [~p] ?
+	llSeatCandidateGo rest counts j (llCandText pair count j text n v p) (n + 4) (llTempRef (n + 2)) (llTempRef (n + 3))
+
+llCandText : [~pair] [~count] j [~text] n [~v] [~p] ?
+	llCat (llCat (llCat (llCat text (llCandInst1 count j n)) (llCandInst2 pair n)) (llCandInst3 pair v n)) (llCandInst4 p n)
+
+llCandInst1 : [~count] j n ?
+	llInst n (llCat (llCat (llCat llTxtIcmpEqI64 count) llTxtComma) (llCat (llDec j) llTxtNl))
+
+llCandInst2 : [~pair] n ?
+	llInst (n + 1) (llLogicText llTxtAnd (pair ' 1) (llTempRef n))
+
+llCandInst3 : [~pair] [~v] n ?
+	llInst (n + 2) (llSelectText (llTempRef (n + 1)) (pair ' 0) v)
+
+llCandInst4 : [~p] n ?
+	llInst (n + 3) (llSelectI1Text (llTempRef (n + 1)) llTxtTrue p)
+
+llSelectI1Text : [~cond] [~a] [~b] ?
+	llCat (llCat (llCat (llCat (llCat llTxtSelect cond) (llCat llTxtComma (llCat llTxtI1 a))) (llCat llTxtComma (llCat llTxtI1 b))) llTxtNl) llEmpty
 
 `分岐ブロック: 合流ラベルを先に取り、行を順に生成する。phi の項目は決まった行ごとに積む。種類は決まった行で揃っている前提で運ぶ`
 llExprBlock : [~tree] [~ctx] n cur lab ?
@@ -2369,30 +2561,37 @@ llSliceCallText : ak ?
 	llTxtCallRest
 
 `==== 座の環境の構築 (入口の前置き) ====`
-`[命令テキスト, 環境, 次の一時番号, 0]。素の名前の座は対の参照そのまま、括り座は要素を get、~名前は rest で取り出す`
+`[命令テキスト, 環境, 次の一時番号, 現在のラベル, 次のラベル, 0]。素の名前の座は対の参照そのまま、括り座は要素を get、~名前は rest で取り出す。既定値座は presence が無ければ既定値を手前の座の環境で評価して充てる (評価は分岐の内側だけなので、渡された時に既定値の呼び出しは走らない)`
 
-llEnvBuild : [~seats] ?
-	llEnvBuildGo seats 0 llEmpty llEmpty 0
+llEnvBuild : [~seats] [~sig] [~cand] [~dk] [~sk] [~kp] ?
+	llEnvBuildGo seats sig cand dk sk kp 0 llEmpty llEmpty 0 (0 - 1) 0
 
-llEnvBuildGo : [~seats] i [~text] [~env] n ?
-	seats ' 1 : llEnvSeat (headC seats) (tailC seats) i text env n
-	[text, env, n, 0]
+llEnvBuildGo : [~seats] [~sig] [~cand] [~dk] [~sk] [~kp] i [~text] [~env] n cur lab ?
+	seats ' 1 : llEnvSeat (headC seats) (tailC seats) sig cand dk sk kp i text env n cur lab
+	[text, env, n, cur, lab, 0]
 
-llEnvSeat : [~seat] [~rest] i [~text] [~env] n ?
-	seat ' 0 = 2 : llEnvBuildGo rest (i + 1) text (snoc env [seat ' 1, 0, llCat llTxtParamRef (llDec i), llCat llTxtPresRef (llDec i), 1]) n
-	seat ' 0 = 14 : llEnvBracket (seat ' 1) rest i text env n
-	llEnvBuildGo rest (i + 1) text env n
+llEnvSeat : [~seat] [~rest] [~sig] [~cand] [~dk] [~sk] [~kp] i [~text] [~env] n cur lab ?
+	seat ' 0 = 2 : llEnvBuildGo rest sig cand dk sk kp (i + 1) text (snoc env [seat ' 1, 0, llCat llTxtParamRef (llDec i), llCat llTxtPresRef (llDec i), 1]) n cur lab
+	seat ' 0 = 28 : llEnvDefault seat rest sig cand dk sk kp i text env n cur lab
+	seat ' 0 = 14 : llEnvBracket (seat ' 1) rest sig cand dk sk kp i text env n cur lab
+	llEnvBuildGo rest sig cand dk sk kp (i + 1) text env n cur lab
 
-llEnvBracket : [~elems] [~rest] i [~text] [~env] n ?
-	llEnvElems elems 0 rest i (llCat text (llCat (llInst n (llCat (llCat llTxtIntToPtr (llCat llTxtParamRef (llDec i))) llTxtToPtr)) (llInst (n + 1) (llCat (llCat (llCat (llCat llTxtSelect (llCat llTxtPresRef (llDec i))) (llCat llTxtCommaPtr (llTempRef n))) (llCat llTxtCommaPtr llTxtNull)) llTxtNl)))) env (n + 2) (llTempRef (n + 1))
+llEnvDefault : [~seat] [~rest] [~sig] [~cand] [~dk] [~sk] [~kp] i [~text] [~env] n cur lab ?
+	llEnvDefaultExpr seat rest sig cand dk sk kp i env cur lab (llCat text (llCat (llBrCondText (llCat llTxtPresRef (llDec i)) lab (lab + 1)) (llLabDef (lab + 1)))) (llExpr (seat ' 2) [env, sig, cand, dk, sk, kp, 0] n (lab + 1) (lab + 2))
 
-llEnvElems : [~elems] j [~rest] i [~text] [~env] n [~ptr] ?
-	elems ' 1 : llEnvElem (headC elems) (tailC elems) j rest i text env n ptr
-	llEnvBuildGo rest (i + 1) text env n
+llEnvDefaultExpr : [~seat] [~rest] [~sig] [~cand] [~dk] [~sk] [~kp] i [~env] cur lab [~text] [[~dt] [~dv] [~dp] dn dcur dlab ~tl] ?
+	llEnvBuildGo rest sig cand dk sk kp (i + 1) (llCat3 (llCat text dt) (llBrText lab) (llCat3 (llLabDef lab) (llInst dn (llCat llTxtPhiI64 (llCat (llPhiAdd (llPhiAdd llEmpty (llCat llTxtParamRef (llDec i)) cur) dv dcur) llTxtNl))) (llInst (dn + 1) (llCat llTxtPhiI1 (llCat (llPhiAdd (llPhiAdd llEmpty llTxtTrue cur) dp dcur) llTxtNl))))) (snoc env [seat ' 1, 0, llTempRef dn, llTempRef (dn + 1), 1]) (dn + 2) lab dlab
 
-llEnvElem : [~el] [~elems] j [~rest] i [~text] [~env] n [~ptr] ?
-	el ' 0 = 13 : llEnvElems elems (j + 1) rest i (llCat text (llCat3 (llInst n (llCat (llCat (llCat (llCat llTxtCallRest ptr) llTxtComma) (llCat llTxtI64 (llDec j))) (llCat llTxtClose llTxtNl))) (llInst (n + 1) (llCat (llCat llTxtPtrToInt (llTempRef n)) llTxtToI64)) (llInst (n + 2) (llCat (llCat (llCat llTxtIcmpNePtr (llTempRef n)) llTxtComma) (llCat llTxtNull llTxtNl))))) (snoc env [el ' 1, 1, llTempRef (n + 1), llTempRef (n + 2), 0]) (n + 3) ptr
-	llEnvElems elems (j + 1) rest i (llCat text (llCat3 (llInst n (llCat (llCat (llCat (llCat llTxtCallGet ptr) llTxtComma) (llCat llTxtI64 (llDec j))) (llCat llTxtClose llTxtNl))) (llInst (n + 1) (llCat (llCat llTxtExtract (llTempRef n)) llTxtExtract0)) (llInst (n + 2) (llCat (llCat llTxtExtract (llTempRef n)) llTxtExtract1)))) (snoc env [el ' 1, 0, llTempRef (n + 1), llTempRef (n + 2), 0]) (n + 3) ptr
+llEnvBracket : [~elems] [~rest] [~sig] [~cand] [~dk] [~sk] [~kp] i [~text] [~env] n cur lab ?
+	llEnvElems elems 0 rest sig cand dk sk kp i (llCat text (llCat (llInst n (llCat (llCat llTxtIntToPtr (llCat llTxtParamRef (llDec i))) llTxtToPtr)) (llInst (n + 1) (llCat (llCat (llCat (llCat llTxtSelect (llCat llTxtPresRef (llDec i))) (llCat llTxtCommaPtr (llTempRef n))) (llCat llTxtCommaPtr llTxtNull)) llTxtNl)))) env (n + 2) cur lab (llTempRef (n + 1))
+
+llEnvElems : [~elems] j [~rest] [~sig] [~cand] [~dk] [~sk] [~kp] i [~text] [~env] n cur lab [~ptr] ?
+	elems ' 1 : llEnvElem (headC elems) (tailC elems) j rest sig cand dk sk kp i text env n cur lab ptr
+	llEnvBuildGo rest sig cand dk sk kp (i + 1) text env n cur lab
+
+llEnvElem : [~el] [~elems] j [~rest] [~sig] [~cand] [~dk] [~sk] [~kp] i [~text] [~env] n cur lab [~ptr] ?
+	el ' 0 = 13 : llEnvElems elems (j + 1) rest sig cand dk sk kp i (llCat text (llCat3 (llInst n (llCat (llCat (llCat (llCat llTxtCallRest ptr) llTxtComma) (llCat llTxtI64 (llDec j))) (llCat llTxtClose llTxtNl))) (llInst (n + 1) (llCat (llCat llTxtPtrToInt (llTempRef n)) llTxtToI64)) (llInst (n + 2) (llCat (llCat (llCat llTxtIcmpNePtr (llTempRef n)) llTxtComma) (llCat llTxtNull llTxtNl))))) (snoc env [el ' 1, 1, llTempRef (n + 1), llTempRef (n + 2), 0]) (n + 3) cur lab ptr
+	llEnvElems elems (j + 1) rest sig cand dk sk kp i (llCat text (llCat3 (llInst n (llCat (llCat (llCat (llCat llTxtCallGet ptr) llTxtComma) (llCat llTxtI64 (llDec j))) (llCat llTxtClose llTxtNl))) (llInst (n + 1) (llCat (llCat llTxtExtract (llTempRef n)) llTxtExtract0)) (llInst (n + 2) (llCat (llCat llTxtExtract (llTempRef n)) llTxtExtract1)))) (snoc env [el ' 1, 0, llTempRef (n + 1), llTempRef (n + 2), 0]) (n + 3) cur lab ptr
 
 
 `==== presence の証明 (kp) と裸の双子 ====`
@@ -2530,24 +2729,32 @@ llModuleDk : [~defs] [~pats] [~tab] [~sig] [~marks] [~sk] [~dk] ?
 	llModuleCand defs pats tab sig marks sk dk (llCandIds defs pats sig sk dk)
 
 llModuleCand : [~defs] [~pats] [~tab] [~sig] [~marks] [~sk] [~dk] [~cand] ?
-	llCat (llCat (llCat4 llTxtHeader llTxtOverflowDecl llTxtRtAppend llTxtRtGet) (llCat (llCat llTxtRtRest llTxtRtRange) (llCat (llCat llTxtRtRcrossed llTxtRtRnext) (llCat (llCat llTxtRtRget llTxtRtRrest) llTxtRtStruct)))) (llCat (llInputDecls defs tab sig cand 1) (llCat (llModuleGo defs pats tab sig cand llEmpty sk dk (llKpDefs defs pats sig cand dk sk)) (llOutAliases defs pats tab marks cand llEmpty)))
+	llCat (llCat (llCat4 llTxtHeader llTxtOverflowDecl llTxtRtAppend llTxtRtGet) (llCat (llCat llTxtRtRest llTxtRtRange) (llCat (llCat llTxtRtRcrossed llTxtRtRnext) (llCat (llCat llTxtRtRget llTxtRtRrest) llTxtRtStruct)))) (llCat (llInputDecls defs pats tab sig cand 1) (llCat (llModuleGo defs pats tab sig cand llEmpty sk dk (llKpDefs defs pats sig cand dk sk)) (llOutAliases defs pats tab marks cand llEmpty)))
 
-`入力の宣言: 入場した定義の本体が読む、定義の無い名前ごとに weak_odr global の対を一つ宣言する (既定 void、host の強い定義が勝つ) (座の名前と重なった宣言は未使用のまま残る)`
-llInputDecls : [~defs] [~tab] [~sig] [~cand] id ?
-	id <= (countC tab) : llInputDeclsStep defs tab sig cand id
+`入力の宣言: 入場した定義の本体と既定値が読む、定義の無い名前ごとに weak_odr global の対を一つ宣言する (既定 void、host の強い定義が勝つ) (座の名前と重なった宣言は未使用のまま残る)`
+llInputDecls : [~defs] [~pats] [~tab] [~sig] [~cand] id ?
+	id <= (countC tab) : llInputDeclsStep defs pats tab sig cand id
 	llEmpty
 
-llInputDeclsStep : [~defs] [~tab] [~sig] [~cand] id ?
-	(sigArity sig id) < 0 & (llInputUsed defs cand id) = 1 : llCat (llCat (llCat (llCat llTxtSemi (llNameText tab id)) (llCat llTxtSpace (llCat llTxtSign (llDec id)))) (llCat llTxtNl (llCat (llCat llTxtInputDecl (llDec id)) llTxtInputDeclSuffix))) (llInputDecls defs tab sig cand (id + 1))
-	llInputDecls defs tab sig cand (id + 1)
+llInputDeclsStep : [~defs] [~pats] [~tab] [~sig] [~cand] id ?
+	(sigArity sig id) < 0 & (llInputUsed defs pats cand id) = 1 : llCat (llCat (llCat (llCat llTxtSemi (llNameText tab id)) (llCat llTxtSpace (llCat llTxtSign (llDec id)))) (llCat llTxtNl (llCat (llCat llTxtInputDecl (llDec id)) llTxtInputDeclSuffix))) (llInputDecls defs pats tab sig cand (id + 1))
+	llInputDecls defs pats tab sig cand (id + 1)
 
-llInputUsed : [~defs] [~cand] id ?
-	defs ' 1 : llInputUsedStep (headC defs) (tailC defs) cand id
+llInputUsed : [~defs] [~pats] [~cand] id ?
+	defs ' 1 : llInputUsedStep (headC defs) (headC pats) (tailC defs) (tailC pats) cand id
 	0
 
-llInputUsedStep : [~d] [~defs] [~cand] id ?
-	d ' 0 >= 1 & (llSeen cand (d ' 0)) = 1 & (llMentions (d ' 2) (push llEmpty id)) = 1 : 1
-	llInputUsed defs cand id
+llInputUsedStep : [~d] [~p] [~defs] [~pats] [~cand] id ?
+	d ' 0 >= 1 & (llSeen cand (d ' 0)) = 1 & ((llMentions (d ' 2) (push llEmpty id)) = 1 | (llSeatDefaultMentions p id) = 1) : 1
+	llInputUsed defs pats cand id
+
+llSeatDefaultMentions : [~seats] id ?
+	seats ' 1 : llSeatDefaultMentionsStep (headC seats) (tailC seats) id
+	0
+
+llSeatDefaultMentionsStep : [~seat] [~rest] id ?
+	seat ' 0 = 28 & (llMentions (seat ' 2) (push llEmpty id)) = 1 : 1
+	llSeatDefaultMentions rest id
 
 `# の出口: 印の付いた入場定義ごとに、対の定義への alias を張る (重複定義は先勝ちで、後の印は張らない)`
 llOutAliases : [~defs] [~pats] [~tab] [~marks] [~cand] [~seen] ?
@@ -2597,10 +2804,10 @@ llDefText : [~d] [~p] [~tab] [~sig] [~cand] [~sk] [~dk] [~kp] ?
 	llSkipText d tab
 
 llDefEmit : [~d] [~p] [~tab] [~sig] [~cand] [~sk] [~dk] [~kp] ?
-	llDefEnv d p tab sig cand sk dk kp (llEnvBuild p)
+	llDefEnv d p tab sig cand sk dk kp (llEnvBuild p sig cand dk sk kp)
 
-llDefEnv : [~d] [~p] [~tab] [~sig] [~cand] [~sk] [~dk] [~kp] [[~prologue] [~env] n0 ~tl] ?
-	llDefJoin d p tab sig cand dk sk kp prologue (llExpr (d ' 2) [env, sig, cand, dk, sk, kp, 0] n0 (0 - 1) 0)
+llDefEnv : [~d] [~p] [~tab] [~sig] [~cand] [~sk] [~dk] [~kp] [[~prologue] [~env] n0 cur0 lab0 ~tl] ?
+	llDefJoin d p tab sig cand dk sk kp prologue (llExpr (d ' 2) [env, sig, cand, dk, sk, kp, 0] n0 cur0 lab0)
 
 llDefJoin : [~d] [~p] [~tab] [~sig] [~cand] [~dk] [~sk] [~kp] [~prologue] [[~t] [~v] [~p2] n cur lab ~tl] ?
 	(llRegKind (llRegFind kp (d ' 0))) = 1 : llCat (llDefPairText d p tab prologue t v p2 n) (llBareText d p tab sig cand dk sk kp)

@@ -65,7 +65,18 @@ import {
  *  the value stage reads a vessel-returning
  *  composition as a coproduct sequence, not as
  *  nested calls; forward composition likewise stays
- *  outside, named.
+ *  outside, named. A parameter block (R107) with
+ *  scalar defaults is admitted: present arguments
+ *  compress onto the seats (a void argument binds
+ *  nothing), a missing plain seat makes the call
+ *  void, a missing default seat is passed void and
+ *  filled in the callee prologue by evaluating the
+ *  default there (only on the absent branch, with
+ *  the earlier seats bound); an all-default
+ *  definition read by name alone runs on its
+ *  defaults. A bracket seat beside a default, a
+ *  vessel default, and a default reading a later
+ *  seat stay outside, named.
  *  An uncapped range,
  *  `~/` / `~^`, and re-stepping stay outside.
  *  A definition outside the slice (mixed-depth
@@ -828,4 +839,115 @@ nativeTest("llvm.sn: composition and alias definitions are admitted (parser desu
   const cId = symbolOf(ir, "c").split(".")[1]!;
   assert.match(ir, new RegExp(`define i64 @sign\\.${cId}\\.bare\\(i64 %p0\\)`));
   assert.deepEqual(runIrBare(ir, [`sign.${cId}.bare(3)`]), ["8"]);
+});
+
+nativeTest("llvm.sn: parameter-block defaults fill missing seats (R107)", () => {
+  const src = [
+    "gq :",
+    "\t\tx",
+    "\t\ty : x + 1",
+    "\t? x + y",
+    "a : gq 5", // y fills with x + 1, x bound
+    "b : gq 5 10", // both given
+    "c : gq 5 (2 < 1)", // a vanished argument leaves its seat to the default
+    "d : gq (2 < 1) 7", // compression: 7 binds x, y fills with 8
+    "e : gq !_ | 99", // the plain seat missing: the call is void
+    "t : n ? gq n",
+    "f : t 5",
+    "h :",
+    "\t\tx : 10",
+    "\t\ty : x + 1",
+    "\t? x + y",
+    "g1 : (h) + 0", // all-default: the name alone runs on defaults
+    "g2 : h 5",
+    "g3 : h (2 < 1)", // void binds nothing; both defaults fill
+    "one :",
+    "\t\ty : 3",
+    "\t? y * 2",
+    "o1 : (one) + 0",
+    "o2 : one 4",
+    "add2 :",
+    "\t\tx",
+    "\t\ty",
+    "\t? x + y",
+    "p1 : add2 10 3", // a plain parameter block is an ordinary function
+    "boom : n ? boom n",
+    "lazy :",
+    "\t\tx",
+    "\t\ty : boom x",
+    "\t? x + y",
+    "l1 : lazy 5 10", // given: the default call never runs
+    "withIn :",
+    "\t\tx",
+    "\t\ty : src + 1",
+    "\t? x + y",
+    "w : withIn 5", // src is a void input: y fills with 1
+    "mix :",
+    "\t\t[a b]",
+    "\t\ty : 1",
+    "\t? a + b + y",
+    "mx : mix [1 2]",
+    "bad :",
+    "\t\tx : y + 1",
+    "\t\ty : 2",
+    "\t? x + y",
+    "bd : bad",
+    "vd :",
+    "\t\tx",
+    "\t\ty : [1 2]",
+    "\t? x",
+    "ve : vd 5",
+    "mid :",
+    "\t\tx : 1",
+    "\t\ty",
+    "\t? x + y",
+    "md : mid 5", // a plain seat left open: outside, named
+    "md2 : mid 5 6",
+    "",
+  ].join("\n");
+  const ir = runLlvmSn(src);
+  // A bracket seat beside a default, a default reading
+  // a later seat, a vessel default, and a call leaving
+  // a plain seat open stay outside, named — never
+  // guessed at. (The oracle answers mix [1 2] = 4,
+  // bad = 3, vd 5 = 5, mid 5 = !_.) 
+  for (const name of ["mix", "mx", "bad", "bd", "vd", "ve", "md"]) {
+    assert.match(ir, new RegExp(`^; ${name} sign\\.\\d+: outside the slice$`, "m"), name);
+    assert.doesNotMatch(ir, new RegExp(`define \\{ i64, i1 \\} @${symbolOf(ir, name)}\\b`), name);
+  }
+  // The input read only by a default is declared.
+  assert.match(ir, /^; src sign\.\d+$/m);
+  assert.match(ir, /^@sign\.input\.\d+ = weak_odr global /m);
+  // Defaulted definitions are not kp: no bare twin.
+  for (const name of ["gq", "h"]) {
+    assert.doesNotMatch(ir, new RegExp(`define i64 @${symbolOf(ir, name)}\\.bare\\(`), name);
+  }
+  const lines = runIr(ir, [
+    `${symbolOf(ir, "a")}()`,
+    `${symbolOf(ir, "b")}()`,
+    `${symbolOf(ir, "c")}()`,
+    `${symbolOf(ir, "d")}()`,
+    `${symbolOf(ir, "e")}()`,
+    `${symbolOf(ir, "f")}()`,
+    `${symbolOf(ir, "g1")}()`,
+    `${symbolOf(ir, "g2")}()`,
+    `${symbolOf(ir, "g3")}()`,
+    `${symbolOf(ir, "o1")}()`,
+    `${symbolOf(ir, "o2")}()`,
+    `${symbolOf(ir, "p1")}()`,
+    `${symbolOf(ir, "l1")}()`,
+    `${symbolOf(ir, "w")}()`,
+    `${symbolOf(ir, "md2")}()`,
+    `${symbolOf(ir, "gq")}(5, true, 0, false)`,
+    // Direct pair entry binds seat pairs as given:
+    // compression is a Sign call-site reading, so x
+    // stays void, y is given 7, and x + y survives as 7.
+    `${symbolOf(ir, "gq")}(0, false, 7, true)`,
+    `${symbolOf(ir, "h")}(0, false, 0, false)`,
+  ]);
+  assert.deepEqual(lines, [
+    "11 1", "15 1", "11 1", "15 1", "99 1", "11 1",
+    "21 1", "11 1", "21 1", "6 1", "8 1", "13 1",
+    "15 1", "6 1", "11 1", "11 1", "7 1", "21 1",
+  ]);
 });

@@ -13,7 +13,7 @@ tools@~
 `括りの種類: () [] {} は読み段では一つの印で、種類は木に残らない。ただし閉じ括りは開き括りの種類と一致しなければならず、違う種類の閉じに当たった読みは誤り木 [0, 0] になる (TS 版の読み段が bracket does not span the whole term で断る読みの、この段での表し方)`
 `    本体ブロック: [10 行の cons]、行は [11 条件, 値] 分岐 / [12 値] 裸の行`
 `    [26 欄の cons] 構造体、欄は [名前id, 値の木]。書ける形は、定義の下の字下げ行 (pt: の下に x: 3)、括りの中の字下げ行、1欄の括り [x: 3] だけ (1行に複数欄は TS 版が R144 で断る形で、この段では誤り木)。[27 対象, 名前id] 名前 get`
-`座のパターン: [2 名前id] 名前 / [13 名前id] ~名前 / [14 要素の cons] 括り`
+`座のパターン: [2 名前id] 名前 / [13 名前id] ~名前 / [14 要素の cons] 括り / [28 名前id 既定値の木] 既定値つきの座 (パラメータブロック R107: 裸の name: の下に字下げの深い座の行 (名前 / 名前: 既定値 / [括り]) が並び、最後に浅い字下げの ? 本体の行が来る。口数は座の数で、既定値は座に残して生成段が欠けた座へ充てる。括り座と既定値の同居・欄の中のパラメータブロックはこの段の外)`
 `合成・別名の定義 (c: f g / c: f。名前が全部、口数1以上の既知の定義で、多名前では全部口数1) は、最後の名前の口数だけ素の座 (名前id は -1, -2, … の合成座) を取る関数定義へ脱糖する: 本体は g (f 座…) の入れ子の呼び出し (並びの左から右へ流れる)。口数は buildSig が最後の名前の口数で登録するので、呼び側も普通の呼び出しとして読める。多名前の合成は全部が素の座でスカラーを返すと証明できる時だけ脱糖する (器を返す合成は値の段の並びの読みと答えが違う)。前方合成・口数2以上が混ざる合成・証明できない合成は脱糖せず、値定義のまま (生成段では名前付きで落ちる)`
 `シグネチャ: [名前id, 口数] の組が平たく並ぶ (番兵 [0 0] から)`
 `(列の引数は括り座で受け、!_ は決して口に渡さない)`
@@ -114,6 +114,7 @@ buildSigDef : [~sig] [~t] [~sa] ?
 
 buildSigDefId : [~sig] id [~sa] [~t] [~after] ?
 	sa ' 1 = 1 : buildSigGo (snoc sig [id, sa ' 0]) (skipLine t)
+	(pbArity after) >= 1 : buildSigGo (snoc sig [id, pbArity after]) (skipLine t)
 	(compArity sig after) >= 1 : buildSigGo (snoc sig [id, compArity sig after]) (skipLine t)
 	buildSigGo (snoc sig [id, 0]) (skipLine t)
 
@@ -386,8 +387,92 @@ mergeCons : [~acc] [~cell] ?
 	acc
 
 defVal : [~sig] id [~after] lv ?
+	(pbArity after) >= 1 : defParamBlock sig id after lv
 	(k0 after) = 4 & (k1 after) = 5 & (p1 after) > 0 & (k2 after) = 2 & (tok3 after) = 3 & (top3 after) = 58 : defValStruct sig id after lv
 	defValGo id (parseRow sig [0] after) lv
+
+`パラメータブロックか: 裸の name: の後ろ (after は改行から) に字下げの深い座の行が並び、最後に浅い字下げの ? 本体の行が来れば座の数、違えば -1。構造体 (欄の並びだけ) とは ? の行で分かれる`
+pbArity : [~t] ?
+	(k0 t) = 4 & (k1 t) = 5 & (p1 t) > 0 : pbScan (drop2 t) (p1 t) (p1 t) 0
+	0 - 1
+
+pbScan : [~t] rowsIndent indent count ?
+	(isOp t 63) = 1 : pbScanQuestion t rowsIndent indent count
+	indent = rowsIndent & (pbRowOk t) = 1 : pbScanNext (skipLine t) rowsIndent (count + 1)
+	0 - 1
+
+pbScanNext : [~t] rowsIndent count ?
+	(k0 t) = 5 : pbScan (tailC t) rowsIndent (p0 t) count
+	0 - 1
+
+`? の行: 座の行より浅く、0 より深く、本体が同じ行に在る。後ろに字下げ行が続く形 (本体ブロック) はこの段の外`
+pbScanQuestion : [~t] rowsIndent indent count ?
+	count >= 1 & indent > 0 & indent < rowsIndent & (k1 t) != 4 & (k1 t) != 5 & (k1 t) != 0 : pbScanAfter (skipLine t) count
+	0 - 1
+
+pbScanAfter : [~t] count ?
+	(k0 t) = 5 & (p0 t) > 0 : 0 - 1
+	count
+
+`座の行: 名前だけ / 名前: 既定値 / [括り] (閉じ括りまで同じ行)`
+pbRowOk : [~t] ?
+	(k0 t) = 2 & (k1 t) = 4 : 1
+	(k0 t) = 2 & (k1 t) = 3 & (p1 t) = 58 & (k2 t) != 4 & (k2 t) != 5 & (k2 t) != 0 : 1
+	(isOp t 91) = 1 : pbBracketOk (tailC t) 1
+	0
+
+pbBracketOk : [~t] depth ?
+	depth = 0 : pbBracketEnd t
+	(k0 t) = 4 | (k0 t) = 5 | (k0 t) = 0 : 0
+	(isOp t 91) = 1 | (isOp t 40) = 1 | (isOp t 123) = 1 : pbBracketOk (tailC t) (depth + 1)
+	(isOp t 93) = 1 | (isOp t 41) = 1 | (isOp t 125) = 1 : pbBracketOk (tailC t) (depth - 1)
+	pbBracketOk (tailC t) depth
+
+pbBracketEnd : [~t] ?
+	(k0 t) = 4 : 1
+	0
+
+`座の行を集める: 行は [2 名前id 0] / [28 名前id 既定値のトークン列] / [14 要素の cons 名前の cons] / [0 0 0] 誤り。仮引数は全部の座の名前 (既定値と本体は全部の名前が見える読みで読む)`
+defParamBlock : [~sig] id [~after] lv ?
+	pbCollect sig id lv (drop2 after) (p1 after) 0 [0]
+
+pbCollect : [~sig] id lv [~t] rowsIndent [~rows] [~params] ?
+	(isOp t 63) = 1 : pbFinish sig id lv rows params (tailC t)
+	(k0 t) = 2 & (k1 t) = 4 : pbCollectNext sig id lv t rowsIndent (snoc rows [2, p0 t, 0]) (push params (p0 t))
+	(k0 t) = 2 : pbCollectNext sig id lv t rowsIndent (snoc rows [28, p0 t, drop2 t]) (push params (p0 t))
+	(isOp t 91) = 1 : pbCollectBracket sig id lv t rowsIndent rows params (parsePattern 93 (tailC t))
+	pbFinish sig id lv rows params t
+
+pbCollectNext : [~sig] id lv [~t] rowsIndent [~rows] [~params] ?
+	pbCollectNextGo sig id lv rowsIndent rows params (skipLine t)
+
+pbCollectNextGo : [~sig] id lv rowsIndent [~rows] [~params] [~nxt] ?
+	pbCollect sig id lv (tailC nxt) rowsIndent rows params
+
+`括り座の行: パターンが閉じ括りで終わらなければ誤りの座 [0 0] にして、生成段で名前付きで落とす`
+pbCollectBracket : [~sig] id lv [~t] rowsIndent [~rows] [~params] [[~pt] [~pfl] [~prest] ~tl] ?
+	(k0 prest) = 4 & (pt ' 0) = 14 : pbCollectNext sig id lv t rowsIndent (snoc rows [14, pt ' 1, pfl]) (mergeNames params pfl)
+	pbCollectNext sig id lv t rowsIndent (snoc rows [0, 0, 0]) (mergeNames params pfl)
+
+pbFinish : [~sig] id lv [~rows] [~params] [~bodyToks] ?
+	pbFinishGo sig id lv rows params (parseRow sig params bodyToks)
+
+pbFinishGo : [~sig] id lv [~rows] [~params] [[~btree] [~brest] ~tl] ?
+	[[id, params, btree], pbSeats sig params rows 0, lineRest brest, lv]
+
+`座の cons を組む: 既定値は全部の名前が見える読みで木にする`
+pbSeats : [~sig] [~params] [~rows] [~seats] ?
+	rows ' 1 : pbSeat sig params (headC rows) (tailC rows) seats
+	seats
+
+pbSeat : [~sig] [~params] [~row] [~rows] [~seats] ?
+	row ' 0 = 28 : pbSeatDefault sig params row rows seats (parseRow sig params (row ' 2))
+	row ' 0 = 14 : pbSeats sig params rows (snoc seats [14, row ' 1])
+	row ' 0 = 2 : pbSeats sig params rows (snoc seats [2, row ' 1])
+	pbSeats sig params rows (snoc seats [0, 0])
+
+pbSeatDefault : [~sig] [~params] [~row] [~rows] [~seats] [[~dtree] [~drest] ~tl] ?
+	pbSeats sig params rows (snoc seats [28, row ' 1, dtree])
 
 `定義の下の字下げ行が全部 名前: 値 なら構造体 (欄の値は行そのもの。入れ子の構造体欄は値が空行になるので誤り木の欄として残る)`
 defValStruct : [~sig] id [~after] lv ?
@@ -747,7 +832,9 @@ parseArgsGo : [~sig] [~params] k [[~ftree] [~frest] ~tl] ?
 	k = 1 : [[ftree, 0], frest, 0]
 	parseArgsGoMore sig params k ftree frest k0 frest
 
+`引数を始められないトークンのうち | と閉じ括りでは引数を読み始めない: 既定値で充てる呼び出し (gq 5) や !_ の引数の後ろの | が式の中に立てる。それ以外の演算子は従来どおり誤りの引数として読む`
 parseArgsGoMore : [~sig] [~params] k [~ftree] [~frest] k0v ?
+	(isOp frest 124) = 1 | (isOp frest 41) = 1 | (isOp frest 93) = 1 | (isOp frest 125) = 1 : [[ftree, 0], frest, 0]
 	k0v = 4 : [[ftree, 0], frest, 0]
 	k0v = 5 : [[ftree, 0], frest, 0]
 	k0v : parseArgsJoin ftree parseArgs sig params (k - 1) frest
