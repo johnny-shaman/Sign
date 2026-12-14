@@ -56,6 +56,16 @@ import {
  *  @sign.input.<id>, void by default, a strong host
  *  definition wins; a `#` definition gets an out
  *  alias @sign.out.<id> to its pair definition.
+ *  Composition and alias definitions (`c: f g`,
+ *  `c: f`) are desugared by the parser into a
+ *  function definition with synthetic seats, so they
+ *  are admitted as ordinary definitions — multi-name
+ *  composition only when every name is arity 1 with
+ *  a plain seat and a provably scalar result, since
+ *  the value stage reads a vessel-returning
+ *  composition as a coproduct sequence, not as
+ *  nested calls; forward composition likewise stays
+ *  outside, named.
  *  An uncapped range,
  *  `~/` / `~^`, and re-stepping stay outside.
  *  A definition outside the slice (mixed-depth
@@ -764,4 +774,58 @@ nativeTest("llvm.sn: scalar inputs are weak_odr globals, # definitions get out a
   execFileSync("clang", ["-O2", ll, c, "-o", exe], { encoding: "utf8", timeout: 60000 });
   const out = execFileSync(exe, [], { encoding: "utf8", timeout: 15000 });
   assert.deepEqual(out.split("\n").filter((l) => l.length > 0), ["42 1", "42 1", "7 1"]);
+});
+
+nativeTest("llvm.sn: composition and alias definitions are admitted (parser desugar)", () => {
+  const src = [
+    "f: x? x + 1",
+    "g: x? x * 2",
+    "c: f g",
+    "a: f",
+    "h: x? x - 1",
+    "d: f g h",
+    "add2: x y? x + y",
+    "al: add2",
+    "mk: x? [x (x + 1)]",
+    "fsum: [p q]? p + q",
+    "vs: fsum mk",
+    "fwd: f2 g2",
+    "f2: x? x + 1",
+    "g2: x? x * 2",
+    "#comp: f g",
+    "r1: c 3",
+    "r2: a 3",
+    "r3: d 3",
+    "r4: al 3 4",
+    "r5: c !_ | 99",
+    "r6: comp 10",
+    "",
+  ].join("\n");
+  const ir = runLlvmSn(src);
+  // A vessel-returning composition and a forward
+  // composition stay outside, named in the IR: the
+  // value stage reads those as a coproduct sequence,
+  // not as nested calls, so desugaring them would be
+  // a silent wrong answer.
+  for (const name of ["vs", "fwd"]) {
+    assert.match(ir, new RegExp(`^; ${name} sign\\.\\d+: outside the slice$`, "m"), name);
+  }
+  // #comp gets its out alias like any admitted def.
+  const compId = symbolOf(ir, "comp").split(".")[1]!;
+  assert.match(ir, new RegExp(`^@sign\\.out\\.${compId} = alias \\{ i64, i1 \\} \\(i64, i1\\), ptr @sign\\.${compId}$`, "m"));
+  const oracle = new Map(
+    evaluateProgram(src).values.map((v) => [v.text.split(":")[0]!, v.value]),
+  );
+  const names = ["r1", "r2", "r3", "r4", "r5", "r6"];
+  const lines = runIr(ir, names.map((n) => `${symbolOf(ir, n)}()`));
+  names.forEach((name, idx) => {
+    const v = oracle.get(name);
+    assert.ok(v !== undefined && v.type === "int", `oracle ${name}`);
+    assert.equal(lines[idx], `${v.value.toString()} 1`, name);
+  });
+  // The scalar composition is kp, so it gets a bare
+  // twin and r1 calls it directly.
+  const cId = symbolOf(ir, "c").split(".")[1]!;
+  assert.match(ir, new RegExp(`define i64 @sign\\.${cId}\\.bare\\(i64 %p0\\)`));
+  assert.deepEqual(runIrBare(ir, [`sign.${cId}.bare(3)`]), ["8"]);
 });
