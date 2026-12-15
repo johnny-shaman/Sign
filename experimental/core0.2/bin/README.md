@@ -80,3 +80,11 @@ The selfhost / typehost / llvmhost suites drive the
 native path and need a seed artifact:
 `SIGN_COMPILER_WASM=<seed.wasm> npm test`. Without it (or
 without clang) they skip, named.
+
+## Language server
+
+`node bin/sign-lsp.mjs` speaks LSP over stdio (after
+`npm run build`): diagnostics, document symbols, completion,
+and hover types, all from core's own reader and type
+derivation (`src/lsp.ts`, no dependencies). It replaces the
+old root `LanguageServer/` folder once its ground is covered.
