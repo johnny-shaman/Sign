@@ -90,7 +90,7 @@ export function compileNative({ compiler, srcPath, pkgsDir, stPath, mode, keepDi
  *  no compiler WASM is read or run. This is the shipped
  *  driver path: WASM is an output target, never the host. */
 export function compileWithWorker({ worker, srcPath, pkgsDir, stPath, mode, keepDir, log, exportName = "bytes" }) {
-  // A metasign.sn in the pkgs folder whose entry is this
+  // A metasign.ms (or legacy metasign.sn) in the pkgs folder whose entry is this
   // source governs the assembly: validated loudly here,
   // and its modules list is the split order below. The
   // metasign file itself is never a package (the harness

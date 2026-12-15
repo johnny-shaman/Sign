@@ -58,18 +58,34 @@ dropped.
   bundle-scale path; the six-module compiler bundle
   reproduces the fixpoint byte-for-byte through it.
 
-A pkgs folder may carry `metasign.sn`, its assembly
-declaration (linker-script shape): one structure naming
-`entry` (the main file), `modules` (spread order), and
-`face` (promised exports). When the compiled source is
-that entry, the driver validates the declaration against
-the folder — spread order must agree with the entry's
-`@~` lines, face names must be defined — and --split
-compiles exactly the declared modules. Unknown fields
-fail loudly. The metasign file is read by the driver and
-never spread into the program; a folder without one is a
-plain package folder. `selfhost/metasign.sn` is the
-compiler bundle's own declaration.
+A pkgs folder may carry `metasign.ms`, its assembly
+declaration (linker-script shape; the legacy spelling
+`metasign.sn` is still read, both present fails loudly).
+The `*.ms` format is a yaml-equivalent expression —
+indented maps, block/flow lists, string/number/bool
+scalars, spelled as a Sign structure — so beside `entry`
+(the main file), `modules` (spread order), and `face`
+(promised exports) it carries nested `options`
+(`target`/`mode`/`out`/`st`/`quiet`/`llvm` driver
+defaults — a declared folder needs no command-line
+options, explicit CLI still wins; `out`/`st` are
+relative to the metasign folder;
+`opt` declared and named in the IR header, emitter
+application is a later slice), `linker` (`cc`/`args`/
+`sysroot`), and `targets` (per-architecture
+`triple`/`datalayout`/`cpu`/`features` description).
+When the compiled source is that entry, the driver
+validates the declaration against the folder — spread
+order must agree with the entry's `@~` lines, face names
+must be defined — --split compiles exactly the declared
+modules, and native IR is headed with the declared target
+description and linker line. A metasign beside the input
+also governs when `--pkgs` is omitted. Unknown fields at
+any level fail loudly. The metasign file is read by the
+driver and never spread into the program; a folder
+without one is a plain package folder.
+`selfhost/metasign.ms` is the compiler bundle's own
+declaration.
 - **--llvm / native --target**: direct mode only (named
   limit, exit 2 with --split/--cut).
 

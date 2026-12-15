@@ -26,13 +26,20 @@
 // executable is clang/lld's job (named dependency). Every
 // host worker accepts every target: host and target axes
 // are independent (cross-surjective).
+//
+// A metasign.ms beside the input (or in --pkgs) whose entry
+// is the input governs defaults: options.target/mode stand
+// unless the CLI says otherwise, and its linker/targets
+// description heads native IR. *.ms is yaml-equivalent
+// (bin/metasign.mjs); linking stays clang/lld's job.
 // Exit codes: 0 ok, 1 compile/IO failure, 2 usage error.
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { join, basename, dirname } from "node:path";
+import { join, basename, dirname, isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
 import { compileWithWorker } from "./sign-native.mjs";
 import { TARGETS } from "./wasm2llvm.mjs";
+import { metasignFor } from "./metasign.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const sha256 = (b) => createHash("sha256").update(b).digest("hex");
@@ -66,6 +73,7 @@ function wordsToText(buf) {
 function main(argv) {
   let input = null, out = null, stPath = null, pkgsDir = null;
   let mode = "direct", quiet = false, llvm = false, target = "wasm";
+  let targetGiven = false, modeGiven = false;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--help" || a === "-h") { console.log(USAGE); return; }
@@ -73,16 +81,41 @@ function main(argv) {
     else if (a === "-o") out = argv[++i];
     else if (a === "--st") stPath = argv[++i];
     else if (a === "--pkgs") pkgsDir = argv[++i];
-    else if (a === "--target") target = argv[++i];
+    else if (a === "--target") { target = argv[++i]; targetGiven = true; }
     else if (a === "--llvm") llvm = true;
-    else if (a === "--split") mode = "split";
-    else if (a === "--cut") mode = "cut";
+    else if (a === "--split") { mode = "split"; modeGiven = true; }
+    else if (a === "--cut") { mode = "cut"; modeGiven = true; }
     else if (a === "--quiet" || a === "-q") quiet = true;
     else if (a.startsWith("-")) { console.error(`sign: unknown option ${a}\n${USAGE}`); process.exit(2); }
     else if (input === null) input = a;
     else { console.error(`sign: unexpected argument ${a}\n${USAGE}`); process.exit(2); }
   }
   if (!input) { console.error(USAGE); process.exit(2); }
+  if (!existsSync(input)) { console.error(`sign: no such input ${input}`); process.exit(1); }
+  // Metasign defaults: the folder's *.ms declaration stands
+  // where the CLI is silent. Without --pkgs, a metasign
+  // beside the input naming it as entry also makes its
+  // folder the pkgs folder (the assembly it declares).
+  const metaDir = pkgsDir ?? dirname(input);
+  const meta = metasignFor(metaDir, input);
+  if (meta) {
+    pkgsDir ??= metaDir;
+    const o = meta.options ?? {};
+    if (!targetGiven && o.target) target = o.target;
+    // Declared options stand where the CLI is silent, so a
+    // folder with metasign.ms needs no command-line options:
+    // `sign main.sn` alone carries target/mode/out/st/quiet.
+    const cliLlvm = llvm;
+    if (o.llvm) llvm = true;
+    if (!out && o.out) out = isAbsolute(o.out) ? o.out : join(metaDir, o.out);
+    if (!stPath && o.st) stPath = isAbsolute(o.st) ? o.st : join(metaDir, o.st);
+    if (o.quiet) quiet = true;
+    // An explicit --llvm is direct-only and wins over a
+    // declared mode default (the CLI flag is the nearer
+    // writing); a declared llvm beside a declared split
+    // mode is a loud inconsistency below.
+    if (!modeGiven && !cliLlvm && o.mode) mode = o.mode;
+  }
   if (target !== "wasm" && !TARGETS[target]) {
     console.error(`sign: unknown target ${target} (wasm|x64|aarch64|riscv64)`); process.exit(2);
   }
@@ -92,7 +125,6 @@ function main(argv) {
     console.error("sign: --llvm is direct-mode only (named limit: --split/--cut phase files carry stage1 for bytes generation, not ir)");
     process.exit(2);
   }
-  if (!existsSync(input)) { console.error(`sign: no such input ${input}`); process.exit(1); }
   const worker = findWorker();
   out ??= join(dirname(input),
     `${basename(input).replace(/\.sn$/, "")}.${llvm ? "ll" : "wasm"}`);
@@ -106,8 +138,21 @@ function main(argv) {
     if (!ir.startsWith("; Sign-written LLVM emitter")) {
       throw new Error("ir export did not answer LLVM IR text");
     }
-    const t = TARGETS[target];
+    const declared = meta?.targets?.[target];
+    const t = { ...TARGETS[target], ...declared };
+    const linker = meta?.linker;
+    const linkLine = linker
+      ? `; sign linker: ${linker.cc ?? "clang"}${linker.args?.length ? " " + linker.args.join(" ") : ""}` +
+        `${linker.sysroot ? ` --sysroot=${linker.sysroot}` : ""} (metasign.ms)\n`
+      : "";
+    const optLine = meta?.options?.opt
+      ? `; sign options.opt: ${meta.options.opt} (declared in metasign.ms; emitter application is a later slice)\n`
+      : "";
+    const cpuLine = t.cpu || t.features
+      ? `; sign target cpu: ${t.cpu ?? "-"} features: ${t.features ?? "-"} (metasign.ms)\n`
+      : "";
     ir = `; sign --target ${target} (link with clang/lld for ${t.triple})\n` +
+      linkLine + optLine + cpuLine +
       `target datalayout = "${t.datalayout}"\ntarget triple = "${t.triple}"\n` + ir;
     writeFileSync(out, ir);
     if (!quiet) {
