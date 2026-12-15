@@ -1471,25 +1471,28 @@ const OLD_PLAN: OpeningPlan = { mode: "old" };
 /** The opening for an element whose value kind is
  *  `k`: a scalar opens as the vessel of itself, a
  *  vessel opens as a vessel, an unstated kind keeps
- *  the standing code. A scalar the DESIGNER ASSERTED
- *  opens as `scalarVessel` instead: the same vessel
- *  of itself, but a spread seat binds that vessel
- *  (a length-1 copy) rather than the element. The
- *  asserted mouth is one the harvest could not
- *  prove, and its spread names are sequence-kinded
- *  in the checker — binding the bare scalar there
- *  breaks the copy invariant the compiled stage's
+ *  the standing code. A scalar opens as
+ *  `scalarVessel`: the same vessel of itself, and a
+ *  spread seat binds that vessel (a length-1 copy)
+ *  rather than the element. A spread name is
+ *  sequence-kinded in the checker wherever it
+ *  stands, proved scalar or designer-asserted
+ *  alike — binding the bare scalar there breaks
+ *  the copy invariant the compiled stage's
  *  consumers are written against (a downstream get
  *  reads the scalar as a record address and voids
- *  where the value stage answers the element). The
- *  vessel binding is the whole-pattern spread copy's
- *  divergence, one level down: at the bundle's
- *  terminator headC answers the [0] vessel where the
- *  value stage answers 0, and every consumer that
- *  opens it reads the same fields either way. A
- *  PROVED scalar keeps the oracle-exact binding. */
+ *  where the value stage answers the element:
+ *  headC over a flat vessel, prog12's b). The
+ *  vessel binding is the whole-pattern spread
+ *  copy's divergence, one level down: at the
+ *  bundle's terminator headC answers the [0]
+ *  vessel where the value stage answers 0, and
+ *  every consumer that opens it reads the same
+ *  fields either way. A name seat still binds the
+ *  element itself. */
 function planFromKind(k: MouthKind, asserted = false): OpeningPlan {
-  if (k.t === "nonrecord") return asserted ? { mode: "scalarVessel" } : { mode: "scalar" };
+  void asserted;
+  if (k.t === "nonrecord") return { mode: "scalarVessel" };
   if (k.t === "record" || k.t === "shapes") return { mode: "record", elem: k };
   return OLD_PLAN;
 }
@@ -4497,9 +4500,10 @@ interface FnEmit {
   readonly heapRelease: number;
   readonly heapPin: number;
   readonly heapStart: number;
-  readonly heapRel: ReadonlyMap<string, 1 | 2>;
+  readonly heapRel: ReadonlyMap<string, 1 | 2 | 3>;
   readonly heapMayAlloc: ReadonlySet<string>;
   readonly heapGetter: ReadonlySet<string>;
+  readonly heapGetterPin: ReadonlySet<string>;
   readonly heapShapes: ReadonlyMap<string, number>;
   readonly heapMemo: ReadonlySet<string>;
   readonly boundShapes: ReadonlyMap<string, number>;
@@ -4716,6 +4720,28 @@ function emitHeapMark(e: FnEmit): number {
  *  leaves nothing on the stack. */
 function emitHeapRelease(e: FnEmit, mark: number): void {
   e.out.push(0x20, ...uleb(mark), 0x10, ...uleb(e.heapRelease)); // call release(mark)
+}
+
+/** Release after a call whose Int-kind answer may
+ *  still be a record word (shape 0: a get over a
+ *  vessel whose element kind is unknown, say).
+ *  The answer is deep-pinned first where a record
+ *  stands there, so the release frees the argument
+ *  and callee garbage without freeing the answer;
+ *  a scalar answer pins nothing. */
+function emitHeapReleaseResult(
+  e: FnEmit,
+  mark: number,
+  r: { v: number; f: number },
+  pin: boolean,
+): void {
+  if (pin) {
+    const isSeq = emitIsSeqRecord(e, r);
+    e.out.push(0x20, ...uleb(isSeq), 0x04, 0x40); // if a record stands there
+    e.out.push(0x20, ...uleb(r.v), 0x10, ...uleb(e.heapPin)); // call pin(result)
+    e.out.push(0x0b); // end if
+  }
+  emitHeapRelease(e, mark);
 }
 
 /** Allocate bytes on the delay stack and return an
@@ -5643,7 +5669,7 @@ function heapSiteRel(
   args: readonly Tree[],
   tail: boolean,
   site: boolean,
-): 0 | 1 | 2 {
+): 0 | 1 | 2 | 3 {
   if (tail) return 0;
   const rel = e.heapRel.get(den.target);
   if (rel === undefined) return 0;
@@ -5700,7 +5726,7 @@ function emitForce(
     memo: e.heapMemo, inputs: new Set(), bound: e.boundShapes, env: checkEnvOf(e),
   };
   const relMark = !tail && e.heapRel.has(den.target) &&
-      (e.heapRel.get(den.target) === 1 || den.caps.every((c) => [1, 3, 4].includes(heapShapeOf(c, capCtx)))) &&
+      (e.heapRel.get(den.target) !== 2 || den.caps.every((c) => [1, 3, 4].includes(heapShapeOf(c, capCtx)))) &&
       (e.heapMayAlloc.has(den.target) || den.caps.some((c) => heapExprMayAlloc(c, e.heapMayAlloc, e.infos)))
     ? emitHeapMark(e)
     : -1;
@@ -5727,7 +5753,7 @@ function emitForce(
     e.out.push(0x10, ...uleb(e.index.get(den.target) as number)); // call
     spill(e, r);
     if (relMark >= 0) {
-      emitHeapRelease(e, relMark);
+      emitHeapReleaseResult(e, relMark, r, e.heapRel.get(den.target) === 3);
       for (const k of [...e.cse.keys()]) if (!cseBefore.has(k)) e.cse.delete(k);
     }
     load(e, r);
@@ -5753,7 +5779,7 @@ function emitForce(
   e.out.push(0x05); // else
   voidPair(e, r);
   e.out.push(0x0b); // end
-  if (relMark >= 0) emitHeapRelease(e, relMark);
+  if (relMark >= 0) emitHeapReleaseResult(e, relMark, r, e.heapRel.get(den.target) === 3);
   load(e, r);
 }
 
@@ -6230,7 +6256,7 @@ function emitTree(e: FnEmit, tree: Tree, tail = false, site = false, verbatim = 
         e.out.push(0x10, ...uleb(e.index.get(tree.text) as number)); // call (leaves a pair)
         const r = freshTemp(e);
         spill(e, r);
-        emitHeapRelease(e, mark);
+        emitHeapReleaseResult(e, mark, r, e.heapGetterPin.has(tree.text));
         load(e, r);
       } else {
         e.out.push(0x10, ...uleb(e.index.get(tree.text) as number)); // call (leaves a pair)
@@ -6369,7 +6395,7 @@ function emitTree(e: FnEmit, tree: Tree, tail = false, site = false, verbatim = 
         }
         // rel=1 marks before the arguments; rel=2
         // after them, so the argument records stand.
-        const mark = rel === 1 ? emitHeapMark(e) : 0;
+        const mark = rel === 1 || rel === 3 ? emitHeapMark(e) : 0;
         // A projection-CSE vessel first computed
         // inside the release segment (in an argument
         // or a capture) is freed by the release, so
@@ -6384,7 +6410,7 @@ function emitTree(e: FnEmit, tree: Tree, tail = false, site = false, verbatim = 
         finishApply(e, den, args, argTemps, false, site, verbatim);
         const r = freshTemp(e);
         spill(e, r);
-        emitHeapRelease(e, mark2);
+        emitHeapReleaseResult(e, mark2, r, rel === 3);
         for (const k of [...e.cse.keys()]) if (!cseBefore.has(k)) e.cse.delete(k);
         load(e, r);
       };
@@ -6695,6 +6721,82 @@ function emitDefaultsPrologue(
  *  itself carries no names — and answers `!_` where
  *  no field bears it. The checker has already refused
  *  the shapes this does not hold. */
+/** Whether the pair `t` holds a sequence record,
+ *  read at run time: a present, 8-aligned word that
+ *  is a heap node whose header slots agree with its
+ *  length slot, or a host-laid record above the
+ *  scratch whose length fits the memory. This is
+ *  the mini stage's helperIsSeq reading, for the
+ *  places the checker kinds a word by its use and
+ *  the word may in fact be either — a plain pattern
+ *  name binding a record element or a scalar one
+ *  (headW), a get over a mixed vessel's element, an
+ *  opening the harvest stated no kind for. A scalar
+ *  that stands exactly on a live record's address
+ *  reads as that record: the word alone cannot
+ *  state its birth, and the mini stage accepts the
+ *  same limit. An empty record answers false; its
+ *  pair is `!_` either way, so no consumer can
+ *  tell. Leaves an i32 local. */
+function emitIsSeqRecord(e: FnEmit, t: { v: number; f: number }): number {
+  const res = allocLocal(e, "i32");
+  e.out.push(0x41, 0x00, 0x21, ...uleb(res));
+  const len = allocLocal(e, "i64");
+  // Heap tier: heapStart+24 <=u v <u heap top, aligned.
+  e.out.push(
+    0x20, ...uleb(t.f),
+    0x20, ...uleb(t.v), 0x42, 0x07, 0x83, 0x50, // v & 7 == 0
+    0x20, ...uleb(t.v), 0x42, ...sleb(BigInt(e.heapStart + 24)), 0x5a, // v >=u heapStart+24
+    0x20, ...uleb(t.v), 0x23, 0x00, 0x54, // v <u $heap
+    0x71, 0x71, 0x71, 0x04, 0x40, // if heap candidate
+  );
+  loadSlot(e, t.v, 0);
+  e.out.push(0x21, ...uleb(len)); // len = v[0]
+  const slots = allocLocal(e, "i64");
+  e.out.push(0x20, ...uleb(t.v), 0x42, 0x08, 0x7d, 0x29, 0x03, 0x00, 0x21, ...uleb(slots)); // slots = header[2]
+  e.out.push(
+    0x20, ...uleb(len), 0x42, 0x01, 0x5a, // len >=u 1
+    0x20, ...uleb(len), 0x42, ...sleb(100000000n), 0x58, // len <=u 100M
+    0x20, ...uleb(slots), 0x42, ...sleb((1n << 62n) - 1n), 0x83, // slots & MASK
+    0x20, ...uleb(len), 0x42, 0x01, 0x7c, 0x51, // == len + 1
+    0x20, ...uleb(t.v),
+    0x20, ...uleb(len), 0x42, 0x01, 0x7c, 0x42, 0x08, 0x7e, 0x7c, // v + 8*(len+1)
+    0x23, 0x00, 0x58, // <=u $heap
+    0x71, 0x71, 0x71, 0x04, 0x40, // if the node agrees
+    0x41, 0x01, 0x21, ...uleb(res),
+    0x0b, // end if
+    0x05, // else: the host tier, above the scratch
+  );
+  const memBytes = allocLocal(e, "i64");
+  e.out.push(
+    0x20, ...uleb(t.f),
+    0x20, ...uleb(t.v), 0x42, 0x07, 0x83, 0x50, // v & 7 == 0
+    0x20, ...uleb(t.v), 0x42, ...sleb(BigInt(e.scratch)), 0x5a, // v >=u scratch
+    0x71, 0x71, 0x04, 0x40, // if host candidate
+  );
+  e.out.push(0x3f, 0x00, 0x42, 0x10, 0x86, 0x21, ...uleb(memBytes)); // memory.size << 16
+  e.out.push(
+    0x20, ...uleb(t.v), 0x20, ...uleb(memBytes), 0x42, 0x08, 0x7d, 0x58, // v <=u memBytes - 8
+    0x04, 0x40, // if the length slot is readable
+  );
+  loadSlot(e, t.v, 0);
+  e.out.push(0x21, ...uleb(len));
+  e.out.push(
+    0x20, ...uleb(len), 0x42, 0x01, 0x5a, // len >=u 1
+    0x20, ...uleb(len), 0x42, ...sleb(100000000n), 0x58, // len <=u 100M
+    0x20, ...uleb(t.v),
+    0x20, ...uleb(len), 0x42, 0x01, 0x7c, 0x42, 0x08, 0x7e, 0x7c, // v + 8*(len+1)
+    0x20, ...uleb(memBytes), 0x58, // <=u memBytes
+    0x71, 0x71, 0x04, 0x40, // if the record fits
+    0x41, 0x01, 0x21, ...uleb(res),
+    0x0b, // end if
+    0x0b, // end if readable
+    0x0b, // end if host candidate
+    0x0b, // end if heap candidate
+  );
+  return res;
+}
+
 function emitDynGet(
   e: FnEmit,
   tree: Extract<Tree, { type: "infix" }>,
@@ -6768,82 +6870,71 @@ function emitDynGet(
     }
   } else if (dyn.kind === "dynname") {
     // A scalar or an address has no fields: !_ stands.
-  } else if (targetCheck.kind === "int" || targetCheck.kind === "char" || targetCheck.kind === "uint") {
-    // A scalar reads as a sequence of length 1:
-    // position 0 or -1 is itself.
-    e.out.push(
-      0x20, ...uleb(keyT.v), 0x42, 0x00, 0x51,
-      0x20, ...uleb(keyT.v), 0x42, 0x7f, 0x51,
-      0x72, 0x04, 0x40, // if key == 0 or key == -1
-    );
-    e.out.push(0x20, ...uleb(t.v), 0x21, ...uleb(r.v), 0x20, ...uleb(t.f), 0x21, ...uleb(r.f));
-    e.out.push(0x0b);
   } else {
-    // A sequence: normalize, range-check, load.
-    const ptr = allocLocal(e, "i64");
-    e.out.push(0x20, ...uleb(t.v), 0x21, ...uleb(ptr));
-    const len = allocLocal(e, "i64");
-    loadSlot(e, ptr, 0);
-    e.out.push(0x21, ...uleb(len));
-    const idx = allocLocal(e, "i64");
-    e.out.push(
-      0x20, ...uleb(len), 0x20, ...uleb(keyT.v), 0x7c,
-      0x20, ...uleb(keyT.v),
-      0x20, ...uleb(keyT.v), 0x42, 0x00, 0x53,
-      0x1c, 0x01, 0x7e, 0x21, ...uleb(idx),
-    );
-    e.out.push(
-      0x42, 0x00, 0x20, ...uleb(idx), 0x57, // 0 <= idx
-      0x20, ...uleb(idx), 0x20, ...uleb(len), 0x53, // idx < len
-      0x71, 0x04, 0x40,
-    );
-    pushSlotAddr(e, ptr, [0x20, ...uleb(idx)]);
-    e.out.push(0x29, 0x03, 0x00, 0x21, ...uleb(r.v), 0x41, 0x01, 0x21, ...uleb(r.f));
-    e.out.push(0x0b);
+    const emitScalarDyn = (): void => {
+      // A scalar reads as a sequence of length 1:
+      // position 0 or -1 is itself.
+      e.out.push(
+        0x20, ...uleb(keyT.v), 0x42, 0x00, 0x51,
+        0x20, ...uleb(keyT.v), 0x42, 0x7f, 0x51,
+        0x72, 0x04, 0x40, // if key == 0 or key == -1
+      );
+      e.out.push(0x20, ...uleb(t.v), 0x21, ...uleb(r.v), 0x20, ...uleb(t.f), 0x21, ...uleb(r.f));
+      e.out.push(0x0b);
+    };
+    const emitRecordDyn = (): void => {
+      // A sequence: normalize, range-check, load.
+      const ptr = allocLocal(e, "i64");
+      e.out.push(0x20, ...uleb(t.v), 0x21, ...uleb(ptr));
+      const len = allocLocal(e, "i64");
+      loadSlot(e, ptr, 0);
+      e.out.push(0x21, ...uleb(len));
+      const idx = allocLocal(e, "i64");
+      e.out.push(
+        0x20, ...uleb(len), 0x20, ...uleb(keyT.v), 0x7c,
+        0x20, ...uleb(keyT.v),
+        0x20, ...uleb(keyT.v), 0x42, 0x00, 0x53,
+        0x1c, 0x01, 0x7e, 0x21, ...uleb(idx),
+      );
+      e.out.push(
+        0x42, 0x00, 0x20, ...uleb(idx), 0x57, // 0 <= idx
+        0x20, ...uleb(idx), 0x20, ...uleb(len), 0x53, // idx < len
+        0x71, 0x04, 0x40,
+      );
+      pushSlotAddr(e, ptr, [0x20, ...uleb(idx)]);
+      e.out.push(0x29, 0x03, 0x00, 0x21, ...uleb(r.v), 0x41, 0x01, 0x21, ...uleb(r.f));
+      e.out.push(0x0b);
+    };
+    // The same either-word reading as emitGet: an
+    // Int-kind target may hold a record, a
+    // pattern-bound sequence-kind name a scalar.
+    const mayEither =
+      targetCheck.kind === "int" ||
+      (targetCheck.kind === "seq" && tree.left.type === "name" && e.patternLocals.has(tree.left.text));
+    if (!mayEither) {
+      if (targetCheck.kind === "seq") emitRecordDyn();
+      else emitScalarDyn();
+    } else {
+      const isSeq = emitIsSeqRecord(e, t);
+      e.out.push(0x20, ...uleb(isSeq), 0x04, 0x40); // if a record stands there
+      emitRecordDyn();
+      e.out.push(0x05); // else the scalar reading
+      emitScalarDyn();
+      e.out.push(0x0b); // end if
+    }
   }
   e.out.push(0x0b); // end if present
   load(e, r);
 }
 
-function emitGet(e: FnEmit, tree: Extract<Tree, { type: "infix" }>, pre?: { v: number; f: number }): void {
-  if (tree.right.type === "unit") {
-    e.out.push(0x42, 0x00, 0x41, 0x00); // the key _ is always !_
-    return;
-  }
-  const dyn = dynKey(tree.right);
-  if (dyn !== undefined) {
-    emitDynGet(e, tree, dyn);
-    return;
-  }
-  const key = staticKey(tree.right) as StaticKey;
-  const env = checkEnvOf(e);
-  const targetCheck = checkExpr(tree.left, env) as CheckOk;
-  const targetKind = targetCheck.kind;
-  const t = pre ?? freshTemp(e);
-  if (pre === undefined) {
-    emit(e, tree.left);
-    spill(e, t);
-  }
-  if (targetCheck.kind === "struct") {
-    emitStructGet(e, key, targetCheck.fields, t);
-    return;
-  }
-  if (targetCheck.kind === "addr") {
-    emitAddrGet(e, key, targetCheck.width, t);
-    return;
-  }
-  if (key.kind === "name" || targetKind === "closure") {
-    e.out.push(0x42, 0x00, 0x41, 0x00); // no such field: !_
-    return;
-  }
-  if (targetKind === "int" || targetKind === "char" || targetKind === "uint") {
-    // A scalar: position 0 (or -1) is itself, a slice
-    // starting there includes it; anything else is !_.
-    const hits = key.kind === "slice" ? key.from === 0 || key.from === -1 : key.at === 0 || key.at === -1;
-    if (hits) load(e, t);
-    else e.out.push(0x42, 0x00, 0x41, 0x00);
-    return;
-  }
+/** A get over a sequence record: a position reads
+ *  the element, a one-position key or a slice copies
+ *  the run. The target pair is already spilled. */
+function emitRecordGet(
+  e: FnEmit,
+  key: Exclude<StaticKey, { kind: "name" }>,
+  t: { v: number; f: number },
+): void {
   const ptr = allocLocal(e, "i64");
   e.out.push(0x20, ...uleb(t.v), 0x21, ...uleb(ptr)); // the record pointer
   const len = allocLocal(e, "i64");
@@ -6936,6 +7027,84 @@ function emitGet(e: FnEmit, tree: Extract<Tree, { type: "infix" }>, pre?: { v: n
     e.out.push(0x0b, 0x0b); // end ifs
   }
   emitSeqCopy(e, ptr, start, step, count);
+  }
+
+function emitGet(e: FnEmit, tree: Extract<Tree, { type: "infix" }>, pre?: { v: number; f: number }): void {
+  if (tree.right.type === "unit") {
+    e.out.push(0x42, 0x00, 0x41, 0x00); // the key _ is always !_
+    return;
+  }
+  const dyn = dynKey(tree.right);
+  if (dyn !== undefined) {
+    emitDynGet(e, tree, dyn);
+    return;
+  }
+  const key = staticKey(tree.right) as StaticKey;
+  const env = checkEnvOf(e);
+  const targetCheck = checkExpr(tree.left, env) as CheckOk;
+  const targetKind = targetCheck.kind;
+  const t = pre ?? freshTemp(e);
+  if (pre === undefined) {
+    emit(e, tree.left);
+    spill(e, t);
+  }
+  if (targetCheck.kind === "struct") {
+    emitStructGet(e, key, targetCheck.fields, t);
+    return;
+  }
+  if (targetCheck.kind === "addr") {
+    emitAddrGet(e, key, targetCheck.width, t);
+    return;
+  }
+  if (key.kind === "name" || targetKind === "closure") {
+    e.out.push(0x42, 0x00, 0x41, 0x00); // no such field: !_
+    return;
+  }
+  const emitScalarGet = (): void => {
+    // A scalar: position 0 (or -1) is itself, a slice
+    // starting there includes it; anything else is !_.
+    const hits = key.kind === "slice" ? key.from === 0 || key.from === -1 : key.at === 0 || key.at === -1;
+    if (hits) load(e, t);
+    else e.out.push(0x42, 0x00, 0x41, 0x00);
+  };
+  if (targetKind === "char" || targetKind === "uint") {
+    emitScalarGet();
+    return;
+  }
+  // An Int-kind target is kinded by its use, not by
+  // its birth: a plain pattern name, a mixed
+  // vessel's element, a projection's answer can all
+  // hold a record under an Int kind (headW). A
+  // sequence-kind target that is a pattern-bound
+  // name can likewise hold a scalar element. Where
+  // either can stand, the word itself is read
+  // (emitIsSeqRecord); a target whose tree proves
+  // the scalar — a literal, an operation — keeps
+  // the scalar reading, and a proved sequence
+  // keeps the record reading.
+  const provedScalar =
+    tree.left.type === "literal" ||
+    tree.left.type === "void" ||
+    (tree.left.type === "infix" && tree.left.op !== "'") ||
+    (tree.left.type === "marked" && (tree.left.marks[0] === "-" || tree.left.marks[0] === "!!"));
+  const mayEither =
+    (targetKind === "int" && !provedScalar) ||
+    (targetKind === "seq" && tree.left.type === "name" && e.patternLocals.has(tree.left.text));
+  if (!mayEither) {
+    if (targetKind === "int") emitScalarGet();
+    else emitRecordGet(e, key, t);
+    return;
+  }
+  const isSeq = emitIsSeqRecord(e, t);
+  const r = freshTemp(e);
+  e.out.push(0x20, ...uleb(isSeq), 0x04, 0x40); // if a record stands there
+  emitRecordGet(e, key, t);
+  spill(e, r);
+  e.out.push(0x05); // else the scalar reading
+  emitScalarGet();
+  spill(e, r);
+  e.out.push(0x0b); // end if
+  load(e, r);
 }
 
 /** A fold over a sequence (R31): the elements are
@@ -6948,91 +7117,105 @@ function emitFold(e: FnEmit, fold: Extract<Tree, { type: "pointfree" }>, argTree
   emit(e, argTree);
   spill(e, arg);
   const argKind = (checkExpr(argTree, env) as CheckOk).kind;
-  if (argKind === "int" || argKind === "char" || argKind === "uint") {
+  if (argKind === "char" || argKind === "uint") {
     load(e, arg);
     return;
   }
-  const op = fold.op;
   const r = freshTemp(e);
   voidPair(e, r);
-  e.out.push(0x20, ...uleb(arg.f), 0x04, 0x40); // if the sequence is present
-  const ptr = allocLocal(e, "i64");
-  e.out.push(0x20, ...uleb(arg.v), 0x21, ...uleb(ptr));
-  const len = allocLocal(e, "i64");
-  loadSlot(e, ptr, 0);
-  e.out.push(0x21, ...uleb(len));
-  const acc = allocLocal(e, "i64");
-  pushSlotAddr(e, ptr, [0x42, 0x00]);
-  e.out.push(0x29, 0x03, 0x00, 0x21, ...uleb(acc)); // acc = element 0
-  const i = allocLocal(e, "i64");
-  e.out.push(0x42, 0x01, 0x21, ...uleb(i)); // i = 1
-  const ok = allocLocal(e, "i32");
-  e.out.push(0x41, 0x01, 0x21, ...uleb(ok)); // ok = 1 (for the equality folds)
-  e.out.push(0x02, 0x40, 0x03, 0x40); // block { loop {
-  e.out.push(0x20, ...uleb(i), 0x20, ...uleb(len), 0x59, 0x0d, 0x01); // if i >= len, br out
-  const el = allocLocal(e, "i64");
-  pushSlotAddr(e, ptr, [0x20, ...uleb(i)]);
-  e.out.push(0x29, 0x03, 0x00, 0x21, ...uleb(el));
-  // A fold of + or * over pure numbers is the same
-  // arithmetic as the infix spelling, so it rides
-  // the FPU too; over chars it stays on the integer
-  // unit (the elements are words there).
-  const foldCheck = checkExpr(argTree, env) as CheckOk;
-  const foldElem = foldCheck.kind === "seq" ? foldCheck.elem?.kind : undefined;
-  // A UInt element folds on the integer unit too (a
-  // bit-word does not ride the FPU), and its min/max
-  // folds compare unsigned.
-  const foldPure = foldElem !== "char" && foldElem !== "addr" && foldElem !== "uint";
-  const foldUnsigned = foldElem === "uint";
-  if (op === "+") {
-    if (foldPure) {
-      e.out.push(
-        0x20, ...uleb(acc), 0xb9, 0x20, ...uleb(el), 0xb9, 0xa0, 0xfc, 0x06, 0x21, ...uleb(acc),
-      ); // acc = saturate((f64) acc + (f64) el)
-    } else {
-      e.out.push(0x20, ...uleb(acc), 0x20, ...uleb(el), 0x7c, 0x21, ...uleb(acc));
-    }
-  } else if (op === "*") {
-    if (foldPure) {
-      e.out.push(
-        0x20, ...uleb(acc), 0xb9, 0x20, ...uleb(el), 0xb9, 0xa2, 0xfc, 0x06, 0x21, ...uleb(acc),
-      ); // acc = saturate((f64) acc * (f64) el)
-    } else {
-      e.out.push(0x20, ...uleb(acc), 0x20, ...uleb(el), 0x7e, 0x21, ...uleb(acc));
-    }
-  } else if (op === "<" || op === "<=") {
-    e.out.push(
-      0x20, ...uleb(el), 0x20, ...uleb(acc), foldUnsigned ? 0x54 : 0x53, 0x04, 0x40, // if el < acc
-      0x20, ...uleb(el), 0x21, ...uleb(acc),
-      0x0b,
-    );
-  } else if (op === ">" || op === ">=") {
-    e.out.push(
-      0x20, ...uleb(el), 0x20, ...uleb(acc), foldUnsigned ? 0x56 : 0x55, 0x04, 0x40, // if el > acc
-      0x20, ...uleb(el), 0x21, ...uleb(acc),
-      0x0b,
-    );
-  } else {
-    // = and ==: ok = ok && el == acc
-    e.out.push(
-      0x20, ...uleb(ok), 0x20, ...uleb(el), 0x20, ...uleb(acc), 0x51, 0x71, 0x21, ...uleb(ok),
-    );
+  // The either-word reading again: an Int-kind
+  // argument may hold a record (a projection's
+  // answer), a pattern-bound sequence-kind name a
+  // scalar, and the fold answers a scalar itself
+  // where the word is one.
+  const mayEither =
+    argKind === "int" ||
+    (argKind === "seq" && argTree.type === "name" && e.patternLocals.has(argTree.text));
+  if (mayEither) {
+    const isSeq = emitIsSeqRecord(e, arg);
+    e.out.push(0x20, ...uleb(isSeq), 0x45, 0x04, 0x40); // if no record stands there
+    e.out.push(0x20, ...uleb(arg.v), 0x21, ...uleb(r.v), 0x20, ...uleb(arg.f), 0x21, ...uleb(r.f));
+    e.out.push(0x05); // else the record fold
   }
-  e.out.push(0x20, ...uleb(i), 0x42, 0x01, 0x7c, 0x21, ...uleb(i)); // i += 1
-  e.out.push(0x0c, 0x00, 0x0b, 0x0b); // br loop; end loop; end block
-  if (op === "=" || op === "==") {
-    e.out.push(
-      0x20, ...uleb(ok), 0x04, 0x40, // if ok
-      0x20, ...uleb(acc), 0x21, ...uleb(r.v), 0x41, 0x01, 0x21, ...uleb(r.f),
-      0x0b,
-    );
-  } else {
-    e.out.push(0x20, ...uleb(acc), 0x21, ...uleb(r.v), 0x41, 0x01, 0x21, ...uleb(r.f));
-  }
-  e.out.push(0x0b); // end if (present)
+    const op = fold.op;
+    e.out.push(0x20, ...uleb(arg.f), 0x04, 0x40); // if the sequence is present
+    const ptr = allocLocal(e, "i64");
+    e.out.push(0x20, ...uleb(arg.v), 0x21, ...uleb(ptr));
+    const len = allocLocal(e, "i64");
+    loadSlot(e, ptr, 0);
+    e.out.push(0x21, ...uleb(len));
+    const acc = allocLocal(e, "i64");
+    pushSlotAddr(e, ptr, [0x42, 0x00]);
+    e.out.push(0x29, 0x03, 0x00, 0x21, ...uleb(acc)); // acc = element 0
+    const i = allocLocal(e, "i64");
+    e.out.push(0x42, 0x01, 0x21, ...uleb(i)); // i = 1
+    const ok = allocLocal(e, "i32");
+    e.out.push(0x41, 0x01, 0x21, ...uleb(ok)); // ok = 1 (for the equality folds)
+    e.out.push(0x02, 0x40, 0x03, 0x40); // block { loop {
+    e.out.push(0x20, ...uleb(i), 0x20, ...uleb(len), 0x59, 0x0d, 0x01); // if i >= len, br out
+    const el = allocLocal(e, "i64");
+    pushSlotAddr(e, ptr, [0x20, ...uleb(i)]);
+    e.out.push(0x29, 0x03, 0x00, 0x21, ...uleb(el));
+    // A fold of + or * over pure numbers is the same
+    // arithmetic as the infix spelling, so it rides
+    // the FPU too; over chars it stays on the integer
+    // unit (the elements are words there).
+    const foldCheck = checkExpr(argTree, env) as CheckOk;
+    const foldElem = foldCheck.kind === "seq" ? foldCheck.elem?.kind : undefined;
+    // A UInt element folds on the integer unit too (a
+    // bit-word does not ride the FPU), and its min/max
+    // folds compare unsigned.
+    const foldPure = foldElem !== "char" && foldElem !== "addr" && foldElem !== "uint";
+    const foldUnsigned = foldElem === "uint";
+    if (op === "+") {
+      if (foldPure) {
+        e.out.push(
+          0x20, ...uleb(acc), 0xb9, 0x20, ...uleb(el), 0xb9, 0xa0, 0xfc, 0x06, 0x21, ...uleb(acc),
+        ); // acc = saturate((f64) acc + (f64) el)
+      } else {
+        e.out.push(0x20, ...uleb(acc), 0x20, ...uleb(el), 0x7c, 0x21, ...uleb(acc));
+      }
+    } else if (op === "*") {
+      if (foldPure) {
+        e.out.push(
+          0x20, ...uleb(acc), 0xb9, 0x20, ...uleb(el), 0xb9, 0xa2, 0xfc, 0x06, 0x21, ...uleb(acc),
+        ); // acc = saturate((f64) acc * (f64) el)
+      } else {
+        e.out.push(0x20, ...uleb(acc), 0x20, ...uleb(el), 0x7e, 0x21, ...uleb(acc));
+      }
+    } else if (op === "<" || op === "<=") {
+      e.out.push(
+        0x20, ...uleb(el), 0x20, ...uleb(acc), foldUnsigned ? 0x54 : 0x53, 0x04, 0x40, // if el < acc
+        0x20, ...uleb(el), 0x21, ...uleb(acc),
+        0x0b,
+      );
+    } else if (op === ">" || op === ">=") {
+      e.out.push(
+        0x20, ...uleb(el), 0x20, ...uleb(acc), foldUnsigned ? 0x56 : 0x55, 0x04, 0x40, // if el > acc
+        0x20, ...uleb(el), 0x21, ...uleb(acc),
+        0x0b,
+      );
+    } else {
+      // = and ==: ok = ok && el == acc
+      e.out.push(
+        0x20, ...uleb(ok), 0x20, ...uleb(el), 0x20, ...uleb(acc), 0x51, 0x71, 0x21, ...uleb(ok),
+      );
+    }
+    e.out.push(0x20, ...uleb(i), 0x42, 0x01, 0x7c, 0x21, ...uleb(i)); // i += 1
+    e.out.push(0x0c, 0x00, 0x0b, 0x0b); // br loop; end loop; end block
+    if (op === "=" || op === "==") {
+      e.out.push(
+        0x20, ...uleb(ok), 0x04, 0x40, // if ok
+        0x20, ...uleb(acc), 0x21, ...uleb(r.v), 0x41, 0x01, 0x21, ...uleb(r.f),
+        0x0b,
+      );
+    } else {
+      e.out.push(0x20, ...uleb(acc), 0x21, ...uleb(r.v), 0x41, 0x01, 0x21, ...uleb(r.f));
+    }
+    e.out.push(0x0b); // end if (present)
+  if (mayEither) e.out.push(0x0b); // end if
   load(e, r);
 }
-
 /** A pattern seat's prologue: the sequence at the
  *  given address local is projected into the pattern's
  *  names — an element that is not there binds `!_`,
@@ -7182,8 +7365,9 @@ function projectPattern(
  *  first seat binds, and the value stage's empty
  *  vessel binds void at every seat the same way. The
  *  record opening reads the element as a sequence in
- *  turn; the old plan is that same reading with no
- *  kind carried into it. A by-length plan branches
+ *  turn; the old plan, where no kind was proved,
+ *  reads the word itself and opens it as the record
+ *  or the scalar it stands as. A by-length plan branches
  *  on the vessel's length, which the projection
  *  already holds in a local. */
 function emitOpening(
@@ -7247,20 +7431,39 @@ function emitOpening(
           fresh.set(n, tmp);
         }
       }
-      e.out.push(
-        0x20, ...uleb(t.f), 0x20, ...uleb(t.v), 0x50, 0x71, 0x04, 0x40,
-      ); // if present && value == 0
-      projectPatternScalar(e, elems, t, inner);
-      e.out.push(0x05); // else
-      const nptr = allocLocal(e, "i64");
-      const nlen = allocLocal(e, "i64");
-      e.out.push(0x42, 0x00, 0x21, ...uleb(nlen));
-      e.out.push(0x20, ...uleb(t.f), 0x04, 0x40); // if the element is present
-      e.out.push(0x20, ...uleb(t.v), 0x21, ...uleb(nptr));
-      loadSlot(e, nptr, 0);
-      e.out.push(0x21, ...uleb(nlen), 0x0b); // end if
-      projectPattern(e, elems, nptr, nlen, plan.mode === "record" ? plan.elem : undefined, depth + 1, false, inner, asserted);
-      e.out.push(0x0b); // end if
+      const emitRecordOpening = (): void => {
+        const nptr = allocLocal(e, "i64");
+        const nlen = allocLocal(e, "i64");
+        e.out.push(0x42, 0x00, 0x21, ...uleb(nlen));
+        e.out.push(0x20, ...uleb(t.f), 0x04, 0x40); // if the element is present
+        e.out.push(0x20, ...uleb(t.v), 0x21, ...uleb(nptr));
+        loadSlot(e, nptr, 0);
+        e.out.push(0x21, ...uleb(nlen), 0x0b); // end if
+        projectPattern(e, elems, nptr, nlen, plan.mode === "record" ? plan.elem : undefined, depth + 1, false, inner, asserted);
+      };
+      if (plan.mode === "old") {
+        // No kind was proved for this element: it
+        // may be a record or a scalar (headC over a
+        // flat vessel whose feeder join stated
+        // unknown elements, prog12's b), so the word
+        // itself is read (emitIsSeqRecord) — the
+        // scalar 0 of the guard below is the
+        // smallest case of the same reading.
+        const isSeq = emitIsSeqRecord(e, t);
+        e.out.push(0x20, ...uleb(isSeq), 0x04, 0x40); // if a record stands there
+        emitRecordOpening();
+        e.out.push(0x05); // else the scalar opening
+        projectPatternScalar(e, elems, t, inner, true);
+        e.out.push(0x0b); // end if
+      } else {
+        e.out.push(
+          0x20, ...uleb(t.f), 0x20, ...uleb(t.v), 0x50, 0x71, 0x04, 0x40,
+        ); // if present && value == 0
+        projectPatternScalar(e, elems, t, inner, true);
+        e.out.push(0x05); // else
+        emitRecordOpening();
+        e.out.push(0x0b); // end if
+      }
       if (targets === undefined) {
         for (const [n, tmp] of inner) e.patternLocals.set(n, tmp);
       }
@@ -7272,11 +7475,12 @@ function emitOpening(
  *  the length-1 sequence of the element itself. The
  *  first seat binds the element; every later seat
  *  binds `!_`. A spread at the first seat binds the
- *  element — the rest of a length-1 vessel is the
- *  element itself, as the value stage's spread
- *  answers — and a nested bracket at the first seat
- *  opens the same vessel again; a nested bracket
- *  past it opens the empty vessel. */
+ *  vessel itself (see planFromKind — the spread
+ *  name is sequence-kinded, so its binding is a
+ *  record even where the value stage's spread
+ *  answers the element), and a nested bracket at
+ *  the first seat opens the same vessel again; a
+ *  nested bracket past it opens the empty vessel. */
 function projectPatternScalar(
   e: FnEmit,
   elems: readonly PatternElem[],
@@ -7291,7 +7495,7 @@ function projectPatternScalar(
       return;
     }
     if (i === 0 && el.type === "spread" && vesselSpread) {
-      // The asserted scalar opening (see planFromKind):
+      // The scalar opening (see planFromKind):
       // the spread binds the length-1 vessel of the
       // element — a fresh copy, present exactly when
       // the element is — so sequence-kinded consumers
@@ -8476,7 +8680,8 @@ function resultShapeOf(info: DefInfo): CheckOk {
  *  pointers are therefore unreachable, and reuse
  *  cannot flip an identity observation. */
 interface HeapAnalysis {
-  readonly rel: ReadonlyMap<string, 1 | 2>;
+  readonly rel: ReadonlyMap<string, 1 | 2 | 3>;
+  readonly getterPin: ReadonlySet<string>;
   readonly mayAlloc: ReadonlySet<string>;
   readonly getter: ReadonlySet<string>;
   readonly shapes: ReadonlyMap<string, number>;
@@ -8703,7 +8908,12 @@ function analyzeHeap(
       names.forEach((p, i) => {
         const kind = info.params[i] ?? "int";
         params.set(p, kind);
-        bound.set(p, kind === "int" ? 1 : 4);
+        // A plain mouth is kinded by its use: an
+        // Int-kind word can still be a record the
+        // caller handed in (a mixed vessel's element,
+        // a projection's answer), so its shape is
+        // scalar-or-old, never proved scalar.
+        bound.set(p, 4);
       });
       if (info.patterns !== undefined) {
         for (const pat of info.patterns) {
@@ -8887,8 +9097,15 @@ function analyzeHeap(
       mayAlloc.add(name);
       changed = true;
     }
-    const kind = resultShapeOf(info).kind;
-    if (kind !== "int" && kind !== "uint" && kind !== "char") {
+    {
+      // Every result's shape is walked, Int-kind
+      // included: an Int kind is a use, not a birth,
+      // and a body answering a pattern element or a
+      // plain mouth answers scalar-or-old (4), which
+      // is rel=2 — mark after the arguments — where
+      // the standing scalar reading released the
+      // very record the caller then read (headW
+      // over either head).
       const ctx: HeapCtx = {
         infos, anon, syn, shapes, memo, inputs: inputNames,
         bound: boundShapes.get(name) as Map<string, number>,
@@ -8921,7 +9138,8 @@ function analyzeHeap(
     }
     if (changed) enqueue(name);
   }
-  const rel = new Map<string, 1 | 2>();
+  const rel = new Map<string, 1 | 2 | 3>();
+  const getterPin = new Set<string>();
   const getter = new Set<string>();
   for (const n of inputNames) shapes.set(n, 4);
   for (const en of live) {
@@ -8931,12 +9149,16 @@ function analyzeHeap(
     if (info.kind === "fn") {
       if ((kind === "int" || kind === "uint" || kind === "char") && shapes.get(en.name) === 1) rel.set(en.name, 1);
       else if (shapes.get(en.name) === 4) rel.set(en.name, 2);
+      else if (kind === "int" || kind === "uint" || kind === "char") rel.set(en.name, 3);
     } else if (info.kind !== "closure" && mayAlloc.has(en.name)) {
-      if (kind === "int" || kind === "uint" || kind === "char") getter.add(en.name);
+      if (kind === "int" || kind === "uint" || kind === "char") {
+        getter.add(en.name);
+        if (shapes.get(en.name) !== 1) getterPin.add(en.name);
+      }
       else if (memo.has(en.name) && !unshapedMemo.has(en.name)) getter.add(en.name);
     }
   }
-  return { rel, mayAlloc, getter, shapes, boundShapes };
+  return { rel, mayAlloc, getter, getterPin, shapes, boundShapes };
 }
 
 export function compileProgram(source: string, header?: ReadonlyMap<string, HeaderSig>, options?: { imports?: ReadonlyMap<string, string> }): CompileResult {
@@ -9419,6 +9641,20 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
     if (mouths.size > 0) asserted.set(name, mouths);
   }
   const patternKinds = new Map<string, readonly (MouthKind | undefined)[]>();
+  // The lattice fixpoint's result table, kept past
+  // the harvest block when it converged: a result
+  // the harvest proves a record refines a checker
+  // result of Int below (headW's `w` is kinded by
+  // its bare use, but the element it binds is a
+  // record wherever the feeders state one — a
+  // caller reading the answer as a scalar then
+  // answers the record's address, prog12's a).
+  // Vetoed pattern definitions are excluded: their
+  // mouths are unaccounted, so their bindings —
+  // and the result walked from them — state
+  // nothing.
+  let harvestedResults: ReadonlyMap<string, MouthKind> | undefined;
+  let harvestedVetoed: ReadonlySet<string> | undefined;
   // Spine reuse, per pattern mouth: the whole-vessel
   // spread may bind the incoming record itself when a
   // gate proves the vessel's identity unobservable
@@ -9632,6 +9868,10 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
         harvest = h;
         freshHarvest = fh;
       }
+      if (converged) {
+        harvestedResults = resultTable;
+        harvestedVetoed = vetoed;
+      }
       const entryByName = new Map(liveEntries.map((en) => [en.name, en] as const));
       // The answer-derivation fixpoint (monotone: mouth
       // sets only grow, ok only falls).
@@ -9802,6 +10042,66 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
               if (set.size > 0) privMap.set(m, set);
             }
             if (privMap.size > 0) recPrivates.set(name, privMap);
+          }
+        }
+      }
+    }
+  }
+  // Refine checker results the harvest proves are
+  // records (see harvestedResults above), then
+  // re-check every definition against the refined
+  // table: a caller that read such an answer as a
+  // number — arithmetic over a record's address,
+  // silently — is pruned with its reason instead,
+  // and its dependents follow. The refinement is
+  // re-applied over each re-derived info, whose own
+  // derivation still kinds a bare pattern name by
+  // its use. A result the harvest states scalar,
+  // either, or unknown keeps the checker's kind:
+  // a spread answer's representation is a vessel
+  // even where the value stage answers the scalar
+  // (planFromKind), and an either answer has no
+  // single compiled kind to state.
+  if (harvestedResults !== undefined) {
+    const checkKindOf = (k: MouthKind): CheckOk | undefined => {
+      if (k.t === "nonrecord") return { kind: "int" };
+      if (k.t === "record" || k.t === "shapes") {
+        const elem = checkKindOf(vesselElemKind(k));
+        return { kind: "seq", ...(elem !== undefined ? { elem } : {}) };
+      }
+      return undefined;
+    };
+    const refine = (name: string, info: DefInfo): DefInfo => {
+      if (harvestedVetoed?.has(name) === true) return info;
+      const k = harvestedResults?.get(name);
+      if (k === undefined || (k.t !== "record" && k.t !== "shapes")) return info;
+      const seq = checkKindOf(k) as CheckOk;
+      if (info.kind === "fn" && info.result.kind === "int") return { ...info, result: seq };
+      if (info.kind === "closure" && info.result.kind === "int") return { ...info, result: seq };
+      if (info.kind === "int") {
+        return {
+          kind: "seq",
+          neverVoid: info.neverVoid,
+          ...(seq.kind === "seq" && seq.elem !== undefined ? { elem: seq.elem } : {}),
+        };
+      }
+      return info;
+    };
+    for (const [name, info] of infos) infos.set(name, refine(name, info));
+    for (let pass = 0, changed = true; changed && pass <= entries.length + 2; pass++) {
+      changed = false;
+      for (const en of entries) {
+        if (!infos.has(en.name)) continue;
+        const got = infoOf(en, infos);
+        if ("reason" in got) {
+          infos.delete(en.name);
+          skipped.set(en.name, got.reason);
+          changed = true;
+        } else {
+          const refined = refine(en.name, got.info);
+          if (JSON.stringify(refined) !== JSON.stringify(infos.get(en.name))) {
+            infos.set(en.name, refined);
+            changed = true;
           }
         }
       }
@@ -10434,6 +10734,7 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
       heapRel: heap.rel,
       heapMayAlloc: heap.mayAlloc,
       heapGetter: heap.getter,
+      heapGetterPin: heap.getterPin,
       heapShapes: heap.shapes,
       heapMemo: new Set(memoNames),
       boundShapes: heap.boundShapes.get(name) ?? new Map(),

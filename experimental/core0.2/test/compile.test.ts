@@ -2197,14 +2197,14 @@ test("bracket law: a scalar at a bracket opening reads as the length-1 vessel of
     "deep : [[[x] w] z] ? x",
     "r1 : pos [7 99]",
     "r2 : posy [7 99]",
-    "r3 : spr [7 99]",
+    "r3 : (spr [7 99]) ' 0", // the spread seat binds the [7] vessel (copy invariant); its field is the scalar
     "r4 : rst [7 99]",
     "r5 : rstb [7 99]",
     "r6 : deep [[7 8] [9 10]]",
     "r7 : pos [\\a 99]",
     "r8 : pos [0r7 99]",
     "r9 : pos [0 5]", // the bundle's terminator shape: a scalar 0 under a bracket
-    "r10 : spr [0 5]",
+    "r10 : (spr [0 5]) ' 0",
   ].join("\n");
   const { exports, skipped } = runWasm(src);
   assert.deepEqual(skipped, []);
@@ -2393,11 +2393,11 @@ test("recursion copy rule: one copy before the recursion, overwritten inside", (
     assert.deepEqual(deepOf(ex, "r4", [[0, 0], [[0, 0], [0]]]), [[2n, 9n], [[1n, 9n], [0n]]]);
     // p4 is the value stage's buried-element identity
     // (((r4 ' 1) ' 0) is e1's very [1 9]); the compiled
-    // stage's product gets do not carry it — a reading
-    // verified identical with the rule's gate shut, so
-    // it predates the rule and is pinned here as the
-    // compiled stage's standing product behaviour.
-    assert.equal(present(ex, "p4"), false);
+    // stage carries it since the projection-kind fix
+    // (2026-12-15) — the get over the mixed vessel
+    // reads the element word itself instead of
+    // scalar-reading the record address.
+    assert.equal(present(ex, "p4"), true);
     assert.equal(present(ex, "p5"), false);
   }
   {
@@ -2732,10 +2732,14 @@ test("asserted mouth kinds: the designer's axiom opens headC by length (2026-12-
       v: (n: string) => val((exports[n] as Exported)()),
     };
   };
-  // Without the axiom: the standing divergence.
+  // Without the axiom the opening now reads the word
+  // itself (2026-12-15): the terminator's scalar 0
+  // opens as a scalar, so k1 answers 0 bare too. The
+  // axiom still states the exclusion for the stages
+  // that read kinds only.
   const bare = run(undefined);
   assert.deepEqual(bare.skipped, []);
-  assert.equal(bare.v("r"), undefined); // k1 voids: the march link
+  assert.equal(bare.v("r"), 0n);
   assert.equal(bare.v("cellHead"), 7n);
   // With the axiom: k1 answers the value stage's 0,
   // present; a real cell opens as before. At the
@@ -2945,4 +2949,73 @@ test("compiler heap list: scalar and old-record release keep answers, memo recor
   assert.equal(val((exports["r4"] as Exported)()), 20n);
   const probe = (exports["probe"] as Exported)();
   assert.ok(probe[0] < 100000n, `probe record at ${probe[0]}: heap not bounded`);
+});
+
+test("compiler projection kinds: a pattern element answers as the record or scalar it is (2026-12-15)", () => {
+  // headW's plain name is kinded by its bare use, so
+  // the checker kinds the answer Int even where the
+  // element is a record; headC's spread was bound to
+  // the bare scalar where the element was one, while
+  // every consumer of the spread name reads a
+  // sequence. The answers below are the value
+  // stage's, measured before the fix as a record
+  // address read as a number, a manufactured !_, and
+  // a present 0 where 30 stands (prog12's a and b).
+  const src = [
+    "#headC : [[~h] [~t] ~tl] ?",
+    "\th",
+    "#tailC : [h [~t] ~tl] ?",
+    "\tt ' 0 : t",
+    "\t(push [0] 0) ' 1~",
+    "#headW : [w [~t] ~tl] ?",
+    "\tw",
+    "push : [~acc] x ?",
+    "\tacc [x]",
+    "v : [[10 20] [30 40] 0]",
+    "a : (headW v) ' 0",
+    "b : (headC (tailC v)) ' 0",
+    "flat : (headC [30 40]) ' 0",
+    "flatSecond : (headC [30 40]) ' 1",
+    "eitherRec : (headW [[10 20] [30 40] 0]) ' 1",
+    "eitherScalar : (headW [7 [30 40] 0]) ' 0",
+    "plainInside : [w [~t]] ? w ' 0",
+    "plainScalar : plainInside [7 [30 40]]",
+    "plainRecord : plainInside [[10 20] [30 40]]",
+    "spreadFold : [[~h] x] ? [+] h",
+    "folded : spreadFold [[10 20] 30]",
+    "dynPlain : [w [~t]] i ? w ' i",
+    "dynScalar : dynPlain [7 [30 40]] 0",
+    "dynRecord : dynPlain [[10 20] [30 40]] 1",
+    "foldPlain : [w [~t]] ? [+] w",
+    "foldScalar : foldPlain [7 [30 40]]",
+    "foldRecord : foldPlain [[10 20] [30 40]]",
+    "termHead : (headC [0]) ' 0",
+    "termSecond : (headC [0]) ' 1",
+  ].join("\n");
+  const { exports, skipped } = runWasm(src);
+  assert.deepEqual(skipped, []);
+  // Arithmetic over a proved record answer is
+  // refused by name, never address arithmetic.
+  const arith = runWasm([
+    "#headW : [w [~t] ~tl] ?",
+    "\tw",
+    "arith : (headW [[10 20] [30 40] 0]) + 1",
+  ].join("\n"));
+  assert.deepEqual(arith.skipped, [{ name: "arith", reason: "a sequence as an operand (a later piece)" }]);
+  const get = (n: string) => (exports[n] as Exported)();
+  assert.equal(val(get("a")), 10n);
+  assert.equal(val(get("b")), 30n);
+  assert.equal(val(get("flat")), 30n);
+  assert.equal(get("flatSecond")[1], 0);
+  assert.equal(val(get("eitherRec")), 20n);
+  assert.equal(val(get("eitherScalar")), 7n);
+  assert.equal(val(get("plainScalar")), 7n);
+  assert.equal(val(get("plainRecord")), 10n);
+  assert.equal(val(get("folded")), 30n);
+  assert.equal(val(get("dynScalar")), 7n);
+  assert.equal(val(get("dynRecord")), 20n);
+  assert.equal(val(get("foldScalar")), 7n);
+  assert.equal(val(get("foldRecord")), 30n);
+  assert.equal(val(get("termHead")), 0n);
+  assert.equal(get("termSecond")[1], 0);
 });

@@ -166,16 +166,17 @@ nativeTest("self-hosting: prog12 (cond-get/arm-projection CSE)", () => {
   // headC/tailC become tag-25 leaves that reproduce the
   // copy/sentinel semantics without the call. Answers
   // include the sentinel tail (c) and a tail walk (e).
-  // Emitted answers only: the TS reader reads prog12
-  // since the binding-name fix (a pattern name that is
-  // also a later function, `h`, folded into an
-  // application head and refused R64), and the value
-  // oracle answers a/b/c/d/e = 30/30/0/30/3, matching
-  // below. The TS compiler still answers a as an
-  // address and b as 0 (headW's `w` binds the cell,
-  // not its first element), so it is not the oracle
-  // here yet.
-  checkProgram("prog12.sn", {}, { a: 30n, b: 30n, c: 0n, d: 30n, e: 3n }, undefined, false);
+  // The TS reader reads prog12 since the binding-name
+  // fix (a pattern name that is also a later function,
+  // `h`, folded into an application head and refused
+  // R64), and the TS compiler answers it since the
+  // projection-kind fix (headW's plain name is kinded
+  // by its bare use, so its record answer was read as
+  // a number; headC's spread bound the bare scalar
+  // where its consumers read a sequence). The value
+  // oracle, the TS compiler, and the emitted module
+  // all answer a/b/c/d/e = 30/30/0/30/3.
+  checkProgram("prog12.sn", {}, { a: 30n, b: 30n, c: 0n, d: 30n, e: 3n });
 });
 
 nativeTest("self-hosting stage 2: prog2 (parentheses, precedence, a one-mouth call)", () => {
