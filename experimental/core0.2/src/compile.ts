@@ -1412,6 +1412,43 @@ function tableRead(k: MouthKind): MouthKind {
   return kindClimb ? k : resolveBottom(k);
 }
 
+/** The harvest worklist's dependency record for the
+ *  one definition being re-checked: every lattice
+ *  table read its check actually made, with the
+ *  value read (absence included). A later round
+ *  whose tables answer every recorded read the same
+ *  way would re-run the identical check — the infos,
+ *  the fresh table, and the law set are fixed across
+ *  rounds, and the check's only side effects are the
+ *  feeder contributions, the freshness accumulation,
+ *  and compose vetoes, all captured per definition
+ *  and replayed — so the check is skipped and its
+ *  captured contributions are merged instead (the
+ *  DeadnessCache shape: invalidation deferred to
+ *  the query, here the next round). Null outside a
+ *  harvest re-check, so ordinary checks pay nothing.
+ *  Binding reads are keyed by parameter name alone:
+ *  kindCurrentDef is fixed for the whole check, and
+ *  the cache entry lives under that definition. */
+interface HarvestDeps {
+  readonly results: Map<string, MouthKind | undefined>;
+  readonly bindings: Map<string, MouthKind | undefined>;
+}
+let harvestDeps: HarvestDeps | null = null;
+
+function readResultKind(name: string): MouthKind | undefined {
+  const k = kindResultTable?.get(name);
+  if (harvestDeps !== null) harvestDeps.results.set(name, k);
+  return k;
+}
+
+function readBindingKind(name: string): MouthKind | undefined {
+  const k =
+    kindCurrentDef !== null ? kindBindingTable?.get(kindCurrentDef)?.get(name) : undefined;
+  if (harvestDeps !== null) harvestDeps.bindings.set(name, k);
+  return k;
+}
+
 /** Per-check memos for the check and kind walks,
  *  live only while ONE definition is re-checked
  *  inside a harvest round (compileProgram's
@@ -1827,14 +1864,14 @@ function feederKindWalk(arg: Tree, env: CheckEnv): MouthKind {
   if (treeMayAnswerFn(arg, env)) return UNKNOWN_MK;
   if (arg.type === "name") {
     if (kindCurrentDef !== null && env.params.has(arg.text)) {
-      const bound = kindBindingTable?.get(kindCurrentDef)?.get(arg.text);
+      const bound = readBindingKind(arg.text);
       if (bound !== undefined && bound.t === "bottom") return BOTTOM_MK;
       if (bound !== undefined && bound.t !== "unknown") return tableRead(bound);
     }
     if (env.params.has(arg.text)) {
       return env.params.get(arg.text) === "seq" ? { t: "record", elem: UNKNOWN_MK } : UNKNOWN_MK;
     }
-    const stated = kindResultTable?.get(arg.text);
+    const stated = readResultKind(arg.text);
     if (stated !== undefined) return tableRead(stated);
   }
   const c = checkExpr(arg, env);
@@ -1946,7 +1983,7 @@ function vesselKindWalk(tree: Tree, env: CheckEnv): MouthKind {
   if (inner.type === "construct") return rowVesselKind(inner.items, tree.type !== "bracket", env);
   if (inner.type === "product") return rowVesselKind(inner.items, false, env);
   if (tree.type === "name" && !env.params.has(tree.text)) {
-    const stated = kindResultTable?.get(tree.text);
+    const stated = readResultKind(tree.text);
     if (stated !== undefined) return tableRead(stated);
   }
   if (tree.type === "apply") {
@@ -1962,7 +1999,7 @@ function vesselKindWalk(tree: Tree, env: CheckEnv): MouthKind {
 function itemValueKind(item: Tree, env: CheckEnv): MouthKind {
   if (treeMayAnswerFn(item, env)) return UNKNOWN_MK;
   if (item.type === "name" && kindCurrentDef !== null && env.params.has(item.text)) {
-    const bound = kindBindingTable?.get(kindCurrentDef)?.get(item.text);
+    const bound = readBindingKind(item.text);
     if (bound !== undefined && bound.t === "bottom") return BOTTOM_MK;
     if (bound !== undefined && bound.t !== "unknown") return tableRead(bound);
   }
@@ -3442,7 +3479,7 @@ function applyResultKind(tree: Tree, env: CheckEnv): MouthKind | undefined {
   if (hn.type !== "name") return undefined;
   const den = denOfName(hn.text, env);
   if (den === undefined) return undefined;
-  const k = kindResultTable.get(den.target);
+  const k = readResultKind(den.target);
   if (k !== undefined && k.t === "bottom") return BOTTOM_MK;
   return k !== undefined && k.t !== "unknown" ? tableRead(k) : undefined;
 }
@@ -9745,18 +9782,91 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
       let freshHarvest = new Map<string, boolean[]>();
       kindClimb = true;
       let converged = false;
+      // The harvest worklist: per definition, the
+      // captured outcome of its last re-check — the
+      // table reads it made (harvestDeps), the feeder
+      // contributions and freshness it recorded, and
+      // the compose vetoes it raised. A round whose
+      // tables answer every recorded read the same
+      // way (and whose climb reading matches) replays
+      // the capture instead of re-checking: the check
+      // is a function of those reads and of state
+      // fixed across rounds (infos, the fresh table,
+      // the law set), and its only side effects are
+      // the three captured ones — nothing in a check
+      // reads the veto set it adds to. Captures merge
+      // in entry order, each definition's own joins
+      // already folded inside its capture, so the
+      // round's harvest is bit-identical to checking
+      // every definition again.
+      interface HarvestCapture {
+        readonly climb: boolean;
+        readonly deps: HarvestDeps;
+        readonly contrib: Map<string, (MouthKind | undefined)[]>;
+        readonly fresh: Map<string, boolean[]>;
+        readonly vetoes: readonly string[];
+      }
+      const harvestCache = new Map<string, HarvestCapture>();
+      const depsCurrent = (enName: string, deps: HarvestDeps): boolean => {
+        const same = (a: MouthKind | undefined, b: MouthKind | undefined): boolean =>
+          a === undefined || b === undefined ? a === b : kindEq(a, b, new Map());
+        for (const [name, k] of deps.results) {
+          if (!same(resultTable.get(name), k)) return false;
+        }
+        const bound = bindingTable.get(twinOf.get(enName) ?? enName);
+        for (const [name, k] of deps.bindings) {
+          if (!same(bound?.get(name), k)) return false;
+        }
+        return true;
+      };
+      const mergeCapture = (
+        cap: HarvestCapture,
+        h: Map<string, (MouthKind | undefined)[]>,
+        fh: Map<string, boolean[]>,
+      ): void => {
+        for (const [name, slots] of cap.contrib) {
+          let cur = h.get(name);
+          if (cur === undefined) {
+            cur = [];
+            h.set(name, cur);
+          }
+          slots.forEach((k, m) => {
+            if (k !== undefined) {
+              const prev = (cur as (MouthKind | undefined)[])[m];
+              (cur as (MouthKind | undefined)[])[m] =
+                prev === undefined ? k : joinMouthKind(prev, k);
+            }
+          });
+        }
+        for (const [name, slots] of cap.fresh) {
+          let cur = fh.get(name);
+          if (cur === undefined) {
+            cur = [];
+            fh.set(name, cur);
+          }
+          slots.forEach((v, m) => {
+            if (v !== undefined) {
+              const arr = cur as boolean[];
+              arr[m] = (arr[m] ?? true) && v;
+            }
+          });
+        }
+        for (const name of cap.vetoes) vetoed.add(name);
+      };
       const runHarvest = (): [Map<string, (MouthKind | undefined)[]>, Map<string, boolean[]>] => {
         const h = new Map<string, (MouthKind | undefined)[]>();
         const fh = new Map<string, boolean[]>();
-        feederHarvest = h;
-        feederFreshHarvest = fh;
         freshReturnTable = freshTable;
-        composeVetoes = vetoed;
         kindBindingTable = bindingTable;
         kindResultTable = resultTable;
         kindEntries = entriesByName;
         try {
           for (const en of liveEntries) {
+            const cached = harvestCache.get(en.name);
+            if (cached !== undefined && cached.climb === kindClimb && depsCurrent(en.name, cached.deps)) {
+              mergeCapture(cached, h, fh);
+              continue;
+            }
             kindCurrentDef = twinOf.get(en.name) ?? en.name;
             // The per-check memos (see their declaration):
             // one definition's check is the widest span
@@ -9765,6 +9875,14 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
             checkMemo = new Map();
             feederMemo = new Map();
             vesselMemo = new Map();
+            const deps: HarvestDeps = { results: new Map(), bindings: new Map() };
+            const contrib = new Map<string, (MouthKind | undefined)[]>();
+            const fresh = new Map<string, boolean[]>();
+            const raised = new Set<string>();
+            harvestDeps = deps;
+            feederHarvest = contrib;
+            feederFreshHarvest = fresh;
+            composeVetoes = raised;
             try {
               infoOf(en, infos);
             } finally {
@@ -9772,13 +9890,27 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
               checkMemo = null;
               feederMemo = null;
               vesselMemo = null;
+              harvestDeps = null;
+              feederHarvest = null;
+              feederFreshHarvest = null;
+              composeVetoes = null;
             }
+            const cap: HarvestCapture = {
+              climb: kindClimb,
+              deps,
+              contrib,
+              fresh,
+              vetoes: [...raised],
+            };
+            harvestCache.set(en.name, cap);
+            mergeCapture(cap, h, fh);
           }
         } finally {
           feederHarvest = null;
           feederFreshHarvest = null;
-          freshReturnTable = null;
           composeVetoes = null;
+          harvestDeps = null;
+          freshReturnTable = null;
           kindBindingTable = null;
           kindResultTable = null;
           kindEntries = null;

@@ -3037,3 +3037,33 @@ test("veto scan: many pattern definitions, blessed and vetoed, keep their answer
   assert.equal(val((exports["g39"] as Exported)()), 49n);
   assert.equal(val((exports["a"] as Exported)()), 42n);
 });
+
+test("harvest worklist: climbing tables and compose vetoes keep their answers", () => {
+  // The harvest rounds replay a definition's captured
+  // feeder contributions when the lattice tables still
+  // answer every read its check made the same way. The
+  // v-chain makes the result table climb a link per
+  // round, so g's check must re-run while its feeder
+  // kind is still moving; r's body reads its own
+  // pattern bindings; q is vetoed by the composition
+  // feeding its pattern mouth from the flow, and the
+  // veto must survive replay. Answers are the oracle's.
+  const lines = ["p: [x ~xs]? x", "v0: [10 20]"];
+  for (let i = 1; i < 8; i++) lines.push(`v${i}: v${i - 1}`);
+  lines.push(
+    "g: p v7",
+    "r: [x ~xs]? p [x xs]",
+    "nested: r [30 50]",
+    "q: [x ~xs]? x + 1",
+    "dbl: x? x * 2",
+    "c: q dbl",
+    "cv: c 10",
+    "direct: q [10 20]",
+  );
+  const { exports, skipped } = runWasm(lines.join("\n"));
+  assert.deepEqual(skipped, []);
+  assert.equal(val((exports["g"] as Exported)()), 10n);
+  assert.equal(val((exports["nested"] as Exported)()), 30n);
+  assert.equal(val((exports["cv"] as Exported)()), 22n);
+  assert.equal(val((exports["direct"] as Exported)()), 11n);
+});
