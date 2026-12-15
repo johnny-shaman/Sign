@@ -60,6 +60,7 @@ __attribute__((weak)) Pair sign_exp_bytesNF(void);
 __attribute__((weak)) Pair sign_exp_st(void);
 __attribute__((weak)) Pair sign_exp_ir(void);
 __attribute__((weak)) Pair sign_exp_inputsList(int64_t, int64_t, int64_t);
+__attribute__((weak)) Pair sign_exp_inputsListPats(int64_t, int64_t, int64_t, int64_t);
 __attribute__((weak)) Pair sign_exp_memoAssign(int64_t, int64_t, int64_t);
 __attribute__((weak)) Pair sign_exp_asPats(int64_t, int64_t, int64_t);
 __attribute__((weak)) Pair sign_exp_roPats(int64_t, int64_t, int64_t);
@@ -275,6 +276,9 @@ static void ser_seat(int64_t addr) {
   } else if (tag == 14) {
     if (n != 2) die("phaseio: bracket seat length");
     ser_cons(slot(addr, 1), "bracket seat elements", ser_seat);
+  } else if (tag == 28) {
+    if (n != 3) die("phaseio: default seat length");
+    wput(slot(addr, 1)); ser_tree(slot(addr, 2));
   } else {
     fprintf(stderr, "phaseio: unknown seat tag %lld (refused)\n", (long long)tag); _exit(1);
   }
@@ -304,7 +308,7 @@ static void ser_sig(int64_t entry) {
   int64_t n = rec_len(entry, "sig entry");
   wput(n);
   if (n == 2) { wput(slot(entry, 0)); wput(slot(entry, 1)); }
-  else if (n == 6 || n == 7) { for (int i = 0; i < n; i++) wput(slot(entry, i)); }
+  else if (n == 6 || n == 7 || n == 8) { for (int i = 0; i < n; i++) wput(slot(entry, i)); }
   else if (n == 4) {
     wput(slot(entry, 0)); wput(slot(entry, 1)); wput(slot(entry, 2));
     ser_cons(slot(entry, 3), "sig assertions", ser_assert);
@@ -377,6 +381,7 @@ static int64_t de_seat(void) {
   if (tag == 2 || tag == 13 || tag == 15) { int64_t id = dnext(); return dalloc((int64_t[]){tag, id}, 2); }
   if (tag == 16) { int64_t h = dnext(), t = dnext(), shapes = de_cons(de_pair); return dalloc((int64_t[]){tag, h, t, shapes}, 4); }
   if (tag == 14) { int64_t seats = de_cons(de_seat); return dalloc((int64_t[]){tag, seats}, 2); }
+  if (tag == 28) { int64_t id = dnext(), def = de_tree(); return dalloc((int64_t[]){tag, id, def}, 3); }
   fprintf(stderr, "phaseio: unknown seat tag %lld in phase file (refused)\n", (long long)tag); _exit(1);
 }
 static int64_t de_def(void) {
@@ -404,7 +409,7 @@ static int64_t de_assert(void) {
 static int64_t de_sig(void) {
   int64_t len = dnext();
   if (len == 2) { int64_t a = dnext(), b = dnext(); return dalloc((int64_t[]){a, b}, 2); }
-  if (len == 6 || len == 7) { int64_t s[7]; for (int i = 0; i < len; i++) s[i] = dnext(); return dalloc(s, len); }
+  if (len == 6 || len == 7 || len == 8) { int64_t s[8]; for (int i = 0; i < len; i++) s[i] = dnext(); return dalloc(s, len); }
   if (len != 4) die("phaseio: sig entry length in phase file (refused)");
   int64_t id = dnext(), arity = dnext(), size = dnext();
   int64_t assertions = de_cons(de_assert);
@@ -568,7 +573,8 @@ static void *run(void *arg) {
     char extra[64]; snprintf(extra, sizeof extra, ",\"words\":%lld", (long long)n);
     stats(extra);
   } else if (strcmp(mode, "analyze") == 0) {
-    if (!sign_exp_inputsList || !sign_exp_memoAssign || !sign_exp_asPats ||
+    if ((!sign_exp_inputsList && !sign_exp_inputsListPats) ||
+        !sign_exp_memoAssign || !sign_exp_asPats ||
         !sign_exp_roPats || !sign_exp_rwGates || !sign_exp_rwFreshRet ||
         !sign_exp_rwNeeded || !sign_exp_rwPats || !sign_exp_rwDefs ||
         !sign_exp_rwSig)
@@ -579,7 +585,11 @@ static void *run(void *arg) {
     if (!words_path || !cut || !side) die("analyze needs --words --cut --side");
     set_inputs("r : 1\n", 6, NULL, "", 0);
     Roots roots = deserialize_roots(words_path);
-    int64_t inputs = must(sign_exp_inputsList(roots.defs, roots.sig, roots.tab), "inputsList");
+    /* Defaults read inputs from their trees too: a rung that
+       exports inputsListPats collects those names as well. */
+    int64_t inputs = sign_exp_inputsListPats
+        ? must(sign_exp_inputsListPats(roots.defs, roots.pats, roots.sig, roots.tab), "inputsListPats")
+        : must(sign_exp_inputsList(roots.defs, roots.sig, roots.tab), "inputsList");
     int64_t memo_pair = must(sign_exp_memoAssign(roots.defs, roots.sig, inputs), "memoAssign");
     int64_t memos = slot(memo_pair, 0);
     int64_t pats_a = must(sign_exp_asPats(roots.defs, roots.pats, roots.sig), "asPats");

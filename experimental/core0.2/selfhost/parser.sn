@@ -873,6 +873,8 @@ refsName : [~bound] id [~acc] ?
 	tree ' 0 = 16 : refsSeq bound tree acc
 	tree ' 0 = 17 : refsSeq bound tree acc
 	tree ' 0 = 10 : refsBlock bound tree acc
+	tree ' 0 = 26 : refsStruct bound tree acc
+	tree ' 0 = 27 : refsGet bound tree acc
 	acc
 
 refsBin : [~bound] [tag x [~l] [~r] ~tl] [~acc] ?
@@ -902,6 +904,14 @@ refsSeq : [~bound] [tag [~items] ~tl] [~acc] ?
 
 refsBlock : [~bound] [tag [~rows] ~tl] [~acc] ?
 	refsWalkRows bound rows acc
+
+`構造体 (26) は欄の値の木の参照を集める (欄名は参照ではない)。名前取得 (27) は対象の木だけ`
+refsStruct : [~bound] [tag [~fields] ~tl] [~acc] ?
+	refsStructFields bound fields acc
+
+refsStructFields : [~bound] [~cell] [~acc] ?
+	cell ' 1 : refsStructFields bound (tailC cell) (refsWalk bound ((headC cell) ' 1) acc)
+	acc
 
 refsWalkRows : [~bound] [~cell] [~acc] ?
 	cell ' 1 : refsWalkRows bound (tailC cell) (refsWalkRow bound (headC cell) acc)

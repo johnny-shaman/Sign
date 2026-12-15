@@ -25,7 +25,7 @@ declare const WebAssembly: {
   ) => { readonly exports: Record<string, unknown> };
 };
 
-type PairExported = (...args: bigint[]) => [bigint, number];
+type PairExported = (...args: (bigint | number)[]) => [bigint, number];
 
 /** The self-hosted compiler is modular: the entry is
  *  the FILE selfhost/main.sn (not a main function),
@@ -1369,4 +1369,73 @@ nativeTest("self-hosting heap list: scalar and old-record release keep answers (
   assert.deepEqual(a["r3"]!(), [6n, 1]);
   assert.deepEqual(a["r4"]!(), [8n, 1]);
   assert.deepEqual(a["r5"]!(), [399n, 1]);
+});
+
+nativeTest("self-hosting: prog13 (parameter-block defaults — omitted and void args compress, all-default name runs)", () => {
+  // R107 defaults in the mini codegen. An admitted def
+  // (plain/default seats only, no duplicate seat names,
+  // no default reading its own or a later seat) takes
+  // (value, present) pair params; call sites compress
+  // present args onto seats in order, missing seats pass
+  // void pairs, and a plain seat left unfilled voids the
+  // call. The prologue fills an absent default seat by
+  // evaluating the default there (lazy: l1's default
+  // diverges and is never run), and an all-default def
+  // runs on defaults from its name alone. Answers are
+  // the oracle's forced answers (the llvmhost R107 pins).
+  const programText = readFileSync(new URL("../../selfhost/spec/prog13.sn", import.meta.url), "utf8");
+  const pair = (program: string) => {
+    const inst = new WebAssembly.Instance(
+      new WebAssembly.Module(runSignCompiler(program)),
+      {},
+    );
+    const memory = (inst.exports as { memory?: WebAssemblyMemory }).memory;
+    assert.ok(memory !== undefined, "emitted module has no memory export");
+    memory.grow(64n);
+    return inst.exports as unknown as Record<string, PairExported>;
+  };
+  const ex = pair(programText);
+  const want: Record<string, bigint> = {
+    a: 11n, b: 15n, c: 11n, d: 15n, e: 99n,
+    g1: 21n, g2: 11n, g3: 21n, o1: 6n, o2: 8n,
+    md2: 11n, l1: 15n, w: 6n, ve: 7n, mx2: 13n, bd2: 30n,
+  };
+  for (const [name, value] of Object.entries(want)) {
+    assert.deepEqual(ex[name]?.(), [value, 1], `prog13: ${name}`);
+  }
+  // Direct pair entry binds seat pairs as given:
+  // compression is a Sign call-site reading, so a plain
+  // seat absent at the ABI answers !_.
+  assert.deepEqual(ex["gq"]?.(5n, 1, 0n, 0), [11n, 1]);
+  assert.equal(ex["gq"]?.(0n, 0, 7n, 1)[1], 0, "prog13: plain seat absent at entry");
+  assert.deepEqual(ex["h"]?.(0n, 0, 0n, 0), [21n, 1]);
+  // Outside the admitted slice the old reading stands
+  // (absence, never a present wrong answer): a plain
+  // seat left open, a bracket seat beside a default,
+  // a default reading a later seat, duplicate seats.
+  const outside = pair([
+    "mid :",
+    "\t\tx : 1",
+    "\t\ty",
+    "\t? x + y",
+    "md : mid 5",
+    "mix :",
+    "\t\t[p q]",
+    "\t\ty : 1",
+    "\t? p + q + y",
+    "mx : mix [1 2]",
+    "bad :",
+    "\t\tx : y + 1",
+    "\t\ty : 2",
+    "\t? x + y",
+    "bd : bad 10",
+    "dup :",
+    "\t\tx",
+    "\t\tx : 2",
+    "\t? x",
+    "dp : dup 5",
+  ].join("\n"));
+  for (const name of ["md", "mx", "bd", "dp"]) {
+    assert.equal(outside[name]?.()[1], 0, `prog13 outside: ${name} should answer !_`);
+  }
 });
