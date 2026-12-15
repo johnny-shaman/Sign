@@ -1197,13 +1197,69 @@ mapName : [~bound] id [~map] ?
 	(indexOf bound id) >= 0 : id
 	mapGet map id
 
-`行の中の引き当てと単体を、隠し名への参照に書き換える`
+`引き当て (foo @ Foo@) と単体 (Foo@) は止める: パッケージは @~ の撒きだけで使う (TS 段の読みと同じ。撒かれた定義は使われなければ捨てられるが、単体で持つと顔全体を実体化しなければならなくなるため)。何も持ち込まず、構造も作らない。止め方は定義単位: 参照を含む定義は本体を 1 < 0 (!_ ) に置き換えるので、その定義と、それに立つ定義は !_ になる。参照だけを !_ の式に置き換えると、救済 (|) や生き残る算術で答えが漏れる。撒き (@~) は segImport が先に解くのでここには来ない`
 expandRefs : [~seg] [~rest] [~tab] [~res] [~locals] [~done] [~seen] [~pd] [~pp] [~ps] [~out] ?
-	pkgTab ' 1 : expandRefsGo seg rest res locals done seen out ensureAll (collectRefs seg tab 0) ((push [0] 0) ' 1~) tab res seen pd pp ps
+	pkgTab ' 1 : expandRefsHit seg rest tab res locals done seen pd pp ps out (collectRefs seg tab 0)
 	expandSegs rest tab res locals done seen pd pp ps [seg, out]
 
-expandRefsGo : [~seg] [~rest] [~res] [~locals] [~done] [~seen] [~out] [[~infos] [~tab] [~seen1] [~pd] [~pp] [~ps] ~etl] ?
-	expandSegs rest tab res locals done seen1 pd pp ps [rewriteToks seg infos tab 0, out]
+expandRefsHit : [~seg] [~rest] [~tab] [~res] [~locals] [~done] [~seen] [~pd] [~pp] [~ps] [~out] [~refs] ?
+	refs ' 1 : expandSegs rest tab res locals done seen pd pp ps [stopSeg seg, out]
+	expandSegs rest tab res locals done seen pd pp ps [seg, out]
+
+`定義の頭だけ残して本体を 1 < 0 にする。口数は保つ: 座のある定義は ? まで残し、引き当てだけの定義 (bar: foo @ Foo@) は1座の関数にする (口数が落ちると、呼び側が列の読みになって present な答えが漏れる。引き当て先の口数が1でない場合はこの段の限界)。定義でない断片は 1 < 0 の行にする`
+stopSeg : [~seg] ?
+	(segDefId seg) >= 1 : stopSegGo seg ((push [0] 0) ' 1~)
+	stopVoidSeg ((push [0] 0) ' 1~)
+
+stopSegGo : [~t] [~acc] ?
+	t ' 1 : stopSegStep t acc (k0 t) (p0 t)
+	stopVoidSeg acc
+
+stopSegStep : [~t] [~acc] k p ?
+	k = 3 & p = 58 : stopSegBody (tailC t) (snoc acc (headC t))
+	stopSegGo (tailC t) (snoc acc (headC t))
+
+`本体の形で分ける: ? が同じ行にあれば座ごと残し、引き当てだけなら1座を足し、それ以外は値のまま止める`
+stopSegBody : [~t] [~acc] ?
+	(stopHasQ t) = 1 : stopSegKeepQ t acc
+	(stopPullName t) >= 1 : stopVoidTail (snoc (snoc acc [2, stopPullName t]) [3, 63])
+	stopVoidTail acc
+
+stopHasQ : [~t] ?
+	t ' 1 : stopHasQStep t (k0 t) (p0 t)
+	0
+
+stopHasQStep : [~t] k p ?
+	k = 4 : 0
+	k = 3 & p = 63 : 1
+	stopHasQ (tailC t)
+
+stopSegKeepQ : [~t] [~acc] ?
+	t ' 1 : stopSegKeepQStep t acc (k0 t) (p0 t)
+	stopVoidTail acc
+
+stopSegKeepQStep : [~t] [~acc] k p ?
+	k = 3 & p = 63 : stopVoidTail (snoc acc (headC t))
+	stopSegKeepQ (tailC t) (snoc acc (headC t))
+
+`本体が引き当てだけなら、引き当てられる名前の id (座に使う)。違えば -1`
+stopPullName : [~t] ?
+	(k0 t) = 2 & (k1 t) = 3 & (p1 t) = 64 & (k3 t) = 3 & (p3 t) = 64 : stopPullTail t
+	-1
+
+stopPullTail : [~t] ?
+	(dropN t 4) ' 1 : stopPullTailStep t (dropN t 4)
+	p0 t
+
+stopPullTailStep : [~t] [~rest] ?
+	(k0 rest) = 4 : p0 t
+	-1
+
+stopVoidSeg : [~acc] ?
+	stopVoidTail (snoc acc [5, 0])
+
+stopVoidTail : [~acc] ?
+	snoc (snoc (snoc (snoc acc [1, 1]) [3, 60]) [1, 0]) [4, 0]
 
 `書き換えは前に積んで最後に revCons で戻す (呼び出し側は acc に 0 を渡す)`
 rewriteToks : [~t] [~infos] [~tab] [~acc] ?

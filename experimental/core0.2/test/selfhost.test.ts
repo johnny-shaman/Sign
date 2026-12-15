@@ -209,20 +209,34 @@ nativeTest("self-hosting stage 3: prog5 (constructs, products, & |, branch fall-
   );
 });
 
-nativeTest("self-hosting stage 3: prog6 (packages — the spread; the pull and the hold now stop on the TS stage)", () => {
+nativeTest("self-hosting stage 3: prog6 (packages — the spread stands; the pull and the hold stop on both stages)", () => {
   const foo = readFileSync(new URL("../../selfhost/spec/prog6-foo.sn", import.meta.url), "utf8");
   const imports = new Map([["Foo", foo]]);
   const programText = readFileSync(new URL("../../selfhost/spec/prog6.sn", import.meta.url), "utf8");
-  // Pinned divergence, surfaced by the native harness
-  // (2026-12-13): the seed fixpoint compiler emits
-  // an invalid module for prog6 (a section shorter than
-  // its declared size) — the pull/hold package forms do
-  // not survive mini compilation as they stand, where
-  // the TS-compiled compiler emitted a module answering
-  // all of prog6. The failure is loud (the driver
-  // refuses the bytes), pinned here as it stands;
-  // closing it is a mini-codegen piece of its own.
-  assert.throws(() => runSignCompiler(programText, imports));
+  // Spread-only, on both stages: a package is used by
+  // the @~ spread only, for now. The pull (bar: foo @
+  // Foo@) and the hold (lib: Foo@) bring nothing in and
+  // build no structure — the mini front rewrites the
+  // reference to an undefined name, so those defs and
+  // what stands on them answer !_, while the spread
+  // defs stand. (Before this, the mini front
+  // materialized hidden defs plus a structure def and
+  // the compilation faulted / emitted an invalid
+  // module, pinned 2026-12-13.)
+  const emitted = runSignCompiler(programText, imports);
+  const inst = new WebAssembly.Instance(new WebAssembly.Module(emitted), {});
+  const memory = (inst.exports as { memory?: WebAssemblyMemory }).memory;
+  assert.ok(memory !== undefined, "emitted module has no memory export");
+  memory.grow(64n);
+  const ex = inst.exports as Record<string, PairExported>;
+  assert.deepEqual(ex["foo"]?.(41n), [42n, 1]);
+  assert.deepEqual(ex["answer"]?.(), [42n, 1]);
+  assert.deepEqual(ex["r1"]?.(), [42n, 1]);
+  assert.deepEqual(ex["r2"]?.(), [42n, 1]);
+  assert.equal(ex["bar"]?.(100n)[1], 0, "prog6: bar should answer !_");
+  for (const name of ["r3", "lib", "r4"]) {
+    assert.equal(ex[name]?.()[1], 0, `prog6: ${name} should answer !_`);
+  }
   // The TS stage reads the same program under the
   // spread-only rule: the spread stands (foo, answer,
   // r1, r2), and the pull and the hold — and what
