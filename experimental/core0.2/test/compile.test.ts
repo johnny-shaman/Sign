@@ -3019,3 +3019,21 @@ test("compiler projection kinds: a pattern element answers as the record or scal
   assert.equal(val(get("termHead")), 0n);
   assert.equal(get("termSecond")[1], 0);
 });
+
+test("veto scan: many pattern definitions, blessed and vetoed, keep their answers", () => {
+  // The bracket-law veto set is collected in one pass
+  // over every definition (it used to rescan every
+  // tree once per pattern name). Blessed spine-head
+  // applications keep their harvested kinds; a pattern
+  // definition also occurring as a value is vetoed and
+  // still answers through the unharvested path.
+  const lines: string[] = [];
+  for (let i = 0; i < 40; i++) lines.push(`p${i}: [x ~xs]? x + ${i}`);
+  for (let i = 0; i < 40; i++) lines.push(`g${i}: p${i} [10 20]`);
+  lines.push("v: [x ~xs]? x * 2", "holder: [v]", "a: v [21]");
+  const { exports, skipped } = runWasm(lines.join("\n"));
+  assert.deepEqual(skipped, []);
+  assert.equal(val((exports["g0"] as Exported)()), 10n);
+  assert.equal(val((exports["g39"] as Exported)()), 49n);
+  assert.equal(val((exports["a"] as Exported)()), 42n);
+});

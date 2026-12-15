@@ -2388,7 +2388,7 @@ function saturationOf(
     const t = n as Tree;
     if (t.type === "apply") {
       const { head, args } = spine(t);
-      if (headIsName(head, name) && !bound.has(name)) {
+      if (headNameOf(head) === name && !bound.has(name)) {
         if (args.length !== arity) saturated = false;
         else if (own) selfCalls++;
       }
@@ -8556,55 +8556,64 @@ function collectSynthetics(roots: readonly Tree[]): {
  *  the slice the operations determine. Definitions
  *  outside the slice are listed in `skipped`, never
  *  guessed at. */
-/** Whether the spine head of an application is the
- *  bare name `name`, possibly under marks or brackets
- *  (the three shapes denOfTree resolves to a static
- *  denotation of that name). */
-function headIsName(head: unknown, name: string): boolean {
-  if (head === null || typeof head !== "object") return false;
+/** The bare name at the spine head of an application,
+ *  possibly under marks or brackets (the three shapes
+ *  denOfTree resolves to a static denotation of that
+ *  name), or undefined when the head is no bare name. */
+function headNameOf(head: unknown): string | undefined {
+  if (head === null || typeof head !== "object") return undefined;
   const h = head as { type?: unknown; text?: unknown; core?: unknown; inner?: unknown };
-  if (h.type === "name") return h.text === name;
-  if (h.type === "marked") return headIsName(h.core, name);
-  if (h.type === "bracket") return headIsName(h.inner, name);
-  return false;
+  if (h.type === "name") return typeof h.text === "string" ? h.text : undefined;
+  if (h.type === "marked") return headNameOf(h.core);
+  if (h.type === "bracket") return headNameOf(h.inner);
+  return undefined;
 }
 
-/** The veto scan for the bracket law's harvest: does
- *  `name` occur in this tree in a position the harvest
- *  cannot account for? The accounted positions are
- *  exactly the spine heads of applications outside
- *  composition/pointfree subtrees — every such
- *  application is checked through a static denotation,
- *  so the harvest sees its arguments. Any other
- *  occurrence (the name as a value, under a get, inside
- *  a composition whose stages the harvest does not
- *  model, inside another function's body as a captured
- *  value, …) means a call can reach the definition
- *  whose arguments no call site states, and the
- *  definition's mouths keep no harvested kinds. */
-function treeVetoesPattern(root: Tree | BlockBody, name: string): boolean {
-  const walkHeadInterior = (head: unknown, inCP: boolean): boolean => {
-    // The head is the name under marks/brackets: walk
-    // whatever else the marks/brackets wrap, if anything.
-    if (head === null || typeof head !== "object") return false;
-    const h = head as { type?: unknown; core?: unknown; inner?: unknown };
-    if (h.type === "marked") {
-      const core = h.core as { type?: unknown; text?: unknown };
-      if (core.type === "name" && core.text === name) return false;
-      return headIsName(core, name) ? walkHeadInterior(core, inCP) : walk(core, inCP);
+/** The veto scan for the bracket law's harvest, as one
+ *  collecting pass: which of `patNames` occur in this
+ *  tree in a position the harvest cannot account for?
+ *  The accounted positions are exactly the spine heads
+ *  of applications outside composition/pointfree
+ *  subtrees — every such application is checked through
+ *  a static denotation, so the harvest sees its
+ *  arguments. Any other occurrence (the name as a
+ *  value, under a get, inside a composition whose
+ *  stages the harvest does not model, inside another
+ *  function's body as a captured value, …) means a
+ *  call can reach the definition whose arguments no
+ *  call site states, and the definition's mouths keep
+ *  no harvested kinds.
+ *
+ *  This used to run once per pattern name over every
+ *  definition — pattern names × definitions × tree
+ *  size, the nested-scan square the DeadnessCache
+ *  lesson names. The veto set is only read when the
+ *  harvest starts, so it is collected then, in a
+ *  single pass over each tree, and the walk stops
+ *  once every pattern name stands vetoed. The
+ *  collected set is exactly the per-name scan's: a
+ *  blessed head is only marks/brackets around the
+ *  name itself, so nothing else hides in its interior,
+ *  and binding occurrences (pattern elements, param
+ *  rows) carry no `text` and never counted. */
+function collectVetoedPatterns(
+  root: Tree | BlockBody,
+  patNames: ReadonlySet<string>,
+  vetoed: Set<string>,
+): void {
+  const walk = (n: unknown, inCP: boolean): void => {
+    if (vetoed.size >= patNames.size) return;
+    if (n === null || typeof n !== "object") return;
+    if (Array.isArray(n)) {
+      for (const x of n) walk(x, inCP);
+      return;
     }
-    if (h.type === "bracket") {
-      const inner = h.inner as { type?: unknown; text?: unknown };
-      if (inner.type === "name" && inner.text === name) return false;
-      return headIsName(inner, name) ? walkHeadInterior(inner, inCP) : walk(inner, inCP);
-    }
-    return false;
-  };
-  const walk = (n: unknown, inCP: boolean): boolean => {
-    if (n === null || typeof n !== "object") return false;
-    if (Array.isArray(n)) return n.some((x) => walk(x, inCP));
     const t = n as { type?: unknown };
-    if (t.type === "name") return (n as { text?: unknown }).text === name;
+    if (t.type === "name") {
+      const text = (n as { text?: unknown }).text;
+      if (typeof text === "string" && patNames.has(text)) vetoed.add(text);
+      return;
+    }
     if (t.type === "apply") {
       let head: unknown = n;
       const args: unknown[] = [];
@@ -8612,20 +8621,19 @@ function treeVetoesPattern(root: Tree | BlockBody, name: string): boolean {
         args.push((head as { arg: unknown }).arg);
         head = (head as { fn: unknown }).fn;
       }
-      const blessed = !inCP && headIsName(head, name);
-      if (blessed) {
-        if (walkHeadInterior(head, inCP)) return true;
-      } else if (walk(head, inCP)) {
-        return true;
-      }
-      return args.some((a) => walk(a, inCP));
+      const headName = headNameOf(head);
+      const blessed = !inCP && headName !== undefined && patNames.has(headName);
+      if (!blessed) walk(head, inCP);
+      for (const a of args) walk(a, inCP);
+      return;
     }
     if (t.type === "compose" || t.type === "pointfree") {
-      return Object.values(n as object).some((v) => walk(v, true));
+      for (const v of Object.values(n as object)) walk(v, true);
+      return;
     }
-    return Object.values(n as object).some((v) => walk(v, inCP));
+    for (const v of Object.values(n as object)) walk(v, inCP);
   };
-  return walk(root, false);
+  walk(root, false);
 }
 
 
@@ -9682,14 +9690,10 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
     if (patNames.length > 0) {
       const liveEntries = entries.filter((en) => infos.has(en.name));
       const vetoed = new Set<string>();
-      for (const name of patNames) {
-        if (name.startsWith("anon#")) continue;
-        for (const en of liveEntries) {
-          if (treeVetoesPattern(en.tree, name)) {
-            vetoed.add(name);
-            break;
-          }
-        }
+      const vetoCandidates = new Set(patNames.filter((name) => !name.startsWith("anon#")));
+      for (const en of liveEntries) {
+        if (vetoed.size >= vetoCandidates.size) break;
+        collectVetoedPatterns(en.tree, vetoCandidates, vetoed);
       }
       // The fresh-return fixpoint over the surviving
       // function definitions (monotone: entries only
