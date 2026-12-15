@@ -19,6 +19,7 @@ import { join, basename, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { translateWasm, TARGETS } from "./wasm2llvm.mjs";
 import { mergeStage1, decodeStage1 } from "./phaseio.mjs";
+import { metasignFor } from "./metasign.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const sha256 = (b) => createHash("sha256").update(b).digest("hex");
@@ -89,6 +90,12 @@ export function compileNative({ compiler, srcPath, pkgsDir, stPath, mode, keepDi
  *  no compiler WASM is read or run. This is the shipped
  *  driver path: WASM is an output target, never the host. */
 export function compileWithWorker({ worker, srcPath, pkgsDir, stPath, mode, keepDir, log, exportName = "bytes" }) {
+  // A metasign.sn in the pkgs folder whose entry is this
+  // source governs the assembly: validated loudly here,
+  // and its modules list is the split order below. The
+  // metasign file itself is never a package (the harness
+  // skips it in the pkgs bundle too).
+  const meta = metasignFor(pkgsDir, srcPath);
   const dir = keepDir ?? mkdtempSync(join(tmpdir(), "sign-native-"));
   mkdirSync(dir, { recursive: true });
   const phases = [];
@@ -133,15 +140,34 @@ export function compileWithWorker({ worker, srcPath, pkgsDir, stPath, mode, keep
       if (!pkgsDir) throw new Error("--split needs --pkgs");
       const src = readFileSync(srcPath, "utf8");
       const spreadOrder = [...src.matchAll(/^([A-Za-z_][A-Za-z0-9_]*)@~/gm)].map((m) => m[1]);
-      const pkgNames = readdirSync(pkgsDir).filter((f) => f.endsWith(".sn")).map((f) => basename(f, ".sn"));
-      const names = [...new Set([...spreadOrder.filter((n) => pkgNames.includes(n)),
-        ...pkgNames.sort()])];
+      const pkgNames = readdirSync(pkgsDir)
+        .filter((f) => f.endsWith(".sn") && f !== "metasign.sn")
+        .map((f) => basename(f, ".sn"));
+      // With a metasign for this entry, modules is exactly
+      // the assembly (entry/type/other files in the folder
+      // are not compiled as packages); without one, the
+      // plain-folder reading stands.
+      const names = meta ? [...meta.modules]
+        : [...new Set([...spreadOrder.filter((n) => pkgNames.includes(n)),
+          ...pkgNames.sort()])];
+      // Under a metasign only the declared modules ride as
+      // packages; other folder files (entry, type, spec
+      // programs) stay out of the bundle the worker reads.
+      let stagePkgs = pkgsDir;
+      if (meta) {
+        stagePkgs = join(dir, "metasign-pkgs");
+        mkdirSync(stagePkgs, { recursive: true });
+        for (const name of names) {
+          writeFileSync(join(stagePkgs, `${name}.sn`),
+            readFileSync(join(pkgsDir, `${name}.sn`)));
+        }
+      }
       const wordsFiles = [];
       for (const name of names) {
         const modSrc = join(dir, `${name}-src.sn`);
         writeFileSync(modSrc, `${name}@~\n`);
         const words = join(dir, `${name}.words`);
-        run(`stage1-${name}`, ["stage1", "--src", modSrc, "--pkgs", pkgsDir, "--out", words]);
+        run(`stage1-${name}`, ["stage1", "--src", modSrc, "--pkgs", stagePkgs, "--out", words]);
         wordsFiles.push(words);
       }
       const stubDir = join(dir, "stubs");

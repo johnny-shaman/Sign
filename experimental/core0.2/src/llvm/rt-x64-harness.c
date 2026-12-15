@@ -152,7 +152,10 @@ static void set_inputs(const char *src, long src_len, const char *pkgs_dir, cons
     struct dirent *e;
     while ((e = readdir(d))) {
       size_t l = strlen(e->d_name);
-      if (l > 3 && strcmp(e->d_name + l - 3, ".sn") == 0) {
+      /* metasign.sn is the folder's assembly declaration,
+         read by the driver; it is never a package. */
+      if (l > 3 && strcmp(e->d_name + l - 3, ".sn") == 0 &&
+          strcmp(e->d_name, "metasign.sn") != 0) {
         if (nn == ncap) { ncap = ncap ? ncap * 2 : 16; names = realloc(names, ncap * sizeof(char *)); }
         names[nn++] = strdup(e->d_name);
       }

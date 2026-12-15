@@ -57,6 +57,19 @@ dropped.
   main, merge (in the wrapper, for now), then gen. The
   bundle-scale path; the six-module compiler bundle
   reproduces the fixpoint byte-for-byte through it.
+
+A pkgs folder may carry `metasign.sn`, its assembly
+declaration (linker-script shape): one structure naming
+`entry` (the main file), `modules` (spread order), and
+`face` (promised exports). When the compiled source is
+that entry, the driver validates the declaration against
+the folder — spread order must agree with the entry's
+`@~` lines, face names must be defined — and --split
+compiles exactly the declared modules. Unknown fields
+fail loudly. The metasign file is read by the driver and
+never spread into the program; a folder without one is a
+plain package folder. `selfhost/metasign.sn` is the
+compiler bundle's own declaration.
 - **--llvm / native --target**: direct mode only (named
   limit, exit 2 with --split/--cut).
 
@@ -73,6 +86,7 @@ dropped.
   (mini-convention subset, loud refusal outside it;
   target triple/datalayout per host).
 - `phaseio.mjs` — phase-file serialize/deserialize/merge.
+- `metasign.mjs` — per-folder assembly declaration reader.
 
 ## Tests
 

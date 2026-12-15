@@ -1,0 +1,10 @@
+`metasign.sn — このフォルダの組み立て宣言 (リンクスクリプトの形)`
+`driver が読む物で、プログラムへは撒かない。entry は入口のファイル、`
+`modules は @~ で撒く順 (先勝ちなので順序は意味を持つ)、face は`
+`このフォルダが約束する出口の名前。main.sn の @~ 行と一致する事を`
+`driver が確かめ、食い違えば大きな声で止まる。`
+
+#metasign:
+	entry: `main`
+	modules: [`tools` `lexer` `parser` `front` `codegen` `llvm`]
+	face: [`bytes` `bytesNF` `ir`]
