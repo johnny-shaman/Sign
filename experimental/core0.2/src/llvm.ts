@@ -794,7 +794,7 @@
  * byte for byte, at either opt level.
  *
  * Outside this piece's slice, each with its skip
- * reason below: FPU arithmetic (floats), UInt and
+ * reason below: UInt and
  * address literals, structures,
  * mapping point-free forms beyond the affine
  * admission, multi-mouth
@@ -2001,7 +2001,12 @@ function literalReason(text: string): string | undefined {
   if (/^-?0u/.test(text)) return "a 0u literal whose code point no char can stand for";
   if (text.startsWith("0r") || text.startsWith("0b")) return "a UInt literal is outside the slice (a later piece)";
   if (text.startsWith("0x")) return "an address literal is outside the slice (a later piece)";
-  if (text.includes(".")) return "a float literal is outside the slice (a later piece)";
+  if (/^-?[0-9]+\.[0-9]+$/.test(text)) {
+    // A float literal (double-double piece): admitted
+    // where its value stands finite, as the value
+    // stage reads it; past that it is refused by name.
+    return Number.isFinite(Number(text)) ? undefined : "a float literal outside the finite Float range";
+  }
   return "a literal outside the slice";
 }
 
@@ -2331,6 +2336,16 @@ function exprKp(
     }
     case "infix": {
       const op = tree.op;
+      if (
+        (op === "+" || op === "-" || op === "*" || op === "/") &&
+        birthOfTree(tree, birthResolver(info, siteDef), info.births) === "float"
+      ) {
+        // Float arithmetic (double-double piece):
+        // a non-finite result answers !_ (the value
+        // stage's attitude), so presence is a fact
+        // of the values, never of the text alone.
+        return false;
+      }
       if (op === "+" || op === "-") {
         // A char-born `+` / `-` — exactly one char
         // side, by the birth claims — is present
@@ -2673,7 +2688,8 @@ function incrementOperands(
     // code-point validity — the trajectory leaves
     // the code range mid-count — so the closed
     // form would misread it; decline.
-    if (birthOfTree(operand, (n) => info.births.values.get(n), info.births) === "char") {
+    const incBirth = birthOfTree(operand, (n) => info.births.values.get(n), info.births);
+    if (incBirth === "char" || incBirth === "float") {
       return undefined;
     }
     increments.push(operand);
@@ -2906,7 +2922,7 @@ function walkApplies(
 /* scalar there.                                                       */
 /* ------------------------------------------------------------------ */
 
-type Birth = "int" | "char" | "other";
+type Birth = "int" | "char" | "float" | "other";
 
 interface BirthInfo {
   readonly values: ReadonlyMap<string, Birth>;
@@ -2934,7 +2950,7 @@ function birthOfTree(
   switch (tree.type) {
     case "literal": {
       const s = literalShape(tree.text);
-      return s.kind === "char" ? "char" : s.kind === "scalar" ? "int" : "other";
+      return s.kind === "char" ? "char" : s.kind === "scalar" ? "int" : s.kind === "float" ? "float" : "other";
     }
     case "void":
     case "unit":
@@ -2950,6 +2966,7 @@ function birthOfTree(
         const r = birthOfTree(tree.right, resolve, state);
         if (l === undefined || r === undefined) return undefined;
         if (l === "other" || r === "other") return "other";
+        if (l === "float" || r === "float") return "float";
         return (op === "+" || op === "-") && (l === "char") !== (r === "char") ? "char" : "int";
       }
       if (COMPARE_OPS.has(op)) {
@@ -4031,6 +4048,7 @@ function analyzeRanges(compiled: readonly Def[], presence: PresenceInfo): RangeI
 type Shape =
   | { readonly kind: "scalar" }
   | { readonly kind: "char" }
+  | { readonly kind: "float" }
   | { readonly kind: "string" }
   | { readonly kind: "text" }
   | { readonly kind: "textish" }
@@ -4040,6 +4058,7 @@ type Shape =
 
 const SCALAR: Shape = { kind: "scalar" };
 const CHAR: Shape = { kind: "char" };
+const FLOAT: Shape = { kind: "float" };
 const STRING: Shape = { kind: "string" };
 const TEXT: Shape = { kind: "text" };
 /** A record of chars whose birth — string or
@@ -4083,6 +4102,7 @@ function shapeDepth(s: Shape): number {
   switch (s.kind) {
     case "scalar":
     case "char":
+    case "float":
     case "any":
       return 0;
     case "string":
@@ -4132,6 +4152,11 @@ function joinShapes(a: Shape | undefined, b: Shape | undefined): Shape | undefin
   // prints differ, is readable as either but printable
   // as neither.
   if (a.kind === "char" || b.kind === "char") return a.kind === b.kind ? CHAR : ANY;
+  // A float joins only with itself: beside an Int
+  // or a record no one claim covers the pair (the
+  // box pointer against the scalar), so the join
+  // is unknown and its consumers refuse by name.
+  if (a.kind === "float" || b.kind === "float") return a.kind === b.kind ? FLOAT : ANY;
   const birthRecord = (k: Shape["kind"]): boolean => k === "string" || k === "text" || k === "textish";
   if (birthRecord(a.kind) || birthRecord(b.kind)) {
     if (a.kind === b.kind) return a;
@@ -4359,6 +4384,7 @@ function getShape(
  *  rest — numbers, and a signed `0u…`, which is
  *  the Int past the code — are scalars. */
 function literalShape(text: string): Shape {
+  if (/^-?[0-9]+\.[0-9]+$/.test(text)) return FLOAT;
   if (text.startsWith("`")) return STRING;
   if (text.startsWith("\\")) return text.length >= 2 ? CHAR : SCALAR;
   const cc = charCodeOfLiteral(text);
@@ -4389,7 +4415,8 @@ function arithShape(
   const l = shapeOf(tree.left, env, kpScope, state, siteDef);
   const r = shapeOf(tree.right, env, kpScope, state, siteDef);
   if (l === undefined && r === undefined) return undefined;
-  const scalarish = (s: Shape): boolean => s.kind === "scalar" || s.kind === "char";
+  const scalarish = (s: Shape): boolean =>
+    s.kind === "scalar" || s.kind === "char" || s.kind === "float";
   // An unclaimed operand contributes the claimed
   // one's birth, as an unclaimed side of `|`
   // contributes nothing to its join: a
@@ -4400,8 +4427,15 @@ function arithShape(
   const lb = l ?? (r as Shape);
   const rb = r ?? (l as Shape);
   if (!scalarish(lb) || !scalarish(rb)) return SCALAR;
+  // A float side lifts the operation to Float
+  // (double-double piece): Ints and chars join by
+  // value, the answer is a float box.
   let out: Shape =
-    (tree.op === "+" || tree.op === "-") && (lb.kind === "char") !== (rb.kind === "char") ? CHAR : SCALAR;
+    lb.kind === "float" || rb.kind === "float"
+      ? FLOAT
+      : (tree.op === "+" || tree.op === "-") && (lb.kind === "char") !== (rb.kind === "char")
+        ? CHAR
+        : SCALAR;
   if (!exprKp(tree.right, kpScope, state.presence, siteDef)) {
     out = out.kind === lb.kind ? out : ANY;
   }
@@ -4480,7 +4514,7 @@ function shapeOf(
         const carried = unitFormSubjectOnRight(tree.op, tree.left, tree.right) ? tree.right : tree.left;
         const cs = shapeOf(carried, env, kpScope, state, siteDef);
         if (cs === undefined) return SCALAR;
-        return cs.kind === "scalar" || cs.kind === "char" ? cs : SCALAR;
+        return cs.kind === "scalar" || cs.kind === "char" || cs.kind === "float" ? cs : SCALAR;
       }
       return SCALAR; // the remaining infixes answer a scalar or void
     }
@@ -4550,6 +4584,7 @@ function elemShapeAt(shape: Shape, i: number): Shape {
       return CHAR;
     case "scalar":
     case "char":
+    case "float":
       return i === 0 ? shape : SCALAR;
     case "any":
       return ANY;
@@ -4583,6 +4618,7 @@ function restShapeAt(shape: Shape, i: number): Shape {
       return { kind: "seq", elem: CHAR };
     case "scalar":
     case "char":
+    case "float":
       return i === 0 ? shape : SCALAR;
     case "any":
       return ANY;
@@ -4997,6 +5033,7 @@ function shapePrintable(shape: Shape): boolean {
   switch (shape.kind) {
     case "scalar":
     case "char":
+    case "float":
     case "string":
     case "text":
       return true;
@@ -5023,6 +5060,8 @@ function descriptorOf(shape: Shape): string {
       return "n";
     case "char":
       return "c";
+    case "float":
+      return "f";
     case "string":
       return "t";
     case "text":
@@ -5218,14 +5257,20 @@ function shapeViolations(
             // (`=` / `==` are not order comparisons.)
             if (
               (op === "<" || op === ">" || op === "<=" || op === ">=") &&
-              ((sides[0] as Shape).kind === "char") !== ((sides[1] as Shape).kind === "char")
+              (((sides[0] as Shape).kind === "char" && (sides[1] as Shape).kind === "scalar") ||
+                ((sides[1] as Shape).kind === "char" && (sides[0] as Shape).kind === "scalar"))
             ) {
               note(ORDER_MIX_REASON);
               return;
             }
           } else if (op === "'") {
-            if (shapeOfTotal(node.left, env, kpScope, state, def.name).kind === "any") {
+            const gt = shapeOfTotal(node.left, env, kpScope, state, def.name).kind;
+            if (gt === "any") {
               note(GET_TARGET_REASON);
+              return;
+            }
+            if (gt === "float") {
+              note("a get on a float is outside the slice (a later piece)");
               return;
             }
           }
@@ -5856,6 +5901,8 @@ interface GenCtx {
    *  generation is guarded by this flag, so the
    *  default module is emitted exactly as before. */
   readonly o3: boolean;
+  readonly target: LlvmTarget;
+  readonly floatUsed: boolean;
   /** Aliasing-metadata bookkeeping (piece 14),
    *  filled during generation and read at module
    *  assembly: how many copy-site alias scopes
@@ -5943,7 +5990,389 @@ function genCharValid(g: FnGen, v: string): string {
   return valid;
 }
 
+/* ------------------------------------------------------------------ */
+/* Double-double Float (2026-12-15): a Number as an unevaluated pair   */
+/* (hi, lo) of f64 in one 128-bit SIMD register (<2 x double> — NEON   */
+/* on aarch64, SSE2 on x86-64, scalarized fadd.d on riscv64 without   */
+/* V), ~106-bit mantissa. fp128 is a software libcall on every        */
+/* target (probes/auto-fpu), so the pair is the 128-bit form. The     */
+/* pair rides the heap as a box record [2, hi bits, lo bits] in the   */
+/* pair convention's i64; presence is the pair's flag as always.      */
+/* ------------------------------------------------------------------ */
+
+interface DD {
+  readonly hi: string;
+  readonly lo: string;
+}
+
+const f64view = new DataView(new ArrayBuffer(8));
+function f64Bits(v: number): bigint {
+  f64view.setFloat64(0, v);
+  return f64view.getBigUint64(0);
+}
+function f64FromBits(b: bigint): number {
+  f64view.setBigUint64(0, b);
+  return f64view.getFloat64(0);
+}
+/** An f64 as an exact IR constant: the hex bit
+ *  pattern LLVM reads as the IEEE value. */
+function f64Const(v: number): string {
+  return `0x${f64Bits(v).toString(16).toUpperCase().padStart(16, "0")}`;
+}
+
+/** Round a/d to the nearest integer, ties to even
+ *  (a, d positive). */
+function roundDiv(a: bigint, d: bigint): bigint {
+  const q = a / d;
+  const r = a % d;
+  const twice = r * 2n;
+  if (twice > d || (twice === d && (q & 1n) === 1n)) return q + 1n;
+  return q;
+}
+
+/** The nearest f64 to the rational num/den
+ *  (den positive), ties to even, subnormals
+ *  included. */
+function rationalToF64(num: bigint, den: bigint): number {
+  if (num === 0n) return 0;
+  const sign = num < 0n ? 1n << 63n : 0n;
+  const a = num < 0n ? -num : num;
+  // e = floor(log2(a/den))
+  let e = a.toString(2).length - den.toString(2).length;
+  const cmpShift = (k: number): number => {
+    // sign of a/den - 2^k
+    if (k >= 0) {
+      const rhs = den << BigInt(k);
+      return a < rhs ? -1 : a > rhs ? 1 : 0;
+    }
+    const lhs = a << BigInt(-k);
+    return lhs < den ? -1 : lhs > den ? 1 : 0;
+  };
+  while (cmpShift(e) < 0) e--;
+  while (cmpShift(e + 1) >= 0) e++;
+  if (e < -1022) {
+    // Subnormal: multiples of 2^-1074.
+    const m = roundDiv(a << 1074n, den);
+    return f64FromBits(sign | m);
+  }
+  // Mantissa of 53 bits: round(a/den * 2^(52-e)).
+  const shift = 52 - e;
+  let m = shift >= 0 ? roundDiv(a << BigInt(shift), den) : roundDiv(a, den << BigInt(-shift));
+  if (m === 1n << 53n) {
+    m >>= 1n;
+    e++;
+  }
+  if (e > 1023) return f64FromBits(sign | (0x7ffn << 52n));
+  return f64FromBits(sign | (BigInt(e + 1023) << 52n) | (m - (1n << 52n)));
+}
+
+/** A float literal's double-double: hi the nearest
+ *  f64, lo the nearest f64 to the exact residual
+ *  of the decimal spelling against hi (BigInt
+ *  rational), so 0.1 keeps its tail past f64. */
+function floatLiteralDD(text: string): { hi: number; lo: number } {
+  const hi = Number(text);
+  const m = /^(-?)([0-9]+)\.([0-9]+)$/.exec(text) as RegExpExecArray;
+  let digits = ((m[2] as string) + (m[3] as string)).replace(/^0+/, "");
+  let exp10 = -(m[3] as string).length;
+  if (digits === "") return { hi: 0, lo: 0 };
+  if (digits.length > 120) {
+    exp10 += digits.length - 120;
+    digits = digits.slice(0, 120);
+  }
+  let num = BigInt(digits);
+  let den = 1n;
+  if (exp10 >= 0) num *= 10n ** BigInt(exp10);
+  else den = 10n ** BigInt(-exp10);
+  if ((m[1] as string) === "-") num = -num;
+  // hi as mantissa * 2^e2, exactly.
+  const bits = f64Bits(hi);
+  const expField = Number((bits >> 52n) & 0x7ffn);
+  const frac = bits & ((1n << 52n) - 1n);
+  let mant: bigint;
+  let e2: number;
+  if (expField === 0) {
+    mant = frac;
+    e2 = -1074;
+  } else {
+    mant = frac | (1n << 52n);
+    e2 = expField - 1075;
+  }
+  if ((bits >> 63n) === 1n) mant = -mant;
+  // residual = num/den - mant*2^e2 over a common
+  // denominator.
+  let rNum: bigint;
+  let rDen: bigint;
+  if (e2 >= 0) {
+    rNum = num - mant * (1n << BigInt(e2)) * den;
+    rDen = den;
+  } else {
+    rNum = num * (1n << BigInt(-e2)) - mant * den;
+    rDen = den * (1n << BigInt(-e2));
+  }
+  return { hi, lo: rationalToF64(rNum, rDen) };
+}
+
+function ddVec(g: FnGen, dd: DD): string {
+  const v0 = g.fresh("ddv.");
+  g.emit(`${v0} = insertelement <2 x double> poison, double ${dd.hi}, i32 0`);
+  const v = g.fresh("ddv.");
+  g.emit(`${v} = insertelement <2 x double> ${v0}, double ${dd.lo}, i32 1`);
+  return v;
+}
+
+/** Box a double-double on the heap: [2, hi, lo],
+ *  the lanes stored as one <2 x double>. Answers
+ *  the box pointer as the pair's i64. */
+function genDDBox(g: FnGen, dd: DD): string {
+  const base = genAlloc(g, "3");
+  heapStore(g, base, "0", "2");
+  const at = g.fresh("ddat.");
+  g.emit(`${at} = getelementptr i8, ptr ${base}, i64 8`);
+  g.emit(`store <2 x double> ${ddVec(g, dd)}, ptr ${at}, align 8`);
+  const v = g.fresh("ddbox.");
+  g.emit(`${v} = ptrtoint ptr ${base} to i64`);
+  return v;
+}
+
+/** Load a float pair's lanes. A void pair's i64 is
+ *  no pointer, so the load stands on the zero box
+ *  under the presence select, as record loads
+ *  stand under their guard. */
+function genDDLoad(g: FnGen, pair: Pair, ctx: GenCtx): DD {
+  let base: string;
+  if (ctx.o3 || pair.kp) {
+    base = intToPtr(g, pair.v);
+  } else {
+    const raw = intToPtr(g, pair.v);
+    const sel = g.fresh("ddsel.");
+    g.emit(`${sel} = select i1 ${pres1(g, pair)}, ptr ${raw}, ptr @sign_float_zero`);
+    base = sel;
+  }
+  const at = g.fresh("ddat.");
+  g.emit(`${at} = getelementptr i8, ptr ${base}, i64 8`);
+  const vec = g.fresh("ddvec.");
+  g.emit(`${vec} = load <2 x double>, ptr ${at}, align 8`);
+  const hi = g.fresh("ddhi.");
+  g.emit(`${hi} = extractelement <2 x double> ${vec}, i32 0`);
+  const lo = g.fresh("ddlo.");
+  g.emit(`${lo} = extractelement <2 x double> ${vec}, i32 1`);
+  return { hi, lo };
+}
+
+/** An Int pair as a double-double, exactly: split
+ *  at 32 bits, both halves exact in f64, two-sum
+ *  joins them. A char joins by its code. */
+function genDDFromScalar(g: FnGen, pair: Pair, shape: Shape): DD {
+  if (shape.kind === "char") {
+    const hi = g.fresh("ddhi.");
+    g.emit(`${hi} = sitofp i64 ${pair.v} to double`);
+    return { hi, lo: "0.000000e+00" };
+  }
+  const hiPart = g.fresh("ddhp.");
+  g.emit(`${hiPart} = ashr i64 ${pair.v}, 32`);
+  const loPart = g.fresh("ddlp.");
+  g.emit(`${loPart} = and i64 ${pair.v}, 4294967295`);
+  const a = g.fresh("dda.");
+  g.emit(`${a} = sitofp i64 ${hiPart} to double`);
+  const scaled = g.fresh("dds.");
+  g.emit(`${scaled} = fmul double ${a}, 0x41F0000000000000`);
+  const b = g.fresh("ddb.");
+  g.emit(`${b} = uitofp i64 ${loPart} to double`);
+  return genDDQuickTwoSum(g, scaled, b);
+}
+
+/** Knuth two-sum: s = a + b, e the exact error. */
+function genDDTwoSum(g: FnGen, a: string, b: string): DD {
+  const s = g.fresh("dds.");
+  g.emit(`${s} = fadd double ${a}, ${b}`);
+  const bb = g.fresh("ddbb.");
+  g.emit(`${bb} = fsub double ${s}, ${a}`);
+  const sa = g.fresh("ddsa.");
+  g.emit(`${sa} = fsub double ${s}, ${bb}`);
+  const e1 = g.fresh("dde.");
+  g.emit(`${e1} = fsub double ${a}, ${sa}`);
+  const e2 = g.fresh("dde.");
+  g.emit(`${e2} = fsub double ${b}, ${bb}`);
+  const e = g.fresh("dde.");
+  g.emit(`${e} = fadd double ${e1}, ${e2}`);
+  return { hi: s, lo: e };
+}
+
+/** Quick two-sum, |a| >= |b| in the standing
+ *  uses: hi = a + b, lo the exact remainder. */
+function genDDQuickTwoSum(g: FnGen, a: string, b: string): DD {
+  const hi = g.fresh("ddhi.");
+  g.emit(`${hi} = fadd double ${a}, ${b}`);
+  const d = g.fresh("ddd.");
+  g.emit(`${d} = fsub double ${hi}, ${a}`);
+  const lo = g.fresh("ddlo.");
+  g.emit(`${lo} = fsub double ${b}, ${d}`);
+  return { hi, lo };
+}
+
+function genDDAdd(g: FnGen, a: DD, b: DD): DD {
+  const s = genDDTwoSum(g, a.hi, b.hi);
+  const lo0 = g.fresh("ddlo.");
+  g.emit(`${lo0} = fadd double ${a.lo}, ${b.lo}`);
+  const lo = g.fresh("ddlo.");
+  g.emit(`${lo} = fadd double ${lo0}, ${s.lo}`);
+  return genDDQuickTwoSum(g, s.hi, lo);
+}
+
+function genDDNeg(g: FnGen, a: DD): DD {
+  const hi = g.fresh("ddhi.");
+  g.emit(`${hi} = fneg double ${a.hi}`);
+  const lo = g.fresh("ddlo.");
+  g.emit(`${lo} = fneg double ${a.lo}`);
+  return { hi, lo };
+}
+
+/** Dekker split for the product error where the
+ *  target has no FMA in its baseline (x86-64). */
+function genDDSplit(g: FnGen, a: string): DD {
+  const t = g.fresh("ddt.");
+  g.emit(`${t} = fmul double ${a}, 0x41A0000002000000`);
+  const hi = g.fresh("ddhi.");
+  g.emit(`${hi} = fsub double ${t}, ${a}`);
+  const big = g.fresh("ddbig.");
+  g.emit(`${big} = fsub double ${t}, ${hi}`);
+  const lo = g.fresh("ddlo.");
+  g.emit(`${lo} = fsub double ${a}, ${big}`);
+  return { hi: big, lo };
+}
+
+function genDDMul(g: FnGen, a: DD, b: DD, ctx: GenCtx): DD {
+  const p = g.fresh("ddp.");
+  g.emit(`${p} = fmul double ${a.hi}, ${b.hi}`);
+  let err: string;
+  if (ctx.target === "x86-64") {
+    const as = genDDSplit(g, a.hi);
+    const bs = genDDSplit(g, b.hi);
+    const t1 = g.fresh("dde.");
+    g.emit(`${t1} = fmul double ${as.hi}, ${bs.hi}`);
+    const t2 = g.fresh("dde.");
+    g.emit(`${t2} = fsub double ${t1}, ${p}`);
+    const t3 = g.fresh("dde.");
+    g.emit(`${t3} = fmul double ${as.hi}, ${bs.lo}`);
+    const t4 = g.fresh("dde.");
+    g.emit(`${t4} = fadd double ${t2}, ${t3}`);
+    const t5 = g.fresh("dde.");
+    g.emit(`${t5} = fmul double ${as.lo}, ${bs.hi}`);
+    const t6 = g.fresh("dde.");
+    g.emit(`${t6} = fadd double ${t4}, ${t5}`);
+    const t7 = g.fresh("dde.");
+    g.emit(`${t7} = fmul double ${as.lo}, ${bs.lo}`);
+    err = g.fresh("dde.");
+    g.emit(`${err} = fadd double ${t6}, ${t7}`);
+  } else {
+    // aarch64 NEON and riscv64 both carry FMA:
+    // the product error in one instruction.
+    const negP = g.fresh("ddnp.");
+    g.emit(`${negP} = fneg double ${p}`);
+    err = g.fresh("dde.");
+    g.emit(`${err} = call double @llvm.fma.f64(double ${a.hi}, double ${b.hi}, double ${negP})`);
+  }
+  const c1 = g.fresh("ddc.");
+  g.emit(`${c1} = fmul double ${a.hi}, ${b.lo}`);
+  const c2 = g.fresh("ddc.");
+  g.emit(`${c2} = fmul double ${a.lo}, ${b.hi}`);
+  const e1 = g.fresh("dde.");
+  g.emit(`${e1} = fadd double ${err}, ${c1}`);
+  const e2 = g.fresh("dde.");
+  g.emit(`${e2} = fadd double ${e1}, ${c2}`);
+  return genDDQuickTwoSum(g, p, e2);
+}
+
+function genDDDiv(g: FnGen, a: DD, b: DD, ctx: GenCtx): DD {
+  const q1 = g.fresh("ddq.");
+  g.emit(`${q1} = fdiv double ${a.hi}, ${b.hi}`);
+  const prod = genDDMul(g, { hi: q1, lo: "0.000000e+00" }, b, ctx);
+  const rem = genDDAdd(g, a, genDDNeg(g, prod));
+  const q2 = g.fresh("ddq.");
+  g.emit(`${q2} = fdiv double ${rem.hi}, ${b.hi}`);
+  return genDDQuickTwoSum(g, q1, q2);
+}
+
+function genDDArith(g: FnGen, op: string, a: DD, b: DD, ctx: GenCtx): DD {
+  if (op === "+") return genDDAdd(g, a, b);
+  if (op === "-") return genDDAdd(g, a, genDDNeg(g, b));
+  if (op === "*") return genDDMul(g, a, b, ctx);
+  return genDDDiv(g, a, b, ctx);
+}
+
+/** The truth of a DD comparison: hi decides, lo
+ *  breaks the tie. NaN cannot stand in a present
+ *  float (non-finite answers !_ at birth), so the
+ *  ordered predicates are exact. */
+function genDDCompare(g: FnGen, op: string, a: DD, b: DD): string {
+  const hiPred =
+    op === "<" ? "olt" : op === ">" ? "ogt" : op === "<=" ? "ole" : op === ">=" ? "oge" : "oeq";
+  if (op === "=" || op === "==") {
+    const h = g.fresh("ddcmp.");
+    g.emit(`${h} = fcmp oeq double ${a.hi}, ${b.hi}`);
+    const l = g.fresh("ddcmp.");
+    g.emit(`${l} = fcmp oeq double ${a.lo}, ${b.lo}`);
+    const t = g.fresh("ddcmp.");
+    g.emit(`${t} = and i1 ${h}, ${l}`);
+    return t;
+  }
+  const strict = g.fresh("ddcmp.");
+  g.emit(`${strict} = fcmp ${op === "<" || op === "<=" ? "olt" : "ogt"} double ${a.hi}, ${b.hi}`);
+  const eq = g.fresh("ddcmp.");
+  g.emit(`${eq} = fcmp oeq double ${a.hi}, ${b.hi}`);
+  const loT = g.fresh("ddcmp.");
+  g.emit(`${loT} = fcmp ${hiPred} double ${a.lo}, ${b.lo}`);
+  const tie = g.fresh("ddcmp.");
+  g.emit(`${tie} = and i1 ${eq}, ${loT}`);
+  const t = g.fresh("ddcmp.");
+  g.emit(`${t} = or i1 ${strict}, ${tie}`);
+  return t;
+}
+
 function genArith(g: FnGen, op: string, l: Tree, r: Tree, selfName: string | undefined, site: string | undefined, ctx: GenCtx): Pair {
+  // Float arithmetic (double-double piece): a
+  // float side lifts the operation; the other
+  // side joins exactly. Both present, the answer
+  // is the boxed DD, present exactly when finite
+  // (division by zero and overflow answer !_ —
+  // no silent infinities). One side void, the
+  // survivor stands whole, as the law reads.
+  {
+    const state0 = shapeStateOf(ctx);
+    const ls = shapeOfTotal(l, g.shapeEnv, kpScopeOfGen(g), state0, site as string);
+    const rs = shapeOfTotal(r, g.shapeEnv, kpScopeOfGen(g), state0, site as string);
+    if (ls.kind === "float" || rs.kind === "float") {
+      const L = genExpr(g, l, false, selfName, site, ctx) as Pair;
+      const R = genExpr(g, r, false, selfName, site, ctx) as Pair;
+      const a = ls.kind === "float" ? genDDLoad(g, L, ctx) : genDDFromScalar(g, L, ls);
+      const b = rs.kind === "float" ? genDDLoad(g, R, ctx) : genDDFromScalar(g, R, rs);
+      const out = genDDArith(g, op, a, b, ctx);
+      const box = genDDBox(g, out);
+      if (ctx.o3) return { v: box, p: "1", kp: true };
+      const lp = pres1(g, L);
+      const rp = pres1(g, R);
+      const both = g.fresh("both.");
+      g.emit(`${both} = and i1 ${lp}, ${rp}`);
+      const finHi = g.fresh("ddfin.");
+      g.emit(`${finHi} = fcmp olt double ${out.hi}, 0x7FF0000000000000`);
+      const finLo = g.fresh("ddfin.");
+      g.emit(`${finLo} = fcmp ogt double ${out.hi}, 0xFFF0000000000000`);
+      const finite = g.fresh("ddfin.");
+      g.emit(`${finite} = and i1 ${finHi}, ${finLo}`);
+      const either = g.fresh("either.");
+      g.emit(`${either} = or i1 ${lp}, ${rp}`);
+      const presFinal = g.fresh("pres.");
+      g.emit(`${presFinal} = select i1 ${both}, i1 ${finite}, i1 ${either}`);
+      const surv = g.fresh("surv.");
+      g.emit(`${surv} = select i1 ${lp}, i64 ${L.v}, i64 ${R.v}`);
+      const val = g.fresh("val.");
+      g.emit(`${val} = select i1 ${both}, i64 ${box}, i64 ${surv}`);
+      const pres = g.fresh("pres32.");
+      g.emit(`${pres} = zext i1 ${presFinal} to i32`);
+      return { v: val, p: pres, kp: false };
+    }
+  }
   // A shared subtraction (piece 16): an exact
   // `x - K` whose difference a proven branch row
   // already computed for its test reuses that
@@ -6115,11 +6544,29 @@ function genCompareTruth(
   // number-born side is `!_` on every path, even
   // where the codes agree. The operands have
   // still evaluated; the answer is the void pair.
-  if (op === "==") {
+  {
     const state = shapeStateOf(ctx);
-    const lc = shapeOfTotal(l, g.shapeEnv, kpScopeOfGen(g), state, site as string).kind === "char";
-    const rc = shapeOfTotal(r, g.shapeEnv, kpScopeOfGen(g), state, site as string).kind === "char";
-    if (lc !== rc) return undefined;
+    const lk = shapeOfTotal(l, g.shapeEnv, kpScopeOfGen(g), state, site as string).kind;
+    const rk = shapeOfTotal(r, g.shapeEnv, kpScopeOfGen(g), state, site as string).kind;
+    if (op === "==") {
+      // Birth-sensitive: a float beside a non-float,
+      // a char beside a non-char, is !_ on every path.
+      if ((lk === "float") !== (rk === "float")) return undefined;
+      if ((lk === "char") !== (rk === "char")) return undefined;
+    }
+    if (lk === "float" || rk === "float") {
+      const a = lk === "float" ? genDDLoad(g, L, ctx) : genDDFromScalar(g, L, { kind: lk } as Shape);
+      const b = rk === "float" ? genDDLoad(g, R, ctx) : genDDFromScalar(g, R, { kind: rk } as Shape);
+      const c = genDDCompare(g, op, a, b);
+      if (ctx.o3) return { L, R, t: c };
+      const lp = pres1(g, L);
+      const rp = pres1(g, R);
+      const both = g.fresh("both.");
+      g.emit(`${both} = and i1 ${lp}, ${rp}`);
+      const t = g.fresh("t.");
+      g.emit(`${t} = and i1 ${both}, ${c}`);
+      return { L, R, t };
+    }
   }
   const pred =
     op === "<" ? "slt" : op === ">" ? "sgt" : op === "<=" ? "sle" : op === ">=" ? "sge" : "eq";
@@ -6270,7 +6717,7 @@ function analyzeMayAlloc(defs: readonly Def[], shapes?: ShapeInfo): Set<string> 
         acc.alloc = true;
         break;
       case "literal":
-        if (typeof t.text === "string" && t.text.startsWith("`")) acc.alloc = true;
+        if (typeof t.text === "string" && (t.text.startsWith("`") || /^-?[0-9]+\.[0-9]+$/.test(t.text))) acc.alloc = true;
         break;
       case "infix":
         if (t.op === "'") acc.alloc = true;
@@ -6345,7 +6792,7 @@ function analyzeMayAllocRecurring(defs: readonly Def[], shapes?: ShapeInfo): Set
         acc.alloc = true;
         break;
       case "literal":
-        if (typeof t.text === "string" && t.text.startsWith("`")) acc.alloc = true;
+        if (typeof t.text === "string" && (t.text.startsWith("`") || /^-?[0-9]+\.[0-9]+$/.test(t.text))) acc.alloc = true;
         break;
       case "infix":
         if (t.op === "'" && t.right !== undefined) {
@@ -6413,7 +6860,7 @@ function argAllocates(tree: Tree, ctx: GenCtx): boolean {
         found = true;
         return;
       case "literal":
-        if (typeof t.text === "string" && t.text.startsWith("`")) found = true;
+        if (typeof t.text === "string" && (t.text.startsWith("`") || /^-?[0-9]+\.[0-9]+$/.test(t.text))) found = true;
         return;
       case "infix":
         if (t.op === "'" && t.right !== undefined) {
@@ -6471,11 +6918,27 @@ function argAllocates(tree: Tree, ctx: GenCtx): boolean {
  *  record-shaped pairs). Freed pointers are
  *  therefore unreachable and reuse cannot flip
  *  an identity (`=`) observation. */
+function shapeHasFloat(s: Shape | "mixed"): boolean {
+  if (s === "mixed") return false;
+  if (s.kind === "float") return true;
+  if (s.kind === "seq") return shapeHasFloat(s.elem);
+  if (s.kind === "exact") return s.elems.some(shapeHasFloat);
+  return false;
+}
+
 function analyzeHeapRelease(
   defs: readonly Def[],
   shapes: ShapeInfo,
   mayAlloc: ReadonlySet<string>,
 ): { eligible: Set<string>; gate: boolean } {
+  // A float box escaping a call is not yet proven
+  // against the release walk; where any float
+  // shape stands the program keeps never-free.
+  const anyFloat =
+    [...shapes.valueShapes.values()].some(shapeHasFloat) ||
+    [...shapes.resultShapes.values()].some(shapeHasFloat) ||
+    [...shapes.paramShapes.values()].some((arr) => arr.some(shapeHasFloat));
+  if (anyFloat) return { eligible: new Set(), gate: false };
   const scalarElem = (s: Shape | "mixed"): boolean =>
     s !== "mixed" && (s.kind === "scalar" || s.kind === "char");
   for (const d of defs) {
@@ -7545,7 +8008,7 @@ function genProjectPairs(
       else out.set(e.name, absent);
     }
   };
-  if (shape.kind === "scalar" || shape.kind === "char") {
+  if (shape.kind === "scalar" || shape.kind === "char" || shape.kind === "float") {
     elems.forEach((elem, i) => {
       if (i > 0) {
         if (elem.type === "bracket") bindVoid(elem.elems);
@@ -7736,6 +8199,11 @@ function genExpr(
       // pair carries its code; a signed `0u…`
       // carries the Int past the code; a string
       // builds its record of chars on the heap.
+      if (/^-?[0-9]+\.[0-9]+$/.test(tree.text)) {
+        const dd = floatLiteralDD(tree.text);
+        const box = genDDBox(g, { hi: f64Const(dd.hi), lo: f64Const(dd.lo) });
+        return { v: box, p: "1", kp: true };
+      }
       if (tree.text.startsWith("`")) return genStringLiteral(g, tree.text);
       const cc = charCodeOfLiteral(tree.text);
       if (cc !== undefined) return { v: `${cc.signed ? -cc.code : cc.code}`, p: "1", kp: true };
@@ -8354,6 +8822,10 @@ function sharedSubCond(
   if (mouthIndex < 0) return undefined;
   const bound = g.env.get(b.name);
   if (bound === undefined || !bound.kp) return undefined;
+  const mouthShape = ctx.shapes.paramShapes.get(site)?.[mouthIndex];
+  if (mouthShape !== undefined && mouthShape.kind !== "scalar" && mouthShape.kind !== "char") {
+    return undefined;
+  }
   const mouthInterval = (ctx.ranges.mouth.get(site) as readonly Interval[])[mouthIndex];
   if (mouthInterval === undefined) return undefined;
   let env: ReadonlyMap<string, Interval> | undefined = new Map([[b.name, mouthInterval]]);
@@ -10038,6 +10510,11 @@ export function compileProgramLlvm(
     heapReleaseGate: heapReleaseInfo.gate,
     heapUsed: mayAlloc.size > 0,
     staticRecords,
+    target,
+    floatUsed:
+      [...shapes.valueShapes.values()].some(shapeHasFloat) ||
+      [...shapes.resultShapes.values()].some(shapeHasFloat) ||
+      [...shapes.paramShapes.values()].some((arr) => arr.some(shapeHasFloat)),
   };
   const out: string[] = [];
   out.push(`; Sign LLVM stage — generated module`);
@@ -10063,6 +10540,12 @@ export function compileProgramLlvm(
   out.push(`declare void @sign_print_result(i64, i32)`);
   out.push(`declare void @sign_print_seq(i64, i32, ptr)`);
   out.push(`declare void @sign_print_char(i64, i32)`);
+  if (ctx.floatUsed) {
+    out.push(`declare void @sign_print_float(i64, i32)`);
+    if (target !== "x86-64") out.push(`declare double @llvm.fma.f64(double, double, double)`);
+    // The zero box a void float pair's load stands on.
+    out.push(`@sign_float_zero = internal global [3 x i64] zeroinitializer, align 8`);
+  }
   // The heap (piece 5): a 256 MiB area the module
   // declares and each target's runtime provides —
   // the riscv64 linker script reserves it outside
@@ -10186,7 +10669,8 @@ export function compileProgramLlvm(
         shape.kind === "exact" ||
         shape.kind === "string" ||
         shape.kind === "text" ||
-        shape.kind === "textish"
+        shape.kind === "textish" ||
+        shape.kind === "float"
       ) {
         genHeapPin(g, pair);
       }
@@ -10448,6 +10932,8 @@ export function compileProgramLlvm(
         g.emit(`call void @sign_print_seq(i64 ${pair.v}, i32 ${pair.p}, ptr ${dg})`);
       } else if (shape.kind === "char") {
         g.emit(`call void @sign_print_char(i64 ${pair.v}, i32 ${pair.p})`);
+      } else if (shape.kind === "float") {
+        g.emit(`call void @sign_print_float(i64 ${pair.v}, i32 ${pair.p})`);
       } else {
         g.emit(`call void @sign_print_result(i64 ${pair.v}, i32 ${pair.p})`);
       }

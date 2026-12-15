@@ -260,17 +260,17 @@ test("llvm: the module carries the bench slice's shape", () => {
 });
 
 test("llvm: definitions outside the slice are skipped with reasons", () => {
-  // (The string-literal example this test used
-  // through piece 5 is in the slice since piece 6;
-  // the float spelling carries the same posture.)
-  const src = ["s : 1.5", "t : s", "m : 10 % 3", "a : 6 * 7"].join("\n");
+  // (The float spelling this test used is in the
+  // slice since the double-double piece; the UInt
+  // spelling carries the same posture.)
+  const src = ["s : 0r10", "t : s", "m : 10 % 3", "a : 6 * 7"].join("\n");
   const { header } = deriveHeader(src);
   const result = compileProgramLlvm(src, header);
   assert.deepEqual(result.compiled, ["a"]);
   assert.deepEqual(result.values, ["a"]);
   const reasons = new Map(result.skipped.map((s) => [s.name, s.reason]));
   assert.equal(reasons.size, 3);
-  assert.match(reasons.get("s") as string, /float literal is outside the slice/);
+  assert.match(reasons.get("s") as string, /UInt literal is outside the slice/);
   assert.match(reasons.get("t") as string, /stands on s, which is outside the slice/);
   assert.match(reasons.get("m") as string, /operator % is outside the slice/);
 });
@@ -319,9 +319,10 @@ test("llvm: structures and ranges — the void rulings' forms skip with the fami
 });
 
 test("llvm: a program with skipped definitions still runs its compiled part", { skip: toolSkip }, () => {
-  // (Re-based on a float spelling in piece 6: the
-  // string literal this used is in the slice now.)
-  const src = ["s : 1.5", "t : s", "a : 6 * 7"].join("\n");
+  // (Re-based on a UInt spelling: the float
+  // literal this used is in the slice now, as the
+  // double-double piece admitted it.)
+  const src = ["s : 0r10", "t : s", "a : 6 * 7"].join("\n");
   const { header } = deriveHeader(src);
   const result = compileProgramLlvm(src, header);
   assert.deepEqual(result.compiled, ["a"]);
@@ -1780,14 +1781,13 @@ test("llvm: chains compose through comparisons here; the unit form reaches the m
 });
 
 test("llvm: the unit form's other spellings are outside the slice, by name (2026-12-06)", () => {
-  // The Float spelling of a unit and a UInt subject
-  // stand outside this slice with their standing
-  // reasons, as any float or UInt literal does.
+  // The Float spelling of a unit compiles since
+  // the double-double piece (the carried subject
+  // answers as the value stage); a UInt subject
+  // still stands outside with its standing reason.
   const fl = compileProgramLlvm("x : 5\nw : 0.0 < x", deriveHeader("x : 5\nw : 0.0 < x").header);
-  assert.deepEqual(
-    fl.skipped.map((s) => [s.name, s.reason]),
-    [["w", "a float literal is outside the slice (a later piece)"]],
-  );
+  assert.deepEqual(fl.skipped, []);
+  assert.deepEqual(fl.compiled, ["x", "w"]);
   const un = compileProgramLlvm("u : 0r10\nw : 0 < u", deriveHeader("u : 0r10\nw : 0 < u").header);
   assert.deepEqual(
     un.skipped.map((s) => [s.name, s.reason]),
@@ -2164,9 +2164,10 @@ test("llvm x86-64: arithmetic, the void laws, and functions with branch blocks m
 });
 
 test("llvm x86-64: a program with skipped definitions still runs its compiled part natively", { skip: toolSkipX64 }, () => {
-  // (Re-based on a float spelling in piece 6: the
-  // string literal this used is in the slice now.)
-  const src = ["s : 1.5", "t : s", "a : 6 * 7"].join("\n");
+  // (Re-based on a UInt spelling: the float
+  // literal this used is in the slice now, as the
+  // double-double piece admitted it.)
+  const src = ["s : 0r10", "t : s", "a : 6 * 7"].join("\n");
   const { lines, result } = runCompiled(src, 15000, "x86-64");
   assert.deepEqual(result.compiled, ["a"]);
   assert.deepEqual(lines, ["42"]);
@@ -5270,4 +5271,60 @@ test("llvm: nested-sum consumer admission — walk-fold over a cons result (2026
   ].join("\n");
   const refused = compileProgramLlvm(varying, deriveHeader(varying).header, undefined, "x86-64");
   assert.ok(refused.skipped.some((s) => s.name === "sum"), JSON.stringify(refused.skipped));
+});
+
+test("llvm: double-double float admission — pair arithmetic, exact Int join, finite law (2026-12-15)", { skip: toolSkipX64 }, () => {
+  // A Number as an unevaluated (hi, lo) f64 pair in
+  // one 128-bit SIMD register (~106-bit mantissa;
+  // fp128 is a software libcall on every target —
+  // probes/auto-fpu). The pair is more exact than
+  // the value stage's f64 Float: 0.1 + 0.2 is 0.3
+  // here, and an Int past 2^53 joins exactly, so
+  // these lines are pinned to the DD answers, not
+  // to printValue. Division by zero answers !_.
+  const src = [
+    "a: 1.5 + 2.25",
+    "b: 0.1 + 0.2",
+    "c: 2.0 * 3.5",
+    "d: 7.0 / 2.0",
+    "e: 1.0 / 0.0",
+    "f: 9007199254740993 + 0.5",
+    "g: 1.5 < 2.5",
+    "h: 2.5 < 1.5",
+    "i: 3 + 0.5",
+    "j: 4.0",
+    "k: 0.5 - 1.5",
+    "xs: [1.5 2.5]",
+    "m: 1.5 == 1.5",
+    "n: 1.5 == 3",
+    "o: 1.5 = 1.5",
+  ].join("\n");
+  const lines = [
+    "3.75", "0.3", "7.0", "3.5", "!_",
+    "9007199254740993.5", "1.5", "!_", "3.5",
+    "4.0", "-1.0", "1.5 2.5", "1.5", "!_", "1.5",
+  ];
+  assert.deepEqual(runLlvm(src, 15000, "x86-64").lines, lines);
+  // -O3 assumes presence proven (its contract), so
+  // it is measured on the all-present subset: the
+  // !_ answers above are outside that contract.
+  const present = "a: 1.5 + 2.25\nb: 0.1 + 0.2\nc: 2.0 * 3.5\nd: 7.0 / 2.0";
+  assert.deepEqual(runLlvmO3(present).lines, ["3.75", "0.3", "7.0", "3.5"]);
+  if (!toolSkipA64) assert.deepEqual(runLlvm(src, 15000, "aarch64").lines, lines);
+  if (!toolSkip) assert.deepEqual(runLlvm(src, 30000, "riscv64").lines, lines);
+  const ir = compileProgramLlvm(src, deriveHeader(src).header, undefined, "x86-64").ir;
+  assert.ok(ir.includes("declare void @sign_print_float(i64, i32)"), ir);
+  assert.ok(ir.includes("<2 x double>"), ir);
+  // Dekker splitting stands in for the missing
+  // baseline FMA on x86-64; aarch64/riscv64 call
+  // the FMA intrinsic.
+  assert.ok(!ir.includes("llvm.fma"), ir);
+  const irA = compileProgramLlvm(src, deriveHeader(src).header, undefined, "aarch64").ir;
+  assert.ok(irA.includes("llvm.fma.f64"), irA);
+  // A float beside an Int in a join has no one
+  // shape claim and is refused by name, never a
+  // silent box-pointer reading.
+  const mixed = "f: x?\n\tx < 2: 1.5\n\t9\na: f 1";
+  const refused = compileProgramLlvm(mixed, deriveHeader(mixed).header, undefined, "x86-64");
+  assert.ok(refused.skipped.some((s) => s.name === "a"), JSON.stringify(refused.skipped));
 });

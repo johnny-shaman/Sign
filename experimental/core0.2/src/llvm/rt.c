@@ -58,7 +58,7 @@ void sign_print_result(long long v, int present) {
  * an element whose descriptor is a sequence is
  * itself a record pointer carried in the slot. */
 static const char *desc_skip(const char *d) {
-  if (*d == 'n' || *d == 'c' || *d == 't' || *d == 'x') return d + 1;
+  if (*d == 'n' || *d == 'c' || *d == 'f' || *d == 't' || *d == 'x') return d + 1;
   if (*d == 'S') return desc_skip(d + 1);
   /* 'E': skip the count, the colon, and that many
    * element descriptors. */
@@ -74,6 +74,7 @@ static const char *desc_skip(const char *d) {
 }
 
 static void print_elem(long long v, const char *d);
+static void print_float_box(long long v);
 
 static void print_seq_body(const long long *rec, const char *d) {
   long len = (long)rec[0];
@@ -168,6 +169,10 @@ static void print_elem(long long v, const char *d) {
     print_char(v);
     return;
   }
+  if (*d == 'f') {
+    print_float_box(v);
+    return;
+  }
   if (*d == 't') {
     print_string_body((const long long *)v);
     return;
@@ -195,5 +200,117 @@ void sign_print_seq(long long v, int present, const char *desc) {
   } else {
     print_seq_body((const long long *)v, desc);
   }
+  uart_putc('\n');
+}
+
+/* Float printing (double-double piece): a box
+ * record [2, hi bits, lo bits] prints as a float
+ * always visibly a float (4.0, not 4 — the value
+ * stage's printFloat posture), 17 significant
+ * digits from the pair, fixed notation in
+ * [1e-6, 1e21) and scientific outside, as JS
+ * String spells an f64. The digit walk is DD
+ * arithmetic in this file (Dekker products, no
+ * FMA libcall on any baseline). */
+typedef struct { double hi; double lo; } sign_dd;
+static sign_dd dd_quick(double a, double b) {
+  sign_dd r; r.hi = a + b; double d = r.hi - a; r.lo = b - d; return r;
+}
+static sign_dd dd_two_sum(double a, double b) {
+  sign_dd r; r.hi = a + b; double bb = r.hi - a;
+  r.lo = (a - (r.hi - bb)) + (b - bb); return r;
+}
+static sign_dd dd_add(sign_dd a, sign_dd b) {
+  sign_dd s = dd_two_sum(a.hi, b.hi);
+  return dd_quick(s.hi, (a.lo + b.lo) + s.lo);
+}
+static sign_dd dd_mul_scalar(sign_dd a, double s) {
+  double p = a.hi * s;
+  double t = a.hi * 134217729.0;
+  double a_big = t - (t - a.hi);
+  double a_small = a.hi - a_big;
+  double u = s * 134217729.0;
+  double s_big = u - (u - s);
+  double s_small = s - s_big;
+  double err = ((a_big * s_big - p) + a_big * s_small + a_small * s_big) + a_small * s_small;
+  return dd_quick(p, err + a.lo * s);
+}
+static sign_dd dd_div_scalar(sign_dd a, double s) {
+  double q1 = a.hi / s;
+  sign_dd prod = dd_mul_scalar((sign_dd){q1, 0.0}, s);
+  sign_dd rem = dd_add(a, (sign_dd){-prod.hi, -prod.lo});
+  double q2 = rem.hi / s;
+  return dd_quick(q1, q2);
+}
+static void print_dd(double hi, double lo) {
+  if (hi == 0.0) { hi = lo; lo = 0.0; }
+  if (hi == 0.0) { uart_putc('0'); uart_putc('.'); uart_putc('0'); return; }
+  if (hi < 0.0) { uart_putc('-'); hi = -hi; lo = -lo; }
+  sign_dd v = {hi, lo};
+  union { double d; unsigned long long u; } bits;
+  bits.d = hi;
+  long bexp = (long)((bits.u >> 52) & 0x7ff);
+  long e10 = bexp == 0 ? -324 : (long)(((bexp - 1023) * 30103) / 100000);
+  static const double pow10tab[9] = {1e1, 1e2, 1e4, 1e8, 1e16, 1e32, 1e64, 1e128, 1e256};
+  long scale = e10;
+  int k;
+  if (scale > 0) {
+    for (k = 0; k < 9; k++) if (scale & (1L << k)) v = dd_div_scalar(v, pow10tab[k]);
+  } else if (scale < 0) {
+    scale = -scale;
+    for (k = 0; k < 9; k++) if (scale & (1L << k)) v = dd_mul_scalar(v, pow10tab[k]);
+  }
+  while (v.hi >= 10.0) { v = dd_div_scalar(v, 10.0); e10++; }
+  while (v.hi < 1.0) { v = dd_mul_scalar(v, 10.0); e10--; }
+  int digits[18];
+  int i;
+  for (i = 0; i < 18; i++) {
+    int d = (int)v.hi;
+    if (d > 9) d = 9;
+    if (d < 0) d = 0;
+    digits[i] = d;
+    sign_dd rest = dd_add(v, (sign_dd){-(double)d, 0.0});
+    v = dd_mul_scalar(rest, 10.0);
+  }
+  int nd = 17;
+  if (digits[17] >= 5) {
+    i = 16;
+    while (i >= 0 && digits[i] == 9) { digits[i] = 0; i--; }
+    if (i < 0) { digits[0] = 1; e10++; }
+    else digits[i]++;
+  }
+  while (nd > 1 && digits[nd - 1] == 0) nd--;
+  if (e10 >= -6 && e10 < 21) {
+    if (e10 >= 0) {
+      for (i = 0; i <= e10; i++) uart_putc((char)('0' + (i < nd ? digits[i] : 0)));
+      uart_putc('.');
+      if (nd > e10 + 1) {
+        for (i = (int)e10 + 1; i < nd; i++) uart_putc((char)('0' + digits[i]));
+      } else uart_putc('0');
+    } else {
+      uart_putc('0'); uart_putc('.');
+      for (i = 0; i < -e10 - 1; i++) uart_putc('0');
+      for (i = 0; i < nd; i++) uart_putc((char)('0' + digits[i]));
+    }
+  } else {
+    uart_putc((char)('0' + digits[0]));
+    if (nd > 1) {
+      uart_putc('.');
+      for (i = 1; i < nd; i++) uart_putc((char)('0' + digits[i]));
+    }
+    uart_putc('e');
+    if (e10 >= 0) uart_putc('+');
+    print_i64_digits(e10);
+  }
+}
+static void print_float_box(long long v) {
+  const long long *rec = (const long long *)v;
+  union { long long i; double d; } hi, lo;
+  hi.i = rec[1]; lo.i = rec[2];
+  print_dd(hi.d, lo.d);
+}
+void sign_print_float(long long v, int present) {
+  if (!present) { uart_putc('!'); uart_putc('_'); uart_putc('\n'); return; }
+  print_float_box(v);
   uart_putc('\n');
 }
