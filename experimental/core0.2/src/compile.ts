@@ -2396,41 +2396,54 @@ function recBindingOk(tree: Tree, info: FnInfo, name: string): boolean {
   return true;
 }
 
-/** The saturation scan for the recursion copy rule:
- *  every application of the definition `name`, anywhere
- *  in the program, is saturated (its spine carries
- *  exactly the definition's arity of arguments), so
- *  the definition never forms a delay and none of its
+/** The saturation scan for the recursion copy rule,
+ *  as one collecting pass over every definition: for
+ *  each candidate pattern definition, every
+ *  application of its name, anywhere in the program,
+ *  is saturated (its spine carries exactly the
+ *  definition's arity of arguments), so the
+ *  definition never forms a delay and none of its
  *  arguments is ever captured into one. Also counts
- *  the applications of the name inside its own body —
- *  its direct self-recursion. An application of a
+ *  the applications of each name inside its own body
+ *  — its direct self-recursion. An application of a
  *  local that shadows the name is not the
  *  definition's. Applications nested inside a marked
  *  or bracketed head are found by descending into the
- *  head as well as the arguments. */
-function saturationOf(
+ *  head as well as the arguments.
+ *
+ *  This used to run once per candidate over every
+ *  definition — candidates × definitions × tree size,
+ *  the nested-scan square the veto scan's single pass
+ *  already removed. The saturation map is only read
+ *  after the scan, so every candidate is collected in
+ *  the same walk: an application's head name names at
+ *  most one candidate, and the bound set decides
+ *  shadowing for that name alone, exactly as the
+ *  per-name walk decided it. */
+function collectSaturation(
   entries: readonly { readonly name: string; readonly tree: Tree }[],
-  selfTree: Tree,
-  name: string,
-  arity: number,
-): { saturated: boolean; selfCalls: number } {
-  let saturated = true;
-  let selfCalls = 0;
-  const walk = (n: unknown, bound: ReadonlySet<string>, own: boolean): void => {
+  candidates: ReadonlyMap<string, { readonly arity: number; readonly tree: Tree }>,
+): Map<string, { saturated: boolean; selfCalls: number }> {
+  const out = new Map<string, { saturated: boolean; selfCalls: number }>();
+  for (const name of candidates.keys()) out.set(name, { saturated: true, selfCalls: 0 });
+  const walk = (n: unknown, bound: ReadonlySet<string>, ownTree: Tree): void => {
     if (n === null || typeof n !== "object") return;
     if (Array.isArray(n)) {
-      for (const x of n) walk(x, bound, own);
+      for (const x of n) walk(x, bound, ownTree);
       return;
     }
     const t = n as Tree;
     if (t.type === "apply") {
       const { head, args } = spine(t);
-      if (headNameOf(head) === name && !bound.has(name)) {
-        if (args.length !== arity) saturated = false;
-        else if (own) selfCalls++;
+      const headName = headNameOf(head);
+      const cand = headName === undefined ? undefined : candidates.get(headName);
+      if (cand !== undefined && headName !== undefined && !bound.has(headName)) {
+        const rec = out.get(headName) as { saturated: boolean; selfCalls: number };
+        if (args.length !== cand.arity) rec.saturated = false;
+        else if (cand.tree === ownTree) rec.selfCalls++;
       }
-      walk(head, bound, own);
-      for (const a of args) walk(a, bound, own);
+      walk(head, bound, ownTree);
+      for (const a of args) walk(a, bound, ownTree);
       return;
     }
     if (t.type === "lambda") {
@@ -2448,15 +2461,15 @@ function saturationOf(
       // bound set, so an application of the definition
       // there is never mistaken for a local one.
       for (const r of rows) {
-        if (r.type === "name" && r.default !== undefined) walk(r.default, bound, own);
+        if (r.type === "name" && r.default !== undefined) walk(r.default, bound, ownTree);
       }
-      walk(t.body, inner, own);
+      walk(t.body, inner, ownTree);
       return;
     }
-    for (const v of Object.values(t)) walk(v, bound, own);
+    for (const v of Object.values(t)) walk(v, bound, ownTree);
   };
-  for (const en of entries) walk(en.tree, new Set<string>(), en.tree === selfTree);
-  return { saturated, selfCalls };
+  for (const en of entries) walk(en.tree, new Set<string>(), en.tree);
+  return out;
 }
 
 /** Every node reachable from a tree, by identity
@@ -10040,18 +10053,19 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
           }
         }
       }
-      // The saturation scan, per surviving pattern
-      // definition (the recursion copy rule's second
-      // gate).
-      const saturation = new Map<string, { saturated: boolean; selfCalls: number }>();
+      // The saturation scan over the surviving pattern
+      // definitions, in one pass (the recursion copy
+      // rule's second gate).
+      const satCandidates = new Map<string, { arity: number; tree: Tree }>();
       for (const name of patNames) {
         if (vetoed.has(name) || name.startsWith("anon#")) continue;
         const info = infos.get(name);
         if (info?.kind !== "fn") continue;
         const entry = entryByName.get(name);
         if (entry === undefined) continue;
-        saturation.set(name, saturationOf(liveEntries, entry.tree, name, info.arity));
+        satCandidates.set(name, { arity: info.arity, tree: entry.tree });
       }
+      const saturation = collectSaturation(liveEntries, satCandidates);
       for (const name of patNames) {
         const info = infos.get(name);
         const assertion = asserted.get(name);

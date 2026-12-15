@@ -3067,3 +3067,32 @@ test("harvest worklist: climbing tables and compose vetoes keep their answers", 
   assert.equal(val((exports["cv"] as Exported)()), 22n);
   assert.equal(val((exports["direct"] as Exported)()), 11n);
 });
+
+test("saturation scan: many self-recursive pattern definitions, one partial, keep their answers", () => {
+  // The recursion copy rule's saturation map is
+  // collected in one pass over every definition (it
+  // used to rescan every tree once per candidate).
+  // Saturated self-recursive walkers keep the rule;
+  // dp also occurs partially applied, so it stands
+  // unsaturated and keeps its copies. Answers are
+  // the oracle's either way.
+  const lines: string[] = [];
+  for (let i = 0; i < 40; i++) {
+    lines.push(`w${i} : [~t] ?`, `\t(t ' 2) : w${i} (t ' 1~)`, "\tt");
+  }
+  for (let i = 0; i < 40; i++) lines.push(`g${i} : (w${i} [${i} 20 30]) ' 0`);
+  lines.push(
+    "dp : [~t] n ?",
+    "\t((t ' 2) & (n > 0)) : dp (t ' 1~) (n - 1)",
+    "\tt",
+    "partial : dp [10 20 30]",
+    "stepped : (partial 1) ' 0",
+    "full : (dp [10 20 30] 2) ' 0",
+  );
+  const { exports, skipped } = runWasm(lines.join("\n"));
+  assert.deepEqual(skipped, []);
+  assert.equal(val((exports["g0"] as Exported)()), 20n);
+  assert.equal(val((exports["g39"] as Exported)()), 20n);
+  assert.equal(val((exports["stepped"] as Exported)()), 20n);
+  assert.equal(val((exports["full"] as Exported)()), 20n);
+});
