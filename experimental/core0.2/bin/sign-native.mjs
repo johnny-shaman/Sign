@@ -90,7 +90,7 @@ export function compileNative({ compiler, srcPath, pkgsDir, stPath, mode, keepDi
  *  no compiler WASM is read or run. This is the shipped
  *  driver path: WASM is an output target, never the host. */
 export function compileWithWorker({ worker, srcPath, pkgsDir, stPath, mode, keepDir, log, exportName = "bytes" }) {
-  // A metasign.ms (or legacy metasign.sn) in the pkgs folder whose entry is this
+  // An option.ms (or legacy metasign.ms/.sn) in the pkgs folder whose entry is this
   // source governs the assembly: validated loudly here,
   // and its modules list is the split order below. The
   // metasign file itself is never a package (the harness
@@ -147,15 +147,15 @@ export function compileWithWorker({ worker, srcPath, pkgsDir, stPath, mode, keep
       // the assembly (entry/type/other files in the folder
       // are not compiled as packages); without one, the
       // plain-folder reading stands.
-      const names = meta ? [...meta.modules]
+      const names = meta?.modules ? [...meta.modules]
         : [...new Set([...spreadOrder.filter((n) => pkgNames.includes(n)),
           ...pkgNames.sort()])];
       // Under a metasign only the declared modules ride as
       // packages; other folder files (entry, type, spec
       // programs) stay out of the bundle the worker reads.
       let stagePkgs = pkgsDir;
-      if (meta) {
-        stagePkgs = join(dir, "metasign-pkgs");
+      if (meta?.modules) {
+        stagePkgs = join(dir, "option-pkgs");
         mkdirSync(stagePkgs, { recursive: true });
         for (const name of names) {
           writeFileSync(join(stagePkgs, `${name}.sn`),

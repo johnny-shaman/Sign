@@ -58,9 +58,13 @@ dropped.
   bundle-scale path; the six-module compiler bundle
   reproduces the fixpoint byte-for-byte through it.
 
-A pkgs folder may carry `metasign.ms`, its assembly
-declaration (linker-script shape; the legacy spelling
-`metasign.sn` is still read, both present fails loudly).
+A pkgs folder may carry `option.ms`, its assembly/settings
+declaration (linker-script shape; legacy `metasign.ms`/
+`metasign.sn` still read, two spellings fail loudly).
+Settings inherit from parent folders, child winning
+field by field; `imports: [`path.ms`]` pulls another
+*.ms in at lower priority, and `exports` names the
+promised face (`face` is the legacy spelling).
 The `*.ms` format is a yaml-equivalent expression —
 indented maps, block/flow lists, string/number/bool
 scalars, spelled as a Sign structure — so beside `entry`
@@ -69,7 +73,7 @@ scalars, spelled as a Sign structure — so beside `entry`
 (`target`/`mode`/`out`/`st`/`quiet`/`llvm` driver
 defaults — a declared folder needs no command-line
 options, explicit CLI still wins; `out`/`st` are
-relative to the metasign folder;
+relative to the option folder;
 `opt` declared and named in the IR header, emitter
 application is a later slice), `linker` (`cc`/`args`/
 `sysroot`), and `targets` (per-architecture
@@ -79,12 +83,12 @@ validates the declaration against the folder — spread
 order must agree with the entry's `@~` lines, face names
 must be defined — --split compiles exactly the declared
 modules, and native IR is headed with the declared target
-description and linker line. A metasign beside the input
+description and linker line. An option.ms beside the input
 also governs when `--pkgs` is omitted. Unknown fields at
-any level fail loudly. The metasign file is read by the
+any level fail loudly. The option file is read by the
 driver and never spread into the program; a folder
 without one is a plain package folder.
-`selfhost/metasign.ms` is the compiler bundle's own
+`selfhost/option.ms` is the compiler bundle's own
 declaration.
 - **--llvm / native --target**: direct mode only (named
   limit, exit 2 with --split/--cut).
@@ -102,7 +106,8 @@ declaration.
   (mini-convention subset, loud refusal outside it;
   target triple/datalayout per host).
 - `phaseio.mjs` — phase-file serialize/deserialize/merge.
-- `metasign.mjs` — per-folder assembly declaration reader.
+- `metasign.mjs` — option.ms reader (hierarchy/imports);
+  `option.sn` — the same settings merge written in Sign.
 
 ## Tests
 

@@ -27,7 +27,7 @@
 // host worker accepts every target: host and target axes
 // are independent (cross-surjective).
 //
-// A metasign.ms beside the input (or in --pkgs) whose entry
+// A option.ms beside the input (or in --pkgs) whose entry
 // is the input governs defaults: options.target/mode stand
 // unless the CLI says otherwise, and its linker/targets
 // description heads native IR. *.ms is yaml-equivalent
@@ -92,7 +92,7 @@ function main(argv) {
   }
   if (!input) { console.error(USAGE); process.exit(2); }
   if (!existsSync(input)) { console.error(`sign: no such input ${input}`); process.exit(1); }
-  // Metasign defaults: the folder's *.ms declaration stands
+  // Option defaults: the folder's *.ms declaration stands
   // where the CLI is silent. Without --pkgs, a metasign
   // beside the input naming it as entry also makes its
   // folder the pkgs folder (the assembly it declares).
@@ -103,7 +103,7 @@ function main(argv) {
     const o = meta.options ?? {};
     if (!targetGiven && o.target) target = o.target;
     // Declared options stand where the CLI is silent, so a
-    // folder with metasign.ms needs no command-line options:
+    // folder with option.ms needs no command-line options:
     // `sign main.sn` alone carries target/mode/out/st/quiet.
     const cliLlvm = llvm;
     if (o.llvm) llvm = true;
@@ -143,13 +143,13 @@ function main(argv) {
     const linker = meta?.linker;
     const linkLine = linker
       ? `; sign linker: ${linker.cc ?? "clang"}${linker.args?.length ? " " + linker.args.join(" ") : ""}` +
-        `${linker.sysroot ? ` --sysroot=${linker.sysroot}` : ""} (metasign.ms)\n`
+        `${linker.sysroot ? ` --sysroot=${linker.sysroot}` : ""} (option.ms)\n`
       : "";
     const optLine = meta?.options?.opt
-      ? `; sign options.opt: ${meta.options.opt} (declared in metasign.ms; emitter application is a later slice)\n`
+      ? `; sign options.opt: ${meta.options.opt} (declared in option.ms; emitter application is a later slice)\n`
       : "";
     const cpuLine = t.cpu || t.features
-      ? `; sign target cpu: ${t.cpu ?? "-"} features: ${t.features ?? "-"} (metasign.ms)\n`
+      ? `; sign target cpu: ${t.cpu ?? "-"} features: ${t.features ?? "-"} (option.ms)\n`
       : "";
     ir = `; sign --target ${target} (link with clang/lld for ${t.triple})\n` +
       linkLine + optLine + cpuLine +

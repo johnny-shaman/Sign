@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -47,11 +47,11 @@ test("metasign: selfhost declaration reads and agrees with main.sn", () => {
 });
 
 test("metasign: the file is an ordinary Sign structure", () => {
-  const src = readFileSync(join(SELFHOST, "metasign.ms"), "utf8");
+  const src = readFileSync(join(SELFHOST, "option.ms"), "utf8");
   const { values } = evaluateProgram(
-    `${src}\nmetasign ' entry\n(metasign ' modules) ' 0\n(metasign ' face) ' 2` +
-    `\n(metasign ' options) ' target\n(metasign ' linker) ' cc` +
-    `\n((metasign ' targets) ' x64) ' triple`,
+    `${src}\noption ' entry\n(option ' modules) ' 0\n(option ' exports) ' 2` +
+    `\n(option ' options) ' target\n(option ' linker) ' cc` +
+    `\n((option ' targets) ' x64) ' triple`,
   );
   const lines = values
     .filter((v) => !v.text.includes(" : "))
@@ -79,7 +79,7 @@ test("metasign: unknown fields and disagreements are loud", () => {
   // Spread disagreement with the entry source.
   assert.throws(() => checkMetasign(dir, meta, "b@~\n"), /disagree with the entry spread/);
   // Missing face definition.
-  assert.throws(() => checkMetasign(dir, meta, "a@~\n#y : 2\n"), /face name x is not defined/);
+  assert.throws(() => checkMetasign(dir, meta, "a@~\n#y : 2\n"), /exported name x is not defined/);
   // The agreeing folder stands; a folder without metasign is plain.
   assert.equal(checkMetasign(dir, meta, "a@~\n#x : 2\n"), meta);
   assert.equal(readMetasign(dir), null);
@@ -110,7 +110,7 @@ test("metasign: *.ms yaml-equivalent options/linker/targets", () => {
     "\t\t\tcpu: `x86-64-v2`",
     "",
   ].join("\n");
-  const meta = parseMetasign(ms, "metasign.ms");
+  const meta = parseMetasign(ms, "option.ms");
   assert.deepEqual(meta.options, {
     target: "x64", mode: "direct", opt: "O2", out: "build/main.ll", quiet: true,
   });
@@ -126,17 +126,17 @@ test("metasign: *.ms yaml-equivalent options/linker/targets", () => {
   );
   // Both spellings in one folder is a loud ambiguity.
   const dir = mkdtempSync(join(tmpdir(), "metasign-ms-"));
-  writeFileSync(join(dir, "metasign.ms"), ms);
+  writeFileSync(join(dir, "option.ms"), ms);
   assert.deepEqual(readMetasign(dir), meta);
-  writeFileSync(join(dir, "metasign.sn"), ms);
-  assert.throws(() => readMetasign(dir), /both metasign\.ms and metasign\.sn/);
+  writeFileSync(join(dir, "metasign.ms"), ms);
+  assert.throws(() => readMetasign(dir), /both option\.ms and metasign\.ms/);
 });
 
 test("metasign: driver defaults from *.ms, CLI wins, header names linker/target", () => {
   const dir = mkdtempSync(join(tmpdir(), "metasign-driver-"));
   writeFileSync(join(dir, "a.sn"), "#y : 1\n");
   writeFileSync(join(dir, "main.sn"), "a@~\n#x : 2\n");
-  writeFileSync(join(dir, "metasign.ms"), [
+  writeFileSync(join(dir, "option.ms"), [
     "#metasign:",
     "\tentry: `main`",
     "\tmodules: [`a`]",
@@ -179,13 +179,13 @@ test("metasign: driver defaults from *.ms, CLI wins, header names linker/target"
   const env = { ...process.env, SIGN_WORKER: worker };
   writeFileSync(join(dir, "main.st"), "");
   const out = join(dir, "declared.ll");
-  // No command-line options at all: metasign.ms beside the
+  // No command-line options at all: option.ms beside the
   // input governs target/mode/out/st/quiet/llvm.
   const stdout = execFileSync(process.execPath, [sign, join(dir, "main.sn")], { env });
   assert.equal(stdout.toString(), "");
   const ir = readFileSync(out, "utf8");
   assert.match(ir, /^; sign --target x64/m);
-  assert.match(ir, /; sign linker: clang -O2 -lm \(metasign\.ms\)/);
+  assert.match(ir, /; sign linker: clang -O2 -lm \(option\.ms\)/);
   assert.match(ir, /; sign options\.opt: O2/);
   assert.match(ir, /; sign target cpu: x86-64-v2/);
   assert.match(ir, /target triple = "x86_64-unknown-linux-musl"/);
@@ -193,4 +193,87 @@ test("metasign: driver defaults from *.ms, CLI wins, header names linker/target"
   execFileSync(process.execPath,
     [sign, join(dir, "main.sn"), "--target", "aarch64", "-o", out, "--quiet"], { env });
   assert.match(readFileSync(out, "utf8"), /target triple = "aarch64-unknown-linux-gnu"/);
+});
+
+test("option.ms: hierarchy child wins, parent settings inherit, imports lower", () => {
+  const root = mkdtempSync(join(tmpdir(), "option-hier-"));
+  const child = join(root, "child");
+  mkdirSync(child);
+  writeFileSync(join(root, "arch.ms"), [
+    "#option:",
+    "\toptions:",
+    "\t\ttarget: `x64`",
+    "\t\tmode: `cut`",
+    "\ttargets:",
+    "\t\tx64:",
+    "\t\t\ttriple: `x86_64-unknown-linux-musl`",
+    "\t\t\tdatalayout: `e-m:e-i64:64-S128`",
+    "\t\t\tcpu: `x86-64-v2`",
+    "",
+  ].join("\n"));
+  writeFileSync(join(root, "option.ms"), [
+    "#option:",
+    "\timports: [`arch.ms`]",
+    "\toptions:",
+    "\t\tmode: `split`",
+    "\t\tquiet: true",
+    "\tlinker:",
+    "\t\tcc: `clang`",
+    "",
+  ].join("\n"));
+  // Child without option.ms follows the parent's settings;
+  // assembly is not inherited.
+  assert.deepEqual(readMetasign(child), {
+    options: { target: "x64", mode: "split", quiet: true },
+    linker: { cc: "clang" },
+    targets: { x64: {
+      triple: "x86_64-unknown-linux-musl",
+      datalayout: "e-m:e-i64:64-S128", cpu: "x86-64-v2",
+    } },
+  });
+  // Child wins field by field; untouched parent fields stand.
+  writeFileSync(join(child, "option.ms"), [
+    "#option:",
+    "\toptions:",
+    "\t\ttarget: `aarch64`",
+    "\t\tquiet: false",
+    "\ttargets:",
+    "\t\tx64:",
+    "\t\t\ttriple: `x86_64-pc-linux-gnu`",
+    "\t\t\tdatalayout: `e-m:e-i64:64-S128`",
+    "",
+  ].join("\n"));
+  const merged = readMetasign(child);
+  assert.deepEqual(merged.options, { target: "aarch64", mode: "split", quiet: false });
+  assert.equal(merged.targets.x64.cpu, "x86-64-v2");
+  assert.equal(merged.targets.x64.triple, "x86_64-pc-linux-gnu");
+  // Settings-only declaration governs any input in the folder.
+  assert.deepEqual(metasignFor(child, join(child, "anything.sn")), merged);
+  // Import cycles and missing imports are loud.
+  writeFileSync(join(child, "option.ms"), "#option:\n\timports: [`loop.ms`]\n");
+  writeFileSync(join(child, "loop.ms"), "#option:\n\timports: [`option.ms`]\n");
+  assert.throws(() => readMetasign(child), /import cycle/);
+  writeFileSync(join(child, "option.ms"), "#option:\n\timports: [`nope.ms`]\n");
+  assert.throws(() => readMetasign(child), /does not exist/);
+  // exports and legacy face together is one-writing loud.
+  assert.throws(
+    () => parseMetasign("#option:\n\tentry: `main`\n\tmodules: [`a`]\n\tface: [`x`]\n\texports: [`x`]\n"),
+    /both face and exports/,
+  );
+});
+
+test("option.sn: the settings merge written in Sign, child wins", () => {
+  const src = readFileSync(join(process.cwd(), "bin/option.sn"), "utf8");
+  const { values } = evaluateProgram(
+    `${src}\nchild:\n\ttarget: \`aarch64\`\n\tquiet: 0\n` +
+    `parent:\n\ttarget: \`wasm\`\n\tmode: \`split\`\n\tquiet: 1\n` +
+    `(optionMerge child parent) ' target\n` +
+    `(optionMerge child parent) ' mode\n` +
+    `(optionMerge child parent) ' quiet\n` +
+    `(optionMerge child parent) ' opt`,
+  );
+  const lines = values
+    .filter((v) => !v.text.includes(" : "))
+    .map((v) => printValue(v.value as never));
+  assert.deepEqual(lines.slice(-4), ["`aarch64`", "`split`", "0", "!_"]);
 });

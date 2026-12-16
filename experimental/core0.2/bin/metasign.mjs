@@ -1,11 +1,11 @@
-// metasign — per-folder assembly declaration (linker-script
-// shape), read by the driver, never spread into the program.
+// option.ms — per-folder assembly/settings declaration
+// (linker-script shape), read by the driver, never spread
+// into the program. (The module keeps its metasign.mjs
+// name in this slice; the declaration file is option.ms,
+// legacy metasign.ms / metasign.sn still read, more than
+// one spelling in a folder is a loud ambiguity.)
 //
-// One file per folder, metasign.ms (the legacy spelling
-// metasign.sn is still read; both present is a loud
-// ambiguity), defining one structure:
-//
-//   #metasign:
+//   #option:
 //     entry: `main`
 //     modules: [`tools` `lexer` `parser`]
 //     face: [`bytes` `ir`]
@@ -32,6 +32,19 @@
 // the spread order (first-wins makes order semantic), face
 // is the exported names the folder promises.
 //
+// Hierarchy: a child folder's option.ms wins over its
+// parent's, field by field (options/linker per key,
+// targets per architecture per key); a folder without one
+// follows its parent for settings. Assembly (entry/
+// modules/exports) is the folder's own: it comes from the
+// folder's file or a file it imports, never silently from
+// an ancestor. imports: [`path.ms`] pulls another *.ms in
+// at lower priority (the importing file wins; cycles are
+// loud), so architecture descriptions can live in their
+// own file and be imported where they apply. exports is
+// the promised face (face is the legacy spelling; both
+// present is loud).
+//
 // options.target/mode/out/st/quiet/llvm are driver
 // defaults, so a declared folder needs no command-line
 // options at all (an explicit CLI flag still wins, the
@@ -47,18 +60,20 @@
 // mechanism. A folder without a metasign file is a plain
 // package folder (previous behaviour, unchanged).
 import { existsSync, readFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 
-export const METASIGN_FILE = "metasign.ms";
-export const METASIGN_FILES = ["metasign.ms", "metasign.sn"];
-const FIELDS = ["entry", "modules", "face", "options", "linker", "targets"];
+export const OPTION_FILE = "option.ms";
+export const OPTION_FILES = ["option.ms", "metasign.ms", "metasign.sn"];
+export const METASIGN_FILE = OPTION_FILE;
+export const METASIGN_FILES = OPTION_FILES;
+const FIELDS = ["entry", "modules", "face", "exports", "imports", "options", "linker", "targets"];
 const TARGET_NAMES = ["wasm", "x64", "aarch64", "riscv64"];
 const MODES = ["direct", "cut", "split"];
 const OPTS = ["O0", "O1", "O2", "O3"];
 const NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 function fail(where, msg) {
-  throw new Error(`metasign ${where}: ${msg}`);
+  throw new Error(`option.ms ${where}: ${msg}`);
 }
 
 // --- yaml-equivalent subset parser -------------------------
@@ -109,8 +124,8 @@ function parseTree(text, where) {
     lines.push({ indent, text: line.trim() });
   }
   if (!lines.length || lines[0].indent !== 0 ||
-      !/^#?metasign\s*:\s*$/.test(lines[0].text)) {
-    fail(where, "expected the metasign structure");
+      !/^#?(option|metasign)\s*:\s*$/.test(lines[0].text)) {
+    fail(where, "expected the option structure (#option:)");
   }
   let i = 1;
   const parseBlock = (minIndent) => {
@@ -145,7 +160,7 @@ function parseTree(text, where) {
   };
   const root = parseBlock(1);
   if (i !== lines.length) fail(where, `unreadable line: ${lines[i].text}`);
-  if (!(root instanceof Map)) fail(where, "metasign is a structure of fields");
+  if (!(root instanceof Map)) fail(where, "option is a structure of fields");
   return root;
 }
 
@@ -281,10 +296,11 @@ function parseTargets(node, where) {
   return out;
 }
 
-/** Parse metasign text (*.ms, or legacy metasign.sn) into
- *  { entry, modules, face, options?, linker?, targets? }.
- *  Loud on anything outside the slice. */
-export function parseMetasign(text, where = METASIGN_FILE) {
+/** Parse one option.ms text into a partial declaration.
+ *  A file may declare settings only (options/linker/
+ *  targets/imports); assembly fields are validated after
+ *  imports and hierarchy merge. Loud outside the slice. */
+export function parseOption(text, where = OPTION_FILE) {
   const root = parseTree(text, where);
   for (const k of root.keys()) {
     if (!FIELDS.includes(k)) {
@@ -292,47 +308,148 @@ export function parseMetasign(text, where = METASIGN_FILE) {
         `sections/operators/numbers/trust are later slices, not ignored)`);
     }
   }
-  for (const f of ["entry", "modules", "face"]) {
-    if (!root.has(f)) fail(where, `missing field ${f}`);
+  if (root.has("face") && root.has("exports")) {
+    fail(where, "both face and exports present; one writing (exports)");
   }
-  const entry = scalarOf(root.get("entry"), "entry", where, true);
-  if (typeof entry !== "string" || !NAME.test(entry)) {
-    fail(where, `entry is an identifier, got: ${entry}`);
+  const meta = {};
+  if (root.has("entry")) {
+    const entry = scalarOf(root.get("entry"), "entry", where, true);
+    if (typeof entry !== "string" || !NAME.test(entry)) {
+      fail(where, `entry is an identifier, got: ${entry}`);
+    }
+    meta.entry = entry;
   }
-  const modules = nameList(root.get("modules"), "modules", where);
-  const face = nameList(root.get("face"), "face", where);
-  if (modules.includes(entry)) fail(where, `entry ${entry} is also listed as a module`);
-  if (modules.includes("metasign")) fail(where, "metasign is assembly, not a module");
-  if (face.length === 0) fail(where, "face promises no exported name");
-  const meta = { entry, modules, face };
+  if (root.has("modules")) meta.modules = nameList(root.get("modules"), "modules", where);
+  const faceNode = root.get("exports") ?? root.get("face");
+  if (faceNode) {
+    meta.face = nameList(faceNode, "exports", where);
+    if (meta.face.length === 0) fail(where, "exports promises no exported name");
+  }
+  if (root.has("imports")) {
+    meta.imports = asList(root.get("imports"), "imports", where).map((n) => {
+      const v = scalarOf(n, "imports", where, true);
+      if (typeof v !== "string" || !/^[A-Za-z0-9_./-]+\.ms$/.test(v)) {
+        fail(where, `imports are *.ms paths, got: ${v}`);
+      }
+      return v;
+    });
+    if (new Set(meta.imports).size !== meta.imports.length) {
+      fail(where, "imports has a duplicate path");
+    }
+  }
+  if (meta.entry && meta.modules?.includes(meta.entry)) {
+    fail(where, `entry ${meta.entry} is also listed as a module`);
+  }
+  if (meta.modules?.includes("metasign") || meta.modules?.includes("option")) {
+    fail(where, "option is assembly, not a module");
+  }
   if (root.has("options")) meta.options = parseOptions(root.get("options"), where);
   if (root.has("linker")) meta.linker = parseLinker(root.get("linker"), where);
   if (root.has("targets")) meta.targets = parseTargets(root.get("targets"), where);
+  if (!Object.keys(meta).length) fail(where, "option declares nothing");
   return meta;
 }
 
-/** The folder's metasign file path, or null. Both spellings
- *  present is a loud ambiguity, never a silent choice. */
+function validateAssembly(meta, where) {
+  const present = ["entry", "modules", "face"].filter((f) => meta[f] !== undefined);
+  if (present.length && present.length !== 3) {
+    fail(where, `assembly declares entry/modules/exports together, got ${present.join("/")}`);
+  }
+  if (meta.entry && meta.modules.includes(meta.entry)) {
+    fail(where, `entry ${meta.entry} is also listed as a module`);
+  }
+  return meta;
+}
+
+/** Parse a complete assembly declaration (legacy entry
+ *  point; settings-only files go through readMetasign). */
+export function parseMetasign(text, where = OPTION_FILE) {
+  const meta = parseOption(text, where);
+  for (const f of ["entry", "modules", "face"]) {
+    if (meta[f] === undefined && !meta.imports) fail(where, `missing field ${f}`);
+  }
+  return validateAssembly(meta, where);
+}
+
+/** Merge declarations: overlay wins field by field.
+ *  options/linker merge per key, targets per architecture
+ *  per key; assembly fields replace whole. This is the
+ *  child-over-parent and importer-over-imported rule;
+ *  bin/option.sn carries the same merge in Sign. */
+export function mergeOption(base, overlay) {
+  if (!base) return overlay;
+  if (!overlay) return base;
+  const out = { ...base, ...overlay };
+  if (base.options || overlay.options) out.options = { ...base.options, ...overlay.options };
+  if (base.linker || overlay.linker) out.linker = { ...base.linker, ...overlay.linker };
+  if (base.targets || overlay.targets) {
+    out.targets = { ...base.targets };
+    for (const [arch, desc] of Object.entries(overlay.targets ?? {})) {
+      out.targets[arch] = { ...out.targets[arch], ...desc };
+    }
+  }
+  delete out.imports;
+  return out;
+}
+
+/** The folder's option file path, or null. More than one
+ *  spelling present is a loud ambiguity. */
 export function metasignPath(dir) {
-  const found = METASIGN_FILES.map((f) => join(dir, f)).filter((p) => existsSync(p));
-  if (found.length > 1) fail(dir, `both ${METASIGN_FILES.join(" and ")} present; one writing per folder`);
+  const found = OPTION_FILES.map((f) => join(dir, f)).filter((p) => existsSync(p));
+  if (found.length > 1) fail(dir, `both ${found.map((p) => basename(p)).join(" and ")} present; one writing per folder`);
   return found[0] ?? null;
 }
+export const optionPath = metasignPath;
 
-/** The folder's metasign, or null for a plain package folder. */
-export function readMetasign(dir) {
-  const path = metasignPath(dir);
-  if (!path) return null;
-  return parseMetasign(readFileSync(path, "utf8"), path);
+function readOptionFile(path, seen) {
+  const real = resolve(path);
+  if (seen.has(real)) fail(path, `import cycle through ${real}`);
+  if (!existsSync(real)) fail(path, `imported option file does not exist: ${real}`);
+  seen.add(real);
+  let meta = parseOption(readFileSync(real, "utf8"), real);
+  const imports = meta.imports ?? [];
+  delete meta.imports;
+  // Earlier imports win over later ones; the importing
+  // file wins over all of them.
+  for (const rel of [...imports].reverse()) {
+    meta = mergeOption(readOptionFile(join(dirname(real), rel), seen), meta);
+  }
+  seen.delete(real);
+  return meta;
 }
 
-/** Check the declaration against the folder and the entry
- *  source: module files exist, the entry's @~ spread order
- *  agrees with modules (both writings stand in this slice,
- *  asserted equal), and every face name is defined in the
- *  entry or a module. Loud on any disagreement. */
+/** The folder's declaration, or null for a plain folder.
+ *  Settings inherit from ancestors (nearest wins per
+ *  field); assembly comes only from the folder's own file
+ *  or its imports. A settings-only result has no entry. */
+export function readMetasign(dir) {
+  const localPath = metasignPath(dir);
+  let settings = null;
+  const ancestors = [];
+  for (let d = dirname(resolve(dir)); ; d = dirname(d)) {
+    ancestors.push(d);
+    if (dirname(d) === d) break;
+  }
+  for (const d of ancestors.reverse()) {
+    const p = metasignPath(d);
+    if (!p) continue;
+    const m = readOptionFile(p, new Set());
+    delete m.entry; delete m.modules; delete m.face;
+    if (Object.keys(m).length) settings = mergeOption(settings, m);
+  }
+  if (!localPath) return settings;
+  const local = readOptionFile(localPath, new Set());
+  return validateAssembly(mergeOption(settings, local), localPath);
+}
+export const readOption = readMetasign;
+
+/** Check the assembly against the folder and entry source:
+ *  module files exist, @~ spread order agrees with
+ *  modules, every exported name is defined. Settings-only
+ *  declarations have nothing to check. */
 export function checkMetasign(dir, meta, entrySource) {
-  const where = metasignPath(dir) ?? join(dir, METASIGN_FILE);
+  if (!meta.entry) return meta;
+  const where = metasignPath(dir) ?? join(dir, OPTION_FILE);
   const sources = [entrySource];
   for (const name of meta.modules) {
     const path = join(dir, `${name}.sn`);
@@ -347,21 +464,22 @@ export function checkMetasign(dir, meta, entrySource) {
   for (const name of meta.face) {
     const def = new RegExp(`^#?${name}\\s*[:?]`, "m");
     if (!sources.some((s) => def.test(s))) {
-      fail(where, `face name ${name} is not defined in ${meta.entry}.sn or its modules`);
+      fail(where, `exported name ${name} is not defined in ${meta.entry}.sn or its modules`);
     }
   }
   return meta;
 }
 
-/** If pkgsDir carries a metasign whose entry is the source
- *  being compiled, validate it and return it; otherwise
- *  null (plain folder, or another entry borrowing the
- *  folder as packages — metasign governs its own assembly
- *  only in this slice). */
+/** The declaration governing srcPath in pkgsDir: its own
+ *  assembly when the source is the entry, settings-only
+ *  when no assembly is declared for the folder, null when
+ *  another entry's assembly is being borrowed. */
 export function metasignFor(pkgsDir, srcPath) {
   if (!pkgsDir) return null;
   const meta = readMetasign(pkgsDir);
   if (!meta) return null;
+  if (!meta.entry) return meta;
   if (basename(srcPath) !== `${meta.entry}.sn`) return null;
   return checkMetasign(pkgsDir, meta, readFileSync(srcPath, "utf8"));
 }
+export const optionFor = metasignFor;
