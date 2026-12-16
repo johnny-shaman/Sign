@@ -15,7 +15,7 @@
  * the wasm driver: stage1 -> words, analyze -> cut words +
  * side JSON, gen -> output bytes. The phase serializer is a
  * port of src/phaseio.ts (structure-aware, loud on unknown
- * shapes); merge stays in the JS driver.
+ * shapes); merge is bin/merge.sn, not yet wired in.
  *
  * Modes:
  *   worker bytes   --src f [--pkgs dir] [--st f] --out f
@@ -32,6 +32,19 @@
  *     write it as words; only the src input cell is set
  *     unless --full-inputs also sets pkgs/stText empty)
  * Prints one JSON stats line (heap, rss_kb, ms) on stdout.
+ *
+ * The same binary is also the sign CLI (slice A of the
+ * CLI-standalone design, probes/auto-node/cli-design.md):
+ * invoked with anything but an internal mode followed by
+ * its flags, it runs a light cli parent — argv, report,
+ * IR header — before any mmap, and fork/execs itself in
+ * the internal modes per phase. bin/sign still points at
+ * the Node driver while this is exercised side-by-side.
+ * Named loud limits: a folder declaration (option.ms /
+ * metasign.ms / metasign.sn in the governing folder or
+ * an ancestor) and --split are refused by name, never
+ * silently read differently; the C option.ms reader and
+ * the merge wiring are the later pieces.
  */
 #define _GNU_SOURCE
 #include <dirent.h>
@@ -49,6 +62,7 @@
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -733,8 +747,502 @@ static void *run(void *arg) {
   return NULL;
 }
 
+/* ---- sign CLI parent (slice A) ------------------------------
+ * Runs in the main thread before the mmap/pthread setup:
+ * argv and defaults of bin/sign.mjs, phase orchestration
+ * by fork/exec of this same binary in its internal modes,
+ * sha256 report, IR header. The parent never mmaps, never
+ * creates a heap file, and never forks from a thread. */
+#if defined(__x86_64__)
+#define CLI_HOST "x64"
+#elif defined(__aarch64__)
+#define CLI_HOST "aarch64"
+#elif defined(__riscv) && __riscv_xlen == 64
+#define CLI_HOST "riscv64"
+#else
+#define CLI_HOST "unknown"
+#endif
+
+static const char *cli_usage_text =
+  "sign — Sign compiler driver (native worker, host " CLI_HOST ")\n"
+  "usage: sign input.sn [-o out] [--target wasm|x64|aarch64|riscv64]\n"
+  "             [--st file.st] [--pkgs dir] [--split | --cut] [--quiet]\n"
+  "       sign --llvm input.sn [-o out.ll] [--target x64|aarch64|riscv64]\n"
+  "       sign --version | --help\n";
+
+/* Built-in target table: a second copy beside
+ * bin/wasm2llvm.mjs TARGETS, pinned by test/cli.test.ts
+ * header assertions for all three targets. Declared
+ * targets in option.ms override it in the JS driver; the
+ * native CLI refuses declarations for now (named limit),
+ * so only the built-in table stands here. */
+static const struct { const char *name, *triple, *datalayout; } cli_targets[] = {
+  { "x64", "x86_64-pc-linux-gnu",
+    "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128" },
+  { "aarch64", "aarch64-unknown-linux-gnu",
+    "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128" },
+  { "riscv64", "riscv64-unknown-elf",
+    "e-m:e-p:64:64-i64:64-i128:128-n64-S128" },
+};
+
+/* SHA-256 (own implementation: no -lcrypto link dep). */
+typedef struct { uint32_t h[8]; uint64_t len; unsigned char buf[64]; size_t n; } Sha256;
+static const uint32_t sha_k[64] = {
+  0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+  0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+  0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+  0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+  0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+  0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+  0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+  0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2 };
+#define SHA_ROR(x, n) (((x) >> (n)) | ((x) << (32 - (n))))
+static void sha_block(Sha256 *s, const unsigned char *p) {
+  uint32_t w[64];
+  for (int i = 0; i < 16; i++)
+    w[i] = (uint32_t)p[4*i] << 24 | (uint32_t)p[4*i+1] << 16 |
+           (uint32_t)p[4*i+2] << 8 | p[4*i+3];
+  for (int i = 16; i < 64; i++) {
+    uint32_t s0 = SHA_ROR(w[i-15],7) ^ SHA_ROR(w[i-15],18) ^ (w[i-15] >> 3);
+    uint32_t s1 = SHA_ROR(w[i-2],17) ^ SHA_ROR(w[i-2],19) ^ (w[i-2] >> 10);
+    w[i] = w[i-16] + s0 + w[i-7] + s1;
+  }
+  uint32_t a=s->h[0],b=s->h[1],c=s->h[2],d=s->h[3],
+           e=s->h[4],f=s->h[5],g=s->h[6],h=s->h[7];
+  for (int i = 0; i < 64; i++) {
+    uint32_t s1 = SHA_ROR(e,6) ^ SHA_ROR(e,11) ^ SHA_ROR(e,25);
+    uint32_t ch = (e & f) ^ (~e & g);
+    uint32_t t1 = h + s1 + ch + sha_k[i] + w[i];
+    uint32_t s0 = SHA_ROR(a,2) ^ SHA_ROR(a,13) ^ SHA_ROR(a,22);
+    uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
+    uint32_t t2 = s0 + maj;
+    h=g; g=f; f=e; e=d+t1; d=c; c=b; b=a; a=t1+t2;
+  }
+  s->h[0]+=a; s->h[1]+=b; s->h[2]+=c; s->h[3]+=d;
+  s->h[4]+=e; s->h[5]+=f; s->h[6]+=g; s->h[7]+=h;
+}
+static void sha256_hex(const unsigned char *data, long n, char out[65]) {
+  Sha256 s = { {0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,
+                 0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19}, 0, {0}, 0 };
+  s.len = n;
+  while (n >= 64) { sha_block(&s, data); data += 64; n -= 64; }
+  memcpy(s.buf, data, n); s.n = n;
+  s.buf[s.n++] = 0x80;
+  if (s.n > 56) { memset(s.buf + s.n, 0, 64 - s.n); sha_block(&s, s.buf); s.n = 0; }
+  memset(s.buf + s.n, 0, 56 - s.n);
+  uint64_t bits = s.len * 8;
+  for (int i = 0; i < 8; i++) s.buf[56 + i] = (unsigned char)(bits >> (56 - 8 * i));
+  sha_block(&s, s.buf);
+  for (int i = 0; i < 8; i++)
+    snprintf(out + 8 * i, 9, "%08x", s.h[i]);
+}
+
+/* Lexical path helpers (JS resolve() is lexical; symlinked
+ * ancestors follow the spelling, not the inode). */
+static char *cli_join(const char *dir, const char *name) {
+  if (strcmp(dir, ".") == 0) return strdup(name);
+  size_t dl = strlen(dir);
+  char *out = malloc(dl + strlen(name) + 2);
+  sprintf(out, "%s%s%s", dir, dl && dir[dl-1] == '/' ? "" : "/", name);
+  return out;
+}
+static char *cli_dirname(const char *path) {
+  const char *slash = strrchr(path, '/');
+  if (!slash) return strdup(".");
+  if (slash == path) return strdup("/");
+  return strndup(path, slash - path);
+}
+static char *cli_abs_norm(const char *path) {
+  char *abs;
+  if (path[0] == '/') abs = strdup(path);
+  else {
+    char cwd[4096];
+    if (!getcwd(cwd, sizeof cwd)) { perror("getcwd"); exit(1); }
+    abs = cli_join(cwd, path);
+  }
+  /* Normalize . and .. components lexically. */
+  char **parts = NULL; int np = 0, cap = 0;
+  char *save = NULL;
+  for (char *tok = strtok_r(abs, "/", &save); tok;
+       tok = strtok_r(NULL, "/", &save)) {
+    if (strcmp(tok, ".") == 0) continue;
+    if (strcmp(tok, "..") == 0) { if (np) np--; continue; }
+    if (np == cap) { cap = cap ? cap * 2 : 16; parts = realloc(parts, cap * sizeof(char *)); }
+    parts[np++] = tok;
+  }
+  size_t total = 2;
+  for (int i = 0; i < np; i++) total += strlen(parts[i]) + 1;
+  char *out = malloc(total); out[0] = 0;
+  if (!np) strcpy(out, "/");
+  for (int i = 0; i < np; i++) { strcat(out, "/"); strcat(out, parts[i]); }
+  free(parts); free(abs);
+  return out;
+}
+/* A declaration in the governing folder or any ancestor:
+ * the JS driver would read it (settings inherit, assembly
+ * governs its entry). Until the C reader lands, refuse by
+ * name rather than compile under different defaults. */
+static char *cli_declaration_found(const char *meta_dir) {
+  static const char *names[] = { "option.ms", "metasign.ms", "metasign.sn" };
+  char *dir = cli_abs_norm(meta_dir);
+  for (;;) {
+    for (int i = 0; i < 3; i++) {
+      char *p = cli_join(dir, names[i]);
+      if (access(p, F_OK) == 0) { free(dir); return p; }
+      free(p);
+    }
+    if (strcmp(dir, "/") == 0) break;
+    char *parent = cli_dirname(dir);
+    free(dir); dir = parent;
+  }
+  free(dir);
+  return NULL;
+}
+
+static char *cli_self_path(const char *argv0) {
+  char buf[4096];
+  ssize_t n = readlink("/proc/self/exe", buf, sizeof buf - 1);
+  if (n > 0) {
+    buf[n] = 0;
+    char *suffix = strstr(buf, " (deleted)");
+    if (suffix && suffix[10] == 0) *suffix = 0;
+    return strdup(buf);
+  }
+  return strdup(argv0);
+}
+
+/* One phase child: stdout to /dev/null (stats JSON is for
+ * the ladder driver invoking internal modes directly),
+ * stderr inherited. Returns 0, or reports and returns 1. */
+static int cli_run_phase(const char *self, const char *label, char *const args[]) {
+  if (getenv("SIGN_CLI_TRACE")) {
+    fprintf(stderr, "sign-cli trace:");
+    for (int i = 0; args[i]; i++) fprintf(stderr, " %s", args[i]);
+    fprintf(stderr, "\n");
+  }
+  pid_t pid = fork();
+  if (pid < 0) { perror("fork"); return 1; }
+  if (pid == 0) {
+    int devnull = open("/dev/null", O_WRONLY);
+    if (devnull >= 0) { dup2(devnull, 1); close(devnull); }
+    execv(self, args);
+    perror(self);
+    _exit(127);
+  }
+  int status;
+  while (waitpid(pid, &status, 0) < 0)
+    if (errno != EINTR) { perror("waitpid"); return 1; }
+  if (WIFEXITED(status) && WEXITSTATUS(status) == 0) return 0;
+  if (WIFSIGNALED(status))
+    fprintf(stderr, "sign: %s failed (signal %d)\n", label, WTERMSIG(status));
+  else
+    fprintf(stderr, "sign: %s failed (exit %d)\n", label, WEXITSTATUS(status));
+  return 1;
+}
+
+static unsigned char *cli_read(const char *path, long *len_out) {
+  FILE *f = fopen(path, "rb");
+  if (!f) { fprintf(stderr, "sign: cannot read %s: %s\n", path, strerror(errno)); return NULL; }
+  fseek(f, 0, SEEK_END);
+  long n = ftell(f);
+  fseek(f, 0, SEEK_SET);
+  unsigned char *buf = malloc(n + 1);
+  if (n && fread(buf, 1, n, f) != (size_t)n) {
+    fprintf(stderr, "sign: short read %s\n", path); fclose(f); free(buf); return NULL;
+  }
+  fclose(f); buf[n] = 0;
+  *len_out = n;
+  return buf;
+}
+static int cli_write(const char *path, const void *buf, long n) {
+  FILE *f = fopen(path, "wb");
+  if (!f) { fprintf(stderr, "sign: cannot write %s: %s\n", path, strerror(errno)); return 1; }
+  if (n && fwrite(buf, 1, n, f) != (size_t)n) {
+    fprintf(stderr, "sign: short write %s\n", path); fclose(f); return 1;
+  }
+  fclose(f);
+  return 0;
+}
+
+/* Structural wasm check: magic, version, section ids and
+ * LEB lengths within bounds. Weaker than the JS driver's
+ * WebAssembly.Module type validation — named in
+ * bin/README.md; it catches truncation/corruption from
+ * our own compiler. */
+static int cli_wasm_structural(const unsigned char *b, long n) {
+  if (n < 8 || memcmp(b, "\0asm", 4) != 0) return 0;
+  if (b[4] != 1 || b[5] || b[6] || b[7]) return 0;
+  long i = 8;
+  while (i < n) {
+    unsigned id = b[i++];
+    if (id > 13) return 0;
+    uint64_t size = 0; int shift = 0;
+    for (;;) {
+      if (i >= n || shift > 28) return 0;
+      unsigned byte = b[i++];
+      size |= (uint64_t)(byte & 0x7f) << shift;
+      if (!(byte & 0x80)) break;
+      shift += 7;
+    }
+    if (size > (uint64_t)(n - i)) return 0;
+    i += (long)size;
+  }
+  return i == n;
+}
+
+/* Words file (length + code points) -> UTF-8 text. */
+static char *cli_words_to_text(const unsigned char *buf, long len, long *out_len) {
+  if (len < 8 || len % 8) return NULL;
+  int64_t count;
+  memcpy(&count, buf, 8);
+  if (count < 0 || len < 8 * (count + 1)) return NULL;
+  char *out = malloc(4 * count + 1);
+  long o = 0;
+  for (int64_t i = 0; i < count; i++) {
+    int64_t cp;
+    memcpy(&cp, buf + 8 * (i + 1), 8);
+    if (cp < 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) {
+      free(out); return NULL;
+    }
+    if (cp < 0x80) out[o++] = (char)cp;
+    else if (cp < 0x800) {
+      out[o++] = (char)(0xc0 | (cp >> 6));
+      out[o++] = (char)(0x80 | (cp & 0x3f));
+    } else if (cp < 0x10000) {
+      out[o++] = (char)(0xe0 | (cp >> 12));
+      out[o++] = (char)(0x80 | ((cp >> 6) & 0x3f));
+      out[o++] = (char)(0x80 | (cp & 0x3f));
+    } else {
+      out[o++] = (char)(0xf0 | (cp >> 18));
+      out[o++] = (char)(0x80 | ((cp >> 12) & 0x3f));
+      out[o++] = (char)(0x80 | ((cp >> 6) & 0x3f));
+      out[o++] = (char)(0x80 | (cp & 0x3f));
+    }
+  }
+  out[o] = 0;
+  *out_len = o;
+  return out;
+}
+
+static int cli_main(int argc, char **argv) {
+  const char *input = NULL, *out = NULL, *st_path = NULL, *pkgs_dir = NULL;
+  const char *mode = "direct", *target = "wasm";
+  int quiet = 0, llvm = 0;
+  for (int i = 1; i < argc; i++) {
+    const char *a = argv[i];
+    /* Sequential processing, as sign.mjs: --help before an
+     * unknown flag wins, after it loses. A flag missing
+     * its value is usage here (JS silently defaults —
+     * tightening, named). */
+    #define CLI_VALUE(dst) do { \
+      if (i + 1 >= argc) { \
+        fprintf(stderr, "sign: %s needs a value\n%s", a, cli_usage_text); \
+        return 2; \
+      } \
+      dst = argv[++i]; \
+    } while (0)
+    if (strcmp(a, "--help") == 0 || strcmp(a, "-h") == 0) {
+      fputs(cli_usage_text, stdout); return 0;
+    } else if (strcmp(a, "--version") == 0) {
+      char *self = cli_self_path(argv[0]);
+      printf("sign native worker driver (host %s, worker %s)\n", CLI_HOST, self);
+      free(self); return 0;
+    } else if (strcmp(a, "-o") == 0) CLI_VALUE(out);
+    else if (strcmp(a, "--st") == 0) CLI_VALUE(st_path);
+    else if (strcmp(a, "--pkgs") == 0) CLI_VALUE(pkgs_dir);
+    else if (strcmp(a, "--target") == 0) CLI_VALUE(target);
+    else if (strcmp(a, "--llvm") == 0) llvm = 1;
+    else if (strcmp(a, "--split") == 0) mode = "split";
+    else if (strcmp(a, "--cut") == 0) mode = "cut";
+    else if (strcmp(a, "--quiet") == 0 || strcmp(a, "-q") == 0) quiet = 1;
+    else if (a[0] == '-') {
+      fprintf(stderr, "sign: unknown option %s\n%s", a, cli_usage_text);
+      return 2;
+    } else if (!input) input = a;
+    else {
+      fprintf(stderr, "sign: unexpected argument %s\n%s", a, cli_usage_text);
+      return 2;
+    }
+    #undef CLI_VALUE
+  }
+  if (!input) { fputs(cli_usage_text, stderr); return 2; }
+  if (access(input, F_OK) != 0) {
+    fprintf(stderr, "sign: no such input %s\n", input);
+    return 1;
+  }
+  char *input_dir = cli_dirname(input);
+  const char *meta_dir = pkgs_dir ? pkgs_dir : input_dir;
+  char *decl = cli_declaration_found(meta_dir);
+  if (decl) {
+    fprintf(stderr,
+      "sign: %s governs this folder and the native CLI does not read "
+      "option.ms yet (named limit, later slice); use bin/sign "
+      "(Node driver) for this folder\n", decl);
+    free(decl); free(input_dir);
+    return 1;
+  }
+  const void *tgt = NULL;
+  for (size_t i = 0; i < sizeof cli_targets / sizeof cli_targets[0]; i++)
+    if (strcmp(target, cli_targets[i].name) == 0) tgt = &cli_targets[i];
+  if (strcmp(target, "wasm") != 0 && !tgt) {
+    fprintf(stderr, "sign: unknown target %s (wasm|x64|aarch64|riscv64)\n", target);
+    free(input_dir);
+    return 2;
+  }
+  if (llvm && strcmp(target, "wasm") == 0) {
+    target = CLI_HOST;
+    tgt = NULL;
+    for (size_t i = 0; i < sizeof cli_targets / sizeof cli_targets[0]; i++)
+      if (strcmp(target, cli_targets[i].name) == 0) tgt = &cli_targets[i];
+    if (!tgt) { target = "x64"; tgt = &cli_targets[0]; }
+  }
+  if (strcmp(target, "wasm") != 0) llvm = 1;
+  if (llvm && strcmp(mode, "direct") != 0) {
+    fprintf(stderr, "sign: --llvm is direct-mode only (named limit: "
+      "--split/--cut phase files carry stage1 for bytes generation, not ir)\n");
+    free(input_dir);
+    return 2;
+  }
+  if (strcmp(mode, "split") == 0) {
+    fprintf(stderr,
+      "sign: --split is not in the native CLI yet (merge wiring is a "
+      "later slice); use bin/sign (Node driver) for split\n");
+    free(input_dir);
+    return 1;
+  }
+  char *out_alloc = NULL;
+  if (!out) {
+    const char *base = strrchr(input, '/');
+    base = base ? base + 1 : input;
+    char *stem = strdup(base);
+    size_t bl = strlen(stem);
+    if (bl > 3 && strcmp(stem + bl - 3, ".sn") == 0) stem[bl - 3] = 0;
+    char *name = malloc(strlen(stem) + 8);
+    sprintf(name, "%s.%s", stem, llvm ? "ll" : "wasm");
+    out_alloc = cli_join(input_dir, name);
+    out = out_alloc;
+    free(stem); free(name);
+  }
+  char *self = cli_self_path(argv[0]);
+  const char *tmpbase = getenv("TMPDIR");
+  if (!tmpbase || !*tmpbase) tmpbase = "/tmp";
+  char *tmpl = cli_join(tmpbase, "sign-native-XXXXXX");
+  char *dir = mkdtemp(tmpl);
+  if (!dir) { perror("mkdtemp"); free(tmpl); return 1; }
+  static const char *tmp_names[] = {
+    "out.wasm", "out.words", "stage1.words", "cut.words", "cut.json",
+  };
+  long long start = now_ms();
+  int rc = 1;
+  unsigned char *result = NULL; long result_len = 0;
+  char *tmp_out = cli_join(dir, llvm ? "out.words" : "out.wasm");
+  if (strcmp(mode, "direct") == 0) {
+    char *args[10]; int ai = 0;
+    args[ai++] = self;
+    args[ai++] = (char *)(llvm ? "ir" : "bytes");
+    args[ai++] = "--src"; args[ai++] = (char *)input;
+    args[ai++] = "--out"; args[ai++] = tmp_out;
+    if (pkgs_dir) { args[ai++] = "--pkgs"; args[ai++] = (char *)pkgs_dir; }
+    if (st_path) { args[ai++] = "--st"; args[ai++] = (char *)st_path; }
+    args[ai] = NULL;
+    if (cli_run_phase(self, llvm ? "ir" : "bytes", args) != 0) goto done;
+  } else { /* cut */
+    char *words = cli_join(dir, "stage1.words");
+    char *cut = cli_join(dir, "cut.words");
+    char *side = cli_join(dir, "cut.json");
+    char *args1[10]; int ai = 0;
+    args1[ai++] = self; args1[ai++] = "stage1";
+    args1[ai++] = "--src"; args1[ai++] = (char *)input;
+    args1[ai++] = "--out"; args1[ai++] = words;
+    if (pkgs_dir) { args1[ai++] = "--pkgs"; args1[ai++] = (char *)pkgs_dir; }
+    if (st_path) { args1[ai++] = "--st"; args1[ai++] = (char *)st_path; }
+    args1[ai] = NULL;
+    char *args2[] = { self, "analyze", "--words", words,
+                      "--cut", cut, "--side", side, NULL };
+    char *args3[] = { self, "gen", "--cut", cut,
+                      "--side", side, "--out", tmp_out, NULL };
+    int bad = cli_run_phase(self, "stage1", args1) != 0 ||
+              cli_run_phase(self, "analyze", args2) != 0 ||
+              cli_run_phase(self, "gen", args3) != 0;
+    free(words); free(cut); free(side);
+    if (bad) goto done;
+  }
+  result = cli_read(tmp_out, &result_len);
+  if (!result) goto done;
+  if (llvm) {
+    long ir_len;
+    char *ir = cli_words_to_text(result, result_len, &ir_len);
+    if (!ir || strncmp(ir, "; Sign-written LLVM emitter", 27) != 0) {
+      fprintf(stderr, "sign: ir export did not answer LLVM IR text\n");
+      free(ir);
+      goto done;
+    }
+    const char *triple = ((const struct { const char *name, *triple, *datalayout; } *)tgt)->triple;
+    const char *datalayout = ((const struct { const char *name, *triple, *datalayout; } *)tgt)->datalayout;
+    char header[1024];
+    int hn = snprintf(header, sizeof header,
+      "; sign --target %s (link with clang/lld for %s)\n"
+      "target datalayout = \"%s\"\ntarget triple = \"%s\"\n",
+      target, triple, datalayout, triple);
+    FILE *f = fopen(out, "wb");
+    if (!f) {
+      fprintf(stderr, "sign: cannot write %s: %s\n", out, strerror(errno));
+      free(ir);
+      goto done;
+    }
+    fwrite(header, 1, hn, f);
+    fwrite(ir, 1, ir_len, f);
+    fclose(f);
+    if (!quiet) {
+      /* Report over header+ir bytes, as the JS driver. */
+      unsigned char *whole = malloc(hn + ir_len);
+      memcpy(whole, header, hn);
+      memcpy(whole + hn, ir, ir_len);
+      char hex[65]; sha256_hex(whole, hn + ir_len, hex);
+      printf("%s: %ldB sha256 %s (llvm/%s, %lldms)\n",
+             out, hn + ir_len, hex, target, now_ms() - start);
+      free(whole);
+    }
+    free(ir);
+    rc = 0;
+  } else {
+    if (!cli_wasm_structural(result, result_len)) {
+      fprintf(stderr, "sign: output is not a valid wasm module "
+                      "(structural check; refused)\n");
+      goto done;
+    }
+    if (cli_write(out, result, result_len) != 0) goto done;
+    if (!quiet) {
+      char hex[65]; sha256_hex(result, result_len, hex);
+      printf("%s: %ldB sha256 %s (%s/wasm, %lldms)\n",
+             out, result_len, hex, mode, now_ms() - start);
+    }
+    rc = 0;
+  }
+done:
+  free(result);
+  free(tmp_out);
+  for (size_t i = 0; i < sizeof tmp_names / sizeof tmp_names[0]; i++) {
+    char *p = cli_join(dir, tmp_names[i]);
+    unlink(p); free(p);
+  }
+  rmdir(dir);
+  free(tmpl); free(self); free(out_alloc); free(input_dir);
+  return rc;
+}
+
 int main(int argc, char **argv) {
-  if (argc < 2) { fprintf(stderr, "usage: worker bytes|bytesNF|stage1|st|ir|analyze|gen|stub ...\n"); return 2; }
+  /* Internal modes are reserved only in worker shape
+   * (mode word followed by its flags); anything else is
+   * the sign CLI, run light before the mmap setup. */
+  static const char *modes[] = {
+    "bytes", "bytesNF", "stage1", "st", "ir", "analyze", "gen", "stub",
+  };
+  int worker_shape = 0;
+  if (argc >= 3 && argv[2][0] == '-' && argv[2][1] == '-')
+    for (size_t i = 0; i < sizeof modes / sizeof modes[0]; i++)
+      if (strcmp(argv[1], modes[i]) == 0) worker_shape = 1;
+  if (!worker_shape) return cli_main(argc, argv);
   /* File-backed by default: dirty heap pages evict to a
    * sparse temp file under memory pressure instead of
    * OOM-killing the worker (the sandbox has no swap/zram;

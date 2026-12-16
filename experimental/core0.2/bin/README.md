@@ -35,8 +35,22 @@ bin/sign --version
 Worker lookup: `$SIGN_WORKER`, else
 `bin/sign-worker-<host>`, else `bin/sign-worker`. An absent
 worker fails loudly with the build command. The wrapper
-needs Node; the worker itself is native. (Slice 2 ports
-the split merge into the worker for a fully native CLI.)
+needs Node; the worker itself is native.
+
+The worker binary is also the CLI (slice A of removing
+Node from the user path): invoked as
+`bin/sign-worker-<host> input.sn ...` it runs the same
+argv/report contract as `bin/sign` and fork/execs itself
+per phase, no Node involved. `bin/sign` still points at
+the Node driver while the native CLI is exercised
+side-by-side. Named loud limits of the native CLI for
+now: a folder governed by `option.ms` (or legacy
+spellings, in the folder or an ancestor) and `--split`
+are refused by name — use `bin/sign` there; the C
+option.ms reader and the merge wiring are the later
+pieces. Its wasm validation is structural (magic,
+version, section bounds), weaker than the Node driver's
+full `WebAssembly.Module` check.
 
 Every host worker is a cross compiler, surjective onto
 all targets: `--target wasm` (default) emits a WASM module
