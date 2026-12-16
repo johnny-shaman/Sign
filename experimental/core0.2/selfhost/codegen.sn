@@ -297,7 +297,7 @@ genProloguePairSeats : [~sig] [~inputs] nd [~nmap] sb j [~cell] [~acc] ?
 
 genProloguePairSeat : [~sig] [~inputs] nd [~nmap] sb j [~seat] ?
 	seat ' 0 = 28 : genPrologueDefaultSeat sig inputs nd nmap sb j seat
-	catL [lg (2 * j + 1), byte 69, [4, 64], ic 0, [65, 0], byte 15, byte 11, lg (2 * j), ls (localOf nmap (seat ' 1)), lg (2 * j + 1), ls ((localOf nmap (seat ' 1)) + 1)]
+	catL [lg (2 * j + 1), [69, 4, 64, 66, 0, 65, 0, 15, 11], lg (2 * j), ls (localOf nmap (seat ' 1)), lg (2 * j + 1), ls ((localOf nmap (seat ' 1)) + 1)]
 
 genPrologueDefaultSeat : [~sig] [~inputs] nd [~nmap] sb j [tag id [~dtree] ~tl] ?
 	catL [lg (2 * j + 1), [4, 64], lg (2 * j), ls (localOf nmap id), lg (2 * j + 1), ls ((localOf nmap id) + 1), byte 5, genExpr2 sig inputs nd nmap sb 0 0 dtree, ls ((localOf nmap id) + 1), ls (localOf nmap id), byte 11]
@@ -320,7 +320,38 @@ genPrologueSeat : [~sig] [~inputs] nd [~nmap] sb j [~seat] ?
 	bindNameSeat nmap sb j (seat ' 1)
 
 genProjectSeat : [~sig] [~inputs] nd [~nmap] sb j [tag [~elems] ~tl] ?
-	(genProjectGo sig inputs nd nmap sb j elems 0 0 [0]) ' 1~
+	(genProjectStart sig inputs nd nmap sb j elems 0 [0]) ' 1~
+
+`括り座の射影の入口: 対象が構造体なら欄名で束縛し、列・数なら位置で束縛する (oracle: [y x] は構造体では名前、列では位置)。構造体の判定は長さの符号 (負の長さ) で、通常の器とは混ざらない`
+genProjectStart : [~sig] [~inputs] nd [~nmap] sb tgt [~elems] pd [~acc] ?
+	cat acc catL [lg tgt, callB (nd + 8), [4, 64], (genStructBinds nd nmap sb tgt elems pd elems 0 [0]) ' 1~, byte 5, (genProjectGo sig inputs nd nmap sb tgt elems pd 0 [0]) ' 1~, byte 11]
+
+`構造体の束縛: 名前要素は欄名で引き (無い欄は !_ )、スプレッドは名前要素で名指しされた欄を落とした残り (残りが無ければ !_ )、背骨再利用は位置の欄、入れ子の括りは !_ / 空で束縛する (oracle: [[x y]] を構造体に当てると !_ )`
+genStructBinds : nd [~nmap] sb tgt [~all] pd [~cell] pos [~acc] ?
+	cell ' 1 : genStructBinds nd nmap sb tgt all pd (tailC cell) (pos + 1) (cat acc (genStructBind nd nmap sb tgt all pd pos (headC cell)))
+	acc
+
+genStructBind : nd [~nmap] sb tgt [~all] pd pos [~el] ?
+	el ' 0 = 2 : catL [lg tgt, ic (el ' 1), callB (nd + 9), ls ((localOf nmap (el ' 1)) + 1), ls (localOf nmap (el ' 1))]
+	el ' 0 = 13 : genStructSpread nd nmap sb tgt all pd (el ' 1)
+	el ' 0 = 15 : catL [lg tgt, ic pos, callB (nd + 10), ls ((localOf nmap (el ' 1)) + 1), ls (localOf nmap (el ' 1)), [65, 1], ls ((localOf nmap (el ' 1)) + 1)]
+	el ' 0 = 14 : genStructVoidSub nmap el
+	catL [ic 0, ls (localOf nmap (el ' 1)), [65, 0], ls ((localOf nmap (el ' 1)) + 1)]
+
+genStructVoidSub : [~nmap] [tag [~sub] ~tl] ?
+	(genVoidGo nmap sub [0]) ' 1~
+
+`残りの欄: 名前要素の欄を1つずつ落とす (structDrop)。名前要素が無ければ構造体そのもの`
+genStructSpread : nd [~nmap] sb tgt [~all] pd id ?
+	catL [lg tgt, ls (projVL sb pd), [65, 1], ls (projPL sb pd), (genStructDrops nd sb pd all [0]) ' 1~, lg (projVL sb pd), ls (localOf nmap id), lg (projPL sb pd), ls ((localOf nmap id) + 1)]
+
+genStructDrops : nd sb pd [~cell] [~acc] ?
+	cell ' 1 : genStructDrops nd sb pd (tailC cell) (cat acc (genStructDropOne nd sb pd (headC cell)))
+	acc
+
+genStructDropOne : nd sb pd [~el] ?
+	el ' 0 = 2 : catL [lg (projPL sb pd), [4, 64], lg (projVL sb pd), ic (el ' 1), callB (nd + 12), ls (projPL sb pd), ls (projVL sb pd), byte 11]
+	(push [0] 0) ' 2~
 
 genProjectGo : [~sig] [~inputs] nd [~nmap] sb tgt [~cell] pd pos [~acc] ?
 	cell ' 1 : genProjectGo sig inputs nd nmap sb tgt (tailC cell) pd (pos + 1) (cat acc (genProjectElem sig inputs nd nmap sb tgt pd pos (headC cell)))
@@ -344,7 +375,7 @@ bindProjSpread : [~nmap] sb tgt pos id nd ?
 
 `入れ子の座の射影: 要素が在って値が0なら、それは数0であって器ではない (番地0に器は立たない)。helperGet の数圧縮は pos 0 で数自身を返すが、要素そのものが0のとき下の射影は get(0, 0) になって !_ を製造する — cons の終端 (尾の0、番兵 [0] の頭) がちょうどこの要素で、!_ が消費者を行進させる。0の要素は数の開きで束縛する: 先頭の座は要素の組そのもの、残りは !_、スプレッドは空。要素が無いときも同じ束縛で合う (組は (0, 0))。TS 段の emitOpening の同じ座の番と対`
 genProjectSub : [~sig] [~inputs] nd [~nmap] sb tgt pd pos [tag [~sub] ~tl] ?
-	catL [lg tgt, ic pos, callB (nd + 2), ls (projPL sb pd), ls (projVL sb pd), lg (projVL sb pd), byte 80, [4, 64], ((genScalarGo nd nmap sb pd sub 0 [0]) ' 1~), byte 5, ((genProjectGo sig inputs nd nmap sb (projVL sb pd) sub (pd + 1) 0 [0]) ' 1~), byte 11]
+	catL [lg tgt, ic pos, callB (nd + 10), ls (projPL sb pd), ls (projVL sb pd), lg (projVL sb pd), [80, 4, 64], ((genScalarGo nd nmap sb pd sub 0 [0]) ' 1~), [5], ((genProjectStart sig inputs nd nmap sb (projVL sb pd) sub (pd + 1) [0]) ' 1~), [11]]
 
 `数の開きの束縛: 先頭の座だけ要素の組 (projV, projP) を束縛し、残りは !_ (スプレッドは空の列)。入れ子の括りは先頭なら同じ開きを繰り返し、残りは全部 !_`
 genScalarGo : nd [~nmap] sb pd [~cell] pos [~acc] ?
@@ -385,7 +416,7 @@ genVoidSub : [~nmap] [tag [~sub] ~tl] ?
 genExpr2 : [~sig] [~inputs] nd [~nmap] sb depth bd [~tree] ?
 	tree ' 0 = 1 : catL [ic (tree ' 1), [65, 1]]
 	tree ' 0 = 21 : catL [ic (tree ' 1), [65, 1]]
-	tree ' 0 = 20 : catL [ic (tree ' 1), ic (tree ' 2), ic 32, [134, 132], [65, 1]]
+	tree ' 0 = 20 : catL [ic (tree ' 1), ic (tree ' 2), [66, 32, 134, 132, 65, 1]]
 	tree ' 0 = 22 : [66, 0, 65, 0]
 	tree ' 0 = 2 : genName2 sig inputs nd nmap sb depth tree
 	tree ' 0 = 3 : genArith sig inputs nd nmap sb depth bd tree
@@ -403,6 +434,9 @@ genExpr2 : [~sig] [~inputs] nd [~nmap] sb depth bd [~tree] ?
 	tree ' 0 = 18 : genSliceBounded sig inputs nd nmap sb depth bd tree
 	tree ' 0 = 24 : catL [lg (avL sb (tree ' 1)), lg (apL sb (tree ' 1))]
 	tree ' 0 = 25 : genProjInline sig inputs nd nmap sb depth tree
+	tree ' 0 = 26 : genStructD sig inputs nd nmap sb depth bd tree
+	tree ' 0 = 27 : genNameGet sig inputs nd nmap sb depth bd tree
+	tree ' 0 = 29 : genProjGuard sig inputs nd nmap sb depth tree
 	[66, 0, 65, 0]
 
 genName2 : [~sig] [~inputs] nd [~nmap] sb depth [tag nid ~tl] ?
@@ -427,7 +461,7 @@ genName2AllDefault : nd sb depth idx arity rel ?
 	catL [genVoidPairs arity, callB idx]
 
 genVoidPairs : arity ?
-	arity > 0 : catL [ic 0, [65, 0], genVoidPairs (arity - 1)]
+	arity > 0 : catL [[66, 0, 65, 0], genVoidPairs (arity - 1)]
 	(push [0] 0) ' 2~
 
 genName2Getter : nd sb depth idx rel ?
@@ -435,7 +469,7 @@ genName2Getter : nd sb depth idx rel ?
 	callB idx
 
 genName2Input : [~sig] [~inputs] nd [~nmap] sb nid ii ?
-	ii >= 0 : catL [ic (8 + 8 * ii), loadB 0, [65, 1]]
+	ii >= 0 : catL [ic (8 + 8 * ii), [41, 0, 0, 65, 1]]
 	[66, 0, 65, 0]
 
 genArith : [~sig] [~inputs] nd [~nmap] sb depth bd [tag opc [~lt] [~rt] ~tl] ?
@@ -450,11 +484,11 @@ genArithCombine : sb depth opc ?
 
 `除算: 0 で割れば !_ (FPU の除算に 0 を渡す前に弾く)。商は 0 方向へ切り捨てる`
 genDivCombine : sb depth ?
-	catL [lg (apL sb depth), lg (bpL sb depth), byte 113, ls (apL sb depth), lg (apL sb depth), [4, 64], lg (bvL sb depth), byte 80, [4, 64], [65, 0], ls (apL sb depth), byte 5, lg (avL sb depth), byte 185, lg (bvL sb depth), byte 185, byte 163, [252, 6], ls (avL sb depth), byte 11, byte 11, ldA sb depth]
+	catL [lg (apL sb depth), lg (bpL sb depth), [113], ls (apL sb depth), lg (apL sb depth), [4, 64], lg (bvL sb depth), [80, 4, 64, 65, 0], ls (apL sb depth), [5], lg (avL sb depth), [185], lg (bvL sb depth), [185, 163, 252, 6], ls (avL sb depth), [11, 11], ldA sb depth]
 
 `剰余: WASM に f64 の剰余は無いので fa - trunc(fa / fb) * fb で作る (符号は被除数に従う)`
 genModCombine : sb depth ?
-	catL [lg (apL sb depth), lg (bpL sb depth), byte 113, ls (apL sb depth), lg (apL sb depth), [4, 64], lg (bvL sb depth), byte 80, [4, 64], [65, 0], ls (apL sb depth), byte 5, lg (avL sb depth), byte 185, lg (avL sb depth), byte 185, lg (bvL sb depth), byte 185, byte 163, byte 157, lg (bvL sb depth), byte 185, byte 162, byte 161, [252, 6], ls (avL sb depth), byte 11, byte 11, ldA sb depth]
+	catL [lg (apL sb depth), lg (bpL sb depth), [113], ls (apL sb depth), lg (apL sb depth), [4, 64], lg (bvL sb depth), [80, 4, 64, 65, 0], ls (apL sb depth), [5], lg (avL sb depth), [185], lg (avL sb depth), [185], lg (bvL sb depth), [185, 163, 157], lg (bvL sb depth), [185, 162, 161, 252, 6], ls (avL sb depth), [11, 11], ldA sb depth]
 
 `比較の連鎖: 左が比較の木で、その符号が = / == でなければ、値の段の3項の読みで生成する ((a code1 b) opc c は、a code1 b と b opc c の両方が順序として立てば中 b、どちらかが等値族なら順序としては立たないので !_、どれか欠ければ !_)。a は左の比較そのものの答え (証人) で、左がさらに連鎖なら再帰で同じ読みになる (2 > 1 > 0 < 5 は 0)。左が = / == の時は通常の比較 (証人は左) のまま`
 genCmp : [~sig] [~inputs] nd [~nmap] sb depth bd [tag opc [~lt] [~rt] ~tl] ?
@@ -475,23 +509,104 @@ cmpOrdBytes : code xl yl ?
 	[65, 0]
 
 genCmpPlain : [~sig] [~inputs] nd [~nmap] sb depth bd opc [~lt] [~rt] ?
-	opc = 3361 | opc = 336161 : catL [genExpr2 sig inputs nd nmap sb (depth + 1) bd lt, stA sb depth, genExpr2 sig inputs nd nmap sb (depth + 1) bd rt, stB sb depth, lg (apL sb depth), ls (auxpL sb depth), lg (apL sb depth), lg (bpL sb depth), byte 115, lg (apL sb depth), lg (bpL sb depth), byte 113, lg (avL sb depth), lg (bvL sb depth), byte 82, byte 113, byte 114, ls (apL sb depth), lg (auxpL sb depth), byte 69, [4, 64], lg (bvL sb depth), ls (avL sb depth), byte 11, ldA sb depth]
+	opc = 3361 | opc = 336161 : catL [genExpr2 sig inputs nd nmap sb (depth + 1) bd lt, stA sb depth, genExpr2 sig inputs nd nmap sb (depth + 1) bd rt, stB sb depth, lg (apL sb depth), ls (auxpL sb depth), lg (apL sb depth), lg (bpL sb depth), [115], lg (apL sb depth), lg (bpL sb depth), [113], lg (avL sb depth), lg (bvL sb depth), [82, 113, 114], ls (apL sb depth), lg (auxpL sb depth), [69, 4, 64], lg (bvL sb depth), ls (avL sb depth), [11], ldA sb depth]
 	catL [genExpr2 sig inputs nd nmap sb (depth + 1) bd lt, stA sb depth, genExpr2 sig inputs nd nmap sb (depth + 1) bd rt, stB sb depth, lg (apL sb depth), lg (bpL sb depth), byte 113, lg (avL sb depth), lg (bvL sb depth), byte (cmpByte opc), byte 113, ls (apL sb depth), ldA sb depth]
 
 genAnd2 : [~sig] [~inputs] nd [~nmap] sb depth bd [tag [~lt] [~rt] ~tl] ?
 	catL [genExpr2 sig inputs nd nmap sb (depth + 1) bd lt, stA sb depth, genExpr2 sig inputs nd nmap sb (depth + 1) bd rt, stB sb depth, lg (bvL sb depth), ls (avL sb depth), lg (apL sb depth), lg (bpL sb depth), byte 113, ls (apL sb depth), ldA sb depth]
 
 genOr2 : [~sig] [~inputs] nd [~nmap] sb depth bd [tag [~lt] [~rt] ~tl] ?
-	catL [genExpr2 sig inputs nd nmap sb (depth + 1) bd lt, stA sb depth, genExpr2 sig inputs nd nmap sb (depth + 1) bd rt, stB sb depth, lg (apL sb depth), byte 69, [4, 64], lg (bvL sb depth), ls (avL sb depth), lg (bpL sb depth), ls (apL sb depth), byte 11, ldA sb depth]
+	catL [genExpr2 sig inputs nd nmap sb (depth + 1) bd lt, stA sb depth, genExpr2 sig inputs nd nmap sb (depth + 1) bd rt, stB sb depth, lg (apL sb depth), [69, 4, 64], lg (bvL sb depth), ls (avL sb depth), lg (bpL sb depth), ls (apL sb depth), [11], ldA sb depth]
 
 genGet2 : [~sig] [~inputs] nd [~nmap] sb depth bd [tag [~tt] pos ~tl] ?
-	catL [genExpr2 sig inputs nd nmap sb (depth + 1) bd tt, stA sb depth, lg (apL sb depth), [4, 0], lg (avL sb depth), ic pos, callB (nd + 2), byte 5, [66, 0], [65, 0], byte 11]
+	catL [genExpr2 sig inputs nd nmap sb (depth + 1) bd tt, stA sb depth, lg (apL sb depth), [4, 0], lg (avL sb depth), ic pos, callB (nd + 10), [5, 66, 0, 65, 0, 11]]
 
 genSliceOpen : [~sig] [~inputs] nd [~nmap] sb depth bd [tag [~tt] from ~tl] ?
-	catL [genExpr2 sig inputs nd nmap sb (depth + 1) bd tt, stA sb depth, lg (apL sb depth), [4, 0], lg (avL sb depth), ic from, ic -1, callB (nd + 3), byte 5, [66, 0], [65, 0], byte 11]
+	catL [genExpr2 sig inputs nd nmap sb (depth + 1) bd tt, stA sb depth, lg (apL sb depth), [4, 0], lg (avL sb depth), ic from, [66, 127], callB (nd + 11), [5, 66, 0, 65, 0, 11]]
 
 genSliceBounded : [~sig] [~inputs] nd [~nmap] sb depth bd [tag [~tt] [~lo] [~hi] ~tl] ?
-	catL [genExpr2 sig inputs nd nmap sb (depth + 1) bd tt, stA sb depth, genExpr2 sig inputs nd nmap sb (depth + 1) bd lo, stB sb depth, genExpr2 sig inputs nd nmap sb (depth + 1) bd hi, ls (auxpL sb depth), ls (auxL sb depth), lg (apL sb depth), lg (bpL sb depth), byte 113, lg (auxpL sb depth), byte 113, ls (apL sb depth), lg (apL sb depth), [4, 0], lg (avL sb depth), lg (bvL sb depth), lg (auxL sb depth), ic 1, byte 124, callB (nd + 3), byte 5, [66, 0], [65, 0], byte 11]
+	catL [genExpr2 sig inputs nd nmap sb (depth + 1) bd tt, stA sb depth, genExpr2 sig inputs nd nmap sb (depth + 1) bd lo, stB sb depth, genExpr2 sig inputs nd nmap sb (depth + 1) bd hi, ls (auxpL sb depth), ls (auxL sb depth), lg (apL sb depth), lg (bpL sb depth), [113], lg (auxpL sb depth), [113], ls (apL sb depth), lg (apL sb depth), [4, 0], lg (avL sb depth), lg (bvL sb depth), lg (auxL sb depth), [66, 1, 124], callB (nd + 11), [5, 66, 0, 65, 0, 11]]
+
+`==== 構造体 (符号26) と名前 get (符号27) ====
+符号化: 長さの座に負の数 -2n を置き、後ろに (名前id, 値) の組を n 個並べる。通常の器の長さは 1 以上 (空は !_ ) なので、負の長さは器と決して混ざらない。isSeq は偽になるので、構築のほぐしでは1項目として残り、全体スプレッドのコピーは同一性になる (不変なので観測できない)。入場は、欄名が重ならず、欄の木がどの欄名も読まない時だけ (欄同士の参照は oracle では構造体全体のスコープで、llvm.sn と同じくスライスの外。外れた形は !_ で、present な誤答にはならない)。!_ の欄は落ち、全部落ちれば構造体自体が !_ 。入れ子の構造体・器の欄値はそのまま語で運ぶ`
+genStructD : [~sig] [~inputs] nd [~nmap] sb depth bd [tag [~fields] ~tl] ?
+	(structAdmitted fields) = 1 : genStruct sig inputs nd nmap sb depth bd fields
+	[66, 0, 65, 0]
+
+structAdmitted : [~fields] ?
+	structAdmGo fields fields
+
+structAdmGo : [~all] [~cell] ?
+	cell ' 1 : structAdmStep all cell (headC cell)
+	1
+
+structAdmStep : [~all] [~cell] [~field] ?
+	(structDupName all (field ' 0) 0) >= 2 : 0
+	(structReadsAny all (field ' 1)) = 1 : 0
+	structAdmGo all (tailC cell)
+
+structDupName : [~cell] id n ?
+	cell ' 1 : structDupStep cell id n (headC cell)
+	n
+
+structDupStep : [~cell] id n [~field] ?
+	(field ' 0) = id : structDupName (tailC cell) id (n + 1)
+	structDupName (tailC cell) id n
+
+structReadsAny : [~cell] [~tree] ?
+	cell ' 1 : (defMentions tree ((headC cell) ' 0)) = 1 | (structReadsAny (tailC cell) tree) = 1
+	0
+
+genStruct : [~sig] [~inputs] nd [~nmap] sb depth bd [~fields] ?
+	genStructGo sig inputs nd nmap sb depth bd fields (countC fields)
+
+genStructGo : [~sig] [~inputs] nd [~nmap] sb depth bd [~fields] n ?
+	catL [ic (24 * n), callB nd, ls (tgtL sb depth), genStructFields sig inputs nd nmap sb depth bd fields 0, [66, 0], ls (cntL sb depth), genStructCount sb depth fields 0, lg (cntL sb depth), [80, 4, 0, 66, 0, 65, 0, 5], genStructBuild nd sb depth fields, lg (dstL sb depth), [65, 1, 11]]
+
+genStructFields : [~sig] [~inputs] nd [~nmap] sb depth bd [~cell] i ?
+	cell ' 1 : (genStructFieldsGo sig inputs nd nmap sb depth bd cell i [0]) ' 1~
+	(push [0] 0) ' 2~
+
+genStructFieldsGo : [~sig] [~inputs] nd [~nmap] sb depth bd [~cell] i [~acc] ?
+	cell ' 1 : genStructFieldsGo sig inputs nd nmap sb depth bd (tailC cell) (i + 1) (cat acc (genStructField sig inputs nd nmap sb depth bd (headC cell) i))
+	acc
+
+genStructField : [~sig] [~inputs] nd [~nmap] sb depth bd [~field] i ?
+	catL [genExpr2 sig inputs nd nmap sb (depth + 1) bd (field ' 1), stA sb depth, lgw (tgtL sb depth), ic (field ' 0), storeB (24 * i), lgw (tgtL sb depth), lg (avL sb depth), storeB (24 * i + 8), lgw (tgtL sb depth), lg (apL sb depth), byte 173, storeB (24 * i + 16)]
+
+genStructCount : sb depth [~cell] i ?
+	cell ' 1 : (genStructCountGo sb depth cell i [0]) ' 1~
+	(push [0] 0) ' 2~
+
+genStructCountGo : sb depth [~cell] i [~acc] ?
+	cell ' 1 : genStructCountGo sb depth (tailC cell) (i + 1) (cat acc catL [lg (cntL sb depth), lg (tgtL sb depth), loadB (24 * i + 16), byte 124, ls (cntL sb depth)])
+	acc
+
+genStructBuild : nd sb depth [~fields] ?
+	catL [lg (cntL sb depth), [66, 4, 134, 66, 8, 124], callB nd, ls (dstL sb depth), lgw (dstL sb depth), [66, 0], lg (cntL sb depth), [66, 1, 134, 125, 55, 0, 0], lg (dstL sb depth), [66, 8, 124], ls (srcL sb depth), genStructCopy sb depth fields 0]
+
+genStructCopy : sb depth [~cell] i ?
+	cell ' 1 : (genStructCopyGo sb depth cell i [0]) ' 1~
+	(push [0] 0) ' 2~
+
+genStructCopyGo : sb depth [~cell] i [~acc] ?
+	cell ' 1 : genStructCopyGo sb depth (tailC cell) (i + 1) (cat acc (genStructCopyOne sb depth i))
+	acc
+
+genStructCopyOne : sb depth i ?
+	catL [lg (tgtL sb depth), loadB (24 * i + 16), [80, 69, 4, 64], lgw (srcL sb depth), lg (tgtL sb depth), loadB (24 * i), [55, 0, 0], lgw (srcL sb depth), lg (tgtL sb depth), loadB (24 * i + 8), [55, 0, 8], lg (srcL sb depth), [66, 16, 124], ls (srcL sb depth), [11]]
+
+`名前 get: 対象が構造体で欄が在ればその値、無ければ !_ (列・数への名前 get も !_ )`
+genNameGet : [~sig] [~inputs] nd [~nmap] sb depth bd [tag [~tt] nid ~tl] ?
+	catL [genExpr2 sig inputs nd nmap sb (depth + 1) bd tt, stA sb depth, lg (apL sb depth), [4, 0], lg (avL sb depth), ic nid, callB (nd + 9), [5, 66, 0, 65, 0, 11]]
+
+`符号29: cond-arm CSE の射影書き換えの実行時ガード。[29, 種, 名前id, 位置] で、位置 -1 は素の headW/reuse-head (name ' 0 と同じ組)、位置 k は (headC name) ' k (name ' 0) ' k と同じ組。対象が構造体なら射影定義は欄名束縛で !_ になるので、書き換えた get をそのまま出すと present な誤答になる。構造体なら !_ を返す`
+genProjGuard : [~sig] [~inputs] nd [~nmap] sb depth [tag kind nid pos ~tl] ?
+	catL [genName2 sig inputs nd nmap sb depth [2, nid], stA sb depth, lg (apL sb depth), [4, 0], lg (avL sb depth), callB (nd + 8), [69, 4, 0], genProjGuardGet nd sb depth pos, [5, 66, 0, 65, 0, 11, 5, 66, 0, 65, 0, 11]]
+
+genProjGuardGet : nd sb depth pos ?
+	pos < 0 : catL [lg (avL sb depth), ic 0, callB (nd + 10)]
+	catL [lg (avL sb depth), [66, 0], callB (nd + 10), stB sb depth, lg (bpL sb depth), [4, 0], lg (bvL sb depth), ic pos, callB (nd + 10), [5, 66, 0, 65, 0, 11]]
 
 genCall2 : [~sig] [~inputs] nd [~nmap] sb depth bd [tag fid [~args] ~tl] ?
 	genCall2Go sig inputs nd nmap sb depth bd fid args (fnIdxA sig fid)
@@ -508,7 +623,7 @@ genCall2Body : [~sig] [~inputs] nd [~nmap] sb depth bd [~args] idx rel arity dma
 
 genCall2Core : [~sig] [~inputs] nd [~nmap] sb depth bd [~args] idx rel arity dmask ?
 	(countC args) = 0 & dmask = 0 : callB idx
-	catL [ic (16 * arity), callB nd, ls (tgtL sb depth), genCallArgs sig inputs nd nmap sb depth bd args 0, [65, 1], ls (bpL sb depth), genCallGate sig inputs nd nmap sb depth args arity dmask, genRelMark nd sb depth rel, lg (bpL sb depth), [4, 0], genCallLoad sig inputs nd nmap sb depth arity dmask 0, callB idx, byte 5, [66, 0], [65, 0], byte 11, genRelFree nd sb depth rel]
+	catL [ic (16 * arity), callB nd, ls (tgtL sb depth), genCallArgs sig inputs nd nmap sb depth bd args 0, [65, 1], ls (bpL sb depth), genCallGate sig inputs nd nmap sb depth args arity dmask, genRelMark nd sb depth rel, lg (bpL sb depth), [4, 0], genCallLoad sig inputs nd nmap sb depth arity dmask 0, callB idx, [5, 66, 0, 65, 0, 11], genRelFree nd sb depth rel]
 
 `通常の呼び出しは引数が全部在る時だけ立つ。既定値で入場した定義は、在る引数を座へ圧縮してから素の座の埋まりを検査する`
 genCallGate : [~sig] [~inputs] nd [~nmap] sb depth [~args] arity dmask ?
@@ -520,11 +635,11 @@ genCallCompact : nd sb depth count arity dmask ?
 	catL [ic 0, ls (cntL sb depth), genCallCompactArgs sb depth count 0, genCallZeroTail sb depth arity 0, genCallPlainCheck sb depth arity dmask 0]
 
 genCallCompactArgs : sb depth count j ?
-	j < count : catL [lg (tgtL sb depth), loadB (16 * j + 8), byte 80, byte 69, [4, 64], lgw (tgtL sb depth), lg (cntL sb depth), ic 16, byte 126, byte 124, lg (tgtL sb depth), loadB (16 * j), storeB 0, lgw (tgtL sb depth), lg (cntL sb depth), ic 16, byte 126, byte 124, ic 1, storeB 8, lg (cntL sb depth), ic 1, byte 124, ls (cntL sb depth), byte 11, genCallCompactArgs sb depth count (j + 1)]
+	j < count : catL [lg (tgtL sb depth), loadB (16 * j + 8), [80, 69, 4, 64], lgw (tgtL sb depth), lg (cntL sb depth), [66, 16, 126, 124], lg (tgtL sb depth), loadB (16 * j), [55, 0, 0], lgw (tgtL sb depth), lg (cntL sb depth), [66, 16, 126, 124, 66, 1, 55, 0, 8], lg (cntL sb depth), [66, 1, 124], ls (cntL sb depth), [11], genCallCompactArgs sb depth count (j + 1)]
 	(push [0] 0) ' 2~
 
 genCallZeroTail : sb depth arity j ?
-	j < arity : catL [lg (cntL sb depth), ic (j + 1), byte 83, [4, 64], lgw (tgtL sb depth), ic 0, storeB (16 * j + 8), byte 11, genCallZeroTail sb depth arity (j + 1)]
+	j < arity : catL [lg (cntL sb depth), ic (j + 1), [83, 4, 64], lgw (tgtL sb depth), [66, 0], storeB (16 * j + 8), [11], genCallZeroTail sb depth arity (j + 1)]
 	(push [0] 0) ' 2~
 
 genCallPlainCheck : sb depth arity dmask j ?
@@ -532,7 +647,7 @@ genCallPlainCheck : sb depth arity dmask j ?
 	(push [0] 0) ' 2~
 
 genCallPlainCheckSeat : sb depth dmask j ?
-	dmask / (rwPow2 j) % 2 = 0 : catL [lg (cntL sb depth), ic j, byte 87, [4, 64], [65, 0], ls (bpL sb depth), byte 11]
+	dmask / (rwPow2 j) % 2 = 0 : catL [lg (cntL sb depth), ic j, [87, 4, 64, 65, 0], ls (bpL sb depth), [11]]
 	(push [0] 0) ' 2~
 
 genRelMark : nd sb depth rel ?
@@ -553,7 +668,7 @@ genCallTGo : [~sig] [~inputs] nd [~nmap] sb depth bd fid [~args] [idx arity rel 
 
 genCallTBody : [~sig] [~inputs] nd [~nmap] sb depth bd [~args] idx arity dmask ?
 	(countC args) = 0 & dmask = 0 : retCallB idx
-	catL [ic (16 * arity), callB nd, ls (tgtL sb depth), genCallArgs sig inputs nd nmap sb depth bd args 0, [65, 1], ls (bpL sb depth), genCallGate sig inputs nd nmap sb depth args arity dmask, lg (bpL sb depth), [4, 0], genCallLoad sig inputs nd nmap sb depth arity dmask 0, retCallB idx, byte 5, [66, 0], [65, 0], byte 11]
+	catL [ic (16 * arity), callB nd, ls (tgtL sb depth), genCallArgs sig inputs nd nmap sb depth bd args 0, [65, 1], ls (bpL sb depth), genCallGate sig inputs nd nmap sb depth args arity dmask, lg (bpL sb depth), [4, 0], genCallLoad sig inputs nd nmap sb depth arity dmask 0, retCallB idx, [5, 66, 0, 65, 0, 11]]
 
 `符号23: 生の双子への直接呼び出し (証明できる場所だけ rwWalk が作る)`
 genCallRaw2 : [~sig] [~inputs] nd [~nmap] sb depth bd [tag fid [~args] ~tl] ?
@@ -606,7 +721,7 @@ genConstruct : [~sig] [~inputs] nd [~nmap] sb depth bd [~items] ?
 	genConstructGo sig inputs nd nmap sb depth bd items (countC items)
 
 genConstructGo : [~sig] [~inputs] nd [~nmap] sb depth bd [~items] n ?
-	catL [ic (32 * n), callB nd, ls (tgtL sb depth), genConsItems sig inputs nd nmap sb depth bd items 0, ic 0, ls (cntL sb depth), genConsTotal sig inputs nd nmap sb depth items 0, lg (cntL sb depth), byte 80, [4, 0], [66, 0], [65, 0], byte 5, genConsBuild sig inputs nd nmap sb depth items, lg (dstL sb depth), [65, 1], byte 11]
+	catL [ic (32 * n), callB nd, ls (tgtL sb depth), genConsItems sig inputs nd nmap sb depth bd items 0, [66, 0], ls (cntL sb depth), genConsTotal sig inputs nd nmap sb depth items 0, lg (cntL sb depth), [80, 4, 0, 66, 0, 65, 0, 5], genConsBuild sig inputs nd nmap sb depth items, lg (dstL sb depth), [65, 1, 11]]
 
 genConsItems : [~sig] [~inputs] nd [~nmap] sb depth bd [~cell] i ?
 	cell ' 1 : (genConsItemsGo sig inputs nd nmap sb depth bd cell i [0]) ' 1~
@@ -620,7 +735,7 @@ genConsItem : [~sig] [~inputs] nd [~nmap] sb depth bd [~item] i ?
 	catL [genExpr2 sig inputs nd nmap sb (depth + 1) bd item, stA sb depth, genConsMode nd nmap sb depth item, genConsStore sb depth i]
 
 genConsMode : nd [~nmap] sb depth [~item] ?
-	catL [ic 0, ls (cntL sb depth), ic 0, ls (srcL sb depth), lg (apL sb depth), [4, 64], genConsModeIn nd nmap sb depth item, byte 11]
+	catL [[66, 0], ls (cntL sb depth), [66, 0], ls (srcL sb depth), lg (apL sb depth), [4, 64], lg (avL sb depth), callB (nd + 8), [4, 64, 66, 1], ls (cntL sb depth), [66, 1], ls (srcL sb depth), [5], genConsModeIn nd nmap sb depth item, [11, 11]]
 
 genConsModeIn : nd [~nmap] sb depth [~item] ?
 	item ' 0 = 15 : catL [ic 1, ls (cntL sb depth), ic 1, ls (srcL sb depth)]
@@ -629,7 +744,7 @@ genConsModeIn : nd [~nmap] sb depth [~item] ?
 	item ' 0 = 7 : catL [ic 1, ls (cntL sb depth), ic 1, ls (srcL sb depth)]
 	item ' 0 = 6 : catL [lg (avL sb depth), loadB 0, ls (cntL sb depth), ic 2, ls (srcL sb depth)]
 	item ' 0 = 18 : catL [lg (avL sb depth), loadB 0, ls (cntL sb depth), ic 2, ls (srcL sb depth)]
-	catL [lg (avL sb depth), callB (nd + 1), [4, 64], lg (avL sb depth), loadB 0, ls (cntL sb depth), ic 2, ls (srcL sb depth), byte 5, ic 1, ls (cntL sb depth), ic 1, ls (srcL sb depth), byte 11]
+	catL [lg (avL sb depth), callB (nd + 1), [4, 64], lg (avL sb depth), [41, 0, 0], ls (cntL sb depth), [66, 2], ls (srcL sb depth), [5, 66, 1], ls (cntL sb depth), [66, 1], ls (srcL sb depth), [11]]
 
 genConsStore : sb depth i ?
 	catL [lgw (tgtL sb depth), lg (avL sb depth), storeB (32 * i), lgw (tgtL sb depth), lg (apL sb depth), byte 173, storeB (32 * i + 8), lgw (tgtL sb depth), lg (cntL sb depth), storeB (32 * i + 16), lgw (tgtL sb depth), lg (srcL sb depth), storeB (32 * i + 24)]
@@ -642,7 +757,7 @@ genConstructNS : [~sig] [~inputs] nd [~nmap] sb depth bd [~items] ?
 	genConstructNSGo sig inputs nd nmap sb depth bd items (countC items)
 
 genConstructNSGo : [~sig] [~inputs] nd [~nmap] sb depth bd [~items] n ?
-	catL [ic (32 * n), callB nd, ls (tgtL sb depth), genConsItemsNS sig inputs nd nmap sb depth bd items 0, ic 0, ls (cntL sb depth), genConsTotal sig inputs nd nmap sb depth items 0, lg (cntL sb depth), byte 80, [4, 0], [66, 0], [65, 0], byte 5, genConsBuild sig inputs nd nmap sb depth items, lg (dstL sb depth), [65, 1], byte 11]
+	catL [ic (32 * n), callB nd, ls (tgtL sb depth), genConsItemsNS sig inputs nd nmap sb depth bd items 0, [66, 0], ls (cntL sb depth), genConsTotal sig inputs nd nmap sb depth items 0, lg (cntL sb depth), [80, 4, 0, 66, 0, 65, 0, 5], genConsBuild sig inputs nd nmap sb depth items, lg (dstL sb depth), [65, 1, 11]]
 
 genConsItemsNS : [~sig] [~inputs] nd [~nmap] sb depth bd [~cell] i ?
 	cell ' 1 : (genConsItemsNSGo sig inputs nd nmap sb depth bd cell i [0]) ' 1~
@@ -656,7 +771,7 @@ genConsItemNS : [~sig] [~inputs] nd [~nmap] sb depth bd [~item] i ?
 	catL [genExpr2 sig inputs nd nmap sb (depth + 1) bd item, stA sb depth, genConsModeNS sb depth, genConsStore sb depth i]
 
 genConsModeNS : sb depth ?
-	catL [ic 0, ls (cntL sb depth), ic 0, ls (srcL sb depth), lg (apL sb depth), [4, 64], ic 1, ls (cntL sb depth), ic 1, ls (srcL sb depth), byte 11]
+	catL [[66, 0], ls (cntL sb depth), [66, 0], ls (srcL sb depth), lg (apL sb depth), [4, 64, 66, 1], ls (cntL sb depth), [66, 1], ls (srcL sb depth), [11]]
 
 genConsTotal : [~sig] [~inputs] nd [~nmap] sb depth [~cell] i ?
 	cell ' 1 : (genConsTotalGo sig inputs nd nmap sb depth cell i [0]) ' 1~
@@ -667,7 +782,7 @@ genConsTotalGo : [~sig] [~inputs] nd [~nmap] sb depth [~cell] i [~acc] ?
 	acc
 
 genConsBuild : [~sig] [~inputs] nd [~nmap] sb depth [~items] ?
-	catL [lg (cntL sb depth), ic 1, byte 124, ic 8, byte 126, callB nd, ls (dstL sb depth), lgw (dstL sb depth), lg (cntL sb depth), storeB 0, lg (dstL sb depth), ic 8, byte 124, ls (srcL sb depth), genCopyItems sig inputs nd nmap sb depth items 0]
+	catL [lg (cntL sb depth), [66, 1, 124, 66, 8, 126], callB nd, ls (dstL sb depth), lgw (dstL sb depth), lg (cntL sb depth), [55, 0, 0], lg (dstL sb depth), [66, 8, 124], ls (srcL sb depth), genCopyItems sig inputs nd nmap sb depth items 0]
 
 genCopyItems : [~sig] [~inputs] nd [~nmap] sb depth [~cell] i ?
 	cell ' 1 : (genCopyItemsGo sig inputs nd nmap sb depth cell i [0]) ' 1~
@@ -678,13 +793,13 @@ genCopyItemsGo : [~sig] [~inputs] nd [~nmap] sb depth [~cell] i [~acc] ?
 	acc
 
 genCopyItem : sb depth i ?
-	catL [lg (tgtL sb depth), loadB (32 * i + 24), ic 2, byte 81, [4, 64], genCopySplice sb depth i, byte 5, lg (tgtL sb depth), loadB (32 * i + 24), ic 1, byte 81, [4, 64], genCopySingle sb depth i, byte 11, byte 11]
+	catL [lg (tgtL sb depth), loadB (32 * i + 24), [66, 2, 81, 4, 64], genCopySplice sb depth i, [5], lg (tgtL sb depth), loadB (32 * i + 24), [66, 1, 81, 4, 64], genCopySingle sb depth i, [11, 11]]
 
 genCopySplice : sb depth i ?
-	catL [lg (tgtL sb depth), loadB (32 * i), ls (bvL sb depth), lg (bvL sb depth), ic 8, byte 124, ls (bvL sb depth), lg (tgtL sb depth), loadB (32 * i + 16), ls (auxL sb depth), ic 0, ls (avL sb depth), [2, 64], [3, 64], lg (avL sb depth), lg (auxL sb depth), byte 83, byte 69, [13, 1], lgw (srcL sb depth), lg (bvL sb depth), loadB 0, storeB 0, lg (bvL sb depth), ic 8, byte 124, ls (bvL sb depth), lg (srcL sb depth), ic 8, byte 124, ls (srcL sb depth), lg (avL sb depth), ic 1, byte 124, ls (avL sb depth), [12, 0], byte 11, byte 11]
+	catL [lg (tgtL sb depth), loadB (32 * i), ls (bvL sb depth), lg (bvL sb depth), [66, 8, 124], ls (bvL sb depth), lg (tgtL sb depth), loadB (32 * i + 16), ls (auxL sb depth), [66, 0], ls (avL sb depth), [2, 64, 3, 64], lg (avL sb depth), lg (auxL sb depth), [83, 69, 13, 1], lgw (srcL sb depth), lg (bvL sb depth), [41, 0, 0, 55, 0, 0], lg (bvL sb depth), [66, 8, 124], ls (bvL sb depth), lg (srcL sb depth), [66, 8, 124], ls (srcL sb depth), lg (avL sb depth), [66, 1, 124], ls (avL sb depth), [12, 0, 11, 11]]
 
 genCopySingle : sb depth i ?
-	catL [lgw (srcL sb depth), lg (tgtL sb depth), loadB (32 * i), storeB 0, lg (srcL sb depth), ic 8, byte 124, ls (srcL sb depth)]
+	catL [lgw (srcL sb depth), lg (tgtL sb depth), loadB (32 * i), [55, 0, 0], lg (srcL sb depth), [66, 8, 124], ls (srcL sb depth)]
 
 `==== 積 (product): 束ねる。!_ の項目は落ちる、ほぐしはしない ====`
 genProductD : [~sig] [~inputs] nd [~nmap] sb depth bd [tag [~items] ~tl] ?
@@ -694,7 +809,7 @@ genProduct : [~sig] [~inputs] nd [~nmap] sb depth bd [~items] ?
 	genProductGo sig inputs nd nmap sb depth bd items (countC items)
 
 genProductGo : [~sig] [~inputs] nd [~nmap] sb depth bd [~items] n ?
-	catL [ic (16 * n), callB nd, ls (tgtL sb depth), genProdItems sig inputs nd nmap sb depth bd items 0, ic 0, ls (cntL sb depth), genProdCount sig inputs nd nmap sb depth items 0, lg (cntL sb depth), byte 80, [4, 0], [66, 0], [65, 0], byte 5, genProdBuild sig inputs nd nmap sb depth items, lg (dstL sb depth), [65, 1], byte 11]
+	catL [ic (16 * n), callB nd, ls (tgtL sb depth), genProdItems sig inputs nd nmap sb depth bd items 0, [66, 0], ls (cntL sb depth), genProdCount sig inputs nd nmap sb depth items 0, lg (cntL sb depth), [80, 4, 0, 66, 0, 65, 0, 5], genProdBuild sig inputs nd nmap sb depth items, lg (dstL sb depth), [65, 1, 11]]
 
 genProdItems : [~sig] [~inputs] nd [~nmap] sb depth bd [~cell] i ?
 	cell ' 1 : (genProdItemsGo sig inputs nd nmap sb depth bd cell i [0]) ' 1~
@@ -716,7 +831,7 @@ genProdCountGo : [~sig] [~inputs] nd [~nmap] sb depth [~cell] i [~acc] ?
 	acc
 
 genProdBuild : [~sig] [~inputs] nd [~nmap] sb depth [~items] ?
-	catL [lg (cntL sb depth), ic 1, byte 124, ic 8, byte 126, callB nd, ls (dstL sb depth), lgw (dstL sb depth), lg (cntL sb depth), storeB 0, lg (dstL sb depth), ic 8, byte 124, ls (srcL sb depth), genProdCopy sig inputs nd nmap sb depth items 0]
+	catL [lg (cntL sb depth), [66, 1, 124, 66, 8, 126], callB nd, ls (dstL sb depth), lgw (dstL sb depth), lg (cntL sb depth), [55, 0, 0], lg (dstL sb depth), [66, 8, 124], ls (srcL sb depth), genProdCopy sig inputs nd nmap sb depth items 0]
 
 genProdCopy : [~sig] [~inputs] nd [~nmap] sb depth [~cell] i ?
 	cell ' 1 : (genProdCopyGo sig inputs nd nmap sb depth cell i [0]) ' 1~
@@ -727,7 +842,7 @@ genProdCopyGo : [~sig] [~inputs] nd [~nmap] sb depth [~cell] i [~acc] ?
 	acc
 
 genProdCopyItem : sb depth i ?
-	catL [lg (tgtL sb depth), loadB (16 * i + 8), byte 80, byte 69, [4, 64], lgw (srcL sb depth), lg (tgtL sb depth), loadB (16 * i), storeB 0, lg (srcL sb depth), ic 8, byte 124, ls (srcL sb depth), byte 11]
+	catL [lg (tgtL sb depth), loadB (16 * i + 8), [80, 69, 4, 64], lgw (srcL sb depth), lg (tgtL sb depth), loadB (16 * i), [55, 0, 0], lg (srcL sb depth), [66, 8, 124], ls (srcL sb depth), [11]]
 
 `==== ブロック: 条件行が当たって値もあればそれが答え。値が !_ なら次の行へ ====`
 genBlockD : [~sig] [~inputs] nd [~nmap] sb depth bd [tag [~rows] ~tl] ?
@@ -745,13 +860,13 @@ genBlockBranch : [~sig] [~inputs] nd [~nmap] sb depth bd [~cond] [~value] ?
 	genBlockBranchV sig inputs nd nmap sb depth bd cond (genExpr2 sig inputs nd nmap sb (depth + 1) bd (cseArm sig cond value depth))
 
 genBlockBranchV : [~sig] [~inputs] nd [~nmap] sb depth bd [~cond] [~vb] ?
-	catL [lg (blkDL sb bd), byte 69, [4, 64], genExpr2 sig inputs nd nmap sb (depth + 1) bd cond, stA sb depth, lg (apL sb depth), [4, 64], vb, stB sb depth, lg (bpL sb depth), [4, 64], lg (bvL sb depth), ls (blkVL sb bd), [65, 1], ls (blkPL sb bd), [65, 1], ls (blkDL sb bd), byte 11, byte 11, byte 11]
+	catL [lg (blkDL sb bd), [69, 4, 64], genExpr2 sig inputs nd nmap sb (depth + 1) bd cond, stA sb depth, lg (apL sb depth), [4, 64], vb, stB sb depth, lg (bpL sb depth), [4, 64], lg (bvL sb depth), ls (blkVL sb bd), [65, 1], ls (blkPL sb bd), [65, 1], ls (blkDL sb bd), [11, 11, 11]]
 
 genBlockBare : [~sig] [~inputs] nd [~nmap] sb depth bd [~value] ?
 	genBlockBareV sig inputs nd nmap sb depth bd (genExpr2 sig inputs nd nmap sb (depth + 1) bd value)
 
 genBlockBareV : [~sig] [~inputs] nd [~nmap] sb depth bd [~vb] ?
-	catL [lg (blkDL sb bd), byte 69, [4, 64], vb, ls (blkPL sb bd), ls (blkVL sb bd), [65, 1], ls (blkDL sb bd), byte 11]
+	catL [lg (blkDL sb bd), [69, 4, 64], vb, ls (blkPL sb bd), ls (blkVL sb bd), [65, 1], ls (blkDL sb bd), [11]]
 
 `==== 末尾位置の生成: 組がそのまま関数の答えになる所では return_call を使う ====`
 `分岐行の値は、最後の行か、値が決して !_ にならない (nv) 場合だけ末尾にできる (! なら落ち抜けが要るので)`
@@ -877,13 +992,13 @@ cseRewriteMatch : [~sig] [~tree] [~cond] depth ?
 
 cseRewriteMatchGet : [~sig] [tag [~tt] pos ~tl] [~cond] depth ?
 	tt ' 0 = 2 : [24, depth]
-	[5, [5, [2, (cond ' 1) ' 1], 0], pos]
+	[29, cseProjKindOf sig tt cond, (cond ' 1) ' 1, pos]
 
 cseRewriteMatchCall : [~sig] [~tree] [~cond] depth ?
 	cseRewriteMatchKind (cseProjKindOf sig tree cond) cond depth
 
 cseRewriteMatchKind : kind [~cond] depth ?
-	kind = 3 | kind = 4 : [5, [2, (cond ' 1) ' 1], 0]
+	kind = 3 | kind = 4 : [29, kind, (cond ' 1) ' 1, 0 - 1]
 	[25, kind, (cond ' 1) ' 1]
 
 `符号25: 射影のインライン生成。種1=headC (要素0を spread コピー)、種2=tailC コピー、種5=tailC reuse。条件が slot1 を証明している前提で、組は呼び出しと同じ (コピーの同一性・sentinel 含む)`
@@ -892,18 +1007,18 @@ genProjInline : [~sig] [~inputs] nd [~nmap] sb depth [tag kind nid ~tl] ?
 	genProjTail sig inputs nd nmap sb depth kind nid
 
 genProjHead : [~sig] [~inputs] nd [~nmap] sb depth nid ?
-	catL [genName2 sig inputs nd nmap sb depth [2, nid], stA sb depth, lg (avL sb depth), ic 0, callB (nd + 2), stB sb depth, lg (bpL sb depth), [4, 0], lg (bvL sb depth), callB (nd + 1), [4, 0], lg (bvL sb depth), ic 0, callB (nd + 4), [65, 1], byte 5, [66, 0, 65, 1], byte 11, byte 5, [66, 0, 65, 0], byte 11]
+	catL [genName2 sig inputs nd nmap sb depth [2, nid], stA sb depth, lg (avL sb depth), [66, 0], callB (nd + 2), stB sb depth, lg (bpL sb depth), [4, 0], lg (bvL sb depth), callB (nd + 1), [4, 0], lg (bvL sb depth), [66, 0], callB (nd + 4), [65, 1, 5, 66, 0, 65, 1, 11, 5, 66, 0, 65, 0, 11]]
 
 genProjTail : [~sig] [~inputs] nd [~nmap] sb depth kind nid ?
-	catL [genName2 sig inputs nd nmap sb depth [2, nid], stA sb depth, lg (avL sb depth), ic 1, callB (nd + 2), stB sb depth, genProjTailCopy nd sb depth kind, lg (bvL sb depth), ic 0, callB (nd + 2), ls (auxpL sb depth), ls (auxL sb depth), lg (auxpL sb depth), lg (auxL sb depth), byte 80, byte 69, byte 113, [4, 0], lg (bvL sb depth), [65, 1], byte 5, genProjSentinel nd sb depth, byte 11]
+	catL [genName2 sig inputs nd nmap sb depth [2, nid], stA sb depth, lg (avL sb depth), [66, 1], callB (nd + 2), stB sb depth, genProjTailCopy nd sb depth kind, lg (bvL sb depth), [66, 0], callB (nd + 2), ls (auxpL sb depth), ls (auxL sb depth), lg (auxpL sb depth), lg (auxL sb depth), [80, 69, 113, 4, 0], lg (bvL sb depth), [65, 1, 5], genProjSentinel nd sb depth, [11]]
 
 genProjTailCopy : nd sb depth kind ?
-	kind = 2 : catL [lg (bvL sb depth), callB (nd + 1), [4, 64], lg (bvL sb depth), ic 0, callB (nd + 4), ls (bvL sb depth), byte 5, ic 0, ls (bvL sb depth), byte 11]
+	kind = 2 : catL [lg (bvL sb depth), callB (nd + 1), [4, 64], lg (bvL sb depth), [66, 0], callB (nd + 4), ls (bvL sb depth), [5, 66, 0], ls (bvL sb depth), [11]]
 	(push [0] 0) ' 2~
 
 `sentinel [0] のレコードを1つ確保する (tailC の空の答えと同じ形)`
 genProjSentinel : nd sb depth ?
-	catL [ic 16, callB nd, ls (auxL sb depth), lgw (auxL sb depth), ic 1, storeB 0, lg (auxL sb depth), ic 8, byte 124, ic 0, storeB 0, lg (auxL sb depth), [65, 1]]
+	catL [[66, 16], callB nd, ls (auxL sb depth), lgw (auxL sb depth), [66, 1, 55, 0, 0], lg (auxL sb depth), [66, 8, 124, 66, 0, 55, 0, 0], lg (auxL sb depth), [65, 1]]
 
 cseHas : [~sig] [~tree] [~cond] ?
 	(cseMatch sig tree cond) = 1 : 1
@@ -1051,8 +1166,24 @@ helperMark : [0, 35, 4]
 `印まで後ろから削除する: pinされた節は生き残って繋ぎ直し、bump頂上の連続区間はbumpを戻し、pinの下の穴は自由リストへ積む (両方にはしない)`
 helperRelease : [1, 8, 126, 35, 4, 33, 1, 35, 0, 33, 4, 66, 0, 33, 2, 66, 0, 33, 3, 2, 64, 3, 64, 32, 1, 32, 0, 81, 13, 1, 32, 1, 41, 3, 16, 33, 5, 32, 1, 41, 3, 0, 33, 6, 32, 5, 66, 128, 128, 128, 128, 128, 128, 128, 128, 192, 0, 131, 80, 69, 4, 64, 32, 1, 32, 2, 55, 3, 8, 35, 5, 66, 8, 125, 32, 2, 32, 2, 80, 28, 1, 126, 32, 1, 55, 3, 0, 32, 1, 32, 3, 32, 3, 80, 28, 1, 126, 33, 3, 32, 1, 33, 2, 5, 32, 5, 66, 255, 255, 255, 255, 255, 255, 255, 255, 63, 131, 33, 7, 32, 1, 66, 24, 124, 32, 7, 66, 3, 134, 124, 32, 4, 81, 4, 64, 32, 1, 33, 4, 5, 35, 5, 32, 7, 66, 63, 131, 66, 3, 134, 124, 33, 8, 32, 1, 32, 8, 41, 3, 0, 55, 3, 8, 32, 8, 32, 1, 55, 3, 0, 11, 11, 32, 6, 33, 1, 12, 0, 11, 11, 35, 5, 66, 8, 125, 32, 0, 66, 8, 124, 32, 0, 80, 28, 1, 126, 32, 2, 55, 3, 0, 35, 5, 66, 8, 125, 32, 2, 32, 2, 80, 28, 1, 126, 32, 0, 55, 3, 0, 32, 0, 32, 3, 32, 3, 80, 28, 1, 126, 36, 4, 32, 4, 36, 0]
 
-`共有セルへ置く値の深いpin: 届く節を全部pinする (既にpinされた部分木は止まる)。明示スタックは $dsp の下を使い、戻す。要素が列らしく見えるスカラーは保持が増えるだけで壊れない`
-helperPin : [1, 5, 126, 35, 1, 33, 1, 35, 1, 33, 2, 32, 1, 66, 8, 125, 34, 1, 32, 0, 55, 3, 0, 2, 64, 3, 64, 32, 1, 32, 2, 81, 13, 1, 32, 1, 41, 3, 0, 33, 0, 32, 1, 66, 8, 124, 33, 1, 32, 0, 66, 128, 128, 4, 90, 32, 0, 66, 7, 131, 80, 32, 0, 35, 0, 84, 113, 113, 4, 64, 32, 0, 41, 3, 0, 33, 3, 32, 3, 66, 128, 194, 215, 47, 88, 32, 0, 66, 8, 124, 32, 3, 66, 3, 134, 124, 35, 0, 88, 113, 4, 64, 32, 0, 66, 8, 125, 41, 3, 0, 33, 5, 32, 5, 66, 128, 128, 128, 128, 128, 128, 128, 128, 192, 0, 131, 80, 4, 64, 32, 0, 66, 8, 125, 32, 5, 66, 128, 128, 128, 128, 128, 128, 128, 128, 192, 0, 132, 55, 3, 0, 66, 1, 33, 4, 2, 64, 3, 64, 32, 4, 32, 3, 85, 13, 1, 32, 1, 66, 8, 125, 34, 1, 32, 0, 32, 4, 66, 3, 134, 124, 41, 3, 0, 55, 3, 0, 32, 4, 66, 1, 124, 33, 4, 12, 0, 11, 11, 11, 11, 11, 12, 0, 11, 11]
+`共有セルへ置く値の深いpin: 届く節を全部pinする (既にpinされた部分木は止まる)。明示スタックは $dsp の下を使い、戻す。列は要素を、構造体 (負の長さ) は欄の値を辿る。要素が列らしく見えるスカラーは保持が増えるだけで壊れない`
+helperPin : nd ?
+	cat [1, 6, 126] helperPinBody nd
+
+helperPinBody : nd ?
+	catL [[35, 1, 33, 1, 32, 1, 66, 8, 125, 33, 1, 32, 1, 32, 0, 55, 0, 0, 2, 64, 3, 64, 32, 1, 35, 1, 81, 13, 1, 32, 1, 41, 0, 0, 33, 2, 32, 1, 66, 8, 124, 33, 1, 32, 2, 66, 128, 128, 4, 89, 32, 2, 66, 7, 131, 80, 113, 32, 2, 63, 0, 66, 16, 134, 84, 113, 4, 64, 32, 2, 41, 0, 0, 33, 3], helperPinValid nd, [4, 64, 32, 2, 66, 8, 125, 41, 0, 0, 66, 128, 128, 128, 128, 128, 128, 128, 128, 192, 0, 131, 80, 4, 64, 32, 2, 66, 8, 125, 32, 2, 66, 8, 125, 41, 0, 0, 66, 128, 128, 128, 128, 128, 128, 128, 128, 192, 0, 132, 55, 0, 0], helperPinWalk nd, [11, 11, 11, 12, 0, 11, 11]]
+
+`節が列か構造体として読めるか: 長さの符号で分け、末尾がメモリ内にある時だけ`
+helperPinValid : nd ?
+	catL [[32, 3, 66, 0, 85, 4, 127, 32, 3, 66, 128, 128, 128, 128, 1, 87, 32, 2, 66, 8, 124, 32, 3, 66, 3, 134, 124, 63, 0, 66, 16, 134, 84, 113, 5, 32, 2], callB (nd + 8), [11]]
+
+`子をスタックへ積む: 列は要素全部、構造体は欄の値だけ (名前idは数)`
+helperPinWalk : nd ?
+	catL [[66, 0, 33, 4, 2, 64, 3, 64, 32, 4], helperPinCount, [83, 69, 13, 1, 32, 1, 66, 8, 125, 33, 1, 32, 1], helperPinChild, [55, 0, 0, 32, 4, 66, 1, 124, 33, 4, 12, 0, 11, 11]]
+
+helperPinCount : [32, 3, 66, 0, 83, 4, 126, 66, 0, 32, 3, 125, 66, 1, 135, 5, 32, 3, 11]
+
+helperPinChild : [32, 3, 66, 0, 85, 4, 126, 32, 2, 66, 8, 124, 32, 4, 66, 3, 134, 124, 41, 3, 0, 5, 32, 2, 66, 16, 124, 32, 4, 66, 4, 134, 124, 41, 3, 0, 11]
 
 `列かどうかの判定: 番地がヒープ範囲で長さが上限未満。長さ上限はバイト列 (コード節は1.27MB) を切らない大きさにする`
 helperIsSeq : [3, 1, 126, 1, 126, 1, 127, 32, 0, 80, 69, 32, 0, 66, 7, 131, 80, 113, 32, 0, 66, 128, 128, 4, 90, 113, 4, 64, 63, 0, 66, 16, 134, 33, 2, 32, 0, 32, 2, 84, 4, 64, 32, 0, 41, 0, 0, 33, 1, 32, 1, 66, 128, 194, 215, 47, 88, 32, 0, 66, 8, 124, 32, 1, 66, 3, 134, 124, 32, 2, 88, 113, 4, 64, 65, 1, 33, 3, 11, 11, 11, 32, 3]
@@ -1061,22 +1192,59 @@ helperGet : nd ?
 	cat [3, 1, 126, 1, 127, 1, 126] helperGetBody nd
 
 helperGetBody : nd ?
-	catL [lg 0, callB (nd + 1), [4, 64], lg 0, loadB 0, ls 4, lg 1, lg 4, byte 84, [4, 64], lg 0, lg 1, [66, 1], byte 124, [66, 3], byte 134, byte 124, loadB 0, ls 2, [65, 1], ls 3, byte 11, byte 11, lg 0, callB (nd + 1), byte 69, lg 0, byte 80, byte 69, byte 113, lg 1, byte 80, byte 113, [4, 64], lg 0, ls 2, [65, 1], ls 3, byte 11, lg 2, lg 3]
+	catL [[32, 0], callB (nd + 1), [4, 64, 32, 0, 41, 0, 0, 33, 4, 32, 1, 32, 4, 84, 4, 64, 32, 0, 32, 1, 66, 1, 124, 66, 3, 134, 124, 41, 0, 0, 33, 2, 65, 1, 33, 3, 11, 11, 32, 0], callB (nd + 1), [69, 32, 0, 80, 69, 113, 32, 1, 80, 113, 4, 64, 32, 0, 33, 2, 65, 1, 33, 3, 11, 32, 2, 32, 3]]
 
 helperSlice : nd ?
 	cat [7, 1, 126, 1, 126, 1, 126, 1, 126, 1, 126, 1, 126, 1, 127] helperSliceBody nd
 
 helperSliceBody : nd ?
-	catL [lg 0, callB (nd + 1), [4, 64], lg 0, loadB 0, ls 3, lg 2, ic -1, byte 81, [4, 64], lg 3, ls 4, byte 11, lg 2, ic -1, byte 81, byte 69, [4, 64], lg 2, lg 3, byte 83, [4, 64], lg 2, ls 4, byte 5, lg 3, ls 4, byte 11, byte 11, lg 1, ic 0, byte 83, [4, 64], ic 0, ls 1, byte 11, lg 1, lg 4, byte 83, [4, 64], lg 4, lg 1, byte 125, ls 5, lg 5, ic 1, byte 124, ic 8, byte 126, callB nd, ls 6, lgw 6, lg 5, storeB 0, ic 0, ls 7, [2, 64], [3, 64], lg 7, lg 5, byte 83, byte 69, [13, 1], lg 6, lg 7, ic 1, byte 124, ic 3, byte 134, byte 124, lg 0, lg 1, lg 7, byte 124, ic 1, byte 124, ic 3, byte 134, byte 124, loadB 0, storeB 0, lg 7, ic 1, byte 124, ls 7, [12, 0], byte 11, byte 11, lg 6, ls 8, [65, 1], ls 9, byte 11, byte 11, lg 8, lg 9]
+	catL [[32, 0], callB (nd + 1), [4, 64, 32, 0, 41, 0, 0, 33, 3, 32, 2, 66, 127, 81, 4, 64, 32, 3, 33, 4, 11, 32, 2, 66, 127, 81, 69, 4, 64, 32, 2, 32, 3, 83, 4, 64, 32, 2, 33, 4, 5, 32, 3, 33, 4, 11, 11, 32, 1, 66, 0, 83, 4, 64, 66, 0, 33, 1, 11, 32, 1, 32, 4, 83, 4, 64, 32, 4, 32, 1, 125, 33, 5, 32, 5, 66, 1, 124, 66, 8, 126], callB nd, [33, 6], lgw 6, [32, 5, 55, 0, 0, 66, 0, 33, 7, 2, 64, 3, 64, 32, 7, 32, 5, 83, 69, 13, 1, 32, 6, 32, 7, 66, 1, 124, 66, 3, 134, 124, 32, 0, 32, 1, 32, 7, 124, 66, 1, 124, 66, 3, 134, 124, 41, 0, 0, 55, 0, 0, 32, 7, 66, 1, 124, 33, 7, 12, 0, 11, 11, 32, 6, 33, 8, 65, 1, 33, 9, 11, 11, 32, 8, 32, 9]]
 
 helperSpread : nd ?
 	cat [5, 1, 126, 1, 126, 1, 126, 1, 126, 1, 126] helperSpreadBody nd
 
 helperSpreadBody : nd ?
-	catL [lg 0, callB (nd + 1), [4, 64], lg 0, loadB 0, ls 2, lg 1, lg 2, byte 83, [4, 64], lg 2, lg 1, byte 125, ls 3, lg 3, ic 1, byte 124, ic 8, byte 126, callB nd, ls 4, lgw 4, lg 3, storeB 0, ic 0, ls 5, [2, 64], [3, 64], lg 5, lg 3, byte 83, byte 69, [13, 1], lg 4, lg 5, ic 1, byte 124, ic 3, byte 134, byte 124, lg 0, lg 1, lg 5, byte 124, ic 1, byte 124, ic 3, byte 134, byte 124, loadB 0, storeB 0, lg 5, ic 1, byte 124, ls 5, [12, 0], byte 11, byte 11, lg 4, ls 6, byte 11, byte 5, lg 1, ic 0, byte 81, [4, 64], lg 0, ls 6, byte 11, byte 11, lg 6]
+	catL [[32, 0], callB (nd + 1), [4, 64, 32, 0, 41, 0, 0, 33, 2, 32, 1, 32, 2, 83, 4, 64, 32, 2, 32, 1, 125, 33, 3, 32, 3, 66, 1, 124, 66, 8, 126], callB nd, [33, 4], lgw 4, [32, 3, 55, 0, 0, 66, 0, 33, 5, 2, 64, 3, 64, 32, 5, 32, 3, 83, 69, 13, 1, 32, 4, 32, 5, 66, 1, 124, 66, 3, 134, 124, 32, 0, 32, 1, 32, 5, 124, 66, 1, 124, 66, 3, 134, 124, 41, 0, 0, 55, 0, 0, 32, 5, 66, 1, 124, 33, 5, 12, 0, 11, 11, 32, 4, 33, 6, 11, 5, 32, 1, 66, 0, 81, 4, 64, 32, 0, 33, 6, 11, 11, 32, 6]]
+
+
+`==== 構造体ヘルパ (定義関数の後ろ、pin の次。型は既存のヘルパ型を再利用する) ====
+isStruct: 番地がヒープ内・8整列で、長さが負の偶数で、末尾がメモリ内。野生のスカラーは長さの座を読める範囲でしか判定しない`
+helperIsStruct : nd ?
+	cat [2, 1, 126, 1, 126] helperIsStructBody nd
+
+helperIsStructBody : nd ?
+	catL [[32, 0, 66, 128, 128, 4, 89, 32, 0, 66, 7, 131, 80, 113, 32, 0, 63, 0, 66, 16, 134, 84, 113, 4, 127, 32, 0, 41, 0, 0, 33, 1, 32, 1, 66, 0, 83, 32, 1, 66, 1, 131, 80, 113, 32, 1, 66, 128, 128, 64, 89, 113, 4, 127, 32, 0, 66, 8, 124, 66, 0, 32, 1, 125, 66, 3, 134, 124, 63, 0, 66, 16, 134, 84, 5, 65, 0, 11, 5, 65, 0, 11]]
+
+`名前 get: 構造体の欄を名前idで引く。構造体でない・欄が無い時は !_`
+helperStructNameGet : nd ?
+	cat [1, 2, 126] helperStructNameGetBody nd
+
+helperStructNameGetBody : nd ?
+	catL [[32, 0], callB (nd + 8), [4, 64, 32, 0, 41, 0, 0, 33, 2, 66, 0, 33, 3, 2, 64, 3, 64, 32, 3, 66, 0, 32, 2, 125, 83, 69, 13, 1, 32, 0, 66, 8, 124, 32, 3, 66, 3, 134, 124, 41, 0, 0, 32, 1, 81, 4, 64, 32, 0, 66, 16, 124, 32, 3, 66, 3, 134, 124, 41, 0, 0, 65, 1, 15, 11, 32, 3, 66, 2, 124, 33, 3, 12, 0, 11, 11, 11, 66, 0, 65, 0]]
+
+`位置 get の振り分け: 構造体は欄の位置、それ以外は通常の helperGet (数の開きを含む)`
+helperGet2 : nd ?
+	cat [1, 1, 126] helperGet2Body nd
+
+helperGet2Body : nd ?
+	catL [[32, 0], callB (nd + 8), [4, 64, 32, 0, 41, 0, 0, 33, 2, 32, 1, 66, 0, 89, 32, 1, 66, 0, 32, 2, 125, 66, 1, 135, 83, 113, 4, 64, 32, 0, 66, 16, 124, 32, 1, 66, 4, 134, 124, 41, 0, 0, 65, 1, 15, 5, 66, 0, 65, 0, 15, 11, 11, 32, 0, 32, 1], callB (nd + 2)]
+
+`スライスの振り分け: 構造体は欄の範囲を新しい構造体に (空なら !_ )、それ以外は通常の helperSlice。to は排他的な終端で -1 は開いた終端 (helperSlice と同じ約束)`
+helperSlice2 : nd ?
+	cat [1, 5, 126] helperSlice2Body nd
+
+helperSlice2Body : nd ?
+	catL [[32, 0], callB (nd + 8), [69, 4, 64, 32, 0, 32, 1, 32, 2], callB (nd + 3), [15, 11, 32, 2, 33, 5, 32, 0, 41, 0, 0, 33, 2, 66, 0, 32, 2, 125, 66, 1, 135, 33, 3, 32, 1, 33, 4, 32, 4, 66, 0, 83, 4, 64, 66, 0, 33, 4, 11, 32, 5, 66, 0, 83, 4, 64, 32, 3, 33, 5, 11, 32, 5, 32, 3, 85, 4, 64, 32, 3, 33, 5, 11, 32, 5, 32, 4, 125, 66, 0, 87, 4, 64, 66, 0, 65, 0, 15, 11, 32, 5, 32, 4, 125, 66, 4, 134, 66, 8, 124], callB nd, [33, 6, 32, 6, 66, 0, 32, 5, 32, 4, 125, 66, 1, 134, 125, 55, 0, 0, 66, 0, 33, 7, 2, 64, 3, 64, 32, 7, 32, 5, 32, 4, 125, 83, 69, 13, 1, 32, 6, 66, 8, 124, 32, 7, 66, 4, 134, 124, 32, 0, 66, 8, 124, 32, 4, 32, 7, 124, 66, 4, 134, 124, 41, 0, 0, 55, 0, 0, 32, 6, 66, 16, 124, 32, 7, 66, 4, 134, 124, 32, 0, 66, 16, 124, 32, 4, 32, 7, 124, 66, 4, 134, 124, 41, 0, 0, 55, 0, 0, 32, 7, 66, 1, 124, 33, 7, 12, 0, 11, 11, 32, 6, 65, 1]]
+
+`欄を1つ落とした残り: 残りが無ければ !_ 。スプレッド束縛の残りの欄を作る`
+helperStructDrop : nd ?
+	cat [1, 6, 126] helperStructDropBody nd
+
+helperStructDropBody : nd ?
+	catL [[32, 0], callB (nd + 8), [69, 4, 64, 66, 0, 65, 0, 15, 11, 32, 0, 41, 0, 0, 33, 2, 66, 0, 32, 2, 125, 66, 1, 135, 33, 3, 66, 0, 33, 4, 66, 0, 33, 6, 2, 64, 3, 64, 32, 6, 32, 3, 83, 69, 13, 1, 32, 0, 66, 8, 124, 32, 6, 66, 4, 134, 124, 41, 0, 0, 32, 1, 82, 4, 64, 32, 4, 66, 1, 124, 33, 4, 11, 32, 6, 66, 1, 124, 33, 6, 12, 0, 11, 11, 32, 4, 66, 0, 87, 4, 64, 66, 0, 65, 0, 15, 11, 32, 4, 66, 4, 134, 66, 8, 124], callB nd, [33, 5, 32, 5, 66, 0, 32, 4, 66, 1, 134, 125, 55, 0, 0, 66, 0, 33, 6, 66, 0, 33, 7, 2, 64, 3, 64, 32, 6, 32, 3, 83, 69, 13, 1, 32, 0, 66, 8, 124, 32, 6, 66, 4, 134, 124, 41, 0, 0, 32, 1, 82, 4, 64, 32, 5, 66, 8, 124, 32, 7, 66, 4, 134, 124, 32, 0, 66, 8, 124, 32, 6, 66, 4, 134, 124, 41, 0, 0, 55, 0, 0, 32, 5, 66, 16, 124, 32, 7, 66, 4, 134, 124, 32, 0, 66, 16, 124, 32, 6, 66, 4, 134, 124, 41, 0, 0, 55, 0, 0, 32, 7, 66, 1, 124, 33, 7, 11, 32, 6, 66, 1, 124, 33, 6, 12, 0, 11, 11, 32, 5, 65, 1]]
 
 genHelpers : nd ?
-	cat (cat (cat (cat (cat (cat (cat (codeEntry helperAlloc) codeEntry helperIsSeq) codeEntry (helperGet nd)) codeEntry (helperSlice nd)) codeEntry (helperSpread nd)) codeEntry helperMark) codeEntry helperRelease) codeEntry helperPin
+	catL [codeEntry helperAlloc, codeEntry helperIsSeq, codeEntry (helperGet nd), codeEntry (helperSlice nd), codeEntry (helperSpread nd), codeEntry helperMark, codeEntry helperRelease, codeEntry (helperPin nd), codeEntry (helperIsStruct nd), codeEntry (helperStructNameGet nd), codeEntry (helperGet2 nd), codeEntry (helperSlice2 nd), codeEntry (helperStructDrop nd)]
 
 `==== ! を決して返さない定義 (nv) の解析: 末尾呼び出しにできる相手を決める ====`
 `木が ! になりうるかを 1/0 で返す。名前は nv な値定義の時だけ ! にならない。呼び出しは相手が nv なら ! にならない (引数の ! は呼び出し側が弾くので見ない)`
@@ -1119,6 +1287,16 @@ mvTree : [~ds] [~pats] [~sig] [~nv] [~t] ?
 	t ' 0 = 15 : mvWrap ds pats sig nv t
 	t ' 0 = 16 : mvItemsT ds pats sig nv t
 	t ' 0 = 17 : mvItemsT ds pats sig nv t
+	t ' 0 = 26 : mvStruct ds pats sig nv t
+	1
+
+mvStruct : [~ds] [~pats] [~sig] [~nv] [tag [~fields] ~tl] ?
+	mvFields ds pats sig nv fields
+
+mvFields : [~ds] [~pats] [~sig] [~nv] [~cell] ?
+	cell ' 1 :
+		(mvTree ds pats sig nv ((headC cell) ' 1)) = 0 : 0
+		mvFields ds pats sig nv (tailC cell)
 	1
 
 mvBin : [~ds] [~pats] [~sig] [~nv] [tag opc [~l] [~r] ~tl] ?
@@ -1226,6 +1404,15 @@ dnTree : [~t] ?
 	t ' 0 = 16 : dnItemsT t
 	t ' 0 = 17 : dnItemsT t
 	t ' 0 = 18 : dnSliceB t
+	t ' 0 = 26 : dnStruct t
+	t ' 0 = 27 : dnGet t
+	-1
+
+dnStruct : [tag [~fields] ~tl] ?
+	maxI 0 dnFields fields
+
+dnFields : [~cell] ?
+	cell ' 1 : maxI (1 + (dnTree ((headC cell) ' 1))) dnFields (tailC cell)
 	-1
 
 dnBin : [tag opc [~l] [~r] ~tl] ?
@@ -1347,7 +1534,7 @@ genWrapper : cell rawIdx nd ?
 
 `セルへ置く前に値を深くpinし、計算の屑を印まで解放する: 共有値は段を跨いで生きるのでpinが先、pinされた物と入れ子の共有値は解放を生き残る`
 genWrapperBody : cell rawIdx nd ?
-	catL [ic (cell + 12), [40, 0, 0], [4, 64], ic cell, loadB 0, ic (cell + 8), [40, 0, 0], byte 15, byte 11, callB (nd + 5), ls 2, callB rawIdx, ls 1, ls 0, lg 1, [4, 64], lg 0, callB (nd + 7), byte 11, lg 2, callB (nd + 6), ic cell, lg 0, storeB 0, ic (cell + 8), lg 1, [54, 0, 0], ic (cell + 12), ic32 1, [54, 0, 0], lg 0, lg 1]
+	catL [ic (cell + 12), [40, 0, 0, 4, 64], ic cell, [41, 0, 0], ic (cell + 8), [40, 0, 0, 15, 11], callB (nd + 5), [33, 2], callB rawIdx, [33, 1, 33, 0, 32, 1, 4, 64, 32, 0], callB (nd + 7), [11, 32, 2], callB (nd + 6), ic cell, [32, 0, 55, 0, 0], ic (cell + 8), [32, 1, 54, 0, 0], ic (cell + 12), [65, 1, 54, 0, 0, 32, 0, 32, 1]]
 
 `==== 置換 (最適化1 の移植): 小さなスカラーの値定義は、参照の場所で本体をそのまま出す ====`
 `TS 側 compile.ts の規則そのまま。候補は、共有セルの付く値定義 (口数 0 で memoAssign の対象) のうち、.st の型が Int か Char のもの (sig の項の3番目に自分の大きさが載っているものが印)。展開の大きさは、自分の大きさ + 生きている候補への参照ごとの (その展開の大きさ - 1) (参照の節点そのものは自分の大きさに数えてある)。候補同士の参照で自分自身に届く候補は最初に外し、入力に届く展開と、展開の大きさが 8 を超える候補は、落とすたびに数え直す不動点で落とす。定義自身の包みとセルは残る (輸出と末尾位置の参照のため)。この段の木には # が現れないので、TS 側の # の汚れ (書く定義の除外) はここでは空虚 (memoAssign の注記と同じ)。置換表の項は [id, 本体の木, 展開の参照の cons, 自分の大きさ]`
@@ -3037,8 +3224,17 @@ hlTree : [~bk] [~names] [~t] ?
 	t ' 0 = 15 : hlBracket bk names t
 	t ' 0 = 16 : hlItemsOf bk names t
 	t ' 0 = 17 : hlItemsOf bk names t
+	t ' 0 = 26 : hlStruct bk names t
+	t ' 0 = 27 : hlGet bk names t
 	t ' 0 = 10 : hlBlock bk names t
 	[0, 0]
+
+hlStruct : [~bk] [~names] [tag [~fields] ~tl] ?
+	[maxI 1 hlFieldsMay bk names fields, 2]
+
+hlFieldsMay : [~bk] [~names] [~cell] ?
+	cell ' 1 : maxI ((hlTree bk names ((headC cell) ' 1)) ' 0) hlFieldsMay bk names (tailC cell)
+	0
 
 hlName : [~bk] [~names] id ?
 	(memI names id) = 1 : [0, 4]
@@ -3466,7 +3662,7 @@ asNestedEl : [~el] ?
 
 `符号16の座のプロローグ: 長さ1なら h=器そのもの・t=0、それ以外は通常の射影 [[~h] [~t]]`
 genAssertSeat : [~sig] [~inputs] nd [~nmap] sb j [tag h t [~shapes] ~tl] ?
-	catL [lg j, callB (nd + 1), [4, 64], lg j, loadB 0, ic 1, byte 81, [4, 64], bindAssertOne nmap sb j h t, byte 5, bindProjSpread nmap sb j 0 h nd, bindProjSpread nmap sb j 1 t nd, byte 11, byte 5, bindProjSpread nmap sb j 0 h nd, bindProjSpread nmap sb j 1 t nd, byte 11]
+	catL [lg j, callB (nd + 1), [4, 64], lg j, [41, 0, 0, 66, 1, 81, 4, 64], bindAssertOne nmap sb j h t, [5], bindProjSpread nmap sb j 0 h nd, bindProjSpread nmap sb j 1 t nd, [11, 5], bindProjSpread nmap sb j 0 h nd, bindProjSpread nmap sb j 1 t nd, [11]]
 
 bindAssertOne : [~nmap] sb j h t ?
 	catL [lg j, ls (localOf nmap h), ic32 1, ls ((localOf nmap h) + 1), ic 0, ls (localOf nmap t), ic32 1, ls ((localOf nmap t) + 1)]
@@ -3520,7 +3716,7 @@ fnTypeIdxEntry : [~entry] mx ?
 	entry ' 1
 
 genFuncsContent : [~ds] [~sig] nv0 ?
-	cat (uleb ((countC ds) + nv0 + 8)) (cat ((genFuncsGo ds sig (maxArityGo sig 0) [0]) ' 1~) (cat ((genRawTypes sig (maxArityGo sig 0) [0]) ' 1~) (cat (uleb ((maxArityGo sig 0) + 1)) (cat (uleb ((maxArityGo sig 0) + 2)) (cat (uleb ((maxArityGo sig 0) + 3)) (cat (uleb ((maxArityGo sig 0) + 4)) (cat (uleb ((maxArityGo sig 0) + 5)) (cat (uleb ((maxArityGo sig 0) + 6)) (cat (uleb ((maxArityGo sig 0) + 7)) (uleb ((maxArityGo sig 0) + 7)))))))))))
+	cat (uleb ((countC ds) + nv0 + 13)) (cat ((genFuncsGo ds sig (maxArityGo sig 0) [0]) ' 1~) (cat ((genRawTypes sig (maxArityGo sig 0) [0]) ' 1~) (cat (uleb ((maxArityGo sig 0) + 1)) (cat (uleb ((maxArityGo sig 0) + 2)) (cat (uleb ((maxArityGo sig 0) + 3)) (cat (uleb ((maxArityGo sig 0) + 4)) (cat (uleb ((maxArityGo sig 0) + 5)) (cat (uleb ((maxArityGo sig 0) + 6)) (cat (uleb ((maxArityGo sig 0) + 7)) (cat (uleb ((maxArityGo sig 0) + 7)) (cat (uleb ((maxArityGo sig 0) + 2)) (cat (uleb ((maxArityGo sig 0) + 3)) (cat (uleb ((maxArityGo sig 0) + 3)) (cat (uleb ((maxArityGo sig 0) + 4)) (uleb ((maxArityGo sig 0) + 3))))))))))))))))
 
 `生の双子の型番号 (定義の順。包みの型は口数そのもの)`
 genRawTypes : [~sig] mx [~acc] ?
@@ -3539,7 +3735,7 @@ genExportsContent : [~ds] [~tab] ?
 	cat (uleb ((countC ds) + 1)) (cat [6, 109, 101, 109, 111, 114, 121, 2, 0] ((genExports tab ds 0 [0]) ' 1~))
 
 genCodesContent : [~ds] [~pats] [~sig] [~nv] [~inputs] [~memos] nv0 [~subs] fold ?
-	cat (uleb ((countC ds) + nv0 + 8)) (cat (genCodesJoin (genCodesGo sig ds ds pats ((countC ds) + nv0) nv inputs memos 0 0 subs fold)) (genHelpers ((countC ds) + nv0)))
+	cat (uleb ((countC ds) + nv0 + 13)) (cat (genCodesJoin (genCodesGo sig ds ds pats ((countC ds) + nv0) nv inputs memos 0 0 subs fold)) (genHelpers ((countC ds) + nv0)))
 
 #genModule2 : [~defs] [~pats] [~sig] [~tab] ?
 	defs ' 1 : genModuleGo3 defs pats sig tab (inputsListPats defs pats sig tab) 1

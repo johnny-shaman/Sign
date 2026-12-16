@@ -1439,3 +1439,45 @@ nativeTest("self-hosting: prog13 (parameter-block defaults — omitted and void 
     assert.equal(outside[name]?.()[1], 0, `prog13 outside: ${name} should answer !_`);
   }
 });
+
+nativeTest("self-hosting: prog14 (mini structures — field-name binding, name get, remaining fields)", () => {
+  // Structures in the mini codegen: a record with a
+  // negative length slot (-2n) and (name id, value)
+  // pairs, so no ordinary vessel collides with the
+  // marker. Name get / positional get / slice keep
+  // field names; a bracket seat over a structure binds
+  // name elements by field name and the spread binds
+  // the remaining fields, while a seq argument keeps
+  // positional binding. Answers are the oracle's.
+  const programText = readFileSync(new URL("../../selfhost/spec/prog14.sn", import.meta.url), "utf8");
+  const pair = (program: string) => {
+    const inst = new WebAssembly.Instance(
+      new WebAssembly.Module(runSignCompiler(program)),
+      {},
+    );
+    const memory = (inst.exports as { memory?: WebAssemblyMemory }).memory;
+    assert.ok(memory !== undefined, "emitted module has no memory export");
+    memory.grow(64n);
+    return inst.exports as unknown as Record<string, PairExported>;
+  };
+  const ex = pair(programText);
+  const want: Record<string, bigint> = {
+    a: 4n, b: 3n, d: 4n, f: 2n, h: 3n, i: 6n, k: 3n,
+    l: 34n, l3: 34n, l4: 43n, l5: 4n, l7: 43n,
+    sp1: 4n, sp2: 6n, prod: 4n, sl: 4n,
+    cond: 99n, cond2: 7n,
+  };
+  for (const [name, value] of Object.entries(want)) {
+    assert.deepEqual(ex[name]?.(), [value, 1], `prog14: ${name}`);
+  }
+  // Absence, never a present wrong answer: a missing
+  // field, a dropped void field, name elements that
+  // are not fields, an empty remaining-fields spread,
+  // a slice past the end, an all-void structure, a
+  // name get on a seq, and the outside-slice shapes
+  // (sibling field reference, duplicate field names,
+  // a headW-shaped def over a structure).
+  for (const name of ["c", "e", "g", "l2", "l6", "sl2", "av", "seqget", "j", "dp", "hw"]) {
+    assert.equal(ex[name]?.()[1], 0, `prog14: ${name} should answer !_`);
+  }
+});
