@@ -106,6 +106,11 @@ declaration.
   (mini-convention subset, loud refusal outside it;
   target triple/datalayout per host).
 - `phaseio.mjs` — phase-file serialize/deserialize/merge.
+  `merge.sn` — the same stage1 merge written in Sign
+  (word-for-word against `mergeStage1` in the tests;
+  wiring it into the worker is the next piece, with the
+  standalone CLI). Split stub generation already lives
+  in the worker (`stub` mode), not in the JS driver.
 - `metasign.mjs` — option.ms reader (hierarchy/imports);
   `option.sn` — the same settings merge written in Sign.
 

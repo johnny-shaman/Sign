@@ -24,6 +24,10 @@
  *   worker gen     --cut f --side f --out f
  *   worker bytesNF --src f [--pkgs dir] [--st f] --out f
  *   worker st      --src f [--full-inputs] --out words
+ *   worker stub    --words f --out stub.sn
+ *     (stub: sig/tab of a stage1 words file as stub source
+ *     for split main stage1; the CLI-standalone piece that
+ *     takes stub generation out of the JS driver)
  *     (st: call the st export, a sequence of Ints, and
  *     write it as words; only the src input cell is set
  *     unless --full-inputs also sets pkgs/stText empty)
@@ -681,15 +685,56 @@ static void *run(void *arg) {
     write_file(out, bytes, n);
     char extra[64]; snprintf(extra, sizeof extra, ",\"bytes\":%lld", (long long)n);
     stats(extra);
+  } else if (strcmp(mode, "stub") == 0) {
+    /* Stub source from a stage1 words file: one line per
+     * sig entry whose name is a plain identifier, in sig
+     * order, duplicates kept — byte-identical to the JS
+     * driver's stubSource it replaces. */
+    const char *words_path = opt(argc, argv, "--words");
+    const char *out = opt(argc, argv, "--out");
+    if (!words_path || !out) die("stub needs --words --out");
+    set_inputs("r : 1\n", 6, NULL, "", 0);
+    Roots roots = deserialize_roots(words_path);
+    int64_t *tab_items = NULL; long tab_n = roots.tab ? cons_items(roots.tab, &tab_items) : 0;
+    int64_t *sig_items = NULL; long sig_n = roots.sig ? cons_items(roots.sig, &sig_items) : 0;
+    FILE *f = fopen(out, "wb");
+    if (!f) { perror(out); _exit(1); }
+    for (long i = 0; i < sig_n; i++) {
+      int64_t id = slot(sig_items[i], 0);
+      int64_t arity = slot(sig_items[i], 1);
+      if (id < 1 || id > tab_n) die("phaseio: sig id outside name table (refused)");
+      int64_t *codes = NULL;
+      long code_n = tab_items[id - 1] ? cons_items(tab_items[id - 1], &codes) : 0;
+      int ident = code_n > 0;
+      for (long j = 0; j < code_n && ident; j++) {
+        int64_t c = codes[j];
+        ident = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_'
+          || (j > 0 && c >= '0' && c <= '9');
+      }
+      if (!ident) { free(codes); continue; }
+      fputc('#', f);
+      for (long j = 0; j < code_n; j++) fputc((int)codes[j], f);
+      free(codes);
+      if (arity == 0) {
+        fprintf(f, " : 0\n");
+      } else {
+        fprintf(f, " :");
+        for (int64_t q = 0; q < arity; q++) fprintf(f, " q%lld", (long long)q);
+        fprintf(f, " ? 0\n");
+      }
+    }
+    fclose(f);
+    free(tab_items); free(sig_items);
+    stats(NULL);
   } else {
-    fprintf(stderr, "usage: worker bytes|bytesNF|stage1|st|ir|analyze|gen ...\n");
+    fprintf(stderr, "usage: worker bytes|bytesNF|stage1|st|ir|analyze|gen|stub ...\n");
     _exit(2);
   }
   return NULL;
 }
 
 int main(int argc, char **argv) {
-  if (argc < 2) { fprintf(stderr, "usage: worker bytes|bytesNF|stage1|st|ir|analyze|gen ...\n"); return 2; }
+  if (argc < 2) { fprintf(stderr, "usage: worker bytes|bytesNF|stage1|st|ir|analyze|gen|stub ...\n"); return 2; }
   /* File-backed by default: dirty heap pages evict to a
    * sparse temp file under memory pressure instead of
    * OOM-killing the worker (the sandbox has no swap/zram;

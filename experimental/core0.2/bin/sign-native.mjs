@@ -18,7 +18,7 @@ import { tmpdir } from "node:os";
 import { join, basename, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { translateWasm, TARGETS } from "./wasm2llvm.mjs";
-import { mergeStage1, decodeStage1 } from "./phaseio.mjs";
+import { mergeStage1 } from "./phaseio.mjs";
 import { metasignFor } from "./metasign.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -63,20 +63,6 @@ function readWords(path) {
   const out = [];
   for (let i = 0; i < n; i++) out.push(buf.readBigInt64LE(8 * (i + 1)));
   return out;
-}
-
-function stubSource(words) {
-  const d = decodeStage1(words);
-  const name = (id) => String.fromCodePoint(...d.tab.items[Number(id) - 1].items.map(Number));
-  const lines = [];
-  for (const s of d.sig.items) {
-    const n = name(s.id);
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(n)) continue;
-    const arity = Number(s.arity);
-    lines.push(arity === 0 ? `#${n} : 0`
-      : `#${n} : ${Array.from({ length: arity }, (_, i) => `q${i}`).join(" ")} ? 0`);
-  }
-  return lines.join("\n") + "\n";
 }
 
 export function compileNative({ compiler, srcPath, pkgsDir, stPath, mode, keepDir, log, exportName = "bytes" }) {
@@ -173,7 +159,11 @@ export function compileWithWorker({ worker, srcPath, pkgsDir, stPath, mode, keep
       const stubDir = join(dir, "stubs");
       mkdirSync(stubDir, { recursive: true });
       names.forEach((name, i) => {
-        writeFileSync(join(stubDir, `${name}.sn`), stubSource(readWords(wordsFiles[i])));
+        // Stub generation lives in the worker (stub mode),
+        // not in this driver: one less JS piece on the
+        // user path toward the standalone CLI.
+        run(`stub-${name}`, ["stub", "--words", wordsFiles[i],
+          "--out", join(stubDir, `${name}.sn`)]);
       });
       const mainWords = join(dir, "main.words");
       const args = ["stage1", "--src", srcPath, "--pkgs", stubDir, "--out", mainWords];
