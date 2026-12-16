@@ -4924,10 +4924,68 @@ test("llvm heap list: list globals and release only where the heap is used", () 
     const r = compileProgramLlvm(walk, deriveHeader(walk).header, undefined, "x86-64", lvl);
     assert.deepEqual(r.skipped, []);
     assert.ok(r.ir.includes("@sign_heap_tail = internal global ptr null"), r.ir);
-    assert.ok(r.ir.includes("hrel.head."), r.ir);
-    assert.ok(r.ir.includes("hpin."), r.ir);
+    // The walk-fold sum allocates nothing (the
+    // alloc-free walk proof, 2026-12-16), so its
+    // call site carries no mark/release walk;
+    // the heap globals stand for the record
+    // construction itself.
+    assert.ok(!r.ir.includes("hrel."), r.ir);
     assert.ok(r.ir.includes("@sign_heap_free"), r.ir);
-    assert.ok(r.ir.includes("hrel.push."), r.ir);
+  }
+});
+
+test("llvm heap list: alloc-free walk proof erases the release walk, allocating shapes keep it (2026-12-16)", () => {
+  // A walk-fold / accumulator-walk definition
+  // whose mouth claim generation accepts is an
+  // explicit loop over the vessel pointer: no
+  // rest copy, no allocation, so no mark/release
+  // at its call sites (the pattern walk's hrel
+  // was pure per-turn overhead — 12.07 vs C
+  // 10.31 ns/turn where the scan, with no release
+  // walk, already led). Where the proof does not
+  // stand — the rest escapes into a slice, or the
+  // argument itself allocates and dies with the
+  // call — the release walk stays.
+  const walk = [
+    "sum: [x ~xs]?",
+    "\txs ' 0: x + (sum xs)",
+    "\tx",
+    "big: [1 2 3]",
+    "once: a? a + ((sum big) | 0)",
+    "r: once 0",
+  ].join("\n");
+  const acc = [
+    "go: [x ~xs] acc?",
+    "\txs ' 0: go xs (acc + x)",
+    "\tacc + x",
+    "big: [1 2 3]",
+    "r: go big 0",
+  ].join("\n");
+  const escape = [
+    "sum: [x ~xs]?",
+    "\txs ' 0: x + (sum xs) + ((xs ' 1~) ' 0)",
+    "\tx",
+    "big: [1 2 3]",
+    "r: sum big",
+  ].join("\n");
+  const allocArg = [
+    "sum: [x ~xs]?",
+    "\txs ' 0: x + (sum xs)",
+    "\tx",
+    "r: sum [1 2 3]",
+  ].join("\n");
+  for (const lvl of ["O0", "O3"] as const) {
+    for (const src of [walk, acc]) {
+      const r = compileProgramLlvm(src, deriveHeader(src).header, undefined, "x86-64", lvl);
+      assert.deepEqual(r.skipped, []);
+      assert.ok(!r.ir.includes("hrel."), r.ir);
+      assert.ok(!r.ir.includes("hmark."), r.ir);
+    }
+    for (const src of [escape, allocArg]) {
+      const r = compileProgramLlvm(src, deriveHeader(src).header, undefined, "x86-64", lvl);
+      assert.deepEqual(r.skipped, []);
+      assert.ok(r.ir.includes("hrel.head."), r.ir);
+    }
   }
 });
 

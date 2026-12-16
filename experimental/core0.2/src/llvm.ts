@@ -6772,6 +6772,46 @@ function analyzeMayAlloc(defs: readonly Def[], shapes?: ShapeInfo): Set<string> 
  *  always the safe reading; the only cost of
  *  this narrowing is bounded by one getter
  *  evaluation per value definition. */
+/** The alloc-free walk proof (2026-12-16): a
+ *  walk-fold / accumulator-walk definition whose
+ *  mouth claim generation accepts (scalar/char
+ *  elements, or the seeded exact nested cons
+ *  claim for the nested sum) generates as an
+ *  explicit loop over the vessel pointer — the
+ *  spread rest is only dismantled, its fresh
+ *  identity unobservable, so no rest copy and
+ *  no allocation stands in the generated body.
+ *  The pattern mouth alone therefore does not
+ *  make such a definition may-allocate: its
+ *  call sites need no mark/release, and the
+ *  release walk (hrel) there was pure per-turn
+ *  overhead (pattern walk 12.07 vs C 10.31
+ *  ns/turn, 2026-12-16 bench; the scan over the
+ *  same record, with no release walk, already
+ *  led C). The proof is exactly generation's
+ *  admission — same recognition, same shape
+ *  reading as genWalkFold / genAccWalkFold /
+ *  genNestedSum — so where generation falls
+ *  back to the copying reading, the mouth
+ *  still counts as allocating. */
+function allocFreeWalk(def: Def, shapes?: ShapeInfo): boolean {
+  if (shapes === undefined) return false;
+  const shape = shapes.paramShapes.get(def.name)?.[0] as Shape | undefined;
+  if (shape === undefined) return false;
+  const scalarVessel =
+    (shape.kind === "exact" &&
+      shape.elems.every((e) => e.kind === "scalar" || e.kind === "char")) ||
+    (shape.kind === "seq" &&
+      shape.elem !== "mixed" &&
+      (shape.elem.kind === "scalar" || shape.elem.kind === "char"));
+  if (walkFoldParts(def) !== undefined) {
+    if (scalarVessel) return true;
+    const depth = consChainDepth(shape);
+    return depth !== undefined && depth >= 2;
+  }
+  return accWalkParts(def) !== undefined && scalarVessel;
+}
+
 function analyzeMayAllocRecurring(defs: readonly Def[], shapes?: ShapeInfo): Set<string> {
   const fnNames = new Set(defs.filter((d) => d.fn).map((d) => d.name));
   const direct = new Map<string, { alloc: boolean; refs: Set<string> }>();
@@ -6815,7 +6855,7 @@ function analyzeMayAllocRecurring(defs: readonly Def[], shapes?: ShapeInfo): Set
   };
   for (const d of defs) {
     if (!d.fn) continue;
-    const acc = { alloc: (d.mapAffine !== undefined && shapes !== undefined && ((shapes.paramShapes.get(d.name)?.[0] as Shape | undefined)?.kind === "seq" || (shapes.paramShapes.get(d.name)?.[0] as Shape | undefined)?.kind === "exact")) || d.mouths.some((m) => m.kind === "pattern"), refs: new Set<string>() };
+    const acc = { alloc: (d.mapAffine !== undefined && shapes !== undefined && ((shapes.paramShapes.get(d.name)?.[0] as Shape | undefined)?.kind === "seq" || (shapes.paramShapes.get(d.name)?.[0] as Shape | undefined)?.kind === "exact")) || (d.mouths.some((m) => m.kind === "pattern") && !allocFreeWalk(d, shapes)), refs: new Set<string>() };
     walk(d.body, acc);
     direct.set(d.name, acc);
   }
