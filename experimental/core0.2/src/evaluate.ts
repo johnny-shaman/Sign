@@ -100,8 +100,13 @@ class ResourceWorkError extends Error {}
  *  standing V12 refusal for `#` and address content is
  *  unchanged. */
 export interface PlaceDevice {
+  // One read, one write: `@` / a get takes a single
+  // word, `#` puts a single word. Neither loops over
+  // a row — a program that moves many words loops
+  // itself, by recursion or map, one `#` / read each
+  // turn (designer correction, 2026-12-16).
   readWord(index: number): bigint | undefined;
-  writeWords(index: number, words: readonly bigint[]): boolean;
+  writeWord(index: number, word: bigint): boolean;
 }
 
 /** A tail call asking the body loop to run the next call in
@@ -1405,6 +1410,18 @@ class Evaluator {
         },
       };
     }
+    if (tree.op === "#") {
+      // [place #] / [place #,]: the single-write arrow
+      // with its place fixed; the map form loops over
+      // the row it is handed, one `#` per element —
+      // the loop is the map's, never `#`'s own
+      // (designer correction, 2026-12-16).
+      if (tree.args.length === 0 || tree.missing !== "right") {
+        throw new SignNotYetError(line, "point-free [# …] without its place fixed on the left");
+      }
+      const fixed = (yield { tree: tree.args[0] as Tree, env: env, line: line });
+      return { type: "fn", fn: { kind: "pointfree", op: "#", fixed, missing: "right", map } };
+    }
     if (!ARITHMETIC.has(tree.op) && !COMPARISONS.has(tree.op) && !BIT_OPS.has(tree.op) && tree.op !== "'") {
       throw new SignNotYetError(line, `point-free [${tree.op} …]`);
     }
@@ -1557,6 +1574,22 @@ class Evaluator {
         : (yield { tree: { ...tree, marks: tree.marks.slice(1) }, env: env, line: line });
       if (inner.type === "addr") return inner.target;
       if (inner.type === "void") return VOID; // @_ of a !_ is !_ (R78) — named by the one-relation rule stated at `$` above: no binding stands at a void address, so there is nothing to lower
+      if (inner.type === "place") {
+        // `@[place]` input: a single read of one word,
+        // the mirror of `#`'s single write — it does
+        // not read a row or a stream whole; reading
+        // many words loops by recursion or map, one
+        // read each turn (designer correction,
+        // 2026-12-16). A host-bound device answers its
+        // word; unbound, the content is the hardware
+        // side's, as with a get.
+        const bound = this.deviceAt(inner.at, inner.width);
+        if (bound !== undefined) {
+          const word = bound.device.readWord(bound.index);
+          return word === undefined ? VOID : { type: "int", value: word };
+        }
+        throw new SignNotYetError(line, "the content beyond an address (read by the hardware side; V12)");
+      }
       throw new SignNotYetError(line, "@ of a value that is not an address");
     }
     throw new SignNotYetError(line, `marks ${marks} (!, !! … are V12)`);
@@ -2061,22 +2094,25 @@ class Evaluator {
 
     if (op === "#") {
       // A write to a host-bound device place (2026-12-12):
-      // the proc absorbs the device; the write carries a
-      // word or a row of words (chars by code point, birth
-      // erased as in the final binary), answers the
-      // destination place on success and !_ on failure.
-      // A void or function value writes nothing, !_ as
-      // below. Unbound places keep the V12 posture.
+      // the proc absorbs the device; `#` is a single
+      // write of one word (a char by code point, birth
+      // erased as in the final binary) — it does not
+      // loop over a row or a string. Moving many words
+      // is the program's loop, by recursion or map, one
+      // `#` per word (designer correction, 2026-12-16).
+      // Answers the destination place on success and !_
+      // on failure. A void, function, row or string
+      // value writes nothing, !_ as below. Unbound
+      // places keep the V12 posture.
       if (this.devices.size > 0) {
         const target = yield { tree: left, env: env, line: line };
         if (target.type === "place") {
           const bound = this.deviceAt(target.at, target.width);
           if (bound !== undefined) {
             const written = yield* this.atSite((yield { tree: right, env: env, line: line }), true, line);
-            if (written.type === "fn" || written.type === "void") return VOID;
-            const words = deviceWords(written);
-            if (words === undefined) return VOID;
-            return bound.device.writeWords(bound.index, words) ? target : VOID;
+            const word = deviceWord(written);
+            if (word === undefined) return VOID;
+            return bound.device.writeWord(bound.index, word) ? target : VOID;
           }
         }
       }
@@ -2129,7 +2165,7 @@ class Evaluator {
         }
         throw error;
       }
-      if (written.type === "fn" || written.type === "void") return VOID;
+      if (written.type === "fn" || written.type === "void" || written.type === "seq" || written.type === "str") return VOID;
       withdraw();
       throw new SignNotYetError(line, "a write through a place with # (its answer is V12)");
     }
@@ -2899,6 +2935,18 @@ class Evaluator {
           // A bare [<<] / [>>]: the first argument fills the left.
           return { type: "fn", fn: { ...f, fixed: arg, missing: "right" } };
         }
+        if (f.op === "#") {
+          // One single write at the fixed place.
+          const word = deviceWord(arg);
+          if (word === undefined) return VOID;
+          if (f.fixed.type === "place") {
+            const bound = this.deviceAt(f.fixed.at, f.fixed.width);
+            if (bound !== undefined) {
+              return bound.device.writeWord(bound.index, word) ? f.fixed : VOID;
+            }
+          }
+          throw new SignNotYetError(line, "a write through a place with # (its answer is V12)");
+        }
         if (ARITHMETIC.has(f.op) || BIT_OPS.has(f.op)) {
           return f.missing === "left"
             ? this.numericOp(f.op, arg, f.fixed, line)
@@ -3281,28 +3329,16 @@ export function evaluateProgram(source: string, options?: { nestLimit?: number; 
   return new Evaluator(options?.nestLimit ?? 10000, options?.workLimit ?? 20000000, options?.devices).run(source, options?.header, options?.imports);
 }
 
-/** The words a `#` write to a bound device carries: a
- *  word, a row of words, or text by code point. Anything
- *  else is not data a write carries: undefined, and the
- *  write answers !_ without writing. */
-function deviceWords(value: Value): bigint[] | undefined {
-  const one = (v: Value): bigint | undefined =>
-    v.type === "int" || v.type === "uint" ? v.value
-    : v.type === "char" ? BigInt(v.code)
-    : v.type === "place" ? v.at
+/** The one word a `#` write to a bound device carries:
+ *  a word, or a char by code point. A row or a string
+ *  is not one write — `#` does not loop over it — so
+ *  anything else is undefined, and the write answers
+ *  !_ without writing. */
+function deviceWord(value: Value): bigint | undefined {
+  return value.type === "int" || value.type === "uint" ? value.value
+    : value.type === "char" ? BigInt(value.code)
+    : value.type === "place" ? value.at
     : undefined;
-  if (value.type === "str") return [...value.text].map((ch) => BigInt(ch.codePointAt(0) as number));
-  if (value.type === "seq") {
-    const words: bigint[] = [];
-    for (const item of value.items) {
-      const word = one(item);
-      if (word === undefined) return undefined;
-      words.push(word);
-    }
-    return words;
-  }
-  const word = one(value);
-  return word === undefined ? undefined : [word];
 }
 
 /**

@@ -9,10 +9,13 @@
  * A FileStream is the host proc bound at a place address.
  * Region protocol, shared by the oracle device and the
  * compiled stage's memory region: word 0 is the content
- * length, words 1..length are the content. A program
- * writes the whole row with one `#` and reads length and
- * words back with static gets, checking end against the
- * length in Sign. The host file holds only the content:
+ * length, words 1..length are the content. `#` is a
+ * single write and a get a single read — neither loops
+ * over a row — so a program writes the length and each
+ * word with its own `#` (looping by recursion or map)
+ * and reads words back one get at a time, checking end
+ * against the length in Sign. The host file holds only
+ * the content:
  * "text" mode stores codepoints as UTF-8, "words" mode
  * stores i64 little-endian words (compiler intermediates
  * written one phase at a time).
@@ -74,13 +77,12 @@ export class FileStream implements PlaceDevice {
     return this.words[index];
   }
 
-  writeWords(index: number, words: readonly bigint[]): boolean {
+  /** One `#` write: a single word at the index. */
+  writeWord(index: number, word: bigint): boolean {
     if (this.failed || index < 0) return false;
-    if (this.mode === "text" && words.some((w, i) => index + i > 0 && (w < 0n || w > 0x10ffffn))) return false;
-    while (this.words.length < index + words.length) this.words.push(0n);
-    words.forEach((word, i) => {
-      this.words[index + i] = word;
-    });
+    if (this.mode === "text" && index > 0 && (word < 0n || word > 0x10ffffn)) return false;
+    while (this.words.length <= index) this.words.push(0n);
+    this.words[index] = word;
     return this.flush();
   }
 
@@ -160,5 +162,11 @@ export function extractRegion(memory: { buffer: ArrayBuffer }, base: bigint, str
   if (length < 0) return false;
   const words: bigint[] = [BigInt(length)];
   for (let i = 0; i < length; i++) words.push(view.getBigInt64(Number(base) + 8 * (i + 1), true));
-  return stream.writeWords(0, words);
+  // Host-side extraction, not a language `#`: lay the
+  // region words in one by one through the single-write
+  // device face.
+  for (let i = 0; i < words.length; i++) {
+    if (!stream.writeWord(i, words[i] as bigint)) return false;
+  }
+  return stream.close();
 }

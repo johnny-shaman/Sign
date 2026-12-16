@@ -1235,8 +1235,12 @@ test("gets on an address: shifts and the unseen List of places; the content is t
   assert.deepEqual(lineValues("p : 0x10\np ' [0 ~ 1]"), ["[0x10 0x11]"]);
   const content = evaluateProgram("0x10 ' 0");
   assert.equal(content.values[0]?.notYet !== undefined, true); // the content beyond is read by the hardware side
-  const write = evaluateProgram("(0x10 ' [1 ~ 3]) # [7 8 9]");
-  assert.equal(write.values[0]?.notYet !== undefined, true); // the answer of # is V12
+  const write = evaluateProgram("(0x10 ' [1 ~ 3]) # 7");
+  assert.equal(write.values[0]?.notYet !== undefined, true); // the answer of a single # write is V12
+  // `#` does not loop over a row: a row value writes
+  // nothing and answers !_ — many words are many `#`
+  // writes, looped by recursion or map.
+  assert.deepEqual(lineValues("0x10 # [7 8 9]"), ["!_"]);
 });
 
 test("the value stage rides its own stack: depth is bounded by the limit, not by the JS stack", () => {
@@ -1405,12 +1409,15 @@ test("the boundary: the mapping comma forms are written function forms", () => {
     "cf4 [10 1]", // maps (2 - _) over the sequence: -8 1
   ].join("\n");
   assert.deepEqual(allValues(src), ["<function>", "3 4 5", "<function>", "-8 1"]);
-  // The fold idiom's bracket ([0x10000000 #,]) has the
+  // The write idiom's bracket ([0x10000000 #,]) has the
   // same tree shape — a ,map mark over a point-free # —
-  // but the value stage refuses to hold that function
-  // at all (V12), so its line is not-yet either way.
+  // and stands as a function: the map loops, each turn
+  // one single `#` write. Applying it at an unbound
+  // place is the hardware side's answer (V12).
   const wr = evaluateProgram("wr : [0x10000000 #,]");
-  assert.equal(wr.values[0]?.notYet !== undefined, true);
+  assert.equal(printValue(wr.values[0]?.value as never), "<function>");
+  const applied = evaluateProgram("wr : [0x10000000 #,]\nwr `Hi`~");
+  assert.equal(applied.values[1]?.notYet !== undefined, true);
 });
 
 test("an alias of an all-defaults function reports the function; a plain line's site reading still fills defaults (R107)", () => {
@@ -1432,9 +1439,10 @@ test("a # write of a function writes nothing and answers !_ (the boundary at #)"
   // # rule (no write happens, the answer is !_) extended
   // to functions (2026-12-05). The rule's own case, a
   // !_ value, answers the same way. A value a write
-  // would carry still refuses by name (V12), and a
-  // sequence containing a function is data-shaped, so
-  // its write refuses exactly as before.
+  // would carry still refuses by name (V12). A row is
+  // not one write — `#` does not loop over it — so a
+  // row value, function inside or not, writes nothing
+  // and answers !_.
   const fn = evaluateProgram(["g : y ? y + 1", "0x10 # g"].join("\n"));
   assert.equal(printValue(fn.values[1]?.value as never), "!_");
   const partial = evaluateProgram(["add : a b ? a + b", "0x10 # (add 1)"].join("\n"));
@@ -1445,7 +1453,7 @@ test("a # write of a function writes nothing and answers !_ (the boundary at #)"
   const data = evaluateProgram("0x10 # 5");
   assert.equal(data.values[0]?.notYet !== undefined, true); // a write that would write: V12
   const seq = evaluateProgram(["g : y ? y + 1", "0x10 # [7 8 g]"].join("\n"));
-  assert.equal(seq.values[1]?.notYet !== undefined, true); // a sequence is data-shaped: V12, unchanged
+  assert.equal(printValue(seq.values[1]?.value as never), "!_"); // a row is not a single write
 });
 
 test("mixed headers: names and bracket seats in one row evaluate seat by seat", () => {

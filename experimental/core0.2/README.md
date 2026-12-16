@@ -691,15 +691,16 @@ to ride with the value at run time to say what it
 is (no RTTI). A successful `#` answers the
 destination address, so a write's own type is the
 address it writes to. A place the file only writes
-is a sink, `Sink(List W)`: the write hands the
-place a list, whose elements the place consumes
-one by one (a scalar write is a list of one), so W
-is the written values' element type. An address
-the file only reads is an input, a stream,
-`Stream(E)`: its elements' type does not settle
-in the file — nothing here writes the place, and
-shown code takes no inputs in — so E stands open
-(`Stream(?)`), and a read there derives `?`. Writes
+is a sink, `Sink(W)`: `#` is a single write of one
+value — it does not loop over a row, and no list is
+handed over — so W is the written values' type
+itself. Moving many words is the program's loop, by
+recursion or map, one `#` per word. An address the
+file only reads is an input, `Input(E)`: `@` is a
+single read, and the read value's type does not
+settle in the file — nothing here writes the place,
+and shown code takes no inputs in — so E stands
+open (`Input(?)`), and a read there derives `?`. Writes
 of disagreeing types to one address leave the
 shape's content open (`Cell(?)`), the shape itself
 being a fact the file does know. And what
@@ -917,11 +918,11 @@ its comparisons are unsigned. A get reads the
 module's own memory — a position key reads the
 word beyond, a `k~` key shifts the address, a
 bounded key is the row of the places there. A
-`#` write stores a word, or a row's words in
-order — a row of length n is stored exactly n
-times — and a successful write answers the
-destination address; a write that does not
-happen answers `!_`.
+`#` write stores one word — a single write, never
+a loop over a row; many words are many `#` writes,
+looped by the program's recursion or map — and a
+successful write answers the destination address;
+a write that does not happen answers `!_`.
 Chars and strings: a char literal compiles to its
 code point, its kind staying Char. The value
 stage's determination holds — one char shifted by
@@ -934,8 +935,10 @@ sequence record of code points, so gets, slices
 and folds walk it as they walk any row, a char
 reads as a list of length 1 — itself — and an
 empty string is `!_`, as an empty row is. A `#`
-write of a string stores its chars in order at
-the place's width; a char writes its code. A
+write takes one word: a char writes its code, and
+a string is written by looping its chars — by
+recursion or map, one `#` per char — never by one
+`#` looping over the string. A
 parameter's kind is read from the seats it fills
 as well as from its own uses, so a string
 forwarded whole into a sequence seat stays a
@@ -2103,17 +2106,13 @@ parameter block's bracket rows wait with them.
 Literal addresses are unsigned words with a born
 width, their arithmetic is the value stage's
 place arithmetic, and a get reads the machine's
-own memory. A `#` write hands its value to the
-store proc — a machine-side routine that loops
-the row at the place's width (the unit is the
-machine's, not the language's) — and answers the
-destination address; the UART is a place like any
-other, so a program can write text itself. A row
-written to RAM is laid out at successive
-addresses; a row written to a device register is
-written to the register itself, once per element
-in order — either way, exactly the row's length
-of writes.
+own memory. A `#` write is a single write: it
+hands one word to the store proc, which stores it
+at the place's width, and answers the destination
+address; the UART is a place like any other, so a
+program can write text itself — by looping, with
+recursion or map, one `#` per byte. `#` never
+loops over a row itself.
 Overflow wraps, as ruled for the compiled stage.
 The `0r…` / `0b…` UInt literals stand here as on
 the WASM stage (wrap natively, `divu` / `remu`,

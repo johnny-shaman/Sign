@@ -1,3 +1,27 @@
 #!/bin/sh
-# sign command wrapper (native worker driver).
-exec node "$(dirname "$0")/sign.mjs" "$@"
+# sign command wrapper: exec the native worker binary,
+# which is also the CLI (argv, option.ms, direct/cut/
+# split orchestration in the binary itself). Node is off
+# the user path; bin/sign.mjs remains the ladder/dev
+# oracle. $SIGN_WORKER names the whole binary; otherwise
+# bin/sign-worker-<host>, else bin/sign-worker. An absent
+# worker fails loudly with the build command — no silent
+# Node fallback.
+dir=$(dirname "$0")
+if [ -n "$SIGN_WORKER" ]; then
+  worker=$SIGN_WORKER
+else
+  case "$(uname -m)" in
+    x86_64) host=x64 ;;
+    aarch64|arm64) host=aarch64 ;;
+    riscv64) host=riscv64 ;;
+    *) host=$(uname -m) ;;
+  esac
+  worker=$dir/sign-worker-$host
+  [ -x "$worker" ] || worker=$dir/sign-worker
+fi
+if [ ! -x "$worker" ]; then
+  echo "sign: no native sign worker found (looked for $worker); build one: node bin/build-native.mjs --compiler <seed.wasm> --target ${host:-x64}" >&2
+  exit 1
+fi
+exec "$worker" "$@"

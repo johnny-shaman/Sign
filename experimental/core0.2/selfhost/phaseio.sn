@@ -1,0 +1,1457 @@
+`phaseio.sn — phaseio の stage1 マージを Sign で書いた物 (mjs から *.sn への移行の第二片。束に撒かれ、worker の merge モードが mergeWords を呼ぶ)`
+`bin/phaseio.mjs の mergeStage1 と同じ意味論: 名前表を符号列で統合し、id を名前で`
+`張り替え、最初の定義が勝ち、重複は一致しなければ拒否する (stub 入力の重複だけは負ける)。`
+`入力は phase words の cons、stubMask は入力と平行な 0/1 の列。各入力は [総語数, [32 chunk ずつの群 cons の cons, 0]] の形で受け取る (平たい列への動的 get が mini に無いので、chunk 化しないと mgAt が列全体を複写して束の規模で潰れる)。`
+`答えは統合した phase words。拒否は [負の符号, 詳細 id] の2語で返す`
+`(符号: -1 版, -2 余り, -3 平行でない, -4 重複が違う, -5 口数衝突, -6 sig 衝突,`
+` -7 悪い id, -8 知らない形, -9 sig id 不一致)。呼び側は先頭が 1 でなければ`
+`名前付きで落とす事。ここは純粋な変換だけを持ち、IO は持たない。`
+
+`==== 道具 (tools.sn の形を写した物。自前で持つので束の順序に依らない) ====`
+
+#mgPush : [~acc] x ? acc [x]
+
+`記録は平たい列で作る (入れ子の積で書くとコンパイル段では cons 形になり、mgNth が先頭要素を取り違える)`
+mgRecord2 : [~a] [~b] ? [a, [b, 0]]
+
+mgRecAt : [~rec] i ?
+	(rec ' 1) = 0 & ((rec ' 0) ' 0) : mgRecAtInner (rec ' 0) i
+	mgNth rec i
+
+mgRecAtInner : [~inner] i ? mgNth inner i
+
+mgRecord2S : a b ? [a, [b, 0]]
+
+mgRecord3 : [~a] [~b] [~c] ? [a, [b, [c, 0]]]
+
+mgRecord4 : a [~b] [~c] [~d] ? [a, [b, [c, [d, 0]]]]
+
+mgLenSmall : [mgA0 mgA1 mgA2 mgA3 mgA4 mgA5 mgA6 mgA7 mgA8 mgA9 mgA10 mgA11 mgA12 mgA13 mgA14 mgA15 mgA16 mgA17 mgA18 mgA19 mgA20 mgA21 mgA22 mgA23 mgA24 mgA25 mgA26 mgA27 mgA28 mgA29 mgA30 mgA31 ~mgRest] ?
+	mgRest ' 0 : 32 + (mgLenSmall mgRest)
+	mgA31 : 32
+	mgA30 : 31
+	mgA29 : 30
+	mgA28 : 29
+	mgA27 : 28
+	mgA26 : 27
+	mgA25 : 26
+	mgA24 : 25
+	mgA23 : 24
+	mgA22 : 23
+	mgA21 : 22
+	mgA20 : 21
+	mgA19 : 20
+	mgA18 : 19
+	mgA17 : 18
+	mgA16 : 17
+	mgA15 : 16
+	mgA14 : 15
+	mgA13 : 14
+	mgA12 : 13
+	mgA11 : 12
+	mgA10 : 11
+	mgA9 : 10
+	mgA8 : 9
+	mgA7 : 8
+	mgA6 : 7
+	mgA5 : 6
+	mgA4 : 5
+	mgA3 : 4
+	mgA2 : 3
+	mgA1 : 2
+	mgA0 : 1
+	0
+
+#mgCat : [~acc] [~x] ? acc x
+
+`cons の頭/尾は get で読む: パターン座 [w [~t] ~tl] で受けると尾の cons 鎖が深く複写され、歩くたびに二乗以上になる (束の規模で潰れた)`
+#mgHeadW : [~cell] ?
+	(cell ' 1) : cell ' 0
+	!_
+
+#mgTailC : [~cell] ?
+	(cell ' 1) ' 0 : cell ' 1
+	(mgPush [0] 0) ' 1~
+
+#mgLen : [~s] ?
+	s ' 1048576 : 1048576 + (mgLen (s ' 1048576~))
+	s ' 65536 : 65536 + (mgLen (s ' 65536~))
+	s ' 4096 : 4096 + (mgLen (s ' 4096~))
+	s ' 64 : 64 + (mgLen (s ' 64~))
+	mgLenSmall s
+
+`cons の要素数`
+#mgCountC : [~cell] ?
+	cell ' 1 : 1 + (mgCountC (mgTailC cell))
+	0
+
+`cons の i 番目 (0 から)`
+#mgNth : [~cell] i ?
+	i = 0 : mgHeadW cell
+	mgNth (mgTailC cell) (i - 1)
+
+`cons を逆転させる`
+#mgRev : [~cell] ? mgRevGo cell 0
+
+mgRevGo : [~cell] [~acc] ?
+	cell ' 1 : mgRevGo (mgTailC cell) [mgHeadW cell, acc]
+	acc
+
+`平たい列の一致: 1 / 0`
+#mgEqSeq : [~a] [~b] ?
+	(mgLen a) = (mgLen b) : mgEqSeqGo a b 0 (mgLen a)
+	0
+
+mgEqSeqGo : [~a] [~b] i n ?
+	i = n : 1
+	(mgAt a i) = (mgAt b i) : mgEqSeqGo a b (i + 1) n
+	0
+
+`列の先頭 i 語を落とす (動的スライスの書き方が無いので塊で落とす)`
+#mgDrop : [~s] i ?
+	i >= 65536 : mgDrop (s ' 65536~) (i - 65536)
+	i >= 4096 : mgDrop (s ' 4096~) (i - 4096)
+	i >= 64 : mgDrop (s ' 64~) (i - 64)
+	i >= 1 : mgDrop (s ' 1~) (i - 1)
+	s
+
+`列の先頭 n 語 (半分ずつ切って繋ぐ: 1語ずつの push は二乗になる)`
+`断片 cons を半分ずつ繋ぐ (acc へ cat し続けると二乗になる)`
+mgJoinSegs : [~cell] ? mgJoinN cell (mgCountC cell)
+
+mgJoinN : [~cell] n ?
+	n = 0 : (mgPush [0] 0) ' 1~
+	n = 1 : mgHeadW cell
+	mgCat (mgJoinN cell ((n - (n % 2)) / 2)) (mgJoinN (mgDropC cell ((n - (n % 2)) / 2)) (n - ((n - (n % 2)) / 2)))
+
+mgDropC : [~cell] n ?
+	n = 0 : cell
+	mgDropC (mgTailC cell) (n - 1)
+
+`先頭 n 語`
+#mgTake : [~s] n ? mgTakeFrom s 0 n
+
+`i から n 語。mgDrop してから取る形は 1語落とすごとに残りを複写するので、mgAt で直接読んで push する (単語断片 [x] を集めて cat で繋ぐ形は、コンパイル段で大きな語 65536 が落ちる事を実測したので使わない)`
+mgTakeFrom : [~s] i n ? (mgTakeFromGo s i n [0]) ' 1~
+
+mgTakeFromGo : [~s] i n [~acc] ?
+	n = 0 : acc
+	mgTakeFromGo s (i + 1) (n - 1) (mgPush acc (mgAt s i))
+
+`w の i から n 語の断片`
+#mgSeg : [~w] i n ? mgTakeFrom w i n
+
+`w の i 番目 (複合キーの get は書けないので口を経由する)`
+`動的位置の読み: 裸の座の名前を鍵にする動的 get は mini の段ではまだ入場していない (pinned divergence) ので、パターン座で32要素ずつ束縛して読む。範囲外・負・不在は !_`
+#mgAt : [mgA0 mgA1 mgA2 mgA3 mgA4 mgA5 mgA6 mgA7 mgA8 mgA9 mgA10 mgA11 mgA12 mgA13 mgA14 mgA15 mgA16 mgA17 mgA18 mgA19 mgA20 mgA21 mgA22 mgA23 mgA24 mgA25 mgA26 mgA27 mgA28 mgA29 mgA30 mgA31 ~mgRest] i ?
+	i < 0 : !_
+	i = 0 : mgA0
+	i = 1 : mgA1
+	i = 2 : mgA2
+	i = 3 : mgA3
+	i = 4 : mgA4
+	i = 5 : mgA5
+	i = 6 : mgA6
+	i = 7 : mgA7
+	i = 8 : mgA8
+	i = 9 : mgA9
+	i = 10 : mgA10
+	i = 11 : mgA11
+	i = 12 : mgA12
+	i = 13 : mgA13
+	i = 14 : mgA14
+	i = 15 : mgA15
+	i = 16 : mgA16
+	i = 17 : mgA17
+	i = 18 : mgA18
+	i = 19 : mgA19
+	i = 20 : mgA20
+	i = 21 : mgA21
+	i = 22 : mgA22
+	i = 23 : mgA23
+	i = 24 : mgA24
+	i = 25 : mgA25
+	i = 26 : mgA26
+	i = 27 : mgA27
+	i = 28 : mgA28
+	i = 29 : mgA29
+	i = 30 : mgA30
+	i = 31 : mgA31
+	mgAt mgRest (i - 32)
+
+`chunk 化した入力 w への読み: 総語数と、32 chunk ずつの群 cons の cons (平たい chunk cons を mgNth で歩くと読みのたびに chunk 数に比例して潰れるので二段にする)`
+#mgLenW : [~w] ? mgNth w 0
+
+mgChunkAt : [~groups] idx ?
+	mgNth (mgNth groups ((idx - (idx % 32)) / 32)) (idx % 32)
+
+#mgAtW : [~w] i ?
+	i < 0 : !_
+	i >= (mgLenW w) : !_
+	mgAt (mgChunkAt (mgNth w 1) ((i - (i % 32)) / 32)) (i % 32)
+
+`chunk 化した w の i から n 語を平たい断片にする`
+#mgSegW : [~w] i n ? mgSegWGo (mgNth w 1) i n
+
+mgSegWGo : [~groups] i n ?
+	mgSegWStep groups i n (mgChunkAt groups ((i - (i % 32)) / 32)) (i % 32)
+
+mgSegWStep : [~groups] i n [~chunk] offset ?
+	n <= 32 - offset : mgTakeFrom chunk offset n
+	mgCat (mgTakeFrom chunk offset (32 - offset)) (mgSegWGo groups (i + (32 - offset)) (n - (32 - offset)))
+
+`==== 断片の長さ (知らない形は負の符号で拒否する) ====`
+
+`cons 断片 [個数, 終端, 要素...] の長さ。kind は要素の種類`
+#mgConsLen : kind [~w] i ? mgConsLenHead kind w i (mgAt w i)
+
+mgConsLenHead : kind [~w] i count ?
+	count < 0 : 0 - 8
+	count > (mgLen w) - i : 0 - 8
+	((mgAt w (i + 1)) = 0) | ((mgAt w (i + 1)) = 1) : mgConsLenGo kind w (i + 2) count
+	0 - 8
+
+mgConsLenGo : kind [~w] i n ?
+	n = 0 : i
+	mgConsLenStep kind w i n (mgItemLen kind w i)
+
+mgConsLenStep : kind [~w] i n len ?
+	len < 0 : len
+	mgConsLenGo kind w (i + len) (n - 1)
+
+`mgConsLen の答えは終端位置。長さが要る所では引く`
+#mgConsSegLen : kind [~w] i ? mgConsSegLenGo i (mgConsLen kind w i)
+
+mgConsSegLenGo : i end ?
+	end < 0 : end
+	end - i
+
+#mgTreeLen : [~w] i ? mgTreeLenTag w i (mgAt w i)
+
+mgTreeLenTag : [~w] i tag ?
+	tag = 0 : 2
+	tag = 1 : 2
+	tag = 2 : 2
+	tag = 21 : 2
+	tag = 22 : 2
+	tag = 20 : 3
+	tag = 3 : mgTreeLen2 w i
+	tag = 7 : mgTreeLen2 w i
+	tag = 19 : mgTreeLen2 w i
+	tag = 8 : mgTreeLenPair w i
+	tag = 9 : mgTreeLenPair w i
+	tag = 11 : mgTreeLenPair w i
+	tag = 4 : mgTreeLenCall w i
+	tag = 23 : mgTreeLenCall w i
+	tag = 5 : mgTreeLenGet w i
+	tag = 6 : mgTreeLenGet w i
+	tag = 10 : mgTreeLenCons w i
+	tag = 16 : mgTreeLenCons w i
+	tag = 17 : mgTreeLenCons w i
+	tag = 12 : mgTreeLenWrap w i
+	tag = 15 : mgTreeLenWrap w i
+	tag = 18 : mgTreeLenSlice w i
+	0 - 8
+
+`[tag, op, 左, 右]`
+mgTreeLen2 : [~w] i ? mgTreeLen2Go w i (mgTreeLen w (i + 2))
+
+mgTreeLen2Go : [~w] i l ?
+	l < 0 : l
+	mgTreeLen2Done l (mgTreeLen w (i + 2 + l))
+
+mgTreeLen2Done : l r ?
+	r < 0 : r
+	2 + l + r
+
+`[tag, 左, 右]`
+mgTreeLenPair : [~w] i ? mgTreeLenPairGo w i (mgTreeLen w (i + 1))
+
+mgTreeLenPairGo : [~w] i l ?
+	l < 0 : l
+	mgTreeLenPairDone l (mgTreeLen w (i + 1 + l))
+
+mgTreeLenPairDone : l r ?
+	r < 0 : r
+	1 + l + r
+
+`[tag, fid, 引数 cons]`
+mgTreeLenCall : [~w] i ? mgTreeLenCallGo (mgConsSegLen 5 w (i + 2))
+
+mgTreeLenCallGo : len ?
+	len < 0 : len
+	2 + len
+
+`[tag, 対象, 位置]`
+mgTreeLenGet : [~w] i ? mgTreeLenGetGo (mgTreeLen w (i + 1))
+
+mgTreeLenGetGo : len ?
+	len < 0 : len
+	2 + len
+
+`[tag, 要素 cons]`
+mgTreeLenCons : [~w] i ? mgTreeLenConsGo (mgConsSegLen 5 w (i + 1))
+
+mgTreeLenConsGo : len ?
+	len < 0 : len
+	1 + len
+
+`[tag, 中]`
+mgTreeLenWrap : [~w] i ? mgTreeLenWrapGo (mgTreeLen w (i + 1))
+
+mgTreeLenWrapGo : len ?
+	len < 0 : len
+	1 + len
+
+`[18, 対象, lo, hi]`
+mgTreeLenSlice : [~w] i ? mgTreeLenSliceGo w i (mgTreeLen w (i + 1))
+
+mgTreeLenSliceGo : [~w] i a ?
+	a < 0 : a
+	mgTreeLenSliceGo2 w i a (mgTreeLen w (i + 1 + a))
+
+mgTreeLenSliceGo2 : [~w] i a b ?
+	b < 0 : b
+	mgTreeLenSliceDone a b (mgTreeLen w (i + 1 + a + b))
+
+mgTreeLenSliceDone : a b c ?
+	c < 0 : c
+	1 + a + b + c
+
+#mgSeatLen : [~w] i ? mgSeatLenTag w i (mgAt w i)
+
+mgSeatLenTag : [~w] i tag ?
+	tag = 2 : 2
+	tag = 13 : 2
+	tag = 15 : 2
+	tag = 16 : mgSeatLenBy w i
+	tag = 14 : mgSeatLenBracket w i
+	tag = 28 : mgSeatLenDefault w i
+	0 - 8
+
+`[16, h, t, 形 cons]`
+mgSeatLenBy : [~w] i ? mgSeatLenByGo (mgConsSegLen 8 w (i + 3))
+
+mgSeatLenByGo : len ?
+	len < 0 : len
+	3 + len
+
+`[14, 要素 cons]`
+mgSeatLenBracket : [~w] i ? mgSeatLenBracketGo (mgConsSegLen 6 w (i + 1))
+
+mgSeatLenBracketGo : len ?
+	len < 0 : len
+	1 + len
+
+`[28, id, 既定値 tree]`
+mgSeatLenDefault : [~w] i ? mgSeatLenDefaultGo (mgTreeLen w (i + 2))
+
+mgSeatLenDefaultGo : len ?
+	len < 0 : len
+	2 + len
+
+`要素の長さ。kind: 1 def, 2 pat, 3 sig, 4 名前, 5 tree, 6 seat, 7 assertion, 8 形, 9 符号`
+#mgItemLen : kind [~w] i ?
+	kind = 5 : mgTreeLen w i
+	kind = 6 : mgSeatLen w i
+	kind = 8 : 2
+	kind = 9 : 1
+	kind = 1 : mgDefLen w i
+	kind = 2 : mgPatLen w i
+	kind = 3 : mgSigLen w i
+	kind = 4 : mgConsSegLen 9 w i
+	kind = 7 : mgAssertLen w i
+	0 - 8
+
+`def [id, 引数個数, 引数..., 本体 tree]`
+mgDefLen : [~w] i ? mgDefLenGo w i (mgAt w (i + 1))
+
+mgDefLenGo : [~w] i params ?
+	params < 0 : 0 - 8
+	mgDefLenDone params (mgTreeLen w (i + 2 + params))
+
+mgDefLenDone : params len ?
+	len < 0 : len
+	2 + params + len
+
+`pat: 0 (構造体) か [1, seat cons]`
+mgPatLen : [~w] i ? mgPatLenTag w i (mgAt w i)
+
+mgPatLenTag : [~w] i tag ?
+	tag = 0 : 1
+	tag = 1 : mgPatLenSeats w i
+	0 - 8
+
+mgPatLenSeats : [~w] i ? mgPatLenSeatsGo (mgConsSegLen 6 w (i + 1))
+
+mgPatLenSeatsGo : len ?
+	len < 0 : len
+	1 + len
+
+`sig [長さ, id, 口数, ...]`
+mgSigLen : [~w] i ? mgSigLenTag w i (mgAt w i)
+
+mgSigLenTag : [~w] i tag ?
+	tag = 2 : 3
+	tag = 6 : 7
+	tag = 7 : 8
+	tag = 8 : 9
+	tag = 4 : mgSigLenAssert w i
+	0 - 8
+
+mgSigLenAssert : [~w] i ? mgSigLenAssertGo (mgConsSegLen 7 w (i + 4))
+
+mgSigLenAssertGo : len ?
+	len < 0 : len
+	4 + len
+
+`assertion [口, 形 cons]`
+mgAssertLen : [~w] i ? mgAssertLenGo (mgConsSegLen 8 w (i + 1))
+
+mgAssertLenGo : len ?
+	len < 0 : len
+	1 + len
+
+#mgConsLenW : kind [~w] i ? mgConsLenHeadW kind w i (mgAtW w i)
+
+mgConsLenHeadW : kind [~w] i count ?
+	count < 0 : 0 - 8
+	count > (mgLenW w) - i : 0 - 8
+	((mgAtW w (i + 1)) = 0) | ((mgAtW w (i + 1)) = 1) : mgConsLenGoW kind w (i + 2) count
+	0 - 8
+
+mgConsLenGoW : kind [~w] i n ?
+	n = 0 : i
+	mgConsLenStepW kind w i n (mgItemLenW kind w i)
+
+mgConsLenStepW : kind [~w] i n len ?
+	len < 0 : len
+	mgConsLenGoW kind w (i + len) (n - 1)
+
+`mgConsLenW の答えは終端位置。長さが要る所では引く`
+#mgConsSegLenW : kind [~w] i ? mgConsSegLenGoW i (mgConsLenW kind w i)
+
+mgConsSegLenGoW : i end ?
+	end < 0 : end
+	end - i
+
+#mgTreeLenW : [~w] i ? mgTreeLenTagW w i (mgAtW w i)
+
+mgTreeLenTagW : [~w] i tag ?
+	tag = 0 : 2
+	tag = 1 : 2
+	tag = 2 : 2
+	tag = 21 : 2
+	tag = 22 : 2
+	tag = 20 : 3
+	tag = 3 : mgTreeLen2W w i
+	tag = 7 : mgTreeLen2W w i
+	tag = 19 : mgTreeLen2W w i
+	tag = 8 : mgTreeLenPairW w i
+	tag = 9 : mgTreeLenPairW w i
+	tag = 11 : mgTreeLenPairW w i
+	tag = 4 : mgTreeLenCallW w i
+	tag = 23 : mgTreeLenCallW w i
+	tag = 5 : mgTreeLenGetW w i
+	tag = 6 : mgTreeLenGetW w i
+	tag = 10 : mgTreeLenConsW w i
+	tag = 16 : mgTreeLenConsW w i
+	tag = 17 : mgTreeLenConsW w i
+	tag = 12 : mgTreeLenWrapW w i
+	tag = 15 : mgTreeLenWrapW w i
+	tag = 18 : mgTreeLenSliceW w i
+	0 - 8
+
+`[tag, op, 左, 右]`
+mgTreeLen2W : [~w] i ? mgTreeLen2GoW w i (mgTreeLenW w (i + 2))
+
+mgTreeLen2GoW : [~w] i l ?
+	l < 0 : l
+	mgTreeLen2DoneW l (mgTreeLenW w (i + 2 + l))
+
+mgTreeLen2DoneW : l r ?
+	r < 0 : r
+	2 + l + r
+
+`[tag, 左, 右]`
+mgTreeLenPairW : [~w] i ? mgTreeLenPairGoW w i (mgTreeLenW w (i + 1))
+
+mgTreeLenPairGoW : [~w] i l ?
+	l < 0 : l
+	mgTreeLenPairDoneW l (mgTreeLenW w (i + 1 + l))
+
+mgTreeLenPairDoneW : l r ?
+	r < 0 : r
+	1 + l + r
+
+`[tag, fid, 引数 cons]`
+mgTreeLenCallW : [~w] i ? mgTreeLenCallGoW (mgConsSegLenW 5 w (i + 2))
+
+mgTreeLenCallGoW : len ?
+	len < 0 : len
+	2 + len
+
+`[tag, 対象, 位置]`
+mgTreeLenGetW : [~w] i ? mgTreeLenGetGoW (mgTreeLenW w (i + 1))
+
+mgTreeLenGetGoW : len ?
+	len < 0 : len
+	2 + len
+
+`[tag, 要素 cons]`
+mgTreeLenConsW : [~w] i ? mgTreeLenConsGoW (mgConsSegLenW 5 w (i + 1))
+
+mgTreeLenConsGoW : len ?
+	len < 0 : len
+	1 + len
+
+`[tag, 中]`
+mgTreeLenWrapW : [~w] i ? mgTreeLenWrapGoW (mgTreeLenW w (i + 1))
+
+mgTreeLenWrapGoW : len ?
+	len < 0 : len
+	1 + len
+
+`[18, 対象, lo, hi]`
+mgTreeLenSliceW : [~w] i ? mgTreeLenSliceGoW w i (mgTreeLenW w (i + 1))
+
+mgTreeLenSliceGoW : [~w] i a ?
+	a < 0 : a
+	mgTreeLenSliceGo2W w i a (mgTreeLenW w (i + 1 + a))
+
+mgTreeLenSliceGo2W : [~w] i a b ?
+	b < 0 : b
+	mgTreeLenSliceDoneW a b (mgTreeLenW w (i + 1 + a + b))
+
+mgTreeLenSliceDoneW : a b c ?
+	c < 0 : c
+	1 + a + b + c
+
+#mgSeatLenW : [~w] i ? mgSeatLenTagW w i (mgAtW w i)
+
+mgSeatLenTagW : [~w] i tag ?
+	tag = 2 : 2
+	tag = 13 : 2
+	tag = 15 : 2
+	tag = 16 : mgSeatLenByW w i
+	tag = 14 : mgSeatLenBracketW w i
+	tag = 28 : mgSeatLenDefaultW w i
+	0 - 8
+
+`[16, h, t, 形 cons]`
+mgSeatLenByW : [~w] i ? mgSeatLenByGoW (mgConsSegLenW 8 w (i + 3))
+
+mgSeatLenByGoW : len ?
+	len < 0 : len
+	3 + len
+
+`[14, 要素 cons]`
+mgSeatLenBracketW : [~w] i ? mgSeatLenBracketGoW (mgConsSegLenW 6 w (i + 1))
+
+mgSeatLenBracketGoW : len ?
+	len < 0 : len
+	1 + len
+
+`[28, id, 既定値 tree]`
+mgSeatLenDefaultW : [~w] i ? mgSeatLenDefaultGoW (mgTreeLenW w (i + 2))
+
+mgSeatLenDefaultGoW : len ?
+	len < 0 : len
+	2 + len
+
+`要素の長さ。kind: 1 def, 2 pat, 3 sig, 4 名前, 5 tree, 6 seat, 7 assertion, 8 形, 9 符号`
+#mgItemLenW : kind [~w] i ?
+	kind = 5 : mgTreeLenW w i
+	kind = 6 : mgSeatLenW w i
+	kind = 8 : 2
+	kind = 9 : 1
+	kind = 1 : mgDefLenW w i
+	kind = 2 : mgPatLenW w i
+	kind = 3 : mgSigLenW w i
+	kind = 4 : mgConsSegLenW 9 w i
+	kind = 7 : mgAssertLenW w i
+	0 - 8
+
+`def [id, 引数個数, 引数..., 本体 tree]`
+mgDefLenW : [~w] i ? mgDefLenGoW w i (mgAtW w (i + 1))
+
+mgDefLenGoW : [~w] i params ?
+	params < 0 : 0 - 8
+	mgDefLenDoneW params (mgTreeLenW w (i + 2 + params))
+
+mgDefLenDoneW : params len ?
+	len < 0 : len
+	2 + params + len
+
+`pat: 0 (構造体) か [1, seat cons]`
+mgPatLenW : [~w] i ? mgPatLenTagW w i (mgAtW w i)
+
+mgPatLenTagW : [~w] i tag ?
+	tag = 0 : 1
+	tag = 1 : mgPatLenSeatsW w i
+	0 - 8
+
+mgPatLenSeatsW : [~w] i ? mgPatLenSeatsGoW (mgConsSegLenW 6 w (i + 1))
+
+mgPatLenSeatsGoW : len ?
+	len < 0 : len
+	1 + len
+
+`sig [長さ, id, 口数, ...]`
+mgSigLenW : [~w] i ? mgSigLenTagW w i (mgAtW w i)
+
+mgSigLenTagW : [~w] i tag ?
+	tag = 2 : 3
+	tag = 6 : 7
+	tag = 7 : 8
+	tag = 8 : 9
+	tag = 4 : mgSigLenAssertW w i
+	0 - 8
+
+mgSigLenAssertW : [~w] i ? mgSigLenAssertGoW (mgConsSegLenW 7 w (i + 4))
+
+mgSigLenAssertGoW : len ?
+	len < 0 : len
+	4 + len
+
+`assertion [口, 形 cons]`
+mgAssertLenW : [~w] i ? mgAssertLenGoW (mgConsSegLenW 8 w (i + 1))
+
+mgAssertLenGoW : len ?
+	len < 0 : len
+	1 + len
+
+`==== 入力の読み (断片の cons に分ける) ====`
+
+`区画 [個数, 終端, 要素...] を読む。答えは [符号, [要素 cons (逆順), [次の位置, [個数, 0]]]]`
+`長さの事前走査 (mgConsLenW) と要素抽出で二度歩かない: 個数と終端だけ先に確かめ、要素の形は mgItems の mgItemLenW が同じ符号で拒否する`
+#mgSection : kind [~w] i ? mgSectionHead kind w i (mgAtW w i)
+
+mgSectionHead : kind [~w] i count ?
+	count < 0 : [0 - 8, [0, [i, [0, 0]]]]
+	count > (mgLenW w) - i : [0 - 8, [0, [i, [0, 0]]]]
+	((mgAtW w (i + 1)) = 0) | ((mgAtW w (i + 1)) = 1) : mgSectionGo kind w i count
+	[0 - 8, [0, [i, [0, 0]]]]
+
+mgSectionGo : kind [~w] i count ?
+	mgSectionDone (mgItems kind w (i + 2) count 0) i count
+
+mgSectionDone : [~r] i count ?
+	(mgNth r 0) < 0 : [mgNth r 0, [0, [i, [0, 0]]]]
+	[1, [mgNth r 1, [mgNth r 2, [count, 0]]]]
+
+mgSecItems : [~sec] ? mgNth sec 1
+
+mgSecNext : [~sec] ? mgNth sec 2
+
+mgSecCount : [~sec] ? mgNth sec 3
+
+`要素を n 個読む。答えは [符号, [要素 cons (逆順), [次の位置, 0]]]`
+mgItems : kind [~w] i n [~acc] ?
+	n = 0 : [1, [acc, [i, 0]]]
+	mgItemsStep kind w i n acc (mgItemLenW kind w i)
+
+mgItemsStep : kind [~w] i n [~acc] len ?
+	len < 0 : [len, [acc, [i, 0]]]
+	mgItems kind w (i + len) (n - 1) [mgSegW w i len, acc]
+
+`入力一つを読む。答えは [符号, [def 記録 cons, [名前断片 cons, 0]]]`
+`def 記録は [def 断片, [pat 断片, [sig 断片, 0]]]`
+#mgParse : [~w] ?
+	(mgAtW w 0) = 1 : mgParseDefs w
+	[0 - 1, [0, [0, 0]]]
+
+mgParseDefs : [~w] ? mgParsePats w (mgSection 1 w 1)
+
+mgParsePats : [~w] [~defs] ?
+	(mgNth defs 0) < 0 : [mgNth defs 0, [0, [0, 0]]]
+	mgParseSig w defs (mgSection 2 w (mgSecNext defs))
+
+mgParseSig : [~w] [~defs] [~pats] ?
+	(mgNth pats 0) < 0 : [mgNth pats 0, [0, [0, 0]]]
+	mgParseTab w defs pats (mgSection 3 w (mgSecNext pats))
+
+mgParseTab : [~w] [~defs] [~pats] [~sig] ?
+	(mgNth sig 0) < 0 : [mgNth sig 0, [0, [0, 0]]]
+	mgParseDone w defs pats sig (mgSection 4 w (mgSecNext sig))
+
+mgParseDone : [~w] [~defs] [~pats] [~sig] [~tab] ?
+	(mgNth tab 0) < 0 : [mgNth tab 0, [0, [0, 0]]]
+	(mgSecNext tab) = (mgLenW w) : mgParseParallel defs pats sig tab
+	[0 - 2, [0, [0, 0]]]
+
+mgParseParallel : [~defs] [~pats] [~sig] [~tab] ?
+	(mgSecCount defs) = (mgSecCount pats) : mgParseParallel2 defs pats sig tab
+	[0 - 3, [0, [0, 0]]]
+
+mgParseParallel2 : [~defs] [~pats] [~sig] [~tab] ?
+	(mgSecCount defs) = (mgSecCount sig) : mgParseZip defs pats sig tab
+	[0 - 3, [0, [0, 0]]]
+
+mgParseZip : [~defs] [~pats] [~sig] [~tab] ?
+	[1, [mgZip (mgRev (mgSecItems defs)) (mgRev (mgSecItems pats)) (mgRev (mgSecItems sig)) 0, [mgRev (mgSecItems tab), 0]]]
+
+mgZip : [~defs] [~pats] [~sig] [~acc] ?
+	defs ' 1 : mgZip (mgTailC defs) (mgTailC pats) (mgTailC sig) [mgRecord3 (mgHeadW defs) (mgHeadW pats) (mgHeadW sig), acc]
+	mgRev acc
+
+`入力全部を読む (JS の decode 全入力が先、と同じ順序)`
+#mgParseAll : [~inputs] [~acc] ?
+	inputs ' 1 : mgParseAllStep inputs acc (mgParse (mgHeadW inputs))
+	[1, [mgRev acc, 0]]
+
+mgParseAllStep : [~inputs] [~acc] [~r] ?
+	(mgNth r 0) < 0 : [mgNth r 0, [0, 0]]
+	mgParseAll (mgTailC inputs) [mgRecord2 (mgNth r 1) (mgNth r 2), acc]
+
+`==== 名前表 ====`
+
+`名前断片 [符号個数, 終端, 符号...] 同士の一致 (終端の形は見ない)`
+#mgEqName : [~a] [~b] ?
+	(a ' 0) = (b ' 0) : mgEqNameCodes a b
+	0
+
+mgEqNameCodes : [~a] [~b] ? mgEqNameGo a b 0 (a ' 0)
+
+mgEqNameGo : [~a] [~b] i n ?
+	i = n : 1
+	(mgAt a (i + 2)) = (mgAt b (i + 2)) : mgEqNameGo a b (i + 1) n
+	0
+
+`名前表 cons から名前の id (1 から) を引く。無ければ -1`
+#mgFindName : [~tab] [~name] i ?
+	tab ' 1 : mgFindNameStep tab name i
+	0 - 1
+
+mgFindNameStep : [~tab] [~name] i ?
+	(mgEqName (mgHeadW tab) name) = 1 : i
+	mgFindName (mgTailC tab) name (i + 1)
+
+`全入力の名前表を符号列で統合する (初出順)`
+#mgGlobalTab : [~parsed] [~acc] ?
+	parsed ' 1 : mgGlobalTab (mgTailC parsed) (mgGlobalTabNames (mgRecAt (mgHeadW parsed) 1) acc)
+	mgRev acc
+
+mgGlobalTabNames : [~names] [~acc] ?
+	names ' 1 : mgGlobalTabNames (mgTailC names) (mgGlobalTabAdd acc (mgHeadW names))
+	acc
+
+mgGlobalTabAdd : [~acc] [~name] ?
+	(mgFindName acc name 1) < 0 : [name, acc]
+	acc
+
+`==== id の検査と合成 id の収集 ====`
+
+`tree の id 位置が全部 0 以上か。答えは次の位置、悪い id は -1 (長さ走査を重ねない)`
+#mgValidTree : [~seg] i ? mgValidTreeTag seg i (mgAt seg i)
+
+mgValidTreeTag : [~seg] i tag ?
+	tag = 2 : mgValidIdNext (mgAt seg (i + 1)) (i + 2)
+	tag = 4 : mgValidCall seg i
+	tag = 23 : mgValidCall seg i
+	tag = 3 : mgValidPair seg (i + 2)
+	tag = 7 : mgValidPair seg (i + 2)
+	tag = 19 : mgValidPair seg (i + 2)
+	tag = 8 : mgValidPair seg (i + 1)
+	tag = 9 : mgValidPair seg (i + 1)
+	tag = 11 : mgValidPair seg (i + 1)
+	tag = 5 : mgValidGet seg i
+	tag = 6 : mgValidGet seg i
+	tag = 10 : mgValidConsTree seg (i + 1)
+	tag = 16 : mgValidConsTree seg (i + 1)
+	tag = 17 : mgValidConsTree seg (i + 1)
+	tag = 12 : mgValidTree seg (i + 1)
+	tag = 15 : mgValidTree seg (i + 1)
+	tag = 18 : mgValidSlice seg i
+	tag = 20 : i + 3
+	i + 2
+
+mgValidId : id ?
+	id >= 0 : 1
+	0
+
+mgValidIdNext : id next ?
+	id >= 0 : next
+	0 - 1
+
+mgValidCall : [~seg] i ?
+	(mgValidId (mgAt seg (i + 1))) = 1 : mgValidConsTree seg (i + 2)
+	0 - 1
+
+mgValidPair : [~seg] i ? mgValidPairGo seg (mgValidTree seg i)
+
+mgValidPairGo : [~seg] next ?
+	next < 0 : 0 - 1
+	mgValidTree seg next
+
+mgValidGet : [~seg] i ? mgValidGetGo (mgValidTree seg (i + 1))
+
+mgValidGetGo : next ?
+	next < 0 : 0 - 1
+	next + 1
+
+mgValidSlice : [~seg] i ? mgValidSliceGo seg (mgValidTree seg (i + 1))
+
+mgValidSliceGo : [~seg] next ?
+	next < 0 : 0 - 1
+	mgValidPair seg next
+
+mgValidConsTree : [~seg] i ? mgValidConsTreeGo seg (i + 2) (mgAt seg i)
+
+mgValidConsTreeGo : [~seg] i n ?
+	n = 0 : i
+	mgValidConsTreeStep seg n (mgValidTree seg i)
+
+mgValidConsTreeStep : [~seg] n next ?
+	next < 0 : 0 - 1
+	mgValidConsTreeGo seg next (n - 1)
+
+#mgValidSeat : [~seg] i ? mgValidSeatTag seg i (mgAt seg i)
+
+mgValidSeatTag : [~seg] i tag ?
+	tag = 14 : mgValidConsSeat seg (i + 1)
+	tag = 16 : mgValidBy seg i
+	tag = 28 : mgValidDefault seg i
+	mgValidIdNext (mgAt seg (i + 1)) (i + 2)
+
+mgValidBy : [~seg] i ?
+	(mgValidId (mgAt seg (i + 1))) = 1 : mgValidIdNext (mgAt seg (i + 2)) (i + 3 + (mgConsSegLen 8 seg (i + 3)))
+	0 - 1
+
+mgValidDefault : [~seg] i ?
+	(mgValidId (mgAt seg (i + 1))) = 1 : mgValidTree seg (i + 2)
+	0 - 1
+
+mgValidConsSeat : [~seg] i ? mgValidConsSeatGo seg (i + 2) (mgAt seg i)
+
+mgValidConsSeatGo : [~seg] i n ?
+	n = 0 : i
+	mgValidConsSeatStep seg n (mgValidSeat seg i)
+
+mgValidConsSeatStep : [~seg] n next ?
+	next < 0 : 0 - 1
+	mgValidConsSeatGo seg next (n - 1)
+
+mgValidPat : [~seg] ?
+	(seg ' 0) = 0 : 1
+	mgValidConsSeat seg 1
+
+mgValidParams : [~seg] i n ?
+	n = 0 : 1
+	(mgValidId (mgAt seg i)) = 1 : mgValidParams seg (i + 1) (n - 1)
+	0
+
+`def 記録の id 位置全部 (def id, 引数, 本体, pat, sig id)`
+#mgValidDef : [~rec] ?
+	(mgValidId ((mgRecAt rec 0) ' 0)) = 1 : mgValidDef2 rec
+	0
+
+mgValidDef2 : [~rec] ?
+	(mgValidParams (mgRecAt rec 0) 2 (mgAt (mgRecAt rec 0) 1)) = 1 : mgValidDef3 rec
+	0
+
+mgValidDef3 : [~rec] ?
+	(mgValidTree (mgRecAt rec 0) (2 + (mgAt (mgRecAt rec 0) 1))) >= 0 : mgValidDef4 rec
+	0
+
+mgValidDef4 : [~rec] ?
+	(mgValidPat (mgRecAt rec 1)) >= 0 : mgValidId (mgAt (mgRecAt rec 2) 1)
+	0
+
+#mgValidDefs : [~defs] ?
+	defs ' 1 : mgValidDefsStep defs
+	1
+
+mgValidDefsStep : [~defs] ?
+	(mgValidDef (mgHeadW defs)) = 1 : mgValidDefs (mgTailC defs)
+	0
+
+`合成 id を遭遇順に集める (JS の remap 遭遇順: def id, 引数, 本体, pat, sig id)`
+#mgCollectId : [~acc] id tabLen ?
+	id > tabLen : mgCollectIdAdd acc id
+	acc
+
+mgCollectIdAdd : [~acc] id ?
+	(mgMemI acc id) = 1 : acc
+	[id, acc]
+
+#mgMemI : [~cell] id ?
+	cell ' 1 : mgMemIStep cell id
+	0
+
+mgMemIStep : [~cell] id ?
+	(mgHeadW cell) = id : 1
+	mgMemI (mgTailC cell) id
+
+`答えは [acc, [次の位置, 0]] (長さ走査を重ねない)`
+#mgCollectTree : [~seg] i [~acc] tabLen ? mgCollectTreeTag seg i acc tabLen (mgAt seg i)
+
+mgCollectTreeTag : [~seg] i [~acc] tabLen tag ?
+	tag = 2 : [mgCollectId acc (mgAt seg (i + 1)) tabLen, [i + 2, 0]]
+	tag = 4 : mgCollectCall seg i acc tabLen
+	tag = 23 : mgCollectCall seg i acc tabLen
+	tag = 3 : mgCollectPair seg (i + 2) acc tabLen
+	tag = 7 : mgCollectPair seg (i + 2) acc tabLen
+	tag = 19 : mgCollectPair seg (i + 2) acc tabLen
+	tag = 8 : mgCollectPair seg (i + 1) acc tabLen
+	tag = 9 : mgCollectPair seg (i + 1) acc tabLen
+	tag = 11 : mgCollectPair seg (i + 1) acc tabLen
+	tag = 5 : mgCollectGet seg i acc tabLen
+	tag = 6 : mgCollectGet seg i acc tabLen
+	tag = 10 : mgCollectConsTree seg (i + 1) acc tabLen
+	tag = 16 : mgCollectConsTree seg (i + 1) acc tabLen
+	tag = 17 : mgCollectConsTree seg (i + 1) acc tabLen
+	tag = 12 : mgCollectTree seg (i + 1) acc tabLen
+	tag = 15 : mgCollectTree seg (i + 1) acc tabLen
+	tag = 18 : mgCollectSlice seg i acc tabLen
+	tag = 20 : [acc, [i + 3, 0]]
+	[acc, [i + 2, 0]]
+
+mgCollectCall : [~seg] i [~acc] tabLen ?
+	mgCollectConsTree seg (i + 2) (mgCollectId acc (mgAt seg (i + 1)) tabLen) tabLen
+
+mgCollectPair : [~seg] i [~acc] tabLen ?
+	mgCollectPairGo seg tabLen (mgCollectTree seg i acc tabLen)
+
+mgCollectPairGo : [~seg] tabLen [~r] ?
+	mgCollectTree seg (mgNth r 1) (mgNth r 0) tabLen
+
+mgCollectGet : [~seg] i [~acc] tabLen ?
+	mgCollectGetGo (mgCollectTree seg (i + 1) acc tabLen)
+
+mgCollectGetGo : [~r] ? [mgNth r 0, [(mgNth r 1) + 1, 0]]
+
+mgCollectSlice : [~seg] i [~acc] tabLen ?
+	mgCollectSliceGo seg tabLen (mgCollectTree seg (i + 1) acc tabLen)
+
+mgCollectSliceGo : [~seg] tabLen [~r] ?
+	mgCollectPair seg (mgNth r 1) (mgNth r 0) tabLen
+
+mgCollectConsTree : [~seg] i [~acc] tabLen ? mgCollectConsTreeGo seg (i + 2) (mgAt seg i) acc tabLen
+
+mgCollectConsTreeGo : [~seg] i n [~acc] tabLen ?
+	n = 0 : [acc, [i, 0]]
+	mgCollectConsTreeStep seg n tabLen (mgCollectTree seg i acc tabLen)
+
+mgCollectConsTreeStep : [~seg] n tabLen [~r] ?
+	mgCollectConsTreeGo seg (mgNth r 1) (n - 1) (mgNth r 0) tabLen
+
+#mgCollectSeat : [~seg] i [~acc] tabLen ? mgCollectSeatTag seg i acc tabLen (mgAt seg i)
+
+mgCollectSeatTag : [~seg] i [~acc] tabLen tag ?
+	tag = 14 : mgCollectConsSeat seg (i + 1) acc tabLen
+	tag = 16 : mgCollectBy seg i acc tabLen
+	tag = 28 : mgCollectDefault seg i acc tabLen
+	[mgCollectId acc (mgAt seg (i + 1)) tabLen, [i + 2, 0]]
+
+mgCollectBy : [~seg] i [~acc] tabLen ?
+	[mgCollectId (mgCollectId acc (mgAt seg (i + 1)) tabLen) (mgAt seg (i + 2)) tabLen, [i + 3 + (mgConsSegLen 8 seg (i + 3)), 0]]
+
+mgCollectDefault : [~seg] i [~acc] tabLen ?
+	mgCollectTree seg (i + 2) (mgCollectId acc (mgAt seg (i + 1)) tabLen) tabLen
+
+mgCollectConsSeat : [~seg] i [~acc] tabLen ? mgCollectConsSeatGo seg (i + 2) (mgAt seg i) acc tabLen
+
+mgCollectConsSeatGo : [~seg] i n [~acc] tabLen ?
+	n = 0 : [acc, [i, 0]]
+	mgCollectConsSeatStep seg n tabLen (mgCollectSeat seg i acc tabLen)
+
+mgCollectConsSeatStep : [~seg] n tabLen [~r] ?
+	mgCollectConsSeatGo seg (mgNth r 1) (n - 1) (mgNth r 0) tabLen
+
+mgCollectPat : [~seg] [~acc] tabLen ?
+	(seg ' 0) = 0 : acc
+	mgNth (mgCollectConsSeat seg 1 acc tabLen) 0
+
+mgCollectParams : [~seg] i n [~acc] tabLen ?
+	n = 0 : acc
+	mgCollectParams seg (i + 1) (n - 1) (mgCollectId acc (mgAt seg i) tabLen) tabLen
+
+#mgCollectDef : [~rec] [~acc] tabLen ?
+	mgCollectDef2 rec (mgCollectId acc ((mgRecAt rec 0) ' 0) tabLen) tabLen
+
+mgCollectDef2 : [~rec] [~acc] tabLen ?
+	mgCollectDef3 rec (mgCollectParams (mgRecAt rec 0) 2 (mgAt (mgRecAt rec 0) 1) acc tabLen) tabLen
+
+mgCollectDef3 : [~rec] [~acc] tabLen ?
+	mgCollectDef4 rec (mgNth (mgCollectTree (mgRecAt rec 0) (2 + (mgAt (mgRecAt rec 0) 1)) acc tabLen) 0) tabLen
+
+mgCollectDef4 : [~rec] [~acc] tabLen ?
+	mgCollectId (mgCollectPat (mgRecAt rec 1) acc tabLen) (mgAt (mgRecAt rec 2) 1) tabLen
+
+#mgCollectDefs : [~defs] [~acc] tabLen ?
+	defs ' 1 : mgCollectDefs (mgTailC defs) (mgCollectDef (mgHeadW defs) acc tabLen) tabLen
+	acc
+
+`集めた合成 id (逆順) に nextSyn から順に新しい id を割り当てる`
+#mgSynAssoc : [~idsRev] nextSyn ? mgSynAssocGo (mgRev idsRev) nextSyn 0
+
+mgSynAssocGo : [~ids] nextSyn [~acc] ?
+	ids ' 1 : mgSynAssocGo (mgTailC ids) (nextSyn + 1) [mgRecord2S (mgHeadW ids) nextSyn, acc]
+	acc
+
+#mgAssocFind : [~cell] id ?
+	cell ' 1 : mgAssocFindStep cell id
+	0 - 1
+
+mgAssocFindStep : [~cell] id ?
+	(mgRecAt (mgHeadW cell) 0) = id : mgRecAt (mgHeadW cell) 1
+	mgAssocFind (mgTailC cell) id
+
+`==== id の張り替え ====`
+
+`平たい列を chunk 化した入力の形にする`
+mgChunkW : [~v] ? [mgLen v, [mgGroupChunks (mgChunkGo v 0 (mgLen v) 0), 0]]
+
+mgChunkGo : [~v] i n [~acc] ?
+	i >= n : mgRev acc
+	mgChunkGo v (i + 32) n [mgSeg v i (mgMin 32 (n - i)), acc]
+
+`chunk cons を 32 個ずつの群 cons の cons にする`
+mgGroupChunks : [~chunks] ? mgRev (mgGroupChunksGo chunks 0)
+
+mgGroupChunksGo : [~chunks] [~acc] ?
+	chunks ' 1 : mgGroupChunksGo (mgDropC chunks 32) [mgTakeC chunks 32, acc]
+	acc
+
+mgTakeC : [~cell] n ?
+	n = 0 : 0
+	cell ' 1 : [mgHeadW cell, mgTakeC (mgTailC cell) (n - 1)]
+	0
+
+mgMin : a b ?
+	a <= b : a
+	b
+
+`入力の名前表から全体 id への対応表 (chunk 化)。名前引きを id ごとに全体表で繰り返さない`
+mgIdMap : [~tab] [~globalTab] ? mgChunkW (mgJoinSegs (mgRev (mgIdMapGo tab globalTab 0)))
+
+mgIdMapGo : [~names] [~globalTab] [~acc] ?
+	names ' 1 : mgIdMapGo (mgTailC names) globalTab [[mgFindName globalTab (mgHeadW names) 1], acc]
+	acc
+
+`文脈は [id 対応表, [全体の名前表, [合成 id 対応表, 0]]]`
+#mgRemapId : id [~ctx] ?
+	id = 0 : 0
+	id <= (mgLenW (mgNth ctx 0)) : mgAtW (mgNth ctx 0) (id - 1)
+	mgAssocFind (mgNth ctx 2) id
+
+`答えは [断片, [次の位置, 0]] (長さ走査を重ねない)`
+#mgRemapTree : [~seg] i [~ctx] ? mgRemapTreeTag seg i ctx (mgAt seg i)
+
+mgRemapTreeTag : [~seg] i [~ctx] tag ?
+	tag = 2 : [[2, mgRemapId (mgAt seg (i + 1)) ctx], [i + 2, 0]]
+	tag = 4 : mgRemapCall seg i ctx
+	tag = 23 : mgRemapCall seg i ctx
+	tag = 3 : mgRemapTree2 seg i ctx
+	tag = 7 : mgRemapTree2 seg i ctx
+	tag = 19 : mgRemapTree2 seg i ctx
+	tag = 8 : mgRemapTreePair seg i ctx tag
+	tag = 9 : mgRemapTreePair seg i ctx tag
+	tag = 11 : mgRemapTreePair seg i ctx tag
+	tag = 5 : mgRemapTreeGet seg i ctx tag
+	tag = 6 : mgRemapTreeGet seg i ctx tag
+	tag = 10 : mgRemapWrapCons seg i ctx tag
+	tag = 16 : mgRemapWrapCons seg i ctx tag
+	tag = 17 : mgRemapWrapCons seg i ctx tag
+	tag = 12 : mgRemapWrap seg i ctx tag
+	tag = 15 : mgRemapWrap seg i ctx tag
+	tag = 18 : mgRemapTreeSlice seg i ctx
+	tag = 20 : [mgSeg seg i 3, [i + 3, 0]]
+	[mgSeg seg i 2, [i + 2, 0]]
+
+mgRemapWrap : [~seg] i [~ctx] tag ?
+	mgRemapWrapGo tag (mgRemapTree seg (i + 1) ctx)
+
+mgRemapWrapGo : tag [~r] ? [mgCat [tag] (mgNth r 0), [mgNth r 1, 0]]
+
+mgRemapWrapCons : [~seg] i [~ctx] tag ?
+	mgRemapWrapGo tag (mgRemapConsTree seg (i + 1) ctx)
+
+mgRemapCall : [~seg] i [~ctx] ?
+	mgRemapCallGo seg i ctx (mgRemapConsTree seg (i + 2) ctx)
+
+mgRemapCallGo : [~seg] i [~ctx] [~r] ?
+	[mgCat [mgAt seg i, mgRemapId (mgAt seg (i + 1)) ctx] (mgNth r 0), [mgNth r 1, 0]]
+
+mgRemapTree2 : [~seg] i [~ctx] ?
+	mgRemapTree2Go seg i ctx (mgRemapTree seg (i + 2) ctx)
+
+mgRemapTree2Go : [~seg] i [~ctx] [~r] ?
+	mgRemapTree2Done seg i (mgNth r 0) (mgRemapTree seg (mgNth r 1) ctx)
+
+mgRemapTree2Done : [~seg] i [~left] [~r] ?
+	[mgCat [mgAt seg i, mgAt seg (i + 1)] (mgCat left (mgNth r 0)), [mgNth r 1, 0]]
+
+mgRemapTreePair : [~seg] i [~ctx] tag ?
+	mgRemapTreePairGo seg ctx tag (mgRemapTree seg (i + 1) ctx)
+
+mgRemapTreePairGo : [~seg] [~ctx] tag [~r] ?
+	mgRemapTreePairDone tag (mgNth r 0) (mgRemapTree seg (mgNth r 1) ctx)
+
+mgRemapTreePairDone : tag [~left] [~r] ?
+	[mgCat [tag] (mgCat left (mgNth r 0)), [mgNth r 1, 0]]
+
+mgRemapTreeGet : [~seg] i [~ctx] tag ?
+	mgRemapTreeGetGo seg tag (mgRemapTree seg (i + 1) ctx)
+
+mgRemapTreeGetGo : [~seg] tag [~r] ?
+	[mgPush (mgCat [tag] (mgNth r 0)) (mgAt seg (mgNth r 1)), [(mgNth r 1) + 1, 0]]
+
+mgRemapTreeSlice : [~seg] i [~ctx] ?
+	mgRemapTreeSliceGo seg ctx (mgRemapTree seg (i + 1) ctx)
+
+mgRemapTreeSliceGo : [~seg] [~ctx] [~r] ?
+	mgRemapTreeSliceGo2 seg ctx (mgNth r 0) (mgRemapTree seg (mgNth r 1) ctx)
+
+mgRemapTreeSliceGo2 : [~seg] [~ctx] [~a] [~r] ?
+	mgRemapTreeSliceDone a (mgNth r 0) (mgRemapTree seg (mgNth r 1) ctx)
+
+mgRemapTreeSliceDone : [~a] [~b] [~r] ?
+	[mgCat [18] (mgCat a (mgCat b (mgNth r 0))), [mgNth r 1, 0]]
+
+mgRemapConsTree : [~seg] i [~ctx] ?
+	mgRemapConsTreeGo seg (i + 2) (mgAt seg i) ctx [mgAt seg i, mgAt seg (i + 1)]
+
+mgRemapConsTreeGo : [~seg] i n [~ctx] [~acc] ?
+	n = 0 : [acc, [i, 0]]
+	mgRemapConsTreeStep seg n ctx acc (mgRemapTree seg i ctx)
+
+mgRemapConsTreeStep : [~seg] n [~ctx] [~acc] [~r] ?
+	mgRemapConsTreeGo seg (mgNth r 1) (n - 1) ctx (mgCat acc (mgNth r 0))
+
+#mgRemapSeat : [~seg] i [~ctx] ? mgRemapSeatTag seg i ctx (mgAt seg i)
+
+mgRemapSeatTag : [~seg] i [~ctx] tag ?
+	tag = 14 : mgRemapWrapGo 14 (mgRemapConsSeat seg (i + 1) ctx)
+	tag = 16 : mgRemapSeatBy seg i ctx
+	tag = 28 : mgRemapSeatDefault seg i ctx
+	[[tag, mgRemapId (mgAt seg (i + 1)) ctx], [i + 2, 0]]
+
+mgRemapSeatDefault : [~seg] i [~ctx] ?
+	mgRemapSeatDefaultGo seg i ctx (mgRemapTree seg (i + 2) ctx)
+
+mgRemapSeatDefaultGo : [~seg] i [~ctx] [~r] ?
+	[mgCat [28, mgRemapId (mgAt seg (i + 1)) ctx] (mgNth r 0), [mgNth r 1, 0]]
+
+mgRemapSeatBy : [~seg] i [~ctx] ?
+	[mgCat [16, mgRemapId (mgAt seg (i + 1)) ctx, mgRemapId (mgAt seg (i + 2)) ctx] (mgSeg seg (i + 3) (mgConsSegLen 8 seg (i + 3))), [i + 3 + (mgConsSegLen 8 seg (i + 3)), 0]]
+
+mgRemapConsSeat : [~seg] i [~ctx] ?
+	mgRemapConsSeatGo seg (i + 2) (mgAt seg i) ctx [mgAt seg i, mgAt seg (i + 1)]
+
+mgRemapConsSeatGo : [~seg] i n [~ctx] [~acc] ?
+	n = 0 : [acc, [i, 0]]
+	mgRemapConsSeatStep seg n ctx acc (mgRemapSeat seg i ctx)
+
+mgRemapConsSeatStep : [~seg] n [~ctx] [~acc] [~r] ?
+	mgRemapConsSeatGo seg (mgNth r 1) (n - 1) ctx (mgCat acc (mgNth r 0))
+
+#mgRemapPat : [~seg] [~ctx] ?
+	(seg ' 0) = 0 : [0]
+	mgCat [1] (mgNth (mgRemapConsSeat seg 1 ctx) 0)
+
+`sig: id だけ張り替え、長さ2は [4, id, 口数, -1, 0, 1] に均す`
+#mgRemapSig : [~seg] [~ctx] ?
+	(seg ' 0) = 2 : [4, mgRemapId (mgAt seg 1) ctx, mgAt seg 2, 0 - 1, 0, 1]
+	mgCat [seg ' 0, mgRemapId (mgAt seg 1) ctx] (mgDrop seg 2)
+
+#mgRemapDef : [~seg] [~ctx] ?
+	mgCat (mgRemapParams seg 2 (mgAt seg 1) ctx [mgRemapId (seg ' 0) ctx, mgAt seg 1]) (mgNth (mgRemapTree seg (2 + (mgAt seg 1)) ctx) 0)
+
+mgRemapParams : [~seg] i n [~ctx] [~acc] ?
+	n = 0 : acc
+	mgRemapParams seg (i + 1) (n - 1) ctx (mgPush acc (mgRemapId (mgAt seg i) ctx))
+
+`==== 重複の一致 (合成 id は alpha 同値で比べる) ====`
+
+`答えは [一致 1/0, [合成 id 対応表, 0]]`
+#mgEqId : a b globalLen [~syn] ?
+	a > globalLen : mgEqIdSyn a b syn
+	[mgEqWord a b, [syn, 0]]
+
+mgEqWord : a b ?
+	a = b : 1
+	0
+
+mgEqIdSyn : a b [~syn] ?
+	(mgAssocFind syn a) < 0 : [1, [[mgRecord2S a b, syn], 0]]
+	[mgEqWord (mgAssocFind syn a) b, [syn, 0]]
+
+mgEqParams : [~a] [~b] globalLen [~syn] ?
+	(mgAt a 1) = (mgAt b 1) : mgEqParamsGo a b 2 (mgAt a 1) globalLen syn
+	[0, [syn, 0]]
+
+mgEqParamsGo : [~a] [~b] i n globalLen [~syn] ?
+	n = 0 : [1, [syn, 0]]
+	mgEqParamsStep a b i n globalLen (mgEqId (mgAt a i) (mgAt b i) globalLen syn)
+
+mgEqParamsStep : [~a] [~b] i n globalLen [~r] ?
+	(mgNth r 0) = 1 : mgEqParamsGo a b (i + 1) (n - 1) globalLen (mgNth r 1)
+	r
+
+#mgEqTree : [~a] i [~b] j globalLen [~syn] ?
+	(mgAt a i) = (mgAt b j) : mgEqTreeTag a i b j globalLen syn
+	[0, [syn, 0]]
+
+mgEqTreeTag : [~a] i [~b] j globalLen [~syn] ? mgEqTreeTag2 a i b j globalLen syn (mgAt a i)
+
+mgEqTreeTag2 : [~a] i [~b] j globalLen [~syn] tag ?
+	tag = 2 : mgEqId (mgAt a (i + 1)) (mgAt b (j + 1)) globalLen syn
+	tag = 4 : mgEqCall a i b j globalLen syn
+	tag = 23 : mgEqCall a i b j globalLen syn
+	tag = 3 : mgEqTree2 a i b j globalLen syn
+	tag = 7 : mgEqTree2 a i b j globalLen syn
+	tag = 19 : mgEqTree2 a i b j globalLen syn
+	tag = 8 : mgEqPair a (i + 1) b (j + 1) globalLen syn
+	tag = 9 : mgEqPair a (i + 1) b (j + 1) globalLen syn
+	tag = 11 : mgEqPair a (i + 1) b (j + 1) globalLen syn
+	tag = 5 : mgEqGet a i b j globalLen syn
+	tag = 6 : mgEqGet a i b j globalLen syn
+	tag = 10 : mgEqConsTree a (i + 1) b (j + 1) globalLen syn
+	tag = 16 : mgEqConsTree a (i + 1) b (j + 1) globalLen syn
+	tag = 17 : mgEqConsTree a (i + 1) b (j + 1) globalLen syn
+	tag = 12 : mgEqTree a (i + 1) b (j + 1) globalLen syn
+	tag = 15 : mgEqTree a (i + 1) b (j + 1) globalLen syn
+	tag = 18 : mgEqSlice a i b j globalLen syn
+	[mgEqSeq (mgSeg a i (mgTreeLen a i)) (mgSeg b j (mgTreeLen b j)), [syn, 0]]
+
+mgEqCall : [~a] i [~b] j globalLen [~syn] ?
+	mgEqCallStep a i b j globalLen (mgEqId (mgAt a (i + 1)) (mgAt b (j + 1)) globalLen syn)
+
+mgEqCallStep : [~a] i [~b] j globalLen [~r] ?
+	(mgNth r 0) = 1 : mgEqConsTree a (i + 2) b (j + 2) globalLen (mgNth r 1)
+	r
+
+mgEqTree2 : [~a] i [~b] j globalLen [~syn] ?
+	(mgAt a (i + 1)) = (mgAt b (j + 1)) : mgEqPair a (i + 2) b (j + 2) globalLen syn
+	[0, [syn, 0]]
+
+mgEqPair : [~a] i [~b] j globalLen [~syn] ?
+	mgEqPairStep a i b j globalLen (mgEqTree a i b j globalLen syn)
+
+mgEqPairStep : [~a] i [~b] j globalLen [~r] ?
+	(mgNth r 0) = 1 : mgEqTree a (i + (mgTreeLen a i)) b (j + (mgTreeLen b j)) globalLen (mgNth r 1)
+	r
+
+mgEqGet : [~a] i [~b] j globalLen [~syn] ?
+	(mgAt a (i + 1 + (mgTreeLen a (i + 1)))) = (mgAt b (j + 1 + (mgTreeLen b (j + 1)))) : mgEqTree a (i + 1) b (j + 1) globalLen syn
+	[0, [syn, 0]]
+
+mgEqSlice : [~a] i [~b] j globalLen [~syn] ?
+	mgEqSliceStep a i b j globalLen (mgEqTree a (i + 1) b (j + 1) globalLen syn)
+
+mgEqSliceStep : [~a] i [~b] j globalLen [~r] ?
+	(mgNth r 0) = 1 : mgEqPair a (i + 1 + (mgTreeLen a (i + 1))) b (j + 1 + (mgTreeLen b (j + 1))) globalLen (mgNth r 1)
+	r
+
+mgEqConsTree : [~a] i [~b] j globalLen [~syn] ?
+	(mgAt a i) = (mgAt b j) : mgEqConsTreeTerm a i b j globalLen syn
+	[0, [syn, 0]]
+
+mgEqConsTreeTerm : [~a] i [~b] j globalLen [~syn] ?
+	(mgAt a (i + 1)) = (mgAt b (j + 1)) : mgEqConsTreeGo a (i + 2) b (j + 2) (mgAt a i) globalLen syn
+	[0, [syn, 0]]
+
+mgEqConsTreeGo : [~a] i [~b] j n globalLen [~syn] ?
+	n = 0 : [1, [syn, 0]]
+	mgEqConsTreeStep a i b j n globalLen (mgEqTree a i b j globalLen syn)
+
+mgEqConsTreeStep : [~a] i [~b] j n globalLen [~r] ?
+	(mgNth r 0) = 1 : mgEqConsTreeGo a (i + (mgTreeLen a i)) b (j + (mgTreeLen b j)) (n - 1) globalLen (mgNth r 1)
+	r
+
+#mgEqSeat : [~a] i [~b] j globalLen [~syn] ?
+	(mgAt a i) = (mgAt b j) : mgEqSeatTag a i b j globalLen syn
+	[0, [syn, 0]]
+
+mgEqSeatTag : [~a] i [~b] j globalLen [~syn] ? mgEqSeatTag2 a i b j globalLen syn (mgAt a i)
+
+mgEqSeatTag2 : [~a] i [~b] j globalLen [~syn] tag ?
+	tag = 14 : mgEqConsSeat a (i + 1) b (j + 1) globalLen syn
+	tag = 16 : mgEqSeatBy a i b j globalLen syn
+	tag = 28 : mgEqSeatDefault a i b j globalLen syn
+	mgEqId (mgAt a (i + 1)) (mgAt b (j + 1)) globalLen syn
+
+mgEqSeatBy : [~a] i [~b] j globalLen [~syn] ?
+	mgEqSeatByStep a i b j globalLen (mgEqId (mgAt a (i + 1)) (mgAt b (j + 1)) globalLen syn)
+
+mgEqSeatByStep : [~a] i [~b] j globalLen [~r] ?
+	(mgNth r 0) = 1 : mgEqSeatBy2 a i b j globalLen (mgNth r 1)
+	r
+
+mgEqSeatBy2 : [~a] i [~b] j globalLen [~syn] ?
+	mgEqSeatByStep2 a i b j (mgEqId (mgAt a (i + 2)) (mgAt b (j + 2)) globalLen syn)
+
+mgEqSeatByStep2 : [~a] i [~b] j [~r] ?
+	(mgNth r 0) = 1 : [mgEqSeq (mgSeg a (i + 3) (mgConsSegLen 8 a (i + 3))) (mgSeg b (j + 3) (mgConsSegLen 8 b (j + 3))), [mgNth r 1, 0]]
+	r
+
+mgEqSeatDefault : [~a] i [~b] j globalLen [~syn] ?
+	mgEqSeatDefaultStep a i b j globalLen (mgEqId (mgAt a (i + 1)) (mgAt b (j + 1)) globalLen syn)
+
+mgEqSeatDefaultStep : [~a] i [~b] j globalLen [~r] ?
+	(mgNth r 0) = 1 : mgEqTree a (i + 2) b (j + 2) globalLen (mgNth r 1)
+	r
+
+mgEqConsSeat : [~a] i [~b] j globalLen [~syn] ?
+	(mgAt a i) = (mgAt b j) : mgEqConsSeatTerm a i b j globalLen syn
+	[0, [syn, 0]]
+
+mgEqConsSeatTerm : [~a] i [~b] j globalLen [~syn] ?
+	(mgAt a (i + 1)) = (mgAt b (j + 1)) : mgEqConsSeatGo a (i + 2) b (j + 2) (mgAt a i) globalLen syn
+	[0, [syn, 0]]
+
+mgEqConsSeatGo : [~a] i [~b] j n globalLen [~syn] ?
+	n = 0 : [1, [syn, 0]]
+	mgEqConsSeatStep a i b j n globalLen (mgEqSeat a i b j globalLen syn)
+
+mgEqConsSeatStep : [~a] i [~b] j n globalLen [~r] ?
+	(mgNth r 0) = 1 : mgEqConsSeatGo a (i + (mgSeatLen a i)) b (j + (mgSeatLen b j)) (n - 1) globalLen (mgNth r 1)
+	r
+
+`pat 断片 [0] はコンパイル段では数 0 に潰れて届く事があるので、素の座で受けて括り直す`
+mgEqPat : [~a] [~b] globalLen [~syn] ?
+	(a ' 0) : mgEqPatHead a b globalLen syn
+	(b ' 0) : [0, [syn, 0]]
+	[1, [syn, 0]]
+
+mgEqPatHead : [~a] [~b] globalLen [~syn] ?
+	(a ' 0) = (b ' 0) : mgEqPatKind a b globalLen syn
+	[0, [syn, 0]]
+
+mgEqPatKind : [~a] [~b] globalLen [~syn] ?
+	(a ' 0) = 0 : [1, [syn, 0]]
+	mgEqConsSeat a 1 b 1 globalLen syn
+
+`保持した def/pat と新しい def/pat の一致 (引数, pat, 本体の順に alpha 対応を育てる)`
+#mgEqDefPat : [~keptDef] [~keptPat] [~newDef] [~newPat] globalLen ?
+	mgEqDefPatStep keptDef keptPat newDef newPat globalLen (mgEqParams keptDef newDef globalLen 0)
+
+mgEqDefPatStep : [~keptDef] [~keptPat] [~newDef] [~newPat] globalLen [~r] ?
+	(mgNth r 0) = 1 : mgEqDefPatStep2 keptDef newDef globalLen (mgEqPat keptPat newPat globalLen (mgNth r 1))
+	0
+
+mgEqDefPatStep2 : [~keptDef] [~newDef] globalLen [~r] ?
+	(mgNth r 0) = 1 : mgNth (mgEqTree keptDef (2 + (mgAt keptDef 1)) newDef (2 + (mgAt newDef 1)) globalLen (mgNth r 1)) 0
+	0
+
+`==== 統合 ====`
+
+`保持済み cons (逆順) から id の記録を引く。無ければ 0`
+#mgFindMerged : [~cell] id ?
+	cell ' 1 : mgFindMergedStep cell id
+	0
+
+mgFindMergedStep : [~cell] id ?
+	(mgRecAt (mgHeadW cell) 0) = id : mgHeadW cell
+	mgFindMerged (mgTailC cell) id
+
+`sig の衝突: 0 なし, -5 口数, -6 大きさ/assertion`
+#mgSigConflict : [~kept] [~new] ?
+	(mgAt kept 2) = (mgAt new 2) : mgSigConflict2 kept new
+	0 - 5
+
+mgSigConflict2 : [~kept] [~new] ?
+	(mgAt kept 3) = (mgAt new 3) : mgSigConflict3 kept new
+	0 - 6
+
+mgSigConflict3 : [~kept] [~new] ?
+	(mgEqSeq (mgAssertKey kept) (mgAssertKey new)) = 1 : 0
+	0 - 6
+
+`assertion の鍵: 長さ4はその断片、それ以外は番兵 (JS の undefined と空は違う)`
+mgAssertKey : [~seg] ?
+	(seg ' 0) = 4 : mgDrop seg 4
+	[0 - 1]
+
+`入力一つの def を全部統合する。答えは [符号, [詳細 id, [保持済み cons (逆順), 0]]]`
+#mgFoldDefs : [~defs] [~ctx] stub [~merged] globalLen ?
+	defs ' 1 : mgFoldDef defs ctx stub merged globalLen
+	[0, [0, [merged, 0]]]
+
+mgFoldDef : [~defs] [~ctx] stub [~merged] globalLen ?
+	mgFoldDef2 defs ctx stub merged globalLen (mgRemapDef (mgRecAt (mgHeadW defs) 0) ctx) (mgRemapPat (mgRecAt (mgHeadW defs) 1) ctx) (mgRemapSig (mgRecAt (mgHeadW defs) 2) ctx)
+
+mgFoldDef2 : [~defs] [~ctx] stub [~merged] globalLen [~newDef] [~newPat] [~newSig] ?
+	(mgAt newSig 1) = (newDef ' 0) : mgFoldDef3 defs ctx stub merged globalLen newDef newPat newSig (mgFindMerged merged (newDef ' 0))
+	[0 - 9, [newDef ' 0, [merged, 0]]]
+
+mgFoldDef3 : [~defs] [~ctx] stub [~merged] globalLen [~newDef] [~newPat] [~newSig] [~kept] ?
+	kept = 0 : mgFoldDefs (mgTailC defs) ctx stub [mgRecord4 (newDef ' 0) newDef newPat newSig, merged] globalLen
+	mgFoldDup defs ctx stub merged globalLen newDef newPat newSig kept
+
+mgFoldDup : [~defs] [~ctx] stub [~merged] globalLen [~newDef] [~newPat] [~newSig] [~kept] ?
+	(mgEqDefPat (mgRecAt kept 1) (mgRecAt kept 2) newDef newPat globalLen) = 1 : mgFoldDupSig defs ctx stub merged globalLen newSig kept
+	stub = 1 : mgFoldDupSig defs ctx stub merged globalLen newSig kept
+	[0 - 4, [newDef ' 0, [merged, 0]]]
+
+mgFoldDupSig : [~defs] [~ctx] stub [~merged] globalLen [~newSig] [~kept] ?
+	(mgSigConflict (mgRecAt kept 3) newSig) = 0 : mgFoldDefs (mgTailC defs) ctx stub merged globalLen
+	[mgSigConflict (mgRecAt kept 3) newSig, [mgNth kept 0, [merged, 0]]]
+
+`入力全部を統合する。答えは [符号, [詳細 id, [保持済み cons (逆順), 0]]]`
+#mgFoldInputs : [~parsed] [~stubMask] idx [~globalTab] [~merged] nextSyn ?
+	parsed ' 1 : mgFoldInput parsed stubMask idx globalTab merged nextSyn
+	[0, [0, [merged, 0]]]
+
+mgFoldInput : [~parsed] [~stubMask] idx [~globalTab] [~merged] nextSyn ?
+	(mgValidDefs (mgRecAt (mgHeadW parsed) 0)) = 1 : mgFoldInput2 parsed stubMask idx globalTab merged nextSyn
+	[0 - 7, [0, [merged, 0]]]
+
+mgFoldInput2 : [~parsed] [~stubMask] idx [~globalTab] [~merged] nextSyn ?
+	mgFoldInput3 parsed stubMask idx globalTab merged nextSyn (mgCollectDefs (mgRecAt (mgHeadW parsed) 0) 0 (mgCountC (mgRecAt (mgHeadW parsed) 1)))
+
+mgFoldInput3 : [~parsed] [~stubMask] idx [~globalTab] [~merged] nextSyn [~synIds] ?
+	mgFoldInput4 parsed stubMask idx globalTab nextSyn synIds (mgFoldDefs (mgRecAt (mgHeadW parsed) 0) [mgIdMap (mgRecAt (mgHeadW parsed) 1) globalTab, [globalTab, [mgSynAssoc synIds nextSyn, 0]]] (mgStubAt stubMask idx) merged (mgCountC globalTab))
+
+mgFoldInput4 : [~parsed] [~stubMask] idx [~globalTab] nextSyn [~synIds] [~r] ?
+	(mgNth r 0) = 0 : mgFoldInputs (mgTailC parsed) stubMask (idx + 1) globalTab (mgNth r 2) (nextSyn + (mgCountC synIds))
+	r
+
+mgStubAt : [~mask] idx ?
+	(mgAt mask idx) = 1 : 1
+	0
+
+`保持済みを phase words に戻す`
+#mgEncode : [~merged] [~globalTab] ?
+	mgJoinSegs (mgRev (mgEncodeTab globalTab (mgEncodeSigs merged (mgEncodePats merged (mgEncodeDefs merged [[1, mgCountC merged, 0], 0])))))
+
+mgEncodeDefs : [~merged] [~acc] ? mgCatEntries merged 1 acc
+
+mgEncodePats : [~merged] [~acc] ?
+	mgCatEntries merged 2 [[mgCountC merged, 0], acc]
+
+mgEncodeSigs : [~merged] [~acc] ?
+	mgCatEntries merged 3 [[mgCountC merged, 0], acc]
+
+mgCatEntries : [~cell] which [~acc] ?
+	cell ' 1 : mgCatEntries (mgTailC cell) which [mgRecAt (mgHeadW cell) which, acc]
+	acc
+
+mgEncodeTab : [~globalTab] [~acc] ?
+	mgCatNames globalTab [[mgCountC globalTab, 0], acc]
+
+mgCatNames : [~cell] [~acc] ?
+	cell ' 1 : mgCatNames (mgTailC cell) [mgNameSeg (mgHeadW cell), acc]
+	acc
+
+mgNameSeg : [~name] ?
+	(name ' 0) = 0 : [0, 0]
+	mgCat [name ' 0, 0] (mgDrop name 2)
+
+`入口: phase words の cons と stubMask (入力と平行な 0/1 の列) を受け、`
+`統合した phase words か [負の符号, 詳細 id] を返す`
+#mergeWords : [~inputs] [~stubMask] ?
+	mgMergeParsed stubMask (mgParseAll inputs 0)
+
+mgMergeParsed : [~stubMask] [~r] ?
+	(mgNth r 0) < 0 : [mgNth r 0, 0]
+	mgMergeFold stubMask (mgNth r 1) (mgGlobalTab (mgNth r 1) 0)
+
+mgMergeFold : [~stubMask] [~parsed] [~globalTab] ?
+	mgMergeDone globalTab (mgFoldInputs parsed stubMask 0 globalTab 0 ((mgCountC globalTab) + 1))
+
+mgMergeDone : [~globalTab] [~r] ?
+	(mgNth r 0) = 0 : mgEncode (mgRev (mgNth r 2)) globalTab
+	[mgNth r 0, mgNth r 1]

@@ -87,13 +87,14 @@
  *    unsigned word with a born width; its arithmetic
  *    is the value stage's place arithmetic, and a
  *    get reads the machine's own memory. A `#` write
- *    hands its value to the store proc — a
- *    machine-side routine that loops the row at the
- *    place's width (the unit is the machine's, as
- *    ruled: the language does not fix it) — and a
- *    successful write answers the destination
- *    address (the user's ruling, 案1); a write that
- *    does not happen answers `!_`.
+ *    is a single write: it hands one word to the
+ *    store proc, which stores it at the place's
+ *    width. `#` does not loop over a row; moving many
+ *    words is the program's loop, by recursion or
+ *    map, one `#` per word (designer correction,
+ *    2026-12-16). A successful write answers the
+ *    destination address (the user's ruling, 案1); a
+ *    write that does not happen answers `!_`.
  *
  * 5. Inputs — the file's @ side, as in the WASM
  *    stage. A name the header states a host hands
@@ -1394,14 +1395,10 @@ function checkOutput(tree: Extract<Tree, { type: "infix" }>, env: CheckEnv): Che
   const r = checkExpr(tree.right, env);
   if ("reason" in r) return r;
   if (r.kind === "int" || r.kind === "uint" || r.kind === "addr") return { kind: "addr", width: l.width };
-  if (
-    r.kind === "seq" &&
-    r.elem !== undefined &&
-    (r.elem.kind === "int" || r.elem.kind === "uint" || r.elem.kind === "addr")
-  ) {
-    return { kind: "addr", width: l.width };
+  if (r.kind === "seq") {
+    return { reason: "writing a row with #: # is a single write and does not loop over a row — loop by recursion or map, one # per word" };
   }
-  return { reason: "writing a value that is not a word or a row of words (a later piece)" };
+  return { reason: "writing a value that is not one word (a later piece)" };
 }
 
 function checkExpr(tree: Tree, env: CheckEnv): Check {
@@ -2987,14 +2984,16 @@ function emitOutput(e: REmit, tree: Extract<Tree, { type: "infix" }>): void {
   const isVoid = a.uniq("outV");
   a.beqz(A1, isVoid);
   a.beqz(T3, isVoid);
-  // Hand the value to the store proc; it loops the
-  // row at the place's width and answers nothing —
+  // Hand the one word to the store proc; it stores
+  // it at the place's width and answers nothing —
   // the write itself answers the destination (案1).
+  // No row loop stands here: many words are many
+  // `#` writes, looped by the program.
   a.emit(addi(SP, SP, -16));
   a.emit(sd(A0, SP, 0));
   a.emit(mv(A2, T2));
   a.li(A1, BigInt(lc.width));
-  a.jal(RA, rc.kind === "seq" ? "out_store_seq" : "out_store_scalar");
+  a.jal(RA, "out_store_scalar");
   a.emit(ld(A0, SP, 0));
   a.emit(addi(SP, SP, 16));
   a.li(A1, 1n);
@@ -4141,12 +4140,12 @@ function emitCopyrec(a: Asm): void {
   a.emit(ret());
 }
 
-/** The store proc for a scalar: write the value's
- *  bytes at the destination, the place's width of
- *  them (bytes past the eighth are zero). a0: the
- *  destination, a1: the width, a2: the value. The
- *  unit and the looping are the proc's — the
- *  machine side's — as the output ruling has it. */
+/** The store proc for the single `#` write: store
+ *  the one word's bytes at the destination, the
+ *  place's width of them (bytes past the eighth are
+ *  zero). a0: the destination, a1: the width, a2:
+ *  the value. The byte walk is the place's width,
+ *  not a row: `#` never loops over elements. */
 function emitStoreScalar(a: Asm): void {
   a.here("out_store_scalar");
   a.emit(mv(T1, A0)); // the cursor
@@ -4170,67 +4169,6 @@ function emitStoreScalar(a: Asm): void {
   a.emit(addi(T3, T3, 1));
   a.j(loop);
   a.here(done);
-  a.emit(ret());
-}
-
-/** The store proc for a row: write each element in
- *  order, the place's width per element — exactly
- *  the row's length of writes (the MMIO guarantee
- *  the value itself carries). Where the elements
- *  land is the machine's fact, so it is the proc's:
- *  a RAM destination takes the row laid out at
- *  successive addresses; a device register takes
- *  every element at the register itself, once per
- *  element in order. a0: the destination, a1: the
- *  width, a2: the sequence record. */
-function emitStoreSeq(a: Asm): void {
-  a.here("out_store_seq");
-  a.emit(mv(T6, A2)); // the record
-  a.emit(ld(T0, T6, 0)); // the count
-  a.emit(addi(SP, SP, -16));
-  a.emit(sd(T0, SP, 0)); // keep the count on the stack
-  a.li(T5, 0n); // the mode: 0 = same address, 1 = successive
-  a.li(T0, RAM_BASE);
-  a.bltu(A0, T0, "osq_mode"); // below RAM: a device register
-  a.li(T5, 1n);
-  a.here("osq_mode");
-  a.emit(mv(T1, A0)); // the cursor
-  a.li(T2, 0n); // the element index
-  const eloop = "osq_eloop";
-  const edone = "osq_done";
-  const bloop = "osq_bloop";
-  const enext = "osq_enext";
-  const bzero = "osq_bzero";
-  const bstore = "osq_bstore";
-  a.here(eloop);
-  a.emit(ld(T0, SP, 0));
-  a.branch(5, T2, T0, edone); // bge index, count
-  a.bnez(T5, "osq_elem");
-  a.emit(mv(T1, A0)); // a register takes each element at itself
-  a.here("osq_elem");
-  a.emit(slli(T0, T2, 3));
-  a.emit(add(T0, T6, T0));
-  a.emit(ld(T4, T0, 8)); // the element
-  a.li(T3, 0n); // the byte index
-  a.here(bloop);
-  a.branch(5, T3, A1, enext);
-  a.li(T0, 8n);
-  a.branch(5, T3, T0, bzero);
-  a.emit(slli(T0, T3, 3));
-  a.emit(srl(T0, T4, T0));
-  a.j(bstore);
-  a.here(bzero);
-  a.li(T0, 0n);
-  a.here(bstore);
-  a.emit(sb(T0, T1, 0));
-  a.emit(addi(T1, T1, 1));
-  a.emit(addi(T3, T3, 1));
-  a.j(bloop);
-  a.here(enext);
-  a.emit(addi(T2, T2, 1));
-  a.j(eloop);
-  a.here(edone);
-  a.emit(addi(SP, SP, 16));
   a.emit(ret());
 }
 
@@ -5223,7 +5161,6 @@ export function compileProgramRiscv(
   emitPrintPair(a);
   emitCopyrec(a);
   emitStoreScalar(a);
-  emitStoreSeq(a);
   if (memoDirty !== undefined) {
     emitMemoHit(a);
     emitMemoStore(a, memoDirty);

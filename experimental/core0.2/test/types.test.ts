@@ -648,14 +648,14 @@ test("type file: a # write declares an address's type, and @ at the same address
   );
 });
 
-test("type file: an address only read is an input — a stream whose element type does not settle here", () => {
+test("type file: an address only read is an input — a single @ read whose value type does not settle here", () => {
   const src = ["v : @0x10000004"].join("\n");
   assert.equal(
     deriveTypes(src).text,
     [
-      "v : ?", // the stream's element type is not the file's to state
+      "v : ?", // the single read's value type is not the file's to state
       "addresses",
-      "0x10000004 : Stream(?)",
+      "0x10000004 : Input(?)",
       "sizes",
       "v : 2",
     ].join("\n"),
@@ -680,11 +680,12 @@ test("type file: the ledger keys on the address value, through a name that holds
   );
 });
 
-test("type file: an address only written is a sink, consuming lists of the written element type", () => {
-  // A list write hands its elements over one by one; a
-  // scalar write is a list of one. Either way the sink's
-  // W is the element type — and nothing reads the place,
-  // so no cell is stated.
+test("type file: an address only written is a sink of the written value type", () => {
+  // `#` is a single write: no list is handed over, so
+  // the sink's W is the written value's type itself —
+  // a row written whole states the row type, a scalar
+  // the scalar type. Nothing reads the place, so no
+  // cell is stated.
   const src = ["lst : 0x10000000 # [65 66]", "one : 0x10000004 # 42"].join("\n");
   const derived = deriveTypes(src);
   assert.equal(
@@ -693,8 +694,8 @@ test("type file: an address only written is a sink, consuming lists of the writt
       "lst : 0x10000000", // a successful # answers the destination address
       "one : 0x10000004",
       "addresses",
-      "0x10000000 : Sink(List Int)",
-      "0x10000004 : Sink(List Int)",
+      "0x10000000 : Sink([Int Int])",
+      "0x10000004 : Sink(Int)",
       "sizes",
       "lst : 6",
       "one : 3",
@@ -703,7 +704,7 @@ test("type file: an address only written is a sink, consuming lists of the writt
   const back = parseTypeFile(derived.text);
   assert.deepEqual(
     back.addresses.map((a) => `${a.name}|${printType(a.type)}`),
-    ["0x10000000|Sink(List Int)", "0x10000004|Sink(List Int)"],
+    ["0x10000000|Sink([Int Int])", "0x10000004|Sink(Int)"],
   );
 });
 

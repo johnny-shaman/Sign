@@ -172,20 +172,29 @@ localOfGo : [~cell] id ?
 	cell ' 1 : localOfGo (tailC cell) id
 	-1
 
-inputsAsc : [~refs] [~sig] mx i [~acc] ?
-	i <= mx : inputsAsc refs sig mx (i + 1) (inputsPick refs sig i acc)
+`_ は単位 (id) であって入力ではない: !_ の _ が自由名として集まると入力の座が一つずれ、束の pkgs/src/stText の置き場が壊れる (phaseio が束の早い位置で !_ を書いて顕在化した)`
+isUnitName : [~tab] i ? unitNameCodes (nthC tab (i - 1))
+
+unitNameCodes : [~codes] ?
+	(headW codes) = 95 :
+		(tailC codes) ' 1 : 0
+		1
+	0
+
+inputsAsc : [~refs] [~sig] [~tab] mx i [~acc] ?
+	i <= mx : inputsAsc refs sig tab mx (i + 1) (inputsPick refs sig tab i acc)
 	acc
 
-inputsPick : [~refs] [~sig] i [~acc] ?
-	(memI refs i) = 1 & (fnIdx sig i) = -1 : snocI acc i
+inputsPick : [~refs] [~sig] [~tab] i [~acc] ?
+	(memI refs i) = 1 & (fnIdx sig i) = -1 & (isUnitName tab i) = 0 : snocI acc i
 	acc
 
 inputsList : [~ds] [~sig] [~tab] ?
-	inputsAsc (refsAllGo ds 0) sig (countC tab) 1 ((push [0] 0) ' 1~)
+	inputsAsc (refsAllGo ds 0) sig tab (countC tab) 1 ((push [0] 0) ' 1~)
 
 `既定値の木だけが読む入力も集める: 既定値は座の名前が見える読みで読まれているので、束縛は仮引数の名前列 (dps) で受ける。本体の参照は refsAllGo が集める`
 #inputsListPats : [~ds] [~pats] [~sig] [~tab] ?
-	inputsAsc (refsPatsGo ds pats (refsAllGo ds 0)) sig (countC tab) 1 ((push [0] 0) ' 1~)
+	inputsAsc (refsPatsGo ds pats (refsAllGo ds 0)) sig tab (countC tab) 1 ((push [0] 0) ' 1~)
 
 refsPatsGo : [~ds] [~pats] [~acc] ?
 	ds ' 1 : refsPatsGo (tailC ds) (patsTail pats) (refsSeatsGo ((headC ds) ' 1) (patsHead pats) acc)

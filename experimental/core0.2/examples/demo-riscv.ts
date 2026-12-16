@@ -5,9 +5,10 @@
  * the whole slice — functions returning (value,
  * present) pairs, closures as delay records,
  * sequences, structures, defaults, literal addresses
- * and `#` writes through the store proc (the `hi`
- * definition writes "Hi" to the UART itself, from
- * inside the program). Run with:
+ * and `#` single writes (one `#` per byte — `#`
+ * itself never loops over a row; a program loops by
+ * recursion or map — so hi1/hi2/hi write "Hi\n" to
+ * the UART from inside the program). Run with:
  * npx tsx examples/demo-riscv.ts
  * (needs qemu-system-riscv64 for the UART column).
  */
@@ -29,7 +30,9 @@ const program = [
   "w : @p5 37",
   "row : [10 20 30]",
   "tot : [+] row",
-  "hi : 0x10000000 # [72 105 10]",
+  "hi1 : 0x10000000 # 72",
+  "hi2 : 0x10000000 # 105",
+  "hi : 0x10000000 # 10",
 ].join("\n");
 
 console.log("--- program ---");
@@ -65,17 +68,17 @@ for (const row of values) {
   // The # row's notice text is long; its number
   // says it (V12), and the right side shows the
   // machine's answer.
-  if (name === "hi") left = "not-yet (V12)";
+  if (name.startsWith("hi")) left = "not-yet (V12)";
   let right = "(skipped)";
   if (compiled.includes(name) && uart !== undefined) {
     if ((arities[name] as number | undefined) !== undefined) {
       right = `function, ${arities[name]} mouth(s)`;
-    } else if (name === "hi") {
-      // The definition's own write reaches the UART
-      // first ("Hi"), then its answer — the
-      // destination address — is printed.
-      right = `writes "${uart[ui]}" itself, answers ${uart[ui + 1]}`;
-      ui += 2;
+    } else if (name.startsWith("hi")) {
+      // The definition's own single write reaches the
+      // UART first, then its answer — the destination
+      // address — is printed on the same line.
+      right = `writes itself, line "${uart[ui]}"`;
+      ui += 1;
     } else if (closures.includes(name) || sequences.includes(name)) {
       right = `a record, at ${uart[ui]}`;
       ui += 1;

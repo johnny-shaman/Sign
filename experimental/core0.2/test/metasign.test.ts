@@ -18,7 +18,7 @@ test("metasign: selfhost declaration reads and agrees with main.sn", () => {
   const meta = readMetasign(SELFHOST);
   assert.deepEqual(meta, {
     entry: "main",
-    modules: ["tools", "lexer", "parser", "front", "codegen", "llvm"],
+    modules: ["tools", "lexer", "parser", "front", "codegen", "llvm", "phaseio"],
     face: ["bytes", "bytesNF", "ir"],
     options: { target: "wasm", mode: "split" },
     linker: { cc: "clang", args: ["-O2", "-lpthread", "-lm"] },

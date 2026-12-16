@@ -97,14 +97,17 @@
  * type lives in this file, keyed by the place, so no
  * type information needs to ride with a value at run
  * time. A place the file only writes is a sink,
- * Sink(List W): the write hands the place a list, whose
- * elements the place consumes one by one, so W is the
- * written values' element type. A place the file only
- * reads is an input, a stream, Stream(E); the elements'
- * type does not settle here — nothing in the file
- * writes the place, and shown code takes no inputs in —
- * so E stands open, `Stream(?)`, and a read there takes
- * `?` back out. A successful `#` answers the
+ * Sink(W): `#` is a single write of one value, so W
+ * is the written values' type itself — no list is
+ * handed over and nothing loops over a row; moving
+ * many words is the program's loop, by recursion or
+ * map, one `#` per word (designer correction,
+ * 2026-12-16). A place the file only reads is an
+ * input, Input(E): `@` is a single read, and the
+ * read value's type does not settle here — nothing
+ * in the file writes the place, and shown code takes
+ * no inputs in — so E stands open, `Input(?)`, and a
+ * read there takes `?` back out. A successful `#` answers the
  * destination address, so a write's own type is the
  * address it writes to. What derivation still leaves
  * open, the file's own shown code measures: the
@@ -233,7 +236,7 @@ export type Type =
   | { readonly kind: "product"; readonly items: readonly Type[] }
   | { readonly kind: "cell"; readonly of: Type }
   | { readonly kind: "sink"; readonly of: Type }
-  | { readonly kind: "stream"; readonly of: Type }
+  | { readonly kind: "input"; readonly of: Type }
   | { readonly kind: "union"; readonly items: readonly Type[] }
   | { readonly kind: "unknown" };
 
@@ -410,7 +413,7 @@ function isConcrete(t: Type): boolean {
       return t.items.every(isConcrete);
     case "cell":
     case "sink":
-    case "stream":
+    case "input":
       return isConcrete(t.of);
     case "struct":
       return t.fields.every(([, ft]) => isConcrete(ft));
@@ -462,9 +465,9 @@ export function printType(t: Type): string {
     case "cell":
       return `Cell(${nested(t.of)})`;
     case "sink":
-      return `Sink(List ${nested(t.of)})`;
-    case "stream":
-      return `Stream(${nested(t.of)})`;
+      return `Sink(${nested(t.of)})`;
+    case "input":
+      return `Input(${nested(t.of)})`;
     case "union":
       return `Union(${t.items.map((item) => printType(item)).join(", ")})`;
   }
@@ -496,7 +499,7 @@ function lessKnown(t: Type): number {
       return t.items.reduce((n, x) => n + lessKnown(x), 0);
     case "cell":
     case "sink":
-    case "stream":
+    case "input":
       return lessKnown(t.of);
     case "struct":
       return t.fields.reduce((n, [, x]) => n + lessKnown(x), 0);
@@ -532,8 +535,8 @@ function matches(a: Type, b: Type): boolean {
       return a.kind === "cell" && matches(a.of, b.of);
     case "sink":
       return a.kind === "sink" && matches(a.of, b.of);
-    case "stream":
-      return a.kind === "stream" && matches(a.of, b.of);
+    case "input":
+      return a.kind === "input" && matches(a.of, b.of);
     case "vessel": {
       if (a.kind !== "vessel") return false;
       if (!a.rest && !b.rest && a.items.length !== b.items.length) return false;
@@ -705,13 +708,13 @@ function collectPins(body: Tree | BlockBody, env: Env, params: ReadonlySet<strin
  *  address value itself (a spelling no name can take, so
  *  the two key spaces never meet): the ledger states a
  *  place's shape — Cell(W) where the file writes and
- *  reads it, Sink(List W) where it only writes, Stream(E)
+ *  reads it, Sink(W) where it only writes, Input(E)
  *  where it only reads — and an `@` read at an address
  *  takes the shape's content type back out, so no type
  *  needs to ride with the value at run time. An address
- *  the file only reads is an input: its elements' type
- *  does not settle in the file, and the ledger carries
- *  the stream with E open. The map also carries, under
+ *  the file only reads is an input: one `@` read takes
+ *  one value, whose type does not settle in the file,
+ *  and the ledger carries the input with E open. The map also carries, under
  *  a function's `$` spelling, the union of that
  *  function's lift-site shapes — the W of the cell a
  *  `$` lift of it stands in. */
@@ -1090,14 +1093,14 @@ function markedType(marks: readonly string[], core: Tree, env: Env, pt: Pointed 
     }
     // @ at an address value: the ledger states the
     // place's shape, and the read takes the shape's
-    // content out — a cell's W, a stream's E. A sink is
+    // content out — a cell's W, an input's E. A sink is
     // write-only: a read there takes nothing the file
     // can state.
     const key = addressKeyOf(core, env);
     if (key !== undefined) {
       const shape = pt.get(key);
       if (shape !== undefined) {
-        if (shape.kind === "cell" || shape.kind === "stream") return shape.of;
+        if (shape.kind === "cell" || shape.kind === "input") return shape.of;
         if (shape.kind === "sink") return UNK;
         return shape;
       }
@@ -1771,11 +1774,12 @@ export function deriveTypes(source: string, header?: ReadonlyMap<string, HeaderS
   // how the file touches the place. A place the file
   // both writes and reads is a heap cell, Cell(W),
   // holding the written values' type; a place it only
-  // writes is a sink, Sink(List W), whose W is the
-  // written values' element type, the list being handed
-  // over element by element; a place it only reads is
-  // an input, a stream, Stream(E), whose element type
-  // does not settle in the file, so E stands open.
+  // writes is a sink, Sink(W), whose W is the written
+  // values' type — `#` writes one value, never a list
+  // handed over element by element; a place it only
+  // reads is an input, Input(E) — `@` reads one value,
+  // whose type does not settle in the file, so E
+  // stands open.
   // Writes whose values disagree leave the shape's
   // content open — the shape itself is a fact the file
   // does know.
@@ -1792,13 +1796,13 @@ export function deriveTypes(source: string, header?: ReadonlyMap<string, HeaderS
     const content = joined ?? UNK;
     const type: Type = reads.has(key)
       ? { kind: "cell", of: content }
-      : { kind: "sink", of: sinkElement(content) };
+      : { kind: "sink", of: content };
     addresses.push({ name: key, type });
     pointed.set(key, type);
   }
   for (const key of reads) {
     if (!pointed.has(key)) {
-      const type: Type = { kind: "stream", of: UNK };
+      const type: Type = { kind: "input", of: UNK };
       addresses.push({ name: key, type });
       pointed.set(key, type);
     }
@@ -1858,18 +1862,6 @@ export function deriveTypes(source: string, header?: ReadonlyMap<string, HeaderS
     }
   }
   return { lines, inputs, addresses, counts: countLines, text: parts.join("\n") };
-}
-
-/** The element type of the values a sink consumes: a
- *  written sequence is handed to the place element by
- *  element, so the sink's W is the elements' joined
- *  type; any other written value is handed over as
- *  itself, a list of one. */
-function sinkElement(t: Type): Type {
-  if (t.kind !== "vessel") return t;
-  let joined: Type | undefined;
-  for (const item of t.items) joined = joined === undefined ? item : join(joined, item);
-  return joined ?? UNK;
 }
 
 /** Collect a file's address traffic: an infix # whose
@@ -2482,21 +2474,22 @@ class TypeParser {
       return first;
     }
     if (tok === "[") return this.parseBracket();
-    // The interaction shapes: a cell and a stream hold
-    // their content's type in parentheses; a sink holds
-    // the element type of the list it consumes; a union
-    // lists its members the way a product lists its
-    // items.
-    if (tok === "Cell" || tok === "Stream") {
+    // The interaction shapes: a cell, an input and a
+    // sink hold their content's type in parentheses —
+    // `#` writes one value and `@` reads one value, so
+    // no List stands inside a Sink. The old spellings
+    // Sink(List W) and Stream(E) still parse, as the
+    // shapes they named; a union lists its members the
+    // way a product lists its items.
+    if (tok === "Cell" || tok === "Input" || tok === "Stream") {
       this.expect("(");
       const of = this.parseType();
       this.expect(")");
-      return tok === "Cell" ? { kind: "cell", of } : { kind: "stream", of };
+      return tok === "Cell" ? { kind: "cell", of } : { kind: "input", of };
     }
     if (tok === "Sink") {
       this.expect("(");
-      const list = this.next();
-      if (list !== "List") throw new Error("a type file does not parse: a Sink consumes a List");
+      if (this.peek() === "List") this.next();
       const of = this.parseType();
       this.expect(")");
       return { kind: "sink", of };

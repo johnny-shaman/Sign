@@ -814,7 +814,9 @@ test("compiler addresses: views walk the places, and # writes into the module's 
     "shf : 0x10 ' 2~", // the address itself, shifted by two words
     "w : 08x8000 # 4660", // a write answers its destination (案1)
     "rd : 08x8000 ' 0", // and the word reads back
-    "wl : 08x8100 # [11 22 33]", // a row is written in order, once per element
+    "wl : 08x8100 # 11", // `#` is a single write; a row is written by looping single writes
+    "w1 : 08x8100 ' 1~ # 22",
+    "w2 : 08x8100 ' 2~ # 33",
     "r0 : 08x8100 ' 0",
     "r1 : 08x8100 ' 1",
     "r2 : 08x8100 ' 2",
@@ -834,6 +836,8 @@ test("compiler addresses: views walk the places, and # writes into the module's 
   assert.equal(val(at("w")), 32768n);
   assert.equal(val(at("rd")), 4660n);
   assert.equal(val(at("wl")), 33024n);
+  at("w1");
+  at("w2");
   assert.equal(val(at("r0")), 11n);
   assert.equal(val(at("r1")), 22n);
   assert.equal(val(at("r2")), 33n);
@@ -844,6 +848,10 @@ test("compiler addresses: views walk the places, and # writes into the module's 
   assert.equal(val(at("chain")), 33792n);
   assert.equal(val(at("ca")), 9n);
   assert.equal(val(at("cb")), 34048n);
+  // A row handed to `#` is refused by name: `#` does
+  // not loop over it.
+  const row = runWasm("bad : 08x8100 # [11 22 33]");
+  assert.deepEqual(row.skipped.map((s) => s.name), ["bad"]);
 });
 
 test("compiler addresses: a function address is not a write target, and a difference is refused by the reader (G21)", () => {
@@ -1105,11 +1113,15 @@ test("compiler strings: strings and chars flow through functions, forwarded whol
   assert.equal(val(at("r3")), 98n);
 });
 
-test("compiler strings: # writes a string's chars in order, and a char writes its code", () => {
+test("compiler strings: # is a single write — a char writes its code", () => {
   const src = [
-    "w : 01x9000 # `Hi`", // a byte place: the codes land as bytes
+    "w : 01x9000 # \\H", // a byte place: the code lands as a byte
+    "w1 : 01x9001 # \\i",
     "r0 : 01x9000 ' 0",
     "r1 : 01x9001 ' 0",
+    // `#` does not loop over a string (the map form
+    // [place #,] str~ loops in the value stage; this
+    // slice refuses the marked form by name).
     "wc : 01x9100 # \\A", // a char writes its code
     "rc : 01x9100 ' 0",
   ].join("\n");
@@ -1117,6 +1129,7 @@ test("compiler strings: # writes a string's chars in order, and a char writes it
   assert.deepEqual(skipped, []);
   const at = (n: string) => (exports[n] as Exported)();
   assert.equal(val(at("w")), 36864n); // the destination address (案1)
+  at("w1");
   assert.equal(val(at("r0")), 72n);
   assert.equal(val(at("r1")), 105n);
   assert.equal(val(at("wc")), 37120n);

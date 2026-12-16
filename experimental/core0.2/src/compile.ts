@@ -3981,10 +3981,13 @@ function checkAddrInfix(op: string, l: CheckOk, r: CheckOk): Check {
 
 /** A `#` write: the target must be a place (a
  *  function address is a level mismatch), the value
- *  a word or a row of words. A successful write
- *  answers the destination address — the user's
- *  ruling (2026-12-01, 案1); a write that does not
- *  happen answers `!_`. */
+ *  one word. `#` is a single write — it does not loop
+ *  over a row or a string; moving many words is the
+ *  program's loop, by recursion or map, one `#` per
+ *  word (designer correction, 2026-12-16). A
+ *  successful write answers the destination address
+ *  — the user's ruling (2026-12-01, 案1); a write
+ *  that does not happen answers `!_`. */
 function checkOutput(tree: Extract<Tree, { type: "infix" }>, env: CheckEnv): Check {
   const l = checkExpr(tree.left, env);
   if ("reason" in l) return l;
@@ -3993,14 +3996,10 @@ function checkOutput(tree: Extract<Tree, { type: "infix" }>, env: CheckEnv): Che
   const r = checkExpr(tree.right, env);
   if ("reason" in r) return r;
   if (r.kind === "int" || r.kind === "uint" || r.kind === "addr" || r.kind === "char") return { kind: "addr", width: l.width };
-  if (
-    r.kind === "seq" &&
-    r.elem !== undefined &&
-    (r.elem.kind === "int" || r.elem.kind === "uint" || r.elem.kind === "addr" || r.elem.kind === "char")
-  ) {
-    return { kind: "addr", width: l.width };
+  if (r.kind === "seq") {
+    return { reason: "writing a row with #: # is a single write and does not loop over a row — loop by recursion or map, one # per word" };
   }
-  return { reason: "writing a value that is not a word or a row of words (a later piece)" };
+  return { reason: "writing a value that is not one word (a later piece)" };
 }
 
 /** The positions a slice key walks, as the value
@@ -8029,18 +8028,17 @@ function emitAddrGet(e: FnEmit, key: StaticKey, width: number, t: { v: number; f
 }
 
 /** A `#` write: when the place and the value both
- *  stand, the value's words are stored at the place,
- *  in order — a row of length n is stored exactly n
- *  times, which is the guarantee the value itself
- *  carries (the user's MMIO reading, 2026-11-30).
- *  The answer is the destination address (案1); a
- *  write that does not happen answers `!_`. An
- *  address outside the module's memory traps, as a
- *  write to an unmapped address faults on hardware. */
+ *  stand, the one word is stored at the place, at
+ *  the place's width. `#` does not loop over a row;
+ *  many words are many `#` writes, looped by the
+ *  program's recursion or map. The answer is the
+ *  destination address (案1); a write that does not
+ *  happen answers `!_`. An address outside the
+ *  module's memory traps, as a write to an unmapped
+ *  address faults on hardware. */
 function emitOutput(e: FnEmit, tree: Extract<Tree, { type: "infix" }>): void {
   const env = checkEnvOf(e);
   const lc = checkExpr(tree.left, env) as Extract<CheckOk, { kind: "addr" }>;
-  const rc = checkExpr(tree.right, env) as CheckOk;
   const width = lc.width;
   const p = freshTemp(e);
   emit(e, tree.left);
@@ -8052,25 +8050,7 @@ function emitOutput(e: FnEmit, tree: Extract<Tree, { type: "infix" }>): void {
   e.out.push(0x20, ...uleb(p.f), 0x20, ...uleb(v.f), 0x71, 0x04, 0x40); // if the write happens
   const dst = allocLocal(e, "i64");
   e.out.push(0x20, ...uleb(p.v), 0x21, ...uleb(dst)); // the destination byte address
-  if (rc.kind === "seq") {
-    const ptr = allocLocal(e, "i64");
-    const len = allocLocal(e, "i64");
-    const idx = allocLocal(e, "i64");
-    const elem = allocLocal(e, "i64");
-    const edst = allocLocal(e, "i64");
-    e.out.push(0x20, ...uleb(v.v), 0x21, ...uleb(ptr));
-    e.out.push(0x20, ...uleb(ptr), 0x29, 0x03, 0x00, 0x21, ...uleb(len)); // the row's length
-    e.out.push(0x42, 0x00, 0x21, ...uleb(idx));
-    e.out.push(0x02, 0x40, 0x03, 0x40); // block { loop {
-    e.out.push(0x20, ...uleb(idx), 0x20, ...uleb(len), 0x5a, 0x0d, 0x01); // if idx >=u len, leave
-    e.out.push(0x20, ...uleb(ptr), 0x42, 0x08, 0x20, ...uleb(idx), 0x42, 0x08, 0x7e, 0x7c, 0x7c, 0x29, 0x03, 0x00, 0x21, ...uleb(elem)); // the element
-    e.out.push(0x20, ...uleb(dst), 0x20, ...uleb(idx), 0x42, ...sleb(BigInt(width)), 0x7e, 0x7c, 0x21, ...uleb(edst)); // its destination
-    emitStoreBytes(e, edst, elem, width);
-    e.out.push(0x20, ...uleb(idx), 0x42, 0x01, 0x7c, 0x21, ...uleb(idx)); // idx += 1
-    e.out.push(0x0c, 0x00, 0x0b, 0x0b); // again; end loop; end block
-  } else {
-    emitStoreBytes(e, dst, v.v, width);
-  }
+  emitStoreBytes(e, dst, v.v, width);
   e.out.push(0x20, ...uleb(p.v), 0x21, ...uleb(r.v), 0x41, 0x01, 0x21, ...uleb(r.f)); // the destination address
   e.out.push(0x05); // else: no write, no answer
   voidPair(e, r);

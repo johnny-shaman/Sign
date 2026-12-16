@@ -9,7 +9,7 @@
 
 #option:
 	entry: `main`
-	modules: [`tools` `lexer` `parser` `front` `codegen` `llvm`]
+	modules: [`tools` `lexer` `parser` `front` `codegen` `llvm` `phaseio`]
 	exports: [`bytes` `bytesNF` `ir`]
 	options:
 		target: `wasm`

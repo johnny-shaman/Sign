@@ -32,25 +32,23 @@ bin/sign --llvm input.sn [-o out.ll]
 bin/sign --version
 ```
 
-Worker lookup: `$SIGN_WORKER`, else
-`bin/sign-worker-<host>`, else `bin/sign-worker`. An absent
-worker fails loudly with the build command. The wrapper
-needs Node; the worker itself is native.
+Worker lookup: `$SIGN_WORKER` (names the whole binary),
+else `bin/sign-worker-<host>`, else `bin/sign-worker`. An
+absent worker fails loudly with the build command; there
+is no silent Node fallback.
 
-The worker binary is also the CLI (slice A of removing
-Node from the user path): invoked as
-`bin/sign-worker-<host> input.sn ...` it runs the same
-argv/report contract as `bin/sign` and fork/execs itself
-per phase, no Node involved. `bin/sign` still points at
-the Node driver while the native CLI is exercised
-side-by-side. Named loud limits of the native CLI for
-now: a folder governed by `option.ms` (or legacy
-spellings, in the folder or an ancestor) and `--split`
-are refused by name — use `bin/sign` there; the C
-option.ms reader and the merge wiring are the later
-pieces. Its wasm validation is structural (magic,
-version, section bounds), weaker than the Node driver's
-full `WebAssembly.Module` check.
+The worker binary is also the CLI: `bin/sign` execs it,
+and it runs the argv/report contract itself — option.ms
+read in C (hierarchy/imports, the same loudness as
+`bin/metasign.mjs`, which stays the oracle), defaults,
+IR header — fork/execing itself per phase. Node is off
+the user path; `bin/sign.mjs` / `bin/sign-native.mjs`
+remain the ladder/dev oracle. Named limits: wasm
+validation is structural (magic, version, section
+bounds), weaker than the Node driver's
+`WebAssembly.Module` check; split merge calls the
+Sign-written `mergeWords` export, so a rung built from a
+bundle without `phaseio` spread refuses merge by name.
 
 Every host worker is a cross compiler, surjective onto
 all targets: `--target wasm` (default) emits a WASM module
@@ -68,9 +66,11 @@ dropped.
 - **--cut**: stage1 / analyze / gen in fresh native
   workers, joined by phase files.
 - **--split**: per-package stage1 in fresh workers, stub
-  main, merge (in the wrapper, for now), then gen. The
-  bundle-scale path; the six-module compiler bundle
-  reproduces the fixpoint byte-for-byte through it.
+  main, merge in a fresh worker (`merge` mode, the
+  Sign-written `mergeWords` in `selfhost/phaseio.sn`),
+  then analyze/gen. The bundle-scale path; the compiler
+  bundle reproduces the fixpoint byte-for-byte through
+  it, with no Node anywhere on the path.
 
 A pkgs folder may carry `option.ms`, its assembly/settings
 declaration (linker-script shape; legacy `metasign.ms`/
@@ -109,23 +109,25 @@ declaration.
 
 ## Files
 
-- `sign` — shell wrapper.
-- `sign.mjs` — driver CLI over the native worker.
+- `sign` — shell wrapper execing the native binary.
+- `sign.mjs` — driver CLI over the native worker
+  (ladder/dev oracle; not on the user path).
 - `build-native.mjs` — build `sign-worker-<target>` from
   a seed fixpoint WASM.
 - `sign-native.mjs` — phase-cut driver (worker build +
-  direct/cut/split/seq), shared by the wrapper, the
-  ladder, and the tests.
+  direct/cut/split/seq), shared by the ladder and the
+  tests. Its split still merges in JS (`mergeStage1`),
+  the oracle the Sign merge is pinned against.
 - `wasm2llvm.mjs` — seed WASM -> LLVM IR translator
   (mini-convention subset, loud refusal outside it;
   target triple/datalayout per host).
-- `phaseio.mjs` — phase-file serialize/deserialize/merge.
-  `merge.sn` — the same stage1 merge written in Sign
-  (word-for-word against `mergeStage1` in the tests;
-  wiring it into the worker is the next piece, with the
-  standalone CLI). Split stub generation already lives
-  in the worker (`stub` mode), not in the JS driver.
-- `metasign.mjs` — option.ms reader (hierarchy/imports);
+- `phaseio.mjs` — phase-file serialize/deserialize/merge
+  (JS oracle). The merge itself lives in Sign in
+  `selfhost/phaseio.sn`, spread into the compiler bundle
+  and called by the worker's `merge` mode; stub
+  generation lives in the worker (`stub` mode).
+- `metasign.mjs` — option.ms reader (hierarchy/imports),
+  the oracle for the C reader in the harness;
   `option.sn` — the same settings merge written in Sign.
 
 ## Tests
