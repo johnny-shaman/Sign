@@ -2642,11 +2642,13 @@ test("recursion shallow condition: private births hand over without copying", ()
     // S9: the argument is an element seat's binding
     // (x binds the caller's very element) — never a
     // private birth, so it is not handed over as the
-    // workspace: the identity probe stays void. (The
-    // compiled stage's contents reading of this
-    // element feeder is the standing len-1 wrap,
-    // unchanged by this rule; only the identity
-    // verdict is pinned here.)
+    // workspace. The either-operand seat reading
+    // (2026-12-17) no longer re-wraps the record x
+    // stands as into a len-1 vessel at the [~t]
+    // mouth, so r1 is the element itself and the
+    // identity probe answers present — the value
+    // stage's verdict, where the standing wrap read
+    // [[7 8 9]] and void.
     const src = [
       "sw9 : [~t] [x ~r] n ?",
       "\t(n > 0) : sw9 x [0 [0]] (n - 1)",
@@ -2658,7 +2660,8 @@ test("recursion shallow condition: private births hand over without copying", ()
     const { exports, skipped } = runWasm(src);
     assert.deepEqual(skipped, []);
     const ex = exports as Record<string, unknown>;
-    assert.equal(present(ex, "p1"), false);
+    assert.deepEqual(seqOf(ex, "r1"), [7n, 8n, 9n]);
+    assert.equal(present(ex, "p1"), true);
   }
   {
     // S3: a vessel at a bare seat — the compiled
@@ -3031,6 +3034,78 @@ test("compiler projection kinds: a pattern element answers as the record or scal
   assert.equal(val(get("foldRecord")), 30n);
   assert.equal(val(get("termHead")), 0n);
   assert.equal(get("termSecond")[1], 0);
+});
+
+test("compiler either operands: arithmetic and comparison read the word, a sequence seat does not re-wrap (2026-12-17)", () => {
+  // headW's answer is either where record and scalar
+  // feeders join: kinded Int by its use, a record
+  // stands in the word at run time. Arithmetic and
+  // comparison over it answered the record's address
+  // as a number, present, where the value stage
+  // answers !_ (and != answered !_ where the scalar
+  // happened to equal the address); a sequence seat
+  // wrapped the record one vessel deep, so its get
+  // answered !_ where the element stands. The word
+  // is now read (the emitGet discrimination) at
+  // those sites. Answers are the value stage's.
+  const src = [
+    "#headW : [w [~t] ~tl] ?",
+    "\tw",
+    "rec : [[10 20] [30 40] 0]",
+    "sca : [7 [30 40] 0]",
+    "arithRec : (headW rec) + 1",
+    "arithSca : (headW sca) + 1",
+    "arithVoid : (headW rec) + !_",
+    "cmpRec : (headW rec) > 5",
+    "cmpSca : (headW sca) > 5",
+    "neqRec : (headW rec) != 1024",
+    "eqEqRec : (headW rec) == 1024",
+    "negRec : -(headW rec)",
+    "negSca : -(headW sca)",
+    "g : [~xs] i ? xs ' i",
+    "seatRec : g (headW rec) 1",
+    "seatSca : g (headW sca) 0",
+    "f : x ? x + 1",
+    "plainRec : f (headW rec)",
+    "plainSca : f (headW sca)",
+    "mixed : [[10 20] 7]",
+    "mixedRec : (mixed ' 0) + 1",
+    "mixedSca : (mixed ' 1) + 1",
+  ].join("\n");
+  const { exports, skipped } = runWasm(src);
+  assert.deepEqual(skipped, []);
+  const get = (n: string) => (exports[n] as Exported)();
+  assert.equal(val(get("arithRec")), undefined);
+  assert.equal(val(get("arithSca")), 8n);
+  // Beside !_ the record itself survives, present.
+  assert.equal(get("arithVoid")[1], 1);
+  assert.equal(val(get("cmpRec")), undefined);
+  assert.equal(val(get("cmpSca")), 7n);
+  assert.equal(get("neqRec")[1], 1);
+  assert.equal(val(get("eqEqRec")), undefined);
+  assert.equal(val(get("negRec")), undefined);
+  assert.equal(val(get("negSca")), -7n);
+  assert.equal(val(get("seatRec")), 20n);
+  assert.equal(val(get("seatSca")), 7n);
+  assert.equal(val(get("plainRec")), undefined);
+  assert.equal(val(get("plainSca")), 8n);
+  assert.equal(val(get("mixedRec")), undefined);
+  assert.equal(val(get("mixedSca")), 8n);
+  // Data equality over two either words needs a deep
+  // comparison this stage does not emit: refused by
+  // name, never address equality.
+  const deep = runWasm([
+    "#headW : [w [~t] ~tl] ?",
+    "\tw",
+    "rec : [[10 20] [30 40] 0]",
+    "sca : [7 [30 40] 0]",
+    "a : (headW rec) == (headW rec)",
+    "b : (headW sca) == 7",
+  ].join("\n"));
+  assert.deepEqual(deep.skipped, [
+    { name: "a", reason: "data equality over two values that may be sequences (a later piece)" },
+  ]);
+  assert.equal(val((deep.exports["b"] as Exported)()), 7n);
 });
 
 test("veto scan: many pattern definitions, blessed and vetoed, keep their answers", () => {

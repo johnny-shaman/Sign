@@ -1393,6 +1393,30 @@ let freshReturnTable: ReadonlyMap<string, boolean> | null = null;
  *  else is absent from the tables, and the readers
  *  fall back to the coarser standing derivations. */
 let kindResultTable: ReadonlyMap<string, MouthKind> | null = null;
+
+/** Either/unknown evidence for operand discrimination
+ *  (emitEitherSeq), set by compileProgram once the
+ *  harvest converges: per definition, whether its
+ *  result word may hold a record, and per definition
+ *  and bound name whether that binding may. A word
+ *  proved scalar (nonrecord) is never discriminated:
+ *  a large scalar can stand exactly on a live
+ *  record's address, and reading it as that record
+ *  would manufacture !_ out of arithmetic the value
+ *  stage answers (the heap-churn accumulator). Where
+ *  no harvest ran (no pattern definitions, or no
+ *  convergence), `harvested` is false and the
+ *  predicate falls back to the operand's shape.
+ *  Null outside compileProgram. */
+let eitherEvidence: {
+  readonly harvested: boolean;
+  readonly results: ReadonlyMap<string, boolean>;
+  readonly bindings: ReadonlyMap<string, ReadonlyMap<string, boolean>>;
+} | null = null;
+/** The definition whose body is being re-checked
+ *  after the harvest (the refinement pass), so the
+ *  data-equality refusal reads its bindings. */
+let eitherCurrentDef: string | null = null;
 let kindBindingTable: ReadonlyMap<string, ReadonlyMap<string, MouthKind>> | null = null;
 let kindCurrentDef: string | null = null;
 
@@ -1850,7 +1874,13 @@ function rowElemKind(items: readonly Tree[], splice: boolean, env: CheckEnv): Mo
  *  runs (the caller wraps it), so the mouth kinds
  *  derived from feeder slots apply that wrap where
  *  the mouth is a pattern (wrapPatternValue). */
-function feederKind(arg: Tree, env: CheckEnv): MouthKind {
+function feederKind(arg: Tree, env: CheckEnv, eitherAware = false): MouthKind {
+  // The either-aware reading is for plain mouths
+  // only: a pattern mouth's stated kind drives its
+  // opening plan and the copy gates, and those stand
+  // as they were. It bypasses the memo, whose key
+  // does not state the mouth.
+  if (eitherAware) return feederKindWalk(arg, env, true);
   const memo = feederMemo;
   if (memo === null) return feederKindWalk(arg, env);
   const hit = memo.get(arg);
@@ -1860,19 +1890,46 @@ function feederKind(arg: Tree, env: CheckEnv): MouthKind {
   return k;
 }
 
-function feederKindWalk(arg: Tree, env: CheckEnv): MouthKind {
+function feederKindWalk(arg: Tree, env: CheckEnv, eitherAware = false): MouthKind {
   if (treeMayAnswerFn(arg, env)) return UNKNOWN_MK;
   if (arg.type === "name") {
     if (kindCurrentDef !== null && env.params.has(arg.text)) {
       const bound = readBindingKind(arg.text);
       if (bound !== undefined && bound.t === "bottom") return BOTTOM_MK;
       if (bound !== undefined && bound.t !== "unknown") return tableRead(bound);
+      // Either-aware (plain mouth): a self-feeder
+      // reading its own not-yet-stated binding states
+      // bottom, the climb seed — unknown here would
+      // poison the join forever and the accumulator
+      // binding would read either, discriminating a
+      // proved scalar that stands on a record address.
+      if (eitherAware && bound?.t === "unknown") return BOTTOM_MK;
     }
     if (env.params.has(arg.text)) {
       return env.params.get(arg.text) === "seq" ? { t: "record", elem: UNKNOWN_MK } : UNKNOWN_MK;
     }
     const stated = readResultKind(arg.text);
     if (stated !== undefined) return tableRead(stated);
+  }
+  const innerArg = arg.type === "bracket" ? arg.inner : arg;
+  if (eitherAware && innerArg.type === "apply") {
+    // A call's stated result kind: an either/unknown
+    // answer is kinded Int by its use, so the checker
+    // alone would state nonrecord for a word that may
+    // hold a record — the binding it feeds then reads
+    // the address as a number (either operands).
+    const applied = applyResultKind(innerArg, env);
+    if (applied !== undefined) return applied;
+    // A stated unknown result is either evidence
+    // enough for a plain mouth: the checker kinds it
+    // Int, but the word may hold a record.
+    const { head } = spine(innerArg);
+    const hn = head.type === "bracket" ? head.inner : head;
+    if (hn.type === "name") {
+      const den = denOfName(hn.text, env);
+      const stated = den !== undefined ? readResultKind(den.target) : undefined;
+      if (stated !== undefined && (stated.t === "unknown" || stated.t === "bottom")) return UNKNOWN_MK;
+    }
   }
   const c = checkExpr(arg, env);
   if ("reason" in c) return UNKNOWN_MK;
@@ -3540,12 +3597,8 @@ function recordFeeders(
       // so it is only computed for targets that have
       // any (the walk is not free on large bodies).
       const argFresh = i < capCount || mayStore || target.patterns === undefined ? false : feederFresh(arg, env);
-      // The contribution is the same at every mouth
-      // the argument can land on; it is computed once
-      // (the landing range always includes `base`, so
-      // this is exactly the first call the loop made).
-      const contrib = feederKind(arg, env);
       for (let m = Math.max(0, base - vBefore); m <= base; m++) {
+        const contrib = feederKind(arg, env, target.patterns?.[m] === undefined);
         const cur = slots[m];
         slots[m] = cur === undefined ? contrib : joinMouthKind(cur, contrib);
         if (freshSlots !== undefined) {
@@ -4222,6 +4275,23 @@ function checkExprWalk(tree: Tree, env: CheckEnv): Check {
       }
       if (!BINOP.has(tree.op) && !COMPARE.has(tree.op) && !LOGIC.has(tree.op)) {
         return { reason: `the operator ${tree.op} is outside the slice` };
+      }
+      // == and !== are the data-equality family: where
+      // both operands are Int-kind words that may in
+      // fact hold a record (an either/unknown result),
+      // the answer needs a deep data comparison this
+      // stage does not emit — comparing the words
+      // would read two equal records at different
+      // addresses as unequal, silently. Refused by
+      // name; one proved-scalar side is discriminated
+      // at emission instead (emitInfix).
+      if (
+        (tree.op === "==" || tree.op === "!==") &&
+        mayEitherOperand(tree.left, lc, env) &&
+        mayEitherOperand(tree.right, rc, env) &&
+        !(tree.left.type === "name" && tree.right.type === "name" && tree.left.text === tree.right.text)
+      ) {
+        return { reason: "data equality over two values that may be sequences (a later piece)" };
       }
       for (const c of [lc, rc]) {
         if (c.kind === "seq") return { reason: "a sequence as an operand (a later piece)" };
@@ -6347,6 +6417,7 @@ function emitTree(e: FnEmit, tree: Tree, tail = false, site = false, verbatim = 
         emit(e, tree.core);
         spill(e, a);
         const r = freshTemp(e);
+        const negSeq = emitEitherSeq(e, tree.core, cc, a);
         if (!("reason" in cc) && cc.kind === "int") {
           // A pure number's negation rides the FPU
           // with the rest of its arithmetic: convert,
@@ -6362,17 +6433,23 @@ function emitTree(e: FnEmit, tree: Tree, tail = false, site = false, verbatim = 
           // 0 - a on the integer unit.
           e.out.push(0x42, 0x00, 0x20, ...uleb(a.v), 0x7d, 0x21, ...uleb(r.v)); // 0 - a
         }
-        e.out.push(0x20, ...uleb(a.f), 0x21, ...uleb(r.f));
+        e.out.push(0x20, ...uleb(a.f));
+        if (negSeq !== undefined) e.out.push(0x20, ...uleb(negSeq), 0x45, 0x71); // and no record stands there
+        e.out.push(0x21, ...uleb(r.f));
         load(e, r);
         return;
       }
       if (tree.marks.length === 1 && head === "!!") {
+        const cc = checkExpr(tree.core, checkEnvOf(e));
         const a = freshTemp(e);
         emit(e, tree.core);
         spill(e, a);
         const r = freshTemp(e);
+        const notSeq = emitEitherSeq(e, tree.core, cc, a);
         e.out.push(0x20, ...uleb(a.v), 0x42, 0x7f, 0x85, 0x21, ...uleb(r.v)); // a xor -1 (i64.xor)
-        e.out.push(0x20, ...uleb(a.f), 0x21, ...uleb(r.f));
+        e.out.push(0x20, ...uleb(a.f));
+        if (notSeq !== undefined) e.out.push(0x20, ...uleb(notSeq), 0x45, 0x71);
+        e.out.push(0x21, ...uleb(r.f));
         load(e, r);
         return;
       }
@@ -6526,11 +6603,30 @@ function finishApply(
   const wrapped = argTemps.map((t, j) => {
     const seat = target.params[den.caps.length + j - vacated] ?? "int";
     if (certainlyVoid(args[j] as Tree, env)) vacated++;
-    const argKind = (checkExpr(args[j] as Tree, env) as CheckOk).kind;
+    const argCheck = checkExpr(args[j] as Tree, env) as CheckOk;
+    const argKind = argCheck.kind;
     if (seat === "seq" && (argKind === "int" || argKind === "char" || argKind === "uint")) {
-      buildSeq(e, [t]);
+      // An either/unknown word may already be the
+      // record the seat reads: wrapping it again
+      // would bury it one vessel deep (the seat's
+      // get then answers !_ where the value stage
+      // answers the element). Read the word: a
+      // record passes as it stands, a scalar wraps.
+      const isSeq = emitEitherSeq(e, args[j] as Tree, argCheck, t);
+      if (isSeq === undefined) {
+        buildSeq(e, [t]);
+        const w = freshTemp(e);
+        spill(e, w);
+        return w;
+      }
       const w = freshTemp(e);
+      e.out.push(0x20, ...uleb(isSeq), 0x04, 0x40); // if a record stands there
+      load(e, t);
       spill(e, w);
+      e.out.push(0x05); // else the scalar wraps
+      buildSeq(e, [t]);
+      spill(e, w);
+      e.out.push(0x0b); // end if
       return w;
     }
     return t;
@@ -6770,6 +6866,93 @@ function emitDefaultsPrologue(
  *  itself carries no names — and answers `!_` where
  *  no field bears it. The checker has already refused
  *  the shapes this does not hold. */
+/** Whether a tree's word is proved scalar by its
+ *  shape alone — a literal, `!_`, an operation, a
+ *  negation — so no record can stand there whatever
+ *  the checker kinded it. The same reading emitGet
+ *  uses for its either discrimination. */
+function provedScalarTree(tree: Tree): boolean {
+  if (tree.type === "bracket") return provedScalarTree(tree.inner);
+  return (
+    tree.type === "literal" ||
+    tree.type === "void" ||
+    (tree.type === "infix" && tree.op !== "'") ||
+    (tree.type === "marked" && (tree.marks[0] === "-" || tree.marks[0] === "!!"))
+  );
+}
+
+/** Whether an operand checked as an Int may in fact
+ *  hold a record at run time: an either/unknown
+ *  result (a projection's answer where scalar and
+ *  record feeders join, a mixed vessel's element, a
+ *  plain seat fed either) is kinded by its use, so
+ *  the word itself must be read (emitIsSeqRecord)
+ *  wherever an operation would otherwise read a
+ *  record's address as a number, silently. */
+function mayEitherOperand(tree: Tree, c: Check, env?: CheckEnv, e?: FnEmit): boolean {
+  if ("reason" in c || c.kind !== "int" || provedScalarTree(tree)) return false;
+  const ev = eitherEvidence;
+  switch (tree.type) {
+    case "name": {
+      const def = e?.defName ?? eitherCurrentDef;
+      const bound = def !== null && def !== undefined ? ev?.bindings.get(def)?.get(tree.text) : undefined;
+      if (bound !== undefined) return bound;
+      if (e !== undefined && e.patternLocals.has(tree.text)) return true;
+      if (env?.params.has(tree.text) === true || (e !== undefined && e.params.has(tree.text))) {
+        // A plain seat with no stated binding kind:
+        // its feeders were judged at their seats, and
+        // a record feeder is refused there unless it
+        // arrived either — which is exactly what a
+        // stated binding kind would have said. With
+        // no harvest statement, the seat stands as
+        // the scalar it was kinded.
+        return false;
+      }
+      const res = ev?.results.get(tree.text);
+      return res ?? true;
+    }
+    case "apply": {
+      const { head } = spine(tree);
+      if (head.type === "name" && ev?.harvested === true) {
+        const res = ev.results.get(head.text);
+        if (res !== undefined) return res;
+      }
+      return true;
+    }
+    case "infix": {
+      // A get: the element kind decides where the
+      // checker stated one; a mixed vessel's element
+      // is unstated and may be a record.
+      if (tree.op === "'" && env !== undefined) {
+        const tc = checkExpr(tree.left, env);
+        if (!("reason" in tc)) {
+          if (tc.kind === "seq") return tc.elem === undefined || tc.elem.kind === "seq" || tc.elem.kind === "struct";
+          if (tc.kind === "int") return mayEitherOperand(tree.left, tc, env, e);
+          if (tc.kind === "char" || tc.kind === "uint" || tc.kind === "addr") return false;
+        }
+      }
+      return true;
+    }
+    case "bracket":
+      return mayEitherOperand(tree.inner, c, env, e);
+    default:
+      return true;
+  }
+}
+
+/** The either discrimination for one spilled operand:
+ *  an i32 local that is 1 exactly when a sequence
+ *  record stands in the pair, or undefined where the
+ *  operand is proved scalar and no reading is owed. */
+function emitEitherSeq(
+  e: FnEmit,
+  tree: Tree,
+  c: Check,
+  t: { v: number; f: number },
+): number | undefined {
+  return mayEitherOperand(tree, c, checkEnvOf(e), e) ? emitIsSeqRecord(e, t) : undefined;
+}
+
 /** Whether the pair `t` holds a sequence record,
  *  read at run time: a present, 8-aligned word that
  *  is a heap node whose header slots agree with its
@@ -7731,12 +7914,24 @@ function emitInfix(e: FnEmit, tree: Extract<Tree, { type: "infix" }>): void {
       emit(e, right, false, true);
       spill(e, c);
       const r = freshTemp(e);
+      // An either/unknown term that stands as a record
+      // has no order: the chain answers !_ wherever
+      // one stands, never the address's order.
+      const seqs = [
+        emitEitherSeq(e, left.left, checkExpr(left.left, env), a),
+        emitEitherSeq(e, left.right, checkExpr(left.right, env), b),
+        emitEitherSeq(e, right, rc, c),
+      ];
       e.out.push(0x20, ...uleb(b.v), 0x21, ...uleb(r.v)); // the witness is the middle
       e.out.push(0x20, ...uleb(a.f), 0x20, ...uleb(b.f), 0x71, 0x20, ...uleb(c.f), 0x71);
       compareInto(e, left.op, a, b);
       e.out.push(0x71); // i32.and
       compareInto(e, op, b, c);
-      e.out.push(0x71, 0x21, ...uleb(r.f));
+      e.out.push(0x71);
+      for (const s of seqs) {
+        if (s !== undefined) e.out.push(0x20, ...uleb(s), 0x45, 0x71);
+      }
+      e.out.push(0x21, ...uleb(r.f));
       load(e, r);
       return;
     }
@@ -7747,6 +7942,14 @@ function emitInfix(e: FnEmit, tree: Extract<Tree, { type: "infix" }>): void {
     emit(e, right, false, true);
     spill(e, b);
     const r = freshTemp(e);
+    // Either/unknown operands are read as the words
+    // they are: a record has no order and is no
+    // scalar's identity or data equal, and it is
+    // unequal (identity) to every scalar — where
+    // the bare word comparison would read its
+    // address as a number that might coincide.
+    const seqA = emitEitherSeq(e, left, lc, a);
+    const seqB = emitEitherSeq(e, right, rc, b);
     // A UInt on either side compares unsigned (its word
     // is the value); the equality bytes are the same in
     // both maps.
@@ -7757,6 +7960,25 @@ function emitInfix(e: FnEmit, tree: Extract<Tree, { type: "infix" }>): void {
     if (op === "!=" || op === "!==") {
       // The surviving-side law, not the left-witness form.
       emitNeqPair(e, r, a, b, cmpMap.get(op) as number);
+      if (seqA !== undefined || seqB !== undefined) {
+        // A record beside a scalar is unequal to it
+        // even where the scalar equals its address.
+        // (Both records under !== are refused at the
+        // check; under != the address comparison is
+        // the identity reading itself.)
+        e.out.push(0x21, ...uleb(r.f), 0x21, ...uleb(r.v)); // spill the pair back
+        e.out.push(
+          0x20, ...uleb(r.f),
+          0x20, ...uleb(a.f), 0x20, ...uleb(b.f), 0x71,
+        );
+        if (seqA !== undefined && seqB !== undefined) {
+          e.out.push(0x20, ...uleb(seqA), 0x20, ...uleb(seqB), 0x73, 0x71);
+        } else {
+          e.out.push(0x20, ...uleb((seqA ?? seqB) as number), 0x71);
+        }
+        e.out.push(0x72, 0x21, ...uleb(r.f)); // or, into the flag
+        load(e, r);
+      }
       return;
     }
     // The witness is the left — or the subject, under
@@ -7766,6 +7988,24 @@ function emitInfix(e: FnEmit, tree: Extract<Tree, { type: "infix" }>): void {
     e.out.push(0x20, ...uleb(wv), 0x21, ...uleb(r.v));
     e.out.push(0x20, ...uleb(a.f), 0x20, ...uleb(b.f), 0x71);
     e.out.push(0x20, ...uleb(a.v), 0x20, ...uleb(b.v), cmpMap.get(op) as number, 0x71);
+    if (op === "=") {
+      // Identity: a record beside a scalar is never
+      // the same; two records are the same exactly
+      // at one address, as the word comparison says.
+      if (seqA !== undefined && seqB !== undefined) {
+        e.out.push(0x20, ...uleb(seqA), 0x20, ...uleb(seqB), 0x46, 0x71);
+      } else if (seqA !== undefined || seqB !== undefined) {
+        e.out.push(0x20, ...uleb((seqA ?? seqB) as number), 0x45, 0x71);
+      }
+    } else {
+      // Order and data equality (== with a proved
+      // scalar side; both-either == is refused at
+      // the check): a record standing on either
+      // side answers !_.
+      for (const s of [seqA, seqB]) {
+        if (s !== undefined) e.out.push(0x20, ...uleb(s), 0x45, 0x71);
+      }
+    }
     e.out.push(0x21, ...uleb(r.f));
     load(e, r);
     return;
@@ -7783,6 +8023,27 @@ function emitInfix(e: FnEmit, tree: Extract<Tree, { type: "infix" }>): void {
   emit(e, right, false, true);
   spill(e, b);
   const r = freshTemp(e);
+  // An either/unknown operand standing as a record
+  // has no arithmetic arrow: beside a present
+  // operand the answer is !_ (never address
+  // arithmetic), and beside !_ the record itself
+  // survives, as the value stage answers. Clearing
+  // both flags where both stand present and either
+  // is a record gives exactly that through the
+  // surviving-side law below.
+  const seqA = emitEitherSeq(e, left, lc, a);
+  const seqB = emitEitherSeq(e, right, rc, b);
+  if (seqA !== undefined || seqB !== undefined) {
+    e.out.push(0x20, ...uleb(a.f), 0x20, ...uleb(b.f), 0x71);
+    if (seqA !== undefined && seqB !== undefined) {
+      e.out.push(0x20, ...uleb(seqA), 0x20, ...uleb(seqB), 0x72, 0x71);
+    } else {
+      e.out.push(0x20, ...uleb((seqA ?? seqB) as number), 0x71);
+    }
+    e.out.push(0x04, 0x40); // if both present and a record stands
+    e.out.push(0x41, 0x00, 0x21, ...uleb(a.f), 0x41, 0x00, 0x21, ...uleb(b.f));
+    e.out.push(0x0b); // end if
+  }
   // The operation itself: a pure number's rides the
   // FPU (2026-12-03 ruling); anything else — a char
   // operand, a bit spelling — stays on the integer
@@ -9200,6 +9461,8 @@ function analyzeHeap(
 }
 
 export function compileProgram(source: string, header?: ReadonlyMap<string, HeaderSig>, options?: { imports?: ReadonlyMap<string, string> }): CompileResult {
+  eitherEvidence = { harvested: false, results: new Map(), bindings: new Map() };
+  eitherCurrentDef = null;
   const { rows: readRows } = readProgram(source, header, { ...(options?.imports !== undefined ? { imports: options.imports } : {}) });
   // The loop -> down expansion, shared with the
   // LLVM stage (src/expand.ts): an ordinary loop
@@ -10000,6 +10263,37 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
       if (converged) {
         harvestedResults = resultTable;
         harvestedVetoed = vetoed;
+        const mayRecord = (k: MouthKind | undefined): boolean =>
+          k === undefined || resolveBottom(k).t !== "nonrecord";
+        const eitherCtx: KindCtx = {
+          infos, anon, syn, lawSet, results: resultTable, entries: entriesByName, self: new Map(),
+        };
+        eitherEvidence = {
+          harvested: true,
+          results: new Map(
+            [...resultTable].map(([n, k]) => {
+              if (vetoed.has(n)) return [n, true] as const;
+              // An Int-kind value definition's table
+              // entry states nonrecord by its kind; its
+              // tree may state an either/unknown answer
+              // bound to the name. Read the tree for
+              // this evidence only — the table itself
+              // stands for the openings and gates.
+              const info = infos.get(n);
+              const tree = entriesByName.get(n);
+              if (info?.kind === "int" && tree !== undefined) {
+                return [n, mayRecord(valueKindW(tree, eitherCtx, EMPTY_KIND_FRAME, new Set([n]), 0))] as const;
+              }
+              return [n, mayRecord(k)] as const;
+            }),
+          ),
+          bindings: new Map(
+            [...bindingTable].map(([n, binds]) => [
+              n,
+              new Map([...binds].map(([b, k]) => [b, vetoed.has(n) ? true : mayRecord(k)] as const)),
+            ] as const),
+          ),
+        };
       }
       const entryByName = new Map(liveEntries.map((en) => [en.name, en] as const));
       // The answer-derivation fixpoint (monotone: mouth
@@ -10222,7 +10516,9 @@ export function compileProgram(source: string, header?: ReadonlyMap<string, Head
       changed = false;
       for (const en of entries) {
         if (!infos.has(en.name)) continue;
+        eitherCurrentDef = en.name;
         const got = infoOf(en, infos);
+        eitherCurrentDef = null;
         if ("reason" in got) {
           infos.delete(en.name);
           skipped.set(en.name, got.reason);
