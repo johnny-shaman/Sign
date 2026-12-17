@@ -1165,10 +1165,12 @@ mgRemapParams : [~seg] i n [~ctx] [~acc] ?
 
 `==== 重複の一致 (合成 id は alpha 同値で比べる) ====`
 
-`答えは [一致 1/0, [合成 id 対応表, 0]]`
+`答えは [一致 1/0, [合成 id 対応表, [次の位置 a, [次の位置 b, 0]]]] (木/座の一致だけ。長さ走査を重ねない。mgEqId/Params/Pat は次の位置を持たない)`
 #mgEqId : a b globalLen [~syn] ?
 	a > globalLen : mgEqIdSyn a b syn
 	[mgEqWord a b, [syn, 0]]
+
+mgEqNext : [~r] ni nj ? [(mgNth r 0), [(mgNth r 1), [ni, [nj, 0]]]]
 
 mgEqWord : a b ?
 	a = b : 1
@@ -1197,7 +1199,7 @@ mgEqParamsStep : [~a] [~b] i n globalLen [~r] ?
 mgEqTreeTag : [~a] i [~b] j globalLen [~syn] ? mgEqTreeTag2 a i b j globalLen syn (mgAt a i)
 
 mgEqTreeTag2 : [~a] i [~b] j globalLen [~syn] tag ?
-	tag = 2 : mgEqId (mgAt a (i + 1)) (mgAt b (j + 1)) globalLen syn
+	tag = 2 : mgEqNext (mgEqId (mgAt a (i + 1)) (mgAt b (j + 1)) globalLen syn) (i + 2) (j + 2)
 	tag = 4 : mgEqCall a i b j globalLen syn
 	tag = 23 : mgEqCall a i b j globalLen syn
 	tag = 3 : mgEqTree2 a i b j globalLen syn
@@ -1214,7 +1216,7 @@ mgEqTreeTag2 : [~a] i [~b] j globalLen [~syn] tag ?
 	tag = 12 : mgEqTree a (i + 1) b (j + 1) globalLen syn
 	tag = 15 : mgEqTree a (i + 1) b (j + 1) globalLen syn
 	tag = 18 : mgEqSlice a i b j globalLen syn
-	[mgEqSeq (mgSeg a i (mgTreeLen a i)) (mgSeg b j (mgTreeLen b j)), [syn, 0]]
+	mgEqNext [mgEqSeq (mgSeg a i (mgTreeLen a i)) (mgSeg b j (mgTreeLen b j)), [syn, 0]] (i + (mgTreeLen a i)) (j + (mgTreeLen b j))
 
 mgEqCall : [~a] i [~b] j globalLen [~syn] ?
 	mgEqCallStep a i b j globalLen (mgEqId (mgAt a (i + 1)) (mgAt b (j + 1)) globalLen syn)
@@ -1231,18 +1233,25 @@ mgEqPair : [~a] i [~b] j globalLen [~syn] ?
 	mgEqPairStep a i b j globalLen (mgEqTree a i b j globalLen syn)
 
 mgEqPairStep : [~a] i [~b] j globalLen [~r] ?
-	(mgNth r 0) = 1 : mgEqTree a (i + (mgTreeLen a i)) b (j + (mgTreeLen b j)) globalLen (mgNth r 1)
+	(mgNth r 0) = 1 : mgEqTree a (mgNth r 2) b (mgNth r 3) globalLen (mgNth r 1)
 	r
 
 mgEqGet : [~a] i [~b] j globalLen [~syn] ?
-	(mgAt a (i + 1 + (mgTreeLen a (i + 1)))) = (mgAt b (j + 1 + (mgTreeLen b (j + 1)))) : mgEqTree a (i + 1) b (j + 1) globalLen syn
-	[0, [syn, 0]]
+	mgEqGetStep a b (mgEqTree a (i + 1) b (j + 1) globalLen syn)
+
+mgEqGetStep : [~a] [~b] [~r] ?
+	(mgNth r 0) = 1 : mgEqGetTrail a b r
+	r
+
+mgEqGetTrail : [~a] [~b] [~r] ?
+	(mgAt a (mgNth r 2)) = (mgAt b (mgNth r 3)) : mgEqNext r ((mgNth r 2) + 1) ((mgNth r 3) + 1)
+	[0, [(mgNth r 1), 0]]
 
 mgEqSlice : [~a] i [~b] j globalLen [~syn] ?
 	mgEqSliceStep a i b j globalLen (mgEqTree a (i + 1) b (j + 1) globalLen syn)
 
 mgEqSliceStep : [~a] i [~b] j globalLen [~r] ?
-	(mgNth r 0) = 1 : mgEqPair a (i + 1 + (mgTreeLen a (i + 1))) b (j + 1 + (mgTreeLen b (j + 1))) globalLen (mgNth r 1)
+	(mgNth r 0) = 1 : mgEqPair a (mgNth r 2) b (mgNth r 3) globalLen (mgNth r 1)
 	r
 
 mgEqConsTree : [~a] i [~b] j globalLen [~syn] ?
@@ -1254,11 +1263,11 @@ mgEqConsTreeTerm : [~a] i [~b] j globalLen [~syn] ?
 	[0, [syn, 0]]
 
 mgEqConsTreeGo : [~a] i [~b] j n globalLen [~syn] ?
-	n = 0 : [1, [syn, 0]]
+	n = 0 : mgEqNext [1, [syn, 0]] i j
 	mgEqConsTreeStep a i b j n globalLen (mgEqTree a i b j globalLen syn)
 
 mgEqConsTreeStep : [~a] i [~b] j n globalLen [~r] ?
-	(mgNth r 0) = 1 : mgEqConsTreeGo a (i + (mgTreeLen a i)) b (j + (mgTreeLen b j)) (n - 1) globalLen (mgNth r 1)
+	(mgNth r 0) = 1 : mgEqConsTreeGo a (mgNth r 2) b (mgNth r 3) (n - 1) globalLen (mgNth r 1)
 	r
 
 #mgEqSeat : [~a] i [~b] j globalLen [~syn] ?
@@ -1271,7 +1280,7 @@ mgEqSeatTag2 : [~a] i [~b] j globalLen [~syn] tag ?
 	tag = 14 : mgEqConsSeat a (i + 1) b (j + 1) globalLen syn
 	tag = 16 : mgEqSeatBy a i b j globalLen syn
 	tag = 28 : mgEqSeatDefault a i b j globalLen syn
-	mgEqId (mgAt a (i + 1)) (mgAt b (j + 1)) globalLen syn
+	mgEqNext (mgEqId (mgAt a (i + 1)) (mgAt b (j + 1)) globalLen syn) (i + 2) (j + 2)
 
 mgEqSeatBy : [~a] i [~b] j globalLen [~syn] ?
 	mgEqSeatByStep a i b j globalLen (mgEqId (mgAt a (i + 1)) (mgAt b (j + 1)) globalLen syn)
@@ -1284,8 +1293,11 @@ mgEqSeatBy2 : [~a] i [~b] j globalLen [~syn] ?
 	mgEqSeatByStep2 a i b j (mgEqId (mgAt a (i + 2)) (mgAt b (j + 2)) globalLen syn)
 
 mgEqSeatByStep2 : [~a] i [~b] j [~r] ?
-	(mgNth r 0) = 1 : [mgEqSeq (mgSeg a (i + 3) (mgConsSegLen 8 a (i + 3))) (mgSeg b (j + 3) (mgConsSegLen 8 b (j + 3))), [mgNth r 1, 0]]
+	(mgNth r 0) = 1 : mgEqSeatByDone a i b j r (mgConsSegLen 8 a (i + 3)) (mgConsSegLen 8 b (j + 3))
 	r
+
+mgEqSeatByDone : [~a] i [~b] j [~r] la lb ?
+	mgEqNext [mgEqSeq (mgSeg a (i + 3) la) (mgSeg b (j + 3) lb), [mgNth r 1, 0]] (i + 3 + la) (j + 3 + lb)
 
 mgEqSeatDefault : [~a] i [~b] j globalLen [~syn] ?
 	mgEqSeatDefaultStep a i b j globalLen (mgEqId (mgAt a (i + 1)) (mgAt b (j + 1)) globalLen syn)
@@ -1303,11 +1315,11 @@ mgEqConsSeatTerm : [~a] i [~b] j globalLen [~syn] ?
 	[0, [syn, 0]]
 
 mgEqConsSeatGo : [~a] i [~b] j n globalLen [~syn] ?
-	n = 0 : [1, [syn, 0]]
+	n = 0 : mgEqNext [1, [syn, 0]] i j
 	mgEqConsSeatStep a i b j n globalLen (mgEqSeat a i b j globalLen syn)
 
 mgEqConsSeatStep : [~a] i [~b] j n globalLen [~r] ?
-	(mgNth r 0) = 1 : mgEqConsSeatGo a (i + (mgSeatLen a i)) b (j + (mgSeatLen b j)) (n - 1) globalLen (mgNth r 1)
+	(mgNth r 0) = 1 : mgEqConsSeatGo a (mgNth r 2) b (mgNth r 3) (n - 1) globalLen (mgNth r 1)
 	r
 
 `pat 断片 [0] はコンパイル段では数 0 に潰れて届く事があるので、素の座で受けて括り直す`
