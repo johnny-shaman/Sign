@@ -1713,8 +1713,8 @@ function collectCounts(
  *  signature per definition, in the order written, then
  *  the inputs the file uses without defining. The source
  *  is read, never modified. */
-export function deriveTypes(source: string, header?: ReadonlyMap<string, HeaderSig>): { lines: TypeLine[]; inputs: TypeLine[]; addresses: TypeLine[]; counts: { name: string; count: number }[]; text: string } {
-  const { rows } = readProgram(source, header);
+export function deriveTypes(source: string, header?: ReadonlyMap<string, HeaderSig>, imports?: ReadonlyMap<string, string>): { lines: TypeLine[]; inputs: TypeLine[]; addresses: TypeLine[]; counts: { name: string; count: number }[]; text: string } {
+  const { rows } = readProgram(source, header, imports !== undefined ? { imports } : undefined);
   const defs = rows.filter((r) => r.type === "define");
   const entries = defs.map((d) => [d.name, d.tree] as const);
   // The statically-determined repetition counts,

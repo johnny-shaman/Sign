@@ -70,9 +70,17 @@ import { OPERATOR_TABLE, type OperatorRow } from "./operators.js";
 export class SignSyntaxError extends Error {
   override readonly name = "SignSyntaxError";
   readonly line: number;
-  constructor(line: number, message: string) {
+  /** Column span in the original line, in UTF-16 code
+   *  units (the JS string index, and LSP's default
+   *  position encoding), where the reader knows it
+   *  exactly. Absent = line precision only; a guessed
+   *  column would be a silent wrong position. */
+  readonly column?: number;
+  readonly endColumn?: number;
+  constructor(line: number, message: string, span?: { column: number; endColumn: number }) {
     super(`line ${line}: ${message}`);
     this.line = line;
+    if (span !== undefined) { this.column = span.column; this.endColumn = span.endColumn; }
   }
 }
 
@@ -227,7 +235,7 @@ export interface ReadLine {
 
 /** One source row in order: a definition, or a plain line. */
 export type ReadRow =
-  | { readonly type: "define"; readonly line: number; readonly text: string; readonly name: string; readonly tree: Tree; readonly kind: Kind; readonly exportLevel?: number }
+  | { readonly type: "define"; readonly line: number; readonly text: string; readonly name: string; readonly tree: Tree; readonly kind: Kind; readonly exportLevel?: number; readonly importedFrom?: string }
   | { readonly type: "line"; readonly line: number; readonly text: string; readonly tree: Tree; readonly kind: Kind };
 
 /** One import directive a file stated: a string naming
@@ -1908,11 +1916,13 @@ function readProgramInner(source: string, header?: ReadonlyMap<string, HeaderSig
         }
       }
       if (firstSpanningCloser !== -1 && text.slice(0, firstSpanningCloser).trim() !== "") {
-        throw new SignSyntaxError(L.line, "before a bracket that closes lines above it, put a line break (R117)");
+        throw new SignSyntaxError(L.line, "before a bracket that closes lines above it, put a line break (R117)",
+          { column: L.indent + firstSpanningCloser, endColumn: L.indent + firstSpanningCloser + 1 });
       }
       const openHere = stack.find((e) => e.line === L.line);
       if (openHere !== undefined && text.slice(openHere.index + 1).replace(/[\s([{]/gu, "") !== "") {
-        throw new SignSyntaxError(L.line, "after a bracket that continues on the next line, put a line break (R117)");
+        throw new SignSyntaxError(L.line, "after a bracket that continues on the next line, put a line break (R117)",
+          { column: L.indent + openHere.index, endColumn: L.indent + openHere.index + 1 });
       }
     }
   }
@@ -2319,6 +2329,7 @@ function readProgramInner(source: string, header?: ReadonlyMap<string, HeaderSig
       rows.push({
         type: "define", line, text: def.text, name: def.name, tree: def.tree, kind: def.kind,
         ...(def.exportLevel !== undefined ? { exportLevel: def.exportLevel } : {}),
+        importedFrom: pkgName,
       });
     }
   };
@@ -2445,7 +2456,8 @@ function readProgramInner(source: string, header?: ReadonlyMap<string, HeaderSig
     const L = src[i] as SrcLine;
     if (L.skip) { i++; continue; }
     if (L.indent !== 0) {
-      throw new SignSyntaxError(L.line, "an indented line without a header (a block sits right of `:` or `?`)");
+      throw new SignSyntaxError(L.line, "an indented line without a header (a block sits right of `:` or `?`)",
+        { column: L.indent, endColumn: L.indent + L.text.length });
     }
     const text = L.text;
     const line = L.line;
