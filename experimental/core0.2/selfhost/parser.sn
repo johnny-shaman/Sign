@@ -490,7 +490,15 @@ parseStructRowsGo : [~sig] [~params] [~t] base [~fields] ?
 	[fields, t, 0]
 
 parseStructRow : [~sig] [~params] [~t] base [~fields] [[~vtree] [~vrest] ~tl] ?
+	(structRowHasQ (drop3 t)) = 1 : parseStructRowsGo sig params (lineRest vrest) base (snoc fields [p1 t, [0, 0]])
 	parseStructRowsGo sig params (lineRest vrest) base (snoc fields [p1 t, vtree])
+
+`欄の行に ? があれば関数欄 (oracle では欄同士の完成した写しを捕獲する)。この段にラムダの木は無いので、欄の値を誤り木にして欄ごと落とす (行の残りを値として読むと present な誤答になる)。文字列の中の ? は字句の段で一つの印なので当たらない`
+structRowHasQ : [~t] ?
+	(k0 t) = 4 : 0
+	(k0 t) = 5 : 0
+	(isOp t 63) = 1 : 1
+	structRowHasQ (tailC t)
 
 defValGo : id [[~ptree] [~prest] ~tl] lv ?
 	[[id, ((push [0] 0) ' 1~), ptree], 0, lineRest prest, lv]
@@ -759,6 +767,7 @@ parseBracketGo : [~sig] [~params] [~groups] [[~gtree] [~grest] ~tl] ?
 
 `1欄の括り構造体 [x: 3]: 値の後ろは閉じ括りだけ (カンマや次の欄は誤り木)`
 parseBracketField : [~sig] [~params] id [[~vtree] [~vrest] ~tl] ?
+	(isOp vrest 63) = 1 : [[15, [26, snoc 0 [id, [0, 0]]]], lineRest vrest, 0]
 	(isOp vrest 93) = 1 : [[15, [26, snoc 0 [id, vtree]]], tailC vrest, 0]
 	[[0, 0], vrest, 0]
 
@@ -905,9 +914,13 @@ refsSeq : [~bound] [tag [~items] ~tl] [~acc] ?
 refsBlock : [~bound] [tag [~rows] ~tl] [~acc] ?
 	refsWalkRows bound rows acc
 
-`構造体 (26) は欄の値の木の参照を集める (欄名は参照ではない)。名前取得 (27) は対象の木だけ`
+`構造体 (26) は欄の値の木の参照を集める (欄名は参照ではないし、欄の値の中では欄名が束縛されているので入力にもならない)。名前取得 (27) は対象の木だけ`
 refsStruct : [~bound] [tag [~fields] ~tl] [~acc] ?
-	refsStructFields bound fields acc
+	refsStructFields (refsStructBound bound fields) fields acc
+
+refsStructBound : [~bound] [~cell] ?
+	cell ' 1 : refsStructBound [(headC cell) ' 0, bound] (tailC cell)
+	bound
 
 refsStructFields : [~bound] [~cell] [~acc] ?
 	cell ' 1 : refsStructFields bound (tailC cell) (refsWalk bound ((headC cell) ' 1) acc)

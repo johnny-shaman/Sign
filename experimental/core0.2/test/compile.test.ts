@@ -712,6 +712,39 @@ test("compiler structures: a field that may be !_ is skipped by name; an all-!_ 
   assert.equal(val((exports["ok"] as Exported)()), 5n);
 });
 
+test("compiler structures: sibling field reference and duplicate field names are skipped by name, never read from the outer scope", () => {
+  // The value stage evaluates fields in dependency
+  // order in a scope where fields shadow outer names
+  // (R133), and a duplicate name's last definition
+  // fills every seat. Checking in the outer
+  // environment answered 101 where the oracle answers
+  // 4 (x:100 outside, y: x+1 beside x:3), and kept
+  // duplicate seats at their own values — present
+  // wrong answers. Until the field scope is built
+  // here, both shapes skip by name (the mini stage
+  // admits them; TS is the type oracle).
+  const src = [
+    "x : 100",
+    "pt :",
+    "  x : 3",
+    "  y : x + 1",
+    "j : pt ' y",
+    "dup :",
+    "  x : 3",
+    "  x : 4",
+    "dp : dup ' x",
+    "ok : 5",
+  ].join("\n");
+  const { exports, result } = runWasm(src);
+  assert.deepEqual(result.skipped.map((s) => [s.name, s.reason]), [
+    ["pt", "a structure field reading a sibling field (a later piece)"],
+    ["j", "a name outside the compiled slice"],
+    ["dup", "a structure with duplicate field names (a later piece)"],
+    ["dp", "a name outside the compiled slice"],
+  ]);
+  assert.equal(val((exports["ok"] as Exported)()), 5n);
+});
+
 test("compiler ranges: a void end is the range family's standing skip — the operators are outside the slice", () => {
   // Range values are outside this slice as they stand;
   // the void-end forms (ruling, 2026-12-06) skip with

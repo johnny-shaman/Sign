@@ -730,13 +730,19 @@ nativeTest("llvm.sn: structures — scalar fields, name/positional get, slice", 
     "k : nest ' a",
     "pat : [x y] ? x + y",
     "l : pat pt",
+    "dup :",
+    "\tx : 3",
+    "\tx : 4",
+    "dp : dup ' x",
     "",
   ].join("\n");
   const ir = runLlvmSn(src);
   // Sibling field references, nested structure fields,
+  // duplicate field names (the oracle's last definition
+  // fills every seat; sappend/sget here are first-wins),
   // and receiving a structure at a bracket seat stay
   // outside, named — never guessed at.
-  for (const name of ["bad", "j", "nest", "k", "l"]) {
+  for (const name of ["bad", "j", "nest", "k", "l", "dup", "dp"]) {
     assert.match(ir, new RegExp(`^; ${name} sign\\.\\d+: outside the slice$`, "m"), name);
     assert.doesNotMatch(ir, new RegExp(`define \\{ i64, i1 \\} @${symbolOf(ir, name)}\\b`), name);
   }

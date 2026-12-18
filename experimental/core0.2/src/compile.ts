@@ -4207,6 +4207,27 @@ function checkExprWalk(tree: Tree, env: CheckEnv): Check {
       // structure whose fields all drop answers !_ —
       // it checks as the scalar a certainly-!_ value
       // checks as, and its emission is the !_ pair.
+      // Sibling field references and duplicate field
+      // names wait, by name: the value stage evaluates
+      // fields in dependency order in a scope where the
+      // fields shadow outer names (R133), and a
+      // duplicate name's last definition fills every
+      // seat of that name. Checking field values in the
+      // outer environment would read the outer name
+      // where the field shadows it, and keeping both
+      // duplicate seats at their own values would
+      // answer the first where the value stage answers
+      // the last — present wrong answers, so the
+      // construction is outside the slice until the
+      // field scope is built here (the mini and
+      // llvm.sn admissions refuse the same shapes).
+      const fieldNames = tree.fields.map((f) => f.name);
+      if (new Set(fieldNames).size !== fieldNames.length) {
+        return { reason: "a structure with duplicate field names (a later piece)" };
+      }
+      if (tree.fields.some((f) => fieldNames.some((n) => treeMentions(f.value, n)))) {
+        return { reason: "a structure field reading a sibling field (a later piece)" };
+      }
       const fields: { name: string; kind: CheckOk }[] = [];
       for (const f of tree.fields) {
         const presence = fieldPresence(f.value, env);

@@ -1973,7 +1973,17 @@ llKind : [~tree] [~ctx] ?
 
 `構造体: 欄は全部スカラーで、欄同士の参照はスライスの外 (欄名を読む木は塞ぐ)。種類は 50`
 llKindStruct : [~tree] [~ctx] ?
+	(llDupFields (tree ' 1) llEmpty) = 1 : 0 - 1
 	llKindFields (tree ' 1) ctx (llFieldNames (tree ' 1) llEmpty)
+
+`重複した欄名はスライスの外 (oracle では最後の定義が全部の座に入るが、sappend/sget は先勝ちで present な誤答になる)`
+llDupFields : [~fields] [~seen] ?
+	fields ' 1 : llDupFieldStep (headC fields) (tailC fields) seen
+	0
+
+llDupFieldStep : [~field] [~rest] [~seen] ?
+	(llSeen seen (field ' 0)) = 1 : 1
+	llDupFields rest (push seen (field ' 0))
 
 llFieldNames : [~fields] [~acc] ?
 	fields ' 1 : llFieldNames (tailC fields) (push acc ((headC fields) ' 0))

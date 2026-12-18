@@ -1465,7 +1465,7 @@ nativeTest("self-hosting: prog14 (mini structures — field-name binding, name g
     a: 4n, b: 3n, d: 4n, f: 2n, h: 3n, i: 6n, k: 3n,
     l: 34n, l3: 34n, l4: 43n, l5: 4n, l7: 43n,
     sp1: 4n, sp2: 6n, prod: 4n, sl: 4n,
-    cond: 99n, cond2: 7n,
+    cond: 99n, cond2: 7n, j: 4n, dp: 4n,
   };
   for (const [name, value] of Object.entries(want)) {
     assert.deepEqual(ex[name]?.(), [value, 1], `prog14: ${name}`);
@@ -1474,10 +1474,11 @@ nativeTest("self-hosting: prog14 (mini structures — field-name binding, name g
   // field, a dropped void field, name elements that
   // are not fields, an empty remaining-fields spread,
   // a slice past the end, an all-void structure, a
-  // name get on a seq, and the outside-slice shapes
-  // (sibling field reference, duplicate field names,
-  // a headW-shaped def over a structure).
-  for (const name of ["c", "e", "g", "l2", "l6", "sl2", "av", "seqget", "j", "dp", "hw"]) {
+  // name get on a seq, and a headW-shaped def over a
+  // structure. Sibling field reference (j) and
+  // duplicate field names (dp) now answer the
+  // oracle's 4 (dependency-order admission).
+  for (const name of ["c", "e", "g", "l2", "l6", "sl2", "av", "seqget", "hw"]) {
     assert.equal(ex[name]?.()[1], 0, `prog14: ${name} should answer !_`);
   }
 });
