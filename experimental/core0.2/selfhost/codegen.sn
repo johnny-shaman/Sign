@@ -372,15 +372,20 @@ genProjectElem : [~sig] [~inputs] nd [~nmap] sb tgt pd pos [~el] ?
 	el ' 0 = 15 : bindProjReuse nmap sb tgt pos (el ' 1) nd
 	genProjectSub sig inputs nd nmap sb tgt pd pos el
 
-`背骨再利用の束縛: 要素の器をコピーせずそのまま束縛する (present はスプレッド束縛と同じく常に1)`
+`背骨再利用の束縛: 要素の器をコピーせずそのまま束縛する (present は要素自身の present。無い要素は !_ )`
 bindProjReuse : [~nmap] sb tgt pos id nd ?
-	catL [lg tgt, ic pos, callB (nd + 2), ls ((localOf nmap id) + 1), ls (localOf nmap id), [65, 1], ls ((localOf nmap id) + 1)]
+	catL [lg tgt, ic pos, callB (nd + 2), ls ((localOf nmap id) + 1), ls (localOf nmap id)]
 
 bindProjName : [~nmap] sb tgt pos id nd ?
 	catL [lg tgt, ic pos, callB (nd + 2), ls ((localOf nmap id) + 1), ls (localOf nmap id)]
 
+`スプレッド束縛の present: 列なら残りが在る時だけ、スカラーなら pos 0 の時だけ (空の残りは !_ 。helperSpread の答えの語だけでは 0 のスカラーと区別できないので、座の側で決める)`
 bindProjSpread : [~nmap] sb tgt pos id nd ?
-	catL [lg tgt, ic pos, callB (nd + 4), ls (localOf nmap id), [65, 1], ls ((localOf nmap id) + 1)]
+	catL [lg tgt, ic pos, callB (nd + 4), ls (localOf nmap id), lg tgt, callB (nd + 1), [4, 127], lg tgt, [41, 0, 0], ic pos, [85, 5], bindProjSpreadPresent pos, [11], ls ((localOf nmap id) + 1)]
+
+bindProjSpreadPresent : pos ?
+	pos = 0 : ic32 1
+	ic32 0
 
 `入れ子の座の射影: 要素が在って値が0なら、それは数0であって器ではない (番地0に器は立たない)。helperGet の数圧縮は pos 0 で数自身を返すが、要素そのものが0のとき下の射影は get(0, 0) になって !_ を製造する — cons の終端 (尾の0、番兵 [0] の頭) がちょうどこの要素で、!_ が消費者を行進させる。0の要素は数の開きで束縛する: 先頭の座は要素の組そのもの、残りは !_、スプレッドは空。要素が無いときも同じ束縛で合う (組は (0, 0))。TS 段の emitOpening の同じ座の番と対`
 genProjectSub : [~sig] [~inputs] nd [~nmap] sb tgt pd pos [tag [~sub] ~tl] ?
@@ -401,8 +406,10 @@ genScalarName : [~nmap] sb pd pos id ?
 	pos = 0 : catL [lg (projVL sb pd), ls (localOf nmap id), lg (projPL sb pd), ls ((localOf nmap id) + 1)]
 	catL [ic 0, ls (localOf nmap id), [65, 0], ls ((localOf nmap id) + 1)]
 
+`数の開きのスプレッド: 先頭 (pos 0) だけ在り、後ろの残りは空で !_`
 genScalarSpread : [~nmap] sb pd pos id ?
-	catL [ic 0, ls (localOf nmap id), [65, 1], ls ((localOf nmap id) + 1)]
+	pos = 0 : catL [lg (projVL sb pd), ls (localOf nmap id), lg (projPL sb pd), ls ((localOf nmap id) + 1)]
+	catL [ic 0, ls (localOf nmap id), [65, 0], ls ((localOf nmap id) + 1)]
 
 genScalarSub : nd [~nmap] sb pd pos [tag [~sub] ~tl] ?
 	pos = 0 : (genScalarGo nd nmap sb pd sub 0 [0]) ' 1~
@@ -414,8 +421,8 @@ genVoidGo : [~nmap] [~cell] [~acc] ?
 
 genVoidElem : [~nmap] [~el] ?
 	el ' 0 = 2 : catL [ic 0, ls (localOf nmap (el ' 1)), [65, 0], ls ((localOf nmap (el ' 1)) + 1)]
-	el ' 0 = 13 : catL [ic 0, ls (localOf nmap (el ' 1)), [65, 1], ls ((localOf nmap (el ' 1)) + 1)]
-	el ' 0 = 15 : catL [ic 0, ls (localOf nmap (el ' 1)), [65, 1], ls ((localOf nmap (el ' 1)) + 1)]
+	el ' 0 = 13 : catL [ic 0, ls (localOf nmap (el ' 1)), [65, 0], ls ((localOf nmap (el ' 1)) + 1)]
+	el ' 0 = 15 : catL [ic 0, ls (localOf nmap (el ' 1)), [65, 0], ls ((localOf nmap (el ' 1)) + 1)]
 	genVoidSub nmap el
 
 genVoidSub : [~nmap] [tag [~sub] ~tl] ?
@@ -482,22 +489,39 @@ genName2Input : [~sig] [~inputs] nd [~nmap] sb nid ii ?
 	[66, 0, 65, 0]
 
 genArith : [~sig] [~inputs] nd [~nmap] sb depth bd [tag opc [~lt] [~rt] ~tl] ?
-	catL [genExpr2 sig inputs nd nmap sb (depth + 1) bd lt, stA sb depth, genExpr2 sig inputs nd nmap sb (depth + 1) bd rt, stB sb depth, genArithCombine sb depth opc]
+	((lt ' 0 = 2) & ((localOf nmap (lt ' 1)) < 0) & ((fnIdx sig (lt ' 1)) < 0) & ((inputIndex inputs (lt ' 1)) < 0)) | ((rt ' 0 = 2) & ((localOf nmap (rt ' 1)) < 0) & ((fnIdx sig (rt ' 1)) < 0) & ((inputIndex inputs (rt ' 1)) < 0)) : catL [genExpr2 sig inputs nd nmap sb (depth + 1) bd lt, stA sb depth, genExpr2 sig inputs nd nmap sb (depth + 1) bd rt, stB sb depth, genArithCombine sb depth opc]
+	catL [genExpr2 sig inputs nd nmap sb (depth + 1) bd lt, stA sb depth, genExpr2 sig inputs nd nmap sb (depth + 1) bd rt, stB sb depth, genArithPlain sb depth opc]
+
+`O3 の読み (2026-12-17 心一): 証明された present は確定として動いて良い。mini には opt level の入力がまだ無いので、生成は O3 形に寄せる: present が形で証明できる被演算子 (字面・構築など) と、不在が木に明示されていない被演算子は、素の算術で出す (生き残り分岐を座ごとに置かない。束の生成が座ごとに膨らみ、不動点が壊れることを実測した)。不在が木に明示された所 (書かれた !_ の名前) だけ。畳みで生まれた void の葉は明示でない不在として素の算術に倒れる (畳みと生成の一致)生き残り法則の分岐を置く。明示でない不在 (口・get・呼び出しの !_ ) は O3 の present 前提で !_ に倒れる名前付き限界で、present の証明と型合わせを広げるのは後の片`
+genArithPlain : sb depth opc ?
+	opc = 47 : genDivPlain sb depth
+	opc = 37 : genModPlain sb depth
+	catL [lg (avL sb depth), byte 185, lg (bvL sb depth), byte 185, byte (f64Byte opc), [252, 6], ls (avL sb depth), lg (apL sb depth), lg (bpL sb depth), byte 113, ls (apL sb depth), ldA sb depth]
+
+genDivPlain : sb depth ?
+	catL [lg (apL sb depth), lg (bpL sb depth), [113], ls (apL sb depth), lg (apL sb depth), [4, 64], lg (bvL sb depth), [80, 4, 64, 65, 0], ls (apL sb depth), [5], lg (avL sb depth), [185], lg (bvL sb depth), [185, 163, 252, 6], ls (avL sb depth), [11, 11], ldA sb depth]
+
+genModPlain : sb depth ?
+	catL [lg (apL sb depth), lg (bpL sb depth), [113], ls (apL sb depth), lg (apL sb depth), [4, 64], lg (bvL sb depth), [80, 4, 64, 65, 0], ls (apL sb depth), [5], lg (avL sb depth), [185], lg (avL sb depth), [185], lg (bvL sb depth), [185, 163, 157], lg (bvL sb depth), [185, 162, 161, 252, 6], ls (avL sb depth), [11, 11], ldA sb depth]
 
 `純粋な数の算術は FPU (f64) に乗せる (TS 側と同じ 2026-12-03 の決定): i64 -> f64 に変換して計算し、飽和する切り捨てで i64 の語に戻す`
 `この段の木 (符号 3) の演算子は + - * / % だけであり、被演算子はどれも Int の種しか取らない (文字リテラル・アドレスリテラル・浮動小数リテラルはこの段の字句では読めない) ので、種の振り分けは要らない`
+`算術の合流は生き残り法則: 片側が !_ なら他方がそのまま生き残る (器も含む)。両方 !_ なら !_。両方在る時だけ計算する。器の算術そのもの (either) は口の種の解析が要るので、ここでは判別しない (名前付き限界のまま)`
 genArithCombine : sb depth opc ?
-	opc = 47 : genDivCombine sb depth
-	opc = 37 : genModCombine sb depth
-	catL [lg (avL sb depth), byte 185, lg (bvL sb depth), byte 185, byte (f64Byte opc), [252, 6], ls (avL sb depth), lg (apL sb depth), lg (bpL sb depth), byte 113, ls (apL sb depth), ldA sb depth]
+	catL [lg (apL sb depth), [69, 4, 64], lg (bvL sb depth), ls (avL sb depth), lg (bpL sb depth), ls (apL sb depth), byte 5, lg (bpL sb depth), [4, 64], genArithCalc sb depth opc, [11, 11], ldA sb depth]
+
+genArithCalc : sb depth opc ?
+	opc = 47 : genDivCalc sb depth
+	opc = 37 : genModCalc sb depth
+	catL [lg (avL sb depth), byte 185, lg (bvL sb depth), byte 185, byte (f64Byte opc), [252, 6], ls (avL sb depth), [65, 1], ls (apL sb depth)]
 
 `除算: 0 で割れば !_ (FPU の除算に 0 を渡す前に弾く)。商は 0 方向へ切り捨てる`
-genDivCombine : sb depth ?
-	catL [lg (apL sb depth), lg (bpL sb depth), [113], ls (apL sb depth), lg (apL sb depth), [4, 64], lg (bvL sb depth), [80, 4, 64, 65, 0], ls (apL sb depth), [5], lg (avL sb depth), [185], lg (bvL sb depth), [185, 163, 252, 6], ls (avL sb depth), [11, 11], ldA sb depth]
+genDivCalc : sb depth ?
+	catL [lg (bvL sb depth), [80, 4, 64, 65, 0], ls (apL sb depth), byte 5, lg (avL sb depth), [185], lg (bvL sb depth), [185, 163, 252, 6], ls (avL sb depth), [65, 1], ls (apL sb depth), byte 11]
 
 `剰余: WASM に f64 の剰余は無いので fa - trunc(fa / fb) * fb で作る (符号は被除数に従う)`
-genModCombine : sb depth ?
-	catL [lg (apL sb depth), lg (bpL sb depth), [113], ls (apL sb depth), lg (apL sb depth), [4, 64], lg (bvL sb depth), [80, 4, 64, 65, 0], ls (apL sb depth), [5], lg (avL sb depth), [185], lg (avL sb depth), [185], lg (bvL sb depth), [185, 163, 157], lg (bvL sb depth), [185, 162, 161, 252, 6], ls (avL sb depth), [11, 11], ldA sb depth]
+genModCalc : sb depth ?
+	catL [lg (bvL sb depth), [80, 4, 64, 65, 0], ls (apL sb depth), byte 5, lg (avL sb depth), [185], lg (avL sb depth), [185], lg (bvL sb depth), [185, 163, 157], lg (bvL sb depth), [185, 162, 161, 252, 6], ls (avL sb depth), [65, 1], ls (apL sb depth), byte 11]
 
 `比較の連鎖: 左が比較の木で、その符号が = / == でなければ、値の段の3項の読みで生成する ((a code1 b) opc c は、a code1 b と b opc c の両方が順序として立てば中 b、どちらかが等値族なら順序としては立たないので !_、どれか欠ければ !_)。a は左の比較そのものの答え (証人) で、左がさらに連鎖なら再帰で同じ読みになる (2 > 1 > 0 < 5 は 0)。左が = / == の時は通常の比較 (証人は左) のまま`
 genCmp : [~sig] [~inputs] nd [~nmap] sb depth bd [tag opc [~lt] [~rt] ~tl] ?
@@ -722,6 +746,16 @@ genCallLoadPresent : sb depth dmask j ?
 	dmask > 0 : catL [lg (tgtL sb depth), [40, 0], uleb (16 * j + 8)]
 	(push [0] 0) ' 2~
 
+`==== 余積解決 (coproduct resolution): 文脈で優先順位が決まる ====
+優先順位は演算子テーブルの段 (lib/operators.sn、alpha1 番号): 積 , 9、適用/空白=余積 11 (結合は関数適用の文脈が一番弱い)、範囲 12、比較 13、加算 14、乗算 15、冪 16、get 18。余積の解決はこの文脈順で一箇所に置く:
+- 行の構築 (並び・積、適用の文脈): !_ の項目は落ちる (圧縮)。残り 0 は !_、残り 1 はその要素そのもの (長さ1のリストに包まない)、残り 2 以上だけレコードになる。
+- 算術の合流 (加算・乗算の文脈): 不在が明示された被演算子は生き残り法則、それ以外は O3 の読みで present を確定として素の算術 (証明された事は確定で動いて良い。型合わせは後)。
+- スプレッド座 (適用の座の文脈): 空の残りは !_。
+- 分岐行 (lambda の文脈): 値が !_ なら次の行へ落ちる (! _ は null と false の同型)。
+散らばっていた present 解決はこの順序に一致させる。一つの事は一つの書き方で`
+coprodRowTail : sb depth ?
+	catL [lg (cntL sb depth), [66, 1, 81, 4, 0], lg (dstL sb depth), loadB 8, [65, 1, 5], lg (dstL sb depth), [65, 1, 11]]
+
 `==== 並び (construct): 束ねる。列の項目はほぐして入れる (括りの項目はそのまま) ====`
 genConstructD : [~sig] [~inputs] nd [~nmap] sb depth bd [tag [~items] ~tl] ?
 	genConstruct sig inputs nd nmap sb depth bd items
@@ -730,7 +764,7 @@ genConstruct : [~sig] [~inputs] nd [~nmap] sb depth bd [~items] ?
 	genConstructGo sig inputs nd nmap sb depth bd items (countC items)
 
 genConstructGo : [~sig] [~inputs] nd [~nmap] sb depth bd [~items] n ?
-	catL [ic (32 * n), callB nd, ls (tgtL sb depth), genConsItems sig inputs nd nmap sb depth bd items 0, [66, 0], ls (cntL sb depth), genConsTotal sig inputs nd nmap sb depth items 0, lg (cntL sb depth), [80, 4, 0, 66, 0, 65, 0, 5], genConsBuild sig inputs nd nmap sb depth items, lg (dstL sb depth), [65, 1, 11]]
+	catL [ic (32 * n), callB nd, ls (tgtL sb depth), genConsItems sig inputs nd nmap sb depth bd items 0, [66, 0], ls (cntL sb depth), genConsTotal sig inputs nd nmap sb depth items 0, lg (cntL sb depth), [80, 4, 0, 66, 0, 65, 0, 5], genConsBuild sig inputs nd nmap sb depth items, coprodRowTail sb depth, [11]]
 
 genConsItems : [~sig] [~inputs] nd [~nmap] sb depth bd [~cell] i ?
 	cell ' 1 : (genConsItemsGo sig inputs nd nmap sb depth bd cell i [0]) ' 1~
@@ -766,7 +800,7 @@ genConstructNS : [~sig] [~inputs] nd [~nmap] sb depth bd [~items] ?
 	genConstructNSGo sig inputs nd nmap sb depth bd items (countC items)
 
 genConstructNSGo : [~sig] [~inputs] nd [~nmap] sb depth bd [~items] n ?
-	catL [ic (32 * n), callB nd, ls (tgtL sb depth), genConsItemsNS sig inputs nd nmap sb depth bd items 0, [66, 0], ls (cntL sb depth), genConsTotal sig inputs nd nmap sb depth items 0, lg (cntL sb depth), [80, 4, 0, 66, 0, 65, 0, 5], genConsBuild sig inputs nd nmap sb depth items, lg (dstL sb depth), [65, 1, 11]]
+	catL [ic (32 * n), callB nd, ls (tgtL sb depth), genConsItemsNS sig inputs nd nmap sb depth bd items 0, [66, 0], ls (cntL sb depth), genConsTotal sig inputs nd nmap sb depth items 0, lg (cntL sb depth), [80, 4, 0, 66, 0, 65, 0, 5], genConsBuild sig inputs nd nmap sb depth items, coprodRowTail sb depth, [11]]
 
 genConsItemsNS : [~sig] [~inputs] nd [~nmap] sb depth bd [~cell] i ?
 	cell ' 1 : (genConsItemsNSGo sig inputs nd nmap sb depth bd cell i [0]) ' 1~
@@ -818,7 +852,7 @@ genProduct : [~sig] [~inputs] nd [~nmap] sb depth bd [~items] ?
 	genProductGo sig inputs nd nmap sb depth bd items (countC items)
 
 genProductGo : [~sig] [~inputs] nd [~nmap] sb depth bd [~items] n ?
-	catL [ic (16 * n), callB nd, ls (tgtL sb depth), genProdItems sig inputs nd nmap sb depth bd items 0, [66, 0], ls (cntL sb depth), genProdCount sig inputs nd nmap sb depth items 0, lg (cntL sb depth), [80, 4, 0, 66, 0, 65, 0, 5], genProdBuild sig inputs nd nmap sb depth items, lg (dstL sb depth), [65, 1, 11]]
+	catL [ic (16 * n), callB nd, ls (tgtL sb depth), genProdItems sig inputs nd nmap sb depth bd items 0, [66, 0], ls (cntL sb depth), genProdCount sig inputs nd nmap sb depth items 0, lg (cntL sb depth), [80, 4, 0, 66, 0, 65, 0, 5], genProdBuild sig inputs nd nmap sb depth items, coprodRowTail sb depth, [11]]
 
 genProdItems : [~sig] [~inputs] nd [~nmap] sb depth bd [~cell] i ?
 	cell ' 1 : (genProdItemsGo sig inputs nd nmap sb depth bd cell i [0]) ' 1~
