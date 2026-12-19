@@ -1045,7 +1045,7 @@ nvValueQB : [~ds] [~pats] [~sig] [~nv] [tag [~inner] ~tl] ?
 	nvValueQ ds pats sig nv inner
 
 nvValueQBlock : [~ds] [~pats] [~sig] [~nv] [~t] ?
-	(mvTree ds pats sig nv t) = 0 : 1
+	(mvTree ds pats sig nv 0 t) = 0 : 1
 	0
 
 `==== 括り: 中身が並び/積なら束ね直し、それ以外は中身の値 ====`
@@ -1383,7 +1383,8 @@ memId : [~cell] id ?
 		memId (tailC cell) id
 	0
 
-mvName : [~ds] [~pats] [~sig] [~nv] id ?
+mvName : [~ds] [~pats] [~sig] [~nv] [~pp] id ?
+	(memId pp id) = 1 : 0
 	(memId nv id) = 1 : mvNameVal ds pats sig id
 	1
 
@@ -1403,68 +1404,68 @@ mvNameValDef : [did [~dps] [~dbd] ~tl] [~pats] ?
 	(seatCount dps pats) = 0 : 0
 	1
 
-mvTree : [~ds] [~pats] [~sig] [~nv] [~t] ?
+mvTree : [~ds] [~pats] [~sig] [~nv] [~pp] [~t] ?
 	t ' 0 = 1 : 0
-	t ' 0 = 2 : mvName ds pats sig nv (t ' 1)
-	t ' 0 = 3 : mvBin ds pats sig nv t
+	t ' 0 = 2 : mvName ds pats sig nv pp (t ' 1)
+	t ' 0 = 3 : mvBin ds pats sig nv pp t
 	t ' 0 = 4 : mvCall nv (t ' 1)
 	t ' 0 = 23 : mvCall nv (t ' 1)
-	t ' 0 = 7 : mvBin ds pats sig nv t
-	t ' 0 = 8 : mvLR ds pats sig nv t 0
-	t ' 0 = 9 : mvLR ds pats sig nv t 1
-	t ' 0 = 10 : mvBlockT ds pats sig nv t
-	t ' 0 = 15 : mvWrap ds pats sig nv t
-	t ' 0 = 16 : mvItemsT ds pats sig nv t
-	t ' 0 = 17 : mvItemsT ds pats sig nv t
-	t ' 0 = 26 : mvStruct ds pats sig nv t
+	t ' 0 = 7 : mvBin ds pats sig nv pp t
+	t ' 0 = 8 : mvLR ds pats sig nv pp t 0
+	t ' 0 = 9 : mvLR ds pats sig nv pp t 1
+	t ' 0 = 10 : mvBlockT ds pats sig nv pp t
+	t ' 0 = 15 : mvWrap ds pats sig nv pp t
+	t ' 0 = 16 : mvItemsT ds pats sig nv pp t
+	t ' 0 = 17 : mvItemsT ds pats sig nv pp t
+	t ' 0 = 26 : mvStruct ds pats sig nv pp t
 	1
 
-mvStruct : [~ds] [~pats] [~sig] [~nv] [tag [~fields] ~tl] ?
-	mvFields ds pats sig nv fields
+mvStruct : [~ds] [~pats] [~sig] [~nv] [~pp] [tag [~fields] ~tl] ?
+	mvFields ds pats sig nv pp fields
 
-mvFields : [~ds] [~pats] [~sig] [~nv] [~cell] ?
+mvFields : [~ds] [~pats] [~sig] [~nv] [~pp] [~cell] ?
 	cell ' 1 :
-		(mvTree ds pats sig nv ((headC cell) ' 1)) = 0 : 0
-		mvFields ds pats sig nv (tailC cell)
+		(mvTree ds pats sig nv pp ((headC cell) ' 1)) = 0 : 0
+		mvFields ds pats sig nv pp (tailC cell)
 	1
 
-mvBin : [~ds] [~pats] [~sig] [~nv] [tag opc [~l] [~r] ~tl] ?
-	mvOr ds pats sig nv l r
+mvBin : [~ds] [~pats] [~sig] [~nv] [~pp] [tag opc [~l] [~r] ~tl] ?
+	mvOr ds pats sig nv pp l r
 
-mvLR : [~ds] [~pats] [~sig] [~nv] [tag [~l] [~r] ~tl] both ?
-	both = 1 : mvAnd ds pats sig nv l r
-	mvOr ds pats sig nv l r
+mvLR : [~ds] [~pats] [~sig] [~nv] [~pp] [tag [~l] [~r] ~tl] both ?
+	both = 1 : mvAnd ds pats sig nv pp l r
+	mvOr ds pats sig nv pp l r
 
-mvBlockT : [~ds] [~pats] [~sig] [~nv] [tag [~rows] ~tl] ?
-	mvLastRow ds pats sig nv rows
+mvBlockT : [~ds] [~pats] [~sig] [~nv] [~pp] [tag [~rows] ~tl] ?
+	mvLastRow ds pats sig nv pp rows
 
-mvWrap : [~ds] [~pats] [~sig] [~nv] [tag [~inner] ~tl] ?
-	mvTree ds pats sig nv inner
+mvWrap : [~ds] [~pats] [~sig] [~nv] [~pp] [tag [~inner] ~tl] ?
+	mvTree ds pats sig nv pp inner
 
-mvItemsT : [~ds] [~pats] [~sig] [~nv] [tag [~items] ~tl] ?
-	mvItems ds pats sig nv items
+mvItemsT : [~ds] [~pats] [~sig] [~nv] [~pp] [tag [~items] ~tl] ?
+	mvItems ds pats sig nv pp items
 
-mvOr : [~ds] [~pats] [~sig] [~nv] [~a] [~b] ?
-	(mvTree ds pats sig nv a) + (mvTree ds pats sig nv b) >= 1 : 1
+mvOr : [~ds] [~pats] [~sig] [~nv] [~pp] [~a] [~b] ?
+	(mvTree ds pats sig nv pp a) + (mvTree ds pats sig nv pp b) >= 1 : 1
 	0
 
-mvAnd : [~ds] [~pats] [~sig] [~nv] [~a] [~b] ?
-	(mvTree ds pats sig nv a) * (mvTree ds pats sig nv b) = 1 : 1
+mvAnd : [~ds] [~pats] [~sig] [~nv] [~pp] [~a] [~b] ?
+	(mvTree ds pats sig nv pp a) * (mvTree ds pats sig nv pp b) = 1 : 1
 	0
 
-mvItems : [~ds] [~pats] [~sig] [~nv] [~cell] ?
+mvItems : [~ds] [~pats] [~sig] [~nv] [~pp] [~cell] ?
 	cell ' 1 :
-		(mvTree ds pats sig nv (headC cell)) = 0 : 0
-		mvItems ds pats sig nv (tailC cell)
+		(mvTree ds pats sig nv pp (headC cell)) = 0 : 0
+		mvItems ds pats sig nv pp (tailC cell)
 	1
 
-mvLastRow : [~ds] [~pats] [~sig] [~nv] [~cell] ?
-	(tailC cell) ' 1 : mvLastRow ds pats sig nv (tailC cell)
-	(headC cell) ' 0 = 12 : mvRowVal ds pats sig nv (headC cell)
+mvLastRow : [~ds] [~pats] [~sig] [~nv] [~pp] [~cell] ?
+	(tailC cell) ' 1 : mvLastRow ds pats sig nv pp (tailC cell)
+	(headC cell) ' 0 = 12 : mvRowVal ds pats sig nv pp (headC cell)
 	1
 
-mvRowVal : [~ds] [~pats] [~sig] [~nv] [tag [~v] ~tl] ?
-	mvTree ds pats sig nv v
+mvRowVal : [~ds] [~pats] [~sig] [~nv] [~pp] [tag [~v] ~tl] ?
+	mvTree ds pats sig nv pp v
 
 `歩きは 256 件ずつの塊に割る (revJoin と同じ流儀): 定義の数に比例する深さでスタックを積まないため。塊の中は nvStepBlock が受け持ち、外側は dropC で塊ごと進む。集まった集合は名前の集合なので順序は問わない`
 nvStep : [~ds] [~pats] [~sig] [~nv] ?
@@ -1482,8 +1483,31 @@ nvStepBlockGo : mv [~def] [~ds] [~pats] [~cell] [~sig] [~nv] n [~acc] ?
 	mv = 0 : nvStepBlock ds pats (tailC cell) sig nv (n - 1) [def ' 0, acc]
 	nvStepBlock ds pats (tailC cell) sig nv (n - 1) acc
 
+`条件付き nv: 素の口 (plain mouth) はプロローグが present=1 で束縛し、呼び出し側が引数の present を門で確かめるので、本体の証明では素の口の名前を present として読んで良い。括り座 (tag14/16) の要素名は !_ で束縛されうるので入れない。既定値座 (tag28) も入れない (nvFilter が dmask で外す)。これで countdown / acc 歩きの形が nv になり、条件行の腕が return_call になる (落ち抜けは callee が本当に !_ の時だけ要るので、証明が広がる分だけ末尾になる)`
 mvBody : [~ds] [~pats] [~sig] [~nv] [did [~dps] [~dbd] ~tl] ?
-	mvTree ds pats sig nv dbd
+	mvTree ds pats sig nv (ppOf ds pats sig did dps) dbd
+
+ppOf : [~ds] [~pats] [~sig] did [~dps] ?
+	(fnIdx sig did) >= 0 : ppOfGo pats (fnIdx sig did) dps
+	paramsNames dps
+
+ppOfGo : [~pats] i [~dps] ?
+	i = 0 : ppOfSeats (patsHead pats) dps
+	ppOfGo (patsTail pats) (i - 1) dps
+
+ppOfSeats : [~seats] [~dps] ?
+	seats ' 1 : ppSeatsGo seats 0
+	paramsNames dps
+
+ppSeatsGo : [~cell] [~acc] ?
+	cell ' 1 : ppSeatsGo (tailC cell) (ppSeatAdd (headC cell) acc)
+	acc
+
+ppSeatAdd : [~seat] [~acc] ?
+	seat ' 0 = 14 : acc
+	seat ' 0 = 16 : acc
+	seat ' 0 = 28 : acc
+	[seat ' 1, acc]
 
 nvFix : [~ds] [~pats] [~sig] [~nv] ?
 	nvFixTest ds pats sig nv (nvStep ds pats sig nv)
