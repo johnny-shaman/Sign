@@ -82,6 +82,12 @@ export function compileWithWorker({ worker, srcPath, pkgsDir, stPath, mode, keep
   // metasign file itself is never a package (the harness
   // skips it in the pkgs bundle too).
   const meta = metasignFor(pkgsDir, srcPath);
+  // *.st auto-read: sibling ledger when no explicit --st
+  // (option.ms st is resolved by the CLI layer above).
+  if (!stPath && srcPath.endsWith(".sn")) {
+    const cand = srcPath.slice(0, -3) + ".st";
+    if (existsSync(cand)) stPath = cand;
+  }
   const dir = keepDir ?? mkdtempSync(join(tmpdir(), "sign-native-"));
   mkdirSync(dir, { recursive: true });
   const phases = [];
@@ -153,7 +159,10 @@ export function compileWithWorker({ worker, srcPath, pkgsDir, stPath, mode, keep
         const modSrc = join(dir, `${name}-src.sn`);
         writeFileSync(modSrc, `${name}@~\n`);
         const words = join(dir, `${name}.words`);
-        run(`stage1-${name}`, ["stage1", "--src", modSrc, "--pkgs", stagePkgs, "--out", words]);
+        const modArgs = ["stage1", "--src", modSrc, "--pkgs", stagePkgs, "--out", words];
+        const modSt = join(pkgsDir, `${name}.st`);
+        if (existsSync(modSt)) modArgs.push("--st", modSt);
+        run(`stage1-${name}`, modArgs);
         wordsFiles.push(words);
       }
       const stubDir = join(dir, "stubs");

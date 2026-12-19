@@ -26,7 +26,7 @@ names : snd3 lexed
 stage1 : stage1Go lexed
 
 stage1Go : [[~toks] [~tab] ~tl] ?
-	stage1Of toks tab 0 (stSigOf tab)
+	stage1Of toks tab 0 1
 
 defs : fst3 (fst3 stage1)
 

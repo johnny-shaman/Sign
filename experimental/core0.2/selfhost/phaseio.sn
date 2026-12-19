@@ -397,6 +397,7 @@ mgSigLenTag : [~w] i tag ?
 	tag = 7 : 8
 	tag = 8 : 9
 	tag = 4 : mgSigLenAssert w i
+	tag = 5 : mgSigLenAssert5 w i
 	0 - 8
 
 mgSigLenAssert : [~w] i ? mgSigLenAssertGo (mgConsSegLen 7 w (i + 4))
@@ -404,6 +405,13 @@ mgSigLenAssert : [~w] i ? mgSigLenAssertGo (mgConsSegLen 7 w (i + 4))
 mgSigLenAssertGo : len ?
 	len < 0 : len
 	4 + len
+
+`sig 長さ5: 断言 cons の後に回数1語`
+mgSigLenAssert5 : [~w] i ? mgSigLenAssert5Go (mgConsSegLen 7 w (i + 4))
+
+mgSigLenAssert5Go : len ?
+	len < 0 : len
+	5 + len
 
 `assertion [口, 形 cons]`
 mgAssertLen : [~w] i ? mgAssertLenGo (mgConsSegLen 8 w (i + 1))
@@ -606,6 +614,7 @@ mgSigLenTagW : [~w] i tag ?
 	tag = 7 : 8
 	tag = 8 : 9
 	tag = 4 : mgSigLenAssertW w i
+	tag = 5 : mgSigLenAssert5W w i
 	0 - 8
 
 mgSigLenAssertW : [~w] i ? mgSigLenAssertGoW (mgConsSegLenW 7 w (i + 4))
@@ -613,6 +622,12 @@ mgSigLenAssertW : [~w] i ? mgSigLenAssertGoW (mgConsSegLenW 7 w (i + 4))
 mgSigLenAssertGoW : len ?
 	len < 0 : len
 	4 + len
+
+mgSigLenAssert5W : [~w] i ? mgSigLenAssert5GoW (mgConsSegLenW 7 w (i + 4))
+
+mgSigLenAssert5GoW : len ?
+	len < 0 : len
+	5 + len
 
 `assertion [口, 形 cons]`
 mgAssertLenW : [~w] i ? mgAssertLenGoW (mgConsSegLenW 8 w (i + 1))

@@ -238,7 +238,7 @@ export function serializeStage1(memory, roots, options) {
         else if (s.length === 6 || s.length === 7 || s.length === 8) {
             out.push(...s);
         }
-        else if (s.length === 4) {
+        else if (s.length === 4 || s.length === 5) {
             out.push(s[0], s[1], s[2]);
             cons(s[3], "sig assertions", (a) => {
                 const as = r.record(a, "assertion");
@@ -252,6 +252,8 @@ export function serializeStage1(memory, roots, options) {
                     out.push(ps[0], ps[1]);
                 });
             });
+            if (s.length === 5)
+                out.push(s[4]);
         }
         else {
             throw new Error(`phaseio: sig entry length ${s.length}`);
@@ -396,7 +398,7 @@ export function deserializeStage1(memory, words, base = 65536n, options) {
             return alloc([next(), next()]);
         if (length === 6n || length === 7n || length === 8n)
             return alloc(Array.from({ length: Number(length) }, () => next()));
-        if (length !== 4n)
+        if (length !== 4n && length !== 5n)
             throw new Error(`phaseio: sig entry length ${length} in phase file (refused)`);
         const id = next();
         const arity = next();
@@ -406,7 +408,7 @@ export function deserializeStage1(memory, words, base = 65536n, options) {
             const shapes = cons(() => alloc([next(), next()]));
             return alloc([mouth, shapes]);
         });
-        return alloc([id, arity, size, assertions]);
+        return length === 5n ? alloc([id, arity, size, assertions, next()]) : alloc([id, arity, size, assertions]);
     });
     const tab = cons(() => cons(() => next()));
     if (at !== words.length)
@@ -529,7 +531,7 @@ export function decodeStage1(words) {
             return { id: r.next(), arity: r.next() };
         if (length === 6n || length === 7n || length === 8n)
             return { id: r.next(), arity: r.next(), size: r.next(), raw: r.next(), mask: r.next(), rel: r.next(), proj: length >= 7n ? r.next() : 0n, ...(length === 8n ? { dmask: r.next() } : {}) };
-        if (length !== 4n)
+        if (length !== 4n && length !== 5n)
             throw new Error(`phaseio: sig entry length ${length} in phase file (refused)`);
         const id = r.next();
         const arity = r.next();
@@ -539,7 +541,7 @@ export function decodeStage1(words) {
             const shapes = r.cons(() => [r.next(), r.next()]);
             return { mouth, shapes };
         });
-        return { id, arity, size, assertions };
+        return length === 5n ? { id, arity, size, assertions, count: r.next() } : { id, arity, size, assertions };
     });
     const tab = r.cons(() => r.cons(() => r.next()));
     if (r.at !== words.length)
@@ -650,11 +652,13 @@ export function encodeStage1(data) {
                 out.push(7n, s.id, s.arity, s.size, s.raw, s.mask, s.rel, (s.proj ?? 0n));
             return;
         }
-        out.push(4n, s.id, s.arity, s.size);
+        out.push(s.count === undefined ? 4n : 5n, s.id, s.arity, s.size);
         cons(s.assertions, (a) => {
             out.push(a.mouth);
             cons(a.shapes, (pair) => out.push(pair[0], pair[1]));
         });
+        if (s.count !== undefined)
+            out.push(s.count);
     });
     cons(data.tab, (codes) => cons(codes, (c) => out.push(c)));
     return out;

@@ -335,9 +335,10 @@ static void ser_sig(int64_t entry) {
   wput(n);
   if (n == 2) { wput(slot(entry, 0)); wput(slot(entry, 1)); }
   else if (n == 6 || n == 7 || n == 8) { for (int i = 0; i < n; i++) wput(slot(entry, i)); }
-  else if (n == 4) {
+  else if (n == 4 || n == 5) {
     wput(slot(entry, 0)); wput(slot(entry, 1)); wput(slot(entry, 2));
     ser_cons(slot(entry, 3), "sig assertions", ser_assert);
+    if (n == 5) wput(slot(entry, 4)); /* .st count, -1 open */
   } else die("phaseio: sig entry length");
 }
 static void ser_code(int64_t code) { wput(code); }
@@ -436,9 +437,10 @@ static int64_t de_sig(void) {
   int64_t len = dnext();
   if (len == 2) { int64_t a = dnext(), b = dnext(); return dalloc((int64_t[]){a, b}, 2); }
   if (len == 6 || len == 7 || len == 8) { int64_t s[8]; for (int i = 0; i < len; i++) s[i] = dnext(); return dalloc(s, len); }
-  if (len != 4) die("phaseio: sig entry length in phase file (refused)");
+  if (len != 4 && len != 5) die("phaseio: sig entry length in phase file (refused)");
   int64_t id = dnext(), arity = dnext(), size = dnext();
   int64_t assertions = de_cons(de_assert);
+  if (len == 5) { int64_t count = dnext(); return dalloc((int64_t[]){id, arity, size, assertions, count}, 5); }
   return dalloc((int64_t[]){id, arity, size, assertions}, 4);
 }
 static int64_t de_code(void) { return dnext(); }
@@ -1909,6 +1911,25 @@ static char *cli_words_to_text(const unsigned char *buf, long len, long *out_len
   return out;
 }
 
+/* *.st auto-read (designer 2026-12-18): the type ledger
+ * beside a source (<stem>.st) is read when no --st and no
+ * option.ms st declaration stand. Explicit wins. */
+static char *cli_sibling_st(const char *src) {
+  size_t l = strlen(src);
+  if (l <= 3 || strcmp(src + l - 3, ".sn") != 0) return NULL;
+  char *cand = malloc(l + 1);
+  memcpy(cand, src, l - 3);
+  memcpy(cand + l - 3, ".st", 4);
+  if (access(cand, F_OK) != 0) { free(cand); return NULL; }
+  return cand;
+}
+static char *cli_module_st(const char *pkgs_dir, const char *name) {
+  char fn[512]; snprintf(fn, sizeof fn, "%s.st", name);
+  char *cand = cli_join(pkgs_dir, fn);
+  if (access(cand, F_OK) != 0) { free(cand); return NULL; }
+  return cand;
+}
+
 static int cli_main(int argc, char **argv) {
   const char *input = NULL, *out = NULL, *st_path = NULL, *pkgs_dir = NULL;
   const char *mode = "direct", *target = "wasm";
@@ -1985,6 +2006,8 @@ static int cli_main(int argc, char **argv) {
     if (meta->opt_quiet_set && meta->opt_quiet) quiet = 1;
     if (!mode_given && !cli_llvm && meta->opt_mode) mode = meta->opt_mode;
   }
+  char *st_auto = NULL;
+  if (!st_path) { st_auto = cli_sibling_st(input); st_path = st_auto; }
   const void *tgt = NULL;
   for (size_t i = 0; i < sizeof cli_targets / sizeof cli_targets[0]; i++)
     if (strcmp(target, cli_targets[i].name) == 0) tgt = &cli_targets[i];
@@ -2143,10 +2166,17 @@ static int cli_main(int argc, char **argv) {
       words_files[i] = cli_join(dir, fn);
       PUSH_CLEAN(words_files[i]);
       char label[512]; snprintf(label, sizeof label, "stage1-%s", names[i]);
-      char *args[] = { self, "stage1", "--src", mod_src,
-                       "--pkgs", (char *)stage_pkgs,
-                       "--out", words_files[i], NULL };
-      if (cli_run_phase(self, label, args) != 0) goto done;
+      char *mod_st = cli_module_st(pkgs_dir, names[i]);
+      char *args[12]; int ai = 0;
+      args[ai++] = self; args[ai++] = "stage1";
+      args[ai++] = "--src"; args[ai++] = mod_src;
+      args[ai++] = "--pkgs"; args[ai++] = (char *)stage_pkgs;
+      args[ai++] = "--out"; args[ai++] = words_files[i];
+      if (mod_st) { args[ai++] = "--st"; args[ai++] = mod_st; }
+      args[ai] = NULL;
+      int phase_rc = cli_run_phase(self, label, args);
+      free(mod_st);
+      if (phase_rc != 0) goto done;
     }
     for (int i = 0; i < nnames; i++) {
       char fn[512]; snprintf(fn, sizeof fn, "%s.sn", names[i]);
