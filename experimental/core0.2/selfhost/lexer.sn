@@ -118,6 +118,7 @@ lexDisp : [[~toks] [~tab] [~bk] [~rest]] n ?
 	isDigit n : lexNum [toks, tab, bk, 0, rest]
 	isNameStart n : lexName [toks, tab, bk, [n, 0], tailC rest]
 	n = 0u60 : lexStr [toks, tab, bk, 0, tailC rest]
+	n = 0u5C & (tailC rest) ' 1 : lexGo [[[7, (tailC rest) ' 0], toks], tab, bk, tailC (tailC rest)]
 	n = 0u21 :
 		(tailC rest) ' 0 = 0u3D : lexGo [[[3, 0u21], toks], tab, bk, tailC rest]
 		lexGo [toks, tab, bk, tailC rest]
@@ -148,8 +149,14 @@ lexStrEmit : [[~toks] [~tab] [~bk] acc [~rest]] id ?
 lexNum : [[~toks] [~tab] [~bk] m [~rest]] ?
 	rest ' 1 :
 		isDigit (rest ' 0) : lexNum [toks, tab, bk, m * 10 + (rest ' 0 - 48), tailC rest]
+		(rest ' 0) = 0u2E & isDigit ((tailC rest) ' 0) : lexFloat [toks, tab, bk, m, 0, 0, tailC rest]
 		lexGo [[[1, m], toks], tab, bk, rest]
 	lexGo [[[1, m], toks], tab, bk, rest]
+
+`小数点の読み: [9 整数部 小数部 小数桁数] トークン。綴りを保つのは double-double 化の段のためで、この段では木 [30 …] になって生成段が名前付きで断る`
+lexFloat : [[~toks] [~tab] [~bk] m f d [~rest]] ?
+	rest ' 1 & isDigit (rest ' 0) : lexFloat [toks, tab, bk, m, f * 10 + (rest ' 0 - 48), d + 1, tailC rest]
+	lexGo [[[9, m, f, d], toks], tab, bk, rest]
 
 `0 で始まる読み: 次の文字が u / r / b なら 0u / 0r / 0b リテラル、それ以外は普通の数 (0x も今までどおり 0 と名前 x… に分かれる)`
 lexZero : [[~toks] [~tab] [~bk] [~rest]] ?

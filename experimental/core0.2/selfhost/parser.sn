@@ -45,6 +45,10 @@ sigArityGo : [~cell] id ?
 #p0x : [[k p x] ~rest] ?
 	x
 
+`先頭トークンの第4スロット (小数リテラルの小数桁数)`
+#p0y : [[k p x y] ~rest] ?
+	y
+
 `次のトークンを見る: 入れ子の括り座で一度にほどく。内側の名前は定義名と重ねない (重ねると読み段が断る)。流れの終わりでは要素が数0か不在になり、射影は !_ を製造しうるので | 0 で受ける (codegen の0要素の番と対)`
 `次のトークンの第3スロット`
 #p1x : [[k p] [[a b x] ~r2] ~rest] ?
@@ -696,6 +700,7 @@ parseFactor : [~sig] [~params] [~t] ?
 parsePrimary : [~sig] [~params] [~t] ?
 	(k0 t) = 1 : [[1, p0 t], tailC t, 0]
 	(k0 t) = 7 : [[21, p0 t], tailC t, 0]
+	(k0 t) = 9 : [[30, p0 t, p0x t, p0y t], tailC t, 0]
 	(k0 t) = 8 : [[20, p0 t, p0x t], tailC t, 0]
 	(k0 t) = 2 : [[2, p0 t], tailC t, 0]
 	(isOp t 40) = 1 : parseParen sig params (tailC t)
