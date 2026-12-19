@@ -71,18 +71,12 @@ defMaskEntry : [~entry] ?
 	0
 
 `輸出する名前の長さと符号列 (名前は符号の cons で持たれているので、歩いて平たい列に戻す)`
-nameLen : [~e] ?
-	countC e
-
-nameCodes : [~e] ?
-	(codesGo e ((push [0] 0) ' 1~)) ' 1~
-
 codesGo : [~cell] [~acc] ?
 	(tailC cell) ' 1 : codesGo (tailC cell) (push acc (headW cell))
 	push acc (headW cell)
 
 genExport : [~tab] [~def] i ?
-	cat (cat (cat (uleb nameLen (nthC tab (def ' 0 - 1))) nameCodes (nthC tab (def ' 0 - 1))) [0]) (uleb i)
+	cat (cat (cat (uleb countC (nthC tab (def ' 0 - 1))) ((codesGo (nthC tab (def ' 0 - 1)) ((push [0] 0) ' 1~)) ' 1~)) [0]) (uleb i)
 
 genExports : [~tab] [~cell] i [~acc] ?
 	cell ' 1 : genExports tab (tailC cell) (i + 1) (cat acc genExport tab (headC cell) i)
@@ -173,8 +167,6 @@ localOfGo : [~cell] id ?
 	-1
 
 `_ は単位 (id) であって入力ではない: !_ の _ が自由名として集まると入力の座が一つずれ、束の pkgs/src/stText の置き場が壊れる (phaseio が束の早い位置で !_ を書いて顕在化した)`
-isUnitName : [~tab] i ? unitNameCodes (nthC tab (i - 1))
-
 unitNameCodes : [~codes] ?
 	(headW codes) = 95 :
 		(tailC codes) ' 1 : 0
@@ -186,7 +178,7 @@ inputsAsc : [~refs] [~sig] [~tab] mx i [~acc] ?
 	acc
 
 inputsPick : [~refs] [~sig] [~tab] i [~acc] ?
-	(memI refs i) = 1 & (fnIdx sig i) = -1 & (isUnitName tab i) = 0 : snocI acc i
+	(memI refs i) = 1 & (fnIdx sig i) = -1 & (unitNameCodes (nthC tab (i - 1))) = 0 : snocI acc i
 	acc
 
 inputsList : [~ds] [~sig] [~tab] ?
@@ -324,12 +316,9 @@ genPrologueSeats : [~sig] [~inputs] nd [~nmap] sb j [~cell] [~acc] ?
 	acc
 
 genPrologueSeat : [~sig] [~inputs] nd [~nmap] sb j [~seat] ?
-	seat ' 0 = 14 : genProjectSeat sig inputs nd nmap sb j seat
+	seat ' 0 = 14 : (genProjectStart sig inputs nd nmap sb j (seat ' 1) 0 [0]) ' 1~
 	seat ' 0 = 16 : genAssertSeat sig inputs nd nmap sb j seat
 	bindNameSeat nmap sb j (seat ' 1)
-
-genProjectSeat : [~sig] [~inputs] nd [~nmap] sb j [tag [~elems] ~tl] ?
-	(genProjectStart sig inputs nd nmap sb j elems 0 [0]) ' 1~
 
 `括り座の射影の入口: 対象が構造体なら欄名で束縛し、列・数なら位置で束縛する (oracle: [y x] は構造体では名前、列では位置)。構造体の判定は長さの符号 (負の長さ) で、通常の器とは混ざらない`
 genProjectStart : [~sig] [~inputs] nd [~nmap] sb tgt [~elems] pd [~acc] ?
@@ -344,11 +333,8 @@ genStructBind : nd [~nmap] sb tgt [~all] pd pos [~el] ?
 	el ' 0 = 2 : catL [lg tgt, ic (el ' 1), callB (nd + 9), ls ((localOf nmap (el ' 1)) + 1), ls (localOf nmap (el ' 1))]
 	el ' 0 = 13 : genStructSpread nd nmap sb tgt all pd (el ' 1)
 	el ' 0 = 15 : catL [lg tgt, ic pos, callB (nd + 10), ls ((localOf nmap (el ' 1)) + 1), ls (localOf nmap (el ' 1)), [65, 1], ls ((localOf nmap (el ' 1)) + 1)]
-	el ' 0 = 14 : genStructVoidSub nmap el
+	el ' 0 = 14 : (genVoidGo nmap (el ' 1) [0]) ' 1~
 	catL [ic 0, ls (localOf nmap (el ' 1)), [65, 0], ls ((localOf nmap (el ' 1)) + 1)]
-
-genStructVoidSub : [~nmap] [tag [~sub] ~tl] ?
-	(genVoidGo nmap sub [0]) ' 1~
 
 `残りの欄: 名前要素の欄を1つずつ落とす (structDrop)。名前要素が無ければ構造体そのもの`
 genStructSpread : nd [~nmap] sb tgt [~all] pd id ?
@@ -1117,14 +1103,11 @@ cseProjGetKind : kind ?
 
 cseRewriteMatch : [~sig] [~tree] [~cond] depth ?
 	tree ' 0 = 5 : cseRewriteMatchGet sig tree cond depth
-	cseRewriteMatchCall sig tree cond depth
+	cseRewriteMatchKind (cseProjKindOf sig tree cond) cond depth
 
 cseRewriteMatchGet : [~sig] [tag [~tt] pos ~tl] [~cond] depth ?
 	tt ' 0 = 2 : [24, depth]
 	[29, cseProjKindOf sig tt cond, (cond ' 1) ' 1, pos]
-
-cseRewriteMatchCall : [~sig] [~tree] [~cond] depth ?
-	cseRewriteMatchKind (cseProjKindOf sig tree cond) cond depth
 
 cseRewriteMatchKind : kind [~cond] depth ?
 	kind = 3 | kind = 4 : [29, kind, (cond ' 1) ' 1, 0 - 1]
@@ -1296,9 +1279,6 @@ helperMark : [0, 35, 4]
 helperRelease : [1, 8, 126, 35, 4, 33, 1, 35, 0, 33, 4, 66, 0, 33, 2, 66, 0, 33, 3, 2, 64, 3, 64, 32, 1, 32, 0, 81, 13, 1, 32, 1, 41, 3, 16, 33, 5, 32, 1, 41, 3, 0, 33, 6, 32, 5, 66, 128, 128, 128, 128, 128, 128, 128, 128, 192, 0, 131, 80, 69, 4, 64, 32, 1, 32, 2, 55, 3, 8, 35, 5, 66, 8, 125, 32, 2, 32, 2, 80, 28, 1, 126, 32, 1, 55, 3, 0, 32, 1, 32, 3, 32, 3, 80, 28, 1, 126, 33, 3, 32, 1, 33, 2, 5, 32, 5, 66, 255, 255, 255, 255, 255, 255, 255, 255, 63, 131, 33, 7, 32, 1, 66, 24, 124, 32, 7, 66, 3, 134, 124, 32, 4, 81, 4, 64, 32, 1, 33, 4, 5, 35, 5, 32, 7, 66, 63, 131, 66, 3, 134, 124, 33, 8, 32, 1, 32, 8, 41, 3, 0, 55, 3, 8, 32, 8, 32, 1, 55, 3, 0, 11, 11, 32, 6, 33, 1, 12, 0, 11, 11, 35, 5, 66, 8, 125, 32, 0, 66, 8, 124, 32, 0, 80, 28, 1, 126, 32, 2, 55, 3, 0, 35, 5, 66, 8, 125, 32, 2, 32, 2, 80, 28, 1, 126, 32, 0, 55, 3, 0, 32, 0, 32, 3, 32, 3, 80, 28, 1, 126, 36, 4, 32, 4, 36, 0]
 
 `共有セルへ置く値の深いpin: 届く節を全部pinする (既にpinされた部分木は止まる)。明示スタックは $dsp の下を使い、戻す。列は要素を、構造体 (負の長さ) は欄の値を辿る。要素が列らしく見えるスカラーは保持が増えるだけで壊れない`
-helperPin : nd ?
-	cat [1, 6, 126] helperPinBody nd
-
 helperPinBody : nd ?
 	catL [[35, 1, 33, 1, 32, 1, 66, 8, 125, 33, 1, 32, 1, 32, 0, 55, 0, 0, 2, 64, 3, 64, 32, 1, 35, 1, 81, 13, 1, 32, 1, 41, 0, 0, 33, 2, 32, 1, 66, 8, 124, 33, 1, 32, 2, 66, 128, 128, 4, 89, 32, 2, 66, 7, 131, 80, 113, 32, 2, 63, 0, 66, 16, 134, 84, 113, 4, 64, 32, 2, 41, 0, 0, 33, 3], helperPinValid nd, [4, 64, 32, 2, 66, 8, 125, 41, 0, 0, 66, 128, 128, 128, 128, 128, 128, 128, 128, 192, 0, 131, 80, 4, 64, 32, 2, 66, 8, 125, 32, 2, 66, 8, 125, 41, 0, 0, 66, 128, 128, 128, 128, 128, 128, 128, 128, 192, 0, 132, 55, 0, 0], helperPinWalk nd, [11, 11, 11, 12, 0, 11, 11]]
 
@@ -1316,9 +1296,6 @@ helperPinChild : [32, 3, 66, 0, 85, 4, 126, 32, 2, 66, 8, 124, 32, 4, 66, 3, 134
 
 `列かどうかの判定: 番地がヒープ範囲で長さが上限未満。長さ上限はバイト列 (コード節は1.27MB) を切らない大きさにする`
 helperIsSeq : [3, 1, 126, 1, 126, 1, 127, 32, 0, 80, 69, 32, 0, 66, 7, 131, 80, 113, 32, 0, 66, 128, 128, 4, 90, 113, 4, 64, 63, 0, 66, 16, 134, 33, 2, 32, 0, 32, 2, 84, 4, 64, 32, 0, 41, 0, 0, 33, 1, 32, 1, 66, 128, 194, 215, 47, 88, 32, 0, 66, 8, 124, 32, 1, 66, 3, 134, 124, 32, 2, 88, 113, 4, 64, 65, 1, 33, 3, 11, 11, 11, 32, 3]
-
-helperGet : nd ?
-	cat [3, 1, 126, 1, 127, 1, 126] helperGetBody nd
 
 helperGetBody : nd ?
 	catL [[32, 0], callB (nd + 1), [4, 64, 32, 0, 41, 0, 0, 33, 4, 32, 1, 32, 4, 84, 4, 64, 32, 0, 32, 1, 66, 1, 124, 66, 3, 134, 124, 41, 0, 0, 33, 2, 65, 1, 33, 3, 11, 11, 32, 0], callB (nd + 1), [69, 32, 0, 80, 69, 113, 32, 1, 80, 113, 4, 64, 32, 0, 33, 2, 65, 1, 33, 3, 11, 32, 2, 32, 3]]
@@ -1338,42 +1315,27 @@ helperSpreadBody : nd ?
 
 `==== 構造体ヘルパ (定義関数の後ろ、pin の次。型は既存のヘルパ型を再利用する) ====
 isStruct: 番地がヒープ内・8整列で、長さが負の偶数で、末尾がメモリ内。野生のスカラーは長さの座を読める範囲でしか判定しない`
-helperIsStruct : nd ?
-	cat [2, 1, 126, 1, 126] helperIsStructBody nd
-
 helperIsStructBody : nd ?
 	catL [[32, 0, 66, 128, 128, 4, 89, 32, 0, 66, 7, 131, 80, 113, 32, 0, 63, 0, 66, 16, 134, 84, 113, 4, 127, 32, 0, 41, 0, 0, 33, 1, 32, 1, 66, 0, 83, 32, 1, 66, 1, 131, 80, 113, 32, 1, 66, 128, 128, 64, 89, 113, 4, 127, 32, 0, 66, 8, 124, 66, 0, 32, 1, 125, 66, 3, 134, 124, 63, 0, 66, 16, 134, 84, 5, 65, 0, 11, 5, 65, 0, 11]]
 
 `名前 get: 構造体の欄を名前idで引く。構造体でない・欄が無い時は !_`
-helperStructNameGet : nd ?
-	cat [1, 2, 126] helperStructNameGetBody nd
-
 helperStructNameGetBody : nd ?
 	catL [[32, 0], callB (nd + 8), [4, 64, 32, 0, 41, 0, 0, 33, 2, 66, 0, 33, 3, 2, 64, 3, 64, 32, 3, 66, 0, 32, 2, 125, 83, 69, 13, 1, 32, 0, 66, 8, 124, 32, 3, 66, 3, 134, 124, 41, 0, 0, 32, 1, 81, 4, 64, 32, 0, 66, 16, 124, 32, 3, 66, 3, 134, 124, 41, 0, 0, 65, 1, 15, 11, 32, 3, 66, 2, 124, 33, 3, 12, 0, 11, 11, 11, 66, 0, 65, 0]]
 
 `位置 get の振り分け: 構造体は欄の位置、それ以外は通常の helperGet (数の開きを含む)`
-helperGet2 : nd ?
-	cat [1, 1, 126] helperGet2Body nd
-
 helperGet2Body : nd ?
 	catL [[32, 0], callB (nd + 8), [4, 64, 32, 0, 41, 0, 0, 33, 2, 32, 1, 66, 0, 89, 32, 1, 66, 0, 32, 2, 125, 66, 1, 135, 83, 113, 4, 64, 32, 0, 66, 16, 124, 32, 1, 66, 4, 134, 124, 41, 0, 0, 65, 1, 15, 5, 66, 0, 65, 0, 15, 11, 11, 32, 0, 32, 1], callB (nd + 2)]
 
 `スライスの振り分け: 構造体は欄の範囲を新しい構造体に (空なら !_ )、それ以外は通常の helperSlice。to は排他的な終端で -1 は開いた終端 (helperSlice と同じ約束)`
-helperSlice2 : nd ?
-	cat [1, 5, 126] helperSlice2Body nd
-
 helperSlice2Body : nd ?
 	catL [[32, 0], callB (nd + 8), [69, 4, 64, 32, 0, 32, 1, 32, 2], callB (nd + 3), [15, 11, 32, 2, 33, 5, 32, 0, 41, 0, 0, 33, 2, 66, 0, 32, 2, 125, 66, 1, 135, 33, 3, 32, 1, 33, 4, 32, 4, 66, 0, 83, 4, 64, 66, 0, 33, 4, 11, 32, 5, 66, 0, 83, 4, 64, 32, 3, 33, 5, 11, 32, 5, 32, 3, 85, 4, 64, 32, 3, 33, 5, 11, 32, 5, 32, 4, 125, 66, 0, 87, 4, 64, 66, 0, 65, 0, 15, 11, 32, 5, 32, 4, 125, 66, 4, 134, 66, 8, 124], callB nd, [33, 6, 32, 6, 66, 0, 32, 5, 32, 4, 125, 66, 1, 134, 125, 55, 0, 0, 66, 0, 33, 7, 2, 64, 3, 64, 32, 7, 32, 5, 32, 4, 125, 83, 69, 13, 1, 32, 6, 66, 8, 124, 32, 7, 66, 4, 134, 124, 32, 0, 66, 8, 124, 32, 4, 32, 7, 124, 66, 4, 134, 124, 41, 0, 0, 55, 0, 0, 32, 6, 66, 16, 124, 32, 7, 66, 4, 134, 124, 32, 0, 66, 16, 124, 32, 4, 32, 7, 124, 66, 4, 134, 124, 41, 0, 0, 55, 0, 0, 32, 7, 66, 1, 124, 33, 7, 12, 0, 11, 11, 32, 6, 65, 1]]
 
 `欄を1つ落とした残り: 残りが無ければ !_ 。スプレッド束縛の残りの欄を作る`
-helperStructDrop : nd ?
-	cat [1, 6, 126] helperStructDropBody nd
-
 helperStructDropBody : nd ?
 	catL [[32, 0], callB (nd + 8), [69, 4, 64, 66, 0, 65, 0, 15, 11, 32, 0, 41, 0, 0, 33, 2, 66, 0, 32, 2, 125, 66, 1, 135, 33, 3, 66, 0, 33, 4, 66, 0, 33, 6, 2, 64, 3, 64, 32, 6, 32, 3, 83, 69, 13, 1, 32, 0, 66, 8, 124, 32, 6, 66, 4, 134, 124, 41, 0, 0, 32, 1, 82, 4, 64, 32, 4, 66, 1, 124, 33, 4, 11, 32, 6, 66, 1, 124, 33, 6, 12, 0, 11, 11, 32, 4, 66, 0, 87, 4, 64, 66, 0, 65, 0, 15, 11, 32, 4, 66, 4, 134, 66, 8, 124], callB nd, [33, 5, 32, 5, 66, 0, 32, 4, 66, 1, 134, 125, 55, 0, 0, 66, 0, 33, 6, 66, 0, 33, 7, 2, 64, 3, 64, 32, 6, 32, 3, 83, 69, 13, 1, 32, 0, 66, 8, 124, 32, 6, 66, 4, 134, 124, 41, 0, 0, 32, 1, 82, 4, 64, 32, 5, 66, 8, 124, 32, 7, 66, 4, 134, 124, 32, 0, 66, 8, 124, 32, 6, 66, 4, 134, 124, 41, 0, 0, 55, 0, 0, 32, 5, 66, 16, 124, 32, 7, 66, 4, 134, 124, 32, 0, 66, 16, 124, 32, 6, 66, 4, 134, 124, 41, 0, 0, 55, 0, 0, 32, 7, 66, 1, 124, 33, 7, 11, 32, 6, 66, 1, 124, 33, 6, 12, 0, 11, 11, 32, 5, 65, 1]]
 
 genHelpers : nd ?
-	catL [codeEntry helperAlloc, codeEntry helperIsSeq, codeEntry (helperGet nd), codeEntry (helperSlice nd), codeEntry (helperSpread nd), codeEntry helperMark, codeEntry helperRelease, codeEntry (helperPin nd), codeEntry (helperIsStruct nd), codeEntry (helperStructNameGet nd), codeEntry (helperGet2 nd), codeEntry (helperSlice2 nd), codeEntry (helperStructDrop nd)]
+	catL [codeEntry helperAlloc, codeEntry helperIsSeq, codeEntry (cat [3, 1, 126, 1, 127, 1, 126] helperGetBody nd), codeEntry (helperSlice nd), codeEntry (helperSpread nd), codeEntry helperMark, codeEntry helperRelease, codeEntry (cat [1, 6, 126] helperPinBody nd), codeEntry (cat [2, 1, 126, 1, 126] helperIsStructBody nd), codeEntry (cat [1, 2, 126] helperStructNameGetBody nd), codeEntry (cat [1, 1, 126] helperGet2Body nd), codeEntry (cat [1, 5, 126] helperSlice2Body nd), codeEntry (cat [1, 6, 126] helperStructDropBody nd)]
 
 `==== ! を決して返さない定義 (nv) の解析: 末尾呼び出しにできる相手を決める ====`
 `木が ! になりうるかを 1/0 で返す。名前は nv な値定義の時だけ ! にならない。呼び出しは相手が nv なら ! にならない (引数の ! は呼び出し側が弾くので見ない)`
@@ -1468,15 +1430,12 @@ mvRowVal : [~ds] [~pats] [~sig] [~nv] [~pp] [tag [~v] ~tl] ?
 	mvTree ds pats sig nv pp v
 
 `歩きは 256 件ずつの塊に割る (revJoin と同じ流儀): 定義の数に比例する深さでスタックを積まないため。塊の中は nvStepBlock が受け持ち、外側は dropC で塊ごと進む。集まった集合は名前の集合なので順序は問わない`
-nvStep : [~ds] [~pats] [~sig] [~nv] ?
-	nvStepGo ds pats ds sig nv 0
-
 nvStepGo : [~ds] [~pats] [~cell] [~sig] [~nv] [~acc] ?
 	cell ' 1 : nvStepGo ds pats (dropC cell 256) sig nv (nvStepBlock ds pats cell sig nv 256 acc)
 	acc
 
 nvStepBlock : [~ds] [~pats] [~cell] [~sig] [~nv] n [~acc] ?
-	cell ' 1 & n > 0 : nvStepBlockGo (mvBody ds pats sig nv (headC cell)) (headC cell) ds pats cell sig nv n acc
+	cell ' 1 & n > 0 : nvStepBlockGo (mvTree ds pats sig nv (ppOf ds pats sig ((headC cell) ' 0) ((headC cell) ' 1)) ((headC cell) ' 2)) (headC cell) ds pats cell sig nv n acc
 	acc
 
 nvStepBlockGo : mv [~def] [~ds] [~pats] [~cell] [~sig] [~nv] n [~acc] ?
@@ -1484,9 +1443,6 @@ nvStepBlockGo : mv [~def] [~ds] [~pats] [~cell] [~sig] [~nv] n [~acc] ?
 	nvStepBlock ds pats (tailC cell) sig nv (n - 1) acc
 
 `条件付き nv: 素の口 (plain mouth) はプロローグが present=1 で束縛し、呼び出し側が引数の present を門で確かめるので、本体の証明では素の口の名前を present として読んで良い。括り座 (tag14/16) の要素名は !_ で束縛されうるので入れない。既定値座 (tag28) も入れない (nvFilter が dmask で外す)。これで countdown / acc 歩きの形が nv になり、条件行の腕が return_call になる (落ち抜けは callee が本当に !_ の時だけ要るので、証明が広がる分だけ末尾になる)`
-mvBody : [~ds] [~pats] [~sig] [~nv] [did [~dps] [~dbd] ~tl] ?
-	mvTree ds pats sig nv (ppOf ds pats sig did dps) dbd
-
 ppOf : [~ds] [~pats] [~sig] did [~dps] ?
 	(fnIdx sig did) >= 0 : ppOfGo pats (fnIdx sig did) dps
 	paramsNames dps
@@ -1510,7 +1466,7 @@ ppSeatAdd : [~seat] [~acc] ?
 	[seat ' 1, acc]
 
 nvFix : [~ds] [~pats] [~sig] [~nv] ?
-	nvFixTest ds pats sig nv (nvStep ds pats sig nv)
+	nvFixTest ds pats sig nv (nvStepGo ds pats ds sig nv 0)
 
 nvFixTest : [~ds] [~pats] [~sig] [~nv] [~nxt] ?
 	(countC nxt) = (countC nv) : nv
@@ -1526,12 +1482,6 @@ allIdsBlock : [~cell] n [~acc] ?
 	acc
 
 `既定値で入場した定義は !_ でない保証に入れない: 既定値自体が !_ になりうるし、本体がその座をそのまま返す形がある`
-nvIds : [~ds] [~pats] [~sig] ?
-	nvFilter sig (nvFix ds pats sig (allIds ds 0))
-
-nvFilter : [~sig] [~nv] ?
-	nvFilterGo sig nv 0
-
 nvFilterGo : [~cell] [~nv] [~acc] ?
 	cell ' 1 : nvFilterStep cell nv acc (headC cell)
 	acc
@@ -1855,10 +1805,7 @@ foldMaybe : fold [~tree] ?
 	tree
 
 foldTree : [~tree] ?
-	foldTreeGo (foldGo tree)
-
-foldTreeGo : [[~nt] v k ok ~tl] ?
-	nt
+	(foldGo tree) ' 0
 
 `畳みの歩行: 戻りは [畳んだ木, 値, 種, 畳めたか]。種は 0 = 数、1 = 文字、2 = 語。畳めない節は子だけ畳んで組み直し、値と種は 0 で返す`
 foldGo : [~tree] ?
@@ -1895,11 +1842,8 @@ foldArithL : op [[~lnt] lv lk lok ~ltl] [~r] ?
 
 foldArithR : op [~lnt] lv lk lok [[~rnt] rv rk rok ~rtl] ?
 	lok = 2 | rok = 2 : [[22, 0], 0, 0, 2]
-	lok = 1 & rok = 1 : foldArithCalc op lv lk rv rk lnt rnt
+	lok = 1 & rok = 1 : foldArithDone (foldArithEval op lv lk rv rk) op lnt rnt
 	[[3, op, lnt, rnt], 0, 0, 0]
-
-foldArithCalc : op lv lk rv rk [~lnt] [~rnt] ?
-	foldArithDone (foldArithEval op lv lk rv rk) op lnt rnt
 
 foldArithDone : [n kind ok ~tl] op [~lnt] [~rnt] ?
 	ok = 1 : [[1, n], n, kind, 1]
@@ -1908,18 +1852,12 @@ foldArithDone : [n kind ok ~tl] op [~lnt] [~rnt] ?
 
 `算術の値: 戻りは [値, 結果の種, 畳めたか]。畳めない理由は全部ここで落ちる`
 foldArithEval : op lv lk rv rk ?
-	op = 43 : foldPlus lv lk rv rk
-	op = 45 : foldMinus lv lk rv rk
+	op = 43 : foldSum (lv + rv) lv lk rv rk
+	op = 45 : foldSum (lv - rv) lv lk rv rk
 	op = 42 : foldTimes lv lk rv rk
 	op = 47 : foldDiv lv lk rv rk
 	op = 37 : foldMod lv lk rv rk
 	[0, 0, 0]
-
-foldPlus : lv lk rv rk ?
-	foldSum (lv + rv) lv lk rv rk
-
-foldMinus : lv lk rv rk ?
-	foldSum (lv - rv) lv lk rv rk
 
 `+ と -: 片方だけが文字なら、結果が文字の符号位置の中に無ければ値の段では !_ なので畳まない。文字の規則に掛からなければ、語が混ざれば結果は語、他は数`
 foldSum : n lv lk rv rk ?
@@ -2094,11 +2032,8 @@ foldSliceB : [tag [~tt] [~lo] [~hi] ~tl] ?
 	[[tag, foldTree tt, foldTree lo, foldTree hi], 0, 0, 0]
 
 foldBracket : [tag [~inner] ~tl] ?
-	foldBracketGo tag (foldGo inner)
+	[[tag, (foldGo inner) ' 0], 0, 0, 0]
 
-
-foldBracketGo : tag [[~nt] v k ok ~tl] ?
-	[[tag, nt], 0, 0, 0]
 
 foldItems : [tag [~items] ~tl] ?
 	[[tag, foldList items], 0, 0, 0]
@@ -2164,11 +2099,8 @@ patsTail : [~pcell] ?
 patsEntryOf : [~entry] ?
 	entry ' 1 : entry
 	entry ' 0 = 0 : entry
-	entry ' 0 : patsUnwrap entry
+	entry ' 0 : entry ' 0
 	entry ' 1~
-
-patsUnwrap : [[~x] ~tl] ?
-	x
 
 
 `==== 背骨再利用 (読み取り専用の口): compile.ts の gate B の移植 ====`
@@ -2263,11 +2195,8 @@ arBkOf : [~sig] ?
 	arBkOfGo sig (roBkEmpty 64 0)
 
 arBkOfGo : [~cell] [~bk] ?
-	cell ' 1 : arBkOfGo (tailC cell) (arPut bk [(headC cell) ' 0, (headC cell) ' 1])
+	cell ' 1 : arBkOfGo (tailC cell) (arPutGo bk (((headC cell) ' 0) % 64) [(headC cell) ' 0, (headC cell) ' 1] 0)
 	bk
-
-arPut : [~bk] [~e] ?
-	arPutGo bk (e ' 0 % 64) e 0
 
 arPutGo : [~cell] k [~e] [~acc] ?
 	k = 0 : joinC (revCons acc) [[[e, headC cell], tailC cell]]
@@ -2365,9 +2294,6 @@ roSigHas : [~sig] id ?
 	0
 
 `候補キーの収集: 全体スプレッド座と裸の座 (pats が無い定義は dps の名前が裸の座)`
-roCandKeys : [~ds] [~pats] ?
-	roCandKeysGo ds pats ((push [0] 0) ' 1~)
-
 roCandKeysGo : [~ds] [~pats] [~acc] ?
 	ds ' 1 : roCandKeysDef (headC ds) (patsHead pats) ds pats acc
 	acc
@@ -2392,9 +2318,6 @@ roDpsKeys : [~cell] did j [~acc] ?
 	acc
 
 `候補ごとの判定: 本体を歩いて [キー, 種, 拒否, 依存] を作る。種0=全体スプレッド、種1=裸の座`
-roEntries : [~ds] [~pats] [~bk] [~sig] ?
-	roEntriesGo ds pats bk sig ((push [0] 0) ' 1~)
-
 roEntriesGo : [~ds] [~pats] [~bk] [~sig] [~acc] ?
 	ds ' 1 : roEntriesDef (headC ds) (patsHead pats) ds pats bk sig acc
 	acc
@@ -2410,11 +2333,8 @@ roSeatsEntries : [~cell] did j [~dbd] [~names] [~bk] [~sig] [~acc] ?
 
 `入れ子の全体スプレッド束縛 [[~h] ...] も読み取り専用なら直接束縛できる (要素の器をコピーしない)。候補キーは口のキーと混ざらないよう大きくずらす`
 roNestedEntries : [~seat] did j [~dbd] [~names] [~bk] [~sig] [~acc] ?
-	seat ' 0 = 14 : roNestedElems seat did j dbd names bk sig acc
+	seat ' 0 = 14 : roNestedElemsGo (seat ' 1) did j 0 dbd names bk sig acc
 	acc
-
-roNestedElems : [tag [~elems] ~tl] did j [~dbd] [~names] [~bk] [~sig] [~acc] ?
-	roNestedElemsGo elems did j 0 dbd names bk sig acc
 
 roNestedElemsGo : [~cell] did j pos [~dbd] [~names] [~bk] [~sig] [~acc] ?
 	cell ' 1 : roNestedElemsGo (tailC cell) did j (pos + 1) dbd names bk sig (roNestedEntry (headC cell) did j pos dbd names bk sig acc)
@@ -2481,7 +2401,7 @@ roPats : [~ds] [~pats] [~sig] ?
 	roPatsGo ds pats (roKeptBk ds pats sig) 0
 
 roKeptBk : [~ds] [~pats] [~sig] ?
-	roBkOf (roKeysOf (roFix (roEntries ds pats (roBkOf (roCandKeys ds pats)) (arBkOf sig))))
+	roBkOf (roKeysOf (roFix (roEntriesGo ds pats (roBkOf (roCandKeysGo ds pats ((push [0] 0) ' 1~))) (arBkOf sig) ((push [0] 0) ' 1~))))
 
 roPatsGo : [~ds] [~pats] [~bk] [~acc] ?
 	ds ' 1 : roPatsGo (tailC ds) (patsTail pats) bk [roSeatsPat (headC ds) (patsHead pats) bk, acc]
@@ -2497,11 +2417,8 @@ roSeatsPatGo : [~cell] did j [~bk] [~acc] ?
 
 roSeatPat : [~seat] did j [~bk] ?
 	(roWholeName seat) >= 0 : roSeatPatGo seat did j bk
-	seat ' 0 = 14 : roNestedPat seat did j bk
+	seat ' 0 = 14 : [14, roNestedPatGo (seat ' 1) did j 0 bk 0]
 	seat
-
-roNestedPat : [tag [~elems] ~tl] did j [~bk] ?
-	[14, roNestedPatGo elems did j 0 bk 0]
 
 roNestedPatGo : [~cell] did j pos [~bk] [~acc] ?
 	cell ' 1 : roNestedPatGo (tailC cell) did j (pos + 1) bk [roNestedPatEl (headC cell) did j pos bk, acc]
@@ -2973,9 +2890,6 @@ rwSelfRecRowV : [tag [~v] ~tl] self [~sig] ?
 	rwSelfRec v self sig
 
 `門の表: バケツ (定義id % 64) の中の [定義id, 口番号, 門, 名前] の cons。門1=新鮮、門2=再帰作業場`
-rwBkPutE : [~bk] [~e] ?
-	rwBkPutEGo bk (e ' 0 % 64) e 0
-
 rwBkPutEGo : [~cell] k [~e] [~acc] ?
 	k = 0 : joinC (revCons acc) [[[e, headC cell], tailC cell]]
 	rwBkPutEGo (tailC cell) (k - 1) e [headC cell, acc]
@@ -3016,7 +2930,7 @@ rwGateSeat : [~seat] did j [~dbd] [~names] [~sig] [~bk] ?
 
 rwGateSeatGo : [~seat] did j [~dbd] [~names] [~sig] [~bk] ?
 	(roNameVeto (roWholeName seat) names sig) = 1 : bk
-	rwBkPutE bk [did, j, rwGateKind did (roWholeName seat) dbd sig, roWholeName seat]
+	rwBkPutEGo bk (did % 64) [did, j, rwGateKind did (roWholeName seat) dbd sig, roWholeName seat] 0
 
 rwGateKind : did name [~dbd] [~sig] ?
 	(rwSelfRec dbd did sig) = 1 & (rwWs dbd name did sig 0) = 1 : 2
@@ -3752,11 +3666,8 @@ asPatsGo : [~ds] [~pats] [~sig] [~acc] ?
 	revCons acc
 
 asSeatsPat : [~seats] [~entry] ?
-	seats ' 1 : asSeatsPatGo seats (asEntryAssert entry) 0 0
+	seats ' 1 : asSeatsPatGo seats (entry ' 3) 0 0
 	seats
-
-asEntryAssert : [eid ear esz [~asrt] ~tl] ?
-	asrt
 
 asSeatsPatGo : [~cell] [~asrt] j [~acc] ?
 	cell ' 1 : asSeatsPatGo (tailC cell) asrt (j + 1) [asSeatPat (headC cell) (asShapesAt asrt j), acc]
@@ -3767,11 +3678,8 @@ asShapesAt : [~cell] j ?
 	(push [0] 0) ' 1~
 
 asShapesAtStep : [~cell] j ?
-	(headC cell) ' 0 = j : asShapesOf (headC cell)
+	(headC cell) ' 0 = j : (headC cell) ' 1
 	asShapesAt (tailC cell) j
-
-asShapesOf : [mouth [~shapes] ~tl] ?
-	shapes
 
 asSeatPat : [~seat] [~shapes] ?
 	shapes ' 1 : asSeatPatGo seat shapes
@@ -3854,11 +3762,9 @@ pairTypesGo : a mx [~acc] ?
 	acc
 
 genFuncsGo : [~cell] [~sig] mx [~acc] ?
-	cell ' 1 : genFuncsGo (tailC cell) sig mx (cat acc (uleb (fnTypeIdx sig ((headC cell) ' 0) mx)))
+	cell ' 1 : genFuncsGo (tailC cell) sig mx (cat acc (uleb (fnTypeIdxGo sig ((headC cell) ' 0) mx)))
 	acc
 
-fnTypeIdx : [~sig] id mx ?
-	fnTypeIdxGo sig id mx
 
 fnTypeIdxGo : [~cell] id mx ?
 	(headC cell) ' 0 = id : fnTypeIdxEntry (headC cell) mx
@@ -3928,4 +3834,4 @@ genModuleGo4e : [~ds] [~pats] [~tab] [~inputs] [~memos] fold [[~sig2] rawCount ~
 	genModuleGo5 ds pats sig2 tab inputs memos (rawCount - (countC ds)) fold
 
 genModuleGo5 : [~ds] [~pats] [~sig] [~tab] [~inputs] [~memos] nv0 fold ?
-	cat (cat (cat (cat (cat (cat [0, 97, 115, 109, 1, 0, 0, 0] section 1 (genTypesContent ds sig)) section 3 (genFuncsContent ds sig nv0)) section 5 [1, 4, 128, 128, 8]) section 6 (genGlobalContent sig)) section 7 (genExportsContent ds tab)) section 10 (genCodesContent ds pats sig (nvIds ds pats sig) inputs memos nv0 (substLive ds sig inputs memos) fold)
+	cat (cat (cat (cat (cat (cat [0, 97, 115, 109, 1, 0, 0, 0] section 1 (genTypesContent ds sig)) section 3 (genFuncsContent ds sig nv0)) section 5 [1, 4, 128, 128, 8]) section 6 (genGlobalContent sig)) section 7 (genExportsContent ds tab)) section 10 (genCodesContent ds pats sig (nvFilterGo sig (nvFix ds pats sig (allIds ds 0)) 0) inputs memos nv0 (substLive ds sig inputs memos) fold)
