@@ -3766,9 +3766,9 @@ genFuncsGo : [~cell] [~sig] mx [~acc] ?
 	acc
 
 
-fnTypeIdxGo : [~cell] id mx ?
-	(headC cell) ' 0 = id : fnTypeIdxEntry (headC cell) mx
-	(tailC cell) ' 1 : fnTypeIdxGo (tailC cell) id mx
+fnTypeIdxGo : cell id mx ?
+	(cell ' 0) ' 0 = id : fnTypeIdxEntry (cell ' 0) mx
+	(cell ' 1) ' 1 : fnTypeIdxGo (cell ' 1) id mx
 	0
 
 fnTypeIdxEntry : [~entry] mx ?
