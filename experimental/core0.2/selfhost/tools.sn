@@ -182,8 +182,12 @@ revBlock : [~cell] n ?
 	[headW cell, [x, 0]]
 
 #joinList : [~a] [~b] ?
-	b ' 1 : joinList (snoc a (headC b)) (tailC b)
-	a
+	a ' 1 : joinListGo a b
+	b
+
+joinListGo : cell b ?
+	(cell ' 1) ' 1 : [cell ' 0, joinListGo (cell ' 1) b]
+	[cell ' 0, b]
 
 `名前表 (cons の列) から id (1 から) の符号列を引く`
 #nthC : [~cell] n ?
