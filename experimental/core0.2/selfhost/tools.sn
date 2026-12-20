@@ -128,14 +128,18 @@ findGo : [~cell] [~acc] i ?
 cntFst : [n ~tl] ?
 	n
 
-countCGo : [~cell] n ?
-	cell ' 1 : countCGo (tailC cell) (n + 1)
+`尾のアドレスを素の座から素の座へ渡す (開き直すと背骨のコピーが歩くたびに積もる)。cell ' 1 の present がセルの存在の証明`
+countCGo : cell n ?
+	cell ' 1 : countCGo (cell ' 1) (n + 1)
 	[n, 0]
 
-`cons の列の末尾に1要素を足す`
+`cons の列の末尾に1要素を足す (尾は素の座で歩く: (cell ' 1) ' 1 の present が対の存在の証明)`
 #appendC : [~cell] [~x] ?
-	(tailC cell) ' 1 : [headW cell, appendC (tailC cell) x]
-	[headW cell, [x, 0]]
+	appendCGo cell x
+
+appendCGo : cell x ?
+	(cell ' 1) ' 1 : [cell ' 0, appendCGo (cell ' 1) x]
+	[cell ' 0, [x, 0]]
 
 `cons 列どうしを繋ぐ (頭が数でも良いように headW で受ける)`
 #joinW : [~a] [~b] ?
@@ -178,8 +182,11 @@ revBlock : [~cell] n ?
 	[x, 0]
 
 #appendI : [~cell] x ?
-	(tailC cell) ' 1 : [headW cell, appendI (tailC cell) x]
-	[headW cell, [x, 0]]
+	appendIGo cell x
+
+appendIGo : cell x ?
+	(cell ' 1) ' 1 : [cell ' 0, appendIGo (cell ' 1) x]
+	[cell ' 0, [x, 0]]
 
 #joinList : [~a] [~b] ?
 	a ' 1 : joinListGo a b
