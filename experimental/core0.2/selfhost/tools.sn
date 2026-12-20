@@ -187,8 +187,11 @@ revBlock : [~cell] n ?
 
 `名前表 (cons の列) から id (1 から) の符号列を引く`
 #nthC : [~cell] n ?
-	n = 0 : headC cell
-	nthC (tailC cell) (n - 1)
+	nthCGo cell n
+
+nthCGo : cell n ?
+	n = 0 : cell ' 0
+	nthCGo (cell ' 1) (n - 1)
 
 `入力 (定義されていない名前) の収集: 本体に出る名前から、局所名と定義名を除く`
 #memI : [~cell] id ?
