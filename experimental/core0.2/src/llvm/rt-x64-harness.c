@@ -5,12 +5,12 @@
  * The compiler module expects one memory64: heap from 65536,
  * delay stack descending from 8 GiB, input cells (pkgs/src/
  * stText code sequences) in statics. This runtime reserves
- * 32 GiB of virtual memory, file-backed so dirty pages
+ * 48 GiB of virtual memory, file-backed so dirty pages
  * evict under pressure — the heap is growable without a
  * fixed area. The delay-stack global is relocated to
- * 24 GiB by the translator (wasm arena top is 8 GiB, where
+ * 40 GiB by the translator (wasm arena top is 8 GiB, where
  * a >8 GiB stage1 heap would collide), inputs sit at
- * 28 GiB, and phase files (words) carry between
+ * 44 GiB, and phase files (words) carry between
  * fresh worker processes exactly as bin/sign.mjs does for
  * the wasm driver: stage1 -> words, analyze -> cut words +
  * side JSON, gen -> output bytes. The phase serializer is a
@@ -97,8 +97,8 @@ __attribute__((weak)) Pair sign_exp_projSig(int64_t, int64_t, int64_t);
 __attribute__((weak)) Pair sign_exp_genModuleGo5(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
 __attribute__((weak)) Pair sign_exp_mergeWords(int64_t, int64_t);
 
-#define MEM_SIZE (32LL << 30)
-#define INPUT_TOP (28LL << 30)
+#define MEM_SIZE (48LL << 30)
+#define INPUT_TOP (44LL << 30)
 
 int64_t sign_memory_pages(void) { return MEM_SIZE / 65536; }
 

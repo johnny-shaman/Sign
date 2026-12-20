@@ -35,7 +35,7 @@ export function buildWorker(compilerWasmPath, cells = [8, 16, 24], target = "x64
   if (!existsSync(worker)) {
     mkdirSync(dir, { recursive: true });
     const ll = join(dir, "compiler.ll");
-    writeFileSync(ll, translateWasm(bytes, cells, 24n << 30n, target));
+    writeFileSync(ll, translateWasm(bytes, cells, 40n << 30n, target));
     const ccArgs = ["-O2", "-target", TARGETS[target].triple];
     if (sysroot) ccArgs.push(`--sysroot=${sysroot}`);
     execFileSync(process.env.CLANG ?? "clang", [...ccArgs, ll, runtimePath, "-o", worker, "-lpthread", "-lm"],

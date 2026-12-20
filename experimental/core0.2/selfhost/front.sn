@@ -137,12 +137,12 @@ stMarkerCode : [~line] ?
 	(eqCons line [115, [105, [122, [101, [115, 0]]]]]) = 1 : 3
 	(eqCons line [99, [111, [117, [110, [116, [115, 0]]]]]]) = 1 : 4
 	(eqCons line [97, [115, [115, [101, [114, [116, [105, [111, [110, [115, 0]]]]]]]]]]) = 1 : 5
-	(headW line) >= 48 & (headW line) <= 57 : 6
+	48 <= (headW line) <= 57 : 6
 	0
 
 stSigLineApply : code [~line] [~rest] [~bk] [~sts] [~scl] [~szs] sec ?
 	code = 6 : stSigCont rest bk sts scl szs sec
-	code >= 1 & code <= 5 : stSigCont rest bk sts scl szs code
+	1 <= code <= 5 : stSigCont rest bk sts scl szs code
 	stSigEntry line rest bk sts scl szs sec
 
 stSigEntry : [~line] [~rest] [~bk] [~sts] [~scl] [~szs] sec ?
@@ -178,7 +178,7 @@ stIntChar : [~rest] ?
 
 `型の部分の数字を読む (数字でない符号は飛ばす: 先頭の空白など)`
 stNumGo : [~cs] n ?
-	cs ' 1 & (headW cs) >= 48 & (headW cs) <= 57 : stNumGo (tailC cs) (n * 10 + ((headW cs) - 48))
+	cs ' 1 & 48 <= (headW cs) <= 57 : stNumGo (tailC cs) (n * 10 + ((headW cs) - 48))
 	cs ' 1 : stNumGo (tailC cs) n
 	n
 
