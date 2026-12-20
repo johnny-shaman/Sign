@@ -49,9 +49,9 @@ storeB : off ?
 	cat [55, 0] (uleb off)
 
 `名前 id から関数番号 (0 から) を引く`
-fnIdxGo : [~cell] id i ?
-	(headC cell) ' 0 = id : i
-	(tailC cell) ' 1 : fnIdxGo (tailC cell) id (i + 1)
+fnIdxGo : cell id i ?
+	(cell ' 0) ' 0 = id : i
+	(cell ' 1) ' 1 : fnIdxGo (cell ' 1) id (i + 1)
 	-1
 
 fnIdx : [~sig] id ?
@@ -61,9 +61,9 @@ fnIdx : [~sig] id ?
 fnIdxA : [~sig] id ?
 	fnIdxAGo sig id 0
 
-fnIdxAGo : [~cell] id i ?
-	(headC cell) ' 0 = id : [i, (headC cell) ' 1, (headC cell) ' 5, defMaskEntry (headC cell)]
-	(tailC cell) ' 1 : fnIdxAGo (tailC cell) id (i + 1)
+fnIdxAGo : cell id i ?
+	(cell ' 0) ' 0 = id : [i, (cell ' 0) ' 1, (cell ' 0) ' 5, defMaskEntry (cell ' 0)]
+	(cell ' 1) ' 1 : fnIdxAGo (cell ' 1) id (i + 1)
 	[-1, -1, 0, 0]
 
 defMaskEntry : [~entry] ?
