@@ -23,13 +23,25 @@ isDigit : n ?
 noTab : (push [0] 0) ' 1~
 
 `入力の列を cons の列へ移す: 512 要素ずつの塊で読む (塊の中は小さいのでスライスで歩ける)`
-`(塊どうしは後ろの塊から組む: convGo の再帰が先に進み、cbFwd が手前の塊をその前に繋ぐ)`
+`(塊どうしは後ろの塊から組む: convSpan の再帰が先に進み、cbFwd が手前の塊をその前に繋ぐ。`
+` 塊は offset の範囲 get で切り出す: 残り全部の尾スライスを繰り返すとコピーが二乗に膨れる。`
+` 長さ1の入力は要素そのものに潰れて居るので、列でない物はそのまま塊として読む)`
 #convAll : [~s] ?
 	convGo s
 
 convGo : [~s] ?
-	s ' 512 : convBlock (s ' [0 ~ 511]) convGo (s ' 512~)
+	s ' 1 : convSpan s 0 (len s)
 	convBlock s 0
+
+convSpan : [~s] i n ?
+	n > 512 : convChunk s i (i + 511) (i + 512) (n - 512)
+	convLast s i (i + n - 1)
+
+convChunk : [~s] i j k m ?
+	convBlock (s ' [i ~ j]) convSpan s k m
+
+convLast : [~s] i j ?
+	convBlock (s ' [i ~ j]) 0
 
 `塊 (最大512要素) を cons にして、後ろ (tl) へ繋ぐ: 32要素ずつパターンで受け、残りは cbFwd で歩く`
 `(1要素ごとにスライスで歩くと、コピーが二乗に膨れて壁になる)`
