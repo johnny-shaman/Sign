@@ -1617,20 +1617,22 @@ memoAssignStep : [did [~dps] [~dbd] ~tl] [~sig] [~inputs] addr j [~acc] [~cell] 
 	memoAssignGo (tailC cell) sig inputs addr j acc
 
 memoCellOf : [~memos] did ?
-	memos ' 1 : memoCellStep (headC memos) memos did
+	memos ' 1 : memoCellGo memos did
 	-1
 
-memoCellStep : [md mc mr ~tl] [~memos] did ?
-	md = did : mc
-	memoCellOf (tailC memos) did
+memoCellGo : cell did ?
+	(cell ' 0) ' 0 = did : (cell ' 0) ' 1
+	(cell ' 1) ' 1 : memoCellGo (cell ' 1) did
+	-1
 
 memoRawOf : [~memos] did ?
-	memos ' 1 : memoRawStep (headC memos) memos did
+	memos ' 1 : memoRawGo memos did
 	-1
 
-memoRawStep : [md mc mr ~tl] [~memos] did ?
-	md = did : mr
-	memoRawOf (tailC memos) did
+memoRawGo : cell did ?
+	(cell ' 0) ' 0 = did : (cell ' 0) ' 2
+	(cell ' 1) ' 1 : memoRawGo (cell ' 1) did
+	-1
 
 `共有セルの包み関数: done が立っていればセルの (値, present) をそのまま返し、立っていなければ生の双子を呼んで、組をセルに置いてから返す (番地は i64 のまま: memory64 では i32.load / i32.store も i64 番地を取る)`
 genWrapper : cell rawIdx nd ?
