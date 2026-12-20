@@ -26,9 +26,9 @@ idxOf : [~s] id i ?
 	idxOf s id 0
 
 `シグネチャから口数を引く: 口数か -1`
-sigArityGo : [~cell] id ?
-	(headC cell) ' 0 = id : (headC cell) ' 1
-	(tailC cell) ' 1 : sigArityGo (tailC cell) id
+sigArityGo : cell id ?
+	(cell ' 0) ' 0 = id : (cell ' 0) ' 1
+	(cell ' 1) ' 1 : sigArityGo (cell ' 1) id
 	-1
 
 #sigArity : [~sig] id ?
