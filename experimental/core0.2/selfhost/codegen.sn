@@ -3170,17 +3170,18 @@ hlMemoFlag : [~memos] did ?
 hlLookup : [~bk] id ?
 	hlLookupGo bk (id % 64) id
 
-hlLookupGo : [~cell] k id ?
-	k = 0 : hlLookupIn (headC cell) id
-	hlLookupGo (tailC cell) (k - 1) id
+`plain-seat get walk: 尾と入口の番地を素の座から素の座へ渡し、開き直さない。cell ' 1 の present が入口の存在の証明`
+hlLookupGo : cell k id ?
+	k = 0 : hlLookupIn (cell ' 0) id
+	hlLookupGo (cell ' 1) (k - 1) id
 
-hlLookupIn : [~cell] id ?
-	cell ' 1 : hlLookupStep (headC cell) cell id
+hlLookupIn : cell id ?
+	cell ' 1 : hlLookupStep (cell ' 0) cell id
 	[-1, -1, 0, 0, 0]
 
-hlLookupStep : [eid ear emay eshape ememo ~tl] [~cell] id ?
-	eid = id : [eid, ear, emay, eshape, ememo]
-	hlLookupIn (tailC cell) id
+hlLookupStep : entry cell id ?
+	(entry ' 0) = id : [entry ' 0, entry ' 1, entry ' 2, entry ' 3, entry ' 4]
+	hlLookupIn (cell ' 1) id
 
 hlFix : [~ds] [~pats] [~sig] [~gates] [~needed] [~bk] ?
 	hlFixTest ds pats sig gates needed (hlRound ds pats sig gates needed bk bkEmpty 0)
