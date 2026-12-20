@@ -518,17 +518,18 @@ stage1FixGo : [[~ds] [~pt] [~sg] ~tl] [~tab] [~mk] ?
 
 `値が関数名だけの定義 (別名) を、転送する関数に作り替える: 対象の仮引数と座を持ち、対象をそのまま呼ぶ。引き当て (bar: foo @ Foo@) が隠し名への別名になるので、そのまま呼べる形が要る。戻りは [定義, パターン, sig, 直したか, 0]`
 fixAliases : tabLen [~defs] [~pats] [~sig] ?
-	fixAliasesGo tabLen defs pats defs pats sig ((push [0] 0) ' 1~) ((push [0] 0) ' 1~) sig 0
+	fixAliasesGo tabLen defs pats defs pats sig 0 0 sig 0
 
 fixAliasesGo : tabLen [~all] [~allp] [~defs] [~pats] [~sig] [~ad] [~ap] [~as] ch ?
 	defs ' 1 : fixAliasOne tabLen all allp (headC defs) (headC pats) sig defs pats ad ap as ch
-	[ad, ap, as, ch, 0]
+	ad ' 1 : [revCons ad, revCons ap, as, ch, 0]
+	[((push [0] 0) ' 1~), ((push [0] 0) ' 1~), as, ch, 0]
 
 fixAliasOne : tabLen [~all] [~allp] [~d] [~p] [~sig] [~defs] [~pats] [~ad] [~ap] [~as] ch ?
 	fixAliasTwo tabLen all allp d p sig defs pats ad ap as ch (fixAliasStep tabLen all allp d p sig)
 
 fixAliasTwo : tabLen [~all] [~allp] [~d] [~p] [~sig] [~defs] [~pats] [~ad] [~ap] [~as] ch [[~nd] [~np] [~ns] nch ~tl] ?
-	fixAliasesGo tabLen all allp (tailC defs) (tailC pats) ns (snoc ad nd) (snoc ap np) ns (maxI ch nch)
+	fixAliasesGo tabLen all allp (tailC defs) (tailC pats) ns [nd, ad] [np, ap] ns (maxI ch nch)
 
 `別名なら [転送定義, 対象の座, sig (口数を直したもの), 1]、違えば元のまま [定義, 座, sig, 0]`
 fixAliasStep : tabLen [~all] [~allp] [did [~dps] [~dbd] ~tl] [~p] [~sig] ?
