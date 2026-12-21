@@ -114,25 +114,35 @@ bkTailL : bk ?
 	(bk ' 1) ' 0 : bk ' 1
 	bkNil
 
+`plain-seat get walk (bkPut と同じ形): バケツ列・バケツ・符号列の尾の番地を素の座から素の座へ渡し、開き直さない (旧パターン口は歩ごとに背骨を写し、名前の出現ごとに積もった)。cell ' 1 の present がセルの存在の証明で、空のバケツは bkNil の種のまま -1 に落ちる`
 #findBk : [~bk] [~acc] ?
-	acc ' 1 : findBkGo bk ((headW acc) % 64) acc
+	acc ' 1 : findBkGo bk ((acc ' 0) % 64) acc
 	-1
 
-findBkGo : [[~b] [~next] ~tl] k [~acc] ?
-	k = 0 : findBkIn b acc
-	findBkGo next (k - 1) acc
+findBkGo : bk k acc ?
+	k = 0 : findBkIn (bk ' 0) acc
+	findBkGo (bk ' 1) (k - 1) acc
 
-findBkIn : [~cell] [~acc] ?
-	cell ' 1 : findBkInGo (bkEq (headC cell) acc) cell acc
+findBkIn : cell acc ?
+	cell ' 1 : findBkInGo (bkEq (cell ' 0) acc) cell acc
 	-1
 
-findBkInGo : r [~cell] [~acc] ?
-	r = 0 : findBkIn (tailC cell) acc
+findBkInGo : r cell acc ?
+	r = 0 : findBkIn (cell ' 1) acc
 	r
 
-bkEq : [eid [~codes] ~tl] [~acc] ?
-	(eqCons codes acc) = 1 : eid
+bkEq : entry acc ?
+	(eqConsP (entry ' 1) acc) = 1 : entry ' 0
 	0
+
+`符号 cons 同士の一致を素の座で歩く (eqCons の plain-seat 版。尾の 0 は ' 1 が在って次で落ちるので、旧 tailC の空の種と同じ所で止まる)`
+eqConsP : a b ?
+	a ' 1 & b ' 1 :
+		(a ' 0) = (b ' 0) : eqConsP (a ' 1) (b ' 1)
+		0
+	a ' 1 : 0
+	b ' 1 : 0
+	1
 
 lexGo : [[~toks] [~tab] [~bk] ntab [~rest]] ?
 	rest ' 1 : lexDisp [toks, tab, bk, ntab, rest] (rest ' 0)
