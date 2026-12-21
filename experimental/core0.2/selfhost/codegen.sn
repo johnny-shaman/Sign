@@ -2217,24 +2217,29 @@ arBkOfGo : [~cell] [~bk] ?
 	cell ' 1 : arBkOfGo (tailC cell) (arPutGo bk (((headC cell) ' 0) % 64) [(headC cell) ' 0, (headC cell) ' 1] 0)
 	bk
 
-arPutGo : [~cell] k [~e] [~acc] ?
-	k = 0 : joinC (revCons acc) [[[e, headC cell], tailC cell]]
-	arPutGo (tailC cell) (k - 1) e [headC cell, acc]
+`plain-seat get walk: バケツ列の尾の番地を素の座から素の座へ渡し、開き直さない。末尾の空は旧 tailC と同じ列の種で返す`
+arPutGo : cell k e acc ?
+	k = 0 : joinC (revCons acc) [[[e, cell ' 0], bkTail cell]]
+	arPutGo (cell ' 1) (k - 1) e [cell ' 0, acc]
+
+bkTail : cell ?
+	(cell ' 1) ' 0 : cell ' 1
+	(push [0] 0) ' 1~
 
 arLookup : [~bk] fid ?
 	arLookupGo bk (fid % 64) fid
 
-arLookupGo : [~cell] k fid ?
-	k = 0 : arLookupBucket (headC cell) fid
-	arLookupGo (tailC cell) (k - 1) fid
+arLookupGo : cell k fid ?
+	k = 0 : arLookupBucket (cell ' 0) fid
+	arLookupGo (cell ' 1) (k - 1) fid
 
-arLookupBucket : [~cell] fid ?
+arLookupBucket : cell fid ?
 	cell ' 1 : arLookupStep cell fid
 	-1
 
-arLookupStep : [~cell] fid ?
-	(headC cell) ' 0 = fid : (headC cell) ' 1
-	arLookupBucket (tailC cell) fid
+arLookupStep : cell fid ?
+	((cell ' 0) ' 0) = fid : (cell ' 0) ' 1
+	arLookupBucket (cell ' 1) fid
 
 roArityOk : [~sig] fid n ?
 	(arLookup sig fid) = n : 1
@@ -2272,16 +2277,16 @@ roBkOfGo : [~cell] [~bk] ?
 roBkPut : [~bk] key ?
 	roBkPutGo bk (key % 64) key 0
 
-roBkPutGo : [~cell] k key [~acc] ?
-	k = 0 : joinC (revCons acc) [[[key, headC cell], tailC cell]]
-	roBkPutGo (tailC cell) (k - 1) key [headC cell, acc]
+roBkPutGo : cell k key acc ?
+	k = 0 : joinC (revCons acc) [[[key, cell ' 0], bkTail cell]]
+	roBkPutGo (cell ' 1) (k - 1) key [cell ' 0, acc]
 
 roMemBk : [~bk] key ?
 	roMemBkGo bk (key % 64) key
 
-roMemBkGo : [~cell] k key ?
-	k = 0 : memI (headC cell) key
-	roMemBkGo (tailC cell) (k - 1) key
+roMemBkGo : cell k key ?
+	k = 0 : memI (cell ' 0) key
+	roMemBkGo (cell ' 1) (k - 1) key
 
 `座の形: 全体スプレッド [14, [[13, id], 0]] なら id、それ以外 -1`
 roWholeName : [~seat] ?
@@ -2909,24 +2914,24 @@ rwSelfRecRowV : [tag [~v] ~tl] self [~sig] ?
 	rwSelfRec v self sig
 
 `門の表: バケツ (定義id % 64) の中の [定義id, 口番号, 門, 名前] の cons。門1=新鮮、門2=再帰作業場`
-rwBkPutEGo : [~cell] k [~e] [~acc] ?
-	k = 0 : joinC (revCons acc) [[[e, headC cell], tailC cell]]
-	rwBkPutEGo (tailC cell) (k - 1) e [headC cell, acc]
+rwBkPutEGo : cell k e acc ?
+	k = 0 : joinC (revCons acc) [[[e, cell ' 0], bkTail cell]]
+	rwBkPutEGo (cell ' 1) (k - 1) e [cell ' 0, acc]
 
 rwGatesOf : [~bk] fid ?
 	rwGatesOfGo bk (fid % 64) fid
 
-rwGatesOfGo : [~cell] k fid ?
-	k = 0 : rwGatesFilter (headC cell) fid 0
-	rwGatesOfGo (tailC cell) (k - 1) fid
+rwGatesOfGo : cell k fid ?
+	k = 0 : rwGatesFilter (cell ' 0) fid 0
+	rwGatesOfGo (cell ' 1) (k - 1) fid
 
-rwGatesFilter : [~cell] fid [~acc] ?
+rwGatesFilter : cell fid acc ?
 	cell ' 1 : rwGatesFilterStep cell fid acc
 	acc
 
-rwGatesFilterStep : [~cell] fid [~acc] ?
-	(headC cell) ' 0 = fid : rwGatesFilter (tailC cell) fid [headC cell, acc]
-	rwGatesFilter (tailC cell) fid acc
+rwGatesFilterStep : cell fid acc ?
+	((cell ' 0) ' 0) = fid : rwGatesFilter (cell ' 1) fid [cell ' 0, acc]
+	rwGatesFilter (cell ' 1) fid acc
 
 rwGates : [~ds] [~pats] [~sig] ?
 	rwGatesGo ds pats (arBkOf sig) (roBkEmpty 64 0)
