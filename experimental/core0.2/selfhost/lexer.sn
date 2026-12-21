@@ -94,9 +94,14 @@ bkOfGo : [~cell] i [~bk] ?
 	(len cell) = 2 : bkOfGo (tailC cell) (i + 1) (bkPut bk ((headW (headC cell)) % 64) [i, headC cell])
 	bk
 
-#bkPut : [[~b] [~next] ~tl] k [~entry] ?
-	k = 0 : [[entry, b], next]
-	[b, bkPut next (k - 1) entry]
+`plain-seat get walk: バケツ列の尾の番地を素の座から素の座へ渡し、開き直さない (旧パターン口は歩ごとにバケツと残りの背骨を写した)。末尾の空は旧 next と同じ bkNil の種で返す`
+#bkPut : bk k entry ?
+	k = 0 : [[entry, bk ' 0], bkTailL bk]
+	[bk ' 0, bkPut (bk ' 1) (k - 1) entry]
+
+bkTailL : bk ?
+	(bk ' 1) ' 0 : bk ' 1
+	bkNil
 
 #findBk : [~bk] [~acc] ?
 	acc ' 1 : findBkGo bk ((headW acc) % 64) acc
