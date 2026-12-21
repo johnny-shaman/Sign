@@ -286,7 +286,9 @@ typeOfIdx : s sb idx ?
 	(idx - sb - 56) % 10 = 1 | (idx - sb - 56) % 10 = 3 | (idx - sb - 56) % 10 = 9 : 127
 	126
 
+`8件ずつ1回の cat で足す (1件ごとの呼び出しは引数レコードと acc の spread コピーと cat コピーを項目ごとに払う。gen 段で localsGo 双子 96.8MB + cat 86.4MB。末尾の余りは1件ずつ)`
 localsGo : idx end s sb [~acc] ?
+	idx + 7 < end : localsGo (idx + 8) end s sb (cat acc [1, typeOfIdx s sb idx, 1, typeOfIdx s sb (idx + 1), 1, typeOfIdx s sb (idx + 2), 1, typeOfIdx s sb (idx + 3), 1, typeOfIdx s sb (idx + 4), 1, typeOfIdx s sb (idx + 5), 1, typeOfIdx s sb (idx + 6), 1, typeOfIdx s sb (idx + 7)])
 	idx < end : localsGo (idx + 1) end s sb (cat acc [1, typeOfIdx s sb idx])
 	acc
 
