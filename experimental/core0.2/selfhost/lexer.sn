@@ -29,8 +29,9 @@ noTab : (push [0] 0) ' 1~
 #convAll : [~s] ?
 	convGo s
 
+`512以下の列は convSpan の塊1つ分なので、len の歩きと範囲スライスを飛ばして直接塊にする (catL の断片の行は小さいのに毎回 len を払っていた。s ' 512 の present が長さ > 512 の証明)`
 convGo : [~s] ?
-	s ' 1 : convSpan s 0 (len s)
+	s ' 512 : convSpan s 0 (len s)
 	convBlock s 0
 
 convSpan : [~s] i n ?
@@ -56,8 +57,12 @@ convJoin : [[~cells] [~rest] ~x] [~tl] ?
 take32 : [a b c d e f g h i j k l m n o p q r s t u v w x y z a1 b1 c1 d1 e1 f1 ~rest] ?
 	[[a, [b, [c, [d, [e, [f, [g, [h, [i, [j, [k, [l, [m, [n, [o, [p, [q, [r, [s, [t, [u, [v, [w, [x, [y, [z, [a1, [b1, [c1, [d1, [e1, [f1, 0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]], rest, 0]
 
-`32要素以下の塊を1要素ずつ cons にする (スライスは1要素につき1回: 有無の判定は位置 get で済ます)`
+`32要素以下の塊を cons にする: 8個/4個まとめて字句の位置 get で受け、スライスは塊につき1回だけ (1要素ごとにスライスすると残り全体のコピーが二乗に膨れる。b ' 8 / b ' 4 の present が「まだ先が居る」証明で、空スライスの席は作らない。ちょうど8個/4個の所は tl で閉じる行が受ける)`
 cbFwd : [~b] [~tl] ?
+	b ' 8 : [b ' 0, [b ' 1, [b ' 2, [b ' 3, [b ' 4, [b ' 5, [b ' 6, [b ' 7, cbFwd b ' 8~ tl]]]]]]]]
+	b ' 7 : [b ' 0, [b ' 1, [b ' 2, [b ' 3, [b ' 4, [b ' 5, [b ' 6, [b ' 7, tl]]]]]]]]
+	b ' 4 : [b ' 0, [b ' 1, [b ' 2, [b ' 3, cbFwd b ' 4~ tl]]]]
+	b ' 3 : [b ' 0, [b ' 1, [b ' 2, [b ' 3, tl]]]]
 	b ' 1 : [b ' 0, cbFwd b ' 1~ tl]
 	b ' 0 : [b ' 0, tl]
 	tl
