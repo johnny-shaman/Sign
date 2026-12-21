@@ -275,7 +275,7 @@ localsGo : idx end s sb [~acc] ?
 	idx < end : localsGo (idx + 1) end s sb (cat acc [1, typeOfIdx s sb idx])
 	acc
 
-`型表は 16 件ずつの塊で作ってつなぐ (平たい列への cat の蓄積は長さの二乗に膨らむので、塊の中だけに閉じ込める)`
+`型表は 16 件ずつの塊で作ってつなぐ (平たい列への cat の蓄積は長さの二乗に膨らむので、塊の中だけに閉じ込める。塊が小さいので断片 cons + revCons/joinT は割に合わない: auto-gen5 で locals 込みは gen heap +52MB)`
 `(締めを [0] の列で返すと、コンパイル段ではそれが長さ1の列として残り、余分な 0 バイトが本体の頭に混ざるので、最後の塊で止める)`
 localsJoin : idx end s sb ?
 	idx + 16 >= end : (localsGo idx end s sb [0]) ' 1~
@@ -930,35 +930,39 @@ genProduct : [~sig] [~inputs] nd [~nmap] sb depth bd [~items] ?
 genProductGo : [~sig] [~inputs] nd [~nmap] sb depth bd [~items] n ?
 	catL [ic (16 * n), callB nd, ls (tgtL sb depth), genProdItems sig inputs nd nmap sb depth bd items 0, [66, 0], ls (cntL sb depth), genProdCount sig inputs nd nmap sb depth items 0, lg (cntL sb depth), [80, 4, 0, 66, 0, 65, 0, 5], genProdBuild sig inputs nd nmap sb depth items, coprodRowTail sb depth, [11]]
 
+`断片は cons に逆向きに積んで最後に revCons + joinT でつなぐ (平たい acc への cat の蓄積は acc 全体を項目ごとにコピーして二乗に膨らむ。genProdCountGo/genProdCopyGo も同形。acc は素の座: 空は acc ' 0 の present が無い事で見分け、戻りは旧と同じ [0, バイト列...] / 空は [0])`
 genProdItems : [~sig] [~inputs] nd [~nmap] sb depth bd [~cell] i ?
-	cell ' 1 : (genProdItemsGo sig inputs nd nmap sb depth bd cell i [0]) ' 1~
+	cell ' 1 : (genProdItemsGo sig inputs nd nmap sb depth bd cell i 0) ' 1~
 	(push [0] 0) ' 1~
 
-genProdItemsGo : [~sig] [~inputs] nd [~nmap] sb depth bd [~cell] i [~acc] ?
-	cell ' 1 : genProdItemsGo sig inputs nd nmap sb depth bd (tailC cell) (i + 1) (cat acc (genProdItem sig inputs nd nmap sb depth bd (headC cell) i))
-	acc
+genProdItemsGo : [~sig] [~inputs] nd [~nmap] sb depth bd [~cell] i acc ?
+	cell ' 1 : genProdItemsGo sig inputs nd nmap sb depth bd (tailC cell) (i + 1) [(genProdItem sig inputs nd nmap sb depth bd (headC cell) i), acc]
+	acc ' 0 : cat [0] (joinT (revCons acc))
+	[0]
 
 genProdItem : [~sig] [~inputs] nd [~nmap] sb depth bd [~item] i ?
 	catL [genExpr2 sig inputs nd nmap sb (depth + 1) bd item, stA sb depth, lgw (tgtL sb depth), lg (avL sb depth), storeB (16 * i), lgw (tgtL sb depth), lg (apL sb depth), byte 173, storeB (16 * i + 8)]
 
 genProdCount : [~sig] [~inputs] nd [~nmap] sb depth [~cell] i ?
-	cell ' 1 : (genProdCountGo sig inputs nd nmap sb depth cell i [0]) ' 1~
+	cell ' 1 : (genProdCountGo sig inputs nd nmap sb depth cell i 0) ' 1~
 	(push [0] 0) ' 1~
 
-genProdCountGo : [~sig] [~inputs] nd [~nmap] sb depth [~cell] i [~acc] ?
-	cell ' 1 : genProdCountGo sig inputs nd nmap sb depth (tailC cell) (i + 1) (cat acc catL [lg (cntL sb depth), lg (tgtL sb depth), loadB (16 * i + 8), byte 124, ls (cntL sb depth)])
-	acc
+genProdCountGo : [~sig] [~inputs] nd [~nmap] sb depth [~cell] i acc ?
+	cell ' 1 : genProdCountGo sig inputs nd nmap sb depth (tailC cell) (i + 1) [(catL [lg (cntL sb depth), lg (tgtL sb depth), loadB (16 * i + 8), byte 124, ls (cntL sb depth)]), acc]
+	acc ' 0 : cat [0] (joinT (revCons acc))
+	[0]
 
 genProdBuild : [~sig] [~inputs] nd [~nmap] sb depth [~items] ?
 	catL [lg (cntL sb depth), [66, 1, 124, 66, 8, 126], callB nd, ls (dstL sb depth), lgw (dstL sb depth), lg (cntL sb depth), [55, 0, 0], lg (dstL sb depth), [66, 8, 124], ls (srcL sb depth), genProdCopy sig inputs nd nmap sb depth items 0]
 
 genProdCopy : [~sig] [~inputs] nd [~nmap] sb depth [~cell] i ?
-	cell ' 1 : (genProdCopyGo sig inputs nd nmap sb depth cell i [0]) ' 1~
+	cell ' 1 : (genProdCopyGo sig inputs nd nmap sb depth cell i 0) ' 1~
 	(push [0] 0) ' 1~
 
-genProdCopyGo : [~sig] [~inputs] nd [~nmap] sb depth [~cell] i [~acc] ?
-	cell ' 1 : genProdCopyGo sig inputs nd nmap sb depth (tailC cell) (i + 1) (cat acc (genProdCopyItem sb depth i))
-	acc
+genProdCopyGo : [~sig] [~inputs] nd [~nmap] sb depth [~cell] i acc ?
+	cell ' 1 : genProdCopyGo sig inputs nd nmap sb depth (tailC cell) (i + 1) [(genProdCopyItem sb depth i), acc]
+	acc ' 0 : cat [0] (joinT (revCons acc))
+	[0]
 
 genProdCopyItem : sb depth i ?
 	catL [lg (tgtL sb depth), loadB (16 * i + 8), [80, 69, 4, 64], lgw (srcL sb depth), lg (tgtL sb depth), loadB (16 * i), [55, 0, 0], lg (srcL sb depth), [66, 8, 124], ls (srcL sb depth), [11]]
