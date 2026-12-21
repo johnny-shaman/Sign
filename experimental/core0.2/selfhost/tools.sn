@@ -150,25 +150,26 @@ appendCGo : cell x ?
 #revCons : [~cell] ?
 	revJoin cell 0
 
-revJoin : [~cell] [~acc] ?
+`revJoin の鎖は尾のアドレスを素の座から素の座へ渡す (開き直すと背骨のコピーが歩くたびに積もる)。cell ' 1 の present がセルの存在の証明`
+revJoin : cell acc ?
 	cell ' 1 : revJoin (dropC cell 256) (joinC (revBlock cell 256) acc)
 	acc
 
-revBlock : [~cell] n ?
+revBlock : cell n ?
 	revBlockGo cell n 0
 
-#revBlockGo : [~cell] n [~acc] ?
-	cell ' 1 & n > 0 : revBlockGo (tailC cell) (n - 1) [headC cell, acc]
+#revBlockGo : cell n acc ?
+	cell ' 1 & n > 0 : revBlockGo (cell ' 1) (n - 1) [cell ' 0, acc]
 	acc
 
-`cons 列どうしを繋ぐ (a の後ろに b)`
-#joinC : [~a] [~b] ?
-	a ' 1 : [headC a, joinC (tailC a) b]
+`cons 列どうしを繋ぐ (a の後ろに b)。尾は素の座で歩く`
+#joinC : a b ?
+	a ' 1 : [a ' 0, joinC (a ' 1) b]
 	b
 
-`cons の列を n セル落とす`
-#dropC : [~cell] n ?
-	cell ' 1 & n > 0 : dropC (tailC cell) (n - 1)
+`cons の列を n セル落とす。尾は素の座で歩く`
+#dropC : cell n ?
+	cell ' 1 & n > 0 : dropC (cell ' 1) (n - 1)
 	cell
 
 `cons の列の末尾に足す (空の列 0 にも足せる)`
