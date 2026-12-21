@@ -67,6 +67,55 @@ cbFwd : [~b] [~tl] ?
 	b ' 0 : [b ' 0, tl]
 	tl
 
+
+`catL 専用の変換: 要素ごとの cons ではなく、8要素ずつ cat8F/cat4FF で塊にして cons する (catL の行はバイト展開で要素が個々のバイトになり、要素ごとの cons セルが gen 段に 446MB 残っていた。塊の cons は要素数の 1/8。断片要素は cat8F/cat4FF の spread 座が溶かし、バイト要素はそのまま残る。lexAll の convAll は文字ごとの cons が要るので不変)`
+#convAllF : [~s] ?
+	convGoF s
+
+convGoF : [~s] ?
+	s ' 512 : convSpanF s 0 (len s)
+	convBlockF s 0
+
+convSpanF : [~s] i n ?
+	n > 512 : convChunkF s i (i + 511) (i + 512) (n - 512)
+	convLastF s i (i + n - 1)
+
+convChunkF : [~s] i j k m ?
+	convBlockF (s ' [i ~ j]) convSpanF s k m
+
+convLastF : [~s] i j ?
+	convBlockF (s ' [i ~ j]) 0
+
+convBlockF : [~b] [~tl] ?
+	b ' 32 : convJoinF (take32F b) tl
+	cbFwdF b tl
+
+convJoinF : [[~cells] [~rest] ~x] [~tl] ?
+	joinW cells convBlockF rest tl
+
+take32F : [a b c d e f g h i j k l m n o p q r s t u v w x y z a1 b1 c1 d1 e1 f1 ~rest] ?
+	[[cat8F a b c d e f g h, [cat8F i j k l m n o p, [cat8F q r s t u v w x, [cat8F y z a1 b1 c1 d1 e1 f1, 0]]]], rest, 0]
+
+cbFwdF : [~b] [~tl] ?
+	b ' 8 : [cat8F (b ' 0) (b ' 1) (b ' 2) (b ' 3) (b ' 4) (b ' 5) (b ' 6) (b ' 7), cbFwdF b ' 8~ tl]
+	b ' 7 : [cat8F (b ' 0) (b ' 1) (b ' 2) (b ' 3) (b ' 4) (b ' 5) (b ' 6) (b ' 7), tl]
+	b ' 4 : [cat4F (b ' 0) (b ' 1) (b ' 2) (b ' 3), cbFwdF b ' 4~ tl]
+	b ' 3 : [cat4F (b ' 0) (b ' 1) (b ' 2) (b ' 3), tl]
+	b ' 2 : [cat (cat (b ' 0) (b ' 1)) (b ' 2), tl]
+	b ' 1 : [cat (b ' 0) (b ' 1), tl]
+	b ' 0 : [catChunk (b ' 0), tl]
+	tl
+
+
+cat4F : [~a] [~b] [~c] [~d] ?
+	a b c d
+
+cat8F : [~a] [~b] [~c] [~d] [~e] [~f] [~g] [~h] ?
+	a b c d e f g h
+
+catChunk : [~c] ?
+	c
+
 `字句解析の状態は1つの列に pack して、座のパターンで開く: [トークン列, 名前表, 残りの文字]`
 `(!_ の残りを口に渡すと消えてしまうので、pack の中の要素として落とす。`
 ` pack への get の連なりはコンパイル段では種が落ちるので、名前で受ける。`

@@ -12,7 +12,7 @@ parser@~
 
 `バイト列の断片 (積で並べたもの) を全部つなぐ`
 catL : [~s] ?
-	s ' 0 : joinT (convAll s)
+	s ' 0 : joinT (convAllF s)
 	(push [0] 0) ' 1~
 
 `基本のバイト断片`
