@@ -3636,13 +3636,11 @@ rwMaskOf : did [~gates] [~needed] ?
 fnRawA : [~sig] id ?
 	fnRawAGo sig id
 
-fnRawAGo : [~cell] id ?
-	cell ' 1 : fnRawAStep cell id
+`sig の列は素の座で歩く: (cell ' 1) ' 1 の present が「次の項が居る」証明で、尾アドレスを素の座から素の座へ渡す (spread 座と headC/tailC は歩くたびに背骨をコピーして二乗に膨れる)。項の欄は get で読み、戻りレコードは当たった時だけ組む`
+fnRawAGo : cell id ?
+	(cell ' 0) ' 0 = id : [(cell ' 0) ' 3, (cell ' 0) ' 1, (cell ' 0) ' 4, (cell ' 0) ' 5, defMaskEntry (cell ' 0)]
+	(cell ' 1) ' 1 : fnRawAGo (cell ' 1) id
 	[-1, -1, 0, 0, 0]
-
-fnRawAStep : [~cell] id ?
-	(headC cell) ' 0 = id : [(headC cell) ' 3, (headC cell) ' 1, (headC cell) ' 4, (headC cell) ' 5, defMaskEntry (headC cell)]
-	fnRawAGo (tailC cell) id
 
 `門の包み: 門のある口だけ背骨をコピーして生の双子を呼ぶ。作業領域は present を受ける i32 局所1個`
 genGateWrapper : arity mask rawIdx nd ?
