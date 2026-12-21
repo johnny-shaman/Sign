@@ -78,9 +78,11 @@ codesGo : [~cell] [~acc] ?
 genExport : [~tab] [~def] i ?
 	cat (cat (cat (uleb countC (nthC tab (def ' 0 - 1))) ((codesGo (nthC tab (def ' 0 - 1)) ((push [0] 0) ' 1~)) ' 1~)) [0]) (uleb i)
 
-genExports : [~tab] [~cell] i [~acc] ?
-	cell ' 1 : genExports tab (tailC cell) (i + 1) (cat acc genExport tab (headC cell) i)
-	acc
+`断片は cons に逆向きに積んで最後に revCons + joinT でつなぐ (平たい acc への cat の蓄積は acc 全体を項目ごとにコピーして二乗に膨らむ。genConsItemsNSGo/genCopyItemsGo も同形。acc は素の座: 空は acc ' 0 の present が無い事で見分け、戻りは旧と同じ [0, バイト列...] / 空は [0])`
+genExports : [~tab] [~cell] i acc ?
+	cell ' 1 : genExports tab (tailC cell) (i + 1) [genExport tab (headC cell) i, acc]
+	acc ' 0 : cat [0] (joinT (revCons acc))
+	[0]
 
 section : id [~content] ?
 	cat (cat [id] (uleb (len content))) content
@@ -875,12 +877,13 @@ genConstructNSGo : [~sig] [~inputs] nd [~nmap] sb depth bd [~items] n ?
 	catL [ic (32 * n), callB nd, ls (tgtL sb depth), genConsItemsNS sig inputs nd nmap sb depth bd items 0, [66, 0], ls (cntL sb depth), genConsTotal sig inputs nd nmap sb depth items 0, lg (cntL sb depth), [80, 4, 0, 66, 0, 65, 0, 5], genConsBuild sig inputs nd nmap sb depth items, coprodRowTail sb depth, [11]]
 
 genConsItemsNS : [~sig] [~inputs] nd [~nmap] sb depth bd [~cell] i ?
-	cell ' 1 : (genConsItemsNSGo sig inputs nd nmap sb depth bd cell i [0]) ' 1~
+	cell ' 1 : (genConsItemsNSGo sig inputs nd nmap sb depth bd cell i 0) ' 1~
 	(push [0] 0) ' 1~
 
-genConsItemsNSGo : [~sig] [~inputs] nd [~nmap] sb depth bd [~cell] i [~acc] ?
-	cell ' 1 : genConsItemsNSGo sig inputs nd nmap sb depth bd (tailC cell) (i + 1) (cat acc (genConsItemNS sig inputs nd nmap sb depth bd (headC cell) i))
-	acc
+genConsItemsNSGo : [~sig] [~inputs] nd [~nmap] sb depth bd [~cell] i acc ?
+	cell ' 1 : genConsItemsNSGo sig inputs nd nmap sb depth bd (tailC cell) (i + 1) [genConsItemNS sig inputs nd nmap sb depth bd (headC cell) i, acc]
+	acc ' 0 : cat [0] (joinT (revCons acc))
+	[0]
 
 genConsItemNS : [~sig] [~inputs] nd [~nmap] sb depth bd [~item] i ?
 	catL [genExpr2 sig inputs nd nmap sb (depth + 1) bd item, stA sb depth, genConsModeNS sb depth, genConsStore sb depth i]
@@ -900,12 +903,13 @@ genConsBuild : [~sig] [~inputs] nd [~nmap] sb depth [~items] ?
 	catL [lg (cntL sb depth), [66, 1, 124, 66, 8, 126], callB nd, ls (dstL sb depth), lgw (dstL sb depth), lg (cntL sb depth), [55, 0, 0], lg (dstL sb depth), [66, 8, 124], ls (srcL sb depth), genCopyItems sig inputs nd nmap sb depth items 0]
 
 genCopyItems : [~sig] [~inputs] nd [~nmap] sb depth [~cell] i ?
-	cell ' 1 : (genCopyItemsGo sig inputs nd nmap sb depth cell i [0]) ' 1~
+	cell ' 1 : (genCopyItemsGo sig inputs nd nmap sb depth cell i 0) ' 1~
 	(push [0] 0) ' 1~
 
-genCopyItemsGo : [~sig] [~inputs] nd [~nmap] sb depth [~cell] i [~acc] ?
-	cell ' 1 : genCopyItemsGo sig inputs nd nmap sb depth (tailC cell) (i + 1) (cat acc (genCopyItem sb depth i))
-	acc
+genCopyItemsGo : [~sig] [~inputs] nd [~nmap] sb depth [~cell] i acc ?
+	cell ' 1 : genCopyItemsGo sig inputs nd nmap sb depth (tailC cell) (i + 1) [genCopyItem sb depth i, acc]
+	acc ' 0 : cat [0] (joinT (revCons acc))
+	[0]
 
 genCopyItem : sb depth i ?
 	catL [lg (tgtL sb depth), loadB (32 * i + 24), [66, 2, 81, 4, 64], genCopySplice sb depth i, [5], lg (tgtL sb depth), loadB (32 * i + 24), [66, 1, 81, 4, 64], genCopySingle sb depth i, [11, 11]]
@@ -3802,7 +3806,7 @@ genGlobalContent : [~sig] ?
 	cat [6, 126, 1, 66] (cat (sleb 65536) (cat [11, 126, 1, 66] (cat (sleb (8589934592 - 8 * (2 * (maxArityGo sig 0) + 4))) [11, 127, 1, 65, 0, 11, 127, 1, 65, 0, 11, 126, 1, 66, 0, 11, 126, 1, 66, 128, 252, 3, 11])))
 
 genExportsContent : [~ds] [~tab] ?
-	cat (uleb ((countC ds) + 1)) (cat [6, 109, 101, 109, 111, 114, 121, 2, 0] ((genExports tab ds 0 [0]) ' 1~))
+	cat (uleb ((countC ds) + 1)) (cat [6, 109, 101, 109, 111, 114, 121, 2, 0] ((genExports tab ds 0 0) ' 1~))
 
 genCodesContent : [~ds] [~pats] [~sig] [~nv] [~inputs] [~memos] nv0 [~subs] fold ?
 	cat (uleb ((countC ds) + nv0 + 13)) (cat (genCodesJoin (genCodesGo sig ds ds pats ((countC ds) + nv0) nv inputs memos 0 0 subs fold)) (genHelpers ((countC ds) + nv0)))
