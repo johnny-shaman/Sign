@@ -3207,18 +3207,29 @@ hlMemoFlag : [~memos] did ?
 hlLookup : [~bk] id ?
 	hlLookupGo bk (id % 64) id
 
-`plain-seat get walk: 尾と入口の番地を素の座から素の座へ渡し、開き直さない。cell ' 1 の present が入口の存在の証明`
+`plain-seat get walk を8項まとめて1回の呼び出しで見る (fnIdxGo 同形): 歩ごとの確保は再帰呼び出しの引数レコードで、素の座 get 自体は確保しない。バケツ列は k の行で、バケツ内は入口が居ない所の get が void で行が落ちるので、末尾の境界は present の連なりがそのまま証明になる`
 hlLookupGo : cell k id ?
 	k = 0 : hlLookupIn (cell ' 0) id
-	hlLookupGo (cell ' 1) (k - 1) id
+	k = 1 : hlLookupIn ((cell ' 1) ' 0) id
+	k = 2 : hlLookupIn (((cell ' 1) ' 1) ' 0) id
+	k = 3 : hlLookupIn ((((cell ' 1) ' 1) ' 1) ' 0) id
+	k = 4 : hlLookupIn (((((cell ' 1) ' 1) ' 1) ' 1) ' 0) id
+	k = 5 : hlLookupIn ((((((cell ' 1) ' 1) ' 1) ' 1) ' 1) ' 0) id
+	k = 6 : hlLookupIn (((((((cell ' 1) ' 1) ' 1) ' 1) ' 1) ' 1) ' 0) id
+	k = 7 : hlLookupIn ((((((((cell ' 1) ' 1) ' 1) ' 1) ' 1) ' 1) ' 1) ' 0) id
+	hlLookupGo ((((((((cell ' 1) ' 1) ' 1) ' 1) ' 1) ' 1) ' 1) ' 1) (k - 8) id
 
 hlLookupIn : cell id ?
-	cell ' 1 : hlLookupStep (cell ' 0) cell id
+	((cell ' 0) ' 0) = id : [(cell ' 0) ' 0, (cell ' 0) ' 1, (cell ' 0) ' 2, (cell ' 0) ' 3, (cell ' 0) ' 4]
+	(((cell ' 1) ' 0) ' 0) = id : [((cell ' 1) ' 0) ' 0, ((cell ' 1) ' 0) ' 1, ((cell ' 1) ' 0) ' 2, ((cell ' 1) ' 0) ' 3, ((cell ' 1) ' 0) ' 4]
+	((((cell ' 1) ' 1) ' 0) ' 0) = id : [(((cell ' 1) ' 1) ' 0) ' 0, (((cell ' 1) ' 1) ' 0) ' 1, (((cell ' 1) ' 1) ' 0) ' 2, (((cell ' 1) ' 1) ' 0) ' 3, (((cell ' 1) ' 1) ' 0) ' 4]
+	(((((cell ' 1) ' 1) ' 1) ' 0) ' 0) = id : [((((cell ' 1) ' 1) ' 1) ' 0) ' 0, ((((cell ' 1) ' 1) ' 1) ' 0) ' 1, ((((cell ' 1) ' 1) ' 1) ' 0) ' 2, ((((cell ' 1) ' 1) ' 1) ' 0) ' 3, ((((cell ' 1) ' 1) ' 1) ' 0) ' 4]
+	((((((cell ' 1) ' 1) ' 1) ' 1) ' 0) ' 0) = id : [(((((cell ' 1) ' 1) ' 1) ' 1) ' 0) ' 0, (((((cell ' 1) ' 1) ' 1) ' 1) ' 0) ' 1, (((((cell ' 1) ' 1) ' 1) ' 1) ' 0) ' 2, (((((cell ' 1) ' 1) ' 1) ' 1) ' 0) ' 3, (((((cell ' 1) ' 1) ' 1) ' 1) ' 0) ' 4]
+	(((((((cell ' 1) ' 1) ' 1) ' 1) ' 1) ' 0) ' 0) = id : [((((((cell ' 1) ' 1) ' 1) ' 1) ' 1) ' 0) ' 0, ((((((cell ' 1) ' 1) ' 1) ' 1) ' 1) ' 0) ' 1, ((((((cell ' 1) ' 1) ' 1) ' 1) ' 1) ' 0) ' 2, ((((((cell ' 1) ' 1) ' 1) ' 1) ' 1) ' 0) ' 3, ((((((cell ' 1) ' 1) ' 1) ' 1) ' 1) ' 0) ' 4]
+	((((((((cell ' 1) ' 1) ' 1) ' 1) ' 1) ' 1) ' 0) ' 0) = id : [(((((((cell ' 1) ' 1) ' 1) ' 1) ' 1) ' 1) ' 0) ' 0, (((((((cell ' 1) ' 1) ' 1) ' 1) ' 1) ' 1) ' 0) ' 1, (((((((cell ' 1) ' 1) ' 1) ' 1) ' 1) ' 1) ' 0) ' 2, (((((((cell ' 1) ' 1) ' 1) ' 1) ' 1) ' 1) ' 0) ' 3, (((((((cell ' 1) ' 1) ' 1) ' 1) ' 1) ' 1) ' 0) ' 4]
+	(((((((((cell ' 1) ' 1) ' 1) ' 1) ' 1) ' 1) ' 1) ' 0) ' 0) = id : [((((((((cell ' 1) ' 1) ' 1) ' 1) ' 1) ' 1) ' 1) ' 0) ' 0, ((((((((cell ' 1) ' 1) ' 1) ' 1) ' 1) ' 1) ' 1) ' 0) ' 1, ((((((((cell ' 1) ' 1) ' 1) ' 1) ' 1) ' 1) ' 1) ' 0) ' 2, ((((((((cell ' 1) ' 1) ' 1) ' 1) ' 1) ' 1) ' 1) ' 0) ' 3, ((((((((cell ' 1) ' 1) ' 1) ' 1) ' 1) ' 1) ' 1) ' 0) ' 4]
+	((((((((cell ' 1) ' 1) ' 1) ' 1) ' 1) ' 1) ' 1) ' 1) ' 1 : hlLookupIn ((((((((cell ' 1) ' 1) ' 1) ' 1) ' 1) ' 1) ' 1) ' 1) id
 	[-1, -1, 0, 0, 0]
-
-hlLookupStep : entry cell id ?
-	(entry ' 0) = id : [entry ' 0, entry ' 1, entry ' 2, entry ' 3, entry ' 4]
-	hlLookupIn (cell ' 1) id
 
 hlFix : [~ds] [~pats] [~sig] [~gates] [~needed] [~bk] ?
 	hlFixTest ds pats sig gates needed (hlRound ds pats sig gates needed bk bkEmpty 0)
