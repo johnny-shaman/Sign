@@ -24,6 +24,10 @@ catL : [~s] ?
 	s ' 0 : joinT (convAllF s)
 	(push [0] 0) ' 1~
 
+`入れ子の cat は中身を2回コピーする: 3断片は cat3F で1回だけつなぐ (codeEntry の本体と genCodesContent の符号列)`
+cat3F : [~a] [~b] [~c] ?
+	a b c
+
 cat9F : [~a] [~b] [~c] [~d] [~e] [~f] [~g] [~h] [~i] ?
 	a b c d e f g h i
 
@@ -1325,7 +1329,7 @@ cseRewriteRowV : [~sig] [tag [~v] ~tl] [~cond] depth ?
 
 `==== 内部ヘルパ関数 (定義関数の後ろに並ぶ) ====`
 codeEntry : [~bytes] ?
-	cat (uleb ((len bytes) + 1)) (cat bytes [11])
+	cat3F (uleb ((len bytes) + 1)) bytes [11]
 
 `ヒープは双方向リスト: レコード基底の前に [prev, next, slots|pin<<62] の節ヘッダ24バイト。global 4=heapTail (末尾の節)、5=heapFree (64バケツの基底65024、sinkはその直前65016)。allocは正確な大きさの自由リスト (slots&63) を分岐なしselectで探し、外れればbump、末尾へ繋ぐ。引数はバイト数、戻りは基底`
 helperAlloc : [2, 7, 126, 1, 127, 32, 0, 66, 3, 136, 33, 1, 66, 1, 32, 1, 32, 1, 80, 28, 1, 126, 33, 1, 35, 5, 32, 1, 66, 63, 131, 66, 3, 134, 124, 33, 2, 32, 2, 41, 3, 0, 33, 3, 35, 5, 66, 8, 125, 32, 3, 32, 3, 80, 28, 1, 126, 33, 4, 32, 4, 41, 3, 16, 66, 255, 255, 255, 255, 255, 255, 255, 255, 63, 131, 32, 1, 81, 32, 3, 80, 69, 113, 33, 8, 32, 2, 32, 4, 41, 3, 8, 32, 3, 32, 8, 28, 1, 126, 55, 3, 0, 32, 3, 35, 0, 32, 8, 28, 1, 126, 33, 5, 35, 0, 35, 0, 66, 24, 124, 32, 1, 66, 3, 134, 124, 32, 8, 28, 1, 126, 36, 0, 35, 4, 33, 6, 32, 5, 32, 6, 55, 3, 0, 32, 5, 66, 0, 55, 3, 8, 32, 5, 32, 1, 55, 3, 16, 35, 5, 66, 8, 125, 32, 6, 66, 8, 124, 32, 6, 80, 28, 1, 126, 32, 5, 55, 3, 0, 32, 5, 36, 4, 32, 5, 66, 24, 124]
@@ -3904,7 +3908,7 @@ genExportsContent : [~ds] [~tab] ?
 	cat (uleb ((countC ds) + 1)) (cat [6, 109, 101, 109, 111, 114, 121, 2, 0] ((genExports tab ds 0 0) ' 1~))
 
 genCodesContent : [~ds] [~pats] [~sig] [~nv] [~inputs] [~memos] nv0 [~subs] fold ?
-	cat (uleb ((countC ds) + nv0 + 13)) (cat (genCodesJoin (genCodesGo sig ds ds pats ((countC ds) + nv0) nv inputs memos 0 0 subs fold)) (genHelpers ((countC ds) + nv0)))
+	cat3F (uleb ((countC ds) + nv0 + 13)) (genCodesJoin (genCodesGo sig ds ds pats ((countC ds) + nv0) nv inputs memos 0 0 subs fold)) (genHelpers ((countC ds) + nv0))
 
 #genModule2 : [~defs] [~pats] [~sig] [~tab] ?
 	defs ' 1 : genModuleGo3 defs pats sig tab (inputsListPats defs pats sig tab) 1
