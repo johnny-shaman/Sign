@@ -788,7 +788,7 @@ function chunkToItems(chunk: string, line: number, defs: ReadonlyMap<string, Def
 // ---------------------------------------------------------------------------
 
 /** The fields of a structure tree, looking through brackets and names. */
-function structFieldsOf(tree: Tree, defs: ReadonlyMap<string, DefEntry>, seen: ReadonlySet<string> = new Set()): readonly StructField[] | undefined {
+function structFieldsOf(tree: Tree, defs: ReadonlyMap<string, DefEntry>, seen: Set<string> = new Set()): readonly StructField[] | undefined {
   switch (tree.type) {
     case "struct":
       return tree.fields;
@@ -797,7 +797,9 @@ function structFieldsOf(tree: Tree, defs: ReadonlyMap<string, DefEntry>, seen: R
     case "name": {
       if (seen.has(tree.text)) return undefined;
       const def = defs.get(tree.text);
-      return def === undefined ? undefined : structFieldsOf(def.tree, defs, new Set([...seen, tree.text]));
+      if (def === undefined) return undefined;
+      seen.add(tree.text);
+      try { return structFieldsOf(def.tree, defs, seen); } finally { seen.delete(tree.text); }
     }
     default:
       return undefined;
@@ -880,7 +882,7 @@ function kindOf(tree: Tree, defs: ReadonlyMap<string, DefEntry>): Kind {
  *  (plainArity is the narrower count for plain heads, used
  *  by the hole rules; this one also follows compositions
  *  and gets only as far as their head.) */
-function remainingArity(tree: Tree, defs: ReadonlyMap<string, DefEntry>, seen: ReadonlySet<string> = new Set()): number | undefined {
+function remainingArity(tree: Tree, defs: ReadonlyMap<string, DefEntry>, seen: Set<string> = new Set()): number | undefined {
   switch (tree.type) {
     case "lambda":
       return tree.rows !== undefined ? tree.rows.length : tree.seats !== undefined ? tree.seats.length : tree.pattern !== undefined ? 1 : tree.params.length;
@@ -895,7 +897,8 @@ function remainingArity(tree: Tree, defs: ReadonlyMap<string, DefEntry>, seen: R
       const def = defs.get(tree.text);
       if (def === undefined) return undefined;
       if (def.arity !== undefined) return def.arity;
-      return remainingArity(def.tree, defs, new Set([...seen, tree.text]));
+      seen.add(tree.text);
+      try { return remainingArity(def.tree, defs, seen); } finally { seen.delete(tree.text); }
     }
     case "apply": {
       const head = remainingArity(tree.fn, defs, seen);
@@ -937,7 +940,7 @@ function arityOf(tree: Tree, defs: ReadonlyMap<string, DefEntry>): number {
  * not a plain head and cannot take holes (R16). Undefined when the
  * tree is not a plain function.
  */
-function plainArity(tree: Tree, defs: ReadonlyMap<string, DefEntry>, seen: ReadonlySet<string> = new Set()): number | undefined {
+function plainArity(tree: Tree, defs: ReadonlyMap<string, DefEntry>, seen: Set<string> = new Set()): number | undefined {
   switch (tree.type) {
     case "lambda":
       // A parameter-block function is not a plain head: its open
@@ -948,7 +951,9 @@ function plainArity(tree: Tree, defs: ReadonlyMap<string, DefEntry>, seen: Reado
     case "name": {
       if (seen.has(tree.text)) return undefined;
       const def = defs.get(tree.text);
-      return def === undefined ? undefined : plainArity(def.tree, defs, new Set([...seen, tree.text]));
+      if (def === undefined) return undefined;
+      seen.add(tree.text);
+      try { return plainArity(def.tree, defs, seen); } finally { seen.delete(tree.text); }
     }
     case "apply": {
       const head = plainArity(tree.fn, defs, seen);
@@ -1017,7 +1022,7 @@ function entryTree(entry: StackEntry): Tree {
 
 /** The pattern of a bracket-function head, looking through names
  *  and brackets (undefined for anything else). */
-function headPattern(tree: Tree, defs: ReadonlyMap<string, DefEntry>, seen: ReadonlySet<string> = new Set()): readonly PatternElem[] | undefined {
+function headPattern(tree: Tree, defs: ReadonlyMap<string, DefEntry>, seen: Set<string> = new Set()): readonly PatternElem[] | undefined {
   switch (tree.type) {
     case "lambda":
       return tree.pattern;
@@ -1026,7 +1031,9 @@ function headPattern(tree: Tree, defs: ReadonlyMap<string, DefEntry>, seen: Read
     case "name": {
       if (seen.has(tree.text)) return undefined;
       const def = defs.get(tree.text);
-      return def === undefined ? undefined : headPattern(def.tree, defs, new Set([...seen, tree.text]));
+      if (def === undefined) return undefined;
+      seen.add(tree.text);
+      try { return headPattern(def.tree, defs, seen); } finally { seen.delete(tree.text); }
     }
     default:
       return undefined;
@@ -1589,8 +1596,9 @@ const PLACE_SHIFT_OPS = new Set(["+", "-", "&&", "||", ";;", "<<", ">>"]);
 export function classifyPlace(
   tree: Tree,
   resolve: (name: string) => Tree | undefined,
-  seen: ReadonlySet<string> = new Set(),
+  seenIn: ReadonlySet<string> = new Set(),
 ): PlaceKind {
+  const seen: Set<string> = seenIn instanceof Set ? seenIn : new Set(seenIn);
   switch (tree.type) {
     case "literal":
       return /^0x[0-9A-Fa-f]+$/.test(tree.text) || /^[0-9]+x[0-9A-Fa-f]+$/.test(tree.text)
@@ -1604,9 +1612,9 @@ export function classifyPlace(
     case "name": {
       if (seen.has(tree.text)) return "unknown";
       const target = resolve(tree.text);
-      return target === undefined
-        ? "unknown"
-        : classifyPlace(target, resolve, new Set([...seen, tree.text]));
+      if (target === undefined) return "unknown";
+      seen.add(tree.text);
+      try { return classifyPlace(target, resolve, seen); } finally { seen.delete(tree.text); }
     }
     case "infix": {
       if (!PLACE_SHIFT_OPS.has(tree.op)) return "unknown";
