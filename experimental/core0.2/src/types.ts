@@ -264,7 +264,7 @@ function addrOf(at?: string): Type {
  *  address as written, or a name whose type is one.
  *  A `$name` spelling is a function's address — the
  *  pointed map's own domain — not a ledger key. */
-function addressKeyOf(tree: Tree, env: ReadonlyMap<string, Type>): string | undefined {
+function addressKeyOf(tree: Tree, env: Env): string | undefined {
   const s = addressSpelling(tree);
   if (s !== undefined) return /^[0-9]/.test(s) ? s : undefined;
   if (tree.type === "bracket") return addressKeyOf(tree.inner, env);
@@ -721,12 +721,61 @@ function collectPins(body: Tree | BlockBody, env: Env, params: ReadonlySet<strin
 type Pointed = ReadonlyMap<string, Type>;
 const NO_POINTED: Pointed = new Map();
 
-type Env = ReadonlyMap<string, Type>;
+/** The names in scope and their types. Reads are `get`/`has`
+ *  only; iteration exists for the one place that must flatten
+ *  an env into a mutable map (solve). A plain Map is an Env. */
+interface Env {
+  get(name: string): Type | undefined;
+  has(name: string): boolean;
+  [Symbol.iterator](): IterableIterator<readonly [string, Type]>;
+}
+
+/** A child scope as an overlay: only the newly bound names
+ *  are stored, and a read that misses here falls through to
+ *  the parent. Copying the whole parent map per lambda (and
+ *  per defaulted mouth, whose bind grows row by row) made
+ *  every mouth pay for every definition in the file; the
+ *  overlay pays only for its own bind. The later binding of
+ *  a repeated name wins, as the map copy's `set` order did. */
+class ChildEnv implements Env {
+  private readonly own: ReadonlyMap<string, Type>;
+
+  constructor(
+    private readonly parent: Env,
+    bind: readonly (readonly [string, Type])[],
+  ) {
+    this.own = new Map(bind);
+  }
+
+  get(name: string): Type | undefined {
+    let env: Env = this;
+    while (env instanceof ChildEnv) {
+      const t = env.own.get(name);
+      if (t !== undefined) return t;
+      env = env.parent;
+    }
+    return env.get(name);
+  }
+
+  has(name: string): boolean {
+    let env: Env = this;
+    while (env instanceof ChildEnv) {
+      if (env.own.has(name)) return true;
+      env = env.parent;
+    }
+    return env.has(name);
+  }
+
+  *[Symbol.iterator](): IterableIterator<readonly [string, Type]> {
+    yield* this.own;
+    for (const entry of this.parent) {
+      if (!this.own.has(entry[0])) yield entry;
+    }
+  }
+}
 
 function childEnv(env: Env, bind: readonly (readonly [string, Type])[]): Env {
-  const next = new Map(env);
-  for (const [name, t] of bind) next.set(name, t);
-  return next;
+  return bind.length === 0 ? env : new ChildEnv(env, bind);
 }
 
 /** Solve a set of named trees against each other (definitions,
