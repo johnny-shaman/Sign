@@ -75,12 +75,13 @@
 | 8 | `==` | Infix | equal | Equal | Structural equality | `!_` (Absorbing) | `!_` (Absorbing) |
 | 8 | `!==` | Infix | xnot_equal | Not equal | Structural inequality | Right operand $X$ (Identity) | Left operand $X$ (Identity) |
 | 9 | `,` | Infix* | product | Product (Structural) | Right-associative list construction | Identity | Identity |
-| 10.0 | ` ` | `Atom \| List \| Struct` Infix `Atom \| List \| Struct` | construct | Juxtapose | Structural construction | Identity | Identity |
-| 10.1 | ` ` | `Atom \| List \| Struct` Infix `Atom \| List \| Struct` (different levels, or a `Struct` involved) | push / unshift | Juxtapose | Raises the shallower side one level at a time to the level of the deepest term and then joins, so the shallower side is added **as one element** of the deeper one (`0 [1 2 3]` is `[0 1 2 3]`; `m [5 6]` with `m : 1 2 , 3 4` gains one row). A struct does not merge its fields; it is one element of the sequence | Identity | Identity |
-| 10.2 | ` ` | `List` Infix `List` (same level) | concat | Juxtapose | Joins terms of the same level **flat** (`xs ys` with `xs : 1 2` and `ys : 3 4` is `[1 2 3 4]`) | Identity | Identity |
-| 10.3 | ` ` | `Atom \| List \| Struct` Infix `Lambda` | ~~apply~~ | ~~Reverse apply~~ | ~~Function application~~ (old spec: reverse application abolished, alpha1 R47; the two Unit columns are not decided here) | Identity | Identity |
-| 10.4 | ` ` | `Lambda` Infix `Atom \| List \| Struct` | apply | Apply | Function application | Identity | Identity |
-| 10.5 | ` ` | `Lambda` Infix `Lambda` | compose | Left-associative composition | Function composition | Identity | Identity |
+| 10.0 | `  ` | Infix (two or more spaces) | group | Separate (split into groups) | A coproduct one binding level below the single-space coproduct. Each group cut out by two or more spaces is read first, and the groups' results are joined by the same rules as a single space (10.1–10.6): `+ 2  * 4  5` is `[+ 2] [* 4] 5`. Also marks the element boundaries when a list is built with the coproduct. Three or more spaces read the same as two | Same as 10.1–10.6 (decided by the pair of group results) | Same as 10.1–10.6 (decided by the pair of group results) |
+| 10.1 | ` ` | `Atom \| List \| Struct` Infix `Atom \| List \| Struct` | construct | Juxtapose | Structural construction | Identity | Identity |
+| 10.2 | ` ` | `Atom \| List \| Struct` Infix `Atom \| List \| Struct` (different levels, or a `Struct` involved) | push / unshift | Juxtapose | Raises the shallower side one level at a time to the level of the deepest term and then joins, so the shallower side is added **as one element** of the deeper one (`0 [1 2 3]` is `[0 1 2 3]`; `m [5 6]` with `m : 1 2 , 3 4` gains one row). A struct does not merge its fields; it is one element of the sequence | Identity | Identity |
+| 10.3 | ` ` | `List` Infix `List` (same level) | concat | Juxtapose | Joins terms of the same level **flat** (`xs ys` with `xs : 1 2` and `ys : 3 4` is `[1 2 3 4]`) | Identity | Identity |
+| 10.4 | ` ` | `Atom \| List \| Struct` Infix `Lambda` | ~~apply~~ | ~~Reverse apply~~ | ~~Function application~~ (old spec: reverse application abolished, alpha1 R47; the two Unit columns are not decided here) | Identity | Identity |
+| 10.5 | ` ` | `Lambda` Infix `Atom \| List \| Struct` | apply | Apply | Function application | Identity | Identity |
+| 10.6 | ` ` | `Lambda` Infix `Lambda` | compose | Left-associative composition | Function composition | Identity | Identity |
 | 11 | `~` | Infix | range | Around | Range list construction | Absorbing | Absorbing |
 | 11 | `~+` | Infix | range | Around | Arithmetic progression range | Absorbing | Absorbing |
 | 11 | `~-` | Infix | range | Around | Reverse arithmetic progression range | Absorbing | Absorbing |
