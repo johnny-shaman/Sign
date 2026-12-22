@@ -781,14 +781,23 @@ addRefs : [~refs] [~set] ?
 		addRefs (tailC refs) set
 	set
 
+`kd/kp/ki は逆向きに cons で積んで締めで戻す (snoc の背骨コピーが項目ごとに積もる: stage1-main で filterSpreadGo の snoc 382MB)。空は旧と同じ番兵の形で返す`
 filterSpread : [~defs] [~pats] [~set] [~locals] [~done] ?
-	filterSpreadGo defs pats set locals done ((push [0] 0) ' 1~) ((push [0] 0) ' 1~) ((push [0] 0) ' 1~)
+	filterSpreadGo defs pats set locals done 0 0 0
 
 filterSpreadGo : [~defs] [~pats] [~set] [~locals] [~done] [~kd] [~kp] [~ki] ?
 	defs ' 1 :
-		(memI set ((headC defs) ' 0)) = 1 & (memI locals ((headC defs) ' 0)) = 0 & (memI done ((headC defs) ' 0)) = 0 : filterSpreadGo (tailC defs) (tailC pats) set locals done (snoc kd (headC defs)) (snoc kp (headC pats)) (snocI ki ((headC defs) ' 0))
+		(memI set ((headC defs) ' 0)) = 1 & (memI locals ((headC defs) ' 0)) = 0 & (memI done ((headC defs) ' 0)) = 0 : filterSpreadGo (tailC defs) (tailC pats) set locals done [(headC defs), kd] [(headC pats), kp] [((headC defs) ' 0), ki]
 		filterSpreadGo (tailC defs) (tailC pats) set locals done kd kp ki
-	[kd, kp, ki, 0]
+	[filterSpreadFinC kd, filterSpreadFinC kp, filterSpreadFinI ki, 0]
+
+filterSpreadFinC : [~cell] ?
+	cell ' 1 : revCons cell
+	(push [0] 0) ' 1~
+
+filterSpreadFinI : [~cell] ?
+	cell ' 1 : revI cell 0
+	(push [0] 0) ' 1~
 
 `行の中のパッケージ参照 (引き当てと単体) を集める`
 collectRefs : [~t] [~tab] [~acc] ?
