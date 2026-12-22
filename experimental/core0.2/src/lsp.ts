@@ -164,23 +164,114 @@ export function encodeMessage(message: unknown): string {
 }
 
 export class MessageReader {
-  private buffer = Buffer.alloc(0);
+  // Received bytes stay a chunk list until a whole frame is
+  // present; only then is the frame gathered, once. The old
+  // shape re-concatenated the whole buffer on every chunk,
+  // so a large message arriving in small pieces copied its
+  // prefix per piece (the fragment-cons root). Header search
+  // resumes where it stopped (`scanned`), and a parsed
+  // header is kept, so waiting for a body rescans nothing.
+  private chunks: Buffer[] = [];
+  private bytes = 0;
+  private scanned = 0;
+  private headEnd: number | null = null;
+  private bodyLength: number | null = null;
+
   push(chunk: Buffer): unknown[] {
-    this.buffer = Buffer.concat([this.buffer, chunk]);
+    if (chunk.length > 0) {
+      this.chunks.push(chunk);
+      this.bytes += chunk.length;
+    }
     const out: unknown[] = [];
     for (;;) {
-      const headEnd = this.buffer.indexOf("\r\n\r\n");
-      if (headEnd < 0) break;
-      const head = this.buffer.subarray(0, headEnd).toString("ascii");
-      const match = /Content-Length:\s*(\d+)/i.exec(head);
-      if (!match) throw new Error(`sign-lsp: frame without Content-Length: ${head}`);
-      const length = Number(match[1]);
-      const start = headEnd + 4;
-      if (this.buffer.length < start + length) break;
-      out.push(JSON.parse(this.buffer.subarray(start, start + length).toString("utf8")));
-      this.buffer = this.buffer.subarray(start + length);
+      if (this.headEnd === null) {
+        this.headEnd = this.findHeadEnd();
+        if (this.headEnd === null) break;
+      }
+      if (this.bodyLength === null) {
+        const head = this.gather(0, this.headEnd).toString("ascii");
+        const match = /Content-Length:\s*(\d+)/i.exec(head);
+        if (!match) throw new Error(`sign-lsp: frame without Content-Length: ${head}`);
+        this.bodyLength = Number(match[1]);
+      }
+      const start = this.headEnd + 4;
+      if (this.bytes < start + this.bodyLength) break;
+      // Parse before consuming: a bad frame stays at the
+      // front and the next push meets it again, as before.
+      out.push(JSON.parse(this.gather(start, start + this.bodyLength).toString("utf8")));
+      this.consume(start + this.bodyLength);
     }
     return out;
+  }
+
+  /** Offset of the header terminator in the buffered
+   *  stream, searching only from where the last search
+   *  stopped (minus the overlap a split terminator needs). */
+  private findHeadEnd(): number | null {
+    let from = Math.max(0, this.scanned - 3);
+    let carry = Buffer.alloc(0);
+    let pos = 0;
+    for (const chunk of this.chunks) {
+      if (pos + chunk.length <= from) { pos += chunk.length; continue; }
+      const at = Math.max(0, from - pos);
+      const piece = chunk.subarray(at);
+      if (carry.length > 0) {
+        // A terminator split across the chunk boundary
+        // starts inside the carry; check that window only,
+        // never copy the piece to search it.
+        const window = Buffer.concat([carry, piece.subarray(0, 3)]);
+        const split = window.indexOf("\r\n\r\n");
+        if (split >= 0 && split < carry.length) return pos + at - carry.length + split;
+      }
+      const hit = piece.indexOf("\r\n\r\n");
+      if (hit >= 0) return pos + at + hit;
+      carry = piece.length >= 3
+        ? Buffer.from(piece.subarray(piece.length - 3))
+        : Buffer.from(Buffer.concat([carry, piece]).subarray(-3));
+      pos += chunk.length;
+      from = pos;
+    }
+    this.scanned = this.bytes;
+    return null;
+  }
+
+  /** Bytes [start, end) of the buffered stream: a view
+   *  when they sit in one chunk, one concat when they span. */
+  private gather(start: number, end: number): Buffer {
+    const parts: Buffer[] = [];
+    let pos = 0;
+    for (const chunk of this.chunks) {
+      const next = pos + chunk.length;
+      if (next > start && pos < end) {
+        parts.push(chunk.subarray(Math.max(0, start - pos), Math.min(chunk.length, end - pos)));
+      }
+      pos = next;
+      if (pos >= end) break;
+    }
+    return parts.length === 1 ? parts[0]! : Buffer.concat(parts, end - start);
+  }
+
+  private consume(count: number): void {
+    let left = count;
+    while (left > 0) {
+      const head = this.chunks[0]!;
+      if (head.length <= left) {
+        left -= head.length;
+        this.chunks.shift();
+      } else {
+        const rest = head.subarray(left);
+        // A small remainder must not pin a huge frame's
+        // backing store; copy it loose once.
+        this.chunks[0] = rest.buffer.byteLength >= 1 << 20 && rest.length * 4 < rest.buffer.byteLength
+          ? Buffer.from(rest)
+          : rest;
+        left = 0;
+      }
+    }
+    this.bytes -= count;
+    this.scanned = 0;
+    this.headEnd = null;
+    this.bodyLength = null;
   }
 }
 
