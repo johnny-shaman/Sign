@@ -24,8 +24,9 @@
  * option.ms modules, lib/operators.sn); without a host
  * the open document stands alone and its imports are
  * diagnosed unresolved. Analysis is cached per document
- * version and dropped on close — the long-lived-process
- * cache stays bounded by the open set.
+ * version plus resolved import sources (in order) and
+ * dropped on close — the long-lived-process cache stays
+ * bounded by the open set.
  * Named limits: no definition/references/rename yet;
  * column spans only where the reader proves them;
  * selective pull (`say : say @ io@`) is stopped by the
@@ -289,7 +290,7 @@ export interface LspHost {
 }
 
 interface OpenDoc { text: string; version: number; syncError?: string }
-interface Analysis { version: number; diagnostics: LspDiagnostic[]; symbols: LspSymbol[]; completions: ReturnType<typeof completionsFor>; hoverLines: Map<string, string> }
+interface Analysis { version: number; imports: readonly (readonly [string, string])[] | undefined; diagnostics: LspDiagnostic[]; symbols: LspSymbol[]; completions: ReturnType<typeof completionsFor>; hoverLines: Map<string, string> }
 
 /** Offset of an LSP position (UTF-16 units) in `text`,
  *  or -1 when the position is outside the document or
@@ -311,6 +312,21 @@ function offsetAt(text: string, line: number, character: number): number {
   return off;
 }
 
+/** Import-source identity for the analysis cache: same
+ *  names, same sources, same order. */
+function sameImports(
+  a: readonly (readonly [string, string])[] | undefined,
+  b: readonly (readonly [string, string])[] | undefined,
+): boolean {
+  if (a === undefined || b === undefined) return a === b;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if ((a[i] as readonly [string, string])[0] !== (b[i] as readonly [string, string])[0]) return false;
+    if ((a[i] as readonly [string, string])[1] !== (b[i] as readonly [string, string])[1]) return false;
+  }
+  return true;
+}
+
 export class SignLanguageServer {
   private readonly documents = new Map<string, OpenDoc>();
   private readonly cache = new Map<string, Analysis>();
@@ -329,15 +345,19 @@ export class SignLanguageServer {
   }
 
   /** Per-version analysis, cached until the document
-   *  changes or closes. Import sources are re-resolved
-   *  per analysis (the host reads disk); a changed
-   *  import does not invalidate an unchanged document —
-   *  didChangeWatchedFiles is the named next step. */
+   *  changes or closes. The cache key is the document
+   *  version AND the resolved import sources, in order:
+   *  imports are re-resolved on every analyze (the host
+   *  reads disk / open documents), and a changed import
+   *  under an unchanged document must not serve the
+   *  stale analysis — order is part of the key, since
+   *  spread order decides which import wins a name. */
   private analyze(uri: string): Analysis {
     const doc = this.documents.get(uri) as OpenDoc;
-    const hit = this.cache.get(uri);
-    if (hit !== undefined && hit.version === doc.version) return hit;
     const imports = this.importsFor(uri);
+    const fingerprint = imports === undefined ? undefined : [...imports];
+    const hit = this.cache.get(uri);
+    if (hit !== undefined && hit.version === doc.version && sameImports(hit.imports, fingerprint)) return hit;
     const hoverLines = new Map<string, string>();
     try {
       for (const l of deriveTypes(doc.text, undefined, imports).lines) {
@@ -346,6 +366,7 @@ export class SignLanguageServer {
     } catch { /* broken document: no hover lines */ }
     const analysis: Analysis = {
       version: doc.version,
+      imports: fingerprint,
       diagnostics: diagnosticsFor(doc.text, imports),
       symbols: symbolsFor(doc.text, imports),
       completions: completionsFor(doc.text, imports),
