@@ -1732,12 +1732,14 @@ export function deriveTypes(source: string, header?: ReadonlyMap<string, HeaderS
   // function's type, derived against the solved types.
   const trees = new Map(entries);
   const pointed = new Map<string, Type>();
-  const pointedOf = (tree: Tree, seen: ReadonlySet<string>): Type | undefined => {
+  const pointedOf = (tree: Tree, seen: Set<string>): Type | undefined => {
     if (tree.type === "marked" && tree.marks[0] === "$") return typeOf(tree.core, first);
     if (tree.type === "bracket") return pointedOf(tree.inner, seen);
     if (tree.type === "name" && !seen.has(tree.text)) {
       const target = trees.get(tree.text);
-      return target === undefined ? undefined : pointedOf(target, new Set([...seen, tree.text]));
+      if (target === undefined) return undefined;
+      seen.add(tree.text);
+      try { return pointedOf(target, seen); } finally { seen.delete(tree.text); }
     }
     return undefined;
   };

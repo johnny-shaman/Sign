@@ -956,7 +956,7 @@ function completeRowCalls(rows: readonly ReadRow[]): readonly ReadRow[] {
    *  function (the reader's kind L): a lambda, a
    *  point-free form or a composition, a bracket
    *  around one, or an alias of one. */
-  const denotesFn = (tree: Tree, seen: ReadonlySet<string>): boolean => {
+  const denotesFn = (tree: Tree, seen: Set<string>): boolean => {
     switch (tree.type) {
       case "lambda":
       case "pointfree":
@@ -967,7 +967,9 @@ function completeRowCalls(rows: readonly ReadRow[]): readonly ReadRow[] {
       case "name": {
         if (seen.has(tree.text)) return false;
         const target = firstTree.get(tree.text);
-        return target !== undefined && denotesFn(target, new Set([...seen, tree.text]));
+        if (target === undefined) return false;
+        seen.add(tree.text);
+        try { return denotesFn(target, seen); } finally { seen.delete(tree.text); }
       }
       default:
         return false;
@@ -982,7 +984,7 @@ function completeRowCalls(rows: readonly ReadRow[]): readonly ReadRow[] {
    *  program's own definitions (the
    *  full-knowledge fold's view). Undefined for
    *  the heads whose arity cannot be counted. */
-  const remainingOf = (tree: Tree, seen: ReadonlySet<string>): number | undefined => {
+  const remainingOf = (tree: Tree, seen: Set<string>): number | undefined => {
     switch (tree.type) {
       case "lambda":
         return tree.rows !== undefined
@@ -1003,9 +1005,9 @@ function completeRowCalls(rows: readonly ReadRow[]): readonly ReadRow[] {
       case "name": {
         if (seen.has(tree.text)) return undefined;
         const target = firstTree.get(tree.text);
-        return target === undefined
-          ? undefined
-          : remainingOf(target, new Set([...seen, tree.text]));
+        if (target === undefined) return undefined;
+        seen.add(tree.text);
+        try { return remainingOf(target, seen); } finally { seen.delete(tree.text); }
       }
       case "apply": {
         const head = remainingOf(tree.fn, seen);
@@ -1418,7 +1420,7 @@ function desugarStaticFunctions(rows: readonly ReadRow[]): DesugaredRows {
     }
   }
 
-  const denotesFn = (tree: Tree, seen: ReadonlySet<string>): boolean => {
+  const denotesFn = (tree: Tree, seen: Set<string>): boolean => {
     const t = unwrap(tree);
     switch (t.type) {
       case "lambda":
@@ -1430,7 +1432,9 @@ function desugarStaticFunctions(rows: readonly ReadRow[]): DesugaredRows {
         if (arity.has(t.text)) return true;
         if (seen.has(t.text)) return false;
         const target = firstTree.get(t.text);
-        return target !== undefined && denotesFn(target, new Set([...seen, t.text]));
+        if (target === undefined) return false;
+        seen.add(t.text);
+        try { return denotesFn(target, seen); } finally { seen.delete(t.text); }
       }
       case "apply": {
         const { head, args } = unroll(t);
@@ -1442,7 +1446,7 @@ function desugarStaticFunctions(rows: readonly ReadRow[]): DesugaredRows {
     }
   };
 
-  const knownPresentCapture = (tree: Tree, seen: ReadonlySet<string> = new Set()): boolean => {
+  const knownPresentCapture = (tree: Tree, seen: Set<string> = new Set()): boolean => {
     const t = unwrap(tree);
     switch (t.type) {
       case "literal":
@@ -1453,7 +1457,9 @@ function desugarStaticFunctions(rows: readonly ReadRow[]): DesugaredRows {
       case "name": {
         if (seen.has(t.text) || arity.has(t.text)) return false;
         const target = firstTree.get(t.text);
-        return target !== undefined && knownPresentCapture(target, new Set([...seen, t.text]));
+        if (target === undefined) return false;
+        seen.add(t.text);
+        try { return knownPresentCapture(target, seen); } finally { seen.delete(t.text); }
       }
       case "infix":
         if (t.op === "|") return knownPresentCapture(t.left, seen) || knownPresentCapture(t.right, seen);
