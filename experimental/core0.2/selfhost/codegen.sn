@@ -55,6 +55,10 @@ cat15F : [~a] [~b] [~c] [~d] [~e] [~f] [~g] [~h] [~i] [~j] [~k] [~l] [~m] [~n] [
 cat16F : [~a] [~b] [~c] [~d] [~e] [~f] [~g] [~h] [~i] [~j] [~k] [~l] [~m] [~n] [~o] [~p] ?
 	a b c d e f g h i j k l m n o p
 
+`genCopyItem の43断片を1回だけつなぐ: 入れ子 catL (splice 28断片の join + item の cat9F) は中身を何度もコピーしていた`
+cat43F : [~a] [~b] [~c] [~d] [~e] [~f] [~g] [~h] [~i] [~j] [~k] [~l] [~m] [~n] [~o] [~p] [~q] [~r] [~s] [~t] [~u] [~v] [~w] [~x] [~y] [~z] [~a1] [~b1] [~c1] [~d1] [~e1] [~f1] [~g1] [~h1] [~i1] [~j1] [~k1] [~l1] [~m1] [~n1] [~o1] [~p1] [~q1] ?
+	a b c d e f g h i j k l m n o p q r s t u v w x y z a1 b1 c1 d1 e1 f1 g1 h1 i1 j1 k1 l1 m1 n1 o1 p1 q1
+
 `基本のバイト断片`
 lg : i ?
 	cat [32] (uleb i)
@@ -969,13 +973,7 @@ genCopyItemsGo : [~sig] [~inputs] nd [~nmap] sb depth [~cell] i acc ?
 	[0]
 
 genCopyItem : sb depth i ?
-	catL [lg (tgtL sb depth), loadB (32 * i + 24), [66, 2, 81, 4, 64], genCopySplice sb depth i, [5], lg (tgtL sb depth), loadB (32 * i + 24), [66, 1, 81, 4, 64], genCopySingle sb depth i, [11, 11]]
-
-genCopySplice : sb depth i ?
-	catL [lg (tgtL sb depth), loadB (32 * i), ls (bvL sb depth), lg (bvL sb depth), [66, 8, 124], ls (bvL sb depth), lg (tgtL sb depth), loadB (32 * i + 16), ls (auxL sb depth), [66, 0], ls (avL sb depth), [2, 64, 3, 64], lg (avL sb depth), lg (auxL sb depth), [83, 69, 13, 1], lgw (srcL sb depth), lg (bvL sb depth), [41, 0, 0, 55, 0, 0], lg (bvL sb depth), [66, 8, 124], ls (bvL sb depth), lg (srcL sb depth), [66, 8, 124], ls (srcL sb depth), lg (avL sb depth), [66, 1, 124], ls (avL sb depth), [12, 0, 11, 11]]
-
-genCopySingle : sb depth i ?
-	catL [lgw (srcL sb depth), lg (tgtL sb depth), loadB (32 * i), [55, 0, 0], lg (srcL sb depth), [66, 8, 124], ls (srcL sb depth)]
+	cat43F (lg (tgtL sb depth)) (loadB (32 * i + 24)) [66, 2, 81, 4, 64] (lg (tgtL sb depth)) (loadB (32 * i)) (ls (bvL sb depth)) (lg (bvL sb depth)) [66, 8, 124] (ls (bvL sb depth)) (lg (tgtL sb depth)) (loadB (32 * i + 16)) (ls (auxL sb depth)) [66, 0] (ls (avL sb depth)) [2, 64, 3, 64] (lg (avL sb depth)) (lg (auxL sb depth)) [83, 69, 13, 1] (lgw (srcL sb depth)) (lg (bvL sb depth)) [41, 0, 0, 55, 0, 0] (lg (bvL sb depth)) [66, 8, 124] (ls (bvL sb depth)) (lg (srcL sb depth)) [66, 8, 124] (ls (srcL sb depth)) (lg (avL sb depth)) [66, 1, 124] (ls (avL sb depth)) [12, 0, 11, 11] [5] (lg (tgtL sb depth)) (loadB (32 * i + 24)) [66, 1, 81, 4, 64] (lgw (srcL sb depth)) (lg (tgtL sb depth)) (loadB (32 * i)) [55, 0, 0] (lg (srcL sb depth)) [66, 8, 124] (ls (srcL sb depth)) [11, 11]
 
 `==== 積 (product): 束ねる。!_ の項目は落ちる、ほぐしはしない ====`
 genProductD : [~sig] [~inputs] nd [~nmap] sb depth bd [tag [~items] ~tl] ?
