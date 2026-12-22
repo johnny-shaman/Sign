@@ -138,10 +138,15 @@ lexFinish : [[~rt] [~tab] [~bk] ntab ~tl] ?
 	[revCons rt, revCons tab, 0]
 
 `名前の索引: 先頭の符号で 64 個のバケツに分けた [id, 符号列] の cons。平たい名前表を毎回歩くと、名前の出現回数 x 表の長さ で割り当てが膨らむ (自己コンパイルの壁の一つ) ので、字句解析の中ではバケツだけを歩く。平たい表は id の割当て (countC) と締めの出力のためにそのまま持つ`
-#bkEmpty : bkEmptyGo 64 0
+#bkEmpty : bkOuterGo 8 0
 
 bkEmptyGo : n [~acc] ?
 	n > 0 : bkEmptyGo (n - 1) [bkNil, acc]
+	acc
+
+`バケツ表は 8 chunk x 8 バケツ: put は外側と内側の前半背骨だけ写す (平たい64背骨は put ごとに平均32 cons を写して残した)。chunk は不変なので空 chunk の共有で足りる`
+bkOuterGo : n [~acc] ?
+	n > 0 : bkOuterGo (n - 1) [bkEmptyGo 8 0, acc]
 	acc
 
 `空のバケツ: 長さ 0 の列そのもの (先頭が数の cons と違って、開いても壊れない)`
@@ -156,8 +161,26 @@ bkOfGo : [~cell] i [~bk] ?
 
 `plain-seat get walk: バケツ列の尾の番地を素の座から素の座へ渡し、開き直さない (旧パターン口は歩ごとにバケツと残りの背骨を写した)。末尾の空は旧 next と同じ bkNil の種で返す`
 #bkPut : bk k entry ?
-	k = 0 : [[entry, bk ' 0], bkTailL bk]
-	[bk ' 0, bkPut (bk ' 1) (k - 1) entry]
+	bkPutOuter bk (k / 8) (k % 8) entry
+
+bkPutOuter : cell c i entry ?
+	c = 0 : [[bkPutInner (cell ' 0) i entry], bkTailL cell]
+	[cell ' 0, bkPutOuter (cell ' 1) (c - 1) i entry]
+
+bkPutInner : cell i entry ?
+	i = 0 : [[entry, cell ' 0], bkTailL cell]
+	[cell ' 0, bkPutInner (cell ' 1) (i - 1) entry]
+
+#bkAt : bk k ?
+	bkAtInner (bkAtOuter bk (k / 8)) (k % 8)
+
+bkAtOuter : cell c ?
+	c = 0 : cell ' 0
+	bkAtOuter (cell ' 1) (c - 1)
+
+bkAtInner : cell i ?
+	i = 0 : cell ' 0
+	bkAtInner (cell ' 1) (i - 1)
 
 bkTailL : bk ?
 	(bk ' 1) ' 0 : bk ' 1
@@ -165,12 +188,8 @@ bkTailL : bk ?
 
 `plain-seat get walk (bkPut と同じ形): バケツ列・バケツ・符号列の尾の番地を素の座から素の座へ渡し、開き直さない (旧パターン口は歩ごとに背骨を写し、名前の出現ごとに積もった)。cell ' 1 の present がセルの存在の証明で、空のバケツは bkNil の種のまま -1 に落ちる`
 #findBk : [~bk] [~acc] ?
-	acc ' 1 : findBkGo bk ((acc ' 0) % 64) acc
+	acc ' 1 : findBkIn (bkAt bk ((acc ' 0) % 64)) acc
 	-1
-
-findBkGo : bk k acc ?
-	k = 0 : findBkIn (bk ' 0) acc
-	findBkGo (bk ' 1) (k - 1) acc
 
 findBkIn : cell acc ?
 	cell ' 1 : findBkInGo (bkEq (cell ' 0) acc) cell acc

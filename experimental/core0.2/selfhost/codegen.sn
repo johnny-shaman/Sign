@@ -2303,27 +2303,14 @@ roCall : [tag fid [~args] ~tl] name [~bk] [~sig] ?
 
 `口数のバケツ表: sig を歩く代わりに id % 64 のバケツで引く (sig の背骨コピーが解析の食欲だった)。解析系の sig 引数はこの表を運ぶ`
 arBkOf : [~sig] ?
-	arBkOfGo sig (roBkEmpty 64 0)
+	arBkOfGo sig bkEmpty
 
 arBkOfGo : [~cell] [~bk] ?
-	cell ' 1 : arBkOfGo (tailC cell) (arPutGo bk (((headC cell) ' 0) % 64) [(headC cell) ' 0, (headC cell) ' 1])
+	cell ' 1 : arBkOfGo (tailC cell) (bkPut bk (((headC cell) ' 0) % 64) [(headC cell) ' 0, (headC cell) ' 1])
 	bk
 
-`plain-seat get walk: バケツ列の尾の番地を素の座から素の座へ渡し、開き直さない。前半の背骨は戻りで1回だけ cons する (逆向き acc + 復元 cons は背骨を2回確保して両方残る)。末尾の空は旧 tailC と同じ列の種で返す`
-arPutGo : cell k e ?
-	k = 0 : [[e, cell ' 0], bkTail cell]
-	[cell ' 0, arPutGo (cell ' 1) (k - 1) e]
-
-bkTail : cell ?
-	(cell ' 1) ' 0 : cell ' 1
-	(push [0] 0) ' 1~
-
 arLookup : [~bk] fid ?
-	arLookupGo bk (fid % 64) fid
-
-arLookupGo : cell k fid ?
-	k = 0 : arLookupBucket (cell ' 0) fid
-	arLookupGo (cell ' 1) (k - 1) fid
+	arLookupBucket (bkAt bk (fid % 64)) fid
 
 arLookupBucket : cell fid ?
 	cell ' 1 : arLookupStep cell fid
@@ -2355,30 +2342,18 @@ roCallArgSelf : j fid [~bk] ok ?
 	[1, ((push [0] 0) ' 1~), 0]
 
 `候補キーのバケツ集合 (64個。キーは 定義id * 32 + 口番号)`
-roBkEmpty : n [~acc] ?
-	n = 0 : acc
-	roBkEmpty (n - 1) [((push [0] 0) ' 1~), acc]
-
 roBkOf : [~keys] ?
-	roBkOfGo keys (roBkEmpty 64 0)
+	roBkOfGo keys bkEmpty
 
 roBkOfGo : [~cell] [~bk] ?
 	cell ' 1 : roBkOfGo (tailC cell) (roBkPut bk (headW cell))
 	bk
 
 roBkPut : [~bk] key ?
-	roBkPutGo bk (key % 64) key
-
-roBkPutGo : cell k key ?
-	k = 0 : [[key, cell ' 0], bkTail cell]
-	[cell ' 0, roBkPutGo (cell ' 1) (k - 1) key]
+	bkPut bk (key % 64) key
 
 roMemBk : [~bk] key ?
-	roMemBkGo bk (key % 64) key
-
-roMemBkGo : cell k key ?
-	k = 0 : memI (cell ' 0) key
-	roMemBkGo (cell ' 1) (k - 1) key
+	memI (bkAt bk (key % 64)) key
 
 `座の形: 全体スプレッド [14, [[13, id], 0]] なら id、それ以外 -1`
 roWholeName : [~seat] ?
@@ -2754,7 +2729,7 @@ rwFreshRowV : [tag [~v] ~tl] branchy more [~fr] [~sig] ?
 
 `新鮮な背骨を返す定義の集合 (compile.ts の bodyFresh 不動点): 本体がいつ列を答えても、その評価で生まれた背骨である定義`
 rwFreshRet : [~ds] [~sig] ?
-	rwFreshRetRound ds (arBkOf sig) 0 (roBkEmpty 64 0)
+	rwFreshRetRound ds (arBkOf sig) 0 bkEmpty
 
 rwFreshRetRound : [~ds] [~sig] [~ids] [~fr] ?
 	rwFreshRetStep ds sig ids fr (rwFreshRetCollect ds sig fr ((push [0] 0) ' 1~))
@@ -3006,16 +2981,8 @@ rwSelfRecRowV : [tag [~v] ~tl] self [~sig] ?
 	rwSelfRec v self sig
 
 `門の表: バケツ (定義id % 64) の中の [定義id, 口番号, 門, 名前] の cons。門1=新鮮、門2=再帰作業場`
-rwBkPutEGo : cell k e ?
-	k = 0 : [[e, cell ' 0], bkTail cell]
-	[cell ' 0, rwBkPutEGo (cell ' 1) (k - 1) e]
-
 rwGatesOf : [~bk] fid ?
-	rwGatesOfGo bk (fid % 64) fid
-
-rwGatesOfGo : cell k fid ?
-	k = 0 : rwGatesFilter (cell ' 0) fid 0
-	rwGatesOfGo (cell ' 1) (k - 1) fid
+	rwGatesFilter (bkAt bk (fid % 64)) fid 0
 
 rwGatesFilter : cell fid acc ?
 	cell ' 1 : rwGatesFilterStep cell fid acc
@@ -3026,7 +2993,7 @@ rwGatesFilterStep : cell fid acc ?
 	rwGatesFilter (cell ' 1) fid acc
 
 rwGates : [~ds] [~pats] [~sig] ?
-	rwGatesGo ds pats (arBkOf sig) (roBkEmpty 64 0)
+	rwGatesGo ds pats (arBkOf sig) bkEmpty
 
 rwGatesGo : [~ds] [~pats] [~sig] [~bk] ?
 	ds ' 1 : rwGatesGo (tailC ds) (patsTail pats) sig (rwGatesDef (headC ds) (patsHead pats) sig bk)
@@ -3046,7 +3013,7 @@ rwGateSeat : [~seat] did j [~dbd] [~names] [~sig] [~bk] ?
 
 rwGateSeatGo : [~seat] did j [~dbd] [~names] [~sig] [~bk] ?
 	(roNameVeto (roWholeName seat) names sig) = 1 : bk
-	rwBkPutEGo bk (did % 64) [did, j, rwGateKind did (roWholeName seat) dbd sig, roWholeName seat]
+	bkPut bk (did % 64) [did, j, rwGateKind did (roWholeName seat) dbd sig, roWholeName seat]
 
 rwGateKind : did name [~dbd] [~sig] ?
 	(rwSelfRec dbd did sig) = 1 & (rwWs dbd name did sig 0) = 1 : 2
@@ -3079,7 +3046,7 @@ rwArgOkRec : [~arg] name [~privates] [~fr] [~sig] ?
 
 `証明できる呼び出し場所が一つでもある定義の集合 (包みが要る定義)`
 rwNeeded : [~ds] [~pats] [~gates] [~fr] [~sig] ?
-	rwNeededGo ds pats gates fr (arBkOf sig) (roBkEmpty 64 0)
+	rwNeededGo ds pats gates fr (arBkOf sig) bkEmpty
 
 rwNeededGo : [~ds] [~pats] [~gates] [~fr] [~sig] [~bk] ?
 	ds ' 1 : rwNeededGo (tailC ds) (patsTail pats) gates fr sig (rwNeededDef (headC ds) (patsHead pats) gates fr sig bk)
@@ -3282,19 +3249,7 @@ hlMemoFlag : [~memos] did ?
 	0
 
 hlLookup : [~bk] id ?
-	hlLookupGo bk (id % 64) id
-
-`plain-seat get walk を8項まとめて1回の呼び出しで見る (fnIdxGo 同形): 歩ごとの確保は再帰呼び出しの引数レコードで、素の座 get 自体は確保しない。バケツ列は k の行で、バケツ内は入口が居ない所の get が void で行が落ちるので、末尾の境界は present の連なりがそのまま証明になる`
-hlLookupGo : cell k id ?
-	k = 0 : hlLookupIn (cell ' 0) id
-	k = 1 : hlLookupIn ((cell ' 1) ' 0) id
-	k = 2 : hlLookupIn (((cell ' 1) ' 1) ' 0) id
-	k = 3 : hlLookupIn ((((cell ' 1) ' 1) ' 1) ' 0) id
-	k = 4 : hlLookupIn (((((cell ' 1) ' 1) ' 1) ' 1) ' 0) id
-	k = 5 : hlLookupIn ((((((cell ' 1) ' 1) ' 1) ' 1) ' 1) ' 0) id
-	k = 6 : hlLookupIn (((((((cell ' 1) ' 1) ' 1) ' 1) ' 1) ' 1) ' 0) id
-	k = 7 : hlLookupIn ((((((((cell ' 1) ' 1) ' 1) ' 1) ' 1) ' 1) ' 1) ' 0) id
-	hlLookupGo ((((((((cell ' 1) ' 1) ' 1) ' 1) ' 1) ' 1) ' 1) ' 1) (k - 8) id
+	hlLookupIn (bkAt bk (id % 64)) id
 
 hlLookupIn : cell id ?
 	((cell ' 0) ' 0) = id : [(cell ' 0) ' 0, (cell ' 0) ' 1, (cell ' 0) ' 2, (cell ' 0) ' 3, (cell ' 0) ' 4]
