@@ -2288,22 +2288,17 @@ arBkOf : [~sig] ?
 	arBkOfGo sig (roBkEmpty 64 0)
 
 arBkOfGo : [~cell] [~bk] ?
-	cell ' 1 : arBkOfGo (tailC cell) (arPutGo bk (((headC cell) ' 0) % 64) [(headC cell) ' 0, (headC cell) ' 1] 0)
+	cell ' 1 : arBkOfGo (tailC cell) (arPutGo bk (((headC cell) ' 0) % 64) [(headC cell) ' 0, (headC cell) ' 1])
 	bk
 
-`plain-seat get walk: バケツ列の尾の番地を素の座から素の座へ渡し、開き直さない。末尾の空は旧 tailC と同じ列の種で返す`
-arPutGo : cell k e acc ?
-	k = 0 : bkRevOnto acc [[[e, cell ' 0], bkTail cell]]
-	arPutGo (cell ' 1) (k - 1) e [cell ' 0, acc]
+`plain-seat get walk: バケツ列の尾の番地を素の座から素の座へ渡し、開き直さない。前半の背骨は戻りで1回だけ cons する (逆向き acc + 復元 cons は背骨を2回確保して両方残る)。末尾の空は旧 tailC と同じ列の種で返す`
+arPutGo : cell k e ?
+	k = 0 : [[e, cell ' 0], bkTail cell]
+	[cell ' 0, arPutGo (cell ' 1) (k - 1) e]
 
 bkTail : cell ?
 	(cell ' 1) ' 0 : cell ' 1
 	(push [0] 0) ' 1~
-
-`逆向きに積んだ前半 acc を rest の上に直接 cons して順序を戻す (revCons + joinC は前半の背骨を2回コピーして両方残る)`
-bkRevOnto : acc rest ?
-	acc ' 1 : bkRevOnto (acc ' 1) [acc ' 0, rest]
-	rest
 
 arLookup : [~bk] fid ?
 	arLookupGo bk (fid % 64) fid
@@ -2354,11 +2349,11 @@ roBkOfGo : [~cell] [~bk] ?
 	bk
 
 roBkPut : [~bk] key ?
-	roBkPutGo bk (key % 64) key 0
+	roBkPutGo bk (key % 64) key
 
-roBkPutGo : cell k key acc ?
-	k = 0 : bkRevOnto acc [[[key, cell ' 0], bkTail cell]]
-	roBkPutGo (cell ' 1) (k - 1) key [cell ' 0, acc]
+roBkPutGo : cell k key ?
+	k = 0 : [[key, cell ' 0], bkTail cell]
+	[cell ' 0, roBkPutGo (cell ' 1) (k - 1) key]
 
 roMemBk : [~bk] key ?
 	roMemBkGo bk (key % 64) key
@@ -2993,9 +2988,9 @@ rwSelfRecRowV : [tag [~v] ~tl] self [~sig] ?
 	rwSelfRec v self sig
 
 `門の表: バケツ (定義id % 64) の中の [定義id, 口番号, 門, 名前] の cons。門1=新鮮、門2=再帰作業場`
-rwBkPutEGo : cell k e acc ?
-	k = 0 : bkRevOnto acc [[[e, cell ' 0], bkTail cell]]
-	rwBkPutEGo (cell ' 1) (k - 1) e [cell ' 0, acc]
+rwBkPutEGo : cell k e ?
+	k = 0 : [[e, cell ' 0], bkTail cell]
+	[cell ' 0, rwBkPutEGo (cell ' 1) (k - 1) e]
 
 rwGatesOf : [~bk] fid ?
 	rwGatesOfGo bk (fid % 64) fid
@@ -3033,7 +3028,7 @@ rwGateSeat : [~seat] did j [~dbd] [~names] [~sig] [~bk] ?
 
 rwGateSeatGo : [~seat] did j [~dbd] [~names] [~sig] [~bk] ?
 	(roNameVeto (roWholeName seat) names sig) = 1 : bk
-	rwBkPutEGo bk (did % 64) [did, j, rwGateKind did (roWholeName seat) dbd sig, roWholeName seat] 0
+	rwBkPutEGo bk (did % 64) [did, j, rwGateKind did (roWholeName seat) dbd sig, roWholeName seat]
 
 rwGateKind : did name [~dbd] [~sig] ?
 	(rwSelfRec dbd did sig) = 1 & (rwWs dbd name did sig 0) = 1 : 2
