@@ -28,6 +28,9 @@ catL : [~s] ?
 cat3F : [~a] [~b] [~c] ?
 	a b c
 
+cat4F : [~a] [~b] [~c] [~d] ?
+	a b c d
+
 cat9F : [~a] [~b] [~c] [~d] [~e] [~f] [~g] [~h] [~i] ?
 	a b c d e f g h i
 
@@ -1331,6 +1334,10 @@ cseRewriteRowV : [~sig] [tag [~v] ~tl] [~cond] depth ?
 codeEntry : [~bytes] ?
 	cat3F (uleb ((len bytes) + 1)) bytes [11]
 
+`locals と body を cat で繋いでから codeEntry でまた写すと本体が2回残る: 断片のまま cat4F で1回だけつなぐ (座は素のまま渡し、len の spread と cat4F の spread が各1回)`
+codeEntryF : locals body ?
+	cat4F (uleb ((len locals) + (len body) + 1)) locals body [11]
+
 `ヒープは双方向リスト: レコード基底の前に [prev, next, slots|pin<<62] の節ヘッダ24バイト。global 4=heapTail (末尾の節)、5=heapFree (64バケツの基底65024、sinkはその直前65016)。allocは正確な大きさの自由リスト (slots&63) を分岐なしselectで探し、外れればbump、末尾へ繋ぐ。引数はバイト数、戻りは基底`
 helperAlloc : [2, 7, 126, 1, 127, 32, 0, 66, 3, 136, 33, 1, 66, 1, 32, 1, 32, 1, 80, 28, 1, 126, 33, 1, 35, 5, 32, 1, 66, 63, 131, 66, 3, 134, 124, 33, 2, 32, 2, 41, 3, 0, 33, 3, 35, 5, 66, 8, 125, 32, 3, 32, 3, 80, 28, 1, 126, 33, 4, 32, 4, 41, 3, 16, 66, 255, 255, 255, 255, 255, 255, 255, 255, 63, 131, 32, 1, 81, 32, 3, 80, 69, 113, 33, 8, 32, 2, 32, 4, 41, 3, 8, 32, 3, 32, 8, 28, 1, 126, 55, 3, 0, 32, 3, 35, 0, 32, 8, 28, 1, 126, 33, 5, 35, 0, 35, 0, 66, 24, 124, 32, 1, 66, 3, 134, 124, 32, 8, 28, 1, 126, 36, 0, 35, 4, 33, 6, 32, 5, 32, 6, 55, 3, 0, 32, 5, 66, 0, 55, 3, 8, 32, 5, 32, 1, 55, 3, 16, 35, 5, 66, 8, 125, 32, 6, 66, 8, 124, 32, 6, 80, 28, 1, 126, 32, 5, 55, 3, 0, 32, 5, 36, 4, 32, 5, 66, 24, 124]
 
@@ -1644,7 +1651,7 @@ genCode2Body : [~sig] [~ds] did [~dps] [~dbd] [~pats] nd [~nv] [~inputs] [~memos
 	genCode2Full sig ds did dps (foldMaybe fold dbd) pats nd nv inputs memos s names (nmapGo names s 0 0) (s + 2 * (countC names))
 
 genCode2Full : [~sig] [~ds] did [~dps] [~dbd] [~pats] nd [~nv] [~inputs] [~memos] s [~names] [~nmap] sb ?
-	genCode2Wrap ds memos did (memoCellOf memos did) (cat genLocals s sb ((maxI (dnTree dbd) (dnSeats pats)) + 2) (genBodyWithPrologue sig ds dps dbd pats nd s nmap sb nv inputs)) sig nd
+	genCode2WrapF ds memos did (memoCellOf memos did) (genLocals s sb ((maxI (dnTree dbd) (dnSeats pats)) + 2)) (genBodyWithPrologue sig ds dps dbd pats nd s nmap sb nv inputs) sig nd
 
 `既定値の木の深さ (プロローグで評価するので作業領域が要る)`
 dnSeats : [~cell] ?
@@ -1657,13 +1664,13 @@ dnSeat : [~seat] ?
 
 `値定義 (口数 0 の定義) は共有セルで包む: 包みが [包みの符号, 生の符号, 0]、対象外は [符号, 0, 0] を返す。生の双子の番号は定義の個数の後ろ (genCode2Full の nd はヘルパの基底なので、ここでは ds から数え直す)`
 `定義は定義の場所でのスナップショット (deep-copy) であり、名前は中身と置換可能でなければならない。一度だけ計算したスナップショットを共有することは、その意味をそのまま保つ (TS 側の発行系がずっとそうしてきた形との parity)。関数をインライン化はしない`
-genCode2Wrap : [~ds] [~memos] did cell [~body] [~sig] nd ?
-	cell >= 0 : [genWrapper cell ((fnRawA sig did) ' 0) nd, codeEntry body, 0]
-	genCode2WrapGate did body sig nd
+genCode2WrapF : [~ds] [~memos] did cell locals body [~sig] nd ?
+	cell >= 0 : [genWrapper cell ((fnRawA sig did) ' 0) nd, codeEntryF locals body, 0]
+	genCode2WrapGateF did locals body sig nd
 
-genCode2WrapGate : did [~body] [~sig] nd ?
-	(fnRawA sig did) ' 2 > 0 : [genGateWrapper ((fnRawA sig did) ' 1) ((fnRawA sig did) ' 2) ((fnRawA sig did) ' 0) nd, codeEntry body, 0]
-	[codeEntry body, 0, 0]
+genCode2WrapGateF : did locals body [~sig] nd ?
+	(fnRawA sig did) ' 2 > 0 : [genGateWrapper ((fnRawA sig did) ' 1) ((fnRawA sig did) ' 2) ((fnRawA sig did) ' 0) nd, codeEntryF locals body, 0]
+	[codeEntryF locals body, 0, 0]
 
 `値定義に共有セルを割り当てる: 戻りは [割当表, 個数, 0]。セルは入力セルの後ろ (8 + 8 * 入力数) から 16 バイトずつ (値 8 + present 4 + done 4)。この段のヒープは 65536 からで、戻すことは無いので、置いたスナップショットはそのまま残る (TS 側の $memoDirty のような汚れ管理は、段が何も解放しないこの規約では要らない)`
 `対象は口数 0 の定義だけ (関数は対象外)。入力は定義ではないので対象にならず、# の出力はこの段の木には現れないので TS 側の taint (出力する定義の除外) はここでは空虚`
