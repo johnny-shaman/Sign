@@ -169,9 +169,9 @@ appendCGo : cell x ?
 #revCons : [~cell] ?
 	revJoin cell 0
 
-`revJoin の鎖は尾のアドレスを素の座から素の座へ渡す (開き直すと背骨のコピーが歩くたびに積もる)。cell ' 1 の present がセルの存在の証明`
+`revJoin の鎖は尾のアドレスを素の座から素の座へ渡す (開き直すと背骨のコピーが歩くたびに積もる)。cell ' 1 の present がセルの存在の証明。塊は acc の上に直接 cons して逆転させる: joinC で塊の背骨をもう一度コピーすると、塊の背骨と joinC の背骨の両方が残る (analyze 段で joinC <- revJoin 427MB 超)`
 revJoin : cell acc ?
-	cell ' 1 : revJoin (dropC cell 256) (joinC (revBlock cell 256) acc)
+	cell ' 1 : revJoin (dropC cell 256) (revBlockGo cell 256 acc)
 	acc
 
 revBlock : cell n ?
