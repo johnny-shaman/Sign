@@ -3942,5 +3942,9 @@ genModuleGo4d2 : [~ds] [~pats] [~sig] [~tab] [~inputs] [~memos] fold [~gates] [~
 genModuleGo4e : [~ds] [~pats] [~tab] [~inputs] [~memos] fold [[~sig2] rawCount ~tl] ?
 	genModuleGo5 ds pats sig2 tab inputs memos (rawCount - (countC ds)) fold
 
+`モジュール組み立ては cat9F で1回だけつなぐ: 入れ子の cat は section 10 の包みで符号列 (約7M要素) を1回、最後の cat でまた1回コピーしていた。符号列は素の座で渡し、[10] と長さの uleb を断片として並べる`
 genModuleGo5 : [~ds] [~pats] [~sig] [~tab] [~inputs] [~memos] nv0 fold ?
-	cat (cat (cat (cat (cat (cat [0, 97, 115, 109, 1, 0, 0, 0] section 1 (genTypesContent ds sig)) section 3 (genFuncsContent ds sig nv0)) section 5 [1, 4, 128, 128, 8]) section 6 (genGlobalContent sig)) section 7 (genExportsContent ds tab)) section 10 (genCodesContent ds pats sig (nvFilterGo sig (nvFix ds pats sig (allIds ds 0)) 0) inputs memos nv0 (substLive ds sig inputs memos) fold)
+	genModuleGo6 ds sig nv0 tab (genCodesContent ds pats sig (nvFilterGo sig (nvFix ds pats sig (allIds ds 0)) 0) inputs memos nv0 (substLive ds sig inputs memos) fold)
+
+genModuleGo6 : [~ds] [~sig] nv0 [~tab] codes ?
+	cat9F [0, 97, 115, 109, 1, 0, 0, 0] (section 1 (genTypesContent ds sig)) (section 3 (genFuncsContent ds sig nv0)) (section 5 [1, 4, 128, 128, 8]) (section 6 (genGlobalContent sig)) (section 7 (genExportsContent ds tab)) [10] (uleb (len codes)) codes
