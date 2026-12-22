@@ -236,16 +236,19 @@ lexNl : [[~toks] [~tab] [~bk] ntab m [~rest]] ?
 	rest ' 0 = 0u09 : lexNl [toks, tab, bk, ntab, m + 1, tailC rest]
 	lexGo [[[5, m], [[4, 0], toks]], tab, bk, ntab, rest]
 
-`文字列 (バッククォートからバッククォートまで) は読み飛ばす: 注釈行がそのまま消える`
+`文字列 (バッククォートからバッククォートまで) は読み飛ばす: 注釈行がそのまま消える。acc は逆向きに cons で積み、@ の時だけ revCons で戻す (snocI は文字ごとに背骨を写して残し、長い注釈で stage1-llvm の山になった)。名前の acc も同じ形`
 `ただし閉じた直後が @ の時だけ、名前表に符号列を収めて [6 id] トークンを出す (パッケージ参照の名前になる)`
 lexStr : [[~toks] [~tab] [~bk] ntab acc [~rest]] ?
 	rest ' 0 = 0u60 : lexStrDone [toks, tab, bk, ntab, acc, tailC rest]
-	rest ' 1 : lexStr [toks, tab, bk, ntab, snocI acc (rest ' 0), tailC rest]
+	rest ' 1 : lexStr [toks, tab, bk, ntab, [rest ' 0, acc], tailC rest]
 	lexGo [toks, tab, bk, ntab]
 
 lexStrDone : [[~toks] [~tab] [~bk] ntab acc [~rest]] ?
-	rest ' 0 = 0u40 : lexStrEmit [toks, tab, bk, ntab, acc, rest] findBk bk acc
+	rest ' 0 = 0u40 : lexStrEmitRev [toks, tab, bk, ntab, rest] (revCons acc)
 	lexGo [toks, tab, bk, ntab, rest]
+
+lexStrEmitRev : [[~toks] [~tab] [~bk] ntab [~rest]] acc ?
+	lexStrEmit [toks, tab, bk, ntab, acc, rest] findBk bk acc
 
 lexStrEmit : [[~toks] [~tab] [~bk] ntab acc [~rest]] id ?
 	id = -1 & ntab = 0 : lexGo [[[6, 1], toks], [acc, 0], bkPut bk ((headW acc) % 64) [1, acc], 1, rest]
@@ -313,11 +316,14 @@ wLo : lo base d ?
 `名前の読み: 状態は [トークン列, 名前表, 索引, 符号列, 残りの文字]`
 lexName : [[~toks] [~tab] [~bk] ntab [~acc] [~rest]] ?
 	rest ' 1 :
-		isNameChar (rest ' 0) : lexName [toks, tab, bk, ntab, snocI acc (rest ' 0), tailC rest]
+		isNameChar (rest ' 0) : lexName [toks, tab, bk, ntab, [rest ' 0, acc], tailC rest]
 		lexEmit [toks, tab, bk, ntab, acc, rest]
 	lexEmit [toks, tab, bk, ntab, acc, rest]
 
 lexEmit : [[~toks] [~tab] [~bk] ntab [~acc] [~rest]] ?
+	lexEmitRev [toks, tab, bk, ntab, rest] (revCons acc)
+
+lexEmitRev : [[~toks] [~tab] [~bk] ntab [~rest]] [~acc] ?
 	lexEmitGo [toks, tab, bk, ntab, acc, rest] findBk bk acc
 
 lexEmitGo : [[~toks] [~tab] [~bk] ntab [~acc] [~rest]] id ?
