@@ -34,6 +34,15 @@ sigArityGo : cell id ?
 #sigArity : [~sig] id ?
 	sigArityGo sig id
 
+`逆向きに積んだシグネチャから口数を引く: 最後まで歩いて最後の一致を取る (元の並びの最初の一致と同じ。同名定義の先勝ちを保つ)`
+sigArityRevGo : cell id acc ?
+	cell ' 1 & (cell ' 0) ' 0 = id : sigArityRevGo (cell ' 1) id ((cell ' 0) ' 1)
+	cell ' 1 : sigArityRevGo (cell ' 1) id acc
+	acc
+
+sigArityRev : [~sig] id ?
+	sigArityRevGo sig id (0 - 1)
+
 `トークンの流れ (組の cons) の読み: 先頭の組とその先を見る`
 #k0 : [[k p] ~rest] ?
 	k
@@ -95,12 +104,13 @@ skipLine : [~t] ?
 	(tailC t) ' 1 : skipLine tailC t
 	(push [0] 0) ' 1~
 
-`前段: 全定義の口数を先に集める (前方参照の呼び出しを畳めるように)`
+`前段: 全定義の口数を先に集める (前方参照の呼び出しを畳めるように)。シグネチャは逆向きに積んで最後に revCons で戻す (snoc は定義ごとに背骨全体をコピーして二乗に膨らむ)。積んでいる間の合成判定は sigArityRev が最後の一致を取って先勝ちを保つ`
 #buildSig : [~t] ?
 	bgFst (buildSigGo ((push [0] 0) ' 1~) t)
 
 `buildSigGo の締めは [sig, 0] の組で返す (末尾の字面 0 が組を !_ でなくし、ループが末尾呼び出しになる)`
 bgFst : [[~s] ~tl] ?
+	s ' 1 : revCons s
 	s
 
 buildSigGo : [~sig] [~t] ?
@@ -117,17 +127,17 @@ buildSigDef : [~sig] [~t] [~sa] ?
 	buildSigDefId sig (p1 t) sa t (drop3 t)
 
 buildSigDefId : [~sig] id [~sa] [~t] [~after] ?
-	sa ' 1 = 1 : buildSigGo (snoc sig [id, sa ' 0]) (skipLine t)
-	(pbArity after) >= 1 : buildSigGo (snoc sig [id, pbArity after]) (skipLine t)
-	(compArity sig after) >= 1 : buildSigGo (snoc sig [id, compArity sig after]) (skipLine t)
-	buildSigGo (snoc sig [id, 0]) (skipLine t)
+	sa ' 1 = 1 : buildSigGo [[id, sa ' 0], sig] (skipLine t)
+	(pbArity after) >= 1 : buildSigGo [[id, pbArity after], sig] (skipLine t)
+	(compArity sig after) >= 1 : buildSigGo [[id, compArity sig after], sig] (skipLine t)
+	buildSigGo [[id, 0], sig] (skipLine t)
 
 `合成・別名の定義行か: : の後ろが、口数1以上の既知の名前 (最後以外は口数1) の並びだけで行が終われば、最後の名前の口数。違えば -1`
 compArity : [~sig] [~t] ?
 	compArityGo sig t 0 0
 
 compArityGo : [~sig] [~t] count prev ?
-	(k0 t) = 2 : compArityStep sig t count prev (sigArity sig (p0 t))
+	(k0 t) = 2 : compArityStep sig t count prev (sigArityRev sig (p0 t))
 	((k0 t) = 4 | (k0 t) = 0) & count >= 1 & (count = 1 | prev = 1) : prev
 	0 - 1
 
