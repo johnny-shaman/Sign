@@ -187,6 +187,11 @@ const SPEC = "alpha1/docs/coproduct_spec.md";
 // 前段
 // ---------------------------------------------------------------------------
 
+// 空白2つ以上の余積（alpha2、演算子表の 10.0）より緩い中置の演算子（`:`・`?`・`,` など）。文法はこの演算子で行を切り、切った内で組を括りにする
+// （`1 2  3 4 , 5  6` は `[1 2] [3 4] , 5 6`）。段は演算子の表から引く。
+const GROUP_PREC = OPERATOR_DICT["  "].find((d) => d.position === "infix").precedence;
+const groupCut = (w) => (OPERATOR_DICT[w] || []).some((d) => d.position === "infix" && d.precedence < GROUP_PREC);
+
 // 文法は1回だけ組み立てる。試験は何十も resolve を呼ぶので、呼ぶたびに peggy.generate すると遅い。
 let parser = null;
 // 前段の行（語の並び。括りと字下げのブロックの中の行も）→ 元のソースの行（1 から）。resolve が前段を通す間だけ置き、parseRow が断りに行を持たせる（R127）。
@@ -247,7 +252,7 @@ function frontEnd(source) {
   const qAt = new WeakMap();
   let rows;
   try {
-    rows = parser.parse(text, { rowAt, qAt });
+    rows = parser.parse(text, { rowAt, qAt, groupCut });
   } catch (e) {
     throw withLine(e, e && e.location ? lineAt(e.location.start.offset) : undefined);
   }

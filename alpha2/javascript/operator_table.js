@@ -47,8 +47,9 @@ export const OPERATOR_BY_PRECEDENCE = [
   { // 9
     ',': { position: 'infix', name: 'product', assoc: 'right' },
   },
-  { // 10
-    // 空の段。段の番号は配列の添字＋1 なので、ほかの段の番号を保つために残す（段17 と同じ）。
+  { // 10: 空白2つ以上の余積（alpha2、演算子表の 10.0）。空白1つの余積より結合度が1つ低い。前処理（lexer.js の markGroupSpaces）が
+    // 行の中の空白2つ以上を印に替え、文法（sign.pegjs の Expression）がこの段より緩い中置の演算子の内で組を括りにする。
+    '  ': { position: 'infix', name: 'group' },
   },
   { // 11: 空白演算子（余積）。適用になるか構築になるかは意味解析が決める。
     ' ': { position: 'infix', name: 'coproduct' },
@@ -164,7 +165,7 @@ export function getStrictInfixOperators() {
     // `|` / `||` は囲みにもなる（絶対値・ノルム）ので、中置と決めつけて空白を入れない。
     // 前後へ空白を入れると、`|5|` や `||xs||` が `| 5 |` `|| xs ||` になって囲みが壊れる
     // ——**囲みか中置かは空白の位置が決める**ので、レキサーが空白を足してはいけない。
-    if (symbol === ' ' || symbol === '|' || symbol === '||') continue;
+    if (symbol === ' ' || symbol === '  ' || symbol === '|' || symbol === '||') continue;
     const positions = new Set(defs.map(d => d.position));
     if (positions.size === 1 && positions.has('infix')) {
       strictInfix.push(symbol);

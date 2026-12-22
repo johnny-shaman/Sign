@@ -1,7 +1,7 @@
 {
-  "name": "sign-alpha1-js",
+  "name": "sign-alpha2-js",
   "version": "0.1.0",
-  "description": "Sign alpha1 の前段（前処理・lexer・構文・演算子表）。単位は `_` だけで書く。",
+  "description": "Sign alpha2（alpha1 の解釈器に、空白2つ以上の余積を足した物）。",
   "type": "module",
   "scripts": {
     "build:parser": "peggy -o parser.js --format es sign.pegjs",

@@ -10,6 +10,46 @@
       error(`${name} の囲みの中には定義（\`:\`）を置けません。\`:\` は名前を付ける定義で値を返さないので、${name} の域に入りません。`);
     }
   }
+
+  // 項の並びを行（語の平たい配列）にする。
+  function rowOf(items) {
+    return items.map((x) => x[0]).flat();
+  }
+
+  // **空白2つ以上の余積**（alpha2、演算子表の 10.0、利用者 2026-12-23）。空白1つの余積より結合度が1つ低いので、
+  // `+ 2  * 4  5` は `[+ 2] [* 4] 5` と同じ行になる。空白より緩い中置の演算子（options.groupCut、`:`・`?`・`,` など）は
+  // 組を切らない——行をその演算子で切り、切った内を空白2つ以上で組に分ける（`1 2  3 4 , 5  6` は `[1 2] [3 4] , 5 6`）。
+  // 項が2つ以上の組は括り（印 BRACKET_ の1項）にし、項が1つの組はそのまま置く（利用者の例の `5`）。緩い演算子の隣の
+  // 空白2つは組の境にならない（`f : x ?  x + 1` は `f : x ? x + 1`）。
+  function groupedRow(items, seps) {
+    const cut = options.groupCut;
+    if (!cut) error("空白2つ以上の余積を読むには、空白より緩い中置の演算子を見分ける options.groupCut が要ります。");
+    const out = [];
+    // 今の切った内の組。切った内に組が1つしか無ければ（空白2つ以上が緩い演算子の隣にしか無ければ）、括らずに置く。
+    let groups = [[]];
+    const endPiece = () => {
+      const real = groups.filter((g) => g.length);
+      for (const g of real) {
+        if (real.length >= 2 && g.length >= 2) {
+          const inner = rowOf(g);
+          if (options.rowAt) options.rowAt.set(inner, g[0][1]);
+          out.push([[`"BRACKET_"`, [inner]]]);
+        } else out.push(...g.map((x) => x[0]));
+      }
+      groups = [[]];
+    };
+    items.forEach((it, i) => {
+      if (typeof it[0] === "string" && cut(it[0])) {
+        endPiece();
+        out.push(it[0]);
+        return;
+      }
+      if (i > 0 && seps[i - 1] === "group" && groups[groups.length - 1].length) groups.push([]);
+      groups[groups.length - 1].push(it);
+    });
+    endPiece();
+    return out.flat();
+  }
 }
 
 Start = Program
@@ -23,6 +63,11 @@ Start = Program
 // 消費しない、Block 側が消費する）。値や語の直後に字下げのブロックを置くこと（ブロックを余積の項にすること）は、
 // 前処理（lexer.js の refuseBlockAfterValue）が名指しで断るので、ここへは来ない。
 __ = " "+ { return null; } / &"\x02" { return null; }
+// 空白2つ以上の余積（alpha2、演算子表の 10.0）。前処理（lexer.js の markGroupSpaces）が行の中の空白2つ以上を " \x1D " に替えて渡す
+// （separateInfix が中置の前後に空白を足すので、ここでは幅を数えられない）。
+___ = " "* "\x1D" " "* { return "group"; }
+// 項の間。空白2つ以上を先に試す。
+Sep = ___ / __
 _  = " "* { return null; } // optional (used only at line edges)
 _e = (" " / EOL)* { return null; } // ブロックの縁（`[` の直後・`]` の直前）。ここだけ EOL を許す
 // **行の区切りは CR だけである**（preprocessor.md §0）。前処理の最初の走査が、`\` の直後の改行を LF
@@ -64,12 +109,14 @@ Line
 // この配列が Shunting Yard（演算子テーブル）への入力となる。
 // 意味解決（apply/compose/concat の区別）はこの後の意味論フェーズで行う。
 Expression
-  = head:TermAt tail:(__ @TermAt)* {
+  = head:TermAt tail:(s:Sep t:TermAt { return [s, t]; })* {
       // 【修正済み】soloかどうかに関わらず常にflat()する（Termの返り値のwrapルールと対にするため。
       // 以前はsolo時にflat()をスキップしており、Blockが唯一の項の場合とそうでない場合とで
       // 結果の構造が一貫しなかった）。
-      const items = [head, ...tail];
-      const row = items.map((x) => x[0]).flat();
+      const items = [head, ...tail.map((x) => x[1])];
+      // 空白2つ以上（alpha2）があれば、緩い中置の演算子の内で組を括りにする（groupedRow）。
+      const seps = tail.map((x) => x[0]);
+      const row = seps.includes("group") ? groupedRow(items, seps) : rowOf(items);
       // 行の書き始めの位置（resolve.js が断りに元のソースの行を持たせる、R127）。渡さない呼び手（前段だけの試験）には何もしない。
       if (options.rowAt) options.rowAt.set(row, offset());
       // 行の中の `?` の語の位置（左から順）。resolve.js が、行頭の `?` の行（仮引数のブロックか定義の行の下の `?` の行）に書いた本体の行を引く（R127）。

@@ -40,6 +40,63 @@ export function separateInfix(input) {
 }
 
 /**
+ * **空白2つ以上の余積に印を置く（alpha2）**（演算子表の 10.0、利用者 2026-12-23）。
+ *
+ * 空白2つ以上は、空白1つの余積より結合度が1つ低い余積である（`+ 2  * 4  5` は `[+ 2] [* 4] 5`）。空白3つ以上は2つと同じに読む。
+ * 幅は文法の段では数えられない——separateInfix が中置の前後に空白を足し（`a + b` は `a  +  b`）、markBlock が続きの行をつなぐと
+ * つなぎ目に空白が2つ並ぶ（`1 2` ⏎ ` 3` は `1 2  3`）。だから最初の走査の後、行がまだ分かれているうちに、行の中の空白2つ以上を
+ * `" \x1D "`（GS、group separator）に替えて、文法（sign.pegjs の `___`）に渡す。前後に空白を1つずつ残すので、空白1つを見る所
+ * （`__` の先読み・語を空白で切る所）はそのまま読める。
+ *
+ * 印を置かない空白：文字列（`` `…` ``・`"…"`）と文字の字面（`\` と直後の1字）の中、行の頭（字下げの TAB の後も。続きの行の印）、
+ * 行の終わり、括りの縁（`[`・`(`・`{` の直後と `]`・`)`・`}` の直前）。行頭のコメントは最初の走査が読み捨てている。
+ */
+export function markGroupSpaces(text) {
+  let out = '';
+  let i = 0;
+  const n = text.length;
+  let blank = true; // 行の頭から空白と TAB しか無い
+  while (i < n) {
+    const ch = text[i];
+    if (ch === '\r') {
+      out += ch;
+      i++;
+      blank = true;
+      continue;
+    }
+    if (ch === '\\') {
+      out += text.slice(i, i + 2);
+      i += 2;
+      blank = false;
+      continue;
+    }
+    if (ch === '`' || ch === '"') {
+      let k = i + 1;
+      while (k < n && text[k] !== ch && text[k] !== '\r') k += ch === '"' && text[k] === '\\' ? 2 : 1;
+      if (text[k] === ch) k++;
+      out += text.slice(i, k);
+      i = k;
+      blank = false;
+      continue;
+    }
+    if (ch === ' ') {
+      let k = i;
+      while (k < n && text[k] === ' ') k++;
+      const prev = out[out.length - 1];
+      const next = text[k];
+      const inner = !blank && k - i >= 2 && next !== undefined && next !== '\r' && !'[({'.includes(prev) && !'])}'.includes(next);
+      out += inner ? ' \x1D ' : text.slice(i, k);
+      i = k;
+      continue;
+    }
+    if (ch !== '\t') blank = false;
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
+/**
  * **改行を2つの役割に分ける（最初の走査）**（preprocessor.md §0、利用者の決定 2026-09-15）。
  *
  * 改行には、処理の区切り（その行を評価してよい、という演算子）と、文字としての改行（`\` の直後の1文字）の
@@ -288,7 +345,8 @@ function endsWithInfixOperator(text) {
 }
 
 // 断りの文面で引く行。続きの行をつないだときの空白の重なりと、文字の改行（`\` + LF）を見える形にする。
-const quoted = (s) => s.replace(/ {2,}/g, ' ').replace(/\n/g, '\\n');
+// 空白2つ以上の余積の印（markGroupSpaces）は、書いた空白2つに戻して見せる。
+const quoted = (s) => s.replace(/ *\x1D */g, '\x1D').replace(/ {2,}/g, ' ').replace(/\x1D/g, '  ').replace(/\n/g, '\\n');
 
 function refuseBlockAfterValue(logical, content, q) {
   throw new OperationError(
@@ -827,7 +885,10 @@ export function preprocess(input) {
 // 前処理はコメントの行を読み捨て、続きの行とブロックを前の行へつなぐので、文法の位置は元の行と揃わない。separateInfix は空白しか足さないので、
 // 空白でない字の数は markBlock の出力と同じである。だから位置を「その前にある空白でない字の数」で数え、処理行の中身を置いた所（track.segs）と比べる。
 export function preprocessWithLines(input) {
-  const { text: classified, commentLines, sourceLines } = classifyNewlinesWithComments(input);
+  const first = classifyNewlinesWithComments(input);
+  const { commentLines, sourceLines } = first;
+  // 空白2つ以上の余積の印は、行がまだ分かれているうちに置く（markGroupSpaces の注）。印は空白でない字に数えるので、下の lineAt の数え方は揃ったまま。
+  const classified = markGroupSpaces(first.text);
   const track = { at: 0, segs: [] };
   let marked;
   try {
