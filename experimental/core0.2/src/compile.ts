@@ -1984,23 +1984,57 @@ function kindEq(a: MouthKind, b: MouthKind, seen: Map<MouthKind, Set<MouthKind>>
  *  passes through here first, so a not-yet-computed
  *  position states unknown (today's behaviour) and
  *  bottom never reaches a mouth kind or emission. */
+const resolveBottomMemo = new WeakMap<MouthKind, MouthKind>();
+
 function resolveBottom(k: MouthKind): MouthKind {
+  const hit = resolveBottomMemo.get(k);
+  if (hit !== undefined) return hit;
+  let out: MouthKind;
   switch (k.t) {
     case "bottom":
-      return UNKNOWN_MK;
-    case "record":
-      return { t: "record", elem: resolveBottom(k.elem) };
-    case "either":
-      return { t: "either", vessel: resolveBottom(k.vessel) };
-    case "shapes":
-      return {
-        t: "shapes",
-        alts: k.alts.map((a) => ({ len: a.len, pos: a.pos.map(resolveBottom) })),
-        ...(k.tail !== undefined ? { tail: resolveBottom(k.tail) } : {}),
-      };
+      out = UNKNOWN_MK;
+      break;
+    case "record": {
+      const elem = resolveBottom(k.elem);
+      out = elem === k.elem ? k : { t: "record", elem };
+      break;
+    }
+    case "either": {
+      const vessel = resolveBottom(k.vessel);
+      out = vessel === k.vessel ? k : { t: "either", vessel };
+      break;
+    }
+    case "shapes": {
+      // Kinds form DAGs (a wide pattern seat's shape
+      // nests the previous seat's kind at every
+      // position), so the walk must preserve sharing:
+      // expanding the DAG into a tree is exponential
+      // in the seat count (take32). A subtree with no
+      // bottom resolves to itself, unchanged.
+      let changed = false;
+      const alts = k.alts.map((a) => {
+        let altChanged = false;
+        const pos = a.pos.map((p) => {
+          const r = resolveBottom(p);
+          if (r !== p) altChanged = true;
+          return r;
+        });
+        if (!altChanged) return a;
+        changed = true;
+        return { len: a.len, pos };
+      });
+      const tail = k.tail !== undefined ? resolveBottom(k.tail) : undefined;
+      if (tail !== k.tail) changed = true;
+      out = changed
+        ? { t: "shapes", alts, ...(tail !== undefined ? { tail } : {}) }
+        : k;
+      break;
+    }
     default:
-      return k;
+      out = k;
   }
+  resolveBottomMemo.set(k, out);
+  return out;
 }
 
 /** The wrap a pattern mouth applies to an arriving
