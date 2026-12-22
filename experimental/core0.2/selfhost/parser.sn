@@ -176,17 +176,25 @@ scanArityGo : depth seats [~t] ?
 
 `戻りの組は [定義, sig, パターン, 印, 0] (末尾の字面 0 が組を !_ でなくし、ループが末尾呼び出しになる)`
 `印は [名前id, レベル] の cons (パッケージとして読まれた時に表に出る定義を決める)`
+`定義・パターン・印は逆向きに積む (appendC は定義ごとに背骨全体を写す)。入り口で一度逆転させ、出口で一度戻す。途中の探索 (compDefFindR/compPatsFindR) は逆向き列の最後の一致が元の先頭一致なので、重複名の先頭一致はそのまま保たれる`
 #parseProgram : [~sig] [~defs] [~pats] [~marks] [~t] ?
+	parseProgGo sig (revCons defs) (revCons pats) (revCons marks) t
+
+ppRev : [~cell] ?
+	cell ' 1 : revCons cell
+	((push [0] 0) ' 1~)
+
+parseProgGo : [~sig] [~defs] [~pats] [~marks] [~t] ?
 	p0 t : parseProgStep sig defs pats marks t
-	[defs, sig, pats, marks, 0]
+	[ppRev defs, sig, ppRev pats, ppRev marks, 0]
 
 parseProgStep : [~sig] [~defs] [~pats] [~marks] [~t] ?
-	(k0 t) = 0 : [defs, sig, pats, marks, 0]
+	(k0 t) = 0 : [ppRev defs, sig, ppRev pats, ppRev marks, 0]
 	(k0 t) = 5 :
 		(p0 t) = 0 & (k1 t) = 2 : parseOne sig defs pats marks t
 		(p0 t) = 0 & (k1 t) = 3 & (p1 t) = 35 : parseOne sig defs pats marks t
-		parseProgram sig defs pats marks (skipLine t)
-	(k0 t) = 4 : parseProgram sig defs pats marks (tailC t)
+		parseProgGo sig defs pats marks (skipLine t)
+	(k0 t) = 4 : parseProgGo sig defs pats marks (tailC t)
 	parseOne sig defs pats marks t
 
 parseOne : [~sig] [~defs] [~pats] [~marks] [~t] ?
@@ -199,13 +207,13 @@ parseOne : [~sig] [~defs] [~pats] [~marks] [~t] ?
 	[d, 0]
 
 parseOneGo : [~sig] [~defs] [~pats] [~marks] [[~d] dp [~nrest] lv ~tl] ?
-	lv >= 1 : parseOneGoM sig defs pats (snoc marks [d ' 0, lv]) d dp nrest
-	nrest ' 1 : parseProgram sig (appendDef defs d) (appendDef pats dp) marks nrest
-	[appendDef defs d, sig, appendDef pats dp, marks, 0]
+	lv >= 1 : parseOneGoM sig defs pats [[d ' 0, lv], marks] d dp nrest
+	nrest ' 1 : parseProgGo sig [d, defs] [dp, pats] marks nrest
+	[ppRev [d, defs], sig, ppRev [dp, pats], ppRev marks, 0]
 
 parseOneGoM : [~sig] [~defs] [~pats] [~marks] [~d] dp [~nrest] ?
-	nrest ' 1 : parseProgram sig (appendDef defs d) (appendDef pats dp) marks nrest
-	[appendDef defs d, sig, appendDef pats dp, marks, 0]
+	nrest ' 1 : parseProgGo sig [d, defs] [dp, pats] marks nrest
+	[ppRev [d, defs], sig, ppRev [dp, pats], ppRev marks, 0]
 
 parseDef : [~sig] [~defs] [~pats] [~t] ?
 	parseDefMark sig defs pats t countOp t 35
@@ -275,24 +283,31 @@ compScalarNamesGo : [~sig] [~defs] [~pats] [~names] ?
 	1
 
 compScalarNameStep : [~sig] [~defs] [~pats] id [~rest] ?
-	(compPlainSeat (compPatsFind defs pats id)) = 1 & (compScalarDef sig defs pats id [0]) = 1 : compScalarNamesGo sig defs pats rest
+	(compPlainSeat (compPatsFindR defs pats id)) = 1 & (compScalarDef sig defs pats id [0]) = 1 : compScalarNamesGo sig defs pats rest
 	0
 
-compDefFind : [~defs] id ?
-	defs ' 1 : compDefFindStep (headC defs) (tailC defs) id
-	0
+`defs/pats は逆向きに積まれている。最後の一致が元の先頭一致 (重複名でも同じ定義を引く)`
+compDefFindR : [~defs] id ?
+	compDefFindRGo defs id 0
 
-compDefFindStep : [~d] [~defs] id ?
-	(d ' 0) = id : d
-	compDefFind defs id
+compDefFindRGo : cell id [~acc] ?
+	cell ' 1 : compDefFindRStep cell id acc (cell ' 0)
+	acc
 
-compPatsFind : [~defs] [~pats] id ?
-	defs ' 1 : compPatsFindStep (headC defs) (headC pats) (tailC defs) (tailC pats) id
-	0
+compDefFindRStep : cell id [~acc] [~d] ?
+	(d ' 0) = id : compDefFindRGo (cell ' 1) id d
+	compDefFindRGo (cell ' 1) id acc
 
-compPatsFindStep : [~d] [~p] [~defs] [~pats] id ?
-	(d ' 0) = id : p
-	compPatsFind defs pats id
+compPatsFindR : [~defs] [~pats] id ?
+	compPatsFindRGo defs pats id 0
+
+compPatsFindRGo : cell pcell id [~acc] ?
+	cell ' 1 : compPatsFindRStep cell pcell id acc (cell ' 0) (pcell ' 0)
+	acc
+
+compPatsFindRStep : cell pcell id [~acc] [~d] [~p] ?
+	(d ' 0) = id : compPatsFindRGo (cell ' 1) (pcell ' 1) id p
+	compPatsFindRGo (cell ' 1) (pcell ' 1) id acc
 
 compPlainSeat : [~seats] ?
 	seats ' 1 & (countC seats) = 1 & ((headC seats) ' 0) = 2 : 1
@@ -301,7 +316,7 @@ compPlainSeat : [~seats] ?
 `定義の本体がスカラー (か !_) と証明できるか。再帰の輪は楽観して閉じる (器の構築は輪の外で必ず当たる)`
 compScalarDef : [~sig] [~defs] [~pats] id [~visited] ?
 	(indexOf visited id) >= 1 : 1
-	compScalarDefGo sig defs pats id visited (compDefFind defs id)
+	compScalarDefGo sig defs pats id visited (compDefFindR defs id)
 
 compScalarDefGo : [~sig] [~defs] [~pats] id [~visited] [~d] ?
 	d ' 1 : compScalarTree sig defs pats (d ' 2) (d ' 1) (push visited id)
