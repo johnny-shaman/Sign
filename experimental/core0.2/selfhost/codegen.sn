@@ -2269,12 +2269,17 @@ arBkOfGo : [~cell] [~bk] ?
 
 `plain-seat get walk: バケツ列の尾の番地を素の座から素の座へ渡し、開き直さない。末尾の空は旧 tailC と同じ列の種で返す`
 arPutGo : cell k e acc ?
-	k = 0 : joinC (revCons acc) [[[e, cell ' 0], bkTail cell]]
+	k = 0 : bkRevOnto acc [[[e, cell ' 0], bkTail cell]]
 	arPutGo (cell ' 1) (k - 1) e [cell ' 0, acc]
 
 bkTail : cell ?
 	(cell ' 1) ' 0 : cell ' 1
 	(push [0] 0) ' 1~
+
+`逆向きに積んだ前半 acc を rest の上に直接 cons して順序を戻す (revCons + joinC は前半の背骨を2回コピーして両方残る)`
+bkRevOnto : acc rest ?
+	acc ' 1 : bkRevOnto (acc ' 1) [acc ' 0, rest]
+	rest
 
 arLookup : [~bk] fid ?
 	arLookupGo bk (fid % 64) fid
@@ -2328,7 +2333,7 @@ roBkPut : [~bk] key ?
 	roBkPutGo bk (key % 64) key 0
 
 roBkPutGo : cell k key acc ?
-	k = 0 : joinC (revCons acc) [[[key, cell ' 0], bkTail cell]]
+	k = 0 : bkRevOnto acc [[[key, cell ' 0], bkTail cell]]
 	roBkPutGo (cell ' 1) (k - 1) key [cell ' 0, acc]
 
 roMemBk : [~bk] key ?
@@ -2965,7 +2970,7 @@ rwSelfRecRowV : [tag [~v] ~tl] self [~sig] ?
 
 `門の表: バケツ (定義id % 64) の中の [定義id, 口番号, 門, 名前] の cons。門1=新鮮、門2=再帰作業場`
 rwBkPutEGo : cell k e acc ?
-	k = 0 : joinC (revCons acc) [[[e, cell ' 0], bkTail cell]]
+	k = 0 : bkRevOnto acc [[[e, cell ' 0], bkTail cell]]
 	rwBkPutEGo (cell ' 1) (k - 1) e [cell ' 0, acc]
 
 rwGatesOf : [~bk] fid ?
