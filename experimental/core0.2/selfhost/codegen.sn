@@ -10,10 +10,43 @@ parser@~
 `引数は座の数だけ i64。入力 (定義されていない名前) は先頭セル列から読む`
 `内部ヘルパ関数を定義関数の後ろに置く: alloc / isSeq / get / slice / spread`
 
-`バイト列の断片 (積で並べたもの) を全部つなぐ`
+`バイト列の断片 (積で並べたもの) を全部つなぐ。9〜16要素の行は塊 cons + joinT の二重コピー (塊で1回、join の cat で1回) を避けて catNF で1回だけつなぐ: 尾の present が要素数の証明で、17要素以上と8要素以下は従来の convAllF + joinT (8以下は塊1つで join はコピーしない)`
 catL : [~s] ?
+	s ' 16 : joinT (convAllF s)
+	s ' 15 : cat16F (s ' 0) (s ' 1) (s ' 2) (s ' 3) (s ' 4) (s ' 5) (s ' 6) (s ' 7) (s ' 8) (s ' 9) (s ' 10) (s ' 11) (s ' 12) (s ' 13) (s ' 14) (s ' 15)
+	s ' 14 : cat15F (s ' 0) (s ' 1) (s ' 2) (s ' 3) (s ' 4) (s ' 5) (s ' 6) (s ' 7) (s ' 8) (s ' 9) (s ' 10) (s ' 11) (s ' 12) (s ' 13) (s ' 14)
+	s ' 13 : cat14F (s ' 0) (s ' 1) (s ' 2) (s ' 3) (s ' 4) (s ' 5) (s ' 6) (s ' 7) (s ' 8) (s ' 9) (s ' 10) (s ' 11) (s ' 12) (s ' 13)
+	s ' 12 : cat13F (s ' 0) (s ' 1) (s ' 2) (s ' 3) (s ' 4) (s ' 5) (s ' 6) (s ' 7) (s ' 8) (s ' 9) (s ' 10) (s ' 11) (s ' 12)
+	s ' 11 : cat12F (s ' 0) (s ' 1) (s ' 2) (s ' 3) (s ' 4) (s ' 5) (s ' 6) (s ' 7) (s ' 8) (s ' 9) (s ' 10) (s ' 11)
+	s ' 10 : cat11F (s ' 0) (s ' 1) (s ' 2) (s ' 3) (s ' 4) (s ' 5) (s ' 6) (s ' 7) (s ' 8) (s ' 9) (s ' 10)
+	s ' 9 : cat10F (s ' 0) (s ' 1) (s ' 2) (s ' 3) (s ' 4) (s ' 5) (s ' 6) (s ' 7) (s ' 8) (s ' 9)
+	s ' 8 : cat9F (s ' 0) (s ' 1) (s ' 2) (s ' 3) (s ' 4) (s ' 5) (s ' 6) (s ' 7) (s ' 8)
 	s ' 0 : joinT (convAllF s)
 	(push [0] 0) ' 1~
+
+cat9F : [~a] [~b] [~c] [~d] [~e] [~f] [~g] [~h] [~i] ?
+	a b c d e f g h i
+
+cat10F : [~a] [~b] [~c] [~d] [~e] [~f] [~g] [~h] [~i] [~j] ?
+	a b c d e f g h i j
+
+cat11F : [~a] [~b] [~c] [~d] [~e] [~f] [~g] [~h] [~i] [~j] [~k] ?
+	a b c d e f g h i j k
+
+cat12F : [~a] [~b] [~c] [~d] [~e] [~f] [~g] [~h] [~i] [~j] [~k] [~l] ?
+	a b c d e f g h i j k l
+
+cat13F : [~a] [~b] [~c] [~d] [~e] [~f] [~g] [~h] [~i] [~j] [~k] [~l] [~m] ?
+	a b c d e f g h i j k l m
+
+cat14F : [~a] [~b] [~c] [~d] [~e] [~f] [~g] [~h] [~i] [~j] [~k] [~l] [~m] [~n] ?
+	a b c d e f g h i j k l m n
+
+cat15F : [~a] [~b] [~c] [~d] [~e] [~f] [~g] [~h] [~i] [~j] [~k] [~l] [~m] [~n] [~o] ?
+	a b c d e f g h i j k l m n o
+
+cat16F : [~a] [~b] [~c] [~d] [~e] [~f] [~g] [~h] [~i] [~j] [~k] [~l] [~m] [~n] [~o] [~p] ?
+	a b c d e f g h i j k l m n o p
 
 `基本のバイト断片`
 lg : i ?
