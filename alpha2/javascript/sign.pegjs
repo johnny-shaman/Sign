@@ -16,12 +16,31 @@
     return items.map((x) => x[0]).flat();
   }
 
-  // **空白2つ以上の余積**（alpha2、演算子表の 10.1、利用者 2026-12-23）。空白1つの余積より結合度が1つ低いので、
-  // `+ 2  * 4  5` は `[+ 2] [* 4] 5` と同じ行になる。空白より緩い中置の演算子（options.groupCut、`:`・`?`・`,` など）は
-  // 組を切らない——行をその演算子で切り、切った内を空白2つ以上で組に分ける（`1 2  3 4 , 5  6` は `[1 2] [3 4] , 5 6`）。
-  // 項が2つ以上の組は括り（印 BRACKET_ の1項）にし、項が1つの組はそのまま置く（利用者の例の `5`）。緩い演算子の隣の
-  // 空白2つは組の境にならない（`f : x ?  x + 1` は `f : x ? x + 1`）。
-  function groupedRow(items, seps) {
+  // 括りの項（Term が括りを返す形：印 BRACKET_ の1項を1段包む）と、その書き始めの位置。
+  function bracketItem(piece) {
+    const inner = rowOf(piece);
+    if (options.rowAt) options.rowAt.set(inner, piece[0][1]);
+    return [[[`"BRACKET_"`, [inner]]], piece[0][1]];
+  }
+  const opWord = (it) => typeof it[0] === "string";
+
+  // 行の形（alpha2）。余積より緩い物の内で、並べた項を括りにする。2つある：
+  // - **空白2つ以上の余積**（演算子表の 10.1、利用者 2026-12-23）。空白1つの余積より結合度が1つ低いので、
+  //   `+ 2  * 4  5` は `[+ 2] [* 4] 5` と同じ行になる（groupItems）。
+  // - **比較演算**（`<`・`<=`・`=`・`>=`・`>`・`!=`、演算子表の 10、利用者 2026-12-23）。余積より緩いので、比較の両側は
+  //   並べた項を丸ごと取る：`inc 4 < 5` は `[inc 4] < 5`（compareItems）。
+  // 先に空白2つ以上で組を作り、その後で比較の辺を括る（`x + 1  inc 1 < 9` は `[[x + 1] [inc 1]] < 9`）。
+  // どちらも、書いた括りと同じ行を作る（括りの意味は付け替えない）。
+  function shapeRow(items, seps) {
+    let its = seps.includes("group") ? groupItems(items, seps) : items;
+    if (its.some((it) => opWord(it) && options.compareAt && options.compareAt(it[0]))) its = compareItems(its);
+    return rowOf(its);
+  }
+
+  // 空白2つ以上の組。空白より緩い中置の演算子（options.groupCut、`:`・`?`・`,`・比較演算など）は組を切らない——行をその演算子で
+  // 切り、切った内を空白2つ以上で組に分ける（`1 2  3 4 , 5  6` は `[1 2] [3 4] , 5 6`）。項が2つ以上の組は括りにし、項が1つの組は
+  // そのまま置く（利用者の例の `5`）。緩い演算子の隣の空白2つは組の境にならない（`f : x ?  x + 1` は `f : x ? x + 1`）。
+  function groupItems(items, seps) {
     const cut = options.groupCut;
     if (!cut) error("空白2つ以上の余積を読むには、空白より緩い中置の演算子を見分ける options.groupCut が要ります。");
     const out = [];
@@ -30,25 +49,61 @@
     const endPiece = () => {
       const real = groups.filter((g) => g.length);
       for (const g of real) {
-        if (real.length >= 2 && g.length >= 2) {
-          const inner = rowOf(g);
-          if (options.rowAt) options.rowAt.set(inner, g[0][1]);
-          out.push([[`"BRACKET_"`, [inner]]]);
-        } else out.push(...g.map((x) => x[0]));
+        if (real.length >= 2 && g.length >= 2) out.push(bracketItem(g));
+        else out.push(...g);
       }
       groups = [[]];
     };
     items.forEach((it, i) => {
-      if (typeof it[0] === "string" && cut(it[0])) {
+      if (opWord(it) && cut(it[0])) {
         endPiece();
-        out.push(it[0]);
+        out.push(it);
         return;
       }
       if (i > 0 && seps[i - 1] === "group" && groups[groups.length - 1].length) groups.push([]);
       groups[groups.length - 1].push(it);
     });
     endPiece();
-    return out.flat();
+    return out;
+  }
+
+  // 比較の辺。行を余積より緩い中置の演算子（options.groupCut）で切り、比較演算（options.compareAt）の隣の切れ端のうち、余積の項が
+  // 2つ以上ある物を括りにする。余積の項は、空白1つより強い中置（options.tightInfix、`+`・`'`・`~` など）で繋がった語を1つに数える
+  // （`x + 1 < 3` の左は1項なので括らない。木は alpha1 と同じ）。比較演算の隣でない切れ端（`f : inc 4` の右）は触らない。
+  function compareItems(items) {
+    const cut = (it) => opWord(it) && options.groupCut(it[0]);
+    const cmp = (it) => !!it && opWord(it) && options.compareAt(it[0]);
+    const tight = (it) => opWord(it) && options.tightInfix && options.tightInfix(it[0]);
+    const terms = (piece) => {
+      let n = 0;
+      let joined = false;
+      for (const it of piece) {
+        if (tight(it)) {
+          joined = true;
+          continue;
+        }
+        if (!joined || n === 0) n++;
+        joined = false;
+      }
+      return n;
+    };
+    const out = [];
+    let piece = [];
+    let before = null;
+    const flush = (after) => {
+      if (piece.length && (cmp(before) || cmp(after)) && terms(piece) >= 2) out.push(bracketItem(piece));
+      else out.push(...piece);
+      piece = [];
+    };
+    for (const it of items) {
+      if (cut(it)) {
+        flush(it);
+        out.push(it);
+        before = it;
+      } else piece.push(it);
+    }
+    flush(null);
+    return out;
   }
 }
 
@@ -114,9 +169,9 @@ Expression
       // 以前はsolo時にflat()をスキップしており、Blockが唯一の項の場合とそうでない場合とで
       // 結果の構造が一貫しなかった）。
       const items = [head, ...tail.map((x) => x[1])];
-      // 空白2つ以上（alpha2）があれば、緩い中置の演算子の内で組を括りにする（groupedRow）。
+      // 空白2つ以上と比較演算（alpha2）の所は、余積より緩い物の内で並べた項を括りにする（shapeRow）。
       const seps = tail.map((x) => x[0]);
-      const row = seps.includes("group") ? groupedRow(items, seps) : rowOf(items);
+      const row = shapeRow(items, seps);
       // 行の書き始めの位置（resolve.js が断りに元のソースの行を持たせる、R127）。渡さない呼び手（前段だけの試験）には何もしない。
       if (options.rowAt) options.rowAt.set(row, offset());
       // 行の中の `?` の語の位置（左から順）。resolve.js が、行頭の `?` の行（仮引数のブロックか定義の行の下の `?` の行）に書いた本体の行を引く（R127）。

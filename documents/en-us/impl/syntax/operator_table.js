@@ -38,8 +38,16 @@ export const OPERATOR_BY_PRECEDENCE = [
   { // 9
     ',': { position: 'infix', name: 'product' },
   },
-  { // 10: 空白演算子（適用、リスト構築等）
-    ' ': { position: 'infix', name: 'coproduct' },
+  { // 10: 比較演算（operator_table.md の 10、利用者 2026-12-23）。余積より緩いので、比較の両側は並べた項を丸ごと取る（`inc 4 < 5` は `[inc 4] < 5`）。
+    '<': { position: 'infix', name: 'less' },
+    '<=': { position: 'infix', name: 'less_equal' },
+    '=': { position: 'infix', name: 'assign_equal' },
+    '>=': { position: 'infix', name: 'more_equal' },
+    '>': { position: 'infix', name: 'more' },
+    '!=': { position: 'infix', name: 'not_equal' },
+    // 余積は段 10 の上の番号に置く：空白2つ以上が 10.1、空白1つ（適用、リスト構築等）が 10.2（空白1つの解決順の 10.2〜10.7 は operator_table.md ※6）。
+    '  ': { position: 'infix', name: 'group', precedence: 10.1 },
+    ' ': { position: 'infix', name: 'coproduct', precedence: 10.2 },
   },
   { // 11
     '~': { position: 'infix', name: 'range' },
@@ -49,13 +57,7 @@ export const OPERATOR_BY_PRECEDENCE = [
     '~/': { position: 'infix', name: 'range_geometric_rev' },
     '~^': { position: 'infix', name: 'range_power' },
   },
-  { // 12
-    '<': { position: 'infix', name: 'less' },
-    '<=': { position: 'infix', name: 'less_equal' },
-    '=': { position: 'infix', name: 'assign_equal' },
-    '>=': { position: 'infix', name: 'more_equal' },
-    '>': { position: 'infix', name: 'more' },
-    '!=': { position: 'infix', name: 'not_equal' },
+  { // 12: 空の段（比較演算は段 10 へ移った、利用者 2026-12-23。配列の添字が段の番号なので、ほかの段の番号を保つために残す）
   },
   { // 13
     '+': { position: 'infix', name: 'add' },
@@ -125,7 +127,9 @@ export const OPERATOR_BY_PRECEDENCE = [
 // 逆引きの配列から動的に生成する
 export const OPERATOR_DICT = {};
 
-for (let prec = 1; prec < OPERATOR_BY_PRECEDENCE.length; prec++) {
+// 配列の添字は 0 始まりで、段の番号は添字＋1（ja-jp の写しと同じ直し）。前は `prec = 1` から始め、添字をそのまま段にしていたので、
+// 段 1（改行・前置の export）が登録されず、ほかの段も1つ小さい値になっていた。段 10 の上の番号（10.1・10.2）を明示で置くので揃えた。
+for (let prec = 0; prec < OPERATOR_BY_PRECEDENCE.length; prec++) {
   const opsAtPrec = OPERATOR_BY_PRECEDENCE[prec];
   if (!opsAtPrec) continue;
 
@@ -135,7 +139,7 @@ for (let prec = 1; prec < OPERATOR_BY_PRECEDENCE.length; prec++) {
     }
     // 元の構造と同等のオブジェクトを再構築して正引き辞書に追加
     OPERATOR_DICT[symbol].push({
-      precedence: prec,
+      precedence: prec + 1,
       symbol: symbol,
       ...opsAtPrec[symbol]
     });
@@ -148,7 +152,7 @@ for (let prec = 1; prec < OPERATOR_BY_PRECEDENCE.length; prec++) {
 export function getPolysemousOperators() {
   const polysemous = new Set();
   for (const [symbol, defs] of Object.entries(OPERATOR_DICT)) {
-    if (symbol === ' ' || symbol === '\t') continue; // 空白系は除外
+    if (symbol === ' ' || symbol === '  ' || symbol === '\t') continue; // 空白系は除外
     const positions = new Set(defs.map(d => d.position));
     if (positions.size > 1 || positions.has('enclosure')) {
       polysemous.add(symbol);
@@ -166,7 +170,7 @@ export function getStrictInfixOperators() {
   const strictInfix = [];
   for (const [symbol, defs] of Object.entries(OPERATOR_DICT)) {
     // 空白は除外。また、| は絶対値ブロックと記号が被るため、自動空白挿入の対象外とする
-    if (symbol === ' ' || symbol === '|') continue;
+    if (symbol === ' ' || symbol === '  ' || symbol === '|') continue;
 
     const positions = new Set(defs.map(d => d.position));
     if (positions.size === 1 && positions.has('infix')) {
