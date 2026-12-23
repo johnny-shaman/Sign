@@ -13,7 +13,7 @@
  * names the open seats, it does not prove them.
  */
 import { evaluateRows, printValue, type Value } from "./evaluate.js";
-import { readProgram, type Tree } from "./syntax.js";
+import { readProgram, type AssertedKind, type HeaderSig, type Tree } from "./syntax.js";
 import { deriveTypes, printType } from "./types.js";
 
 export interface StTestLine {
@@ -52,6 +52,11 @@ export interface StTestResult {
   /** Named open seats: unpinned types, uncovered definitions,
    *  unclosed branches, non-proposition lines. */
   readonly ledger: readonly string[];
+  /** AOT header the pinned seats produce: pattern mouths the
+   *  tests pinned, as asserted mouth kinds compileProgram
+   *  consumes. A name absent here is carried untyped into
+   *  AOT (named in the ledger), never silently typed. */
+  readonly aotHeader: ReadonlyMap<string, HeaderSig>;
 }
 
 const COMPARISONS = new Set(["<", "<=", "=", "!=", ">=", ">", "==", "!=="]);
@@ -60,9 +65,25 @@ function unwrap(tree: Tree): Tree {
   return tree.type === "bracket" ? unwrap(tree.inner) : tree;
 }
 
-/** The type a literal is born with, by its spelling. */
+/** The type a literal is born with, by its spelling. A
+ *  bracketed construct of uniform scalar literals is born a
+ *  sequence of that scalar; a product keeps each factor. */
 function literalBirth(tree: Tree): string | undefined {
+  // A bracket around one literal is the length-1 vessel of
+  // it, born a sequence — not the scalar itself.
+  if (tree.type === "bracket" && unwrap(tree).type === "literal") {
+    const birth = literalBirth(unwrap(tree));
+    return birth === undefined ? undefined : `[${birth} ~${birth}]`;
+  }
   const t = unwrap(tree);
+  if (t.type === "construct" || t.type === "product") {
+    const births = t.items.map((item) => literalBirth(item));
+    if (births.some((b) => b === undefined) || births.length === 0) return undefined;
+    if (t.type === "construct" && births.every((b) => b === births[0])) {
+      return `[${births[0]} ~${births[0]}]`;
+    }
+    return `[${births.join(" ")}]`;
+  }
   if (t.type !== "literal") return undefined;
   const text = t.text.trim();
   if (/^-?[0-9]+$/u.test(text)) return "Int";
@@ -73,6 +94,20 @@ function literalBirth(tree: Tree): string | undefined {
   if (/^(?:[0-9]+x|0x)[0-9A-Fa-f]+$/u.test(text)) return "Addr";
   if (text === "[]") return "[]";
   return undefined;
+}
+
+/** The asserted mouth kind a literal birth states, for the
+ *  AOT header: a scalar birth is a scalar mouth, a uniform
+ *  sequence birth a record of scalars, a product birth the
+ *  shapes alternative of its factors. */
+function assertedOfBirth(birth: string): AssertedKind | undefined {
+  if (!birth.startsWith("[")) return { t: "scalar" };
+  const seq = /^\[(\w+) ~\1\]$/u.exec(birth);
+  if (seq !== null) return { t: "record", elem: { t: "scalar" } };
+  const inner = birth.slice(1, -1).split(" ");
+  const pos = inner.map((b) => assertedOfBirth(b));
+  if (pos.some((k) => k === undefined)) return undefined;
+  return { t: "shapes", alts: [{ len: pos.length, pos: pos as AssertedKind[] }] };
 }
 
 /** Application chain: head name and argument trees, left to right. */
@@ -142,6 +177,8 @@ export function runStTest(snSource: string, stSource: string): StTestResult {
   const ledger: string[] = [];
   const tests: StTestLine[] = [];
   const observed = new Map<string, string>();
+  const observedMouths = new Map<string, (AssertedKind | undefined)[]>();
+  const conflicted = new Set<string>();
   for (const row of testRows) {
     if (row.type !== "line") continue;
     const top = unwrap(row.tree);
@@ -178,8 +215,10 @@ export function runStTest(snSource: string, stSource: string): StTestResult {
       const prior = observed.get(app.head);
       if (prior !== undefined && prior !== seat) {
         ledger.push(`${app.head}: tests pin conflicting seats ${prior} / ${seat} (open)`);
+        conflicted.add(app.head);
       } else {
         observed.set(app.head, seat);
+        observedMouths.set(app.head, argBirths.map((b) => (b === "?" ? undefined : assertedOfBirth(b))));
       }
     }
   }
@@ -225,5 +264,47 @@ export function runStTest(snSource: string, stSource: string): StTestResult {
   for (const name of uncovered) ledger.push(`${name}: uncovered by tests (open proposition)`);
   for (const branch of branchesOpen) ledger.push(`${branch}: outcome never seen (open proposition)`);
 
-  return { tests, seats, coverage: { covered, uncovered, branchesClosed, branchesOpen }, ledger };
+  // AOT wiring: a pinned pattern mouth becomes an asserted
+  // mouth kind in the header compileProgram consumes — the
+  // test is the proposition, its literal births the axiom
+  // surface, trusted exactly as a designer assertion is.
+  // Emission requires the name covered, its guard branches
+  // closed, no conflicting pins, and no failing test: an
+  // open proposition asserts nothing. Scalar mouths have no
+  // asserted surface in the compiler (it refuses them), so a
+  // pinned scalar seat is carried untyped, named. A name
+  // with no pin is likewise carried untyped, named above.
+  const aotHeader = new Map<string, HeaderSig>();
+  const anyFail = tests.some((t) => t.form === "comparison" && !t.pass);
+  for (const def of combinedDefs) {
+    if (def.type !== "define") continue;
+    const mouths = observedMouths.get(def.name);
+    if (mouths === undefined) continue;
+    const tree = unwrap(def.tree);
+    const seatRows = tree.type === "lambda" ? tree.seats : undefined;
+    const patternMouth = tree.type === "lambda" && tree.pattern !== undefined
+      ? [true]
+      : seatRows?.map((row) => row.type === "bracket");
+    if (patternMouth === undefined) {
+      ledger.push(`${def.name}: pinned seats, but no pattern mouth to assert on (carried untyped into AOT)`);
+      continue;
+    }
+    const asserted = mouths.map((kind, i) => (patternMouth[i] === true ? kind : undefined));
+    if (asserted.every((kind) => kind === undefined)) {
+      ledger.push(`${def.name}: pinned scalar seats have no asserted-mouth surface (carried untyped into AOT)`);
+      continue;
+    }
+    if (anyFail || conflicted.has(def.name) || uncovered.includes(def.name)
+      || branchesOpen.some((b) => b.startsWith(`${def.name}:`))) {
+      ledger.push(`${def.name}: pinned pattern mouth not asserted — proposition still open (carried untyped into AOT)`);
+      continue;
+    }
+    aotHeader.set(def.name, {
+      fn: true,
+      arity: patternMouth.length,
+      assertedMouths: asserted,
+    });
+  }
+
+  return { tests, seats, coverage: { covered, uncovered, branchesClosed, branchesOpen }, ledger, aotHeader };
 }

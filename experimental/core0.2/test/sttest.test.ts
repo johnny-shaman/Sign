@@ -40,3 +40,43 @@ test("st: a non-comparison line is a named open form, never a pass", () => {
   assert.equal(r.tests[0]?.pass, false);
   assert.ok(r.ledger.some((l) => l.includes("not a comparison")));
 });
+
+import { compileProgram } from "../src/compile.js";
+
+declare const WebAssembly: {
+  instantiate(bytes: Uint8Array, imports: object): Promise<{ instance: { exports: Record<string, unknown> } }>;
+};
+
+const PATTERN_SN = [
+  "f : [x ~xs] ?",
+  "\txs ' 0: x + (f xs)",
+  "\tx",
+  "cells : [[1 2 3] [4 5]]",
+  "pick : i ? f (cells ' i)",
+  "main : pick 1",
+].join("\n");
+
+test("st: pinned pattern mouth is consumed by AOT (asserted header shrinks wasm, value holds)", async () => {
+  const r = runStTest(PATTERN_SN, "f [1 2 3] == 6\nf [4] == 4");
+  assert.deepEqual(r.tests.map((t) => t.pass), [true, true]);
+  assert.equal(r.seats.find((s) => s.name === "f")?.observed, "[Int ~Int] -> Int");
+  assert.deepEqual(r.aotHeader.get("f")?.assertedMouths, [{ t: "record", elem: { t: "scalar" } }]);
+  const plain = compileProgram(PATTERN_SN);
+  const wired = compileProgram(PATTERN_SN, r.aotHeader);
+  assert.ok(wired.wasm.length < plain.wasm.length, `${wired.wasm.length} < ${plain.wasm.length}`);
+  for (const wasm of [plain.wasm, wired.wasm]) {
+    const { instance } = await WebAssembly.instantiate(wasm, {});
+    assert.deepEqual((instance.exports["main"] as () => unknown)(), [9n, 1]);
+  }
+  // Unpinned names carry no header entry: untyped into AOT, named.
+  assert.equal(r.aotHeader.has("pick"), false);
+  assert.ok(r.ledger.some((l) => l.startsWith("pick: no test pinned")));
+});
+
+test("st: pinned scalar seat and failing proposition assert nothing", () => {
+  const fib = runStTest(SN, "fib 10 == 55\nfib 0 == 0");
+  assert.equal(fib.aotHeader.has("fib"), false);
+  assert.ok(fib.ledger.some((l) => l.includes("fib: pinned seats, but no pattern mouth to assert on")));
+  const failing = runStTest(PATTERN_SN, "f [1 2 3] == 7");
+  assert.equal(failing.aotHeader.has("f"), false);
+});
