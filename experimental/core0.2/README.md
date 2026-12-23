@@ -46,12 +46,29 @@ invented notation. It is a subset of the reading stage (読む段), built
 from `alpha1/javascript/sign.pegjs`, `alpha1/javascript/operator_table.js`
 and `alpha1/docs/coproduct_spec.md`:
 
-- A space is the coproduct operator itself (tier 11); a line is a flat
+- A space is the coproduct operator itself; a line is a flat
   list of terms, built by tight attachment of prefix/core/postfix (R2).
+  Whitespace width is part of the reading: one space is the coproduct,
+  two or more spaces are one looser coproduct step (three or more read
+  the same as two), so `[+ 2] [* 4] 5` can be written `+ 2  * 4  5`.
+  Width must survive formatting and copying — collapsing it silently
+  changes the meaning — and indentation is a different thing.
 - Brackets `[…] {…} (…)` are one kind of term.
 - Infix operators fold by the operator table's tiers: `:` define (2),
-  `?` lambda (3), `,` product (9), coproduct (11), comparisons (13),
-  `+ -` (14), `* / %` (15), `^` (16), and so on.
+  `?` lambda (3), `==`/`!==` (8), `,` product (9), the two-or-more-space
+  coproduct (10.1), the six comparisons `< <= = != >= >` (10.5), the
+  one-space coproduct (10.9), the range family (12), `+ -` (14),
+  `* / %` (15), `^` (16), and so on. The six comparisons sit between
+  the two whitespace widths (2026-12-24): a one-space application
+  closes before a comparison (`f 3 < 5` is `(f 3) < 5`), and a
+  two-space boundary stops a comparison's reach, so propositions can
+  stand side by side (`f 3 < 5  g 1 < 20`). `==`/`!==` stay below the
+  product at 8, which is what keeps product equality (`1,2 == 1,2`)
+  reading as the two products. A comparison right after a two-space
+  composition needs brackets around the composition. Main's document
+  renumbers the same order with whole tiers (two spaces 10,
+  comparisons 11, one space 12, range 13, `+` 14); this branch keeps
+  its 10.1/10.5/10.9 numbering inside the same order.
 - Adjacent terms resolve by leaf kind (§3.1): A A -> construct,
   L L -> compose, L A -> apply, A L -> the function is stacked (R47).
 - P1: tiers 1-9 (`:` `?` `;` `|` `&` `==` `,`) cut the sequence;
@@ -665,8 +682,8 @@ stand first, unmarked, and each section after them
 is introduced by a marker line — a line holding
 exactly one of the format's reserved words,
 `inputs`, `addresses`, `sizes`, `counts`, and
-nothing else. The file is machine-generated and
-never handwritten, so it holds no comments: the
+nothing else. This header form is machine-generated
+and never handwritten, so it holds no comments: the
 four words are reserved in this format, not in
 the language (Sign itself has no reserved words),
 and a reader matches a marker whole, never by
@@ -2153,6 +2170,28 @@ Run it with:
 ```sh
 qemu-system-riscv64 -M virt -bios none -kernel prog.elf -display none -monitor none -serial stdio
 ```
+
+## The `.st` test file (`src/sttest.ts`)
+
+The `.st` is becoming a test file a person writes, beside the `.sn`
+of the same name in the same folder — not only the machine-generated
+type header described above, whose replacement waits on the header
+consumers moving with it. Each line is a proposition stated with a
+comparison against a literal (`fib 10 == 55`, or with `=` where
+propositions stand side by side across two spaces), run on the
+TypeScript interpreter (`runStTest`). Writing the test is what
+strengthens the type reading: the literal births pin the seats the
+derivation left open (`fib: A -> A` observed as `Int -> Int`), the
+observed types are trusted into the AOT stage through `aotHeader`
+(only covered, branch-closed, unconflicted seats are asserted; an
+open proposition asserts nothing), and coverage names what the tests
+did not reach — an unrun branch stays an open proposition in the
+ledger, never a silent pass. Covering every definition and branch
+states the propositions to implement, in the Curry–Howard reading;
+the proof ledger itself lives on the Lambek side. The order of work
+is: the TypeScript interpreter first, then the wire from extracted
+types into the AOT compiler, then self-hosting the interpreter
+(whose memory model is Lisp's — cons is already there).
 
 ## Run
 
