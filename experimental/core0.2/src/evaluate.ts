@@ -529,11 +529,13 @@ class Evaluator {
   private readonly nestLimit: number;
   private readonly workLimit: number;
   private readonly devices: ReadonlyMap<bigint, PlaceDevice>;
+  private readonly onEval: ((tree: Tree, value: Value) => void) | undefined;
 
-  constructor(nestLimit: number, workLimit: number, devices?: ReadonlyMap<bigint, PlaceDevice>) {
+  constructor(nestLimit: number, workLimit: number, devices?: ReadonlyMap<bigint, PlaceDevice>, onEval?: (tree: Tree, value: Value) => void) {
     this.nestLimit = nestLimit;
     this.workLimit = workLimit;
     this.devices = devices ?? new Map();
+    this.onEval = onEval;
   }
 
   /** The device whose region holds this place, and the
@@ -675,6 +677,12 @@ class Evaluator {
   }
 
   private *evalInner(tree: Tree, env: Env | undefined, line: number): EvalGen {
+    const value = yield* this.evalInnerBody(tree, env, line);
+    this.onEval?.(tree, value);
+    return value;
+  }
+
+  private *evalInnerBody(tree: Tree, env: Env | undefined, line: number): EvalGen {
     switch (tree.type) {
       case "literal": {
         const text = tree.text;
@@ -3346,6 +3354,6 @@ function deviceWord(value: Value): bigint | undefined {
  * limits as evaluateProgram. The rows carry the header's
  * reading already, so no header is taken here.
  */
-export function evaluateRows(rows: readonly ReadRow[], options?: { nestLimit?: number; workLimit?: number }): EvaluateResult {
-  return new Evaluator(options?.nestLimit ?? 10000, options?.workLimit ?? 20000000).runRows(rows);
+export function evaluateRows(rows: readonly ReadRow[], options?: { nestLimit?: number; workLimit?: number; onEval?: (tree: Tree, value: Value) => void }): EvaluateResult {
+  return new Evaluator(options?.nestLimit ?? 10000, options?.workLimit ?? 20000000, undefined, options?.onEval).runRows(rows);
 }
