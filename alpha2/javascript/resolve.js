@@ -192,7 +192,7 @@ const SPEC = "alpha1/docs/coproduct_spec.md";
 //   切った内で組を括りにする（`1 2  3 4 , 5  6` は `[1 2] [3 4] , 5 6`）。
 // - compareAt：比較演算（演算子表の 10.1、利用者 2026-12-23・12-24）。空白2つ以上より強く空白1つより緩いので、文法は空白2つ以上の組の中で、比較の隣の
 //   切れ端の並べた項を括りにする（`inc 4 < 5` は `[inc 4] < 5`、`1 2  3 < 4` は `[1 2] [3 < 4]`）。
-// - tightInfix：空白1つの余積より強い中置の演算子（段12〜22）。文法は、これで繋がった語を余積の1項に数える。
+// - tightInfix：空白1つの余積より強い中置の演算子（段13〜22）。文法は、これで繋がった語を余積の1項に数える。
 const precOf = (w) => {
   const d = (OPERATOR_DICT[w] || []).find((x) => x.position === "infix");
   return d ? d.precedence : null;
@@ -525,8 +525,8 @@ function tokenize(words) {
   return toks;
 }
 
-// 1行を木にする。段1〜9 は並びを切り（R1・R20）、段10・12〜22 は項の中へ先に畳む（P1）。段10 の比較演算は空白1つの余積より緩い（演算子表の 10.1、
-// 利用者 2026-12-23・12-24）が、比較の辺の並べた項は文法（sign.pegjs の shapeRow）が括りにして渡すので、ここでは段12 より緩い中置として畳む。段23〜25 の印（前置 `~` も
+// 1行を木にする。段1〜9 は並びを切り（R1・R20）、段11・13〜22 は項の中へ先に畳む（P1）。段11 の比較演算は空白1つの余積より緩い（演算子表の 10.1、
+// 利用者 2026-12-23・12-24）が、比較の辺の並べた項は文法（sign.pegjs の shapeRow）が括りにして渡すので、ここでは段13 より緩い中置として畳む。段23〜25 の印（前置 `~` も
 // 段24 の前置の印）は、前段が核に密着させて返すので、項の印として tokenize が持つ。
 //
 // 木：{type:'op', sym, stage, left, right}（段1〜9）か {type:'seq', terms}（余積の並び）。
@@ -544,7 +544,7 @@ function parseRow(words, { inBracket = false } = {}) {
   let qi = 0;
   const peek = () => toks[pos];
   const isLow = (t) => t && t.t === "op" && t.stage <= 9;
-  const isHigh = (t) => t && t.t === "op" && t.stage >= 10;
+  const isHigh = (t) => t && t.t === "op" && t.stage >= 11;
 
   function parseLow(minStage) {
     let left = parseSegment();
@@ -563,7 +563,7 @@ function parseRow(words, { inBracket = false } = {}) {
   }
   function parseSegment() {
     const terms = [];
-    while (pos < toks.length && !isLow(peek())) terms.push(parseHigh(10));
+    while (pos < toks.length && !isLow(peek())) terms.push(parseHigh(11));
     return terms.length ? { type: "seq", terms } : null;
   }
   function parseHigh(minStage) {
@@ -675,7 +675,7 @@ function refuseMixedAssoc(tree, words) {
   visit(tree);
 }
 
-// 比べの連鎖（R119）。中置の比べ（段10 の `<`・`<=`・`=`・`>=`・`>`・`!=` と段8 の `==`・`!==`）が括りを挟まずに2つ以上続く形は、括らない3項の
+// 比べの連鎖（R119）。中置の比べ（段11 の `<`・`<=`・`=`・`>=`・`>`・`!=` と段8 の `==`・`!==`）が括りを挟まずに2つ以上続く形は、括らない3項の
 // `a < b < c` と `a > b > c` だけを通す（木は今のまま `(< (< a b) c)`。median は値の段が読む）。ほかは文法に無い形として読む段で断る（問2、ファイルごと止める）。
 // → 2026-11-06 の寄せ5 で広げた（下の refuseChain の注）。この段の下の R の所の `<=`・`>=` と `=` の読みは、前の記録。
 // 根拠：U [2026-10-27 23:33 438d5b1a]「中置の比べの連鎖は、3値のmedianを取りたいだけだろう？」、U [23:34]「4つ以上はエラーね」（どちらも打った言葉）、続けて
@@ -713,7 +713,7 @@ function refuseChain(t, words) {
     words
   );
 }
-// 括りを挟まずに続く比べの記号。段10 も段8 も左結合なので左の背骨を辿り、段8 の辺が比べの項1つだけの並びなら、その比べの背骨も数える。
+// 括りを挟まずに続く比べの記号。段11 も段8 も左結合なので左の背骨を辿り、段8 の辺が比べの項1つだけの並びなら、その比べの背骨も数える。
 function chainSyms(t) {
   const syms = [];
   const high = (u) => {
@@ -2122,12 +2122,12 @@ function withShape(shape) {
   return { k: "A", shape, elements: elementsOfShape(shape) };
 }
 
-// 数（R24）：数・文字の字面と、それに値の印（`-`・`!!`・後置 `!`）や値の演算子（段10・14〜16・19〜22）を当てた物。前置 `!` は
+// 数（R24）：数・文字の字面と、それに値の印（`-`・`!!`・後置 `!`）や値の演算子（段11・14〜16・19〜22）を当てた物。前置 `!` は
 // 入れない（`!` を計算の `!_` に当てると書いた `_` と同じ恒等射になるので、`!x` は `!_` か関数で、数にならない。classify の値の印の枝）。
 // `[x]≅x` なので長さ1の List と同型で、括りで受ければ名前はその数、`~rest` は同じ要素の List（利用者 2026-10-19
 // 「数や `[3]` を `[x ~xs]` に渡したら、長さ1の List（x は 3、xs は空）として分解していい？」に「それでいいはずだよ」）。
 // 中身の見えない A（裸の仮引数・適用の結果・`$` の番地）は数と決まっていないので、ここに入れない：器かもしれず、
-// 器なら要素に関数が見えるかもしれない。段12（`~` の範囲）は List を作るので数にしない。
+// 器なら要素に関数が見えるかもしれない。段13（`~` の範囲）は List を作るので数にしない。
 // 番地の字面（`0x…`・`NxHHHH`）も入れない。R24 の数は「数・文字の字面」で、§2 の字面の行は番地を数と別に挙げ、
 // 型でも番地の字面は `$` が返す値と同じ Address（type_system.md §2 の Atom 内部型）なので、指す先が器かもしれない
 // のは `$` の番地と同じである。数と決めると、番地を受けた名前を黙って値と読む（数の確かめ 2026-10-19 の F1）。
@@ -2135,7 +2135,7 @@ function withShape(shape) {
 const SCALAR = { s: "scalar" };
 const scalarDesc = () => ({ k: "A", shape: SCALAR, elements: ["A"] });
 const isScalar = (d) => !!d && d.k === "A" && !d.spread && !!d.shape && d.shape.s === "scalar";
-const SCALAR_INFIX_STAGES = new Set([10, 14, 15, 16, 19, 20, 21, 22]);
+const SCALAR_INFIX_STAGES = new Set([11, 14, 15, 16, 19, 20, 21, 22]);
 // 番地の字面（sign.pegjs の address と同じ形）。
 const ADDRESS_LIT = /^[0-9]+x[0-9a-fA-F]+$/;
 
@@ -5679,8 +5679,8 @@ function dollarOpened(fn) {
   return w;
 }
 
-// R60 の細かい所（§5 Q59）：`$` が作った物（関数を指す番地・値を読む参照。どちらも1つの Reader）が、値の演算子（算術・ビット・範囲の段10・12・14〜16・19〜22、
-// 比較の段10 と段8 の `==`・`!==`）の被演算子にある。Reader は数ではないので、数として当てる読み（場所どうしの距離 `$foo - $bar` など、2026-09-30 の
+// R60 の細かい所（§5 Q59）：`$` が作った物（関数を指す番地・値を読む参照。どちらも1つの Reader）が、値の演算子（算術・ビット・範囲の段11・13〜16・19〜22、
+// 比較の段11 と段8 の `==`・`!==`）の被演算子にある。Reader は数ではないので、数として当てる読み（場所どうしの距離 `$foo - $bar` など、2026-09-30 の
 // 番地の裁定）は決めずに断る。根拠：U [2026-10-25 07:48 533071da]「…AddressはAddress同士でしか計算は出来ないが、なるべくそういう処理が要らないように
 // するために、参照渡しをspreadする仮引数の書き方を提供している。 / つまり、fooのアドレスやbarのアドレスが取れないと困る場面が具体化していないと、
 // このQ54は本当に必要かどうか測れない。」。Reader を値の演算子に渡す形は、関数を値の演算子に渡す形（§5 Q22）と同じ門（G7）で断る。
@@ -5712,7 +5712,7 @@ function refuseReaderOperand(sym, operand) {
 // - 点 ± 差 → 点（`$x + 0x10`・`$x - ($b - $a)`）、点 − 点 → 差（`$foo - $bar`）、差 ± 差 → 差。点 + 点 → 断る。
 // - Address と数（Int・UInt・文字。数の desc、SCALAR の注）を混ぜた算術と比べ（`$x + 1`・`$x - 8`・`$x == 0`）→ 断る（言い分「ずらしは `0x…` で書く」。
 //   U [2026-10-25 07:48 533071da]「Q54は、Address型とint UIntを混ぜるなって話になるのだと見てる。AddressはAddress同士でしか計算は出来ない…」）。
-// - 番地どうしの比べ（点どうし・点と `0x…`・差どうし。段10 の `<` `<=` `=` `>=` `>` `!=` と段8 の `==` `!==`）→ 通す（A。R の印：Address どうしなので）。
+// - 番地どうしの比べ（点どうし・点と `0x…`・差どうし。段11 の `<` `<=` `=` `>=` `>` `!=` と段8 の `==` `!==`）→ 通す（A。R の印：Address どうしなので）。
 // `0x…` の字面は位置で顔が決まる：点の右に足し引きするなら差、比べの相手なら点。解決器は字面を今のまま中身の見えない A で持ち（SCALAR の注）、
 // 点の相手の所でだけ書いた綴り（字面・括り1つ・右辺がそれの名前）から見る（hexOperand）。
 // 決まっていない組は断る（§5 Q66）：差 ± `0x…`（差か点か）・点の左の `0x…`（`0x10 + $x`・`0x1000 - $x`）・差 ± 点・点と差の比べ・顔の分からない値（裸の
@@ -6158,7 +6158,7 @@ function refuseHole(where) {
 }
 
 // 段4〜8 の中置の被演算子が、括らない `_` 1つの並び（`_ == 1`・`1 & _`。段5・6 の `;`・`|` の並びの `_` 1つは 2026-11-08 から evaluatePlace が先に包む、下）。中置の被演算子は §3.5 の決定で G7 のまま（`_ + 1` と
-// 同じ。段10・12〜22 の項の中は classifyInfix が見る）。`#`・`&`・`==`・`!==` の被演算子の `_` は、仕様は i と同じ恒等射と読む（R29・R48、§5 Q15）。実装は G7（§6.4）。`,`（段9）の被演算子の
+// 同じ。段11・13〜22 の項の中は classifyInfix が見る）。`#`・`&`・`==`・`!==` の被演算子の `_` は、仕様は i と同じ恒等射と読む（R29・R48、§5 Q15）。実装は G7（§6.4）。`,`（段9）の被演算子の
 // 恒等射は、丸ごとの関数の因子（R61 の 2、resolveProduct。2026-11-16 から。前は R45 で積の単位として消えた）。
 // 2026-11-08（R137 の恒等射の片）：段5・6 の `;`・`|` の被演算子の、括らない `_` 1つの並びは、口の外の恒等射（R44）で、名前の `i` と同じく評価する所の
 // `(unit _)`（evaluatePlace）なので、ここに葉では来ない。`,` が `!_` と分かる値で消えて残った `_` 1つ（`_ , w | 6`）も、2026-11-16 から同じ（resolveEvaluatedSide）。
@@ -6179,9 +6179,9 @@ function refuseProcedureHole() {
   );
 }
 
-// 段10・12〜22 の中置の項（§2）。値の演算子（段10・12・14〜16・19〜22）は被演算子が全部 A のときだけ A。書いた `!_` の被演算子は
+// 段11・13〜22 の中置の項（§2）。値の演算子（段11・13〜16・19〜22）は被演算子が全部 A のときだけ A。書いた `!_` の被演算子は
 // 印（値）なので A に数える（`!_ + 1`・`1 * !_`。値は値の段で演算子表の Unit の欄が読む。§3.5、U〔答え〕10-14 03:32）。
-// 穴 `_` の被演算子は G7（穴の位置の外）、未知があれば未知。丸ごとの関数は R87 で評価する所の `!_`。`!_` が答えを `!_` にする段12・13
+// 穴 `_` の被演算子は G7（穴の位置の外）、未知があれば未知。丸ごとの関数は R87 で評価する所の `!_`。`!_` が答えを `!_` にする段13・11
 // （範囲と比べ）の項は、被演算子が両方 A で、どちらかが丸ごとの関数か `!_` と分かる値なら `!_` と分かる値（印 zero、R49・R48、zeroAnswerInfix）。もう片方が未知か撒く項なら未知のまま。段18 の `x ' k` は、x の形が見えて
 // k が字面の整数か裸の名前なら、引いた物の生まれ（R26、pickDesc）。引いた物が関数なら L で、名前の欄と同じく呼べる。引く器の側（`'` の左・`@` の右）が丸ごとの関数なら、
 // 鍵に依らず `!_` と分かる値（印 zero、R49・R87、boxIsFunction）。器が関数でない物のほかの鍵（`k~`・範囲・式）と `x @ k` は、何を引いたか決まらないので未知（§2）。
@@ -6236,7 +6236,7 @@ function classifyInfix(term, ctx) {
   const rf = face(r, term.right);
   const addr = addressOp(term.sym, lf, rf, () => writeTerm(term), [l, r].map((x) => () => showView(x.view)), [info(l, term.left, lf), info(r, term.right, rf)]);
   if (addr) return { cat: "plain", desc: addr, view };
-  // R87（2026-10-27、§5 Q73 の答え）：値の演算子（段10・12・14〜16・19〜22。算術・比べの `<` など・ビット・範囲）の被演算子も評価する所（R42・R76 と同じ）。そこに丸ごと残った
+  // R87（2026-10-27、§5 Q73 の答え）：値の演算子（段11・13〜16・19〜22。算術・比べの `<` など・ビット・範囲）の被演算子も評価する所（R42・R76 と同じ）。そこに丸ごと残った
   // 関数は `!_` になり、恒等射でなければ知らせる（`inc + 1` は `(+ (unit inc) 1)` で、`!_ + 1`）。`x + sum !_` は `(x + sum) !_` で、`x + sum` → `x + !_` → x（U〔答え〕
   // [2026-10-25 22:11 e20e5341]「x + sum _ = x + sum = x + _ だから x だけが返る…と言いたいな。」）。根拠：主の Claude の傾き「Q73 | 値の演算子の被演算子も評価する所に
   // するか（`inc + 1`） | 広げる。…ただし Q22（値の演算子に関数が来た形）は「今のまま断る」から「`_` にして知らせる」へ変わる」（2026-10-26 11:57 の表の A）に、利用者は
@@ -6253,13 +6253,13 @@ function classifyInfix(term, ctx) {
     const r2 = ev(r, term.right);
     if (l2 !== l || r2 !== r) return classifyEvaluated(term, l2, r2);
   }
-  // 値の演算子（段10・12・14〜16・19〜22）の被演算子の素の関数の裸の仮引数は、その札に覚える（valueOperand・paramTag）。`$` が作った Reader・番地の点と差は、
+  // 値の演算子（段11・13〜16・19〜22）の被演算子の素の関数の裸の仮引数は、その札に覚える（valueOperand・paramTag）。`$` が作った Reader・番地の点と差は、
   // 上の addressOp が先に読むか断る。
   for (const x of [l, r]) if (x && x.cat === "plain") valueOperand(x.desc, term.sym, () => showView(x.view));
   const isA = (x) => x && (x.cat === "unit" || (x.cat === "plain" && x.desc.k === "A" && !x.desc.spread));
   if (!(isA(l) && isA(r))) return { cat: "plain", desc: U(), view };
   if (zeroAnswerInfix(term, l, r)) return { cat: "plain", desc: zeroDesc(), view };
-  // 数どうしの値の演算子の結果は数（SCALAR の注）。段12（範囲）は List を作るので入れない。
+  // 数どうしの値の演算子の結果は数（SCALAR の注）。段13（範囲）は List を作るので入れない。
   const scalar = SCALAR_INFIX_STAGES.has(term.stage) && isScalar(l.desc) && isScalar(r.desc);
   return { cat: "plain", desc: scalar ? scalarDesc() : A(), view };
 }
@@ -6272,11 +6272,11 @@ function classifyEvaluated(term, l, r) {
   if (!(isA(l) && isA(r))) return { cat: "plain", desc: U(), view };
   return { cat: "plain", desc: zeroAnswerInfix(term, l, r) ? zeroDesc() : A(), view };
 }
-// R49・R48：段10・12〜22 の中置のうち `!_` が答えを `!_` にする物（段12 の範囲の `~` 族と段10 の比べ（`!=` も）、R48 の挙げる所）の項で、被演算子が両方 A（classifyInfix の isA）の時、どちらかが丸ごとの関数（評価した印 cat "unit"。恒等射も、
+// R49・R48：段11・13〜22 の中置のうち `!_` が答えを `!_` にする物（段13 の範囲の `~` 族と段11 の比べ（`!=` も）、R48 の挙げる所）の項で、被演算子が両方 A（classifyInfix の isA）の時、どちらかが丸ごとの関数（評価した印 cat "unit"。恒等射も、
 // R87）か `!_` と分かる値（長さ 0 と分かる流れの印 cat "unit"・印 zero の desc）があれば、項は `!_` と分かる値（印 zero）。数と文字の算術とビット（`inc + 1`・`w + 1`）では `!_` は
 // 単位で、番地を被演算子に持つ算術とビット（`0x10 + inc`）の答えは吸った `!_`（R62）なので、どちらも数えない。計算の `!_`（`3 < 2`）は読む段に分からないので数えない。
 // 段18 の引く器の側は boxIsFunction、段4〜8 の `&`・`==`・`!==`・中置 `#` の左は infixOpKind。
-const ZERO_ANSWER_STAGES = new Set([12, 10]);
+const ZERO_ANSWER_STAGES = new Set([13, 11]);
 function zeroAnswerInfix(term, l, r) {
   if (!ZERO_ANSWER_STAGES.has(term.stage)) return false;
   const zero = (x) => x.cat === "unit" || (x.cat === "plain" && !!zeroOf(x.desc));
@@ -6474,13 +6474,13 @@ function blockScope(rows, ctx) {
 //   ほかはアリティの分からない点なしだった。可変長の口で、並びの終わりで閉じる（fnShape・closeKind）。書いた `!_` は markStep。
 //   値の後ろでは、ほかの関数と同じく積まれ、後ろの項を受ける（R47。`1 2 [+] 3 4` は `1 2 ([+] 3 4)`。2026-10-23 は逆適用で
 //   `1 ([+] 2 3 4)`、その前は R13 の G10）。
-// - pfBinary：畳まない2項の点なし（R32）。両側の欠けた中置で、記号が畳まない物（段10・12〜22 の `[<<]`・`[>>]`・`[']`・`[@]`・範囲の
+// - pfBinary：畳まない2項の点なし（R32）。両側の欠けた中置で、記号が畳まない物（段11・13〜22 の `[<<]`・`[>>]`・`[']`・`[@]`・範囲の
 //   `[~]`・`[~+]` など・`[!=]` と、段1〜9 の `[!==]`・中置の `[#]`）。素の2引数の関数と同じに読む（U〔答え〕2026-10-21 10:52
 //   「同じに読んでいいけど、おすすめは出来ないという方向で良いと思う。」）。足りた適用の種類は、値を返す演算なら A、get・set
 //   （`'`・`@`・中置の `#`）は何を引いたか・何をしたかが決まらないので未知（root）。「おすすめは出来ない」は断らずに information
 //   で見せる（reportNotFolded）。足りた適用の種類と information の形は決定の規則（主の Claude の案）。値の後ろでは、ほかの関数と
 //   同じく積まれる（R47）。2026-10-23 は逆適用で主語を取り、口が2つなので主語の口が決まらなかった（§5 Q5、G8）。その前は、点なしなので
-//   逆適用の右では G10 だった（R13）。前は段10・12〜22 の物がアリティの分からない点なし、段1〜9 の物が未知の葉（どちらも Q34）だった。
+//   逆適用の右では G10 だった（R13）。前は段11・13〜22 の物がアリティの分からない点なし、段1〜9 の物が未知の葉（どちらも Q34）だった。
 // - pfUnknownArity：アリティの分からない点なし。`[,]`（U 10-11「[,] ... は、[!__,] と同じ」）だけ。適用の種類は未知。段1〜9 のほかの
 //   点なし（`[:]`・`[?]`・片側の欠けた `[| 5]` など）は、今までどおり葉ごと未知（Q19）。
 // - pfPick：段18（`'`・`@`）の片側の欠けた点なし（`[' 0]`・`[@ 0]`）。`[' k]` で k が字面の整数か裸の名前なら、`x ' k` と
@@ -6494,7 +6494,7 @@ function pointfreeOf(row, ctx) {
   const unaryInfix = (t) => {
     if (!t || t.type !== "seq" || t.terms.length !== 1) return null;
     const term = t.terms[0];
-    return term.type === "infix" && term.stage >= 10 && term.stage <= 22 && (term.left === null) !== (term.right === null) ? term : null;
+    return term.type === "infix" && term.stage >= 11 && term.stage <= 22 && (term.left === null) !== (term.right === null) ? term : null;
   };
   // 点なしの被演算子は1項に限り、A でなければ（関数や未知なら）点なしとしても未知にする。書いた `!_` の被演算子は、中置の
   // 被演算子と同じく印（値）なので A に数える（`[!_ +]`、classifyInfix の注）。未知にしても綴りは区間なので、関数の本体の根に
@@ -6527,7 +6527,7 @@ function pointfreeOf(row, ctx) {
   const valueMarkUnit = (t) =>
     !!t && t.type === "atom" && t.core.c === "unit" && !t.core.nId && t.pre.length + t.post.length === 1 &&
     ((t.pre.length === 1 && VALUE_PREFIX.has(t.pre[0])) || (t.post.length === 1 && t.post[0] === "!"));
-  // 点なしの形の項（内部の綴り（前の綴り）。前置・後置の点なし `!_`・`-_`・`!!_`・`_!` と、段10・12〜22 の区間 `+ 1`・`<< _`）の後ろに、書いた `_` だけが続く並び（`(!_ _)`・`(-_ _)`・
+  // 点なしの形の項（内部の綴り（前の綴り）。前置・後置の点なし `!_`・`-_`・`!!_`・`_!` と、段11・13〜22 の区間 `+ 1`・`<< _`）の後ろに、書いた `_` だけが続く並び（`(!_ _)`・`(-_ _)`・
   // `(+ 1 _)`・`[!_ _ ,]` の `,` の左）は断る（G7）。末尾の `_` を消してから括りの形を見れば点なし（`(!_ _)` は `(!_)` で否定の点なし、§2・R28）、書いた項で
   // 見れば1項でないので点なしの形でなく、中の並びの読み（内部の括らない `!_` は恒等射 R29、ほかは種類の未知な項）になり、読みが割れる（`double (!_ _) 5` は
   // 否定なら double (!5)、恒等射なら 10）。2026-10-26 の確かめの直し（最初の版は中の並びの読みで `(!_ _)`（前の綴り）を恒等射にしていた。§5 Q74）。
@@ -6538,7 +6538,7 @@ function pointfreeOf(row, ctx) {
   // 根拠：主の Claude の問い「Q74 (c)：(!_ _) が否定の点なしなのか、恒等射なのか。」に U〔答え〕[2026-10-27 12:46 58a809c9]「これ、本質的じゃないって理解できてる？」。
   // 読みを書いた項どおりに決めたのは主の Claude の読み（R）。ほかの点なしの形（内部の綴りの `(-_ _)`・`(+ 1 _)`・`,` を付けた `[!_ _ ,]`）は今のまま G7。§5 Q74 は閉じたので、
   // 言い分はその残りを受け持つ §5 Q81 を指す（2026-10-28 の確かめの直し。最初の版は閉じた Q74 を指したままだった）。
-  // 2026-11-03 の片イ（R119）：段10・12〜22 の区間の後ろに項が続く並び（`(+ 1 !_)`・`(<< !_ !_)`）は、読む段（parseRow の sectionInSeq）で infix-missing-operand で止めるので、
+  // 2026-11-03 の片イ（R119）：段11・13〜22 の区間の後ろに項が続く並び（`(+ 1 !_)`・`(<< !_ !_)`）は、読む段（parseRow の sectionInSeq）で infix-missing-operand で止めるので、
   // ここに来るのは前置・後置の点なしの形の項（内部の綴りの `(-_ _)`・`[!_ _ ,]`）だけになった（pfHead は valueMarkUnit だけ）。
   const negTail = (seq, comma) => !comma && seq.terms[0].type === "atom" && seq.terms[0].pre.length === 1 && seq.terms[0].pre[0] === "!" && !seq.terms[0].post.length;
   const pfHead = valueMarkUnit;
@@ -6587,7 +6587,7 @@ function pointfreeOf(row, ctx) {
   refusePfTail(row);
   if (row.terms.length !== 1) return null;
   const t = row.terms[0];
-  if (t.type === "infix" && t.stage >= 10 && t.stage <= 22) {
+  if (t.type === "infix" && t.stage >= 11 && t.stage <= 22) {
     if (t.left === null && t.right === null) {
       // 畳む記号なら R31。ほか（`[<<]`・`[>>]`・`[']`・`[@]`・範囲・`[!=]`）は素の2引数の関数（R32）で、段18 の get は未知を返す。
       return FOLD_SYMS.has(t.sym) ? fold(t.sym) : binary(t.sym, t.stage === 18 ? "U" : "A");
@@ -6898,7 +6898,7 @@ function resolveTreeIn(tree, ctx) {
 // （`$` の先・関数を受ける口・`[f,]` の f・器の要素）。`,` の被演算子もここでは除き、resolveProduct が読む：辺の2項以上の並びは R121 で評価する所（辺の終わりに
 // 余った関数は `!_`）、丸ごとの関数1つは R123 で `!_`（productOperand。前の版のこの注は、`,` の辺の1項の関数を器の要素として関数を値として持つ所に数えていた。
 // `inc , 3` は `(, inc 3)` で、Q20 の `fs~` は中身に関数が見えるので断っていた）。段4 の `#`（書き込み）の被演算子は比べでも
-// 論理でもなく、左（書く場所）は今のまま（仕様は R87 で評価する所、§6.4）で、右（書き込む値）は R116 で評価する所（§5 Q73）。値の演算子の被演算子（段10・12・14〜16・19〜22。`inc + 1`）は、2026-10-27 の R87（§5 Q73 の答え）から
+// 論理でもなく、左（書く場所）は今のまま（仕様は R87 で評価する所、§6.4）で、右（書き込む値）は R116 で評価する所（§5 Q73）。値の演算子の被演算子（段11・13〜16・19〜22。`inc + 1`）は、2026-10-27 の R87（§5 Q73 の答え）から
 // 評価する所で、項を作る所（classifyInfix）が読む（前は葉なら未知、2項以上の並びの中なら G7。§5 Q22 の答え「今のまま断る」）。
 // `?` の本体の根の並びも評価する所だが、そこに丸ごと関数が残る形（`t : y ? inc`）は今までどおり G16（R33。U〔答え〕[2026-10-21 16:02 e2047fb9]「実際には断る形
 // なんだよ。」：関数を返す本体は、警告で通さずに断る、§5 Q21）が先に読む。片イ（R125）から、その形も断らず `(unit inc)` で bare-function-return の知らせ（resolveBody）。
@@ -7233,7 +7233,7 @@ const isColonRow = (r) => !!r && r.type !== "seq" && r.sym === ":";
 // - "other"：ほか（値・仮引数（括りの仮引数・既定値の場の前の仮引数も）・欄・取り込みの範囲の名前・適用の答え・計算の `!_`（`3 < 2`・`1 / 0`）・算術とビット（`typo + 1` は `+` の単位で
 //   値が残る）・`$`・値の印の付いた項・本体が種類を決めない物（先の分からない `@x`、§2 で未知の段1〜9 の片側の欠けた点なし `[& 1]`・`[== 1]`・`[| 5]` と、F が要素1つに
 //   当てて閉じない `[F,]`（`[add,]`、R50））・覗き読みが止めた所（括りの関数の呼び出し・R81 の素の関数の実体・門）。
-const R48_TERM_STAGES = new Set([12, 10]); // 範囲の `~` 族と中置の比べ（`!=` も）
+const R48_TERM_STAGES = new Set([13, 11]); // 範囲の `~` 族と中置の比べ（`!=` も）
 const R48_ROW_SYMS = new Set(["&", "==", "!=="]);
 const UNIT_CHAIN_SYMS = new Set([",", "|", ";"]);
 // 畳む2項の点なしのうち、結合の向きどおりの中置と同じに読む物（R31。比べの点なしは積で、ここに入らない）
@@ -8107,7 +8107,7 @@ function knownUnitLeaf(t) {
   return !!t && t.t === "leaf" && !!t.kind && t.kind.k === "A" && !!t.knownUnit && !isEmptyBracket(t.desc);
 }
 // R49 の印 zero の中置の木：`!_` が答えを `!_` にする段4〜8 の演算子（`&`・`==`・`!==`・中置 `#` の左）に丸ごとの関数か `!_` と分かる値を持つ項（infixOpKind。
-// `1 & inc`・`inc == 5`・`inc # 5`）。段10・12〜22 の項（`w < 3`・`inc ' 0`）は並びの葉で、knownUnitLeaf が読む。
+// `1 & inc`・`inc == 5`・`inc # 5`）。段11・13〜22 の項（`w < 3`・`inc ' 0`）は並びの葉で、knownUnitLeaf が読む。
 const zeroTree = (t) => !!t && t.t === "op" && !!zeroOf(t.kind);
 // 単位だけの `,`・`|`・`;` の鎖で残す葉の順位（R61・R137）：書いた `!_` と長さ 0 と分かる流れの印は 3、R49 の印 zero の葉と木（`w`・`(w)`・`(w~)`・`w < 3`・`(1 & inc)`・
 // `1 & inc`・印 zero の葉を残した鎖の括り、knownUnitLeaf・zeroTree）は 2、ほかの読む段で `!_` と分かる値（`(inc , double)`・`(_ , _)`・`(_ | inc)` の括り）は 1、単位でなければ 0。
@@ -8293,7 +8293,7 @@ function bareReturnUnit(tree, ctx, at, goesOn = false) {
 }
 // 返す所の木 t が、裸の関数か区間の綴りか（R125。前の G16 の見分け）。
 const bareReturned = (t) => !!t && (t.kind.k === "L" || sectionSpelled(t));
-// 根の綴りが区間（段10・12〜22 の片側の欠けた点なし `[+ X]`・`[X +]`・`[@ X]` と、貪欲な `[* X,]`。1行の括りに包んだ `[[+ X]]`・
+// 根の綴りが区間（段11・13〜22 の片側の欠けた点なし `[+ X]`・`[X +]`・`[@ X]` と、貪欲な `[* X,]`。1行の括りに包んだ `[[+ X]]`・
 // `([+ X])` も）か。被演算子の種類は見ない（G16 の注）。
 function sectionSpelled(tree) {
   return !!tree && tree.t === "leaf" && !!tree.term && sectionTerm(tree.term);
@@ -8302,7 +8302,7 @@ function sectionTerm(term) {
   if (!isBareBlock(term, "bracket") || term.core.rows.length !== 1) return false;
   const row = term.core.rows[0];
   const one = (t) => (t && t.type === "seq" && t.terms.length === 1 ? t.terms[0] : null);
-  const unary = (x) => !!x && x.type === "infix" && x.stage >= 10 && x.stage <= 22 && (x.left === null) !== (x.right === null);
+  const unary = (x) => !!x && x.type === "infix" && x.stage >= 11 && x.stage <= 22 && (x.left === null) !== (x.right === null);
   if (row.type === "op") return row.sym === "," && row.right === null && unary(one(row.left));
   const x = one(row);
   return unary(x) || sectionTerm(x);
@@ -8717,7 +8717,7 @@ function leadVanishes(x) {
 // どれも同じ。穴は !_ だけ。…」。前（R94 の片）は名前と名前を括った物を当てず、`inc un 5` は `(construct (apply inc un) 5)`、`inc [_] 5`（前の綴り）は `(apply inc 5)` で割れていた
 // （§5 Q75 (e)）。
 function isKnownUnitItem(t, leaf) {
-  // 段10・12〜22 の中置の項で、印 zero の物（R49：`w < 3`・`1 ~ inc`・`inc ' 0`・`0 @ inc`・`pw ' zz`・`$w ' 0`）も、それを1行で括った物と同じに読む。
+  // 段11・13〜22 の中置の項で、印 zero の物（R49：`w < 3`・`1 ~ inc`・`inc ' 0`・`0 @ inc`・`pw ' zz`・`$w ' 0`）も、それを1行で括った物と同じに読む。
   if (t && t.type === "infix") return !!zeroOf(leaf.desc);
   if (!t || t.type !== "atom") return false;
   // R56・R78：`!_` と分かる物に当てた `$` と、印 zero の物に当てた `@` の項（`$w`・`$[w]`・`$$w`・`$q`・`@w`・`@[$w]`・`@$w`。長さ 0 と分かる流れの `$w~` も）は、

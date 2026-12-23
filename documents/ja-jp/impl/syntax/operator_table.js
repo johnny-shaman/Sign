@@ -51,17 +51,19 @@ export const OPERATOR_BY_PRECEDENCE = [
   },
   { // 10: 空白2つ以上の余積（operator_table.md の 10、利用者 2026-12-23）。比較演算と空白1つの余積より緩い。
     '  ': { position: 'infix', name: 'group' },
-    // 比較演算（operator_table.md の 10.1、利用者 2026-12-24）。空白2つ以上より強く、空白1つの余積より緩いので、比較の両側は空白1つの並びを丸ごと取る（`inc 4 < 5` は `[inc 4] < 5`）。
-    '<': { position: 'infix', name: 'less', precedence: 10.1 },
-    '<=': { position: 'infix', name: 'less_equal', precedence: 10.1 },
-    '=': { position: 'infix', name: 'assign_equal', precedence: 10.1 },
-    '>=': { position: 'infix', name: 'more_equal', precedence: 10.1 },
-    '>': { position: 'infix', name: 'more', precedence: 10.1 },
-    '!=': { position: 'infix', name: 'not_equal', precedence: 10.1 },
-    // 空白1つの余積（適用、リスト構築等）は 10.2（空白1つの解決順の 10.2〜10.7 は operator_table.md ※6）。
-    ' ': { position: 'infix', name: 'coproduct', precedence: 10.2 },
   },
-  { // 11
+  { // 11: 比較演算（operator_table.md の 11、利用者 2026-12-24）。空白2つ以上より強く、空白1つの余積より緩いので、比較の両側は空白1つの並びを丸ごと取る（`inc 4 < 5` は `[inc 4] < 5`）。
+    '<': { position: 'infix', name: 'less' },
+    '<=': { position: 'infix', name: 'less_equal' },
+    '=': { position: 'infix', name: 'assign_equal' },
+    '>=': { position: 'infix', name: 'more_equal' },
+    '>': { position: 'infix', name: 'more' },
+    '!=': { position: 'infix', name: 'not_equal' },
+  },
+  { // 12: 空白演算子（適用、リスト構築等）。空白1つの余積の解決順（12.0〜12.5）は operator_table.md ※6。
+    ' ': { position: 'infix', name: 'coproduct' },
+  },
+  { // 13
     '~': { position: 'infix', name: 'range' },
     '~+': { position: 'infix', name: 'range_arithmetic' },
     '~-': { position: 'infix', name: 'range_arithmetic_rev' },
@@ -69,45 +71,43 @@ export const OPERATOR_BY_PRECEDENCE = [
     '~/': { position: 'infix', name: 'range_geometric_rev' },
     '~^': { position: 'infix', name: 'range_power' },
   },
-  { // 12: 空の段（比較演算は段 10 の上の 10.1 へ移った、利用者 2026-12-23・12-24。配列の添字が段の番号なので、ほかの段の番号を保つために残す）
-  },
-  { // 13
+  { // 14
     '+': { position: 'infix', name: 'add' },
     '-': { position: 'infix', name: 'sub' },
   },
-  { // 14
+  { // 15
     '*': { position: 'infix', name: 'mul' },
     '/': { position: 'infix', name: 'div' },
     '%': { position: 'infix', name: 'mod' },
   },
-  { // 15
+  { // 16
     '^': { position: 'infix', name: 'pow' },
   },
-  { // 16
+  { // 17
     // 囲みはここには居ない。自己完結しているので優先順位を持たず、ブロックと同じ段にある。
   },
-  { // 17
+  { // 18
     "'": { position: 'infix', name: 'get_prop' },
     '@': { position: 'infix', name: 'get_at' },
   },
-  { // 18
+  { // 19
     '<<': { position: 'infix', name: 'bit_shift_left' },
     '>>': { position: 'infix', name: 'bit_shift_right' },
   },
-  { // 19
+  { // 20
     '||': { position: 'infix', name: 'bit_or' },
   },
-  { // 20
+  { // 21
     ';;': { position: 'infix', name: 'bit_xor' },
   },
-  { // 21
+  { // 22
     '&&': { position: 'infix', name: 'bit_and' },
   },
-  { // 22
+  { // 23
     '!': { position: 'postfix', name: 'factorial' },
     '~': { position: 'postfix', name: 'expand' },
   },
-  { // 23
+  { // 24
     '~': { position: 'prefix', name: 'continuous' },
     '!': { position: 'prefix', name: 'not' },
     '$': { position: 'prefix', name: 'address' },
@@ -121,8 +121,8 @@ export const OPERATOR_BY_PRECEDENCE = [
     // 「記号の自然な意味と操作的意味の一致」という設計原則にも反していた
     // （そもそも「等しくない」はSignでは`!=`が既に担っている）。
   },
-  { // 24: postfix @（import）は単独tier。8/6: 以前はtier22（factorial/expandと同居）に
-    // 間借りしていたが、operator_table.mdは単独tier(24、prefix @/inputのtier23より上)を
+  { // 25: postfix @（import）は単独tier。8/6: 以前はtier22（factorial/expandと同居）に
+    // 間借りしていたが、operator_table.mdは単独tier(25、prefix @/inputのtier24より上)を
     // 割り当てており、「importしてからinput」（`@`\`add.sn\`@`` → `input(import(...))`、
     // 実際にresolveDensityで確認済み）という意図と、tier番号を大きい方が優先＝先に
     // 結合されるという慣習に、.mdの配置の方が整合していたため、こちらに合わせた
@@ -130,7 +130,7 @@ export const OPERATOR_BY_PRECEDENCE = [
     // 修正は現状のパース挙動には影響しない——あくまで仕様記述としての正確さの修正）。
     '@': { position: 'postfix', name: 'import' },
   },
-  { // 25（旧24から繰り下げ）
+  { // 26（旧25から繰り下げ）
     // **囲みはすべてここに居る。** 自己完結しているので優先順位は参照されない
     // ——`pass2` は囲みの tier を一度も引かない（文法が先にブロックへ畳む）。
     // 絶対値だけ別の段に書かれていたのは帳簿のズレで、実装は最初からここと同じ挙動だった。
@@ -140,10 +140,10 @@ export const OPERATOR_BY_PRECEDENCE = [
     '|...|': { position: 'enclosure', name: 'abs' },
     '||...||': { position: 'enclosure', name: 'norm' },
   },
-  { // 26（旧25から繰り下げ）
+  { // 27（旧26から繰り下げ）
     '\t': { position: 'prefix', name: 'indent' },
   },
-  { // 27（旧26から繰り下げ）
+  { // 28（旧27から繰り下げ）
     '\\': { position: 'prefix', name: 'escape' },
   }
 ];

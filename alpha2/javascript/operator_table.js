@@ -41,18 +41,19 @@ export const OPERATOR_BY_PRECEDENCE = [
     // `==` + `=` に割れて別の意味へ黙って化ける。1つの字句として読ませたうえで、使ったら名指しする。
     '===': { position: 'infix', name: 'same', removed: "ねじれは `p ' 0` と `p ' 名前` の差で導出できます" },
     '==': { position: 'infix', name: 'equal' },
-    // 段10 の `!=`（not_equal）と名前が衝突しないよう、こちらは `xnot_equal` を名乗る。
+    // 段11 の `!=`（not_equal）と名前が衝突しないよう、こちらは `xnot_equal` を名乗る。
     '!==': { position: 'infix', name: 'xnot_equal' },
   },
   { // 9
     ',': { position: 'infix', name: 'product', assoc: 'right' },
   },
-  { // 10: 比較演算（alpha2、演算子表の 10.1、利用者 2026-12-23・12-24）。空白2つ以上より強く、空白1つの余積より緩いので、比較の両側は空白1つの
-    // 並びを丸ごと取る（`inc 4 < 5` は `[inc 4] < 5`）。読む段（resolve.js の parseRow）は今までどおり項の中へ畳む中置として読み、段10 は範囲（段12）より緩い。
-    // 空白1つより緩い所は、文法（sign.pegjs の shapeRow）が比較の辺の並べた項を括りにして渡す。
-    // 空白2つ以上の余積（alpha2、演算子表の 10）は、積の `,`（段9）より強く比較演算より緩いので、段の番号を 9.5 と明示する。前処理（lexer.js の
+  { // 10: 空白2つ以上の余積（alpha2、演算子表の 10、利用者 2026-12-23）。積の `,`（段9）より強く、比較演算（段11）より緩い。前処理（lexer.js の
     // markGroupSpaces）が行の中の空白2つ以上を印に替え、文法（sign.pegjs の shapeRow）がこの段より緩い中置の演算子の内で組を括りにする。
-    '  ': { position: 'infix', name: 'group', precedence: 9.5 },
+    '  ': { position: 'infix', name: 'group' },
+  },
+  { // 11: 比較演算（alpha2、演算子表の 11、利用者 2026-12-23・12-24）。空白2つ以上より強く、空白1つの余積（段12）より緩いので、比較の両側は空白1つの
+    // 並びを丸ごと取る（`inc 4 < 5` は `[inc 4] < 5`）。読む段（resolve.js の parseRow）は今までどおり項の中へ畳む中置として読み、段11 は範囲（段13）より緩い。
+    // 空白1つより緩い所は、文法（sign.pegjs の shapeRow）が比較の辺の並べた項を括りにして渡す。
     '<': { position: 'infix', name: 'less' },
     '<=': { position: 'infix', name: 'less_equal' },
     '=': { position: 'infix', name: 'assign_equal' },
@@ -60,19 +61,16 @@ export const OPERATOR_BY_PRECEDENCE = [
     '>': { position: 'infix', name: 'more' },
     '!=': { position: 'infix', name: 'not_equal' },
   },
-  { // 11: 空白演算子（余積）。適用になるか構築になるかは意味解析が決める。
+  { // 12: 空白演算子（余積）。適用になるか構築になるかは意味解析が決める（演算子表の 12.0〜12.5）。
     ' ': { position: 'infix', name: 'coproduct' },
   },
-  { // 12
+  { // 13
     '~': { position: 'infix', name: 'range' },
     '~+': { position: 'infix', name: 'range_arithmetic' },
     '~-': { position: 'infix', name: 'range_arithmetic_rev' },
     '~*': { position: 'infix', name: 'range_geometric' },
     '~/': { position: 'infix', name: 'range_geometric_rev' },
     '~^': { position: 'infix', name: 'range_power' },
-  },
-  { // 13
-    // 空の段（alpha1 の比較演算は段 10 へ移った。段の番号は配列の添字＋1 なので、ほかの段の番号を保つために残す）。
   },
   { // 14
     '+': { position: 'infix', name: 'add' },

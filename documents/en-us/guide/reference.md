@@ -283,7 +283,7 @@ g 1 (3 < 2)
 ### 4. Bracketed Parameters (Implicit Tilde Omission)
 
 ```sign
-` Parenthesize the recursive call — application (tier 10) binds looser than addition (tier 13),
+` Parenthesize the recursive call — application (tier 12) binds looser than addition (tier 14),
 ` so without them x + sum_list xs reads as (x + sum_list) xs
 sum_list : [x ~xs] ? xs & x + (sum_list xs) | x
 ` Result: 15

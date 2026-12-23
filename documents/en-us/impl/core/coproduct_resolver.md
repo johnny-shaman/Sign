@@ -41,15 +41,15 @@ Juxtaposed pairs `(LHS, RHS)` reduce to these nodes:
 
 | Name | Left Category (`leftCat`) | Right Category (`rightCat`) | Reduced AST Node | Semantics |
 | :--- | :--- | :--- | :--- | :--- |
-| **10.7** | `Lambda` | `Lambda` | `compose` | Function composition |
-| **10.6** | `Lambda` | `Atom` | `apply` | Function application |
-| **10.5** | `Atom` | `Lambda` | ~~`apply` (operands swapped)~~ | ~~Reverse application; see §3.1~~ (old spec: reverse application abolished, alpha1 R47) |
-| **10.4** | `List` (same level) | `List` (same level) | `concat` | Joins terms of the same level **flat** (`xs ys` with `xs : 1 2` and `ys : 3 4` is `[1 2 3 4]`) |
-| **10.3** | `Atom \| List \| Struct` | `Atom \| List \| Struct` | `unshift` | A pair of different levels, or one involving a `Struct`. Raises the shallower side one level at a time to the level of the deepest term and then joins, so the shallower side is added **as one element** of the deeper one (`0 [1 2 3]` is `[0 1 2 3]`; `m [5 6]` with `m : 1 2 , 3 4` gains one row). A struct does not merge its fields; it is one element of the sequence |
-| **10.2** | `Atom` | `Atom` | `construct` | Coproduct (list construction) |
+| **12.5** | `Lambda` | `Lambda` | `compose` | Function composition |
+| **12.4** | `Lambda` | `Atom` | `apply` | Function application |
+| **12.3** | `Atom` | `Lambda` | ~~`apply` (operands swapped)~~ | ~~Reverse application; see §3.1~~ (old spec: reverse application abolished, alpha1 R47) |
+| **12.2** | `List` (same level) | `List` (same level) | `concat` | Joins terms of the same level **flat** (`xs ys` with `xs : 1 2` and `ys : 3 4` is `[1 2 3 4]`) |
+| **12.1** | `Atom \| List \| Struct` | `Atom \| List \| Struct` | `unshift` | A pair of different levels, or one involving a `Struct`. Raises the shallower side one level at a time to the level of the deepest term and then joins, so the shallower side is added **as one element** of the deeper one (`0 [1 2 3]` is `[0 1 2 3]`; `m [5 6]` with `m : 1 2 , 3 4` gains one row). A struct does not merge its fields; it is one element of the sequence |
+| **12.0** | `Atom` | `Atom` | `construct` | Coproduct (list construction) |
 
 > [!IMPORTANT]
-> **`10.x` is a name for a reduction, not a resolution order.** The numbering is historical
+> **`12.x` is a name for a reduction, not a resolution order.** The numbering is historical
 > and other documents reference it as a name, so it stays. **The order is given by §3.0.**
 
 ### 3.0 Resolution order
@@ -74,7 +74,7 @@ Innermost first:
 | :--- | :--- | :--- | :--- |
 | 1 | `Lambda` `Lambda` | — | `compose` |
 | 2 | `Lambda` `Atom` | **unsaturated** (still needs one after this) | `apply` |
-| 3 | `Atom` `Atom` | — | `concat` / `unshift` / `construct` (shape decides; 10.4–10.2) |
+| 3 | `Atom` `Atom` | — | `concat` / `unshift` / `construct` (shape decides; 12.2–12.0) |
 | 4 | `Lambda` `Atom` | saturated | `apply` |
 | 5 | `Atom` `Lambda` | ~~point-free excluded (§3.1)~~ | ~~`apply` (operands swapped)~~ (old spec: reverse application abolished, alpha1 R47) |
 
@@ -98,7 +98,7 @@ double inc 5 ->  apply(compose(double, inc), 5) = 11   1 settles the composition
 
 > [!NOTE]
 > **This order is the reverse of what it once was.** For a time correctness was put ahead of
-> optimization and resolution followed the numbering 10.7 down to 10.2; construction is now
+> optimization and resolution followed the numbering 12.5 down to 12.0; construction is now
 > inside application. Reading the numbers as an order makes `d 1 2` come out as `(d 1) 2`,
 > which disagrees with the implementation (`COPRODUCT_PHASES` in `pass2.js`).
 > **The number is not the order.**
@@ -110,7 +110,7 @@ double inc 5 ->  apply(compose(double, inc), 5) = 11   1 settles the composition
 
 For a flat token list `items`:
 
-1. **Walk the phases**: Iterate through the resolution order of §3.0 (1 through 5; stage 5, reverse application, is old spec: abolished, alpha1 R47), not through the `10.x` numbering. Composition is innermost; construction sits inside application.
+1. **Walk the phases**: Iterate through the resolution order of §3.0 (1 through 5; stage 5, reverse application, is old spec: abolished, alpha1 R47), not through the `12.x` numbering. Composition is innermost; construction sits inside application.
 2. **Left-Associative Scan**: Scan adjacent pairs `(items[i], items[i+1])` from left to right.
 3. **Match & Reduce**: On matching category pairs, collapse into a single binary AST node and re-scan from the beginning to preserve left-associativity.
 4. **Convergence**: Scan terminates when `items` reduces to a single root AST node.

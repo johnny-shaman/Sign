@@ -40,17 +40,19 @@ export const OPERATOR_BY_PRECEDENCE = [
   },
   { // 10: 空白2つ以上の余積（operator_table.md の 10、利用者 2026-12-23）。比較演算と空白1つの余積より緩い。
     '  ': { position: 'infix', name: 'group' },
-    // 比較演算（operator_table.md の 10.1、利用者 2026-12-24）。空白2つ以上より強く、空白1つの余積より緩いので、比較の両側は空白1つの並びを丸ごと取る（`inc 4 < 5` は `[inc 4] < 5`）。
-    '<': { position: 'infix', name: 'less', precedence: 10.1 },
-    '<=': { position: 'infix', name: 'less_equal', precedence: 10.1 },
-    '=': { position: 'infix', name: 'assign_equal', precedence: 10.1 },
-    '>=': { position: 'infix', name: 'more_equal', precedence: 10.1 },
-    '>': { position: 'infix', name: 'more', precedence: 10.1 },
-    '!=': { position: 'infix', name: 'not_equal', precedence: 10.1 },
-    // 空白1つの余積（適用、リスト構築等）は 10.2（空白1つの解決順の 10.2〜10.7 は operator_table.md ※6）。
-    ' ': { position: 'infix', name: 'coproduct', precedence: 10.2 },
   },
-  { // 11
+  { // 11: 比較演算（operator_table.md の 11、利用者 2026-12-24）。空白2つ以上より強く、空白1つの余積より緩いので、比較の両側は空白1つの並びを丸ごと取る（`inc 4 < 5` は `[inc 4] < 5`）。
+    '<': { position: 'infix', name: 'less' },
+    '<=': { position: 'infix', name: 'less_equal' },
+    '=': { position: 'infix', name: 'assign_equal' },
+    '>=': { position: 'infix', name: 'more_equal' },
+    '>': { position: 'infix', name: 'more' },
+    '!=': { position: 'infix', name: 'not_equal' },
+  },
+  { // 12: 空白演算子（適用、リスト構築等）。空白1つの余積の解決順（12.0〜12.5）は operator_table.md ※6。
+    ' ': { position: 'infix', name: 'coproduct' },
+  },
+  { // 13
     '~': { position: 'infix', name: 'range' },
     '~+': { position: 'infix', name: 'range_arithmetic' },
     '~-': { position: 'infix', name: 'range_arithmetic_rev' },
@@ -58,46 +60,44 @@ export const OPERATOR_BY_PRECEDENCE = [
     '~/': { position: 'infix', name: 'range_geometric_rev' },
     '~^': { position: 'infix', name: 'range_power' },
   },
-  { // 12: 空の段（比較演算は段 10 の上の 10.1 へ移った、利用者 2026-12-23・12-24。配列の添字が段の番号なので、ほかの段の番号を保つために残す）
-  },
-  { // 13
+  { // 14
     '+': { position: 'infix', name: 'add' },
     '-': { position: 'infix', name: 'sub' },
   },
-  { // 14
+  { // 15
     '*': { position: 'infix', name: 'mul' },
     '/': { position: 'infix', name: 'div' },
     '%': { position: 'infix', name: 'mod' },
   },
-  { // 15
+  { // 16
     '^': { position: 'infix', name: 'pow' },
   },
-  { // 16
+  { // 17
     // 囲みはここには居ない。自己完結しているので優先順位を持たず、ブロックと同じ段にある。
   },
-  { // 17
+  { // 18
     "'": { position: 'infix', name: 'get_prop' },
     '@': { position: 'infix', name: 'get_at' },
   },
-  { // 18
+  { // 19
     '<<': { position: 'infix', name: 'bit_shift_left' },
     '>>': { position: 'infix', name: 'bit_shift_right' },
   },
-  { // 19
+  { // 20
     '||': { position: 'infix', name: 'bit_or' },
   },
-  { // 20
+  { // 21
     ';;': { position: 'infix', name: 'bit_xor' },
   },
-  { // 21
+  { // 22
     '&&': { position: 'infix', name: 'bit_and' },
   },
-  { // 22
+  { // 23
     '!': { position: 'postfix', name: 'factorial' },
     '~': { position: 'postfix', name: 'expand' },
     '@': { position: 'postfix', name: 'import' },
   },
-  { // 23
+  { // 24
     '~': { position: 'prefix', name: 'continuous' },
     '!': { position: 'prefix', name: 'not' },
     '$': { position: 'prefix', name: 'address' },
@@ -106,7 +106,7 @@ export const OPERATOR_BY_PRECEDENCE = [
     '-': { position: 'prefix', name: 'negate' }, // 仕様書に明記は無いが事実上の前置演算子
     '><': { position: 'prefix', name: 'reverse' },
   },
-  { // 24
+  { // 25
     // **囲みはすべてここに居る。** 自己完結しているので優先順位は参照されない
     // ——`pass2` は囲みの tier を一度も引かない（文法が先にブロックへ畳む）。
     // 絶対値だけ別の段に書かれていたのは帳簿のズレで、実装は最初からここと同じ挙動だった。
@@ -116,10 +116,10 @@ export const OPERATOR_BY_PRECEDENCE = [
     '|...|': { position: 'enclosure', name: 'abs' },
     '||...||': { position: 'enclosure', name: 'norm' },
   },
-  { // 25
+  { // 26
     '\t': { position: 'prefix', name: 'indent' },
   },
-  { // 26
+  { // 27
     '\\': { position: 'prefix', name: 'escape' },
   }
 ];
