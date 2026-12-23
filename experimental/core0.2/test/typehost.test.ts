@@ -367,11 +367,11 @@ nativeTest("type.sn pins the range-slice divergence for a char range", () => {
  *  corpus above): the record follows the subject's
  *  birth on both sides. What differs is the birth the
  *  subject carries before the rule runs: the mini
- *  lexer has no decimal point, so `5.5` reads as the
- *  two-term construct [5 5] — a vessel of two Ints —
- *  and type.sn's type language has no Float kind. The
- *  vessel is not a carried subject, so a falls back to
- *  the unit's Int here, where TS carries the Float. */
+ *  lexer reads `5.5` as a float token (tree tag 30,
+ *  emitter slice 2026-12-19) and type.sn's type
+ *  language has no Float kind, so x records ? at
+ *  size 1 and a falls back to the unit's Int here,
+ *  where TS carries the Float. */
 nativeTest("type.sn pins the Float-subject divergence under a unit form", () => {
   const program = "x : 5.5\na : 0 < x";
   assert.equal(
@@ -380,17 +380,17 @@ nativeTest("type.sn pins the Float-subject divergence under a unit form", () => 
   );
   assert.equal(
     runTypeSn(program),
-    ["x : [Int Int]", "a : Int", "sizes", "x : 3", "a : 3"].join("\n"),
+    ["x : ?", "a : Int", "sizes", "x : 1", "a : 3"].join("\n"),
   );
 });
 
 /** Pinned divergence — a Char subject beside a
  *  Float-spelled unit, the one spelling whose unit
- *  form carries a Char subject in TS. `0.0` never
- *  reaches a mini tree (no decimal point in the mini
- *  lexer): it reads as the construct [0 0], so n's
- *  body is a vessel of two Ints, not a comparison at
- *  all. Beside an Int-spelled unit the Char subject is
+ *  form carries a Char subject in TS. `0.0` reaches
+ *  the mini tree as a float token (tree tag 30,
+ *  emitter slice 2026-12-19) and type.sn has no
+ *  Float kind, so n records ? beside the Char.
+ *  Beside an Int-spelled unit the Char subject is
  *  not carried on either side (unitFormCharMix). */
 nativeTest("type.sn pins the Float-spelled unit divergence for a char subject", () => {
   const program = "c : 0u61\nn : 0.0 < c";
@@ -400,7 +400,7 @@ nativeTest("type.sn pins the Float-spelled unit divergence for a char subject", 
   );
   assert.equal(
     runTypeSn(program),
-    ["c : Char", "n : [Int Int]", "sizes", "c : 1", "n : 5"].join("\n"),
+    ["c : Char", "n : ?", "sizes", "c : 1", "n : 3"].join("\n"),
   );
 });
 

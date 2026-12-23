@@ -236,19 +236,21 @@ const program = [
   "bad : [1 ~+ 3]",
   "cmp : 1 < 2",
   "usesBad : bad",
+  "badGet : bad ' 2",
   "",
 ].join("\n");
 
 nativeTest("llvm.sn slice 4: arithmetic and comparison pairs match the oracle", () => {
   const ir = runLlvmSn(program);
-  // The slice boundary is named in the IR, not silent:
-  // the open (uncapped) range and its caller are
-  // skipped by name, the comparison is inside the
-  // slice now.
-  assert.match(ir, /^; bad sign\.\d+: outside the slice$/m);
-  assert.match(ir, /^; usesBad sign\.\d+: outside the slice$/m);
+  // The open (uncapped) range is inside the slice
+  // since the emitter slice (2026-12-19): a lazy
+  // descriptor whose end presence is absent, and
+  // its caller and get are admitted with it. The
+  // comparison is inside the slice too.
+  assert.doesNotMatch(ir, /^; bad sign\.\d+: outside the slice$/m);
+  assert.doesNotMatch(ir, /^; usesBad sign\.\d+: outside the slice$/m);
   assert.match(ir, new RegExp(`define \\{ i64, i1 \\} @${symbolOf(ir, "cmp")}\\b`));
-  assert.doesNotMatch(ir, new RegExp(`define \\{ i64, i1 \\} @${symbolOf(ir, "bad")}\\b`));
+  assert.match(ir, new RegExp(`define \\{ i64, i1 \\} @${symbolOf(ir, "bad")}\\b`));
   const oracle = new Map(
     evaluateProgram(program).values.map((v) => [
       v.text.split(" ")[0]!,
@@ -269,6 +271,7 @@ nativeTest("llvm.sn slice 4: arithmetic and comparison pairs match the oracle", 
     `${symbolOf(ir, "f")}(3, true, 4, true)`,
     `${symbolOf(ir, "g")}(5, true)`,
     `${symbolOf(ir, "h")}(3, true)`,
+    `${symbolOf(ir, "badGet")}()`,
   ]);
   assert.deepEqual(lines, [
     want("x"),
@@ -279,6 +282,7 @@ nativeTest("llvm.sn slice 4: arithmetic and comparison pairs match the oracle", 
     "7 1",
     "24 1",
     "13 1",
+    want("badGet"),
   ]);
 });
 
@@ -672,22 +676,30 @@ nativeTest("llvm.sn slice 4: finite ranges — descriptor get, slice, bracket se
     "open : [1 ~+ 1]",
     "voidEnd : [1 ~ !_]",
     "seatEnd : n ? [1 ~ n] ' 0",
+    "o1 : open ' 5",
+    "v1 : voidEnd ' 2",
+    "s1 : seatEnd 5",
     "",
   ].join("\n");
   const ir = runLlvmSn(src);
   // Uncapped ranges, a void end (an open progression
   // in the oracle), and an end not proven present
-  // stay outside, named.
+  // are admitted as open descriptors since the
+  // emitter slice (2026-12-19); the gets below are
+  // checked against the oracle.
   for (const name of ["open", "voidEnd", "seatEnd"]) {
-    assert.match(ir, new RegExp(`^; ${name} sign\\.\\d+: outside the slice$`, "m"), name);
-    assert.doesNotMatch(ir, new RegExp(`define \\{ i64, i1 \\} @${symbolOf(ir, name)}\\b`), name);
+    assert.doesNotMatch(ir, new RegExp(`^; ${name} sign\\.\\d+: outside the slice$`, "m"), name);
+    assert.match(ir, new RegExp(`define \\{ i64, i1 \\} @${symbolOf(ir, name)}\\b`), name);
   }
   const oracle = new Map(
     evaluateProgram(src).values.map((v) => [v.text.split(" ")[0]!, v.value]),
   );
-  const names = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "s", "t", "u", "v", "w", "p",
+  // i ([!_ ~ 5] ' 0, a void start) stays outside,
+  // named: the descriptor walk has no start term.
+  assert.match(ir, /^; i sign\.\d+: outside the slice$/m);
+  const names = ["a", "b", "c", "d", "e", "f", "g", "h", "j", "s", "t", "u", "v", "w", "p",
     "dv1", "dv2", "dv3", "dv4", "dv5", "dv6", "dv7", "dv8", "dv9",
-    "pw1", "pw2", "pw3", "pw4", "pw5", "pw6", "pw7", "pw8", "pw9", "pw10"];
+    "pw1", "pw2", "pw3", "pw4", "pw5", "pw6", "pw7", "pw8", "pw9", "pw10", "o1", "v1", "s1"];
   const lines = runIr(ir, names.map((n) => `${symbolOf(ir, n)}()`));
   names.forEach((name, idx) => {
     const v = oracle.get(name);
@@ -737,19 +749,22 @@ nativeTest("llvm.sn: structures — scalar fields, name/positional get, slice", 
     "",
   ].join("\n");
   const ir = runLlvmSn(src);
-  // Sibling field references, nested structure fields,
-  // duplicate field names (the oracle's last definition
-  // fills every seat; sappend/sget here are first-wins),
-  // and receiving a structure at a bracket seat stay
-  // outside, named — never guessed at.
-  for (const name of ["bad", "j", "nest", "k", "l", "dup", "dp"]) {
+  // A sibling reference to an earlier field is
+  // admitted since the emitter slice (2026-12-19)
+  // and j is checked against the oracle below.
+  // Nested structure fields, duplicate field names
+  // (the oracle's last definition fills every seat;
+  // sappend/sget here are first-wins), and receiving
+  // a structure at a bracket seat stay outside,
+  // named — never guessed at.
+  for (const name of ["nest", "k", "l", "dup", "dp"]) {
     assert.match(ir, new RegExp(`^; ${name} sign\\.\\d+: outside the slice$`, "m"), name);
     assert.doesNotMatch(ir, new RegExp(`define \\{ i64, i1 \\} @${symbolOf(ir, name)}\\b`), name);
   }
   const oracle = new Map(
     evaluateProgram(src).values.map((v) => [v.text.split(" ")[0]!, v.value]),
   );
-  const names = ["a", "b", "c", "d", "e", "f", "g", "h", "i"];
+  const names = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"];
   const lines = runIr(ir, names.map((n) => `${symbolOf(ir, n)}()`));
   names.forEach((name, idx) => {
     const v = oracle.get(name);
@@ -786,15 +801,18 @@ nativeTest("llvm.sn: scalar inputs are weak_odr globals, # definitions get out a
   const srcId = inputId("src");
   const missId = inputId("miss");
   // # definitions get an out alias to the pair
-  // definition; a # definition outside the slice is
-  // named as skipped and gets no alias.
+  // definition; #gone reads the admitted open
+  // range, so it gets its alias too (emitter
+  // slice, 2026-12-19).
   const answerId = symbolOf(ir, "answer").split(".")[1]!;
   const incId = symbolOf(ir, "inc").split(".")[1]!;
   assert.match(ir, new RegExp(`^; #answer sign\\.out\\.${answerId}$`, "m"));
   assert.match(ir, new RegExp(`^@sign\\.out\\.${answerId} = alias \\{ i64, i1 \\} \\(\\), ptr @sign\\.${answerId}$`, "m"));
   assert.match(ir, new RegExp(`^@sign\\.out\\.${incId} = alias \\{ i64, i1 \\} \\(i64, i1\\), ptr @sign\\.${incId}$`, "m"));
-  assert.match(ir, /^; gone sign\.\d+: outside the slice$/m);
-  assert.doesNotMatch(ir, /sign\.out\.\d+ = alias[^\n]*gone/);
+  const goneId = symbolOf(ir, "gone").split(".")[1]!;
+  assert.doesNotMatch(ir, /^; gone sign\.\d+: outside the slice$/m);
+  assert.match(ir, new RegExp(`^; #gone sign\\.out\\.${goneId}$`, "m"));
+  assert.match(ir, new RegExp(`^@sign\\.out\\.${goneId} = alias \\{ i64, i1 \\} \\(\\), ptr @sign\\.${goneId}$`, "m"));
   const dir = mkdtempSync(join(tmpdir(), "sign-llvmhost-io-"));
   const ll = join(dir, "prog.ll");
   const c = join(dir, "main.c");

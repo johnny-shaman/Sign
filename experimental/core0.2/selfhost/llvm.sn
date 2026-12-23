@@ -2287,7 +2287,7 @@ llKind : [~tree] [~ctx] ?
 	tree ' 0 = 27 : llKindNameGet tree ctx
 	0 - 1
 
-`構造体: 欄はスカラーか Char。手前の欄は後ろの欄から読める (兄弟参照)。自分・後ろの欄を読む形はスライスの外。欄名の重複は llDupFields (着地済み) が断る。種類は 50`
+`構造体: 欄はスカラーか Char。手前の欄は後ろの欄から読める (兄弟参照)。自分・後ろの欄を読む形はスライスの外。欄名の重複は llDupFields (着地済み) が断る。種類は 50。兄弟環境と座の環境は joinList で繋ぐ (cat だと sibEnv の終端 0 が頭に残り、llEnvFind の歩きが座へ届かず、座の名前が入力に化ける)`
 llKindStruct : [~tree] [~ctx] ?
 	(llDupFields (tree ' 1) llEmpty) = 1 : 0 - 1
 	llKindFields (tree ' 1) ctx llEmpty
@@ -2313,7 +2313,7 @@ llKindFields : [~fields] [~ctx] [~sibEnv] ?
 	50
 
 llKindFieldStep : [~field] [~rest] [~ctx] [~sibEnv] ?
-	(llMentions (field ' 1) (push (llFieldNames rest llEmpty) (field ' 0))) = 0 & (llKindFieldKind (llKind (field ' 1) (llCtxWithEnv ctx (cat sibEnv (llCtxEnv ctx))))) >= 0 : llKindFields rest ctx (snoc sibEnv [(field ' 0), llKindFieldKind (llKind (field ' 1) (llCtxWithEnv ctx (cat sibEnv (llCtxEnv ctx)))), llEmpty, llEmpty, 1])
+	(llMentions (field ' 1) (push (llFieldNames rest llEmpty) (field ' 0))) = 0 & (llKindFieldKind (llKind (field ' 1) (llCtxWithEnv ctx (joinList sibEnv (llCtxEnv ctx))))) >= 0 : llKindFields rest ctx (snoc sibEnv [(field ' 0), llKindFieldKind (llKind (field ' 1) (llCtxWithEnv ctx (joinList sibEnv (llCtxEnv ctx)))), llEmpty, llEmpty, 1])
 	0 - 1
 
 llKindFieldKind : k ?
@@ -3119,7 +3119,7 @@ llExprStruct : [~fields] [~ctx] n cur lab ?
 	llStructGo fields ctx llEmpty n cur lab llEmpty llTxtNull
 
 llStructGo : [~fields] [~ctx] [~sibEnv] n cur lab [~accT] [~ptr] ?
-	fields ' 1 : llStructStep (headC fields) (tailC fields) ctx sibEnv accT ptr (llExpr ((headC fields) ' 1) (llCtxWithEnv ctx (cat sibEnv (llCtxEnv ctx))) n cur lab)
+	fields ' 1 : llStructStep (headC fields) (tailC fields) ctx sibEnv accT ptr (llExpr ((headC fields) ' 1) (llCtxWithEnv ctx (joinList sibEnv (llCtxEnv ctx))) n cur lab)
 	llStructEnd accT ptr n cur lab
 
 llStructStep : [~field] [~rest] [~ctx] [~sibEnv] [~accT] [~ptr] [[~t] [~v] [~p] n cur lab ak] ?

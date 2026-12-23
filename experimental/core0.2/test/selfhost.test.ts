@@ -135,7 +135,7 @@ nativeTest("self-hosting stage 2: the Sign-written compiler compiles prog1 (valu
   checkProgram("prog1.sn", { f: [3n, 4n] }, { x: 46n, y: 92n, f: 7n, r: 138n });
 });
 
-nativeTest("self-hosting: prog8 (spec reading — tight operators bind stronger than application, == stands outside)", () => {
+nativeTest("self-hosting: prog8 (spec reading — tight operators bind stronger than application, comparison 10 and == stand outside)", () => {
   checkProgram("prog8.sn", {}, { answer: 40n, eq: 40n, get1: 200n, cmp: 30n, neg: 299n, neg1: -10n });
 });
 
@@ -1309,7 +1309,10 @@ nativeTest("self-hosting: a dynamic index key is mini's pinned divergence — er
   // the target vessel itself (present, an address —
   // not the element), the name form answers !_.
   // Parity is a later piece; the divergence is
-  // pinned here, not silent.
+  // pinned here, not silent. Measured again
+  // (2026-12-24, c3 fixpoint): the position form
+  // now answers !_ (the tag-27 dynamic name get
+  // has no element to give), not the vessel.
   const pair = (program: string) => {
     const inst = new WebAssembly.Instance(
       new WebAssembly.Module(runSignCompiler(program)),
@@ -1323,7 +1326,7 @@ nativeTest("self-hosting: a dynamic index key is mini's pinned divergence — er
   const a = pair("g : [~xs] i ? xs ' i\nr : g [10 20] 1\ns : 40 + 2");
   assert.deepEqual(a["s"]!(), [42n, 1]);
   const r = a["r"]!();
-  assert.equal(r[1], 1);
+  assert.equal(r[1], 0);
   assert.notEqual(r[0], 20n);
 });
 
