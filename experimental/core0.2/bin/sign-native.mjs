@@ -44,9 +44,27 @@ export function buildWorker(compilerWasmPath, cells = [8, 16, 24], target = "x64
   return { worker, sha, size: bytes.length };
 }
 
+// Derivation bound (safety valve, not the root fix): a phase
+// that runs past the bound ends in a named refusal instead of
+// heap explosion / SIGSEGV. The refused derivation stays an
+// open seat in the ledger. Bound is per phase; ladder phases
+// measured 2026-12-23 are <= ~110s, default 900s leaves
+// contention headroom. SIGN_PHASE_BOUND_MS overrides (0 = off).
 function runWorker(worker, args) {
   const t0 = Date.now();
-  const out = execFileSync(worker, args, { encoding: "utf8", maxBuffer: 1 << 24 });
+  const bound = Number(process.env.SIGN_PHASE_BOUND_MS ?? 900000);
+  let out;
+  try {
+    out = execFileSync(worker, args,
+      { encoding: "utf8", maxBuffer: 1 << 24,
+        ...(bound > 0 ? { timeout: bound, killSignal: "SIGKILL" } : {}) });
+  } catch (e) {
+    if (e.code === "ETIMEDOUT" || e.signal === "SIGKILL")
+      throw new Error(
+        `derivation bound exceeded: phase ${args[0]} over ${bound}ms ` +
+        `(named refusal; derivation left as open ledger seat)`);
+    throw e;
+  }
   const stats = JSON.parse(out.trim().split("\n").at(-1));
   return { ...stats, wall_ms: Date.now() - t0 };
 }
