@@ -24,30 +24,31 @@
   }
   const opWord = (it) => typeof it[0] === "string";
 
-  // 行の形（alpha2）。余積より緩い物の内で、並べた項を括りにする。2つある：
-  // - **空白2つ以上の余積**（演算子表の 10.1、利用者 2026-12-23）。空白1つの余積より結合度が1つ低いので、
-  //   `+ 2  * 4  5` は `[+ 2] [* 4] 5` と同じ行になる（groupItems）。
-  // - **比較演算**（`<`・`<=`・`=`・`>=`・`>`・`!=`、演算子表の 10、利用者 2026-12-23）。余積より緩いので、比較の両側は
-  //   並べた項を丸ごと取る：`inc 4 < 5` は `[inc 4] < 5`（compareItems）。
-  // 先に空白2つ以上で組を作り、その後で比較の辺を括る（`x + 1  inc 1 < 9` は `[[x + 1] [inc 1]] < 9`）。
+  // 行の形（alpha2）。並べた項を括りにする所が2つある（段は演算子表の 10・10.1、利用者 2026-12-23・12-24）：
+  // - **空白2つ以上の余積**（演算子表の 10）。比較演算と空白1つの余積より緩いので、`+ 2  * 4  5` は `[+ 2] [* 4] 5`
+  //   と同じ行になる（groupItems）。
+  // - **比較演算**（`<`・`<=`・`=`・`>=`・`>`・`!=`、演算子表の 10.1。`==`・`!==` は段 8 のまま）。空白2つ以上より強く、空白1つの
+  //   余積より緩いので、比較の両側は空白1つの並びを丸ごと取る：`inc 4 < 5` は `[inc 4] < 5`（compareItems）。
+  // 空白2つ以上の組の中で比較の辺を括り、その後で組を括る（`x + 1  inc 1 < 9` は `[x + 1] [[inc 1] < 9]`）。
   // どちらも、書いた括りと同じ行を作る（括りの意味は付け替えない）。
   function shapeRow(items, seps) {
-    let its = seps.includes("group") ? groupItems(items, seps) : items;
-    if (its.some((it) => opWord(it) && options.compareAt && options.compareAt(it[0]))) its = compareItems(its);
-    return rowOf(its);
+    if (seps.includes("group")) return rowOf(groupItems(items, seps));
+    return rowOf(hasCompare(items) ? compareItems(items) : items);
   }
+  const hasCompare = (items) => items.some((it) => opWord(it) && options.compareAt && options.compareAt(it[0]));
 
-  // 空白2つ以上の組。空白より緩い中置の演算子（options.groupCut、`:`・`?`・`,`・比較演算など）は組を切らない——行をその演算子で
-  // 切り、切った内を空白2つ以上で組に分ける（`1 2  3 4 , 5  6` は `[1 2] [3 4] , 5 6`）。項が2つ以上の組は括りにし、項が1つの組は
-  // そのまま置く（利用者の例の `5`）。緩い演算子の隣の空白2つは組の境にならない（`f : x ?  x + 1` は `f : x ? x + 1`）。
+  // 空白2つ以上の組。空白2つ以上より緩い中置の演算子（options.groupCut、`:`・`?`・`,`・`==` など）は組を切らない——行をその演算子で
+  // 切り、切った内を空白2つ以上で組に分ける（`1 2  3 4 , 5  6` は `[1 2] [3 4] , 5 6`）。比較演算は空白2つ以上より強いので組を切らず、
+  // 組の中で比較の辺を括る（`1 2  3 < 4` は `[1 2] [3 < 4]`）。項が2つ以上の組は括りにし、項が1つの組はそのまま置く（利用者の例の `5`）。
+  // 緩い演算子の隣の空白2つは組の境にならない（`f : x ?  x + 1` は `f : x ? x + 1`）。
   function groupItems(items, seps) {
     const cut = options.groupCut;
-    if (!cut) error("空白2つ以上の余積を読むには、空白より緩い中置の演算子を見分ける options.groupCut が要ります。");
+    if (!cut) error("空白2つ以上の余積を読むには、空白2つ以上より緩い中置の演算子を見分ける options.groupCut が要ります。");
     const out = [];
     // 今の切った内の組。切った内に組が1つしか無ければ（空白2つ以上が緩い演算子の隣にしか無ければ）、括らずに置く。
     let groups = [[]];
     const endPiece = () => {
-      const real = groups.filter((g) => g.length);
+      const real = groups.filter((g) => g.length).map((g) => (hasCompare(g) ? compareItems(g) : g));
       for (const g of real) {
         if (real.length >= 2 && g.length >= 2) out.push(bracketItem(g));
         else out.push(...g);
@@ -67,12 +68,13 @@
     return out;
   }
 
-  // 比較の辺。行を余積より緩い中置の演算子（options.groupCut）で切り、比較演算（options.compareAt）の隣の切れ端のうち、余積の項が
-  // 2つ以上ある物を括りにする。余積の項は、空白1つより強い中置（options.tightInfix、`+`・`'`・`~` など）で繋がった語を1つに数える
-  // （`x + 1 < 3` の左は1項なので括らない。木は alpha1 と同じ）。比較演算の隣でない切れ端（`f : inc 4` の右）は触らない。
+  // 比較の辺。並び（行か、空白2つ以上の組の1つ）を、比較演算（options.compareAt）と、それより緩い中置の演算子（options.groupCut）で
+  // 切り、比較演算の隣の切れ端のうち、空白1つの余積の項が2つ以上ある物を括りにする。余積の項は、空白1つより強い中置
+  // （options.tightInfix、`+`・`'`・`~` など）で繋がった語を1つに数える（`x + 1 < 3` の左は1項なので括らない。木は alpha1 と同じ）。
+  // 比較演算の隣でない切れ端（`f : inc 4` の右）は触らない。
   function compareItems(items) {
-    const cut = (it) => opWord(it) && options.groupCut(it[0]);
     const cmp = (it) => !!it && opWord(it) && options.compareAt(it[0]);
+    const cut = (it) => cmp(it) || (opWord(it) && options.groupCut(it[0]));
     const tight = (it) => opWord(it) && options.tightInfix && options.tightInfix(it[0]);
     const terms = (piece) => {
       let n = 0;
@@ -118,7 +120,7 @@ Start = Program
 // 消費しない、Block 側が消費する）。値や語の直後に字下げのブロックを置くこと（ブロックを余積の項にすること）は、
 // 前処理（lexer.js の refuseBlockAfterValue）が名指しで断るので、ここへは来ない。
 __ = " "+ { return null; } / &"\x02" { return null; }
-// 空白2つ以上の余積（alpha2、演算子表の 10.1）。前処理（lexer.js の markGroupSpaces）が行の中の空白2つ以上を " \x1D " に替えて渡す
+// 空白2つ以上の余積（alpha2、演算子表の 10）。前処理（lexer.js の markGroupSpaces）が行の中の空白2つ以上を " \x1D " に替えて渡す
 // （separateInfix が中置の前後に空白を足すので、ここでは幅を数えられない）。
 ___ = " "* "\x1D" " "* { return "group"; }
 // 項の間。空白2つ以上を先に試す。
@@ -169,7 +171,7 @@ Expression
       // 以前はsolo時にflat()をスキップしており、Blockが唯一の項の場合とそうでない場合とで
       // 結果の構造が一貫しなかった）。
       const items = [head, ...tail.map((x) => x[1])];
-      // 空白2つ以上と比較演算（alpha2）の所は、余積より緩い物の内で並べた項を括りにする（shapeRow）。
+      // 空白2つ以上と比較演算（alpha2）の所は、並べた項を括りにする（shapeRow）。
       const seps = tail.map((x) => x[0]);
       const row = shapeRow(items, seps);
       // 行の書き始めの位置（resolve.js が断りに元のソースの行を持たせる、R127）。渡さない呼び手（前段だけの試験）には何もしない。

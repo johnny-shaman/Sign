@@ -75,13 +75,13 @@
 | 8 | `==` | Infix | equal | Equal | Structural equality | `!_` (Absorbing) | `!_` (Absorbing) |
 | 8 | `!==` | Infix | xnot_equal | Not equal | Structural inequality | Right operand $X$ (Identity) | Left operand $X$ (Identity) |
 | 9 | `,` | Infix* | product | Product (Structural) | Right-associative list construction | Identity | Identity |
-| 10 | `<` | Infix | less | Less than | Comparison | Absorbing | Absorbing |
-| 10 | `<=` | Infix | less_equal | Less or equal | Comparison | Absorbing | Absorbing |
-| 10 | `=` | Infix | equal | Equal | Comparison | Absorbing | Absorbing |
-| 10 | `>=` | Infix | more_equal | Greater or equal | Comparison | Absorbing | Absorbing |
-| 10 | `>` | Infix | more | Greater than | Comparison | Absorbing | Absorbing |
-| 10 | `!=` | Infix | not_equal | Not equal | Comparison | Identity | Identity |
-| 10.1 | `  ` | Infix (two or more spaces) | group | Separate (split into groups) | A coproduct one binding level below the single-space coproduct. Each group cut out by two or more spaces is read first, and the groups' results are joined by the same rules as a single space (10.2–10.7): `+ 2  * 4  5` is `[+ 2] [* 4] 5`. Also marks the element boundaries when a list is built with the coproduct. Three or more spaces read the same as two | Same as 10.2–10.7 (decided by the pair of group results) | Same as 10.2–10.7 (decided by the pair of group results) |
+| 10 | `  ` | Infix (two or more spaces) | group | Separate (split into groups) | A coproduct that binds looser than the comparisons (10.1) and the single-space coproduct. Each group cut out by two or more spaces is read first, and the groups' results are joined by the same rules as a single space (10.2–10.7): `+ 2  * 4  5` is `[+ 2] [* 4] 5`. Also marks the element boundaries when a list is built with the coproduct. Three or more spaces read the same as two | Same as 10.2–10.7 (decided by the pair of group results) | Same as 10.2–10.7 (decided by the pair of group results) |
+| 10.1 | `<` | Infix | less | Less than | Comparison | Absorbing | Absorbing |
+| 10.1 | `<=` | Infix | less_equal | Less or equal | Comparison | Absorbing | Absorbing |
+| 10.1 | `=` | Infix | equal | Equal | Comparison | Absorbing | Absorbing |
+| 10.1 | `>=` | Infix | more_equal | Greater or equal | Comparison | Absorbing | Absorbing |
+| 10.1 | `>` | Infix | more | Greater than | Comparison | Absorbing | Absorbing |
+| 10.1 | `!=` | Infix | not_equal | Not equal | Comparison | Identity | Identity |
 | 10.2 | ` ` | `Atom \| List \| Struct` Infix `Atom \| List \| Struct` | construct | Juxtapose | Structural construction | Identity | Identity |
 | 10.3 | ` ` | `Atom \| List \| Struct` Infix `Atom \| List \| Struct` (different levels, or a `Struct` involved) | push / unshift | Juxtapose | Raises the shallower side one level at a time to the level of the deepest term and then joins, so the shallower side is added **as one element** of the deeper one (`0 [1 2 3]` is `[0 1 2 3]`; `m [5 6]` with `m : 1 2 , 3 4` gains one row). A struct does not merge its fields; it is one element of the sequence | Identity | Identity |
 | 10.4 | ` ` | `List` Infix `List` (same level) | concat | Juxtapose | Joins terms of the same level **flat** (`xs ys` with `xs : 1 2` and `ys : 3 4` is `[1 2 3 4]`) | Identity | Identity |

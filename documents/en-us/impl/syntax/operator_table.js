@@ -38,15 +38,16 @@ export const OPERATOR_BY_PRECEDENCE = [
   { // 9
     ',': { position: 'infix', name: 'product' },
   },
-  { // 10: 比較演算（operator_table.md の 10、利用者 2026-12-23）。余積より緩いので、比較の両側は並べた項を丸ごと取る（`inc 4 < 5` は `[inc 4] < 5`）。
-    '<': { position: 'infix', name: 'less' },
-    '<=': { position: 'infix', name: 'less_equal' },
-    '=': { position: 'infix', name: 'assign_equal' },
-    '>=': { position: 'infix', name: 'more_equal' },
-    '>': { position: 'infix', name: 'more' },
-    '!=': { position: 'infix', name: 'not_equal' },
-    // 余積は段 10 の上の番号に置く：空白2つ以上が 10.1、空白1つ（適用、リスト構築等）が 10.2（空白1つの解決順の 10.2〜10.7 は operator_table.md ※6）。
-    '  ': { position: 'infix', name: 'group', precedence: 10.1 },
+  { // 10: 空白2つ以上の余積（operator_table.md の 10、利用者 2026-12-23）。比較演算と空白1つの余積より緩い。
+    '  ': { position: 'infix', name: 'group' },
+    // 比較演算（operator_table.md の 10.1、利用者 2026-12-24）。空白2つ以上より強く、空白1つの余積より緩いので、比較の両側は空白1つの並びを丸ごと取る（`inc 4 < 5` は `[inc 4] < 5`）。
+    '<': { position: 'infix', name: 'less', precedence: 10.1 },
+    '<=': { position: 'infix', name: 'less_equal', precedence: 10.1 },
+    '=': { position: 'infix', name: 'assign_equal', precedence: 10.1 },
+    '>=': { position: 'infix', name: 'more_equal', precedence: 10.1 },
+    '>': { position: 'infix', name: 'more', precedence: 10.1 },
+    '!=': { position: 'infix', name: 'not_equal', precedence: 10.1 },
+    // 空白1つの余積（適用、リスト構築等）は 10.2（空白1つの解決順の 10.2〜10.7 は operator_table.md ※6）。
     ' ': { position: 'infix', name: 'coproduct', precedence: 10.2 },
   },
   { // 11
@@ -57,7 +58,7 @@ export const OPERATOR_BY_PRECEDENCE = [
     '~/': { position: 'infix', name: 'range_geometric_rev' },
     '~^': { position: 'infix', name: 'range_power' },
   },
-  { // 12: 空の段（比較演算は段 10 へ移った、利用者 2026-12-23。配列の添字が段の番号なので、ほかの段の番号を保つために残す）
+  { // 12: 空の段（比較演算は段 10 の上の 10.1 へ移った、利用者 2026-12-23・12-24。配列の添字が段の番号なので、ほかの段の番号を保つために残す）
   },
   { // 13
     '+': { position: 'infix', name: 'add' },
