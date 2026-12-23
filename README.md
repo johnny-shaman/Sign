@@ -29,6 +29,8 @@ It is designed to be used in various Anyone, such as data validation, integrity 
 
 ## License
 
+Copyright © Sign Foundation（一般社団法人 Sign Foundation）
+
 * [Language-License](./documents/License/sign-language-license.en-us.md)
 * [日本語はこちら](./documents/License/sign-language-license.ja-jp.md)
 
