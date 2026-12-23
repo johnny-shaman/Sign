@@ -135,7 +135,7 @@ nativeTest("self-hosting stage 2: the Sign-written compiler compiles prog1 (valu
   checkProgram("prog1.sn", { f: [3n, 4n] }, { x: 46n, y: 92n, f: 7n, r: 138n });
 });
 
-nativeTest("self-hosting: prog8 (spec reading — tight operators bind stronger than application, comparison 10 and == stand outside)", () => {
+nativeTest("self-hosting: prog8 (spec reading — tight operators bind stronger than application, comparison 10.5 and == stand outside)", () => {
   checkProgram("prog8.sn", {}, { answer: 40n, eq: 40n, get1: 200n, cmp: 30n, neg: 299n, neg1: -10n });
 });
 

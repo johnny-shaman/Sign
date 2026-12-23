@@ -7,10 +7,10 @@
  *
  * What this reader does, in the spec's own terms:
  *   - A space is not whitespace. It is the coproduct operator itself
- *     (tier 11), so a line is first a flat list of terms. Two or
- *     more spaces are the same coproduct one tier looser (the
- *     coproduct's range is 10.1-10.99, above comparison at 10
- *     and below the single space): the groups they
+ *     (tier 10.9), so a line is first a flat list of terms. Two or
+ *     more spaces are the same coproduct one tier looser (10.1,
+ *     below the six comparisons at 10.5, which stand between
+ *     the two-space and one-space coproducts): the groups they
  *     separate each read as a whole segment first — a group with a
  *     missing side (`+ 2`, `2 *`) is the point-free function its
  *     bracket form is — and the groups then fold by the same
@@ -25,9 +25,9 @@
  *   - Infix operators are folded by their tier in the operator table
  *     (lower tier binds looser): `:` define (2), `?` lambda (3),
  *     `;` xor (5), `|` or (6), `&` and (7), `==` (8),
- *     `,` product (9, right), comparisons (10: `< <= = != >= >`),
- *     coproduct (10.1-10.99; the single space is 11 in this
- *     numbering), `~` range (12), `+ -` (14), `* / %` (15),
+ *     `,` product (9, right), two-space coproduct (10.1),
+ *     comparisons (10.5: `< <= = != >= >`), one-space
+ *     coproduct (10.9), `~` range (12), `+ -` (14), `* / %` (15),
  *     `^` (16, right),
  *     `' @` get (18), `<< >>` (19), `||` (20), `;;` (21), `&&` (22).
  *   - Adjacent terms resolve by the kinds of their leaves (§3.1):
@@ -474,6 +474,7 @@ type Item =
 // nested package read never inherits a replacement.
 interface ActiveOperators {
   readonly loose: readonly (readonly string[])[];
+  readonly comparison: ReadonlySet<string>;
   readonly tight: readonly (readonly string[])[];
   readonly opName: Readonly<Record<string, string>>;
   readonly rightAssoc: ReadonlySet<string>;
@@ -486,11 +487,18 @@ function deriveOperators(table: readonly OperatorRow[]): ActiveOperators {
     ops: table.filter((r) => r.tier === tier).map((r) => r.spelling),
   }));
   return {
-    // Space (the coproduct) is tier 11 in this numbering:
-    // loose operators cut the sequence, tight ones fold
-    // into the terms first.
-    loose: byTier.filter((t) => t.tier < 11).map((t) => t.ops),
-    tight: byTier.filter((t) => t.tier > 11).map((t) => t.ops),
+    // The coproducts bracket the comparisons in this
+    // numbering: two spaces 10.1, the six comparisons 10.5,
+    // one space 10.9. Loose operators (below the two-space
+    // coproduct) cut the sequence first; comparisons cut
+    // inside a two-space group; tight operators fold into
+    // the terms. A comparison replaced to a tight tier
+    // (12..22) leaves the comparison set and folds tight.
+    loose: byTier.filter((t) => t.tier < 10.1).map((t) => t.ops),
+    comparison: new Set(
+      table.filter((r) => r.tier > 10.1 && r.tier < 10.9).map((r) => r.spelling),
+    ),
+    tight: byTier.filter((t) => t.tier > 10.9).map((t) => t.ops),
     opName: Object.fromEntries(table.map((r) => [r.spelling, r.arrow])),
     rightAssoc: new Set(table.filter((r) => r.assoc === "right").map((r) => r.spelling)),
     allInfix: table.map((r) => r.spelling).sort((a, b) => b.length - a.length),
@@ -1241,13 +1249,17 @@ function parseExpressionItems(items: readonly Item[], line: number, defs: Readon
     return item !== undefined && item.role === "op" ? item.op : undefined;
   };
 
-  // P1: tiers 1-10 (`:` `?` `#` `;` `|` `&` `==` `,` comparisons)
-  // cut the sequence; tiers 12-22 fold into the terms first (the
-  // segment parser below). Comparison at 10 stands below the
-  // coproduct (10.1-10.99), so `f x < 5` is (f x) < 5 and a test's
-  // literal comparison `f 53 = 54` reads the call first; `==`
-  // alone stays below the product, so `a,b == c,d` compares the
-  // products whole.
+  // P1: tiers below the two-space coproduct (`:` `?` `#` `;`
+  // `|` `&` `==` `,`) cut the sequence; tiers 12-22 fold into
+  // the terms first (the segment parser below). The six
+  // comparisons at 10.5 stand between the two-space coproduct
+  // (10.1) and the one-space coproduct (10.9): inside a group
+  // `f x < 5` is (f x) < 5 and a test's literal comparison
+  // `f 53 = 54` reads the call first, while a two-space gap
+  // bounds how far a comparison reaches, so propositions can
+  // stand side by side (`f 3 < 5  g 1 < 20`). `==`/`!==`
+  // alone stay below the product, so `a,b == c,d` compares
+  // the products whole.
   const LOOSE: readonly (readonly string[])[] = activeOperators.loose;
   const TIGHT: readonly (readonly string[])[] = activeOperators.tight;
   const TIGHT_SET = new Set(TIGHT.flat());
@@ -1276,7 +1288,7 @@ function parseExpressionItems(items: readonly Item[], line: number, defs: Readon
    * binds stronger than application, so `headC cell ' 0`
    * is headC (cell ' 0), never (headC cell) ' 0. Loose
    * operators cut the segment before this: comparison
-   * (10), product (9), and `==` (8) stand outside
+   * (10.5), product (9), and `==` (8) stand outside
    * application, so `f x , y` is (f x) , y, `f x == y`
    * is (f x) == y, and `f x < y` is (f x) < y.
    */
@@ -1373,22 +1385,72 @@ function parseExpressionItems(items: readonly Item[], line: number, defs: Readon
     return stackTree(machine, line, genHoleName);
   };
 
+  // The six comparisons (10.5), between the two-space
+  // coproduct (10.1, parseBlank2 below) and the one-space
+  // coproduct (10.9, the segment above): operands are
+  // segments, so application gathers first and a two-space
+  // gap bounds the comparison's reach. Decision A: a maximal
+  // run of order operators in one direction may reach two
+  // operators (three terms); the third is refused
+  // (compare-chain). An equality operator (`=` / `!=`)
+  // breaks the run, and a run of one equality operator
+  // folds right, each step sharing the middle term.
+  const COMPARISON_OPS = activeOperators.comparison;
+  const parseCmp = (): Tree => {
+    let orderRunDir = 0;
+    let orderRunLen = 0;
+    const noteCmp = (op: string): void => {
+      const dir = op === "<" || op === "<=" ? 1 : op === ">" || op === ">=" ? -1 : 0;
+      if (dir === 0) {
+        if (op === "=" || op === "!=") {
+          orderRunDir = 0;
+          orderRunLen = 0;
+        }
+        return;
+      }
+      if (dir === orderRunDir) orderRunLen += 1;
+      else {
+        orderRunDir = dir;
+        orderRunLen = 1;
+      }
+      if (orderRunLen >= 3) {
+        throw new SignSyntaxError(line, "compare-chain: an order chain is three terms at most");
+      }
+    };
+    const parseEqualityRun = (op: string): Tree => {
+      const first = parseSegment();
+      if (peekOp() !== op) return first;
+      noteCmp(op);
+      pos += 1;
+      return infix(op, first, parseEqualityRun(op));
+    };
+    let left = parseSegment();
+    for (;;) {
+      const op = peekOp();
+      if (op === undefined || !COMPARISON_OPS.has(op)) return left;
+      noteCmp(op);
+      pos += 1;
+      if (EQUALITY_CHAIN_OPS.has(op)) {
+        left = infix(op, left, parseEqualityRun(op));
+        continue;
+      }
+      left = infix(op, left, parseSegment());
+    }
+  };
+
   // The looser coproduct: items separated by a run of two or
   // more spaces (gap >= 2 on the item that starts a group) form
   // groups; each group reads as one segment — with a missing
   // side it is the point-free function of its bracket form —
   // and the groups fold by the coproduct machine. It stands
-  // between the loose tiers (product and below) and the single
-  // space: loose operators cut across it, tight operators and
-  // the single-space coproduct bind inside a group.
+  // between the loose tiers (product and below) and the
+  // comparisons: loose operators cut across it, while
+  // comparisons, tight operators, and the single-space
+  // coproduct bind inside a group. A group may open with a
+  // comparison as its point-free mark (`< 5  3` is [< 5] 3);
+  // `==`/`!==` keep their old refusal in that position,
+  // since the scan cuts at them as loose operators.
   const LOOSE_SET = new Set(LOOSE.flat());
-  // The six comparison operators at tier 10: a group may
-  // open with one of them as its point-free mark (`< 5  3`
-  // is [< 5] 3, the reading it had when comparison was
-  // tight), so the scan below does not cut at a leading
-  // comparison operator. `==`/`!==` keep their old
-  // refusal here; only the moved six are let through.
-  const COMPARISON_OPS = new Set(["<", "<=", "=", "!=", ">=", ">"]);
   const parseBlank2 = (): Tree => {
     const start = pos;
     let end = pos;
@@ -1404,7 +1466,7 @@ function parseExpressionItems(items: readonly Item[], line: number, defs: Readon
       if (i > start && (item.gap ?? 0) >= 2) groups.push([]);
       (groups[groups.length - 1] as Item[]).push(item);
     }
-    if (groups.length === 1) return parseSegment();
+    if (groups.length === 1) return parseCmp();
     pos = end;
     const parseGroup = (group: readonly Item[]): Tree => {
       const first = group[0] as Item;
@@ -1430,13 +1492,10 @@ function parseExpressionItems(items: readonly Item[], line: number, defs: Readon
   const parseLevel = (level: number): Tree => {
     if (level >= LOOSE.length) return parseBlank2();
     const ops = LOOSE[level] as readonly string[];
-    // Decision A at the loose comparison level (tier 10):
-    // a maximal run of order operators in one direction
-    // may reach two operators (three terms); the third is
-    // refused (compare-chain). An equality operator breaks
-    // the run. This is the segment counter's new home now
-    // that comparison cuts the sequence; the segment keeps
-    // its own counter for operators replaced back to tight.
+    // The loose levels no longer hold comparisons (they
+    // stand at 10.5, inside parseBlank2's groups); this
+    // counter remains for the equality-chain fold below
+    // and any operator replaced back to a loose reading.
     let orderRunDir = 0;
     let orderRunLen = 0;
     const noteLooseComparison = (op: string): void => {
