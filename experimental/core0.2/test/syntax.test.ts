@@ -551,8 +551,8 @@ test("tight operators bind stronger than application; loose ones stand outside (
   assert.equal(read("f : x? x * 10\n1 + f 3"), "(? [x] (mul x 10)) | (construct (add 1 f) 3)");
   // Construct is coproduct too: 1 2 + 3 is 1 (2 + 3).
   assert.equal(read("1 2 + 3"), "(construct 1 (add 2 3))");
-  // Comparison and range are tight; product and == are loose.
-  assert.equal(read("f : x? x\nf 3 < 5"), "(? [x] x) | (apply f (less 3 5))");
+  // Range is tight; comparison (10), product, and == are loose.
+  assert.equal(read("f : x? x\nf 3 < 5"), "(? [x] x) | (less (apply f 3) 5)");
   assert.equal(read("f : x? x\nf 1 ~ 3"), "(? [x] x) | (apply f (range 1 3))");
   assert.equal(read("f : x? x * 10\nf 3 , 4"), "(? [x] (mul x 10)) | (product (apply f 3) 4)");
   assert.equal(read("f : x? x * 10\nf 3 == 40"), "(? [x] (mul x 10)) | (equal (apply f 3) 40)");
@@ -561,4 +561,51 @@ test("tight operators bind stronger than application; loose ones stand outside (
   // result takes brackets: (headC cell) ' 0.
   assert.equal(read("f : x? x * 10\nxs : 10 20\nf xs ' 1"), "(? [x] (mul x 10)) | (construct 10 20) | (apply f (get_prop xs 1))");
   assert.equal(read("xs : 10 20\nxs ' 1 + 5"), "(construct 10 20) | (add (get_prop xs 1) 5)");
+});
+
+test("two spaces are the coproduct one tier looser: + 2  * 4  5", () => {
+  assert.equal(
+    onlyTree("+ 2  * 4  5"),
+    "(apply (compose + 2 * 4) 5)",
+  );
+  assert.equal(
+    onlyTree("[+ 2]  [* 3] 4"),
+    "(apply [+ 2] (apply [* 3] 4))",
+  );
+  // Wider runs are the same one looser tier, not one per space.
+  assert.equal(onlyTree("+ 2   * 4   5"), onlyTree("+ 2  * 4  5"));
+  // The product stands outside the looser coproduct.
+  assert.equal(
+    onlyTree("1 2 , 3  4"),
+    "(product (construct 1 2) (construct 3 4))",
+  );
+});
+
+test("comparison stands at 10, below the coproduct; == alone below the product (2026-12-23)", () => {
+  const read = (src: string): string =>
+    readProgram(src).rows.map((r) => printTree(r.tree)).join(" | ");
+  // The coproduct gathers first, then comparison: a test's
+  // literal comparison reads the call before the literal.
+  assert.equal(read("f : x? x + 1\nf 53 = 54"), "(? [x] (add x 1)) | (assign_equal (apply f 53) 54)");
+  assert.equal(read("f : x? x + 1\nf 3 != 55"), "(? [x] (add x 1)) | (not_equal (apply f 3) 55)");
+  assert.equal(read("f : x? x + 1\nf 3 <= 4"), "(? [x] (add x 1)) | (less_equal (apply f 3) 4)");
+  assert.equal(read("f : x? x + 1\nf 3 >= 4"), "(? [x] (add x 1)) | (more_equal (apply f 3) 4)");
+  assert.equal(read("f : x? x + 1\nf 3 > 4"), "(? [x] (add x 1)) | (more (apply f 3) 4)");
+  // Blank2 groups fold before comparison, on either side.
+  assert.equal(onlyTree("+ 2  * 4  5 = 28"), "(assign_equal (apply (compose + 2 * 4) 5) 28)");
+  assert.equal(onlyTree("5 < + 2  * 4  5"), "(less 5 (apply (compose + 2 * 4) 5))");
+  // == (8) alone is below the product (9): products compare
+  // whole. = (10) is above it: the element boundary.
+  assert.equal(onlyTree("1,2 == 1,2"), "(equal (product 1 2) (product 1 2))");
+  assert.equal(onlyTree("1,2 = 1,2"), "(product 1 (assign_equal 2 1) 2)");
+  assert.equal(onlyTree("1,2 < 3,4"), "(product 1 (less 2 3) 4)");
+  // A blank2 group may open with a comparison point-free
+  // mark, the reading it had when comparison was tight.
+  assert.equal(onlyTree("< 5  3"), "(apply < 5 3)");
+  assert.equal(onlyTree("<= 5  3"), "(apply <= 5 3)");
+  assert.equal(onlyTree(">= 5  3"), "(apply >= 5 3)");
+  assert.equal(onlyTree("= 5  5"), "(apply = 5 5)");
+  assert.equal(onlyTree("!= 5  3"), "(apply != 5 3)");
+  // == keeps its old refusal in that position.
+  assert.throws(() => readProgram("== 5  5"), SignSyntaxError);
 });

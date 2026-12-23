@@ -7,7 +7,16 @@
  *
  * What this reader does, in the spec's own terms:
  *   - A space is not whitespace. It is the coproduct operator itself
- *     (tier 11), so a line is first a flat list of terms.
+ *     (tier 11), so a line is first a flat list of terms. Two or
+ *     more spaces are the same coproduct one tier looser (the
+ *     coproduct's range is 10.1-10.99, above comparison at 10
+ *     and below the single space): the groups they
+ *     separate each read as a whole segment first — a group with a
+ *     missing side (`+ 2`, `2 *`) is the point-free function its
+ *     bracket form is — and the groups then fold by the same
+ *     coproduct machine. `[+ 2] [* 4] 5` is `+ 2  * 4  5`, and
+ *     `[+ 2] ([* 3] 4)` is `[+ 2]  [* 3] 4`. Wider runs are the
+ *     same one looser tier, not one tier per space.
  *   - A term is built by tight attachment (R2): prefix marks, a core
  *     (atom or bracket), postfix marks. The same symbol is a different
  *     operator depending on whether it touches its core.
@@ -16,8 +25,10 @@
  *   - Infix operators are folded by their tier in the operator table
  *     (lower tier binds looser): `:` define (2), `?` lambda (3),
  *     `;` xor (5), `|` or (6), `&` and (7), `==` (8),
- *     `,` product (9, right), coproduct (11), `~` range (12),
- *     comparisons (13), `+ -` (14), `* / %` (15), `^` (16, right),
+ *     `,` product (9, right), comparisons (10: `< <= = != >= >`),
+ *     coproduct (10.1-10.99; the single space is 11 in this
+ *     numbering), `~` range (12), `+ -` (14), `* / %` (15),
+ *     `^` (16, right),
  *     `' @` get (18), `<< >>` (19), `||` (20), `;;` (21), `&&` (22).
  *   - Adjacent terms resolve by the kinds of their leaves (§3.1):
  *       A A -> construct,  L L -> compose,  L A -> apply,
@@ -345,9 +356,11 @@ export function printBody(body: Tree | BlockBody): string {
 // before tight attachment is resolved), keeping brackets and strings whole.
 // ---------------------------------------------------------------------------
 
-function splitChunks(text: string, line: number): string[] {
-  const chunks: string[] = [];
+function splitChunks(text: string, line: number): { text: string; gap: number }[] {
+  const chunks: { text: string; gap: number }[] = [];
   let current = "";
+  let gap = 0;
+  let pendingGap = 0;
   let depth = 0;
   let inString = false;
   for (let i = 0; i < text.length; i += 1) {
@@ -372,15 +385,20 @@ function splitChunks(text: string, line: number): string[] {
     if (ch === "]" || ch === "}" || ch === ")") depth -= 1;
     if (depth < 0) throw new SignSyntaxError(line, "unbalanced closing bracket");
     if (ch === " " && depth === 0) {
-      if (current !== "") chunks.push(current);
-      current = "";
+      if (current !== "") {
+        chunks.push({ text: current, gap });
+        current = "";
+        pendingGap = 0;
+      }
+      pendingGap += 1;
       continue;
     }
+    if (current === "") gap = pendingGap;
     current += ch;
   }
   if (inString) throw new SignSyntaxError(line, "unterminated string");
   if (depth !== 0) throw new SignSyntaxError(line, "unbalanced opening bracket");
-  if (current !== "") chunks.push(current);
+  if (current !== "") chunks.push({ text: current, gap });
   return chunks;
 }
 
@@ -441,8 +459,8 @@ function splitTopRows(text: string): string[] {
 // ---------------------------------------------------------------------------
 
 type Item =
-  | { readonly role: "term"; readonly tree: Tree }
-  | { readonly role: "op"; readonly op: string };
+  | { readonly role: "term"; readonly tree: Tree; readonly gap?: number }
+  | { readonly role: "op"; readonly op: string; readonly gap?: number };
 
 // The operator table lives in lib/operators.sn as a
 // structure (2026-12-12 separation); src/operators.ts is
@@ -695,7 +713,7 @@ function parsePointfree(innerText: string, line: number, defs: ReadonlyMap<strin
 }
 
 /** Parse one chunk into flat items (usually one term; tight infix splits it). */
-function chunkToItems(chunk: string, line: number, defs: ReadonlyMap<string, DefEntry>): Item[] {
+function chunkToItems(chunk: string, line: number, defs: ReadonlyMap<string, DefEntry>, gap = 0): Item[] {
   const items: Item[] = [];
   let rest = chunk;
 
@@ -780,6 +798,9 @@ function chunkToItems(chunk: string, line: number, defs: ReadonlyMap<string, Def
     i += 1;
   }
   flush(rest.length);
+  // The chunk's preceding space run rides on its first item:
+  // gap >= 2 is the looser coproduct tier (see parseBlank2).
+  if (items.length > 0 && gap > 0) items[0] = { ...items[0], gap } as Item;
   return items;
 }
 
@@ -1220,8 +1241,13 @@ function parseExpressionItems(items: readonly Item[], line: number, defs: Readon
     return item !== undefined && item.role === "op" ? item.op : undefined;
   };
 
-  // P1: tiers 1-9 (`:` `?` `#` `;` `|` `&` `==` `,`) cut the sequence;
-  // tiers 12-22 fold into the terms first (the segment parser below).
+  // P1: tiers 1-10 (`:` `?` `#` `;` `|` `&` `==` `,` comparisons)
+  // cut the sequence; tiers 12-22 fold into the terms first (the
+  // segment parser below). Comparison at 10 stands below the
+  // coproduct (10.1-10.99), so `f x < 5` is (f x) < 5 and a test's
+  // literal comparison `f 53 = 54` reads the call first; `==`
+  // alone stays below the product, so `a,b == c,d` compares the
+  // products whole.
   const LOOSE: readonly (readonly string[])[] = activeOperators.loose;
   const TIGHT: readonly (readonly string[])[] = activeOperators.tight;
   const TIGHT_SET = new Set(TIGHT.flat());
@@ -1249,13 +1275,14 @@ function parseExpressionItems(items: readonly Item[], line: number, defs: Readon
    * read f (xs ' 1) — get (tier 18 here, 17 in the guide)
    * binds stronger than application, so `headC cell ' 0`
    * is headC (cell ' 0), never (headC cell) ' 0. Loose
-   * operators cut the segment before this: product (9)
-   * and `==` (8) stand outside application, so `f x , y`
-   * is (f x) , y and `f x == y` is (f x) == y.
+   * operators cut the segment before this: comparison
+   * (10), product (9), and `==` (8) stand outside
+   * application, so `f x , y` is (f x) , y, `f x == y`
+   * is (f x) == y, and `f x < y` is (f x) < y.
    */
   const parseSegment = (): Tree => {
     // Decision A (2026-12-04): an order chain is a range of
-    // three terms at most. The tier-13 operators this segment
+    // three terms at most. The comparison operators this segment
     // consumes are noted in order; a maximal run of order
     // operators in one direction (`<` with `<=`, or `>` with
     // `>=`) may reach two operators, and the third — a
@@ -1346,15 +1373,97 @@ function parseExpressionItems(items: readonly Item[], line: number, defs: Readon
     return stackTree(machine, line, genHoleName);
   };
 
+  // The looser coproduct: items separated by a run of two or
+  // more spaces (gap >= 2 on the item that starts a group) form
+  // groups; each group reads as one segment — with a missing
+  // side it is the point-free function of its bracket form —
+  // and the groups fold by the coproduct machine. It stands
+  // between the loose tiers (product and below) and the single
+  // space: loose operators cut across it, tight operators and
+  // the single-space coproduct bind inside a group.
+  const LOOSE_SET = new Set(LOOSE.flat());
+  // The six comparison operators at tier 10: a group may
+  // open with one of them as its point-free mark (`< 5  3`
+  // is [< 5] 3, the reading it had when comparison was
+  // tight), so the scan below does not cut at a leading
+  // comparison operator. `==`/`!==` keep their old
+  // refusal here; only the moved six are let through.
+  const COMPARISON_OPS = new Set(["<", "<=", "=", "!=", ">=", ">"]);
+  const parseBlank2 = (): Tree => {
+    const start = pos;
+    let end = pos;
+    while (end < items.length) {
+      const item = items[end] as Item;
+      if (item.role === "op" && LOOSE_SET.has(item.op)
+          && !(end === start && COMPARISON_OPS.has(item.op))) break;
+      end += 1;
+    }
+    const groups: Item[][] = [[]];
+    for (let i = start; i < end; i += 1) {
+      const item = items[i] as Item;
+      if (i > start && (item.gap ?? 0) >= 2) groups.push([]);
+      (groups[groups.length - 1] as Item[]).push(item);
+    }
+    if (groups.length === 1) return parseSegment();
+    pos = end;
+    const parseGroup = (group: readonly Item[]): Tree => {
+      const first = group[0] as Item;
+      const last = group[group.length - 1] as Item;
+      if (first.role === "op") {
+        if (group.length === 1) {
+          return { type: "pointfree", op: first.op, args: [], missing: "left" };
+        }
+        const arg = parseExpressionItems(group.slice(1), line, defs);
+        return { type: "pointfree", op: first.op, args: [arg], missing: "left" };
+      }
+      if (last.role === "op" && group.length > 1) {
+        const arg = parseExpressionItems(group.slice(0, -1), line, defs);
+        return { type: "pointfree", op: last.op, args: [arg], missing: "right" };
+      }
+      return parseExpressionItems(group, line, defs);
+    };
+    const machine: StackEntry[] = [];
+    for (const group of groups) feedTerm(machine, parseGroup(group), defs, line);
+    return stackTree(machine, line, genHoleName);
+  };
+
   const parseLevel = (level: number): Tree => {
-    if (level >= LOOSE.length) return parseSegment();
+    if (level >= LOOSE.length) return parseBlank2();
     const ops = LOOSE[level] as readonly string[];
+    // Decision A at the loose comparison level (tier 10):
+    // a maximal run of order operators in one direction
+    // may reach two operators (three terms); the third is
+    // refused (compare-chain). An equality operator breaks
+    // the run. This is the segment counter's new home now
+    // that comparison cuts the sequence; the segment keeps
+    // its own counter for operators replaced back to tight.
+    let orderRunDir = 0;
+    let orderRunLen = 0;
+    const noteLooseComparison = (op: string): void => {
+      const dir = op === "<" || op === "<=" ? 1 : op === ">" || op === ">=" ? -1 : 0;
+      if (dir === 0) {
+        if (op === "=" || op === "!=") {
+          orderRunDir = 0;
+          orderRunLen = 0;
+        }
+        return;
+      }
+      if (dir === orderRunDir) orderRunLen += 1;
+      else {
+        orderRunDir = dir;
+        orderRunLen = 1;
+      }
+      if (orderRunLen >= 3) {
+        throw new SignSyntaxError(line, "compare-chain: an order chain is three terms at most");
+      }
+    };
     // The right side of an equality operator, when the same
     // operator follows again: the run folds right, each step
     // sharing the middle term with the next pair.
     const parseEqualityRun = (op: string): Tree => {
       const first = parseLevel(level + 1);
       if (peekOp() !== op) return first;
+      noteLooseComparison(op);
       pos += 1;
       return infix(op, first, parseEqualityRun(op));
     };
@@ -1363,6 +1472,7 @@ function parseExpressionItems(items: readonly Item[], line: number, defs: Readon
     for (;;) {
       const op = peekOp();
       if (op === undefined || !ops.includes(op)) return left;
+      noteLooseComparison(op);
       pos += 1;
       if (op === "?") {
         // The left of `?` binds names; it does not apply
@@ -1502,7 +1612,7 @@ function lambdaParams(left: Tree, line: number): { params: string[]; pattern?: P
 function parseLineExpression(text: string, line: number, defs: ReadonlyMap<string, DefEntry>): Tree {
   const chunks = splitChunks(text, line);
   if (chunks.length === 0) throw new SignSyntaxError(line, "empty line");
-  const items: Item[] = chunks.flatMap((chunk) => chunkToItems(chunk, line, defs));
+  const items: Item[] = chunks.flatMap((chunk) => chunkToItems(chunk.text, line, defs, chunk.gap));
 
   // A bracket whose content is a single infix with a missing side is a
   // point-free function (§2). Detected at bracket level in parseBracketKind:
