@@ -778,6 +778,177 @@ function childEnv(env: Env, bind: readonly (readonly [string, Type])[]): Env {
   return bind.length === 0 ? env : new ChildEnv(env, bind);
 }
 
+/** A lambda's type, memoised on everything its derivation
+ *  reads. The derivation reads a lambda more than once —
+ *  collectPins walks the enclosing body and types each
+ *  application head it meets, then the body stage types
+ *  the same head again, and the walk also descends into
+ *  the head — so nested lambdas were re-derived a number
+ *  of times exponential in the nesting depth (30 nested
+ *  mouths did not finish). The memo key is the values
+ *  actually read, not the env's identity: env values for
+ *  every name the subtree mentions (defaults included),
+ *  `has` for every structure field name (solve's fresh
+ *  test reads it), and the pointed map's entries the
+ *  subtree can reach (`@name`, `$name`, a written address,
+ *  and the ledger entry behind a name whose type is a
+ *  written address). Both maps mutate while a file is
+ *  derived — solve settles env in place, the ledger fills
+ *  the pointed map as it goes — so identity keys would go
+ *  stale; value keys cannot: a changed reading is a
+ *  different key. Names the subtree binds are read through
+ *  the bind, so their env values only split keys, never
+ *  merge distinct readings. Small lambdas are not
+ *  memoised: the key would cost what the derivation does. */
+interface LambdaDeps {
+  readonly names: readonly string[];
+  readonly fields: readonly string[];
+  readonly addrs: readonly string[];
+}
+const lambdaDeps = new WeakMap<Tree, LambdaDeps | null>();
+const lambdaMemo = new WeakMap<Tree, Map<string, Type>>();
+
+function depsOf(tree: Tree): LambdaDeps | null {
+  const cached = lambdaDeps.get(tree);
+  if (cached !== undefined) return cached;
+  const names = new Set<string>();
+  const fields = new Set<string>();
+  const addrs = new Set<string>();
+  let nodes = 0;
+  const stack: Tree[] = [tree];
+  while (stack.length > 0) {
+    const t = stack.pop() as Tree;
+    nodes++;
+    switch (t.type) {
+      case "name":
+        names.add(t.text);
+        break;
+      case "literal": {
+        const s = addressSpelling(t);
+        if (s !== undefined) addrs.add(s);
+        break;
+      }
+      case "struct":
+        for (const f of t.fields) {
+          fields.add(f.name);
+          stack.push(f.value);
+        }
+        break;
+      case "lambda": {
+        const rows = t.seats ?? t.rows;
+        if (rows !== undefined) {
+          for (const r of rows) if (r.type === "name" && r.default !== undefined) stack.push(r.default);
+        }
+        if (t.body.type === "block") stack.push(...blockTrees(t.body));
+        else stack.push(t.body);
+        break;
+      }
+      case "bracket":
+        stack.push(t.inner);
+        break;
+      case "marked":
+        stack.push(t.core);
+        break;
+      case "apply":
+        stack.push(t.fn, t.arg);
+        break;
+      case "infix":
+        stack.push(t.left, t.right);
+        break;
+      case "product":
+      case "construct":
+        stack.push(...t.items);
+        break;
+      case "compose":
+        stack.push(...t.stages);
+        break;
+      case "pointfree":
+        stack.push(...t.args);
+        break;
+      default:
+        break;
+    }
+  }
+  const deps = nodes < 24 ? null : { names: [...names], fields: [...fields], addrs: [...addrs] };
+  lambdaDeps.set(tree, deps);
+  return deps;
+}
+
+/** A type's full shape as a key: printType does not carry
+ *  a range's birth, so it cannot key a memo. */
+const typeKeys = new WeakMap<Type, string>();
+function typeKey(t: Type): string {
+  const cached = typeKeys.get(t);
+  if (cached !== undefined) return cached;
+  const key = typeKeyInner(t);
+  typeKeys.set(t, key);
+  return key;
+}
+function typeKeyInner(t: Type): string {
+  switch (t.kind) {
+    case "addr":
+      return t.at === undefined ? "addr" : `addr@${t.at}`;
+    case "range":
+      return `range:${t.elem}`;
+    case "arrow":
+      return `(${typeKey(t.from)}->${typeKey(t.to)})`;
+    case "defaulted":
+      return `(${typeKey(t.seat)}:${typeKey(t.def)})`;
+    case "vessel":
+      return `[${t.items.map(typeKey).join(" ")}${t.rest ? "~" : ""}]`;
+    case "struct":
+      return `{${t.fields.map(([n, ft]) => `${n}:${typeKey(ft)}`).join(" ")}}`;
+    case "product":
+      return `(${t.items.map(typeKey).join(",")})`;
+    case "cell":
+    case "sink":
+    case "input":
+      return `${t.kind}(${typeKey(t.of)})`;
+    case "union":
+      return `union(${t.items.map(typeKey).join(",")})`;
+    default:
+      return t.kind;
+  }
+}
+
+function typeOf(tree: Tree, env: Env, pt: Pointed = NO_POINTED): Type {
+  if (tree.type !== "lambda") return typeOfInner(tree, env, pt);
+  const deps = depsOf(tree);
+  if (deps === null) return typeOfInner(tree, env, pt);
+  const parts: string[] = [];
+  for (const name of deps.names) {
+    const t = env.get(name);
+    parts.push(`${name}=${t === undefined ? "-" : typeKey(t)}`);
+    if (pt.size > 0) {
+      const pointed = pt.get(name);
+      if (pointed !== undefined) parts.push(`@${name}=${typeKey(pointed)}`);
+      const lift = pt.get(`$${name}`);
+      if (lift !== undefined) parts.push(`$${name}=${typeKey(lift)}`);
+      if (t !== undefined && t.kind === "addr" && t.at !== undefined) {
+        const ledger = pt.get(t.at);
+        if (ledger !== undefined) parts.push(`${t.at}=${typeKey(ledger)}`);
+      }
+    }
+  }
+  for (const field of deps.fields) parts.push(`has:${field}=${env.has(field) ? 1 : 0}`);
+  for (const addr of pt.size > 0 ? deps.addrs : []) {
+    const ledger = pt.get(addr);
+    if (ledger !== undefined) parts.push(`${addr}=${typeKey(ledger)}`);
+  }
+  const key = parts.join(";");
+  let memo = lambdaMemo.get(tree);
+  if (memo === undefined) {
+    memo = new Map();
+    lambdaMemo.set(tree, memo);
+  }
+  const hit = memo.get(key);
+  if (hit !== undefined) return hit;
+  const result = typeOfInner(tree, env, pt);
+  if (memo.size >= 128) memo.clear();
+  memo.set(key, result);
+  return result;
+}
+
 /** Solve a set of named trees against each other (definitions,
  *  or a structure's fields): iterate until every type is as
  *  traced as the rounds can make it. */
@@ -873,7 +1044,7 @@ function literalType(text: string): Type {
   return A;
 }
 
-function typeOf(tree: Tree, env: Env, pt: Pointed = NO_POINTED): Type {
+function typeOfInner(tree: Tree, env: Env, pt: Pointed = NO_POINTED): Type {
   switch (tree.type) {
     case "literal":
       return literalType(tree.text);
