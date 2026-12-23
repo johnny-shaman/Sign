@@ -3380,11 +3380,59 @@ hlTree : [~bk] [~names] [~t] ?
 	t ' 0 = 10 : hlBlock bk names t
 	[0, 0]
 
+`may だけ要る歩きは [may, shape] の組を作らない: hlArgsMay の下で組と開き直しが頂点の根になっていた。形が要る所は hlTree のまま`
+hlTreeMay : [~bk] [~names] [~t] ?
+	t ' 0 = 2 : hlNameMay bk names (t ' 1)
+	t ' 0 = 3 : maxI (hlTreeMay bk names (t ' 2)) (hlTreeMay bk names (t ' 3))
+	t ' 0 = 7 : maxI (hlTreeMay bk names (t ' 2)) (hlTreeMay bk names (t ' 3))
+	t ' 0 = 8 : maxI (hlTreeMay bk names (t ' 1)) (hlTreeMay bk names (t ' 2))
+	t ' 0 = 9 : maxI (hlTreeMay bk names (t ' 1)) (hlTreeMay bk names (t ' 2))
+	t ' 0 = 4 : hlCallMay bk names t
+	t ' 0 = 23 : hlCallMay bk names t
+	t ' 0 = 5 : hlTreeMay bk names (t ' 1)
+	t ' 0 = 27 : hlTreeMay bk names (t ' 1)
+	t ' 0 = 6 : 1
+	t ' 0 = 18 : 1
+	t ' 0 = 15 : hlBracketMay bk names (t ' 1)
+	t ' 0 = 16 : 1
+	t ' 0 = 17 : 1
+	t ' 0 = 26 : 1
+	t ' 0 = 10 : hlRowsMay bk names (t ' 1)
+	0
+
+hlNameMay : [~bk] [~names] id ?
+	(memI names id) = 1 : 0
+	hlNameMayDef (hlLookup bk id)
+
+hlNameMayDef : [eid ear emay eshape ememo ~tl] ?
+	ear = 0 : emay
+	0
+
+hlCallMay : [~bk] [~names] [tag fid [~args] ~tl] ?
+	hlCallMayGo (hlLookup bk fid) bk names args
+
+hlCallMayGo : [eid ear emay eshape ememo ~tl] [~bk] [~names] [~args] ?
+	args ' 1 : 1
+	maxI (hlArgsMay bk names args) emay
+
+hlBracketMay : [~bk] [~names] [~inner] ?
+	inner ' 0 = 16 : 1
+	inner ' 0 = 17 : 1
+	hlTreeMay bk names inner
+
+hlRowsMay : [~bk] [~names] [~cell] ?
+	cell ' 1 : maxI (hlRowMay bk names (headC cell)) (hlRowsMay bk names (tailC cell))
+	0
+
+hlRowMay : [~bk] [~names] [rtag [~x] [~y] ~tl] ?
+	rtag = 11 : maxI (hlTreeMay bk names x) (hlTreeMay bk names y)
+	hlTreeMay bk names x
+
 hlStruct : [~bk] [~names] [tag [~fields] ~tl] ?
 	[maxI 1 hlFieldsMay bk names fields, 2]
 
 hlFieldsMay : [~bk] [~names] [~cell] ?
-	cell ' 1 : maxI ((hlTree bk names ((headC cell) ' 1)) ' 0) hlFieldsMay bk names (tailC cell)
+	cell ' 1 : maxI (hlTreeMay bk names ((headC cell) ' 1)) (hlFieldsMay bk names (tailC cell))
 	0
 
 hlName : [~bk] [~names] id ?
@@ -3459,7 +3507,7 @@ hlArgSafe : [amay ashape ~atl] [~bk] [~names] [~cell] ?
 	0
 
 hlArgsMay : [~bk] [~names] [~cell] ?
-	cell ' 1 : maxI ((hlTree bk names (headC cell)) ' 0) hlArgsMay bk names (tailC cell)
+	cell ' 1 : maxI (hlTreeMay bk names (headC cell)) (hlArgsMay bk names (tailC cell))
 	0
 
 hlGet : [~bk] [~names] [tag [~tt] k ~tl] ?
@@ -3471,10 +3519,10 @@ hlGetGo : [tmay tshape ~ttl] ?
 	[tmay, 0]
 
 hlSlice : [~bk] [~names] [tag [~tt] k ~tl] ?
-	[maxI 1 ((hlTree bk names tt) ' 0), 2]
+	[maxI 1 (hlTreeMay bk names tt), 2]
 
 hlSliceB : [~bk] [~names] [tag [~tt] [~lo] [~hi] ~tl] ?
-	[maxI 1 (maxI ((hlTree bk names tt) ' 0) (maxI ((hlTree bk names lo) ' 0) ((hlTree bk names hi) ' 0))), 2]
+	[maxI 1 (maxI (hlTreeMay bk names tt) (maxI (hlTreeMay bk names lo) (hlTreeMay bk names hi))), 2]
 
 hlBracket : [~bk] [~names] [tag [~inner] ~tl] ?
 	inner ' 0 = 16 : hlItemsOf bk names inner
