@@ -21,8 +21,8 @@ In this license, the following terms have the following meanings:
 - "Technical Support" refers to paid support services provided by the Sign Development Team.
 
 ## 1. Creator's Declaration
-- All copyright to the design, specifications, and official implementation examples of the Sign language belongs to the creator, "Noboru Okazaki."
-- The copyright of the design and implementation of the official tools principally belongs to "Noboru Okazaki."
+- All copyright to the design, specifications, and official implementation examples of the Sign language belongs to "Sign Foundation" (一般社団法人 Sign Foundation, a general incorporated association).
+- The copyright of the design and implementation of the official tools principally belongs to "Sign Foundation."
 - The creator has an obligation to ensure that the benefits of this community are properly distributed.
 - The creator has the obligation to maintain the public interest of this language regardless of any circumstances.
 - The creator shall uphold public interest and observe the duty of care of a prudent manager.
@@ -30,7 +30,7 @@ In this license, the following terms have the following meanings:
 - The benefits from using the Sign language belong to the users of the Sign language.
 
 ## 2. Compliance Matters
-- Users shall respect that all copyright to the design and implementation examples of the Sign language and the official tool chain belongs to the creator, "Noboru Okazaki."
+- Users shall respect that all copyright to the design and implementation examples of the Sign language and the official tool chain belongs to "Sign Foundation."
 - To maintain the extensive ecosystem of the Sign language, investors shall make investments through an investment company that invests in the ecosystem.
 - Users shall not monopolize or dominate this language, its community, or ecosystem.
 - When publishing derivative compilers, including self-hosted ones, users shall indicate that this repository is the original and maintain compliance with the license.
