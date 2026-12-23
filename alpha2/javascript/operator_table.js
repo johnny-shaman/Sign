@@ -47,7 +47,7 @@ export const OPERATOR_BY_PRECEDENCE = [
   { // 9
     ',': { position: 'infix', name: 'product', assoc: 'right' },
   },
-  { // 10: 空白2つ以上の余積（alpha2、演算子表の 10.0）。空白1つの余積より結合度が1つ低い。前処理（lexer.js の markGroupSpaces）が
+  { // 10: 空白2つ以上の余積（alpha2、演算子表の 10.1）。空白1つの余積より結合度が1つ低い。前処理（lexer.js の markGroupSpaces）が
     // 行の中の空白2つ以上を印に替え、文法（sign.pegjs の Expression）がこの段より緩い中置の演算子の内で組を括りにする。
     '  ': { position: 'infix', name: 'group' },
   },

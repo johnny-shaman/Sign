@@ -187,7 +187,7 @@ const SPEC = "alpha1/docs/coproduct_spec.md";
 // 前段
 // ---------------------------------------------------------------------------
 
-// 空白2つ以上の余積（alpha2、演算子表の 10.0）より緩い中置の演算子（`:`・`?`・`,` など）。文法はこの演算子で行を切り、切った内で組を括りにする
+// 空白2つ以上の余積（alpha2、演算子表の 10.1）より緩い中置の演算子（`:`・`?`・`,` など）。文法はこの演算子で行を切り、切った内で組を括りにする
 // （`1 2  3 4 , 5  6` は `[1 2] [3 4] , 5 6`）。段は演算子の表から引く。
 const GROUP_PREC = OPERATOR_DICT["  "].find((d) => d.position === "infix").precedence;
 const groupCut = (w) => (OPERATOR_DICT[w] || []).some((d) => d.position === "infix" && d.precedence < GROUP_PREC);
