@@ -540,12 +540,46 @@ export function emitX64(
   let uid = 0;
   const lines: string[] = [
     "# SNIR -> x86-64 direct (no LLVM). Cell = payload+tag, %rbx = vsp.",
+    "# %rbp = call depth (helpers preserve it). Deep recursion",
+    "# used to segfault on the kernel's 8MiB stack at depth",
+    "# ~32000-49000 depending on frame shape, with no named",
+    "# exit; _start now mmaps a 512MiB stack (NORESERVE, so",
+    "# untouched pages cost nothing) and every definition",
+    "# entry counts depth against 100000, past which the",
+    "# resource-exhaustion exit 99 stands instead of a crash.",
     "\t.text",
     "\t.globl _start",
     "_start:",
+    "\txorl %edi, %edi",
+    "\tmovl $536870912, %esi",
+    "\tmovl $3, %edx",
+    "\tmovl $16418, %r10d",
+    "\tmovl $-1, %r8d",
+    "\txorl %r9d, %r9d",
+    "\tmovl $9, %eax",
+    "\tsyscall",
+    "\ttestq %rax, %rax",
+    "\tjs depth_overflow",
+    "\tleaq 536870896(%rax), %rsp",
+    "\txorl %ebp, %ebp",
     "\tleaq vstack_top(%rip), %rbx",
   ];
-  const emitStream = (stream: Annotated[], prefix: string): void => {
+  // Definition entry and backward jumps check the value
+  // stack against its guard line (1MiB above the floor of
+  // the 32MiB vstack): pushes between checks are single
+  // cells, so a body would need over 65536 net pushes with
+  // no call and no backward jump to cross the floor, and
+  // crossing the guard exits 99 by name instead of writing
+  // into the arena below, as the old 1MiB vstack silently
+  // did. %rax is scratch between words.
+  const vstackCheck = [
+    "\tleaq vstack_guard(%rip), %rax",
+    "\tcmpq %rax, %rbx",
+    "\tjb depth_overflow",
+  ];
+  const emitStream = (
+    stream: Annotated[], prefix: string, isDef: boolean,
+  ): void => {
     stream.forEach(({ word, mode, kind }, i) => {
       const [op, arg] = word;
       lines.push(`${prefix}_${i}:`);
@@ -670,6 +704,7 @@ export function emitX64(
           op === "SPREAD" ? 2 : 3;
         lines.push(`\tmovl $${modeCode}, %edi`, "\tcall slice_cell");
       } else if (op === "JMP") {
+        if ((arg as number) <= i) lines.push(...vstackCheck);
         lines.push(`\tjmp ${prefix}_${arg as number}`);
       } else if (op === "EMIT") {
         lines.push("\tcall emit_cell");
@@ -723,6 +758,7 @@ export function emitX64(
       } else if (op === "CALL") {
         lines.push(`\tcall def_${arg as string}`);
       } else if (op === "RET") {
+        if (isDef) lines.push("\tdecq %rbp");
         lines.push("\tret");
       } else if (op === "HALT") {
         lines.push("\txorl %edi, %edi", "\tcmpq $1, 8(%rbx)",
@@ -734,10 +770,14 @@ export function emitX64(
       }
     });
   };
-  emitStream(main, "main");
+  emitStream(main, "main", false);
   for (const [name, stream] of defs) {
-    lines.push(`def_${name}:`);
-    emitStream(stream, `def_${name}`);
+    lines.push(`def_${name}:`,
+      "\tincq %rbp",
+      "\tcmpq $100000, %rbp",
+      "\tja depth_overflow",
+      ...vstackCheck);
+    emitStream(stream, `def_${name}`, true);
   }
   // fn_table entry: code ptr, arity, captures, kind, seatMask.
   lines.push("\t.data", "fn_table:");
@@ -783,6 +823,13 @@ alloc:
 	movq %rcx, heap_ptr(%rip)
 	ret
 .Loom:
+	movl $99, %edi
+	movl $60, %eax
+	syscall
+# depth_overflow: call depth past 100000, value stack past
+# its guard line, or the startup stack mmap failed. The
+# resource-exhaustion exit, stdout untouched.
+depth_overflow:
 	movl $99, %edi
 	movl $60, %eax
 	syscall
@@ -4848,6 +4895,8 @@ arena_end:
 	.align 16
 vstack:
 	.skip 1048576
+vstack_guard:
+	.skip 32505856
 vstack_top:
 	.align 16
 stdin_state:
@@ -4995,7 +5044,15 @@ export function emitLlvm(
         lines.push(`  call void @product_cell(i64 ${arg as number})`);
       } else if (op === "XORVAL") lines.push("  call void @xorval_cell()");
       else if (op === "CALL") lines.push(`  call void @def_${arg as string}()`);
-      else if (op === "RET") { lines.push("  ret void"); terminator = true; }
+      else if (op === "RET") {
+        if (!isMain) {
+          lines.push(
+            `  %d${i} = load i64, ptr @call_depth`,
+            `  %ddec${i} = sub i64 %d${i}, 1`,
+            `  store i64 %ddec${i}, ptr @call_depth`);
+        }
+        lines.push("  ret void"); terminator = true;
+      }
       else if (op === "HALT" && isMain) {
         lines.push(
           `  %c${i} = call %Cell @pop()`,
@@ -5015,11 +5072,45 @@ export function emitLlvm(
     lines.push(`${prefix}_${stream.length}:`,
       isMain ? "  ret i32 0" : "  ret void");
   };
-  lines.push("define i32 @main() {");
+  // Deep recursion used to segfault on the kernel's 8MiB
+  // stack (a go-shaped frame at depth ~45000) before the
+  // Cell-stack exit could stand. main raises RLIMIT_STACK
+  // (3 on Linux) toward 512MiB, capped by the hard limit;
+  // the main-thread stack grows to the new soft limit.
+  // Every definition entry then counts call depth against
+  // 100000, past which exit 99 stands, as on the direct
+  // route. If the raise fails the old limit stands and a
+  // frame-heavy recursion can still crash first: that
+  // environment is a named open, not a silent answer.
+  lines.push("define i32 @main() {",
+    "entry:",
+    "  %rl = alloca [2 x i64]",
+    "  %gr = call i32 @getrlimit(i32 3, ptr %rl)",
+    "  %grbad = icmp ne i32 %gr, 0",
+    "  br i1 %grbad, label %main_0, label %raise_stack",
+    "raise_stack:",
+    "  %hardp = getelementptr [2 x i64], ptr %rl, i64 0, i64 1",
+    "  %hard = load i64, ptr %hardp",
+    "  %inf = icmp eq i64 %hard, -1",
+    "  %big = icmp ugt i64 %hard, 536870912",
+    "  %want512 = or i1 %inf, %big",
+    "  %want = select i1 %want512, i64 536870912, i64 %hard",
+    "  store i64 %want, ptr %rl",
+    "  %sr = call i32 @setrlimit(i32 3, ptr %rl)",
+    "  br label %main_0");
   emitStream(main, "main", true);
   lines.push("}");
   for (const [name, stream] of defs) {
-    lines.push(`define internal void @def_${name}() {`);
+    lines.push(`define internal void @def_${name}() {`,
+      "entry:",
+      "  %depth = load i64, ptr @call_depth",
+      "  %depth1 = add i64 %depth, 1",
+      "  store i64 %depth1, ptr @call_depth",
+      "  %toodeep = icmp ugt i64 %depth1, 100000",
+      `  br i1 %toodeep, label %depth_overflow, label %def_${name}_0`,
+      "depth_overflow:",
+      "  call void @exit(i32 99)",
+      "  unreachable");
     emitStream(stream, `def_${name}`, false);
     lines.push("}");
   }
@@ -5043,6 +5134,7 @@ const LLVM_RUNTIME = `
 %Next = type { i64, i1 }
 @stack = global [196608 x %Cell] zeroinitializer
 @sp = global i64 0
+@call_depth = global i64 0
 @arena = global [1073741824 x i8] zeroinitializer
 @heap = global i64 0
 @fmt = private unnamed_addr constant [6 x i8] c"%lld\\0A\\00"
@@ -5056,6 +5148,8 @@ const LLVM_RUNTIME = `
 @stdin_bytes = global [262144 x i8] zeroinitializer
 declare i64 @read(i32, ptr, i64)
 declare void @exit(i32) noreturn
+declare i32 @getrlimit(i32, ptr)
+declare i32 @setrlimit(i32, ptr)
 @stdout = external global ptr
 declare i32 @printf(ptr, ...)
 declare i64 @fwrite(ptr, i64, i64, ptr)

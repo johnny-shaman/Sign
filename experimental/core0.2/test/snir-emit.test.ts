@@ -395,3 +395,71 @@ test("range cap: 1..100000 stands, past it is !_ everywhere", () => {
     }
   }
 });
+
+// Deep recursion exit (2026-12-25): a recursion deeper
+// than the kernel's 8MiB native stack segfaulted with no
+// named exit -- direct at depth ~32000 (go-shaped frame)
+// to ~49000 (list walk), LLVM go at ~45000, before its
+// Cell-stack exit could stand; the direct value stack was
+// 1MiB with no check and underflowed silently into the
+// arena. Now the direct route mmaps a 512MiB native stack
+// at startup and carries a 32MiB value stack with a guard
+// line checked at definition entry and backward jumps,
+// the LLVM route raises RLIMIT_STACK toward 512MiB, and
+// both count call depth at definition entry against
+// 100000: within the bound the value is exact, past it
+// exit 99 with empty stdout, never a segfault. Route
+// resource bounds still differ where they did: the LLVM
+// Cell stack (196608 cells, ~4 a walk level) stops a
+// 50000-deep walk at exit 99 where the direct route
+// answers.
+test("deep recursion: exact within bound, exit 99 past it", () => {
+  const dir = mkdtempSync(join(tmpdir(), "snir-deep-"));
+  const hasClang = spawnSync("clang", ["--version"],
+    { encoding: "utf8" }).status === 0;
+  const routes = (src: string, tag: string) => {
+    const { prog, open } = emitSnir(src, new Set(),
+      { preevaluate: false });
+    assert.deepEqual(open, [], tag);
+    const elfPath = join(dir, tag);
+    writeFileSync(elfPath,
+      assembleElfX64(emitX64(prog, new Map()).text));
+    chmodSync(elfPath, 0o755);
+    const direct = spawnSync(elfPath, [], { encoding: "utf8" });
+    let llvm: { status: number | null; stdout: string } | undefined;
+    if (hasClang) {
+      const llPath = join(dir, tag + ".ll");
+      const lPath = join(dir, tag + "-llvm");
+      writeFileSync(llPath, emitLlvm(prog, new Map()).text);
+      const cc = spawnSync("clang", ["-O3", llPath, "-o", lPath],
+        { encoding: "utf8" });
+      assert.equal(cc.status, 0, `clang ${tag}: ${cc.stderr}`);
+      llvm = spawnSync(lPath, [], { encoding: "utf8" });
+    }
+    return { direct, llvm };
+  };
+  const sum = "sum: [x ~xs]?\n\txs ' 0: x + (sum xs)\n\tx\n";
+  const cells: [string, string, [number, string], [number, string]][] = [
+    ["sum40000", sum + "main: sum [1 ~ 40000]~",
+      [0, "800020000\n"], [0, "800020000\n"]],
+    ["sum50000", sum + "main: sum [1 ~ 50000]~",
+      [0, "1250025000\n"], [99, ""]],
+    ["go100000",
+      "go: n a b? (n < 1 & a) | go (n - 1) b (a + b)\n" +
+      "main: go 100000 0 1",
+      [99, ""], [99, ""]],
+    ["cd100000",
+      "cd: n?\n\tn < 1: 0\n\t1 + (cd (n - 1))\nmain: cd 100000",
+      [99, ""], [99, ""]],
+  ];
+  for (const [tag, src, wantDirect, wantLlvm] of cells) {
+    const r = routes(src, tag);
+    assert.equal(r.direct.status, wantDirect[0],
+      `direct ${tag} exit`);
+    assert.equal(r.direct.stdout, wantDirect[1], `direct ${tag}`);
+    if (r.llvm) {
+      assert.equal(r.llvm.status, wantLlvm[0], `llvm ${tag} exit`);
+      assert.equal(r.llvm.stdout, wantLlvm[1], `llvm ${tag}`);
+    }
+  }
+});
