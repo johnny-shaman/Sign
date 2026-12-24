@@ -101,13 +101,13 @@ isOp : [~t] code ?
 lineRest : [~t] ?
 	(k0 t) = 4 : tailC t
 	(k0 t) = 5 : t
-	(tailC t) ' 1 : lineRest tailC t
+	(tailC t) ' 1 : lineRest (tailC t)
 	(push [0] 0) ' 1~
 
 `行末まで読み飛ばす (次の行の [5 字下げ] の手前で止まる)`
 skipLine : [~t] ?
 	(k0 t) = 4 : tailC t
-	(tailC t) ' 1 : skipLine tailC t
+	(tailC t) ' 1 : skipLine (tailC t)
 	(push [0] 0) ' 1~
 
 `前段: 全定義の口数を先に集める (前方参照の呼び出しを畳めるように)。シグネチャは逆向きに積んで最後に revCons で戻す (snoc は定義ごとに背骨全体をコピーして二乗に膨らむ)。積んでいる間の合成判定は sigArityRev が最後の一致を取って先勝ちを保つ`
@@ -391,7 +391,7 @@ collectSeatsGo : [~params] [~seats] n [~t] ?
 	n = 0 :
 		(isOp t 63) = 1 : [params, seats, tailC t, 0]
 		[params, seats, t, 0]
-	(k0 t) = 2 : collectSeatsGo (push params p0 t) (snoc seats [2, p0 t]) (n - 1) (tailC t)
+	(k0 t) = 2 : collectSeatsGo (push params (p0 t)) (snoc seats [2, p0 t]) (n - 1) (tailC t)
 	(isOp t 91) = 1 : collectSeatsBr params seats n (parsePattern 93 (tailC t))
 	(isOp t 40) = 1 : collectSeatsBr params seats n (parsePattern 41 (tailC t))
 	(isOp t 123) = 1 : collectSeatsBr params seats n (parsePattern 125 (tailC t))
@@ -412,11 +412,11 @@ parsePattern : close [~t] ?
 parsePatternGo : close [~elems] [~flat] [~t] ?
 	(k0 t) = 10 : parsePatternGo close elems flat (tailC t)
 	(isOp t close) = 1 : [[14, elems], flat, tailC t, 0]
-	(isOp t 126) = 1 : parsePatternGo close (snoc elems [13, p1 t]) (snocI flat p1 t) (drop2 t)
-	(k0 t) = 2 : parsePatternGo close (snoc elems [2, p0 t]) (snocI flat p0 t) (tailC t)
-	(isOp t 91) = 1 : parsePatternNest close elems flat parsePattern 93 (tailC t)
-	(isOp t 40) = 1 : parsePatternNest close elems flat parsePattern 41 (tailC t)
-	(isOp t 123) = 1 : parsePatternNest close elems flat parsePattern 125 (tailC t)
+	(isOp t 126) = 1 : parsePatternGo close (snoc elems [13, p1 t]) (snocI flat (p1 t)) (drop2 t)
+	(k0 t) = 2 : parsePatternGo close (snoc elems [2, p0 t]) (snocI flat (p0 t)) (tailC t)
+	(isOp t 91) = 1 : parsePatternNest close elems flat (parsePattern 93 (tailC t))
+	(isOp t 40) = 1 : parsePatternNest close elems flat (parsePattern 41 (tailC t))
+	(isOp t 123) = 1 : parsePatternNest close elems flat (parsePattern 125 (tailC t))
 	(isOp t 41) = 1 | (isOp t 93) = 1 | (isOp t 125) = 1 : [[0, 0], flat, tailC t, 0]
 	[[14, elems], flat, t, 0]
 
@@ -1126,9 +1126,9 @@ parseParen : [~sig] [~params] [~t] ?
 
 parseParenGo : [~sig] [~params] [~groups] [[~gtree] [~grest] ~tl] ?
 	(isOp grest 44) = 1 : parseParenGo sig params (snoc groups gtree) (parseGroup sig params (tailC grest))
-	(isOp grest 41) = 1 : [bracketTree snoc groups gtree, tailC grest, 0]
+	(isOp grest 41) = 1 : [bracketTree (snoc groups gtree), tailC grest, 0]
 	(isOp grest 93) = 1 | (isOp grest 125) = 1 : [[0, 0], tailC grest, 0]
-	[bracketTree snoc groups gtree, grest, 0]
+	[bracketTree (snoc groups gtree), grest, 0]
 
 refsName : [~bound] id [~acc] ?
 	(indexOf bound id) >= 0 : acc

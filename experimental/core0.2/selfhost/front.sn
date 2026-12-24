@@ -581,7 +581,7 @@ etaAppend : [~a] [~b] ?
 `座が全部ただの名前なら 1 (括りの座は転送できないので別名のままにする)`
 seatsPlain : [~seats] ?
 	seats ' 1 :
-		(headC seats) ' 0 = 2 : seatsPlain tailC seats
+		(headC seats) ' 0 = 2 : seatsPlain (tailC seats)
 		0
 	1
 
@@ -691,7 +691,7 @@ segDefId : [~seg] ?
 
 segDefIdGo : [~t] ?
 	(k0 t) = 2 : segDefColon t
-	(k0 t) = 3 & (p0 t) = 35 : segDefIdGo tailC t
+	(k0 t) = 3 & (p0 t) = 35 : segDefIdGo (tailC t)
 	-1
 
 segDefColon : [~t] ?
@@ -729,7 +729,7 @@ expandToks : [~t] [~tab] [~res] [~locals] ?
 
 expandSegs : [~t] [~tab] [~res] [~locals] [~done] [~seen] [~pd] [~pp] [~ps] [~out] ?
 	t ' 1 : expandSeg (segSplit t) tab res locals done seen pd pp ps out
-	[pd, pp, ps, joinSegs revCons out, tab, 0]
+	[pd, pp, ps, joinSegs (revCons out), tab, 0]
 
 expandSeg : [[~seg] [~rest] ~tl] [~tab] [~res] [~locals] [~done] [~seen] [~pd] [~pp] [~ps] [~out] ?
 	expandSegKind (segImport seg tab) seg rest tab res locals done seen pd pp ps out

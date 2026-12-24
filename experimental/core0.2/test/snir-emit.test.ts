@@ -25,14 +25,14 @@ const SN = [
 const ST = "fib 10 == 55\nfib 0 == 0\nf [1 2 3] == 6\nf [4] == 4";
 
 test("snir-emit: tree -> SNIR -> interpreter, direct ELF, LLVM agree", () => {
-  const { prog, open } = emitSnir(SN);
+  const st = runStTest(SN, ST);
+  const { pins } = snirPinsFromSt(st.pins);
+  const { prog, open } = emitSnir(SN, new Set(pins.keys()));
   assert.deepEqual(open, []);
   const io = { log: [] as number[] };
   runForth(prog, io);
   assert.deepEqual(io.log, [625]); // fib 15 = 610, h = 6 + 9
 
-  const st = runStTest(SN, ST);
-  const { pins } = snirPinsFromSt(st.pins);
   // The scalar pin fib: Int -> Int has no asserted-mouth
   // surface in compileProgram, but the CALL word asserts it.
   assert.deepEqual(pins.get("fib"), { in: ["Int"], out: ["Int"] });
@@ -83,8 +83,8 @@ test("st: assert grain is per name; a failing proposition blocks only its head",
 });
 
 test("snir-emit: unsupported shapes are named open, never silent", () => {
-  const { open } = emitSnir("main : 1 / 2");
-  assert.ok(open.some((o) => o.includes("operator /")), open.join("; "));
+  const { open } = emitSnir("main : 1 % 2");
+  assert.ok(open.some((o) => o.includes("operator %")), open.join("; "));
   const elf = (): Uint8Array => assembleElfX64(
     "\t.text\n\t.globl _start\n_start:\n\tfrobnicate %rax\n");
   assert.throws(elf, /unsupported instruction frobnicate/u);
