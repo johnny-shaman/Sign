@@ -1,417 +1,322 @@
-idxOf                   : [A ~A] -> A -> A -> ?
-indexOf                 : [A ~A] -> A -> ?
-sigArityGo              : [A ~A] -> A -> ?
-sigArity                : [A ~A] -> A -> ?
-k0                      : [[A A] ~[A A]] -> A
-p0                      : [[A A] ~[A A]] -> A
-p0x                     : [[A A A] ~[A A A]] -> A
-p1x                     : [[A A] [[A A A] ~[A A A]] ~[[A A A] ~[A A A]]] -> A
-k1                      : [[A A] [[A A] ~[A A]] ~[[A A] ~[A A]]] -> A
-p1                      : [[A A] [[A A] ~[A A]] ~[[A A] ~[A A]]] -> A
-k2                      : [[A A] [[A A] [[A A] ~[A A]] ~[[A A] ~[A A]]] ~[[A A] [[A A] ~[A A]] ~[[A A] ~[A A]]]] -> A
-p2                      : [[A A] [[A A] [[A A] ~[A A]] ~[[A A] ~[A A]]] ~[[A A] [[A A] ~[A A]] ~[[A A] ~[A A]]]] -> A
-tok3                    : [[A A] [[A A] [[A A] [[A A] ~[A A]] ~[[A A] ~[A A]]] ~[[A A] [[A A] ~[A A]] ~[[A A] ~[A A]]]] ~[[A A] [[A A] [[A A] ~[A A]] ~[[A A] ~[A A]]] ~[[A A] [[A A] ~[A A]] ~[[A A] ~[A A]]]]] -> A
-top3                    : [[A A] [[A A] [[A A] [[A A] ~[A A]] ~[[A A] ~[A A]]] ~[[A A] [[A A] ~[A A]] ~[[A A] ~[A A]]]] ~[[A A] [[A A] [[A A] ~[A A]] ~[[A A] ~[A A]]] ~[[A A] [[A A] ~[A A]] ~[[A A] ~[A A]]]]] -> A
-drop2                   : [A ~A] -> [A [A [A ~A]]]
-drop3                   : [A ~A] -> [A [A [A [A ~A]]]]
-isOp                    : [A ~A] -> A -> Int
-lineRest                : [A ~A] -> ?
-skipLine                : [A ~A] -> ?
-buildSig                : [A ~A] -> ?
-bgFst                   : [[A ~A] ~[A ~A]] -> [A ~A]
-buildSigGo              : [A ~A] -> [A ~A] -> ?
-buildSigDef             : [A ~A] -> [A ~A] -> [A ~A] -> [? A [A ~A] [A ~A] [A [A [A [A ~A]]]]]
-buildSigDefId           : [A ~A] -> A -> [A ~A] -> [A ~A] -> [A ~A] -> ?
-compArity               : [A ~A] -> [A ~A] -> [([A ~A] -> A -> A -> A) [A ~A] Int Int]
-compArityGo             : [A ~A] -> [A ~A] -> A -> A -> A
-compArityStep           : [A ~A] -> [A ~A] -> A -> A -> A -> A
-buildSigMark            : [A ~A] -> [A ~A] -> A -> [? [? A] [A ~A]]
-buildSigMarkGo          : [A ~A] -> [A ~A] -> [A ~A] -> ?
-countOp                 : [A ~A] -> A -> [? A Int]
-countOpGo               : [A ~A] -> A -> A -> ?
-dropN                   : [A ~A] -> A -> ?
-scanArity               : [A ~A] -> [? Int [A ~A]]
-scanArityGo             : A -> A -> [A ~A] -> ?
-parseProgram            : [A ~A] -> [A ~A] -> [A ~A] -> [A ~A] -> [A ~A] -> ?
-parseProgStep           : [A ~A] -> [A ~A] -> [A ~A] -> [A ~A] -> [A ~A] -> ?
-parseOne                : [A ~A] -> [A ~A] -> [A ~A] -> [A ~A] -> [A ~A] -> ?
-appendDef               : [A ~A] -> [A ~A] -> ?
-parseOneGo              : [A ~A] -> [A ~A] -> [A ~A] -> [A ~A] -> [[A ~A] A [A ~A] A ~A] -> ?
-parseOneGoM             : [A ~A] -> [A ~A] -> [A ~A] -> [A ~A] -> [A ~A] -> A -> [A ~A] -> ?
-parseDef                : [A ~A] -> [A ~A] -> [A ~A] -> [A ~A] -> [? [A ~A] [A ~A] [A ~A] [? A Int]]
-parseDefMark            : [A ~A] -> [A ~A] -> [A ~A] -> [A ~A] -> A -> [? [A ~A] [A ~A] A [A [A [A ~A]]] [? Int [A ~A]] A]
-parseDefGo              : [A ~A] -> [A ~A] -> [A ~A] -> A -> [A ~A] -> [A ~A] -> A -> ?
-compNames               : [A ~A] -> [A ~A] -> [? [A ~A] Int Int Int]
-compNamesGo             : [A ~A] -> [A ~A] -> [A ~A] -> A -> A -> ?
-compNamesStep           : [A ~A] -> [A ~A] -> [A ~A] -> A -> A -> A -> ?
-parseDefComp            : [A ~A] -> [A ~A] -> [A ~A] -> A -> [A ~A] -> A -> [A ~A] -> ?
-compLast                : [A ~A] -> ?
-defComp                 : A -> [A ~A] -> A -> [A ~A] -> A -> [[A [? Int Int] [? A]] [? Int Int] ? A]
-compParamsGo            : A -> A -> [A ~A] -> ?
-compSeatsGo             : A -> A -> [A ~A] -> ?
-compArgsGo              : A -> A -> [A ~A] -> ?
-compBody                : [A ~A] -> A -> [? [Int [A [A ~A]] ?]]
-compWrap                : [A ~A] -> [A ~A] -> ?
-compScalarNames         : [A ~A] -> [A ~A] -> [A ~A] -> [A ~A] -> ?
-compScalarNamesGo       : [A ~A] -> [A ~A] -> [A ~A] -> [A ~A] -> ?
-compScalarNameStep      : [A ~A] -> [A ~A] -> [A ~A] -> A -> [A ~A] -> ?
-compDefFind             : [A ~A] -> A -> ?
-compDefFindStep         : [A ~A] -> [A ~A] -> A -> ?
-compPatsFind            : [A ~A] -> [A ~A] -> A -> ?
-compPatsFindStep        : [A ~A] -> [A ~A] -> [A ~A] -> [A ~A] -> A -> ?
-compPlainSeat           : [A ~A] -> Int
-compScalarDef           : [A ~A] -> [A ~A] -> [A ~A] -> A -> [A ~A] -> ?
-compScalarDefGo         : [A ~A] -> [A ~A] -> [A ~A] -> A -> [A ~A] -> [A ~A] -> ?
-compScalarTree          : [A ~A] -> [A ~A] -> [A ~A] -> [A ~A] -> [A ~A] -> [A ~A] -> ?
-compScalarName          : [A ~A] -> [A ~A] -> [A ~A] -> A -> [A ~A] -> [A ~A] -> ?
-compScalarCall          : [A ~A] -> [A ~A] -> [A ~A] -> A -> [A ~A] -> [A ~A] -> ?
-compScalarLogic         : [A ~A] -> [A ~A] -> [A ~A] -> [A ~A] -> [A ~A] -> [A ~A] -> Int
-compScalarRows          : [A ~A] -> [A ~A] -> [A ~A] -> [A ~A] -> [A ~A] -> [A ~A] -> ?
-compScalarRowStep       : [A ~A] -> [A ~A] -> [A ~A] -> [A ~A] -> [A ~A] -> [A ~A] -> [A ~A] -> [? [A ~A] [A ~A] ? [A ~A] [A ~A] [A ~A]]
-compScalarRowJoin       : [A ~A] -> [A ~A] -> [A ~A] -> A -> [A ~A] -> [A ~A] -> [A ~A] -> ?
-parseDefFun             : [A ~A] -> A -> [[A ~A] [A ~A] [A ~A] ~[A ~A]] -> A -> [? A [A ~A] [A ~A] [A ~A] A]
-collectSeatsN           : A -> [A ~A] -> [? Int A [A ~A]]
-collectSeatsGo          : [A ~A] -> [A ~A] -> A -> [A ~A] -> ?
-collectSeatsBr          : [A ~A] -> [A ~A] -> A -> [[A ~A] [A ~A] [A ~A] ~[A ~A]] -> ?
-mergeNames              : [A ~A] -> [A ~A] -> ?
-parsePattern            : A -> [A ~A] -> [? Int Int [A ~A]]
-parsePatternGo          : A -> [A ~A] -> [A ~A] -> [A ~A] -> ?
-parsePatternNest        : A -> [A ~A] -> [A ~A] -> [[A ~A] [A ~A] [A ~A] ~[A ~A]] -> ?
-mergeCons               : [A ~A] -> [A ~A] -> ?
-defVal                  : [A ~A] -> A -> [A ~A] -> A -> ?
-pbArity                 : [A ~A] -> ?
-pbScan                  : [A ~A] -> A -> A -> A -> ?
-pbScanNext              : [A ~A] -> A -> A -> ?
-pbScanQuestion          : [A ~A] -> A -> A -> A -> ?
-pbScanAfter             : [A ~A] -> A -> A
-pbRowOk                 : [A ~A] -> ?
-pbBracketOk             : [A ~A] -> A -> ?
-pbBracketEnd            : [A ~A] -> Int
-defParamBlock           : [A ~A] -> A -> [A ~A] -> A -> [? A A [A [A [A ~A]]] A Int Int]
-pbCollect               : [A ~A] -> A -> A -> [A ~A] -> A -> [A ~A] -> [A ~A] -> ?
-pbCollectNext           : [A ~A] -> A -> A -> [A ~A] -> A -> [A ~A] -> [A ~A] -> [? A A A [A ~A] [A ~A] ?]
-pbCollectNextGo         : [A ~A] -> A -> A -> A -> [A ~A] -> [A ~A] -> [A ~A] -> ?
-pbCollectBracket        : [A ~A] -> A -> A -> [A ~A] -> A -> [A ~A] -> [A ~A] -> [[A ~A] [A ~A] [A ~A] ~[A ~A]] -> [? A A A [A ~A] [A ~A] ?]
-pbFinish                : [A ~A] -> A -> A -> [A ~A] -> [A ~A] -> [A ~A] -> [? A A [A ~A] [A ~A] [? [A ~A] [A ~A]]]
-pbFinishGo              : [A ~A] -> A -> A -> [A ~A] -> [A ~A] -> [[A ~A] [A ~A] ~[A ~A]] -> [[A [A ~A] [A ~A]] [? [A ~A] [A ~A] Int] ? A]
-pbSeats                 : [A ~A] -> [A ~A] -> [A ~A] -> [A ~A] -> ?
-pbSeat                  : [A ~A] -> [A ~A] -> [A ~A] -> [A ~A] -> [A ~A] -> ?
-pbSeatDefault           : [A ~A] -> [A ~A] -> [A ~A] -> [A ~A] -> [A ~A] -> [[A ~A] [A ~A] ~[A ~A]] -> ?
-defValStruct            : [A ~A] -> A -> [A ~A] -> A -> [? [? Int [A [A ~A]] Int] A]
-defValStructGo          : A -> [[A ~A] [A ~A] ~[A ~A]] -> A -> [[A ? [Int [A ~A]]] Int [A ~A] A]
-parseStructRows         : [A ~A] -> [A ~A] -> [A ~A] -> A -> [? [A ~A] [A ~A] A Int]
-parseStructRowsGo       : [A ~A] -> [A ~A] -> [A ~A] -> A -> [A ~A] -> ?
-parseStructRow          : [A ~A] -> [A ~A] -> [A ~A] -> A -> [A ~A] -> [[A ~A] [A ~A] ~[A ~A]] -> ?
-structRowHasQ           : [A ~A] -> ?
-defValGo                : A -> [[A ~A] [A ~A] ~[A ~A]] -> A -> [[A ? [A ~A]] Int ? A]
-defFun                  : [A ~A] -> A -> [A ~A] -> [A ~A] -> [A ~A] -> A -> ?
-defFunLine              : [A ~A] -> A -> [A ~A] -> [A ~A] -> [[A ~A] [A ~A] ~[A ~A]] -> A -> [[A [A ~A] [A ~A]] [A ~A] ? A]
-defFunBlock             : [A ~A] -> A -> [A ~A] -> [A ~A] -> [[A ~A] [A ~A] ~[A ~A]] -> A -> [[A [A ~A] [Int [A ~A]]] [A ~A] [A ~A] A]
-parseBlock              : [A ~A] -> [A ~A] -> [A ~A] -> A -> [? [A ~A] [A ~A] A Int]
-parseBlockGo            : [A ~A] -> [A ~A] -> [A ~A] -> A -> [A ~A] -> ?
-parseBlockRow           : [A ~A] -> [A ~A] -> A -> [A ~A] -> A -> [[A ~A] [A ~A] ~[A ~A]] -> ?
-parseBlockBranch        : [A ~A] -> [A ~A] -> A -> [A ~A] -> A -> [A ~A] -> [A ~A] -> ?
-parseBlockNested        : [A ~A] -> [A ~A] -> A -> [A ~A] -> A -> [A ~A] -> [[A ~A] [A ~A] ~[A ~A]] -> ?
-parseBlockValue         : [A ~A] -> [A ~A] -> A -> [A ~A] -> A -> [A ~A] -> [[A ~A] [A ~A] ~[A ~A]] -> ?
-parseExpr               : [A ~A] -> [A ~A] -> [A ~A] -> [? [A ~A] [A ~A]]
-parseRow                : [A ~A] -> [A ~A] -> [A ~A] -> [? [A ~A] Int [? [A ~A] [A ~A]]]
-parseRowGo              : [A ~A] -> [A ~A] -> [A ~A] -> [[A ~A] [A ~A] ~[A ~A]] -> ?
-rowTree                 : [A ~A] -> ?
-parseOr                 : [A ~A] -> [A ~A] -> [A ~A] -> [? [A ~A] [? [A ~A] [A ~A]]]
-parseOrGo               : [A ~A] -> [A ~A] -> [[A ~A] [A ~A] ~[A ~A]] -> ?
-parseOrRhs              : [A ~A] -> [A ~A] -> [A ~A] -> [A ~A] -> ?
-joinOr                  : [A ~A] -> [A ~A] -> [[Int [A ~A] A] A Int]
-parseAnd                : [A ~A] -> [A ~A] -> [A ~A] -> [? [A ~A] [? [A ~A] [A ~A]]]
-parseAndGo              : [A ~A] -> [A ~A] -> [[A ~A] [A ~A] ~[A ~A]] -> ?
-parseAndRhs             : [A ~A] -> [A ~A] -> [A ~A] -> [A ~A] -> ?
-joinAnd                 : [A ~A] -> [A ~A] -> [[Int [A ~A] A] A Int]
-parseEq                 : [A ~A] -> [A ~A] -> [A ~A] -> [? [A ~A] [? [A ~A] Int [A ~A]]]
-parseEqGo               : [A ~A] -> [A ~A] -> [[A ~A] [A ~A] ~[A ~A]] -> ?
-parseEqLoose            : [A ~A] -> [A ~A] -> [A ~A] -> A -> [A ~A] -> [? [A ~A] [A ~A] A [? [A ~A] A [A ~A]]]
-parseEqLooseGo          : [A ~A] -> [A ~A] -> [A ~A] -> A -> [[A ~A] [A ~A] ~[A ~A]] -> ?
-parseLooseRun           : [A ~A] -> [A ~A] -> A -> [A ~A] -> [? [A ~A] A [? [A ~A] Int [A ~A]]]
-parseLooseRunGo         : [A ~A] -> [A ~A] -> A -> [[A ~A] [A ~A] ~[A ~A]] -> ?
-parseSeg                : [A ~A] -> [A ~A] -> A -> [A ~A] -> ?
-parseSegGo              : [A ~A] -> [A ~A] -> [[A ~A] [A ~A] ~[A ~A]] -> ?
-parseCmp                : [A ~A] -> [A ~A] -> A -> [A ~A] -> [? [A ~A] Int Int [? [A ~A] A [A ~A]]]
-parseCmpGo              : [A ~A] -> [A ~A] -> A -> A -> [[A ~A] [A ~A] ~[A ~A]] -> ?
-parseCmpEq              : [A ~A] -> [A ~A] -> [A ~A] -> A -> [A ~A] -> [? [A ~A] [A ~A] A [? [A ~A] A [A ~A]]]
-parseCmpEqGo            : [A ~A] -> [A ~A] -> [A ~A] -> A -> [[A ~A] [A ~A] ~[A ~A]] -> ?
-parseCmpOrd             : [A ~A] -> [A ~A] -> A -> A -> [A ~A] -> A -> A -> [A ~A] -> [? [A ~A] A A [A ~A] A A [? [A ~A] Int [A ~A]]]
-parseCmpOrdGo           : [A ~A] -> [A ~A] -> A -> A -> [A ~A] -> A -> A -> [[A ~A] [A ~A] ~[A ~A]] -> ?
-ordRun                  : A -> A -> A -> A
-parseEqRun              : [A ~A] -> [A ~A] -> A -> [A ~A] -> [? [A ~A] A [? [A ~A] Int [A ~A]]]
-parseEqRunGo            : [A ~A] -> [A ~A] -> A -> [[A ~A] [A ~A] ~[A ~A]] -> ?
-parseEqRunJoin          : [A ~A] -> [A ~A] -> A -> [A ~A] -> [[A ~A] [A ~A] ~[A ~A]] -> [[Int A [A ~A] [A ~A]] [A ~A] Int]
-parseAdd                : [A ~A] -> [A ~A] -> A -> [A ~A] -> [? [A ~A] A [? [A ~A] [A ~A]]]
-parseAddGo              : [A ~A] -> [A ~A] -> A -> [[A ~A] [A ~A] ~[A ~A]] -> ?
-parseAddRhs             : [A ~A] -> [A ~A] -> A -> [A ~A] -> A -> [A ~A] -> ?
-parseMul                : [A ~A] -> [A ~A] -> [A ~A] -> [? [A ~A] [? [A ~A] [A ~A]]]
-parseMulGo              : [A ~A] -> [A ~A] -> [[A ~A] [A ~A] ~[A ~A]] -> ?
-parseMulRhs             : [A ~A] -> [A ~A] -> [A ~A] -> A -> [A ~A] -> ?
-joinTree                : [A ~A] -> A -> [A ~A] -> [[Int A [A ~A] A] A Int]
-parseFactor             : [A ~A] -> [A ~A] -> [A ~A] -> [? [A ~A] [? [A ~A] [A ~A]]]
-parsePrimary            : [A ~A] -> [A ~A] -> [A ~A] -> ?
-negLo                   : A -> A -> A
-negHi                   : A -> A -> A
-parseGetChain           : [A ~A] -> [A ~A] -> [[A ~A] [A ~A] ~[A ~A]] -> ?
-parseGetKey             : [A ~A] -> [A ~A] -> [A ~A] -> [A ~A] -> ?
-parseBoundKey           : [A ~A] -> [A ~A] -> [A ~A] -> A -> [[A ~A] [A ~A] ~[A ~A]] -> ?
-parseBoundKeyHi         : [A ~A] -> [A ~A] -> [A ~A] -> A -> [A ~A] -> [[A ~A] [A ~A] ~[A ~A]] -> ?
-parseBracket            : [A ~A] -> [A ~A] -> [A ~A] -> ?
-parseBracketStruct      : [A ~A] -> [A ~A] -> [[A ~A] [A ~A] ~[A ~A]] -> [? ?]
-skipIndent              : [A ~A] -> ?
-parseBracketStructClose : [A ~A] -> [A ~A] -> ?
-parseBracketGo          : [A ~A] -> [A ~A] -> [A ~A] -> [[A ~A] [A ~A] ~[A ~A]] -> ?
-parseBracketField       : [A ~A] -> [A ~A] -> A -> [[A ~A] [A ~A] ~[A ~A]] -> ?
-parseBracketGroups      : [A ~A] -> [A ~A] -> [A ~A] -> [A ~A] -> [A ~A] -> ?
-parseBrace              : [A ~A] -> [A ~A] -> [A ~A] -> [? [A ~A] Int [? [A ~A] [A ~A]]]
-parseBraceGo            : [A ~A] -> [A ~A] -> [A ~A] -> [[A ~A] [A ~A] ~[A ~A]] -> ?
-bracketTree             : [A ~A] -> ?
-parseGroup              : [A ~A] -> [A ~A] -> [A ~A] -> [? [A ~A] [? [A ~A] Int [? [A ~A] [A ~A]]]]
-parseGroupRange         : [A ~A] -> [A ~A] -> [[A ~A] [A ~A] ~[A ~A]] -> ?
-rangeOpOf               : [A ~A] -> ?
-parseGroupRangeOp       : [A ~A] -> [A ~A] -> [A ~A] -> [A [A ~A] ~[A ~A]] -> ?
-joinRange               : [A ~A] -> A -> [A ~A] -> [[Int A [A ~A] A] A Int]
-parseCall               : [A ~A] -> [A ~A] -> A -> [A ~A] -> A -> [? [? [A ~A] A [A ~A]]]
-parseCallGo             : A -> [[A ~A] [A ~A] ~[A ~A]] -> ?
-parseArgs               : [A ~A] -> [A ~A] -> A -> [A ~A] -> ?
-parseArgsGate           : [A ~A] -> [A ~A] -> A -> [A ~A] -> A -> ?
-parseArgsStep           : [A ~A] -> [A ~A] -> A -> [A ~A] -> [? [A ~A] A ?]
-parseArgsGo             : [A ~A] -> [A ~A] -> A -> [[A ~A] [A ~A] ~[A ~A]] -> ?
-parseArgsGoMore         : [A ~A] -> [A ~A] -> A -> [A ~A] -> [A ~A] -> A -> ?
-parseArgsJoin           : [A ~A] -> [A ~A] -> [[[A ~A] A] A Int]
-parseParen              : [A ~A] -> [A ~A] -> [A ~A] -> [? [A ~A] Int [? [A ~A] [? [A ~A] Int [? [A ~A] [A ~A]]]]]
-parseParenGo            : [A ~A] -> [A ~A] -> [A ~A] -> [[A ~A] [A ~A] ~[A ~A]] -> ?
-refsName                : [A ~A] -> A -> [A ~A] -> ?
-refsWalk                : [A ~A] -> [A ~A] -> [A ~A] -> ?
-refsBin                 : [A ~A] -> [A A [A ~A] [A ~A] ~[A ~A]] -> [A ~A] -> ?
-refsLogic               : [A ~A] -> [A [A ~A] [A ~A] ~[A ~A]] -> [A ~A] -> ?
-refsCall                : [A ~A] -> [A A [A ~A] ~[A ~A]] -> [A ~A] -> [? [A ~A] ?]
-refsWalkArgs            : [A ~A] -> [A ~A] -> [A ~A] -> ?
-refsGet                 : [A ~A] -> [A [A ~A] A ~A] -> [A ~A] -> ?
-refsSliceB              : [A ~A] -> [A [A ~A] [A ~A] [A ~A] ~[A ~A]] -> [A ~A] -> ?
-refsBracket             : [A ~A] -> [A [A ~A] ~[A ~A]] -> [A ~A] -> ?
-refsSeq                 : [A ~A] -> [A [A ~A] ~[A ~A]] -> [A ~A] -> ?
-refsBlock               : [A ~A] -> [A [A ~A] ~[A ~A]] -> [A ~A] -> [? [A ~A] [A ~A]]
-refsStruct              : [A ~A] -> [A [A ~A] ~[A ~A]] -> [A ~A] -> [? [A ~A] [A ~A]]
-refsStructBound         : [A ~A] -> [A ~A] -> ?
-refsStructFields        : [A ~A] -> [A ~A] -> [A ~A] -> ?
-refsWalkRows            : [A ~A] -> [A ~A] -> [A ~A] -> ?
-refsWalkRow             : [A ~A] -> [A [A ~A] [A ~A] ~[A ~A]] -> [A ~A] -> ?
-refsDef                 : [A [A ~A] [A ~A] ~[A ~A]] -> [A ~A] -> ?
-refsAllGo               : [A ~A] -> [A ~A] -> ?
-inputs
-headC                   : A
-tailC                   : A
-push                    : A
-snoc                    : A
-appendC                 : A
-snocI                   : A
-headW                   : A
-countC                  : A
-memI                    : A
-sizes
-idxOf                   : 40
-indexOf                 : 9
-sigArityGo              : 31
-sigArity                : 7
-k0                      : 3
-p0                      : 3
-p0x                     : 3
-p1x                     : 5
-k1                      : 5
-p1                      : 5
-k2                      : 5
-p2                      : 5
-tok3                    : 5
-top3                    : 5
-drop2                   : 8
-drop3                   : 11
-isOp                    : 19
-lineRest                : 38
-skipLine                : 31
-buildSig                : 19
-bgFst                   : 3
-buildSigGo              : 108
-buildSigDef             : 16
-buildSigDefId           : 89
-compArity               : 9
-compArityGo             : 55
-compArityStep           : 32
-buildSigMark            : 16
-buildSigMarkGo          : 53
-countOp                 : 8
-countOpGo               : 29
-dropN                   : 17
-scanArity               : 8
-scanArityGo             : 165
-parseProgram            : 20
-parseProgStep           : 113
-parseOne                : 41
-appendDef               : 13
-parseOneGo              : 63
-parseOneGoM             : 41
-parseDef                : 14
-parseDefMark            : 39
-parseDefGo              : 52
-compNames               : 10
-compNamesGo             : 54
-compNamesStep           : 39
-parseDefComp            : 56
-compLast                : 17
-defComp                 : 29
-compParamsGo            : 23
-compSeatsGo             : 25
-compArgsGo              : 25
-compBody                : 22
-compWrap                : 23
-compScalarNames         : 16
-compScalarNamesGo       : 20
-compScalarNameStep      : 37
-compDefFind             : 18
-compDefFindStep         : 14
-compPatsFind            : 26
-compPatsFindStep        : 16
-compPlainSeat           : 24
-compScalarDef           : 25
-compScalarDefGo         : 25
-compScalarTree          : 137
-compScalarName          : 31
-compScalarCall          : 31
-compScalarLogic         : 43
-compScalarRows          : 22
-compScalarRowStep       : 59
-compScalarRowJoin       : 19
-parseDefFun             : 11
-collectSeatsN           : 10
-collectSeatsGo          : 139
-collectSeatsBr          : 23
-mergeNames              : 21
-parsePattern            : 9
-parsePatternGo          : 201
-parsePatternNest        : 20
-mergeCons               : 21
-defVal                  : 76
-pbArity                 : 41
-pbScan                  : 42
-pbScanNext              : 26
-pbScanQuestion          : 45
-pbScanAfter             : 19
-pbRowOk                 : 75
-pbBracketOk             : 111
-pbBracketEnd            : 10
-defParamBlock           : 19
-pbCollect               : 133
-pbCollectNext           : 15
-pbCollectNextGo         : 20
-pbCollectBracket        : 73
-pbFinish                : 17
-pbFinishGo              : 20
-pbSeats                 : 20
-pbSeat                  : 87
-pbSeatDefault           : 21
-defValStruct            : 19
-defValStructGo          : 24
-parseStructRows         : 10
-parseStructRowsGo       : 59
-parseStructRow          : 60
-structRowHasQ           : 31
-defValGo                : 23
-defFun                  : 42
-defFunLine              : 14
-defFunBlock             : 15
-parseBlock              : 10
-parseBlockGo            : 46
-parseBlockRow           : 49
-parseBlockBranch        : 45
-parseBlockNested        : 24
-parseBlockValue         : 24
-parseExpr               : 8
-parseRow                : 15
-parseRowGo              : 87
-rowTree                 : 15
-parseOr                 : 14
-parseOrGo               : 25
-parseOrRhs              : 20
-joinOr                  : 15
-parseAnd                : 14
-parseAndGo              : 25
-parseAndRhs             : 20
-joinAnd                 : 15
-parseEq                 : 15
-parseEqGo               : 83
-parseEqLoose            : 17
-parseEqLooseGo          : 38
-parseLooseRun           : 16
-parseLooseRunGo         : 109
-parseSeg                : 167
-parseSegGo              : 144
-parseCmp                : 17
-parseCmpGo              : 192
-parseCmpEq              : 17
-parseCmpEqGo            : 46
-parseCmpOrd             : 20
-parseCmpOrdGo           : 91
-ordRun                  : 9
-parseEqRun              : 16
-parseEqRunGo            : 107
-parseEqRunJoin          : 12
-parseAdd                : 15
-parseAddGo              : 82
-parseAddRhs             : 23
-parseMul                : 14
-parseMulGo              : 49
-parseMulRhs             : 21
-joinTree                : 16
-parseFactor             : 14
-parsePrimary            : 260
-negLo                   : 9
-negHi                   : 14
-parseGetChain           : 25
-parseGetKey             : 166
-parseBoundKey           : 36
-parseBoundKeyHi         : 72
-parseBracket            : 74
-parseBracketStruct      : 10
-skipIndent              : 12
-parseBracketStructClose : 31
-parseBracketGo          : 56
-parseBracketField       : 67
-parseBracketGroups      : 91
-parseBrace              : 15
-parseBraceGo            : 91
-bracketTree             : 21
-parseGroup              : 14
-parseGroupRange         : 24
-rangeOpOf               : 99
-parseGroupRangeOp       : 21
-joinRange               : 16
-parseCall               : 14
-parseCallGo             : 22
-parseArgs               : 20
-parseArgsGate           : 58
-parseArgsStep           : 18
-parseArgsGo             : 24
-parseArgsGoMore         : 92
-parseArgsJoin           : 14
-parseParen              : 15
-parseParenGo            : 90
-refsName                : 23
-refsWalk                : 188
-refsBin                 : 16
-refsLogic               : 16
-refsCall                : 14
-refsWalkArgs            : 26
-refsGet                 : 9
-refsSliceB              : 23
-refsBracket             : 9
-refsSeq                 : 9
-refsBlock               : 8
-refsStruct              : 13
-refsStructBound         : 22
-refsStructFields        : 29
-refsWalkRows            : 25
-refsWalkRow             : 26
-refsDef                 : 9
-refsAllGo               : 22
+`parser.st — parser.sn の手書きテスト (2026-12-24)`
+`命題は比較リテラル直接。落ちる命題は消さず、開いた命題として残す`
+`同名 parser.sn と同じ評価器で評価するテスト。型情報収集のproxyでもある`
+`依存は tools + parser (tools@~ 行を除いて連結して実行する)`
+`トークン列は組の cons: [1 数] [2 名前id] [3 演算子符号] [4 0] 改行 [5 字下げ] [10 幅]、末尾は番兵 [0 0]`
+`木: [1 数] [2 名前id] [3 符号 左 右] [4 名前id 引数cons] [7 比較符号 左 右] [8 左 右] & [9 左 右] | [15 中身] 括り`
+
+`仮引数とシグネチャの引き`
+idxOf [0 5 7] 7 0 == 2
+indexOf [0 5 7] 7 == 2
+indexOf [0 5 7] 9 == -1
+sigArity [[0 0], [[5 1], 0]] 5 == 1
+sigArity [[0 0], [[5 1], 0]] 9 == -1
+sigArityRev [[0 0], [[5 1], 0]] 5 == 1
+sigArityGo [[0 0], [[5 1], 0]] 5 == 1
+sigArityRevGo [[5 1], [[5 2], 0]] 5 -1 == 2
+
+`トークンの流れの先読み (pattern 席)`
+k0 [[1 42], [[0 0], 0]] == 1
+p0 [[1 42], [[0 0], 0]] == 42
+p0x [[8 5 0], [[0 0], 0]] == 0
+p0y [[9 1 5 1], [[0 0], 0]] == 1
+k1 [[1 42], [[2 7], [[0 0], 0]]] == 2
+p1 [[1 42], [[2 7], [[0 0], 0]]] == 7
+p1x [[1 42], [[8 5 7], [[0 0], 0]]] == 7
+k2 [[1 1], [[1 2], [[2 7], [[0 0], 0]]]] == 2
+p2 [[1 1], [[1 2], [[2 7], [[0 0], 0]]]] == 7
+tok3 [[1 1], [[1 2], [[1 3], [[2 7], [[0 0], 0]]]]] == 2
+top3 [[1 1], [[1 2], [[1 3], [[2 7], [[0 0], 0]]]]] == 7
+drop2 [[1 1], [[1 2], [[1 3], [[0 0], 0]]]] == [[1 3], [[0 0], 0]]
+drop3 [[1 1], [[1 2], [[1 3], [[1 4], [[0 0], 0]]]]] == [[1 4], [[0 0], 0]]
+dropN [[1 1], [[1 2], [[1 3], [[0 0], 0]]]] 2 == [[1 3], [[0 0], 0]]
+skipBlank [[10 2], [[1 42], [[0 0], 0]]] == [[1 42], [[0 0], 0]]
+isOp [[3 43], [[0 0], 0]] 43 == 1
+isOp [[3 43], [[0 0], 0]] 45 == 0
+lineRest [[1 42], [[4 0], [[5 0], [[0 0], 0]]]] == [[5 0], [[0 0], 0]]
+skipLine [[1 42], [[4 0], [[5 0], [[0 0], 0]]]] == [[5 0], [[0 0], 0]]
+countOp [[3 35], [[3 35], [[2 1], [[0 0], 0]]]] 35 == 2
+countOpGo [[3 35], [[2 1], [[0 0], 0]]] 35 1 == 2
+scanArity [[2 5], [[3 63], [[0 0], 0]]] == [1 1 0]
+scanArityGo 0 0 [[2 5], [[3 63], [[0 0], 0]]] == [1 1 0]
+isPfOp 43 == 1
+isPfOp 58 == 0
+ordRun 60 2 60 == 3
+ordRun 60 2 62 == 1
+negLo 0 5 == 0
+negLo 3 5 == 4294967293
+negHi 0 5 == 4294967291
+negHi 3 5 == 4294967290
+isPfOp 43 = 1  ordRun 60 2 60 = 3
+
+`口数の前段 buildSig: 定義行から [名前id 口数] の cons を組む`
+buildSig [[5 0], [[2 5], [[3 58], [[2 6], [[3 63], [[2 6], [[4 0], [[0 0], 0]]]]]]]] == [[0 0], [[5 1], 0]]
+bgFst [[[[0 0], [[5 1], 0]]], 0] == [[0 0], [[5 1], 0]]
+buildSigGo [[0 0], 0] [[5 0], [[2 5], [[3 58], [[2 6], [[3 63], [[2 6], [[4 0], [[0 0], 0]]]]]]]] == [[[5 1], [[0 0], 0]], 0]
+compArity [[0 0], [[5 1], 0]] [[2 5], [[4 0], [[0 0], 0]]] == 1
+compArityGo [[0 0], [[5 1], 0]] [[2 5], [[4 0], [[0 0], 0]]] 0 0 == 1
+compArityStep [[0 0], [[5 1], 0]] [[2 5], [[4 0], [[0 0], 0]]] 0 0 1 == 1
+buildSigMark [[0 0], 0] [[3 35], [[2 5], [[3 58], [[1 42], [[4 0], [[0 0], 0]]]]]] 1 == [[[5 0], [[0 0], 0]], 0]
+
+`定義の列を読む入口: 戻りは [定義cons sig パターンcons 印cons 0]`
+parseDef [[0 0], [[5 1], 0]] 0 0 [[2 5], [[3 58], [[2 6], [[3 63], [[2 6], [[4 0], [[5 0], [[0 0], 0]]]]]]]] == [[5, [0 6], [2 6]], [[[2, 6]], 0], [[5 0], [[0 0], 0]], 0]
+parseProgram [[0 0], [[5 1], 0]] 0 0 0 [[5 0], [[2 5], [[3 58], [[2 6], [[3 63], [[2 6], [[4 0], [[0 0], 0]]]]]]]] == [[[[5, [0 6], [2 6]], 0], [[0 0], [[5 1], 0]], [[[[2, 6]], 0], 0], 0, 0]]
+ppRev [[1, 0], [[2, 0], 0]] == [[2, 0], [[1, 0], 0]]
+parseProgGo [[0 0], 0] 0 0 0 [[0 0], 0] == [0, [[0 0], 0], 0, 0, 0]
+appendDef 0 [[5, [0], [1 42]]] == [[[5, [0], [1 42]]], 0]
+compNames [[0 0], [[5 1], 0]] [[2 5], [[4 0], [[0 0], 0]]] == [5, 0]
+compLast [5, [7, 0]] == 7
+compParamsGo 2 1 [0] == [0 -1 -2]
+compSeatsGo 1 1 0 == [[2, -1], 0]
+compArgsGo 1 1 0 == [[2, -1], 0]
+compBody [5, 0] 1 == [4, 5, [[2, -1], 0]]
+compWrap [7, 0] [4, 5, [[2, -1], 0]] == [4, 7, [[4, 5, [[2, -1], 0]], 0]]
+defComp 9 [[2 5], [[4 0], [[5 0], [[0 0], 0]]]] 0 [5, 0] 1 == [[[9, [0 -1], [4, 5, [[2, -1], 0]]], [[2, -1], 0], [[5 0], [[0 0], 0]], 0]]
+
+`合成の脱糖判定: スカラーと証明できるか`
+compScalarNames [[0 0], [[5 1], 0]] [[5, [0 6], [2 6]], 0] [[[[2, 6]], 0], 0] [5, 0] == 1
+compDefFindR [[5, [0 6], [2 6]], 0] 5 == [5, [0 6], [2 6]]
+compPatsFindR [[5, [0 6], [2 6]], 0] [[[[2, 6]], 0], 0] 5 == [[[2, 6]], 0]
+compPlainSeat [[[2, 6]], 0] == 1
+compPlainSeat [[[14, 0]], 0] == 0
+compScalarDef [[0 0], [[5 1], 0]] [[5, [0 6], [2 6]], 0] [[[[2, 6]], 0], 0] 5 [0] == 1
+compScalarTree [[0 0], [[5 1], 0]] [[5, [0 6], [2 6]], 0] [[[[2, 6]], 0], 0] [1 42] [0 6] [0] == 1
+compScalarTree [[0 0], [[5 1], 0]] [[5, [0 6], [2 6]], 0] [[[[2, 6]], 0], 0] [16, [[1 42], 0]] [0 6] [0] == 0
+compScalarName [[0 0], [[5 1], 0]] [[5, [0 6], [2 6]], 0] [[[[2, 6]], 0], 0] 6 [0 6] [0] == 1
+compScalarCall [[0 0], [[5 1], 0]] [[5, [0 6], [2 6]], 0] [[[[2, 6]], 0], 0] 5 [0 6] [0] == 1
+compScalarLogic [[0 0], [[5 1], 0]] [[5, [0 6], [2 6]], 0] [[[[2, 6]], 0], 0] [8, [1 1], [1 2]] [0 6] [0] == 1
+compScalarRows [[0 0], [[5 1], 0]] [[5, [0 6], [2 6]], 0] [[[[2, 6]], 0], 0] [[[12, [1 42]]], 0] [0 6] [0] == 1
+
+`座の収集と座パターン`
+collectSeatsN 1 [[2 6], [[3 63], [[2 6], [[0 0], 0]]]] == [[0 6], [[[2, 6]], 0], [[2 6], [[0 0], 0]], 0]
+mergeNames [0] [5, [7, 0]] == [0 5 7]
+mergeCons [5, 0] [7, [9, 0]] == [5, [7, [9, 0]]]
+parsePattern 93 [[2 5], [[3 93], [[0 0], 0]]] == [[14, [[[2, 5]], 0]], [5, 0], [[0 0], 0], 0]
+parsePattern 93 [[3 126], [[2 5], [[3 93], [[0 0], 0]]]] == [[14, [[[13, 5]], 0]], [5, 0], [[0 0], 0], 0]
+
+`値定義・構造体・パラメータブロック・字下げブロック`
+defVal [[0 0], 0] 5 [[1 42], [[4 0], [[5 0], [[0 0], 0]]]] 0 == [[5, 0, [1 42]], 0, [[5 0], [[0 0], 0]], 0]
+pbArity [[4 0], [[5 2], [[2 6], [[4 0], [[5 1], [[3 63], [[1 42], [[4 0], [[0 0], 0]]]]]]]]] == 1
+pbArity [[1 42], [[0 0], 0]] == -1
+pbRowOk [[2 6], [[4 0], [[0 0], 0]]] == 1
+pbBracketOk [[2 6], [[3 93], [[4 0], [[0 0], 0]]]] 1 == 1
+pbBracketEnd [[4 0], [[0 0], 0]] == 1
+structRowHasQ [[1 42], [[4 0], [[0 0], 0]]] == 0
+structRowHasQ [[3 63], [[4 0], [[0 0], 0]]] == 1
+parseStructRows [[0 0], 0] [0] [[5 1], [[2 6], [[3 58], [[1 42], [[4 0], [[5 0], [[0 0], 0]]]]]]] 0 == [[[6, [1 42]], 0], [[5 0], [[0 0], 0]], 0]
+defValStruct [[0 0], 0] 5 [[4 0], [[5 1], [[2 6], [[3 58], [[1 42], [[4 0], [[5 0], [[0 0], 0]]]]]]]] 0 == [[5, 0, [26, [[6, [1 42]], 0]]], 0, [[5 0], [[0 0], 0]], 0]
+parseBlock [[0 0], 0] [0] [[5 1], [[1 42], [[4 0], [[5 0], [[0 0], 0]]]]] 0 == [[[12, [1 42]], 0], [[5 0], [[0 0], 0]], 0]
+defFun [[0 0], [[5 1], 0]] 5 [0 6] [[[2, 6]], 0] [[2 6], [[4 0], [[5 0], [[0 0], 0]]]] 0 == [[5, [0 6], [2 6]], [[[2, 6]], 0], [[5 0], [[0 0], 0]], 0]
+pbSeats [[0 0], 0] [0] [[2, 6, 0], 0] 0 == [[[2, 6]], 0]
+defParamBlock [[0 0], 0] 5 [[4 0], [[5 2], [[2 6], [[4 0], [[5 1], [[3 63], [[1 42], [[4 0], [[5 0], [[0 0], 0]]]]]]]]]] 0 == [[5, [0 6], [1 42]], [[[2, 6]], 0], [[5 0], [[0 0], 0]], 0]
+
+`式の段: 主部・因子・乗除・加減・比較・等値・& |・行`
+parsePrimary [[0 0], 0] [0] [[1 42], [[0 0], 0]] == [[1 42], [[0 0], 0], 0]
+parsePrimary [[0 0], 0] [0] [[2 7], [[0 0], 0]] == [[2 7], [[0 0], 0], 0]
+parsePrimary [[0 0], 0] [0] [[3 45], [[1 42], [[0 0], 0]]] == [[1 -42], [[0 0], 0], 0]
+parseFactor [[0 0], 0] [0] [[1 42], [[0 0], 0]] == [[1 42], [[0 0], 0], 0]
+parseMul [[0 0], 0] [0] [[1 2], [[3 42], [[1 3], [[0 0], 0]]]] == [[3, 42, [1 2], [1 3]], [[0 0], 0], 0]
+parseAdd [[0 0], 0] [0] 0 [[1 1], [[3 43], [[1 2], [[0 0], 0]]]] == [[3, 43, [1 1], [1 2]], [[0 0], 0], 0]
+joinTree [1 1] 43 [[1 2], [[0 0], 0], 0] == [[3, 43, [1 1], [1 2]], [[0 0], 0], 0]
+parseCmp [[0 0], 0] [0] [[1 1], [[3 60], [[1 2], [[0 0], 0]]]] == [[7, 60, [1 1], [1 2]], [[0 0], 0], 0]
+parseEq [[0 0], 0] [0] [[1 1], [[3 61], [[3 61], [[1 1], [[0 0], 0]]]]] == [[7, 6161, [1 1], [1 1]], [[0 0], 0], 0]
+parseAnd [[0 0], 0] [0] [[1 1], [[3 38], [[1 2], [[0 0], 0]]]] == [[8, [1 1], [1 2]], [[0 0], 0], 0]
+parseOr [[0 0], 0] [0] [[1 1], [[3 124], [[1 2], [[0 0], 0]]]] == [[9, [1 1], [1 2]], [[0 0], 0], 0]
+joinAnd [1 1] [[1 2], [[0 0], 0], 0] == [[8, [1 1], [1 2]], [[0 0], 0], 0]
+joinOr [1 1] [[1 2], [[0 0], 0], 0] == [[9, [1 1], [1 2]], [[0 0], 0], 0]
+parseExpr [[0 0], 0] [0] [[1 42], [[0 0], 0]] == [[1 42], [[0 0], 0], 0]
+parseRow [[0 0], 0] [0] [[1 42], [[0 0], 0]] == [[1 42], [[0 0], 0], 0]
+rowTree [[[1 42], 0]] == [1 42]
+parseSeg [[0 0], 0] [0] 0 [[1 42], [[0 0], 0]] == [[1 42], [[0 0], 0], 0]
+parseSeg [[0 0], [[5 1], 0]] [0] 0 [[2 5], [[1 42], [[0 0], 0]]] == [[4, 5, [[1 42], 0]], [[0 0], 0], 0]
+parseBlank2 [[0 0], 0] [0] [[1 1], [[10 2], [[1 2], [[0 0], 0]]]] == [[16, [[1 1], [[1 2], 0]]], [[0 0], 0], 0]
+finalTree [1 42] == [1 42]
+finalTree [31, 43, [0, 0], 2] == [0, 0]
+finalTag [1 42] 1 == [1 42]
+groupStart [[1 42], [[0 0], 0]] == 1
+groupStart [[4 0], [[0 0], 0]] == 0
+pfPair [[3 60], [[3 61], [[0 0], 0]]] == [6061, [[0 0], 0], 0]
+pfStop [[4 0], [[0 0], 0]] == 1
+opStops [[3 43], [[4 0], [[0 0], 0]]] == 1
+parseGroup2 [[0 0], 0] [0] [[3 43], [[1 2], [[0 0], 0]]] == [[31, 43, [1 2], 0], [[0 0], 0], 0]
+
+`余積の機械: 適用・合成・構築への畳み込み`
+kindL [[0 0], [[5 1], 0]] [0] [2 5] == 1
+kindL [[0 0], [[5 1], 0]] [0] [1 42] == 0
+kindTag [[0 0], [[5 1], 0]] [0] [31, 43, [1 2], 0] 31 == 1
+composeTree [31, 43, [1 2], 0] [31, 42, [1 3], 0] == [33, [[31, 43, [1 2], 0], [[31, 42, [1 3], 0], 0]]]
+construct2 [1 1] [1 2] == [16, [[1 1], [[1 2], 0]]]
+fold2 [[0 0], 0] [0] [1 1] [1 2] == [16, [[1 1], [[1 2], 0]]]
+fold2 [[0 0], [[5 1], 0]] [0] [2 5] [1 42] == [4, 5, [[1 42], 0]]
+applyTree [[0 0], [[5 1], 0]] [0] [2 5] [1 42] == [4, 5, [[1 42], 0]]
+applyName [[0 0], [[5 2], 0]] [0] [2 5] [1 42] == [32, 5, [[1 42], 0], 1]
+applyPartial [[0 0], [[5 2], 0]] [0] [32, 5, [[1 42], 0], 1] [1 7] == [4, 5, [[1 42], [[1 7], 0]]]
+applyPf [31, 43, [1 2], 0] [1 5] == [3, 43, [1 5], [1 2]]
+applyPf [31, 43, [1 2], 1] [1 5] == [3, 43, [1 2], [1 5]]
+pfCmp [31, 60, [1 2], 0] [1 5] 0 == [7, 60, [1 5], [1 2]]
+applyGet [31, 39, [1 0], 0] [2 5] 0 == [5, [2 5], 0]
+foldRowItems [[0 0], 0] [0] [[[1 1], [[1 2], 0]]] == [16, [[1 1], [[1 2], 0]]]
+anyL [[0 0], [[5 1], 0]] [0] [[[2 5], [[1 42], 0]]] == 1
+
+`括り・範囲・呼び出し・引数`
+parseBracket [[0 0], 0] [0] [[1 42], [[3 93], [[0 0], 0]]] == [[15, [1 42]], [[0 0], 0], 0]
+parseBracket [[0 0], 0] [0] [[1 1], [[3 44], [[1 2], [[3 93], [[0 0], 0]]]]] == [[15, [17, [[1 1], [[1 2], 0]]]], [[0 0], 0], 0]
+parseParen [[0 0], 0] [0] [[1 42], [[3 41], [[0 0], 0]]] == [[15, [1 42]], [[0 0], 0], 0]
+parseBrace [[0 0], 0] [0] [[1 42], [[3 125], [[0 0], 0]]] == [[15, [1 42]], [[0 0], 0], 0]
+bracketTree [[[1 42], 0]] == [15, [1 42]]
+skipIndent [[5 1], [[1 42], [[0 0], 0]]] == [[1 42], [[0 0], 0]]
+rangeOpOf [[3 126], [[3 42], [[0 0], 0]]] == [12642, [[0 0], 0], 0]
+joinRange [1 1] 126 [[1 3], [[0 0], 0], 0] == [[19, 126, [1 1], [1 3]], [[0 0], 0], 0]
+parseGroup [[0 0], 0] [0] [[1 1], [[3 126], [[1 3], [[0 0], 0]]]] == [[19, 126, [1 1], [1 3]], [[0 0], 0], 0]
+parseCall [[0 0], [[5 1], 0]] [0] 5 [[1 42], [[0 0], 0]] 1 == [[4, 5, [[1 42], 0]], [[0 0], 0], 0]
+parseArgs [[0 0], [[5 1], 0]] [0] 1 [[1 42], [[0 0], 0]] == [[[1 42], 0], [[0 0], 0], 0]
+parseGetChain [[0 0], 0] [0] [[2 5], [[3 39], [[1 0], [[0 0], 0]]], 0] == [[5, [2 5], 0], [[0 0], 0], 0]
+
+`参照の収集 refsWalk: 入力になる名前idの cons`
+refsWalk [0] [1 42] [0] == [0]
+refsWalk [0] [2 7] [0] == [7 0]
+refsWalk [0 7] [2 7] [0] == [0]
+refsWalk [0] [3, 43, [2 7], [2 9]] [0] == [9, [7, 0]]
+refsWalk [0] [4, 5, [[2 7], 0]] [0] == [7, [5, 0]]
+refsName [0] 7 [0] == [7, [0]]
+refsDef [5, [0 6], [2 7]] [0] == [7, [0]]
+refsAllGo [[[5, [0 6], [2 7]], 0]] [0] == [7, [0]]
+
+`内部段への直接命題: 戻りの組 [木 残り 0] の形で見る`
+parseOrGo [[0 0], 0] [0] [[1 42], [[0 0], 0], 0] == [[1 42], [[0 0], 0], 0]
+parseAndGo [[0 0], 0] [0] [[1 42], [[0 0], 0], 0] == [[1 42], [[0 0], 0], 0]
+parseEqGo [[0 0], 0] [0] [[1 42], [[0 0], 0], 0] == [[1 42], [[0 0], 0], 0]
+parseAddGo [[0 0], 0] [0] 0 [[1 42], [[0 0], 0], 0] == [[1 42], [[0 0], 0], 0]
+parseMulGo [[0 0], 0] [0] [[1 42], [[0 0], 0], 0] == [[1 42], [[0 0], 0], 0]
+parseCmpGo [[0 0], 0] [0] 0 0 [[1 42], [[0 0], 0], 0] == [[1 42], [[0 0], 0], 0]
+parseSegGo [[0 0], 0] [0] [[1 42], [[0 0], 0], 0] == [[1 42], [[0 0], 0], 0]
+parseBlank2Step [[0 0], 0] [0] [[1 42], [[0 0], 0], 0] == [[1 42], [[0 0], 0], 0]
+parseRowGo [[0 0], 0] [0] 0 [[1 42], [[0 0], 0], 0] == [[1 42], [[0 0], 0], 0]
+parseOrRhs [[0 0], 0] [0] [1 1] [[1 2], [[0 0], 0]] == [[9, [1 1], [1 2]], [[0 0], 0], 0]
+parseAndRhs [[0 0], 0] [0] [1 1] [[1 2], [[0 0], 0]] == [[8, [1 1], [1 2]], [[0 0], 0], 0]
+parseAddRhs [[0 0], 0] [0] 0 [1 1] 43 [[1 2], [[0 0], 0]] == [[3, 43, [1 1], [1 2]], [[0 0], 0], 0]
+parseMulRhs [[0 0], 0] [0] [1 2] 42 [[1 3], [[0 0], 0]] == [[3, 42, [1 2], [1 3]], [[0 0], 0], 0]
+parseEqLoose [[0 0], 0] [0] [1 1] 6161 [[1 1], [[0 0], 0]] == [[7, 6161, [1 1], [1 1]], [[0 0], 0], 0]
+parseLooseRun [[0 0], 0] [0] 6161 [[1 1], [[0 0], 0]] == [[1 1], [[0 0], 0], 0]
+parseEqRun [[0 0], 0] [0] 61 [[1 1], [[0 0], 0]] == [[1 1], [[0 0], 0], 0]
+parseCmpEq [[0 0], 0] [0] [1 1] 61 [[1 1], [[0 0], 0]] == [[7, 61, [1 1], [1 1]], [[0 0], 0], 0]
+parseCmpOrd [[0 0], 0] [0] 0 0 [1 1] 60 60 [[1 2], [[0 0], 0]] == [[7, 60, [1 1], [1 2]], [[0 0], 0], 0]
+parseSegSkip [[0 0], 0] [0] 0 [[1 42], [[0 0], 0]] == [[1 42], [[0 0], 0], 0]
+parseBlank2Next [[0 0], 0] [0] [1 1] [[1 2], [[0 0], 0]] == [[16, [[1 1], [[1 2], 0]]], [[0 0], 0], 0]
+groupKind [[1 42], [[0 0], 0]] 1 == 1
+opStopK [[3 43], [[4 0], [[0 0], 0]]] 4 == 1
+parseGroup2Pf [[0 0], 0] [0] 43 [[1 2], [[0 0], 0]] == [[31, 43, [1 2], 0], [[0 0], 0], 0]
+parseGroup2Seg [[0 0], 0] [0] [[1 42], [[0 0], 0], 0] == [[1 42], [[0 0], 0], 0]
+fold2k [[0 0], 0] [0] [1 1] [1 2] 0 0 == [16, [[1 1], [[1 2], 0]]]
+composeTag [31, 43, [1 2], 0] [31, 42, [1 3], 0] 31 == [33, [[31, 43, [1 2], 0], [[31, 42, [1 3], 0], 0]]]
+constructTag [1 1] [1 2] 1 == [16, [[1 1], [[1 2], 0]]]
+applyTag [[0 0], [[5 1], 0]] [0] [2 5] [1 42] 2 == [4, 5, [[1 42], 0]]
+applyPfOp [31, 43, [1 2], 0] [1 5] 43 0 == [3, 43, [1 5], [1 2]]
+applyGetTag [31, 39, [1 0], 0] [2 5] 0 1 == [5, [2 5], 0]
+parseGetKey [[0 0], 0] [0] [2 5] [[1 0], [[0 0], 0]] == [[5, [2 5], 0], [[0 0], 0], 0]
+parseCallGo 5 [[[[1 42], 0]], [[0 0], 0], 0] == [[4, 5, [[1 42], 0]], [[0 0], 0], 0]
+parseArgsGate [[0 0], [[5 1], 0]] [0] 1 [[1 42], [[0 0], 0]] 1 == [[[1 42], 0], [[0 0], 0], 0]
+parseArgsJoin [1 42] [[0, [[0 0], 0], 0]] == [[[1 42], 0], [[0 0], 0], 0]
+parseBracketGo [[0 0], 0] [0] 0 [[1 42], [[3 93], [[0 0], 0]], 0] == [[15, [1 42]], [[0 0], 0], 0]
+parseBraceGo [[0 0], 0] [0] 0 [[1 42], [[3 125], [[0 0], 0]], 0] == [[15, [1 42]], [[0 0], 0], 0]
+parseParenGo [[0 0], 0] [0] 0 [[1 42], [[3 41], [[0 0], 0]], 0] == [[15, [1 42]], [[0 0], 0], 0]
+parseGroupRange [[0 0], 0] [0] [[1 1], [[3 126], [[1 3], [[0 0], 0]]], 0] == [[19, 126, [1 1], [1 3]], [[0 0], 0], 0]
+
+`参照収集の内部段`
+refsBin [0] [3, 43, [2 7], [2 9]] [0] == [9, [7, 0]]
+refsLogic [0] [8, [2 7], [2 9]] [0] == [9, [7, 0]]
+refsCall [0] [4, 5, [[2 7], 0]] [0] == [7, [5, 0]]
+refsWalkArgs [0] [[[2 7], 0]] [0] == [7, [0]]
+refsGet [0] [5, [2 7], 0] [0] == [7, [0]]
+refsBracket [0] [15, [2 7]] [0] == [7, [0]]
+refsSeq [0] [16, [[2 7], 0]] [0] == [7, [0]]
+refsBlock [0] [10, [[[12, [2 7]]], 0]] [0] == [7, [0]]
+refsWalkRows [0] [[[12, [2 7]]], 0] [0] == [7, [0]]
+refsWalkRow [0] [12, [2 7], 0] [0] == [7, [0]]
+
+`残りの内部段への直接命題`
+buildSigDef [[0 0], 0] [[2 5], [[3 58], [[2 6], [[3 63], [[2 6], [[4 0], [[0 0], 0]]]]]]] [1 1 0] == [[[5 1], [[0 0], 0]], 0]
+buildSigDefId [[0 0], 0] 5 [1 1 0] [[2 5], [[3 58], [[2 6], [[3 63], [[2 6], [[4 0], [[0 0], 0]]]]]]] [[2 6], [[3 63], [[2 6], [[4 0], [[0 0], 0]]]]] == [[[5 1], [[0 0], 0]], 0]
+buildSigMarkGo [[0 0], 0] [[2 5], [[3 58], [[1 42], [[4 0], [[0 0], 0]]]]] [[3 35], [[2 5], [[3 58], [[1 42], [[4 0], [[0 0], 0]]]]]] == [[[5 0], [[0 0], 0]], 0]
+parseProgStep [[0 0], 0] 0 0 0 [[0 0], 0] == [0, [[0 0], 0], 0, 0, 0]
+(parseOne [[0 0], [[5 1], 0]] 0 0 0 [[5 0], [[2 5], [[3 58], [[2 6], [[3 63], [[2 6], [[4 0], [[0 0], 0]]]]]]]]) ' 0 == [[[5, [0 6], [2 6]], 0]]
+(parseOneGo [[0 0], 0] 0 0 0 [[[5, [0], [1 42]]], 0, 0, 0, 0]) ' 0 == [[[5, [0], [1 42]], 0]]
+(parseOneGoM [[0 0], 0] 0 0 0 [[5, [0], [1 42]]] 0 0) ' 0 == [[[5, [0], [1 42]], 0]]
+parseDefMark [[0 0], [[5 1], 0]] 0 0 [[2 5], [[3 58], [[2 6], [[3 63], [[2 6], [[4 0], [[5 0], [[0 0], 0]]]]]]]] 0 == [[5, [0 6], [2 6]], [[[2, 6]], 0], [[5 0], [[0 0], 0]], 0]
+parseDefGo [[0 0], [[5 1], 0]] 0 0 5 [[2 6], [[3 63], [[2 6], [[4 0], [[5 0], [[0 0], 0]]]]]] [1 1 0] 0 == [[5, [0 6], [2 6]], [[[2, 6]], 0], [[5 0], [[0 0], 0]], 0]
+compNamesGo [[0 0], [[5 1], 0]] [[2 5], [[4 0], [[0 0], 0]]] 0 0 0 == [5, 0]
+compNamesStep [[0 0], [[5 1], 0]] [[2 5], [[4 0], [[0 0], 0]]] 0 0 0 1 == [5, 0]
+parseDefComp [[0 0], [[5 1], 0]] [[5, [0 6], [2 6]], 0] [[[[2, 6]], 0], 0] 9 [[2 5], [[4 0], [[5 0], [[0 0], 0]]]] 0 [5, 0] == [[[9, [0 -1], [4, 5, [[2, -1], 0]]], [[2, -1], 0], [[5 0], [[0 0], 0]], 0]]
+compScalarNamesGo [[0 0], [[5 1], 0]] [[5, [0 6], [2 6]], 0] [[[[2, 6]], 0], 0] [5, [7, 0]] == 1
+compScalarNameStep [[0 0], [[5 1], 0]] [[5, [0 6], [2 6]], 0] [[[[2, 6]], 0], 0] 5 [7, 0] == 1
+compDefFindRGo [[5, [0 6], [2 6]], 0] 5 0 == [5, [0 6], [2 6]]
+compPatsFindRGo [[5, [0 6], [2 6]], 0] [[[[2, 6]], 0], 0] 5 0 == [[[2, 6]], 0]
+compScalarDefGo [[0 0], [[5 1], 0]] [[5, [0 6], [2 6]], 0] [[[[2, 6]], 0], 0] 5 [0] [5, [0 6], [2 6]] == 1
+compScalarRowJoin [[0 0], [[5 1], 0]] [[5, [0 6], [2 6]], 0] [[[[2, 6]], 0], 0] 1 0 [0 6] [0] == 1
+parseDefFun [[0 0], [[5 1], 0]] 5 [[0 6], [[[2, 6]], 0], [[2 6], [[4 0], [[5 0], [[0 0], 0]]]], 0] 0 == [[5, [0 6], [2 6]], [[[2, 6]], 0], [[5 0], [[0 0], 0]], 0]
+collectSeatsGo [0] 0 1 [[2 6], [[3 63], [[2 6], [[0 0], 0]]]] == [[0 6], [[[2, 6]], 0], [[2 6], [[0 0], 0]], 0]
+parsePatternGo 93 0 0 [[2 5], [[3 93], [[0 0], 0]]] == [[14, [[[2, 5]], 0]], [5, 0], [[0 0], 0], 0]
+defValSkip [[0 0], 0] 5 [[1 42], [[4 0], [[5 0], [[0 0], 0]]]] 0 == [[5, 0, [1 42]], 0, [[5 0], [[0 0], 0]], 0]
+pbScan [[3 63], [[1 42], [[4 0], [[0 0], 0]]]] 2 1 1 == 1
+pbRowOk [[3 91], [[2 6], [[3 93], [[4 0], [[0 0], 0]]]]] == 1
+pbCollect [[0 0], 0] 5 0 [[3 63], [[1 42], [[4 0], [[5 0], [[0 0], 0]]]]] 2 [[2, 6, 0], 0] [0 6] == [[5, [0 6], [1 42]], [[[2, 6]], 0], [[5 0], [[0 0], 0]], 0]
+pbFinish [[0 0], 0] 5 0 [[2, 6, 0], 0] [0 6] [[1 42], [[4 0], [[5 0], [[0 0], 0]]]] == [[5, [0 6], [1 42]], [[[2, 6]], 0], [[5 0], [[0 0], 0]], 0]
+pbSeat [[0 0], 0] [0 6] [2, 6, 0] 0 0 == [[[2, 6]], 0]
+defValStructGo 5 [[[[6, [1 42]], 0]], [[5 0], [[0 0], 0]], 0] 0 == [[5, 0, [26, [[6, [1 42]], 0]]], 0, [[5 0], [[0 0], 0]], 0]
+parseStructRowsGo [[0 0], 0] [0] [[5 1], [[2 6], [[3 58], [[1 42], [[4 0], [[5 0], [[0 0], 0]]]]]]] 0 0 == [[[6, [1 42]], 0], [[5 0], [[0 0], 0]], 0]
+defValGo 5 [[[1 42]], [[4 0], [[5 0], [[0 0], 0]]], 0] 0 == [[5, 0, [1 42]], 0, [[5 0], [[0 0], 0]], 0]
+defFunLine [[0 0], [[5 1], 0]] 5 [0 6] [[[2, 6]], 0] [[[2 6]], [[4 0], [[5 0], [[0 0], 0]]], 0] 0 == [[5, [0 6], [2 6]], [[[2, 6]], 0], [[5 0], [[0 0], 0]], 0]
+parseBlockGo [[0 0], 0] [0] [[5 1], [[1 42], [[4 0], [[5 0], [[0 0], 0]]]]] 0 0 == [[[12, [1 42]], 0], [[5 0], [[0 0], 0]], 0]
+parseEqLooseGo [[0 0], 0] [0] [1 1] 6161 [[[1 1]], [[0 0], 0], 0] == [[7, 6161, [1 1], [1 1]], [[0 0], 0], 0]
+parseLooseRunGo [[0 0], 0] [0] 6161 [[[1 1]], [[0 0], 0], 0] == [[1 1], [[0 0], 0], 0]
+parseBlank2Join [[0 0], 0] [0] [1 1] [[[1 2]], [[0 0], 0], 0] == [[16, [[1 1], [[1 2], 0]]], [[0 0], 0], 0]
+parseGroup2Pair [[0 0], 0] [0] [0, [[1 42], [[0 0], 0]], 0] [[1 42], [[0 0], 0]] == [[1 42], [[0 0], 0], 0]
+parseGroup2PfArg 43 [[[1 2]], [[0 0], 0], 0] == [[31, 43, [1 2], 0], [[0 0], 0], 0]
+applyStages [[0 0], [[5 1], 0]] [0] [[[2 5], 0]] [1 42] == [4, 5, [[1 42], 0]]
+foldRowItemsGo [[0 0], 0] [0] [[[1 1], [[1 2], 0]]] == [16, [[1 1], [[1 2], 0]]]
+parseCmpEqGo [[0 0], 0] [0] [1 1] 61 [[[1 1]], [[0 0], 0], 0] == [[7, 61, [1 1], [1 1]], [[0 0], 0], 0]
+parseCmpOrdGo [[0 0], 0] [0] 0 0 [1 1] 60 60 [[[1 2]], [[0 0], 0], 0] == [[7, 60, [1 1], [1 2]], [[0 0], 0], 0]
+parseEqRunGo [[0 0], 0] [0] 61 [[[1 1]], [[0 0], 0], 0] == [[1 1], [[0 0], 0], 0]
+parseEqRunJoin [[0 0], 0] [0] 61 [1 1] [[[1 2]], [[0 0], 0], 0] == [[7, 61, [1 1], [1 2]], [[0 0], 0], 0]
+parseBoundKey [[0 0], 0] [0] [2 5] 93 [[[1 0]], [[3 126], [[1 3], [[3 93], [[0 0], 0]]]], 0] == [[18, [2 5], [1 0], [1 3]], [[0 0], 0], 0]
+parseBracketPf [[0 0], 0] [0] 93 43 [[1 2], [[3 93], [[0 0], 0]]] == [[31, 43, [1 2], 0], [[0 0], 0], 0]
+parseBracketStructClose [[[6, [1 42]], 0]] [[3 93], [[0 0], 0]] == [[15, [26, [[6, [1 42]], 0]]], [[0 0], 0], 0]
+parseBracketField [[0 0], 0] [0] 6 [[[1 42]], [[3 93], [[0 0], 0]], 0] == [[15, [26, [[6, [1 42]], 0]]], [[0 0], 0], 0]
+parseBracketGroups [[0 0], 0] [0] 0 [1 42] [[3 93], [[0 0], 0]] == [[15, [1 42]], [[0 0], 0], 0]
+parseGroupRangeOp [[0 0], 0] [0] [1 1] [126, [[1 3], [[0 0], 0]], 0] == [[19, 126, [1 1], [1 3]], [[0 0], 0], 0]
+parseArgsStep [[0 0], [[5 1], 0]] [0] 1 [[1 42], [[0 0], 0]] == [[[1 42], 0], [[0 0], 0], 0]
+parseArgsGo [[0 0], [[5 1], 0]] [0] 1 [[[1 42]], [[0 0], 0], 0] == [[[1 42], 0], [[0 0], 0], 0]
+refsSliceB [0] [18, [2 7], [1 0], [1 3]] [0] == [7, [0]]
+refsStruct [0] [26, [[[6, [2 7]]], 0]] [0] == [7, [0]]
+compDefFindRStep [[5, [0 6], [2 6]], 0] 5 0 [5, [0 6], [2 6]] == [5, [0 6], [2 6]]
+compPatsFindRStep [[5, [0 6], [2 6]], 0] [[[[2, 6]], 0], 0] 5 0 [5, [0 6], [2 6]] [[[2, 6]], 0] == [[[2, 6]], 0]
+compScalarRowStep [[0 0], [[5 1], 0]] [[5, [0 6], [2 6]], 0] [[[[2, 6]], 0], 0] [12, [1 42]] 0 [0 6] [0] == 1
+collectSeatsBr [0] 0 1 [[[14, [[[2, 6]], 0]]], [6, 0], [[3 63], [[2 6], [[0 0], 0]]], 0] == [[0 6], [[[14, [[[2, 6]], 0]]], 0], [[2 6], [[0 0], 0]], 0]
+parsePatternNest 93 0 0 [[[14, [[[2, 6]], 0]]], [6, 0], [[3 93], [[0 0], 0]], 0] == [[14, [[[14, [[[2, 6]], 0]]], 0]], [6, 0], [[0 0], 0], 0]
+pbScanNext [[5 1], [[3 63], [[1 42], [[4 0], [[0 0], 0]]]]] 2 1 == 1
+pbScanQuestion [[3 63], [[1 42], [[4 0], [[0 0], 0]]]] 2 1 1 == 1
+pbScanAfter [[5 0], [[0 0], 0]] 1 == 1
+pbCollectNext [[0 0], 0] 5 0 [[2 6], [[4 0], [[5 1], [[3 63], [[1 42], [[4 0], [[5 0], [[0 0], 0]]]]]]]] 2 [[2, 6, 0], 0] [0 6] == [[5, [0 6], [1 42]], [[[2, 6]], 0], [[5 0], [[0 0], 0]], 0]
+pbFinishGo [[0 0], 0] 5 0 [[2, 6, 0], 0] [0 6] [[[1 42]], [[4 0], [[5 0], [[0 0], 0]]], 0] == [[5, [0 6], [1 42]], [[[2, 6]], 0], [[5 0], [[0 0], 0]], 0]
+pbSeatDefault [[0 0], 0] [0 6] [28, 6, [[1 42], [[0 0], 0]]] 0 0 [[[1 42]], [[0 0], 0], 0] == [[[28, 6, [1 42]]], 0]
+parseStructRow [[0 0], 0] [0] [[5 1], [[2 6], [[3 58], [[1 42], [[4 0], [[5 0], [[0 0], 0]]]]]]] 0 0 [[[1 42]], [[4 0], [[5 0], [[0 0], 0]]], 0] == [[[6, [1 42]], 0], [[5 0], [[0 0], 0]], 0]
+defFunSkip [[0 0], [[5 1], 0]] 5 [0 6] [[[2, 6]], 0] [[2 6], [[4 0], [[5 0], [[0 0], 0]]]] 0 == [[5, [0 6], [2 6]], [[[2, 6]], 0], [[5 0], [[0 0], 0]], 0]
+defFunBlock [[0 0], [[5 1], 0]] 5 [0 6] [[[2, 6]], 0] [[[[12, [2 6]]], 0], [[5 0], [[0 0], 0]], 0] 0 == [[5, [0 6], [10, [[12, [2 6]], 0]]], [[[2, 6]], 0], [[5 0], [[0 0], 0]], 0]
+parseBlockRow [[0 0], 0] [0] 0 0 1 [[[1 42]], [[4 0], [[5 0], [[0 0], 0]]], 0] == [[[12, [1 42]], 0], [[5 0], [[0 0], 0]], 0]
+parseBlockBranch [[0 0], 0] [0] 0 0 1 [1 1] [[1 42], [[4 0], [[5 0], [[0 0], 0]]]] == [[[11, [1 1], [1 42]], 0], [[5 0], [[0 0], 0]], 0]
+parseGroup2SegPair [[0 0], 0] [0] [1 42] [0, [[0 0], 0], 0] [[0 0], 0] == [[1 42], [[0 0], 0], 0]
+parseGroup2Apply [[0 0], 0] [0] [1 42] [[0 0], 0] 0 == [[1 42], [[0 0], 0], 0]
+parseBoundKeyHi [[0 0], 0] [0] [2 5] 93 [1 0] [[[1 3]], [[3 93], [[0 0], 0]], 0] == [[18, [2 5], [1 0], [1 3]], [[0 0], 0], 0]
+parseBracketPfArg [[0 0], 0] [0] 93 43 [[[1 2]], [[3 93], [[0 0], 0]], 0] == [[31, 43, [1 2], 0], [[0 0], 0], 0]
+parseBracketStruct [[0 0], 0] [0] [[[[6, [1 42]], 0]], [[5 0], [[3 93], [[0 0], 0]]], 0] == [[15, [26, [[6, [1 42]], 0]]], [[0 0], 0], 0]
+parseBracketGroupsPair [[0 0], 0] [0] 0 [1 42] [0, [[3 93], [[0 0], 0]], 0] [[3 93], [[0 0], 0]] == [[15, [1 42]], [[0 0], 0], 0]
+parseBracketGroupsGo [[0 0], 0] [0] 0 [1 42] [[3 93], [[0 0], 0]] == [[15, [1 42]], [[0 0], 0], 0]
+parseArgsGoMore [[0 0], [[5 1], 0]] [0] 1 [1 42] [[0 0], 0] 0 == [[[1 42], 0], [[0 0], 0], 0]
+refsStructBound [0] [[[6, [2 7]]], 0] == [6, [0]]
+refsStructFields [0 6] [[[6, [2 7]]], 0] [0] == [7, [0]]
+pbCollectNextGo [[0 0], 0] 5 0 2 [[2, 6, 0], 0] [0 6] [[5 1], [[3 63], [[1 42], [[4 0], [[5 0], [[0 0], 0]]]]]] == [[5, [0 6], [1 42]], [[[2, 6]], 0], [[5 0], [[0 0], 0]], 0]
+pbCollectBracket [[0 0], 0] 5 0 [[3 91], [[2 6], [[3 93], [[4 0], [[5 1], [[3 63], [[1 42], [[4 0], [[5 0], [[0 0], 0]]]]]]]]]] 2 0 [0] [[[14, [[[2, 6]], 0]]], [6, 0], [[4 0], [[5 1], [[3 63], [[1 42], [[4 0], [[5 0], [[0 0], 0]]]]]]], 0] == [[5, [0 6], [1 42]], [[[14, [[[2, 6]], 0]]], 0], [[5 0], [[0 0], 0]], 0]
+parseBlockBranchSkip [[0 0], 0] [0] 0 0 1 [1 1] [[1 42], [[4 0], [[5 0], [[0 0], 0]]]] == [[[11, [1 1], [1 42]], 0], [[5 0], [[0 0], 0]], 0]
+parseBlockNested [[0 0], 0] [0] 0 0 1 [1 1] [[[[12, [1 42]], 0]], [[5 0], [[0 0], 0]], 0] == [[[11, [1 1], [10, [[12, [1 42]], 0]]], 0], [[5 0], [[0 0], 0]], 0]
+parseBlockValue [[0 0], 0] [0] 0 0 1 [1 1] [[[1 42]], [[4 0], [[5 0], [[0 0], 0]]], 0] == [[[11, [1 1], [1 42]], 0], [[5 0], [[0 0], 0]], 0]
+parseGroup2Join [[0 0], 0] [0] [31, 43, [1 2], 0] [[[1 5]], [[0 0], 0], 0] == [[3, 43, [1 5], [1 2]], [[0 0], 0], 0]

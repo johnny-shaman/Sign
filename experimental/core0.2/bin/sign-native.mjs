@@ -9,8 +9,12 @@
 //
 // Usage:
 //   sign-native --compiler rung.wasm input.sn [-o out.wasm]
-//               [--st file.st] [--pkgs dir] [--split | --cut]
+//               [--st pins] [--pkgs dir] [--split | --cut]
 //               [--keep-dir dir] [--quiet]
+// --st here is the internal pin/header transport file the
+// worker consumes — not a *.st test file. A same-name .st
+// beside a source is a test (type-collection proxy) and is
+// never auto-read as a header.
 import { readFileSync, writeFileSync, readdirSync, mkdtempSync, rmSync, existsSync, mkdirSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
@@ -100,12 +104,9 @@ export function compileWithWorker({ worker, srcPath, pkgsDir, stPath, mode, keep
   // metasign file itself is never a package (the harness
   // skips it in the pkgs bundle too).
   const meta = metasignFor(pkgsDir, srcPath);
-  // *.st auto-read: sibling ledger when no explicit --st
-  // (option.ms st is resolved by the CLI layer above).
-  if (!stPath && srcPath.endsWith(".sn")) {
-    const cand = srcPath.slice(0, -3) + ".st";
-    if (existsSync(cand)) stPath = cand;
-  }
+  // No *.st auto-read: the sibling .st is a test file, not
+  // a type header. Only an explicit internal pin transport
+  // (stPath) reaches the worker.
   const dir = keepDir ?? mkdtempSync(join(tmpdir(), "sign-native-"));
   mkdirSync(dir, { recursive: true });
   const phases = [];
@@ -178,8 +179,8 @@ export function compileWithWorker({ worker, srcPath, pkgsDir, stPath, mode, keep
         writeFileSync(modSrc, `${name}@~\n`);
         const words = join(dir, `${name}.words`);
         const modArgs = ["stage1", "--src", modSrc, "--pkgs", stagePkgs, "--out", words];
-        const modSt = join(pkgsDir, `${name}.st`);
-        if (existsSync(modSt)) modArgs.push("--st", modSt);
+        // No per-module .st: module test files are proxies
+        // for pin collection, not headers to feed stage1.
         run(`stage1-${name}`, modArgs);
         wordsFiles.push(words);
       }

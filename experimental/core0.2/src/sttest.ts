@@ -1,6 +1,14 @@
 /**
- * The *.st test file (2026-12-24 ruling): a human-written test
- * file paired with the same-basename .sn. Each test line is a
+ * The *.st test file (2026-12-24 ruling, made explicit):
+ * there is no *.st-only specification. A .st is a
+ * human-written test file paired with the same-basename
+ * .sn in the same folder, evaluated by the same evaluator
+ * as the .sn, and at the same time a proxy that collects
+ * type information from the propositions it runs. The
+ * machine-generated type header form is abolished: type
+ * information rides the observed pins (typecarry.ts) and
+ * option.ms, never a generated sibling header. Each test
+ * line is a
  * comparison against a literal — the proposition. Running it in
  * the interpreter is the proof term's execution; the literal
  * births the test touches are the dynamic types trusted into

@@ -620,10 +620,16 @@ and the use pins nothing). Inputs are
 listed after the definitions under their own marker
 line, and the definitions are re-derived with the
 inputs in hand.
-The type file is a `.st` file — the source's own
-name with the extension exchanged (`stNameFor`), in
-the same folder — and it is read back in as a
-header, not only kept as a report. The left of an
+The derivation text is internal — it is not a `.st`
+file. A `.st` is the source's own name with the
+extension exchanged (`stNameFor`), in the same
+folder: a human-written test evaluated by the same
+evaluator as the `.sn`, and a proxy that collects
+type information from its propositions (see the
+`.st` test file section below). The generated type
+header form is abolished; the derivation text below
+is read back in as an internal header / pin
+transport, not written beside the source. The left of an
 arrow is the memory model itself: the mouths in
 the order and shape they lie in, and the right is
 what following the body's operators gives. Read
@@ -677,13 +683,14 @@ program never stands on, are not handed in. The
 value stage does not take inputs in — an input
 name there stays undefined, and answers standing
 on it stay `!_` or unapplied.
-The `.st`'s own skeleton is fixed: the definitions
-stand first, unmarked, and each section after them
-is introduced by a marker line — a line holding
-exactly one of the format's reserved words,
+The derivation text's own skeleton is fixed: the
+definitions stand first, unmarked, and each section
+after them is introduced by a marker line — a line
+holding exactly one of the format's reserved words,
 `inputs`, `addresses`, `sizes`, `counts`, and
-nothing else. This header form is machine-generated
-and never handwritten, so it holds no comments: the
+nothing else. This internal transport form is
+machine-generated and never handwritten — and never
+a `.st` file — so it holds no comments: the
 four words are reserved in this format, not in
 the language (Sign itself has no reserved words),
 and a reader matches a marker whole, never by
@@ -2173,10 +2180,15 @@ qemu-system-riscv64 -M virt -bios none -kernel prog.elf -display none -monitor n
 
 ## The `.st` test file (`src/sttest.ts`)
 
-The `.st` is becoming a test file a person writes, beside the `.sn`
-of the same name in the same folder — not only the machine-generated
-type header described above, whose replacement waits on the header
-consumers moving with it. Each line is a proposition stated with a
+The `.st` is a test file a person writes, beside the `.sn`
+of the same name in the same folder (2026-12-24 ruling, made
+explicit: there is no `*.st`-only specification). It is
+evaluated by the same evaluator as the `.sn`, and at the same
+time it is a proxy that collects type information from the
+propositions it runs. The machine-generated type header form
+is abolished: drivers never auto-read a sibling `.st` as a
+header, and asserted pins ride the pin library / `option.ms`
+instead. Each line is a proposition stated with a
 comparison against a literal (`fib 10 == 55`, or with `=` where
 propositions stand side by side across two spaces), run on the
 TypeScript interpreter (`runStTest`). Writing the test is what

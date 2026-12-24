@@ -1,7 +1,10 @@
 // Driver side of type carry: read the pin library named
 // by option.ms types.library, check pin freshness against
-// the current .sn/.st pair, and render asserted pins as
-// .st header lines the native worker already consumes.
+// the current .sn/.st pair (.st = the same-name test file,
+// evaluated by the same evaluator; a type-collection
+// proxy), and render asserted pins as internal pin lines
+// the native worker consumes. The test file itself is
+// never fed to the worker as a type header.
 // Stale, open, disabled, or out-of-scope pins assert
 // nothing and are named in the ledger.
 export function sourceHashOf(sn, st) {
@@ -40,7 +43,7 @@ export function parsePinLibrary(text) {
   return pins;
 }
 
-/** Returns { stLines, ledger }: header lines for fresh
+/** Returns { stLines, ledger }: internal pin lines for fresh
  *  asserted pins in scope, named reasons for the rest. */
 export function carriedStLines(pins, option, freshHash) {
   const stLines = [], ledger = [];

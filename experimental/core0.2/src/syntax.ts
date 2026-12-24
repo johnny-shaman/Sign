@@ -124,8 +124,9 @@ export interface DefEntry {
   readonly exportLevel?: number;
 }
 
-/** One name's signature as a type header (a .st file read
- *  in as a header) states it: whether the name is a
+/** One name's signature as an internal type header
+ *  (derivation / pin transport; not the .st test file)
+ *  states it: whether the name is a
  *  function, and — when the header traces the arrow — how
  *  many mouths it has. A bracket seat is one mouth, never
  *  split into its elements; a defaulted mouth is still a
@@ -143,7 +144,7 @@ export interface DefEntry {
  *  a SILENT WRONG ANSWER, the one failure class this
  *  compiler otherwise refuses. Assertions are
  *  therefore kept few, named, and attached to the
- *  definition whose mouth they describe; the .st
+ *  definition whose mouth they describe; the transport
  *  spelling stands in its own `assertions` section so
  *  an axiom never masquerades as a derived type.
  *

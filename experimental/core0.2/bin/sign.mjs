@@ -17,6 +17,11 @@
 // Usage:
 //   sign input.sn [-o out] [--target wasm|x64|aarch64|riscv64]
 //        [--st file.st] [--pkgs dir] [--split | --cut] [--quiet]
+// --st names the same-name test file (default: the sibling
+// <stem>.st): evaluated by the same evaluator as the .sn,
+// it is the proxy type pins are collected from. It is
+// never fed to the worker as a type header; asserted pins
+// ride option.ms types.library.
 //   sign --llvm input.sn [-o out.ll] [--target x64|...]
 //   sign --version | --help
 //
@@ -129,8 +134,10 @@ function main(argv) {
     process.exit(2);
   }
   // Type carry: option.ms types.library pins are picked
-  // up automatically; fresh asserted pins ride as .st
-  // header lines, stale/open ones are named, never typed.
+  // up automatically; fresh asserted pins ride as internal
+  // pin lines, stale/open ones are named, never typed.
+  // The .st test file only stamps pin freshness here.
+  let pinPath = null;
   if (meta?.types?.library) {
     const libPath = isAbsolute(meta.types.library) ? meta.types.library : join(metaDir, meta.types.library);
     if (!existsSync(libPath)) { console.error(`sign: types.library not found ${libPath}`); process.exit(1); }
@@ -142,17 +149,19 @@ function main(argv) {
     if (!quiet) for (const l of ledger) console.error(`sign: ${l}`);
     if (stLines.length) {
       const dir = mkdtempSync(join(tmpdir(), "sign-typecarry-"));
-      const merged = join(dir, "carried.st");
-      writeFileSync(merged, `${stText}${stText && !stText.endsWith("\n") ? "\n" : ""}${stLines.join("\n")}\n`);
-      stPath = merged;
+      pinPath = join(dir, "carried.pins");
+      writeFileSync(pinPath, `${stLines.join("\n")}\n`);
     }
+  } else if (stPath && !quiet) {
+    console.error(`sign: ${stPath} is a test file (type-collection proxy); ` +
+      `without option.ms types.library its pins assert nothing (carried untyped into AOT)`);
   }
   const worker = findWorker();
   out ??= join(dirname(input),
     `${basename(input).replace(/\.sn$/, "")}.${llvm ? "ll" : "wasm"}`);
   const t0 = Date.now();
   const { bytes } = compileWithWorker({
-    worker, srcPath: input, pkgsDir, stPath, mode,
+    worker, srcPath: input, pkgsDir, stPath: pinPath, mode,
     exportName: llvm ? "ir" : "bytes",
   });
   if (llvm) {

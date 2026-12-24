@@ -1,20 +1,21 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import { runStTest } from "../src/sttest.js";
 
 /**
- * Handwritten whole-selfhost tests (2026-12-24 ruling:
- * "書きましょう"). The propositions live in
- * selfhost/tests/<name>.st — separate from selfhost/<name>.st,
- * which is still the generated type header the compiler
- * consumes. Replacing the header form is a consumer-side
- * migration, not done here; the two coexist by directory.
+ * Handwritten whole-selfhost tests. The propositions live
+ * in selfhost/<name>.st, beside the same-name .sn
+ * (2026-12-24 ruling: no *.st-only spec — a .st is a test
+ * evaluated by the same evaluator as the .sn, and a proxy
+ * that collects type information from the propositions.
+ * The generated type header form is abolished; asserted
+ * pins ride the pin library / option.ms instead).
  *
  * A proposition that does not pass is an open proposition:
  * it stays in the .st file and is named in
- * selfhost/tests/open-ledger.json with its reason class.
+ * selfhost/open-ledger.json with its reason class.
  * An unlisted failure, or a listed one that starts passing,
  * fails this test — the ledger is exact, never silently
  * stale. codegen/llvm/main read since the 2026-12-24
@@ -38,7 +39,7 @@ interface LedgerEntry {
   readonly open?: readonly { readonly text: string; readonly reason: string }[];
   readonly parseError?: string;
 }
-const ledger = JSON.parse(read("tests/open-ledger.json")) as Record<string, LedgerEntry>;
+const ledger = JSON.parse(read("open-ledger.json")) as Record<string, LedgerEntry>;
 
 /** name -> [deps, covered ratchet (own definitions)] */
 const CASES: Readonly<Record<string, readonly [readonly string[], number]>> = {
@@ -60,7 +61,7 @@ for (const [name, [deps, coveredMin]] of Object.entries(CASES)) {
     assert.ok(entry !== undefined, `${name}: no ledger entry`);
     let result;
     try {
-      result = runStTest(bundle([...deps, name]), read(`tests/${name}.st`));
+      result = runStTest(bundle([...deps, name]), read(`${name}.st`));
     } catch (error) {
       assert.equal(
         error instanceof Error ? error.message : String(error),
@@ -85,3 +86,17 @@ for (const [name, [deps, coveredMin]] of Object.entries(CASES)) {
     );
   });
 }
+
+test("st-spec: same-name .st is a test, never a generated header", () => {
+  for (const name of Object.keys(CASES)) {
+    assert.ok(existsSync(new URL(`../../selfhost/${name}.sn`, import.meta.url)),
+      `${name}: .st without same-name .sn`);
+    const text = read(`${name}.st`);
+    for (const marker of ["inputs", "addresses", "sizes", "counts", "assertions"]) {
+      assert.ok(!text.split("\n").some((l) => l.trim() === marker),
+        `${name}.st: generated-header section ${marker} stands`);
+    }
+  }
+  assert.ok(!existsSync(new URL("../../selfhost/tests", import.meta.url)),
+    "selfhost/tests still stands beside the same-name .st files");
+});

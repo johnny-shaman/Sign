@@ -27,6 +27,8 @@ GitHub Releases, not in the repo.
 ```sh
 bin/sign input.sn [-o out.wasm] [--st file.st] [--pkgs dir]
          [--split | --cut] [--quiet]
+--st names the same-name test file (type-collection proxy),
+never a generated type header; pins ride option.ms types.library.
 bin/sign input.sn --target x64|aarch64|riscv64 [-o out.ll]
 bin/sign --llvm input.sn [-o out.ll]
 bin/sign --version

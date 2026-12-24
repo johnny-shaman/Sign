@@ -127,7 +127,9 @@
  * types; a structure's own name is never a type
  * name, a structure is just the structure type.
  *
- * The derived file is a `.st` file — the source's own
+ * The derived text is an internal derivation report —
+ * not a `.st` file (a .st is the same-name test file;
+ * see sttest.ts). It is the source's own
  * name with the extension exchanged, in the same folder
  * — and it is not only a report: it is read back in as a
  * header (parseTypeFile / headerFromTypeFile), attaching
@@ -2599,9 +2601,12 @@ function measureLines(
   });
 }
 
-/** The .st file a source is paired with: the same name,
- *  in the same folder, with the extension exchanged for
- *  `.st` (appended when the source name has none). */
+/** The .st test file a source is paired with: the same
+ *  name, in the same folder, with the extension exchanged
+ *  for `.st` (appended when the source name has none).
+ *  It is a test evaluated by the same evaluator as the
+ *  .sn and a type-collection proxy — never a generated
+ *  type header. */
 export function stNameFor(sourceName: string): string {
   const dot = sourceName.lastIndexOf(".");
   const slash = Math.max(sourceName.lastIndexOf("/"), sourceName.lastIndexOf("\\"));
@@ -2642,9 +2647,10 @@ function atomType(tok: string): Type {
   }
 }
 
-/** A reader for the printed type file — the .st text read
- *  back in, so the file serves as a header, not only as a
- *  report. The grammar is printType's own output read
+/** A reader for the printed derivation text / internal
+ *  pin transport — read back in as a header. This text
+ *  is not the .st test file and is never written beside
+ *  the source as one. The grammar is printType's own output read
  *  back: a seat, then the arrow chain; a seat may carry
  *  its default after a colon. Inside brackets, an atom
  *  followed by a colon opens a structure's fields. */
@@ -3002,8 +3008,9 @@ export function headerOf(
   return out;
 }
 
-/** The header a .st file's text states, ready to hand to
- *  the reader. */
+/** The header a derivation / pin-transport text states,
+ *  ready to hand to the reader. (Not the .st test file:
+ *  that is evaluated, and its pins are collected.) */
 export function headerFromTypeFile(text: string): Map<string, HeaderSig> {
   const { lines, inputs, assertions } = parseTypeFile(text);
   return headerOf(lines, inputs, assertions);
@@ -3025,8 +3032,8 @@ function sameHeader(a: ReadonlyMap<string, HeaderSig>, b: ReadonlyMap<string, He
   return true;
 }
 
-/** Generate the .st text for a source and the header it
- *  states. Generation itself reads with the header in
+/** Generate the derivation text for a source and the
+ *  header it states. Internal only — not a .st file. Generation itself reads with the header in
  *  hand once a first pass has produced one — a call that
  *  only folds with the types attached (a multi-mouth
  *  self-call, a call above its definition) feeds back

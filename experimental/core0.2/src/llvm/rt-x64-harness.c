@@ -1911,24 +1911,11 @@ static char *cli_words_to_text(const unsigned char *buf, long len, long *out_len
   return out;
 }
 
-/* *.st auto-read (designer 2026-12-18): the type ledger
- * beside a source (<stem>.st) is read when no --st and no
- * option.ms st declaration stand. Explicit wins. */
-static char *cli_sibling_st(const char *src) {
-  size_t l = strlen(src);
-  if (l <= 3 || strcmp(src + l - 3, ".sn") != 0) return NULL;
-  char *cand = malloc(l + 1);
-  memcpy(cand, src, l - 3);
-  memcpy(cand + l - 3, ".st", 4);
-  if (access(cand, F_OK) != 0) { free(cand); return NULL; }
-  return cand;
-}
-static char *cli_module_st(const char *pkgs_dir, const char *name) {
-  char fn[512]; snprintf(fn, sizeof fn, "%s.st", name);
-  char *cand = cli_join(pkgs_dir, fn);
-  if (access(cand, F_OK) != 0) { free(cand); return NULL; }
-  return cand;
-}
+/* No *.st auto-read (2026-12-24 ruling): a same-name .st
+ * beside a source is a test file evaluated by the same
+ * evaluator as the .sn and a type-collection proxy — never
+ * a generated type header to feed the compiler. The
+ * phase-level --st below is the internal pin transport. */
 
 static int cli_main(int argc, char **argv) {
   const char *input = NULL, *out = NULL, *st_path = NULL, *pkgs_dir = NULL;
@@ -2006,8 +1993,10 @@ static int cli_main(int argc, char **argv) {
     if (meta->opt_quiet_set && meta->opt_quiet) quiet = 1;
     if (!mode_given && !cli_llvm && meta->opt_mode) mode = meta->opt_mode;
   }
-  char *st_auto = NULL;
-  if (!st_path) { st_auto = cli_sibling_st(input); st_path = st_auto; }
+  /* st_path (--st / option.ms st) names the test file;
+   * it is not passed to any phase as a header. Asserted
+   * pins reach AOT through the pin library, not here. */
+  (void)st_path;
   const void *tgt = NULL;
   for (size_t i = 0; i < sizeof cli_targets / sizeof cli_targets[0]; i++)
     if (strcmp(target, cli_targets[i].name) == 0) tgt = &cli_targets[i];
@@ -2066,7 +2055,6 @@ static int cli_main(int argc, char **argv) {
     args[ai++] = "--src"; args[ai++] = (char *)input;
     args[ai++] = "--out"; args[ai++] = tmp_out;
     if (pkgs_dir) { args[ai++] = "--pkgs"; args[ai++] = (char *)pkgs_dir; }
-    if (st_path) { args[ai++] = "--st"; args[ai++] = (char *)st_path; }
     args[ai] = NULL;
     if (cli_run_phase(self, llvm ? "ir" : "bytes", args) != 0) goto done;
   } else if (strcmp(mode, "split") == 0) {
@@ -2166,16 +2154,13 @@ static int cli_main(int argc, char **argv) {
       words_files[i] = cli_join(dir, fn);
       PUSH_CLEAN(words_files[i]);
       char label[512]; snprintf(label, sizeof label, "stage1-%s", names[i]);
-      char *mod_st = cli_module_st(pkgs_dir, names[i]);
       char *args[12]; int ai = 0;
       args[ai++] = self; args[ai++] = "stage1";
       args[ai++] = "--src"; args[ai++] = mod_src;
       args[ai++] = "--pkgs"; args[ai++] = (char *)stage_pkgs;
       args[ai++] = "--out"; args[ai++] = words_files[i];
-      if (mod_st) { args[ai++] = "--st"; args[ai++] = mod_st; }
       args[ai] = NULL;
       int phase_rc = cli_run_phase(self, label, args);
-      free(mod_st);
       if (phase_rc != 0) goto done;
     }
     for (int i = 0; i < nnames; i++) {
@@ -2194,7 +2179,6 @@ static int cli_main(int argc, char **argv) {
       args[ai++] = "--src"; args[ai++] = (char *)input;
       args[ai++] = "--pkgs"; args[ai++] = stub_dir;
       args[ai++] = "--out"; args[ai++] = main_words;
-      if (st_path) { args[ai++] = "--st"; args[ai++] = (char *)st_path; }
       args[ai] = NULL;
       if (cli_run_phase(self, "stage1-main", args) != 0) goto done;
     }
@@ -2235,7 +2219,6 @@ static int cli_main(int argc, char **argv) {
     args1[ai++] = "--src"; args1[ai++] = (char *)input;
     args1[ai++] = "--out"; args1[ai++] = words;
     if (pkgs_dir) { args1[ai++] = "--pkgs"; args1[ai++] = (char *)pkgs_dir; }
-    if (st_path) { args1[ai++] = "--st"; args1[ai++] = (char *)st_path; }
     args1[ai] = NULL;
     char *args2[] = { self, "analyze", "--words", words,
                       "--cut", cut, "--side", side, NULL };

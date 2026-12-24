@@ -1,83 +1,69 @@
-len        : [A ~A] -> ?
-lenGo      : [A ~A] -> A -> ?
-lenGo64    : [A ~A] -> A -> ?
-lenGo1     : [A ~A] -> A -> ?
-eqCons     : [A ~A] -> [A ~A] -> ?
-uleb       : A -> ?
-sleb       : A -> ?
-slebDone   : A -> Int
-slebLast   : A -> A
-slebLow    : A -> A
-slebRest   : A -> A
-repB       : A -> A -> [A ~A] -> ?
-push       : [A ~A] -> A -> [[A ~A] A]
-cat        : [A ~A] -> [A ~A] -> [[A ~A] [A ~A]]
-headC      : [[A ~A] [A ~A] ~[A ~A]] -> [A ~A]
-tailC      : [A [A ~A] ~[A ~A]] -> ?
-headW      : [A [A ~A] ~[A ~A]] -> A
-fst3       : [[A ~A] [A ~A] ~[A ~A]] -> ?
-snd3       : [[A ~A] [A ~A] ~[A ~A]] -> ?
-trd3       : [[A ~A] [A ~A] [A ~A] ~[A ~A]] -> ?
-findGo     : [A ~A] -> [A ~A] -> A -> ?
-find       : [A ~A] -> [A ~A] -> ?
-countC     : [A ~A] -> ?
-cntFst     : [A ~A] -> A
-countCGo   : [A ~A] -> A -> ?
-appendC    : [A ~A] -> [A ~A] -> ?
-joinW      : [A ~A] -> [A ~A] -> ?
-revCons    : [A ~A] -> [? Int]
-revJoin    : [A ~A] -> [A ~A] -> ?
-revBlock   : [A ~A] -> A -> [? A Int]
-revBlockGo : [A ~A] -> A -> [A ~A] -> ?
-joinC      : [A ~A] -> [A ~A] -> ?
-dropC      : [A ~A] -> A -> ?
-snoc       : [A ~A] -> [A ~A] -> ?
-snocI      : [A ~A] -> A -> ?
-appendI    : [A ~A] -> A -> ?
-joinList   : [A ~A] -> [A ~A] -> ?
-nthC       : [A ~A] -> A -> ?
-memI       : [A ~A] -> A -> ?
-memIStep   : [A ~A] -> A -> ?
-maxI       : A -> A -> A
-sizes
-len        : 75
-lenGo      : 21
-lenGo64    : 21
-lenGo1     : 29
-eqCons     : 40
-uleb       : 30
-sleb       : 33
-slebDone   : 18
-slebLast   : 9
-slebLow    : 10
-slebRest   : 11
-repB       : 21
-push       : 6
-cat        : 5
-headC      : 3
-tailC      : 16
-headW      : 3
-fst3       : 16
-snd3       : 16
-trd3       : 16
-findGo     : 57
-find       : 9
-countC     : 10
-cntFst     : 3
-countCGo   : 20
-appendC    : 30
-joinW      : 19
-revCons    : 7
-revJoin    : 26
-revBlock   : 8
-revBlockGo : 28
-joinC      : 19
-dropC      : 21
-snoc       : 14
-snocI      : 14
-appendI    : 30
-joinList   : 22
-nthC       : 19
-memI       : 11
-memIStep   : 17
-maxI       : 7
+`tools.st — tools.sn の手書きテスト (2026-12-24)`
+`命題は比較リテラル直接。落ちる命題は消さず、開いた命題として残す`
+`同名 tools.sn と同じ評価器で評価するテスト。型情報収集のproxyでもある`
+
+`列の長さ (pattern席名前適用はインタプリタ限界で開いた命題)`
+len [1 2 3] == 3
+len [1] == 1
+len [] == 0
+lenGo [1 2] 5 == 7
+
+`名前の符号 cons の一致`
+eqCons [97 98] [97 98] == 1
+eqCons [97] [98] == 0
+eqCons [97 98] [97 99] == 0
+
+`LEB128`
+uleb 5 == [5]
+uleb 127 == [127]
+uleb 128 == [128 1]
+uleb 300 == [172 2]
+sleb 5 == [5]
+sleb 63 == [63]
+sleb -1 == [127]
+sleb 64 == [192 0]
+slebDone 63 == 1
+slebDone -64 == 1
+slebLast -1 == 127
+slebLast 5 == 5
+slebLow 200 == 72
+slebRest 200 == 1
+
+`列の部品`
+repB 7 0 [1] == [1]
+repB 7 3 [] == [7 7 7]
+push [1 2] 3 == [1 2 3]
+cat [1] [2 3] == [1 2 3]
+cat [] [3] == [3]
+headC [[1 2] [3]] == [1 2]
+tailC [1 [2] 0] == [2]
+headW [9 8] == 9
+fst3 [[1] [2]] == [1]
+snd3 [[1] [2]] == [2]
+trd3 [[1] [2] [3]] == [3]
+joinList [1 2] [3] == [1 2 3]
+joinList [] [3] == [3]
+joinList [1] [] == [1]
+cntFst [9 0] == 9
+
+`cons 列の部品 (列の列は product cons セルで書く)`
+countC [[1], [[2], 0]] == 2
+find [[[97], 0], [[[98], 0], 0]] [98] == 2
+appendC [[1], 0] [2] == [[1], [[2], 0]]
+joinW [[1], 0] [[2], 0] == [[1], [[2], 0]]
+revCons [[1], [[2], 0]] == [[2], [[1], 0]]
+joinC [1, 0] [2, 0] == [1, [2, 0]]
+dropC [1, [2, [3, 0]]] 1 == [2, [3, 0]]
+snoc [[1], 0] [2] == [[1], [[2], 0]]
+snocI [[1], 0] 2 == [[1], [2, 0]]
+appendI [[1], 0] 2 == [[1], [2, 0]]
+nthC [10, [20, [30, 0]]] 1 == 20
+memI [3, [5, 0]] 5 == 1
+memI [3, [5, 0]] 4 == 0
+
+`最大値、guard 両枝と空白2命題並置`
+maxI 3 7 == 7
+maxI 7 3 == 7
+maxI 3 3 == 3
+maxI 3 7 = 7  maxI 7 3 = 7
+slebLow 200 = 72  slebRest 200 = 1
