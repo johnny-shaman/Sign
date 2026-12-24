@@ -65,7 +65,7 @@ test("snir-subset: string/float/range/struct agree on all paths", (t) => {
     spawnSync("clang", ["--version"], { encoding: "utf8" }).status === 0;
   const dir = mkdtempSync(join(tmpdir(), "snir-subset-"));
   for (const [name, src, log, stdout] of CELLS) {
-    const { prog, open } = emitSnir(src);
+    const { prog, open } = emitSnir(src, new Set(), { preevaluate: false });
     assert.deepEqual(open, [], `${name}: ${open.join("; ")}`);
     const io = { log: [] as (number | string)[] };
     runForth(prog, io);
@@ -99,7 +99,7 @@ test("snir-subset: Float and Str pins assert as CALL stack effects", () => {
   assert.deepEqual(pins.get("f"), { in: ["Float"], out: ["Float"] });
   assert.deepEqual(pins.get("g"), { in: ["Str"], out: ["Char"] });
   assert.deepEqual(open, []);
-  const { prog } = emitSnir(sn);
+  const { prog } = emitSnir(sn, new Set(), { preevaluate: false });
   const x = emitX64(prog, pins);
   assert.ok(!x.open.some((o) => o.startsWith("f:")), x.open.join("; "));
   assert.ok(!x.open.some((o) => o.startsWith("g:")), x.open.join("; "));

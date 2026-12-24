@@ -53,8 +53,12 @@
 // with a named open entry -- never a silent other meaning.
 
 import {
-  readProgram, type BlockBody, type ImportSources, type PatternElem, type Tree,
+  readProgram, type BlockBody, type ImportSources, type PatternElem,
+  type ReadRow, type Tree,
 } from "./syntax.js";
+import {
+  evaluateRows, printValue, type Value as EvalValue,
+} from "./evaluate.js";
 import type { FnInfo, ForthProgram, Word } from "./snir.js";
 import type { Pin, SeatX } from "./codegen-direct.js";
 import type { StPin } from "./sttest.js";
@@ -65,6 +69,14 @@ export interface SnirEmitResult {
   open: string[];
   /** Definition arities as read (mouths per name). */
   arities: Map<string, number>;
+  /** Answers the interpreter produced beforehand and the
+   *  word stream now carries as literals (2026-12-24:
+   *  「事前に答えがインタプリタで出る物は、その答えを
+   *  使って良い」). */
+  preevaluated: { name: string; answer: string }[];
+  /** Why pre-evaluation declined, named -- the runtime
+   *  word stream stands as emitted in that case. */
+  preevalOpen: string[];
 }
 
 type Lambda = Extract<Tree, { type: "lambda" }>;
@@ -146,9 +158,14 @@ function freeNames(tree: Tree | BlockBody, bound: Set<string>,
     case "construct": case "product":
       for (const item of tree.items) freeNames(item, bound, into);
       return;
-    case "struct":
-      for (const f of tree.fields) freeNames(f.value, bound, into);
+    case "struct": {
+      // Sibling fields read each other by name (any order),
+      // so field names are bound inside the structure.
+      const inner = new Set(bound);
+      for (const f of tree.fields) inner.add(f.name);
+      for (const f of tree.fields) freeNames(f.value, inner, into);
       return;
+    }
     case "infix":
       freeNames(tree.left, bound, into);
       if (tree.op !== "'") freeNames(tree.right, bound, into);
@@ -1066,13 +1083,229 @@ class Emitter {
   }
 }
 
+// ----------------------------------------------------------------
+// Pre-evaluation (2026-12-24, designer's ruling: an answer
+// the interpreter produces beforehand may be used). When
+// `main` is a value definition whose reachable definitions
+// are pure -- no # write, no @ force/read, no $ delay, no
+// address literal, no unknown name -- the interpreter runs
+// exactly those rows at compile time and, if it answers
+// within its work budget with a value the word stream can
+// carry as literals, main's words become that answer. The
+// runtime binary then does no such computation, the same
+// shape as C folding a literal sum to a constant; compile
+// time pays instead, and the bench record names it.
+// Anything else declines by name in preevalOpen and the
+// emitted runtime stream stands: IO is never erased, an
+// address/function/range answer is never baked, and a
+// resource-limit void is not an answer.
+const PREEVAL_WORD_CAP = 10000;
+
+function scanImpure(tree: Tree | BlockBody, top: boolean): string | undefined {
+  if (tree.type === "block") {
+    for (const row of tree.rows) {
+      const hit = row.type === "row"
+        ? scanImpure(row.tree, false)
+        : scanImpure(row.cond, false) ?? scanImpure(row.value, false);
+      if (hit) return hit;
+    }
+    return undefined;
+  }
+  switch (tree.type) {
+    case "marked": {
+      // A definition's own # marks are the export face,
+      // not a write; every other #/@/$ is a boundary act.
+      const marks = top ? tree.marks.filter((m) => m !== "#") : tree.marks;
+      const bad = marks.find((m) => m === "#" || m === "@" || m === "$");
+      if (bad) return `${bad} mark (IO/address boundary)`;
+      return scanImpure(tree.core, false);
+    }
+    case "literal":
+      return /^-?[0-9]+x[0-9A-Fa-f]+$/u.test(tree.text.trim())
+        ? `address literal ${tree.text.trim()}` : undefined;
+    case "name": case "void": case "unit": return undefined;
+    case "bracket": return scanImpure(tree.inner, false);
+    case "lambda": {
+      for (const row of tree.rows ?? []) {
+        if (row.type === "name" && row.default) {
+          const hit = scanImpure(row.default, false);
+          if (hit) return hit;
+        }
+      }
+      return scanImpure(tree.body, false);
+    }
+    case "pointfree":
+      for (const a of tree.args) {
+        const hit = scanImpure(a, false);
+        if (hit) return hit;
+      }
+      return undefined;
+    case "compose":
+      for (const s of tree.stages) {
+        const hit = scanImpure(s, false);
+        if (hit) return hit;
+      }
+      return undefined;
+    case "apply":
+      return scanImpure(tree.fn, false) ?? scanImpure(tree.arg, false);
+    case "construct": case "product":
+      for (const item of tree.items) {
+        const hit = scanImpure(item, false);
+        if (hit) return hit;
+      }
+      return undefined;
+    case "struct":
+      for (const f of tree.fields) {
+        const hit = scanImpure(f.value, false);
+        if (hit) return hit;
+      }
+      return undefined;
+    case "infix":
+      return scanImpure(tree.left, false) ?? scanImpure(tree.right, false);
+  }
+}
+
+/** The interpreter answer as literal words, or the named
+ *  reason the word stream cannot carry it. Only the main
+ *  boundary answer is baked, so a sequence's vessel flag
+ *  (a spreading reading, spent by the time the answer
+ *  stands) does not need a word of its own. */
+function answerWords(
+  value: EvalValue,
+  internField: (name: string) => number,
+  budget: { left: number },
+): Word[] | string {
+  if (--budget.left < 0) return `answer past ${PREEVAL_WORD_CAP} literal words`;
+  switch (value.type) {
+    case "int": case "uint": {
+      const n = value.value;
+      if (n > BigInt(Number.MAX_SAFE_INTEGER) ||
+          n < BigInt(Number.MIN_SAFE_INTEGER)) {
+        return `integer ${n} past SNIR safe range`;
+      }
+      return [["LIT", Number(n)]];
+    }
+    case "float":
+      return Number.isFinite(value.value)
+        ? [["FLIT", value.value]] : `float ${value.value} not finite`;
+    case "char": return [["CLIT", value.code]];
+    case "str": {
+      const chars = [...value.text];
+      budget.left -= chars.length;
+      if (budget.left < 0) return `answer past ${PREEVAL_WORD_CAP} literal words`;
+      return [
+        ...chars.map((c): Word => ["CLIT", c.codePointAt(0) as number]),
+        ["STRMAKE", chars.length],
+      ];
+    }
+    case "void":
+      return value.carried ? "carried !_ (address layer)" : [["VOID"]];
+    case "seq": {
+      const words: Word[] = [];
+      for (const item of value.items) {
+        const part = answerWords(item, internField, budget);
+        if (typeof part === "string") return part;
+        words.push(...part);
+      }
+      words.push(["LIST", value.items.length]);
+      return words;
+    }
+    case "struct": {
+      if (value.fields.length === 0) return "empty structure";
+      const words: Word[] = [];
+      for (const [name, field] of value.fields) {
+        if (field.type === "void") return `structure field ${name} is !_`;
+        const part = answerWords(field, internField, budget);
+        if (typeof part === "string") return part;
+        words.push(["LIT", internField(name)], ...part);
+      }
+      words.push(["STRUCT", value.fields.length]);
+      return words;
+    }
+    default:
+      return `${value.type} answer is not baked`;
+  }
+}
+
+function preevaluateMain(
+  rows: readonly ReadRow[],
+  internField: (name: string) => number,
+  limits: { workLimit?: number; nestLimit?: number },
+): { words: Word[]; answer: string } | { open: string } {
+  const defs = new Map<string, Extract<ReadRow, { type: "define" }>>();
+  for (const row of rows) {
+    if (row.type === "define" && !defs.has(row.name)) defs.set(row.name, row);
+  }
+  const main = defs.get("main");
+  if (!main) return { open: "no main definition" };
+  let mainTree = main.tree;
+  while (mainTree.type === "marked" &&
+         mainTree.marks.every((m) => m === "#")) {
+    mainTree = mainTree.core;
+  }
+  if (mainTree.type === "lambda") {
+    return { open: "main is a function, not a value answer" };
+  }
+  // Reachable definitions only: an unrelated definition's
+  // cost or boundary acts are not main's.
+  const reachable = new Set<string>(["main"]);
+  const queue = ["main"];
+  while (queue.length > 0) {
+    const row = defs.get(queue.shift() as string) as
+      Extract<ReadRow, { type: "define" }>;
+    const free = new Set<string>();
+    freeNames(row.tree, new Set(), free);
+    for (const name of free) {
+      if (!defs.has(name)) {
+        return { open: `unknown name ${name} (no beforehand answer)` };
+      }
+      if (!reachable.has(name)) { reachable.add(name); queue.push(name); }
+    }
+  }
+  for (const name of reachable) {
+    const row = defs.get(name) as Extract<ReadRow, { type: "define" }>;
+    const impure = scanImpure(row.tree, true);
+    if (impure) return { open: `${name}: ${impure}` };
+  }
+  const slice = rows.filter(
+    (r): r is Extract<ReadRow, { type: "define" }> =>
+      r.type === "define" && reachable.has(r.name) &&
+      defs.get(r.name) === r);
+  let result;
+  try {
+    result = evaluateRows(slice, limits);
+  } catch (error) {
+    return { open: `interpreter: ${error instanceof Error ? error.message : String(error)}` };
+  }
+  const resource = result.notices.find((n) =>
+    n.reason === "resource-work" || n.reason === "resource-depth" ||
+    n.reason === "name-cycle");
+  if (resource) {
+    return { open: `interpreter ${resource.reason} at line ${resource.line} (no beforehand answer)` };
+  }
+  const line = result.values.find((v) => v.line === main.line);
+  if (!line || line.value === undefined) {
+    return { open: `interpreter not-yet: ${line?.notYet ?? "no answer"}` };
+  }
+  const words = answerWords(line.value, internField, { left: PREEVAL_WORD_CAP });
+  if (typeof words === "string") return { open: words };
+  return { words: [...words, ["RET"]], answer: printValue(line.value) };
+}
+
 /** Emit a whole .sn source to a SNIR program. `main` (a value
  *  definition or 0-mouth function) is called, EMITted, and
  *  the process exits 0; without main the stream just halts. */
 export function emitSnir(
   source: string,
   pinned: Set<string> = new Set(),
-  options?: { imports?: ImportSources },
+  options?: {
+    imports?: ImportSources;
+    /** Pre-evaluate main with the interpreter and carry
+     *  its beforehand answer as literals (default on;
+     *  emitter tests turn it off to keep measuring the
+     *  runtime word stream itself). */
+    preevaluate?: boolean | { workLimit?: number; nestLimit?: number };
+  },
 ): SnirEmitResult {
   // External libraries (lib/io.sn and kin) cross by the
   // @~ spread only; the host hands their sources in by
@@ -1133,6 +1366,30 @@ export function emitSnir(
       ctx.fns.set(next.name, made.info);
     }
   }
+  const preevaluated: { name: string; answer: string }[] = [];
+  const preevalOpen: string[] = [];
+  if (options?.preevaluate !== false && ctx.defs.has("main")) {
+    const limits = typeof options?.preevaluate === "object"
+      ? options.preevaluate : {};
+    const folded = preevaluateMain(read.rows, (name) => {
+      let id = ctx.fieldIds.get(name);
+      if (id === undefined) {
+        id = ctx.fieldIds.size;
+        ctx.fieldIds.set(name, id);
+      }
+      return id;
+    }, limits);
+    if ("words" in folded) {
+      ctx.defs.set("main", folded.words);
+      ctx.fns.set("main", { arity: 0, captures: 0, kind: "plain" });
+      // Main's own unsupported-shape entries are cured by
+      // the beforehand answer; other definitions' stand.
+      ctx.open = ctx.open.filter((o) => !o.startsWith("main:"));
+      preevaluated.push({ name: "main", answer: folded.answer });
+    } else {
+      preevalOpen.push(`main: ${folded.open}`);
+    }
+  }
   const words: Word[] = [];
   if (ctx.defs.has("main")) {
     words.push(["CALL", "main"], ["EMIT"], ["DROP"], ["LIT", 0], ["HALT"]);
@@ -1144,6 +1401,8 @@ export function emitSnir(
     prog: { words, defs: ctx.defs, fns: ctx.fns },
     open: ctx.open,
     arities: ctx.arities,
+    preevaluated,
+    preevalOpen,
   };
 }
 

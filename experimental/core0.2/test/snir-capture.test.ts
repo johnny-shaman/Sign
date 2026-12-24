@@ -91,7 +91,7 @@ test("snir-capture: $@/capture/partial/pointfree/compose agree", (t) => {
     spawnSync("clang", ["--version"], { encoding: "utf8" }).status === 0;
   const dir = mkdtempSync(join(tmpdir(), "snir-capture-"));
   for (const [name, src, log, stdout, allowedOpen] of CELLS) {
-    const { prog, open } = emitSnir(src);
+    const { prog, open } = emitSnir(src, new Set(), { preevaluate: false });
     assert.ok(open.every((o) => allowedOpen !== undefined &&
       o.includes(allowedOpen)), `${name}: ${open.join("; ")}`);
     const io = { log: [] as (number | string)[] };
@@ -136,7 +136,8 @@ test("snir-capture: boundary forms stay named open", () => {
   assert.deepEqual(
     emitSnir("inc : x ? x + 1\nmk : g ? inc g\nmain : (mk inc) 3").open,
     []);
-  assert.ok(emitSnir("main : [< `b`] `a`").open
+  assert.ok(emitSnir("main : [< `b`] `a`", new Set(),
+    { preevaluate: false }).open
     .some((o) => o.includes("point-free comparison over non-Int")));
   // % closed in the compiled-proposition slice.
   assert.deepEqual(emitSnir("main : 1 % 2").open, []);

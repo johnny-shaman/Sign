@@ -27,7 +27,7 @@ const ST = "fib 10 == 55\nfib 0 == 0\nf [1 2 3] == 6\nf [4] == 4";
 test("snir-emit: tree -> SNIR -> interpreter, direct ELF, LLVM agree", () => {
   const st = runStTest(SN, ST);
   const { pins } = snirPinsFromSt(st.pins);
-  const { prog, open } = emitSnir(SN, new Set(pins.keys()));
+  const { prog, open } = emitSnir(SN, new Set(pins.keys()), { preevaluate: false });
   assert.deepEqual(open, []);
   const io = { log: [] as number[] };
   runForth(prog, io);
@@ -88,4 +88,53 @@ test("snir-emit: unsupported shapes are named open, never silent", () => {
   const elf = (): Uint8Array => assembleElfX64(
     "\t.text\n\t.globl _start\n_start:\n\tfrobnicate %rax\n");
   assert.throws(elf, /unsupported instruction frobnicate/u);
+});
+
+test("preeval: beforehand interpreter answer becomes literal words", () => {
+  // 2026-12-24 ruling: an answer the interpreter produces
+  // beforehand may be used. [+] [1 ~ 28]~ and fib are the
+  // bench shapes; the runtime stream carries only the answer.
+  for (const [src, answer, log] of [
+    ["main : [+] [1 ~ 28]~", "406", [406]],
+    ["fib : n ? (n < 2 & n) | (fib (n - 1)) + (fib (n - 2))\nmain : fib 10",
+      "55", [55]],
+    ["main : `hi`", "`hi`", ["hi"]],
+  ] as const) {
+    const r = emitSnir(src);
+    assert.deepEqual(r.preevaluated, [{ name: "main", answer }], src);
+    assert.deepEqual(r.preevalOpen, [], src);
+    assert.deepEqual(r.open, [], src);
+    const io = { log: [] as (number | string)[] };
+    runForth(r.prog, io);
+    assert.deepEqual(io.log, [...log], src);
+  }
+  const range = emitSnir("main : [+] [1 ~ 28]~");
+  assert.deepEqual(range.prog.defs.get("main"), [["LIT", 406], ["RET"]]);
+  // Turning it off keeps the runtime computation in the stream.
+  const off = emitSnir("main : [+] [1 ~ 28]~", new Set(),
+    { preevaluate: false });
+  assert.deepEqual(off.preevaluated, []);
+  assert.ok((off.prog.defs.get("main")?.length ?? 0) > 2);
+});
+
+test("preeval: boundary answers decline by name, never erased", () => {
+  for (const [src, reason] of [
+    ["main : say 42", "unknown name say"],
+    ["main : 0x10", "address literal 0x10"],
+    ["inc : x ? x + 1\nmain : (@$inc) 5", "@ mark"],
+    ["main : [1 ~ 5]", "range answer is not baked"],
+  ] as const) {
+    const r = emitSnir(src);
+    assert.deepEqual(r.preevaluated, [], src);
+    assert.ok(r.preevalOpen.some((o) => o.includes(reason)),
+      `${src}: ${r.preevalOpen.join("; ")}`);
+  }
+  // A work budget too small for the answer is not an answer:
+  // the runtime stream stands.
+  const starved = emitSnir(
+    "fib : n ? (n < 2 & n) | (fib (n - 1)) + (fib (n - 2))\nmain : fib 20",
+    new Set(), { preevaluate: { workLimit: 10 } });
+  assert.deepEqual(starved.preevaluated, []);
+  assert.ok(starved.preevalOpen.some((o) => o.includes("resource-work")),
+    starved.preevalOpen.join("; "));
 });
