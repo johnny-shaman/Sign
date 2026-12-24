@@ -463,3 +463,109 @@ test("deep recursion: exact within bound, exit 99 past it", () => {
     }
   }
 });
+
+// Recursive build consumed (2026-12-25): the 2026-12-24
+// bench named a segfault on both compiled routes when a
+// recursively built list was consumed (`head1 (build 3)`,
+// `sum (build 3)`), so listsum was measured on a literal
+// list. Re-measured after the list-view, LLVM view,
+// Cell-stack, and deep-recursion bundles, no build form
+// segfaults: block-branch build, accumulator build, cat
+// build, and pattern-copy build all answer the same on
+// runForth, direct ELF, and LLVM, at 3 and at 500, with
+// and without .st pins on the consumer. This test locks
+// that range; the bench's exact build text was not
+// recorded, so the forms here are the measured set.
+test("recursive build consumed: head and sum stand, no segfault", () => {
+  const dir = mkdtempSync(join(tmpdir(), "snir-build-consume-"));
+  const hasClang = spawnSync("clang", ["--version"],
+    { encoding: "utf8" }).status === 0;
+  const routes = (src: string, tag: string) => {
+    const { prog, open } = emitSnir(src, new Set(),
+      { preevaluate: false });
+    assert.deepEqual(open, [], tag);
+    const io = { log: [] as number[] };
+    runForth(prog, io);
+    const elfPath = join(dir, tag);
+    writeFileSync(elfPath,
+      assembleElfX64(emitX64(prog, new Map()).text));
+    chmodSync(elfPath, 0o755);
+    const direct = spawnSync(elfPath, [], { encoding: "utf8" });
+    let llvm: { status: number | null; stdout: string } | undefined;
+    if (hasClang) {
+      const llPath = join(dir, tag + ".ll");
+      const lPath = join(dir, tag + "-llvm");
+      writeFileSync(llPath, emitLlvm(prog, new Map()).text);
+      const cc = spawnSync("clang", ["-O3", llPath, "-o", lPath],
+        { encoding: "utf8" });
+      assert.equal(cc.status, 0, `clang ${tag}: ${cc.stderr}`);
+      llvm = spawnSync(lPath, [], { encoding: "utf8" });
+    }
+    return { forth: io.log, direct, llvm };
+  };
+  const sum = "sum: [x ~xs]?\n\txs ' 0: x + (sum xs)\n\tx\n";
+  const gsum = "sum: [x ~xs]? (x & (x + (sum xs))) | 0\n";
+  const head1 = "head1: [x ~xs]? x\n";
+  const builds: [string, string][] = [
+    ["block",
+      "build: n?\n\tn < 1: []\n\t[n ~(build (n - 1))]\n"],
+    ["acc",
+      "go: n acc?\n\tn < 1: acc\n\tgo (n - 1) [n ~acc]\n" +
+      "build: n? go n []\n"],
+    ["cat",
+      "cat: [x ~xs] ys?\n\txs ' 0: [x ~(cat xs ys)]\n" +
+      "\t[x ~ys]\nbuild: n?\n\tn < 1: []\n" +
+      "\tcat [n] (build (n - 1))\n"],
+  ];
+  for (const [name, build] of builds) {
+    const head = name === "acc" ? 1 : 3;
+    const cells: [string, string, number][] = [
+      ["head3", build + head1 + "main: head1 (build 3)", head],
+      ["sum3", build + sum + "main: sum (build 3)", 6],
+      ["gsum3", build + gsum + "main: sum (build 3)", 6],
+      ["sum500", build + sum + "main: sum (build 500)", 125250],
+    ];
+    for (const [tag, src, want] of cells) {
+      const r = routes(src, name + "-" + tag);
+      assert.deepEqual(r.forth, [want], `forth ${name} ${tag}`);
+      assert.equal(r.direct.status, 0, `direct ${name} ${tag} exit`);
+      assert.equal(r.direct.stdout, want + "\n",
+        `direct ${name} ${tag}`);
+      if (r.llvm) {
+        assert.equal(r.llvm.status, 0, `llvm ${name} ${tag} exit`);
+        assert.equal(r.llvm.stdout, want + "\n",
+          `llvm ${name} ${tag}`);
+      }
+    }
+  }
+  // The bench's own consumer shape: iter over the built
+  // list, guard-form sum, pins on the consumer.
+  const bench = (builds[0] as [string, string])[1] + gsum +
+    "iter: k xs acc? (k < 1 & acc) | " +
+    "(iter (k - 1) xs (acc + (sum xs)))\n" +
+    "main: iter 200 (build 500) 0";
+  const st = runStTest(bench,
+    "sum [1 2 3] == 6\nsum [5] == 5\niter 2 [1 2] 0 == 6");
+  const { pins } = snirPinsFromSt(st.pins);
+  const { prog, open } = emitSnir(bench, new Set(pins.keys()),
+    { preevaluate: false });
+  assert.deepEqual(open, [], "bench open");
+  const elfPath = join(dir, "bench-iter");
+  writeFileSync(elfPath,
+    assembleElfX64(emitX64(prog, pins).text));
+  chmodSync(elfPath, 0o755);
+  const direct = spawnSync(elfPath, [], { encoding: "utf8" });
+  assert.equal(direct.status, 0, "direct bench exit");
+  assert.equal(direct.stdout, "25050000\n", "direct bench");
+  if (hasClang) {
+    const llPath = join(dir, "bench-iter.ll");
+    const lPath = join(dir, "bench-iter-llvm");
+    writeFileSync(llPath, emitLlvm(prog, pins).text);
+    const cc = spawnSync("clang", ["-O3", llPath, "-o", lPath],
+      { encoding: "utf8" });
+    assert.equal(cc.status, 0, `clang bench: ${cc.stderr}`);
+    const llvm = spawnSync(lPath, [], { encoding: "utf8" });
+    assert.equal(llvm.status, 0, "llvm bench exit");
+    assert.equal(llvm.stdout, "25050000\n", "llvm bench");
+  }
+});
