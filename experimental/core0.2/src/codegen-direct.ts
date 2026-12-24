@@ -4529,7 +4529,7 @@ addr_cell:
 # binding is host work; the program only reads a place.
 # Loaded lazily on the first place read, all of stdin at
 # once (one bulk read loop, not a syscall per word).
-# Caps: 262144 bytes / 65536 code points; past either the
+# Caps: 196608 bytes / 65536 code points; past either the
 # process exits 98, a named refusal, never a truncated
 # region. Invalid UTF-8 answers U+FFFD per bad byte
 # (approximation of the host TextDecoder reading).
@@ -4572,12 +4572,12 @@ stdin_ensure:
 	pushq %rbp
 	xorl %r12d, %r12d
 .Lstdin_read:
-	cmpq $262144, %r12
+	cmpq $196608, %r12
 	jae .Lstdin_full
 	xorl %edi, %edi
 	leaq stdin_bytes(%rip), %rsi
 	addq %r12, %rsi
-	movq $262144, %rdx
+	movq $196608, %rdx
 	subq %r12, %rdx
 	xorl %eax, %eax
 	syscall
@@ -4988,10 +4988,15 @@ const LLVM_RUNTIME = `
 ; (list of char cells), 5 Char, 6 Struct (pair cells),
 ; 7 Range (raw qwords [6, start, op, param, end, hasEnd, elem]),
 ; 8 Fn, 9 Addr (object [len, code cell, bound cells...]),
-; 10 Place (payload = address).
+; 10 Place (payload = address), 11 View (object [len,
+; base object, offset, base tag 2/4]): a rest/slice of a
+; sequence sharing the base elements instead of copying
+; the remainder, the same lodging the direct route uses.
+; The seat shape is the base sequence's; walking [x ~xs]
+; advances the offset by one, O(1) per step.
 %Cell = type { i64, i64 }
 %Next = type { i64, i1 }
-@stack = global [65536 x %Cell] zeroinitializer
+@stack = global [196608 x %Cell] zeroinitializer
 @sp = global i64 0
 @arena = global [1073741824 x i8] zeroinitializer
 @heap = global i64 0
@@ -5013,8 +5018,13 @@ declare i32 @putchar(i32)
 declare void @llvm.trap()
 declare double @llvm.fabs.f64(double)
 
-; The Cell stack holds 65536 cells, the same 1MiB the
-; direct route's vstack holds. A push past the end exits
+; The Cell stack holds 196608 cells (3MiB). A list walk
+; keeps about 4 cells per recursion level on this route,
+; so the earlier 65536 still stopped sum 1..20000 by
+; stack alone once rests became views; 196608 carries a
+; 40000-deep walk and still stops a 100000-deep countdown
+; (2 cells a level) at the named exit below. A push past
+; the end exits
 ; 99 (the resource-exhaustion exit, as the direct arena
 ; overflow does): before, the stack was 4096 cells with
 ; no check, so a recursion deeper than 4096/frame cells
@@ -5023,13 +5033,13 @@ declare double @llvm.fabs.f64(double)
 define internal void @push(i64 %v, i64 %t) {
 entry:
   %spv = load i64, ptr @sp
-  %full = icmp sge i64 %spv, 65536
+  %full = icmp sge i64 %spv, 196608
   br i1 %full, label %overflow, label %store
 overflow:
   call void @exit(i32 99)
   unreachable
 store:
-  %slot = getelementptr [65536 x %Cell], ptr @stack, i64 0, i64 %spv
+  %slot = getelementptr [196608 x %Cell], ptr @stack, i64 0, i64 %spv
   %p0 = getelementptr %Cell, ptr %slot, i32 0, i32 0
   store i64 %v, ptr %p0
   %p1 = getelementptr %Cell, ptr %slot, i32 0, i32 1
@@ -5043,7 +5053,7 @@ entry:
   %spv = load i64, ptr @sp
   %nsp = sub i64 %spv, 1
   store i64 %nsp, ptr @sp
-  %slot = getelementptr [65536 x %Cell], ptr @stack, i64 0, i64 %nsp
+  %slot = getelementptr [196608 x %Cell], ptr @stack, i64 0, i64 %nsp
   %c = load %Cell, ptr %slot
   ret %Cell %c
 }
@@ -5051,7 +5061,7 @@ define internal %Cell @peek() {
 entry:
   %spv = load i64, ptr @sp
   %idx = sub i64 %spv, 1
-  %slot = getelementptr [65536 x %Cell], ptr @stack, i64 0, i64 %idx
+  %slot = getelementptr [196608 x %Cell], ptr @stack, i64 0, i64 %idx
   %c = load %Cell, ptr %slot
   ret %Cell %c
 }
@@ -5060,7 +5070,7 @@ entry:
   %spv = load i64, ptr @sp
   %idx0 = sub i64 %spv, 1
   %idx = sub i64 %idx0, %depth
-  %slot = getelementptr [65536 x %Cell], ptr @stack, i64 0, i64 %idx
+  %slot = getelementptr [196608 x %Cell], ptr @stack, i64 0, i64 %idx
   %c = load %Cell, ptr %slot
   ret %Cell %c
 }
@@ -5085,6 +5095,83 @@ store:
   %p = getelementptr [1073741824 x i8], ptr @arena, i64 0, i64 %h
   ret ptr %p
 }
+; view_new: a View object [len, base, offset, base tag].
+define internal ptr @view_new(i64 %len, ptr %base, i64 %off, i64 %btag) {
+entry:
+  %obj = call ptr @alloc(i64 32)
+  store i64 %len, ptr %obj
+  %bp = getelementptr i8, ptr %obj, i64 8
+  store ptr %base, ptr %bp
+  %op = getelementptr i8, ptr %obj, i64 16
+  store i64 %off, ptr %op
+  %tp = getelementptr i8, ptr %obj, i64 24
+  store i64 %btag, ptr %tp
+  ret ptr %obj
+}
+; seq_elems: pointer to the first element cell of a
+; sequence object; a view's window starts at its offset
+; into the base. Length always sits at offset 0, view or
+; not, so length reads need no branch.
+define internal ptr @seq_elems(ptr %obj, i64 %tag) {
+entry:
+  %isview = icmp eq i64 %tag, 11
+  br i1 %isview, label %view, label %plain
+view:
+  %bp = getelementptr i8, ptr %obj, i64 8
+  %base = load ptr, ptr %bp
+  %op = getelementptr i8, ptr %obj, i64 16
+  %off = load i64, ptr %op
+  %eoff0 = mul i64 %off, 16
+  %eoff = add i64 %eoff0, 16
+  %elems = getelementptr i8, ptr %base, i64 %eoff
+  ret ptr %elems
+plain:
+  %pelems = getelementptr i8, ptr %obj, i64 16
+  ret ptr %pelems
+}
+; seq_btag: the sequence kind a cell reads as; a view
+; normalizes to its base tag, anything else stands.
+define internal i64 @seq_btag(ptr %obj, i64 %tag) {
+entry:
+  %isview = icmp eq i64 %tag, 11
+  br i1 %isview, label %view, label %plain
+view:
+  %tp = getelementptr i8, ptr %obj, i64 24
+  %btag = load i64, ptr %tp
+  ret i64 %btag
+plain:
+  ret i64 %tag
+}
+; is_strlike: Str, or a view whose base is a Str. Such a
+; cell reads by its text for = and order, as on the
+; direct route; a view of a list keeps pointer identity.
+define internal i1 @is_strlike(i64 %v, i64 %t) {
+entry:
+  %isstr = icmp eq i64 %t, 4
+  br i1 %isstr, label %yes, label %checkview
+checkview:
+  %isview = icmp eq i64 %t, 11
+  br i1 %isview, label %view, label %no
+view:
+  %obj = inttoptr i64 %v to ptr
+  %tp = getelementptr i8, ptr %obj, i64 24
+  %btag = load i64, ptr %tp
+  %is4 = icmp eq i64 %btag, 4
+  ret i1 %is4
+yes:
+  ret i1 true
+no:
+  ret i1 false
+}
+; seq_cell: element i of a sequence/view object.
+define internal %Cell @seq_cell(ptr %obj, i64 %tag, i64 %i) {
+entry:
+  %elems = call ptr @seq_elems(ptr %obj, i64 %tag)
+  %off = mul i64 %i, 16
+  %p = getelementptr i8, ptr %elems, i64 %off
+  %c = load %Cell, ptr %p
+  ret %Cell %c
+}
 define internal void @list_new(i64 %n, i64 %tag) {
 entry:
   %np1 = add i64 %n, 1
@@ -5100,7 +5187,7 @@ loop:
   br i1 %done, label %finish, label %body
 body:
   %srcidx = add i64 %base, %i
-  %src = getelementptr [65536 x %Cell], ptr @stack, i64 0, i64 %srcidx
+  %src = getelementptr [196608 x %Cell], ptr @stack, i64 0, i64 %srcidx
   %c = load %Cell, ptr %src
   %off = mul i64 %i, 16
   %doff = add i64 %off, 16
@@ -5513,6 +5600,7 @@ entry:
   switch i64 %t, label %void [
     i64 2, label %seq
     i64 4, label %seq
+    i64 11, label %seq
     i64 6, label %struct
     i64 7, label %range
   ]
@@ -5522,7 +5610,7 @@ seq:
   %empty = icmp eq i64 %len, 0
   br i1 %empty, label %void, label %seqhave
 seqhave:
-  %first = getelementptr i8, ptr %obj, i64 16
+  %first = call ptr @seq_elems(ptr %obj, i64 %t)
   %hc = load %Cell, ptr %first
   %hv = extractvalue %Cell %hc, 0
   %ht = extractvalue %Cell %hc, 1
@@ -5569,46 +5657,80 @@ normal:
   %c = call %Cell @pop()
   %v = extractvalue %Cell %c, 0
   %t = extractvalue %Cell %c, 1
+  %isstruct = icmp eq i64 %t, 6
+  br i1 %isstruct, label %struct, label %checkseq
+checkseq:
   %islist = icmp eq i64 %t, 2
   %isstr = icmp eq i64 %t, 4
-  %isstruct = icmp eq i64 %t, 6
+  %isview = icmp eq i64 %t, 11
   %isseq0 = or i1 %islist, %isstr
-  %isseq = or i1 %isseq0, %isstruct
+  %isseq = or i1 %isseq0, %isview
   br i1 %isseq, label %seq, label %void
 seq:
   %obj = inttoptr i64 %v to ptr
   %len = load i64, ptr %obj
-  %empty = icmp eq i64 %len, 0
-  br i1 %empty, label %mkempty, label %have
+  %btag = call i64 @seq_btag(ptr %obj, i64 %t)
+  %short = icmp sle i64 %len, 1
+  br i1 %short, label %mkempty, label %have
 mkempty:
   %eobj = call ptr @alloc(i64 16)
   store i64 0, ptr %eobj
   %eaddr = ptrtoint ptr %eobj to i64
-  call void @push(i64 %eaddr, i64 %t)
+  call void @push(i64 %eaddr, i64 %btag)
   ret void
 have:
-  %bytes = mul i64 %len, 16
-  %nobj = call ptr @alloc(i64 %bytes)
   %nlen = sub i64 %len, 1
-  store i64 %nlen, ptr %nobj
-  br label %loop
-loop:
-  %i = phi i64 [0, %have], [%ni, %body]
-  %done = icmp sge i64 %i, %nlen
-  br i1 %done, label %finish, label %body
-body:
+  br i1 %isview, label %viewbase, label %plainbase
+viewbase:
+  %bp = getelementptr i8, ptr %obj, i64 8
+  %vbase = load ptr, ptr %bp
+  %op = getelementptr i8, ptr %obj, i64 16
+  %voff0 = load i64, ptr %op
+  %voff = add i64 %voff0, 1
+  br label %mkview
+plainbase:
+  br label %mkview
+mkview:
+  %base = phi ptr [%vbase, %viewbase], [%obj, %plainbase]
+  %off = phi i64 [%voff, %viewbase], [1, %plainbase]
+  %vobj = call ptr @view_new(i64 %nlen, ptr %base, i64 %off, i64 %btag)
+  %addr = ptrtoint ptr %vobj to i64
+  call void @push(i64 %addr, i64 11)
+  ret void
+struct:
+  %sobj = inttoptr i64 %v to ptr
+  %slen = load i64, ptr %sobj
+  %sempty = icmp eq i64 %slen, 0
+  br i1 %sempty, label %semkempty, label %shave
+semkempty:
+  %seobj = call ptr @alloc(i64 16)
+  store i64 0, ptr %seobj
+  %seaddr = ptrtoint ptr %seobj to i64
+  call void @push(i64 %seaddr, i64 6)
+  ret void
+shave:
+  %sbytes = mul i64 %slen, 16
+  %snobj = call ptr @alloc(i64 %sbytes)
+  %snlen = sub i64 %slen, 1
+  store i64 %snlen, ptr %snobj
+  br label %sloop
+sloop:
+  %i = phi i64 [0, %shave], [%ni, %sbody]
+  %done = icmp sge i64 %i, %snlen
+  br i1 %done, label %sfinish, label %sbody
+sbody:
   %soff0 = mul i64 %i, 16
   %soff = add i64 %soff0, 32
-  %src = getelementptr i8, ptr %obj, i64 %soff
+  %src = getelementptr i8, ptr %sobj, i64 %soff
   %sc = load %Cell, ptr %src
   %doff = add i64 %soff0, 16
-  %dst = getelementptr i8, ptr %nobj, i64 %doff
+  %dst = getelementptr i8, ptr %snobj, i64 %doff
   store %Cell %sc, ptr %dst
   %ni = add i64 %i, 1
-  br label %loop
-finish:
-  %addr = ptrtoint ptr %nobj to i64
-  call void @push(i64 %addr, i64 %t)
+  br label %sloop
+sfinish:
+  %saddr = ptrtoint ptr %snobj to i64
+  call void @push(i64 %saddr, i64 6)
   ret void
 void:
   call void @push(i64 0, i64 0)
@@ -5622,6 +5744,7 @@ entry:
   switch i64 %t, label %no [
     i64 2, label %seq
     i64 4, label %seq
+    i64 11, label %seq
     i64 6, label %seq
     i64 7, label %range
   ]
@@ -5665,10 +5788,12 @@ void:
   call void @push(i64 0, i64 0)
   ret void
 }
-define internal i64 @str_cmp(ptr %a, ptr %b) {
+define internal i64 @str_cmp(ptr %a, ptr %b, i64 %at, i64 %bt) {
 entry:
   %alen = load i64, ptr %a
   %blen = load i64, ptr %b
+  %aelems = call ptr @seq_elems(ptr %a, i64 %at)
+  %belems = call ptr @seq_elems(ptr %b, i64 %bt)
   br label %loop
 loop:
   %i = phi i64 [0, %entry], [%ni, %next]
@@ -5677,12 +5802,11 @@ loop:
   %either = or i1 %adone, %bdone
   br i1 %either, label %len, label %body
 body:
-  %off0 = mul i64 %i, 16
-  %off = add i64 %off0, 16
-  %ap = getelementptr i8, ptr %a, i64 %off
+  %off = mul i64 %i, 16
+  %ap = getelementptr i8, ptr %aelems, i64 %off
   %ac = load %Cell, ptr %ap
   %av = extractvalue %Cell %ac, 0
-  %bp = getelementptr i8, ptr %b, i64 %off
+  %bp = getelementptr i8, ptr %belems, i64 %off
   %bc = load %Cell, ptr %bp
   %bv = extractvalue %Cell %bc, 0
   %lt = icmp slt i64 %av, %bv
@@ -5719,19 +5843,23 @@ entry:
   %anyvoid = or i1 %avoid, %bvoid
   br i1 %anyvoid, label %no, label %tags
 tags:
-  %same = icmp eq i64 %at, %bt
+  %aobj0 = inttoptr i64 %av to ptr
+  %bobj0 = inttoptr i64 %bv to ptr
+  %atn = call i64 @seq_btag(ptr %aobj0, i64 %at)
+  %btn = call i64 @seq_btag(ptr %bobj0, i64 %bt)
+  %same = icmp eq i64 %atn, %btn
   br i1 %same, label %samekind, label %mix
 mix:
-  %astr = icmp eq i64 %at, 4
-  %blist = icmp eq i64 %bt, 2
+  %astr = icmp eq i64 %atn, 4
+  %blist = icmp eq i64 %btn, 2
   %mix1 = and i1 %astr, %blist
-  %alist = icmp eq i64 %at, 2
-  %bstr = icmp eq i64 %bt, 4
+  %alist = icmp eq i64 %atn, 2
+  %bstr = icmp eq i64 %btn, 4
   %mix2 = and i1 %alist, %bstr
   %ismix = or i1 %mix1, %mix2
   br i1 %ismix, label %seq, label %no
 samekind:
-  switch i64 %at, label %no [
+  switch i64 %atn, label %no [
     i64 1, label %payload
     i64 5, label %payload
     i64 3, label %float
@@ -5771,6 +5899,8 @@ seq:
   %ob = inttoptr i64 %bv to ptr
   %alen = load i64, ptr %oa
   %blen = load i64, ptr %ob
+  %aelems = call ptr @seq_elems(ptr %oa, i64 %at)
+  %belems = call ptr @seq_elems(ptr %ob, i64 %bt)
   %leneq = icmp eq i64 %alen, %blen
   br i1 %leneq, label %sloop, label %no
 sloop:
@@ -5778,10 +5908,9 @@ sloop:
   %sdone = icmp sge i64 %si, %alen
   br i1 %sdone, label %yes, label %sbody
 sbody:
-  %soff0 = mul i64 %si, 16
-  %soff = add i64 %soff0, 16
-  %sap = getelementptr i8, ptr %oa, i64 %soff
-  %sbp = getelementptr i8, ptr %ob, i64 %soff
+  %soff = mul i64 %si, 16
+  %sap = getelementptr i8, ptr %aelems, i64 %soff
+  %sbp = getelementptr i8, ptr %belems, i64 %soff
   %seq2 = call i1 @deep_eq(ptr %sap, ptr %sbp)
   %sni = add i64 %si, 1
   br i1 %seq2, label %sloop, label %no
@@ -6066,14 +6195,14 @@ deep:
   call void @push(i64 %deqv, i64 1)
   ret void
 identity:
-  %astr = icmp eq i64 %at, 4
-  %bstr = icmp eq i64 %bt, 4
+  %astr = call i1 @is_strlike(i64 %av, i64 %at)
+  %bstr = call i1 @is_strlike(i64 %bv, i64 %bt)
   %bothstr = and i1 %astr, %bstr
   br i1 %bothstr, label %strident, label %ident
 strident:
   %oa = inttoptr i64 %av to ptr
   %ob = inttoptr i64 %bv to ptr
-  %cmp = call i64 @str_cmp(ptr %oa, ptr %ob)
+  %cmp = call i64 @str_cmp(ptr %oa, ptr %ob, i64 %at, i64 %bt)
   %streq = icmp eq i64 %cmp, 0
   %streqv = zext i1 %streq to i64
   call void @push(i64 %streqv, i64 1)
@@ -6086,14 +6215,14 @@ ident:
   call void @push(i64 %identv, i64 1)
   ret void
 strorder:
-  %astr2 = icmp eq i64 %at, 4
-  %bstr2 = icmp eq i64 %bt, 4
+  %astr2 = call i1 @is_strlike(i64 %av, i64 %at)
+  %bstr2 = call i1 @is_strlike(i64 %bv, i64 %bt)
   %bothstr2 = and i1 %astr2, %bstr2
   br i1 %bothstr2, label %strordgo, label %void
 strordgo:
   %oa2 = inttoptr i64 %av to ptr
   %ob2 = inttoptr i64 %bv to ptr
-  %cmp2 = call i64 @str_cmp(ptr %oa2, ptr %ob2)
+  %cmp2 = call i64 @str_cmp(ptr %oa2, ptr %ob2, i64 %at, i64 %bt)
   %islt2 = icmp eq i64 %op, 2
   %sltb = icmp slt i64 %cmp2, 0
   %sleb = icmp sle i64 %cmp2, 0
@@ -6530,6 +6659,7 @@ dispatch:
   switch i64 %lt, label %void [
     i64 2, label %seq
     i64 4, label %seq
+    i64 11, label %seq
     i64 6, label %struct
     i64 7, label %range
     i64 1, label %scalar
@@ -6558,10 +6688,7 @@ seq:
   %ok = and i1 %ge0, %inrange
   br i1 %ok, label %have, label %void
 have:
-  %off0 = mul i64 %at, 16
-  %off = add i64 %off0, 16
-  %src = getelementptr i8, ptr %obj, i64 %off
-  %c = load %Cell, ptr %src
+  %c = call %Cell @seq_cell(ptr %obj, i64 %lt, i64 %at)
   %v = extractvalue %Cell %c, 0
   %t = extractvalue %Cell %c, 1
   call void @push(i64 %v, i64 %t)
@@ -6783,15 +6910,13 @@ entry:
   switch i64 %tt, label %scalar [
     i64 2, label %seq
     i64 4, label %seq
+    i64 11, label %seq
     i64 6, label %seq
     i64 7, label %range
   ]
 seq:
   %obj = inttoptr i64 %tv to ptr
-  %off0 = mul i64 %idx, 16
-  %off = add i64 %off0, 16
-  %src = getelementptr i8, ptr %obj, i64 %off
-  %c = load %Cell, ptr %src
+  %c = call %Cell @seq_cell(ptr %obj, i64 %tt, i64 %idx)
   ret %Cell %c
 range:
   %toff = mul i64 %idx, 8
@@ -6996,6 +7121,7 @@ length:
   switch i64 %tt, label %void [
     i64 2, label %seqlen
     i64 4, label %seqlen
+    i64 11, label %seqlen
     i64 6, label %seqlen
     i64 7, label %rangelen
     i64 1, label %scalarlen
@@ -7151,12 +7277,43 @@ buildseq:
   %ism0b = icmp eq i64 %mode, 0
   %ism2b = icmp eq i64 %mode, 2
   %strmode = or i1 %ism0b, %ism2b
-  %isstr2 = icmp eq i64 %ttag, 4
-  %strtag = and i1 %strmode, %isstr2
+  %strlike = call i1 @is_strlike(i64 %tv2b, i64 %ttag)
+  %strtag = and i1 %strmode, %strlike
   %rtag2 = select i1 %strtag, i64 4, i64 2
-  br label %build
+  br label %checkviewbuild
+checkviewbuild:
+  %ism3b = icmp eq i64 %mode, 3
+  %fwd = icmp eq i64 %step, 1
+  %tlist = icmp eq i64 %ttag, 2
+  %tstr = icmp eq i64 %ttag, 4
+  %tview = icmp eq i64 %ttag, 11
+  %tseq0 = or i1 %tlist, %tstr
+  %tseq = or i1 %tseq0, %tview
+  %notmat = xor i1 %ism3b, true
+  %viewok0 = and i1 %notmat, %fwd
+  %viewok = and i1 %viewok0, %tseq
+  br i1 %viewok, label %viewbuild, label %build
+viewbuild:
+  %tobj = inttoptr i64 %tv2b to ptr
+  br i1 %tview, label %viewofview, label %viewofplain
+viewofview:
+  %vbp = getelementptr i8, ptr %tobj, i64 8
+  %vvbase = load ptr, ptr %vbp
+  %vop = getelementptr i8, ptr %tobj, i64 16
+  %vvoff0 = load i64, ptr %vop
+  %vvoff = add i64 %vvoff0, %start
+  br label %mkview
+viewofplain:
+  br label %mkview
+mkview:
+  %vbase = phi ptr [%vvbase, %viewofview], [%tobj, %viewofplain]
+  %voff = phi i64 [%vvoff, %viewofview], [%start, %viewofplain]
+  %vobj = call ptr @view_new(i64 %count, ptr %vbase, i64 %voff, i64 %rtag2)
+  %vaddr = ptrtoint ptr %vobj to i64
+  call void @push(i64 %vaddr, i64 11)
+  ret void
 build:
-  %resulttag = phi i64 [%rtag, %buildstruct], [%rtag2, %buildseq]
+  %resulttag = phi i64 [%rtag, %buildstruct], [%rtag2, %checkviewbuild]
   %count1 = add i64 %count, 1
   %bytes = mul i64 %count1, 16
   %nobj = call ptr @alloc(i64 %bytes)
@@ -7190,17 +7347,21 @@ emptycheck:
   %eisstruct = icmp eq i64 %ett, 6
   %eislist = icmp eq i64 %ett, 2
   %eisstr = icmp eq i64 %ett, 4
+  %eisview = icmp eq i64 %ett, 11
   %eisrange = icmp eq i64 %ett, 7
   %eisfn = icmp eq i64 %ett, 8
   %eok0 = or i1 %eislist, %eisstr
   %eok1 = or i1 %eok0, %eisrange
-  %eok = or i1 %eok1, %eisfn
+  %eok2 = or i1 %eok1, %eisfn
+  %eok = or i1 %eok2, %eisview
   br i1 %eok, label %emptylist, label %void
 emptylist:
   %eobj = call ptr @alloc(i64 16)
   store i64 0, ptr %eobj
   %eaddr = ptrtoint ptr %eobj to i64
-  %etag = select i1 %eisstr, i64 4, i64 2
+  %etv = load i64, ptr %tvp
+  %estr = call i1 @is_strlike(i64 %etv, i64 %ett)
+  %etag = select i1 %estr, i64 4, i64 2
   call void @push(i64 %eaddr, i64 %etag)
   ret void
 void:
@@ -7290,7 +7451,11 @@ entry:
     i64 3, label %float
     i64 5, label %char
     i64 4, label %str
+    i64 11, label %viewcheck
   ]
+viewcheck:
+  %strlike = call i1 @is_strlike(i64 %v, i64 %t)
+  br i1 %strlike, label %str, label %done
 int:
   %r = call i32 (ptr, ...) @printf(ptr @fmt, i64 %v)
   ret void
@@ -7317,15 +7482,15 @@ char:
 str:
   %obj = inttoptr i64 %v to ptr
   %len = load i64, ptr %obj
+  %elems = call ptr @seq_elems(ptr %obj, i64 %t)
   br label %strloop
 strloop:
   %i = phi i64 [0, %str], [%ni, %strbody]
   %sdone = icmp sge i64 %i, %len
   br i1 %sdone, label %strdone, label %strbody
 strbody:
-  %off0 = mul i64 %i, 16
-  %off = add i64 %off0, 16
-  %cp = getelementptr i8, ptr %obj, i64 %off
+  %off = mul i64 %i, 16
+  %cp = getelementptr i8, ptr %elems, i64 %off
   %cc = load %Cell, ptr %cp
   %code = extractvalue %Cell %cc, 0
   call void @print_char(i64 %code)
@@ -7435,6 +7600,7 @@ entry:
   %item = call %Cell @pop()
   %acc = call %Cell @pop()
   %av = extractvalue %Cell %acc, 0
+  %at = extractvalue %Cell %acc, 1
   %aobj = inttoptr i64 %av to ptr
   %alen = load i64, ptr %aobj
   %iv = extractvalue %Cell %item, 0
@@ -7446,7 +7612,13 @@ entry:
 checkspread:
   %dospread = icmp ne i64 %spread, 0
   %isseq = icmp eq i64 %it, 2
-  %melts = and i1 %dospread, %isseq
+  %isview = icmp eq i64 %it, 11
+  %iobj0 = inttoptr i64 %iv to ptr
+  %ibtag = call i64 @seq_btag(ptr %iobj0, i64 %it)
+  %viewlist = icmp eq i64 %ibtag, 2
+  %viewmelts = and i1 %isview, %viewlist
+  %seqorview = or i1 %isseq, %viewmelts
+  %melts = and i1 %dospread, %seqorview
   br i1 %melts, label %count, label %one
 one:
   store i64 1, ptr %addp
@@ -7462,7 +7634,7 @@ countloop:
   %done = icmp sge i64 %i, %ilen
   br i1 %done, label %build, label %countbody
 countbody:
-  %c = call %Cell @obj_cell(ptr %iobj, i64 %i)
+  %c = call %Cell @seq_cell(ptr %iobj, i64 %it, i64 %i)
   %ct = extractvalue %Cell %c, 1
   %present = icmp ne i64 %ct, 0
   %add = load i64, ptr %addp
@@ -7487,7 +7659,7 @@ copyloop:
   %cdone = icmp sge i64 %j, %alen
   br i1 %cdone, label %fill, label %copybody
 copybody:
-  %cc = call %Cell @obj_cell(ptr %aobj, i64 %j)
+  %cc = call %Cell @seq_cell(ptr %aobj, i64 %at, i64 %j)
   call void @obj_store(ptr %obj, i64 %j, %Cell %cc)
   %nj = add i64 %j, 1
   store i64 %nj, ptr %jp
@@ -7498,7 +7670,13 @@ fill:
 fillcheck:
   %dospread2 = icmp ne i64 %spread, 0
   %isseq2 = icmp eq i64 %it, 2
-  %melts2 = and i1 %dospread2, %isseq2
+  %isview2 = icmp eq i64 %it, 11
+  %iobj3 = inttoptr i64 %iv to ptr
+  %ibtag2 = call i64 @seq_btag(ptr %iobj3, i64 %it)
+  %viewlist2 = icmp eq i64 %ibtag2, 2
+  %viewmelts2 = and i1 %isview2, %viewlist2
+  %seqorview2 = or i1 %isseq2, %viewmelts2
+  %melts2 = and i1 %dospread2, %seqorview2
   br i1 %melts2, label %spreadfill, label %single
 single:
   call void @obj_store(ptr %obj, i64 %alen, %Cell %item)
@@ -7516,7 +7694,7 @@ spreadloop:
   %sdone = icmp sge i64 %k, %ilen2
   br i1 %sdone, label %appenddone, label %spreadbody
 spreadbody:
-  %sc = call %Cell @obj_cell(ptr %iobj2, i64 %k)
+  %sc = call %Cell @seq_cell(ptr %iobj2, i64 %it, i64 %k)
   %sct = extractvalue %Cell %sc, 1
   %spresent = icmp ne i64 %sct, 0
   br i1 %spresent, label %spreadtake, label %spreadnext
@@ -7714,7 +7892,14 @@ fncase:
   %kind = call i64 @fn_field(i64 %code, i64 3)
   %mask = call i64 @fn_field(i64 %code, i64 4)
   %mode0 = icmp eq i64 %mode, 0
-  %argseq = icmp eq i64 %at, 2
+  %arglist = icmp eq i64 %at, 2
+  %argview = icmp eq i64 %at, 11
+  %argv0 = extractvalue %Cell %arg, 0
+  %argobj0 = inttoptr i64 %argv0 to ptr
+  %argbtag = call i64 @seq_btag(ptr %argobj0, i64 %at)
+  %argviewlist = icmp eq i64 %argbtag, 2
+  %argviewok = and i1 %argview, %argviewlist
+  %argseq = or i1 %arglist, %argviewok
   %atcaps = icmp eq i64 %bound, %caps
   %spreadpre0 = and i1 %argseq, %atcaps
   %mode0not = xor i1 %mode0, true
@@ -7749,7 +7934,7 @@ spreadloop:
   %sdone = icmp sge i64 %idx, %alen
   br i1 %sdone, label %curdone, label %spreadbody
 spreadbody:
-  %item = call %Cell @obj_cell(ptr %aobj, i64 %idx)
+  %item = call %Cell @seq_cell(ptr %aobj, i64 %at, i64 %idx)
   %itemt = extractvalue %Cell %item, 1
   %itemvoid = icmp eq i64 %itemt, 0
   br i1 %itemvoid, label %spreadnext, label %spreadmouth
@@ -7783,7 +7968,7 @@ restloop:
   %rdone = icmp sge i64 %ridx, %alen
   br i1 %rdone, label %restdone, label %restbody
 restbody:
-  %ritem = call %Cell @obj_cell(ptr %aobj, i64 %ridx)
+  %ritem = call %Cell @seq_cell(ptr %aobj, i64 %at, i64 %ridx)
   call void @push_cell(%Cell %ritem)
   call void @list_append(i64 0)
   %nridx = add i64 %ridx, 1
@@ -7927,7 +8112,9 @@ entry:
   %at = extractvalue %Cell %arg, 1
   %isseq = icmp eq i64 %at, 2
   %isstr = icmp eq i64 %at, 4
-  %seq = or i1 %isseq, %isstr
+  %isview = icmp eq i64 %at, 11
+  %seq0 = or i1 %isseq, %isstr
+  %seq = or i1 %seq0, %isview
   %countp = alloca i64
   store i64 1, ptr %countp
   br i1 %seq, label %seqcount, label %loopinit
@@ -7952,7 +8139,7 @@ body:
 itemseq:
   %av2 = extractvalue %Cell %arg, 0
   %aobj2 = inttoptr i64 %av2 to ptr
-  %item = call %Cell @obj_cell(ptr %aobj2, i64 %i)
+  %item = call %Cell @seq_cell(ptr %aobj2, i64 %at, i64 %i)
   call void @push_cell(%Cell %item)
   br label %applygo
 itemsingle:
@@ -7984,7 +8171,9 @@ entry:
   %at = extractvalue %Cell %arg, 1
   %isseq = icmp eq i64 %at, 2
   %isstr = icmp eq i64 %at, 4
-  %seq = or i1 %isseq, %isstr
+  %isview = icmp eq i64 %at, 11
+  %seq0 = or i1 %isseq, %isstr
+  %seq = or i1 %seq0, %isview
   %countp = alloca i64
   store i64 1, ptr %countp
   br i1 %seq, label %seqcount, label %loopinit
@@ -8014,7 +8203,7 @@ body:
 itemseq:
   %av2 = extractvalue %Cell %arg, 0
   %aobj2 = inttoptr i64 %av2 to ptr
-  %itemseqv = call %Cell @obj_cell(ptr %aobj2, i64 %i)
+  %itemseqv = call %Cell @seq_cell(ptr %aobj2, i64 %at, i64 %i)
   br label %itemhave
 itemsingle:
   br label %itemhave

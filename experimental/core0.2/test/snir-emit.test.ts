@@ -189,12 +189,13 @@ test("direct list walk: rest is a view, sum 1..20000 stands", () => {
 // global and silently answered a wrong value — sum
 // 1..1500 answered 524800 (the sum to 1024) with exit 0,
 // where the interpreter and the direct route answer
-// 1125750. The stack now holds 65536 cells (the direct
-// vstack's 1MiB) and a push or arena allocation past the
-// end exits 99, the resource-exhaustion exit, never a
-// wrong value. The LLVM rest copy is a separate named
-// open: sum 1..20000 exhausts the arena copying rests
-// and exits 99 there, while the direct view answers.
+// 1125750. The stack held 65536 cells after that fix and
+// a push or arena allocation past the end exits 99, the
+// resource-exhaustion exit, never a wrong value. The
+// LLVM rest copy was a separate named open then: sum
+// 1..20000 exhausted the arena copying rests and exited
+// 99 there, while the direct view answered. The view
+// test below closes that open.
 test("llvm sum 1..1500: interpreter, direct, LLVM agree", () => {
   const sum = "sum: [x ~xs]?\n\txs ' 0: x + (sum xs)\n\tx\n";
   const dir = mkdtempSync(join(tmpdir(), "snir-llvm-sum-"));
@@ -240,5 +241,90 @@ test("llvm sum 1..1500: interpreter, direct, LLVM agree", () => {
   if (deep.llvm) {
     assert.equal(deep.llvm.status, 99, "llvm deep exit");
     assert.equal(deep.llvm.stdout, "", "llvm deep stdout");
+  }
+});
+
+// LLVM list walk view (2026-12-25): the LLVM route now
+// carries the same tag-11 View lodging as the direct
+// route — REST/TAIL and a forward slice/spread answer a
+// view (base + offset + length) instead of copying the
+// remainder, and HEAD/GET/==/Str identity and order,
+// emit, fold, map, apply spread, and list_append read
+// the window. The seat shape is unchanged. A walk also
+// keeps about 4 Cell-stack cells a level on this route,
+// so the Cell stack grew 65536 -> 196608 cells: sum
+// 1..40000 stands, and a 100000-deep countdown (2 cells
+// a level) still stops at the named exit 99 above.
+test("llvm list walk: rest is a view, sum 1..40000 stands", () => {
+  const dir = mkdtempSync(join(tmpdir(), "snir-llvm-view-"));
+  const hasClang = spawnSync("clang", ["--version"],
+    { encoding: "utf8" }).status === 0;
+  const routes = (src: string, tag: string) => {
+    const { prog, open } = emitSnir(src, new Set(),
+      { preevaluate: false });
+    assert.deepEqual(open, [], tag);
+    const elfPath = join(dir, tag);
+    writeFileSync(elfPath,
+      assembleElfX64(emitX64(prog, new Map()).text));
+    chmodSync(elfPath, 0o755);
+    const direct = spawnSync(elfPath, [], { encoding: "utf8" });
+    let llvm: { status: number | null; stdout: string } | undefined;
+    if (hasClang) {
+      const llPath = join(dir, tag + ".ll");
+      const lPath = join(dir, tag + "-llvm");
+      writeFileSync(llPath, emitLlvm(prog, new Map()).text);
+      const cc = spawnSync("clang", ["-O3", llPath, "-o", lPath],
+        { encoding: "utf8" });
+      assert.equal(cc.status, 0, `clang: ${cc.stderr}`);
+      llvm = spawnSync(lPath, [], { encoding: "utf8" });
+    }
+    return { direct, llvm };
+  };
+  const sum = "sum: [x ~xs]?\n\txs ' 0: x + (sum xs)\n\tx\n";
+  const cells: [string, string, string][] = [
+    ["sum1500", sum + "main: sum [1 ~ 1500]~", "1125750\n"],
+    ["sum20000", sum + "main: sum [1 ~ 20000]~", "200010000\n"],
+    ["sum40000", sum + "main: sum [1 ~ 40000]~", "800020000\n"],
+    ["view-eq",
+      "e: [x ~xs]? ((xs == [2 3]) & 1) | 0\nmain: e [1 2 3]",
+      "1\n"],
+    ["view-identity-self",
+      "e: [x ~xs]? ((xs = xs) & 1) | 0\nmain: e [1 2 3]", "1\n"],
+    ["two-rests",
+      "t: [x ~xs]? xs\n" +
+      "main: (((t [1 2]) = (t [1 2])) & 1) | 0", "0\n"],
+    ["singleton-rest", "g: [x ~xs]? xs ' 0\nmain: g [10 33]",
+      "33\n"],
+    ["str-view", "s: [x ~xs]? xs\nmain: s `abc`", "bc\n"],
+    ["str-view-eq",
+      "s: [x ~xs]? xs\nmain: (((s `abc`) = `bc`) & 1) | 0",
+      "1\n"],
+    ["str-view-order",
+      "s: [x ~xs]? xs\nmain: (((s `abc`) < `bd`) & 1) | 0",
+      "1\n"],
+    ["fold-view", "f: [x ~xs]? [+] xs~\nmain: f [0 1 2 3]",
+      "6\n"],
+    ["map-view", "f: [x ~xs]? [+] [* 2,] xs~\nmain: f [0 1 2 3]",
+      "12\n"],
+    ["apply-spread-view",
+      "g: a b? (a * 10) + b\nf: [x ~xs]? g xs~\n" +
+      "main: f [0 3 4]", "34\n"],
+    ["slice-of-view",
+      "t: [x ~xs]? xs ' [1 ~ 2]\nmain: (t [0 1 2 3 4]) ' 1",
+      "3\n"],
+    ["view-struct-field",
+      "h: [x ~xs]? [ys: xs]\nmain: ((h [1 2 3]) ' ys) ' 0",
+      "2\n"],
+    ["view-in-vessel",
+      "h: [x ~xs]? [xs]\nmain: ((h [1 2 3]) ' 0) ' 0", "2\n"],
+  ];
+  for (const [tag, src, want] of cells) {
+    const r = routes(src, tag);
+    assert.equal(r.direct.status, 0, `direct ${tag} exit`);
+    assert.equal(r.direct.stdout, want, `direct ${tag}`);
+    if (r.llvm) {
+      assert.equal(r.llvm.status, 0, `llvm ${tag} exit`);
+      assert.equal(r.llvm.stdout, want, `llvm ${tag}`);
+    }
   }
 });
