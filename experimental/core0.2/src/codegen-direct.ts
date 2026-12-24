@@ -761,7 +761,13 @@ const X64_RUNTIME = `
 # (list of char cells), 5 Char (code point), 6 Struct (cells
 # are pair objects [2, id cell, value cell]), 7 Range (raw
 # qwords [6, start, op, param, end, hasEnd, elem]),
-# 8 = Fn, 9 = Addr (object [len, code cell, bound cells...]).
+# 8 = Fn, 9 = Addr (object [len, code cell, bound cells...]),
+# 10 = Place, 11 = View (object [len, base object, offset,
+# base tag 2/4]): a rest/slice of a sequence that shares the
+# base elements instead of copying the remainder. The seat
+# shape is the base sequence's; only the value's lodging
+# changes. Walking [x ~xs] advances the offset by one, so a
+# walk allocates O(1) per step, not O(remaining).
 # %rbx = value-stack pointer throughout. Helpers clobber
 # caller-saved registers and preserve %r12-%r15/%rbp.
 # alloc: %rdi = bytes -> %rax = ptr. Bump arena, overflow exits 99.
@@ -780,6 +786,28 @@ alloc:
 	movl $99, %edi
 	movl $60, %eax
 	syscall
+# view_new: %rdi = len, %rsi = base object, %rdx = offset,
+# %rcx = base tag (2 list / 4 Str) -> %rax = view object.
+view_new:
+	pushq %r12
+	pushq %r13
+	pushq %r14
+	pushq %r15
+	movq %rdi, %r12
+	movq %rsi, %r13
+	movq %rdx, %r14
+	movq %rcx, %r15
+	movl $32, %edi
+	call alloc
+	movq %r12, (%rax)
+	movq %r13, 8(%rax)
+	movq %r14, 16(%rax)
+	movq %r15, 24(%rax)
+	popq %r15
+	popq %r14
+	popq %r13
+	popq %r12
+	ret
 # list_new: %edi = n, %esi = tag (2 list / 4 Str).
 # Pop n cells, push one vessel cell.
 list_new:
@@ -908,6 +936,8 @@ struct_new:
 	ret
 # head_cell: top cell in place.
 head_cell:
+	cmpq $11, 8(%rbx)
+	je .Lhead_view
 	cmpq $2, 8(%rbx)
 	je .Lhead_seq
 	cmpq $4, 8(%rbx)
@@ -925,6 +955,18 @@ head_cell:
 	movq 24(%rax), %rdx
 	movq %rcx, (%rbx)
 	movq %rdx, 8(%rbx)
+	ret
+.Lhead_view:
+	movq (%rbx), %rax
+	cmpq $0, (%rax)
+	je .Lhead_void
+	movq 16(%rax), %rcx
+	shlq $4, %rcx
+	movq 8(%rax), %rax
+	movq 16(%rax,%rcx), %rdx
+	movq 24(%rax,%rcx), %rcx
+	movq %rdx, (%rbx)
+	movq %rcx, 8(%rbx)
 	ret
 .Lhead_struct:
 	movq (%rbx), %rax
@@ -962,10 +1004,12 @@ head_cell:
 tail_cell:
 	cmpq $7, 8(%rbx)
 	je .Ltail_range
+	cmpq $11, 8(%rbx)
+	je .Ltail_view
 	cmpq $2, 8(%rbx)
-	je .Ltail_seq
+	je .Ltail_seqview
 	cmpq $4, 8(%rbx)
-	je .Ltail_seq
+	je .Ltail_seqview
 	cmpq $6, 8(%rbx)
 	je .Ltail_seq
 	movq $0, (%rbx)
@@ -977,6 +1021,54 @@ tail_cell:
 	movq $1, 8(%rbx)
 	movl $4, %edi
 	jmp slice_cell
+.Ltail_view:
+	movq (%rbx), %rax
+	cmpq $1, (%rax)
+	jbe .Ltail_empty_view
+	movq (%rax), %rdi
+	decq %rdi
+	movq 8(%rax), %rsi
+	movq 16(%rax), %rdx
+	incq %rdx
+	movq 24(%rax), %rcx
+	call view_new
+	movq %rax, (%rbx)
+	movq $11, 8(%rbx)
+	ret
+.Ltail_empty_view:
+	movq (%rbx), %rax
+	movq 24(%rax), %rcx
+	movl $16, %edi
+	pushq %rcx
+	call alloc
+	popq %rcx
+	movq $0, (%rax)
+	movq %rax, (%rbx)
+	movq %rcx, 8(%rbx)
+	ret
+.Ltail_seqview:
+	movq (%rbx), %rax
+	cmpq $1, (%rax)
+	jbe .Ltail_empty_seq
+	movq (%rax), %rdi
+	decq %rdi
+	movq %rax, %rsi
+	movl $1, %edx
+	movq 8(%rbx), %rcx
+	call view_new
+	movq %rax, (%rbx)
+	movq $11, 8(%rbx)
+	ret
+.Ltail_empty_seq:
+	movq 8(%rbx), %rcx
+	movl $16, %edi
+	pushq %rcx
+	call alloc
+	popq %rcx
+	movq $0, (%rax)
+	movq %rax, (%rbx)
+	movq %rcx, 8(%rbx)
+	ret
 .Ltail_seq:
 	pushq %r12
 	pushq %r13
@@ -1025,6 +1117,8 @@ tail_cell:
 # empty_cell: top cell in place -> Int 0/1.
 empty_cell:
 	xorl %ecx, %ecx
+	cmpq $11, 8(%rbx)
+	je .Lempty_seq
 	cmpq $2, 8(%rbx)
 	je .Lempty_seq
 	cmpq $4, 8(%rbx)
@@ -1071,32 +1165,53 @@ neg_cell:
 	movabsq $-9223372036854775808, %rax
 	xorq %rax, (%rbx)
 	ret
-# str_cmp: %rdi = Str obj A, %rsi = Str obj B -> %rax -1/0/1
-# by code point sequence.
+# str_cmp: %rdi = Str/view obj A, %rsi = Str/view obj B,
+# %rdx = tag A, %rcx = tag B
+# -> %rax -1/0/1 by code point sequence.
 str_cmp:
 	pushq %r12
 	pushq %r13
 	pushq %r14
-	movq %rdi, %r12
-	movq %rsi, %r13
-	xorl %r14d, %r14d
-.Lstrcmp_loop:
-	cmpq (%r12), %r14
-	jae .Lstrcmp_len
-	cmpq (%r13), %r14
-	jae .Lstrcmp_len
-	movq %r14, %rax
+	pushq %r15
+	subq $32, %rsp
+	# A: len %r12, elems %r13; B: len %r14, elems %r15
+	movq (%rdi), %r12
+	leaq 16(%rdi), %r13
+	movq (%rsi), %r14
+	leaq 16(%rsi), %r15
+	# %rdx/%rcx carry the two tags; a view (11) carries its
+	# base at 8 and offset at 16.
+	cmpq $11, %rdx
+	jne .Lstrcmp_a_ready
+	movq 8(%rdi), %r13
+	movq 16(%rdi), %rax
 	shlq $4, %rax
-	movq 16(%r12,%rax), %rcx
-	movq 16(%r13,%rax), %rdx
+	leaq 16(%r13,%rax), %r13
+.Lstrcmp_a_ready:
+	cmpq $11, %rcx
+	jne .Lstrcmp_b_ready
+	movq 8(%rsi), %r15
+	movq 16(%rsi), %rax
+	shlq $4, %rax
+	leaq 16(%r15,%rax), %r15
+.Lstrcmp_b_ready:
+	movq $0, 16(%rsp)
+.Lstrcmp_loop:
+	movq 16(%rsp), %rax
+	cmpq %r12, %rax
+	jae .Lstrcmp_len
+	cmpq %r14, %rax
+	jae .Lstrcmp_len
+	shlq $4, %rax
+	movq (%r13,%rax), %rcx
+	movq (%r15,%rax), %rdx
 	cmpq %rdx, %rcx
 	jl .Lstrcmp_less
 	jg .Lstrcmp_greater
-	incq %r14
+	incq 16(%rsp)
 	jmp .Lstrcmp_loop
 .Lstrcmp_len:
-	movq (%r12), %rax
-	cmpq (%r13), %rax
+	cmpq %r14, %r12
 	jl .Lstrcmp_less
 	jg .Lstrcmp_greater
 	xorl %eax, %eax
@@ -1107,24 +1222,42 @@ str_cmp:
 .Lstrcmp_greater:
 	movq $1, %rax
 .Lstrcmp_ret:
+	addq $32, %rsp
+	popq %r15
 	popq %r14
 	popq %r13
 	popq %r12
 	ret
 # deep_eq: %rdi = ptr to cell A, %rsi = ptr to cell B ->
 # %rax 1/0. == : the data itself, kind-strict except a
-# string against a char sequence.
+# string against a char sequence. A view reads as its base
+# sequence's data (offset window), so == sees the elements,
+# never the lodging.
 deep_eq:
 	pushq %r12
 	pushq %r13
 	pushq %r14
 	pushq %r15
+	subq $32, %rsp
+	movq %rdi, 0(%rsp)
+	movq %rsi, 8(%rsp)
 	movq 8(%rdi), %rax
 	movq 8(%rsi), %rcx
 	testq %rax, %rax
 	jz .Ldeep_no
 	testq %rcx, %rcx
 	jz .Ldeep_no
+	# normalize view tags to their base tag
+	cmpq $11, %rax
+	jne .Ldeep_a_ready
+	movq (%rdi), %rax
+	movq 24(%rax), %rax
+.Ldeep_a_ready:
+	cmpq $11, %rcx
+	jne .Ldeep_b_ready
+	movq (%rsi), %rcx
+	movq 24(%rcx), %rcx
+.Ldeep_b_ready:
 	cmpq %rcx, %rax
 	je .Ldeep_same
 	# Str against list-of-chars, either way.
@@ -1160,16 +1293,22 @@ deep_eq:
 	je .Ldeep_seq
 	jmp .Ldeep_no
 .Ldeep_payload:
+	movq 0(%rsp), %rdi
+	movq 8(%rsp), %rsi
 	movq (%rdi), %rax
 	cmpq (%rsi), %rax
 	je .Ldeep_yes
 	jmp .Ldeep_no
 .Ldeep_float:
+	movq 0(%rsp), %rdi
+	movq 8(%rsp), %rsi
 	movsd (%rdi), %xmm0
 	comisd (%rsi), %xmm0
 	je .Ldeep_yes
 	jmp .Ldeep_no
 .Ldeep_range:
+	movq 0(%rsp), %rdi
+	movq 8(%rsp), %rsi
 	movq (%rdi), %r12
 	movq (%rsi), %r13
 	xorl %ecx, %ecx
@@ -1184,8 +1323,29 @@ deep_eq:
 	incq %rcx
 	jmp .Ldeep_range_loop
 .Ldeep_seq:
+	# elems pointers (window start) into 16/24(%rsp)
+	movq 0(%rsp), %rdi
 	movq (%rdi), %r12
+	leaq 16(%r12), %rax
+	cmpq $11, 8(%rdi)
+	jne .Ldeep_a_elems
+	movq 16(%r12), %rax
+	shlq $4, %rax
+	movq 8(%r12), %rcx
+	leaq 16(%rcx,%rax), %rax
+.Ldeep_a_elems:
+	movq %rax, 16(%rsp)
+	movq 8(%rsp), %rsi
 	movq (%rsi), %r13
+	leaq 16(%r13), %rax
+	cmpq $11, 8(%rsi)
+	jne .Ldeep_b_elems
+	movq 16(%r13), %rax
+	shlq $4, %rax
+	movq 8(%r13), %rcx
+	leaq 16(%rcx,%rax), %rax
+.Ldeep_b_elems:
+	movq %rax, 24(%rsp)
 	movq (%r12), %rax
 	cmpq (%r13), %rax
 	jne .Ldeep_no
@@ -1196,8 +1356,10 @@ deep_eq:
 	jae .Ldeep_yes
 	movq %r15, %rax
 	shlq $4, %rax
-	leaq 16(%r12,%rax), %rdi
-	leaq 16(%r13,%rax), %rsi
+	movq 16(%rsp), %rdi
+	leaq (%rdi,%rax), %rdi
+	movq 24(%rsp), %rsi
+	leaq (%rsi,%rax), %rsi
 	call deep_eq
 	testq %rax, %rax
 	jz .Ldeep_no
@@ -1209,6 +1371,7 @@ deep_eq:
 .Ldeep_no:
 	xorl %eax, %eax
 .Ldeep_ret:
+	addq $32, %rsp
 	popq %r15
 	popq %r14
 	popq %r13
@@ -1564,13 +1727,29 @@ arith_cell:
 	movq $1, %r11
 	jmp .Larith_done
 .Larith_identity:
-	# = over composites is identity; Str by text.
+	# = over composites is identity; Str by text. A view
+	# of a Str reads as the Str's text; a view of a list
+	# keeps pointer identity against views only.
 	cmpq $4, %rsi
+	je .Larith_ident_str_a
+	cmpq $11, %rsi
 	jne .Larith_ident2
+	cmpq $4, 24(%rdx)
+	jne .Larith_ident2
+.Larith_ident_str_a:
 	cmpq $4, %rcx
+	je .Larith_ident_str
+	cmpq $11, %rcx
 	jne .Larith_zero
+	cmpq $4, 24(%r13)
+	jne .Larith_zero
+.Larith_ident_str:
+	movq %rsi, %r10
+	movq %rcx, %r11
 	movq %rdx, %rdi
 	movq %r13, %rsi
+	movq %r10, %rdx
+	movq %r11, %rcx
 	call str_cmp
 	testq %rax, %rax
 	jz .Larith_one
@@ -1583,11 +1762,25 @@ arith_cell:
 	jmp .Larith_zero
 .Larith_strorder:
 	cmpq $4, %rsi
+	je .Larith_strorder_a
+	cmpq $11, %rsi
 	jne .Larith_void
+	cmpq $4, 24(%rdx)
+	jne .Larith_void
+.Larith_strorder_a:
 	cmpq $4, %rcx
+	je .Larith_strorder_go
+	cmpq $11, %rcx
 	jne .Larith_void
+	cmpq $4, 24(%r13)
+	jne .Larith_void
+.Larith_strorder_go:
+	movq %rsi, %r10
+	movq %rcx, %r11
 	movq %rdx, %rdi
 	movq %r13, %rsi
+	movq %r10, %rdx
+	movq %r11, %rcx
 	call str_cmp
 	cmpl $2, %r12d
 	je .Larith_strlt
@@ -2061,6 +2254,8 @@ get_cell:
 	cmpq $1, %rcx
 	jne .Lget_void
 	movq %rax, %r12
+	cmpq $11, %rsi
+	je .Lget_view
 	cmpq $2, %rsi
 	je .Lget_seq
 	cmpq $4, %rsi
@@ -2103,6 +2298,25 @@ get_cell:
 	cmpq %rcx, %rax
 	jae .Lget_void
 	shlq $4, %rax
+	movq 16(%rdx,%rax), %rcx
+	movq 24(%rdx,%rax), %rsi
+	movq %rcx, (%rbx)
+	movq %rsi, 8(%rbx)
+	jmp .Lget_ret
+.Lget_view:
+	movq (%rdx), %rcx
+	movq %r12, %rax
+	cmpq $0, %rax
+	jge .Lget_view_at
+	addq %rcx, %rax
+.Lget_view_at:
+	cmpq $0, %rax
+	jl .Lget_void
+	cmpq %rcx, %rax
+	jae .Lget_void
+	addq 16(%rdx), %rax
+	shlq $4, %rax
+	movq 8(%rdx), %rdx
 	movq 16(%rdx,%rax), %rcx
 	movq 24(%rdx,%rax), %rsi
 	movq %rcx, (%rbx)
@@ -2387,6 +2601,8 @@ slice_cell:
 	je .Lslice_place
 	cmpq $0, %rax
 	je .Lslice_void
+	cmpq $11, %rax
+	je .Lslice_seqlen
 	cmpq $2, %rax
 	je .Lslice_seqlen
 	cmpq $4, %rax
@@ -2540,9 +2756,40 @@ slice_cell:
 	jne .Lslice_build
 .Lslice_strtag:
 	cmpq $4, 56(%rsp)
+	je .Lslice_strtag_yes
+	cmpq $11, 56(%rsp)
 	jne .Lslice_build
+	movq 48(%rsp), %rax
+	cmpq $4, 24(%rax)
+	jne .Lslice_build
+.Lslice_strtag_yes:
 	movq $4, %r14
 .Lslice_build:
+	cmpl $3, %ebp
+	je .Lslice_copy_build
+	cmpq $1, 24(%rsp)
+	jne .Lslice_copy_build
+	cmpq $2, 56(%rsp)
+	je .Lslice_view_build
+	cmpq $4, 56(%rsp)
+	je .Lslice_view_build
+	cmpq $11, 56(%rsp)
+	jne .Lslice_copy_build
+.Lslice_view_build:
+	movq 32(%rsp), %rdi
+	movq 48(%rsp), %rsi
+	movq 8(%rsp), %rdx
+	cmpq $11, 56(%rsp)
+	jne .Lslice_view_go
+	addq 16(%rsi), %rdx
+	movq 8(%rsi), %rsi
+.Lslice_view_go:
+	movq %r14, %rcx
+	call view_new
+	movq %rax, (%rbx)
+	movq $11, 8(%rbx)
+	jmp .Lslice_ret
+.Lslice_copy_build:
 	movq 32(%rsp), %rdi
 	incq %rdi
 	shlq $4, %rdi
@@ -2576,6 +2823,8 @@ slice_cell:
 	jne .Lslice_void
 	cmpq $6, 56(%rsp)
 	je .Lslice_void
+	cmpq $11, 56(%rsp)
+	je .Lslice_empty_vessel
 	cmpq $2, 56(%rsp)
 	je .Lslice_empty_vessel
 	cmpq $4, 56(%rsp)
@@ -2589,7 +2838,13 @@ slice_cell:
 	movq %rax, (%rbx)
 	movq $2, 8(%rbx)
 	cmpq $4, 56(%rsp)
+	je .Lslice_empty_str
+	cmpq $11, 56(%rsp)
 	jne .Lslice_ret
+	movq 48(%rsp), %rax
+	cmpq $4, 24(%rax)
+	jne .Lslice_ret
+.Lslice_empty_str:
 	movq $4, 8(%rbx)
 	jmp .Lslice_ret
 .Lslice_place:
@@ -2637,6 +2892,8 @@ slice_cell:
 # (return address pushed). -> %rax payload, %rcx tag.
 slice_elem:
 	movq 64(%rsp), %rax
+	cmpq $11, %rax
+	je .Lelem_view
 	cmpq $7, %rax
 	je .Lelem_range
 	cmpq $2, %rax
@@ -2647,6 +2904,16 @@ slice_elem:
 	je .Lelem_seq
 	movq 56(%rsp), %rax
 	movq 64(%rsp), %rcx
+	ret
+.Lelem_view:
+	movq 56(%rsp), %rax
+	movq %r12, %rcx
+	addq 16(%rax), %rcx
+	shlq $4, %rcx
+	movq 8(%rax), %rax
+	movq 24(%rax,%rcx), %rdx
+	movq 16(%rax,%rcx), %rax
+	movq %rdx, %rcx
 	ret
 .Lelem_seq:
 	movq 56(%rsp), %rax
@@ -2682,7 +2949,36 @@ emit_cell:
 	je .Lemit_char
 	cmpq $4, 8(%rbx)
 	je .Lemit_str
+	cmpq $11, 8(%rbx)
+	jne .Lemit_none
+	movq (%rbx), %rax
+	cmpq $4, 24(%rax)
+	je .Lemit_str_view
+.Lemit_none:
 	ret
+.Lemit_str_view:
+	pushq %r12
+	pushq %r13
+	pushq %r14
+	movq (%rbx), %r12
+	movq 16(%r12), %r13
+	movq (%r12), %r14
+	addq %r13, %r14
+	movq 8(%r12), %r12
+.Lemit_view_loop:
+	cmpq %r14, %r13
+	jae .Lemit_view_done
+	movq %r13, %rax
+	shlq $4, %rax
+	movq 16(%r12,%rax), %rdi
+	call print_char
+	incq %r13
+	jmp .Lemit_view_loop
+.Lemit_view_done:
+	popq %r14
+	popq %r13
+	popq %r12
+	jmp print_newline
 .Lemit_int:
 	movq (%rbx), %rdi
 	jmp print_int
@@ -3011,13 +3307,31 @@ list_append:
 	pushq %r13
 	pushq %r14
 	pushq %r15
-	subq $32, %rsp
+	subq $64, %rsp
 	movl %edi, 16(%rsp)
 	movq (%rbx), %rax
 	movq %rax, 0(%rsp)
+	movq %rax, 24(%rsp)
+	movq $0, 32(%rsp)
+	cmpq $11, 8(%rbx)
+	jne .Lappend_item_ready
+	movq 8(%rax), %rcx
+	movq %rcx, 24(%rsp)
+	movq 16(%rax), %rcx
+	movq %rcx, 32(%rsp)
+.Lappend_item_ready:
 	movq 8(%rbx), %rax
 	movq %rax, 8(%rsp)
 	movq 16(%rbx), %r12
+	movq %r12, 40(%rsp)
+	movq $0, 48(%rsp)
+	cmpq $11, 24(%rbx)
+	jne .Lappend_acc_ready
+	movq 8(%r12), %rax
+	movq %rax, 40(%rsp)
+	movq 16(%r12), %rax
+	movq %rax, 48(%rsp)
+.Lappend_acc_ready:
 	movq (%r12), %r13
 	xorl %r14d, %r14d
 	cmpq $0, 8(%rsp)
@@ -3025,7 +3339,13 @@ list_append:
 	cmpl $0, 16(%rsp)
 	je .Lappend_one
 	cmpq $2, 8(%rsp)
+	je .Lappend_count_go
+	cmpq $11, 8(%rsp)
 	jne .Lappend_one
+	movq 0(%rsp), %rax
+	cmpq $2, 24(%rax)
+	jne .Lappend_one
+.Lappend_count_go:
 	movq 0(%rsp), %rax
 	movq (%rax), %rcx
 	xorl %edx, %edx
@@ -3033,8 +3353,9 @@ list_append:
 	cmpq %rcx, %rdx
 	jae .Lappend_build
 	movq %rdx, %rax
+	addq 32(%rsp), %rax
 	shlq $4, %rax
-	movq 0(%rsp), %rsi
+	movq 24(%rsp), %rsi
 	cmpq $0, 24(%rsi,%rax)
 	je .Lappend_count_next
 	incq %r14
@@ -3056,9 +3377,13 @@ list_append:
 	cmpq %r13, %rcx
 	jae .Lappend_fill
 	movq %rcx, %rax
+	addq 48(%rsp), %rax
 	shlq $4, %rax
-	movq 16(%r12,%rax), %rdx
-	movq 24(%r12,%rax), %rsi
+	movq 40(%rsp), %rsi
+	movq 16(%rsi,%rax), %rdx
+	movq 24(%rsi,%rax), %rsi
+	movq %rcx, %rax
+	shlq $4, %rax
 	movq %rdx, 16(%r15,%rax)
 	movq %rsi, 24(%r15,%rax)
 	incq %rcx
@@ -3069,7 +3394,13 @@ list_append:
 	cmpl $0, 16(%rsp)
 	je .Lappend_single
 	cmpq $2, 8(%rsp)
+	je .Lappend_spread_go
+	cmpq $11, 8(%rsp)
 	jne .Lappend_single
+	movq 0(%rsp), %rax
+	cmpq $2, 24(%rax)
+	jne .Lappend_single
+.Lappend_spread_go:
 	movq 0(%rsp), %rax
 	movq (%rax), %r14
 	xorl %ecx, %ecx
@@ -3077,8 +3408,9 @@ list_append:
 	cmpq %r14, %rcx
 	jae .Lappend_done
 	movq %rcx, %rax
+	addq 32(%rsp), %rax
 	shlq $4, %rax
-	movq 0(%rsp), %rsi
+	movq 24(%rsp), %rsi
 	cmpq $0, 24(%rsi,%rax)
 	je .Lappend_spread_next
 	movq 16(%rsi,%rax), %rdx
@@ -3103,7 +3435,7 @@ list_append:
 	subq $16, %rbx
 	movq %r15, (%rbx)
 	movq $2, 8(%rbx)
-	addq $32, %rsp
+	addq $64, %rsp
 	popq %r15
 	popq %r14
 	popq %r13
@@ -3296,7 +3628,13 @@ apply_cell:
 	cmpl $0, 0(%rsp)
 	je .Lapply_bind
 	cmpq $2, 16(%rsp)
+	je .Lapply_spread_check
+	cmpq $11, 16(%rsp)
 	jne .Lapply_bind
+	movq 8(%rsp), %rax
+	cmpq $2, 24(%rax)
+	jne .Lapply_bind
+.Lapply_spread_check:
 	cmpq 16(%r13), %r14
 	jne .Lapply_bind
 	cmpq $2, 24(%r13)
@@ -3320,14 +3658,29 @@ apply_cell:
 	movq 32(%rsp), %rax
 	movq %rax, 48(%rsp)
 	movq $0, 56(%rsp)
+	movq $0, 88(%rsp)
+	cmpq $11, 16(%rsp)
+	jne .Lapply_spread_loop
+	movq 8(%rsp), %rax
+	movq 16(%rax), %rax
+	movq %rax, 88(%rsp)
+	movq 8(%rsp), %rax
+	movq 8(%rax), %rax
+	movq %rax, 96(%rsp)
+	jmp .Lapply_spread_loop
 .Lapply_spread_loop:
 	movq 8(%rsp), %rax
 	movq (%rax), %rcx
 	cmpq %rcx, 56(%rsp)
 	jae .Lapply_cur_done
 	movq 56(%rsp), %rax
+	addq 88(%rsp), %rax
 	shlq $4, %rax
 	movq 8(%rsp), %rcx
+	cmpq $11, 16(%rsp)
+	jne .Lapply_spread_present
+	movq 96(%rsp), %rcx
+.Lapply_spread_present:
 	cmpq $0, 24(%rcx,%rax)
 	je .Lapply_spread_next
 	leaq 40(%rsp), %rdi
@@ -3338,8 +3691,13 @@ apply_cell:
 	movq 48(%rsp), %rsi
 	call cell_push
 	movq 56(%rsp), %rax
+	addq 88(%rsp), %rax
 	shlq $4, %rax
 	movq 8(%rsp), %rcx
+	cmpq $11, 16(%rsp)
+	jne .Lapply_spread_elem
+	movq 96(%rsp), %rcx
+.Lapply_spread_elem:
 	movq 16(%rcx,%rax), %rdi
 	movq 24(%rcx,%rax), %rsi
 	call cell_push
@@ -3372,8 +3730,13 @@ apply_cell:
 	cmpq %rcx, 56(%rsp)
 	jae .Lapply_surplus_finish
 	movq 56(%rsp), %rax
+	addq 88(%rsp), %rax
 	shlq $4, %rax
 	movq 8(%rsp), %rcx
+	cmpq $11, 16(%rsp)
+	jne .Lapply_surplus_elem
+	movq 96(%rsp), %rcx
+.Lapply_surplus_elem:
 	movq 16(%rcx,%rax), %rdi
 	movq 24(%rcx,%rax), %rsi
 	call cell_push
@@ -3627,12 +3990,19 @@ mapapply_cell:
 	addq $32, %rbx
 	call nil_push
 	movq $0, 40(%rsp)
+	movq $0, 56(%rsp)
+	cmpq $11, 16(%rsp)
+	je .Lmap_view
 	cmpq $2, 16(%rsp)
 	je .Lmap_seq
 	cmpq $4, 16(%rsp)
 	je .Lmap_seq
 	movq $1, 48(%rsp)
 	jmp .Lmap_loop
+.Lmap_view:
+	movq 8(%rsp), %rax
+	movq 16(%rax), %rcx
+	movq %rcx, 56(%rsp)
 .Lmap_seq:
 	movq 8(%rsp), %rax
 	movq (%rax), %rax
@@ -3644,6 +4014,8 @@ mapapply_cell:
 	movq 24(%rsp), %rdi
 	movq 32(%rsp), %rsi
 	call cell_push
+	cmpq $11, 16(%rsp)
+	je .Lmap_item_seq
 	cmpq $2, 16(%rsp)
 	je .Lmap_item_seq
 	cmpq $4, 16(%rsp)
@@ -3654,8 +4026,13 @@ mapapply_cell:
 	jmp .Lmap_apply
 .Lmap_item_seq:
 	movq 40(%rsp), %rax
+	addq 56(%rsp), %rax
 	shlq $4, %rax
 	movq 8(%rsp), %rcx
+	cmpq $11, 16(%rsp)
+	jne .Lmap_item_go
+	movq 8(%rcx), %rcx
+.Lmap_item_go:
 	movq 16(%rcx,%rax), %rdi
 	movq 24(%rcx,%rax), %rsi
 	call cell_push
@@ -3688,7 +4065,7 @@ foldop_cell:
 	pushq %r13
 	pushq %r14
 	pushq %r15
-	subq $80, %rsp
+	subq $96, %rsp
 	movq %rdi, 0(%rsp)
 	movq (%rbx), %rax
 	movq %rax, 8(%rsp)
@@ -3696,12 +4073,19 @@ foldop_cell:
 	movq %rax, 16(%rsp)
 	movq $0, 40(%rsp)
 	movq $0, 56(%rsp)
+	movq $0, 80(%rsp)
+	cmpq $11, 16(%rsp)
+	je .Lfold_view
 	cmpq $2, 16(%rsp)
 	je .Lfold_seq
 	cmpq $4, 16(%rsp)
 	je .Lfold_seq
 	movq $1, 48(%rsp)
 	jmp .Lfold_loop
+.Lfold_view:
+	movq 8(%rsp), %rax
+	movq 16(%rax), %rcx
+	movq %rcx, 80(%rsp)
 .Lfold_seq:
 	movq 8(%rsp), %rax
 	movq (%rax), %rax
@@ -3710,6 +4094,8 @@ foldop_cell:
 	movq 40(%rsp), %rax
 	cmpq 48(%rsp), %rax
 	jae .Lfold_done
+	cmpq $11, 16(%rsp)
+	je .Lfold_item_seq
 	cmpq $2, 16(%rsp)
 	je .Lfold_item_seq
 	cmpq $4, 16(%rsp)
@@ -3721,8 +4107,13 @@ foldop_cell:
 	jmp .Lfold_item
 .Lfold_item_seq:
 	movq 40(%rsp), %rax
+	addq 80(%rsp), %rax
 	shlq $4, %rax
 	movq 8(%rsp), %rcx
+	cmpq $11, 16(%rsp)
+	jne .Lfold_item_go
+	movq 8(%rcx), %rcx
+.Lfold_item_go:
 	movq 16(%rcx,%rax), %rdx
 	movq %rdx, 64(%rsp)
 	movq 24(%rcx,%rax), %rdx
@@ -3838,7 +4229,7 @@ foldop_cell:
 	movq $0, (%rbx)
 	movq $0, 8(%rbx)
 .Lfold_ret:
-	addq $80, %rsp
+	addq $96, %rsp
 	popq %r15
 	popq %r14
 	popq %r13

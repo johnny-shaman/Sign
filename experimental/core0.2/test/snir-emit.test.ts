@@ -138,3 +138,47 @@ test("preeval: boundary answers decline by name, never erased", () => {
   assert.ok(starved.preevalOpen.some((o) => o.includes("resource-work")),
     starved.preevalOpen.join("; "));
 });
+
+// List walk view (2026-12-25): [x ~xs] rest on the direct
+// route is a view (base + offset + length), not a copy of
+// the remainder. Before, each step copied the remaining
+// cells into the bump arena (O(n^2) bytes, never freed):
+// sum 1..12000 exited 99 against the 1GiB arena. The seat
+// shape is unchanged; == sees the elements, = keeps
+// pointer identity (two rests are not identical, a rest
+// is itself), and a singleton rest stays a vessel.
+test("direct list walk: rest is a view, sum 1..20000 stands", () => {
+  const dir = mkdtempSync(join(tmpdir(), "snir-listview-"));
+  const run = (src: string, tag: string): string => {
+    const { prog, open } = emitSnir(src, new Set(),
+      { preevaluate: false });
+    assert.deepEqual(open, [], tag);
+    const elfPath = join(dir, tag);
+    writeFileSync(elfPath,
+      assembleElfX64(emitX64(prog, new Map()).text));
+    chmodSync(elfPath, 0o755);
+    const r = spawnSync(elfPath, [], { encoding: "utf8" });
+    assert.equal(r.status, 0, `${tag} exit ${r.status}`);
+    return r.stdout;
+  };
+  const sum = "sum: [x ~xs]?\n\txs ' 0: x + (sum xs)\n\tx\n";
+  assert.equal(run(sum + "main: sum [1 ~ 1500]~", "sum1500"),
+    "1125750\n");
+  assert.equal(run(sum + "main: sum [1 ~ 20000]~", "sum20000"),
+    "200010000\n");
+  assert.equal(run(
+    "e: [x ~xs]? ((xs == [2 3]) & 1) | 0\nmain: e [1 2 3]",
+    "view-eq"), "1\n");
+  assert.equal(run(
+    "t: [x ~xs]? xs\n" +
+    "main: (((t [1 2]) = (t [1 2])) & 1) | 0",
+    "two-rests"), "0\n");
+  assert.equal(run(
+    "g: [x ~xs]? xs ' 0\nmain: g [10 33]", "singleton-rest"),
+    "33\n");
+  assert.equal(run(
+    "s: [x ~xs]? xs\nmain: s `abc`", "str-view"), "bc\n");
+  assert.equal(run(
+    "f: [x ~xs]? [+] xs~\nmain: f [0 1 2 3]", "fold-view"),
+    "6\n");
+});
