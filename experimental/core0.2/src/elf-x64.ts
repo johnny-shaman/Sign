@@ -17,7 +17,7 @@
 const REGS: Record<string, number> = {
   rax: 0, rcx: 1, rdx: 2, rbx: 3, rsp: 4, rbp: 5, rsi: 6, rdi: 7,
   r8: 8, r9: 9, r10: 10, r11: 11, r12: 12, r13: 13, r14: 14, r15: 15,
-  eax: 0, ecx: 1, edx: 2, ebx: 3, esp: 4, ebp: 5, esi: 6, edi: 7,
+  eax: 0, ecx: 1, edx: 2, ebx: 3, esp: 4, ebp: 5, esi: 6, edi: 7, ax: 0,
   r8d: 8, r9d: 9, r10d: 10, r11d: 11, r12d: 12, r13d: 13, r14d: 14, r15d: 15,
   al: 0, cl: 1, dl: 2, bl: 3, sil: 6, dil: 7,
   r8b: 8, r9b: 9, r10b: 10, r11b: 11, r12b: 12, r13b: 13, r14b: 14, r15b: 15,
@@ -129,7 +129,7 @@ function modrm(reg: number, rm: Operand, ctx: Ctx, insnLenAfter: number): number
 
 const JCC: Record<string, number> = {
   jo: 0x80, jno: 0x81, jb: 0x82, jae: 0x83, je: 0x84, jz: 0x84,
-  jne: 0x85, jnz: 0x85, jbe: 0x86, ja: 0x87, js: 0x88, jns: 0x89,
+  jne: 0x85, jnz: 0x85, jbe: 0x86, ja: 0x87, js: 0x88, jns: 0x89, jp: 0x8a, jnp: 0x8b,
   jl: 0x8c, jge: 0x8d, jle: 0x8e, jg: 0x8f,
 };
 const ALU_RM_R: Record<string, number> = {
@@ -191,6 +191,15 @@ function encode(mn: string, ops: Operand[], ctx: Ctx): number[] {
       ...new Uint8Array(buf.buffer)];
   }
   if (mn === "cqo") return [0x48, 0x99];
+  // x87 forms for exact float remainder (fprem loop).
+  if (mn === "fprem") return [0xd9, 0xf8];
+  if (mn === "fnstsw" && a.kind === "reg" && a.reg === 0) return [0xdf, 0xe0];
+  if (mn === "sahf") return [0x9e];
+  if ((mn === "fldl" || mn === "fstpl") && a.kind === "mem") {
+    const ext = mn === "fldl" ? 0 : 3;
+    const head = [...rex(false, ext, indexOf(a), regOf(a)), 0xdd];
+    return [...head, ...modrm(ext, a, ctx, head.length + 5)];
+  }
   // SSE scalar double forms used by the SNIR runtime.
   const sseMem: Record<string, number[]> = {
     movsd: [0xf2, 0x0f, 0x10], addsd: [0xf2, 0x0f, 0x58],

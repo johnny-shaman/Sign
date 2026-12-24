@@ -83,8 +83,8 @@ test("st: assert grain is per name; a failing proposition blocks only its head",
 });
 
 test("snir-emit: unsupported shapes are named open, never silent", () => {
-  const { open } = emitSnir("main : 1 % 2");
-  assert.ok(open.some((o) => o.includes("operator %")), open.join("; "));
+  const { open } = emitSnir("main : 0x10");
+  assert.ok(open.some((o) => o.includes("literal 0x10")), open.join("; "));
   const elf = (): Uint8Array => assembleElfX64(
     "\t.text\n\t.globl _start\n_start:\n\tfrobnicate %rax\n");
   assert.throws(elf, /unsupported instruction frobnicate/u);

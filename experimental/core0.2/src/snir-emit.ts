@@ -82,7 +82,7 @@ interface Ctx {
 }
 
 const RANGE_OPS = ["~", "~+", "~-", "~*", "~/", "~^"];
-const FOLD_OPS = ["+", "-", "*", "/", "<", "<=", ">", ">=", "=", "=="];
+const FOLD_OPS = ["+", "-", "*", "/", "<", "<=", ">", ">=", "=", "==", "%"];
 const PFCMP_OPS = ["<", "<=", ">", ">=", "=", "==", "!=", "!=="];
 
 function lambdaArity(lam: Lambda): number {
@@ -222,7 +222,17 @@ class Emitter {
    *  whole in the first seat. */
   spreadMode(tree: Tree): number {
     if (tree.type === "bracket" && tree.inner.type === "construct" &&
-        tree.inner.items.length >= 2) return 1;
+        tree.inner.items.length >= 2) {
+      // A bracket row that fed a call answers the call's
+      // sequence, which stands whole in the next seat
+      // (evaluate.ts canSpread: only a vessel born from
+      // stacked elements spreads). A function-shaped term
+      // followed by another term is fed by it (R47).
+      const items = tree.inner.items;
+      const fed = items.some((item, i) =>
+        i < items.length - 1 && this.isFnShaped(item));
+      return fed ? 0 : 1;
+    }
     if (tree.type === "marked" && tree.marks.length === 1 &&
         (tree.marks[0] === "~" || tree.marks[0] === "_~")) return 2;
     return 0;
@@ -232,6 +242,8 @@ class Emitter {
     switch (tree.type) {
       case "lambda": case "pointfree": case "compose": case "unit":
         return true;
+      case "literal":
+        return tree.text.trim() === "[]";
       case "bracket": return this.isFnShaped(tree.inner);
       case "marked":
         return tree.marks.includes(",map") ||
@@ -255,6 +267,11 @@ class Emitter {
     switch (tree.type) {
       case "literal": {
         const text = tree.text.trim();
+        if (text === "[]") {
+          // The empty vessel reads as _ (identity), as in
+          // evaluate.ts; it is not an empty sequence value.
+          this.emit(["CLOSURE", `${this.identityName()}:0`], 1); return;
+        }
         if (/^-?[0-9]+$/u.test(text)) { this.emit(["LIT", Number(text)], 1); return; }
         if (/^-?[0-9]+\.[0-9]+$/u.test(text)) {
           const v = Number(text);
@@ -274,6 +291,26 @@ class Emitter {
             this.emit(["CLIT", (ch[0] as string).codePointAt(0) as number], 1);
             return;
           }
+        }
+        const uintMatch = /^(-?)0(?:r([0-9A-Fa-f]+)|b([01]+))$/u.exec(text);
+        if (uintMatch) {
+          // 0r hex / 0b binary: a UInt word. SNIR carries
+          // its magnitude as an Int cell; a word past the
+          // safe-integer range stays named open rather
+          // than rounding silently.
+          const raw = uintMatch[2] !== undefined
+            ? BigInt(`0x${uintMatch[2] as string}`)
+            : BigInt(`0b${uintMatch[3] as string}`);
+          const wrapped = raw & ((1n << 64n) - 1n);
+          const value = uintMatch[1] === "-"
+            ? (wrapped === 0n ? 0n : (1n << 64n) - wrapped)
+            : wrapped;
+          if (value <= BigInt(Number.MAX_SAFE_INTEGER)) {
+            this.emit(["LIT", Number(value)], 1); return;
+          }
+          this.ctx.open.push(
+            `${this.where}: UInt literal ${text} past SNIR safe range`);
+          this.emit(["VOID"], 1); return;
         }
         const charMatch = /^(-?)0u([0-9A-Fa-f]+)$/u.exec(text);
         if (charMatch) {
@@ -503,7 +540,7 @@ class Emitter {
   pointfreeValue(tree: Extract<Tree, { type: "pointfree" }>,
                  map: boolean): void {
     const op = tree.op;
-    const arith = ["+", "-", "*", "/"].includes(op);
+    const arith = ["+", "-", "*", "/", "%"].includes(op);
     const compare = PFCMP_OPS.includes(op);
     const range = RANGE_OPS.includes(op);
     if (!arith && !compare && !range) {
@@ -562,7 +599,7 @@ class Emitter {
         words.push(["PICK", l], ["PICK", r]);
         if (arith) {
           words.push([op === "+" ? "ADD" : op === "-" ? "SUB" :
-            op === "*" ? "MUL" : "DIV"]);
+            op === "*" ? "MUL" : op === "/" ? "DIV" : "MOD"]);
         } else if (range) {
           words.push(["RANGE", RANGE_OPS.indexOf(op)]);
         } else {
@@ -798,10 +835,10 @@ class Emitter {
       this.emit(["XORVAL"], -1);
       return;
     }
-    if (op === "+" || op === "-" || op === "*" || op === "/") {
+    if (op === "+" || op === "-" || op === "*" || op === "/" || op === "%") {
       this.expr(tree.left); this.expr(tree.right);
       this.emit([op === "+" ? "ADD" : op === "-" ? "SUB" :
-        op === "*" ? "MUL" : "DIV"], -1);
+        op === "*" ? "MUL" : op === "/" ? "DIV" : "MOD"], -1);
       return;
     }
     if (RANGE_OPS.includes(op)) {
@@ -814,9 +851,65 @@ class Emitter {
       this.get({ ...tree, op: "'", left: tree.right, right: tree.left });
       return;
     }
-    if (op === "!=" || op === "!==") {
+    if ((op === "!=" || op === "!==") &&
+        !(tree.left.type === "infix" &&
+          ["<", "<=", ">", ">="].includes(tree.left.op))) {
       this.expr(tree.left); this.expr(tree.right);
       this.emit(["PFCMP", PFCMP_OPS.indexOf(op) << 3], -1);
+      return;
+    }
+    if (["<", "<=", ">", ">=", "=", "==", "!=", "!=="].includes(op) &&
+        tree.left.type === "infix" &&
+        ["<", "<=", ">", ">="].includes(tree.left.op)) {
+      // Three-term magnitude chain ((a cmp b) cmp c): the
+      // middle stands when both links hold, !_ otherwise
+      // (evaluate.ts V6). It is not (a cmp b) as a value
+      // compared against c. A non-magnitude outer operator
+      // in this position holds for no values.
+      const base = this.height;
+      this.expr(tree.left.left);
+      this.expr(tree.left.right);
+      this.expr(tree.right);
+      if (!["<", "<=", ">", ">="].includes(op)) {
+        this.emit(["DROP"], -1); this.emit(["DROP"], -1);
+        this.emit(["DROP"], -1); this.emit(["VOID"], 1);
+        return;
+      }
+      const kernel = (o: string): void => {
+        if (o === ">" || o === ">=") {
+          this.emit(["PICK", 1], 1); this.emit(["PICK", 3], 1);
+        } else {
+          this.emit(["PICK", 2], 1); this.emit(["PICK", 2], 1);
+        }
+        this.emit([o === "<" || o === ">" ? "LT" : "LE"], -1);
+      };
+      kernel(tree.left.op);
+      kernel(op);
+      // Stack: a b c k1 k2. Both kernels must be present
+      // and nonzero; the answer is b.
+      this.emit(["DUP"], 1); this.emit(["PRESENT"], 0);
+      const jzVoid2 = this.emit(["JZ", -1], -1);
+      const jzFalse2 = this.emit(["JZ", -1], -1);
+      this.emit(["DUP"], 1); this.emit(["PRESENT"], 0);
+      const jzVoid1 = this.emit(["JZ", -1], -1);
+      const jzFalse1 = this.emit(["JZ", -1], -1);
+      this.emit(["DROP"], -1); // c
+      this.emit(["SWAP"], 0); this.emit(["DROP"], -1); // a
+      const jmp = this.emit(["JMP", -1], 0);
+      const endJumps = [jmp];
+      const cleanup = (at: number, depth: number): void => {
+        this.patch(at, this.here());
+        this.height = base + depth;
+        for (let i = 0; i < depth; i++) this.emit(["DROP"], -1);
+        this.emit(["VOID"], 1);
+        endJumps.push(this.emit(["JMP", -1], 0));
+      };
+      cleanup(jzVoid2, 5);
+      cleanup(jzFalse2, 4);
+      cleanup(jzVoid1, 4);
+      cleanup(jzFalse1, 3);
+      for (const j of endJumps) this.patch(j, this.here());
+      this.height = base + 1;
       return;
     }
     if (["<", "<=", ">", ">=", "=", "=="].includes(op)) {
@@ -856,17 +949,19 @@ class Emitter {
         return true;
       }
       if (k.type === "marked" && k.marks.length === 1) {
-        const at = intOf(k.core);
-        if (at !== undefined && k.marks[0] === "_~") {
+        if (k.marks[0] === "_~") {
+          // k~ : the slice from k to the end, k computed
+          // or literal (evaluate.ts dynamic bound).
           this.expr(tree.left);
-          this.emit(["LIT", at], 1);
+          this.expr(k.core);
           this.emit(["VOID"], 1);
           this.emit(["SLICE"], -2);
           return true;
         }
-        if (at !== undefined && k.marks[0] === "~") {
+        if (k.marks[0] === "~") {
+          // ~k : the one-position vessel at k.
           this.expr(tree.left);
-          this.emit(["LIT", at], 1);
+          this.expr(k.core);
           this.emit(["GETONE"], -1);
           return true;
         }
@@ -895,14 +990,32 @@ class Emitter {
           return true;
         }
         if (inner.type === "infix" && inner.op === "~") {
-          const a = intOf(inner.left); const b = intOf(inner.right);
-          if (a !== undefined && b !== undefined) {
-            this.expr(tree.left);
-            this.emit(["LIT", a], 1);
-            this.emit(["LIT", b], 1);
-            this.emit(["SLICE"], -2);
-            return true;
-          }
+          // [i ~ j] : a slice key with computed bounds;
+          // a bound that is not an Int names no place
+          // (SLICE answers !_ for a non-number bound).
+          this.expr(tree.left);
+          this.expr(inner.left);
+          this.expr(inner.right);
+          this.emit(["SLICE"], -2);
+          return true;
+        }
+        if (inner.type === "pointfree" && inner.op === "~" &&
+            inner.args.length === 1) {
+          // [i ~] : the slice from i to the end.
+          this.expr(tree.left);
+          this.expr(inner.args[0] as Tree);
+          this.emit(["VOID"], 1);
+          this.emit(["SLICE"], -2);
+          return true;
+        }
+        if (inner.type === "name" && this.locals.includes(inner.text)) {
+          // [i] with i a bound local: the computed
+          // one-position vessel (R79). A bare name that
+          // is not a local keeps the field reading below.
+          this.expr(tree.left);
+          this.expr(inner);
+          this.emit(["GETONE"], -1);
+          return true;
         }
         if (inner.type === "marked") return keyForm(inner);
       }

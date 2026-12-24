@@ -184,7 +184,7 @@ function annotate(
       if (VESSEL.has(baseSeat(s))) mode = "typed";
       else { open.push(`${where}: EMPTY of ${s}`); mode = "cell"; }
       stack.push("Int");
-    } else if (["ADD", "SUB", "MUL", "DIV", "LT", "LE", "EQ", "DEQ"].includes(op)) {
+    } else if (["ADD", "SUB", "MUL", "DIV", "MOD", "LT", "LE", "EQ", "DEQ"].includes(op)) {
       const b = pop(); const a = pop();
       const ba = baseSeat(a); const bb = baseSeat(b);
       const maybe = isMaybe(a) || isMaybe(b);
@@ -215,6 +215,7 @@ function annotate(
       } else if (compare) {
         const orderable =
           (ba === "Int" && bb === "Int") || (ba === "Char" && bb === "Char") ||
+          (ba === "Int" && bb === "Char") || (ba === "Char" && bb === "Int") ||
           (ba === "Str" && bb === "Str") ||
           ((ba === "Float" || bb === "Float") && NUMERIC.has(ba) && NUMERIC.has(bb));
         if ((op === "LT" || op === "LE") && !orderable) {
@@ -233,7 +234,7 @@ function annotate(
                  (op === "ADD" || op === "SUB")) result = "Char";
         else result = "Int";
         stack.push(maybe ? maybeSeat(result) : result);
-        mode = !maybe && op !== "DIV" &&
+        mode = !maybe && op !== "DIV" && op !== "MOD" &&
           ((ba === "Int" && bb === "Int") ||
            (ba === "Float" && bb === "Float")) ? "typed" : "cell";
         kind = ba === "Float" ? "float" : "int";
@@ -534,6 +535,15 @@ export function emitX64(
       lines.push(`${prefix}_${i}:`);
       const u = uid++;
       const pushLit = (value: string, tag: number): void => {
+        const n = Number(value);
+        if (Number.isInteger(n) && (n < -2147483648 || n > 2147483647)) {
+          // A word past i32 rides movabsq imm64; the ELF
+          // assembler refuses a bare movq imm64 by name.
+          lines.push("\tsubq $16, %rbx",
+            `\tmovabsq $${value}, %rax`, "\tmovq %rax, (%rbx)",
+            `\tmovq $${tag}, 8(%rbx)`);
+          return;
+        }
         lines.push("\tsubq $16, %rbx", `\tmovq $${value}, (%rbx)`,
           `\tmovq $${tag}, 8(%rbx)`);
       };
@@ -570,7 +580,7 @@ export function emitX64(
         lines.push("\tcall tail_cell");
       } else if (op === "EMPTY") {
         lines.push("\tcall empty_cell");
-      } else if (["ADD", "SUB", "MUL", "DIV", "LT", "LE", "EQ", "DEQ"].includes(op)) {
+      } else if (["ADD", "SUB", "MUL", "DIV", "MOD", "LT", "LE", "EQ", "DEQ"].includes(op)) {
         if (mode === "typed" && kind === "float") {
           // Pin-closed Float seat: SSE payload arithmetic.
           // A non-finite result is !_ (no silent infinity).
@@ -609,7 +619,7 @@ export function emitX64(
           lines.push("\taddq $16, %rbx", "\tmovq %rax, (%rbx)",
             "\tmovq $1, 8(%rbx)");
         } else {
-          const code = ["ADD", "SUB", "LT", "MUL", "EQ", "DIV", "LE", "DEQ"]
+          const code = ["ADD", "SUB", "LT", "MUL", "EQ", "DIV", "LE", "DEQ", "MOD"]
             .indexOf(op);
           lines.push(`\tmovl $${code}, %edi`, "\tcall arith_cell");
         }
@@ -1188,7 +1198,7 @@ deep_eq:
 	popq %r12
 	ret
 # arith_cell: %edi = 0 add, 1 sub, 2 lt, 3 mul, 4 eq (=),
-# 5 div, 6 le, 7 deq (==). Pop b, a; push result. Open
+# 5 div, 6 le, 7 deq (==), 8 mod. Pop b, a; push result. Open
 # seats ride as tagged Cells; the surviving-side law holds
 # for arithmetic, comparisons on !_ answer !_.
 arith_cell:
@@ -1276,21 +1286,31 @@ arith_cell:
 	je .Larith_sub
 	cmpl $3, %r12d
 	je .Larith_mul
-	# div: truncates toward zero; /0 and INT_MIN/-1 are !_
+	# div/mod: truncates toward zero; /0 is !_, and
+	# INT_MIN/-1 is !_ for div but 0 for mod (no trap).
 	testq %rax, %rax
 	jz .Larith_void
 	cmpq $-1, %rax
 	jne .Larith_dodiv
 	movabsq $-9223372036854775808, %r10
 	cmpq %r10, %rdx
-	je .Larith_void
+	jne .Larith_dodiv
+	cmpl $8, %r12d
+	jne .Larith_void
+	xorl %r10d, %r10d
+	jmp .Larith_birth
 .Larith_dodiv:
 	movq %rdx, %r10
 	movq %rax, %r11
 	movq %r10, %rax
 	cqo
 	idivq %r11
+	cmpl $8, %r12d
+	je .Larith_mod_done
 	movq %rax, %r10
+	jmp .Larith_birth
+.Larith_mod_done:
+	movq %rdx, %r10
 	jmp .Larith_birth
 .Larith_add:
 	movq %rdx, %r10
@@ -1342,9 +1362,8 @@ arith_cell:
 	movq $1, %r11
 	jmp .Larith_done
 .Larith_order:
-	# Order only within Int or within Char.
-	cmpq %rcx, %rsi
-	jne .Larith_void
+	# Magnitude order: Int by value, Char by code, beside
+	# each other as within each kind.
 	cmpl $2, %r12d
 	je .Larith_setlt
 	cmpq %rax, %rdx
@@ -1397,6 +1416,8 @@ arith_cell:
 	je .Larith_feq
 	cmpl $5, %r12d
 	je .Larith_fdiv
+	cmpl $8, %r12d
+	je .Larith_fmod
 	cmpl $0, %r12d
 	je .Larith_fadd
 	cmpl $1, %r12d
@@ -1414,6 +1435,24 @@ arith_cell:
 	ucomisd %xmm2, %xmm1
 	je .Larith_void
 	divsd %xmm1, %xmm0
+	jmp .Larith_fresult
+.Larith_fmod:
+	xorpd %xmm2, %xmm2
+	ucomisd %xmm2, %xmm1
+	je .Larith_void
+	# Exact remainder: x87 fprem until C2 clears.
+	movsd %xmm1, -16(%rsp)
+	movsd %xmm0, -8(%rsp)
+	fldl -16(%rsp)
+	fldl -8(%rsp)
+.Larith_fprem:
+	fprem
+	fnstsw %ax
+	sahf
+	jp .Larith_fprem
+	fstpl -8(%rsp)
+	fstpl -16(%rsp)
+	movsd -8(%rsp), %xmm0
 .Larith_fresult:
 	movq %xmm0, %r10
 	movq %r10, %rcx
@@ -2330,7 +2369,11 @@ slice_cell:
 	je .Lslice_scalarlen
 	cmpq $5, %rax
 	je .Lslice_scalarlen
-	jmp .Lslice_void
+	cmpq $8, %rax
+	jne .Lslice_void
+	cmpl $2, %ebp
+	jne .Lslice_void
+	jmp .Lslice_empty_vessel
 .Lslice_seqlen:
 	movq 48(%rsp), %rax
 	movq (%rax), %rax
@@ -2438,7 +2481,17 @@ slice_cell:
 	cmpl $4, %ebp
 	je .Lslice_build_seq
 	cmpl $2, %ebp
-	je .Lslice_build_seq
+	jne .Lslice_single_elem
+	# Spread of a scalar stands itself (SNIR sliceValue
+	# mode 2); only a vessel target keeps the vessel.
+	cmpq $1, 56(%rsp)
+	je .Lslice_single_elem
+	cmpq $3, 56(%rsp)
+	je .Lslice_single_elem
+	cmpq $5, 56(%rsp)
+	je .Lslice_single_elem
+	jmp .Lslice_build_seq
+.Lslice_single_elem:
 	movq 8(%rsp), %r12
 	call slice_elem
 	movq %rax, (%rbx)
@@ -3567,7 +3620,7 @@ mapapply_cell:
 	popq %r12
 	ret
 # foldop_cell: %edi = fold op (0 + 1 - 2 * 3 / 4 < 5 <=
-# 6 > 7 >= 8 = 9 ==). Top arg -> folded value in place.
+# 6 > 7 >= 8 = 9 == 10 %). Top arg -> folded value in place.
 foldop_cell:
 	pushq %r12
 	pushq %r13
@@ -3615,6 +3668,8 @@ foldop_cell:
 .Lfold_item:
 	cmpl $3, 0(%rsp)
 	jbe .Lfold_arith
+	cmpl $10, 0(%rsp)
+	je .Lfold_arith
 	cmpq $0, 72(%rsp)
 	je .Lfold_next
 	cmpq $0, 56(%rsp)
@@ -3677,6 +3732,8 @@ foldop_cell:
 	je .Lfold_op1
 	cmpl $2, %edi
 	je .Lfold_op3
+	cmpl $10, %edi
+	je .Lfold_op8
 	movl $5, %edi
 	jmp .Lfold_op_go
 .Lfold_op0:
@@ -3687,6 +3744,9 @@ foldop_cell:
 	jmp .Lfold_op_go
 .Lfold_op3:
 	movl $3, %edi
+	jmp .Lfold_op_go
+.Lfold_op8:
+	movl $8, %edi
 .Lfold_op_go:
 	call arith_cell
 	movq (%rbx), %rax
@@ -4074,7 +4134,7 @@ float_9e12:
 	.bss
 	.align 16
 arena:
-	.skip 16777216
+	.skip 1073741824
 arena_end:
 	.align 16
 vstack:
@@ -4138,19 +4198,19 @@ export function emitLlvm(
       else if (op === "HEAD") lines.push("  call void @head_cell()");
       else if (op === "TAIL") lines.push("  call void @tail_cell()");
       else if (op === "EMPTY") lines.push("  call void @empty_cell()");
-      else if (["ADD", "SUB", "MUL", "DIV", "LT", "LE", "EQ", "DEQ"].includes(op)) {
+      else if (["ADD", "SUB", "MUL", "DIV", "MOD", "LT", "LE", "EQ", "DEQ"].includes(op)) {
         if (mode === "typed" && kind === "float") {
           const h = { ADD: "add_float", SUB: "sub_float", MUL: "mul_float",
             LT: "lt_float", LE: "le_float", EQ: "eq_float", DEQ: "eq_float",
-            DIV: "div_float" }[op] as string;
+            DIV: "div_float", MOD: "mod_float" }[op] as string;
           lines.push(`  call void @${h}()`);
         } else if (mode === "typed") {
           const h = { ADD: "add_int", SUB: "sub_int", MUL: "mul_int",
             LT: "lt_int", LE: "le_int", EQ: "eq_int", DEQ: "eq_int",
-            DIV: "div_int" }[op] as string;
+            DIV: "div_int", MOD: "mod_int" }[op] as string;
           lines.push(`  call void @${h}()`);
         } else {
-          const code = ["ADD", "SUB", "LT", "MUL", "EQ", "DIV", "LE", "DEQ"]
+          const code = ["ADD", "SUB", "LT", "MUL", "EQ", "DIV", "LE", "DEQ", "MOD"]
             .indexOf(op);
           lines.push(`  call void @arith_cell(i64 ${code})`);
         }
@@ -4258,7 +4318,7 @@ const LLVM_RUNTIME = `
 %Next = type { i64, i1 }
 @stack = global [4096 x %Cell] zeroinitializer
 @sp = global i64 0
-@arena = global [16777216 x i8] zeroinitializer
+@arena = global [1073741824 x i8] zeroinitializer
 @heap = global i64 0
 @fmt = private unnamed_addr constant [6 x i8] c"%lld\\0A\\00"
 @fmt_float = private unnamed_addr constant [15 x i8] c"%s%lld.%06lld\\0A\\00"
@@ -4317,7 +4377,7 @@ entry:
   %aligned = and i64 %s15, -16
   %nh = add i64 %h, %aligned
   store i64 %nh, ptr @heap
-  %p = getelementptr [16777216 x i8], ptr @arena, i64 0, i64 %h
+  %p = getelementptr [1073741824 x i8], ptr @arena, i64 0, i64 %h
   ret ptr %p
 }
 define internal void @list_new(i64 %n, i64 %tag) {
@@ -5150,6 +5210,7 @@ floatcase:
     i64 1, label %fsub
     i64 3, label %fmul
     i64 5, label %fdiv
+    i64 8, label %fmod
     i64 2, label %flt
     i64 6, label %fle
     i64 4, label %feq
@@ -5173,6 +5234,13 @@ fdiv:
 dodiv:
   %fquot = fdiv double %fa, %fb
   call void @push_float_result(double %fquot)
+  ret void
+fmod:
+  %fbzero2 = fcmp oeq double %fb, 0.000000e+00
+  br i1 %fbzero2, label %void, label %domod
+domod:
+  %frem = frem double %fa, %fb
+  call void @push_float_result(double %frem)
   ret void
 flt:
   %fltb = fcmp olt double %fa, %fb
@@ -5198,6 +5266,7 @@ intcase:
     i64 1, label %isub
     i64 3, label %imul
     i64 5, label %idiv
+    i64 8, label %imod
     i64 2, label %iorder
     i64 6, label %iorder
     i64 4, label %ieq
@@ -5223,8 +5292,21 @@ idivcheck:
 doidiv:
   %iquot = sdiv i64 %av, %bv
   br label %birth
+imod:
+  %bzero2 = icmp eq i64 %bv, 0
+  br i1 %bzero2, label %void, label %imodcheck
+imodcheck:
+  %bneg2 = icmp eq i64 %bv, -1
+  %amin2 = icmp eq i64 %av, -9223372036854775808
+  %badmod = and i1 %bneg2, %amin2
+  br i1 %badmod, label %modzero, label %doimod
+modzero:
+  br label %birth
+doimod:
+  %irem = srem i64 %av, %bv
+  br label %birth
 birth:
-  %result = phi i64 [%isum, %iadd], [%idiff, %isub], [%iprod, %imul], [%iquot, %doidiv]
+  %result = phi i64 [%isum, %iadd], [%idiff, %isub], [%iprod, %imul], [%iquot, %doidiv], [0, %modzero], [%irem, %doimod]
   %achar = icmp eq i64 %at, 5
   %bchar = icmp eq i64 %bt, 5
   %onechar = xor i1 %achar, %bchar
@@ -5243,9 +5325,6 @@ intresult:
   call void @push(i64 %result, i64 1)
   ret void
 iorder:
-  %sametag = icmp eq i64 %at, %bt
-  br i1 %sametag, label %ordergo, label %void
-ordergo:
   %islt = icmp eq i64 %op, 2
   %ltb = icmp slt i64 %av, %bv
   %leb = icmp sle i64 %av, %bv
@@ -5359,6 +5438,11 @@ entry:
   call void @arith_cell(i64 5)
   ret void
 }
+define internal void @mod_int() {
+entry:
+  call void @arith_cell(i64 8)
+  ret void
+}
 define internal void @lt_int() {
 entry:
   %b = call %Cell @pop()
@@ -5431,6 +5515,11 @@ entry:
 define internal void @div_float() {
 entry:
   call void @arith_cell(i64 5)
+  ret void
+}
+define internal void @mod_float() {
+entry:
+  call void @arith_cell(i64 8)
   ret void
 }
 define internal void @lt_float() {
@@ -5975,6 +6064,7 @@ length:
     i64 1, label %scalarlen
     i64 3, label %scalarlen
     i64 5, label %scalarlen
+    i64 8, label %empty
   ]
 seqlen:
   %obj = inttoptr i64 %tv to ptr
@@ -6045,6 +6135,9 @@ lastcalc:
   %span = select i1 %spanneg, i64 %spanabs, i64 %span0
   %count = add i64 %span, 1
   %ttag = load i64, ptr %ttp
+  %isinttag = icmp eq i64 %ttag, 1
+  %isfloattag = icmp eq i64 %ttag, 3
+  %ischartag = icmp eq i64 %ttag, 5
   %tv2b = load i64, ptr %tvp
   %terms2 = load ptr, ptr %termsp
   %isstruct = icmp eq i64 %ttag, 6
@@ -6064,7 +6157,12 @@ checksingle:
   %iscount1 = icmp eq i64 %count, 1
   %ism4 = icmp eq i64 %mode, 4
   %ism2 = icmp eq i64 %mode, 2
-  %vessel = or i1 %ism4, %ism2
+  %isscalar = or i1 %isinttag, %isfloattag
+  %isscalar2 = or i1 %isscalar, %ischartag
+  %scalarspread = and i1 %ism2, %isscalar2
+  %vessel0 = or i1 %ism4, %ism2
+  %notscalarspread = xor i1 %scalarspread, true
+  %vessel = and i1 %vessel0, %notscalarspread
   %singleok = and i1 %iscount1, %vessel
   %dosingle = xor i1 %iscount1, %singleok
   br i1 %dosingle, label %single, label %buildseq
@@ -6121,8 +6219,10 @@ emptycheck:
   %eislist = icmp eq i64 %ett, 2
   %eisstr = icmp eq i64 %ett, 4
   %eisrange = icmp eq i64 %ett, 7
+  %eisfn = icmp eq i64 %ett, 8
   %eok0 = or i1 %eislist, %eisstr
-  %eok = or i1 %eok0, %eisrange
+  %eok1 = or i1 %eok0, %eisrange
+  %eok = or i1 %eok1, %eisfn
   br i1 %eok, label %emptylist, label %void
 emptylist:
   %eobj = call ptr @alloc(i64 16)
@@ -6948,7 +7048,9 @@ itemsingle:
   br label %itemhave
 itemhave:
   %item = phi %Cell [%itemseqv, %itemseq], [%arg, %itemsingle]
-  %arithop = icmp sle i64 %op, 3
+  %arithle = icmp sle i64 %op, 3
+  %arithmod = icmp eq i64 %op, 10
+  %arithop = or i1 %arithle, %arithmod
   br i1 %arithop, label %arithcase, label %cmpcase
 arithcase:
   %started = load i1, ptr %startedp
@@ -6964,7 +7066,9 @@ arithgo:
   %code1 = select i1 %isadd, i64 0, i64 5
   %code2 = select i1 %issub, i64 1, i64 %code1
   %code3 = select i1 %ismul, i64 3, i64 %code2
-  call void @arith_cell(i64 %code3)
+  %ismod = icmp eq i64 %op, 10
+  %code4 = select i1 %ismod, i64 8, i64 %code3
+  call void @arith_cell(i64 %code4)
   %nacc = call %Cell @pop()
   store %Cell %nacc, ptr %accp
   br label %next

@@ -42,6 +42,22 @@ const CELLS: [string, string, (number | string)[], string][] = [
     [3], "3\n"],
   ["eq-identity", "main : ([1 2] = [1 2]) | 9", [9], "9\n"],
   ["unicode", "main : `あいう` ' 1", ["い"], "い\n"],
+  // Compiled-proposition cells (2026-12-24): the forms
+  // the whole-selfhost *.st run needed in SNIR/ELF.
+  ["mod-int", "main : -7 % 3", [-1], "-1\n"],
+  ["mod-float", "main : 7.5 % 2", [1.5], "1.500000\n"],
+  ["mod-zero-survival", "main : (7 % 0) | 9", [9], "9\n"],
+  ["empty-vessel-id", "main : [] 5", [5], "5\n"],
+  ["magnitude-chain", "main : 0 <= 5 < 64", [5], "5\n"],
+  ["magnitude-chain-fail", "main : (64 <= 5 < 64) | 9", [9], "9\n"],
+  ["char-int-magnitude", "main : 0u41 <= 65 <= 0u5A", [65], "65\n"],
+  ["uint-literal", "main : 0rFFFFFFFF % 16", [15], "15\n"],
+  ["dynamic-slice",
+    "f : [~s] i j ? (s ' [i ~ j]) ' 1\nmain : f [65 66 67] 0 2",
+    [66], "66\n"],
+  ["dynamic-one",
+    "f : [~s] i ? (s ' [i]) ' 0\nmain : f [65 66] 1",
+    [66], "66\n"],
 ];
 
 test("snir-subset: string/float/range/struct agree on all paths", (t) => {
@@ -91,19 +107,17 @@ test("snir-subset: Float and Str pins assert as CALL stack effects", () => {
 });
 
 test("snir-subset: outside forms stay named open", () => {
-  assert.ok(emitSnir("main : 1 % 2").open
-    .some((o) => o.includes("operator %")));
+  // % closed in the compiled-proposition slice.
+  assert.deepEqual(emitSnir("main : 1 % 2").open, []);
   // Partial application closed in the capture slice: the
   // leftover mouth is a function value, no open form.
   assert.deepEqual(emitSnir("f : x y ? x + y\nmain : (f 1) 2").open, []);
   assert.ok(emitSnir("pt :\n\ty : x + 1\n\tx : 3\nmain : pt ' y").open
     .some((o) => o.includes("forward/cyclic field")));
-  // Char beside Int has no order reading: the kernel answers
-  // !_ (witness falls through), and the seat is named open.
+  // Char beside Int orders by magnitude (the Char by
+  // its code), as evaluate.ts reads it.
   const { prog } = emitSnir("main : (\\a < 98) | 9");
   const io = { log: [] as (number | string)[] };
   runForth(prog, io);
-  assert.deepEqual(io.log, [9]);
-  assert.ok(emitX64(prog, new Map()).open
-    .some((o) => o.includes("order over Char and Int")));
+  assert.deepEqual(io.log, ["a"]);
 });

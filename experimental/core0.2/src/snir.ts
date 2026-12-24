@@ -403,6 +403,7 @@ function arith(op: string, a: Value, b: Value): Value {
     else if (op === "-") n = fa - fb;
     else if (op === "*") n = fa * fb;
     else if (op === "/") { if (fb === 0) return "void"; n = fa / fb; }
+    else if (op === "%") { if (fb === 0) return "void"; n = fa % fb; }
     else return "void";
     return Number.isFinite(n) ? { kind: "float", value: n } : "void";
   }
@@ -415,6 +416,9 @@ function arith(op: string, a: Value, b: Value): Value {
   else if (op === "/") {
     if (nb === 0) return "void";
     n = Math.trunc(na / nb); // truncates toward zero
+  } else if (op === "%") {
+    if (nb === 0) return "void";
+    n = na % nb; // remainder sign follows the dividend
   } else return "void";
   // Shifting one char by a number (+ or -) gives a char;
   // every other combination gives a number.
@@ -438,10 +442,13 @@ function compareText(a: string, b: string): number {
 }
 
 function orderOf(a: Value, b: Value): number | undefined {
-  if (typeof a === "number" && typeof b === "number") {
-    return a < b ? -1 : a > b ? 1 : 0;
+  // Magnitude order: an Int by value, a Char by code,
+  // beside each other as within each kind (evaluate.ts).
+  if ((typeof a === "number" || isChar(a)) &&
+      (typeof b === "number" || isChar(b))) {
+    const na = numOf(a) as number; const nb = numOf(b) as number;
+    return na < nb ? -1 : na > nb ? 1 : 0;
   }
-  if (isChar(a) && isChar(b)) return a.code < b.code ? -1 : a.code > b.code ? 1 : 0;
   if (isStr(a) && isStr(b)) return compareText(a.text, b.text);
   if (isFloat(a) || isFloat(b)) {
     const na = numOf(a); const nb = numOf(b);
@@ -598,7 +605,7 @@ export function lispSize(node: unknown): number {
 // Word = [opcode, operand?]. A vessel is one stack cell.
 // Vocabulary (2026-12-24 extensions in the later blocks):
 //   LIT VOID NIL LIST DUP SWAP DROP HEAD TAIL EMPTY
-//   ADD SUB MUL DIV LT LE EQ(=) DEQ(==) NEG
+//   ADD SUB MUL DIV MOD LT LE EQ(=) DEQ(==) NEG
 //   PICK SLIDE PRESENT GET JMP JZ CALL RET HALT EMIT
 //   FLIT <float> CLIT <codepoint> STRMAKE <n char cells>
 //   STRUCT <n (id,value) pairs> GETFIELD <field id>
@@ -628,7 +635,7 @@ export function lispSize(node: unknown): number {
 //   MAPAPPLY (fn arg)  map: apply to each item (a sequence's
 //     items, a string's chars, else the thing itself),
 //     !_ answers drop, one answer stands alone
-//   FOLDOP <op code into + - * / < <= > >= = ==>
+//   FOLDOP <op code into + - * / < <= > >= = == %>
 //   PFCMP <packed> (l r)  point-free / negation comparison
 //     witness: op<<3 | pointfree<<2 | missingRight<<1 | unit
 //   ROWSTEP <packed> (accList item)  one term onto a row
@@ -650,7 +657,7 @@ export interface ForthProgram {
   fns?: Map<string, FnInfo>;
 }
 
-const FOLD_OPS = ["+", "-", "*", "/", "<", "<=", ">", ">=", "=", "=="];
+const FOLD_OPS = ["+", "-", "*", "/", "<", "<=", ">", ">=", "=", "==", "%"];
 const PFCMP_OPS = ["<", "<=", ">", ">=", "=", "==", "!=", "!=="];
 
 export function runForth(prog: ForthProgram, io: Io): Value {
@@ -710,10 +717,12 @@ export function runForth(prog: ForthProgram, io: Io): Value {
       } else if (op === "HEAD") stack.push(headValue(pop()));
       else if (op === "TAIL") stack.push(tailValue(pop()));
       else if (op === "EMPTY") stack.push(emptyValue(pop()));
-      else if (op === "ADD" || op === "SUB" || op === "MUL" || op === "DIV") {
+      else if (op === "ADD" || op === "SUB" || op === "MUL" ||
+               op === "DIV" || op === "MOD") {
         const b = pop();
         stack.push(arith(
-          op === "ADD" ? "+" : op === "SUB" ? "-" : op === "MUL" ? "*" : "/",
+          op === "ADD" ? "+" : op === "SUB" ? "-" : op === "MUL" ? "*" :
+          op === "DIV" ? "/" : "%",
           pop(), b));
       } else if (op === "LT" || op === "LE" || op === "EQ" || op === "DEQ") {
         const b = pop();
@@ -881,7 +890,7 @@ export function runForth(prog: ForthProgram, io: Io): Value {
       : isStr(a) ? [...a.text].map((c) =>
           ({ kind: "char", code: c.codePointAt(0) as number }) as Value)
       : [a];
-    if (["+", "-", "*", "/"].includes(op)) {
+    if (["+", "-", "*", "/", "%"].includes(op)) {
       let acc: Value = "void";
       let started = false;
       for (const item of items) {
@@ -1062,6 +1071,7 @@ const EFFECTS: Record<string, { in: Seat[]; out: Seat[] }> = {
   SUB: { in: ["Int", "Int"], out: ["Int"] },
   MUL: { in: ["Int", "Int"], out: ["Int"] },
   DIV: { in: ["Int", "Int"], out: ["Int"] },
+  MOD: { in: ["Int", "Int"], out: ["Int"] },
   LT: { in: ["Int", "Int"], out: ["Int"] },
   LE: { in: ["Int", "Int"], out: ["Int"] },
   EQ: { in: ["Int", "Int"], out: ["Int"] },

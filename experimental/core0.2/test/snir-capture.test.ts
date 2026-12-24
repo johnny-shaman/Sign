@@ -138,6 +138,6 @@ test("snir-capture: boundary forms stay named open", () => {
     []);
   assert.ok(emitSnir("main : [< `b`] `a`").open
     .some((o) => o.includes("point-free comparison over non-Int")));
-  assert.ok(emitSnir("main : 1 % 2").open
-    .some((o) => o.includes("operator %")));
+  // % closed in the compiled-proposition slice.
+  assert.deepEqual(emitSnir("main : 1 % 2").open, []);
 });
