@@ -262,6 +262,19 @@ export type ReadRow =
  *  always unresolved: for now a package is used by the
  *  `@~` spread only, and `note` says so where that —
  *  not a missing source — is why nothing resolved. */
+/** A package source the host hands in by name. Async IO
+ *  (2026-12-24): the source may not have arrived yet —
+ *  an object whose `arrived` is undefined while the
+ *  library file is still being read, the source text
+ *  once it lands. Reading a program against a pending
+ *  package spreads nothing and records the import
+ *  unresolved with a not-yet note, named — the same
+ *  answer as forcing an async ask before arrival
+ *  (!_), at the library-loading seat. The host re-reads
+ *  after delivery; nothing blocks. */
+export type ImportSource = string | { readonly arrived: string | undefined };
+export type ImportSources = ReadonlyMap<string, ImportSource>;
+
 export interface ImportRecord {
   readonly name: string;
   readonly resolved: boolean;
@@ -2043,7 +2056,7 @@ function rewriteDynKeys(
   }
 }
 
-export function readProgram(source: string, header?: ReadonlyMap<string, HeaderSig>, options?: { imports?: ReadonlyMap<string, string>; resolving?: ReadonlySet<string> }): ReadResult {
+export function readProgram(source: string, header?: ReadonlyMap<string, HeaderSig>, options?: { imports?: ImportSources; resolving?: ReadonlySet<string> }): ReadResult {
   const priorOperators = activeOperators;
   activeOperators = DEFAULT_OPERATORS;
   try {
@@ -2053,7 +2066,7 @@ export function readProgram(source: string, header?: ReadonlyMap<string, HeaderS
   }
 }
 
-function readProgramInner(source: string, header?: ReadonlyMap<string, HeaderSig>, options?: { imports?: ReadonlyMap<string, string>; resolving?: ReadonlySet<string> }): ReadResult {
+function readProgramInner(source: string, header?: ReadonlyMap<string, HeaderSig>, options?: { imports?: ImportSources; resolving?: ReadonlySet<string> }): ReadResult {
   const definitions = new Map<string, DefEntry>();
   const lines: ReadLine[] = [];
   const rows: ReadRow[] = [];
@@ -2485,19 +2498,22 @@ function readProgramInner(source: string, header?: ReadonlyMap<string, HeaderSig
    *  per program; undefined when it does not. A package
    *  that (transitively) names itself is left
    *  unresolved rather than read forever. */
-  const pkgCache = new Map<string, ReadResult | undefined>();
-  const readPackage = (pkgName: string): ReadResult | undefined => {
+  const pkgCache = new Map<string, { pkg: ReadResult | undefined; pending: boolean }>();
+  const readPackage = (pkgName: string): { pkg: ReadResult | undefined; pending: boolean } => {
     if (!pkgCache.has(pkgName)) {
-      const pkgSource = options?.imports?.get(pkgName);
+      const handed = options?.imports?.get(pkgName);
+      const pkgSource = typeof handed === "string" ? handed : handed?.arrived;
       const resolving = options?.resolving ?? new Set<string>();
-      pkgCache.set(
-        pkgName,
-        pkgSource !== undefined && !resolving.has(pkgName)
-          ? readProgram(pkgSource, header, { imports: options?.imports as ReadonlyMap<string, string>, resolving: new Set([...resolving, pkgName]) })
+      pkgCache.set(pkgName, {
+        pkg: pkgSource !== undefined && !resolving.has(pkgName)
+          ? readProgram(pkgSource, header, { imports: options?.imports as ImportSources, resolving: new Set([...resolving, pkgName]) })
           : undefined,
-      );
+        // Handed in but not arrived: async library loading,
+        // named apart from a package nobody handed in.
+        pending: handed !== undefined && pkgSource === undefined,
+      });
     }
-    return pkgCache.get(pkgName);
+    return pkgCache.get(pkgName) as { pkg: ReadResult | undefined; pending: boolean };
   };
 
   /** Spread a package's face here (the `@~` import):
@@ -2508,8 +2524,12 @@ function readProgramInner(source: string, header?: ReadonlyMap<string, HeaderSig
    *  always win; the first import to bring a name
    *  wins among imports. */
   const spreadImport = (pkgName: string, line: number): void => {
-    const pkg = readPackage(pkgName);
-    imports.push({ name: pkgName, resolved: pkg !== undefined });
+    const { pkg, pending } = readPackage(pkgName);
+    imports.push({
+      name: pkgName,
+      resolved: pkg !== undefined,
+      ...(pending ? { note: "not yet: package source has not arrived (async IO); spread after delivery" } : {}),
+    });
     if (pkg === undefined) return;
     const pkgDefs = new Map<string, DefineRow>();
     for (const r of pkg.rows) {

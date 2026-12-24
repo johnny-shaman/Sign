@@ -53,7 +53,7 @@
 // with a named open entry -- never a silent other meaning.
 
 import {
-  readProgram, type BlockBody, type PatternElem, type Tree,
+  readProgram, type BlockBody, type ImportSources, type PatternElem, type Tree,
 } from "./syntax.js";
 import type { FnInfo, ForthProgram, Word } from "./snir.js";
 import type { Pin, SeatX } from "./codegen-direct.js";
@@ -959,7 +959,7 @@ class Emitter {
 export function emitSnir(
   source: string,
   pinned: Set<string> = new Set(),
-  options?: { imports?: ReadonlyMap<string, string> },
+  options?: { imports?: ImportSources },
 ): SnirEmitResult {
   // External libraries (lib/io.sn and kin) cross by the
   // @~ spread only; the host hands their sources in by

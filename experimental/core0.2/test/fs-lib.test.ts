@@ -7,7 +7,8 @@ import { fileURLToPath } from "node:url";
 import { dirname } from "node:path";
 
 import { evaluateProgram, printValue } from "../src/evaluate.js";
-import { FileStream } from "../src/fileio.js";
+import { AsyncLibrary, FileStream } from "../src/fileio.js";
+import { readProgram } from "../src/syntax.js";
 import { emitSnir } from "../src/snir-emit.js";
 import { runStTest } from "../src/sttest.js";
 
@@ -199,4 +200,42 @@ test("fs lib async: forcing with a function is no solution, no trace", () => {
   assert.equal(got.get("w"), "<function>"); // partial, no write attempted
   assert.equal(got.get("o"), "0");
   assert.equal(existsSync(path), false);
+});
+
+// Library loading itself is async (2026-12-24): ordinary
+// IO is async, so fs.sn arriving is async too. While the
+// source is pending the spread brings nothing in and the
+// import record says not-yet by name; after delivery the
+// same program spreads the face and runs.
+test("fs lib async load: fs.sn pending spreads nothing named not-yet, delivered spreads and runs", () => {
+  const path = join(dir(), "in.txt");
+  writeFileSync(path, "hi!");
+  const lib = AsyncLibrary.open(join(here, "..", "..", "lib", "fs.sn"));
+  const prog = ["fs@~", "o : fsOpen 8x10000000", "r : fsRead 8x10000000 0"].join("\n");
+  const asyncImports = new Map([["fs", lib]]);
+  const pending = readProgram(prog, undefined, { imports: asyncImports });
+  assert.equal(pending.imports[0]?.resolved, false);
+  assert.match(pending.imports[0]?.note ?? "", /not yet/);
+  assert.equal(lib.isPending, true);
+  assert.equal(lib.deliver(), true); // the host arrival event
+  const arrived = readProgram(prog, undefined, { imports: asyncImports });
+  assert.equal(arrived.imports[0]?.resolved, true);
+  const { values } = evaluateProgram(prog, {
+    imports: asyncImports,
+    devices: new Map([[BASE, FileStream.openRead(path)]]),
+  });
+  const got = new Map(values.filter((v) => !v.text.startsWith("#fs"))
+    .map((v) => [v.text.split(" :")[0] as string,
+      v.value ? printValue(v.value) : "not-yet"]));
+  assert.equal(got.get("o"), "3");
+  assert.equal(got.get("r"), "104");
+});
+
+test("fs lib async load: a missing library stays not-yet by name after delivery", () => {
+  const lib = AsyncLibrary.open(join(dir(), "nope.sn"));
+  assert.equal(lib.deliver(), false); // arrival is the failure
+  const read = readProgram("fs@~\no : fsOpen 8x10000000\n", undefined,
+    { imports: new Map([["fs", lib]]) });
+  assert.equal(read.imports[0]?.resolved, false);
+  assert.match(read.imports[0]?.note ?? "", /not yet/);
 });

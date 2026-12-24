@@ -223,7 +223,7 @@
  */
 
 import { readProgram } from "./syntax.js";
-import type { BlockBody, HeaderSig, ParamRow, PatternElem, Tree } from "./syntax.js";
+import type { BlockBody, HeaderSig, ImportSources, ParamRow, PatternElem, Tree } from "./syntax.js";
 
 export interface RiscvSkippedDef {
   readonly name: string;
@@ -4584,7 +4584,7 @@ function buildElf(code: readonly number[], extra: readonly ElfSegment[] = []): U
 export function compileProgramRiscv(
   source: string,
   header?: ReadonlyMap<string, HeaderSig>,
-  options?: { imports?: ReadonlyMap<string, string> },
+  options?: { imports?: ImportSources },
 ): RiscvCompileResult {
   const { rows } = readProgram(source, header, { ...(options?.imports !== undefined ? { imports: options.imports } : {}) });
   const seen = new Set<string>();

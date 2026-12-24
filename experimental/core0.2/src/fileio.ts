@@ -209,3 +209,55 @@ export function extractRegion(memory: { buffer: ArrayBuffer }, base: bigint, str
   }
   return stream.close();
 }
+
+/** A library source arriving by async IO (2026-12-24):
+ *  ordinary IO is async, so loading a library — fs.sn
+ *  itself — is async too. The host hands this in through
+ *  `imports` by name; while pending, `arrived` is
+ *  undefined and the reader spreads nothing, recording
+ *  the import unresolved with a not-yet note (named,
+ *  never a silent empty library). deliver() is the
+ *  arrival event (SDK/host side): the source stands,
+ *  and re-reading the same program spreads the face.
+ *  A missing library is only known at delivery, where
+ *  it stays not-arrived — the spread keeps answering
+ *  not-yet by name, like a failed async ask answers
+ *  !_ thereafter. Nothing blocks. */
+export class AsyncLibrary {
+  private pending = true;
+  private source: string | undefined;
+  private readonly path: string;
+
+  private constructor(path: string) {
+    this.path = path;
+  }
+
+  static open(path: string): AsyncLibrary {
+    return new AsyncLibrary(path);
+  }
+
+  get isPending(): boolean {
+    return this.pending;
+  }
+
+  /** The arrived source, or undefined while pending /
+   *  after a failed delivery. The reader's seat. */
+  get arrived(): string | undefined {
+    return this.source;
+  }
+
+  /** The arrival event: read the library file now.
+   *  Answers whether the source stands. Delivering
+   *  twice is a no-op standing answer. */
+  deliver(): boolean {
+    if (!this.pending) return this.source !== undefined;
+    this.pending = false;
+    try {
+      this.source = readFileSync(this.path, "utf8");
+      return true;
+    } catch {
+      this.source = undefined;
+      return false;
+    }
+  }
+}

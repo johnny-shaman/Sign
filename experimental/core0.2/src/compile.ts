@@ -306,7 +306,7 @@
 
 import { readProgram } from "./syntax.js";
 import { expandLoopRows } from "./expand.js";
-import type { AssertedKind, BlockBody, HeaderSig, ParamRow, PatternElem, Tree } from "./syntax.js";
+import type { AssertedKind, BlockBody, HeaderSig, ImportSources, ParamRow, PatternElem, Tree } from "./syntax.js";
 
 export interface SkippedDef {
   readonly name: string;
@@ -9515,7 +9515,7 @@ function analyzeHeap(
   return { rel, mayAlloc, getter, getterPin, shapes, boundShapes };
 }
 
-export function compileProgram(source: string, header?: ReadonlyMap<string, HeaderSig>, options?: { imports?: ReadonlyMap<string, string> }): CompileResult {
+export function compileProgram(source: string, header?: ReadonlyMap<string, HeaderSig>, options?: { imports?: ImportSources }): CompileResult {
   eitherEvidence = { harvested: false, results: new Map(), bindings: new Map() };
   eitherCurrentDef = null;
   const { rows: readRows } = readProgram(source, header, { ...(options?.imports !== undefined ? { imports: options.imports } : {}) });
