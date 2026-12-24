@@ -5,8 +5,14 @@
 `入力の要素は既に符号 (Int) なので、文字への変換は要らない (符号の読みはそのまま使う)`
 
 `列の長さ`
-`長さ: 大きい列は字句どおりの位置で当たりを付けて尾を1回だけ切り、残りを塊で歩く (尾のスライスを繰り返すと二乗に膨らむ)`
+`長さ: 大きい列は字句どおりの位置で当たりを付けて尾を1回だけ切り、残りは二進の塊で歩く (同じ塊の尾スライスを繰り返すと残り全体のコピーが二乗に膨らむ。s ' 塊 の present が長さ > 塊 の証明で、当たった時だけ切るのでコピーは列長の2倍未満)`
+`大きい列 (section の中身など) は 8M/4M の当たりを先に付ける: 1M 刻みで尾スライスを繰り返すと残り全体のコピーが何度も残る (gen 段で 161MB)。行を増やすと guard の重なりで型導出が爆発するので、既存の行は lenMid へ分けて 1 定義の行数を増やさない`
 #len : [~s] ?
+	s ' 8388608 : 8388608 + (len (s ' 8388608~))
+	s ' 4194304 : 4194304 + (len (s ' 4194304~))
+	lenMid s
+
+lenMid : [~s] ?
 	s ' 1048576 : 1048576 + (len (s ' 1048576~))
 	s ' 524288 : 524288 + (len (s ' 524288~))
 	s ' 262144 : 262144 + (len (s ' 262144~))
@@ -15,14 +21,27 @@
 	cntFst (lenGo s 0)
 
 lenGo : [~s] i ?
+	s ' 32768 : lenGo s ' 32768~ (i + 32768)
+	s ' 16384 : lenGo s ' 16384~ (i + 16384)
+	s ' 8192 : lenGo s ' 8192~ (i + 8192)
 	s ' 4096 : lenGo s ' 4096~ (i + 4096)
 	lenGo64 s i
 
 lenGo64 : [~s] i ?
+	s ' 2048 : lenGo64 s ' 2048~ (i + 2048)
+	s ' 1024 : lenGo64 s ' 1024~ (i + 1024)
+	s ' 512 : lenGo64 s ' 512~ (i + 512)
+	s ' 256 : lenGo64 s ' 256~ (i + 256)
+	s ' 128 : lenGo64 s ' 128~ (i + 128)
 	s ' 64 : lenGo64 s ' 64~ (i + 64)
 	lenGo1 s i
 
 lenGo1 : [~s] i ?
+	s ' 32 : lenGo1 s ' 32~ (i + 32)
+	s ' 16 : lenGo1 s ' 16~ (i + 16)
+	s ' 8 : lenGo1 s ' 8~ (i + 8)
+	s ' 4 : lenGo1 s ' 4~ (i + 4)
+	s ' 2 : lenGo1 s ' 2~ (i + 2)
 	s ' 1 : lenGo1 s ' 1~ (i + 1)
 	s ' 0 : [i + 1, 0]
 	[i, 0]
@@ -48,8 +67,8 @@ lenGo1 : [~s] i ?
 
 `1 バイトで収まる範囲なら 1 を、そうでなければ !_ を返す`
 slebDone : n ?
-	n >= 0 & n < 64 : 1
-	n < 0 & n >= -64 : 1
+	0 <= n < 64 : 1
+	-64 <= n < 0 : 1
 
 `最終バイト (負なら 128 を足して符号ビットを立てる)`
 slebLast : n ?
@@ -128,14 +147,18 @@ findGo : [~cell] [~acc] i ?
 cntFst : [n ~tl] ?
 	n
 
-countCGo : [~cell] n ?
-	cell ' 1 : countCGo (tailC cell) (n + 1)
+`尾のアドレスを素の座から素の座へ渡す (開き直すと背骨のコピーが歩くたびに積もる)。cell ' 1 の present がセルの存在の証明`
+countCGo : cell n ?
+	cell ' 1 : countCGo (cell ' 1) (n + 1)
 	[n, 0]
 
-`cons の列の末尾に1要素を足す`
+`cons の列の末尾に1要素を足す (尾は素の座で歩く: (cell ' 1) ' 1 の present が対の存在の証明)`
 #appendC : [~cell] [~x] ?
-	(tailC cell) ' 1 : [headW cell, appendC (tailC cell) x]
-	[headW cell, [x, 0]]
+	appendCGo cell x
+
+appendCGo : cell x ?
+	(cell ' 1) ' 1 : [cell ' 0, appendCGo (cell ' 1) x]
+	[cell ' 0, [x, 0]]
 
 `cons 列どうしを繋ぐ (頭が数でも良いように headW で受ける)`
 #joinW : [~a] [~b] ?
@@ -146,25 +169,26 @@ countCGo : [~cell] n ?
 #revCons : [~cell] ?
 	revJoin cell 0
 
-revJoin : [~cell] [~acc] ?
-	cell ' 1 : revJoin (dropC cell 256) (joinC (revBlock cell 256) acc)
+`revJoin の鎖は尾のアドレスを素の座から素の座へ渡す (開き直すと背骨のコピーが歩くたびに積もる)。cell ' 1 の present がセルの存在の証明。塊は acc の上に直接 cons して逆転させる: joinC で塊の背骨をもう一度コピーすると、塊の背骨と joinC の背骨の両方が残る (analyze 段で joinC <- revJoin 427MB 超)`
+revJoin : cell acc ?
+	cell ' 1 : revJoin (dropC cell 256) (revBlockGo cell 256 acc)
 	acc
 
-revBlock : [~cell] n ?
+revBlock : cell n ?
 	revBlockGo cell n 0
 
-#revBlockGo : [~cell] n [~acc] ?
-	cell ' 1 & n > 0 : revBlockGo (tailC cell) (n - 1) [headC cell, acc]
+#revBlockGo : cell n acc ?
+	cell ' 1 & n > 0 : revBlockGo (cell ' 1) (n - 1) [cell ' 0, acc]
 	acc
 
-`cons 列どうしを繋ぐ (a の後ろに b)`
-#joinC : [~a] [~b] ?
-	a ' 1 : [headC a, joinC (tailC a) b]
+`cons 列どうしを繋ぐ (a の後ろに b)。尾は素の座で歩く`
+#joinC : a b ?
+	a ' 1 : [a ' 0, joinC (a ' 1) b]
 	b
 
-`cons の列を n セル落とす`
-#dropC : [~cell] n ?
-	cell ' 1 & n > 0 : dropC (tailC cell) (n - 1)
+`cons の列を n セル落とす。尾は素の座で歩く`
+#dropC : cell n ?
+	cell ' 1 & n > 0 : dropC (cell ' 1) (n - 1)
 	cell
 
 `cons の列の末尾に足す (空の列 0 にも足せる)`
@@ -178,17 +202,27 @@ revBlock : [~cell] n ?
 	[x, 0]
 
 #appendI : [~cell] x ?
-	(tailC cell) ' 1 : [headW cell, appendI (tailC cell) x]
-	[headW cell, [x, 0]]
+	appendIGo cell x
+
+appendIGo : cell x ?
+	(cell ' 1) ' 1 : [cell ' 0, appendIGo (cell ' 1) x]
+	[cell ' 0, [x, 0]]
 
 #joinList : [~a] [~b] ?
-	b ' 1 : joinList (snoc a (headC b)) (tailC b)
-	a
+	a ' 1 : joinListGo a b
+	b
+
+joinListGo : cell b ?
+	(cell ' 1) ' 1 : [cell ' 0, joinListGo (cell ' 1) b]
+	[cell ' 0, b]
 
 `名前表 (cons の列) から id (1 から) の符号列を引く`
 #nthC : [~cell] n ?
-	n = 0 : headC cell
-	nthC (tailC cell) (n - 1)
+	nthCGo cell n
+
+nthCGo : cell n ?
+	n = 0 : cell ' 0
+	nthCGo (cell ' 1) (n - 1)
 
 `入力 (定義されていない名前) の収集: 本体に出る名前から、局所名と定義名を除く`
 #memI : [~cell] id ?

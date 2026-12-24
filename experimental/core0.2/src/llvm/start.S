@@ -8,6 +8,12 @@
 	.section .text.start
 	.globl _start
 _start:
+	/* Enable the FPU (mstatus.FS = Initial) and
+	 * clear fcsr: double-double Float arithmetic
+	 * (2026-12-15) runs on the D extension. */
+	li t0, 0x2000
+	csrs mstatus, t0
+	csrwi fcsr, 0
 	li sp, 0x180000000
 	la t0, __bss_start
 	la t1, __bss_end

@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
+import { evaluateProgram, printValue } from "../src/evaluate.js";
 import { FileStream } from "../src/fileio.js";
+import { deriveHeader } from "../src/types.js";
 import {
   decodeStage1, deserializeStage1, encodeStage1, mergeStage1, serializeStage1,
   type PhaseTree, type Stage1Data, type Stage1Roots,
@@ -71,7 +73,10 @@ test("phaseio: stage1 output round-trips through a words file word-identically",
   const words = serializeStage1(memory, roots);
   const path = join(mkdtempSync(join(tmpdir(), "sign-phase-")), "stage1.words");
   const write = FileStream.openWrite(path, "words");
-  assert.equal(write.writeWords(0, [BigInt(words.length), ...words]) && write.close(), true);
+  assert.equal(
+    [BigInt(words.length), ...words].every((word, i) => write.writeWord(i, word)) && write.close(),
+    true,
+  );
 
   const read = FileStream.openRead(path, "words");
   assert.equal(read.failed, false);
@@ -156,4 +161,60 @@ test("phaseio: analysis seats 15/16 and extended sig length 6 round-trip", () =>
   const words = encodeStage1(data);
   assert.deepEqual(decodeStage1(words), data);
   assert.deepEqual(encodeStage1(decodeStage1(words)), words);
+});
+
+/** selfhost/phaseio.sn: the stage1 merge written in Sign
+ *  (mjs -> *.sn, second piece after bin/option.sn).
+ *  mergeWords takes a cons of chunked phase-word inputs ([total, [groups of 32-word chunks, 0]]) and a
+ *  parallel stub mask; answers merged words identical to
+ *  mergeStage1, or [negative code, detail id] on refusal
+ *  (-4 duplicate differs, -5 arity, -6 sig, -8 shape). */
+test("phaseio.sn: Sign-written merge agrees with mergeStage1 word for word", () => {
+  const callFa: PhaseTree = { tag: 4, scalars: [2n], subs: [], cons: { items: [], terminator: 0 } };
+  const a = moduleData(["fa", "x"], [{ name: "fa", arity: 1n, body: { tag: 1, scalars: [7n], subs: [] } }]);
+  const b = moduleData(["fb", "fa"], [
+    { name: "fa", arity: 1n, body: { tag: 1, scalars: [7n], subs: [] } },
+    { name: "fb", arity: 1n, body: callFa },
+  ]);
+  // Synthetic ids (past the name table) alpha-normalize:
+  // a's param 5 / seat 6 and b's 9 / 10 are the same def.
+  const syn = (param: bigint, seat: bigint): Stage1Data => {
+    const d = moduleData(["fa"], [{ name: "fa", arity: 1n, body: { tag: 2, scalars: [param], subs: [] } }]);
+    (d.defs.items[0] as { params: bigint[] }).params = [param];
+    d.pats.items[0] = { items: [{ tag: 13, id: seat }], terminator: 0 };
+    return d;
+  };
+  const diff = moduleData(["fa"], [{ name: "fa", arity: 1n, body: { tag: 1, scalars: [8n], subs: [] } }]);
+  const cases: { inputs: bigint[][]; stub: number[] }[] = [
+    { inputs: [encodeStage1(a), encodeStage1(b)], stub: [0, 0] },
+    { inputs: [encodeStage1(syn(5n, 6n)), encodeStage1(syn(9n, 10n))], stub: [0, 0] },
+    { inputs: [encodeStage1(a), encodeStage1(diff)], stub: [0, 1] },
+    { inputs: [encodeStage1(a), encodeStage1(diff)], stub: [0, 0] },
+  ];
+  let src = readFileSync(join(process.cwd(), "selfhost/phaseio.sn"), "utf8") + "\n";
+  cases.forEach((c, ci) => {
+    c.inputs.forEach((w, ii) => {
+      const chunks: string[] = [];
+      for (let at = 0; at < w.length; at += 32) chunks.push(`[${w.slice(at, at + 32).join(" ")}]`);
+      const groups: string[] = [];
+      for (let at = 0; at < chunks.length; at += 32)
+        groups.push(chunks.slice(at, at + 32).reduceRight((acc, c) => `[${c}, ${acc}]`, "0"));
+      src += `mc${ci}_${ii} : ${groups.reduceRight((acc, g) => `[${g}, ${acc}]`, "0")}\nmw${ci}_${ii} : [${w.length}, [mc${ci}_${ii}, 0]]\n`;
+    });
+    src += `mergeWords [mw${ci}_0, [mw${ci}_1, 0]] [${c.stub.join(" ")}]\n`;
+  });
+  const { values } = evaluateProgram(src, { header: deriveHeader(src).header });
+  const answers = values
+    .filter((v) => v.text.startsWith("mergeWords"))
+    .map((v) => (v.value === undefined ? "!_" : printValue(v.value as never)));
+  assert.equal(answers.length, cases.length);
+  cases.forEach((c, ci) => {
+    const got = (answers[ci] as string).trim().split(/\s+/).map(Number);
+    if (ci === 3) {
+      assert.deepEqual(got, [-4, 1]); // duplicate fa differs, named refusal
+      return;
+    }
+    const expected = mergeStage1(c.inputs, { stubInputs: c.stub.map((s) => s === 1) }).map(Number);
+    assert.deepEqual(got, expected);
+  });
 });

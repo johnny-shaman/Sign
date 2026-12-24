@@ -1,129 +1,148 @@
-# sign — Sign compiler driver
+# sign — Sign compiler driver (native worker)
 
-The compiler inside is the self-hosted fixpoint binary
-(the LLVM IR emitter `llvm.sn` wired into `main.sn` as the
-sixth module, with kp presence erasure — bare twins for
-definitions proven always-present; C1 == C2 byte-identical
-via the native split ladder, 2026-12-14, 2,748,640B,
-sha256 `6ea2fc9dc2ecf758b5925f114018494b65c2911d9068d08e1358daef5885af11`),
-embedded as base64 text in `compiler-wasm.mjs` because the
-repository push path carries UTF-8 text only. The driver
-checks the sha256 before instantiating; a corrupted embed
-fails loudly. All compilation is done by the Sign-written
-compiler itself — this driver only feeds inputs and carries
-phase files between fresh processes.
+The compiler is the self-hosted fixpoint, built as a
+native binary per host machine — x64 / AArch64 / RISC-V —
+via LLVM. No compiler WASM is embedded, shipped, or run:
+WASM is an output target only. A seed fixpoint WASM (from
+a previous release or a ladder rung) is a build-time input
+to `build-native.mjs` and nothing more.
+
+## Build the worker (once per host)
+
+```sh
+node bin/build-native.mjs --compiler <seed.wasm> \
+     --target x64            # or aarch64 / riscv64
+# -> bin/sign-worker-x64
+```
+
+The seed is translated to LLVM IR (`wasm2llvm.mjs`, target
+triple/datalayout named) and linked with the portable
+harness runtime (`src/llvm/rt-x64-harness.c`) by clang.
+Cross targets need a target libc (`--sysroot dir`); without
+one the link fails loudly. Release binaries belong in
+GitHub Releases, not in the repo.
 
 ## Usage
 
 ```sh
 bin/sign input.sn [-o out.wasm] [--st file.st] [--pkgs dir]
-          [--split | --cut] [--quiet]
-bin/sign --llvm input.sn [-o out.ll] [--pkgs dir] [--quiet]
+         [--split | --cut] [--quiet]
+--st names the same-name test file (type-collection proxy),
+never a generated type header; pins ride option.ms types.library.
+bin/sign input.sn --target x64|aarch64|riscv64 [-o out.ll]
+bin/sign --llvm input.sn [-o out.ll]
 bin/sign --version
 ```
 
-Requires Node >= 22 (memory64). After cloning, `chmod +x
-bin/sign` once (or call `sh bin/sign ...` / `node
-bin/sign.mjs ...`).
+Worker lookup: `$SIGN_WORKER` (names the whole binary),
+else `bin/sign-worker-<host>`, else `bin/sign-worker`. An
+absent worker fails loudly with the build command; there
+is no silent Node fallback.
 
-- `--pkgs dir`: every `*.sn` in the directory is a package,
-  spread from source with `name@~`.
-- `--st file.st`: type/assertion ledger text handed to the
-  compiler's `stText` input.
-- Default output: input name with `.wasm` beside the input.
-  The driver prints output size, sha256, mode, and time.
+The worker binary is also the CLI: `bin/sign` execs it,
+and it runs the argv/report contract itself — option.ms
+read in C (hierarchy/imports, the same loudness as
+`bin/metasign.mjs`, which stays the oracle), defaults,
+IR header — fork/execing itself per phase. Node is off
+the user path; `bin/sign.mjs` / `bin/sign-native.mjs`
+remain the ladder/dev oracle. Named limits: wasm
+validation is structural (magic, version, section
+bounds), weaker than the Node driver's
+`WebAssembly.Module` check; split merge calls the
+Sign-written `mergeWords` export, so a rung built from a
+bundle without `phaseio` spread refuses merge by name.
+
+Every host worker is a cross compiler, surjective onto
+all targets: `--target wasm` (default) emits a WASM module
+(the compiler's `bytes` export); native targets emit LLVM
+IR (the Sign-written emitter's `ir` export) headed with
+that target's triple/datalayout. Linking IR to an
+executable is clang/lld's job — a named dependency.
+Emitter-slice limits apply to native targets: definitions
+outside the slice are named in IR comments, never silently
+dropped.
 
 ## Modes
 
-- **direct** (default): one compiler instance, `bytes`
-  export. Small and medium programs.
-- **--cut**: stage1, analysis, and generation each run in a
-  fresh process/heap, joined by phase files (words). Peak
-  memory becomes the largest phase, not the sum.
-- **--split**: per-package stage1 in fresh processes, a stub
-  main (marked dummy defs with correct arities), merge in
-  main-source spread order, then the `--cut` generation.
-  This is the bundle-scale path.
-- **--llvm**: direct mode only, `ir` export instead of
-  `bytes`: LLVM IR text from the Sign-written emitter
-  (`selfhost/llvm.sn`, wired into `main.sn` with `llvm@~`).
-  Default output is the input name with `.ll`. Presence
-  pairs `{ i64, i1 }` are carried, and definitions proven
-  always-present (kp) also get a bare twin
-  `@sign.<id>.bare` (i64 seats, i64 result) that proven
-  call sites use directly. Definitions outside the emitter
-  slice are named in IR comments
-  (`; <name> sign.<id>: outside the slice`), never silently
-  dropped. `--llvm` with `--split`/`--cut` is a named limit
-  (exit 2): the phase files carry stage1 for bytes
-  generation, not `ir`.
+- **direct** (default): one worker, `bytes` (or `ir`).
+- **--cut**: stage1 / analyze / gen in fresh native
+  workers, joined by phase files.
+- **--split**: per-package stage1 in fresh workers, stub
+  main, merge in a fresh worker (`merge` mode, the
+  Sign-written `mergeWords` in `selfhost/phaseio.sn`),
+  then analyze/gen. The bundle-scale path; the compiler
+  bundle reproduces the fixpoint byte-for-byte through
+  it, with no Node anywhere on the path.
 
-Verified 2026-12-14: `f : x ? x * 10` with
-`#answer : f 3 + 1` compiles and answers 40; `--llvm` on a
-vessel/sum/half program emits IR with a bare twin for the
-kp `half` (`@sign.5.bare`) and pair-only `sum`/`answer`.
-The compiler bundle itself (six modules), compiled through
-the native `--split` ladder, reproduces the embedded
-fixpoint binary byte-for-byte (C1 == C2, 2,748,640B).
+A pkgs folder may carry `option.ms`, its assembly/settings
+declaration (linker-script shape; legacy `metasign.ms`/
+`metasign.sn` still read, two spellings fail loudly).
+Settings inherit from parent folders, child winning
+field by field; `imports: [`path.ms`]` pulls another
+*.ms in at lower priority, and `exports` names the
+promised face (`face` is the legacy spelling).
+The `*.ms` format is a yaml-equivalent expression —
+indented maps, block/flow lists, string/number/bool
+scalars, spelled as a Sign structure — so beside `entry`
+(the main file), `modules` (spread order), and `face`
+(promised exports) it carries nested `options`
+(`target`/`mode`/`out`/`st`/`quiet`/`llvm` driver
+defaults — a declared folder needs no command-line
+options, explicit CLI still wins; `out`/`st` are
+relative to the option folder;
+`opt` declared and named in the IR header, emitter
+application is a later slice), `linker` (`cc`/`args`/
+`sysroot`), and `targets` (per-architecture
+`triple`/`datalayout`/`cpu`/`features` description).
+When the compiled source is that entry, the driver
+validates the declaration against the folder — spread
+order must agree with the entry's `@~` lines, face names
+must be defined — --split compiles exactly the declared
+modules, and native IR is headed with the declared target
+description and linker line. An option.ms beside the input
+also governs when `--pkgs` is omitted. Unknown fields at
+any level fail loudly. The option file is read by the
+driver and never spread into the program; a folder
+without one is a plain package folder.
+`selfhost/option.ms` is the compiler bundle's own
+declaration.
+- **--llvm / native --target**: direct mode only (named
+  limit, exit 2 with --split/--cut).
 
 ## Files
 
-- `sign` — shell wrapper (sets the V8 stack size).
-- `sign.mjs` — the driver (CLI, workers, stub/merge glue).
-- `compiler-wasm.mjs` — generated embed; do not edit by hand.
-- `make-compiler-wasm.mjs` — regenerate the embed from a new
-  fixpoint wasm: `node bin/make-compiler-wasm.mjs <wasm>`.
-  Input cells are recorded in the generated header; if a new
-  compiler's input order changes, update them there.
-- `phaseio.mjs` — phase-file serialize/deserialize/merge,
-  copied from `dist/src/phaseio.js` (source: `src/phaseio.ts`).
-  Refresh the copy when the phase format changes.
+- `sign` — shell wrapper execing the native binary.
+- `sign.mjs` — driver CLI over the native worker
+  (ladder/dev oracle; not on the user path).
+- `build-native.mjs` — build `sign-worker-<target>` from
+  a seed fixpoint WASM.
+- `sign-native.mjs` — phase-cut driver (worker build +
+  direct/cut/split/seq), shared by the ladder and the
+  tests. Its split still merges in JS (`mergeStage1`),
+  the oracle the Sign merge is pinned against.
+- `wasm2llvm.mjs` — seed WASM -> LLVM IR translator
+  (mini-convention subset, loud refusal outside it;
+  target triple/datalayout per host).
+- `phaseio.mjs` — phase-file serialize/deserialize/merge
+  (JS oracle). The merge itself lives in Sign in
+  `selfhost/phaseio.sn`, spread into the compiler bundle
+  and called by the worker's `merge` mode; stub
+  generation lives in the worker (`stub` mode).
+- `metasign.mjs` — option.ms reader (hierarchy/imports),
+  the oracle for the C reader in the harness;
+  `option.sn` — the same settings merge written in Sign.
 
-## Limits
+## Tests
 
-- Node is required; there is no native executable yet. The
-  embedded compiler declares an 8 GiB memory minimum
-  (virtual; pages commit on use).
-- Bundle scale needs `--split`; direct mode on the full
-  bundle exceeds a 6 GiB heap.
-- `--split` output can differ in bytes from direct output
-  (stub/merge defs are retained); answers agree where tested.
-- `--llvm` is direct-mode only (see Modes), and the emitter
-  slice covers scalar/vessel definitions in its documented
-  shape; comparisons, vessels, bracket seats, and recursion
-  stay pair-only (no bare twin — the kp proof's named
-  limits).
+The selfhost / typehost / llvmhost suites drive the
+native path and need a seed artifact:
+`SIGN_COMPILER_WASM=<seed.wasm> npm test`. Without it (or
+without clang) they skip, named.
 
-## Native x64 harness
+## Language server
 
-`sign-native.mjs` drives a compiler rung natively: the rung's
-WASM is AOT-translated to LLVM IR (`wasm2llvm.mjs`, mini
-convention subset, loud refusal outside it), built by clang
-with `src/llvm/rt-x64-harness.c` (file-backed 32 GiB virtual
-memory, delay stack relocated to 24 GiB, input cells, words
-phase files), and run through the same per-module stage1 /
-merge / analyze / gen cuts in fresh native workers.
-
-Verified 2026-12-14: the previous fixpoint (1,549,538B,
-sha256 ee136785…) compiled the six-module bundle (llvm.sn
-wired in) to C1 (2,748,640B, 6ea2fc9d…); C1 reproduced
-itself byte-identically as C2 — the embed above is that
-fixpoint. Nested vessels of one depth are admitted by the
-emitter (mixed depth skips by name). The bundle
-package directory for `--split` is the six modules
-(tools/lexer/parser/front/codegen/llvm); pointing `--pkgs` at
-selfhost/ itself also splits main/type and merge refuses a
-duplicate `len`. Native medium --cut is byte-identical to
-the wasm driver.
-
-The selfhost / typehost test suites drive this native path
-(`test/native-harness.ts`): the embedded fixpoint compiler
-compiles the spec programs directly (`--export bytesNF` for
-the unfolded generation, `--stage1` for stage-1 words), and
-programs exporting a sequence of Ints as `st` (type.sn, the
-tree probe, the counts driver) or `ir` (llvm.sn, the
-Sign-written LLVM emitter) are split-compiled
-once and run through the worker's sequence mode (`--seq
---export st|ir`, `--cells
-pkgs,src,stText`, `--full-inputs` when pkgs/stText must read
-as empty sequences). Without clang those suites skip, named.
+`node bin/sign-lsp.mjs` speaks LSP over stdio (after
+`npm run build`): diagnostics, document symbols, completion,
+and hover types, all from core's own reader and type
+derivation (`src/lsp.ts`, no dependencies). It replaces the
+old root `LanguageServer/` folder once its ground is covered.

@@ -17,7 +17,7 @@ import {
  *  sequence of Int code points.
  *
  *  The harness drives it natively (2026-12-13): type.sn is
- *  compiled once by the embedded fixpoint compiler in
+ *  compiled once by the seed fixpoint compiler in
  *  --split mode over its module bundle, and its `st`
  *  export runs in the native x64 worker (the src input
  *  cell of a lone-input program sits at 8). The TS
@@ -154,43 +154,28 @@ const corpus: ReadonlyArray<readonly [string, string]> = [
   ["unitFormVesselSubject", "v : [1 2]\nw : 0 < v"],
   ["unitFormBracketedWord", "w : 0 < [0r10]"],
   ["chainEqLeftmost", "w : 1 = 2 = 1"],
+  // Bare-name mouths: the seat descriptor reading used
+  // to unwrap a wrapping the TS compile stage added;
+  // under mini compilation that returned the seat itself
+  // and every bare mouth derived [] (pinned 2026-12-13,
+  // closed 2026-12-15 by reading dp as the seat cons it
+  // is). All byte-for-byte the TS derivation.
+  ["fnA", "f : x ? x + 1"],
+  ["block", "f : x ?\n\tx > 0 : 1\n\t0"],
+  ["bodyPinParen", "f : x ? (x ~ 5)"],
+  ["bodyPinBracket", "f : x ? [x ~ 5]"],
+  ["neqFn", "f : x ? x != 3"],
+  ["xneqFn", "f : x ? x !== 3"],
+  ["uintPinGuard", "f : x ? (x ~ 0u65)"],
+  ["uintPinInt", "f : x ? (x ~ 101)"],
+  ["uintFnBody", "f : u ? u + 0r1"],
+  ["unitFormBody", "f : x ? 0 < x"],
+  ["twoMouths", "f : x y ? x + y"],
 ];
 
 for (const [name, program] of corpus) {
   nativeTest(`type.sn derives the oracle's .st for ${name}`, () => {
     assert.equal(runTypeSn(program), deriveTypes(program).text);
-  });
-}
-
-/** Pinned divergence — the mouth seat under the native
- *  harness (surfaced 2026-12-13 when this suite stopped
- *  compiling type.sn with the TS compiler and started
- *  driving the embedded fixpoint compiler natively).
- *  Mini-compiled type.sn derives every bare-name mouth
- *  as the empty vessel [] instead of the seat's type
- *  (and a body that is the seat name alone derives ?
- *  where the oracle derives A): the seat descriptor
- *  reading (tySeatDesc / tyUnwrapPats) does not survive
- *  mini compilation as it stands. The oracle's text is
- *  asserted different, so the gap is the documented
- *  one; closing it is a mini-codegen piece of its own,
- *  not a harness adjustment. */
-const pinnedMouth: ReadonlyArray<readonly [string, string, string]> = [
-  ["fnA", "f : x ? x + 1", "f : [] -> A\nsizes\nf : 4"],
-  ["block", "f : x ?\n\tx > 0 : 1\n\t0", "f : [] -> Int\nsizes\nf : 7"],
-  ["bodyPinParen", "f : x ? (x ~ 5)", "f : [] -> Range\nsizes\nf : 5"],
-  ["bodyPinBracket", "f : x ? [x ~ 5]", "f : [] -> Range\nsizes\nf : 5"],
-  ["neqFn", "f : x ? x != 3", "f : [] -> ?\nsizes\nf : 4"],
-  ["xneqFn", "f : x ? x !== 3", "f : [] -> ?\nsizes\nf : 4"],
-  ["uintPinGuard", "f : x ? (x ~ 0u65)", "f : [] -> Range\nsizes\nf : 5"],
-  ["uintPinInt", "f : x ? (x ~ 101)", "f : [] -> Range\nsizes\nf : 5"],
-  ["uintFnBody", "f : u ? u + 0r1", "f : [] -> A\nsizes\nf : 4"],
-  ["unitFormBody", "f : x ? 0 < x", "f : [] -> Int\nsizes\nf : 4"],
-];
-for (const [name, program, pinned] of pinnedMouth) {
-  nativeTest(`type.sn pins the native mouth divergence for ${name}`, () => {
-    assert.notEqual(deriveTypes(program).text, pinned);
-    assert.equal(runTypeSn(program), pinned);
   });
 }
 
@@ -219,8 +204,8 @@ nativeTest("type.sn pins the measurement-layer divergence (inc)", () => {
   assert.equal(
     runTypeSn(program),
     [
-      "inc : [] -> A",
-      "r   : ?",
+      "inc : A -> A",
+      "r   : A",
       "sizes",
       "inc : 4",
       "r   : 3",
@@ -284,8 +269,7 @@ nativeTest("type.sn pins the mismatched close as a failure body", () => {
   // as a plain failure body. Under the native harness
   // (mini-compiled type.sn) the failure def itself is
   // dropped from the derivation and only the following
-  // def derives — the same surfaced divergence as the
-  // mouth seat above, pinned as it stands.
+  // def derives, pinned as it stands.
   assert.throws(() => deriveTypes("x : [1 + 2)"));
   assert.equal(
     runTypeSn("x : [1 + 2)\nr : 40 + 2"),
@@ -327,7 +311,7 @@ nativeTest("type.sn pins the ill-formed bare range seat pin", () => {
   );
   assert.equal(
     runTypeSn(program),
-    ["f : [] -> ?", "sizes", "f : 2"].join("\n"),
+    ["f : A -> A", "sizes", "f : 2"].join("\n"),
   );
 });
 
@@ -383,11 +367,11 @@ nativeTest("type.sn pins the range-slice divergence for a char range", () => {
  *  corpus above): the record follows the subject's
  *  birth on both sides. What differs is the birth the
  *  subject carries before the rule runs: the mini
- *  lexer has no decimal point, so `5.5` reads as the
- *  two-term construct [5 5] — a vessel of two Ints —
- *  and type.sn's type language has no Float kind. The
- *  vessel is not a carried subject, so a falls back to
- *  the unit's Int here, where TS carries the Float. */
+ *  lexer reads `5.5` as a float token (tree tag 30,
+ *  emitter slice 2026-12-19) and type.sn's type
+ *  language has no Float kind, so x records ? at
+ *  size 1 and a falls back to the unit's Int here,
+ *  where TS carries the Float. */
 nativeTest("type.sn pins the Float-subject divergence under a unit form", () => {
   const program = "x : 5.5\na : 0 < x";
   assert.equal(
@@ -396,17 +380,17 @@ nativeTest("type.sn pins the Float-subject divergence under a unit form", () => 
   );
   assert.equal(
     runTypeSn(program),
-    ["x : [Int Int]", "a : Int", "sizes", "x : 3", "a : 3"].join("\n"),
+    ["x : ?", "a : Int", "sizes", "x : 1", "a : 3"].join("\n"),
   );
 });
 
 /** Pinned divergence — a Char subject beside a
  *  Float-spelled unit, the one spelling whose unit
- *  form carries a Char subject in TS. `0.0` never
- *  reaches a mini tree (no decimal point in the mini
- *  lexer): it reads as the construct [0 0], so n's
- *  body is a vessel of two Ints, not a comparison at
- *  all. Beside an Int-spelled unit the Char subject is
+ *  form carries a Char subject in TS. `0.0` reaches
+ *  the mini tree as a float token (tree tag 30,
+ *  emitter slice 2026-12-19) and type.sn has no
+ *  Float kind, so n records ? beside the Char.
+ *  Beside an Int-spelled unit the Char subject is
  *  not carried on either side (unitFormCharMix). */
 nativeTest("type.sn pins the Float-spelled unit divergence for a char subject", () => {
   const program = "c : 0u61\nn : 0.0 < c";
@@ -416,7 +400,7 @@ nativeTest("type.sn pins the Float-spelled unit divergence for a char subject", 
   );
   assert.equal(
     runTypeSn(program),
-    ["c : Char", "n : [Int Int]", "sizes", "c : 1", "n : 5"].join("\n"),
+    ["c : Char", "n : ?", "sizes", "c : 1", "n : 3"].join("\n"),
   );
 });
 

@@ -6,7 +6,7 @@ import { compileProgram } from "../src/compile.js";
 import { deriveTypes, parseTypeFile } from "../src/types.js";
 import {
   compileSplitNative,
-  embeddedCompiler,
+  seedCompiler,
   nativeTest,
   runSeqNative,
   runSignCompilerNative,
@@ -25,13 +25,13 @@ declare const WebAssembly: {
   ) => { readonly exports: Record<string, unknown> };
 };
 
-type PairExported = (...args: bigint[]) => [bigint, number];
+type PairExported = (...args: (bigint | number)[]) => [bigint, number];
 
 /** The self-hosted compiler is modular: the entry is
  *  the FILE selfhost/main.sn (not a main function),
  *  which spreads the six module files with @~.
  *
- *  The harness drives the embedded fixpoint compiler
+ *  The harness drives the seed fixpoint compiler
  *  natively (designer, 2026-12-13: ハーネスを native
  *  ドライバー経由に): bin/sign-native.mjs AOT-builds the
  *  fixpoint binary as an x64 worker and feeds it through
@@ -135,7 +135,7 @@ nativeTest("self-hosting stage 2: the Sign-written compiler compiles prog1 (valu
   checkProgram("prog1.sn", { f: [3n, 4n] }, { x: 46n, y: 92n, f: 7n, r: 138n });
 });
 
-nativeTest("self-hosting: prog8 (spec reading — tight operators bind stronger than application, == stands outside)", () => {
+nativeTest("self-hosting: prog8 (spec reading — tight operators bind stronger than application, comparison 10.5 and == stand outside)", () => {
   checkProgram("prog8.sn", {}, { answer: 40n, eq: 40n, get1: 200n, cmp: 30n, neg: 299n, neg1: -10n });
 });
 
@@ -166,12 +166,17 @@ nativeTest("self-hosting: prog12 (cond-get/arm-projection CSE)", () => {
   // headC/tailC become tag-25 leaves that reproduce the
   // copy/sentinel semantics without the call. Answers
   // include the sentinel tail (c) and a tail walk (e).
-  // Emitted answers only: the TS reader refuses prog12's
-  // pattern form (R64, a parameter pattern holds names,
-  // nested brackets, and a trailing ~name), so there is
-  // no TS oracle for this program — it was verified
-  // through the driver when the slice landed.
-  checkProgram("prog12.sn", {}, { a: 30n, b: 30n, c: 0n, d: 30n, e: 3n }, undefined, false);
+  // The TS reader reads prog12 since the binding-name
+  // fix (a pattern name that is also a later function,
+  // `h`, folded into an application head and refused
+  // R64), and the TS compiler answers it since the
+  // projection-kind fix (headW's plain name is kinded
+  // by its bare use, so its record answer was read as
+  // a number; headC's spread bound the bare scalar
+  // where its consumers read a sequence). The value
+  // oracle, the TS compiler, and the emitted module
+  // all answer a/b/c/d/e = 30/30/0/30/3.
+  checkProgram("prog12.sn", {}, { a: 30n, b: 30n, c: 0n, d: 30n, e: 3n });
 });
 
 nativeTest("self-hosting stage 2: prog2 (parentheses, precedence, a one-mouth call)", () => {
@@ -205,20 +210,34 @@ nativeTest("self-hosting stage 3: prog5 (constructs, products, & |, branch fall-
   );
 });
 
-nativeTest("self-hosting stage 3: prog6 (packages — the spread; the pull and the hold now stop on the TS stage)", () => {
+nativeTest("self-hosting stage 3: prog6 (packages — the spread stands; the pull and the hold stop on both stages)", () => {
   const foo = readFileSync(new URL("../../selfhost/spec/prog6-foo.sn", import.meta.url), "utf8");
   const imports = new Map([["Foo", foo]]);
   const programText = readFileSync(new URL("../../selfhost/spec/prog6.sn", import.meta.url), "utf8");
-  // Pinned divergence, surfaced by the native harness
-  // (2026-12-13): the embedded fixpoint compiler emits
-  // an invalid module for prog6 (a section shorter than
-  // its declared size) — the pull/hold package forms do
-  // not survive mini compilation as they stand, where
-  // the TS-compiled compiler emitted a module answering
-  // all of prog6. The failure is loud (the driver
-  // refuses the bytes), pinned here as it stands;
-  // closing it is a mini-codegen piece of its own.
-  assert.throws(() => runSignCompiler(programText, imports));
+  // Spread-only, on both stages: a package is used by
+  // the @~ spread only, for now. The pull (bar: foo @
+  // Foo@) and the hold (lib: Foo@) bring nothing in and
+  // build no structure — the mini front rewrites the
+  // reference to an undefined name, so those defs and
+  // what stands on them answer !_, while the spread
+  // defs stand. (Before this, the mini front
+  // materialized hidden defs plus a structure def and
+  // the compilation faulted / emitted an invalid
+  // module, pinned 2026-12-13.)
+  const emitted = runSignCompiler(programText, imports);
+  const inst = new WebAssembly.Instance(new WebAssembly.Module(emitted), {});
+  const memory = (inst.exports as { memory?: WebAssemblyMemory }).memory;
+  assert.ok(memory !== undefined, "emitted module has no memory export");
+  memory.grow(64n);
+  const ex = inst.exports as Record<string, PairExported>;
+  assert.deepEqual(ex["foo"]?.(41n), [42n, 1]);
+  assert.deepEqual(ex["answer"]?.(), [42n, 1]);
+  assert.deepEqual(ex["r1"]?.(), [42n, 1]);
+  assert.deepEqual(ex["r2"]?.(), [42n, 1]);
+  assert.equal(ex["bar"]?.(100n)[1], 0, "prog6: bar should answer !_");
+  for (const name of ["r3", "lib", "r4"]) {
+    assert.equal(ex[name]?.()[1], 0, `prog6: ${name} should answer !_`);
+  }
   // The TS stage reads the same program under the
   // spread-only rule: the spread stands (foo, answer,
   // r1, r2), and the pull and the hold — and what
@@ -329,11 +348,12 @@ nativeTest("self-hosting: comparison chains — order/mixed left fold with the m
   assert.equal(c["neqIn"]!()[1], 0);
   assert.deepEqual(c["eqChain"]!(), [1n, 1]);
   assert.deepEqual(c["looseMix"]!(), [1n, 1]);
-  // Pinned divergence (native harness, 2026-12-13): the
-  // mixed loose chain 1 !== 2 == 1 answers !_ under the
-  // embedded compiler where the oracle answers 1 — the
-  // left-folded loose chain's outer link does not stand
-  // as genCmp reads it. Pinned as it stands.
+  // The mixed loose chain 1 !== 2 == 1 answers !_ —
+  // the value oracle answers !_ too (measured
+  // 2026-12-15; an earlier pin here claimed the oracle
+  // answered 1, which was wrong). The negative link
+  // does not stand in a chain, as genCmp reads it;
+  // only the parenthesised (1 !== 2) == 1 answers 1.
   assert.deepEqual(c["looseMix2"]!(), [0n, 0]);
 });
 
@@ -959,8 +979,8 @@ nativeTest("self-hosting stage 2: a program with no definitions compiles to the 
   assert.deepEqual([...emitted], [0, 97, 115, 109, 1, 0, 0, 0]);
 });
 
-nativeTest("self-hosting modular: the embedded fixpoint compiler compiles prog1 and prog7", () => {
-  // The compiler under test is the embedded fixpoint
+nativeTest("self-hosting modular: the seed fixpoint compiler compiles prog1 and prog7", () => {
+  // The compiler under test is the seed fixpoint
   // binary itself, driven natively — the rung the ladder
   // proved byte-identical to its own output (C2 == C3).
   // It compiles a plain program (prog1) and a
@@ -1011,7 +1031,7 @@ nativeTest("self-hosting regression: a bundle past the old harness capacity enco
  *  and the ladder is run as its own checkpoint whenever
  *  the compiler sources move (most recently the llvm.sn
  *  main-wiring slice: C1 == C2 byte-identical,
- *  2,748,640B). The bodies are the native ladder itself,
+ *  3,915,691B). The bodies are the native ladder itself,
  *  so unskipping them on a roomier host re-proves the
  *  fixpoint in-suite. */
 const fixpointSkip =
@@ -1021,12 +1041,12 @@ test(
   "self-hosting stage 3: bootstrap fixpoint — the Sign-written compiler compiles itself, byte for byte",
   { skip: fixpointSkip },
   () => {
-    // The embedded fixpoint, driven natively in --split
+    // The seed fixpoint, driven natively in --split
     // mode over main.sn and the six module bundle,
     // reproduces itself byte for byte.
     const rebuilt = compileSplitNative(mainSource, moduleSources);
-    const embedded = readFileSyncFs(embeddedCompiler());
-    assert.deepEqual(rebuilt, embedded, "the split rebuild differs from the embedded fixpoint");
+    const seed = readFileSyncFs(seedCompiler());
+    assert.deepEqual(rebuilt, seed, "the split rebuild differs from the seed fixpoint");
     const again = compileSplitNative(mainSource, moduleSources, undefined, rebuilt);
     assert.deepEqual(again, rebuilt, "the rebuilt rung does not reproduce itself");
   }
@@ -1289,7 +1309,10 @@ nativeTest("self-hosting: a dynamic index key is mini's pinned divergence — er
   // the target vessel itself (present, an address —
   // not the element), the name form answers !_.
   // Parity is a later piece; the divergence is
-  // pinned here, not silent.
+  // pinned here, not silent. Measured again
+  // (2026-12-24, c3 fixpoint): the position form
+  // now answers !_ (the tag-27 dynamic name get
+  // has no element to give), not the vessel.
   const pair = (program: string) => {
     const inst = new WebAssembly.Instance(
       new WebAssembly.Module(runSignCompiler(program)),
@@ -1303,7 +1326,7 @@ nativeTest("self-hosting: a dynamic index key is mini's pinned divergence — er
   const a = pair("g : [~xs] i ? xs ' i\nr : g [10 20] 1\ns : 40 + 2");
   assert.deepEqual(a["s"]!(), [42n, 1]);
   const r = a["r"]!();
-  assert.equal(r[1], 1);
+  assert.equal(r[1], 0);
   assert.notEqual(r[0], 20n);
 });
 
@@ -1349,4 +1372,116 @@ nativeTest("self-hosting heap list: scalar and old-record release keep answers (
   assert.deepEqual(a["r3"]!(), [6n, 1]);
   assert.deepEqual(a["r4"]!(), [8n, 1]);
   assert.deepEqual(a["r5"]!(), [399n, 1]);
+});
+
+nativeTest("self-hosting: prog13 (parameter-block defaults — omitted and void args compress, all-default name runs)", () => {
+  // R107 defaults in the mini codegen. An admitted def
+  // (plain/default seats only, no duplicate seat names,
+  // no default reading its own or a later seat) takes
+  // (value, present) pair params; call sites compress
+  // present args onto seats in order, missing seats pass
+  // void pairs, and a plain seat left unfilled voids the
+  // call. The prologue fills an absent default seat by
+  // evaluating the default there (lazy: l1's default
+  // diverges and is never run), and an all-default def
+  // runs on defaults from its name alone. Answers are
+  // the oracle's forced answers (the llvmhost R107 pins).
+  const programText = readFileSync(new URL("../../selfhost/spec/prog13.sn", import.meta.url), "utf8");
+  const pair = (program: string) => {
+    const inst = new WebAssembly.Instance(
+      new WebAssembly.Module(runSignCompiler(program)),
+      {},
+    );
+    const memory = (inst.exports as { memory?: WebAssemblyMemory }).memory;
+    assert.ok(memory !== undefined, "emitted module has no memory export");
+    memory.grow(64n);
+    return inst.exports as unknown as Record<string, PairExported>;
+  };
+  const ex = pair(programText);
+  const want: Record<string, bigint> = {
+    a: 11n, b: 15n, c: 11n, d: 15n, e: 99n,
+    g1: 21n, g2: 11n, g3: 21n, o1: 6n, o2: 8n,
+    md2: 11n, l1: 15n, w: 6n, ve: 7n, mx2: 13n, bd2: 30n,
+  };
+  for (const [name, value] of Object.entries(want)) {
+    assert.deepEqual(ex[name]?.(), [value, 1], `prog13: ${name}`);
+  }
+  // Direct pair entry binds seat pairs as given:
+  // compression is a Sign call-site reading, so a plain
+  // seat absent at the ABI answers !_.
+  assert.deepEqual(ex["gq"]?.(5n, 1, 0n, 0), [11n, 1]);
+  assert.equal(ex["gq"]?.(0n, 0, 7n, 1)[1], 0, "prog13: plain seat absent at entry");
+  assert.deepEqual(ex["h"]?.(0n, 0, 0n, 0), [21n, 1]);
+  // Outside the admitted slice the old reading stands
+  // (absence, never a present wrong answer): a plain
+  // seat left open, a bracket seat beside a default,
+  // a default reading a later seat, duplicate seats.
+  const outside = pair([
+    "mid :",
+    "\t\tx : 1",
+    "\t\ty",
+    "\t? x + y",
+    "md : mid 5",
+    "mix :",
+    "\t\t[p q]",
+    "\t\ty : 1",
+    "\t? p + q + y",
+    "mx : mix [1 2]",
+    "bad :",
+    "\t\tx : y + 1",
+    "\t\ty : 2",
+    "\t? x + y",
+    "bd : bad 10",
+    "dup :",
+    "\t\tx",
+    "\t\tx : 2",
+    "\t? x",
+    "dp : dup 5",
+  ].join("\n"));
+  for (const name of ["md", "mx", "bd", "dp"]) {
+    assert.equal(outside[name]?.()[1], 0, `prog13 outside: ${name} should answer !_`);
+  }
+});
+
+nativeTest("self-hosting: prog14 (mini structures — field-name binding, name get, remaining fields)", () => {
+  // Structures in the mini codegen: a record with a
+  // negative length slot (-2n) and (name id, value)
+  // pairs, so no ordinary vessel collides with the
+  // marker. Name get / positional get / slice keep
+  // field names; a bracket seat over a structure binds
+  // name elements by field name and the spread binds
+  // the remaining fields, while a seq argument keeps
+  // positional binding. Answers are the oracle's.
+  const programText = readFileSync(new URL("../../selfhost/spec/prog14.sn", import.meta.url), "utf8");
+  const pair = (program: string) => {
+    const inst = new WebAssembly.Instance(
+      new WebAssembly.Module(runSignCompiler(program)),
+      {},
+    );
+    const memory = (inst.exports as { memory?: WebAssemblyMemory }).memory;
+    assert.ok(memory !== undefined, "emitted module has no memory export");
+    memory.grow(64n);
+    return inst.exports as unknown as Record<string, PairExported>;
+  };
+  const ex = pair(programText);
+  const want: Record<string, bigint> = {
+    a: 4n, b: 3n, d: 4n, f: 2n, h: 3n, i: 6n, k: 3n,
+    l: 34n, l3: 34n, l4: 43n, l5: 4n, l7: 43n,
+    sp1: 4n, sp2: 6n, prod: 4n, sl: 4n,
+    cond: 99n, cond2: 7n, j: 4n, dp: 4n,
+  };
+  for (const [name, value] of Object.entries(want)) {
+    assert.deepEqual(ex[name]?.(), [value, 1], `prog14: ${name}`);
+  }
+  // Absence, never a present wrong answer: a missing
+  // field, a dropped void field, name elements that
+  // are not fields, an empty remaining-fields spread,
+  // a slice past the end, an all-void structure, a
+  // name get on a seq, and a headW-shaped def over a
+  // structure. Sibling field reference (j) and
+  // duplicate field names (dp) now answer the
+  // oracle's 4 (dependency-order admission).
+  for (const name of ["c", "e", "g", "l2", "l6", "sl2", "av", "seqget", "hw"]) {
+    assert.equal(ex[name]?.()[1], 0, `prog14: ${name} should answer !_`);
+  }
 });

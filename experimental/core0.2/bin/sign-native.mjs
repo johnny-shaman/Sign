@@ -9,41 +9,66 @@
 //
 // Usage:
 //   sign-native --compiler rung.wasm input.sn [-o out.wasm]
-//               [--st file.st] [--pkgs dir] [--split | --cut]
+//               [--st pins] [--pkgs dir] [--split | --cut]
 //               [--keep-dir dir] [--quiet]
+// --st here is the internal pin/header transport file the
+// worker consumes — not a *.st test file. A same-name .st
+// beside a source is a test (type-collection proxy) and is
+// never auto-read as a header.
 import { readFileSync, writeFileSync, readdirSync, mkdtempSync, rmSync, existsSync, mkdirSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join, basename, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { translateWasm } from "./wasm2llvm.mjs";
-import { mergeStage1, decodeStage1 } from "./phaseio.mjs";
+import { translateWasm, TARGETS } from "./wasm2llvm.mjs";
+import { mergeStage1 } from "./phaseio.mjs";
+import { metasignFor } from "./metasign.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const sha256 = (b) => createHash("sha256").update(b).digest("hex");
 
-export function buildWorker(compilerWasmPath, cells = [8, 16, 24]) {
+export function buildWorker(compilerWasmPath, cells = [8, 16, 24], target = "x64", sysroot = null) {
   const bytes = readFileSync(compilerWasmPath);
   const sha = sha256(bytes);
   const runtimePath = join(HERE, "..", "src", "llvm", "rt-x64-harness.c");
   const buildKey = sha256(Buffer.concat([bytes, readFileSync(runtimePath),
-    readFileSync(join(HERE, "wasm2llvm.mjs"))]));
+    readFileSync(join(HERE, "wasm2llvm.mjs")), Buffer.from(target + (sysroot ?? ""))]));
   const dir = join(tmpdir(), `sign-native-${buildKey.slice(0, 16)}`);
   const worker = join(dir, "worker");
   if (!existsSync(worker)) {
     mkdirSync(dir, { recursive: true });
     const ll = join(dir, "compiler.ll");
-    writeFileSync(ll, translateWasm(bytes, cells, 24n << 30n));
-    execFileSync("clang", ["-O2", ll, runtimePath, "-o", worker, "-lpthread", "-lm"],
+    writeFileSync(ll, translateWasm(bytes, cells, 40n << 30n, target));
+    const ccArgs = ["-O2", "-target", TARGETS[target].triple];
+    if (sysroot) ccArgs.push(`--sysroot=${sysroot}`);
+    execFileSync(process.env.CLANG ?? "clang", [...ccArgs, ll, runtimePath, "-o", worker, "-lpthread", "-lm"],
       { stdio: ["ignore", "inherit", "inherit"] });
   }
   return { worker, sha, size: bytes.length };
 }
 
+// Derivation bound (safety valve, not the root fix): a phase
+// that runs past the bound ends in a named refusal instead of
+// heap explosion / SIGSEGV. The refused derivation stays an
+// open seat in the ledger. Bound is per phase; ladder phases
+// measured 2026-12-23 are <= ~110s, default 900s leaves
+// contention headroom. SIGN_PHASE_BOUND_MS overrides (0 = off).
 function runWorker(worker, args) {
   const t0 = Date.now();
-  const out = execFileSync(worker, args, { encoding: "utf8", maxBuffer: 1 << 24 });
+  const bound = Number(process.env.SIGN_PHASE_BOUND_MS ?? 900000);
+  let out;
+  try {
+    out = execFileSync(worker, args,
+      { encoding: "utf8", maxBuffer: 1 << 24,
+        ...(bound > 0 ? { timeout: bound, killSignal: "SIGKILL" } : {}) });
+  } catch (e) {
+    if (e.code === "ETIMEDOUT" || e.signal === "SIGKILL")
+      throw new Error(
+        `derivation bound exceeded: phase ${args[0]} over ${bound}ms ` +
+        `(named refusal; derivation left as open ledger seat)`);
+    throw e;
+  }
   const stats = JSON.parse(out.trim().split("\n").at(-1));
   return { ...stats, wall_ms: Date.now() - t0 };
 }
@@ -62,22 +87,26 @@ function readWords(path) {
   return out;
 }
 
-function stubSource(words) {
-  const d = decodeStage1(words);
-  const name = (id) => String.fromCodePoint(...d.tab.items[Number(id) - 1].items.map(Number));
-  const lines = [];
-  for (const s of d.sig.items) {
-    const n = name(s.id);
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(n)) continue;
-    const arity = Number(s.arity);
-    lines.push(arity === 0 ? `#${n} : 0`
-      : `#${n} : ${Array.from({ length: arity }, (_, i) => `q${i}`).join(" ")} ? 0`);
-  }
-  return lines.join("\n") + "\n";
-}
-
 export function compileNative({ compiler, srcPath, pkgsDir, stPath, mode, keepDir, log, exportName = "bytes" }) {
   const { worker, sha, size } = buildWorker(compiler);
+  return { ...compileWithWorker({ worker, srcPath, pkgsDir, stPath, mode, keepDir, log, exportName }),
+    compilerSha: sha, compilerSize: size };
+}
+
+/** Same phase cuts as compileNative, but the worker is a
+ *  prebuilt native binary (bin/build-native.mjs output) —
+ *  no compiler WASM is read or run. This is the shipped
+ *  driver path: WASM is an output target, never the host. */
+export function compileWithWorker({ worker, srcPath, pkgsDir, stPath, mode, keepDir, log, exportName = "bytes" }) {
+  // An option.ms (or legacy metasign.ms/.sn) in the pkgs folder whose entry is this
+  // source governs the assembly: validated loudly here,
+  // and its modules list is the split order below. The
+  // metasign file itself is never a package (the harness
+  // skips it in the pkgs bundle too).
+  const meta = metasignFor(pkgsDir, srcPath);
+  // No *.st auto-read: the sibling .st is a test file, not
+  // a type header. Only an explicit internal pin transport
+  // (stPath) reaches the worker.
   const dir = keepDir ?? mkdtempSync(join(tmpdir(), "sign-native-"));
   mkdirSync(dir, { recursive: true });
   const phases = [];
@@ -122,21 +151,47 @@ export function compileNative({ compiler, srcPath, pkgsDir, stPath, mode, keepDi
       if (!pkgsDir) throw new Error("--split needs --pkgs");
       const src = readFileSync(srcPath, "utf8");
       const spreadOrder = [...src.matchAll(/^([A-Za-z_][A-Za-z0-9_]*)@~/gm)].map((m) => m[1]);
-      const pkgNames = readdirSync(pkgsDir).filter((f) => f.endsWith(".sn")).map((f) => basename(f, ".sn"));
-      const names = [...new Set([...spreadOrder.filter((n) => pkgNames.includes(n)),
-        ...pkgNames.sort()])];
+      const pkgNames = readdirSync(pkgsDir)
+        .filter((f) => f.endsWith(".sn") && f !== "metasign.sn")
+        .map((f) => basename(f, ".sn"));
+      // With a metasign for this entry, modules is exactly
+      // the assembly (entry/type/other files in the folder
+      // are not compiled as packages); without one, the
+      // plain-folder reading stands.
+      const names = meta?.modules ? [...meta.modules]
+        : [...new Set([...spreadOrder.filter((n) => pkgNames.includes(n)),
+          ...pkgNames.sort()])];
+      // Under a metasign only the declared modules ride as
+      // packages; other folder files (entry, type, spec
+      // programs) stay out of the bundle the worker reads.
+      let stagePkgs = pkgsDir;
+      if (meta?.modules) {
+        stagePkgs = join(dir, "option-pkgs");
+        mkdirSync(stagePkgs, { recursive: true });
+        for (const name of names) {
+          writeFileSync(join(stagePkgs, `${name}.sn`),
+            readFileSync(join(pkgsDir, `${name}.sn`)));
+        }
+      }
       const wordsFiles = [];
       for (const name of names) {
         const modSrc = join(dir, `${name}-src.sn`);
         writeFileSync(modSrc, `${name}@~\n`);
         const words = join(dir, `${name}.words`);
-        run(`stage1-${name}`, ["stage1", "--src", modSrc, "--pkgs", pkgsDir, "--out", words]);
+        const modArgs = ["stage1", "--src", modSrc, "--pkgs", stagePkgs, "--out", words];
+        // No per-module .st: module test files are proxies
+        // for pin collection, not headers to feed stage1.
+        run(`stage1-${name}`, modArgs);
         wordsFiles.push(words);
       }
       const stubDir = join(dir, "stubs");
       mkdirSync(stubDir, { recursive: true });
       names.forEach((name, i) => {
-        writeFileSync(join(stubDir, `${name}.sn`), stubSource(readWords(wordsFiles[i])));
+        // Stub generation lives in the worker (stub mode),
+        // not in this driver: one less JS piece on the
+        // user path toward the standalone CLI.
+        run(`stub-${name}`, ["stub", "--words", wordsFiles[i],
+          "--out", join(stubDir, `${name}.sn`)]);
       });
       const mainWords = join(dir, "main.words");
       const args = ["stage1", "--src", srcPath, "--pkgs", stubDir, "--out", mainWords];
@@ -155,8 +210,8 @@ export function compileNative({ compiler, srcPath, pkgsDir, stPath, mode, keepDi
   } finally {
     if (!keepDir) rmSync(dir, { recursive: true, force: true });
   }
-  if (mode !== "stage1") new WebAssembly.Module(bytes);
-  return { bytes, phases, compilerSha: sha, compilerSize: size, worker };
+  if (mode !== "stage1" && exportName === "bytes") new WebAssembly.Module(bytes);
+  return { bytes, phases, worker };
 }
 
 /** Run a program's sequence export (st, or ir for llvm.sn;

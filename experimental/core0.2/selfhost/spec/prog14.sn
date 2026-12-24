@@ -1,0 +1,65 @@
+pt :
+	x : 3
+	y : 4
+a : pt ' y
+b : pt ' 0
+c : pt ' z
+d : (pt ' 1~) ' y
+e : (pt ' 1~) ' x
+s :
+	a1 : 1 / 0
+	b1 : 2
+f : s ' 0
+g : s ' a1
+h : [x : 3] ' x
+mk : v ? [
+	a : v + 1
+	b : 2
+]
+i : (mk 5) ' a
+nest :
+	a : [x : 3]
+k : (nest ' a) ' x
+pat : [y x] ? x * 10 + y
+l : pat pt
+pat2 : [a b] ? a + b
+l2 : pat2 pt
+pat3 : [y ~t] ? (t ' x) * 10 + y
+l3 : pat3 pt
+pat4 : [x ~t] ? (t ' y) * 10 + x
+l4 : pat4 pt
+pat5 : [~t] ? t ' y
+l5 : pat5 pt
+pat6 : [x y ~t] ? t ' 0
+l6 : pat6 pt
+seqpat : [y x] ? x * 10 + y
+l7 : seqpat [3 4]
+sp0 : [5 pt 6] ' 1
+box : [5 pt 6]
+sp1 : (box ' 1) ' y
+sp2 : [5 pt 6] ' 2
+prod : ((pt, 5) ' 0) ' y
+sl : (pt ' 0~) ' y
+sl2 : (pt ' 2~) ' 0
+allvoid :
+	x : 1 / 0
+av : allvoid ' x
+seqget : [3 4] ' y
+bad :
+	x : 3
+	y : x + 1
+j : bad ' y
+dup :
+	x : 3
+	x : 4
+dp : dup ' x
+headW : [w [~t]] ? w
+hw : headW pt
+cf : [~xs] ?
+	xs ' 1 : (headW xs) | 99
+	88
+cond : cf pt
+cf2 : [~xs] ?
+	xs ' 1 : headW xs
+	88
+cond2 : cf2 [7 8]

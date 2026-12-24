@@ -1,0 +1,1459 @@
+// Tree -> SNIR (Forth word stream) emitter (2026-12-24).
+//
+// The direct-codegen slice (codegen-direct.ts) took a
+// hand-written word stream. This module connects the reader's
+// tree to that stream, so a real .sn program goes
+// tree -> SNIR -> x64 directly (or -> LLVM for comparison),
+// with no hand encoding in between.
+//
+// Locals ride the value stack itself: parameters are the
+// bottom cells of the frame, a name is a PICK at its depth,
+// and SLIDE drops the locals under the result before RET.
+// A pattern seat [x ~xs] is taken apart with PGET/REST at
+// entry, so the spread binds as one list cell (the vessel
+// never flattens through the seat).
+//
+// Function values (2026-12-24 capture slice): a closure is
+// one cell (code + bound cells). A nested lambda is lifted
+// to a synthetic definition whose leading frame cells are
+// its captures; partial application binds one more cell
+// (APPLY), a full mouth row calls, surplus stacks behind
+// the answer, and a written vessel spreads over plain
+// mouths while a sequence by name stands whole (R35).
+// Point-free forms and compositions are synthetic
+// definitions capturing their fixed side / stages. `$`
+// lifts a function to an address cell that travels, `@`
+// lowers it back. Capture through a list/structure cell
+// rides a dynamic seat (the $/@ A/B ruling is pending;
+// the seat is named open where it is seen, never typed).
+//
+// Semantics carried from evaluate.ts, named where the word
+// stream narrows them:
+// - comparison answers the witness (left) when it holds,
+//   !_ when it does not (V6) -- not 0/1. LT/LE/EQ/DEQ words
+//   are the boolean kernels (= by value/identity, == deep);
+//   the witness form is built here, and a !_ kernel (no
+//   common order) answers !_ too, never the left side.
+//   != / !== are the negation selectors (PFCMP), with the
+//   surviving-side law for a !_ side.
+// - & short-circuits on !_ (a leftover function at the site
+//   is !_ first); | and ; read function edges (V7): a value
+//   on the left of | wins unread-right, a function edge
+//   drops for a value, two functions are !_.
+// - a block branch is taken when its condition is present
+//   and its value is not !_ (V8); a bare last row defaults.
+// - string/char/float literals, structures (fields in
+//   written order, earlier fields in scope for later ones;
+//   a forward field reference is a named open form), the
+//   range family ~ ~+ ~- ~* ~/ ~^, literal and dynamic-
+//   position get keys, postfix ~ materialize, and unary -
+//   are in the subset. Field names are interned to ids
+//   shared by STRUCT/GETFIELD/PGET.
+// Anything outside the supported subset compiles to VOID
+// with a named open entry -- never a silent other meaning.
+
+import {
+  readProgram, type BlockBody, type ImportSources, type PatternElem,
+  type ReadRow, type Tree,
+} from "./syntax.js";
+import {
+  evaluateRows, printValue, type Value as EvalValue,
+} from "./evaluate.js";
+import type { FnInfo, ForthProgram, Word } from "./snir.js";
+import type { Pin, SeatX } from "./codegen-direct.js";
+import type { StPin } from "./sttest.js";
+
+export interface SnirEmitResult {
+  prog: ForthProgram;
+  /** Named open forms: unsupported shapes, in source order. */
+  open: string[];
+  /** Definition arities as read (mouths per name). */
+  arities: Map<string, number>;
+  /** Answers the interpreter produced beforehand and the
+   *  word stream now carries as literals (2026-12-24:
+   *  「事前に答えがインタプリタで出る物は、その答えを
+   *  使って良い」). */
+  preevaluated: { name: string; answer: string }[];
+  /** Why pre-evaluation declined, named -- the runtime
+   *  word stream stands as emitted in that case. */
+  preevalOpen: string[];
+}
+
+type Lambda = Extract<Tree, { type: "lambda" }>;
+
+interface Ctx {
+  open: string[];
+  arities: Map<string, number>;
+  defTrees: Map<string, Tree>;
+  fieldIds: Map<string, number>;
+  defs: Map<string, Word[]>;
+  fns: Map<string, FnInfo>;
+  queue: { name: string; make: () => { words: Word[]; info: FnInfo } }[];
+  counter: number;
+  pinned: Set<string>;
+}
+
+const RANGE_OPS = ["~", "~+", "~-", "~*", "~/", "~^"];
+const FOLD_OPS = ["+", "-", "*", "/", "<", "<=", ">", ">=", "=", "==", "%"];
+const PFCMP_OPS = ["<", "<=", ">", ">=", "=", "==", "!=", "!=="];
+
+function lambdaArity(lam: Lambda): number {
+  return lam.rows?.length ?? lam.seats?.length ??
+    (lam.pattern ? 1 : lam.params.length);
+}
+
+function lambdaInfo(lam: Lambda, captures: number): FnInfo {
+  if (lam.pattern) return { arity: 1, captures, kind: "pattern" };
+  const seats = lam.rows ?? lam.seats;
+  if (seats) {
+    let mask = 0;
+    seats.forEach((s, i) => { if (s.type === "bracket") mask |= 1 << i; });
+    return { arity: seats.length, captures, kind: "seats", seatMask: mask };
+  }
+  return { arity: lam.params.length, captures, kind: "plain" };
+}
+
+/** Names a tree reads that are not bound inside it. A get's
+ *  literal key is not a read; a dynamic key reads its core. */
+function freeNames(tree: Tree | BlockBody, bound: Set<string>,
+                   into: Set<string>): void {
+  if (tree.type === "block") {
+    for (const row of tree.rows) {
+      if (row.type === "row") freeNames(row.tree, bound, into);
+      else {
+        freeNames(row.cond, bound, into);
+        freeNames(row.value, bound, into);
+      }
+    }
+    return;
+  }
+  switch (tree.type) {
+    case "name":
+      if (!bound.has(tree.text)) into.add(tree.text);
+      return;
+    case "literal": case "void": case "unit": return;
+    case "bracket": freeNames(tree.inner, bound, into); return;
+    case "lambda": {
+      const inner = new Set(bound);
+      for (const p of tree.params) inner.add(p);
+      for (const row of tree.rows ?? []) {
+        if (row.type === "name" && row.default) {
+          freeNames(row.default, bound, into);
+        }
+      }
+      freeNames(tree.body, inner, into);
+      return;
+    }
+    case "pointfree":
+      for (const a of tree.args) freeNames(a, bound, into);
+      return;
+    case "marked": freeNames(tree.core, bound, into); return;
+    case "compose":
+      for (const s of tree.stages) freeNames(s, bound, into);
+      return;
+    case "apply":
+      freeNames(tree.fn, bound, into);
+      freeNames(tree.arg, bound, into);
+      return;
+    case "construct": case "product":
+      for (const item of tree.items) freeNames(item, bound, into);
+      return;
+    case "struct": {
+      // Sibling fields read each other by name (any order),
+      // so field names are bound inside the structure.
+      const inner = new Set(bound);
+      for (const f of tree.fields) inner.add(f.name);
+      for (const f of tree.fields) freeNames(f.value, inner, into);
+      return;
+    }
+    case "infix":
+      freeNames(tree.left, bound, into);
+      if (tree.op !== "'") freeNames(tree.right, bound, into);
+      else if (tree.right.type === "marked" &&
+               (tree.right.marks[0] === "dynpos" ||
+                tree.right.marks[0] === "dynname")) {
+        freeNames(tree.right.core, bound, into);
+      }
+      return;
+  }
+}
+
+class Emitter {
+  words: Word[] = [];
+  height = 0; // cells above frame bottom (locals included)
+  locals: string[] = [];
+  constructor(private ctx: Ctx, private where: string) {}
+
+  internField(name: string): number {
+    let id = this.ctx.fieldIds.get(name);
+    if (id === undefined) {
+      id = this.ctx.fieldIds.size;
+      this.ctx.fieldIds.set(name, id);
+    }
+    return id;
+  }
+
+  emit(word: Word, delta: number): number {
+    this.words.push(word);
+    this.height += delta;
+    return this.words.length - 1;
+  }
+  patch(at: number, target: number): void {
+    const w = this.words[at] as Word;
+    this.words[at] = [w[0], target];
+  }
+  here(): number { return this.words.length; }
+
+  synthetic(key: string,
+            make: () => { words: Word[]; info: FnInfo }): string {
+    const safe = key.replace(/[^A-Za-z0-9_$]/gu,
+      (c) => `$${c.codePointAt(0)}`);
+    const name = `capture$${safe}`;
+    if (!this.ctx.fns.has(name) &&
+        !this.ctx.queue.some((q) => q.name === name)) {
+      this.ctx.queue.push({ name, make });
+      // Reserve the info slot so a recursive reference to
+      // the same synthetic does not queue it twice; the
+      // queue processor overwrites with the real info.
+      this.ctx.fns.set(name, { arity: 1, captures: 0 });
+    }
+    return name;
+  }
+
+  identityName(): string {
+    return this.synthetic("id", () => ({
+      words: [["PICK", 0], ["SLIDE", 1], ["RET"]],
+      info: { arity: 1, captures: 0, kind: "identity" },
+    }));
+  }
+
+  voidFnName(): string {
+    return this.synthetic("voidfn", () => ({
+      words: [["VOID"], ["SLIDE", 1], ["RET"]],
+      info: { arity: 1, captures: 0, kind: "plain" },
+    }));
+  }
+
+  /** The spread reading of an argument tree (R35): a written
+   *  vessel spreads, a ~ term forces, anything else stands
+   *  whole in the first seat. */
+  spreadMode(tree: Tree): number {
+    if (tree.type === "bracket" && tree.inner.type === "construct" &&
+        tree.inner.items.length >= 2) {
+      // A bracket row that fed a call answers the call's
+      // sequence, which stands whole in the next seat
+      // (evaluate.ts canSpread: only a vessel born from
+      // stacked elements spreads). A function-shaped term
+      // followed by another term is fed by it (R47).
+      const items = tree.inner.items;
+      const fed = items.some((item, i) =>
+        i < items.length - 1 && this.isFnShaped(item));
+      return fed ? 0 : 1;
+    }
+    if (tree.type === "marked" && tree.marks.length === 1 &&
+        (tree.marks[0] === "~" || tree.marks[0] === "_~")) return 2;
+    return 0;
+  }
+
+  isFnShaped(tree: Tree): boolean {
+    switch (tree.type) {
+      case "lambda": case "pointfree": case "compose": case "unit":
+        return true;
+      case "literal":
+        return tree.text.trim() === "[]";
+      case "bracket": return this.isFnShaped(tree.inner);
+      case "marked":
+        return tree.marks.includes(",map") ||
+          (tree.marks[0] === "@" && this.isFnShaped(tree.core)) ||
+          (tree.marks.every((m) => m === "#") && this.isFnShaped(tree.core));
+      case "name":
+        return (this.ctx.arities.get(tree.text) ?? 0) > 0;
+      case "apply": {
+        let cur: Tree = tree;
+        let fed = 0;
+        while (cur.type === "apply") { fed++; cur = cur.fn; }
+        while (cur.type === "bracket") cur = cur.inner;
+        return cur.type === "name" &&
+          (this.ctx.arities.get(cur.text) ?? 0) > fed;
+      }
+      default: return false;
+    }
+  }
+
+  expr(tree: Tree): void {
+    switch (tree.type) {
+      case "literal": {
+        const text = tree.text.trim();
+        if (text === "[]") {
+          // The empty vessel reads as _ (identity), as in
+          // evaluate.ts; it is not an empty sequence value.
+          this.emit(["CLOSURE", `${this.identityName()}:0`], 1); return;
+        }
+        if (/^-?[0-9]+$/u.test(text)) { this.emit(["LIT", Number(text)], 1); return; }
+        if (/^-?[0-9]+\.[0-9]+$/u.test(text)) {
+          const v = Number(text);
+          if (Number.isFinite(v)) { this.emit(["FLIT", v], 1); return; }
+        }
+        if (text.startsWith("`") && text.endsWith("`") && text.length >= 2) {
+          const chars = [...text.slice(1, -1)];
+          for (const ch of chars) {
+            this.emit(["CLIT", ch.codePointAt(0) as number], 1);
+          }
+          this.emit(["STRMAKE", chars.length], 1 - chars.length);
+          return;
+        }
+        if (text.startsWith("\\")) {
+          const ch = [...text.slice(1)];
+          if (ch.length === 1) {
+            this.emit(["CLIT", (ch[0] as string).codePointAt(0) as number], 1);
+            return;
+          }
+        }
+        const uintMatch = /^(-?)0(?:r([0-9A-Fa-f]+)|b([01]+))$/u.exec(text);
+        if (uintMatch) {
+          // 0r hex / 0b binary: a UInt word. SNIR carries
+          // its magnitude as an Int cell; a word past the
+          // safe-integer range stays named open rather
+          // than rounding silently.
+          const raw = uintMatch[2] !== undefined
+            ? BigInt(`0x${uintMatch[2] as string}`)
+            : BigInt(`0b${uintMatch[3] as string}`);
+          const wrapped = raw & ((1n << 64n) - 1n);
+          const value = uintMatch[1] === "-"
+            ? (wrapped === 0n ? 0n : (1n << 64n) - wrapped)
+            : wrapped;
+          if (value <= BigInt(Number.MAX_SAFE_INTEGER)) {
+            this.emit(["LIT", Number(value)], 1); return;
+          }
+          this.ctx.open.push(
+            `${this.where}: UInt literal ${text} past SNIR safe range`);
+          this.emit(["VOID"], 1); return;
+        }
+        const charMatch = /^(-?)0u([0-9A-Fa-f]+)$/u.exec(text);
+        if (charMatch) {
+          const code = Number.parseInt(charMatch[2] as string, 16);
+          if (charMatch[1] === "-") this.emit(["LIT", -code], 1);
+          else this.emit(["CLIT", code], 1);
+          return;
+        }
+        this.ctx.open.push(`${this.where}: literal ${text} outside SNIR subset`);
+        this.emit(["VOID"], 1); return;
+      }
+      case "struct": this.struct(tree); return;
+      case "void": this.emit(["VOID"], 1); return;
+      case "unit":
+        this.emit(["CLOSURE", `${this.identityName()}:0`], 1); return;
+      case "lambda": this.lambdaValue(tree); return;
+      case "pointfree": this.pointfreeValue(tree, false); return;
+      case "compose": this.composeValue(tree); return;
+      case "bracket": {
+        const inner = tree.inner;
+        if (inner.type === "construct") { this.row(inner.items, true); return; }
+        // A bracket around anything else is grouping: the
+        // vessel reading lives in the construct inside.
+        this.expr(inner); return;
+      }
+      case "name": {
+        const idx = this.locals.lastIndexOf(tree.text);
+        if (idx >= 0) {
+          this.emit(["PICK", this.height - 1 - idx], 1); return;
+        }
+        if (this.ctx.arities.has(tree.text)) {
+          if ((this.ctx.arities.get(tree.text) as number) > 0) {
+            // A function used as a value: the closure cell.
+            this.emit(["CLOSURE", `${tree.text}:0`], 1); return;
+          }
+          this.emit(["CALL", tree.text], 1); return;
+        }
+        this.ctx.open.push(`${this.where}: unknown name ${tree.text}`);
+        this.emit(["VOID"], 1); return;
+      }
+      case "construct": this.row(tree.items, false); return;
+      case "product": {
+        for (const item of tree.items) this.expr(item);
+        this.emit(["PRODUCT", tree.items.length], 1 - tree.items.length);
+        return;
+      }
+      case "apply": this.apply(tree); return;
+      case "infix": this.infix(tree); return;
+      case "marked": this.marked(tree); return;
+    }
+  }
+
+  /** A row of terms folded left to right (R47): an open
+   *  mouth receives the next term, values stack, a vessel
+   *  keeps each term's stage. */
+  row(items: readonly Tree[], vessel: boolean): void {
+    this.emit(["NIL"], 1);
+    for (const item of items) {
+      const spreadItem = item.type === "marked" &&
+        item.marks.length === 1 &&
+        (item.marks[0] === "_~" || item.marks[0] === "~");
+      this.expr(item);
+      const packed = (vessel ? 1 : 0) |
+        (item.type === "bracket" ? 2 : 0) |
+        (spreadItem ? 4 : 0) |
+        (this.spreadMode(item) << 3);
+      this.emit(["ROWSTEP", packed], -1);
+    }
+    this.emit(["ROWFINISH", vessel ? 1 : 0], 0);
+  }
+
+  apply(tree: Extract<Tree, { type: "apply" }>): void {
+    const args: Tree[] = [];
+    let cur: Tree = tree;
+    while (cur.type === "apply") { args.unshift(cur.arg); cur = cur.fn; }
+    let head: Tree = cur;
+    while (head.type === "bracket" && !this.isFnShaped(head.inner) &&
+           head.inner.type !== "construct") {
+      head = head.inner;
+    }
+    // Exact call of a named definition: arguments are the
+    // frame cells directly, when no argument spreads and
+    // every argument is statically present -- a !_ argument
+    // binds nothing and leaves the mouth open, which only
+    // the APPLY reading carries. A pinned definition's seat
+    // is asserted present by its propositions, so its exact
+    // call stands on the pin (the typed CALL path).
+    if (head.type === "name" && this.ctx.arities.has(head.text) &&
+        (this.ctx.arities.get(head.text) as number) === args.length &&
+        args.length > 0 &&
+        args.every((a) => this.spreadMode(a) === 0 &&
+          (this.staticallyPresent(a) ||
+            this.ctx.pinned.has(head.text)))) {
+      for (const a of args) this.expr(a);
+      this.emit(["CALL", head.text], 1 - args.length);
+      return;
+    }
+    this.expr(cur);
+    for (const a of args) {
+      this.expr(a);
+      this.emit(["APPLY", this.spreadMode(a)], -1);
+    }
+  }
+
+  staticallyPresent(tree: Tree): boolean {
+    switch (tree.type) {
+      case "literal": case "struct": case "lambda":
+      case "pointfree": case "compose": case "unit":
+        return true;
+      case "bracket":
+        return tree.inner.type === "construct"
+          ? tree.inner.items.length > 0
+          : this.staticallyPresent(tree.inner);
+      case "marked":
+        return tree.marks.includes("$") ||
+          (tree.marks.every((m) => m === "#") &&
+            this.staticallyPresent(tree.core));
+      case "infix":
+        return RANGE_OPS.includes(tree.op);
+      default:
+        return false;
+    }
+  }
+
+  lambdaValue(lam: Lambda): void {
+    const free = new Set<string>();
+    freeNames(lam.body, new Set(lam.params), free);
+    for (const row of lam.rows ?? []) {
+      if (row.type === "name" && row.default) {
+        freeNames(row.default, new Set(), free);
+      }
+    }
+    const captures: string[] = [];
+    for (const name of this.locals) {
+      if (free.has(name) && !captures.includes(name)) captures.push(name);
+    }
+    const name = `capture$lam${this.ctx.counter++}`;
+    const ctx = this.ctx;
+    const where = this.where;
+    ctx.queue.push({
+      name,
+      make: () => {
+        const em = new Emitter(ctx, where);
+        em.lambdaFrame(lam, captures);
+        return { words: em.words, info: lambdaInfo(lam, captures.length) };
+      },
+    });
+    ctx.fns.set(name, lambdaInfo(lam, captures.length));
+    for (const cap of captures) {
+      const idx = this.locals.lastIndexOf(cap);
+      this.emit(["PICK", this.height - 1 - idx], 1);
+    }
+    this.emit(["CLOSURE", `${name}:${captures.length}`],
+      1 - captures.length);
+  }
+
+  /** Emit a lambda body with `captures` as leading frame
+   *  cells, then its mouths; ends SLIDE/RET. */
+  lambdaFrame(lam: Lambda, captures: string[]): void {
+    if (lam.rows?.some((r) => r.type === "name" && r.default !== undefined)) {
+      this.ctx.open.push(
+        `${this.where}: parameter defaults outside SNIR subset ` +
+        `(a leftover partial is not filled at the site)`);
+    }
+    this.locals = [...captures];
+    this.height = captures.length;
+    const seats = lam.rows ?? lam.seats;
+    if (lam.pattern) {
+      this.locals.push("\0vessel");
+      this.height += 1;
+      this.projectPattern(lam.pattern, this.locals.length - 1);
+    } else if (seats) {
+      const seatAt: number[] = [];
+      for (const seat of seats) {
+        seatAt.push(this.locals.length);
+        this.locals.push(seat.type === "name" ? seat.name : "\0seat");
+        this.height += 1;
+      }
+      seats.forEach((seat, i) => {
+        if (seat.type === "bracket") {
+          this.projectPattern(seat.elems, seatAt[i] as number);
+        }
+      });
+    } else {
+      this.locals.push(...lam.params);
+      this.height += lam.params.length;
+    }
+    if (lam.body.type === "block") this.block(lam.body);
+    else this.expr(lam.body);
+    if (this.locals.length > 0) {
+      this.emit(["SLIDE", this.locals.length], -this.locals.length);
+    }
+    this.emit(["RET"], 0);
+  }
+
+  /** Take a pattern apart from the vessel cell at local
+   *  index `vesselAt`: names bind by field name on a
+   *  structure, by position otherwise; a spread binds the
+   *  remaining vessel; a nested bracket projects into its
+   *  element positionally. */
+  projectPattern(elems: readonly PatternElem[], vesselAt: number): void {
+    elems.forEach((elem, i) => {
+      this.emit(["PICK", this.height - 1 - vesselAt], 1);
+      if (elem.type === "spread") {
+        if (i !== elems.length - 1) {
+          this.ctx.open.push(`${this.where}: spread not last in pattern`);
+        }
+        const used = elems.slice(0, i)
+          .filter((e) => e.type === "name")
+          .map((e) => this.internField((e as { name: string }).name));
+        for (const id of used) this.emit(["LIT", id], 1);
+        this.emit(["REST", (i << 20) | used.length], -used.length);
+        this.locals.push(elem.name);
+      } else if (elem.type === "name") {
+        this.emit(["PGET", (i << 20) | this.internField(elem.name)], 0);
+        this.locals.push(elem.name);
+      } else {
+        // Nested bracket: positional element, then project.
+        this.emit(["PGET", (i << 20) | (1 << 19)], 0);
+        const subAt = this.locals.length;
+        this.locals.push("\0nested");
+        this.projectPattern(elem.elems, subAt);
+      }
+    });
+  }
+
+  pointfreeValue(tree: Extract<Tree, { type: "pointfree" }>,
+                 map: boolean): void {
+    const op = tree.op;
+    const arith = ["+", "-", "*", "/", "%"].includes(op);
+    const compare = PFCMP_OPS.includes(op);
+    const range = RANGE_OPS.includes(op);
+    if (!arith && !compare && !range) {
+      this.ctx.open.push(
+        `${this.where}: point-free [${op} …] outside SNIR subset`);
+      this.emit(["VOID"], 1);
+      return;
+    }
+    if (tree.args.length === 0) {
+      if (range) {
+        if (map) {
+          this.ctx.open.push(
+            `${this.where}: a two-argument [${op},] cannot map`);
+          this.emit(["VOID"], 1);
+          return;
+        }
+        const name = this.synthetic(`pfrange${RANGE_OPS.indexOf(op)}`, () => ({
+          words: [["PICK", 1], ["PICK", 1],
+            ["RANGE", RANGE_OPS.indexOf(op)], ["SLIDE", 2], ["RET"]],
+          info: { arity: 2, captures: 0, kind: "range" },
+        }));
+        this.emit(["CLOSURE", `${name}:0`], 1);
+        return;
+      }
+      // A bare arithmetic/comparison point-free is a fold;
+      // the map mark on it folds too ([+,] sums the row).
+      const name = this.synthetic(`fold${FOLD_OPS.indexOf(op)}`, () => ({
+        words: [["PICK", 0], ["FOLDOP", FOLD_OPS.indexOf(op)],
+          ["SLIDE", 1], ["RET"]],
+        info: { arity: 1, captures: 0, kind: "fold" },
+      }));
+      this.emit(["CLOSURE", `${name}:0`], 1);
+      return;
+    }
+    const fixed = tree.args[0] as Tree;
+    // The unit form: a fixed unit literal on the left of an
+    // order operator answers its subject (the argument).
+    const unitText = fixed.type === "literal" ? fixed.text.trim() : "";
+    const unit = tree.missing === "right" &&
+      ["<", "<=", ">", ">="].includes(op) &&
+      (unitText === "0" ||
+        (unitText === "1" && (op === "<=" || op === ">=")));
+    if (compare && fixed.type === "literal" &&
+        !/^-?[0-9]+$/u.test(unitText) && op !== "==" && op !== "!==") {
+      this.ctx.open.push(
+        `${this.where}: point-free comparison over non-Int ` +
+        `(evaluate refuses by name; SNIR answers !_)`);
+    }
+    const single = this.synthetic(
+      `pf${op}${tree.missing === "right" ? "r" : "l"}${unit ? "u" : ""}`,
+      () => {
+        const words: Word[] = [];
+        // Frame: [fixed, arg]. Missing left: arg op fixed.
+        const l = tree.missing === "left" ? 0 : 1;
+        const r = tree.missing === "left" ? 2 : 1;
+        words.push(["PICK", l], ["PICK", r]);
+        if (arith) {
+          words.push([op === "+" ? "ADD" : op === "-" ? "SUB" :
+            op === "*" ? "MUL" : op === "/" ? "DIV" : "MOD"]);
+        } else if (range) {
+          words.push(["RANGE", RANGE_OPS.indexOf(op)]);
+        } else {
+          const packed = (PFCMP_OPS.indexOf(op) << 3) | 4 |
+            (tree.missing === "right" ? 2 : 0) | (unit ? 1 : 0);
+          words.push(["PFCMP", packed]);
+        }
+        words.push(["SLIDE", 2], ["RET"]);
+        return { words, info: { arity: 1, captures: 1, kind: "pf" } };
+      });
+    this.expr(fixed);
+    if (!map) {
+      this.emit(["CLOSURE", `${single}:1`], 0);
+      return;
+    }
+    const mapName = this.synthetic(`map${single}`, () => ({
+      words: [["PICK", 1], ["CLOSURE", `${single}:1`],
+        ["PICK", 1], ["MAPAPPLY"], ["SLIDE", 2], ["RET"]],
+      info: { arity: 1, captures: 1, kind: "map" },
+    }));
+    this.emit(["CLOSURE", `${mapName}:1`], 0);
+  }
+
+  composeValue(tree: Extract<Tree, { type: "compose" }>): void {
+    const stages = tree.stages;
+    if (stages.length === 0) {
+      this.emit(["CLOSURE", `${this.identityName()}:0`], 1);
+      return;
+    }
+    for (const stage of stages) {
+      const defTree = stage.type === "name"
+        ? this.ctx.defTrees.get(stage.text) : undefined;
+      const staticallyNonFn =
+        stage.type === "literal" || stage.type === "struct" ||
+        stage.type === "construct" || stage.type === "product" ||
+        (defTree !== undefined &&
+          (this.ctx.arities.get(stage.type === "name" ? stage.text : "") ?? 0) === 0 &&
+          !this.isFnShaped(defTree));
+      if (staticallyNonFn) {
+        this.ctx.open.push(
+          `${this.where}: compose stage is not a function ` +
+          `(evaluate refuses by name; SNIR answers !_)`);
+      }
+      this.expr(stage);
+      this.emit(["CHECKFN", `${this.identityName()}:${this.voidFnName()}`], 0);
+    }
+    const n = stages.length;
+    const name = this.synthetic(`compose${n}`, () => {
+      const words: Word[] = [];
+      // Frame: [stage0 … stage(n-1), arg]. The value flows
+      // through the stages in written order, each stage's
+      // answer forced into the next (a sequence spreads).
+      words.push(["PICK", n], ["PICK", 1], ["APPLY", 2]);
+      for (let i = 1; i < n; i++) {
+        // Stack: frame cells + result. Stage i sits at
+        // depth n - i from the result top... pick it, swap
+        // it under the result, apply.
+        words.push(["PICK", n + 1 - i], ["SWAP"], ["APPLY", 2]);
+      }
+      words.push(["SLIDE", n + 1], ["RET"]);
+      return { words, info: { arity: 1, captures: n, kind: "compose" } };
+    });
+    this.emit(["CLOSURE", `${name}:${n}`], 1 - n);
+  }
+
+  marked(tree: Extract<Tree, { type: "marked" }>): void {
+    const marks = tree.marks;
+    if (marks.length === 1 && marks[0] === ",map") {
+      if (tree.core.type === "pointfree") {
+        this.pointfreeValue(tree.core, true);
+      } else {
+        this.ctx.open.push(`${this.where}: map mark on a non-point-free core`);
+        this.expr(tree.core);
+        this.emit(["DROP"], -1);
+        this.emit(["VOID"], 1);
+      }
+      return;
+    }
+    if (marks.every((m) => m === "$" || m === "@")) {
+      // $ lifts a function to its address, @ lowers it back;
+      // the innermost mark stands next to the core.
+      this.expr(tree.core);
+      for (let i = marks.length - 1; i >= 0; i--) {
+        if (marks[i] === "$") this.emit(["ADDR"], 0);
+        else {
+          const inner = i === marks.length - 1 ? tree.core : undefined;
+          const addrShaped = marks[i + 1] === "$" ||
+            (inner !== undefined &&
+             ((inner.type === "marked" && inner.marks.includes("$")) ||
+              (inner.type === "name" &&
+               this.ctx.defTrees.get(inner.text)?.type === "marked")));
+          if (!addrShaped) {
+            this.ctx.open.push(
+              `${this.where}: @ of a value not statically an address ` +
+              `(evaluate refuses a non-address by name; FORCE answers !_)`);
+          }
+          this.emit(["FORCE"], 0);
+        }
+      }
+      return;
+    }
+    if (marks.length === 1 && marks[0] === "#") {
+      this.ctx.open.push(`${this.where}: marked # as EMIT (address side open)`);
+      this.expr(tree.core);
+      this.emit(["EMIT"], 0);
+      return;
+    }
+    if (marks.length === 1 && (marks[0] === "_~" || marks[0] === "~")) {
+      this.expr(tree.core); // postfix ~ fires/materializes
+      this.emit(["MAT"], 0);
+      return;
+    }
+    if (marks.length === 1 && marks[0] === "-") {
+      this.expr(tree.core);
+      this.emit(["NEG"], 0);
+      return;
+    }
+    this.ctx.open.push(
+      `${this.where}: marks ${marks.join("")} outside SNIR subset`);
+    this.expr(tree.core);
+    this.emit(["DROP"], -1);
+    this.emit(["VOID"], 1);
+  }
+
+  struct(tree: Extract<Tree, { type: "struct" }>): void {
+    const names = tree.fields.map((f) => f.name);
+    let forward = false;
+    tree.fields.forEach((field, i) => {
+      const refs = new Set<string>();
+      freeNames(field.value, new Set(), refs);
+      for (const ref of refs) {
+        const at = names.indexOf(ref);
+        if (at >= i) forward = true;
+      }
+    });
+    if (forward) {
+      this.ctx.open.push(
+        `${this.where}: struct forward/cyclic field reference outside SNIR subset`);
+      this.emit(["VOID"], 1);
+      return;
+    }
+    const origLocals = this.locals.length;
+    while (this.locals.length < this.height) this.locals.push("\0tmp");
+    for (const field of tree.fields) {
+      this.emit(["LIT", this.internField(field.name)], 1);
+      this.locals.push("\0field-id");
+      this.expr(field.value);
+      this.locals.push(field.name);
+    }
+    this.emit(["STRUCT", tree.fields.length], 1 - 2 * tree.fields.length);
+    this.locals.length = origLocals;
+  }
+
+  /** Witness form: stack holds a b bool; leave a if the
+   *  kernel holds, !_ if it does not or has no reading. */
+  witness(): void {
+    const entry = this.height;
+    this.emit(["DUP"], 1);
+    this.emit(["PRESENT"], 0);
+    const jzVoid = this.emit(["JZ", -1], -1);
+    const jzFalse = this.emit(["JZ", -1], -1);
+    this.emit(["DROP"], -1); // drop b, keep a
+    const jmp = this.emit(["JMP", -1], 0);
+    this.patch(jzVoid, this.here());
+    this.height = entry;
+    this.emit(["DROP"], -1); // drop the !_ bool
+    this.patch(jzFalse, this.here());
+    this.height = entry - 1;
+    this.emit(["DROP"], -1);
+    this.emit(["DROP"], -1);
+    this.emit(["VOID"], 1);
+    this.patch(jmp, this.here());
+    this.height = entry - 2;
+  }
+
+  infix(tree: Extract<Tree, { type: "infix" }>): void {
+    const op = tree.op;
+    if (op === "&") {
+      this.expr(tree.left);
+      this.emit(["SITE"], 0);
+      this.emit(["DUP"], 1);
+      this.emit(["PRESENT"], 0);
+      const jz = this.emit(["JZ", -1], -1);
+      this.emit(["DROP"], -1);
+      this.expr(tree.right);
+      this.emit(["SITE"], 0);
+      const jmp = this.emit(["JMP", -1], 0);
+      this.patch(jz, this.here());
+      this.patch(jmp, this.here());
+      return;
+    }
+    if (op === "|") {
+      // Function edges (V7): a value on the left wins and
+      // the right is not read; !_ drops to the right as it
+      // stands; a function on the left drops for a value on
+      // the right; two functions are !_.
+      const base = this.height;
+      this.expr(tree.left);
+      this.emit(["DUP"], 1);
+      this.emit(["ISFN"], 0);
+      const jzNotFn = this.emit(["JZ", -1], -1);
+      // Left is a function: read the right.
+      this.emit(["DROP"], -1);
+      this.expr(tree.right);
+      this.emit(["DUP"], 1);
+      this.emit(["ISFN"], 0);
+      const jzRightValue = this.emit(["JZ", -1], -1);
+      this.emit(["DROP"], -1);
+      this.emit(["VOID"], 1);
+      const jmpEnd1 = this.emit(["JMP", -1], 0);
+      this.patch(jzRightValue, this.here());
+      this.height = base + 1; // right value stands
+      const jmpEnd2 = this.emit(["JMP", -1], 0);
+      this.patch(jzNotFn, this.here());
+      this.height = base + 1; // left value or !_ stands
+      this.emit(["DUP"], 1);
+      this.emit(["PRESENT"], 0);
+      const jzVoid = this.emit(["JZ", -1], -1);
+      const jmpEnd3 = this.emit(["JMP", -1], 0); // value wins
+      this.patch(jzVoid, this.here());
+      this.height = base + 1;
+      this.emit(["DROP"], -1);
+      this.expr(tree.right);
+      this.patch(jmpEnd1, this.here());
+      this.patch(jmpEnd2, this.here());
+      this.patch(jmpEnd3, this.here());
+      this.height = base + 1;
+      return;
+    }
+    if (op === ";") {
+      this.expr(tree.left);
+      this.expr(tree.right);
+      this.emit(["XORVAL"], -1);
+      return;
+    }
+    if (op === "+" || op === "-" || op === "*" || op === "/" || op === "%") {
+      this.expr(tree.left); this.expr(tree.right);
+      this.emit([op === "+" ? "ADD" : op === "-" ? "SUB" :
+        op === "*" ? "MUL" : op === "/" ? "DIV" : "MOD"], -1);
+      return;
+    }
+    if (RANGE_OPS.includes(op)) {
+      this.expr(tree.left); this.expr(tree.right);
+      this.emit(["RANGE", RANGE_OPS.indexOf(op)], -1);
+      return;
+    }
+    if (op === "'") { this.get(tree); return; }
+    if (op === "@") { // k @ x is x ' k
+      this.get({ ...tree, op: "'", left: tree.right, right: tree.left });
+      return;
+    }
+    if ((op === "!=" || op === "!==") &&
+        !(tree.left.type === "infix" &&
+          ["<", "<=", ">", ">="].includes(tree.left.op))) {
+      this.expr(tree.left); this.expr(tree.right);
+      this.emit(["PFCMP", PFCMP_OPS.indexOf(op) << 3], -1);
+      return;
+    }
+    if (["<", "<=", ">", ">=", "=", "==", "!=", "!=="].includes(op) &&
+        tree.left.type === "infix" &&
+        ["<", "<=", ">", ">="].includes(tree.left.op)) {
+      // Three-term magnitude chain ((a cmp b) cmp c): the
+      // middle stands when both links hold, !_ otherwise
+      // (evaluate.ts V6). It is not (a cmp b) as a value
+      // compared against c. A non-magnitude outer operator
+      // in this position holds for no values.
+      const base = this.height;
+      this.expr(tree.left.left);
+      this.expr(tree.left.right);
+      this.expr(tree.right);
+      if (!["<", "<=", ">", ">="].includes(op)) {
+        this.emit(["DROP"], -1); this.emit(["DROP"], -1);
+        this.emit(["DROP"], -1); this.emit(["VOID"], 1);
+        return;
+      }
+      const kernel = (o: string): void => {
+        if (o === ">" || o === ">=") {
+          this.emit(["PICK", 1], 1); this.emit(["PICK", 3], 1);
+        } else {
+          this.emit(["PICK", 2], 1); this.emit(["PICK", 2], 1);
+        }
+        this.emit([o === "<" || o === ">" ? "LT" : "LE"], -1);
+      };
+      kernel(tree.left.op);
+      kernel(op);
+      // Stack: a b c k1 k2. Both kernels must be present
+      // and nonzero; the answer is b.
+      this.emit(["DUP"], 1); this.emit(["PRESENT"], 0);
+      const jzVoid2 = this.emit(["JZ", -1], -1);
+      const jzFalse2 = this.emit(["JZ", -1], -1);
+      this.emit(["DUP"], 1); this.emit(["PRESENT"], 0);
+      const jzVoid1 = this.emit(["JZ", -1], -1);
+      const jzFalse1 = this.emit(["JZ", -1], -1);
+      this.emit(["DROP"], -1); // c
+      this.emit(["SWAP"], 0); this.emit(["DROP"], -1); // a
+      const jmp = this.emit(["JMP", -1], 0);
+      const endJumps = [jmp];
+      const cleanup = (at: number, depth: number): void => {
+        this.patch(at, this.here());
+        this.height = base + depth;
+        for (let i = 0; i < depth; i++) this.emit(["DROP"], -1);
+        this.emit(["VOID"], 1);
+        endJumps.push(this.emit(["JMP", -1], 0));
+      };
+      cleanup(jzVoid2, 5);
+      cleanup(jzFalse2, 4);
+      cleanup(jzVoid1, 4);
+      cleanup(jzFalse1, 3);
+      for (const j of endJumps) this.patch(j, this.here());
+      this.height = base + 1;
+      return;
+    }
+    if (["<", "<=", ">", ">=", "=", "=="].includes(op)) {
+      this.expr(tree.left); this.expr(tree.right);
+      const swapped = op === ">" || op === ">=";
+      if (swapped) {
+        this.emit(["PICK", 0], 1); this.emit(["PICK", 2], 1);
+      } else {
+        this.emit(["PICK", 1], 1); this.emit(["PICK", 1], 1);
+      }
+      this.emit([op === "<" || op === ">" ? "LT" :
+        op === "<=" || op === ">=" ? "LE" :
+        op === "=" ? "EQ" : "DEQ"], -1);
+      this.witness();
+      return;
+    }
+    this.ctx.open.push(`${this.where}: operator ${op} outside SNIR subset`);
+    this.expr(tree.left); this.emit(["DROP"], -1);
+    this.expr(tree.right); this.emit(["DROP"], -1);
+    this.emit(["VOID"], 1);
+  }
+
+  /** Keys of `'` (R26): a bare name is a field name, a
+   *  literal integer a position, [a ~ b] a slice, a~ to the
+   *  end, [k] / ~k the one-position vessel, a dynamic
+   *  position a computed GET. A dynamic name key needs the
+   *  runtime name table and stays named open. */
+  get(tree: Extract<Tree, { type: "infix" }>): void {
+    const key = tree.right;
+    const intOf = (t: Tree): number | undefined =>
+      t.type === "literal" && /^-?[0-9]+$/u.test(t.text.trim())
+        ? Number(t.text.trim()) : undefined;
+    const keyForm = (k: Tree): boolean => {
+      if (k.type === "name") {
+        this.expr(tree.left);
+        this.emit(["GETFIELD", this.internField(k.text)], 0);
+        return true;
+      }
+      if (k.type === "marked" && k.marks.length === 1) {
+        if (k.marks[0] === "_~") {
+          // k~ : the slice from k to the end, k computed
+          // or literal (evaluate.ts dynamic bound).
+          this.expr(tree.left);
+          this.expr(k.core);
+          this.emit(["VOID"], 1);
+          this.emit(["SLICE"], -2);
+          return true;
+        }
+        if (k.marks[0] === "~") {
+          // ~k : the one-position vessel at k.
+          this.expr(tree.left);
+          this.expr(k.core);
+          this.emit(["GETONE"], -1);
+          return true;
+        }
+        if (k.marks[0] === "dynpos") {
+          this.expr(tree.left);
+          this.expr(k.core);
+          this.emit(["GET"], -1);
+          return true;
+        }
+        if (k.marks[0] === "dynname") {
+          this.ctx.open.push(
+            `${this.where}: dynamic name key outside SNIR subset`);
+          this.expr(tree.left);
+          this.emit(["DROP"], -1);
+          this.emit(["VOID"], 1);
+          return true;
+        }
+      }
+      if (k.type === "bracket") {
+        const inner = k.inner;
+        const at = intOf(inner);
+        if (at !== undefined) {
+          this.expr(tree.left);
+          this.emit(["LIT", at], 1);
+          this.emit(["GETONE"], -1);
+          return true;
+        }
+        if (inner.type === "infix" && inner.op === "~") {
+          // [i ~ j] : a slice key with computed bounds;
+          // a bound that is not an Int names no place
+          // (SLICE answers !_ for a non-number bound).
+          this.expr(tree.left);
+          this.expr(inner.left);
+          this.expr(inner.right);
+          this.emit(["SLICE"], -2);
+          return true;
+        }
+        if (inner.type === "pointfree" && inner.op === "~" &&
+            inner.args.length === 1) {
+          // [i ~] : the slice from i to the end.
+          this.expr(tree.left);
+          this.expr(inner.args[0] as Tree);
+          this.emit(["VOID"], 1);
+          this.emit(["SLICE"], -2);
+          return true;
+        }
+        if (inner.type === "name" && this.locals.includes(inner.text)) {
+          // [i] with i a bound local: the computed
+          // one-position vessel (R79). A bare name that
+          // is not a local keeps the field reading below.
+          this.expr(tree.left);
+          this.expr(inner);
+          this.emit(["GETONE"], -1);
+          return true;
+        }
+        if (inner.type === "marked") return keyForm(inner);
+      }
+      return false;
+    };
+    if (keyForm(key)) return;
+    this.expr(tree.left); this.expr(key);
+    this.emit(["GET"], -1);
+  }
+
+  block(body: BlockBody): void {
+    const rows = body.rows;
+    if (!rows.some((r) => r.type === "branch")) {
+      const stops: number[] = [];
+      rows.forEach((row, i) => {
+        if (row.type !== "row") return;
+        this.expr(row.tree);
+        if (i < rows.length - 1) {
+          this.emit(["SITE"], 0);
+          this.emit(["DUP"], 1);
+          this.emit(["PRESENT"], 0);
+          stops.push(this.emit(["JZ", -1], -1));
+          this.emit(["DROP"], -1);
+        }
+      });
+      for (const j of stops) this.patch(j, this.here());
+      return;
+    }
+    const endJumps: number[] = [];
+    for (const row of rows) {
+      if (row.type === "row") { this.expr(row.tree); break; }
+      this.expr(row.cond);
+      this.emit(["SITE"], 0);
+      this.emit(["PRESENT"], 0);
+      const jz = this.emit(["JZ", -1], -1);
+      if (row.value.type === "block") this.block(row.value);
+      else this.expr(row.value);
+      this.emit(["DUP"], 1);
+      this.emit(["PRESENT"], 0);
+      const jz2 = this.emit(["JZ", -1], -1);
+      endJumps.push(this.emit(["JMP", -1], 0));
+      this.patch(jz2, this.here());
+      this.emit(["DROP"], -1);
+      this.patch(jz, this.here());
+    }
+    if (rows[rows.length - 1]?.type === "branch") this.emit(["VOID"], 1);
+    for (const j of endJumps) this.patch(j, this.here());
+  }
+}
+
+// ----------------------------------------------------------------
+// Pre-evaluation (2026-12-24, designer's ruling: an answer
+// the interpreter produces beforehand may be used). When
+// `main` is a value definition whose reachable definitions
+// are pure -- no # write, no @ force/read, no $ delay, no
+// address literal, no unknown name -- the interpreter runs
+// exactly those rows at compile time and, if it answers
+// within its work budget with a value the word stream can
+// carry as literals, main's words become that answer. The
+// runtime binary then does no such computation, the same
+// shape as C folding a literal sum to a constant; compile
+// time pays instead, and the bench record names it.
+// Anything else declines by name in preevalOpen and the
+// emitted runtime stream stands: IO is never erased, an
+// address/function/range answer is never baked, and a
+// resource-limit void is not an answer.
+const PREEVAL_WORD_CAP = 10000;
+
+function scanImpure(tree: Tree | BlockBody, top: boolean): string | undefined {
+  if (tree.type === "block") {
+    for (const row of tree.rows) {
+      const hit = row.type === "row"
+        ? scanImpure(row.tree, false)
+        : scanImpure(row.cond, false) ?? scanImpure(row.value, false);
+      if (hit) return hit;
+    }
+    return undefined;
+  }
+  switch (tree.type) {
+    case "marked": {
+      // A definition's own # marks are the export face,
+      // not a write; every other #/@/$ is a boundary act.
+      const marks = top ? tree.marks.filter((m) => m !== "#") : tree.marks;
+      const bad = marks.find((m) => m === "#" || m === "@" || m === "$");
+      if (bad) return `${bad} mark (IO/address boundary)`;
+      return scanImpure(tree.core, false);
+    }
+    case "literal":
+      return /^-?[0-9]+x[0-9A-Fa-f]+$/u.test(tree.text.trim())
+        ? `address literal ${tree.text.trim()}` : undefined;
+    case "name": case "void": case "unit": return undefined;
+    case "bracket": return scanImpure(tree.inner, false);
+    case "lambda": {
+      for (const row of tree.rows ?? []) {
+        if (row.type === "name" && row.default) {
+          const hit = scanImpure(row.default, false);
+          if (hit) return hit;
+        }
+      }
+      return scanImpure(tree.body, false);
+    }
+    case "pointfree":
+      for (const a of tree.args) {
+        const hit = scanImpure(a, false);
+        if (hit) return hit;
+      }
+      return undefined;
+    case "compose":
+      for (const s of tree.stages) {
+        const hit = scanImpure(s, false);
+        if (hit) return hit;
+      }
+      return undefined;
+    case "apply":
+      return scanImpure(tree.fn, false) ?? scanImpure(tree.arg, false);
+    case "construct": case "product":
+      for (const item of tree.items) {
+        const hit = scanImpure(item, false);
+        if (hit) return hit;
+      }
+      return undefined;
+    case "struct":
+      for (const f of tree.fields) {
+        const hit = scanImpure(f.value, false);
+        if (hit) return hit;
+      }
+      return undefined;
+    case "infix":
+      return scanImpure(tree.left, false) ?? scanImpure(tree.right, false);
+  }
+}
+
+/** The interpreter answer as literal words, or the named
+ *  reason the word stream cannot carry it. Only the main
+ *  boundary answer is baked, so a sequence's vessel flag
+ *  (a spreading reading, spent by the time the answer
+ *  stands) does not need a word of its own. */
+function answerWords(
+  value: EvalValue,
+  internField: (name: string) => number,
+  budget: { left: number },
+): Word[] | string {
+  if (--budget.left < 0) return `answer past ${PREEVAL_WORD_CAP} literal words`;
+  switch (value.type) {
+    case "int": case "uint": {
+      const n = value.value;
+      if (n > BigInt(Number.MAX_SAFE_INTEGER) ||
+          n < BigInt(Number.MIN_SAFE_INTEGER)) {
+        return `integer ${n} past SNIR safe range`;
+      }
+      return [["LIT", Number(n)]];
+    }
+    case "float":
+      return Number.isFinite(value.value)
+        ? [["FLIT", value.value]] : `float ${value.value} not finite`;
+    case "char": return [["CLIT", value.code]];
+    case "str": {
+      const chars = [...value.text];
+      budget.left -= chars.length;
+      if (budget.left < 0) return `answer past ${PREEVAL_WORD_CAP} literal words`;
+      return [
+        ...chars.map((c): Word => ["CLIT", c.codePointAt(0) as number]),
+        ["STRMAKE", chars.length],
+      ];
+    }
+    case "void":
+      return value.carried ? "carried !_ (address layer)" : [["VOID"]];
+    case "seq": {
+      const words: Word[] = [];
+      for (const item of value.items) {
+        const part = answerWords(item, internField, budget);
+        if (typeof part === "string") return part;
+        words.push(...part);
+      }
+      words.push(["LIST", value.items.length]);
+      return words;
+    }
+    case "struct": {
+      if (value.fields.length === 0) return "empty structure";
+      const words: Word[] = [];
+      for (const [name, field] of value.fields) {
+        if (field.type === "void") return `structure field ${name} is !_`;
+        const part = answerWords(field, internField, budget);
+        if (typeof part === "string") return part;
+        words.push(["LIT", internField(name)], ...part);
+      }
+      words.push(["STRUCT", value.fields.length]);
+      return words;
+    }
+    default:
+      return `${value.type} answer is not baked`;
+  }
+}
+
+function preevaluateMain(
+  rows: readonly ReadRow[],
+  internField: (name: string) => number,
+  limits: { workLimit?: number; nestLimit?: number },
+): { words: Word[]; answer: string } | { open: string } {
+  const defs = new Map<string, Extract<ReadRow, { type: "define" }>>();
+  for (const row of rows) {
+    if (row.type === "define" && !defs.has(row.name)) defs.set(row.name, row);
+  }
+  const main = defs.get("main");
+  if (!main) return { open: "no main definition" };
+  let mainTree = main.tree;
+  while (mainTree.type === "marked" &&
+         mainTree.marks.every((m) => m === "#")) {
+    mainTree = mainTree.core;
+  }
+  if (mainTree.type === "lambda") {
+    return { open: "main is a function, not a value answer" };
+  }
+  // Reachable definitions only: an unrelated definition's
+  // cost or boundary acts are not main's.
+  const reachable = new Set<string>(["main"]);
+  const queue = ["main"];
+  while (queue.length > 0) {
+    const row = defs.get(queue.shift() as string) as
+      Extract<ReadRow, { type: "define" }>;
+    const free = new Set<string>();
+    freeNames(row.tree, new Set(), free);
+    for (const name of free) {
+      if (!defs.has(name)) {
+        return { open: `unknown name ${name} (no beforehand answer)` };
+      }
+      if (!reachable.has(name)) { reachable.add(name); queue.push(name); }
+    }
+  }
+  for (const name of reachable) {
+    const row = defs.get(name) as Extract<ReadRow, { type: "define" }>;
+    const impure = scanImpure(row.tree, true);
+    if (impure) return { open: `${name}: ${impure}` };
+  }
+  const slice = rows.filter(
+    (r): r is Extract<ReadRow, { type: "define" }> =>
+      r.type === "define" && reachable.has(r.name) &&
+      defs.get(r.name) === r);
+  let result;
+  try {
+    result = evaluateRows(slice, limits);
+  } catch (error) {
+    return { open: `interpreter: ${error instanceof Error ? error.message : String(error)}` };
+  }
+  const resource = result.notices.find((n) =>
+    n.reason === "resource-work" || n.reason === "resource-depth" ||
+    n.reason === "name-cycle");
+  if (resource) {
+    return { open: `interpreter ${resource.reason} at line ${resource.line} (no beforehand answer)` };
+  }
+  const line = result.values.find((v) => v.line === main.line);
+  if (!line || line.value === undefined) {
+    return { open: `interpreter not-yet: ${line?.notYet ?? "no answer"}` };
+  }
+  const words = answerWords(line.value, internField, { left: PREEVAL_WORD_CAP });
+  if (typeof words === "string") return { open: words };
+  return { words: [...words, ["RET"]], answer: printValue(line.value) };
+}
+
+/** Emit a whole .sn source to a SNIR program. `main` (a value
+ *  definition or 0-mouth function) is called, EMITted, and
+ *  the process exits 0; without main the stream just halts. */
+export function emitSnir(
+  source: string,
+  pinned: Set<string> = new Set(),
+  options?: {
+    imports?: ImportSources;
+    /** Pre-evaluate main with the interpreter and carry
+     *  its beforehand answer as literals (default on;
+     *  emitter tests turn it off to keep measuring the
+     *  runtime word stream itself). */
+    preevaluate?: boolean | { workLimit?: number; nestLimit?: number };
+  },
+): SnirEmitResult {
+  // External libraries (lib/io.sn and kin) cross by the
+  // @~ spread only; the host hands their sources in by
+  // name, as evaluate/compile already take them.
+  const read = readProgram(source, undefined, options);
+  const ctx: Ctx = {
+    open: [],
+    arities: new Map(),
+    defTrees: new Map(),
+    fieldIds: new Map(),
+    defs: new Map(),
+    fns: new Map(),
+    queue: [],
+    counter: 0,
+    pinned,
+  };
+  for (const row of read.rows) {
+    if (row.type !== "define" || ctx.defTrees.has(row.name)) continue;
+    ctx.defTrees.set(row.name, row.tree);
+    ctx.arities.set(row.name,
+      row.tree.type === "lambda" ? lambdaArity(row.tree) : 0);
+  }
+  const seen = new Set<string>();
+  for (const row of read.rows) {
+    if (row.type !== "define") {
+      ctx.open.push(`line ${row.line}: bare line outside SNIR subset`);
+      continue;
+    }
+    if (seen.has(row.name)) continue; // first definition wins
+    seen.add(row.name);
+    const em = new Emitter(ctx, row.name);
+    let tree = row.tree;
+    while (tree.type === "marked" &&
+           tree.marks.every((m) => m === "#")) {
+      tree = tree.core; // export mark: the value is the core's
+    }
+    if (tree.type === "lambda") {
+      em.lambdaFrame(tree, []);
+      ctx.fns.set(row.name, lambdaInfo(tree, 0));
+    } else {
+      em.expr(tree);
+      if (em.locals.length > 0) {
+        em.emit(["SLIDE", em.locals.length], -em.locals.length);
+      }
+      em.emit(["RET"], 0);
+      ctx.fns.set(row.name, { arity: 0, captures: 0, kind: "plain" });
+    }
+    ctx.defs.set(row.name, em.words);
+    // Synthetic definitions queued while emitting this one
+    // (lifted lambdas, point-free/compose forms) may queue
+    // more; drain until stable.
+    while (ctx.queue.length > 0) {
+      const next = ctx.queue.shift() as
+        { name: string; make: () => { words: Word[]; info: FnInfo } };
+      if (ctx.defs.has(next.name)) continue;
+      const made = next.make();
+      ctx.defs.set(next.name, made.words);
+      ctx.fns.set(next.name, made.info);
+    }
+  }
+  const preevaluated: { name: string; answer: string }[] = [];
+  const preevalOpen: string[] = [];
+  if (options?.preevaluate !== false && ctx.defs.has("main")) {
+    const limits = typeof options?.preevaluate === "object"
+      ? options.preevaluate : {};
+    const folded = preevaluateMain(read.rows, (name) => {
+      let id = ctx.fieldIds.get(name);
+      if (id === undefined) {
+        id = ctx.fieldIds.size;
+        ctx.fieldIds.set(name, id);
+      }
+      return id;
+    }, limits);
+    if ("words" in folded) {
+      ctx.defs.set("main", folded.words);
+      ctx.fns.set("main", { arity: 0, captures: 0, kind: "plain" });
+      // Main's own unsupported-shape entries are cured by
+      // the beforehand answer; other definitions' stand.
+      ctx.open = ctx.open.filter((o) => !o.startsWith("main:"));
+      preevaluated.push({ name: "main", answer: folded.answer });
+    } else {
+      preevalOpen.push(`main: ${folded.open}`);
+    }
+  }
+  const words: Word[] = [];
+  if (ctx.defs.has("main")) {
+    words.push(["CALL", "main"], ["EMIT"], ["DROP"], ["LIT", 0], ["HALT"]);
+  } else {
+    ctx.open.push("no main definition: stream halts with 0");
+    words.push(["LIT", 0], ["HALT"]);
+  }
+  return {
+    prog: { words, defs: ctx.defs, fns: ctx.fns },
+    open: ctx.open,
+    arities: ctx.arities,
+    preevaluated,
+    preevalOpen,
+  };
+}
+
+// ----------------------------------------------------------------
+// Asserted-pin consumption face for SNIR.
+//
+// sttest's aotHeader can only assert pattern mouths into
+// compileProgram; a pinned scalar seat (fib: Int -> Int)
+// asserts nothing there and stays ledger-named. The word
+// stream has a face for it: a pin whose propositions closed
+// (covered, branches closed, no conflict, no failing test)
+// becomes the CALL word's stack effect, word-unit assert.
+// Pins that did not close stay open with their reasons.
+function seatOf(text: string): SeatX {
+  const t = text.trim();
+  if (t === "Int" || t === "Float" || t === "Char" || t === "Str" ||
+      t === "Struct" || t === "Range") return t;
+  if (t === "Void" || t === "!_") return "Void";
+  if (/^\[Int ~Int\]$/u.test(t)) return "[Int ~Int]";
+  if (/^\[Float ~Float\]$/u.test(t)) return "[Float ~Float]";
+  if (/^\[Char ~Char\]$/u.test(t)) return "[Char ~Char]";
+  if (/^\[\[Int ~Int\] ~\[Int ~Int\]\]$/u.test(t) || t === "[[Int]]") return "[[Int]]";
+  // A seat shape outside the typed vocabulary (product,
+  // nested record, other scalar birth) still asserts its
+  // arity as a Cell mouth: carried dynamic, named by the
+  // caller, never silently typed.
+  return "Cell";
+}
+
+export function snirPinsFromSt(pins: readonly StPin[]): {
+  pins: Map<string, Pin>;
+  open: string[];
+} {
+  const out = new Map<string, Pin>();
+  const open: string[] = [];
+  for (const pin of pins) {
+    if (!pin.covered || !pin.branchesClosed || pin.conflicted || pin.failingTest) {
+      open.push(`${pin.name}: pin not closed (${pin.openReasons.join("; ") || "open"})`);
+      continue;
+    }
+    const parts = pin.seat.split(" -> ");
+    if (parts.length < 2) {
+      open.push(`${pin.name}: seat ${pin.seat} not an arrow seat`);
+      continue;
+    }
+    const inSeats = parts.slice(0, -1).map(seatOf);
+    const outSeat = seatOf(parts[parts.length - 1] as string);
+    if (inSeats.includes("Cell") || outSeat === "Cell") {
+      open.push(`${pin.name}: seat ${pin.seat} carried as Cell mouth (outside typed vocabulary)`);
+    }
+    out.set(pin.name, { in: inSeats as SeatX[], out: [outSeat] });
+  }
+  return { pins: out, open };
+}

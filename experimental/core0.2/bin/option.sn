@@ -1,0 +1,45 @@
+`option.sn — option.ms の設定マージを Sign で書いた物 (mjs から *.sn への移行の第一片)`
+`子フォルダが親に勝ち、import する側が import される側に勝つ。その規則は`
+`「近い書き方が、キーごとに勝つ」: 無い欄は !_ で落ち、| が親の値で救う。`
+`driver のテキスト読みはまだ bin/metasign.mjs が担う (worker 内へ移す次の片)。`
+`ここは純粋な変換だけを持ち、IO は持たない。`
+
+`欄を一つ取る: 子にあれば子、無ければ親。0 も present なので quiet: 0 が勝つ`
+#optionPick : c p [~k] ? (c ' k~) | (p ' k~)
+
+`options 構造体同士のマージ (子 c が親 p にキーごとに勝つ)`
+#optionMerge : c p ?
+	[
+	target: optionPick c p `target`
+	 mode: optionPick c p `mode`
+	 opt: optionPick c p `opt`
+	 out: optionPick c p `out`
+	 st: optionPick c p `st`
+	 quiet: optionPick c p `quiet`
+	 llvm: optionPick c p `llvm`
+]
+
+`linker 構造体同士のマージ`
+#linkerMerge : c p ?
+	[
+	cc: optionPick c p `cc`
+	 args: optionPick c p `args`
+	 sysroot: optionPick c p `sysroot`
+]
+
+`対象アーキテクチャ一つの記述のマージ`
+#targetMerge : c p ?
+	[
+	triple: optionPick c p `triple`
+	 datalayout: optionPick c p `datalayout`
+	 cpu: optionPick c p `cpu`
+	 features: optionPick c p `features`
+]
+
+`types 構造体同士のマージ (型pinライブラリの管理、子がキーごとに勝つ)`
+#typesMerge : c p ?
+	[
+	library: optionPick c p `library`
+	 enable: optionPick c p `enable`
+	 scope: optionPick c p `scope`
+]
