@@ -80,3 +80,14 @@ test("st: pinned scalar seat and failing proposition assert nothing", () => {
   const failing = runStTest(PATTERN_SN, "f [1 2 3] == 7");
   assert.equal(failing.aotHeader.has("f"), false);
 });
+
+test("st: blank2 juxtaposition is a proposition group, each member pins", () => {
+  const r = runStTest(SN, "fib 10 = 55  inc 5 = 6");
+  assert.equal(r.tests[0]?.form, "comparison");
+  assert.equal(r.tests[0]?.pass, true);
+  assert.equal(r.seats.find((s) => s.name === "fib")?.observed, "Int -> Int");
+  assert.equal(r.seats.find((s) => s.name === "inc")?.observed, "Int -> Int");
+  const failing = runStTest(SN, "fib 10 = 54  inc 5 = 6");
+  assert.equal(failing.tests[0]?.pass, false);
+  assert.equal(failing.seats.find((s) => s.name === "inc")?.observed, undefined);
+});

@@ -216,14 +216,23 @@ export function runStTest(snSource: string, stSource: string): StTestResult {
   for (const row of testRows) {
     if (row.type !== "line") continue;
     const top = unwrap(row.tree);
-    const isComparison = top.type === "infix" && COMPARISONS.has(top.op);
-    const literalSide = isComparison
-      ? literalBirth(top.right) ?? literalBirth(top.left)
-      : undefined;
-    const form = isComparison && literalSide !== undefined ? "comparison" : "not-a-proposition";
+    // A blank2 juxtaposition of comparisons is a proposition
+    // group: `f 3 = 4  g 1 = 2` reads as a construct of
+    // comparisons (comparison six sit between blank1 and
+    // blank2). The group answers the sequence of holding
+    // sides; a failing member drops out, so the group holds
+    // exactly when every member's side is present. (== sits
+    // below blank2, so an == group does not form this way.)
+    const members = top.type === "construct" ? top.items.map(unwrap) : [top];
+    const isComparison = members.length > 0 && members.every((m) =>
+      m.type === "infix" && COMPARISONS.has(m.op)
+      && (literalBirth(m.right) ?? literalBirth(m.left)) !== undefined);
+    const form = isComparison ? "comparison" : "not-a-proposition";
     const lineValue = valueByLine.get(row.line);
     const value = lineValue?.value;
-    const pass = form === "comparison" && value !== undefined && value.type !== "void";
+    const pass = form === "comparison" && value !== undefined && value.type !== "void"
+      && (members.length === 1
+        || (value.type === "seq" && value.items.length === members.length));
     tests.push({
       line: row.line - snLineCount,
       text: row.text,
@@ -240,9 +249,11 @@ export function runStTest(snSource: string, stSource: string): StTestResult {
     // pins the return seat to the literal's birth, and literal
     // arguments pin their seats. Only a passing test pins —
     // a failing proposition proves nothing.
-    if (!pass || top.type !== "infix") continue;
-    const app = applicationOf(top.left) ?? applicationOf(top.right);
-    const birth = literalBirth(top.right) ?? literalBirth(top.left);
+    if (!pass) continue;
+    for (const member of members) {
+    if (member.type !== "infix") continue;
+    const app = applicationOf(member.left) ?? applicationOf(member.right);
+    const birth = literalBirth(member.right) ?? literalBirth(member.left);
     if (app !== undefined && birth !== undefined) {
       const argBirths = app.args.map((a) => literalBirth(a) ?? "?");
       const seat = [...argBirths, birth].join(" -> ");
@@ -257,6 +268,7 @@ export function runStTest(snSource: string, stSource: string): StTestResult {
         observed.set(app.head, seat);
         observedMouths.set(app.head, argBirths.map((b) => (b === "?" ? undefined : assertedOfBirth(b))));
       }
+    }
     }
   }
 
