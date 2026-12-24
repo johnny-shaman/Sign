@@ -1,6 +1,7 @@
 `main.st — main.sn の手書きテスト (人間が書く *.st、比較リテラル命題)`
 `bundle: tools+lexer+parser+front+codegen+llvm+phaseio+main (@~ 行を除いて連結)。公式 bundle は 2026-12-24 の READ-FAIL 治療で TS parser を通り、命題は実行系に乗る`
 `入力 src は host が与える未定義入力。値定義 lexed..bytesNF はテスト実行でも評価される: src 無しでは lexed/stage1/inputs2/bytes/bytesNF は !_、tokens/names/defs/finalSig/defPats は番兵だけになる (open 席の実測。== で !_ は書けないので在る側だけ命題にする)`
+`リテラルの生まれ (2026-12-24): 文字は 0u、語は 0r / 0b、普通の数は普通の数。タグ・id・長さと、.sn が生成する符号/バイト列は普通の数のまま (期待側だけ prefix にすると生成側の Int 符号と一致しない)`
 tokens == [0]
 names == [0]
 defs == [0]

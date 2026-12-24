@@ -1,6 +1,7 @@
 `phaseio.st — phaseio.sn の手書きテスト (2026-12-24)`
 `命題は比較リテラル直接。落ちる命題は消さず開いた命題として残す`
 `同名 phaseio.sn と同じ評価器で評価するテスト。型情報収集のproxyでもある`
+`リテラルの生まれ (2026-12-24): 文字は 0u、語は 0r / 0b、普通の数は普通の数。タグ・id・長さと、.sn が生成する符号/バイト列は普通の数のまま (期待側だけ prefix にすると生成側の Int 符号と一致しない)`
 `chunk 化入力を読む mgAtW / mgParse / mgSection 系は、インタプリタで止まる (timeout 実測) ので実行行に入れず、末尾にコメントで残す`
 
 `道具: 列と cons と記録`
@@ -39,7 +40,7 @@ mgChunkW [1 2 3] == [3, [[[[1 2 3], 0], 0], 0]]
 `断片の長さ: 知らない形は -8`
 mgConsLen 9 [2 0 97 98] 0 == 4
 mgConsLen 9 [-1 0] 0 == -8
-mgConsSegLen 9 [2 0 97 98] 0 == 4
+mgConsSegLen 9 [2 0 0u61 0u62] 0 == 4
 mgTreeLen [1 5] 0 == 2
 mgTreeLen [3 43 1 5 1 6] 0 == 6
 mgTreeLen [99 0] 0 == -8
@@ -51,10 +52,10 @@ mgItemLen 5 [1 5] 0 == 2
 mgItemLen 99 [1 5] 0 == -8
 
 `名前表と id 検査・収集`
-mgEqName [1 0 97] [1 1 97] == 1
-mgEqName [1 0 97] [1 0 98] == 0
-mgFindName [[1 0 97], [[1 0 98], 0]] [1 0 98] 1 == 2
-mgFindName [[1 0 97], 0] [1 0 98] 1 == -1
+mgEqName [1 0 0u61] [1 1 0u61] == 1
+mgEqName [1 0 0u61] [1 0 0u62] == 0
+mgFindName [[1 0 0u61], [[1 0 0u62], 0]] [1 0 0u62] 1 == 2
+mgFindName [[1 0 0u61], 0] [1 0 0u62] 1 == -1
 mgGlobalTab [] 0 == 0
 mgValidTree [2 10] 0 == 2
 mgValidTree [2 -1] 0 == -1
@@ -107,7 +108,7 @@ mgParseAll [] 0 == [1, [0, 0]]
 mergeWords 0 [0] == [1 0 0 0 0 0 0 0 0]
 mgSecNext [1, [[[1]], [5, [2, 0]]]] == 5
 mgSecCount [1, [[[1]], [5, [2, 0]]]] == 2
-mgItems 9 [2, [[[97 98]], 0]] 0 0 0 == [1, [0, [0, 0]]]
+mgItems 9 [2, [[[0u61 0u62]], 0]] 0 0 0 == [1, [0, [0, 0]]]
 
 `空白2命題並置`
 mgMin 3 7 = 3  mgEqWord 5 5 = 1
@@ -123,9 +124,9 @@ mgEqSeqGo [1 2] [1 2] 0 2 == 1
 mgJoinN [[1 2], [[3], 0]] 2 == [1 2 3]
 mgTakeFromGo [1 2 3] 1 2 [0] == [0 2 3]
 mgChunkAt [[[[10 20 30]], 0]] 0 == [10 20 30]
-mgConsLenHead 9 [2 0 97 98] 0 2 == 4
-mgConsLenGo 9 [2 0 97 98] 2 2 == 4
-mgConsLenStep 9 [2 0 97 98] 2 2 1 == 4
+mgConsLenHead 9 [2 0 0u61 0u62] 0 2 == 4
+mgConsLenGo 9 [2 0 0u61 0u62] 2 2 == 4
+mgConsLenStep 9 [2 0 0u61 0u62] 2 2 1 == 4
 mgConsSegLenGo 0 4 == 4
 mgConsSegLenGo 0 -8 == -8
 mgTreeLenTag [1 5] 0 1 == 2
@@ -151,10 +152,10 @@ mgTreeLenTagW [1 5] 0 1 == 2
 mgSeatLenTagW [2 10] 0 2 == 2
 mgConsSegLenGoW 0 4 == 4
 mgSecItems [1, [[[1]], [5, [2, 0]]]] == [[1]]
-mgEqNameGo [1 0 97] [1 0 97] 0 1 == 1
-mgFindNameStep [[1 0 97], 0] [1 0 97] 1 == 1
-mgGlobalTabNames [[1 0 97], 0] 0 == [[1 0 97], 0]
-mgGlobalTabAdd 0 [1 0 97] == [[1 0 97], 0]
+mgEqNameGo [1 0 0u61] [1 0 0u61] 0 1 == 1
+mgFindNameStep [[1 0 0u61], 0] [1 0 0u61] 1 == 1
+mgGlobalTabNames [[1 0 0u61], 0] 0 == [[1 0 0u61], 0]
+mgGlobalTabAdd 0 [1 0 0u61] == [[1 0 0u61], 0]
 mgValidTreeTag [2 10] 0 2 == 2
 mgValidIdNext 10 2 == 2
 mgValidIdNext -1 2 == -1
@@ -172,7 +173,7 @@ mgSynAssocGo [11, [10, 0]] 100 0 == [[10, [101, 0]], [[11, [100, 0]], 0]]
 mgAssocFindStep [[10, [100, 0]], 0] 10 == 100
 mgChunkGo [1 2 3] 0 3 0 == [[1 2 3], 0]
 mgGroupChunksGo [[1 2 3], 0] 0 == [[[1 2 3], 0], 0]
-mgIdMapGo [[1 0 97], 0] [[1 0 97], 0] 0 == [[1], 0]
+mgIdMapGo [[1 0 0u61], 0] [[1 0 0u61], 0] 0 == [[1], 0]
 mgRemapTreeTag [1 5] 0 [[0], [0, [0, 0]]] 1 == [[1 5], [2, 0]]
 mgEqNext [1, [0, 0]] 2 2 == [1, [0, [2, [2, 0]]]]
 mgEqIdSyn 15 16 0 == [1, [[[15, [16, 0]], 0], 0]]
@@ -185,5 +186,5 @@ mgEncodeDefs [] 0 == 0
 mgEncodePats [] 0 == [[0, 0], 0]
 mgCatEntries [[1, [[1], [[0], [[2], 0]]]], 0] 1 0 == [[1], 0]
 mgEncodeTab [] 0 == [[0, 0], 0]
-mgCatNames [[1 0 97], 0] 0 == [[1 0 97], 0]
+mgCatNames [[1 0 0u61], 0] 0 == [[1 0 0u61], 0]
 mgMergeDone [] [0, [0, [0, 0]]] == [1 0 0 0 0 0 0 0 0]
