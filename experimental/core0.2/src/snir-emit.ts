@@ -53,8 +53,8 @@
 // with a named open entry -- never a silent other meaning.
 
 import {
-  readProgram, type BlockBody, type ImportSources, type PatternElem,
-  type ReadRow, type Tree,
+  printTree, readProgram, type BlockBody, type ImportSources,
+  type PatternElem, type ReadRow, type Tree,
 } from "./syntax.js";
 import {
   evaluateRows, printValue, type Value as EvalValue,
@@ -72,14 +72,42 @@ export interface SnirEmitResult {
   /** Answers the interpreter produced beforehand and the
    *  word stream now carries as literals (2026-12-24:
    *  「事前に答えがインタプリタで出る物は、その答えを
-   *  使って良い」). */
+   *  使って良い」). A whole-main answer is named `main`;
+   *  a partial answer (a known subexpression inside a
+   *  residual program that still reads input or writes
+   *  output) is named `<definition>: <subexpression>`. */
   preevaluated: { name: string; answer: string }[];
   /** Why pre-evaluation declined, named -- the runtime
-   *  word stream stands as emitted in that case. */
+   *  word stream stands as emitted in that case. The
+   *  whole-main decline comes first; partial declines
+   *  follow as `<definition>: partial <subexpression>
+   *  declined: <reason>`. */
   preevalOpen: string[];
 }
 
 type Lambda = Extract<Tree, { type: "lambda" }>;
+type DefineRow = Extract<ReadRow, { type: "define" }>;
+
+/** Partial pre-evaluation state (2026-12-24): the known
+ *  subexpressions of the residual program -- definitions
+ *  reachable from main -- whose reachable definitions
+ *  contain no input operation (@/ask, a device place
+ *  read) and no other boundary act. Output (#/say) may
+ *  stand outside the known part; it is never inside it,
+ *  so IO order in the residual stream is untouched. */
+interface PartialCtx {
+  rows: readonly ReadRow[];
+  defs: Map<string, DefineRow>;
+  reachableFromMain: Set<string>;
+  limits: { workLimit?: number; nestLimit?: number };
+  cache: Map<string,
+    { words: Word[]; answer: string } | { open: string }>;
+  evaluated: { name: string; answer: string }[];
+  evaluatedSeen: Set<string>;
+  open: string[];
+  openSeen: Set<string>;
+  counter: number;
+}
 
 interface Ctx {
   open: string[];
@@ -91,6 +119,7 @@ interface Ctx {
   queue: { name: string; make: () => { words: Word[]; info: FnInfo } }[];
   counter: number;
   pinned: Set<string>;
+  partial?: PartialCtx;
 }
 
 const RANGE_OPS = ["~", "~+", "~-", "~*", "~/", "~^"];
@@ -280,7 +309,91 @@ class Emitter {
     }
   }
 
-  expr(tree: Tree): void {
+  /** Partial pre-evaluation at the emission site: a known
+   *  subexpression (apply / infix / a pure mark) whose
+   *  free names are all definitions, none of them a bound
+   *  local seat, and whose reachable definitions contain
+   *  no boundary act -- no input operation (@/ask, a
+   *  device place read), no output #, no $ delay, no
+   *  address literal -- is computed by the interpreter at
+   *  compile time and emitted as its literal answer words.
+   *  The parent site (spread mode, row packing, exact-call
+   *  reading) was already decided from the written tree,
+   *  so the residual stream keeps its seat reading; only
+   *  the known computation leaves the runtime. Anything
+   *  else declines by name in the ledger and the ordinary
+   *  emission below descends into the parts, so a known
+   *  part inside an unknown whole still folds. The main
+   *  root itself is the whole-main pre-evaluation's seat,
+   *  never attempted here. */
+  private tryPartial(tree: Tree): boolean {
+    const partial = this.ctx.partial;
+    if (partial === undefined ||
+        !partial.reachableFromMain.has(this.where)) return false;
+    const candidate = tree.type === "apply" || tree.type === "infix" ||
+      (tree.type === "marked" && tree.marks.length === 1 &&
+        (tree.marks[0] === "-" || tree.marks[0] === "~" ||
+          tree.marks[0] === "_~"));
+    if (!candidate) return false;
+    const bound = new Set(
+      this.locals.filter((name) => !name.startsWith("\0")));
+    const refs = new Set<string>();
+    freeNames(tree, new Set(), refs);
+    for (const ref of refs) {
+      if (bound.has(ref) || !partial.defs.has(ref)) return false;
+    }
+    if (scanImpure(tree, false) !== undefined) return false;
+    // Reachable definitions of the candidate: the input
+    // operation line is drawn over this whole reach, not
+    // just the written subexpression.
+    const reachable = new Set<string>();
+    const queue = [...refs];
+    while (queue.length > 0) {
+      const name = queue.shift() as string;
+      if (reachable.has(name)) continue;
+      reachable.add(name);
+      const row = partial.defs.get(name) as DefineRow;
+      if (scanImpure(row.tree, true) !== undefined) return false;
+      const free = new Set<string>();
+      freeNames(row.tree, new Set(), free);
+      for (const next of free) {
+        if (!partial.defs.has(next)) return false;
+        if (!reachable.has(next)) queue.push(next);
+      }
+    }
+    const key = JSON.stringify(tree);
+    let folded = partial.cache.get(key);
+    if (folded === undefined) {
+      folded = evaluatePartial(
+        tree, reachable, partial, (name) => this.internField(name));
+      partial.cache.set(key, folded);
+    }
+    const shown = printTree(tree);
+    const label = shown.length > 80 ? `${shown.slice(0, 77)}...` : shown;
+    if ("open" in folded) {
+      const entry =
+        `${this.where}: partial ${label} declined: ${folded.open}`;
+      if (!partial.openSeen.has(entry)) {
+        partial.openSeen.add(entry);
+        partial.open.push(entry);
+      }
+      return false;
+    }
+    const name = `${this.where}: ${label}`;
+    const seenKey = `${name} = ${folded.answer}`;
+    if (!partial.evaluatedSeen.has(seenKey)) {
+      partial.evaluatedSeen.add(seenKey);
+      partial.evaluated.push({ name, answer: folded.answer });
+    }
+    // Answer words net exactly one cell (scalar / string);
+    // the height bookkeeping only needs the net.
+    this.words.push(...folded.words);
+    this.height += 1;
+    return true;
+  }
+
+  expr(tree: Tree, mainRoot = false): void {
+    if (!mainRoot && this.tryPartial(tree)) return;
     switch (tree.type) {
       case "literal": {
         const text = tree.text.trim();
@@ -1118,6 +1231,19 @@ class Emitter {
 // emitted runtime stream stands: IO is never erased, an
 // address/function/range answer is never baked, and a
 // resource-limit void is not an answer.
+//
+// Partial form (2026-12-24, designer's ruling: a value
+// decided beforehand is computed to completion at compile
+// time; the target is what has no input operation in its
+// reach). When main as a whole does not fold -- it reads
+// input, writes output, or mixes the two with known
+// parts -- the known subexpressions inside the residual
+// program still fold at their emission sites (tryPartial
+// above): say (fib 28) emits say over the literal 317811,
+// and a known part beside an ask-derived seat folds while
+// the ask seat stands. The same Sign code runs at compile
+// time where its seats are decided and at runtime where
+// they are not; no compile-time sublanguage is added.
 const PREEVAL_WORD_CAP = 10000;
 
 function scanImpure(tree: Tree | BlockBody, top: boolean): string | undefined {
@@ -1246,6 +1372,111 @@ function answerWords(
   }
 }
 
+/** Evaluate one known subexpression beforehand. The
+ *  candidate stands as a structure field so its answer is
+ *  read as it is -- a field is not an evaluation site, so
+ *  a function answer stays a function and declines by
+ *  name instead of being reported as !_ the way a value
+ *  definition's leftover function is. Only answers the
+ *  residual stream carries without changing the seat
+ *  reading are baked: scalar and string answers.
+ *  A sequence / structure answer declines in this slice
+ *  (its vessel / field reading stands in the residual
+ *  stream; the parts inside it still fold on descent),
+ *  a void answer declines too (absence stands in the
+ *  residual stream, so a cap-shaped !_ is never baked
+ *  over the runtime reading), and a function / range /
+ *  place / address answer is never baked, the same line
+ *  as the whole-main form. A resource-limit void is not
+ *  an answer. */
+function evaluatePartial(
+  tree: Tree,
+  reachable: ReadonlySet<string>,
+  partial: PartialCtx,
+  internField: (name: string) => number,
+): { words: Word[]; answer: string } | { open: string } {
+  const id = partial.counter++;
+  let field = `preeval$partial${id}`;
+  while (partial.defs.has(field)) field += "$";
+  let name = field;
+  while (partial.defs.has(name)) name += "$";
+  const line = -(id + 1);
+  const slice: ReadRow[] = partial.rows.filter(
+    (r): r is DefineRow =>
+      r.type === "define" && reachable.has(r.name) &&
+      partial.defs.get(r.name) === r);
+  slice.push({
+    type: "define",
+    line,
+    text: `${name} : [${field} : <partial>]`,
+    name,
+    tree: { type: "struct", fields: [{ name: field, value: tree }] },
+    kind: "A",
+  });
+  let result;
+  try {
+    result = evaluateRows(slice, partial.limits);
+  } catch (error) {
+    return { open: `interpreter: ${error instanceof Error ? error.message : String(error)}` };
+  }
+  const resource = result.notices.find((n) =>
+    n.reason === "resource-work" || n.reason === "resource-depth" ||
+    n.reason === "name-cycle");
+  if (resource) {
+    return { open: `interpreter ${resource.reason} (no beforehand answer)` };
+  }
+  const row = result.values.find((v) => v.line === line);
+  if (!row || row.value === undefined) {
+    return { open: `interpreter not-yet: ${row?.notYet ?? "no answer"}` };
+  }
+  // An all-void structure is !_ itself: the candidate
+  // answered plain !_ and its field dropped out.
+  let value: EvalValue = row.value;
+  if (value.type === "struct") {
+    const held = value.fields.find(([fieldName]) => fieldName === field);
+    value = held === undefined ? { type: "void" } : held[1];
+  }
+  if (value.type === "seq" || value.type === "struct") {
+    return {
+      open: `${value.type} answer is not baked in partial form ` +
+        `(vessel/field reading stands in the residual stream)`,
+    };
+  }
+  if (value.type === "void") {
+    return {
+      open: "void answer is not baked in partial form " +
+        "(absence stands in the residual stream)",
+    };
+  }
+  const words = answerWords(value, internField, { left: PREEVAL_WORD_CAP });
+  if (typeof words === "string") return { open: words };
+  return { words, answer: printValue(value) };
+}
+
+/** Definitions reachable from main by free names -- the
+ *  residual program partial pre-evaluation may fold
+ *  inside. A definition only a test check reaches is not
+ *  folded, so a compiled proposition still measures the
+ *  compiled stream. */
+function reachableFromMain(
+  defs: ReadonlyMap<string, DefineRow>,
+): Set<string> {
+  const reachable = new Set<string>();
+  if (!defs.has("main")) return reachable;
+  const queue = ["main"];
+  while (queue.length > 0) {
+    const name = queue.shift() as string;
+    if (reachable.has(name)) continue;
+    reachable.add(name);
+    const free = new Set<string>();
+    freeNames((defs.get(name) as DefineRow).tree, new Set(), free);
+    for (const next of free) {
+      if (defs.has(next) && !reachable.has(next)) queue.push(next);
+    }
+  }
+  return reachable;
+}
+
 function preevaluateMain(
   rows: readonly ReadRow[],
   internField: (name: string) => number,
@@ -1319,10 +1550,13 @@ export function emitSnir(
   pinned: Set<string> = new Set(),
   options?: {
     imports?: ImportSources;
-    /** Pre-evaluate main with the interpreter and carry
-     *  its beforehand answer as literals (default on;
-     *  emitter tests turn it off to keep measuring the
-     *  runtime word stream itself). */
+    /** Pre-evaluate with the interpreter and carry the
+     *  beforehand answers as literals: main as a whole
+     *  when it is pure, otherwise the known subexpressions
+     *  of the residual program (default on; emitter tests
+     *  turn it off to keep measuring the runtime word
+     *  stream itself). The limits are the interpreter's
+     *  work/depth budget per beforehand computation. */
     preevaluate?: boolean | { workLimit?: number; nestLimit?: number };
   },
 ): SnirEmitResult {
@@ -1347,6 +1581,49 @@ export function emitSnir(
     ctx.arities.set(row.name,
       row.tree.type === "lambda" ? lambdaArity(row.tree) : 0);
   }
+  // Whole-main pre-evaluation first: when main's answer
+  // is decided beforehand, the residual program is that
+  // literal and no partial computation is spent. When it
+  // declines -- input, output, a boundary answer, the
+  // budget -- partial pre-evaluation folds the known
+  // subexpressions of the residual program at their
+  // emission sites instead.
+  const preevaluated: { name: string; answer: string }[] = [];
+  const preevalOpen: string[] = [];
+  let foldedMain:
+    { words: Word[]; answer: string } | { open: string } | undefined;
+  if (options?.preevaluate !== false && ctx.defTrees.has("main")) {
+    const limits = typeof options?.preevaluate === "object"
+      ? options.preevaluate : {};
+    foldedMain = preevaluateMain(read.rows, (name) => {
+      let id = ctx.fieldIds.get(name);
+      if (id === undefined) {
+        id = ctx.fieldIds.size;
+        ctx.fieldIds.set(name, id);
+      }
+      return id;
+    }, limits);
+    if ("open" in foldedMain) {
+      const defs = new Map<string, DefineRow>();
+      for (const row of read.rows) {
+        if (row.type === "define" && !defs.has(row.name)) {
+          defs.set(row.name, row);
+        }
+      }
+      ctx.partial = {
+        rows: read.rows,
+        defs,
+        reachableFromMain: reachableFromMain(defs),
+        limits,
+        cache: new Map(),
+        evaluated: [],
+        evaluatedSeen: new Set(),
+        open: [],
+        openSeen: new Set(),
+        counter: 0,
+      };
+    }
+  }
   const seen = new Set<string>();
   for (const row of read.rows) {
     if (row.type !== "define") {
@@ -1365,7 +1642,7 @@ export function emitSnir(
       em.lambdaFrame(tree, []);
       ctx.fns.set(row.name, lambdaInfo(tree, 0));
     } else {
-      em.expr(tree);
+      em.expr(tree, row.name === "main");
       if (em.locals.length > 0) {
         em.emit(["SLIDE", em.locals.length], -em.locals.length);
       }
@@ -1385,28 +1662,20 @@ export function emitSnir(
       ctx.fns.set(next.name, made.info);
     }
   }
-  const preevaluated: { name: string; answer: string }[] = [];
-  const preevalOpen: string[] = [];
-  if (options?.preevaluate !== false && ctx.defs.has("main")) {
-    const limits = typeof options?.preevaluate === "object"
-      ? options.preevaluate : {};
-    const folded = preevaluateMain(read.rows, (name) => {
-      let id = ctx.fieldIds.get(name);
-      if (id === undefined) {
-        id = ctx.fieldIds.size;
-        ctx.fieldIds.set(name, id);
-      }
-      return id;
-    }, limits);
-    if ("words" in folded) {
-      ctx.defs.set("main", folded.words);
+  if (foldedMain !== undefined) {
+    if ("words" in foldedMain) {
+      ctx.defs.set("main", foldedMain.words);
       ctx.fns.set("main", { arity: 0, captures: 0, kind: "plain" });
       // Main's own unsupported-shape entries are cured by
       // the beforehand answer; other definitions' stand.
       ctx.open = ctx.open.filter((o) => !o.startsWith("main:"));
-      preevaluated.push({ name: "main", answer: folded.answer });
+      preevaluated.push({ name: "main", answer: foldedMain.answer });
     } else {
-      preevalOpen.push(`main: ${folded.open}`);
+      preevalOpen.push(`main: ${foldedMain.open}`);
+      if (ctx.partial !== undefined) {
+        preevaluated.push(...ctx.partial.evaluated);
+        preevalOpen.push(...ctx.partial.open);
+      }
     }
   }
   const words: Word[] = [];

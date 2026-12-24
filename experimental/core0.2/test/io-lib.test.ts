@@ -280,3 +280,138 @@ test("io lib driver: --direct resolves io/fs, stdin fib runs native", () => {
   assert.match(bad2.stderr, /unknown name say/);
   assert.throws(() => readFileSync(bad2Out));
 });
+
+// Partial pre-evaluation (2026-12-24): a value decided
+// beforehand is computed to completion at compile time.
+// The target is what has no input operation in its reach;
+// output stands outside the known part and keeps its
+// order in the residual stream.
+test("partial preeval: say over a known part, IO order kept", () => {
+  const fib =
+    "fib: n? (n < 2 & n) | (fib (n - 1)) + (fib (n - 2))";
+  const emitted = emitSnir(
+    ["io@~", fib, "main: say (fib 20)"].join("\n"),
+    new Set(), { imports });
+  assert.deepEqual(emitted.preevaluated,
+    [{ name: "main: (apply fib 20)", answer: "6765" }]);
+  assert.ok(emitted.preevalOpen.some(
+    (o) => o.includes("# mark")), emitted.preevalOpen.join("; "));
+  const mainWords = emitted.prog.defs.get("main") ?? [];
+  assert.ok(mainWords.some(
+    (w) => w[0] === "LIT" && w[1] === 6765), JSON.stringify(mainWords));
+  assert.ok(!mainWords.some(
+    (w) => w[0] === "CALL" && w[1] === "fib"),
+    JSON.stringify(mainWords));
+  const log = { log: [] as (number | string)[] };
+  runForth(emitted.prog, log);
+  // say's write, then the main stream's EMIT of the seat.
+  assert.deepEqual(log.log, [6765, 6765]);
+
+  // A known part beside an output: the output still
+  // happens first at runtime, in written order.
+  const ordered = emitSnir(
+    ["io@~", fib, "main: say ((fib 10) + (say 2))"].join("\n"),
+    new Set(), { imports });
+  assert.deepEqual(ordered.preevaluated,
+    [{ name: "main: (apply fib 10)", answer: "55" }]);
+  const orderedLog = { log: [] as (number | string)[] };
+  runForth(ordered.prog, orderedLog);
+  assert.deepEqual(orderedLog.log, [2, 57, 57]);
+
+  // A budget too small declines by name and the runtime
+  // stream still answers correctly.
+  const starved = emitSnir(
+    ["io@~", fib, "main: say (fib 20)"].join("\n"),
+    new Set(), { imports, preevaluate: { workLimit: 10 } });
+  assert.deepEqual(starved.preevaluated, []);
+  assert.ok(starved.preevalOpen.some(
+    (o) => o.includes("partial (apply fib 20) declined") &&
+      o.includes("resource-work")), starved.preevalOpen.join("; "));
+  const starvedLog = { log: [] as (number | string)[] };
+  runForth(starved.prog, starvedLog);
+  assert.deepEqual(starvedLog.log, [6765, 6765]);
+
+  // The range cap's truncated answer is never baked, and
+  // its cap-shaped !_ is not baked over the runtime
+  // reading either: the RANGE/MAT stream stands, named.
+  const capped = emitSnir(
+    "io@~\nmain: say ([+] [1 ~ 200000]~)\n",
+    new Set(), { imports });
+  assert.deepEqual(capped.preevaluated, []);
+  assert.ok(capped.preevalOpen.some(
+    (o) => o.includes("fn answer is not baked")),
+    capped.preevalOpen.join("; "));
+  const cappedWords = capped.prog.defs.get("main") ?? [];
+  assert.ok(cappedWords.some((w) => w[0] === "RANGE") &&
+    cappedWords.some((w) => w[0] === "MAT"),
+    JSON.stringify(cappedWords));
+  assert.ok(!cappedWords.some(
+    (w) => w[0] === "LIT" && w[1] === 5000150001),
+    JSON.stringify(cappedWords));
+});
+
+test("partial preeval: known part beside an ask seat, native agree", () => {
+  const prog = [
+    "io@~",
+    "parse: p n seen?",
+    "\t(48 <= (ask p) <= 57) & parse (p ' 1~) " +
+      "((n * 10) + ((ask p) - 48)) 1 | [seen n]",
+    "fib: n? (n < 2 & n) | (fib (n - 1)) + (fib (n - 2))",
+    "run: [seen n]? (0 < seen) & ((fib 10) + n) | !_",
+    "main: run (parse (8x10000000 ' 1~) 0 0)",
+  ].join("\n");
+  const emitted = emitSnir(prog, new Set(), { imports });
+  assert.deepEqual(emitted.preevaluated,
+    [{ name: "run: (apply fib 10)", answer: "55" }]);
+  assert.ok(emitted.preevalOpen.some(
+    (o) => o.includes("address literal 8x10000000")),
+    emitted.preevalOpen.join("; "));
+  const runWords = emitted.prog.defs.get("run") ?? [];
+  assert.ok(runWords.some(
+    (w) => w[0] === "LIT" && w[1] === 55), JSON.stringify(runWords));
+  assert.ok(!runWords.some(
+    (w) => w[0] === "CALL" && w[1] === "fib"),
+    JSON.stringify(runWords));
+  const forth = (input: string) => {
+    const io2 = {
+      log: [] as (number | string)[],
+      input: [...input].map((c) => c.codePointAt(0) as number),
+    };
+    runForth(emitted.prog, io2);
+    return io2.log;
+  };
+  assert.deepEqual(forth("10\n"), [65]);
+  assert.deepEqual(forth("0\n"), [55]);
+  // Invalid / empty input still answers !_ (no output),
+  // never the known part alone.
+  assert.deepEqual(forth("x\n"), []);
+  assert.deepEqual(forth(""), []);
+
+  const dir = mkdtempSync(join(tmpdir(), "sign-partial-"));
+  const elfPath = join(dir, "partial-elf");
+  writeFileSync(elfPath,
+    assembleElfX64(emitX64(emitted.prog, new Map()).text));
+  chmodSync(elfPath, 0o755);
+  const runElf = (input: string) =>
+    spawnSync(elfPath, [], { input, encoding: "utf8" });
+  assert.equal(runElf("10\n").stdout, "65\n");
+  assert.equal(runElf("0\n").stdout, "55\n");
+  assert.equal(runElf("x\n").stdout, "");
+  assert.equal(runElf("").stdout, "");
+  assert.equal(runElf("10\n").status, 0);
+
+  if (spawnSync("clang", ["--version"],
+      { encoding: "utf8" }).status === 0) {
+    const llPath = join(dir, "partial.ll");
+    const llvmPath = join(dir, "partial-llvm");
+    writeFileSync(llPath, emitLlvm(emitted.prog, new Map()).text);
+    const cc = spawnSync("clang", ["-O3", llPath, "-o", llvmPath],
+      { encoding: "utf8" });
+    assert.equal(cc.status, 0, cc.stderr);
+    const runLlvm = (input: string) =>
+      spawnSync(llvmPath, [], { input, encoding: "utf8" });
+    assert.equal(runLlvm("10\n").stdout, "65\n");
+    assert.equal(runLlvm("x\n").stdout, "");
+    assert.equal(runLlvm("").stdout, "");
+  }
+});
