@@ -66,7 +66,7 @@ export const OPTION_FILE = "option.ms";
 export const OPTION_FILES = ["option.ms", "metasign.ms", "metasign.sn"];
 export const METASIGN_FILE = OPTION_FILE;
 export const METASIGN_FILES = OPTION_FILES;
-const FIELDS = ["entry", "modules", "face", "exports", "imports", "options", "linker", "targets"];
+const FIELDS = ["entry", "modules", "face", "exports", "imports", "options", "linker", "targets", "types"];
 const TARGET_NAMES = ["wasm", "x64", "aarch64", "riscv64"];
 const MODES = ["direct", "cut", "split"];
 const OPTS = ["O0", "O1", "O2", "O3"];
@@ -269,6 +269,24 @@ function parseLinker(node, where) {
   return out;
 }
 
+// types: management of the type-pin library (typecarry.ts).
+// library names the pin file, enable turns the carry on or
+// off, scope lists the names it may assert for (absent:
+// every name in the library). It only narrows what may
+// assert; an open pin is never promoted by declaration.
+function parseTypes(node, where) {
+  const map = asMap(node, "types", where);
+  checkKeys(map, ["library", "enable", "scope"], "types", where);
+  const out = {};
+  const library = pathOf(map, "library", "types", where);
+  if (library) out.library = library;
+  const enable = boolOf(map, "enable", "types", where);
+  if (enable !== undefined) out.enable = enable;
+  if (map.has("scope")) out.scope = nameList(map.get("scope"), "types.scope", where);
+  if (!Object.keys(out).length) fail(where, "types declares nothing");
+  return out;
+}
+
 function parseTargets(node, where) {
   const map = asMap(node, "targets", where);
   const out = {};
@@ -346,6 +364,7 @@ export function parseOption(text, where = OPTION_FILE) {
   if (root.has("options")) meta.options = parseOptions(root.get("options"), where);
   if (root.has("linker")) meta.linker = parseLinker(root.get("linker"), where);
   if (root.has("targets")) meta.targets = parseTargets(root.get("targets"), where);
+  if (root.has("types")) meta.types = parseTypes(root.get("types"), where);
   if (!Object.keys(meta).length) fail(where, "option declares nothing");
   return meta;
 }
@@ -382,6 +401,8 @@ export function mergeOption(base, overlay) {
   const out = { ...base, ...overlay };
   if (base.options || overlay.options) out.options = { ...base.options, ...overlay.options };
   if (base.linker || overlay.linker) out.linker = { ...base.linker, ...overlay.linker };
+  // types merges per key like options; scope replaces whole.
+  if (base.types || overlay.types) out.types = { ...base.types, ...overlay.types };
   if (base.targets || overlay.targets) {
     out.targets = { ...base.targets };
     for (const [arch, desc] of Object.entries(overlay.targets ?? {})) {

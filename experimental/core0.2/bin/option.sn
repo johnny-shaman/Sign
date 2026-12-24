@@ -35,3 +35,11 @@
 	 cpu: optionPick c p `cpu`
 	 features: optionPick c p `features`
 ]
+
+`types 構造体同士のマージ (型pinライブラリの管理、子がキーごとに勝つ)`
+#typesMerge : c p ?
+	[
+	library: optionPick c p `library`
+	 enable: optionPick c p `enable`
+	 scope: optionPick c p `scope`
+]

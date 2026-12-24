@@ -45,6 +45,27 @@ export interface StCoverage {
   readonly branchesOpen: readonly string[];
 }
 
+/** One observed type pin: the seat the tests pinned, the
+ *  mouth kinds it states, where it came from, and whether
+ *  the proposition closed enough to assert into AOT. This
+ *  is the unit the type-carry library (typecarry.ts)
+ *  holds; an open pin asserts nothing, with its reasons
+ *  named. */
+export interface StPin {
+  readonly name: string;
+  readonly seat: string;
+  readonly mouths: readonly (AssertedKind | undefined)[];
+  readonly arity: number;
+  /** Source texts of the passing tests that pinned it. */
+  readonly tests: readonly string[];
+  readonly covered: boolean;
+  readonly branchesClosed: boolean;
+  readonly conflicted: boolean;
+  readonly failingTest: boolean;
+  readonly asserted: boolean;
+  readonly openReasons: readonly string[];
+}
+
 export interface StTestResult {
   readonly tests: readonly StTestLine[];
   readonly seats: readonly StSeatType[];
@@ -57,6 +78,8 @@ export interface StTestResult {
    *  consumes. A name absent here is carried untyped into
    *  AOT (named in the ledger), never silently typed. */
   readonly aotHeader: ReadonlyMap<string, HeaderSig>;
+  /** Observed pins, asserted and open alike. */
+  readonly pins: readonly StPin[];
 }
 
 const COMPARISONS = new Set(["<", "<=", "=", "!=", ">=", ">", "==", "!=="]);
@@ -179,6 +202,7 @@ export function runStTest(snSource: string, stSource: string): StTestResult {
   const observed = new Map<string, string>();
   const observedMouths = new Map<string, (AssertedKind | undefined)[]>();
   const conflicted = new Set<string>();
+  const pinTests = new Map<string, string[]>();
   for (const row of testRows) {
     if (row.type !== "line") continue;
     const top = unwrap(row.tree);
@@ -217,6 +241,9 @@ export function runStTest(snSource: string, stSource: string): StTestResult {
         ledger.push(`${app.head}: tests pin conflicting seats ${prior} / ${seat} (open)`);
         conflicted.add(app.head);
       } else {
+        const from = pinTests.get(app.head) ?? [];
+        from.push(row.text);
+        pinTests.set(app.head, from);
         observed.set(app.head, seat);
         observedMouths.set(app.head, argBirths.map((b) => (b === "?" ? undefined : assertedOfBirth(b))));
       }
@@ -275,6 +302,13 @@ export function runStTest(snSource: string, stSource: string): StTestResult {
   // pinned scalar seat is carried untyped, named. A name
   // with no pin is likewise carried untyped, named above.
   const aotHeader = new Map<string, HeaderSig>();
+  const openReasons = new Map<string, string[]>();
+  const noteOpen = (name: string, reason: string): void => {
+    const list = openReasons.get(name) ?? [];
+    list.push(reason);
+    openReasons.set(name, list);
+    ledger.push(`${name}: ${reason}`);
+  };
   const anyFail = tests.some((t) => t.form === "comparison" && !t.pass);
   for (const def of combinedDefs) {
     if (def.type !== "define") continue;
@@ -286,17 +320,17 @@ export function runStTest(snSource: string, stSource: string): StTestResult {
       ? [true]
       : seatRows?.map((row) => row.type === "bracket");
     if (patternMouth === undefined) {
-      ledger.push(`${def.name}: pinned seats, but no pattern mouth to assert on (carried untyped into AOT)`);
+      noteOpen(def.name, "pinned seats, but no pattern mouth to assert on (carried untyped into AOT)");
       continue;
     }
     const asserted = mouths.map((kind, i) => (patternMouth[i] === true ? kind : undefined));
     if (asserted.every((kind) => kind === undefined)) {
-      ledger.push(`${def.name}: pinned scalar seats have no asserted-mouth surface (carried untyped into AOT)`);
+      noteOpen(def.name, "pinned scalar seats have no asserted-mouth surface (carried untyped into AOT)");
       continue;
     }
     if (anyFail || conflicted.has(def.name) || uncovered.includes(def.name)
       || branchesOpen.some((b) => b.startsWith(`${def.name}:`))) {
-      ledger.push(`${def.name}: pinned pattern mouth not asserted — proposition still open (carried untyped into AOT)`);
+      noteOpen(def.name, "pinned pattern mouth not asserted — proposition still open (carried untyped into AOT)");
       continue;
     }
     aotHeader.set(def.name, {
@@ -306,5 +340,22 @@ export function runStTest(snSource: string, stSource: string): StTestResult {
     });
   }
 
-  return { tests, seats, coverage: { covered, uncovered, branchesClosed, branchesOpen }, ledger, aotHeader };
+  const pins: StPin[] = [...observed.entries()].map(([name, seat]) => ({
+    name,
+    seat,
+    mouths: observedMouths.get(name) ?? [],
+    arity: aotHeader.get(name)?.arity ?? (observedMouths.get(name)?.length ?? 0),
+    tests: pinTests.get(name) ?? [],
+    covered: covered.includes(name),
+    branchesClosed: !branchesOpen.some((b) => b.startsWith(`${name}:`)),
+    conflicted: conflicted.has(name),
+    failingTest: anyFail,
+    asserted: aotHeader.has(name),
+    openReasons: [
+      ...(conflicted.has(name) ? ["tests pin conflicting seats (open)"] : []),
+      ...(openReasons.get(name) ?? []),
+    ],
+  }));
+
+  return { tests, seats, coverage: { covered, uncovered, branchesClosed, branchesOpen }, ledger, aotHeader, pins };
 }
