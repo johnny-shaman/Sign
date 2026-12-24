@@ -5,7 +5,8 @@
 `chain: 等値の右結合連鎖。plain: ポイントフリーが素の二引数関数 (R32)。
 `range: 範囲の家族 (tier 12)。code: mini parser の木の演算子符号 (綴りの文字コード合成)。
 `読み込み宣言の前に部分的な operators 構造体を書くと、tier / assoc だけ差し替わる (TS 読み段)。
-`段番号は alpha1 の番号 (空白=余積 11、範囲 12、比較 13、加算 14、get 18)。
+`段番号は alpha1 の番号が元 (== 8、積 9、空白2の余積 10.1、比較 10.5、空白1の余積 10.9、範囲 12、加算 14、get 18)。
+`比較6つ (< <= = != >= >) は 2026-12-24 に空白1と空白2の間、10.5 へ移した (心一裁定)。==/!== は積より低い 8 のまま。
 `guide の演算子表は積 (9) より上が1つずつ小さい (適用 10.4、範囲 11、加算 13、get 17) が、
 `相対順序は同じ。空白・前置/後置・囲みはこの表に無く、読み段が持つ。
 
@@ -147,7 +148,7 @@
     code: 126
   less:
     spelling: `<`
-    tier: 13
+    tier: 10.5
     assoc: `left`
     arrow: `less`
     chain: 0
@@ -156,7 +157,7 @@
     code: 60
   less_equal:
     spelling: `<=`
-    tier: 13
+    tier: 10.5
     assoc: `left`
     arrow: `less_equal`
     chain: 0
@@ -165,7 +166,7 @@
     code: 6061
   assign_equal:
     spelling: `=`
-    tier: 13
+    tier: 10.5
     assoc: `left`
     arrow: `assign_equal`
     chain: 1
@@ -174,7 +175,7 @@
     code: 61
   not_equal:
     spelling: `!=`
-    tier: 13
+    tier: 10.5
     assoc: `left`
     arrow: `not_equal`
     chain: 1
@@ -183,7 +184,7 @@
     code: 3361
   more_equal:
     spelling: `>=`
-    tier: 13
+    tier: 10.5
     assoc: `left`
     arrow: `more_equal`
     chain: 0
@@ -192,7 +193,7 @@
     code: 6261
   more:
     spelling: `>`
-    tier: 13
+    tier: 10.5
     assoc: `left`
     arrow: `more`
     chain: 0

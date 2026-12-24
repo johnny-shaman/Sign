@@ -30,11 +30,22 @@ function oracle(source: string, stream: FileStream): Map<string, string> {
   return new Map(values.map((v) => [v.text.split(" :")[0] as string, v.value ? printValue(v.value) : "not-yet"]));
 }
 
-test("fileio oracle: write a sequence to a file and read it back as a stream", () => {
+test("fileio oracle: write words to a file one # at a time and read them back", () => {
   const path = join(dir(), "out.txt");
   const stream = FileStream.openWrite(path);
-  const written = oracle("w : 8x10000000 # [3 104 105 33]", stream);
-  assert.equal(written.get("w"), "0x10000000"); // success answers the destination
+  // `#` is a single write and does not loop over a
+  // row: the length and each word take their own `#`
+  // (a program loops by recursion or map).
+  const written = oracle(
+    [
+      "l : 8x10000000 # 3",
+      "a : 8x10000000 ' 1~ # 104",
+      "b : 8x10000000 ' 2~ # 105",
+      "w : 8x10000000 ' 3~ # 33",
+    ].join("\n"),
+    stream,
+  );
+  assert.equal(written.get("w"), "0x10000018"); // success answers the destination
   assert.equal(readFileSync(path, "utf8"), "hi!");
 
   const back = FileStream.openRead(path);
@@ -49,10 +60,30 @@ test("fileio oracle: write a sequence to a file and read it back as a stream", (
   assert.equal(read.get("end"), "!_"); // end of stream
 });
 
+test("fileio oracle: a string loops by map, one single # per char", () => {
+  const stream = FileStream.openWrite(join(dir(), "map.txt"), "words");
+  // The designer's form: [place #,] str~ — the map
+  // loops, `#` itself writes once per char.
+  oracle("m : [8x10000000 ' 1~ #,] `Hi`~", stream);
+  assert.equal(stream.readWord(1), 105n); // the last single write stands
+});
+
+test("fileio oracle: @[place] input is a single read", () => {
+  const path = join(dir(), "in.txt");
+  writeFileSync(path, "hi!");
+  const stream = FileStream.openRead(path);
+  const read = oracle(
+    ["len : @[8x10000000]", "a : @[8x10000000 ' 1~]"].join("\n"),
+    stream,
+  );
+  assert.equal(read.get("len"), "3"); // one read, one word
+  assert.equal(read.get("a"), "104");
+});
+
 test("fileio oracle: failure answers !_ — missing file, void and function writes", () => {
   const missing = FileStream.openRead(join(dir(), "nope.txt"));
   assert.equal(missing.failed, true);
-  const read = oracle(["a : 8x10000000 ' 0", "w : 8x10000000 # [1 65]"].join("\n"), missing);
+  const read = oracle(["a : 8x10000000 ' 0", "w : 8x10000000 # 1"].join("\n"), missing);
   assert.equal(read.get("a"), "!_");
   assert.equal(read.get("w"), "!_");
 
@@ -65,14 +96,14 @@ test("fileio oracle: failure answers !_ — missing file, void and function writ
 test("fileio oracle: chars write by code point and read back as Int codes", () => {
   const path = join(dir(), "chars.txt");
   const stream = FileStream.openWrite(path);
-  oracle("w : 8x10000000 # [2 0u3042 0u3044]", stream);
+  oracle(["l : 8x10000000 # 2", "a : 8x10000000 ' 1~ # 0u3042", "w : 8x10000000 ' 2~ # 0u3044"].join("\n"), stream);
   assert.equal(readFileSync(path, "utf8"), "あい");
   const read = oracle("a : 8x10000000 ' 1", FileStream.openRead(path));
   assert.equal(read.get("a"), "12354"); // 0u3042, birth erased
 });
 
 test("fileio oracle: an unbound place keeps the V12 refusal, loudly", () => {
-  const { values } = evaluateProgram("r : 8x10000000 ' 0\nw : 8x10000000 # [1 65]");
+  const { values } = evaluateProgram("r : 8x10000000 ' 0\nw : 8x10000000 # 1");
   assert.deepEqual(values.map((v) => v.value), [undefined, undefined]);
 });
 
@@ -93,19 +124,27 @@ test("fileio host stream: next and n-back over the read cache", () => {
 test("fileio host stream: words mode carries i64 intermediates", () => {
   const path = join(dir(), "phase.bin");
   const stream = FileStream.openWrite(path, "words");
-  assert.equal(stream.writeWords(0, [3n, 9007199254740993n, -5n, 42n]), true);
+  for (const [i, word] of [3n, 9007199254740993n, -5n, 42n].entries()) {
+    assert.equal(stream.writeWord(i, word), true);
+  }
   const back = FileStream.openRead(path, "words");
   assert.deepEqual(back.content(), [9007199254740993n, -5n, 42n]);
 });
 
 test("fileio compiled: # writes the region, host extracts it to the file", () => {
   const path = join(dir(), "compiled.txt");
-  const result = compileProgram("w : 8x10000000 # [3 104 105 33]");
+  const result = compileProgram(
+    ["l : 8x10000000 # 3", "a : 8x10000000 ' 1~ # 104", "b : 8x10000000 ' 2~ # 105", "w : 8x10000000 ' 3~ # 33"].join("\n"),
+  );
   assert.deepEqual(result.skipped, []);
   const instance = new WebAssembly.Instance(new WebAssembly.Module(result.wasm), {});
   const exports = instance.exports as Record<string, unknown>;
+  // Each definition is one `#` write; calling them
+  // in order is the loop here (a program loops by
+  // recursion or map).
+  for (const name of ["l", "a", "b"]) (exports[name] as Exported)();
   const answer = (exports["w"] as Exported)();
-  assert.deepEqual(answer, [BASE, 1]);
+  assert.deepEqual(answer, [BASE + 24n, 1]);
   const stream = FileStream.openWrite(path);
   assert.equal(extractRegion(exports["memory"] as { buffer: ArrayBuffer }, BASE, stream), true);
   assert.equal(readFileSync(path, "utf8"), "hi!");

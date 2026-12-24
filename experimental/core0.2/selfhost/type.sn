@@ -76,7 +76,7 @@ tyDefIdList : [~cell] ?
 	tyDefIdGo cell 0
 
 tyDefIdGo : [~cell] [~acc] ?
-	cell ' 1 : tyDefIdGo (tailC cell) [tyEntryId headC cell, acc]
+	cell ' 1 : tyDefIdGo (tailC cell) [tyEntryId (headC cell), acc]
 	acc
 
 tyLookup : [~env] id ?
@@ -99,7 +99,7 @@ tyAllRefs : [~cell] ?
 	tyAllRefsGo cell 0
 
 tyAllRefsGo : [~cell] [~acc] ?
-	cell ' 1 : tyAllRefsGo (tailC cell) (refsDef (tyRawDef headC cell) acc)
+	cell ' 1 : tyAllRefsGo (tailC cell) (refsDef (tyRawDef (headC cell)) acc)
 	acc
 
 tyInputFilter : [~refs] [~defids] ?
@@ -131,7 +131,7 @@ tyRound : [~genv] [~ienv] ?
 	tyRoundGo tyGood genv 0
 
 tyRoundGo : [~cell] [~genv] [~acc] ?
-	cell ' 1 : tyRoundGo (tailC cell) genv [[tyEntryId headC cell, tyDefType (headC cell) genv], acc]
+	cell ' 1 : tyRoundGo (tailC cell) genv [[tyEntryId (headC cell), tyDefType (headC cell) genv], acc]
 	revCons acc
 
 `1定義の型: 座の型を並べ、本体の型へ矢印で畳む`
@@ -155,16 +155,9 @@ tyFold : [~seats] [~body] ?
 `==== 座: パターンから座の並びを作る。素の名前座だけがピンの対象で、括り座は A の器になる (T1) ====`
 `座の記述子: [1, 名前id] 素の座 / [2, 要素パターンの cons] 括り座`
 
+`dp は座の cons そのもの (pats のエントリを tyDefType の括りで開いた形)。包み直しを剥がす読みは TS コンパイル段の形に寄せた物で、mini コンパイルでは座そのものを返して素の名前座が [] になっていた (2026-12-15 実測で外した)`
 tySeats : [~dp] ?
-	revCons (tySeatsGo (tyUnwrapPats dp) 0)
-
-`pats のエントリは [座の cons] と1要素の列に包まれて届く (parseOneGo が dp を素の要素で束縛するので、コンパイル段ではレコードが1要素に包み直される)。get で剥がすとその結果がまた包まれるので、パターンで開いて剥がす`
-tyUnwrapPats : [~p] ?
-	tyUnwrapPatsA p 0
-
-tyUnwrapPatsA : [[~s] ~tl] [~acc] ?
-	s ' 1 : s
-	acc
+	revCons (tySeatsGo dp 0)
 
 tySeatsGo : [~cell] [~acc] ?
 	cell ' 1 : tySeatsGo (tailC cell) [tySeatDesc (headC cell), acc]
@@ -389,7 +382,7 @@ tyIsConcVessel : [tag [~items] ~tl] ?
 	tyIsConcItems items
 
 tyIsConcItems : [~cell] ?
-	cell ' 1 : (tyIsConc headC cell) * (tyIsConcItems tailC cell)
+	cell ' 1 : (tyIsConc (headC cell)) * (tyIsConcItems (tailC cell))
 	1
 
 `型の深い等価 (== は列には使えないので、eqCons と同じく中を歩いて比べる)`
@@ -780,7 +773,7 @@ tySizeCall : [tag fid [~args] ~tl] ?
 	1 + (tySizeArgs args)
 
 tySizeArgs : [~cell] ?
-	cell ' 1 : (1 + (tySizeOf headC cell)) + (tySizeArgs tailC cell)
+	cell ' 1 : (1 + (tySizeOf (headC cell))) + (tySizeArgs (tailC cell))
 	0
 
 tySizeGet : [tag [~tt] k ~tl] ?
@@ -797,14 +790,14 @@ tySizeItems : [tag [~items] ~tl] ?
 	1 + (tySizeItemsGo items)
 
 tySizeItemsGo : [~cell] ?
-	cell ' 1 : (tySizeOf headC cell) + (tySizeItemsGo tailC cell)
+	cell ' 1 : (tySizeOf (headC cell)) + (tySizeItemsGo (tailC cell))
 	0
 
 tySizeBlock : [tag [~rows] ~tl] ?
 	1 + (tySizeRows rows)
 
 tySizeRows : [~cell] ?
-	cell ' 1 : (tySizeRow (headC cell)) + (tySizeRows tailC cell)
+	cell ' 1 : (tySizeRow (headC cell)) + (tySizeRows (tailC cell))
 	0
 
 tySizeRow : [~row] ?
@@ -865,10 +858,10 @@ tyPrint : [~t] ?
 	tyTxtQ
 
 tyPrintVessel : [tag [~items] ~tl] ?
-	joinW (joinW tyTxtLB tyPrintItems items) tyTxtRB
+	joinW (joinW tyTxtLB (tyPrintItems items)) tyTxtRB
 
 tyPrintProd : [tag [~items] ~tl] ?
-	joinW (joinW tyTxtLP tyPrintItemsC items) tyTxtRP
+	joinW (joinW tyTxtLP (tyPrintItemsC items)) tyTxtRP
 
 tyPrintItems : [~cell] ?
 	tyPrintItemsA cell 0
@@ -878,7 +871,7 @@ tyPrintItemsA : [~cell] [~acc] ?
 	acc
 
 tyPrintItemAcc : [~ty] [~acc] ?
-	acc ' 1 : joinW acc (joinW tyTxtSpace tyNested ty)
+	acc ' 1 : joinW acc (joinW tyTxtSpace (tyNested ty))
 	tyNested ty
 
 tyPrintItemsC : [~cell] ?
@@ -889,14 +882,14 @@ tyPrintItemsCA : [~cell] [~acc] ?
 	acc
 
 tyPrintItemAccC : [~ty] [~acc] ?
-	acc ' 1 : joinW acc (joinW tyTxtComma tyNested ty)
+	acc ' 1 : joinW acc (joinW tyTxtComma (tyNested ty))
 	tyNested ty
 
 tyPrintArrow : [tag [~seat] [~ret] ~tl] ?
-	joinW (joinW tyNested seat tyTxtArrow) tyPrint ret
+	joinW (joinW (tyNested seat) tyTxtArrow) (tyPrint ret)
 
 tyNested : [~t] ?
-	t ' 0 = 4 : joinW (joinW tyTxtLP tyPrint t) tyTxtRP
+	t ' 0 = 4 : joinW (joinW tyTxtLP (tyPrint t)) tyTxtRP
 	tyPrint t
 
 `==== .st テキストの組み立て ====`
@@ -940,7 +933,7 @@ tyWidth : [~good] [~inids] [~tab] ?
 	maxI (tyWidthDefs good tab) (tyWidthIds inids tab)
 
 tyWidthDefs : [~cell] [~tab] ?
-	cell ' 1 : maxI (countC (nthC tab ((tyEntryId headC cell) - 1))) tyWidthDefs (tailC cell) tab
+	cell ' 1 : maxI (countC (nthC tab ((tyEntryId (headC cell)) - 1))) tyWidthDefs (tailC cell) tab
 	0
 
 tyWidthIds : [~cell] [~tab] ?

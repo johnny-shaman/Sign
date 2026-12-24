@@ -15,8 +15,11 @@ import { fileURLToPath } from "node:url";
 /** Native-driver harness for the selfhost / typehost suites
  *  (designer, 2026-12-13: ハーネスを native ドライバー経由に).
  *
- *  The Sign-written compiler under test is the embedded
- *  fixpoint binary (bin/compiler-wasm.mjs), driven as a
+ *  The Sign-written compiler under test is a seed
+ *  fixpoint WASM supplied from outside the repo
+ *  ($SIGN_COMPILER_WASM, a previous release/ladder
+ *  artifact — no compiler WASM is embedded or shipped),
+ *  driven as a
  *  native x64 worker through bin/sign-native.mjs — the same
  *  path the ladder uses — instead of compiling the bundle
  *  with the TS compiler, whose slice no longer admits it
@@ -46,9 +49,12 @@ const sha256 = (data: string | Uint8Array): string =>
 
 /** Why the native suites cannot run here, or undefined. */
 export const nativeSkip: string | undefined =
-  spawnSync("clang", ["--version"], { encoding: "utf8" }).status === 0
-    ? undefined
-    : "clang is not available, so the native x64 worker cannot be built";
+  spawnSync("clang", ["--version"], { encoding: "utf8" }).status !== 0
+    ? "clang is not available, so the native x64 worker cannot be built"
+    : process.env['SIGN_COMPILER_WASM'] === undefined ||
+        !existsSync(process.env['SIGN_COMPILER_WASM'])
+      ? "SIGN_COMPILER_WASM (seed fixpoint artifact) is not set, so the native compiler suites cannot run"
+      : undefined;
 
 /** Register a test that needs the native driver; it skips
  *  (named) when clang is absent. */
@@ -64,47 +70,20 @@ function runNative(args: string[]): void {
   });
 }
 
-/** The embedded fixpoint compiler, extracted once to the
- *  cache dir (its sha256 is checked by the driver module
- *  itself on import in bin/sign.mjs; here the extraction
- *  is keyed by the embedded module's own hash). */
-let compilerPath: string | undefined;
+/** The seed fixpoint compiler artifact, supplied via
+ *  $SIGN_COMPILER_WASM. Its content hash keys every
+ *  output cache so a new seed never reuses bytes an
+ *  older compiler emitted. */
 let compilerKey: string | undefined;
-/** Content key of the embedded compiler, folded into every
- *  output cache key so a new fixpoint embed never reuses
- *  bytes an older compiler emitted. */
-function embeddedKey(): string {
-  compilerKey ??= sha256(
-    readFileSync(join(root, "bin", "compiler-wasm.mjs"), "utf8"),
-  ).slice(0, 16);
+function seedKey(): string {
+  compilerKey ??= sha256(readFileSync(seedCompiler())).slice(0, 16);
   return compilerKey;
 }
-export function embeddedCompiler(): string {
-  if (compilerPath !== undefined) return compilerPath;
-  const embed = readFileSync(join(root, "bin", "compiler-wasm.mjs"), "utf8");
-  const path = join(cacheDir, `compiler-${sha256(embed).slice(0, 16)}.wasm`);
-  if (!existsSync(path)) {
-    const tmp = `${path}.tmp-${process.pid}`;
-    execFileSync(
-      process.execPath,
-      [
-        "--input-type=module",
-        "-e",
-        `import { writeFileSync } from "node:fs";
-         import { compilerBytes, COMPILER_SHA256 } from ${JSON.stringify(
-           join(root, "bin", "compiler-wasm.mjs"),
-         )};
-         import { createHash } from "node:crypto";
-         const bytes = compilerBytes();
-         const sha = createHash("sha256").update(bytes).digest("hex");
-         if (sha !== COMPILER_SHA256) throw new Error("embedded compiler sha256 mismatch");
-         writeFileSync(${JSON.stringify(tmp)}, bytes);`,
-      ],
-      { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] },
-    );
-    renameSync(tmp, path);
+export function seedCompiler(): string {
+  const path = process.env['SIGN_COMPILER_WASM'];
+  if (path === undefined || !existsSync(path)) {
+    throw new Error("SIGN_COMPILER_WASM (seed fixpoint artifact) is not set");
   }
-  compilerPath = path;
   return path;
 }
 
@@ -142,7 +121,7 @@ export function runSignCompilerNative(
   const out = join(
     cacheDir,
     `out-${sha256(
-      `${embeddedKey()}\0${exportName}\0${programText}\0${stText ?? ""}\0${
+      `${seedKey()}\0${exportName}\0${programText}\0${stText ?? ""}\0${
         bundle === undefined
           ? ""
           : [...bundle.entries()].map(([n, s]) => `${n}\0${s}`).join("\0")
@@ -153,7 +132,7 @@ export function runSignCompilerNative(
     const tmp = `${out}.tmp-${process.pid}.wasm`;
     const args = [
       "--compiler",
-      embeddedCompiler(),
+      seedCompiler(),
       textFile(programText, "sn"),
       "-o",
       tmp,
@@ -181,13 +160,13 @@ export function compileSplitNative(
 ): Uint8Array {
   const compiler =
     compilerWasm === undefined
-      ? embeddedCompiler()
+      ? seedCompiler()
       : join(cacheDir, `rung-${sha256(compilerWasm).slice(0, 16)}.wasm`);
   if (compilerWasm !== undefined && !existsSync(compiler)) {
     writeFileSync(compiler, compilerWasm);
   }
   const key = sha256(
-    `split\0${compilerWasm === undefined ? embeddedKey() : sha256(compilerWasm)}\0${entrySource}\0${stText ?? ""}\0${[...bundle.entries()]
+    `split\0${compilerWasm === undefined ? seedKey() : sha256(compilerWasm)}\0${entrySource}\0${stText ?? ""}\0${[...bundle.entries()]
       .map(([n, s]) => `${n}\0${s}`)
       .join("\0")}`,
   ).slice(0, 16);
@@ -221,7 +200,7 @@ export function stage1WordsNative(
   const out = join(
     cacheDir,
     `stage1-${sha256(
-      `${embeddedKey()}\0${programText}\0${
+      `${seedKey()}\0${programText}\0${
         bundle === undefined
           ? ""
           : [...bundle.entries()].map(([n, s]) => `${n}\0${s}`).join("\0")
@@ -232,7 +211,7 @@ export function stage1WordsNative(
     const tmp = `${out}.tmp-${process.pid}.words`;
     const args = [
       "--compiler",
-      embeddedCompiler(),
+      seedCompiler(),
       textFile(programText, "sn"),
       "-o",
       tmp,

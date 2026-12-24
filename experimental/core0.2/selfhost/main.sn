@@ -13,6 +13,7 @@ parser@~
 front@~
 codegen@~
 llvm@~
+phaseio@~
 
 `字句解析の結果: トークンは [種, 値] の組が平たく並ぶ (先頭の番兵 [0 0] を落とす)`
 lexed : lexAll src
@@ -25,7 +26,7 @@ names : snd3 lexed
 stage1 : stage1Go lexed
 
 stage1Go : [[~toks] [~tab] ~tl] ?
-	stage1Of toks tab 0 (stSigOf tab)
+	stage1Of toks tab 0 1
 
 defs : fst3 (fst3 stage1)
 

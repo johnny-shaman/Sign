@@ -1,0 +1,163 @@
+`interp.sn — Signインタプリタのセルフホスト最小形 (2026-12-24)`
+`順番は TS版インタプリタ → 型抽出をAOTへ繋ぐ導線 → ここ。`
+`メモリモデルはLispと同じ: 木も環境も値も全部cons (列)。`
+`木: [tag ...] 1=lit 2=name 3=apply 4=infix 5=lambda`
+`  6=construct 7=bracket 8=void 9=pattern-lambda 10=block 11=product`
+`値: [0 n]=数 [1 items]=列 [2]=!_ [3 params body env]=closure`
+`  [4 elems body env]=pattern closure。名前は数id (符号化は読み段の仕事)。`
+`環境: [id value] の列。定義: [id tree] の列 (再帰は定義表を運ぶ)。`
+
+`spread名を次の器へ溶かさず渡す恒等。列を運ぶ席は全部pattern席`
+idL : [~x] ? x
+cons : [~x] [~xs] ? [[x] xs]
+cons1 : n [~xs] ? cat [n] xs
+`列の列はproduct consセル [head, tail]、nilは [2]`
+consP : [~x] [~xs] ? [x, xs]
+appS : [a ~as] [~bs] ?
+	as ' 0 : cons1 a (appS as bs)
+	cons1 a bs
+
+`環境引き。無ければ !_ (値は常にtag付き列なので区別できる)`
+lkEnv : [~e] id ?
+	(e ' 0) = 2 : !_
+	e ' 0 : (((e ' 0 ' 0) = id) & (e ' 0 ' 1)) | (lkEnv (e ' 1~) id)
+	!_
+
+lkDef : [~d] id ?
+	d ' 0 : (((d ' 0 ' 0) = id) & (d ' 0 ' 1)) | (lkDef (d ' 1~) id)
+	!_
+
+present : [~v] ? (v ' 0) != 2
+
+`値の深い一致 (== の実体一致)。closure同士は一致しない (名前付き限界)`
+eqItems : [~a] [~b] ?
+	a ' 0 & b ' 0 : (eqVal (a ' 0) (b ' 0)) & (eqItems (a ' 1~) (b ' 1~))
+	a ' 0 : !_
+	b ' 0 : !_
+	1
+
+eqVal : [~a] [~b] ?
+	(a ' 0) = (b ' 0) :
+		(a ' 0) = 0 : ((a ' 1) = (b ' 1)) & 1
+		(a ' 0) = 1 : eqItems (a ' 1~) (b ' 1~)
+		(a ' 0) = 2 : 1
+		!_
+	!_
+
+`算術。!_ は生き残り法則で相手が残る (7 + !_ = 7)`
+arith : op [~a] [~b] ?
+	present a & present b :
+		op = 1 : [0, ((a ' 1) + (b ' 1))]
+		op = 2 : [0, ((a ' 1) - (b ' 1))]
+		op = 3 : [0, ((a ' 1) * (b ' 1))]
+		op = 4 : [0, ((a ' 1) / (b ' 1))]
+		op = 5 : [0, ((a ' 1) % (b ' 1))]
+		[2]
+	present a : a
+	b
+
+`比較6つ+==。成立で左辺、不成立で !_ (TS版と同じ値の段)`
+cmp : op [~a] [~b] ?
+	op = 16 : eqVal (idL a) (idL b)
+	present a & present b :
+		op = 10 : ((a ' 1) < (b ' 1))
+		op = 11 : ((a ' 1) <= (b ' 1))
+		op = 12 : ((a ' 1) = (b ' 1))
+		op = 13 : ((a ' 1) != (b ' 1))
+		op = 14 : ((a ' 1) >= (b ' 1))
+		op = 15 : ((a ' 1) > (b ' 1))
+		!_
+	!_
+
+`比較の左辺を値として返す形へ直す: cmpは真の時 a を返す約束で呼ぶ`
+cmpV : op [~a] [~b] ?
+	((cmp op (idL a) (idL b)) & a) | [2]
+
+`pattern席の束縛。elem: [0, id]=名前 (spread/入れ子は名前付き限界)`
+bindPat : [~elems] [~items] [~env] ?
+	elems ' 1 : bindPat (elems ' 1~) (items ' 1~) (idL (cons (idL [(elems ' 0 ' 1), (items ' 0)]) (idL env)))
+	cons (idL [(elems ' 0 ' 1), (items ' 0)]) (idL env)
+
+`eval/apply相互再帰。arityは読み段のヘッダ席 (前方参照)`
+evItems : [~items] [~env] [~defs] ?
+	items ' 0 : cons (idL (ev (items ' 0) (idL env) (idL defs))) (idL (evItems (items ' 1~) (idL env) (idL defs)))
+	[]
+
+evBlock : [~rows] [~env] [~defs] ?
+	rows ' 0 :
+		(rows ' 0 ' 0) = 0 : ev (rows ' 0 ' 1) (idL env) (idL defs)
+		present (ev (rows ' 0 ' 0) (idL env) (idL defs)) : ev (rows ' 0 ' 1) (idL env) (idL defs)
+		evBlock (rows ' 1~) (idL env) (idL defs)
+	[2]
+
+evAnd : [~t] [~env] [~defs] ?
+	present (ev (t ' 2) (idL env) (idL defs)) : ev (t ' 3) (idL env) (idL defs)
+	[2]
+
+evOr : [~t] [~env] [~defs] ?
+	present (ev (t ' 2) (idL env) (idL defs)) : ev (t ' 2) (idL env) (idL defs)
+	ev (t ' 3) (idL env) (idL defs)
+
+getItem : [~cells] n ?
+	n = 0 : cells ' 0
+	getItem (cells ' 1~) (n - 1)
+
+evInfix : [~t] [~env] [~defs] ?
+	(t ' 1) = 20 : evAnd (idL t) (idL env) (idL defs)
+	(t ' 1) = 21 : evOr (idL t) (idL env) (idL defs)
+	(t ' 1) = 30 : getItem ((ev (t ' 2) (idL env) (idL defs)) ' 1) (t ' 3 ' 1)
+	(t ' 1) < 10 : arith (t ' 1) (ev (t ' 2) (idL env) (idL defs)) (ev (t ' 3) (idL env) (idL defs))
+	cmpV (t ' 1) (ev (t ' 2) (idL env) (idL defs)) (ev (t ' 3) (idL env) (idL defs))
+
+applyVal : [~f] [~a] [~defs] ?
+	(f ' 0) = 3 :
+		(f ' 1) ' 1 : [3, ((f ' 1) ' 1~), (f ' 2), (cons (idL [(f ' 1 ' 0), a]) (idL (f ' 3)))]
+		ev (f ' 2) (idL (cons (idL [(f ' 1 ' 0), a]) (idL (f ' 3)))) defs
+	(f ' 0) = 4 : ev (f ' 2) (idL (bindPat (f ' 1) (idL (a ' 1)) (idL (f ' 3)))) defs
+	[2]
+
+ev : [~t] [~env] [~defs] ?
+	(t ' 0) = 1 : [0, (t ' 1)]
+	(t ' 0) = 2 : (lkEnv env (t ' 1)) | (ev (lkDef defs (t ' 1)) [2] defs)
+	(t ' 0) = 3 : applyVal (ev (t ' 1) (idL env) (idL defs)) (ev (t ' 2) (idL env) (idL defs)) defs
+	(t ' 0) = 4 : evInfix (idL t) (idL env) (idL defs)
+	(t ' 0) = 5 : [3, (t ' 1), (t ' 2), env]
+	(t ' 0) = 6 : [1, (evItems (t ' 1) (idL env) (idL defs))]
+	(t ' 0) = 7 : ev (t ' 1) (idL env) (idL defs)
+	(t ' 0) = 9 : [4, (t ' 1), (t ' 2), env]
+	(t ' 0) = 10 : evBlock (t ' 1) (idL env) (idL defs)
+	(t ' 0) = 11 : [1, (evItems (t ' 1) (idL env) (idL defs))]
+	[2]
+
+`型抽出: リテラル出生の符号。1=Int 2=[Int ~Int] 0=未pin`
+birthOf : [~t] ?
+	(t ' 0) = 1 : 1
+	(t ' 0) = 6 : 2
+	(t ' 0) = 7 : birthOf (t ' 1)
+	0
+
+`適用の連鎖を [headId argTree...] へ平らにする`
+appChain : [~t] ?
+	(t ' 0) = 3 : appS (appChain (t ' 1)) [birthOf (t ' 2)]
+	(t ' 0) = 2 : [(t ' 1)]
+	[0]
+
+birthsOf : [~args] ?
+	args ' 0 : cons1 (birthOf (args ' 0)) (birthsOf (args ' 1~))
+	[]
+
+`命題 (比較==リテラル) から観測席を取る: [headId 出生... 返り出生]`
+pinOf : [~t] ?
+	(t ' 0) = 4 : appS (appChain (t ' 2)) [birthOf (t ' 3)]
+	[0]
+
+`*.st命題1本: [pass 値 pin]。passはpresent=1`
+runProp2 : [~prop] [~v] ?
+	[(((v ' 0) != 2) & 1 | 0), v, (pinOf prop)]
+
+runProp : [~defs] [~prop] ?
+	runProp2 (idL prop) (ev (idL prop) [2] (idL defs))
+
+runSt : [~defs] [~props] ?
+	props ' 1 : cons (idL (runProp (idL defs) (props ' 0))) (idL (runSt (idL defs) (props ' 1~)))
+	cons (idL (runProp (idL defs) (props ' 0))) []

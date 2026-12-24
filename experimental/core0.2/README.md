@@ -46,12 +46,29 @@ invented notation. It is a subset of the reading stage (読む段), built
 from `alpha1/javascript/sign.pegjs`, `alpha1/javascript/operator_table.js`
 and `alpha1/docs/coproduct_spec.md`:
 
-- A space is the coproduct operator itself (tier 11); a line is a flat
+- A space is the coproduct operator itself; a line is a flat
   list of terms, built by tight attachment of prefix/core/postfix (R2).
+  Whitespace width is part of the reading: one space is the coproduct,
+  two or more spaces are one looser coproduct step (three or more read
+  the same as two), so `[+ 2] [* 4] 5` can be written `+ 2  * 4  5`.
+  Width must survive formatting and copying — collapsing it silently
+  changes the meaning — and indentation is a different thing.
 - Brackets `[…] {…} (…)` are one kind of term.
 - Infix operators fold by the operator table's tiers: `:` define (2),
-  `?` lambda (3), `,` product (9), coproduct (11), comparisons (13),
-  `+ -` (14), `* / %` (15), `^` (16), and so on.
+  `?` lambda (3), `==`/`!==` (8), `,` product (9), the two-or-more-space
+  coproduct (10.1), the six comparisons `< <= = != >= >` (10.5), the
+  one-space coproduct (10.9), the range family (12), `+ -` (14),
+  `* / %` (15), `^` (16), and so on. The six comparisons sit between
+  the two whitespace widths (2026-12-24): a one-space application
+  closes before a comparison (`f 3 < 5` is `(f 3) < 5`), and a
+  two-space boundary stops a comparison's reach, so propositions can
+  stand side by side (`f 3 < 5  g 1 < 20`). `==`/`!==` stay below the
+  product at 8, which is what keeps product equality (`1,2 == 1,2`)
+  reading as the two products. A comparison right after a two-space
+  composition needs brackets around the composition. Main's document
+  renumbers the same order with whole tiers (two spaces 10,
+  comparisons 11, one space 12, range 13, `+` 14); this branch keeps
+  its 10.1/10.5/10.9 numbering inside the same order.
 - Adjacent terms resolve by leaf kind (§3.1): A A -> construct,
   L L -> compose, L A -> apply, A L -> the function is stacked (R47).
 - P1: tiers 1-9 (`:` `?` `;` `|` `&` `==` `,`) cut the sequence;
@@ -603,10 +620,16 @@ and the use pins nothing). Inputs are
 listed after the definitions under their own marker
 line, and the definitions are re-derived with the
 inputs in hand.
-The type file is a `.st` file — the source's own
-name with the extension exchanged (`stNameFor`), in
-the same folder — and it is read back in as a
-header, not only kept as a report. The left of an
+The derivation text is internal — it is not a `.st`
+file. A `.st` is the source's own name with the
+extension exchanged (`stNameFor`), in the same
+folder: a human-written test evaluated by the same
+evaluator as the `.sn`, and a proxy that collects
+type information from its propositions (see the
+`.st` test file section below). The generated type
+header form is abolished; the derivation text below
+is read back in as an internal header / pin
+transport, not written beside the source. The left of an
 arrow is the memory model itself: the mouths in
 the order and shape they lie in, and the right is
 what following the body's operators gives. Read
@@ -660,13 +683,14 @@ program never stands on, are not handed in. The
 value stage does not take inputs in — an input
 name there stays undefined, and answers standing
 on it stay `!_` or unapplied.
-The `.st`'s own skeleton is fixed: the definitions
-stand first, unmarked, and each section after them
-is introduced by a marker line — a line holding
-exactly one of the format's reserved words,
+The derivation text's own skeleton is fixed: the
+definitions stand first, unmarked, and each section
+after them is introduced by a marker line — a line
+holding exactly one of the format's reserved words,
 `inputs`, `addresses`, `sizes`, `counts`, and
-nothing else. The file is machine-generated and
-never handwritten, so it holds no comments: the
+nothing else. This internal transport form is
+machine-generated and never handwritten — and never
+a `.st` file — so it holds no comments: the
 four words are reserved in this format, not in
 the language (Sign itself has no reserved words),
 and a reader matches a marker whole, never by
@@ -691,15 +715,16 @@ to ride with the value at run time to say what it
 is (no RTTI). A successful `#` answers the
 destination address, so a write's own type is the
 address it writes to. A place the file only writes
-is a sink, `Sink(List W)`: the write hands the
-place a list, whose elements the place consumes
-one by one (a scalar write is a list of one), so W
-is the written values' element type. An address
-the file only reads is an input, a stream,
-`Stream(E)`: its elements' type does not settle
-in the file — nothing here writes the place, and
-shown code takes no inputs in — so E stands open
-(`Stream(?)`), and a read there derives `?`. Writes
+is a sink, `Sink(W)`: `#` is a single write of one
+value — it does not loop over a row, and no list is
+handed over — so W is the written values' type
+itself. Moving many words is the program's loop, by
+recursion or map, one `#` per word. An address the
+file only reads is an input, `Input(E)`: `@` is a
+single read, and the read value's type does not
+settle in the file — nothing here writes the place,
+and shown code takes no inputs in — so E stands
+open (`Input(?)`), and a read there derives `?`. Writes
 of disagreeing types to one address leave the
 shape's content open (`Cell(?)`), the shape itself
 being a fact the file does know. And what
@@ -917,11 +942,11 @@ its comparisons are unsigned. A get reads the
 module's own memory — a position key reads the
 word beyond, a `k~` key shifts the address, a
 bounded key is the row of the places there. A
-`#` write stores a word, or a row's words in
-order — a row of length n is stored exactly n
-times — and a successful write answers the
-destination address; a write that does not
-happen answers `!_`.
+`#` write stores one word — a single write, never
+a loop over a row; many words are many `#` writes,
+looped by the program's recursion or map — and a
+successful write answers the destination address;
+a write that does not happen answers `!_`.
 Chars and strings: a char literal compiles to its
 code point, its kind staying Char. The value
 stage's determination holds — one char shifted by
@@ -934,8 +959,10 @@ sequence record of code points, so gets, slices
 and folds walk it as they walk any row, a char
 reads as a list of length 1 — itself — and an
 empty string is `!_`, as an empty row is. A `#`
-write of a string stores its chars in order at
-the place's width; a char writes its code. A
+write takes one word: a char writes its code, and
+a string is written by looping its chars — by
+recursion or map, one `#` per char — never by one
+`#` looping over the string. A
 parameter's kind is read from the seats it fills
 as well as from its own uses, so a string
 forwarded whole into a sequence seat stays a
@@ -2103,17 +2130,13 @@ parameter block's bracket rows wait with them.
 Literal addresses are unsigned words with a born
 width, their arithmetic is the value stage's
 place arithmetic, and a get reads the machine's
-own memory. A `#` write hands its value to the
-store proc — a machine-side routine that loops
-the row at the place's width (the unit is the
-machine's, not the language's) — and answers the
-destination address; the UART is a place like any
-other, so a program can write text itself. A row
-written to RAM is laid out at successive
-addresses; a row written to a device register is
-written to the register itself, once per element
-in order — either way, exactly the row's length
-of writes.
+own memory. A `#` write is a single write: it
+hands one word to the store proc, which stores it
+at the place's width, and answers the destination
+address; the UART is a place like any other, so a
+program can write text itself — by looping, with
+recursion or map, one `#` per byte. `#` never
+loops over a row itself.
 Overflow wraps, as ruled for the compiled stage.
 The `0r…` / `0b…` UInt literals stand here as on
 the WASM stage (wrap natively, `divu` / `remu`,
@@ -2154,6 +2177,33 @@ Run it with:
 ```sh
 qemu-system-riscv64 -M virt -bios none -kernel prog.elf -display none -monitor none -serial stdio
 ```
+
+## The `.st` test file (`src/sttest.ts`)
+
+The `.st` is a test file a person writes, beside the `.sn`
+of the same name in the same folder (2026-12-24 ruling, made
+explicit: there is no `*.st`-only specification). It is
+evaluated by the same evaluator as the `.sn`, and at the same
+time it is a proxy that collects type information from the
+propositions it runs. The machine-generated type header form
+is abolished: drivers never auto-read a sibling `.st` as a
+header, and asserted pins ride the pin library / `option.ms`
+instead. Each line is a proposition stated with a
+comparison against a literal (`fib 10 == 55`, or with `=` where
+propositions stand side by side across two spaces), run on the
+TypeScript interpreter (`runStTest`). Writing the test is what
+strengthens the type reading: the literal births pin the seats the
+derivation left open (`fib: A -> A` observed as `Int -> Int`), the
+observed types are trusted into the AOT stage through `aotHeader`
+(only covered, branch-closed, unconflicted seats are asserted; an
+open proposition asserts nothing), and coverage names what the tests
+did not reach — an unrun branch stays an open proposition in the
+ledger, never a silent pass. Covering every definition and branch
+states the propositions to implement, in the Curry–Howard reading;
+the proof ledger itself lives on the Lambek side. The order of work
+is: the TypeScript interpreter first, then the wire from extracted
+types into the AOT compiler, then self-hosting the interpreter
+(whose memory model is Lisp's — cons is already there).
 
 ## Run
 

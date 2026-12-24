@@ -11,9 +11,11 @@
  *     the same address takes that type back out.
  *     Nothing rides with the value at run time,
  *     because the place itself names the type.
- *   - an address the file only reads is an input, a
- *     stream: its line is `Stream(E)`, and E does not
- *     settle in the file, so it stands open.
+ *   - an address the file only reads is an input:
+ *     `@` is a single read, its line is `Input(E)`,
+ *     and E does not settle in the file, so it stands
+ *     open. Likewise `#` is a single write — a place
+ *     only written is `Sink(W)`, W the written type.
  *   - a `#` write's own type is the destination
  *     address it answers.
  *   - what derivation still leaves open, the file's

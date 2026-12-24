@@ -1,0 +1,93 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { runStTest } from "../src/sttest.js";
+
+const SN = [
+  "fib : n ? (n < 2 & n) | (fib (n - 1)) + (fib (n - 2))",
+  "unused : x ? x * 2",
+  "inc : x ? x + 1",
+].join("\n");
+
+test("st: comparison propositions pass/fail by present value", () => {
+  const r = runStTest(SN, ["fib 10 == 55", "fib 10 == 54", "fib 0 == 0"].join("\n"));
+  assert.deepEqual(r.tests.map((t) => t.pass), [true, false, true]);
+  assert.deepEqual(r.tests.map((t) => t.value), ["55", "!_", "0"]);
+});
+
+test("st: literal births pin seats; unpinned names stay ledger-open", () => {
+  const r = runStTest(SN, "fib 10 == 55\ninc 5 == 6");
+  const fib = r.seats.find((s) => s.name === "fib");
+  assert.equal(fib?.derived, "A -> A");
+  assert.equal(fib?.observed, "Int -> Int");
+  assert.equal(r.seats.find((s) => s.name === "unused")?.observed, undefined);
+  assert.ok(r.ledger.some((l) => l.startsWith("unused: no test pinned")));
+});
+
+test("st: coverage names uncovered definitions and open guards", () => {
+  const small = runStTest(SN, "fib 1 == 1");
+  assert.deepEqual(small.coverage.uncovered, ["unused", "inc"]);
+  assert.equal(small.coverage.branchesClosed.length, 0);
+  assert.ok(small.coverage.branchesOpen.some((b) => b.includes("fib: guard")));
+  const full = runStTest(SN, "fib 10 == 55\nfib 0 == 0\ninc 5 == 6");
+  assert.deepEqual(full.coverage.uncovered, ["unused"]);
+  assert.ok(full.coverage.branchesClosed.some((b) => b.includes("fib: guard")));
+});
+
+test("st: a non-comparison line is a named open form, never a pass", () => {
+  const r = runStTest(SN, "fib 3");
+  assert.equal(r.tests[0]?.form, "not-a-proposition");
+  assert.equal(r.tests[0]?.pass, false);
+  assert.ok(r.ledger.some((l) => l.includes("not a comparison")));
+});
+
+import { compileProgram } from "../src/compile.js";
+
+declare const WebAssembly: {
+  instantiate(bytes: Uint8Array, imports: object): Promise<{ instance: { exports: Record<string, unknown> } }>;
+};
+
+const PATTERN_SN = [
+  "f : [x ~xs] ?",
+  "\txs ' 0: x + (f xs)",
+  "\tx",
+  "cells : [[1 2 3] [4 5]]",
+  "pick : i ? f (cells ' i)",
+  "main : pick 1",
+].join("\n");
+
+test("st: pinned pattern mouth is consumed by AOT (asserted header shrinks wasm, value holds)", async () => {
+  const r = runStTest(PATTERN_SN, "f [1 2 3] == 6\nf [4] == 4");
+  assert.deepEqual(r.tests.map((t) => t.pass), [true, true]);
+  assert.equal(r.seats.find((s) => s.name === "f")?.observed, "[Int ~Int] -> Int");
+  assert.deepEqual(r.aotHeader.get("f")?.assertedMouths, [{ t: "record", elem: { t: "scalar" } }]);
+  const plain = compileProgram(PATTERN_SN);
+  const wired = compileProgram(PATTERN_SN, r.aotHeader);
+  assert.ok(wired.wasm.length < plain.wasm.length, `${wired.wasm.length} < ${plain.wasm.length}`);
+  for (const wasm of [plain.wasm, wired.wasm]) {
+    const { instance } = await WebAssembly.instantiate(wasm, {});
+    assert.deepEqual((instance.exports["main"] as () => unknown)(), [9n, 1]);
+  }
+  // Unpinned names carry no header entry: untyped into AOT, named.
+  assert.equal(r.aotHeader.has("pick"), false);
+  assert.ok(r.ledger.some((l) => l.startsWith("pick: no test pinned")));
+});
+
+test("st: pinned scalar seat and failing proposition assert nothing", () => {
+  const fib = runStTest(SN, "fib 10 == 55\nfib 0 == 0");
+  assert.equal(fib.aotHeader.has("fib"), false);
+  assert.ok(fib.ledger.some((l) => l.includes("fib: pinned seats, but no pattern mouth to assert on")));
+  const failing = runStTest(PATTERN_SN, "f [1 2 3] == 7");
+  assert.equal(failing.aotHeader.has("f"), false);
+});
+
+test("st: blank2 juxtaposition is a proposition group, each member pins", () => {
+  const r = runStTest(SN, "fib 10 = 55  inc 5 = 6");
+  assert.equal(r.tests[0]?.form, "comparison");
+  assert.equal(r.tests[0]?.pass, true);
+  assert.equal(r.seats.find((s) => s.name === "fib")?.observed, "Int -> Int");
+  assert.equal(r.seats.find((s) => s.name === "inc")?.observed, "Int -> Int");
+  const failing = runStTest(SN, "fib 10 = 54  inc 5 = 6");
+  assert.equal(failing.tests[0]?.pass, false);
+  assert.equal(failing.seats.find((s) => s.name === "inc")?.observed, undefined);
+});

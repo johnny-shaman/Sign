@@ -52,20 +52,30 @@
  *
  * The vessel is in: a bracket of values is one sequence value, the
  * product keeps its dimensions (V4.4), `==` compares deeply (V6),
- * and sequences pass through mouths (spread over a plain function,
- * whole into one mouth, across composition stages). Bracket
- * functions receive by pattern (R64): one seat, projections from
- * the front, a spread name for the rest, nested brackets mirrored.
- * Structures are in (§2): fields read each other in any order, the
- * literal-key get projects by name or written position (R26), a
- * pattern receives a structure by field name, and `==` compares
- * the data only, in written order.
+ * and sequences pass through mouths. A written vessel spreads
+ * over a plain function's mouths when it comes first (R35); a
+ * sequence handed over by name, by a get, or by a call stands
+ * whole in the first seat. A row the reader left unsettled —
+ * its head's arity unknown at read time, a forward reference —
+ * is settled by the seats here: a function with an open mouth
+ * receives the next row term (R47) instead of stacking beside
+ * it, in tail position as anywhere, and a bracket row in tail
+ * position keeps its vessel. Bracket functions receive by
+ * pattern (R64): one seat, projections from the front, a spread
+ * name for the rest, nested brackets mirrored. Structures are
+ * in (§2): fields read each other in any order, the literal-key
+ * get projects by name or written position (R26), a pattern
+ * receives a structure by field name, and `==` compares the
+ * data only, in written order. Order comparisons and range
+ * chains read magnitudes across Int / UInt / Char
+ * (`0u30 <= n <= 0u39`), and a slice key's bounds may be
+ * computed positions (`s ' [i ~ j]`).
  *
  * Not in this subset (refused by name, V12 — never silently
  * answered): computed keys of `'` beyond the dynamic
  * forms (a bare mouth's number as position, a name by
  * reference peeled `k~` as field name — designer,
- * 2026-12-11), the content beyond an
+ * 2026-12-11; computed slice bounds), the content beyond an
  * address and the answer of a `#` write that would write,
  * and `|…|`/`||…||` enclosures. The value stage rides its own
  * stack (generators on an array, turned by one loop), so
@@ -74,7 +84,7 @@
  * shape remains.
  */
 
-import { classifyPlace, printBody, printParamRow, readProgram, RANGE_FAMILY, type BlockBody, type HeaderSig, type ParamRow, type PatternElem, type ReadRow, type Tree } from "./syntax.js";
+import { classifyPlace, printBody, printParamRow, readProgram, RANGE_FAMILY, type BlockBody, type HeaderSig, type ImportSources, type ParamRow, type PatternElem, type ReadRow, type Tree } from "./syntax.js";
 
 /** A form this piece of the value stage does not hold yet (V12). */
 export class SignNotYetError extends Error {
@@ -100,9 +110,21 @@ class ResourceWorkError extends Error {}
  *  standing V12 refusal for `#` and address content is
  *  unchanged. */
 export interface PlaceDevice {
+  // One read, one write: `@` / a get takes a single
+  // word, `#` puts a single word. Neither loops over
+  // a row — a program that moves many words loops
+  // itself, by recursion or map, one `#` / read each
+  // turn (designer correction, 2026-12-16).
   readWord(index: number): bigint | undefined;
-  writeWords(index: number, words: readonly bigint[]): boolean;
+  writeWord(index: number, word: bigint): boolean;
 }
+
+/** How a sequence argument may spread over mouths (R35):
+ *  "written" — only a sequence born as a written vessel
+ *  spreads; "force" — an internal flow (a composition
+ *  stage's answer) spreads as it stands; "whole" — the
+ *  sequence stands in the first seat. */
+type SpreadMode = "written" | "force" | "whole";
 
 /** A tail call asking the body loop to run the next call in
  *  its place (V10). `site` remembers that the call sat at an
@@ -117,6 +139,11 @@ class TailCallSignal extends Error {
      *  answer when the call sits on a `,` / `;` / `|` edge
      *  whose other edges still speak (V10). */
     readonly combine?: (value: Value) => Value,
+    /** Whether the argument was written as a vessel (or
+     *  spread with ~), so a sequence argument spreads over
+     *  the mouths (R35) instead of standing whole in the
+     *  first seat. */
+    readonly spreadSeq: SpreadMode = "force",
   ) {
     super("tail call");
   }
@@ -141,7 +168,7 @@ export type Value =
   | { readonly type: "place"; readonly at: bigint; readonly width: number }
   | { readonly type: "pview"; readonly base: bigint; readonly width: number; readonly from: number; readonly step: 1 | -1; readonly count: number }
   | { readonly type: "void"; readonly carried?: boolean }
-  | { readonly type: "seq"; readonly items: readonly Value[] }
+  | { readonly type: "seq"; readonly items: readonly Value[]; readonly vessel?: boolean }
   | { readonly type: "struct"; readonly fields: readonly (readonly [string, Value])[] }
   | RangeValue
   | { readonly type: "fn"; readonly fn: FnValue };
@@ -524,11 +551,13 @@ class Evaluator {
   private readonly nestLimit: number;
   private readonly workLimit: number;
   private readonly devices: ReadonlyMap<bigint, PlaceDevice>;
+  private readonly onEval: ((tree: Tree, value: Value) => void) | undefined;
 
-  constructor(nestLimit: number, workLimit: number, devices?: ReadonlyMap<bigint, PlaceDevice>) {
+  constructor(nestLimit: number, workLimit: number, devices?: ReadonlyMap<bigint, PlaceDevice> | undefined, onEval?: (tree: Tree, value: Value) => void) {
     this.nestLimit = nestLimit;
     this.workLimit = workLimit;
     this.devices = devices ?? new Map();
+    this.onEval = onEval;
   }
 
   /** The device whose region holds this place, and the
@@ -670,6 +699,12 @@ class Evaluator {
   }
 
   private *evalInner(tree: Tree, env: Env | undefined, line: number): EvalGen {
+    const value = yield* this.evalInnerBody(tree, env, line);
+    this.onEval?.(tree, value);
+    return value;
+  }
+
+  private *evalInnerBody(tree: Tree, env: Env | undefined, line: number): EvalGen {
     switch (tree.type) {
       case "literal": {
         const text = tree.text;
@@ -760,14 +795,15 @@ class Evaluator {
       case "bracket": {
         const inner = tree.inner;
         if (inner.type === "construct") {
-          const items: Value[] = [];
-          for (const item of inner.items) {
-            const value = (yield { tree: item, env: env, line: line });
-            if (value.type !== "void") items.push(value);
-          }
-          if (items.length === 0) return VOID; // a length-0 flow is !_ (R84)
-          if (items.length === 1) return items[0] as Value;
-          return { type: "seq", items };
+          // A vessel row: elements keep their 段 (a sequence
+          // element stays one element), but a function with
+          // an open mouth still receives the next term (R47)
+          // — the row reading the reader could not settle
+          // when the head's arity was not yet known (a
+          // forward reference, a parameter) is settled here,
+          // where the function's seats are known.
+          const { stack, fed } = yield* this.foldRow(inner.items, env, line, true);
+          return this.finishRow(stack, true, fed);
         }
         const single = (yield { tree: inner, env: env, line: line });
         // [x] ≅ x for a plain single term, and a bracket around a
@@ -798,19 +834,17 @@ class Evaluator {
       case "marked":
         return yield* this.evalMarked(tree, env, line);
       case "construct": {
-        const items: Value[] = [];
-        for (const item of tree.items) {
-          const value = (yield { tree: item, env: env, line: line });
-          if (value.type === "fn" && items.some((v) => v.type !== "fn")) {
-            continue; // a function stacked on values is !_ and disappears (V4)
-          }
-          if (value.type === "seq" && item.type !== "bracket") items.push(...value.items);
-          else items.push(value);
-        }
-        const live = items.filter((v) => v.type !== "void");
-        if (live.length === 0) return VOID;
-        if (live.length === 1) return live[0] as Value;
-        return { type: "seq", items: live };
+        // A bare row: sequence terms spread into the row,
+        // and a function with an open mouth receives the
+        // next term (R47) instead of stacking beside it.
+        // This is where a call the reader left as a row —
+        // its head's arity unknown at read time, a forward
+        // reference or a parameter — becomes the call it
+        // is written as: `lenGo64 s i` with lenGo64 defined
+        // below the caller reads as a row of a partial and
+        // i, and the partial's open seat takes i here.
+        const { stack } = yield* this.foldRow(tree.items, env, line, false);
+        return this.finishRow(stack, false);
       }
       case "product":
         return yield* this.evalProduct(tree.items, env, line);
@@ -854,7 +888,117 @@ class Evaluator {
       else items.push(arg);
       return items.length === 1 ? (items[0] as Value) : { type: "seq", items };
     }
-    return yield* this.applyValue(fn, arg, line);
+    return yield* this.applyValue(fn, arg, line, this.spreadModeOf(argTree));
+  }
+
+  /** Whether a written argument spreads over a function's
+   *  mouths when its value is a sequence (R35): a written
+   *  vessel — a bracket row — coming first, or a term
+   *  spread with ~. A sequence handed over by name, by a
+   *  get, or by a call stands whole in the first seat:
+   *  `dropC cell 256` gives the cons cell whole to the
+   *  plain seat and 256 to the next, where spreading the
+   *  cell over both seats dissolved it into its head and
+   *  tail. The compiled stage reads the same line
+   *  (spreadArgs: only a bracket row spreads). */
+  private spreadModeOf(tree: Tree): SpreadMode {
+    // A bracket row of two or more terms is the written
+    // vessel; a bracket around one term is grouping, and
+    // its sequence value stands whole in the seat. A term
+    // spread with ~ spreads whatever sequence it holds.
+    if (tree.type === "bracket" && tree.inner.type === "construct" && tree.inner.items.length >= 2) return "written";
+    if (tree.type === "marked" && tree.marks.length === 1 && (tree.marks[0] === "~" || tree.marks[0] === "_~")) return "force";
+    return "whole";
+  }
+
+  /** Whether this sequence argument spreads over the
+   *  mouths under the mode it was handed over in: a
+   *  written vessel spreads only when it was born as a
+   *  vessel — a bracket row whose terms stacked as
+   *  elements. A bracket row that fed a call
+   *  (`[(bkAtOuter bk (k / 8))]`) answers the call's
+   *  sequence, which stands whole in the next seat. */
+  private canSpread(arg: Value, mode: SpreadMode): boolean {
+    return mode === "force" || (mode === "written" && arg.type === "seq" && arg.vessel === true);
+  }
+
+  /** Whether a function still has an open mouth a following
+   *  row term can be received by (R47). A lambda's mouths
+   *  are its seats (rows / bracket seats / pattern / plain
+   *  parameters) less what is already bound; every other
+   *  function form takes one more thing (a bare point-free
+   *  takes two, and stays open after the first). */
+  private hasOpenMouth(value: Value): boolean {
+    if (value.type !== "fn") return false;
+    const f = value.fn;
+    if (f.kind !== "lambda") return true;
+    const seats = f.rows?.length ?? f.seats?.length ?? (f.pattern !== undefined ? 1 : f.params.length);
+    return f.bound.length < seats;
+  }
+
+  /** One term onto a row's stack (see foldRow); answers
+   *  whether the term was received by an open mouth. */
+  private *rowStep(stack: Value[], value: Value, item: Tree, line: number, vessel: boolean): EvalGen<boolean> {
+    const top = stack[stack.length - 1];
+    if (top !== undefined && value.type !== "void" && this.hasOpenMouth(top)) {
+      stack.pop();
+      const result = yield* this.applyValue(top, value, line, this.spreadModeOf(item));
+      if (result.type !== "void") {
+        if (!vessel && result.type === "seq") stack.push(...result.items);
+        else stack.push(result);
+      }
+      return true;
+    }
+    if (value.type === "void") return false; // a !_ term drops at the mouth / out of the row (V3)
+    if (!vessel && value.type === "seq" && item.type !== "bracket") stack.push(...value.items);
+    else stack.push(value);
+    return false;
+  }
+
+  /**
+   * A row of terms folded left to right: values stack, and
+   * whenever the stack's top is a function with an open
+   * mouth, the next term is received by it (R47) — its
+   * answer takes its place on the stack, itself possibly
+   * still open for the term after. In a vessel (a bracket
+   * row) each term keeps its 段: a sequence term is one
+   * element. In a bare row a sequence term spreads into
+   * the row, unless it is written as a bracket. This is
+   * where a call the reader left as a row — its head's
+   * arity unknown at read time, a forward reference —
+   * becomes the call it is written as: `lenGo64 s i` with
+   * lenGo64 defined below the caller reads as a row of a
+   * partial and i, and the partial's open seat takes i.
+   */
+  private *foldRow(
+    items: readonly Tree[],
+    env: Env | undefined,
+    line: number,
+    vessel: boolean,
+  ): EvalGen<{ stack: Value[]; fed: boolean }> {
+    const stack: Value[] = [];
+    let fed = false;
+    for (const item of items) {
+      const value = (yield { tree: item, env: env, line: line });
+      fed = (yield* this.rowStep(stack, value, item, line, vessel)) || fed;
+    }
+    return { stack, fed };
+  }
+
+  /** A folded row as one value. A bare row's leftover open
+   *  function stacked on values is !_ and disappears (V4);
+   *  a vessel keeps its elements as they stand. One
+   *  standing term is itself; none is !_ (R84). */
+  private finishRow(stack: readonly Value[], vessel: boolean, fed = false): Value {
+    const live = vessel
+      ? stack.filter((v) => v.type !== "void")
+      : stack.filter((v) => v.type !== "void" && !(this.hasOpenMouth(v) && stack.some((s) => s.type !== "fn" && s.type !== "void")));
+    if (live.length === 0) return VOID;
+    if (live.length === 1) return live[0] as Value;
+    // Born as a vessel only when the bracket row's terms
+    // stacked as elements; a row that fed a call answers
+    // the call's sequence, unmarked (see canSpread).
+    return vessel && !fed ? { type: "seq", items: live, vessel: true } : { type: "seq", items: live };
   }
 
   /**
@@ -943,9 +1087,9 @@ class Evaluator {
         if (!(error instanceof TailCallSignal)) throw error;
         site = site || error.site;
         if (error.combine !== undefined) pending.push(error.combine);
-        const bound = this.bindFull(error.fn, error.arg, line);
+        const bound = this.bindFull(error.fn, error.arg, line, error.spreadSeq);
         if (bound === undefined) {
-          return yield* finish(yield* this.applyValue(error.fn, error.arg, line));
+          return yield* finish(yield* this.applyValue(error.fn, error.arg, line, error.spreadSeq));
         }
         const stateKey = this.callKey(bound.body, bound.env);
         lam += 1;
@@ -977,7 +1121,7 @@ class Evaluator {
           const arg = (yield { tree: tree.arg, env: env, line: line });
           if (arg.type === "void") return yield* this.evalTail(tree.fn, env, line, site, combine);
           const fn = (yield { tree: tree.fn, env: env, line: line });
-          if (fn.type === "fn") throw new TailCallSignal(fn, arg, site, combine);
+          if (fn.type === "fn") throw new TailCallSignal(fn, arg, site, combine, this.spreadModeOf(tree.arg));
           return yield* this.applyOrStack(fn, arg, tree.arg, line);
         }
         const fn = (yield { tree: tree.fn, env: env, line: line });
@@ -988,45 +1132,33 @@ class Evaluator {
           // itself: the void term drops at the mouth (V3).
           return yield* this.evalTail(tree.fn, env, line, site, combine);
         }
-        if (fn.type === "fn") throw new TailCallSignal(fn, arg, site, combine);
+        if (fn.type === "fn") throw new TailCallSignal(fn, arg, site, combine, this.spreadModeOf(tree.arg));
         return yield* this.applyOrStack(fn, arg, tree.arg, line);
       }
-      case "construct": {
-        const items = tree.items;
-        if (items.length === 1) return yield* this.evalTail(items[0] as Tree, env, line, site, combine);
-        // A call whose later terms all drop is the tail
-        // itself (V10): the terms behind it are !_ — or
-        // the identity stacked behind it in `f x _`. Walk
-        // from the back: the first candidate whose later
-        // terms all drop, with no earlier term standing
-        // in the row, holds the tail.
-        let ci = -1;
-        for (let i = items.length - 1; i >= 0; i--) {
-          const item = items[i] as Tree;
-          if (this.isTailCandidate(item)) {
-            ci = i;
-            break;
-          }
-          if (item.type !== "unit" && (yield { tree: item, env: env, line: line }).type !== "void") break;
-        }
-        if (ci >= 0) {
-          let clear = true;
-          for (const item of items.slice(0, ci)) {
-            if ((yield { tree: item, env: env, line: line }).type !== "void") {
-              clear = false;
-              break;
-            }
-          }
-          if (clear) return yield* this.evalTail(items[ci] as Tree, env, line, site, combine);
-        }
-        return (yield { tree: tree, env: env, line: line });
-      }
+      case "construct":
+        return yield* this.evalTailRow(tree.items, env, line, site, combine, false);
       case "product":
         return yield* this.evalProductTail(tree.items, [], env, line, site, combine);
-      case "bracket":
-        // A bracket at the root is transparent: the call
+      case "bracket": {
+        // A bracket at the root keeps its vessel: a bracket
+        // row folds as a vessel row (its elements keep
+        // their 段 — `[s 9]` with s a sequence is a List
+        // whose first element is that sequence, in tail
+        // position as anywhere), and a bracket around a
+        // bracket is a vessel holding one vessel. The call
         // inside is still the body's last act.
-        return yield* this.evalTail(tree.inner, env, line, site, combine);
+        const inner = tree.inner;
+        if (inner.type === "construct") {
+          return yield* this.evalTailRow(inner.items, env, line, site, combine, true);
+        }
+        if (inner.type === "bracket") {
+          const decide = (v: Value): Value =>
+            v.type === "fn" || v.type === "void" ? v : { type: "seq", items: [v] };
+          const r = yield* this.evalTail(inner, env, line, site, thenCombine(combine, decide));
+          return decide(r);
+        }
+        return yield* this.evalTail(inner, env, line, site, combine);
+      }
       case "infix": {
         if (tree.op === "&") {
           const l = yield* this.atSite((yield { tree: tree.left, env: env, line: line }), true, line);
@@ -1050,6 +1182,65 @@ class Evaluator {
       default:
         return (yield { tree: tree, env: env, line: line });
     }
+  }
+
+  /**
+   * A row in tail position (V10): a call whose later terms
+   * all drop is the tail itself — the terms behind it are
+   * !_ or the identity stacked behind it in `f x _`. Walk
+   * from the back: the first candidate whose later terms
+   * all drop, with no earlier term standing in the row,
+   * holds the tail. Otherwise the row folds (foldRow), and
+   * when its last term is received by an open mouth on the
+   * stack's top, that receiving is the tail call — a row
+   * the reader left unsettled (`g s 5`, g defined below)
+   * tail-calls exactly as its settled spelling does. The
+   * row's other standing terms wait in the combine.
+   */
+  private *evalTailRow(
+    items: readonly Tree[],
+    env: Env | undefined,
+    line: number,
+    site: boolean,
+    combine: ((value: Value) => Value) | undefined,
+    vessel: boolean,
+  ): EvalGen {
+    if (items.length === 1) return yield* this.evalTail(items[0] as Tree, env, line, site, combine);
+    let ci = -1;
+    for (let i = items.length - 1; i >= 0; i--) {
+      const item = items[i] as Tree;
+      if (this.isTailCandidate(item)) {
+        ci = i;
+        break;
+      }
+      if (item.type !== "unit" && (yield { tree: item, env: env, line: line }).type !== "void") break;
+    }
+    if (ci >= 0) {
+      let clear = true;
+      for (const item of items.slice(0, ci)) {
+        if ((yield { tree: item, env: env, line: line }).type !== "void") {
+          clear = false;
+          break;
+        }
+      }
+      if (clear) return yield* this.evalTail(items[ci] as Tree, env, line, site, combine);
+    }
+    const { stack, fed } = yield* this.foldRow(items.slice(0, -1), env, line, vessel);
+    const lastItem = items[items.length - 1] as Tree;
+    const last = (yield { tree: lastItem, env: env, line: line });
+    const top = stack[stack.length - 1];
+    if (top !== undefined && last.type !== "void" && this.hasOpenMouth(top)) {
+      stack.pop();
+      const decide = (v: Value): Value =>
+        this.finishRow(
+          [...stack, ...(v.type === "void" ? [] : !vessel && v.type === "seq" ? v.items : [v])],
+          vessel,
+          true,
+        );
+      throw new TailCallSignal(top, last, site, thenCombine(combine, decide), this.spreadModeOf(lastItem));
+    }
+    const lastFed = yield* this.rowStep(stack, last, lastItem, line, vessel);
+    return this.finishRow(stack, vessel, fed || lastFed);
   }
 
   /** `;` in tail position (V10): a void edge drops and the
@@ -1255,13 +1446,13 @@ class Evaluator {
    * the callee's body next. Anything else returns undefined
    * and the call runs as usual.
    */
-  private bindFull(fnValue: Value, arg: Value, line: number): { readonly body: Tree | BlockBody; readonly env: Env } | undefined {
+  private bindFull(fnValue: Value, arg: Value, line: number, spreadSeq: SpreadMode): { readonly body: Tree | BlockBody; readonly env: Env } | undefined {
     if (fnValue.type !== "fn" || fnValue.fn.kind !== "lambda") return undefined;
     const f = fnValue.fn;
     const vars = new Map<string, Value>();
     const seatRows = f.rows ?? f.seats;
     if (seatRows !== undefined) {
-      const items = this.rowItems(f.bound.length, seatRows, arg);
+      const items = this.rowItems(f.bound.length, seatRows, arg, this.canSpread(arg, spreadSeq));
       const bound = [...f.bound, ...items];
       if (bound.length !== seatRows.length) return undefined;
       seatRows.forEach((row, i) => this.bindRow(row, bound[i] as Value, vars));
@@ -1278,7 +1469,7 @@ class Evaluator {
       }
       return { body: f.body, env: { vars, parent: f.env } };
     }
-    if (arg.type === "seq" && f.bound.length === 0 && f.params.length > 1) {
+    if (this.canSpread(arg, spreadSeq) && arg.type === "seq" && f.bound.length === 0 && f.params.length > 1) {
       if (arg.items.length !== f.params.length) return undefined;
       f.params.forEach((param, i) => vars.set(param, arg.items[i] as Value));
       return { body: f.body, env: { vars, parent: f.env } };
@@ -1404,6 +1595,18 @@ class Evaluator {
           map,
         },
       };
+    }
+    if (tree.op === "#") {
+      // [place #] / [place #,]: the single-write arrow
+      // with its place fixed; the map form loops over
+      // the row it is handed, one `#` per element —
+      // the loop is the map's, never `#`'s own
+      // (designer correction, 2026-12-16).
+      if (tree.args.length === 0 || tree.missing !== "right") {
+        throw new SignNotYetError(line, "point-free [# …] without its place fixed on the left");
+      }
+      const fixed = (yield { tree: tree.args[0] as Tree, env: env, line: line });
+      return { type: "fn", fn: { kind: "pointfree", op: "#", fixed, missing: "right", map } };
     }
     if (!ARITHMETIC.has(tree.op) && !COMPARISONS.has(tree.op) && !BIT_OPS.has(tree.op) && tree.op !== "'") {
       throw new SignNotYetError(line, `point-free [${tree.op} …]`);
@@ -1557,6 +1760,22 @@ class Evaluator {
         : (yield { tree: { ...tree, marks: tree.marks.slice(1) }, env: env, line: line });
       if (inner.type === "addr") return inner.target;
       if (inner.type === "void") return VOID; // @_ of a !_ is !_ (R78) — named by the one-relation rule stated at `$` above: no binding stands at a void address, so there is nothing to lower
+      if (inner.type === "place") {
+        // `@[place]` input: a single read of one word,
+        // the mirror of `#`'s single write — it does
+        // not read a row or a stream whole; reading
+        // many words loops by recursion or map, one
+        // read each turn (designer correction,
+        // 2026-12-16). A host-bound device answers its
+        // word; unbound, the content is the hardware
+        // side's, as with a get.
+        const bound = this.deviceAt(inner.at, inner.width);
+        if (bound !== undefined) {
+          const word = bound.device.readWord(bound.index);
+          return word === undefined ? VOID : { type: "int", value: word };
+        }
+        throw new SignNotYetError(line, "the content beyond an address (read by the hardware side; V12)");
+      }
       throw new SignNotYetError(line, "@ of a value that is not an address");
     }
     throw new SignNotYetError(line, `marks ${marks} (!, !! … are V12)`);
@@ -1667,7 +1886,19 @@ class Evaluator {
       const idx = this.sliceIndices(target.items.length, from, to, line);
       if (idx.length === 0) return VOID; // an empty slice is !_
       const items = idx.map((i) => target.items[i] as Value);
-      return items.length === 1 ? (items[0] as Value) : { type: "seq", items };
+      if (items.length !== 1) return { type: "seq", items };
+      // A length-1 slice of a scalar element is the element
+      // (the empty-record seed `(push [0] 0) ' 1~` is the
+      // scalar 0), but a length-1 slice whose element is
+      // itself a vessel keeps its 段: the tail of a list of
+      // cells, `cells ' 1~` with one cell left, is the
+      // one-cell list, not the cell — collapsing it made
+      // the next `cells ' 0` read the cell's head.
+      const only = items[0] as Value;
+      return only.type === "seq" || only.type === "struct" || only.type === "fn" ||
+        only.type === "str" || only.type === "range" || only.type === "pview" || only.type === "addr"
+        ? { type: "seq", items }
+        : only;
     }
     if (target.type === "struct") {
       const idx = this.sliceIndices(target.fields.length, from, to, line);
@@ -1862,11 +2093,23 @@ class Evaluator {
     return acc ?? VOID;
   }
 
+  /** The magnitude a value orders by, where it has one:
+   *  an Int by its signed value, a UInt by its unsigned
+   *  word, a Char by its code — the one magnitude `=`
+   *  already compares a char beside an Int by, and the
+   *  code a range bound is read by. A sign code held as
+   *  an Int therefore stands beside the Char bounds
+   *  `0u30 <= n <= 0u39` it is tested against. */
+  private magnitudeOf(v: Value): bigint | undefined {
+    return v.type === "int" || v.type === "uint" ? v.value : v.type === "char" ? BigInt(v.code) : undefined;
+  }
+
   /** The order of two values (-1, 0, 1) where they have one. */
   private orderOf(a: Value, b: Value, line: number): number {
-    if (a.type === "int" && b.type === "int") return a.value < b.value ? -1 : a.value > b.value ? 1 : 0;
+    const ma = this.magnitudeOf(a);
+    const mb = this.magnitudeOf(b);
+    if (ma !== undefined && mb !== undefined) return ma < mb ? -1 : ma > mb ? 1 : 0;
     if (a.type === "place" && b.type === "place") return a.at < b.at ? -1 : a.at > b.at ? 1 : 0; // addresses order unsigned (R62)
-    if (a.type === "char" && b.type === "char") return a.code < b.code ? -1 : a.code > b.code ? 1 : 0;
     if (a.type === "str" && b.type === "str") return compareText(a.text, b.text);
     if (a.type === "float" || b.type === "float") {
       const na = numOf(a);
@@ -1919,6 +2162,40 @@ class Evaluator {
         if (text === undefined) return VOID;
         key = { kind: "name", name: text };
       }
+    } else if (keyTree.type === "bracket" && keyTree.inner.type === "infix" && keyTree.inner.op === "~") {
+      // A slice key with computed bounds, `s ' [i ~ j]`:
+      // the bounds are positions, read as the dynamic
+      // position is — an Int bound names its place, a
+      // bound that is not an Int names no place (`!_`,
+      // as an outside position is). Literal bounds take
+      // this same road and answer as the literal key did.
+      const from = (yield { tree: keyTree.inner.left, env: env, line: line });
+      const to = (yield { tree: keyTree.inner.right, env: env, line: line });
+      if (from.type !== "int" || to.type !== "int") return VOID;
+      const clamp = (n: bigint): number =>
+        n > 2147483647n ? 2147483647 : n < -2147483648n ? -2147483648 : Number(n);
+      key = { kind: "slice", from: clamp(from.value), to: clamp(to.value) };
+    } else if (
+      keyTree.type === "bracket" &&
+      ((keyTree.inner.type === "pointfree" && keyTree.inner.op === "~" && keyTree.inner.args.length === 1) ||
+        keyTree.inner.type === "name")
+    ) {
+      // The computed one-position and open-slice keys:
+      // `s ' [i]` is the slice of position i alone (R79),
+      // `s ' [i ~]` the slice from i to the end — the
+      // bound read as a dynamic position is.
+      const open = keyTree.inner.type === "pointfree";
+      const boundTree = open
+        ? ((keyTree.inner as Extract<Tree, { type: "pointfree" }>).args[0] as Tree)
+        : keyTree.inner;
+      const bound = (yield { tree: boundTree, env: env, line: line });
+      if (bound.type !== "int") return VOID;
+      const at = bound.value > 2147483647n
+        ? 2147483647
+        : bound.value < -2147483648n
+          ? -2147483648
+          : Number(bound.value);
+      key = open ? { kind: "slice", from: at, to: undefined } : { kind: "one", at };
     } else {
       key = this.readKey(keyTree, line);
     }
@@ -2061,22 +2338,25 @@ class Evaluator {
 
     if (op === "#") {
       // A write to a host-bound device place (2026-12-12):
-      // the proc absorbs the device; the write carries a
-      // word or a row of words (chars by code point, birth
-      // erased as in the final binary), answers the
-      // destination place on success and !_ on failure.
-      // A void or function value writes nothing, !_ as
-      // below. Unbound places keep the V12 posture.
+      // the proc absorbs the device; `#` is a single
+      // write of one word (a char by code point, birth
+      // erased as in the final binary) — it does not
+      // loop over a row or a string. Moving many words
+      // is the program's loop, by recursion or map, one
+      // `#` per word (designer correction, 2026-12-16).
+      // Answers the destination place on success and !_
+      // on failure. A void, function, row or string
+      // value writes nothing, !_ as below. Unbound
+      // places keep the V12 posture.
       if (this.devices.size > 0) {
         const target = yield { tree: left, env: env, line: line };
         if (target.type === "place") {
           const bound = this.deviceAt(target.at, target.width);
           if (bound !== undefined) {
             const written = yield* this.atSite((yield { tree: right, env: env, line: line }), true, line);
-            if (written.type === "fn" || written.type === "void") return VOID;
-            const words = deviceWords(written);
-            if (words === undefined) return VOID;
-            return bound.device.writeWords(bound.index, words) ? target : VOID;
+            const word = deviceWord(written);
+            if (word === undefined) return VOID;
+            return bound.device.writeWord(bound.index, word) ? target : VOID;
           }
         }
       }
@@ -2129,7 +2409,7 @@ class Evaluator {
         }
         throw error;
       }
-      if (written.type === "fn" || written.type === "void") return VOID;
+      if (written.type === "fn" || written.type === "void" || written.type === "seq" || written.type === "str") return VOID;
       withdraw();
       throw new SignNotYetError(line, "a write through a place with # (its answer is V12)");
     }
@@ -2183,10 +2463,26 @@ class Evaluator {
         const b = (yield { tree: left.right, env: env, line: line });
         const c = (yield { tree: right, env: env, line: line });
         if (a.type === "void" || b.type === "void" || c.type === "void") return VOID;
-        if (a.type !== "int" || b.type !== "int" || c.type !== "int") {
-          throw new SignNotYetError(line, "range over non-Int (V12)");
+        // Each link orders as the two-term comparison
+        // does — magnitudes across Int / UInt / Char
+        // (`0u30 <= n <= 0u39`, a sign code between Char
+        // bounds), places, strings, the number family.
+        // A link with no common order stays refused by
+        // name; the middle stands as it is when both hold.
+        let ab: number;
+        let bc: number;
+        try {
+          ab = this.orderOf(a, b, line);
+          bc = this.orderOf(b, c, line);
+        } catch (error) {
+          if (error instanceof SignNotYetError) {
+            throw new SignNotYetError(line, "a range link over values with no common order (V12)");
+          }
+          throw error;
         }
-        return this.compare(left.op, a.value, b.value) && this.compare(op, b.value, c.value) ? b : VOID;
+        const holds = (cmp: number, o: string): boolean =>
+          o === "<" ? cmp < 0 : o === "<=" ? cmp <= 0 : o === ">" ? cmp > 0 : o === ">=" ? cmp >= 0 : false;
+        return holds(ab, left.op) && holds(bc, op) ? b : VOID;
       }
       const l = yield* this.atSite((yield { tree: left, env: env, line: line }), true, line);
       const r = yield* this.atSite((yield { tree: right, env: env, line: line }), true, line);
@@ -2304,20 +2600,20 @@ class Evaluator {
         const rm = r.type === "char" ? BigInt(r.code) : (r as { value: bigint }).value;
         return lm === rm ? l : VOID;
       }
-      if (
-        (l.type === "int" || l.type === "uint") &&
-        (r.type === "int" || r.type === "uint")
-      ) {
-        // Ints and UInts compare by mathematical value: the
+      const lm = this.magnitudeOf(l);
+      const rm = this.magnitudeOf(r);
+      if (lm !== undefined && rm !== undefined) {
+        // Magnitudes compare by mathematical value: the
         // Int by its signed value, the UInt by its unsigned
         // word — so 0r10 = 16 holds, and a negative Int
-        // stands below every UInt. The witness is the left,
-        // as it stands (a UInt witness stays a UInt) — or
-        // the subject under the unit form.
+        // stands below every UInt — and a Char by its code,
+        // beside an Int as beside a Char. The witness is
+        // the left, as it stands (a UInt or Char witness
+        // stays itself) — or the subject under the unit form.
         if (op === "=") {
-          return l.value === r.value ? l : VOID;
+          return lm === rm ? l : VOID;
         }
-        return this.compare(op, l.value, r.value) ? witness : VOID;
+        return this.compare(op, lm, rm) ? witness : VOID;
       }
       if (op === "=") {
         // The question `=` over everything else is
@@ -2823,7 +3119,7 @@ class Evaluator {
     return BIT_OPS.has(op) ? this.bitArithmetic(op, l, r, line) : this.arithmetic(op, l, r, line);
   }
 
-  private *applyValue(fn: Value, arg: Value, line: number): EvalGen {
+  private *applyValue(fn: Value, arg: Value, line: number, spreadSeq: SpreadMode = "force"): EvalGen {
     if (fn.type !== "fn") throw new SignNotYetError(line, "applying a non-function");
     const f = fn.fn;
     switch (f.kind) {
@@ -2869,8 +3165,8 @@ class Evaluator {
           else if (right === undefined) right = v;
           else surplus.push(v);
         };
-        // A sequence argument feeds both mouths at once (R35).
-        if (arg.type === "seq" && left === undefined && right === undefined) arg.items.forEach(feed);
+        // A written vessel feeds both mouths at once (R35).
+        if (this.canSpread(arg, spreadSeq) && arg.type === "seq" && left === undefined && right === undefined) arg.items.forEach(feed);
         else feed(arg);
         if (left === undefined || right === undefined) {
           return { type: "fn", fn: { ...f, left, right } };
@@ -2898,6 +3194,18 @@ class Evaluator {
         if (f.fixed === undefined) {
           // A bare [<<] / [>>]: the first argument fills the left.
           return { type: "fn", fn: { ...f, fixed: arg, missing: "right" } };
+        }
+        if (f.op === "#") {
+          // One single write at the fixed place.
+          const word = deviceWord(arg);
+          if (word === undefined) return VOID;
+          if (f.fixed.type === "place") {
+            const bound = this.deviceAt(f.fixed.at, f.fixed.width);
+            if (bound !== undefined) {
+              return bound.device.writeWord(bound.index, word) ? f.fixed : VOID;
+            }
+          }
+          throw new SignNotYetError(line, "a write through a place with # (its answer is V12)");
         }
         if (ARITHMETIC.has(f.op) || BIT_OPS.has(f.op)) {
           return f.missing === "left"
@@ -2929,12 +3237,14 @@ class Evaluator {
         return this.compare(f.op, l.value, r.value) ? (f.unitForm === true ? r : l) : VOID;
       }
       case "lambda": {
-        if (f.rows !== undefined || f.seats !== undefined) return yield* this.applyRows(f, arg, line);
+        if (f.rows !== undefined || f.seats !== undefined) return yield* this.applyRows(f, arg, line, spreadSeq);
         if (f.pattern !== undefined) return yield* this.applyPattern(f, arg, line);
         const bound = [...f.bound, arg];
         const remaining = f.params.length - bound.length;
-        // A sequence argument feeds several mouths at once (R35).
-        if (arg.type === "seq" && f.bound.length === 0 && f.params.length > 1) {
+        // A written vessel feeds several mouths at once
+        // (R35); a sequence by name stands whole in the
+        // first seat.
+        if (this.canSpread(arg, spreadSeq) && arg.type === "seq" && f.bound.length === 0 && f.params.length > 1) {
           return yield* this.applyLambdaSeq(f, arg.items, line);
         }
         if (remaining > 0) {
@@ -2956,8 +3266,8 @@ class Evaluator {
    * pattern takes it apart (the ~ reading). It never spreads
    * past a bracket seat.
    */
-  private rowItems(boundCount: number, rows: readonly ParamRow[], arg: Value): Value[] {
-    if (arg.type !== "seq" || rows.length - boundCount <= 1) return [arg];
+  private rowItems(boundCount: number, rows: readonly ParamRow[], arg: Value, spreadSeq: boolean): Value[] {
+    if (!spreadSeq || arg.type !== "seq" || rows.length - boundCount <= 1) return [arg];
     if (rows[boundCount]?.type === "bracket") return [arg];
     return [...arg.items];
   }
@@ -2973,9 +3283,10 @@ class Evaluator {
     f: Extract<FnValue, { kind: "lambda" }>,
     arg: Value,
     line: number,
+    spreadSeq: SpreadMode,
   ): EvalGen {
     const rows = (f.rows ?? f.seats) as readonly ParamRow[];
-    const items = this.rowItems(f.bound.length, rows, arg);
+    const items = this.rowItems(f.bound.length, rows, arg, this.canSpread(arg, spreadSeq));
     const bound = [...f.bound, ...items];
     if (bound.length < rows.length) {
       return { type: "fn", fn: { ...f, bound } };
@@ -3208,7 +3519,7 @@ class Evaluator {
   }
 
   /** Run one file: rows in order, definitions once (V9). */
-  run(source: string, header?: ReadonlyMap<string, HeaderSig>, imports?: ReadonlyMap<string, string>): EvaluateResult {
+  run(source: string, header?: ReadonlyMap<string, HeaderSig>, imports?: ImportSources): EvaluateResult {
     const { rows } = readProgram(source, header, { ...(imports !== undefined ? { imports } : {}) });
     return this.runRows(rows);
   }
@@ -3277,32 +3588,20 @@ class Evaluator {
  * 10,000 and 20,000,000 units of work per running line,
  * both changeable (tests shrink them).
  */
-export function evaluateProgram(source: string, options?: { nestLimit?: number; workLimit?: number; header?: ReadonlyMap<string, HeaderSig>; imports?: ReadonlyMap<string, string>; devices?: ReadonlyMap<bigint, PlaceDevice> }): EvaluateResult {
+export function evaluateProgram(source: string, options?: { nestLimit?: number; workLimit?: number; header?: ReadonlyMap<string, HeaderSig>; imports?: ImportSources; devices?: ReadonlyMap<bigint, PlaceDevice> | undefined }): EvaluateResult {
   return new Evaluator(options?.nestLimit ?? 10000, options?.workLimit ?? 20000000, options?.devices).run(source, options?.header, options?.imports);
 }
 
-/** The words a `#` write to a bound device carries: a
- *  word, a row of words, or text by code point. Anything
- *  else is not data a write carries: undefined, and the
- *  write answers !_ without writing. */
-function deviceWords(value: Value): bigint[] | undefined {
-  const one = (v: Value): bigint | undefined =>
-    v.type === "int" || v.type === "uint" ? v.value
-    : v.type === "char" ? BigInt(v.code)
-    : v.type === "place" ? v.at
+/** The one word a `#` write to a bound device carries:
+ *  a word, or a char by code point. A row or a string
+ *  is not one write — `#` does not loop over it — so
+ *  anything else is undefined, and the write answers
+ *  !_ without writing. */
+function deviceWord(value: Value): bigint | undefined {
+  return value.type === "int" || value.type === "uint" ? value.value
+    : value.type === "char" ? BigInt(value.code)
+    : value.type === "place" ? value.at
     : undefined;
-  if (value.type === "str") return [...value.text].map((ch) => BigInt(ch.codePointAt(0) as number));
-  if (value.type === "seq") {
-    const words: bigint[] = [];
-    for (const item of value.items) {
-      const word = one(item);
-      if (word === undefined) return undefined;
-      words.push(word);
-    }
-    return words;
-  }
-  const word = one(value);
-  return word === undefined ? undefined : [word];
 }
 
 /**
@@ -3310,6 +3609,6 @@ function deviceWords(value: Value): bigint[] | undefined {
  * limits as evaluateProgram. The rows carry the header's
  * reading already, so no header is taken here.
  */
-export function evaluateRows(rows: readonly ReadRow[], options?: { nestLimit?: number; workLimit?: number }): EvaluateResult {
-  return new Evaluator(options?.nestLimit ?? 10000, options?.workLimit ?? 20000000).runRows(rows);
+export function evaluateRows(rows: readonly ReadRow[], options?: { nestLimit?: number; workLimit?: number; onEval?: (tree: Tree, value: Value) => void; devices?: ReadonlyMap<bigint, PlaceDevice> | undefined }): EvaluateResult {
+  return new Evaluator(options?.nestLimit ?? 10000, options?.workLimit ?? 20000000, options?.devices, options?.onEval).runRows(rows);
 }

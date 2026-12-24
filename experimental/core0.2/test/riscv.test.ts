@@ -706,23 +706,30 @@ test("riscv: a vessel after a !_ argument spreads over the mouths; only a possib
   }
 });
 
-test("riscv: addresses and # — the store proc writes, gets read, the UART is a place", { skip: qemuSkip }, () => {
+test("riscv: addresses and # — the single write stores, gets read, the UART is a place", { skip: qemuSkip }, () => {
   const src = [
     "cell : 0x80010000",
     "w : cell # 77",
     "r : cell ' 0",
-    "hi : 0x10000000 # [72 105 10]",
+    // `#` is a single write and does not loop over a
+    // row: "Hi\n" reaches the UART as three single
+    // writes (a program loops by recursion or map).
+    "hi1 : 0x10000000 # 72",
+    "hi2 : 0x10000000 # 105",
+    "hi : 0x10000000 # 10",
     "off : cell + 0x10",
     "w2 : cell ' 16~ # 66", // a shifted get on a named base is a place (G21); a named sum is not
     "r2 : cell ' 16",
     "df : (cell + 0x10) - cell",
   ].join("\n");
   const { compiled } = compileProgramRiscv(src);
-  assert.deepEqual(compiled, ["cell", "w", "r", "hi", "off", "w2", "r2", "df"]);
-  // hi writes "Hi\n" to the UART as its definition
-  // is evaluated, before its own answer is printed.
+  assert.deepEqual(compiled, ["cell", "w", "r", "hi1", "hi2", "hi", "off", "w2", "r2", "df"]);
+  // Each hi definition writes its byte to the UART
+  // as it is evaluated, before its own answer (the
+  // destination) is printed on the same line.
   assert.deepEqual(runQemu(src), [
-    "2147549184", "2147549184", "77", "Hi", "268435456",
+    "2147549184", "2147549184", "77",
+    "H268435456", "i268435456", "268435456",
     "2147549200", "2147549200", "66", "16",
   ]);
 });

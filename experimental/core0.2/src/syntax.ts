@@ -7,7 +7,16 @@
  *
  * What this reader does, in the spec's own terms:
  *   - A space is not whitespace. It is the coproduct operator itself
- *     (tier 11), so a line is first a flat list of terms.
+ *     (tier 10.9), so a line is first a flat list of terms. Two or
+ *     more spaces are the same coproduct one tier looser (10.1,
+ *     below the six comparisons at 10.5, which stand between
+ *     the two-space and one-space coproducts): the groups they
+ *     separate each read as a whole segment first — a group with a
+ *     missing side (`+ 2`, `2 *`) is the point-free function its
+ *     bracket form is — and the groups then fold by the same
+ *     coproduct machine. `[+ 2] [* 4] 5` is `+ 2  * 4  5`, and
+ *     `[+ 2] ([* 3] 4)` is `[+ 2]  [* 3] 4`. Wider runs are the
+ *     same one looser tier, not one tier per space.
  *   - A term is built by tight attachment (R2): prefix marks, a core
  *     (atom or bracket), postfix marks. The same symbol is a different
  *     operator depending on whether it touches its core.
@@ -16,8 +25,10 @@
  *   - Infix operators are folded by their tier in the operator table
  *     (lower tier binds looser): `:` define (2), `?` lambda (3),
  *     `;` xor (5), `|` or (6), `&` and (7), `==` (8),
- *     `,` product (9, right), coproduct (11), `~` range (12),
- *     comparisons (13), `+ -` (14), `* / %` (15), `^` (16, right),
+ *     `,` product (9, right), two-space coproduct (10.1),
+ *     comparisons (10.5: `< <= = != >= >`), one-space
+ *     coproduct (10.9), `~` range (12), `+ -` (14), `* / %` (15),
+ *     `^` (16, right),
  *     `' @` get (18), `<< >>` (19), `||` (20), `;;` (21), `&&` (22).
  *   - Adjacent terms resolve by the kinds of their leaves (§3.1):
  *       A A -> construct,  L L -> compose,  L A -> apply,
@@ -45,7 +56,12 @@
  *     while a held package's whole face would have to stand.
  *   - A line whose head is a backquote string is a comment unless the
  *     closing backquote is followed by a postfix mark or a space
- *     (string_and_comment look-ahead rule, as in the grammar).
+ *     (string_and_comment look-ahead rule, as in the grammar). The
+ *     string may span lines — the self-host lexer reads from a
+ *     backquote to the next backquote across newlines and drops it
+ *     (lexStr), which is how llvm.sn/codegen.sn write multi-line
+ *     comments — and the same look-ahead at the closing backquote,
+ *     on whichever line it stands, decides comment vs expression.
  *
  * The output is the resolved tree, printed in the spec's notation:
  * (construct …), (compose …), (apply …), (product …).
@@ -70,9 +86,17 @@ import { OPERATOR_TABLE, type OperatorRow } from "./operators.js";
 export class SignSyntaxError extends Error {
   override readonly name = "SignSyntaxError";
   readonly line: number;
-  constructor(line: number, message: string) {
+  /** Column span in the original line, in UTF-16 code
+   *  units (the JS string index, and LSP's default
+   *  position encoding), where the reader knows it
+   *  exactly. Absent = line precision only; a guessed
+   *  column would be a silent wrong position. */
+  readonly column?: number;
+  readonly endColumn?: number;
+  constructor(line: number, message: string, span?: { column: number; endColumn: number }) {
     super(`line ${line}: ${message}`);
     this.line = line;
+    if (span !== undefined) { this.column = span.column; this.endColumn = span.endColumn; }
   }
 }
 
@@ -100,8 +124,9 @@ export interface DefEntry {
   readonly exportLevel?: number;
 }
 
-/** One name's signature as a type header (a .st file read
- *  in as a header) states it: whether the name is a
+/** One name's signature as an internal type header
+ *  (derivation / pin transport; not the .st test file)
+ *  states it: whether the name is a
  *  function, and — when the header traces the arrow — how
  *  many mouths it has. A bracket seat is one mouth, never
  *  split into its elements; a defaulted mouth is still a
@@ -119,7 +144,7 @@ export interface DefEntry {
  *  a SILENT WRONG ANSWER, the one failure class this
  *  compiler otherwise refuses. Assertions are
  *  therefore kept few, named, and attached to the
- *  definition whose mouth they describe; the .st
+ *  definition whose mouth they describe; the transport
  *  spelling stands in its own `assertions` section so
  *  an axiom never masquerades as a derived type.
  *
@@ -227,7 +252,7 @@ export interface ReadLine {
 
 /** One source row in order: a definition, or a plain line. */
 export type ReadRow =
-  | { readonly type: "define"; readonly line: number; readonly text: string; readonly name: string; readonly tree: Tree; readonly kind: Kind; readonly exportLevel?: number }
+  | { readonly type: "define"; readonly line: number; readonly text: string; readonly name: string; readonly tree: Tree; readonly kind: Kind; readonly exportLevel?: number; readonly importedFrom?: string }
   | { readonly type: "line"; readonly line: number; readonly text: string; readonly tree: Tree; readonly kind: Kind };
 
 /** One import directive a file stated: a string naming
@@ -238,6 +263,19 @@ export type ReadRow =
  *  always unresolved: for now a package is used by the
  *  `@~` spread only, and `note` says so where that —
  *  not a missing source — is why nothing resolved. */
+/** A package source the host hands in by name. Async IO
+ *  (2026-12-24): the source may not have arrived yet —
+ *  an object whose `arrived` is undefined while the
+ *  library file is still being read, the source text
+ *  once it lands. Reading a program against a pending
+ *  package spreads nothing and records the import
+ *  unresolved with a not-yet note, named — the same
+ *  answer as forcing an async ask before arrival
+ *  (!_), at the library-loading seat. The host re-reads
+ *  after delivery; nothing blocks. */
+export type ImportSource = string | { readonly arrived: string | undefined };
+export type ImportSources = ReadonlyMap<string, ImportSource>;
+
 export interface ImportRecord {
   readonly name: string;
   readonly resolved: boolean;
@@ -337,9 +375,11 @@ export function printBody(body: Tree | BlockBody): string {
 // before tight attachment is resolved), keeping brackets and strings whole.
 // ---------------------------------------------------------------------------
 
-function splitChunks(text: string, line: number): string[] {
-  const chunks: string[] = [];
+function splitChunks(text: string, line: number): { text: string; gap: number }[] {
+  const chunks: { text: string; gap: number }[] = [];
   let current = "";
+  let gap = 0;
+  let pendingGap = 0;
   let depth = 0;
   let inString = false;
   for (let i = 0; i < text.length; i += 1) {
@@ -364,15 +404,20 @@ function splitChunks(text: string, line: number): string[] {
     if (ch === "]" || ch === "}" || ch === ")") depth -= 1;
     if (depth < 0) throw new SignSyntaxError(line, "unbalanced closing bracket");
     if (ch === " " && depth === 0) {
-      if (current !== "") chunks.push(current);
-      current = "";
+      if (current !== "") {
+        chunks.push({ text: current, gap });
+        current = "";
+        pendingGap = 0;
+      }
+      pendingGap += 1;
       continue;
     }
+    if (current === "") gap = pendingGap;
     current += ch;
   }
   if (inString) throw new SignSyntaxError(line, "unterminated string");
   if (depth !== 0) throw new SignSyntaxError(line, "unbalanced opening bracket");
-  if (current !== "") chunks.push(current);
+  if (current !== "") chunks.push({ text: current, gap });
   return chunks;
 }
 
@@ -433,8 +478,8 @@ function splitTopRows(text: string): string[] {
 // ---------------------------------------------------------------------------
 
 type Item =
-  | { readonly role: "term"; readonly tree: Tree }
-  | { readonly role: "op"; readonly op: string };
+  | { readonly role: "term"; readonly tree: Tree; readonly gap?: number }
+  | { readonly role: "op"; readonly op: string; readonly gap?: number };
 
 // The operator table lives in lib/operators.sn as a
 // structure (2026-12-12 separation); src/operators.ts is
@@ -448,6 +493,7 @@ type Item =
 // nested package read never inherits a replacement.
 interface ActiveOperators {
   readonly loose: readonly (readonly string[])[];
+  readonly comparison: ReadonlySet<string>;
   readonly tight: readonly (readonly string[])[];
   readonly opName: Readonly<Record<string, string>>;
   readonly rightAssoc: ReadonlySet<string>;
@@ -460,11 +506,18 @@ function deriveOperators(table: readonly OperatorRow[]): ActiveOperators {
     ops: table.filter((r) => r.tier === tier).map((r) => r.spelling),
   }));
   return {
-    // Space (the coproduct) is tier 11 in this numbering:
-    // loose operators cut the sequence, tight ones fold
-    // into the terms first.
-    loose: byTier.filter((t) => t.tier < 11).map((t) => t.ops),
-    tight: byTier.filter((t) => t.tier > 11).map((t) => t.ops),
+    // The coproducts bracket the comparisons in this
+    // numbering: two spaces 10.1, the six comparisons 10.5,
+    // one space 10.9. Loose operators (below the two-space
+    // coproduct) cut the sequence first; comparisons cut
+    // inside a two-space group; tight operators fold into
+    // the terms. A comparison replaced to a tight tier
+    // (12..22) leaves the comparison set and folds tight.
+    loose: byTier.filter((t) => t.tier < 10.1).map((t) => t.ops),
+    comparison: new Set(
+      table.filter((r) => r.tier > 10.1 && r.tier < 10.9).map((r) => r.spelling),
+    ),
+    tight: byTier.filter((t) => t.tier > 10.9).map((t) => t.ops),
     opName: Object.fromEntries(table.map((r) => [r.spelling, r.arrow])),
     rightAssoc: new Set(table.filter((r) => r.assoc === "right").map((r) => r.spelling)),
     allInfix: table.map((r) => r.spelling).sort((a, b) => b.length - a.length),
@@ -687,7 +740,7 @@ function parsePointfree(innerText: string, line: number, defs: ReadonlyMap<strin
 }
 
 /** Parse one chunk into flat items (usually one term; tight infix splits it). */
-function chunkToItems(chunk: string, line: number, defs: ReadonlyMap<string, DefEntry>): Item[] {
+function chunkToItems(chunk: string, line: number, defs: ReadonlyMap<string, DefEntry>, gap = 0): Item[] {
   const items: Item[] = [];
   let rest = chunk;
 
@@ -747,15 +800,22 @@ function chunkToItems(chunk: string, line: number, defs: ReadonlyMap<string, Def
       // `-` before digits belongs to the number, a head mark to the term.
       // An operator at the chunk's very end has no right side inside
       // the chunk: when it can also be a postfix mark (`~`, `@`), it
-      // is one (`vs~`), not an infix with a missing side.
+      // is one (`vs~`), not an infix with a missing side. The same
+      // holds tight against the product comma: `x ' 1~, y` is the
+      // open slice `x ' 1~` as a product factor — the reading the
+      // spaced `x ' 1~ , y` already had, and the one the self-host
+      // parser gives it (parseGetKey consumes `1~` as the slice
+      // before the comma is seen). The comma itself is then matched
+      // as the infix on the next step, flushing `1~` as one term.
       const atChunkEnd = op !== undefined && i + op.length >= rest.length;
       const postfixable = op === "~" || op === "@";
+      const beforeComma = postfixable && rest[i + 1] === ",";
       // A `-` before a digit is the number's sign when nothing
       // but prefix marks precedes it in this segment (`~-1`,
       // the R79 key form) — the same rule pushTerm applies.
       const signOfNumber = op === "-" && /^[0-9]/u.test(rest.slice(i + 1)) &&
         [...rest.slice(start, i)].every((c) => "#!~$@-".includes(c));
-      if (op !== undefined && !signOfNumber && (rest.slice(start) === op || (i > start && !(atChunkEnd && postfixable)))) {
+      if (op !== undefined && !signOfNumber && (rest.slice(start) === op || (i > start && !(atChunkEnd && postfixable) && !beforeComma))) {
         // `@` and `~` and `-` tight against a core on one side only are
         // marks, already handled inside pushTerm when the whole chunk is
         // one term. Here both sides exist inside the chunk, so it is infix.
@@ -772,6 +832,9 @@ function chunkToItems(chunk: string, line: number, defs: ReadonlyMap<string, Def
     i += 1;
   }
   flush(rest.length);
+  // The chunk's preceding space run rides on its first item:
+  // gap >= 2 is the looser coproduct tier (see parseBlank2).
+  if (items.length > 0 && gap > 0) items[0] = { ...items[0], gap } as Item;
   return items;
 }
 
@@ -780,7 +843,7 @@ function chunkToItems(chunk: string, line: number, defs: ReadonlyMap<string, Def
 // ---------------------------------------------------------------------------
 
 /** The fields of a structure tree, looking through brackets and names. */
-function structFieldsOf(tree: Tree, defs: ReadonlyMap<string, DefEntry>, seen: ReadonlySet<string> = new Set()): readonly StructField[] | undefined {
+function structFieldsOf(tree: Tree, defs: ReadonlyMap<string, DefEntry>, seen: Set<string> = new Set()): readonly StructField[] | undefined {
   switch (tree.type) {
     case "struct":
       return tree.fields;
@@ -789,7 +852,9 @@ function structFieldsOf(tree: Tree, defs: ReadonlyMap<string, DefEntry>, seen: R
     case "name": {
       if (seen.has(tree.text)) return undefined;
       const def = defs.get(tree.text);
-      return def === undefined ? undefined : structFieldsOf(def.tree, defs, new Set([...seen, tree.text]));
+      if (def === undefined) return undefined;
+      seen.add(tree.text);
+      try { return structFieldsOf(def.tree, defs, seen); } finally { seen.delete(tree.text); }
     }
     default:
       return undefined;
@@ -872,7 +937,7 @@ function kindOf(tree: Tree, defs: ReadonlyMap<string, DefEntry>): Kind {
  *  (plainArity is the narrower count for plain heads, used
  *  by the hole rules; this one also follows compositions
  *  and gets only as far as their head.) */
-function remainingArity(tree: Tree, defs: ReadonlyMap<string, DefEntry>, seen: ReadonlySet<string> = new Set()): number | undefined {
+function remainingArity(tree: Tree, defs: ReadonlyMap<string, DefEntry>, seen: Set<string> = new Set()): number | undefined {
   switch (tree.type) {
     case "lambda":
       return tree.rows !== undefined ? tree.rows.length : tree.seats !== undefined ? tree.seats.length : tree.pattern !== undefined ? 1 : tree.params.length;
@@ -887,7 +952,8 @@ function remainingArity(tree: Tree, defs: ReadonlyMap<string, DefEntry>, seen: R
       const def = defs.get(tree.text);
       if (def === undefined) return undefined;
       if (def.arity !== undefined) return def.arity;
-      return remainingArity(def.tree, defs, new Set([...seen, tree.text]));
+      seen.add(tree.text);
+      try { return remainingArity(def.tree, defs, seen); } finally { seen.delete(tree.text); }
     }
     case "apply": {
       const head = remainingArity(tree.fn, defs, seen);
@@ -929,7 +995,7 @@ function arityOf(tree: Tree, defs: ReadonlyMap<string, DefEntry>): number {
  * not a plain head and cannot take holes (R16). Undefined when the
  * tree is not a plain function.
  */
-function plainArity(tree: Tree, defs: ReadonlyMap<string, DefEntry>, seen: ReadonlySet<string> = new Set()): number | undefined {
+function plainArity(tree: Tree, defs: ReadonlyMap<string, DefEntry>, seen: Set<string> = new Set()): number | undefined {
   switch (tree.type) {
     case "lambda":
       // A parameter-block function is not a plain head: its open
@@ -940,7 +1006,9 @@ function plainArity(tree: Tree, defs: ReadonlyMap<string, DefEntry>, seen: Reado
     case "name": {
       if (seen.has(tree.text)) return undefined;
       const def = defs.get(tree.text);
-      return def === undefined ? undefined : plainArity(def.tree, defs, new Set([...seen, tree.text]));
+      if (def === undefined) return undefined;
+      seen.add(tree.text);
+      try { return plainArity(def.tree, defs, seen); } finally { seen.delete(tree.text); }
     }
     case "apply": {
       const head = plainArity(tree.fn, defs, seen);
@@ -1009,7 +1077,7 @@ function entryTree(entry: StackEntry): Tree {
 
 /** The pattern of a bracket-function head, looking through names
  *  and brackets (undefined for anything else). */
-function headPattern(tree: Tree, defs: ReadonlyMap<string, DefEntry>, seen: ReadonlySet<string> = new Set()): readonly PatternElem[] | undefined {
+function headPattern(tree: Tree, defs: ReadonlyMap<string, DefEntry>, seen: Set<string> = new Set()): readonly PatternElem[] | undefined {
   switch (tree.type) {
     case "lambda":
       return tree.pattern;
@@ -1018,7 +1086,9 @@ function headPattern(tree: Tree, defs: ReadonlyMap<string, DefEntry>, seen: Read
     case "name": {
       if (seen.has(tree.text)) return undefined;
       const def = defs.get(tree.text);
-      return def === undefined ? undefined : headPattern(def.tree, defs, new Set([...seen, tree.text]));
+      if (def === undefined) return undefined;
+      seen.add(tree.text);
+      try { return headPattern(def.tree, defs, seen); } finally { seen.delete(tree.text); }
     }
     default:
       return undefined;
@@ -1205,8 +1275,17 @@ function parseExpressionItems(items: readonly Item[], line: number, defs: Readon
     return item !== undefined && item.role === "op" ? item.op : undefined;
   };
 
-  // P1: tiers 1-9 (`:` `?` `#` `;` `|` `&` `==` `,`) cut the sequence;
-  // tiers 12-22 fold into the terms first (the segment parser below).
+  // P1: tiers below the two-space coproduct (`:` `?` `#` `;`
+  // `|` `&` `==` `,`) cut the sequence; tiers 12-22 fold into
+  // the terms first (the segment parser below). The six
+  // comparisons at 10.5 stand between the two-space coproduct
+  // (10.1) and the one-space coproduct (10.9): inside a group
+  // `f x < 5` is (f x) < 5 and a test's literal comparison
+  // `f 53 = 54` reads the call first, while a two-space gap
+  // bounds how far a comparison reaches, so propositions can
+  // stand side by side (`f 3 < 5  g 1 < 20`). `==`/`!==`
+  // alone stay below the product, so `a,b == c,d` compares
+  // the products whole.
   const LOOSE: readonly (readonly string[])[] = activeOperators.loose;
   const TIGHT: readonly (readonly string[])[] = activeOperators.tight;
   const TIGHT_SET = new Set(TIGHT.flat());
@@ -1234,13 +1313,14 @@ function parseExpressionItems(items: readonly Item[], line: number, defs: Readon
    * read f (xs ' 1) — get (tier 18 here, 17 in the guide)
    * binds stronger than application, so `headC cell ' 0`
    * is headC (cell ' 0), never (headC cell) ' 0. Loose
-   * operators cut the segment before this: product (9)
-   * and `==` (8) stand outside application, so `f x , y`
-   * is (f x) , y and `f x == y` is (f x) == y.
+   * operators cut the segment before this: comparison
+   * (10.5), product (9), and `==` (8) stand outside
+   * application, so `f x , y` is (f x) , y, `f x == y`
+   * is (f x) == y, and `f x < y` is (f x) < y.
    */
   const parseSegment = (): Tree => {
     // Decision A (2026-12-04): an order chain is a range of
-    // three terms at most. The tier-13 operators this segment
+    // three terms at most. The comparison operators this segment
     // consumes are noted in order; a maximal run of order
     // operators in one direction (`<` with `<=`, or `>` with
     // `>=`) may reach two operators, and the third — a
@@ -1331,25 +1411,164 @@ function parseExpressionItems(items: readonly Item[], line: number, defs: Readon
     return stackTree(machine, line, genHoleName);
   };
 
+  // The six comparisons (10.5), between the two-space
+  // coproduct (10.1, parseBlank2 below) and the one-space
+  // coproduct (10.9, the segment above): operands are
+  // segments, so application gathers first and a two-space
+  // gap bounds the comparison's reach. Decision A: a maximal
+  // run of order operators in one direction may reach two
+  // operators (three terms); the third is refused
+  // (compare-chain). An equality operator (`=` / `!=`)
+  // breaks the run, and a run of one equality operator
+  // folds right, each step sharing the middle term.
+  const COMPARISON_OPS = activeOperators.comparison;
+  const parseCmp = (): Tree => {
+    let orderRunDir = 0;
+    let orderRunLen = 0;
+    const noteCmp = (op: string): void => {
+      const dir = op === "<" || op === "<=" ? 1 : op === ">" || op === ">=" ? -1 : 0;
+      if (dir === 0) {
+        if (op === "=" || op === "!=") {
+          orderRunDir = 0;
+          orderRunLen = 0;
+        }
+        return;
+      }
+      if (dir === orderRunDir) orderRunLen += 1;
+      else {
+        orderRunDir = dir;
+        orderRunLen = 1;
+      }
+      if (orderRunLen >= 3) {
+        throw new SignSyntaxError(line, "compare-chain: an order chain is three terms at most");
+      }
+    };
+    const parseEqualityRun = (op: string): Tree => {
+      const first = parseSegment();
+      if (peekOp() !== op) return first;
+      noteCmp(op);
+      pos += 1;
+      return infix(op, first, parseEqualityRun(op));
+    };
+    let left = parseSegment();
+    for (;;) {
+      const op = peekOp();
+      if (op === undefined || !COMPARISON_OPS.has(op)) return left;
+      noteCmp(op);
+      pos += 1;
+      if (EQUALITY_CHAIN_OPS.has(op)) {
+        left = infix(op, left, parseEqualityRun(op));
+        continue;
+      }
+      left = infix(op, left, parseSegment());
+    }
+  };
+
+  // The looser coproduct: items separated by a run of two or
+  // more spaces (gap >= 2 on the item that starts a group) form
+  // groups; each group reads as one segment — with a missing
+  // side it is the point-free function of its bracket form —
+  // and the groups fold by the coproduct machine. It stands
+  // between the loose tiers (product and below) and the
+  // comparisons: loose operators cut across it, while
+  // comparisons, tight operators, and the single-space
+  // coproduct bind inside a group. A group may open with a
+  // comparison as its point-free mark (`< 5  3` is [< 5] 3);
+  // `==`/`!==` keep their old refusal in that position,
+  // since the scan cuts at them as loose operators.
+  const LOOSE_SET = new Set(LOOSE.flat());
+  const parseBlank2 = (): Tree => {
+    const start = pos;
+    let end = pos;
+    while (end < items.length) {
+      const item = items[end] as Item;
+      if (item.role === "op" && LOOSE_SET.has(item.op)
+          && !(end === start && COMPARISON_OPS.has(item.op))) break;
+      end += 1;
+    }
+    const groups: Item[][] = [[]];
+    for (let i = start; i < end; i += 1) {
+      const item = items[i] as Item;
+      if (i > start && (item.gap ?? 0) >= 2) groups.push([]);
+      (groups[groups.length - 1] as Item[]).push(item);
+    }
+    if (groups.length === 1) return parseCmp();
+    pos = end;
+    const parseGroup = (group: readonly Item[]): Tree => {
+      const first = group[0] as Item;
+      const last = group[group.length - 1] as Item;
+      if (first.role === "op") {
+        if (group.length === 1) {
+          return { type: "pointfree", op: first.op, args: [], missing: "left" };
+        }
+        const arg = parseExpressionItems(group.slice(1), line, defs);
+        return { type: "pointfree", op: first.op, args: [arg], missing: "left" };
+      }
+      if (last.role === "op" && group.length > 1) {
+        const arg = parseExpressionItems(group.slice(0, -1), line, defs);
+        return { type: "pointfree", op: last.op, args: [arg], missing: "right" };
+      }
+      return parseExpressionItems(group, line, defs);
+    };
+    const machine: StackEntry[] = [];
+    for (const group of groups) feedTerm(machine, parseGroup(group), defs, line);
+    return stackTree(machine, line, genHoleName);
+  };
+
   const parseLevel = (level: number): Tree => {
-    if (level >= LOOSE.length) return parseSegment();
+    if (level >= LOOSE.length) return parseBlank2();
     const ops = LOOSE[level] as readonly string[];
+    // The loose levels no longer hold comparisons (they
+    // stand at 10.5, inside parseBlank2's groups); this
+    // counter remains for the equality-chain fold below
+    // and any operator replaced back to a loose reading.
+    let orderRunDir = 0;
+    let orderRunLen = 0;
+    const noteLooseComparison = (op: string): void => {
+      const dir = op === "<" || op === "<=" ? 1 : op === ">" || op === ">=" ? -1 : 0;
+      if (dir === 0) {
+        if (op === "=" || op === "!=") {
+          orderRunDir = 0;
+          orderRunLen = 0;
+        }
+        return;
+      }
+      if (dir === orderRunDir) orderRunLen += 1;
+      else {
+        orderRunDir = dir;
+        orderRunLen = 1;
+      }
+      if (orderRunLen >= 3) {
+        throw new SignSyntaxError(line, "compare-chain: an order chain is three terms at most");
+      }
+    };
     // The right side of an equality operator, when the same
     // operator follows again: the run folds right, each step
     // sharing the middle term with the next pair.
     const parseEqualityRun = (op: string): Tree => {
       const first = parseLevel(level + 1);
       if (peekOp() !== op) return first;
+      noteLooseComparison(op);
       pos += 1;
       return infix(op, first, parseEqualityRun(op));
     };
+    const leftStart = pos;
     let left = parseLevel(level + 1);
     for (;;) {
       const op = peekOp();
       if (op === undefined || !ops.includes(op)) return left;
+      noteLooseComparison(op);
       pos += 1;
       if (op === "?") {
-        const { params, pattern, seats } = lambdaParams(left, line);
+        // The left of `?` binds names; it does not apply
+        // them. Read it again with no known functions, so
+        // a parameter name that is also a function defined
+        // elsewhere in the file (P2 pre-collects kinds)
+        // is not folded into an application head —
+        // `[h t ~tl] ? …` beside a later `h : x ? …`
+        // was refused R64, and `h t ? …` likewise.
+        const bound = parseExpressionItems(items.slice(leftStart, pos - 1), line, new Map());
+        const { params, pattern, seats } = lambdaParams(bound, line);
         const body = parseLevel(level); // lambda is right-associative
         left = { type: "lambda", params, body, ...(pattern !== undefined ? { pattern } : {}), ...(seats !== undefined ? { seats } : {}) };
         continue;
@@ -1403,9 +1622,25 @@ function collectParams(left: Tree, line: number): string[] {
   throw new SignSyntaxError(line, "the left of `?` must be parameter names");
 }
 
+/** The items of a binding sequence. A bracket's inside is
+ *  read as an expression before it is known to stand left
+ *  of `?`, so a name that is also a function defined
+ *  elsewhere folds the following names into an application
+ *  (or a composition of function names). In pattern
+ *  position there is no application reading — the names
+ *  bind — so the fold is unfolded back into the sequence
+ *  as written. Anything that is not a name, bracket, or
+ *  spread still refuses below. */
+function bindingItems(tree: Tree): Tree[] {
+  if (tree.type === "construct") return tree.items.flatMap(bindingItems);
+  if (tree.type === "apply") return [...bindingItems(tree.fn), ...bindingItems(tree.arg)];
+  if (tree.type === "compose") return tree.stages.flatMap(bindingItems);
+  return [tree];
+}
+
 /** Read the inside of a parameter bracket as a pattern (R64). */
 function patternElems(inner: Tree, line: number): PatternElem[] {
-  const items = inner.type === "construct" ? inner.items : [inner];
+  const items = bindingItems(inner);
   const elems: PatternElem[] = items.map((item, i) => {
     if (item.type === "name") return { type: "name", name: item.text } as PatternElem;
     if (item.type === "bracket") return { type: "bracket", elems: patternElems(item.inner, line) } as PatternElem;
@@ -1462,7 +1697,7 @@ function lambdaParams(left: Tree, line: number): { params: string[]; pattern?: P
 function parseLineExpression(text: string, line: number, defs: ReadonlyMap<string, DefEntry>): Tree {
   const chunks = splitChunks(text, line);
   if (chunks.length === 0) throw new SignSyntaxError(line, "empty line");
-  const items: Item[] = chunks.flatMap((chunk) => chunkToItems(chunk, line, defs));
+  const items: Item[] = chunks.flatMap((chunk) => chunkToItems(chunk.text, line, defs, chunk.gap));
 
   // A bracket whose content is a single infix with a missing side is a
   // point-free function (§2). Detected at bracket level in parseBracketKind:
@@ -1524,7 +1759,14 @@ function splitBranch(text: string): { cond: string; value: string } | undefined 
 
 /** Read a parameter list (`x`, `x y`, `[a b]`) into names / a pattern. */
 function paramsOf(text: string, line: number, defs: ReadonlyMap<string, DefEntry>): { params: string[]; pattern?: PatternElem[]; seats?: ParamRow[] } {
-  const expr = parseLineExpression(text.trim(), line, defs);
+  // Parameter names bind; they do not apply. Reading
+  // them against the file's definitions folds a name
+  // that is also a function defined elsewhere into an
+  // application head (prog12's `[h [~t] ~tl]` beside
+  // a later `h`), so the left of `?` is read with no
+  // known functions, as in parseLevel's `?` arm.
+  void defs;
+  const expr = parseLineExpression(text.trim(), line, new Map());
   return lambdaParams(expr, line);
 }
 
@@ -1549,8 +1791,9 @@ const PLACE_SHIFT_OPS = new Set(["+", "-", "&&", "||", ";;", "<<", ">>"]);
 export function classifyPlace(
   tree: Tree,
   resolve: (name: string) => Tree | undefined,
-  seen: ReadonlySet<string> = new Set(),
+  seenIn: ReadonlySet<string> = new Set(),
 ): PlaceKind {
+  const seen: Set<string> = seenIn instanceof Set ? seenIn : new Set(seenIn);
   switch (tree.type) {
     case "literal":
       return /^0x[0-9A-Fa-f]+$/.test(tree.text) || /^[0-9]+x[0-9A-Fa-f]+$/.test(tree.text)
@@ -1564,9 +1807,9 @@ export function classifyPlace(
     case "name": {
       if (seen.has(tree.text)) return "unknown";
       const target = resolve(tree.text);
-      return target === undefined
-        ? "unknown"
-        : classifyPlace(target, resolve, new Set([...seen, tree.text]));
+      if (target === undefined) return "unknown";
+      seen.add(tree.text);
+      try { return classifyPlace(target, resolve, seen); } finally { seen.delete(tree.text); }
     }
     case "infix": {
       if (!PLACE_SHIFT_OPS.has(tree.op)) return "unknown";
@@ -1814,7 +2057,7 @@ function rewriteDynKeys(
   }
 }
 
-export function readProgram(source: string, header?: ReadonlyMap<string, HeaderSig>, options?: { imports?: ReadonlyMap<string, string>; resolving?: ReadonlySet<string> }): ReadResult {
+export function readProgram(source: string, header?: ReadonlyMap<string, HeaderSig>, options?: { imports?: ImportSources; resolving?: ReadonlySet<string> }): ReadResult {
   const priorOperators = activeOperators;
   activeOperators = DEFAULT_OPERATORS;
   try {
@@ -1824,7 +2067,7 @@ export function readProgram(source: string, header?: ReadonlyMap<string, HeaderS
   }
 }
 
-function readProgramInner(source: string, header?: ReadonlyMap<string, HeaderSig>, options?: { imports?: ReadonlyMap<string, string>; resolving?: ReadonlySet<string> }): ReadResult {
+function readProgramInner(source: string, header?: ReadonlyMap<string, HeaderSig>, options?: { imports?: ImportSources; resolving?: ReadonlySet<string> }): ReadResult {
   const definitions = new Map<string, DefEntry>();
   const lines: ReadLine[] = [];
   const rows: ReadRow[] = [];
@@ -1837,14 +2080,56 @@ function readProgramInner(source: string, header?: ReadonlyMap<string, HeaderSig
   const spreadNames = new Set<string>();
   // Indentation is the leading whitespace run (alpha1 counts TABs;
   // this subset accepts any consistent run and works by relative depth).
-  const physical: SrcLine[] = source.split(/\r?\n/u).map((raw, index) => {
+  const physical: SrcLine[] = [];
+  // A head backquote string with no closing backquote on its
+  // line stands open over the following lines (multi-line
+  // comment, as in llvm.sn:88-89): lines are held until the
+  // line carrying the closing backquote, where the same
+  // look-ahead as isCommentLine decides — followed by a
+  // postfix mark or a space, the held lines join into one
+  // expression line (a string value spanning lines, kept
+  // verbatim inside the backquotes); otherwise the whole
+  // span is a comment and every held line is skipped. An
+  // unclosed head string at end of file is a comment to the
+  // end, as a single unclosed comment line already was. A
+  // string that does not head its line and spans lines is
+  // still refused downstream as unterminated, by name.
+  let heldHead: { at: number; text: string } | undefined;
+  for (const [index, raw] of source.split(/\r?\n/u).entries()) {
     const line = index + 1;
+    if (heldHead !== undefined) {
+      const close = raw.indexOf("`");
+      if (close === -1) {
+        heldHead.text += `\n${raw}`;
+        physical.push({ line, indent: 0, text: "", skip: true });
+        continue;
+      }
+      const after = raw[close + 1];
+      if (after === "@" || after === "~" || after === "!" || after === " ") {
+        const first = physical[heldHead.at] as SrcLine;
+        physical[heldHead.at] = {
+          line: first.line,
+          indent: first.indent,
+          text: `${heldHead.text}\n${raw}`,
+          skip: false,
+        };
+      }
+      physical.push({ line, indent: 0, text: "", skip: true });
+      heldHead = undefined;
+      continue;
+    }
     if (raw.trim() === "" || isCommentLine(raw)) {
-      return { line, indent: 0, text: "", skip: true };
+      const indent = (/^\s*/u.exec(raw)?.[0] ?? "").length;
+      physical.push({ line, indent, text: "", skip: true });
+      const text = raw.trimStart();
+      if (text.startsWith("`") && text.indexOf("`", 1) === -1) {
+        heldHead = { at: physical.length - 1, text: raw.trimStart() };
+      }
+      continue;
     }
     const indent = (/^\s*/u.exec(raw)?.[0] ?? "").length;
-    return { line, indent, text: raw.trim(), skip: false };
-  });
+    physical.push({ line, indent, text: raw.trim(), skip: false });
+  }
 
   // A multi-line bracket stands on its own lines: after a
   // bracket that stays open past the line's end, the line ends
@@ -1876,11 +2161,13 @@ function readProgramInner(source: string, header?: ReadonlyMap<string, HeaderSig
         }
       }
       if (firstSpanningCloser !== -1 && text.slice(0, firstSpanningCloser).trim() !== "") {
-        throw new SignSyntaxError(L.line, "before a bracket that closes lines above it, put a line break (R117)");
+        throw new SignSyntaxError(L.line, "before a bracket that closes lines above it, put a line break (R117)",
+          { column: L.indent + firstSpanningCloser, endColumn: L.indent + firstSpanningCloser + 1 });
       }
       const openHere = stack.find((e) => e.line === L.line);
       if (openHere !== undefined && text.slice(openHere.index + 1).replace(/[\s([{]/gu, "") !== "") {
-        throw new SignSyntaxError(L.line, "after a bracket that continues on the next line, put a line break (R117)");
+        throw new SignSyntaxError(L.line, "after a bracket that continues on the next line, put a line break (R117)",
+          { column: L.indent + openHere.index, endColumn: L.indent + openHere.index + 1 });
       }
     }
   }
@@ -2000,7 +2287,8 @@ function readProgramInner(source: string, header?: ReadonlyMap<string, HeaderSig
     const names: string[] = [];
     for (const r of paramRaw) {
       if (r.text.startsWith("[")) {
-        const tree = parseLineExpression(r.text, r.line, defs);
+        // A bracket seat row binds names (see paramsOf).
+        const tree = parseLineExpression(r.text, r.line, new Map());
         if (tree.type !== "bracket") {
           throw new SignSyntaxError(r.line, "a parameter row is a name, a `name : default`, or a bracket of names (R107)");
         }
@@ -2211,19 +2499,22 @@ function readProgramInner(source: string, header?: ReadonlyMap<string, HeaderSig
    *  per program; undefined when it does not. A package
    *  that (transitively) names itself is left
    *  unresolved rather than read forever. */
-  const pkgCache = new Map<string, ReadResult | undefined>();
-  const readPackage = (pkgName: string): ReadResult | undefined => {
+  const pkgCache = new Map<string, { pkg: ReadResult | undefined; pending: boolean }>();
+  const readPackage = (pkgName: string): { pkg: ReadResult | undefined; pending: boolean } => {
     if (!pkgCache.has(pkgName)) {
-      const pkgSource = options?.imports?.get(pkgName);
+      const handed = options?.imports?.get(pkgName);
+      const pkgSource = typeof handed === "string" ? handed : handed?.arrived;
       const resolving = options?.resolving ?? new Set<string>();
-      pkgCache.set(
-        pkgName,
-        pkgSource !== undefined && !resolving.has(pkgName)
-          ? readProgram(pkgSource, header, { imports: options?.imports as ReadonlyMap<string, string>, resolving: new Set([...resolving, pkgName]) })
+      pkgCache.set(pkgName, {
+        pkg: pkgSource !== undefined && !resolving.has(pkgName)
+          ? readProgram(pkgSource, header, { imports: options?.imports as ImportSources, resolving: new Set([...resolving, pkgName]) })
           : undefined,
-      );
+        // Handed in but not arrived: async library loading,
+        // named apart from a package nobody handed in.
+        pending: handed !== undefined && pkgSource === undefined,
+      });
     }
-    return pkgCache.get(pkgName);
+    return pkgCache.get(pkgName) as { pkg: ReadResult | undefined; pending: boolean };
   };
 
   /** Spread a package's face here (the `@~` import):
@@ -2234,8 +2525,12 @@ function readProgramInner(source: string, header?: ReadonlyMap<string, HeaderSig
    *  always win; the first import to bring a name
    *  wins among imports. */
   const spreadImport = (pkgName: string, line: number): void => {
-    const pkg = readPackage(pkgName);
-    imports.push({ name: pkgName, resolved: pkg !== undefined });
+    const { pkg, pending } = readPackage(pkgName);
+    imports.push({
+      name: pkgName,
+      resolved: pkg !== undefined,
+      ...(pending ? { note: "not yet: package source has not arrived (async IO); spread after delivery" } : {}),
+    });
     if (pkg === undefined) return;
     const pkgDefs = new Map<string, DefineRow>();
     for (const r of pkg.rows) {
@@ -2286,6 +2581,7 @@ function readProgramInner(source: string, header?: ReadonlyMap<string, HeaderSig
       rows.push({
         type: "define", line, text: def.text, name: def.name, tree: def.tree, kind: def.kind,
         ...(def.exportLevel !== undefined ? { exportLevel: def.exportLevel } : {}),
+        importedFrom: pkgName,
       });
     }
   };
@@ -2412,7 +2708,8 @@ function readProgramInner(source: string, header?: ReadonlyMap<string, HeaderSig
     const L = src[i] as SrcLine;
     if (L.skip) { i++; continue; }
     if (L.indent !== 0) {
-      throw new SignSyntaxError(L.line, "an indented line without a header (a block sits right of `:` or `?`)");
+      throw new SignSyntaxError(L.line, "an indented line without a header (a block sits right of `:` or `?`)",
+        { column: L.indent, endColumn: L.indent + L.text.length });
     }
     const text = L.text;
     const line = L.line;

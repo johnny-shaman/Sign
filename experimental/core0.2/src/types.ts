@@ -97,14 +97,17 @@
  * type lives in this file, keyed by the place, so no
  * type information needs to ride with a value at run
  * time. A place the file only writes is a sink,
- * Sink(List W): the write hands the place a list, whose
- * elements the place consumes one by one, so W is the
- * written values' element type. A place the file only
- * reads is an input, a stream, Stream(E); the elements'
- * type does not settle here — nothing in the file
- * writes the place, and shown code takes no inputs in —
- * so E stands open, `Stream(?)`, and a read there takes
- * `?` back out. A successful `#` answers the
+ * Sink(W): `#` is a single write of one value, so W
+ * is the written values' type itself — no list is
+ * handed over and nothing loops over a row; moving
+ * many words is the program's loop, by recursion or
+ * map, one `#` per word (designer correction,
+ * 2026-12-16). A place the file only reads is an
+ * input, Input(E): `@` is a single read, and the
+ * read value's type does not settle here — nothing
+ * in the file writes the place, and shown code takes
+ * no inputs in — so E stands open, `Input(?)`, and a
+ * read there takes `?` back out. A successful `#` answers the
  * destination address, so a write's own type is the
  * address it writes to. What derivation still leaves
  * open, the file's own shown code measures: the
@@ -124,7 +127,9 @@
  * types; a structure's own name is never a type
  * name, a structure is just the structure type.
  *
- * The derived file is a `.st` file — the source's own
+ * The derived text is an internal derivation report —
+ * not a `.st` file (a .st is the same-name test file;
+ * see sttest.ts). It is the source's own
  * name with the extension exchanged, in the same folder
  * — and it is not only a report: it is read back in as a
  * header (parseTypeFile / headerFromTypeFile), attaching
@@ -212,7 +217,7 @@
  */
 
 import { readProgram, RANGE_FAMILY } from "./syntax.js";
-import type { AssertedKind, BlockBody, HeaderSig, PatternElem, ReadRow, Tree } from "./syntax.js";
+import type { AssertedKind, BlockBody, HeaderSig, ImportSources, PatternElem, ReadRow, Tree } from "./syntax.js";
 import { evaluateProgram, evaluateRows, type Value } from "./evaluate.js";
 import { expandLoopRows, loopConstellations, loopSurrogateRows, staticCountOf, type LoopConstellation } from "./expand.js";
 
@@ -233,7 +238,7 @@ export type Type =
   | { readonly kind: "product"; readonly items: readonly Type[] }
   | { readonly kind: "cell"; readonly of: Type }
   | { readonly kind: "sink"; readonly of: Type }
-  | { readonly kind: "stream"; readonly of: Type }
+  | { readonly kind: "input"; readonly of: Type }
   | { readonly kind: "union"; readonly items: readonly Type[] }
   | { readonly kind: "unknown" };
 
@@ -261,7 +266,7 @@ function addrOf(at?: string): Type {
  *  address as written, or a name whose type is one.
  *  A `$name` spelling is a function's address — the
  *  pointed map's own domain — not a ledger key. */
-function addressKeyOf(tree: Tree, env: ReadonlyMap<string, Type>): string | undefined {
+function addressKeyOf(tree: Tree, env: Env): string | undefined {
   const s = addressSpelling(tree);
   if (s !== undefined) return /^[0-9]/.test(s) ? s : undefined;
   if (tree.type === "bracket") return addressKeyOf(tree.inner, env);
@@ -410,7 +415,7 @@ function isConcrete(t: Type): boolean {
       return t.items.every(isConcrete);
     case "cell":
     case "sink":
-    case "stream":
+    case "input":
       return isConcrete(t.of);
     case "struct":
       return t.fields.every(([, ft]) => isConcrete(ft));
@@ -462,9 +467,9 @@ export function printType(t: Type): string {
     case "cell":
       return `Cell(${nested(t.of)})`;
     case "sink":
-      return `Sink(List ${nested(t.of)})`;
-    case "stream":
-      return `Stream(${nested(t.of)})`;
+      return `Sink(${nested(t.of)})`;
+    case "input":
+      return `Input(${nested(t.of)})`;
     case "union":
       return `Union(${t.items.map((item) => printType(item)).join(", ")})`;
   }
@@ -496,7 +501,7 @@ function lessKnown(t: Type): number {
       return t.items.reduce((n, x) => n + lessKnown(x), 0);
     case "cell":
     case "sink":
-    case "stream":
+    case "input":
       return lessKnown(t.of);
     case "struct":
       return t.fields.reduce((n, [, x]) => n + lessKnown(x), 0);
@@ -532,8 +537,8 @@ function matches(a: Type, b: Type): boolean {
       return a.kind === "cell" && matches(a.of, b.of);
     case "sink":
       return a.kind === "sink" && matches(a.of, b.of);
-    case "stream":
-      return a.kind === "stream" && matches(a.of, b.of);
+    case "input":
+      return a.kind === "input" && matches(a.of, b.of);
     case "vessel": {
       if (a.kind !== "vessel") return false;
       if (!a.rest && !b.rest && a.items.length !== b.items.length) return false;
@@ -705,25 +710,245 @@ function collectPins(body: Tree | BlockBody, env: Env, params: ReadonlySet<strin
  *  address value itself (a spelling no name can take, so
  *  the two key spaces never meet): the ledger states a
  *  place's shape — Cell(W) where the file writes and
- *  reads it, Sink(List W) where it only writes, Stream(E)
+ *  reads it, Sink(W) where it only writes, Input(E)
  *  where it only reads — and an `@` read at an address
  *  takes the shape's content type back out, so no type
  *  needs to ride with the value at run time. An address
- *  the file only reads is an input: its elements' type
- *  does not settle in the file, and the ledger carries
- *  the stream with E open. The map also carries, under
+ *  the file only reads is an input: one `@` read takes
+ *  one value, whose type does not settle in the file,
+ *  and the ledger carries the input with E open. The map also carries, under
  *  a function's `$` spelling, the union of that
  *  function's lift-site shapes — the W of the cell a
  *  `$` lift of it stands in. */
 type Pointed = ReadonlyMap<string, Type>;
 const NO_POINTED: Pointed = new Map();
 
-type Env = ReadonlyMap<string, Type>;
+/** The names in scope and their types. Reads are `get`/`has`
+ *  only; iteration exists for the one place that must flatten
+ *  an env into a mutable map (solve). A plain Map is an Env. */
+interface Env {
+  get(name: string): Type | undefined;
+  has(name: string): boolean;
+  [Symbol.iterator](): IterableIterator<readonly [string, Type]>;
+}
+
+/** A child scope as an overlay: only the newly bound names
+ *  are stored, and a read that misses here falls through to
+ *  the parent. Copying the whole parent map per lambda (and
+ *  per defaulted mouth, whose bind grows row by row) made
+ *  every mouth pay for every definition in the file; the
+ *  overlay pays only for its own bind. The later binding of
+ *  a repeated name wins, as the map copy's `set` order did. */
+class ChildEnv implements Env {
+  private readonly own: ReadonlyMap<string, Type>;
+
+  constructor(
+    private readonly parent: Env,
+    bind: readonly (readonly [string, Type])[],
+  ) {
+    this.own = new Map(bind);
+  }
+
+  get(name: string): Type | undefined {
+    let env: Env = this;
+    while (env instanceof ChildEnv) {
+      const t = env.own.get(name);
+      if (t !== undefined) return t;
+      env = env.parent;
+    }
+    return env.get(name);
+  }
+
+  has(name: string): boolean {
+    let env: Env = this;
+    while (env instanceof ChildEnv) {
+      if (env.own.has(name)) return true;
+      env = env.parent;
+    }
+    return env.has(name);
+  }
+
+  *[Symbol.iterator](): IterableIterator<readonly [string, Type]> {
+    yield* this.own;
+    for (const entry of this.parent) {
+      if (!this.own.has(entry[0])) yield entry;
+    }
+  }
+}
 
 function childEnv(env: Env, bind: readonly (readonly [string, Type])[]): Env {
-  const next = new Map(env);
-  for (const [name, t] of bind) next.set(name, t);
-  return next;
+  return bind.length === 0 ? env : new ChildEnv(env, bind);
+}
+
+/** A lambda's type, memoised on everything its derivation
+ *  reads. The derivation reads a lambda more than once —
+ *  collectPins walks the enclosing body and types each
+ *  application head it meets, then the body stage types
+ *  the same head again, and the walk also descends into
+ *  the head — so nested lambdas were re-derived a number
+ *  of times exponential in the nesting depth (30 nested
+ *  mouths did not finish). The memo key is the values
+ *  actually read, not the env's identity: env values for
+ *  every name the subtree mentions (defaults included),
+ *  `has` for every structure field name (solve's fresh
+ *  test reads it), and the pointed map's entries the
+ *  subtree can reach (`@name`, `$name`, a written address,
+ *  and the ledger entry behind a name whose type is a
+ *  written address). Both maps mutate while a file is
+ *  derived — solve settles env in place, the ledger fills
+ *  the pointed map as it goes — so identity keys would go
+ *  stale; value keys cannot: a changed reading is a
+ *  different key. Names the subtree binds are read through
+ *  the bind, so their env values only split keys, never
+ *  merge distinct readings. Small lambdas are not
+ *  memoised: the key would cost what the derivation does. */
+interface LambdaDeps {
+  readonly names: readonly string[];
+  readonly fields: readonly string[];
+  readonly addrs: readonly string[];
+}
+const lambdaDeps = new WeakMap<Tree, LambdaDeps | null>();
+const lambdaMemo = new WeakMap<Tree, Map<string, Type>>();
+
+function depsOf(tree: Tree): LambdaDeps | null {
+  const cached = lambdaDeps.get(tree);
+  if (cached !== undefined) return cached;
+  const names = new Set<string>();
+  const fields = new Set<string>();
+  const addrs = new Set<string>();
+  let nodes = 0;
+  const stack: Tree[] = [tree];
+  while (stack.length > 0) {
+    const t = stack.pop() as Tree;
+    nodes++;
+    switch (t.type) {
+      case "name":
+        names.add(t.text);
+        break;
+      case "literal": {
+        const s = addressSpelling(t);
+        if (s !== undefined) addrs.add(s);
+        break;
+      }
+      case "struct":
+        for (const f of t.fields) {
+          fields.add(f.name);
+          stack.push(f.value);
+        }
+        break;
+      case "lambda": {
+        const rows = t.seats ?? t.rows;
+        if (rows !== undefined) {
+          for (const r of rows) if (r.type === "name" && r.default !== undefined) stack.push(r.default);
+        }
+        if (t.body.type === "block") stack.push(...blockTrees(t.body));
+        else stack.push(t.body);
+        break;
+      }
+      case "bracket":
+        stack.push(t.inner);
+        break;
+      case "marked":
+        stack.push(t.core);
+        break;
+      case "apply":
+        stack.push(t.fn, t.arg);
+        break;
+      case "infix":
+        stack.push(t.left, t.right);
+        break;
+      case "product":
+      case "construct":
+        stack.push(...t.items);
+        break;
+      case "compose":
+        stack.push(...t.stages);
+        break;
+      case "pointfree":
+        stack.push(...t.args);
+        break;
+      default:
+        break;
+    }
+  }
+  const deps = nodes < 24 ? null : { names: [...names], fields: [...fields], addrs: [...addrs] };
+  lambdaDeps.set(tree, deps);
+  return deps;
+}
+
+/** A type's full shape as a key: printType does not carry
+ *  a range's birth, so it cannot key a memo. */
+const typeKeys = new WeakMap<Type, string>();
+function typeKey(t: Type): string {
+  const cached = typeKeys.get(t);
+  if (cached !== undefined) return cached;
+  const key = typeKeyInner(t);
+  typeKeys.set(t, key);
+  return key;
+}
+function typeKeyInner(t: Type): string {
+  switch (t.kind) {
+    case "addr":
+      return t.at === undefined ? "addr" : `addr@${t.at}`;
+    case "range":
+      return `range:${t.elem}`;
+    case "arrow":
+      return `(${typeKey(t.from)}->${typeKey(t.to)})`;
+    case "defaulted":
+      return `(${typeKey(t.seat)}:${typeKey(t.def)})`;
+    case "vessel":
+      return `[${t.items.map(typeKey).join(" ")}${t.rest ? "~" : ""}]`;
+    case "struct":
+      return `{${t.fields.map(([n, ft]) => `${n}:${typeKey(ft)}`).join(" ")}}`;
+    case "product":
+      return `(${t.items.map(typeKey).join(",")})`;
+    case "cell":
+    case "sink":
+    case "input":
+      return `${t.kind}(${typeKey(t.of)})`;
+    case "union":
+      return `union(${t.items.map(typeKey).join(",")})`;
+    default:
+      return t.kind;
+  }
+}
+
+function typeOf(tree: Tree, env: Env, pt: Pointed = NO_POINTED): Type {
+  if (tree.type !== "lambda") return typeOfInner(tree, env, pt);
+  const deps = depsOf(tree);
+  if (deps === null) return typeOfInner(tree, env, pt);
+  const parts: string[] = [];
+  for (const name of deps.names) {
+    const t = env.get(name);
+    parts.push(`${name}=${t === undefined ? "-" : typeKey(t)}`);
+    if (pt.size > 0) {
+      const pointed = pt.get(name);
+      if (pointed !== undefined) parts.push(`@${name}=${typeKey(pointed)}`);
+      const lift = pt.get(`$${name}`);
+      if (lift !== undefined) parts.push(`$${name}=${typeKey(lift)}`);
+      if (t !== undefined && t.kind === "addr" && t.at !== undefined) {
+        const ledger = pt.get(t.at);
+        if (ledger !== undefined) parts.push(`${t.at}=${typeKey(ledger)}`);
+      }
+    }
+  }
+  for (const field of deps.fields) parts.push(`has:${field}=${env.has(field) ? 1 : 0}`);
+  for (const addr of pt.size > 0 ? deps.addrs : []) {
+    const ledger = pt.get(addr);
+    if (ledger !== undefined) parts.push(`${addr}=${typeKey(ledger)}`);
+  }
+  const key = parts.join(";");
+  let memo = lambdaMemo.get(tree);
+  if (memo === undefined) {
+    memo = new Map();
+    lambdaMemo.set(tree, memo);
+  }
+  const hit = memo.get(key);
+  if (hit !== undefined) return hit;
+  const result = typeOfInner(tree, env, pt);
+  if (memo.size >= 128) memo.clear();
+  memo.set(key, result);
+  return result;
 }
 
 /** Solve a set of named trees against each other (definitions,
@@ -821,7 +1046,7 @@ function literalType(text: string): Type {
   return A;
 }
 
-function typeOf(tree: Tree, env: Env, pt: Pointed = NO_POINTED): Type {
+function typeOfInner(tree: Tree, env: Env, pt: Pointed = NO_POINTED): Type {
   switch (tree.type) {
     case "literal":
       return literalType(tree.text);
@@ -1090,14 +1315,14 @@ function markedType(marks: readonly string[], core: Tree, env: Env, pt: Pointed 
     }
     // @ at an address value: the ledger states the
     // place's shape, and the read takes the shape's
-    // content out — a cell's W, a stream's E. A sink is
+    // content out — a cell's W, an input's E. A sink is
     // write-only: a read there takes nothing the file
     // can state.
     const key = addressKeyOf(core, env);
     if (key !== undefined) {
       const shape = pt.get(key);
       if (shape !== undefined) {
-        if (shape.kind === "cell" || shape.kind === "stream") return shape.of;
+        if (shape.kind === "cell" || shape.kind === "input") return shape.of;
         if (shape.kind === "sink") return UNK;
         return shape;
       }
@@ -1710,8 +1935,8 @@ function collectCounts(
  *  signature per definition, in the order written, then
  *  the inputs the file uses without defining. The source
  *  is read, never modified. */
-export function deriveTypes(source: string, header?: ReadonlyMap<string, HeaderSig>): { lines: TypeLine[]; inputs: TypeLine[]; addresses: TypeLine[]; counts: { name: string; count: number }[]; text: string } {
-  const { rows } = readProgram(source, header);
+export function deriveTypes(source: string, header?: ReadonlyMap<string, HeaderSig>, imports?: ImportSources): { lines: TypeLine[]; inputs: TypeLine[]; addresses: TypeLine[]; counts: { name: string; count: number }[]; text: string } {
+  const { rows } = readProgram(source, header, imports !== undefined ? { imports } : undefined);
   const defs = rows.filter((r) => r.type === "define");
   const entries = defs.map((d) => [d.name, d.tree] as const);
   // The statically-determined repetition counts,
@@ -1729,12 +1954,14 @@ export function deriveTypes(source: string, header?: ReadonlyMap<string, HeaderS
   // function's type, derived against the solved types.
   const trees = new Map(entries);
   const pointed = new Map<string, Type>();
-  const pointedOf = (tree: Tree, seen: ReadonlySet<string>): Type | undefined => {
+  const pointedOf = (tree: Tree, seen: Set<string>): Type | undefined => {
     if (tree.type === "marked" && tree.marks[0] === "$") return typeOf(tree.core, first);
     if (tree.type === "bracket") return pointedOf(tree.inner, seen);
     if (tree.type === "name" && !seen.has(tree.text)) {
       const target = trees.get(tree.text);
-      return target === undefined ? undefined : pointedOf(target, new Set([...seen, tree.text]));
+      if (target === undefined) return undefined;
+      seen.add(tree.text);
+      try { return pointedOf(target, seen); } finally { seen.delete(tree.text); }
     }
     return undefined;
   };
@@ -1771,11 +1998,12 @@ export function deriveTypes(source: string, header?: ReadonlyMap<string, HeaderS
   // how the file touches the place. A place the file
   // both writes and reads is a heap cell, Cell(W),
   // holding the written values' type; a place it only
-  // writes is a sink, Sink(List W), whose W is the
-  // written values' element type, the list being handed
-  // over element by element; a place it only reads is
-  // an input, a stream, Stream(E), whose element type
-  // does not settle in the file, so E stands open.
+  // writes is a sink, Sink(W), whose W is the written
+  // values' type — `#` writes one value, never a list
+  // handed over element by element; a place it only
+  // reads is an input, Input(E) — `@` reads one value,
+  // whose type does not settle in the file, so E
+  // stands open.
   // Writes whose values disagree leave the shape's
   // content open — the shape itself is a fact the file
   // does know.
@@ -1792,13 +2020,13 @@ export function deriveTypes(source: string, header?: ReadonlyMap<string, HeaderS
     const content = joined ?? UNK;
     const type: Type = reads.has(key)
       ? { kind: "cell", of: content }
-      : { kind: "sink", of: sinkElement(content) };
+      : { kind: "sink", of: content };
     addresses.push({ name: key, type });
     pointed.set(key, type);
   }
   for (const key of reads) {
     if (!pointed.has(key)) {
-      const type: Type = { kind: "stream", of: UNK };
+      const type: Type = { kind: "input", of: UNK };
       addresses.push({ name: key, type });
       pointed.set(key, type);
     }
@@ -1858,18 +2086,6 @@ export function deriveTypes(source: string, header?: ReadonlyMap<string, HeaderS
     }
   }
   return { lines, inputs, addresses, counts: countLines, text: parts.join("\n") };
-}
-
-/** The element type of the values a sink consumes: a
- *  written sequence is handed to the place element by
- *  element, so the sink's W is the elements' joined
- *  type; any other written value is handed over as
- *  itself, a list of one. */
-function sinkElement(t: Type): Type {
-  if (t.kind !== "vessel") return t;
-  let joined: Type | undefined;
-  for (const item of t.items) joined = joined === undefined ? item : join(joined, item);
-  return joined ?? UNK;
 }
 
 /** Collect a file's address traffic: an infix # whose
@@ -2385,9 +2601,12 @@ function measureLines(
   });
 }
 
-/** The .st file a source is paired with: the same name,
- *  in the same folder, with the extension exchanged for
- *  `.st` (appended when the source name has none). */
+/** The .st test file a source is paired with: the same
+ *  name, in the same folder, with the extension exchanged
+ *  for `.st` (appended when the source name has none).
+ *  It is a test evaluated by the same evaluator as the
+ *  .sn and a type-collection proxy — never a generated
+ *  type header. */
 export function stNameFor(sourceName: string): string {
   const dot = sourceName.lastIndexOf(".");
   const slash = Math.max(sourceName.lastIndexOf("/"), sourceName.lastIndexOf("\\"));
@@ -2428,9 +2647,10 @@ function atomType(tok: string): Type {
   }
 }
 
-/** A reader for the printed type file — the .st text read
- *  back in, so the file serves as a header, not only as a
- *  report. The grammar is printType's own output read
+/** A reader for the printed derivation text / internal
+ *  pin transport — read back in as a header. This text
+ *  is not the .st test file and is never written beside
+ *  the source as one. The grammar is printType's own output read
  *  back: a seat, then the arrow chain; a seat may carry
  *  its default after a colon. Inside brackets, an atom
  *  followed by a colon opens a structure's fields. */
@@ -2482,21 +2702,22 @@ class TypeParser {
       return first;
     }
     if (tok === "[") return this.parseBracket();
-    // The interaction shapes: a cell and a stream hold
-    // their content's type in parentheses; a sink holds
-    // the element type of the list it consumes; a union
-    // lists its members the way a product lists its
-    // items.
-    if (tok === "Cell" || tok === "Stream") {
+    // The interaction shapes: a cell, an input and a
+    // sink hold their content's type in parentheses —
+    // `#` writes one value and `@` reads one value, so
+    // no List stands inside a Sink. The old spellings
+    // Sink(List W) and Stream(E) still parse, as the
+    // shapes they named; a union lists its members the
+    // way a product lists its items.
+    if (tok === "Cell" || tok === "Input" || tok === "Stream") {
       this.expect("(");
       const of = this.parseType();
       this.expect(")");
-      return tok === "Cell" ? { kind: "cell", of } : { kind: "stream", of };
+      return tok === "Cell" ? { kind: "cell", of } : { kind: "input", of };
     }
     if (tok === "Sink") {
       this.expect("(");
-      const list = this.next();
-      if (list !== "List") throw new Error("a type file does not parse: a Sink consumes a List");
+      if (this.peek() === "List") this.next();
       const of = this.parseType();
       this.expect(")");
       return { kind: "sink", of };
@@ -2787,8 +3008,9 @@ export function headerOf(
   return out;
 }
 
-/** The header a .st file's text states, ready to hand to
- *  the reader. */
+/** The header a derivation / pin-transport text states,
+ *  ready to hand to the reader. (Not the .st test file:
+ *  that is evaluated, and its pins are collected.) */
 export function headerFromTypeFile(text: string): Map<string, HeaderSig> {
   const { lines, inputs, assertions } = parseTypeFile(text);
   return headerOf(lines, inputs, assertions);
@@ -2810,8 +3032,8 @@ function sameHeader(a: ReadonlyMap<string, HeaderSig>, b: ReadonlyMap<string, He
   return true;
 }
 
-/** Generate the .st text for a source and the header it
- *  states. Generation itself reads with the header in
+/** Generate the derivation text for a source and the
+ *  header it states. Internal only — not a .st file. Generation itself reads with the header in
  *  hand once a first pass has produced one — a call that
  *  only folds with the types attached (a multi-mouth
  *  self-call, a call above its definition) feeds back
