@@ -212,6 +212,11 @@ export function runStTest(snSource: string, stSource: string): StTestResult {
   const observed = new Map<string, string>();
   const observedMouths = new Map<string, (AssertedKind | undefined)[]>();
   const conflicted = new Set<string>();
+  // Assert grain is per name (the SNIR word unit): a failing
+  // proposition blocks its own head's pin, not every pin in
+  // the file. A failing group marks every member head --
+  // which member fell is not attributed, so all stay open.
+  const failingHeads = new Set<string>();
   const pinTests = new Map<string, string[]>();
   for (const row of testRows) {
     if (row.type !== "line") continue;
@@ -249,7 +254,14 @@ export function runStTest(snSource: string, stSource: string): StTestResult {
     // pins the return seat to the literal's birth, and literal
     // arguments pin their seats. Only a passing test pins —
     // a failing proposition proves nothing.
-    if (!pass) continue;
+    if (!pass) {
+      for (const member of members) {
+        if (member.type !== "infix") continue;
+        const app = applicationOf(member.left) ?? applicationOf(member.right);
+        if (app !== undefined) failingHeads.add(app.head);
+      }
+      continue;
+    }
     for (const member of members) {
     if (member.type !== "infix") continue;
     const app = applicationOf(member.left) ?? applicationOf(member.right);
@@ -331,7 +343,6 @@ export function runStTest(snSource: string, stSource: string): StTestResult {
     openReasons.set(name, list);
     ledger.push(`${name}: ${reason}`);
   };
-  const anyFail = tests.some((t) => t.form === "comparison" && !t.pass);
   for (const def of combinedDefs) {
     if (def.type !== "define") continue;
     const mouths = observedMouths.get(def.name);
@@ -350,7 +361,7 @@ export function runStTest(snSource: string, stSource: string): StTestResult {
       noteOpen(def.name, "pinned scalar seats have no asserted-mouth surface (carried untyped into AOT)");
       continue;
     }
-    if (anyFail || conflicted.has(def.name) || uncovered.includes(def.name)
+    if (failingHeads.has(def.name) || conflicted.has(def.name) || uncovered.includes(def.name)
       || branchesOpen.some((b) => b.startsWith(`${def.name}:`))) {
       noteOpen(def.name, "pinned pattern mouth not asserted — proposition still open (carried untyped into AOT)");
       continue;
@@ -371,7 +382,7 @@ export function runStTest(snSource: string, stSource: string): StTestResult {
     covered: covered.includes(name),
     branchesClosed: !branchesOpen.some((b) => b.startsWith(`${name}:`)),
     conflicted: conflicted.has(name),
-    failingTest: anyFail,
+    failingTest: failingHeads.has(name),
     asserted: aotHeader.has(name),
     openReasons: [
       ...(conflicted.has(name) ? ["tests pin conflicting seats (open)"] : []),

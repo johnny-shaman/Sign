@@ -167,6 +167,24 @@ export function runForth(prog: ForthProgram, io: Io): Value {
     } else if (op === "EMPTY") {
       const v = pop(); stack.push(Array.isArray(v) && v.length === 0 ? 1 : 0);
     } else if (op === "ADD") { const b = pop(); stack.push(arith("+", pop(), b)); }
+    else if (op === "SUB") { const b = pop(); const a = pop();
+      stack.push(typeof a === "number" && typeof b === "number" ? a - b : "void"); }
+    else if (op === "MUL") { const b = pop(); const a = pop();
+      stack.push(typeof a === "number" && typeof b === "number" ? a * b : "void"); }
+    else if (op === "LT") { const b = pop(); const a = pop();
+      stack.push(typeof a === "number" && typeof b === "number" ? (a < b ? 1 : 0) : "void"); }
+    else if (op === "EQ") { const b = pop(); const a = pop();
+      stack.push(typeof a === "number" && typeof b === "number" ? (a === b ? 1 : 0) : "void"); }
+    else if (op === "DROP") pop();
+    else if (op === "PICK") {
+      stack.push(stack[stack.length - 1 - (arg as number)] ?? "void"); }
+    else if (op === "SLIDE") { // keep top, drop n cells below it
+      const top = pop(); stack.splice(stack.length - (arg as number), arg as number);
+      stack.push(top); }
+    else if (op === "PRESENT") stack.push(pop() === "void" ? 0 : 1);
+    else if (op === "GET") { const idx = pop(); const v = pop();
+      stack.push(Array.isArray(v) && typeof idx === "number" ? (v[idx] ?? "void") : "void"); }
+    else if (op === "JMP") fr.pc = arg as number;
     else if (op === "EMIT") { // # : write once, value stays
       const v = stack[stack.length - 1];
       if (typeof v === "number") io.log.push(v);
@@ -197,6 +215,12 @@ const EFFECTS: Record<string, { in: Seat[]; out: Seat[] }> = {
   TAIL: { in: ["[Int ~Int]"], out: ["[Int ~Int]"] },
   EMPTY: { in: ["[Int ~Int]"], out: ["Int"] },
   ADD: { in: ["Int", "Int"], out: ["Int"] },
+  SUB: { in: ["Int", "Int"], out: ["Int"] },
+  MUL: { in: ["Int", "Int"], out: ["Int"] },
+  LT: { in: ["Int", "Int"], out: ["Int"] },
+  EQ: { in: ["Int", "Int"], out: ["Int"] },
+  PRESENT: { in: ["Cell"], out: ["Int"] },
+  GET: { in: ["[Int ~Int]", "Int"], out: ["Int"] },
   EMIT: { in: ["Int"], out: ["Int"] },
 };
 
@@ -225,6 +249,18 @@ export function checkForthPins(
       const items = stack.splice(stack.length - n, n);
       if (items.some((s) => s === "Cell")) open.push("LIST of open cell");
       stack.push("[Int ~Int]"); continue;
+    }
+    if (op === "JMP" || op === "DROP") {
+      if (op === "DROP") stack.pop();
+      continue;
+    }
+    if (op === "PICK") {
+      stack.push(stack[stack.length - 1 - (arg as number)] ?? "Cell"); continue;
+    }
+    if (op === "SLIDE") {
+      const top = stack.pop() ?? "Cell";
+      stack.splice(stack.length - (arg as number), arg as number);
+      stack.push(top); continue;
     }
     if (op === "JZ") {
       const got = stack.pop() ?? "Cell";

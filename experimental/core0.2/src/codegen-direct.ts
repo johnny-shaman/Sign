@@ -32,7 +32,7 @@ import type { ForthProgram, Seat, Word } from "./snir.js";
 // Local seat extension: list-of-lists and known-void seats.
 // snir.ts Seat has Int / [Int ~Int] / Cell; codegen needs to
 // tell "known void, dispatch but proven" from "open Cell".
-export type SeatX = Seat | "[[Int]]" | "Void";
+export type SeatX = Seat | "[[Int]]" | "Void" | "MaybeInt";
 
 export interface Pin {
   in: SeatX[];
@@ -67,7 +67,15 @@ function annotate(
   let stack: SeatX[] = [...entry];
   let reachable = true;
   const snapshots = new Map<number, SeatX[]>();
-  const widen = (a: SeatX, b: SeatX): SeatX => (a === b ? a : "Cell");
+  // Int joined with known-void is the comparison witness
+  // seat: present-or-!_, still proven, not an open Cell.
+  const widen = (a: SeatX, b: SeatX): SeatX => {
+    if (a === b) return a;
+    const pair = [a, b].sort().join("|");
+    if (pair === "Int|Void" || pair === "Int|MaybeInt" ||
+        pair === "MaybeInt|Void") return "MaybeInt";
+    return "Cell";
+  };
 
   words.forEach((word, i) => {
     const snap = snapshots.get(i);
@@ -112,17 +120,43 @@ function annotate(
       if (s === "[Int ~Int]" || s === "[[Int]]") mode = "typed";
       else { open.push(`${where}: EMPTY of ${s}`); mode = "cell"; }
       stack.push("Int");
-    } else if (op === "ADD" || op === "SUB" || op === "LT") {
+    } else if (op === "ADD" || op === "SUB" || op === "LT" || op === "MUL" || op === "EQ") {
       const b = pop(); const a = pop();
       if (a === "Int" && b === "Int") { stack.push("Int"); mode = "typed"; }
-      else if (op === "ADD" && ((a === "Int" && b === "Void") ||
-               (a === "Void" && b === "Int"))) {
+      else if (op === "ADD" && ((a === "Int" && (b === "Void" || b === "MaybeInt")) ||
+               ((a === "Void" || a === "MaybeInt") && b === "Int"))) {
         // Survival law: known void, Cell dispatch, proven Int.
         stack.push("Int"); mode = "cell";
       } else {
         open.push(`${where}: ${op} consumes open cell (${a}, ${b})`);
         stack.push("Cell"); mode = "cell";
       }
+    } else if (op === "PICK") {
+      stack.push(stack[stack.length - 1 - (arg as number)] ?? "Cell");
+    } else if (op === "SLIDE") {
+      const top = pop();
+      stack.splice(stack.length - (arg as number), arg as number);
+      stack.push(top);
+    } else if (op === "PRESENT") {
+      const s = pop();
+      mode = s === "Cell" ? "cell" : "typed";
+      if (s === "Cell") open.push(`${where}: PRESENT of open cell`);
+      stack.push("Int");
+    } else if (op === "GET") {
+      const idx = pop(); const s = pop();
+      if ((s === "[Int ~Int]" || s === "[[Int]]") && idx === "Int") {
+        stack.push(s === "[Int ~Int]" ? "Int" : "[Int ~Int]"); mode = "typed";
+      } else {
+        open.push(`${where}: GET of ${s} by ${idx}`);
+        stack.push("Cell"); mode = "cell";
+      }
+    } else if (op === "JMP") {
+      const target = arg as number;
+      const prev = snapshots.get(target);
+      snapshots.set(target, prev && prev.length === stack.length
+        ? prev.map((p2, j) => widen(p2, stack[j] as SeatX))
+        : [...stack]);
+      reachable = false;
     } else if (op === "EMIT") {
       const s = stack[stack.length - 1] ?? "Cell";
       if (s === "Int") mode = "typed";
@@ -144,7 +178,7 @@ function annotate(
       } else {
         for (let j = pin.in.length - 1; j >= 0; j--) {
           const got = pop();
-          if (got !== pin.in[j]) {
+          if (pin.in[j] !== "Cell" && got !== pin.in[j]) {
             open.push(
               `${where}: CALL ${String(arg)} seat ${j} want ` +
               `${pin.in[j]} got ${got}`);
@@ -247,21 +281,40 @@ export function emitX64(
           "\tmovq (%rbx), %rax", "\tcmpq $0, (%rax)", `\tjne .Ldone${u}`,
           "\tmovl $1, %ecx", `.Ldone${u}:`,
           "\tmovq %rcx, (%rbx)", "\tmovq $1, 8(%rbx)");
-      } else if (op === "ADD" || op === "SUB" || op === "LT") {
+      } else if (op === "ADD" || op === "SUB" || op === "LT" || op === "MUL" || op === "EQ") {
         if (mode === "typed") {
           // Pin-closed seat: payload arithmetic only, tag is
           // known Int and rewritten as a constant.
           lines.push("\tmovq 16(%rbx), %rax");
           if (op === "ADD") lines.push("\taddq (%rbx), %rax");
           else if (op === "SUB") lines.push("\tsubq (%rbx), %rax");
+          else if (op === "MUL") lines.push("\timulq (%rbx), %rax");
+          else if (op === "EQ") lines.push("\tcmpq (%rbx), %rax", "\tsete %al",
+            "\tmovzbq %al, %rax");
           else lines.push("\tcmpq (%rbx), %rax", "\tsetl %al",
             "\tmovzbq %al, %rax");
           lines.push("\taddq $16, %rbx", "\tmovq %rax, (%rbx)",
             "\tmovq $1, 8(%rbx)");
         } else {
-          const code = op === "ADD" ? 0 : op === "SUB" ? 1 : 2;
+          const code = op === "ADD" ? 0 : op === "SUB" ? 1 : op === "LT" ? 2 : op === "MUL" ? 3 : 4;
           lines.push(`\tmovl $${code}, %edi`, "\tcall arith_cell");
         }
+      } else if (op === "PICK") {
+        const off = (arg as number) * 16;
+        lines.push(`\tmovq ${off}(%rbx), %rax`, `\tmovq ${off + 8}(%rbx), %rcx`,
+          "\tsubq $16, %rbx", "\tmovq %rax, (%rbx)", "\tmovq %rcx, 8(%rbx)");
+      } else if (op === "SLIDE") {
+        const n = arg as number;
+        lines.push("\tmovq (%rbx), %rax", "\tmovq 8(%rbx), %rcx",
+          `\taddq $${n * 16}, %rbx`, "\tmovq %rax, (%rbx)", "\tmovq %rcx, 8(%rbx)");
+      } else if (op === "PRESENT") {
+        lines.push("\txorl %ecx, %ecx", "\tcmpq $0, 8(%rbx)",
+          `\tje .Ldone${u}`, "\tmovl $1, %ecx", `.Ldone${u}:`,
+          "\tmovq %rcx, (%rbx)", "\tmovq $1, 8(%rbx)");
+      } else if (op === "GET") {
+        lines.push("\tcall get_cell");
+      } else if (op === "JMP") {
+        lines.push(`\tjmp ${prefix}_${arg as number}`);
       } else if (op === "EMIT") {
         lines.push("\tcall emit_cell");
       } else if (op === "JZ") {
@@ -423,7 +476,19 @@ arith_cell:
 	je .Larith_sub
 	cmpl $2, %edi
 	je .Larith_lt
+	cmpl $3, %edi
+	je .Larith_mul
+	cmpl $4, %edi
+	je .Larith_eq
 	addq %rax, %rdx
+	jmp .Larith_int
+.Larith_mul:
+	imulq %rax, %rdx
+	jmp .Larith_int
+.Larith_eq:
+	cmpq %rax, %rdx
+	sete %dl
+	movzbq %dl, %rdx
 	jmp .Larith_int
 .Larith_sub:
 	subq %rax, %rdx
@@ -445,6 +510,31 @@ arith_cell:
 	movq %rcx, 8(%rbx)
 	ret
 .Larith_void:
+	movq $0, (%rbx)
+	movq $0, 8(%rbx)
+	ret
+# get_cell: pop idx, list; push element or void.
+get_cell:
+	movq (%rbx), %rax
+	movq 8(%rbx), %rcx
+	movq 16(%rbx), %rdx
+	movq 24(%rbx), %rsi
+	addq $16, %rbx
+	cmpq $2, %rsi
+	jne .Lget_void
+	cmpq $1, %rcx
+	jne .Lget_void
+	testq %rax, %rax
+	js .Lget_void
+	cmpq (%rdx), %rax
+	jae .Lget_void
+	shlq $4, %rax
+	movq 16(%rdx,%rax), %rcx
+	movq 24(%rdx,%rax), %rsi
+	movq %rcx, (%rbx)
+	movq %rsi, 8(%rbx)
+	ret
+.Lget_void:
 	movq $0, (%rbx)
 	movq $0, 8(%rbx)
 	ret
@@ -533,14 +623,21 @@ export function emitLlvm(
       else if (op === "HEAD") lines.push("  call void @head_cell()");
       else if (op === "TAIL") lines.push("  call void @tail_cell()");
       else if (op === "EMPTY") lines.push("  call void @empty_cell()");
-      else if (op === "ADD" || op === "SUB" || op === "LT") {
+      else if (op === "ADD" || op === "SUB" || op === "LT" || op === "MUL" || op === "EQ") {
         if (mode === "typed") {
           const h = op === "ADD" ? "add_int" : op === "SUB" ? "sub_int" : "lt_int";
           lines.push(`  call void @${h}()`);
         } else {
-          const code = op === "ADD" ? 0 : op === "SUB" ? 1 : 2;
+          const code = op === "ADD" ? 0 : op === "SUB" ? 1 : op === "LT" ? 2 : op === "MUL" ? 3 : 4;
           lines.push(`  call void @arith_cell(i64 ${code})`);
         }
+      } else if (op === "PICK") lines.push(`  call void @pick_cell(i64 ${arg as number})`);
+      else if (op === "SLIDE") lines.push(`  call void @slide_cell(i64 ${arg as number})`);
+      else if (op === "PRESENT") lines.push("  call void @present_cell()");
+      else if (op === "GET") lines.push("  call void @get_cell()");
+      else if (op === "JMP") {
+        lines.push(`  br label %${prefix}_${arg as number}`);
+        terminator = true;
       } else if (op === "EMIT") lines.push("  call void @emit_cell()");
       else if (op === "JZ") {
         lines.push(
@@ -794,12 +891,19 @@ checkint:
 compute:
   %sum = add i64 %av, %bv
   %diff = sub i64 %av, %bv
+  %prod = mul i64 %av, %bv
   %ltb = icmp slt i64 %av, %bv
   %ltv = zext i1 %ltb to i64
+  %eqb = icmp eq i64 %av, %bv
+  %eqv = zext i1 %eqb to i64
   %issub = icmp eq i64 %op, 1
   %islt = icmp eq i64 %op, 2
+  %ismul = icmp eq i64 %op, 3
+  %iseq = icmp eq i64 %op, 4
   %r1 = select i1 %issub, i64 %diff, i64 %sum
-  %r = select i1 %islt, i64 %ltv, i64 %r1
+  %r2 = select i1 %islt, i64 %ltv, i64 %r1
+  %r3 = select i1 %ismul, i64 %prod, i64 %r2
+  %r = select i1 %iseq, i64 %eqv, i64 %r3
   call void @push(i64 %r, i64 1)
   ret void
 pusha:
@@ -841,6 +945,91 @@ entry:
   %ltb = icmp slt i64 %av, %bv
   %r = zext i1 %ltb to i64
   call void @push(i64 %r, i64 1)
+  ret void
+}
+define internal void @mul_int() {
+entry:
+  %b = call %Cell @pop()
+  %a = call %Cell @pop()
+  %bv = extractvalue %Cell %b, 0
+  %av = extractvalue %Cell %a, 0
+  %r = mul i64 %av, %bv
+  call void @push(i64 %r, i64 1)
+  ret void
+}
+define internal void @eq_int() {
+entry:
+  %b = call %Cell @pop()
+  %a = call %Cell @pop()
+  %bv = extractvalue %Cell %b, 0
+  %av = extractvalue %Cell %a, 0
+  %eqb = icmp eq i64 %av, %bv
+  %r = zext i1 %eqb to i64
+  call void @push(i64 %r, i64 1)
+  ret void
+}
+define internal void @pick_cell(i64 %depth) {
+entry:
+  %spv = load i64, ptr @sp
+  %idx0 = sub i64 %spv, 1
+  %idx = sub i64 %idx0, %depth
+  %slot = getelementptr [4096 x %Cell], ptr @stack, i64 0, i64 %idx
+  %c = load %Cell, ptr %slot
+  %v = extractvalue %Cell %c, 0
+  %t = extractvalue %Cell %c, 1
+  call void @push(i64 %v, i64 %t)
+  ret void
+}
+define internal void @slide_cell(i64 %n) {
+entry:
+  %c = call %Cell @pop()
+  %spv = load i64, ptr @sp
+  %nsp = sub i64 %spv, %n
+  store i64 %nsp, ptr @sp
+  %v = extractvalue %Cell %c, 0
+  %t = extractvalue %Cell %c, 1
+  call void @push(i64 %v, i64 %t)
+  ret void
+}
+define internal void @present_cell() {
+entry:
+  %c = call %Cell @pop()
+  %t = extractvalue %Cell %c, 1
+  %p = icmp ne i64 %t, 0
+  %r = zext i1 %p to i64
+  call void @push(i64 %r, i64 1)
+  ret void
+}
+define internal void @get_cell() {
+entry:
+  %idxc = call %Cell @pop()
+  %lc = call %Cell @pop()
+  %idx = extractvalue %Cell %idxc, 0
+  %it = extractvalue %Cell %idxc, 1
+  %addr = extractvalue %Cell %lc, 0
+  %lt = extractvalue %Cell %lc, 1
+  %islist = icmp eq i64 %lt, 2
+  %isint = icmp eq i64 %it, 1
+  %ok0 = and i1 %islist, %isint
+  br i1 %ok0, label %check, label %void
+check:
+  %obj = inttoptr i64 %addr to ptr
+  %len = load i64, ptr %obj
+  %nonneg = icmp sge i64 %idx, 0
+  %inrange = icmp slt i64 %idx, %len
+  %ok = and i1 %nonneg, %inrange
+  br i1 %ok, label %have, label %void
+have:
+  %off0 = mul i64 %idx, 16
+  %off = add i64 %off0, 16
+  %src = getelementptr i8, ptr %obj, i64 %off
+  %c = load %Cell, ptr %src
+  %v = extractvalue %Cell %c, 0
+  %t = extractvalue %Cell %c, 1
+  call void @push(i64 %v, i64 %t)
+  ret void
+void:
+  call void @push(i64 0, i64 0)
   ret void
 }
 define internal void @emit_cell() {
