@@ -6,7 +6,7 @@ import SignMath.Row
 1つの関数の木を置く。仮引数の並び `Params`（`?` の左）と、本体 `Body`（`?` の右）。
 このファイルは、木の形と、本体の意味に依らない2つの関数（席の置き方 `seat` と、枝の選び
 `caseVal`）と、本体の上の大きい歩み（`Eval`・`EvalArgs`・`EvalB`・`EvalArms`）と、その上の定理を
-持つ。積みの機械は `Scope/Stack.lean` に置く。
+持つ。積みの機械は `Scope/Stack.lean` に、受ける側の定理は `Scope/Receive.lean` に置く。
 
 `!_` は `Option` の `none` に置く（値の段の計算の `!_`。書いた `!_` は読む段が断る、R138）。
 振り分けの演算 `andO`・`orO` と、口の段の消し `dropVoid`・行の模型 `row` は `Row.lean` の物を使う。
@@ -17,42 +17,110 @@ import SignMath.Row
   値の演算は全域にする（既定値の式の答えが `!_` になる所は入れない）。
 - `seat` は、評価する所（V4）での呼び出しの席の置き方を写す。何も受けていない関数は埋めない
   （R107）。0 口の関数（V12 のまだ）も、呼べば席の無い枠を作る。
-- 席の実引数は、素の口に来た並びを先に要素へ繋いだ後の列とする（11-20 の決め）。素の口に並びが
-  来る形は、後置 `~` の片で扱う。
-- 並び `seq` は長さ2以上の約束（V2 の `[x] ≅ x`）で、型には入れていない。長さ 0 の流れ（R83）も
-  入れない。
+- 並び `seq` は長さ2以上の約束（V2 の `[x] ≅ x`）を持ち、型には入れていない。約束は `Val.Long`
+  （どの段の並びも長さ2以上）で書き、並びを受ける規則（`EvalArgs.cat`・`EvalArgs.catTilde`・
+  `Eval.postTilde`・`Eval.callSeqLast`）はどれも前提に持つ。約束が立つのは、式に前置 `~` と参照の口が
+  無いから。値の演算子と既定値の式の演算の答えと、外から来た枠（`frS` の形）の席の値が約束を
+  満たすかは、その演算と枠次第。空の並び（R83）も入れない。
 - `!_` が既定値のある口に当たるかは、前で消えた `!_` を除いて数える。R83 の「前から数えた位置」を
   こう数えるかは決まっていない（既定値の値は V12 のまだ）。割れる例は例の節に置く。
   `seat_front` と `row_eq_seat_bare` は、`!_` の無い実引数か裸の口だけの話で、この数え方に依らない。
-- 枝の選び `caseVal` は 11-19 の枝の決め（U〔答え〕[2026-11-19 22:28:23 00bff48a]「枝にも当てる」。
+- 枝の選び `caseVal` は 11-19 の枝の決め（問いと選択肢の文が主の Claude の物の問い
+  「枝にも「潰すのは境目だけ」を当てる？」に U〔答え〕[2026-11-19 22:28:23 00bff48a]「枝にも当てる」。
   仕様・実装はまだ）に従う。仕様の V8・R128 は、値が `!_` の枝を次へ進める読み（鎖 `chainVal`）で
   書かれていて、2つが割れる所は `case_ne_chain_iff` が名指す。
 - 既定の行は最後の裸の1行（R130）で、式にする。腕の無い `cases`（Sign では手続きになる）は、
   模型は許すが Sign の形でない。
-- 後置 `~`（`postTilde`）は 11-20 の決め（1段下ろす）の側で、仕様の R51（撒く流れ）とは割れる。
-  意味は後の片で置く。
-- 式に無い物：`;`・`,`・並置の合成・関数の値・Input の `@`・鍵の所の `@`。番地の同一性は
-  名前で比べる（木の同一性は入れない）。
+- 素の口の繋ぎ（問1 の繋ぎ）：問い「問1：素の口や、最後でない括りの口に並び（List・String・名前で
+  運んだ器）が来たら、どう受ける？」に U〔答え〕[2026-11-20 11:17:34 9f9fd58f]「1」（選択肢の文は主の
+  Claude の物：素の口に来た並びは先に要素へ繋ぎ、口が前から取る）。席の実引数は、繋いだ後の列とする。
+  問い「下の定義で、1〜4 をそれぞれ Y か N で返してくれる？」（定義 `vs : 1 2`・`add : x y ? x + y`・
+  `pp : x ? x x`・`pa : a ? add a`。項の文は主の Claude の物で、1「`add (pp 3)` は `6`」・
+  2「`add (pp 3)` は `!_` と warning」・3「`pa ~vs` は `3`」・4「`pa ~vs` は `!_` と warning」）に
+  U〔答え〕[2026-11-29 23:47:47 c05aba40]「1 Y / 4 Y」。模型の `add (pp 3)` は 6（`add_pp3`）。
+  模型が繋ぐのは次の2つで、どちらも呼ぶ関数が裸の口だけの時に限る。
+  - 実引数の根が呼び出し（`.call`）で、答えが1階の並び（`EvalArgs.cat`）。
+  - 根が呼び出しの実引数に後置 `~` を付けて、1段下ろした並びが1階（`EvalArgs.catTilde`）。
+- 後置 `~`（`postTilde`）は1段下ろす：主の Claude の読み（2階の物の `m~` は値の段の中で1段動く）に
+  U〔答え〕[2026-11-20 20:47:58 9f9fd58f]「1」。いつも1段で、見え方は受け手：問いと選択肢の文が主の
+  Claude の物の U〔答え〕[2026-11-26 20:52:46 a30caddc]「1」。仕様の R51（撒く流れ）とは割れる。
+  - 評価する所では、2階以上の並びを1段下ろした並び（`Eval.postTilde`・`lower1`）。
+  - 根が呼び出しの実引数では、下ろした並びが1階なら、呼ぶ関数が裸の口だけの時に、その要素を繋ぐ
+    （`EvalArgs.catTilde`）。1階の並びは下ろしても変わらない。`?` の関数の口では、1階の `xs~` は xs と
+    同じで知らせは無い：U〔答え〕[2026-11-20 20:52:42 9f9fd58f]「1 だけど、メッセージは要らないと思う。」
+    （選択肢の文は主の Claude の物）。模型がこれを写すのは、根が呼び出しの実引数（`Receive.lean` の
+    `tilde_flat_port`）で、模型の `add (pp 3)~` は 6（`add_pp3_tilde`）。仮引数の名前の `a~` には規則を
+    置かない（`add a~`）。
+- 席の並びを最後の実引数に置いた呼び出し（`Eval.callSeqLast`）：実引数の列の最後が、席が並びを持つ
+  仮引数の名前で、前の実引数に導出があり、呼ぶ関数が裸の口だけで、前の実引数の値から `!_` を除いて
+  数えた残りの口（R83：裸の口に来た `!_` は口を使わない）が2つ以上なら、答えは `!_`。上の問いの 4 の
+  `pa ~vs`（本体 `add a`）の形で、模型の枠 `frS` の `add a` は `!_`（`add_a`）。
+  - 規則は、席の並びの読み3つ（(a) `~vs` は解けない包みで口1つ、(b) 裸の仮引数は1項、(c) 長さの
+    見えない器）のどれでも `!_` になる形に限って置く。(c) の出どころは、問い「問3 は、この言い直した
+    1 でいい？」に U〔答え〕[2026-11-20 20:03:57 9f9fd58f]「1」（言い直した 1 の文は主の Claude の物で、
+    2つ以上の素の口の所は「長さの見えない器は括りの口で受ける物とする。2つ以上の素の口に来たら、書いた
+    所で `!_` を返して、「括りの口で受けて」という warning を出す」）。どの読みかは、模型は言わない。
+    答えは、実引数の根の形と席の値で決まる。
+  - 席の並びは、前置 `~` で1項にして渡した器（`pa ~vs` の a）。どう来たかは模型の外。導出のある
+    実引数の値の列には並びが無い（`evalArgs_notSeq`）ので、呼び出しで作る枠の席は、実引数から並びを
+    受けない。
+  - 模型の枠は、席の並びの出どころも口の種類も持たない。だから、次の形の枠にも同じ規則が当たる。
+    - 既定値のある仮引数の席が並びを持つ形（既定値の式の演算が作る）。この形は読み (a)（`~vs`）と
+      (b)（裸の仮引数）の外にあり、読み3つが揃うかも、問1 の繋ぎ（素の口に来た、名前で運んだ器）との
+      関わりも、確かめていない。
+    - 行を持つ裸の仮引数をまた素の口へ渡す形（`pf m`。下の名指し）の内側。x が行 `1 2` を持つ枠の上の
+      本体 `add x` は、枠 `frS` の `add a` と同じ状態で、`Eval.callSeqLast` が当たる。`pf m` は読みが
+      割れる所で、模型の枠は、その x の行と `pa ~vs` の a を分けない。
+- 式に無い物：`;`・`,`・並置の合成・前置 `~`・関数の値・Input の `@`・鍵の所の `@`。例では、原子2つの
+  並置と `,` を値の演算子（`pairI`・`commaI`）に置く。番地の同一性は名前で比べる（木の同一性は
+  入れない）。
 - プログラムは名前ごとに関数を1つ持つ（定義の無い名前は入れない）。
 - 大きい歩みは燃料を持たない帰納的な関係で、言うのは答えのある走りだけ。止まらない走りには
   導出が無い。
-- 大きい歩みが規則を置かない形：席の後ろに余りが出る呼び出し（余りは I.1 の行の模型が運ぶ）、
-  値が並びの実引数（後置 `~` の片で足す）、実引数の根で関数が残る形（Sign では合成へ進む、V3）、
-  実引数の根の `|` で左の根に関数が残る形（Sign では V7 のとおり、右が値なら右、右も関数なら `!_`）、
-  実引数の根に置いた口の無い関数（V12 のまだ）、`@` の先が番地でない所（読む段で `!_` と分かる先は
-  並置の単位、R78）、後置 `~`（後の片で足す）。
+- 大きい歩みが規則を置かない形（導出が無い）：
+  - 席の後ろに余りが出る呼び出し（余りは I.1 の行の模型が運ぶ）。
+  - 実引数の根で関数が残る形（Sign では合成へ進む、V3）、実引数の根の `|` で左の根に関数が残る形
+    （Sign では V7 のとおり、右が値なら右、右も関数なら `!_`）、実引数の根に置いた口の無い関数
+    （V12 のまだ）。
+  - `@` の先が番地でない所（読む段で `!_` と分かる先は並置の単位、R78）。
+  - 2階以上の呼び出しの答えを素の口へ渡す形（`fst (m2 1)`・`f3 (m2 1)`）。実装（alpha1）の R142 の
+    試験は行を1段繋ぐ。
+  - 既定値のある関数への繋ぎ（`sc (pp 3)`）。主の Claude の読み（[2026-11-24 22:56:34 828ee417]）では、
+    既定値のある関数 `gq` に値の名前の並びを渡した `gq xs` は 3。
+    U〔答え〕[2026-11-25 09:08:43 828ee417]「1」は、問い「この読み直しで合ってる？」（主の Claude の文。
+    点なしの関数の対象の読み直し）への答えで、この行に及ぶかは確かめていない。実装（alpha1）は、既定値
+    のある関数へ繋がない。
+  - `@` の先の呼び出しの並び（`add (@$pp 3)`）。`$`・`@` の値の段は V12 のまだ。
+  - 根が `&`・`|`・値の演算子で、答えが並びの実引数。
+  - 席の並びを運ぶ仮引数の名前を置いた実引数の列のうち、`Eval.callSeqLast` の形でない物。
+    - 残りの口1つに来る形（`inc a`・`add 1 a`）。参照なら、問い「問C：`~` の無い参照を、口1つの関数へ
+      渡したら？」に U〔答え〕[2026-11-24 12:42:51 828ee417]「1」（問いと選択肢の文は主の Claude の物で、
+      1 は「口の数に依らず `!_`＋warning」）があるが、裸の仮引数へ当てるかは訊いていない。
+    - 後ろに実引数のある形（`add a 5`）。
+    - 後置 `~` を付けた形（`add a~`）と、実引数の根の呼び出しの中に置いた形（`inc (add a)`）。
+  - 行を持つ裸の仮引数をまた素の口へ渡す形（`pf m`。`pf : x ? add x` は例のために置いた綴りで、`rcP` の
+    `pa` と同じ形。m は2階の並びで、x にその行が来る形）。模型では、外の呼び出し `pf m`（2階の並びの行を
+    席へ繋ぐ呼び出し）に導出が無い。x が行を持つ枠の上の本体 `add x` には `Eval.callSeqLast` が当たる
+    （上の、席の並びを最後の実引数に置いた呼び出しの項）。
+  - 後置 `~` のうち、評価する所の1階の物（`(pp 3)~`）と、0階の物（`5~`）・`!_` に当てた物（`!_~`）・
+    番地に当てた物（`$inc~`）。
+  - 後置 `~` を重ねた実引数。
+- 知らせ（warning）は模型の外。
 - 実引数の位置は評価する所でない（V4）。関数は番地 `$f` で渡す。実引数の根の呼び出しは、既定値で
   埋めない（R107 は評価する所だけで、中が1項の括りの部分適用は関数のまま、R124）。実引数の中の
   `&` と値の演算子の被演算子は評価する所。`|` の辺は V7 のとおりで、規則は `RootOk` に置く。
 - `$`・`@` は値の段では V12 のまだで、規則は仕様の R99（`$` は関数の番地を作り、番地を呼び出しへ
   戻すのは `@` だけ）に沿って置く。
-- 層ごとに境目を名指す（問い「N.3 では、層ごとに境目を名指して書いていい？」に
-  U〔答え〕[2026-11-28 11:58:02 729cdbf4]「層ごとに名指す」）。模型では、どの層も自分の境目で潰れる。
+- 層ごとに境目を名指す（問いと選択肢の文が主の Claude の物の問い「N.3 では、層ごとに境目を名指して
+  書いていい？」に U〔答え〕[2026-11-28 11:58:02 729cdbf4]「層ごとに名指す」）。模型では、どの層も
+  自分の境目で潰れる。
   - 枝の層（選ばれたか）は、ブロックの返す所：入れ子の枝のブロックは腕の所（`EvalArms.pick`）、
     本体は関数の返す所（`Eval.call`）。
   - 残った関数の層は、評価する所：席が置けない呼び出しは `!_`（`Eval.callShort`、V4）。実引数の
     位置では潰さない（`RootOk`）。
   - 打ち切りの層は、走っている行（V10）で、この模型の外。
+  - 席の並びを最後の実引数に置いた呼び出しの `!_`（`Eval.callSeqLast`）を、どの層の境目に置くかは、
+    模型は言わない。
 
 このファイルの宣言は Mathlib を使わない。どの証明も `Classical.choice` を使わない
 （`#print axioms` で確かめる）。次を示す。
@@ -67,11 +135,14 @@ import SignMath.Row
 - N.2(c) 場合分けと、腕を `(c₁ & v₁) | … | 既定` に並べた鎖の答えが違うのは、選んだ腕の値が
   `!_` で、後ろの鎖が値を持つ所だけ（`case_ne_chain_iff`。I.4(b) の `and_or_gap` を腕の列へ
   延ばした物）。
-- N.3(d) 答えは1つで（`eval_det`）、呼び出しの答えは関数と実引数の値だけで決まり、呼ぶ側の枠に
-  依らない（`call_encap`）。
+- 長さの約束は計算でき（`longB_iff`）、1段下ろしても保たれる（`lower1_long`）。
+- 導出のある実引数の値の列には並びが無い（`evalArgs_notSeq`）。席の並びを最後の実引数に
+  置いた呼び出しの形（`SeqLast`）では、実引数の列に導出が無い（`seqLast_no_args`）。
+- N.3(d) 答えは1つで（`eval_det`）、実引数の値の列が出る呼び出しでは、答えはその列と関数だけで決まり、
+  呼ぶ側の枠に依らない（`call_encap`）。
 - N.3(c) 層ごとの境目。呼び出しの答えは、席が置けなければ `!_`、置けて余りが無ければ本体の答えを
-  関数の返す所で1度だけ潰した物（`call_iff`）。口のある関数を何も受けずに置けば、評価する所で `!_`
-  （`bare_fn_void`）。
+  関数の返す所で1度だけ潰した物、席の並びを最後の実引数に置いた形なら `!_`（`call_iff`）。口のある
+  関数を何も受けずに置けば、評価する所で `!_`（`bare_fn_void`）。
 - N.2(e)・N.3(c) 選ばれた腕の値が入れ子の枝のブロックで、その中のどの条件も通らず既定の行も無ければ、
   外の腕の答えが `!_` で、外の後ろの腕や既定の行へは進まない（`nested_no_fallthrough`）。
 - N.3(a) `@$f` は `f` の呼び出しと同じ答えで（`at_dollar`）、`@` の答えは、先が指す関数の呼び出しの
@@ -82,7 +153,7 @@ import SignMath.Row
 - N.4(c) `|` は、左が値なら右を読まずに左で、左が `!_` の時だけ右を探す（`or_left_val`・`or_inv`）。
   両側に導出がある時、`|`・`&` の答えは `orO`・`andO`（`or_eq_orO`・`and_eq_andO`）。
 - N.5(a) 呼び出しと後置 `~` の無い本体には答えがある（`callFree_evalB`）。答えの無い走りが出るのは、
-  呼び出しか、規則のまだ無い後置 `~` の所だけ。
+  呼び出しか後置 `~` の所だけ。
 -/
 
 namespace SignMath.Scope
@@ -613,24 +684,180 @@ def NotSeq {V : Type} : Option (Val V) → Prop
   | some (.seq _) => False
   | _ => True
 
+/-- 実引数の根が呼び出し（`.call`）。`@` の先の呼び出し（`.callAt`）は入らない。 -/
+def CallRoot {V : Type} {k : Nat} : Expr V k → Prop
+  | .call _ _ => True
+  | _ => False
+
+/-- 要素に並びがある（2階以上の並び）。 -/
+def deepB {V : Type} : List (Val V) → Bool
+  | [] => false
+  | .seq _ :: _ => true
+  | .atom _ :: xs => deepB xs
+  | .addr _ :: xs => deepB xs
+
+/-- 1段下ろす。要素の並びは中身を繋ぎ、並びでない要素はそのまま置く。 -/
+def lower1 {V : Type} : List (Val V) → List (Val V)
+  | [] => []
+  | .seq ys :: xs => ys ++ lower1 xs
+  | .atom v :: xs => .atom v :: lower1 xs
+  | .addr f :: xs => .addr f :: lower1 xs
+
+/-- 仮引数が裸の口だけ。 -/
+def Params.allBareB {V : Type} : {k n : Nat} → Params V k n → Bool
+  | _, _, .nil => true
+  | _, _, .bare rest => rest.allBareB
+  | _, _, .dflt _ _ => false
+
+/-! ## 長さの約束 -/
+
+/-- 長さの約束（V2 の `[x] ≅ x`）：どの段の並びも長さ2以上。 -/
+inductive Val.Long {V : Type} : Val V → Prop
+  | atom (v : V) : Val.Long (.atom v)
+  | addr (f : FnName) : Val.Long (.addr f)
+  | seq {xs : List (Val V)} : 2 ≤ xs.length → (∀ x ∈ xs, Val.Long x) → Val.Long (.seq xs)
+
+mutual
+/-- 長さの約束を計算する。 -/
+def Val.longB {V : Type} : Val V → Bool
+  | .atom _ => true
+  | .addr _ => true
+  | .seq xs => Nat.ble 2 xs.length && longBL xs
+
+/-- 並びの要素がどれも長さの約束を満たすかを計算する。 -/
+def longBL {V : Type} : List (Val V) → Bool
+  | [] => true
+  | x :: xs => x.longB && longBL xs
+end
+
+private theorem aux_and_true {a b : Bool} (h : (a && b) = true) : a = true ∧ b = true := by
+  cases a <;> cases b <;> cases h <;> exact ⟨rfl, rfl⟩
+
+mutual
+/-- `Val.longB` は長さの約束 `Val.Long` を計算する。 -/
+theorem longB_iff {V : Type} : ∀ (v : Val V), v.longB = true ↔ Val.Long v
+  | .atom a => ⟨fun _ => .atom a, fun _ => rfl⟩
+  | .addr f => ⟨fun _ => .addr f, fun _ => rfl⟩
+  | .seq xs => by
+    constructor
+    · intro h
+      change (Nat.ble 2 xs.length && longBL xs) = true at h
+      have h' := aux_and_true h
+      exact .seq (Nat.le_of_ble_eq_true h'.1) ((longBL_iff xs).mp h'.2)
+    · intro h
+      cases h with
+      | seq hl hall =>
+        show (Nat.ble 2 xs.length && longBL xs) = true
+        rw [Nat.ble_eq_true_of_le hl, (longBL_iff xs).mpr hall]
+        rfl
+
+/-- `longBL` は、並びの要素がどれも長さの約束を満たすかを計算する。 -/
+theorem longBL_iff {V : Type} : ∀ (xs : List (Val V)), longBL xs = true ↔ ∀ x ∈ xs, Val.Long x
+  | [] => ⟨fun _ _ hx => (by cases hx), fun _ => rfl⟩
+  | x :: xs => by
+    constructor
+    · intro h y hy
+      change (x.longB && longBL xs) = true at h
+      have h' := aux_and_true h
+      cases hy with
+      | head => exact (longB_iff x).mp h'.1
+      | tail _ hy' => exact (longBL_iff xs).mp h'.2 y hy'
+    · intro h
+      show (x.longB && longBL xs) = true
+      rw [(longB_iff x).mpr (h x (List.Mem.head _)),
+        (longBL_iff xs).mpr (fun y hy => h y (List.Mem.tail _ hy))]
+      rfl
+end
+
+/-- 繋いだ列の要素は、前か後ろの要素。 -/
+theorem mem_append_inv {α : Type} {x : α} : ∀ {l₁ l₂ : List α}, x ∈ l₁ ++ l₂ → x ∈ l₁ ∨ x ∈ l₂
+  | [], _, h => Or.inr h
+  | a :: l₁, l₂, h => by
+    change x ∈ a :: (l₁ ++ l₂) at h
+    cases h with
+    | head => exact Or.inl (List.Mem.head _)
+    | tail _ h' =>
+      rcases mem_append_inv h' with h1 | h2
+      · exact Or.inl (List.Mem.tail _ h1)
+      · exact Or.inr h2
+
+/-- 長さの約束を満たす並びの要素も、長さの約束を満たす。 -/
+theorem long_elems {V : Type} {xs : List (Val V)} (h : Val.Long (.seq xs)) :
+    ∀ x ∈ xs, Val.Long x := by
+  cases h with
+  | seq _ hall => exact hall
+
+/-- 要素が長さの約束を満たせば、1段下ろしても短くならない。 -/
+theorem lower1_length {V : Type} : ∀ {xs : List (Val V)}, (∀ x ∈ xs, Val.Long x) →
+    xs.length ≤ (lower1 xs).length
+  | [], _ => Nat.le_refl _
+  | .seq ys :: xs, h => by
+    have hy : 2 ≤ ys.length := by
+      have h0 := h (.seq ys) (List.Mem.head _)
+      cases h0 with
+      | seq hl _ => exact hl
+    have ih := lower1_length (xs := xs) (fun x hx => h x (List.Mem.tail _ hx))
+    show xs.length + 1 ≤ (ys ++ lower1 xs).length
+    rw [List.length_append]
+    have h1 : 1 ≤ ys.length := Nat.le_trans (Nat.le_succ 1) hy
+    calc xs.length + 1 ≤ (lower1 xs).length + 1 := Nat.succ_le_succ ih
+      _ = 1 + (lower1 xs).length := Nat.add_comm _ _
+      _ ≤ ys.length + (lower1 xs).length := Nat.add_le_add_right h1 _
+  | .atom _ :: xs, h =>
+    Nat.succ_le_succ (lower1_length (xs := xs) (fun x hx => h x (List.Mem.tail _ hx)))
+  | .addr _ :: xs, h =>
+    Nat.succ_le_succ (lower1_length (xs := xs) (fun x hx => h x (List.Mem.tail _ hx)))
+
+/-- 要素が長さの約束を満たせば、1段下ろした並びの要素も満たす。 -/
+theorem lower1_mem_long {V : Type} : ∀ {xs : List (Val V)}, (∀ x ∈ xs, Val.Long x) →
+    ∀ {y : Val V}, y ∈ lower1 xs → Val.Long y
+  | [], _, _, hy => by cases hy
+  | .seq ys :: xs, h, y, hy => by
+    have hy' : y ∈ ys ++ lower1 xs := hy
+    rcases mem_append_inv hy' with h1 | h2
+    · exact long_elems (h (.seq ys) (List.Mem.head _)) y h1
+    · exact lower1_mem_long (fun x hx => h x (List.Mem.tail _ hx)) h2
+  | .atom v :: xs, h, y, hy => by
+    change y ∈ .atom v :: lower1 xs at hy
+    cases hy with
+    | head => exact .atom v
+    | tail _ hy' => exact lower1_mem_long (fun x hx => h x (List.Mem.tail _ hx)) hy'
+  | .addr f :: xs, h, y, hy => by
+    change y ∈ .addr f :: lower1 xs at hy
+    cases hy with
+    | head => exact .addr f
+    | tail _ hy' => exact lower1_mem_long (fun x hx => h x (List.Mem.tail _ hx)) hy'
+
+/-- 1段下ろしても、長さの約束は保たれる。 -/
+theorem lower1_long {V : Type} {xs : List (Val V)} (h : Val.Long (.seq xs)) :
+    Val.Long (.seq (lower1 xs)) := by
+  cases h with
+  | seq hl hall =>
+    exact .seq (Nat.le_trans hl (lower1_length hall)) (fun _ hy => lower1_mem_long hall hy)
+
+/-! ## 大きい歩みの規則 -/
+
 mutual
 /-- 定義 N.3：式の大きい歩み。`Eval P fr e r` は、枠 `fr` の上で式 `e` の答えが `r`。
 - `&` は左が `!_` なら右を読まずに `!_`、`|` は左が値なら右を読まずに左（V7）。
-- 呼び出しは、実引数の値で席を置き、本体の答えの「選ばれたか」の層を、関数の返す所で1度だけ
+- 呼び出しは、実引数の値の列で席を置き、本体の答えの「選ばれたか」の層を、関数の返す所で1度だけ
   潰す。席が置けなければ（裸の口が残るか、口のある関数が何も受けていなければ、R107）、関数が
   残り、評価する所で `!_`（V4）。
-- `@` は、先が番地 `$f` の時に、`f` の呼び出しへ戻す。 -/
+- `@` は、先が番地 `$f` の時に、`f` の呼び出しへ戻す。
+- 後置 `~` は、2階以上の並びを1段下ろす（`postTilde`）。
+- 席の並びを最後の実引数に置いた呼び出しは、呼ぶ関数が裸の口だけで、前の実引数の値から `!_` を
+  除いて数えた残りの口が2つ以上なら `!_`（`callSeqLast`）。 -/
 inductive Eval {V : Type} (P : Prog V) : {k : Nat} → Frame V k → Expr V k → Option (Val V) → Prop
   | lit {k : Nat} {fr : Frame V k} (v : V) : Eval P fr (.lit v) (some (.atom v))
   | var {k : Nat} {fr : Frame V k} (i : Fin k) : Eval P fr (.var i) (some (fr.get i))
   | call {k : Nat} {fr : Frame V k} {f : FnName} {as : List (Expr V k)}
       {w : List (Option (Val V))} {sfr : List (Val V × Src)} {o : Option (Option (Val V))} :
-      EvalArgs P fr as w → (hs : seat (P f).params w = some (sfr, [])) →
+      EvalArgs P f fr as w → (hs : seat (P f).params w = some (sfr, [])) →
       EvalB P (k := (P f).n) ⟨sfr.map Prod.fst, seat_frame_length hs⟩ (P f).body o →
       Eval P fr (.call f as) o.join
   | callShort {k : Nat} {fr : Frame V k} {f : FnName} {as : List (Expr V k)}
       {w : List (Option (Val V))} :
-      EvalArgs P fr as w → seat (P f).params w = none → Eval P fr (.call f as) none
+      EvalArgs P f fr as w → seat (P f).params w = none → Eval P fr (.call f as) none
   | addrOf {k : Nat} {fr : Frame V k} (f : FnName) : Eval P fr (.addrOf f) (some (.addr f))
   | callAt {k : Nat} {fr : Frame V k} {e : Expr V k} {as : List (Expr V k)} {f : FnName}
       {r : Option (Val V)} :
@@ -646,15 +873,46 @@ inductive Eval {V : Type} (P : Prog V) : {k : Nat} → Frame V k → Expr V k �
   | prim {k : Nat} {fr : Frame V k} {op : Option (Val V) → Option (Val V) → Option (Val V)}
       {a b : Expr V k} {ra rb r : Option (Val V)} :
       Eval P fr a ra → Eval P fr b rb → r = op ra rb → Eval P fr (.prim op a b) r
+  /-- 後置 `~`：中の答えが長さの約束を満たす2階以上の並びなら、1段下ろした並び。 -/
+  | postTilde {k : Nat} {fr : Frame V k} {e : Expr V k} {xs : List (Val V)} {r : Option (Val V)} :
+      Eval P fr e (some (.seq xs)) → Val.Long (.seq xs) → deepB xs = true →
+      r = some (.seq (lower1 xs)) → Eval P fr (.postTilde e) r
+  /-- 席の並びを最後の実引数に置いた呼び出し：実引数の列が `pre ++ [.var i]` で、`pre` に導出があり、
+  席 `i` の値が長さの約束を満たす並びで、呼ぶ関数が裸の口だけで、`pre` の値から `!_` を除いて数えた
+  残りの口が2つ以上なら、答えは `!_`。 -/
+  | callSeqLast {k : Nat} {fr : Frame V k} {f : FnName} {as pre : List (Expr V k)} {i : Fin k}
+      {w : List (Option (Val V))} {ys : List (Val V)} :
+      as = pre ++ [.var i] → EvalArgs P f fr pre w → fr.get i = .seq ys → Val.Long (.seq ys) →
+      (P f).params.allBareB = true → (dropVoid w).length + 2 ≤ (P f).n →
+      Eval P fr (.call f as) none
 
-/-- 実引数の値の並び。値が並びの実引数と、根で関数が残る実引数には規則を置かない。 -/
+/-- `EvalArgs P f fr as w`：枠 `fr` の上で、関数 `f` を呼ぶ実引数 `as` の値の列が `w`。
+- 値が並びでない実引数は、その値を1つ置く（`cons`）。
+- 根が呼び出し（`.call`）の実引数の答えが1階の並びなら、その要素を前から置く（`cat`、問1 の繋ぎ）。
+  根が呼び出しの実引数に後置 `~` を付けた物は、1段下ろした並びが1階なら、その要素を前から置く
+  （`catTilde`）。どちらも、呼ぶ関数が裸の口だけで、並びが長さの約束を満たす時に限る。
+- ほかの、値が並びの実引数と、根で関数が残る実引数には規則を置かない。 -/
 inductive EvalArgs {V : Type} (P : Prog V) :
-    {k : Nat} → Frame V k → List (Expr V k) → List (Option (Val V)) → Prop
-  | nil {k : Nat} {fr : Frame V k} : EvalArgs P fr [] []
-  | cons {k : Nat} {fr : Frame V k} {e : Expr V k} {as : List (Expr V k)} {r : Option (Val V)}
-      {w : List (Option (Val V))} :
-      Eval P fr e r → NotSeq r → RootOk P fr e → EvalArgs P fr as w →
-        EvalArgs P fr (e :: as) (r :: w)
+    FnName → {k : Nat} → Frame V k → List (Expr V k) → List (Option (Val V)) → Prop
+  | nil {f : FnName} {k : Nat} {fr : Frame V k} : EvalArgs P f fr [] []
+  | cons {f : FnName} {k : Nat} {fr : Frame V k} {e : Expr V k} {as : List (Expr V k)}
+      {r : Option (Val V)} {w : List (Option (Val V))} :
+      Eval P fr e r → NotSeq r → RootOk P fr e → EvalArgs P f fr as w →
+        EvalArgs P f fr (e :: as) (r :: w)
+  /-- 根が呼び出しの実引数の答えが長さの約束を満たす1階の並びで、呼ぶ関数が裸の口だけなら、その要素を
+  前から置く。 -/
+  | cat {f : FnName} {k : Nat} {fr : Frame V k} {e : Expr V k} {as : List (Expr V k)}
+      {xs : List (Val V)} {w w' : List (Option (Val V))} :
+      Eval P fr e (some (.seq xs)) → CallRoot e → RootOk P fr e → (P f).params.allBareB = true →
+      Val.Long (.seq xs) → deepB xs = false → EvalArgs P f fr as w → w' = xs.map some ++ w →
+        EvalArgs P f fr (e :: as) w'
+  /-- 根が呼び出しの実引数に後置 `~` を付けた物は、根の答えが長さの約束を満たす並びで、1段下ろした並びが
+  1階で、呼ぶ関数が裸の口だけなら、下ろした並びの要素を前から置く。 -/
+  | catTilde {f : FnName} {k : Nat} {fr : Frame V k} {e : Expr V k} {as : List (Expr V k)}
+      {xs : List (Val V)} {w w' : List (Option (Val V))} :
+      Eval P fr e (some (.seq xs)) → CallRoot e → RootOk P fr e → (P f).params.allBareB = true →
+      Val.Long (.seq xs) → deepB (lower1 xs) = false → EvalArgs P f fr as w →
+      w' = (lower1 xs).map some ++ w → EvalArgs P f fr (.postTilde e :: as) w'
 
 /-- 実引数の根で関数が残らない。
 - 根の呼び出しは、口があり、実引数だけで全部の口が埋まる（`coversGo`。既定値で埋めない）。
@@ -672,7 +930,7 @@ inductive RootOk {V : Type} (P : Prog V) : {k : Nat} → Frame V k → Expr V k 
       (a b : Expr V k) : RootOk P fr (.prim op a b)
   | call {k : Nat} {fr : Frame V k} {f : FnName} {as : List (Expr V k)}
       {w : List (Option (Val V))} :
-      EvalArgs P fr as w → (P f).n ≠ 0 → coversGo (P f).params w = true →
+      EvalArgs P f fr as w → (P f).n ≠ 0 → coversGo (P f).params w = true →
         RootOk P fr (.call f as)
   | callAt {k : Nat} {fr : Frame V k} {e : Expr V k} {as : List (Expr V k)} {f : FnName} :
       Eval P fr e (some (.addr f)) → RootOk P fr (.call f as) → RootOk P fr (.callAt e as)
@@ -711,7 +969,112 @@ inductive EvalArms {V : Type} (P : Prog V) :
       Eval P fr c (some x) → EvalB P fr b o → EvalArms P fr ((c, b) :: arms) d (some o.join)
 end
 
-/-! ## N.3(d) 呼び出しの答えは関数と実引数だけで決まる -/
+/-! ## 席の並びを最後の実引数に置いた呼び出し -/
+
+/-- 列を `pre ++ [x]` に割った所の `x` は、その列の要素。 -/
+theorem var_mem_of_split {α : Type} {as pre : List α} {x : α} (h : as = pre ++ [x]) :
+    x ∈ as := by
+  subst h
+  induction pre with
+  | nil => exact List.Mem.head _
+  | cons a pre ih => exact List.Mem.tail _ ih
+
+/-- `allBareB` は `AllBare` の `Bool` 版。 -/
+theorem allBareB_iff {V : Type} : ∀ {k n : Nat} (ps : Params V k n), ps.allBareB = true ↔ ps.AllBare
+  | _, _, .nil => ⟨fun _ => trivial, fun _ => rfl⟩
+  | _, _, .bare rest => allBareB_iff rest
+  | _, _, .dflt _ _ => ⟨fun h => Bool.noConfusion h, fun h => h.elim⟩
+
+/-- 実引数の列を前と後ろに割ると、値の列も前と後ろに割れる。 -/
+theorem evalArgs_append {V : Type} {P : Prog V} {f : FnName} {k : Nat} {fr : Frame V k} :
+    ∀ {pre rest : List (Expr V k)} {w : List (Option (Val V))}, EvalArgs P f fr (pre ++ rest) w →
+      ∃ w₁ w₂, EvalArgs P f fr pre w₁ ∧ EvalArgs P f fr rest w₂ ∧ w = w₁ ++ w₂
+  | [], _, _, h => ⟨[], _, .nil, h, rfl⟩
+  | e :: pre, rest, w, h => by
+    change EvalArgs P f fr (e :: (pre ++ rest)) w at h
+    cases h with
+    | cons he hns hro ha =>
+      obtain ⟨w₁, w₂, h1, h2, hw⟩ := evalArgs_append ha
+      exact ⟨_ :: w₁, w₂, .cons he hns hro h1, h2, by rw [hw]; rfl⟩
+    | cat he hc hro hb hl hd ha hw =>
+      obtain ⟨w₁, w₂, h1, h2, hw'⟩ := evalArgs_append ha
+      exact ⟨_, w₂, .cat he hc hro hb hl hd h1 rfl, h2, by rw [hw, hw', List.append_assoc]⟩
+    | catTilde he hc hro hb hl hd ha hw =>
+      obtain ⟨w₁, w₂, h1, h2, hw'⟩ := evalArgs_append ha
+      exact ⟨_, w₂, .catTilde he hc hro hb hl hd h1 rfl, h2, by rw [hw, hw', List.append_assoc]⟩
+
+/-- 並びを運ぶ仮引数の名前から始まる実引数の列には、導出が無い。 -/
+theorem evalArgs_var_seq {V : Type} {P : Prog V} {f : FnName} {k : Nat} {fr : Frame V k}
+    {i : Fin k} {ys : List (Val V)} {rest : List (Expr V k)} {w : List (Option (Val V))}
+    (hfi : fr.get i = .seq ys) : ¬ EvalArgs P f fr (.var i :: rest) w := by
+  intro h
+  cases h with
+  | cons he hns _ _ =>
+    cases he
+    rw [hfi] at hns
+    exact hns
+  | cat _ hc _ _ _ _ _ _ => exact hc
+
+/-- 席の並びを最後の実引数に置いた呼び出しの形：実引数の列が `pre ++ [.var i]` で、`pre` に導出があり、
+席 `i` の値が長さの約束を満たす並びで、呼ぶ関数は裸の口だけで、`pre` の値から `!_` を除いて数えた
+残りの口が2つ以上。 -/
+def SeqLast {V : Type} (P : Prog V) {k : Nat} (fr : Frame V k) (f : FnName)
+    (as : List (Expr V k)) : Prop :=
+  ∃ (pre : List (Expr V k)) (i : Fin k) (w : List (Option (Val V))) (ys : List (Val V)),
+    as = pre ++ [.var i] ∧ EvalArgs P f fr pre w ∧ fr.get i = .seq ys ∧ Val.Long (.seq ys) ∧
+    (P f).params.allBareB = true ∧ (dropVoid w).length + 2 ≤ (P f).n
+
+/-- `SeqLast` の形の実引数の列には、どの関数を呼ぶ時も導出が無い。 -/
+theorem seqLast_no_args {V : Type} {P : Prog V} {k : Nat} {fr : Frame V k} {f g : FnName}
+    {as : List (Expr V k)} {w : List (Option (Val V))} (hc : SeqLast P fr f as) :
+    ¬ EvalArgs P g fr as w := by
+  obtain ⟨pre, i, _, ys, has, _, hfi, _, _, _⟩ := hc
+  intro h
+  subst has
+  obtain ⟨_, _, _, h2, _⟩ := evalArgs_append h
+  exact evalArgs_var_seq hfi h2
+
+/-- 1階の並びの要素を `some` で包んだ列のどの要素も、並びでない。 -/
+theorem flat_map_notSeq {V : Type} : ∀ {xs : List (Val V)}, deepB xs = false →
+    ∀ {r : Option (Val V)}, r ∈ xs.map some → NotSeq r
+  | [], _, _, hr => by cases hr
+  | .seq _ :: _, h, _, _ => by cases h
+  | .atom v :: xs, h, r, hr => by
+    change r ∈ some (Val.atom v) :: xs.map some at hr
+    cases hr with
+    | head => exact trivial
+    | tail _ hr' => exact flat_map_notSeq (xs := xs) h hr'
+  | .addr g :: xs, h, r, hr => by
+    change r ∈ some (Val.addr g) :: xs.map some at hr
+    cases hr with
+    | head => exact trivial
+    | tail _ hr' => exact flat_map_notSeq (xs := xs) h hr'
+
+/-- 導出のある実引数の値の列には、並びが無い。 -/
+theorem evalArgs_notSeq {V : Type} {P : Prog V} {f : FnName} {k : Nat} {fr : Frame V k} :
+    ∀ {as : List (Expr V k)} {w : List (Option (Val V))}, EvalArgs P f fr as w →
+      ∀ r, r ∈ w → NotSeq r
+  | [], _, h, r, hr => by
+    cases h
+    cases hr
+  | _ :: _, _, h, r, hr => by
+    cases h with
+    | cons _ hns _ ha =>
+      cases hr with
+      | head => exact hns
+      | tail _ hr' => exact evalArgs_notSeq ha r hr'
+    | cat _ _ _ _ _ hd ha hw =>
+      subst hw
+      rcases mem_append_inv hr with h1 | h2
+      · exact flat_map_notSeq hd h1
+      · exact evalArgs_notSeq ha r h2
+    | catTilde _ _ _ _ _ hd ha hw =>
+      subst hw
+      rcases mem_append_inv hr with h1 | h2
+      · exact flat_map_notSeq hd h1
+      · exact evalArgs_notSeq ha r h2
+
+/-! ## N.3(d) 実引数の値の列が出る呼び出しの答えは、その列と関数だけで決まる -/
 
 mutual
 /-- 定理 N.3(d)：式の答えは1つ（同じ枠の同じ式は同じ答え）。 -/
@@ -736,6 +1099,8 @@ theorem eval_det {V : Type} {P : Prog V} :
       subst hw
       rw [hs] at hs'
       cases hs'
+    | callSeqLast has hpre hfi hl hb' hn =>
+      exact absurd ha (seqLast_no_args ⟨_, _, _, _, has, hpre, hfi, hl, hb', hn⟩)
   | _, _, _, _, .callShort ha hs => by
     have ihA := evalArgs_det ha
     intro r' h2
@@ -746,6 +1111,24 @@ theorem eval_det {V : Type} {P : Prog V} :
       rw [hs] at hs'
       cases hs'
     | callShort => rfl
+    | callSeqLast has hpre hfi hl hb' hn =>
+      exact absurd ha (seqLast_no_args ⟨_, _, _, _, has, hpre, hfi, hl, hb', hn⟩)
+  | _, _, _, _, .callSeqLast has hpre hfi hl hb hn => by
+    intro r' h2
+    cases h2 with
+    | call ha' _ _ =>
+      exact absurd ha' (seqLast_no_args ⟨_, _, _, _, has, hpre, hfi, hl, hb, hn⟩)
+    | callShort ha' _ =>
+      exact absurd ha' (seqLast_no_args ⟨_, _, _, _, has, hpre, hfi, hl, hb, hn⟩)
+    | callSeqLast => rfl
+  | _, _, _, _, .postTilde he _ _ hr => by
+    have ihE := eval_det he
+    intro r' h2
+    cases h2 with
+    | postTilde he' _ _ hr' =>
+      have hx := ihE _ he'
+      cases hx
+      rw [hr, hr']
   | _, _, _, _, .addrOf _ => fun _ h2 => by cases h2; rfl
   | _, _, _, _, .callAt he hc => by
     have ihE := eval_det he
@@ -789,17 +1172,55 @@ theorem eval_det {V : Type} {P : Prog V} :
     cases h2 with
     | prim ha' hb' hr' => rw [hr, hr', ihA _ ha', ihB _ hb']
 
-/-- 実引数の値の並びは1つ。 -/
+/-- 実引数の値の列は1つ。 -/
 theorem evalArgs_det {V : Type} {P : Prog V} :
-    ∀ {k : Nat} {fr : Frame V k} {as : List (Expr V k)} {w : List (Option (Val V))},
-      EvalArgs P fr as w → ∀ (w' : List (Option (Val V))), EvalArgs P fr as w' → w = w'
-  | _, _, _, _, .nil => fun _ h2 => by cases h2; rfl
-  | _, _, _, _, .cons he _ _ ha => by
+    ∀ {f : FnName} {k : Nat} {fr : Frame V k} {as : List (Expr V k)} {w : List (Option (Val V))},
+      EvalArgs P f fr as w → ∀ (w' : List (Option (Val V))), EvalArgs P f fr as w' → w = w'
+  | _, _, _, _, _, .nil => fun _ h2 => by cases h2; rfl
+  | _, _, _, _, _, .cons he hns _ ha => by
     have ihE := eval_det he
     have ihA := evalArgs_det ha
     intro w' h2
     cases h2 with
     | cons he' _ _ ha' => rw [ihE _ he', ihA _ ha']
+    | cat he' _ _ _ _ _ _ _ =>
+      have hx := ihE _ he'
+      subst hx
+      exact False.elim hns
+    | catTilde _ _ _ _ _ _ _ _ =>
+      cases he with
+      | postTilde _ _ _ hr =>
+        subst hr
+        exact False.elim hns
+  | _, _, _, _, _, .cat he hc _ _ _ _ ha hw => by
+    have ihE := eval_det he
+    have ihA := evalArgs_det ha
+    intro w' h2
+    cases h2 with
+    | cons he' hns' _ _ =>
+      have hx := ihE _ he'
+      rw [← hx] at hns'
+      exact False.elim hns'
+    | cat he' _ _ _ _ _ ha' hw' =>
+      have hx := ihE _ he'
+      cases hx
+      rw [hw, hw', ihA _ ha']
+    | catTilde _ _ _ _ _ _ _ _ => exact False.elim hc
+  | _, _, _, _, _, .catTilde he _ _ _ _ _ ha hw => by
+    have ihE := eval_det he
+    have ihA := evalArgs_det ha
+    intro w' h2
+    cases h2 with
+    | cons he' hns' _ _ =>
+      cases he' with
+      | postTilde _ _ _ hr =>
+        subst hr
+        exact False.elim hns'
+    | cat _ hc' _ _ _ _ _ _ => exact False.elim hc'
+    | catTilde he' _ _ _ _ _ ha' hw' =>
+      have hx := ihE _ he'
+      cases hx
+      rw [hw, hw', ihA _ ha']
 
 /-- 本体の答えは1つ。 -/
 theorem evalB_det {V : Type} {P : Prog V} :
@@ -848,11 +1269,12 @@ theorem evalArms_det {V : Type} {P : Prog V} :
     | pick _ hb' => exact congrArg (fun x => some (Option.join x)) (ihB _ hb')
 end
 
-/-- 定理 N.3(d)：呼び出しの答えは、関数と実引数の値だけで決まり、呼ぶ側の枠に依らない。 -/
+/-- 定理 N.3(d)：実引数の値の列が出る呼び出しでは、答えはその列と関数だけで決まり、呼ぶ側の枠に
+依らない。 -/
 theorem call_encap {V : Type} {P : Prog V} {k k' : Nat} {fr : Frame V k} {fr' : Frame V k'}
     {f : FnName} {as : List (Expr V k)} {as' : List (Expr V k')} {w : List (Option (Val V))}
-    {r : Option (Val V)} (h : Eval P fr (.call f as) r) (ha : EvalArgs P fr as w)
-    (ha' : EvalArgs P fr' as' w) : Eval P fr' (.call f as') r := by
+    {r : Option (Val V)} (h : Eval P fr (.call f as) r) (ha : EvalArgs P f fr as w)
+    (ha' : EvalArgs P f fr' as' w) : Eval P fr' (.call f as') r := by
   cases h with
   | call ha0 hs hb =>
     have hw := evalArgs_det ha0 _ ha
@@ -862,30 +1284,39 @@ theorem call_encap {V : Type} {P : Prog V} {k k' : Nat} {fr : Frame V k} {fr' : 
     have hw := evalArgs_det ha0 _ ha
     subst hw
     exact Eval.callShort ha' hs
+  | callSeqLast has hpre hfi hl hb hn =>
+    exact absurd ha (seqLast_no_args ⟨_, _, _, _, has, hpre, hfi, hl, hb, hn⟩)
 
 /-! ## N.3(c) 層ごとの境目 -/
 
-/-- 定理 N.3(c)：呼び出しの答え。席が置けなければ（残った関数の層）評価する所で `!_`。
-置けて余りが無ければ、本体の答えの「選ばれたか」の層を、関数の返す所で1度だけ潰した物
-（余りが出る呼び出しには導出が無い）。 -/
+/-- 定理 N.3(c)：呼び出しの答え。実引数の値の列が出る時は、席が置けなければ（残った関数の層）評価する
+所で `!_`、置けて余りが無ければ、本体の答えの「選ばれたか」の層を、関数の返す所で1度だけ潰した物
+（余りが出る呼び出しには導出が無い）。席の並びを最後の実引数に置いた形（`SeqLast`）なら `!_`。 -/
 theorem call_iff {V : Type} {P : Prog V} {k : Nat} {fr : Frame V k} {f : FnName}
     {as : List (Expr V k)} {r : Option (Val V)} :
-    Eval P fr (.call f as) r ↔ ∃ w, EvalArgs P fr as w ∧
-      ((seat (P f).params w = none ∧ r = none) ∨
-        ∃ sfr, ∃ hs : seat (P f).params w = some (sfr, []), ∃ o,
-          EvalB P (k := (P f).n) ⟨sfr.map Prod.fst, seat_frame_length hs⟩ (P f).body o ∧
-            r = o.join) := by
+    Eval P fr (.call f as) r ↔
+      (∃ w, EvalArgs P f fr as w ∧
+        ((seat (P f).params w = none ∧ r = none) ∨
+          ∃ sfr, ∃ hs : seat (P f).params w = some (sfr, []), ∃ o,
+            EvalB P (k := (P f).n) ⟨sfr.map Prod.fst, seat_frame_length hs⟩ (P f).body o ∧
+              r = o.join)) ∨
+      (SeqLast P fr f as ∧ r = none) := by
   constructor
   · intro h
     cases h with
-    | call ha hs hb => exact ⟨_, ha, Or.inr ⟨_, hs, _, hb, rfl⟩⟩
-    | callShort ha hs => exact ⟨_, ha, Or.inl ⟨hs, rfl⟩⟩
-  · intro ⟨w, ha, h⟩
-    rcases h with ⟨hs, hr⟩ | ⟨sfr, hs, o, hb, hr⟩
+    | call ha hs hb => exact Or.inl ⟨_, ha, Or.inr ⟨_, hs, _, hb, rfl⟩⟩
+    | callShort ha hs => exact Or.inl ⟨_, ha, Or.inl ⟨hs, rfl⟩⟩
+    | callSeqLast has hpre hfi hl hb hn =>
+      exact Or.inr ⟨⟨_, _, _, _, has, hpre, hfi, hl, hb, hn⟩, rfl⟩
+  · intro h
+    rcases h with ⟨w, ha, ⟨hs, hr⟩ | ⟨sfr, hs, o, hb, hr⟩⟩ |
+      ⟨⟨_, _, _, _, has, hpre, hfi, hl, hb, hn⟩, hr⟩
     · subst hr
       exact Eval.callShort ha hs
     · subst hr
       exact Eval.call ha hs hb
+    · subst hr
+      exact Eval.callSeqLast has hpre hfi hl hb hn
 
 /-- 定理 N.3(c)：口のある関数を、実引数を1つも受けずに置いた呼び出しは、評価する所で `!_`（V4。
 本体の返す所に残った裸の関数は R125）。 -/
@@ -1127,8 +1558,8 @@ theorem callFree_eval {V : Type} {P : Prog V} {k : Nat} {fr : Frame V k} :
     | ⟨_, hA⟩, ⟨_, hB⟩ => ⟨_, Eval.prim hA hB rfl⟩
 
 mutual
-/-- 定理 N.5(a)：呼び出しと後置 `~` の無い本体には答えがある。答えの無い走りが出るのは、呼び出しか、
-規則のまだ無い後置 `~` の所だけ。 -/
+/-- 定理 N.5(a)：呼び出しと後置 `~` の無い本体には答えがある。答えの無い走りが出るのは、呼び出しか
+後置 `~` の所だけ。 -/
 theorem callFree_evalB {V : Type} {P : Prog V} {k : Nat} {fr : Frame V k} :
     ∀ (b : Body V k), b.CallFree → ∃ o, EvalB P fr b o
   | .expr e, h =>
@@ -1227,13 +1658,8 @@ example : Eval exP fr0 (.call 2 [.prim ltI (.lit 3) (.lit 2)]) none :=
 残るので、導出が無い（Sign では合成へ進む、V3）。 -/
 example : ¬ ∃ r, Eval exP fr0 (.call 0 [.call 0 [.lit 1], .lit 1, .lit 2]) r := by
   intro ⟨r, h⟩
-  have ha : ∃ w, EvalArgs exP fr0 [.call 0 [.lit 1], .lit 1, .lit 2] w := by
-    cases h with
-    | call ha _ _ => exact ⟨_, ha⟩
-    | callShort ha _ => exact ⟨_, ha⟩
-  obtain ⟨w, ha⟩ := ha
-  cases ha with
-  | cons _ _ hr _ =>
+  have hno : ¬ RootOk exP fr0 (.call 0 [.lit 1]) := by
+    intro hr
     cases hr with
     | call hw _ hs =>
       cases hw with
@@ -1241,6 +1667,16 @@ example : ¬ ∃ r, Eval exP fr0 (.call 0 [.call 0 [.lit 1], .lit 1, .lit 2]) r 
         cases hn
         cases he
         exact absurd hs (by decide)
+      | cat _ hc _ _ _ _ _ _ => exact hc
+  have ha : ∃ w, EvalArgs exP 0 fr0 [.call 0 [.lit 1], .lit 1, .lit 2] w := by
+    cases h with
+    | call ha _ _ => exact ⟨_, ha⟩
+    | callShort ha _ => exact ⟨_, ha⟩
+    | @callSeqLast _ _ _ _ _ i _ _ _ _ _ _ _ _ => exact i.elim0
+  obtain ⟨w, ha⟩ := ha
+  cases ha with
+  | cons _ _ hr _ => exact hno hr
+  | cat _ _ hr _ _ _ _ _ => exact hno hr
 
 /-- 評価する所では、既定値の口だけが開いた `h 5` を既定値で埋める（R107）：`h 5` は 5。 -/
 example : Eval exP fr0 (.call 3 [.lit 5]) (some (.atom 5)) := by
@@ -1260,6 +1696,7 @@ example : ¬ RootOk exP fr0 (.call 3 [.lit 5]) := by
       cases hn
       cases he
       exact absurd hc (by decide)
+    | cat _ hc' _ _ _ _ _ _ => exact hc'
 
 /-- 既定値のある口に `!_` が来れば口を使う（R83）ので、実引数の根に置いた `h 5 (3 < 2)` は関数が
 残らない。 -/
@@ -1272,6 +1709,103 @@ example : RootOk exP fr0 (.call 3 [.lit 5, .prim ltI (.lit 3) (.lit 2)]) :=
 導出は要らない。 -/
 example : Eval exP fr0 (.or (.lit 1) (.call 2 [.lit 0])) (some (.atom 1)) :=
   Eval.orS (Eval.lit 1)
+
+
+/-- 例の値の演算 `+`。 -/
+def plusI : Option (Val Int) → Option (Val Int) → Option (Val Int)
+  | some (.atom a), some (.atom b) => some (.atom (a + b))
+  | some (.atom a), none => some (.atom a)
+  | none, some (.atom b) => some (.atom b)
+  | _, _ => none
+
+/-- 例の値の演算：原子2つの並置。両側が原子の時だけ、その2つの並び。ほかは `!_`。 -/
+def pairI : Option (Val Int) → Option (Val Int) → Option (Val Int)
+  | some (.atom a), some (.atom b) => some (.seq [.atom a, .atom b])
+  | _, _ => none
+
+/-- 例の値の演算：`,` に当たる演算。両側の値を要素にした並び（答えの段は、両側の段のいちばん上より
+1つ上）。どちらかが `!_` なら `!_`。 -/
+def commaI : Option (Val Int) → Option (Val Int) → Option (Val Int)
+  | some a, some b => some (.seq [a, b])
+  | _, _ => none
+
+/-- 裸の口3つ。 -/
+def psABC : Params Int 0 3 := .bare (.bare (.bare .nil))
+
+/-- 裸の口4つ。 -/
+def psABCD : Params Int 0 4 := .bare (.bare (.bare (.bare .nil)))
+
+/-- 例のプログラム。
+- 0 `add : x y ? x + y`、1 `pp : x ? x x`、2 `pa : a ? add a`。
+- 3 `m2`：口1つ x で、本体は、`x` と `x + 1` の並置と、`x + 2` と `x + 3` の並置を `,` で並べた物。
+- 4 `fst : x y ? x`、5 `f4`（裸の口4つ a b c d で、本体は `a + b + c + d`）、6 `f3`（裸の口3つで、本体は
+  3つの和）、7 `inc : x ? x + 1`、8 `sc`（裸の口 x と既定値 0 の口 y で、本体は `x + y`）。
+- 並置は `pairI`、`,` は `commaI` に置く。ほかの名前は口の無い関数。 -/
+def rcP : Prog Int
+  | 0 => ⟨2, psAB, .expr (.prim plusI (.var ⟨0, by decide⟩) (.var ⟨1, by decide⟩))⟩
+  | 1 => ⟨1, .bare .nil, .expr (.prim pairI (.var ⟨0, by decide⟩) (.var ⟨0, by decide⟩))⟩
+  | 2 => ⟨1, .bare .nil, .expr (.call 0 [.var ⟨0, by decide⟩])⟩
+  | 3 => ⟨1, .bare .nil, .expr (.prim commaI
+      (.prim pairI (.var ⟨0, by decide⟩) (.prim plusI (.var ⟨0, by decide⟩) (.lit 1)))
+      (.prim pairI (.prim plusI (.var ⟨0, by decide⟩) (.lit 2))
+        (.prim plusI (.var ⟨0, by decide⟩) (.lit 3))))⟩
+  | 4 => ⟨2, psAB, .expr (.var ⟨0, by decide⟩)⟩
+  | 5 => ⟨4, psABCD, .expr (.prim plusI (.prim plusI (.var ⟨0, by decide⟩) (.var ⟨1, by decide⟩))
+      (.prim plusI (.var ⟨2, by decide⟩) (.var ⟨3, by decide⟩)))⟩
+  | 6 => ⟨3, psABC, .expr (.prim plusI (.prim plusI (.var ⟨0, by decide⟩) (.var ⟨1, by decide⟩))
+      (.var ⟨2, by decide⟩))⟩
+  | 7 => ⟨1, .bare .nil, .expr (.prim plusI (.var ⟨0, by decide⟩) (.lit 1))⟩
+  | 8 => ⟨2, psSc, .expr (.prim plusI (.var ⟨0, by decide⟩) (.var ⟨1, by decide⟩))⟩
+  | _ => ⟨0, .nil, .expr (.lit 0)⟩
+
+/-- 席に並び `1 2` を持つ枠（`pa ~vs` の a：前置 `~` で1項にして渡した器。どう来たかは模型の外）。 -/
+def frS : Frame Int 1 := ⟨[.seq [.atom 1, .atom 2]], rfl⟩
+
+/-- `pp 3` は `3 3`。 -/
+theorem pp3 : Eval rcP fr0 (.call 1 [.lit 3]) (some (.seq [.atom 3, .atom 3])) := by
+  have h := Eval.call (P := rcP) (fr := fr0) (f := 1) (as := [.lit 3]) (w := [some (.atom 3)])
+    (sfr := [(.atom 3, .arg)]) (.cons (.lit 3) trivial (.lit 3) .nil) rfl
+    (.expr (.prim (.var _) (.var _) rfl))
+  exact h
+
+/-- 実引数の根に置いた `pp 3` は、関数が残らない。 -/
+theorem pp3_root : RootOk rcP fr0 (.call 1 [.lit 3]) :=
+  .call (w := [some (.atom 3)]) (.cons (.lit 3) trivial (.lit 3) .nil) (by decide) rfl
+
+/-- `m2 1` は、行 `1 2` と行 `3 4` の2階の並び。 -/
+theorem m21 : Eval rcP fr0 (.call 3 [.lit 1])
+    (some (.seq [.seq [.atom 1, .atom 2], .seq [.atom 3, .atom 4]])) := by
+  have h := Eval.call (P := rcP) (fr := fr0) (f := 3) (as := [.lit 1]) (w := [some (.atom 1)])
+    (sfr := [(.atom 1, .arg)]) (.cons (.lit 1) trivial (.lit 1) .nil) rfl
+    (.expr (.prim (.prim (.var _) (.prim (.var _) (.lit 1) rfl) rfl)
+      (.prim (.prim (.var _) (.lit 2) rfl) (.prim (.var _) (.lit 3) rfl) rfl) rfl))
+  exact h
+
+/-- 実引数の根に置いた `m2 1` は、関数が残らない。 -/
+theorem m21_root : RootOk rcP fr0 (.call 3 [.lit 1]) :=
+  .call (w := [some (.atom 1)]) (.cons (.lit 1) trivial (.lit 1) .nil) (by decide) rfl
+
+/-- `add (pp 3)` は 6：根の呼び出しの答えの1階の並び `3 3` を、裸の口2つへ繋ぐ（`EvalArgs.cat`）。 -/
+theorem add_pp3 : Eval rcP fr0 (.call 0 [.call 1 [.lit 3]]) (some (.atom 6)) := by
+  have h := Eval.call (P := rcP) (fr := fr0) (f := 0) (as := [.call 1 [.lit 3]])
+    (w := [some (.atom 3), some (.atom 3)]) (sfr := [(.atom 3, .arg), (.atom 3, .arg)])
+    (.cat pp3 trivial pp3_root rfl ((longB_iff _).mp rfl) rfl .nil rfl) rfl
+    (.expr (.prim (.var _) (.var _) rfl))
+  exact h
+
+/-- `add (pp 3)~` は 6：1階の並び `3 3` は1段下ろしても変わらず、その要素を裸の口2つへ繋ぐ
+（`EvalArgs.catTilde`）。 -/
+theorem add_pp3_tilde : Eval rcP fr0 (.call 0 [.postTilde (.call 1 [.lit 3])]) (some (.atom 6)) := by
+  have h := Eval.call (P := rcP) (fr := fr0) (f := 0) (as := [.postTilde (.call 1 [.lit 3])])
+    (w := [some (.atom 3), some (.atom 3)]) (sfr := [(.atom 3, .arg), (.atom 3, .arg)])
+    (.catTilde pp3 trivial pp3_root rfl ((longB_iff _).mp rfl) rfl .nil rfl) rfl
+    (.expr (.prim (.var _) (.var _) rfl))
+  exact h
+
+/-- 枠 `frS`（席 a に並び `1 2`）の `add a` は `!_`（`Eval.callSeqLast`）。`pa ~vs` の本体の形。 -/
+theorem add_a : Eval rcP frS (.call 0 [.var ⟨0, by decide⟩]) none :=
+  Eval.callSeqLast (pre := []) (i := ⟨0, by decide⟩) (w := []) (ys := [.atom 1, .atom 2])
+    rfl .nil rfl ((longB_iff _).mp rfl) rfl (by decide)
 
 end EvalExamples
 

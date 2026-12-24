@@ -1,0 +1,13 @@
+{
+  "name": "sign-alpha2-js",
+  "version": "0.1.0",
+  "description": "Sign alpha2（alpha1 の解釈器に、空白2つ以上の余積を足した物）。",
+  "type": "module",
+  "scripts": {
+    "build:parser": "peggy -o parser.js --format es sign.pegjs",
+    "test": "node test/run.js"
+  },
+  "dependencies": {
+    "peggy": "^4.0.0"
+  }
+}

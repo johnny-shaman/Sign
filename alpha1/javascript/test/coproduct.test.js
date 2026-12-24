@@ -443,11 +443,23 @@ const extraPasses = [
 	["R133 入れ子の関数の仮引数が外の仮引数を隠す（前は name-shadow で断った）", "f : x ? [x ? x] x", "(: f (? [x] (apply [x ? x] x)))", "A", { severities: ["information/name-shadow"] }],
 ];
 const extraRefused = [
-	["同じ名前の定義が2つ", "p : 1\np : 2", "name-duplicate"],
 	["取り込みのある範囲の未定義の名前は未知", "io@\nsay 5", "G7"],
 ];
 for (const [name, src, want, kind, extra] of extraPasses) checkPass(`追加 ${name}`, src, want, kind, extra);
 for (const [name, src, want] of extraRefused) checkRefused(`追加 ${name}`, src, want);
+// 片 D1-8：トップレベルの自分の定義の2つ目は断らずに、新しく同じ名前を付ける（仕様 P2。主の Claude の問い [2026-11-30 00:01:12 UTC d4d78e65] に、
+// U〔答え〕[2026-11-30 01:23:09 UTC = 10:23:09 JST d4d78e65]「1 Y / 2 Y / 3 Y」）。実装は2つ目の行を name-duplicate で断る（仕様 §6.4）ので落ちる。
+for (const [name, src] of [["D1 同じ名前の定義が2つでも断らない p : 1 ⏎ p : 2", "p : 1\np : 2"]]) {
+	total++;
+	let e = null;
+	try {
+		resolve(src);
+	} catch (err) {
+		e = err;
+	}
+	if (!e) ok(`追加 ${name}`);
+	else fail(`追加 ${name}`, `断られた: ${e.reason || e.name} ${e.gate || ""} line ${e.line}`);
+}
 
 // 2つの確かめ（仕様どおりか・反証）の指摘を当てた所。それぞれ、直す前は黙って通っていたか、別の読みになっていた。
 const GO = ["go : ys ? ys", "xs : 1 , 2"];
@@ -1428,6 +1440,14 @@ const answerPasses = [
 	// 2026-10-19「最後の仮引数が括りの関数は、前の仮引数に1つずつ当てて、残りの並び全体を最後の括りが受ける。」）。
 	["R24 pair [1] [2] [3]（a は [1]、[b ~bs] は [2] [3]）", src(["pair : [a ~as] [b ~bs] ? a + b", "pair [1] [2] [3]"]), "(: pair (? [[a ~as] [b ~bs]] (inst N [N…] (+ a b))))", null, { at: 0 }],
 	["R24 h 1 2 3（v は 1、[x ~xs] は 2 3）", src(["h : v [x ~xs] ? v 1", "h 1 2 3"]), "(: h (? [v [x ~xs]] (inst A [N…] (construct v 1))))", null, { at: 0 }],
+	// 片2-2 D3・D4（R24）：`~` の名前だけの括りは渡された物を丸ごと受け、数は長さ1の List（丸ごと受けるのは U〔答え〕[2026-11-29 01:09:30 UTC 90eb1ea2]「確かにそうなる。」、
+	// 数の持ち上げは U [2026-11-29 08:47:55 UTC a3461e2b]「…これは、持ち上がるわけだ。」、`f 3` の 3 は R）。参照は形を保って読む（`hd us` は 1、`hd [us]`・`hd ~us` は `1 2 3`。U〔答え〕[2026-11-29 10:41:09 UTC
+	// d4d78e65]「1 2 3 は全部正しい」）。`[us]`・`~us` は us を持つ構造体として形を保つと読み、実体の綴りは `hd m`（`m : 1 2 , 3 4`）の List の List と同じ `[[N…]…]` と読んだ（どちらも R）。
+	// HEAD は `[us]`・`~us` を us の形に潰して `hd us` と同じ `[N…]` にするので、D4 の下の2つは実装が追い付くまで落ちる（§6.4）。
+	["D3 f 3 の実体（数は長さ1の List）", src(["f : [~x] ? x ' 0", "f 3"]), "(: f (? [[~x]] (inst N (' x 0))))", null, { at: 0 }],
+	["D4 hd us の実体", src(["us : 1 2 3", "hd : [~x] ? x ' 0", "hd us"]), "(: hd (? [[~x]] (inst [N…] (' x 0))))", null, { at: 1 }],
+	["D4 hd [us] の実体は us を持つ構造体の形（R）", src(["us : 1 2 3", "hd : [~x] ? x ' 0", "hd [us]"]), "(: hd (? [[~x]] (inst [[N…]…] (' x 0))))", null, { at: 1 }],
+	["D4 hd ~us の実体は hd [us] と同じ", src(["us : 1 2 3", "hd : [~x] ? x ' 0", "hd ~us"]), "(: hd (? [[~x]] (inst [[N…]…] (' x 0))))", null, { at: 1 }],
 	// R49（2026-10-24）：裸の仮引数 f に渡った `$[* 2]` は関数を指す番地で、印ごと実体の鍵に入り、形は `$L`（前は `A`）。
 	["R24 map $[* 2] 1 2 3 4 5 は map $[* 2] [1 2 3 4 5] と同じ実体", src(["map : f [x ~y] ? x", "map $[* 2] 1 2 3 4 5", "map $[* 2] [1 2 3 4 5]"]), "(: map (? [f [x ~y]] (inst $L [N…] x)))", null, { at: 0 }],
 	// 最後の括りが受けている間に来た inc は合成の後ろ（R41）。木は入れ子の適用（2026-10-24 の R47 で `·rev` の綴りが無くなった。前は
@@ -9156,7 +9176,7 @@ const r111Passes = [
 	// 計算の `!_` は今のまま（R106 の値の段、§5 Q79）。U [2026-10-27 23:01 438d5b1a]「例えば、 sub (4 < 6) 1 2 であれば 3 2 と積まれるべきだね。」
 	["R106 sub (4 < 6) 1 2 は `(sub (4 < 6) 1) 2`（木は今のまま。値は 3 と 2 が積まれる）", r111("sub (4 < 6) 1 2"), "(construct (apply sub (construct [4 < 6] 1)) 2)", "A", { diagCount: 0 }],
 	// R113（`x : !_` は書かなかったことと同じ）と、本体の `⇥x : !_`・欄の `[s : !_]` の行は、2026-11-08 の R138 で外した（書いた `!_` は読む段の void-written。見本は
-	// 下の r111Written）。`x : _` は恒等射の定義で書かなかったことにならず、`x : 5` と並べると name-duplicate（§6。同じく r111Written）。
+	// 下の r111Written）。`x : _` は恒等射の定義で書かなかったことにならない（§6）。`x : 5` と並べた形は、片 D1-8 の前は name-duplicate で、D1-8 からはトップレベルの自分の定義の2つ目で断らない（r111Written の下の D1 の行）。
 	// 見る木は R111D の最後の定義 has（呼ぶ行の1つ前の木）。2026-11-04 の寄せ2（R131）で R111D の gq を仮引数のブロック（5行で木は1つ）にしたので、行の数で
 	// 数える `STD.length + R111D.length - 1` から、後ろから数える -2 にした（見る木は同じ）。
 	["R115 has [a : 1] は s が無い欄で `!_`（形 `{a:N}`。前の綴りは `has [a : 1 ⏎ s : !_]` で、R113 の消す欄）", r111("has [a : 1]"), "(: has (? [[a s]] (inst {a:N} s)))", null, { at: -2 }],
@@ -9230,8 +9250,6 @@ const r111Written = [
 	["R114 仮引数のブロックの y : !_（前は G22）", r111, ["gz :", "\t\tx", "\t\ty : !_", "\t? x", ""], "void-written", 3],
 	["R112 `[]` の名前（e0 : [] ⏎ inc e0 5）", r111, ["e0 : []", "inc e0 5"], "empty-written", 1],
 	["R115 [] ' s", r111, "[] ' s", "empty-written", 1],
-	// §6：`x : _` は恒等射の定義（書かなかったことにならない）ので、`x : 5` と並べると、2つ目の行で name-duplicate（前は R113 の `zz : !_` ⏎ `zz : 5` が通った）。
-	["§6 x : _ ⏎ x : 5 は name-duplicate", r111, ["x : _", "x : 5"], "name-duplicate", 2],
 ];
 for (const [name, wrap, lines, want, k] of r111Written) {
 	total++;
@@ -9243,6 +9261,14 @@ for (const [name, wrap, lines, want, k] of r111Written) {
 	const said = want === "name-duplicate" || String(e && e.message).includes("§4 R138");
 	if (e && e.reason === want && e.line === line && said) ok(`R138 ${name} → ${want} line ${line}`);
 	else fail(`R138 ${name}`, `got: ${got}  want: ${want} line ${line}`, e ? String(e.message) : "");
+}
+// §6：`x : _` は恒等射の定義（書かなかったことにならない）で、席を取る普通の定義。片 D1-8 から、トップレベルの自分の定義の2つ目 `x : 5` は
+// 断らずに新しく x という名前を付ける（仕様 P2・§6.4）。実装は2行目を name-duplicate で断るので落ちる。
+for (const [name, lines] of [["D1 §6 x : _ ⏎ x : 5 は断らない", ["x : _", "x : 5"]]]) {
+	total++;
+	const e = refusalOfSrc(r111(lines));
+	if (!e) ok(`R138 ${name}`);
+	else fail(`R138 ${name}`, `断られた: ${e.reason || e.name} ${e.gate || ""} line ${e.line}`);
 }
 
 // ---------------------------------------------------------------------------
@@ -9826,8 +9852,9 @@ const r131Order = [
 	// 「仮引数のブロックの P2 の name-shadow は今のまま」（`⇥⇥inc : 1` の行）は、寄せ3（R133）で通る側（いちばん後ろの「寄せ3 の R133」の節）へ移した。
 	// 並びの中の中置の項は名前でも括りでもない項なので、括りの中の `:` より先に param-not-name（並びでない左の `x , [y : 1] ' 0` は上の r131Shapes で R131）。
 	["並びの中置の項は param-not-name が先：h : x [y : 1] ' 0 ? x", src(["h : x [y : 1] ' 0 ? x", "", "h 1"]), "param-not-name", 1],
-	// ファイルの全部の行で見る物との順（寄せ2 の確かめ）：ファイルの名前の重なりは R131 より先（後ろの行でも）、R130 の body-bare-row-between は R131 の後（前の行でも）。
-	["ファイルの名前の重なりは R131 より先（後ろの行でも）", src(["h : x [y : 1] ? x", "a : 1", "a : 2"]), "name-duplicate", 3],
+	// ファイルの全部の行で見る物との順（寄せ2 の確かめ）：R130 の body-bare-row-between は R131 の後（前の行でも）。トップレベルの自分の定義の2つ目は、
+	// 片 D1-8 から断らずに新しく同じ名前を付ける（仕様 P2）ので、下の形は1行目の R131。実装は R131 より先に3行目を name-duplicate で断るので落ちる（仕様 §6.4）。
+	["D1 トップレベルの自分の定義の2つ目は断らないので R131（1行目）", src(["h : x [y : 1] ? x", "a : 1", "a : 2"]), "param-default-bracket", 1],
 	["R130 の body-bare-row-between より先（前の行でも）", src(["g : x ?", "\tx > 0 : 1", "\t5", "\t0", "", "h : x [y : 1] ? x"]), "param-default-bracket", 6],
 	// 2026-11-08 の R138（片2）：手で書いた `!_` と書いた空の器は、読む段で R131 より先に断る（bunmen11 §1.2 の順。前は `[y : !_]`・`[y : []]` も R131 の unit の言い分）。
 	["void-written が先：h : x [y : !_] ? 1", src(["h : x [y : !_] ? 1"]), "void-written", 1],
@@ -9905,7 +9932,11 @@ for (const [name, s, must, mustNot] of r131Messages) {
 
 // ---------------------------------------------------------------------------
 // 寄せ3 の R133（2026-11-04）：仮引数の隠しは内側が勝つ。U〔答え〕[2026-10-29 12:12:33 32fe4b9c]「内側が勝つ」（押したボタンの文「仮引数も局所の定義も内側が勝つ。
-// 断りは information に下げる。」は主の Claude の物）。同じ範囲の同じ名前は U〔答え〕[2026-10-29 12:10:03 32fe4b9c]「名指しで断る」のまま（name-duplicate）。
+// 断りは information に下げる。」は主の Claude の物）。同じ範囲の同じ名前の name-duplicate は、e81e8e0f（10-19）からの P2 の門（主の Claude の門、R）。
+// ddc7fcb1（11-05）でこの注釈を書いた時は、それを U〔答え〕[2026-10-29 12:10:03 32fe4b9c]「名指しで断る」に結んだが、その問い（主の Claude [2026-10-29 10:33:36 UTC
+// 32fe4b9c]「同じ深さで同じ語が2つ見える時（import どうし、import と自分の定義）は、名指しで断る、でいい？」）は、括弧の2つのどちらも片方が取り込み。
+// 10-29 の答えは取り込みの重なりの答えで、そのまま全部残る。トップレベルの自分の定義の2つ目への利用者の答えは、片 D1-8 の U〔答え〕[2026-11-30 01:23:09 UTC =
+// 10:23:09 JST d4d78e65]「1 Y / 2 Y / 3 Y」（Q137）が初めてで、断らずに新しく同じ名前を付ける。同じ関数の仮引数どうしの name-duplicate は P2 の門のまま。
 // ---------------------------------------------------------------------------
 // 仮引数がファイルの定義か外の関数の仮引数と同じ名前なら、断らずに information の name-shadow を出して走る（前は断った）。見つけ方と行は前の断りと同じ（R127）。
 // 隠す名前1つにつき1つ出し、呼ばれない括りの関数の本体でも出す。両方を隠すなら近い方（外の関数の仮引数）を名指す。既定値の中の関数にも P2 を当てる（§5 Q85 (m) を
@@ -11497,15 +11528,17 @@ const unitLeafShow = (x) => {
 		["-!_ は前段の文法の SyntaxError（前置 `-` の先読み）", ["-!_"], { reason: "SyntaxError", line: 1 }],
 		["!_ 5 ⏎ -!_ も2行目の SyntaxError（前段の文法はファイル全体が先）", ["!_ 5", "-!_"], { reason: "SyntaxError", line: 2 }],
 		["!_ === は operator-removed（行の文法が先）", ["!_ ==="], { reason: "operator-removed", line: 1 }],
-		["a : 1 ⏎ a : !_ は2行目の void-written（同名より先）", ["a : 1", "a : !_"], vw("!_", 2)],
-		["a : 1 ⏎ a : 2 ⏎ !_ 5 は3行目の void-written（後ろの行でも同名より先）", ["a : 1", "a : 2", "!_ 5"], vw("!_", 3)],
+		// この2つの名には片 D1-8 の前「（同名より先）」があった。トップレベルの自分の定義の2つ目は断らない（P2）ので、同名と比べる順は下の仮引数の同名の行で見る。
+		["a : 1 ⏎ a : !_ は2行目の void-written", ["a : 1", "a : !_"], vw("!_", 2)],
+		["a : 1 ⏎ a : 2 ⏎ !_ 5 は3行目の void-written", ["a : 1", "a : 2", "!_ 5"], vw("!_", 3)],
 		["[] ⏎ a : 1 ⏎ a : 2 は1行目の empty-written", ["[]", "a : 1", "a : 2"], ew("[]")],
 		["h : x x ? 5 ⏎ !_ 5 は2行目の void-written（仮引数の同名より先）", ["h : x x ? 5", "!_ 5"], vw("!_", 2)],
 		["h : 5 ? !_ は void-written（param-not-name より先）", ["h : 5 ? !_"], vw("!_")],
 		["3. は行の順：[] ⏎ !_ 5 は1行目の empty-written", ["[]", "!_ 5"], ew("[]")],
 		["3. は行の順：!_ 5 ⏎ [] は1行目の void-written", ["!_ 5", "[]"], vw("!_")],
 		["未定義の名前は断らない：nope 5 ⏎ !_ 5 は2行目の void-written", ["nope 5", "!_ 5"], vw("!_", 2)],
-		["未定義の名前は断らない：nope 5 ⏎ a : 1 ⏎ a : 2 は3行目の name-duplicate", ["nope 5", "a : 1", "a : 2"], { reason: "name-duplicate", line: 3 }],
+		// 片 D1-8：トップレベルの自分の定義の2つ目は断らない（仕様 P2）ので通る。実装は3行目を name-duplicate で断るので落ちる（仕様 §6.4）。
+		["D1 未定義の名前は断らない：nope 5 ⏎ a : 1 ⏎ a : 2 は通る", ["nope 5", "a : 1", "a : 2"], null, null, null],
 		["未定義の名前は断らない：nope 5 ⏎ h : x x ? 5 は2行目の name-duplicate", ["nope 5", "h : x x ? 5"], { reason: "name-duplicate", line: 2 }],
 		["h : 5 ? nope は param-not-name", ["h : 5 ? nope"], { reason: "param-not-name", line: 1 }],
 		["未定義の名前は断らない：nope 5 ⏎ #inc 5 は2行目の export-mark-position", ["nope 5", "#inc 5"], { reason: "export-mark-position", line: 2 }],
@@ -11547,7 +11580,8 @@ const unitLeafShow = (x) => {
 		["包みの下でも：w0 : [!_] は席の名前", ["w0 : [!_]"], "(: w0 [!_])", "A", []],
 		["包みの下でも：欄の右辺 p : [s : [!_]]", ["p : [s : [!_]]"], "(: p [s : [!_]])", "A", []],
 		["包みの下でも：本体の t : x ? [!_] x", ["t : x ? [!_] x"], "(: t (? [x] (apply [!_] x)))", "A", []],
-		["x : _ ⏎ x : 5 は2行目の name-duplicate（x : _ は席を取る普通の定義。前の R113 は当たる形が無い）", ["x : _", "x : 5"], { reason: "name-duplicate", line: 2 }],
+		// x : _ は席を取る普通の定義で、片 D1-8 からトップレベルの自分の定義の2つ目は断らない（仕様 P2）。実装は2行目を name-duplicate で断るので落ちる（仕様 §6.4）。
+		["D1 x : _ ⏎ x : 5 は通る", ["x : _", "x : 5"], null, null, null],
 
 		// 6. 席の口は並び全体（`||_||` と同じ数え方。`[!_]` は U [22:52:02]、ほかの席は R。値の段に点なしはまだ）。区間は口1つのまま
 		["[!_] 1 2 3 4 5 は (apply [!_] (construct 1 2 3 4 5))（U [22:52:02]「[!_] 1 2 3 4 5 が !_ になるだけで」）", ["[!_] 1 2 3 4 5"], "(apply [!_] (construct 1 2 3 4 5))", "A", []],
@@ -12109,8 +12143,9 @@ const unitLeafShow = (x) => {
 		["void-written が先 !_ : 5", ["!_ : 5"], "void-written", 1],
 		["void-written が先 [!_] : 5", ["[!_] : 5"], "void-written", 1],
 		["empty-written が先 [] : 5", ["[] : 5"], "empty-written", 1],
-		["外の同名より先 a : 1 ⏎ 1 > 0 : 2 ⏎ a : 3", ["a : 1", "1 > 0 : 2", "a : 3"], "define-not-name", 2],
-		["外の同名より先（後ろの行でも） a : 1 ⏎ a : 2 ⏎ 1 > 0 : 3", ["a : 1", "a : 2", "1 > 0 : 3"], "define-not-name", 3],
+		// この2つの名には片 D1-8 の前「外の同名より先」があった。トップレベルの自分の定義の2つ目は断らない（P2）ので、同名と比べる順は次の仮引数の同名の行で見る。
+		["2行目の define-not-name a : 1 ⏎ 1 > 0 : 2 ⏎ a : 3", ["a : 1", "1 > 0 : 2", "a : 3"], "define-not-name", 2],
+		["3行目の define-not-name a : 1 ⏎ a : 2 ⏎ 1 > 0 : 3", ["a : 1", "a : 2", "1 > 0 : 3"], "define-not-name", 3],
 		["仮引数の同名より先 h : x x ? 5 ⏎ 1 > 0 : 3", ["h : x x ? 5", "1 > 0 : 3"], "define-not-name", 2],
 		["param-not-name より先 h : 5 ? 1 ⏎ 1 > 0 : 3", ["h : 5 ? 1", "1 > 0 : 3"], "define-not-name", 2],
 		["使う所の # より先 #inc 5 ⏎ 1 > 0 : 3", [INC1, "#inc 5", "1 > 0 : 3"], "define-not-name", 3],
@@ -12193,6 +12228,83 @@ const unitLeafShow = (x) => {
 	checkRefusedAt("R144 当たらない 既定値の行の比べの左は param-not-name", src(["g :", "\t\tx", "\t\ty > 0 : 1", "\t? x"]), "param-not-name", 3);
 	// `:` は `?` より外で結ぶので、`f : x y : 1 ? x` は `f : (x y : (1 ? x))`。重ねた `:` の左 `x y` は名前だけの並び（§5 Q134）で R144 は通し、`?` の仮引数 `1` を仮引数の段が断る。
 	checkRefusedAt("R144 当たらない 重ねた `:` の左の名前だけの並びは通し、`?` の仮引数 `1` が param-not-name f : x y : 1 ? x", src(["f : x y : 1 ? x"]), "param-not-name", 1);
+}
+{
+	// 片2-1 D2：トップレベルの `:` は写し（value_spec V9）。写しに知らせは無い（R）ので、読む段は書き込みの後に写した名前を読む形を知らせ無しで通す。
+	// 値の答え（`d ' 0` は 1、`us ' 0` は 7）は interpret.test.js の D2 の釘。
+	for (const [name, lines] of [
+		["d : us ⏎ wr us ⏎ d ' 0 ⏎ us ' 0", ["us : 1 2 3", "wr : [~q] ? q # [7 8 9]", "d : us", "wr us", "d ' 0", "us ' 0"]],
+		["d : two us ⏎ wr us ⏎ d ' 0", ["us : 1 2 3", "two : [~xs] ? xs xs", "wr : [~q] ? q # [7 8 9]", "d : two us", "wr us", "d ' 0"]],
+	]) {
+		total++;
+		let r;
+		try {
+			r = resolve(src(lines));
+		} catch (e) {
+			fail(`D2 知らせ無し ${name}`, `断られた: ${e.reason || e.name} line ${e.line} ${e.message}`);
+			continue;
+		}
+		if (r.diagnostics.length === 0) ok(`D2 知らせ無し ${name}`);
+		else fail(`D2 知らせ無し ${name}`, JSON.stringify(r.diagnostics.map((d) => `${d.reason}@${d.line}`)));
+	}
+}
+{
+	// 片2-3 D5（R64・R91）：1段の器を撒いた `xs~` は xs そのもの（同じ場所）、2段からの器を撒いた流れは1段下ろした新しい List（U〔答え〕[2026-11-29 02:18:41 UTC
+	// 90eb1ea2]「1 : 2 / 2 : 3 （unsafe warning）なんだけど#で気づける。」、1段・2段で分ける文は、主の Claude のまとめ「1階なら同じ場所、2階からは1段下ろした新しい List」を引いた U〔貼〕[2026-11-29 09:06:00 UTC b31a2523]）。
+	// `g m~` の実体と、`pk m~` の長さ 4・bracket-excess は1歩の読み（R）。HEAD は撒いた器の形と行の数で受けるので、`m~` の2つは実装が追い付くまで落ちる（§6.4）。
+	// unsafe の warning（本体の `#` の行に1つ、R64）は、実装が知らせを出さない（§6.4）ので、ここでは見ない。
+	checkPass("D5 wr us~ の実体は us と同じ", src(["us : 1 2 3", "wr : [~q] ? q # [7 8 9]", "wr us~", "us ' 0"]), "(: wr (? [[~q]] (inst [N…] (# q [7 8 9]))))", null, { at: 1 });
+	checkPass("D5 g m~ の実体は1段下ろした値", src(["m : 1 2 , 3 4", "g : [~t] ? t ' 0", "g m~"]), "(: g (? [[~t]] (inst [N…] (' t 0))))", null, { at: 1 });
+	checkPass("D5 pk m~ は1段下ろした長さ 4 で bracket-excess", src(["m : 1 2 , 3 4", "pk : [a b c] ? a", "pk m~"]), "(: pk (? [[a b c]] (inst [N…] a)))", null, { at: 1, severities: ["information/bracket-excess"] });
+}
+{
+	// 片2-4 D6（R116）：`#` は場所に書き、演算子の答えは場所でない（主の Claude の表 [2026-11-29 09:51:21 UTC d4d78e65] に U〔答え〕[2026-11-29 10:13:40 UTC d4d78e65]
+	// 「1 そこは合ってるの。」）。場所か否かは値の段が実引数で見るので、読む段の木は R116 の見本のまま（場所の印は持たない）。値は interpret.test.js の D6 の釘。
+	const WR = "wr : [~q] ? q # 7";
+	checkPass("D6 wr a の木", src(["a : 3", WR, "wr a"]), "(apply wr a)", null);
+	checkPass("D6 wr (a + 0) の木", src(["a : 3", WR, "wr (a + 0)"]), "(apply wr [a + 0])", null);
+	checkPass("D6 wr 3 の木", src([WR, "wr 3"]), "(apply wr 3)", null);
+	checkPass("D6 wr m~ の木", src(["m : 1 2 , 3 4", WR, "wr m~"]), "(apply wr m~)", null);
+}
+{
+	// 当て直し（value_spec §0.1。主の Claude の当て直し [2026-11-30 13:20:42 UTC ab6e5e42] に U〔答え〕[2026-11-30 15:12:29 UTC ab6e5e42]「17 / 括りの種類…」）の
+	// 2・3・17（R24・R116）：名前を括った `[us]`・`(us)` と関数の答えは場所でない。`(us)`・`{us}` は `[us]` と同じ括り（17 を直した主の Claude の読み、R）。
+	// 場所か否かは値の段が実引数で見るので、読む段の木は R116・R24 の見本のまま。値は interpret.test.js の当て直しの釘。
+	const WR3 = "wr : [~q] ? q # [7 8 9]";
+	checkPass("当て直し3 wr [us] の木", src(["us : 1 2 3", WR3, "wr [us]"]), "(apply wr [us])", null);
+	checkPass("当て直し17 wr (us) の木は wr [us] と同じ", src(["us : 1 2 3", WR3, "wr (us)"]), "(apply wr [us])", null);
+	checkPass("当て直し2 wr (g us) の木", src(["us : 1 2 3", "g : [~t] ? t", WR3, "wr (g us)"]), "(apply wr [g us])", null);
+	checkPass("当て直し17 hd (us) の木は hd [us] と同じ", src(["us : 1 2 3", "hd : [~x] ? x ' 0", "hd (us)"]), "(apply hd [us])", null);
+	checkPass("当て直し17 hd {us} の木も hd [us] と同じ", src(["us : 1 2 3", "hd : [~x] ? x ' 0", "hd {us}"]), "(apply hd [us])", null);
+}
+{
+	// 当て直し（value_spec §0.1）の 8：番地をしまう行の warning は、2行以上の括りの要素なら番地を書いた要素の行に、
+	// 仮引数のブロックの既定値ならその行に出す（R62）。実装は知らせを出さない（§6.4）ので、ここでは木だけを見る。
+	checkPass("当て直し8 fs3 : [ ⏎ ⇥$inc ⏎ ⇥3 ⏎ ] の木", src(["inc : x ? x + 1", "fs3 : [", "\t$inc", "\t3", "]"]), "(: fs3 [$inc ⏎ 3])", null);
+	checkPass("当て直し8 既定値 ⇥⇥y : $inc の木", src(["inc : x ? x + 1", "gy :", "\t\tx", "\t\ty : $inc", "\t? @y x"]), "(: gy (block (? [{x ⏎ y : $inc}] (apply @y x))))", null);
+	// 9：同じ種類の `#` で書き替えた後は、読む段は生まれの印で値を読まない（R49）。`@(fs ' 0) 5` は種類の未知で、
+	// `(fs ' 0) == $inc`（仕様は値 `!_`）は実装が G7 で断る（§6.4）。
+	const FS9 = ["inc : x ? x + 1", "double : x ? x * 2", "fs : $inc , $double , 3", "(fs ' [0 ~ 0]) # $double"];
+	checkPass("当て直し9 書き替えた後の @(fs ' 0) 5 は種類の未知", src([...FS9, "@(fs ' 0) 5"]), "(apply @[fs ' 0] 5)", "未知");
+	checkRefused("当て直し9 書き替えた後の (fs ' 0) == $inc（仕様は値 !_、実装は G7）", src([...FS9, "(fs ' 0) == $inc"]), "G7");
+}
+{
+	// 当て直し（value_spec §0.1）の 10：括りの欄でない行は鍵の無い要素で、欄と混ぜても書いた順の位置で引ける（P2・R125）。
+	// 値は値の段が決めるので、ここでは木を見る（値は名のとおり）。
+	const F10 = ["f : x ? [", "\tx", "\tx + 1", "]"];
+	const K10 = ["k : 5", "f : x ? [", "\tx", "\tk", "]"];
+	const Q10 = ["inc : x ? x + 1", "q : x ? [", "\tinc", "\tx", "]"];
+	checkPass("当て直し10 (f 3) ' 0 の木（値 3）", src([...F10, "(f 3) ' 0"]), "(' [f 3] 0)", null);
+	checkPass("当て直し10 (f 3) ' 1 の木（値 4）", src([...F10, "(f 3) ' 1"]), "(' [f 3] 1)", null);
+	checkPass("当て直し10 (f 3) ' x の木（値 3）", src([...F10, "(f 3) ' x"]), "(' [f 3] x)", null);
+	checkPass("当て直し10 仮引数でない名前の行 k の (f 3) ' 1 の木（値 5）", src([...K10, "(f 3) ' 1"]), "(' [f 3] 1)", null);
+	checkPass("当て直し10 R125 の (q 1) ' 1 の木（値 1）", src([...Q10, "(q 1) ' 1"]), "(' [q 1] 1)", null);
+	checkPass("当て直し10 R125 の (q 1) ' x の木（値 1）", src([...Q10, "(q 1) ' x"]), "(' [q 1] x)", null);
+	// 16：括りの欄の `[k~ : v]` は実行時の鍵で、鍵は文字列だけ（R144）。`mk 1 5` の warning は value_spec V11 で決めるので、ここでは見ない。
+	const MK16 = "mk : [~k] v ? [k~ : v]";
+	checkPass("当て直し16 mk `a` 5 の木（値は欄 a が 5 の構造体）", src([MK16, "mk `a` 5"]), "(apply mk (construct `a` 5))", null);
+	checkPass("当て直し16 (mk `a` 5) ' a の木（値 5）", src([MK16, "(mk `a` 5) ' a"]), "(' [mk `a` 5] a)", null);
+	checkPass("当て直し16 mk 1 5 の木（値 !_）", src([MK16, "mk 1 5"]), "(apply mk (construct 1 5))", null);
 }
 
 console.log(`\n${passed}/${total} passed`);

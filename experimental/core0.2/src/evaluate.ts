@@ -353,6 +353,22 @@ function collectFieldRefs(tree: Tree, into: Set<string>): void {
 }
 
 const VOID: Value = { type: "void" };
+/** Materialization bound for a range's terms (2026-12-25):
+ *  a range asked for its terms whole -- postfix ~, a slice
+ *  needing the end, a negative position, a greedy pattern
+ *  mouth -- stands up to this many terms, inclusive; past
+ *  it (an open progression included) the answer is !_ in
+ *  every route, never a truncated sequence. The bound
+ *  is the memory exit, named. Whether it is a
+ *  semantic limit or only a resource limit is a ruling
+ *  still open (named, 2026-12-25): this slice aligns
+ *  every route to the interpreter's existing reading
+ *  and decides nothing about the value. A slice key
+ *  enumerates one sentinel term past the bound, so a
+ *  slice of a 100001-term range whose result fits
+ *  stands as it did, while a longer range is !_ rather
+ *  than the truncated terms read as the range. */
+const RANGE_CAP = 100000;
 const IDENTITY: Value = { type: "fn", fn: { kind: "identity" } };
 const INT_MIN = -(2n ** 63n);
 const INT_MAX = 2n ** 63n - 1n;
@@ -950,7 +966,17 @@ class Evaluator {
       return true;
     }
     if (value.type === "void") return false; // a !_ term drops at the mouth / out of the row (V3)
-    if (!vessel && value.type === "seq" && item.type !== "bracket") stack.push(...value.items);
+    // A ~ spread term spreads its sequence into the row
+    // even in a vessel: [1 ~[2 3]] is the flat list, where
+    // the product [1, ~[2 3]] keeps [2 3] as one factor.
+    // Without this the vessel nested the spread and only
+    // the singleton-rest collapse made walks look flat.
+    const spread = item.type === "marked" && item.marks.length === 1 &&
+      (item.marks[0] === "~" || item.marks[0] === "_~");
+    if (spread && value.type === "fn") return false; // spreading the empty vessel [] (the identity) adds no element
+    if (value.type === "seq" && (spread || (!vessel && item.type !== "bracket"))) stack.push(...value.items);
+    else if (spread && value.type === "str") stack.push(...charsOf(value.text));
+    else if (spread && value.type === "pview") stack.push(...pviewItems(value));
     else stack.push(value);
     return false;
   }
@@ -1718,7 +1744,7 @@ class Evaluator {
         // (designer, 2026-12-13): a finite range answers its
         // terms; an open (infinite) one has no end to fire to,
         // so the greedy firing is !_ — a contradiction, not a hang.
-        const { terms, complete } = this.enumerate(value, 100001);
+        const { terms, complete } = this.enumerate(value, RANGE_CAP);
         if (!complete) return VOID;
         const items = terms.map((t) => rangeTerm(value, t));
         return items.length === 0 ? VOID : items.length === 1 ? (items[0] as Value) : { type: "seq", items };
@@ -1845,7 +1871,7 @@ class Evaluator {
         const term = this.termAt(target, at);
         return term === undefined ? VOID : { type: "seq", items: [rangeTerm(target, term)] };
       }
-      const { terms, complete } = this.enumerate(target, 100001);
+      const { terms, complete } = this.enumerate(target, RANGE_CAP);
       if (!complete) return VOID;
       const i = terms.length + at;
       return i < 0 ? VOID : { type: "seq", items: [rangeTerm(target, terms[i] as bigint)] };
@@ -1910,10 +1936,25 @@ class Evaluator {
       // A range reads as its numbers, in its own direction,
       // pulled lazily only as far as the key reaches.
       const needFull = to === undefined || from < 0 || (to !== undefined && to < 0);
-      const maxCount = needFull ? 100001 : Math.max(from, to as number) + 1;
-      const { terms } = this.enumerate(target, maxCount);
+      // A bounded slice pulls only as far as its result can
+      // stand: past RANGE_CAP result terms the answer is
+      // !_ (the materialization bound), decided without
+      // walking to a far bound. A slice needing the end
+      // enumerates whole and an incomplete walk (past the
+      // bound, or open) is !_ -- never the truncated terms
+      // read as if they were the range.
+      const maxCount = needFull ? RANGE_CAP + 1
+        : Math.min(Math.max(from, to as number),
+            Math.min(from, to as number) + RANGE_CAP) + 1;
+      const { terms, complete } = this.enumerate(target, maxCount);
+      if (needFull && !complete) return VOID;
       const asValues = terms.map((t) => rangeTerm(target, t));
-      const idx = this.sliceIndices(asValues.length, from, to, line, 100000);
+      let idx: number[];
+      try {
+        idx = this.sliceIndices(asValues.length, from, to, line, RANGE_CAP);
+      } catch {
+        return VOID; // result past the materialization bound
+      }
       if (idx.length === 0) return VOID;
       const items = idx.map((i) => asValues[i] as Value);
       return items.length === 1 ? (items[0] as Value) : { type: "seq", items };
@@ -2051,9 +2092,14 @@ class Evaluator {
     for (;;) {
       if (this.rangeCrossed(range, cur)) return { terms, complete: true };
       terms.push(cur);
-      if (terms.length >= maxCount) return { terms, complete: false };
       const next = this.rangeNext(range, cur);
       if (next === undefined || next === cur) return { terms, complete: true };
+      if (terms.length >= maxCount) {
+        // At the bound exactly, look one step: a range
+        // ending here is complete (the bound is inclusive),
+        // one with a further term is cut.
+        return { terms, complete: this.rangeCrossed(range, next) };
+      }
       cur = next;
     }
   }
@@ -2286,7 +2332,7 @@ class Evaluator {
       }
       // A negative position counts from the back, which an open
       // sequence does not have until it is known to end.
-      const { terms, complete } = this.enumerate(target, 100001);
+      const { terms, complete } = this.enumerate(target, RANGE_CAP);
       if (!complete) return VOID;
       const i = terms.length + index;
       return i < 0 ? VOID : rangeTerm(target, terms[i] as bigint);
@@ -2951,7 +2997,7 @@ class Evaluator {
       const fa = numOf(l);
       const fb = numOf(r);
       if (fa === undefined || fb === undefined) {
-        throw new SignNotYetError(line, "arithmetic over a sequence or function (computation over a sequence is by folds and maps, R31)");
+        return VOID; // a sequence/structure operand has no arithmetic reading: !_ (folds/maps compute over a vessel, R31), as the word stream answers -- never a melted element
       }
       let n: number;
       switch (op) {
@@ -2978,7 +3024,7 @@ class Evaluator {
     const a = l.type === "int" || l.type === "uint" ? l.value : l.type === "char" ? BigInt(l.code) : undefined;
     const b = r.type === "int" || r.type === "uint" ? r.value : r.type === "char" ? BigInt(r.code) : undefined;
     if (a === undefined || b === undefined) {
-      throw new SignNotYetError(line, "arithmetic over a sequence or function (computation over a sequence is by folds and maps, R31)");
+      return VOID; // a sequence/structure operand has no arithmetic reading: !_ (folds/maps compute over a vessel, R31), as the word stream answers -- never a melted element
     }
     if (l.type === "uint" || r.type === "uint") {
       // A UInt on either side moves the operation into the ring
@@ -3433,7 +3479,7 @@ class Evaluator {
     vars: Map<string, Value>,
   ): void {
     const greedy = elems.some((e) => e.type === "spread");
-    const { terms, complete } = this.enumerate(range, greedy ? 100001 : elems.length);
+    const { terms, complete } = this.enumerate(range, greedy ? RANGE_CAP : elems.length);
     const items = terms.map((t) => rangeTerm(range, t));
     elems.forEach((elem, i) => {
       switch (elem.type) {

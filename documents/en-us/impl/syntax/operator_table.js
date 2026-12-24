@@ -38,18 +38,10 @@ export const OPERATOR_BY_PRECEDENCE = [
   { // 9
     ',': { position: 'infix', name: 'product' },
   },
-  { // 10: 空白演算子（適用、リスト構築等）
-    ' ': { position: 'infix', name: 'coproduct' },
+  { // 10: 空白2つ以上の余積（operator_table.md の 10、利用者 2026-12-23）。比較演算と空白1つの余積より緩い。
+    '  ': { position: 'infix', name: 'group' },
   },
-  { // 11
-    '~': { position: 'infix', name: 'range' },
-    '~+': { position: 'infix', name: 'range_arithmetic' },
-    '~-': { position: 'infix', name: 'range_arithmetic_rev' },
-    '~*': { position: 'infix', name: 'range_geometric' },
-    '~/': { position: 'infix', name: 'range_geometric_rev' },
-    '~^': { position: 'infix', name: 'range_power' },
-  },
-  { // 12
+  { // 11: 比較演算（operator_table.md の 11、利用者 2026-12-24）。空白2つ以上より強く、空白1つの余積より緩いので、比較の両側は空白1つの並びを丸ごと取る（`inc 4 < 5` は `[inc 4] < 5`）。
     '<': { position: 'infix', name: 'less' },
     '<=': { position: 'infix', name: 'less_equal' },
     '=': { position: 'infix', name: 'assign_equal' },
@@ -57,44 +49,55 @@ export const OPERATOR_BY_PRECEDENCE = [
     '>': { position: 'infix', name: 'more' },
     '!=': { position: 'infix', name: 'not_equal' },
   },
+  { // 12: 空白演算子（適用、リスト構築等）。空白1つの余積の解決順（12.0〜12.5）は operator_table.md ※6。
+    ' ': { position: 'infix', name: 'coproduct' },
+  },
   { // 13
+    '~': { position: 'infix', name: 'range' },
+    '~+': { position: 'infix', name: 'range_arithmetic' },
+    '~-': { position: 'infix', name: 'range_arithmetic_rev' },
+    '~*': { position: 'infix', name: 'range_geometric' },
+    '~/': { position: 'infix', name: 'range_geometric_rev' },
+    '~^': { position: 'infix', name: 'range_power' },
+  },
+  { // 14
     '+': { position: 'infix', name: 'add' },
     '-': { position: 'infix', name: 'sub' },
   },
-  { // 14
+  { // 15
     '*': { position: 'infix', name: 'mul' },
     '/': { position: 'infix', name: 'div' },
     '%': { position: 'infix', name: 'mod' },
   },
-  { // 15
+  { // 16
     '^': { position: 'infix', name: 'pow' },
   },
-  { // 16
+  { // 17
     // 囲みはここには居ない。自己完結しているので優先順位を持たず、ブロックと同じ段にある。
   },
-  { // 17
+  { // 18
     "'": { position: 'infix', name: 'get_prop' },
     '@': { position: 'infix', name: 'get_at' },
   },
-  { // 18
+  { // 19
     '<<': { position: 'infix', name: 'bit_shift_left' },
     '>>': { position: 'infix', name: 'bit_shift_right' },
   },
-  { // 19
+  { // 20
     '||': { position: 'infix', name: 'bit_or' },
   },
-  { // 20
+  { // 21
     ';;': { position: 'infix', name: 'bit_xor' },
   },
-  { // 21
+  { // 22
     '&&': { position: 'infix', name: 'bit_and' },
   },
-  { // 22
+  { // 23
     '!': { position: 'postfix', name: 'factorial' },
     '~': { position: 'postfix', name: 'expand' },
     '@': { position: 'postfix', name: 'import' },
   },
-  { // 23
+  { // 24
     '~': { position: 'prefix', name: 'continuous' },
     '!': { position: 'prefix', name: 'not' },
     '$': { position: 'prefix', name: 'address' },
@@ -103,7 +106,7 @@ export const OPERATOR_BY_PRECEDENCE = [
     '-': { position: 'prefix', name: 'negate' }, // 仕様書に明記は無いが事実上の前置演算子
     '><': { position: 'prefix', name: 'reverse' },
   },
-  { // 24
+  { // 25
     // **囲みはすべてここに居る。** 自己完結しているので優先順位は参照されない
     // ——`pass2` は囲みの tier を一度も引かない（文法が先にブロックへ畳む）。
     // 絶対値だけ別の段に書かれていたのは帳簿のズレで、実装は最初からここと同じ挙動だった。
@@ -113,10 +116,10 @@ export const OPERATOR_BY_PRECEDENCE = [
     '|...|': { position: 'enclosure', name: 'abs' },
     '||...||': { position: 'enclosure', name: 'norm' },
   },
-  { // 25
+  { // 26
     '\t': { position: 'prefix', name: 'indent' },
   },
-  { // 26
+  { // 27
     '\\': { position: 'prefix', name: 'escape' },
   }
 ];
@@ -125,7 +128,9 @@ export const OPERATOR_BY_PRECEDENCE = [
 // 逆引きの配列から動的に生成する
 export const OPERATOR_DICT = {};
 
-for (let prec = 1; prec < OPERATOR_BY_PRECEDENCE.length; prec++) {
+// 配列の添字は 0 始まりで、段の番号は添字＋1（ja-jp の写しと同じ直し）。前は `prec = 1` から始め、添字をそのまま段にしていたので、
+// 段 1（改行・前置の export）が登録されず、ほかの段も1つ小さい値になっていた。段 10 の上の番号（10.1・10.2）を明示で置くので揃えた。
+for (let prec = 0; prec < OPERATOR_BY_PRECEDENCE.length; prec++) {
   const opsAtPrec = OPERATOR_BY_PRECEDENCE[prec];
   if (!opsAtPrec) continue;
 
@@ -135,7 +140,7 @@ for (let prec = 1; prec < OPERATOR_BY_PRECEDENCE.length; prec++) {
     }
     // 元の構造と同等のオブジェクトを再構築して正引き辞書に追加
     OPERATOR_DICT[symbol].push({
-      precedence: prec,
+      precedence: prec + 1,
       symbol: symbol,
       ...opsAtPrec[symbol]
     });
@@ -148,7 +153,7 @@ for (let prec = 1; prec < OPERATOR_BY_PRECEDENCE.length; prec++) {
 export function getPolysemousOperators() {
   const polysemous = new Set();
   for (const [symbol, defs] of Object.entries(OPERATOR_DICT)) {
-    if (symbol === ' ' || symbol === '\t') continue; // 空白系は除外
+    if (symbol === ' ' || symbol === '  ' || symbol === '\t') continue; // 空白系は除外
     const positions = new Set(defs.map(d => d.position));
     if (positions.size > 1 || positions.has('enclosure')) {
       polysemous.add(symbol);
@@ -166,7 +171,7 @@ export function getStrictInfixOperators() {
   const strictInfix = [];
   for (const [symbol, defs] of Object.entries(OPERATOR_DICT)) {
     // 空白は除外。また、| は絶対値ブロックと記号が被るため、自動空白挿入の対象外とする
-    if (symbol === ' ' || symbol === '|') continue;
+    if (symbol === ' ' || symbol === '  ' || symbol === '|') continue;
 
     const positions = new Set(defs.map(d => d.position));
     if (positions.size === 1 && positions.has('infix')) {
