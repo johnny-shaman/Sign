@@ -15,7 +15,7 @@ parser@~
 
 lexed : lexAll src
 
-tokens : tailC (fst3 lexed)
+tokens : tailC  fst3 lexed
 
 names : snd3 lexed
 
@@ -29,7 +29,7 @@ tyInIds : tyInputIds tyGood
 
 tyInEnv : tyMkEnvA tyInIds
 
-tyDEnv0 : tyMkEnvA (tyDefIdList tyGood)
+tyDEnv0 : tyMkEnvA  tyDefIdList tyGood
 
 tyDEnv : tySolve tyDEnv0 tyInEnv 32
 
@@ -69,21 +69,21 @@ tyMkEnvA : [~ids] ?
 	tyMkEnvGo ids 0
 
 tyMkEnvGo : [~cell] [~acc] ?
-	cell ' 1 : tyMkEnvGo (tailC cell) [[headW cell, [0, 0]], acc]
+	cell ' 1 : tyMkEnvGo  tailC cell  [[headW cell, [0, 0]], acc]
 	acc
 
 tyDefIdList : [~cell] ?
 	tyDefIdGo cell 0
 
 tyDefIdGo : [~cell] [~acc] ?
-	cell ' 1 : tyDefIdGo (tailC cell) [tyEntryId (headC cell), acc]
+	cell ' 1 : tyDefIdGo  tailC cell  [tyEntryId  headC cell, acc]
 	acc
 
 tyLookup : [~env] id ?
 	tyLookupGo env id
 
 tyLookupGo : [~cell] id ?
-	cell ' 1 : tyLookupStep (headC cell) (tailC cell) id
+	cell ' 1 : tyLookupStep  headC cell  tailC cell  id
 	[9, 0]
 
 tyLookupStep : [eid [~ty] ~tl] [~rest] id ?
@@ -93,28 +93,28 @@ tyLookupStep : [eid [~ty] ~tl] [~rest] id ?
 `==== 入力 (定義されていない名前) の収集: refsDef の参照から定義名を除いた残り、初出順 ====`
 
 tyInputIds : [~good] ?
-	tyInputFilter (tyAllRefs good) tyDefIdList good
+	tyInputFilter  tyAllRefs good  tyDefIdList good
 
 tyAllRefs : [~cell] ?
 	tyAllRefsGo cell 0
 
 tyAllRefsGo : [~cell] [~acc] ?
-	cell ' 1 : tyAllRefsGo (tailC cell) (refsDef (tyRawDef (headC cell)) acc)
+	cell ' 1 : tyAllRefsGo  tailC cell  refsDef (tyRawDef (headC cell)) acc
 	acc
 
 tyInputFilter : [~refs] [~defids] ?
 	tyInputFilterGo refs defids 0
 
 tyInputFilterGo : [~cell] [~defids] [~acc] ?
-	cell ' 1 : tyInputFilterGo (tailC cell) defids (tyInputKeep (headW cell) defids acc)
+	cell ' 1 : tyInputFilterGo  tailC cell  defids  tyInputKeep (headW cell) defids acc
 	tyRevI acc 0
 
 tyInputKeep : id [~defids] [~acc] ?
-	(memI defids id) = 0 : [id, acc]
+	memI defids id = 0 : [id, acc]
 	acc
 
 tyRevI : [~cell] [~acc] ?
-	cell ' 1 : tyRevI (tailC cell) [headW cell, acc]
+	cell ' 1 : tyRevI  tailC cell  [headW cell, acc]
 	acc
 
 `==== 固定点: 全定義の型が安定するまで導出を回す ====`
@@ -123,7 +123,7 @@ tySolve : [~denv] [~ienv] n ?
 	tySolveGo denv (tyRound (joinC denv ienv) ienv) ienv n
 
 tySolveGo : [~old] [~new] [~ienv] n ?
-	(tyEnvEq old new) = 1 : new
+	tyEnvEq old new = 1 : new
 	n <= 1 : new
 	tySolveGo new (tyRound (joinC new ienv) ienv) ienv (n - 1)
 
@@ -142,14 +142,14 @@ tyDefTypeGo : [did [~dps] [~dbd] ~tl] [~dp] [~genv] ?
 	tyDefTypePins dp dbd genv (tyPins dbd genv tyBoundIds dps)
 
 tyDefTypePins : [~dp] [~dbd] [~genv] [~pins] ?
-	tyFold (tySeatTypes dp pins) (tyOf dbd (tyBinds dp pins) genv)
+	tyFold  tySeatTypes dp pins  tyOf dbd (tyBinds dp pins) genv
 
 tyBoundIds : [~dps] ?
-	(len dps) > 1 : convAll (dps ' 1~)
+	len dps > 1 : convAll dps ' 1~
 	(push [0] 0) ' 1~
 
 tyFold : [~seats] [~body] ?
-	seats ' 1 : [4, headC seats, tyFold (tailC seats) body]
+	seats ' 1 : [4, headC seats, tyFold  tailC seats  body]
 	body
 
 `==== 座: パターンから座の並びを作る。素の名前座だけがピンの対象で、括り座は A の器になる (T1) ====`
@@ -157,10 +157,10 @@ tyFold : [~seats] [~body] ?
 
 `dp は座の cons そのもの (pats のエントリを tyDefType の括りで開いた形)。包み直しを剥がす読みは TS コンパイル段の形に寄せた物で、mini コンパイルでは座そのものを返して素の名前座が [] になっていた (2026-12-15 実測で外した)`
 tySeats : [~dp] ?
-	revCons (tySeatsGo dp 0)
+	revCons  tySeatsGo dp 0
 
 tySeatsGo : [~cell] [~acc] ?
-	cell ' 1 : tySeatsGo (tailC cell) [tySeatDesc (headC cell), acc]
+	cell ' 1 : tySeatsGo  tailC cell  [tySeatDesc  headC cell, acc]
 	acc
 
 tySeatDesc : [~pat] ?
@@ -176,11 +176,11 @@ tySeatTypesGo : [~cell] [~pins] [~acc] ?
 	revCons acc
 
 tySeatType : [~desc] [~pins] ?
-	desc ' 0 = 1 : tyPinType pins (desc ' 1)
+	desc ' 0 = 1 : tyPinType pins desc ' 1
 	tySeatTypeBr desc
 
 tySeatTypeBr : [tag [~elems] ~tl] ?
-	[3, tyRepeatA (countC elems)]
+	[3, tyRepeatA  countC elems]
 
 tyRepeatA : n ?
 	tyRepeatAGo n 0
@@ -194,18 +194,18 @@ tyBinds : [~dp] [~pins] ?
 	tyBindsGo (tySeats dp) pins 0
 
 tyBindsGo : [~cell] [~pins] [~acc] ?
-	cell ' 1 : tyBindsGo (tailC cell) pins (tyBindAppend (headC cell) pins acc)
+	cell ' 1 : tyBindsGo  tailC cell  pins  tyBindAppend (headC cell) pins acc
 	acc
 
 tyBindAppend : [~desc] [~pins] [~acc] ?
-	desc ' 0 = 1 : [[desc ' 1, tyPinType pins (desc ' 1)], acc]
+	desc ' 0 = 1 : [[desc ' 1, tyPinType pins desc ' 1], acc]
 	tyBindAppendBr desc acc
 
 tyBindAppendBr : [tag [~elems] ~tl] [~acc] ?
 	tyBindPat elems acc
 
 tyBindPat : [~elems] [~acc] ?
-	elems ' 1 : tyBindPat (tailC elems) (tyBindElem (headC elems) acc)
+	elems ' 1 : tyBindPat  tailC elems  tyBindElem (headC elems) acc
 	acc
 
 tyBindElem : [~el] [~acc] ?
@@ -225,7 +225,7 @@ tyPinType : [~pins] id ?
 	tyPinTypeGo pins id
 
 tyPinTypeGo : [~cell] id ?
-	cell ' 1 : tyPinTypeStep (headC cell) (tailC cell) id
+	cell ' 1 : tyPinTypeStep  headC cell  tailC cell  id
 	[0, 0]
 
 tyPinTypeStep : [eid [~ty] ~tl] [~rest] id ?
@@ -237,7 +237,7 @@ tyPinTypeVal : [~ty] ?
 	ty
 
 tyPinAdd : id [~ty] [~bids] [~pins] ?
-	(memI bids id) = 1 : tyPinAddGo pins id ty
+	memI bids id = 1 : tyPinAddGo pins id ty
 	pins
 
 tyPinAddGo : [~cell] id [~ty] ?
@@ -249,7 +249,7 @@ tyPinAddStep : [eid [~ety] ~etl] [~rest] [~cell] id [~ty] ?
 	[[eid, ety], tyPinAddGo rest id ty]
 
 tyPinMerge : [~a] [~b] ?
-	(tyEq a b) = 1 : a
+	tyEq a b = 1 : a
 	[99, 0]
 
 tyPinWalk : [~t] [~genv] [~bids] [~pins] ?
@@ -269,7 +269,7 @@ tyPinWalk : [~t] [~genv] [~bids] [~pins] ?
 	pins
 
 tyPinBin : [tag op [~l] [~r] ~tl] [~genv] [~bids] [~pins] ?
-	tyPinWalk r genv bids (tyPinWalk l genv bids (tyPinRange op l r bids pins))
+	tyPinWalk r genv bids  tyPinWalk l genv bids (tyPinRange op l r bids pins)
 
 tyPinRange : op [~l] [~r] [~bids] [~pins] ?
 	op = 126 : tyPinName r bids (tyPinName l bids pins)
@@ -277,18 +277,18 @@ tyPinRange : op [~l] [~r] [~bids] [~pins] ?
 
 `範囲の木 [19 符号, 左, 右]: 両側の被演算子の名前を Int にピンし、中へも歩く (連鎖の入れ子や被演算子の中の使い方を見るため)。段付き (~+ の相手など) でも両側とも Int — TS 版 collectPins と同じ。ただし相手側が Char を語る時はピンを立てない (TS 版の例外: 範囲が Char 生まれかもしれないので、生まれは呼び手が与える)`
 tyPinRangeT : [tag op [~l] [~r] ~tl] [~genv] [~bids] [~pins] ?
-	tyPinWalk r genv bids (tyPinWalk l genv bids (tyPinRangeSide r l bids (tyPinRangeSide l r bids pins)))
+	tyPinWalk r genv bids  tyPinWalk l genv bids (tyPinRangeSide r l bids (tyPinRangeSide l r bids pins))
 
 `範囲の片側のピン: 相手が Char を語れば立てない`
 tyPinRangeSide : [~side] [~other] [~bids] [~pins] ?
-	(tyPinSpeaksChar other pins) = 1 : pins
+	tyPinSpeaksChar other pins = 1 : pins
 	tyPinName side bids pins
 
 `木が Char を語るか (TS 版 typeSpeaksChar の、この歩きで見える範囲の近似): Char リテラルそのもの、範囲ならその開始側、名前なら既に立っているピンが Char の時`
 tyPinSpeaksChar : [~t] [~pins] ?
 	t ' 0 = 21 : 1
 	t ' 0 = 19 : tyPinSpeaksCharL t pins
-	t ' 0 = 2 : tyPinSpeaksCharName (t ' 1) pins
+	t ' 0 = 2 : tyPinSpeaksCharName t ' 1 pins
 	0
 
 tyPinSpeaksCharL : [tag op [~l] [~r] ~tl] [~pins] ?
@@ -320,11 +320,11 @@ tyPinFromArrow : [tag [~seat] ~tl] [~arg] [~bids] [~pins] ?
 	tyPinFromSeat seat arg bids pins
 
 tyPinFromSeat : [~seat] [~arg] [~bids] [~pins] ?
-	arg ' 0 = 2 : tyPinAddConc (arg ' 1) seat bids pins
+	arg ' 0 = 2 : tyPinAddConc arg ' 1 seat bids pins
 	pins
 
 tyPinAddConc : id [~ty] [~bids] [~pins] ?
-	(tyIsConc ty) = 1 : tyPinAdd id ty bids pins
+	tyIsConc ty = 1 : tyPinAdd id ty bids pins
 	pins
 
 tyArrowTail : [~fn] ?
@@ -335,16 +335,16 @@ tyArrowTailGo : [tag [~seat] [~ret] ~tl] ?
 	ret
 
 tyPinCmp : [tag code [~l] [~r] ~tl] [~genv] [~bids] [~pins] ?
-	tyPinWalk r genv bids (tyPinWalk l genv bids pins)
+	tyPinWalk r genv bids  tyPinWalk l genv bids pins
 
 tyPinKids2 : [tag [~l] [~r] ~tl] [~genv] [~bids] [~pins] ?
-	tyPinWalk r genv bids (tyPinWalk l genv bids pins)
+	tyPinWalk r genv bids  tyPinWalk l genv bids pins
 
 tyPinKid1 : [tag [~x] ~tl] [~genv] [~bids] [~pins] ?
 	tyPinWalk x genv bids pins
 
 tyPinKids3 : [tag [~tt] [~lo] [~hi] ~tl] [~genv] [~bids] [~pins] ?
-	tyPinWalk hi genv bids (tyPinWalk lo genv bids (tyPinWalk tt genv bids pins))
+	tyPinWalk hi genv bids  tyPinWalk lo genv bids (tyPinWalk tt genv bids pins)
 
 tyPinItems : [tag [~items] ~tl] [~genv] [~bids] [~pins] ?
 	tyPinItemsGo items genv bids pins
@@ -365,7 +365,7 @@ tyPinRow : [~row] [~genv] [~bids] [~pins] ?
 	tyPinRowP row genv bids pins
 
 tyPinRowB : [tag [~c] [~v] ~tl] [~genv] [~bids] [~pins] ?
-	tyPinWalk v genv bids (tyPinWalk c genv bids pins)
+	tyPinWalk v genv bids  tyPinWalk c genv bids pins
 
 tyPinRowP : [tag [~v] ~tl] [~genv] [~bids] [~pins] ?
 	tyPinWalk v genv bids pins
@@ -407,13 +407,13 @@ tyEqItems : [~xs] [~ys] ?
 
 `環境の等価: 並びも名前も型も全部同じか`
 tyEnvEq : [~xs] [~ys] ?
-	xs ' 1 & ys ' 1 : tyEnvEqStep (headC xs) (headC ys) (tailC xs) (tailC ys)
+	xs ' 1 & ys ' 1 : tyEnvEqStep  headC xs  headC ys  tailC xs  tailC ys
 	xs ' 1 : 0
 	ys ' 1 : 0
 	1
 
 tyEnvEqStep : [xid [~xty] ~xtl] [yid [~yty] ~ytl] [~xs] [~ys] ?
-	xid = yid & (tyEq xty yty) = 1 : tyEnvEq xs ys
+	xid = yid & tyEq xty yty = 1 : tyEnvEq xs ys
 	0
 
 `==== typeOf: 木の型 (solve 層の切り口) ====`
@@ -422,7 +422,7 @@ tyOf : [~t] [~binds] [~genv] ?
 	t ' 0 = 1 : [1, 0]
 	t ' 0 = 20 : [7, 0]
 	t ' 0 = 21 : [6, 0]
-	t ' 0 = 2 : tyLookup (joinC binds genv) (t ' 1)
+	t ' 0 = 2 : tyLookup  joinC binds genv  t ' 1
 	t ' 0 = 3 : tyOfBin t binds genv
 	t ' 0 = 7 : tyOfCmp t binds genv
 	t ' 0 = 8 : tyOfAnd t binds genv
@@ -440,7 +440,7 @@ tyOf : [~t] [~binds] [~genv] ?
 
 `範囲の型: 生まれは開始側 (左) で決まる。開始が Char なら要素の種は Char、範囲ならその生まれを引き継ぎ、それ以外は Int`
 tyOfRange : [tag op [~l] [~r] ~tl] [~binds] [~genv] ?
-	tyRangeOf (tyOf l binds genv)
+	tyRangeOf  tyOf l binds genv
 
 tyRangeOf : [~lt] ?
 	lt ' 0 = 6 : [2, 6]
@@ -479,7 +479,7 @@ tyArithMixUint : [~a] [~b] ?
 
 `比較の型: 答える値の生まれを記録する (TS 版 comparisonType の写し)。立っている witness は左だが、単位形では対象が答えるので対象の生まれを記録する。連鎖 — 左そのものが比較の木 — は範囲の読みが全体を先に取るので、中央の項 (左の木の右の子) の生まれを記録し、単位形の判定は輪の中には届かない`
 tyOfCmp : [tag code [~l] [~r] ~tl] [~binds] [~genv] ?
-	l ' 0 = 7 & (tyCmpChainCode (l ' 1)) = 1 : tyOfCmpCenter l binds genv
+	l ' 0 = 7 & tyCmpChainCode l ' 1 = 1 : tyOfCmpCenter l binds genv
 	tyOfCmpFlat code l r binds genv
 
 `連鎖の左に立つ比較の符号か: = (61) と == (6161) は右へ畳む側なので除き、それ以外の比較符号は全部含む (TS 版の枝の形: COMPARISON_OPS から = と == を除いたもの)`
@@ -492,7 +492,7 @@ tyOfCmpCenter : [tag code [~l] [~r] ~tl] [~binds] [~genv] ?
 	tyOf r binds genv
 
 tyOfCmpFlat : code [~l] [~r] [~binds] [~genv] ?
-	(tyIsOrder code) = 1 & (tyIsUnitForm code l r) = 1 : tyOfCmpUnit l r binds genv
+	tyIsOrder code = 1 & tyIsUnitForm code l r = 1 : tyOfCmpUnit l r binds genv
 	tyOf l binds genv
 
 `順序族の符号か (< 60 / <= 6061 / > 62 / >= 6261)`
@@ -502,7 +502,7 @@ tyIsOrder : code ?
 
 `単位形の記録: 対象の生まれが運ばれる側 (Int / UInt / A) ならそれ、でなければ左の生まれ。TS 版では Char の対象は Float 綴りの単位の横でだけ運ばれるが、この段の型の言葉には Float が無く単位リテラルは常に Int になるので、Char の対象はここでは運ばれない (Int 綴りの単位の横で Char が運ばれない TS 版の読みと一致する)`
 tyOfCmpUnit : [~l] [~r] [~binds] [~genv] ?
-	tyOfCmpUnitGo (tyOf l binds genv) tyOf r binds genv
+	tyOfCmpUnitGo  tyOf l binds genv  tyOf r binds genv
 
 tyOfCmpUnitGo : [~lt] [~rt] ?
 	rt ' 0 = 1 : rt
@@ -516,8 +516,8 @@ tyIsUnitForm : code [~l] [~r] ?
 
 tyIsUnitFormU : code [~r] lu ?
 	lu < 0 : 0
-	(tyUnitVal r) >= 0 : 0
-	(tyBareLit r) = 1 : 0
+	tyUnitVal r >= 0 : 0
+	tyBareLit r = 1 : 0
 	lu = 1 : tyIsUnitFormOne code
 	1
 
@@ -529,7 +529,7 @@ tyIsUnitFormOne : code ?
 `木が運ぶ単位: 括りを剥がした先が数のリテラルで、その値が 0 か 1 の時だけその値。語の綴り (0r / 0b は木 20、0u は木 21) は単位ではない。単位でなければ -1 (TS 版 unitLiteralValue の写し: この段の数リテラルは FPU の値そのものなので、Int 綴りも Float 綴りも同じ葉に届く)`
 tyUnitVal : [~t] ?
 	t ' 0 = 15 : tyUnitValBr t
-	t ' 0 = 1 : tyUnitValNum (t ' 1)
+	t ' 0 = 1 : tyUnitValNum t ' 1
 	-1
 
 `括りの中身は get で掴まずパターンで開く (木は cons の形なので、計算した get でレコードを掴むとコンパイル段で化ける)`
@@ -554,11 +554,11 @@ tyOfAnd : [tag [~l] [~r] ~tl] [~binds] [~genv] ?
 	tyOf r binds genv
 
 tyOfOr : [tag [~l] [~r] ~tl] [~binds] [~genv] ?
-	tyJoin (tyOf l binds genv) tyOf r binds genv
+	tyJoin  tyOf l binds genv  tyOf r binds genv
 
 `分岐の合流: 同じ型はそのまま、A は値の型を吸って A、矢印とは合わない`
 tyJoin : [~a] [~b] ?
-	(tyEq a b) = 1 : a
+	tyEq a b = 1 : a
 	tyJoinGo a b
 
 tyJoinGo : [~a] [~b] ?
@@ -590,7 +590,7 @@ tyApplyArrowGo : [~seat] [~ret] [~arg] [~rest] [~binds] [~genv] ?
 	[9, 0]
 
 tyArgTypes : [~cell] [~binds] [~genv] ?
-	revCons (tyArgTypesGo cell binds genv 0)
+	revCons  tyArgTypesGo cell binds genv 0
 
 tyArgTypesGo : [~cell] [~binds] [~genv] [~acc] ?
 	cell ' 1 : tyArgTypesGo (tailC cell) binds genv [tyOf (headC cell) binds genv, acc]
@@ -598,7 +598,7 @@ tyArgTypesGo : [~cell] [~binds] [~genv] [~acc] ?
 
 `型の適合: A と ? は値の型とは合い、矢印とは合わない。器と矢印は中まで見る`
 tyMatch : [~a] [~b] ?
-	(tyEq a b) = 1 : 1
+	tyEq a b = 1 : 1
 	tyMatchGo a b
 
 tyMatchGo : [~a] [~b] ?
@@ -626,7 +626,7 @@ tyMatchItems : [~xs] [~ys] ?
 	1
 
 tyOfGet : [tag [~tt] k ~tl] [~binds] [~genv] ?
-	tyGetTy (tyOf tt binds genv) k
+	tyGetTy  tyOf tt binds genv  k
 
 tyGetTy : [~tt] k ?
 	tt ' 0 = 3 : tyGetVessel tt k
@@ -638,11 +638,11 @@ tyGetVessel : [tag [~items] ~tl] k ?
 	tyVesselAt items k
 
 tyVesselAt : [~items] k ?
-	k < 0 : tyVesselAtIdx items (k + (countC items))
+	k < 0 : tyVesselAtIdx items  k + (countC items)
 	tyVesselAtIdx items k
 
 tyVesselAtIdx : [~items] k ?
-	items ' 1 : tyVesselAtStep (headC items) (tailC items) k
+	items ' 1 : tyVesselAtStep  headC items  tailC items  k
 	[9, 0]
 
 tyVesselAtStep : [~it] [~rest] k ?
@@ -650,10 +650,10 @@ tyVesselAtStep : [~it] [~rest] k ?
 	tyVesselAtIdx rest (k - 1)
 
 tyOfSlice : [tag [~tt] k ~tl] [~binds] [~genv] ?
-	tySliceTy (tyOf tt binds genv) k
+	tySliceTy  tyOf tt binds genv  k
 
 tySliceTy : [~tt] k ?
-	tt ' 0 = 3 : tySliceItem (tyVesselAt tt ' 1 k)
+	tt ' 0 = 3 : tySliceItem  tyVesselAt tt ' 1 k
 	tt ' 0 = 0 : [0, 0]
 	[9, 0]
 
@@ -662,7 +662,7 @@ tySliceItem : [~it] ?
 	[3, [it, 0]]
 
 tyOfSliceB : [tag [~tt] [~lo] [~hi] ~tl] [~binds] [~genv] ?
-	tySliceBTy (tyOf tt binds genv)
+	tySliceBTy  tyOf tt binds genv
 
 tySliceBTy : [~tt] ?
 	tt ' 0 = 3 : tt
@@ -677,22 +677,22 @@ tyOfItems : [tag [~items] ~tl] [~binds] [~genv] ?
 	[3, tyMapTypes items binds genv]
 
 tyMapTypes : [~cell] [~binds] [~genv] ?
-	revCons (tyMapTypesGo cell binds genv 0)
+	revCons  tyMapTypesGo cell binds genv 0
 
 tyMapTypesGo : [~cell] [~binds] [~genv] [~acc] ?
 	cell ' 1 : tyMapTypesGo (tailC cell) binds genv [tyOf (headC cell) binds genv, acc]
 	acc
 
 tyOfProd : [tag [~items] ~tl] [~binds] [~genv] ?
-	tyProdTy (tyMapTypes items binds genv)
+	tyProdTy  tyMapTypes items binds genv
 
 tyProdTy : [~tys] ?
-	(tyAnyArrow tys) = 1 : [5, tys]
-	(countC tys) = 1 : headC tys
+	tyAnyArrow tys = 1 : [5, tys]
+	countC tys = 1 : headC tys
 	[3, tys]
 
 tyAnyArrow : [~cell] ?
-	cell ' 1 : tyAnyArrowStep (headC cell) (tailC cell)
+	cell ' 1 : tyAnyArrowStep  headC cell  tailC cell
 	0
 
 tyAnyArrowStep : [~ty] [~rest] ?
@@ -701,11 +701,11 @@ tyAnyArrowStep : [~ty] [~rest] ?
 
 `ブロックの型: 分岐行があれば全行の合流、無ければ最後の行`
 tyOfBlock : [tag [~rows] ~tl] [~binds] [~genv] ?
-	(tyHasBranch rows) = 1 : tyBlockJoin rows binds genv
+	tyHasBranch rows = 1 : tyBlockJoin rows binds genv
 	tyBlockLast rows binds genv
 
 tyHasBranch : [~cell] ?
-	cell ' 1 : tyHasBranchStep (headC cell) (tailC cell)
+	cell ' 1 : tyHasBranchStep  headC cell  tailC cell
 	0
 
 tyHasBranchStep : [~row] [~rest] ?
@@ -858,52 +858,52 @@ tyPrint : [~t] ?
 	tyTxtQ
 
 tyPrintVessel : [tag [~items] ~tl] ?
-	joinW (joinW tyTxtLB (tyPrintItems items)) tyTxtRB
+	joinW  joinW tyTxtLB (tyPrintItems items)  tyTxtRB
 
 tyPrintProd : [tag [~items] ~tl] ?
-	joinW (joinW tyTxtLP (tyPrintItemsC items)) tyTxtRP
+	joinW  joinW tyTxtLP (tyPrintItemsC items)  tyTxtRP
 
 tyPrintItems : [~cell] ?
 	tyPrintItemsA cell 0
 
 tyPrintItemsA : [~cell] [~acc] ?
-	cell ' 1 : tyPrintItemsA (tailC cell) (tyPrintItemAcc (headC cell) acc)
+	cell ' 1 : tyPrintItemsA  tailC cell  tyPrintItemAcc (headC cell) acc
 	acc
 
 tyPrintItemAcc : [~ty] [~acc] ?
-	acc ' 1 : joinW acc (joinW tyTxtSpace (tyNested ty))
+	acc ' 1 : joinW acc  joinW tyTxtSpace (tyNested ty)
 	tyNested ty
 
 tyPrintItemsC : [~cell] ?
 	tyPrintItemsCA cell 0
 
 tyPrintItemsCA : [~cell] [~acc] ?
-	cell ' 1 : tyPrintItemsCA (tailC cell) (tyPrintItemAccC (headC cell) acc)
+	cell ' 1 : tyPrintItemsCA  tailC cell  tyPrintItemAccC (headC cell) acc
 	acc
 
 tyPrintItemAccC : [~ty] [~acc] ?
-	acc ' 1 : joinW acc (joinW tyTxtComma (tyNested ty))
+	acc ' 1 : joinW acc  joinW tyTxtComma (tyNested ty)
 	tyNested ty
 
 tyPrintArrow : [tag [~seat] [~ret] ~tl] ?
-	joinW (joinW (tyNested seat) tyTxtArrow) (tyPrint ret)
+	joinW  joinW  tyNested seat  tyTxtArrow  tyPrint ret
 
 tyNested : [~t] ?
-	t ' 0 = 4 : joinW (joinW tyTxtLP (tyPrint t)) tyTxtRP
+	t ' 0 = 4 : joinW  joinW tyTxtLP (tyPrint t)  tyTxtRP
 	tyPrint t
 
 `==== .st テキストの組み立て ====`
 
 tyText : [~good] [~inids] [~denv] [~ienv] [~tab] ?
-	tyTextGo (tyAllLines good inids (joinC denv ienv) tab (tyWidth good inids tab))
+	tyTextGo  tyAllLines good inids (joinC denv ienv) tab (tyWidth good inids tab)
 
 tyTextGo : [~lines] ?
-	lines ' 1 : tyFinish (tyJoinLines lines)
+	lines ' 1 : tyFinish  tyJoinLines lines
 	tyFinish 0
 
 `行が1つ以上ある cons を、改行 (10) を挟んだ1つの符号 cons にする`
 tyJoinLines : [~cell] ?
-	tyJoinOne (headC cell) (tailC cell)
+	tyJoinOne  headC cell  tailC cell
 
 tyJoinOne : [~line] [~rest] ?
 	rest ' 1 : joinW line [10, tyJoinLines rest]
@@ -912,21 +912,21 @@ tyJoinOne : [~line] [~rest] ?
 `符号の cons を列にする: 番兵 [0] の後ろに push で積み、最後に番兵を落とす`
 tyFinish : [~cons] ?
 	cons ' 1 : tyConsToSeq cons
-	tyConsToSeq (cons ' 999)
+	tyConsToSeq cons ' 999
 
 tyConsToSeq : [~cell] ?
-	tyConsToSeqGo cell ((push [0] 0) ' 1~)
+	tyConsToSeqGo cell  (push [0] 0) ' 1~
 
 tyConsToSeqGo : [~cell] [~acc] ?
-	cell ' 1 : tyConsToSeqGo (tailC cell) (push acc (headW cell))
+	cell ' 1 : tyConsToSeqGo  tailC cell  push acc (headW cell)
 	acc ' 1~
 
 tyAllLines : [~good] [~inids] [~genv] [~tab] w ?
-	tyLinesJoin (tyDefLines good genv tab w) (tyInputLines inids genv tab w) (tySizeLines good tab w) (countC good)
+	tyLinesJoin  tyDefLines good genv tab w  tyInputLines inids genv tab w  tySizeLines good tab w  countC good
 
 tyLinesJoin : [~dl] [~il] [~sl] ndefs ?
 	ndefs = 0 : dl
-	il ' 1 : joinC (joinC (snoc dl tyMarkInputs) il) [tyMarkSizes, sl]
+	il ' 1 : joinC  joinC  snoc dl tyMarkInputs  il  [tyMarkSizes, sl]
 	joinC dl [tyMarkSizes, sl]
 
 tyWidth : [~good] [~inids] [~tab] ?
@@ -948,7 +948,7 @@ tyDefLinesGo : [~cell] [~genv] [~tab] w [~acc] ?
 	revCons acc
 
 tyDefLine : [[~d] [~p] ~tl] [~genv] [~tab] w ?
-	tyLineName (d ' 0) tab w tyPrint (tyLookup genv (d ' 0))
+	tyLineName d ' 0 tab w tyPrint (tyLookup genv d ' 0)
 
 tyInputLines : [~inids] [~genv] [~tab] w ?
 	tyInputLinesGo inids genv tab w 0
@@ -965,10 +965,10 @@ tySizeLinesGo : [~cell] [~tab] w [~acc] ?
 	revCons acc
 
 tySizeLine : [[~d] [~p] ~tl] [~tab] w ?
-	tyLineName (d ' 0) tab w tyDec (tyDefSizeGo d)
+	tyLineName d ' 0 tab w tyDec (tyDefSizeGo d)
 
 tyLineName : id [~tab] w [~rest] ?
-	joinW (joinW (joinW (nthC tab (id - 1)) (tyPad tab id w)) tyColonSpace) rest
+	joinW  joinW (joinW (nthC tab (id - 1)) (tyPad tab id w)) tyColonSpace  rest
 
 tyPad : [~tab] id w ?
 	tySpaces (w - (countC (nthC tab (id - 1))))
@@ -982,4 +982,4 @@ tySpacesGo : n [~acc] ?
 
 tyDec : n ?
 	n < 10 : [48 + n, 0]
-	joinW tyDec (n / 10) [48 + n % 10, 0]
+	joinW tyDec n / 10 [48 + n % 10, 0]

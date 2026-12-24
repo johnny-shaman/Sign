@@ -14,7 +14,7 @@ parser@~
 
 llLexed : lexAll src
 
-llTokens : tailC (fst3 llLexed)
+llTokens : tailC  fst3 llLexed
 
 llNames : snd3 llLexed
 
@@ -44,49 +44,49 @@ llPpMarks : [[~ds] [~sg] [~pt] [~mk] ~tl] ?
 llEmpty : [0]
 
 llCat : [~a] [~b] ?
-	a ' 0 = 0 & a ' 1 = 0 : llCat (a ' 1~) b
-	b ' 0 = 0 & b ' 1 = 0 : llCat a (b ' 1~)
+	a ' 0 = 0 & a ' 1 = 0 : llCat a ' 1~ b
+	b ' 0 = 0 & b ' 1 = 0 : llCat a b ' 1~
 	b ' 1 : llCatGo a b
 	a
 
 llCatGo : [~a] [~b] ?
-	a ' 1 : cat a (b ' 1~)
+	a ' 1 : cat a b ' 1~
 	b
 
 llCat3 : [~a] [~b] [~c] ?
-	llCat (llCat a b) c
+	llCat llCat a b c
 
 llCat4 : [~a] [~b] [~c] [~d] ?
-	llCat (llCat3 a b c) d
+	llCat  llCat3 a b c  d
 
 llCat5 : [~a] [~b] [~c] [~d] [~e] ?
-	llCat (llCat4 a b c d) e
+	llCat  llCat4 a b c d  e
 
 llCat6 : [~a] [~b] [~c] [~d] [~e] [~f] ?
-	llCat (llCat5 a b c d e) f
+	llCat  llCat5 a b c d e  f
 
 llCat7 : [~a] [~b] [~c] [~d] [~e] [~f] [~g] ?
-	llCat (llCat6 a b c d e f) g
+	llCat  llCat6 a b c d e f  g
 
 llCat8 : [~a] [~b] [~c] [~d] [~e] [~f] [~g] [~h] ?
-	llCat (llCat7 a b c d e f g) h
+	llCat  llCat7 a b c d e f g  h
 
 llCat9 : [~a] [~b] [~c] [~d] [~e] [~f] [~g] [~h] [~i] ?
-	llCat (llCat8 a b c d e f g h) i
+	llCat  llCat8 a b c d e f g h  i
 
 llCat10 : [~a] [~b] [~c] [~d] [~e] [~f] [~g] [~h] [~i] [~j] ?
-	llCat (llCat9 a b c d e f g h i) j
+	llCat  llCat9 a b c d e f g h i  j
 
 llDec : n ?
-	n < 0 : llCat (push [0] 45) (llDecPos (0 - n))
+	n < 0 : llCat  push [0] 45  llDecPos 0 - n
 	llDecPos n
 
 llDecPos : n ?
-	n < 10 : push [0] (48 + n)
-	llCat (llDecPos (n / 10)) (push [0] (48 + n % 10))
+	n < 10 : push [0] 48 + n
+	llCat  llDecPos n / 10  push [0] 48 + n % 10
 
 `'; Sign-written LLVM emitter, slice 4: main wiring, bare twins
-declare ptr @malloc(i64)'`
+declare ptr @malloci64'`
 llTxtHeader : [0 59 32 83 105 103 110 45 119 114 105 116 116 101 110 32 76 76 86 77 32 101 109 105 116 116 101 114 44 32 115 108 105 99 101 32 52 58 32 109 97 105 110 32 119 105 114 105 110 103 44 32 98 97 114 101 32 116 119 105 110 115 10 100 101 99 108 97 114 101 32 112 116 114 32 64 109 97 108 108 111 99 40 105 54 52 41 10]
 
 `'define { i64, i1 } @sign.'`
@@ -453,7 +453,7 @@ llTxtRtA51 : [0 32 32 114 101 116 32 112 116 114 32 37 110 112 10]
 llTxtRtA52 : [0 125 10]
 
 `runtime helper llTxtRtAppend: 行ごとの定数を平衡に繋ぐ`
-llTxtRtAppend : (llCat (llCat (llCat (llCat (llCat llTxtRtA0 (llCat llTxtRtA1 llTxtRtA2)) (llCat llTxtRtA3 (llCat llTxtRtA4 llTxtRtA5))) (llCat (llCat llTxtRtA6 (llCat llTxtRtA7 llTxtRtA8)) (llCat (llCat llTxtRtA9 llTxtRtA10) (llCat llTxtRtA11 llTxtRtA12)))) (llCat (llCat (llCat llTxtRtA13 (llCat llTxtRtA14 llTxtRtA15)) (llCat llTxtRtA16 (llCat llTxtRtA17 llTxtRtA18))) (llCat (llCat llTxtRtA19 (llCat llTxtRtA20 llTxtRtA21)) (llCat (llCat llTxtRtA22 llTxtRtA23) (llCat llTxtRtA24 llTxtRtA25))))) (llCat (llCat (llCat (llCat llTxtRtA26 (llCat llTxtRtA27 llTxtRtA28)) (llCat llTxtRtA29 (llCat llTxtRtA30 llTxtRtA31))) (llCat (llCat llTxtRtA32 (llCat llTxtRtA33 llTxtRtA34)) (llCat (llCat llTxtRtA35 llTxtRtA36) (llCat llTxtRtA37 llTxtRtA38)))) (llCat (llCat (llCat llTxtRtA39 (llCat llTxtRtA40 llTxtRtA41)) (llCat (llCat llTxtRtA42 llTxtRtA43) (llCat llTxtRtA44 llTxtRtA45))) (llCat (llCat llTxtRtA46 (llCat llTxtRtA47 llTxtRtA48)) (llCat (llCat llTxtRtA49 llTxtRtA50) (llCat llTxtRtA51 llTxtRtA52))))))
+llTxtRtAppend :  llCat (llCat (llCat (llCat (llCat llTxtRtA0 (llCat llTxtRtA1 llTxtRtA2)) (llCat llTxtRtA3 (llCat llTxtRtA4 llTxtRtA5))) (llCat (llCat llTxtRtA6 (llCat llTxtRtA7 llTxtRtA8)) (llCat (llCat llTxtRtA9 llTxtRtA10) (llCat llTxtRtA11 llTxtRtA12)))) (llCat (llCat (llCat llTxtRtA13 (llCat llTxtRtA14 llTxtRtA15)) (llCat llTxtRtA16 (llCat llTxtRtA17 llTxtRtA18))) (llCat (llCat llTxtRtA19 (llCat llTxtRtA20 llTxtRtA21)) (llCat (llCat llTxtRtA22 llTxtRtA23) (llCat llTxtRtA24 llTxtRtA25))))) (llCat (llCat (llCat (llCat llTxtRtA26 (llCat llTxtRtA27 llTxtRtA28)) (llCat llTxtRtA29 (llCat llTxtRtA30 llTxtRtA31))) (llCat (llCat llTxtRtA32 (llCat llTxtRtA33 llTxtRtA34)) (llCat (llCat llTxtRtA35 llTxtRtA36) (llCat llTxtRtA37 llTxtRtA38)))) (llCat (llCat (llCat llTxtRtA39 (llCat llTxtRtA40 llTxtRtA41)) (llCat (llCat llTxtRtA42 llTxtRtA43) (llCat llTxtRtA44 llTxtRtA45))) (llCat (llCat llTxtRtA46 (llCat llTxtRtA47 llTxtRtA48)) (llCat (llCat llTxtRtA49 llTxtRtA50) (llCat llTxtRtA51 llTxtRtA52)))))
 
 `define { i64, i1 } @sign.rt.get(ptr %p, i64 %idx) {`
 llTxtRtGet0 : [0 100 101 102 105 110 101 32 123 32 105 54 52 44 32 105 49 32 125 32 64 115 105 103 110 46 114 116 46 103 101 116 40 112 116 114 32 37 112 44 32 105 54 52 32 37 105 100 120 41 32 123 10]
@@ -567,7 +567,7 @@ llTxtRtGet35 : [0 32 32 114 101 116 32 123 32 105 54 52 44 32 105 49 32 125 32 3
 llTxtRtGet36 : [0 125 10]
 
 `runtime helper llTxtRtGet: 行ごとの定数を平衡に繋ぐ`
-llTxtRtGet : (llCat (llCat (llCat (llCat (llCat llTxtRtGet0 llTxtRtGet1) (llCat llTxtRtGet2 llTxtRtGet3)) (llCat (llCat llTxtRtGet4 llTxtRtGet5) (llCat llTxtRtGet6 (llCat llTxtRtGet7 llTxtRtGet8)))) (llCat (llCat (llCat llTxtRtGet9 llTxtRtGet10) (llCat llTxtRtGet11 llTxtRtGet12)) (llCat (llCat llTxtRtGet13 llTxtRtGet14) (llCat llTxtRtGet15 (llCat llTxtRtGet16 llTxtRtGet17))))) (llCat (llCat (llCat (llCat llTxtRtGet18 llTxtRtGet19) (llCat llTxtRtGet20 llTxtRtGet21)) (llCat (llCat llTxtRtGet22 llTxtRtGet23) (llCat llTxtRtGet24 (llCat llTxtRtGet25 llTxtRtGet26)))) (llCat (llCat (llCat llTxtRtGet27 llTxtRtGet28) (llCat llTxtRtGet29 (llCat llTxtRtGet30 llTxtRtGet31))) (llCat (llCat llTxtRtGet32 llTxtRtGet33) (llCat llTxtRtGet34 (llCat llTxtRtGet35 llTxtRtGet36))))))
+llTxtRtGet :  llCat (llCat (llCat (llCat (llCat llTxtRtGet0 llTxtRtGet1) (llCat llTxtRtGet2 llTxtRtGet3)) (llCat (llCat llTxtRtGet4 llTxtRtGet5) (llCat llTxtRtGet6 (llCat llTxtRtGet7 llTxtRtGet8)))) (llCat (llCat (llCat llTxtRtGet9 llTxtRtGet10) (llCat llTxtRtGet11 llTxtRtGet12)) (llCat (llCat llTxtRtGet13 llTxtRtGet14) (llCat llTxtRtGet15 (llCat llTxtRtGet16 llTxtRtGet17))))) (llCat (llCat (llCat (llCat llTxtRtGet18 llTxtRtGet19) (llCat llTxtRtGet20 llTxtRtGet21)) (llCat (llCat llTxtRtGet22 llTxtRtGet23) (llCat llTxtRtGet24 (llCat llTxtRtGet25 llTxtRtGet26)))) (llCat (llCat (llCat llTxtRtGet27 llTxtRtGet28) (llCat llTxtRtGet29 (llCat llTxtRtGet30 llTxtRtGet31))) (llCat (llCat llTxtRtGet32 llTxtRtGet33) (llCat llTxtRtGet34 (llCat llTxtRtGet35 llTxtRtGet36)))))
 
 `define ptr @sign.rt.rest(ptr %p, i64 %from) {`
 llTxtRtRest0 : [0 100 101 102 105 110 101 32 112 116 114 32 64 115 105 103 110 46 114 116 46 114 101 115 116 40 112 116 114 32 37 112 44 32 105 54 52 32 37 102 114 111 109 41 32 123 10]
@@ -741,11 +741,11 @@ llTxtRtRest55 : [0 32 32 114 101 116 32 112 116 114 32 37 110 112 10]
 llTxtRtRest56 : [0 125 10]
 
 `runtime helper llTxtRtRest: 行ごとの定数を平衡に繋ぐ`
-llTxtRtRest : (llCat (llCat (llCat (llCat (llCat llTxtRtRest0 (llCat llTxtRtRest1 llTxtRtRest2)) (llCat (llCat llTxtRtRest3 llTxtRtRest4) (llCat llTxtRtRest5 llTxtRtRest6))) (llCat (llCat llTxtRtRest7 (llCat llTxtRtRest8 llTxtRtRest9)) (llCat (llCat llTxtRtRest10 llTxtRtRest11) (llCat llTxtRtRest12 llTxtRtRest13)))) (llCat (llCat (llCat llTxtRtRest14 (llCat llTxtRtRest15 llTxtRtRest16)) (llCat (llCat llTxtRtRest17 llTxtRtRest18) (llCat llTxtRtRest19 llTxtRtRest20))) (llCat (llCat llTxtRtRest21 (llCat llTxtRtRest22 llTxtRtRest23)) (llCat (llCat llTxtRtRest24 llTxtRtRest25) (llCat llTxtRtRest26 llTxtRtRest27))))) (llCat (llCat (llCat (llCat llTxtRtRest28 (llCat llTxtRtRest29 llTxtRtRest30)) (llCat (llCat llTxtRtRest31 llTxtRtRest32) (llCat llTxtRtRest33 llTxtRtRest34))) (llCat (llCat llTxtRtRest35 (llCat llTxtRtRest36 llTxtRtRest37)) (llCat (llCat llTxtRtRest38 llTxtRtRest39) (llCat llTxtRtRest40 llTxtRtRest41)))) (llCat (llCat (llCat llTxtRtRest42 (llCat llTxtRtRest43 llTxtRtRest44)) (llCat (llCat llTxtRtRest45 llTxtRtRest46) (llCat llTxtRtRest47 llTxtRtRest48))) (llCat (llCat (llCat llTxtRtRest49 llTxtRtRest50) (llCat llTxtRtRest51 llTxtRtRest52)) (llCat (llCat llTxtRtRest53 llTxtRtRest54) (llCat llTxtRtRest55 llTxtRtRest56))))))
+llTxtRtRest :  llCat (llCat (llCat (llCat (llCat llTxtRtRest0 (llCat llTxtRtRest1 llTxtRtRest2)) (llCat (llCat llTxtRtRest3 llTxtRtRest4) (llCat llTxtRtRest5 llTxtRtRest6))) (llCat (llCat llTxtRtRest7 (llCat llTxtRtRest8 llTxtRtRest9)) (llCat (llCat llTxtRtRest10 llTxtRtRest11) (llCat llTxtRtRest12 llTxtRtRest13)))) (llCat (llCat (llCat llTxtRtRest14 (llCat llTxtRtRest15 llTxtRtRest16)) (llCat (llCat llTxtRtRest17 llTxtRtRest18) (llCat llTxtRtRest19 llTxtRtRest20))) (llCat (llCat llTxtRtRest21 (llCat llTxtRtRest22 llTxtRtRest23)) (llCat (llCat llTxtRtRest24 llTxtRtRest25) (llCat llTxtRtRest26 llTxtRtRest27))))) (llCat (llCat (llCat (llCat llTxtRtRest28 (llCat llTxtRtRest29 llTxtRtRest30)) (llCat (llCat llTxtRtRest31 llTxtRtRest32) (llCat llTxtRtRest33 llTxtRtRest34))) (llCat (llCat llTxtRtRest35 (llCat llTxtRtRest36 llTxtRtRest37)) (llCat (llCat llTxtRtRest38 llTxtRtRest39) (llCat llTxtRtRest40 llTxtRtRest41)))) (llCat (llCat (llCat llTxtRtRest42 (llCat llTxtRtRest43 llTxtRtRest44)) (llCat (llCat llTxtRtRest45 llTxtRtRest46) (llCat llTxtRtRest47 llTxtRtRest48))) (llCat (llCat (llCat llTxtRtRest49 llTxtRtRest50) (llCat llTxtRtRest51 llTxtRtRest52)) (llCat (llCat llTxtRtRest53 llTxtRtRest54) (llCat llTxtRtRest55 llTxtRtRest56)))))
 
-`declare { i64, i1 } @llvm.sadd.with.overflow.i64(i64, i64)
-declare { i64, i1 } @llvm.ssub.with.overflow.i64(i64, i64)
-declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64)`
+`declare { i64, i1 } @llvm.sadd.with.overflow.i64i64, i64
+declare { i64, i1 } @llvm.ssub.with.overflow.i64i64, i64
+declare { i64, i1 } @llvm.smul.with.overflow.i64i64, i64`
 llTxtOverflowDecl : [0 100 101 99 108 97 114 101 32 123 32 105 54 52 44 32 105 49 32 125 32 64 108 108 118 109 46 115 97 100 100 46 119 105 116 104 46 111 118 101 114 102 108 111 119 46 105 54 52 40 105 54 52 44 32 105 54 52 41 10 100 101 99 108 97 114 101 32 123 32 105 54 52 44 32 105 49 32 125 32 64 108 108 118 109 46 115 115 117 98 46 119 105 116 104 46 111 118 101 114 102 108 111 119 46 105 54 52 40 105 54 52 44 32 105 54 52 41 10 100 101 99 108 97 114 101 32 123 32 105 54 52 44 32 105 49 32 125 32 64 108 108 118 109 46 115 109 117 108 46 119 105 116 104 46 111 118 101 114 102 108 111 119 46 105 54 52 40 105 54 52 44 32 105 54 52 41 10]
 
 `define ptr @sign.rt.range(i64 %start, i1 %sp, i64 %op, i64 %param, i1 %pp, i64 %end, i1 %ep, i64 %flags) {`
@@ -818,7 +818,7 @@ llTxtRtRange21 : [0 32 32 114 101 116 32 112 116 114 32 37 112 10]
 llTxtRtRange22 : [0 125 10]
 
 `runtime helper llTxtRtRange: 行ごとの定数を平衡に繋ぐ`
-llTxtRtRange : (llCat (llCat (llCat (llCat llTxtRtRange0 llTxtRtRange1) (llCat llTxtRtRange2 (llCat llTxtRtRange3 llTxtRtRange4))) (llCat (llCat llTxtRtRange5 (llCat llTxtRtRange6 llTxtRtRange7)) (llCat llTxtRtRange8 (llCat llTxtRtRange9 llTxtRtRange10)))) (llCat (llCat (llCat llTxtRtRange11 (llCat llTxtRtRange12 llTxtRtRange13)) (llCat llTxtRtRange14 (llCat llTxtRtRange15 llTxtRtRange16))) (llCat (llCat llTxtRtRange17 (llCat llTxtRtRange18 llTxtRtRange19)) (llCat llTxtRtRange20 (llCat llTxtRtRange21 llTxtRtRange22)))))
+llTxtRtRange :  llCat (llCat (llCat (llCat llTxtRtRange0 llTxtRtRange1) (llCat llTxtRtRange2 (llCat llTxtRtRange3 llTxtRtRange4))) (llCat (llCat llTxtRtRange5 (llCat llTxtRtRange6 llTxtRtRange7)) (llCat llTxtRtRange8 (llCat llTxtRtRange9 llTxtRtRange10)))) (llCat (llCat (llCat llTxtRtRange11 (llCat llTxtRtRange12 llTxtRtRange13)) (llCat llTxtRtRange14 (llCat llTxtRtRange15 llTxtRtRange16))) (llCat (llCat llTxtRtRange17 (llCat llTxtRtRange18 llTxtRtRange19)) (llCat llTxtRtRange20 (llCat llTxtRtRange21 llTxtRtRange22))))
 
 `define i1 @sign.rt.rcrossed(ptr %p, i64 %cur) {`
 llTxtRtRcrossed0 : [0 100 101 102 105 110 101 32 105 49 32 64 115 105 103 110 46 114 116 46 114 99 114 111 115 115 101 100 40 112 116 114 32 37 112 44 32 105 54 52 32 37 99 117 114 41 32 123 10]
@@ -911,7 +911,7 @@ llTxtRtRcrossed28 : [0 32 32 114 101 116 32 105 49 32 37 114 10]
 llTxtRtRcrossed29 : [0 125 10]
 
 `runtime helper llTxtRtRcrossed: 行ごとの定数を平衡に繋ぐ`
-llTxtRtRcrossed : (llCat (llCat (llCat (llCat llTxtRtRcrossed0 (llCat llTxtRtRcrossed1 llTxtRtRcrossed2)) (llCat (llCat llTxtRtRcrossed3 llTxtRtRcrossed4) (llCat llTxtRtRcrossed5 llTxtRtRcrossed6))) (llCat (llCat (llCat llTxtRtRcrossed7 llTxtRtRcrossed8) (llCat llTxtRtRcrossed9 llTxtRtRcrossed10)) (llCat (llCat llTxtRtRcrossed11 llTxtRtRcrossed12) (llCat llTxtRtRcrossed13 llTxtRtRcrossed14)))) (llCat (llCat (llCat llTxtRtRcrossed15 (llCat llTxtRtRcrossed16 llTxtRtRcrossed17)) (llCat (llCat llTxtRtRcrossed18 llTxtRtRcrossed19) (llCat llTxtRtRcrossed20 llTxtRtRcrossed21))) (llCat (llCat (llCat llTxtRtRcrossed22 llTxtRtRcrossed23) (llCat llTxtRtRcrossed24 llTxtRtRcrossed25)) (llCat (llCat llTxtRtRcrossed26 llTxtRtRcrossed27) (llCat llTxtRtRcrossed28 llTxtRtRcrossed29)))))
+llTxtRtRcrossed :  llCat (llCat (llCat (llCat llTxtRtRcrossed0 (llCat llTxtRtRcrossed1 llTxtRtRcrossed2)) (llCat (llCat llTxtRtRcrossed3 llTxtRtRcrossed4) (llCat llTxtRtRcrossed5 llTxtRtRcrossed6))) (llCat (llCat (llCat llTxtRtRcrossed7 llTxtRtRcrossed8) (llCat llTxtRtRcrossed9 llTxtRtRcrossed10)) (llCat (llCat llTxtRtRcrossed11 llTxtRtRcrossed12) (llCat llTxtRtRcrossed13 llTxtRtRcrossed14)))) (llCat (llCat (llCat llTxtRtRcrossed15 (llCat llTxtRtRcrossed16 llTxtRtRcrossed17)) (llCat (llCat llTxtRtRcrossed18 llTxtRtRcrossed19) (llCat llTxtRtRcrossed20 llTxtRtRcrossed21))) (llCat (llCat (llCat llTxtRtRcrossed22 llTxtRtRcrossed23) (llCat llTxtRtRcrossed24 llTxtRtRcrossed25)) (llCat (llCat llTxtRtRcrossed26 llTxtRtRcrossed27) (llCat llTxtRtRcrossed28 llTxtRtRcrossed29))))
 
 `define { i64, i1 } @sign.rt.rnext(ptr %p, i64 %cur) {`
 llTxtRtRnext0 : [0 100 101 102 105 110 101 32 123 32 105 54 52 44 32 105 49 32 125 32 64 115 105 103 110 46 114 116 46 114 110 101 120 116 40 112 116 114 32 37 112 44 32 105 54 52 32 37 99 117 114 41 32 123 10]
@@ -1277,7 +1277,7 @@ llTxtRtRnext119 : [0 32 32 114 101 116 32 123 32 105 54 52 44 32 105 49 32 125 3
 llTxtRtRnext120 : [0 125 10]
 
 `runtime helper llTxtRtRnext: 行ごとの定数を平衡に繋ぐ`
-llTxtRtRnext : (llCat (llCat (llCat (llCat (llCat (llCat llTxtRtRnext0 (llCat llTxtRtRnext1 llTxtRtRnext2)) (llCat (llCat llTxtRtRnext3 llTxtRtRnext4) (llCat llTxtRtRnext5 llTxtRtRnext6))) (llCat (llCat (llCat llTxtRtRnext7 llTxtRtRnext8) (llCat llTxtRtRnext9 llTxtRtRnext10)) (llCat (llCat llTxtRtRnext11 llTxtRtRnext12) (llCat llTxtRtRnext13 llTxtRtRnext14)))) (llCat (llCat (llCat llTxtRtRnext15 (llCat llTxtRtRnext16 llTxtRtRnext17)) (llCat (llCat llTxtRtRnext18 llTxtRtRnext19) (llCat llTxtRtRnext20 llTxtRtRnext21))) (llCat (llCat (llCat llTxtRtRnext22 llTxtRtRnext23) (llCat llTxtRtRnext24 llTxtRtRnext25)) (llCat (llCat llTxtRtRnext26 llTxtRtRnext27) (llCat llTxtRtRnext28 llTxtRtRnext29))))) (llCat (llCat (llCat (llCat llTxtRtRnext30 (llCat llTxtRtRnext31 llTxtRtRnext32)) (llCat (llCat llTxtRtRnext33 llTxtRtRnext34) (llCat llTxtRtRnext35 llTxtRtRnext36))) (llCat (llCat (llCat llTxtRtRnext37 llTxtRtRnext38) (llCat llTxtRtRnext39 llTxtRtRnext40)) (llCat (llCat llTxtRtRnext41 llTxtRtRnext42) (llCat llTxtRtRnext43 llTxtRtRnext44)))) (llCat (llCat (llCat llTxtRtRnext45 (llCat llTxtRtRnext46 llTxtRtRnext47)) (llCat (llCat llTxtRtRnext48 llTxtRtRnext49) (llCat llTxtRtRnext50 llTxtRtRnext51))) (llCat (llCat (llCat llTxtRtRnext52 llTxtRtRnext53) (llCat llTxtRtRnext54 llTxtRtRnext55)) (llCat (llCat llTxtRtRnext56 llTxtRtRnext57) (llCat llTxtRtRnext58 llTxtRtRnext59)))))) (llCat (llCat (llCat (llCat (llCat llTxtRtRnext60 (llCat llTxtRtRnext61 llTxtRtRnext62)) (llCat (llCat llTxtRtRnext63 llTxtRtRnext64) (llCat llTxtRtRnext65 llTxtRtRnext66))) (llCat (llCat (llCat llTxtRtRnext67 llTxtRtRnext68) (llCat llTxtRtRnext69 llTxtRtRnext70)) (llCat (llCat llTxtRtRnext71 llTxtRtRnext72) (llCat llTxtRtRnext73 llTxtRtRnext74)))) (llCat (llCat (llCat llTxtRtRnext75 (llCat llTxtRtRnext76 llTxtRtRnext77)) (llCat (llCat llTxtRtRnext78 llTxtRtRnext79) (llCat llTxtRtRnext80 llTxtRtRnext81))) (llCat (llCat (llCat llTxtRtRnext82 llTxtRtRnext83) (llCat llTxtRtRnext84 llTxtRtRnext85)) (llCat (llCat llTxtRtRnext86 llTxtRtRnext87) (llCat llTxtRtRnext88 llTxtRtRnext89))))) (llCat (llCat (llCat (llCat llTxtRtRnext90 (llCat llTxtRtRnext91 llTxtRtRnext92)) (llCat (llCat llTxtRtRnext93 llTxtRtRnext94) (llCat llTxtRtRnext95 llTxtRtRnext96))) (llCat (llCat (llCat llTxtRtRnext97 llTxtRtRnext98) (llCat llTxtRtRnext99 llTxtRtRnext100)) (llCat (llCat llTxtRtRnext101 llTxtRtRnext102) (llCat llTxtRtRnext103 llTxtRtRnext104)))) (llCat (llCat (llCat (llCat llTxtRtRnext105 llTxtRtRnext106) (llCat llTxtRtRnext107 llTxtRtRnext108)) (llCat (llCat llTxtRtRnext109 llTxtRtRnext110) (llCat llTxtRtRnext111 llTxtRtRnext112))) (llCat (llCat (llCat llTxtRtRnext113 llTxtRtRnext114) (llCat llTxtRtRnext115 llTxtRtRnext116)) (llCat (llCat llTxtRtRnext117 llTxtRtRnext118) (llCat llTxtRtRnext119 llTxtRtRnext120)))))))
+llTxtRtRnext :  llCat (llCat (llCat (llCat (llCat (llCat llTxtRtRnext0 (llCat llTxtRtRnext1 llTxtRtRnext2)) (llCat (llCat llTxtRtRnext3 llTxtRtRnext4) (llCat llTxtRtRnext5 llTxtRtRnext6))) (llCat (llCat (llCat llTxtRtRnext7 llTxtRtRnext8) (llCat llTxtRtRnext9 llTxtRtRnext10)) (llCat (llCat llTxtRtRnext11 llTxtRtRnext12) (llCat llTxtRtRnext13 llTxtRtRnext14)))) (llCat (llCat (llCat llTxtRtRnext15 (llCat llTxtRtRnext16 llTxtRtRnext17)) (llCat (llCat llTxtRtRnext18 llTxtRtRnext19) (llCat llTxtRtRnext20 llTxtRtRnext21))) (llCat (llCat (llCat llTxtRtRnext22 llTxtRtRnext23) (llCat llTxtRtRnext24 llTxtRtRnext25)) (llCat (llCat llTxtRtRnext26 llTxtRtRnext27) (llCat llTxtRtRnext28 llTxtRtRnext29))))) (llCat (llCat (llCat (llCat llTxtRtRnext30 (llCat llTxtRtRnext31 llTxtRtRnext32)) (llCat (llCat llTxtRtRnext33 llTxtRtRnext34) (llCat llTxtRtRnext35 llTxtRtRnext36))) (llCat (llCat (llCat llTxtRtRnext37 llTxtRtRnext38) (llCat llTxtRtRnext39 llTxtRtRnext40)) (llCat (llCat llTxtRtRnext41 llTxtRtRnext42) (llCat llTxtRtRnext43 llTxtRtRnext44)))) (llCat (llCat (llCat llTxtRtRnext45 (llCat llTxtRtRnext46 llTxtRtRnext47)) (llCat (llCat llTxtRtRnext48 llTxtRtRnext49) (llCat llTxtRtRnext50 llTxtRtRnext51))) (llCat (llCat (llCat llTxtRtRnext52 llTxtRtRnext53) (llCat llTxtRtRnext54 llTxtRtRnext55)) (llCat (llCat llTxtRtRnext56 llTxtRtRnext57) (llCat llTxtRtRnext58 llTxtRtRnext59)))))) (llCat (llCat (llCat (llCat (llCat llTxtRtRnext60 (llCat llTxtRtRnext61 llTxtRtRnext62)) (llCat (llCat llTxtRtRnext63 llTxtRtRnext64) (llCat llTxtRtRnext65 llTxtRtRnext66))) (llCat (llCat (llCat llTxtRtRnext67 llTxtRtRnext68) (llCat llTxtRtRnext69 llTxtRtRnext70)) (llCat (llCat llTxtRtRnext71 llTxtRtRnext72) (llCat llTxtRtRnext73 llTxtRtRnext74)))) (llCat (llCat (llCat llTxtRtRnext75 (llCat llTxtRtRnext76 llTxtRtRnext77)) (llCat (llCat llTxtRtRnext78 llTxtRtRnext79) (llCat llTxtRtRnext80 llTxtRtRnext81))) (llCat (llCat (llCat llTxtRtRnext82 llTxtRtRnext83) (llCat llTxtRtRnext84 llTxtRtRnext85)) (llCat (llCat llTxtRtRnext86 llTxtRtRnext87) (llCat llTxtRtRnext88 llTxtRtRnext89))))) (llCat (llCat (llCat (llCat llTxtRtRnext90 (llCat llTxtRtRnext91 llTxtRtRnext92)) (llCat (llCat llTxtRtRnext93 llTxtRtRnext94) (llCat llTxtRtRnext95 llTxtRtRnext96))) (llCat (llCat (llCat llTxtRtRnext97 llTxtRtRnext98) (llCat llTxtRtRnext99 llTxtRtRnext100)) (llCat (llCat llTxtRtRnext101 llTxtRtRnext102) (llCat llTxtRtRnext103 llTxtRtRnext104)))) (llCat (llCat (llCat (llCat llTxtRtRnext105 llTxtRtRnext106) (llCat llTxtRtRnext107 llTxtRtRnext108)) (llCat (llCat llTxtRtRnext109 llTxtRtRnext110) (llCat llTxtRtRnext111 llTxtRtRnext112))) (llCat (llCat (llCat llTxtRtRnext113 llTxtRtRnext114) (llCat llTxtRtRnext115 llTxtRtRnext116)) (llCat (llCat llTxtRtRnext117 llTxtRtRnext118) (llCat llTxtRtRnext119 llTxtRtRnext120))))))
 
 `define { i64, i1 } @sign.rt.rget(ptr %p, i64 %idx) {`
 llTxtRtRget0 : [0 100 101 102 105 110 101 32 123 32 105 54 52 44 32 105 49 32 125 32 64 115 105 103 110 46 114 116 46 114 103 101 116 40 112 116 114 32 37 112 44 32 105 54 52 32 37 105 100 120 41 32 123 10]
@@ -1382,7 +1382,7 @@ llTxtRtRget32 : [0 32 32 114 101 116 32 123 32 105 54 52 44 32 105 49 32 125 32 
 llTxtRtRget33 : [0 125 10]
 
 `runtime helper llTxtRtRget: 行ごとの定数を平衡に繋ぐ`
-llTxtRtRget : (llCat (llCat (llCat (llCat (llCat llTxtRtRget0 llTxtRtRget1) (llCat llTxtRtRget2 llTxtRtRget3)) (llCat (llCat llTxtRtRget4 llTxtRtRget5) (llCat llTxtRtRget6 llTxtRtRget7))) (llCat (llCat (llCat llTxtRtRget8 llTxtRtRget9) (llCat llTxtRtRget10 llTxtRtRget11)) (llCat (llCat llTxtRtRget12 llTxtRtRget13) (llCat llTxtRtRget14 (llCat llTxtRtRget15 llTxtRtRget16))))) (llCat (llCat (llCat (llCat llTxtRtRget17 llTxtRtRget18) (llCat llTxtRtRget19 llTxtRtRget20)) (llCat (llCat llTxtRtRget21 llTxtRtRget22) (llCat llTxtRtRget23 llTxtRtRget24))) (llCat (llCat (llCat llTxtRtRget25 llTxtRtRget26) (llCat llTxtRtRget27 llTxtRtRget28)) (llCat (llCat llTxtRtRget29 llTxtRtRget30) (llCat llTxtRtRget31 (llCat llTxtRtRget32 llTxtRtRget33))))))
+llTxtRtRget :  llCat (llCat (llCat (llCat (llCat llTxtRtRget0 llTxtRtRget1) (llCat llTxtRtRget2 llTxtRtRget3)) (llCat (llCat llTxtRtRget4 llTxtRtRget5) (llCat llTxtRtRget6 llTxtRtRget7))) (llCat (llCat (llCat llTxtRtRget8 llTxtRtRget9) (llCat llTxtRtRget10 llTxtRtRget11)) (llCat (llCat llTxtRtRget12 llTxtRtRget13) (llCat llTxtRtRget14 (llCat llTxtRtRget15 llTxtRtRget16))))) (llCat (llCat (llCat (llCat llTxtRtRget17 llTxtRtRget18) (llCat llTxtRtRget19 llTxtRtRget20)) (llCat (llCat llTxtRtRget21 llTxtRtRget22) (llCat llTxtRtRget23 llTxtRtRget24))) (llCat (llCat (llCat llTxtRtRget25 llTxtRtRget26) (llCat llTxtRtRget27 llTxtRtRget28)) (llCat (llCat llTxtRtRget29 llTxtRtRget30) (llCat llTxtRtRget31 (llCat llTxtRtRget32 llTxtRtRget33)))))
 
 `define ptr @sign.rt.rrest(ptr %p, i64 %from) {`
 llTxtRtRrest0 : [0 100 101 102 105 110 101 32 112 116 114 32 64 115 105 103 110 46 114 116 46 114 114 101 115 116 40 112 116 114 32 37 112 44 32 105 54 52 32 37 102 114 111 109 41 32 123 10]
@@ -1502,7 +1502,7 @@ llTxtRtRrest37 : [0 32 32 114 101 116 32 112 116 114 32 110 117 108 108 10]
 llTxtRtRrest38 : [0 125 10]
 
 `runtime helper llTxtRtRrest: 行ごとの定数を平衡に繋ぐ`
-llTxtRtRrest : (llCat (llCat (llCat (llCat (llCat llTxtRtRrest0 llTxtRtRrest1) (llCat llTxtRtRrest2 llTxtRtRrest3)) (llCat (llCat llTxtRtRrest4 llTxtRtRrest5) (llCat llTxtRtRrest6 (llCat llTxtRtRrest7 llTxtRtRrest8)))) (llCat (llCat (llCat llTxtRtRrest9 llTxtRtRrest10) (llCat llTxtRtRrest11 (llCat llTxtRtRrest12 llTxtRtRrest13))) (llCat (llCat llTxtRtRrest14 llTxtRtRrest15) (llCat llTxtRtRrest16 (llCat llTxtRtRrest17 llTxtRtRrest18))))) (llCat (llCat (llCat (llCat llTxtRtRrest19 llTxtRtRrest20) (llCat llTxtRtRrest21 (llCat llTxtRtRrest22 llTxtRtRrest23))) (llCat (llCat llTxtRtRrest24 llTxtRtRrest25) (llCat llTxtRtRrest26 (llCat llTxtRtRrest27 llTxtRtRrest28)))) (llCat (llCat (llCat llTxtRtRrest29 llTxtRtRrest30) (llCat llTxtRtRrest31 (llCat llTxtRtRrest32 llTxtRtRrest33))) (llCat (llCat llTxtRtRrest34 llTxtRtRrest35) (llCat llTxtRtRrest36 (llCat llTxtRtRrest37 llTxtRtRrest38))))))
+llTxtRtRrest :  llCat (llCat (llCat (llCat (llCat llTxtRtRrest0 llTxtRtRrest1) (llCat llTxtRtRrest2 llTxtRtRrest3)) (llCat (llCat llTxtRtRrest4 llTxtRtRrest5) (llCat llTxtRtRrest6 (llCat llTxtRtRrest7 llTxtRtRrest8)))) (llCat (llCat (llCat llTxtRtRrest9 llTxtRtRrest10) (llCat llTxtRtRrest11 (llCat llTxtRtRrest12 llTxtRtRrest13))) (llCat (llCat llTxtRtRrest14 llTxtRtRrest15) (llCat llTxtRtRrest16 (llCat llTxtRtRrest17 llTxtRtRrest18))))) (llCat (llCat (llCat (llCat llTxtRtRrest19 llTxtRtRrest20) (llCat llTxtRtRrest21 (llCat llTxtRtRrest22 llTxtRtRrest23))) (llCat (llCat llTxtRtRrest24 llTxtRtRrest25) (llCat llTxtRtRrest26 (llCat llTxtRtRrest27 llTxtRtRrest28)))) (llCat (llCat (llCat llTxtRtRrest29 llTxtRtRrest30) (llCat llTxtRtRrest31 (llCat llTxtRtRrest32 llTxtRtRrest33))) (llCat (llCat llTxtRtRrest34 llTxtRtRrest35) (llCat llTxtRtRrest36 (llCat llTxtRtRrest37 llTxtRtRrest38)))))
 
 `  %isrange = icmp eq i64 %len, -1`
 llTxtRtGD0 : [0 32 32 37 105 115 114 97 110 103 101 32 61 32 105 99 109 112 32 101 113 32 105 54 52 32 37 108 101 110 44 32 45 49 10]
@@ -1610,7 +1610,7 @@ llTxtRtRstep19 : [0 32 32 114 101 116 32 112 116 114 32 37 110 112 10]
 llTxtRtRstep20 : [0 125 10]
 
 `runtime helper llTxtRtRstep: 行ごとの定数を平衡に繋ぐ`
-llTxtRtRstep : (llCat (llCat (llCat (llCat llTxtRtRstep0 llTxtRtRstep1) (llCat llTxtRtRstep2 (llCat llTxtRtRstep3 llTxtRtRstep4))) (llCat (llCat llTxtRtRstep5 llTxtRtRstep6) (llCat llTxtRtRstep7 (llCat llTxtRtRstep8 llTxtRtRstep9)))) (llCat (llCat (llCat llTxtRtRstep10 llTxtRtRstep11) (llCat llTxtRtRstep12 (llCat llTxtRtRstep13 llTxtRtRstep14))) (llCat (llCat llTxtRtRstep15 (llCat llTxtRtRstep16 llTxtRtRstep17)) (llCat llTxtRtRstep18 (llCat llTxtRtRstep19 llTxtRtRstep20)))))
+llTxtRtRstep :  llCat (llCat (llCat (llCat llTxtRtRstep0 llTxtRtRstep1) (llCat llTxtRtRstep2 (llCat llTxtRtRstep3 llTxtRtRstep4))) (llCat (llCat llTxtRtRstep5 llTxtRtRstep6) (llCat llTxtRtRstep7 (llCat llTxtRtRstep8 llTxtRtRstep9)))) (llCat (llCat (llCat llTxtRtRstep10 llTxtRtRstep11) (llCat llTxtRtRstep12 (llCat llTxtRtRstep13 llTxtRtRstep14))) (llCat (llCat llTxtRtRstep15 (llCat llTxtRtRstep16 llTxtRtRstep17)) (llCat llTxtRtRstep18 (llCat llTxtRtRstep19 llTxtRtRstep20))))
 
 `define ptr @sign.rt.rcap(ptr %p, i64 %end, i1 %ep) {`
 llTxtRtRcap0 : [0 100 101 102 105 110 101 32 112 116 114 32 64 115 105 103 110 46 114 116 46 114 99 97 112 40 112 116 114 32 37 112 44 32 105 54 52 32 37 101 110 100 44 32 105 49 32 37 101 112 41 32 123 10]
@@ -1694,7 +1694,7 @@ llTxtRtRcap25 : [0 32 32 114 101 116 32 112 116 114 32 37 110 112 10]
 llTxtRtRcap26 : [0 125 10]
 
 `runtime helper llTxtRtRcap: 行ごとの定数を平衡に繋ぐ`
-llTxtRtRcap : (llCat (llCat (llCat (llCat llTxtRtRcap0 (llCat llTxtRtRcap1 llTxtRtRcap2)) (llCat llTxtRtRcap3 (llCat llTxtRtRcap4 llTxtRtRcap5))) (llCat (llCat llTxtRtRcap6 (llCat llTxtRtRcap7 llTxtRtRcap8)) (llCat (llCat llTxtRtRcap9 llTxtRtRcap10) (llCat llTxtRtRcap11 llTxtRtRcap12)))) (llCat (llCat (llCat llTxtRtRcap13 (llCat llTxtRtRcap14 llTxtRtRcap15)) (llCat (llCat llTxtRtRcap16 llTxtRtRcap17) (llCat llTxtRtRcap18 llTxtRtRcap19))) (llCat (llCat llTxtRtRcap20 (llCat llTxtRtRcap21 llTxtRtRcap22)) (llCat (llCat llTxtRtRcap23 llTxtRtRcap24) (llCat llTxtRtRcap25 llTxtRtRcap26)))))
+llTxtRtRcap :  llCat (llCat (llCat (llCat llTxtRtRcap0 (llCat llTxtRtRcap1 llTxtRtRcap2)) (llCat llTxtRtRcap3 (llCat llTxtRtRcap4 llTxtRtRcap5))) (llCat (llCat llTxtRtRcap6 (llCat llTxtRtRcap7 llTxtRtRcap8)) (llCat (llCat llTxtRtRcap9 llTxtRtRcap10) (llCat llTxtRtRcap11 llTxtRtRcap12)))) (llCat (llCat (llCat llTxtRtRcap13 (llCat llTxtRtRcap14 llTxtRtRcap15)) (llCat (llCat llTxtRtRcap16 llTxtRtRcap17) (llCat llTxtRtRcap18 llTxtRtRcap19))) (llCat (llCat llTxtRtRcap20 (llCat llTxtRtRcap21 llTxtRtRcap22)) (llCat (llCat llTxtRtRcap23 llTxtRtRcap24) (llCat llTxtRtRcap25 llTxtRtRcap26))))
 
 llTxtRtStruct0 : [0 100 101 102 105 110 101 32 112 116 114 32 64 115 105 103 110 46 114 116 46 115 97 112 112 101 110 100 40 112 116 114 32 37 112 44 32 105 54 52 32 37 110 97 109 101 44 32 105 54 52 32 37 118 44 32 105 49 32 37 112 114 101 115 41 32 123 10]
 llTxtRtStruct1 : [0 101 110 116 114 121 58 10]
@@ -1881,7 +1881,7 @@ llTxtRtStruct181 : [0 100 111 110 101 58 10]
 llTxtRtStruct182 : [0 32 32 114 101 116 32 112 116 114 32 37 110 112 10]
 llTxtRtStruct183 : [0 125 10]
 `runtime helper llTxtRtStruct: 行ごとの定数を平衡に繋ぐ`
-llTxtRtStruct : (llCat (llCat (llCat (llCat (llCat (llCat (llCat llTxtRtStruct0 llTxtRtStruct1) (llCat llTxtRtStruct2 (llCat llTxtRtStruct3 llTxtRtStruct4))) (llCat (llCat llTxtRtStruct5 (llCat llTxtRtStruct6 llTxtRtStruct7)) (llCat llTxtRtStruct8 (llCat llTxtRtStruct9 llTxtRtStruct10)))) (llCat (llCat (llCat llTxtRtStruct11 (llCat llTxtRtStruct12 llTxtRtStruct13)) (llCat llTxtRtStruct14 (llCat llTxtRtStruct15 llTxtRtStruct16))) (llCat (llCat llTxtRtStruct17 (llCat llTxtRtStruct18 llTxtRtStruct19)) (llCat llTxtRtStruct20 (llCat llTxtRtStruct21 llTxtRtStruct22))))) (llCat (llCat (llCat (llCat llTxtRtStruct23 llTxtRtStruct24) (llCat llTxtRtStruct25 (llCat llTxtRtStruct26 llTxtRtStruct27))) (llCat (llCat llTxtRtStruct28 (llCat llTxtRtStruct29 llTxtRtStruct30)) (llCat llTxtRtStruct31 (llCat llTxtRtStruct32 llTxtRtStruct33)))) (llCat (llCat (llCat llTxtRtStruct34 (llCat llTxtRtStruct35 llTxtRtStruct36)) (llCat llTxtRtStruct37 (llCat llTxtRtStruct38 llTxtRtStruct39))) (llCat (llCat llTxtRtStruct40 (llCat llTxtRtStruct41 llTxtRtStruct42)) (llCat llTxtRtStruct43 (llCat llTxtRtStruct44 llTxtRtStruct45)))))) (llCat (llCat (llCat (llCat (llCat llTxtRtStruct46 llTxtRtStruct47) (llCat llTxtRtStruct48 (llCat llTxtRtStruct49 llTxtRtStruct50))) (llCat (llCat llTxtRtStruct51 (llCat llTxtRtStruct52 llTxtRtStruct53)) (llCat llTxtRtStruct54 (llCat llTxtRtStruct55 llTxtRtStruct56)))) (llCat (llCat (llCat llTxtRtStruct57 (llCat llTxtRtStruct58 llTxtRtStruct59)) (llCat llTxtRtStruct60 (llCat llTxtRtStruct61 llTxtRtStruct62))) (llCat (llCat llTxtRtStruct63 (llCat llTxtRtStruct64 llTxtRtStruct65)) (llCat llTxtRtStruct66 (llCat llTxtRtStruct67 llTxtRtStruct68))))) (llCat (llCat (llCat (llCat llTxtRtStruct69 llTxtRtStruct70) (llCat llTxtRtStruct71 (llCat llTxtRtStruct72 llTxtRtStruct73))) (llCat (llCat llTxtRtStruct74 (llCat llTxtRtStruct75 llTxtRtStruct76)) (llCat llTxtRtStruct77 (llCat llTxtRtStruct78 llTxtRtStruct79)))) (llCat (llCat (llCat llTxtRtStruct80 (llCat llTxtRtStruct81 llTxtRtStruct82)) (llCat llTxtRtStruct83 (llCat llTxtRtStruct84 llTxtRtStruct85))) (llCat (llCat llTxtRtStruct86 (llCat llTxtRtStruct87 llTxtRtStruct88)) (llCat llTxtRtStruct89 (llCat llTxtRtStruct90 llTxtRtStruct91))))))) (llCat (llCat (llCat (llCat (llCat (llCat llTxtRtStruct92 llTxtRtStruct93) (llCat llTxtRtStruct94 (llCat llTxtRtStruct95 llTxtRtStruct96))) (llCat (llCat llTxtRtStruct97 (llCat llTxtRtStruct98 llTxtRtStruct99)) (llCat llTxtRtStruct100 (llCat llTxtRtStruct101 llTxtRtStruct102)))) (llCat (llCat (llCat llTxtRtStruct103 (llCat llTxtRtStruct104 llTxtRtStruct105)) (llCat llTxtRtStruct106 (llCat llTxtRtStruct107 llTxtRtStruct108))) (llCat (llCat llTxtRtStruct109 (llCat llTxtRtStruct110 llTxtRtStruct111)) (llCat llTxtRtStruct112 (llCat llTxtRtStruct113 llTxtRtStruct114))))) (llCat (llCat (llCat (llCat llTxtRtStruct115 llTxtRtStruct116) (llCat llTxtRtStruct117 (llCat llTxtRtStruct118 llTxtRtStruct119))) (llCat (llCat llTxtRtStruct120 (llCat llTxtRtStruct121 llTxtRtStruct122)) (llCat llTxtRtStruct123 (llCat llTxtRtStruct124 llTxtRtStruct125)))) (llCat (llCat (llCat llTxtRtStruct126 (llCat llTxtRtStruct127 llTxtRtStruct128)) (llCat llTxtRtStruct129 (llCat llTxtRtStruct130 llTxtRtStruct131))) (llCat (llCat llTxtRtStruct132 (llCat llTxtRtStruct133 llTxtRtStruct134)) (llCat llTxtRtStruct135 (llCat llTxtRtStruct136 llTxtRtStruct137)))))) (llCat (llCat (llCat (llCat (llCat llTxtRtStruct138 llTxtRtStruct139) (llCat llTxtRtStruct140 (llCat llTxtRtStruct141 llTxtRtStruct142))) (llCat (llCat llTxtRtStruct143 (llCat llTxtRtStruct144 llTxtRtStruct145)) (llCat llTxtRtStruct146 (llCat llTxtRtStruct147 llTxtRtStruct148)))) (llCat (llCat (llCat llTxtRtStruct149 (llCat llTxtRtStruct150 llTxtRtStruct151)) (llCat llTxtRtStruct152 (llCat llTxtRtStruct153 llTxtRtStruct154))) (llCat (llCat llTxtRtStruct155 (llCat llTxtRtStruct156 llTxtRtStruct157)) (llCat llTxtRtStruct158 (llCat llTxtRtStruct159 llTxtRtStruct160))))) (llCat (llCat (llCat (llCat llTxtRtStruct161 llTxtRtStruct162) (llCat llTxtRtStruct163 (llCat llTxtRtStruct164 llTxtRtStruct165))) (llCat (llCat llTxtRtStruct166 (llCat llTxtRtStruct167 llTxtRtStruct168)) (llCat llTxtRtStruct169 (llCat llTxtRtStruct170 llTxtRtStruct171)))) (llCat (llCat (llCat llTxtRtStruct172 (llCat llTxtRtStruct173 llTxtRtStruct174)) (llCat llTxtRtStruct175 (llCat llTxtRtStruct176 llTxtRtStruct177))) (llCat (llCat llTxtRtStruct178 (llCat llTxtRtStruct179 llTxtRtStruct180)) (llCat llTxtRtStruct181 (llCat llTxtRtStruct182 llTxtRtStruct183))))))))
+llTxtRtStruct :  llCat (llCat (llCat (llCat (llCat (llCat (llCat llTxtRtStruct0 llTxtRtStruct1) (llCat llTxtRtStruct2 (llCat llTxtRtStruct3 llTxtRtStruct4))) (llCat (llCat llTxtRtStruct5 (llCat llTxtRtStruct6 llTxtRtStruct7)) (llCat llTxtRtStruct8 (llCat llTxtRtStruct9 llTxtRtStruct10)))) (llCat (llCat (llCat llTxtRtStruct11 (llCat llTxtRtStruct12 llTxtRtStruct13)) (llCat llTxtRtStruct14 (llCat llTxtRtStruct15 llTxtRtStruct16))) (llCat (llCat llTxtRtStruct17 (llCat llTxtRtStruct18 llTxtRtStruct19)) (llCat llTxtRtStruct20 (llCat llTxtRtStruct21 llTxtRtStruct22))))) (llCat (llCat (llCat (llCat llTxtRtStruct23 llTxtRtStruct24) (llCat llTxtRtStruct25 (llCat llTxtRtStruct26 llTxtRtStruct27))) (llCat (llCat llTxtRtStruct28 (llCat llTxtRtStruct29 llTxtRtStruct30)) (llCat llTxtRtStruct31 (llCat llTxtRtStruct32 llTxtRtStruct33)))) (llCat (llCat (llCat llTxtRtStruct34 (llCat llTxtRtStruct35 llTxtRtStruct36)) (llCat llTxtRtStruct37 (llCat llTxtRtStruct38 llTxtRtStruct39))) (llCat (llCat llTxtRtStruct40 (llCat llTxtRtStruct41 llTxtRtStruct42)) (llCat llTxtRtStruct43 (llCat llTxtRtStruct44 llTxtRtStruct45)))))) (llCat (llCat (llCat (llCat (llCat llTxtRtStruct46 llTxtRtStruct47) (llCat llTxtRtStruct48 (llCat llTxtRtStruct49 llTxtRtStruct50))) (llCat (llCat llTxtRtStruct51 (llCat llTxtRtStruct52 llTxtRtStruct53)) (llCat llTxtRtStruct54 (llCat llTxtRtStruct55 llTxtRtStruct56)))) (llCat (llCat (llCat llTxtRtStruct57 (llCat llTxtRtStruct58 llTxtRtStruct59)) (llCat llTxtRtStruct60 (llCat llTxtRtStruct61 llTxtRtStruct62))) (llCat (llCat llTxtRtStruct63 (llCat llTxtRtStruct64 llTxtRtStruct65)) (llCat llTxtRtStruct66 (llCat llTxtRtStruct67 llTxtRtStruct68))))) (llCat (llCat (llCat (llCat llTxtRtStruct69 llTxtRtStruct70) (llCat llTxtRtStruct71 (llCat llTxtRtStruct72 llTxtRtStruct73))) (llCat (llCat llTxtRtStruct74 (llCat llTxtRtStruct75 llTxtRtStruct76)) (llCat llTxtRtStruct77 (llCat llTxtRtStruct78 llTxtRtStruct79)))) (llCat (llCat (llCat llTxtRtStruct80 (llCat llTxtRtStruct81 llTxtRtStruct82)) (llCat llTxtRtStruct83 (llCat llTxtRtStruct84 llTxtRtStruct85))) (llCat (llCat llTxtRtStruct86 (llCat llTxtRtStruct87 llTxtRtStruct88)) (llCat llTxtRtStruct89 (llCat llTxtRtStruct90 llTxtRtStruct91))))))) (llCat (llCat (llCat (llCat (llCat (llCat llTxtRtStruct92 llTxtRtStruct93) (llCat llTxtRtStruct94 (llCat llTxtRtStruct95 llTxtRtStruct96))) (llCat (llCat llTxtRtStruct97 (llCat llTxtRtStruct98 llTxtRtStruct99)) (llCat llTxtRtStruct100 (llCat llTxtRtStruct101 llTxtRtStruct102)))) (llCat (llCat (llCat llTxtRtStruct103 (llCat llTxtRtStruct104 llTxtRtStruct105)) (llCat llTxtRtStruct106 (llCat llTxtRtStruct107 llTxtRtStruct108))) (llCat (llCat llTxtRtStruct109 (llCat llTxtRtStruct110 llTxtRtStruct111)) (llCat llTxtRtStruct112 (llCat llTxtRtStruct113 llTxtRtStruct114))))) (llCat (llCat (llCat (llCat llTxtRtStruct115 llTxtRtStruct116) (llCat llTxtRtStruct117 (llCat llTxtRtStruct118 llTxtRtStruct119))) (llCat (llCat llTxtRtStruct120 (llCat llTxtRtStruct121 llTxtRtStruct122)) (llCat llTxtRtStruct123 (llCat llTxtRtStruct124 llTxtRtStruct125)))) (llCat (llCat (llCat llTxtRtStruct126 (llCat llTxtRtStruct127 llTxtRtStruct128)) (llCat llTxtRtStruct129 (llCat llTxtRtStruct130 llTxtRtStruct131))) (llCat (llCat llTxtRtStruct132 (llCat llTxtRtStruct133 llTxtRtStruct134)) (llCat llTxtRtStruct135 (llCat llTxtRtStruct136 llTxtRtStruct137)))))) (llCat (llCat (llCat (llCat (llCat llTxtRtStruct138 llTxtRtStruct139) (llCat llTxtRtStruct140 (llCat llTxtRtStruct141 llTxtRtStruct142))) (llCat (llCat llTxtRtStruct143 (llCat llTxtRtStruct144 llTxtRtStruct145)) (llCat llTxtRtStruct146 (llCat llTxtRtStruct147 llTxtRtStruct148)))) (llCat (llCat (llCat llTxtRtStruct149 (llCat llTxtRtStruct150 llTxtRtStruct151)) (llCat llTxtRtStruct152 (llCat llTxtRtStruct153 llTxtRtStruct154))) (llCat (llCat llTxtRtStruct155 (llCat llTxtRtStruct156 llTxtRtStruct157)) (llCat llTxtRtStruct158 (llCat llTxtRtStruct159 llTxtRtStruct160))))) (llCat (llCat (llCat (llCat llTxtRtStruct161 llTxtRtStruct162) (llCat llTxtRtStruct163 (llCat llTxtRtStruct164 llTxtRtStruct165))) (llCat (llCat llTxtRtStruct166 (llCat llTxtRtStruct167 llTxtRtStruct168)) (llCat llTxtRtStruct169 (llCat llTxtRtStruct170 llTxtRtStruct171)))) (llCat (llCat (llCat llTxtRtStruct172 (llCat llTxtRtStruct173 llTxtRtStruct174)) (llCat llTxtRtStruct175 (llCat llTxtRtStruct176 llTxtRtStruct177))) (llCat (llCat llTxtRtStruct178 (llCat llTxtRtStruct179 llTxtRtStruct180)) (llCat llTxtRtStruct181 (llCat llTxtRtStruct182 llTxtRtStruct183)))))))
 
 `'call ptr @sign.rt.append(ptr '`
 llTxtCallAppend : [0 99 97 108 108 32 112 116 114 32 64 115 105 103 110 46 114 116 46 97 112 112 101 110 100 40 112 116 114 32]
@@ -1965,29 +1965,29 @@ llTxtBareNote : [0 58 32 112 114 101 115 101 110 99 101 32 112 114 111 118 101 1
 
 `一時変数の参照 %t<n>`
 llTempRef : n ?
-	llCat llTxtTemp (llDec n)
+	llCat llTxtTemp  llDec n
 
 `命令1行: 2字下げ %t<n> = <右辺> (右辺は改行まで含む)`
 llInst : n [~rhs] ?
-	llCat (llCat (llCat (llCat llTxtIndent llTxtTemp) (llDec n)) llTxtEq) rhs
+	llCat  llCat  llCat  llCat llTxtIndent llTxtTemp  llDec n  llTxtEq  rhs
 
 `ラベルの参照: -1 は entry、それ以外は %b<n>`
 llLabRef : lab ?
 	lab < 0 : llTxtEntryRef
-	llCat llTxtLabRef (llDec lab)
+	llCat llTxtLabRef  llDec lab
 
 llLabDef : lab ?
-	llCat (llCat llTxtLabDefPrefix (llDec lab)) llTxtLabDefSuffix
+	llCat  llCat llTxtLabDefPrefix (llDec lab)  llTxtLabDefSuffix
 
 llBrText : lab ?
-	llCat (llCat llTxtBr (llLabRef lab)) llTxtNl
+	llCat  llCat llTxtBr (llLabRef lab)  llTxtNl
 
 llBrCondText : [~p] lab1 lab2 ?
-	llCat (llCat (llCat (llCat llTxtBrCond p) (llCat llTxtLabelSep (llLabRef lab1))) (llCat llTxtLabelSep (llLabRef lab2))) llTxtNl
+	llCat  llCat (llCat (llCat llTxtBrCond p) (llCat llTxtLabelSep (llLabRef lab1))) (llCat llTxtLabelSep (llLabRef lab2))  llTxtNl
 
 `phi の項目1つ: [<被演算子>, <ラベル参照>]`
 llPhiEntry : [~o] lab ?
-	llCat (llCat (llCat llTxtPhiOpen o) (llCat llTxtPhiMid (llLabRef lab))) llTxtPhiClose
+	llCat  llCat (llCat llTxtPhiOpen o) (llCat llTxtPhiMid (llLabRef lab))  llTxtPhiClose
 
 `phi 項目の並びに1つ足す`
 llPhiAdd : [~acc] [~o] lab ?
@@ -2019,18 +2019,18 @@ llCtxMode : [[~env] [~sig] [~cand] [~dk] [~sk] [~kp] mode ~tl] ?
 	mode
 
 llSeatsOk : [~seats] ?
-	seats ' 1 : llSeatsOkStep (headC seats) (tailC seats)
+	seats ' 1 : llSeatsOkStep  headC seats  tailC seats
 	1
 
 llSeatsOkStep : [~seat] [~rest] ?
 	seat ' 0 = 2 : llSeatsOk rest
 	seat ' 0 = 28 : llSeatsOk rest
-	seat ' 0 = 14 & (llElemsOk (seat ' 1)) = 1 : llSeatsOk rest
+	seat ' 0 = 14 & llElemsOk seat ' 1 = 1 : llSeatsOk rest
 	0
 
 `括り座の要素: 名前が並び、~名前は最後だけ。空の括りと入れ子の括りはスライスの外`
 llElemsOk : [~elems] ?
-	elems ' 1 : llElemsOkStep (headC elems) (tailC elems)
+	elems ' 1 : llElemsOkStep  headC elems  tailC elems
 	0
 
 llElemsOkStep : [~el] [~rest] ?
@@ -2039,7 +2039,7 @@ llElemsOkStep : [~el] [~rest] ?
 	0
 
 llElemsOkRest : [~rest] ?
-	rest ' 1 : llElemsOkStep (headC rest) (tailC rest)
+	rest ' 1 : llElemsOkStep  headC rest  tailC rest
 	1
 
 llElemsOkEnd : [~rest] ?
@@ -2052,11 +2052,11 @@ llRegFind : [~reg] id ?
 	llRegFindGo reg id
 
 llRegFindGo : [~cell] id ?
-	cell ' 1 : llRegFindStep (headC cell) (tailC cell) id
+	cell ' 1 : llRegFindStep  headC cell  tailC cell  id
 	[0, 0 - 1, 0]
 
 llRegFindStep : [~entry] [~cell] id ?
-	(entry ' 0) = id : entry
+	entry ' 0 = id : entry
 	llRegFindGo cell id
 
 llRegKind : [id kind ~tl] ?
@@ -2066,20 +2066,20 @@ llRegKinds : [id [~kinds] ~tl] ?
 	kinds
 
 llDefKindOf : [~ctx] id ?
-	llRegKind (llRegFind (llCtxDefKinds ctx) id)
+	llRegKind  llRegFind (llCtxDefKinds ctx) id
 
 llSeatKindsOf : [~ctx] id ?
-	llRegKinds (llRegFind (llCtxSeatKinds ctx) id)
+	llRegKinds  llRegFind (llCtxSeatKinds ctx) id
 
 `座の種類表の項は [名前id, 座ごとの種類の cons, 座の cons, 0]。座そのものは既定値の判定と呼び側の割り当てに要る`
 llRegSeats : [id [~kinds] [~seats] ~tl] ?
 	seats
 
 llSeatsOf : [~ctx] id ?
-	llRegSeats (llRegFind (llCtxSeatKinds ctx) id)
+	llRegSeats  llRegFind (llCtxSeatKinds ctx) id
 
 llHasDefault : [~seats] ?
-	seats ' 1 : llHasDefaultStep (headC seats) (tailC seats)
+	seats ' 1 : llHasDefaultStep  headC seats  tailC seats
 	0
 
 llHasDefaultStep : [~seat] [~rest] ?
@@ -2092,7 +2092,7 @@ llAllDefault : [~seats] ?
 	0
 
 llAllDefaultGo : [~seats] ?
-	seats ' 1 : llAllDefaultStep (headC seats) (tailC seats)
+	seats ' 1 : llAllDefaultStep  headC seats  tailC seats
 	1
 
 llAllDefaultStep : [~seat] [~rest] ?
@@ -2103,18 +2103,18 @@ llEnvFind : [~env] id ?
 	llEnvFindGo env id
 
 llEnvFindGo : [~cell] id ?
-	cell ' 1 : llEnvFindStep (headC cell) (tailC cell) id
+	cell ' 1 : llEnvFindStep  headC cell  tailC cell  id
 	[0, 0 - 1, llEmpty, llEmpty, 0]
 
 llEnvFindStep : [~entry] [~cell] id ?
-	(entry ' 0) = id : entry
+	entry ' 0 = id : entry
 	llEnvFindGo cell id
 
 llEnvEntryKind : [id kind [~v] [~p] ~tl] ?
 	kind
 
 llEnvKindOf : [~env] id ?
-	llEnvEntryKind (llEnvFind env id)
+	llEnvEntryKind  llEnvFind env id
 
 `座の種類表: 先勝ち定義ごとに、座ごとの種類 (素の名前・既定値 0 / 括り 1) の cons と座の cons`
 llSeatKinds : [~defs] [~pats] ?
@@ -2125,14 +2125,14 @@ llSeatKindsGo : [~defs] [~pats] [~sk] [~seen] ?
 	sk
 
 llSeatKindsStep : [~d] [~p] [~defs] [~pats] [~sk] [~seen] ?
-	d ' 0 >= 1 & (llSeen seen (d ' 0)) = 0 : llSeatKindsGo defs pats (snoc sk [d ' 0, llSeatKindSeq p, p, 0]) (push seen (d ' 0))
+	d ' 0 >= 1 & (llSeen seen d ' 0) = 0 : llSeatKindsGo defs pats (snoc sk [d ' 0, llSeatKindSeq p, p, 0]) (push seen d ' 0)
 	llSeatKindsGo defs pats sk seen
 
 llSeatKindSeq : [~seats] ?
 	llSeatKindSeqGo seats 0
 
 llSeatKindSeqGo : [~seats] [~kinds] ?
-	seats ' 1 : llSeatKindSeqGo (tailC seats) (snocI kinds (llSeatKind (headC seats)))
+	seats ' 1 : llSeatKindSeqGo  tailC seats  snocI kinds (llSeatKind (headC seats))
 	kinds
 
 llSeatKind : [~seat] ?
@@ -2144,13 +2144,13 @@ llEnvKinds : [~seats] ?
 	llEnvKindsGo seats llEmpty
 
 llEnvKindsGo : [~seats] [~env] ?
-	seats ' 1 : llEnvKindsSeat (headC seats) (tailC seats) env
+	seats ' 1 : llEnvKindsSeat  headC seats  tailC seats  env
 	env
 
 llEnvKindsSeat : [~seat] [~rest] [~env] ?
-	seat ' 0 = 2 : llEnvKindsGo rest (snoc env [seat ' 1, 0, llEmpty, llEmpty, 1])
-	seat ' 0 = 28 : llEnvKindsGo rest (snoc env [seat ' 1, 0, llEmpty, llEmpty, 1])
-	seat ' 0 = 14 : llEnvKindsElems (seat ' 1) rest env
+	seat ' 0 = 2 : llEnvKindsGo rest  snoc env [seat ' 1, 0, llEmpty, llEmpty, 1]
+	seat ' 0 = 28 : llEnvKindsGo rest  snoc env [seat ' 1, 0, llEmpty, llEmpty, 1]
+	seat ' 0 = 14 : llEnvKindsElems seat ' 1 rest env
 	llEnvKindsGo rest env
 
 llEnvKindsElems : [~elems] [~rest] [~env] ?
@@ -2158,7 +2158,7 @@ llEnvKindsElems : [~elems] [~rest] [~env] ?
 	llEnvKindsGo rest env
 
 llEnvKindsElem : [~el] [~elems] [~rest] [~env] ?
-	llEnvKindsElems elems rest (snoc env [el ' 1, llElemKind el, llEmpty, llEmpty, 0])
+	llEnvKindsElems elems rest  snoc env [el ' 1, llElemKind el, llEmpty, llEmpty, 0]
 
 llElemKind : [~el] ?
 	el ' 0 = 13 : 1
@@ -2173,14 +2173,14 @@ llDkInit : [~defs] [~pats] [~dk] [~seen] ?
 	dk
 
 llDkInitStep : [~d] [~defs] [~pats] [~dk] [~seen] ?
-	d ' 0 >= 1 & (llSeen seen (d ' 0)) = 0 : llDkInit defs pats (snoc dk [d ' 0, 0, 0]) (push seen (d ' 0))
+	d ' 0 >= 1 & (llSeen seen d ' 0) = 0 : llDkInit defs pats (snoc dk [d ' 0, 0, 0]) (push seen d ' 0)
 	llDkInit defs pats dk seen
 
 llDefKindsGo : [~defs] [~pats] [~dk] rounds ?
 	llDefKindsStep defs pats dk rounds (llDkRound defs pats dk llEmpty llEmpty)
 
 llDefKindsStep : [~defs] [~pats] [~dk] rounds [~dk2] ?
-	(llDkEqual dk dk2) = 1 : dk2
+	llDkEqual dk dk2 = 1 : dk2
 	rounds <= 0 : dk2
 	llDefKindsGo defs pats dk2 (rounds - 1)
 
@@ -2189,20 +2189,20 @@ llDkRound : [~defs] [~pats] [~dk] [~dk2] [~seen] ?
 	dk2
 
 llDkRoundStep : [~d] [~p] [~defs] [~pats] [~dk] [~dk2] [~seen] ?
-	d ' 0 >= 1 & d ' 2 ' 0 >= 1 & (llSeen seen (d ' 0)) = 0 : llDkRound defs pats dk (snoc dk2 [d ' 0, llSynKind (d ' 2) (llEnvKinds p) dk, 0]) (push seen (d ' 0))
+	d ' 0 >= 1 & d ' 2 ' 0 >= 1 & (llSeen seen d ' 0) = 0 : llDkRound defs pats dk (snoc dk2 [d ' 0, llSynKind d ' 2 (llEnvKinds p) dk, 0]) (push seen d ' 0)
 	llDkRound defs pats dk dk2 seen
 
 llDkEqual : [~a] [~b] ?
 	llDkEqualGo a b
 
 llDkEqualGo : [~a] [~b] ?
-	a ' 1 & b ' 1 : llDkEqualStep (headC a) (headC b) (tailC a) (tailC b)
+	a ' 1 & b ' 1 : llDkEqualStep  headC a  headC b  tailC a  tailC b
 	a ' 1 : 0
 	b ' 1 : 0
 	1
 
 llDkEqualStep : [~ea] [~eb] [~a] [~b] ?
-	(ea ' 0) = (eb ' 0) & (ea ' 1) = (eb ' 1) : llDkEqualGo a b
+	ea ' 0 = eb ' 0 & ea ' 1 = eb ' 1 : llDkEqualGo a b
 	0
 
 `本体の形からの種類の見当: 構築・スライス・器の名前や呼び出しが器なら器`
@@ -2211,14 +2211,14 @@ llSynKind : [~tree] [~env] [~dk] ?
 	tree ' 0 = 27 : 0
 	tree ' 0 = 21 : 60
 	tree ' 0 = 19 : llSynRange tree env dk
-	tree ' 0 = 16 : llSynItems (tree ' 1) env dk
-	tree ' 0 = 5 : llSynGet (llSynKind (tree ' 1) env dk)
-	tree ' 0 = 6 : llSynKind (tree ' 1) env dk
-	tree ' 0 = 15 & (tree ' 1) ' 0 = 16 : llSynItems ((tree ' 1) ' 1) env dk
-	tree ' 0 = 15 : llSynKind (tree ' 1) env dk
-	tree ' 0 = 2 : llSynName (tree ' 1) env dk
-	tree ' 0 = 4 : llSynDefKind (tree ' 1) dk
-	tree ' 0 = 10 : llSynRows (tree ' 1) env dk 0
+	tree ' 0 = 16 : llSynItems tree ' 1 env dk
+	tree ' 0 = 5 : llSynGet  llSynKind tree ' 1 env dk
+	tree ' 0 = 6 : llSynKind tree ' 1 env dk
+	tree ' 0 = 15 & tree ' 1 ' 0 = 16 : llSynItems tree ' 1 ' 1 env dk
+	tree ' 0 = 15 : llSynKind tree ' 1 env dk
+	tree ' 0 = 2 : llSynName tree ' 1 env dk
+	tree ' 0 = 4 : llSynDefKind tree ' 1 dk
+	tree ' 0 = 10 : llSynRows tree ' 1 env dk 0
 	tree ' 0 = 8 : llSynLogic tree env dk
 	tree ' 0 = 9 : llSynLogic tree env dk
 	0
@@ -2228,7 +2228,7 @@ llSynRange : [~tree] [~env] [~dk] ?
 	1
 
 llSynName : id [~env] [~dk] ?
-	(llEnvKindOf env id) >= 0 : llEnvKindOf env id
+	llEnvKindOf env id >= 0 : llEnvKindOf env id
 	llSynDefKind id dk
 
 llSynDefKind : id [~dk] ?
@@ -2236,7 +2236,7 @@ llSynDefKind : id [~dk] ?
 	0
 
 llSynLogic : [~tree] [~env] [~dk] ?
-	llSynMax (llSynKind (tree ' 1) env dk) (llSynKind (tree ' 2) env dk)
+	llSynMax  llSynKind tree ' 1 env dk  llSynKind tree ' 2 env dk
 
 llSynGet : k ?
 	k = 50 : 0
@@ -2258,8 +2258,8 @@ llSynRows : [~rows] [~env] [~dk] acc ?
 	acc
 
 llSynRowStep : [~row] [~rest] [~env] [~dk] acc ?
-	row ' 0 = 11 : llSynRows rest env dk (llSynMax acc (llSynKind (row ' 2) env dk))
-	llSynRows rest env dk (llSynMax acc (llSynKind (row ' 1) env dk))
+	row ' 0 = 11 : llSynRows rest env dk  llSynMax acc (llSynKind row ' 2 env dk)
+	llSynRows rest env dk  llSynMax acc (llSynKind row ' 1 env dk)
 
 llSynMax : a b ?
 	a >= b : a
@@ -2269,9 +2269,9 @@ llSynMax : a b ?
 
 llKind : [~tree] [~ctx] ?
 	tree ' 0 = 1 : 0
-	tree ' 0 = 21 : llKindChar (tree ' 1)
+	tree ' 0 = 21 : llKindChar tree ' 1
 	tree ' 0 = 22 : 0
-	tree ' 0 = 2 : llKindName (tree ' 1) ctx
+	tree ' 0 = 2 : llKindName tree ' 1 ctx
 	tree ' 0 = 3 : llKindBin tree ctx
 	tree ' 0 = 4 : llKindCall tree ctx
 	tree ' 0 = 5 : llKindGet tree ctx
@@ -2279,7 +2279,7 @@ llKind : [~tree] [~ctx] ?
 	tree ' 0 = 7 : llKindCmp tree ctx
 	tree ' 0 = 8 : llKindLogic tree ctx
 	tree ' 0 = 9 : llKindLogic tree ctx
-	tree ' 0 = 10 : llKindRows (tree ' 1) ctx
+	tree ' 0 = 10 : llKindRows tree ' 1 ctx
 	tree ' 0 = 15 : llKindBracket tree ctx
 	tree ' 0 = 16 : llKindRow tree ctx
 	tree ' 0 = 19 : llKindRange tree ctx
@@ -2289,23 +2289,23 @@ llKind : [~tree] [~ctx] ?
 
 `構造体: 欄はスカラーか Char。手前の欄は後ろの欄から読める (兄弟参照)。自分・後ろの欄を読む形はスライスの外。欄名の重複は llDupFields (着地済み) が断る。種類は 50。兄弟環境と座の環境は joinList で繋ぐ (cat だと sibEnv の終端 0 が頭に残り、llEnvFind の歩きが座へ届かず、座の名前が入力に化ける)`
 llKindStruct : [~tree] [~ctx] ?
-	(llDupFields (tree ' 1) llEmpty) = 1 : 0 - 1
-	llKindFields (tree ' 1) ctx llEmpty
+	llDupFields tree ' 1 llEmpty = 1 : 0 - 1
+	llKindFields tree ' 1 ctx llEmpty
 
 llCtxWithEnv : [~ctx] [~env] ?
 	[env, llCtxSig ctx, llCtxCand ctx, llCtxDefKinds ctx, llCtxSeatKinds ctx, llCtxKp ctx, llCtxMode ctx, 0]
 
 `重複した欄名はスライスの外 (oracle では最後の定義が全部の座に入るが、sappend/sget は先勝ちで present な誤答になる)`
 llDupFields : [~fields] [~seen] ?
-	fields ' 1 : llDupFieldStep (headC fields) (tailC fields) seen
+	fields ' 1 : llDupFieldStep  headC fields  tailC fields  seen
 	0
 
 llDupFieldStep : [~field] [~rest] [~seen] ?
-	(llSeen seen (field ' 0)) = 1 : 1
-	llDupFields rest (push seen (field ' 0))
+	llSeen seen field ' 0 = 1 : 1
+	llDupFields rest  push seen field ' 0
 
 llFieldNames : [~fields] [~acc] ?
-	fields ' 1 : llFieldNames (tailC fields) (push acc ((headC fields) ' 0))
+	fields ' 1 : llFieldNames  tailC fields  push acc ((headC fields) ' 0)
 	acc
 
 llKindFields : [~fields] [~ctx] [~sibEnv] ?
@@ -2313,7 +2313,7 @@ llKindFields : [~fields] [~ctx] [~sibEnv] ?
 	50
 
 llKindFieldStep : [~field] [~rest] [~ctx] [~sibEnv] ?
-	(llMentions (field ' 1) (push (llFieldNames rest llEmpty) (field ' 0))) = 0 & (llKindFieldKind (llKind (field ' 1) (llCtxWithEnv ctx (joinList sibEnv (llCtxEnv ctx))))) >= 0 : llKindFields rest ctx (snoc sibEnv [(field ' 0), llKindFieldKind (llKind (field ' 1) (llCtxWithEnv ctx (joinList sibEnv (llCtxEnv ctx)))), llEmpty, llEmpty, 1])
+	(llMentions field ' 1 (push (llFieldNames rest llEmpty) field ' 0)) = 0 & (llKindFieldKind (llKind field ' 1 (llCtxWithEnv ctx (joinList sibEnv (llCtxEnv ctx))))) >= 0 : llKindFields rest ctx (snoc sibEnv [field ' 0, llKindFieldKind (llKind field ' 1 (llCtxWithEnv ctx (joinList sibEnv (llCtxEnv ctx)))), llEmpty, llEmpty, 1])
 	0 - 1
 
 llKindFieldKind : k ?
@@ -2323,57 +2323,57 @@ llKindFieldKind : k ?
 
 `木が欄名のどれかを名前として読むか (欄同士の参照はスライスの外)。呼び先の名前は読む側ではないので数えない`
 llMentions : [~tree] [~names] ?
-	tree ' 0 = 2 : llSeen names (tree ' 1)
-	tree ' 0 = 3 : llMentions2 (tree ' 2) (tree ' 3) names
-	tree ' 0 = 4 : llMentionsArgs (tree ' 2) names
-	tree ' 0 = 5 : llMentions (tree ' 1) names
-	tree ' 0 = 6 : llMentions (tree ' 1) names
-	tree ' 0 = 7 : llMentions2 (tree ' 2) (tree ' 3) names
-	tree ' 0 = 8 : llMentions2 (tree ' 1) (tree ' 2) names
-	tree ' 0 = 9 : llMentions2 (tree ' 1) (tree ' 2) names
-	tree ' 0 = 10 : llMentionsRows (tree ' 1) names
-	tree ' 0 = 15 : llMentions (tree ' 1) names
-	tree ' 0 = 16 : llMentionsArgs (tree ' 1) names
-	tree ' 0 = 19 : llMentions2 (tree ' 2) (tree ' 3) names
-	tree ' 0 = 26 : llMentionsFields (tree ' 1) names
-	tree ' 0 = 27 : llMentions (tree ' 1) names
+	tree ' 0 = 2 : llSeen names tree ' 1
+	tree ' 0 = 3 : llMentions2 tree ' 2 tree ' 3 names
+	tree ' 0 = 4 : llMentionsArgs tree ' 2 names
+	tree ' 0 = 5 : llMentions tree ' 1 names
+	tree ' 0 = 6 : llMentions tree ' 1 names
+	tree ' 0 = 7 : llMentions2 tree ' 2 tree ' 3 names
+	tree ' 0 = 8 : llMentions2 tree ' 1 tree ' 2 names
+	tree ' 0 = 9 : llMentions2 tree ' 1 tree ' 2 names
+	tree ' 0 = 10 : llMentionsRows tree ' 1 names
+	tree ' 0 = 15 : llMentions tree ' 1 names
+	tree ' 0 = 16 : llMentionsArgs tree ' 1 names
+	tree ' 0 = 19 : llMentions2 tree ' 2 tree ' 3 names
+	tree ' 0 = 26 : llMentionsFields tree ' 1 names
+	tree ' 0 = 27 : llMentions tree ' 1 names
 	0
 
 llMentions2 : [~a] [~b] [~names] ?
-	(llMentions a names) = 1 : 1
+	llMentions a names = 1 : 1
 	llMentions b names
 
 llMentionsArgs : [~args] [~names] ?
-	args ' 1 : llMentionsArgsStep (headC args) (tailC args) names
+	args ' 1 : llMentionsArgsStep  headC args  tailC args  names
 	0
 
 llMentionsArgsStep : [~arg] [~rest] [~names] ?
-	(llMentions arg names) = 1 : 1
+	llMentions arg names = 1 : 1
 	llMentionsArgs rest names
 
 llMentionsRows : [~rows] [~names] ?
-	rows ' 1 : llMentionsRowStep (headC rows) (tailC rows) names
+	rows ' 1 : llMentionsRowStep  headC rows  tailC rows  names
 	0
 
 llMentionsRowStep : [~row] [~rest] [~names] ?
-	row ' 0 = 11 : llMentionsRowJoin (llMentions2 (row ' 1) (row ' 2) names) rest names
-	llMentionsRowJoin (llMentions (row ' 1) names) rest names
+	row ' 0 = 11 : llMentionsRowJoin (llMentions2 row ' 1 row ' 2 names) rest names
+	llMentionsRowJoin (llMentions row ' 1 names) rest names
 
 llMentionsRowJoin : hit [~rest] [~names] ?
 	hit = 1 : 1
 	llMentionsRows rest names
 
 llMentionsFields : [~fields] [~names] ?
-	fields ' 1 : llMentionsFieldStep (headC fields) (tailC fields) names
+	fields ' 1 : llMentionsFieldStep  headC fields  tailC fields  names
 	0
 
 llMentionsFieldStep : [~field] [~rest] [~names] ?
-	(llMentions (field ' 1) names) = 1 : 1
+	llMentions field ' 1 names = 1 : 1
 	llMentionsFields rest names
 
 `名前 get: 対象が構造体 (種類 50) の時だけスカラー`
 llKindNameGet : [~tree] [~ctx] ?
-	(llKind (tree ' 1) ctx) = 50 : 0
+	llKind tree ' 1 ctx = 50 : 0
 	0 - 1
 
 `Char 字面: 符号位置として在れる値だけ種類60 (サロゲート域と範囲外はスライスの外)`
@@ -2389,7 +2389,7 @@ llKindName : id [~ctx] ?
 	0 - 1
 
 llKindBin : [~tree] [~ctx] ?
-	llBinKind (tree ' 1) (llKind (tree ' 2) ctx) (llKind (tree ' 3) ctx)
+	llBinKind tree ' 1 llKind tree ' 2 ctx llKind tree ' 3 ctx
 
 `Char の算術: + は片側 Char なら Char (両側 Char は数)、- は Char-数 が Char で Char-Char は数、* / % は数`
 llBinKind : op a b ?
@@ -2403,7 +2403,7 @@ llBinKind : op a b ?
 	0 - 1
 
 llKindCmp : [~tree] [~ctx] ?
-	llCmpKind (tree ' 1) (llKind (tree ' 2) ctx) (llKind (tree ' 3) ctx)
+	llCmpKind tree ' 1 llKind tree ' 2 ctx llKind tree ' 3 ctx
 
 `Char の比較: == / !== は同じ生まれ同士だけ、= / != は符号で比べ、大小は Char 同士か数同士だけ (混ぜた大小はオラクルも not-yet)。答えは左の種類`
 llCmpKind : opc a b ?
@@ -2413,14 +2413,14 @@ llCmpKind : opc a b ?
 	0 - 1
 
 llKindLogic : [~tree] [~ctx] ?
-	llKindLogicJoin (llKind (tree ' 1) ctx) (llKind (tree ' 2) ctx)
+	llKindLogicJoin  llKind tree ' 1 ctx  llKind tree ' 2 ctx
 
 llKindLogicJoin : a b ?
 	a >= 0 & a = b : a
 	0 - 1
 
 llKindGet : [~tree] [~ctx] ?
-	llKindGetGo (llKind (tree ' 1) ctx)
+	llKindGetGo  llKind tree ' 1 ctx
 
 llKindGetGo : k ?
 	k = 50 : 0
@@ -2429,7 +2429,7 @@ llKindGetGo : k ?
 	0 - 1
 
 llKindSlice : [~tree] [~ctx] ?
-	llKindSliceGo (llKind (tree ' 1) ctx)
+	llKindSliceGo  llKind tree ' 1 ctx
 
 llKindSliceGo : k ?
 	k = 50 : 50
@@ -2439,26 +2439,26 @@ llKindSliceGo : k ?
 
 `素の行: 入力の名前 (定義の無い名前) を含む行は、関数の入力の適用と区別が付かず、欠ければ圧縮されて種類が変わるのでスライスの外。括りの中の構築 [x 3] は器として入場する`
 llKindRow : [~tree] [~ctx] ?
-	(llRowHasInput (tree ' 1) ctx) = 0 : llKindConstruct tree ctx
+	llRowHasInput tree ' 1 ctx = 0 : llKindConstruct tree ctx
 	0 - 1
 
 llRowHasInput : [~items] [~ctx] ?
-	items ' 1 : llRowHasInputStep (headC items) (tailC items) ctx
+	items ' 1 : llRowHasInputStep  headC items  tailC items  ctx
 	0
 
 llRowHasInputStep : [~item] [~rest] [~ctx] ?
-	item ' 0 = 2 & (llEnvKindOf (llCtxEnv ctx) (item ' 1)) < 0 & (sigArity (llCtxSig ctx) (item ' 1)) < 0 : 1
+	item ' 0 = 2 & (llEnvKindOf (llCtxEnv ctx) item ' 1) < 0 & (sigArity (llCtxSig ctx) item ' 1) < 0 : 1
 	llRowHasInput rest ctx
 
 llKindBracket : [~tree] [~ctx] ?
-	(tree ' 1) ' 0 = 16 : llKindConstruct (tree ' 1) ctx
-	(tree ' 1) ' 0 = 19 : llKindRange (tree ' 1) ctx
-	llKind (tree ' 1) ctx
+	tree ' 1 ' 0 = 16 : llKindConstruct tree ' 1 ctx
+	tree ' 1 ' 0 = 19 : llKindRange tree ' 1 ctx
+	llKind tree ' 1 ctx
 
 `範囲: 有限 [a ~ b] / [a ~+ d ~ b]、開いた [a ~+ d] (終端なし)、終端が !_・座の値でも開いた進行として入場する (終端の presence が実行時に決める)。再刻み (範囲 ~+ d) と上限付け (範囲 ~ b) は左が器の種類の時だけ。開始が Char なら種類61 (生まれは記述子の旗に残る)`
 llKindRange : [~tree] [~ctx] ?
-	(tree ' 1) = 126 & ((llKind (tree ' 3) ctx) = 0 | (llKind (tree ' 3) ctx) = 60) : llKindRangeCap (tree ' 2) ctx
-	(llIsStepOp (tree ' 1)) = 1 & (llKind (tree ' 3) ctx) = 0 : llKindRangeStepped tree ctx
+	tree ' 1 = 126 & ((llKind tree ' 3 ctx) = 0 | (llKind tree ' 3 ctx) = 60) : llKindRangeCap tree ' 2 ctx
+	llIsStepOp tree ' 1 = 1 & llKind tree ' 3 ctx = 0 : llKindRangeStepped tree ctx
 	0 - 1
 
 llIsStepOp : op ?
@@ -2475,36 +2475,36 @@ llRangeKindOf : startKind ?
 
 llKindRangeCap : [~left] [~ctx] ?
 	left ' 0 = 19 : llKindRangeStep left ctx
-	left ' 0 = 15 & (left ' 1) ' 0 = 19 : llKindRange (left ' 1) ctx
+	left ' 0 = 15 & left ' 1 ' 0 = 19 : llKindRange left ' 1 ctx
 	left ' 0 = 15 : 0 - 1
 	left ' 0 = 2 : 0 - 1
 	left ' 0 = 5 : 0 - 1
 	left ' 0 = 6 : 0 - 1
-	(llKind left ctx) = 0 : 1
-	(llKind left ctx) = 60 : 61
+	llKind left ctx = 0 : 1
+	llKind left ctx = 60 : 61
 	0 - 1
 
 llKindRangeStepped : [~tree] [~ctx] ?
-	(tree ' 2) ' 0 = 15 : 0 - 1
-	(tree ' 2) ' 0 = 2 : 0 - 1
-	(tree ' 2) ' 0 = 5 : 0 - 1
-	(tree ' 2) ' 0 = 6 : 0 - 1
-	(llKind (tree ' 2) ctx) = 0 : 1
-	(llKind (tree ' 2) ctx) = 60 : 61
+	tree ' 2 ' 0 = 15 : 0 - 1
+	tree ' 2 ' 0 = 2 : 0 - 1
+	tree ' 2 ' 0 = 5 : 0 - 1
+	tree ' 2 ' 0 = 6 : 0 - 1
+	llKind tree ' 2 ctx = 0 : 1
+	llKind tree ' 2 ctx = 60 : 61
 	0 - 1
 
 llKindRangeRestep : [~left] [~ctx] ?
-	(llKind left ctx) = 1 : 1
-	(llKind left ctx) = 61 : 61
+	llKind left ctx = 1 : 1
+	llKind left ctx = 61 : 61
 	0 - 1
 
 llKindRangeStep : [~left] [~ctx] ?
-	(llIsStepOp (left ' 1)) = 1 & (llKind (left ' 3) ctx) = 0 & ((llKind (left ' 2) ctx) = 0 | (llKind (left ' 2) ctx) = 60) : llRangeKindOf (llKind (left ' 2) ctx)
+	(llIsStepOp left ' 1) = 1 & (llKind left ' 3 ctx) = 0 & ((llKind left ' 2 ctx) = 0 | (llKind left ' 2 ctx) = 60) : llRangeKindOf (llKind left ' 2 ctx)
 	0 - 1
 
 `構築: 要素は全部同じ深さ (入れ子の器も可、混ざるとスライスの外)。空の構築は深さ1の器の !_`
 llKindConstruct : [~tree] [~ctx] ?
-	llKindItems (tree ' 1) ctx
+	llKindItems tree ' 1 ctx
 
 llKindItems : [~items] [~ctx] ?
 	llKindItemsGo items ctx (0 - 2)
@@ -2519,17 +2519,17 @@ llKindItemsStep : [~item] [~rest] [~ctx] acc ?
 	0 - 1
 
 llKindCall : [~tree] [~ctx] ?
-	(llSeen (llCtxCand ctx) (tree ' 1)) = 1 & (countC (tree ' 2)) >= 1 & (countC (tree ' 2)) <= (sigArity (llCtxSig ctx) (tree ' 1)) : llKindCallGo tree ctx
+	(llSeen (llCtxCand ctx) tree ' 1) = 1 & (countC tree ' 2) >= 1 & (countC tree ' 2) <= (sigArity (llCtxSig ctx) tree ' 1) : llKindCallGo tree ctx
 	0 - 1
 
 llKindCallGo : [~tree] [~ctx] ?
-	(llHasDefault (llSeatsOf ctx (tree ' 1))) = 1 : llKindCallDefault tree ctx
-	(countC (tree ' 2)) = (sigArity (llCtxSig ctx) (tree ' 1)) : llKindArgs (tree ' 2) (llSeatKindsOf ctx (tree ' 1)) ctx (tree ' 1)
+	(llHasDefault (llSeatsOf ctx tree ' 1)) = 1 : llKindCallDefault tree ctx
+	(countC tree ' 2) = (sigArity (llCtxSig ctx) tree ' 1) : llKindArgs tree ' 2 (llSeatKindsOf ctx tree ' 1) ctx tree ' 1
 	0 - 1
 
 `既定値のある呼び先: 渡されなかった後ろの座は全部既定値座で、引数は全部スカラー (圧縮でどの座へ行ってもスカラーで揃う)`
 llKindCallDefault : [~tree] [~ctx] ?
-	(llMissingDefault (llSeatsOf ctx (tree ' 1)) (countC (tree ' 2)) 0) = 1 & (llKindsAllZero (llSeatKindsOf ctx (tree ' 1))) = 1 : llKindArgsScalar (tree ' 2) ctx (tree ' 1)
+	(llMissingDefault (llSeatsOf ctx tree ' 1) (countC tree ' 2) 0) = 1 & (llKindsAllZero (llSeatKindsOf ctx tree ' 1)) = 1 : llKindArgsScalar tree ' 2 ctx tree ' 1
 	0 - 1
 
 llMissingDefault : [~seats] count i ?
@@ -2537,12 +2537,12 @@ llMissingDefault : [~seats] count i ?
 	1
 
 llMissingDefaultStep : [~seat] [~rest] count i ?
-	i < count : llMissingDefault rest count (i + 1)
-	seat ' 0 = 28 : llMissingDefault rest count (i + 1)
+	i < count : llMissingDefault rest count i + 1
+	seat ' 0 = 28 : llMissingDefault rest count i + 1
 	0
 
 llKindsAllZero : [~kinds] ?
-	kinds ' 1 : llKindsAllZeroStep (headW kinds) (tailC kinds)
+	kinds ' 1 : llKindsAllZeroStep  headW kinds  tailC kinds
 	1
 
 llKindsAllZeroStep : k [~rest] ?
@@ -2554,7 +2554,7 @@ llKindArgsScalar : [~args] [~ctx] id ?
 	llDefKindOf ctx id
 
 llKindArgScalarStep : [~arg] [~rest] [~ctx] id ?
-	(llKind arg ctx) = 0 : llKindArgsScalar rest ctx id
+	llKind arg ctx = 0 : llKindArgsScalar rest ctx id
 	0 - 1
 
 llKindArgs : [~args] [~kinds] [~ctx] id ?
@@ -2562,7 +2562,7 @@ llKindArgs : [~args] [~kinds] [~ctx] id ?
 	llDefKindOf ctx id
 
 llKindArgStep : [~arg] [~rest] [~kinds] [~ctx] id ?
-	kinds ' 1 & ((llKind arg ctx) = (headW kinds) | ((headW kinds) = 1 & (arg ' 0) = 15 & (llKind arg ctx) = 0)) : llKindArgs rest (tailC kinds) ctx id
+	kinds ' 1 & ((llKind arg ctx) = (headW kinds) | ((headW kinds) = 1 & arg ' 0 = 15 & (llKind arg ctx) = 0)) : llKindArgs rest (tailC kinds) ctx id
 	0 - 1
 
 llKindRows : [~rows] [~ctx] ?
@@ -2575,11 +2575,11 @@ llKindRowsGo : [~rows] [~ctx] acc ?
 
 llKindRowStep : [~row] [~rest] [~ctx] acc ?
 	row ' 0 = 11 : llKindBranchRow row rest ctx acc
-	row ' 0 = 12 : llKindRowsGo rest ctx (llKindJoin acc (llKind (row ' 1) ctx))
+	row ' 0 = 12 : llKindRowsGo rest ctx  llKindJoin acc (llKind row ' 1 ctx)
 	0 - 1
 
 llKindBranchRow : [~row] [~rest] [~ctx] acc ?
-	(llKind (row ' 1) ctx) = 0 : llKindRowsGo rest ctx (llKindJoin acc (llKind (row ' 2) ctx))
+	(llKind row ' 1 ctx) = 0 : llKindRowsGo rest ctx (llKindJoin acc (llKind row ' 2 ctx))
 	0 - 1
 
 llKindJoin : acc k ?
@@ -2589,19 +2589,19 @@ llKindJoin : acc k ?
 
 `既定値の判定: 既定値のある定義は括り座と同居せず、座の名前が重ならず、既定値はスカラーで手前の座だけ読み、自分の定義を呼ばない (後ろの座を読む既定値は、受け側の前置きではまだ束縛が無いのでスライスの外)`
 llDefaultsOk : [~d] [~p] [~sig] [~cand] [~dk] [~sk] ?
-	(llHasDefault p) = 0 : 1
+	llHasDefault p = 0 : 1
 	llDefaultsWalk d p sig cand dk sk (llSeatNames p [0]) llEmpty [0]
 
 llSeatNames : [~seats] [~acc] ?
-	seats ' 1 : llSeatNamesStep (headC seats) (tailC seats) acc
+	seats ' 1 : llSeatNamesStep  headC seats  tailC seats  acc
 	acc
 
 llSeatNamesStep : [~seat] [~rest] [~acc] ?
-	seat ' 0 = 14 : llSeatNames rest (llElemNames (seat ' 1) acc)
-	llSeatNames rest (push acc (seat ' 1))
+	seat ' 0 = 14 : llSeatNames rest  llElemNames seat ' 1 acc
+	llSeatNames rest  push acc seat ' 1
 
 llElemNames : [~elems] [~acc] ?
-	elems ' 1 : llElemNames (tailC elems) (push acc ((headC elems) ' 1))
+	elems ' 1 : llElemNames  tailC elems  push acc ((headC elems) ' 1)
 	acc
 
 llDefaultsWalk : [~d] [~seats] [~sig] [~cand] [~dk] [~sk] [~allNames] [~env] [~bound] ?
@@ -2610,12 +2610,12 @@ llDefaultsWalk : [~d] [~seats] [~sig] [~cand] [~dk] [~sk] [~allNames] [~env] [~b
 
 llDefaultsSeat : [~d] [~seat] [~rest] [~sig] [~cand] [~dk] [~sk] [~allNames] [~env] [~bound] ?
 	seat ' 0 = 14 : 0
-	(indexOf bound (seat ' 1)) >= 1 : 0
+	indexOf bound seat ' 1 >= 1 : 0
 	seat ' 0 = 28 : llDefaultsDefault d seat rest sig cand dk sk allNames env bound
-	llDefaultsWalk d rest sig cand dk sk allNames (snoc env [seat ' 1, 0, llEmpty, llEmpty, 1]) (push bound (seat ' 1))
+	llDefaultsWalk d rest sig cand dk sk allNames (snoc env [seat ' 1, 0, llEmpty, llEmpty, 1]) (push bound seat ' 1)
 
 llDefaultsDefault : [~d] [~seat] [~rest] [~sig] [~cand] [~dk] [~sk] [~allNames] [~env] [~bound] ?
-	(llKind (seat ' 2) [env, sig, cand, dk, sk, llEmpty, 0]) = 0 & (llFreeOutside (refsWalk bound (seat ' 2) llEmpty) allNames bound (d ' 0)) = 0 : llDefaultsWalk d rest sig cand dk sk allNames (snoc env [seat ' 1, 0, llEmpty, llEmpty, 1]) (push bound (seat ' 1))
+	(llKind seat ' 2 [env, sig, cand, dk, sk, llEmpty, 0]) = 0 & (llFreeOutside (refsWalk bound seat ' 2 llEmpty) allNames bound d ' 0) = 0 : llDefaultsWalk d rest sig cand dk sk allNames (snoc env [seat ' 1, 0, llEmpty, llEmpty, 1]) (push bound seat ' 1)
 	0
 
 `既定値の自由名のうち、手前の座でない座の名前か自分の定義名があれば 1`
@@ -2625,7 +2625,7 @@ llFreeOutside : [~free] [~allNames] [~bound] selfId ?
 
 llFreeOutsideStep : id [~free] [~allNames] [~bound] selfId ?
 	id = selfId : 1
-	(indexOf allNames id) >= 1 & (indexOf bound id) < 1 : 1
+	indexOf allNames id >= 1 & indexOf bound id < 1 : 1
 	llFreeOutside free allNames bound selfId
 
 `出す候補の最大不動点: 座が素の名前か括りの先勝ち定義から始め、本体が候補の外を呼ぶ定義を落とし続ける`
@@ -2633,23 +2633,23 @@ llCandIds : [~defs] [~pats] [~sig] [~sk] [~dk] ?
 	llFixCand defs pats sig sk dk (llFirstIds defs pats llEmpty)
 
 llFirstIds : [~defs] [~pats] [~seen] ?
-	defs ' 1 : llFirstStep (headC defs) (headC pats) (tailC defs) (tailC pats) seen
+	defs ' 1 : llFirstStep  headC defs  headC pats  tailC defs  tailC pats  seen
 	seen
 
 llFirstStep : [~d] [~p] [~defs] [~pats] [~seen] ?
-	d ' 0 >= 1 & d ' 2 ' 0 >= 1 & (llSeen seen (d ' 0)) = 0 & (llSeatsOk p) = 1 : llFirstIds defs pats (push seen (d ' 0))
+	d ' 0 >= 1 & d ' 2 ' 0 >= 1 & (llSeen seen d ' 0) = 0 & llSeatsOk p = 1 : llFirstIds defs pats (push seen d ' 0)
 	llFirstIds defs pats seen
 
 llFixCand : [~defs] [~pats] [~sig] [~sk] [~dk] [~cand] ?
 	llFixStep defs pats sig sk dk cand (llFilterCand defs pats sig sk dk cand llEmpty)
 
 llFixStep : [~defs] [~pats] [~sig] [~sk] [~dk] [~cand] [~next] ?
-	(llCandEqual cand next) = 1 : cand
+	llCandEqual cand next = 1 : cand
 	llFixCand defs pats sig sk dk next
 
 `候補の集合が同じか (長さだけでは、落ちた定義と残った定義が入れ替わっても止まってしまう)`
 llCandEqual : [~a] [~b] ?
-	(len a) = (len b) & (llCandSubset a b) = 1 : 1
+	len a = len b & llCandSubset a b = 1 : 1
 	0
 
 llCandSubset : [~a] [~b] ?
@@ -2662,10 +2662,10 @@ llCandSubsetAt : [~a] [~b] i ?
 `cons の i 番目を語のまま取る (動的 get は mini では器を返すので使わない)`
 llNthW : [~cell] n ?
 	n = 0 : cell ' 0
-	llNthW (cell ' 1~) (n - 1)
+	llNthW cell ' 1~ (n - 1)
 
 llCandSubsetStep : [~a] [~b] i id ?
-	(llSeen b id) = 1 : llCandSubsetAt a b (i + 1)
+	llSeen b id = 1 : llCandSubsetAt a b i + 1
 	0
 
 llFilterCand : [~defs] [~pats] [~sig] [~sk] [~dk] [~cand] [~seen] ?
@@ -2674,20 +2674,20 @@ llFilterCand : [~defs] [~pats] [~sig] [~sk] [~dk] [~cand] [~seen] ?
 
 llFilterStep : [~d] [~p] [~defs] [~pats] [~sig] [~sk] [~dk] [~cand] [~seen] ?
 	d ' 0 < 1 | d ' 2 ' 0 < 1 : llFilterCand defs pats sig sk dk cand seen
-	(llSeen seen (d ' 0)) = 1 : llFilterCand defs pats sig sk dk cand seen
-	llFilterDef d p defs pats sig sk dk cand (push seen (d ' 0))
+	llSeen seen d ' 0 = 1 : llFilterCand defs pats sig sk dk cand seen
+	llFilterDef d p defs pats sig sk dk cand push seen d ' 0
 
 llFilterDef : [~d] [~p] [~defs] [~pats] [~sig] [~sk] [~dk] [~cand] [~seen] ?
-	(llSeen cand (d ' 0)) = 1 & (llSeatsOk p) = 1 & (llDefaultsOk d p sig cand dk sk) = 1 & (llKind (d ' 2) [llEnvKinds p, sig, cand, dk, sk, llEmpty, 0]) >= 0 : push (llFilterCand defs pats sig sk dk cand seen) (d ' 0)
+	(llSeen cand d ' 0) = 1 & (llSeatsOk p) = 1 & (llDefaultsOk d p sig cand dk sk) = 1 & (llKind d ' 2 [llEnvKinds p, sig, cand, dk, sk, llEmpty, 0]) >= 0 : push (llFilterCand defs pats sig sk dk cand seen) d ' 0
 	llFilterCand defs pats sig sk dk cand seen
 
 `==== 式の生成: [命令テキスト, 値の被演算子, presence の被演算子, 次の一時番号, 現在のラベル, 次のラベル, 種類] ====`
 
 llExpr : [~tree] [~ctx] n cur lab ?
-	tree ' 0 = 1 : [llEmpty, llDec (tree ' 1), llTxtTrue, n, cur, lab, 0]
-	tree ' 0 = 21 : [llEmpty, llDec (tree ' 1), llTxtTrue, n, cur, lab, 60]
+	tree ' 0 = 1 : [llEmpty, llDec tree ' 1, llTxtTrue, n, cur, lab, 0]
+	tree ' 0 = 21 : [llEmpty, llDec tree ' 1, llTxtTrue, n, cur, lab, 60]
 	tree ' 0 = 22 : [llEmpty, llTxtZero, llTxtFalse, n, cur, lab, 0]
-	tree ' 0 = 2 : llExprName (tree ' 1) ctx n cur lab
+	tree ' 0 = 2 : llExprName tree ' 1 ctx n cur lab
 	tree ' 0 = 3 : llExprBin tree ctx n cur lab
 	tree ' 0 = 4 : llExprCall tree ctx n cur lab
 	tree ' 0 = 5 : llExprGet tree ctx n cur lab
@@ -2697,34 +2697,34 @@ llExpr : [~tree] [~ctx] n cur lab ?
 	tree ' 0 = 9 : llExprLogic tree ctx n cur lab 9
 	tree ' 0 = 10 : llExprBlock tree ctx n cur lab
 	tree ' 0 = 15 : llExprBracket tree ctx n cur lab
-	tree ' 0 = 16 : llExprConstruct (tree ' 1) ctx n cur lab
+	tree ' 0 = 16 : llExprConstruct tree ' 1 ctx n cur lab
 	tree ' 0 = 19 : llExprRange tree ctx n cur lab
-	tree ' 0 = 26 : llExprStruct (tree ' 1) ctx n cur lab
+	tree ' 0 = 26 : llExprStruct tree ' 1 ctx n cur lab
 	tree ' 0 = 27 : llExprNameGet tree ctx n cur lab
-	llExpr (tree ' 1) ctx n cur lab
+	llExpr tree ' 1 ctx n cur lab
 
 llExprBracket : [~tree] [~ctx] n cur lab ?
-	(tree ' 1) ' 0 = 16 : llExprConstruct ((tree ' 1) ' 1) ctx n cur lab
-	(tree ' 1) ' 0 = 19 : llExprRange (tree ' 1) ctx n cur lab
-	llExpr (tree ' 1) ctx n cur lab
+	tree ' 1 ' 0 = 16 : llExprConstruct tree ' 1 ' 1 ctx n cur lab
+	tree ' 1 ' 0 = 19 : llExprRange tree ' 1 ctx n cur lab
+	llExpr tree ' 1 ctx n cur lab
 
 `範囲の生成: 有限・開いた・再刻み・上限付け。記述子の旗 (開いた=1、Charの生まれ=2) は @sign.rt.range の最後の引数で、終端の presence が無ければ開いた進行になる`
 llExprRange : [~tree] [~ctx] n cur lab ?
-	(tree ' 1) = 126 : llExprRangeCapCheck tree ctx n cur lab
-	(llIsStepOp (tree ' 1)) = 1 : llExprRangeStepCheck tree ctx n cur lab
+	tree ' 1 = 126 : llExprRangeCapCheck tree ctx n cur lab
+	llIsStepOp tree ' 1 = 1 : llExprRangeStepCheck tree ctx n cur lab
 	llRangeParam tree ctx (llKindRange tree ctx) (llExpr (llRangeStartTree tree) ctx n cur lab)
 
 llExprRangeCapCheck : [~tree] [~ctx] n cur lab ?
-	(llRangeIsCap (tree ' 2) ctx) = 1 : llExprRcap tree ctx n cur lab (llKindRange tree ctx)
+	llRangeIsCap tree ' 2 ctx = 1 : llExprRcap tree ctx n cur lab llKindRange tree ctx
 	llRangeParam tree ctx (llKindRange tree ctx) (llExpr (llRangeStartTree tree) ctx n cur lab)
 
 llExprRangeStepCheck : [~tree] [~ctx] n cur lab ?
-	(llRangeIsRestep (tree ' 2) ctx) = 1 : llExprRstep tree ctx n cur lab (llKindRange tree ctx)
+	llRangeIsRestep tree ' 2 ctx = 1 : llExprRstep tree ctx n cur lab llKindRange tree ctx
 	llRangeParam tree ctx (llKindRange tree ctx) (llExpr (llRangeStartTree tree) ctx n cur lab)
 
 llRangeIsCap : [~left] [~ctx] ?
 	left ' 0 = 19 : 0
-	left ' 0 = 15 & (left ' 1) ' 0 = 19 : 0
+	left ' 0 = 15 & left ' 1 ' 0 = 19 : 0
 	left ' 0 = 15 : 1
 	left ' 0 = 2 : 1
 	left ' 0 = 5 : 1
@@ -2739,48 +2739,48 @@ llRangeIsRestep : [~left] [~ctx] ?
 	0
 
 llExprRstep : [~tree] [~ctx] n cur lab kind ?
-	llRstepParam tree ctx kind (llExpr (tree ' 2) ctx n cur lab)
+	llRstepParam tree ctx kind llExpr tree ' 2 ctx n cur lab
 
 llRstepParam : [~tree] [~ctx] kind [[~lt] [~lv] [~lp] ln lcur llab ~tl] ?
-	llRstepFinish tree kind lt lv lp (llExpr (tree ' 3) ctx ln lcur llab)
+	llRstepFinish tree kind lt lv lp llExpr tree ' 3 ctx ln lcur llab
 
 llRstepFinish : [~tree] kind [~lt] [~lv] [~lp] [[~pt] [~pv] [~pp] pn pcur plab ~tl] ?
-	llRangePtrFinish kind (llCat (llCat (llCat lt pt) (llVesselPtrText (llVesselPtr lv lp pn))) (llCat3 (llInst (pn + 2) (llCat (llCat (llCat (llCat llTxtCallRstep (llVesselPtrOp (llVesselPtr lv lp pn))) llTxtComma) (llCat (llCat llTxtI64 (llDec (tree ' 1))) llTxtComma)) (llCat (llCat llTxtI64 pv) (llCat llTxtComma (llCat (llCat llTxtI1 pp) (llCat llTxtClose llTxtNl)))))) llEmpty)) (pn + 2) pcur plab
+	llRangePtrFinish kind (llCat (llCat (llCat lt pt) (llVesselPtrText (llVesselPtr lv lp pn))) (llCat3 (llInst (pn + 2) (llCat (llCat (llCat (llCat llTxtCallRstep (llVesselPtrOp (llVesselPtr lv lp pn))) llTxtComma) (llCat (llCat llTxtI64 (llDec tree ' 1)) llTxtComma)) (llCat (llCat llTxtI64 pv) (llCat llTxtComma (llCat (llCat llTxtI1 pp) (llCat llTxtClose llTxtNl)))))) llEmpty)) (pn + 2) pcur plab
 
 llExprRcap : [~tree] [~ctx] n cur lab kind ?
-	llRcapEnd tree ctx kind (llExpr (tree ' 2) ctx n cur lab)
+	llRcapEnd tree ctx kind llExpr tree ' 2 ctx n cur lab
 
 llRcapEnd : [~tree] [~ctx] kind [[~lt] [~lv] [~lp] ln lcur llab ~tl] ?
-	llRcapFinish tree kind lt lv lp (llExpr (tree ' 3) ctx ln lcur llab)
+	llRcapFinish tree kind lt lv lp llExpr tree ' 3 ctx ln lcur llab
 
 llRcapFinish : [~tree] kind [~lt] [~lv] [~lp] [[~et] [~ev] [~ep] en ecur elab ~tl] ?
 	llRangePtrFinish kind (llCat (llCat (llCat lt et) (llVesselPtrText (llVesselPtr lv lp en))) (llCat3 (llInst (en + 2) (llCat (llCat (llCat (llCat llTxtCallRcap (llVesselPtrOp (llVesselPtr lv lp en))) llTxtComma) (llCat (llCat llTxtI64 ev) llTxtComma)) (llCat (llCat llTxtI1 ep) (llCat llTxtClose llTxtNl)))) llEmpty)) (en + 2) ecur elab
 
 `記述子ポインタ %t<n> を対へ: [text, 値, presence, 次, cur, lab, 種類]`
 llRangePtrFinish : kind [~text] n cur lab ?
-	[llCat text (llCat (llInst (n + 1) (llCat (llCat llTxtPtrToInt (llTempRef n)) llTxtToI64)) (llInst (n + 2) (llCat (llCat (llCat llTxtIcmpNePtr (llTempRef n)) llTxtComma) (llCat llTxtNull llTxtNl)))), llTempRef (n + 1), llTempRef (n + 2), n + 3, cur, lab, kind]
+	[llCat text  llCat (llInst (n + 1) (llCat (llCat llTxtPtrToInt (llTempRef n)) llTxtToI64)) (llInst (n + 2) (llCat (llCat (llCat llTxtIcmpNePtr (llTempRef n)) llTxtComma) (llCat llTxtNull llTxtNl))), llTempRef  n + 1, llTempRef  n + 2, n + 3, cur, lab, kind]
 
 llRangeStartTree : [~tree] ?
-	(tree ' 2) ' 0 = 19 : (tree ' 2) ' 2
+	tree ' 2 ' 0 = 19 : tree ' 2 ' 2
 	tree ' 2
 
 llRangeOp : [~tree] ?
-	(tree ' 2) ' 0 = 19 : (tree ' 2) ' 1
+	tree ' 2 ' 0 = 19 : tree ' 2 ' 1
 	tree ' 1
 
 llRangeParam : [~tree] [~ctx] kind [[~st] [~sv] [~sp] sn scur slab ~tl] ?
-	(tree ' 1) = 126 & (tree ' 2) ' 0 = 19 : llRangeEnd tree ctx kind st sv sp (llExpr ((tree ' 2) ' 3) ctx sn scur slab)
-	(tree ' 1) = 126 : llRangeEnd tree ctx kind st sv sp [llEmpty, llTxtZero, llTxtTrue, sn, scur, slab, 0]
-	llRangeSteppedEnd tree ctx kind st sv sp (llExpr (tree ' 3) ctx sn scur slab)
+	tree ' 1 = 126 & tree ' 2 ' 0 = 19 : llRangeEnd tree ctx kind st sv sp llExpr tree ' 2 ' 3 ctx sn scur slab
+	tree ' 1 = 126 : llRangeEnd tree ctx kind st sv sp [llEmpty, llTxtZero, llTxtTrue, sn, scur, slab, 0]
+	llRangeSteppedEnd tree ctx kind st sv sp llExpr tree ' 3 ctx sn scur slab
 
 llRangeEnd : [~tree] [~ctx] kind [~st] [~sv] [~sp] [[~pt] [~pv] [~pp] pn pcur plab ~tl] ?
-	llRangeFinish tree kind st sv sp pt pv pp (llExpr (tree ' 3) ctx pn pcur plab)
+	llRangeFinish tree kind st sv sp pt pv pp llExpr tree ' 3 ctx pn pcur plab
 
 llRangeSteppedEnd : [~tree] [~ctx] kind [~st] [~sv] [~sp] [[~pt] [~pv] [~pp] pn pcur plab ~tl] ?
 	llRangeFinish tree kind st sv sp pt pv pp [llEmpty, llTxtZero, llTxtFalse, pn, pcur, plab, 0]
 
 llRangeCallText : [~sv] [~sp] op [~pv] [~pp] [~ev] [~ep] flags ?
-	llCat (llCat10 llTxtCallRange sv llTxtComma llTxtI1 sp llTxtComma llTxtI64 (llDec op) llTxtComma llTxtI64) (llCat (llCat9 pv llTxtComma llTxtI1 pp llTxtComma llTxtI64 ev llTxtComma llTxtI1) (llCat6 ep llTxtComma llTxtI64 (llDec flags) llTxtClose llTxtNl))
+	llCat  llCat10 llTxtCallRange sv llTxtComma llTxtI1 sp llTxtComma llTxtI64 (llDec op) llTxtComma llTxtI64  llCat (llCat9 pv llTxtComma llTxtI1 pp llTxtComma llTxtI64 ev llTxtComma llTxtI1) (llCat6 ep llTxtComma llTxtI64 (llDec flags) llTxtClose llTxtNl)
 
 llRangeFlags : kind ?
 	kind = 61 : 2
@@ -2798,43 +2798,43 @@ llExprNameEntry : id [~ctx] n cur lab [eid kind [~v] [~p] ~tl] ?
 	(sigArity (llCtxSig ctx) id) < 0 : llInputLoad id n cur lab
 	(sigArity (llCtxSig ctx) id) >= 1 & (llAllDefault (llSeatsOf ctx id)) = 1 : llCallFinish id (llDefKindOf ctx id) 0 [llEmpty, llVoidPairs (countC (llSeatsOf ctx id)), llTxtTrue, n, cur, lab, 0, llEmpty]
 	(llRegKind (llRegFind (llCtxKp ctx) id)) = 1 : llGetterBare id (llDefKindOf ctx id) n cur lab
-	llGetter id (llDefKindOf ctx id) n cur lab
+	llGetter id llDefKindOf ctx id n cur lab
 
 `kp の値定義の取得: 裸の双子を直接呼び、presence は true (対の extract を消す)`
 llGetterBare : id kind n cur lab ?
-	[llInst n (llCat (llCat (llCat (llCat llTxtCallBare (llDec id)) llTxtBareSuffix) llTxtOpen) (llCat llTxtClose llTxtNl)), llTempRef n, llTxtTrue, n + 1, cur, lab, kind]
+	[llInst n  llCat (llCat (llCat (llCat llTxtCallBare (llDec id)) llTxtBareSuffix) llTxtOpen) (llCat llTxtClose llTxtNl), llTempRef n, llTxtTrue, n + 1, cur, lab, kind]
 
 `入力の名前: weak_odr global の対を load して extractvalue で割る (host が置いた presence がそのまま在る/無いになる)`
 llInputLoad : id n cur lab ?
-	[llCat3 (llInst n (llCat (llCat llTxtLoadPair (llDec id)) llTxtNl)) (llInst (n + 1) (llCat (llCat llTxtExtract (llTempRef n)) llTxtExtract0)) (llInst (n + 2) (llCat (llCat llTxtExtract (llTempRef n)) llTxtExtract1)), llTempRef (n + 1), llTempRef (n + 2), n + 3, cur, lab, 0]
+	[llCat3  llInst n (llCat (llCat llTxtLoadPair (llDec id)) llTxtNl)  llInst (n + 1) (llCat (llCat llTxtExtract (llTempRef n)) llTxtExtract0)  llInst (n + 2) (llCat (llCat llTxtExtract (llTempRef n)) llTxtExtract1), llTempRef  n + 1, llTempRef  n + 2, n + 3, cur, lab, 0]
 
 `口数0の値定義の取得: 対を呼んで extractvalue で割る`
 llGetter : id kind n cur lab ?
-	[llCat3 (llInst n (llCat (llCat (llCat llTxtCall (llDec id)) llTxtOpen) (llCat llTxtClose llTxtNl))) (llInst (n + 1) (llCat (llCat llTxtExtract (llTempRef n)) llTxtExtract0)) (llInst (n + 2) (llCat (llCat llTxtExtract (llTempRef n)) llTxtExtract1)), llTempRef (n + 1), llTempRef (n + 2), n + 3, cur, lab, kind]
+	[llCat3  llInst n (llCat (llCat (llCat llTxtCall (llDec id)) llTxtOpen) (llCat llTxtClose llTxtNl))  llInst (n + 1) (llCat (llCat llTxtExtract (llTempRef n)) llTxtExtract0)  llInst (n + 2) (llCat (llCat llTxtExtract (llTempRef n)) llTxtExtract1), llTempRef  n + 1, llTempRef  n + 2, n + 3, cur, lab, kind]
 
 `二つの部分式を順に生成してから組み立てる形の共通部`
 llExprBin : [~tree] [~ctx] n cur lab ?
-	llBinR tree ctx (llExpr (tree ' 2) ctx n cur lab)
+	llBinR tree ctx llExpr tree ' 2 ctx n cur lab
 
 llBinR : [~tree] [~ctx] [[~lt] [~lv] [~lp] ln lcur llab lk] ?
-	llBinJoin tree (llExpr (tree ' 3) ctx ln lcur llab) lt lv lp lk
+	llBinJoin tree llExpr tree ' 3 ctx ln lcur llab lt lv lp lk
 
 llBinJoin : [~tree] [[~rt] [~rv] [~rp] rn rcur rlab rk] [~lt] [~lv] [~lp] lk ?
-	(tree ' 1) = 47 | (tree ' 1) = 37 : llDivKind (llBinKind (tree ' 1) lk rk) (llDivText (tree ' 1) lt rt lv lp rv rp rn rcur rlab)
-	llDivKind (llBinKind (tree ' 1) lk rk) (llArithText (tree ' 1) lt rt lv lp rv rp rn rcur rlab)
+	tree ' 1 = 47 | tree ' 1 = 37 : llDivKind  llBinKind tree ' 1 lk rk  llDivText tree ' 1 lt rt lv lp rv rp rn rcur rlab
+	llDivKind  llBinKind tree ' 1 lk rk  llArithText tree ' 1 lt rt lv lp rv rp rn rcur rlab
 
 llDivKind : kind [[~t] [~v] [~p] n cur lab ak] ?
 	[t, v, p, n, cur, lab, kind]
 
 `算術: 両方在れば演算、片方だけ在れば生き残り側、両方欠ければ !_`
 llArithText : op [~lt] [~rt] [~lv] [~lp] [~rv] [~rp] n cur lab ?
-	[llCat (llCat lt rt) (llCat4 (llInst n (llCat (llCat (llCat (llOpText op) lv) llTxtComma) (llCat rv llTxtNl))) (llInst (n + 1) (llSelectText lp (llTempRef n) rv)) (llInst (n + 2) (llSelectText rp (llTempRef (n + 1)) lv)) (llInst (n + 3) (llLogicText llTxtOr lp rp))), llTempRef (n + 2), llTempRef (n + 3), n + 4, cur, lab, 0]
+	[llCat  llCat lt rt  llCat4 (llInst n (llCat (llCat (llCat (llOpText op) lv) llTxtComma) (llCat rv llTxtNl))) (llInst (n + 1) (llSelectText lp (llTempRef n) rv)) (llInst (n + 2) (llSelectText rp (llTempRef (n + 1)) lv)) (llInst (n + 3) (llLogicText llTxtOr lp rp)), llTempRef  n + 2, llTempRef  n + 3, n + 4, cur, lab, 0]
 
 llSelectText : [~p] [~a] [~b] ?
-	llCat (llCat (llCat (llCat (llCat llTxtSelect p) (llCat llTxtComma (llCat llTxtI64 a))) (llCat llTxtComma (llCat llTxtI64 b))) llTxtNl) llEmpty
+	llCat  llCat (llCat (llCat (llCat llTxtSelect p) (llCat llTxtComma (llCat llTxtI64 a))) (llCat llTxtComma (llCat llTxtI64 b))) llTxtNl  llEmpty
 
 llLogicText : [~opText] [~a] [~b] ?
-	llCat (llCat (llCat opText a) (llCat llTxtComma b)) llTxtNl
+	llCat  llCat  llCat opText a  llCat llTxtComma b  llTxtNl
 
 llOpText : op ?
 	op = 43 : llTxtAdd
@@ -2843,7 +2843,7 @@ llOpText : op ?
 
 `除算と剰余: 両方在れば商・剰余 (0 除算は !_、INT_MIN / -1 は !_、INT_MIN % -1 は 0)、片方だけ在れば生き残り側。除数は安全な 1 に差し替えてから sdiv / srem するので罠は踏まない`
 llDivText : op [~lt] [~rt] [~lv] [~lp] [~rv] [~rp] n cur lab ?
-	[llCat (llCat lt rt) (llCat10 (llCat6 (llInst n (llCat (llCat (llCat llTxtIcmpEqI64 rv) llTxtComma) (llCat llTxtZero llTxtNl))) (llInst (n + 1) (llCat (llCat (llCat llTxtIcmpEqI64 lv) llTxtComma) (llCat llTxtMinInt llTxtNl))) (llInst (n + 2) (llCat (llCat (llCat llTxtIcmpEqI64 rv) llTxtComma) (llCat llTxtNegOne llTxtNl))) (llInst (n + 3) (llLogicText llTxtAnd (llTempRef (n + 1)) (llTempRef (n + 2)))) (llInst (n + 4) (llDivBadText op n)) (llInst (n + 5) (llLogicText llTxtXor lp llTxtTrue))) (llCat6 (llInst (n + 6) (llLogicText llTxtXor rp llTxtTrue)) (llInst (n + 7) (llLogicText llTxtOr (llTempRef (n + 4)) (llTempRef (n + 5)))) (llInst (n + 8) (llLogicText llTxtOr (llTempRef (n + 7)) (llTempRef (n + 6)))) (llInst (n + 9) (llSelectText (llTempRef (n + 8)) llTxtOne rv)) (llInst (n + 10) (llCat (llCat (llCat (llDivOpText op) lv) llTxtComma) (llCat (llTempRef (n + 9)) llTxtNl))) (llInst (n + 11) (llSelectText lp (llTempRef (n + 10)) rv))) (llCat6 (llInst (n + 12) (llSelectText rp (llTempRef (n + 11)) lv)) (llInst (n + 13) (llLogicText llTxtOr lp rp)) (llInst (n + 14) (llLogicText llTxtAnd lp rp)) (llInst (n + 15) (llLogicText llTxtAnd (llTempRef (n + 14)) (llTempRef (n + 4)))) (llInst (n + 16) (llLogicText llTxtXor (llTempRef (n + 15)) llTxtTrue)) (llInst (n + 17) (llLogicText llTxtAnd (llTempRef (n + 13)) (llTempRef (n + 16))))) llEmpty llEmpty llEmpty llEmpty llEmpty llEmpty llEmpty), llTempRef (n + 12), llTempRef (n + 17), n + 18, cur, lab, 0]
+	[llCat  llCat lt rt  llCat10 (llCat6 (llInst n (llCat (llCat (llCat llTxtIcmpEqI64 rv) llTxtComma) (llCat llTxtZero llTxtNl))) (llInst (n + 1) (llCat (llCat (llCat llTxtIcmpEqI64 lv) llTxtComma) (llCat llTxtMinInt llTxtNl))) (llInst (n + 2) (llCat (llCat (llCat llTxtIcmpEqI64 rv) llTxtComma) (llCat llTxtNegOne llTxtNl))) (llInst (n + 3) (llLogicText llTxtAnd (llTempRef (n + 1)) (llTempRef (n + 2)))) (llInst (n + 4) (llDivBadText op n)) (llInst (n + 5) (llLogicText llTxtXor lp llTxtTrue))) (llCat6 (llInst (n + 6) (llLogicText llTxtXor rp llTxtTrue)) (llInst (n + 7) (llLogicText llTxtOr (llTempRef (n + 4)) (llTempRef (n + 5)))) (llInst (n + 8) (llLogicText llTxtOr (llTempRef (n + 7)) (llTempRef (n + 6)))) (llInst (n + 9) (llSelectText (llTempRef (n + 8)) llTxtOne rv)) (llInst (n + 10) (llCat (llCat (llCat (llDivOpText op) lv) llTxtComma) (llCat (llTempRef (n + 9)) llTxtNl))) (llInst (n + 11) (llSelectText lp (llTempRef (n + 10)) rv))) (llCat6 (llInst (n + 12) (llSelectText rp (llTempRef (n + 11)) lv)) (llInst (n + 13) (llLogicText llTxtOr lp rp)) (llInst (n + 14) (llLogicText llTxtAnd lp rp)) (llInst (n + 15) (llLogicText llTxtAnd (llTempRef (n + 14)) (llTempRef (n + 4)))) (llInst (n + 16) (llLogicText llTxtXor (llTempRef (n + 15)) llTxtTrue)) (llInst (n + 17) (llLogicText llTxtAnd (llTempRef (n + 13)) (llTempRef (n + 16))))) llEmpty llEmpty llEmpty llEmpty llEmpty llEmpty llEmpty, llTempRef  n + 12, llTempRef  n + 17, n + 18, cur, lab, 0]
 
 llDivBadText : op n ?
 	op = 47 : llLogicText llTxtOr (llTempRef n) (llTempRef (n + 3))
@@ -2855,40 +2855,40 @@ llDivOpText : op ?
 
 `& と | (種類は両側で揃っている前提で左の種類を運ぶ)`
 llExprLogic : [~tree] [~ctx] n cur lab kind ?
-	llLogicR tree ctx kind (llExpr (tree ' 1) ctx n cur lab)
+	llLogicR tree ctx kind llExpr tree ' 1 ctx n cur lab
 
 llLogicR : [~tree] [~ctx] kind [[~lt] [~lv] [~lp] ln lcur llab lk] ?
-	llLogicJoin kind lk (llExpr (tree ' 2) ctx ln lcur llab) lt lv lp
+	llLogicJoin kind lk llExpr tree ' 2 ctx ln lcur llab lt lv lp
 
 llLogicJoin : kind lk [[~rt] [~rv] [~rp] rn rcur rlab ~tl] [~lt] [~lv] [~lp] ?
-	kind = 8 : [llCat (llCat lt rt) (llInst rn (llLogicText llTxtAnd lp rp)), rv, llTempRef rn, rn + 1, rcur, rlab, lk]
-	[llCat (llCat lt rt) (llCat (llInst rn (llSelectText lp lv rv)) (llInst (rn + 1) (llLogicText llTxtOr lp rp))), llTempRef rn, llTempRef (rn + 1), rn + 2, rcur, rlab, lk]
+	kind = 8 : [llCat  llCat lt rt  llInst rn (llLogicText llTxtAnd lp rp), rv, llTempRef rn, rn + 1, rcur, rlab, lk]
+	[llCat  llCat lt rt  llCat (llInst rn (llSelectText lp lv rv)) (llInst (rn + 1) (llLogicText llTxtOr lp rp)), llTempRef rn, llTempRef  rn + 1, rn + 2, rcur, rlab, lk]
 
 `比較: 連鎖 (左が比較で符号が = / == でない) は中を取る読み、それ以外は素の比較`
 llExprCmp : [~tree] [~ctx] n cur lab ?
-	(tree ' 2) ' 0 = 7 & (tree ' 2) ' 1 != 61 & (tree ' 2) ' 1 != 6161 : llCmpChain tree ctx n cur lab
+	tree ' 2 ' 0 = 7 & tree ' 2 ' 1 != 61 & tree ' 2 ' 1 != 6161 : llCmpChain tree ctx n cur lab
 	llCmpPlain tree ctx n cur lab
 
 llCmpPlain : [~tree] [~ctx] n cur lab ?
-	llCmpPlainR tree ctx (llExpr (tree ' 2) ctx n cur lab)
+	llCmpPlainR tree ctx llExpr tree ' 2 ctx n cur lab
 
 llCmpPlainR : [~tree] [~ctx] [[~lt] [~lv] [~lp] ln lcur llab lk] ?
-	llCmpPlainJoin tree (llExpr (tree ' 3) ctx ln lcur llab) lt lv lp lk
+	llCmpPlainJoin tree llExpr tree ' 3 ctx ln lcur llab lt lv lp lk
 
 llCmpPlainJoin : [~tree] [[~rt] [~rv] [~rp] rn rcur rlab rk] [~lt] [~lv] [~lp] lk ?
-	(tree ' 1) = 3361 | (tree ' 1) = 336161 : llDivKind lk (llCmpNeText lt rt lv lp rv rp rn rcur rlab)
-	llDivKind lk (llCmpOrdText (tree ' 1) lt rt lv lp rv rp rn rcur rlab)
+	tree ' 1 = 3361 | tree ' 1 = 336161 : llDivKind lk (llCmpNeText lt rt lv lp rv rp rn rcur rlab)
+	llDivKind lk  llCmpOrdText tree ' 1 lt rt lv lp rv rp rn rcur rlab
 
 `素の比較: 両方在って関係が立てば左、そうでなければ !_`
 llCmpOrdText : opc [~lt] [~rt] [~lv] [~lp] [~rv] [~rp] n cur lab ?
-	[llCat (llCat lt rt) (llCat (llCat (llInst n (llIcmpText opc lv rv)) (llInst (n + 1) (llLogicText llTxtAnd lp rp))) (llInst (n + 2) (llLogicText llTxtAnd (llTempRef (n + 1)) (llTempRef n)))), lv, llTempRef (n + 2), n + 3, cur, lab, 0]
+	[llCat  llCat lt rt  llCat (llCat (llInst n (llIcmpText opc lv rv)) (llInst (n + 1) (llLogicText llTxtAnd lp rp))) (llInst (n + 2) (llLogicText llTxtAnd (llTempRef (n + 1)) (llTempRef n))), lv, llTempRef  n + 2, n + 3, cur, lab, 0]
 
 `!= と !== : 片方だけ在れば在る側、両方在って違えば左、両方欠ければ !_`
 llCmpNeText : [~lt] [~rt] [~lv] [~lp] [~rv] [~rp] n cur lab ?
-	[llCat (llCat lt rt) (llCat6 (llInst n (llIcmpText 3361 lv rv)) (llInst (n + 1) (llLogicText llTxtXor lp rp)) (llInst (n + 2) (llLogicText llTxtOr lp rp)) (llInst (n + 3) (llLogicText llTxtAnd (llTempRef (n + 2)) (llTempRef n))) (llInst (n + 4) (llLogicText llTxtOr (llTempRef (n + 1)) (llTempRef (n + 3)))) (llInst (n + 5) (llSelectText lp lv rv))), llTempRef (n + 5), llTempRef (n + 4), n + 6, cur, lab, 0]
+	[llCat  llCat lt rt  llCat6 (llInst n (llIcmpText 3361 lv rv)) (llInst (n + 1) (llLogicText llTxtXor lp rp)) (llInst (n + 2) (llLogicText llTxtOr lp rp)) (llInst (n + 3) (llLogicText llTxtAnd (llTempRef (n + 2)) (llTempRef n))) (llInst (n + 4) (llLogicText llTxtOr (llTempRef (n + 1)) (llTempRef (n + 3)))) (llInst (n + 5) (llSelectText lp lv rv)), llTempRef  n + 5, llTempRef  n + 4, n + 6, cur, lab, 0]
 
 llIcmpText : opc [~lv] [~rv] ?
-	llCat (llCat (llCat (llCat llTxtIcmp (llPredText opc)) lv) llTxtComma) (llCat rv llTxtNl)
+	llCat  llCat (llCat (llCat llTxtIcmp (llPredText opc)) lv) llTxtComma  llCat rv llTxtNl
 
 llPredText : opc ?
 	opc = 61 : llTxtEqPred
@@ -2902,39 +2902,39 @@ llPredText : opc ?
 
 `連鎖: ((a code1 b) opc c) は a・b・c が全部在り、両リンクが順序として立てば中 b。等値族のリンクは順序として立たない`
 llCmpChain : [~tree] [~ctx] n cur lab ?
-	llChainB tree ctx (llExpr ((tree ' 2) ' 2) ctx n cur lab)
+	llChainB tree ctx llExpr tree ' 2 ' 2 ctx n cur lab
 
 llChainB : [~tree] [~ctx] [[~at] [~av] [~ap] an acur alab ~tl] ?
-	llChainC tree ctx at av ap (llExpr ((tree ' 2) ' 3) ctx an acur alab)
+	llChainC tree ctx at av ap llExpr tree ' 2 ' 3 ctx an acur alab
 
 llChainC : [~tree] [~ctx] [~at] [~av] [~ap] [[~bt] [~bv] [~bp] bn bcur blab ~tl] ?
-	llChainJoin tree at av ap bt bv bp (llExpr (tree ' 3) ctx bn bcur blab)
+	llChainJoin tree at av ap bt bv bp llExpr tree ' 3 ctx bn bcur blab
 
 llChainJoin : [~tree] [~at] [~av] [~ap] [~bt] [~bv] [~bp] [[~ct] [~cv] [~cp] cn ccur clab ~tl] ?
-	llChainText ((tree ' 2) ' 1) (tree ' 1) (llCat (llCat at bt) ct) av ap bv bp cv cp cn ccur clab
+	llChainText tree ' 2 ' 1 tree ' 1 llCat llCat at bt ct av ap bv bp cv cp cn ccur clab
 
 llChainText : code1 opc [~t] [~av] [~ap] [~bv] [~bp] [~cv] [~cp] n cur lab ?
 	llChainRel2 code1 opc t av ap bv bp cv cp (llOrdRel code1 av bv n) n cur lab
 
 `順序のリンク1つ: [命令テキスト, 関係の被演算子, 次の一時番号, 0]。等値族は false`
 llOrdRel : code [~lv] [~rv] n ?
-	code = 60 : [llInst n (llIcmpText code lv rv), llTempRef n, n + 1, 0]
-	code = 62 : [llInst n (llIcmpText code lv rv), llTempRef n, n + 1, 0]
-	code = 6061 : [llInst n (llIcmpText code lv rv), llTempRef n, n + 1, 0]
-	code = 6261 : [llInst n (llIcmpText code lv rv), llTempRef n, n + 1, 0]
+	code = 60 : [llInst n  llIcmpText code lv rv, llTempRef n, n + 1, 0]
+	code = 62 : [llInst n  llIcmpText code lv rv, llTempRef n, n + 1, 0]
+	code = 6061 : [llInst n  llIcmpText code lv rv, llTempRef n, n + 1, 0]
+	code = 6261 : [llInst n  llIcmpText code lv rv, llTempRef n, n + 1, 0]
 	[llEmpty, llTxtFalse, n, 0]
 
 llChainRel2 : code1 opc [~t] [~av] [~ap] [~bv] [~bp] [~cv] [~cp] [[~r1t] [~r1] rn ~tl] n cur lab ?
 	llChainPres t bv (llCat r1t (llOrdRelText opc bv cv rn)) ap bp cp r1 (llOrdRelOp opc bv cv rn) (llOrdRelNext opc rn) cur lab
 
 llOrdRelText : code [~lv] [~rv] n ?
-	llOrdRelTextGo (llOrdRel code lv rv n)
+	llOrdRelTextGo  llOrdRel code lv rv n
 
 llOrdRelTextGo : [[~t] [~o] n ~tl] ?
 	t
 
 llOrdRelOp : code [~lv] [~rv] n ?
-	llOrdRelOpGo (llOrdRel code lv rv n)
+	llOrdRelOpGo  llOrdRel code lv rv n
 
 llOrdRelOpGo : [[~t] [~o] n ~tl] ?
 	o
@@ -2948,16 +2948,16 @@ llOrdRelNext : code n ?
 
 `presence は ap & bp & cp & r1 & r2 を and で畳む`
 llChainPres : [~t] [~bv] [~rt] [~ap] [~bp] [~cp] [~r1] [~r2] n cur lab ?
-	[llCat (llCat t rt) (llCat4 (llInst n (llLogicText llTxtAnd ap bp)) (llInst (n + 1) (llLogicText llTxtAnd (llTempRef n) cp)) (llInst (n + 2) (llLogicText llTxtAnd (llTempRef (n + 1)) r1)) (llInst (n + 3) (llLogicText llTxtAnd (llTempRef (n + 2)) r2))), bv, llTempRef (n + 3), n + 4, cur, lab, 0]
+	[llCat  llCat t rt  llCat4 (llInst n (llLogicText llTxtAnd ap bp)) (llInst (n + 1) (llLogicText llTxtAnd (llTempRef n) cp)) (llInst (n + 2) (llLogicText llTxtAnd (llTempRef (n + 1)) r1)) (llInst (n + 3) (llLogicText llTxtAnd (llTempRef (n + 2)) r2)), bv, llTempRef  n + 3, n + 4, cur, lab, 0]
 
 `呼び出し: 引数を順に生成し、全部在る時だけ呼んで合流する。結果の種類は呼び先の定義の種類`
 llExprCall : [~tree] [~ctx] n cur lab ?
-	(llHasDefault (llSeatsOf ctx (tree ' 1))) = 1 : llDefCall tree ctx n cur lab (llSeatsOf ctx (tree ' 1))
-	llCallFinish (tree ' 1) (llDefKindOf ctx (tree ' 1)) (llCallBareOk tree ctx) (llArgs (tree ' 2) (llSeatKindsOf ctx (tree ' 1)) ctx n cur lab)
+	(llHasDefault (llSeatsOf ctx tree ' 1)) = 1 : llDefCall tree ctx n cur lab (llSeatsOf ctx tree ' 1)
+	llCallFinish  tree ' 1  llDefKindOf ctx tree ' 1  llCallBareOk tree ctx  llArgs tree ' 2 (llSeatKindsOf ctx tree ' 1) ctx n cur lab
 
 `裸の双子を直接呼べるか: 呼び先が kp で引数が全部 kp の時だけ (座が在るという双子の仮定が証明で満たされる)`
 llCallBareOk : [~tree] [~ctx] ?
-	(llRegKind (llRegFind (llCtxKp ctx) (tree ' 1))) = 1 & (llKpArgs (tree ' 2) ctx) = 1 : 1
+	(llRegKind (llRegFind (llCtxKp ctx) tree ' 1)) = 1 & (llKpArgs tree ' 2 ctx) = 1 : 1
 	0
 
 `引数の並び: [命令テキスト, i64/i1 被演算子の並び, 全部在るかの被演算子, 次の一時番号, 現在のラベル, 次のラベル, 0]`
@@ -2969,7 +2969,7 @@ llArgsGo : [~args] [~kinds] [~ctx] n cur lab [~accT] [~accA] [~accP] [~accB] ?
 	[accT, accA, accP, n, cur, lab, 0, accB]
 
 llArgsStep : [~arg] [~rest] [~kinds] [~ctx] [[~t] [~v] [~p] n cur lab ak] [~accT] [~accA] [~accP] [~accB] ?
-	(headW kinds) = 1 & ak = 0 : llArgsWrap rest kinds ctx t v p n cur lab accT accA accP accB
+	headW kinds = 1 & ak = 0 : llArgsWrap rest kinds ctx t v p n cur lab accT accA accP accB
 	llArgsGo rest (tailC kinds) ctx (n + 1) cur lab (llCat (llCat accT t) (llInst n (llLogicText llTxtAnd accP p))) (llArgAppend accA v p) (llTempRef n) (llBareAppend accB v)
 
 `括りのスカラーを器の座へ渡す形 ([5] を [x ~xs] で受ける): 要素1つの器に包む。スカラーの分解と観測は同じ`
@@ -2981,7 +2981,7 @@ llArgAppend : [~accA] [~v] [~p] ?
 	llArgText v p
 
 llArgText : [~v] [~p] ?
-	llCat (llCat (llCat llTxtI64 v) llTxtComma) (llCat llTxtI1 p)
+	llCat  llCat  llCat llTxtI64 v  llTxtComma  llCat llTxtI1 p
 
 `裸の引数の並び: i64 の被演算子だけ`
 llBareAppend : [~accB] [~v] ?
@@ -2989,19 +2989,19 @@ llBareAppend : [~accB] [~v] ?
 	llCat llTxtI64 v
 
 llCallFinish : id kind bare [[~at] [~argText] [~allP] n cur lab z [~accB] ~tl] ?
-	bare = 1 : [llCat at (llInst n (llCat (llCat (llCat (llCat (llCat llTxtCallBare (llDec id)) llTxtBareSuffix) llTxtOpen) accB) (llCat llTxtClose llTxtNl))), llTempRef n, llTxtTrue, n + 1, cur, lab, kind]
+	bare = 1 : [llCat at  llInst n (llCat (llCat (llCat (llCat (llCat llTxtCallBare (llDec id)) llTxtBareSuffix) llTxtOpen) accB) (llCat llTxtClose llTxtNl)), llTempRef n, llTxtTrue, n + 1, cur, lab, kind]
 	[llCat6 at (llBrCondText allP lab (lab + 1)) (llLabDef lab) (llCat3 (llInst n (llCat (llCat (llCat llTxtCall (llDec id)) llTxtOpen) (llCat argText (llCat llTxtClose llTxtNl)))) (llInst (n + 1) (llCat (llCat llTxtExtract (llTempRef n)) llTxtExtract0)) (llInst (n + 2) (llCat (llCat llTxtExtract (llTempRef n)) llTxtExtract1))) (llBrText (lab + 1)) (llCat3 (llLabDef (lab + 1)) (llInst (n + 3) (llCat llTxtPhiI64 (llCat (llPhiEntry (llTempRef (n + 1)) lab) (llCat llTxtComma (llCat (llPhiEntry llTxtZero cur) llTxtNl))))) (llInst (n + 4) (llCat llTxtPhiI1 (llCat (llPhiEntry (llTempRef (n + 2)) lab) (llCat llTxtComma (llCat (llPhiEntry llTxtFalse cur) llTxtNl)))))), llTempRef (n + 3), llTempRef (n + 4), n + 5, lab + 1, lab + 2, kind]
 
 `全部既定値の定義を名前だけで読む形: 全座へ void の対を渡す`
 llVoidPairs : k ?
-	k > 1 : llCat (llCat llVoidPairText llTxtComma) (llVoidPairs (k - 1))
+	k > 1 : llCat  llCat llVoidPairText llTxtComma  llVoidPairs (k - 1)
 	llVoidPairText
 
-llVoidPairText : llCat (llCat (llCat llTxtI64 llTxtZero) llTxtComma) (llCat llTxtI1 llTxtFalse)
+llVoidPairText : llCat  llCat  llCat llTxtI64 llTxtZero  llTxtComma  llCat llTxtI1 llTxtFalse
 
 `既定値のある呼び先: 引数の対を生成し、在る引数を座へ圧縮して割り当てる (値の段の rows の読み: !_ の引数は何も束縛せず、後ろの引数が前の座へ詰まる)。素の座が欠ければ呼ばずに !_、既定値座が欠ければ void の対を渡して受け側の前置きで充てる`
 llDefCall : [~tree] [~ctx] n cur lab [~seats] ?
-	llDefCallAssign tree ctx seats (llArgPairs (tree ' 2) ctx n cur lab)
+	llDefCallAssign tree ctx seats (llArgPairs tree ' 2 ctx n cur lab)
 
 llArgPairs : [~args] [~ctx] n cur lab ?
 	llArgPairsGo args ctx n cur lab llEmpty llEmpty
@@ -3025,10 +3025,10 @@ llPresentCountsGo : [~pairs] [~text] n [~count] [~counts] ?
 	[text, counts, n, 0]
 
 llPresentCountsStep : [~pair] [~rest] [~text] n [~count] [~counts] ?
-	llPresentCountsGo rest (llCat text (llCat (llInst n (llSelectText (pair ' 1) llTxtOne llTxtZero)) (llInst (n + 1) (llCat (llCat (llCat llTxtAdd count) llTxtComma) (llCat (llTempRef n) llTxtNl))))) (n + 2) (llTempRef (n + 1)) (snoc counts count)
+	llPresentCountsGo rest (llCat text (llCat (llInst n (llSelectText pair ' 1 llTxtOne llTxtZero)) (llInst (n + 1) (llCat (llCat (llCat llTxtAdd count) llTxtComma) (llCat (llTempRef n) llTxtNl))))) (n + 2) (llTempRef (n + 1)) (snoc counts count)
 
 llDefCallCounts : [~tree] [~ctx] [~seats] [~pairs] cur lab [[~text] [~counts] n ~tl] ?
-	llSeatAssign [tree ' 1, llDefKindOf ctx (tree ' 1), cur, lab] seats pairs counts text n 0 llEmpty llTxtTrue
+	llSeatAssign [tree ' 1, llDefKindOf ctx tree ' 1, cur, lab] seats pairs counts text n 0 llEmpty llTxtTrue
 
 llSeatAssign : [~meta] [~seats] [~pairs] [~counts] [~text] n j [~argText] [~fire] ?
 	seats ' 1 : llSeatAssignStep meta (headC seats) (tailC seats) pairs counts j argText fire text n (llSeatCandidateText pairs counts j text n)
@@ -3058,26 +3058,26 @@ llSeatCandidateStep : [~pair] [~rest] [~count] [~counts] j [~text] n [~v] [~p] ?
 	llSeatCandidateGo rest counts j (llCandText pair count j text n v p) (n + 4) (llTempRef (n + 2)) (llTempRef (n + 3))
 
 llCandText : [~pair] [~count] j [~text] n [~v] [~p] ?
-	llCat (llCat (llCat (llCat text (llCandInst1 count j n)) (llCandInst2 pair n)) (llCandInst3 pair v n)) (llCandInst4 p n)
+	llCat  llCat (llCat (llCat text (llCandInst1 count j n)) (llCandInst2 pair n)) (llCandInst3 pair v n)  llCandInst4 p n
 
 llCandInst1 : [~count] j n ?
-	llInst n (llCat (llCat (llCat llTxtIcmpEqI64 count) llTxtComma) (llCat (llDec j) llTxtNl))
+	llInst n  llCat (llCat (llCat llTxtIcmpEqI64 count) llTxtComma) (llCat (llDec j) llTxtNl)
 
 llCandInst2 : [~pair] n ?
-	llInst (n + 1) (llLogicText llTxtAnd (pair ' 1) (llTempRef n))
+	llInst  n + 1  llLogicText llTxtAnd pair ' 1 (llTempRef n)
 
 llCandInst3 : [~pair] [~v] n ?
-	llInst (n + 2) (llSelectText (llTempRef (n + 1)) (pair ' 0) v)
+	llInst  n + 2  llSelectText (llTempRef n + 1) pair ' 0 v
 
 llCandInst4 : [~p] n ?
-	llInst (n + 3) (llSelectI1Text (llTempRef (n + 1)) llTxtTrue p)
+	llInst  n + 3  llSelectI1Text (llTempRef n + 1) llTxtTrue p
 
 llSelectI1Text : [~cond] [~a] [~b] ?
-	llCat (llCat (llCat (llCat (llCat llTxtSelect cond) (llCat llTxtComma (llCat llTxtI1 a))) (llCat llTxtComma (llCat llTxtI1 b))) llTxtNl) llEmpty
+	llCat  llCat (llCat (llCat (llCat llTxtSelect cond) (llCat llTxtComma (llCat llTxtI1 a))) (llCat llTxtComma (llCat llTxtI1 b))) llTxtNl  llEmpty
 
 `分岐ブロック: 合流ラベルを先に取り、行を順に生成する。phi の項目は決まった行ごとに積む。種類は決まった行で揃っている前提で運ぶ`
 llExprBlock : [~tree] [~ctx] n cur lab ?
-	llRows (tree ' 1) ctx n cur (lab + 1) lab llEmpty llEmpty llEmpty (0 - 2)
+	llRows tree ' 1 ctx n cur lab + 1 lab llEmpty llEmpty llEmpty (0 - 2)
 
 `行の生成: [命令テキスト, 値, presence, 次の一時番号, 合流ラベル, 次のラベル, 種類]。accT はここまでの命令テキスト`
 llRows : [~rows] [~ctx] n cur lab merge [~accT] [~phiV] [~phiP] kind ?
@@ -3085,36 +3085,36 @@ llRows : [~rows] [~ctx] n cur lab merge [~accT] [~phiV] [~phiP] kind ?
 	llRowsEnd n lab merge accT phiV phiP cur kind
 
 llRowsEnd : n lab merge [~accT] [~phiV] [~phiP] cur kind ?
-	[llCat accT (llCat (llBrText merge) (llMergeText merge phiV phiP llTxtZero llTxtFalse cur n)), llTempRef n, llTempRef (n + 1), n + 2, merge, lab, llRowsEndKind kind]
+	[llCat accT  llCat (llBrText merge) (llMergeText merge phiV phiP llTxtZero llTxtFalse cur n), llTempRef n, llTempRef  n + 1, n + 2, merge, lab, llRowsEndKind kind]
 
 llRowsEndKind : kind ?
 	kind >= 0 : kind
 	0
 
 llMergeText : merge [~phiV] [~phiP] [~v] [~p] cur n ?
-	llCat (llLabDef merge) (llCat (llInst n (llCat llTxtPhiI64 (llCat (llPhiAdd phiV v cur) llTxtNl))) (llInst (n + 1) (llCat llTxtPhiI1 (llCat (llPhiAdd phiP p cur) llTxtNl))))
+	llCat  llLabDef merge  llCat (llInst n (llCat llTxtPhiI64 (llCat (llPhiAdd phiV v cur) llTxtNl))) (llInst (n + 1) (llCat llTxtPhiI1 (llCat (llPhiAdd phiP p cur) llTxtNl)))
 
 llRowStep : [~row] [~rest] [~ctx] n cur lab merge [~accT] [~phiV] [~phiP] kind ?
 	row ' 0 = 11 : llBranchRow row rest ctx n cur lab merge accT phiV phiP kind
 	llBareRow row ctx n cur lab merge accT phiV phiP kind
 
 llBranchRow : [~row] [~rest] [~ctx] n cur lab merge [~accT] [~phiV] [~phiP] kind ?
-	llBranchCond row rest ctx merge accT phiV phiP kind (llExpr (row ' 1) ctx n cur lab)
+	llBranchCond row rest ctx merge accT phiV phiP kind llExpr row ' 1 ctx n cur lab
 
 llBranchCond : [~row] [~rest] [~ctx] merge [~accT] [~phiV] [~phiP] kind [[~ct] [~cv] [~cp] cn ccur clab ~tl] ?
-	llBranchValue row rest ctx merge (llCat (llCat accT ct) (llCat (llBrCondText cp clab (clab + 1)) (llLabDef clab))) phiV phiP kind clab (llExpr (row ' 2) ctx cn clab (clab + 2))
+	llBranchValue row rest ctx merge (llCat (llCat accT ct) (llCat (llBrCondText cp clab (clab + 1)) (llLabDef clab))) phiV phiP kind clab (llExpr row ' 2 ctx cn clab (clab + 2))
 
 llBranchValue : [~row] [~rest] [~ctx] merge [~accT] [~phiV] [~phiP] kind takeLab [[~vt] [~vv] [~vp] vn vcur vlab vk] ?
 	llRows rest ctx vn (takeLab + 1) vlab merge (llCat (llCat accT vt) (llCat (llBrCondText vp merge (takeLab + 1)) (llLabDef (takeLab + 1)))) (llPhiAdd phiV vv vcur) (llPhiAdd phiP vp vcur) (llKindJoin kind vk)
 
 llBareRow : [~row] [~ctx] n cur lab merge [~accT] [~phiV] [~phiP] kind ?
-	llBareValue merge accT phiV phiP kind lab (llExpr (row ' 1) ctx n cur lab)
+	llBareValue merge accT phiV phiP kind lab llExpr row ' 1 ctx n cur lab
 
 llBareValue : merge [~accT] [~phiV] [~phiP] kind lab [[~vt] [~vv] [~vp] vn vcur vlab vk] ?
-	[llCat (llCat accT vt) (llCat (llBrText merge) (llMergeText merge phiV phiP vv vp vcur vn)), llTempRef vn, llTempRef (vn + 1), vn + 2, merge, vlab, llKindJoin kind vk]
+	[llCat  llCat accT vt  llCat (llBrText merge) (llMergeText merge phiV phiP vv vp vcur vn), llTempRef vn, llTempRef  vn + 1, vn + 2, merge, vlab, llKindJoin kind vk]
 
 `==== 構造体: 構築・名前 get ====
-欄を順に @sign.rt.sappend で足す (! _ の欄は helper が落とす)。全部落ちれば null で !_`
+欄を順に @sign.rt.sappend で足す ! _ の欄は helper が落とす。全部落ちれば null で !_`
 llExprStruct : [~fields] [~ctx] n cur lab ?
 	llStructGo fields ctx llEmpty n cur lab llEmpty llTxtNull
 
@@ -3123,20 +3123,20 @@ llStructGo : [~fields] [~ctx] [~sibEnv] n cur lab [~accT] [~ptr] ?
 	llStructEnd accT ptr n cur lab
 
 llStructStep : [~field] [~rest] [~ctx] [~sibEnv] [~accT] [~ptr] [[~t] [~v] [~p] n cur lab ak] ?
-	llStructGo rest ctx (snoc sibEnv [(field ' 0), ak, v, p, 1]) (n + 1) cur lab (llCat (llCat accT t) (llInst n (llCat7 (llCat llTxtCallSappend ptr) llTxtComma (llCat llTxtI64 (llDec (field ' 0))) llTxtComma (llCat llTxtI64 v) llTxtComma (llCat (llCat llTxtI1 p) (llCat llTxtClose llTxtNl))))) (llTempRef n)
+	llStructGo rest ctx (snoc sibEnv [field ' 0, ak, v, p, 1]) (n + 1) cur lab (llCat (llCat accT t) (llInst n (llCat7 (llCat llTxtCallSappend ptr) llTxtComma (llCat llTxtI64 (llDec field ' 0)) llTxtComma (llCat llTxtI64 v) llTxtComma (llCat (llCat llTxtI1 p) (llCat llTxtClose llTxtNl))))) (llTempRef n)
 
 llStructEnd : [~accT] [~ptr] n cur lab ?
-	[llCat accT (llCat (llInst n (llCat (llCat llTxtPtrToInt ptr) llTxtToI64)) (llInst (n + 1) (llCat (llCat (llCat llTxtIcmpNePtr ptr) llTxtComma) (llCat llTxtNull llTxtNl)))), llTempRef n, llTempRef (n + 1), n + 2, cur, lab, 50]
+	[llCat accT  llCat (llInst n (llCat (llCat llTxtPtrToInt ptr) llTxtToI64)) (llInst (n + 1) (llCat (llCat (llCat llTxtIcmpNePtr ptr) llTxtComma) (llCat llTxtNull llTxtNl))), llTempRef n, llTempRef  n + 1, n + 2, cur, lab, 50]
 
 `名前 get: 無い欄と空の構造体は !_ (helper が倒す)`
 llExprNameGet : [~tree] [~ctx] n cur lab ?
-	llNameGetTarget tree (llExpr (tree ' 1) ctx n cur lab)
+	llNameGetTarget tree llExpr tree ' 1 ctx n cur lab
 
 llNameGetTarget : [~tree] [[~t] [~v] [~p] n cur lab ak] ?
 	llNameGetFinish tree t cur lab (llVesselPtr v p n)
 
 llNameGetFinish : [~tree] [~t] cur lab [~vp] ?
-	[llCat (llCat t (llVesselPtrText vp)) (llCat3 (llInst (llVesselPtrNext vp) (llCat (llCat (llCat (llCat llTxtCallSget (llVesselPtrOp vp)) llTxtComma) (llCat llTxtI64 (llDec (tree ' 2)))) (llCat llTxtClose llTxtNl))) (llInst ((llVesselPtrNext vp) + 1) (llCat (llCat llTxtExtract (llTempRef (llVesselPtrNext vp))) llTxtExtract0)) (llInst ((llVesselPtrNext vp) + 2) (llCat (llCat llTxtExtract (llTempRef (llVesselPtrNext vp))) llTxtExtract1))), llTempRef ((llVesselPtrNext vp) + 1), llTempRef ((llVesselPtrNext vp) + 2), (llVesselPtrNext vp) + 3, cur, lab, 0]
+	[llCat (llCat t (llVesselPtrText vp)) (llCat3 (llInst (llVesselPtrNext vp) (llCat (llCat (llCat (llCat llTxtCallSget (llVesselPtrOp vp)) llTxtComma) (llCat llTxtI64 (llDec tree ' 2))) (llCat llTxtClose llTxtNl))) (llInst ((llVesselPtrNext vp) + 1) (llCat (llCat llTxtExtract (llTempRef (llVesselPtrNext vp))) llTxtExtract0)) (llInst ((llVesselPtrNext vp) + 2) (llCat (llCat llTxtExtract (llTempRef (llVesselPtrNext vp))) llTxtExtract1))), llTempRef ((llVesselPtrNext vp) + 1), llTempRef ((llVesselPtrNext vp) + 2), (llVesselPtrNext vp) + 3, cur, lab, 0]
 
 `==== 器: 構築・get・スライス ====`
 `器の値はレコードへのポインタを i64 に潰した物で、空の器は null で presence false。要素は同じ深さで揃う (入れ子可)`
@@ -3153,11 +3153,11 @@ llConstructStep : [~item] [~rest] [~ctx] [~accT] [~ptr] [[~t] [~v] [~p] n cur la
 	llConstructGo rest ctx (n + 1) cur lab (llCat (llCat accT t) (llInst n (llCat (llCat (llCat (llCat (llCat llTxtCallAppend ptr) llTxtComma) (llCat llTxtI64 v)) llTxtComma) (llCat (llCat llTxtI1 p) (llCat llTxtClose llTxtNl))))) (llTempRef n) (ak + 1)
 
 llConstructEnd : [~accT] [~ptr] n cur lab kind ?
-	[llCat accT (llCat (llInst n (llCat (llCat llTxtPtrToInt ptr) llTxtToI64)) (llInst (n + 1) (llCat (llCat (llCat llTxtIcmpNePtr ptr) llTxtComma) (llCat llTxtNull llTxtNl)))), llTempRef n, llTempRef (n + 1), n + 2, cur, lab, kind]
+	[llCat accT  llCat (llInst n (llCat (llCat llTxtPtrToInt ptr) llTxtToI64)) (llInst (n + 1) (llCat (llCat (llCat llTxtIcmpNePtr ptr) llTxtComma) (llCat llTxtNull llTxtNl))), llTempRef n, llTempRef  n + 1, n + 2, cur, lab, kind]
 
 `器の被演算子をポインタへ戻し、presence が無ければ null に倒す: [命令テキスト, ポインタの被演算子, 次の一時番号, 0]`
 llVesselPtr : [~v] [~p] n ?
-	[llCat (llInst n (llCat (llCat llTxtIntToPtr v) llTxtToPtr)) (llInst (n + 1) (llCat (llCat (llCat (llCat llTxtSelect p) (llCat llTxtCommaPtr (llTempRef n))) (llCat llTxtCommaPtr llTxtNull)) llTxtNl)), llTempRef (n + 1), n + 2, 0]
+	[llCat  llInst n (llCat (llCat llTxtIntToPtr v) llTxtToPtr)  llInst (n + 1) (llCat (llCat (llCat (llCat llTxtSelect p) (llCat llTxtCommaPtr (llTempRef n))) (llCat llTxtCommaPtr llTxtNull)) llTxtNl), llTempRef  n + 1, n + 2, 0]
 
 llVesselPtrText : [[~t] [~ptr] n ~tl] ?
 	t
@@ -3170,13 +3170,13 @@ llVesselPtrNext : [[~t] [~ptr] n ~tl] ?
 
 `位置 get: 範囲外と空の器は !_ (helper が倒す)`
 llExprGet : [~tree] [~ctx] n cur lab ?
-	llGetTarget tree (llExpr (tree ' 1) ctx n cur lab)
+	llGetTarget tree llExpr tree ' 1 ctx n cur lab
 
 llGetTarget : [~tree] [[~t] [~v] [~p] n cur lab ak] ?
-	llGetFinish tree t cur lab ak (llVesselPtr v p n)
+	llGetFinish tree t cur lab ak llVesselPtr v p n
 
 llGetFinish : [~tree] [~t] cur lab ak [~vp] ?
-	[llCat (llCat t (llVesselPtrText vp)) (llCat3 (llInst (llVesselPtrNext vp) (llCat (llCat (llCat (llCat (llGetCallText ak) (llVesselPtrOp vp)) llTxtComma) (llCat llTxtI64 (llDec (tree ' 2)))) (llCat llTxtClose llTxtNl))) (llInst ((llVesselPtrNext vp) + 1) (llCat (llCat llTxtExtract (llTempRef (llVesselPtrNext vp))) llTxtExtract0)) (llInst ((llVesselPtrNext vp) + 2) (llCat (llCat llTxtExtract (llTempRef (llVesselPtrNext vp))) llTxtExtract1))), llTempRef ((llVesselPtrNext vp) + 1), llTempRef ((llVesselPtrNext vp) + 2), (llVesselPtrNext vp) + 3, cur, lab, llGetKind ak]
+	[llCat (llCat t (llVesselPtrText vp)) (llCat3 (llInst (llVesselPtrNext vp) (llCat (llCat (llCat (llCat (llGetCallText ak) (llVesselPtrOp vp)) llTxtComma) (llCat llTxtI64 (llDec tree ' 2))) (llCat llTxtClose llTxtNl))) (llInst ((llVesselPtrNext vp) + 1) (llCat (llCat llTxtExtract (llTempRef (llVesselPtrNext vp))) llTxtExtract0)) (llInst ((llVesselPtrNext vp) + 2) (llCat (llCat llTxtExtract (llTempRef (llVesselPtrNext vp))) llTxtExtract1))), llTempRef ((llVesselPtrNext vp) + 1), llTempRef ((llVesselPtrNext vp) + 2), (llVesselPtrNext vp) + 3, cur, lab, llGetKind ak]
 
 llGetCallText : ak ?
 	ak = 50 : llTxtCallSpos
@@ -3189,13 +3189,13 @@ llGetKind : ak ?
 
 `開いたスライス: 残りの器 (空になれば !_)`
 llExprSlice : [~tree] [~ctx] n cur lab ?
-	llSliceTarget tree (llExpr (tree ' 1) ctx n cur lab)
+	llSliceTarget tree llExpr tree ' 1 ctx n cur lab
 
 llSliceTarget : [~tree] [[~t] [~v] [~p] n cur lab ak] ?
-	llSliceFinish tree t cur lab ak (llVesselPtr v p n)
+	llSliceFinish tree t cur lab ak llVesselPtr v p n
 
 llSliceFinish : [~tree] [~t] cur lab ak [~vp] ?
-	[llCat (llCat t (llVesselPtrText vp)) (llCat3 (llInst (llVesselPtrNext vp) (llCat (llCat (llCat (llCat (llSliceCallText ak) (llVesselPtrOp vp)) llTxtComma) (llCat llTxtI64 (llDec (tree ' 2)))) (llCat llTxtClose llTxtNl))) (llInst ((llVesselPtrNext vp) + 1) (llCat (llCat llTxtPtrToInt (llTempRef (llVesselPtrNext vp))) llTxtToI64)) (llInst ((llVesselPtrNext vp) + 2) (llCat (llCat (llCat llTxtIcmpNePtr (llTempRef (llVesselPtrNext vp))) llTxtComma) (llCat llTxtNull llTxtNl)))), llTempRef ((llVesselPtrNext vp) + 1), llTempRef ((llVesselPtrNext vp) + 2), (llVesselPtrNext vp) + 3, cur, lab, ak]
+	[llCat (llCat t (llVesselPtrText vp)) (llCat3 (llInst (llVesselPtrNext vp) (llCat (llCat (llCat (llCat (llSliceCallText ak) (llVesselPtrOp vp)) llTxtComma) (llCat llTxtI64 (llDec tree ' 2))) (llCat llTxtClose llTxtNl))) (llInst ((llVesselPtrNext vp) + 1) (llCat (llCat llTxtPtrToInt (llTempRef (llVesselPtrNext vp))) llTxtToI64)) (llInst ((llVesselPtrNext vp) + 2) (llCat (llCat (llCat llTxtIcmpNePtr (llTempRef (llVesselPtrNext vp))) llTxtComma) (llCat llTxtNull llTxtNl)))), llTempRef ((llVesselPtrNext vp) + 1), llTempRef ((llVesselPtrNext vp) + 2), (llVesselPtrNext vp) + 3, cur, lab, ak]
 
 llSliceCallText : ak ?
 	ak = 50 : llTxtCallSrest
@@ -3214,11 +3214,11 @@ llEnvBuildGo : [~seats] [~sig] [~cand] [~dk] [~sk] [~kp] i [~text] [~env] n cur 
 llEnvSeat : [~seat] [~rest] [~sig] [~cand] [~dk] [~sk] [~kp] i [~text] [~env] n cur lab ?
 	seat ' 0 = 2 : llEnvBuildGo rest sig cand dk sk kp (i + 1) text (snoc env [seat ' 1, 0, llCat llTxtParamRef (llDec i), llCat llTxtPresRef (llDec i), 1]) n cur lab
 	seat ' 0 = 28 : llEnvDefault seat rest sig cand dk sk kp i text env n cur lab
-	seat ' 0 = 14 : llEnvBracket (seat ' 1) rest sig cand dk sk kp i text env n cur lab
-	llEnvBuildGo rest sig cand dk sk kp (i + 1) text env n cur lab
+	seat ' 0 = 14 : llEnvBracket seat ' 1 rest sig cand dk sk kp i text env n cur lab
+	llEnvBuildGo rest sig cand dk sk kp i + 1 text env n cur lab
 
 llEnvDefault : [~seat] [~rest] [~sig] [~cand] [~dk] [~sk] [~kp] i [~text] [~env] n cur lab ?
-	llEnvDefaultExpr seat rest sig cand dk sk kp i env cur lab (llCat text (llCat (llBrCondText (llCat llTxtPresRef (llDec i)) lab (lab + 1)) (llLabDef (lab + 1)))) (llExpr (seat ' 2) [env, sig, cand, dk, sk, kp, 0] n (lab + 1) (lab + 2))
+	llEnvDefaultExpr seat rest sig cand dk sk kp i env cur lab (llCat text (llCat (llBrCondText (llCat llTxtPresRef (llDec i)) lab (lab + 1)) (llLabDef (lab + 1)))) (llExpr seat ' 2 [env, sig, cand, dk, sk, kp, 0] n (lab + 1) (lab + 2))
 
 llEnvDefaultExpr : [~seat] [~rest] [~sig] [~cand] [~dk] [~sk] [~kp] i [~env] cur lab [~text] [[~dt] [~dv] [~dp] dn dcur dlab ~tl] ?
 	llEnvBuildGo rest sig cand dk sk kp (i + 1) (llCat3 (llCat text dt) (llBrText lab) (llCat3 (llLabDef lab) (llInst dn (llCat llTxtPhiI64 (llCat (llPhiAdd (llPhiAdd llEmpty (llCat llTxtParamRef (llDec i)) cur) dv dcur) llTxtNl))) (llInst (dn + 1) (llCat llTxtPhiI1 (llCat (llPhiAdd (llPhiAdd llEmpty llTxtTrue cur) dp dcur) llTxtNl))))) (snoc env [seat ' 1, 0, llTempRef dn, llTempRef (dn + 1), 1]) (dn + 2) lab dlab
@@ -3228,7 +3228,7 @@ llEnvBracket : [~elems] [~rest] [~sig] [~cand] [~dk] [~sk] [~kp] i [~text] [~env
 
 llEnvElems : [~elems] j [~rest] [~sig] [~cand] [~dk] [~sk] [~kp] i [~text] [~env] n cur lab [~ptr] ?
 	elems ' 1 : llEnvElem (headC elems) (tailC elems) j rest sig cand dk sk kp i text env n cur lab ptr
-	llEnvBuildGo rest sig cand dk sk kp (i + 1) text env n cur lab
+	llEnvBuildGo rest sig cand dk sk kp i + 1 text env n cur lab
 
 llEnvElem : [~el] [~elems] j [~rest] [~sig] [~cand] [~dk] [~sk] [~kp] i [~text] [~env] n cur lab [~ptr] ?
 	el ' 0 = 13 : llEnvElems elems (j + 1) rest sig cand dk sk kp i (llCat text (llCat3 (llInst n (llCat (llCat (llCat (llCat llTxtCallRest ptr) llTxtComma) (llCat llTxtI64 (llDec j))) (llCat llTxtClose llTxtNl))) (llInst (n + 1) (llCat (llCat llTxtPtrToInt (llTempRef n)) llTxtToI64)) (llInst (n + 2) (llCat (llCat (llCat llTxtIcmpNePtr (llTempRef n)) llTxtComma) (llCat llTxtNull llTxtNl))))) (snoc env [el ' 1, 1, llTempRef (n + 1), llTempRef (n + 2), 0]) (n + 3) cur lab ptr
@@ -3240,65 +3240,65 @@ llEnvElem : [~el] [~elems] j [~rest] [~sig] [~cand] [~dk] [~sk] [~kp] i [~text] 
 
 llKp : [~tree] [~ctx] ?
 	tree ' 0 = 1 : 1
-	tree ' 0 = 2 : llKpName (tree ' 1) ctx
+	tree ' 0 = 2 : llKpName tree ' 1 ctx
 	tree ' 0 = 3 : llKpBin tree ctx
 	tree ' 0 = 4 : llKpCall tree ctx
-	tree ' 0 = 8 : llKpBoth (tree ' 1) (tree ' 2) ctx
-	tree ' 0 = 9 : llKpEither (tree ' 1) (tree ' 2) ctx
-	tree ' 0 = 10 : llKpRows (tree ' 1) ctx
-	tree ' 0 = 15 : llKp (tree ' 1) ctx
+	tree ' 0 = 8 : llKpBoth tree ' 1 tree ' 2 ctx
+	tree ' 0 = 9 : llKpEither tree ' 1 tree ' 2 ctx
+	tree ' 0 = 10 : llKpRows tree ' 1 ctx
+	tree ' 0 = 15 : llKp tree ' 1 ctx
 	0
 
 llKpBoth : [~a] [~b] [~ctx] ?
-	(llKp a ctx) = 1 & (llKp b ctx) = 1 : 1
+	llKp a ctx = 1 & llKp b ctx = 1 : 1
 	0
 
 llKpEither : [~a] [~b] [~ctx] ?
-	(llKp a ctx) = 1 | (llKp b ctx) = 1 : 1
+	llKp a ctx = 1 | llKp b ctx = 1 : 1
 	0
 
 llKpBin : [~tree] [~ctx] ?
-	(tree ' 1) = 47 | (tree ' 1) = 37 : llKpDiv tree ctx
-	llKpBoth (tree ' 2) (tree ' 3) ctx
+	tree ' 1 = 47 | tree ' 1 = 37 : llKpDiv tree ctx
+	llKpBoth tree ' 2 tree ' 3 ctx
 
 `除算・剰余: 左が kp で、割る側が 0 でない字面なら、0 除算も INT_MIN / -1 も起きず必ず在る`
 llKpDiv : [~tree] [~ctx] ?
-	(llKp (tree ' 2) ctx) = 1 & (tree ' 3) ' 0 = 1 & (tree ' 3) ' 1 != 0 : 1
+	llKp tree ' 2 ctx = 1 & tree ' 3 ' 0 = 1 & tree ' 3 ' 1 != 0 : 1
 	0
 
 llKpName : id [~ctx] ?
 	llKpNameEntry id ctx (llEnvFind (llCtxEnv ctx) id)
 
 llKpNameEntry : id [~ctx] [eid kind [~v] [~p] flag ~tl] ?
-	kind >= 0 & flag = 1 & (llCtxMode ctx) = 1 : 1
+	kind >= 0 & flag = 1 & llCtxMode ctx = 1 : 1
 	kind >= 0 : 0
 	(sigArity (llCtxSig ctx) id) = 0 & (llRegKind (llRegFind (llCtxKp ctx) id)) = 1 : 1
 	0
 
 llKpCall : [~tree] [~ctx] ?
-	(llRegKind (llRegFind (llCtxKp ctx) (tree ' 1))) = 1 & (llKpArgs (tree ' 2) ctx) = 1 : 1
+	(llRegKind (llRegFind (llCtxKp ctx) tree ' 1)) = 1 & (llKpArgs tree ' 2 ctx) = 1 : 1
 	0
 
 llKpArgs : [~args] [~ctx] ?
-	args ' 1 : llKpArgsStep (headC args) (tailC args) ctx
+	args ' 1 : llKpArgsStep  headC args  tailC args  ctx
 	1
 
 llKpArgsStep : [~arg] [~rest] [~ctx] ?
-	(llKp arg ctx) = 1 : llKpArgs rest ctx
+	llKp arg ctx = 1 : llKpArgs rest ctx
 	0
 
 `分岐ブロックの kp: 行を上から走査する。分岐行は決まれば在る値で決まるか落ちるだけなので走査を続け、条件も値も kp の分岐行か、値が kp の裸の行に届けば必ず在る。値が kp でない裸の行はそこで決まってしまうので証明は止まる。行が尽きれば落ちて !_ になりうる`
 llKpRows : [~rows] [~ctx] ?
-	rows ' 1 : llKpRowStep (headC rows) (tailC rows) ctx
+	rows ' 1 : llKpRowStep  headC rows  tailC rows  ctx
 	0
 
 llKpRowStep : [~row] [~rest] [~ctx] ?
 	row ' 0 = 11 : llKpBranchRow row rest ctx
-	row ' 0 = 12 : llKp (row ' 1) ctx
+	row ' 0 = 12 : llKp row ' 1 ctx
 	0
 
 llKpBranchRow : [~row] [~rest] [~ctx] ?
-	(llKp (row ' 1) ctx) = 1 & (llKp (row ' 2) ctx) = 1 : 1
+	llKp row ' 1 ctx = 1 & llKp row ' 2 ctx = 1 : 1
 	llKpRows rest ctx
 
 `kp 表: 候補のうち座が全部素の名前で結果がスカラーの定義を、最小不動点で集める ([名前id, 1, 0] の cons)`
@@ -3309,7 +3309,7 @@ llKpDefsGo : [~defs] [~pats] [~sig] [~cand] [~dk] [~sk] [~kp] rounds ?
 	llKpDefsStep defs pats sig cand dk sk kp rounds (llKpRound defs pats sig cand dk sk kp llEmpty llEmpty)
 
 llKpDefsStep : [~defs] [~pats] [~sig] [~cand] [~dk] [~sk] [~kp] rounds [~kp2] ?
-	(llDkEqual kp kp2) = 1 : kp2
+	llDkEqual kp kp2 = 1 : kp2
 	rounds <= 0 : kp2
 	llKpDefsGo defs pats sig cand dk sk kp2 (rounds - 1)
 
@@ -3318,15 +3318,15 @@ llKpRound : [~defs] [~pats] [~sig] [~cand] [~dk] [~sk] [~kp] [~kp2] [~seen] ?
 	kp2
 
 llKpRoundStep : [~d] [~p] [~defs] [~pats] [~sig] [~cand] [~dk] [~sk] [~kp] [~kp2] [~seen] ?
-	d ' 0 >= 1 & d ' 2 ' 0 >= 1 & (llSeen seen (d ' 0)) = 0 : llKpRoundDef d p defs pats sig cand dk sk kp kp2 (push seen (d ' 0))
+	d ' 0 >= 1 & d ' 2 ' 0 >= 1 & llSeen seen d ' 0 = 0 : llKpRoundDef d p defs pats sig cand dk sk kp kp2 push seen d ' 0
 	llKpRound defs pats sig cand dk sk kp kp2 seen
 
 llKpRoundDef : [~d] [~p] [~defs] [~pats] [~sig] [~cand] [~dk] [~sk] [~kp] [~kp2] [~seen] ?
-	(llSeen cand (d ' 0)) = 1 & (llSeatsPlain p) = 1 & (llRegKind (llRegFind dk (d ' 0))) = 0 & (llKp (d ' 2) [llEnvKinds p, sig, cand, dk, sk, kp, 1]) = 1 : llKpRound defs pats sig cand dk sk kp (snoc kp2 [d ' 0, 1, 0]) seen
+	(llSeen cand d ' 0) = 1 & (llSeatsPlain p) = 1 & (llRegKind (llRegFind dk d ' 0)) = 0 & (llKp d ' 2 [llEnvKinds p, sig, cand, dk, sk, kp, 1]) = 1 : llKpRound defs pats sig cand dk sk kp (snoc kp2 [d ' 0, 1, 0]) seen
 	llKpRound defs pats sig cand dk sk kp kp2 seen
 
 llSeatsPlain : [~seats] ?
-	seats ' 1 : llSeatsPlainStep (headC seats) (tailC seats)
+	seats ' 1 : llSeatsPlainStep  headC seats  tailC seats
 	1
 
 llSeatsPlainStep : [~seat] [~rest] ?
@@ -3335,66 +3335,66 @@ llSeatsPlainStep : [~seat] [~rest] ?
 
 `裸の双子: 対の本体をそのまま生成し (素の座の presence は true と置く)、値だけを i64 で返す。presence の計算は残るが、呼び側の分岐・extract・phi は消え、clang が true の select を畳む`
 llBareText : [~d] [~p] [~tab] [~sig] [~cand] [~dk] [~sk] [~kp] ?
-	llBareJoin d p tab (llExpr (d ' 2) [llBareEnv p 0 llEmpty, sig, cand, dk, sk, kp, 1] 0 (0 - 1) 0)
+	llBareJoin d p tab llExpr d ' 2 [llBareEnv p 0 llEmpty, sig, cand, dk, sk, kp, 1] 0 (0 - 1) 0
 
 llBareJoin : [~d] [~p] [~tab] [[~t] [~v] [~p2] n cur lab ~tl] ?
-	llCat (llBareHead d p tab) (llCat t (llCat (llCat llTxtRetI64 v) (llCat llTxtNl llTxtEnd)))
+	llCat  llBareHead d p tab  llCat t (llCat (llCat llTxtRetI64 v) (llCat llTxtNl llTxtEnd))
 
 llBareHead : [~d] [~p] [~tab] ?
-	llCat9 (llCat llTxtSemi (llNameText tab (d ' 0))) llTxtSpace (llCat llTxtSign (llDec (d ' 0))) llTxtBareSuffix llTxtBareNote (llCat llTxtDefineBare (llDec (d ' 0))) llTxtBareSuffix (llCat llTxtOpen (llParamsBare (llSeatCount p) 0)) llTxtCloseEntry
+	llCat9 (llCat llTxtSemi (llNameText tab d ' 0)) llTxtSpace (llCat llTxtSign (llDec d ' 0)) llTxtBareSuffix llTxtBareNote (llCat llTxtDefineBare (llDec d ' 0)) llTxtBareSuffix (llCat llTxtOpen (llParamsBare (llSeatCount p) 0)) llTxtCloseEntry
 
 llParamsBare : n i ?
 	i < n : llParamsBareStep n i
 	llEmpty
 
 llParamsBareStep : n i ?
-	i + 1 < n : llCat (llParamBareText i) (llCat llTxtComma (llParamsBare n (i + 1)))
+	i + 1 < n : llCat  llParamBareText i  llCat llTxtComma (llParamsBare n i + 1)
 	llParamBareText i
 
 llParamBareText : i ?
-	llCat llTxtParam (llDec i)
+	llCat llTxtParam  llDec i
 
 llBareEnv : [~seats] i [~env] ?
-	seats ' 1 : llBareEnv (tailC seats) (i + 1) (snoc env [(headC seats) ' 1, 0, llCat llTxtParamRef (llDec i), llTxtTrue, 1])
+	seats ' 1 : llBareEnv  tailC seats  i + 1  snoc env [(headC seats) ' 1, 0, llCat llTxtParamRef (llDec i), llTxtTrue, 1]
 	env
 
 `==== 定義とモジュール ====`
 
 llModule : [~defs] [~pats] [~tab] [~sig] [~marks] ?
-	llModuleSk defs pats tab sig marks (llSeatKinds defs pats)
+	llModuleSk defs pats tab sig marks llSeatKinds defs pats
 
 llModuleSk : [~defs] [~pats] [~tab] [~sig] [~marks] [~sk] ?
-	llModuleDk defs pats tab sig marks sk (llDefKinds defs pats)
+	llModuleDk defs pats tab sig marks sk llDefKinds defs pats
 
 llModuleDk : [~defs] [~pats] [~tab] [~sig] [~marks] [~sk] [~dk] ?
-	llModuleCand defs pats tab sig marks sk dk (llCandIds defs pats sig sk dk)
+	llModuleCand defs pats tab sig marks sk dk llCandIds defs pats sig sk dk
 
 llModuleCand : [~defs] [~pats] [~tab] [~sig] [~marks] [~sk] [~dk] [~cand] ?
-	llCat (llCat (llCat4 llTxtHeader llTxtOverflowDecl llTxtRtAppend llTxtRtGet) (llCat (llCat llTxtRtRest llTxtRtRange) (llCat (llCat llTxtRtRcrossed llTxtRtRnext) (llCat (llCat llTxtRtRget llTxtRtRrest) (llCat (llCat llTxtRtRstep llTxtRtRcap) llTxtRtStruct))))) (llCat (llInputDecls defs pats tab sig cand 1) (llCat (llModuleGo defs pats tab sig (llCandIds defs pats sig sk dk) [0] sk dk (llKpDefs defs pats sig cand dk sk)) (llOutAliases defs pats tab marks (llCandIds defs pats sig sk dk) [0])))
+	llCat  llCat (llCat4 llTxtHeader llTxtOverflowDecl llTxtRtAppend llTxtRtGet) (llCat (llCat llTxtRtRest llTxtRtRange) (llCat (llCat llTxtRtRcrossed llTxtRtRnext) (llCat (llCat llTxtRtRget llTxtRtRrest) (llCat (llCat llTxtRtRstep llTxtRtRcap) llTxtRtStruct))))  llCat (llInputDecls defs pats tab sig cand 1) (llCat (llModuleGo defs pats tab sig (llCandIds defs pats sig sk dk) [0] sk dk (llKpDefs defs pats sig cand dk sk)) (llOutAliases defs pats tab marks (llCandIds defs pats sig sk dk) [0]))
 
 `入力の宣言: 入場した定義の本体と既定値が読む、定義の無い名前ごとに weak_odr global の対を一つ宣言する (既定 void、host の強い定義が勝つ) (座の名前と重なった宣言は未使用のまま残る)`
 llInputDecls : [~defs] [~pats] [~tab] [~sig] [~cand] id ?
-	id <= (countC tab) : llInputDeclsStep defs pats tab sig cand id
+	id <= countC tab : llInputDeclsStep defs pats tab sig cand id
 	llEmpty
 
 llInputDeclsStep : [~defs] [~pats] [~tab] [~sig] [~cand] id ?
 	(sigArity sig id) < 0 & (llInputUsed defs pats cand id) = 1 : llCat (llCat (llCat (llCat llTxtSemi (llNameText tab id)) (llCat llTxtSpace (llCat llTxtSign (llDec id)))) (llCat llTxtNl (llCat (llCat llTxtInputDecl (llDec id)) llTxtInputDeclSuffix))) (llInputDecls defs pats tab sig cand (id + 1))
-	llInputDecls defs pats tab sig cand (id + 1)
+	llInputDecls defs pats tab sig cand id + 1
 
 llInputUsed : [~defs] [~pats] [~cand] id ?
 	defs ' 1 : llInputUsedStep (headC defs) (headC pats) (tailC defs) (tailC pats) cand id
 	0
 
 llInputUsedStep : [~d] [~p] [~defs] [~pats] [~cand] id ?
-	d ' 0 >= 1 & (llSeen cand (d ' 0)) = 1 & ((llMentions (d ' 2) (push llEmpty id)) = 1 | (llSeatDefaultMentions p id) = 1) : 1
+	d ' 0 >= 1 & (llSeen cand d ' 0) = 1 & ((llMentions d ' 2 (push llEmpty id)) = 1 | (llSeatDefaultMentions p id) = 1) : 1
 	llInputUsed defs pats cand id
 
 llSeatDefaultMentions : [~seats] id ?
-	seats ' 1 : llSeatDefaultMentionsStep (headC seats) (tailC seats) id
+	seats ' 1 : llSeatDefaultMentionsStep  headC seats  tailC seats  id
 	0
 
 llSeatDefaultMentionsStep : [~seat] [~rest] id ?
-	seat ' 0 = 28 & (llMentions (seat ' 2) (push llEmpty id)) = 1 : 1
+	seat ' 0 = 28 & (llMentions seat ' 2 (push llEmpty id)) = 1 : 1
 	llSeatDefaultMentions rest id
 
 `# の出口: 印の付いた入場定義ごとに、対の定義への alias を張る (重複定義は先勝ちで、後の印は張らない)`
@@ -3403,26 +3403,26 @@ llOutAliases : [~defs] [~pats] [~tab] [~marks] [~cand] [~seen] ?
 	llEmpty
 
 llOutAliasStep : [~d] [~p] [~defs] [~pats] [~tab] [~marks] [~cand] [~seen] ?
-	d ' 0 >= 1 & (llSeen seen (d ' 0)) = 0 & (llSeen cand (d ' 0)) = 1 & (llMarked marks (d ' 0)) = 1 : llCat (llOutAliasText d p tab) (llOutAliases defs pats tab marks cand (push seen (d ' 0)))
-	llOutAliases defs pats tab marks cand (push seen (d ' 0))
+	d ' 0 >= 1 & (llSeen seen d ' 0) = 0 & (llSeen cand d ' 0) = 1 & (llMarked marks d ' 0) = 1 : llCat (llOutAliasText d p tab) (llOutAliases defs pats tab marks cand (push seen d ' 0))
+	llOutAliases defs pats tab marks cand  push seen d ' 0
 
 llMarked : [~marks] id ?
-	marks ' 1 : llMarkedStep (headC marks) (tailC marks) id
+	marks ' 1 : llMarkedStep  headC marks  tailC marks  id
 	0
 
 llMarkedStep : [~m] [~marks] id ?
-	(m ' 0) = id & (m ' 1) >= 1 : 1
+	m ' 0 = id & m ' 1 >= 1 : 1
 	llMarked marks id
 
 llOutAliasText : [~d] [~p] [~tab] ?
-	llCat (llCat (llCat (llCat llTxtSemiHash (llNameText tab (d ' 0))) (llCat llTxtOut (llDec (d ' 0)))) llTxtNl) (llCat (llCat (llCat llTxtAlias (llDec (d ' 0))) (llCat llTxtAliasMid (llParamTypes (llSeatCount p) 0))) (llCat llTxtAliasSuffix (llCat (llDec (d ' 0)) llTxtNl)))
+	llCat  llCat (llCat (llCat llTxtSemiHash (llNameText tab d ' 0)) (llCat llTxtOut (llDec d ' 0))) llTxtNl  llCat (llCat (llCat llTxtAlias (llDec d ' 0)) (llCat llTxtAliasMid (llParamTypes (llSeatCount p) 0))) (llCat llTxtAliasSuffix (llCat (llDec d ' 0) llTxtNl))
 
 llParamTypes : n i ?
 	i < n : llParamTypesStep n i
 	llEmpty
 
 llParamTypesStep : n i ?
-	i + 1 < n : llCat llTxtPairType (llCat llTxtComma (llParamTypes n (i + 1)))
+	i + 1 < n : llCat llTxtPairType  llCat llTxtComma (llParamTypes n i + 1)
 	llTxtPairType
 
 llModuleGo : [~defs] [~pats] [~tab] [~sig] [~cand] [~seen] [~sk] [~dk] [~kp] ?
@@ -3430,35 +3430,35 @@ llModuleGo : [~defs] [~pats] [~tab] [~sig] [~cand] [~seen] [~sk] [~dk] [~kp] ?
 	llEmpty
 
 llModuleStep : [~d] [~p] [~defs] [~pats] [~tab] [~sig] [~cand] [~seen] [~sk] [~dk] [~kp] ?
-	d ' 0 >= 1 & d ' 0 <= (countC tab) & d ' 2 ' 0 >= 1 : llModuleDef d p defs pats tab sig cand seen sk dk kp
+	d ' 0 >= 1 & d ' 0 <= countC tab & d ' 2 ' 0 >= 1 : llModuleDef d p defs pats tab sig cand seen sk dk kp
 	llModuleGo defs pats tab sig cand seen sk dk kp
 
 llModuleDef : [~d] [~p] [~defs] [~pats] [~tab] [~sig] [~cand] [~seen] [~sk] [~dk] [~kp] ?
-	(llSeen seen (d ' 0)) = 1 : llCat (llSkipText d tab) (llModuleGo defs pats tab sig cand seen sk dk kp)
-	llCat (llDefText d p tab sig cand sk dk kp) (llModuleGo defs pats tab sig cand (push seen (d ' 0)) sk dk kp)
+	(llSeen seen d ' 0) = 1 : llCat (llSkipText d tab) (llModuleGo defs pats tab sig cand seen sk dk kp)
+	llCat  llDefText d p tab sig cand sk dk kp  llModuleGo defs pats tab sig cand (push seen d ' 0) sk dk kp
 
 llSkipText : [~d] [~tab] ?
-	llCat (llCat (llCat (llCat llTxtSemi (llNameText tab (d ' 0))) llTxtSpace) (llCat llTxtSign (llDec (d ' 0)))) llTxtSkip
+	llCat  llCat (llCat (llCat llTxtSemi (llNameText tab d ' 0)) llTxtSpace) (llCat llTxtSign (llDec d ' 0))  llTxtSkip
 
 llDefText : [~d] [~p] [~tab] [~sig] [~cand] [~sk] [~dk] [~kp] ?
-	(llSeen cand (d ' 0)) = 1 : llDefEmit d p tab sig cand sk dk kp
+	llSeen cand d ' 0 = 1 : llDefEmit d p tab sig cand sk dk kp
 	llSkipText d tab
 
 llDefEmit : [~d] [~p] [~tab] [~sig] [~cand] [~sk] [~dk] [~kp] ?
-	llDefEnv d p tab sig cand sk dk kp (llEnvBuild p sig cand dk sk kp)
+	llDefEnv d p tab sig cand sk dk kp llEnvBuild p sig cand dk sk kp
 
 llDefEnv : [~d] [~p] [~tab] [~sig] [~cand] [~sk] [~dk] [~kp] [[~prologue] [~env] n0 cur0 lab0 ~tl] ?
-	llDefJoin d p tab sig cand dk sk kp prologue (llExpr (d ' 2) [env, sig, cand, dk, sk, kp, 0] n0 cur0 lab0)
+	llDefJoin d p tab sig cand dk sk kp prologue llExpr d ' 2 [env, sig, cand, dk, sk, kp, 0] n0 cur0 lab0
 
 llDefJoin : [~d] [~p] [~tab] [~sig] [~cand] [~dk] [~sk] [~kp] [~prologue] [[~t] [~v] [~p2] n cur lab ~tl] ?
-	(llRegKind (llRegFind kp (d ' 0))) = 1 : llCat (llDefPairText d p tab prologue t v p2 n) (llBareText d p tab sig cand dk sk kp)
+	(llRegKind (llRegFind kp d ' 0)) = 1 : llCat (llDefPairText d p tab prologue t v p2 n) (llBareText d p tab sig cand dk sk kp)
 	llDefPairText d p tab prologue t v p2 n
 
 llDefPairText : [~d] [~p] [~tab] [~prologue] [~t] [~v] [~p2] n ?
-	llCat (llDefHead d p tab) (llCat prologue (llCat t (llCat (llCat (llInst n (llCat (llCat llTxtInsert0 v) llTxtInsert0Suffix)) (llInst (n + 1) (llCat (llCat (llCat (llCat llTxtInsert1 (llTempRef n)) llTxtInsert1Mid) p2) llTxtInsert1Suffix))) (llCat (llCat llTxtRetPair (llTempRef (n + 1))) (llCat llTxtNl llTxtEnd)))))
+	llCat  llDefHead d p tab  llCat prologue (llCat t (llCat (llCat (llInst n (llCat (llCat llTxtInsert0 v) llTxtInsert0Suffix)) (llInst (n + 1) (llCat (llCat (llCat (llCat llTxtInsert1 (llTempRef n)) llTxtInsert1Mid) p2) llTxtInsert1Suffix))) (llCat (llCat llTxtRetPair (llTempRef (n + 1))) (llCat llTxtNl llTxtEnd))))
 
 llDefHead : [~d] [~p] [~tab] ?
-	llCat (llCat (llCat (llCat (llCat (llCat (llCat llTxtSemi (llNameText tab (d ' 0))) llTxtSpace) (llCat llTxtSign (llDec (d ' 0)))) llTxtNl) (llCat llTxtDefine (llDec (d ' 0)))) (llCat llTxtOpen (llParams (llSeatCount p) 0))) llTxtCloseEntry
+	llCat  llCat (llCat (llCat (llCat (llCat (llCat llTxtSemi (llNameText tab d ' 0)) llTxtSpace) (llCat llTxtSign (llDec d ' 0))) llTxtNl) (llCat llTxtDefine (llDec d ' 0))) (llCat llTxtOpen (llParams (llSeatCount p) 0))  llTxtCloseEntry
 
 llSeatCount : [~p] ?
 	p ' 1 : countC p
@@ -3469,20 +3469,20 @@ llParams : n i ?
 	llEmpty
 
 llParamsStep : n i ?
-	i + 1 < n : llCat (llParamText i) (llCat llTxtComma (llParams n (i + 1)))
+	i + 1 < n : llCat  llParamText i  llCat llTxtComma (llParams n i + 1)
 	llParamText i
 
 llParamText : i ?
-	llCat (llCat (llCat llTxtParam (llDec i)) llTxtParamPres) (llDec i)
+	llCat  llCat (llCat llTxtParam (llDec i)) llTxtParamPres  llDec i
 
 `番兵つき id 列に id があるか: 1 / 0 (動的 get は mini では要素でなく器を返すため indexOf で歩く)`
 llSeen : [~seen] id ?
-	(indexOf seen id) >= 1 : 1
+	indexOf seen id >= 1 : 1
 	0
 
 llNameText : [~tab] id ?
-	llNameSeq (nthC tab (id - 1)) [0]
+	llNameSeq  nthC tab (id - 1)  [0]
 
 llNameSeq : [~cell] [~acc] ?
-	cell ' 1 : llNameSeq (tailC cell) (push acc (headW cell))
+	cell ' 1 : llNameSeq  tailC cell  push acc (headW cell)
 	acc

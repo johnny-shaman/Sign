@@ -3,7 +3,7 @@
 tools@~
 
 `==== 字句解析: 文字の列 -> [トークン列, 名前表] ====`
-`トークン: [1 数] / [2 名前id] / [3 演算子符号] / [4 0] 改行 / [5 字下げ数] 行頭の字下げ (列の先頭と改行の直後)`
+`トークン: [1 数] / [2 名前id] / [3 演算子符号] / [4 0] 改行 / [5 字下げ数] 行頭の字下げ (列の先頭と改行の直後) / [10 幅] 空白2文字以上の区切り (余積が一段緩い段。空白1文字は今までの余積で、トークンは置かない。幅はそのまま運び、3文字以上も同じ一段)`
 `[7 符号位置] は 0u リテラル (Char を符号位置で書いたもの。この段で初めての Char リテラル)、[8 下位32, 上位32] は 0r / 0b リテラル (UInt: 0r は16進、0b は2進で読み、値は下位/上位の32ビットずつに分けて持つ。桁が語を超えたら 2^64 で回る)`
 `名前表は cons の列: [符号列, 残り] の2要素の列を連ね、終わりは 0`
 `(1要素の列は要素そのものに潰れてしまうので、列の列は cons で持つ)`
@@ -31,23 +31,23 @@ noTab : (push [0] 0) ' 1~
 
 `512以下の列は convSpan の塊1つ分なので、len の歩きと範囲スライスを飛ばして直接塊にする (catL の断片の行は小さいのに毎回 len を払っていた。s ' 512 の present が長さ > 512 の証明)`
 convGo : [~s] ?
-	s ' 512 : convSpan s 0 (len s)
+	s ' 512 : convSpan  s  0  len s
 	convBlock s 0
 
 convSpan : [~s] i n ?
-	n > 512 : convChunk s i (i + 511) (i + 512) (n - 512)
-	convLast s i (i + n - 1)
+	n > 512 : convChunk  s  i  i + 511  i + 512  n - 512
+	convLast  s  i  i + n - 1
 
 convChunk : [~s] i j k m ?
-	convBlock (s ' [i ~ j]) convSpan s k m
+	convBlock  s ' [i ~ j]  convSpan s k m
 
 convLast : [~s] i j ?
-	convBlock (s ' [i ~ j]) 0
+	convBlock  s ' [i ~ j]  0
 
 `塊 (最大512要素) を cons にして、後ろ (tl) へ繋ぐ: 32要素ずつパターンで受け、残りは cbFwd で歩く`
 `(1要素ごとにスライスで歩くと、コピーが二乗に膨れて壁になる)`
 convBlock : [~b] [~tl] ?
-	b ' 32 : convJoin (take32 b) tl
+	b ' 32 : convJoin  take32 b  tl
 	cbFwd b tl
 
 convJoin : [[~cells] [~rest] ~x] [~tl] ?
@@ -73,21 +73,21 @@ cbFwd : [~b] [~tl] ?
 	convGoF s
 
 convGoF : [~s] ?
-	s ' 512 : convSpanF s 0 (len s)
+	s ' 512 : convSpanF  s  0  len s
 	convBlockF s 0
 
 convSpanF : [~s] i n ?
-	n > 512 : convChunkF s i (i + 511) (i + 512) (n - 512)
-	convLastF s i (i + n - 1)
+	n > 512 : convChunkF  s  i  i + 511  i + 512  n - 512
+	convLastF  s  i  i + n - 1
 
 convChunkF : [~s] i j k m ?
-	convBlockF (s ' [i ~ j]) convSpanF s k m
+	convBlockF  s ' [i ~ j]  convSpanF s k m
 
 convLastF : [~s] i j ?
-	convBlockF (s ' [i ~ j]) 0
+	convBlockF  s ' [i ~ j]  0
 
 convBlockF : [~b] [~tl] ?
-	b ' 32 : convJoinF (take32F b) tl
+	b ' 32 : convJoinF  take32F b  tl
 	cbFwdF b tl
 
 convJoinF : [[~cells] [~rest] ~x] [~tl] ?
@@ -97,13 +97,13 @@ take32F : [a b c d e f g h i j k l m n o p q r s t u v w x y z a1 b1 c1 d1 e1 f1
 	[[cat8F a b c d e f g h, [cat8F i j k l m n o p, [cat8F q r s t u v w x, [cat8F y z a1 b1 c1 d1 e1 f1, 0]]]], rest, 0]
 
 cbFwdF : [~b] [~tl] ?
-	b ' 8 : [cat8F (b ' 0) (b ' 1) (b ' 2) (b ' 3) (b ' 4) (b ' 5) (b ' 6) (b ' 7), cbFwdF b ' 8~ tl]
-	b ' 7 : [cat8F (b ' 0) (b ' 1) (b ' 2) (b ' 3) (b ' 4) (b ' 5) (b ' 6) (b ' 7), tl]
-	b ' 4 : [cat4F (b ' 0) (b ' 1) (b ' 2) (b ' 3), cbFwdF b ' 4~ tl]
-	b ' 3 : [cat4F (b ' 0) (b ' 1) (b ' 2) (b ' 3), tl]
-	b ' 2 : [cat (cat (b ' 0) (b ' 1)) (b ' 2), tl]
-	b ' 1 : [cat (b ' 0) (b ' 1), tl]
-	b ' 0 : [catChunk (b ' 0), tl]
+	b ' 8 : [cat8F b ' 0 b ' 1 b ' 2 b ' 3 b ' 4 b ' 5 b ' 6 b ' 7, cbFwdF b ' 8~ tl]
+	b ' 7 : [cat8F b ' 0 b ' 1 b ' 2 b ' 3 b ' 4 b ' 5 b ' 6 b ' 7, tl]
+	b ' 4 : [cat4F b ' 0 b ' 1 b ' 2 b ' 3, cbFwdF b ' 4~ tl]
+	b ' 3 : [cat4F b ' 0 b ' 1 b ' 2 b ' 3, tl]
+	b ' 2 : [cat  cat b ' 0 b ' 1  b ' 2, tl]
+	b ' 1 : [cat b ' 0 b ' 1, tl]
+	b ' 0 : [catChunk b ' 0, tl]
 	tl
 
 
@@ -121,16 +121,16 @@ catChunk : [~c] ?
 ` pack への get の連なりはコンパイル段では種が落ちるので、名前で受ける。`
 ` 名前表が常に居るので、残りが落ちても pack は潰れない)`
 #lexAll : [~s] ?
-	lexFinish (lexGo [[[5, 0], [[0, 0], 0]], noTab, bkOf noTab, 0, convAll s])
+	lexFinish  lexGo [[[5, 0], [[0, 0], 0]], noTab, bkOf noTab, 0, convAll s]
 
 `名前表を引き継いで字句解析する (パッケージのソースを同じ名前空間で読むため)`
 #lexFrom : [~codes] [~tab] ?
-	lexFromGo codes tab (countC tab)
+	lexFromGo  codes  tab  countC tab
 
 `名前表は字句解析の中では逆向きに積む (前に cons するだけ: snoc の背骨コピーと、id 割当てのたびの countC 歩きを消す)。個数は ntab の席で運び、id は ntab + 1。締めで revCons して正順へ戻すので、外から見える表の形は不変。空の表は番兵 noTab のまま (逆向きでも空は番兵、最初の名前は [acc, 0] で受ける)`
 lexFromGo : [~codes] [~tab] ntab ?
-	ntab = 0 : lexFinish (lexGo [[[5, 0], [[0, 0], 0]], noTab, bkOf tab, 0, codes])
-	lexFinish (lexGo [[[5, 0], [[0, 0], 0]], revCons tab, bkOf tab, ntab, codes])
+	ntab = 0 : lexFinish  lexGo [[[5, 0], [[0, 0], 0]], noTab, bkOf tab, 0, codes]
+	lexFinish  lexGo [[[5, 0], [[0, 0], 0]], revCons tab, bkOf tab, ntab, codes]
 
 `字句解析の締め: 逆転して溜めたトークンを正順の cons へ戻す`
 lexFinish : [[~rt] [~tab] [~bk] ntab ~tl] ?
@@ -141,12 +141,12 @@ lexFinish : [[~rt] [~tab] [~bk] ntab ~tl] ?
 #bkEmpty : bkOuterGo 8 0
 
 bkEmptyGo : n [~acc] ?
-	n > 0 : bkEmptyGo (n - 1) [bkNil, acc]
+	n > 0 : bkEmptyGo  n - 1  [bkNil, acc]
 	acc
 
 `バケツ表は 8 chunk x 8 バケツ: put は外側と内側の前半背骨だけ写す (平たい64背骨は put ごとに平均32 cons を写して残した)。chunk は不変なので空 chunk の共有で足りる`
 bkOuterGo : n [~acc] ?
-	n > 0 : bkOuterGo (n - 1) [bkEmptyGo 8 0, acc]
+	n > 0 : bkOuterGo  n - 1  [bkEmptyGo 8 0, acc]
 	acc
 
 `空のバケツ: 長さ 0 の列そのもの (先頭が数の cons と違って、開いても壊れない)`
@@ -156,23 +156,23 @@ bkNil : (push [0] 0) ' 1~
 	bkOfGo tab 1 bkEmpty
 
 bkOfGo : [~cell] i [~bk] ?
-	(len cell) = 2 : bkOfGo (tailC cell) (i + 1) (bkPut bk ((headW (headC cell)) % 64) [i, headC cell])
+	len cell = 2 : bkOfGo  tailC cell  i + 1  bkPut bk ((headW (headC cell)) % 64) [i, headC cell]
 	bk
 
 `plain-seat get walk: バケツ列の尾の番地を素の座から素の座へ渡し、開き直さない (旧パターン口は歩ごとにバケツと残りの背骨を写した)。末尾の空は旧 next と同じ bkNil の種で返す`
 #bkPut : bk k entry ?
-	bkPutOuter bk (k / 8) (k % 8) entry
+	bkPutOuter bk  k / 8  k % 8  entry
 
 bkPutOuter : cell c i entry ?
-	c = 0 : [[bkPutInner (cell ' 0) i entry], bkTailL cell]
-	[cell ' 0, bkPutOuter (cell ' 1) (c - 1) i entry]
+	c = 0 : [[bkPutInner cell ' 0 i entry], bkTailL cell]
+	[cell ' 0, bkPutOuter  cell ' 1  c - 1  i  entry]
 
 bkPutInner : cell i entry ?
 	i = 0 : [[entry, cell ' 0], bkTailL cell]
-	[cell ' 0, bkPutInner (cell ' 1) (i - 1) entry]
+	[cell ' 0, bkPutInner  cell ' 1  i - 1  entry]
 
 #bkAt : bk k ?
-	bkAtInner (bkAtOuter bk (k / 8)) (k % 8)
+	bkAtInner  bkAtOuter bk k / 8  k % 8
 
 bkAtOuter : cell c ?
 	c = 0 : cell ' 0
@@ -183,42 +183,43 @@ bkAtInner : cell i ?
 	bkAtInner (cell ' 1) (i - 1)
 
 bkTailL : bk ?
-	(bk ' 1) ' 0 : bk ' 1
+	bk ' 1 ' 0 : bk ' 1
 	bkNil
 
 `plain-seat get walk (bkPut と同じ形): バケツ列・バケツ・符号列の尾の番地を素の座から素の座へ渡し、開き直さない (旧パターン口は歩ごとに背骨を写し、名前の出現ごとに積もった)。cell ' 1 の present がセルの存在の証明で、空のバケツは bkNil の種のまま -1 に落ちる`
 #findBk : [~bk] [~acc] ?
-	acc ' 1 : findBkIn (bkAt bk ((acc ' 0) % 64)) acc
+	acc ' 1 : findBkIn  bkAt bk acc ' 0 % 64  acc
 	-1
 
 findBkIn : cell acc ?
-	cell ' 1 : findBkInGo (bkEq (cell ' 0) acc) cell acc
+	cell ' 1 : findBkInGo  bkEq cell ' 0 acc  cell  acc
 	-1
 
 findBkInGo : r cell acc ?
-	r = 0 : findBkIn (cell ' 1) acc
+	r = 0 : findBkIn cell ' 1 acc
 	r
 
 bkEq : entry acc ?
-	(eqConsP (entry ' 1) acc) = 1 : entry ' 0
+	eqConsP entry ' 1 acc = 1 : entry ' 0
 	0
 
 `符号 cons 同士の一致を素の座で歩く (eqCons の plain-seat 版。尾の 0 は ' 1 が在って次で落ちるので、旧 tailC の空の種と同じ所で止まる)`
 eqConsP : a b ?
 	a ' 1 & b ' 1 :
-		(a ' 0) = (b ' 0) : eqConsP (a ' 1) (b ' 1)
+		a ' 0 = b ' 0 : eqConsP a ' 1 b ' 1
 		0
 	a ' 1 : 0
 	b ' 1 : 0
 	1
 
 lexGo : [[~toks] [~tab] [~bk] ntab [~rest]] ?
-	rest ' 1 : lexDisp [toks, tab, bk, ntab, rest] (rest ' 0)
+	rest ' 1 : lexDisp [toks, tab, bk, ntab, rest] rest ' 0
 	[toks, tab, bk, ntab, 0]
 
 `! は直後が = の時だけ演算子トークン [3 0u21] になる (!= と !== の頭。複合符号は構文段が繋ぐ)。それ以外の ! (! だけの !_ や後置の !) は今までどおり読み飛ばす`
 lexDisp : [[~toks] [~tab] [~bk] ntab [~rest]] n ?
 	n = 0u0A : lexNl [toks, tab, bk, ntab, 0, tailC rest]
+	n = 0u20 : lexBlank [toks, tab, bk, ntab, 1, tailC rest]
 	n <= 0u20 : lexGo [toks, tab, bk, ntab, tailC rest]
 	n = 0u30 : lexZero [toks, tab, bk, ntab, rest]
 	isDigit n : lexNum [toks, tab, bk, ntab, 0, rest]
@@ -230,6 +231,12 @@ lexDisp : [[~toks] [~tab] [~bk] ntab [~rest]] n ?
 		lexGo [toks, tab, bk, ntab, tailC rest]
 	n = 0u2B | n = 0u2D | n = 0u2A | n = 0u2F | n = 0u25 | n = 0u3F | n = 0u3A | n = 0u28 | n = 0u29 | n = 0u27 | n = 0u3D | n = 0u3C | n = 0u3E | n = 0u26 | n = 0u7C | n = 0u7E | n = 0u2C | n = 0u5B | n = 0u5D | n = 0u7B | n = 0u7D | n = 0u23 | n = 0u40 | n = 0u5E : lexGo [[[3, n], toks], tab, bk, ntab, tailC rest]
 	lexGo [toks, tab, bk, ntab, tailC rest]
+
+`空白の連なりを数える: 2文字以上なら幅のトークン [10 幅] を置く (字下げのタブとは別。行頭や行末の空白も置くが、構文段が読み飛ばす)`
+lexBlank : [[~toks] [~tab] [~bk] ntab w [~rest]] ?
+	rest ' 0 = 0u20 : lexBlank [toks, tab, bk, ntab, w + 1, tailC rest]
+	w >= 2 : lexGo [[[10, w], toks], tab, bk, ntab, rest]
+	lexGo [toks, tab, bk, ntab, rest]
 
 `改行の直後: 行頭のタブを数えて字下げトークン [5 数] を置く`
 lexNl : [[~toks] [~tab] [~bk] ntab m [~rest]] ?
@@ -244,7 +251,7 @@ lexStr : [[~toks] [~tab] [~bk] ntab acc [~rest]] ?
 	lexGo [toks, tab, bk, ntab]
 
 lexStrDone : [[~toks] [~tab] [~bk] ntab acc [~rest]] ?
-	rest ' 0 = 0u40 : lexStrEmitRev [toks, tab, bk, ntab, rest] (revCons acc)
+	rest ' 0 = 0u40 : lexStrEmitRev [toks, tab, bk, ntab, rest] revCons acc
 	lexGo [toks, tab, bk, ntab, rest]
 
 lexStrEmitRev : [[~toks] [~tab] [~bk] ntab [~rest]] acc ?
@@ -258,14 +265,14 @@ lexStrEmit : [[~toks] [~tab] [~bk] ntab acc [~rest]] id ?
 `数の読み: 状態は [トークン列, 名前表, 索引, 値, 残りの文字]`
 lexNum : [[~toks] [~tab] [~bk] ntab m [~rest]] ?
 	rest ' 1 :
-		isDigit (rest ' 0) : lexNum [toks, tab, bk, ntab, m * 10 + (rest ' 0 - 48), tailC rest]
-		(rest ' 0) = 0u2E & isDigit ((tailC rest) ' 0) : lexFloat [toks, tab, bk, ntab, m, 0, 0, tailC rest]
+		isDigit rest ' 0 : lexNum [toks, tab, bk, ntab, m * 10 + (rest ' 0 - 48), tailC rest]
+		rest ' 0 = 0u2E & isDigit (tailC rest) ' 0 : lexFloat [toks, tab, bk, ntab, m, 0, 0, tailC rest]
 		lexGo [[[1, m], toks], tab, bk, ntab, rest]
 	lexGo [[[1, m], toks], tab, bk, ntab, rest]
 
 `小数点の読み: [9 整数部 小数部 小数桁数] トークン。綴りを保つのは double-double 化の段のためで、この段では木 [30 …] になって生成段が名前付きで断る`
 lexFloat : [[~toks] [~tab] [~bk] ntab m f d [~rest]] ?
-	rest ' 1 & isDigit (rest ' 0) : lexFloat [toks, tab, bk, ntab, m, f * 10 + (rest ' 0 - 48), d + 1, tailC rest]
+	rest ' 1 & isDigit rest ' 0 : lexFloat [toks, tab, bk, ntab, m, f * 10 + (rest ' 0 - 48), d + 1, tailC rest]
 	lexGo [[[9, m, f, d], toks], tab, bk, ntab, rest]
 
 `0 で始まる読み: 次の文字が u / r / b なら 0u / 0r / 0b リテラル、それ以外は普通の数 (0x も今までどおり 0 と名前 x… に分かれる)`
@@ -291,7 +298,7 @@ digVal : base n ?
 `0u の読み: 16進を符号位置に積む。桁が1つも無ければ、この段では断らず 0 と名前 u… として読み直す (0x の読みと同じ寛容さ。TS 版の読み段は綴りを断る)。符号位置の範囲検査もこの段ではしない (語としてそのまま運ぶ)`
 lexU : [[~toks] [~tab] [~bk] ntab m nd [~rest]] ?
 	rest ' 1 :
-		(hexVal (rest ' 0)) >= 0 : lexU [toks, tab, bk, ntab, m * 16 + (hexVal (rest ' 0)), nd + 1, tailC rest]
+		hexVal rest ' 0 >= 0 : lexU [toks, tab, bk, ntab, m * 16 + (hexVal rest ' 0), nd + 1, tailC rest]
 		nd >= 1 : lexGo [[[7, m], toks], tab, bk, ntab, rest]
 		lexName [[[1, 0], toks], tab, bk, ntab, [0u75, 0], rest]
 	nd >= 1 : lexGo [[[7, m], toks], tab, bk, ntab, rest]
@@ -300,7 +307,7 @@ lexU : [[~toks] [~tab] [~bk] ntab m nd [~rest]] ?
 `0r / 0b の読み: 値を下位/上位の32ビットに分けて積む (中間の積は 2^37 未満に収まるので、どの段の算術でも正確)。最後の % が桁あふれの回り (2^64 で回る) そのもの。桁が無ければ 0u と同じ寛容さで読み直す`
 lexW : [[~toks] [~tab] [~bk] ntab hi lo base letter nd [~rest]] ?
 	rest ' 1 :
-		(digVal base (rest ' 0)) >= 0 : lexW [toks, tab, bk, ntab, wHi hi lo base digVal base (rest ' 0), wLo lo base digVal base (rest ' 0), base, letter, nd + 1, tailC rest]
+		digVal base rest ' 0 >= 0 : lexW [toks, tab, bk, ntab, wHi hi lo base digVal base rest ' 0, wLo lo base digVal base rest ' 0, base, letter, nd + 1, tailC rest]
 		nd >= 1 : lexGo [[[8, lo, hi], toks], tab, bk, ntab, rest]
 		lexName [[[1, 0], toks], tab, bk, ntab, [letter, 0], rest]
 	nd >= 1 : lexGo [[[8, lo, hi], toks], tab, bk, ntab, rest]
@@ -316,12 +323,12 @@ wLo : lo base d ?
 `名前の読み: 状態は [トークン列, 名前表, 索引, 符号列, 残りの文字]`
 lexName : [[~toks] [~tab] [~bk] ntab [~acc] [~rest]] ?
 	rest ' 1 :
-		isNameChar (rest ' 0) : lexName [toks, tab, bk, ntab, [rest ' 0, acc], tailC rest]
+		isNameChar rest ' 0 : lexName [toks, tab, bk, ntab, [rest ' 0, acc], tailC rest]
 		lexEmit [toks, tab, bk, ntab, acc, rest]
 	lexEmit [toks, tab, bk, ntab, acc, rest]
 
 lexEmit : [[~toks] [~tab] [~bk] ntab [~acc] [~rest]] ?
-	lexEmitRev [toks, tab, bk, ntab, rest] (revCons acc)
+	lexEmitRev [toks, tab, bk, ntab, rest] revCons acc
 
 lexEmitRev : [[~toks] [~tab] [~bk] ntab [~rest]] [~acc] ?
 	lexEmitGo [toks, tab, bk, ntab, acc, rest] findBk bk acc

@@ -18,7 +18,7 @@ phaseio@~
 `字句解析の結果: トークンは [種, 値] の組が平たく並ぶ (先頭の番兵 [0 0] を落とす)`
 lexed : lexAll src
 
-tokens : tailC (fst3 lexed)
+tokens : tailC  fst3 lexed
 
 names : snd3 lexed
 
@@ -28,11 +28,11 @@ stage1 : stage1Go lexed
 stage1Go : [[~toks] [~tab] ~tl] ?
 	stage1Of toks tab 0 1
 
-defs : fst3 (fst3 stage1)
+defs : fst3  fst3 stage1
 
-finalSig : snd3 (fst3 stage1)
+finalSig : snd3  fst3 stage1
 
-defPats : trd3 (fst3 stage1)
+defPats : trd3  fst3 stage1
 
 inputs2 : inputs2Go stage1
 
@@ -40,10 +40,10 @@ inputs2 : inputs2Go stage1
 bytes : bytesGo stage1
 
 bytesGo : [[~pp] [~tab] ~tl] ?
-	genModule2 (fst3 pp) (trd3 pp) (snd3 pp) tab
+	genModule2  fst3 pp  trd3 pp  snd3 pp  tab
 
 `畳まない出力: 定数畳み込みを止めた生成 (差分の検証用に、bytes と並べて出す)`
 bytesNF : bytesNFGo stage1
 
 bytesNFGo : [[~pp] [~tab] ~tl] ?
-	genModule2NF (fst3 pp) (trd3 pp) (snd3 pp) tab
+	genModule2NF  fst3 pp  trd3 pp  snd3 pp  tab
