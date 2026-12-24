@@ -553,7 +553,7 @@ class Evaluator {
   private readonly devices: ReadonlyMap<bigint, PlaceDevice>;
   private readonly onEval: ((tree: Tree, value: Value) => void) | undefined;
 
-  constructor(nestLimit: number, workLimit: number, devices?: ReadonlyMap<bigint, PlaceDevice>, onEval?: (tree: Tree, value: Value) => void) {
+  constructor(nestLimit: number, workLimit: number, devices?: ReadonlyMap<bigint, PlaceDevice> | undefined, onEval?: (tree: Tree, value: Value) => void) {
     this.nestLimit = nestLimit;
     this.workLimit = workLimit;
     this.devices = devices ?? new Map();
@@ -3588,7 +3588,7 @@ class Evaluator {
  * 10,000 and 20,000,000 units of work per running line,
  * both changeable (tests shrink them).
  */
-export function evaluateProgram(source: string, options?: { nestLimit?: number; workLimit?: number; header?: ReadonlyMap<string, HeaderSig>; imports?: ReadonlyMap<string, string>; devices?: ReadonlyMap<bigint, PlaceDevice> }): EvaluateResult {
+export function evaluateProgram(source: string, options?: { nestLimit?: number; workLimit?: number; header?: ReadonlyMap<string, HeaderSig>; imports?: ReadonlyMap<string, string>; devices?: ReadonlyMap<bigint, PlaceDevice> | undefined }): EvaluateResult {
   return new Evaluator(options?.nestLimit ?? 10000, options?.workLimit ?? 20000000, options?.devices).run(source, options?.header, options?.imports);
 }
 
@@ -3609,6 +3609,6 @@ function deviceWord(value: Value): bigint | undefined {
  * limits as evaluateProgram. The rows carry the header's
  * reading already, so no header is taken here.
  */
-export function evaluateRows(rows: readonly ReadRow[], options?: { nestLimit?: number; workLimit?: number; onEval?: (tree: Tree, value: Value) => void }): EvaluateResult {
-  return new Evaluator(options?.nestLimit ?? 10000, options?.workLimit ?? 20000000, undefined, options?.onEval).runRows(rows);
+export function evaluateRows(rows: readonly ReadRow[], options?: { nestLimit?: number; workLimit?: number; onEval?: (tree: Tree, value: Value) => void; devices?: ReadonlyMap<bigint, PlaceDevice> | undefined }): EvaluateResult {
+  return new Evaluator(options?.nestLimit ?? 10000, options?.workLimit ?? 20000000, options?.devices, options?.onEval).runRows(rows);
 }

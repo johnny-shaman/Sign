@@ -58,6 +58,7 @@ function resolveImports(uri, source, open) {
     }
     if (name === "operators" || name === "operators.sn") candidates.push(join(here, "..", "lib", "operators.sn"));
     if (name === "io" || name === "io.sn") candidates.push(join(here, "..", "lib", "io.sn"));
+    if (name === "fs" || name === "fs.sn") candidates.push(join(here, "..", "lib", "fs.sn"));
     for (const path of candidates) {
       if (path === selfPath) continue; // a file is not its own package
       const text = openByPath.get(path) ?? (existsSync(path) ? readFileSync(path, "utf8") : undefined);

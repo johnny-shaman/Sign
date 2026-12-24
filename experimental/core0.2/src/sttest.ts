@@ -12,7 +12,7 @@
  * proof ledger as proof belongs to Lambek. This module only
  * names the open seats, it does not prove them.
  */
-import { evaluateRows, printValue, type Value } from "./evaluate.js";
+import { evaluateRows, printValue, type PlaceDevice, type Value } from "./evaluate.js";
 import { readProgram, type AssertedKind, type HeaderSig, type Tree } from "./syntax.js";
 import { deriveTypes, printType } from "./types.js";
 
@@ -189,7 +189,11 @@ export function sourceHashOf(sn: string, st: string): string {
   return h.toString(16).padStart(8, "0");
 }
 
-export function runStTest(snSource: string, stSource: string): StTestResult {
+export function runStTest(snSource: string, stSource: string, options?: { devices?: ReadonlyMap<bigint, PlaceDevice> | undefined }): StTestResult {
+  // A proposition over an external-library face (fs.sn) runs
+  // against the device the host bound at the place address —
+  // the datasheet side. IO carries no type; the pin is still
+  // only what the literal births in the proposition state.
   const snRows = readProgram(snSource).rows;
   const defs = snRows.filter((r) => r.type === "define");
   const snLineCount = snSource.split("\n").length;
@@ -199,6 +203,7 @@ export function runStTest(snSource: string, stSource: string): StTestResult {
 
   const seen = new Map<Tree, Set<"present" | "void">>();
   const result = evaluateRows(rows, {
+    devices: options?.devices,
     onEval: (tree, value: Value) => {
       let outcomes = seen.get(tree);
       if (outcomes === undefined) { outcomes = new Set(); seen.set(tree, outcomes); }
