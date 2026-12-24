@@ -4991,7 +4991,7 @@ const LLVM_RUNTIME = `
 ; 10 Place (payload = address).
 %Cell = type { i64, i64 }
 %Next = type { i64, i1 }
-@stack = global [4096 x %Cell] zeroinitializer
+@stack = global [65536 x %Cell] zeroinitializer
 @sp = global i64 0
 @arena = global [1073741824 x i8] zeroinitializer
 @heap = global i64 0
@@ -5013,10 +5013,23 @@ declare i32 @putchar(i32)
 declare void @llvm.trap()
 declare double @llvm.fabs.f64(double)
 
+; The Cell stack holds 65536 cells, the same 1MiB the
+; direct route's vstack holds. A push past the end exits
+; 99 (the resource-exhaustion exit, as the direct arena
+; overflow does): before, the stack was 4096 cells with
+; no check, so a recursion deeper than 4096/frame cells
+; wrote past the global and silently answered a wrong
+; value (sum 1..1500 answered 524800, the sum to 1024).
 define internal void @push(i64 %v, i64 %t) {
 entry:
   %spv = load i64, ptr @sp
-  %slot = getelementptr [4096 x %Cell], ptr @stack, i64 0, i64 %spv
+  %full = icmp sge i64 %spv, 65536
+  br i1 %full, label %overflow, label %store
+overflow:
+  call void @exit(i32 99)
+  unreachable
+store:
+  %slot = getelementptr [65536 x %Cell], ptr @stack, i64 0, i64 %spv
   %p0 = getelementptr %Cell, ptr %slot, i32 0, i32 0
   store i64 %v, ptr %p0
   %p1 = getelementptr %Cell, ptr %slot, i32 0, i32 1
@@ -5030,7 +5043,7 @@ entry:
   %spv = load i64, ptr @sp
   %nsp = sub i64 %spv, 1
   store i64 %nsp, ptr @sp
-  %slot = getelementptr [4096 x %Cell], ptr @stack, i64 0, i64 %nsp
+  %slot = getelementptr [65536 x %Cell], ptr @stack, i64 0, i64 %nsp
   %c = load %Cell, ptr %slot
   ret %Cell %c
 }
@@ -5038,7 +5051,7 @@ define internal %Cell @peek() {
 entry:
   %spv = load i64, ptr @sp
   %idx = sub i64 %spv, 1
-  %slot = getelementptr [4096 x %Cell], ptr @stack, i64 0, i64 %idx
+  %slot = getelementptr [65536 x %Cell], ptr @stack, i64 0, i64 %idx
   %c = load %Cell, ptr %slot
   ret %Cell %c
 }
@@ -5047,16 +5060,27 @@ entry:
   %spv = load i64, ptr @sp
   %idx0 = sub i64 %spv, 1
   %idx = sub i64 %idx0, %depth
-  %slot = getelementptr [4096 x %Cell], ptr @stack, i64 0, i64 %idx
+  %slot = getelementptr [65536 x %Cell], ptr @stack, i64 0, i64 %idx
   %c = load %Cell, ptr %slot
   ret %Cell %c
 }
+; Arena overflow exits 99, as on the direct route;
+; before, an allocation past the 1GiB arena wrote past
+; the global with no check.
 define internal ptr @alloc(i64 %size) {
 entry:
   %h = load i64, ptr @heap
   %s15 = add i64 %size, 15
   %aligned = and i64 %s15, -16
   %nh = add i64 %h, %aligned
+  %over = icmp sgt i64 %nh, 1073741824
+  %neg = icmp slt i64 %nh, 0
+  %bad = or i1 %over, %neg
+  br i1 %bad, label %overflow, label %store
+overflow:
+  call void @exit(i32 99)
+  unreachable
+store:
   store i64 %nh, ptr @heap
   %p = getelementptr [1073741824 x i8], ptr @arena, i64 0, i64 %h
   ret ptr %p
@@ -5076,7 +5100,7 @@ loop:
   br i1 %done, label %finish, label %body
 body:
   %srcidx = add i64 %base, %i
-  %src = getelementptr [4096 x %Cell], ptr @stack, i64 0, i64 %srcidx
+  %src = getelementptr [65536 x %Cell], ptr @stack, i64 0, i64 %srcidx
   %c = load %Cell, ptr %src
   %off = mul i64 %i, 16
   %doff = add i64 %off, 16

@@ -182,3 +182,63 @@ test("direct list walk: rest is a view, sum 1..20000 stands", () => {
     "f: [x ~xs]? [+] xs~\nmain: f [0 1 2 3]", "fold-view"),
     "6\n");
 });
+
+// LLVM Cell-stack overflow (2026-12-25): the LLVM route's
+// Cell stack was 4096 cells with no bounds check, so a
+// recursion deeper than 4096/frame cells wrote past the
+// global and silently answered a wrong value — sum
+// 1..1500 answered 524800 (the sum to 1024) with exit 0,
+// where the interpreter and the direct route answer
+// 1125750. The stack now holds 65536 cells (the direct
+// vstack's 1MiB) and a push or arena allocation past the
+// end exits 99, the resource-exhaustion exit, never a
+// wrong value. The LLVM rest copy is a separate named
+// open: sum 1..20000 exhausts the arena copying rests
+// and exits 99 there, while the direct view answers.
+test("llvm sum 1..1500: interpreter, direct, LLVM agree", () => {
+  const sum = "sum: [x ~xs]?\n\txs ' 0: x + (sum xs)\n\tx\n";
+  const dir = mkdtempSync(join(tmpdir(), "snir-llvm-sum-"));
+  const routes = (src: string, tag: string) => {
+    const { prog, open } = emitSnir(src, new Set(),
+      { preevaluate: false });
+    assert.deepEqual(open, [], tag);
+    const io = { log: [] as number[] };
+    runForth(prog, io);
+    const elfPath = join(dir, tag);
+    writeFileSync(elfPath,
+      assembleElfX64(emitX64(prog, new Map()).text));
+    chmodSync(elfPath, 0o755);
+    const direct = spawnSync(elfPath, [], { encoding: "utf8" });
+    let llvm: { status: number | null; stdout: string } | undefined;
+    if (spawnSync("clang", ["--version"],
+      { encoding: "utf8" }).status === 0) {
+      const llPath = join(dir, tag + ".ll");
+      const lPath = join(dir, tag + "-llvm");
+      writeFileSync(llPath, emitLlvm(prog, new Map()).text);
+      const cc = spawnSync("clang", ["-O3", llPath, "-o", lPath],
+        { encoding: "utf8" });
+      assert.equal(cc.status, 0, `clang: ${cc.stderr}`);
+      llvm = spawnSync(lPath, [], { encoding: "utf8" });
+    }
+    return { forth: io.log, direct, llvm };
+  };
+  for (const [n, want] of [[1025, 525825], [1500, 1125750]] as const) {
+    const r = routes(sum + `main: sum [1 ~ ${n}]~`, "sum" + n);
+    assert.deepEqual(r.forth, [want], `forth sum${n}`);
+    assert.equal(r.direct.status, 0, `direct sum${n} exit`);
+    assert.equal(r.direct.stdout, want + "\n", `direct sum${n}`);
+    if (r.llvm) {
+      assert.equal(r.llvm.status, 0, `llvm sum${n} exit`);
+      assert.equal(r.llvm.stdout, want + "\n", `llvm sum${n}`);
+    }
+  }
+  // Past the Cell stack the LLVM route exits 99 by name
+  // of resource exhaustion; it must not answer a value.
+  const deep = routes(
+    "cd: n?\n\tn < 1: 0\n\t1 + (cd (n - 1))\nmain: cd 100000",
+    "cd100000");
+  if (deep.llvm) {
+    assert.equal(deep.llvm.status, 99, "llvm deep exit");
+    assert.equal(deep.llvm.stdout, "", "llvm deep stdout");
+  }
+});
