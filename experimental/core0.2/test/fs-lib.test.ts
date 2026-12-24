@@ -135,3 +135,68 @@ test("fs lib: without the spread, fsOpen is an open name", () => {
   const spread = emitSnir("fs@~\nmain: fsRead 8x10000000 0\n", new Set(), { imports });
   assert.ok(!spread.open.some((o) => o.includes("unknown name")), spread.open.join("; "));
 });
+
+test("fs lib async: ask does not read, force before arrival is !_, after arrival the word", () => {
+  const path = join(dir(), "later.txt");
+  writeFileSync(path, "hi!");
+  const stream = FileStream.openReadAsync(path);
+  const prog = [
+    "fs@~",
+    "later : fsAsk 8x10000000",
+    "x : @later 0",
+    "o : fsOpen 8x10000000",
+  ].join("\n");
+  const early = run(prog, stream);
+  assert.equal(early.get("x"), "!_"); // not yet, and nothing blocked
+  assert.equal(early.get("o"), "!_"); // length seat not standing yet
+  assert.equal(stream.isPending, true);
+  assert.equal(stream.deliver(), true); // the host arrival event
+  const late = run(prog, stream);
+  assert.equal(late.get("x"), "104"); // force after arrival reads
+  assert.equal(late.get("o"), "3");
+});
+
+test("fs lib async: a missing file arrives as failure, !_ thereafter", () => {
+  const stream = FileStream.openReadAsync(join(dir(), "nope.txt"));
+  const prog = ["fs@~", "later : fsAsk 8x10000000", "x : @later 0"].join("\n");
+  assert.equal(run(prog, stream).get("x"), "!_"); // not yet
+  assert.equal(stream.deliver(), false); // arrival is the failure
+  assert.equal(run(prog, stream).get("x"), "!_"); // failed, same answer
+});
+
+test("fs lib async: tell does not write, force writes once", () => {
+  const path = join(dir(), "tell.txt");
+  const stream = FileStream.openWrite(path);
+  const held = run([
+    "fs@~",
+    "later : fsTell 8x10000000 0",
+    "o : fsOpen 8x10000000",
+  ].join("\n"), stream);
+  assert.equal(held.get("o"), "0"); // nothing written while held
+  assert.equal(existsSync(path), false);
+  const forced = run([
+    "fs@~",
+    "later : fsTell 8x10000000 0",
+    "w : @later 104",
+    "c : fsClose 8x10000000",
+  ].join("\n"), stream);
+  assert.equal(forced.get("w"), "1"); // new length, never the address
+  assert.equal(readFileSync(path, "utf8"), "h");
+});
+
+test("fs lib async: forcing with a function is no solution, no trace", () => {
+  // The address answer is not read as a binary: a function
+  // in the word seat fills nothing, the write is not
+  // attempted — the error-collection seat, named here.
+  const path = join(dir(), "fnlater.txt");
+  const got = run([
+    "fs@~",
+    "f: x? x",
+    "later : fsTell 8x10000000 0",
+    "w : @later f",
+    "o : fsOpen 8x10000000",
+  ].join("\n"), FileStream.openWrite(path));
+  assert.equal(got.get("w"), "<function>"); // partial, no write attempted
+  assert.equal(got.get("o"), "0");
+  assert.equal(existsSync(path), false);
+});

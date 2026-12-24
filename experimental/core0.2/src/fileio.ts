@@ -32,7 +32,15 @@ import type { PlaceDevice } from "./evaluate.js";
 export type FileMode = "text" | "words";
 
 export class FileStream implements PlaceDevice {
-  readonly failed: boolean;
+  failed: boolean;
+  /** Async arrival (2026-12-24): an async-opened stream
+   *  is pending until the host/SDK delivers the content
+   *  (deliver). While pending every read answers
+   *  undefined (!_ — not yet) and every write is refused;
+   *  nothing blocks. The program holds the delay (fsAsk)
+   *  and forces it when it chooses; forcing early is !_,
+   *  forcing after arrival reads the word. */
+  private pending = false;
   private readonly path: string;
   private readonly mode: FileMode;
   /** Region words: [length, ...content]. The cache the
@@ -62,6 +70,37 @@ export class FileStream implements PlaceDevice {
   /** Open for writing: content starts empty; the file is
    *  written on each write and on close. A path that
    *  cannot be written fails at the first write. */
+  /** Open for reading, asynchronously: pending until
+   *  deliver() — the host event that the content has
+   *  arrived. A missing file is only known at delivery,
+   *  where it becomes a failed stream (!_ thereafter). */
+  static openReadAsync(path: string, mode: FileMode = "text"): FileStream {
+    const stream = new FileStream(path, mode, false, []);
+    stream.pending = true;
+    return stream;
+  }
+
+  /** The arrival event (SDK/host side): load the content
+   *  now. Answers whether the stream stands. Delivering
+   *  twice is a no-op standing answer. */
+  deliver(): boolean {
+    if (!this.pending) return !this.failed;
+    this.pending = false;
+    try {
+      const content = decode(readFileSync(this.path), this.mode);
+      this.words = [BigInt(content.length), ...content];
+      return true;
+    } catch {
+      this.failed = true;
+      this.words = [0n];
+      return false;
+    }
+  }
+
+  get isPending(): boolean {
+    return this.pending;
+  }
+
   static openWrite(path: string, mode: FileMode = "text"): FileStream {
     return new FileStream(path, mode, false, []);
   }
@@ -73,13 +112,13 @@ export class FileStream implements PlaceDevice {
   }
 
   readWord(index: number): bigint | undefined {
-    if (this.failed || index < 0 || index >= this.words.length) return undefined;
+    if (this.pending || this.failed || index < 0 || index >= this.words.length) return undefined;
     return this.words[index];
   }
 
   /** One `#` write: a single word at the index. */
   writeWord(index: number, word: bigint): boolean {
-    if (this.failed || index < 0) return false;
+    if (this.pending || this.failed || index < 0) return false;
     if (this.mode === "text" && index > 0 && (word < 0n || word > 0x10ffffn)) return false;
     while (this.words.length <= index) this.words.push(0n);
     this.words[index] = word;
@@ -107,7 +146,7 @@ export class FileStream implements PlaceDevice {
   }
 
   close(): boolean {
-    return !this.failed && this.flush();
+    return !this.pending && !this.failed && this.flush();
   }
 
   private flush(): boolean {
