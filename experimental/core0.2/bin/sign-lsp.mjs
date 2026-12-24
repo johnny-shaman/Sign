@@ -4,7 +4,8 @@
 // framed messages and resolves imports from the folder:
 // same-folder packages (`io@~` -> io.sn, `lib.sn`@~ as
 // written), option.ms modules of a governed folder, and
-// the standard operators table. Open documents win over
+// the standard operators table and the external io
+// library (lib/io.sn; a same-folder io.sn wins). Open documents win over
 // disk. A name with no file is left unresolved — the
 // server diagnoses it by name, never silently.
 import { existsSync, readFileSync } from "node:fs";
@@ -56,6 +57,7 @@ function resolveImports(uri, source, open) {
       candidates.push(join(dir, name));
     }
     if (name === "operators" || name === "operators.sn") candidates.push(join(here, "..", "lib", "operators.sn"));
+    if (name === "io" || name === "io.sn") candidates.push(join(here, "..", "lib", "io.sn"));
     for (const path of candidates) {
       if (path === selfPath) continue; // a file is not its own package
       const text = openByPath.get(path) ?? (existsSync(path) ? readFileSync(path, "utf8") : undefined);

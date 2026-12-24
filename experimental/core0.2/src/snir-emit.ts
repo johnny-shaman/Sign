@@ -959,8 +959,12 @@ class Emitter {
 export function emitSnir(
   source: string,
   pinned: Set<string> = new Set(),
+  options?: { imports?: ReadonlyMap<string, string> },
 ): SnirEmitResult {
-  const read = readProgram(source);
+  // External libraries (lib/io.sn and kin) cross by the
+  // @~ spread only; the host hands their sources in by
+  // name, as evaluate/compile already take them.
+  const read = readProgram(source, undefined, options);
   const ctx: Ctx = {
     open: [],
     arities: new Map(),
