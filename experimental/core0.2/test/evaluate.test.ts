@@ -22,6 +22,15 @@ test("arithmetic composes through point-free stages: [+ 2] [* 3] 5 = 21", () => 
   assert.deepEqual(lineValues("[+ 1] [* 2] 5"), ["12"]);
 });
 
+test("two spaces group looser than one: + 2  * 4  5 = 28, [+ 2]  [* 3] 4 = 14", () => {
+  assert.deepEqual(lineValues("[+ 2] [* 4] 5"), ["28"]);
+  assert.deepEqual(lineValues("+ 2  * 4  5"), ["28"]);
+  assert.deepEqual(lineValues("[+ 2] ([* 3] 4)"), ["14"]);
+  assert.deepEqual(lineValues("[+ 2]  [* 3] 4"), ["14"]);
+  // One space still composes first: (4 + 2) * 3.
+  assert.deepEqual(lineValues("[+ 2] [* 3] 4"), ["18"]);
+});
+
 test("definitions are functions; names take their values (V9)", () => {
   assert.deepEqual(
     allValues("inc : [x ? x + 1]\ninc 5"),
@@ -95,9 +104,10 @@ test("the unit form: a literal 0 or 1 beside a subject answers the subject (2026
   // The word spellings are bit-words, not the number
   // family's units: they keep the left witness.
   assert.deepEqual(lineValues("x : 5\n0r0 < x\n0r1 <= x"), ["0r0", "0r1"]);
-  // A unit beside a kind the order comparison does not
-  // read (a char) stays unread, as before.
-  assert.deepEqual(lineValues("c : \\b\n0 < c"), ["not-yet"]);
+  // A char orders by its code beside an Int, as `=`
+  // already compared the mix: the unit form answers the
+  // subject, the char itself.
+  assert.deepEqual(lineValues("c : \\b\n0 < c"), ["\\b"]);
   // Chains are untouched: the range reading still
   // answers the middle term.
   assert.deepEqual(lineValues("x : 2\n0 < x < 3"), ["2"]);
@@ -1771,4 +1781,101 @@ test("dynamic index: a bare mouth's number is a position, a name by reference pe
     () => evaluateProgram("g : [~xs] i ? xs ' i~"),
     (error: unknown) => error instanceof SignSyntaxError && /not received by reference/u.test(error.message),
   );
+});
+
+test("a row the reader left unsettled is settled by the seats (forward reference, parameter)", () => {
+  // g is defined below f, so `g s 5` reads as a row of a
+  // partial and 5; the partial's open seat receives 5
+  // (R47) instead of stacking beside it as a function
+  // element — the vessel dissolution that made
+  // `len [1 2 3]` answer !_ through lenGo/lenGo64.
+  const fwd = "f : [~s] ? g s 5\ng : [~t] i ? t\nf [1 2]";
+  assert.deepEqual(lineValues(fwd), ["1 2"]);
+  const fwdSurplus = "f : [~s] ? g s 5 99\ng : [~t] i ? t\nf [1 2]";
+  assert.deepEqual(lineValues(fwdSurplus), ["1 2 99"]);
+  // Plain seats settle the same way.
+  assert.deepEqual(lineValues("f : x ? g x 5\ng : a b ? a + b\nf 10"), ["15"]);
+  // A written vessel spreads over the mouths (R35); a
+  // sequence handed over by name stands whole in the
+  // first seat, so the next term takes the next seat.
+  assert.deepEqual(lineValues("sub : a b ? a - b\nsub [10 3]"), ["7"]);
+  assert.deepEqual(lineValues("g : cell n ? n\ng [97, 0] 256"), ["256"]);
+  assert.deepEqual(
+    lineValues("drop : cell n ?\n\tcell ' 1 & n > 0 : drop (cell ' 1) (n - 1)\n\tcell\ndrop [97, 0] 256"),
+    ["0"],
+  );
+  // A value before the function: the term after the
+  // stacked function is received by it (R47), and a
+  // leftover open function on values still disappears.
+  assert.deepEqual(lineValues("sub : a b ? a - b\np : sub 10\n1 p 3\n1 p"), ["1 7", "1"]);
+  // An undefined head is !_ and drops; its row stacks.
+  assert.deepEqual(lineValues("x : ext 1 2 3\nx"), ["1 2 3"]);
+});
+
+test("a bracket row in tail position keeps its vessel", () => {
+  // [s 9] with s a sequence is a List whose first element
+  // is that sequence — in tail position as anywhere; the
+  // bracket's transparency used to dissolve it into the
+  // bare row 1 2 9.
+  assert.deepEqual(lineValues("f : [~s] ? [s 9]\nf [1 2]"), ["[1 2] 9"]);
+  assert.deepEqual(lineValues("f : s ? [s 9]\nf [1 2]"), ["[1 2] 9"]);
+  // A bracket around a bracket is a vessel of one vessel,
+  // tail position included.
+  assert.deepEqual(
+    lineValues("f : x ? [[x]]\n(f [1 2]) == [[1 2]]\n(f [1 2]) == [1 2]"),
+    ["[1 2]", "!_"],
+  );
+  assert.deepEqual(lineValues("[[1]] == [[1]]\n[[1]] == [1]"), ["1", "!_"]);
+});
+
+test("a range chain orders by magnitude across Char bounds and an Int code", () => {
+  // The lexer shape: a sign code held as an Int between
+  // Char bounds. The middle stands as it is.
+  const src = "isDigit : n ?\n\t0u30 <= n <= 0u39\nisDigit 53\nisDigit 65";
+  assert.deepEqual(lineValues(src), ["53", "!_"]);
+  assert.deepEqual(lineValues("0u30 <= 48\n57 <= 0u39\n0u41 < 66"), ["\\0", "57", "\\A"]);
+  // A link with no common order stays refused by name.
+  assert.deepEqual(lineValues("[1 2] <= 3 <= 4"), ["not-yet"]);
+});
+
+test("computed slice keys: [i ~ j], [i], [i ~] read their bounds as positions", () => {
+  const src = [
+    "f : [~s] i j ? s ' [i ~ j]",
+    "f [10 20 30 40] 1 2",
+    "g : [~s] i ? s ' [i]",
+    "(g [10 20 30] 1) == [[20]]",
+    "h : [~s] i ? s ' [i ~]",
+    "h [10 20 30] 1",
+  ].join("\n");
+  assert.deepEqual(lineValues(src), ["20 30", "20", "20 30"]);
+  // A bound that is not an Int names no place.
+  assert.deepEqual(lineValues("f : [~s] i j ? s ' [i ~ j]\nf [10 20] \\a 1"), ["!_"]);
+});
+
+test("a length-1 tail slice of cells keeps its 段; a scalar slice collapses", () => {
+  assert.deepEqual(
+    lineValues("cells : [[0 1] [0 2]]\n(cells ' 1~) == [[0 2]]\n(cells ' 1~) == [0 2]"),
+    ["[0 2]", "!_"],
+  );
+  // The empty-record seed stays the scalar 0.
+  assert.deepEqual(lineValues("push : [~acc] x ?\n\tacc [x]\n((push [0] 0) ' 1~) == 0"), ["0"]);
+});
+
+test("a bracket row that fed a call answers whole, not as a written vessel", () => {
+  // [(g 0)]-shaped bracket rows: the bracket groups a row
+  // call, so its sequence result stands whole in the next
+  // seat instead of spreading over the mouths.
+  const src = [
+    "outer : cell c ?",
+    "\tc = 0 : cell ' 0",
+    "\touter (cell ' 1) (c - 1)",
+    "inner : cell i ?",
+    "\ti = 0 : cell ' 0",
+    "\tinner (cell ' 1) (i - 1)",
+    "at : bk k ?",
+    "\tinner (outer bk (k / 8)) (k % 8)",
+    "bk : [[7 8] [9 10]]",
+    "at bk 0",
+  ].join("\n");
+  assert.deepEqual(lineValues(src), ["7"]);
 });

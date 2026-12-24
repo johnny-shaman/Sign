@@ -17,9 +17,12 @@ import { runStTest } from "../src/sttest.js";
  * selfhost/tests/open-ledger.json with its reason class.
  * An unlisted failure, or a listed one that starts passing,
  * fails this test — the ledger is exact, never silently
- * stale. codegen/llvm/main bundles do not yet read in the
- * TS parser (named READ-FAILs); their ledger entry is the
- * exact parse error, so the day they read, this test says so.
+ * stale. codegen/llvm/main read since the 2026-12-24
+ * READ-FAIL treatment (slice-after-comma and multi-line
+ * backquote comments in the TS reader; the two extra
+ * closing brackets removed in llvm.sn itself), so all ten
+ * bundles run their propositions; a bundle that stops
+ * reading again fails against its open list, by name.
  */
 
 const read = (path: string): string =>
@@ -39,16 +42,16 @@ const ledger = JSON.parse(read("tests/open-ledger.json")) as Record<string, Ledg
 
 /** name -> [deps, covered ratchet (own definitions)] */
 const CASES: Readonly<Record<string, readonly [readonly string[], number]>> = {
-  tools: [[], 41],
+  tools: [[], 45],
   lexer: [["tools"], 68],
   parser: [["tools"], 262],
   interp: [["tools"], 29],
-  front: [["tools", "lexer", "parser"], 151],
-  phaseio: [[], 146],
-  type: [["tools", "lexer", "parser"], 136],
-  codegen: [["tools", "lexer", "parser"], 0],
-  llvm: [["tools", "lexer", "parser"], 0],
-  main: [["tools", "lexer", "parser", "front", "codegen", "llvm", "phaseio"], 0],
+  front: [["tools", "lexer", "parser"], 190],
+  phaseio: [[], 183],
+  type: [["tools", "lexer", "parser"], 201],
+  codegen: [["tools", "lexer", "parser"], 47],
+  llvm: [["tools", "lexer", "parser"], 820],
+  main: [["tools", "lexer", "parser", "front", "codegen", "llvm", "phaseio"], 13],
 };
 
 for (const [name, [deps, coveredMin]] of Object.entries(CASES)) {

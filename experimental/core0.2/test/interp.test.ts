@@ -92,10 +92,14 @@ test("interp.sn: *.st propositions agree with the TS interpreter", () => {
   assert.deepEqual(ts.tests.map((t) => t.pass), [true, false, true, true]);
   // [pass value pin] per proposition; value [0 n] / [2]=!_ ;
   // pin [headId births... returnBirth], 1=Int 2=[Int ~Int].
+  // The result list keeps its cons 段 now that a sequence
+  // handed over by name stands whole in its seat; the
+  // trailing <function> is the empty list [] (the identity)
+  // at the cons tail — the singleton/empty collapse, named.
   assert.equal(
     runSelfHosted(SN, ST),
-    "[1 [0 55] [1 1 1]] [0 2 [1 1 1]] [1 [0 0] [1 1 1]] "
-    + "[1 0] [0 2 0] [0 2 0] [1 0 0] 0 2 0",
+    "[1 [0 55] [1 1 1]] [[0 2 [1 1 1]] [[1 [0 0] [1 1 1]] "
+    + "[[1 0] [[0 2 0] [[0 2 0] [[1 0 0] [[0 2 0] <function>]]]]]]]",
   );
 });
 
