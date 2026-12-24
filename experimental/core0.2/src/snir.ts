@@ -54,9 +54,25 @@ export interface RangeValue {
 // silently typed.
 export interface FnValue { kind: "fn"; code: string; bound: Value[] }
 export interface AddrValue { kind: "addr"; code: string; bound: Value[] }
+/** A place address (evaluate.ts R62): a standing place in a
+ *  host-bound region. The SNIR cell carries the address and
+ *  its born width; it carries no type -- the word read from
+ *  the place is an Int seat, and what that word means is the
+ *  reading library's business (io.sn ask / fs.sn faces). */
+export interface PlaceValue { kind: "place"; at: number; width: number }
 export type Value = number | "void" | Value[] |
   FloatValue | CharValue | StrValue | StructValue | RangeValue |
-  FnValue | AddrValue;
+  FnValue | AddrValue | PlaceValue;
+
+/** Host binding for this slice (2026-12-24, ask wiring):
+ *  standard input stands as a region at this place, in the
+ *  FileStream region protocol -- word 0 is the content
+ *  length, words 1..length are code points. Binding an
+ *  address to a device is host/SDK work (option.ms
+ *  datasheet); the language side only reads a place. A
+ *  place outside the bound region answers !_ (no device
+ *  stands there), never a fabricated word. */
+export const STDIN_PLACE_BASE = 0x10000000;
 
 /** What a definition's mouths are, for APPLY: `arity` mouths
  *  after `captures` bound cells. `kind` decides whether a
@@ -77,8 +93,14 @@ export interface FnInfo {
 
 export interface Io {
   // EMIT (#) writes once: an Int/Float logs as a number, a
-  // Char/Str as its text. Other kinds write nothing.
+  // Char/Str as its text. Other kinds write nothing -- in
+  // particular a place is never said (say does not say an
+  // address).
   log: (number | string)[];
+  // Standard input content as code points, bound at
+  // STDIN_PLACE_BASE in the region protocol above. Absent
+  // means no device stands there: every place read is !_.
+  input?: readonly number[];
 }
 
 export const isCharCode = (n: number): boolean =>
@@ -99,6 +121,8 @@ const isFn = (v: Value): v is FnValue =>
   typeof v === "object" && !Array.isArray(v) && v.kind === "fn";
 const isAddr = (v: Value): v is AddrValue =>
   typeof v === "object" && !Array.isArray(v) && v.kind === "addr";
+const isPlace = (v: Value): v is PlaceValue =>
+  typeof v === "object" && !Array.isArray(v) && v.kind === "place";
 
 /** A value as a JS number, for the float path: Ints and chars
  *  (by code point) join the number family. */
@@ -384,14 +408,16 @@ function arith(op: string, a: Value, b: Value): Value {
   // nothing, for every arithmetic op -- 7 + !_ = 7 - !_ =
   // 7 * !_ = 7 / !_ = 7. (The first SNIR slice carried it on
   // ADD only; the real evaluator does not.)
-  if (a === "void") return isFn(b) || isAddr(b) ? "void" : b;
-  if (b === "void") return isFn(a) || isAddr(a) ? "void" : a;
+  if (a === "void") return isFn(b) || isAddr(b) || isPlace(b) ? "void" : b;
+  if (b === "void") return isFn(a) || isAddr(a) || isPlace(a) ? "void" : a;
   // A function at an operator site is !_ (V4: a leftover
   // whole function at an evaluation site disappears), and
   // an address beside a value operator is the carried !_:
   // either way the surviving side stands.
-  if (isFn(a) || isAddr(a)) return isFn(b) || isAddr(b) ? "void" : b;
-  if (isFn(b) || isAddr(b)) return a;
+  if (isFn(a) || isAddr(a) || isPlace(a)) {
+    return isFn(b) || isAddr(b) || isPlace(b) ? "void" : b;
+  }
+  if (isFn(b) || isAddr(b) || isPlace(b)) return a;
   if (isFloat(a) || isFloat(b)) {
     // A float on either side lifts the operation to Float;
     // Ints and chars join by value. No silent infinities or
@@ -450,6 +476,9 @@ function orderOf(a: Value, b: Value): number | undefined {
     return na < nb ? -1 : na > nb ? 1 : 0;
   }
   if (isStr(a) && isStr(b)) return compareText(a.text, b.text);
+  if (isPlace(a) && isPlace(b)) {
+    return a.at < b.at ? -1 : a.at > b.at ? 1 : 0; // unsigned
+  }
   if (isFloat(a) || isFloat(b)) {
     const na = numOf(a); const nb = numOf(b);
     if (na !== undefined && nb !== undefined) {
@@ -467,6 +496,7 @@ function equalByValue(a: Value, b: Value): boolean {
     return a.code === b.code && a.bound.length === b.bound.length &&
       a.bound.every((v, i) => deepEqual(v, b.bound[i] as Value));
   }
+  if (isPlace(a) && isPlace(b)) return a.at === b.at;
   if (isChar(a) && isChar(b)) return a.code === b.code;
   if (isStr(a) && isStr(b)) return a.text === b.text;
   if (isFloat(a) || isFloat(b)) {
@@ -510,6 +540,7 @@ function deepEqual(a: Value, b: Value): boolean {
       a.param === b.param && a.end === b.end;
   }
   if (isAddr(a) && isAddr(b)) return equalByValue(a, b);
+  if (isPlace(a) && isPlace(b)) return a.at === b.at;
   // Functions only as the same closure object; two closures
   // of one code are two (evaluate: `inc == inc` is !_ --
   // the site reading voids both sides before == is asked).
@@ -626,6 +657,11 @@ export function lispSize(node: unknown): number {
 //     1 written vessel (spreads over plain mouths),
 //     2 force (a compose stage's answer spreads as it
 //     stands; a ~ spread term likewise)
+//   PLACE <at>  a width-8 place address cell (other widths
+//     stay named open at the emitter); FORCE on a place is
+//     the @ read of one word from the host-bound region,
+//     GET on a place reads the word at a position, an
+//     open slice of a place advances the place
 //   ADDR ($) FORCE (@) SITE (a leftover function at an
 //     evaluation site is !_) ISFN CHECKFN <identity name>
 //     (a compose stage: a function stands, !_ drops to the
@@ -666,6 +702,19 @@ export function runForth(prog: ForthProgram, io: Io): Value {
   let steps = 0;
   const infoOf = (code: string, boundLen: number): FnInfo =>
     prog.fns?.get(code) ?? { arity: 1, captures: boundLen };
+  // One word from the host-bound stdin region at a place
+  // (evaluate.ts @place / get on a place): word 0 is the
+  // length, words 1.. are code points. Outside the region,
+  // past the written words, or with no device bound, !_.
+  const placeWord = (at: number): Value => {
+    if (io.input === undefined) return "void";
+    const offset = at - STDIN_PLACE_BASE;
+    if (offset < 0 || offset % 8 !== 0) return "void";
+    const index = offset / 8;
+    if (index === 0) return io.input.length;
+    return index <= io.input.length
+      ? (io.input[index - 1] as number) : "void";
+  };
   const hasOpenMouth = (v: Value): boolean =>
     isFn(v) && v.bound.length <
       infoOf(v.code, v.bound.length).captures +
@@ -688,6 +737,9 @@ export function runForth(prog: ForthProgram, io: Io): Value {
       else if (op === "FLIT") stack.push({ kind: "float", value: arg as number });
       else if (op === "CLIT") stack.push({ kind: "char", code: arg as number });
       else if (op === "VOID") stack.push("void");
+      else if (op === "PLACE") {
+        stack.push({ kind: "place", at: arg as number, width: 8 });
+      }
       else if (op === "NIL") stack.push([]);
       else if (op === "LIST") { // pop n cells -> one list cell
         const n = arg as number;
@@ -742,7 +794,10 @@ export function runForth(prog: ForthProgram, io: Io): Value {
         stack.push(top); }
       else if (op === "PRESENT") stack.push(pop() === "void" ? 0 : 1);
       else if (op === "GET") { const idx = pop(); const v = pop();
-        stack.push(typeof idx === "number" ? getAt(v, idx) : "void"); }
+        stack.push(isPlace(v)
+          ? (typeof idx === "number" && idx >= 0
+            ? placeWord(v.at + idx * v.width) : "void")
+          : typeof idx === "number" ? getAt(v, idx) : "void"); }
       else if (op === "GETFIELD") {
         const v = pop();
         stack.push(isStruct(v)
@@ -758,16 +813,34 @@ export function runForth(prog: ForthProgram, io: Io): Value {
         const r = pop(); stack.push(rangeMake(arg as number, pop(), r));
       } else if (op === "SLICE") {
         const to = pop(); const from = pop(); const v = pop();
-        stack.push(typeof from === "number" &&
-          (typeof to === "number" || to === "void")
-          ? sliceValue(v, from, to === "void" ? undefined : to, 0) : "void");
+        // An open slice of a place advances the place by
+        // words of its born width (evaluate.ts k~ key); a
+        // bounded place slice is the unseen list of places
+        // (pview), which this stream does not carry -- it
+        // answers !_ and the seat stays MaybePlace, named.
+        stack.push(isPlace(v)
+          ? (typeof from === "number" && from >= 0 && to === "void"
+            ? { kind: "place", at: v.at + from * v.width, width: v.width }
+            : "void")
+          : typeof from === "number" &&
+            (typeof to === "number" || to === "void")
+            ? sliceValue(v, from, to === "void" ? undefined : to, 0)
+            : "void");
       } else if (op === "GETONE") {
         const at = pop(); const v = pop();
-        stack.push(typeof at === "number" ? sliceValue(v, at, at, 1) : "void");
+        stack.push(isPlace(v)
+          ? (typeof at === "number" && at >= 0
+            ? [{ kind: "place", at: v.at + at * v.width, width: v.width }]
+            : "void")
+          : typeof at === "number" ? sliceValue(v, at, at, 1) : "void");
       } else if (op === "SPREAD") {
         const from = pop(); const v = pop();
-        stack.push(typeof from === "number"
-          ? sliceValue(v, from, undefined, 2) : "void");
+        stack.push(isPlace(v)
+          ? (typeof from === "number" && from >= 0
+            ? { kind: "place", at: v.at + from * v.width, width: v.width }
+            : "void")
+          : typeof from === "number"
+            ? sliceValue(v, from, undefined, 2) : "void");
       } else if (op === "REST") {
         const packed = arg as number;
         const idCount = packed & 0xfffff;
@@ -819,8 +892,12 @@ export function runForth(prog: ForthProgram, io: Io): Value {
           : isAddr(v) ? v : "void");
       } else if (op === "FORCE") {
         const v = pop();
+        // @ lowers a function address back to the function,
+        // and reads one word at a place (ask's face). Any
+        // other value is !_ here; evaluate refuses a
+        // non-address by name (named boundary).
         stack.push(isAddr(v) ? { kind: "fn", code: v.code, bound: v.bound }
-          : "void");
+          : isPlace(v) ? placeWord(v.at) : "void");
       } else if (op === "SITE") {
         const v = pop();
         stack.push(isFn(v) ? "void" : v);
@@ -1055,7 +1132,7 @@ export function runForth(prog: ForthProgram, io: Io): Value {
 // and downstream typed words report a named open seat instead
 // of silently asserting. This is the per-word assert grain.
 export type Seat = "Int" | "Float" | "Char" | "Str" | "Struct" |
-  "Range" | "Fn" | "Addr" |
+  "Range" | "Fn" | "Addr" | "Place" |
   "[Int ~Int]" | "[Float ~Float]" | "[Char ~Char]" | "Cell";
 
 const EFFECTS: Record<string, { in: Seat[]; out: Seat[] }> = {
@@ -1090,8 +1167,12 @@ const EFFECTS: Record<string, { in: Seat[]; out: Seat[] }> = {
   EMIT: { in: ["Int"], out: ["Int"] },
   APPLY: { in: ["Fn", "Cell"], out: ["Cell"] },
   MAPAPPLY: { in: ["Fn", "Cell"], out: ["Cell"] },
+  PLACE: { in: [], out: ["Place"] },
   ADDR: { in: ["Cell"], out: ["Addr"] },
-  FORCE: { in: ["Addr"], out: ["Fn"] },
+  // FORCE lowers an Addr to its Fn and reads a Place's
+  // word as an Int; the union rides as Cell in the pin
+  // check, the codegen annotate names each seat.
+  FORCE: { in: ["Cell"], out: ["Cell"] },
   SITE: { in: ["Cell"], out: ["Cell"] },
   ISFN: { in: ["Cell"], out: ["Int"] },
   CHECKFN: { in: ["Cell"], out: ["Fn"] },

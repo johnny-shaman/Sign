@@ -1,10 +1,15 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import {
+  chmodSync, mkdtempSync, readFileSync, writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { emitLlvm, emitX64 } from "../src/codegen-direct.js";
+import { assembleElfX64 } from "../src/elf-x64.js";
 import { evaluateProgram, printValue } from "../src/evaluate.js";
 import { FileStream } from "../src/fileio.js";
 import { runForth } from "../src/snir.js";
@@ -87,4 +92,191 @@ test("io lib async: forcing sayLater with a function is no solution, no trace", 
     "io@~\nf: x? x\nheld : sayLater\nx : @held f\n", { imports });
   const x = values.find((v) => v.text.startsWith("x :"));
   assert.equal(x?.value ? printValue(x.value) : "not-yet", "<function>");
+});
+
+// ask wiring (2026-12-24): standard input stands bound at
+// place 8x10000000 in the FileStream region protocol
+// (word 0 length, words 1.. code points), the host-side
+// binding. The program reads digits through io.sn's ask
+// face, one word per ask, advancing the place by slice;
+// the answer is not decided at compile time, so
+// pre-evaluation declines by name and the runtime stream
+// stands. Invalid / empty input answers !_ (no output),
+// never a fabricated number.
+test("io lib ask: stdin place reads through SNIR, direct ELF, LLVM", () => {
+  const prog = [
+    "io@~",
+    "parse: p n seen?",
+    "\t(48 <= (ask p) <= 57) & parse (p ' 1~) " +
+      "((n * 10) + ((ask p) - 48)) 1 | [seen n]",
+    "fib: n? (n < 2 & n) | (fib (n - 1)) + (fib (n - 2))",
+    "run: [seen n]? (0 < seen) & fib n | !_",
+    "main: run (parse (8x10000000 ' 1~) 0 0)",
+  ].join("\n");
+  const emitted = emitSnir(prog, new Set(), { imports });
+  assert.deepEqual(emitted.preevaluated, []);
+  assert.ok(emitted.preevalOpen.some(
+    (o) => o.includes("address literal 8x10000000")),
+    emitted.preevalOpen.join("; "));
+  // The only emitter opens are the named boundary faces:
+  // say's EMIT address side and ask's @ of a local seat.
+  assert.equal(emitted.open.length, 2, emitted.open.join("; "));
+  const forth = (input: string) => {
+    const io2 = {
+      log: [] as (number | string)[],
+      input: [...input].map((c) => c.codePointAt(0) as number),
+    };
+    runForth(emitted.prog, io2);
+    return io2.log;
+  };
+  assert.deepEqual(forth("10\n"), [55]);
+  assert.deepEqual(forth("0\n"), [0]);
+  assert.deepEqual(forth("x\n"), []);
+  assert.deepEqual(forth(""), []);
+  // A place get reads the region word at a position, and
+  // ask at the base reads the length word.
+  const len = emitSnir("io@~\nmain: ask 8x10000000\n",
+    new Set(), { imports });
+  const lenIo = { log: [] as (number | string)[],
+    input: [104, 105, 33] };
+  runForth(len.prog, lenIo);
+  assert.deepEqual(lenIo.log, [3]);
+
+  const dir = mkdtempSync(join(tmpdir(), "sign-ask-stdin-"));
+  const elfPath = join(dir, "ask-elf");
+  writeFileSync(elfPath,
+    assembleElfX64(emitX64(emitted.prog, new Map()).text));
+  chmodSync(elfPath, 0o755);
+  const runElf = (input: string) =>
+    spawnSync(elfPath, [], { input, encoding: "utf8" });
+  assert.equal(runElf("28\n").stdout, "317811\n");
+  assert.equal(runElf("10\n").stdout, "55\n");
+  assert.equal(runElf("x\n").stdout, "");
+  assert.equal(runElf("").stdout, "");
+  assert.equal(runElf("28\n").status, 0);
+
+  if (spawnSync("clang", ["--version"],
+      { encoding: "utf8" }).status === 0) {
+    const llPath = join(dir, "ask.ll");
+    const llvmPath = join(dir, "ask-llvm");
+    writeFileSync(llPath, emitLlvm(emitted.prog, new Map()).text);
+    const cc = spawnSync("clang", ["-O3", llPath, "-o", llvmPath],
+      { encoding: "utf8" });
+    assert.equal(cc.status, 0, cc.stderr);
+    const runLlvm = (input: string) =>
+      spawnSync(llvmPath, [], { input, encoding: "utf8" });
+    assert.equal(runLlvm("28\n").stdout, "317811\n");
+    assert.equal(runLlvm("x\n").stdout, "");
+    assert.equal(runLlvm("").stdout, "");
+  }
+});
+
+// Driver wiring (2026-12-24): bin/sign.mjs --direct
+// resolves io@~/fs@~ by the shared host shape (same
+// folder first, then --pkgs, then lib/), collects pins
+// from the sibling .st propositions, and writes a direct
+// x64 ELF (LLVM IR text with --llvm). The stdin fib cell
+// runs native through the driver; pre-evaluation declines
+// by name on the address literal. An unresolved package
+// or an unknown name is a loud refusal, no output.
+test("io lib driver: --direct resolves io/fs, stdin fib runs native", () => {
+  const root = join(here, "..", "..");
+  const driver = join(root, "bin", "sign.mjs");
+  const dir = mkdtempSync(join(tmpdir(), "sign-driver-direct-"));
+  const main = [
+    "io@~",
+    "parse: p n seen?",
+    "\t(48 <= (ask p) <= 57) & parse (p ' 1~) " +
+      "((n * 10) + ((ask p) - 48)) 1 | [seen n]",
+    "go: n a b? (n < 1 & a) | go (n - 1) b (a + b)",
+    "run: [seen n]? (0 < seen) & go n 0 1 | !_",
+    "main: run (parse (8x10000000 ' 1~) 0 0)",
+  ].join("\n");
+  writeFileSync(join(dir, "main.sn"), main + "\n");
+  writeFileSync(join(dir, "main.st"),
+    "go 10 0 1 == 55\ngo 0 0 1 == 0\nrun [1 10] == 55\n");
+  const prog = join(dir, "prog");
+  const built = spawnSync("node",
+    [driver, "--direct", join(dir, "main.sn"), "-o", prog],
+    { encoding: "utf8" });
+  assert.equal(built.status, 0, built.stderr);
+  assert.match(built.stdout, /\(direct\/x64, \d+ms\)/);
+  // Pre-evaluation declines by name; the run pattern mouth
+  // pin stays open by name (its guard's void side answers
+  // !_ , which no comparison proposition can pass on).
+  assert.match(built.stderr,
+    /direct open: main: main: address literal 8x10000000/);
+  assert.match(built.stderr, /direct open: run: pin not closed/);
+  const run = (input: string) =>
+    spawnSync(prog, [], { input, encoding: "utf8" });
+  assert.equal(run("28\n").stdout, "317811\n");
+  assert.equal(run("10\n").stdout, "55\n");
+  assert.equal(run("0\n").stdout, "0\n");
+  assert.equal(run("x\n").stdout, "");
+  assert.equal(run("").stdout, "");
+  assert.equal(run("28\n").status, 0);
+
+  // LLVM text through the same driver route.
+  if (spawnSync("clang", ["--version"],
+      { encoding: "utf8" }).status === 0) {
+    const ll = join(dir, "prog.ll");
+    const llvmProg = join(dir, "prog-llvm");
+    const builtLl = spawnSync("node",
+      [driver, "--direct", "--llvm", join(dir, "main.sn"),
+        "-o", ll, "-q"],
+      { encoding: "utf8" });
+    assert.equal(builtLl.status, 0, builtLl.stderr);
+    const cc = spawnSync("clang", ["-O3", ll, "-o", llvmProg],
+      { encoding: "utf8" });
+    assert.equal(cc.status, 0, cc.stderr);
+    assert.equal(spawnSync(llvmProg, [],
+      { input: "28\n", encoding: "utf8" }).stdout, "317811\n");
+    assert.equal(spawnSync(llvmProg, [],
+      { input: "", encoding: "utf8" }).stdout, "");
+  }
+
+  // fs@~ reading side resolves from lib/ the same way.
+  const fsDir = mkdtempSync(join(tmpdir(), "sign-driver-fs-"));
+  writeFileSync(join(fsDir, "main.sn"),
+    "fs@~\nmain: fsRead 8x10000000 0\n");
+  const fsProg = join(fsDir, "prog");
+  const builtFs = spawnSync("node",
+    [driver, "--direct", join(fsDir, "main.sn"), "-o", fsProg, "-q"],
+    { encoding: "utf8" });
+  assert.equal(builtFs.status, 0, builtFs.stderr);
+  assert.equal(spawnSync(fsProg, [],
+    { input: "hi!", encoding: "utf8" }).stdout, "104\n");
+
+  // A same-folder io.sn wins over lib/io.sn.
+  const localDir = mkdtempSync(join(tmpdir(), "sign-driver-local-"));
+  writeFileSync(join(localDir, "io.sn"), "#say: x? x + 1\n");
+  writeFileSync(join(localDir, "main.sn"), "io@~\nmain: say 41\n");
+  const localProg = join(localDir, "prog");
+  const builtLocal = spawnSync("node",
+    [driver, "--direct", join(localDir, "main.sn"),
+      "-o", localProg, "-q"],
+    { encoding: "utf8" });
+  assert.equal(builtLocal.status, 0, builtLocal.stderr);
+  assert.equal(spawnSync(localProg, [],
+    { encoding: "utf8" }).stdout, "42\n");
+
+  // Unresolved package and unknown name: loud refusal,
+  // exit 1, no output written, no fallback.
+  const badDir = mkdtempSync(join(tmpdir(), "sign-driver-bad-"));
+  writeFileSync(join(badDir, "main.sn"), "nosuch@~\nmain: 1\n");
+  const badOut = join(badDir, "prog");
+  const bad = spawnSync("node",
+    [driver, "--direct", join(badDir, "main.sn"), "-o", badOut],
+    { encoding: "utf8" });
+  assert.equal(bad.status, 1);
+  assert.match(bad.stderr, /unresolved package nosuch/);
+  assert.throws(() => readFileSync(badOut));
+  writeFileSync(join(badDir, "main2.sn"), "main: say 42\n");
+  const bad2Out = join(badDir, "prog2");
+  const bad2 = spawnSync("node",
+    [driver, "--direct", join(badDir, "main2.sn"), "-o", bad2Out],
+    { encoding: "utf8" });
+  assert.equal(bad2.status, 1);
+  assert.match(bad2.stderr, /unknown name say/);
+  assert.throws(() => readFileSync(bad2Out));
 });

@@ -42,7 +42,7 @@ import type { FnInfo, ForthProgram, Seat, Word } from "./snir.js";
 export type SeatX = Seat | "[[Int]]" | "Void" |
   "MaybeInt" | "MaybeFloat" | "MaybeChar" | "MaybeStr" |
   "MaybeStruct" | "MaybeRange" | "MaybeList" |
-  "MaybeFn" | "MaybeAddr";
+  "MaybeFn" | "MaybeAddr" | "MaybePlace";
 
 export interface Pin {
   in: SeatX[];
@@ -72,12 +72,13 @@ const MAYBE_OF: Record<string, SeatX> = {
   Str: "MaybeStr", Struct: "MaybeStruct", Range: "MaybeRange",
   "[Int ~Int]": "MaybeList", "[Float ~Float]": "MaybeList",
   "[Char ~Char]": "MaybeList", "[[Int]]": "MaybeList",
-  Fn: "MaybeFn", Addr: "MaybeAddr",
+  Fn: "MaybeFn", Addr: "MaybeAddr", Place: "MaybePlace",
 };
 const BASE_OF: Record<string, SeatX> = {
   MaybeInt: "Int", MaybeFloat: "Float", MaybeChar: "Char",
   MaybeStr: "Str", MaybeStruct: "Struct", MaybeRange: "Range",
   MaybeList: "[Int ~Int]", MaybeFn: "Fn", MaybeAddr: "Addr",
+  MaybePlace: "Place",
 };
 const isMaybe = (s: SeatX): boolean => s in BASE_OF;
 const baseSeat = (s: SeatX): SeatX => BASE_OF[s] ?? s;
@@ -129,6 +130,7 @@ function annotate(
     let kind: "int" | "float" | undefined;
     const pop = (): SeatX => stack.pop() ?? "Cell";
     if (op === "LIT") stack.push("Int");
+    else if (op === "PLACE") { stack.push("Place"); mode = "cell"; }
     else if (op === "FLIT") stack.push("Float");
     else if (op === "CLIT") stack.push("Char");
     else if (op === "VOID") stack.push("Void");
@@ -194,18 +196,22 @@ function annotate(
         stack.push(compare ? "Void" : (a === "Void" ? b : a));
         mode = "cell";
       } else if (ba === "Fn" || bb === "Fn" ||
-                 ba === "Addr" || bb === "Addr") {
+                 ba === "Addr" || bb === "Addr" ||
+                 ba === "Place" || bb === "Place") {
         // A function at an operator site is !_ and an
         // address beside a value operator is the carried
         // !_: arithmetic keeps the surviving side, order
         // has no reading, =/== on addresses is identity.
         if (!compare) {
-          const other = (ba === "Fn" || ba === "Addr") ? b : a;
+          const other = (ba === "Fn" || ba === "Addr" || ba === "Place")
+            ? b : a;
           const otherBase = baseSeat(other);
-          stack.push(otherBase === "Fn" || otherBase === "Addr"
+          stack.push(otherBase === "Fn" || otherBase === "Addr" ||
+              otherBase === "Place"
             ? "Void" : other);
         } else if ((op === "EQ" || op === "DEQ") &&
-                   ba === "Addr" && bb === "Addr") {
+                   ((ba === "Addr" && bb === "Addr") ||
+                    (ba === "Place" && bb === "Place"))) {
           stack.push("MaybeInt");
         } else stack.push("Void");
         mode = "cell";
@@ -276,6 +282,9 @@ function annotate(
         stack.push("Void"); mode = "cell";
       } else if (b === "Addr") {
         stack.push("MaybeAddr"); mode = "cell";
+      } else if (b === "Place") {
+        // A position key on a place reads one region word.
+        stack.push("MaybeInt"); mode = "cell";
       } else if (NUMERIC.has(b) || b === "Void") {
         stack.push(maybeSeat(b)); mode = "cell";
       } else {
@@ -309,7 +318,13 @@ function annotate(
       if (op === "SLICE") pop();
       pop();
       const s = pop(); const b = baseSeat(s);
-      if (b === "Struct") stack.push("Struct");
+      if (b === "Place") {
+        // Open slice / spread advances the place (Maybe:
+        // a bounded place slice answers !_); GETONE is
+        // the one-position vessel of places.
+        stack.push(op === "GETONE" ? "Cell" : "MaybePlace");
+      }
+      else if (b === "Struct") stack.push("Struct");
       else if (op === "SPREAD" &&
                (b === "Str" || b === "[Int ~Int]" || b === "[[Int]]" ||
                 b === "[Float ~Float]" || b === "[Char ~Char]")) {
@@ -393,6 +408,7 @@ function annotate(
     } else if (op === "FORCE") {
       const s = pop(); const b = baseSeat(s);
       if (b === "Addr") stack.push(isMaybe(s) ? "MaybeFn" : "Fn");
+      else if (b === "Place") stack.push("MaybeInt");
       else if (b === "Cell") {
         open.push(`${where}: FORCE of open cell`);
         stack.push("Cell");
@@ -548,6 +564,7 @@ export function emitX64(
           `\tmovq $${tag}, 8(%rbx)`);
       };
       if (op === "LIT") pushLit(String(arg as number), 1);
+      else if (op === "PLACE") pushLit(String(arg as number), 10);
       else if (op === "CLIT") pushLit(String(arg as number), 5);
       else if (op === "FLIT") {
         // f64 bits as an i64 immediate (movabsq).
@@ -2060,7 +2077,20 @@ get_cell:
 	je .Lget_scalar
 	cmpq $9, %rsi
 	je .Lget_scalar
+	cmpq $10, %rsi
+	je .Lget_place
 	jmp .Lget_void
+.Lget_place:
+	cmpq $0, %r12
+	jl .Lget_void
+	movq %r12, %rax
+	shlq $3, %rax
+	addq %rdx, %rax
+	movq %rax, %rdi
+	call stdin_word
+	movq %rax, (%rbx)
+	movq %rcx, 8(%rbx)
+	jmp .Lget_ret
 .Lget_seq:
 	movq (%rdx), %rcx
 	movq %r12, %rax
@@ -2353,6 +2383,8 @@ slice_cell:
 	movq %r15, 72(%rsp)
 .Lslice_len:
 	movq 56(%rsp), %rax
+	cmpq $10, %rax
+	je .Lslice_place
 	cmpq $0, %rax
 	je .Lslice_void
 	cmpq $2, %rax
@@ -2559,6 +2591,36 @@ slice_cell:
 	cmpq $4, 56(%rsp)
 	jne .Lslice_ret
 	movq $4, 8(%rbx)
+	jmp .Lslice_ret
+.Lslice_place:
+	cmpl $3, %ebp
+	je .Lslice_ret
+	cmpq $0, 64(%rsp)
+	jl .Lslice_void
+	cmpl $1, %ebp
+	je .Lslice_place_one
+	cmpl $0, %ebp
+	jne .Lslice_place_advance
+	cmpq $0, 80(%rsp)
+	jne .Lslice_void
+.Lslice_place_advance:
+	movq 64(%rsp), %rax
+	shlq $3, %rax
+	addq 48(%rsp), %rax
+	movq %rax, (%rbx)
+	movq $10, 8(%rbx)
+	jmp .Lslice_ret
+.Lslice_place_one:
+	movl $32, %edi
+	call alloc
+	movq $1, (%rax)
+	movq 64(%rsp), %rcx
+	shlq $3, %rcx
+	addq 48(%rsp), %rcx
+	movq %rcx, 16(%rax)
+	movq $10, 24(%rax)
+	movq %rax, (%rbx)
+	movq $2, 8(%rbx)
 	jmp .Lslice_ret
 .Lslice_void:
 	movq $0, (%rbx)
@@ -4070,15 +4132,226 @@ addr_cell:
 	movq $9, 8(%rbx)
 .Laddr_done:
 	ret
-# force_cell: @ lowers an address back to the function.
+# stdin region (ask wiring, 2026-12-24): standard input
+# stands bound at place 0x10000000, FileStream region
+# protocol -- word 0 length, words 1.. code points. The
+# binding is host work; the program only reads a place.
+# Loaded lazily on the first place read, all of stdin at
+# once (one bulk read loop, not a syscall per word).
+# Caps: 262144 bytes / 65536 code points; past either the
+# process exits 98, a named refusal, never a truncated
+# region. Invalid UTF-8 answers U+FFFD per bad byte
+# (approximation of the host TextDecoder reading).
+# stdin_word: %rdi = place -> %rax payload, %rcx tag.
+stdin_word:
+	pushq %r12
+	movq %rdi, %r12
+	subq $268435456, %r12
+	jl .Lstdin_word_void
+	movq %r12, %rax
+	andq $7, %rax
+	jne .Lstdin_word_void
+	shrq $3, %r12
+	call stdin_ensure
+	cmpq $1, %rax
+	jne .Lstdin_word_void
+	cmpq stdin_len(%rip), %r12
+	ja .Lstdin_word_void
+	leaq stdin_words(%rip), %rcx
+	movq %r12, %rax
+	shlq $3, %rax
+	movq (%rcx,%rax), %rax
+	movl $1, %ecx
+	popq %r12
+	ret
+.Lstdin_word_void:
+	xorl %eax, %eax
+	xorl %ecx, %ecx
+	popq %r12
+	ret
+# stdin_ensure: -> %rax state (1 stands, 2 failed).
+stdin_ensure:
+	movq stdin_state(%rip), %rax
+	cmpq $0, %rax
+	jne .Lstdin_ensure_done
+	pushq %r12
+	pushq %r13
+	pushq %r14
+	pushq %r15
+	pushq %rbp
+	xorl %r12d, %r12d
+.Lstdin_read:
+	cmpq $262144, %r12
+	jae .Lstdin_full
+	xorl %edi, %edi
+	leaq stdin_bytes(%rip), %rsi
+	addq %r12, %rsi
+	movq $262144, %rdx
+	subq %r12, %rdx
+	xorl %eax, %eax
+	syscall
+	cmpq $0, %rax
+	je .Lstdin_decode
+	jl .Lstdin_read_err
+	addq %rax, %r12
+	jmp .Lstdin_read
+.Lstdin_read_err:
+	cmpq $-4, %rax
+	je .Lstdin_read
+	jmp .Lstdin_failed
+.Lstdin_full:
+	subq $16, %rsp
+	xorl %edi, %edi
+	movq %rsp, %rsi
+	movl $1, %edx
+	xorl %eax, %eax
+	syscall
+	addq $16, %rsp
+	cmpq $0, %rax
+	je .Lstdin_decode
+	jl .Lstdin_full_err
+	jmp .Lstdin_overflow
+.Lstdin_full_err:
+	cmpq $-4, %rax
+	je .Lstdin_full
+	jmp .Lstdin_failed
+.Lstdin_decode:
+	xorl %r13d, %r13d
+	xorl %r14d, %r14d
+	xorl %r15d, %r15d
+	xorl %ebp, %ebp
+	xorl %r8d, %r8d
+.Lstdin_loop:
+	cmpq %r12, %r14
+	jae .Lstdin_end
+	leaq stdin_bytes(%rip), %rax
+	movl (%rax,%r14), %eax
+	andq $255, %rax
+	movq %rax, %r9
+	incq %r14
+	cmpq $0, %r15
+	jne .Lstdin_cont
+	cmpq $128, %r9
+	jb .Lstdin_emit_byte
+	cmpq $194, %r9
+	jb .Lstdin_emit_fffd
+	cmpq $224, %r9
+	jb .Lstdin_lead2
+	cmpq $240, %r9
+	jb .Lstdin_lead3
+	cmpq $245, %r9
+	jb .Lstdin_lead4
+	jmp .Lstdin_emit_fffd
+.Lstdin_lead2:
+	movq %r9, %rbp
+	andq $31, %rbp
+	movl $1, %r15d
+	movq $128, %r8
+	jmp .Lstdin_loop
+.Lstdin_lead3:
+	movq %r9, %rbp
+	andq $15, %rbp
+	movl $2, %r15d
+	movq $2048, %r8
+	jmp .Lstdin_loop
+.Lstdin_lead4:
+	movq %r9, %rbp
+	andq $7, %rbp
+	movl $3, %r15d
+	movq $65536, %r8
+	jmp .Lstdin_loop
+.Lstdin_cont:
+	movq %r9, %rax
+	andq $192, %rax
+	cmpq $128, %rax
+	jne .Lstdin_bad_cont
+	shlq $6, %rbp
+	movq %r9, %rax
+	andq $63, %rax
+	orq %rax, %rbp
+	decq %r15
+	jne .Lstdin_loop
+	cmpq %r8, %rbp
+	jb .Lstdin_emit_fffd
+	cmpq $55296, %rbp
+	jb .Lstdin_emit_cp
+	cmpq $57344, %rbp
+	jb .Lstdin_emit_fffd
+	cmpq $1114112, %rbp
+	jae .Lstdin_emit_fffd
+.Lstdin_emit_cp:
+	movq %rbp, %rax
+	jmp .Lstdin_emit
+.Lstdin_bad_cont:
+	xorl %r15d, %r15d
+	decq %r14
+	jmp .Lstdin_emit_fffd
+.Lstdin_emit_byte:
+	movq %r9, %rax
+	jmp .Lstdin_emit
+.Lstdin_emit_fffd:
+	movq $65533, %rax
+.Lstdin_emit:
+	cmpq $65536, %r13
+	jae .Lstdin_overflow
+	leaq stdin_words(%rip), %rcx
+	movq %r13, %rdx
+	shlq $3, %rdx
+	movq %rax, 8(%rcx,%rdx)
+	incq %r13
+	jmp .Lstdin_loop
+.Lstdin_end:
+	cmpq $0, %r15
+	je .Lstdin_done
+	xorl %r15d, %r15d
+	movq $65533, %rax
+	cmpq $65536, %r13
+	jae .Lstdin_overflow
+	leaq stdin_words(%rip), %rcx
+	movq %r13, %rdx
+	shlq $3, %rdx
+	movq %rax, 8(%rcx,%rdx)
+	incq %r13
+.Lstdin_done:
+	movq %r13, stdin_len(%rip)
+	leaq stdin_words(%rip), %rcx
+	movq %r13, (%rcx)
+	movq $1, stdin_state(%rip)
+	movl $1, %eax
+	jmp .Lstdin_ensure_ret
+.Lstdin_failed:
+	movq $2, stdin_state(%rip)
+	movl $2, %eax
+.Lstdin_ensure_ret:
+	popq %rbp
+	popq %r15
+	popq %r14
+	popq %r13
+	popq %r12
+.Lstdin_ensure_done:
+	ret
+.Lstdin_overflow:
+	movl $98, %edi
+	movl $60, %eax
+	syscall
+# force_cell: @ lowers a function address back to the
+# function, and reads one word at a place (ask).
 force_cell:
 	cmpq $9, 8(%rbx)
 	je .Lforce_lower
+	cmpq $10, 8(%rbx)
+	je .Lforce_place
 	movq $0, (%rbx)
 	movq $0, 8(%rbx)
 	ret
 .Lforce_lower:
 	movq $8, 8(%rbx)
+	ret
+.Lforce_place:
+	movq (%rbx), %rdi
+	call stdin_word
+	movq %rax, (%rbx)
+	movq %rcx, 8(%rbx)
 	ret
 # site_cell: a leftover function at an evaluation site is !_.
 site_cell:
@@ -4140,6 +4413,15 @@ arena_end:
 vstack:
 	.skip 1048576
 vstack_top:
+	.align 16
+stdin_state:
+	.skip 8
+stdin_len:
+	.skip 8
+stdin_words:
+	.skip 524296
+stdin_bytes:
+	.skip 262160
 `;
 
 // ----------------------------------------------------------------
@@ -4179,6 +4461,7 @@ export function emitLlvm(
       const next = `${prefix}_${i + 1}`;
       let terminator = false;
       if (op === "LIT") lines.push(`  call void @push(i64 ${arg as number}, i64 1)`);
+      else if (op === "PLACE") lines.push(`  call void @push(i64 ${arg as number}, i64 10)`);
       else if (op === "CLIT") lines.push(`  call void @push(i64 ${arg as number}, i64 5)`);
       else if (op === "FLIT") {
         const buf = new DataView(new ArrayBuffer(8));
@@ -4313,7 +4596,8 @@ const LLVM_RUNTIME = `
 ; Tags: 0 void, 1 Int, 2 list, 3 Float (f64 bits), 4 Str
 ; (list of char cells), 5 Char, 6 Struct (pair cells),
 ; 7 Range (raw qwords [6, start, op, param, end, hasEnd, elem]),
-; 8 Fn, 9 Addr (object [len, code cell, bound cells...]).
+; 8 Fn, 9 Addr (object [len, code cell, bound cells...]),
+; 10 Place (payload = address).
 %Cell = type { i64, i64 }
 %Next = type { i64, i1 }
 @stack = global [4096 x %Cell] zeroinitializer
@@ -4325,6 +4609,12 @@ const LLVM_RUNTIME = `
 @str_minus = private unnamed_addr constant [2 x i8] c"-\\00"
 @str_empty = private unnamed_addr constant [1 x i8] c"\\00"
 @charbuf = global [8 x i8] zeroinitializer
+@stdin_state = global i64 0
+@stdin_len = global i64 0
+@stdin_words = global [65537 x i64] zeroinitializer
+@stdin_bytes = global [262144 x i8] zeroinitializer
+declare i64 @read(i32, ptr, i64)
+declare void @exit(i32) noreturn
 @stdout = external global ptr
 declare i32 @printf(ptr, ...)
 declare i64 @fwrite(ptr, i64, i64, ptr)
@@ -5589,6 +5879,228 @@ entry:
   call void @push(i64 %r, i64 1)
   ret void
 }
+
+; stdin region (ask wiring, 2026-12-24): standard input
+; bound at place 0x10000000, FileStream region protocol
+; (word 0 length, words 1.. code points), loaded lazily
+; on the first place read. Caps 262144 bytes / 65536
+; code points; past either, exit 98 (named refusal, no
+; truncated region). Invalid UTF-8 answers U+FFFD.
+define internal i64 @stdin_ensure() {
+entry:
+  %bcp = alloca i64
+  %wcp = alloca i64
+  %bip = alloca i64
+  %needp = alloca i64
+  %cpp = alloca i64
+  %minp = alloca i64
+  %emitp = alloca i64
+  %scratch = alloca i8
+  %state = load i64, ptr @stdin_state
+  %loaded = icmp ne i64 %state, 0
+  br i1 %loaded, label %retstate, label %init
+retstate:
+  ret i64 %state
+init:
+  store i64 0, ptr %bcp
+  br label %read
+read:
+  %bc = load i64, ptr %bcp
+  %full = icmp sge i64 %bc, 262144
+  br i1 %full, label %fullread, label %read1
+read1:
+  %buf = getelementptr [262144 x i8], ptr @stdin_bytes, i64 0, i64 %bc
+  %rem = sub i64 262144, %bc
+  %n = call i64 @read(i32 0, ptr %buf, i64 %rem)
+  %eof = icmp eq i64 %n, 0
+  br i1 %eof, label %decode, label %readcheck
+readcheck:
+  %neg = icmp slt i64 %n, 0
+  br i1 %neg, label %readerr, label %readadd
+readadd:
+  %nbc = add i64 %bc, %n
+  store i64 %nbc, ptr %bcp
+  br label %read
+readerr:
+  %eintr = icmp eq i64 %n, -4
+  br i1 %eintr, label %read, label %failed
+fullread:
+  %fn = call i64 @read(i32 0, ptr %scratch, i64 1)
+  %feof = icmp eq i64 %fn, 0
+  br i1 %feof, label %decode, label %fullcheck
+fullcheck:
+  %fneg = icmp slt i64 %fn, 0
+  br i1 %fneg, label %fullerr, label %overflow
+fullerr:
+  %feintr = icmp eq i64 %fn, -4
+  br i1 %feintr, label %fullread, label %failed
+failed:
+  store i64 2, ptr @stdin_state
+  ret i64 2
+overflow:
+  call void @exit(i32 98)
+  unreachable
+decode:
+  store i64 0, ptr %wcp
+  store i64 0, ptr %bip
+  store i64 0, ptr %needp
+  store i64 0, ptr %cpp
+  store i64 0, ptr %minp
+  br label %loop
+loop:
+  %bi = load i64, ptr %bip
+  %bc2 = load i64, ptr %bcp
+  %done = icmp sge i64 %bi, %bc2
+  br i1 %done, label %end, label %byte
+byte:
+  %bp = getelementptr [262144 x i8], ptr @stdin_bytes, i64 0, i64 %bi
+  %b8 = load i8, ptr %bp
+  %b = zext i8 %b8 to i64
+  %nbi = add i64 %bi, 1
+  store i64 %nbi, ptr %bip
+  %need = load i64, ptr %needp
+  %incont = icmp ne i64 %need, 0
+  br i1 %incont, label %cont, label %lead
+lead:
+  %ascii = icmp ult i64 %b, 128
+  br i1 %ascii, label %emitascii, label %leadcheck
+emitascii:
+  store i64 %b, ptr %emitp
+  br label %emit
+leadcheck:
+  %low = icmp ult i64 %b, 194
+  br i1 %low, label %emitfffd, label %lead2check
+lead2check:
+  %is2 = icmp ult i64 %b, 224
+  br i1 %is2, label %lead2, label %lead3check
+lead2:
+  %cp2 = and i64 %b, 31
+  store i64 %cp2, ptr %cpp
+  store i64 1, ptr %needp
+  store i64 128, ptr %minp
+  br label %loop
+lead3check:
+  %is3 = icmp ult i64 %b, 240
+  br i1 %is3, label %lead3, label %lead4check
+lead3:
+  %cp3 = and i64 %b, 15
+  store i64 %cp3, ptr %cpp
+  store i64 2, ptr %needp
+  store i64 2048, ptr %minp
+  br label %loop
+lead4check:
+  %is4 = icmp ult i64 %b, 245
+  br i1 %is4, label %lead4, label %emitfffd
+lead4:
+  %cp4 = and i64 %b, 7
+  store i64 %cp4, ptr %cpp
+  store i64 3, ptr %needp
+  store i64 65536, ptr %minp
+  br label %loop
+cont:
+  %tag = and i64 %b, 192
+  %istag = icmp eq i64 %tag, 128
+  br i1 %istag, label %contok, label %badcont
+badcont:
+  store i64 0, ptr %needp
+  %bi2 = load i64, ptr %bip
+  %back = sub i64 %bi2, 1
+  store i64 %back, ptr %bip
+  br label %emitfffd
+contok:
+  %cp = load i64, ptr %cpp
+  %shifted = shl i64 %cp, 6
+  %bits = and i64 %b, 63
+  %ncp = or i64 %shifted, %bits
+  store i64 %ncp, ptr %cpp
+  %need2 = load i64, ptr %needp
+  %nneed = sub i64 %need2, 1
+  store i64 %nneed, ptr %needp
+  %more = icmp ne i64 %nneed, 0
+  br i1 %more, label %loop, label %validate
+validate:
+  %min = load i64, ptr %minp
+  %overlong = icmp ult i64 %ncp, %min
+  br i1 %overlong, label %emitfffd, label %surrcheck
+surrcheck:
+  %surrlo = icmp ult i64 %ncp, 55296
+  br i1 %surrlo, label %emitcp, label %surrhi
+surrhi:
+  %surr = icmp ult i64 %ncp, 57344
+  br i1 %surr, label %emitfffd, label %maxcheck
+maxcheck:
+  %toobig = icmp ugt i64 %ncp, 1114111
+  br i1 %toobig, label %emitfffd, label %emitcp
+emitcp:
+  store i64 %ncp, ptr %emitp
+  br label %emit
+emitfffd:
+  store i64 65533, ptr %emitp
+  br label %emit
+emit:
+  %wc = load i64, ptr %wcp
+  %cap = icmp sge i64 %wc, 65536
+  br i1 %cap, label %overflow, label %emitstore
+emitstore:
+  %slot = add i64 %wc, 1
+  %wp = getelementptr [65537 x i64], ptr @stdin_words, i64 0, i64 %slot
+  %ev = load i64, ptr %emitp
+  store i64 %ev, ptr %wp
+  %nwc = add i64 %wc, 1
+  store i64 %nwc, ptr %wcp
+  br label %loop
+end:
+  %need3 = load i64, ptr %needp
+  %pending = icmp ne i64 %need3, 0
+  br i1 %pending, label %endfffd, label %finish
+endfffd:
+  %wc2 = load i64, ptr %wcp
+  %cap2 = icmp sge i64 %wc2, 65536
+  br i1 %cap2, label %overflow, label %endstore
+endstore:
+  %slot2 = add i64 %wc2, 1
+  %wp2 = getelementptr [65537 x i64], ptr @stdin_words, i64 0, i64 %slot2
+  store i64 65533, ptr %wp2
+  %nwc2 = add i64 %wc2, 1
+  store i64 %nwc2, ptr %wcp
+  br label %finish
+finish:
+  %len = load i64, ptr %wcp
+  store i64 %len, ptr @stdin_len
+  %lenp = getelementptr [65537 x i64], ptr @stdin_words, i64 0, i64 0
+  store i64 %len, ptr %lenp
+  store i64 1, ptr @stdin_state
+  ret i64 1
+}
+define internal %Cell @stdin_word(i64 %at) {
+entry:
+  %off = sub i64 %at, 268435456
+  %neg = icmp slt i64 %off, 0
+  br i1 %neg, label %void, label %aligncheck
+aligncheck:
+  %rem = and i64 %off, 7
+  %aligned = icmp eq i64 %rem, 0
+  br i1 %aligned, label %ensure, label %void
+ensure:
+  %state = call i64 @stdin_ensure()
+  %stands = icmp eq i64 %state, 1
+  br i1 %stands, label %range, label %void
+range:
+  %index = lshr i64 %off, 3
+  %len = load i64, ptr @stdin_len
+  %in = icmp ule i64 %index, %len
+  br i1 %in, label %have, label %void
+have:
+  %wp = getelementptr [65537 x i64], ptr @stdin_words, i64 0, i64 %index
+  %w = load i64, ptr %wp
+  %c0 = insertvalue %Cell undef, i64 %w, 0
+  %c = insertvalue %Cell %c0, i64 1, 1
+  ret %Cell %c
+void:
+  %v0 = insertvalue %Cell undef, i64 0, 0
+  %v = insertvalue %Cell %v0, i64 0, 1
+  ret %Cell %v
+}
 define internal void @get_cell() {
 entry:
   %idxc = call %Cell @pop()
@@ -5609,7 +6121,17 @@ dispatch:
     i64 3, label %scalar
     i64 5, label %scalar
     i64 9, label %scalar
+    i64 10, label %place
   ]
+place:
+  %pneg = icmp slt i64 %idx, 0
+  br i1 %pneg, label %void, label %placehave
+placehave:
+  %poff = mul i64 %idx, 8
+  %pat = add i64 %addr, %poff
+  %pc = call %Cell @stdin_word(i64 %pat)
+  call void @push_cell(%Cell %pc)
+  ret void
 seq:
   %obj = inttoptr i64 %addr to ptr
   %len = load i64, ptr %obj
@@ -6065,7 +6587,42 @@ length:
     i64 3, label %scalarlen
     i64 5, label %scalarlen
     i64 8, label %empty
+    i64 10, label %placelen
   ]
+placelen:
+  %pfrom = load i64, ptr %fromp
+  %phas = load i64, ptr %hasp
+  %ism3p = icmp eq i64 %mode, 3
+  br i1 %ism3p, label %placemat, label %placefrom
+placemat:
+  call void @push(i64 %tv, i64 10)
+  ret void
+placefrom:
+  %pfromneg = icmp slt i64 %pfrom, 0
+  br i1 %pfromneg, label %void, label %placemode
+placemode:
+  %pshift0 = mul i64 %pfrom, 8
+  %pshifted = add i64 %tv, %pshift0
+  %ism1p = icmp eq i64 %mode, 1
+  br i1 %ism1p, label %placeone, label %placebound
+placebound:
+  %ism0p = icmp eq i64 %mode, 0
+  %phasb = icmp ne i64 %phas, 0
+  %bounded = and i1 %ism0p, %phasb
+  br i1 %bounded, label %void, label %placeadvance
+placeadvance:
+  call void @push(i64 %pshifted, i64 10)
+  ret void
+placeone:
+  %pobj = call ptr @alloc(i64 32)
+  store i64 1, ptr %pobj
+  %pcellp = getelementptr i8, ptr %pobj, i64 16
+  store i64 %pshifted, ptr %pcellp
+  %ptagp = getelementptr i8, ptr %pobj, i64 24
+  store i64 10, ptr %ptagp
+  %paddr = ptrtoint ptr %pobj to i64
+  call void @push(i64 %paddr, i64 2)
+  ret void
 seqlen:
   %obj = inttoptr i64 %tv to ptr
   %slen = load i64, ptr %obj
@@ -7405,9 +7962,16 @@ entry:
   %v = extractvalue %Cell %c, 0
   %t = extractvalue %Cell %c, 1
   %isaddr = icmp eq i64 %t, 9
-  br i1 %isaddr, label %lower, label %void
+  br i1 %isaddr, label %lower, label %placecheck
 lower:
   call void @push(i64 %v, i64 8)
+  ret void
+placecheck:
+  %isplace = icmp eq i64 %t, 10
+  br i1 %isplace, label %place, label %void
+place:
+  %pc = call %Cell @stdin_word(i64 %v)
+  call void @push_cell(%Cell %pc)
   ret void
 void:
   call void @push(i64 0, i64 0)

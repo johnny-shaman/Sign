@@ -329,6 +329,25 @@ class Emitter {
             `${this.where}: UInt literal ${text} past SNIR safe range`);
           this.emit(["VOID"], 1); return;
         }
+        const placeMatch = /^([0-9]+)x([0-9A-Fa-f]+)$/u.exec(text);
+        if (placeMatch) {
+          // A width-8 place address stands as a PLACE cell
+          // (ask wiring, 2026-12-24): the address and seat
+          // cross, no type rides. Other widths and places
+          // that do not stand (address not divisible by
+          // its width, past the safe range) stay named
+          // open, never a rounded or fabricated place.
+          const width = Number(placeMatch[1]);
+          const at = BigInt(`0x${placeMatch[2] as string}`);
+          if (width === 8 && at % 8n === 0n &&
+              at <= BigInt(Number.MAX_SAFE_INTEGER)) {
+            this.emit(["PLACE", Number(at)], 1); return;
+          }
+          this.ctx.open.push(
+            `${this.where}: place literal ${text} outside SNIR subset ` +
+            `(width ${width}; only a standing width-8 place carries)`);
+          this.emit(["VOID"], 1); return;
+        }
         const charMatch = /^(-?)0u([0-9A-Fa-f]+)$/u.exec(text);
         if (charMatch) {
           const code = Number.parseInt(charMatch[2] as string, 16);
@@ -1419,7 +1438,8 @@ export function emitSnir(
 function seatOf(text: string): SeatX {
   const t = text.trim();
   if (t === "Int" || t === "Float" || t === "Char" || t === "Str" ||
-      t === "Struct" || t === "Range") return t;
+      t === "Struct" || t === "Range" || t === "Place") return t;
+  if (t === "Addr") return "Place"; // pin seat name for a place
   if (t === "Void" || t === "!_") return "Void";
   if (/^\[Int ~Int\]$/u.test(t)) return "[Int ~Int]";
   if (/^\[Float ~Float\]$/u.test(t)) return "[Float ~Float]";
