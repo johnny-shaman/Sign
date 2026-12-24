@@ -79,6 +79,51 @@ test("backquote lines are comments; strings are values", () => {
   assert.equal(printTree(lines[0]?.tree as never), "Hello");
 });
 
+test("a postfix mark tight against the product comma stays a mark: ' 1~,", () => {
+  // codegen.sn:408/424: the open slice as a product factor.
+  // The spaced form already read this way; tightness of the
+  // comma must not turn `1~` into a range missing its right.
+  assert.equal(onlyTree("[(g 1) ' 1~, 5]"), onlyTree("[(g 1) ' 1~ , 5]"));
+  assert.equal(onlyTree("[1~, 5]"), "[(product _~1 5)]");
+  assert.equal(onlyTree("[a@, 5]"), "[(product _@a 5)]");
+  // The range family itself is untouched: spaced ~ is a
+  // range, and ~+ is its own operator spelling.
+  assert.equal(onlyTree("[1 ~ 2]"), "[(range 1 2)]");
+  assert.equal(onlyTree("1~+2"), "(range_arithmetic 1 2)");
+});
+
+test("a head backquote string spanning lines is a comment (llvm.sn:88-89)", () => {
+  const { definitions, lines } = readProgram(
+    "`'; Sign-written LLVM emitter\ndeclare ptr @malloc(i64)'`\nx : 1\nx",
+  );
+  assert.equal(definitions.get("x")?.kind, "A");
+  assert.equal(lines.length, 1);
+  assert.equal(printTree(lines[0]?.tree as never), "x");
+  // Inside an indented block too; the closing line's own
+  // indent does not matter, it is comment content.
+  const block = readProgram("f : x ?\n\t`one\ntwo`\n\tx + 1");
+  assert.equal(
+    printTree(block.definitions.get("f")?.tree as never),
+    "(? [x] (block (add x 1)))",
+  );
+});
+
+test("a head string spanning lines is an expression when the close is followed by a space", () => {
+  // The string_and_comment look-ahead, applied at the
+  // closing backquote on its own line: followed by a space,
+  // it is a string value, kept verbatim across the newline.
+  assert.equal(onlyTree("`a\nb` 5"), "(construct `a\nb` 5)");
+});
+
+test("an extra closing bracket is still refused, not absorbed", () => {
+  // llvm.sn:2757/3341 carried one `)` too many; the fix
+  // was in the .sn, not a looser reader.
+  assert.throws(
+    () => readProgram("f : x ?\n\tg (h x))"),
+    (error: unknown) => error instanceof SignSyntaxError && /unbalanced closing bracket/u.test(error.message),
+  );
+});
+
 test("empty brackets are a value (the empty vessel)", () => {
   const { definitions } = readProgram("none : []");
   assert.equal(definitions.get("none")?.kind, "A");

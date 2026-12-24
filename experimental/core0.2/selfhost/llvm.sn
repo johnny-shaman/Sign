@@ -2754,7 +2754,7 @@ llRcapEnd : [~tree] [~ctx] kind [[~lt] [~lv] [~lp] ln lcur llab ~tl] ?
 	llRcapFinish tree kind lt lv lp (llExpr (tree ' 3) ctx ln lcur llab)
 
 llRcapFinish : [~tree] kind [~lt] [~lv] [~lp] [[~et] [~ev] [~ep] en ecur elab ~tl] ?
-	llRangePtrFinish kind (llCat (llCat (llCat lt et) (llVesselPtrText (llVesselPtr lv lp en))) (llCat3 (llInst (en + 2) (llCat (llCat (llCat (llCat llTxtCallRcap (llVesselPtrOp (llVesselPtr lv lp en))) llTxtComma) (llCat (llCat llTxtI64 ev) llTxtComma)) (llCat (llCat llTxtI1 ep) (llCat llTxtClose llTxtNl))))) llEmpty)) (en + 2) ecur elab
+	llRangePtrFinish kind (llCat (llCat (llCat lt et) (llVesselPtrText (llVesselPtr lv lp en))) (llCat3 (llInst (en + 2) (llCat (llCat (llCat (llCat llTxtCallRcap (llVesselPtrOp (llVesselPtr lv lp en))) llTxtComma) (llCat (llCat llTxtI64 ev) llTxtComma)) (llCat (llCat llTxtI1 ep) (llCat llTxtClose llTxtNl)))) llEmpty)) (en + 2) ecur elab
 
 `記述子ポインタ %t<n> を対へ: [text, 値, presence, 次, cur, lab, 種類]`
 llRangePtrFinish : kind [~text] n cur lab ?
@@ -3338,7 +3338,7 @@ llBareText : [~d] [~p] [~tab] [~sig] [~cand] [~dk] [~sk] [~kp] ?
 	llBareJoin d p tab (llExpr (d ' 2) [llBareEnv p 0 llEmpty, sig, cand, dk, sk, kp, 1] 0 (0 - 1) 0)
 
 llBareJoin : [~d] [~p] [~tab] [[~t] [~v] [~p2] n cur lab ~tl] ?
-	llCat (llBareHead d p tab) (llCat t (llCat (llCat llTxtRetI64 v) (llCat llTxtNl llTxtEnd))))
+	llCat (llBareHead d p tab) (llCat t (llCat (llCat llTxtRetI64 v) (llCat llTxtNl llTxtEnd)))
 
 llBareHead : [~d] [~p] [~tab] ?
 	llCat9 (llCat llTxtSemi (llNameText tab (d ' 0))) llTxtSpace (llCat llTxtSign (llDec (d ' 0))) llTxtBareSuffix llTxtBareNote (llCat llTxtDefineBare (llDec (d ' 0))) llTxtBareSuffix (llCat llTxtOpen (llParamsBare (llSeatCount p) 0)) llTxtCloseEntry

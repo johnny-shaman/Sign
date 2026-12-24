@@ -56,7 +56,12 @@
  *     while a held package's whole face would have to stand.
  *   - A line whose head is a backquote string is a comment unless the
  *     closing backquote is followed by a postfix mark or a space
- *     (string_and_comment look-ahead rule, as in the grammar).
+ *     (string_and_comment look-ahead rule, as in the grammar). The
+ *     string may span lines — the self-host lexer reads from a
+ *     backquote to the next backquote across newlines and drops it
+ *     (lexStr), which is how llvm.sn/codegen.sn write multi-line
+ *     comments — and the same look-ahead at the closing backquote,
+ *     on whichever line it stands, decides comment vs expression.
  *
  * The output is the resolved tree, printed in the spec's notation:
  * (construct …), (compose …), (apply …), (product …).
@@ -781,15 +786,22 @@ function chunkToItems(chunk: string, line: number, defs: ReadonlyMap<string, Def
       // `-` before digits belongs to the number, a head mark to the term.
       // An operator at the chunk's very end has no right side inside
       // the chunk: when it can also be a postfix mark (`~`, `@`), it
-      // is one (`vs~`), not an infix with a missing side.
+      // is one (`vs~`), not an infix with a missing side. The same
+      // holds tight against the product comma: `x ' 1~, y` is the
+      // open slice `x ' 1~` as a product factor — the reading the
+      // spaced `x ' 1~ , y` already had, and the one the self-host
+      // parser gives it (parseGetKey consumes `1~` as the slice
+      // before the comma is seen). The comma itself is then matched
+      // as the infix on the next step, flushing `1~` as one term.
       const atChunkEnd = op !== undefined && i + op.length >= rest.length;
       const postfixable = op === "~" || op === "@";
+      const beforeComma = postfixable && rest[i + 1] === ",";
       // A `-` before a digit is the number's sign when nothing
       // but prefix marks precedes it in this segment (`~-1`,
       // the R79 key form) — the same rule pushTerm applies.
       const signOfNumber = op === "-" && /^[0-9]/u.test(rest.slice(i + 1)) &&
         [...rest.slice(start, i)].every((c) => "#!~$@-".includes(c));
-      if (op !== undefined && !signOfNumber && (rest.slice(start) === op || (i > start && !(atChunkEnd && postfixable)))) {
+      if (op !== undefined && !signOfNumber && (rest.slice(start) === op || (i > start && !(atChunkEnd && postfixable) && !beforeComma))) {
         // `@` and `~` and `-` tight against a core on one side only are
         // marks, already handled inside pushTerm when the whole chunk is
         // one term. Here both sides exist inside the chunk, so it is infix.
@@ -2054,14 +2066,56 @@ function readProgramInner(source: string, header?: ReadonlyMap<string, HeaderSig
   const spreadNames = new Set<string>();
   // Indentation is the leading whitespace run (alpha1 counts TABs;
   // this subset accepts any consistent run and works by relative depth).
-  const physical: SrcLine[] = source.split(/\r?\n/u).map((raw, index) => {
+  const physical: SrcLine[] = [];
+  // A head backquote string with no closing backquote on its
+  // line stands open over the following lines (multi-line
+  // comment, as in llvm.sn:88-89): lines are held until the
+  // line carrying the closing backquote, where the same
+  // look-ahead as isCommentLine decides — followed by a
+  // postfix mark or a space, the held lines join into one
+  // expression line (a string value spanning lines, kept
+  // verbatim inside the backquotes); otherwise the whole
+  // span is a comment and every held line is skipped. An
+  // unclosed head string at end of file is a comment to the
+  // end, as a single unclosed comment line already was. A
+  // string that does not head its line and spans lines is
+  // still refused downstream as unterminated, by name.
+  let heldHead: { at: number; text: string } | undefined;
+  for (const [index, raw] of source.split(/\r?\n/u).entries()) {
     const line = index + 1;
+    if (heldHead !== undefined) {
+      const close = raw.indexOf("`");
+      if (close === -1) {
+        heldHead.text += `\n${raw}`;
+        physical.push({ line, indent: 0, text: "", skip: true });
+        continue;
+      }
+      const after = raw[close + 1];
+      if (after === "@" || after === "~" || after === "!" || after === " ") {
+        const first = physical[heldHead.at] as SrcLine;
+        physical[heldHead.at] = {
+          line: first.line,
+          indent: first.indent,
+          text: `${heldHead.text}\n${raw}`,
+          skip: false,
+        };
+      }
+      physical.push({ line, indent: 0, text: "", skip: true });
+      heldHead = undefined;
+      continue;
+    }
     if (raw.trim() === "" || isCommentLine(raw)) {
-      return { line, indent: 0, text: "", skip: true };
+      const indent = (/^\s*/u.exec(raw)?.[0] ?? "").length;
+      physical.push({ line, indent, text: "", skip: true });
+      const text = raw.trimStart();
+      if (text.startsWith("`") && text.indexOf("`", 1) === -1) {
+        heldHead = { at: physical.length - 1, text: raw.trimStart() };
+      }
+      continue;
     }
     const indent = (/^\s*/u.exec(raw)?.[0] ?? "").length;
-    return { line, indent, text: raw.trim(), skip: false };
-  });
+    physical.push({ line, indent, text: raw.trim(), skip: false });
+  }
 
   // A multi-line bracket stands on its own lines: after a
   // bracket that stays open past the line's end, the line ends
