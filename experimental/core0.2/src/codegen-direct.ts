@@ -18,21 +18,31 @@
 //
 // Cell layout (both targets, so the comparison is honest):
 // 16 bytes, payload i64 + tag i64. Tag 0 = void (!_),
-// 1 = Int, 2 = list (payload = heap object address;
-// object = [len, cell...]). The value stack is its own
-// region pointed to by %rbx; the hardware stack carries only
-// return addresses, as in the SNIR return-stack reading.
+// 1 = Int, 2 = list, 3 = Float (payload = f64 bits),
+// 4 = Str (object = [len, char cells...], a List of chars),
+// 5 = Char (payload = code point), 6 = Struct (object =
+// [len, pair cells...], each pair a list object
+// [2, field-id cell, value cell]), 7 = Range (object = raw
+// qwords [6, start, op, param, end, hasEnd, elem]).
+// List/Str/Struct objects are [len, cell...]. The value
+// stack is its own region pointed to by %rbx; the hardware
+// stack carries only return addresses, as in the SNIR
+// return-stack reading.
 //
-// Vocabulary extension beyond snir.ts, named: SUB, LT, DROP
-// (needed for a fib bench cell). SUB/LT on void give void;
-// only ADD carries the survival law 7 + !_ = 7 here.
+// The surviving-side law is the evaluator's (V5): a !_
+// operand binds nothing for +, -, *, / alike. Comparison
+// kernels answer !_ where the sides have no common order.
 
-import type { ForthProgram, Seat, Word } from "./snir.js";
+import type { FnInfo, ForthProgram, Seat, Word } from "./snir.js";
 
-// Local seat extension: list-of-lists and known-void seats.
-// snir.ts Seat has Int / [Int ~Int] / Cell; codegen needs to
-// tell "known void, dispatch but proven" from "open Cell".
-export type SeatX = Seat | "[[Int]]" | "Void" | "MaybeInt";
+// Local seat extension: list-of-lists, known-void, and
+// witness seats (a proven kind joined with known void).
+// Codegen needs to tell "known void, dispatch but proven"
+// from "open Cell".
+export type SeatX = Seat | "[[Int]]" | "Void" |
+  "MaybeInt" | "MaybeFloat" | "MaybeChar" | "MaybeStr" |
+  "MaybeStruct" | "MaybeRange" | "MaybeList" |
+  "MaybeFn" | "MaybeAddr";
 
 export interface Pin {
   in: SeatX[];
@@ -51,29 +61,58 @@ type Mode = "typed" | "cell" | "na";
 interface Annotated {
   word: Word;
   mode: Mode;
+  kind?: "int" | "float"; // typed arith/comparison payload kind
 }
 
 // Seat simulation over one stream. Branch joins widen to Cell
 // when the two sides disagree; a word after RET/HALT is only
 // reachable through a recorded JZ target snapshot.
+const MAYBE_OF: Record<string, SeatX> = {
+  Int: "MaybeInt", Float: "MaybeFloat", Char: "MaybeChar",
+  Str: "MaybeStr", Struct: "MaybeStruct", Range: "MaybeRange",
+  "[Int ~Int]": "MaybeList", "[Float ~Float]": "MaybeList",
+  "[Char ~Char]": "MaybeList", "[[Int]]": "MaybeList",
+  Fn: "MaybeFn", Addr: "MaybeAddr",
+};
+const BASE_OF: Record<string, SeatX> = {
+  MaybeInt: "Int", MaybeFloat: "Float", MaybeChar: "Char",
+  MaybeStr: "Str", MaybeStruct: "Struct", MaybeRange: "Range",
+  MaybeList: "[Int ~Int]", MaybeFn: "Fn", MaybeAddr: "Addr",
+};
+const isMaybe = (s: SeatX): boolean => s in BASE_OF;
+const baseSeat = (s: SeatX): SeatX => BASE_OF[s] ?? s;
+const maybeSeat = (s: SeatX): SeatX =>
+  s === "Void" || isMaybe(s) ? s : (MAYBE_OF[s] ?? "Cell");
+const NUMERIC = new Set<SeatX>(["Int", "Float", "Char"]);
+const VESSEL = new Set<SeatX>([
+  "[Int ~Int]", "[Float ~Float]", "[Char ~Char]", "[[Int]]",
+  "Str", "Struct", "Range",
+]);
+const ELEM_OF: Record<string, SeatX> = {
+  "[Int ~Int]": "Int", "[Float ~Float]": "Float",
+  "[Char ~Char]": "Char", "[[Int]]": "[Int ~Int]", Str: "Char",
+};
+
 function annotate(
   words: Word[],
   entry: SeatX[],
   pins: Map<string, Pin>,
   open: string[],
   where: string,
+  fns: Map<string, FnInfo> = new Map(),
 ): Annotated[] {
   const out: Annotated[] = [];
   let stack: SeatX[] = [...entry];
   let reachable = true;
   const snapshots = new Map<number, SeatX[]>();
-  // Int joined with known-void is the comparison witness
+  // A proven kind joined with known void is the witness
   // seat: present-or-!_, still proven, not an open Cell.
   const widen = (a: SeatX, b: SeatX): SeatX => {
     if (a === b) return a;
-    const pair = [a, b].sort().join("|");
-    if (pair === "Int|Void" || pair === "Int|MaybeInt" ||
-        pair === "MaybeInt|Void") return "MaybeInt";
+    if (a === "Void") return maybeSeat(b);
+    if (b === "Void") return maybeSeat(a);
+    if (isMaybe(a) && baseSeat(a) === b) return a;
+    if (isMaybe(b) && baseSeat(b) === a) return b;
     return "Cell";
   };
 
@@ -87,48 +126,129 @@ function annotate(
     }
     const [op, arg] = word;
     let mode: Mode = "na";
+    let kind: "int" | "float" | undefined;
     const pop = (): SeatX => stack.pop() ?? "Cell";
     if (op === "LIT") stack.push("Int");
+    else if (op === "FLIT") stack.push("Float");
+    else if (op === "CLIT") stack.push("Char");
     else if (op === "VOID") stack.push("Void");
     else if (op === "NIL") stack.push("[Int ~Int]");
-    else if (op === "LIST") {
+    else if (op === "LIST" || op === "STRMAKE") {
       const n = arg as number;
       const items = stack.splice(stack.length - n, n);
-      if (items.every((s) => s === "Int")) stack.push("[Int ~Int]");
-      else if (items.every((s) => s === "[Int ~Int]")) stack.push("[[Int]]");
+      if (op === "STRMAKE") {
+        if (!items.every((s) => s === "Char")) {
+          open.push(`${where}: STRMAKE of non-Char seat`);
+        }
+        stack.push("Str");
+      } else if (n > 0 && items.every((s) => s === "Int")) {
+        stack.push("[Int ~Int]");
+      } else if (n > 0 && items.every((s) => s === "[Int ~Int]")) {
+        stack.push("[[Int]]");
+      } else if (n > 0 && items.every((s) => s === "Float")) {
+        stack.push("[Float ~Float]");
+      } else if (n > 0 && items.every((s) => s === "Char")) {
+        stack.push("[Char ~Char]");
+      } else if (n === 0) stack.push("[Int ~Int]");
       else {
         if (items.some((s) => s === "Cell")) {
           open.push(`${where}: LIST of open cell`);
         }
         stack.push("Cell");
       }
+    } else if (op === "STRUCT") {
+      const n = arg as number;
+      const items = stack.splice(stack.length - 2 * n, 2 * n);
+      if (items.some((s) => s === "Cell")) {
+        open.push(`${where}: STRUCT field of open cell`);
+      }
+      stack.push("Struct");
     } else if (op === "DUP") stack.push(stack[stack.length - 1] ?? "Cell");
     else if (op === "SWAP") {
       const a = pop(); const b = pop(); stack.push(a, b);
     } else if (op === "DROP") pop();
     else if (op === "HEAD") {
-      const s = pop();
-      if (s === "[Int ~Int]") { stack.push("Int"); mode = "typed"; }
-      else if (s === "[[Int]]") { stack.push("[Int ~Int]"); mode = "typed"; }
+      const s = pop(); const b = baseSeat(s);
+      if (ELEM_OF[b]) { stack.push(maybeSeat(ELEM_OF[b] as SeatX)); mode = "typed"; }
+      else if (b === "Struct" || b === "Range") { stack.push("Cell"); mode = "cell"; }
       else { open.push(`${where}: HEAD of ${s}`); stack.push("Cell"); mode = "cell"; }
     } else if (op === "TAIL") {
-      const s = pop();
-      if (s === "[Int ~Int]" || s === "[[Int]]") { stack.push(s); mode = "typed"; }
+      const s = pop(); const b = baseSeat(s);
+      if (b === "[Int ~Int]" || b === "[[Int]]" || b === "[Float ~Float]" ||
+          b === "[Char ~Char]" || b === "Str" || b === "Struct") {
+        stack.push(b); mode = "typed";
+      } else if (b === "Range") { stack.push("Cell"); mode = "cell"; }
       else { open.push(`${where}: TAIL of ${s}`); stack.push("Cell"); mode = "cell"; }
     } else if (op === "EMPTY") {
       const s = pop();
-      if (s === "[Int ~Int]" || s === "[[Int]]") mode = "typed";
+      if (VESSEL.has(baseSeat(s))) mode = "typed";
       else { open.push(`${where}: EMPTY of ${s}`); mode = "cell"; }
       stack.push("Int");
-    } else if (op === "ADD" || op === "SUB" || op === "LT" || op === "MUL" || op === "EQ") {
+    } else if (["ADD", "SUB", "MUL", "DIV", "LT", "LE", "EQ", "DEQ"].includes(op)) {
       const b = pop(); const a = pop();
-      if (a === "Int" && b === "Int") { stack.push("Int"); mode = "typed"; }
-      else if (op === "ADD" && ((a === "Int" && (b === "Void" || b === "MaybeInt")) ||
-               ((a === "Void" || a === "MaybeInt") && b === "Int"))) {
-        // Survival law: known void, Cell dispatch, proven Int.
-        stack.push("Int"); mode = "cell";
-      } else {
+      const ba = baseSeat(a); const bb = baseSeat(b);
+      const maybe = isMaybe(a) || isMaybe(b);
+      const compare = ["LT", "LE", "EQ", "DEQ"].includes(op);
+      if (a === "Void" || b === "Void") {
+        // Arith: the surviving side stands. Comparison: !_.
+        stack.push(compare ? "Void" : (a === "Void" ? b : a));
+        mode = "cell";
+      } else if (ba === "Fn" || bb === "Fn" ||
+                 ba === "Addr" || bb === "Addr") {
+        // A function at an operator site is !_ and an
+        // address beside a value operator is the carried
+        // !_: arithmetic keeps the surviving side, order
+        // has no reading, =/== on addresses is identity.
+        if (!compare) {
+          const other = (ba === "Fn" || ba === "Addr") ? b : a;
+          const otherBase = baseSeat(other);
+          stack.push(otherBase === "Fn" || otherBase === "Addr"
+            ? "Void" : other);
+        } else if ((op === "EQ" || op === "DEQ") &&
+                   ba === "Addr" && bb === "Addr") {
+          stack.push("MaybeInt");
+        } else stack.push("Void");
+        mode = "cell";
+      } else if (ba === "Cell" || bb === "Cell") {
         open.push(`${where}: ${op} consumes open cell (${a}, ${b})`);
+        stack.push("Cell"); mode = "cell";
+      } else if (compare) {
+        const orderable =
+          (ba === "Int" && bb === "Int") || (ba === "Char" && bb === "Char") ||
+          (ba === "Str" && bb === "Str") ||
+          ((ba === "Float" || bb === "Float") && NUMERIC.has(ba) && NUMERIC.has(bb));
+        if ((op === "LT" || op === "LE") && !orderable) {
+          open.push(`${where}: ${op} order over ${a} and ${b} has no reading`);
+          stack.push("Void");
+        } else {
+          stack.push(maybe ? "MaybeInt" : "Int");
+        }
+        mode = !maybe && ((ba === "Int" && bb === "Int") ||
+          (ba === "Float" && bb === "Float")) ? "typed" : "cell";
+        kind = ba === "Float" ? "float" : "int";
+      } else if (NUMERIC.has(ba) && NUMERIC.has(bb)) {
+        let result: SeatX;
+        if (ba === "Float" || bb === "Float") result = "Float";
+        else if ((ba === "Char") !== (bb === "Char") &&
+                 (op === "ADD" || op === "SUB")) result = "Char";
+        else result = "Int";
+        stack.push(maybe ? maybeSeat(result) : result);
+        mode = !maybe && op !== "DIV" &&
+          ((ba === "Int" && bb === "Int") ||
+           (ba === "Float" && bb === "Float")) ? "typed" : "cell";
+        kind = ba === "Float" ? "float" : "int";
+      } else {
+        open.push(`${where}: ${op} over non-numeric seats (${a}, ${b})`);
+        stack.push("Cell"); mode = "cell";
+      }
+    } else if (op === "NEG") {
+      const s = pop(); const b = baseSeat(s);
+      if (NUMERIC.has(b)) {
+        const result = b === "Char" ? "Int" : b;
+        stack.push(isMaybe(s) ? maybeSeat(result) : result);
+        mode = "cell";
+      } else {
+        open.push(`${where}: NEG of ${s}`);
         stack.push("Cell"); mode = "cell";
       }
     } else if (op === "PICK") {
@@ -143,13 +263,84 @@ function annotate(
       if (s === "Cell") open.push(`${where}: PRESENT of open cell`);
       stack.push("Int");
     } else if (op === "GET") {
-      const idx = pop(); const s = pop();
-      if ((s === "[Int ~Int]" || s === "[[Int]]") && idx === "Int") {
-        stack.push(s === "[Int ~Int]" ? "Int" : "[Int ~Int]"); mode = "typed";
+      const idx = pop(); const s = pop(); const b = baseSeat(s);
+      if (idx !== "Int" && idx !== "MaybeInt") {
+        open.push(`${where}: GET by ${idx}`);
+        stack.push("Cell"); mode = "cell";
+      } else if (ELEM_OF[b]) {
+        stack.push(maybeSeat(ELEM_OF[b] as SeatX)); mode = "typed";
+      } else if (b === "Struct" || b === "Range") {
+        stack.push("Cell"); mode = "cell";
+      } else if (b === "Fn") {
+        stack.push("Void"); mode = "cell";
+      } else if (b === "Addr") {
+        stack.push("MaybeAddr"); mode = "cell";
+      } else if (NUMERIC.has(b) || b === "Void") {
+        stack.push(maybeSeat(b)); mode = "cell";
       } else {
-        open.push(`${where}: GET of ${s} by ${idx}`);
+        open.push(`${where}: GET of ${s}`);
         stack.push("Cell"); mode = "cell";
       }
+    } else if (op === "GETFIELD") {
+      const s = pop(); const b = baseSeat(s);
+      if (b === "Struct") { stack.push("Cell"); mode = "cell"; }
+      else if (b === "Cell") {
+        open.push(`${where}: GETFIELD of open cell`);
+        stack.push("Cell"); mode = "cell";
+      } else { stack.push("Void"); mode = "cell"; }
+    } else if (op === "PGET") {
+      const s = pop();
+      if (s === "Cell") open.push(`${where}: PGET of open cell`);
+      stack.push("Cell"); mode = "cell";
+    } else if (op === "RANGE") {
+      const r = pop(); const l = pop();
+      const bl = baseSeat(l); const br = baseSeat(r);
+      const leftOk = bl === "Int" || bl === "Char" || bl === "Range" || l === "Void";
+      const rightOk = br === "Int" || br === "Char" || r === "Void";
+      if (leftOk && rightOk && l !== "Void") stack.push("Range");
+      else if (leftOk && rightOk) stack.push("Void");
+      else {
+        open.push(`${where}: RANGE over ${l} and ${r} has no code`);
+        stack.push("Cell");
+      }
+      mode = "cell";
+    } else if (op === "SLICE" || op === "GETONE" || op === "SPREAD") {
+      if (op === "SLICE") pop();
+      pop();
+      const s = pop(); const b = baseSeat(s);
+      if (b === "Struct") stack.push("Struct");
+      else if (op === "SPREAD" &&
+               (b === "Str" || b === "[Int ~Int]" || b === "[[Int]]" ||
+                b === "[Float ~Float]" || b === "[Char ~Char]")) {
+        stack.push(b);
+      } else if (VESSEL.has(b) || NUMERIC.has(b)) stack.push("Cell");
+      else if (b === "Void") stack.push("Void");
+      else {
+        open.push(`${where}: ${op} of ${s}`);
+        stack.push("Cell");
+      }
+      mode = "cell";
+    } else if (op === "REST") {
+      const idCount = (arg as number) & 0xfffff;
+      for (let j = 0; j < idCount; j++) pop();
+      const s = pop(); const b = baseSeat(s);
+      if (b === "Struct" || b === "Str" || b === "[Int ~Int]" ||
+          b === "[[Int]]" || b === "[Float ~Float]" ||
+          b === "[Char ~Char]") stack.push(b);
+      else if (b === "Range" || NUMERIC.has(b)) stack.push("Cell");
+      else if (b === "Void") stack.push("Void");
+      else {
+        open.push(`${where}: REST of ${s}`);
+        stack.push("Cell");
+      }
+      mode = "cell";
+    } else if (op === "MAT") {
+      const s = pop(); const b = baseSeat(s);
+      if (b === "Struct" || NUMERIC.has(b)) stack.push(b);
+      else if (VESSEL.has(b)) stack.push("Cell");
+      else if (b === "Void") stack.push("Void");
+      else { open.push(`${where}: MAT of ${s}`); stack.push("Cell"); }
+      mode = "cell";
     } else if (op === "JMP") {
       const target = arg as number;
       const prev = snapshots.get(target);
@@ -159,7 +350,7 @@ function annotate(
       reachable = false;
     } else if (op === "EMIT") {
       const s = stack[stack.length - 1] ?? "Cell";
-      if (s === "Int") mode = "typed";
+      if (["Int", "Float", "Char", "Str"].includes(baseSeat(s))) mode = "typed";
       else { open.push(`${where}: EMIT of ${s}`); mode = "cell"; }
     } else if (op === "JZ") {
       const s = pop();
@@ -170,15 +361,96 @@ function annotate(
       snapshots.set(target, prev && prev.length === stack.length
         ? prev.map((p, j) => widen(p, stack[j] as SeatX))
         : [...stack]);
+    } else if (op === "CLOSURE") {
+      const text = arg as string;
+      const n = Number(text.slice(text.lastIndexOf(":") + 1));
+      const caps = stack.splice(stack.length - n, n);
+      if (caps.some((s) => s === "Cell" || VESSEL.has(baseSeat(s)))) {
+        open.push(
+          `${where}: CLOSURE capture on a dynamic seat ` +
+          `($/@ A/B ruling pending)`);
+      }
+      stack.push("Fn"); mode = "cell";
+    } else if (op === "APPLY" || op === "MAPAPPLY") {
+      pop();
+      const fnSeat = pop();
+      if (fnSeat === "Cell") {
+        open.push(`${where}: ${op} of open cell`);
+      } else if (baseSeat(fnSeat) !== "Fn" && fnSeat !== "Void") {
+        open.push(`${where}: ${op} head seat ${fnSeat}`);
+      }
+      stack.push("Cell"); mode = "cell";
+    } else if (op === "ADDR") {
+      const s = pop(); const b = baseSeat(s);
+      if (b === "Fn") stack.push(isMaybe(s) ? "MaybeAddr" : "Addr");
+      else if (b === "Addr") stack.push(s);
+      else if (b === "Cell") {
+        open.push(`${where}: ADDR of open cell`);
+        stack.push("MaybeAddr");
+      } else stack.push("Void");
+      mode = "cell";
+    } else if (op === "FORCE") {
+      const s = pop(); const b = baseSeat(s);
+      if (b === "Addr") stack.push(isMaybe(s) ? "MaybeFn" : "Fn");
+      else if (b === "Cell") {
+        open.push(`${where}: FORCE of open cell`);
+        stack.push("Cell");
+      } else {
+        open.push(`${where}: FORCE of ${s}`);
+        stack.push("Void");
+      }
+      mode = "cell";
+    } else if (op === "SITE") {
+      const s = pop();
+      if (baseSeat(s) === "Fn") stack.push("Void");
+      else {
+        if (s === "Cell") open.push(`${where}: SITE of open cell`);
+        stack.push(s);
+      }
+      mode = "cell";
+    } else if (op === "ISFN") {
+      pop(); stack.push("Int"); mode = "cell";
+    } else if (op === "CHECKFN") {
+      pop(); stack.push("Fn"); mode = "cell";
+    } else if (op === "FOLDOP") {
+      const s = pop(); const b = baseSeat(s);
+      if (ELEM_OF[b]) stack.push(maybeSeat(ELEM_OF[b] as SeatX));
+      else {
+        if (b === "Cell") open.push(`${where}: FOLDOP of open cell`);
+        stack.push("Cell");
+      }
+      mode = "cell";
+    } else if (op === "PFCMP") {
+      const r = pop(); const l = pop();
+      if (l === "Cell" || r === "Cell") {
+        open.push(`${where}: PFCMP consumes open cell (${l}, ${r})`);
+      }
+      stack.push("Cell"); mode = "cell";
+    } else if (op === "ROWSTEP") {
+      const item = pop(); const acc = pop();
+      stack.push(acc === "[Int ~Int]" && item === "Int"
+        ? "[Int ~Int]" : "Cell");
+      mode = "cell";
+    } else if (op === "ROWFINISH") {
+      pop(); stack.push("Cell"); mode = "cell";
+    } else if (op === "PRODUCT") {
+      const n = arg as number;
+      stack.splice(stack.length - n, n);
+      stack.push("Cell"); mode = "cell";
+    } else if (op === "XORVAL") {
+      pop(); pop(); stack.push("Cell"); mode = "cell";
     } else if (op === "CALL") {
       const pin = pins.get(arg as string);
       if (!pin) {
         open.push(`${where}: CALL ${String(arg)} unpinned`);
-        pop(); stack.push("Cell"); mode = "cell";
+        const arity = fns.get(arg as string)?.arity ?? 1;
+        for (let j = 0; j < arity; j++) pop();
+        stack.push("Cell"); mode = "cell";
       } else {
         for (let j = pin.in.length - 1; j >= 0; j--) {
           const got = pop();
-          if (pin.in[j] !== "Cell" && got !== pin.in[j]) {
+          if (pin.in[j] !== "Cell" && got !== pin.in[j] &&
+              !(isMaybe(got) && baseSeat(got) === pin.in[j])) {
             open.push(
               `${where}: CALL ${String(arg)} seat ${j} want ` +
               `${pin.in[j]} got ${got}`);
@@ -191,7 +463,7 @@ function annotate(
     } else {
       open.push(`${where}: unknown word ${op}`);
     }
-    out.push({ word, mode });
+    out.push(kind ? { word, mode, kind } : { word, mode });
   });
   return out;
 }
@@ -202,13 +474,21 @@ function annotateProgram(
 ): { main: Annotated[]; defs: Map<string, Annotated[]>; open: string[] } {
   const open: string[] = [];
   const defs = new Map<string, Annotated[]>();
+  const fns = prog.fns ?? new Map<string, FnInfo>();
   for (const [name, body] of prog.defs) {
     const pin = pins.get(name);
-    const entry: SeatX[] = pin ? [...pin.in] : ["Cell"];
-    if (!pin) open.push(`def ${name} unpinned, entry seat assumed Cell`);
-    defs.set(name, annotate(body, entry, pins, open, name));
+    const info = fns.get(name);
+    const entry: SeatX[] = pin ? [...pin.in]
+      : info ? Array.from(
+          { length: info.captures + info.arity },
+          () => "Cell" as SeatX)
+      : ["Cell"];
+    if (!pin && (info === undefined || info.arity > 0)) {
+      open.push(`def ${name} unpinned, entry seats ride as Cell`);
+    }
+    defs.set(name, annotate(body, entry, pins, open, name, fns));
   }
-  const main = annotate(prog.words, [], pins, open, "main");
+  const main = annotate(prog.words, [], pins, open, "main", fns);
   return { main, defs, open };
 }
 
@@ -232,6 +512,14 @@ export function emitX64(
   pins: Map<string, Pin>,
 ): EmitResult {
   const { main, defs, open } = annotateProgram(prog, pins);
+  // Function table: code id = definition order. A closure
+  // cell carries its code id; APPLY dispatches through here.
+  const codeIds = new Map<string, number>();
+  for (const name of defs.keys()) codeIds.set(name, codeIds.size);
+  const KIND_CODE: Record<string, number> = {
+    plain: 0, pattern: 1, seats: 2, compose: 3, pf: 4,
+    fold: 5, map: 6, range: 7, identity: 8,
+  };
   let uid = 0;
   const lines: string[] = [
     "# SNIR -> x86-64 direct (no LLVM). Cell = payload+tag, %rbx = vsp.",
@@ -241,20 +529,31 @@ export function emitX64(
     "\tleaq vstack_top(%rip), %rbx",
   ];
   const emitStream = (stream: Annotated[], prefix: string): void => {
-    stream.forEach(({ word, mode }, i) => {
+    stream.forEach(({ word, mode, kind }, i) => {
       const [op, arg] = word;
       lines.push(`${prefix}_${i}:`);
       const u = uid++;
-      if (op === "LIT") {
-        lines.push("\tsubq $16, %rbx", `\tmovq $${arg as number}, (%rbx)`,
-          "\tmovq $1, 8(%rbx)");
-      } else if (op === "VOID") {
-        lines.push("\tsubq $16, %rbx", "\tmovq $0, (%rbx)",
-          "\tmovq $0, 8(%rbx)");
-      } else if (op === "NIL") {
-        lines.push("\tmovl $0, %edi", "\tcall list_new");
-      } else if (op === "LIST") {
-        lines.push(`\tmovl $${arg as number}, %edi`, "\tcall list_new");
+      const pushLit = (value: string, tag: number): void => {
+        lines.push("\tsubq $16, %rbx", `\tmovq $${value}, (%rbx)`,
+          `\tmovq $${tag}, 8(%rbx)`);
+      };
+      if (op === "LIT") pushLit(String(arg as number), 1);
+      else if (op === "CLIT") pushLit(String(arg as number), 5);
+      else if (op === "FLIT") {
+        // f64 bits as an i64 immediate (movabsq).
+        const buf = new DataView(new ArrayBuffer(8));
+        buf.setFloat64(0, arg as number, true);
+        lines.push("\tsubq $16, %rbx",
+          `\tmovabsq $${buf.getBigInt64(0, true).toString()}, %rax`,
+          "\tmovq %rax, (%rbx)", "\tmovq $3, 8(%rbx)");
+      } else if (op === "VOID") pushLit("0", 0);
+      else if (op === "NIL") {
+        lines.push("\tmovl $0, %edi", "\tmovl $2, %esi", "\tcall list_new");
+      } else if (op === "LIST" || op === "STRMAKE") {
+        lines.push(`\tmovl $${arg as number}, %edi`,
+          `\tmovl $${op === "LIST" ? 2 : 4}, %esi`, "\tcall list_new");
+      } else if (op === "STRUCT") {
+        lines.push(`\tmovl $${arg as number}, %edi`, "\tcall struct_new");
       } else if (op === "DUP") {
         lines.push("\tmovq (%rbx), %rax", "\tmovq 8(%rbx), %rcx",
           "\tsubq $16, %rbx", "\tmovq %rax, (%rbx)", "\tmovq %rcx, 8(%rbx)");
@@ -266,39 +565,56 @@ export function emitX64(
       } else if (op === "DROP") {
         lines.push("\taddq $16, %rbx");
       } else if (op === "HEAD") {
-        lines.push(
-          "\tcmpq $2, 8(%rbx)", `\tjne .Lvoid${u}`,
-          "\tmovq (%rbx), %rax", "\tcmpq $0, (%rax)", `\tje .Lvoid${u}`,
-          "\tmovq 16(%rax), %rcx", "\tmovq 24(%rax), %rdx",
-          "\tmovq %rcx, (%rbx)", "\tmovq %rdx, 8(%rbx)", `\tjmp .Ldone${u}`,
-          `.Lvoid${u}:`, "\tmovq $0, (%rbx)", "\tmovq $0, 8(%rbx)",
-          `.Ldone${u}:`);
+        lines.push("\tcall head_cell");
       } else if (op === "TAIL") {
         lines.push("\tcall tail_cell");
       } else if (op === "EMPTY") {
-        lines.push(
-          "\txorl %ecx, %ecx", "\tcmpq $2, 8(%rbx)", `\tjne .Ldone${u}`,
-          "\tmovq (%rbx), %rax", "\tcmpq $0, (%rax)", `\tjne .Ldone${u}`,
-          "\tmovl $1, %ecx", `.Ldone${u}:`,
-          "\tmovq %rcx, (%rbx)", "\tmovq $1, 8(%rbx)");
-      } else if (op === "ADD" || op === "SUB" || op === "LT" || op === "MUL" || op === "EQ") {
-        if (mode === "typed") {
-          // Pin-closed seat: payload arithmetic only, tag is
-          // known Int and rewritten as a constant.
+        lines.push("\tcall empty_cell");
+      } else if (["ADD", "SUB", "MUL", "DIV", "LT", "LE", "EQ", "DEQ"].includes(op)) {
+        if (mode === "typed" && kind === "float") {
+          // Pin-closed Float seat: SSE payload arithmetic.
+          // A non-finite result is !_ (no silent infinity).
+          lines.push("\tmovsd 16(%rbx), %xmm0");
+          if (["ADD", "SUB", "MUL"].includes(op)) {
+            const insn = op === "ADD" ? "addsd" : op === "SUB" ? "subsd" : "mulsd";
+            lines.push(`\t${insn} (%rbx), %xmm0`,
+              "\tmovq %xmm0, %rax", "\taddq $16, %rbx",
+              "\tmovq %rax, (%rbx)", "\tmovq $3, 8(%rbx)",
+              "\tmovq %rax, %rcx", "\tshrq $52, %rcx",
+              "\tandq $2047, %rcx", "\tcmpq $2047, %rcx",
+              `\tjne .Ldone${u}`,
+              "\tmovq $0, (%rbx)", "\tmovq $0, 8(%rbx)", `.Ldone${u}:`);
+          } else {
+            // comisd a, b: flags as unsigned a-b; NaN absent
+            // (a non-finite Float never stands as a value).
+            lines.push("\tcomisd (%rbx), %xmm0",
+              op === "LT" ? "\tsetb %al" : op === "LE" ? "\tsetbe %al" : "\tsete %al",
+              "\tmovzbq %al, %rax", "\taddq $16, %rbx",
+              "\tmovq %rax, (%rbx)", "\tmovq $1, 8(%rbx)");
+          }
+        } else if (mode === "typed") {
+          // Pin-closed Int seat: payload arithmetic only, tag
+          // is known Int and rewritten as a constant.
           lines.push("\tmovq 16(%rbx), %rax");
           if (op === "ADD") lines.push("\taddq (%rbx), %rax");
           else if (op === "SUB") lines.push("\tsubq (%rbx), %rax");
           else if (op === "MUL") lines.push("\timulq (%rbx), %rax");
-          else if (op === "EQ") lines.push("\tcmpq (%rbx), %rax", "\tsete %al",
-            "\tmovzbq %al, %rax");
-          else lines.push("\tcmpq (%rbx), %rax", "\tsetl %al",
-            "\tmovzbq %al, %rax");
+          else if (op === "EQ" || op === "DEQ") {
+            lines.push("\tcmpq (%rbx), %rax", "\tsete %al", "\tmovzbq %al, %rax");
+          } else if (op === "LE") {
+            lines.push("\tcmpq (%rbx), %rax", "\tsetle %al", "\tmovzbq %al, %rax");
+          } else {
+            lines.push("\tcmpq (%rbx), %rax", "\tsetl %al", "\tmovzbq %al, %rax");
+          }
           lines.push("\taddq $16, %rbx", "\tmovq %rax, (%rbx)",
             "\tmovq $1, 8(%rbx)");
         } else {
-          const code = op === "ADD" ? 0 : op === "SUB" ? 1 : op === "LT" ? 2 : op === "MUL" ? 3 : 4;
+          const code = ["ADD", "SUB", "LT", "MUL", "EQ", "DIV", "LE", "DEQ"]
+            .indexOf(op);
           lines.push(`\tmovl $${code}, %edi`, "\tcall arith_cell");
         }
+      } else if (op === "NEG") {
+        lines.push("\tcall neg_cell");
       } else if (op === "PICK") {
         const off = (arg as number) * 16;
         lines.push(`\tmovq ${off}(%rbx), %rax`, `\tmovq ${off + 8}(%rbx), %rcx`,
@@ -313,6 +629,19 @@ export function emitX64(
           "\tmovq %rcx, (%rbx)", "\tmovq $1, 8(%rbx)");
       } else if (op === "GET") {
         lines.push("\tcall get_cell");
+      } else if (op === "GETFIELD") {
+        lines.push(`\tmovl $${arg as number}, %edi`, "\tcall getfield_cell");
+      } else if (op === "PGET") {
+        lines.push(`\tmovl $${arg as number}, %edi`, "\tcall pget_cell");
+      } else if (op === "REST") {
+        lines.push(`\tmovl $${arg as number}, %edi`, "\tcall rest_cell");
+      } else if (op === "RANGE") {
+        lines.push(`\tmovl $${arg as number}, %edi`, "\tcall range_new");
+      } else if (op === "SLICE" || op === "GETONE" ||
+                 op === "SPREAD" || op === "MAT") {
+        const modeCode = op === "SLICE" ? 0 : op === "GETONE" ? 1 :
+          op === "SPREAD" ? 2 : 3;
+        lines.push(`\tmovl $${modeCode}, %edi`, "\tcall slice_cell");
       } else if (op === "JMP") {
         lines.push(`\tjmp ${prefix}_${arg as number}`);
       } else if (op === "EMIT") {
@@ -327,6 +656,43 @@ export function emitX64(
             "\ttestq %rax, %rax", `\tje ${prefix}_${arg as number}`,
             `.Ldone${u}:`);
         }
+      } else if (op === "CLOSURE") {
+        const text = arg as string;
+        const cut = text.lastIndexOf(":");
+        const name = text.slice(0, cut);
+        const n = Number(text.slice(cut + 1));
+        lines.push(`\tmovl $${codeIds.get(name) ?? -1}, %edi`,
+          `\tmovl $${n}, %esi`, "\tcall closure_new");
+      } else if (op === "APPLY") {
+        lines.push(`\tmovl $${arg as number}, %edi`, "\tcall apply_cell");
+      } else if (op === "MAPAPPLY") {
+        lines.push("\tcall mapapply_cell");
+      } else if (op === "ADDR") {
+        lines.push("\tcall addr_cell");
+      } else if (op === "FORCE") {
+        lines.push("\tcall force_cell");
+      } else if (op === "SITE") {
+        lines.push("\tcall site_cell");
+      } else if (op === "ISFN") {
+        lines.push("\tcall isfn_cell");
+      } else if (op === "CHECKFN") {
+        const [idName, voidName] = (arg as string).split(":");
+        lines.push(`\tmovl $${codeIds.get(idName as string) ?? -1}, %edi`,
+          `\tmovl $${codeIds.get(voidName as string) ?? -1}, %esi`,
+          "\tcall checkfn_cell");
+      } else if (op === "FOLDOP") {
+        lines.push(`\tmovl $${arg as number}, %edi`, "\tcall foldop_cell");
+      } else if (op === "PFCMP") {
+        lines.push(`\tmovl $${arg as number}, %edi`, "\tcall pfcmp_cell");
+      } else if (op === "ROWSTEP") {
+        lines.push(`\tmovl $${arg as number}, %edi`, "\tcall rowstep_cell");
+      } else if (op === "ROWFINISH") {
+        lines.push(`\tmovl $${arg as number}, %edi`,
+          "\tcall rowfinish_cell");
+      } else if (op === "PRODUCT") {
+        lines.push(`\tmovl $${arg as number}, %edi`, "\tcall product_cell");
+      } else if (op === "XORVAL") {
+        lines.push("\tcall xorval_cell");
       } else if (op === "CALL") {
         lines.push(`\tcall def_${arg as string}`);
       } else if (op === "RET") {
@@ -346,6 +712,17 @@ export function emitX64(
     lines.push(`def_${name}:`);
     emitStream(stream, `def_${name}`);
   }
+  // fn_table entry: code ptr, arity, captures, kind, seatMask.
+  lines.push("\t.data", "fn_table:");
+  for (const name of defs.keys()) {
+    const info = prog.fns?.get(name);
+    lines.push(`\t.quad def_${name}`,
+      `\t.quad ${info?.arity ?? 0}`,
+      `\t.quad ${info?.captures ?? 0}`,
+      `\t.quad ${KIND_CODE[info?.kind ?? "plain"] ?? 0}`,
+      `\t.quad ${info?.seatMask ?? 0}`);
+  }
+  lines.push("fn_table_end:", "\t.text");
   lines.push(X64_RUNTIME);
   const c = counts([main, ...defs.values()]);
   return { text: lines.join("\n") + "\n", open, ...c };
@@ -353,6 +730,13 @@ export function emitX64(
 
 const X64_RUNTIME = `
 # ---- runtime helpers (emitted once) ----
+# Tags: 0 void, 1 Int, 2 list, 3 Float (f64 bits), 4 Str
+# (list of char cells), 5 Char (code point), 6 Struct (cells
+# are pair objects [2, id cell, value cell]), 7 Range (raw
+# qwords [6, start, op, param, end, hasEnd, elem]),
+# 8 = Fn, 9 = Addr (object [len, code cell, bound cells...]).
+# %rbx = value-stack pointer throughout. Helpers clobber
+# caller-saved registers and preserve %r12-%r15/%rbp.
 # alloc: %rdi = bytes -> %rax = ptr. Bump arena, overflow exits 99.
 alloc:
 	movq heap_ptr(%rip), %rax
@@ -369,11 +753,14 @@ alloc:
 	movl $99, %edi
 	movl $60, %eax
 	syscall
-# list_new: %edi = n. Pop n cells, push one list cell.
+# list_new: %edi = n, %esi = tag (2 list / 4 Str).
+# Pop n cells, push one vessel cell.
 list_new:
 	pushq %r12
 	pushq %r13
+	pushq %r14
 	movl %edi, %r12d
+	movl %esi, %r14d
 	leaq 1(%r12), %rdi
 	shlq $4, %rdi
 	call alloc
@@ -401,17 +788,174 @@ list_new:
 	addq %rax, %rbx
 	subq $16, %rbx
 	movq %r13, (%rbx)
-	movq $2, 8(%rbx)
+	movq %r14, 8(%rbx)
+	popq %r14
 	popq %r13
 	popq %r12
 	ret
-# tail_cell: top cell in place. Non-list -> void, [] -> [].
-tail_cell:
-	cmpq $2, 8(%rbx)
-	jne .Ltail_void
+# struct_new: %edi = n (field-id, value) pairs on the stack,
+# first pair deepest. A !_ field drops out; all !_ is !_.
+struct_new:
 	pushq %r12
 	pushq %r13
+	pushq %r14
+	pushq %r15
+	movl %edi, %r12d
+	xorl %r14d, %r14d
+	xorl %ecx, %ecx
+.Lstruct_count:
+	cmpq %r12, %rcx
+	jae .Lstruct_counted
+	movq %r12, %rax
+	subq %rcx, %rax
+	decq %rax
+	shlq $5, %rax
+	cmpq $0, 8(%rbx,%rax)
+	je .Lstruct_count_next
+	incq %r14
+.Lstruct_count_next:
+	incq %rcx
+	jmp .Lstruct_count
+.Lstruct_counted:
+	testq %r14, %r14
+	jz .Lstruct_void
+	leaq 1(%r14), %rdi
+	shlq $4, %rdi
+	call alloc
+	movq %rax, %r13
+	movq %r14, (%r13)
+	xorl %r15d, %r15d
+	xorl %r14d, %r14d
+.Lstruct_loop:
+	cmpq %r12, %r15
+	jae .Lstruct_done
+	movq %r12, %rax
+	subq %r15, %rax
+	decq %rax
+	shlq $5, %rax
+	cmpq $0, 8(%rbx,%rax)
+	je .Lstruct_next
+	movl $48, %edi
+	call alloc
+	movq $2, (%rax)
+	movq %r12, %rcx
+	subq %r15, %rcx
+	decq %rcx
+	shlq $5, %rcx
+	movq 16(%rbx,%rcx), %rdx
+	movq 24(%rbx,%rcx), %rsi
+	movq %rdx, 16(%rax)
+	movq %rsi, 24(%rax)
+	movq (%rbx,%rcx), %rdx
+	movq 8(%rbx,%rcx), %rsi
+	movq %rdx, 32(%rax)
+	movq %rsi, 40(%rax)
+	movq %r14, %rcx
+	shlq $4, %rcx
+	movq %rax, 16(%r13,%rcx)
+	movq $2, 24(%r13,%rcx)
+	incq %r14
+.Lstruct_next:
+	incq %r15
+	jmp .Lstruct_loop
+.Lstruct_done:
+	movq %r12, %rax
+	shlq $5, %rax
+	addq %rax, %rbx
+	subq $16, %rbx
+	movq %r13, (%rbx)
+	movq $6, 8(%rbx)
+	jmp .Lstruct_ret
+.Lstruct_void:
+	movq %r12, %rax
+	shlq $5, %rax
+	addq %rax, %rbx
+	subq $16, %rbx
+	movq $0, (%rbx)
+	movq $0, 8(%rbx)
+.Lstruct_ret:
+	popq %r15
+	popq %r14
+	popq %r13
+	popq %r12
+	ret
+# head_cell: top cell in place.
+head_cell:
+	cmpq $2, 8(%rbx)
+	je .Lhead_seq
+	cmpq $4, 8(%rbx)
+	je .Lhead_seq
+	cmpq $6, 8(%rbx)
+	je .Lhead_struct
+	cmpq $7, 8(%rbx)
+	je .Lhead_range
+	jmp .Lhead_void
+.Lhead_seq:
+	movq (%rbx), %rax
+	cmpq $0, (%rax)
+	je .Lhead_void
+	movq 16(%rax), %rcx
+	movq 24(%rax), %rdx
+	movq %rcx, (%rbx)
+	movq %rdx, 8(%rbx)
+	ret
+.Lhead_struct:
+	movq (%rbx), %rax
+	cmpq $0, (%rax)
+	je .Lhead_void
+	movq 16(%rax), %rax
+	movq 32(%rax), %rcx
+	movq 40(%rax), %rdx
+	movq %rcx, (%rbx)
+	movq %rdx, 8(%rbx)
+	ret
+.Lhead_range:
+	movq (%rbx), %rdi
+	movq 8(%rdi), %rsi
+	call range_crossed
+	testq %rax, %rax
+	jnz .Lhead_void
+	movq (%rbx), %rax
+	movq 8(%rax), %rcx
+	movq %rcx, (%rbx)
+	movq 48(%rax), %rcx
+	testq %rcx, %rcx
+	jz .Lhead_int
+	movq $5, 8(%rbx)
+	ret
+.Lhead_int:
+	movq $1, 8(%rbx)
+	ret
+.Lhead_void:
+	movq $0, (%rbx)
+	movq $0, 8(%rbx)
+	ret
+# tail_cell: top cell in place. A range's tail is the
+# remaining terms as a sequence; [] -> [].
+tail_cell:
+	cmpq $7, 8(%rbx)
+	je .Ltail_range
+	cmpq $2, 8(%rbx)
+	je .Ltail_seq
+	cmpq $4, 8(%rbx)
+	je .Ltail_seq
+	cmpq $6, 8(%rbx)
+	je .Ltail_seq
+	movq $0, (%rbx)
+	movq $0, 8(%rbx)
+	ret
+.Ltail_range:
+	subq $16, %rbx
+	movq $1, (%rbx)
+	movq $1, 8(%rbx)
+	movl $4, %edi
+	jmp slice_cell
+.Ltail_seq:
+	pushq %r12
+	pushq %r13
+	pushq %r14
 	movq (%rbx), %r12
+	movq 8(%rbx), %r14
 	movq (%r12), %rax
 	testq %rax, %rax
 	jz .Ltail_empty
@@ -436,7 +980,8 @@ tail_cell:
 	jmp .Ltail_loop
 .Ltail_done:
 	movq %r13, (%rbx)
-	movq $2, 8(%rbx)
+	movq %r14, 8(%rbx)
+	popq %r14
 	popq %r13
 	popq %r12
 	ret
@@ -445,106 +990,1784 @@ tail_cell:
 	call alloc
 	movq $0, (%rax)
 	movq %rax, (%rbx)
-	movq $2, 8(%rbx)
+	movq %r14, 8(%rbx)
+	popq %r14
 	popq %r13
 	popq %r12
 	ret
-.Ltail_void:
-	movq $0, (%rbx)
-	movq $0, 8(%rbx)
-	ret
-# arith_cell: %edi = 0 add (survival), 1 sub, 2 lt.
-# Pop b, a; push result. Open seats ride as tagged Cells.
-arith_cell:
+# empty_cell: top cell in place -> Int 0/1.
+empty_cell:
+	xorl %ecx, %ecx
+	cmpq $2, 8(%rbx)
+	je .Lempty_seq
+	cmpq $4, 8(%rbx)
+	je .Lempty_seq
+	cmpq $6, 8(%rbx)
+	je .Lempty_seq
+	cmpq $7, 8(%rbx)
+	je .Lempty_range
+	jmp .Lempty_done
+.Lempty_seq:
 	movq (%rbx), %rax
-	movq 8(%rbx), %rcx
-	movq 16(%rbx), %rdx
-	movq 24(%rbx), %rsi
-	addq $16, %rbx
-	cmpl $0, %edi
-	jne .Larith_notadd
-	cmpq $0, %rsi
-	je .Larith_b
-	cmpq $0, %rcx
-	je .Larith_a
-.Larith_notadd:
-	cmpq $1, %rsi
-	jne .Larith_void
-	cmpq $1, %rcx
-	jne .Larith_void
-	cmpl $1, %edi
-	je .Larith_sub
-	cmpl $2, %edi
-	je .Larith_lt
-	cmpl $3, %edi
-	je .Larith_mul
-	cmpl $4, %edi
-	je .Larith_eq
-	addq %rax, %rdx
-	jmp .Larith_int
-.Larith_mul:
-	imulq %rax, %rdx
-	jmp .Larith_int
-.Larith_eq:
-	cmpq %rax, %rdx
-	sete %dl
-	movzbq %dl, %rdx
-	jmp .Larith_int
-.Larith_sub:
-	subq %rax, %rdx
-	jmp .Larith_int
-.Larith_lt:
-	cmpq %rax, %rdx
-	setl %dl
-	movzbq %dl, %rdx
-.Larith_int:
-	movq %rdx, (%rbx)
+	cmpq $0, (%rax)
+	jne .Lempty_done
+	movl $1, %ecx
+	jmp .Lempty_done
+.Lempty_range:
+	movq (%rbx), %rdi
+	movq 8(%rdi), %rsi
+	call range_crossed
+	movq %rax, %rcx
+.Lempty_done:
+	movq %rcx, (%rbx)
 	movq $1, 8(%rbx)
 	ret
-.Larith_a:
-	movq %rdx, (%rbx)
-	movq %rsi, 8(%rbx)
-	ret
-.Larith_b:
-	movq %rax, (%rbx)
-	movq %rcx, 8(%rbx)
-	ret
-.Larith_void:
+# neg_cell: top cell in place.
+neg_cell:
+	cmpq $1, 8(%rbx)
+	je .Lneg_int
+	cmpq $5, 8(%rbx)
+	je .Lneg_char
+	cmpq $3, 8(%rbx)
+	je .Lneg_float
 	movq $0, (%rbx)
 	movq $0, 8(%rbx)
 	ret
-# get_cell: pop idx, list; push element or void.
-get_cell:
+.Lneg_int:
+	negq (%rbx)
+	ret
+.Lneg_char:
+	negq (%rbx)
+	movq $1, 8(%rbx)
+	ret
+.Lneg_float:
+	movabsq $-9223372036854775808, %rax
+	xorq %rax, (%rbx)
+	ret
+# str_cmp: %rdi = Str obj A, %rsi = Str obj B -> %rax -1/0/1
+# by code point sequence.
+str_cmp:
+	pushq %r12
+	pushq %r13
+	pushq %r14
+	movq %rdi, %r12
+	movq %rsi, %r13
+	xorl %r14d, %r14d
+.Lstrcmp_loop:
+	cmpq (%r12), %r14
+	jae .Lstrcmp_len
+	cmpq (%r13), %r14
+	jae .Lstrcmp_len
+	movq %r14, %rax
+	shlq $4, %rax
+	movq 16(%r12,%rax), %rcx
+	movq 16(%r13,%rax), %rdx
+	cmpq %rdx, %rcx
+	jl .Lstrcmp_less
+	jg .Lstrcmp_greater
+	incq %r14
+	jmp .Lstrcmp_loop
+.Lstrcmp_len:
+	movq (%r12), %rax
+	cmpq (%r13), %rax
+	jl .Lstrcmp_less
+	jg .Lstrcmp_greater
+	xorl %eax, %eax
+	jmp .Lstrcmp_ret
+.Lstrcmp_less:
+	movq $-1, %rax
+	jmp .Lstrcmp_ret
+.Lstrcmp_greater:
+	movq $1, %rax
+.Lstrcmp_ret:
+	popq %r14
+	popq %r13
+	popq %r12
+	ret
+# deep_eq: %rdi = ptr to cell A, %rsi = ptr to cell B ->
+# %rax 1/0. == : the data itself, kind-strict except a
+# string against a char sequence.
+deep_eq:
+	pushq %r12
+	pushq %r13
+	pushq %r14
+	pushq %r15
+	movq 8(%rdi), %rax
+	movq 8(%rsi), %rcx
+	testq %rax, %rax
+	jz .Ldeep_no
+	testq %rcx, %rcx
+	jz .Ldeep_no
+	cmpq %rcx, %rax
+	je .Ldeep_same
+	# Str against list-of-chars, either way.
+	cmpq $4, %rax
+	je .Ldeep_strlist
+	cmpq $4, %rcx
+	je .Ldeep_liststr
+	jmp .Ldeep_no
+.Ldeep_strlist:
+	cmpq $2, %rcx
+	jne .Ldeep_no
+	jmp .Ldeep_seq
+.Ldeep_liststr:
+	cmpq $2, %rax
+	jne .Ldeep_no
+	jmp .Ldeep_seq
+.Ldeep_same:
+	cmpq $1, %rax
+	je .Ldeep_payload
+	cmpq $5, %rax
+	je .Ldeep_payload
+	cmpq $3, %rax
+	je .Ldeep_float
+	cmpq $7, %rax
+	je .Ldeep_range
+	cmpq $2, %rax
+	je .Ldeep_seq
+	cmpq $4, %rax
+	je .Ldeep_seq
+	cmpq $6, %rax
+	je .Ldeep_seq
+	cmpq $9, %rax
+	je .Ldeep_seq
+	jmp .Ldeep_no
+.Ldeep_payload:
+	movq (%rdi), %rax
+	cmpq (%rsi), %rax
+	je .Ldeep_yes
+	jmp .Ldeep_no
+.Ldeep_float:
+	movsd (%rdi), %xmm0
+	comisd (%rsi), %xmm0
+	je .Ldeep_yes
+	jmp .Ldeep_no
+.Ldeep_range:
+	movq (%rdi), %r12
+	movq (%rsi), %r13
+	xorl %ecx, %ecx
+.Ldeep_range_loop:
+	cmpq $7, %rcx
+	jae .Ldeep_yes
+	movq %rcx, %rax
+	shlq $3, %rax
+	movq (%r12,%rax), %rdx
+	cmpq (%r13,%rax), %rdx
+	jne .Ldeep_no
+	incq %rcx
+	jmp .Ldeep_range_loop
+.Ldeep_seq:
+	movq (%rdi), %r12
+	movq (%rsi), %r13
+	movq (%r12), %rax
+	cmpq (%r13), %rax
+	jne .Ldeep_no
+	movq %rax, %r14
+	xorl %r15d, %r15d
+.Ldeep_seq_loop:
+	cmpq %r14, %r15
+	jae .Ldeep_yes
+	movq %r15, %rax
+	shlq $4, %rax
+	leaq 16(%r12,%rax), %rdi
+	leaq 16(%r13,%rax), %rsi
+	call deep_eq
+	testq %rax, %rax
+	jz .Ldeep_no
+	incq %r15
+	jmp .Ldeep_seq_loop
+.Ldeep_yes:
+	movl $1, %eax
+	jmp .Ldeep_ret
+.Ldeep_no:
+	xorl %eax, %eax
+.Ldeep_ret:
+	popq %r15
+	popq %r14
+	popq %r13
+	popq %r12
+	ret
+# arith_cell: %edi = 0 add, 1 sub, 2 lt, 3 mul, 4 eq (=),
+# 5 div, 6 le, 7 deq (==). Pop b, a; push result. Open
+# seats ride as tagged Cells; the surviving-side law holds
+# for arithmetic, comparisons on !_ answer !_.
+arith_cell:
+	pushq %r12
+	pushq %r13
 	movq (%rbx), %rax
 	movq 8(%rbx), %rcx
 	movq 16(%rbx), %rdx
 	movq 24(%rbx), %rsi
 	addq $16, %rbx
-	cmpq $2, %rsi
-	jne .Lget_void
+	movl %edi, %r12d
+	movq %rax, %r13
+	# result payload/tag land in %r10/%r11 at .Larith_done
+	cmpq $0, %rsi
+	je .Larith_avoid
+	cmpq $0, %rcx
+	je .Larith_bvoid
+	jmp .Larith_present
+.Larith_avoid:
+	cmpl $2, %r12d
+	je .Larith_void
+	cmpl $4, %r12d
+	je .Larith_void
+	cmpl $6, %r12d
+	je .Larith_void
+	cmpl $7, %r12d
+	je .Larith_void
+	movq %rax, %r10
+	movq %rcx, %r11
+	jmp .Larith_done
+.Larith_bvoid:
+	cmpl $2, %r12d
+	je .Larith_void
+	cmpl $4, %r12d
+	je .Larith_void
+	cmpl $6, %r12d
+	je .Larith_void
+	cmpl $7, %r12d
+	je .Larith_void
+	movq %rdx, %r10
+	movq %rsi, %r11
+	jmp .Larith_done
+.Larith_present:
+	cmpq $8, %rsi
+	je .Larith_fn_a
+	cmpq $9, %rsi
+	je .Larith_fn_a
+	cmpq $8, %rcx
+	je .Larith_fn_b
+	cmpq $9, %rcx
+	je .Larith_fn_b
+	# numeric family? tags 1/3/5 on both sides
+	cmpq $1, %rsi
+	je .Larith_a_num
+	cmpq $3, %rsi
+	je .Larith_a_num
+	cmpq $5, %rsi
+	je .Larith_a_num
+	jmp .Larith_nonnum
+.Larith_a_num:
+	cmpq $1, %rcx
+	je .Larith_numeric
+	cmpq $3, %rcx
+	je .Larith_numeric
+	cmpq $5, %rcx
+	je .Larith_numeric
+	jmp .Larith_nonnum
+.Larith_numeric:
+	cmpq $3, %rsi
+	je .Larith_float
+	cmpq $3, %rcx
+	je .Larith_float
+	# Int/Char path. %rdx = a, %rax = b, %rsi/%rcx tags.
+	cmpl $2, %r12d
+	je .Larith_order
+	cmpl $6, %r12d
+	je .Larith_order
+	cmpl $4, %r12d
+	je .Larith_eqnum
+	cmpl $7, %r12d
+	je .Larith_deqnum
+	cmpl $0, %r12d
+	je .Larith_add
+	cmpl $1, %r12d
+	je .Larith_sub
+	cmpl $3, %r12d
+	je .Larith_mul
+	# div: truncates toward zero; /0 and INT_MIN/-1 are !_
+	testq %rax, %rax
+	jz .Larith_void
+	cmpq $-1, %rax
+	jne .Larith_dodiv
+	movabsq $-9223372036854775808, %r10
+	cmpq %r10, %rdx
+	je .Larith_void
+.Larith_dodiv:
+	movq %rdx, %r10
+	movq %rax, %r11
+	movq %r10, %rax
+	cqo
+	idivq %r11
+	movq %rax, %r10
+	jmp .Larith_birth
+.Larith_add:
+	movq %rdx, %r10
+	addq %rax, %r10
+	jmp .Larith_birth
+.Larith_sub:
+	movq %rdx, %r10
+	subq %rax, %r10
+	jmp .Larith_birth
+.Larith_mul:
+	movq %rdx, %r10
+	imulq %rax, %r10
+	jmp .Larith_birth
+.Larith_birth:
+	# Exactly one Char side with + or - answers a Char.
+	cmpq $5, %rsi
+	je .Larith_a_char
+	cmpq $5, %rcx
+	je .Larith_b_char
+	movq $1, %r11
+	jmp .Larith_done
+.Larith_a_char:
+	cmpq $5, %rcx
+	je .Larith_int_result
+	cmpl $0, %r12d
+	je .Larith_char_result
+	cmpl $1, %r12d
+	je .Larith_char_result
+	jmp .Larith_int_result
+.Larith_b_char:
+	cmpl $0, %r12d
+	je .Larith_char_result
+	cmpl $1, %r12d
+	je .Larith_char_result
+	jmp .Larith_int_result
+.Larith_char_result:
+	cmpq $0, %r10
+	jl .Larith_void
+	cmpq $1114111, %r10
+	jg .Larith_void
+	cmpq $55296, %r10
+	jl .Larith_char_ok
+	cmpq $57343, %r10
+	jle .Larith_void
+.Larith_char_ok:
+	movq $5, %r11
+	jmp .Larith_done
+.Larith_int_result:
+	movq $1, %r11
+	jmp .Larith_done
+.Larith_order:
+	# Order only within Int or within Char.
+	cmpq %rcx, %rsi
+	jne .Larith_void
+	cmpl $2, %r12d
+	je .Larith_setlt
+	cmpq %rax, %rdx
+	setle %al
+	jmp .Larith_setdone
+.Larith_setlt:
+	cmpq %rax, %rdx
+	setl %al
+.Larith_setdone:
+	movzbq %al, %r10
+	movq $1, %r11
+	jmp .Larith_done
+.Larith_eqnum:
+	cmpq %rax, %rdx
+	sete %al
+	movzbq %al, %r10
+	movq $1, %r11
+	jmp .Larith_done
+.Larith_deqnum:
+	cmpq %rcx, %rsi
+	jne .Larith_zero
+	cmpq %rax, %rdx
+	sete %al
+	movzbq %al, %r10
+	movq $1, %r11
+	jmp .Larith_done
+.Larith_float:
+	# Convert a -> %xmm0, b -> %xmm1 by tag.
+	cmpq $3, %rsi
+	je .Larith_fa
+	cvtsi2sdq %rdx, %xmm0
+	jmp .Larith_fb
+.Larith_fa:
+	movq %rdx, %xmm0
+.Larith_fb:
+	cmpq $3, %rcx
+	je .Larith_fbb
+	cvtsi2sdq %rax, %xmm1
+	jmp .Larith_fop
+.Larith_fbb:
+	movq %rax, %xmm1
+.Larith_fop:
+	cmpl $7, %r12d
+	je .Larith_fdeq
+	cmpl $2, %r12d
+	je .Larith_flt
+	cmpl $6, %r12d
+	je .Larith_fle
+	cmpl $4, %r12d
+	je .Larith_feq
+	cmpl $5, %r12d
+	je .Larith_fdiv
+	cmpl $0, %r12d
+	je .Larith_fadd
+	cmpl $1, %r12d
+	je .Larith_fsub
+	mulsd %xmm1, %xmm0
+	jmp .Larith_fresult
+.Larith_fadd:
+	addsd %xmm1, %xmm0
+	jmp .Larith_fresult
+.Larith_fsub:
+	subsd %xmm1, %xmm0
+	jmp .Larith_fresult
+.Larith_fdiv:
+	xorpd %xmm2, %xmm2
+	ucomisd %xmm2, %xmm1
+	je .Larith_void
+	divsd %xmm1, %xmm0
+.Larith_fresult:
+	movq %xmm0, %r10
+	movq %r10, %rcx
+	shrq $52, %rcx
+	andq $2047, %rcx
+	cmpq $2047, %rcx
+	je .Larith_void
+	movq $3, %r11
+	jmp .Larith_done
+.Larith_flt:
+	comisd %xmm1, %xmm0
+	setb %al
+	movzbq %al, %r10
+	movq $1, %r11
+	jmp .Larith_done
+.Larith_fle:
+	comisd %xmm1, %xmm0
+	setbe %al
+	movzbq %al, %r10
+	movq $1, %r11
+	jmp .Larith_done
+.Larith_feq:
+	comisd %xmm1, %xmm0
+	sete %al
+	movzbq %al, %r10
+	movq $1, %r11
+	jmp .Larith_done
+.Larith_fdeq:
+	# == stays within the kind: both Float, or not equal.
+	cmpq $3, %rsi
+	jne .Larith_zero
+	cmpq $3, %rcx
+	jne .Larith_zero
+	jmp .Larith_feq
+.Larith_fn_a:
+	cmpl $4, %r12d
+	je .Larith_fn_eq
+	cmpl $7, %r12d
+	je .Larith_fn_eq
+	cmpl $2, %r12d
+	je .Larith_void
+	cmpl $6, %r12d
+	je .Larith_void
+	cmpq $8, %rcx
+	je .Larith_void
+	cmpq $9, %rcx
+	je .Larith_void
+	movq %rax, %r10
+	movq %rcx, %r11
+	jmp .Larith_done
+.Larith_fn_b:
+	cmpl $4, %r12d
+	je .Larith_zero
+	cmpl $7, %r12d
+	je .Larith_zero
+	cmpl $2, %r12d
+	je .Larith_void
+	cmpl $6, %r12d
+	je .Larith_void
+	movq %rdx, %r10
+	movq %rsi, %r11
+	jmp .Larith_done
+.Larith_fn_eq:
+	cmpq $9, %rsi
+	je .Larith_addr_eq
+	cmpl $7, %r12d
+	je .Larith_zero
+	cmpq $8, %rcx
+	jne .Larith_zero
+	cmpq %r13, %rdx
+	je .Larith_one
+	jmp .Larith_zero
+.Larith_addr_eq:
+	cmpq $9, %rcx
+	jne .Larith_zero
+	jmp .Larith_deep
+.Larith_nonnum:
+	cmpl $7, %r12d
+	je .Larith_deep
+	cmpl $4, %r12d
+	je .Larith_identity
+	cmpl $2, %r12d
+	je .Larith_strorder
+	cmpl $6, %r12d
+	je .Larith_strorder
+	jmp .Larith_void
+.Larith_deep:
+	movq %rbx, %rdi
+	leaq -16(%rbx), %rsi
+	call deep_eq
+	movq %rax, %r10
+	movq $1, %r11
+	jmp .Larith_done
+.Larith_identity:
+	# = over composites is identity; Str by text.
+	cmpq $4, %rsi
+	jne .Larith_ident2
+	cmpq $4, %rcx
+	jne .Larith_zero
+	movq %rdx, %rdi
+	movq %r13, %rsi
+	call str_cmp
+	testq %rax, %rax
+	jz .Larith_one
+	jmp .Larith_zero
+.Larith_ident2:
+	cmpq %rcx, %rsi
+	jne .Larith_zero
+	cmpq %r13, %rdx
+	je .Larith_one
+	jmp .Larith_zero
+.Larith_strorder:
+	cmpq $4, %rsi
+	jne .Larith_void
+	cmpq $4, %rcx
+	jne .Larith_void
+	movq %rdx, %rdi
+	movq %r13, %rsi
+	call str_cmp
+	cmpl $2, %r12d
+	je .Larith_strlt
+	cmpq $0, %rax
+	setle %al
+	movzbq %al, %r10
+	movq $1, %r11
+	jmp .Larith_done
+.Larith_strlt:
+	cmpq $0, %rax
+	setl %al
+	movzbq %al, %r10
+	movq $1, %r11
+	jmp .Larith_done
+.Larith_one:
+	movq $1, %r10
+	movq $1, %r11
+	jmp .Larith_done
+.Larith_zero:
+	movq $0, %r10
+	movq $1, %r11
+	jmp .Larith_done
+.Larith_void:
+	movq $0, %r10
+	movq $0, %r11
+.Larith_done:
+	movq %r10, (%rbx)
+	movq %r11, 8(%rbx)
+	popq %r13
+	popq %r12
+	ret
+# range_crossed: %rdi = range obj, %rsi = term -> %rax 1/0.
+range_crossed:
+	cmpq $0, 40(%rdi)
+	je .Lcross_no
+	movq 32(%rdi), %rax
+	cmpq 8(%rdi), %rax
+	jl .Lcross_desc
+	cmpq %rax, %rsi
+	jg .Lcross_yes
+	jmp .Lcross_no
+.Lcross_desc:
+	cmpq %rax, %rsi
+	jl .Lcross_yes
+.Lcross_no:
+	xorl %eax, %eax
+	ret
+.Lcross_yes:
+	movl $1, %eax
+	ret
+# range_next: %rdi = range obj, %rsi = cur -> %rax next,
+# %rdx 1 ok / 0 no arrow (overflow, bad char code, /0...).
+range_next:
+	movq 16(%rdi), %rcx
+	movq 24(%rdi), %rdx
+	cmpq $0, %rcx
+	je .Lnext_unit
+	cmpq $1, %rcx
+	je .Lnext_add
+	cmpq $2, %rcx
+	je .Lnext_sub
+	cmpq $3, %rcx
+	je .Lnext_mul
+	cmpq $4, %rcx
+	je .Lnext_div
+	cmpq $5, %rcx
+	je .Lnext_pow
+	jmp .Lnext_none
+.Lnext_unit:
+	movq 32(%rdi), %rax
+	cmpq 8(%rdi), %rax
+	jl .Lnext_down
+	leaq 1(%rsi), %rax
+	jmp .Lnext_check
+.Lnext_down:
+	leaq -1(%rsi), %rax
+	jmp .Lnext_check
+.Lnext_add:
+	movq %rsi, %rax
+	addq %rdx, %rax
+	jo .Lnext_none
+	jmp .Lnext_check
+.Lnext_sub:
+	movq %rsi, %rax
+	subq %rdx, %rax
+	jo .Lnext_none
+	jmp .Lnext_check
+.Lnext_mul:
+	movq %rsi, %rax
+	imulq %rdx, %rax
+	jo .Lnext_none
+	jmp .Lnext_check
+.Lnext_div:
+	testq %rdx, %rdx
+	jz .Lnext_none
+	cmpq $-1, %rdx
+	jne .Lnext_dodiv
+	movabsq $-9223372036854775808, %rax
+	cmpq %rax, %rsi
+	je .Lnext_none
+.Lnext_dodiv:
+	movq %rdx, %rcx
+	movq %rsi, %rax
+	cqo
+	idivq %rcx
+	jmp .Lnext_check
+.Lnext_pow:
+	cmpq $0, %rdx
+	jl .Lnext_none
+	cmpq $-1, %rsi
+	jl .Lnext_pow_big
+	cmpq $1, %rsi
+	jg .Lnext_pow_big
+	cmpq $0, %rsi
+	je .Lnext_pow_zero
+	cmpq $1, %rsi
+	je .Lnext_pow_one
+	movq %rdx, %rax
+	andq $1, %rax
+	jz .Lnext_pow_one
+	movq $-1, %rax
+	jmp .Lnext_check
+.Lnext_pow_zero:
+	testq %rdx, %rdx
+	jz .Lnext_pow_one
+	xorl %eax, %eax
+	jmp .Lnext_check
+.Lnext_pow_one:
+	movl $1, %eax
+	jmp .Lnext_check
+.Lnext_pow_big:
+	cmpq $64, %rdx
+	jg .Lnext_none
+	movq $1, %rax
+	movq %rdx, %rcx
+.Lnext_pow_loop:
+	testq %rcx, %rcx
+	jz .Lnext_check
+	imulq %rsi, %rax
+	jo .Lnext_none
+	decq %rcx
+	jmp .Lnext_pow_loop
+.Lnext_check:
+	cmpq $0, 48(%rdi)
+	je .Lnext_ok
+	cmpq $0, %rax
+	jl .Lnext_none
+	cmpq $1114111, %rax
+	jg .Lnext_none
+	cmpq $55296, %rax
+	jl .Lnext_ok
+	cmpq $57343, %rax
+	jle .Lnext_none
+.Lnext_ok:
+	movl $1, %edx
+	ret
+.Lnext_none:
+	xorl %edx, %edx
+	ret
+# range_count: %rdi = obj, %rsi = cap -> %rax count (<= cap),
+# %rdx 1 complete / 0 cut by the cap.
+range_count:
+	pushq %r12
+	pushq %r13
+	pushq %r14
+	movq %rdi, %r12
+	movq %rsi, %r13
+	movq 8(%r12), %r14
+	xorl %ecx, %ecx
+.Lrcount_loop:
+	movq %r12, %rdi
+	movq %r14, %rsi
+	pushq %rcx
+	call range_crossed
+	popq %rcx
+	testq %rax, %rax
+	jnz .Lrcount_complete
+	incq %rcx
+	cmpq %r13, %rcx
+	jae .Lrcount_cut
+	movq %r12, %rdi
+	movq %r14, %rsi
+	pushq %rcx
+	call range_next
+	popq %rcx
+	testq %rdx, %rdx
+	jz .Lrcount_complete
+	cmpq %r14, %rax
+	je .Lrcount_complete
+	movq %rax, %r14
+	jmp .Lrcount_loop
+.Lrcount_complete:
+	movq %rcx, %rax
+	movl $1, %edx
+	jmp .Lrcount_ret
+.Lrcount_cut:
+	movq %rcx, %rax
+	xorl %edx, %edx
+.Lrcount_ret:
+	popq %r14
+	popq %r13
+	popq %r12
+	ret
+# range_store: %rdi = obj, %rsi = dest qwords, %rdx = count.
+# Store the first count terms.
+range_store:
+	pushq %r12
+	pushq %r13
+	pushq %r14
+	pushq %r15
+	movq %rdi, %r12
+	movq %rsi, %r13
+	movq %rdx, %r14
+	movq 8(%r12), %r15
+	xorl %ecx, %ecx
+.Lrstore_loop:
+	cmpq %r14, %rcx
+	jae .Lrstore_done
+	movq %rcx, %rax
+	shlq $3, %rax
+	movq %r15, (%r13,%rax)
+	incq %rcx
+	cmpq %r14, %rcx
+	jae .Lrstore_done
+	movq %r12, %rdi
+	movq %r15, %rsi
+	pushq %rcx
+	call range_next
+	popq %rcx
+	testq %rdx, %rdx
+	jz .Lrstore_done
+	movq %rax, %r15
+	jmp .Lrstore_loop
+.Lrstore_done:
+	popq %r15
+	popq %r14
+	popq %r13
+	popq %r12
+	ret
+# range_term_at: %rdi = obj, %rsi = index (may be negative)
+# -> %rax code, %rcx tag (1/5), %rdx 1 found / 0.
+range_term_at:
+	pushq %r12
+	pushq %r13
+	pushq %r14
+	movq %rdi, %r12
+	movq %rsi, %r13
+	cmpq $0, %r13
+	jl .Lrterm_neg
+	cmpq $1000000, %r13
+	jg .Lrterm_none
+	movq 8(%r12), %r14
+	xorl %ecx, %ecx
+.Lrterm_loop:
+	movq %r12, %rdi
+	movq %r14, %rsi
+	pushq %rcx
+	call range_crossed
+	popq %rcx
+	testq %rax, %rax
+	jnz .Lrterm_none
+	cmpq %r13, %rcx
+	je .Lrterm_found
+	movq %r12, %rdi
+	movq %r14, %rsi
+	pushq %rcx
+	call range_next
+	popq %rcx
+	testq %rdx, %rdx
+	jz .Lrterm_none
+	cmpq %r14, %rax
+	je .Lrterm_none
+	movq %rax, %r14
+	incq %rcx
+	jmp .Lrterm_loop
+.Lrterm_found:
+	movq %r14, %rax
+	jmp .Lrterm_tag
+.Lrterm_neg:
+	movq %r12, %rdi
+	movq $100001, %rsi
+	call range_count
+	testq %rdx, %rdx
+	jz .Lrterm_none
+	addq %r13, %rax
+	cmpq $0, %rax
+	jl .Lrterm_none
+	movq %rax, %r13
+	movq %r12, %rdi
+	movq %r13, %rsi
+	# recurse once with a non-negative index
+	call range_term_at
+	jmp .Lrterm_ret
+.Lrterm_tag:
+	movq 48(%r12), %rcx
+	testq %rcx, %rcx
+	jz .Lrterm_int
+	movl $5, %ecx
+	jmp .Lrterm_ok
+.Lrterm_int:
+	movl $1, %ecx
+.Lrterm_ok:
+	movl $1, %edx
+	jmp .Lrterm_ret
+.Lrterm_none:
+	xorl %edx, %edx
+.Lrterm_ret:
+	popq %r14
+	popq %r13
+	popq %r12
+	ret
+# range_new: %edi = op code. Pop right, left; push descriptor
+# or !_. A cap/re-step copies the descriptor (no aliasing).
+range_new:
+	pushq %r12
+	pushq %r13
+	pushq %r14
+	pushq %r15
+	movl %edi, %r12d
+	movq (%rbx), %rax
+	movq 8(%rbx), %rcx
+	movq 16(%rbx), %rdx
+	movq 24(%rbx), %rsi
+	addq $16, %rbx
+	movq %rdx, %r13
+	movq %rsi, %r14
+	movq %rax, %r15
+	# %r13/%r14 = left payload/tag, %r15/%rcx = right
+	cmpq $0, %r14
+	je .Lrange_void
+	cmpq $0, %rcx
+	je .Lrange_rvoid
+	cmpq $1, %rcx
+	je .Lrange_code
+	cmpq $5, %rcx
+	je .Lrange_code
+	jmp .Lrange_void
+.Lrange_rvoid:
+	cmpl $0, %r12d
+	jne .Lrange_void
+	cmpq $7, %r14
+	je .Lrange_left
+	cmpq $5, %r14
+	je .Lrange_open_char
+	cmpq $1, %r14
+	je .Lrange_open_int
+	jmp .Lrange_void
+.Lrange_left:
+	movq %r13, (%rbx)
+	movq %r14, 8(%rbx)
+	jmp .Lrange_ret
+.Lrange_open_char:
+	movl $56, %edi
+	call alloc
+	movq $6, (%rax)
+	movq %r13, 8(%rax)
+	movq $1, 16(%rax)
+	movq $1, 24(%rax)
+	movq $0, 32(%rax)
+	movq $0, 40(%rax)
+	movq $1, 48(%rax)
+	movq %rax, (%rbx)
+	movq $7, 8(%rbx)
+	jmp .Lrange_ret
+.Lrange_open_int:
+	movl $56, %edi
+	call alloc
+	movq $6, (%rax)
+	movq %r13, 8(%rax)
+	movq $1, 16(%rax)
+	movq $1, 24(%rax)
+	movq $0, 32(%rax)
+	movq $0, 40(%rax)
+	movq $0, 48(%rax)
+	movq %rax, (%rbx)
+	movq $7, 8(%rbx)
+	jmp .Lrange_ret
+.Lrange_code:
+	cmpq $7, %r14
+	je .Lrange_copy
+	cmpq $5, %r14
+	je .Lrange_new_char
+	cmpq $1, %r14
+	je .Lrange_new_int
+	jmp .Lrange_void
+.Lrange_copy:
+	movl $56, %edi
+	call alloc
+	xorl %ecx, %ecx
+.Lrange_copy_loop:
+	cmpq $7, %rcx
+	jae .Lrange_copied
+	movq %rcx, %rdx
+	shlq $3, %rdx
+	movq (%r13,%rdx), %rsi
+	movq %rsi, (%rax,%rdx)
+	incq %rcx
+	jmp .Lrange_copy_loop
+.Lrange_copied:
+	cmpl $0, %r12d
+	je .Lrange_cap
+	movq %r12, 16(%rax)
+	movq %r15, 24(%rax)
+	jmp .Lrange_store
+.Lrange_cap:
+	movq %r15, 32(%rax)
+	movq $1, 40(%rax)
+.Lrange_store:
+	movq %rax, (%rbx)
+	movq $7, 8(%rbx)
+	jmp .Lrange_ret
+.Lrange_new_char:
+	movl $56, %edi
+	call alloc
+	movq $6, (%rax)
+	movq %r13, 8(%rax)
+	movq %r12, 16(%rax)
+	cmpl $0, %r12d
+	je .Lrange_char_end
+	movq %r15, 24(%rax)
+	movq $0, 32(%rax)
+	movq $0, 40(%rax)
+	jmp .Lrange_char_elem
+.Lrange_char_end:
+	movq $1, 24(%rax)
+	movq %r15, 32(%rax)
+	movq $1, 40(%rax)
+.Lrange_char_elem:
+	movq $1, 48(%rax)
+	movq %rax, (%rbx)
+	movq $7, 8(%rbx)
+	jmp .Lrange_ret
+.Lrange_new_int:
+	movl $56, %edi
+	call alloc
+	movq $6, (%rax)
+	movq %r13, 8(%rax)
+	movq %r12, 16(%rax)
+	cmpl $0, %r12d
+	je .Lrange_int_end
+	movq %r15, 24(%rax)
+	movq $0, 32(%rax)
+	movq $0, 40(%rax)
+	jmp .Lrange_int_elem
+.Lrange_int_end:
+	movq $1, 24(%rax)
+	movq %r15, 32(%rax)
+	movq $1, 40(%rax)
+.Lrange_int_elem:
+	movq $0, 48(%rax)
+	movq %rax, (%rbx)
+	movq $7, 8(%rbx)
+	jmp .Lrange_ret
+.Lrange_void:
+	movq $0, (%rbx)
+	movq $0, 8(%rbx)
+.Lrange_ret:
+	popq %r15
+	popq %r14
+	popq %r13
+	popq %r12
+	ret
+# get_cell: pop idx, target; push element or !_.
+get_cell:
+	pushq %r12
+	movq (%rbx), %rax
+	movq 8(%rbx), %rcx
+	movq 16(%rbx), %rdx
+	movq 24(%rbx), %rsi
+	addq $16, %rbx
 	cmpq $1, %rcx
 	jne .Lget_void
-	testq %rax, %rax
-	js .Lget_void
-	cmpq (%rdx), %rax
+	movq %rax, %r12
+	cmpq $2, %rsi
+	je .Lget_seq
+	cmpq $4, %rsi
+	je .Lget_seq
+	cmpq $6, %rsi
+	je .Lget_struct
+	cmpq $7, %rsi
+	je .Lget_range
+	cmpq $1, %rsi
+	je .Lget_scalar
+	cmpq $3, %rsi
+	je .Lget_scalar
+	cmpq $5, %rsi
+	je .Lget_scalar
+	cmpq $9, %rsi
+	je .Lget_scalar
+	jmp .Lget_void
+.Lget_seq:
+	movq (%rdx), %rcx
+	movq %r12, %rax
+	cmpq $0, %rax
+	jge .Lget_seq_at
+	addq %rcx, %rax
+.Lget_seq_at:
+	cmpq $0, %rax
+	jl .Lget_void
+	cmpq %rcx, %rax
 	jae .Lget_void
 	shlq $4, %rax
 	movq 16(%rdx,%rax), %rcx
 	movq 24(%rdx,%rax), %rsi
 	movq %rcx, (%rbx)
 	movq %rsi, 8(%rbx)
-	ret
+	jmp .Lget_ret
+.Lget_struct:
+	movq (%rdx), %rcx
+	movq %r12, %rax
+	cmpq $0, %rax
+	jge .Lget_struct_at
+	addq %rcx, %rax
+.Lget_struct_at:
+	cmpq $0, %rax
+	jl .Lget_void
+	cmpq %rcx, %rax
+	jae .Lget_void
+	shlq $4, %rax
+	movq 16(%rdx,%rax), %rax
+	movq 32(%rax), %rcx
+	movq 40(%rax), %rsi
+	movq %rcx, (%rbx)
+	movq %rsi, 8(%rbx)
+	jmp .Lget_ret
+.Lget_range:
+	movq %rdx, %rdi
+	movq %r12, %rsi
+	call range_term_at
+	testq %rdx, %rdx
+	jz .Lget_void
+	movq %rax, (%rbx)
+	movq %rcx, 8(%rbx)
+	jmp .Lget_ret
+.Lget_scalar:
+	cmpq $0, %r12
+	je .Lget_self
+	cmpq $-1, %r12
+	je .Lget_self
+	jmp .Lget_void
+.Lget_self:
+	movq %rdx, (%rbx)
+	movq %rsi, 8(%rbx)
+	jmp .Lget_ret
 .Lget_void:
 	movq $0, (%rbx)
 	movq $0, 8(%rbx)
+.Lget_ret:
+	popq %r12
 	ret
-# emit_cell: # writes once; value stays. Non-Int writes nothing.
+# getfield_cell: %edi = field id. Top cell in place.
+getfield_cell:
+	cmpq $6, 8(%rbx)
+	jne .Lfield_void
+	movq (%rbx), %rax
+	xorl %ecx, %ecx
+.Lfield_loop:
+	cmpq (%rax), %rcx
+	jae .Lfield_void
+	movq %rcx, %rdx
+	shlq $4, %rdx
+	movq 16(%rax,%rdx), %rdx
+	cmpq %rdi, 16(%rdx)
+	je .Lfield_found
+	incq %rcx
+	jmp .Lfield_loop
+.Lfield_found:
+	movq 32(%rdx), %rcx
+	movq 40(%rdx), %rdx
+	movq %rcx, (%rbx)
+	movq %rdx, 8(%rbx)
+	ret
+.Lfield_void:
+	movq $0, (%rbx)
+	movq $0, 8(%rbx)
+	ret
+# pget_cell: %edi = index<<20 | field id. Top cell in place:
+# a structure binds by name, anything else by position.
+pget_cell:
+	cmpq $6, 8(%rbx)
+	je .Lpget_field
+	movl %edi, %eax
+	shrq $20, %rax
+	subq $16, %rbx
+	movq %rax, (%rbx)
+	movq $1, 8(%rbx)
+	jmp get_cell
+.Lpget_field:
+	andq $1048575, %rdi
+	jmp getfield_cell
+
+# rest_cell: %edi = index<<20 | idCount. Stack: vessel, then
+# idCount field-id cells. A structure's rest is its unused
+# fields; anything else spreads from the index position.
+rest_cell:
+	pushq %r12
+	pushq %r13
+	pushq %r14
+	pushq %r15
+	movl %edi, %r12d
+	movq %r12, %rax
+	andq $1048575, %rax
+	movq %rax, %r14
+	shlq $4, %rax
+	cmpq $6, 8(%rbx,%rax)
+	jne .Lrest_spread
+	movq (%rbx,%rax), %r13
+	# count unused fields
+	xorl %r15d, %r15d
+	xorl %ecx, %ecx
+.Lrest_count:
+	cmpq (%r13), %rcx
+	jae .Lrest_counted
+	movq %rcx, %rdx
+	shlq $4, %rdx
+	movq 16(%r13,%rdx), %rdx
+	movq 16(%rdx), %rdx
+	xorl %esi, %esi
+.Lrest_count_ids:
+	cmpq %r14, %rsi
+	jae .Lrest_count_take
+	movq %rsi, %rax
+	shlq $4, %rax
+	cmpq %rdx, (%rbx,%rax)
+	je .Lrest_count_skip
+	incq %rsi
+	jmp .Lrest_count_ids
+.Lrest_count_take:
+	incq %r15
+.Lrest_count_skip:
+	incq %rcx
+	jmp .Lrest_count
+.Lrest_counted:
+	testq %r15, %r15
+	jz .Lrest_void
+	leaq 1(%r15), %rdi
+	shlq $4, %rdi
+	call alloc
+	movq %rax, %r12
+	movq %r15, (%r12)
+	xorl %r15d, %r15d
+	xorl %ecx, %ecx
+.Lrest_loop:
+	cmpq (%r13), %rcx
+	jae .Lrest_done
+	movq %rcx, %rdx
+	shlq $4, %rdx
+	movq 16(%r13,%rdx), %rdx
+	movq 16(%rdx), %rdx
+	xorl %esi, %esi
+.Lrest_ids:
+	cmpq %r14, %rsi
+	jae .Lrest_take
+	movq %rsi, %rax
+	shlq $4, %rax
+	cmpq %rdx, (%rbx,%rax)
+	je .Lrest_skip
+	incq %rsi
+	jmp .Lrest_ids
+.Lrest_take:
+	movq %rcx, %rdx
+	shlq $4, %rdx
+	movq 16(%r13,%rdx), %rax
+	movq 24(%r13,%rdx), %rdx
+	movq %r15, %rsi
+	shlq $4, %rsi
+	movq %rax, 16(%r12,%rsi)
+	movq %rdx, 24(%r12,%rsi)
+	incq %r15
+.Lrest_skip:
+	incq %rcx
+	jmp .Lrest_loop
+.Lrest_done:
+	movq %r14, %rax
+	incq %rax
+	shlq $4, %rax
+	addq %rax, %rbx
+	subq $16, %rbx
+	movq %r12, (%rbx)
+	movq $6, 8(%rbx)
+	jmp .Lrest_ret
+.Lrest_void:
+	movq %r14, %rax
+	incq %rax
+	shlq $4, %rax
+	addq %rax, %rbx
+	subq $16, %rbx
+	movq $0, (%rbx)
+	movq $0, 8(%rbx)
+	jmp .Lrest_ret
+.Lrest_spread:
+	movq %r14, %rax
+	shlq $4, %rax
+	addq %rax, %rbx
+	movq %r12, %rax
+	shrq $20, %rax
+	subq $16, %rbx
+	movq %rax, (%rbx)
+	movq $1, 8(%rbx)
+	movl $2, %edi
+	popq %r15
+	popq %r14
+	popq %r13
+	popq %r12
+	jmp slice_cell
+.Lrest_ret:
+	popq %r15
+	popq %r14
+	popq %r13
+	popq %r12
+	ret
+# slice_cell: %edi = mode (0 slice, 1 one, 2 spread,
+# 3 materialize, 4 tail-range internal). Stack by mode:
+# 0: target from to|void; 1/2/4: target at/from; 3: target.
+slice_cell:
+	pushq %r12
+	pushq %r13
+	pushq %r14
+	pushq %r15
+	pushq %rbp
+	subq $96, %rsp
+	movl %edi, %ebp
+	# locals: 0 len, 8 start, 16 last, 24 step, 32 count,
+	# 40 terms ptr, 48 target payload, 56 target tag, 64 from
+	movq $0, 40(%rsp)
+	cmpl $0, %ebp
+	je .Lslice_m0
+	cmpl $3, %ebp
+	je .Lslice_m3
+	# modes 1/2/4: from = top, target below
+	movq (%rbx), %rax
+	movq 8(%rbx), %rcx
+	movq 16(%rbx), %rdx
+	movq 24(%rbx), %rsi
+	addq $16, %rbx
+	cmpq $1, %rcx
+	jne .Lslice_void
+	movq %rax, 64(%rsp)
+	movq %rdx, 48(%rsp)
+	movq %rsi, 56(%rsp)
+	movq $0, 80(%rsp)
+	cmpl $1, %ebp
+	jne .Lslice_have
+	movq %rax, %r15
+	movq $1, 80(%rsp)
+	jmp .Lslice_have
+.Lslice_m3:
+	movq (%rbx), %rdx
+	movq 8(%rbx), %rsi
+	movq %rdx, 48(%rsp)
+	movq %rsi, 56(%rsp)
+	movq $0, 64(%rsp)
+	movq $0, 80(%rsp)
+	jmp .Lslice_have
+.Lslice_m0:
+	movq (%rbx), %rax
+	movq 8(%rbx), %rcx
+	movq 16(%rbx), %rdx
+	movq 24(%rbx), %rsi
+	movq 32(%rbx), %r8
+	movq 40(%rbx), %r9
+	addq $32, %rbx
+	cmpq $1, %rsi
+	jne .Lslice_void
+	movq %rdx, 64(%rsp)
+	movq %r8, 48(%rsp)
+	movq %r9, 56(%rsp)
+	cmpq $0, %rcx
+	je .Lslice_toend
+	cmpq $1, %rcx
+	jne .Lslice_void
+	movq %rax, %r15
+	movq $1, 80(%rsp)
+	jmp .Lslice_have
+.Lslice_toend:
+	movq $0, 80(%rsp)
+.Lslice_have:
+	# 72(%rsp) = to (when 80(%rsp) hasTo is 1); a to of -1
+	# is a real key, distinct from "to the end".
+	movq %r15, 72(%rsp)
+.Lslice_len:
+	movq 56(%rsp), %rax
+	cmpq $0, %rax
+	je .Lslice_void
+	cmpq $2, %rax
+	je .Lslice_seqlen
+	cmpq $4, %rax
+	je .Lslice_seqlen
+	cmpq $6, %rax
+	je .Lslice_seqlen
+	cmpq $7, %rax
+	je .Lslice_rangelen
+	cmpq $1, %rax
+	je .Lslice_scalarlen
+	cmpq $3, %rax
+	je .Lslice_scalarlen
+	cmpq $5, %rax
+	je .Lslice_scalarlen
+	jmp .Lslice_void
+.Lslice_seqlen:
+	movq 48(%rsp), %rax
+	movq (%rax), %rax
+	movq %rax, 0(%rsp)
+	jmp .Lslice_indices
+.Lslice_scalarlen:
+	cmpl $0, %ebp
+	jne .Lslice_scalar_ok
+	cmpq $1, 56(%rsp)
+	jne .Lslice_void
+.Lslice_scalar_ok:
+	movq $1, 0(%rsp)
+	jmp .Lslice_indices
+.Lslice_rangelen:
+	# cap: full walk when the key needs the end
+	movq $100001, %r12
+	cmpq $0, 80(%rsp)
+	je .Lslice_rangecap
+	cmpq $0, 64(%rsp)
+	jl .Lslice_rangecap
+	cmpq $0, 72(%rsp)
+	jl .Lslice_rangecap
+	movq 64(%rsp), %r12
+	cmpq 72(%rsp), %r12
+	jge .Lslice_rangecap2
+	movq 72(%rsp), %r12
+.Lslice_rangecap2:
+	incq %r12
+.Lslice_rangecap:
+	movq 48(%rsp), %rdi
+	movq %r12, %rsi
+	call range_count
+	movq %rax, 0(%rsp)
+	leaq 1(%rax), %rdi
+	shlq $3, %rdi
+	call alloc
+	movq %rax, 40(%rsp)
+	movq 48(%rsp), %rdi
+	movq %rax, %rsi
+	movq 0(%rsp), %rdx
+	call range_store
+.Lslice_indices:
+	movq 64(%rsp), %rax
+	cmpq $0, %rax
+	jge .Lslice_start
+	addq 0(%rsp), %rax
+.Lslice_start:
+	movq %rax, 8(%rsp)
+	cmpq $0, %rax
+	jl .Lslice_empty
+	cmpq 0(%rsp), %rax
+	jae .Lslice_empty
+	cmpq $0, 80(%rsp)
+	je .Lslice_last_end
+	movq 72(%rsp), %rax
+	cmpq $0, %rax
+	jge .Lslice_last
+	addq 0(%rsp), %rax
+	jmp .Lslice_last
+.Lslice_last_end:
+	movq 0(%rsp), %rax
+	decq %rax
+.Lslice_last:
+	movq %rax, 16(%rsp)
+	cmpq 8(%rsp), %rax
+	jge .Lslice_step_down
+	movq $-1, 24(%rsp)
+	cmpq $0, %rax
+	jge .Lslice_count
+	movq $0, 16(%rsp)
+	jmp .Lslice_count
+.Lslice_step_down:
+	movq $1, 24(%rsp)
+	movq 0(%rsp), %rcx
+	decq %rcx
+	cmpq %rcx, %rax
+	jle .Lslice_count
+	movq %rcx, 16(%rsp)
+.Lslice_count:
+	movq 16(%rsp), %rax
+	subq 8(%rsp), %rax
+	cmpq $0, %rax
+	jge .Lslice_count2
+	negq %rax
+.Lslice_count2:
+	incq %rax
+	movq %rax, 32(%rsp)
+	# result shape
+	cmpq $6, 56(%rsp)
+	je .Lslice_build_struct
+	cmpl $1, %ebp
+	je .Lslice_one
+	cmpq $1, 32(%rsp)
+	je .Lslice_single
+	jmp .Lslice_build_seq
+.Lslice_one:
+	cmpq $4, 56(%rsp)
+	je .Lslice_single
+	cmpq $2, 56(%rsp)
+	je .Lslice_build_seq
+	cmpq $7, 56(%rsp)
+	je .Lslice_build_seq
+	jmp .Lslice_single
+.Lslice_single:
+	cmpl $4, %ebp
+	je .Lslice_build_seq
+	cmpl $2, %ebp
+	je .Lslice_build_seq
+	movq 8(%rsp), %r12
+	call slice_elem
+	movq %rax, (%rbx)
+	movq %rcx, 8(%rbx)
+	jmp .Lslice_ret
+.Lslice_build_struct:
+	movq $6, %r14
+	jmp .Lslice_build
+.Lslice_build_seq:
+	movq $2, %r14
+	cmpl $0, %ebp
+	je .Lslice_strtag
+	cmpl $2, %ebp
+	jne .Lslice_build
+.Lslice_strtag:
+	cmpq $4, 56(%rsp)
+	jne .Lslice_build
+	movq $4, %r14
+.Lslice_build:
+	movq 32(%rsp), %rdi
+	incq %rdi
+	shlq $4, %rdi
+	call alloc
+	movq %rax, %r13
+	movq 32(%rsp), %rax
+	movq %rax, (%r13)
+	xorl %r15d, %r15d
+.Lslice_copy:
+	cmpq 32(%rsp), %r15
+	jae .Lslice_built
+	movq %r15, %rax
+	imulq 24(%rsp), %rax
+	addq 8(%rsp), %rax
+	movq %rax, %r12
+	call slice_elem
+	movq %r15, %rdx
+	shlq $4, %rdx
+	movq %rax, 16(%r13,%rdx)
+	movq %rcx, 24(%r13,%rdx)
+	incq %r15
+	jmp .Lslice_copy
+.Lslice_built:
+	movq %r13, (%rbx)
+	movq %r14, 8(%rbx)
+	jmp .Lslice_ret
+.Lslice_empty:
+	cmpl $4, %ebp
+	je .Lslice_empty_vessel
+	cmpl $2, %ebp
+	jne .Lslice_void
+	cmpq $6, 56(%rsp)
+	je .Lslice_void
+	cmpq $2, 56(%rsp)
+	je .Lslice_empty_vessel
+	cmpq $4, 56(%rsp)
+	je .Lslice_empty_vessel
+	cmpq $7, 56(%rsp)
+	jne .Lslice_void
+.Lslice_empty_vessel:
+	movl $16, %edi
+	call alloc
+	movq $0, (%rax)
+	movq %rax, (%rbx)
+	movq $2, 8(%rbx)
+	cmpq $4, 56(%rsp)
+	jne .Lslice_ret
+	movq $4, 8(%rbx)
+	jmp .Lslice_ret
+.Lslice_void:
+	movq $0, (%rbx)
+	movq $0, 8(%rbx)
+.Lslice_ret:
+	addq $96, %rsp
+	popq %rbp
+	popq %r15
+	popq %r14
+	popq %r13
+	popq %r12
+	ret
+# slice_elem: %r12 = index; slice locals at 8(%rsp) on entry
+# (return address pushed). -> %rax payload, %rcx tag.
+slice_elem:
+	movq 64(%rsp), %rax
+	cmpq $7, %rax
+	je .Lelem_range
+	cmpq $2, %rax
+	je .Lelem_seq
+	cmpq $4, %rax
+	je .Lelem_seq
+	cmpq $6, %rax
+	je .Lelem_seq
+	movq 56(%rsp), %rax
+	movq 64(%rsp), %rcx
+	ret
+.Lelem_seq:
+	movq 56(%rsp), %rax
+	movq %r12, %rcx
+	shlq $4, %rcx
+	movq 24(%rax,%rcx), %rdx
+	movq 16(%rax,%rcx), %rax
+	movq %rdx, %rcx
+	ret
+.Lelem_range:
+	movq 48(%rsp), %rax
+	movq %r12, %rcx
+	shlq $3, %rcx
+	movq (%rax,%rcx), %rax
+	movq 56(%rsp), %rcx
+	movq 48(%rcx), %rcx
+	testq %rcx, %rcx
+	jz .Lelem_int
+	movl $5, %ecx
+	ret
+.Lelem_int:
+	movl $1, %ecx
+	ret
+# emit_cell: # writes once; value stays. Int decimal, Float
+# fixed 6 decimals, Char/Str as UTF-8 text, each + newline.
+# Other kinds write nothing.
 emit_cell:
 	cmpq $1, 8(%rbx)
-	jne .Lemit_done
+	je .Lemit_int
+	cmpq $3, 8(%rbx)
+	je .Lemit_float
+	cmpq $5, 8(%rbx)
+	je .Lemit_char
+	cmpq $4, 8(%rbx)
+	je .Lemit_str
+	ret
+.Lemit_int:
 	movq (%rbx), %rdi
 	jmp print_int
-.Lemit_done:
+.Lemit_float:
+	movq (%rbx), %rdi
+	jmp print_float
+.Lemit_char:
+	movq (%rbx), %rdi
+	call print_char
+	jmp print_newline
+.Lemit_str:
+	pushq %r12
+	pushq %r13
+	movq (%rbx), %r12
+	xorl %r13d, %r13d
+.Lemit_str_loop:
+	cmpq (%r12), %r13
+	jae .Lemit_str_done
+	movq %r13, %rax
+	shlq $4, %rax
+	movq 16(%r12,%rax), %rdi
+	call print_char
+	incq %r13
+	jmp .Lemit_str_loop
+.Lemit_str_done:
+	popq %r13
+	popq %r12
+	jmp print_newline
+print_newline:
+	subq $16, %rsp
+	movb $10, (%rsp)
+	movq %rsp, %rsi
+	movl $1, %edx
+	movl $1, %edi
+	movl $1, %eax
+	syscall
+	addq $16, %rsp
+	ret
+# print_char: %rdi = code point, UTF-8 to stdout. Keeps %rbx.
+print_char:
+	subq $16, %rsp
+	movq %rdi, %rax
+	cmpq $128, %rax
+	jl .Lpchar_1
+	cmpq $2048, %rax
+	jl .Lpchar_2
+	cmpq $65536, %rax
+	jl .Lpchar_3
+	movq %rax, %rcx
+	shrq $18, %rcx
+	addq $240, %rcx
+	movb %cl, (%rsp)
+	movq %rax, %rcx
+	shrq $12, %rcx
+	andq $63, %rcx
+	addq $128, %rcx
+	movb %cl, 1(%rsp)
+	movq %rax, %rcx
+	shrq $6, %rcx
+	andq $63, %rcx
+	addq $128, %rcx
+	movb %cl, 2(%rsp)
+	movq %rax, %rcx
+	andq $63, %rcx
+	addq $128, %rcx
+	movb %cl, 3(%rsp)
+	movl $4, %edx
+	jmp .Lpchar_write
+.Lpchar_3:
+	movq %rax, %rcx
+	shrq $12, %rcx
+	addq $224, %rcx
+	movb %cl, (%rsp)
+	movq %rax, %rcx
+	shrq $6, %rcx
+	andq $63, %rcx
+	addq $128, %rcx
+	movb %cl, 1(%rsp)
+	movq %rax, %rcx
+	andq $63, %rcx
+	addq $128, %rcx
+	movb %cl, 2(%rsp)
+	movl $3, %edx
+	jmp .Lpchar_write
+.Lpchar_2:
+	movq %rax, %rcx
+	shrq $6, %rcx
+	addq $192, %rcx
+	movb %cl, (%rsp)
+	movq %rax, %rcx
+	andq $63, %rcx
+	addq $128, %rcx
+	movb %cl, 1(%rsp)
+	movl $2, %edx
+	jmp .Lpchar_write
+.Lpchar_1:
+	movb %al, (%rsp)
+	movl $1, %edx
+.Lpchar_write:
+	movq %rsp, %rsi
+	movl $1, %edi
+	movl $1, %eax
+	syscall
+	addq $16, %rsp
+	ret
+# print_float: %rdi = f64 bits. Fixed 6 decimals, rounded;
+# |v| >= 9e12 writes nothing (named bound of this device).
+print_float:
+	pushq %r12
+	pushq %r13
+	movq %rdi, %xmm0
+	movq %rdi, %rax
+	shrq $63, %rax
+	movq %rax, %r12
+	movabsq $9223372036854775807, %rax
+	andq %rdi, %rax
+	movq %rax, %xmm0
+	movsd float_9e12(%rip), %xmm1
+	comisd %xmm1, %xmm0
+	jae .Lpfloat_done
+	mulsd float_1e6(%rip), %xmm0
+	addsd float_half(%rip), %xmm0
+	cvttsd2siq %xmm0, %rax
+	movq %rax, %r13
+	testq %r12, %r12
+	jz .Lpfloat_int
+	subq $16, %rsp
+	movb $45, (%rsp)
+	movq %rsp, %rsi
+	movl $1, %edx
+	movl $1, %edi
+	movl $1, %eax
+	syscall
+	addq $16, %rsp
+.Lpfloat_int:
+	movq %r13, %rax
+	xorl %edx, %edx
+	movq $1000000, %rcx
+	divq %rcx
+	movq %rdx, %r13
+	movq %rax, %rdi
+	call print_uint
+	subq $16, %rsp
+	movb $46, (%rsp)
+	movq %rsp, %rsi
+	movl $1, %edx
+	movl $1, %edi
+	movl $1, %eax
+	syscall
+	addq $16, %rsp
+	movq $100000, %r12
+.Lpfloat_frac:
+	testq %r12, %r12
+	jz .Lpfloat_nl
+	movq %r13, %rax
+	xorl %edx, %edx
+	divq %r12
+	movq %rdx, %r13
+	addq $48, %rax
+	subq $16, %rsp
+	movb %al, (%rsp)
+	movq %rsp, %rsi
+	movl $1, %edx
+	movl $1, %edi
+	movl $1, %eax
+	syscall
+	addq $16, %rsp
+	movq %r12, %rax
+	xorl %edx, %edx
+	movq $10, %rcx
+	divq %rcx
+	movq %rax, %r12
+	jmp .Lpfloat_frac
+.Lpfloat_nl:
+	call print_newline
+.Lpfloat_done:
+	popq %r13
+	popq %r12
+	ret
+# print_uint: %rdi unsigned decimal, no newline. Keeps %rbx.
+print_uint:
+	subq $40, %rsp
+	movq %rdi, %rax
+	leaq 40(%rsp), %rcx
+	movq $10, %r9
+.Lpuint_loop:
+	xorl %edx, %edx
+	divq %r9
+	addb $48, %dl
+	decq %rcx
+	movb %dl, (%rcx)
+	testq %rax, %rax
+	jnz .Lpuint_loop
+	leaq 40(%rsp), %rdx
+	subq %rcx, %rdx
+	movq %rcx, %rsi
+	movl $1, %edi
+	movl $1, %eax
+	syscall
+	addq $40, %rsp
 	ret
 # print_int: %rdi signed decimal + newline, write(1). Keeps %rbx.
 print_int:
@@ -580,9 +2803,1274 @@ print_int:
 	syscall
 	addq $40, %rsp
 	ret
+# ---- function values (2026-12-24 capture slice) ----
+# Tag 8 = Fn, tag 9 = Addr. Both carry an object
+# [len, code cell, bound cells...] with len = 1 + bound;
+# the code cell is an Int code id into fn_table (entry:
+# code ptr, arity, captures, kind, seatMask; kinds 0 plain,
+# 1 pattern, 2 seats, 3 compose, 4 pf, 5 fold, 6 map,
+# 7 range, 8 identity). Bound cells are captures first,
+# then partially applied arguments.
+# closure_new: %edi = code id, %esi = capture count.
+# Pop the captures, push the Fn cell.
+closure_new:
+	pushq %r12
+	pushq %r13
+	pushq %r14
+	movl %edi, %r12d
+	movl %esi, %r13d
+	leaq 2(%r13), %rdi
+	shlq $4, %rdi
+	call alloc
+	movq %rax, %r14
+	leaq 1(%r13), %rax
+	movq %rax, (%r14)
+	movq %r12, 16(%r14)
+	movq $1, 24(%r14)
+	xorl %ecx, %ecx
+.Lclosure_loop:
+	cmpq %r13, %rcx
+	jae .Lclosure_done
+	movq %r13, %rax
+	subq %rcx, %rax
+	decq %rax
+	shlq $4, %rax
+	movq (%rbx,%rax), %rdx
+	movq 8(%rbx,%rax), %rsi
+	movq %rcx, %rax
+	incq %rax
+	shlq $4, %rax
+	movq %rdx, 16(%r14,%rax)
+	movq %rsi, 24(%r14,%rax)
+	incq %rcx
+	jmp .Lclosure_loop
+.Lclosure_done:
+	movq %r13, %rax
+	shlq $4, %rax
+	addq %rax, %rbx
+	subq $16, %rbx
+	movq %r14, (%rbx)
+	movq $8, 8(%rbx)
+	popq %r14
+	popq %r13
+	popq %r12
+	ret
+# fn_info: %rdi = closure object -> %rax = fn_table entry.
+fn_info:
+	movq 16(%rdi), %rax
+	movq %rax, %rcx
+	shlq $3, %rax
+	shlq $5, %rcx
+	addq %rcx, %rax
+	leaq fn_table(%rip), %rcx
+	addq %rcx, %rax
+	ret
+# has_open_mouth: %rdi = cell ptr -> %rax 1/0.
+has_open_mouth:
+	cmpq $8, 8(%rdi)
+	jne .Lhom_no
+	pushq %r12
+	movq (%rdi), %r12
+	movq %r12, %rdi
+	call fn_info
+	movq (%r12), %rcx
+	decq %rcx
+	movq 8(%rax), %rdx
+	addq 16(%rax), %rdx
+	cmpq %rdx, %rcx
+	jae .Lhom_no2
+	movl $1, %eax
+	popq %r12
+	ret
+.Lhom_no2:
+	xorl %eax, %eax
+	popq %r12
+	ret
+.Lhom_no:
+	xorl %eax, %eax
+	ret
+# list_append: %edi = spread flag. Stack acc(list), item
+# -> acc'. A !_ item drops; a spreading sequence melts in.
+list_append:
+	pushq %r12
+	pushq %r13
+	pushq %r14
+	pushq %r15
+	subq $32, %rsp
+	movl %edi, 16(%rsp)
+	movq (%rbx), %rax
+	movq %rax, 0(%rsp)
+	movq 8(%rbx), %rax
+	movq %rax, 8(%rsp)
+	movq 16(%rbx), %r12
+	movq (%r12), %r13
+	xorl %r14d, %r14d
+	cmpq $0, 8(%rsp)
+	je .Lappend_build
+	cmpl $0, 16(%rsp)
+	je .Lappend_one
+	cmpq $2, 8(%rsp)
+	jne .Lappend_one
+	movq 0(%rsp), %rax
+	movq (%rax), %rcx
+	xorl %edx, %edx
+.Lappend_count:
+	cmpq %rcx, %rdx
+	jae .Lappend_build
+	movq %rdx, %rax
+	shlq $4, %rax
+	movq 0(%rsp), %rsi
+	cmpq $0, 24(%rsi,%rax)
+	je .Lappend_count_next
+	incq %r14
+.Lappend_count_next:
+	incq %rdx
+	jmp .Lappend_count
+.Lappend_one:
+	movl $1, %r14d
+.Lappend_build:
+	leaq 1(%r13,%r14), %rdi
+	shlq $4, %rdi
+	call alloc
+	movq %rax, %r15
+	movq %r13, %rax
+	addq %r14, %rax
+	movq %rax, (%r15)
+	xorl %ecx, %ecx
+.Lappend_copy:
+	cmpq %r13, %rcx
+	jae .Lappend_fill
+	movq %rcx, %rax
+	shlq $4, %rax
+	movq 16(%r12,%rax), %rdx
+	movq 24(%r12,%rax), %rsi
+	movq %rdx, 16(%r15,%rax)
+	movq %rsi, 24(%r15,%rax)
+	incq %rcx
+	jmp .Lappend_copy
+.Lappend_fill:
+	cmpq $0, 8(%rsp)
+	je .Lappend_done
+	cmpl $0, 16(%rsp)
+	je .Lappend_single
+	cmpq $2, 8(%rsp)
+	jne .Lappend_single
+	movq 0(%rsp), %rax
+	movq (%rax), %r14
+	xorl %ecx, %ecx
+.Lappend_spread:
+	cmpq %r14, %rcx
+	jae .Lappend_done
+	movq %rcx, %rax
+	shlq $4, %rax
+	movq 0(%rsp), %rsi
+	cmpq $0, 24(%rsi,%rax)
+	je .Lappend_spread_next
+	movq 16(%rsi,%rax), %rdx
+	movq 24(%rsi,%rax), %rsi
+	movq %r13, %rax
+	shlq $4, %rax
+	movq %rdx, 16(%r15,%rax)
+	movq %rsi, 24(%r15,%rax)
+	incq %r13
+.Lappend_spread_next:
+	incq %rcx
+	jmp .Lappend_spread
+.Lappend_single:
+	movq %r13, %rax
+	shlq $4, %rax
+	movq 0(%rsp), %rdx
+	movq 8(%rsp), %rsi
+	movq %rdx, 16(%r15,%rax)
+	movq %rsi, 24(%r15,%rax)
+.Lappend_done:
+	addq $32, %rbx
+	subq $16, %rbx
+	movq %r15, (%rbx)
+	movq $2, 8(%rbx)
+	addq $32, %rsp
+	popq %r15
+	popq %r14
+	popq %r13
+	popq %r12
+	ret
+# rowfinish_cell: %edi = vessel flag. Top acc list -> the
+# row's value in place: !_ drops, a bare row drops a
+# leftover open mouth beside a value, one standing cell
+# stands alone, none is !_.
+rowfinish_cell:
+	pushq %r12
+	pushq %r13
+	pushq %r14
+	pushq %r15
+	subq $32, %rsp
+	movl %edi, 0(%rsp)
+	movq (%rbx), %r12
+	movq (%r12), %r13
+	movq $0, 8(%rsp)
+	xorl %r14d, %r14d
+.Lfinish_scan:
+	cmpq %r13, %r14
+	jae .Lfinish_count
+	movq %r14, %rax
+	shlq $4, %rax
+	cmpq $0, 24(%r12,%rax)
+	je .Lfinish_scan_next
+	cmpq $8, 24(%r12,%rax)
+	je .Lfinish_scan_next
+	movq $1, 8(%rsp)
+.Lfinish_scan_next:
+	incq %r14
+	jmp .Lfinish_scan
+.Lfinish_count:
+	xorl %r15d, %r15d
+	xorl %r14d, %r14d
+.Lfinish_count_loop:
+	cmpq %r13, %r14
+	jae .Lfinish_build
+	movq %r14, %rax
+	shlq $4, %rax
+	cmpq $0, 24(%r12,%rax)
+	je .Lfinish_count_next
+	cmpl $0, 0(%rsp)
+	jne .Lfinish_count_take
+	cmpq $0, 8(%rsp)
+	je .Lfinish_count_take
+	leaq 16(%r12,%rax), %rdi
+	call has_open_mouth
+	testq %rax, %rax
+	jnz .Lfinish_count_next
+.Lfinish_count_take:
+	incq %r15
+.Lfinish_count_next:
+	incq %r14
+	jmp .Lfinish_count_loop
+.Lfinish_build:
+	testq %r15, %r15
+	jz .Lfinish_void
+	cmpq $1, %r15
+	je .Lfinish_single
+	leaq 1(%r15), %rdi
+	shlq $4, %rdi
+	call alloc
+	movq %rax, 16(%rsp)
+	movq %r15, (%rax)
+	xorl %r15d, %r15d
+	xorl %r14d, %r14d
+.Lfinish_fill:
+	cmpq %r13, %r14
+	jae .Lfinish_list_done
+	movq %r14, %rax
+	shlq $4, %rax
+	cmpq $0, 24(%r12,%rax)
+	je .Lfinish_fill_next
+	cmpl $0, 0(%rsp)
+	jne .Lfinish_fill_take
+	cmpq $0, 8(%rsp)
+	je .Lfinish_fill_take
+	leaq 16(%r12,%rax), %rdi
+	call has_open_mouth
+	testq %rax, %rax
+	jnz .Lfinish_fill_next
+.Lfinish_fill_take:
+	movq %r14, %rax
+	shlq $4, %rax
+	movq 16(%r12,%rax), %rdx
+	movq 24(%r12,%rax), %rsi
+	movq %r15, %rax
+	shlq $4, %rax
+	movq 16(%rsp), %rcx
+	movq %rdx, 16(%rcx,%rax)
+	movq %rsi, 24(%rcx,%rax)
+	incq %r15
+.Lfinish_fill_next:
+	incq %r14
+	jmp .Lfinish_fill
+.Lfinish_list_done:
+	movq 16(%rsp), %rax
+	movq %rax, (%rbx)
+	movq $2, 8(%rbx)
+	jmp .Lfinish_ret
+.Lfinish_single:
+	xorl %r14d, %r14d
+.Lfinish_single_loop:
+	movq %r14, %rax
+	shlq $4, %rax
+	cmpq $0, 24(%r12,%rax)
+	je .Lfinish_single_next
+	cmpl $0, 0(%rsp)
+	jne .Lfinish_single_take
+	cmpq $0, 8(%rsp)
+	je .Lfinish_single_take
+	leaq 16(%r12,%rax), %rdi
+	call has_open_mouth
+	testq %rax, %rax
+	jnz .Lfinish_single_next
+.Lfinish_single_take:
+	movq %r14, %rax
+	shlq $4, %rax
+	movq 16(%r12,%rax), %rdx
+	movq 24(%r12,%rax), %rsi
+	movq %rdx, (%rbx)
+	movq %rsi, 8(%rbx)
+	jmp .Lfinish_ret
+.Lfinish_single_next:
+	incq %r14
+	jmp .Lfinish_single_loop
+.Lfinish_void:
+	movq $0, (%rbx)
+	movq $0, 8(%rbx)
+.Lfinish_ret:
+	addq $32, %rsp
+	popq %r15
+	popq %r14
+	popq %r13
+	popq %r12
+	ret
+# nil_push: push an empty list cell (row accumulator).
+nil_push:
+	movl $16, %edi
+	call alloc
+	movq $0, (%rax)
+	subq $16, %rbx
+	movq %rax, (%rbx)
+	movq $2, 8(%rbx)
+	ret
+# cell_push: %rdi/%rsi = payload/tag. Push one cell.
+cell_push:
+	subq $16, %rbx
+	movq %rdi, (%rbx)
+	movq %rsi, 8(%rbx)
+	ret
+# apply_cell: %edi = mode (0 whole, 1 written vessel,
+# 2 force). Stack fn, arg -> result. A !_ argument binds
+# nothing, a !_ head lets the argument stand, a non-function
+# head stacks surplus, a spreading vessel feeds mouth by
+# mouth, a partial binds one more cell, a full mouth row
+# calls through fn_table.
+apply_cell:
+	pushq %r12
+	pushq %r13
+	pushq %r14
+	pushq %r15
+	pushq %rbp
+	subq $112, %rsp
+	movl %edi, 0(%rsp)
+	movq (%rbx), %rax
+	movq %rax, 8(%rsp)
+	movq 8(%rbx), %rax
+	movq %rax, 16(%rsp)
+	movq 16(%rbx), %rax
+	movq %rax, 24(%rsp)
+	movq 24(%rbx), %rax
+	movq %rax, 32(%rsp)
+	addq $32, %rbx
+	cmpq $0, 16(%rsp)
+	je .Lapply_fn_stands
+	cmpq $0, 32(%rsp)
+	je .Lapply_arg_stands
+	cmpq $8, 32(%rsp)
+	jne .Lapply_surplus
+	movq 24(%rsp), %r12
+	movq %r12, %rdi
+	call fn_info
+	movq %rax, %r13
+	movq (%r12), %r14
+	decq %r14
+	# spreading vessel?
+	cmpl $0, 0(%rsp)
+	je .Lapply_bind
+	cmpq $2, 16(%rsp)
+	jne .Lapply_bind
+	cmpq 16(%r13), %r14
+	jne .Lapply_bind
+	cmpq $2, 24(%r13)
+	je .Lapply_spread_seats
+	cmpq $7, 24(%r13)
+	je .Lapply_spread
+	cmpq $0, 24(%r13)
+	jne .Lapply_bind
+	cmpq $1, 8(%r13)
+	jbe .Lapply_bind
+	jmp .Lapply_spread
+.Lapply_spread_seats:
+	cmpq $1, 8(%r13)
+	jbe .Lapply_bind
+	movq 32(%r13), %rax
+	andq $1, %rax
+	jnz .Lapply_bind
+.Lapply_spread:
+	movq 24(%rsp), %rax
+	movq %rax, 40(%rsp)
+	movq 32(%rsp), %rax
+	movq %rax, 48(%rsp)
+	movq $0, 56(%rsp)
+.Lapply_spread_loop:
+	movq 8(%rsp), %rax
+	movq (%rax), %rcx
+	cmpq %rcx, 56(%rsp)
+	jae .Lapply_cur_done
+	movq 56(%rsp), %rax
+	shlq $4, %rax
+	movq 8(%rsp), %rcx
+	cmpq $0, 24(%rcx,%rax)
+	je .Lapply_spread_next
+	leaq 40(%rsp), %rdi
+	call has_open_mouth
+	testq %rax, %rax
+	jz .Lapply_spread_surplus
+	movq 40(%rsp), %rdi
+	movq 48(%rsp), %rsi
+	call cell_push
+	movq 56(%rsp), %rax
+	shlq $4, %rax
+	movq 8(%rsp), %rcx
+	movq 16(%rcx,%rax), %rdi
+	movq 24(%rcx,%rax), %rsi
+	call cell_push
+	xorl %edi, %edi
+	call apply_cell
+	movq (%rbx), %rax
+	movq %rax, 40(%rsp)
+	movq 8(%rbx), %rax
+	movq %rax, 48(%rsp)
+	addq $16, %rbx
+.Lapply_spread_next:
+	incq 56(%rsp)
+	jmp .Lapply_spread_loop
+.Lapply_cur_done:
+	movq 40(%rsp), %rax
+	movq %rax, 72(%rsp)
+	movq 48(%rsp), %rax
+	movq %rax, 80(%rsp)
+	jmp .Lapply_done
+.Lapply_spread_surplus:
+	call nil_push
+	movq 40(%rsp), %rdi
+	movq 48(%rsp), %rsi
+	call cell_push
+	movl $1, %edi
+	call list_append
+.Lapply_surplus_rest:
+	movq 8(%rsp), %rax
+	movq (%rax), %rcx
+	cmpq %rcx, 56(%rsp)
+	jae .Lapply_surplus_finish
+	movq 56(%rsp), %rax
+	shlq $4, %rax
+	movq 8(%rsp), %rcx
+	movq 16(%rcx,%rax), %rdi
+	movq 24(%rcx,%rax), %rsi
+	call cell_push
+	xorl %edi, %edi
+	call list_append
+	incq 56(%rsp)
+	jmp .Lapply_surplus_rest
+.Lapply_surplus_finish:
+	xorl %edi, %edi
+	call rowfinish_cell
+	movq (%rbx), %rax
+	movq %rax, 72(%rsp)
+	movq 8(%rbx), %rax
+	movq %rax, 80(%rsp)
+	addq $16, %rbx
+	jmp .Lapply_done
+.Lapply_bind:
+	movq %r14, %rax
+	incq %rax
+	movq 8(%r13), %rcx
+	addq 16(%r13), %rcx
+	cmpq %rcx, %rax
+	jae .Lapply_call
+	# partial: copy the closure object, append the argument
+	movq (%r12), %rax
+	leaq 2(%rax), %rdi
+	shlq $4, %rdi
+	call alloc
+	movq %rax, %r15
+	movq (%r12), %rcx
+	incq %rcx
+	movq %rcx, (%r15)
+	movq (%r12), %r14
+	xorl %ecx, %ecx
+.Lapply_partial_copy:
+	cmpq %r14, %rcx
+	jae .Lapply_partial_arg
+	movq %rcx, %rax
+	shlq $4, %rax
+	movq 16(%r12,%rax), %rdx
+	movq 24(%r12,%rax), %rsi
+	movq %rdx, 16(%r15,%rax)
+	movq %rsi, 24(%r15,%rax)
+	incq %rcx
+	jmp .Lapply_partial_copy
+.Lapply_partial_arg:
+	movq %r14, %rax
+	shlq $4, %rax
+	movq 8(%rsp), %rdx
+	movq 16(%rsp), %rsi
+	movq %rdx, 16(%r15,%rax)
+	movq %rsi, 24(%r15,%rax)
+	movq %r15, 72(%rsp)
+	movq $8, 80(%rsp)
+	jmp .Lapply_done
+.Lapply_call:
+	xorl %r15d, %r15d
+.Lapply_call_loop:
+	cmpq %r14, %r15
+	jae .Lapply_call_arg
+	movq %r15, %rax
+	incq %rax
+	shlq $4, %rax
+	movq 16(%r12,%rax), %rdi
+	movq 24(%r12,%rax), %rsi
+	call cell_push
+	incq %r15
+	jmp .Lapply_call_loop
+.Lapply_call_arg:
+	movq 8(%rsp), %rdi
+	movq 16(%rsp), %rsi
+	call cell_push
+	movq (%r13), %rax
+	call *%rax
+	movq (%rbx), %rax
+	movq %rax, 72(%rsp)
+	movq 8(%rbx), %rax
+	movq %rax, 80(%rsp)
+	addq $16, %rbx
+	jmp .Lapply_done
+.Lapply_surplus:
+	call nil_push
+	movq 24(%rsp), %rdi
+	movq 32(%rsp), %rsi
+	call cell_push
+	movl $1, %edi
+	call list_append
+	movq 8(%rsp), %rdi
+	movq 16(%rsp), %rsi
+	call cell_push
+	cmpl $1, 0(%rsp)
+	je .Lapply_surplus_whole
+	movl $1, %edi
+	call list_append
+	jmp .Lapply_surplus_done
+.Lapply_surplus_whole:
+	xorl %edi, %edi
+	call list_append
+.Lapply_surplus_done:
+	xorl %edi, %edi
+	call rowfinish_cell
+	movq (%rbx), %rax
+	movq %rax, 72(%rsp)
+	movq 8(%rbx), %rax
+	movq %rax, 80(%rsp)
+	addq $16, %rbx
+	jmp .Lapply_done
+.Lapply_fn_stands:
+	movq 24(%rsp), %rax
+	movq %rax, 72(%rsp)
+	movq 32(%rsp), %rax
+	movq %rax, 80(%rsp)
+	jmp .Lapply_done
+.Lapply_arg_stands:
+	movq 8(%rsp), %rax
+	movq %rax, 72(%rsp)
+	movq 16(%rsp), %rax
+	movq %rax, 80(%rsp)
+.Lapply_done:
+	movq 72(%rsp), %rdi
+	movq 80(%rsp), %rsi
+	call cell_push
+	addq $112, %rsp
+	popq %rbp
+	popq %r15
+	popq %r14
+	popq %r13
+	popq %r12
+	ret
+# rowstep_cell: %edi = packed (vessel|bracket<<1|spread<<2
+# |mode<<3). Stack acc, item -> acc'.
+rowstep_cell:
+	pushq %r12
+	pushq %r13
+	pushq %r14
+	pushq %r15
+	subq $48, %rsp
+	movq %rdi, 0(%rsp)
+	movq (%rbx), %rax
+	movq %rax, 8(%rsp)
+	movq 8(%rbx), %rax
+	movq %rax, 16(%rsp)
+	movq 16(%rbx), %rax
+	movq %rax, 24(%rsp)
+	movq 24(%rbx), %rax
+	movq %rax, 32(%rsp)
+	addq $32, %rbx
+	cmpq $0, 16(%rsp)
+	je .Lrowstep_acc_stands
+	movq 24(%rsp), %r12
+	movq (%r12), %r13
+	testq %r13, %r13
+	jz .Lrowstep_append
+	movq %r13, %rax
+	decq %rax
+	shlq $4, %rax
+	leaq 16(%r12,%rax), %rdi
+	call has_open_mouth
+	testq %rax, %rax
+	jz .Lrowstep_append
+	# rest accumulator without the open mouth
+	call nil_push
+	xorl %r14d, %r14d
+.Lrowstep_rest:
+	movq %r13, %rax
+	decq %rax
+	cmpq %rax, %r14
+	jae .Lrowstep_apply
+	movq %r14, %rax
+	shlq $4, %rax
+	movq 16(%r12,%rax), %rdi
+	movq 24(%r12,%rax), %rsi
+	call cell_push
+	xorl %edi, %edi
+	call list_append
+	incq %r14
+	jmp .Lrowstep_rest
+.Lrowstep_apply:
+	movq %r13, %rax
+	decq %rax
+	shlq $4, %rax
+	movq 16(%r12,%rax), %rdi
+	movq 24(%r12,%rax), %rsi
+	call cell_push
+	movq 8(%rsp), %rdi
+	movq 16(%rsp), %rsi
+	call cell_push
+	movq 0(%rsp), %rdi
+	shrq $3, %rdi
+	call apply_cell
+	cmpq $0, 8(%rbx)
+	je .Lrowstep_drop_result
+	movl 0(%rsp), %edi
+	andq $1, %rdi
+	xorq $1, %rdi
+	call list_append
+	jmp .Lrowstep_ret
+.Lrowstep_drop_result:
+	addq $16, %rbx
+	jmp .Lrowstep_ret
+.Lrowstep_append:
+	movq 24(%rsp), %rdi
+	movq 32(%rsp), %rsi
+	call cell_push
+	movq 8(%rsp), %rdi
+	movq 16(%rsp), %rsi
+	call cell_push
+	movq 0(%rsp), %rdi
+	movq %rdi, %rax
+	andq $4, %rax
+	jnz .Lrowstep_spread
+	movq %rdi, %rax
+	andq $3, %rax
+	jnz .Lrowstep_whole
+.Lrowstep_spread:
+	movl $1, %edi
+	call list_append
+	jmp .Lrowstep_ret
+.Lrowstep_whole:
+	xorl %edi, %edi
+	call list_append
+	jmp .Lrowstep_ret
+.Lrowstep_acc_stands:
+	movq 24(%rsp), %rdi
+	movq 32(%rsp), %rsi
+	call cell_push
+.Lrowstep_ret:
+	addq $48, %rsp
+	popq %r15
+	popq %r14
+	popq %r13
+	popq %r12
+	ret
+# mapapply_cell: stack fn, arg -> mapped row. Items are a
+# sequence's cells, a string's chars, or the single value;
+# !_ answers drop.
+mapapply_cell:
+	pushq %r12
+	pushq %r13
+	pushq %r14
+	pushq %r15
+	subq $64, %rsp
+	movq (%rbx), %rax
+	movq %rax, 8(%rsp)
+	movq 8(%rbx), %rax
+	movq %rax, 16(%rsp)
+	movq 16(%rbx), %rax
+	movq %rax, 24(%rsp)
+	movq 24(%rbx), %rax
+	movq %rax, 32(%rsp)
+	addq $32, %rbx
+	call nil_push
+	movq $0, 40(%rsp)
+	cmpq $2, 16(%rsp)
+	je .Lmap_seq
+	cmpq $4, 16(%rsp)
+	je .Lmap_seq
+	movq $1, 48(%rsp)
+	jmp .Lmap_loop
+.Lmap_seq:
+	movq 8(%rsp), %rax
+	movq (%rax), %rax
+	movq %rax, 48(%rsp)
+.Lmap_loop:
+	movq 40(%rsp), %rax
+	cmpq 48(%rsp), %rax
+	jae .Lmap_done
+	movq 24(%rsp), %rdi
+	movq 32(%rsp), %rsi
+	call cell_push
+	cmpq $2, 16(%rsp)
+	je .Lmap_item_seq
+	cmpq $4, 16(%rsp)
+	je .Lmap_item_seq
+	movq 8(%rsp), %rdi
+	movq 16(%rsp), %rsi
+	call cell_push
+	jmp .Lmap_apply
+.Lmap_item_seq:
+	movq 40(%rsp), %rax
+	shlq $4, %rax
+	movq 8(%rsp), %rcx
+	movq 16(%rcx,%rax), %rdi
+	movq 24(%rcx,%rax), %rsi
+	call cell_push
+.Lmap_apply:
+	movl $2, %edi
+	call apply_cell
+	cmpq $0, 8(%rbx)
+	je .Lmap_drop
+	xorl %edi, %edi
+	call list_append
+	jmp .Lmap_next
+.Lmap_drop:
+	addq $16, %rbx
+.Lmap_next:
+	incq 40(%rsp)
+	jmp .Lmap_loop
+.Lmap_done:
+	xorl %edi, %edi
+	call rowfinish_cell
+	addq $64, %rsp
+	popq %r15
+	popq %r14
+	popq %r13
+	popq %r12
+	ret
+# foldop_cell: %edi = fold op (0 + 1 - 2 * 3 / 4 < 5 <=
+# 6 > 7 >= 8 = 9 ==). Top arg -> folded value in place.
+foldop_cell:
+	pushq %r12
+	pushq %r13
+	pushq %r14
+	pushq %r15
+	subq $80, %rsp
+	movq %rdi, 0(%rsp)
+	movq (%rbx), %rax
+	movq %rax, 8(%rsp)
+	movq 8(%rbx), %rax
+	movq %rax, 16(%rsp)
+	movq $0, 40(%rsp)
+	movq $0, 56(%rsp)
+	cmpq $2, 16(%rsp)
+	je .Lfold_seq
+	cmpq $4, 16(%rsp)
+	je .Lfold_seq
+	movq $1, 48(%rsp)
+	jmp .Lfold_loop
+.Lfold_seq:
+	movq 8(%rsp), %rax
+	movq (%rax), %rax
+	movq %rax, 48(%rsp)
+.Lfold_loop:
+	movq 40(%rsp), %rax
+	cmpq 48(%rsp), %rax
+	jae .Lfold_done
+	cmpq $2, 16(%rsp)
+	je .Lfold_item_seq
+	cmpq $4, 16(%rsp)
+	je .Lfold_item_seq
+	movq 8(%rsp), %rax
+	movq %rax, 64(%rsp)
+	movq 16(%rsp), %rax
+	movq %rax, 72(%rsp)
+	jmp .Lfold_item
+.Lfold_item_seq:
+	movq 40(%rsp), %rax
+	shlq $4, %rax
+	movq 8(%rsp), %rcx
+	movq 16(%rcx,%rax), %rdx
+	movq %rdx, 64(%rsp)
+	movq 24(%rcx,%rax), %rdx
+	movq %rdx, 72(%rsp)
+.Lfold_item:
+	cmpl $3, 0(%rsp)
+	jbe .Lfold_arith
+	cmpq $0, 72(%rsp)
+	je .Lfold_next
+	cmpq $0, 56(%rsp)
+	je .Lfold_take
+	cmpl $8, 0(%rsp)
+	jae .Lfold_deep
+	# order fold: min for </<=, max for >/>=; no common
+	# order answers !_ (evaluate refuses by name)
+	cmpl $5, 0(%rsp)
+	jbe .Lfold_min
+	movq 24(%rsp), %rdi
+	movq 32(%rsp), %rsi
+	call cell_push
+	movq 64(%rsp), %rdi
+	movq 72(%rsp), %rsi
+	call cell_push
+	jmp .Lfold_order_kernel
+.Lfold_min:
+	movq 64(%rsp), %rdi
+	movq 72(%rsp), %rsi
+	call cell_push
+	movq 24(%rsp), %rdi
+	movq 32(%rsp), %rsi
+	call cell_push
+.Lfold_order_kernel:
+	movl $2, %edi
+	call arith_cell
+	cmpq $0, 8(%rbx)
+	je .Lfold_void_pop
+	cmpq $0, (%rbx)
+	je .Lfold_keep_pop
+	addq $16, %rbx
+	jmp .Lfold_take
+.Lfold_keep_pop:
+	addq $16, %rbx
+	jmp .Lfold_next
+.Lfold_void_pop:
+	addq $16, %rbx
+	jmp .Lfold_void
+.Lfold_deep:
+	leaq 24(%rsp), %rdi
+	leaq 64(%rsp), %rsi
+	call deep_eq
+	testq %rax, %rax
+	jz .Lfold_void
+	jmp .Lfold_next
+.Lfold_arith:
+	cmpq $0, 56(%rsp)
+	je .Lfold_take
+	movq 24(%rsp), %rdi
+	movq 32(%rsp), %rsi
+	call cell_push
+	movq 64(%rsp), %rdi
+	movq 72(%rsp), %rsi
+	call cell_push
+	movq 0(%rsp), %rdi
+	cmpl $0, %edi
+	je .Lfold_op0
+	cmpl $1, %edi
+	je .Lfold_op1
+	cmpl $2, %edi
+	je .Lfold_op3
+	movl $5, %edi
+	jmp .Lfold_op_go
+.Lfold_op0:
+	xorl %edi, %edi
+	jmp .Lfold_op_go
+.Lfold_op1:
+	movl $1, %edi
+	jmp .Lfold_op_go
+.Lfold_op3:
+	movl $3, %edi
+.Lfold_op_go:
+	call arith_cell
+	movq (%rbx), %rax
+	movq %rax, 24(%rsp)
+	movq 8(%rbx), %rax
+	movq %rax, 32(%rsp)
+	addq $16, %rbx
+	jmp .Lfold_next
+.Lfold_take:
+	movq 64(%rsp), %rax
+	movq %rax, 24(%rsp)
+	movq 72(%rsp), %rax
+	movq %rax, 32(%rsp)
+	movq $1, 56(%rsp)
+.Lfold_next:
+	incq 40(%rsp)
+	jmp .Lfold_loop
+.Lfold_done:
+	cmpq $0, 56(%rsp)
+	je .Lfold_void
+	movq 24(%rsp), %rax
+	movq %rax, (%rbx)
+	movq 32(%rsp), %rax
+	movq %rax, 8(%rbx)
+	jmp .Lfold_ret
+.Lfold_void:
+	movq $0, (%rbx)
+	movq $0, 8(%rbx)
+.Lfold_ret:
+	addq $80, %rsp
+	popq %r15
+	popq %r14
+	popq %r13
+	popq %r12
+	ret
+# pfcmp_cell: %edi = packed (op<<3 | pointfree<<2 |
+# missingRight<<1 | unit). Ops 0 < 1 <= 2 > 3 >= 4 = 5 ==
+# 6 != 7 !==. Stack l, r -> witness or !_.
+pfcmp_cell:
+	pushq %r12
+	pushq %r13
+	subq $64, %rsp
+	movq %rdi, 0(%rsp)
+	movq (%rbx), %rax
+	movq %rax, 24(%rsp)
+	movq 8(%rbx), %rax
+	movq %rax, 32(%rsp)
+	movq 16(%rbx), %rax
+	movq %rax, 8(%rsp)
+	movq 24(%rbx), %rax
+	movq %rax, 16(%rsp)
+	addq $32, %rbx
+	movl 0(%rsp), %eax
+	shrq $3, %rax
+	movq %rax, 40(%rsp)
+	cmpq $6, %rax
+	jae .Lpfcmp_neq
+	cmpq $0, 16(%rsp)
+	je .Lpfcmp_void
+	cmpq $0, 32(%rsp)
+	je .Lpfcmp_void
+	cmpq $5, 40(%rsp)
+	je .Lpfcmp_deep
+	movl 0(%rsp), %eax
+	andq $4, %rax
+	jz .Lpfcmp_void
+	cmpq $1, 16(%rsp)
+	jne .Lpfcmp_void
+	cmpq $1, 32(%rsp)
+	jne .Lpfcmp_void
+	movq 8(%rsp), %rax
+	movq 24(%rsp), %rcx
+	cmpq $0, 40(%rsp)
+	je .Lpfcmp_lt
+	cmpq $1, 40(%rsp)
+	je .Lpfcmp_le
+	cmpq $2, 40(%rsp)
+	je .Lpfcmp_gt
+	cmpq $3, 40(%rsp)
+	je .Lpfcmp_ge
+	cmpq %rcx, %rax
+	je .Lpfcmp_holds
+	jmp .Lpfcmp_void
+.Lpfcmp_lt:
+	cmpq %rcx, %rax
+	jl .Lpfcmp_holds
+	jmp .Lpfcmp_void
+.Lpfcmp_le:
+	cmpq %rcx, %rax
+	jle .Lpfcmp_holds
+	jmp .Lpfcmp_void
+.Lpfcmp_gt:
+	cmpq %rcx, %rax
+	jg .Lpfcmp_holds
+	jmp .Lpfcmp_void
+.Lpfcmp_ge:
+	cmpq %rcx, %rax
+	jge .Lpfcmp_holds
+	jmp .Lpfcmp_void
+.Lpfcmp_holds:
+	movl 0(%rsp), %eax
+	andq $1, %rax
+	jnz .Lpfcmp_witness_r
+	jmp .Lpfcmp_witness_l
+.Lpfcmp_deep:
+	leaq 8(%rsp), %rdi
+	leaq 24(%rsp), %rsi
+	call deep_eq
+	testq %rax, %rax
+	jz .Lpfcmp_void
+	jmp .Lpfcmp_witness_l
+.Lpfcmp_neq:
+	movl 0(%rsp), %eax
+	andq $4, %rax
+	jnz .Lpfcmp_neq_sides
+	cmpq $8, 16(%rsp)
+	jne .Lpfcmp_neq_r
+	movq $0, 8(%rsp)
+	movq $0, 16(%rsp)
+.Lpfcmp_neq_r:
+	cmpq $8, 32(%rsp)
+	jne .Lpfcmp_neq_sides
+	movq $0, 24(%rsp)
+	movq $0, 32(%rsp)
+.Lpfcmp_neq_sides:
+	cmpq $0, 16(%rsp)
+	je .Lpfcmp_neq_lvoid
+	cmpq $0, 32(%rsp)
+	je .Lpfcmp_witness_l
+	cmpq $7, 40(%rsp)
+	je .Lpfcmp_neq_deep
+	movl 0(%rsp), %eax
+	andq $4, %rax
+	jz .Lpfcmp_neq_eq
+	cmpq $1, 16(%rsp)
+	jne .Lpfcmp_void
+	cmpq $1, 32(%rsp)
+	jne .Lpfcmp_void
+.Lpfcmp_neq_eq:
+	movq 8(%rsp), %rdi
+	movq 16(%rsp), %rsi
+	call cell_push
+	movq 24(%rsp), %rdi
+	movq 32(%rsp), %rsi
+	call cell_push
+	movl $4, %edi
+	call arith_cell
+	movq (%rbx), %rax
+	movq 8(%rbx), %rcx
+	addq $16, %rbx
+	cmpq $0, %rcx
+	je .Lpfcmp_witness_l
+	testq %rax, %rax
+	jnz .Lpfcmp_void
+	jmp .Lpfcmp_witness_l
+.Lpfcmp_neq_deep:
+	leaq 8(%rsp), %rdi
+	leaq 24(%rsp), %rsi
+	call deep_eq
+	testq %rax, %rax
+	jnz .Lpfcmp_void
+	jmp .Lpfcmp_witness_l
+.Lpfcmp_neq_lvoid:
+	cmpq $0, 32(%rsp)
+	je .Lpfcmp_void
+	jmp .Lpfcmp_witness_r
+.Lpfcmp_witness_l:
+	movq 8(%rsp), %rdi
+	movq 16(%rsp), %rsi
+	call cell_push
+	jmp .Lpfcmp_ret
+.Lpfcmp_witness_r:
+	movq 24(%rsp), %rdi
+	movq 32(%rsp), %rsi
+	call cell_push
+	jmp .Lpfcmp_ret
+.Lpfcmp_void:
+	xorl %edi, %edi
+	xorl %esi, %esi
+	call cell_push
+.Lpfcmp_ret:
+	addq $64, %rsp
+	popq %r13
+	popq %r12
+	ret
+# product_cell: %edi = n. Stack n factors -> the comma
+# product: !_ factors drop; one standing factor stands;
+# with two or more, whole-function factors void together.
+product_cell:
+	pushq %r12
+	pushq %r13
+	pushq %r14
+	pushq %r15
+	subq $48, %rsp
+	movq %rdi, 0(%rsp)
+	xorl %r14d, %r14d
+	xorl %ecx, %ecx
+.Lproduct_count:
+	cmpq 0(%rsp), %rcx
+	jae .Lproduct_counted
+	movq %rcx, %rax
+	shlq $4, %rax
+	cmpq $0, 8(%rbx,%rax)
+	je .Lproduct_count_next
+	incq %r14
+.Lproduct_count_next:
+	incq %rcx
+	jmp .Lproduct_count
+.Lproduct_counted:
+	movq $0, 8(%rsp)
+	movq $0, 16(%rsp)
+	cmpq $1, %r14
+	ja .Lproduct_many
+	xorl %ecx, %ecx
+.Lproduct_find:
+	cmpq 0(%rsp), %rcx
+	jae .Lproduct_collapse
+	movq %rcx, %rax
+	shlq $4, %rax
+	cmpq $0, 8(%rbx,%rax)
+	je .Lproduct_find_next
+	movq (%rbx,%rax), %rdx
+	movq %rdx, 8(%rsp)
+	movq 8(%rbx,%rax), %rdx
+	movq %rdx, 16(%rsp)
+	jmp .Lproduct_collapse
+.Lproduct_find_next:
+	incq %rcx
+	jmp .Lproduct_find
+.Lproduct_many:
+	call nil_push
+	xorl %r15d, %r15d
+.Lproduct_loop:
+	cmpq 0(%rsp), %r15
+	jae .Lproduct_finish
+	movq 0(%rsp), %rax
+	subq %r15, %rax
+	shlq $4, %rax
+	cmpq $0, 8(%rbx,%rax)
+	je .Lproduct_next
+	cmpq $8, 8(%rbx,%rax)
+	je .Lproduct_next
+	movq (%rbx,%rax), %rdi
+	movq 8(%rbx,%rax), %rsi
+	call cell_push
+	xorl %edi, %edi
+	call list_append
+.Lproduct_next:
+	incq %r15
+	jmp .Lproduct_loop
+.Lproduct_finish:
+	xorl %edi, %edi
+	call rowfinish_cell
+	movq (%rbx), %rax
+	movq %rax, 8(%rsp)
+	movq 8(%rbx), %rax
+	movq %rax, 16(%rsp)
+	addq $16, %rbx
+.Lproduct_collapse:
+	movq 0(%rsp), %rax
+	decq %rax
+	shlq $4, %rax
+	addq %rax, %rbx
+	movq 8(%rsp), %rax
+	movq %rax, (%rbx)
+	movq 16(%rsp), %rax
+	movq %rax, 8(%rbx)
+	addq $48, %rsp
+	popq %r15
+	popq %r14
+	popq %r13
+	popq %r12
+	ret
+# xorval_cell: stack l, r -> exactly one value side stands.
+xorval_cell:
+	cmpq $0, 24(%rbx)
+	je .Lxor_lvoid
+	cmpq $0, 8(%rbx)
+	je .Lxor_rvoid
+	cmpq $8, 24(%rbx)
+	je .Lxor_lfn
+	cmpq $8, 8(%rbx)
+	je .Lxor_lstands
+	jmp .Lxor_void
+.Lxor_lfn:
+	cmpq $8, 8(%rbx)
+	je .Lxor_void
+	movq (%rbx), %rax
+	movq 8(%rbx), %rcx
+	jmp .Lxor_store
+.Lxor_lstands:
+	movq 16(%rbx), %rax
+	movq 24(%rbx), %rcx
+	jmp .Lxor_store
+.Lxor_lvoid:
+	movq (%rbx), %rax
+	movq 8(%rbx), %rcx
+	jmp .Lxor_store
+.Lxor_rvoid:
+	movq 16(%rbx), %rax
+	movq 24(%rbx), %rcx
+	jmp .Lxor_store
+.Lxor_void:
+	xorl %eax, %eax
+	xorl %ecx, %ecx
+.Lxor_store:
+	addq $16, %rbx
+	movq %rax, (%rbx)
+	movq %rcx, 8(%rbx)
+	ret
+# addr_cell: $ lifts a function to its address in place.
+addr_cell:
+	cmpq $8, 8(%rbx)
+	je .Laddr_lift
+	cmpq $9, 8(%rbx)
+	je .Laddr_done
+	movq $0, (%rbx)
+	movq $0, 8(%rbx)
+	ret
+.Laddr_lift:
+	movq $9, 8(%rbx)
+.Laddr_done:
+	ret
+# force_cell: @ lowers an address back to the function.
+force_cell:
+	cmpq $9, 8(%rbx)
+	je .Lforce_lower
+	movq $0, (%rbx)
+	movq $0, 8(%rbx)
+	ret
+.Lforce_lower:
+	movq $8, 8(%rbx)
+	ret
+# site_cell: a leftover function at an evaluation site is !_.
+site_cell:
+	cmpq $8, 8(%rbx)
+	jne .Lsite_done
+	movq $0, (%rbx)
+	movq $0, 8(%rbx)
+.Lsite_done:
+	ret
+# isfn_cell: top cell -> Int 1/0.
+isfn_cell:
+	xorl %ecx, %ecx
+	cmpq $8, 8(%rbx)
+	jne .Lisfn_done
+	movl $1, %ecx
+.Lisfn_done:
+	movq %rcx, (%rbx)
+	movq $1, 8(%rbx)
+	ret
+# checkfn_cell: %edi = identity code, %esi = voidFn code.
+# A function stands, !_ becomes identity, anything else
+# becomes the void function.
+checkfn_cell:
+	cmpq $8, 8(%rbx)
+	je .Lcheckfn_done
+	pushq %r12
+	cmpq $0, 8(%rbx)
+	je .Lcheckfn_id
+	movl %esi, %r12d
+	jmp .Lcheckfn_build
+.Lcheckfn_id:
+	movl %edi, %r12d
+.Lcheckfn_build:
+	movl $32, %edi
+	call alloc
+	movq $1, (%rax)
+	movq %r12, 16(%rax)
+	movq $1, 24(%rax)
+	movq %rax, (%rbx)
+	movq $8, 8(%rbx)
+	popq %r12
+.Lcheckfn_done:
+	ret
 	.data
 heap_ptr:
 	.quad arena
+float_1e6:
+	.quad 4696837146684686336
+float_half:
+	.quad 4602678819172646912
+float_9e12:
+	.quad 4800941603149578240
 	.bss
 	.align 16
 arena:
@@ -604,38 +4092,87 @@ export function emitLlvm(
   pins: Map<string, Pin>,
 ): EmitResult {
   const { main, defs, open } = annotateProgram(prog, pins);
+  const codeIds = new Map<string, number>();
+  for (const name of defs.keys()) codeIds.set(name, codeIds.size);
+  const KIND_CODE: Record<string, number> = {
+    plain: 0, pattern: 1, seats: 2, compose: 3, pf: 4,
+    fold: 5, map: 6, range: 7, identity: 8,
+  };
   const lines: string[] = [LLVM_RUNTIME];
+  const entries = [...defs.keys()].map((name) => {
+    const info = prog.fns?.get(name);
+    return `[5 x i64] [i64 ptrtoint (ptr @def_${name} to i64), ` +
+      `i64 ${info?.arity ?? 0}, i64 ${info?.captures ?? 0}, ` +
+      `i64 ${KIND_CODE[info?.kind ?? "plain"] ?? 0}, ` +
+      `i64 ${info?.seatMask ?? 0}]`;
+  });
+  lines.push(entries.length === 0
+    ? "@fn_table = global [0 x [5 x i64]] zeroinitializer"
+    : `@fn_table = global [${entries.length} x [5 x i64]] ` +
+      `[${entries.join(", ")}]`);
   const emitStream = (
     stream: Annotated[], prefix: string, isMain: boolean,
   ): void => {
-    stream.forEach(({ word, mode }, i) => {
+    stream.forEach(({ word, mode, kind }, i) => {
       const [op, arg] = word;
       lines.push(`${prefix}_${i}:`);
       const next = `${prefix}_${i + 1}`;
       let terminator = false;
       if (op === "LIT") lines.push(`  call void @push(i64 ${arg as number}, i64 1)`);
-      else if (op === "VOID") lines.push("  call void @push(i64 0, i64 0)");
-      else if (op === "NIL") lines.push("  call void @list_new(i64 0)");
-      else if (op === "LIST") lines.push(`  call void @list_new(i64 ${arg as number})`);
-      else if (op === "DUP") lines.push("  call void @dup_cell()");
+      else if (op === "CLIT") lines.push(`  call void @push(i64 ${arg as number}, i64 5)`);
+      else if (op === "FLIT") {
+        const buf = new DataView(new ArrayBuffer(8));
+        buf.setFloat64(0, arg as number, true);
+        lines.push(
+          `  call void @push(i64 ${buf.getBigInt64(0, true).toString()}, i64 3)`);
+      } else if (op === "VOID") lines.push("  call void @push(i64 0, i64 0)");
+      else if (op === "NIL") lines.push("  call void @list_new(i64 0, i64 2)");
+      else if (op === "LIST" || op === "STRMAKE") {
+        lines.push(
+          `  call void @list_new(i64 ${arg as number}, i64 ${op === "LIST" ? 2 : 4})`);
+      } else if (op === "STRUCT") {
+        lines.push(`  call void @struct_new(i64 ${arg as number})`);
+      } else if (op === "DUP") lines.push("  call void @dup_cell()");
       else if (op === "SWAP") lines.push("  call void @swap_cell()");
       else if (op === "DROP") lines.push("  call void @drop_cell()");
       else if (op === "HEAD") lines.push("  call void @head_cell()");
       else if (op === "TAIL") lines.push("  call void @tail_cell()");
       else if (op === "EMPTY") lines.push("  call void @empty_cell()");
-      else if (op === "ADD" || op === "SUB" || op === "LT" || op === "MUL" || op === "EQ") {
-        if (mode === "typed") {
-          const h = op === "ADD" ? "add_int" : op === "SUB" ? "sub_int" : "lt_int";
+      else if (["ADD", "SUB", "MUL", "DIV", "LT", "LE", "EQ", "DEQ"].includes(op)) {
+        if (mode === "typed" && kind === "float") {
+          const h = { ADD: "add_float", SUB: "sub_float", MUL: "mul_float",
+            LT: "lt_float", LE: "le_float", EQ: "eq_float", DEQ: "eq_float",
+            DIV: "div_float" }[op] as string;
+          lines.push(`  call void @${h}()`);
+        } else if (mode === "typed") {
+          const h = { ADD: "add_int", SUB: "sub_int", MUL: "mul_int",
+            LT: "lt_int", LE: "le_int", EQ: "eq_int", DEQ: "eq_int",
+            DIV: "div_int" }[op] as string;
           lines.push(`  call void @${h}()`);
         } else {
-          const code = op === "ADD" ? 0 : op === "SUB" ? 1 : op === "LT" ? 2 : op === "MUL" ? 3 : 4;
+          const code = ["ADD", "SUB", "LT", "MUL", "EQ", "DIV", "LE", "DEQ"]
+            .indexOf(op);
           lines.push(`  call void @arith_cell(i64 ${code})`);
         }
-      } else if (op === "PICK") lines.push(`  call void @pick_cell(i64 ${arg as number})`);
+      } else if (op === "NEG") lines.push("  call void @neg_cell()");
+      else if (op === "PICK") lines.push(`  call void @pick_cell(i64 ${arg as number})`);
       else if (op === "SLIDE") lines.push(`  call void @slide_cell(i64 ${arg as number})`);
       else if (op === "PRESENT") lines.push("  call void @present_cell()");
       else if (op === "GET") lines.push("  call void @get_cell()");
-      else if (op === "JMP") {
+      else if (op === "GETFIELD") {
+        lines.push(`  call void @getfield_cell(i64 ${arg as number})`);
+      } else if (op === "PGET") {
+        lines.push(`  call void @pget_cell(i64 ${arg as number})`);
+      } else if (op === "REST") {
+        lines.push(`  call void @rest_cell(i64 ${arg as number})`);
+      } else if (op === "RANGE") {
+        lines.push(`  call void @range_new(i64 ${arg as number})`);
+      } else if (op === "SLICE" || op === "GETONE" ||
+                 op === "SPREAD" || op === "MAT") {
+        const modeCode = op === "SLICE" ? 0 : op === "GETONE" ? 1 :
+          op === "SPREAD" ? 2 : 3;
+        lines.push(`  call void @slice_cell(i64 ${modeCode})`);
+      } else if (op === "JMP") {
         lines.push(`  br label %${prefix}_${arg as number}`);
         terminator = true;
       } else if (op === "EMIT") lines.push("  call void @emit_cell()");
@@ -649,7 +4186,36 @@ export function emitLlvm(
           `  %cond${i} = and i1 %isint${i}, %iszero${i}`,
           `  br i1 %cond${i}, label %${prefix}_${arg as number}, label %${next}`);
         terminator = true;
-      } else if (op === "CALL") lines.push(`  call void @def_${arg as string}()`);
+      } else if (op === "CLOSURE") {
+        const text = arg as string;
+        const cut = text.lastIndexOf(":");
+        lines.push(`  call void @closure_new(i64 ` +
+          `${codeIds.get(text.slice(0, cut)) ?? -1}, i64 ` +
+          `${Number(text.slice(cut + 1))})`);
+      } else if (op === "APPLY") {
+        lines.push(`  call void @apply_cell(i64 ${arg as number})`);
+      } else if (op === "MAPAPPLY") lines.push("  call void @mapapply_cell()");
+      else if (op === "ADDR") lines.push("  call void @addr_cell()");
+      else if (op === "FORCE") lines.push("  call void @force_cell()");
+      else if (op === "SITE") lines.push("  call void @site_cell()");
+      else if (op === "ISFN") lines.push("  call void @isfn_cell()");
+      else if (op === "CHECKFN") {
+        const [idName, voidName] = (arg as string).split(":");
+        lines.push(`  call void @checkfn_cell(i64 ` +
+          `${codeIds.get(idName as string) ?? -1}, i64 ` +
+          `${codeIds.get(voidName as string) ?? -1})`);
+      } else if (op === "FOLDOP") {
+        lines.push(`  call void @foldop_cell(i64 ${arg as number})`);
+      } else if (op === "PFCMP") {
+        lines.push(`  call void @pfcmp_cell(i64 ${arg as number})`);
+      } else if (op === "ROWSTEP") {
+        lines.push(`  call void @rowstep_cell(i64 ${arg as number})`);
+      } else if (op === "ROWFINISH") {
+        lines.push(`  call void @rowfinish_cell(i64 ${arg as number})`);
+      } else if (op === "PRODUCT") {
+        lines.push(`  call void @product_cell(i64 ${arg as number})`);
+      } else if (op === "XORVAL") lines.push("  call void @xorval_cell()");
+      else if (op === "CALL") lines.push(`  call void @def_${arg as string}()`);
       else if (op === "RET") { lines.push("  ret void"); terminator = true; }
       else if (op === "HALT" && isMain) {
         lines.push(
@@ -684,14 +4250,27 @@ export function emitLlvm(
 
 const LLVM_RUNTIME = `
 ; SNIR -> LLVM IR (comparison path). Cell = {payload, tag}.
+; Tags: 0 void, 1 Int, 2 list, 3 Float (f64 bits), 4 Str
+; (list of char cells), 5 Char, 6 Struct (pair cells),
+; 7 Range (raw qwords [6, start, op, param, end, hasEnd, elem]),
+; 8 Fn, 9 Addr (object [len, code cell, bound cells...]).
 %Cell = type { i64, i64 }
+%Next = type { i64, i1 }
 @stack = global [4096 x %Cell] zeroinitializer
 @sp = global i64 0
 @arena = global [16777216 x i8] zeroinitializer
 @heap = global i64 0
 @fmt = private unnamed_addr constant [6 x i8] c"%lld\\0A\\00"
+@fmt_float = private unnamed_addr constant [15 x i8] c"%s%lld.%06lld\\0A\\00"
+@str_minus = private unnamed_addr constant [2 x i8] c"-\\00"
+@str_empty = private unnamed_addr constant [1 x i8] c"\\00"
+@charbuf = global [8 x i8] zeroinitializer
+@stdout = external global ptr
 declare i32 @printf(ptr, ...)
+declare i64 @fwrite(ptr, i64, i64, ptr)
+declare i32 @putchar(i32)
 declare void @llvm.trap()
+declare double @llvm.fabs.f64(double)
 
 define internal void @push(i64 %v, i64 %t) {
 entry:
@@ -714,6 +4293,23 @@ entry:
   %c = load %Cell, ptr %slot
   ret %Cell %c
 }
+define internal %Cell @peek() {
+entry:
+  %spv = load i64, ptr @sp
+  %idx = sub i64 %spv, 1
+  %slot = getelementptr [4096 x %Cell], ptr @stack, i64 0, i64 %idx
+  %c = load %Cell, ptr %slot
+  ret %Cell %c
+}
+define internal %Cell @stack_at(i64 %depth) {
+entry:
+  %spv = load i64, ptr @sp
+  %idx0 = sub i64 %spv, 1
+  %idx = sub i64 %idx0, %depth
+  %slot = getelementptr [4096 x %Cell], ptr @stack, i64 0, i64 %idx
+  %c = load %Cell, ptr %slot
+  ret %Cell %c
+}
 define internal ptr @alloc(i64 %size) {
 entry:
   %h = load i64, ptr @heap
@@ -724,7 +4320,7 @@ entry:
   %p = getelementptr [16777216 x i8], ptr @arena, i64 0, i64 %h
   ret ptr %p
 }
-define internal void @list_new(i64 %n) {
+define internal void @list_new(i64 %n, i64 %tag) {
 entry:
   %np1 = add i64 %n, 1
   %bytes = mul i64 %np1, 16
@@ -750,15 +4346,99 @@ body:
 finish:
   store i64 %base, ptr @sp
   %addr = ptrtoint ptr %obj to i64
-  call void @push(i64 %addr, i64 2)
+  call void @push(i64 %addr, i64 %tag)
+  ret void
+}
+define internal void @struct_new(i64 %n) {
+entry:
+  %livep = alloca i64
+  store i64 0, ptr %livep
+  br label %count
+count:
+  %i = phi i64 [0, %entry], [%ni, %countbody]
+  %done = icmp sge i64 %i, %n
+  br i1 %done, label %counted, label %countbody
+countbody:
+  %rev = sub i64 %n, 1
+  %d0 = sub i64 %rev, %i
+  %depth = mul i64 %d0, 2
+  %vc = call %Cell @stack_at(i64 %depth)
+  %vt = extractvalue %Cell %vc, 1
+  %present = icmp ne i64 %vt, 0
+  %live = load i64, ptr %livep
+  %live1 = add i64 %live, 1
+  %nlive = select i1 %present, i64 %live1, i64 %live
+  store i64 %nlive, ptr %livep
+  %ni = add i64 %i, 1
+  br label %count
+counted:
+  %livef = load i64, ptr %livep
+  %any = icmp ne i64 %livef, 0
+  br i1 %any, label %build, label %void
+build:
+  %lp1 = add i64 %livef, 1
+  %bytes = mul i64 %lp1, 16
+  %obj = call ptr @alloc(i64 %bytes)
+  store i64 %livef, ptr %obj
+  %jp = alloca i64
+  store i64 0, ptr %jp
+  br label %loop
+loop:
+  %k = phi i64 [0, %build], [%nk, %next]
+  %ldone = icmp sge i64 %k, %n
+  br i1 %ldone, label %finish, label %body
+body:
+  %rev2 = sub i64 %n, 1
+  %e0 = sub i64 %rev2, %k
+  %vdepth = mul i64 %e0, 2
+  %val = call %Cell @stack_at(i64 %vdepth)
+  %valt = extractvalue %Cell %val, 1
+  %vpresent = icmp ne i64 %valt, 0
+  br i1 %vpresent, label %pair, label %next
+pair:
+  %idepth = add i64 %vdepth, 1
+  %idc = call %Cell @stack_at(i64 %idepth)
+  %pairObj = call ptr @alloc(i64 48)
+  store i64 2, ptr %pairObj
+  %pairid = getelementptr i8, ptr %pairObj, i64 16
+  store %Cell %idc, ptr %pairid
+  %pairval = getelementptr i8, ptr %pairObj, i64 32
+  store %Cell %val, ptr %pairval
+  %j = load i64, ptr %jp
+  %off = mul i64 %j, 16
+  %doff = add i64 %off, 16
+  %dst = getelementptr i8, ptr %obj, i64 %doff
+  %pairaddr = ptrtoint ptr %pairObj to i64
+  %paircell0 = insertvalue %Cell undef, i64 %pairaddr, 0
+  %paircell = insertvalue %Cell %paircell0, i64 2, 1
+  store %Cell %paircell, ptr %dst
+  %nj = add i64 %j, 1
+  store i64 %nj, ptr %jp
+  br label %next
+next:
+  %nk = add i64 %k, 1
+  br label %loop
+finish:
+  %spv = load i64, ptr @sp
+  %pairs = mul i64 %n, 2
+  %nsp = sub i64 %spv, %pairs
+  store i64 %nsp, ptr @sp
+  %addr = ptrtoint ptr %obj to i64
+  call void @push(i64 %addr, i64 6)
+  ret void
+void:
+  %spv2 = load i64, ptr @sp
+  %pairs2 = mul i64 %n, 2
+  %nsp2 = sub i64 %spv2, %pairs2
+  store i64 %nsp2, ptr @sp
+  call void @push(i64 0, i64 0)
   ret void
 }
 define internal void @dup_cell() {
 entry:
-  %c = call %Cell @pop()
+  %c = call %Cell @peek()
   %v = extractvalue %Cell %c, 0
   %t = extractvalue %Cell %c, 1
-  call void @push(i64 %v, i64 %t)
   call void @push(i64 %v, i64 %t)
   ret void
 }
@@ -779,24 +4459,332 @@ entry:
   %c = call %Cell @pop()
   ret void
 }
+define internal i1 @range_crossed(ptr %obj, i64 %term) {
+entry:
+  %hasp = getelementptr i8, ptr %obj, i64 40
+  %has = load i64, ptr %hasp
+  %nohas = icmp eq i64 %has, 0
+  br i1 %nohas, label %no, label %check
+check:
+  %endp = getelementptr i8, ptr %obj, i64 32
+  %end = load i64, ptr %endp
+  %startp = getelementptr i8, ptr %obj, i64 8
+  %start = load i64, ptr %startp
+  %desc = icmp slt i64 %end, %start
+  br i1 %desc, label %descend, label %ascend
+ascend:
+  %past = icmp sgt i64 %term, %end
+  ret i1 %past
+descend:
+  %past2 = icmp slt i64 %term, %end
+  ret i1 %past2
+no:
+  ret i1 false
+}
+define internal i1 @char_valid(i64 %code) {
+entry:
+  %ge0 = icmp sge i64 %code, 0
+  %le = icmp sle i64 %code, 1114111
+  %in = and i1 %ge0, %le
+  %surr0 = icmp sge i64 %code, 55296
+  %surr1 = icmp sle i64 %code, 57343
+  %surr = and i1 %surr0, %surr1
+  %ok = and i1 %in, %surr
+  %valid = xor i1 %in, %ok
+  ret i1 %valid
+}
+define internal %Next @range_next(ptr %obj, i64 %cur) {
+entry:
+  %opp = getelementptr i8, ptr %obj, i64 16
+  %op = load i64, ptr %opp
+  %parp = getelementptr i8, ptr %obj, i64 24
+  %param = load i64, ptr %parp
+  switch i64 %op, label %none [
+    i64 0, label %unit
+    i64 1, label %add
+    i64 2, label %sub
+    i64 3, label %mul
+    i64 4, label %div
+    i64 5, label %pow
+  ]
+unit:
+  %endp = getelementptr i8, ptr %obj, i64 32
+  %end = load i64, ptr %endp
+  %startp = getelementptr i8, ptr %obj, i64 8
+  %start = load i64, ptr %startp
+  %desc = icmp slt i64 %end, %start
+  %up = add i64 %cur, 1
+  %down = sub i64 %cur, 1
+  %unext = select i1 %desc, i64 %down, i64 %up
+  br label %check
+add:
+  %addov = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %cur, i64 %param)
+  %anext = extractvalue { i64, i1 } %addov, 0
+  %aov = extractvalue { i64, i1 } %addov, 1
+  br i1 %aov, label %none, label %checkadd
+checkadd:
+  %unext2 = phi i64 [%anext, %add]
+  br label %check
+sub:
+  %subov = call { i64, i1 } @llvm.ssub.with.overflow.i64(i64 %cur, i64 %param)
+  %snext = extractvalue { i64, i1 } %subov, 0
+  %sov = extractvalue { i64, i1 } %subov, 1
+  br i1 %sov, label %none, label %checksub
+checksub:
+  %unext3 = phi i64 [%snext, %sub]
+  br label %check
+mul:
+  %mulov = call { i64, i1 } @llvm.smul.with.overflow.i64(i64 %cur, i64 %param)
+  %mnext = extractvalue { i64, i1 } %mulov, 0
+  %mov = extractvalue { i64, i1 } %mulov, 1
+  br i1 %mov, label %none, label %checkmul
+checkmul:
+  %unext4 = phi i64 [%mnext, %mul]
+  br label %check
+div:
+  %pzero = icmp eq i64 %param, 0
+  br i1 %pzero, label %none, label %divcheck
+divcheck:
+  %pneg = icmp eq i64 %param, -1
+  %cmin = icmp eq i64 %cur, -9223372036854775808
+  %bad = and i1 %pneg, %cmin
+  br i1 %bad, label %none, label %dodiv
+dodiv:
+  %dnext = sdiv i64 %cur, %param
+  br label %checkdiv
+checkdiv:
+  %unext5 = phi i64 [%dnext, %dodiv]
+  br label %check
+pow:
+  %pneg2 = icmp slt i64 %param, 0
+  br i1 %pneg2, label %none, label %powcur
+powcur:
+  %small = icmp sge i64 %cur, -1
+  %small2 = icmp sle i64 %cur, 1
+  %issmall = and i1 %small, %small2
+  br i1 %issmall, label %powsmall, label %powbig
+powsmall:
+  %iszero = icmp eq i64 %cur, 0
+  %isone = icmp eq i64 %cur, 1
+  %pzero2 = icmp eq i64 %param, 0
+  %poddc = and i64 %param, 1
+  %podd = icmp eq i64 %poddc, 1
+  %zeroans = select i1 %pzero2, i64 1, i64 0
+  %negans = select i1 %podd, i64 -1, i64 1
+  %smallans0 = select i1 %iszero, i64 %zeroans, i64 %negans
+  %smallans = select i1 %isone, i64 1, i64 %smallans0
+  br label %checkpow
+checkpow:
+  %unext6 = phi i64 [%smallans, %powsmall]
+  br label %check
+powbig:
+  %toobig = icmp sgt i64 %param, 64
+  br i1 %toobig, label %none, label %powloop
+powloop:
+  %acc = phi i64 [1, %powbig], [%nacc, %powbody]
+  %k = phi i64 [%param, %powbig], [%nk, %powbody]
+  %kdone = icmp eq i64 %k, 0
+  br i1 %kdone, label %powdone, label %powbody
+powbody:
+  %pov = call { i64, i1 } @llvm.smul.with.overflow.i64(i64 %acc, i64 %cur)
+  %nacc = extractvalue { i64, i1 } %pov, 0
+  %povf = extractvalue { i64, i1 } %pov, 1
+  %nk = sub i64 %k, 1
+  br i1 %povf, label %none, label %powloop
+powdone:
+  br label %checkpow2
+checkpow2:
+  %unext7 = phi i64 [%acc, %powdone]
+  br label %check
+check:
+  %next = phi i64 [%unext, %unit], [%unext2, %checkadd], [%unext3, %checksub], [%unext4, %checkmul], [%unext5, %checkdiv], [%unext6, %checkpow], [%unext7, %checkpow2]
+  %elemp = getelementptr i8, ptr %obj, i64 48
+  %elem = load i64, ptr %elemp
+  %ischar = icmp eq i64 %elem, 1
+  br i1 %ischar, label %charcheck, label %ok
+charcheck:
+  %valid = call i1 @char_valid(i64 %next)
+  br i1 %valid, label %ok, label %none
+ok:
+  %r0 = insertvalue %Next undef, i64 %next, 0
+  %r = insertvalue %Next %r0, i1 true, 1
+  ret %Next %r
+none:
+  %r1 = insertvalue %Next undef, i64 0, 0
+  %r2 = insertvalue %Next %r1, i1 false, 1
+  ret %Next %r2
+}
+declare { i64, i1 } @llvm.sadd.with.overflow.i64(i64, i64)
+declare { i64, i1 } @llvm.ssub.with.overflow.i64(i64, i64)
+declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64)
+define internal %Next @range_count(ptr %obj, i64 %cap) {
+entry:
+  %startp = getelementptr i8, ptr %obj, i64 8
+  %start = load i64, ptr %startp
+  br label %loop
+loop:
+  %cur = phi i64 [%start, %entry], [%next, %step]
+  %count = phi i64 [0, %entry], [%ncount, %step]
+  %crossed = call i1 @range_crossed(ptr %obj, i64 %cur)
+  br i1 %crossed, label %complete, label %take
+take:
+  %ncount0 = add i64 %count, 1
+  %cut = icmp sge i64 %ncount0, %cap
+  br i1 %cut, label %cutdone, label %step0
+step0:
+  %nr = call %Next @range_next(ptr %obj, i64 %cur)
+  %next = extractvalue %Next %nr, 0
+  %ok = extractvalue %Next %nr, 1
+  %same = icmp eq i64 %next, %cur
+  %stop = or i1 %same, %ok
+  %reallystop = xor i1 %stop, %ok
+  br i1 %ok, label %stepcheck, label %complete2
+stepcheck:
+  br i1 %same, label %complete2, label %step
+step:
+  %ncount = phi i64 [%ncount0, %stepcheck]
+  br label %loop
+complete:
+  %r0 = insertvalue %Next undef, i64 %count, 0
+  %r = insertvalue %Next %r0, i1 true, 1
+  ret %Next %r
+complete2:
+  %r1 = insertvalue %Next undef, i64 %ncount0, 0
+  %r2 = insertvalue %Next %r1, i1 true, 1
+  ret %Next %r2
+cutdone:
+  %r3 = insertvalue %Next undef, i64 %ncount0, 0
+  %r4 = insertvalue %Next %r3, i1 false, 1
+  ret %Next %r4
+}
+define internal void @range_store(ptr %obj, ptr %dest, i64 %count) {
+entry:
+  %startp = getelementptr i8, ptr %obj, i64 8
+  %start = load i64, ptr %startp
+  br label %loop
+loop:
+  %cur = phi i64 [%start, %entry], [%next, %step]
+  %i = phi i64 [0, %entry], [%ni, %step]
+  %done = icmp sge i64 %i, %count
+  br i1 %done, label %finish, label %body
+body:
+  %slot = getelementptr i8, ptr %dest, i64 0
+  %off = mul i64 %i, 8
+  %dst = getelementptr i8, ptr %dest, i64 %off
+  store i64 %cur, ptr %dst
+  %ni = add i64 %i, 1
+  %last = icmp sge i64 %ni, %count
+  br i1 %last, label %finish, label %step0
+step0:
+  %nr = call %Next @range_next(ptr %obj, i64 %cur)
+  %next = extractvalue %Next %nr, 0
+  %ok = extractvalue %Next %nr, 1
+  br i1 %ok, label %step, label %finish
+step:
+  br label %loop
+finish:
+  ret void
+}
+define internal %Cell @range_term_at(ptr %obj, i64 %index) {
+entry:
+  %neg = icmp slt i64 %index, 0
+  br i1 %neg, label %negidx, label %posidx
+posidx:
+  %toofar = icmp sgt i64 %index, 1000000
+  br i1 %toofar, label %none, label %walk
+walk:
+  %startp = getelementptr i8, ptr %obj, i64 8
+  %start = load i64, ptr %startp
+  br label %loop
+loop:
+  %cur = phi i64 [%start, %walk], [%next, %step]
+  %i = phi i64 [0, %walk], [%ni, %step]
+  %crossed = call i1 @range_crossed(ptr %obj, i64 %cur)
+  br i1 %crossed, label %none, label %checki
+checki:
+  %at = icmp eq i64 %i, %index
+  br i1 %at, label %found, label %step0
+step0:
+  %nr = call %Next @range_next(ptr %obj, i64 %cur)
+  %next = extractvalue %Next %nr, 0
+  %ok = extractvalue %Next %nr, 1
+  %same = icmp eq i64 %next, %cur
+  br i1 %ok, label %stepcheck, label %none
+stepcheck:
+  br i1 %same, label %none, label %step
+step:
+  %ni = add i64 %i, 1
+  br label %loop
+found:
+  %elemp = getelementptr i8, ptr %obj, i64 48
+  %elem = load i64, ptr %elemp
+  %ischar = icmp eq i64 %elem, 1
+  %tag = select i1 %ischar, i64 5, i64 1
+  %c0 = insertvalue %Cell undef, i64 %cur, 0
+  %c = insertvalue %Cell %c0, i64 %tag, 1
+  ret %Cell %c
+negidx:
+  %cr = call %Next @range_count(ptr %obj, i64 100001)
+  %count = extractvalue %Next %cr, 0
+  %complete = extractvalue %Next %cr, 1
+  br i1 %complete, label %negcheck, label %none
+negcheck:
+  %at2 = add i64 %count, %index
+  %bad = icmp slt i64 %at2, 0
+  br i1 %bad, label %none, label %neggo
+neggo:
+  %rc = call %Cell @range_term_at(ptr %obj, i64 %at2)
+  ret %Cell %rc
+none:
+  %c1 = insertvalue %Cell undef, i64 0, 0
+  %c2 = insertvalue %Cell %c1, i64 0, 1
+  ret %Cell %c2
+}
 define internal void @head_cell() {
 entry:
   %c = call %Cell @pop()
   %v = extractvalue %Cell %c, 0
   %t = extractvalue %Cell %c, 1
-  %islist = icmp eq i64 %t, 2
-  br i1 %islist, label %list, label %void
-list:
+  switch i64 %t, label %void [
+    i64 2, label %seq
+    i64 4, label %seq
+    i64 6, label %struct
+    i64 7, label %range
+  ]
+seq:
   %obj = inttoptr i64 %v to ptr
   %len = load i64, ptr %obj
   %empty = icmp eq i64 %len, 0
-  br i1 %empty, label %void, label %have
-have:
+  br i1 %empty, label %void, label %seqhave
+seqhave:
   %first = getelementptr i8, ptr %obj, i64 16
   %hc = load %Cell, ptr %first
   %hv = extractvalue %Cell %hc, 0
   %ht = extractvalue %Cell %hc, 1
   call void @push(i64 %hv, i64 %ht)
+  ret void
+struct:
+  %sobj = inttoptr i64 %v to ptr
+  %slen = load i64, ptr %sobj
+  %sempty = icmp eq i64 %slen, 0
+  br i1 %sempty, label %void, label %structhave
+structhave:
+  %pairp = getelementptr i8, ptr %sobj, i64 16
+  %pairc = load %Cell, ptr %pairp
+  %pairv = extractvalue %Cell %pairc, 0
+  %pair = inttoptr i64 %pairv to ptr
+  %valp = getelementptr i8, ptr %pair, i64 32
+  %valc = load %Cell, ptr %valp
+  %valv = extractvalue %Cell %valc, 0
+  %valt = extractvalue %Cell %valc, 1
+  call void @push(i64 %valv, i64 %valt)
+  ret void
+range:
+  %robj = inttoptr i64 %v to ptr
+  %term = call %Cell @range_term_at(ptr %robj, i64 0)
+  %tv = extractvalue %Cell %term, 0
+  %tt = extractvalue %Cell %term, 1
+  call void @push(i64 %tv, i64 %tt)
   ret void
 void:
   call void @push(i64 0, i64 0)
@@ -804,12 +4792,25 @@ void:
 }
 define internal void @tail_cell() {
 entry:
+  %top = call %Cell @peek()
+  %topt = extractvalue %Cell %top, 1
+  %isrange = icmp eq i64 %topt, 7
+  br i1 %isrange, label %range, label %normal
+range:
+  call void @push(i64 1, i64 1)
+  call void @slice_cell(i64 4)
+  ret void
+normal:
   %c = call %Cell @pop()
   %v = extractvalue %Cell %c, 0
   %t = extractvalue %Cell %c, 1
   %islist = icmp eq i64 %t, 2
-  br i1 %islist, label %list, label %void
-list:
+  %isstr = icmp eq i64 %t, 4
+  %isstruct = icmp eq i64 %t, 6
+  %isseq0 = or i1 %islist, %isstr
+  %isseq = or i1 %isseq0, %isstruct
+  br i1 %isseq, label %seq, label %void
+seq:
   %obj = inttoptr i64 %v to ptr
   %len = load i64, ptr %obj
   %empty = icmp eq i64 %len, 0
@@ -818,7 +4819,7 @@ mkempty:
   %eobj = call ptr @alloc(i64 16)
   store i64 0, ptr %eobj
   %eaddr = ptrtoint ptr %eobj to i64
-  call void @push(i64 %eaddr, i64 2)
+  call void @push(i64 %eaddr, i64 %t)
   ret void
 have:
   %bytes = mul i64 %len, 16
@@ -842,7 +4843,7 @@ body:
   br label %loop
 finish:
   %addr = ptrtoint ptr %nobj to i64
-  call void @push(i64 %addr, i64 2)
+  call void @push(i64 %addr, i64 %t)
   ret void
 void:
   call void @push(i64 0, i64 0)
@@ -853,18 +4854,199 @@ entry:
   %c = call %Cell @pop()
   %v = extractvalue %Cell %c, 0
   %t = extractvalue %Cell %c, 1
-  %islist = icmp eq i64 %t, 2
-  br i1 %islist, label %list, label %no
-list:
+  switch i64 %t, label %no [
+    i64 2, label %seq
+    i64 4, label %seq
+    i64 6, label %seq
+    i64 7, label %range
+  ]
+seq:
   %obj = inttoptr i64 %v to ptr
   %len = load i64, ptr %obj
   %empty = icmp eq i64 %len, 0
   br i1 %empty, label %yes, label %no
+range:
+  %robj = inttoptr i64 %v to ptr
+  %startp = getelementptr i8, ptr %robj, i64 8
+  %start = load i64, ptr %startp
+  %crossed = call i1 @range_crossed(ptr %robj, i64 %start)
+  br i1 %crossed, label %yes, label %no
 yes:
   call void @push(i64 1, i64 1)
   ret void
 no:
   call void @push(i64 0, i64 1)
+  ret void
+}
+define internal void @neg_cell() {
+entry:
+  %c = call %Cell @pop()
+  %v = extractvalue %Cell %c, 0
+  %t = extractvalue %Cell %c, 1
+  switch i64 %t, label %void [
+    i64 1, label %int
+    i64 5, label %int
+    i64 3, label %float
+  ]
+int:
+  %nv = sub i64 0, %v
+  call void @push(i64 %nv, i64 1)
+  ret void
+float:
+  %fv = xor i64 %v, -9223372036854775808
+  call void @push(i64 %fv, i64 3)
+  ret void
+void:
+  call void @push(i64 0, i64 0)
+  ret void
+}
+define internal i64 @str_cmp(ptr %a, ptr %b) {
+entry:
+  %alen = load i64, ptr %a
+  %blen = load i64, ptr %b
+  br label %loop
+loop:
+  %i = phi i64 [0, %entry], [%ni, %next]
+  %adone = icmp sge i64 %i, %alen
+  %bdone = icmp sge i64 %i, %blen
+  %either = or i1 %adone, %bdone
+  br i1 %either, label %len, label %body
+body:
+  %off0 = mul i64 %i, 16
+  %off = add i64 %off0, 16
+  %ap = getelementptr i8, ptr %a, i64 %off
+  %ac = load %Cell, ptr %ap
+  %av = extractvalue %Cell %ac, 0
+  %bp = getelementptr i8, ptr %b, i64 %off
+  %bc = load %Cell, ptr %bp
+  %bv = extractvalue %Cell %bc, 0
+  %lt = icmp slt i64 %av, %bv
+  br i1 %lt, label %less, label %checkgt
+checkgt:
+  %gt = icmp sgt i64 %av, %bv
+  br i1 %gt, label %greater, label %next
+next:
+  %ni = add i64 %i, 1
+  br label %loop
+len:
+  %llt = icmp slt i64 %alen, %blen
+  br i1 %llt, label %less, label %checklen
+checklen:
+  %lgt = icmp sgt i64 %alen, %blen
+  br i1 %lgt, label %greater, label %equal
+less:
+  ret i64 -1
+greater:
+  ret i64 1
+equal:
+  ret i64 0
+}
+define internal i1 @deep_eq(ptr %a, ptr %b) {
+entry:
+  %ac = load %Cell, ptr %a
+  %bc = load %Cell, ptr %b
+  %av = extractvalue %Cell %ac, 0
+  %at = extractvalue %Cell %ac, 1
+  %bv = extractvalue %Cell %bc, 0
+  %bt = extractvalue %Cell %bc, 1
+  %avoid = icmp eq i64 %at, 0
+  %bvoid = icmp eq i64 %bt, 0
+  %anyvoid = or i1 %avoid, %bvoid
+  br i1 %anyvoid, label %no, label %tags
+tags:
+  %same = icmp eq i64 %at, %bt
+  br i1 %same, label %samekind, label %mix
+mix:
+  %astr = icmp eq i64 %at, 4
+  %blist = icmp eq i64 %bt, 2
+  %mix1 = and i1 %astr, %blist
+  %alist = icmp eq i64 %at, 2
+  %bstr = icmp eq i64 %bt, 4
+  %mix2 = and i1 %alist, %bstr
+  %ismix = or i1 %mix1, %mix2
+  br i1 %ismix, label %seq, label %no
+samekind:
+  switch i64 %at, label %no [
+    i64 1, label %payload
+    i64 5, label %payload
+    i64 3, label %float
+    i64 7, label %range
+    i64 2, label %seq
+    i64 4, label %seq
+    i64 6, label %seq
+    i64 9, label %seq
+  ]
+payload:
+  %eq = icmp eq i64 %av, %bv
+  ret i1 %eq
+float:
+  %fa = bitcast i64 %av to double
+  %fb = bitcast i64 %bv to double
+  %feq = fcmp oeq double %fa, %fb
+  ret i1 %feq
+range:
+  %ra = inttoptr i64 %av to ptr
+  %rb = inttoptr i64 %bv to ptr
+  br label %rloop
+rloop:
+  %ri = phi i64 [0, %range], [%rni, %rbody]
+  %rdone = icmp sge i64 %ri, 7
+  br i1 %rdone, label %yes, label %rbody
+rbody:
+  %roff = mul i64 %ri, 8
+  %rap = getelementptr i8, ptr %ra, i64 %roff
+  %rav = load i64, ptr %rap
+  %rbp = getelementptr i8, ptr %rb, i64 %roff
+  %rbv = load i64, ptr %rbp
+  %req = icmp eq i64 %rav, %rbv
+  %rni = add i64 %ri, 1
+  br i1 %req, label %rloop, label %no
+seq:
+  %oa = inttoptr i64 %av to ptr
+  %ob = inttoptr i64 %bv to ptr
+  %alen = load i64, ptr %oa
+  %blen = load i64, ptr %ob
+  %leneq = icmp eq i64 %alen, %blen
+  br i1 %leneq, label %sloop, label %no
+sloop:
+  %si = phi i64 [0, %seq], [%sni, %sbody]
+  %sdone = icmp sge i64 %si, %alen
+  br i1 %sdone, label %yes, label %sbody
+sbody:
+  %soff0 = mul i64 %si, 16
+  %soff = add i64 %soff0, 16
+  %sap = getelementptr i8, ptr %oa, i64 %soff
+  %sbp = getelementptr i8, ptr %ob, i64 %soff
+  %seq2 = call i1 @deep_eq(ptr %sap, ptr %sbp)
+  %sni = add i64 %si, 1
+  br i1 %seq2, label %sloop, label %no
+yes:
+  ret i1 true
+no:
+  ret i1 false
+}
+define internal double @to_double(i64 %v, i64 %t) {
+entry:
+  %isfloat = icmp eq i64 %t, 3
+  br i1 %isfloat, label %float, label %int
+float:
+  %f = bitcast i64 %v to double
+  ret double %f
+int:
+  %d = sitofp i64 %v to double
+  ret double %d
+}
+define internal void @push_float_result(double %x) {
+entry:
+  %abs = call double @llvm.fabs.f64(double %x)
+  %finite = fcmp ult double %abs, 0x7FF0000000000000
+  br i1 %finite, label %ok, label %void
+ok:
+  %bits = bitcast double %x to i64
+  call void @push(i64 %bits, i64 3)
+  ret void
+void:
+  call void @push(i64 0, i64 0)
   ret void
 }
 define internal void @arith_cell(i64 %op) {
@@ -875,42 +5057,268 @@ entry:
   %bt = extractvalue %Cell %b, 1
   %av = extractvalue %Cell %a, 0
   %at = extractvalue %Cell %a, 1
-  %isadd = icmp eq i64 %op, 0
+  %iscompare = icmp eq i64 %op, 2
+  %iscompare2 = icmp eq i64 %op, 4
+  %iscompare3 = icmp eq i64 %op, 6
+  %iscompare4 = icmp eq i64 %op, 7
+  %compare0 = or i1 %iscompare, %iscompare2
+  %compare1 = or i1 %compare0, %iscompare3
+  %compare = or i1 %compare1, %iscompare4
   %avoid = icmp eq i64 %at, 0
-  %bvoid = icmp eq i64 %bt, 0
-  %surv_a = and i1 %isadd, %avoid
-  br i1 %surv_a, label %pushb, label %checkb
-checkb:
-  %surv_b = and i1 %isadd, %bvoid
-  br i1 %surv_b, label %pusha, label %checkint
-checkint:
-  %aint = icmp eq i64 %at, 1
-  %bint = icmp eq i64 %bt, 1
-  %both = and i1 %aint, %bint
-  br i1 %both, label %compute, label %void
-compute:
-  %sum = add i64 %av, %bv
-  %diff = sub i64 %av, %bv
-  %prod = mul i64 %av, %bv
-  %ltb = icmp slt i64 %av, %bv
-  %ltv = zext i1 %ltb to i64
-  %eqb = icmp eq i64 %av, %bv
-  %eqv = zext i1 %eqb to i64
-  %issub = icmp eq i64 %op, 1
-  %islt = icmp eq i64 %op, 2
-  %ismul = icmp eq i64 %op, 3
-  %iseq = icmp eq i64 %op, 4
-  %r1 = select i1 %issub, i64 %diff, i64 %sum
-  %r2 = select i1 %islt, i64 %ltv, i64 %r1
-  %r3 = select i1 %ismul, i64 %prod, i64 %r2
-  %r = select i1 %iseq, i64 %eqv, i64 %r3
-  call void @push(i64 %r, i64 1)
+  br i1 %avoid, label %avoidcase, label %checkbvoid
+avoidcase:
+  %bfn8v = icmp eq i64 %bt, 8
+  %bfn9v = icmp eq i64 %bt, 9
+  %bfnv = or i1 %bfn8v, %bfn9v
+  %avoidvoid = or i1 %compare, %bfnv
+  br i1 %avoidvoid, label %void, label %pushb
+pushb:
+  call void @push(i64 %bv, i64 %bt)
   ret void
+checkbvoid:
+  %bvoid = icmp eq i64 %bt, 0
+  br i1 %bvoid, label %bvoidcase, label %present
+bvoidcase:
+  %afn8v = icmp eq i64 %at, 8
+  %afn9v = icmp eq i64 %at, 9
+  %afnv = or i1 %afn8v, %afn9v
+  %bvoidvoid = or i1 %compare, %afnv
+  br i1 %bvoidvoid, label %void, label %pusha
 pusha:
   call void @push(i64 %av, i64 %at)
   ret void
-pushb:
-  call void @push(i64 %bv, i64 %bt)
+present:
+  %afn8 = icmp eq i64 %at, 8
+  %afn9 = icmp eq i64 %at, 9
+  %afn = or i1 %afn8, %afn9
+  %bfn8 = icmp eq i64 %bt, 8
+  %bfn9 = icmp eq i64 %bt, 9
+  %bfn = or i1 %bfn8, %bfn9
+  %anyfn = or i1 %afn, %bfn
+  br i1 %anyfn, label %fncase, label %numericcheck
+fncase:
+  %eqop4 = icmp eq i64 %op, 4
+  %eqop7 = icmp eq i64 %op, 7
+  %eqop = or i1 %eqop4, %eqop7
+  br i1 %eqop, label %fneq, label %fnarith
+fnarith:
+  %ordop2 = icmp eq i64 %op, 2
+  %ordop6 = icmp eq i64 %op, 6
+  %ordop = or i1 %ordop2, %ordop6
+  br i1 %ordop, label %void, label %fnsurvive
+fnsurvive:
+  %bothfn = and i1 %afn, %bfn
+  br i1 %bothfn, label %void, label %fnone
+fnone:
+  br i1 %afn, label %pushb, label %pusha
+fneq:
+  %bothaddr = and i1 %afn9, %bfn9
+  br i1 %bothaddr, label %deep, label %fneqcheck
+fneqcheck:
+  %isdeq = icmp eq i64 %op, 7
+  br i1 %isdeq, label %zero, label %fneqfn
+fneqfn:
+  %bothfn2 = and i1 %afn8, %bfn8
+  %sameobj = icmp eq i64 %av, %bv
+  %fneqv = and i1 %bothfn2, %sameobj
+  %fneqvi = zext i1 %fneqv to i64
+  call void @push(i64 %fneqvi, i64 1)
+  ret void
+numericcheck:
+  %anum = icmp eq i64 %at, 1
+  %anum2 = icmp eq i64 %at, 3
+  %anum3 = icmp eq i64 %at, 5
+  %anum01 = or i1 %anum, %anum2
+  %a_numeric = or i1 %anum01, %anum3
+  %bnum = icmp eq i64 %bt, 1
+  %bnum2 = icmp eq i64 %bt, 3
+  %bnum3 = icmp eq i64 %bt, 5
+  %bnum01 = or i1 %bnum, %bnum2
+  %b_numeric = or i1 %bnum01, %bnum3
+  %numeric = and i1 %a_numeric, %b_numeric
+  br i1 %numeric, label %numericcase, label %nonnum
+numericcase:
+  %afloat = icmp eq i64 %at, 3
+  %bfloat = icmp eq i64 %bt, 3
+  %anyfloat = or i1 %afloat, %bfloat
+  br i1 %anyfloat, label %floatcase, label %intcase
+floatcase:
+  %fa = call double @to_double(i64 %av, i64 %at)
+  %fb = call double @to_double(i64 %bv, i64 %bt)
+  switch i64 %op, label %void [
+    i64 0, label %fadd
+    i64 1, label %fsub
+    i64 3, label %fmul
+    i64 5, label %fdiv
+    i64 2, label %flt
+    i64 6, label %fle
+    i64 4, label %feq
+    i64 7, label %fdeq
+  ]
+fadd:
+  %fsum = fadd double %fa, %fb
+  call void @push_float_result(double %fsum)
+  ret void
+fsub:
+  %fdiff = fsub double %fa, %fb
+  call void @push_float_result(double %fdiff)
+  ret void
+fmul:
+  %fprod = fmul double %fa, %fb
+  call void @push_float_result(double %fprod)
+  ret void
+fdiv:
+  %fbzero = fcmp oeq double %fb, 0.000000e+00
+  br i1 %fbzero, label %void, label %dodiv
+dodiv:
+  %fquot = fdiv double %fa, %fb
+  call void @push_float_result(double %fquot)
+  ret void
+flt:
+  %fltb = fcmp olt double %fa, %fb
+  %fltv = zext i1 %fltb to i64
+  call void @push(i64 %fltv, i64 1)
+  ret void
+fle:
+  %fleb = fcmp ole double %fa, %fb
+  %flev = zext i1 %fleb to i64
+  call void @push(i64 %flev, i64 1)
+  ret void
+feq:
+  %feqb = fcmp oeq double %fa, %fb
+  %feqv = zext i1 %feqb to i64
+  call void @push(i64 %feqv, i64 1)
+  ret void
+fdeq:
+  %bothfloat = and i1 %afloat, %bfloat
+  br i1 %bothfloat, label %feq, label %zero
+intcase:
+  switch i64 %op, label %void [
+    i64 0, label %iadd
+    i64 1, label %isub
+    i64 3, label %imul
+    i64 5, label %idiv
+    i64 2, label %iorder
+    i64 6, label %iorder
+    i64 4, label %ieq
+    i64 7, label %ideq
+  ]
+iadd:
+  %isum = add i64 %av, %bv
+  br label %birth
+isub:
+  %idiff = sub i64 %av, %bv
+  br label %birth
+imul:
+  %iprod = mul i64 %av, %bv
+  br label %birth
+idiv:
+  %bzero = icmp eq i64 %bv, 0
+  br i1 %bzero, label %void, label %idivcheck
+idivcheck:
+  %bneg = icmp eq i64 %bv, -1
+  %amin = icmp eq i64 %av, -9223372036854775808
+  %baddiv = and i1 %bneg, %amin
+  br i1 %baddiv, label %void, label %doidiv
+doidiv:
+  %iquot = sdiv i64 %av, %bv
+  br label %birth
+birth:
+  %result = phi i64 [%isum, %iadd], [%idiff, %isub], [%iprod, %imul], [%iquot, %doidiv]
+  %achar = icmp eq i64 %at, 5
+  %bchar = icmp eq i64 %bt, 5
+  %onechar = xor i1 %achar, %bchar
+  %isadd = icmp eq i64 %op, 0
+  %issub = icmp eq i64 %op, 1
+  %shift = or i1 %isadd, %issub
+  %charbirth = and i1 %onechar, %shift
+  br i1 %charbirth, label %charresult, label %intresult
+charresult:
+  %valid = call i1 @char_valid(i64 %result)
+  br i1 %valid, label %pushchar, label %void
+pushchar:
+  call void @push(i64 %result, i64 5)
+  ret void
+intresult:
+  call void @push(i64 %result, i64 1)
+  ret void
+iorder:
+  %sametag = icmp eq i64 %at, %bt
+  br i1 %sametag, label %ordergo, label %void
+ordergo:
+  %islt = icmp eq i64 %op, 2
+  %ltb = icmp slt i64 %av, %bv
+  %leb = icmp sle i64 %av, %bv
+  %ordb = select i1 %islt, i1 %ltb, i1 %leb
+  %ordv = zext i1 %ordb to i64
+  call void @push(i64 %ordv, i64 1)
+  ret void
+ieq:
+  %ieqb = icmp eq i64 %av, %bv
+  %ieqv = zext i1 %ieqb to i64
+  call void @push(i64 %ieqv, i64 1)
+  ret void
+ideq:
+  %sametag2 = icmp eq i64 %at, %bt
+  %sameval = icmp eq i64 %av, %bv
+  %ideqb = and i1 %sametag2, %sameval
+  %ideqv = zext i1 %ideqb to i64
+  call void @push(i64 %ideqv, i64 1)
+  ret void
+nonnum:
+  switch i64 %op, label %void [
+    i64 7, label %deep
+    i64 4, label %identity
+    i64 2, label %strorder
+    i64 6, label %strorder
+  ]
+deep:
+  %aptr = alloca %Cell
+  %bptr = alloca %Cell
+  store %Cell %a, ptr %aptr
+  store %Cell %b, ptr %bptr
+  %deq = call i1 @deep_eq(ptr %aptr, ptr %bptr)
+  %deqv = zext i1 %deq to i64
+  call void @push(i64 %deqv, i64 1)
+  ret void
+identity:
+  %astr = icmp eq i64 %at, 4
+  %bstr = icmp eq i64 %bt, 4
+  %bothstr = and i1 %astr, %bstr
+  br i1 %bothstr, label %strident, label %ident
+strident:
+  %oa = inttoptr i64 %av to ptr
+  %ob = inttoptr i64 %bv to ptr
+  %cmp = call i64 @str_cmp(ptr %oa, ptr %ob)
+  %streq = icmp eq i64 %cmp, 0
+  %streqv = zext i1 %streq to i64
+  call void @push(i64 %streqv, i64 1)
+  ret void
+ident:
+  %sametag3 = icmp eq i64 %at, %bt
+  %sameaddr = icmp eq i64 %av, %bv
+  %identb = and i1 %sametag3, %sameaddr
+  %identv = zext i1 %identb to i64
+  call void @push(i64 %identv, i64 1)
+  ret void
+strorder:
+  %astr2 = icmp eq i64 %at, 4
+  %bstr2 = icmp eq i64 %bt, 4
+  %bothstr2 = and i1 %astr2, %bstr2
+  br i1 %bothstr2, label %strordgo, label %void
+strordgo:
+  %oa2 = inttoptr i64 %av to ptr
+  %ob2 = inttoptr i64 %bv to ptr
+  %cmp2 = call i64 @str_cmp(ptr %oa2, ptr %ob2)
+  %islt2 = icmp eq i64 %op, 2
+  %sltb = icmp slt i64 %cmp2, 0
+  %sleb = icmp sle i64 %cmp2, 0
+  %sordb = select i1 %islt2, i1 %sltb, i1 %sleb
+  %sordv = zext i1 %sordb to i64
+  call void @push(i64 %sordv, i64 1)
+  ret void
+zero:
+  call void @push(i64 0, i64 1)
   ret void
 void:
   call void @push(i64 0, i64 0)
@@ -936,6 +5344,21 @@ entry:
   call void @push(i64 %r, i64 1)
   ret void
 }
+define internal void @mul_int() {
+entry:
+  %b = call %Cell @pop()
+  %a = call %Cell @pop()
+  %bv = extractvalue %Cell %b, 0
+  %av = extractvalue %Cell %a, 0
+  %r = mul i64 %av, %bv
+  call void @push(i64 %r, i64 1)
+  ret void
+}
+define internal void @div_int() {
+entry:
+  call void @arith_cell(i64 5)
+  ret void
+}
 define internal void @lt_int() {
 entry:
   %b = call %Cell @pop()
@@ -947,13 +5370,14 @@ entry:
   call void @push(i64 %r, i64 1)
   ret void
 }
-define internal void @mul_int() {
+define internal void @le_int() {
 entry:
   %b = call %Cell @pop()
   %a = call %Cell @pop()
   %bv = extractvalue %Cell %b, 0
   %av = extractvalue %Cell %a, 0
-  %r = mul i64 %av, %bv
+  %leb = icmp sle i64 %av, %bv
+  %r = zext i1 %leb to i64
   call void @push(i64 %r, i64 1)
   ret void
 }
@@ -968,13 +5392,89 @@ entry:
   call void @push(i64 %r, i64 1)
   ret void
 }
+define internal void @add_float() {
+entry:
+  %b = call %Cell @pop()
+  %a = call %Cell @pop()
+  %bv = extractvalue %Cell %b, 0
+  %av = extractvalue %Cell %a, 0
+  %fa = bitcast i64 %av to double
+  %fb = bitcast i64 %bv to double
+  %r = fadd double %fa, %fb
+  call void @push_float_result(double %r)
+  ret void
+}
+define internal void @sub_float() {
+entry:
+  %b = call %Cell @pop()
+  %a = call %Cell @pop()
+  %bv = extractvalue %Cell %b, 0
+  %av = extractvalue %Cell %a, 0
+  %fa = bitcast i64 %av to double
+  %fb = bitcast i64 %bv to double
+  %r = fsub double %fa, %fb
+  call void @push_float_result(double %r)
+  ret void
+}
+define internal void @mul_float() {
+entry:
+  %b = call %Cell @pop()
+  %a = call %Cell @pop()
+  %bv = extractvalue %Cell %b, 0
+  %av = extractvalue %Cell %a, 0
+  %fa = bitcast i64 %av to double
+  %fb = bitcast i64 %bv to double
+  %r = fmul double %fa, %fb
+  call void @push_float_result(double %r)
+  ret void
+}
+define internal void @div_float() {
+entry:
+  call void @arith_cell(i64 5)
+  ret void
+}
+define internal void @lt_float() {
+entry:
+  %b = call %Cell @pop()
+  %a = call %Cell @pop()
+  %bv = extractvalue %Cell %b, 0
+  %av = extractvalue %Cell %a, 0
+  %fa = bitcast i64 %av to double
+  %fb = bitcast i64 %bv to double
+  %ltb = fcmp olt double %fa, %fb
+  %r = zext i1 %ltb to i64
+  call void @push(i64 %r, i64 1)
+  ret void
+}
+define internal void @le_float() {
+entry:
+  %b = call %Cell @pop()
+  %a = call %Cell @pop()
+  %bv = extractvalue %Cell %b, 0
+  %av = extractvalue %Cell %a, 0
+  %fa = bitcast i64 %av to double
+  %fb = bitcast i64 %bv to double
+  %leb = fcmp ole double %fa, %fb
+  %r = zext i1 %leb to i64
+  call void @push(i64 %r, i64 1)
+  ret void
+}
+define internal void @eq_float() {
+entry:
+  %b = call %Cell @pop()
+  %a = call %Cell @pop()
+  %bv = extractvalue %Cell %b, 0
+  %av = extractvalue %Cell %a, 0
+  %fa = bitcast i64 %av to double
+  %fb = bitcast i64 %bv to double
+  %eqb = fcmp oeq double %fa, %fb
+  %r = zext i1 %eqb to i64
+  call void @push(i64 %r, i64 1)
+  ret void
+}
 define internal void @pick_cell(i64 %depth) {
 entry:
-  %spv = load i64, ptr @sp
-  %idx0 = sub i64 %spv, 1
-  %idx = sub i64 %idx0, %depth
-  %slot = getelementptr [4096 x %Cell], ptr @stack, i64 0, i64 %idx
-  %c = load %Cell, ptr %slot
+  %c = call %Cell @stack_at(i64 %depth)
   %v = extractvalue %Cell %c, 0
   %t = extractvalue %Cell %c, 1
   call void @push(i64 %v, i64 %t)
@@ -1008,19 +5508,31 @@ entry:
   %it = extractvalue %Cell %idxc, 1
   %addr = extractvalue %Cell %lc, 0
   %lt = extractvalue %Cell %lc, 1
-  %islist = icmp eq i64 %lt, 2
   %isint = icmp eq i64 %it, 1
-  %ok0 = and i1 %islist, %isint
-  br i1 %ok0, label %check, label %void
-check:
+  br i1 %isint, label %dispatch, label %void
+dispatch:
+  switch i64 %lt, label %void [
+    i64 2, label %seq
+    i64 4, label %seq
+    i64 6, label %struct
+    i64 7, label %range
+    i64 1, label %scalar
+    i64 3, label %scalar
+    i64 5, label %scalar
+    i64 9, label %scalar
+  ]
+seq:
   %obj = inttoptr i64 %addr to ptr
   %len = load i64, ptr %obj
-  %nonneg = icmp sge i64 %idx, 0
-  %inrange = icmp slt i64 %idx, %len
-  %ok = and i1 %nonneg, %inrange
+  %neg = icmp slt i64 %idx, 0
+  %norm = add i64 %len, %idx
+  %at = select i1 %neg, i64 %norm, i64 %idx
+  %ge0 = icmp sge i64 %at, 0
+  %inrange = icmp slt i64 %at, %len
+  %ok = and i1 %ge0, %inrange
   br i1 %ok, label %have, label %void
 have:
-  %off0 = mul i64 %idx, 16
+  %off0 = mul i64 %at, 16
   %off = add i64 %off0, 16
   %src = getelementptr i8, ptr %obj, i64 %off
   %c = load %Cell, ptr %src
@@ -1028,24 +5540,1810 @@ have:
   %t = extractvalue %Cell %c, 1
   call void @push(i64 %v, i64 %t)
   ret void
+struct:
+  %sobj = inttoptr i64 %addr to ptr
+  %slen = load i64, ptr %sobj
+  %sneg = icmp slt i64 %idx, 0
+  %snorm = add i64 %slen, %idx
+  %sat = select i1 %sneg, i64 %snorm, i64 %idx
+  %sge0 = icmp sge i64 %sat, 0
+  %sinrange = icmp slt i64 %sat, %slen
+  %sok = and i1 %sge0, %sinrange
+  br i1 %sok, label %shave, label %void
+shave:
+  %soff0 = mul i64 %sat, 16
+  %soff = add i64 %soff0, 16
+  %spairp = getelementptr i8, ptr %sobj, i64 %soff
+  %spairc = load %Cell, ptr %spairp
+  %spairv = extractvalue %Cell %spairc, 0
+  %spair = inttoptr i64 %spairv to ptr
+  %svalp = getelementptr i8, ptr %spair, i64 32
+  %svalc = load %Cell, ptr %svalp
+  %svalv = extractvalue %Cell %svalc, 0
+  %svalt = extractvalue %Cell %svalc, 1
+  call void @push(i64 %svalv, i64 %svalt)
+  ret void
+range:
+  %robj = inttoptr i64 %addr to ptr
+  %term = call %Cell @range_term_at(ptr %robj, i64 %idx)
+  %tv = extractvalue %Cell %term, 0
+  %tt = extractvalue %Cell %term, 1
+  call void @push(i64 %tv, i64 %tt)
+  ret void
+scalar:
+  %is0 = icmp eq i64 %idx, 0
+  %isneg1 = icmp eq i64 %idx, -1
+  %self = or i1 %is0, %isneg1
+  br i1 %self, label %pushself, label %void
+pushself:
+  call void @push(i64 %addr, i64 %lt)
+  ret void
 void:
   call void @push(i64 0, i64 0)
   ret void
 }
-define internal void @emit_cell() {
+define internal void @getfield_cell(i64 %id) {
 entry:
-  %spv = load i64, ptr @sp
-  %idx = sub i64 %spv, 1
-  %slot = getelementptr [4096 x %Cell], ptr @stack, i64 0, i64 %idx
-  %c = load %Cell, ptr %slot
+  %c = call %Cell @pop()
   %v = extractvalue %Cell %c, 0
   %t = extractvalue %Cell %c, 1
-  %isint = icmp eq i64 %t, 1
-  br i1 %isint, label %print, label %done
-print:
+  %isstruct = icmp eq i64 %t, 6
+  br i1 %isstruct, label %scan, label %void
+scan:
+  %obj = inttoptr i64 %v to ptr
+  %len = load i64, ptr %obj
+  br label %loop
+loop:
+  %i = phi i64 [0, %scan], [%ni, %next]
+  %done = icmp sge i64 %i, %len
+  br i1 %done, label %void, label %body
+body:
+  %off0 = mul i64 %i, 16
+  %off = add i64 %off0, 16
+  %pairp = getelementptr i8, ptr %obj, i64 %off
+  %pairc = load %Cell, ptr %pairp
+  %pairv = extractvalue %Cell %pairc, 0
+  %pair = inttoptr i64 %pairv to ptr
+  %idp = getelementptr i8, ptr %pair, i64 16
+  %idc = load %Cell, ptr %idp
+  %idv = extractvalue %Cell %idc, 0
+  %match = icmp eq i64 %idv, %id
+  br i1 %match, label %found, label %next
+found:
+  %valp = getelementptr i8, ptr %pair, i64 32
+  %valc = load %Cell, ptr %valp
+  %valv = extractvalue %Cell %valc, 0
+  %valt = extractvalue %Cell %valc, 1
+  call void @push(i64 %valv, i64 %valt)
+  ret void
+next:
+  %ni = add i64 %i, 1
+  br label %loop
+void:
+  call void @push(i64 0, i64 0)
+  ret void
+}
+define internal void @pget_cell(i64 %packed) {
+entry:
+  %top = call %Cell @peek()
+  %topt = extractvalue %Cell %top, 1
+  %isstruct = icmp eq i64 %topt, 6
+  br i1 %isstruct, label %field, label %pos
+field:
+  %id = and i64 %packed, 1048575
+  call void @getfield_cell(i64 %id)
+  ret void
+pos:
+  %idx = lshr i64 %packed, 20
+  call void @push(i64 %idx, i64 1)
+  call void @get_cell()
+  ret void
+}
+define internal ptr @range_desc(i64 %start, i64 %op, i64 %param, i64 %end, i64 %has, i64 %elem) {
+entry:
+  %obj = call ptr @alloc(i64 56)
+  store i64 6, ptr %obj
+  %p1 = getelementptr i8, ptr %obj, i64 8
+  store i64 %start, ptr %p1
+  %p2 = getelementptr i8, ptr %obj, i64 16
+  store i64 %op, ptr %p2
+  %p3 = getelementptr i8, ptr %obj, i64 24
+  store i64 %param, ptr %p3
+  %p4 = getelementptr i8, ptr %obj, i64 32
+  store i64 %end, ptr %p4
+  %p5 = getelementptr i8, ptr %obj, i64 40
+  store i64 %has, ptr %p5
+  %p6 = getelementptr i8, ptr %obj, i64 48
+  store i64 %elem, ptr %p6
+  ret ptr %obj
+}
+define internal void @range_new(i64 %op) {
+entry:
+  %r = call %Cell @pop()
+  %l = call %Cell @pop()
+  %rv = extractvalue %Cell %r, 0
+  %rt = extractvalue %Cell %r, 1
+  %lv = extractvalue %Cell %l, 0
+  %lt = extractvalue %Cell %l, 1
+  %lvoid = icmp eq i64 %lt, 0
+  br i1 %lvoid, label %void, label %checkr
+checkr:
+  %rvoid = icmp eq i64 %rt, 0
+  br i1 %rvoid, label %rvoidcase, label %code
+rvoidcase:
+  %isunit = icmp eq i64 %op, 0
+  br i1 %isunit, label %rvoidunit, label %void
+rvoidunit:
+  %lisrange = icmp eq i64 %lt, 7
+  br i1 %lisrange, label %pushleft, label %open
+pushleft:
+  call void @push(i64 %lv, i64 %lt)
+  ret void
+open:
+  %lchar = icmp eq i64 %lt, 5
+  %lint = icmp eq i64 %lt, 1
+  %lcode = or i1 %lchar, %lint
+  br i1 %lcode, label %openmake, label %void
+openmake:
+  %elem = select i1 %lchar, i64 1, i64 0
+  %obj = call ptr @range_desc(i64 %lv, i64 1, i64 1, i64 0, i64 0, i64 %elem)
+  %addr = ptrtoint ptr %obj to i64
+  call void @push(i64 %addr, i64 7)
+  ret void
+code:
+  %rint = icmp eq i64 %rt, 1
+  %rchar = icmp eq i64 %rt, 5
+  %rcode = or i1 %rint, %rchar
+  br i1 %rcode, label %leftkind, label %void
+leftkind:
+  %lisrange2 = icmp eq i64 %lt, 7
+  br i1 %lisrange2, label %copy, label %newdesc
+copy:
+  %src = inttoptr i64 %lv to ptr
+  %dst = call ptr @alloc(i64 56)
+  br label %copyloop
+copyloop:
+  %i = phi i64 [0, %copy], [%ni, %copybody]
+  %done = icmp sge i64 %i, 7
+  br i1 %done, label %copied, label %copybody
+copybody:
+  %off = mul i64 %i, 8
+  %sp = getelementptr i8, ptr %src, i64 %off
+  %sv = load i64, ptr %sp
+  %dp = getelementptr i8, ptr %dst, i64 %off
+  store i64 %sv, ptr %dp
+  %ni = add i64 %i, 1
+  br label %copyloop
+copied:
+  %isunit2 = icmp eq i64 %op, 0
+  br i1 %isunit2, label %cap, label %restep
+cap:
+  %endp = getelementptr i8, ptr %dst, i64 32
+  store i64 %rv, ptr %endp
+  %hasp = getelementptr i8, ptr %dst, i64 40
+  store i64 1, ptr %hasp
+  br label %pushdesc
+restep:
+  %opp = getelementptr i8, ptr %dst, i64 16
+  store i64 %op, ptr %opp
+  %parp = getelementptr i8, ptr %dst, i64 24
+  store i64 %rv, ptr %parp
+  br label %pushdesc
+pushdesc:
+  %daddr = ptrtoint ptr %dst to i64
+  call void @push(i64 %daddr, i64 7)
+  ret void
+newdesc:
+  %lchar2 = icmp eq i64 %lt, 5
+  %lint2 = icmp eq i64 %lt, 1
+  %lcode2 = or i1 %lchar2, %lint2
+  br i1 %lcode2, label %newmake, label %void
+newmake:
+  %elem2 = select i1 %lchar2, i64 1, i64 0
+  %isunit3 = icmp eq i64 %op, 0
+  %param = select i1 %isunit3, i64 1, i64 %rv
+  %end = select i1 %isunit3, i64 %rv, i64 0
+  %has = select i1 %isunit3, i64 1, i64 0
+  %nobj = call ptr @range_desc(i64 %lv, i64 %op, i64 %param, i64 %end, i64 %has, i64 %elem2)
+  %naddr = ptrtoint ptr %nobj to i64
+  call void @push(i64 %naddr, i64 7)
+  ret void
+void:
+  call void @push(i64 0, i64 0)
+  ret void
+}
+define internal %Cell @slice_elem(i64 %tv, i64 %tt, ptr %terms, i64 %idx) {
+entry:
+  switch i64 %tt, label %scalar [
+    i64 2, label %seq
+    i64 4, label %seq
+    i64 6, label %seq
+    i64 7, label %range
+  ]
+seq:
+  %obj = inttoptr i64 %tv to ptr
+  %off0 = mul i64 %idx, 16
+  %off = add i64 %off0, 16
+  %src = getelementptr i8, ptr %obj, i64 %off
+  %c = load %Cell, ptr %src
+  ret %Cell %c
+range:
+  %toff = mul i64 %idx, 8
+  %tp = getelementptr i8, ptr %terms, i64 %toff
+  %term = load i64, ptr %tp
+  %robj = inttoptr i64 %tv to ptr
+  %elemp = getelementptr i8, ptr %robj, i64 48
+  %elem = load i64, ptr %elemp
+  %ischar = icmp eq i64 %elem, 1
+  %tag = select i1 %ischar, i64 5, i64 1
+  %c0 = insertvalue %Cell undef, i64 %term, 0
+  %c2 = insertvalue %Cell %c0, i64 %tag, 1
+  ret %Cell %c2
+scalar:
+  %c1 = insertvalue %Cell undef, i64 %tv, 0
+  %c3 = insertvalue %Cell %c1, i64 %tt, 1
+  ret %Cell %c3
+}
+
+define internal void @rest_cell(i64 %packed) {
+entry:
+  %idCount = and i64 %packed, 1048575
+  %index = lshr i64 %packed, 20
+  %vessel = call %Cell @stack_at(i64 %idCount)
+  %vt = extractvalue %Cell %vessel, 1
+  %isstruct = icmp eq i64 %vt, 6
+  br i1 %isstruct, label %struct, label %spread
+spread:
+  %spv = load i64, ptr @sp
+  %nsp = sub i64 %spv, %idCount
+  store i64 %nsp, ptr @sp
+  call void @push(i64 %index, i64 1)
+  call void @slice_cell(i64 2)
+  ret void
+struct:
+  %vp = extractvalue %Cell %vessel, 0
+  %vobj = inttoptr i64 %vp to ptr
+  %len = load i64, ptr %vobj
+  br label %count
+count:
+  %i = phi i64 [0, %struct], [%ni, %countnext]
+  %kept = phi i64 [0, %struct], [%nkept2, %countnext]
+  %done = icmp sge i64 %i, %len
+  br i1 %done, label %counted, label %countbody
+countbody:
+  %fid = call i64 @field_id_at(ptr %vobj, i64 %i)
+  %used = call i1 @id_used(i64 %fid, i64 %idCount)
+  br label %countnext
+countnext:
+  %ni = add i64 %i, 1
+  %kept1 = add i64 %kept, 1
+  %nkept2 = select i1 %used, i64 %kept, i64 %kept1
+  br label %count
+counted:
+  %any = icmp sgt i64 %kept, 0
+  br i1 %any, label %build, label %void
+void:
+  %spv2 = load i64, ptr @sp
+  %pop = add i64 %idCount, 1
+  %nsp2 = sub i64 %spv2, %pop
+  store i64 %nsp2, ptr @sp
+  call void @push(i64 0, i64 0)
+  ret void
+build:
+  %np1 = add i64 %kept, 1
+  %bytes = mul i64 %np1, 16
+  %obj = call ptr @alloc(i64 %bytes)
+  store i64 %kept, ptr %obj
+  br label %loop
+loop:
+  %j = phi i64 [0, %build], [%nj, %loopnext]
+  %w = phi i64 [0, %build], [%nw, %loopnext]
+  %ldone = icmp sge i64 %j, %len
+  br i1 %ldone, label %finish, label %loopbody
+loopbody:
+  %fid2 = call i64 @field_id_at(ptr %vobj, i64 %j)
+  %used2 = call i1 @id_used(i64 %fid2, i64 %idCount)
+  br i1 %used2, label %loopnext, label %take
+take:
+  %soff0 = mul i64 %j, 16
+  %soff = add i64 %soff0, 16
+  %sp2 = getelementptr i8, ptr %vobj, i64 %soff
+  %pair = load %Cell, ptr %sp2
+  %doff0 = mul i64 %w, 16
+  %doff = add i64 %doff0, 16
+  %dp = getelementptr i8, ptr %obj, i64 %doff
+  store %Cell %pair, ptr %dp
+  br label %loopnext
+loopnext:
+  %nj = add i64 %j, 1
+  %w1 = add i64 %w, 1
+  %nw = select i1 %used2, i64 %w, i64 %w1
+  br label %loop
+finish:
+  %spv3 = load i64, ptr @sp
+  %pop3 = add i64 %idCount, 1
+  %nsp3 = sub i64 %spv3, %pop3
+  store i64 %nsp3, ptr @sp
+  %addr = ptrtoint ptr %obj to i64
+  call void @push(i64 %addr, i64 6)
+  ret void
+}
+define internal i64 @field_id_at(ptr %obj, i64 %i) {
+entry:
+  %off0 = mul i64 %i, 16
+  %off = add i64 %off0, 16
+  %pp = getelementptr i8, ptr %obj, i64 %off
+  %pair = load %Cell, ptr %pp
+  %pv = extractvalue %Cell %pair, 0
+  %pobj = inttoptr i64 %pv to ptr
+  %idp = getelementptr i8, ptr %pobj, i64 16
+  %idc = load %Cell, ptr %idp
+  %id = extractvalue %Cell %idc, 0
+  ret i64 %id
+}
+define internal i1 @id_used(i64 %fid, i64 %idCount) {
+entry:
+  br label %loop
+loop:
+  %i = phi i64 [0, %entry], [%ni, %next]
+  %done = icmp sge i64 %i, %idCount
+  br i1 %done, label %no, label %body
+body:
+  %c = call %Cell @stack_at(i64 %i)
+  %v = extractvalue %Cell %c, 0
+  %eq = icmp eq i64 %v, %fid
+  br i1 %eq, label %yes, label %next
+next:
+  %ni = add i64 %i, 1
+  br label %loop
+yes:
+  ret i1 true
+no:
+  ret i1 false
+}
+define internal void @slice_cell(i64 %mode) {
+entry:
+  %tvp = alloca i64
+  %ttp = alloca i64
+  %fromp = alloca i64
+  %top = alloca i64
+  %hasp = alloca i64
+  %lenp = alloca i64
+  %termsp = alloca ptr
+  store ptr null, ptr %termsp
+  %ism0 = icmp eq i64 %mode, 0
+  br i1 %ism0, label %m0, label %checkm3
+m0:
+  %toc = call %Cell @pop()
+  %fromc = call %Cell @pop()
+  %target0 = call %Cell @pop()
+  %tov = extractvalue %Cell %toc, 0
+  %tot = extractvalue %Cell %toc, 1
+  %fromv0 = extractvalue %Cell %fromc, 0
+  %fromt0 = extractvalue %Cell %fromc, 1
+  %tv0 = extractvalue %Cell %target0, 0
+  %tt0 = extractvalue %Cell %target0, 1
+  store i64 %tv0, ptr %tvp
+  store i64 %tt0, ptr %ttp
+  store i64 %fromv0, ptr %fromp
+  store i64 %tov, ptr %top
+  %has0 = icmp eq i64 %tot, 1
+  %hasv0 = zext i1 %has0 to i64
+  store i64 %hasv0, ptr %hasp
+  %fromok0 = icmp eq i64 %fromt0, 1
+  %took0 = icmp eq i64 %tot, 0
+  %took1 = or i1 %took0, %has0
+  %keysok0 = and i1 %fromok0, %took1
+  br i1 %keysok0, label %length, label %void
+checkm3:
+  %ism3 = icmp eq i64 %mode, 3
+  br i1 %ism3, label %m3, label %m124
+m3:
+  %target3 = call %Cell @pop()
+  %tv3 = extractvalue %Cell %target3, 0
+  %tt3 = extractvalue %Cell %target3, 1
+  store i64 %tv3, ptr %tvp
+  store i64 %tt3, ptr %ttp
+  store i64 0, ptr %fromp
+  store i64 0, ptr %top
+  store i64 0, ptr %hasp
+  br label %length
+m124:
+  %fromc2 = call %Cell @pop()
+  %target2 = call %Cell @pop()
+  %fromv2 = extractvalue %Cell %fromc2, 0
+  %fromt2 = extractvalue %Cell %fromc2, 1
+  %tv2 = extractvalue %Cell %target2, 0
+  %tt2 = extractvalue %Cell %target2, 1
+  store i64 %tv2, ptr %tvp
+  store i64 %tt2, ptr %ttp
+  store i64 %fromv2, ptr %fromp
+  store i64 %fromv2, ptr %top
+  %ism1 = icmp eq i64 %mode, 1
+  %hasv2 = zext i1 %ism1 to i64
+  store i64 %hasv2, ptr %hasp
+  %fromok2 = icmp eq i64 %fromt2, 1
+  br i1 %fromok2, label %length, label %void
+length:
+  %tt = load i64, ptr %ttp
+  %tv = load i64, ptr %tvp
+  switch i64 %tt, label %void [
+    i64 2, label %seqlen
+    i64 4, label %seqlen
+    i64 6, label %seqlen
+    i64 7, label %rangelen
+    i64 1, label %scalarlen
+    i64 3, label %scalarlen
+    i64 5, label %scalarlen
+  ]
+seqlen:
+  %obj = inttoptr i64 %tv to ptr
+  %slen = load i64, ptr %obj
+  store i64 %slen, ptr %lenp
+  br label %indices
+scalarlen:
+  %ismode0 = icmp eq i64 %mode, 0
+  %isint = icmp eq i64 %tt, 1
+  %notmode0 = xor i1 %ismode0, true
+  %okscalar = or i1 %isint, %notmode0
+  br i1 %okscalar, label %scalarok2, label %void
+scalarok2:
+  store i64 1, ptr %lenp
+  br label %indices
+rangelen:
+  %from = load i64, ptr %fromp
+  %to = load i64, ptr %top
+  %has = load i64, ptr %hasp
+  %nohas = icmp eq i64 %has, 0
+  %fromneg = icmp slt i64 %from, 0
+  %toneg = icmp slt i64 %to, 0
+  %full0 = or i1 %nohas, %fromneg
+  %full = or i1 %full0, %toneg
+  %maxft = icmp sgt i64 %from, %to
+  %maxv = select i1 %maxft, i64 %from, i64 %to
+  %capneed = add i64 %maxv, 1
+  %cap = select i1 %full, i64 100001, i64 %capneed
+  %robj = inttoptr i64 %tv to ptr
+  %cr = call %Next @range_count(ptr %robj, i64 %cap)
+  %rlen = extractvalue %Next %cr, 0
+  store i64 %rlen, ptr %lenp
+  %rlen1 = add i64 %rlen, 1
+  %tbytes = mul i64 %rlen1, 8
+  %terms = call ptr @alloc(i64 %tbytes)
+  store ptr %terms, ptr %termsp
+  call void @range_store(ptr %robj, ptr %terms, i64 %rlen)
+  br label %indices
+indices:
+  %len = load i64, ptr %lenp
+  %from2 = load i64, ptr %fromp
+  %to2 = load i64, ptr %top
+  %has2 = load i64, ptr %hasp
+  %fromneg2 = icmp slt i64 %from2, 0
+  %fromnorm = add i64 %len, %from2
+  %start = select i1 %fromneg2, i64 %fromnorm, i64 %from2
+  %startge0 = icmp sge i64 %start, 0
+  %startin = icmp slt i64 %start, %len
+  %startok = and i1 %startge0, %startin
+  br i1 %startok, label %lastcalc, label %empty
+lastcalc:
+  %toneg2 = icmp slt i64 %to2, 0
+  %tonorm = add i64 %len, %to2
+  %toat = select i1 %toneg2, i64 %tonorm, i64 %to2
+  %lenm1 = sub i64 %len, 1
+  %hasb = icmp ne i64 %has2, 0
+  %lastraw = select i1 %hasb, i64 %toat, i64 %lenm1
+  %desc = icmp slt i64 %lastraw, %start
+  %step = select i1 %desc, i64 -1, i64 1
+  %clampdesc = icmp slt i64 %lastraw, 0
+  %lastdesc = select i1 %clampdesc, i64 0, i64 %lastraw
+  %clampasc = icmp sgt i64 %lastraw, %lenm1
+  %lastasc = select i1 %clampasc, i64 %lenm1, i64 %lastraw
+  %last = select i1 %desc, i64 %lastdesc, i64 %lastasc
+  %span0 = sub i64 %last, %start
+  %spanneg = icmp slt i64 %span0, 0
+  %spanabs = sub i64 0, %span0
+  %span = select i1 %spanneg, i64 %spanabs, i64 %span0
+  %count = add i64 %span, 1
+  %ttag = load i64, ptr %ttp
+  %tv2b = load i64, ptr %tvp
+  %terms2 = load ptr, ptr %termsp
+  %isstruct = icmp eq i64 %ttag, 6
+  br i1 %isstruct, label %buildstruct, label %shape
+shape:
+  %ism1b = icmp eq i64 %mode, 1
+  br i1 %ism1b, label %one, label %checksingle
+one:
+  %isstr = icmp eq i64 %ttag, 4
+  br i1 %isstr, label %single, label %checkonebuild
+checkonebuild:
+  %islist = icmp eq i64 %ttag, 2
+  %isrange = icmp eq i64 %ttag, 7
+  %buildone = or i1 %islist, %isrange
+  br i1 %buildone, label %buildseq, label %single
+checksingle:
+  %iscount1 = icmp eq i64 %count, 1
+  %ism4 = icmp eq i64 %mode, 4
+  %ism2 = icmp eq i64 %mode, 2
+  %vessel = or i1 %ism4, %ism2
+  %singleok = and i1 %iscount1, %vessel
+  %dosingle = xor i1 %iscount1, %singleok
+  br i1 %dosingle, label %single, label %buildseq
+single:
+  %elem = call %Cell @slice_elem(i64 %tv2b, i64 %ttag, ptr %terms2, i64 %start)
+  %ev = extractvalue %Cell %elem, 0
+  %et = extractvalue %Cell %elem, 1
+  call void @push(i64 %ev, i64 %et)
+  ret void
+buildstruct:
+  %rtag = phi i64 [6, %lastcalc]
+  br label %build
+buildseq:
+  %ism0b = icmp eq i64 %mode, 0
+  %ism2b = icmp eq i64 %mode, 2
+  %strmode = or i1 %ism0b, %ism2b
+  %isstr2 = icmp eq i64 %ttag, 4
+  %strtag = and i1 %strmode, %isstr2
+  %rtag2 = select i1 %strtag, i64 4, i64 2
+  br label %build
+build:
+  %resulttag = phi i64 [%rtag, %buildstruct], [%rtag2, %buildseq]
+  %count1 = add i64 %count, 1
+  %bytes = mul i64 %count1, 16
+  %nobj = call ptr @alloc(i64 %bytes)
+  store i64 %count, ptr %nobj
+  br label %copyloop
+copyloop:
+  %j = phi i64 [0, %build], [%nj, %copybody]
+  %cdone = icmp sge i64 %j, %count
+  br i1 %cdone, label %built, label %copybody
+copybody:
+  %delta = mul i64 %j, %step
+  %idx = add i64 %start, %delta
+  %celem = call %Cell @slice_elem(i64 %tv2b, i64 %ttag, ptr %terms2, i64 %idx)
+  %coff0 = mul i64 %j, 16
+  %coff = add i64 %coff0, 16
+  %cdst = getelementptr i8, ptr %nobj, i64 %coff
+  store %Cell %celem, ptr %cdst
+  %nj = add i64 %j, 1
+  br label %copyloop
+built:
+  %naddr = ptrtoint ptr %nobj to i64
+  call void @push(i64 %naddr, i64 %resulttag)
+  ret void
+empty:
+  %ism4b = icmp eq i64 %mode, 4
+  %ism2c = icmp eq i64 %mode, 2
+  %emptyvessel = or i1 %ism4b, %ism2c
+  br i1 %emptyvessel, label %emptycheck, label %void
+emptycheck:
+  %ett = load i64, ptr %ttp
+  %eisstruct = icmp eq i64 %ett, 6
+  %eislist = icmp eq i64 %ett, 2
+  %eisstr = icmp eq i64 %ett, 4
+  %eisrange = icmp eq i64 %ett, 7
+  %eok0 = or i1 %eislist, %eisstr
+  %eok = or i1 %eok0, %eisrange
+  br i1 %eok, label %emptylist, label %void
+emptylist:
+  %eobj = call ptr @alloc(i64 16)
+  store i64 0, ptr %eobj
+  %eaddr = ptrtoint ptr %eobj to i64
+  %etag = select i1 %eisstr, i64 4, i64 2
+  call void @push(i64 %eaddr, i64 %etag)
+  ret void
+void:
+  call void @push(i64 0, i64 0)
+  ret void
+}
+define internal i64 @encode_utf8(i64 %code) {
+entry:
+  %lt128 = icmp slt i64 %code, 128
+  br i1 %lt128, label %one, label %check2
+one:
+  %b0 = trunc i64 %code to i8
+  store i8 %b0, ptr @charbuf
+  ret i64 1
+check2:
+  %lt2048 = icmp slt i64 %code, 2048
+  br i1 %lt2048, label %two, label %check3
+two:
+  %s6 = lshr i64 %code, 6
+  %v0 = add i64 %s6, 192
+  %b1 = trunc i64 %v0 to i8
+  store i8 %b1, ptr @charbuf
+  %m0 = and i64 %code, 63
+  %v1 = add i64 %m0, 128
+  %b2 = trunc i64 %v1 to i8
+  %p1 = getelementptr [8 x i8], ptr @charbuf, i64 0, i64 1
+  store i8 %b2, ptr %p1
+  ret i64 2
+check3:
+  %lt65536 = icmp slt i64 %code, 65536
+  br i1 %lt65536, label %three, label %four
+three:
+  %t12 = lshr i64 %code, 12
+  %tv0 = add i64 %t12, 224
+  %tb0 = trunc i64 %tv0 to i8
+  store i8 %tb0, ptr @charbuf
+  %t6 = lshr i64 %code, 6
+  %tm0 = and i64 %t6, 63
+  %tv1 = add i64 %tm0, 128
+  %tb1 = trunc i64 %tv1 to i8
+  %tp1 = getelementptr [8 x i8], ptr @charbuf, i64 0, i64 1
+  store i8 %tb1, ptr %tp1
+  %tm1 = and i64 %code, 63
+  %tv2 = add i64 %tm1, 128
+  %tb2 = trunc i64 %tv2 to i8
+  %tp2 = getelementptr [8 x i8], ptr @charbuf, i64 0, i64 2
+  store i8 %tb2, ptr %tp2
+  ret i64 3
+four:
+  %f18 = lshr i64 %code, 18
+  %fv0 = add i64 %f18, 240
+  %fb0 = trunc i64 %fv0 to i8
+  store i8 %fb0, ptr @charbuf
+  %f12 = lshr i64 %code, 12
+  %fm0 = and i64 %f12, 63
+  %fv1 = add i64 %fm0, 128
+  %fb1 = trunc i64 %fv1 to i8
+  %fp1 = getelementptr [8 x i8], ptr @charbuf, i64 0, i64 1
+  store i8 %fb1, ptr %fp1
+  %f6 = lshr i64 %code, 6
+  %fm1 = and i64 %f6, 63
+  %fv2 = add i64 %fm1, 128
+  %fb2 = trunc i64 %fv2 to i8
+  %fp2 = getelementptr [8 x i8], ptr @charbuf, i64 0, i64 2
+  store i8 %fb2, ptr %fp2
+  %fm2 = and i64 %code, 63
+  %fv3 = add i64 %fm2, 128
+  %fb3 = trunc i64 %fv3 to i8
+  %fp3 = getelementptr [8 x i8], ptr @charbuf, i64 0, i64 3
+  store i8 %fb3, ptr %fp3
+  ret i64 4
+}
+define internal void @print_char(i64 %code) {
+entry:
+  %len = call i64 @encode_utf8(i64 %code)
+  %out = load ptr, ptr @stdout
+  %written = call i64 @fwrite(ptr @charbuf, i64 1, i64 %len, ptr %out)
+  ret void
+}
+define internal void @emit_cell() {
+entry:
+  %top = call %Cell @peek()
+  %v = extractvalue %Cell %top, 0
+  %t = extractvalue %Cell %top, 1
+  switch i64 %t, label %done [
+    i64 1, label %int
+    i64 3, label %float
+    i64 5, label %char
+    i64 4, label %str
+  ]
+int:
   %r = call i32 (ptr, ...) @printf(ptr @fmt, i64 %v)
+  ret void
+float:
+  %f = bitcast i64 %v to double
+  %abs = call double @llvm.fabs.f64(double %f)
+  %toobig = fcmp uge double %abs, 9.000000e+12
+  br i1 %toobig, label %done, label %floatgo
+floatgo:
+  %scaled0 = fmul double %abs, 1.000000e+06
+  %scaled1 = fadd double %scaled0, 5.000000e-01
+  %scaled = fptosi double %scaled1 to i64
+  %intpart = sdiv i64 %scaled, 1000000
+  %frac = srem i64 %scaled, 1000000
+  %neg = fcmp olt double %f, 0.000000e+00
+  %negzero = icmp slt i64 %v, 0
+  %sign = select i1 %negzero, ptr @str_minus, ptr @str_empty
+  %fr = call i32 (ptr, ...) @printf(ptr @fmt_float, ptr %sign, i64 %intpart, i64 %frac)
+  ret void
+char:
+  call void @print_char(i64 %v)
+  %pc = call i32 @putchar(i32 10)
+  ret void
+str:
+  %obj = inttoptr i64 %v to ptr
+  %len = load i64, ptr %obj
+  br label %strloop
+strloop:
+  %i = phi i64 [0, %str], [%ni, %strbody]
+  %sdone = icmp sge i64 %i, %len
+  br i1 %sdone, label %strdone, label %strbody
+strbody:
+  %off0 = mul i64 %i, 16
+  %off = add i64 %off0, 16
+  %cp = getelementptr i8, ptr %obj, i64 %off
+  %cc = load %Cell, ptr %cp
+  %code = extractvalue %Cell %cc, 0
+  call void @print_char(i64 %code)
+  %ni = add i64 %i, 1
+  br label %strloop
+strdone:
+  %pc2 = call i32 @putchar(i32 10)
+  ret void
+done:
+  ret void
+}
+; ---- function values (2026-12-24 capture slice) ----
+; Tag 8 = Fn, tag 9 = Addr; object [len, code cell, bound
+; cells...], len = 1 + bound. @fn_table entry fields:
+; 0 code ptr (as i64), 1 arity, 2 captures, 3 kind, 4 seatMask.
+define internal void @push_cell(%Cell %c) {
+entry:
+  %v = extractvalue %Cell %c, 0
+  %t = extractvalue %Cell %c, 1
+  call void @push(i64 %v, i64 %t)
+  ret void
+}
+define internal void @sp_add(i64 %d) {
+entry:
+  %spv = load i64, ptr @sp
+  %nsp = add i64 %spv, %d
+  store i64 %nsp, ptr @sp
+  ret void
+}
+define internal %Cell @obj_cell(ptr %obj, i64 %i) {
+entry:
+  %off0 = mul i64 %i, 16
+  %off = add i64 %off0, 16
+  %p = getelementptr i8, ptr %obj, i64 %off
+  %c = load %Cell, ptr %p
+  ret %Cell %c
+}
+define internal void @obj_store(ptr %obj, i64 %i, %Cell %c) {
+entry:
+  %off0 = mul i64 %i, 16
+  %off = add i64 %off0, 16
+  %p = getelementptr i8, ptr %obj, i64 %off
+  store %Cell %c, ptr %p
+  ret void
+}
+define internal i64 @fn_field(i64 %code, i64 %field) {
+entry:
+  %p = getelementptr [0 x [5 x i64]], ptr @fn_table, i64 0, i64 %code, i64 %field
+  %v = load i64, ptr %p
+  ret i64 %v
+}
+define internal i1 @has_open_mouth(%Cell %c) {
+entry:
+  %v = extractvalue %Cell %c, 0
+  %t = extractvalue %Cell %c, 1
+  %isfn = icmp eq i64 %t, 8
+  br i1 %isfn, label %fn, label %no
+fn:
+  %obj = inttoptr i64 %v to ptr
+  %len = load i64, ptr %obj
+  %bound = sub i64 %len, 1
+  %codec = call %Cell @obj_cell(ptr %obj, i64 0)
+  %code = extractvalue %Cell %codec, 0
+  %arity = call i64 @fn_field(i64 %code, i64 1)
+  %caps = call i64 @fn_field(i64 %code, i64 2)
+  %total = add i64 %arity, %caps
+  %open = icmp slt i64 %bound, %total
+  ret i1 %open
+no:
+  ret i1 false
+}
+define internal void @closure_new(i64 %code, i64 %ncap) {
+entry:
+  %cells = add i64 %ncap, 2
+  %bytes = mul i64 %cells, 16
+  %obj = call ptr @alloc(i64 %bytes)
+  %len = add i64 %ncap, 1
+  store i64 %len, ptr %obj
+  %codec0 = insertvalue %Cell zeroinitializer, i64 %code, 0
+  %codec = insertvalue %Cell %codec0, i64 1, 1
+  call void @obj_store(ptr %obj, i64 0, %Cell %codec)
+  %ip = alloca i64
+  store i64 0, ptr %ip
+  br label %loop
+loop:
+  %i = load i64, ptr %ip
+  %done = icmp sge i64 %i, %ncap
+  br i1 %done, label %finish, label %body
+body:
+  %rev = sub i64 %ncap, 1
+  %depth = sub i64 %rev, %i
+  %c = call %Cell @stack_at(i64 %depth)
+  %at = add i64 %i, 1
+  call void @obj_store(ptr %obj, i64 %at, %Cell %c)
+  %ni = add i64 %i, 1
+  store i64 %ni, ptr %ip
+  br label %loop
+finish:
+  %neg = sub i64 0, %ncap
+  call void @sp_add(i64 %neg)
+  %addr = ptrtoint ptr %obj to i64
+  call void @push(i64 %addr, i64 8)
+  ret void
+}
+define internal void @list_append(i64 %spread) {
+entry:
+  %item = call %Cell @pop()
+  %acc = call %Cell @pop()
+  %av = extractvalue %Cell %acc, 0
+  %aobj = inttoptr i64 %av to ptr
+  %alen = load i64, ptr %aobj
+  %iv = extractvalue %Cell %item, 0
+  %it = extractvalue %Cell %item, 1
+  %addp = alloca i64
+  store i64 0, ptr %addp
+  %void = icmp eq i64 %it, 0
+  br i1 %void, label %build, label %checkspread
+checkspread:
+  %dospread = icmp ne i64 %spread, 0
+  %isseq = icmp eq i64 %it, 2
+  %melts = and i1 %dospread, %isseq
+  br i1 %melts, label %count, label %one
+one:
+  store i64 1, ptr %addp
+  br label %build
+count:
+  %iobj = inttoptr i64 %iv to ptr
+  %ilen = load i64, ptr %iobj
+  %ip = alloca i64
+  store i64 0, ptr %ip
+  br label %countloop
+countloop:
+  %i = load i64, ptr %ip
+  %done = icmp sge i64 %i, %ilen
+  br i1 %done, label %build, label %countbody
+countbody:
+  %c = call %Cell @obj_cell(ptr %iobj, i64 %i)
+  %ct = extractvalue %Cell %c, 1
+  %present = icmp ne i64 %ct, 0
+  %add = load i64, ptr %addp
+  %add1 = add i64 %add, 1
+  %nadd = select i1 %present, i64 %add1, i64 %add
+  store i64 %nadd, ptr %addp
+  %ni = add i64 %i, 1
+  store i64 %ni, ptr %ip
+  br label %countloop
+build:
+  %addf = load i64, ptr %addp
+  %nlen = add i64 %alen, %addf
+  %cells = add i64 %nlen, 1
+  %bytes = mul i64 %cells, 16
+  %obj = call ptr @alloc(i64 %bytes)
+  store i64 %nlen, ptr %obj
+  %jp = alloca i64
+  store i64 0, ptr %jp
+  br label %copyloop
+copyloop:
+  %j = load i64, ptr %jp
+  %cdone = icmp sge i64 %j, %alen
+  br i1 %cdone, label %fill, label %copybody
+copybody:
+  %cc = call %Cell @obj_cell(ptr %aobj, i64 %j)
+  call void @obj_store(ptr %obj, i64 %j, %Cell %cc)
+  %nj = add i64 %j, 1
+  store i64 %nj, ptr %jp
+  br label %copyloop
+fill:
+  %void2 = icmp eq i64 %it, 0
+  br i1 %void2, label %appenddone, label %fillcheck
+fillcheck:
+  %dospread2 = icmp ne i64 %spread, 0
+  %isseq2 = icmp eq i64 %it, 2
+  %melts2 = and i1 %dospread2, %isseq2
+  br i1 %melts2, label %spreadfill, label %single
+single:
+  call void @obj_store(ptr %obj, i64 %alen, %Cell %item)
+  br label %appenddone
+spreadfill:
+  %iobj2 = inttoptr i64 %iv to ptr
+  %ilen2 = load i64, ptr %iobj2
+  %kp = alloca i64
+  store i64 0, ptr %kp
+  %wp = alloca i64
+  store i64 %alen, ptr %wp
+  br label %spreadloop
+spreadloop:
+  %k = load i64, ptr %kp
+  %sdone = icmp sge i64 %k, %ilen2
+  br i1 %sdone, label %appenddone, label %spreadbody
+spreadbody:
+  %sc = call %Cell @obj_cell(ptr %iobj2, i64 %k)
+  %sct = extractvalue %Cell %sc, 1
+  %spresent = icmp ne i64 %sct, 0
+  br i1 %spresent, label %spreadtake, label %spreadnext
+spreadtake:
+  %w = load i64, ptr %wp
+  call void @obj_store(ptr %obj, i64 %w, %Cell %sc)
+  %nw = add i64 %w, 1
+  store i64 %nw, ptr %wp
+  br label %spreadnext
+spreadnext:
+  %nk = add i64 %k, 1
+  store i64 %nk, ptr %kp
+  br label %spreadloop
+appenddone:
+  %addr = ptrtoint ptr %obj to i64
+  call void @push(i64 %addr, i64 2)
+  ret void
+}
+define internal i1 @row_live(%Cell %c, i64 %vessel, i1 %hasnonfn) {
+entry:
+  %t = extractvalue %Cell %c, 1
+  %void = icmp eq i64 %t, 0
+  br i1 %void, label %no, label %check
+check:
+  %isvessel = icmp ne i64 %vessel, 0
+  br i1 %isvessel, label %yes, label %bare
+bare:
+  br i1 %hasnonfn, label %mouth, label %yes
+mouth:
+  %open = call i1 @has_open_mouth(%Cell %c)
+  %live = xor i1 %open, true
+  ret i1 %live
+yes:
+  ret i1 true
+no:
+  ret i1 false
+}
+define internal void @rowfinish_cell(i64 %vessel) {
+entry:
+  %acc = call %Cell @pop()
+  %av = extractvalue %Cell %acc, 0
+  %aobj = inttoptr i64 %av to ptr
+  %alen = load i64, ptr %aobj
+  %hnp = alloca i1
+  store i1 false, ptr %hnp
+  %ip = alloca i64
+  store i64 0, ptr %ip
+  br label %scanloop
+scanloop:
+  %i = load i64, ptr %ip
+  %done = icmp sge i64 %i, %alen
+  br i1 %done, label %countinit, label %scanbody
+scanbody:
+  %c = call %Cell @obj_cell(ptr %aobj, i64 %i)
+  %ct = extractvalue %Cell %c, 1
+  %isvalue = icmp ne i64 %ct, 0
+  %notfn = icmp ne i64 %ct, 8
+  %nonfn = and i1 %isvalue, %notfn
+  %hn = load i1, ptr %hnp
+  %nhn = or i1 %hn, %nonfn
+  store i1 %nhn, ptr %hnp
+  %ni = add i64 %i, 1
+  store i64 %ni, ptr %ip
+  br label %scanloop
+countinit:
+  %hasnonfn = load i1, ptr %hnp
+  %countp = alloca i64
+  store i64 0, ptr %countp
+  store i64 0, ptr %ip
+  br label %countloop
+countloop:
+  %ci = load i64, ptr %ip
+  %cdone = icmp sge i64 %ci, %alen
+  br i1 %cdone, label %build, label %countbody
+countbody:
+  %cc = call %Cell @obj_cell(ptr %aobj, i64 %ci)
+  %live = call i1 @row_live(%Cell %cc, i64 %vessel, i1 %hasnonfn)
+  %count = load i64, ptr %countp
+  %count1 = add i64 %count, 1
+  %ncount = select i1 %live, i64 %count1, i64 %count
+  store i64 %ncount, ptr %countp
+  %nci = add i64 %ci, 1
+  store i64 %nci, ptr %ip
+  br label %countloop
+build:
+  %countf = load i64, ptr %countp
+  %is0 = icmp eq i64 %countf, 0
+  br i1 %is0, label %void, label %check1
+check1:
+  %is1 = icmp eq i64 %countf, 1
+  br i1 %is1, label %singleinit, label %listbuild
+void:
+  call void @push(i64 0, i64 0)
+  ret void
+singleinit:
+  store i64 0, ptr %ip
+  br label %singleloop
+singleloop:
+  %si = load i64, ptr %ip
+  %sc = call %Cell @obj_cell(ptr %aobj, i64 %si)
+  %slive = call i1 @row_live(%Cell %sc, i64 %vessel, i1 %hasnonfn)
+  br i1 %slive, label %singletake, label %singlenext
+singletake:
+  call void @push_cell(%Cell %sc)
+  ret void
+singlenext:
+  %nsi = add i64 %si, 1
+  store i64 %nsi, ptr %ip
+  br label %singleloop
+listbuild:
+  %cells = add i64 %countf, 1
+  %bytes = mul i64 %cells, 16
+  %obj = call ptr @alloc(i64 %bytes)
+  store i64 %countf, ptr %obj
+  %wp = alloca i64
+  store i64 0, ptr %wp
+  store i64 0, ptr %ip
+  br label %fillloop
+fillloop:
+  %fi = load i64, ptr %ip
+  %fdone = icmp sge i64 %fi, %alen
+  br i1 %fdone, label %listdone, label %fillbody
+fillbody:
+  %fc = call %Cell @obj_cell(ptr %aobj, i64 %fi)
+  %flive = call i1 @row_live(%Cell %fc, i64 %vessel, i1 %hasnonfn)
+  br i1 %flive, label %filltake, label %fillnext
+filltake:
+  %w = load i64, ptr %wp
+  call void @obj_store(ptr %obj, i64 %w, %Cell %fc)
+  %nw = add i64 %w, 1
+  store i64 %nw, ptr %wp
+  br label %fillnext
+fillnext:
+  %nfi = add i64 %fi, 1
+  store i64 %nfi, ptr %ip
+  br label %fillloop
+listdone:
+  %addr = ptrtoint ptr %obj to i64
+  call void @push(i64 %addr, i64 2)
+  ret void
+}
+define internal void @nil_push() {
+entry:
+  call void @list_new(i64 0, i64 2)
+  ret void
+}
+define internal void @apply_cell(i64 %mode) {
+entry:
+  %arg = call %Cell @pop()
+  %fn = call %Cell @pop()
+  %argp = alloca %Cell
+  store %Cell %arg, ptr %argp
+  %fnp = alloca %Cell
+  store %Cell %fn, ptr %fnp
+  %curp = alloca %Cell
+  store %Cell %fn, ptr %curp
+  %resp = alloca %Cell
+  %at = extractvalue %Cell %arg, 1
+  %ft = extractvalue %Cell %fn, 1
+  %argvoid = icmp eq i64 %at, 0
+  br i1 %argvoid, label %fnstands, label %checkfnvoid
+fnstands:
+  store %Cell %fn, ptr %resp
+  br label %done
+checkfnvoid:
+  %fnvoid = icmp eq i64 %ft, 0
+  br i1 %fnvoid, label %argstands, label %checkfn
+argstands:
+  store %Cell %arg, ptr %resp
+  br label %done
+checkfn:
+  %isfn = icmp eq i64 %ft, 8
+  br i1 %isfn, label %fncase, label %surplus
+surplus:
+  call void @nil_push()
+  call void @push_cell(%Cell %fn)
+  call void @list_append(i64 1)
+  call void @push_cell(%Cell %arg)
+  %whole = icmp eq i64 %mode, 1
+  %spreadarg = select i1 %whole, i64 0, i64 1
+  call void @list_append(i64 %spreadarg)
+  call void @rowfinish_cell(i64 0)
+  %sres = call %Cell @pop()
+  store %Cell %sres, ptr %resp
+  br label %done
+fncase:
+  %fv = extractvalue %Cell %fn, 0
+  %fobj = inttoptr i64 %fv to ptr
+  %flen = load i64, ptr %fobj
+  %bound = sub i64 %flen, 1
+  %codec = call %Cell @obj_cell(ptr %fobj, i64 0)
+  %code = extractvalue %Cell %codec, 0
+  %arity = call i64 @fn_field(i64 %code, i64 1)
+  %caps = call i64 @fn_field(i64 %code, i64 2)
+  %kind = call i64 @fn_field(i64 %code, i64 3)
+  %mask = call i64 @fn_field(i64 %code, i64 4)
+  %mode0 = icmp eq i64 %mode, 0
+  %argseq = icmp eq i64 %at, 2
+  %atcaps = icmp eq i64 %bound, %caps
+  %spreadpre0 = and i1 %argseq, %atcaps
+  %mode0not = xor i1 %mode0, true
+  %spreadpre = and i1 %mode0not, %spreadpre0
+  br i1 %spreadpre, label %spreadcheck, label %bindcheck
+spreadcheck:
+  %isseats = icmp eq i64 %kind, 2
+  br i1 %isseats, label %spreadseats, label %spreadkind
+spreadseats:
+  %arity2 = icmp sgt i64 %arity, 1
+  %mask0 = and i64 %mask, 1
+  %maskclear = icmp eq i64 %mask0, 0
+  %seatspread = and i1 %arity2, %maskclear
+  br i1 %seatspread, label %spread, label %bindcheck
+spreadkind:
+  %isrange = icmp eq i64 %kind, 7
+  br i1 %isrange, label %spread, label %spreadplain
+spreadplain:
+  %isplain = icmp eq i64 %kind, 0
+  %arity2b = icmp sgt i64 %arity, 1
+  %plainspread = and i1 %isplain, %arity2b
+  br i1 %plainspread, label %spread, label %bindcheck
+spread:
+  %av = extractvalue %Cell %arg, 0
+  %aobj = inttoptr i64 %av to ptr
+  %alen = load i64, ptr %aobj
+  %idxp = alloca i64
+  store i64 0, ptr %idxp
+  br label %spreadloop
+spreadloop:
+  %idx = load i64, ptr %idxp
+  %sdone = icmp sge i64 %idx, %alen
+  br i1 %sdone, label %curdone, label %spreadbody
+spreadbody:
+  %item = call %Cell @obj_cell(ptr %aobj, i64 %idx)
+  %itemt = extractvalue %Cell %item, 1
+  %itemvoid = icmp eq i64 %itemt, 0
+  br i1 %itemvoid, label %spreadnext, label %spreadmouth
+spreadmouth:
+  %cur = load %Cell, ptr %curp
+  %open = call i1 @has_open_mouth(%Cell %cur)
+  br i1 %open, label %spreadapply, label %spreadsurplus
+spreadapply:
+  call void @push_cell(%Cell %cur)
+  call void @push_cell(%Cell %item)
+  call void @apply_cell(i64 0)
+  %ncur = call %Cell @pop()
+  store %Cell %ncur, ptr %curp
+  br label %spreadnext
+spreadnext:
+  %nidx = add i64 %idx, 1
+  store i64 %nidx, ptr %idxp
+  br label %spreadloop
+curdone:
+  %curf = load %Cell, ptr %curp
+  store %Cell %curf, ptr %resp
+  br label %done
+spreadsurplus:
+  call void @nil_push()
+  %cur2 = load %Cell, ptr %curp
+  call void @push_cell(%Cell %cur2)
+  call void @list_append(i64 1)
+  br label %restloop
+restloop:
+  %ridx = load i64, ptr %idxp
+  %rdone = icmp sge i64 %ridx, %alen
+  br i1 %rdone, label %restdone, label %restbody
+restbody:
+  %ritem = call %Cell @obj_cell(ptr %aobj, i64 %ridx)
+  call void @push_cell(%Cell %ritem)
+  call void @list_append(i64 0)
+  %nridx = add i64 %ridx, 1
+  store i64 %nridx, ptr %idxp
+  br label %restloop
+restdone:
+  call void @rowfinish_cell(i64 0)
+  %rres = call %Cell @pop()
+  store %Cell %rres, ptr %resp
+  br label %done
+bindcheck:
+  %fed1 = add i64 %bound, 1
+  %total = add i64 %arity, %caps
+  %partial = icmp slt i64 %fed1, %total
+  br i1 %partial, label %partialcase, label %callcase
+partialcase:
+  %nlen = add i64 %flen, 1
+  %cells = add i64 %nlen, 1
+  %bytes = mul i64 %cells, 16
+  %obj = call ptr @alloc(i64 %bytes)
+  store i64 %nlen, ptr %obj
+  %ip = alloca i64
+  store i64 0, ptr %ip
+  br label %copyloop
+copyloop:
+  %i = load i64, ptr %ip
+  %cdone = icmp sge i64 %i, %flen
+  br i1 %cdone, label %partialarg, label %copybody
+copybody:
+  %cc = call %Cell @obj_cell(ptr %fobj, i64 %i)
+  call void @obj_store(ptr %obj, i64 %i, %Cell %cc)
+  %ni = add i64 %i, 1
+  store i64 %ni, ptr %ip
+  br label %copyloop
+partialarg:
+  call void @obj_store(ptr %obj, i64 %flen, %Cell %arg)
+  %addr = ptrtoint ptr %obj to i64
+  %pres0 = insertvalue %Cell zeroinitializer, i64 %addr, 0
+  %pres = insertvalue %Cell %pres0, i64 8, 1
+  store %Cell %pres, ptr %resp
+  br label %done
+callcase:
+  %jp = alloca i64
+  store i64 0, ptr %jp
+  br label %pushloop
+pushloop:
+  %j = load i64, ptr %jp
+  %pdone = icmp sge i64 %j, %bound
+  br i1 %pdone, label %callgo, label %pushbody
+pushbody:
+  %at2 = add i64 %j, 1
+  %bc = call %Cell @obj_cell(ptr %fobj, i64 %at2)
+  call void @push_cell(%Cell %bc)
+  %nj = add i64 %j, 1
+  store i64 %nj, ptr %jp
+  br label %pushloop
+callgo:
+  call void @push_cell(%Cell %arg)
+  %codeptrv = call i64 @fn_field(i64 %code, i64 0)
+  %codeptr = inttoptr i64 %codeptrv to ptr
+  call void %codeptr()
+  %cres = call %Cell @pop()
+  store %Cell %cres, ptr %resp
   br label %done
 done:
+  %res = load %Cell, ptr %resp
+  call void @push_cell(%Cell %res)
+  ret void
+}
+define internal void @rowstep_cell(i64 %packed) {
+entry:
+  %item = call %Cell @pop()
+  %acc = call %Cell @pop()
+  %it = extractvalue %Cell %item, 1
+  %itemvoid = icmp eq i64 %it, 0
+  br i1 %itemvoid, label %accstands, label %checktop
+accstands:
+  call void @push_cell(%Cell %acc)
+  ret void
+checktop:
+  %av = extractvalue %Cell %acc, 0
+  %aobj = inttoptr i64 %av to ptr
+  %alen = load i64, ptr %aobj
+  %empty = icmp eq i64 %alen, 0
+  br i1 %empty, label %append, label %topcheck
+topcheck:
+  %lastidx = sub i64 %alen, 1
+  %last = call %Cell @obj_cell(ptr %aobj, i64 %lastidx)
+  %open = call i1 @has_open_mouth(%Cell %last)
+  br i1 %open, label %applytop, label %append
+applytop:
+  call void @nil_push()
+  %ip = alloca i64
+  store i64 0, ptr %ip
+  br label %restloop
+restloop:
+  %i = load i64, ptr %ip
+  %done = icmp sge i64 %i, %lastidx
+  br i1 %done, label %applygo, label %restbody
+restbody:
+  %c = call %Cell @obj_cell(ptr %aobj, i64 %i)
+  call void @push_cell(%Cell %c)
+  call void @list_append(i64 0)
+  %ni = add i64 %i, 1
+  store i64 %ni, ptr %ip
+  br label %restloop
+applygo:
+  call void @push_cell(%Cell %last)
+  call void @push_cell(%Cell %item)
+  %mode = lshr i64 %packed, 3
+  call void @apply_cell(i64 %mode)
+  %res = call %Cell @peek()
+  %rest = extractvalue %Cell %res, 1
+  %resvoid = icmp eq i64 %rest, 0
+  br i1 %resvoid, label %dropres, label %appendres
+dropres:
+  %dropped = call %Cell @pop()
+  ret void
+appendres:
+  %vessel = and i64 %packed, 1
+  %spreadres = xor i64 %vessel, 1
+  call void @list_append(i64 %spreadres)
+  ret void
+append:
+  call void @push_cell(%Cell %acc)
+  call void @push_cell(%Cell %item)
+  %spreadbit = and i64 %packed, 4
+  %haspread = icmp ne i64 %spreadbit, 0
+  %low = and i64 %packed, 3
+  %bare = icmp eq i64 %low, 0
+  %dospread = or i1 %haspread, %bare
+  %spreadv = select i1 %dospread, i64 1, i64 0
+  call void @list_append(i64 %spreadv)
+  ret void
+}
+define internal void @mapapply_cell() {
+entry:
+  %arg = call %Cell @pop()
+  %fn = call %Cell @pop()
+  call void @nil_push()
+  %at = extractvalue %Cell %arg, 1
+  %isseq = icmp eq i64 %at, 2
+  %isstr = icmp eq i64 %at, 4
+  %seq = or i1 %isseq, %isstr
+  %countp = alloca i64
+  store i64 1, ptr %countp
+  br i1 %seq, label %seqcount, label %loopinit
+seqcount:
+  %av = extractvalue %Cell %arg, 0
+  %aobj = inttoptr i64 %av to ptr
+  %alen = load i64, ptr %aobj
+  store i64 %alen, ptr %countp
+  br label %loopinit
+loopinit:
+  %count = load i64, ptr %countp
+  %ip = alloca i64
+  store i64 0, ptr %ip
+  br label %loop
+loop:
+  %i = load i64, ptr %ip
+  %done = icmp sge i64 %i, %count
+  br i1 %done, label %finish, label %body
+body:
+  call void @push_cell(%Cell %fn)
+  br i1 %seq, label %itemseq, label %itemsingle
+itemseq:
+  %av2 = extractvalue %Cell %arg, 0
+  %aobj2 = inttoptr i64 %av2 to ptr
+  %item = call %Cell @obj_cell(ptr %aobj2, i64 %i)
+  call void @push_cell(%Cell %item)
+  br label %applygo
+itemsingle:
+  call void @push_cell(%Cell %arg)
+  br label %applygo
+applygo:
+  call void @apply_cell(i64 2)
+  %res = call %Cell @peek()
+  %rest = extractvalue %Cell %res, 1
+  %resvoid = icmp eq i64 %rest, 0
+  br i1 %resvoid, label %dropres, label %appendres
+dropres:
+  %dropped = call %Cell @pop()
+  br label %next
+appendres:
+  call void @list_append(i64 0)
+  br label %next
+next:
+  %ni = add i64 %i, 1
+  store i64 %ni, ptr %ip
+  br label %loop
+finish:
+  call void @rowfinish_cell(i64 0)
+  ret void
+}
+define internal void @foldop_cell(i64 %op) {
+entry:
+  %arg = call %Cell @pop()
+  %at = extractvalue %Cell %arg, 1
+  %isseq = icmp eq i64 %at, 2
+  %isstr = icmp eq i64 %at, 4
+  %seq = or i1 %isseq, %isstr
+  %countp = alloca i64
+  store i64 1, ptr %countp
+  br i1 %seq, label %seqcount, label %loopinit
+seqcount:
+  %av = extractvalue %Cell %arg, 0
+  %aobj = inttoptr i64 %av to ptr
+  %alen = load i64, ptr %aobj
+  store i64 %alen, ptr %countp
+  br label %loopinit
+loopinit:
+  %count = load i64, ptr %countp
+  %accp = alloca %Cell
+  store %Cell zeroinitializer, ptr %accp
+  %startedp = alloca i1
+  store i1 false, ptr %startedp
+  %voidp = alloca i1
+  store i1 false, ptr %voidp
+  %ip = alloca i64
+  store i64 0, ptr %ip
+  br label %loop
+loop:
+  %i = load i64, ptr %ip
+  %done = icmp sge i64 %i, %count
+  br i1 %done, label %finish, label %body
+body:
+  br i1 %seq, label %itemseq, label %itemsingle
+itemseq:
+  %av2 = extractvalue %Cell %arg, 0
+  %aobj2 = inttoptr i64 %av2 to ptr
+  %itemseqv = call %Cell @obj_cell(ptr %aobj2, i64 %i)
+  br label %itemhave
+itemsingle:
+  br label %itemhave
+itemhave:
+  %item = phi %Cell [%itemseqv, %itemseq], [%arg, %itemsingle]
+  %arithop = icmp sle i64 %op, 3
+  br i1 %arithop, label %arithcase, label %cmpcase
+arithcase:
+  %started = load i1, ptr %startedp
+  br i1 %started, label %arithgo, label %take
+arithgo:
+  %acc = load %Cell, ptr %accp
+  call void @push_cell(%Cell %acc)
+  call void @push_cell(%Cell %item)
+  %code = select i1 %arithop, i64 %op, i64 0
+  %isadd = icmp eq i64 %op, 0
+  %issub = icmp eq i64 %op, 1
+  %ismul = icmp eq i64 %op, 2
+  %code1 = select i1 %isadd, i64 0, i64 5
+  %code2 = select i1 %issub, i64 1, i64 %code1
+  %code3 = select i1 %ismul, i64 3, i64 %code2
+  call void @arith_cell(i64 %code3)
+  %nacc = call %Cell @pop()
+  store %Cell %nacc, ptr %accp
+  br label %next
+cmpcase:
+  %itemt = extractvalue %Cell %item, 1
+  %itemvoid = icmp eq i64 %itemt, 0
+  br i1 %itemvoid, label %next, label %cmpstarted
+cmpstarted:
+  %started2 = load i1, ptr %startedp
+  br i1 %started2, label %cmpgo, label %take
+cmpgo:
+  %isdeep = icmp sge i64 %op, 8
+  br i1 %isdeep, label %deepcase, label %ordercase
+deepcase:
+  %acc2 = load %Cell, ptr %accp
+  %aptr = alloca %Cell
+  store %Cell %acc2, ptr %aptr
+  %iptr = alloca %Cell
+  store %Cell %item, ptr %iptr
+  %eq = call i1 @deep_eq(ptr %aptr, ptr %iptr)
+  br i1 %eq, label %next, label %voidout
+ordercase:
+  %ismin = icmp sle i64 %op, 5
+  %acc3 = load %Cell, ptr %accp
+  br i1 %ismin, label %minpush, label %maxpush
+minpush:
+  call void @push_cell(%Cell %item)
+  call void @push_cell(%Cell %acc3)
+  br label %orderkernel
+maxpush:
+  call void @push_cell(%Cell %acc3)
+  call void @push_cell(%Cell %item)
+  br label %orderkernel
+orderkernel:
+  call void @arith_cell(i64 2)
+  %kres = call %Cell @pop()
+  %kt = extractvalue %Cell %kres, 1
+  %kvoid = icmp eq i64 %kt, 0
+  br i1 %kvoid, label %voidout, label %kcheck
+kcheck:
+  %kv = extractvalue %Cell %kres, 0
+  %replace = icmp ne i64 %kv, 0
+  br i1 %replace, label %take, label %next
+take:
+  store %Cell %item, ptr %accp
+  store i1 true, ptr %startedp
+  br label %next
+voidout:
+  store i1 true, ptr %voidp
+  br label %finish
+next:
+  %ni = add i64 %i, 1
+  store i64 %ni, ptr %ip
+  br label %loop
+finish:
+  %isvoid = load i1, ptr %voidp
+  %startedf = load i1, ptr %startedp
+  %answer = and i1 %startedf, %isvoid
+  %novoid = xor i1 %isvoid, true
+  %have = and i1 %startedf, %novoid
+  br i1 %have, label %pushacc, label %pushvoid
+pushacc:
+  %accf = load %Cell, ptr %accp
+  call void @push_cell(%Cell %accf)
+  ret void
+pushvoid:
+  call void @push(i64 0, i64 0)
+  ret void
+}
+define internal void @pfcmp_cell(i64 %packed) {
+entry:
+  %r = call %Cell @pop()
+  %l = call %Cell @pop()
+  %lp = alloca %Cell
+  store %Cell %l, ptr %lp
+  %rp = alloca %Cell
+  store %Cell %r, ptr %rp
+  %op = lshr i64 %packed, 3
+  %pfbit = and i64 %packed, 4
+  %pointfree = icmp ne i64 %pfbit, 0
+  %unitbit = and i64 %packed, 1
+  %unit = icmp ne i64 %unitbit, 0
+  %isneq = icmp sge i64 %op, 6
+  br i1 %isneq, label %neq, label %cmp
+cmp:
+  %lt = extractvalue %Cell %l, 1
+  %rt = extractvalue %Cell %r, 1
+  %lvoid = icmp eq i64 %lt, 0
+  %rvoid = icmp eq i64 %rt, 0
+  %anyvoid = or i1 %lvoid, %rvoid
+  br i1 %anyvoid, label %void, label %cmpgo
+cmpgo:
+  %isdeep = icmp eq i64 %op, 5
+  br i1 %isdeep, label %deepcase, label %ordercase
+deepcase:
+  %deq = call i1 @deep_eq(ptr %lp, ptr %rp)
+  br i1 %deq, label %witnessl, label %void
+ordercase:
+  br i1 %pointfree, label %orderpf, label %void
+orderpf:
+  %lint = icmp eq i64 %lt, 1
+  %rint = icmp eq i64 %rt, 1
+  %bothint = and i1 %lint, %rint
+  br i1 %bothint, label %ordergo, label %void
+ordergo:
+  %lv = extractvalue %Cell %l, 0
+  %rv = extractvalue %Cell %r, 0
+  %holdslt = icmp slt i64 %lv, %rv
+  %holdsle = icmp sle i64 %lv, %rv
+  %holdsgt = icmp sgt i64 %lv, %rv
+  %holdsge = icmp sge i64 %lv, %rv
+  %holdseq = icmp eq i64 %lv, %rv
+  %h0 = select i1 %holdslt, i1 true, i1 false
+  %islt = icmp eq i64 %op, 0
+  %isle = icmp eq i64 %op, 1
+  %isgt = icmp eq i64 %op, 2
+  %isge = icmp eq i64 %op, 3
+  %h1 = select i1 %isle, i1 %holdsle, i1 %holdslt
+  %h2 = select i1 %isgt, i1 %holdsgt, i1 %h1
+  %h3 = select i1 %isge, i1 %holdsge, i1 %h2
+  %holds = select i1 %islt, i1 %holdslt, i1 %h3
+  %iseqop = icmp eq i64 %op, 4
+  %holds2 = select i1 %iseqop, i1 %holdseq, i1 %holds
+  br i1 %holds2, label %holdswitness, label %void
+holdswitness:
+  br i1 %unit, label %witnessr, label %witnessl
+neq:
+  br i1 %pointfree, label %neqsides, label %neqsite
+neqsite:
+  %lt2 = extractvalue %Cell %l, 1
+  %lfn = icmp eq i64 %lt2, 8
+  br i1 %lfn, label %lvoidset, label %rsitecheck
+lvoidset:
+  store %Cell zeroinitializer, ptr %lp
+  br label %rsitecheck
+rsitecheck:
+  %rt2 = extractvalue %Cell %r, 1
+  %rfn = icmp eq i64 %rt2, 8
+  br i1 %rfn, label %rvoidset, label %neqsides
+rvoidset:
+  store %Cell zeroinitializer, ptr %rp
+  br label %neqsides
+neqsides:
+  %l2 = load %Cell, ptr %lp
+  %r2 = load %Cell, ptr %rp
+  %lt3 = extractvalue %Cell %l2, 1
+  %rt3 = extractvalue %Cell %r2, 1
+  %lvoid2 = icmp eq i64 %lt3, 0
+  %rvoid2 = icmp eq i64 %rt3, 0
+  br i1 %lvoid2, label %neqlvoid, label %neqcheckr
+neqlvoid:
+  br i1 %rvoid2, label %void, label %witnessr2
+neqcheckr:
+  br i1 %rvoid2, label %witnessl2, label %neqgo
+neqgo:
+  %isndeep = icmp eq i64 %op, 7
+  br i1 %isndeep, label %neqdeep, label %neqeqcheck
+neqdeep:
+  %ndeq = call i1 @deep_eq(ptr %lp, ptr %rp)
+  br i1 %ndeq, label %void, label %witnessl2
+neqeqcheck:
+  br i1 %pointfree, label %neqpfint, label %neqeq
+neqpfint:
+  %lint2 = icmp eq i64 %lt3, 1
+  %rint2 = icmp eq i64 %rt3, 1
+  %bothint2 = and i1 %lint2, %rint2
+  br i1 %bothint2, label %neqeq, label %void
+neqeq:
+  call void @push_cell(%Cell %l2)
+  call void @push_cell(%Cell %r2)
+  call void @arith_cell(i64 4)
+  %kres = call %Cell @pop()
+  %kt = extractvalue %Cell %kres, 1
+  %kvoid = icmp eq i64 %kt, 0
+  br i1 %kvoid, label %witnessl2, label %kcheck
+kcheck:
+  %kv = extractvalue %Cell %kres, 0
+  %equal = icmp ne i64 %kv, 0
+  br i1 %equal, label %void, label %witnessl2
+witnessl:
+  call void @push_cell(%Cell %l)
+  ret void
+witnessr:
+  call void @push_cell(%Cell %r)
+  ret void
+witnessl2:
+  %wl = load %Cell, ptr %lp
+  call void @push_cell(%Cell %wl)
+  ret void
+witnessr2:
+  %wr = load %Cell, ptr %rp
+  call void @push_cell(%Cell %wr)
+  ret void
+void:
+  call void @push(i64 0, i64 0)
+  ret void
+}
+define internal void @product_cell(i64 %n) {
+entry:
+  %countp = alloca i64
+  store i64 0, ptr %countp
+  %ip = alloca i64
+  store i64 0, ptr %ip
+  br label %countloop
+countloop:
+  %i = load i64, ptr %ip
+  %done = icmp sge i64 %i, %n
+  br i1 %done, label %counted, label %countbody
+countbody:
+  %c = call %Cell @stack_at(i64 %i)
+  %ct = extractvalue %Cell %c, 1
+  %present = icmp ne i64 %ct, 0
+  %count = load i64, ptr %countp
+  %count1 = add i64 %count, 1
+  %ncount = select i1 %present, i64 %count1, i64 %count
+  store i64 %ncount, ptr %countp
+  %ni = add i64 %i, 1
+  store i64 %ni, ptr %ip
+  br label %countloop
+counted:
+  %countf = load i64, ptr %countp
+  %many = icmp sgt i64 %countf, 1
+  br i1 %many, label %manycase, label %singlecase
+singlecase:
+  %resp = alloca %Cell
+  store %Cell zeroinitializer, ptr %resp
+  store i64 0, ptr %ip
+  br label %findloop
+findloop:
+  %fi = load i64, ptr %ip
+  %fdone = icmp sge i64 %fi, %n
+  br i1 %fdone, label %singlefinish, label %findbody
+findbody:
+  %fc = call %Cell @stack_at(i64 %fi)
+  %fct = extractvalue %Cell %fc, 1
+  %fpresent = icmp ne i64 %fct, 0
+  br i1 %fpresent, label %findtake, label %findnext
+findtake:
+  store %Cell %fc, ptr %resp
+  br label %singlefinish
+findnext:
+  %nfi = add i64 %fi, 1
+  store i64 %nfi, ptr %ip
+  br label %findloop
+singlefinish:
+  %neg = sub i64 0, %n
+  call void @sp_add(i64 %neg)
+  %res = load %Cell, ptr %resp
+  call void @push_cell(%Cell %res)
+  ret void
+manycase:
+  call void @nil_push()
+  store i64 0, ptr %ip
+  br label %manyloop
+manyloop:
+  %mi = load i64, ptr %ip
+  %mdone = icmp sge i64 %mi, %n
+  br i1 %mdone, label %manyfinish, label %manybody
+manybody:
+  %depth = sub i64 %n, %mi
+  %mc = call %Cell @stack_at(i64 %depth)
+  %mct = extractvalue %Cell %mc, 1
+  %mpresent = icmp ne i64 %mct, 0
+  %mnotfn = icmp ne i64 %mct, 8
+  %standing = and i1 %mpresent, %mnotfn
+  br i1 %standing, label %manytake, label %manynext
+manytake:
+  call void @push_cell(%Cell %mc)
+  call void @list_append(i64 0)
+  br label %manynext
+manynext:
+  %nmi = add i64 %mi, 1
+  store i64 %nmi, ptr %ip
+  br label %manyloop
+manyfinish:
+  call void @rowfinish_cell(i64 0)
+  %mres = call %Cell @pop()
+  %neg2 = sub i64 0, %n
+  call void @sp_add(i64 %neg2)
+  call void @push_cell(%Cell %mres)
+  ret void
+}
+define internal void @xorval_cell() {
+entry:
+  %r = call %Cell @pop()
+  %l = call %Cell @pop()
+  %lt = extractvalue %Cell %l, 1
+  %rt = extractvalue %Cell %r, 1
+  %lvoid = icmp eq i64 %lt, 0
+  br i1 %lvoid, label %pushr, label %checkrvoid
+checkrvoid:
+  %rvoid = icmp eq i64 %rt, 0
+  br i1 %rvoid, label %pushl, label %checkfn
+checkfn:
+  %lfn = icmp eq i64 %lt, 8
+  %rfn = icmp eq i64 %rt, 8
+  %same = icmp eq i1 %lfn, %rfn
+  br i1 %same, label %void, label %value
+value:
+  br i1 %lfn, label %pushr, label %pushl
+pushr:
+  call void @push_cell(%Cell %r)
+  ret void
+pushl:
+  call void @push_cell(%Cell %l)
+  ret void
+void:
+  call void @push(i64 0, i64 0)
+  ret void
+}
+define internal void @addr_cell() {
+entry:
+  %c = call %Cell @pop()
+  %v = extractvalue %Cell %c, 0
+  %t = extractvalue %Cell %c, 1
+  %isfn = icmp eq i64 %t, 8
+  br i1 %isfn, label %lift, label %checkaddr
+lift:
+  call void @push(i64 %v, i64 9)
+  ret void
+checkaddr:
+  %isaddr = icmp eq i64 %t, 9
+  br i1 %isaddr, label %keep, label %void
+keep:
+  call void @push_cell(%Cell %c)
+  ret void
+void:
+  call void @push(i64 0, i64 0)
+  ret void
+}
+define internal void @force_cell() {
+entry:
+  %c = call %Cell @pop()
+  %v = extractvalue %Cell %c, 0
+  %t = extractvalue %Cell %c, 1
+  %isaddr = icmp eq i64 %t, 9
+  br i1 %isaddr, label %lower, label %void
+lower:
+  call void @push(i64 %v, i64 8)
+  ret void
+void:
+  call void @push(i64 0, i64 0)
+  ret void
+}
+define internal void @site_cell() {
+entry:
+  %c = call %Cell @pop()
+  %t = extractvalue %Cell %c, 1
+  %isfn = icmp eq i64 %t, 8
+  br i1 %isfn, label %void, label %keep
+keep:
+  call void @push_cell(%Cell %c)
+  ret void
+void:
+  call void @push(i64 0, i64 0)
+  ret void
+}
+define internal void @isfn_cell() {
+entry:
+  %c = call %Cell @pop()
+  %t = extractvalue %Cell %c, 1
+  %isfn = icmp eq i64 %t, 8
+  %v = zext i1 %isfn to i64
+  call void @push(i64 %v, i64 1)
+  ret void
+}
+define internal void @checkfn_cell(i64 %idcode, i64 %voidcode) {
+entry:
+  %c = call %Cell @pop()
+  %t = extractvalue %Cell %c, 1
+  %isfn = icmp eq i64 %t, 8
+  br i1 %isfn, label %keep, label %build
+keep:
+  call void @push_cell(%Cell %c)
+  ret void
+build:
+  %isvoid = icmp eq i64 %t, 0
+  %code = select i1 %isvoid, i64 %idcode, i64 %voidcode
+  call void @closure_new(i64 %code, i64 0)
   ret void
 }
 `;

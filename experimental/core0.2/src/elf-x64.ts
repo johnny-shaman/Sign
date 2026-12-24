@@ -11,7 +11,8 @@
 // Layout: one PT_LOAD (RWE) at 0x400000 covering the whole
 // file; .bss labels (arena, vstack) sit past filesz inside
 // memsz, so the kernel zeroes them. Immediates are imm32
-// sign-extended; a literal outside i32 is refused by name.
+// sign-extended (movabsq carries imm64 for f64 bits); a
+// literal outside i32 in an imm32 form is refused by name.
 
 const REGS: Record<string, number> = {
   rax: 0, rcx: 1, rdx: 2, rbx: 3, rsp: 4, rbp: 5, rsi: 6, rdi: 7,
@@ -25,19 +26,32 @@ const BASE = 0x400000;
 const HEADER = 0x1000; // code starts one page in
 
 type Operand =
-  | { kind: "reg"; reg: number }
-  | { kind: "imm"; value: number }
+  | { kind: "indirect"; reg: number }
+  | { kind: "reg"; reg: number; xmm?: boolean }
+  | { kind: "imm"; value: number; big?: bigint }
   | { kind: "mem"; disp: number; base?: number | undefined; index?: number | undefined; label?: string | undefined }
   | { kind: "label"; name: string };
 
 function parseOperand(text: string): Operand {
   const t = text.trim();
+  if (t.startsWith("*%")) {
+    const reg = REGS[t.slice(2)];
+    if (reg === undefined) throw new Error(`elf-x64: unknown register ${t}`);
+    return { kind: "indirect", reg };
+  }
   if (t.startsWith("%")) {
+    const xmm = XMM[t.slice(1)];
+    if (xmm !== undefined) return { kind: "reg", reg: xmm, xmm: true };
     const reg = REGS[t.slice(1)];
     if (reg === undefined) throw new Error(`elf-x64: unknown register ${t}`);
     return { kind: "reg", reg };
   }
-  if (t.startsWith("$")) return { kind: "imm", value: Number(t.slice(1)) };
+  if (t.startsWith("$")) {
+    const text = t.slice(1);
+    return /^-?[0-9]+$/u.test(text)
+      ? { kind: "imm", value: Number(text), big: BigInt(text) }
+      : { kind: "imm", value: Number(text) };
+  }
   const mem = /^(-?[0-9]*)\((%[a-z0-9]+)?(?:,(%[a-z0-9]+))?\)$/u.exec(t);
   if (mem) {
     return {
@@ -114,16 +128,29 @@ function modrm(reg: number, rm: Operand, ctx: Ctx, insnLenAfter: number): number
 }
 
 const JCC: Record<string, number> = {
-  jb: 0x82, jae: 0x83, je: 0x84, jz: 0x84, jne: 0x85, jnz: 0x85, ja: 0x87, js: 0x88, jns: 0x89,
+  jo: 0x80, jno: 0x81, jb: 0x82, jae: 0x83, je: 0x84, jz: 0x84,
+  jne: 0x85, jnz: 0x85, jbe: 0x86, ja: 0x87, js: 0x88, jns: 0x89,
+  jl: 0x8c, jge: 0x8d, jle: 0x8e, jg: 0x8f,
 };
 const ALU_RM_R: Record<string, number> = {
-  addq: 0x01, subq: 0x29, cmpq: 0x39, andq: 0x21, testq: 0x85,
+  addq: 0x01, orq: 0x09, andq: 0x21, subq: 0x29, xorq: 0x31,
+  cmpq: 0x39, testq: 0x85,
 };
 const ALU_R_RM: Record<string, number> = {
-  addq: 0x03, subq: 0x2b, cmpq: 0x3b, andq: 0x23,
+  addq: 0x03, orq: 0x0b, andq: 0x23, subq: 0x2b, xorq: 0x33, cmpq: 0x3b,
 };
 const ALU_IMM: Record<string, number> = {
-  addq: 0, andq: 4, subq: 5, cmpq: 7, cmpl: 7,
+  addq: 0, orq: 1, andq: 4, subq: 5, xorq: 6, cmpq: 7, cmpl: 7,
+};
+const SETCC: Record<string, number> = {
+  seto: 0x90, setb: 0x92, setae: 0x93, sete: 0x94, setne: 0x95,
+  setbe: 0x96, seta: 0x97, setl: 0x9c, setge: 0x9d, setle: 0x9e,
+  setg: 0x9f,
+};
+const XMM: Record<string, number> = {
+  xmm0: 0, xmm1: 1, xmm2: 2, xmm3: 3, xmm4: 4, xmm5: 5, xmm6: 6,
+  xmm7: 7, xmm8: 8, xmm9: 9, xmm10: 10, xmm11: 11, xmm12: 12,
+  xmm13: 13, xmm14: 14, xmm15: 15,
 };
 
 function encode(mn: string, ops: Operand[], ctx: Ctx): number[] {
@@ -136,6 +163,13 @@ function encode(mn: string, ops: Operand[], ctx: Ctx): number[] {
   if (mn === "popq" && a.kind === "reg") {
     return [...rex(false, 0, 0, a.reg), 0x58 | (a.reg & 7)];
   }
+  if ((mn === "call" || mn === "jmp") && a.kind === "indirect") {
+    // call *%reg (FF /2), jmp *%reg (FF /4): APPLY dispatch
+    // through the function table.
+    const ext = mn === "call" ? 2 : 4;
+    return [...rex(false, 0, 0, a.reg), 0xff,
+      0xc0 | (ext << 3) | (a.reg & 7)];
+  }
   if (mn === "call" || mn === "jmp" || JCC[mn] !== undefined) {
     if (a.kind !== "label") throw new Error(`elf-x64: ${mn} to non-label`);
     const len = mn === "call" || mn === "jmp" ? 5 : 6;
@@ -145,9 +179,67 @@ function encode(mn: string, ops: Operand[], ctx: Ctx): number[] {
     if (mn === "jmp") return [0xe9, ...i32(rel)];
     return [0x0f, JCC[mn] as number, ...i32(rel)];
   }
-  if ((mn === "sete" || mn === "setl") && a.kind === "reg") {
-    return [...rex(false, 0, 0, a.reg), 0x0f, mn === "sete" ? 0x94 : 0x9c,
+  if (SETCC[mn] !== undefined && a.kind === "reg") {
+    return [...rex(false, 0, 0, a.reg), 0x0f, SETCC[mn] as number,
       0xc0 | (a.reg & 7)];
+  }
+  if (mn === "movabsq" && a.kind === "imm" && b.kind === "reg") {
+    const v = a.big ?? BigInt(a.value);
+    const buf = new DataView(new ArrayBuffer(8));
+    buf.setBigInt64(0, v, true);
+    return [...rex(true, 0, 0, b.reg), 0xb8 | (b.reg & 7),
+      ...new Uint8Array(buf.buffer)];
+  }
+  if (mn === "cqo") return [0x48, 0x99];
+  // SSE scalar double forms used by the SNIR runtime.
+  const sseMem: Record<string, number[]> = {
+    movsd: [0xf2, 0x0f, 0x10], addsd: [0xf2, 0x0f, 0x58],
+    mulsd: [0xf2, 0x0f, 0x59], subsd: [0xf2, 0x0f, 0x5c],
+    divsd: [0xf2, 0x0f, 0x5e], comisd: [0x66, 0x0f, 0x2f],
+    ucomisd: [0x66, 0x0f, 0x2e],
+  };
+  if (sseMem[mn] && b.kind === "reg" && a.kind !== "reg") {
+    const pre = sseMem[mn] as number[];
+    const head = [...pre.slice(0, 1),
+      ...rex(false, b.reg, indexOf(a), regOf(a)), ...pre.slice(1)];
+    // rex() with w=false and no high regs yields no byte;
+    // a needed REX must sit after the mandatory prefix.
+    return [...head, ...modrm(b.reg, a, ctx, head.length + 5)];
+  }
+  if (sseMem[mn] && a.kind === "reg" && a.xmm &&
+      b.kind === "reg" && b.xmm) {
+    const pre = sseMem[mn] as number[];
+    return [...pre.slice(0, 1), ...rex(false, b.reg, 0, a.reg),
+      ...pre.slice(1), 0xc0 | ((b.reg & 7) << 3) | (a.reg & 7)];
+  }
+  if (mn === "movsd" && a.kind === "reg" && b.kind !== "reg") {
+    const head = [0xf2, ...rex(false, a.reg, indexOf(b), regOf(b)), 0x0f, 0x11];
+    return [...head, ...modrm(a.reg, b, ctx, head.length + 5)];
+  }
+  if (mn === "xorpd" && a.kind === "reg" && b.kind === "reg") {
+    return [0x66, ...rex(false, b.reg, 0, a.reg), 0x0f, 0x57,
+      0xc0 | ((b.reg & 7) << 3) | (a.reg & 7)];
+  }
+  if (mn === "movq" && a.kind === "reg" && b.kind === "reg" &&
+      (a.xmm || b.xmm)) {
+    if (a.xmm && !b.xmm) { // movq %xmm, %gp
+      return [0x66, ...rex(true, a.reg, 0, b.reg), 0x0f, 0x7e,
+        0xc0 | ((a.reg & 7) << 3) | (b.reg & 7)];
+    }
+    if (!a.xmm && b.xmm) { // movq %gp, %xmm
+      return [0x66, ...rex(true, b.reg, 0, a.reg), 0x0f, 0x6e,
+        0xc0 | ((b.reg & 7) << 3) | (a.reg & 7)];
+    }
+    throw new Error("elf-x64: movq xmm to xmm unsupported");
+  }
+  if (mn === "cvtsi2sdq" && a.kind === "reg" && b.kind === "reg" && b.xmm) {
+    return [0xf2, ...rex(true, b.reg, 0, a.reg), 0x0f, 0x2a,
+      0xc0 | ((b.reg & 7) << 3) | (a.reg & 7)];
+  }
+  if (mn === "cvttsd2siq" && a.kind === "reg" && a.xmm &&
+      b.kind === "reg" && !b.xmm) {
+    return [0xf2, ...rex(true, b.reg, 0, a.reg), 0x0f, 0x2c,
+      0xc0 | ((b.reg & 7) << 3) | (a.reg & 7)];
   }
   if (mn === "movzbq" && a.kind === "reg" && b.kind === "reg") {
     return [...rex(true, b.reg, 0, a.reg), 0x0f, 0xb6,
@@ -158,6 +250,14 @@ function encode(mn: string, ops: Operand[], ctx: Ctx): number[] {
   }
   if (mn === "addb" && a.kind === "imm" && b.kind === "reg") {
     return [...rex(false, 0, 0, b.reg), 0x80, 0xc0 | (b.reg & 7), a.value & 0xff];
+  }
+  if (mn === "movl" && a.kind === "mem" && b.kind === "reg") {
+    const head = [...rex(false, b.reg, indexOf(a), regOf(a)), 0x8b];
+    return [...head, ...modrm(b.reg, a, ctx, head.length + 5)];
+  }
+  if (mn === "movl" && a.kind === "reg" && b.kind === "mem") {
+    const head = [...rex(false, a.reg, indexOf(b), regOf(b)), 0x89];
+    return [...head, ...modrm(a.reg, b, ctx, head.length + 5)];
   }
   if (mn === "movl" && a.kind === "reg" && b.kind === "reg") {
     return [...rex(false, a.reg, 0, b.reg), 0x89,
@@ -171,15 +271,28 @@ function encode(mn: string, ops: Operand[], ctx: Ctx): number[] {
     return [...rex(false, a.reg, 0, b.reg), 0x85,
       0xc0 | ((a.reg & 7) << 3) | (b.reg & 7)];
   }
-  if ((mn === "shlq" || mn === "shrq") && a.kind === "imm" && b.kind === "reg") {
+  if ((mn === "shlq" || mn === "shrq" || mn === "sarq") &&
+      a.kind === "imm" && b.kind === "reg") {
+    const ext = mn === "shlq" ? 4 : mn === "shrq" ? 5 : 7;
     return [...rex(true, 0, 0, b.reg), 0xc1,
-      0xc0 | ((mn === "shlq" ? 4 : 5) << 3) | (b.reg & 7), a.value & 0xff];
+      0xc0 | (ext << 3) | (b.reg & 7), a.value & 0xff];
   }
-  if ((mn === "incq" || mn === "decq" || mn === "negq" || mn === "divq") &&
-      a.kind === "reg") {
-    const ext = mn === "incq" ? 0 : mn === "decq" ? 1 : mn === "negq" ? 3 : 6;
+  if ((mn === "incq" || mn === "decq" || mn === "negq" || mn === "divq" ||
+       mn === "idivq") && a.kind === "reg") {
+    const ext = mn === "incq" ? 0 : mn === "decq" ? 1 : mn === "negq" ? 3 :
+      mn === "divq" ? 6 : 7;
     const op = mn === "incq" || mn === "decq" ? 0xff : 0xf7;
     return [...rex(true, 0, 0, a.reg), op, 0xc0 | (ext << 3) | (a.reg & 7)];
+  }
+  if ((mn === "incq" || mn === "decq") && a.kind === "mem") {
+    const ext = mn === "incq" ? 0 : 1;
+    const head = [...rex(true, 0, indexOf(a), regOf(a)), 0xff];
+    return [...head, ...modrm(ext, a, ctx, head.length + 5)];
+  }
+  if ((mn === "divq" || mn === "idivq" || mn === "negq") && a.kind === "mem") {
+    const ext = mn === "negq" ? 3 : mn === "divq" ? 6 : 7;
+    const head = [...rex(true, 0, indexOf(a), regOf(a)), 0xf7];
+    return [...head, ...modrm(ext, a, ctx, head.length + 5)];
   }
   if (mn === "imulq" && a.kind !== "imm" && b.kind === "reg") {
     const head = [...rex(true, b.reg, indexOf(a),
@@ -325,12 +438,16 @@ export function assembleElfX64(asm: string): Uint8Array {
     if (item.section !== "data") continue;
     if (item.align) dataPc = Math.ceil(dataPc / item.align) * item.align;
     if (item.quadLabel) {
-      const target = labels.get(item.quadLabel);
-      if (target === undefined) {
-        throw new Error(`elf-x64: .quad of unknown label ${item.quadLabel}`);
-      }
       const buf = new DataView(new ArrayBuffer(8));
-      buf.setBigUint64(0, BigInt(target), true);
+      if (/^-?[0-9]+$/u.test(item.quadLabel)) {
+        buf.setBigInt64(0, BigInt(item.quadLabel), true);
+      } else {
+        const target = labels.get(item.quadLabel);
+        if (target === undefined) {
+          throw new Error(`elf-x64: .quad of unknown label ${item.quadLabel}`);
+        }
+        buf.setBigUint64(0, BigInt(target), true);
+      }
       put(dataPc, [...new Uint8Array(buf.buffer)]);
       dataPc += 8;
     }

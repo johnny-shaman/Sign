@@ -22,10 +22,349 @@
 // stream order. The stream is an instruction sequence: opcode
 // plus operand, TTL/microcode shaped.
 
-export type Value = number | "void" | Value[];
+// Value shapes beyond Int/list (2026-12-24 subset extension,
+// semantics read from evaluate.ts): Float and Char are scalar
+// births of their own, a string is a List of chars held as
+// text, a structure carries (field-id, value) pairs in written
+// order (ids are interned by the emitter; the name itself is
+// not carried, so GETFIELD/PGET speak in ids), and a range is
+// the lazy descriptor (start, step op, param, end?, elem
+// birth) -- never materialized except where a slice/spread
+// asks for its terms, under the same 100001-term cap the
+// evaluator uses.
+export interface FloatValue { kind: "float"; value: number }
+export interface CharValue { kind: "char"; code: number }
+export interface StrValue { kind: "str"; text: string }
+export interface StructValue { kind: "struct"; fields: [number, Value][] }
+export interface RangeValue {
+  kind: "range"; start: number; op: string; param: number;
+  end?: number; elem: "int" | "char";
+}
+// Function values (2026-12-24 capture slice, semantics read
+// from evaluate.ts): a closure is a code name plus the cells
+// already bound to it -- captures first (a nested lambda's
+// environment, a point-free form's fixed side, a compose's
+// stages), then arguments fed by partial application. `$`
+// lifts a function to an address value that can travel (the
+// same code and bound cells, tag Addr); `@` lowers it back.
+// Capture through a list/structure cell rides a dynamic
+// (Cell) seat: the $/@ A/B ruling (force the principle in
+// capture too, or admit the one-word address carry) is not
+// decided, so the seat stays dynamic and named, never
+// silently typed.
+export interface FnValue { kind: "fn"; code: string; bound: Value[] }
+export interface AddrValue { kind: "addr"; code: string; bound: Value[] }
+export type Value = number | "void" | Value[] |
+  FloatValue | CharValue | StrValue | StructValue | RangeValue |
+  FnValue | AddrValue;
+
+/** What a definition's mouths are, for APPLY: `arity` mouths
+ *  after `captures` bound cells. `kind` decides whether a
+ *  sequence argument spreads over the mouths (R35): a plain
+ *  lambda of 2+ mouths and a bare two-argument point-free
+ *  spread a written/forced vessel; a seats lambda spreads
+ *  until a bracket seat; pattern/compose/point-free/fold/map
+ *  take the thing whole (a compose stage's own answer is
+ *  forced into the next stage inside its body). `seatMask`
+ *  bit i marks seat i as a bracket seat. */
+export interface FnInfo {
+  arity: number;
+  captures: number;
+  kind?: "plain" | "pattern" | "seats" | "compose" | "pf" |
+    "fold" | "map" | "range" | "identity";
+  seatMask?: number;
+}
 
 export interface Io {
-  log: number[];
+  // EMIT (#) writes once: an Int/Float logs as a number, a
+  // Char/Str as its text. Other kinds write nothing.
+  log: (number | string)[];
+}
+
+export const isCharCode = (n: number): boolean =>
+  Number.isInteger(n) && n >= 0 && n <= 0x10ffff &&
+  !(n >= 0xd800 && n <= 0xdfff);
+
+const isFloat = (v: Value): v is FloatValue =>
+  typeof v === "object" && !Array.isArray(v) && v.kind === "float";
+const isChar = (v: Value): v is CharValue =>
+  typeof v === "object" && !Array.isArray(v) && v.kind === "char";
+const isStr = (v: Value): v is StrValue =>
+  typeof v === "object" && !Array.isArray(v) && v.kind === "str";
+const isStruct = (v: Value): v is StructValue =>
+  typeof v === "object" && !Array.isArray(v) && v.kind === "struct";
+const isRange = (v: Value): v is RangeValue =>
+  typeof v === "object" && !Array.isArray(v) && v.kind === "range";
+const isFn = (v: Value): v is FnValue =>
+  typeof v === "object" && !Array.isArray(v) && v.kind === "fn";
+const isAddr = (v: Value): v is AddrValue =>
+  typeof v === "object" && !Array.isArray(v) && v.kind === "addr";
+
+/** A value as a JS number, for the float path: Ints and chars
+ *  (by code point) join the number family. */
+function numOf(v: Value): number | undefined {
+  if (typeof v === "number") return v;
+  if (isFloat(v)) return v.value;
+  if (isChar(v)) return v.code;
+  return undefined;
+}
+
+// ----------------------------------------------------------------
+// Ranges and vessels (shared readings for the word stream).
+const RANGE_CAP = 100001; // evaluator's materialization cap
+
+function rangeCrossed(r: RangeValue, term: number): boolean {
+  if (r.end === undefined) return false;
+  return r.end >= r.start ? term > r.end : term < r.end;
+}
+
+function rangeNext(r: RangeValue, cur: number): number | undefined {
+  let next: number;
+  switch (r.op) {
+    case "~":
+      next = cur + ((r.end as number) >= r.start ? 1 : -1); break;
+    case "~+": next = cur + r.param; break;
+    case "~-": next = cur - r.param; break;
+    case "~*": next = cur * r.param; break;
+    case "~/":
+      if (r.param === 0) return undefined;
+      next = Math.trunc(cur / r.param); break;
+    case "~^": {
+      if (r.param < 0) return undefined;
+      if (cur >= -1 && cur <= 1) {
+        if (cur === 0) return r.param === 0 ? 1 : 0;
+        if (cur === 1) return 1;
+        return r.param % 2 === 0 ? 1 : -1;
+      }
+      if (r.param > 64) return undefined; // certainly past 64-bit
+      next = cur ** r.param; break;
+    }
+    default: return undefined;
+  }
+  if (!Number.isFinite(next) || Math.abs(next) > 2 ** 63) return undefined;
+  if (r.elem === "char" && !isCharCode(next)) return undefined;
+  return next;
+}
+
+function rangeTerms(r: RangeValue, cap: number):
+  { terms: number[]; complete: boolean } {
+  const terms: number[] = [];
+  let cur = r.start;
+  for (;;) {
+    if (rangeCrossed(r, cur)) return { terms, complete: true };
+    terms.push(cur);
+    if (terms.length >= cap) return { terms, complete: false };
+    const next = rangeNext(r, cur);
+    if (next === undefined || next === cur) return { terms, complete: true };
+    cur = next;
+  }
+}
+
+const rangeTerm = (r: RangeValue, code: number): Value =>
+  r.elem === "char" ? { kind: "char", code } : code;
+
+function rangeTermAt(r: RangeValue, index: number): Value {
+  if (index >= 0) {
+    if (index > 1000000) return "void";
+    let cur = r.start;
+    for (let i = 0; ; i++) {
+      if (rangeCrossed(r, cur)) return "void";
+      if (i === index) return rangeTerm(r, cur);
+      const next = rangeNext(r, cur);
+      if (next === undefined || next === cur) return "void";
+      cur = next;
+    }
+  }
+  const { terms, complete } = rangeTerms(r, RANGE_CAP);
+  if (!complete) return "void";
+  const i = terms.length + index;
+  return i < 0 ? "void" : rangeTerm(r, terms[i] as number);
+}
+
+const RANGE_OPS = ["~", "~+", "~-", "~*", "~/", "~^"];
+
+/** RANGE word: op code into RANGE_OPS. `a ~ b` interval,
+ *  `a ~+ d` open progression, a following `~ end` caps, a
+ *  stepped op on a range re-steps it keeping its end. The
+ *  birth follows the start; the right side is read by code.
+ *  A !_ end does not kill the descriptor; a !_ step does. */
+function rangeMake(opCode: number, l: Value, r: Value): Value {
+  const op = RANGE_OPS[opCode] as string;
+  if (l === "void") return "void";
+  if (r === "void") {
+    if (op !== "~") return "void";
+    if (isRange(l)) return l;
+    if (isChar(l)) {
+      return { kind: "range", start: l.code, op: "~+", param: 1, elem: "char" };
+    }
+    if (typeof l === "number") {
+      return { kind: "range", start: l, op: "~+", param: 1, elem: "int" };
+    }
+    return "void";
+  }
+  const rc = typeof r === "number" ? r : isChar(r) ? r.code : undefined;
+  if (rc === undefined) return "void";
+  if (op === "~") {
+    if (isRange(l)) return { ...l, end: rc };
+    if (isChar(l)) {
+      return { kind: "range", start: l.code, op, param: 1, end: rc, elem: "char" };
+    }
+    if (typeof l === "number") {
+      return { kind: "range", start: l, op, param: 1, end: rc, elem: "int" };
+    }
+  } else {
+    if (isRange(l)) return { ...l, op, param: rc };
+    if (isChar(l)) {
+      return { kind: "range", start: l.code, op, param: rc, elem: "char" };
+    }
+    if (typeof l === "number") {
+      return { kind: "range", start: l, op, param: rc, elem: "int" };
+    }
+  }
+  return "void";
+}
+
+/** Positional get (R26): negative counts from the back, a
+ *  structure's positions are its fields in written order, a
+ *  scalar reads as a List of length 1, !_ as length 0. */
+function getAt(target: Value, index: number): Value {
+  const at = (length: number): number | undefined => {
+    const i = index < 0 ? length + index : index;
+    return i >= 0 && i < length ? i : undefined;
+  };
+  if (target === "void") return "void";
+  if (Array.isArray(target)) {
+    const i = at(target.length);
+    return i === undefined ? "void" : (target[i] as Value);
+  }
+  if (isStr(target)) {
+    const chars = [...target.text];
+    const i = at(chars.length);
+    return i === undefined ? "void"
+      : { kind: "char", code: (chars[i] as string).codePointAt(0) as number };
+  }
+  if (isStruct(target)) {
+    const i = at(target.fields.length);
+    return i === undefined ? "void" : (target.fields[i] as [number, Value])[1];
+  }
+  if (isRange(target)) return rangeTermAt(target, index);
+  // A function is not data: a get on it is !_ (its address
+  // reads as the scalar it is).
+  if (isFn(target)) return "void";
+  return at(1) === undefined ? "void" : target;
+}
+
+function sliceIndices(length: number, from: number, to: number | undefined):
+  number[] {
+  const norm = (p: number): number => (p < 0 ? length + p : p);
+  const start = norm(from);
+  if (start < 0 || start >= length) return [];
+  const end = to === undefined ? length - 1 : norm(to);
+  const step = end >= start ? 1 : -1;
+  const idx: number[] = [];
+  for (let i = start; i >= 0 && i < length; i += step) {
+    idx.push(i);
+    if (i === end) break;
+  }
+  return idx;
+}
+
+// Slice modes: 0 = [a ~ b] / a~ key (a string stays a string,
+// a length-1 slice is the element itself, an empty slice is
+// !_); 1 = [k] / ~k one-position vessel (a List gives a List
+// of one, a structure a structure of one field, a string the
+// char itself); 2 = pattern spread from a position: the
+// remaining vessel as one cell, never melted (the SNIR seat
+// reading -- a length-1 rest is still a vessel, an empty
+// rest the empty vessel; the evaluator's sequence collapse
+// is a value-level reading the seat does not take);
+// 3 = postfix ~ materialize (range/string become a sequence,
+// a structure and a scalar stand).
+function sliceValue(target: Value, from: number, to: number | undefined,
+                    mode: number): Value {
+  if (target === "void") return "void";
+  if (isStruct(target)) {
+    const idx = sliceIndices(target.fields.length, from, to);
+    if (idx.length === 0) return "void";
+    return { kind: "struct",
+      fields: idx.map((i) => target.fields[i] as [number, Value]) };
+  }
+  if (isRange(target)) {
+    const needFull = to === undefined || from < 0 || (to !== undefined && to < 0);
+    const cap = needFull ? RANGE_CAP : Math.max(from, to as number) + 1;
+    const { terms } = rangeTerms(target, cap);
+    const idx = sliceIndices(terms.length, from, to);
+    if (idx.length === 0) return mode === 2 ? [] : "void";
+    const items = idx.map((i) => rangeTerm(target, terms[i] as number));
+    return mode === 1 || mode === 2 ? items
+      : items.length === 1 ? (items[0] as Value) : items;
+  }
+  if (isStr(target)) {
+    const chars = [...target.text]
+      .map((c) => ({ kind: "char", code: c.codePointAt(0) as number }) as Value);
+    const idx = sliceIndices(chars.length, from, to);
+    if (idx.length === 0) return mode === 2 ? { kind: "str", text: "" } : "void";
+    const items = idx.map((i) => chars[i] as Value);
+    if ((mode === 0 && items.length > 1) || mode === 2) {
+      return { kind: "str",
+        text: items.map((c) => String.fromCodePoint((c as CharValue).code)).join("") };
+    }
+    return items.length === 1 ? (items[0] as Value) : items;
+  }
+  if (Array.isArray(target)) {
+    const idx = sliceIndices(target.length, from, to);
+    if (idx.length === 0) return mode === 2 ? [] : "void";
+    const items = idx.map((i) => target[i] as Value);
+    return mode === 1 || mode === 2 ? items
+      : items.length === 1 ? (items[0] as Value) : items;
+  }
+  if (isFn(target)) return mode === 2 ? [] : "void";
+  // A scalar reads as a List of length 1. A plain slice of a
+  // non-Int scalar has no reading in the evaluator.
+  if (mode === 0 && typeof target !== "number") return "void";
+  return sliceIndices(1, from, to).length === 0 ? "void" : target;
+}
+
+function headValue(v: Value): Value {
+  if (Array.isArray(v)) return v[0] ?? "void";
+  if (isStr(v) || isStruct(v) || isRange(v)) return getAt(v, 0);
+  return "void";
+}
+
+function tailValue(v: Value): Value {
+  if (Array.isArray(v)) return v.slice(1);
+  if (isStr(v)) {
+    const chars = [...v.text];
+    return chars.length === 0 ? "void"
+      : { kind: "str", text: chars.slice(1).join("") };
+  }
+  if (isStruct(v)) {
+    return v.fields.length === 0 ? "void"
+      : { kind: "struct", fields: v.fields.slice(1) };
+  }
+  if (isRange(v)) {
+    // The remaining terms as a sequence (the spread reading);
+    // an empty range's tail is the empty sequence.
+    const { terms, complete } = rangeTerms(v, RANGE_CAP);
+    if (!complete) return "void";
+    return terms.slice(1).map((t) => rangeTerm(v, t));
+  }
+  return "void";
+}
+
+function emptyValue(v: Value): Value {
+  if (Array.isArray(v)) return v.length === 0 ? 1 : 0;
+  if (isStr(v)) return v.text.length === 0 ? 1 : 0;
+  if (isStruct(v)) return v.fields.length === 0 ? 1 : 0;
+  if (isRange(v)) return rangeCrossed(v, v.start) ? 1 : 0;
+  return 0;
+}
+
+function emitValue(io: Io, v: Value): void {
+  if (typeof v === "number") io.log.push(v);
+  else if (isFloat(v)) io.log.push(v.value);
+  else if (isChar(v)) io.log.push(String.fromCodePoint(v.code));
+  else if (isStr(v)) io.log.push(v.text);
 }
 
 // ----------------------------------------------------------------
@@ -41,14 +380,142 @@ type Env = Map<string, Value>;
 type Defs = Map<string, Node>;
 
 function arith(op: string, a: Value, b: Value): Value {
-  // Survival law: 7 + !_ = 7.
-  if (a === "void") return b;
-  if (b === "void") return a;
-  if (typeof a !== "number" || typeof b !== "number") return "void";
-  if (op === "+") return a + b;
-  if (op === "-") return a - b;
-  if (op === "*") return a * b;
-  return "void";
+  // Surviving-side law (evaluate.ts V5): a !_ operand binds
+  // nothing, for every arithmetic op -- 7 + !_ = 7 - !_ =
+  // 7 * !_ = 7 / !_ = 7. (The first SNIR slice carried it on
+  // ADD only; the real evaluator does not.)
+  if (a === "void") return isFn(b) || isAddr(b) ? "void" : b;
+  if (b === "void") return isFn(a) || isAddr(a) ? "void" : a;
+  // A function at an operator site is !_ (V4: a leftover
+  // whole function at an evaluation site disappears), and
+  // an address beside a value operator is the carried !_:
+  // either way the surviving side stands.
+  if (isFn(a) || isAddr(a)) return isFn(b) || isAddr(b) ? "void" : b;
+  if (isFn(b) || isAddr(b)) return a;
+  if (isFloat(a) || isFloat(b)) {
+    // A float on either side lifts the operation to Float;
+    // Ints and chars join by value. No silent infinities or
+    // NaNs: the operation has no solution, answer !_.
+    const fa = numOf(a); const fb = numOf(b);
+    if (fa === undefined || fb === undefined) return "void";
+    let n: number;
+    if (op === "+") n = fa + fb;
+    else if (op === "-") n = fa - fb;
+    else if (op === "*") n = fa * fb;
+    else if (op === "/") { if (fb === 0) return "void"; n = fa / fb; }
+    else return "void";
+    return Number.isFinite(n) ? { kind: "float", value: n } : "void";
+  }
+  const na = numOf(a); const nb = numOf(b);
+  if (na === undefined || nb === undefined) return "void";
+  let n: number;
+  if (op === "+") n = na + nb;
+  else if (op === "-") n = na - nb;
+  else if (op === "*") n = na * nb;
+  else if (op === "/") {
+    if (nb === 0) return "void";
+    n = Math.trunc(na / nb); // truncates toward zero
+  } else return "void";
+  // Shifting one char by a number (+ or -) gives a char;
+  // every other combination gives a number.
+  if (isChar(a) !== isChar(b) && (op === "+" || op === "-")) {
+    return isCharCode(n) ? { kind: "char", code: n } : "void";
+  }
+  return n;
+}
+
+// Comparison kernels answer 1 / 0, or !_ where the two sides
+// have no common order (the witness form in the emitter turns
+// a !_ kernel into a !_ answer, never into the left side).
+function compareText(a: string, b: string): number {
+  const ca = [...a]; const cb = [...b];
+  for (let i = 0; i < Math.min(ca.length, cb.length); i++) {
+    const d = (ca[i] as string).codePointAt(0) as number -
+      ((cb[i] as string).codePointAt(0) as number);
+    if (d !== 0) return d;
+  }
+  return ca.length - cb.length;
+}
+
+function orderOf(a: Value, b: Value): number | undefined {
+  if (typeof a === "number" && typeof b === "number") {
+    return a < b ? -1 : a > b ? 1 : 0;
+  }
+  if (isChar(a) && isChar(b)) return a.code < b.code ? -1 : a.code > b.code ? 1 : 0;
+  if (isStr(a) && isStr(b)) return compareText(a.text, b.text);
+  if (isFloat(a) || isFloat(b)) {
+    const na = numOf(a); const nb = numOf(b);
+    if (na !== undefined && nb !== undefined) {
+      return na < nb ? -1 : na > nb ? 1 : 0;
+    }
+  }
+  return undefined; // e.g. Char beside Int: no order reading
+}
+
+/** `=` : by value within a family, identity over composites. */
+function equalByValue(a: Value, b: Value): boolean {
+  // A lifted function's identity is its address (R62): the
+  // same code with the same bound cells is the same one.
+  if (isAddr(a) && isAddr(b)) {
+    return a.code === b.code && a.bound.length === b.bound.length &&
+      a.bound.every((v, i) => deepEqual(v, b.bound[i] as Value));
+  }
+  if (isChar(a) && isChar(b)) return a.code === b.code;
+  if (isStr(a) && isStr(b)) return a.text === b.text;
+  if (isFloat(a) || isFloat(b)) {
+    const na = numOf(a); const nb = numOf(b);
+    return na !== undefined && nb !== undefined && na === nb;
+  }
+  const na = numOf(a); const nb = numOf(b);
+  if (na !== undefined && nb !== undefined) return na === nb;
+  return a === b; // same one: the identical vessel object
+}
+
+/** `==` : the entity's data being the same, nothing else.
+ *  Kind-strict (2.0 == 2 and \a == 97 do not hold), except a
+ *  string against a written-out char sequence. */
+function deepEqual(a: Value, b: Value): boolean {
+  if (typeof a === "number" && typeof b === "number") return a === b;
+  if (isFloat(a) && isFloat(b)) return a.value === b.value;
+  if (isChar(a) && isChar(b)) return a.code === b.code;
+  if (isStr(a) || isStr(b)) {
+    const chars = (v: Value): number[] | undefined =>
+      isStr(v) ? [...v.text].map((c) => c.codePointAt(0) as number)
+        : Array.isArray(v) && v.every(isChar)
+          ? v.map((c) => (c as CharValue).code) : undefined;
+    const ca = chars(a); const cb = chars(b);
+    return ca !== undefined && cb !== undefined &&
+      ca.length === cb.length && ca.every((c, i) => c === cb[i]);
+  }
+  if (Array.isArray(a) && Array.isArray(b)) {
+    return a.length === b.length &&
+      a.every((item, i) => deepEqual(item, b[i] as Value));
+  }
+  if (isStruct(a) && isStruct(b)) {
+    return a.fields.length === b.fields.length &&
+      a.fields.every((f, i) => {
+        const g = b.fields[i] as [number, Value];
+        return f[0] === g[0] && deepEqual(f[1], g[1]);
+      });
+  }
+  if (isRange(a) && isRange(b)) {
+    return a.elem === b.elem && a.start === b.start && a.op === b.op &&
+      a.param === b.param && a.end === b.end;
+  }
+  if (isAddr(a) && isAddr(b)) return equalByValue(a, b);
+  // Functions only as the same closure object; two closures
+  // of one code are two (evaluate: `inc == inc` is !_ --
+  // the site reading voids both sides before == is asked).
+  return false;
+}
+
+function compareKernel(op: string, a: Value, b: Value): Value {
+  if (a === "void" || b === "void") return "void";
+  if (op === "=") return equalByValue(a, b) ? 1 : 0;
+  if (op === "==") return deepEqual(a, b) ? 1 : 0;
+  const c = orderOf(a, b);
+  if (c === undefined) return "void";
+  return (op === "<" ? c < 0 : c <= 0) ? 1 : 0;
 }
 
 export function runLisp(
@@ -83,8 +550,7 @@ export function runLisp(
     const l = runLisp(node[2] as Node, defs, io, env);
     if (op === "'") { // get: rows ' 0
       const idx = runLisp(node[3] as Node, defs, io, env);
-      if (!Array.isArray(l) || typeof idx !== "number") return "void";
-      return l[idx] ?? "void";
+      return typeof idx === "number" ? getAt(l, idx) : "void";
     }
     if (op === "present") return l === "void" ? 0 : 1;
     const r = runLisp(node[3] as Node, defs, io, env);
@@ -105,7 +571,7 @@ export function runLisp(
   }
   if (tag === 12) {
     const v = runLisp(node[1] as Node, defs, io, env);
-    if (typeof v === "number") io.log.push(v);
+    emitValue(io, v);
     return v; // # returns the written value/address
   }
   return "void";
@@ -129,74 +595,448 @@ export function lispSize(node: unknown): number {
 
 // ----------------------------------------------------------------
 // Forth form
-// Word = [opcode, operand?]. A list is one stack cell.
+// Word = [opcode, operand?]. A vessel is one stack cell.
+// Vocabulary (2026-12-24 extensions in the later blocks):
+//   LIT VOID NIL LIST DUP SWAP DROP HEAD TAIL EMPTY
+//   ADD SUB MUL DIV LT LE EQ(=) DEQ(==) NEG
+//   PICK SLIDE PRESENT GET JMP JZ CALL RET HALT EMIT
+//   FLIT <float> CLIT <codepoint> STRMAKE <n char cells>
+//   STRUCT <n (id,value) pairs> GETFIELD <field id>
+//   PGET <index<<20 | field id>  pattern-seat element: a
+//     structure binds by field name, anything else by position
+//   RANGE <op code into ~ ~+ ~- ~* ~/ ~^>
+//   SLICE (target from to|void) GETONE (target at)
+//   SPREAD (target from) MAT (target)
+//   REST <index<<20 | idCount> (vessel id...) pattern spread:
+//     a structure's rest is its unused fields, anything else
+//     spreads from the position
+//   CLOSURE <name:nCaptures>  pop captures, push a function
+//     cell (code + bound cells); APPLY <mode> (fn arg):
+//     partial application binds one more cell, a full mouth
+//     row calls, surplus stacks behind the answer. Mode is
+//     the argument's spread reading (R35): 0 whole (a name,
+//     a get, a call result stands in the first seat),
+//     1 written vessel (spreads over plain mouths),
+//     2 force (a compose stage's answer spreads as it
+//     stands; a ~ spread term likewise)
+//   ADDR ($) FORCE (@) SITE (a leftover function at an
+//     evaluation site is !_) ISFN CHECKFN <identity name>
+//     (a compose stage: a function stands, !_ drops to the
+//     identity, anything else is !_ -- evaluate refuses a
+//     non-function stage by name; the word stream answers
+//     !_ and the emitter names statically-known cases)
+//   MAPAPPLY (fn arg)  map: apply to each item (a sequence's
+//     items, a string's chars, else the thing itself),
+//     !_ answers drop, one answer stands alone
+//   FOLDOP <op code into + - * / < <= > >= = ==>
+//   PFCMP <packed> (l r)  point-free / negation comparison
+//     witness: op<<3 | pointfree<<2 | missingRight<<1 | unit
+//   ROWSTEP <packed> (accList item)  one term onto a row
+//     (R47): vessel<<0 | bracketItem<<1 | spreadItem<<2 |
+//     spreadMode<<3 --
+//     an open mouth on top receives the term, !_ drops, a
+//     sequence term spreads into a bare row unless bracketed
+//   ROWFINISH <vessel>  collapse a row accumulator
+//   XORVAL (l r)  the ; edge: exactly one side a value
+//   PRODUCT <n>  the comma product (V4/R61): !_ factors
+//     drop, one standing factor stands, whole-function
+//     factors void together when 2+ stand
 export type Word = [string, (number | string)?];
 
 export interface ForthProgram {
   words: Word[];               // main stream, ends HALT
   defs: Map<string, Word[]>;   // each ends RET
+  /** Mouths per definition, for APPLY/CLOSURE. */
+  fns?: Map<string, FnInfo>;
 }
+
+const FOLD_OPS = ["+", "-", "*", "/", "<", "<=", ">", ">=", "=", "=="];
+const PFCMP_OPS = ["<", "<=", ">", ">=", "=", "==", "!=", "!=="];
 
 export function runForth(prog: ForthProgram, io: Io): Value {
   const stack: Value[] = [];
   const pop = (): Value => stack.pop() ?? "void";
-  // Explicit return stack: (words, pc). No environment, no
-  // closure allocation; recursion is a frame of two cells.
-  const frames: { words: Word[]; pc: number }[] =
-    [{ words: prog.words, pc: 0 }];
   let steps = 0;
-  while (frames.length > 0) {
-    if (++steps > 100000) return "void"; // named bound, cell only
-    const fr = frames[frames.length - 1] as { words: Word[]; pc: number };
-    const word = fr.words[fr.pc++];
-    if (!word) { frames.pop(); continue; }
-    const [op, arg] = word;
-    if (op === "LIT") stack.push(arg as number);
-    else if (op === "VOID") stack.push("void");
-    else if (op === "NIL") stack.push([]);
-    else if (op === "LIST") { // pop n cells -> one list cell
-      const n = arg as number;
-      stack.push(stack.splice(stack.length - n, n));
-    } else if (op === "DUP") stack.push(stack[stack.length - 1] ?? "void");
-    else if (op === "SWAP") {
-      const a = pop(); const b = pop(); stack.push(a, b);
-    } else if (op === "HEAD") {
-      const v = pop(); stack.push(Array.isArray(v) ? (v[0] ?? "void") : "void");
-    } else if (op === "TAIL") {
-      const v = pop(); stack.push(Array.isArray(v) ? v.slice(1) : "void");
-    } else if (op === "EMPTY") {
-      const v = pop(); stack.push(Array.isArray(v) && v.length === 0 ? 1 : 0);
-    } else if (op === "ADD") { const b = pop(); stack.push(arith("+", pop(), b)); }
-    else if (op === "SUB") { const b = pop(); const a = pop();
-      stack.push(typeof a === "number" && typeof b === "number" ? a - b : "void"); }
-    else if (op === "MUL") { const b = pop(); const a = pop();
-      stack.push(typeof a === "number" && typeof b === "number" ? a * b : "void"); }
-    else if (op === "LT") { const b = pop(); const a = pop();
-      stack.push(typeof a === "number" && typeof b === "number" ? (a < b ? 1 : 0) : "void"); }
-    else if (op === "EQ") { const b = pop(); const a = pop();
-      stack.push(typeof a === "number" && typeof b === "number" ? (a === b ? 1 : 0) : "void"); }
-    else if (op === "DROP") pop();
-    else if (op === "PICK") {
-      stack.push(stack[stack.length - 1 - (arg as number)] ?? "void"); }
-    else if (op === "SLIDE") { // keep top, drop n cells below it
-      const top = pop(); stack.splice(stack.length - (arg as number), arg as number);
-      stack.push(top); }
-    else if (op === "PRESENT") stack.push(pop() === "void" ? 0 : 1);
-    else if (op === "GET") { const idx = pop(); const v = pop();
-      stack.push(Array.isArray(v) && typeof idx === "number" ? (v[idx] ?? "void") : "void"); }
-    else if (op === "JMP") fr.pc = arg as number;
-    else if (op === "EMIT") { // # : write once, value stays
-      const v = stack[stack.length - 1];
-      if (typeof v === "number") io.log.push(v);
-    } else if (op === "JZ") { if (pop() === 0) fr.pc = arg as number; }
-    else if (op === "CALL") {
-      const body = prog.defs.get(arg as string);
-      if (!body) return "void";
-      frames.push({ words: body, pc: 0 });
-    } else if (op === "RET") frames.pop();
-    else if (op === "HALT") return pop();
-    else return "void";
+  const infoOf = (code: string, boundLen: number): FnInfo =>
+    prog.fns?.get(code) ?? { arity: 1, captures: boundLen };
+  const hasOpenMouth = (v: Value): boolean =>
+    isFn(v) && v.bound.length <
+      infoOf(v.code, v.bound.length).captures +
+      infoOf(v.code, v.bound.length).arity;
+
+  // Run one word stream to its RET/HALT on the shared stack.
+  // CALL and a full APPLY push a frame; MAPAPPLY/ROWSTEP and
+  // a spreading APPLY need an answer in hand, so they run
+  // the callee as a nested stream (applySync) -- the value
+  // stack is shared either way, locals ride it as cells.
+  function runStream(words: Word[]): void {
+    const frames: { words: Word[]; pc: number }[] = [{ words, pc: 0 }];
+    while (frames.length > 0) {
+      if (++steps > 1000000) return; // named bound, cell only
+      const fr = frames[frames.length - 1] as { words: Word[]; pc: number };
+      const word = fr.words[fr.pc++];
+      if (!word) { frames.pop(); continue; }
+      const [op, arg] = word;
+      if (op === "LIT") stack.push(arg as number);
+      else if (op === "FLIT") stack.push({ kind: "float", value: arg as number });
+      else if (op === "CLIT") stack.push({ kind: "char", code: arg as number });
+      else if (op === "VOID") stack.push("void");
+      else if (op === "NIL") stack.push([]);
+      else if (op === "LIST") { // pop n cells -> one list cell
+        const n = arg as number;
+        stack.push(stack.splice(stack.length - n, n));
+      } else if (op === "STRMAKE") { // pop n char cells -> one Str cell
+        const n = arg as number;
+        const items = stack.splice(stack.length - n, n);
+        stack.push(items.every(isChar)
+          ? { kind: "str",
+              text: items.map((c) => String.fromCodePoint((c as CharValue).code)).join("") }
+          : "void");
+      } else if (op === "STRUCT") {
+        // Pop n (field-id, value) pairs. A !_ field drops out;
+        // a structure whose fields are all !_ is !_ itself.
+        const n = arg as number;
+        const cells = stack.splice(stack.length - 2 * n, 2 * n);
+        const fields: [number, Value][] = [];
+        for (let i = 0; i < n; i++) {
+          const id = cells[2 * i] as Value;
+          const value = cells[2 * i + 1] as Value;
+          if (typeof id === "number" && value !== "void") fields.push([id, value]);
+        }
+        stack.push(fields.length === 0 ? "void" : { kind: "struct", fields });
+      } else if (op === "DUP") stack.push(stack[stack.length - 1] ?? "void");
+      else if (op === "SWAP") {
+        const a = pop(); const b = pop(); stack.push(a, b);
+      } else if (op === "HEAD") stack.push(headValue(pop()));
+      else if (op === "TAIL") stack.push(tailValue(pop()));
+      else if (op === "EMPTY") stack.push(emptyValue(pop()));
+      else if (op === "ADD" || op === "SUB" || op === "MUL" || op === "DIV") {
+        const b = pop();
+        stack.push(arith(
+          op === "ADD" ? "+" : op === "SUB" ? "-" : op === "MUL" ? "*" : "/",
+          pop(), b));
+      } else if (op === "LT" || op === "LE" || op === "EQ" || op === "DEQ") {
+        const b = pop();
+        stack.push(compareKernel(
+          op === "LT" ? "<" : op === "LE" ? "<=" : op === "EQ" ? "=" : "==",
+          pop(), b));
+      } else if (op === "NEG") {
+        const v = pop();
+        stack.push(typeof v === "number" ? -v
+          : isFloat(v) ? { kind: "float", value: -v.value }
+          : isChar(v) ? -v.code : "void");
+      } else if (op === "DROP") pop();
+      else if (op === "PICK") {
+        stack.push(stack[stack.length - 1 - (arg as number)] ?? "void"); }
+      else if (op === "SLIDE") { // keep top, drop n cells below it
+        const top = pop(); stack.splice(stack.length - (arg as number), arg as number);
+        stack.push(top); }
+      else if (op === "PRESENT") stack.push(pop() === "void" ? 0 : 1);
+      else if (op === "GET") { const idx = pop(); const v = pop();
+        stack.push(typeof idx === "number" ? getAt(v, idx) : "void"); }
+      else if (op === "GETFIELD") {
+        const v = pop();
+        stack.push(isStruct(v)
+          ? (v.fields.find(([id]) => id === (arg as number))?.[1] ?? "void")
+          : "void");
+      } else if (op === "PGET") {
+        const v = pop();
+        const packed = arg as number;
+        stack.push(isStruct(v)
+          ? (v.fields.find(([id]) => id === (packed & 0xfffff))?.[1] ?? "void")
+          : getAt(v, packed >> 20));
+      } else if (op === "RANGE") {
+        const r = pop(); stack.push(rangeMake(arg as number, pop(), r));
+      } else if (op === "SLICE") {
+        const to = pop(); const from = pop(); const v = pop();
+        stack.push(typeof from === "number" &&
+          (typeof to === "number" || to === "void")
+          ? sliceValue(v, from, to === "void" ? undefined : to, 0) : "void");
+      } else if (op === "GETONE") {
+        const at = pop(); const v = pop();
+        stack.push(typeof at === "number" ? sliceValue(v, at, at, 1) : "void");
+      } else if (op === "SPREAD") {
+        const from = pop(); const v = pop();
+        stack.push(typeof from === "number"
+          ? sliceValue(v, from, undefined, 2) : "void");
+      } else if (op === "REST") {
+        const packed = arg as number;
+        const idCount = packed & 0xfffff;
+        const ids = stack.splice(stack.length - idCount, idCount);
+        const v = pop();
+        stack.push(isStruct(v)
+          ? (v.fields.some(([id]) => !ids.includes(id))
+            ? { kind: "struct",
+                fields: v.fields.filter(([id]) => !ids.includes(id)) }
+            : "void")
+          : sliceValue(v, packed >> 20, undefined, 2));
+      } else if (op === "MAT") stack.push(sliceValue(pop(), 0, undefined, 3));
+      else if (op === "JMP") fr.pc = arg as number;
+      else if (op === "EMIT") { // # : write once, value stays
+        const v = stack[stack.length - 1];
+        if (v !== undefined) emitValue(io, v);
+      } else if (op === "JZ") { if (pop() === 0) fr.pc = arg as number; }
+      else if (op === "CALL") {
+        const body = prog.defs.get(arg as string);
+        if (!body) { stack.push("void"); continue; }
+        frames.push({ words: body, pc: 0 });
+      } else if (op === "CLOSURE") {
+        const text = arg as string;
+        const cut = text.lastIndexOf(":");
+        const code = text.slice(0, cut);
+        const n = Number(text.slice(cut + 1));
+        const bound = stack.splice(stack.length - n, n);
+        stack.push({ kind: "fn", code, bound });
+      } else if (op === "APPLY") {
+        const a = pop(); const f = pop();
+        const mode = arg as number;
+        // A full mouth row calls in place (a frame); anything
+        // else (partial, surplus, stacking, spread) answers
+        // through applySync and pushes its one cell.
+        if (isFn(f) && a !== "void" && !Array.isArray(a) &&
+            f.bound.length + 1 ===
+              infoOf(f.code, f.bound.length).captures +
+              infoOf(f.code, f.bound.length).arity &&
+            prog.defs.has(f.code)) {
+          for (const cell of f.bound) stack.push(cell);
+          stack.push(a);
+          frames.push({ words: prog.defs.get(f.code) as Word[], pc: 0 });
+        } else {
+          stack.push(applySync(f, a, mode));
+        }
+      } else if (op === "ADDR") {
+        const v = pop();
+        stack.push(isFn(v) ? { kind: "addr", code: v.code, bound: v.bound }
+          : isAddr(v) ? v : "void");
+      } else if (op === "FORCE") {
+        const v = pop();
+        stack.push(isAddr(v) ? { kind: "fn", code: v.code, bound: v.bound }
+          : "void");
+      } else if (op === "SITE") {
+        const v = pop();
+        stack.push(isFn(v) ? "void" : v);
+      } else if (op === "ISFN") stack.push(isFn(pop()) ? 1 : 0);
+      else if (op === "CHECKFN") {
+        // Operand "identity:voidFn": a !_ stage drops out of
+        // a composition (identity), a non-function stage
+        // voids the whole application (voidFn); evaluate
+        // refuses the latter by name (named boundary).
+        const v = pop();
+        const [idName, voidName] = (arg as string).split(":");
+        stack.push(isFn(v) ? v
+          : { kind: "fn",
+              code: (v === "void" ? idName : voidName) as string,
+              bound: [] });
+      } else if (op === "MAPAPPLY") {
+        const a = pop(); const f = pop();
+        const items = Array.isArray(a) ? a
+          : isStr(a) ? [...a.text].map((c) =>
+              ({ kind: "char", code: c.codePointAt(0) as number }) as Value)
+          : [a];
+        const mapped: Value[] = [];
+        for (const item of items) {
+          const v = applySync(f, item, 2);
+          if (v !== "void") mapped.push(v);
+        }
+        stack.push(mapped.length === 0 ? "void"
+          : mapped.length === 1 ? (mapped[0] as Value) : mapped);
+      } else if (op === "FOLDOP") {
+        stack.push(foldOp(FOLD_OPS[arg as number] as string, pop()));
+      } else if (op === "PFCMP") {
+        const r = pop(); const l = pop();
+        stack.push(pfCompare(arg as number, l, r));
+      } else if (op === "ROWSTEP") {
+        const item = pop();
+        const acc = pop();
+        stack.push(rowStep(Array.isArray(acc) ? acc : [], item, arg as number));
+      } else if (op === "ROWFINISH") {
+        const acc = pop();
+        stack.push(rowFinish(Array.isArray(acc) ? acc : [], (arg as number) === 1));
+      } else if (op === "XORVAL") {
+        const r = pop(); const l = pop();
+        if (l === "void") stack.push(r);
+        else if (r === "void") stack.push(l);
+        else {
+          const lValue = !isFn(l); const rValue = !isFn(r);
+          stack.push(lValue === rValue ? "void" : lValue ? l : r);
+        }
+      } else if (op === "PRODUCT") {
+        const n = arg as number;
+        const values = stack.splice(stack.length - n, n);
+        const factors = values.filter((v) => v !== "void");
+        if (factors.length <= 1) {
+          stack.push(factors[0] ?? "void");
+        } else {
+          const standing = factors.filter((v) => !isFn(v));
+          stack.push(standing.length === 0 ? "void"
+            : standing.length === 1 ? (standing[0] as Value) : standing);
+        }
+      } else if (op === "RET" || op === "HALT") frames.pop();
+      else { stack.push("void"); frames.pop(); }
+    }
   }
+
+  function foldOp(op: string, a: Value): Value {
+    const items = Array.isArray(a) ? a
+      : isStr(a) ? [...a.text].map((c) =>
+          ({ kind: "char", code: c.codePointAt(0) as number }) as Value)
+      : [a];
+    if (["+", "-", "*", "/"].includes(op)) {
+      let acc: Value = "void";
+      let started = false;
+      for (const item of items) {
+        if (!started) { acc = item; started = true; }
+        else acc = arith(op, acc, item);
+      }
+      return started ? acc : "void";
+    }
+    // Comparison fold (R31): min/max answer the extreme
+    // itself; =/== answer the common value (deep) or !_.
+    // A !_ term drops out.
+    let acc: Value | undefined;
+    for (const item of items) {
+      if (item === "void") continue;
+      if (acc === undefined) { acc = item; continue; }
+      if (op === "=" || op === "==") {
+        if (!deepEqual(acc, item)) return "void";
+      } else {
+        const c = orderOf(acc, item);
+        if (c === undefined) return "void"; // evaluate refuses by name
+        if ((op === "<" || op === "<=") ? c > 0 : c < 0) acc = item;
+      }
+    }
+    return acc ?? "void";
+  }
+
+  function pfCompare(packed: number, l: Value, r: Value): Value {
+    const op = PFCMP_OPS[packed >> 3] as string;
+    const pointfree = (packed & 4) !== 0;
+    const unit = (packed & 1) !== 0;
+    if (op === "!=" || op === "!==") {
+      // Infix operands are evaluation sites: a leftover
+      // function there is !_ before the question is asked.
+      if (!pointfree && isFn(l)) l = "void";
+      if (!pointfree && isFn(r)) r = "void";
+      // The surviving-side law: a !_ is strictly not equal
+      // to anything present.
+      if (l === "void" || r === "void") {
+        return l === "void" && r === "void" ? "void"
+          : l === "void" ? r : l;
+      }
+      if (op === "!==") return deepEqual(l, r) ? "void" : l;
+      if (pointfree && (typeof l !== "number" || typeof r !== "number")) {
+        return "void"; // evaluate refuses by name
+      }
+      return equalByValue(l, r) ? "void" : l;
+    }
+    if (l === "void" || r === "void") return "void";
+    if (op === "==") return deepEqual(l, r) ? l : "void";
+    if (pointfree) {
+      // A point-free order/= predicate reads Int only in the
+      // evaluator; anything else is refused there by name
+      // and answers !_ here (named boundary).
+      if (typeof l !== "number" || typeof r !== "number") return "void";
+      const holds = op === "<" ? l < r : op === "<=" ? l <= r
+        : op === ">" ? l > r : op === ">=" ? l >= r : l === r;
+      return holds ? (unit ? r : l) : "void";
+    }
+    return "void";
+  }
+
+  function rowStep(acc: Value[], item: Value, packed: number): Value[] {
+    const vessel = (packed & 1) !== 0;
+    const bracket = (packed & 2) !== 0;
+    const spread = (packed & 4) !== 0;
+    const mode = packed >> 3;
+    if (item === "void") return acc;
+    const top = acc[acc.length - 1];
+    if (top !== undefined && hasOpenMouth(top)) {
+      const result = applySync(top, item, mode);
+      const rest = acc.slice(0, -1);
+      if (result === "void") return rest;
+      if (!vessel && Array.isArray(result)) return [...rest, ...result];
+      return [...rest, result];
+    }
+    if (Array.isArray(item) && (spread || (!vessel && !bracket))) {
+      return [...acc, ...item.filter((v) => v !== "void")];
+    }
+    return [...acc, item];
+  }
+
+  function rowFinish(acc: Value[], vessel: boolean): Value {
+    const live = vessel
+      ? acc.filter((v) => v !== "void")
+      : acc.filter((v) => v !== "void" &&
+          !(hasOpenMouth(v) &&
+            acc.some((s) => !isFn(s) && s !== "void")));
+    if (live.length === 0) return "void";
+    return live.length === 1 ? (live[0] as Value) : live;
+  }
+
+  /** Apply one thing to a value, answering in hand. A !_ at
+   *  the mouth binds nothing; a !_ head lets the argument
+   *  stand; two values stack (surplus); a function binds,
+   *  calls, or -- fed a spreading vessel -- takes its items
+   *  mouth by mouth, surplus stacking behind the answer. */
+  function applySync(fn: Value, arg: Value, mode: number): Value {
+    if (arg === "void") return fn;
+    if (fn === "void") return arg;
+    if (!isFn(fn)) {
+      const items: Value[] = Array.isArray(fn) ? [...fn] : [fn];
+      if (Array.isArray(arg) && mode !== 1) items.push(...arg);
+      else items.push(arg);
+      const live = items.filter((v) => v !== "void");
+      return live.length === 0 ? "void"
+        : live.length === 1 ? (live[0] as Value) : live;
+    }
+    const info = infoOf(fn.code, fn.bound.length);
+    if (mode !== 0 && Array.isArray(arg) &&
+        fn.bound.length === info.captures && spreads(info, fn)) {
+      let current: Value = fn;
+      const items = [...arg];
+      while (items.length > 0) {
+        const item = items.shift() as Value;
+        if (item === "void") continue;
+        if (isFn(current) && hasOpenMouth(current)) {
+          current = applySync(current, item, 0);
+        } else {
+          // Surplus stacks behind the answer (R35).
+          const stacked: Value[] = Array.isArray(current)
+            ? [...current] : current === "void" ? [] : [current];
+          stacked.push(item, ...items.filter((v) => v !== "void"));
+          const live = stacked.filter((v) => v !== "void");
+          return live.length === 0 ? "void"
+            : live.length === 1 ? (live[0] as Value) : live;
+        }
+      }
+      return current;
+    }
+    if (fn.bound.length + 1 < info.captures + info.arity) {
+      return { kind: "fn", code: fn.code, bound: [...fn.bound, arg] };
+    }
+    const body = prog.defs.get(fn.code);
+    if (!body) return "void";
+    const base = stack.length;
+    for (const cell of fn.bound) stack.push(cell);
+    stack.push(arg);
+    runStream(body);
+    const result = stack.length > base ? pop() : "void";
+    stack.length = base;
+    return result;
+  }
+
+  function spreads(info: FnInfo, fn: FnValue): boolean {
+    const fed = fn.bound.length - info.captures;
+    if (info.kind === "seats") {
+      return info.arity - fed > 1 &&
+        ((info.seatMask ?? 0) & (1 << fed)) === 0;
+    }
+    if (info.kind === "range") return fed === 0;
+    return (info.kind === undefined || info.kind === "plain") &&
+      info.arity > 1 && fed === 0;
+  }
+
+  runStream(prog.words);
   return pop();
 }
 
@@ -205,10 +1045,14 @@ export function runForth(prog: ForthProgram, io: Io): Value {
 // A pin gives CALL its effect; without a pin the result is Cell
 // and downstream typed words report a named open seat instead
 // of silently asserting. This is the per-word assert grain.
-export type Seat = "Int" | "[Int ~Int]" | "Cell";
+export type Seat = "Int" | "Float" | "Char" | "Str" | "Struct" |
+  "Range" | "Fn" | "Addr" |
+  "[Int ~Int]" | "[Float ~Float]" | "[Char ~Char]" | "Cell";
 
 const EFFECTS: Record<string, { in: Seat[]; out: Seat[] }> = {
   LIT: { in: [], out: ["Int"] },
+  FLIT: { in: [], out: ["Float"] },
+  CLIT: { in: [], out: ["Char"] },
   VOID: { in: [], out: ["Cell"] },
   NIL: { in: [], out: ["[Int ~Int]"] },
   HEAD: { in: ["[Int ~Int]"], out: ["Int"] },
@@ -217,11 +1061,35 @@ const EFFECTS: Record<string, { in: Seat[]; out: Seat[] }> = {
   ADD: { in: ["Int", "Int"], out: ["Int"] },
   SUB: { in: ["Int", "Int"], out: ["Int"] },
   MUL: { in: ["Int", "Int"], out: ["Int"] },
+  DIV: { in: ["Int", "Int"], out: ["Int"] },
   LT: { in: ["Int", "Int"], out: ["Int"] },
+  LE: { in: ["Int", "Int"], out: ["Int"] },
   EQ: { in: ["Int", "Int"], out: ["Int"] },
+  DEQ: { in: ["Int", "Int"], out: ["Int"] },
+  NEG: { in: ["Int"], out: ["Int"] },
   PRESENT: { in: ["Cell"], out: ["Int"] },
   GET: { in: ["[Int ~Int]", "Int"], out: ["Int"] },
+  GETFIELD: { in: ["Struct"], out: ["Cell"] },
+  PGET: { in: ["Cell"], out: ["Cell"] },
+  RANGE: { in: ["Cell", "Cell"], out: ["Range"] },
+  SLICE: { in: ["Cell", "Int", "Cell"], out: ["Cell"] },
+  GETONE: { in: ["Cell", "Int"], out: ["Cell"] },
+  SPREAD: { in: ["Cell", "Int"], out: ["Cell"] },
+  REST: { in: ["Cell"], out: ["Cell"] },
+  MAT: { in: ["Cell"], out: ["Cell"] },
   EMIT: { in: ["Int"], out: ["Int"] },
+  APPLY: { in: ["Fn", "Cell"], out: ["Cell"] },
+  MAPAPPLY: { in: ["Fn", "Cell"], out: ["Cell"] },
+  ADDR: { in: ["Cell"], out: ["Addr"] },
+  FORCE: { in: ["Addr"], out: ["Fn"] },
+  SITE: { in: ["Cell"], out: ["Cell"] },
+  ISFN: { in: ["Cell"], out: ["Int"] },
+  CHECKFN: { in: ["Cell"], out: ["Fn"] },
+  FOLDOP: { in: ["Cell"], out: ["Cell"] },
+  PFCMP: { in: ["Cell", "Cell"], out: ["Cell"] },
+  ROWSTEP: { in: ["Cell", "Cell"], out: ["Cell"] },
+  ROWFINISH: { in: ["Cell"], out: ["Cell"] },
+  XORVAL: { in: ["Cell", "Cell"], out: ["Cell"] },
 };
 
 export interface PinCheck {
@@ -244,11 +1112,26 @@ export function checkForthPins(
       const a = stack.pop() ?? "Cell"; const b = stack.pop() ?? "Cell";
       stack.push(a, b); continue;
     }
-    if (op === "LIST") {
+    if (op === "LIST" || op === "STRMAKE") {
       const n = arg as number;
       const items = stack.splice(stack.length - n, n);
-      if (items.some((s) => s === "Cell")) open.push("LIST of open cell");
-      stack.push("[Int ~Int]"); continue;
+      if (items.some((s) => s === "Cell")) open.push(`${op} of open cell`);
+      stack.push(op === "STRMAKE" ? "Str"
+        : items.every((s) => s === "Float") && n > 0 ? "[Float ~Float]"
+        : items.every((s) => s === "Char") && n > 0 ? "[Char ~Char]"
+        : "[Int ~Int]");
+      continue;
+    }
+    if (op === "REST") {
+      const idCount = (arg as number) & 0xfffff;
+      stack.splice(stack.length - idCount - 1, idCount + 1);
+      stack.push("Cell"); continue;
+    }
+    if (op === "STRUCT") {
+      const n = arg as number;
+      const items = stack.splice(stack.length - 2 * n, 2 * n);
+      if (items.some((s) => s === "Cell")) open.push("STRUCT of open cell");
+      stack.push("Struct"); continue;
     }
     if (op === "JMP" || op === "DROP") {
       if (op === "DROP") stack.pop();
@@ -265,6 +1148,21 @@ export function checkForthPins(
     if (op === "JZ") {
       const got = stack.pop() ?? "Cell";
       if (!compat("Int", got)) open.push("JZ on non-Int");
+      continue;
+    }
+    if (op === "CLOSURE") {
+      const n = Number((arg as string).slice((arg as string).lastIndexOf(":") + 1));
+      const caps = stack.splice(stack.length - n, n);
+      if (caps.some((s) => s === "Cell" || s.startsWith("[") ||
+          s === "Struct" || s === "Str" || s === "Range")) {
+        open.push("CLOSURE capture on a dynamic seat ($/@ A/B ruling pending)");
+      }
+      stack.push("Fn");
+      continue;
+    }
+    if (op === "PRODUCT") {
+      stack.splice(stack.length - (arg as number), arg as number);
+      stack.push("Cell");
       continue;
     }
     const eff = op === "CALL"
