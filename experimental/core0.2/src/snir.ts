@@ -30,8 +30,8 @@
 // not carried, so GETFIELD/PGET speak in ids), and a range is
 // the lazy descriptor (start, step op, param, end?, elem
 // birth) -- never materialized except where a slice/spread
-// asks for its terms, under the same 100001-term cap the
-// evaluator uses.
+// asks for its terms, under the same materialization
+// bound the evaluator uses (RANGE_CAP below).
 export interface FloatValue { kind: "float"; value: number }
 export interface CharValue { kind: "char"; code: number }
 export interface StrValue { kind: "str"; text: string }
@@ -135,7 +135,8 @@ function numOf(v: Value): number | undefined {
 
 // ----------------------------------------------------------------
 // Ranges and vessels (shared readings for the word stream).
-const RANGE_CAP = 100001; // evaluator's materialization cap
+const RANGE_CAP = 100000; // evaluator's materialization bound, inclusive:
+                            // past it the answer is !_ in every route
 
 function rangeCrossed(r: RangeValue, term: number): boolean {
   if (r.end === undefined) return false;
@@ -177,9 +178,12 @@ function rangeTerms(r: RangeValue, cap: number):
   for (;;) {
     if (rangeCrossed(r, cur)) return { terms, complete: true };
     terms.push(cur);
-    if (terms.length >= cap) return { terms, complete: false };
     const next = rangeNext(r, cur);
     if (next === undefined || next === cur) return { terms, complete: true };
+    if (terms.length >= cap) {
+      // At the bound exactly, look one step (inclusive bound).
+      return { terms, complete: rangeCrossed(r, next) };
+    }
     cur = next;
   }
 }
@@ -314,10 +318,21 @@ function sliceValue(target: Value, from: number, to: number | undefined,
       fields: idx.map((i) => target.fields[i] as [number, Value]) };
   }
   if (isRange(target)) {
+    // Mode 1 past the position bound is !_ (termAt's bound).
+    if (mode === 1 && from > 1000000) return "void";
     const needFull = to === undefined || from < 0 || (to !== undefined && to < 0);
-    const cap = needFull ? RANGE_CAP : Math.max(from, to as number) + 1;
-    const { terms } = rangeTerms(target, cap);
+    // A slice key (mode 0) enumerates one sentinel term
+    // past the bound, as the evaluator does; spread/tail/
+    // materialize take the bound itself.
+    const cap = needFull ? (mode === 0 ? RANGE_CAP + 1 : RANGE_CAP)
+      : Math.min(Math.max(from, to as number),
+          Math.min(from, to as number) + RANGE_CAP) + 1;
+    const { terms, complete } = rangeTerms(target, cap);
+    // A slice needing the end, past the bound or open, is
+    // !_ -- never the truncated terms as the range.
+    if (needFull && !complete) return "void";
     const idx = sliceIndices(terms.length, from, to);
+    if (idx.length > RANGE_CAP) return "void";
     if (idx.length === 0) return mode === 2 ? [] : "void";
     const items = idx.map((i) => rangeTerm(target, terms[i] as number));
     return mode === 1 || mode === 2 ? items

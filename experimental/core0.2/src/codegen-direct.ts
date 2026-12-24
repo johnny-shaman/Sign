@@ -1959,8 +1959,6 @@ range_count:
 	testq %rax, %rax
 	jnz .Lrcount_complete
 	incq %rcx
-	cmpq %r13, %rcx
-	jae .Lrcount_cut
 	movq %r12, %rdi
 	movq %r14, %rsi
 	pushq %rcx
@@ -1970,8 +1968,21 @@ range_count:
 	jz .Lrcount_complete
 	cmpq %r14, %rax
 	je .Lrcount_complete
+	cmpq %r13, %rcx
+	jae .Lrcount_atcap
 	movq %rax, %r14
 	jmp .Lrcount_loop
+.Lrcount_atcap:
+	# At the bound exactly, look one step: a range ending
+	# here is complete (inclusive bound), a further term cuts.
+	movq %r12, %rdi
+	movq %rax, %rsi
+	pushq %rcx
+	call range_crossed
+	popq %rcx
+	testq %rax, %rax
+	jnz .Lrcount_complete
+	jmp .Lrcount_cut
 .Lrcount_complete:
 	movq %rcx, %rax
 	movl $1, %edx
@@ -2061,7 +2072,7 @@ range_term_at:
 	jmp .Lrterm_tag
 .Lrterm_neg:
 	movq %r12, %rdi
-	movq $100001, %rsi
+	movq $100000, %rsi
 	call range_count
 	testq %rdx, %rdx
 	jz .Lrterm_none
@@ -2636,24 +2647,53 @@ slice_cell:
 	movq $1, 0(%rsp)
 	jmp .Lslice_indices
 .Lslice_rangelen:
-	# cap: full walk when the key needs the end
+	# Materialization bound 100000 terms, inclusive
+	# (evaluate.ts RANGE_CAP): a slice needing the end,
+	# past the bound or open, is !_ -- never the truncated
+	# terms read as the range. 88(%rsp) = needs-full flag.
+	cmpl $1, %ebp
+	jne .Lslice_range_capcalc
+	cmpq $1000000, 64(%rsp)
+	jg .Lslice_void
+.Lslice_range_capcalc:
+	movq $1, 88(%rsp)
+	movq $100000, %r12
+	cmpl $0, %ebp
+	jne .Lslice_range_fullcap
 	movq $100001, %r12
+.Lslice_range_fullcap:
 	cmpq $0, 80(%rsp)
 	je .Lslice_rangecap
 	cmpq $0, 64(%rsp)
 	jl .Lslice_rangecap
 	cmpq $0, 72(%rsp)
 	jl .Lslice_rangecap
-	movq 64(%rsp), %r12
-	cmpq 72(%rsp), %r12
-	jge .Lslice_rangecap2
-	movq 72(%rsp), %r12
-.Lslice_rangecap2:
-	incq %r12
+	movq $0, 88(%rsp)
+	# Bounded: pull only as far as the result can stand,
+	# cap = min(max(from,to), min(from,to)+100000)+1.
+	movq 64(%rsp), %rax
+	movq 72(%rsp), %rcx
+	cmpq %rcx, %rax
+	jge .Lslice_range_mm
+	movq %rax, %rdx
+	movq %rcx, %rax
+	movq %rdx, %rcx
+.Lslice_range_mm:
+	addq $100000, %rcx
+	cmpq %rcx, %rax
+	jle .Lslice_range_capset
+	movq %rcx, %rax
+.Lslice_range_capset:
+	leaq 1(%rax), %r12
 .Lslice_rangecap:
 	movq 48(%rsp), %rdi
 	movq %r12, %rsi
 	call range_count
+	cmpq $0, 88(%rsp)
+	je .Lslice_range_store
+	testq %rdx, %rdx
+	jz .Lslice_void
+.Lslice_range_store:
 	movq %rax, 0(%rsp)
 	leaq 1(%rax), %rdi
 	shlq $3, %rdi
@@ -2709,6 +2749,11 @@ slice_cell:
 .Lslice_count2:
 	incq %rax
 	movq %rax, 32(%rsp)
+	cmpq $7, 56(%rsp)
+	jne .Lslice_shape
+	cmpq $100000, 32(%rsp)
+	jg .Lslice_void
+.Lslice_shape:
 	# result shape
 	cmpq $6, 56(%rsp)
 	je .Lslice_build_struct
@@ -5481,20 +5526,21 @@ loop:
   br i1 %crossed, label %complete, label %take
 take:
   %ncount0 = add i64 %count, 1
-  %cut = icmp sge i64 %ncount0, %cap
-  br i1 %cut, label %cutdone, label %step0
-step0:
   %nr = call %Next @range_next(ptr %obj, i64 %cur)
   %next = extractvalue %Next %nr, 0
   %ok = extractvalue %Next %nr, 1
   %same = icmp eq i64 %next, %cur
-  %stop = or i1 %same, %ok
-  %reallystop = xor i1 %stop, %ok
   br i1 %ok, label %stepcheck, label %complete2
 stepcheck:
-  br i1 %same, label %complete2, label %step
+  br i1 %same, label %complete2, label %atcap
+atcap:
+  %cut = icmp sge i64 %ncount0, %cap
+  br i1 %cut, label %lookahead, label %step
+lookahead:
+  %nextcrossed = call i1 @range_crossed(ptr %obj, i64 %next)
+  br i1 %nextcrossed, label %complete2, label %cutdone
 step:
-  %ncount = phi i64 [%ncount0, %stepcheck]
+  %ncount = phi i64 [%ncount0, %atcap]
   br label %loop
 complete:
   %r0 = insertvalue %Next undef, i64 %count, 0
@@ -5576,7 +5622,7 @@ found:
   %c = insertvalue %Cell %c0, i64 %tag, 1
   ret %Cell %c
 negidx:
-  %cr = call %Next @range_count(ptr %obj, i64 100001)
+  %cr = call %Next @range_count(ptr %obj, i64 100000)
   %count = extractvalue %Next %cr, 0
   %complete = extractvalue %Next %cr, 1
   br i1 %complete, label %negcheck, label %none
@@ -7182,6 +7228,11 @@ rangelen:
   %from = load i64, ptr %fromp
   %to = load i64, ptr %top
   %has = load i64, ptr %hasp
+  %ism1r = icmp eq i64 %mode, 1
+  %frombig = icmp sgt i64 %from, 1000000
+  %mode1big = and i1 %ism1r, %frombig
+  br i1 %mode1big, label %void, label %rangelen2
+rangelen2:
   %nohas = icmp eq i64 %has, 0
   %fromneg = icmp slt i64 %from, 0
   %toneg = icmp slt i64 %to, 0
@@ -7189,10 +7240,21 @@ rangelen:
   %full = or i1 %full0, %toneg
   %maxft = icmp sgt i64 %from, %to
   %maxv = select i1 %maxft, i64 %from, i64 %to
-  %capneed = add i64 %maxv, 1
-  %cap = select i1 %full, i64 100001, i64 %capneed
+  %minv = select i1 %maxft, i64 %to, i64 %from
+  %boundv = add i64 %minv, 100000
+  %capclamp = icmp sgt i64 %maxv, %boundv
+  %capmax = select i1 %capclamp, i64 %boundv, i64 %maxv
+  %capneed = add i64 %capmax, 1
+  %ism0r = icmp eq i64 %mode, 0
+  %fullcap = select i1 %ism0r, i64 100001, i64 100000
+  %cap = select i1 %full, i64 %fullcap, i64 %capneed
   %robj = inttoptr i64 %tv to ptr
   %cr = call %Next @range_count(ptr %robj, i64 %cap)
+  %rcomplete = extractvalue %Next %cr, 1
+  %notcomplete = xor i1 %rcomplete, true
+  %cutfull = and i1 %full, %notcomplete
+  br i1 %cutfull, label %void, label %rangestore
+rangestore:
   %rlen = extractvalue %Next %cr, 0
   store i64 %rlen, ptr %lenp
   %rlen1 = add i64 %rlen, 1
@@ -7233,6 +7295,11 @@ lastcalc:
   %span = select i1 %spanneg, i64 %spanabs, i64 %span0
   %count = add i64 %span, 1
   %ttag = load i64, ptr %ttp
+  %isrange7 = icmp eq i64 %ttag, 7
+  %toobig = icmp sgt i64 %count, 100000
+  %rangebig = and i1 %isrange7, %toobig
+  br i1 %rangebig, label %void, label %shape0
+shape0:
   %isinttag = icmp eq i64 %ttag, 1
   %isfloattag = icmp eq i64 %ttag, 3
   %ischartag = icmp eq i64 %ttag, 5
@@ -7271,7 +7338,7 @@ single:
   call void @push(i64 %ev, i64 %et)
   ret void
 buildstruct:
-  %rtag = phi i64 [6, %lastcalc]
+  %rtag = phi i64 [6, %shape0]
   br label %build
 buildseq:
   %ism0b = icmp eq i64 %mode, 0

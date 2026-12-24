@@ -328,3 +328,70 @@ test("llvm list walk: rest is a view, sum 1..40000 stands", () => {
     }
   }
 });
+
+// Range materialization bound (2026-12-25): a range asked
+// for its terms whole stands up to 100000 terms inclusive
+// in every route; past it -- or open -- the answer is !_
+// (empty stdout, exit 0), never a truncated sequence read
+// as the range. Before this, [+] [1 ~ 200000]~ answered
+// 5000150001 (the first 100001 terms) on the compiled
+// routes while the interpreter answered !_, and exactly
+// 100001 stood compiled but not in the interpreter: the
+// cap was a sentinel whose complete flag the slice path
+// ignored. Whether the bound is a semantic limit or only
+// a resource limit is a ruling still open (named); this
+// aligns every route to the interpreter's existing
+// reading and decides nothing about the value. A bounded
+// slice pulls only its result and stands past the bound
+// when the result fits, and a slice key of a 100001-term
+// range whose result fits stands as it did.
+test("range cap: 1..100000 stands, past it is !_ everywhere", () => {
+  const dir = mkdtempSync(join(tmpdir(), "snir-range-cap-"));
+  const hasClang = spawnSync("clang", ["--version"],
+    { encoding: "utf8" }).status === 0;
+  const cells: [string, string, string][] = [
+    ["sum100000", "main: [+] [1 ~ 100000]~", "5000050000\n"],
+    ["sum100001", "main: [+] [1 ~ 100001]~", ""],
+    ["sum200000", "main: [+] [1 ~ 200000]~", ""],
+    ["open-mat", "main: [+] [1 ~+ 1]~", ""],
+    ["neg-get", "main: [1 ~ 100000] ' -1", "100000\n"],
+    ["neg-get-past", "main: [1 ~ 200000] ' -1", ""],
+    ["neg-slice", "main: ([1 ~ 100001] ' -10~) ' 0", "99992\n"],
+    ["neg-slice-past", "main: ([1 ~ 200000] ' -10~) ' 0", ""],
+    ["slice-1-of-100001",
+      "main: ([1 ~ 100001] ' 1~) ' -1", "100001\n"],
+    ["slice-bounded-past",
+      "main: ([1 ~ 200000] ' [0 ~ 150000]) ' -1", ""],
+    ["slice-bounded-far",
+      "main: ([1 ~ 200000] ' [150000 ~ 150010]) ' 0",
+      "150001\n"],
+    ["slice-open-full", "main: ([1 ~+ 1] ' 5~) ' 0", ""],
+  ];
+  for (const [tag, src, want] of cells) {
+    const { prog, open } = emitSnir(src, new Set(),
+      { preevaluate: false });
+    assert.deepEqual(open, [], tag);
+    const io = { log: [] as (number | string)[] };
+    runForth(prog, io);
+    assert.equal(io.log.length === 0 ? "" : io.log[0] + "\n",
+      want, `forth ${tag}`);
+    const elfPath = join(dir, tag);
+    writeFileSync(elfPath,
+      assembleElfX64(emitX64(prog, new Map()).text));
+    chmodSync(elfPath, 0o755);
+    const direct = spawnSync(elfPath, [], { encoding: "utf8" });
+    assert.equal(direct.status, 0, `direct ${tag} exit`);
+    assert.equal(direct.stdout, want, `direct ${tag}`);
+    if (hasClang) {
+      const llPath = join(dir, tag + ".ll");
+      const lPath = join(dir, tag + "-llvm");
+      writeFileSync(llPath, emitLlvm(prog, new Map()).text);
+      const cc = spawnSync("clang", ["-O2", llPath, "-o", lPath],
+        { encoding: "utf8" });
+      assert.equal(cc.status, 0, `clang ${tag}: ${cc.stderr}`);
+      const llvm = spawnSync(lPath, [], { encoding: "utf8" });
+      assert.equal(llvm.status, 0, `llvm ${tag} exit`);
+      assert.equal(llvm.stdout, want, `llvm ${tag}`);
+    }
+  }
+});

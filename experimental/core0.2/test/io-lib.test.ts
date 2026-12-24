@@ -331,9 +331,11 @@ test("partial preeval: say over a known part, IO order kept", () => {
   runForth(starved.prog, starvedLog);
   assert.deepEqual(starvedLog.log, [6765, 6765]);
 
-  // The range cap's truncated answer is never baked, and
-  // its cap-shaped !_ is not baked over the runtime
-  // reading either: the RANGE/MAT stream stands, named.
+  // Past the range materialization bound (100000 terms)
+  // the answer is !_ in every route, and its cap-shaped
+  // absence is not baked over the runtime reading either:
+  // the RANGE/MAT stream stands, named. Inside the bound
+  // the same shape answers truly (1..100000 below).
   const capped = emitSnir(
     "io@~\nmain: say ([+] [1 ~ 200000]~)\n",
     new Set(), { imports });
@@ -348,6 +350,9 @@ test("partial preeval: say over a known part, IO order kept", () => {
   assert.ok(!cappedWords.some(
     (w) => w[0] === "LIT" && w[1] === 5000150001),
     JSON.stringify(cappedWords));
+  const inside = emitSnir("main: [+] [1 ~ 100000]~");
+  assert.deepEqual(inside.preevaluated,
+    [{ name: "main", answer: "5000050000" }]);
 });
 
 test("partial preeval: known part beside an ask seat, native agree", () => {
