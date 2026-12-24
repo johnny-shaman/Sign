@@ -654,3 +654,36 @@ test("product spread keeps its factor; vessel levels agree", () => {
   assert.equal(interp(sum + "main: sum [1, ~[2 3]]"), "6");
   assert.equal(interp(fS + "main: f [[3 3] [2 2] [1 1]]"), "7");
 });
+
+// Label collision (2026-12-25, found by Shinichi): f's
+// block 12 and f_12's entry were both def_f_12, so
+// f 9 answered 1010 for 11. Labels now carry the name
+// length (def_1_f_12 vs def_4_f_12), injective.
+test("definition labels are injective: f and f_12", () => {
+  const src = "f: x?\n\tx < 10: f (x + 1) + 1\n\tx\n" +
+    "f_12: x? x + 1000\nmain: f 9";
+  const { prog, open } = emitSnir(src, new Set(),
+    { preevaluate: false });
+  assert.deepEqual(open, []);
+  const io = { log: [] as number[] };
+  runForth(prog, io);
+  assert.deepEqual(io.log, [11], "forth");
+  const dir = mkdtempSync(join(tmpdir(), "snir-label-"));
+  const elfPath = join(dir, "label");
+  writeFileSync(elfPath,
+    assembleElfX64(emitX64(prog, new Map()).text));
+  chmodSync(elfPath, 0o755);
+  const direct = spawnSync(elfPath, [], { encoding: "utf8" });
+  assert.equal(direct.stdout, "11\n", "direct");
+  if (spawnSync("clang", ["--version"],
+    { encoding: "utf8" }).status === 0) {
+    const llPath = join(dir, "label.ll");
+    const lPath = join(dir, "label-llvm");
+    writeFileSync(llPath, emitLlvm(prog, new Map()).text);
+    const cc = spawnSync("clang", ["-O3", llPath, "-o", lPath],
+      { encoding: "utf8" });
+    assert.equal(cc.status, 0, `clang: ${cc.stderr}`);
+    const llvm = spawnSync(lPath, [], { encoding: "utf8" });
+    assert.equal(llvm.stdout, "11\n", "llvm");
+  }
+});

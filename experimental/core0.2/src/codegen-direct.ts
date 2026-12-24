@@ -34,6 +34,14 @@
 // kernels answer !_ where the sides have no common order.
 
 import type { FnInfo, ForthProgram, Seat, Word } from "./snir.js";
+// Definition labels carry the name length first, so the
+// encoding is injective: f's block 12 (def_1_f_12) can
+// never be f_12's entry (def_4_f_12). Without it the two
+// were one label and f 9 answered 1010 for 11 -- a silent
+// wrong answer found by Shinichi (2026-12-25).
+const defLabel = (name: string): string =>
+  `def_${name.length}_${name}`;
+
 
 // Local seat extension: list-of-lists, known-void, and
 // witness seats (a proven kind joined with known void).
@@ -756,7 +764,7 @@ export function emitX64(
       } else if (op === "XORVAL") {
         lines.push("\tcall xorval_cell");
       } else if (op === "CALL") {
-        lines.push(`\tcall def_${arg as string}`);
+        lines.push(`\tcall ${defLabel(arg as string)}`);
       } else if (op === "RET") {
         if (isDef) lines.push("\tdecq %rbp");
         lines.push("\tret");
@@ -772,18 +780,18 @@ export function emitX64(
   };
   emitStream(main, "main", false);
   for (const [name, stream] of defs) {
-    lines.push(`def_${name}:`,
+    lines.push(`${defLabel(name)}:`,
       "\tincq %rbp",
       "\tcmpq $100000, %rbp",
       "\tja depth_overflow",
       ...vstackCheck);
-    emitStream(stream, `def_${name}`, true);
+    emitStream(stream, defLabel(name), true);
   }
   // fn_table entry: code ptr, arity, captures, kind, seatMask.
   lines.push("\t.data", "fn_table:");
   for (const name of defs.keys()) {
     const info = prog.fns?.get(name);
-    lines.push(`\t.quad def_${name}`,
+    lines.push(`\t.quad ${defLabel(name)}`,
       `\t.quad ${info?.arity ?? 0}`,
       `\t.quad ${info?.captures ?? 0}`,
       `\t.quad ${KIND_CODE[info?.kind ?? "plain"] ?? 0}`,
@@ -4936,7 +4944,7 @@ export function emitLlvm(
   const lines: string[] = [LLVM_RUNTIME];
   const entries = [...defs.keys()].map((name) => {
     const info = prog.fns?.get(name);
-    return `[5 x i64] [i64 ptrtoint (ptr @def_${name} to i64), ` +
+    return `[5 x i64] [i64 ptrtoint (ptr @${defLabel(name)} to i64), ` +
       `i64 ${info?.arity ?? 0}, i64 ${info?.captures ?? 0}, ` +
       `i64 ${KIND_CODE[info?.kind ?? "plain"] ?? 0}, ` +
       `i64 ${info?.seatMask ?? 0}]`;
@@ -5051,7 +5059,7 @@ export function emitLlvm(
       } else if (op === "PRODUCT") {
         lines.push(`  call void @product_cell(i64 ${arg as number})`);
       } else if (op === "XORVAL") lines.push("  call void @xorval_cell()");
-      else if (op === "CALL") lines.push(`  call void @def_${arg as string}()`);
+      else if (op === "CALL") lines.push(`  call void @${defLabel(arg as string)}()`);
       else if (op === "RET") {
         if (!isMain) {
           lines.push(
@@ -5109,17 +5117,17 @@ export function emitLlvm(
   emitStream(main, "main", true);
   lines.push("}");
   for (const [name, stream] of defs) {
-    lines.push(`define internal void @def_${name}() {`,
+    lines.push(`define internal void @${defLabel(name)}() {`,
       "entry:",
       "  %depth = load i64, ptr @call_depth",
       "  %depth1 = add i64 %depth, 1",
       "  store i64 %depth1, ptr @call_depth",
       "  %toodeep = icmp ugt i64 %depth1, 100000",
-      `  br i1 %toodeep, label %depth_overflow, label %def_${name}_0`,
+      `  br i1 %toodeep, label %depth_overflow, label %${defLabel(name)}_0`,
       "depth_overflow:",
       "  call void @exit(i32 99)",
       "  unreachable");
-    emitStream(stream, `def_${name}`, false);
+    emitStream(stream, defLabel(name), false);
     lines.push("}");
   }
   const c = counts([main, ...defs.values()]);
