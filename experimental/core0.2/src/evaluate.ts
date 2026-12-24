@@ -966,7 +966,17 @@ class Evaluator {
       return true;
     }
     if (value.type === "void") return false; // a !_ term drops at the mouth / out of the row (V3)
-    if (!vessel && value.type === "seq" && item.type !== "bracket") stack.push(...value.items);
+    // A ~ spread term spreads its sequence into the row
+    // even in a vessel: [1 ~[2 3]] is the flat list, where
+    // the product [1, ~[2 3]] keeps [2 3] as one factor.
+    // Without this the vessel nested the spread and only
+    // the singleton-rest collapse made walks look flat.
+    const spread = item.type === "marked" && item.marks.length === 1 &&
+      (item.marks[0] === "~" || item.marks[0] === "_~");
+    if (spread && value.type === "fn") return false; // spreading the empty vessel [] (the identity) adds no element
+    if (value.type === "seq" && (spread || (!vessel && item.type !== "bracket"))) stack.push(...value.items);
+    else if (spread && value.type === "str") stack.push(...charsOf(value.text));
+    else if (spread && value.type === "pview") stack.push(...pviewItems(value));
     else stack.push(value);
     return false;
   }
@@ -2987,7 +2997,7 @@ class Evaluator {
       const fa = numOf(l);
       const fb = numOf(r);
       if (fa === undefined || fb === undefined) {
-        throw new SignNotYetError(line, "arithmetic over a sequence or function (computation over a sequence is by folds and maps, R31)");
+        return VOID; // a sequence/structure operand has no arithmetic reading: !_ (folds/maps compute over a vessel, R31), as the word stream answers -- never a melted element
       }
       let n: number;
       switch (op) {
@@ -3014,7 +3024,7 @@ class Evaluator {
     const a = l.type === "int" || l.type === "uint" ? l.value : l.type === "char" ? BigInt(l.code) : undefined;
     const b = r.type === "int" || r.type === "uint" ? r.value : r.type === "char" ? BigInt(r.code) : undefined;
     if (a === undefined || b === undefined) {
-      throw new SignNotYetError(line, "arithmetic over a sequence or function (computation over a sequence is by folds and maps, R31)");
+      return VOID; // a sequence/structure operand has no arithmetic reading: !_ (folds/maps compute over a vessel, R31), as the word stream answers -- never a melted element
     }
     if (l.type === "uint" || r.type === "uint") {
       // A UInt on either side moves the operation into the ring

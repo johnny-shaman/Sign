@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { emitLlvm, emitX64 } from "../src/codegen-direct.js";
+import { evaluateProgram, printValue } from "../src/evaluate.js";
 import { assembleElfX64 } from "../src/elf-x64.js";
 import { runForth } from "../src/snir.js";
 import { emitSnir, snirPinsFromSt } from "../src/snir-emit.js";
@@ -568,4 +569,88 @@ test("recursive build consumed: head and sum stand, no segfault", () => {
     assert.equal(llvm.status, 0, "llvm bench exit");
     assert.equal(llvm.stdout, "25050000\n", "llvm bench");
   }
+});
+
+// Product + spread / vessel 段 (2026-12-25): [1, ~[2 3]]
+// is a product of two factors, [2 3] kept whole as one
+// element -- not the flat list [1 ~[2 3]] walks as. The
+// interpreter melted it three ways (a ~ spread term
+// nested in a vessel row, a singleton pattern rest
+// collapsed to its element, arithmetic over a sequence
+// refused by name where the word stream answers !_),
+// A list of vessels recounted its last vessel. The
+// remaining product/struct-literal melt is the named
+// PF/OP singleton-collapse divergence, ruling waiting:
+// fixing it in the interpreter alone breaks the
+// selfhost propositions written against the collapse.
+test("product spread keeps its factor; vessel levels agree", () => {
+  const dir = mkdtempSync(join(tmpdir(), "snir-product-spread-"));
+  const hasClang = spawnSync("clang", ["--version"],
+    { encoding: "utf8" }).status === 0;
+  const routes = (src: string, tag: string) => {
+    const { prog, open } = emitSnir(src, new Set(),
+      { preevaluate: false });
+    assert.deepEqual(open, [], tag);
+    const io = { log: [] as number[] };
+    runForth(prog, io);
+    const elfPath = join(dir, tag);
+    writeFileSync(elfPath,
+      assembleElfX64(emitX64(prog, new Map()).text));
+    chmodSync(elfPath, 0o755);
+    const direct = spawnSync(elfPath, [], { encoding: "utf8" });
+    let llvm: { status: number | null; stdout: string } | undefined;
+    if (hasClang) {
+      const llPath = join(dir, tag + ".ll");
+      const lPath = join(dir, tag + "-llvm");
+      writeFileSync(llPath, emitLlvm(prog, new Map()).text);
+      const cc = spawnSync("clang", ["-O3", llPath, "-o", lPath],
+        { encoding: "utf8" });
+      assert.equal(cc.status, 0, `clang ${tag}: ${cc.stderr}`);
+      llvm = spawnSync(lPath, [], { encoding: "utf8" });
+    }
+    return { forth: io.log, direct, llvm };
+  };
+  const sum = "sum: [x ~xs]?\n\txs ' 0: x + (sum xs)\n\tx\n";
+  const len = "len: [x ~xs]?\n\txs ' 0: 1 + (len xs)\n\t1\n";
+  const buildP = "build: n?\n\tn < 1: []\n\t[n, ~(build (n - 1))]\n";
+  const buildS = "build: n?\n\tn < 1: []\n" +
+    "\t[[n n] ~(build (n - 1))]\n";
+  const fS = "f: [x ~xs]?\n\txs ' 0: (x ' 0) + (f xs)\n\tx ' 0\n";
+  const cells: [string, string, number][] = [
+    ["len-prod", len + "main: len [1, ~[2 3]]", 2],
+    ["sum-prod", sum + "main: sum [1, ~[2 3]]", 1],
+    ["sum-coprod", sum + "main: sum [1 ~[2 3]]", 6],
+    ["build-prod-sum", buildP + sum + "main: sum (build 3)", 3],
+    ["build-prod-len", buildP + len + "main: len (build 3)", 2],
+    ["build-struct", buildS + fS + "main: f (build 3)", 7],
+    ["struct-literal", fS + "main: f [[3 3] [2 2] [1 1]]", 6],
+    ["head-double", "f: [x ~xs]? x ' 0\nmain: f [[2 3]]", 2],
+    ["guard-empty", "main: (1 < 2 & []) | 7", 7],
+  ];
+  for (const [tag, src, want] of cells) {
+    const r = routes(src, tag);
+    assert.deepEqual(r.forth, [want], `forth ${tag}`);
+    assert.equal(r.direct.status, 0, `direct ${tag} exit`);
+    assert.equal(r.direct.stdout, want + "\n", `direct ${tag}`);
+    if (r.llvm) {
+      assert.equal(r.llvm.status, 0, `llvm ${tag} exit`);
+      assert.equal(r.llvm.stdout, want + "\n", `llvm ${tag}`);
+    }
+  }
+  const interp = (src: string): string => {
+    const v = evaluateProgram(src).values.at(-1);
+    return v?.value ? printValue(v.value) : "!_";
+  };
+  // Interpreter agrees where the spread row and the
+  // sequence-arithmetic !_ were the root.
+  assert.equal(interp(sum + "main: sum [1 ~[2 3]]"), "6");
+  assert.equal(interp(buildS + fS + "main: f (build 3)"), "7");
+  assert.equal(interp("main: (1 < 2 & []) | 7"), "7");
+  // Named divergence (PF/OP singleton-collapse family,
+  // ruling waiting): the interpreter's pattern rest
+  // collapses a singleton to its element, so the product
+  // factor melts and it walks [1, ~[2 3]] flat (6),
+  // where the compiled seat keeps the factor (1 above).
+  assert.equal(interp(sum + "main: sum [1, ~[2 3]]"), "6");
+  assert.equal(interp(fS + "main: f [[3 3] [2 2] [1 1]]"), "7");
 });

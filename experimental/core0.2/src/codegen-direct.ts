@@ -2818,6 +2818,14 @@ slice_cell:
 	je .Lslice_build_seq
 	jmp .Lslice_single
 .Lslice_single:
+	cmpl $3, %ebp
+	jne .Lslice_single_m4
+	cmpq $2, 56(%rsp)
+	je .Lslice_build_seq
+	cmpq $11, 56(%rsp)
+	je .Lslice_build_seq
+	jmp .Lslice_single_elem
+.Lslice_single_m4:
 	cmpl $4, %ebp
 	je .Lslice_build_seq
 	cmpl $2, %ebp
@@ -7419,7 +7427,13 @@ checksingle:
   %isscalar = or i1 %isinttag, %isfloattag
   %isscalar2 = or i1 %isscalar, %ischartag
   %scalarspread = and i1 %ism2, %isscalar2
-  %vessel0 = or i1 %ism4, %ism2
+  %ism3c = icmp eq i64 %mode, 3
+  %islistc = icmp eq i64 %ttag, 2
+  %isviewc = icmp eq i64 %ttag, 11
+  %matlist = or i1 %islistc, %isviewc
+  %matkeep = and i1 %ism3c, %matlist
+  %vessel00 = or i1 %ism4, %ism2
+  %vessel0 = or i1 %vessel00, %matkeep
   %notscalarspread = xor i1 %scalarspread, true
   %vessel = and i1 %vessel0, %notscalarspread
   %singleok = and i1 %iscount1, %vessel

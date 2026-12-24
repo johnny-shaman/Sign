@@ -354,7 +354,10 @@ function sliceValue(target: Value, from: number, to: number | undefined,
     const idx = sliceIndices(target.length, from, to);
     if (idx.length === 0) return mode === 2 ? [] : "void";
     const items = idx.map((i) => target[i] as Value);
-    return mode === 1 || mode === 2 ? items
+    // Materialize (mode 3) of a list is the list: a
+    // one-vessel list [[1 1]] must not melt to [1 1]
+    // before a spread reads it.
+    return mode === 1 || mode === 2 || mode === 3 ? items
       : items.length === 1 ? (items[0] as Value) : items;
   }
   if (isFn(target)) return mode === 2 ? [] : "void";
