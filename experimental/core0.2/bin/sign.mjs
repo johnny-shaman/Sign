@@ -40,6 +40,9 @@ import { fileURLToPath } from "node:url";
 import { compileWithWorker } from "./sign-native.mjs";
 import { TARGETS } from "./wasm2llvm.mjs";
 import { metasignFor } from "./metasign.mjs";
+import { parsePinLibrary, carriedStLines, sourceHashOf } from "./typecarry.mjs";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const sha256 = (b) => createHash("sha256").update(b).digest("hex");
@@ -124,6 +127,25 @@ function main(argv) {
   if (llvm && mode !== "direct") {
     console.error("sign: --llvm is direct-mode only (named limit: --split/--cut phase files carry stage1 for bytes generation, not ir)");
     process.exit(2);
+  }
+  // Type carry: option.ms types.library pins are picked
+  // up automatically; fresh asserted pins ride as .st
+  // header lines, stale/open ones are named, never typed.
+  if (meta?.types?.library) {
+    const libPath = isAbsolute(meta.types.library) ? meta.types.library : join(metaDir, meta.types.library);
+    if (!existsSync(libPath)) { console.error(`sign: types.library not found ${libPath}`); process.exit(1); }
+    const pins = parsePinLibrary(readFileSync(libPath, "utf8"));
+    const snText = readFileSync(input, "utf8");
+    if (!stPath && input.endsWith(".sn")) { const cand = input.slice(0, -3) + ".st"; if (existsSync(cand)) stPath = cand; }
+    const stText = stPath && existsSync(stPath) ? readFileSync(stPath, "utf8") : "";
+    const { stLines, ledger } = carriedStLines(pins, meta.types, sourceHashOf(snText, stText));
+    if (!quiet) for (const l of ledger) console.error(`sign: ${l}`);
+    if (stLines.length) {
+      const dir = mkdtempSync(join(tmpdir(), "sign-typecarry-"));
+      const merged = join(dir, "carried.st");
+      writeFileSync(merged, `${stText}${stText && !stText.endsWith("\n") ? "\n" : ""}${stLines.join("\n")}\n`);
+      stPath = merged;
+    }
   }
   const worker = findWorker();
   out ??= join(dirname(input),

@@ -124,7 +124,7 @@ export function parseKind(text: string): AssertedKind {
 // An unknown field is a loud refusal, never ignored.
 
 const PIN_FIELDS = ["seat", "mouths", "tests", "arity", "covered",
-  "branchesClosed", "conflicted", "failingTest", "asserted", "reasons"];
+  "branchesClosed", "conflicted", "failingTest", "asserted", "reasons", "source"];
 
 function quoted(text: string): string {
   if (/[`\n\r]/u.test(text)) {
@@ -146,6 +146,7 @@ export function serializePinLibrary(pins: readonly StPin[]): string {
     lines.push(`\t\tconflicted: ${pin.conflicted}`);
     lines.push(`\t\tfailingTest: ${pin.failingTest}`);
     lines.push(`\t\tasserted: ${pin.asserted}`);
+    lines.push(`\t\tsource: ${quoted(pin.sourceHash)}`);
     lines.push(`\t\treasons: [${pin.openReasons.map(quoted).join(" ")}]`);
   }
   return `${lines.join("\n")}\n`;
@@ -193,6 +194,7 @@ export function parsePinLibrary(text: string): StPin[] {
       failingTest: bool("failingTest"),
       asserted: bool("asserted"),
       openReasons: unquoteList(cur["reasons"] as string, "reasons"),
+      sourceHash: unquoteList(`[${cur["source"]}]`, "source")[0] ?? "",
     });
     cur = undefined;
   };
@@ -236,6 +238,7 @@ export function headerFromPins(
   pins: readonly StPin[],
   option?: TypeCarryOption,
   unpinned: readonly string[] = [],
+  freshHash?: string,
 ): TypeCarryResult {
   const header = new Map<string, HeaderSig>();
   const ledger: string[] = [];
@@ -249,6 +252,10 @@ export function headerFromPins(
     }
     if (option?.scope !== undefined && !option.scope.includes(pin.name)) {
       ledger.push(`${pin.name}: outside option.ms types scope (carried untyped into AOT)`);
+      continue;
+    }
+    if (freshHash !== undefined && pin.sourceHash !== freshHash) {
+      ledger.push(`${pin.name}: stale pin (source changed since observation; carried untyped into AOT)`);
       continue;
     }
     if (!pin.asserted) {

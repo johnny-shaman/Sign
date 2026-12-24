@@ -127,3 +127,25 @@ test("typecarry: option.ms types field parses, merges child-wins, refuses unknow
   writeFileSync(join(child, "option.ms"), "#option:\n\ttypes:\n\t\tscope: [`f`]\n");
   assert.deepEqual(readMetasign(child).types, { library: "pins.ms", enable: true, scope: ["f"] });
 });
+
+test("typecarry: stale pin asserts nothing, named; fresh pin rides", async () => {
+  const st = "f [1 2 3] == 6\nf [4] == 4";
+  const r = runStTest(PATTERN_SN, st);
+  const pins = parsePinLibrary(serializePinLibrary(r.pins));
+  const { sourceHashOf } = await import("../src/sttest.js");
+  const fresh = headerFromPins(pins, { enable: true }, [], sourceHashOf(PATTERN_SN, st));
+  assert.equal(fresh.header.size, 1);
+  const stale = headerFromPins(pins, { enable: true }, [], sourceHashOf(PATTERN_SN + "\n", st));
+  assert.equal(stale.header.size, 0);
+  assert.ok(stale.ledger.some((l) => l.includes("f: stale pin")));
+  // Driver mirror agrees on hash and st lines.
+  const drv = await import(join(process.cwd(), "bin/typecarry.mjs"));
+  assert.equal(drv.sourceHashOf(PATTERN_SN, st), sourceHashOf(PATTERN_SN, st));
+  const carried = drv.carriedStLines(drv.parsePinLibrary(serializePinLibrary(r.pins)),
+    { enable: true, scope: ["f"] }, drv.sourceHashOf(PATTERN_SN, st));
+  assert.deepEqual(carried.stLines, ["f : [Int ~Int] -> Int"]);
+  const staleDrv = drv.carriedStLines(drv.parsePinLibrary(serializePinLibrary(r.pins)),
+    { enable: true }, drv.sourceHashOf(PATTERN_SN, st + "\n"));
+  assert.deepEqual(staleDrv.stLines, []);
+  assert.ok(staleDrv.ledger.some((l: string) => l.includes("stale pin")));
+});

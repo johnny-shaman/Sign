@@ -64,6 +64,8 @@ export interface StPin {
   readonly failingTest: boolean;
   readonly asserted: boolean;
   readonly openReasons: readonly string[];
+  /** Freshness stamp of the .sn/.st pair observed. */
+  readonly sourceHash: string;
 }
 
 export interface StTestResult {
@@ -179,6 +181,14 @@ function walk(tree: Tree, visit: (t: Tree) => void): void {
  * passes when its comparison answers a present value (V6:
  * holding gives a side, failing gives !_).
  */
+/** FNV-1a stamp shared with bin/typecarry.mjs. */
+export function sourceHashOf(sn: string, st: string): string {
+  let h = 0x811c9dc5;
+  const text = `${sn}\0${st}`;
+  for (let i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+  return h.toString(16).padStart(8, "0");
+}
+
 export function runStTest(snSource: string, stSource: string): StTestResult {
   const snRows = readProgram(snSource).rows;
   const defs = snRows.filter((r) => r.type === "define");
@@ -355,6 +365,7 @@ export function runStTest(snSource: string, stSource: string): StTestResult {
       ...(conflicted.has(name) ? ["tests pin conflicting seats (open)"] : []),
       ...(openReasons.get(name) ?? []),
     ],
+    sourceHash: sourceHashOf(snSource, stSource),
   }));
 
   return { tests, seats, coverage: { covered, uncovered, branchesClosed, branchesOpen }, ledger, aotHeader, pins };
