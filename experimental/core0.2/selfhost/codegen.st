@@ -1,6 +1,7 @@
 `codegen.st — codegen.sn の手書きテスト (人間が書く *.st、比較リテラル命題)`
 `bundle: tools+lexer+parser+codegen (@~ 行を除いて連結)。公式 bundle は 2026-12-24 の READ-FAIL 治療 (slice 後カンマ ' 1~, を後置 slice として読む) で TS parser を通り、命題は実行系に乗る`
 `バイト断片の符号化: 小さい i は積 [opcode, i]、中くらいは LEB の2バイト目まで`
+`リテラルの生まれ (2026-12-24): 文字は 0u、語は 0r / 0b、普通の数は普通の数。タグ・id・長さと、.sn が生成する符号/バイト列は普通の数のまま (期待側だけ prefix にすると生成側の Int 符号と一致しない)`
 byte 5 == [5]
 lg 5 == [32 5]
 lg 200 == [32 200 1]

@@ -1,470 +1,470 @@
 {
- "tools": {
-  "open": [
-   {
-    "text": "lenGo [1 2] 5 == 7",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "eqCons [97] [98] == 0",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "eqCons [97 98] [97 99] == 0",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "joinList [1 2] [3] == [1 2 3]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "joinList [1] [] == [1]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "find [[[97], 0], [[[98], 0], 0]] [98] == 2",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   }
-  ]
- },
- "lexer": {
-  "open": [
-   {
-    "text": "convChunk [65 66] 0 1 2 0 == [65, [66, 0]]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "convJoin [[[65, [66, 0]], [67], 0]] [0] == [65, [66, [67, [0]]]]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "convChunkF [65 66] 0 1 2 0 == [[65 66], 0]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "convJoinF [[[[65 66], 0], [67], 0]] [0] == [[65 66], [[67], [0]]]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "bkTailL bkEmpty == 0",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "(bkAt (bkPut bkEmpty 33 ([1, [97, 0]])) 33) == [[1, [97, 0]], 0]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "(bkAt (bkPutOuter bkEmpty 0 0 ([1, [97, 0]])) 0) == [[1, [97, 0]], 0]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "bkPutInner (bkAtOuter bkEmpty 0) 0 ([1, [97, 0]]) == [[[1, [97, 0]], 0], [0, [0, [0, [0, [0, [0, [0, 0]]]]]]]]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "findBk (bkPut bkEmpty 33 ([1, [97, 0]])) [97, 0] == 1",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "findBkIn ([[1, [97, 0]], 0]) ([97, 0]) == 1",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "bkEq ([1, [97, 0]]) ([97, 0]) == 1",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "eqConsP ([65, [66, 0]]) ([65, [67, 0]]) == 0",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "eqConsP ([65, [66, 0]]) ([66, [66, 0]]) == 0",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "lexGo [[[[5 0], 0]], [0], [0], 0, [43, 0]] == [[[[3 43], [[5 0], 0]]], [0], [0], 0, 0]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "lexDisp [[[[5 0], 0]], [0], [0], 0, [43, 0]] 43 == [[[[3 43], [[5 0], 0]]], [0], [0], 0, 0]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "lexBlank [[[[5 0], 0]], [0], [0], 0, 2, [43, 0]] == [[[[3 43], [[10 2], [[5 0], 0]]]], [0], [0], 0, 0]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "lexNl [[[[5 0], 0]], [0], [0], 0, 1, [43, 0]] == [[[[3 43], [[5 1], [[4 0], [[5 0], 0]]]]], [0], [0], 0, 0]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "lexStr [[[[5 0], 0]], [0], [0], 0, 0, [96, [43, 0]]] == [[[[3 43], [[5 0], 0]]], [0], [0], 0, 0]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "lexStrDone [[[[5 0], 0]], [0], [0], 0, [97, 0], [43, 0]] == [[[[3 43], [[5 0], 0]]], [0], [0], 0, 0]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "lexNum [[[[5 0], 0]], [0], [0], 0, 4, [50, [43, 0]]] == [[[[3 43], [[1 42], [[5 0], 0]]]], [0], [0], 0, 0]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "lexFloat [[[[5 0], 0]], [0], [0], 0, 1, 5, 1, [43, 0]] == [[[[3 43], [[9 1 5 1], [[5 0], 0]]]], [0], [0], 0, 0]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "lexZero [[[[5 0], 0]], [0], [0], 0, [48, [43, 0]]] == [[[[3 43], [[1 0], [[5 0], 0]]]], [0], [0], 0, 0]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "lexU [[[[5 0], 0]], [0], [0], 0, 65, 1, [43, 0]] == [[[[3 43], [[7 65], [[5 0], 0]]]], [0], [0], 0, 0]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "lexW [[[[5 0], 0]], [0], [0], 0, 0, 5, 16, 114, 1, [43, 0]] == [[[[3 43], [[8 5 0], [[5 0], 0]]]], [0], [0], 0, 0]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   }
-  ]
- },
- "parser": {
-  "open": [
-   {
-    "text": "buildSig [[5 0], [[2 5], [[3 58], [[2 6], [[3 63], [[2 6], [[4 0], [[0 0], 0]]]]]]]] == [[0 0], [[5 1], 0]]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "bgFst [[[[0 0], [[5 1], 0]]], 0] == [[0 0], [[5 1], 0]]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "buildSigMark [[0 0], 0] [[3 35], [[2 5], [[3 58], [[1 42], [[4 0], [[0 0], 0]]]]]] 1 == [[[5 0], [[0 0], 0]], 0]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "parseDef [[0 0], [[5 1], 0]] 0 0 [[2 5], [[3 58], [[2 6], [[3 63], [[2 6], [[4 0], [[5 0], [[0 0], 0]]]]]]]] == [[5, [0 6], [2 6]], [[[2, 6]], 0], [[5 0], [[0 0], 0]], 0]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "parseProgram [[0 0], [[5 1], 0]] 0 0 0 [[5 0], [[2 5], [[3 58], [[2 6], [[3 63], [[2 6], [[4 0], [[0 0], 0]]]]]]]] == [[[[5, [0 6], [2 6]], 0], [[0 0], [[5 1], 0]], [[[[2, 6]], 0], 0], 0, 0]]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "appendDef 0 [[5, [0], [1 42]]] == [[[5, [0], [1 42]]], 0]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "defComp 9 [[2 5], [[4 0], [[5 0], [[0 0], 0]]]] 0 [5, 0] 1 == [[[9, [0 -1], [4, 5, [[2, -1], 0]]], [[2, -1], 0], [[5 0], [[0 0], 0]], 0]]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "collectSeatsN 1 [[2 6], [[3 63], [[2 6], [[0 0], 0]]]] == [[0 6], [[[2, 6]], 0], [[2 6], [[0 0], 0]], 0]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "parsePattern 93 [[2 5], [[3 93], [[0 0], 0]]] == [[14, [[[2, 5]], 0]], [5, 0], [[0 0], 0], 0]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "parsePattern 93 [[3 126], [[2 5], [[3 93], [[0 0], 0]]]] == [[14, [[[13, 5]], 0]], [5, 0], [[0 0], 0], 0]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "pbSeats [[0 0], 0] [0] [[2, 6, 0], 0] 0 == [[[2, 6]], 0]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "defParamBlock [[0 0], 0] 5 [[4 0], [[5 2], [[2 6], [[4 0], [[5 1], [[3 63], [[1 42], [[4 0], [[5 0], [[0 0], 0]]]]]]]]]] 0 == [[5, [0 6], [1 42]], [[[2, 6]], 0], [[5 0], [[0 0], 0]], 0]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "parseParen [[0 0], 0] [0] [[1 42], [[3 41], [[0 0], 0]]] == [[15, [1 42]], [[0 0], 0], 0]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "buildSigDef [[0 0], 0] [[2 5], [[3 58], [[2 6], [[3 63], [[2 6], [[4 0], [[0 0], 0]]]]]]] [1 1 0] == [[[5 1], [[0 0], 0]], 0]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "(parseOne [[0 0], [[5 1], 0]] 0 0 0 [[5 0], [[2 5], [[3 58], [[2 6], [[3 63], [[2 6], [[4 0], [[0 0], 0]]]]]]]]) ' 0 == [[[5, [0 6], [2 6]], 0]]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "(parseOneGo [[0 0], 0] 0 0 0 [[[5, [0], [1 42]]], 0, 0, 0, 0]) ' 0 == [[[5, [0], [1 42]], 0]]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "(parseOneGoM [[0 0], 0] 0 0 0 [[5, [0], [1 42]]] 0 0) ' 0 == [[[5, [0], [1 42]], 0]]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "parseDefMark [[0 0], [[5 1], 0]] 0 0 [[2 5], [[3 58], [[2 6], [[3 63], [[2 6], [[4 0], [[5 0], [[0 0], 0]]]]]]]] 0 == [[5, [0 6], [2 6]], [[[2, 6]], 0], [[5 0], [[0 0], 0]], 0]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "parseDefGo [[0 0], [[5 1], 0]] 0 0 5 [[2 6], [[3 63], [[2 6], [[4 0], [[5 0], [[0 0], 0]]]]]] [1 1 0] 0 == [[5, [0 6], [2 6]], [[[2, 6]], 0], [[5 0], [[0 0], 0]], 0]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "parseDefComp [[0 0], [[5 1], 0]] [[5, [0 6], [2 6]], 0] [[[[2, 6]], 0], 0] 9 [[2 5], [[4 0], [[5 0], [[0 0], 0]]]] 0 [5, 0] == [[[9, [0 -1], [4, 5, [[2, -1], 0]]], [[2, -1], 0], [[5 0], [[0 0], 0]], 0]]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "compScalarNamesGo [[0 0], [[5 1], 0]] [[5, [0 6], [2 6]], 0] [[[[2, 6]], 0], 0] [5, [7, 0]] == 1",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "compScalarNameStep [[0 0], [[5 1], 0]] [[5, [0 6], [2 6]], 0] [[[[2, 6]], 0], 0] 5 [7, 0] == 1",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "collectSeatsGo [0] 0 1 [[2 6], [[3 63], [[2 6], [[0 0], 0]]]] == [[0 6], [[[2, 6]], 0], [[2 6], [[0 0], 0]], 0]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "parsePatternGo 93 0 0 [[2 5], [[3 93], [[0 0], 0]]] == [[14, [[[2, 5]], 0]], [5, 0], [[0 0], 0], 0]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "pbCollect [[0 0], 0] 5 0 [[3 63], [[1 42], [[4 0], [[5 0], [[0 0], 0]]]]] 2 [[2, 6, 0], 0] [0 6] == [[5, [0 6], [1 42]], [[[2, 6]], 0], [[5 0], [[0 0], 0]], 0]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "pbFinish [[0 0], 0] 5 0 [[2, 6, 0], 0] [0 6] [[1 42], [[4 0], [[5 0], [[0 0], 0]]]] == [[5, [0 6], [1 42]], [[[2, 6]], 0], [[5 0], [[0 0], 0]], 0]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "pbSeat [[0 0], 0] [0 6] [2, 6, 0] 0 0 == [[[2, 6]], 0]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "collectSeatsBr [0] 0 1 [[[14, [[[2, 6]], 0]]], [6, 0], [[3 63], [[2 6], [[0 0], 0]]], 0] == [[0 6], [[[14, [[[2, 6]], 0]]], 0], [[2 6], [[0 0], 0]], 0]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "parsePatternNest 93 0 0 [[[14, [[[2, 6]], 0]]], [6, 0], [[3 93], [[0 0], 0]], 0] == [[14, [[[14, [[[2, 6]], 0]]], 0]], [6, 0], [[0 0], 0], 0]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "pbCollectNext [[0 0], 0] 5 0 [[2 6], [[4 0], [[5 1], [[3 63], [[1 42], [[4 0], [[5 0], [[0 0], 0]]]]]]]] 2 [[2, 6, 0], 0] [0 6] == [[5, [0 6], [1 42]], [[[2, 6]], 0], [[5 0], [[0 0], 0]], 0]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "pbFinishGo [[0 0], 0] 5 0 [[2, 6, 0], 0] [0 6] [[[1 42]], [[4 0], [[5 0], [[0 0], 0]]], 0] == [[5, [0 6], [1 42]], [[[2, 6]], 0], [[5 0], [[0 0], 0]], 0]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "pbSeatDefault [[0 0], 0] [0 6] [28, 6, [[1 42], [[0 0], 0]]] 0 0 [[[1 42]], [[0 0], 0], 0] == [[[28, 6, [1 42]]], 0]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "defFunBlock [[0 0], [[5 1], 0]] 5 [0 6] [[[2, 6]], 0] [[[[12, [2 6]]], 0], [[5 0], [[0 0], 0]], 0] 0 == [[5, [0 6], [10, [[12, [2 6]], 0]]], [[[2, 6]], 0], [[5 0], [[0 0], 0]], 0]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "pbCollectNextGo [[0 0], 0] 5 0 2 [[2, 6, 0], 0] [0 6] [[5 1], [[3 63], [[1 42], [[4 0], [[5 0], [[0 0], 0]]]]]] == [[5, [0 6], [1 42]], [[[2, 6]], 0], [[5 0], [[0 0], 0]], 0]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "pbCollectBracket [[0 0], 0] 5 0 [[3 91], [[2 6], [[3 93], [[4 0], [[5 1], [[3 63], [[1 42], [[4 0], [[5 0], [[0 0], 0]]]]]]]]]] 2 0 [0] [[[14, [[[2, 6]], 0]]], [6, 0], [[4 0], [[5 1], [[3 63], [[1 42], [[4 0], [[5 0], [[0 0], 0]]]]]]], 0] == [[5, [0 6], [1 42]], [[[14, [[[2, 6]], 0]]], 0], [[5 0], [[0 0], 0]], 0]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   }
-  ]
- },
- "interp": {
-  "open": [
-   {
-    "text": "((eqItems [[0 1] [0 2]] [[0 1] [0 3]]) | 7) == 7",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "(lkEnv (bindPat [[0 5]] [[0 42]] [2]) 5) == [0 42]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "applyVal [4 [[0 5]] [2 5] [2]] [1 [0 42]] [2] == [0 42]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "getItem [[0 1] [0 2]] 1 == [0 2]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "ev [6 [[1 1] [1 2]]] [2] [2] == [1 [0 1] [0 2]]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "ev [11 [[1 1] [1 2]]] [2] [2] == [1 [0 1] [0 2]]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "ev [10 [[[0] [1 42]]]] [2] [2] == [0 42]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "evItems [[1 1] [1 2]] [2] [2] == [[0 1] [0 2]]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "evBlock [[[0] [1 42]]] [2] [2] == [0 42]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "birthsOf [[1 10] [1 20]] == [1 1]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "runSt [2] [[4 16 [1 42] [1 42]]] == [[1 [0 42] [0 1]]]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   }
-  ]
- },
- "front": {
-  "open": [
-   {
-    "text": "sigPatch [[1 2], [[2 3], 0]] 2 5 == [[1, 2, -1, 0], [[2, 5, -1, 0], 0]]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "segImport [[5 0], [[2 7], [[3 64], [[3 126], [[4 0], 0]]]]] [[97, 0], 0] == [[97, 0], 1, 0]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "sigWithSt [] [[0, 0, 0]] [] == 0",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "stage1Of [] [[97, 0], 0] [] 0 == [[0, 0, 0, 0, 0, 0], [[97, 0], 0], 0]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "segImportGo [[5 0], [[2 7], [[3 64], [[3 126], [[4 0], 0]]]]] [[97, 0], 0] 2 == [[97, 0], 1, 0]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "segImportMid [[5 0], [[2 7], [[3 64], [[3 126], [[4 0], 0]]]]] [[97, 0], 0] == [[97, 0], 1, 0]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "segImportEnd [[5 0], [[2 7], [[3 64], [[3 126], [[4 0], 0]]]]] [[97, 0], 0] == [[97, 0], 1, 0]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "segImportTail [[5 0], [[2 7], [[3 64], [[3 126], [[4 0], 0]]]]] [[97, 0], 0] [[4 0], 0] == [[97, 0], 1, 0]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "sigEntries [[1 2], [[2 3], 0]] [2, 0] 0 == [[2, 3, -1, 0], 0]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "collectRefs [[2 7], [[3 64], 0]] [[97, 0], 0] 0 == 0",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "ensureAll [] [] [[97, 0], 0] [] [] [] [] [] == [0, [[97, 0], 0], 0, 0, 0, 0, 0]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "renameDefs [[1 [0] [2 5]], 0] [[5, 105], 0] == [[1, [0], [2, 105]], 0]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "renameArgs [0] [[[2 5]], 0] [[5, 105], 0] == [[[2, 105]], 0]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "renameRows [0] [[[12 [2 5]]], 0] [[5, 105], 0] == [[[12 [2, 105]]], 0]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "expandRefs [[2 7], 0] [] [[97, 0], 0] [] 0 [] [] [] [] [] == [0, 0, 0, [[2 7], 0], [[97, 0], 0], 0]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "stopSeg [[2 7], [[3 58], [[1 5], 0]]] == [[2 7], [[3 58], [[1 1], [[3 60], [[1 0], [[4 0], 0]]]]]]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "pullAt [[2 7], [[3 64], [[2 8], [[3 64], 0]]]] [] [[97, 0], 0] == -1",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "defIdByCodes [[1 [0] [1 5]], 0] [[97, 0], 0] [97, 0] == 1",
-    "reason": "not yet (interpret-not-yet): arithmetic over a sequence or function (computation over a sequence is by folds and maps, R31)"
-   }
-  ]
- },
- "phaseio": {
-  "open": [
-   {
-    "text": "mgChunkAt [[[[10 20 30]], 0]] 0 == [10 20 30]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   }
-  ]
- },
- "type": {
-  "open": [
-   {
-    "text": "tyPinAdd 10 [1, 0] [11, 0] [] == []",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "tyOf [2 10] [[10, [6, 0]], 0] [] == [6, 0]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "tyDec 42 == [52, [50, 0]]",
-    "reason": "not yet (interpret-not-yet): an ordering comparison over a sequence has no reading (V6)"
-   },
-   {
-    "text": "tyWidth [[[1 [0] [1 5]], [0]], 0] [] [[97, 0], 0] == 1",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "tyDefType [[1 [0 10] [2 10]], [[2, 10], 0]] [] == [4, [0, 0], [0, 0]]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "tyPinWalk [1 5] [] [10, 0] [] == []",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "tyOfSliceB [18 [2 10] [1 0] [1 5]] [[10, [3, [[1, 0], 0]]], 0] [] == [3, [[1, 0], 0]]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   }
-  ]
- },
- "codegen": {
-  "open": [
-   {
-    "text": "stA 0 0 == [33 57 33 86]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   }
-  ]
- },
- "llvm": {
-  "open": [
-   {
-    "text": "ir == [0]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   }
-  ]
- },
- "main": {
-  "open": [
-   {
-    "text": "bytes == [0 97 115 109 1 0 0 0]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "bytesNF == [0 97 115 109 1 0 0 0]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   },
-   {
-    "text": "stage1Go [[0] [0] 0] == [0]",
-    "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-   }
-  ]
- }
+  "tools": {
+    "open": [
+      {
+        "text": "lenGo [1 2] 5 == 7",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "eqCons [0u61] [0u62] == 0",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "eqCons [0u61 0u62] [0u61 0u63] == 0",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "joinList [1 2] [3] == [1 2 3]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "joinList [1] [] == [1]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "find [[[0u61], 0], [[[0u62], 0], 0]] [0u62] == 2",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      }
+    ]
+  },
+  "lexer": {
+    "open": [
+      {
+        "text": "convChunk [0u41 0u42] 0 1 2 0 == [0u41, [0u42, 0]]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "convJoin [[[0u41, [0u42, 0]], [0u43], 0]] [0] == [0u41, [0u42, [0u43, [0]]]]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "convChunkF [0u41 0u42] 0 1 2 0 == [[0u41 0u42], 0]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "convJoinF [[[[0u41 0u42], 0], [0u43], 0]] [0] == [[0u41 0u42], [[0u43], [0]]]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "bkTailL bkEmpty == 0",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "(bkAt (bkPut bkEmpty 33 ([1, [97, 0]])) 33) == [[1, [97, 0]], 0]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "(bkAt (bkPutOuter bkEmpty 0 0 ([1, [97, 0]])) 0) == [[1, [97, 0]], 0]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "bkPutInner (bkAtOuter bkEmpty 0) 0 ([1, [97, 0]]) == [[[1, [97, 0]], 0], [0, [0, [0, [0, [0, [0, [0, 0]]]]]]]]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "findBk (bkPut bkEmpty 33 ([1, [0u61, 0]])) [0u61, 0] == 1",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "findBkIn ([[1, [0u61, 0]], 0]) ([0u61, 0]) == 1",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "bkEq ([1, [0u61, 0]]) ([0u61, 0]) == 1",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "eqConsP ([0u41, [0u42, 0]]) ([0u41, [0u43, 0]]) == 0",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "eqConsP ([0u41, [0u42, 0]]) ([0u42, [0u42, 0]]) == 0",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "lexGo [[[[5 0], 0]], [0], [0], 0, [43, 0]] == [[[[3 43], [[5 0], 0]]], [0], [0], 0, 0]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "lexDisp [[[[5 0], 0]], [0], [0], 0, [43, 0]] 43 == [[[[3 43], [[5 0], 0]]], [0], [0], 0, 0]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "lexBlank [[[[5 0], 0]], [0], [0], 0, 2, [43, 0]] == [[[[3 43], [[10 2], [[5 0], 0]]]], [0], [0], 0, 0]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "lexNl [[[[5 0], 0]], [0], [0], 0, 1, [43, 0]] == [[[[3 43], [[5 1], [[4 0], [[5 0], 0]]]]], [0], [0], 0, 0]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "lexStr [[[[5 0], 0]], [0], [0], 0, 0, [96, [43, 0]]] == [[[[3 43], [[5 0], 0]]], [0], [0], 0, 0]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "lexStrDone [[[[5 0], 0]], [0], [0], 0, [97, 0], [43, 0]] == [[[[3 43], [[5 0], 0]]], [0], [0], 0, 0]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "lexNum [[[[5 0], 0]], [0], [0], 0, 4, [50, [43, 0]]] == [[[[3 43], [[1 42], [[5 0], 0]]]], [0], [0], 0, 0]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "lexFloat [[[[5 0], 0]], [0], [0], 0, 1, 5, 1, [43, 0]] == [[[[3 43], [[9 1 5 1], [[5 0], 0]]]], [0], [0], 0, 0]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "lexZero [[[[5 0], 0]], [0], [0], 0, [48, [43, 0]]] == [[[[3 43], [[1 0], [[5 0], 0]]]], [0], [0], 0, 0]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "lexU [[[[5 0], 0]], [0], [0], 0, 65, 1, [43, 0]] == [[[[3 43], [[7 65], [[5 0], 0]]]], [0], [0], 0, 0]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "lexW [[[[5 0], 0]], [0], [0], 0, 0, 5, 16, 114, 1, [43, 0]] == [[[[3 43], [[8 5 0], [[5 0], 0]]]], [0], [0], 0, 0]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      }
+    ]
+  },
+  "parser": {
+    "open": [
+      {
+        "text": "buildSig [[5 0], [[2 5], [[3 58], [[2 6], [[3 63], [[2 6], [[4 0], [[0 0], 0]]]]]]]] == [[0 0], [[5 1], 0]]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "bgFst [[[[0 0], [[5 1], 0]]], 0] == [[0 0], [[5 1], 0]]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "buildSigMark [[0 0], 0] [[3 35], [[2 5], [[3 58], [[1 42], [[4 0], [[0 0], 0]]]]]] 1 == [[[5 0], [[0 0], 0]], 0]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "parseDef [[0 0], [[5 1], 0]] 0 0 [[2 5], [[3 58], [[2 6], [[3 63], [[2 6], [[4 0], [[5 0], [[0 0], 0]]]]]]]] == [[5, [0 6], [2 6]], [[[2, 6]], 0], [[5 0], [[0 0], 0]], 0]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "parseProgram [[0 0], [[5 1], 0]] 0 0 0 [[5 0], [[2 5], [[3 58], [[2 6], [[3 63], [[2 6], [[4 0], [[0 0], 0]]]]]]]] == [[[[5, [0 6], [2 6]], 0], [[0 0], [[5 1], 0]], [[[[2, 6]], 0], 0], 0, 0]]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "appendDef 0 [[5, [0], [1 42]]] == [[[5, [0], [1 42]]], 0]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "defComp 9 [[2 5], [[4 0], [[5 0], [[0 0], 0]]]] 0 [5, 0] 1 == [[[9, [0 -1], [4, 5, [[2, -1], 0]]], [[2, -1], 0], [[5 0], [[0 0], 0]], 0]]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "collectSeatsN 1 [[2 6], [[3 63], [[2 6], [[0 0], 0]]]] == [[0 6], [[[2, 6]], 0], [[2 6], [[0 0], 0]], 0]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "parsePattern 93 [[2 5], [[3 93], [[0 0], 0]]] == [[14, [[[2, 5]], 0]], [5, 0], [[0 0], 0], 0]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "parsePattern 93 [[3 126], [[2 5], [[3 93], [[0 0], 0]]]] == [[14, [[[13, 5]], 0]], [5, 0], [[0 0], 0], 0]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "pbSeats [[0 0], 0] [0] [[2, 6, 0], 0] 0 == [[[2, 6]], 0]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "defParamBlock [[0 0], 0] 5 [[4 0], [[5 2], [[2 6], [[4 0], [[5 1], [[3 63], [[1 42], [[4 0], [[5 0], [[0 0], 0]]]]]]]]]] 0 == [[5, [0 6], [1 42]], [[[2, 6]], 0], [[5 0], [[0 0], 0]], 0]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "parseParen [[0 0], 0] [0] [[1 42], [[3 41], [[0 0], 0]]] == [[15, [1 42]], [[0 0], 0], 0]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "buildSigDef [[0 0], 0] [[2 5], [[3 58], [[2 6], [[3 63], [[2 6], [[4 0], [[0 0], 0]]]]]]] [1 1 0] == [[[5 1], [[0 0], 0]], 0]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "(parseOne [[0 0], [[5 1], 0]] 0 0 0 [[5 0], [[2 5], [[3 58], [[2 6], [[3 63], [[2 6], [[4 0], [[0 0], 0]]]]]]]]) ' 0 == [[[5, [0 6], [2 6]], 0]]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "(parseOneGo [[0 0], 0] 0 0 0 [[[5, [0], [1 42]]], 0, 0, 0, 0]) ' 0 == [[[5, [0], [1 42]], 0]]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "(parseOneGoM [[0 0], 0] 0 0 0 [[5, [0], [1 42]]] 0 0) ' 0 == [[[5, [0], [1 42]], 0]]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "parseDefMark [[0 0], [[5 1], 0]] 0 0 [[2 5], [[3 58], [[2 6], [[3 63], [[2 6], [[4 0], [[5 0], [[0 0], 0]]]]]]]] 0 == [[5, [0 6], [2 6]], [[[2, 6]], 0], [[5 0], [[0 0], 0]], 0]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "parseDefGo [[0 0], [[5 1], 0]] 0 0 5 [[2 6], [[3 63], [[2 6], [[4 0], [[5 0], [[0 0], 0]]]]]] [1 1 0] 0 == [[5, [0 6], [2 6]], [[[2, 6]], 0], [[5 0], [[0 0], 0]], 0]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "parseDefComp [[0 0], [[5 1], 0]] [[5, [0 6], [2 6]], 0] [[[[2, 6]], 0], 0] 9 [[2 5], [[4 0], [[5 0], [[0 0], 0]]]] 0 [5, 0] == [[[9, [0 -1], [4, 5, [[2, -1], 0]]], [[2, -1], 0], [[5 0], [[0 0], 0]], 0]]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "compScalarNamesGo [[0 0], [[5 1], 0]] [[5, [0 6], [2 6]], 0] [[[[2, 6]], 0], 0] [5, [7, 0]] == 1",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "compScalarNameStep [[0 0], [[5 1], 0]] [[5, [0 6], [2 6]], 0] [[[[2, 6]], 0], 0] 5 [7, 0] == 1",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "collectSeatsGo [0] 0 1 [[2 6], [[3 63], [[2 6], [[0 0], 0]]]] == [[0 6], [[[2, 6]], 0], [[2 6], [[0 0], 0]], 0]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "parsePatternGo 93 0 0 [[2 5], [[3 93], [[0 0], 0]]] == [[14, [[[2, 5]], 0]], [5, 0], [[0 0], 0], 0]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "pbCollect [[0 0], 0] 5 0 [[3 63], [[1 42], [[4 0], [[5 0], [[0 0], 0]]]]] 2 [[2, 6, 0], 0] [0 6] == [[5, [0 6], [1 42]], [[[2, 6]], 0], [[5 0], [[0 0], 0]], 0]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "pbFinish [[0 0], 0] 5 0 [[2, 6, 0], 0] [0 6] [[1 42], [[4 0], [[5 0], [[0 0], 0]]]] == [[5, [0 6], [1 42]], [[[2, 6]], 0], [[5 0], [[0 0], 0]], 0]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "pbSeat [[0 0], 0] [0 6] [2, 6, 0] 0 0 == [[[2, 6]], 0]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "collectSeatsBr [0] 0 1 [[[14, [[[2, 6]], 0]]], [6, 0], [[3 63], [[2 6], [[0 0], 0]]], 0] == [[0 6], [[[14, [[[2, 6]], 0]]], 0], [[2 6], [[0 0], 0]], 0]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "parsePatternNest 93 0 0 [[[14, [[[2, 6]], 0]]], [6, 0], [[3 93], [[0 0], 0]], 0] == [[14, [[[14, [[[2, 6]], 0]]], 0]], [6, 0], [[0 0], 0], 0]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "pbCollectNext [[0 0], 0] 5 0 [[2 6], [[4 0], [[5 1], [[3 63], [[1 42], [[4 0], [[5 0], [[0 0], 0]]]]]]]] 2 [[2, 6, 0], 0] [0 6] == [[5, [0 6], [1 42]], [[[2, 6]], 0], [[5 0], [[0 0], 0]], 0]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "pbFinishGo [[0 0], 0] 5 0 [[2, 6, 0], 0] [0 6] [[[1 42]], [[4 0], [[5 0], [[0 0], 0]]], 0] == [[5, [0 6], [1 42]], [[[2, 6]], 0], [[5 0], [[0 0], 0]], 0]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "pbSeatDefault [[0 0], 0] [0 6] [28, 6, [[1 42], [[0 0], 0]]] 0 0 [[[1 42]], [[0 0], 0], 0] == [[[28, 6, [1 42]]], 0]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "defFunBlock [[0 0], [[5 1], 0]] 5 [0 6] [[[2, 6]], 0] [[[[12, [2 6]]], 0], [[5 0], [[0 0], 0]], 0] 0 == [[5, [0 6], [10, [[12, [2 6]], 0]]], [[[2, 6]], 0], [[5 0], [[0 0], 0]], 0]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "pbCollectNextGo [[0 0], 0] 5 0 2 [[2, 6, 0], 0] [0 6] [[5 1], [[3 63], [[1 42], [[4 0], [[5 0], [[0 0], 0]]]]]] == [[5, [0 6], [1 42]], [[[2, 6]], 0], [[5 0], [[0 0], 0]], 0]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "pbCollectBracket [[0 0], 0] 5 0 [[3 91], [[2 6], [[3 93], [[4 0], [[5 1], [[3 63], [[1 42], [[4 0], [[5 0], [[0 0], 0]]]]]]]]]] 2 0 [0] [[[14, [[[2, 6]], 0]]], [6, 0], [[4 0], [[5 1], [[3 63], [[1 42], [[4 0], [[5 0], [[0 0], 0]]]]]]], 0] == [[5, [0 6], [1 42]], [[[14, [[[2, 6]], 0]]], 0], [[5 0], [[0 0], 0]], 0]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      }
+    ]
+  },
+  "interp": {
+    "open": [
+      {
+        "text": "((eqItems [[0 1] [0 2]] [[0 1] [0 3]]) | 7) == 7",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "(lkEnv (bindPat [[0 5]] [[0 42]] [2]) 5) == [0 42]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "applyVal [4 [[0 5]] [2 5] [2]] [1 [0 42]] [2] == [0 42]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "getItem [[0 1] [0 2]] 1 == [0 2]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "ev [6 [[1 1] [1 2]]] [2] [2] == [1 [0 1] [0 2]]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "ev [11 [[1 1] [1 2]]] [2] [2] == [1 [0 1] [0 2]]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "ev [10 [[[0] [1 42]]]] [2] [2] == [0 42]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "evItems [[1 1] [1 2]] [2] [2] == [[0 1] [0 2]]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "evBlock [[[0] [1 42]]] [2] [2] == [0 42]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "birthsOf [[1 10] [1 20]] == [1 1]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "runSt [2] [[4 16 [1 42] [1 42]]] == [[1 [0 42] [0 1]]]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      }
+    ]
+  },
+  "front": {
+    "open": [
+      {
+        "text": "sigPatch [[1 2], [[2 3], 0]] 2 5 == [[1, 2, -1, 0], [[2, 5, -1, 0], 0]]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "segImport [[5 0], [[2 7], [[3 64], [[3 126], [[4 0], 0]]]]] [[97, 0], 0] == [[97, 0], 1, 0]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "sigWithSt [] [[0, 0, 0]] [] == 0",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "stage1Of [] [[97, 0], 0] [] 0 == [[0, 0, 0, 0, 0, 0], [[97, 0], 0], 0]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "segImportGo [[5 0], [[2 7], [[3 64], [[3 126], [[4 0], 0]]]]] [[97, 0], 0] 2 == [[97, 0], 1, 0]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "segImportMid [[5 0], [[2 7], [[3 64], [[3 126], [[4 0], 0]]]]] [[97, 0], 0] == [[97, 0], 1, 0]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "segImportEnd [[5 0], [[2 7], [[3 64], [[3 126], [[4 0], 0]]]]] [[97, 0], 0] == [[97, 0], 1, 0]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "segImportTail [[5 0], [[2 7], [[3 64], [[3 126], [[4 0], 0]]]]] [[97, 0], 0] [[4 0], 0] == [[97, 0], 1, 0]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "sigEntries [[1 2], [[2 3], 0]] [2, 0] 0 == [[2, 3, -1, 0], 0]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "collectRefs [[2 7], [[3 64], 0]] [[97, 0], 0] 0 == 0",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "ensureAll [] [] [[97, 0], 0] [] [] [] [] [] == [0, [[97, 0], 0], 0, 0, 0, 0, 0]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "renameDefs [[1 [0] [2 5]], 0] [[5, 105], 0] == [[1, [0], [2, 105]], 0]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "renameArgs [0] [[[2 5]], 0] [[5, 105], 0] == [[[2, 105]], 0]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "renameRows [0] [[[12 [2 5]]], 0] [[5, 105], 0] == [[[12 [2, 105]]], 0]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "expandRefs [[2 7], 0] [] [[97, 0], 0] [] 0 [] [] [] [] [] == [0, 0, 0, [[2 7], 0], [[97, 0], 0], 0]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "stopSeg [[2 7], [[3 58], [[1 5], 0]]] == [[2 7], [[3 58], [[1 1], [[3 60], [[1 0], [[4 0], 0]]]]]]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "pullAt [[2 7], [[3 64], [[2 8], [[3 64], 0]]]] [] [[97, 0], 0] == -1",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "defIdByCodes [[1 [0] [1 5]], 0] [[97, 0], 0] [97, 0] == 1",
+        "reason": "not yet (interpret-not-yet): arithmetic over a sequence or function (computation over a sequence is by folds and maps, R31)"
+      }
+    ]
+  },
+  "phaseio": {
+    "open": [
+      {
+        "text": "mgChunkAt [[[[10 20 30]], 0]] 0 == [10 20 30]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      }
+    ]
+  },
+  "type": {
+    "open": [
+      {
+        "text": "tyPinAdd 10 [1, 0] [11, 0] [] == []",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "tyOf [2 10] [[10, [6, 0]], 0] [] == [6, 0]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "tyDec 42 == [52, [50, 0]]",
+        "reason": "not yet (interpret-not-yet): an ordering comparison over a sequence has no reading (V6)"
+      },
+      {
+        "text": "tyWidth [[[1 [0] [1 5]], [0]], 0] [] [[97, 0], 0] == 1",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "tyDefType [[1 [0 10] [2 10]], [[2, 10], 0]] [] == [4, [0, 0], [0, 0]]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "tyPinWalk [1 5] [] [10, 0] [] == []",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "tyOfSliceB [18 [2 10] [1 0] [1 5]] [[10, [3, [[1, 0], 0]]], 0] [] == [3, [[1, 0], 0]]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      }
+    ]
+  },
+  "codegen": {
+    "open": [
+      {
+        "text": "stA 0 0 == [33 57 33 86]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      }
+    ]
+  },
+  "llvm": {
+    "open": [
+      {
+        "text": "ir == [0]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      }
+    ]
+  },
+  "main": {
+    "open": [
+      {
+        "text": "bytes == [0 97 115 109 1 0 0 0]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "bytesNF == [0 97 115 109 1 0 0 0]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      },
+      {
+        "text": "stage1Go [[0] [0] 0] == [0]",
+        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
+      }
+    ]
+  }
 }
