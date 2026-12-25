@@ -891,16 +891,21 @@ class Evaluator {
    * An application whose head is a value: a computed `!_` at
    * the mouth or at the top of the stack disappears (V3);
    * two values stack — the top value is an answer and flows
-   * in, an argument written as a bracket stays one element
-   * (its 段). A function head is applied.
+   * in. Adjacent vessels in the same coproduct flow
+   * concatenate flat (2026-12-25 ruling: [1 2] [3 4] is
+   * 1 2 3 4, and `ab` `cd` is the chars a b c d); a vessel
+   * standing as a product factor or a vessel element keeps
+   * its 段 (1 2 , 3 4, [[1 2] [3 4]]). A function head is
+   * applied.
    */
   private *applyOrStack(fn: Value, arg: Value, argTree: Tree, line: number): EvalGen {
     if (arg.type === "void") return fn;
     if (fn.type === "void") return arg;
     if (fn.type !== "fn") {
       const items: Value[] = [];
-      if (fn.type === "seq") items.push(...fn.items); else items.push(fn);
-      if (arg.type === "seq" && argTree.type !== "bracket") items.push(...arg.items);
+      if (fn.type === "seq") items.push(...fn.items); else if (fn.type === "str") items.push(...charsOf(fn.text)); else items.push(fn);
+      if (arg.type === "seq") items.push(...arg.items);
+      else if (arg.type === "str") items.push(...charsOf(arg.text));
       else items.push(arg);
       return items.length === 1 ? (items[0] as Value) : { type: "seq", items };
     }
@@ -961,6 +966,7 @@ class Evaluator {
       const result = yield* this.applyValue(top, value, line, this.spreadModeOf(item));
       if (result.type !== "void") {
         if (!vessel && result.type === "seq") stack.push(...result.items);
+        else if (!vessel && result.type === "str") stack.push(...charsOf(result.text));
         else stack.push(result);
       }
       return true;
@@ -974,8 +980,8 @@ class Evaluator {
     const spread = item.type === "marked" && item.marks.length === 1 &&
       (item.marks[0] === "~" || item.marks[0] === "_~");
     if (spread && value.type === "fn") return false; // spreading the empty vessel [] (the identity) adds no element
-    if (value.type === "seq" && (spread || (!vessel && item.type !== "bracket"))) stack.push(...value.items);
-    else if (spread && value.type === "str") stack.push(...charsOf(value.text));
+    if (value.type === "seq" && (spread || !vessel)) stack.push(...value.items);
+    else if ((spread || !vessel) && value.type === "str") stack.push(...charsOf(value.text));
     else if (spread && value.type === "pview") stack.push(...pviewItems(value));
     else stack.push(value);
     return false;

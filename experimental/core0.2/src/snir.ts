@@ -1085,10 +1085,17 @@ export function runForth(prog: ForthProgram, io: Io): Value {
       const rest = acc.slice(0, -1);
       if (result === "void") return rest;
       if (!vessel && Array.isArray(result)) return [...rest, ...result];
+      if (!vessel && isStr(result)) return [...rest,
+        ...[...result.text].map((c) =>
+          ({ kind: "char", code: c.codePointAt(0) as number }) as Value)];
       return [...rest, result];
     }
-    if (Array.isArray(item) && (spread || (!vessel && !bracket))) {
+    if (Array.isArray(item) && (spread || !vessel)) {
       return [...acc, ...item.filter((v) => v !== "void")];
+    }
+    if (isStr(item) && (spread || !vessel)) {
+      return [...acc, ...[...item.text].map((c) =>
+        ({ kind: "char", code: c.codePointAt(0) as number }) as Value)];
     }
     return [...acc, item];
   }
@@ -1131,8 +1138,13 @@ export function runForth(prog: ForthProgram, io: Io): Value {
     if (arg === "void") return fn;
     if (fn === "void") return arg;
     if (!isFn(fn)) {
-      const items: Value[] = Array.isArray(fn) ? [...fn] : [fn];
-      if (Array.isArray(arg) && mode !== 1) items.push(...arg);
+      const items: Value[] = Array.isArray(fn) ? [...fn]
+        : isStr(fn) ? [...fn.text].map((c) =>
+            ({ kind: "char", code: c.codePointAt(0) as number }) as Value)
+        : [fn];
+      if (Array.isArray(arg)) items.push(...arg);
+      else if (isStr(arg)) items.push(...[...arg.text].map((c) =>
+        ({ kind: "char", code: c.codePointAt(0) as number }) as Value));
       else items.push(arg);
       const live = items.filter((v) => v !== "void");
       return live.length === 0 ? "void"

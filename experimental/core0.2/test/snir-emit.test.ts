@@ -658,6 +658,23 @@ test("product spread keeps its factor; vessel levels agree", () => {
     ["slice-single-scalar", "main: [5 6] ' 1~", 6],
     ["slice-vessel-head",
       "main: (([[0 8]] ' 0~) ' 0) ' 1", 8],
+    // Coproduct concat (2026-12-25 ruling): adjacent
+    // vessels in the same coproduct flow concatenate
+    // flat -- [1 2] [3 4] is 1 2 3 4 (len 4, sum 10),
+    // and strings are char vessels (`ab` `cd` len 4).
+    // A vessel standing as a product factor or as a
+    // vessel element keeps its seat: 1 2 , 3 4 and
+    // [1 2], [3 4] are two factors, [[1 2] [3 4]] and
+    // [`ab` `cd`] have two elements. The comma is what
+    // separates factors; no brackets are needed.
+    ["concat-len", len + "main: len [1 2] [3 4]", 4],
+    ["concat-sum", sum + "main: sum [1 2] [3 4]", 10],
+    ["concat-str-len", len + "main: len `ab` `cd`", 4],
+    ["concat-vessel-elem", len + "main: len [[1 2] [3 4]]", 2],
+    ["concat-str-elem", len + "main: len [`ab` `cd`]", 2],
+    ["concat-product", len + "main: len ([1 2], [3 4])", 2],
+    ["concat-product-bare", len + "main: len [1 2 , 3 4]", 2],
+    ["concat-scalar", len + "main: len [1 2] 3", 3],
   ];
   for (const [tag, src, want] of cells) {
     const r = routes(src, tag);

@@ -514,7 +514,10 @@ test("strings and chars: a string is a List of chars (§2)", () => {
   assert.deepEqual(lineValues("`ab` == `ab`"), ["`ab`"]);
   assert.deepEqual(lineValues("`ab` == [\\a \\b]"), ["`ab`"]); // the same data, written out
   assert.deepEqual(lineValues("`ab` == `ac`"), ["!_"]);
-  assert.deepEqual(lineValues("`ab` `cd`"), ["`ab` `cd`"]); // a string is one element of a row
+  // Adjacent strings concatenate as char vessels
+  // (2026-12-25 ruling); a factor/element seat keeps
+  // each string whole (`ab`, `cd` / [`ab` `cd`]).
+  assert.deepEqual(lineValues("`ab` `cd`"), ["\\a \\b \\c \\d"]);
 });
 
 test("chars share the arithmetic family with numbers (§0.4)", () => {
@@ -731,16 +734,21 @@ test("folds compute over a vessel (R31)", () => {
   assert.deepEqual(lineValues("[+] [1 2 3]"), ["6"]);
 });
 
-test("two vessels: the first fills the mouths, the second stacks as one element", () => {
+test("two vessels: adjacent vessels concatenate in the coproduct flow", () => {
+  // 2026-12-25 ruling: [1 2] [3 4] is 1 2 3 4, not a
+  // length-2 nest. The first vessel fills the mouths;
+  // the second flows flat behind the answer. A vessel
+  // kept whole is written as a factor ([1 2], [3 4])
+  // or an element ([[1 2] [3 4]]).
   const src = [
     "f : [a b ? a]",
     "f [1 2] [3 4]", // (construct (apply f [1 2]) [3 4]) in alpha1's tree
     "g : [a b c ? c]",
-    "g [1 2] [3 4]", // the first vessel spreads over a and b; c takes the second whole
+    "g [1 2] [3 4]", // a=1, b=2, c=3, surplus 4 flows flat
     "h : [a b ? b]",
-    "h 1 [2 3]", // a vessel sitting as a row element fills one mouth whole
+    "h 1 [2 3]", // the flow is 1 2 3: a=1, b=2, surplus 3
   ].join("\n");
-  assert.deepEqual(lineValues(src), ["1 [3 4]", "3 4", "2 3"]);
+  assert.deepEqual(lineValues(src), ["1 3 4", "3 4", "2 3"]);
 });
 
 test("a bracket function projects names from the front; a missing name is !_ (R64/R91)", () => {
@@ -753,7 +761,10 @@ test("a spread name takes the rest as one List (R64)", () => {
 });
 
 test("pattern depth mirrors value depth (R64)", () => {
-  const src = "np : [[a b] c] ? a + c\nnp [1 2] 9\nq : [[a b]] ? a - b\nq [[1 2]]";
+  // The nested value is written with its element seat
+  // ([[1 2] 9]); bare [1 2] 9 flows flat as 1 2 9
+  // (2026-12-25 coproduct-concat ruling).
+  const src = "np : [[a b] c] ? a + c\nnp [[1 2] 9]\nq : [[a b]] ? a - b\nq [[1 2]]";
   assert.deepEqual(lineValues(src), ["10", "-1"]);
 });
 

@@ -3517,10 +3517,14 @@ list_append:
 	je .Lappend_one
 	cmpq $2, 8(%rsp)
 	je .Lappend_count_go
+	cmpq $4, 8(%rsp)
+	je .Lappend_count_go
 	cmpq $11, 8(%rsp)
 	jne .Lappend_one
 	movq 0(%rsp), %rax
 	cmpq $2, 24(%rax)
+	je .Lappend_count_go
+	cmpq $4, 24(%rax)
 	jne .Lappend_one
 .Lappend_count_go:
 	movq 0(%rsp), %rax
@@ -3572,10 +3576,14 @@ list_append:
 	je .Lappend_single
 	cmpq $2, 8(%rsp)
 	je .Lappend_spread_go
+	cmpq $4, 8(%rsp)
+	je .Lappend_spread_go
 	cmpq $11, 8(%rsp)
 	jne .Lappend_single
 	movq 0(%rsp), %rax
 	cmpq $2, 24(%rax)
+	je .Lappend_spread_go
+	cmpq $4, 24(%rax)
 	jne .Lappend_single
 .Lappend_spread_go:
 	movq 0(%rsp), %rax
@@ -4035,13 +4043,7 @@ apply_cell:
 	movq 8(%rsp), %rdi
 	movq 16(%rsp), %rsi
 	call cell_push
-	cmpl $1, 0(%rsp)
-	je .Lapply_surplus_whole
 	movl $1, %edi
-	call list_append
-	jmp .Lapply_surplus_done
-.Lapply_surplus_whole:
-	xorl %edi, %edi
 	call list_append
 .Lapply_surplus_done:
 	xorl %edi, %edi
@@ -4157,7 +4159,7 @@ rowstep_cell:
 	andq $4, %rax
 	jnz .Lrowstep_spread
 	movq %rdi, %rax
-	andq $3, %rax
+	andq $1, %rax
 	jnz .Lrowstep_whole
 .Lrowstep_spread:
 	movl $1, %edi
@@ -7962,12 +7964,16 @@ entry:
 checkspread:
   %dospread = icmp ne i64 %spread, 0
   %isseq = icmp eq i64 %it, 2
+  %isstr = icmp eq i64 %it, 4
   %isview = icmp eq i64 %it, 11
   %iobj0 = inttoptr i64 %iv to ptr
   %ibtag = call i64 @seq_btag(ptr %iobj0, i64 %it)
   %viewlist = icmp eq i64 %ibtag, 2
-  %viewmelts = and i1 %isview, %viewlist
-  %seqorview = or i1 %isseq, %viewmelts
+  %viewstr = icmp eq i64 %ibtag, 4
+  %viewbase = or i1 %viewlist, %viewstr
+  %viewmelts = and i1 %isview, %viewbase
+  %seqstr = or i1 %isseq, %isstr
+  %seqorview = or i1 %seqstr, %viewmelts
   %melts = and i1 %dospread, %seqorview
   br i1 %melts, label %count, label %one
 one:
@@ -8020,12 +8026,16 @@ fill:
 fillcheck:
   %dospread2 = icmp ne i64 %spread, 0
   %isseq2 = icmp eq i64 %it, 2
+  %isstr2 = icmp eq i64 %it, 4
   %isview2 = icmp eq i64 %it, 11
   %iobj3 = inttoptr i64 %iv to ptr
   %ibtag2 = call i64 @seq_btag(ptr %iobj3, i64 %it)
   %viewlist2 = icmp eq i64 %ibtag2, 2
-  %viewmelts2 = and i1 %isview2, %viewlist2
-  %seqorview2 = or i1 %isseq2, %viewmelts2
+  %viewstr2 = icmp eq i64 %ibtag2, 4
+  %viewbase2 = or i1 %viewlist2, %viewstr2
+  %viewmelts2 = and i1 %isview2, %viewbase2
+  %seqstr2 = or i1 %isseq2, %isstr2
+  %seqorview2 = or i1 %seqstr2, %viewmelts2
   %melts2 = and i1 %dospread2, %seqorview2
   br i1 %melts2, label %spreadfill, label %single
 single:
@@ -8258,9 +8268,7 @@ surplus:
   call void @push_cell(%Cell %fn)
   call void @list_append(i64 1)
   call void @push_cell(%Cell %arg)
-  %whole = icmp eq i64 %mode, 1
-  %spreadarg = select i1 %whole, i64 0, i64 1
-  call void @list_append(i64 %spreadarg)
+  call void @list_append(i64 1)
   call void @rowfinish_cell(i64 0)
   %sres = call %Cell @pop()
   store %Cell %sres, ptr %resp
@@ -8482,7 +8490,7 @@ append:
   call void @push_cell(%Cell %item)
   %spreadbit = and i64 %packed, 4
   %haspread = icmp ne i64 %spreadbit, 0
-  %low = and i64 %packed, 3
+  %low = and i64 %packed, 1
   %bare = icmp eq i64 %low, 0
   %dospread = or i1 %haspread, %bare
   %spreadv = select i1 %dospread, i64 1, i64 0
