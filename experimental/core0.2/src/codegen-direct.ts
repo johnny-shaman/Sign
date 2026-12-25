@@ -2865,7 +2865,7 @@ slice_cell:
 	cmpl $4, %ebp
 	je .Lslice_build_seq
 	cmpl $2, %ebp
-	jne .Lslice_single_elem
+	jne .Lslice_single_m0
 	# Spread of a scalar stands itself (SNIR sliceValue
 	# mode 2); only a vessel target keeps the vessel.
 	cmpq $1, 56(%rsp)
@@ -2875,6 +2875,38 @@ slice_cell:
 	cmpq $5, 56(%rsp)
 	je .Lslice_single_elem
 	jmp .Lslice_build_seq
+.Lslice_single_m0:
+	# Slice seat (2026-12-25): a length-1 slice of a
+	# seq/view whose element is itself a vessel keeps
+	# its 段 ([[0 8]] ' 0~ is the one-cell list, not
+	# the cell), as the evaluator reads it. A scalar
+	# element still collapses to the element itself.
+	cmpl $0, %ebp
+	jne .Lslice_single_elem
+	cmpq $2, 56(%rsp)
+	je .Lslice_single_check
+	cmpq $11, 56(%rsp)
+	jne .Lslice_single_elem
+.Lslice_single_check:
+	movq 8(%rsp), %r12
+	call slice_elem
+	cmpq $2, %rcx
+	je .Lslice_build_seq
+	cmpq $4, %rcx
+	je .Lslice_build_seq
+	cmpq $6, %rcx
+	je .Lslice_build_seq
+	cmpq $7, %rcx
+	je .Lslice_build_seq
+	cmpq $8, %rcx
+	je .Lslice_build_seq
+	cmpq $9, %rcx
+	je .Lslice_build_seq
+	cmpq $10, %rcx
+	je .Lslice_build_seq
+	cmpq $11, %rcx
+	je .Lslice_build_seq
+	jmp .Lslice_single_elem
 .Lslice_single_elem:
 	movq 8(%rsp), %r12
 	call slice_elem
@@ -7546,7 +7578,35 @@ checksingle:
   %notscalarspread = xor i1 %scalarspread, true
   %vessel = and i1 %vessel0, %notscalarspread
   %singleok = and i1 %iscount1, %vessel
-  %dosingle = xor i1 %iscount1, %singleok
+  %dosingle0 = xor i1 %iscount1, %singleok
+  ; Slice seat (2026-12-25): a length-1 mode-0 slice of
+  ; a seq/view whose element is itself a vessel keeps
+  ; its 段 ([[0 8]] ' 0~ is the one-cell list), as the
+  ; evaluator reads it; a scalar element collapses.
+  %kelem = call %Cell @slice_elem(i64 %tv2b, i64 %ttag, ptr %terms2, i64 %start)
+  %ket = extractvalue %Cell %kelem, 1
+  %ke2 = icmp eq i64 %ket, 2
+  %ke4 = icmp eq i64 %ket, 4
+  %ke6 = icmp eq i64 %ket, 6
+  %ke7 = icmp eq i64 %ket, 7
+  %ke8 = icmp eq i64 %ket, 8
+  %ke9 = icmp eq i64 %ket, 9
+  %ke10 = icmp eq i64 %ket, 10
+  %ke11 = icmp eq i64 %ket, 11
+  %keve0 = or i1 %ke2, %ke4
+  %keve1 = or i1 %keve0, %ke6
+  %keve2 = or i1 %keve1, %ke7
+  %keve3 = or i1 %keve2, %ke8
+  %keve4 = or i1 %keve3, %ke9
+  %keve5 = or i1 %keve4, %ke10
+  %keve = or i1 %keve5, %ke11
+  %ism0c = icmp eq i64 %mode, 0
+  %ktseq = or i1 %islistc, %isviewc
+  %keep0 = and i1 %ism0c, %iscount1
+  %keep1 = and i1 %keep0, %ktseq
+  %keep = and i1 %keep1, %keve
+  %notkeep = xor i1 %keep, true
+  %dosingle = and i1 %dosingle0, %notkeep
   br i1 %dosingle, label %single, label %buildseq
 single:
   %elem = call %Cell @slice_elem(i64 %tv2b, i64 %ttag, ptr %terms2, i64 %start)

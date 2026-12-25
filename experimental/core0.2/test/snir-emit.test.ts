@@ -645,6 +645,19 @@ test("product spread keeps its factor; vessel levels agree", () => {
       "f: [a ~t]? (t & 111) | 222\nmain: f [1]", 111],
     ["guard-empty-rest-elem",
       "f: [a ~t]?\n\tt ' 0: 111\n\t222\nmain: f [1]", 222],
+    // Slice seat (2026-12-25): a length-1 slice whose
+    // element is itself a vessel keeps its 段 --
+    // [[0 8]] ' 0~ is the one-cell list (len 1), not
+    // the cell [0 8] (len 2). A scalar element still
+    // collapses ([5 6] ' 1~ is 6).
+    ["slice-single-vessel", len + "main: len ([[0 8]] ' 0~)", 1],
+    ["slice-tail-vessel",
+      len + "main: len ([[0 8] [9 9]] ' 1~)", 1],
+    ["slice-bounded-vessel",
+      len + "main: len ([[0 8] [9]] ' [0 ~ 0])", 1],
+    ["slice-single-scalar", "main: [5 6] ' 1~", 6],
+    ["slice-vessel-head",
+      "main: (([[0 8]] ' 0~) ' 0) ' 1", 8],
   ];
   for (const [tag, src, want] of cells) {
     const r = routes(src, tag);

@@ -357,8 +357,19 @@ function sliceValue(target: Value, from: number, to: number | undefined,
     // Materialize (mode 3) of a list is the list: a
     // one-vessel list [[1 1]] must not melt to [1 1]
     // before a spread reads it.
-    return mode === 1 || mode === 2 || mode === 3 ? items
-      : items.length === 1 ? (items[0] as Value) : items;
+    if (mode === 1 || mode === 2 || mode === 3) return items;
+    if (items.length !== 1) return items;
+    // Slice seat (2026-12-25): a length-1 slice whose
+    // element is itself a vessel keeps its 段, as the
+    // evaluator reads it -- [[0 8]] ' 0~ is the one-cell
+    // list, not the cell [0 8]. A scalar element still
+    // collapses to the element itself.
+    const only = items[0] as Value;
+    return Array.isArray(only) || isStr(only) || isStruct(only) ||
+      isRange(only) || isFn(only) ||
+      (typeof only === "object" &&
+        (only.kind === "addr" || only.kind === "place"))
+      ? items : only;
   }
   if (isFn(target)) return mode === 2 ? [] : "void";
   // A scalar reads as a List of length 1. A plain slice of a
