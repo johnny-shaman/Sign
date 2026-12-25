@@ -272,52 +272,7 @@
     ]
   },
   "interp": {
-    "open": [
-      {
-        "text": "((eqItems [[0 1] [0 2]] [[0 1] [0 3]]) | 7) == 7",
-        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-      },
-      {
-        "text": "(lkEnv (bindPat [[0 5]] [[0 42]] [2]) 5) == [0 42]",
-        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-      },
-      {
-        "text": "applyVal [4 [[0 5]] [2 5] [2]] [1 [0 42]] [2] == [0 42]",
-        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-      },
-      {
-        "text": "getItem [[0 1] [0 2]] 1 == [0 2]",
-        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-      },
-      {
-        "text": "ev [6 [[1 1] [1 2]]] [2] [2] == [1 [0 1] [0 2]]",
-        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-      },
-      {
-        "text": "ev [11 [[1 1] [1 2]]] [2] [2] == [1 [0 1] [0 2]]",
-        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-      },
-      {
-        "text": "ev [10 [[[0] [1 42]]]] [2] [2] == [0 42]",
-        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-      },
-      {
-        "text": "evItems [[1 1] [1 2]] [2] [2] == [[0 1] [0 2]]",
-        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-      },
-      {
-        "text": "evBlock [[[0] [1 42]]] [2] [2] == [0 42]",
-        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-      },
-      {
-        "text": "birthsOf [[1 10] [1 20]] == [1 1]",
-        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-      },
-      {
-        "text": "runSt [2] [[4 16 [1 42] [1 42]]] == [[1 [0 42] [0 1]]]",
-        "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
-      }
-    ]
+    "open": []
   },
   "front": {
     "open": [

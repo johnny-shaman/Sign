@@ -67,7 +67,16 @@ const CASES: Readonly<Record<string, Ledger>> = {
     op: [47, 48, 51, 59, 72, 75, 76, 89, 90, 208, 209, 210, 211, 212, 223, 224, 228, 229, 230, 260, 261, 265, 266, 267, 270, 283, 284],
     crash: [],
   },
-  interp: { deps: ["tools"], pf: [], op: [], crash: [] },
+  interp: {
+    deps: ["tools"],
+    // Adjacency port (2026-12-25): the new interp
+    // propositions pass the interpreter; the SNIR route
+    // still opens on the flat-row forms they exercise.
+    // Named PF, never counted as agreement.
+    pf: [34, 35, 40, 44, 45, 48, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 89, 90],
+    op: [],
+    crash: [],
+  },
   front: {
     deps: ["tools", "lexer", "parser"],
     pf: [],
@@ -83,6 +92,9 @@ const CASES: Readonly<Record<string, Ledger>> = {
     // tyDec (79): SNIR answers open; the ELF stream
     // recurses past the depth bound and exits 99 by
     // name, so it is excluded from the ELF stream.
+    // (Without --stack-size=16000 the SNIR side can
+    // crash on stack depth instead: environment-named,
+    // not a ledger entry under the gate condition.)
     elfExclude: [79],
   },
   codegen: { deps: ["tools", "lexer", "parser"], pf: [], op: [], crash: [] },

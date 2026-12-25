@@ -580,6 +580,11 @@ tyApply : [~fn] [~args] [~binds] [~genv] ?
 tyApplyStep : [~fn] [~args] [~binds] [~genv] ?
 	fn ' 0 = 4 : tyApplyArrow fn args binds genv
 	fn ' 0 = 9 : [9, 0]
+	tySurplus fn args binds genv
+
+`余剰の重なりは平ら: 器の型は要素が開いて引数の型と並ぶ`
+tySurplus : [~fn] [~args] [~binds] [~genv] ?
+	fn ' 0 = 3 : [3, joinC fn ' 1 (tyArgTypes args binds genv)]
 	[3, [fn, tyArgTypes args binds genv]]
 
 tyApplyArrow : [tag [~seat] [~ret] ~tl] [~args] [~binds] [~genv] ?
@@ -587,7 +592,22 @@ tyApplyArrow : [tag [~seat] [~ret] ~tl] [~args] [~binds] [~genv] ?
 
 tyApplyArrowGo : [~seat] [~ret] [~arg] [~rest] [~binds] [~genv] ?
 	(tyMatch (tyOf arg binds genv) seat) = 1 : tyApply ret rest binds genv
+	arg ' 0 = 15 & arg ' 1 ' 0 = 16 & (tyOf arg binds genv) ' 0 = 3 & seat ' 0 != 3 : tyApplySpread [4, seat, ret] (tyOf arg binds genv) ' 1 rest binds genv
 	[9, 0]
+
+`書かれた器の引数は席へ広がる。名前の器は席に丸ごと立つのでここへ来ない`
+tyApplySpread : [~fn] [~items] [~rest] [~binds] [~genv] ?
+	items ' 1 : tyApplySpreadStep fn items rest binds genv
+	tyApply fn rest binds genv
+
+tyApplySpreadStep : [~fn] [~items] [~rest] [~binds] [~genv] ?
+	fn ' 0 = 4 & (tyMatch (headC items) fn ' 1) = 1 : tyApplySpread fn ' 2 (tailC items) rest binds genv
+	fn ' 0 = 4 : [9, 0]
+	tyApply (tySurplusTys fn items) rest binds genv
+
+tySurplusTys : [~fn] [~items] ?
+	fn ' 0 = 3 : [3, joinC fn ' 1 items]
+	[3, [fn, items]]
 
 tyArgTypes : [~cell] [~binds] [~genv] ?
 	revCons  tyArgTypesGo cell binds genv 0
@@ -669,12 +689,76 @@ tySliceBTy : [~tt] ?
 	tt ' 0 = 0 : [0, 0]
 	[9, 0]
 
+`席文脈 (2026-12-25裁定): construct は裸の流れで器の型が平らに開き、`
+`bracket の要素席は段を保持し、product の因子席も保持する (tyOfProd)。`
+`開いた口 (矢印) は次の項の型を受け、書かれた器は席へ広がる`
 tyOfBracket : [tag [~inner] ~tl] [~binds] [~genv] ?
+	inner ' 0 = 16 : tyRow inner ' 1 binds genv 1
+	inner ' 0 = 15 : tyBracketWrap (tyOf inner binds genv)
 	tyOf inner binds genv
 
+`器の中の器は長さ1の器。矢印と ? はそのまま (関数は器に包まれない)`
+tyBracketWrap : [~ty] ?
+	ty ' 0 = 4 : ty
+	ty ' 0 = 9 : ty
+	[3, [ty, 0]]
+
 tyOfItems : [tag [~items] ~tl] [~binds] [~genv] ?
-	(countC items) = 1 : tyOf (headC items) binds genv
-	[3, tyMapTypes items binds genv]
+	tyRow items binds genv 0
+
+tyRow : [~items] [~binds] [~genv] vessel ?
+	tyRowGo items binds genv vessel 0 0
+
+tyRowGo : [~items] [~binds] [~genv] vessel [~stack] fed ?
+	items ' 1 : tyRowStep items binds genv vessel stack fed (tyOf (headC items) binds genv)
+	tyRowFinish stack vessel fed
+
+tyRowStep : [~items] [~binds] [~genv] vessel [~stack] fed [~ty] ?
+	stack ' 1 & (headC stack) ' 0 = 4 : tyRowFeed items binds genv vessel stack ty
+	tyRowGo (tailC items) binds genv vessel (tyPush stack ty vessel) fed
+
+`裸の流れでは器の型の要素が開き、器の行では要素として段を保つ`
+tyPush : [~stack] [~ty] vessel ?
+	vessel = 0 & ty ' 0 = 3 : tySplice stack ty ' 1
+	[ty, stack]
+
+tySplice : [~stack] [~items] ?
+	items ' 1 : tySplice [headC items, stack] (tailC items)
+	stack
+
+tyRowFeed : [~items] [~binds] [~genv] vessel [~stack] [~ty] ?
+	(tyMatch ty (headC stack) ' 1) = 1 : tyRowGo (tailC items) binds genv vessel (tyPush (tailC stack) (headC stack) ' 2 vessel) 1
+	(headC items) ' 0 = 15 & (headC items) ' 1 ' 0 = 16 & ty ' 0 = 3 & (headC stack) ' 1 ' 0 != 3 : tyRowFeedSpread items binds genv vessel stack ty
+	tyRowGo (tailC items) binds genv vessel [[9, 0], tailC stack] 1
+
+tyRowFeedSpread : [~items] [~binds] [~genv] vessel [~stack] [~ty] ?
+	tyRowGo (tailC items) binds genv vessel (tyPush (tailC stack) (tyFeedSpread (headC stack) ty ' 1) vessel) 1
+
+`書かれた器の要素の型を矢印の席へ順に受ける。余剰は平らに重なる`
+tyFeedSpread : [~fn] [~items] ?
+	items ' 1 : tyFeedSpreadStep fn items
+	fn
+
+tyFeedSpreadStep : [~fn] [~items] ?
+	fn ' 0 = 4 & (tyMatch (headC items) fn ' 1) = 1 : tyFeedSpread fn ' 2 (tailC items)
+	fn ' 0 = 4 : [9, 0]
+	tySurplusTys fn items
+
+tyRowFinish : [~stack] vessel fed ?
+	stack ' 1 : tyRowFinishLive stack vessel fed
+	tyRowEmpty vessel
+
+tyRowEmpty : vessel ?
+	vessel = 1 : [3, 0]
+	[0, 0]
+
+tyRowFinishLive : [~stack] vessel fed ?
+	(tailC stack) ' 1 : [3, revCons stack 0]
+	tyRowFinishSingle (headC stack) vessel fed
+
+tyRowFinishSingle : [~ty] vessel fed ?
+	vessel = 1 & fed = 0 : [3, [ty, 0]]
+	ty
 
 tyMapTypes : [~cell] [~binds] [~genv] ?
 	revCons  tyMapTypesGo cell binds genv 0

@@ -10,7 +10,7 @@ parser@~
 `引数は座の数だけ i64。入力 (定義されていない名前) は先頭セル列から読む`
 `内部ヘルパ関数を定義関数の後ろに置く: alloc / isSeq / get / slice / spread`
 
-`バイト列の断片 (積で並べたもの) を全部つなぐ。9〜16要素の行は塊 cons + joinT の二重コピー (塊で1回、join の cat で1回) を避けて catNF で1回だけつなぐ: 尾の present が要素数の証明で、17要素以上と8要素以下は従来の convAllF + joinT (8以下は塊1つで join はコピーしない)`
+`バイト列の断片 (積で並べたもの) を全部つなぐ。9〜16要素の行は塊 cons + joinT の二重コピー (塊で1回、join の cat で1回) を避けて catNF で1回だけつなぐ: 尾の present が要素数の証明で、17要素以上と8要素以下は従来の convAllF + joinT (8以下は塊1つで join はコピーしない。8以下隣接行は梯子で壊れた: get のアドレス席)`
 catL : [~s] ?
 	s ' 16 : joinT  convAllF s
 	s ' 15 : cat16F s ' 0 s ' 1 s ' 2 s ' 3 s ' 4 s ' 5 s ' 6 s ' 7 s ' 8 s ' 9 s ' 10 s ' 11 s ' 12 s ' 13 s ' 14 s ' 15
@@ -498,6 +498,7 @@ genVoidSub : [~nmap] [tag [~sub] ~tl] ?
 	(genVoidGo nmap sub [0]) ' 1~
 
 `==== 式の生成: 木 -> (値, present) を残すバイト列 ====`
+`符号13は spread 項 [13 中身] (~x の木。座の spread 要素 [13 名前id] とは席が違う): 値そのものは中身の値で、ほぐすかどうかは置かれた席が決める (裸の行と括りの中では列が平らに流れ、積の因子席では因子のまま残る。genConsModeIn / genConsItemNS)`
 genExpr2 : [~sig] [~inputs] nd [~nmap] sb depth bd [~tree] ?
 	tree ' 0 = 1 : catL [ic tree ' 1, [65, 1]]
 	tree ' 0 = 21 : catL [ic tree ' 1, [65, 1]]
@@ -513,6 +514,7 @@ genExpr2 : [~sig] [~inputs] nd [~nmap] sb depth bd [~tree] ?
 	tree ' 0 = 8 : genAnd2 sig inputs nd nmap sb depth bd tree
 	tree ' 0 = 9 : genOr2 sig inputs nd nmap sb depth bd tree
 	tree ' 0 = 10 : genBlockD sig inputs nd nmap sb depth bd tree
+	tree ' 0 = 13 : genSpreadTerm sig inputs nd nmap sb depth bd tree
 	tree ' 0 = 15 : genBracket2 sig inputs nd nmap sb depth bd tree
 	tree ' 0 = 16 : genConstructD sig inputs nd nmap sb depth bd tree
 	tree ' 0 = 17 : genProductD sig inputs nd nmap sb depth bd tree
@@ -523,6 +525,9 @@ genExpr2 : [~sig] [~inputs] nd [~nmap] sb depth bd [~tree] ?
 	tree ' 0 = 27 : genNameGet sig inputs nd nmap sb depth bd tree
 	tree ' 0 = 29 : genProjGuard sig inputs nd nmap sb depth tree
 	[66, 0, 65, 0]
+
+genSpreadTerm : [~sig] [~inputs] nd [~nmap] sb depth bd [tag [~inner] ~tl] ?
+	genExpr2 sig inputs nd nmap sb depth bd inner
 
 genName2 : [~sig] [~inputs] nd [~nmap] sb depth [tag nid ~tl] ?
 	genName2Go sig inputs nd nmap sb depth nid localOf nmap nid
@@ -800,9 +805,25 @@ genCall2 : [~sig] [~inputs] nd [~nmap] sb depth bd [tag fid [~args] ~tl] ?
 	genCall2Go sig inputs nd nmap sb depth bd fid args fnIdxA sig fid
 
 `既定値で入場した定義への呼び出しは、座数以下の供給でも立つ: 在る引数が座へ順に圧縮され、足りない座は不在の組で渡る (素の座が埋まらなければ呼び出し自体が !_ 。圧縮と検査は genCallCompact)`
+`座数を超えた供給 (apply surplus) は !_ ではなく、座数ぶんの呼び出しの答えの後ろへ余剰が平らに積む (evaluate の applyOrStack / rowStep、compile.ts の surplus 読み): 答えも余剰も列・文字列なら要素にほぐれ、!_ は落ち、残り1つはそのものになる。裸の行の構築そのもので書くので、要素席・因子席の保持は構築の側の規則にそのまま乗る。末尾位置でも return_call の後ろに積む事はできないので、余剰のある呼び出しは末尾でも構築の形で出す。名前付きopen: 先頭の座数ぶんの中の !_ が座を空けて余剰が繰り上がる形と、既定値の圧縮を跨いで余剰が座へ繰り上がる形は、ここでは繰り上げない (読み段が構築の形で渡す間は、!_ の呼び出しが構築の中で落ちて余剰が残る形で合う)`
 genCall2Go : [~sig] [~inputs] nd [~nmap] sb depth bd fid [~args] [idx arity rel dmask ~ftl] ?
+	idx >= 0 & countC args > arity : genCallSurplus sig inputs nd nmap sb depth bd 4 fid args arity
 	idx >= 0 & countC args <= arity & (countC args = arity | dmask > 0) : genCall2Body sig inputs nd nmap sb depth bd args idx rel arity dmask
 	[66, 0, 65, 0]
+
+takeArgs : [~cell] n ?
+	n > 0 & cell ' 1 : [headC cell, takeArgs (tailC cell) (n - 1)]
+	0
+
+dropArgs : [~cell] n ?
+	n > 0 & cell ' 1 : dropArgs (tailC cell) (n - 1)
+	cell
+
+genSurplusItems : tag fid [~args] arity ?
+	[[tag, fid, takeArgs args arity], dropArgs args arity]
+
+genCallSurplus : [~sig] [~inputs] nd [~nmap] sb depth bd tag fid [~args] arity ?
+	genConstruct sig inputs nd nmap sb depth bd (genSurplusItems tag fid args arity)
 
 `rel=1 (スカラー戻り) は引数の置き場を作る前に印を取り、引数レコードも一緒に消す。rel=2 (古いレコード戻り) は引数評価の後・呼び出しの前に印を取り、相手の内部の屑だけ消す`
 genCall2Body : [~sig] [~inputs] nd [~nmap] sb depth bd [~args] idx rel arity dmask ?
@@ -851,6 +872,7 @@ genCallT : [~sig] [~inputs] nd [~nmap] sb depth bd [tag fid [~args] ~tl] ?
 	genCallTGo sig inputs nd nmap sb depth bd fid args fnIdxA sig fid
 
 genCallTGo : [~sig] [~inputs] nd [~nmap] sb depth bd fid [~args] [idx arity rel dmask ~ftl] ?
+	idx >= 0 & countC args > arity : genCallSurplus sig inputs nd nmap sb depth bd 4 fid args arity
 	idx >= 0 & countC args <= arity & (countC args = arity | dmask > 0) : genCallTBody sig inputs nd nmap sb depth bd args idx arity dmask
 	[66, 0, 65, 0]
 
@@ -860,16 +882,18 @@ genCallTBody : [~sig] [~inputs] nd [~nmap] sb depth bd [~args] idx arity dmask ?
 
 `符号23: 生の双子への直接呼び出し (証明できる場所だけ rwWalk が作る)`
 genCallRaw2 : [~sig] [~inputs] nd [~nmap] sb depth bd [tag fid [~args] ~tl] ?
-	genCallRaw2Go sig inputs nd nmap sb depth bd args (fnRawA sig fid)
+	genCallRaw2Go sig inputs nd nmap sb depth bd fid args (fnRawA sig fid)
 
-genCallRaw2Go : [~sig] [~inputs] nd [~nmap] sb depth bd [~args] [rawIdx arity mask rel dmask ~ftl] ?
+genCallRaw2Go : [~sig] [~inputs] nd [~nmap] sb depth bd fid [~args] [rawIdx arity mask rel dmask ~ftl] ?
+	rawIdx >= 0 & countC args > arity : genCallSurplus sig inputs nd nmap sb depth bd 23 fid args arity
 	rawIdx >= 0 & countC args <= arity & (countC args = arity | dmask > 0) : genCall2Body sig inputs nd nmap sb depth bd args rawIdx rel arity dmask
 	[66, 0, 65, 0]
 
 genCallRawT : [~sig] [~inputs] nd [~nmap] sb depth bd [tag fid [~args] ~tl] ?
-	genCallRawTGo sig inputs nd nmap sb depth bd args (fnRawA sig fid)
+	genCallRawTGo sig inputs nd nmap sb depth bd fid args (fnRawA sig fid)
 
-genCallRawTGo : [~sig] [~inputs] nd [~nmap] sb depth bd [~args] [rawIdx arity mask rel dmask ~ftl] ?
+genCallRawTGo : [~sig] [~inputs] nd [~nmap] sb depth bd fid [~args] [rawIdx arity mask rel dmask ~ftl] ?
+	rawIdx >= 0 & countC args > arity : genCallSurplus sig inputs nd nmap sb depth bd 23 fid args arity
 	rawIdx >= 0 & countC args <= arity & (countC args = arity | dmask > 0) : genCallTBody sig inputs nd nmap sb depth bd args rawIdx arity dmask
 	[66, 0, 65, 0]
 
@@ -911,7 +935,7 @@ genCallLoadPresent : sb depth dmask j ?
 coprodRowTail : sb depth ?
 	catL [lg  cntL sb depth, [66, 1, 81, 4, 0], lg  dstL sb depth, loadB 8, [65, 1, 5], lg  dstL sb depth, [65, 1, 11]]
 
-`==== 並び (construct): 束ねる。列の項目はほぐして入れる (括りの項目はそのまま) ====`
+`==== 並び (construct): 束ねる。裸の余積の流れでは列の項目はほぐして入れる。括りで書いた器も、名前・get・呼び出し結果の器も、文字列 (文字の列) も同じ流れで平らに連結する (2026-12-25 隣接連結の裁定: [1 2] [3 4] は 1 2 3 4、文字列どうしも文字に開く。evaluate の rowStep / applyOrStack と compile.ts の splice 判定の移植)。器を段のまま残すのは席の側: 括りの中の要素席 (genConstructNS) と積の因子席 (genProduct) ではほぐさない。構造体は列ではないので1項目のまま (genConsMode の isStruct)。スカラーの葉 (数・文字・語・算術・比較) は値がたまたまヒープの番地に見えてもほぐさないよう木の符号で止める。スライスと spread 項は列をほぐす側`
 genConstructD : [~sig] [~inputs] nd [~nmap] sb depth bd [tag [~items] ~tl] ?
 	genConstruct sig inputs nd nmap sb depth bd items
 
@@ -936,18 +960,24 @@ genConsMode : nd [~nmap] sb depth [~item] ?
 	catL [[66, 0], ls  cntL sb depth, [66, 0], ls  srcL sb depth, lg  apL sb depth, [4, 64], lg  avL sb depth, callB  nd + 8, [4, 64, 66, 1], ls  cntL sb depth, [66, 1], ls  srcL sb depth, [5], genConsModeIn nd nmap sb depth item, [11, 11]]
 
 genConsModeIn : nd [~nmap] sb depth [~item] ?
-	item ' 0 = 15 : catL [ic 1, ls  cntL sb depth, ic 1, ls  srcL sb depth]
 	item ' 0 = 1 : catL [ic 1, ls  cntL sb depth, ic 1, ls  srcL sb depth]
+	item ' 0 = 21 : catL [ic 1, ls  cntL sb depth, ic 1, ls  srcL sb depth]
+	item ' 0 = 20 : catL [ic 1, ls  cntL sb depth, ic 1, ls  srcL sb depth]
 	item ' 0 = 3 : catL [ic 1, ls  cntL sb depth, ic 1, ls  srcL sb depth]
 	item ' 0 = 7 : catL [ic 1, ls  cntL sb depth, ic 1, ls  srcL sb depth]
+	item ' 0 = 13 : genConsModeSpread nd nmap sb depth item
 	item ' 0 = 6 : catL [lg  avL sb depth, loadB 0, ls  cntL sb depth, ic 2, ls  srcL sb depth]
 	item ' 0 = 18 : catL [lg  avL sb depth, loadB 0, ls  cntL sb depth, ic 2, ls  srcL sb depth]
 	catL [lg  avL sb depth, callB  nd + 1, [4, 64], lg  avL sb depth, [41, 0, 0], ls  cntL sb depth, [66, 2], ls  srcL sb depth, [5, 66, 1], ls  cntL sb depth, [66, 1], ls  srcL sb depth, [11]]
 
+`spread 項の mode は中身の裸の mode そのもの (中身が文字・語の葉ならスカラーとして残り、器・文字列ならほぐれる)`
+genConsModeSpread : nd [~nmap] sb depth [tag [~inner] ~tl] ?
+	genConsModeIn nd nmap sb depth inner
+
 genConsStore : sb depth i ?
 	catL [lgw  tgtL sb depth, lg  avL sb depth, storeB  32 * i, lgw  tgtL sb depth, lg  apL sb depth, byte 173, storeB  32 * i + 8, lgw  tgtL sb depth, lg  cntL sb depth, storeB  32 * i + 16, lgw  tgtL sb depth, lg  srcL sb depth, storeB  32 * i + 24]
 
-`括りの中の並びはほぐさない (括りは中身をそのまま束ねる: [9 a] は [9, [1 2]] であって [9, 1, 2] ではない。ほぐすのは裸の行だけ)`
+`括りの中の並びは要素席でほぐさない (括りは中身をそのまま束ねる: [9 a] は [9, [1 2]] であって [9, 1, 2] ではない。[[1 2] [3 4]] も要素は器のまま)。例外は spread 項だけ: [1 ~[2 3]] は平らな [1 2 3] (evaluate の rowStep の vessel 側)。積の因子席の spread は因子のまま残る (genProduct はほぐさない)`
 genConstructNSD : [~sig] [~inputs] nd [~nmap] sb depth bd [tag [~items] ~tl] ?
 	genConstructNS sig inputs nd nmap sb depth bd items
 
@@ -967,6 +997,7 @@ genConsItemsNSGo : [~sig] [~inputs] nd [~nmap] sb depth bd [~cell] i acc ?
 	[0]
 
 genConsItemNS : [~sig] [~inputs] nd [~nmap] sb depth bd [~item] i ?
+	item ' 0 = 13 : catL [genExpr2 sig inputs nd nmap sb depth + 1 bd item, stA sb depth, genConsMode nd nmap sb depth item, genConsStore sb depth i]
 	catL [genExpr2 sig inputs nd nmap sb depth + 1 bd item, stA sb depth, genConsModeNS sb depth, genConsStore sb depth i]
 
 genConsModeNS : sb depth ?
@@ -1590,6 +1621,7 @@ dnTree : [~t] ?
 	t ' 0 = 8 : dnLR t
 	t ' 0 = 9 : dnLR t
 	t ' 0 = 10 : dnBlock t
+	t ' 0 = 13 : dnWrap t
 	t ' 0 = 15 : dnWrap t
 	t ' 0 = 16 : dnItemsT t
 	t ' 0 = 17 : dnItemsT t
@@ -1612,8 +1644,9 @@ dnBin : [tag opc [~l] [~r] ~tl] ?
 dnLR : [tag [~l] [~r] ~tl] ?
 	maxI 0  maxI (1 + (dnTree l)) (1 + (dnTree r))
 
+`余剰のある呼び出しは構築を1段挟む (genCallSurplus) ので、呼び出しの深さは引数の深さより1段深く見積もる (座数はここでは引けないので、余剰の無い呼び出しでも1段ぶん作業領域が増える)`
 dnCall : [tag fid [~args] ~tl] ?
-	maxI 0 dnArgs args
+	maxI 0  1 + (dnArgs args)
 
 dnArgs : [~cell] ?
 	cell ' 1 : maxI (1 + (dnTree (headC cell))) dnArgs tailC cell
@@ -1887,7 +1920,7 @@ substNameTest : cap [~ebd] nid [~subs] [~names] [~ds] [~pats] [~sig] [~nv] ?
 	substWalk subs names ds pats sig nv 0 ebd
 
 `==== 定数畳み込み (最適化2): 閉じたスカラー部分木は、生成の前に値へ畳む ====`
-`置換の後ろで本体をもう一度歩く (genCode2Body が foldMaybe 経由で呼ぶ)。畳めるのは、葉が全部リテラル (符号1 の数、符号21 の文字、符号20 の語) で、演算が符号3 の算術 (+ - * / %) と符号7 の比較だけの部分木。畳んだ結果は常に符号1 の葉 [1, n] として置く: 符号3 と符号7 はどちらも genConsModeIn ではスカラーの側で符号1 も同じ側だが、符号20 と符号21 は isSeq の検査に落ちるので、結果を文字や語の葉で置くと、構築の中では値がたまたまヒープの番地に見える時に振る舞いが変わってしまう。値そのものはこの段の実行時の意味論で計算する: 純粋な数の算術はどちらの段でも f64 に乗り、飽和する切り捨てで語に戻る (genArithCombine と compile.ts の pureArithBytes が同じ形) ので、コンパイラ自身の Int 算術で計算すれば実行時の答えと一致する。値の段 (evaluate.ts) が !_ を返す所では畳まない: 0 での除算と剰余、文字と数の + - で結果が文字の符号位置から外れる時、Int の範囲を超える時 (+ - / % は被演算子の絶対値が 2^62 未満、* は 2^31 以下に限ることで、値の段の答えが必ず在ることを保証する)。比較は、この段の符号の比較 (符号付き i64。!= と !== は両辺が在るので「違えば左が残る」) で答えが在る (左が残る) 時だけ左の葉に畳み、答えが !_ の時は木のまま残す (void の葉は無いので、畳んで消すことはしない)。語の葉は上位が 2^21 未満の時だけ畳む: その範囲では語は 2^53 未満の正の数として f64 でも正確で、符号付きの読みと一致する。それ以上の語 (負の語を含む) は、実行時の i64 の組み立て (genExpr2 の shl と or) に任せる。^ はこの段の木には現れない (構文段は符号3 で ^ を作らない。~^ は範囲の符号19 で、範囲は畳まない)。番地と # と @、文字列、列と構造と範囲、get、& と |、名前と呼び出しは畳まない (名前は置換の領分)`
+`置換の後ろで本体をもう一度歩く (genCode2Body が foldMaybe 経由で呼ぶ)。畳めるのは、葉が全部リテラル (符号1 の数、符号21 の文字、符号20 の語) で、演算が符号3 の算術 (+ - * / %) と符号7 の比較だけの部分木。畳んだ結果は常に符号1 の葉 [1, n] として置く: 符号1・3・7・20・21 はどれも genConsModeIn ではスカラーの側なので、畳んだ結果を符号1 の葉で置いても構築の中の振る舞いは変わらない。値そのものはこの段の実行時の意味論で計算する: 純粋な数の算術はどちらの段でも f64 に乗り、飽和する切り捨てで語に戻る (genArithCombine と compile.ts の pureArithBytes が同じ形) ので、コンパイラ自身の Int 算術で計算すれば実行時の答えと一致する。値の段 (evaluate.ts) が !_ を返す所では畳まない: 0 での除算と剰余、文字と数の + - で結果が文字の符号位置から外れる時、Int の範囲を超える時 (+ - / % は被演算子の絶対値が 2^62 未満、* は 2^31 以下に限ることで、値の段の答えが必ず在ることを保証する)。比較は、この段の符号の比較 (符号付き i64。!= と !== は両辺が在るので「違えば左が残る」) で答えが在る (左が残る) 時だけ左の葉に畳み、答えが !_ の時は木のまま残す (void の葉は無いので、畳んで消すことはしない)。語の葉は上位が 2^21 未満の時だけ畳む: その範囲では語は 2^53 未満の正の数として f64 でも正確で、符号付きの読みと一致する。それ以上の語 (負の語を含む) は、実行時の i64 の組み立て (genExpr2 の shl と or) に任せる。^ はこの段の木には現れない (構文段は符号3 で ^ を作らない。~^ は範囲の符号19 で、範囲は畳まない)。番地と # と @、文字列、列と構造と範囲、get、& と |、名前と呼び出しは畳まない (名前は置換の領分)`
 
 foldMaybe : fold [~tree] ?
 	fold = 1 : foldTree tree
@@ -2184,7 +2217,7 @@ joinTMid : fc ?
 	fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 : cat10F fc ' 0 fc ' 1 ' 0 fc ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0
 	fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 : cat9F fc ' 0 fc ' 1 ' 0 fc ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0
 
-`潰しは対ごとではなく8個/4個ずつ: 対ごとの潰しは断片のバイト列全体を log2(断片数) 回コピーする (genCodesJoin は断片約5,660個で13回、catL の16個でも4回)。8個ずつなら5回/2回で済む。尾の present の連なりが「その個数の断片が居る」証明で、断片のアドレスを cat8/cat4 の列の座へ渡す。余り1個はコピーせずそのまま次へ`
+`潰しは対ごとではなく8個/4個ずつ: 対ごとの潰しは断片のバイト列全体を log2(断片数) 回コピーする (genCodesJoin は断片約5,660個で13回、catL の16個でも4回)。8個ずつなら5回/2回で済む。尾の present の連なりが「その個数の断片が居る」証明で、断片のアドレスを cat8/cat4 の列の座へ渡す (因子席の隣接はアドレスの列になり溶けない)。余り1個はコピーせずそのまま次へ`
 cat4 : [~a] [~b] [~c] [~d] ?
 	a b c d
 

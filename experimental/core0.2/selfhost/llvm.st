@@ -71,3 +71,50 @@ llSynMax 3  7 == 7
 llDkEqual [0] [0] == 1
 llRegFind [0] 1 == [0 -1 0]
 llTempRef 3 == [37 116 51]
+`隣接連結の席: 裸の流れは器を溶かし、要素席・因子席は段を保つ`
+llBareElemKind 1 0 == 0
+llBareElemKind 2 0 == 1
+llBareElemKind 61 0 == 60
+llBareElemKind 62 0 == 61
+llBareElemKind 0 0 == 0
+llBareElemKind 60 0 == 60
+llBareElemKind 50 0 == 50
+llBareElemKind 1 1 == 1
+llBareElemKind 61 1 == 61
+llElemResultKind 0 == 1
+llElemResultKind 60 == 61
+llSynBareKind 1 0 == 1
+llSynBareKind 0 0 == 1
+llSynBareKind 60 0 == 61
+llSynBareKind 61 0 == 61
+llSynBareKind 1 1 == 2
+llKindWrap 1 == 2
+llKindWrap 0 == 1
+llKindWrap -1 == -1
+llKindGetGo 62 == 61
+llKindGetGo 51 == 50
+llKindSliceGo 62 == 62
+llSynGet 62 == 61
+llIsRangeTree [19, 126, 0, 0] == 1
+llIsRangeTree [15, [19, 126, 0, 0]] == 1
+llIsRangeTree [15, [16, 0]] == 0
+llConstructKind 0 [15, 0] 1 == 1
+llConstructKind 1 [15, 0] 1 == 2
+llConstructKind 2 [15, 0] 1 == 2
+len llTxtRtConcat == 914
+`種類の席: 裸の二つの器は平らな器、器の中の二つの器と積の二因子は入れ子`
+llKindRow [16, snoc (snoc 0 [15, [16, snoc (snoc 0 [1, 1]) [1, 2]]]) [15, [16, snoc (snoc 0 [1, 3]) [1, 4]]]] [0] == 1
+llKindBracket [15, [16, snoc (snoc 0 [15, [16, snoc (snoc 0 [1, 1]) [1, 2]]]) [15, [16, snoc (snoc 0 [1, 3]) [1, 4]]]]] [0] == 2
+llKindBracket [15, [17, snoc (snoc 0 [16, snoc (snoc 0 [1, 1]) [1, 2]]) [16, snoc (snoc 0 [1, 3]) [1, 4]]]] [0] == 2
+llKindBracket [15, [15, [16, snoc (snoc 0 [1, 1]) [1, 2]]]] [0] == 2
+llSynBare (snoc (snoc 0 [15, [16, snoc (snoc 0 [1, 1]) [1, 2]]]) [15, [16, snoc (snoc 0 [1, 3]) [1, 4]]]) [0] [0] == 1
+llSynProduct (snoc (snoc 0 [16, snoc (snoc 0 [1, 1]) [1, 2]]) [16, snoc (snoc 0 [1, 3]) [1, 4]]) [0] [0] == 2
+`生成の席: 結果の組の種類 (位置6) と次の一時番号 (位置3)`
+(llExprRow (snoc (snoc 0 [15, [16, snoc (snoc 0 [1, 1]) [1, 2]]]) [15, [16, snoc (snoc 0 [1, 3]) [1, 4]]]) [0] 0 0 0) ' 6 == 1
+(llExprRow (snoc (snoc 0 [15, [16, snoc (snoc 0 [1, 1]) [1, 2]]]) [15, [16, snoc (snoc 0 [1, 3]) [1, 4]]]) [0] 0 0 0) ' 3 == 16
+(llExprConstruct (snoc (snoc 0 [15, [16, snoc (snoc 0 [1, 1]) [1, 2]]]) [15, [16, snoc (snoc 0 [1, 3]) [1, 4]]]) [0] 0 0 0) ' 6 == 2
+(llExprProduct (snoc (snoc 0 [16, snoc (snoc 0 [1, 1]) [1, 2]]) [16, snoc (snoc 0 [1, 3]) [1, 4]]) [0] 0 0 0) ' 6 == 2
+(llExprRow (snoc (snoc 0 [1, 0]) [15, [16, snoc (snoc 0 [1, 3]) [1, 4]]]) [0] 0 0 0) ' 6 == 1
+(llExprRow (snoc (snoc 0 [15, [16, snoc (snoc 0 [21, 97]) [21, 98]]]) [21, 99]) [0] 0 0 0) ' 6 == 61
+(llExprConstruct (snoc (snoc 0 [15, [16, snoc (snoc 0 [21, 97]) [21, 98]]]) [15, [16, snoc (snoc 0 [21, 99]) [21, 100]]]) [0] 0 0 0) ' 6 == 62
+(llExprBracket [15, [15, [16, snoc (snoc 0 [1, 1]) [1, 2]]]] [0] 0 0 0) ' 6 == 2
