@@ -2937,7 +2937,7 @@ llRangeSteppedEnd : [~tree] [~ctx] kind [~st] [~sv] [~sp] [[~pt] [~pv] [~pp] pn 
 	llRangeFinish tree kind st sv sp pt pv pp [llTxtEmpty, llTxtZero, llTxtFalse, pn, pcur, plab, 0]
 
 llRangeCallText : [~sv] [~sp] op [~pv] [~pp] [~ev] [~ep] flags ?
-	llCat10 llTxtCallRange sv llTxtComma llTxtI1 sp llTxtComma llTxtI64 (llDec op) llTxtComma llTxtI64  llCat (llCat9 pv llTxtComma llTxtI1 pp llTxtComma llTxtI64 ev llTxtComma llTxtI1) (llCat6 ep llTxtComma llTxtI64 (llDec flags) llTxtClose llTxtNl)
+	llCat10 llTxtCallRange sv llTxtComma llTxtI1 sp llTxtComma llTxtI64 (llDec op) llTxtComma llTxtI64  (llCat9 pv llTxtComma llTxtI1 pp llTxtComma llTxtI64 ev llTxtComma llTxtI1) (llCat6 ep llTxtComma llTxtI64 (llDec flags) llTxtClose llTxtNl)
 
 llRangeFlags : kind ?
 	kind = 61 : 2
@@ -2959,7 +2959,7 @@ llExprNameEntry : id [~ctx] n cur lab [eid kind [~v] [~p] ~tl] ?
 
 `kp の値定義の取得: 裸の双子を直接呼び、presence は true (対の extract を消す)`
 llGetterBare : id kind n cur lab ?
-	[llInst n  llCat (llCat4 llTxtCallBare (llDec id) llTxtBareSuffix llTxtOpen)  llTxtClose llTxtNl, llTempRef n, llTxtTrue, n + 1, cur, lab, kind]
+	[llInst n  (llCat4 llTxtCallBare (llDec id) llTxtBareSuffix llTxtOpen)  llTxtClose llTxtNl, llTempRef n, llTxtTrue, n + 1, cur, lab, kind]
 
 `入力の名前: weak_odr global の対を load して extractvalue で割る (host が置いた presence がそのまま在る/無いになる)`
 llInputLoad : id n cur lab ?
@@ -3218,7 +3218,7 @@ llCandText : [~pair] [~count] j [~text] n [~v] [~p] ?
 	(llCat3 text (llCandInst1 count j n) (llCandInst2 pair n)) (llCandInst3 pair v n)  llCandInst4 p n
 
 llCandInst1 : [~count] j n ?
-	llInst n  llCat (llCat3 llTxtIcmpEqI64 count llTxtComma)  (llDec j) llTxtNl
+	llInst n  (llCat3 llTxtIcmpEqI64 count llTxtComma)  (llDec j) llTxtNl
 
 llCandInst2 : [~pair] n ?
 	llInst  n + 1  llLogicText llTxtAnd pair ' 1 (llTempRef n)
