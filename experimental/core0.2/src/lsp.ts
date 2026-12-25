@@ -31,6 +31,27 @@
  * column spans only where the reader proves them;
  * selective pull (`say : say @ io@`) is stopped by the
  * reader itself and diagnosed as such here.
+ *
+ * Seat warnings (2026-12-25, 心一: エディタでLSPに
+ * 載せれば警告出しやすい): the seat-context readings
+ * that landed as semantics — adjacent vessels flatten
+ * in the coproduct flow but keep their vessel at an
+ * element/factor seat, blank2 is a looser coproduct
+ * tier whose width formatting must not collapse, and
+ * the boundary descriptor ||x|| refuses fn/delay-
+ * address by name and stands only for a complete
+ * range within cap — are surfaced where they are
+ * written: a parenthesised construct holding a vessel
+ * item warns with quickfixes (flatten / factor /
+ * element, the three explicit seats), a blank2 gap
+ * hints its tier, hover names the seat context
+ * (flow / factor / element / restPositive / grouping /
+ * boundary descriptor), and ||fn|| / ||$addr|| /
+ * over-cap ||range|| diagnose by name. Seat scans are
+ * textual per row line (the reader's tree carries no
+ * columns); strings are masked, comment lines are not
+ * rows and never scanned. Named limit: a seat shape
+ * split across lines is not scanned.
  */
 
 import { readProgram, SignSyntaxError } from "./syntax.js";
@@ -39,9 +60,14 @@ import { OPERATOR_TABLE } from "./operators.js";
 
 export interface LspDiagnostic {
   readonly range: { start: { line: number; character: number }; end: { line: number; character: number } };
-  readonly severity: 1;
+  /** LSP DiagnosticSeverity: 1 Error, 2 Warning,
+   *  3 Information, 4 Hint. */
+  readonly severity: 1 | 2 | 3 | 4;
   readonly source: "sign";
   readonly message: string;
+  /** Stable seat-warning name, where the diagnostic is
+   *  one (quickfixes key on it). */
+  readonly code?: string;
 }
 
 export type ImportSources = ReadonlyMap<string, string>;
@@ -66,10 +92,346 @@ function importDiagnostics(source: string, imports: readonly { name: string; res
   return out;
 }
 
+/** Mask string contents (backquote / quote) with a
+ *  filler letter, keeping length and the delimiters, so
+ *  seat scans see structure only — never a blank2 gap
+ *  or a bracket the string merely mentions. A string
+ *  vessel still reads as one item between delimiters. */
+function maskStrings(line: string): string {
+  const chars = [...line];
+  let open: string | null = null;
+  for (let i = 0; i < chars.length; i++) {
+    const c = chars[i]!;
+    if (open === null) {
+      if (c === "`" || c === '"') open = c;
+    } else if (c === open) {
+      open = null;
+    } else {
+      chars[i] = "x";
+    }
+  }
+  return chars.join("");
+}
+
+/** Split a masked fragment at top-level blanks (depth 0
+ *  over [] and ()), keeping each item's span. */
+function topItems(text: string): { text: string; start: number; end: number }[] {
+  const out: { text: string; start: number; end: number }[] = [];
+  let depth = 0;
+  let start = -1;
+  for (let i = 0; i <= text.length; i++) {
+    const c = i < text.length ? text[i]! : " ";
+    if (c === "[" || c === "(") depth++;
+    if (c === "]" || c === ")") depth--;
+    if (depth === 0 && (c === " " || c === "\t")) {
+      if (start >= 0) out.push({ text: text.slice(start, i), start, end: i });
+      start = -1;
+    } else if (start < 0) {
+      start = i;
+    }
+  }
+  return out;
+}
+
+/** Top-level commas / operators make a fragment not a
+ *  plain construct row: product, infix and guard shapes
+ *  already state their seat. */
+function plainRow(inner: string): boolean {
+  let depth = 0;
+  for (const c of inner) {
+    if (c === "[" || c === "(") depth++;
+    else if (c === "]" || c === ")") depth--;
+    else if (depth === 0 && ",:;|?".includes(c)) return false;
+  }
+  return !topItems(inner).some((it) => /^[+\-*/%<>=!&^~'@#]+$/.test(it.text) && it.text !== "~");
+}
+
+/** A vessel item as written: a bracket holding a row or
+ *  a product (`[1 2]`, `[1, 2]`), not a grouping `[5]`
+ *  and not a pointfree form (`[+ 2]`, `[+]`). */
+function vesselItem(item: string): boolean {
+  if (!item.startsWith("[") || !item.endsWith("]")) return false;
+  const inner = item.slice(1, -1).trim();
+  if (inner === "") return false;
+  const items = topItems(inner);
+  if (items.length < 2 && !inner.includes(",")) return false;
+  return !/^[+\-*/%<>=!&^~'@#]/.test(inner);
+}
+
+export interface SeatFix {
+  readonly title: string;
+  readonly range: LspDiagnostic["range"];
+  readonly newText: string;
+}
+
+interface SeatHit {
+  readonly diagnostic: LspDiagnostic;
+  readonly fixes: readonly SeatFix[];
+}
+
+/** Parenthesised constructs holding a vessel item:
+ *  `([1 2] 3)` keeps `[1 2]` as an element (length 2),
+ *  where the bare flow `[1 2] 3` flattens to `1 2 3`.
+ *  The parenthesis states no seat, so the reading is
+ *  the one most easily misread — warn, and offer the
+ *  three explicit seats as quickfixes. */
+function elementSeatHits(lineText: string, line: number): SeatHit[] {
+  const masked = maskStrings(lineText);
+  const out: SeatHit[] = [];
+  for (let i = 0; i < masked.length; i++) {
+    if (masked[i] !== "(") continue;
+    let depth = 0;
+    let end = -1;
+    for (let j = i; j < masked.length; j++) {
+      if (masked[j] === "(" || masked[j] === "[") depth++;
+      if (masked[j] === ")" || masked[j] === "]") depth--;
+      if (depth === 0) { end = j; break; }
+    }
+    if (end < 0) break;
+    const inner = masked.slice(i + 1, end);
+    const items = topItems(inner);
+    // A bare name at the head may be a function whose
+    // vessel argument stands at a mouth seat, not an
+    // element seat (`(cat acc [1, x])` in selfhost) —
+    // that shape is not warned (named limit: a value
+    // name at the head is indistinguishable here).
+    const headIsName = /^[^\s()[\]{}:?,;|]+$/.test(items[0]?.text ?? "")
+      && !/^[-+0-9]/.test(items[0]?.text ?? "");
+    if (items.length >= 2 && plainRow(inner) && !headIsName && items.some((it) => vesselItem(it.text))) {
+      const range = { start: { line, character: i }, end: { line, character: end + 1 } };
+      const written = items.map((it) => lineText.slice(i + 1 + it.start, i + 1 + it.end));
+      const flat = written.map((w) => (vesselItem(maskStrings(w)) ? w.slice(1, -1).trim() : w)).join(" ");
+      out.push({
+        diagnostic: {
+          range,
+          severity: 2,
+          source: "sign",
+          code: "seat-element-vessel",
+          message: "seat: a vessel inside parentheses stands at an element seat and keeps its vessel "
+            + "(`([1 2] 3)` has length 2); the bare flow flattens (`[1 2] 3` is `1 2 3`). "
+            + "Write the seat explicitly: flatten, factor with `,`, or element with `[[...] ...]`.",
+        },
+        fixes: [
+          { title: `flatten in the flow: ${flat}`, range, newText: flat },
+          { title: `factor seat: (${written.join(", ")})`, range, newText: `(${written.join(", ")})` },
+          { title: `element seat: [${written.join(" ")}]`, range, newText: `[${written.join(" ")}]` },
+        ],
+      });
+      i = end;
+    }
+  }
+  return out;
+}
+
+/** Blank2 gaps between terms: one looser coproduct tier
+ *  (blank2 10.1 < comparison 10.5 < blank1 10.9).
+ *  Formatting that collapses the width silently changes
+ *  the reading, so each gap hints its tier. Indent and
+ *  gaps after `:`/`,`/openers are not the tier. */
+function blank2Hits(lineText: string, line: number): LspDiagnostic[] {
+  const masked = maskStrings(lineText);
+  const out: LspDiagnostic[] = [];
+  const re = /[^ \t]( {2,})[^ \t]/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(masked)) !== null) {
+    const gapStart = m.index + 1;
+    const gapEnd = gapStart + m[1]!.length;
+    const before = masked[gapStart - 1]!;
+    const after = masked[gapEnd]!;
+    if (":[({,?|".includes(before) || ",;:?)]}|".includes(after)) continue;
+    out.push({
+      range: { start: { line, character: gapStart }, end: { line, character: gapEnd } },
+      severity: 4,
+      source: "sign",
+      code: "blank2-tier",
+      message: "blank2: two or more spaces are one looser coproduct tier "
+        + "(blank2 10.1 < comparison 10.5 < blank1 10.9); collapsing the width changes the reading.",
+    });
+  }
+  return out;
+}
+
+/** Tight ||...|| spans on a masked line. The spaced /
+ *  tight bit_or (`1 || 2`, `1||2`) is not the norm: the
+ *  opening stands at a term head and the inner text has
+ *  no blank at either edge. */
+function boundarySpans(masked: string): { start: number; end: number; inner: string }[] {
+  const out: { start: number; end: number; inner: string }[] = [];
+  let i = 0;
+  while (i < masked.length - 3) {
+    const at = masked.indexOf("||", i);
+    if (at < 0) break;
+    const before = at === 0 ? " " : masked[at - 1]!;
+    const close = masked.indexOf("||", at + 2);
+    if (close < 0) break;
+    const inner = masked.slice(at + 2, close);
+    if (inner !== "" && inner === inner.trim() && " \t([{:,=|&".includes(before)) {
+      out.push({ start: at, end: close + 2, inner });
+      i = close + 2;
+    } else {
+      i = at + 2;
+    }
+  }
+  return out;
+}
+
+/** ||fn|| / ||$addr|| named refusal and ||range|| cap
+ *  note. A place literal (`||0x1000||`) stands as one
+ *  present seat and is not refused; the refusal is the
+ *  function / delay-address descriptor, which would
+ *  collapse to the absent surface !_ and break result-
+ *  register preservation (boundary-fn-addr-path-
+ *  divergence, outside Certified). A range descriptor
+ *  stands only complete within cap 100000; past it the
+ *  surface is !_ (boundary-range-cap, the cap's nature
+ *  still a ruling). */
+function boundaryHits(
+  lineText: string,
+  line: number,
+  definitions: ReadonlyMap<string, { readonly kind: string }>,
+): LspDiagnostic[] {
+  const masked = maskStrings(lineText);
+  const out: LspDiagnostic[] = [];
+  for (const span of boundarySpans(masked)) {
+    const range = { start: { line, character: span.start }, end: { line, character: span.end } };
+    const inner = span.inner.trim();
+    const name = /^#?([^\s()[\]{}:?,;|]+)$/.exec(inner)?.[1];
+    const pointfree = /^\[[+\-*/%<>=!&^~'@#]/.test(inner);
+    if (inner.startsWith("$") || pointfree || (name !== undefined && definitions.get(name)?.kind === "L")) {
+      out.push({
+        range,
+        severity: 2,
+        source: "sign",
+        code: "boundary-fn-addr",
+        message: "boundary descriptor: ||fn|| / ||$addr|| is refused by name "
+          + "(boundary-fn-addr-path-divergence; a present function/address must not collapse "
+          + "to the absent descriptor ||!_||, so it stands outside Certified).",
+      });
+      continue;
+    }
+    const rangeLit = /^\[\s*(-?\d+)\s*~\s*(-?\d+)\s*\]$/.exec(inner);
+    if (rangeLit) {
+      const count = Math.abs(Number(rangeLit[2]) - Number(rangeLit[1])) + 1;
+      if (count > 100000) {
+        out.push({
+          range,
+          severity: 2,
+          source: "sign",
+          code: "boundary-range-cap",
+          message: `boundary descriptor: ||range|| stands only complete within cap 100000 terms; `
+            + `this range has ${count}, so the descriptor is absent (surface !_) `
+            + "(boundary-range-cap).",
+        });
+      }
+      continue;
+    }
+    if (/^\[[^\]]*~[^\]]*\]$/.test(inner)) {
+      out.push({
+        range,
+        severity: 3,
+        source: "sign",
+        code: "boundary-range-cap",
+        message: "boundary descriptor: ||range|| stands only complete within cap 100000 terms; "
+          + "past the cap the descriptor is absent (surface !_) (boundary-range-cap).",
+      });
+    }
+  }
+  return out;
+}
+
+/** Row lines of a read program (definitions, plain
+ *  lines, block rows): the lines seat scans may touch.
+ *  Comment lines are not rows. */
+function rowLines(read: ReturnType<typeof readProgram>): Set<number> {
+  const out = new Set<number>();
+  const walkBody = (body: unknown): void => {
+    const rows = (body as { rows?: readonly { line: number; value?: unknown }[] }).rows;
+    if (!rows) return;
+    for (const row of rows) {
+      out.add(row.line - 1);
+      if (row.value !== undefined) walkBody(row.value);
+      const tree = (row as { tree?: unknown }).tree as { type?: string; body?: unknown } | undefined;
+      if (tree?.type === "lambda") walkBody(tree.body);
+    }
+  };
+  for (const row of read.rows) {
+    out.add(row.line - 1);
+    const tree = row.tree as { type?: string; body?: unknown };
+    if (tree.type === "lambda") walkBody(tree.body);
+  }
+  return out;
+}
+
+function seatHits(source: string, read: ReturnType<typeof readProgram>): SeatHit[] {
+  const lines = source.split("\n");
+  const out: SeatHit[] = [];
+  const blank2: LspDiagnostic[] = [];
+  for (const line of [...rowLines(read)].sort((a, b) => a - b)) {
+    const text = lines[line] ?? "";
+    out.push(...elementSeatHits(text, line));
+    blank2.push(...blank2Hits(text, line));
+    for (const d of boundaryHits(text, line, read.definitions)) out.push({ diagnostic: d, fixes: [] });
+  }
+  // Blank2 is deliberate stream writing (1301 gaps in
+  // selfhost): one file-level hint at the first gap,
+  // naming the count, instead of a hint per gap. Hover
+  // still names the tier at each gap.
+  if (blank2.length > 0) {
+    const first = blank2[0]!;
+    out.push({
+      diagnostic: {
+        ...first,
+        message: `blank2: this file uses the looser coproduct tier at ${blank2.length} gap(s) `
+          + "(blank2 10.1 < comparison 10.5 < blank1 10.9); formatting must preserve the width, "
+          + "collapsing it changes the reading.",
+      },
+      fixes: [],
+    });
+  }
+  return out;
+}
+
+/** Quickfixes for the seat warnings overlapping a range
+ *  (the codeAction answer, recomputed from the source
+ *  so a stale diagnostic cannot edit the wrong text). */
+export function codeActionsFor(
+  source: string,
+  uri: string,
+  range: LspDiagnostic["range"],
+  imports?: ImportSources,
+): { title: string; kind: "quickfix"; diagnostics: LspDiagnostic[]; edit: { changes: Record<string, { range: LspDiagnostic["range"]; newText: string }[]> } }[] {
+  let read;
+  try {
+    read = readProgram(source, undefined, imports !== undefined ? { imports } : undefined);
+  } catch {
+    return [];
+  }
+  const overlaps = (d: LspDiagnostic): boolean =>
+    d.range.start.line <= range.end.line && range.start.line <= d.range.end.line
+    && (d.range.start.line < range.end.line || d.range.start.character <= range.end.character)
+    && (range.start.line < d.range.end.line || range.start.character <= d.range.end.character);
+  const out: ReturnType<typeof codeActionsFor> = [];
+  for (const hit of seatHits(source, read)) {
+    if (hit.fixes.length === 0 || !overlaps(hit.diagnostic)) continue;
+    for (const fix of hit.fixes) {
+      out.push({
+        title: fix.title,
+        kind: "quickfix",
+        diagnostics: [hit.diagnostic],
+        edit: { changes: { [uri]: [{ range: fix.range, newText: fix.newText }] } },
+      });
+    }
+  }
+  return out;
+}
+
 export function diagnosticsFor(source: string, imports?: ImportSources): LspDiagnostic[] {
   try {
     const read = readProgram(source, undefined, imports !== undefined ? { imports } : undefined);
-    return importDiagnostics(source, read.imports);
+    return [
+      ...importDiagnostics(source, read.imports),
+      ...seatHits(source, read).map((hit) => hit.diagnostic),
+    ];
   } catch (e) {
     if (e instanceof SignSyntaxError) {
       const lines = source.split("\n");
@@ -141,6 +503,103 @@ export function completionsFor(source: string, imports?: ImportSources): { label
   return out;
 }
 
+/** The seat context at a position, named as the
+ *  semantics names it: flow (the bare coproduct row,
+ *  adjacent vessels flatten), factor (a product factor
+ *  after `,`, the vessel stands), element (inside a
+ *  vessel/parenthesised construct, the vessel stands),
+ *  restPositive (a pattern rest past position 0, a
+ *  vessel even at length 0/1; position 0 is the whole),
+ *  grouping (a lone bracket/paren around one item), and
+ *  the boundary descriptor seats. A blank2 gap names
+ *  its tier. The definition name itself has no seat. */
+export function seatHoverFor(source: string, line: number, character: number): string | null {
+  const text = source.split("\n")[line] ?? "";
+  if (character < 0 || character > text.length) return null;
+  const masked = maskStrings(text);
+  // A blank2 gap under the cursor names its tier.
+  for (const d of blank2Hits(text, line)) {
+    if (character >= d.range.start.character && character <= d.range.end.character) return d.message;
+  }
+  // The definition name / its colon: no seat.
+  const def = /^(\s*#*[^\s:]+)\s*:/.exec(masked);
+  if (def && character <= def[0].length) return null;
+  for (const span of boundarySpans(masked)) {
+    if (character >= span.start && character < span.end) {
+      return "seat: boundary descriptor ||x|| = [length, forward-continuity, "
+        + "backward-continuity, result-present] (the SPU length/result registers); "
+        + "||!_|| is absent, ||[]|| present at length 0, ||0|| one present seat.";
+    }
+  }
+  // Pattern bracket: `[x ~xs]?` — rest position decides.
+  const pat = /\[([^\]]*)\]\s*\?/.exec(masked);
+  if (pat && character > pat.index && character < pat.index + pat[1]!.length + 1) {
+    const items = topItems(pat[1]!);
+    const at = character - pat.index - 1;
+    const idx = items.findIndex((it) => at >= it.start && at <= it.end);
+    if (idx >= 0 && items[idx]!.text.startsWith("~")) {
+      return idx === 0
+        ? "seat: rest position 0 (whole) — the identity; a lone element binds as itself."
+        : "seat: restPositive — the rest past position 0 is a vessel even at length 0 or 1 "
+          + "(empty rest is present; termination is written with the element form `xs ' 0:`).";
+    }
+    if (idx >= 0) return "seat: element — a pattern name takes one element from the front.";
+  }
+  // Innermost opener containing the position.
+  const stack: { ch: string; at: number }[] = [];
+  for (let i = 0; i < masked.length; i++) {
+    const c = masked[i]!;
+    if (i === character && (c === "[" || c === "(")) {
+      stack.push({ ch: c, at: i });
+      break;
+    }
+    if (c === "[" || c === "(") stack.push({ ch: c, at: i });
+    else if (c === "]" || c === ")") {
+      if (i === character) break;
+      stack.pop();
+    }
+    if (i === character) break;
+  }
+  const top = stack[stack.length - 1];
+  const commaBefore = (from: number): boolean => {
+    let depth = 0;
+    for (let i = from; i < character; i++) {
+      const c = masked[i]!;
+      if (c === "[" || c === "(") depth++;
+      else if (c === "]" || c === ")") depth--;
+      else if (c === "," && depth === 0) return true;
+    }
+    return false;
+  };
+  if (top === undefined) {
+    const from = def ? def[0].length : 0;
+    return commaBefore(from)
+      ? "seat: factor — a product factor after `,`; a vessel factor keeps its vessel (Tuple seat)."
+      : "seat: flow — the bare coproduct row; adjacent vessels flatten (`[1 2] [3 4]` is `1 2 3 4`).";
+  }
+  // The fragment inside the innermost opener.
+  let depth = 0;
+  let close = masked.length;
+  for (let i = top.at; i < masked.length; i++) {
+    const c = masked[i]!;
+    if (c === "[" || c === "(") depth++;
+    else if (c === "]" || c === ")") { depth--; if (depth === 0) { close = i; break; } }
+  }
+  const inner = masked.slice(top.at + 1, close);
+  if (commaBefore(top.at + 1)) {
+    return "seat: factor — a product factor after `,`; a vessel factor keeps its vessel (Tuple seat).";
+  }
+  if (topItems(inner).length <= 1) {
+    return top.ch === "["
+      ? "seat: grouping — a lone bracket groups one item (`[5]` is `5`); a vessel alone is `[[5 6]]`."
+      : "seat: grouping — parentheses around one item state no seat of their own.";
+  }
+  return top.ch === "["
+    ? "seat: element — inside a vessel each item is an element; a vessel element keeps its vessel."
+    : "seat: element — a construct inside parentheses keeps a vessel item as an element "
+      + "(`([1 2] 3)` has length 2), where the bare flow flattens.";
+}
+
 export function hoverFor(source: string, line: number, character: number, imports?: ImportSources): string | null {
   const text = source.split("\n")[line] ?? "";
   let start = character;
@@ -148,14 +607,19 @@ export function hoverFor(source: string, line: number, character: number, import
   let end = character;
   while (end < text.length && /[^\s()[\]{}:?,;|]/.test(text[end]!)) end++;
   const word = text.slice(start, end).replace(/^#+/, "");
-  if (!word) return null;
-  try {
-    const derived = deriveTypes(source, undefined, imports);
-    const hit = derived.lines.find((l) => l.name === word);
-    return hit ? `${hit.name} : ${printType(hit.type)}` : null;
-  } catch {
-    return null;
+  const seat = seatHoverFor(source, line, character);
+  let typed: string | null = null;
+  if (word) {
+    try {
+      const derived = deriveTypes(source, undefined, imports);
+      const hit = derived.lines.find((l) => l.name === word);
+      typed = hit ? `${hit.name} : ${printType(hit.type)}` : null;
+    } catch {
+      typed = null;
+    }
   }
+  if (typed && seat) return `${typed}\n${seat}`;
+  return typed ?? seat;
 }
 
 /** Content-Length framing (LSP base protocol). */
@@ -410,6 +874,7 @@ export class SignLanguageServer {
             documentSymbolProvider: true,
             completionProvider: { triggerCharacters: [] },
             hoverProvider: true,
+            codeActionProvider: { codeActionKinds: ["quickfix"] },
           },
           serverInfo: { name: "sign-lsp", version: "0.2.0" },
         });
@@ -495,9 +960,20 @@ export class SignLanguageServer {
           while (a > 0 && /[^\s()[\]{}:?,;|]/.test(lineText[a - 1]!)) a--;
           while (b < lineText.length && /[^\s()[\]{}:?,;|]/.test(lineText[b]!)) b++;
           const word = lineText.slice(a, b).replace(/^#+/, "");
-          text = word ? this.analyze(p.textDocument.uri).hoverLines.get(word) ?? null : null;
+          const typed = word ? this.analyze(p.textDocument.uri).hoverLines.get(word) ?? null : null;
+          const seat = seatHoverFor(doc.text, p.position.line, p.position.character);
+          text = typed && seat ? `${typed}\n${seat}` : typed ?? seat;
         }
         reply(text ? { contents: { kind: "plaintext", value: text } } : null);
+        break;
+      }
+      case "textDocument/codeAction": {
+        const p = msg.params as {
+          textDocument: { uri: string };
+          range: LspDiagnostic["range"];
+        };
+        const doc = this.documents.get(p.textDocument.uri);
+        reply(doc === undefined ? [] : codeActionsFor(doc.text, p.textDocument.uri, p.range, this.importsFor(p.textDocument.uri)));
         break;
       }
       default:
