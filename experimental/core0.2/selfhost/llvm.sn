@@ -1999,7 +1999,7 @@ llPhiEntry : [~o] lab ?
 
 `phi 項目の並びに1つ足す`
 llPhiAdd : [~acc] [~o] lab ?
-	(len acc) > 0 : llCat3 acc llTxtComma (llPhiEntry o lab)
+	(len acc) > 0 : acc llTxtComma (llPhiEntry o lab)
 	llPhiEntry o lab
 
 `==== スライスの判定と種類 ====`
@@ -2991,7 +2991,7 @@ llSelectText : [~p] [~a] [~b] ?
 	(llCat8 llTxtSelect p llTxtComma llTxtI64 a llTxtComma llTxtI64 b) llTxtNl  llTxtEmpty
 
 llLogicText : [~opText] [~a] [~b] ?
-	opText a  llCat llTxtComma b  llTxtNl
+	opText a  llTxtComma b  llTxtNl
 
 llOpText : op ?
 	op = 43 : llTxtAdd
@@ -3045,7 +3045,7 @@ llCmpNeText : [~lt] [~rt] [~lv] [~lp] [~rv] [~rp] n cur lab ?
 	[lt rt (llCat6 (llInst n (llIcmpText 3361 lv rv)) (llInst (n + 1) (llLogicText llTxtXor lp rp)) (llInst (n + 2) (llLogicText llTxtOr lp rp)) (llInst (n + 3) (llLogicText llTxtAnd (llTempRef (n + 2)) (llTempRef n))) (llInst (n + 4) (llLogicText llTxtOr (llTempRef (n + 1)) (llTempRef (n + 3)))) (llInst (n + 5) (llSelectText lp lv rv))), llTempRef  n + 5, llTempRef  n + 4, n + 6, cur, lab, 0]
 
 llIcmpText : opc [~lv] [~rv] ?
-	(llCat3 llTxtIcmp (llPredText opc) lv) llTxtComma  llCat rv llTxtNl
+	(llCat3 llTxtIcmp (llPredText opc) lv) llTxtComma  rv llTxtNl
 
 llPredText : opc ?
 	opc = 61 : llTxtEqPred
@@ -3134,15 +3134,15 @@ llArgsWrap : [~rest] [~kinds] [~ctx] [~t] [~v] [~p] n cur lab [~accT] [~accA] [~
 	llArgsGo rest (tailC kinds) ctx (n + 4) cur lab (llCat6 accT t (llInst n (llCat10 llTxtCallAppend llTxtNull llTxtComma llTxtI64 v llTxtComma llTxtI1 p llTxtClose llTxtNl)) (llInst (n + 1) (llCat3 llTxtPtrToInt (llTempRef n) llTxtToI64)) (llInst (n + 2) (llCat5 llTxtIcmpNePtr (llTempRef n) llTxtComma llTxtNull llTxtNl)) (llInst (n + 3) (llLogicText llTxtAnd accP (llTempRef (n + 2))))) (llArgAppend accA (llTempRef (n + 1)) (llTempRef (n + 2))) (llTempRef (n + 3)) (llBareAppend accB (llTempRef (n + 1)))
 
 llArgAppend : [~accA] [~v] [~p] ?
-	(len accA) > 0 : llCat3 accA llTxtComma (llArgText v p)
+	(len accA) > 0 : accA llTxtComma (llArgText v p)
 	llArgText v p
 
 llArgText : [~v] [~p] ?
-	llTxtI64 v  llTxtComma  llCat llTxtI1 p
+	llTxtI64 v  llTxtComma  llTxtI1 p
 
 `裸の引数の並び: i64 の被演算子だけ`
 llBareAppend : [~accB] [~v] ?
-	(len accB) > 0 : llCat4 accB llTxtComma llTxtI64 v
+	(len accB) > 0 : accB llTxtComma llTxtI64 v
 	llTxtI64 v
 
 llCallFinish : id kind bare [[~at] [~argText] [~allP] n cur lab z [~accB] ~tl] ?
@@ -3154,7 +3154,7 @@ llVoidPairs : k ?
 	k > 1 : llVoidPairText llTxtComma  llVoidPairs (k - 1)
 	llVoidPairText
 
-llVoidPairText : llTxtI64 llTxtZero  llTxtComma  llCat llTxtI1 llTxtFalse
+llVoidPairText : llTxtI64 llTxtZero  llTxtComma  llTxtI1 llTxtFalse
 
 `既定値のある呼び先: 引数の対を生成し、在る引数を座へ圧縮して割り当てる (値の段の rows の読み: !_ の引数は何も束縛せず、後ろの引数が前の座へ詰まる)。素の座が欠ければ呼ばずに !_、既定値座が欠ければ void の対を渡して受け側の前置きで充てる`
 llDefCall : [~tree] [~ctx] n cur lab [~seats] ?
@@ -3249,7 +3249,7 @@ llRowsEndKind : kind ?
 	0
 
 llMergeText : merge [~phiV] [~phiP] [~v] [~p] cur n ?
-	llLabDef merge  llCat (llInst n (llCat3 llTxtPhiI64 (llPhiAdd phiV v cur) llTxtNl)) (llInst (n + 1) (llCat3 llTxtPhiI1 (llPhiAdd phiP p cur) llTxtNl))
+	llLabDef merge  (llInst n (llCat3 llTxtPhiI64 (llPhiAdd phiV v cur) llTxtNl)) (llInst (n + 1) (llCat3 llTxtPhiI1 (llPhiAdd phiP p cur) llTxtNl))
 
 llRowStep : [~row] [~rest] [~ctx] n cur lab merge [~accT] [~phiV] [~phiP] kind ?
 	row ' 0 = 11 : llBranchRow row rest ctx n cur lab merge accT phiV phiP kind
@@ -3521,7 +3521,7 @@ llBareText : [~d] [~p] [~tab] [~sig] [~cand] [~dk] [~sk] [~kp] ?
 	llBareJoin d p tab llExpr d ' 2 [llBareEnv p 0 llEmpty, sig, cand, dk, sk, kp, 1] 0 (0 - 1) 0
 
 llBareJoin : [~d] [~p] [~tab] [[~t] [~v] [~p2] n cur lab ~tl] ?
-	llBareHead d p tab  llCat t (llCat4 llTxtRetI64 v llTxtNl llTxtEnd)
+	llBareHead d p tab  t (llCat4 llTxtRetI64 v llTxtNl llTxtEnd)
 
 llBareHead : [~d] [~p] [~tab] ?
 	llCat9  llTxtSemi (llNameText tab d ' 0)  llTxtSpace  llTxtSign (llDec d ' 0)  llTxtBareSuffix llTxtBareNote  llTxtDefineBare (llDec d ' 0)  llTxtBareSuffix  llTxtOpen (llParamsBare (llSeatCount p) 0)  llTxtCloseEntry
@@ -3531,7 +3531,7 @@ llParamsBare : n i ?
 	llTxtEmpty
 
 llParamsBareStep : n i ?
-	i + 1 < n : llParamBareText i  llCat llTxtComma (llParamsBare n i + 1)
+	i + 1 < n : llParamBareText i  llTxtComma (llParamsBare n i + 1)
 	llParamBareText i
 
 llParamBareText : i ?
@@ -3553,7 +3553,7 @@ llModuleDk : [~defs] [~pats] [~tab] [~sig] [~marks] [~sk] [~dk] ?
 	llModuleCand defs pats tab sig marks sk dk llCandIds defs pats sig sk dk
 
 llModuleCand : [~defs] [~pats] [~tab] [~sig] [~marks] [~sk] [~dk] [~cand] ?
-	(llCat5 llTxtHeader llTxtOverflowDecl llTxtRtAppend llTxtRtConcat llTxtRtGet) (llCat9 llTxtRtRest llTxtRtRange llTxtRtRcrossed llTxtRtRnext llTxtRtRget llTxtRtRrest llTxtRtRstep llTxtRtRcap llTxtRtStruct)  llCat (llInputDecls defs pats tab sig cand 1)  (llModuleGo defs pats tab sig (llCandIds defs pats sig sk dk) [0] sk dk (llKpDefs defs pats sig cand dk sk)) (llOutAliases defs pats tab marks (llCandIds defs pats sig sk dk) [0])
+	(llCat5 llTxtHeader llTxtOverflowDecl llTxtRtAppend llTxtRtConcat llTxtRtGet) (llCat9 llTxtRtRest llTxtRtRange llTxtRtRcrossed llTxtRtRnext llTxtRtRget llTxtRtRrest llTxtRtRstep llTxtRtRcap llTxtRtStruct)  (llInputDecls defs pats tab sig cand 1)  (llModuleGo defs pats tab sig (llCandIds defs pats sig sk dk) [0] sk dk (llKpDefs defs pats sig cand dk sk)) (llOutAliases defs pats tab marks (llCandIds defs pats sig sk dk) [0])
 
 `入力の宣言: 入場した定義の本体と既定値が読む、定義の無い名前ごとに weak_odr global の対を一つ宣言する (既定 void、host の強い定義が勝つ) (座の名前と重なった宣言は未使用のまま残る)`
 llInputDecls : [~defs] [~pats] [~tab] [~sig] [~cand] id ?
@@ -3598,14 +3598,14 @@ llMarkedStep : [~m] [~marks] id ?
 	llMarked marks id
 
 llOutAliasText : [~d] [~p] [~tab] ?
-	(llCat3  llTxtSemiHash (llNameText tab d ' 0)  llTxtOut (llDec d ' 0)) llTxtNl  llCat (llCat3  llTxtAlias (llDec d ' 0)  llTxtAliasMid (llParamTypes (llSeatCount p) 0)) (llCat3 llTxtAliasSuffix (llDec d ' 0) llTxtNl)
+	(llCat3  llTxtSemiHash (llNameText tab d ' 0)  llTxtOut (llDec d ' 0)) llTxtNl  (llCat3  llTxtAlias (llDec d ' 0)  llTxtAliasMid (llParamTypes (llSeatCount p) 0)) (llCat3 llTxtAliasSuffix (llDec d ' 0) llTxtNl)
 
 llParamTypes : n i ?
 	i < n : llParamTypesStep n i
 	llTxtEmpty
 
 llParamTypesStep : n i ?
-	i + 1 < n : llTxtPairType  llCat llTxtComma (llParamTypes n i + 1)
+	i + 1 < n : llTxtPairType  llTxtComma (llParamTypes n i + 1)
 	llTxtPairType
 
 llModuleGo : [~defs] [~pats] [~tab] [~sig] [~cand] [~seen] [~sk] [~dk] [~kp] ?
@@ -3638,7 +3638,7 @@ llDefJoin : [~d] [~p] [~tab] [~sig] [~cand] [~dk] [~sk] [~kp] [~prologue] [[~t] 
 	llDefPairText d p tab prologue t v p2 n
 
 llDefPairText : [~d] [~p] [~tab] [~prologue] [~t] [~v] [~p2] n ?
-	llDefHead d p tab  llCat prologue (llCat3 t  (llInst n (llCat3 llTxtInsert0 v llTxtInsert0Suffix)) (llInst (n + 1) (llCat5 llTxtInsert1 (llTempRef n) llTxtInsert1Mid p2 llTxtInsert1Suffix))  (llCat4 llTxtRetPair (llTempRef (n + 1)) llTxtNl llTxtEnd))
+	llDefHead d p tab  prologue (llCat3 t  (llInst n (llCat3 llTxtInsert0 v llTxtInsert0Suffix)) (llInst (n + 1) (llCat5 llTxtInsert1 (llTempRef n) llTxtInsert1Mid p2 llTxtInsert1Suffix))  (llCat4 llTxtRetPair (llTempRef (n + 1)) llTxtNl llTxtEnd))
 
 llDefHead : [~d] [~p] [~tab] ?
 	(llCat8 llTxtSemi (llNameText tab d ' 0) llTxtSpace llTxtSign (llDec d ' 0) llTxtNl llTxtDefine (llDec d ' 0))  llTxtOpen (llParams (llSeatCount p) 0)   llTxtCloseEntry
@@ -3652,7 +3652,7 @@ llParams : n i ?
 	llTxtEmpty
 
 llParamsStep : n i ?
-	i + 1 < n : llParamText i  llCat llTxtComma (llParams n i + 1)
+	i + 1 < n : llParamText i  llTxtComma (llParams n i + 1)
 	llParamText i
 
 llParamText : i ?
