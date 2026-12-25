@@ -4613,7 +4613,9 @@ function restShapeAt(shape: Shape, i: number): Shape {
   switch (shape.kind) {
     case "exact": {
       const rest = shape.elems.slice(i);
-      if (rest.length === 0) return SCALAR;
+      // Vessel keep: an empty rest past the front
+      // is the empty vessel (a sequence), not void.
+      if (rest.length === 0) return i === 0 ? shape : { kind: "seq", elem: SCALAR };
       return { kind: "exact", elems: rest };
     }
     case "seq":
@@ -4625,7 +4627,7 @@ function restShapeAt(shape: Shape, i: number): Shape {
     case "scalar":
     case "char":
     case "float":
-      return i === 0 ? shape : SCALAR;
+      return i === 0 ? shape : { kind: "seq", elem: SCALAR };
     case "any":
       return ANY;
   }
@@ -8058,7 +8060,13 @@ function genProjectPairs(
     elems.forEach((elem, i) => {
       if (i > 0) {
         if (elem.type === "bracket") bindVoid(elem.elems);
-        else out.set(elem.name, absent);
+        else if (elem.type === "spread") {
+          // Vessel keep: the rest past the front of
+          // a scalar is the empty vessel, present.
+          const base = genAlloc(g, "1");
+          heapStore(g, base, "0", "0");
+          out.set(elem.name, { v: ptrToInt(g, base), p: "1", kp: true });
+        } else out.set(elem.name, absent);
         return;
       }
       if (elem.type === "bracket") {
@@ -8141,12 +8149,15 @@ function genProjectRecord(
     if (elem.type === "name") {
       out.set(elem.name, elementPair(i));
     } else if (elem.type === "spread") {
-      if (ctx.o3) {
-        out.set(elem.name, genSpreadRest(g, pair, shape, i, ctx));
-      } else {
-        const rest = genGetRecord(g, pair, { kind: "slice", from: i }, shape, ctx);
-        out.set(elem.name, positionCovered(shape, i) ? { v: rest.v, p: "1", kp: true } : rest);
-      }
+      // Vessel keep (ruling A, 2026-12-25): a rest
+      // past the front is a vessel at length 0 and
+      // length 1 too — present as a vessel even
+      // when no element stands, and its record
+      // exists (the slice generation answers 0 for
+      // an empty run, which is not a vessel).
+      // Position 0 is the whole-receiving identity
+      // in reading; the fresh record stands here.
+      out.set(elem.name, genSpreadRest(g, pair, shape, i, ctx));
     } else {
       const inner = genProjectPairs(g, elem.elems, elementPair(i), elemShapeAt(shape, i), ctx);
       for (const [n, q] of inner) out.set(n, q);
@@ -8167,18 +8178,19 @@ function genProjectRecord(
  *  claimed present like every -O3 pair. */
 function genSpreadRest(g: FnGen, pair: Pair, shape: Shape, i: number, ctx: GenCtx): Pair {
   const base = intToPtr(g, pair.v);
-  let count: string;
-  if (shape.kind === "exact") {
-    count = `${Math.max(shape.elems.length - i, 0)}`;
-  } else {
-    const len = heapLen(g, ctx, base);
-    const raw = g.fresh("rcnt.");
-    g.emit(`${raw} = sub i64 ${len}, ${i}`);
-    const gt = g.fresh("rgt.");
-    g.emit(`${gt} = icmp sgt i64 ${len}, ${i}`);
-    count = g.fresh("rcount.");
-    g.emit(`${count} = select i1 ${gt}, i64 ${raw}, i64 0`);
-  }
+  // The count is read off the record, not the
+  // exact claim: a recursive walk's claim is the
+  // entry length at every level, and copying the
+  // claim's count at a shorter level overwrites
+  // past the rest (measured: the 1000-walk's big
+  // record corrupted at slot 419).
+  const len = heapLen(g, ctx, base);
+  const raw = g.fresh("rcnt.");
+  g.emit(`${raw} = sub i64 ${len}, ${i}`);
+  const gt = g.fresh("rgt.");
+  g.emit(`${gt} = icmp sgt i64 ${len}, ${i}`);
+  const count = g.fresh("rcount.");
+  g.emit(`${count} = select i1 ${gt}, i64 ${raw}, i64 0`);
   const slots = g.fresh("rslots.");
   g.emit(`${slots} = add i64 ${count}, 1`);
   const dst = genAlloc(g, slots);

@@ -3604,7 +3604,11 @@ rowfinish_cell:
 	testq %r15, %r15
 	jz .Lfinish_void
 	cmpq $1, %r15
-	je .Lfinish_single
+	jne .Lfinish_list
+	cmpl $2, 0(%rsp)
+	je .Lfinish_list
+	jmp .Lfinish_single
+.Lfinish_list:
 	leaq 1(%r15), %rdi
 	shlq $4, %rdi
 	call alloc
@@ -7968,6 +7972,10 @@ build:
   br i1 %is0, label %void, label %check1
 check1:
   %is1 = icmp eq i64 %countf, 1
+  %keep = icmp eq i64 %vessel, 2
+  %single = and i1 %is1, %keep
+  br i1 %single, label %listbuild, label %checksingle
+checksingle:
   br i1 %is1, label %singleinit, label %listbuild
 void:
   call void @push(i64 0, i64 0)

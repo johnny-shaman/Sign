@@ -3077,7 +3077,7 @@ const patternPrograms: ReadonlyArray<readonly [string, string]> = [
   // element, and as nothing.
   ["spread rest, many", "f : [a ~t] ? t\nr : f [1 2 3]"],
   ["spread rest, one", "g : [a ~t] ? t ' 0\nr : g [1 2]"],
-  ["spread rest, none", "f : [a b ~t] ? t\nr : f [1 2]"],
+  ["spread rest, none", "f : [a b ~t] ? (t ' 0) | 7\nr : f [1 2]"],
   // A pattern over a string projects its chars;
   // a spread over a string binds a sequence of
   // chars, never a string.
@@ -3733,7 +3733,7 @@ test("llvm: piece 13 (-O3) — the value-dependent family answers as the value s
     "sum: n a?", "\tn = 0: a", "\tn > 3: sum (n - 1) (a + n)", "\tsum (n - 1) (a + 1)", "u: sum 5 0",
     "w3: n x?", "\tn = 0: x", "\tx < 1000000007: w3 (n - 1) (x * 2 + 1)", "\tw3 (n - 1) (x - 1000000007)", "r: w3 1000 1",
     "pick: x?", "\tx = 1: 10", "\tx = 2: 20", "\tx = 3: 30", "\t77", "p: pick 2", "q: pick 9",
-    "walk: [x ~rest] ?", "\trest: x + (walk rest)", "\tx", "d: walk [10 20 30]",
+    "walk: [x ~rest] ?", "\trest ' 0: x + (walk rest)", "\tx", "d: walk [10 20 30]",
     "gsum: [x ~xs]?", "\txs ' 0: x + (gsum xs)", "\tx", "e: gsum [1 2 3 4]",
   ].join("\n");
   const { lines, result } = runLlvmO3(src);
@@ -3749,7 +3749,7 @@ test("llvm: piece 13 (-O3) — the value-dependent family on riscv64 answers as 
   const src = [
     "f: n?", "\tn = 0: 10", "\tn = 1: 20", "\t30", "a: f 0", "b: f 2",
     "w3: n x?", "\tn = 0: x", "\tx < 1000000007: w3 (n - 1) (x * 2 + 1)", "\tw3 (n - 1) (x - 1000000007)", "r: w3 1000 1",
-    "walk: [x ~rest] ?", "\trest: x + (walk rest)", "\tx", "d: walk [10 20 30]",
+    "walk: [x ~rest] ?", "\trest ' 0: x + (walk rest)", "\tx", "d: walk [10 20 30]",
   ].join("\n");
   const { lines, result } = runLlvmO3(src, 15000, "riscv64");
   assert.deepEqual(lines, valueLines(src, result.values));
@@ -3835,7 +3835,7 @@ test("llvm: piece 13 (-O3) — pattern seats and sequence walks answer as the va
     "fst: [a b] ? a",
     "r: fst [7 8]",
     "walk: [x ~rest] ?",
-    "\trest: x + (walk rest)",
+    "\trest ' 0: x + (walk rest)",
     "\tx",
     "d: walk [10 20 30]",
     "xs: [1 2 3]",

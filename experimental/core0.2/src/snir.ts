@@ -955,7 +955,7 @@ export function runForth(prog: ForthProgram, io: Io): Value {
         stack.push(rowStep(Array.isArray(acc) ? acc : [], item, arg as number));
       } else if (op === "ROWFINISH") {
         const acc = pop();
-        stack.push(rowFinish(Array.isArray(acc) ? acc : [], (arg as number) === 1));
+        stack.push(rowFinish(Array.isArray(acc) ? acc : [], (arg as number) !== 0, (arg as number) === 2));
       } else if (op === "XORVAL") {
         const r = pop(); const l = pop();
         if (l === "void") stack.push(r);
@@ -1067,13 +1067,18 @@ export function runForth(prog: ForthProgram, io: Io): Value {
     return [...acc, item];
   }
 
-  function rowFinish(acc: Value[], vessel: boolean): Value {
+  function rowFinish(acc: Value[], vessel: boolean, keep = false): Value {
     const live = vessel
       ? acc.filter((v) => v !== "void")
       : acc.filter((v) => v !== "void" &&
           !(hasOpenMouth(v) &&
             acc.some((s) => !isFn(s) && s !== "void")));
     if (live.length === 0) return "void";
+    // Flag 2 is the double-bracket vessel keep (ruling A):
+    // [[2]] is the length-1 vessel. An ordinary vessel
+    // row of one standing term still collapses, as the
+    // selfhost code's row reading stands.
+    if (keep) return live;
     return live.length === 1 ? (live[0] as Value) : live;
   }
 

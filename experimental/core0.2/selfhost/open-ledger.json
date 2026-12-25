@@ -454,6 +454,10 @@
   "main": {
     "open": [
       {
+        "text": "defs == [[0]]",
+        "reason": "vessel keep (ruling A): no-src sentinel is [[0, [], []], 0] in the interpreter; the empty vessels inside have no literal form yet (empty-vessel present reading, separate bundle)"
+      },
+      {
         "text": "bytes == [0 97 115 109 1 0 0 0]",
         "reason": "interpreter limit: vessel/singleton/row-reading dissolution (answers !_)"
       },

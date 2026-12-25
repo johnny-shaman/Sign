@@ -1014,13 +1014,15 @@ class Evaluator {
   /** A folded row as one value. A bare row's leftover open
    *  function stacked on values is !_ and disappears (V4);
    *  a vessel keeps its elements as they stand. One
-   *  standing term is itself; none is !_ (R84). */
+   *  standing term in a vessel is the length-1 vessel
+   *  (vessel keep, 2026-12-25 ruling A); a bare row's
+   *  one term is itself; none is !_ (R84). */
   private finishRow(stack: readonly Value[], vessel: boolean, fed = false): Value {
     const live = vessel
       ? stack.filter((v) => v.type !== "void")
       : stack.filter((v) => v.type !== "void" && !(this.hasOpenMouth(v) && stack.some((s) => s.type !== "fn" && s.type !== "void")));
     if (live.length === 0) return VOID;
-    if (live.length === 1) return live[0] as Value;
+    if (live.length === 1 && !(vessel && !fed)) return live[0] as Value;
     // Born as a vessel only when the bracket row's terms
     // stacked as elements; a row that fed a call answers
     // the call's sequence, unmarked (see canSpread).
@@ -3440,9 +3442,13 @@ class Evaluator {
           break;
         case "spread": {
           const rest = items.slice(i);
+          // Vessel keep (ruling A): a rest past the front
+          // is a vessel at length 0/1 too, as the compiled
+          // seat reads it. A spread at position 0 receives
+          // the whole thing as it stands ([~x] identity).
           vars.set(
             elem.name,
-            rest.length === 0 ? VOID : rest.length === 1 ? (rest[0] as Value) : { type: "seq", items: rest },
+            (i === 0 && rest.length === 1 ? (rest[0] as Value) : { type: "seq", items: rest }),
           );
           break;
         }
@@ -3491,7 +3497,7 @@ class Evaluator {
           const rest = items.slice(i);
           vars.set(
             elem.name,
-            rest.length === 0 ? VOID : rest.length === 1 ? (rest[0] as Value) : { type: "seq", items: rest },
+            { type: "seq", items: rest },
           );
           break;
         }

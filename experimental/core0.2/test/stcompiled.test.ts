@@ -20,10 +20,12 @@ import { checkWords, runStCompiled } from "../src/stcompiled.js";
  * with SNIR proposition by proposition.
  *
  * The ledger below is exact by proposition index:
- *  - PF: interpreter pass, compiled open. Only the
- *    take32/take32F singleton-rest vessel: the pattern
- *    spread rest [33] stands as a vessel compiled,
- *    where the interpreter binds the scalar 33.
+ *  - PF: interpreter pass, compiled open. Only main
+ *    defPats: the no-src sentinel is the vessel [0 0]
+ *    in the interpreter (vessel keep, 2026-12-25
+ *    ruling A) and the scalar 0 compiled. take32/
+ *    take32F healed under ruling A: the rest [33]
+ *    stands as a vessel on both sides, written [[33]].
  *  - OP: interpreter open, compiled pass. The word
  *    stream keeps vessels the interpreter dissolves;
  *    named here, never counted as agreement.
@@ -54,7 +56,7 @@ const CASES: Readonly<Record<string, Ledger>> = {
   tools: { deps: [], pf: [], op: [], crash: [] },
   lexer: {
     deps: ["tools"],
-    pf: [22, 23],
+    pf: [],
     op: [30, 44, 48, 49, 51, 52, 54, 56, 57, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73],
     crash: [],
   },
@@ -82,7 +84,7 @@ const CASES: Readonly<Record<string, Ledger>> = {
   llvm: { deps: ["tools", "lexer", "parser"], pf: [], op: [], crash: [] },
   main: {
     deps: ["tools", "lexer", "parser", "front", "codegen", "llvm", "phaseio"],
-    pf: [],
+    pf: [4],
     op: [],
     crash: [],
   },

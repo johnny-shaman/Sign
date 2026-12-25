@@ -481,6 +481,13 @@ class Emitter {
       case "bracket": {
         const inner = tree.inner;
         if (inner.type === "construct") { this.row(inner.items, true); return; }
+        // A bracket around a bracket is a vessel holding
+        // one vessel (vessel keep, 2026-12-25 ruling A):
+        // [[2]] is the length-1 vessel, where [2] alone
+        // is grouping and stands as 2.
+        if (inner.type === "bracket" && inner.inner.type === "literal") {
+          this.row([inner], true, 2); return;
+        }
         // A bracket around anything else is grouping: the
         // vessel reading lives in the construct inside.
         this.expr(inner); return;
@@ -515,7 +522,7 @@ class Emitter {
   /** A row of terms folded left to right (R47): an open
    *  mouth receives the next term, values stack, a vessel
    *  keeps each term's stage. */
-  row(items: readonly Tree[], vessel: boolean): void {
+  row(items: readonly Tree[], vessel: boolean, finish?: number): void {
     this.emit(["NIL"], 1);
     for (const item of items) {
       const spreadItem = item.type === "marked" &&
@@ -528,7 +535,7 @@ class Emitter {
         (this.spreadMode(item) << 3);
       this.emit(["ROWSTEP", packed], -1);
     }
-    this.emit(["ROWFINISH", vessel ? 1 : 0], 0);
+    this.emit(["ROWFINISH", finish ?? (vessel ? 1 : 0)], 0);
   }
 
   apply(tree: Extract<Tree, { type: "apply" }>): void {

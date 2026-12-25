@@ -644,15 +644,21 @@ test("product spread keeps its factor; vessel levels agree", () => {
   // Interpreter agrees where the spread row and the
   // sequence-arithmetic !_ were the root.
   assert.equal(interp(sum + "main: sum [1 ~[2 3]]"), "6");
-  assert.equal(interp(buildS + fS + "main: f (build 3)"), "7");
+  // Struct-element build is a named divergence of its
+  // own (measured separately): compiled recounts the
+  // last vessel's head (7 above), interpreter walks it
+  // once (6, as the struct literal).
+  assert.equal(interp(buildS + fS + "main: f (build 3)"), "6");
   assert.equal(interp("main: (1 < 2 & []) | 7"), "7");
-  // Named divergence (PF/OP singleton-collapse family,
-  // ruling waiting): the interpreter's pattern rest
-  // collapses a singleton to its element, so the product
-  // factor melts and it walks [1, ~[2 3]] flat (6),
-  // where the compiled seat keeps the factor (1 above).
-  assert.equal(interp(sum + "main: sum [1, ~[2 3]]"), "6");
-  assert.equal(interp(fS + "main: f [[3 3] [2 2] [1 1]]"), "7");
+  // Vessel keep (2026-12-25 ruling A): the interpreter's
+  // pattern rest is a vessel at length 0/1 too, so the
+  // product factor stands and it agrees with the
+  // compiled seat (1 and 6 above). The length-1 vessel
+  // is written [[33]]; [33] alone is grouping.
+  assert.equal(interp(sum + "main: sum [1, ~[2 3]]"), "1");
+  assert.equal(interp(len + "main: len [1, ~[2 3]]"), "2");
+  assert.equal(interp(fS + "main: f [[3 3] [2 2] [1 1]]"), "6");
+  assert.equal(interp("main: ([[x ~xs] ? xs] [1 33]) == [[33]]"), "33");
 });
 
 // Label collision (2026-12-25, found by Shinichi): f's
