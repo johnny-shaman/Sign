@@ -746,3 +746,82 @@ test("definition labels are injective: f and f_12", () => {
     assert.equal(llvm.stdout, "11\n", "llvm");
   }
 });
+
+test("boundary norm ||x||: forth, direct, LLVM agree", () => {
+  // BOUNDARY word: descriptor [length forward backward
+  // present]; ||!_|| absent (empty stdout), ||[]|| present
+  // length 0, adjacency length adds with !_ contributing 0.
+  const dir = mkdtempSync(join(tmpdir(), "snir-boundary-"));
+  const cases: [string, string, string][] = [
+    ["len-void", "main : ||!_|| ' 0", ""],
+    ["len-empty", "main : ||[]|| ' 0", "0\n"],
+    ["present-empty", "main : ||[]|| ' 3", "1\n"],
+    ["len-zero", "main : ||0|| ' 0", "1\n"],
+    ["len-adj", "main : ||[1 2] [3 4]|| ' 0", "4\n"],
+    ["len-ident", "main : ||[1 2] !_|| ' 0", "2\n"],
+    ["sum-desc", "main : [+] ||[1 2]||", "5\n"],
+    ["len-str", "main : ||`ab` `cd`|| ' 0", "4\n"],
+  ];
+  for (const [tag, src, want] of cases) {
+    const { prog, open } = emitSnir(src, new Set(),
+      { preevaluate: false });
+    assert.deepEqual(open, [], tag);
+    const io = { log: [] as number[] };
+    runForth(prog, io);
+    assert.equal(io.log.length === 0 ? "" : io.log[0] + "\n", want,
+      `forth ${tag}`);
+    const elfPath = join(dir, tag);
+    writeFileSync(elfPath,
+      assembleElfX64(emitX64(prog, new Map()).text));
+    chmodSync(elfPath, 0o755);
+    const direct = spawnSync(elfPath, [], { encoding: "utf8" });
+    assert.equal(direct.status, 0, `direct ${tag} exit`);
+    assert.equal(direct.stdout, want, `direct ${tag}`);
+    if (spawnSync("clang", ["--version"],
+      { encoding: "utf8" }).status === 0) {
+      const llPath = join(dir, tag + ".ll");
+      const lPath = join(dir, tag + "-llvm");
+      writeFileSync(llPath, emitLlvm(prog, new Map()).text);
+      const cc = spawnSync("clang", ["-O2", llPath, "-o", lPath],
+        { encoding: "utf8" });
+      assert.equal(cc.status, 0, `clang ${tag}: ${cc.stderr}`);
+      const llvm = spawnSync(lPath, [], { encoding: "utf8" });
+      assert.equal(llvm.status, 0, `llvm ${tag} exit`);
+      assert.equal(llvm.stdout, want, `llvm ${tag}`);
+    }
+  }
+});
+
+test("boundary norm of a function: named refusal, never !_", () => {
+  // boundary-fn-addr-path-divergence: the interpreter
+  // refuses ||fn|| by name; compiled routes exit 99 and
+  // the word stream throws by name. Answering !_ would
+  // break result preservation; this form is outside the
+  // proof and never Certified.
+  const src = "main : ||[+ 1]|| ' 0";
+  const { prog, open } = emitSnir(src, new Set(),
+    { preevaluate: false });
+  assert.deepEqual(open, []);
+  assert.throws(() => runForth(prog, { log: [] }),
+    /boundary-fn-addr-path-divergence/u);
+  const dir = mkdtempSync(join(tmpdir(), "snir-boundary-fn-"));
+  const elfPath = join(dir, "fn");
+  writeFileSync(elfPath,
+    assembleElfX64(emitX64(prog, new Map()).text));
+  chmodSync(elfPath, 0o755);
+  const direct = spawnSync(elfPath, [], { encoding: "utf8" });
+  assert.equal(direct.status, 99, "direct exit");
+  assert.equal(direct.stdout, "", "direct stdout");
+  if (spawnSync("clang", ["--version"],
+    { encoding: "utf8" }).status === 0) {
+    const llPath = join(dir, "fn.ll");
+    const lPath = join(dir, "fn-llvm");
+    writeFileSync(llPath, emitLlvm(prog, new Map()).text);
+    const cc = spawnSync("clang", ["-O2", llPath, "-o", lPath],
+      { encoding: "utf8" });
+    assert.equal(cc.status, 0, `clang: ${cc.stderr}`);
+    const llvm = spawnSync(lPath, [], { encoding: "utf8" });
+    assert.equal(llvm.status, 99, "llvm exit");
+    assert.equal(llvm.stdout, "", "llvm stdout");
+  }
+});

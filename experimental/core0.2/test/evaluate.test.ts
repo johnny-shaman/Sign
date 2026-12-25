@@ -1890,3 +1890,27 @@ test("a bracket row that fed a call answers whole, not as a written vessel", () 
   ].join("\n");
   assert.deepEqual(lineValues(src), ["7"]);
 });
+
+test("boundary norm ||x||: descriptor, ||!_|| absent, adjacency identity", () => {
+  // Lambek Boundary.lean (2026-12-25): ||x|| is
+  // [length, forward, backward, present]. ||!_|| is absent
+  // (surface !_), ||[]|| present at length 0 continuous
+  // both ways, ||0|| one present seat, adjacency adds
+  // lengths with !_ contributing 0.
+  assert.deepEqual(lineValues("||!_||"), ["!_"]);
+  assert.deepEqual(lineValues("||[]||"), ["0 1 1 1"]);
+  assert.deepEqual(lineValues("||0||"), ["1 1 1 1"]);
+  assert.deepEqual(lineValues("||[1 2]||"), ["2 1 1 1"]);
+  assert.deepEqual(lineValues("||[1 2] [3 4]||"), ["4 1 1 1"]);
+  assert.deepEqual(lineValues("||[1 2] !_||"), ["2 1 1 1"]);
+  assert.deepEqual(lineValues("||!_ [1 2]||"), ["2 1 1 1"]);
+  assert.deepEqual(lineValues("||`ab` `cd`||"), ["4 1 1 1"]);
+  // An empty rest is a present empty vessel inside the norm.
+  assert.deepEqual(
+    lineValues("f : [x ~xs] ? ||xs||\nf [1]\nf [1 2 3]"),
+    ["0 1 1 1", "2 1 1 1"],
+  );
+  // The spaced / tight bit_or reading is untouched.
+  assert.deepEqual(lineValues("1 || 2"), ["3"]);
+  assert.deepEqual(lineValues("1||2"), ["3"]);
+});

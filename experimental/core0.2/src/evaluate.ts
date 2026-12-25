@@ -1700,6 +1700,47 @@ class Evaluator {
     if (tree.marks.length === 1 && tree.marks[0] === "#") {
       return (yield { tree: tree.core, env: env, line: line }); // export mark: the value is the core's
     }
+    if (tree.marks.length === 1 && tree.marks[0] === "||") {
+      // Boundary norm (2026-12-25, Lambek Boundary.lean
+      // 3085f72/e32244b): ||x|| is the boundary descriptor
+      // [length, forward-continuity, backward-continuity,
+      // result-present] -- the SPU length/result registers
+      // as one vessel. The proof forces: ||!_|| is absent,
+      // its surface !_ (length contribution 0, the adjacency
+      // identity); ||[]|| is present, length 0, continuous
+      // both ways; ||0|| is present, one seat; adjacency
+      // adds lengths and ORs result-present (the inside
+      // coproduct already concatenates, !_ terms drop).
+      // Only the proved range is implemented; a function /
+      // address inside is named not-yet, not guessed.
+      const descriptor = (length: number): Value => ({
+        type: "seq",
+        vessel: true,
+        items: [length, 1, 1, 1].map((n) => ({ type: "int", value: BigInt(n) }) as Value),
+      });
+      // `[]` inside the norm is the empty vessel, not the
+      // identity function it is at an ordinary seat.
+      if (tree.core.type === "literal" && tree.core.text === "[]") {
+        return descriptor(0);
+      }
+      const value = (yield { tree: tree.core, env: env, line: line });
+      switch (value.type) {
+        case "void": return VOID;
+        case "seq": return descriptor(value.items.length);
+        case "str": return descriptor([...value.text].length);
+        case "struct": return descriptor(value.fields.length);
+        case "pview": return descriptor(value.count);
+        case "range": {
+          const { terms, complete } = this.enumerate(value, RANGE_CAP);
+          return complete ? descriptor(terms.length) : VOID;
+        }
+        case "int": case "uint": case "float": case "char":
+        case "place":
+          return descriptor(1);
+        default:
+          throw new SignNotYetError(line, "boundary norm ||x|| of a function/address (outside the proved range)");
+      }
+    }
     if (tree.marks.length === 1 && tree.marks[0] === "-") {
       // Prefix negation (V5): only cores the arithmetic line covers.
       const core = tree.core;

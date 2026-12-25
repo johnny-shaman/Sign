@@ -421,6 +421,35 @@ function emptyValue(v: Value): Value {
   return 0;
 }
 
+/** Boundary norm ||x|| (2026-12-25, Lambek Boundary.lean):
+ *  the descriptor [length, forward, backward, present].
+ *  !_ is absent -- the surface is !_ itself, length
+ *  contribution 0; an empty vessel is present at length 0,
+ *  continuous both ways; a scalar is one present seat.
+ *  A function/address cell has no proved descriptor:
+ *  the interpreter refuses it by name, so this stream
+ *  refuses by name too and the compiled routes exit 99
+ *  -- answering !_ would break result preservation
+ *  (boundary-fn-addr-path-divergence, Lambek 2026-12-25;
+ *  outside the result-preservation proof, never Certified). */
+function boundaryValue(v: Value): Value {
+  const descriptor = (length: number): Value => [length, 1, 1, 1];
+  if (v === "void") return "void";
+  if (Array.isArray(v)) return descriptor(v.length);
+  if (isStr(v)) return descriptor([...v.text].length);
+  if (isStruct(v)) return descriptor(v.fields.length);
+  if (isRange(v)) {
+    const { terms, complete } = rangeTerms(v, RANGE_CAP);
+    return complete ? descriptor(terms.length) : "void";
+  }
+  if (typeof v === "number" || isFloat(v) || isChar(v) || isPlace(v)) {
+    return descriptor(1);
+  }
+  throw new Error(
+    "boundary norm ||x|| of a function/address " +
+    "(boundary-fn-addr-path-divergence: named refusal)");
+}
+
 function emitValue(io: Io, v: Value): void {
   if (typeof v === "number") io.log.push(v);
   else if (isFloat(v)) io.log.push(v.value);
@@ -717,6 +746,8 @@ export function lispSize(node: unknown): number {
 //     an open mouth on top receives the term, !_ drops, a
 //     sequence term spreads into a bare row unless bracketed
 //   ROWFINISH <vessel>  collapse a row accumulator
+//   BOUNDARY (x)  ||x|| boundary descriptor vessel
+//     [length forward backward present]; !_ -> !_
 //   XORVAL (l r)  the ; edge: exactly one side a value
 //   PRODUCT <n>  the comma product (V4/R61): !_ factors
 //     drop, one standing factor stands, whole-function
@@ -806,6 +837,7 @@ export function runForth(prog: ForthProgram, io: Io): Value {
       } else if (op === "HEAD") stack.push(headValue(pop()));
       else if (op === "TAIL") stack.push(tailValue(pop()));
       else if (op === "EMPTY") stack.push(emptyValue(pop()));
+      else if (op === "BOUNDARY") stack.push(boundaryValue(pop()));
       else if (op === "ADD" || op === "SUB" || op === "MUL" ||
                op === "DIV" || op === "MOD") {
         const b = pop();

@@ -863,6 +863,17 @@ class Emitter {
       }
       return;
     }
+    if (marks.length === 1 && marks[0] === "||") {
+      // Boundary norm: [] inside is the empty vessel (NIL),
+      // not the identity closure it is at an ordinary seat.
+      if (tree.core.type === "literal" && tree.core.text === "[]") {
+        this.emit(["NIL"], 1);
+      } else {
+        this.expr(tree.core);
+      }
+      this.emit(["BOUNDARY"], 0);
+      return;
+    }
     if (marks.length === 1 && marks[0] === "#") {
       this.ctx.open.push(`${this.where}: marked # as EMIT (address side open)`);
       this.expr(tree.core);
