@@ -1991,7 +1991,7 @@ llBrText : lab ?
 	llTxtBr (llLabRef lab)  llTxtNl
 
 llBrCondText : [~p] lab1 lab2 ?
-	(llCat4 llTxtBrCond p llTxtLabelSep (llLabRef lab1))  llTxtLabelSep (llLabRef lab2)   llTxtNl
+	llTxtBrCond p llTxtLabelSep (llLabRef lab1)  llTxtLabelSep (llLabRef lab2)   llTxtNl
 
 `phi の項目1つ: [<被演算子>, <ラベル参照>]`
 llPhiEntry : [~o] lab ?
@@ -3045,7 +3045,7 @@ llCmpNeText : [~lt] [~rt] [~lv] [~lp] [~rv] [~rp] n cur lab ?
 	[lt rt (llCat6 (llInst n (llIcmpText 3361 lv rv)) (llInst (n + 1) (llLogicText llTxtXor lp rp)) (llInst (n + 2) (llLogicText llTxtOr lp rp)) (llInst (n + 3) (llLogicText llTxtAnd (llTempRef (n + 2)) (llTempRef n))) (llInst (n + 4) (llLogicText llTxtOr (llTempRef (n + 1)) (llTempRef (n + 3)))) (llInst (n + 5) (llSelectText lp lv rv))), llTempRef  n + 5, llTempRef  n + 4, n + 6, cur, lab, 0]
 
 llIcmpText : opc [~lv] [~rv] ?
-	(llCat3 llTxtIcmp (llPredText opc) lv) llTxtComma  rv llTxtNl
+	llTxtIcmp (llPredText opc) lv llTxtComma  rv llTxtNl
 
 llPredText : opc ?
 	opc = 61 : llTxtEqPred
@@ -3215,7 +3215,7 @@ llSeatCandidateStep : [~pair] [~rest] [~count] [~counts] j [~text] n [~v] [~p] ?
 	llSeatCandidateGo rest counts j (llCandText pair count j text n v p) (n + 4) (llTempRef (n + 2)) (llTempRef (n + 3))
 
 llCandText : [~pair] [~count] j [~text] n [~v] [~p] ?
-	(llCat3 text (llCandInst1 count j n) (llCandInst2 pair n)) (llCandInst3 pair v n)  llCandInst4 p n
+	text (llCandInst1 count j n) (llCandInst2 pair n) (llCandInst3 pair v n)  llCandInst4 p n
 
 llCandInst1 : [~count] j n ?
 	llInst n  (llCat3 llTxtIcmpEqI64 count llTxtComma)  (llDec j) llTxtNl
@@ -3553,7 +3553,7 @@ llModuleDk : [~defs] [~pats] [~tab] [~sig] [~marks] [~sk] [~dk] ?
 	llModuleCand defs pats tab sig marks sk dk llCandIds defs pats sig sk dk
 
 llModuleCand : [~defs] [~pats] [~tab] [~sig] [~marks] [~sk] [~dk] [~cand] ?
-	(llCat5 llTxtHeader llTxtOverflowDecl llTxtRtAppend llTxtRtConcat llTxtRtGet) (llCat9 llTxtRtRest llTxtRtRange llTxtRtRcrossed llTxtRtRnext llTxtRtRget llTxtRtRrest llTxtRtRstep llTxtRtRcap llTxtRtStruct)  (llInputDecls defs pats tab sig cand 1)  (llModuleGo defs pats tab sig (llCandIds defs pats sig sk dk) [0] sk dk (llKpDefs defs pats sig cand dk sk)) (llOutAliases defs pats tab marks (llCandIds defs pats sig sk dk) [0])
+	llTxtHeader llTxtOverflowDecl llTxtRtAppend llTxtRtConcat llTxtRtGet llTxtRtRest llTxtRtRange llTxtRtRcrossed llTxtRtRnext llTxtRtRget llTxtRtRrest llTxtRtRstep llTxtRtRcap llTxtRtStruct  (llInputDecls defs pats tab sig cand 1)  (llModuleGo defs pats tab sig (llCandIds defs pats sig sk dk) [0] sk dk (llKpDefs defs pats sig cand dk sk)) (llOutAliases defs pats tab marks (llCandIds defs pats sig sk dk) [0])
 
 `入力の宣言: 入場した定義の本体と既定値が読む、定義の無い名前ごとに weak_odr global の対を一つ宣言する (既定 void、host の強い定義が勝つ) (座の名前と重なった宣言は未使用のまま残る)`
 llInputDecls : [~defs] [~pats] [~tab] [~sig] [~cand] id ?
@@ -3561,7 +3561,7 @@ llInputDecls : [~defs] [~pats] [~tab] [~sig] [~cand] id ?
 	llTxtEmpty
 
 llInputDeclsStep : [~defs] [~pats] [~tab] [~sig] [~cand] id ?
-	(sigArity sig id) < 0 & (llInputUsed defs pats cand id) = 1 : (llCat9 llTxtSemi (llNameText tab id) llTxtSpace llTxtSign (llDec id) llTxtNl llTxtInputDecl (llDec id) llTxtInputDeclSuffix) (llInputDecls defs pats tab sig cand (id + 1))
+	(sigArity sig id) < 0 & (llInputUsed defs pats cand id) = 1 : llTxtSemi (llNameText tab id) llTxtSpace llTxtSign (llDec id) llTxtNl llTxtInputDecl (llDec id) llTxtInputDeclSuffix (llInputDecls defs pats tab sig cand (id + 1))
 	llInputDecls defs pats tab sig cand id + 1
 
 llInputUsed : [~defs] [~pats] [~cand] id ?
@@ -3598,7 +3598,7 @@ llMarkedStep : [~m] [~marks] id ?
 	llMarked marks id
 
 llOutAliasText : [~d] [~p] [~tab] ?
-	(llCat3  llTxtSemiHash (llNameText tab d ' 0)  llTxtOut (llDec d ' 0)) llTxtNl  (llCat3  llTxtAlias (llDec d ' 0)  llTxtAliasMid (llParamTypes (llSeatCount p) 0)) (llCat3 llTxtAliasSuffix (llDec d ' 0) llTxtNl)
+	llTxtSemiHash (llNameText tab d ' 0)  llTxtOut (llDec d ' 0) llTxtNl  (llCat3  llTxtAlias (llDec d ' 0)  llTxtAliasMid (llParamTypes (llSeatCount p) 0)) (llCat3 llTxtAliasSuffix (llDec d ' 0) llTxtNl)
 
 llParamTypes : n i ?
 	i < n : llParamTypesStep n i
@@ -3621,7 +3621,7 @@ llModuleDef : [~d] [~p] [~defs] [~pats] [~tab] [~sig] [~cand] [~seen] [~sk] [~dk
 	llDefText d p tab sig cand sk dk kp  llModuleGo defs pats tab sig cand (push seen d ' 0) sk dk kp
 
 llSkipText : [~d] [~tab] ?
-	(llCat3 llTxtSemi (llNameText tab d ' 0) llTxtSpace)  llTxtSign (llDec d ' 0)   llTxtSkip
+	llTxtSemi (llNameText tab d ' 0) llTxtSpace  llTxtSign (llDec d ' 0)   llTxtSkip
 
 llDefText : [~d] [~p] [~tab] [~sig] [~cand] [~sk] [~dk] [~kp] ?
 	llSeen cand d ' 0 = 1 : llDefEmit d p tab sig cand sk dk kp
@@ -3641,7 +3641,7 @@ llDefPairText : [~d] [~p] [~tab] [~prologue] [~t] [~v] [~p2] n ?
 	llDefHead d p tab  prologue (llCat3 t  (llInst n (llCat3 llTxtInsert0 v llTxtInsert0Suffix)) (llInst (n + 1) (llCat5 llTxtInsert1 (llTempRef n) llTxtInsert1Mid p2 llTxtInsert1Suffix))  (llCat4 llTxtRetPair (llTempRef (n + 1)) llTxtNl llTxtEnd))
 
 llDefHead : [~d] [~p] [~tab] ?
-	(llCat8 llTxtSemi (llNameText tab d ' 0) llTxtSpace llTxtSign (llDec d ' 0) llTxtNl llTxtDefine (llDec d ' 0))  llTxtOpen (llParams (llSeatCount p) 0)   llTxtCloseEntry
+	llTxtSemi (llNameText tab d ' 0) llTxtSpace llTxtSign (llDec d ' 0) llTxtNl llTxtDefine (llDec d ' 0)  llTxtOpen (llParams (llSeatCount p) 0)   llTxtCloseEntry
 
 llSeatCount : [~p] ?
 	p ' 1 : countC p
