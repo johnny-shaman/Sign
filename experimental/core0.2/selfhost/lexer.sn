@@ -94,18 +94,24 @@ convJoinF : [[~cells] [~rest] ~x] [~tl] ?
 	joinW cells convBlockF rest tl
 
 take32F : [a b c d e f g h i j k l m n o p q r s t u v w x y z a1 b1 c1 d1 e1 f1 ~rest] ?
-	[[a b c d e f g h, [i j k l m n o p, [q r s t u v w x, [y z a1 b1 c1 d1 e1 f1, 0]]]], rest, 0]
+	[[cat8F a b c d e f g h, [cat8F i j k l m n o p, [cat8F q r s t u v w x, [cat8F y z a1 b1 c1 d1 e1 f1, 0]]]], rest, 0]
 
 cbFwdF : [~b] [~tl] ?
-	b ' 8 : [b ' 0 b ' 1 b ' 2 b ' 3 b ' 4 b ' 5 b ' 6 b ' 7, cbFwdF b ' 8~ tl]
-	b ' 7 : [b ' 0 b ' 1 b ' 2 b ' 3 b ' 4 b ' 5 b ' 6 b ' 7, tl]
-	b ' 4 : [b ' 0 b ' 1 b ' 2 b ' 3, cbFwdF b ' 4~ tl]
-	b ' 3 : [b ' 0 b ' 1 b ' 2 b ' 3, tl]
+	b ' 8 : [cat8F b ' 0 b ' 1 b ' 2 b ' 3 b ' 4 b ' 5 b ' 6 b ' 7, cbFwdF b ' 8~ tl]
+	b ' 7 : [cat8F b ' 0 b ' 1 b ' 2 b ' 3 b ' 4 b ' 5 b ' 6 b ' 7, tl]
+	b ' 4 : [cat4F b ' 0 b ' 1 b ' 2 b ' 3, cbFwdF b ' 4~ tl]
+	b ' 3 : [cat4F b ' 0 b ' 1 b ' 2 b ' 3, tl]
 	b ' 2 : [cat  cat b ' 0 b ' 1  b ' 2, tl]
 	b ' 1 : [cat b ' 0 b ' 1, tl]
 	b ' 0 : [catChunk b ' 0, tl]
 	tl
 
+
+cat4F : [~a] [~b] [~c] [~d] ?
+	a b c d
+
+cat8F : [~a] [~b] [~c] [~d] [~e] [~f] [~g] [~h] ?
+	a b c d e f g h
 
 catChunk : [~c] ?
 	c

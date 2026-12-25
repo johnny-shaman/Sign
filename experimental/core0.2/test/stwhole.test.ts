@@ -44,13 +44,13 @@ const ledger = JSON.parse(read("open-ledger.json")) as Record<string, LedgerEntr
 /** name -> [deps, covered ratchet (own definitions)] */
 const CASES: Readonly<Record<string, readonly [readonly string[], number]>> = {
   tools: [[], 45],
-  lexer: [["tools"], 66],
+  lexer: [["tools"], 68],
   parser: [["tools"], 262],
   interp: [["tools"], 29],
   front: [["tools", "lexer", "parser"], 190],
   phaseio: [[], 183],
   type: [["tools", "lexer", "parser"], 201],
-  codegen: [["tools", "lexer", "parser"], 44],
+  codegen: [["tools", "lexer", "parser"], 47],
   llvm: [["tools", "lexer", "parser"], 820],
   main: [["tools", "lexer", "parser", "front", "codegen", "llvm", "phaseio"], 13],
 };
