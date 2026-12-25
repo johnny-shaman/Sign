@@ -2937,7 +2937,7 @@ llRangeSteppedEnd : [~tree] [~ctx] kind [~st] [~sv] [~sp] [[~pt] [~pv] [~pp] pn 
 	llRangeFinish tree kind st sv sp pt pv pp [llTxtEmpty, llTxtZero, llTxtFalse, pn, pcur, plab, 0]
 
 llRangeCallText : [~sv] [~sp] op [~pv] [~pp] [~ev] [~ep] flags ?
-	llCat10 llTxtCallRange sv llTxtComma llTxtI1 sp llTxtComma llTxtI64 (llDec op) llTxtComma llTxtI64  (llCat9 pv llTxtComma llTxtI1 pp llTxtComma llTxtI64 ev llTxtComma llTxtI1) (llCat6 ep llTxtComma llTxtI64 (llDec flags) llTxtClose llTxtNl)
+	llTxtCallRange sv llTxtComma llTxtI1 sp llTxtComma llTxtI64 (llDec op) llTxtComma llTxtI64  (llCat9 pv llTxtComma llTxtI1 pp llTxtComma llTxtI64 ev llTxtComma llTxtI1) (llCat6 ep llTxtComma llTxtI64 (llDec flags) llTxtClose llTxtNl)
 
 llRangeFlags : kind ?
 	kind = 61 : 2
