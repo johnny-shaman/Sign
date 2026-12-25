@@ -2938,6 +2938,15 @@ slice_cell:
 	cmpq $4, 56(%rsp)
 	je .Lslice_empty_vessel
 	cmpq $7, 56(%rsp)
+	je .Lslice_empty_vessel
+	# Guard empty vessel: a scalar's rest past its one
+	# element is the empty vessel, present (interp/SNIR
+	# reading), not void.
+	cmpq $1, 56(%rsp)
+	je .Lslice_empty_vessel
+	cmpq $3, 56(%rsp)
+	je .Lslice_empty_vessel
+	cmpq $5, 56(%rsp)
 	jne .Lslice_void
 .Lslice_empty_vessel:
 	movl $16, %edi
@@ -7540,7 +7549,13 @@ emptycheck:
   %eok0 = or i1 %eislist, %eisstr
   %eok1 = or i1 %eok0, %eisrange
   %eok2 = or i1 %eok1, %eisfn
-  %eok = or i1 %eok2, %eisview
+  %eok3 = or i1 %eok2, %eisview
+  %eisint = icmp eq i64 %ett, 1
+  %eisfloat = icmp eq i64 %ett, 3
+  %eischar = icmp eq i64 %ett, 5
+  %eok4 = or i1 %eok3, %eisint
+  %eok5 = or i1 %eok4, %eisfloat
+  %eok = or i1 %eok5, %eischar
   br i1 %eok, label %emptylist, label %void
 emptylist:
   %eobj = call ptr @alloc(i64 16)

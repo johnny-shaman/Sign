@@ -364,7 +364,15 @@ function sliceValue(target: Value, from: number, to: number | undefined,
   // A scalar reads as a List of length 1. A plain slice of a
   // non-Int scalar has no reading in the evaluator.
   if (mode === 0 && typeof target !== "number") return "void";
-  return sliceIndices(1, from, to).length === 0 ? "void" : target;
+  // Guard empty vessel (2026-12-25): a scalar's rest past
+  // its one element is the empty vessel, present as a
+  // vessel like an array rest -- not void. The direct
+  // and LLVM seats already read it present; the word
+  // stream answered void and the guard fell through.
+  if (sliceIndices(1, from, to).length === 0) {
+    return mode === 2 ? [] : "void";
+  }
+  return target;
 }
 
 function headValue(v: Value): Value {

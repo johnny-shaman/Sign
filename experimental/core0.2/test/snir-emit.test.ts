@@ -626,6 +626,18 @@ test("product spread keeps its factor; vessel levels agree", () => {
     ["struct-literal", fS + "main: f [[3 3] [2 2] [1 1]]", 6],
     ["head-double", "f: [x ~xs]? x ' 0\nmain: f [[2 3]]", 2],
     ["guard-empty", "main: (1 < 2 & []) | 7", 7],
+    // Guard empty vessel (2026-12-25, ruling waiting):
+    // current reading is vessel-present -- an empty rest
+    // is present as a vessel, so the branch/& seat is
+    // taken; element presence is asked with t ' 0.
+    // All routes agree; whether the guard seat should
+    // instead read element presence is the named ruling.
+    ["guard-empty-rest-branch",
+      "f: [a ~t]?\n\tt: 111\n\t222\nmain: f [1]", 111],
+    ["guard-empty-rest-and",
+      "f: [a ~t]? (t & 111) | 222\nmain: f [1]", 111],
+    ["guard-empty-rest-elem",
+      "f: [a ~t]?\n\tt ' 0: 111\n\t222\nmain: f [1]", 222],
   ];
   for (const [tag, src, want] of cells) {
     const r = routes(src, tag);
@@ -650,6 +662,12 @@ test("product spread keeps its factor; vessel levels agree", () => {
   // once (6, as the struct literal).
   assert.equal(interp(buildS + fS + "main: f (build 3)"), "6");
   assert.equal(interp("main: (1 < 2 & []) | 7"), "7");
+  assert.equal(interp(
+    "f: [a ~t]?\n\tt: 111\n\t222\nmain: f [1]"), "111");
+  assert.equal(interp(
+    "f: [a ~t]? (t & 111) | 222\nmain: f [1]"), "111");
+  assert.equal(interp(
+    "f: [a ~t]?\n\tt ' 0: 111\n\t222\nmain: f [1]"), "222");
   // Vessel keep (2026-12-25 ruling A): the interpreter's
   // pattern rest is a vessel at length 0/1 too, so the
   // product factor stands and it agrees with the
