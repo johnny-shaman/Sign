@@ -2581,11 +2581,39 @@ rest_cell:
 	movq %rax, (%rbx)
 	movq $1, 8(%rbx)
 	movl $2, %edi
-	popq %r15
-	popq %r14
-	popq %r13
-	popq %r12
-	jmp slice_cell
+	call slice_cell
+# Pattern whole-receive: REST at index 0 binding one
+# element binds the element itself (struct element).
+	movq %r12, %rax
+	shrq $20, %rax
+	testq %rax, %rax
+	jnz .Lrest_ret
+	movq 8(%rbx), %rax
+	cmpq $2, %rax
+	je .Lrest_collapse
+	cmpq $4, %rax
+	je .Lrest_collapse
+	cmpq $11, %rax
+	jne .Lrest_ret
+.Lrest_collapse:
+	movq (%rbx), %rcx
+	cmpq $1, (%rcx)
+	jne .Lrest_ret
+	cmpq $11, %rax
+	jne .Lrest_plain
+	movq 16(%rcx), %rdx
+	shlq $4, %rdx
+	movq 8(%rcx), %rcx
+	leaq 16(%rcx,%rdx), %rcx
+	jmp .Lrest_take_elem
+.Lrest_plain:
+	leaq 16(%rcx), %rcx
+.Lrest_take_elem:
+	movq (%rcx), %rdx
+	movq 8(%rcx), %rsi
+	movq %rdx, (%rbx)
+	movq %rsi, 8(%rbx)
+	jmp .Lrest_ret
 .Lrest_ret:
 	popq %r15
 	popq %r14
@@ -3616,7 +3644,34 @@ rowfinish_cell:
 	jne .Lfinish_list
 	cmpl $2, 0(%rsp)
 	je .Lfinish_list
+	cmpl $3, 0(%rsp)
+	jne .Lfinish_single
+# Flag 3: keep the outer vessel when the one standing
+# term is itself a vessel (list/str/struct/range/view:
+# tags 2/4/6/7/11, an address+length seat).
+	xorl %r14d, %r14d
+.Lfinish_elem_scan:
+	cmpq %r13, %r14
+	jae .Lfinish_single
+	movq %r14, %rax
+	shlq $4, %rax
+	movq 24(%r12,%rax), %rax
+	testq %rax, %rax
+	jz .Lfinish_elem_next
+	cmpq $2, %rax
+	je .Lfinish_list
+	cmpq $4, %rax
+	je .Lfinish_list
+	cmpq $6, %rax
+	je .Lfinish_list
+	cmpq $7, %rax
+	je .Lfinish_list
+	cmpq $11, %rax
+	je .Lfinish_list
 	jmp .Lfinish_single
+.Lfinish_elem_next:
+	incq %r14
+	jmp .Lfinish_elem_scan
 .Lfinish_list:
 	leaq 1(%r15), %rdi
 	shlq $4, %rdi
@@ -7105,6 +7160,33 @@ scalar:
   ret %Cell %c3
 }
 
+; collapse1_cell: pattern whole-receive -- a vessel of
+; one element binds the element itself (struct element).
+define internal void @collapse1_cell() {
+entry:
+  %c = call %Cell @pop()
+  %v = extractvalue %Cell %c, 0
+  %t = extractvalue %Cell %c, 1
+  %t2 = icmp eq i64 %t, 2
+  %t4 = icmp eq i64 %t, 4
+  %t11 = icmp eq i64 %t, 11
+  %ta = or i1 %t2, %t4
+  %tb = or i1 %ta, %t11
+  br i1 %tb, label %checklen, label %keep
+checklen:
+  %obj = inttoptr i64 %v to ptr
+  %len = load i64, ptr %obj
+  %one = icmp eq i64 %len, 1
+  br i1 %one, label %take, label %keep
+take:
+  %elems = call ptr @seq_elems(ptr %obj, i64 %t)
+  %elem = load %Cell, ptr %elems
+  call void @push_cell(%Cell %elem)
+  ret void
+keep:
+  call void @push_cell(%Cell %c)
+  ret void
+}
 define internal void @rest_cell(i64 %packed) {
 entry:
   %idCount = and i64 %packed, 1048575
@@ -7119,6 +7201,12 @@ spread:
   store i64 %nsp, ptr @sp
   call void @push(i64 %index, i64 1)
   call void @slice_cell(i64 2)
+  %whole = icmp eq i64 %index, 0
+  br i1 %whole, label %collapse, label %spreadret
+collapse:
+  call void @collapse1_cell()
+  ret void
+spreadret:
   ret void
 struct:
   %vp = extractvalue %Cell %vessel, 0
@@ -7989,7 +8077,38 @@ check1:
   %is1 = icmp eq i64 %countf, 1
   %keep = icmp eq i64 %vessel, 2
   %single = and i1 %is1, %keep
-  br i1 %single, label %listbuild, label %checksingle
+  br i1 %single, label %listbuild, label %checkelem
+checkelem:
+  %flag3 = icmp eq i64 %vessel, 3
+  %elemcheck = and i1 %is1, %flag3
+  br i1 %elemcheck, label %eleminit, label %checksingle
+eleminit:
+  store i64 0, ptr %ip
+  br label %elemloop
+elemloop:
+  %ei = load i64, ptr %ip
+  %edone = icmp sge i64 %ei, %alen
+  br i1 %edone, label %checksingle, label %elembody
+elembody:
+  %ec = call %Cell @obj_cell(ptr %aobj, i64 %ei)
+  %et = extractvalue %Cell %ec, 1
+  %evoid = icmp eq i64 %et, 0
+  br i1 %evoid, label %elemnext, label %elemtag
+elemtag:
+  %et2 = icmp eq i64 %et, 2
+  %et4 = icmp eq i64 %et, 4
+  %et6 = icmp eq i64 %et, 6
+  %et7 = icmp eq i64 %et, 7
+  %et11 = icmp eq i64 %et, 11
+  %eta = or i1 %et2, %et4
+  %etb = or i1 %eta, %et6
+  %etc = or i1 %etb, %et7
+  %etd = or i1 %etc, %et11
+  br i1 %etd, label %listbuild, label %checksingle
+elemnext:
+  %nei = add i64 %ei, 1
+  store i64 %nei, ptr %ip
+  br label %elemloop
 checksingle:
   br i1 %is1, label %singleinit, label %listbuild
 void:

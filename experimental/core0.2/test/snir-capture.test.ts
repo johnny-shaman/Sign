@@ -78,7 +78,10 @@ const CELLS: [string, string, (number | string)[], string,
   ["arith-fn", "inc : x ? x + 1\nmain : inc + 2", [2], "2\n"],
   ["void-arg", "inc : x ? x + 1\nmain : inc !_ 5", [6], "6\n"],
   ["hole", "f : x y ? x - y\nmain : (f _ 3) 10", [7], "7\n"],
-  ["nested-vessel", "main : (([[1 2] 3]) ' 0) ' 1", [2], "2\n"],
+  // Struct element (2026-12-25): the outer bracket holds
+  // the vessel [[1 2] 3] as its one element, so ' 0 is
+  // that vessel and ' 1 is 3, as the interpreter reads.
+  ["nested-vessel", "main : (([[1 2] 3]) ' 0) ' 1", [3], "3\n"],
   ["bracket-fn", "f : x ? x + 1\nmain : [f] 5", [6], "6\n"],
   ["construct-row", "add : x y ? x + y\nmain : [add 3 4] ' 0", [7], "7\n"],
   ["recursion",

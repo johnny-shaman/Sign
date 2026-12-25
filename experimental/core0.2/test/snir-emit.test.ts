@@ -622,8 +622,15 @@ test("product spread keeps its factor; vessel levels agree", () => {
     ["sum-coprod", sum + "main: sum [1 ~[2 3]]", 6],
     ["build-prod-sum", buildP + sum + "main: sum (build 3)", 3],
     ["build-prod-len", buildP + len + "main: len (build 3)", 2],
-    ["build-struct", buildS + fS + "main: f (build 3)", 7],
+    ["build-struct", buildS + fS + "main: f (build 3)", 6],
     ["struct-literal", fS + "main: f [[3 3] [2 2] [1 1]]", 6],
+    // Struct element (2026-12-25, guard A vessel-present):
+    // a vessel whose one element is itself a vessel keeps
+    // both length seats -- [[5 6]] has length 1, [5 6]
+    // length 2. Collapsing the single vessel element
+    // melted the seats and recounted the last vessel.
+    ["len-single-vessel", len + "main: len [[5 6]]", 1],
+    ["f-single-vessel", fS + "main: f [[1 1]]", 1],
     ["head-double", "f: [x ~xs]? x ' 0\nmain: f [[2 3]]", 2],
     ["guard-empty", "main: (1 < 2 & []) | 7", 7],
     // Guard empty vessel (2026-12-25, ruling waiting):
@@ -656,10 +663,8 @@ test("product spread keeps its factor; vessel levels agree", () => {
   // Interpreter agrees where the spread row and the
   // sequence-arithmetic !_ were the root.
   assert.equal(interp(sum + "main: sum [1 ~[2 3]]"), "6");
-  // Struct-element build is a named divergence of its
-  // own (measured separately): compiled recounts the
-  // last vessel's head (7 above), interpreter walks it
-  // once (6, as the struct literal).
+  // Struct-element build now agrees: the last vessel
+  // is walked once (6, as the struct literal).
   assert.equal(interp(buildS + fS + "main: f (build 3)"), "6");
   assert.equal(interp("main: (1 < 2 & []) | 7"), "7");
   assert.equal(interp(

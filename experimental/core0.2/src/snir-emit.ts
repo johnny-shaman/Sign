@@ -485,7 +485,9 @@ class Emitter {
         // one vessel (vessel keep, 2026-12-25 ruling A):
         // [[2]] is the length-1 vessel, where [2] alone
         // is grouping and stands as 2.
-        if (inner.type === "bracket" && inner.inner.type === "literal") {
+        if (inner.type === "bracket" &&
+            (inner.inner.type === "literal" ||
+             inner.inner.type === "construct")) {
           this.row([inner], true, 2); return;
         }
         // A bracket around anything else is grouping: the
@@ -535,7 +537,11 @@ class Emitter {
         (this.spreadMode(item) << 3);
       this.emit(["ROWSTEP", packed], -1);
     }
-    this.emit(["ROWFINISH", finish ?? (vessel ? 1 : 0)], 0);
+    // Flag 3 only where an explicit bracket term
+    // states an element seat: a spread-fed row's single
+    // vessel is the fed sequence itself, not an element.
+    this.emit(["ROWFINISH", finish ??
+      (vessel && items.some((i) => i.type === "bracket") && items.some((i) => i.type === "marked") ? 3 : vessel ? 1 : 0)], 0);
   }
 
   apply(tree: Extract<Tree, { type: "apply" }>): void {

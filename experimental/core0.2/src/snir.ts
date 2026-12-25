@@ -872,12 +872,19 @@ export function runForth(prog: ForthProgram, io: Io): Value {
         const idCount = packed & 0xfffff;
         const ids = stack.splice(stack.length - idCount, idCount);
         const v = pop();
-        stack.push(isStruct(v)
+        const rest = isStruct(v)
           ? (v.fields.some(([id]) => !ids.includes(id))
-            ? { kind: "struct",
+            ? { kind: "struct" as const,
                 fields: v.fields.filter(([id]) => !ids.includes(id)) }
-            : "void")
-          : sliceValue(v, packed >> 20, undefined, 2));
+            : "void" as const)
+          : sliceValue(v, packed >> 20, undefined, 2);
+        // Pattern whole-receive (struct element): a
+        // spread at position 0 binding one element binds
+        // the element itself, vessel or scalar ([~xs] on
+        // [[0 8]] binds [0 8]), as the interpreter reads
+        // it. A rest past the front keeps its vessel.
+        stack.push((packed >> 20) === 0 && Array.isArray(rest) &&
+          rest.length === 1 ? (rest[0] as Value) : rest);
       } else if (op === "MAT") stack.push(sliceValue(pop(), 0, undefined, 3));
       else if (op === "JMP") fr.pc = arg as number;
       else if (op === "EMIT") { // # : write once, value stays
@@ -963,7 +970,7 @@ export function runForth(prog: ForthProgram, io: Io): Value {
         stack.push(rowStep(Array.isArray(acc) ? acc : [], item, arg as number));
       } else if (op === "ROWFINISH") {
         const acc = pop();
-        stack.push(rowFinish(Array.isArray(acc) ? acc : [], (arg as number) !== 0, (arg as number) === 2));
+        stack.push(rowFinish(Array.isArray(acc) ? acc : [], (arg as number) !== 0, (arg as number) === 2, (arg as number) === 3));
       } else if (op === "XORVAL") {
         const r = pop(); const l = pop();
         if (l === "void") stack.push(r);
@@ -1075,7 +1082,7 @@ export function runForth(prog: ForthProgram, io: Io): Value {
     return [...acc, item];
   }
 
-  function rowFinish(acc: Value[], vessel: boolean, keep = false): Value {
+  function rowFinish(acc: Value[], vessel: boolean, keep = false, keepVesselElem = false): Value {
     const live = vessel
       ? acc.filter((v) => v !== "void")
       : acc.filter((v) => v !== "void" &&
@@ -1087,6 +1094,20 @@ export function runForth(prog: ForthProgram, io: Io): Value {
     // row of one standing term still collapses, as the
     // selfhost code's row reading stands.
     if (keep) return live;
+    // Flag 3 (struct element, 2026-12-25): a vessel row
+    // whose one standing term is itself a vessel (list,
+    // string, structure, range -- an address+length seat)
+    // keeps the outer vessel: [[5 6]] has length 1, its
+    // element [5 6] length 2. Collapsing melted the two
+    // length seats into one. A scalar single still stands
+    // alone, as the selfhost row reading stands.
+    if (keepVesselElem && live.length === 1) {
+      const only = live[0] as Value;
+      if (Array.isArray(only) ||
+          (typeof only === "object" &&
+           (only.kind === "str" || only.kind === "struct" ||
+            only.kind === "range"))) return live;
+    }
     return live.length === 1 ? (live[0] as Value) : live;
   }
 
