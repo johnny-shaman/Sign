@@ -2988,7 +2988,7 @@ llArithText : op [~lt] [~rt] [~lv] [~lp] [~rv] [~rp] n cur lab ?
 	[lt rt (llCat4 (llInst n (llCat5 (llOpText op) lv llTxtComma rv llTxtNl)) (llInst (n + 1) (llSelectText lp (llTempRef n) rv)) (llInst (n + 2) (llSelectText rp (llTempRef (n + 1)) lv)) (llInst (n + 3) (llLogicText llTxtOr lp rp))), llTempRef  n + 2, llTempRef  n + 3, n + 4, cur, lab, 0]
 
 llSelectText : [~p] [~a] [~b] ?
-	(llCat8 llTxtSelect p llTxtComma llTxtI64 a llTxtComma llTxtI64 b) llTxtNl  llTxtEmpty
+	llTxtSelect p llTxtComma llTxtI64 a llTxtComma llTxtI64 b llTxtNl  llTxtEmpty
 
 llLogicText : [~opText] [~a] [~b] ?
 	opText a  llTxtComma b  llTxtNl
@@ -3230,7 +3230,7 @@ llCandInst4 : [~p] n ?
 	llInst  n + 3  llSelectI1Text (llTempRef n + 1) llTxtTrue p
 
 llSelectI1Text : [~cond] [~a] [~b] ?
-	(llCat8 llTxtSelect cond llTxtComma llTxtI1 a llTxtComma llTxtI1 b) llTxtNl  llTxtEmpty
+	llTxtSelect cond llTxtComma llTxtI1 a llTxtComma llTxtI1 b llTxtNl  llTxtEmpty
 
 `分岐ブロック: 合流ラベルを先に取り、行を順に生成する。phi の項目は決まった行ごとに積む。種類は決まった行で揃っている前提で運ぶ`
 llExprBlock : [~tree] [~ctx] n cur lab ?
@@ -3407,7 +3407,7 @@ llEnvDefaultExpr : [~seat] [~rest] [~sig] [~cand] [~dk] [~sk] [~kp] i [~env] cur
 	llEnvBuildGo rest sig cand dk sk kp (i + 1) (llCat3  text dt  (llBrText lab) (llCat3 (llLabDef lab) (llInst dn (llCat3 llTxtPhiI64 (llPhiAdd (llPhiAdd llTxtEmpty  llTxtParamRef (llDec i)  cur) dv dcur) llTxtNl)) (llInst (dn + 1) (llCat3 llTxtPhiI1 (llPhiAdd (llPhiAdd llTxtEmpty llTxtTrue cur) dp dcur) llTxtNl)))) (snoc env [seat ' 1, 0, llTempRef dn, llTempRef (dn + 1), 1]) (dn + 2) lab dlab
 
 llEnvBracket : [~elems] [~rest] [~sig] [~cand] [~dk] [~sk] [~kp] i [~text] [~env] n cur lab ?
-	llEnvElems elems 0 rest sig cand dk sk kp i (llCat3 text (llInst n (llCat4 llTxtIntToPtr llTxtParamRef (llDec i) llTxtToPtr)) (llInst (n + 1) (llCat8 llTxtSelect llTxtPresRef (llDec i) llTxtCommaPtr (llTempRef n) llTxtCommaPtr llTxtNull llTxtNl))) env (n + 2) cur lab (llTempRef (n + 1))
+	llEnvElems elems 0 rest sig cand dk sk kp i (llCat3 text (llInst n (llCat4 llTxtIntToPtr llTxtParamRef (llDec i) llTxtToPtr)) (llInst (n + 1)  llTxtSelect llTxtPresRef (llDec i) llTxtCommaPtr (llTempRef n) llTxtCommaPtr llTxtNull llTxtNl)) env (n + 2) cur lab (llTempRef (n + 1))
 
 llEnvElems : [~elems] j [~rest] [~sig] [~cand] [~dk] [~sk] [~kp] i [~text] [~env] n cur lab [~ptr] ?
 	elems ' 1 : llEnvElem (headC elems) (tailC elems) j rest sig cand dk sk kp i text env n cur lab ptr
