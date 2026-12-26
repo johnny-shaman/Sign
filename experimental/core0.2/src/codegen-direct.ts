@@ -72,16 +72,21 @@ export interface EmitResult {
  *  SNIR_WORDS: how the x64 direct emitter and the LLVM
  *  comparison emitter lower it today. "typed-or-cell" is a
  *  pin-closed payload path with a Cell-helper fallback;
- *  DIV/MOD are cell-only today (annotation never types
- *  them), named here instead of implied by the arith
- *  group. Target order is x64 (the measured reference),
- *  then AArch64, RISC-V, WASM: every word carries an
- *  explicit "named-open" route for the three targets
- *  whose direct emitter has not landed, so absence is a
- *  named limit in the table, never a silent fallback to
- *  x64 bytes. */
-export type SnirLoweringRoute = "inline" | "typed-or-cell" |
-  "typed-or-cell-control" | "cell" | "control" | "named-open";
+ *  "typed" is the pin-closed payload path only, the Cell
+ *  seat still named-open on that target; DIV/MOD are
+ *  cell-only today (annotation never types them), named
+ *  here instead of implied by the arith group. Target
+ *  order is x64 (the measured reference), then AArch64,
+ *  RISC-V, WASM: a word whose direct emitter has not
+ *  landed on a target carries an explicit "named-open"
+ *  route there, so absence is a named limit in the table,
+ *  never a silent fallback to x64 bytes. AArch64 landed
+ *  its first bundle 2026-12-26 (inline stack words, typed
+ *  Int arithmetic/comparison, control): 23 of 58 words,
+ *  the remaining 35 named-open. */
+export type SnirLoweringRoute = "inline" | "typed" |
+  "typed-or-cell" | "typed-or-cell-control" | "cell" |
+  "control" | "named-open";
 export type SnirTarget = "x64" | "aarch64" | "riscv64" | "wasm";
 /** Direct-lowering order: x64 is the reference every later
  *  target is measured against (same 58 words, same seat
@@ -98,18 +103,28 @@ export interface SnirLowering {
   riscv64: SnirLoweringRoute;
   wasm: SnirLoweringRoute;
 }
-const lower = (x64: SnirLoweringRoute, llvm: SnirLoweringRoute):
-  SnirLowering => ({
-    x64, llvm,
-    aarch64: "named-open", riscv64: "named-open",
-    wasm: "named-open",
-  });
-/** Named refusal for a direct target with no emitter yet,
- *  or null when the target lowers today. The driver
- *  consumes this so `--direct --target wasm` can never
- *  silently produce x64 ELF bytes. */
+const lower = (
+  x64: SnirLoweringRoute, llvm: SnirLoweringRoute,
+  aarch64: SnirLoweringRoute = "named-open",
+): SnirLowering => ({
+  x64, llvm, aarch64,
+  riscv64: "named-open", wasm: "named-open",
+});
+/** Named refusal for a direct target the driver cannot
+ *  emit end to end yet, or null when it lowers today.
+ *  The driver consumes this so `--direct --target wasm`
+ *  can never silently produce x64 ELF bytes. AArch64 has
+ *  a partial emitter (emitAarch64, 23/58 words) but no
+ *  direct ELF assembly in the driver yet, so the driver
+ *  route stays a named refusal until that lands. */
 export function snirDirectTargetOpen(target: string): string | null {
   if (target === "x64") return null;
+  if (target === "aarch64") {
+    return "SNIR direct aarch64 emitter is partial " +
+      "(23/58 words, Cell seats named-open) and driver " +
+      "ELF assembly has not landed (named-open, order " +
+      `${SNIR_TARGET_ORDER.join(" -> ")})`;
+  }
   if ((SNIR_TARGET_ORDER as string[]).includes(target)) {
     return `no SNIR direct emitter for ${target} yet ` +
       `(named-open, order ${SNIR_TARGET_ORDER.join(" -> ")})`;
@@ -118,9 +133,13 @@ export function snirDirectTargetOpen(target: string): string | null {
     `(order ${SNIR_TARGET_ORDER.join(" -> ")})`;
 }
 const cellBoth = lower("cell", "cell");
-const inlineX64 = lower("inline", "cell");
-const typedBoth = lower("typed-or-cell", "typed-or-cell");
-const controlBoth = lower("control", "control");
+// The AArch64 first bundle mirrors the x64 inline stack
+// words and control words, and takes the typed Int path
+// of the arithmetic/comparison words; their Cell seats
+// stay named-open there (route "typed", not typed-or-cell).
+const inlineX64 = lower("inline", "cell", "inline");
+const typedBoth = lower("typed-or-cell", "typed-or-cell", "typed");
+const controlBoth = lower("control", "control", "control");
 export const SNIR_LOWERING: Record<string, SnirLowering> = {
   LIT: inlineX64, FLIT: inlineX64, CLIT: inlineX64,
   PLACE: inlineX64, VOID: inlineX64, NIL: cellBoth,
@@ -137,7 +156,8 @@ export const SNIR_LOWERING: Record<string, SnirLowering> = {
   SLICE: cellBoth, GETONE: cellBoth, SPREAD: cellBoth,
   REST: cellBoth, MAT: cellBoth,
   JMP: controlBoth, EMIT: cellBoth,
-  JZ: lower("typed-or-cell-control", "control"),
+  JZ: lower("typed-or-cell-control", "control",
+    "typed-or-cell-control"),
   CALL: controlBoth, CLOSURE: cellBoth, APPLY: cellBoth,
   MAPAPPLY: cellBoth, ADDR: cellBoth, FORCE: cellBoth,
   SITE: cellBoth, ISFN: cellBoth, CHECKFN: cellBoth,
@@ -5191,6 +5211,189 @@ stdin_words:
 stdin_bytes:
 	.skip 262160
 `;
+
+// ----------------------------------------------------------------
+// AArch64 direct emission, first bundle (2026-12-26).
+// Same Cell layout and seat reading as x64: x19 = value
+// stack pointer (grows down, 16B cells, top at [x19]),
+// x20 = call depth. Lowered today: the inline stack words
+// (LIT FLIT CLIT PLACE VOID DUP SWAP DROP PICK SLIDE
+// PRESENT), typed Int ADD SUB MUL LT LE EQ DEQ, and
+// control JMP JZ CALL RET HALT -- 23 of 58 words. Every
+// other word, and the Cell/Float seat of a typed word, is
+// a named refusal: an open entry plus exit 97 at runtime,
+// never a silent wrong value. Cell helpers, the arena,
+// EMIT and direct ELF assembly are later bundles; the
+// driver route stays named-open until ELF assembly lands,
+// so this emitter's text is assembled by clang/lld in
+// tests today.
+export function emitAarch64(
+  prog: ForthProgram,
+  pins: Map<string, Pin>,
+): EmitResult {
+  const { main, defs, open } = annotateProgram(prog, pins);
+  let uid = 0;
+  const lines: string[] = [
+    "// SNIR -> AArch64 direct (no LLVM). Cell = payload+tag,",
+    "// x19 = vsp, x20 = call depth (past 100000 exits 99).",
+    "\t.text",
+    "\t.globl _start",
+    "_start:",
+    "\tadrp x19, vstack_top",
+    "\tadd x19, x19, :lo12:vstack_top",
+    "\tmov x20, #0",
+  ];
+  const vstackCheck = [
+    "\tadrp x9, vstack_guard",
+    "\tadd x9, x9, :lo12:vstack_guard",
+    "\tcmp x19, x9",
+    "\tb.lo depth_overflow",
+  ];
+  // imm64 into a register by 16-bit chunks; a zero chunk
+  // past the first is skipped, the value is exact.
+  const loadImm = (reg: string, value: bigint): void => {
+    let v = BigInt.asUintN(64, value);
+    let shift = 0;
+    let first = true;
+    while (v !== 0n || first) {
+      const chunk = Number(v & 0xffffn);
+      if (chunk !== 0 || first) {
+        lines.push(first
+          ? `\tmovz ${reg}, #${chunk}, lsl #${shift}`
+          : `\tmovk ${reg}, #${chunk}, lsl #${shift}`);
+        first = false;
+      }
+      v >>= 16n;
+      shift += 16;
+    }
+  };
+  const refuse = (op: string, why: string): void => {
+    open.push(`aarch64: ${op} ${why} named-open`);
+    lines.push(`\t// ${op} ${why}: named refusal at runtime`,
+      "\tmov x0, #97", "\tmov x8, #93", "\tsvc #0");
+  };
+  const emitStream = (
+    stream: Annotated[], prefix: string, isDef: boolean,
+  ): void => {
+    stream.forEach(({ word, mode, kind }, i) => {
+      const [op, arg] = word;
+      lines.push(`${prefix}_${i}:`);
+      const u = uid++;
+      const pushLit = (value: bigint, tag: number): void => {
+        lines.push("\tsub x19, x19, #16");
+        loadImm("x9", value);
+        lines.push(`\tmov x10, #${tag}`, "\tstp x9, x10, [x19]");
+      };
+      if (op === "LIT") pushLit(BigInt(arg as number), 1);
+      else if (op === "PLACE") pushLit(BigInt(arg as number), 10);
+      else if (op === "CLIT") pushLit(BigInt(arg as number), 5);
+      else if (op === "FLIT") {
+        const buf = new DataView(new ArrayBuffer(8));
+        buf.setFloat64(0, arg as number, true);
+        pushLit(buf.getBigInt64(0, true), 3);
+      } else if (op === "VOID") pushLit(0n, 0);
+      else if (op === "DUP") {
+        lines.push("\tldp x9, x10, [x19]", "\tsub x19, x19, #16",
+          "\tstp x9, x10, [x19]");
+      } else if (op === "SWAP") {
+        lines.push("\tldp x9, x10, [x19]", "\tldp x11, x12, [x19, #16]",
+          "\tstp x11, x12, [x19]", "\tstp x9, x10, [x19, #16]");
+      } else if (op === "DROP") {
+        lines.push("\tadd x19, x19, #16");
+      } else if (op === "PICK") {
+        const off = (arg as number) * 16;
+        if (off <= 504) lines.push(`\tldp x9, x10, [x19, #${off}]`);
+        else {
+          loadImm("x11", BigInt(off));
+          lines.push("\tadd x11, x19, x11", "\tldp x9, x10, [x11]");
+        }
+        lines.push("\tsub x19, x19, #16", "\tstp x9, x10, [x19]");
+      } else if (op === "SLIDE") {
+        const bytes = (arg as number) * 16;
+        lines.push("\tldp x9, x10, [x19]");
+        if (bytes <= 4095) lines.push(`\tadd x19, x19, #${bytes}`);
+        else {
+          loadImm("x11", BigInt(bytes));
+          lines.push("\tadd x19, x19, x11");
+        }
+        lines.push("\tstp x9, x10, [x19]");
+      } else if (op === "PRESENT") {
+        lines.push("\tldr x10, [x19, #8]", "\tcmp x10, #0",
+          "\tcset x9, ne", "\tmov x10, #1", "\tstp x9, x10, [x19]");
+      } else if (["ADD", "SUB", "MUL", "LT", "LE", "EQ", "DEQ"]
+        .includes(op)) {
+        if (mode === "typed" && kind === "int") {
+          lines.push("\tldr x9, [x19, #16]", "\tldr x10, [x19]");
+          if (op === "ADD") lines.push("\tadd x9, x9, x10");
+          else if (op === "SUB") lines.push("\tsub x9, x9, x10");
+          else if (op === "MUL") lines.push("\tmul x9, x9, x10");
+          else {
+            const cond = op === "LT" ? "lt" : op === "LE" ? "le" : "eq";
+            lines.push("\tcmp x9, x10", `\tcset x9, ${cond}`);
+          }
+          lines.push("\tadd x19, x19, #16", "\tmov x10, #1",
+            "\tstp x9, x10, [x19]");
+        } else {
+          refuse(op, mode === "typed" ? "Float seat" : "Cell seat");
+        }
+      } else if (op === "JMP") {
+        if ((arg as number) <= i) lines.push(...vstackCheck);
+        lines.push(`\tb ${prefix}_${arg as number}`);
+      } else if (op === "JZ") {
+        if ((arg as number) <= i) lines.push(...vstackCheck);
+        if (mode === "typed") {
+          lines.push("\tldr x9, [x19]", "\tadd x19, x19, #16",
+            `\tcbz x9, ${prefix}_${arg as number}`);
+        } else {
+          // Cell seat, as x64: jump only on an Int zero;
+          // !_ and every other tag fall through.
+          lines.push("\tldp x9, x10, [x19]", "\tadd x19, x19, #16",
+            "\tcmp x10, #1", `\tb.ne .Ldone${u}`,
+            `\tcbz x9, ${prefix}_${arg as number}`, `.Ldone${u}:`);
+        }
+      } else if (op === "CALL") {
+        lines.push(`\tbl ${defLabel(arg as string)}`);
+      } else if (op === "RET") {
+        if (isDef) {
+          lines.push("\tsub x20, x20, #1",
+            "\tldp x29, x30, [sp], #16");
+        }
+        lines.push("\tret");
+      } else if (op === "HALT") {
+        lines.push("\tmov x0, #0", "\tldr x10, [x19, #8]",
+          "\tcmp x10, #1", `\tb.ne .Ldone${u}`,
+          "\tldr x0, [x19]", `.Ldone${u}:`,
+          "\tmov x8, #93", "\tsvc #0");
+      } else {
+        refuse(op, "word");
+      }
+    });
+  };
+  emitStream(main, "main", false);
+  for (const [name, stream] of defs) {
+    lines.push(`${defLabel(name)}:`,
+      "\tstp x29, x30, [sp, #-16]!",
+      "\tadd x20, x20, #1");
+    loadImm("x9", 100000n);
+    lines.push("\tcmp x20, x9",
+      "\tb.hi depth_overflow",
+      ...vstackCheck);
+    emitStream(stream, defLabel(name), true);
+  }
+  lines.push(
+    "depth_overflow:",
+    "\tmov x0, #99", "\tmov x8, #93", "\tsvc #0",
+    "\t.bss",
+    "\t.align 4",
+    "vstack:",
+    "\t.skip 1048576",
+    "vstack_guard:",
+    "\t.skip 32505856",
+    "vstack_top:",
+  );
+  const c = counts([main, ...defs.values()]);
+  return { text: lines.join("\n") + "\n", open, ...c };
+}
 
 // ----------------------------------------------------------------
 // LLVM IR emission of the same word stream, for value/size/

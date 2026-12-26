@@ -6,8 +6,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import {
-  emitLlvm, emitX64, SNIR_LOWERING, SNIR_TARGET_ORDER,
-  snirDirectTargetOpen, type Pin,
+  emitAarch64, emitLlvm, emitX64, SNIR_LOWERING,
+  SNIR_TARGET_ORDER, snirDirectTargetOpen, type Pin,
 } from "../src/codegen-direct.js";
 import {
   SNIR_WORD_NAMES, type ForthProgram, type Word,
@@ -150,17 +150,26 @@ test("codegen-direct: lowering table covers the whole word set", () => {
     riscv64: "named-open", wasm: "named-open",
   });
   assert.deepEqual(SNIR_LOWERING['MOD'], SNIR_LOWERING['DIV']);
+  // AArch64 first bundle: ADD lowers on the typed Int
+  // path only; its Cell seat stays named-open there.
   assert.deepEqual(SNIR_LOWERING['ADD'], {
     x64: "typed-or-cell", llvm: "typed-or-cell",
-    aarch64: "named-open", riscv64: "named-open",
+    aarch64: "typed", riscv64: "named-open",
     wasm: "named-open",
   });
   // Target order and named absence: x64 is the reference
-  // (58/58 words lower), the other three targets are
-  // named-open on every word, never a silent x64 fallback.
+  // (58/58 words lower), AArch64 lowers its first bundle
+  // (23/58, 35 named-open), RISC-V/WASM are named-open on
+  // every word, never a silent x64 fallback.
   assert.deepEqual(SNIR_TARGET_ORDER,
     ["x64", "aarch64", "riscv64", "wasm"]);
-  for (const t of ["aarch64", "riscv64", "wasm"] as const) {
+  assert.equal(Object.values(SNIR_LOWERING)
+    .filter((r) => r.aarch64 === "named-open").length, 35);
+  assert.equal(Object.values(SNIR_LOWERING)
+    .filter((r) => r.aarch64 !== "named-open").length, 23);
+  assert.match(snirDirectTargetOpen("aarch64") ?? "",
+    /partial \(23\/58 words/);
+  for (const t of ["riscv64", "wasm"] as const) {
     assert.equal(Object.values(SNIR_LOWERING)
       .filter((r) => r[t] === "named-open").length, 58, t);
     assert.match(snirDirectTargetOpen(t) ?? "",
@@ -191,16 +200,64 @@ test("codegen-direct: lowering table covers the whole word set", () => {
     const p: ForthProgram = {
       defs, words: [operand(op), ["LIT", 0], ["HALT"]],
     };
-    for (const emit of [emitX64, emitLlvm]) {
+    for (const emit of [emitX64, emitLlvm, emitAarch64]) {
       const r = emit(p, new Map());
       assert.ok(!r.open.some((o) => o.includes("unknown word")),
         `${op}: ${r.open.join("; ")}`);
     }
   }
-  // Outside the set: named open in both emitters.
+  // Outside the set: named open in every emitter.
   const bad: ForthProgram = { defs, words: [["NOPE"], ["HALT"]] };
   assert.ok(emitX64(bad, new Map()).open
     .some((o) => o.includes("unknown word NOPE")));
   assert.ok(emitLlvm(bad, new Map()).open
     .some((o) => o.includes("unknown word NOPE")));
+  assert.ok(emitAarch64(bad, new Map()).open
+    .some((o) => o.includes("unknown word NOPE")));
+});
+
+test("codegen-direct: aarch64 first bundle runs fib, refuses Cell seat by name", (t) => {
+  // fib(10) = 55 leaves through HALT's exit code; the
+  // survival ADD (7 + !_) is a Cell seat, named-open on
+  // AArch64 today, so its program must refuse by name
+  // instead of answering a silent wrong value.
+  const fib10: ForthProgram = {
+    defs: fibProg.defs,
+    words: [["LIT", 10], ["CALL", "fib"], ["HALT"]],
+  };
+  const a = emitAarch64(fib10, fibPins);
+  assert.deepEqual(a.open, []);
+  const survival: ForthProgram = {
+    defs: new Map(),
+    words: [["LIT", 7], ["VOID"], ["ADD"], ["HALT"]],
+  };
+  assert.ok(emitAarch64(survival, new Map()).open
+    .some((o) => o.includes("aarch64: ADD Cell seat named-open")));
+  if (!have("clang")) {
+    t.skip("clang not available");
+    return;
+  }
+  const dir = mkdtempSync(join(tmpdir(), "sign-aarch64-"));
+  const build = (p: ForthProgram, pn: Map<string, Pin>, tag: string) => {
+    const sPath = join(dir, `${tag}.s`);
+    const xPath = join(dir, tag);
+    writeFileSync(sPath, emitAarch64(p, pn).text);
+    const r = spawnSync("clang",
+      ["--target=aarch64-linux-gnu", "-nostdlib", "-static",
+       "-fuse-ld=lld", sPath, "-o", xPath],
+      { encoding: "utf8" });
+    assert.equal(r.status, 0, `clang aarch64: ${r.stderr}`);
+    return xPath;
+  };
+  const fibBin = build(fib10, fibPins, "fib10");
+  const survBin = build(survival, new Map(), "survival");
+  console.log(`codegen-direct aarch64 bytes: fib10=${statSync(fibBin).size}`);
+  const qemu = ["qemu-aarch64", "qemu-aarch64-static"]
+    .find((c) => have(c));
+  if (!qemu) {
+    t.skip("qemu-aarch64 not available; assembled only");
+    return;
+  }
+  assert.equal(spawnSync(qemu, [fibBin]).status, 55);
+  assert.equal(spawnSync(qemu, [survBin]).status, 97);
 });
