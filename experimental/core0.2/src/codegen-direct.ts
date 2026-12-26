@@ -74,17 +74,49 @@ export interface EmitResult {
  *  pin-closed payload path with a Cell-helper fallback;
  *  DIV/MOD are cell-only today (annotation never types
  *  them), named here instead of implied by the arith
- *  group. AArch64/RISC-V/WASM rows join this table when
- *  their direct emitters land; until then their absence
- *  is the named limit, not a silent fallback. */
+ *  group. Target order is x64 (the measured reference),
+ *  then AArch64, RISC-V, WASM: every word carries an
+ *  explicit "named-open" route for the three targets
+ *  whose direct emitter has not landed, so absence is a
+ *  named limit in the table, never a silent fallback to
+ *  x64 bytes. */
 export type SnirLoweringRoute = "inline" | "typed-or-cell" |
-  "typed-or-cell-control" | "cell" | "control";
+  "typed-or-cell-control" | "cell" | "control" | "named-open";
+export type SnirTarget = "x64" | "aarch64" | "riscv64" | "wasm";
+/** Direct-lowering order: x64 is the reference every later
+ *  target is measured against (same 58 words, same seat
+ *  effects); AArch64 next (countersign / Raspberry Pi),
+ *  then RISC-V (bare-metal shape already exists on the
+ *  tree route), then WASM (output target, module shape
+ *  differs most from ELF). */
+export const SNIR_TARGET_ORDER: SnirTarget[] =
+  ["x64", "aarch64", "riscv64", "wasm"];
 export interface SnirLowering {
   x64: SnirLoweringRoute;
   llvm: SnirLoweringRoute;
+  aarch64: SnirLoweringRoute;
+  riscv64: SnirLoweringRoute;
+  wasm: SnirLoweringRoute;
 }
 const lower = (x64: SnirLoweringRoute, llvm: SnirLoweringRoute):
-  SnirLowering => ({ x64, llvm });
+  SnirLowering => ({
+    x64, llvm,
+    aarch64: "named-open", riscv64: "named-open",
+    wasm: "named-open",
+  });
+/** Named refusal for a direct target with no emitter yet,
+ *  or null when the target lowers today. The driver
+ *  consumes this so `--direct --target wasm` can never
+ *  silently produce x64 ELF bytes. */
+export function snirDirectTargetOpen(target: string): string | null {
+  if (target === "x64") return null;
+  if ((SNIR_TARGET_ORDER as string[]).includes(target)) {
+    return `no SNIR direct emitter for ${target} yet ` +
+      `(named-open, order ${SNIR_TARGET_ORDER.join(" -> ")})`;
+  }
+  return `unknown SNIR direct target ${target} ` +
+    `(order ${SNIR_TARGET_ORDER.join(" -> ")})`;
+}
 const cellBoth = lower("cell", "cell");
 const inlineX64 = lower("inline", "cell");
 const typedBoth = lower("typed-or-cell", "typed-or-cell");

@@ -115,10 +115,10 @@ async function compileDirect({ input, out, stPath, pkgsDir, llvm, quiet, meta })
       `(searched the input folder, the --pkgs folder, and ` +
       `lib/ for operators/io/fs; no fallback taken)`);
   }
-  let emitSnir, snirPinsFromSt, emitX64, emitLlvm, assembleElfX64, runStTest;
+  let emitSnir, snirPinsFromSt, emitX64, emitLlvm, snirDirectTargetOpen, assembleElfX64, runStTest;
   try {
     ({ emitSnir, snirPinsFromSt } = await import("../dist/src/snir-emit.js"));
-    ({ emitX64, emitLlvm } = await import("../dist/src/codegen-direct.js"));
+    ({ emitX64, emitLlvm, snirDirectTargetOpen } = await import("../dist/src/codegen-direct.js"));
     ({ assembleElfX64 } = await import("../dist/src/elf-x64.js"));
     ({ runStTest } = await import("../dist/src/sttest.js"));
   } catch (e) {
@@ -195,7 +195,7 @@ async function main(argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--help" || a === "-h") { console.log(USAGE); return; }
-    else if (a === "--version") { console.log(`sign native worker driver (host ${HOST}, worker ${findWorker()})`); return; }
+    else if (a === "--version") { console.log(`sign native worker driver, host ${HOST}, worker ${findWorker()})`); return; }
     else if (a === "-o") out = argv[++i];
     else if (a === "--st") stPath = argv[++i];
     else if (a === "--pkgs") pkgsDir = argv[++i];
@@ -247,9 +247,23 @@ async function main(argv) {
       console.error("sign: --direct is direct-mode only (named limit: --split/--cut phase files belong to the worker route)");
       process.exit(2);
     }
-    if (target !== "wasm" && target !== "x64") {
-      console.error(`sign: --direct target is x64 only for now (named limit: no SNIR direct emitter for ${target})`);
-      process.exit(2);
+    // An explicit non-x64 target is a named refusal from
+    // the lowering table (aarch64/riscv64/wasm are
+    // named-open there); no target given means the x64
+    // reference route. Explicit wasm must not silently
+    // produce x64 ELF bytes.
+    if (targetGiven) {
+      let open = null;
+      try {
+        ({ snirDirectTargetOpen: open } =
+          await import("../dist/src/codegen-direct.js"));
+      } catch { /* dist missing: compileDirect names it */ }
+      const why = open ? open(target) : (target === "x64" ? null :
+        `no SNIR direct emitter for ${target} yet (named-open)`);
+      if (why) {
+        console.error(`sign: --direct target refused (named limit: ${why})`);
+        process.exit(2);
+      }
     }
     await compileDirect({ input, out, stPath, pkgsDir, llvm, quiet, meta });
     return;

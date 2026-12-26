@@ -6,7 +6,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import {
-  emitLlvm, emitX64, SNIR_LOWERING, type Pin,
+  emitLlvm, emitX64, SNIR_LOWERING, SNIR_TARGET_ORDER,
+  snirDirectTargetOpen, type Pin,
 } from "../src/codegen-direct.js";
 import {
   SNIR_WORD_NAMES, type ForthProgram, type Word,
@@ -144,10 +145,32 @@ test("codegen-direct: lowering table covers the whole word set", () => {
     [...SNIR_WORD_NAMES].sort());
   // DIV/MOD are Cell-only today; ADD is typed-or-cell.
   // The table names that instead of implying it.
-  assert.deepEqual(SNIR_LOWERING['DIV'], { x64: "cell", llvm: "cell" });
-  assert.deepEqual(SNIR_LOWERING['MOD'], { x64: "cell", llvm: "cell" });
-  assert.deepEqual(SNIR_LOWERING['ADD'],
-    { x64: "typed-or-cell", llvm: "typed-or-cell" });
+  assert.deepEqual(SNIR_LOWERING['DIV'], {
+    x64: "cell", llvm: "cell", aarch64: "named-open",
+    riscv64: "named-open", wasm: "named-open",
+  });
+  assert.deepEqual(SNIR_LOWERING['MOD'], SNIR_LOWERING['DIV']);
+  assert.deepEqual(SNIR_LOWERING['ADD'], {
+    x64: "typed-or-cell", llvm: "typed-or-cell",
+    aarch64: "named-open", riscv64: "named-open",
+    wasm: "named-open",
+  });
+  // Target order and named absence: x64 is the reference
+  // (58/58 words lower), the other three targets are
+  // named-open on every word, never a silent x64 fallback.
+  assert.deepEqual(SNIR_TARGET_ORDER,
+    ["x64", "aarch64", "riscv64", "wasm"]);
+  for (const t of ["aarch64", "riscv64", "wasm"] as const) {
+    assert.equal(Object.values(SNIR_LOWERING)
+      .filter((r) => r[t] === "named-open").length, 58, t);
+    assert.match(snirDirectTargetOpen(t) ?? "",
+      new RegExp(`no SNIR direct emitter for ${t}`));
+  }
+  assert.equal(Object.values(SNIR_LOWERING)
+    .filter((r) => r.x64 !== "named-open").length, 58);
+  assert.equal(snirDirectTargetOpen("x64"), null);
+  assert.match(snirDirectTargetOpen("sparc") ?? "",
+    /unknown SNIR direct target sparc/);
   // Every canonical word passes the annotate/lowering gate
   // in both emitters: no word is unknown to either target.
   const defs = new Map<string, Word[]>([
