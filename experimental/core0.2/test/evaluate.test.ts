@@ -867,6 +867,13 @@ test("float literals and promotion", () => {
   assert.deepEqual(lineValues("-1.5"), ["-1.5"]);
 });
 
+test("fraction literals evaluate in the number family; 3/0 is !_ (2026-12-26)", () => {
+  assert.deepEqual(lineValues("3/4\n3 / 4\n-3/4\n1/3 + 1/6\n3/4/5"), ["0.75", "0", "-0.75", "0.5", "0.15"]);
+  const r = evaluateProgram("3/0\n0/0");
+  assert.deepEqual(r.values.map((v) => printValue(v.value as never)), ["!_", "!_"]);
+  assert.deepEqual(r.notices.map((n) => n.reason), ["zero-division", "zero-division"]);
+});
+
 test("float division is exact, Int division still truncates", () => {
   assert.deepEqual(lineValues("7.0 / 2"), ["3.5"]);
   assert.deepEqual(lineValues("7 / 2"), ["3"]);

@@ -407,6 +407,15 @@ class Emitter {
           const v = Number(text);
           if (Number.isFinite(v)) { this.emit(["FLIT", v], 1); return; }
         }
+        const fracMatch = /^(-?[0-9]+)\/([0-9]+)$/u.exec(text);
+        if (fracMatch !== null) {
+          const den = BigInt(fracMatch[2] as string);
+          if (den === 0n) { this.emit(["VOID"], 1); return; }
+          const v = Number(BigInt(fracMatch[1] as string)) / Number(den);
+          if (Number.isFinite(v)) { this.emit(["FLIT", v], 1); return; }
+          this.ctx.open.push(`${this.where}: fraction literal ${text} outside Float range`);
+          this.emit(["VOID"], 1); return;
+        }
         if (text.startsWith("`") && text.endsWith("`") && text.length >= 2) {
           const chars = [...text.slice(1, -1)];
           for (const ch of chars) {

@@ -136,6 +136,7 @@ function literalBirth(tree: Tree): string | undefined {
   const text = t.text.trim();
   if (/^-?[0-9]+$/u.test(text)) return "Int";
   if (/^-?[0-9]+\.[0-9]+$/u.test(text)) return "Float";
+  if (/^-?[0-9]+\/[0-9]+$/u.test(text)) return "Float";
   if (/^-?0(?:r[0-9A-Fa-f]+|b[01]+)$/u.test(text)) return "UInt";
   if (/^-?0u[0-9A-Fa-f]+$/u.test(text) || text.startsWith("\\")) return "Char";
   if (text.startsWith("`")) return "Str";

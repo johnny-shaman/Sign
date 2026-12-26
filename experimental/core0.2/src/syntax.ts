@@ -861,6 +861,18 @@ function chunkToItems(chunk: string, line: number, defs: ReadonlyMap<string, Def
       start = i;
       continue;
     }
+    if (depth === 0 && rest[i] === "/" &&
+        /^-?[0-9]+$/u.test(rest.slice(start, i)) &&
+        /^[0-9]/u.test(rest.slice(i + 1))) {
+      // A fraction literal (2026-12-26 ruling): attached
+      // `3/4` is born a fraction, one literal; spaced
+      // `3 / 4` stays division. The slash and the
+      // denominator digits ride inside the term, so a
+      // following operator (`3/4+1`, `3/4/5`) still cuts.
+      i += 1;
+      while (i < rest.length && /[0-9]/u.test(rest[i] as string)) i += 1;
+      continue;
+    }
     if (depth === 0) {
       const op = matchInfixAt(rest, i);
       // An operator at the chunk's head is infix only when the chunk is

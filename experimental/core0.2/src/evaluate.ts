@@ -735,6 +735,19 @@ class Evaluator {
           if (!Number.isFinite(v)) throw new SignNotYetError(line, "float literal outside Float (V12)");
           return { type: "float", value: v };
         }
+        const fracMatch = /^(-?[0-9]+)\/([0-9]+)$/u.exec(text);
+        if (fracMatch !== null) {
+          // A fraction literal (2026-12-26 ruling): the
+          // attached spelling is born a fraction and
+          // evaluates in the number family; `3/0` falls
+          // to !_ with the zero-division notice, the
+          // common-meadow trace staying in the library.
+          const den = BigInt(fracMatch[2] as string);
+          if (den === 0n) { this.notice(line, "zero-division"); return VOID; }
+          const v = Number(BigInt(fracMatch[1] as string)) / Number(den);
+          if (!Number.isFinite(v)) throw new SignNotYetError(line, "fraction literal outside Float (V12)");
+          return { type: "float", value: v };
+        }
         if (text.startsWith("`")) {
           // A string literal is a List of chars (§2), held as text.
           return { type: "str", text: text.slice(1, -1) };
@@ -1349,6 +1362,13 @@ class Evaluator {
     if (/^-?[0-9]+\.[0-9]+$/u.test(t.text)) {
       const v = Number(t.text);
       return v === 0 ? 0 : v === 1 ? 1 : undefined;
+    }
+    const frac = /^(-?[0-9]+)\/([0-9]+)$/u.exec(t.text);
+    if (frac !== null) {
+      const num = BigInt(frac[1] as string);
+      const den = BigInt(frac[2] as string);
+      if (den === 0n) return undefined;
+      return num === 0n ? 0 : num === den ? 1 : undefined;
     }
     return undefined;
   }

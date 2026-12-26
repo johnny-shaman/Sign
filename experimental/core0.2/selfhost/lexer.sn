@@ -4,7 +4,7 @@ tools@~
 
 `==== 字句解析: 文字の列 -> [トークン列, 名前表] ====`
 `トークン: [1 数] / [2 名前id] / [3 演算子符号] / [4 0] 改行 / [5 字下げ数] 行頭の字下げ (列の先頭と改行の直後) / [10 幅] 空白2文字以上の区切り (余積が一段緩い段。空白1文字は今までの余積で、トークンは置かない。幅はそのまま運び、3文字以上も同じ一段)`
-`[7 符号位置] は 0u リテラル (Char を符号位置で書いたもの。この段で初めての Char リテラル)、[8 下位32, 上位32] は 0r / 0b リテラル (UInt: 0r は16進、0b は2進で読み、値は下位/上位の32ビットずつに分けて持つ。桁が語を超えたら 2^64 で回る)`
+`[11 分子 分母] は分数リテラル (付着した 3/4 が分数として生まれ、空白の 3 / 4 は割り算。3/0 は !_ へ落ちる)。[7 符号位置] は 0u リテラル (Char を符号位置で書いたもの。この段で初めての Char リテラル)、[8 下位32, 上位32] は 0r / 0b リテラル (UInt: 0r は16進、0b は2進で読み、値は下位/上位の32ビットずつに分けて持つ。桁が語を超えたら 2^64 で回る)`
 `名前表は cons の列: [符号列, 残り] の2要素の列を連ね、終わりは 0`
 `(1要素の列は要素そのものに潰れてしまうので、列の列は cons で持つ)`
 `名前は符号の cons で持つ (1符号でも [符号, 0] のセルになるので潰れない)、名前 id は表の中の位置 (1 から)`
@@ -267,6 +267,7 @@ lexNum : [[~toks] [~tab] [~bk] ntab m [~rest]] ?
 	rest ' 1 :
 		isDigit rest ' 0 : lexNum [toks, tab, bk, ntab, m * 10 + (rest ' 0 - 48), tailC rest]
 		rest ' 0 = 0u2E & isDigit (tailC rest) ' 0 : lexFloat [toks, tab, bk, ntab, m, 0, 0, tailC rest]
+		rest ' 0 = 0u2F & isDigit (tailC rest) ' 0 : lexFrac [toks, tab, bk, ntab, m, 0, tailC rest]
 		lexGo [[[1, m], toks], tab, bk, ntab, rest]
 	lexGo [[[1, m], toks], tab, bk, ntab, rest]
 
@@ -274,6 +275,11 @@ lexNum : [[~toks] [~tab] [~bk] ntab m [~rest]] ?
 lexFloat : [[~toks] [~tab] [~bk] ntab m f d [~rest]] ?
 	rest ' 1 & isDigit rest ' 0 : lexFloat [toks, tab, bk, ntab, m, f * 10 + (rest ' 0 - 48), d + 1, tailC rest]
 	lexGo [[[9, m, f, d], toks], tab, bk, ntab, rest]
+
+`分数の読み: [11 分子 分母] トークン。付着した 3/4 だけが分数として生まれ、空白の 3 / 4 は割り算のまま。木 [34 分子 分母] になって、生成段は float と同じく名前付きで断る (3/0 は !_ の席)`
+lexFrac : [[~toks] [~tab] [~bk] ntab m d [~rest]] ?
+	rest ' 1 & isDigit rest ' 0 : lexFrac [toks, tab, bk, ntab, m, d * 10 + (rest ' 0 - 48), tailC rest]
+	lexGo [[[11, m, d], toks], tab, bk, ntab, rest]
 
 `0 で始まる読み: 次の文字が u / r / b なら 0u / 0r / 0b リテラル、それ以外は普通の数 (0x も今までどおり 0 と名前 x… に分かれる)`
 lexZero : [[~toks] [~tab] [~bk] ntab [~rest]] ?

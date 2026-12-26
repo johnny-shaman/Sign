@@ -7841,6 +7841,13 @@ function unitLiteralValue(tree: Tree): number | undefined {
     const v = Number(t.text);
     return v === 0 ? 0 : v === 1 ? 1 : undefined;
   }
+  const frac = /^(-?[0-9]+)\/([0-9]+)$/u.exec(t.text);
+  if (frac !== null) {
+    const num = BigInt(frac[1] as string);
+    const den = BigInt(frac[2] as string);
+    if (den === 0n) return undefined;
+    return num === 0n ? 0 : num === den ? 1 : undefined;
+  }
   return undefined;
 }
 
