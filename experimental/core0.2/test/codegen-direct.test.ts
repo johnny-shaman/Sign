@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -13,6 +13,7 @@ import {
 import {
   SNIR_WORD_NAMES, type ForthProgram, type Word,
 } from "../src/snir.js";
+import { assembleElfAarch64 } from "../src/elf-aarch64.js";
 
 // Same cell as snir.test.ts, combined into one main so both
 // code paths print their io and result:
@@ -172,8 +173,7 @@ test("codegen-direct: lowering table covers the whole word set", () => {
     .filter((r) => r.aarch64 === "named-open").length, 0);
   assert.equal(Object.values(SNIR_LOWERING)
     .filter((r) => r.aarch64 !== "named-open").length, 58);
-  assert.match(snirDirectTargetOpen("aarch64") ?? "",
-    /partial \(58\/58 words/);
+  assert.equal(snirDirectTargetOpen("aarch64"), null);
   for (const t of ["riscv64", "wasm"] as const) {
     assert.equal(Object.values(SNIR_LOWERING)
       .filter((r) => r[t] === "named-open").length, 58, t);
@@ -297,20 +297,19 @@ test("codegen-direct: aarch64 first bundle runs fib, refuses Cell seat by name",
   };
   assert.ok(emitAarch64(survival, new Map()).open
     .some((o) => o.includes("aarch64: ADD Cell seat named-open")));
-  if (!have("clang")) {
-    t.skip("clang not available");
-    return;
-  }
+  // Direct ELF assembly (elf-aarch64.ts) is the driver
+  // route now: every shape below is assembled by it, no
+  // clang/lld in the path. Outside the subset it refuses
+  // by name, never a silently wrong encoding.
+  assert.throws(
+    () => assembleElfAarch64(
+      ".text\n.globl _start\n_start:\n\tudf #0\n"),
+    /unsupported instruction udf/);
   const dir = mkdtempSync(join(tmpdir(), "sign-aarch64-"));
   const build = (p: ForthProgram, pn: Map<string, Pin>, tag: string) => {
-    const sPath = join(dir, `${tag}.s`);
     const xPath = join(dir, tag);
-    writeFileSync(sPath, emitAarch64(p, pn).text);
-    const r = spawnSync("clang",
-      ["--target=aarch64-linux-gnu", "-nostdlib", "-static",
-       "-fuse-ld=lld", sPath, "-o", xPath],
-      { encoding: "utf8" });
-    assert.equal(r.status, 0, `clang aarch64: ${r.stderr}`);
+    writeFileSync(xPath, assembleElfAarch64(emitAarch64(p, pn).text));
+    chmodSync(xPath, 0o755);
     return xPath;
   };
   const fibBin = build(fib10, fibPins, "fib10");

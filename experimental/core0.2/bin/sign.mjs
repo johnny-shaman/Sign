@@ -23,7 +23,7 @@
 // never fed to the worker as a type header; asserted pins
 // ride option.ms types.library.
 //   sign --llvm input.sn [-o out.ll] [--target x64|...]
-//   sign --direct input.sn [-o out] [--llvm] [--st file.st]
+//   sign --direct input.sn [-o out] [--target x64|aarch64] [--llvm] [--st file.st]
 //        [--pkgs dir] [--quiet]
 //   sign --version | --help
 //
@@ -87,7 +87,7 @@ const USAGE = `sign — Sign compiler driver (native worker, host ${HOST})
 usage: sign input.sn [-o out] [--target wasm|x64|aarch64|riscv64]
              [--st file.st] [--pkgs dir] [--split | --cut] [--quiet]
        sign --llvm input.sn [-o out.ll] [--target x64|aarch64|riscv64]
-       sign --direct input.sn [-o out] [--llvm] [--st file.st]
+       sign --direct input.sn [-o out] [--target x64|aarch64] [--llvm] [--st file.st]
              [--pkgs dir] [--quiet]
        sign --version | --help`;
 
@@ -104,7 +104,7 @@ function wordsToText(buf) {
 // ELF (or LLVM IR text). Open seats stay named on stderr
 // (the ledger); an unresolved package, an unknown name,
 // or no main is a loud refusal with no output written.
-async function compileDirect({ input, out, stPath, pkgsDir, llvm, quiet, meta }) {
+async function compileDirect({ input, out, stPath, pkgsDir, llvm, quiet, meta, target }) {
   const inputPath = resolve(input);
   const source = readFileSync(inputPath, "utf8");
   const { imports, unresolved } = resolveImportsForFile(
@@ -115,11 +115,12 @@ async function compileDirect({ input, out, stPath, pkgsDir, llvm, quiet, meta })
       `(searched the input folder, the --pkgs folder, and ` +
       `lib/ for operators/io/fs; no fallback taken)`);
   }
-  let emitSnir, snirPinsFromSt, emitX64, emitLlvm, snirDirectTargetOpen, assembleElfX64, runStTest;
+  let emitSnir, snirPinsFromSt, emitX64, emitAarch64, emitLlvm, snirDirectTargetOpen, assembleElfX64, assembleElfAarch64, runStTest;
   try {
     ({ emitSnir, snirPinsFromSt } = await import("../dist/src/snir-emit.js"));
-    ({ emitX64, emitLlvm, snirDirectTargetOpen } = await import("../dist/src/codegen-direct.js"));
+    ({ emitX64, emitAarch64, emitLlvm, snirDirectTargetOpen } = await import("../dist/src/codegen-direct.js"));
     ({ assembleElfX64 } = await import("../dist/src/elf-x64.js"));
+    ({ assembleElfAarch64 } = await import("../dist/src/elf-aarch64.js"));
     ({ runStTest } = await import("../dist/src/sttest.js"));
   } catch (e) {
     throw new Error(
@@ -171,6 +172,10 @@ async function compileDirect({ input, out, stPath, pkgsDir, llvm, quiet, meta })
     const gen = emitLlvm(emitted.prog, pins);
     ledger.push(...gen.open);
     bytes = Buffer.from(gen.text, "utf8");
+  } else if (target === "aarch64") {
+    const gen = emitAarch64(emitted.prog, pins);
+    ledger.push(...gen.open);
+    bytes = Buffer.from(assembleElfAarch64(gen.text));
   } else {
     const gen = emitX64(emitted.prog, pins);
     ledger.push(...gen.open);
@@ -183,7 +188,7 @@ async function compileDirect({ input, out, stPath, pkgsDir, llvm, quiet, meta })
   if (!quiet) {
     for (const line of ledger) console.error(`sign: direct open: ${line}`);
     console.log(`${out}: ${bytes.length}B sha256 ${sha256(bytes)} ` +
-      `(direct${llvm ? "-llvm" : ""}/x64, ${Date.now() - t0}ms)`);
+      `(direct${llvm ? "-llvm" : ""}/${llvm ? "x64" : target}, ${Date.now() - t0}ms)`);
   }
 }
 
@@ -239,33 +244,38 @@ async function main(argv) {
     console.error(`sign: unknown target ${target} (wasm|x64|aarch64|riscv64)`); process.exit(2);
   }
   if (direct) {
-    // The SNIR direct route is x64-only today (direct ELF
-    // assembler and the SNIR LLVM emitter); other targets
-    // are a named refusal, not a silent reroute to the
-    // worker path.
+    // The SNIR direct route lowers x64 and aarch64 end to
+    // end (direct ELF assemblers, no toolchain); other
+    // targets are a named refusal, not a silent reroute
+    // to the worker path.
     if (mode !== "direct") {
       console.error("sign: --direct is direct-mode only (named limit: --split/--cut phase files belong to the worker route)");
       process.exit(2);
     }
-    // An explicit non-x64 target is a named refusal from
-    // the lowering table (aarch64/riscv64/wasm are
-    // named-open there); no target given means the x64
-    // reference route. Explicit wasm must not silently
-    // produce x64 ELF bytes.
-    if (targetGiven) {
+    // An explicit target the lowering table still names
+    // open (riscv64/wasm) is a named refusal; no target
+    // given means the x64 reference route. Explicit wasm
+    // must not silently produce x64 ELF bytes.
+    // A target declared in option.ms stands where the CLI
+    // is silent, so it counts as given here too: a declared
+    // aarch64 must emit AArch64 bytes, a declared wasm must
+    // refuse by name, neither silently x64.
+    const directTargetGiven = targetGiven || Boolean(meta?.options?.target);
+    if (directTargetGiven) {
       let open = null;
       try {
         ({ snirDirectTargetOpen: open } =
           await import("../dist/src/codegen-direct.js"));
       } catch { /* dist missing: compileDirect names it */ }
-      const why = open ? open(target) : (target === "x64" ? null :
+      const why = open ? open(target) :
+        (target === "x64" || target === "aarch64" ? null :
         `no SNIR direct emitter for ${target} yet (named-open)`);
       if (why) {
         console.error(`sign: --direct target refused (named limit: ${why})`);
         process.exit(2);
       }
     }
-    await compileDirect({ input, out, stPath, pkgsDir, llvm, quiet, meta });
+    await compileDirect({ input, out, stPath, pkgsDir, llvm, quiet, meta, target: directTargetGiven ? target : "x64" });
     return;
   }
   if (llvm && target === "wasm") target = HOST in TARGETS ? HOST : "x64";

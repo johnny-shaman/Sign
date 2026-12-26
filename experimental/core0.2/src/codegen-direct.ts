@@ -132,20 +132,14 @@ const lower = (
 /** Named refusal for a direct target the driver cannot
  *  emit end to end yet, or null when it lowers today.
  *  The driver consumes this so `--direct --target wasm`
- *  can never silently produce x64 ELF bytes. AArch64 has
- *  a full word emitter (emitAarch64, 58/58 words; the
- *  typed words' Cell/Float seats stay named-open) but no
- *  direct ELF assembly in the driver yet, so the driver
- *  route stays a named refusal until that lands. */
+ *  can never silently produce x64 ELF bytes. AArch64
+ *  lowers end to end since 2026-12-26: emitAarch64
+ *  (58/58 words; the typed words' Cell/Float seats stay
+ *  named-open inside the stream) plus direct ELF
+ *  assembly (elf-aarch64.ts), so the driver emits the
+ *  needed AArch64 binary and nothing else. */
 export function snirDirectTargetOpen(target: string): string | null {
-  if (target === "x64") return null;
-  if (target === "aarch64") {
-    return "SNIR direct aarch64 emitter is partial " +
-      "(58/58 words, typed Cell/Float seats named-open) " +
-      "and driver " +
-      "ELF assembly has not landed (named-open, order " +
-      `${SNIR_TARGET_ORDER.join(" -> ")})`;
-  }
+  if (target === "x64" || target === "aarch64") return null;
   if ((SNIR_TARGET_ORDER as string[]).includes(target)) {
     return `no SNIR direct emitter for ${target} yet ` +
       `(named-open, order ${SNIR_TARGET_ORDER.join(" -> ")})`;
@@ -5369,10 +5363,10 @@ stdin_bytes:
 // same machinery). 58 of 58 words. Only the Cell/Float
 // seat of a typed word is a named refusal: an open
 // entry plus exit 97 at runtime, never a silent wrong
-// value. Direct ELF assembly is later; the
-// driver route stays named-open until ELF assembly
-// lands, so this emitter's text is assembled by
-// clang/lld in tests today. Helper bodies and the arena
+// value. Direct ELF assembly landed 2026-12-26
+// (elf-aarch64.ts): the driver assembles this text
+// itself; clang/lld in tests is the oracle it is
+// measured against. Helper bodies and the arena
 // are emitted only when a word that needs them is used.
 export function emitAarch64(
   prog: ForthProgram,
