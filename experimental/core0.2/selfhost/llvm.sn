@@ -3598,7 +3598,7 @@ llMarkedStep : [~m] [~marks] id ?
 	llMarked marks id
 
 llOutAliasText : [~d] [~p] [~tab] ?
-	llTxtSemiHash (llNameText tab d ' 0)  llTxtOut (llDec d ' 0) llTxtNl  (llCat3  llTxtAlias (llDec d ' 0)  llTxtAliasMid (llParamTypes (llSeatCount p) 0)) (llCat3 llTxtAliasSuffix (llDec d ' 0) llTxtNl)
+	llTxtSemiHash (llNameText tab d ' 0)  llTxtOut (llDec d ' 0) llTxtNl  llTxtAlias (llDec d ' 0)  llTxtAliasMid (llParamTypes (llSeatCount p) 0)  llTxtAliasSuffix (llDec d ' 0) llTxtNl
 
 llParamTypes : n i ?
 	i < n : llParamTypesStep n i
