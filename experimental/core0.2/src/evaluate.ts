@@ -162,6 +162,7 @@ export type Value =
   | { readonly type: "int"; readonly value: bigint }
   | { readonly type: "uint"; readonly value: bigint }
   | { readonly type: "float"; readonly value: number }
+  | { readonly type: "rat"; readonly num: bigint; readonly den: bigint }
   | { readonly type: "char"; readonly code: number }
   | { readonly type: "str"; readonly text: string }
   | { readonly type: "addr"; readonly target: Value; readonly key: string }
@@ -388,6 +389,30 @@ function printFloat(v: number): string {
   return /[.e]/u.test(s) ? s : `${s}.0`;
 }
 
+/** A rational, always normalized: den > 0, gcd(|num|, den) = 1,
+ *  zero is 0/1 (2026-12-26: fractions form the rational field —
+ *  addition/subtraction align denominators, multiplication/
+ *  division reduce and normalize). */
+function gcdBig(a: bigint, b: bigint): bigint {
+  a = a < 0n ? -a : a; b = b < 0n ? -b : b;
+  while (b !== 0n) { const t = a % b; a = b; b = t; }
+  return a;
+}
+function mkRat(num: bigint, den: bigint): Value {
+  if (num === 0n) return { type: "rat", num: 0n, den: 1n };
+  if (den < 0n) { num = -num; den = -den; }
+  const g = gcdBig(num, den);
+  return { type: "rat", num: num / g, den: den / g };
+}
+/** A value as an exact rational, where it has one: a fraction,
+ *  an Int/UInt by its value, a char by its code. */
+function ratOf(v: Value): { num: bigint; den: bigint } | undefined {
+  return v.type === "rat" ? v
+    : v.type === "int" || v.type === "uint" ? { num: v.value, den: 1n }
+    : v.type === "char" ? { num: BigInt(v.code), den: 1n }
+    : undefined;
+}
+
 export function printValue(value: Value): string {
   switch (value.type) {
     case "int":
@@ -399,6 +424,10 @@ export function printValue(value: Value): string {
       return `0r${value.value.toString(16).toUpperCase()}`;
     case "float":
       return printFloat(value.value);
+    case "rat":
+      // The birth stays visible: a normalized fraction prints
+      // as itself, an integral rational as num/1.
+      return `${value.num}/${value.den}`;
     case "char":
       return `\\${String.fromCodePoint(value.code)}`;
     case "str":
@@ -538,6 +567,8 @@ const BIT_OPS = new Set(["&&", "||", ";;", "<<", ">>"]);
 function numOf(v: Value): number | undefined {
   return v.type === "float"
     ? v.value
+    : v.type === "rat"
+      ? Number(v.num) / Number(v.den)
     : v.type === "int" || v.type === "uint"
       ? Number(v.value)
       : v.type === "char"
@@ -744,9 +775,9 @@ class Evaluator {
           // common-meadow trace staying in the library.
           const den = BigInt(fracMatch[2] as string);
           if (den === 0n) { this.notice(line, "zero-division"); return VOID; }
-          const v = Number(BigInt(fracMatch[1] as string)) / Number(den);
-          if (!Number.isFinite(v)) throw new SignNotYetError(line, "fraction literal outside Float (V12)");
-          return { type: "float", value: v };
+          // Born exact: 6/8 stands normalized as 3/4, and the
+          // field operations below never round through Float.
+          return mkRat(BigInt(fracMatch[1] as string), den);
         }
         if (text.startsWith("`")) {
           // A string literal is a List of chars (§2), held as text.
@@ -1754,7 +1785,7 @@ class Evaluator {
           const { terms, complete } = this.enumerate(value, RANGE_CAP);
           return complete ? descriptor(terms.length) : VOID;
         }
-        case "int": case "uint": case "float": case "char":
+        case "int": case "uint": case "float": case "rat": case "char":
         case "place":
           return descriptor(1);
         default:
@@ -1779,6 +1810,7 @@ class Evaluator {
       }
       if (value.type === "char") return { type: "int", value: -BigInt(value.code) };
       if (value.type === "float") return { type: "float", value: -value.value };
+      if (value.type === "rat") return mkRat(-value.num, value.den);
       if (value.type === "uint") return this.uint(-value.value); // negation in the ring stays a UInt
       if (value.type !== "int") throw new SignNotYetError(line, "negation of a sequence (no reading; V6)");
       return this.int(line, -value.value);
@@ -2226,6 +2258,11 @@ class Evaluator {
     if (ma !== undefined && mb !== undefined) return ma < mb ? -1 : ma > mb ? 1 : 0;
     if (a.type === "place" && b.type === "place") return a.at < b.at ? -1 : a.at > b.at ? 1 : 0; // addresses order unsigned (R62)
     if (a.type === "str" && b.type === "str") return compareText(a.text, b.text);
+    const ra = ratOf(a); const rb = ratOf(b);
+    if ((a.type === "rat" || b.type === "rat") && ra !== undefined && rb !== undefined) {
+      const x = ra.num * rb.den; const y = rb.num * ra.den;
+      return x < y ? -1 : x > y ? 1 : 0;
+    }
     if (a.type === "float" || b.type === "float") {
       const na = numOf(a);
       const nb = numOf(b);
@@ -2683,6 +2720,16 @@ class Evaluator {
         }
         return this.compare(op, BigInt(cmp), 0n) ? l : VOID;
       }
+      if ((l.type === "rat" || r.type === "rat") && l.type !== "float" && r.type !== "float") {
+        const ra = ratOf(l); const rb = ratOf(r);
+        if (ra === undefined || rb === undefined) {
+          throw new SignNotYetError(line, "a comparison between a fraction and a non-number (V12)");
+        }
+        const x = ra.num * rb.den; const y = rb.num * ra.den;
+        const c = x < y ? -1 : x > y ? 1 : 0;
+        if (op === "=") return c === 0 ? l : VOID;
+        return (op === "<" ? c < 0 : op === "<=" ? c <= 0 : op === ">" ? c > 0 : c >= 0) ? witness : VOID;
+      }
       if (l.type === "float" || r.type === "float") {
         // Across the number family a comparison is by value;
         // == stays within the kind (deepEqual, above).
@@ -2788,6 +2835,13 @@ class Evaluator {
     if (l.type === "place" && r.type === "place") return l.at === r.at;
     if (l.type === "char" && r.type === "char") return l.code === r.code;
     if (l.type === "str" && r.type === "str") return compareText(l.text, r.text) === 0;
+    if ((l.type === "rat" || r.type === "rat") && l.type !== "float" && r.type !== "float") {
+      const ra = ratOf(l); const rb = ratOf(r);
+      if (ra === undefined || rb === undefined) {
+        throw new SignNotYetError(line, "a comparison between a fraction and a non-number (V12)");
+      }
+      return ra.num * rb.den === rb.num * ra.den;
+    }
     if (l.type === "float" || r.type === "float") {
       const lf = numOf(l);
       const rf = numOf(r);
@@ -2851,6 +2905,7 @@ class Evaluator {
       return a.base === b.base && a.width === b.width && a.from === b.from && a.step === b.step && a.count === b.count;
     }
     if (a.type === "float" && b.type === "float") return a.value === b.value;
+    if (a.type === "rat" && b.type === "rat") return a.num === b.num && a.den === b.den;
     if (a.type === "char" && b.type === "char") return a.code === b.code;
     if (a.type === "str" || b.type === "str") {
       // A string is a List of chars, so it compares against a
@@ -2906,6 +2961,7 @@ class Evaluator {
       case "int": return `#${value.value}`;
       case "uint": return `0r${value.value.toString(16)}`;
       case "float": return `float:${printFloat(value.value)}`;
+      case "rat": return `rat:${value.num}/${value.den}`;
       case "char": return `\\${value.code}`;
       case "str": return `\`${value.text}\``;
       case "void": return "!_";
@@ -3058,6 +3114,47 @@ class Evaluator {
     if (isCarried(l) || isCarried(r)) return CARRIED; // a carried !_ is carried onward (R62): the address layer's void crossing into a value operator voids the crossing (2026-12-06)
     if (l.type === "void") return r.type === "fn" ? VOID : r; // the surviving-side law (V5): the !_ operand binds nothing
     if (r.type === "void") return l.type === "fn" ? VOID : l;
+    if ((l.type === "rat" || r.type === "rat") && l.type !== "float" && r.type !== "float") {
+      // The rational field (2026-12-26): addition/subtraction
+      // align denominators (by their lcm), multiplication/
+      // division cancel common factors and normalize. Exact
+      // throughout — no Float rounding inside the field.
+      const ra = ratOf(l); const rb = ratOf(r);
+      if (ra === undefined || rb === undefined) return VOID;
+      switch (op) {
+        case "+": case "-": {
+          const g = gcdBig(ra.den, rb.den);
+          const num = ra.num * (rb.den / g) + (op === "+" ? rb.num : -rb.num) * (ra.den / g);
+          return mkRat(num, (ra.den / g) * rb.den);
+        }
+        case "*": {
+          const g1 = gcdBig(ra.num, rb.den); const g2 = gcdBig(rb.num, ra.den);
+          return mkRat((ra.num / g1) * (rb.num / g2), (ra.den / g2) * (rb.den / g1));
+        }
+        case "/": {
+          if (rb.num === 0n) { this.notice(line, "zero-division"); return VOID; }
+          const g1 = gcdBig(ra.num, rb.num); const g2 = gcdBig(rb.den, ra.den);
+          return mkRat((ra.num / g1) * (rb.den / g2), (ra.den / g2) * (rb.num / g1));
+        }
+        case "%": {
+          if (rb.num === 0n) { this.notice(line, "zero-division"); return VOID; }
+          const q = (ra.num * rb.den) / (ra.den * rb.num); // truncates toward zero
+          return mkRat(ra.num * rb.den - q * rb.num * ra.den, ra.den * rb.den);
+        }
+        case "^": {
+          if (rb.den !== 1n) { // a non-integral exponent leaves the field for Float
+            const n = Math.pow(Number(ra.num) / Number(ra.den), Number(rb.num) / Number(rb.den));
+            if (Number.isNaN(n)) { this.notice(line, "no-operation"); return VOID; }
+            if (!Number.isFinite(n)) { this.notice(line, "int-overflow"); return VOID; }
+            return { type: "float", value: n };
+          }
+          if (ra.num === 0n && rb.num < 0n) { this.notice(line, "zero-division"); return VOID; }
+          const e = rb.num < 0n ? -rb.num : rb.num;
+          return rb.num < 0n ? mkRat(ra.den ** e, ra.num ** e) : mkRat(ra.num ** e, ra.den ** e);
+        }
+        default: throw new SignNotYetError(line, `arithmetic ${op}`);
+      }
+    }
     if (l.type === "float" || r.type === "float") {
       // A float on either side lifts the operation to Float;
       // Ints and chars join by value. The failures keep the

@@ -868,10 +868,18 @@ test("float literals and promotion", () => {
 });
 
 test("fraction literals evaluate in the number family; 3/0 is !_ (2026-12-26)", () => {
-  assert.deepEqual(lineValues("3/4\n3 / 4\n-3/4\n1/3 + 1/6\n3/4/5"), ["0.75", "0", "-0.75", "0.5", "0.15"]);
+  assert.deepEqual(lineValues("3/4\n3 / 4\n-3/4\n1/3 + 1/6\n3/4/5"), ["3/4", "0", "-3/4", "1/2", "3/20"]);
   const r = evaluateProgram("3/0\n0/0");
   assert.deepEqual(r.values.map((v) => printValue(v.value as never)), ["!_", "!_"]);
   assert.deepEqual(r.notices.map((n) => n.reason), ["zero-division", "zero-division"]);
+});
+
+test("fractions form the rational field: align, reduce, normalize (2026-12-26)", () => {
+  // Addition/subtraction align denominators; multiplication/
+  // division cancel and normalize. Exact throughout.
+  assert.deepEqual(lineValues("6/8\n1/3 + 1/6\n1/2 - 3/4\n6/8 * 2/3\n1/2 / 3/4\n2/4 == 1/2\n1/3 + 1/3 + 1/3\n3/4 + 1\n2 * 3/4\n-1/2 * 1/2\n1/2 ^ 2\n1/2 ^ -1"),
+    ["3/4", "1/2", "-1/4", "1/2", "2/3", "1/2", "1/1", "7/4", "3/2", "-1/4", "1/4", "2/1"]);
+  assert.deepEqual(lineValues("1/3 < 1/2\n2/4 = 1/2\n1/2 / 0"), ["1/3", "1/2", "!_"]);
 });
 
 test("float division is exact, Int division still truncates", () => {
