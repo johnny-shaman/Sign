@@ -160,18 +160,18 @@ test("codegen-direct: lowering table covers the whole word set", () => {
   });
   // Target order and named absence: x64 is the reference
   // (58/58 words lower), AArch64 lowers its first bundle
-  // plus the arena and seq Cell bundles (33/58,
-  // 25 named-open),
+  // plus the arena, seq and range Cell bundles
+  // (40/58, 18 named-open),
   // RISC-V/WASM are named-open on every word, never a
   // silent x64 fallback.
   assert.deepEqual(SNIR_TARGET_ORDER,
     ["x64", "aarch64", "riscv64", "wasm"]);
   assert.equal(Object.values(SNIR_LOWERING)
-    .filter((r) => r.aarch64 === "named-open").length, 25);
+    .filter((r) => r.aarch64 === "named-open").length, 18);
   assert.equal(Object.values(SNIR_LOWERING)
-    .filter((r) => r.aarch64 !== "named-open").length, 33);
+    .filter((r) => r.aarch64 !== "named-open").length, 40);
   assert.match(snirDirectTargetOpen("aarch64") ?? "",
-    /partial \(33\/58 words/);
+    /partial \(40\/58 words/);
   for (const t of ["riscv64", "wasm"] as const) {
     assert.equal(Object.values(SNIR_LOWERING)
       .filter((r) => r[t] === "named-open").length, 58, t);
@@ -214,15 +214,16 @@ test("codegen-direct: lowering table covers the whole word set", () => {
   // Cell helpers, and each word's main stream on both
   // x64 and LLVM really calls the named helper (sliced
   // before the runtime bodies, so the definition alone
-  // cannot satisfy this). The arena bundle (4 words)
-  // and seq bundle (6 words) have landed on AArch64
-  // through the same helpers; for the 25 still open,
+  // cannot satisfy this). The arena bundle (4 words),
+  // seq bundle (6 words) and range bundle (7 words)
+  // have landed on AArch64 through the same helpers;
+  // for the 18 still open,
   // AArch64's refusal names the
   // relation and bundle that close the seat.
-  const open25 = SNIR_WORD_NAMES
+  const open18 = SNIR_WORD_NAMES
     .filter((op) => SNIR_LOWERING[op]?.aarch64 === "named-open");
-  assert.equal(open25.length, 25);
-  assert.ok(open25.every((op) => op in SNIR_CELL_RELATION));
+  assert.equal(open18.length, 18);
+  assert.ok(open18.every((op) => op in SNIR_CELL_RELATION));
   const cell35 = Object.keys(SNIR_CELL_RELATION);
   assert.equal(cell35.length, 35);
   assert.equal(new Set(Object.values(SNIR_CELL_RELATION)
@@ -250,7 +251,8 @@ test("codegen-direct: lowering table covers the whole word set", () => {
       .split("define i32 @main()")[1] as string;
     assert.ok(llvmMain.includes(`@${rel.helper}(`),
       `${op}: llvm main calls ${rel.helper}`);
-    if (rel.bundle === "arena" || rel.bundle === "seq") {
+    if (rel.bundle === "arena" || rel.bundle === "seq" ||
+        rel.bundle === "range") {
       // Landed: AArch64 main calls the same helper and
       // carries no refusal for the word.
       assert.equal(SNIR_LOWERING[op]?.aarch64, "cell", op);
@@ -341,9 +343,7 @@ test("codegen-direct: aarch64 first bundle runs fib, refuses Cell seat by name",
   // element contents are observable now. HEAD/TAIL/
   // EMPTY/BOUNDARY read list, Str, view and struct
   // seats; GETFIELD binds by name; PGET binds a struct
-  // by name and anything else by position. The range
-  // seat refuses by name until the range bundle lands
-  // (no range object can be built here yet).
+  // by name and anything else by position.
   const lit = (n: number): Word => ["LIT", n];
   const list = (...xs: number[]): Word[] =>
     [...xs.map(lit), ["LIST", xs.length]];
@@ -402,6 +402,89 @@ test("codegen-direct: aarch64 first bundle runs fib, refuses Cell seat by name",
       .some((o) => o.startsWith("aarch64:")), tag);
     return build(p, new Map(), tag);
   });
+  // Range bundle shapes, read through HALT's exit
+  // code: construction (cap, step, open, char,
+  // re-step, void seats), GET by position (negative
+  // and out-of-range included), REST of a struct and
+  // a spread rest, the slice family (slice/getone/
+  // spread/mat, reversed and empty seats), and the
+  // seq helpers' range seat (head/tail/empty/
+  // boundary/pget) reading the same machinery.
+  const rng = (a: number, b: number, op = 0): Word[] =>
+    [lit(a), lit(b), ["RANGE", op]];
+  const rangeShapes: [string, Word[], number][] = [
+    ["range-head", [...rng(1, 5), ["HEAD"], ["HALT"]], 1],
+    ["range-tail-head", [...rng(1, 5),
+      ["TAIL"], ["HEAD"], ["HALT"]], 2],
+    ["range-tail-empty", [...rng(5, 5),
+      ["TAIL"], ["EMPTY"], ["HALT"]], 1],
+    ["range-empty", [...rng(5, 1), ["EMPTY"], ["HALT"]], 0],
+    ["range-desc-head", [...rng(5, 1), ["HEAD"], ["HALT"]], 5],
+    ["range-boundary", [...rng(1, 5),
+      ["BOUNDARY"], ["HEAD"], ["HALT"]], 5],
+    ["range-pget", [...rng(10, 10, 1), lit(50), ["RANGE", 0],
+      ["PGET", 2 << 20], ["HALT"]], 30],
+    ["range-get", [...rng(1, 5), lit(2), ["GET"], ["HALT"]], 3],
+    ["range-get-neg", [...rng(1, 5), lit(-1), ["GET"], ["HALT"]], 5],
+    ["range-get-oob", [...rng(1, 5), lit(9), ["GET"],
+      ["PRESENT"], ["HALT"]], 0],
+    ["range-step-get", [...rng(1, 2, 1), lit(10), ["RANGE", 0],
+      lit(3), ["GET"], ["HALT"]], 7],
+    ["range-open-head", [lit(3), ["VOID"], ["RANGE", 0],
+      ["HEAD"], ["HALT"]], 3],
+    ["range-char-head", [["CLIT", 97], ["CLIT", 99],
+      ["RANGE", 0], ["HEAD"], ["PRESENT"], ["HALT"]], 1],
+    ["range-void-left", [["VOID"], lit(5), ["RANGE", 0],
+      ["PRESENT"], ["HALT"]], 0],
+    ["range-void-right-step", [lit(1), ["VOID"], ["RANGE", 1],
+      ["PRESENT"], ["HALT"]], 0],
+    ["get-list", [...list(10, 20, 30), lit(1), ["GET"], ["HALT"]], 20],
+    ["get-list-neg", [...list(10, 20, 30), lit(-1),
+      ["GET"], ["HALT"]], 30],
+    ["get-struct", [...struct([1, 11], [2, 42]), lit(1),
+      ["GET"], ["HALT"]], 42],
+    ["get-scalar", [lit(42), lit(0), ["GET"], ["HALT"]], 42],
+    ["get-void-idx", [...list(10), ["VOID"], ["GET"],
+      ["PRESENT"], ["HALT"]], 0],
+    ["rest-struct-head", [...struct([1, 11], [2, 42]), lit(1),
+      ["REST", 1], ["HEAD"], ["HALT"]], 42],
+    ["rest-struct-void", [...struct([1, 11]), lit(1),
+      ["REST", 1], ["PRESENT"], ["HALT"]], 0],
+    ["rest-spread-head", [...list(10, 20, 30), ["REST", 1 << 20],
+      ["HEAD"], ["HALT"]], 20],
+    ["rest-whole-single", [...list(42), ["REST", 0], ["HALT"]], 42],
+    ["slice-head", [...list(10, 20, 30, 40), lit(1), lit(2),
+      ["SLICE"], ["HEAD"], ["HALT"]], 20],
+    ["slice-rev-head", [...list(10, 20, 30), lit(2), lit(0),
+      ["SLICE"], ["HEAD"], ["HALT"]], 30],
+    ["slice-single", [...list(10, 20, 30), lit(1), lit(1),
+      ["SLICE"], ["HALT"]], 20],
+    ["slice-range-head", [...rng(1, 9), lit(2), lit(4),
+      ["SLICE"], ["HEAD"], ["HALT"]], 3],
+    ["slice-oob", [...list(10, 20), lit(5), lit(6),
+      ["SLICE"], ["PRESENT"], ["HALT"]], 0],
+    ["getone-head", [...list(10, 20, 30), lit(1),
+      ["GETONE"], ["HEAD"], ["HALT"]], 20],
+    ["getone-range-head", [...rng(1, 9), lit(2),
+      ["GETONE"], ["HEAD"], ["HALT"]], 3],
+    ["spread-head", [...list(10, 20, 30), lit(1),
+      ["SPREAD"], ["HEAD"], ["HALT"]], 20],
+    ["spread-range-head", [...rng(1, 5), lit(2),
+      ["SPREAD"], ["HEAD"], ["HALT"]], 3],
+    ["spread-past-empty", [...list(10, 20), lit(5),
+      ["SPREAD"], ["EMPTY"], ["HALT"]], 1],
+    ["mat-head", [...rng(1, 5), ["MAT"], ["HEAD"], ["HALT"]], 1],
+    ["mat-tail-head", [...rng(1, 5), ["MAT"],
+      ["TAIL"], ["HEAD"], ["HALT"]], 2],
+    ["mat-list-head", [...list(10, 20), ["MAT"],
+      ["HEAD"], ["HALT"]], 10],
+  ];
+  const rangeBins = rangeShapes.map(([tag, words]) => {
+    const p: ForthProgram = { defs: new Map(), words };
+    assert.ok(!emitAarch64(p, new Map()).open
+      .some((o) => o.startsWith("aarch64:")), tag);
+    return build(p, new Map(), tag);
+  });
   // Only the needed bodies are emitted: fib carries no
   // arena/seq body, a seq-only program carries alloc
   // and head_cell but no list_new/struct_new, and an
@@ -419,6 +502,15 @@ test("codegen-direct: aarch64 first bundle runs fib, refuses Cell seat by name",
   assert.ok(arenaOnly.includes("list_new:"));
   assert.ok(!arenaOnly.includes("head_cell:"));
   assert.ok(!arenaOnly.includes("struct_new:"));
+  assert.ok(!arenaOnly.includes("slice_cell:"));
+  const rangeOnly = emitAarch64({ defs: new Map(), words: [
+    ["LIT", 1], ["LIT", 5], ["RANGE", 0], ["HALT"]] },
+    new Map()).text;
+  assert.ok(rangeOnly.includes("range_new:"));
+  assert.ok(rangeOnly.includes("slice_cell:"));
+  assert.ok(!rangeOnly.includes("head_cell:"));
+  assert.ok(!rangeOnly.includes("get_cell:"));
+  assert.ok(!rangeOnly.includes("rest_cell:"));
   console.log(`codegen-direct aarch64 bytes: fib10=${statSync(fibBin).size}`);
   const qemu = ["qemu-aarch64", "qemu-aarch64-static"]
     .find((c) => have(c));
@@ -434,6 +526,10 @@ test("codegen-direct: aarch64 first bundle runs fib, refuses Cell seat by name",
   });
   seqShapes.forEach(([tag, , want], i) => {
     assert.equal(spawnSync(qemu, [seqBins[i] as string]).status,
+      want, tag);
+  });
+  rangeShapes.forEach(([tag, , want], i) => {
+    assert.equal(spawnSync(qemu, [rangeBins[i] as string]).status,
       want, tag);
   });
 });
