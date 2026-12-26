@@ -97,11 +97,12 @@ export interface EmitResult {
  *  (CLOSURE/APPLY/MAPAPPLY/ADDR/SITE/ISFN/CHECKFN/
  *  FOLDOP/PFCMP/ROWSTEP/ROWFINISH/PRODUCT through the
  *  same-named helpers, with fn_table, list_append and
- *  the full arith_cell codes the fold/pf kernels read):
- *  56 of 58 words, the remaining 2 named-open. Only
- *  the place seat (GET/PGET of a place) still refuses
- *  by name at runtime until the io bundle lands its
- *  stdin machinery. */
+ *  the full arith_cell codes the fold/pf kernels read)
+ *  and then EMIT, the output half of the io bundle,
+ *  through emit_cell: 57 of 58 words, FORCE the one
+ *  remaining named-open. Only the place seat (GET/PGET
+ *  of a place) still refuses by name at runtime until
+ *  FORCE lands the io bundle's stdin machinery. */
 export type SnirLoweringRoute = "inline" | "typed" |
   "typed-or-cell" | "typed-or-cell-control" | "cell" |
   "control" | "named-open";
@@ -139,7 +140,7 @@ export function snirDirectTargetOpen(target: string): string | null {
   if (target === "x64") return null;
   if (target === "aarch64") {
     return "SNIR direct aarch64 emitter is partial " +
-      "(56/58 words, Cell seats named-open) and driver " +
+      "(57/58 words, Cell seats named-open) and driver " +
       "ELF assembly has not landed (named-open, order " +
       `${SNIR_TARGET_ORDER.join(" -> ")})`;
   }
@@ -177,6 +178,12 @@ const cellArith = lower("cell", "cell", "cell");
 // kernels. The typed words' Cell seats stay named-open
 // in the stream; the kernel is internal machinery.
 const cellFn = lower("cell", "cell", "cell");
+// EMIT, the output half of the io bundle, landed after
+// fn, same day: emit_cell writes once and the value
+// stays, the same seat effect as x64/LLVM. FORCE, the
+// input half (place read / stdin machinery), stays
+// named-open as its own checkpoint.
+const cellEmit = lower("cell", "cell", "cell");
 // The AArch64 first bundle mirrors the x64 inline stack
 // words and control words, and takes the typed Int path
 // of the arithmetic/comparison words; their Cell seats
@@ -199,7 +206,7 @@ export const SNIR_LOWERING: Record<string, SnirLowering> = {
   GETFIELD: cellSeq, PGET: cellSeq, RANGE: cellRange,
   SLICE: cellRange, GETONE: cellRange, SPREAD: cellRange,
   REST: cellRange, MAT: cellRange,
-  JMP: controlBoth, EMIT: cellBoth,
+  JMP: controlBoth, EMIT: cellEmit,
   JZ: lower("typed-or-cell-control", "control",
     "typed-or-cell-control"),
   CALL: controlBoth, CLOSURE: cellFn, APPLY: cellFn,
@@ -213,8 +220,9 @@ export const SNIR_LOWERING: Record<string, SnirLowering> = {
 /** Mutual relation of the 35 Cell-helper words (2 still
  *  named-open on AArch64; the arena bundle of 4, the
  *  seq bundle of 6, the range bundle of 7, the arith
- *  bundle of 4 and the fn bundle of 12 landed there
- *  2026-12-26, measured):
+ *  bundle of 4, the fn bundle of 12 and EMIT (the
+ *  output half of io) landed there 2026-12-26,
+ *  measured):
  *  every one lowers on
  *  both x64 and LLVM through a Cell helper of the same
  *  name, with the same discriminator argument where one
@@ -5351,13 +5359,16 @@ stdin_bytes:
 // fn_table/list_append/deep_eq/str_cmp machinery,
 // all generated from the same relation rows as x64
 // (same object layout, same index arithmetic; a !_
-// struct field drops out, all !_ is !_). 56 of 58
+// struct field drops out, all !_ is !_), and EMIT
+// through emit_cell (the output half of the io bundle;
+// the value stays, Int/Float/Char/Str write once with
+// a newline, other kinds write nothing). 57 of 58
 // words. Every other word, and the Cell/Float seat of
 // a typed word, is a named refusal: an open entry plus
 // exit 97 at runtime, never a silent wrong value. Only
 // the place seat (GET/PGET of a place) likewise exits
-// 97 by name until the io bundle lands. The remaining Cell
-// bundles, EMIT and direct ELF assembly are later; the
+// 97 by name until FORCE lands the stdin machinery.
+// FORCE and direct ELF assembly are later; the
 // driver route stays named-open until ELF assembly
 // lands, so this emitter's text is assembled by
 // clang/lld in tests today. Helper bodies and the arena
@@ -5428,6 +5439,7 @@ export function emitAarch64(
   let usedNeg = false;
   let usedXorval = false;
   const usedFn = new Set<string>();
+  let usedEmit = false;
   const emitStream = (
     stream: Annotated[], prefix: string, isDef: boolean,
   ): void => {
@@ -5567,6 +5579,11 @@ export function emitAarch64(
           lines.push("\tadd x19, x19, x11");
         }
         lines.push("\tstp x9, x10, [x19]");
+      } else if (op === "EMIT") {
+        // Io bundle, output half: same helper as the
+        // x64/LLVM relation row; the value stays.
+        usedEmit = true;
+        lines.push("\tbl emit_cell");
       } else if (op === "PRESENT") {
         lines.push("\tldr x10, [x19, #8]", "\tcmp x10, #0",
           "\tcset x9, ne", "\tmov x10, #1", "\tstp x9, x10, [x19]");
@@ -9404,6 +9421,308 @@ export function emitAarch64(
       }
       lines.push("fn_table_end:", "\t.text");
     }
+  }
+
+  if (usedEmit) {
+    // emit_cell: # writes once; value stays. Int
+    // decimal, Float fixed 6 decimals, Char/Str (and a
+    // Str view) as UTF-8 text, each + newline. Other
+    // kinds write nothing. Same reading as x64,
+    // NaN included: the comisd unordered path prints
+    // the cvttsd2si indefinite value, so the fcmp
+    // unordered path sets INT_MIN by hand.
+    lines.push(
+      "// emit_cell: top cell stays; writes once.",
+      "emit_cell:",
+      "\tldr x10, [x19, #8]",
+      "\tcmp x10, #1",
+      "\tb.eq .Lemit_a_int",
+      "\tcmp x10, #3",
+      "\tb.eq .Lemit_a_float",
+      "\tcmp x10, #5",
+      "\tb.eq .Lemit_a_char",
+      "\tcmp x10, #4",
+      "\tb.eq .Lemit_a_str",
+      "\tcmp x10, #11",
+      "\tb.ne .Lemit_a_none",
+      "\tldr x9, [x19]",
+      "\tldr x10, [x9, #24]",
+      "\tcmp x10, #4",
+      "\tb.eq .Lemit_a_str_view",
+      ".Lemit_a_none:",
+      "\tret",
+      ".Lemit_a_int:",
+      "\tstp x29, x30, [sp, #-16]!",
+      "\tldr x0, [x19]",
+      "\tbl print_int",
+      "\tldp x29, x30, [sp], #16",
+      "\tret",
+      ".Lemit_a_float:",
+      "\tstp x29, x30, [sp, #-16]!",
+      "\tldr x0, [x19]",
+      "\tbl print_float",
+      "\tldp x29, x30, [sp], #16",
+      "\tret",
+      ".Lemit_a_char:",
+      "\tstp x29, x30, [sp, #-16]!",
+      "\tldr x0, [x19]",
+      "\tbl print_char",
+      "\tbl print_newline",
+      "\tldp x29, x30, [sp], #16",
+      "\tret",
+      ".Lemit_a_str:",
+      "\tstp x29, x30, [sp, #-16]!",
+      "\tstp x21, x22, [sp, #-16]!",
+      "\tldr x21, [x19]",
+      "\tmov x22, #0",
+      ".Lemit_a_str_loop:",
+      "\tldr x9, [x21]",
+      "\tcmp x22, x9",
+      "\tb.hs .Lemit_a_str_done",
+      "\tlsl x9, x22, #4",
+      "\tadd x9, x21, x9",
+      "\tldr x0, [x9, #16]",
+      "\tbl print_char",
+      "\tadd x22, x22, #1",
+      "\tb .Lemit_a_str_loop",
+      ".Lemit_a_str_done:",
+      "\tbl print_newline",
+      "\tldp x21, x22, [sp], #16",
+      "\tldp x29, x30, [sp], #16",
+      "\tret",
+      ".Lemit_a_str_view:",
+      "\tstp x29, x30, [sp, #-16]!",
+      "\tstp x21, x22, [sp, #-16]!",
+      "\tstp x23, x24, [sp, #-16]!",
+      "\tldr x21, [x19]",
+      "\tldr x22, [x21, #16]",
+      "\tldr x23, [x21]",
+      "\tadd x23, x23, x22",
+      "\tldr x21, [x21, #8]",
+      ".Lemit_a_view_loop:",
+      "\tcmp x22, x23",
+      "\tb.hs .Lemit_a_view_done",
+      "\tlsl x9, x22, #4",
+      "\tadd x9, x21, x9",
+      "\tldr x0, [x9, #16]",
+      "\tbl print_char",
+      "\tadd x22, x22, #1",
+      "\tb .Lemit_a_view_loop",
+      ".Lemit_a_view_done:",
+      "\tbl print_newline",
+      "\tldp x23, x24, [sp], #16",
+      "\tldp x21, x22, [sp], #16",
+      "\tldp x29, x30, [sp], #16",
+      "\tret",
+      "// print_newline: one LF to stdout.",
+      "print_newline:",
+      "\tsub sp, sp, #16",
+      "\tmov w9, #10",
+      "\tstrb w9, [sp]",
+      "\tmov x0, #1",
+      "\tmov x1, sp",
+      "\tmov x2, #1",
+      "\tmov x8, #64",
+      "\tsvc #0",
+      "\tadd sp, sp, #16",
+      "\tret",
+      "// print_char: x0 = code point, UTF-8 to stdout.",
+      "print_char:",
+      "\tsub sp, sp, #16",
+      "\tcmp x0, #128",
+      "\tb.lt .Lpchar_a_1",
+      "\tcmp x0, #2048",
+      "\tb.lt .Lpchar_a_2",
+      "\tcmp x0, #65536",
+      "\tb.lt .Lpchar_a_3",
+      "\tlsr x9, x0, #18",
+      "\tadd x9, x9, #240",
+      "\tstrb w9, [sp]",
+      "\tlsr x9, x0, #12",
+      "\tand x9, x9, #63",
+      "\tadd x9, x9, #128",
+      "\tstrb w9, [sp, #1]",
+      "\tlsr x9, x0, #6",
+      "\tand x9, x9, #63",
+      "\tadd x9, x9, #128",
+      "\tstrb w9, [sp, #2]",
+      "\tand x9, x0, #63",
+      "\tadd x9, x9, #128",
+      "\tstrb w9, [sp, #3]",
+      "\tmov x2, #4",
+      "\tb .Lpchar_a_write",
+      ".Lpchar_a_3:",
+      "\tlsr x9, x0, #12",
+      "\tadd x9, x9, #224",
+      "\tstrb w9, [sp]",
+      "\tlsr x9, x0, #6",
+      "\tand x9, x9, #63",
+      "\tadd x9, x9, #128",
+      "\tstrb w9, [sp, #1]",
+      "\tand x9, x0, #63",
+      "\tadd x9, x9, #128",
+      "\tstrb w9, [sp, #2]",
+      "\tmov x2, #3",
+      "\tb .Lpchar_a_write",
+      ".Lpchar_a_2:",
+      "\tlsr x9, x0, #6",
+      "\tadd x9, x9, #192",
+      "\tstrb w9, [sp]",
+      "\tand x9, x0, #63",
+      "\tadd x9, x9, #128",
+      "\tstrb w9, [sp, #1]",
+      "\tmov x2, #2",
+      "\tb .Lpchar_a_write",
+      ".Lpchar_a_1:",
+      "\tstrb w0, [sp]",
+      "\tmov x2, #1",
+      ".Lpchar_a_write:",
+      "\tmov x0, #1",
+      "\tmov x1, sp",
+      "\tmov x8, #64",
+      "\tsvc #0",
+      "\tadd sp, sp, #16",
+      "\tret",
+      "// print_float: x0 = f64 bits. Fixed 6 decimals,",
+      "// rounded; |v| >= 9e12 writes nothing (named",
+      "// bound of this device, same as x64).",
+      "print_float:",
+      "\tstp x29, x30, [sp, #-16]!",
+      "\tstp x21, x22, [sp, #-16]!",
+      "\tstp x23, x24, [sp, #-16]!",
+      "\tfmov d0, x0",
+      "\tlsr x21, x0, #63",
+      "\tfabs d0, d0",
+      "\tmov x23, #0",
+    );
+    loadImm("x9", 4800941603149578240n);
+    lines.push(
+      "\tfmov d1, x9",
+      "\tfcmp d0, d1",
+      "\tb.vs .Lpfloat_a_nan",
+      "\tb.hs .Lpfloat_a_done",
+      "\tb .Lpfloat_a_go",
+      ".Lpfloat_a_nan:",
+      "\tmov x23, #1",
+      ".Lpfloat_a_go:",
+    );
+    loadImm("x9", 4696837146684686336n);
+    lines.push("\tfmov d1, x9", "\tfmul d0, d0, d1");
+    loadImm("x9", 4602678819172646912n);
+    lines.push(
+      "\tfmov d1, x9",
+      "\tfadd d0, d0, d1",
+      "\tfcvtzs x22, d0",
+      "\tcbz x23, .Lpfloat_a_sign",
+      "\tmov x22, #1",
+      "\tlsl x22, x22, #63",
+      ".Lpfloat_a_sign:",
+      "\tcbz x21, .Lpfloat_a_int",
+      "\tsub sp, sp, #16",
+      "\tmov w9, #45",
+      "\tstrb w9, [sp]",
+      "\tmov x0, #1",
+      "\tmov x1, sp",
+      "\tmov x2, #1",
+      "\tmov x8, #64",
+      "\tsvc #0",
+      "\tadd sp, sp, #16",
+      ".Lpfloat_a_int:",
+      "\tmovz x9, #16960",
+      "\tmovk x9, #15, lsl #16",
+      "\tudiv x0, x22, x9",
+      "\tmsub x22, x0, x9, x22",
+      "\tbl print_uint",
+      "\tsub sp, sp, #16",
+      "\tmov w9, #46",
+      "\tstrb w9, [sp]",
+      "\tmov x0, #1",
+      "\tmov x1, sp",
+      "\tmov x2, #1",
+      "\tmov x8, #64",
+      "\tsvc #0",
+      "\tadd sp, sp, #16",
+      "\tmovz x21, #34464",
+      "\tmovk x21, #1, lsl #16",
+      ".Lpfloat_a_frac:",
+      "\tcbz x21, .Lpfloat_a_nl",
+      "\tudiv x9, x22, x21",
+      "\tmsub x22, x9, x21, x22",
+      "\tadd x9, x9, #48",
+      "\tsub sp, sp, #16",
+      "\tstrb w9, [sp]",
+      "\tmov x0, #1",
+      "\tmov x1, sp",
+      "\tmov x2, #1",
+      "\tmov x8, #64",
+      "\tsvc #0",
+      "\tadd sp, sp, #16",
+      "\tmov x9, #10",
+      "\tudiv x21, x21, x9",
+      "\tb .Lpfloat_a_frac",
+      ".Lpfloat_a_nl:",
+      "\tbl print_newline",
+      ".Lpfloat_a_done:",
+      "\tldp x23, x24, [sp], #16",
+      "\tldp x21, x22, [sp], #16",
+      "\tldp x29, x30, [sp], #16",
+      "\tret",
+      "// print_uint: x0 unsigned decimal, no newline.",
+      "print_uint:",
+      "\tsub sp, sp, #48",
+      "\tadd x9, sp, #40",
+      "\tmov x10, #10",
+      ".Lpuint_a_loop:",
+      "\tudiv x11, x0, x10",
+      "\tmsub x12, x11, x10, x0",
+      "\tadd x12, x12, #48",
+      "\tsub x9, x9, #1",
+      "\tstrb w12, [x9]",
+      "\tmov x0, x11",
+      "\tcbnz x0, .Lpuint_a_loop",
+      "\tadd x2, sp, #40",
+      "\tsub x2, x2, x9",
+      "\tmov x1, x9",
+      "\tmov x0, #1",
+      "\tmov x8, #64",
+      "\tsvc #0",
+      "\tadd sp, sp, #48",
+      "\tret",
+      "// print_int: x0 signed decimal + newline.",
+      "print_int:",
+      "\tsub sp, sp, #48",
+      "\tadd x9, sp, #39",
+      "\tmov w11, #10",
+      "\tstrb w11, [x9]",
+      "\tmov x13, #0",
+      "\tcmp x0, #0",
+      "\tb.ge .Lprint_a_digits",
+      "\tneg x0, x0",
+      "\tmov x13, #1",
+      ".Lprint_a_digits:",
+      "\tmov x10, #10",
+      ".Lprint_a_loop:",
+      "\tudiv x11, x0, x10",
+      "\tmsub x14, x11, x10, x0",
+      "\tadd x14, x14, #48",
+      "\tsub x9, x9, #1",
+      "\tstrb w14, [x9]",
+      "\tmov x0, x11",
+      "\tcbnz x0, .Lprint_a_loop",
+      "\tcbz x13, .Lprint_a_write",
+      "\tsub x9, x9, #1",
+      "\tmov w14, #45",
+      "\tstrb w14, [x9]",
+      ".Lprint_a_write:",
+      "\tadd x2, sp, #40",
+      "\tsub x2, x2, x9",
+      "\tmov x1, x9",
+      "\tmov x0, #1",
+      "\tmov x8, #64",
+      "\tsvc #0",
+      "\tadd sp, sp, #48",
+      "\tret",
+    );
   }
   lines.push(
     "depth_overflow:",

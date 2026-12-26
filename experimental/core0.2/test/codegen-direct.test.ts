@@ -161,17 +161,18 @@ test("codegen-direct: lowering table covers the whole word set", () => {
   // Target order and named absence: x64 is the reference
   // (58/58 words lower), AArch64 lowers its first bundle
   // plus the arena, seq, range, arith and fn Cell
-  // bundles (56/58, 2 named-open: EMIT/FORCE),
+  // bundles and EMIT, the output half of io (57/58,
+  // 1 named-open: FORCE),
   // RISC-V/WASM are named-open on every word, never a
   // silent x64 fallback.
   assert.deepEqual(SNIR_TARGET_ORDER,
     ["x64", "aarch64", "riscv64", "wasm"]);
   assert.equal(Object.values(SNIR_LOWERING)
-    .filter((r) => r.aarch64 === "named-open").length, 2);
+    .filter((r) => r.aarch64 === "named-open").length, 1);
   assert.equal(Object.values(SNIR_LOWERING)
-    .filter((r) => r.aarch64 !== "named-open").length, 56);
+    .filter((r) => r.aarch64 !== "named-open").length, 57);
   assert.match(snirDirectTargetOpen("aarch64") ?? "",
-    /partial \(56\/58 words/);
+    /partial \(57\/58 words/);
   for (const t of ["riscv64", "wasm"] as const) {
     assert.equal(Object.values(SNIR_LOWERING)
       .filter((r) => r[t] === "named-open").length, 58, t);
@@ -216,15 +217,15 @@ test("codegen-direct: lowering table covers the whole word set", () => {
   // before the runtime bodies, so the definition alone
   // cannot satisfy this). The arena bundle (4 words),
   // seq bundle (6 words), range bundle (7 words),
-  // arith bundle (4 words) and fn bundle (12 words)
-  // have landed on AArch64 through the same helpers;
-  // for the 2 still open (the io bundle), AArch64's
-  // refusal names the relation and bundle that
-  // close the seat.
-  const open2 = SNIR_WORD_NAMES
+  // arith bundle (4 words), fn bundle (12 words) and
+  // EMIT (the output half of io) have landed on
+  // AArch64 through the same helpers; for the 1 still
+  // open (FORCE, the input half), AArch64's refusal
+  // names the relation and bundle that close the seat.
+  const open1 = SNIR_WORD_NAMES
     .filter((op) => SNIR_LOWERING[op]?.aarch64 === "named-open");
-  assert.equal(open2.length, 2);
-  assert.ok(open2.every((op) => op in SNIR_CELL_RELATION));
+  assert.deepEqual(open1, ["FORCE"]);
+  assert.ok(open1.every((op) => op in SNIR_CELL_RELATION));
   const cell35 = Object.keys(SNIR_CELL_RELATION);
   assert.equal(cell35.length, 35);
   assert.equal(new Set(Object.values(SNIR_CELL_RELATION)
@@ -254,7 +255,7 @@ test("codegen-direct: lowering table covers the whole word set", () => {
       `${op}: llvm main calls ${rel.helper}`);
     if (rel.bundle === "arena" || rel.bundle === "seq" ||
         rel.bundle === "range" || rel.bundle === "arith" ||
-        rel.bundle === "fn") {
+        rel.bundle === "fn" || op === "EMIT") {
       // Landed: AArch64 main calls the same helper and
       // carries no refusal for the word.
       assert.equal(SNIR_LOWERING[op]?.aarch64, "cell", op);
@@ -677,6 +678,49 @@ test("codegen-direct: aarch64 first bundle runs fib, refuses Cell seat by name",
       .some((o) => o.startsWith("aarch64:")), tag);
     return build(p, new Map(), tag);
   });
+  // EMIT shapes, read through stdout: the value stays,
+  // Int/Float/Char/Str (and a Str view) write once
+  // with a newline, other kinds write nothing. The
+  // Float bound and NaN reading match x64.
+  const clit = (n: number): Word => ["CLIT", n];
+  const str = (t: string): Word[] =>
+    [...[...t].map((c) => clit(c.codePointAt(0) as number)),
+     ["STRMAKE", [...t].length]];
+  const emitShapes: [string, Word[], string][] = [
+    ["emit-int", [lit(42), ["EMIT"], ["HALT"]], "42\n"],
+    ["emit-int-neg", [lit(-7), ["EMIT"], ["HALT"]], "-7\n"],
+    ["emit-int-large", [lit(1234567890123), ["EMIT"], ["HALT"]],
+      "1234567890123\n"],
+    ["emit-float", [flit(1.5), ["EMIT"], ["HALT"]], "1.500000\n"],
+    ["emit-float-neg", [flit(-2.25), ["EMIT"], ["HALT"]],
+      "-2.250000\n"],
+    ["emit-float-round", [flit(0.0000005), ["EMIT"], ["HALT"]],
+      "0.000001\n"],
+    ["emit-float-bound", [flit(9e12), ["EMIT"], lit(1),
+      ["EMIT"], ["HALT"]], "1\n"],
+    ["emit-float-nan", [flit(NaN), ["EMIT"], ["HALT"]],
+      "9223372036854.775808\n"],
+    ["emit-char", [clit(65), ["EMIT"], ["HALT"]], "A\n"],
+    ["emit-char-utf8", [clit(12354), ["EMIT"], ["HALT"]],
+      "\u3042\n"],
+    ["emit-char-4byte", [clit(128512), ["EMIT"], ["HALT"]],
+      "\u{1f600}\n"],
+    ["emit-str", [...str("hi"), ["EMIT"], ["HALT"]], "hi\n"],
+    ["emit-str-view", [...str("abc"), ["TAIL"], ["EMIT"],
+      ["HALT"]], "bc\n"],
+    ["emit-void", [["VOID"], ["EMIT"], lit(3), ["EMIT"],
+      ["HALT"]], "3\n"],
+    ["emit-list", [...list(1, 2), ["EMIT"], lit(4), ["EMIT"],
+      ["HALT"]], "4\n"],
+    ["emit-stays", [lit(42), ["EMIT"], ["EMIT"], ["HALT"]],
+      "42\n42\n"],
+  ];
+  const emitBins = emitShapes.map(([tag, words]) => {
+    const p: ForthProgram = { defs: new Map(), words };
+    assert.ok(!emitAarch64(p, new Map()).open
+      .some((o) => o.startsWith("aarch64:")), tag);
+    return build(p, new Map(), tag);
+  });
   // Only the needed bodies are emitted: fib carries no
   // arena/seq body, a seq-only program carries alloc
   // and head_cell but no list_new/struct_new, and an
@@ -733,6 +777,12 @@ test("codegen-direct: aarch64 first bundle runs fib, refuses Cell seat by name",
   assert.ok(addrOnly.includes("fn_table:"));
   assert.ok(!addrOnly.includes("apply_cell:"));
   assert.ok(!addrOnly.includes("list_append:"));
+  const emitOnly = emitAarch64({ defs: new Map(), words: [
+    ["LIT", 42], ["EMIT"], ["HALT"]] }, new Map()).text;
+  assert.ok(emitOnly.includes("emit_cell:"));
+  assert.ok(emitOnly.includes("print_int:"));
+  assert.ok(!emitOnly.includes("force_cell:"));
+  assert.ok(!emitOnly.includes("alloc:"));
   console.log(`codegen-direct aarch64 bytes: fib10=${statSync(fibBin).size}`);
   const qemu = ["qemu-aarch64", "qemu-aarch64-static"]
     .find((c) => have(c));
@@ -761,5 +811,9 @@ test("codegen-direct: aarch64 first bundle runs fib, refuses Cell seat by name",
   fnShapes.forEach(([tag, , want], i) => {
     assert.equal(spawnSync(qemu, [fnBins[i] as string]).status,
       want, tag);
+  });
+  emitShapes.forEach(([tag, , want], i) => {
+    assert.equal(spawnSync(qemu, [emitBins[i] as string],
+      { encoding: "utf8" }).stdout, want, tag);
   });
 });
