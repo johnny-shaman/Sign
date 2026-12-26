@@ -160,18 +160,18 @@ test("codegen-direct: lowering table covers the whole word set", () => {
   });
   // Target order and named absence: x64 is the reference
   // (58/58 words lower), AArch64 lowers its first bundle
-  // plus the arena, seq, range and arith Cell bundles
-  // (44/58, 14 named-open),
+  // plus the arena, seq, range, arith and fn Cell
+  // bundles (56/58, 2 named-open: EMIT/FORCE),
   // RISC-V/WASM are named-open on every word, never a
   // silent x64 fallback.
   assert.deepEqual(SNIR_TARGET_ORDER,
     ["x64", "aarch64", "riscv64", "wasm"]);
   assert.equal(Object.values(SNIR_LOWERING)
-    .filter((r) => r.aarch64 === "named-open").length, 14);
+    .filter((r) => r.aarch64 === "named-open").length, 2);
   assert.equal(Object.values(SNIR_LOWERING)
-    .filter((r) => r.aarch64 !== "named-open").length, 44);
+    .filter((r) => r.aarch64 !== "named-open").length, 56);
   assert.match(snirDirectTargetOpen("aarch64") ?? "",
-    /partial \(44\/58 words/);
+    /partial \(56\/58 words/);
   for (const t of ["riscv64", "wasm"] as const) {
     assert.equal(Object.values(SNIR_LOWERING)
       .filter((r) => r[t] === "named-open").length, 58, t);
@@ -215,15 +215,16 @@ test("codegen-direct: lowering table covers the whole word set", () => {
   // x64 and LLVM really calls the named helper (sliced
   // before the runtime bodies, so the definition alone
   // cannot satisfy this). The arena bundle (4 words),
-  // seq bundle (6 words), range bundle (7 words) and
-  // arith bundle (4 words) have landed on AArch64
-  // through the same helpers; for the 14 still open,
-  // AArch64's refusal names the
-  // relation and bundle that close the seat.
-  const open14 = SNIR_WORD_NAMES
+  // seq bundle (6 words), range bundle (7 words),
+  // arith bundle (4 words) and fn bundle (12 words)
+  // have landed on AArch64 through the same helpers;
+  // for the 2 still open (the io bundle), AArch64's
+  // refusal names the relation and bundle that
+  // close the seat.
+  const open2 = SNIR_WORD_NAMES
     .filter((op) => SNIR_LOWERING[op]?.aarch64 === "named-open");
-  assert.equal(open14.length, 14);
-  assert.ok(open14.every((op) => op in SNIR_CELL_RELATION));
+  assert.equal(open2.length, 2);
+  assert.ok(open2.every((op) => op in SNIR_CELL_RELATION));
   const cell35 = Object.keys(SNIR_CELL_RELATION);
   assert.equal(cell35.length, 35);
   assert.equal(new Set(Object.values(SNIR_CELL_RELATION)
@@ -252,7 +253,8 @@ test("codegen-direct: lowering table covers the whole word set", () => {
     assert.ok(llvmMain.includes(`@${rel.helper}(`),
       `${op}: llvm main calls ${rel.helper}`);
     if (rel.bundle === "arena" || rel.bundle === "seq" ||
-        rel.bundle === "range" || rel.bundle === "arith") {
+        rel.bundle === "range" || rel.bundle === "arith" ||
+        rel.bundle === "fn") {
       // Landed: AArch64 main calls the same helper and
       // carries no refusal for the word.
       assert.equal(SNIR_LOWERING[op]?.aarch64, "cell", op);
@@ -557,6 +559,124 @@ test("codegen-direct: aarch64 first bundle runs fib, refuses Cell seat by name",
       .some((o) => o.startsWith("aarch64:")), tag);
     return build(p, new Map(), tag);
   });
+  // Fn bundle shapes, read through HALT's exit code:
+  // closure construction (captures, partial binding,
+  // spread feeding, surplus stacking, !_ seats),
+  // map over a sequence and a scalar, addr/site/isfn
+  // seats, checkfn identity/void substitution, the
+  // fold kernels (arith, order, deep equality, Char
+  // and Float seats), pointfree comparison witnesses
+  // (order, deep, != with !_ sides), row stepping
+  // into an open mouth, row finishing (bare row drops
+  // a leftover open mouth), and the comma product
+  // (whole-function factors drop).
+  const fnDefs = new Map<string, Word[]>([
+    ["inc", [lit(1), ["LIST", 2], ["FOLDOP", 0], ["RET"]]],
+    ["add2", [["LIST", 2], ["FOLDOP", 0], ["RET"]]],
+    ["cap", [["LIST", 2], ["FOLDOP", 0], ["RET"]]],
+    ["id", [["RET"]]],
+    ["voidFn", [["DROP"], ["VOID"], ["RET"]]],
+  ]);
+  const fnFns = new Map([
+    ["inc", { arity: 1, captures: 0 }],
+    ["add2", { arity: 2, captures: 0 }],
+    ["cap", { arity: 1, captures: 1 }],
+    ["id", { arity: 1, captures: 0, kind: "identity" as const }],
+    ["voidFn", { arity: 1, captures: 0 }],
+  ]);
+  const clo = (n: string, c = 0): Word => ["CLOSURE", `${n}:${c}`];
+  const fnShapes: [string, Word[], number][] = [
+    ["apply-inc", [clo("inc"), lit(41), ["APPLY", 0], ["HALT"]], 42],
+    ["partial", [clo("add2"), lit(30), ["APPLY", 0],
+      lit(12), ["APPLY", 0], ["HALT"]], 42],
+    ["capture", [lit(30), clo("cap", 1), lit(12),
+      ["APPLY", 0], ["HALT"]], 42],
+    ["apply-void-arg", [clo("inc"), ["VOID"], ["APPLY", 0],
+      ["ISFN"], ["HALT"]], 1],
+    ["apply-void-head", [["VOID"], lit(42), ["APPLY", 0], ["HALT"]], 42],
+    ["apply-surplus", [lit(10), lit(20), ["APPLY", 0],
+      ["HEAD"], ["HALT"]], 10],
+    ["apply-spread", [clo("add2"), ...list(30, 12),
+      ["APPLY", 1], ["HALT"]], 42],
+    ["map-head", [clo("inc"), ...list(1, 2, 3),
+      ["MAPAPPLY"], ["HEAD"], ["HALT"]], 2],
+    ["map-tail-head", [clo("inc"), ...list(1, 2, 3),
+      ["MAPAPPLY"], ["TAIL"], ["HEAD"], ["HALT"]], 3],
+    ["map-scalar", [clo("inc"), lit(41), ["MAPAPPLY"], ["HALT"]], 42],
+    ["addr-present", [clo("inc"), ["ADDR"], ["PRESENT"], ["HALT"]], 1],
+    ["addr-isfn", [clo("inc"), ["ADDR"], ["ISFN"], ["HALT"]], 0],
+    ["addr-scalar", [lit(1), ["ADDR"], ["PRESENT"], ["HALT"]], 0],
+    ["site-fn", [clo("inc"), ["SITE"], ["PRESENT"], ["HALT"]], 0],
+    ["site-scalar", [lit(42), ["SITE"], ["HALT"]], 42],
+    ["isfn-fn", [clo("inc"), ["ISFN"], ["HALT"]], 1],
+    ["isfn-scalar", [lit(42), ["ISFN"], ["HALT"]], 0],
+    ["checkfn-id", [["VOID"], ["CHECKFN", "id:voidFn"],
+      lit(42), ["APPLY", 0], ["HALT"]], 42],
+    ["checkfn-void", [lit(7), ["CHECKFN", "id:voidFn"],
+      lit(42), ["APPLY", 0], ["PRESENT"], ["HALT"]], 0],
+    ["checkfn-fn", [clo("inc"), ["CHECKFN", "id:voidFn"],
+      lit(41), ["APPLY", 0], ["HALT"]], 42],
+    ["fold-add", [...list(1, 2, 3, 4), ["FOLDOP", 0], ["HALT"]], 10],
+    ["fold-sub", [...list(10, 1, 2), ["FOLDOP", 1], ["HALT"]], 7],
+    ["fold-mul", [...list(2, 3, 4), ["FOLDOP", 2], ["HALT"]], 24],
+    ["fold-div", [...list(100, 5, 2), ["FOLDOP", 3], ["HALT"]], 10],
+    ["fold-min", [...list(3, 1, 2), ["FOLDOP", 4], ["HALT"]], 1],
+    ["fold-max", [...list(3, 1, 2), ["FOLDOP", 6], ["HALT"]], 3],
+    ["fold-eq", [...list(5, 5), ["FOLDOP", 8], ["HALT"]], 5],
+    ["fold-eq-false", [...list(5, 6), ["FOLDOP", 8],
+      ["PRESENT"], ["HALT"]], 0],
+    ["fold-mod", [...list(100, 30, 7), ["FOLDOP", 10], ["HALT"]], 3],
+    ["fold-empty", [["NIL"], ["FOLDOP", 0], ["PRESENT"], ["HALT"]], 0],
+    ["fold-single", [lit(42), ["FOLDOP", 0], ["HALT"]], 42],
+    ["fold-void-elem", [lit(1), ["VOID"], lit(2), ["LIST", 3],
+      ["FOLDOP", 0], ["HALT"]], 3],
+    ["fold-char", [["CLIT", 97], lit(1), ["LIST", 2],
+      ["FOLDOP", 0], ["PRESENT"], ["HALT"]], 1],
+    ["fold-float", [flit(1.5), flit(2.5), ["LIST", 2],
+      ["FOLDOP", 0], ["PRESENT"], ["HALT"]], 1],
+    ["pf-lt", [lit(1), lit(2), ["PFCMP", 4], ["HALT"]], 1],
+    ["pf-lt-false", [lit(2), lit(1), ["PFCMP", 4],
+      ["PRESENT"], ["HALT"]], 0],
+    ["pf-le", [lit(2), lit(2), ["PFCMP", 12], ["HALT"]], 2],
+    ["pf-gt", [lit(3), lit(2), ["PFCMP", 20], ["HALT"]], 3],
+    ["pf-eq", [lit(5), lit(5), ["PFCMP", 36], ["HALT"]], 5],
+    ["pf-deep", [...list(1, 2), ...list(1, 2),
+      ["PFCMP", 44], ["HEAD"], ["HALT"]], 1],
+    ["pf-neq", [lit(1), lit(2), ["PFCMP", 48], ["HALT"]], 1],
+    ["pf-neq-eq", [lit(5), lit(5), ["PFCMP", 48],
+      ["PRESENT"], ["HALT"]], 0],
+    ["pf-neq-deep", [...list(1, 2), ...list(1, 3),
+      ["PFCMP", 56], ["HEAD"], ["HALT"]], 1],
+    ["pf-neq-void", [["VOID"], lit(7), ["PFCMP", 48], ["HALT"]], 7],
+    ["rowstep", [["NIL"], lit(42), ["ROWSTEP", 0],
+      ["HEAD"], ["HALT"]], 42],
+    ["rowstep-apply", [["NIL"], clo("inc"), ["ROWSTEP", 0],
+      lit(41), ["ROWSTEP", 0], ["HEAD"], ["HALT"]], 42],
+    ["rowfinish-single", [...list(42), ["ROWFINISH", 0], ["HALT"]], 42],
+    ["rowfinish-list", [...list(1, 2), ["ROWFINISH", 0],
+      ["HEAD"], ["HALT"]], 1],
+    ["rowfinish-empty", [["NIL"], ["ROWFINISH", 0],
+      ["PRESENT"], ["HALT"]], 0],
+    ["rowfinish-void", [["VOID"], lit(42), ["LIST", 2],
+      ["ROWFINISH", 0], ["HALT"]], 42],
+    ["rowfinish-vessel", [...list(42), ["ROWFINISH", 2],
+      ["HEAD"], ["HALT"]], 42],
+    ["rowfinish-open", [clo("inc"), lit(42), ["LIST", 2],
+      ["ROWFINISH", 0], ["HALT"]], 42],
+    ["product-head", [lit(30), lit(12), ["PRODUCT", 2],
+      ["HEAD"], ["HALT"]], 30],
+    ["product-single", [["VOID"], lit(42), ["PRODUCT", 2], ["HALT"]], 42],
+    ["product-void", [["VOID"], ["VOID"], ["PRODUCT", 2],
+      ["PRESENT"], ["HALT"]], 0],
+    ["product-fn-drop", [clo("inc"), lit(42), lit(7),
+      ["PRODUCT", 3], ["HEAD"], ["HALT"]], 42],
+  ];
+  const fnBins = fnShapes.map(([tag, words]) => {
+    const p: ForthProgram = { defs: fnDefs, fns: fnFns, words };
+    assert.ok(!emitAarch64(p, new Map()).open
+      .some((o) => o.startsWith("aarch64:")), tag);
+    return build(p, new Map(), tag);
+  });
   // Only the needed bodies are emitted: fib carries no
   // arena/seq body, a seq-only program carries alloc
   // and head_cell but no list_new/struct_new, and an
@@ -595,6 +715,24 @@ test("codegen-direct: aarch64 first bundle runs fib, refuses Cell seat by name",
   assert.ok(negOnly.includes("neg_cell:"));
   assert.ok(!negOnly.includes("arith_cell:"));
   assert.ok(!negOnly.includes("alloc:"));
+  const foldOnly = emitAarch64({ defs: new Map(), words: [
+    ["LIT", 1], ["LIT", 2], ["LIST", 2],
+    ["FOLDOP", 0], ["HALT"]] }, new Map()).text;
+  assert.ok(foldOnly.includes("foldop_cell:"));
+  assert.ok(foldOnly.includes("arith_cell:"));
+  assert.ok(foldOnly.includes("deep_eq:"));
+  assert.ok(!foldOnly.includes("apply_cell:"));
+  assert.ok(!foldOnly.includes("rowfinish_cell:"));
+  assert.ok(!foldOnly.includes("list_append:"));
+  assert.ok(!foldOnly.includes("fn_table:"));
+  const addrOnly = emitAarch64({ defs: fnDefs, fns: fnFns, words: [
+    ["CLOSURE", "inc:0"], ["ADDR"], ["HALT"]] },
+    new Map()).text;
+  assert.ok(addrOnly.includes("addr_cell:"));
+  assert.ok(addrOnly.includes("closure_new:"));
+  assert.ok(addrOnly.includes("fn_table:"));
+  assert.ok(!addrOnly.includes("apply_cell:"));
+  assert.ok(!addrOnly.includes("list_append:"));
   console.log(`codegen-direct aarch64 bytes: fib10=${statSync(fibBin).size}`);
   const qemu = ["qemu-aarch64", "qemu-aarch64-static"]
     .find((c) => have(c));
@@ -618,6 +756,10 @@ test("codegen-direct: aarch64 first bundle runs fib, refuses Cell seat by name",
   });
   arithShapes.forEach(([tag, , want], i) => {
     assert.equal(spawnSync(qemu, [arithBins[i] as string]).status,
+      want, tag);
+  });
+  fnShapes.forEach(([tag, , want], i) => {
+    assert.equal(spawnSync(qemu, [fnBins[i] as string]).status,
       want, tag);
   });
 });
