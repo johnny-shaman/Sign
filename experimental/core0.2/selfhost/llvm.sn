@@ -3333,14 +3333,14 @@ llConstructKind : seat [~item] ak ?
 
 `裸の流れで器の項を溶かす: 値と presence をポインタへ戻し (無ければ null)、@sign.rt.concat で要素を平らに足す`
 llConstructMelt : [~item] [~rest] [~ctx] [~accT] [~ptr] [~t] [~v] [~p] n cur lab ak ?
-	llConstructGo rest ctx (n + 3) cur lab (llCat5 accT t (llInst n (llCat3 llTxtIntToPtr v llTxtToPtr)) (llInst (n + 1) (llCat (llCat (llCat4 llTxtSelect p llTxtCommaPtr (llTempRef n))  llTxtCommaPtr llTxtNull) llTxtNl)) (llInst (n + 2) (llCat7 llTxtCallConcat ptr llTxtComma llTxtPtr (llTempRef (n + 1)) llTxtClose llTxtNl))) (llTempRef (n + 2)) (llConstructKind 0 item ak) 0
+	llConstructGo rest ctx (n + 3) cur lab (llCat5 accT t (llInst n (llCat3 llTxtIntToPtr v llTxtToPtr)) (llInst (n + 1) (llCat7 llTxtSelect p llTxtCommaPtr (llTempRef n) llTxtCommaPtr llTxtNull llTxtNl)) (llInst (n + 2) (llCat7 llTxtCallConcat ptr llTxtComma llTxtPtr (llTempRef (n + 1)) llTxtClose llTxtNl))) (llTempRef (n + 2)) (llConstructKind 0 item ak) 0
 
 llConstructEnd : [~accT] [~ptr] n cur lab kind ?
 	[accT  (llInst n (llCat3 llTxtPtrToInt ptr llTxtToI64)) (llInst (n + 1) (llCat5 llTxtIcmpNePtr ptr llTxtComma llTxtNull llTxtNl)), llTempRef n, llTempRef  n + 1, n + 2, cur, lab, kind]
 
 `器の被演算子をポインタへ戻し、presence が無ければ null に倒す: [命令テキスト, ポインタの被演算子, 次の一時番号, 0]`
 llVesselPtr : [~v] [~p] n ?
-	[(llInst n (llCat3 llTxtIntToPtr v llTxtToPtr)) (llInst (n + 1) (llCat (llCat (llCat4 llTxtSelect p llTxtCommaPtr (llTempRef n))  llTxtCommaPtr llTxtNull) llTxtNl)), llTempRef  n + 1, n + 2, 0]
+	[(llInst n (llCat3 llTxtIntToPtr v llTxtToPtr)) (llInst (n + 1) (llCat7 llTxtSelect p llTxtCommaPtr (llTempRef n) llTxtCommaPtr llTxtNull llTxtNl)), llTempRef  n + 1, n + 2, 0]
 
 llVesselPtrText : [[~t] [~ptr] n ~tl] ?
 	t
