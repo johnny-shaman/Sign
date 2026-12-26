@@ -161,18 +161,19 @@ test("codegen-direct: lowering table covers the whole word set", () => {
   // Target order and named absence: x64 is the reference
   // (58/58 words lower), AArch64 lowers its first bundle
   // plus the arena, seq, range, arith and fn Cell
-  // bundles and EMIT, the output half of io (57/58,
-  // 1 named-open: FORCE),
+  // bundles and the io bundle (58/58, no named-open
+  // word; the typed words' Cell/Float seats stay
+  // named-open),
   // RISC-V/WASM are named-open on every word, never a
   // silent x64 fallback.
   assert.deepEqual(SNIR_TARGET_ORDER,
     ["x64", "aarch64", "riscv64", "wasm"]);
   assert.equal(Object.values(SNIR_LOWERING)
-    .filter((r) => r.aarch64 === "named-open").length, 1);
+    .filter((r) => r.aarch64 === "named-open").length, 0);
   assert.equal(Object.values(SNIR_LOWERING)
-    .filter((r) => r.aarch64 !== "named-open").length, 57);
+    .filter((r) => r.aarch64 !== "named-open").length, 58);
   assert.match(snirDirectTargetOpen("aarch64") ?? "",
-    /partial \(57\/58 words/);
+    /partial \(58\/58 words/);
   for (const t of ["riscv64", "wasm"] as const) {
     assert.equal(Object.values(SNIR_LOWERING)
       .filter((r) => r[t] === "named-open").length, 58, t);
@@ -218,13 +219,11 @@ test("codegen-direct: lowering table covers the whole word set", () => {
   // cannot satisfy this). The arena bundle (4 words),
   // seq bundle (6 words), range bundle (7 words),
   // arith bundle (4 words), fn bundle (12 words) and
-  // EMIT (the output half of io) have landed on
-  // AArch64 through the same helpers; for the 1 still
-  // open (FORCE, the input half), AArch64's refusal
-  // names the relation and bundle that close the seat.
+  // the io bundle have landed on AArch64 through the
+  // same helpers; no word is still open there.
   const open1 = SNIR_WORD_NAMES
     .filter((op) => SNIR_LOWERING[op]?.aarch64 === "named-open");
-  assert.deepEqual(open1, ["FORCE"]);
+  assert.deepEqual(open1, []);
   assert.ok(open1.every((op) => op in SNIR_CELL_RELATION));
   const cell35 = Object.keys(SNIR_CELL_RELATION);
   assert.equal(cell35.length, 35);
@@ -255,7 +254,7 @@ test("codegen-direct: lowering table covers the whole word set", () => {
       `${op}: llvm main calls ${rel.helper}`);
     if (rel.bundle === "arena" || rel.bundle === "seq" ||
         rel.bundle === "range" || rel.bundle === "arith" ||
-        rel.bundle === "fn" || op === "EMIT") {
+        rel.bundle === "fn" || rel.bundle === "io") {
       // Landed: AArch64 main calls the same helper and
       // carries no refusal for the word.
       assert.equal(SNIR_LOWERING[op]?.aarch64, "cell", op);
@@ -721,6 +720,53 @@ test("codegen-direct: aarch64 first bundle runs fib, refuses Cell seat by name",
       .some((o) => o.startsWith("aarch64:")), tag);
     return build(p, new Map(), tag);
   });
+  // FORCE shapes, read through stdout/exit with stdin
+  // bound at place 0x10000000 (word 0 length, words
+  // 1.. code points, loaded lazily): an address lowers
+  // back to the function, a place reads one region
+  // word, anything else is !_ ; GET/PGET place seats
+  // read the same machinery; invalid UTF-8 answers
+  // U+FFFD; past the caps the process exits 98.
+  const place = (n: number): Word => ["PLACE", 268435456 + n * 8];
+  const forceShapes: [string, Word[], string, string, number][] = [
+    ["force-len", [place(0), ["FORCE"], ["EMIT"], ["HALT"]],
+      "abc", "3\n", 3],
+    ["force-word", [place(2), ["FORCE"], ["EMIT"], ["HALT"]],
+      "abc", "98\n", 98],
+    ["force-beyond", [place(4), ["FORCE"], ["PRESENT"], ["HALT"]],
+      "abc", "", 0],
+    ["force-empty", [place(1), ["FORCE"], ["PRESENT"], ["HALT"]],
+      "", "", 0],
+    ["force-utf8", [place(1), ["FORCE"], ["EMIT"], ["HALT"]],
+      "\u3042", "12354\n", 66],
+    ["force-invalid", [place(1), ["FORCE"], ["EMIT"], ["HALT"]],
+      "\ufffd", "65533\n", 253],
+    ["force-void", [["VOID"], ["FORCE"], ["PRESENT"], ["HALT"]],
+      "", "", 0],
+    ["force-int", [lit(42), ["FORCE"], ["PRESENT"], ["HALT"]],
+      "", "", 0],
+    ["get-place", [place(0), lit(2), ["GET"], ["EMIT"], ["HALT"]],
+      "abc", "98\n", 98],
+    ["get-place-neg", [place(0), lit(-1), ["GET"],
+      ["PRESENT"], ["HALT"]], "abc", "", 0],
+    ["pget-place", [place(0), ["PGET", 1 << 20],
+      ["EMIT"], ["HALT"]], "abc", "97\n", 97],
+    ["force-cap", [place(0), ["FORCE"], ["HALT"]],
+      "a".repeat(65537), "", 98],
+  ];
+  const forceBins = forceShapes.map(([tag, words]) => {
+    const p: ForthProgram = { defs: new Map(), words };
+    assert.ok(!emitAarch64(p, new Map()).open
+      .some((o) => o.startsWith("aarch64:")), tag);
+    return build(p, new Map(), tag);
+  });
+  const addrLower = emitAarch64({ defs: fnDefs, fns: fnFns, words: [
+    ["CLOSURE", "inc:0"], ["ADDR"], ["FORCE"], ["ISFN"],
+    ["HALT"]] }, new Map());
+  assert.ok(!addrLower.open.some((o) => o.startsWith("aarch64:")));
+  const addrLowerBin = build({ defs: fnDefs, fns: fnFns, words: [
+    ["CLOSURE", "inc:0"], ["ADDR"], ["FORCE"], ["ISFN"],
+    ["HALT"]] }, new Map(), "addr-lower");
   // Only the needed bodies are emitted: fib carries no
   // arena/seq body, a seq-only program carries alloc
   // and head_cell but no list_new/struct_new, and an
@@ -782,7 +828,22 @@ test("codegen-direct: aarch64 first bundle runs fib, refuses Cell seat by name",
   assert.ok(emitOnly.includes("emit_cell:"));
   assert.ok(emitOnly.includes("print_int:"));
   assert.ok(!emitOnly.includes("force_cell:"));
+  assert.ok(!emitOnly.includes("stdin_word:"));
   assert.ok(!emitOnly.includes("alloc:"));
+  const forceOnly = emitAarch64({ defs: new Map(), words: [
+    ["PLACE", 268435456], ["FORCE"], ["HALT"]] },
+    new Map()).text;
+  assert.ok(forceOnly.includes("force_cell:"));
+  assert.ok(forceOnly.includes("stdin_word:"));
+  assert.ok(forceOnly.includes("stdin_ensure:"));
+  assert.ok(!forceOnly.includes("emit_cell:"));
+  assert.ok(!forceOnly.includes("alloc:"));
+  const getOnly = emitAarch64({ defs: new Map(), words: [
+    ["LIT", 1], ["LIT", 2], ["LIST", 2], ["LIT", 0],
+    ["GET"], ["HALT"]] }, new Map()).text;
+  assert.ok(getOnly.includes("get_cell:"));
+  assert.ok(getOnly.includes("stdin_word:"));
+  assert.ok(!getOnly.includes("force_cell:"));
   console.log(`codegen-direct aarch64 bytes: fib10=${statSync(fibBin).size}`);
   const qemu = ["qemu-aarch64", "qemu-aarch64-static"]
     .find((c) => have(c));
@@ -816,4 +877,11 @@ test("codegen-direct: aarch64 first bundle runs fib, refuses Cell seat by name",
     assert.equal(spawnSync(qemu, [emitBins[i] as string],
       { encoding: "utf8" }).stdout, want, tag);
   });
+  forceShapes.forEach(([tag, , input, want, code], i) => {
+    const r = spawnSync(qemu, [forceBins[i] as string],
+      { input, encoding: "utf8", maxBuffer: 1 << 24 });
+    assert.equal(r.stdout, want, tag);
+    assert.equal(r.status, code, tag);
+  });
+  assert.equal(spawnSync(qemu, [addrLowerBin]).status, 1);
 });

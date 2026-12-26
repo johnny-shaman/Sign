@@ -98,11 +98,11 @@ export interface EmitResult {
  *  FOLDOP/PFCMP/ROWSTEP/ROWFINISH/PRODUCT through the
  *  same-named helpers, with fn_table, list_append and
  *  the full arith_cell codes the fold/pf kernels read)
- *  and then EMIT, the output half of the io bundle,
- *  through emit_cell: 57 of 58 words, FORCE the one
- *  remaining named-open. Only the place seat (GET/PGET
- *  of a place) still refuses by name at runtime until
- *  FORCE lands the io bundle's stdin machinery. */
+ *  and then the io bundle: EMIT, the output half,
+ *  through emit_cell, and FORCE, the input half,
+ *  through force_cell with the stdin region machinery
+ *  (the GET/PGET place seat reads the same machinery):
+ *  58 of 58 words. */
 export type SnirLoweringRoute = "inline" | "typed" |
   "typed-or-cell" | "typed-or-cell-control" | "cell" |
   "control" | "named-open";
@@ -133,14 +133,16 @@ const lower = (
  *  emit end to end yet, or null when it lowers today.
  *  The driver consumes this so `--direct --target wasm`
  *  can never silently produce x64 ELF bytes. AArch64 has
- *  a partial emitter (emitAarch64, 44/58 words) but no
+ *  a full word emitter (emitAarch64, 58/58 words; the
+ *  typed words' Cell/Float seats stay named-open) but no
  *  direct ELF assembly in the driver yet, so the driver
  *  route stays a named refusal until that lands. */
 export function snirDirectTargetOpen(target: string): string | null {
   if (target === "x64") return null;
   if (target === "aarch64") {
     return "SNIR direct aarch64 emitter is partial " +
-      "(57/58 words, Cell seats named-open) and driver " +
+      "(58/58 words, typed Cell/Float seats named-open) " +
+      "and driver " +
       "ELF assembly has not landed (named-open, order " +
       `${SNIR_TARGET_ORDER.join(" -> ")})`;
   }
@@ -151,7 +153,6 @@ export function snirDirectTargetOpen(target: string): string | null {
   return `unknown SNIR direct target ${target} ` +
     `(order ${SNIR_TARGET_ORDER.join(" -> ")})`;
 }
-const cellBoth = lower("cell", "cell");
 // The arena bundle landed on AArch64 2026-12-26: its
 // four words take the same Cell helper route there.
 const cellArena = lower("cell", "cell", "cell");
@@ -161,8 +162,8 @@ const cellSeq = lower("cell", "cell", "cell");
 // The range bundle landed after seq, same day: range
 // construction, get/rest and the slice family through
 // the same-named helpers; the seq helpers' range seat
-// reads the same machinery. Only the place seat still
-// refuses by name until the io bundle.
+// reads the same machinery; the place seat reads the
+// io bundle's stdin machinery.
 const cellRange = lower("cell", "cell", "cell");
 // The arith bundle landed after range, same day: DIV/MOD
 // through arith_cell (codes 5/8; the Cell seats of the
@@ -178,12 +179,13 @@ const cellArith = lower("cell", "cell", "cell");
 // kernels. The typed words' Cell seats stay named-open
 // in the stream; the kernel is internal machinery.
 const cellFn = lower("cell", "cell", "cell");
-// EMIT, the output half of the io bundle, landed after
-// fn, same day: emit_cell writes once and the value
-// stays, the same seat effect as x64/LLVM. FORCE, the
-// input half (place read / stdin machinery), stays
-// named-open as its own checkpoint.
-const cellEmit = lower("cell", "cell", "cell");
+// The io bundle landed after fn, same day: EMIT, the
+// output half, through emit_cell (writes once, the
+// value stays), then FORCE, the input half, through
+// force_cell with the stdin region machinery; the
+// GET/PGET place seat reads the same machinery. Same
+// seat effects as x64/LLVM.
+const cellIo = lower("cell", "cell", "cell");
 // The AArch64 first bundle mirrors the x64 inline stack
 // words and control words, and takes the typed Int path
 // of the arithmetic/comparison words; their Cell seats
@@ -206,23 +208,22 @@ export const SNIR_LOWERING: Record<string, SnirLowering> = {
   GETFIELD: cellSeq, PGET: cellSeq, RANGE: cellRange,
   SLICE: cellRange, GETONE: cellRange, SPREAD: cellRange,
   REST: cellRange, MAT: cellRange,
-  JMP: controlBoth, EMIT: cellEmit,
+  JMP: controlBoth, EMIT: cellIo,
   JZ: lower("typed-or-cell-control", "control",
     "typed-or-cell-control"),
   CALL: controlBoth, CLOSURE: cellFn, APPLY: cellFn,
-  MAPAPPLY: cellFn, ADDR: cellFn, FORCE: cellBoth,
+  MAPAPPLY: cellFn, ADDR: cellFn, FORCE: cellIo,
   SITE: cellFn, ISFN: cellFn, CHECKFN: cellFn,
   FOLDOP: cellFn, PFCMP: cellFn, ROWSTEP: cellFn,
   ROWFINISH: cellFn, XORVAL: cellArith, PRODUCT: cellFn,
   RET: controlBoth, HALT: controlBoth,
 };
 
-/** Mutual relation of the 35 Cell-helper words (2 still
- *  named-open on AArch64; the arena bundle of 4, the
- *  seq bundle of 6, the range bundle of 7, the arith
- *  bundle of 4, the fn bundle of 12 and EMIT (the
- *  output half of io) landed there 2026-12-26,
- *  measured):
+/** Mutual relation of the 35 Cell-helper words (all
+ *  landed on AArch64 2026-12-26, measured: the arena
+ *  bundle of 4, the seq bundle of 6, the range bundle
+ *  of 7, the arith bundle of 4, the fn bundle of 12
+ *  and the io bundle of 2):
  *  every one lowers on
  *  both x64 and LLVM through a Cell helper of the same
  *  name, with the same discriminator argument where one
@@ -5362,13 +5363,13 @@ stdin_bytes:
 // struct field drops out, all !_ is !_), and EMIT
 // through emit_cell (the output half of the io bundle;
 // the value stays, Int/Float/Char/Str write once with
-// a newline, other kinds write nothing). 57 of 58
-// words. Every other word, and the Cell/Float seat of
-// a typed word, is a named refusal: an open entry plus
-// exit 97 at runtime, never a silent wrong value. Only
-// the place seat (GET/PGET of a place) likewise exits
-// 97 by name until FORCE lands the stdin machinery.
-// FORCE and direct ELF assembly are later; the
+// a newline, other kinds write nothing), and FORCE
+// through force_cell with the stdin region machinery
+// (the input half; the GET/PGET place seat reads the
+// same machinery). 58 of 58 words. Only the Cell/Float
+// seat of a typed word is a named refusal: an open
+// entry plus exit 97 at runtime, never a silent wrong
+// value. Direct ELF assembly is later; the
 // driver route stays named-open until ELF assembly
 // lands, so this emitter's text is assembled by
 // clang/lld in tests today. Helper bodies and the arena
@@ -5440,6 +5441,7 @@ export function emitAarch64(
   let usedXorval = false;
   const usedFn = new Set<string>();
   let usedEmit = false;
+  let usedForce = false;
   const emitStream = (
     stream: Annotated[], prefix: string, isDef: boolean,
   ): void => {
@@ -5584,6 +5586,13 @@ export function emitAarch64(
         // x64/LLVM relation row; the value stays.
         usedEmit = true;
         lines.push("\tbl emit_cell");
+      } else if (op === "FORCE") {
+        // Io bundle, input half: same helper as the
+        // x64/LLVM relation row; an address lowers back
+        // to the function, a place reads one stdin
+        // region word, anything else is !_.
+        usedForce = true;
+        lines.push("\tbl force_cell");
       } else if (op === "PRESENT") {
         lines.push("\tldr x10, [x19, #8]", "\tcmp x10, #0",
           "\tcset x9, ne", "\tmov x10, #1", "\tstp x9, x10, [x19]");
@@ -6584,12 +6593,6 @@ export function emitAarch64(
       ".Lelem_a_int:",
       "\tmov x1, #1",
       "\tret",
-      "// Named refusal for the place seat the io bundle",
-      "// closes: exit 97, never a silent value.",
-      "place_open:",
-      "\tmov x0, #97",
-      "\tmov x8, #93",
-      "\tsvc #0",
     );
     if (usedRangeNew) lines.push(
       "// range_new: x0 = op code. Pop right, left; push",
@@ -6716,8 +6719,8 @@ export function emitAarch64(
     );
     if (usedGet) lines.push(
       "// get_cell: pop idx, target; push element or !_.",
-      "// The place seat refuses by name until the io",
-      "// bundle's stdin machinery lands.",
+      "// The place seat reads one stdin region word",
+      "// (the io bundle machinery, as x64).",
       "get_cell:",
       "\tstp x29, x30, [sp, #-16]!",
       "\tstp x21, x22, [sp, #-16]!",
@@ -6746,8 +6749,16 @@ export function emitAarch64(
       "\tcmp x23, #9",
       "\tb.eq .Lget_a_scalar",
       "\tcmp x23, #10",
-      "\tb.eq place_open",
+      "\tb.eq .Lget_a_place",
       "\tb .Lget_a_void",
+      ".Lget_a_place:",
+      "\tcmp x21, #0",
+      "\tb.lt .Lget_a_void",
+      "\tlsl x0, x21, #3",
+      "\tadd x0, x0, x22",
+      "\tbl stdin_word",
+      "\tstp x0, x1, [x19]",
+      "\tb .Lget_a_ret",
       ".Lget_a_seq:",
       "\tldr x10, [x22]",
       "\tmov x9, x21",
@@ -6967,7 +6978,7 @@ export function emitAarch64(
       "// Seq bundle bodies: same object layout and index",
       "// arithmetic as x64. The range seat (tag 7) reads",
       "// the range machinery below; PGET's place seat",
-      "// (tag 10) refuses by name until the io bundle.",
+      "// (tag 10) reads one stdin region word.",
       "// head_cell: top cell in place.",
       "head_cell:",
       "\tldr x10, [x19, #8]",
@@ -7264,7 +7275,7 @@ export function emitAarch64(
       "\tcmp x11, #7",
       "\tb.eq .Lpget_a_range",
       "\tcmp x11, #10",
-      "\tb.eq place_open",
+      "\tb.eq .Lpget_a_place",
       "\tcmp x11, #11",
       "\tb.eq .Lpget_a_view",
       "\tcmp x11, #2",
@@ -7315,6 +7326,14 @@ export function emitAarch64(
       ".Lpget_a_range_void:",
       "\tstp xzr, xzr, [x19]",
       ".Lpget_a_range_ret:",
+      "\tldp x29, x30, [sp], #16",
+      "\tret",
+      ".Lpget_a_place:",
+      "\tstp x29, x30, [sp, #-16]!",
+      "\tlsl x0, x9, #3",
+      "\tadd x0, x0, x10",
+      "\tbl stdin_word",
+      "\tstp x0, x1, [x19]",
       "\tldp x29, x30, [sp], #16",
       "\tret",
       ".Lpget_a_void:",
@@ -9724,6 +9743,251 @@ export function emitAarch64(
       "\tret",
     );
   }
+  if (usedForce || usedGet || usedSeq) {
+    // Stdin region (ask wiring): standard input stands
+    // bound at place 0x10000000, FileStream region
+    // protocol -- word 0 length, words 1.. code points.
+    // Loaded lazily on the first place read, all of
+    // stdin at once (one bulk read loop). Caps: 196608
+    // bytes / 65536 code points; past either the process
+    // exits 98, a named refusal, never a truncated
+    // region. Invalid UTF-8 answers U+FFFD per bad byte.
+    // Same reading as x64.
+    lines.push(
+      "// stdin_word: x0 = place -> x0 payload, x1 tag.",
+      "stdin_word:",
+      "\tstp x29, x30, [sp, #-16]!",
+      "\tstp x21, x22, [sp, #-16]!",
+      "\tmovz x9, #4096, lsl #16",
+      "\tsub x21, x0, x9",
+      "\tcmp x0, x9",
+      "\tb.lo .Lstdin_a_word_void",
+      "\tand x10, x21, #7",
+      "\tcbnz x10, .Lstdin_a_word_void",
+      "\tlsr x21, x21, #3",
+      "\tbl stdin_ensure",
+      "\tcmp x0, #1",
+      "\tb.ne .Lstdin_a_word_void",
+      "\tadrp x9, stdin_len",
+      "\tadd x9, x9, :lo12:stdin_len",
+      "\tldr x9, [x9]",
+      "\tcmp x21, x9",
+      "\tb.hi .Lstdin_a_word_void",
+      "\tadrp x9, stdin_words",
+      "\tadd x9, x9, :lo12:stdin_words",
+      "\tlsl x10, x21, #3",
+      "\tldr x0, [x9, x10]",
+      "\tmov x1, #1",
+      "\tb .Lstdin_a_word_ret",
+      ".Lstdin_a_word_void:",
+      "\tmov x0, #0",
+      "\tmov x1, #0",
+      ".Lstdin_a_word_ret:",
+      "\tldp x21, x22, [sp], #16",
+      "\tldp x29, x30, [sp], #16",
+      "\tret",
+      "// stdin_ensure: -> x0 state (1 stands, 2 failed).",
+      "stdin_ensure:",
+      "\tadrp x9, stdin_state",
+      "\tadd x9, x9, :lo12:stdin_state",
+      "\tldr x0, [x9]",
+      "\tcbnz x0, .Lstdin_a_ensure_done",
+      "\tstp x29, x30, [sp, #-16]!",
+      "\tstp x21, x22, [sp, #-16]!",
+      "\tstp x23, x24, [sp, #-16]!",
+      "\tstp x25, x26, [sp, #-16]!",
+      "\tmov x21, #0",
+      ".Lstdin_a_read:",
+      "\tmovz x9, #3, lsl #16",
+      "\tcmp x21, x9",
+      "\tb.hs .Lstdin_a_full",
+      "\tmov x0, #0",
+      "\tadrp x1, stdin_bytes",
+      "\tadd x1, x1, :lo12:stdin_bytes",
+      "\tadd x1, x1, x21",
+      "\tmovz x2, #3, lsl #16",
+      "\tsub x2, x2, x21",
+      "\tmov x8, #63",
+      "\tsvc #0",
+      "\tcbz x0, .Lstdin_a_decode",
+      "\tcmp x0, #0",
+      "\tb.lt .Lstdin_a_read_err",
+      "\tadd x21, x21, x0",
+      "\tb .Lstdin_a_read",
+      ".Lstdin_a_read_err:",
+      "\tcmn x0, #4",
+      "\tb.eq .Lstdin_a_read",
+      "\tb .Lstdin_a_failed",
+      ".Lstdin_a_full:",
+      "\tsub sp, sp, #16",
+      "\tmov x0, #0",
+      "\tmov x1, sp",
+      "\tmov x2, #1",
+      "\tmov x8, #63",
+      "\tsvc #0",
+      "\tadd sp, sp, #16",
+      "\tcbz x0, .Lstdin_a_decode",
+      "\tcmp x0, #0",
+      "\tb.lt .Lstdin_a_full_err",
+      "\tb .Lstdin_a_overflow",
+      ".Lstdin_a_full_err:",
+      "\tcmn x0, #4",
+      "\tb.eq .Lstdin_a_full",
+      "\tb .Lstdin_a_failed",
+      ".Lstdin_a_decode:",
+      "\tmov x22, #0",
+      "\tmov x23, #0",
+      "\tmov x24, #0",
+      "\tmov x25, #0",
+      "\tmov x26, #0",
+      ".Lstdin_a_loop:",
+      "\tcmp x23, x21",
+      "\tb.hs .Lstdin_a_end",
+      "\tadrp x9, stdin_bytes",
+      "\tadd x9, x9, :lo12:stdin_bytes",
+      "\tldrb w9, [x9, x23]",
+      "\tadd x23, x23, #1",
+      "\tcbnz x24, .Lstdin_a_cont",
+      "\tcmp x9, #128",
+      "\tb.lo .Lstdin_a_emit_byte",
+      "\tcmp x9, #194",
+      "\tb.lo .Lstdin_a_emit_fffd",
+      "\tcmp x9, #224",
+      "\tb.lo .Lstdin_a_lead2",
+      "\tcmp x9, #240",
+      "\tb.lo .Lstdin_a_lead3",
+      "\tcmp x9, #245",
+      "\tb.lo .Lstdin_a_lead4",
+      "\tb .Lstdin_a_emit_fffd",
+      ".Lstdin_a_lead2:",
+      "\tand x25, x9, #31",
+      "\tmov x24, #1",
+      "\tmov x26, #128",
+      "\tb .Lstdin_a_loop",
+      ".Lstdin_a_lead3:",
+      "\tand x25, x9, #15",
+      "\tmov x24, #2",
+      "\tmov x26, #2048",
+      "\tb .Lstdin_a_loop",
+      ".Lstdin_a_lead4:",
+      "\tand x25, x9, #7",
+      "\tmov x24, #3",
+      "\tmovz x26, #1, lsl #16",
+      "\tb .Lstdin_a_loop",
+      ".Lstdin_a_cont:",
+      "\tand x10, x9, #192",
+      "\tcmp x10, #128",
+      "\tb.ne .Lstdin_a_bad_cont",
+      "\tlsl x25, x25, #6",
+      "\tand x10, x9, #63",
+      "\torr x25, x25, x10",
+      "\tsub x24, x24, #1",
+      "\tcbnz x24, .Lstdin_a_loop",
+      "\tcmp x25, x26",
+      "\tb.lo .Lstdin_a_emit_fffd",
+      "\tmov x10, #55296",
+      "\tcmp x25, x10",
+      "\tb.lo .Lstdin_a_emit_cp",
+      "\tmov x10, #57344",
+      "\tcmp x25, x10",
+      "\tb.lo .Lstdin_a_emit_fffd",
+      "\tmovz x10, #17, lsl #16",
+      "\tcmp x25, x10",
+      "\tb.hs .Lstdin_a_emit_fffd",
+      ".Lstdin_a_emit_cp:",
+      "\tmov x0, x25",
+      "\tb .Lstdin_a_emit",
+      ".Lstdin_a_bad_cont:",
+      "\tmov x24, #0",
+      "\tsub x23, x23, #1",
+      "\tb .Lstdin_a_emit_fffd",
+      ".Lstdin_a_emit_byte:",
+      "\tmov x0, x9",
+      "\tb .Lstdin_a_emit",
+      ".Lstdin_a_emit_fffd:",
+      "\tmovz x0, #65533",
+      ".Lstdin_a_emit:",
+      "\tmovz x9, #1, lsl #16",
+      "\tcmp x22, x9",
+      "\tb.hs .Lstdin_a_overflow",
+      "\tadrp x9, stdin_words",
+      "\tadd x9, x9, :lo12:stdin_words",
+      "\tlsl x10, x22, #3",
+      "\tadd x10, x10, #8",
+      "\tstr x0, [x9, x10]",
+      "\tadd x22, x22, #1",
+      "\tb .Lstdin_a_loop",
+      ".Lstdin_a_end:",
+      "\tcbz x24, .Lstdin_a_done",
+      "\tmov x24, #0",
+      "\tmovz x0, #65533",
+      "\tmovz x9, #1, lsl #16",
+      "\tcmp x22, x9",
+      "\tb.hs .Lstdin_a_overflow",
+      "\tadrp x9, stdin_words",
+      "\tadd x9, x9, :lo12:stdin_words",
+      "\tlsl x10, x22, #3",
+      "\tadd x10, x10, #8",
+      "\tstr x0, [x9, x10]",
+      "\tadd x22, x22, #1",
+      ".Lstdin_a_done:",
+      "\tadrp x9, stdin_len",
+      "\tadd x9, x9, :lo12:stdin_len",
+      "\tstr x22, [x9]",
+      "\tadrp x9, stdin_words",
+      "\tadd x9, x9, :lo12:stdin_words",
+      "\tstr x22, [x9]",
+      "\tadrp x9, stdin_state",
+      "\tadd x9, x9, :lo12:stdin_state",
+      "\tmov x10, #1",
+      "\tstr x10, [x9]",
+      "\tmov x0, #1",
+      "\tb .Lstdin_a_ensure_ret",
+      ".Lstdin_a_failed:",
+      "\tadrp x9, stdin_state",
+      "\tadd x9, x9, :lo12:stdin_state",
+      "\tmov x10, #2",
+      "\tstr x10, [x9]",
+      "\tmov x0, #2",
+      ".Lstdin_a_ensure_ret:",
+      "\tldp x25, x26, [sp], #16",
+      "\tldp x23, x24, [sp], #16",
+      "\tldp x21, x22, [sp], #16",
+      "\tldp x29, x30, [sp], #16",
+      ".Lstdin_a_ensure_done:",
+      "\tret",
+      ".Lstdin_a_overflow:",
+      "\tmov x0, #98",
+      "\tmov x8, #93",
+      "\tsvc #0",
+    );
+  }
+  if (usedForce) {
+    lines.push(
+      "// force_cell: @ lowers a function address back",
+      "// to the function, and reads one word at a place",
+      "// (ask). Anything else is !_. Top cell in place.",
+      "force_cell:",
+      "\tldr x10, [x19, #8]",
+      "\tcmp x10, #9",
+      "\tb.eq .Lforce_a_lower",
+      "\tcmp x10, #10",
+      "\tb.eq .Lforce_a_place",
+      "\tstp xzr, xzr, [x19]",
+      "\tret",
+      ".Lforce_a_lower:",
+      "\tmov x10, #8",
+      "\tstr x10, [x19, #8]",
+      "\tret",
+      ".Lforce_a_place:",
+      "\tstp x29, x30, [sp, #-16]!",
+      "\tldr x0, [x19]",
+      "\tbl stdin_word",
+      "\tstp x0, x1, [x19]",
+      "\tldp x29, x30, [sp], #16",
+      "\tret",
+    );
+  }
   lines.push(
     "depth_overflow:",
     "\tmov x0, #99", "\tmov x8, #93", "\tsvc #0",
@@ -9740,6 +10004,17 @@ export function emitAarch64(
     "vstack_guard:",
     "\t.skip 32505856",
     "vstack_top:",
+    ...((usedForce || usedGet || usedSeq) ? [
+      "\t.align 4",
+      "stdin_state:",
+      "\t.skip 8",
+      "stdin_len:",
+      "\t.skip 8",
+      "stdin_words:",
+      "\t.skip 524296",
+      "stdin_bytes:",
+      "\t.skip 262160",
+    ] : []),
   );
   const c = counts([main, ...defs.values()]);
   return { text: lines.join("\n") + "\n", open, ...c };
