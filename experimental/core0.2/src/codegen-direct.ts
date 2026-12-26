@@ -90,8 +90,11 @@ export interface EmitResult {
  *  Cell bundle (RANGE/GET/REST/SLICE/GETONE/SPREAD/MAT
  *  through range_new/get_cell/rest_cell/slice_cell,
  *  with the range_crossed/next/count/store/term_at
- *  machinery the seq helpers' range seat also reads):
- *  40 of 58 words, the remaining 18 named-open. Only
+ *  machinery the seq helpers' range seat also reads)
+ *  and then the arith Cell bundle (DIV/MOD through
+ *  arith_cell codes 5/8, NEG through neg_cell, XORVAL
+ *  through xorval_cell): 44 of 58 words, the remaining
+ *  14 named-open. Only
  *  the place seat (GET/PGET of a place) still refuses
  *  by name at runtime until the io bundle lands its
  *  stdin machinery. */
@@ -125,14 +128,14 @@ const lower = (
  *  emit end to end yet, or null when it lowers today.
  *  The driver consumes this so `--direct --target wasm`
  *  can never silently produce x64 ELF bytes. AArch64 has
- *  a partial emitter (emitAarch64, 40/58 words) but no
+ *  a partial emitter (emitAarch64, 44/58 words) but no
  *  direct ELF assembly in the driver yet, so the driver
  *  route stays a named refusal until that lands. */
 export function snirDirectTargetOpen(target: string): string | null {
   if (target === "x64") return null;
   if (target === "aarch64") {
     return "SNIR direct aarch64 emitter is partial " +
-      "(40/58 words, Cell seats named-open) and driver " +
+      "(44/58 words, Cell seats named-open) and driver " +
       "ELF assembly has not landed (named-open, order " +
       `${SNIR_TARGET_ORDER.join(" -> ")})`;
   }
@@ -156,6 +159,11 @@ const cellSeq = lower("cell", "cell", "cell");
 // reads the same machinery. Only the place seat still
 // refuses by name until the io bundle.
 const cellRange = lower("cell", "cell", "cell");
+// The arith bundle landed after range, same day: DIV/MOD
+// through arith_cell (codes 5/8; the Cell seats of the
+// typed arithmetic words stay named-open there), NEG and
+// XORVAL through their same-named helpers.
+const cellArith = lower("cell", "cell", "cell");
 // The AArch64 first bundle mirrors the x64 inline stack
 // words and control words, and takes the typed Int path
 // of the arithmetic/comparison words; their Cell seats
@@ -172,9 +180,9 @@ export const SNIR_LOWERING: Record<string, SnirLowering> = {
   HEAD: cellSeq, TAIL: cellSeq, EMPTY: cellSeq,
   BOUNDARY: cellSeq,
   ADD: typedBoth, SUB: typedBoth, MUL: typedBoth,
-  DIV: cellBoth, MOD: cellBoth,
+  DIV: cellArith, MOD: cellArith,
   LT: typedBoth, LE: typedBoth, EQ: typedBoth, DEQ: typedBoth,
-  NEG: cellBoth, PRESENT: inlineX64, GET: cellRange,
+  NEG: cellArith, PRESENT: inlineX64, GET: cellRange,
   GETFIELD: cellSeq, PGET: cellSeq, RANGE: cellRange,
   SLICE: cellRange, GETONE: cellRange, SPREAD: cellRange,
   REST: cellRange, MAT: cellRange,
@@ -185,14 +193,15 @@ export const SNIR_LOWERING: Record<string, SnirLowering> = {
   MAPAPPLY: cellBoth, ADDR: cellBoth, FORCE: cellBoth,
   SITE: cellBoth, ISFN: cellBoth, CHECKFN: cellBoth,
   FOLDOP: cellBoth, PFCMP: cellBoth, ROWSTEP: cellBoth,
-  ROWFINISH: cellBoth, XORVAL: cellBoth, PRODUCT: cellBoth,
+  ROWFINISH: cellBoth, XORVAL: cellArith, PRODUCT: cellBoth,
   RET: controlBoth, HALT: controlBoth,
 };
 
-/** Mutual relation of the 35 Cell-helper words (18 still
+/** Mutual relation of the 35 Cell-helper words (14 still
  *  named-open on AArch64; the arena bundle of 4, the
- *  seq bundle of 6 and the range bundle of 7 landed
- *  there 2026-12-26, measured):
+ *  seq bundle of 6, the range bundle of 7 and the
+ *  arith bundle of 4 landed there 2026-12-26,
+ *  measured):
  *  every one lowers on
  *  both x64 and LLVM through a Cell helper of the same
  *  name, with the same discriminator argument where one
@@ -5321,9 +5330,11 @@ stdin_bytes:
 // MAT through range_new/get_cell/rest_cell/slice_cell
 // plus the range_crossed/next/count/store/term_at
 // machinery (which the seq helpers' range seat reads
-// too), all generated from the same relation rows as
-// x64 (same object layout, same index arithmetic; a !_
-// struct field drops out, all !_ is !_). 40 of 58
+// too), and the arith Cell bundle DIV MOD NEG XORVAL
+// through arith_cell/neg_cell/xorval_cell, all
+// generated from the same relation rows as x64 (same
+// object layout, same index arithmetic; a !_ struct
+// field drops out, all !_ is !_). 44 of 58
 // words. Every other word, and the Cell/Float seat of
 // a typed word, is a named refusal: an open entry plus
 // exit 97 at runtime, never a silent wrong value. Only
@@ -5387,6 +5398,9 @@ export function emitAarch64(
   let usedRangeNew = false;
   let usedGet = false;
   let usedRest = false;
+  let usedArithCell = false;
+  let usedNeg = false;
+  let usedXorval = false;
   const emitStream = (
     stream: Annotated[], prefix: string, isDef: boolean,
   ): void => {
@@ -5456,6 +5470,22 @@ export function emitAarch64(
           const mode = op === "SLICE" ? 0 :
             op === "GETONE" ? 1 : op === "SPREAD" ? 2 : 3;
           lines.push(`\tmov x0, #${mode}`, "\tbl slice_cell");
+        }
+      } else if (op === "DIV" || op === "MOD" ||
+                 op === "NEG" || op === "XORVAL") {
+        // Arith bundle: same helper and discriminator
+        // as the x64/LLVM relation row. No arena: these
+        // helpers read and write the stack cells only.
+        if (op === "DIV" || op === "MOD") {
+          usedArithCell = true;
+          lines.push(`\tmov x0, #${op === "DIV" ? 5 : 8}`,
+            "\tbl arith_cell");
+        } else if (op === "NEG") {
+          usedNeg = true;
+          lines.push("\tbl neg_cell");
+        } else {
+          usedXorval = true;
+          lines.push("\tbl xorval_cell");
         }
       } else if (op === "DUP") {
         lines.push("\tldp x9, x10, [x19]", "\tsub x19, x19, #16",
@@ -7216,6 +7246,264 @@ export function emitAarch64(
       "\t.text",
     );
   }
+  if (usedArithCell) lines.push(
+    "// arith_cell: x0 = code (5 div, 8 mod; the Cell",
+    "// seats of the typed arithmetic words stay",
+    "// named-open on AArch64, so no other code is",
+    "// generated here and any other code refuses by",
+    "// name, exit 97). Pop b, a; push result. The",
+    "// surviving-side law holds: a !_ side leaves the",
+    "// other standing, a function/address side leaves",
+    "// the other standing unless both are, /0 is !_,",
+    "// INT_MIN/-1 is !_ for div and 0 for mod, a",
+    "// non-numeric seat is !_, and a Float result that",
+    "// is not finite is !_ (same reading as x64).",
+    "arith_cell:",
+    "\tcmp x0, #5",
+    "\tb.eq .Larith_a_code_ok",
+    "\tcmp x0, #8",
+    "\tb.ne .Larith_a_refuse",
+    ".Larith_a_code_ok:",
+    "\tmov x13, x0",
+    "\tldp x9, x10, [x19]",
+    "\tldp x11, x12, [x19, #16]",
+    "\tadd x19, x19, #16",
+    "\tcbz x12, .Larith_a_b_stands",
+    "\tcbz x10, .Larith_a_a_stands",
+    "\tcmp x12, #8",
+    "\tb.eq .Larith_a_fn_a",
+    "\tcmp x12, #9",
+    "\tb.eq .Larith_a_fn_a",
+    "\tcmp x10, #8",
+    "\tb.eq .Larith_a_a_stands",
+    "\tcmp x10, #9",
+    "\tb.eq .Larith_a_a_stands",
+    "\tcmp x12, #1",
+    "\tb.eq .Larith_a_a_num",
+    "\tcmp x12, #3",
+    "\tb.eq .Larith_a_a_num",
+    "\tcmp x12, #5",
+    "\tb.ne .Larith_a_void",
+    ".Larith_a_a_num:",
+    "\tcmp x10, #1",
+    "\tb.eq .Larith_a_numeric",
+    "\tcmp x10, #3",
+    "\tb.eq .Larith_a_numeric",
+    "\tcmp x10, #5",
+    "\tb.ne .Larith_a_void",
+    ".Larith_a_numeric:",
+    "\tcmp x12, #3",
+    "\tb.eq .Larith_a_float",
+    "\tcmp x10, #3",
+    "\tb.eq .Larith_a_float",
+    "\tcbz x9, .Larith_a_void",
+    "\tcmp x9, #-1",
+    "\tb.ne .Larith_a_dodiv",
+    "\tmov x14, #1",
+    "\tlsl x14, x14, #63",
+    "\tcmp x11, x14",
+    "\tb.ne .Larith_a_dodiv",
+    "\tcmp x13, #8",
+    "\tb.ne .Larith_a_void",
+    "\tmov x14, #0",
+    "\tb .Larith_a_int_result",
+    ".Larith_a_dodiv:",
+    "\tsdiv x14, x11, x9",
+    "\tcmp x13, #8",
+    "\tb.ne .Larith_a_int_result",
+    "\tmsub x14, x14, x9, x11",
+    ".Larith_a_int_result:",
+    "\tmov x15, #1",
+    "\tb .Larith_a_done",
+    ".Larith_a_float:",
+    "\tcmp x12, #3",
+    "\tb.eq .Larith_a_fa_bits",
+    "\tscvtf d0, x11",
+    "\tb .Larith_a_fb",
+    ".Larith_a_fa_bits:",
+    "\tfmov d0, x11",
+    ".Larith_a_fb:",
+    "\tcmp x10, #3",
+    "\tb.eq .Larith_a_fb_bits",
+    "\tscvtf d1, x9",
+    "\tb .Larith_a_fop",
+    ".Larith_a_fb_bits:",
+    "\tfmov d1, x9",
+    ".Larith_a_fop:",
+    "\tfcmp d1, #0.0",
+    "\tb.eq .Larith_a_void",
+    "\tcmp x13, #8",
+    "\tb.eq .Larith_a_fmod",
+    "\tfdiv d0, d0, d1",
+    "\tb .Larith_a_fresult",
+    ".Larith_a_fmod:",
+    "// Exact remainder (the x64 fprem / LLVM frem",
+    "// reading): a non-finite a or a NaN b is !_, an",
+    "// infinite b leaves a standing, |a| < |b| leaves",
+    "// a standing. Otherwise subtract b scaled by a",
+    "// power of two to just under |r| -- each",
+    "// subtraction is exact, so the loop lands on the",
+    "// exact remainder with a's sign.",
+    "\tfmov x14, d0",
+    "\tlsr x15, x14, #52",
+    "\tand x15, x15, #2047",
+    "\tcmp x15, #2047",
+    "\tb.eq .Larith_a_void",
+    "\tfmov x14, d1",
+    "\tlsr x15, x14, #52",
+    "\tand x15, x15, #2047",
+    "\tcmp x15, #2047",
+    "\tb.ne .Larith_a_fmod_finite_b",
+    "\tlsl x15, x14, #12",
+    "\tcbnz x15, .Larith_a_void",
+    "\tb .Larith_a_fresult",
+    ".Larith_a_fmod_finite_b:",
+    "\tfabs d2, d0",
+    "\tfabs d3, d1",
+    "\tfcmp d2, d3",
+    "\tb.lo .Larith_a_fresult",
+    "\tfmov x16, d1",
+    "\tlsr x15, x16, #52",
+    "\tand x15, x15, #2047",
+    "\tcbnz x15, .Larith_a_fmod_loop",
+    "// A subnormal b: normalize it by 2^64 (exact) so",
+    "// its mantissa can be re-exponented below.",
+    "\tmov x15, #1087",
+    "\tlsl x15, x15, #52",
+    "\tfmov d5, x15",
+    "\tfmul d5, d1, d5",
+    "\tfmov x16, d5",
+    ".Larith_a_fmod_loop:",
+    "\tfabs d2, d0",
+    "\tfabs d3, d1",
+    "\tfcmp d2, d3",
+    "\tb.lo .Larith_a_fresult",
+    "\tfmov x14, d0",
+    "\tlsr x15, x14, #52",
+    "\tand x15, x15, #2047",
+    "\tcbz x15, .Larith_a_fmod_subnormal_r",
+    "\tmov x17, #1",
+    "\tlsl x17, x17, #63",
+    "\tand x17, x14, x17",
+    "\tlsl x15, x15, #52",
+    "\torr x17, x17, x15",
+    "\tmov x15, #1",
+    "\tlsl x15, x15, #52",
+    "\tsub x15, x15, #1",
+    "\tand x15, x16, x15",
+    "\torr x17, x17, x15",
+    "\tfmov d4, x17",
+    "\tfabs d2, d0",
+    "\tfabs d3, d4",
+    "\tfcmp d3, d2",
+    "\tb.ls .Larith_a_fmod_sub",
+    "\tmov x15, #1",
+    "\tlsl x15, x15, #52",
+    "\tsub x17, x17, x15",
+    "\tfmov d4, x17",
+    "\tb .Larith_a_fmod_sub",
+    ".Larith_a_fmod_subnormal_r:",
+    "// Both subnormal: subtract b itself, signed as r.",
+    "\tfmov x17, d1",
+    "\tmov x15, #1",
+    "\tlsl x15, x15, #63",
+    "\tbic x17, x17, x15",
+    "\tand x14, x14, x15",
+    "\torr x17, x17, x14",
+    "\tfmov d4, x17",
+    ".Larith_a_fmod_sub:",
+    "\tfsub d0, d0, d4",
+    "\tb .Larith_a_fmod_loop",
+    ".Larith_a_fresult:",
+    "\tfmov x14, d0",
+    "\tlsr x15, x14, #52",
+    "\tand x15, x15, #2047",
+    "\tcmp x15, #2047",
+    "\tb.eq .Larith_a_void",
+    "\tmov x15, #3",
+    "\tb .Larith_a_done",
+    ".Larith_a_fn_a:",
+    "\tcmp x10, #8",
+    "\tb.eq .Larith_a_void",
+    "\tcmp x10, #9",
+    "\tb.eq .Larith_a_void",
+    ".Larith_a_b_stands:",
+    "\tmov x14, x9",
+    "\tmov x15, x10",
+    "\tb .Larith_a_done",
+    ".Larith_a_a_stands:",
+    "\tmov x14, x11",
+    "\tmov x15, x12",
+    "\tb .Larith_a_done",
+    ".Larith_a_void:",
+    "\tmov x14, #0",
+    "\tmov x15, #0",
+    ".Larith_a_done:",
+    "\tstp x14, x15, [x19]",
+    "\tret",
+    ".Larith_a_refuse:",
+    "\tmov x0, #97", "\tmov x8, #93", "\tsvc #0",
+  );
+  if (usedNeg) lines.push(
+    "// neg_cell: top cell in place. Int/Char negate",
+    "// to Int, Float flips its sign bit, anything",
+    "// else is !_ (same reading as x64).",
+    "neg_cell:",
+    "\tldp x9, x10, [x19]",
+    "\tcmp x10, #1",
+    "\tb.eq .Lneg_a_int",
+    "\tcmp x10, #5",
+    "\tb.eq .Lneg_a_char",
+    "\tcmp x10, #3",
+    "\tb.eq .Lneg_a_float",
+    "\tstp xzr, xzr, [x19]",
+    "\tret",
+    ".Lneg_a_int:",
+    "\tneg x9, x9",
+    "\tstp x9, x10, [x19]",
+    "\tret",
+    ".Lneg_a_char:",
+    "\tneg x9, x9",
+    "\tmov x10, #1",
+    "\tstp x9, x10, [x19]",
+    "\tret",
+    ".Lneg_a_float:",
+    "\tmov x11, #1",
+    "\tlsl x11, x11, #63",
+    "\teor x9, x9, x11",
+    "\tstp x9, x10, [x19]",
+    "\tret",
+  );
+  if (usedXorval) lines.push(
+    "// xorval_cell: stack l, r -> exactly one value",
+    "// side stands. A !_ side leaves the other, a",
+    "// function side leaves the other unless both are",
+    "// functions, two present values are !_ (same",
+    "// reading as x64).",
+    "xorval_cell:",
+    "\tldp x9, x10, [x19]",
+    "\tldp x11, x12, [x19, #16]",
+    "\tadd x19, x19, #16",
+    "\tcbz x12, .Lxor_a_r_stands",
+    "\tcbz x10, .Lxor_a_l_stands",
+    "\tcmp x12, #8",
+    "\tb.eq .Lxor_a_l_fn",
+    "\tcmp x10, #8",
+    "\tb.eq .Lxor_a_l_stands",
+    "\tb .Lxor_a_void",
+    ".Lxor_a_l_fn:",
+    "\tcmp x10, #8",
+    "\tb.eq .Lxor_a_void",
+    ".Lxor_a_r_stands:",
+    "\tstp x9, x10, [x19]",
+    "\tret",
+    ".Lxor_a_l_stands:",
+    "\tstp x11, x12, [x19]",
+    "\tret",
+    ".Lxor_a_void:",
+    "\tstp xzr, xzr, [x19]",
+    "\tret",
+  );
   lines.push(
     "depth_overflow:",
     "\tmov x0, #99", "\tmov x8, #93", "\tsvc #0",

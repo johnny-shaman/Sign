@@ -147,7 +147,7 @@ test("codegen-direct: lowering table covers the whole word set", () => {
   // DIV/MOD are Cell-only today; ADD is typed-or-cell.
   // The table names that instead of implying it.
   assert.deepEqual(SNIR_LOWERING['DIV'], {
-    x64: "cell", llvm: "cell", aarch64: "named-open",
+    x64: "cell", llvm: "cell", aarch64: "cell",
     riscv64: "named-open", wasm: "named-open",
   });
   assert.deepEqual(SNIR_LOWERING['MOD'], SNIR_LOWERING['DIV']);
@@ -160,18 +160,18 @@ test("codegen-direct: lowering table covers the whole word set", () => {
   });
   // Target order and named absence: x64 is the reference
   // (58/58 words lower), AArch64 lowers its first bundle
-  // plus the arena, seq and range Cell bundles
-  // (40/58, 18 named-open),
+  // plus the arena, seq, range and arith Cell bundles
+  // (44/58, 14 named-open),
   // RISC-V/WASM are named-open on every word, never a
   // silent x64 fallback.
   assert.deepEqual(SNIR_TARGET_ORDER,
     ["x64", "aarch64", "riscv64", "wasm"]);
   assert.equal(Object.values(SNIR_LOWERING)
-    .filter((r) => r.aarch64 === "named-open").length, 18);
+    .filter((r) => r.aarch64 === "named-open").length, 14);
   assert.equal(Object.values(SNIR_LOWERING)
-    .filter((r) => r.aarch64 !== "named-open").length, 40);
+    .filter((r) => r.aarch64 !== "named-open").length, 44);
   assert.match(snirDirectTargetOpen("aarch64") ?? "",
-    /partial \(40\/58 words/);
+    /partial \(44\/58 words/);
   for (const t of ["riscv64", "wasm"] as const) {
     assert.equal(Object.values(SNIR_LOWERING)
       .filter((r) => r[t] === "named-open").length, 58, t);
@@ -215,15 +215,15 @@ test("codegen-direct: lowering table covers the whole word set", () => {
   // x64 and LLVM really calls the named helper (sliced
   // before the runtime bodies, so the definition alone
   // cannot satisfy this). The arena bundle (4 words),
-  // seq bundle (6 words) and range bundle (7 words)
-  // have landed on AArch64 through the same helpers;
-  // for the 18 still open,
+  // seq bundle (6 words), range bundle (7 words) and
+  // arith bundle (4 words) have landed on AArch64
+  // through the same helpers; for the 14 still open,
   // AArch64's refusal names the
   // relation and bundle that close the seat.
-  const open18 = SNIR_WORD_NAMES
+  const open14 = SNIR_WORD_NAMES
     .filter((op) => SNIR_LOWERING[op]?.aarch64 === "named-open");
-  assert.equal(open18.length, 18);
-  assert.ok(open18.every((op) => op in SNIR_CELL_RELATION));
+  assert.equal(open14.length, 14);
+  assert.ok(open14.every((op) => op in SNIR_CELL_RELATION));
   const cell35 = Object.keys(SNIR_CELL_RELATION);
   assert.equal(cell35.length, 35);
   assert.equal(new Set(Object.values(SNIR_CELL_RELATION)
@@ -252,7 +252,7 @@ test("codegen-direct: lowering table covers the whole word set", () => {
     assert.ok(llvmMain.includes(`@${rel.helper}(`),
       `${op}: llvm main calls ${rel.helper}`);
     if (rel.bundle === "arena" || rel.bundle === "seq" ||
-        rel.bundle === "range") {
+        rel.bundle === "range" || rel.bundle === "arith") {
       // Landed: AArch64 main calls the same helper and
       // carries no refusal for the word.
       assert.equal(SNIR_LOWERING[op]?.aarch64, "cell", op);
@@ -485,6 +485,78 @@ test("codegen-direct: aarch64 first bundle runs fib, refuses Cell seat by name",
       .some((o) => o.startsWith("aarch64:")), tag);
     return build(p, new Map(), tag);
   });
+  // Arith bundle shapes, read through HALT's exit
+  // code: int div/mod (truncation, /0, INT_MIN/-1),
+  // the surviving side beside !_, a non-numeric seat,
+  // Char seats answering Int, Float seats (present
+  // and void readings: /0, overflow to non-finite,
+  // exact-remainder loop incl. subnormal and huge
+  // ratio, infinite divisor), NEG of Int/Char/Float/
+  // void/vessel, and XORVAL's exactly-one-side law.
+  const flit = (n: number): Word => ["FLIT", n];
+  const arithShapes: [string, Word[], number][] = [
+    ["div", [lit(7), lit(2), ["DIV"], ["HALT"]], 3],
+    ["div-neg", [lit(-7), lit(2), ["DIV"], ["NEG"], ["HALT"]], 3],
+    ["div-neg-b", [lit(7), lit(-2), ["DIV"], ["NEG"], ["HALT"]], 3],
+    ["mod", [lit(7), lit(2), ["MOD"], ["HALT"]], 1],
+    ["mod-neg", [lit(-7), lit(2), ["MOD"], ["NEG"], ["HALT"]], 1],
+    ["mod-neg-b", [lit(7), lit(-2), ["MOD"], ["HALT"]], 1],
+    ["div-zero", [lit(7), lit(0), ["DIV"],
+      ["PRESENT"], ["HALT"]], 0],
+    ["mod-zero", [lit(7), lit(0), ["MOD"],
+      ["PRESENT"], ["HALT"]], 0],
+    ["div-intmin", [lit(-9223372036854775808), lit(-1),
+      ["DIV"], ["PRESENT"], ["HALT"]], 0],
+    ["mod-intmin", [lit(-9223372036854775808), lit(-1),
+      ["MOD"], ["PRESENT"], ["HALT"]], 1],
+    ["div-void-a", [["VOID"], lit(7), ["DIV"], ["HALT"]], 7],
+    ["div-void-b", [lit(7), ["VOID"], ["DIV"], ["HALT"]], 7],
+    ["mod-void-both", [["VOID"], ["VOID"], ["MOD"],
+      ["PRESENT"], ["HALT"]], 0],
+    ["div-list", [...list(1), lit(2), ["DIV"],
+      ["PRESENT"], ["HALT"]], 0],
+    ["div-char", [["CLIT", 97], lit(2), ["DIV"], ["HALT"]], 48],
+    ["mod-char", [["CLIT", 97], lit(2), ["MOD"], ["HALT"]], 1],
+    ["div-float", [flit(7), flit(2), ["DIV"],
+      ["PRESENT"], ["HALT"]], 1],
+    ["div-float-zero", [flit(7), flit(0), ["DIV"],
+      ["PRESENT"], ["HALT"]], 0],
+    ["div-float-overflow", [flit(1e308), flit(1e-308), ["DIV"],
+      ["PRESENT"], ["HALT"]], 0],
+    ["div-mixed", [lit(7), flit(2), ["DIV"],
+      ["PRESENT"], ["HALT"]], 1],
+    ["mod-float", [flit(5.5), flit(2), ["MOD"],
+      ["PRESENT"], ["HALT"]], 1],
+    ["mod-float-neg", [flit(-5.5), flit(2), ["MOD"],
+      ["PRESENT"], ["HALT"]], 1],
+    ["mod-float-inf-b", [flit(5.5), flit(Infinity), ["MOD"],
+      ["PRESENT"], ["HALT"]], 1],
+    ["mod-float-inf-a", [flit(Infinity), flit(2), ["MOD"],
+      ["PRESENT"], ["HALT"]], 0],
+    ["mod-float-huge-ratio", [flit(1e308), flit(1e-308), ["MOD"],
+      ["PRESENT"], ["HALT"]], 1],
+    ["mod-float-subnormal-b", [flit(1), flit(5e-324), ["MOD"],
+      ["PRESENT"], ["HALT"]], 1],
+    ["mod-float-subnormal-both", [flit(1e-320), flit(5e-324),
+      ["MOD"], ["PRESENT"], ["HALT"]], 1],
+    ["neg-int", [lit(-7), ["NEG"], ["HALT"]], 7],
+    ["neg-char", [["CLIT", 97], ["NEG"], ["NEG"], ["HALT"]], 97],
+    ["neg-float", [flit(1.5), ["NEG"], ["PRESENT"], ["HALT"]], 1],
+    ["neg-void", [["VOID"], ["NEG"], ["PRESENT"], ["HALT"]], 0],
+    ["neg-list", [...list(1), ["NEG"], ["PRESENT"], ["HALT"]], 0],
+    ["xor-l", [lit(7), ["VOID"], ["XORVAL"], ["HALT"]], 7],
+    ["xor-r", [["VOID"], lit(7), ["XORVAL"], ["HALT"]], 7],
+    ["xor-both", [lit(7), lit(8), ["XORVAL"],
+      ["PRESENT"], ["HALT"]], 0],
+    ["xor-neither", [["VOID"], ["VOID"], ["XORVAL"],
+      ["PRESENT"], ["HALT"]], 0],
+  ];
+  const arithBins = arithShapes.map(([tag, words]) => {
+    const p: ForthProgram = { defs: new Map(), words };
+    assert.ok(!emitAarch64(p, new Map()).open
+      .some((o) => o.startsWith("aarch64:")), tag);
+    return build(p, new Map(), tag);
+  });
   // Only the needed bodies are emitted: fib carries no
   // arena/seq body, a seq-only program carries alloc
   // and head_cell but no list_new/struct_new, and an
@@ -511,6 +583,18 @@ test("codegen-direct: aarch64 first bundle runs fib, refuses Cell seat by name",
   assert.ok(!rangeOnly.includes("head_cell:"));
   assert.ok(!rangeOnly.includes("get_cell:"));
   assert.ok(!rangeOnly.includes("rest_cell:"));
+  const arithOnly = emitAarch64({ defs: new Map(), words: [
+    ["LIT", 7], ["LIT", 2], ["DIV"], ["HALT"]] },
+    new Map()).text;
+  assert.ok(arithOnly.includes("arith_cell:"));
+  assert.ok(!arithOnly.includes("neg_cell:"));
+  assert.ok(!arithOnly.includes("xorval_cell:"));
+  assert.ok(!arithOnly.includes("alloc:"));
+  const negOnly = emitAarch64({ defs: new Map(), words: [
+    ["LIT", 7], ["NEG"], ["HALT"]] }, new Map()).text;
+  assert.ok(negOnly.includes("neg_cell:"));
+  assert.ok(!negOnly.includes("arith_cell:"));
+  assert.ok(!negOnly.includes("alloc:"));
   console.log(`codegen-direct aarch64 bytes: fib10=${statSync(fibBin).size}`);
   const qemu = ["qemu-aarch64", "qemu-aarch64-static"]
     .find((c) => have(c));
@@ -530,6 +614,10 @@ test("codegen-direct: aarch64 first bundle runs fib, refuses Cell seat by name",
   });
   rangeShapes.forEach(([tag, , want], i) => {
     assert.equal(spawnSync(qemu, [rangeBins[i] as string]).status,
+      want, tag);
+  });
+  arithShapes.forEach(([tag, , want], i) => {
+    assert.equal(spawnSync(qemu, [arithBins[i] as string]).status,
       want, tag);
   });
 });
