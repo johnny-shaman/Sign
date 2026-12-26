@@ -67,9 +67,6 @@ llCat6 : [~a] [~b] [~c] [~d] [~e] [~f] ?
 llCat7 : [~a] [~b] [~c] [~d] [~e] [~f] [~g] ?
 	a b c d e f g
 
-llCat8 : [~a] [~b] [~c] [~d] [~e] [~f] [~g] [~h] ?
-	a b c d e f g h
-
 llCat9 : [~a] [~b] [~c] [~d] [~e] [~f] [~g] [~h] [~i] ?
 	a b c d e f g h i
 
