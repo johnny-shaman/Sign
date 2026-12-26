@@ -84,8 +84,14 @@ export interface EmitResult {
  *  its first bundle 2026-12-26 (inline stack words, typed
  *  Int arithmetic/comparison, control) and the arena
  *  Cell bundle the same day (NIL/LIST/STRMAKE/STRUCT
- *  through alloc/list_new/struct_new): 27 of 58 words,
- *  the remaining 31 named-open. */
+ *  through alloc/list_new/struct_new) and then the seq
+ *  Cell bundle (HEAD/TAIL/EMPTY/BOUNDARY/GETFIELD/PGET
+ *  through the same-named helpers): 33 of 58 words, the
+ *  remaining 25 named-open. The seq helpers' range seat
+ *  (and PGET's place seat) still refuse by name at
+ *  runtime until the range/io bundles land their
+ *  machinery; no range object can be built on AArch64
+ *  before then. */
 export type SnirLoweringRoute = "inline" | "typed" |
   "typed-or-cell" | "typed-or-cell-control" | "cell" |
   "control" | "named-open";
@@ -116,14 +122,14 @@ const lower = (
  *  emit end to end yet, or null when it lowers today.
  *  The driver consumes this so `--direct --target wasm`
  *  can never silently produce x64 ELF bytes. AArch64 has
- *  a partial emitter (emitAarch64, 27/58 words) but no
+ *  a partial emitter (emitAarch64, 33/58 words) but no
  *  direct ELF assembly in the driver yet, so the driver
  *  route stays a named refusal until that lands. */
 export function snirDirectTargetOpen(target: string): string | null {
   if (target === "x64") return null;
   if (target === "aarch64") {
     return "SNIR direct aarch64 emitter is partial " +
-      "(27/58 words, Cell seats named-open) and driver " +
+      "(33/58 words, Cell seats named-open) and driver " +
       "ELF assembly has not landed (named-open, order " +
       `${SNIR_TARGET_ORDER.join(" -> ")})`;
   }
@@ -138,6 +144,10 @@ const cellBoth = lower("cell", "cell");
 // The arena bundle landed on AArch64 2026-12-26: its
 // four words take the same Cell helper route there.
 const cellArena = lower("cell", "cell", "cell");
+// The seq bundle landed next, same day: sequence read
+// through the same-named helpers. Their range seat
+// refuses by name until the range bundle lands.
+const cellSeq = lower("cell", "cell", "cell");
 // The AArch64 first bundle mirrors the x64 inline stack
 // words and control words, and takes the typed Int path
 // of the arithmetic/comparison words; their Cell seats
@@ -151,13 +161,13 @@ export const SNIR_LOWERING: Record<string, SnirLowering> = {
   LIST: cellArena, STRMAKE: cellArena, STRUCT: cellArena,
   DUP: inlineX64, SWAP: inlineX64, DROP: inlineX64,
   PICK: inlineX64, SLIDE: inlineX64,
-  HEAD: cellBoth, TAIL: cellBoth, EMPTY: cellBoth,
-  BOUNDARY: cellBoth,
+  HEAD: cellSeq, TAIL: cellSeq, EMPTY: cellSeq,
+  BOUNDARY: cellSeq,
   ADD: typedBoth, SUB: typedBoth, MUL: typedBoth,
   DIV: cellBoth, MOD: cellBoth,
   LT: typedBoth, LE: typedBoth, EQ: typedBoth, DEQ: typedBoth,
   NEG: cellBoth, PRESENT: inlineX64, GET: cellBoth,
-  GETFIELD: cellBoth, PGET: cellBoth, RANGE: cellBoth,
+  GETFIELD: cellSeq, PGET: cellSeq, RANGE: cellBoth,
   SLICE: cellBoth, GETONE: cellBoth, SPREAD: cellBoth,
   REST: cellBoth, MAT: cellBoth,
   JMP: controlBoth, EMIT: cellBoth,
@@ -171,9 +181,10 @@ export const SNIR_LOWERING: Record<string, SnirLowering> = {
   RET: controlBoth, HALT: controlBoth,
 };
 
-/** Mutual relation of the 35 Cell-helper words (31 still
- *  named-open on AArch64; the arena bundle of 4 landed
- *  there 2026-12-26, measured): every one lowers on
+/** Mutual relation of the 35 Cell-helper words (25 still
+ *  named-open on AArch64; the arena bundle of 4 and the
+ *  seq bundle of 6 landed there 2026-12-26, measured):
+ *  every one lowers on
  *  both x64 and LLVM through a Cell helper of the same
  *  name, with the same discriminator argument where one
  *  exists (list tag, arith code, slice mode). The seat
@@ -5292,19 +5303,25 @@ stdin_bytes:
 // depth. Lowered today: the inline stack words (LIT FLIT
 // CLIT PLACE VOID DUP SWAP DROP PICK SLIDE PRESENT),
 // typed Int ADD SUB MUL LT LE EQ DEQ, control JMP JZ
-// CALL RET HALT, and the arena Cell bundle NIL LIST
-// STRMAKE STRUCT through alloc/list_new/struct_new
-// bodies generated from the same relation rows as x64
-// (same object layout, same index arithmetic; a !_
-// struct field drops out, all !_ is !_). 27 of 58 words.
-// Every other word, and the Cell/Float seat of a typed
-// word, is a named refusal: an open entry plus exit 97
-// at runtime, never a silent wrong value. The remaining
-// Cell bundles, EMIT and direct ELF assembly are later;
-// the driver route stays named-open until ELF assembly
+// CALL RET HALT, the arena Cell bundle NIL LIST
+// STRMAKE STRUCT through alloc/list_new/struct_new,
+// and the seq Cell bundle HEAD TAIL EMPTY BOUNDARY
+// GETFIELD PGET through head_cell/tail_cell/empty_cell/
+// boundary_cell/getfield_cell/pget_cell bodies generated
+// from the same relation rows as x64 (same object
+// layout, same index arithmetic; a !_ struct field
+// drops out, all !_ is !_). 33 of 58 words. Every other
+// word, and the Cell/Float seat of a typed word, is a
+// named refusal: an open entry plus exit 97 at runtime,
+// never a silent wrong value. The seq helpers' range
+// seat (and PGET's place seat) likewise exit 97 by name
+// until the range/io bundles land; no range object can
+// be built on AArch64 before then. The remaining Cell
+// bundles, EMIT and direct ELF assembly are later; the
+// driver route stays named-open until ELF assembly
 // lands, so this emitter's text is assembled by
 // clang/lld in tests today. Helper bodies and the arena
-// are emitted only when an arena word is used.
+// are emitted only when a word that needs them is used.
 export function emitAarch64(
   prog: ForthProgram,
   pins: Map<string, Pin>,
@@ -5350,7 +5367,10 @@ export function emitAarch64(
     lines.push(`\t// ${op} ${why}: named refusal at runtime`,
       "\tmov x0, #97", "\tmov x8, #93", "\tsvc #0");
   };
-  let usedArena = false;
+  let usedAlloc = false;
+  let usedListNew = false;
+  let usedStructNew = false;
+  let usedSeq = false;
   const emitStream = (
     stream: Annotated[], prefix: string, isDef: boolean,
   ): void => {
@@ -5375,15 +5395,28 @@ export function emitAarch64(
                op === "STRMAKE" || op === "STRUCT") {
         // Arena bundle: same helper and discriminator
         // as the x64/LLVM relation row.
-        usedArena = true;
+        usedAlloc = true;
         const n = op === "NIL" ? 0 : (arg as number);
         loadImm("x0", BigInt(n));
         if (op === "STRUCT") {
+          usedStructNew = true;
           lines.push("\tbl struct_new");
         } else {
+          usedListNew = true;
           lines.push(`\tmov x1, #${op === "STRMAKE" ? 4 : 2}`,
             "\tbl list_new");
         }
+      } else if (op === "HEAD" || op === "TAIL" ||
+                 op === "EMPTY" || op === "BOUNDARY" ||
+                 op === "GETFIELD" || op === "PGET") {
+        // Seq bundle: same helper and discriminator as
+        // the x64/LLVM relation row.
+        usedAlloc = true;
+        usedSeq = true;
+        if (op === "GETFIELD" || op === "PGET") {
+          loadImm("x0", BigInt(arg as number));
+        }
+        lines.push(`\tbl ${SNIR_CELL_RELATION[op]?.helper}`);
       } else if (op === "DUP") {
         lines.push("\tldp x9, x10, [x19]", "\tsub x19, x19, #16",
           "\tstp x9, x10, [x19]");
@@ -5479,13 +5512,14 @@ export function emitAarch64(
       ...vstackCheck);
     emitStream(stream, defLabel(name), true);
   }
-  if (usedArena) {
-    // Arena bundle bodies, generated from the same
+  if (usedAlloc) {
+    // Arena/seq bundle bodies, generated from the same
     // relation as x64: alloc bumps a 1GiB arena
     // (overflow exits 99), list_new pops n cells into
     // one vessel object [len, cells...], struct_new
     // pops n (id, value) pairs into pair objects,
-    // dropping !_ fields; all !_ is !_.
+    // dropping !_ fields; all !_ is !_. Only the bodies
+    // a used word needs are emitted.
     lines.push(
       "// alloc: x0 = bytes -> x0 = ptr (bump arena).",
       "alloc:",
@@ -5504,6 +5538,8 @@ export function emitAarch64(
       "\tret",
       "arena_oom:",
       "\tmov x0, #99", "\tmov x8, #93", "\tsvc #0",
+    );
+    if (usedListNew) lines.push(
       "// list_new: x0 = n, x1 = tag (2 list / 4 Str).",
       "// Pop n cells, push one vessel cell.",
       "list_new:",
@@ -5540,6 +5576,8 @@ export function emitAarch64(
       "\tldp x21, x22, [sp], #16",
       "\tldp x29, x30, [sp], #16",
       "\tret",
+    );
+    if (usedStructNew) lines.push(
       "// struct_new: x0 = n (field-id, value) pairs on",
       "// the stack, first pair deepest. A !_ field drops",
       "// out; all !_ is !_ (same reading as x64).",
@@ -5618,6 +5656,327 @@ export function emitAarch64(
       "\tldp x21, x22, [sp], #16",
       "\tldp x29, x30, [sp], #16",
       "\tret",
+    );
+    if (usedSeq) lines.push(
+      "// Seq bundle bodies: same object layout and index",
+      "// arithmetic as x64. The range seat (tag 7) and",
+      "// PGET's place seat (tag 10) refuse by name until",
+      "// the range/io bundles land their machinery.",
+      "// view_new: x0=len x1=base x2=offset x3=base tag.",
+      "view_new:",
+      "\tstp x29, x30, [sp, #-16]!",
+      "\tstp x21, x22, [sp, #-16]!",
+      "\tstp x23, x24, [sp, #-16]!",
+      "\tmov x21, x0",
+      "\tmov x22, x1",
+      "\tmov x23, x2",
+      "\tmov x24, x3",
+      "\tmov x0, #32",
+      "\tbl alloc",
+      "\tstp x21, x22, [x0]",
+      "\tstp x23, x24, [x0, #16]",
+      "\tldp x23, x24, [sp], #16",
+      "\tldp x21, x22, [sp], #16",
+      "\tldp x29, x30, [sp], #16",
+      "\tret",
+      "// head_cell: top cell in place.",
+      "head_cell:",
+      "\tldr x10, [x19, #8]",
+      "\tcmp x10, #11",
+      "\tb.eq .Lhead_a_view",
+      "\tcmp x10, #2",
+      "\tb.eq .Lhead_a_seq",
+      "\tcmp x10, #4",
+      "\tb.eq .Lhead_a_seq",
+      "\tcmp x10, #6",
+      "\tb.eq .Lhead_a_struct",
+      "\tcmp x10, #7",
+      "\tb.eq seq_range_open",
+      "\tb .Lhead_a_void",
+      ".Lhead_a_seq:",
+      "\tldr x9, [x19]",
+      "\tldr x11, [x9]",
+      "\tcbz x11, .Lhead_a_void",
+      "\tldp x11, x12, [x9, #16]",
+      "\tstp x11, x12, [x19]",
+      "\tret",
+      ".Lhead_a_view:",
+      "\tldr x9, [x19]",
+      "\tldr x11, [x9]",
+      "\tcbz x11, .Lhead_a_void",
+      "\tldr x11, [x9, #16]",
+      "\tlsl x11, x11, #4",
+      "\tldr x9, [x9, #8]",
+      "\tadd x9, x9, x11",
+      "\tldp x11, x12, [x9, #16]",
+      "\tstp x11, x12, [x19]",
+      "\tret",
+      ".Lhead_a_struct:",
+      "\tldr x9, [x19]",
+      "\tldr x11, [x9]",
+      "\tcbz x11, .Lhead_a_void",
+      "\tldr x9, [x9, #16]",
+      "\tldp x11, x12, [x9, #32]",
+      "\tstp x11, x12, [x19]",
+      "\tret",
+      ".Lhead_a_void:",
+      "\tstp xzr, xzr, [x19]",
+      "\tret",
+      "// tail_cell: top cell in place. A list/Str/view",
+      "// tail is a view (no copy); a struct tail copies",
+      "// the remaining pair cells; [] -> [].",
+      "tail_cell:",
+      "\tstp x29, x30, [sp, #-16]!",
+      "\tstp x21, x22, [sp, #-16]!",
+      "\tstp x23, x24, [sp, #-16]!",
+      "\tldp x21, x22, [x19]",
+      "\tcmp x22, #7",
+      "\tb.eq seq_range_open",
+      "\tcmp x22, #11",
+      "\tb.eq .Ltail_a_seq",
+      "\tcmp x22, #2",
+      "\tb.eq .Ltail_a_seq",
+      "\tcmp x22, #4",
+      "\tb.eq .Ltail_a_seq",
+      "\tcmp x22, #6",
+      "\tb.eq .Ltail_a_struct",
+      "\tstp xzr, xzr, [x19]",
+      "\tb .Ltail_a_ret",
+      ".Ltail_a_seq:",
+      "\tldr x23, [x21]",
+      "\tcmp x22, #11",
+      "\tb.ne .Ltail_a_btag",
+      "\tldr x24, [x21, #24]",
+      "\tb .Ltail_a_len",
+      ".Ltail_a_btag:",
+      "\tmov x24, x22",
+      ".Ltail_a_len:",
+      "\tcmp x23, #1",
+      "\tb.hi .Ltail_a_view",
+      "\tmov x0, #16",
+      "\tbl alloc",
+      "\tstr xzr, [x0]",
+      "\tstp x0, x24, [x19]",
+      "\tb .Ltail_a_ret",
+      ".Ltail_a_view:",
+      "\tsub x0, x23, #1",
+      "\tcmp x22, #11",
+      "\tb.ne .Ltail_a_plain",
+      "\tldr x1, [x21, #8]",
+      "\tldr x2, [x21, #16]",
+      "\tadd x2, x2, #1",
+      "\tb .Ltail_a_mkview",
+      ".Ltail_a_plain:",
+      "\tmov x1, x21",
+      "\tmov x2, #1",
+      ".Ltail_a_mkview:",
+      "\tmov x3, x24",
+      "\tbl view_new",
+      "\tmov x9, #11",
+      "\tstp x0, x9, [x19]",
+      "\tb .Ltail_a_ret",
+      ".Ltail_a_struct:",
+      "\tldr x23, [x21]",
+      "\tcbnz x23, .Ltail_a_scopy",
+      "\tmov x0, #16",
+      "\tbl alloc",
+      "\tstr xzr, [x0]",
+      "\tmov x9, #6",
+      "\tstp x0, x9, [x19]",
+      "\tb .Ltail_a_ret",
+      ".Ltail_a_scopy:",
+      "\tlsl x0, x23, #4",
+      "\tbl alloc",
+      "\tmov x24, x0",
+      "\tsub x9, x23, #1",
+      "\tstr x9, [x24]",
+      "\tmov x10, #0",
+      ".Ltail_a_sloop:",
+      "\tsub x9, x23, #1",
+      "\tcmp x10, x9",
+      "\tb.hs .Ltail_a_sdone",
+      "\tlsl x9, x10, #4",
+      "\tadd x11, x21, x9",
+      "\tldp x12, x13, [x11, #32]",
+      "\tadd x11, x24, x9",
+      "\tstp x12, x13, [x11, #16]",
+      "\tadd x10, x10, #1",
+      "\tb .Ltail_a_sloop",
+      ".Ltail_a_sdone:",
+      "\tmov x9, #6",
+      "\tstp x24, x9, [x19]",
+      ".Ltail_a_ret:",
+      "\tldp x23, x24, [sp], #16",
+      "\tldp x21, x22, [sp], #16",
+      "\tldp x29, x30, [sp], #16",
+      "\tret",
+      "// empty_cell: top cell in place -> Int 0/1.",
+      "empty_cell:",
+      "\tmov x9, #0",
+      "\tldr x10, [x19, #8]",
+      "\tcmp x10, #7",
+      "\tb.eq seq_range_open",
+      "\tcmp x10, #11",
+      "\tb.eq .Lempty_a_seq",
+      "\tcmp x10, #2",
+      "\tb.eq .Lempty_a_seq",
+      "\tcmp x10, #4",
+      "\tb.eq .Lempty_a_seq",
+      "\tcmp x10, #6",
+      "\tb.ne .Lempty_a_done",
+      ".Lempty_a_seq:",
+      "\tldr x11, [x19]",
+      "\tldr x11, [x11]",
+      "\tcbnz x11, .Lempty_a_done",
+      "\tmov x9, #1",
+      ".Lempty_a_done:",
+      "\tmov x10, #1",
+      "\tstp x9, x10, [x19]",
+      "\tret",
+      "// boundary_cell: top cell in place -> ||x||",
+      "// descriptor [length forward backward present]",
+      "// as a list vessel. !_ stays !_ (absent); a vessel",
+      "// reads its length word; a scalar/place is one",
+      "// present seat; a function/address has no proved",
+      "// descriptor and refuses (exit 99), as x64.",
+      "boundary_cell:",
+      "\tstp x29, x30, [sp, #-16]!",
+      "\tstp x21, x22, [sp, #-16]!",
+      "\tldr x10, [x19, #8]",
+      "\tcbz x10, .Lboundary_a_ret",
+      "\tcmp x10, #7",
+      "\tb.eq seq_range_open",
+      "\tcmp x10, #11",
+      "\tb.eq .Lboundary_a_seq",
+      "\tcmp x10, #2",
+      "\tb.eq .Lboundary_a_seq",
+      "\tcmp x10, #4",
+      "\tb.eq .Lboundary_a_seq",
+      "\tcmp x10, #6",
+      "\tb.eq .Lboundary_a_seq",
+      "\tcmp x10, #1",
+      "\tb.eq .Lboundary_a_one",
+      "\tcmp x10, #3",
+      "\tb.eq .Lboundary_a_one",
+      "\tcmp x10, #5",
+      "\tb.eq .Lboundary_a_one",
+      "\tcmp x10, #10",
+      "\tb.ne depth_overflow",
+      ".Lboundary_a_one:",
+      "\tmov x21, #1",
+      "\tb .Lboundary_a_make",
+      ".Lboundary_a_seq:",
+      "\tldr x9, [x19]",
+      "\tldr x21, [x9]",
+      ".Lboundary_a_make:",
+      "\tmov x0, #80",
+      "\tbl alloc",
+      "\tmov x9, #4",
+      "\tstr x9, [x0]",
+      "\tmov x9, #1",
+      "\tstp x21, x9, [x0, #16]",
+      "\tstp x9, x9, [x0, #32]",
+      "\tstp x9, x9, [x0, #48]",
+      "\tstp x9, x9, [x0, #64]",
+      "\tmov x9, #2",
+      "\tstp x0, x9, [x19]",
+      ".Lboundary_a_ret:",
+      "\tldp x21, x22, [sp], #16",
+      "\tldp x29, x30, [sp], #16",
+      "\tret",
+      "// getfield_cell: x0 = field id. Top cell in place.",
+      "getfield_cell:",
+      "\tldr x10, [x19, #8]",
+      "\tcmp x10, #6",
+      "\tb.ne .Lfield_a_void",
+      "\tldr x9, [x19]",
+      "\tldr x10, [x9]",
+      "\tmov x11, #0",
+      ".Lfield_a_loop:",
+      "\tcmp x11, x10",
+      "\tb.hs .Lfield_a_void",
+      "\tlsl x12, x11, #4",
+      "\tadd x12, x9, x12",
+      "\tldr x12, [x12, #16]",
+      "\tldr x13, [x12, #16]",
+      "\tcmp x13, x0",
+      "\tb.eq .Lfield_a_found",
+      "\tadd x11, x11, #1",
+      "\tb .Lfield_a_loop",
+      ".Lfield_a_found:",
+      "\tldp x11, x12, [x12, #32]",
+      "\tstp x11, x12, [x19]",
+      "\tret",
+      ".Lfield_a_void:",
+      "\tstp xzr, xzr, [x19]",
+      "\tret",
+      "// pget_cell: x0 = index<<20 | field id. Top cell",
+      "// in place: a structure binds by name, anything",
+      "// else by position (the get_cell reading, inlined;",
+      "// GET itself is the range bundle's word).",
+      "pget_cell:",
+      "\tldr x11, [x19, #8]",
+      "\tcmp x11, #6",
+      "\tb.ne .Lpget_a_pos",
+      "\tand x0, x0, #1048575",
+      "\tb getfield_cell",
+      ".Lpget_a_pos:",
+      "\tlsr x9, x0, #20",
+      "\tldr x10, [x19]",
+      "\tcmp x11, #7",
+      "\tb.eq seq_range_open",
+      "\tcmp x11, #10",
+      "\tb.eq seq_place_open",
+      "\tcmp x11, #11",
+      "\tb.eq .Lpget_a_view",
+      "\tcmp x11, #2",
+      "\tb.eq .Lpget_a_seq",
+      "\tcmp x11, #4",
+      "\tb.ne .Lpget_a_scalar",
+      ".Lpget_a_seq:",
+      "\tldr x12, [x10]",
+      "\tcmp x9, x12",
+      "\tb.hs .Lpget_a_void",
+      "\tlsl x9, x9, #4",
+      "\tadd x10, x10, x9",
+      "\tldp x11, x12, [x10, #16]",
+      "\tstp x11, x12, [x19]",
+      "\tret",
+      ".Lpget_a_view:",
+      "\tldr x12, [x10]",
+      "\tcmp x9, x12",
+      "\tb.hs .Lpget_a_void",
+      "\tldr x13, [x10, #16]",
+      "\tadd x9, x9, x13",
+      "\tlsl x9, x9, #4",
+      "\tldr x10, [x10, #8]",
+      "\tadd x10, x10, x9",
+      "\tldp x11, x12, [x10, #16]",
+      "\tstp x11, x12, [x19]",
+      "\tret",
+      ".Lpget_a_scalar:",
+      "\tcmp x11, #1",
+      "\tb.eq .Lpget_a_self",
+      "\tcmp x11, #3",
+      "\tb.eq .Lpget_a_self",
+      "\tcmp x11, #5",
+      "\tb.eq .Lpget_a_self",
+      "\tcmp x11, #9",
+      "\tb.ne .Lpget_a_void",
+      ".Lpget_a_self:",
+      "\tcbnz x9, .Lpget_a_void",
+      "\tret",
+      ".Lpget_a_void:",
+      "\tstp xzr, xzr, [x19]",
+      "\tret",
+      "// Named refusals for the seats the range/io",
+      "// bundles close: exit 97, never a silent value.",
+      "seq_range_open:",
+      "\tmov x0, #97", "\tmov x8, #93", "\tsvc #0",
+      "seq_place_open:",
+      "\tmov x0, #97", "\tmov x8, #93", "\tsvc #0",
+    );
+    lines.push(
       "\t.data",
       "\t.align 3",
       "heap_ptr:",
@@ -5630,7 +5989,7 @@ export function emitAarch64(
     "\tmov x0, #99", "\tmov x8, #93", "\tsvc #0",
     "\t.bss",
     "\t.align 4",
-    ...(usedArena ? [
+    ...(usedAlloc ? [
       "arena:",
       "\t.skip 1073741824",
       "arena_end:",

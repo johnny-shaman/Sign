@@ -160,17 +160,18 @@ test("codegen-direct: lowering table covers the whole word set", () => {
   });
   // Target order and named absence: x64 is the reference
   // (58/58 words lower), AArch64 lowers its first bundle
-  // plus the arena Cell bundle (27/58, 31 named-open),
+  // plus the arena and seq Cell bundles (33/58,
+  // 25 named-open),
   // RISC-V/WASM are named-open on every word, never a
   // silent x64 fallback.
   assert.deepEqual(SNIR_TARGET_ORDER,
     ["x64", "aarch64", "riscv64", "wasm"]);
   assert.equal(Object.values(SNIR_LOWERING)
-    .filter((r) => r.aarch64 === "named-open").length, 31);
+    .filter((r) => r.aarch64 === "named-open").length, 25);
   assert.equal(Object.values(SNIR_LOWERING)
-    .filter((r) => r.aarch64 !== "named-open").length, 27);
+    .filter((r) => r.aarch64 !== "named-open").length, 33);
   assert.match(snirDirectTargetOpen("aarch64") ?? "",
-    /partial \(27\/58 words/);
+    /partial \(33\/58 words/);
   for (const t of ["riscv64", "wasm"] as const) {
     assert.equal(Object.values(SNIR_LOWERING)
       .filter((r) => r[t] === "named-open").length, 58, t);
@@ -214,13 +215,14 @@ test("codegen-direct: lowering table covers the whole word set", () => {
   // x64 and LLVM really calls the named helper (sliced
   // before the runtime bodies, so the definition alone
   // cannot satisfy this). The arena bundle (4 words)
-  // has landed on AArch64 through the same helpers;
-  // for the 31 still open, AArch64's refusal names the
+  // and seq bundle (6 words) have landed on AArch64
+  // through the same helpers; for the 25 still open,
+  // AArch64's refusal names the
   // relation and bundle that close the seat.
-  const open31 = SNIR_WORD_NAMES
+  const open25 = SNIR_WORD_NAMES
     .filter((op) => SNIR_LOWERING[op]?.aarch64 === "named-open");
-  assert.equal(open31.length, 31);
-  assert.ok(open31.every((op) => op in SNIR_CELL_RELATION));
+  assert.equal(open25.length, 25);
+  assert.ok(open25.every((op) => op in SNIR_CELL_RELATION));
   const cell35 = Object.keys(SNIR_CELL_RELATION);
   assert.equal(cell35.length, 35);
   assert.equal(new Set(Object.values(SNIR_CELL_RELATION)
@@ -248,7 +250,7 @@ test("codegen-direct: lowering table covers the whole word set", () => {
       .split("define i32 @main()")[1] as string;
     assert.ok(llvmMain.includes(`@${rel.helper}(`),
       `${op}: llvm main calls ${rel.helper}`);
-    if (rel.bundle === "arena") {
+    if (rel.bundle === "arena" || rel.bundle === "seq") {
       // Landed: AArch64 main calls the same helper and
       // carries no refusal for the word.
       assert.equal(SNIR_LOWERING[op]?.aarch64, "cell", op);
@@ -335,6 +337,88 @@ test("codegen-direct: aarch64 first bundle runs fib, refuses Cell seat by name",
     assert.deepEqual(emitAarch64(p, new Map()).open, [], tag);
     return build(p, new Map(), tag);
   });
+  // Seq bundle shapes, read through HALT's exit code:
+  // element contents are observable now. HEAD/TAIL/
+  // EMPTY/BOUNDARY read list, Str, view and struct
+  // seats; GETFIELD binds by name; PGET binds a struct
+  // by name and anything else by position. The range
+  // seat refuses by name until the range bundle lands
+  // (no range object can be built here yet).
+  const lit = (n: number): Word => ["LIT", n];
+  const list = (...xs: number[]): Word[] =>
+    [...xs.map(lit), ["LIST", xs.length]];
+  const struct = (...pairs: [number, number][]): Word[] =>
+    [...pairs.flatMap(([id, v]) => [lit(id), lit(v)]),
+     ["STRUCT", pairs.length]];
+  const seqShapes: [string, Word[], number][] = [
+    ["head-list", [...list(10, 20), ["HEAD"], ["HALT"]], 10],
+    ["head-empty", [["NIL"], ["HEAD"], ["PRESENT"], ["HALT"]], 0],
+    ["head-struct", [...struct([1, 11], [2, 42]),
+      ["HEAD"], ["HALT"]], 11],
+    ["head-scalar", [lit(42), ["HEAD"], ["PRESENT"], ["HALT"]], 0],
+    ["head-str", [["CLIT", 97], ["CLIT", 98], ["STRMAKE", 2],
+      ["HEAD"], ["PRESENT"], ["HALT"]], 1],
+    ["tail-head", [...list(10, 20, 30),
+      ["TAIL"], ["HEAD"], ["HALT"]], 20],
+    ["tail-tail-head", [...list(10, 20, 30),
+      ["TAIL"], ["TAIL"], ["HEAD"], ["HALT"]], 30],
+    ["tail-singleton-empty", [...list(10),
+      ["TAIL"], ["EMPTY"], ["HALT"]], 1],
+    ["tail-nil-empty", [["NIL"], ["TAIL"], ["EMPTY"], ["HALT"]], 1],
+    ["tail-struct-head", [...struct([1, 11], [2, 42]),
+      ["TAIL"], ["HEAD"], ["HALT"]], 42],
+    ["tail-scalar", [lit(42), ["TAIL"], ["PRESENT"], ["HALT"]], 0],
+    ["empty-nil", [["NIL"], ["EMPTY"], ["HALT"]], 1],
+    ["empty-list", [...list(10), ["EMPTY"], ["HALT"]], 0],
+    ["empty-scalar", [lit(42), ["EMPTY"], ["HALT"]], 0],
+    ["empty-void", [["VOID"], ["EMPTY"], ["HALT"]], 0],
+    ["boundary-list", [...list(10, 20, 30),
+      ["BOUNDARY"], ["HEAD"], ["HALT"]], 3],
+    ["boundary-struct", [...struct([1, 11], [2, 42]),
+      ["BOUNDARY"], ["HEAD"], ["HALT"]], 2],
+    ["boundary-scalar", [lit(42), ["BOUNDARY"], ["HEAD"], ["HALT"]], 1],
+    ["boundary-empty", [["NIL"], ["BOUNDARY"], ["HEAD"], ["HALT"]], 0],
+    ["boundary-void", [["VOID"], ["BOUNDARY"],
+      ["PRESENT"], ["HALT"]], 0],
+    ["getfield", [...struct([1, 11], [2, 42]),
+      ["GETFIELD", 2], ["HALT"]], 42],
+    ["getfield-missing", [...struct([1, 11]),
+      ["GETFIELD", 2], ["PRESENT"], ["HALT"]], 0],
+    ["getfield-list", [...list(10, 20),
+      ["GETFIELD", 1], ["PRESENT"], ["HALT"]], 0],
+    ["pget-struct", [...struct([1, 11], [2, 42]),
+      ["PGET", 2], ["HALT"]], 42],
+    ["pget-list", [...list(10, 20, 30),
+      ["PGET", 1 << 20], ["HALT"]], 20],
+    ["pget-view", [...list(10, 20, 30), ["TAIL"],
+      ["PGET", 1 << 20], ["HALT"]], 30],
+    ["pget-scalar", [lit(42), ["PGET", 0], ["HALT"]], 42],
+    ["pget-oob", [...list(10, 20), ["PGET", 5 << 20],
+      ["PRESENT"], ["HALT"]], 0],
+  ];
+  const seqBins = seqShapes.map(([tag, words]) => {
+    const p: ForthProgram = { defs: new Map(), words };
+    assert.ok(!emitAarch64(p, new Map()).open
+      .some((o) => o.startsWith("aarch64:")), tag);
+    return build(p, new Map(), tag);
+  });
+  // Only the needed bodies are emitted: fib carries no
+  // arena/seq body, a seq-only program carries alloc
+  // and head_cell but no list_new/struct_new, and an
+  // arena-only program carries no seq body.
+  assert.ok(!a.text.includes("head_cell:"));
+  assert.ok(!a.text.includes("alloc:"));
+  const seqOnly = emitAarch64({ defs: new Map(), words: [
+    ["LIT", 42], ["HEAD"], ["HALT"]] }, new Map()).text;
+  assert.ok(seqOnly.includes("head_cell:"));
+  assert.ok(seqOnly.includes("alloc:"));
+  assert.ok(!seqOnly.includes("list_new:"));
+  assert.ok(!seqOnly.includes("struct_new:"));
+  const arenaOnly = emitAarch64({ defs: new Map(), words: [
+    ["NIL"], ["HALT"]] }, new Map()).text;
+  assert.ok(arenaOnly.includes("list_new:"));
+  assert.ok(!arenaOnly.includes("head_cell:"));
+  assert.ok(!arenaOnly.includes("struct_new:"));
   console.log(`codegen-direct aarch64 bytes: fib10=${statSync(fibBin).size}`);
   const qemu = ["qemu-aarch64", "qemu-aarch64-static"]
     .find((c) => have(c));
@@ -346,6 +430,10 @@ test("codegen-direct: aarch64 first bundle runs fib, refuses Cell seat by name",
   assert.equal(spawnSync(qemu, [survBin]).status, 97);
   arenaShapes.forEach(([tag, , want], i) => {
     assert.equal(spawnSync(qemu, [arenaBins[i] as string]).status,
+      want, tag);
+  });
+  seqShapes.forEach(([tag, , want], i) => {
+    assert.equal(spawnSync(qemu, [seqBins[i] as string]).status,
       want, tag);
   });
 });
