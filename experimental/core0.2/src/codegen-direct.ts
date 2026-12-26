@@ -82,8 +82,10 @@ export interface EmitResult {
  *  route there, so absence is a named limit in the table,
  *  never a silent fallback to x64 bytes. AArch64 landed
  *  its first bundle 2026-12-26 (inline stack words, typed
- *  Int arithmetic/comparison, control): 23 of 58 words,
- *  the remaining 35 named-open. */
+ *  Int arithmetic/comparison, control) and the arena
+ *  Cell bundle the same day (NIL/LIST/STRMAKE/STRUCT
+ *  through alloc/list_new/struct_new): 27 of 58 words,
+ *  the remaining 31 named-open. */
 export type SnirLoweringRoute = "inline" | "typed" |
   "typed-or-cell" | "typed-or-cell-control" | "cell" |
   "control" | "named-open";
@@ -114,14 +116,14 @@ const lower = (
  *  emit end to end yet, or null when it lowers today.
  *  The driver consumes this so `--direct --target wasm`
  *  can never silently produce x64 ELF bytes. AArch64 has
- *  a partial emitter (emitAarch64, 23/58 words) but no
+ *  a partial emitter (emitAarch64, 27/58 words) but no
  *  direct ELF assembly in the driver yet, so the driver
  *  route stays a named refusal until that lands. */
 export function snirDirectTargetOpen(target: string): string | null {
   if (target === "x64") return null;
   if (target === "aarch64") {
     return "SNIR direct aarch64 emitter is partial " +
-      "(23/58 words, Cell seats named-open) and driver " +
+      "(27/58 words, Cell seats named-open) and driver " +
       "ELF assembly has not landed (named-open, order " +
       `${SNIR_TARGET_ORDER.join(" -> ")})`;
   }
@@ -133,6 +135,9 @@ export function snirDirectTargetOpen(target: string): string | null {
     `(order ${SNIR_TARGET_ORDER.join(" -> ")})`;
 }
 const cellBoth = lower("cell", "cell");
+// The arena bundle landed on AArch64 2026-12-26: its
+// four words take the same Cell helper route there.
+const cellArena = lower("cell", "cell", "cell");
 // The AArch64 first bundle mirrors the x64 inline stack
 // words and control words, and takes the typed Int path
 // of the arithmetic/comparison words; their Cell seats
@@ -142,8 +147,8 @@ const typedBoth = lower("typed-or-cell", "typed-or-cell", "typed");
 const controlBoth = lower("control", "control", "control");
 export const SNIR_LOWERING: Record<string, SnirLowering> = {
   LIT: inlineX64, FLIT: inlineX64, CLIT: inlineX64,
-  PLACE: inlineX64, VOID: inlineX64, NIL: cellBoth,
-  LIST: cellBoth, STRMAKE: cellBoth, STRUCT: cellBoth,
+  PLACE: inlineX64, VOID: inlineX64, NIL: cellArena,
+  LIST: cellArena, STRMAKE: cellArena, STRUCT: cellArena,
   DUP: inlineX64, SWAP: inlineX64, DROP: inlineX64,
   PICK: inlineX64, SLIDE: inlineX64,
   HEAD: cellBoth, TAIL: cellBoth, EMPTY: cellBoth,
@@ -166,8 +171,9 @@ export const SNIR_LOWERING: Record<string, SnirLowering> = {
   RET: controlBoth, HALT: controlBoth,
 };
 
-/** Mutual relation of the 35 words still named-open on
- *  AArch64 (2026-12-26, measured): every one lowers on
+/** Mutual relation of the 35 Cell-helper words (31 still
+ *  named-open on AArch64; the arena bundle of 4 landed
+ *  there 2026-12-26, measured): every one lowers on
  *  both x64 and LLVM through a Cell helper of the same
  *  name, with the same discriminator argument where one
  *  exists (list tag, arith code, slice mode). The seat
@@ -180,7 +186,8 @@ export const SNIR_LOWERING: Record<string, SnirLowering> = {
  *  35 words share 29 helpers: list_new serves
  *  NIL/LIST/STRMAKE, arith_cell DIV/MOD, slice_cell
  *  SLICE/GETONE/SPREAD/MAT. Only the needed target's
- *  bodies are emitted; the relation itself is the
+ *  bodies are emitted, and on AArch64 only when a word
+ *  of the bundle is used; the relation itself is the
  *  proof-shaped object the targets are generated from.
  *  emitAarch64 names this relation in its refusal, so
  *  the open seat says which bundle closes it. */
@@ -5279,20 +5286,25 @@ stdin_bytes:
 `;
 
 // ----------------------------------------------------------------
-// AArch64 direct emission, first bundle (2026-12-26).
-// Same Cell layout and seat reading as x64: x19 = value
-// stack pointer (grows down, 16B cells, top at [x19]),
-// x20 = call depth. Lowered today: the inline stack words
-// (LIT FLIT CLIT PLACE VOID DUP SWAP DROP PICK SLIDE
-// PRESENT), typed Int ADD SUB MUL LT LE EQ DEQ, and
-// control JMP JZ CALL RET HALT -- 23 of 58 words. Every
-// other word, and the Cell/Float seat of a typed word, is
-// a named refusal: an open entry plus exit 97 at runtime,
-// never a silent wrong value. Cell helpers, the arena,
-// EMIT and direct ELF assembly are later bundles; the
-// driver route stays named-open until ELF assembly lands,
-// so this emitter's text is assembled by clang/lld in
-// tests today.
+// AArch64 direct emission (2026-12-26). Same Cell layout
+// and seat reading as x64: x19 = value stack pointer
+// (grows down, 16B cells, top at [x19]), x20 = call
+// depth. Lowered today: the inline stack words (LIT FLIT
+// CLIT PLACE VOID DUP SWAP DROP PICK SLIDE PRESENT),
+// typed Int ADD SUB MUL LT LE EQ DEQ, control JMP JZ
+// CALL RET HALT, and the arena Cell bundle NIL LIST
+// STRMAKE STRUCT through alloc/list_new/struct_new
+// bodies generated from the same relation rows as x64
+// (same object layout, same index arithmetic; a !_
+// struct field drops out, all !_ is !_). 27 of 58 words.
+// Every other word, and the Cell/Float seat of a typed
+// word, is a named refusal: an open entry plus exit 97
+// at runtime, never a silent wrong value. The remaining
+// Cell bundles, EMIT and direct ELF assembly are later;
+// the driver route stays named-open until ELF assembly
+// lands, so this emitter's text is assembled by
+// clang/lld in tests today. Helper bodies and the arena
+// are emitted only when an arena word is used.
 export function emitAarch64(
   prog: ForthProgram,
   pins: Map<string, Pin>,
@@ -5338,6 +5350,7 @@ export function emitAarch64(
     lines.push(`\t// ${op} ${why}: named refusal at runtime`,
       "\tmov x0, #97", "\tmov x8, #93", "\tsvc #0");
   };
+  let usedArena = false;
   const emitStream = (
     stream: Annotated[], prefix: string, isDef: boolean,
   ): void => {
@@ -5358,7 +5371,20 @@ export function emitAarch64(
         buf.setFloat64(0, arg as number, true);
         pushLit(buf.getBigInt64(0, true), 3);
       } else if (op === "VOID") pushLit(0n, 0);
-      else if (op === "DUP") {
+      else if (op === "NIL" || op === "LIST" ||
+               op === "STRMAKE" || op === "STRUCT") {
+        // Arena bundle: same helper and discriminator
+        // as the x64/LLVM relation row.
+        usedArena = true;
+        const n = op === "NIL" ? 0 : (arg as number);
+        loadImm("x0", BigInt(n));
+        if (op === "STRUCT") {
+          lines.push("\tbl struct_new");
+        } else {
+          lines.push(`\tmov x1, #${op === "STRMAKE" ? 4 : 2}`,
+            "\tbl list_new");
+        }
+      } else if (op === "DUP") {
         lines.push("\tldp x9, x10, [x19]", "\tsub x19, x19, #16",
           "\tstp x9, x10, [x19]");
       } else if (op === "SWAP") {
@@ -5453,11 +5479,163 @@ export function emitAarch64(
       ...vstackCheck);
     emitStream(stream, defLabel(name), true);
   }
+  if (usedArena) {
+    // Arena bundle bodies, generated from the same
+    // relation as x64: alloc bumps a 1GiB arena
+    // (overflow exits 99), list_new pops n cells into
+    // one vessel object [len, cells...], struct_new
+    // pops n (id, value) pairs into pair objects,
+    // dropping !_ fields; all !_ is !_.
+    lines.push(
+      "// alloc: x0 = bytes -> x0 = ptr (bump arena).",
+      "alloc:",
+      "\tadrp x9, heap_ptr",
+      "\tadd x9, x9, :lo12:heap_ptr",
+      "\tldr x10, [x9]",
+      "\tadd x11, x0, #15",
+      "\tand x11, x11, #-16",
+      "\tadd x11, x10, x11",
+      "\tadrp x12, arena_end",
+      "\tadd x12, x12, :lo12:arena_end",
+      "\tcmp x11, x12",
+      "\tb.hi arena_oom",
+      "\tstr x11, [x9]",
+      "\tmov x0, x10",
+      "\tret",
+      "arena_oom:",
+      "\tmov x0, #99", "\tmov x8, #93", "\tsvc #0",
+      "// list_new: x0 = n, x1 = tag (2 list / 4 Str).",
+      "// Pop n cells, push one vessel cell.",
+      "list_new:",
+      "\tstp x29, x30, [sp, #-16]!",
+      "\tstp x21, x22, [sp, #-16]!",
+      "\tstp x23, x24, [sp, #-16]!",
+      "\tmov x21, x0",
+      "\tmov x23, x1",
+      "\tadd x0, x21, #1",
+      "\tlsl x0, x0, #4",
+      "\tbl alloc",
+      "\tmov x22, x0",
+      "\tstr x21, [x22]",
+      "\tmov x24, #0",
+      ".Llist_loop:",
+      "\tcmp x24, x21",
+      "\tb.hs .Llist_done",
+      "\tsub x9, x21, x24",
+      "\tsub x9, x9, #1",
+      "\tlsl x9, x9, #4",
+      "\tadd x9, x19, x9",
+      "\tldp x10, x11, [x9]",
+      "\tlsl x9, x24, #4",
+      "\tadd x9, x22, x9",
+      "\tstp x10, x11, [x9, #16]",
+      "\tadd x24, x24, #1",
+      "\tb .Llist_loop",
+      ".Llist_done:",
+      "\tlsl x9, x21, #4",
+      "\tadd x19, x19, x9",
+      "\tsub x19, x19, #16",
+      "\tstp x22, x23, [x19]",
+      "\tldp x23, x24, [sp], #16",
+      "\tldp x21, x22, [sp], #16",
+      "\tldp x29, x30, [sp], #16",
+      "\tret",
+      "// struct_new: x0 = n (field-id, value) pairs on",
+      "// the stack, first pair deepest. A !_ field drops",
+      "// out; all !_ is !_ (same reading as x64).",
+      "struct_new:",
+      "\tstp x29, x30, [sp, #-16]!",
+      "\tstp x21, x22, [sp, #-16]!",
+      "\tstp x23, x24, [sp, #-16]!",
+      "\tmov x21, x0",
+      "\tmov x23, #0",
+      "\tmov x24, #0",
+      ".Lstruct_count:",
+      "\tcmp x24, x21",
+      "\tb.hs .Lstruct_counted",
+      "\tsub x9, x21, x24",
+      "\tsub x9, x9, #1",
+      "\tlsl x9, x9, #5",
+      "\tadd x9, x19, x9",
+      "\tldr x10, [x9, #8]",
+      "\tcbz x10, .Lstruct_count_next",
+      "\tadd x23, x23, #1",
+      ".Lstruct_count_next:",
+      "\tadd x24, x24, #1",
+      "\tb .Lstruct_count",
+      ".Lstruct_counted:",
+      "\tcbz x23, .Lstruct_void",
+      "\tadd x0, x23, #1",
+      "\tlsl x0, x0, #4",
+      "\tbl alloc",
+      "\tmov x22, x0",
+      "\tstr x23, [x22]",
+      "\tmov x23, #0",
+      "\tmov x24, #0",
+      ".Lstruct_loop:",
+      "\tcmp x24, x21",
+      "\tb.hs .Lstruct_done",
+      "\tsub x9, x21, x24",
+      "\tsub x9, x9, #1",
+      "\tlsl x9, x9, #5",
+      "\tadd x9, x19, x9",
+      "\tldr x10, [x9, #8]",
+      "\tcbz x10, .Lstruct_next",
+      "\tmov x0, #48",
+      "\tbl alloc",
+      "\tmov x10, #2",
+      "\tstr x10, [x0]",
+      "\tsub x9, x21, x24",
+      "\tsub x9, x9, #1",
+      "\tlsl x9, x9, #5",
+      "\tadd x9, x19, x9",
+      "\tldp x10, x11, [x9, #16]",
+      "\tstp x10, x11, [x0, #16]",
+      "\tldp x10, x11, [x9]",
+      "\tstp x10, x11, [x0, #32]",
+      "\tlsl x9, x23, #4",
+      "\tadd x9, x22, x9",
+      "\tmov x10, #2",
+      "\tstp x0, x10, [x9, #16]",
+      "\tadd x23, x23, #1",
+      ".Lstruct_next:",
+      "\tadd x24, x24, #1",
+      "\tb .Lstruct_loop",
+      ".Lstruct_done:",
+      "\tlsl x9, x21, #5",
+      "\tadd x19, x19, x9",
+      "\tsub x19, x19, #16",
+      "\tmov x10, #6",
+      "\tstp x22, x10, [x19]",
+      "\tb .Lstruct_ret",
+      ".Lstruct_void:",
+      "\tlsl x9, x21, #5",
+      "\tadd x19, x19, x9",
+      "\tsub x19, x19, #16",
+      "\tstp xzr, xzr, [x19]",
+      ".Lstruct_ret:",
+      "\tldp x23, x24, [sp], #16",
+      "\tldp x21, x22, [sp], #16",
+      "\tldp x29, x30, [sp], #16",
+      "\tret",
+      "\t.data",
+      "\t.align 3",
+      "heap_ptr:",
+      "\t.quad arena",
+      "\t.text",
+    );
+  }
   lines.push(
     "depth_overflow:",
     "\tmov x0, #99", "\tmov x8, #93", "\tsvc #0",
     "\t.bss",
     "\t.align 4",
+    ...(usedArena ? [
+      "arena:",
+      "\t.skip 1073741824",
+      "arena_end:",
+      "\t.align 4",
+    ] : []),
     "vstack:",
     "\t.skip 1048576",
     "vstack_guard:",

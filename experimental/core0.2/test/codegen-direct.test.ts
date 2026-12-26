@@ -160,16 +160,17 @@ test("codegen-direct: lowering table covers the whole word set", () => {
   });
   // Target order and named absence: x64 is the reference
   // (58/58 words lower), AArch64 lowers its first bundle
-  // (23/58, 35 named-open), RISC-V/WASM are named-open on
-  // every word, never a silent x64 fallback.
+  // plus the arena Cell bundle (27/58, 31 named-open),
+  // RISC-V/WASM are named-open on every word, never a
+  // silent x64 fallback.
   assert.deepEqual(SNIR_TARGET_ORDER,
     ["x64", "aarch64", "riscv64", "wasm"]);
   assert.equal(Object.values(SNIR_LOWERING)
-    .filter((r) => r.aarch64 === "named-open").length, 35);
+    .filter((r) => r.aarch64 === "named-open").length, 31);
   assert.equal(Object.values(SNIR_LOWERING)
-    .filter((r) => r.aarch64 !== "named-open").length, 23);
+    .filter((r) => r.aarch64 !== "named-open").length, 27);
   assert.match(snirDirectTargetOpen("aarch64") ?? "",
-    /partial \(23\/58 words/);
+    /partial \(27\/58 words/);
   for (const t of ["riscv64", "wasm"] as const) {
     assert.equal(Object.values(SNIR_LOWERING)
       .filter((r) => r[t] === "named-open").length, 58, t);
@@ -207,17 +208,21 @@ test("codegen-direct: lowering table covers the whole word set", () => {
         `${op}: ${r.open.join("; ")}`);
     }
   }
-  // Mutual relation of the 35 AArch64-open words: the
+  // Mutual relation of the 35 Cell-helper words: the
   // table covers exactly that set, 35 words share 29
   // Cell helpers, and each word's main stream on both
   // x64 and LLVM really calls the named helper (sliced
   // before the runtime bodies, so the definition alone
-  // cannot satisfy this). AArch64's refusal names the
+  // cannot satisfy this). The arena bundle (4 words)
+  // has landed on AArch64 through the same helpers;
+  // for the 31 still open, AArch64's refusal names the
   // relation and bundle that close the seat.
-  const open35 = SNIR_WORD_NAMES
+  const open31 = SNIR_WORD_NAMES
     .filter((op) => SNIR_LOWERING[op]?.aarch64 === "named-open");
-  assert.deepEqual(Object.keys(SNIR_CELL_RELATION).sort(),
-    [...open35].sort());
+  assert.equal(open31.length, 31);
+  assert.ok(open31.every((op) => op in SNIR_CELL_RELATION));
+  const cell35 = Object.keys(SNIR_CELL_RELATION);
+  assert.equal(cell35.length, 35);
   assert.equal(new Set(Object.values(SNIR_CELL_RELATION)
     .map((r) => r.helper)).size, 29);
   const bundles = new Map<string, number>();
@@ -227,7 +232,7 @@ test("codegen-direct: lowering table covers the whole word set", () => {
   assert.deepEqual(Object.fromEntries(bundles), {
     arena: 4, seq: 6, range: 7, arith: 4, fn: 12, io: 2,
   });
-  for (const op of open35) {
+  for (const op of cell35) {
     const rel = SNIR_CELL_RELATION[op] as
       (typeof SNIR_CELL_RELATION)[string];
     assert.equal(SNIR_LOWERING[op]?.x64, "cell", op);
@@ -243,10 +248,21 @@ test("codegen-direct: lowering table covers the whole word set", () => {
       .split("define i32 @main()")[1] as string;
     assert.ok(llvmMain.includes(`@${rel.helper}(`),
       `${op}: llvm main calls ${rel.helper}`);
-    assert.ok(emitAarch64(p, new Map()).open.some((o) =>
-      o.includes(`aarch64: ${op} word (relation ` +
-        `${rel.helper} ${rel.arg}, ${rel.bundle} bundle)`)),
-      `${op}: aarch64 refusal names the relation`);
+    if (rel.bundle === "arena") {
+      // Landed: AArch64 main calls the same helper and
+      // carries no refusal for the word.
+      assert.equal(SNIR_LOWERING[op]?.aarch64, "cell", op);
+      const a = emitAarch64(p, new Map());
+      assert.ok(a.text.includes(`bl ${rel.helper}`),
+        `${op}: aarch64 main calls ${rel.helper}`);
+      assert.ok(!a.open.some((o) => o.includes(`aarch64: ${op} `)),
+        `${op}: no aarch64 refusal`);
+    } else {
+      assert.ok(emitAarch64(p, new Map()).open.some((o) =>
+        o.includes(`aarch64: ${op} word (relation ` +
+          `${rel.helper} ${rel.arg}, ${rel.bundle} bundle)`)),
+        `${op}: aarch64 refusal names the relation`);
+    }
   }
   // Outside the set: named open in every emitter.
   const bad: ForthProgram = { defs, words: [["NOPE"], ["HALT"]] };
@@ -293,6 +309,32 @@ test("codegen-direct: aarch64 first bundle runs fib, refuses Cell seat by name",
   };
   const fibBin = build(fib10, fibPins, "fib10");
   const survBin = build(survival, new Map(), "survival");
+  // Arena bundle shapes, read through HALT's exit code:
+  // an empty vessel is present, LIST/STRMAKE/STRUCT
+  // consume exactly their operand cells (DROP then
+  // exposes the 7 below), a !_ struct field drops out
+  // and an all-!_ struct is !_ (present 0). Element
+  // contents become observable with the seq bundle;
+  // the object layout and index arithmetic are the
+  // x64 relation row's, generated not re-derived.
+  const arenaShapes: [string, Word[], number][] = [
+    ["nil", [["NIL"], ["PRESENT"], ["HALT"]], 1],
+    ["list", [["LIT", 7], ["LIT", 1], ["LIT", 2], ["LIT", 3],
+      ["LIST", 3], ["DROP"], ["HALT"]], 7],
+    ["strmake", [["LIT", 7], ["CLIT", 97], ["CLIT", 98],
+      ["STRMAKE", 2], ["DROP"], ["HALT"]], 7],
+    ["struct", [["LIT", 7], ["LIT", 1], ["LIT", 42],
+      ["STRUCT", 1], ["DROP"], ["HALT"]], 7],
+    ["struct-mixed", [["LIT", 1], ["VOID"], ["LIT", 2],
+      ["LIT", 42], ["STRUCT", 2], ["PRESENT"], ["HALT"]], 1],
+    ["struct-void", [["LIT", 1], ["VOID"],
+      ["STRUCT", 1], ["PRESENT"], ["HALT"]], 0],
+  ];
+  const arenaBins = arenaShapes.map(([tag, words]) => {
+    const p: ForthProgram = { defs: new Map(), words };
+    assert.deepEqual(emitAarch64(p, new Map()).open, [], tag);
+    return build(p, new Map(), tag);
+  });
   console.log(`codegen-direct aarch64 bytes: fib10=${statSync(fibBin).size}`);
   const qemu = ["qemu-aarch64", "qemu-aarch64-static"]
     .find((c) => have(c));
@@ -302,4 +344,8 @@ test("codegen-direct: aarch64 first bundle runs fib, refuses Cell seat by name",
   }
   assert.equal(spawnSync(qemu, [fibBin]).status, 55);
   assert.equal(spawnSync(qemu, [survBin]).status, 97);
+  arenaShapes.forEach(([tag, , want], i) => {
+    assert.equal(spawnSync(qemu, [arenaBins[i] as string]).status,
+      want, tag);
+  });
 });
