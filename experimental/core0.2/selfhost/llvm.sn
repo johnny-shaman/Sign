@@ -3249,7 +3249,7 @@ llRowsEndKind : kind ?
 	0
 
 llMergeText : merge [~phiV] [~phiP] [~v] [~p] cur n ?
-	llLabDef merge  (llInst n (llCat3 llTxtPhiI64 (llPhiAdd phiV v cur) llTxtNl)) (llInst (n + 1) (llCat3 llTxtPhiI1 (llPhiAdd phiP p cur) llTxtNl))
+	llLabDef merge  (llInst n  llTxtPhiI64 (llPhiAdd phiV v cur) llTxtNl) (llInst (n + 1)  llTxtPhiI1 (llPhiAdd phiP p cur) llTxtNl)
 
 llRowStep : [~row] [~rest] [~ctx] n cur lab merge [~accT] [~phiV] [~phiP] kind ?
 	row ' 0 = 11 : llBranchRow row rest ctx n cur lab merge accT phiV phiP kind
@@ -3521,7 +3521,7 @@ llBareText : [~d] [~p] [~tab] [~sig] [~cand] [~dk] [~sk] [~kp] ?
 	llBareJoin d p tab llExpr d ' 2 [llBareEnv p 0 llEmpty, sig, cand, dk, sk, kp, 1] 0 (0 - 1) 0
 
 llBareJoin : [~d] [~p] [~tab] [[~t] [~v] [~p2] n cur lab ~tl] ?
-	llBareHead d p tab  t (llCat4 llTxtRetI64 v llTxtNl llTxtEnd)
+	llBareHead d p tab  t llTxtRetI64 v llTxtNl llTxtEnd
 
 llBareHead : [~d] [~p] [~tab] ?
 	llCat9  llTxtSemi (llNameText tab d ' 0)  llTxtSpace  llTxtSign (llDec d ' 0)  llTxtBareSuffix llTxtBareNote  llTxtDefineBare (llDec d ' 0)  llTxtBareSuffix  llTxtOpen (llParamsBare (llSeatCount p) 0)  llTxtCloseEntry
@@ -3638,7 +3638,7 @@ llDefJoin : [~d] [~p] [~tab] [~sig] [~cand] [~dk] [~sk] [~kp] [~prologue] [[~t] 
 	llDefPairText d p tab prologue t v p2 n
 
 llDefPairText : [~d] [~p] [~tab] [~prologue] [~t] [~v] [~p2] n ?
-	llDefHead d p tab  prologue (llCat3 t  (llInst n (llCat3 llTxtInsert0 v llTxtInsert0Suffix)) (llInst (n + 1) (llCat5 llTxtInsert1 (llTempRef n) llTxtInsert1Mid p2 llTxtInsert1Suffix))  (llCat4 llTxtRetPair (llTempRef (n + 1)) llTxtNl llTxtEnd))
+	llDefHead d p tab  prologue t  (llInst n (llCat3 llTxtInsert0 v llTxtInsert0Suffix)) (llInst (n + 1) (llCat5 llTxtInsert1 (llTempRef n) llTxtInsert1Mid p2 llTxtInsert1Suffix))  llTxtRetPair (llTempRef (n + 1)) llTxtNl llTxtEnd
 
 llDefHead : [~d] [~p] [~tab] ?
 	llTxtSemi (llNameText tab d ' 0) llTxtSpace llTxtSign (llDec d ' 0) llTxtNl llTxtDefine (llDec d ' 0)  llTxtOpen (llParams (llSeatCount p) 0)   llTxtCloseEntry
