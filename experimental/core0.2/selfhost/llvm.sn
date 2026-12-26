@@ -3068,7 +3068,7 @@ llChainC : [~tree] [~ctx] [~at] [~av] [~ap] [[~bt] [~bv] [~bp] bn bcur blab ~tl]
 	llChainJoin tree at av ap bt bv bp llExpr tree ' 3 ctx bn bcur blab
 
 llChainJoin : [~tree] [~at] [~av] [~ap] [~bt] [~bv] [~bp] [[~ct] [~cv] [~cp] cn ccur clab ~tl] ?
-	llChainText tree ' 2 ' 1 tree ' 1 llCat llCat at bt ct av ap bv bp cv cp cn ccur clab
+	llChainText tree ' 2 ' 1 tree ' 1 at bt ct av ap bv bp cv cp cn ccur clab
 
 llChainText : code1 opc [~t] [~av] [~ap] [~bv] [~bp] [~cv] [~cp] n cur lab ?
 	llChainRel2 code1 opc t av ap bv bp cv cp (llOrdRel code1 av bv n) n cur lab
