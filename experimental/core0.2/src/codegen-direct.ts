@@ -166,6 +166,72 @@ export const SNIR_LOWERING: Record<string, SnirLowering> = {
   RET: controlBoth, HALT: controlBoth,
 };
 
+/** Mutual relation of the 35 words still named-open on
+ *  AArch64 (2026-12-26, measured): every one lowers on
+ *  both x64 and LLVM through a Cell helper of the same
+ *  name, with the same discriminator argument where one
+ *  exists (list tag, arith code, slice mode). The seat
+ *  effect is the word's SNIR_WORDS row, shared by all
+ *  targets; what a new target generates is the helper
+ *  bodies, bundle by bundle in dependency order --
+ *  arena (alloc only), seq (sequence read), range
+ *  (range/slice machinery), arith (Cell arithmetic),
+ *  fn (closure/apply machinery), io (print/stdin).
+ *  35 words share 29 helpers: list_new serves
+ *  NIL/LIST/STRMAKE, arith_cell DIV/MOD, slice_cell
+ *  SLICE/GETONE/SPREAD/MAT. Only the needed target's
+ *  bodies are emitted; the relation itself is the
+ *  proof-shaped object the targets are generated from.
+ *  emitAarch64 names this relation in its refusal, so
+ *  the open seat says which bundle closes it. */
+export type SnirCellBundle =
+  "arena" | "seq" | "range" | "arith" | "fn" | "io";
+export interface SnirCellRelation {
+  helper: string; // same name on x64 and LLVM today
+  arg: string; // discriminator / operand the helper takes
+  bundle: SnirCellBundle;
+}
+const rel = (
+  helper: string, arg: string, bundle: SnirCellBundle,
+): SnirCellRelation => ({ helper, arg, bundle });
+export const SNIR_CELL_RELATION: Record<string, SnirCellRelation> = {
+  NIL: rel("list_new", "n=0,tag=2", "arena"),
+  LIST: rel("list_new", "n=operand,tag=2", "arena"),
+  STRMAKE: rel("list_new", "n=operand,tag=4", "arena"),
+  STRUCT: rel("struct_new", "n=operand", "arena"),
+  HEAD: rel("head_cell", "none", "seq"),
+  TAIL: rel("tail_cell", "none", "seq"),
+  EMPTY: rel("empty_cell", "none", "seq"),
+  BOUNDARY: rel("boundary_cell", "none", "seq"),
+  GETFIELD: rel("getfield_cell", "id=operand", "seq"),
+  PGET: rel("pget_cell", "id=operand", "seq"),
+  RANGE: rel("range_new", "op=operand", "range"),
+  GET: rel("get_cell", "none", "range"),
+  REST: rel("rest_cell", "n=operand", "range"),
+  SLICE: rel("slice_cell", "mode=0", "range"),
+  GETONE: rel("slice_cell", "mode=1", "range"),
+  SPREAD: rel("slice_cell", "mode=2", "range"),
+  MAT: rel("slice_cell", "mode=3", "range"),
+  DIV: rel("arith_cell", "code=5", "arith"),
+  MOD: rel("arith_cell", "code=8", "arith"),
+  NEG: rel("neg_cell", "none", "arith"),
+  XORVAL: rel("xorval_cell", "none", "arith"),
+  CLOSURE: rel("closure_new", "code-id,captures", "fn"),
+  APPLY: rel("apply_cell", "n=operand", "fn"),
+  MAPAPPLY: rel("mapapply_cell", "none", "fn"),
+  ADDR: rel("addr_cell", "none", "fn"),
+  SITE: rel("site_cell", "none", "fn"),
+  ISFN: rel("isfn_cell", "none", "fn"),
+  CHECKFN: rel("checkfn_cell", "id-code,void-code", "fn"),
+  FOLDOP: rel("foldop_cell", "op=operand", "fn"),
+  PFCMP: rel("pfcmp_cell", "op=operand", "fn"),
+  ROWSTEP: rel("rowstep_cell", "n=operand", "fn"),
+  ROWFINISH: rel("rowfinish_cell", "n=operand", "fn"),
+  PRODUCT: rel("product_cell", "n=operand", "fn"),
+  EMIT: rel("emit_cell", "none", "io"),
+  FORCE: rel("force_cell", "none", "io"),
+};
+
 type Mode = "typed" | "cell" | "na";
 
 interface Annotated {
@@ -5365,7 +5431,14 @@ export function emitAarch64(
           "\tldr x0, [x19]", `.Ldone${u}:`,
           "\tmov x8, #93", "\tsvc #0");
       } else {
-        refuse(op, "word");
+        // The refusal names the mutual relation that
+        // closes this seat: the shared Cell helper and
+        // the bundle whose bodies land it on AArch64.
+        const r = SNIR_CELL_RELATION[op];
+        refuse(op, r
+          ? `word (relation ${r.helper} ${r.arg}, ` +
+            `${r.bundle} bundle)`
+          : "word");
       }
     });
   };

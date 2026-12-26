@@ -6,7 +6,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import {
-  emitAarch64, emitLlvm, emitX64, SNIR_LOWERING,
+  emitAarch64, emitLlvm, emitX64, SNIR_CELL_RELATION,
+  SNIR_LOWERING,
   SNIR_TARGET_ORDER, snirDirectTargetOpen, type Pin,
 } from "../src/codegen-direct.js";
 import {
@@ -205,6 +206,47 @@ test("codegen-direct: lowering table covers the whole word set", () => {
       assert.ok(!r.open.some((o) => o.includes("unknown word")),
         `${op}: ${r.open.join("; ")}`);
     }
+  }
+  // Mutual relation of the 35 AArch64-open words: the
+  // table covers exactly that set, 35 words share 29
+  // Cell helpers, and each word's main stream on both
+  // x64 and LLVM really calls the named helper (sliced
+  // before the runtime bodies, so the definition alone
+  // cannot satisfy this). AArch64's refusal names the
+  // relation and bundle that close the seat.
+  const open35 = SNIR_WORD_NAMES
+    .filter((op) => SNIR_LOWERING[op]?.aarch64 === "named-open");
+  assert.deepEqual(Object.keys(SNIR_CELL_RELATION).sort(),
+    [...open35].sort());
+  assert.equal(new Set(Object.values(SNIR_CELL_RELATION)
+    .map((r) => r.helper)).size, 29);
+  const bundles = new Map<string, number>();
+  for (const r of Object.values(SNIR_CELL_RELATION)) {
+    bundles.set(r.bundle, (bundles.get(r.bundle) ?? 0) + 1);
+  }
+  assert.deepEqual(Object.fromEntries(bundles), {
+    arena: 4, seq: 6, range: 7, arith: 4, fn: 12, io: 2,
+  });
+  for (const op of open35) {
+    const rel = SNIR_CELL_RELATION[op] as
+      (typeof SNIR_CELL_RELATION)[string];
+    assert.equal(SNIR_LOWERING[op]?.x64, "cell", op);
+    assert.equal(SNIR_LOWERING[op]?.llvm, "cell", op);
+    const p: ForthProgram = {
+      defs, words: [operand(op), ["LIT", 0], ["HALT"]],
+    };
+    const x64Main = emitX64(p, new Map()).text
+      .split("\t.data\nfn_table:")[0] as string;
+    assert.ok(x64Main.includes(`call ${rel.helper}`),
+      `${op}: x64 main calls ${rel.helper}`);
+    const llvmMain = emitLlvm(p, new Map()).text
+      .split("define i32 @main()")[1] as string;
+    assert.ok(llvmMain.includes(`@${rel.helper}(`),
+      `${op}: llvm main calls ${rel.helper}`);
+    assert.ok(emitAarch64(p, new Map()).open.some((o) =>
+      o.includes(`aarch64: ${op} word (relation ` +
+        `${rel.helper} ${rel.arg}, ${rel.bundle} bundle)`)),
+      `${op}: aarch64 refusal names the relation`);
   }
   // Outside the set: named open in every emitter.
   const bad: ForthProgram = { defs, words: [["NOPE"], ["HALT"]] };
