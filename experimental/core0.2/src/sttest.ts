@@ -21,7 +21,7 @@
  * names the open seats, it does not prove them.
  */
 import { evaluateRows, printValue, type PlaceDevice, type Value } from "./evaluate.js";
-import { readProgram, type AssertedKind, type HeaderSig, type Tree } from "./syntax.js";
+import { readProgram, type AssertedKind, type HeaderSig, type ImportSources, type Tree } from "./syntax.js";
 import { deriveTypes, printType } from "./types.js";
 
 export interface StTestLine {
@@ -117,10 +117,26 @@ function literalBirth(tree: Tree): string | undefined {
     }
     return `[${births.join(" ")}]`;
   }
+  // An open slice of a place literal (`8x10000000 ' 1~`)
+  // is born a place, the same seat the literal itself
+  // states: advancing a place by words does not change
+  // what kind of seat it fills. A bounded slice is a
+  // pview the SNIR stream does not carry yet, and a get
+  // (`' 1`) reads a word whose birth this reading does
+  // not claim — both stay unpinned here, named downstream.
+  if (t.type === "infix" && t.op === "'" &&
+      literalBirth(t.left) === "Addr") {
+    const right = unwrap(t.right);
+    if (right.type === "marked" && right.marks.includes("_~")) {
+      return "Addr";
+    }
+    return undefined;
+  }
   if (t.type !== "literal") return undefined;
   const text = t.text.trim();
   if (/^-?[0-9]+$/u.test(text)) return "Int";
   if (/^-?[0-9]+\.[0-9]+$/u.test(text)) return "Float";
+  if (/^-?[0-9]+\/[0-9]+$/u.test(text)) return "Float";
   if (/^-?0(?:r[0-9A-Fa-f]+|b[01]+)$/u.test(text)) return "UInt";
   if (/^-?0u[0-9A-Fa-f]+$/u.test(text) || text.startsWith("\\")) return "Char";
   if (text.startsWith("`")) return "Str";
@@ -197,16 +213,23 @@ export function sourceHashOf(sn: string, st: string): string {
   return h.toString(16).padStart(8, "0");
 }
 
-export function runStTest(snSource: string, stSource: string, options?: { devices?: ReadonlyMap<bigint, PlaceDevice> | undefined }): StTestResult {
+export function runStTest(snSource: string, stSource: string, options?: { devices?: ReadonlyMap<bigint, PlaceDevice> | undefined; imports?: ImportSources | undefined }): StTestResult {
   // A proposition over an external-library face (fs.sn) runs
   // against the device the host bound at the place address —
   // the datasheet side. IO carries no type; the pin is still
   // only what the literal births in the proposition state.
-  const snRows = readProgram(snSource).rows;
+  // External libraries cross by the same @~ spread as in
+  // the .sn itself: the host hands their sources in by
+  // name (driver library resolution), so a proposition
+  // over `io@~` faces runs against the real library, not
+  // an inlined copy.
+  const readOptions = options?.imports !== undefined
+    ? { imports: options.imports } : undefined;
+  const snRows = readProgram(snSource, undefined, readOptions).rows;
   const defs = snRows.filter((r) => r.type === "define");
   const snLineCount = snSource.split("\n").length;
   const combined = `${snSource}\n${stSource}`;
-  const rows = readProgram(combined).rows;
+  const rows = readProgram(combined, undefined, readOptions).rows;
   const testRows = rows.filter((r) => r.type === "line" && r.line > snLineCount);
 
   const seen = new Map<Tree, Set<"present" | "void">>();
@@ -297,7 +320,7 @@ export function runStTest(snSource: string, stSource: string, options?: { device
     }
   }
 
-  const derived = new Map(deriveTypes(snSource).lines.map((l) => [l.name, printType(l.type)]));
+  const derived = new Map(deriveTypes(snSource, undefined, options?.imports).lines.map((l) => [l.name, printType(l.type)]));
   const seats: StSeatType[] = defs.map((d) => {
     const seat: StSeatType = {
       name: d.name,

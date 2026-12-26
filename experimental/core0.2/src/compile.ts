@@ -1842,7 +1842,7 @@ function rowElemKind(items: readonly Tree[], splice: boolean, env: CheckEnv): Mo
     const c = checkExpr(item, env);
     let contrib: MouthKind;
     if ("reason" in c) contrib = UNKNOWN_MK;
-    else if (splice && item.type !== "bracket" && c.kind === "seq") contrib = seqElemKind(item, env);
+    else if (splice && c.kind === "seq") contrib = seqElemKind(item, env);
     else if (c.kind === "seq") contrib = { t: "record", elem: seqElemKind(item, env) };
     else contrib = NONRECORD_MK;
     acc = acc === undefined ? contrib : joinMouthKind(acc, contrib);
@@ -2173,7 +2173,7 @@ function rowKindFromItems(
 function rowVesselKind(items: readonly Tree[], splice: boolean, env: CheckEnv): MouthKind {
   const kinds = items.map((item) => itemValueKind(item, env));
   const maySplice = (item: Tree, k: MouthKind): boolean =>
-    splice && item.type !== "bracket" && k.t !== "nonrecord";
+    splice && k.t !== "nonrecord";
   return rowKindFromItems(
     kinds,
     items.map((item) => !itemCertainlyPresent(item, env)),
@@ -3296,7 +3296,7 @@ function rowKindW(
 ): MouthKind {
   const kinds = items.map((item) => valueKindW(item, ctx, frame, visiting, depth));
   const maySplice = (item: Tree, k: MouthKind): boolean =>
-    splice && item.type !== "bracket" && k.t !== "nonrecord";
+    splice && k.t !== "nonrecord";
   return rowKindFromItems(
     kinds,
     items.map((item) => !presentW(item, ctx, frame)),
@@ -4110,8 +4110,9 @@ function sliceIndicesOf(length: number, from: number, to: number | undefined): n
  *  to, or the reason it does not compile. */
 /** The kind of a row of values: a sequence whose
  *  element kind is what the elements share. In a bare
- *  row (splice), an unbracketed sequence element
- *  contributes its own elements to the row, so its
+ *  row (splice), a sequence element -- bracketed or
+ *  not, adjacent vessels concatenate (2026-12-25
+ *  ruling) -- contributes its own elements to the row, so its
  *  element kind is what counts; in a vessel or a
  *  product every element counts as itself. An open
  *  sequence flowing in leaves the element kind open. */
@@ -4121,7 +4122,7 @@ function checkRow(items: readonly Tree[], env: CheckEnv, splice: boolean): Check
   for (const item of items) {
     const c = checkExpr(item, env);
     if ("reason" in c) return c;
-    const contrib = splice && item.type !== "bracket" && c.kind === "seq" ? c.elem : c;
+    const contrib = splice && c.kind === "seq" ? c.elem : c;
     if (contrib === undefined) {
       mixed = true;
       continue;
@@ -6530,7 +6531,7 @@ function emitTree(e: FnEmit, tree: Tree, tail = false, site = false, verbatim = 
       const temps = emitArgs(e, tree.items);
       const env = checkEnvOf(e);
       const splice = tree.items.map(
-        (item) => item.type !== "bracket" && (checkExpr(item, env) as CheckOk).kind === "seq",
+        (item) => (checkExpr(item, env) as CheckOk).kind === "seq",
       );
       buildSeqSplice(e, temps, splice);
       return;
@@ -7839,6 +7840,13 @@ function unitLiteralValue(tree: Tree): number | undefined {
   if (/^-?[0-9]+\.[0-9]+$/u.test(t.text)) {
     const v = Number(t.text);
     return v === 0 ? 0 : v === 1 ? 1 : undefined;
+  }
+  const frac = /^(-?[0-9]+)\/([0-9]+)$/u.exec(t.text);
+  if (frac !== null) {
+    const num = BigInt(frac[1] as string);
+    const den = BigInt(frac[2] as string);
+    if (den === 0n) return undefined;
+    return num === 0n ? 0 : num === den ? 1 : undefined;
   }
   return undefined;
 }

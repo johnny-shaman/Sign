@@ -354,6 +354,9 @@ export function printTree(tree: Tree): string {
         const printed = printTree(tree.core);
         return printed.endsWith("]") ? `${printed.slice(0, -1)},]` : `${printed},`;
       }
+      if (tree.marks.length === 1 && tree.marks[0] === "||") {
+        return `||${printTree(tree.core)}||`;
+      }
       return `${tree.marks.join("")}${printTree(tree.core)}`;
     }
   }
@@ -382,6 +385,13 @@ function splitChunks(text: string, line: number): { text: string; gap: number }[
   let pendingGap = 0;
   let depth = 0;
   let inString = false;
+  // Boundary norm `||x||` (2026-12-25, Lambek Boundary.lean):
+  // tight delimiters keep the inside whole across spaces, so
+  // adjacency inside (`||[1 2] [3]||`) reads as one term. An
+  // opening `||` stands at a term head (chunk empty, or right
+  // after an opening bracket / product comma) tight against
+  // its inside; a spaced `1 || 2` stays the bit_or infix.
+  let inNorm = false;
   for (let i = 0; i < text.length; i += 1) {
     const ch = text[i] as string;
     if (inString) {
@@ -400,10 +410,27 @@ function splitChunks(text: string, line: number): { text: string; gap: number }[
       i += 1;
       continue;
     }
+    if (ch === "|" && text[i + 1] === "|" && depth === 0) {
+      const after = text[i + 2];
+      if (!inNorm && (current === "" || /[[({,]$/u.test(current)) &&
+          after !== undefined && after !== " " && after !== "|") {
+        inNorm = true;
+        if (current === "") gap = pendingGap;
+        current += "||";
+        i += 1;
+        continue;
+      }
+      if (inNorm && current !== "" && !current.endsWith(" ")) {
+        inNorm = false;
+        current += "||";
+        i += 1;
+        continue;
+      }
+    }
     if (ch === "[" || ch === "{" || ch === "(") depth += 1;
     if (ch === "]" || ch === "}" || ch === ")") depth -= 1;
     if (depth < 0) throw new SignSyntaxError(line, "unbalanced closing bracket");
-    if (ch === " " && depth === 0) {
+    if (ch === " " && depth === 0 && !inNorm) {
       if (current !== "") {
         chunks.push({ text: current, gap });
         current = "";
@@ -417,6 +444,7 @@ function splitChunks(text: string, line: number): { text: string; gap: number }[
   }
   if (inString) throw new SignSyntaxError(line, "unterminated string");
   if (depth !== 0) throw new SignSyntaxError(line, "unbalanced opening bracket");
+  if (inNorm) throw new SignSyntaxError(line, "unbalanced boundary norm ||...||");
   if (current !== "") chunks.push({ text: current, gap });
   return chunks;
 }
@@ -768,6 +796,19 @@ function chunkToItems(chunk: string, line: number, defs: ReadonlyMap<string, Def
       posts.unshift(mark);
       seg = seg.slice(0, seg.length - mark.length);
     }
+    // Boundary norm: `||x||` is one marked term whose core
+    // is the inside expression (adjacency inside included).
+    // `||||` is the empty inside, read as `||[]||`.
+    if (seg.startsWith("||") && seg.endsWith("||") && seg.length >= 4) {
+      const innerText = seg.slice(2, -2).trim();
+      const inner = innerText === ""
+        ? { type: "literal", text: "[]" } as Tree
+        : parseLineExpression(innerText, line, defs);
+      const norm: Tree = { type: "marked", marks: ["||"], core: inner };
+      const all = [...marks, ...posts.map((p) => `_${p}`)];
+      items.push({ role: "term", tree: all.length === 0 ? norm : { type: "marked", marks: all, core: norm } });
+      return;
+    }
     const core = parseCore(seg, line, defs);
     const all = [...marks, ...posts.map((p) => `_${p}`)];
     items.push({ role: "term", tree: all.length === 0 ? core : { type: "marked", marks: all, core } });
@@ -793,6 +834,45 @@ function chunkToItems(chunk: string, line: number, defs: ReadonlyMap<string, Def
     if (ch === "\\") { i += 2; continue; }
     if (ch === "[" || ch === "{" || ch === "(") depth += 1;
     if (ch === "]" || ch === "}" || ch === ")") depth -= 1;
+    if (depth === 0 && i === start && rest.startsWith("||", i) &&
+        rest[i + 2] !== undefined && rest[i + 2] !== " " && rest[i + 2] !== "|") {
+      // A boundary norm at a term head: skip to its closing
+      // `||` (bracket depth and strings respected) so the
+      // delimiters never read as the bit_or infix.
+      let j = i + 2;
+      let innerDepth = 0;
+      let innerString = false;
+      let closed = -1;
+      while (j < rest.length) {
+        const c = rest[j] as string;
+        if (innerString) {
+          if (c === "`") innerString = false;
+        } else if (c === "`") innerString = true;
+        else if (c === "\\") j += 1;
+        else if (c === "[" || c === "{" || c === "(") innerDepth += 1;
+        else if (c === "]" || c === "}" || c === ")") innerDepth -= 1;
+        else if (innerDepth === 0 && rest.startsWith("||", j) &&
+                 rest[j - 1] !== " ") { closed = j; break; }
+        j += 1;
+      }
+      if (closed < 0) throw new SignSyntaxError(line, "unbalanced boundary norm ||...||");
+      pushTerm(rest.slice(i, closed + 2));
+      i = closed + 2;
+      start = i;
+      continue;
+    }
+    if (depth === 0 && rest[i] === "/" &&
+        /^-?[0-9]+$/u.test(rest.slice(start, i)) &&
+        /^[0-9]/u.test(rest.slice(i + 1))) {
+      // A fraction literal (2026-12-26 ruling): attached
+      // `3/4` is born a fraction, one literal; spaced
+      // `3 / 4` stays division. The slash and the
+      // denominator digits ride inside the term, so a
+      // following operator (`3/4+1`, `3/4/5`) still cuts.
+      i += 1;
+      while (i < rest.length && /[0-9]/u.test(rest[i] as string)) i += 1;
+      continue;
+    }
     if (depth === 0) {
       const op = matchInfixAt(rest, i);
       // An operator at the chunk's head is infix only when the chunk is
@@ -815,7 +895,7 @@ function chunkToItems(chunk: string, line: number, defs: ReadonlyMap<string, Def
       // the R79 key form) — the same rule pushTerm applies.
       const signOfNumber = op === "-" && /^[0-9]/u.test(rest.slice(i + 1)) &&
         [...rest.slice(start, i)].every((c) => "#!~$@-".includes(c));
-      if (op !== undefined && !signOfNumber && (rest.slice(start) === op || (i > start && !(atChunkEnd && postfixable) && !beforeComma))) {
+      if (op !== undefined && !signOfNumber && (rest.slice(start) === op || ((i > start || items[items.length - 1]?.role === "term") && !(atChunkEnd && postfixable) && !beforeComma))) {
         // `@` and `~` and `-` tight against a core on one side only are
         // marks, already handled inside pushTerm when the whole chunk is
         // one term. Here both sides exist inside the chunk, so it is infix.
@@ -900,6 +980,7 @@ function kindOf(tree: Tree, defs: ReadonlyMap<string, DefEntry>): Kind {
       // at, so the term is a function: `use : f x ? @f x` reads
       // `(apply @f x)`.
       if (tree.marks[0] === "@") return "L";
+      if (tree.marks.length === 1 && tree.marks[0] === "||") return "A";
       return tree.marks.includes("$") ? "A" : kindOf(tree.core, defs);
     case "infix":
       // A get's kind is the birth of the gotten thing (R26): getting

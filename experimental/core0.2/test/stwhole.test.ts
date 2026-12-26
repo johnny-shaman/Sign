@@ -50,7 +50,7 @@ const CASES: Readonly<Record<string, readonly [readonly string[], number]>> = {
   front: [["tools", "lexer", "parser"], 190],
   phaseio: [[], 183],
   type: [["tools", "lexer", "parser"], 201],
-  codegen: [["tools", "lexer", "parser"], 47],
+  codegen: [["tools", "lexer", "parser"], 48],
   llvm: [["tools", "lexer", "parser"], 820],
   main: [["tools", "lexer", "parser", "front", "codegen", "llvm", "phaseio"], 13],
 };

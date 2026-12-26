@@ -3,10 +3,12 @@ import assert from "node:assert/strict";
 import {
   MessageReader,
   SignLanguageServer,
+  codeActionsFor,
   completionsFor,
   diagnosticsFor,
   encodeMessage,
   hoverFor,
+  seatHoverFor,
   symbolsFor,
 } from "../src/lsp.js";
 
@@ -30,11 +32,66 @@ test("lsp symbols and completion come from the reader", () => {
   assert.deepEqual(symbolsFor(BAD), []);
 });
 
-test("lsp hover shows the derived type", () => {
+test("lsp hover shows the derived type and the seat context", () => {
   assert.equal(hoverFor(GOOD, 0, 0), "f : Int -> Int");
-  assert.equal(hoverFor(GOOD, 1, 3), "f : Int -> Int");
+  assert.match(hoverFor(GOOD, 1, 3)!, /^f : Int -> Int\nseat: flow/);
   assert.equal(hoverFor(GOOD, 1, 0), "y : Int");
   assert.equal(hoverFor(BAD, 0, 0), null);
+  assert.match(seatHoverFor("main: 1 2 , 3 4", 0, 12)!, /seat: factor/);
+  assert.match(seatHoverFor("main: [[1 2] 3]", 0, 8)!, /seat: element/);
+  assert.match(seatHoverFor("f: [x ~xs]? xs", 0, 8)!, /seat: restPositive/);
+  assert.match(seatHoverFor("f: [~xs]? xs", 0, 5)!, /rest position 0/);
+  assert.match(seatHoverFor("main: [5]", 0, 7)!, /seat: grouping/);
+  assert.match(seatHoverFor("main: ||[1 2]||", 0, 8)!, /boundary descriptor.*length, forward-continuity, backward-continuity, result-present/);
+  assert.match(seatHoverFor("main: + 2  * 4  5", 0, 10)!, /blank2.*looser coproduct tier/);
+});
+
+test("lsp seat warnings: element vessel, blank2 tier, boundary refusal and cap", () => {
+  const seat = diagnosticsFor("main: ([1 2] 3) == (1 2 3)\n");
+  assert.equal(seat.length, 1);
+  assert.equal(seat[0]!.severity, 2);
+  assert.equal(seat[0]!.code, "seat-element-vessel");
+  assert.deepEqual([seat[0]!.range.start.character, seat[0]!.range.end.character], [6, 15]);
+  // The explicit seats do not warn.
+  assert.deepEqual(diagnosticsFor("main: [1 2] 3\n"), []);
+  assert.deepEqual(diagnosticsFor("main: [[1 2] 3]\n"), []);
+  assert.deepEqual(diagnosticsFor("main: [1 2], 3\n"), []);
+  assert.deepEqual(diagnosticsFor("main: `([1 2] 3)`\n"), []);
+  const fixes = codeActionsFor(
+    "main: ([1 2] 3) == (1 2 3)\n", "file:///t.sn",
+    { start: { line: 0, character: 6 }, end: { line: 0, character: 15 } },
+  );
+  assert.deepEqual(fixes.map((a) => a.edit.changes["file:///t.sn"]![0]!.newText),
+    ["1 2 3", "([1 2], 3)", "[[1 2] 3]"]);
+  // One file-level hint naming the gap count, not a hint per gap.
+  const blank2 = diagnosticsFor("main: + 2  * 4  5\n");
+  assert.deepEqual(blank2.map((d) => [d.severity, d.code]), [[4, "blank2-tier"]]);
+  assert.match(blank2[0]!.message, /2 gap\(s\)/);
+  // A function head's vessel argument is a mouth seat, not warned.
+  assert.deepEqual(diagnosticsFor("cat: a b? a\nmain: (cat 1 [2, 3])\n"), []);
+  const fn = diagnosticsFor("f: x? x\nmain: ||f||\n");
+  assert.deepEqual(fn.map((d) => [d.severity, d.code]), [[2, "boundary-fn-addr"]]);
+  assert.deepEqual(diagnosticsFor("main: ||$[1 2]||\n").map((d) => d.code), ["boundary-fn-addr"]);
+  // A place literal stands as one present seat: no refusal.
+  assert.deepEqual(diagnosticsFor("main: ||0x1000||\n"), []);
+  const cap = diagnosticsFor("main: ||[1 ~ 200000]||\n");
+  assert.deepEqual(cap.map((d) => [d.severity, d.code]), [[2, "boundary-range-cap"]]);
+  assert.match(cap[0]!.message, /cap 100000/);
+  const note = diagnosticsFor("main: ||[1 ~ n]||\n");
+  assert.deepEqual(note.map((d) => [d.severity, d.code]), [[3, "boundary-range-cap"]]);
+  // The server publishes the warning and answers codeAction.
+  const server = new SignLanguageServer();
+  const uri = "file:///seat.sn";
+  const opened = server.handle({
+    jsonrpc: "2.0", method: "textDocument/didOpen",
+    params: { textDocument: { uri, text: "main: ([1 2] 3)\n" } },
+  }) as { params: { diagnostics: { code?: string }[] } }[];
+  assert.deepEqual(opened[0]!.params.diagnostics.map((d) => d.code), ["seat-element-vessel"]);
+  const actions = server.handle({
+    jsonrpc: "2.0", id: 5, method: "textDocument/codeAction",
+    params: { textDocument: { uri }, range: { start: { line: 0, character: 6 }, end: { line: 0, character: 15 } } },
+  }) as { result: { title: string }[] }[];
+  assert.equal(actions[0]!.result.length, 3);
 });
 
 test("lsp framing round-trips, split chunks included", () => {
@@ -126,7 +183,7 @@ test("lsp imports: spread resolves for completion/hover, unresolved and selectiv
   const labels = completionsFor(main, imports);
   assert.ok(labels.some((c) => c.label === "inc" && c.detail === "from io"));
   assert.ok(!labels.some((c) => c.label === "secret"));
-  assert.equal(hoverFor(main, 1, 8, imports), "inc : Int -> Int");
+  assert.match(hoverFor(main, 1, 8, imports)!, /^inc : Int -> Int\nseat: flow/);
   assert.deepEqual(symbolsFor(main, imports).map((x) => x.name), ["answer"]);
   const lone = diagnosticsFor("`nowhere.sn`@~\nx: 1\n", new Map());
   assert.equal(lone.length, 1);

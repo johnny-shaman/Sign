@@ -23,7 +23,24 @@
 // never fed to the worker as a type header; asserted pins
 // ride option.ms types.library.
 //   sign --llvm input.sn [-o out.ll] [--target x64|...]
+//   sign --direct input.sn [-o out] [--llvm] [--st file.st]
+//        [--pkgs dir] [--quiet]
 //   sign --version | --help
+//
+// --direct is the SNIR direct route (tree -> SNIR words ->
+// direct x64 ELF, or LLVM IR text with --llvm): the route
+// the stdin place / io.sn ask wiring stands on. Library
+// spreads resolve by the shared host shape
+// (bin/libresolve.mjs: same folder first, then --pkgs,
+// then lib/ for operators/io/fs); an unresolved package
+// or an unknown name is a loud refusal, never a fallback.
+// Pins are collected from the sibling .st propositions
+// directly. Named limit: this route runs in this driver
+// (the ladder/dev oracle, dist/ built by `npm run build`);
+// the shipped bin/sign worker route does not carry the
+// place/IO slice yet — the self-hosted compiler has no
+// place literal or stdin runtime, so the same cell there
+// stands outside its slice, named in the IR comments.
 //
 // --target wasm (default) emits a WASM module (bytes
 // export). Native targets emit LLVM IR (ir export) headed
@@ -38,13 +55,14 @@
 // description heads native IR. *.ms is yaml-equivalent
 // (bin/metasign.mjs); linking stays clang/lld's job.
 // Exit codes: 0 ok, 1 compile/IO failure, 2 usage error.
-import { readFileSync, writeFileSync, existsSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, chmodSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { join, basename, dirname, isAbsolute } from "node:path";
+import { join, basename, dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { compileWithWorker } from "./sign-native.mjs";
 import { TARGETS } from "./wasm2llvm.mjs";
 import { metasignFor } from "./metasign.mjs";
+import { resolveImportsForFile } from "./libresolve.mjs";
 import { parsePinLibrary, carriedStLines, sourceHashOf } from "./typecarry.mjs";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -69,6 +87,8 @@ const USAGE = `sign — Sign compiler driver (native worker, host ${HOST})
 usage: sign input.sn [-o out] [--target wasm|x64|aarch64|riscv64]
              [--st file.st] [--pkgs dir] [--split | --cut] [--quiet]
        sign --llvm input.sn [-o out.ll] [--target x64|aarch64|riscv64]
+       sign --direct input.sn [-o out] [--llvm] [--st file.st]
+             [--pkgs dir] [--quiet]
        sign --version | --help`;
 
 function wordsToText(buf) {
@@ -78,9 +98,99 @@ function wordsToText(buf) {
   return String.fromCodePoint(...codes);
 }
 
-function main(argv) {
+// The SNIR direct route: resolve library spreads by the
+// shared host shape, collect pins from the sibling .st
+// propositions, emit SNIR words, and write a direct x64
+// ELF (or LLVM IR text). Open seats stay named on stderr
+// (the ledger); an unresolved package, an unknown name,
+// or no main is a loud refusal with no output written.
+async function compileDirect({ input, out, stPath, pkgsDir, llvm, quiet, meta }) {
+  const inputPath = resolve(input);
+  const source = readFileSync(inputPath, "utf8");
+  const { imports, unresolved } = resolveImportsForFile(
+    inputPath, source, pkgsDir ? resolve(pkgsDir) : null);
+  if (unresolved.length > 0) {
+    throw new Error(
+      `unresolved package ${unresolved.join(", ")} ` +
+      `(searched the input folder, the --pkgs folder, and ` +
+      `lib/ for operators/io/fs; no fallback taken)`);
+  }
+  let emitSnir, snirPinsFromSt, emitX64, emitLlvm, assembleElfX64, runStTest;
+  try {
+    ({ emitSnir, snirPinsFromSt } = await import("../dist/src/snir-emit.js"));
+    ({ emitX64, emitLlvm } = await import("../dist/src/codegen-direct.js"));
+    ({ assembleElfX64 } = await import("../dist/src/elf-x64.js"));
+    ({ runStTest } = await import("../dist/src/sttest.js"));
+  } catch (e) {
+    throw new Error(
+      `--direct needs the built TS stages (dist/): run ` +
+      `\`npm run build\` first (${e?.message ?? e})`);
+  }
+  const ledger = [];
+  if (meta?.types?.library) {
+    ledger.push("option.ms types.library is not consumed by --direct; " +
+      "pins are collected from the .st propositions directly");
+  }
+  // Pins from the .st propositions: the sibling test file
+  // (or --st), evaluated by the same evaluator with the
+  // same resolved imports. No device is bound at compile
+  // time — stdin belongs to the running program, so a
+  // proposition that needs device content fails by name
+  // and blocks only its own head's pin.
+  let pins = new Map();
+  let stFile = stPath;
+  if (!stFile && input.endsWith(".sn")) {
+    const cand = input.slice(0, -3) + ".st";
+    if (existsSync(cand)) stFile = cand;
+  }
+  if (stFile) {
+    if (!existsSync(stFile)) {
+      throw new Error(`no such test file ${stFile} (--st)`);
+    }
+    const st = runStTest(source, readFileSync(stFile, "utf8"), { imports });
+    for (const t of st.tests) {
+      if (!t.pass) {
+        ledger.push(`st proposition not passing (line ${t.line}): ${t.text} -> ${t.value}`);
+      }
+    }
+    const carried = snirPinsFromSt(st.pins);
+    pins = carried.pins;
+    ledger.push(...carried.open);
+  }
+  const emitted = emitSnir(source, new Set(pins.keys()), { imports });
+  ledger.push(...emitted.preevalOpen);
+  const refusals = emitted.open.filter((o) =>
+    o.includes("unknown name") || o.startsWith("no main definition"));
+  if (refusals.length > 0) {
+    throw new Error(`direct route refused: ${refusals.join("; ")}`);
+  }
+  ledger.push(...emitted.open);
+  const t0 = Date.now();
+  let bytes;
+  if (llvm) {
+    const gen = emitLlvm(emitted.prog, pins);
+    ledger.push(...gen.open);
+    bytes = Buffer.from(gen.text, "utf8");
+  } else {
+    const gen = emitX64(emitted.prog, pins);
+    ledger.push(...gen.open);
+    bytes = Buffer.from(assembleElfX64(gen.text));
+  }
+  out ??= join(dirname(input),
+    `${basename(input).replace(/\.sn$/, "")}${llvm ? ".ll" : ""}`);
+  writeFileSync(out, bytes);
+  if (!llvm) chmodSync(out, 0o755);
+  if (!quiet) {
+    for (const line of ledger) console.error(`sign: direct open: ${line}`);
+    console.log(`${out}: ${bytes.length}B sha256 ${sha256(bytes)} ` +
+      `(direct${llvm ? "-llvm" : ""}/x64, ${Date.now() - t0}ms)`);
+  }
+}
+
+async function main(argv) {
   let input = null, out = null, stPath = null, pkgsDir = null;
   let mode = "direct", quiet = false, llvm = false, target = "wasm";
+  let direct = false;
   let targetGiven = false, modeGiven = false;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -91,6 +201,7 @@ function main(argv) {
     else if (a === "--pkgs") pkgsDir = argv[++i];
     else if (a === "--target") { target = argv[++i]; targetGiven = true; }
     else if (a === "--llvm") llvm = true;
+    else if (a === "--direct") direct = true;
     else if (a === "--split") { mode = "split"; modeGiven = true; }
     else if (a === "--cut") { mode = "cut"; modeGiven = true; }
     else if (a === "--quiet" || a === "-q") quiet = true;
@@ -126,6 +237,22 @@ function main(argv) {
   }
   if (target !== "wasm" && !TARGETS[target]) {
     console.error(`sign: unknown target ${target} (wasm|x64|aarch64|riscv64)`); process.exit(2);
+  }
+  if (direct) {
+    // The SNIR direct route is x64-only today (direct ELF
+    // assembler and the SNIR LLVM emitter); other targets
+    // are a named refusal, not a silent reroute to the
+    // worker path.
+    if (mode !== "direct") {
+      console.error("sign: --direct is direct-mode only (named limit: --split/--cut phase files belong to the worker route)");
+      process.exit(2);
+    }
+    if (target !== "wasm" && target !== "x64") {
+      console.error(`sign: --direct target is x64 only for now (named limit: no SNIR direct emitter for ${target})`);
+      process.exit(2);
+    }
+    await compileDirect({ input, out, stPath, pkgsDir, llvm, quiet, meta });
+    return;
   }
   if (llvm && target === "wasm") target = HOST in TARGETS ? HOST : "x64";
   if (target !== "wasm") llvm = true;
@@ -199,9 +326,7 @@ function main(argv) {
   }
 }
 
-try {
-  main(process.argv.slice(2));
-} catch (e) {
+main(process.argv.slice(2)).catch((e) => {
   console.error(`sign: ${e?.message ?? e}`);
   process.exit(1);
-}
+});

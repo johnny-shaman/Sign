@@ -1,163 +1,502 @@
-`interp.sn — Signインタプリタのセルフホスト最小形 (2026-12-24)`
+`interp.sn — Signインタプリタのセルフホスト最小形 (2026-12-24、隣接連結移植 2026-12-25)`
 `順番は TS版インタプリタ → 型抽出をAOTへ繋ぐ導線 → ここ。`
 `メモリモデルはLispと同じ: 木も環境も値も全部cons (列)。`
 `木: [tag ...] 1=lit 2=name 3=apply 4=infix 5=lambda`
-`  6=construct 7=bracket 8=void 9=pattern-lambda 10=block 11=product`
-`値: [0 n]=数 [1 items]=列 [2]=!_ [3 params body env]=closure`
-`  [4 elems body env]=pattern closure。名前は数id (符号化は読み段の仕事)。`
-`環境: [id value] の列。定義: [id tree] の列 (再帰は定義表を運ぶ)。`
+` 6=construct 7=bracket 8=void 9=pattern-lambda 10=block 11=product`
+`値: [0 n]=数 [1 項目...]=列 (平たい列、項目は値) 2=!_ (数2そのもの)`
+` [3 params body env]=closure [4 elems body env]=pattern closure。`
+`名前は数id (符号化は読み段の仕事)。環境: [id value] の列、空は2。`
+`定義: [id tree] の列 (再帰は定義表を運ぶ)。`
+`席文脈 (2026-12-25裁定、TS evaluate rowStep/applyOrStack の移植):`
+`construct は裸の余積の流れで、器の値は平らに開いて連結する`
+`([1 2] [3 4] は 1 2 3 4、名前・get・呼び出し結果の器も同じ)。`
+`bracket の中の construct は器の行で、要素席は段を保持する`
+`([[1 2] [3 4]] は長さ2)。product の因子席も保持する`
+`(1 2 , 3 4 は [1 2] [3 4] の2因子)。開いた口を持つ関数は`
+`次の項を受け取り、!_ の項は行から落ちる。`
+`このファイル自体は旧読みで読める形で書く: 隣接する器の連結は`
+`使わず、器の要素席・積の因子席・pattern席・名前同士の流れで組む。`
+`名前付き限界: 文字列の木と ~ の印の木はこの符号化に無い`
+`(文字列は文字の列として符号化されれば construct の連結で開く)。`
+`複数席の pattern は読み段の符号化側の仕事で、ここは席ごとに受ける。`
 
 `spread名を次の器へ溶かさず渡す恒等。列を運ぶ席は全部pattern席`
 idL : [~x] ? x
-cons : [~x] [~xs] ? [[x] xs]
-cons1 : n [~xs] ? cat [n] xs
+
+`積の第1因子を取り出す。器生まれの列を素の席へ渡す時の番兵`
+get00 : x ? x ' 0 ' 0
+
+`平たい列の先頭へ1要素を足す。要素席なので器の要素も段を保つ`
+cons : [~x] xs ? [[x] ~xs]
+
+cons1 : n xs ? [[n] ~xs]
+
 `列の列はproduct consセル [head, tail]、nilは [2]`
 consP : [~x] [~xs] ? [x, xs]
-appS : [a ~as] [~bs] ?
-	as ' 0 : cons1 a (appS as bs)
+
+appSLive : a as bs ?
+	as ' 0 : cons1 a  appS as bs
 	cons1 a bs
 
-`環境引き。無ければ !_ (値は常にtag付き列なので区別できる)`
+`平たい列同士の連結。要素は段を保つ (cons1 の要素席)`
+appS : [a ~as] bs ?
+	a ' 0 : (appSLive (a) (as) (bs))
+	bs
+
+`列の残り。末尾のスライスは !_ になり引数の席がずれるので、`
+`無い残りは空の器 [] で渡す (列を歩く再帰は全部これを通す)`
+restOrEmpty : xs ?
+	xs ' 1 : xs ' 1~
+	[]
+
+lkEnvStep : e id ?
+	e ' 0 ' 0 = id : e ' 0 ' 1
+	lkEnvP (restOrEmpty e) id
+
+lkEnvP : e id ?
+	e ' 0 ' 1 : (lkEnvStep (e) (id))
+	!_
+
+`環境引き。無ければ !_ (値は常にtag付き列か数2なので区別できる)。`
+`命題の形は pattern席の入口、内部は素の席の芯で回す`
+`(長さ1の列が pattern席で溶けるのを避けるため)`
 lkEnv : [~e] id ?
-	(e ' 0) = 2 : !_
-	e ' 0 : (((e ' 0 ' 0) = id) & (e ' 0 ' 1)) | (lkEnv (e ' 1~) id)
+	lkEnvP e id
+
+lkDefStep : d id ?
+	d ' 0 ' 0 = id : d ' 0 ' 1
+	lkDefP (restOrEmpty d) id
+
+lkDefP : d id ?
+	d ' 0 ' 1 : (lkDefStep (d) (id))
 	!_
 
 lkDef : [~d] id ?
-	d ' 0 : (((d ' 0 ' 0) = id) & (d ' 0 ' 1)) | (lkDef (d ' 1~) id)
-	!_
+	lkDefP d id
 
-present : [~v] ? (v ' 0) != 2
+present : [~v] ? v ' 0 != 2
 
-`値の深い一致 (== の実体一致)。closure同士は一致しない (名前付き限界)`
-eqItems : [~a] [~b] ?
-	a ' 0 & b ' 0 : (eqVal (a ' 0) (b ' 0)) & (eqItems (a ' 1~) (b ' 1~))
-	a ' 0 : !_
-	b ' 0 : !_
+eqItemsStep : a b ?
+	eqVal (a ' 0) (b ' 0) : eqItemsP (restOrEmpty a) (restOrEmpty b)
+	2
+
+`一致は1、不一致は2を返す (presentな値で返す。!_ だと分岐行を`
+`落ちて次の行へ進んでしまうため。入口 eqItems が !_ へ戻す)`
+eqItemsP : a b ?
+	a ' 0 & b ' 0 : eqItemsStep (a) (b)
+	a ' 0 : 2
+	b ' 0 : 2
 	1
 
 eqVal : [~a] [~b] ?
-	(a ' 0) = (b ' 0) :
-		(a ' 0) = 0 : ((a ' 1) = (b ' 1)) & 1
-		(a ' 0) = 1 : eqItems (a ' 1~) (b ' 1~)
-		(a ' 0) = 2 : 1
+	a ' 0 = b ' 0 :
+		a ' 0 = 0 : a ' 1 = b ' 1 & 1
+		a ' 0 = 1 : eqItemsP (restOrEmpty a) (restOrEmpty b) = 1 & 1
+		a ' 0 = 2 : 1
 		!_
 	!_
+
+`値の深い一致 (== の実体一致)。closure同士は一致しない (名前付き限界)`
+eqItems : [~a] [~b] ?
+	eqItemsP a b = 1 & 1
 
 `算術。!_ は生き残り法則で相手が残る (7 + !_ = 7)`
 arith : op [~a] [~b] ?
 	present a & present b :
-		op = 1 : [0, ((a ' 1) + (b ' 1))]
-		op = 2 : [0, ((a ' 1) - (b ' 1))]
-		op = 3 : [0, ((a ' 1) * (b ' 1))]
-		op = 4 : [0, ((a ' 1) / (b ' 1))]
-		op = 5 : [0, ((a ' 1) % (b ' 1))]
+		op = 1 : [0, a ' 1 + b ' 1]
+		op = 2 : [0, a ' 1 - b ' 1]
+		op = 3 : [0, a ' 1 * b ' 1]
+		op = 4 : [0, a ' 1 / b ' 1]
+		op = 5 : [0, a ' 1 % b ' 1]
 		[2]
 	present a : a
 	b
 
 `比較6つ+==。成立で左辺、不成立で !_ (TS版と同じ値の段)`
 cmp : op [~a] [~b] ?
-	op = 16 : eqVal (idL a) (idL b)
+	op = 16 : eqVal  idL a  idL b
 	present a & present b :
-		op = 10 : ((a ' 1) < (b ' 1))
-		op = 11 : ((a ' 1) <= (b ' 1))
-		op = 12 : ((a ' 1) = (b ' 1))
-		op = 13 : ((a ' 1) != (b ' 1))
-		op = 14 : ((a ' 1) >= (b ' 1))
-		op = 15 : ((a ' 1) > (b ' 1))
+		op = 10 : a ' 1 < b ' 1
+		op = 11 : a ' 1 <= b ' 1
+		op = 12 : a ' 1 = b ' 1
+		op = 13 : a ' 1 != b ' 1
+		op = 14 : a ' 1 >= b ' 1
+		op = 15 : a ' 1 > b ' 1
 		!_
 	!_
 
 `比較の左辺を値として返す形へ直す: cmpは真の時 a を返す約束で呼ぶ`
 cmpV : op [~a] [~b] ?
-	((cmp op (idL a) (idL b)) & a) | [2]
+	(cmp op (idL a) (idL b)) & a | [2]
 
-`pattern席の束縛。elem: [0, id]=名前 (spread/入れ子は名前付き限界)`
-bindPat : [~elems] [~items] [~env] ?
-	elems ' 1 : bindPat (elems ' 1~) (items ' 1~) (idL (cons (idL [(elems ' 0 ' 1), (items ' 0)]) (idL env)))
-	cons (idL [(elems ' 0 ' 1), (items ' 0)]) (idL env)
+headOrVoid : items ?
+	items ' 0 : items ' 0
+	[2]
 
-`eval/apply相互再帰。arityは読み段のヘッダ席 (前方参照)`
-evItems : [~items] [~env] [~defs] ?
-	items ' 0 : cons (idL (ev (items ' 0) (idL env) (idL defs))) (idL (evItems (items ' 1~) (idL env) (idL defs)))
+subItems : items ?
+	items ' 0 : subItemsHead items ' 0
 	[]
 
-evBlock : [~rows] [~env] [~defs] ?
-	rows ' 0 :
-		(rows ' 0 ' 0) = 0 : ev (rows ' 0 ' 1) (idL env) (idL defs)
-		present (ev (rows ' 0 ' 0) (idL env) (idL defs)) : ev (rows ' 0 ' 1) (idL env) (idL defs)
-		evBlock (rows ' 1~) (idL env) (idL defs)
+subItemsHead : v ?
+	v ' 0 = 1 : v ' 1~
+	cons v []
+
+spreadFirstValue : items ?
+	items ' 0 : spreadFirstLive items
+	[]
+
+spreadFirstLive : items ?
+	items ' 1 : restValue items
+	items ' 0
+
+restValue : items ?
+	items ' 0 : cons1 1 items
+	[]
+
+bindPatStep : elems items env i ?
+	elems ' 0 ' 0 = 0 : [bindPatI (restOrEmpty elems) (restOrEmpty items) (cons [elems ' 0 ' 1, headOrVoid items] env) (i + 1), 0]
+	elems ' 0 ' 0 = 1 : bindPatSpread (elems) (items) (env) (i)
+	elems ' 0 ' 0 = 2 : [bindPatI (elems ' 0 ' 1) (subItems items) ([bindPatI (restOrEmpty elems) (restOrEmpty items) env (i + 1), 0] ' 0) 0, 0]
+	[bindPatI (restOrEmpty elems) (restOrEmpty items) env (i + 1), 0]
+
+bindPatSpread : elems items env i ?
+	i = 0 : [bindPatI (restOrEmpty elems) [] (cons [elems ' 0 ' 1, spreadFirstValue items] env) (i + 1), 0]
+	[bindPatI (restOrEmpty elems) [] (cons [elems ' 0 ' 1, restValue items] env) (i + 1), 0]
+
+bindPatI : elems items env i ?
+	elems ' 0 : (bindPatStep (elems) (items) (env) (i)) ' 0
+	env
+
+bindPatP : elems items env ?
+	bindPatI elems items env 0
+
+`pattern席の束縛。elem: [0, id]=名前 [1, id]=~名前 [2, elems]=入れ子。`
+`~名前は残りを列で受け、席0で1項目だけならその項目そのもの`
+`(TS projectPattern と同じ。空の残りは空の器 [] で受ける)`
+bindPat : elems items env ?
+	bindPatP elems items env
+
+`==== 行の畳み: TS foldRow/rowStep/finishRow の移植 ====`
+`stack は逆向きの平たい列 (先頭が口)。vessel=1 は器の行で要素席保持、`
+`vessel=0 は裸の行で器が平らに開く。fed は口が項を受けたか`
+
+isFnVal : v ?
+	v ' 0 = 3 : 1
+	v ' 0 = 4 : 1
+	0
+
+openMouth : f ?
+	f ' 0 = 3 : openMouthParams f ' 1
+	f ' 0 = 4 : 1
+	0
+
+openMouthParams : params ?
+	params ' 0 : 1
+	0
+
+fedOr : a b ?
+	a = 1 : 1
+	b
+
+`列の値を項目の列へ開く。列でなければ1項目の列`
+itemsOf : v ?
+	v ' 0 = 1 : v ' 1~
+	cons v []
+
+spreadGo : stack items ?
+	items ' 0 : spreadGo (cons items ' 0 stack) (restOrEmpty items)
+	stack
+
+pushResultLive : stack result vessel ?
+	vessel = 0 & result ' 0 = 1 : spreadGo stack result ' 1~
+	cons result stack
+
+pushResult : stack result vessel ?
+	present result : (pushResultLive (stack) (result) (vessel))
+	stack
+
+rowStepGateLive : stack value ?
+	present value : openMouth stack ' 0
+	0
+
+rowStepGate : stack value ?
+	stack ' 0 : (rowStepGateLive (stack) (value))
+	0
+
+rowStepFeed : stack value vessel defs ?
+	[pushResult (restOrEmpty stack) (get00 [[cons (applyValP (stack ' 0) value defs) []]]) vessel, 1]
+
+rowStepStack : stack value vessel ?
+	vessel = 0 & value ' 0 = 1 : [spreadGo stack value ' 1~, 0]
+	[cons value stack, 0]
+
+`1項を stack へ: 開いた口が受ければ fed=1、!_ は落ち、`
+`裸の行では器が開き、器の行では要素として段を保つ`
+rowStep : stack value vessel defs ?
+	rowStepGate stack value = 1 : (rowStepFeed (stack) (value) (vessel) (defs))
+	present value : (rowStepStack (stack) (value) (vessel))
+	[stack, 0]
+
+`書かれた器 (bracket construct) の列は開いた口の席へ広がる (TS spreadModeOf)。`
+`名前/get/呼び出し結果の列は席に丸ごと立つ。pattern席は広がらない`
+feedSpread : stack items vessel defs ?
+	items ' 0 : feedSpreadStep items vessel defs (get00 [[cons (rowStep stack items ' 0 vessel defs) []]])
+	stack
+
+feedSpreadStep : items vessel defs res ?
+	feedSpread (res ' 0) (restOrEmpty items) vessel defs
+
+rowStepTree : stack value vessel defs tree ?
+	rowStepGate stack value = 1 & stack ' 0 ' 0 = 3 & tree ' 0 = 7 & tree ' 1 ' 0 = 6 & value ' 0 = 1 : [feedSpread stack (value ' 1~) vessel defs, 1]
+	rowStep stack value vessel defs
+
+revGo : cell acc ?
+	cell ' 0 : revGo (restOrEmpty cell) (cons cell ' 0 acc)
+	acc
+
+revList : stack ?
+	revGo stack []
+
+finishSingle : stack vessel fed ?
+	vessel = 1 & fed = 0 : cons1 1 stack
+	stack ' 0
+
+finishLive : stack vessel fed ?
+	stack ' 1 : cons1 1 stack
+	(finishSingle (stack) (vessel) (fed))
+
+`畳んだ行を1つの値へ: 空は !_、裸の1項はそのもの、`
+`器の1項は器のまま (口が受けた答えはそのもの)、複数は列`
+finishStack : stack vessel fed ?
+	stack ' 0 : (finishLive (stack) (vessel) (fed))
+	[2]
+
+finishRowP : stack vessel fed ?
+	finishStack (revList stack) vessel fed
+
+finishRow : [~stack] vessel fed ?
+	finishRowP stack vessel fed
+
+rowFoldStep : items env defs vessel stack fed value ?
+	rowFoldNext (items) (env) (defs) (vessel) (fed) (rowStepTree stack value vessel defs (items ' 0))
+
+rowFoldNext : items env defs vessel fed res ?
+	rowFold (restOrEmpty items) env defs vessel (res ' 0) (fedOr fed res ' 1)
+
+rowFold : items env defs vessel stack fed ?
+	items ' 0 : rowFoldStep (items) (env) (defs) (vessel) (stack) (fed) (get00 [[cons (evP (items ' 0) (env) (defs)) []]])
+	finishRowP stack vessel fed
+
+filterLiveStep : values ?
+	present values ' 0 : cons values ' 0 (filterLive (restOrEmpty values))
+	filterLive (restOrEmpty values)
+
+filterLive : values ?
+	values ' 0 : (filterLiveStep (values))
+	[]
+
+filterStandingStep : values ?
+	isFnVal values ' 0 = 1 : filterStanding (restOrEmpty values)
+	cons values ' 0 (filterStanding (restOrEmpty values))
+
+filterStanding : values ?
+	values ' 0 : (filterStandingStep (values))
+	[]
+
+prodStandingStep : standing ?
+	standing ' 1 : cons1 1 standing
+	standing ' 0
+
+prodStanding : standing ?
+	standing ' 0 : (prodStandingStep (standing))
+	[2]
+
+prodLiveStep : live ?
+	live ' 1 : prodStanding (filterStanding live)
+	live ' 0
+
+prodLive : live ?
+	live ' 0 : (prodLiveStep (live))
+	[2]
+
+productOfP : values ?
+	prodLive (filterLive values)
+
+`積: 因子席は保持。!_ の因子は落ち、1因子はそのもの、`
+`関数の因子だけが残れば !_ (TS productOf)`
+productOf : [~values] ?
+	productOfP values
+
+applyOrStackPresent : f a defs ?
+	isFnVal f = 1 : applyValP (f) (a) (defs)
+	finishStack (appS (itemsOf f) (itemsOf a)) 0 0
+
+applyOrStackLive : f a defs ?
+	present f : (applyOrStackPresent (f) (a) (defs))
+	a
+
+applyOrStackP : f a defs ?
+	present a : (applyOrStackLive (f) (a) (defs))
+	f
+
+`値が頭に立つ適用: !_ は消え、値同士は平らに重なり、関数は適用`
+`(TS applyOrStack。呼び出し結果の隣接もここで平らになる)`
+applyOrStack : [~f] [~a] defs ?
+	applyOrStackP f a defs
+
+applyOrStackTree : f a defs tree ?
+	present a & isFnVal f = 1 & f ' 0 = 3 & tree ' 0 = 7 & tree ' 1 ' 0 = 6 & a ' 0 = 1 : finishRowP (feedSpread (cons f []) (a ' 1~) 0 defs) 0 1
+	applyOrStackP f a defs
+
+evItemsP : items env defs ?
+	items ' 0 : cons (evP (items ' 0) (env) (defs)) (evItemsP (restOrEmpty items) (env) (defs))
+	[]
+
+`eval/apply相互再帰。arityは読み段のヘッダ席 (前方参照)。`
+`命題の形は pattern席の入口 ev、内部は素の席の芯 evP`
+evItems : [~items] [~env] [~defs] ?
+	evItemsP items env defs
+
+evBlockRow : rows env defs ?
+	rows ' 0 ' 0 = 0 : evP (rows ' 0 ' 1) (env) (defs)
+	present (get00 [[cons (evP (rows ' 0 ' 0) (env) (defs)) []]]) : evP (rows ' 0 ' 1) (env) (defs)
+	evBlock (restOrEmpty rows) env defs
+
+evBlock : rows env defs ?
+	rows ' 0 : (evBlockRow (rows) (env) (defs))
+	[2]
+
+evAndP : t env defs ?
+	present (get00 [[cons (evP (t ' 2) (env) (defs)) []]]) : evP (t ' 3) (env) (defs)
 	[2]
 
 evAnd : [~t] [~env] [~defs] ?
-	present (ev (t ' 2) (idL env) (idL defs)) : ev (t ' 3) (idL env) (idL defs)
-	[2]
+	evAndP t env defs
+
+evOrP : t env defs ?
+	present (get00 [[cons (evP (t ' 2) (env) (defs)) []]]) : evP (t ' 2) (env) (defs)
+	evP (t ' 3) (env) (defs)
 
 evOr : [~t] [~env] [~defs] ?
-	present (ev (t ' 2) (idL env) (idL defs)) : ev (t ' 2) (idL env) (idL defs)
-	ev (t ' 3) (idL env) (idL defs)
+	evOrP t env defs
+
+getItemHead : cells ?
+	cells ' 0 : cells ' 0
+	[2]
+
+getItemP : cells n ?
+	n = 0 : getItemHead (cells)
+	getItemP (restOrEmpty cells) (n - 1)
 
 getItem : [~cells] n ?
-	n = 0 : cells ' 0
-	getItem (cells ' 1~) (n - 1)
+	getItemP cells n
+
+`get: 対象が !_ なら !_、列なら項目、数なら1項目の列として引く`
+evGetValue : v idx ?
+	present v : getItemP v ' 1~ idx
+	[2]
+
+evInfixP : t env defs ?
+	t ' 1 = 20 : evAndP t env defs
+	t ' 1 = 21 : evOrP t env defs
+	t ' 1 = 30 : evGetValue (get00 [[cons (evP (t ' 2) (env) (defs)) []]]) (t ' 3 ' 1)
+	t ' 1 < 10 : arith (t ' 1) (evP (t ' 2) (env) (defs)) (evP (t ' 3) (env) (defs))
+	cmpV (t ' 1) (evP (t ' 2) (env) (defs)) (evP (t ' 3) (env) (defs))
 
 evInfix : [~t] [~env] [~defs] ?
-	(t ' 1) = 20 : evAnd (idL t) (idL env) (idL defs)
-	(t ' 1) = 21 : evOr (idL t) (idL env) (idL defs)
-	(t ' 1) = 30 : getItem ((ev (t ' 2) (idL env) (idL defs)) ' 1) (t ' 3 ' 1)
-	(t ' 1) < 10 : arith (t ' 1) (ev (t ' 2) (idL env) (idL defs)) (ev (t ' 3) (idL env) (idL defs))
-	cmpV (t ' 1) (ev (t ' 2) (idL env) (idL defs)) (ev (t ' 3) (idL env) (idL defs))
+	evInfixP t env defs
+
+patItems : a ?
+	a ' 0 = 1 : a ' 1~
+	cons a []
+
+applyLambdaSeat : f a defs ?
+	f ' 1 ' 1 : [3, f ' 1 ' 1~, f ' 2, cons [f ' 1 ' 0, a] f ' 3]
+	evP (f ' 2) (get00 [[cons (cons [f ' 1 ' 0, a] f ' 3) []]]) (defs)
+
+applyLambda : f a defs ?
+	f ' 1 ' 0 : (applyLambdaSeat (f) (a) (defs))
+	evP (f ' 2) (f ' 3) (defs)
+
+applyValP : f a defs ?
+	f ' 0 = 3 : applyLambda f a defs
+	f ' 0 = 4 : evP (f ' 2) (get00 [[cons (bindPatP (f ' 1) (patItems a) (f ' 3)) []]]) (defs)
+	[2]
 
 applyVal : [~f] [~a] [~defs] ?
-	(f ' 0) = 3 :
-		(f ' 1) ' 1 : [3, ((f ' 1) ' 1~), (f ' 2), (cons (idL [(f ' 1 ' 0), a]) (idL (f ' 3)))]
-		ev (f ' 2) (idL (cons (idL [(f ' 1 ' 0), a]) (idL (f ' 3)))) defs
-	(f ' 0) = 4 : ev (f ' 2) (idL (bindPat (f ' 1) (idL (a ' 1)) (idL (f ' 3)))) defs
+	applyValP f a defs
+
+evP : t env defs ?
+	t ' 0 = 1 : [0, t ' 1]
+	t ' 0 = 2 : lkEnvP env (t ' 1) | evP (get00 [[cons (lkDefP defs (t ' 1)) []]]) [2] defs
+	t ' 0 = 3 : applyOrStackTree (get00 [[cons (evP (t ' 1) (env) (defs)) []]]) (get00 [[cons (evP (t ' 2) (env) (defs)) []]]) defs (t ' 2)
+	t ' 0 = 4 : evInfixP t env defs
+	t ' 0 = 5 : [3, t ' 1, t ' 2, env]
+	t ' 0 = 6 : rowFold t ' 1 env defs 0 [] 0
+	t ' 0 = 7 : evBracketInner (t ' 1) (env) (defs)
+	t ' 0 = 9 : [4, t ' 1, t ' 2, env]
+	t ' 0 = 10 : evBlock t ' 1 env defs
+	t ' 0 = 11 : productOfP (evItemsP (t ' 1) (env) (defs))
 	[2]
 
 ev : [~t] [~env] [~defs] ?
-	(t ' 0) = 1 : [0, (t ' 1)]
-	(t ' 0) = 2 : (lkEnv env (t ' 1)) | (ev (lkDef defs (t ' 1)) [2] defs)
-	(t ' 0) = 3 : applyVal (ev (t ' 1) (idL env) (idL defs)) (ev (t ' 2) (idL env) (idL defs)) defs
-	(t ' 0) = 4 : evInfix (idL t) (idL env) (idL defs)
-	(t ' 0) = 5 : [3, (t ' 1), (t ' 2), env]
-	(t ' 0) = 6 : [1, (evItems (t ' 1) (idL env) (idL defs))]
-	(t ' 0) = 7 : ev (t ' 1) (idL env) (idL defs)
-	(t ' 0) = 9 : [4, (t ' 1), (t ' 2), env]
-	(t ' 0) = 10 : evBlock (t ' 1) (idL env) (idL defs)
-	(t ' 0) = 11 : [1, (evItems (t ' 1) (idL env) (idL defs))]
-	[2]
+	evP t env defs
+
+evBracketWrapLive : single ?
+	isFnVal single = 1 : single
+	cons1 1 (cons single [])
+
+evBracketWrap : single ?
+	present single : (evBracketWrapLive (single))
+	single
+
+evBracketSingle : inner env defs single ?
+	inner ' 0 = 7 : (evBracketWrap (single))
+	single
+
+`括り: 中が construct なら器の行 (要素席保持)、括りの括りは`
+`器を1つ持つ器、単独の項はそのもの (関数と !_ は包まない)`
+evBracketInner : inner env defs ?
+	inner ' 0 = 6 : rowFold inner ' 1 env defs 1 [] 0
+	evBracketSingle inner env defs (get00 [[cons (evP (inner) (env) (defs)) []]])
 
 `型抽出: リテラル出生の符号。1=Int 2=[Int ~Int] 0=未pin`
 birthOf : [~t] ?
-	(t ' 0) = 1 : 1
-	(t ' 0) = 6 : 2
-	(t ' 0) = 7 : birthOf (t ' 1)
+	t ' 0 = 1 : 1
+	t ' 0 = 6 : 2
+	t ' 0 = 7 : birthOf t ' 1
+	t ' 0 = 11 : 2
 	0
 
 `適用の連鎖を [headId argTree...] へ平らにする`
 appChain : [~t] ?
-	(t ' 0) = 3 : appS (appChain (t ' 1)) [birthOf (t ' 2)]
-	(t ' 0) = 2 : [(t ' 1)]
+	t ' 0 = 3 : appS (appChain t ' 1) [birthOf t ' 2]
+	t ' 0 = 2 : [t ' 1]
 	[0]
 
-birthsOf : [~args] ?
-	args ' 0 : cons1 (birthOf (args ' 0)) (birthsOf (args ' 1~))
+birthsOfP : args ?
+	args ' 0 : cons1 (birthOf args ' 0) (birthsOfP (restOrEmpty args))
 	[]
+
+birthsOf : [~args] ?
+	birthsOfP args
 
 `命題 (比較==リテラル) から観測席を取る: [headId 出生... 返り出生]`
 pinOf : [~t] ?
-	(t ' 0) = 4 : appS (appChain (t ' 2)) [birthOf (t ' 3)]
+	t ' 0 = 4 : appS (appChain t ' 2) [birthOf t ' 3]
 	[0]
 
 `*.st命題1本: [pass 値 pin]。passはpresent=1`
 runProp2 : [~prop] [~v] ?
-	[(((v ' 0) != 2) & 1 | 0), v, (pinOf prop)]
+	[(v ' 0 != 2 & 1 | 0), v, pinOf prop]
 
-runProp : [~defs] [~prop] ?
-	runProp2 (idL prop) (ev (idL prop) [2] (idL defs))
+runProp : defs prop ?
+	runProp2 prop (get00 [[cons (evP (prop) [2] defs) []]])
 
-runSt : [~defs] [~props] ?
-	props ' 1 : cons (idL (runProp (idL defs) (props ' 0))) (idL (runSt (idL defs) (props ' 1~)))
-	cons (idL (runProp (idL defs) (props ' 0))) []
+runStLive : defs props ?
+	props ' 1 : cons (runProp defs props ' 0) (runSt (defs) (props ' 1~))
+	cons (runProp defs props ' 0) []
+
+runSt : defs props ?
+	props ' 0 : runStLive (defs) (props)
+	[]
