@@ -33,7 +33,10 @@
 // operand binds nothing for +, -, *, / alike. Comparison
 // kernels answer !_ where the sides have no common order.
 
-import type { FnInfo, ForthProgram, Seat, Word } from "./snir.js";
+import {
+  SNIR_WORDS,
+  type FnInfo, type ForthProgram, type Seat, type Word,
+} from "./snir.js";
 // Definition labels carry the name length first, so the
 // encoding is injective: f's block 12 (def_1_f_12) can
 // never be f_12's entry (def_4_f_12). Without it the two
@@ -63,6 +66,53 @@ export interface EmitResult {
   typedWords: number; // words emitted on the typed (pin) path
   cellWords: number; // words emitted on the Cell-carry path
 }
+
+/** Target lowering rows for the canonical SNIR word set
+ *  (2026-12-26, SNIR-first entrance). One row per word in
+ *  SNIR_WORDS: how the x64 direct emitter and the LLVM
+ *  comparison emitter lower it today. "typed-or-cell" is a
+ *  pin-closed payload path with a Cell-helper fallback;
+ *  DIV/MOD are cell-only today (annotation never types
+ *  them), named here instead of implied by the arith
+ *  group. AArch64/RISC-V/WASM rows join this table when
+ *  their direct emitters land; until then their absence
+ *  is the named limit, not a silent fallback. */
+export type SnirLoweringRoute = "inline" | "typed-or-cell" |
+  "typed-or-cell-control" | "cell" | "control";
+export interface SnirLowering {
+  x64: SnirLoweringRoute;
+  llvm: SnirLoweringRoute;
+}
+const lower = (x64: SnirLoweringRoute, llvm: SnirLoweringRoute):
+  SnirLowering => ({ x64, llvm });
+const cellBoth = lower("cell", "cell");
+const inlineX64 = lower("inline", "cell");
+const typedBoth = lower("typed-or-cell", "typed-or-cell");
+const controlBoth = lower("control", "control");
+export const SNIR_LOWERING: Record<string, SnirLowering> = {
+  LIT: inlineX64, FLIT: inlineX64, CLIT: inlineX64,
+  PLACE: inlineX64, VOID: inlineX64, NIL: cellBoth,
+  LIST: cellBoth, STRMAKE: cellBoth, STRUCT: cellBoth,
+  DUP: inlineX64, SWAP: inlineX64, DROP: inlineX64,
+  PICK: inlineX64, SLIDE: inlineX64,
+  HEAD: cellBoth, TAIL: cellBoth, EMPTY: cellBoth,
+  BOUNDARY: cellBoth,
+  ADD: typedBoth, SUB: typedBoth, MUL: typedBoth,
+  DIV: cellBoth, MOD: cellBoth,
+  LT: typedBoth, LE: typedBoth, EQ: typedBoth, DEQ: typedBoth,
+  NEG: cellBoth, PRESENT: inlineX64, GET: cellBoth,
+  GETFIELD: cellBoth, PGET: cellBoth, RANGE: cellBoth,
+  SLICE: cellBoth, GETONE: cellBoth, SPREAD: cellBoth,
+  REST: cellBoth, MAT: cellBoth,
+  JMP: controlBoth, EMIT: cellBoth,
+  JZ: lower("typed-or-cell-control", "control"),
+  CALL: controlBoth, CLOSURE: cellBoth, APPLY: cellBoth,
+  MAPAPPLY: cellBoth, ADDR: cellBoth, FORCE: cellBoth,
+  SITE: cellBoth, ISFN: cellBoth, CHECKFN: cellBoth,
+  FOLDOP: cellBoth, PFCMP: cellBoth, ROWSTEP: cellBoth,
+  ROWFINISH: cellBoth, XORVAL: cellBoth, PRODUCT: cellBoth,
+  RET: controlBoth, HALT: controlBoth,
+};
 
 type Mode = "typed" | "cell" | "na";
 
@@ -134,6 +184,13 @@ function annotate(
       reachable = true;
     }
     const [op, arg] = word;
+    if (!SNIR_WORDS[op] || !SNIR_LOWERING[op]) {
+      // Outside the canonical word set / lowering table:
+      // named open, stack unchanged, emission refuses.
+      open.push(`${where}: unknown word ${op}`);
+      out.push({ word, mode: "cell" });
+      return;
+    }
     let mode: Mode = "na";
     let kind: "int" | "float" | undefined;
     const pop = (): SeatX => stack.pop() ?? "Cell";

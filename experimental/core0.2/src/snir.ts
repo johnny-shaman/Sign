@@ -761,6 +761,60 @@ export interface ForthProgram {
   fns?: Map<string, FnInfo>;
 }
 
+/** Canonical SNIR word set (2026-12-26, SNIR-first entrance).
+ *  This table is the word-set side of snir-word-set-complete:
+ *  every word the interpreter, seat annotation, x64 lowering,
+ *  and LLVM lowering dispatch on has one row here, with its
+ *  operand kind and stack effect. Target lowering rows live
+ *  in codegen-direct.ts (SNIR_LOWERING); a word absent here
+ *  is a named refusal everywhere, never a silent !_ or a
+ *  misnamed unpinned CALL. Effects use n for the numeric
+ *  operand where the operand itself counts stack cells. */
+export type SnirOperand = "none" | "number" | "name" |
+  "closure" | "checkfn";
+export interface SnirWordSpec {
+  operand: SnirOperand;
+  effect: string; // stack effect, e.g. "2 -> 1", "n -> 1"
+}
+const spec = (operand: SnirOperand, effect: string): SnirWordSpec =>
+  ({ operand, effect });
+export const SNIR_WORDS: Record<string, SnirWordSpec> = {
+  LIT: spec("number", "0 -> 1"), FLIT: spec("number", "0 -> 1"),
+  CLIT: spec("number", "0 -> 1"), PLACE: spec("number", "0 -> 1"),
+  VOID: spec("none", "0 -> 1"), NIL: spec("none", "0 -> 1"),
+  LIST: spec("number", "n -> 1"), STRMAKE: spec("number", "n -> 1"),
+  STRUCT: spec("number", "2n -> 1"),
+  DUP: spec("none", "1 -> 2"), SWAP: spec("none", "2 -> 2"),
+  DROP: spec("none", "1 -> 0"), PICK: spec("number", "0 -> 1"),
+  SLIDE: spec("number", "n+1 -> 1"),
+  HEAD: spec("none", "1 -> 1"), TAIL: spec("none", "1 -> 1"),
+  EMPTY: spec("none", "1 -> 1"), BOUNDARY: spec("none", "1 -> 1"),
+  ADD: spec("none", "2 -> 1"), SUB: spec("none", "2 -> 1"),
+  MUL: spec("none", "2 -> 1"), DIV: spec("none", "2 -> 1"),
+  MOD: spec("none", "2 -> 1"), LT: spec("none", "2 -> 1"),
+  LE: spec("none", "2 -> 1"), EQ: spec("none", "2 -> 1"),
+  DEQ: spec("none", "2 -> 1"), NEG: spec("none", "1 -> 1"),
+  PRESENT: spec("none", "1 -> 1"), GET: spec("none", "2 -> 1"),
+  GETFIELD: spec("number", "1 -> 1"), PGET: spec("number", "1 -> 1"),
+  RANGE: spec("number", "2 -> 1"), SLICE: spec("none", "3 -> 1"),
+  GETONE: spec("none", "2 -> 1"), SPREAD: spec("none", "2 -> 1"),
+  REST: spec("number", "1+n -> 1"), MAT: spec("none", "1 -> 1"),
+  JMP: spec("number", "0 -> 0"), EMIT: spec("none", "1 -> 1"),
+  JZ: spec("number", "1 -> 0"), CALL: spec("name", "pin"),
+  CLOSURE: spec("closure", "n -> 1"), APPLY: spec("number", "2 -> 1"),
+  MAPAPPLY: spec("none", "2 -> 1"), ADDR: spec("none", "1 -> 1"),
+  FORCE: spec("none", "1 -> 1"), SITE: spec("none", "1 -> 1"),
+  ISFN: spec("none", "1 -> 1"), CHECKFN: spec("checkfn", "1 -> 1"),
+  FOLDOP: spec("number", "1 -> 1"), PFCMP: spec("number", "2 -> 1"),
+  ROWSTEP: spec("number", "2 -> 1"),
+  ROWFINISH: spec("number", "1 -> 1"),
+  XORVAL: spec("none", "2 -> 1"), PRODUCT: spec("number", "n -> 1"),
+  RET: spec("none", "terminal"), HALT: spec("none", "terminal"),
+};
+export const SNIR_WORD_NAMES: string[] = Object.keys(SNIR_WORDS);
+export const snirWordSpec = (op: string): SnirWordSpec | undefined =>
+  SNIR_WORDS[op];
+
 const FOLD_OPS = ["+", "-", "*", "/", "<", "<=", ">", ">=", "=", "==", "%"];
 const PFCMP_OPS = ["<", "<=", ">", ">=", "=", "==", "!=", "!=="];
 
@@ -1034,7 +1088,11 @@ export function runForth(prog: ForthProgram, io: Io): Value {
             : standing.length === 1 ? (standing[0] as Value) : standing);
         }
       } else if (op === "RET" || op === "HALT") frames.pop();
-      else { stack.push("void"); frames.pop(); }
+      else {
+        // A word outside the canonical set is a named
+        // refusal, never a silent !_ (snir-word-set-complete).
+        throw new Error(`unknown SNIR word ${op} (named refusal)`);
+      }
     }
   }
 
@@ -1251,6 +1309,9 @@ const EFFECTS: Record<string, { in: Seat[]; out: Seat[] }> = {
   HEAD: { in: ["[Int ~Int]"], out: ["Int"] },
   TAIL: { in: ["[Int ~Int]"], out: ["[Int ~Int]"] },
   EMPTY: { in: ["[Int ~Int]"], out: ["Int"] },
+  // Descriptor vessel or !_ for an absent x: the union
+  // rides as Cell in the pin check.
+  BOUNDARY: { in: ["Cell"], out: ["Cell"] },
   ADD: { in: ["Int", "Int"], out: ["Int"] },
   SUB: { in: ["Int", "Int"], out: ["Int"] },
   MUL: { in: ["Int", "Int"], out: ["Int"] },
@@ -1304,6 +1365,10 @@ export function checkForthPins(
   const compat = (want: Seat, got: Seat): boolean =>
     want === got || got === "Cell";
   for (const [op, arg] of words) {
+    if (!snirWordSpec(op)) {
+      open.push(`unknown word ${op}`);
+      continue;
+    }
     if (op === "HALT" || op === "RET") break;
     if (op === "DUP") { stack.push(stack[stack.length - 1] ?? "Cell"); continue; }
     if (op === "SWAP") {

@@ -3,8 +3,8 @@ import { test } from "node:test";
 
 import {
   checkForthPins, forthBytes, forthWords, lispApplySeats, lispSize,
-  runForth, runLisp,
-  type ForthProgram, type Node, type Seat,
+  runForth, runLisp, SNIR_WORD_NAMES, SNIR_WORDS,
+  type ForthProgram, type Node, type Seat, type Word,
 } from "../src/snir.js";
 
 // Same program both forms:
@@ -123,4 +123,26 @@ test("snir: size of both forms for the same program", () => {
   console.log(
     `snir size: lisp tree cells=${lispNodes} ` +
     `forth words=${words} forth bytes=${bytes}`);
+});
+
+test("snir: canonical word set names every word; unknown refuses", () => {
+  assert.equal(SNIR_WORD_NAMES.length, 58);
+  assert.deepEqual(SNIR_WORDS['BOUNDARY'],
+    { operand: "none", effect: "1 -> 1" });
+  assert.deepEqual(SNIR_WORDS['CALL'], { operand: "name", effect: "pin" });
+  // BOUNDARY has a pin effect row: descriptor-or-absent
+  // rides as Cell, never a misnamed unpinned CALL.
+  const boundary = checkForthPins(
+    [["VOID"], ["BOUNDARY"], ["HALT"]] as Word[], new Map());
+  assert.deepEqual(boundary.open, []);
+  assert.deepEqual(boundary.finalStack, ["Cell"]);
+  // A word outside the set is named, in the pin check and
+  // in the interpreter alike -- never a silent !_.
+  const unknown = checkForthPins(
+    [["NOPE"], ["HALT"]] as Word[], new Map());
+  assert.deepEqual(unknown.open, ["unknown word NOPE"]);
+  assert.throws(
+    () => runForth({ defs: new Map(), words: [["NOPE"], ["HALT"]] },
+      { log: [] }),
+    /unknown SNIR word NOPE/);
 });

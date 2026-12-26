@@ -6,9 +6,11 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import {
-  emitLlvm, emitX64, type Pin,
+  emitLlvm, emitX64, SNIR_LOWERING, type Pin,
 } from "../src/codegen-direct.js";
-import type { ForthProgram } from "../src/snir.js";
+import {
+  SNIR_WORD_NAMES, type ForthProgram, type Word,
+} from "../src/snir.js";
 
 // Same cell as snir.test.ts, combined into one main so both
 // code paths print their io and result:
@@ -135,4 +137,47 @@ test("codegen-direct: x64 direct and LLVM agree on values", (t) => {
   assert.equal(f.llvm, f.direct);
   console.log(
     `codegen-direct fib bytes: direct=${f.directBytes} llvm=${f.llvmBytes}`);
+});
+
+test("codegen-direct: lowering table covers the whole word set", () => {
+  assert.deepEqual(Object.keys(SNIR_LOWERING).sort(),
+    [...SNIR_WORD_NAMES].sort());
+  // DIV/MOD are Cell-only today; ADD is typed-or-cell.
+  // The table names that instead of implying it.
+  assert.deepEqual(SNIR_LOWERING['DIV'], { x64: "cell", llvm: "cell" });
+  assert.deepEqual(SNIR_LOWERING['MOD'], { x64: "cell", llvm: "cell" });
+  assert.deepEqual(SNIR_LOWERING['ADD'],
+    { x64: "typed-or-cell", llvm: "typed-or-cell" });
+  // Every canonical word passes the annotate/lowering gate
+  // in both emitters: no word is unknown to either target.
+  const defs = new Map<string, Word[]>([
+    ["f", [["RET"]]], ["id", [["RET"]]], ["voidFn", [["RET"]]],
+  ]);
+  const operand = (op: string): Word => {
+    if (op === "CALL") return [op, "f"];
+    if (op === "CLOSURE") return [op, "f:0"];
+    if (op === "CHECKFN") return [op, "id:voidFn"];
+    if (op === "JMP" || op === "JZ") return [op, 1];
+    return SNIR_WORD_NAMES.includes(op) &&
+      ["LIT", "FLIT", "CLIT", "PLACE", "LIST", "STRMAKE", "STRUCT",
+       "PICK", "SLIDE", "GETFIELD", "PGET", "RANGE", "REST",
+       "APPLY", "FOLDOP", "PFCMP", "ROWSTEP", "ROWFINISH",
+       "PRODUCT"].includes(op) ? [op, 0] : [op];
+  };
+  for (const op of SNIR_WORD_NAMES) {
+    const p: ForthProgram = {
+      defs, words: [operand(op), ["LIT", 0], ["HALT"]],
+    };
+    for (const emit of [emitX64, emitLlvm]) {
+      const r = emit(p, new Map());
+      assert.ok(!r.open.some((o) => o.includes("unknown word")),
+        `${op}: ${r.open.join("; ")}`);
+    }
+  }
+  // Outside the set: named open in both emitters.
+  const bad: ForthProgram = { defs, words: [["NOPE"], ["HALT"]] };
+  assert.ok(emitX64(bad, new Map()).open
+    .some((o) => o.includes("unknown word NOPE")));
+  assert.ok(emitLlvm(bad, new Map()).open
+    .some((o) => o.includes("unknown word NOPE")));
 });
