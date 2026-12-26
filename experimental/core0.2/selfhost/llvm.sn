@@ -3524,7 +3524,7 @@ llBareJoin : [~d] [~p] [~tab] [[~t] [~v] [~p2] n cur lab ~tl] ?
 	llBareHead d p tab  t llTxtRetI64 v llTxtNl llTxtEnd
 
 llBareHead : [~d] [~p] [~tab] ?
-	llCat9  llTxtSemi (llNameText tab d ' 0)  llTxtSpace  llTxtSign (llDec d ' 0)  llTxtBareSuffix llTxtBareNote  llTxtDefineBare (llDec d ' 0)  llTxtBareSuffix  llTxtOpen (llParamsBare (llSeatCount p) 0)  llTxtCloseEntry
+	llTxtSemi (llNameText tab d ' 0)  llTxtSpace  llTxtSign (llDec d ' 0)  llTxtBareSuffix llTxtBareNote  llTxtDefineBare (llDec d ' 0)  llTxtBareSuffix  llTxtOpen (llParamsBare (llSeatCount p) 0)  llTxtCloseEntry
 
 llParamsBare : n i ?
 	i < n : llParamsBareStep n i
