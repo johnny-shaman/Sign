@@ -1465,15 +1465,15 @@ test("compiler sequences: a bare row splices sequence items in, a bracket keeps 
     "v : [a b]", // a vessel keeps its items whole: [[1 2] [3 4]]
     "v1 : v ' 0 ' 1",
     "v2 : v ' 2", // only two items: !_
-    "r2 : (a b) [9]", // a parenthesized row stays whole, as a bracket does: [[a b] 9]
-    "r2a : r2 ' 1",
-    "r2b : r2 ' 2", // two items, not three: the row inside did not splice out
-    "r3 : a [5 6]", // the name splices, the bracket stays: [1 2 [5 6]]
+    "r2 : (a b) [9]", // adjacent vessels concatenate: [[1 2] [3 4] 9]
+    "r2a : r2 ' 2",
+    "r2b : r2 ' 3", // three items: the vessels kept their elements
+    "r3 : a [5 6]", // adjacent vessels concatenate: [1 2 5 6]
     "r3a : r3 ' 1",
-    "r3b : r3 ' 3", // three items, not four: [5 6] stayed one element
-    "r4 : 0 (a b) 7", // [0 [a b] 7]
-    "r4a : r4 ' 2",
-    "r4b : r4 ' 3",
+    "r3b : r3 ' 3", // four items: the bracket flowed flat
+    "r4 : 0 (a b) 7", // [0 [1 2] [3 4] 7]
+    "r4a : r4 ' 3",
+    "r4b : r4 ' 4",
     "push : [~acc] x ? acc [x]",
     "p1 : push [1 2] 9", // the appended element stays one: [1 2 9]
     "p1a : p1 ' 2",
@@ -1501,7 +1501,7 @@ test("compiler sequences: a bare row splices sequence items in, a bracket keeps 
   assert.equal(at("r2a"), 9n);
   assert.equal(at("r2b"), undefined);
   assert.equal(at("r3a"), 2n);
-  assert.equal(at("r3b"), undefined);
+  assert.equal(at("r3b"), 6n);
   assert.equal(at("r4a"), 7n);
   assert.equal(at("r4b"), undefined);
   assert.equal(at("p1a"), 9n);
@@ -1520,7 +1520,7 @@ test("compiler sequences: a bare row splices sequence items in, a bracket keeps 
   };
   assert.equal(byName("r1"), "1 2 3 4");
   assert.equal(byName("pair"), "5 6 7 8");
-  assert.equal(byName("r3"), "1 2 [5 6]");
+  assert.equal(byName("r3"), "1 2 5 6");
 });
 
 test("compiler tail calls: a default-row recursion runs a million deep in constant stack", () => {

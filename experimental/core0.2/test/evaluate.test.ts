@@ -514,7 +514,10 @@ test("strings and chars: a string is a List of chars (§2)", () => {
   assert.deepEqual(lineValues("`ab` == `ab`"), ["`ab`"]);
   assert.deepEqual(lineValues("`ab` == [\\a \\b]"), ["`ab`"]); // the same data, written out
   assert.deepEqual(lineValues("`ab` == `ac`"), ["!_"]);
-  assert.deepEqual(lineValues("`ab` `cd`"), ["`ab` `cd`"]); // a string is one element of a row
+  // Adjacent strings concatenate as char vessels
+  // (2026-12-25 ruling); a factor/element seat keeps
+  // each string whole (`ab`, `cd` / [`ab` `cd`]).
+  assert.deepEqual(lineValues("`ab` `cd`"), ["\\a \\b \\c \\d"]);
 });
 
 test("chars share the arithmetic family with numbers (§0.4)", () => {
@@ -731,16 +734,21 @@ test("folds compute over a vessel (R31)", () => {
   assert.deepEqual(lineValues("[+] [1 2 3]"), ["6"]);
 });
 
-test("two vessels: the first fills the mouths, the second stacks as one element", () => {
+test("two vessels: adjacent vessels concatenate in the coproduct flow", () => {
+  // 2026-12-25 ruling: [1 2] [3 4] is 1 2 3 4, not a
+  // length-2 nest. The first vessel fills the mouths;
+  // the second flows flat behind the answer. A vessel
+  // kept whole is written as a factor ([1 2], [3 4])
+  // or an element ([[1 2] [3 4]]).
   const src = [
     "f : [a b ? a]",
     "f [1 2] [3 4]", // (construct (apply f [1 2]) [3 4]) in alpha1's tree
     "g : [a b c ? c]",
-    "g [1 2] [3 4]", // the first vessel spreads over a and b; c takes the second whole
+    "g [1 2] [3 4]", // a=1, b=2, c=3, surplus 4 flows flat
     "h : [a b ? b]",
-    "h 1 [2 3]", // a vessel sitting as a row element fills one mouth whole
+    "h 1 [2 3]", // the flow is 1 2 3: a=1, b=2, surplus 3
   ].join("\n");
-  assert.deepEqual(lineValues(src), ["1 [3 4]", "3 4", "2 3"]);
+  assert.deepEqual(lineValues(src), ["1 3 4", "3 4", "2 3"]);
 });
 
 test("a bracket function projects names from the front; a missing name is !_ (R64/R91)", () => {
@@ -753,7 +761,10 @@ test("a spread name takes the rest as one List (R64)", () => {
 });
 
 test("pattern depth mirrors value depth (R64)", () => {
-  const src = "np : [[a b] c] ? a + c\nnp [1 2] 9\nq : [[a b]] ? a - b\nq [[1 2]]";
+  // The nested value is written with its element seat
+  // ([[1 2] 9]); bare [1 2] 9 flows flat as 1 2 9
+  // (2026-12-25 coproduct-concat ruling).
+  const src = "np : [[a b] c] ? a + c\nnp [[1 2] 9]\nq : [[a b]] ? a - b\nq [[1 2]]";
   assert.deepEqual(lineValues(src), ["10", "-1"]);
 });
 
@@ -854,6 +865,13 @@ test("float literals and promotion", () => {
   assert.deepEqual(lineValues("3 * 1.5"), ["4.5"]);
   assert.deepEqual(lineValues("2.0 + 2.0"), ["4.0"]); // stays visibly a float
   assert.deepEqual(lineValues("-1.5"), ["-1.5"]);
+});
+
+test("fraction literals evaluate in the number family; 3/0 is !_ (2026-12-26)", () => {
+  assert.deepEqual(lineValues("3/4\n3 / 4\n-3/4\n1/3 + 1/6\n3/4/5"), ["0.75", "0", "-0.75", "0.5", "0.15"]);
+  const r = evaluateProgram("3/0\n0/0");
+  assert.deepEqual(r.values.map((v) => printValue(v.value as never)), ["!_", "!_"]);
+  assert.deepEqual(r.notices.map((n) => n.reason), ["zero-division", "zero-division"]);
 });
 
 test("float division is exact, Int division still truncates", () => {
@@ -1878,4 +1896,28 @@ test("a bracket row that fed a call answers whole, not as a written vessel", () 
     "at bk 0",
   ].join("\n");
   assert.deepEqual(lineValues(src), ["7"]);
+});
+
+test("boundary norm ||x||: descriptor, ||!_|| absent, adjacency identity", () => {
+  // Lambek Boundary.lean (2026-12-25): ||x|| is
+  // [length, forward, backward, present]. ||!_|| is absent
+  // (surface !_), ||[]|| present at length 0 continuous
+  // both ways, ||0|| one present seat, adjacency adds
+  // lengths with !_ contributing 0.
+  assert.deepEqual(lineValues("||!_||"), ["!_"]);
+  assert.deepEqual(lineValues("||[]||"), ["0 1 1 1"]);
+  assert.deepEqual(lineValues("||0||"), ["1 1 1 1"]);
+  assert.deepEqual(lineValues("||[1 2]||"), ["2 1 1 1"]);
+  assert.deepEqual(lineValues("||[1 2] [3 4]||"), ["4 1 1 1"]);
+  assert.deepEqual(lineValues("||[1 2] !_||"), ["2 1 1 1"]);
+  assert.deepEqual(lineValues("||!_ [1 2]||"), ["2 1 1 1"]);
+  assert.deepEqual(lineValues("||`ab` `cd`||"), ["4 1 1 1"]);
+  // An empty rest is a present empty vessel inside the norm.
+  assert.deepEqual(
+    lineValues("f : [x ~xs] ? ||xs||\nf [1]\nf [1 2 3]"),
+    ["0 1 1 1", "2 1 1 1"],
+  );
+  // The spaced / tight bit_or reading is untouched.
+  assert.deepEqual(lineValues("1 || 2"), ["3"]);
+  assert.deepEqual(lineValues("1||2"), ["3"]);
 });

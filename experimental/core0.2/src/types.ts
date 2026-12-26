@@ -1031,6 +1031,7 @@ function literalType(text: string): Type {
   const t = text.trim();
   if (/^-?[0-9]+$/.test(t)) return INT;
   if (/^-?[0-9]+\.[0-9]+$/.test(t)) return FLOAT;
+  if (/^-?[0-9]+\/[0-9]+$/.test(t)) return FLOAT; // a fraction literal is born in the number family
   if (t.startsWith("`")) return STR;
   if (t.startsWith("\\")) return CHAR;
   // The 0u / 0r / 0b family: `0u` + hex digits is a Char
@@ -1556,6 +1557,13 @@ function unitLiteralValue(tree: Tree): number | undefined {
   if (/^-?[0-9]+\.[0-9]+$/u.test(t.text)) {
     const v = Number(t.text);
     return v === 0 ? 0 : v === 1 ? 1 : undefined;
+  }
+  const frac = /^(-?[0-9]+)\/([0-9]+)$/u.exec(t.text);
+  if (frac !== null) {
+    const num = BigInt(frac[1] as string);
+    const den = BigInt(frac[2] as string);
+    if (den === 0n) return undefined;
+    return num === 0n ? 0 : num === den ? 1 : undefined;
   }
   return undefined;
 }

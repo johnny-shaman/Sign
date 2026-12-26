@@ -91,3 +91,27 @@ test("st: blank2 juxtaposition is a proposition group, each member pins", () => 
   assert.equal(failing.tests[0]?.pass, false);
   assert.equal(failing.seats.find((s) => s.name === "inc")?.observed, undefined);
 });
+
+test("st: place slice birth and imported library faces pin by proposition", () => {
+  // An open slice of a place literal is born a place: the
+  // seat states Addr, not an unpinned ?. The proposition
+  // does not read the place, so no device is needed.
+  const sliced = runStTest("take : p ? 1", "take (8x10000000 ' 1~) == 1");
+  assert.equal(sliced.tests[0]?.pass, true);
+  assert.equal(sliced.seats.find((s) => s.name === "take")?.observed,
+    "Addr -> Int");
+  // A bounded slice (pview) and a word get claim no birth
+  // here: the seat stays unpinned, named downstream.
+  const bounded = runStTest("take : p ? 1", "take (8x10000000 ' [1 ~ 3]) == 1");
+  assert.equal(bounded.seats.find((s) => s.name === "take")?.observed,
+    "? -> Int");
+  // External libraries cross by the @~ spread with the
+  // host handing sources in: propositions run against the
+  // real library face, not an inlined copy.
+  const io = "#say: x? #x\n#ask: a? @a\n";
+  const r = runStTest("io@~\nmain: say 42", "say 42 == 42",
+    { imports: new Map([["io", io]]) });
+  assert.equal(r.tests[0]?.pass, true);
+  assert.equal(r.seats.find((s) => s.name === "say")?.observed,
+    "Int -> Int");
+});

@@ -353,6 +353,22 @@ function collectFieldRefs(tree: Tree, into: Set<string>): void {
 }
 
 const VOID: Value = { type: "void" };
+/** Materialization bound for a range's terms (2026-12-25):
+ *  a range asked for its terms whole -- postfix ~, a slice
+ *  needing the end, a negative position, a greedy pattern
+ *  mouth -- stands up to this many terms, inclusive; past
+ *  it (an open progression included) the answer is !_ in
+ *  every route, never a truncated sequence. The bound
+ *  is the memory exit, named. Whether it is a
+ *  semantic limit or only a resource limit is a ruling
+ *  still open (named, 2026-12-25): this slice aligns
+ *  every route to the interpreter's existing reading
+ *  and decides nothing about the value. A slice key
+ *  enumerates one sentinel term past the bound, so a
+ *  slice of a 100001-term range whose result fits
+ *  stands as it did, while a longer range is !_ rather
+ *  than the truncated terms read as the range. */
+const RANGE_CAP = 100000;
 const IDENTITY: Value = { type: "fn", fn: { kind: "identity" } };
 const INT_MIN = -(2n ** 63n);
 const INT_MAX = 2n ** 63n - 1n;
@@ -719,6 +735,19 @@ class Evaluator {
           if (!Number.isFinite(v)) throw new SignNotYetError(line, "float literal outside Float (V12)");
           return { type: "float", value: v };
         }
+        const fracMatch = /^(-?[0-9]+)\/([0-9]+)$/u.exec(text);
+        if (fracMatch !== null) {
+          // A fraction literal (2026-12-26 ruling): the
+          // attached spelling is born a fraction and
+          // evaluates in the number family; `3/0` falls
+          // to !_ with the zero-division notice, the
+          // common-meadow trace staying in the library.
+          const den = BigInt(fracMatch[2] as string);
+          if (den === 0n) { this.notice(line, "zero-division"); return VOID; }
+          const v = Number(BigInt(fracMatch[1] as string)) / Number(den);
+          if (!Number.isFinite(v)) throw new SignNotYetError(line, "fraction literal outside Float (V12)");
+          return { type: "float", value: v };
+        }
         if (text.startsWith("`")) {
           // A string literal is a List of chars (§2), held as text.
           return { type: "str", text: text.slice(1, -1) };
@@ -875,16 +904,21 @@ class Evaluator {
    * An application whose head is a value: a computed `!_` at
    * the mouth or at the top of the stack disappears (V3);
    * two values stack — the top value is an answer and flows
-   * in, an argument written as a bracket stays one element
-   * (its 段). A function head is applied.
+   * in. Adjacent vessels in the same coproduct flow
+   * concatenate flat (2026-12-25 ruling: [1 2] [3 4] is
+   * 1 2 3 4, and `ab` `cd` is the chars a b c d); a vessel
+   * standing as a product factor or a vessel element keeps
+   * its 段 (1 2 , 3 4, [[1 2] [3 4]]). A function head is
+   * applied.
    */
   private *applyOrStack(fn: Value, arg: Value, argTree: Tree, line: number): EvalGen {
     if (arg.type === "void") return fn;
     if (fn.type === "void") return arg;
     if (fn.type !== "fn") {
       const items: Value[] = [];
-      if (fn.type === "seq") items.push(...fn.items); else items.push(fn);
-      if (arg.type === "seq" && argTree.type !== "bracket") items.push(...arg.items);
+      if (fn.type === "seq") items.push(...fn.items); else if (fn.type === "str") items.push(...charsOf(fn.text)); else items.push(fn);
+      if (arg.type === "seq") items.push(...arg.items);
+      else if (arg.type === "str") items.push(...charsOf(arg.text));
       else items.push(arg);
       return items.length === 1 ? (items[0] as Value) : { type: "seq", items };
     }
@@ -945,12 +979,23 @@ class Evaluator {
       const result = yield* this.applyValue(top, value, line, this.spreadModeOf(item));
       if (result.type !== "void") {
         if (!vessel && result.type === "seq") stack.push(...result.items);
+        else if (!vessel && result.type === "str") stack.push(...charsOf(result.text));
         else stack.push(result);
       }
       return true;
     }
     if (value.type === "void") return false; // a !_ term drops at the mouth / out of the row (V3)
-    if (!vessel && value.type === "seq" && item.type !== "bracket") stack.push(...value.items);
+    // A ~ spread term spreads its sequence into the row
+    // even in a vessel: [1 ~[2 3]] is the flat list, where
+    // the product [1, ~[2 3]] keeps [2 3] as one factor.
+    // Without this the vessel nested the spread and only
+    // the singleton-rest collapse made walks look flat.
+    const spread = item.type === "marked" && item.marks.length === 1 &&
+      (item.marks[0] === "~" || item.marks[0] === "_~");
+    if (spread && value.type === "fn") return false; // spreading the empty vessel [] (the identity) adds no element
+    if (value.type === "seq" && (spread || !vessel)) stack.push(...value.items);
+    else if ((spread || !vessel) && value.type === "str") stack.push(...charsOf(value.text));
+    else if (spread && value.type === "pview") stack.push(...pviewItems(value));
     else stack.push(value);
     return false;
   }
@@ -988,13 +1033,15 @@ class Evaluator {
   /** A folded row as one value. A bare row's leftover open
    *  function stacked on values is !_ and disappears (V4);
    *  a vessel keeps its elements as they stand. One
-   *  standing term is itself; none is !_ (R84). */
+   *  standing term in a vessel is the length-1 vessel
+   *  (vessel keep, 2026-12-25 ruling A); a bare row's
+   *  one term is itself; none is !_ (R84). */
   private finishRow(stack: readonly Value[], vessel: boolean, fed = false): Value {
     const live = vessel
       ? stack.filter((v) => v.type !== "void")
       : stack.filter((v) => v.type !== "void" && !(this.hasOpenMouth(v) && stack.some((s) => s.type !== "fn" && s.type !== "void")));
     if (live.length === 0) return VOID;
-    if (live.length === 1) return live[0] as Value;
+    if (live.length === 1 && !(vessel && !fed)) return live[0] as Value;
     // Born as a vessel only when the bracket row's terms
     // stacked as elements; a row that fed a call answers
     // the call's sequence, unmarked (see canSpread).
@@ -1315,6 +1362,13 @@ class Evaluator {
     if (/^-?[0-9]+\.[0-9]+$/u.test(t.text)) {
       const v = Number(t.text);
       return v === 0 ? 0 : v === 1 ? 1 : undefined;
+    }
+    const frac = /^(-?[0-9]+)\/([0-9]+)$/u.exec(t.text);
+    if (frac !== null) {
+      const num = BigInt(frac[1] as string);
+      const den = BigInt(frac[2] as string);
+      if (den === 0n) return undefined;
+      return num === 0n ? 0 : num === den ? 1 : undefined;
     }
     return undefined;
   }
@@ -1666,6 +1720,47 @@ class Evaluator {
     if (tree.marks.length === 1 && tree.marks[0] === "#") {
       return (yield { tree: tree.core, env: env, line: line }); // export mark: the value is the core's
     }
+    if (tree.marks.length === 1 && tree.marks[0] === "||") {
+      // Boundary norm (2026-12-25, Lambek Boundary.lean
+      // 3085f72/e32244b): ||x|| is the boundary descriptor
+      // [length, forward-continuity, backward-continuity,
+      // result-present] -- the SPU length/result registers
+      // as one vessel. The proof forces: ||!_|| is absent,
+      // its surface !_ (length contribution 0, the adjacency
+      // identity); ||[]|| is present, length 0, continuous
+      // both ways; ||0|| is present, one seat; adjacency
+      // adds lengths and ORs result-present (the inside
+      // coproduct already concatenates, !_ terms drop).
+      // Only the proved range is implemented; a function /
+      // address inside is named not-yet, not guessed.
+      const descriptor = (length: number): Value => ({
+        type: "seq",
+        vessel: true,
+        items: [length, 1, 1, 1].map((n) => ({ type: "int", value: BigInt(n) }) as Value),
+      });
+      // `[]` inside the norm is the empty vessel, not the
+      // identity function it is at an ordinary seat.
+      if (tree.core.type === "literal" && tree.core.text === "[]") {
+        return descriptor(0);
+      }
+      const value = (yield { tree: tree.core, env: env, line: line });
+      switch (value.type) {
+        case "void": return VOID;
+        case "seq": return descriptor(value.items.length);
+        case "str": return descriptor([...value.text].length);
+        case "struct": return descriptor(value.fields.length);
+        case "pview": return descriptor(value.count);
+        case "range": {
+          const { terms, complete } = this.enumerate(value, RANGE_CAP);
+          return complete ? descriptor(terms.length) : VOID;
+        }
+        case "int": case "uint": case "float": case "char":
+        case "place":
+          return descriptor(1);
+        default:
+          throw new SignNotYetError(line, "boundary norm ||x|| of a function/address (outside the proved range)");
+      }
+    }
     if (tree.marks.length === 1 && tree.marks[0] === "-") {
       // Prefix negation (V5): only cores the arithmetic line covers.
       const core = tree.core;
@@ -1718,7 +1813,7 @@ class Evaluator {
         // (designer, 2026-12-13): a finite range answers its
         // terms; an open (infinite) one has no end to fire to,
         // so the greedy firing is !_ — a contradiction, not a hang.
-        const { terms, complete } = this.enumerate(value, 100001);
+        const { terms, complete } = this.enumerate(value, RANGE_CAP);
         if (!complete) return VOID;
         const items = terms.map((t) => rangeTerm(value, t));
         return items.length === 0 ? VOID : items.length === 1 ? (items[0] as Value) : { type: "seq", items };
@@ -1845,7 +1940,7 @@ class Evaluator {
         const term = this.termAt(target, at);
         return term === undefined ? VOID : { type: "seq", items: [rangeTerm(target, term)] };
       }
-      const { terms, complete } = this.enumerate(target, 100001);
+      const { terms, complete } = this.enumerate(target, RANGE_CAP);
       if (!complete) return VOID;
       const i = terms.length + at;
       return i < 0 ? VOID : { type: "seq", items: [rangeTerm(target, terms[i] as bigint)] };
@@ -1910,10 +2005,25 @@ class Evaluator {
       // A range reads as its numbers, in its own direction,
       // pulled lazily only as far as the key reaches.
       const needFull = to === undefined || from < 0 || (to !== undefined && to < 0);
-      const maxCount = needFull ? 100001 : Math.max(from, to as number) + 1;
-      const { terms } = this.enumerate(target, maxCount);
+      // A bounded slice pulls only as far as its result can
+      // stand: past RANGE_CAP result terms the answer is
+      // !_ (the materialization bound), decided without
+      // walking to a far bound. A slice needing the end
+      // enumerates whole and an incomplete walk (past the
+      // bound, or open) is !_ -- never the truncated terms
+      // read as if they were the range.
+      const maxCount = needFull ? RANGE_CAP + 1
+        : Math.min(Math.max(from, to as number),
+            Math.min(from, to as number) + RANGE_CAP) + 1;
+      const { terms, complete } = this.enumerate(target, maxCount);
+      if (needFull && !complete) return VOID;
       const asValues = terms.map((t) => rangeTerm(target, t));
-      const idx = this.sliceIndices(asValues.length, from, to, line, 100000);
+      let idx: number[];
+      try {
+        idx = this.sliceIndices(asValues.length, from, to, line, RANGE_CAP);
+      } catch {
+        return VOID; // result past the materialization bound
+      }
       if (idx.length === 0) return VOID;
       const items = idx.map((i) => asValues[i] as Value);
       return items.length === 1 ? (items[0] as Value) : { type: "seq", items };
@@ -2051,9 +2161,14 @@ class Evaluator {
     for (;;) {
       if (this.rangeCrossed(range, cur)) return { terms, complete: true };
       terms.push(cur);
-      if (terms.length >= maxCount) return { terms, complete: false };
       const next = this.rangeNext(range, cur);
       if (next === undefined || next === cur) return { terms, complete: true };
+      if (terms.length >= maxCount) {
+        // At the bound exactly, look one step: a range
+        // ending here is complete (the bound is inclusive),
+        // one with a further term is cut.
+        return { terms, complete: this.rangeCrossed(range, next) };
+      }
       cur = next;
     }
   }
@@ -2286,7 +2401,7 @@ class Evaluator {
       }
       // A negative position counts from the back, which an open
       // sequence does not have until it is known to end.
-      const { terms, complete } = this.enumerate(target, 100001);
+      const { terms, complete } = this.enumerate(target, RANGE_CAP);
       if (!complete) return VOID;
       const i = terms.length + index;
       return i < 0 ? VOID : rangeTerm(target, terms[i] as bigint);
@@ -2951,7 +3066,7 @@ class Evaluator {
       const fa = numOf(l);
       const fb = numOf(r);
       if (fa === undefined || fb === undefined) {
-        throw new SignNotYetError(line, "arithmetic over a sequence or function (computation over a sequence is by folds and maps, R31)");
+        return VOID; // a sequence/structure operand has no arithmetic reading: !_ (folds/maps compute over a vessel, R31), as the word stream answers -- never a melted element
       }
       let n: number;
       switch (op) {
@@ -2978,7 +3093,7 @@ class Evaluator {
     const a = l.type === "int" || l.type === "uint" ? l.value : l.type === "char" ? BigInt(l.code) : undefined;
     const b = r.type === "int" || r.type === "uint" ? r.value : r.type === "char" ? BigInt(r.code) : undefined;
     if (a === undefined || b === undefined) {
-      throw new SignNotYetError(line, "arithmetic over a sequence or function (computation over a sequence is by folds and maps, R31)");
+      return VOID; // a sequence/structure operand has no arithmetic reading: !_ (folds/maps compute over a vessel, R31), as the word stream answers -- never a melted element
     }
     if (l.type === "uint" || r.type === "uint") {
       // A UInt on either side moves the operation into the ring
@@ -3394,9 +3509,13 @@ class Evaluator {
           break;
         case "spread": {
           const rest = items.slice(i);
+          // Vessel keep (ruling A): a rest past the front
+          // is a vessel at length 0/1 too, as the compiled
+          // seat reads it. A spread at position 0 receives
+          // the whole thing as it stands ([~x] identity).
           vars.set(
             elem.name,
-            rest.length === 0 ? VOID : rest.length === 1 ? (rest[0] as Value) : { type: "seq", items: rest },
+            (i === 0 && rest.length === 1 ? (rest[0] as Value) : { type: "seq", items: rest }),
           );
           break;
         }
@@ -3433,7 +3552,7 @@ class Evaluator {
     vars: Map<string, Value>,
   ): void {
     const greedy = elems.some((e) => e.type === "spread");
-    const { terms, complete } = this.enumerate(range, greedy ? 100001 : elems.length);
+    const { terms, complete } = this.enumerate(range, greedy ? RANGE_CAP : elems.length);
     const items = terms.map((t) => rangeTerm(range, t));
     elems.forEach((elem, i) => {
       switch (elem.type) {
@@ -3445,7 +3564,7 @@ class Evaluator {
           const rest = items.slice(i);
           vars.set(
             elem.name,
-            rest.length === 0 ? VOID : rest.length === 1 ? (rest[0] as Value) : { type: "seq", items: rest },
+            { type: "seq", items: rest },
           );
           break;
         }

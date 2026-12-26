@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { emitLlvm, emitX64 } from "../src/codegen-direct.js";
+import { evaluateProgram, printValue } from "../src/evaluate.js";
 import { assembleElfX64 } from "../src/elf-x64.js";
 import { runForth } from "../src/snir.js";
 import { emitSnir, snirPinsFromSt } from "../src/snir-emit.js";
@@ -137,4 +138,690 @@ test("preeval: boundary answers decline by name, never erased", () => {
   assert.deepEqual(starved.preevaluated, []);
   assert.ok(starved.preevalOpen.some((o) => o.includes("resource-work")),
     starved.preevalOpen.join("; "));
+});
+
+// List walk view (2026-12-25): [x ~xs] rest on the direct
+// route is a view (base + offset + length), not a copy of
+// the remainder. Before, each step copied the remaining
+// cells into the bump arena (O(n^2) bytes, never freed):
+// sum 1..12000 exited 99 against the 1GiB arena. The seat
+// shape is unchanged; == sees the elements, = keeps
+// pointer identity (two rests are not identical, a rest
+// is itself), and a singleton rest stays a vessel.
+test("direct list walk: rest is a view, sum 1..20000 stands", () => {
+  const dir = mkdtempSync(join(tmpdir(), "snir-listview-"));
+  const run = (src: string, tag: string): string => {
+    const { prog, open } = emitSnir(src, new Set(),
+      { preevaluate: false });
+    assert.deepEqual(open, [], tag);
+    const elfPath = join(dir, tag);
+    writeFileSync(elfPath,
+      assembleElfX64(emitX64(prog, new Map()).text));
+    chmodSync(elfPath, 0o755);
+    const r = spawnSync(elfPath, [], { encoding: "utf8" });
+    assert.equal(r.status, 0, `${tag} exit ${r.status}`);
+    return r.stdout;
+  };
+  const sum = "sum: [x ~xs]?\n\txs ' 0: x + (sum xs)\n\tx\n";
+  assert.equal(run(sum + "main: sum [1 ~ 1500]~", "sum1500"),
+    "1125750\n");
+  assert.equal(run(sum + "main: sum [1 ~ 20000]~", "sum20000"),
+    "200010000\n");
+  assert.equal(run(
+    "e: [x ~xs]? ((xs == [2 3]) & 1) | 0\nmain: e [1 2 3]",
+    "view-eq"), "1\n");
+  assert.equal(run(
+    "t: [x ~xs]? xs\n" +
+    "main: (((t [1 2]) = (t [1 2])) & 1) | 0",
+    "two-rests"), "0\n");
+  assert.equal(run(
+    "g: [x ~xs]? xs ' 0\nmain: g [10 33]", "singleton-rest"),
+    "33\n");
+  assert.equal(run(
+    "s: [x ~xs]? xs\nmain: s `abc`", "str-view"), "bc\n");
+  assert.equal(run(
+    "f: [x ~xs]? [+] xs~\nmain: f [0 1 2 3]", "fold-view"),
+    "6\n");
+});
+
+// LLVM Cell-stack overflow (2026-12-25): the LLVM route's
+// Cell stack was 4096 cells with no bounds check, so a
+// recursion deeper than 4096/frame cells wrote past the
+// global and silently answered a wrong value — sum
+// 1..1500 answered 524800 (the sum to 1024) with exit 0,
+// where the interpreter and the direct route answer
+// 1125750. The stack held 65536 cells after that fix and
+// a push or arena allocation past the end exits 99, the
+// resource-exhaustion exit, never a wrong value. The
+// LLVM rest copy was a separate named open then: sum
+// 1..20000 exhausted the arena copying rests and exited
+// 99 there, while the direct view answered. The view
+// test below closes that open.
+test("llvm sum 1..1500: interpreter, direct, LLVM agree", () => {
+  const sum = "sum: [x ~xs]?\n\txs ' 0: x + (sum xs)\n\tx\n";
+  const dir = mkdtempSync(join(tmpdir(), "snir-llvm-sum-"));
+  const routes = (src: string, tag: string) => {
+    const { prog, open } = emitSnir(src, new Set(),
+      { preevaluate: false });
+    assert.deepEqual(open, [], tag);
+    const io = { log: [] as number[] };
+    runForth(prog, io);
+    const elfPath = join(dir, tag);
+    writeFileSync(elfPath,
+      assembleElfX64(emitX64(prog, new Map()).text));
+    chmodSync(elfPath, 0o755);
+    const direct = spawnSync(elfPath, [], { encoding: "utf8" });
+    let llvm: { status: number | null; stdout: string } | undefined;
+    if (spawnSync("clang", ["--version"],
+      { encoding: "utf8" }).status === 0) {
+      const llPath = join(dir, tag + ".ll");
+      const lPath = join(dir, tag + "-llvm");
+      writeFileSync(llPath, emitLlvm(prog, new Map()).text);
+      const cc = spawnSync("clang", ["-O3", llPath, "-o", lPath],
+        { encoding: "utf8" });
+      assert.equal(cc.status, 0, `clang: ${cc.stderr}`);
+      llvm = spawnSync(lPath, [], { encoding: "utf8" });
+    }
+    return { forth: io.log, direct, llvm };
+  };
+  for (const [n, want] of [[1025, 525825], [1500, 1125750]] as const) {
+    const r = routes(sum + `main: sum [1 ~ ${n}]~`, "sum" + n);
+    assert.deepEqual(r.forth, [want], `forth sum${n}`);
+    assert.equal(r.direct.status, 0, `direct sum${n} exit`);
+    assert.equal(r.direct.stdout, want + "\n", `direct sum${n}`);
+    if (r.llvm) {
+      assert.equal(r.llvm.status, 0, `llvm sum${n} exit`);
+      assert.equal(r.llvm.stdout, want + "\n", `llvm sum${n}`);
+    }
+  }
+  // Past the Cell stack the LLVM route exits 99 by name
+  // of resource exhaustion; it must not answer a value.
+  const deep = routes(
+    "cd: n?\n\tn < 1: 0\n\t1 + (cd (n - 1))\nmain: cd 100000",
+    "cd100000");
+  if (deep.llvm) {
+    assert.equal(deep.llvm.status, 99, "llvm deep exit");
+    assert.equal(deep.llvm.stdout, "", "llvm deep stdout");
+  }
+});
+
+// LLVM list walk view (2026-12-25): the LLVM route now
+// carries the same tag-11 View lodging as the direct
+// route — REST/TAIL and a forward slice/spread answer a
+// view (base + offset + length) instead of copying the
+// remainder, and HEAD/GET/==/Str identity and order,
+// emit, fold, map, apply spread, and list_append read
+// the window. The seat shape is unchanged. A walk also
+// keeps about 4 Cell-stack cells a level on this route,
+// so the Cell stack grew 65536 -> 196608 cells: sum
+// 1..40000 stands, and a 100000-deep countdown (2 cells
+// a level) still stops at the named exit 99 above.
+test("llvm list walk: rest is a view, sum 1..40000 stands", () => {
+  const dir = mkdtempSync(join(tmpdir(), "snir-llvm-view-"));
+  const hasClang = spawnSync("clang", ["--version"],
+    { encoding: "utf8" }).status === 0;
+  const routes = (src: string, tag: string) => {
+    const { prog, open } = emitSnir(src, new Set(),
+      { preevaluate: false });
+    assert.deepEqual(open, [], tag);
+    const elfPath = join(dir, tag);
+    writeFileSync(elfPath,
+      assembleElfX64(emitX64(prog, new Map()).text));
+    chmodSync(elfPath, 0o755);
+    const direct = spawnSync(elfPath, [], { encoding: "utf8" });
+    let llvm: { status: number | null; stdout: string } | undefined;
+    if (hasClang) {
+      const llPath = join(dir, tag + ".ll");
+      const lPath = join(dir, tag + "-llvm");
+      writeFileSync(llPath, emitLlvm(prog, new Map()).text);
+      const cc = spawnSync("clang", ["-O3", llPath, "-o", lPath],
+        { encoding: "utf8" });
+      assert.equal(cc.status, 0, `clang: ${cc.stderr}`);
+      llvm = spawnSync(lPath, [], { encoding: "utf8" });
+    }
+    return { direct, llvm };
+  };
+  const sum = "sum: [x ~xs]?\n\txs ' 0: x + (sum xs)\n\tx\n";
+  const cells: [string, string, string][] = [
+    ["sum1500", sum + "main: sum [1 ~ 1500]~", "1125750\n"],
+    ["sum20000", sum + "main: sum [1 ~ 20000]~", "200010000\n"],
+    ["sum40000", sum + "main: sum [1 ~ 40000]~", "800020000\n"],
+    ["view-eq",
+      "e: [x ~xs]? ((xs == [2 3]) & 1) | 0\nmain: e [1 2 3]",
+      "1\n"],
+    ["view-identity-self",
+      "e: [x ~xs]? ((xs = xs) & 1) | 0\nmain: e [1 2 3]", "1\n"],
+    ["two-rests",
+      "t: [x ~xs]? xs\n" +
+      "main: (((t [1 2]) = (t [1 2])) & 1) | 0", "0\n"],
+    ["singleton-rest", "g: [x ~xs]? xs ' 0\nmain: g [10 33]",
+      "33\n"],
+    ["str-view", "s: [x ~xs]? xs\nmain: s `abc`", "bc\n"],
+    ["str-view-eq",
+      "s: [x ~xs]? xs\nmain: (((s `abc`) = `bc`) & 1) | 0",
+      "1\n"],
+    ["str-view-order",
+      "s: [x ~xs]? xs\nmain: (((s `abc`) < `bd`) & 1) | 0",
+      "1\n"],
+    ["fold-view", "f: [x ~xs]? [+] xs~\nmain: f [0 1 2 3]",
+      "6\n"],
+    ["map-view", "f: [x ~xs]? [+] [* 2,] xs~\nmain: f [0 1 2 3]",
+      "12\n"],
+    ["apply-spread-view",
+      "g: a b? (a * 10) + b\nf: [x ~xs]? g xs~\n" +
+      "main: f [0 3 4]", "34\n"],
+    ["slice-of-view",
+      "t: [x ~xs]? xs ' [1 ~ 2]\nmain: (t [0 1 2 3 4]) ' 1",
+      "3\n"],
+    ["view-struct-field",
+      "h: [x ~xs]? [ys: xs]\nmain: ((h [1 2 3]) ' ys) ' 0",
+      "2\n"],
+    ["view-in-vessel",
+      "h: [x ~xs]? [xs]\nmain: ((h [1 2 3]) ' 0) ' 0", "2\n"],
+  ];
+  for (const [tag, src, want] of cells) {
+    const r = routes(src, tag);
+    assert.equal(r.direct.status, 0, `direct ${tag} exit`);
+    assert.equal(r.direct.stdout, want, `direct ${tag}`);
+    if (r.llvm) {
+      assert.equal(r.llvm.status, 0, `llvm ${tag} exit`);
+      assert.equal(r.llvm.stdout, want, `llvm ${tag}`);
+    }
+  }
+});
+
+// Range materialization bound (2026-12-25): a range asked
+// for its terms whole stands up to 100000 terms inclusive
+// in every route; past it -- or open -- the answer is !_
+// (empty stdout, exit 0), never a truncated sequence read
+// as the range. Before this, [+] [1 ~ 200000]~ answered
+// 5000150001 (the first 100001 terms) on the compiled
+// routes while the interpreter answered !_, and exactly
+// 100001 stood compiled but not in the interpreter: the
+// cap was a sentinel whose complete flag the slice path
+// ignored. Whether the bound is a semantic limit or only
+// a resource limit is a ruling still open (named); this
+// aligns every route to the interpreter's existing
+// reading and decides nothing about the value. A bounded
+// slice pulls only its result and stands past the bound
+// when the result fits, and a slice key of a 100001-term
+// range whose result fits stands as it did.
+test("range cap: 1..100000 stands, past it is !_ everywhere", () => {
+  const dir = mkdtempSync(join(tmpdir(), "snir-range-cap-"));
+  const hasClang = spawnSync("clang", ["--version"],
+    { encoding: "utf8" }).status === 0;
+  const cells: [string, string, string][] = [
+    ["sum100000", "main: [+] [1 ~ 100000]~", "5000050000\n"],
+    ["sum100001", "main: [+] [1 ~ 100001]~", ""],
+    ["sum200000", "main: [+] [1 ~ 200000]~", ""],
+    ["open-mat", "main: [+] [1 ~+ 1]~", ""],
+    ["neg-get", "main: [1 ~ 100000] ' -1", "100000\n"],
+    ["neg-get-past", "main: [1 ~ 200000] ' -1", ""],
+    ["neg-slice", "main: ([1 ~ 100001] ' -10~) ' 0", "99992\n"],
+    ["neg-slice-past", "main: ([1 ~ 200000] ' -10~) ' 0", ""],
+    ["slice-1-of-100001",
+      "main: ([1 ~ 100001] ' 1~) ' -1", "100001\n"],
+    ["slice-bounded-past",
+      "main: ([1 ~ 200000] ' [0 ~ 150000]) ' -1", ""],
+    ["slice-bounded-far",
+      "main: ([1 ~ 200000] ' [150000 ~ 150010]) ' 0",
+      "150001\n"],
+    ["slice-open-full", "main: ([1 ~+ 1] ' 5~) ' 0", ""],
+  ];
+  for (const [tag, src, want] of cells) {
+    const { prog, open } = emitSnir(src, new Set(),
+      { preevaluate: false });
+    assert.deepEqual(open, [], tag);
+    const io = { log: [] as (number | string)[] };
+    runForth(prog, io);
+    assert.equal(io.log.length === 0 ? "" : io.log[0] + "\n",
+      want, `forth ${tag}`);
+    const elfPath = join(dir, tag);
+    writeFileSync(elfPath,
+      assembleElfX64(emitX64(prog, new Map()).text));
+    chmodSync(elfPath, 0o755);
+    const direct = spawnSync(elfPath, [], { encoding: "utf8" });
+    assert.equal(direct.status, 0, `direct ${tag} exit`);
+    assert.equal(direct.stdout, want, `direct ${tag}`);
+    if (hasClang) {
+      const llPath = join(dir, tag + ".ll");
+      const lPath = join(dir, tag + "-llvm");
+      writeFileSync(llPath, emitLlvm(prog, new Map()).text);
+      const cc = spawnSync("clang", ["-O2", llPath, "-o", lPath],
+        { encoding: "utf8" });
+      assert.equal(cc.status, 0, `clang ${tag}: ${cc.stderr}`);
+      const llvm = spawnSync(lPath, [], { encoding: "utf8" });
+      assert.equal(llvm.status, 0, `llvm ${tag} exit`);
+      assert.equal(llvm.stdout, want, `llvm ${tag}`);
+    }
+  }
+});
+
+// Deep recursion exit (2026-12-25): a recursion deeper
+// than the kernel's 8MiB native stack segfaulted with no
+// named exit -- direct at depth ~32000 (go-shaped frame)
+// to ~49000 (list walk), LLVM go at ~45000, before its
+// Cell-stack exit could stand; the direct value stack was
+// 1MiB with no check and underflowed silently into the
+// arena. Now the direct route mmaps a 512MiB native stack
+// at startup and carries a 32MiB value stack with a guard
+// line checked at definition entry and backward jumps,
+// the LLVM route raises RLIMIT_STACK toward 512MiB, and
+// both count call depth at definition entry against
+// 100000: within the bound the value is exact, past it
+// exit 99 with empty stdout, never a segfault. Route
+// resource bounds still differ where they did: the LLVM
+// Cell stack (196608 cells, ~4 a walk level) stops a
+// 50000-deep walk at exit 99 where the direct route
+// answers.
+test("deep recursion: exact within bound, exit 99 past it", () => {
+  const dir = mkdtempSync(join(tmpdir(), "snir-deep-"));
+  const hasClang = spawnSync("clang", ["--version"],
+    { encoding: "utf8" }).status === 0;
+  const routes = (src: string, tag: string) => {
+    const { prog, open } = emitSnir(src, new Set(),
+      { preevaluate: false });
+    assert.deepEqual(open, [], tag);
+    const elfPath = join(dir, tag);
+    writeFileSync(elfPath,
+      assembleElfX64(emitX64(prog, new Map()).text));
+    chmodSync(elfPath, 0o755);
+    const direct = spawnSync(elfPath, [], { encoding: "utf8" });
+    let llvm: { status: number | null; stdout: string } | undefined;
+    if (hasClang) {
+      const llPath = join(dir, tag + ".ll");
+      const lPath = join(dir, tag + "-llvm");
+      writeFileSync(llPath, emitLlvm(prog, new Map()).text);
+      const cc = spawnSync("clang", ["-O3", llPath, "-o", lPath],
+        { encoding: "utf8" });
+      assert.equal(cc.status, 0, `clang ${tag}: ${cc.stderr}`);
+      llvm = spawnSync(lPath, [], { encoding: "utf8" });
+    }
+    return { direct, llvm };
+  };
+  const sum = "sum: [x ~xs]?\n\txs ' 0: x + (sum xs)\n\tx\n";
+  const cells: [string, string, [number, string], [number, string]][] = [
+    ["sum40000", sum + "main: sum [1 ~ 40000]~",
+      [0, "800020000\n"], [0, "800020000\n"]],
+    ["sum50000", sum + "main: sum [1 ~ 50000]~",
+      [0, "1250025000\n"], [99, ""]],
+    ["go100000",
+      "go: n a b? (n < 1 & a) | go (n - 1) b (a + b)\n" +
+      "main: go 100000 0 1",
+      [99, ""], [99, ""]],
+    ["cd100000",
+      "cd: n?\n\tn < 1: 0\n\t1 + (cd (n - 1))\nmain: cd 100000",
+      [99, ""], [99, ""]],
+  ];
+  for (const [tag, src, wantDirect, wantLlvm] of cells) {
+    const r = routes(src, tag);
+    assert.equal(r.direct.status, wantDirect[0],
+      `direct ${tag} exit`);
+    assert.equal(r.direct.stdout, wantDirect[1], `direct ${tag}`);
+    if (r.llvm) {
+      assert.equal(r.llvm.status, wantLlvm[0], `llvm ${tag} exit`);
+      assert.equal(r.llvm.stdout, wantLlvm[1], `llvm ${tag}`);
+    }
+  }
+});
+
+// Recursive build consumed (2026-12-25): the 2026-12-24
+// bench named a segfault on both compiled routes when a
+// recursively built list was consumed (`head1 (build 3)`,
+// `sum (build 3)`), so listsum was measured on a literal
+// list. Re-measured after the list-view, LLVM view,
+// Cell-stack, and deep-recursion bundles, no build form
+// segfaults: block-branch build, accumulator build, cat
+// build, and pattern-copy build all answer the same on
+// runForth, direct ELF, and LLVM, at 3 and at 500, with
+// and without .st pins on the consumer. This test locks
+// that range; the bench's exact build text was not
+// recorded, so the forms here are the measured set.
+test("recursive build consumed: head and sum stand, no segfault", () => {
+  const dir = mkdtempSync(join(tmpdir(), "snir-build-consume-"));
+  const hasClang = spawnSync("clang", ["--version"],
+    { encoding: "utf8" }).status === 0;
+  const routes = (src: string, tag: string) => {
+    const { prog, open } = emitSnir(src, new Set(),
+      { preevaluate: false });
+    assert.deepEqual(open, [], tag);
+    const io = { log: [] as number[] };
+    runForth(prog, io);
+    const elfPath = join(dir, tag);
+    writeFileSync(elfPath,
+      assembleElfX64(emitX64(prog, new Map()).text));
+    chmodSync(elfPath, 0o755);
+    const direct = spawnSync(elfPath, [], { encoding: "utf8" });
+    let llvm: { status: number | null; stdout: string } | undefined;
+    if (hasClang) {
+      const llPath = join(dir, tag + ".ll");
+      const lPath = join(dir, tag + "-llvm");
+      writeFileSync(llPath, emitLlvm(prog, new Map()).text);
+      const cc = spawnSync("clang", ["-O3", llPath, "-o", lPath],
+        { encoding: "utf8" });
+      assert.equal(cc.status, 0, `clang ${tag}: ${cc.stderr}`);
+      llvm = spawnSync(lPath, [], { encoding: "utf8" });
+    }
+    return { forth: io.log, direct, llvm };
+  };
+  const sum = "sum: [x ~xs]?\n\txs ' 0: x + (sum xs)\n\tx\n";
+  const gsum = "sum: [x ~xs]? (x & (x + (sum xs))) | 0\n";
+  const head1 = "head1: [x ~xs]? x\n";
+  const builds: [string, string][] = [
+    ["block",
+      "build: n?\n\tn < 1: []\n\t[n ~(build (n - 1))]\n"],
+    ["acc",
+      "go: n acc?\n\tn < 1: acc\n\tgo (n - 1) [n ~acc]\n" +
+      "build: n? go n []\n"],
+    ["cat",
+      "cat: [x ~xs] ys?\n\txs ' 0: [x ~(cat xs ys)]\n" +
+      "\t[x ~ys]\nbuild: n?\n\tn < 1: []\n" +
+      "\tcat [n] (build (n - 1))\n"],
+  ];
+  for (const [name, build] of builds) {
+    const head = name === "acc" ? 1 : 3;
+    const cells: [string, string, number][] = [
+      ["head3", build + head1 + "main: head1 (build 3)", head],
+      ["sum3", build + sum + "main: sum (build 3)", 6],
+      ["gsum3", build + gsum + "main: sum (build 3)", 6],
+      ["sum500", build + sum + "main: sum (build 500)", 125250],
+    ];
+    for (const [tag, src, want] of cells) {
+      const r = routes(src, name + "-" + tag);
+      assert.deepEqual(r.forth, [want], `forth ${name} ${tag}`);
+      assert.equal(r.direct.status, 0, `direct ${name} ${tag} exit`);
+      assert.equal(r.direct.stdout, want + "\n",
+        `direct ${name} ${tag}`);
+      if (r.llvm) {
+        assert.equal(r.llvm.status, 0, `llvm ${name} ${tag} exit`);
+        assert.equal(r.llvm.stdout, want + "\n",
+          `llvm ${name} ${tag}`);
+      }
+    }
+  }
+  // The bench's own consumer shape: iter over the built
+  // list, guard-form sum, pins on the consumer.
+  const bench = (builds[0] as [string, string])[1] + gsum +
+    "iter: k xs acc? (k < 1 & acc) | " +
+    "(iter (k - 1) xs (acc + (sum xs)))\n" +
+    "main: iter 200 (build 500) 0";
+  const st = runStTest(bench,
+    "sum [1 2 3] == 6\nsum [5] == 5\niter 2 [1 2] 0 == 6");
+  const { pins } = snirPinsFromSt(st.pins);
+  const { prog, open } = emitSnir(bench, new Set(pins.keys()),
+    { preevaluate: false });
+  assert.deepEqual(open, [], "bench open");
+  const elfPath = join(dir, "bench-iter");
+  writeFileSync(elfPath,
+    assembleElfX64(emitX64(prog, pins).text));
+  chmodSync(elfPath, 0o755);
+  const direct = spawnSync(elfPath, [], { encoding: "utf8" });
+  assert.equal(direct.status, 0, "direct bench exit");
+  assert.equal(direct.stdout, "25050000\n", "direct bench");
+  if (hasClang) {
+    const llPath = join(dir, "bench-iter.ll");
+    const lPath = join(dir, "bench-iter-llvm");
+    writeFileSync(llPath, emitLlvm(prog, pins).text);
+    const cc = spawnSync("clang", ["-O3", llPath, "-o", lPath],
+      { encoding: "utf8" });
+    assert.equal(cc.status, 0, `clang bench: ${cc.stderr}`);
+    const llvm = spawnSync(lPath, [], { encoding: "utf8" });
+    assert.equal(llvm.status, 0, "llvm bench exit");
+    assert.equal(llvm.stdout, "25050000\n", "llvm bench");
+  }
+});
+
+// Product + spread / vessel 段 (2026-12-25): [1, ~[2 3]]
+// is a product of two factors, [2 3] kept whole as one
+// element -- not the flat list [1 ~[2 3]] walks as. The
+// interpreter melted it three ways (a ~ spread term
+// nested in a vessel row, a singleton pattern rest
+// collapsed to its element, arithmetic over a sequence
+// refused by name where the word stream answers !_),
+// A list of vessels recounted its last vessel. The
+// remaining product/struct-literal melt is the named
+// PF/OP singleton-collapse divergence, ruling waiting:
+// fixing it in the interpreter alone breaks the
+// selfhost propositions written against the collapse.
+test("product spread keeps its factor; vessel levels agree", () => {
+  const dir = mkdtempSync(join(tmpdir(), "snir-product-spread-"));
+  const hasClang = spawnSync("clang", ["--version"],
+    { encoding: "utf8" }).status === 0;
+  const routes = (src: string, tag: string) => {
+    const { prog, open } = emitSnir(src, new Set(),
+      { preevaluate: false });
+    assert.deepEqual(open, [], tag);
+    const io = { log: [] as number[] };
+    runForth(prog, io);
+    const elfPath = join(dir, tag);
+    writeFileSync(elfPath,
+      assembleElfX64(emitX64(prog, new Map()).text));
+    chmodSync(elfPath, 0o755);
+    const direct = spawnSync(elfPath, [], { encoding: "utf8" });
+    let llvm: { status: number | null; stdout: string } | undefined;
+    if (hasClang) {
+      const llPath = join(dir, tag + ".ll");
+      const lPath = join(dir, tag + "-llvm");
+      writeFileSync(llPath, emitLlvm(prog, new Map()).text);
+      const cc = spawnSync("clang", ["-O3", llPath, "-o", lPath],
+        { encoding: "utf8" });
+      assert.equal(cc.status, 0, `clang ${tag}: ${cc.stderr}`);
+      llvm = spawnSync(lPath, [], { encoding: "utf8" });
+    }
+    return { forth: io.log, direct, llvm };
+  };
+  const sum = "sum: [x ~xs]?\n\txs ' 0: x + (sum xs)\n\tx\n";
+  const len = "len: [x ~xs]?\n\txs ' 0: 1 + (len xs)\n\t1\n";
+  const buildP = "build: n?\n\tn < 1: []\n\t[n, ~(build (n - 1))]\n";
+  const buildS = "build: n?\n\tn < 1: []\n" +
+    "\t[[n n] ~(build (n - 1))]\n";
+  const fS = "f: [x ~xs]?\n\txs ' 0: (x ' 0) + (f xs)\n\tx ' 0\n";
+  const cells: [string, string, number][] = [
+    ["len-prod", len + "main: len [1, ~[2 3]]", 2],
+    ["sum-prod", sum + "main: sum [1, ~[2 3]]", 1],
+    ["sum-coprod", sum + "main: sum [1 ~[2 3]]", 6],
+    ["build-prod-sum", buildP + sum + "main: sum (build 3)", 3],
+    ["build-prod-len", buildP + len + "main: len (build 3)", 2],
+    ["build-struct", buildS + fS + "main: f (build 3)", 6],
+    ["struct-literal", fS + "main: f [[3 3] [2 2] [1 1]]", 6],
+    // Struct element (2026-12-25, guard A vessel-present):
+    // a vessel whose one element is itself a vessel keeps
+    // both length seats -- [[5 6]] has length 1, [5 6]
+    // length 2. Collapsing the single vessel element
+    // melted the seats and recounted the last vessel.
+    ["len-single-vessel", len + "main: len [[5 6]]", 1],
+    ["f-single-vessel", fS + "main: f [[1 1]]", 1],
+    ["head-double", "f: [x ~xs]? x ' 0\nmain: f [[2 3]]", 2],
+    ["guard-empty", "main: (1 < 2 & []) | 7", 7],
+    // Guard empty vessel (2026-12-25, ruling waiting):
+    // current reading is vessel-present -- an empty rest
+    // is present as a vessel, so the branch/& seat is
+    // taken; element presence is asked with t ' 0.
+    // All routes agree; whether the guard seat should
+    // instead read element presence is the named ruling.
+    ["guard-empty-rest-branch",
+      "f: [a ~t]?\n\tt: 111\n\t222\nmain: f [1]", 111],
+    ["guard-empty-rest-and",
+      "f: [a ~t]? (t & 111) | 222\nmain: f [1]", 111],
+    ["guard-empty-rest-elem",
+      "f: [a ~t]?\n\tt ' 0: 111\n\t222\nmain: f [1]", 222],
+    // Slice seat (2026-12-25): a length-1 slice whose
+    // element is itself a vessel keeps its 段 --
+    // [[0 8]] ' 0~ is the one-cell list (len 1), not
+    // the cell [0 8] (len 2). A scalar element still
+    // collapses ([5 6] ' 1~ is 6).
+    ["slice-single-vessel", len + "main: len ([[0 8]] ' 0~)", 1],
+    ["slice-tail-vessel",
+      len + "main: len ([[0 8] [9 9]] ' 1~)", 1],
+    ["slice-bounded-vessel",
+      len + "main: len ([[0 8] [9]] ' [0 ~ 0])", 1],
+    ["slice-single-scalar", "main: [5 6] ' 1~", 6],
+    ["slice-vessel-head",
+      "main: (([[0 8]] ' 0~) ' 0) ' 1", 8],
+    // Coproduct concat (2026-12-25 ruling): adjacent
+    // vessels in the same coproduct flow concatenate
+    // flat -- [1 2] [3 4] is 1 2 3 4 (len 4, sum 10),
+    // and strings are char vessels (`ab` `cd` len 4).
+    // A vessel standing as a product factor or as a
+    // vessel element keeps its seat: 1 2 , 3 4 and
+    // [1 2], [3 4] are two factors, [[1 2] [3 4]] and
+    // [`ab` `cd`] have two elements. The comma is what
+    // separates factors; no brackets are needed.
+    ["concat-len", len + "main: len [1 2] [3 4]", 4],
+    ["concat-sum", sum + "main: sum [1 2] [3 4]", 10],
+    ["concat-str-len", len + "main: len `ab` `cd`", 4],
+    ["concat-vessel-elem", len + "main: len [[1 2] [3 4]]", 2],
+    ["concat-str-elem", len + "main: len [`ab` `cd`]", 2],
+    ["concat-product", len + "main: len ([1 2], [3 4])", 2],
+    ["concat-product-bare", len + "main: len [1 2 , 3 4]", 2],
+    ["concat-scalar", len + "main: len [1 2] 3", 3],
+  ];
+  for (const [tag, src, want] of cells) {
+    const r = routes(src, tag);
+    assert.deepEqual(r.forth, [want], `forth ${tag}`);
+    assert.equal(r.direct.status, 0, `direct ${tag} exit`);
+    assert.equal(r.direct.stdout, want + "\n", `direct ${tag}`);
+    if (r.llvm) {
+      assert.equal(r.llvm.status, 0, `llvm ${tag} exit`);
+      assert.equal(r.llvm.stdout, want + "\n", `llvm ${tag}`);
+    }
+  }
+  const interp = (src: string): string => {
+    const v = evaluateProgram(src).values.at(-1);
+    return v?.value ? printValue(v.value) : "!_";
+  };
+  // Interpreter agrees where the spread row and the
+  // sequence-arithmetic !_ were the root.
+  assert.equal(interp(sum + "main: sum [1 ~[2 3]]"), "6");
+  // Struct-element build now agrees: the last vessel
+  // is walked once (6, as the struct literal).
+  assert.equal(interp(buildS + fS + "main: f (build 3)"), "6");
+  assert.equal(interp("main: (1 < 2 & []) | 7"), "7");
+  assert.equal(interp(
+    "f: [a ~t]?\n\tt: 111\n\t222\nmain: f [1]"), "111");
+  assert.equal(interp(
+    "f: [a ~t]? (t & 111) | 222\nmain: f [1]"), "111");
+  assert.equal(interp(
+    "f: [a ~t]?\n\tt ' 0: 111\n\t222\nmain: f [1]"), "222");
+  // Vessel keep (2026-12-25 ruling A): the interpreter's
+  // pattern rest is a vessel at length 0/1 too, so the
+  // product factor stands and it agrees with the
+  // compiled seat (1 and 6 above). The length-1 vessel
+  // is written [[33]]; [33] alone is grouping.
+  assert.equal(interp(sum + "main: sum [1, ~[2 3]]"), "1");
+  assert.equal(interp(len + "main: len [1, ~[2 3]]"), "2");
+  assert.equal(interp(fS + "main: f [[3 3] [2 2] [1 1]]"), "6");
+  assert.equal(interp("main: ([[x ~xs] ? xs] [1 33]) == [[33]]"), "33");
+});
+
+// Label collision (2026-12-25, found by Shinichi): f's
+// block 12 and f_12's entry were both def_f_12, so
+// f 9 answered 1010 for 11. Labels now carry the name
+// length (def_1_f_12 vs def_4_f_12), injective.
+test("definition labels are injective: f and f_12", () => {
+  const src = "f: x?\n\tx < 10: f (x + 1) + 1\n\tx\n" +
+    "f_12: x? x + 1000\nmain: f 9";
+  const { prog, open } = emitSnir(src, new Set(),
+    { preevaluate: false });
+  assert.deepEqual(open, []);
+  const io = { log: [] as number[] };
+  runForth(prog, io);
+  assert.deepEqual(io.log, [11], "forth");
+  const dir = mkdtempSync(join(tmpdir(), "snir-label-"));
+  const elfPath = join(dir, "label");
+  writeFileSync(elfPath,
+    assembleElfX64(emitX64(prog, new Map()).text));
+  chmodSync(elfPath, 0o755);
+  const direct = spawnSync(elfPath, [], { encoding: "utf8" });
+  assert.equal(direct.stdout, "11\n", "direct");
+  if (spawnSync("clang", ["--version"],
+    { encoding: "utf8" }).status === 0) {
+    const llPath = join(dir, "label.ll");
+    const lPath = join(dir, "label-llvm");
+    writeFileSync(llPath, emitLlvm(prog, new Map()).text);
+    const cc = spawnSync("clang", ["-O3", llPath, "-o", lPath],
+      { encoding: "utf8" });
+    assert.equal(cc.status, 0, `clang: ${cc.stderr}`);
+    const llvm = spawnSync(lPath, [], { encoding: "utf8" });
+    assert.equal(llvm.stdout, "11\n", "llvm");
+  }
+});
+
+test("boundary norm ||x||: forth, direct, LLVM agree", () => {
+  // BOUNDARY word: descriptor [length forward backward
+  // present]; ||!_|| absent (empty stdout), ||[]|| present
+  // length 0, adjacency length adds with !_ contributing 0.
+  const dir = mkdtempSync(join(tmpdir(), "snir-boundary-"));
+  const cases: [string, string, string][] = [
+    ["len-void", "main : ||!_|| ' 0", ""],
+    ["len-empty", "main : ||[]|| ' 0", "0\n"],
+    ["present-empty", "main : ||[]|| ' 3", "1\n"],
+    ["len-zero", "main : ||0|| ' 0", "1\n"],
+    ["len-adj", "main : ||[1 2] [3 4]|| ' 0", "4\n"],
+    ["len-ident", "main : ||[1 2] !_|| ' 0", "2\n"],
+    ["sum-desc", "main : [+] ||[1 2]||", "5\n"],
+    ["len-str", "main : ||`ab` `cd`|| ' 0", "4\n"],
+  ];
+  for (const [tag, src, want] of cases) {
+    const { prog, open } = emitSnir(src, new Set(),
+      { preevaluate: false });
+    assert.deepEqual(open, [], tag);
+    const io = { log: [] as number[] };
+    runForth(prog, io);
+    assert.equal(io.log.length === 0 ? "" : io.log[0] + "\n", want,
+      `forth ${tag}`);
+    const elfPath = join(dir, tag);
+    writeFileSync(elfPath,
+      assembleElfX64(emitX64(prog, new Map()).text));
+    chmodSync(elfPath, 0o755);
+    const direct = spawnSync(elfPath, [], { encoding: "utf8" });
+    assert.equal(direct.status, 0, `direct ${tag} exit`);
+    assert.equal(direct.stdout, want, `direct ${tag}`);
+    if (spawnSync("clang", ["--version"],
+      { encoding: "utf8" }).status === 0) {
+      const llPath = join(dir, tag + ".ll");
+      const lPath = join(dir, tag + "-llvm");
+      writeFileSync(llPath, emitLlvm(prog, new Map()).text);
+      const cc = spawnSync("clang", ["-O2", llPath, "-o", lPath],
+        { encoding: "utf8" });
+      assert.equal(cc.status, 0, `clang ${tag}: ${cc.stderr}`);
+      const llvm = spawnSync(lPath, [], { encoding: "utf8" });
+      assert.equal(llvm.status, 0, `llvm ${tag} exit`);
+      assert.equal(llvm.stdout, want, `llvm ${tag}`);
+    }
+  }
+});
+
+test("boundary norm of a function: named refusal, never !_", () => {
+  // boundary-fn-addr-path-divergence: the interpreter
+  // refuses ||fn|| by name; compiled routes exit 99 and
+  // the word stream throws by name. Answering !_ would
+  // break result preservation; this form is outside the
+  // proof and never Certified.
+  const src = "main : ||[+ 1]|| ' 0";
+  const { prog, open } = emitSnir(src, new Set(),
+    { preevaluate: false });
+  assert.deepEqual(open, []);
+  assert.throws(() => runForth(prog, { log: [] }),
+    /boundary-fn-addr-path-divergence/u);
+  const dir = mkdtempSync(join(tmpdir(), "snir-boundary-fn-"));
+  const elfPath = join(dir, "fn");
+  writeFileSync(elfPath,
+    assembleElfX64(emitX64(prog, new Map()).text));
+  chmodSync(elfPath, 0o755);
+  const direct = spawnSync(elfPath, [], { encoding: "utf8" });
+  assert.equal(direct.status, 99, "direct exit");
+  assert.equal(direct.stdout, "", "direct stdout");
+  if (spawnSync("clang", ["--version"],
+    { encoding: "utf8" }).status === 0) {
+    const llPath = join(dir, "fn.ll");
+    const lPath = join(dir, "fn-llvm");
+    writeFileSync(llPath, emitLlvm(prog, new Map()).text);
+    const cc = spawnSync("clang", ["-O2", llPath, "-o", lPath],
+      { encoding: "utf8" });
+    assert.equal(cc.status, 0, `clang: ${cc.stderr}`);
+    const llvm = spawnSync(lPath, [], { encoding: "utf8" });
+    assert.equal(llvm.status, 99, "llvm exit");
+    assert.equal(llvm.stdout, "", "llvm stdout");
+  }
 });

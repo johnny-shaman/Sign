@@ -2013,6 +2013,15 @@ function literalReason(text: string): string | undefined {
     // stage reads it; past that it is refused by name.
     return Number.isFinite(Number(text)) ? undefined : "a float literal outside the finite Float range";
   }
+  const frac = /^(-?[0-9]+)\/([0-9]+)$/.exec(text);
+  if (frac !== null) {
+    // A fraction literal: admitted in the number
+    // family; a zero denominator answers !_ in
+    // generation, a value past Float is refused.
+    if (BigInt(frac[2] as string) === 0n) return undefined;
+    const v = Number(BigInt(frac[1] as string)) / Number(BigInt(frac[2] as string));
+    return Number.isFinite(v) ? undefined : "a fraction literal outside the finite Float range";
+  }
   return "a literal outside the slice";
 }
 
@@ -2329,7 +2338,10 @@ function exprKp(
   siteDef: string | undefined,
 ): boolean {
   switch (tree.type) {
-    case "literal":
+    case "literal": {
+      const frac = /^-?[0-9]+\/([0-9]+)$/.exec(tree.text);
+      return frac === null || BigInt(frac[1] as string) !== 0n;
+    }
     case "unit":
       return true;
     case "void":
@@ -4391,6 +4403,7 @@ function getShape(
  *  the Int past the code — are scalars. */
 function literalShape(text: string): Shape {
   if (/^-?[0-9]+\.[0-9]+$/.test(text)) return FLOAT;
+  if (/^-?[0-9]+\/[0-9]+$/.test(text)) return FLOAT;
   if (text.startsWith("`")) return STRING;
   if (text.startsWith("\\")) return text.length >= 2 ? CHAR : SCALAR;
   const cc = charCodeOfLiteral(text);
@@ -4613,7 +4626,9 @@ function restShapeAt(shape: Shape, i: number): Shape {
   switch (shape.kind) {
     case "exact": {
       const rest = shape.elems.slice(i);
-      if (rest.length === 0) return SCALAR;
+      // Vessel keep: an empty rest past the front
+      // is the empty vessel (a sequence), not void.
+      if (rest.length === 0) return i === 0 ? shape : { kind: "seq", elem: SCALAR };
       return { kind: "exact", elems: rest };
     }
     case "seq":
@@ -4625,7 +4640,7 @@ function restShapeAt(shape: Shape, i: number): Shape {
     case "scalar":
     case "char":
     case "float":
-      return i === 0 ? shape : SCALAR;
+      return i === 0 ? shape : { kind: "seq", elem: SCALAR };
     case "any":
       return ANY;
   }
@@ -5450,6 +5465,10 @@ function mustVoid(node: Tree): boolean {
       return true;
     case "bracket":
       return mustVoid(node.inner);
+    case "literal": {
+      const frac = /^-?[0-9]+\/([0-9]+)$/.exec(node.text);
+      return frac !== null && BigInt(frac[1] as string) === 0n;
+    }
     case "infix": {
       if (node.op === "/") {
         const d = unbracket(node.right);
@@ -6077,6 +6096,27 @@ function rationalToF64(num: bigint, den: bigint): number {
  *  of the decimal spelling against hi (BigInt
  *  rational), so 0.1 keeps its tail past f64. */
 function floatLiteralDD(text: string): { hi: number; lo: number } {
+  const fracLit = /^(-?[0-9]+)\/([0-9]+)$/.exec(text);
+  if (fracLit !== null) {
+    // A fraction literal's exact rational, through the
+    // same residual path as the decimal spelling.
+    const num = BigInt(fracLit[1] as string);
+    const den = BigInt(fracLit[2] as string);
+    const hi = rationalToF64(num, den);
+    const bits = f64Bits(hi);
+    const expField = Number((bits >> 52n) & 0x7ffn);
+    const fracBits = bits & ((1n << 52n) - 1n);
+    let mant: bigint;
+    let e2: number;
+    if (expField === 0) { mant = fracBits; e2 = -1074; }
+    else { mant = fracBits | (1n << 52n); e2 = expField - 1075; }
+    if ((bits >> 63n) === 1n) mant = -mant;
+    let rNum: bigint;
+    let rDen: bigint;
+    if (e2 >= 0) { rNum = num - mant * (1n << BigInt(e2)) * den; rDen = den; }
+    else { rNum = num * (1n << BigInt(-e2)) - mant * den; rDen = den * (1n << BigInt(-e2)); }
+    return { hi, lo: rationalToF64(rNum, rDen) };
+  }
   const hi = Number(text);
   const m = /^(-?)([0-9]+)\.([0-9]+)$/.exec(text) as RegExpExecArray;
   let digits = ((m[2] as string) + (m[3] as string)).replace(/^0+/, "");
@@ -6507,6 +6547,13 @@ function unitLiteralValue(tree: Tree): number | undefined {
     const v = Number(t.text);
     return v === 0 ? 0 : v === 1 ? 1 : undefined;
   }
+  const frac = /^(-?[0-9]+)\/([0-9]+)$/u.exec(t.text);
+  if (frac !== null) {
+    const num = BigInt(frac[1] as string);
+    const den = BigInt(frac[2] as string);
+    if (den === 0n) return undefined;
+    return num === 0n ? 0 : num === den ? 1 : undefined;
+  }
   return undefined;
 }
 
@@ -6723,7 +6770,7 @@ function analyzeMayAlloc(defs: readonly Def[], shapes?: ShapeInfo): Set<string> 
         acc.alloc = true;
         break;
       case "literal":
-        if (typeof t.text === "string" && (t.text.startsWith("`") || /^-?[0-9]+\.[0-9]+$/.test(t.text))) acc.alloc = true;
+        if (typeof t.text === "string" && (t.text.startsWith("`") || (/^-?[0-9]+\.[0-9]+$/.test(t.text) || /^-?[0-9]+\/[0-9]+$/.test(t.text)))) acc.alloc = true;
         break;
       case "infix":
         if (t.op === "'") acc.alloc = true;
@@ -6838,7 +6885,7 @@ function analyzeMayAllocRecurring(defs: readonly Def[], shapes?: ShapeInfo): Set
         acc.alloc = true;
         break;
       case "literal":
-        if (typeof t.text === "string" && (t.text.startsWith("`") || /^-?[0-9]+\.[0-9]+$/.test(t.text))) acc.alloc = true;
+        if (typeof t.text === "string" && (t.text.startsWith("`") || (/^-?[0-9]+\.[0-9]+$/.test(t.text) || /^-?[0-9]+\/[0-9]+$/.test(t.text)))) acc.alloc = true;
         break;
       case "infix":
         if (t.op === "'" && t.right !== undefined) {
@@ -6906,7 +6953,7 @@ function argAllocates(tree: Tree, ctx: GenCtx): boolean {
         found = true;
         return;
       case "literal":
-        if (typeof t.text === "string" && (t.text.startsWith("`") || /^-?[0-9]+\.[0-9]+$/.test(t.text))) found = true;
+        if (typeof t.text === "string" && (t.text.startsWith("`") || (/^-?[0-9]+\.[0-9]+$/.test(t.text) || /^-?[0-9]+\/[0-9]+$/.test(t.text)))) found = true;
         return;
       case "infix":
         if (t.op === "'" && t.right !== undefined) {
@@ -8058,7 +8105,13 @@ function genProjectPairs(
     elems.forEach((elem, i) => {
       if (i > 0) {
         if (elem.type === "bracket") bindVoid(elem.elems);
-        else out.set(elem.name, absent);
+        else if (elem.type === "spread") {
+          // Vessel keep: the rest past the front of
+          // a scalar is the empty vessel, present.
+          const base = genAlloc(g, "1");
+          heapStore(g, base, "0", "0");
+          out.set(elem.name, { v: ptrToInt(g, base), p: "1", kp: true });
+        } else out.set(elem.name, absent);
         return;
       }
       if (elem.type === "bracket") {
@@ -8141,12 +8194,15 @@ function genProjectRecord(
     if (elem.type === "name") {
       out.set(elem.name, elementPair(i));
     } else if (elem.type === "spread") {
-      if (ctx.o3) {
-        out.set(elem.name, genSpreadRest(g, pair, shape, i, ctx));
-      } else {
-        const rest = genGetRecord(g, pair, { kind: "slice", from: i }, shape, ctx);
-        out.set(elem.name, positionCovered(shape, i) ? { v: rest.v, p: "1", kp: true } : rest);
-      }
+      // Vessel keep (ruling A, 2026-12-25): a rest
+      // past the front is a vessel at length 0 and
+      // length 1 too — present as a vessel even
+      // when no element stands, and its record
+      // exists (the slice generation answers 0 for
+      // an empty run, which is not a vessel).
+      // Position 0 is the whole-receiving identity
+      // in reading; the fresh record stands here.
+      out.set(elem.name, genSpreadRest(g, pair, shape, i, ctx));
     } else {
       const inner = genProjectPairs(g, elem.elems, elementPair(i), elemShapeAt(shape, i), ctx);
       for (const [n, q] of inner) out.set(n, q);
@@ -8167,18 +8223,19 @@ function genProjectRecord(
  *  claimed present like every -O3 pair. */
 function genSpreadRest(g: FnGen, pair: Pair, shape: Shape, i: number, ctx: GenCtx): Pair {
   const base = intToPtr(g, pair.v);
-  let count: string;
-  if (shape.kind === "exact") {
-    count = `${Math.max(shape.elems.length - i, 0)}`;
-  } else {
-    const len = heapLen(g, ctx, base);
-    const raw = g.fresh("rcnt.");
-    g.emit(`${raw} = sub i64 ${len}, ${i}`);
-    const gt = g.fresh("rgt.");
-    g.emit(`${gt} = icmp sgt i64 ${len}, ${i}`);
-    count = g.fresh("rcount.");
-    g.emit(`${count} = select i1 ${gt}, i64 ${raw}, i64 0`);
-  }
+  // The count is read off the record, not the
+  // exact claim: a recursive walk's claim is the
+  // entry length at every level, and copying the
+  // claim's count at a shorter level overwrites
+  // past the rest (measured: the 1000-walk's big
+  // record corrupted at slot 419).
+  const len = heapLen(g, ctx, base);
+  const raw = g.fresh("rcnt.");
+  g.emit(`${raw} = sub i64 ${len}, ${i}`);
+  const gt = g.fresh("rgt.");
+  g.emit(`${gt} = icmp sgt i64 ${len}, ${i}`);
+  const count = g.fresh("rcount.");
+  g.emit(`${count} = select i1 ${gt}, i64 ${raw}, i64 0`);
   const slots = g.fresh("rslots.");
   g.emit(`${slots} = add i64 ${count}, 1`);
   const dst = genAlloc(g, slots);
@@ -8245,7 +8302,11 @@ function genExpr(
       // pair carries its code; a signed `0u…`
       // carries the Int past the code; a string
       // builds its record of chars on the heap.
-      if (/^-?[0-9]+\.[0-9]+$/.test(tree.text)) {
+      if (/^-?[0-9]+\/[0-9]+$/.test(tree.text) &&
+          BigInt((tree.text.split("/")[1] as string)) === 0n) {
+        return ctx.o3 ? { v: "0", p: "1", kp: true } : { v: "0", p: "0", kp: false };
+      }
+      if (/^-?[0-9]+\.[0-9]+$/.test(tree.text) || /^-?[0-9]+\/[0-9]+$/.test(tree.text)) {
         const dd = floatLiteralDD(tree.text);
         const box = genDDBox(g, { hi: f64Const(dd.hi), lo: f64Const(dd.lo) });
         return { v: box, p: "1", kp: true };
@@ -10660,6 +10721,16 @@ export function compileProgramLlvm(
   }
   if (allValueDefs.length > 0) out.push(``);
 
+  // Every fn./fnb./get. definition below is
+  // `internal`: those names are module-local (the
+  // module's only outward faces are @main, which
+  // the runtime startup calls, and the sign_*
+  // declares), so internal linkage hands the
+  // backend the reachability closure — dead twins
+  // and getters can be dropped and the rest
+  // inlined instead of being kept for a caller
+  // that cannot exist.
+  //
   // Memoized getters: the done-test every reference pays.
   // Under the sharpened -O3 contract (piece 13) a
   // getter is bare like every definition: it stores
@@ -10682,7 +10753,7 @@ export function compileProgramLlvm(
         g.emit(`${hp} = load i32, ptr ${memoSym(d.name, "pres")}, !invariant.load !{}`);
         retPair(g, { v: hv, p: hp, kp: false });
       }
-      out.push(g.render(o3 ? `i64 ${getSym(d.name)}() align 16` : `%pair ${getSym(d.name)}()`));
+      out.push(g.render(o3 ? `internal i64 ${getSym(d.name)}() align 16` : `internal %pair ${getSym(d.name)}()`));
       out.push(``);
       continue;
     }
@@ -10726,7 +10797,7 @@ export function compileProgramLlvm(
       emitRetPair(g, pair);
     };
     genBody(g, d.body, undefined, d.name, ctx);
-    out.push(g.render(o3 ? `i64 ${getSym(d.name)}() align 16` : `%pair ${getSym(d.name)}()`));
+    out.push(g.render(o3 ? `internal i64 ${getSym(d.name)}() align 16` : `internal %pair ${getSym(d.name)}()`));
     out.push(``);
   }
 
@@ -10800,7 +10871,7 @@ export function compileProgramLlvm(
       // probes/b-o3). Across W1/W2/W3/A/B/D align
       // 16 matched or beat align 32 everywhere;
       // harmless padding on riscv64.
-      out.push(g.render(`i64 ${fnSym(d.name)}(${params}) align 16`));
+      out.push(g.render(`internal i64 ${fnSym(d.name)}(${params}) align 16`));
       out.push(``);
       continue;
     }
@@ -10855,7 +10926,7 @@ export function compileProgramLlvm(
         });
         genBody(t, d.body, d.name, d.name, ctx);
       }
-      out.push(t.render(`i64 ${fnbSym(d.name)}(${bareParams})`));
+      out.push(t.render(`internal i64 ${fnbSym(d.name)}(${bareParams})`));
       out.push(``);
       const g = new FnGen();
       const params = d.mouths.map((_, i) => `i64 %a${i}.v, i32 %a${i}.p`).join(", ");
@@ -10887,7 +10958,7 @@ export function compileProgramLlvm(
         g.newBlock(absentBlk);
         retPair(g, { v: "0", p: "0", kp: false });
       }
-      out.push(g.render(`%pair ${fnSym(d.name)}(${params})`));
+      out.push(g.render(`internal %pair ${fnSym(d.name)}(${params})`));
       out.push(``);
       continue;
     }
@@ -10940,7 +11011,7 @@ export function compileProgramLlvm(
         genBody(g, d.body, d.name, d.name, ctx);
       }
     }
-    out.push(g.render(`%pair ${fnSym(d.name)}(${params})`));
+    out.push(g.render(`internal %pair ${fnSym(d.name)}(${params})`));
     out.push(``);
   }
 

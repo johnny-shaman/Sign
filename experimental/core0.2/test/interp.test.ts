@@ -68,11 +68,33 @@ function runSelfHosted(sn: string, st: string): string {
   const { defs, props } = encode(sn, st);
   const src = `${INTERP}\nd : ${defs}\np : ${props}\nrunSt d p`;
   const header = new Map(Object.entries({
-    idL: 1, cons: 2, cons1: 2, consP: 2, appS: 2, lkEnv: 2, lkDef: 2,
-    present: 1, eqItems: 2, eqVal: 2, arith: 3, cmp: 3, cmpV: 3,
-    bindPat: 3, patTail: 2, patValue: 2, evItems: 3, evBlock: 3, evAnd: 3, evOr: 3, evInfix: 3,
-    applyVal: 3, ev: 3, getItem: 2, birthOf: 1, appChain: 1, birthsOf: 1, pinOf: 1,
-    runProp2: 2, runProp: 2, runSt: 2,
+    idL: 1, get00: 1, cons: 2, cons1: 2,
+    consP: 2, appSLive: 3, appS: 2, restOrEmpty: 1,
+    lkEnvStep: 2, lkEnvP: 2, lkEnv: 2, lkDefStep: 2,
+    lkDefP: 2, lkDef: 2, present: 1, eqItemsStep: 2,
+    eqItemsP: 2, eqVal: 2, eqItems: 2, arith: 3,
+    cmp: 3, cmpV: 3, headOrVoid: 1, subItems: 1,
+    subItemsHead: 1, spreadFirstValue: 1, spreadFirstLive: 1, restValue: 1,
+    bindPatStep: 4, bindPatSpread: 4, bindPatI: 4, bindPatP: 3,
+    bindPat: 3, isFnVal: 1, openMouth: 1, openMouthParams: 1,
+    fedOr: 2, itemsOf: 1, spreadGo: 2, pushResultLive: 3,
+    pushResult: 3, rowStepGateLive: 2, rowStepGate: 2, rowStepFeed: 4,
+    rowStepStack: 3, rowStep: 4, feedSpread: 4, feedSpreadStep: 4,
+    rowStepTree: 5, revGo: 2, revList: 1, finishSingle: 3,
+    finishLive: 3, finishStack: 3, finishRowP: 3, finishRow: 3,
+    rowFoldStep: 7, rowFoldNext: 6, rowFold: 6, filterLiveStep: 1,
+    filterLive: 1, filterStandingStep: 1, filterStanding: 1, prodStandingStep: 1,
+    prodStanding: 1, prodLiveStep: 1, prodLive: 1, productOfP: 1,
+    productOf: 1, applyOrStackPresent: 3, applyOrStackLive: 3, applyOrStackP: 3,
+    applyOrStack: 3, applyOrStackTree: 4, evItemsP: 3, evItems: 3,
+    evBlockRow: 3, evBlock: 3, evAndP: 3, evAnd: 3,
+    evOrP: 3, evOr: 3, getItemHead: 1, getItemP: 2,
+    getItem: 2, evGetValue: 2, evInfixP: 3, evInfix: 3,
+    patItems: 1, applyLambdaSeat: 3, applyLambda: 3, applyValP: 3,
+    applyVal: 3, evP: 3, ev: 3, evBracketWrapLive: 1,
+    evBracketWrap: 1, evBracketSingle: 4, evBracketInner: 3, birthOf: 1,
+    appChain: 1, birthsOfP: 1, birthsOf: 1, pinOf: 1,
+    runProp2: 2, runProp: 2, runStLive: 2, runSt: 2,
   }).map(([name, arity]) => [name, { fn: true, arity }]));
   const values = evaluateProgram(src, { header }).values;
   const last = values[values.length - 1];
@@ -92,14 +114,12 @@ test("interp.sn: *.st propositions agree with the TS interpreter", () => {
   assert.deepEqual(ts.tests.map((t) => t.pass), [true, false, true, true]);
   // [pass value pin] per proposition; value [0 n] / [2]=!_ ;
   // pin [headId births... returnBirth], 1=Int 2=[Int ~Int].
-  // The result list keeps its cons 段 now that a sequence
-  // handed over by name stands whole in its seat; the
-  // trailing <function> is the empty list [] (the identity)
-  // at the cons tail — the singleton/empty collapse, named.
+  // The result list is flat (adjacent vessels concatenate,
+  // 2026-12-25 ruling): each proposition's [pass value pin]
+  // stands as one element of the flat result row.
   assert.equal(
     runSelfHosted(SN, ST),
-    "[1 [0 55] [1 1 1]] [[0 2 [1 1 1]] [[1 [0 0] [1 1 1]] "
-    + "[[1 0] [[0 2 0] [[0 2 0] [[1 0 0] [[0 2 0] <function>]]]]]]]",
+    "[1 [0 55] [1 1 1]] [0 2 [1 1 1]] [1 [0 0] [1 1 1]] [1 [0 0] [5 1 1]]",
   );
 });
 

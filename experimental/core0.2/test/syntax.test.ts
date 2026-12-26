@@ -555,6 +555,14 @@ test("the 0u / 0r / 0b literals read as literals with their births in the text",
   assert.equal(treeOf("x : -0r1"), "-0r1");
 });
 
+test("an attached fraction reads as one literal; spaced stays division (2026-12-26)", () => {
+  const treeOf = (source: string) => readProgram(source).definitions.get("x")?.tree;
+  assert.deepEqual(treeOf("x : 3/4"), { type: "literal", text: "3/4" });
+  assert.deepEqual(treeOf("x : -3/4"), { type: "literal", text: "-3/4" });
+  assert.equal(treeOf("x : 3 / 4")?.type, "infix");
+  assert.equal(treeOf("x : 3/ 4")?.type, "infix");
+});
+
 test("malformed 0u / 0r / 0b literals are refused by the reader, by name", () => {
   // A malformed form is a SignSyntaxError at read time —
   // never an internal error, and never a silent misread.

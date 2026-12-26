@@ -31,8 +31,33 @@ bin/sign input.sn [-o out.wasm] [--st file.st] [--pkgs dir]
 never a generated type header; pins ride option.ms types.library.
 bin/sign input.sn --target x64|aarch64|riscv64 [-o out.ll]
 bin/sign --llvm input.sn [-o out.ll]
+node bin/sign.mjs --direct input.sn [-o out] [--llvm]
+     [--st file.st] [--pkgs dir] [--quiet]
 bin/sign --version
 ```
+
+`--direct` is the SNIR direct route in the driver oracle
+(`bin/sign.mjs`): library spreads (`io@~`, `fs@~`,
+`operators@~`, same-folder packages) resolve by the
+shared host shape — same folder first, then `--pkgs`,
+then `lib/` for the standard external libraries
+(`bin/libresolve.mjs`, the same resolution the language
+server uses) — pins are collected from the sibling `.st`
+propositions, and the output is a direct x64 ELF
+executable, or LLVM IR text with `--llvm`. This is the
+route the stdin place (`8x10000000`) and the `io.sn`
+ask/say faces run native on: pre-evaluation declines by
+name on the address literal, and open seats are named on
+stderr. An unresolved package or an unknown name is a
+loud refusal with no output; there is no fallback.
+Named limits: x64 only, `dist/` must be built
+(`npm run build`), no device is bound at compile time
+for `.st` propositions (stdin belongs to the running
+program), and the shipped `bin/sign` worker route does
+not carry the place/IO slice yet — the self-hosted
+compiler has no place literal or stdin runtime, so the
+same cell there stands outside its slice, named in the
+IR comments.
 
 Worker lookup: `$SIGN_WORKER` (names the whole binary),
 else `bin/sign-worker-<host>`, else `bin/sign-worker`. An
@@ -113,7 +138,11 @@ declaration.
 
 - `sign` — shell wrapper execing the native binary.
 - `sign.mjs` — driver CLI over the native worker
-  (ladder/dev oracle; not on the user path).
+  (ladder/dev oracle; not on the user path). Its
+  `--direct` mode is the SNIR direct route above.
+- `libresolve.mjs` — host library resolution shared by
+  the driver and the language server (same folder, then
+  `--pkgs`, then `lib/` for operators/io/fs).
 - `build-native.mjs` — build `sign-worker-<target>` from
   a seed fixpoint WASM.
 - `sign-native.mjs` — phase-cut driver (worker build +
