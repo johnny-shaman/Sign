@@ -1863,7 +1863,11 @@ export function emitSnir(
         return cut <= 0 || !deadDefElim.includes(o.slice(0, cut));
       });
   return {
-    prog: { words, defs: ctx.defs, fns: ctx.fns },
+    prog: {
+      words, defs: ctx.defs, fns: ctx.fns,
+      fieldNames: new Map(
+        [...ctx.fieldIds].map(([name, id]) => [id, name])),
+    },
     open: ctx.open,
     arities: ctx.arities,
     deadDefElim,
@@ -1886,6 +1890,13 @@ function seatOf(text: string): SeatX {
   const t = text.trim();
   if (t === "Int" || t === "Float" || t === "Char" || t === "Str" ||
       t === "Struct" || t === "Range" || t === "Place") return t;
+  // Name seat claim in pin vocabulary (name-as-seat-
+  // claim): a pin library stating `Struct{ok:Int}`
+  // asserts the tag field seat the plain Struct pin
+  // drops at the entry join (name-seat-claim-pin).
+  // Observed pins state plain Struct today; the
+  // vocabulary reads the claim where it is stated.
+  if (/^(Maybe)?Struct\{[^}]*\}$/u.test(t)) return t as SeatX;
   if (t === "Addr") return "Place"; // pin seat name for a place
   if (t === "Void" || t === "!_") return "Void";
   if (/^\[Int ~Int\]$/u.test(t)) return "[Int ~Int]";

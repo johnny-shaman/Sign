@@ -759,6 +759,13 @@ export interface ForthProgram {
   defs: Map<string, Word[]>;   // each ends RET
   /** Mouths per definition, for APPLY/CLOSURE. */
   fns?: Map<string, FnInfo>;
+  /** Field id -> field name (name-as-seat-claim): the
+   *  STRUCT/GETFIELD/PGET operands carry ids only, so
+   *  the name a tag key claims travels beside the word
+   *  stream, never in a cell. A program without it
+   *  (hand-built, selfhost worker) claims no name seat:
+   *  name-seat-claim-selfhost-parity, named open. */
+  fieldNames?: Map<number, string>;
 }
 
 /** Canonical SNIR word set (2026-12-26, SNIR-first entrance).

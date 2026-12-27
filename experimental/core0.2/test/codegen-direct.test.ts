@@ -3407,3 +3407,215 @@ test("direct: snir-pin-length-seat through the --direct driver", (t) => {
   assert.equal(runA.status, 0);
   assert.equal(runA.stdout, "33\n33\n");
 });
+
+// name-as-seat-claim: the function name stands as the
+// structure tag key, and destructuring by that name
+// spends the claim -- no tag cell is carried. A claimed
+// present field drops the Cell seat and its downstream
+// tag/present check; joining two tags widens the field
+// to Maybe (name-tag-exhaustiveness); projecting a tag
+// proven absent answers !_ under function-selection-
+// bias. Selection executes at fulfill: the APPLY site
+// that fulfills the mouth records the selection, a !_
+// argument records none.
+test("direct: name-as-seat-claim fires, values agree", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "sign-nameseat-"));
+  const qemu = ["qemu-aarch64", "qemu-aarch64-static"]
+    .find((c) => have(c));
+  const cases: [string, string, string[], string][] = [
+    ["tag-ok",
+      "ok: v? [\n\tok: v\n]\nhandle: [ok]? ok + 1\n" +
+      "main: handle (ok 41)\n",
+      ["ok: STRUCT ok:Int", "handle: PGET ok:Int",
+       "main: APPLY handle selection ok:Int fulfill"],
+      "42\n"],
+    ["tag-getfield",
+      "ok: v? [\n\tok: v\n]\nmain: ((ok 41) ' ok) + 1\n",
+      ["ok: STRUCT ok:Int", "main: GETFIELD ok:Int"],
+      "42\n"],
+    ["tag-join",
+      "ok: v? [\n\tok: v\n]\nerr: v? [\n\terr: v\n]\n" +
+      "handle: [ok]? ok + 1\npick: b?\n\tb: ok 41\n" +
+      "\terr 41\nmain: handle (pick 1)\n",
+      ["ok: STRUCT ok:Int", "err: STRUCT err:Int",
+       "handle: PGET ok:MaybeInt"],
+      "42\n"],
+    ["tag-absent-bias",
+      "err: v? [\n\terr: v\n]\nhandle: [ok]? ok + 1\n" +
+      "main: handle (err 41)\n",
+      ["err: STRUCT err:Int", "handle: PGET ok:Void absent"],
+      "1\n"],
+    ["fulfill-void",
+      "handle: [ok]? ok + 1\nmain: handle !_\n",
+      [],
+      ""],
+  ];
+  for (const [tag, src, claim, want] of cases) {
+    const { prog, open: emitOpen } = emitSnir(
+      src, new Set(), { preevaluate: false });
+    assert.deepEqual(emitOpen, [], tag);
+    const x = emitX64(prog, new Map());
+    const a = emitAarch64(prog, new Map());
+    assert.deepEqual(x.nameSeatClaim, claim, tag);
+    assert.deepEqual(a.nameSeatClaim, claim, tag);
+    if (tag === "tag-join") {
+      assert.ok(x.open.some((o) =>
+        o.includes("name-tag-exhaustiveness")), tag);
+      assert.ok(!a.open.some((o) => o.startsWith("aarch64:")),
+        a.open.join("; "));
+    }
+    if (tag === "tag-absent-bias") {
+      assert.ok(x.open.some((o) =>
+        o.includes("function-selection-bias")), tag);
+    }
+    if (tag === "tag-ok") {
+      assert.ok(!a.open.some((o) => o.startsWith("aarch64:")),
+        a.open.join("; "));
+      assert.ok(x.inferredEntry.some((o) =>
+        o.includes("handle: [Struct{ok:Int}] -> [Int]")),
+        x.inferredEntry.join("; "));
+    }
+    const xPath = join(dir, tag);
+    writeFileSync(xPath, assembleElfX64(x.text));
+    chmodSync(xPath, 0o755);
+    const runX = spawnSync(xPath, [], { encoding: "utf8" });
+    assert.equal(runX.status, 0, `${tag} x64 exit`);
+    assert.equal(runX.stdout, want, `${tag} x64`);
+    if (!qemu) continue;
+    const aPath = join(dir, tag + "-a64");
+    writeFileSync(aPath, assembleElfAarch64(a.text));
+    chmodSync(aPath, 0o755);
+    const runA = spawnSync(qemu, [aPath], { encoding: "utf8" });
+    if (tag === "tag-absent-bias" || tag === "fulfill-void") {
+      // The survival ADD beside the known !_ / the
+      // partial application still rides a Cell seat on
+      // AArch64: refused by name there, answered on x64.
+      assert.ok(a.open.some((o) => o.startsWith("aarch64:")),
+        tag);
+      continue;
+    }
+    assert.equal(runA.status, 0, `${tag} a64 exit`);
+    assert.equal(runA.stdout, want, `${tag} a64`);
+  }
+  if (!qemu) t.skip("qemu-aarch64 not available; assembled only");
+});
+
+test("direct: name-as-seat-claim declines stay named", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sign-nameseat-dec-"));
+  const srcCases: [string, string, string, string][] = [
+    ["maybe-field",
+      "ok: v? [\n\tok: v / 0\n]\nhandle: [ok]? ok + 1\n" +
+      "main: handle (ok 41)\n",
+      "name-seat-claim-open-field", ""],
+    ["fn-field",
+      "inc: x? x + 1\nok: v? [\n\tok: inc\n]\n" +
+      "main: ((ok 41) ' ok) 41\n",
+      "name-seat-claim-fn-field", "42\n"],
+    ["duplicate-tag",
+      "ok: v? [\n\tok: v\n\tok: v + 1\n]\n" +
+      "main: ((ok 41) ' ok) + 1\n",
+      "name-tag-namespace-collision", "42\n"],
+    ["plain-fields",
+      "pt:\n\tx: 3\n\ty: 4\nf: [x y]? x + y\nmain: f pt\n",
+      "pget-struct-field-seat", "7\n"],
+  ];
+  for (const [tag, src, named, want] of srcCases) {
+    const { prog } = emitSnir(src, new Set(),
+      { preevaluate: false });
+    const x = emitX64(prog, new Map());
+    assert.deepEqual(x.nameSeatClaim, [], tag);
+    assert.ok(x.open.some((o) => o.includes(named)),
+      `${tag}: ${x.open.join("; ")}`);
+    const path = join(dir, tag);
+    writeFileSync(path, assembleElfX64(x.text));
+    chmodSync(path, 0o755);
+    const run = spawnSync(path, [], { encoding: "utf8" });
+    assert.equal(run.status, 0, `${tag} exit`);
+    assert.equal(run.stdout, want, tag);
+  }
+  // Two field ids for one name (import-shaped
+  // collision) and no fieldNames at all (selfhost
+  // parity shape) both decline by name / field seat.
+  const hand = (fieldNames?: Map<number, string>): ForthProgram => ({
+    defs: new Map([["ok", [["PICK", 0], ["SLIDE", 1], ["RET"]]]]),
+    fns: new Map([["ok",
+      { arity: 1, captures: 0, kind: "plain" as const }]]),
+    ...(fieldNames ? { fieldNames } : {}),
+    words: [["LIT", 0], ["LIT", 41], ["STRUCT", 1],
+      ["GETFIELD", 0], ["LIT", 1], ["ADD"], ["EMIT"],
+      ["DROP"], ["LIT", 0], ["HALT"]] as Word[],
+  });
+  const collided = emitX64(
+    hand(new Map([[0, "ok"], [1, "ok"]])), new Map());
+  assert.deepEqual(collided.nameSeatClaim, []);
+  assert.ok(collided.open.some((o) =>
+    o.includes("name-tag-namespace-collision")),
+    collided.open.join("; "));
+  const unnamed = emitX64(hand(), new Map());
+  assert.deepEqual(unnamed.nameSeatClaim, []);
+  assert.ok(unnamed.open.some((o) =>
+    o.includes("getfield-field-seat")),
+    unnamed.open.join("; "));
+  // A plain Struct pin drops the claim at the join,
+  // named name-seat-claim-pin; a pin stating the claim
+  // seat keeps it.
+  const src = "ok: v? [\n\tok: v\n]\nhandle: [ok]? ok + 1\n" +
+    "main: handle (ok 41)\n";
+  const { prog } = emitSnir(src, new Set(),
+    { preevaluate: false });
+  const plainPin = emitX64(prog, new Map<string, Pin>(
+    [["handle", { in: ["Struct"], out: ["Int"] }]]));
+  assert.ok(plainPin.open.some((o) =>
+    o.includes("name-seat-claim-pin")),
+    plainPin.open.join("; "));
+  assert.ok(!plainPin.nameSeatClaim.some((o) =>
+    o.includes("PGET")), plainPin.nameSeatClaim.join("; "));
+  const claimPin = emitX64(prog, new Map<string, Pin>(
+    [["handle", { in: ["Struct{ok:Int}"], out: ["Int"] }]]));
+  assert.ok(claimPin.nameSeatClaim.some((o) =>
+    o.includes("handle: PGET ok:Int")),
+    claimPin.nameSeatClaim.join("; "));
+  assert.ok(!claimPin.open.some((o) =>
+    o.includes("name-seat-claim-pin")),
+    claimPin.open.join("; "));
+});
+
+// Driver real entrance: constructor name as tag key
+// through --direct on both targets; the ledger carries
+// no selection bias and no AArch64 refusal.
+test("direct: name-as-seat-claim through the --direct driver", (t) => {
+  const root = fileURLToPath(new URL("../../", import.meta.url));
+  const driver = join(root, "bin", "sign.mjs");
+  const dir = mkdtempSync(join(tmpdir(), "sign-nameseat-driver-"));
+  writeFileSync(join(dir, "main.sn"),
+    "io@~\nok: v? [\n\tok: v\n]\nhandle: [ok]? ok + 1\n" +
+    "main: say (handle (ok 41))\n");
+  const progPath = join(dir, "prog");
+  const built = spawnSync("node",
+    [driver, "--direct", join(dir, "main.sn"), "-o", progPath],
+    { encoding: "utf8" });
+  assert.equal(built.status, 0, built.stderr);
+  assert.ok(!built.stderr.includes("function-selection-bias"),
+    built.stderr);
+  assert.ok(!built.stderr.includes("pget-struct-field-seat"),
+    built.stderr);
+  const run = spawnSync(progPath, [], { encoding: "utf8" });
+  assert.equal(run.status, 0);
+  assert.equal(run.stdout, "42\n42\n");
+  const aPath = join(dir, "prog-a64");
+  const builtA = spawnSync("node",
+    [driver, "--direct", "--target", "aarch64",
+     join(dir, "main.sn"), "-o", aPath],
+    { encoding: "utf8" });
+  assert.equal(builtA.status, 0, builtA.stderr);
+  assert.ok(!builtA.stderr.includes("aarch64:"), builtA.stderr);
+  const qemu = ["qemu-aarch64", "qemu-aarch64-static"]
+    .find((c) => have(c));
+  if (!qemu) {
+    t.skip("qemu-aarch64 not available; assembled only");
+    return;
+  }
+  const runA = spawnSync(qemu, [aPath], { encoding: "utf8" });
+  assert.equal(runA.status, 0);
+  assert.equal(runA.stdout, "42\n42\n");
+});
