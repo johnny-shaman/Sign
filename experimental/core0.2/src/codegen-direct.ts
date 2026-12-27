@@ -86,6 +86,12 @@ export interface EmitResult {
   open: string[]; // named open seats, stream order
   typedWords: number; // words emitted on the typed (pin) path
   cellWords: number; // words emitted on the Cell-carry path
+  /** snir-self-tail-jmp firing record: definitions whose
+   *  tail self-CALL lowered to argument moves plus a jump
+   *  back to the body head, in definition order. Empty on
+   *  the LLVM comparison route, which keeps CALL+RET
+   *  (self-tail-jmp-llvm, named open). */
+  selfTailJmp: string[];
 }
 
 /** Target lowering rows for the canonical SNIR word set
@@ -782,6 +788,72 @@ function counts(all: Annotated[][]): { typedWords: number; cellWords: number } {
   return { typedWords, cellWords };
 }
 
+/** snir-self-tail-jmp (2026-12-27): a definition whose
+ *  stream ends CALL <self>, SLIDE k, RET -- the exact-call
+ *  word in tail position, nothing standing between the
+ *  answer and the frame drop -- lowers on the direct
+ *  targets to argument moves plus a jump back to the body
+ *  head, instead of a machine call. No new SNIR word: the
+ *  word stream is untouched (58-word table and the Lambek
+ *  WordSet reading stand), only the CALL lowering at this
+ *  one site changes. Seat effect is invariant: at the
+ *  CALL the stack is [mouths..., args...] with the args
+ *  on top in mouth order; copying each arg cell over its
+ *  mouth cell and dropping the arg copies restores the
+ *  exact entry shape [new mouths...], so the body head
+ *  reads the same seats a fresh call would, the caller's
+ *  return address and the depth count stand unchanged,
+ *  and the eventual RET answers the original caller. The
+ *  copy destinations lie deeper than every source (mouth
+ *  cells sit below the whole arg row), so an argument
+ *  that reads a mouth it overwrites -- the swap shape
+ *  sw (b - 1) a -- is already evaluated into the arg row
+ *  before any mouth moves; sequential copies cannot
+ *  clobber a source. A !_ arg cell rides as a cell, as
+ *  CALL itself carries it: present-ness was decided
+ *  upstream, where the emitter chose CALL over APPLY.
+ *
+ *  Fires only when the frame is exactly the mouths:
+ *  captures 0, plain kind, arity >= 1, and the SLIDE
+ *  operand k equals the arity. Declined shapes keep
+ *  CALL+RET (or their own dispatch) and stay named open,
+ *  never a silent other meaning:
+ *  - self-tail-mutual: CALL to another definition in
+ *    tail position (the frame shapes may differ).
+ *  - self-tail-apply: the unpinned tail, CLOSURE/APPLY
+ *    or ROWSTEP/ROWFINISH -- a !_ argument binds nothing
+ *    there and the mouth stays open, which a jump into
+ *    the body would not carry.
+ *  - self-tail-dispatch: CHECKFN/FORCE/MAPAPPLY tails,
+ *    whose callee is a runtime cell.
+ *  - self-tail-frame: pattern/seats projections or
+ *    captures in the frame (SLIDE k past the arity);
+ *    the entry shape is more than the mouths.
+ *  - self-tail-branch: a branch-row tail, where DUP /
+ *    PRESENT / JMP-to-SLIDE stands between CALL and RET
+ *    and a !_ answer falls through to the next row.
+ *  - self-tail-llvm: the LLVM comparison route and
+ *    runForth keep CALL+RET; only the direct x64 and
+ *    AArch64 lowerings jump. */
+function selfTailJmpArity(
+  prog: ForthProgram,
+  name: string,
+  stream: Annotated[],
+  i: number,
+): number | undefined {
+  if (i !== stream.length - 3) return undefined;
+  const slide = stream[i + 1]?.word;
+  const ret = stream[i + 2]?.word;
+  if (slide?.[0] !== "SLIDE" || ret?.[0] !== "RET") return undefined;
+  const info = prog.fns?.get(name);
+  if (!info || info.captures !== 0 ||
+      (info.kind !== undefined && info.kind !== "plain") ||
+      info.arity < 1 || slide[1] !== info.arity) {
+    return undefined;
+  }
+  return info.arity;
+}
+
 // ----------------------------------------------------------------
 // x86-64 direct emission (GNU as syntax, ld, no libc).
 // %rbx = value-stack pointer (grows down, 16B cells).
@@ -839,8 +911,10 @@ export function emitX64(
     "\tcmpq %rax, %rbx",
     "\tjb depth_overflow",
   ];
+  const selfTailJmp: string[] = [];
   const emitStream = (
     stream: Annotated[], prefix: string, isDef: boolean,
+    selfName?: string,
   ): void => {
     stream.forEach(({ word, mode, kind }, i) => {
       const [op, arg] = word;
@@ -1021,7 +1095,33 @@ export function emitX64(
       } else if (op === "XORVAL") {
         lines.push("\tcall xorval_cell");
       } else if (op === "CALL") {
-        lines.push(`\tcall ${defLabel(arg as string)}`);
+        const tailArity = isDef && selfName !== undefined &&
+          arg === selfName
+          ? selfTailJmpArity(prog, selfName, stream, i)
+          : undefined;
+        if (tailArity !== undefined) {
+          // snir-self-tail-jmp: copy the arg row over the
+          // mouth row (destinations deeper than every
+          // source), drop the arg copies, jump to the
+          // body head. Depth and return address stand;
+          // the SLIDE/RET after this site is unreachable
+          // from here and stays for the other entries.
+          selfTailJmp.push(selfName as string);
+          lines.push(`\t# snir-self-tail-jmp ${selfName}`);
+          for (let j = 0; j < tailArity; j++) {
+            const src = (tailArity - 1 - j) * 16;
+            const dst = (2 * tailArity - 1 - j) * 16;
+            lines.push(
+              `\tmovq ${src}(%rbx), %rax`,
+              `\tmovq ${src + 8}(%rbx), %rcx`,
+              `\tmovq %rax, ${dst}(%rbx)`,
+              `\tmovq %rcx, ${dst + 8}(%rbx)`);
+          }
+          lines.push(`\taddq $${tailArity * 16}, %rbx`,
+            ...vstackCheck, `\tjmp ${prefix}_0`);
+        } else {
+          lines.push(`\tcall ${defLabel(arg as string)}`);
+        }
       } else if (op === "RET") {
         if (isDef) lines.push("\tdecq %rbp");
         lines.push("\tret");
@@ -1042,7 +1142,7 @@ export function emitX64(
       "\tcmpq $100000, %rbp",
       "\tja depth_overflow",
       ...vstackCheck);
-    emitStream(stream, defLabel(name), true);
+    emitStream(stream, defLabel(name), true, name);
   }
   // fn_table entry: code ptr, arity, captures, kind, seatMask.
   lines.push("\t.data", "fn_table:");
@@ -1057,7 +1157,7 @@ export function emitX64(
   lines.push("fn_table_end:", "\t.text");
   lines.push(X64_RUNTIME);
   const c = counts([main, ...defs.values()]);
-  return { text: lines.join("\n") + "\n", open, ...c };
+  return { text: lines.join("\n") + "\n", open, ...c, selfTailJmp };
 }
 
 const X64_RUNTIME = `
@@ -5458,8 +5558,10 @@ export function emitAarch64(
   const usedFn = new Set<string>();
   let usedEmit = false;
   let usedForce = false;
+  const selfTailJmp: string[] = [];
   const emitStream = (
     stream: Annotated[], prefix: string, isDef: boolean,
+    selfName?: string,
   ): void => {
     stream.forEach(({ word, mode, kind }, i) => {
       const [op, arg] = word;
@@ -5644,7 +5746,43 @@ export function emitAarch64(
             `\tcbz x9, ${prefix}_${arg as number}`, `.Ldone${u}:`);
         }
       } else if (op === "CALL") {
-        lines.push(`\tbl ${defLabel(arg as string)}`);
+        const tailArity = isDef && selfName !== undefined &&
+          arg === selfName
+          ? selfTailJmpArity(prog, selfName, stream, i)
+          : undefined;
+        if (tailArity !== undefined) {
+          // snir-self-tail-jmp, the x64 reading: copy the
+          // arg row over the mouth row, drop the arg
+          // copies, branch to the body head. Depth (x20)
+          // and the saved x29/x30 stand; the SLIDE/RET
+          // after this site stays for the other entries.
+          selfTailJmp.push(selfName as string);
+          lines.push(`\t// snir-self-tail-jmp ${selfName}`);
+          for (let j = 0; j < tailArity; j++) {
+            const src = (tailArity - 1 - j) * 16;
+            const dst = (2 * tailArity - 1 - j) * 16;
+            if (src <= 504 && dst <= 504) {
+              lines.push(`\tldp x9, x10, [x19, #${src}]`,
+                `\tstp x9, x10, [x19, #${dst}]`);
+            } else {
+              loadImm("x11", BigInt(src));
+              lines.push("\tadd x11, x19, x11",
+                "\tldp x9, x10, [x11]");
+              loadImm("x11", BigInt(dst));
+              lines.push("\tadd x11, x19, x11",
+                "\tstp x9, x10, [x11]");
+            }
+          }
+          const bytes = tailArity * 16;
+          if (bytes <= 4095) lines.push(`\tadd x19, x19, #${bytes}`);
+          else {
+            loadImm("x11", BigInt(bytes));
+            lines.push("\tadd x19, x19, x11");
+          }
+          lines.push(...vstackCheck, `\tb ${prefix}_0`);
+        } else {
+          lines.push(`\tbl ${defLabel(arg as string)}`);
+        }
       } else if (op === "RET") {
         if (isDef) {
           lines.push("\tsub x20, x20, #1",
@@ -5677,7 +5815,7 @@ export function emitAarch64(
     lines.push("\tcmp x20, x9",
       "\tb.hi depth_overflow",
       ...vstackCheck);
-    emitStream(stream, defLabel(name), true);
+    emitStream(stream, defLabel(name), true, name);
   }
   // Fn bundle dependencies: closure/row machinery
   // allocates through the arena; the fold/pf kernels
@@ -10033,7 +10171,7 @@ export function emitAarch64(
     ] : []),
   );
   const c = counts([main, ...defs.values()]);
-  return { text: lines.join("\n") + "\n", open, ...c };
+  return { text: lines.join("\n") + "\n", open, ...c, selfTailJmp };
 }
 
 // ----------------------------------------------------------------
@@ -10243,7 +10381,10 @@ export function emitLlvm(
     lines.push("}");
   }
   const c = counts([main, ...defs.values()]);
-  return { text: lines.join("\n") + "\n", open, ...c };
+  // self-tail-jmp-llvm (named open): this comparison
+  // route keeps CALL+RET at a self tail; the direct
+  // x64/AArch64 lowerings jump.
+  return { text: lines.join("\n") + "\n", open, ...c, selfTailJmp: [] };
 }
 
 const LLVM_RUNTIME = `

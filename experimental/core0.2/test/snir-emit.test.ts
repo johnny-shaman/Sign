@@ -5,7 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { emitAarch64, emitLlvm, emitX64 } from "../src/codegen-direct.js";
+import {
+  emitAarch64, emitLlvm, emitX64, type Pin,
+} from "../src/codegen-direct.js";
 import { evaluateProgram, printValue } from "../src/evaluate.js";
 import { assembleElfAarch64 } from "../src/elf-aarch64.js";
 import { assembleElfX64 } from "../src/elf-x64.js";
@@ -977,4 +979,122 @@ test("snir-dead-def-elim: pre-evaluation orphan leaves with the cut", () => {
     assembleElfAarch64(emitAarch64(folded.prog, new Map()).text).length <
     assembleElfAarch64(emitAarch64(standing.prog, new Map()).text).length,
     "folded AArch64 ELF does not shrink");
+});
+
+// snir-self-tail-jmp (2026-12-27): a pinned definition
+// whose stream ends CALL <self>, SLIDE arity, RET jumps
+// back to its body head on the direct targets, so a
+// self-tail recursion past the 100000 depth bound
+// completes with the same answer instead of exit 99.
+// Declined shapes keep CALL+RET and the bound: mutual
+// tail (self-tail-mutual), the unpinned APPLY tail
+// (self-tail-apply), a branch-row tail
+// (self-tail-branch), and a non-tail self CALL.
+test("snir-self-tail-jmp: deep self tail completes, declines keep exit 99", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "snir-self-tail-"));
+  const qemu = ["qemu-aarch64", "qemu-aarch64-static"].find(
+    (c) => spawnSync(c, ["--version"], { encoding: "utf8" }).status === 0);
+  const pin = (...names: [string, number][]): Map<string, Pin> =>
+    new Map(names.map(([name, arity]) => [name, {
+      in: Array.from({ length: arity }, () => "Int" as const),
+      out: ["Int" as const],
+    }]));
+  const run = (
+    src: string, pins: Map<string, Pin>, tag: string,
+  ) => {
+    const { prog, open } = emitSnir(src, new Set(pins.keys()),
+      { preevaluate: false });
+    assert.deepEqual(open, [], tag);
+    const x = emitX64(prog, pins);
+    const a = emitAarch64(prog, pins);
+    assert.deepEqual(a.selfTailJmp, x.selfTailJmp, tag);
+    const xPath = join(dir, `${tag}.x64`);
+    writeFileSync(xPath, assembleElfX64(x.text));
+    chmodSync(xPath, 0o755);
+    const xr = spawnSync(xPath, [], { encoding: "utf8" });
+    let ar: { status: number | null; stdout: string } | undefined;
+    if (qemu) {
+      const aPath = join(dir, `${tag}.a64`);
+      writeFileSync(aPath, assembleElfAarch64(a.text));
+      chmodSync(aPath, 0o755);
+      ar = spawnSync(qemu, [aPath], { encoding: "utf8" });
+    }
+    return { x, a, xr, ar };
+  };
+  const cd = (n: number) =>
+    "cd : n a ?\n\tn = 0: a\n\tcd (n - 1) (a + 1)\n" +
+    `main : cd ${n} 0`;
+  // Fires: 200000 deep was exit 99 before this slice.
+  const deep = run(cd(200000), pin(["cd", 2]), "cd-deep");
+  assert.deepEqual(deep.x.selfTailJmp, ["cd"]);
+  assert.ok(deep.x.text.includes("\tjmp def_2_cd_0\n"));
+  assert.ok(deep.a.text.includes("\tb def_2_cd_0\n"));
+  // The only machine call to cd left is main's entry call.
+  assert.equal(deep.x.text.split("\tcall def_2_cd\n").length - 1, 1);
+  assert.equal(deep.xr.status, 0);
+  assert.equal(deep.xr.stdout, "200000\n");
+  if (deep.ar) {
+    assert.equal(deep.ar.status, 0);
+    assert.equal(deep.ar.stdout, "200000\n");
+  } else t.diagnostic("qemu-aarch64 not available; A64 assembled only");
+  // Small answer unchanged, and the guard form at arity 1.
+  const small = run(cd(5), pin(["cd", 2]), "cd-small");
+  assert.equal(small.xr.stdout, "5\n");
+  const guard1 = run(
+    "cd : n ? (n = 0 & 7) | cd (n - 1)\nmain : cd 200000",
+    pin(["cd", 1]), "cd-guard1");
+  assert.deepEqual(guard1.x.selfTailJmp, ["cd"]);
+  assert.equal(guard1.xr.stdout, "7\n");
+  // Arity 3 with a mouth swap in the arg row.
+  const go = run(
+    "go : n a b ?\n\tn = 0: a\n\tgo (n - 1) b a\n" +
+    "main : go 200001 0 1",
+    pin(["go", 3]), "go-deep");
+  assert.deepEqual(go.x.selfTailJmp, ["go"]);
+  assert.equal(go.xr.stdout, "1\n");
+  if (go.ar) assert.equal(go.ar.stdout, "1\n");
+  // Argument overwrite: sw (b - 1) a reads the mouth it
+  // overwrites; the arg row is evaluated before any
+  // mouth moves, so the answer stands.
+  const swap = run(
+    "sw : a b ?\n\ta = 0: b\n\tsw (b - 1) a\nmain : sw 3 10",
+    pin(["sw", 2]), "swap");
+  assert.deepEqual(swap.x.selfTailJmp, ["sw"]);
+  assert.equal(swap.xr.stdout, "7\n");
+  if (swap.ar) assert.equal(swap.ar.stdout, "7\n");
+  const gcd = run(
+    "gcd : a b ?\n\tb = 0: a\n\tgcd b (a % b)\n" +
+    "main : gcd 1071 462",
+    pin(["gcd", 2]), "gcd");
+  assert.deepEqual(gcd.x.selfTailJmp, ["gcd"]);
+  assert.equal(gcd.xr.stdout, "21\n");
+  // Declines: same answers small, exit 99 deep.
+  const mutual = run(
+    "ev : n ?\n\tn = 0: 1\n\tod (n - 1)\n" +
+    "od : n ?\n\tn = 0: 0\n\tev (n - 1)\nmain : ev 200000",
+    pin(["ev", 1], ["od", 1]), "mutual-deep");
+  assert.deepEqual(mutual.x.selfTailJmp, []);
+  assert.equal(mutual.xr.status, 99);
+  if (mutual.ar) assert.equal(mutual.ar.status, 99);
+  const unpinned = run(cd(200000), new Map(), "cd-unpinned");
+  assert.deepEqual(unpinned.x.selfTailJmp, []);
+  assert.equal(unpinned.xr.status, 99);
+  const unpinnedSmall = run(cd(5), new Map(), "cd-unpinned-small");
+  assert.equal(unpinnedSmall.xr.stdout, "5\n");
+  const branch = run(
+    "cd : n a ?\n\tn > 0: cd (n - 1) (a + 1)\n\ta\n" +
+    "main : cd 200000 0",
+    pin(["cd", 2]), "cd-branch-deep");
+  assert.deepEqual(branch.x.selfTailJmp, []);
+  assert.equal(branch.xr.status, 99);
+  const nontail = run(
+    "sum : n ?\n\tn = 0: 0\n\tn + (sum (n - 1))\n" +
+    "main : sum 200000",
+    pin(["sum", 1]), "sum-deep");
+  assert.deepEqual(nontail.x.selfTailJmp, []);
+  assert.equal(nontail.xr.status, 99);
+  // LLVM comparison route keeps CALL+RET (self-tail-jmp-llvm).
+  const { prog } = emitSnir(cd(5), new Set(["cd"]),
+    { preevaluate: false });
+  assert.deepEqual(emitLlvm(prog, pin(["cd", 2])).selfTailJmp, []);
 });

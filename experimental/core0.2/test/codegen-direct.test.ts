@@ -910,3 +910,55 @@ test("direct: CLOSURE/CHECKFN to a missing definition refuses by name", () => {
       /CHECKFN names definition voidFn.*dead-def-code-id-unknown/u, tag);
   }
 });
+
+// snir-self-tail-jmp firing condition, hand streams: the
+// jump stands only for CALL <self>, SLIDE arity, RET at
+// the stream end with a plain mouth-only frame. Every
+// other shape keeps its call/dispatch (named declines in
+// selfTailJmpArity: self-tail-mutual / -apply / -frame /
+// -branch), on both direct targets.
+test("direct: snir-self-tail-jmp fires only on the plain self tail", () => {
+  const prog = (
+    body: Word[], info?: { arity: number; captures: number;
+      kind?: "plain" | "pattern" },
+  ): ForthProgram => ({
+    defs: new Map([["f", body]]),
+    ...(info ? { fns: new Map([["f", info]]) } : {}),
+    words: [["LIT", 1], ["CALL", "f"], ["EMIT"], ["DROP"],
+      ["LIT", 0], ["HALT"]],
+  });
+  const tail: Word[] = [["PICK", 0], ["CALL", "f"],
+    ["SLIDE", 1], ["RET"]];
+  const fires = prog(tail, { arity: 1, captures: 0, kind: "plain" });
+  assert.deepEqual(emitX64(fires, new Map()).selfTailJmp, ["f"]);
+  assert.deepEqual(emitAarch64(fires, new Map()).selfTailJmp, ["f"]);
+  const declines: [string, ForthProgram][] = [
+    // No FnInfo: frame shape unknown, never guessed.
+    ["no-info", prog(tail)],
+    // Pattern frame: SLIDE past the arity (projections).
+    ["pattern-frame", prog(
+      [["PICK", 0], ["CALL", "f"], ["SLIDE", 3], ["RET"]],
+      { arity: 1, captures: 0, kind: "pattern" })],
+    // Captures stand in the frame before the mouths.
+    ["captures", prog(
+      [["PICK", 0], ["CALL", "f"], ["SLIDE", 2], ["RET"]],
+      { arity: 1, captures: 1, kind: "plain" })],
+    // Arity 0: nothing to move, the bound stands.
+    ["arity0", prog([["CALL", "f"], ["RET"]],
+      { arity: 0, captures: 0, kind: "plain" })],
+    // Non-tail: work stands after the CALL.
+    ["non-tail", prog(
+      [["PICK", 0], ["CALL", "f"], ["LIT", 1], ["ADD"],
+       ["SLIDE", 1], ["RET"]],
+      { arity: 1, captures: 0, kind: "plain" })],
+    // APPLY tail: dispatch through a runtime cell.
+    ["apply-tail", prog(
+      [["CLOSURE", "f:0"], ["PICK", 1], ["APPLY", 0],
+       ["SLIDE", 1], ["RET"]],
+      { arity: 1, captures: 0, kind: "plain" })],
+  ];
+  for (const [tag, p] of declines) {
+    assert.deepEqual(emitX64(p, new Map()).selfTailJmp, [], tag);
+    assert.deepEqual(emitAarch64(p, new Map()).selfTailJmp, [], tag);
+  }
+});
