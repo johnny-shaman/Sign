@@ -120,7 +120,10 @@ function buildAndRun(
 test("codegen-direct: pins type the seat, open seat rides as Cell", () => {
   const x = emitX64(prog, pins);
   assert.ok(x.typedWords > 0, "pinned words on typed path");
-  assert.ok(x.cellWords > 0, "survival ADD on Cell path");
+  // The survival ADD (7 + !_) types by the absent
+  // seat since present-narrowing's void lowering
+  // (区切り4f): no Cell word stands in this program.
+  assert.equal(x.cellWords, 0, "survival ADD typed");
   // h feeds HEAD's Maybe<[Int ~Int]> into f's present
   // pin mouth twice: h's entry is its plain pin seat
   // (the counted-length candidate [[Int]]@=2 stands
@@ -334,9 +337,9 @@ test("codegen-direct: lowering table covers the whole word set", () => {
 
 test("codegen-direct: aarch64 first bundle runs fib, refuses Cell seat by name", (t) => {
   // fib(10) = 55 leaves through HALT's exit code; the
-  // survival ADD (7 + !_) is a Cell seat, named-open on
-  // AArch64 today, so its program must refuse by name
-  // instead of answering a silent wrong value.
+  // survival ADD (7 + !_) types by the absent seat
+  // since 区切り4f, so AArch64 answers it too instead
+  // of refusing by name.
   const fib10: ForthProgram = {
     defs: fibProg.defs,
     words: [["LIT", 10], ["CALL", "fib"], ["HALT"]],
@@ -347,8 +350,7 @@ test("codegen-direct: aarch64 first bundle runs fib, refuses Cell seat by name",
     defs: new Map(),
     words: [["LIT", 7], ["VOID"], ["ADD"], ["HALT"]],
   };
-  assert.ok(emitAarch64(survival, new Map()).open
-    .some((o) => o.includes("aarch64: ADD Cell seat named-open")));
+  assert.deepEqual(emitAarch64(survival, new Map()).open, []);
   // Direct ELF assembly (elf-aarch64.ts) is the driver
   // route now: every shape below is assembled by it, no
   // clang/lld in the path. Outside the subset it refuses
@@ -1981,10 +1983,13 @@ test("direct: snir-typed-divmod-neg-xorval declines stay named", () => {
       { defs: new Map(), words: [["FLIT", 1.5], maybeLit(4),
         ["XORVAL"], ...maybePresentPrint] },
       new Map(), ["xorval-seat"], 0, [], [], "0\n"],
+    // NEG of the absent seat types since 区切り4f
+    // (the void lowering writes !_); no decline
+    // stands for this shape any more.
     ["neg-void",
       { defs: new Map(), words: [["VOID"], ["NEG"],
         ...maybePresentPrint] },
-      new Map(), ["NEG of Void"], 0, [], [], "0\n"],
+      new Map(), [], 0, [], [], "0\n"],
     // pin-entry-maybe-call: named in 4b, executed closed
     // in 4e -- the entry seat widens to MaybeInt, the
     // body MUL reads the tag inline (maybeIntArith in
@@ -2204,14 +2209,14 @@ const distCases: [string, Word[], [string, Word[]][],
     [], new Map(), ["main"], "-2\n", 3, 0, 0],
   // !_ factor: both forms answer b + c for present
   // summands, overflow !_ included. The surviving MUL
-  // keeps its Cell seat (one AArch64 refusal stands,
-  // named; the expanded form refused twice).
+  // types by the absent seat since 区切り4f (the
+  // AArch64 refusal that stood here is gone).
   ["void-factor",
     [maybeLit(3), maybeLit(4), ["CALL", "f"], ...maybePrint],
     [["f", [["VOID"], ["PICK", 2], ["MUL"], ["VOID"],
       ["PICK", 2], ["MUL"], ["ADD"], ["SLIDE", 2],
       ["RET"]]]],
-    distPin(["Int", "Int"]), ["f"], "7\n", 3, 1, 1],
+    distPin(["Int", "Int"]), ["f"], "7\n", 4, 0, 0],
   // 0 factor over unknown present summands.
   ["zero-factor",
     [maybeLit(3), maybeLit(4), ["CALL", "f"], ...maybePrint],
@@ -2486,11 +2491,14 @@ test("direct: snir-distributive-factor-int seat numbers", () => {
     "f 3 4 == 7\nf 1 1 == 2\n");
   const vx = emitX64(voidSrc.prog, voidSrc.pins);
   assert.deepEqual(vx.distributiveFactor, ["f"]);
-  assert.equal(vx.typedWords, 2);
-  assert.equal(vx.cellWords, 6);
+  // The surviving !_ MUL types by the absent seat
+  // since 区切り4f: typed 2 -> 3, cell 6 -> 5, and
+  // the AArch64 refusal is gone.
+  assert.equal(vx.typedWords, 3);
+  assert.equal(vx.cellWords, 5);
   assert.equal(
     emitAarch64(voidSrc.prog, voidSrc.pins).open
-      .filter((o) => o.startsWith("aarch64:")).length, 1);
+      .filter((o) => o.startsWith("aarch64:")).length, 0);
   const zeroSrc = srcShape(
     "f: b c? (0 * b) + (0 * c)\nmain: say (f 3 4)\n",
     "f 3 4 == 0\nf 1 1 == 0\n");
@@ -2537,20 +2545,20 @@ test("direct: snir-distributive-factor-int through the --direct driver", (t) => 
   assert.equal(builtA.status, 0, builtA.stderr);
   assert.ok(!builtA.stderr.includes("distributive-"),
     builtA.stderr);
-  assert.ok(builtA.stderr.includes(
-    "aarch64: MUL Cell seat named-open"), builtA.stderr);
+  // The !_ MUL types by the absent seat since
+  // 区切り4f: no AArch64 refusal stands.
+  assert.ok(!builtA.stderr.includes("aarch64:"),
+    builtA.stderr);
   const qemu = ["qemu-aarch64", "qemu-aarch64-static"]
     .find((c) => have(c));
   if (!qemu) {
     t.skip("qemu-aarch64 not available; assembled only");
     return;
   }
-  // The Cell MUL seat refuses by name on AArch64
-  // (exit 97), in the expanded form twice and here
-  // once; there is no AArch64 value to agree on yet.
   const runA: { status: number | null; stdout: string } =
     spawnSync(qemu, [aPath], { input: "abc", encoding: "utf8" });
-  assert.equal(runA.status, 97);
+  assert.equal(runA.status, 0);
+  assert.equal(runA.stdout, "7\n");
 });
 
 // 区切り4e snir-entry-seat-inference: the effective
@@ -2735,7 +2743,10 @@ test("direct: snir-entry-seat-inference fires, values agree on x64", () => {
     "big: [] -> [[Int ~Int]@=64] (call 1, apply 0)",
     "once: [Int] -> [Int] (call 0, apply 1)",
   ]);
-  assert.deepEqual(wx.maybeIntArith, ["sum", "once"]);
+  // once's ADD reads the | result at Int since
+  // present-narrowing (区切り4f) closes the ternary
+  // seat; sum's guard-row ADD still reads MaybeInt.
+  assert.deepEqual(wx.maybeIntArith, ["sum"]);
   assert.deepEqual(wx.lengthSeat, ["big"]);
   assert.equal(wx.typedWords, 26);
   assert.equal(wx.cellWords, 77);
@@ -3607,10 +3618,14 @@ test("direct: name-as-seat-claim fires, values agree", (t) => {
       "ok: v? [\n\tok: v\n]\nmain: ((ok 41) ' ok) + 1\n",
       ["ok: STRUCT ok:Int", "main: GETFIELD ok:Int"],
       "42\n"],
+    // The guard condition reads a MaybeInt get: a
+    // present-certain condition would close the union
+    // by the seat-determined witness (区切り4f) and
+    // the join would not stand to be measured.
     ["tag-join",
       "ok: v? [\n\tok: v\n]\nerr: v? [\n\terr: v\n]\n" +
-      "handle: [ok]? ok + 1\npick: b?\n\tb: ok 41\n" +
-      "\terr 41\nmain: handle (pick 1)\n",
+      "handle: [ok]? ok + 1\npick: xs?\n\txs ' 1 : ok 41\n" +
+      "\terr 41\nmain: handle (pick [0 1])\n",
       ["ok: STRUCT ok:Int", "err: STRUCT err:Int",
        "handle: PGET ok:MaybeInt"],
       "42\n"],
@@ -3660,10 +3675,12 @@ test("direct: name-as-seat-claim fires, values agree", (t) => {
     writeFileSync(aPath, assembleElfAarch64(a.text));
     chmodSync(aPath, 0o755);
     const runA = spawnSync(qemu, [aPath], { encoding: "utf8" });
-    if (tag === "tag-absent-bias" || tag === "fulfill-void") {
-      // The survival ADD beside the known !_ / the
-      // partial application still rides a Cell seat on
-      // AArch64: refused by name there, answered on x64.
+    if (tag === "fulfill-void") {
+      // The partial application still rides a Cell
+      // seat on AArch64: refused by name there,
+      // answered on x64. (tag-absent-bias's survival
+      // ADD types by the absent seat since 区切り4f
+      // and runs on both.)
       assert.ok(a.open.some((o) => o.startsWith("aarch64:")),
         tag);
       continue;
@@ -4679,4 +4696,214 @@ test("direct: uint-pin-seat through the --direct driver", (t) => {
     { encoding: "utf8" });
   assert.equal(runA.status, 0);
   assert.equal(runA.stdout, "4294967295\n4294967295\n");
+});
+
+// present-narrowing (区切り4f): the condition is a
+// present/absent witness, never a truth value.
+// condition & x | y stands as the ternary form
+// because the & fallthrough is exactly where the
+// condition stands and the | value-wins fallthrough
+// is exactly where the left value stands; a PRESENT
+// witness read by JZ narrows every copy of the
+// tested value, present part one way and Void the
+// other, so the result seat closes Int instead of
+// joining the absent !_ back in as Maybe. It stands
+// only where witness and narrowed slot are copies
+// of one value in a forward-jump stream; a
+// re-evaluated expression is a different value, a
+// Cell present side states no kind, an ISFN witness
+// states kind not presence, and a backward jump
+// declines by name. The !x : y / !xs : x void
+// detection pattern is the same witness shape at
+// the seat level; its syntax is V12 and not decided
+// here (present-narrowing-bang-void, named open).
+test("direct: present-narrowing fires, values agree", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "sign-present-"));
+  const shapes: [string, string, string, string][] = [
+    ["pattern-and",
+      "f: [a b]? b & (b + 40) | 2\nmain: say (f [9 2])\n",
+      "f [9 2] == 42\nf [9] == 2\n", "42\n42\n"],
+    ["pattern-and-void",
+      "f: [a b]? b & (b + 40) | 2\nmain: say (f [9])\n",
+      "f [9 2] == 42\nf [9] == 2\n", "2\n2\n"],
+    ["ternary-get",
+      "f: xs? xs ' 1 & 40 | 2\nmain: say (f [9 8])\n",
+      "f [9 8] == 40\nf [9] == 2\n", "40\n40\n"],
+    ["guard-row",
+      "f: [a b]?\n\tb : b + 40\n\t2\n" +
+      "main: say (f [9 2])\n",
+      "f [9 2] == 42\nf [9] == 2\n", "42\n42\n"],
+    ["or-absent",
+      "f: [a b]? b | (b + 40)\nmain: say (f [9])\n",
+      "f [9 2] == 2\nf [9] == 40\n", "40\n40\n"],
+    ["struct-coproduct",
+      "ok: v? [\n\tok: v\n]\nerr: v? [\n\terr: v\n]\n" +
+      "handle: [ok err]? ok & (ok + 1) | (err + 2)\n" +
+      "pick: xs?\n\txs ' 1 : ok 41\n\terr 40\n" +
+      "main: say (handle (pick [0]))\n",
+      "handle (ok 41) == 42\nhandle (err 40) == 42\n",
+      "42\n42\n"],
+  ];
+  for (const [tag, sn, st, want] of shapes) {
+    const { prog, pins } = entrySrc(sn, st);
+    const x = emitX64(prog, pins);
+    assert.ok(x.presentNarrowing.length > 0,
+      `${tag}: ${x.presentNarrowing}`);
+    assert.ok(x.presentNarrowing.some((o) =>
+      o.includes("MaybeInt->Int")), `${tag}: ` +
+      x.presentNarrowing.join("; "));
+    assert.deepEqual(emitAarch64(prog, pins)
+      .presentNarrowing, x.presentNarrowing, tag);
+    assert.deepEqual(emitLlvm(prog, pins)
+      .presentNarrowing, x.presentNarrowing, tag);
+    assert.equal(a64Refusals(prog, pins), 0, tag);
+    assert.equal(entryRun(dir, tag, prog, pins), want, tag);
+    const a = emitAarch64(prog, pins);
+    const aPath = join(dir, `${tag}-a64`);
+    writeFileSync(aPath, assembleElfAarch64(a.text));
+    chmodSync(aPath, 0o755);
+    const qemu = ["qemu-aarch64", "qemu-aarch64-static"]
+      .find((c) => have(c));
+    if (!qemu) continue;
+    const runA = spawnSync(qemu, [aPath],
+      { encoding: "utf8" });
+    assert.equal(runA.status, 0, `${tag} a64 exit`);
+    assert.equal(runA.stdout, want, `${tag} a64`);
+  }
+  // The ternary result seat closes Int: no
+  // pin-out-widened stands over the pattern shape.
+  const closed = entrySrc(
+    "f: [a b]? b & (b + 40) | 2\nmain: say (f [9 2])\n",
+    "f [9 2] == 42\nf [9] == 2\n");
+  const cx = emitX64(closed.prog, closed.pins);
+  assert.equal(cx.maybeIntArith.length, 0,
+    cx.maybeIntArith.join("; "));
+  assert.ok(!cx.open.some((o) =>
+    o.includes("pin-out-widened")), cx.open.join("; "));
+  // The struct coproduct: ok present narrows, but ok
+  // absent does not state err present -- the key
+  // name does not drop, name-tag-exhaustiveness
+  // stands (present-narrowing-struct-coproduct).
+  const cop = entrySrc(
+    "ok: v? [\n\tok: v\n]\nerr: v? [\n\terr: v\n]\n" +
+    "handle: [ok err]? ok & (ok + 1) | (err + 2)\n" +
+    "pick: xs?\n\txs ' 1 : ok 41\n\terr 40\n" +
+    "main: say (handle (pick [0 1]))\n",
+    "handle (ok 41) == 42\nhandle (err 40) == 42\n");
+  const copx = emitX64(cop.prog, cop.pins);
+  assert.ok(copx.open.some((o) =>
+    o.includes("name-tag-exhaustiveness")),
+    copx.open.join("; "));
+  assert.equal(entryRun(dir, "cop-ok", cop.prog,
+    cop.pins), "42\n42\n");
+  if (!["qemu-aarch64", "qemu-aarch64-static"]
+      .some((c) => have(c))) {
+    t.skip("qemu-aarch64 not available; assembled only");
+  }
+});
+
+test("direct: present-narrowing declines stay named", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sign-present-"));
+  // Re-evaluation: two gets are two values, the
+  // second present check stands (maybeIntArith).
+  const re = entrySrc(
+    "f: xs? (xs ' 1) & ((xs ' 1) + 40) | 2\n" +
+    "main: say (f [9 2])\n",
+    "f [9 2] == 42\nf [9] == 2\n");
+  const rex = emitX64(re.prog, re.pins);
+  assert.equal(rex.maybeIntArith.length, 1,
+    rex.maybeIntArith.join("; "));
+  assert.equal(entryRun(dir, "reeval", re.prog,
+    re.pins), "42\n42\n");
+  // Backward jump: copies of one push site could mix
+  // executions, the stream declines by name.
+  const back: ForthProgram = {
+    defs: new Map(),
+    words: [
+      ["VOID"], ["DUP"], ["PRESENT"], ["JZ", 6],
+      ["LIT", 1], ["JMP", 1],
+      ["EMIT"], ["DROP"], ["LIT", 0], ["HALT"],
+    ],
+  };
+  const bx = emitX64(back, new Map());
+  assert.ok(bx.open.some((o) =>
+    o.includes("present-narrowing-backward-jump")),
+    bx.open.join("; "));
+  assert.deepEqual(bx.presentNarrowing, []);
+  // Cell present side states no kind: PRESENT of
+  // open cell stands named, only the absent side
+  // narrows (Cell->Void).
+  const cell: ForthProgram = {
+    defs: new Map([
+      ["f", [["PICK", 0], ["SITE"], ["DUP"], ["PRESENT"],
+        ["JZ", 9], ["DROP"], ["LIT", 40], ["SITE"],
+        ["JMP", 9], ["SLIDE", 1], ["RET"]]],
+    ]),
+    fns: new Map([["f",
+      { arity: 1, captures: 0, kind: "plain" }]]),
+    words: [["LIT", 1], ["CALL", "f"], ["EMIT"],
+      ["DROP"], ["LIT", 0], ["HALT"]],
+  };
+  const cellPins = new Map<string, Pin>(
+    [["f", { in: ["Cell"], out: ["Cell"] }]]);
+  const cellx = emitX64(cell, cellPins);
+  assert.ok(cellx.open.some((o) =>
+    o.includes("PRESENT of open cell")),
+    cellx.open.join("; "));
+  assert.ok(cellx.presentNarrowing.some((o) =>
+    o.includes("absent Cell->Void")),
+    cellx.presentNarrowing.join("; "));
+  assert.ok(!cellx.presentNarrowing.some((o) =>
+    o.includes("present Cell->")),
+    cellx.presentNarrowing.join("; "));
+  assert.equal(entryRun(dir, "cell-and", cell,
+    cellPins), "40\n");
+  // !x : y / !xs : x: the void-detection pattern is
+  // not current syntax; the marks decline stays
+  // named in emit open, no seat is guessed.
+  for (const src of ["f: x y? !x : y\nmain: f 41 2\n",
+      "f: xs x? !xs : x\nmain: f [40 2] 7\n"]) {
+    const { open: emitOpen } = emitSnir(
+      src, new Set(), { preevaluate: false });
+    assert.ok(emitOpen.some((o) =>
+      o.includes("marks ! outside SNIR subset")),
+      emitOpen.join("; "));
+  }
+});
+
+test("direct: present-narrowing through the --direct driver", (t) => {
+  const root = fileURLToPath(new URL("../../", import.meta.url));
+  const driver = join(root, "bin", "sign.mjs");
+  const dir = mkdtempSync(join(tmpdir(), "sign-present-driver-"));
+  writeFileSync(join(dir, "main.sn"),
+    "io@~\nf: [a b]? b & (b + 40) | 2\n" +
+    "main: say (f [9])\n");
+  writeFileSync(join(dir, "main.st"),
+    "f [9 2] == 42\nf [9] == 2\n");
+  const progPath = join(dir, "prog");
+  const built = spawnSync("node",
+    [driver, "--direct", join(dir, "main.sn"),
+     "-o", progPath], { encoding: "utf8" });
+  assert.equal(built.status, 0, built.stderr);
+  const run = spawnSync(progPath, [], { encoding: "utf8" });
+  assert.equal(run.status, 0);
+  assert.equal(run.stdout, "2\n2\n");
+  const aPath = join(dir, "prog-a64");
+  const builtA = spawnSync("node",
+    [driver, "--direct", "--target", "aarch64",
+     join(dir, "main.sn"), "-o", aPath],
+    { encoding: "utf8" });
+  assert.equal(builtA.status, 0, builtA.stderr);
+  assert.ok(!builtA.stderr.includes("aarch64:"),
+    builtA.stderr);
+  const qemu = ["qemu-aarch64", "qemu-aarch64-static"]
+    .find((c) => have(c));
+  if (!qemu) {
+    t.skip("qemu-aarch64 not available; assembled only");
+    return;
+  }
+  const runA = spawnSync(qemu, [aPath],
+    { encoding: "utf8" });
+  assert.equal(runA.status, 0);
+  assert.equal(runA.stdout, "2\n2\n");
 });

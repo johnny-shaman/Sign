@@ -509,6 +509,45 @@ export interface EmitResult {
    *  selfhost codegen.sn parity is
    *  escape-claim-selfhost-parity, named open. */
   escapeClaim: string[];
+  /** present-narrowing firing record (区切り4f):
+   *  JZ sites where a PRESENT witness narrowed the
+   *  seats of the copies of the tested value --
+   *  fallthrough (witness nonzero) to the present
+   *  part seat, the jump side (witness zero) to
+   *  Void -- one entry per site where a seat
+   *  changed: `where: JZ present MaybeInt->Int
+   *  absent MaybeInt->Void`. The condition is the
+   *  present/absent witness itself, never a truth
+   *  value: condition & x | y is the ternary form
+   *  because the & fallthrough stands exactly where
+   *  the condition stands, and the | value-wins
+   *  fallthrough stands exactly where the left value
+   *  stands, so the result seat closes Int instead
+   *  of joining the absent !_ back in as Maybe.
+   *  It stands only where witness and narrowed slot
+   *  are copies of one value (an entry mouth, a
+   *  PICK/DUP/SWAP/SLIDE transport, a SITE of a
+   *  non-Fn seat, a computed slot copied after it
+   *  stands) in a forward-jump stream, where one
+   *  push site executes once and copies cannot mix
+   *  executions. A re-evaluated expression is a
+   *  different value and narrows nothing; a Cell
+   *  seat's present side states no kind and keeps
+   *  its seat (present-narrowing-cell-kind, named
+   *  at the PRESENT site as PRESENT of open cell);
+   *  an ISFN witness states kind, not presence, and
+   *  narrows nothing (present-narrowing-isfn-kind,
+   *  named open); a backward jump declines the
+   *  whole stream by name
+   *  (present-narrowing-backward-jump in open). A
+   *  present-certain seat is not narrowed on the
+   *  absent side: that side is unreachable, and
+   *  answering Void there would widen the merge
+   *  back to Maybe. The seat annotation is common
+   *  to all three routes; the selfhost codegen.sn
+   *  parity is present-narrowing-selfhost-parity,
+   *  named open. */
+  presentNarrowing: string[];
 }
 
 /** Target lowering rows for the canonical SNIR word set
@@ -1854,6 +1893,7 @@ interface SeatWiring {
   productClaim: string[];
   consClaim: string[];
   escapeClaim: string[];
+  presentNarrowing: string[];
 }
 const freshWiring = (): SeatWiring => ({
   candidates: new Map(), callCandidates: new Map(),
@@ -1864,6 +1904,7 @@ const freshWiring = (): SeatWiring => ({
   typedDivmodNegXorval: [], distributiveFactor: [],
   lengthSeat: [], nameSeatClaim: [], seatClaimTransport: [],
   productClaim: [], consClaim: [], escapeClaim: [],
+  presentNarrowing: [],
 });
 
 // The effective entry/out seats of one definition at
@@ -1970,10 +2011,57 @@ function annotate(
   // guesses a name.
   let prov: (number | undefined)[] =
     entry.map(() => undefined);
+  // Present narrowing (区切り4f): origin ids beside
+  // the seat stack name the value each slot copies.
+  // An entry mouth is its own origin; a pushed slot
+  // is a fresh origin; PICK/DUP/SWAP/SLIDE transport
+  // copies the origin, and SITE of a non-Fn seat
+  // keeps it (the value stands as it is; a Fn seat
+  // answers Void, a different value). A PRESENT
+  // result slot carries no origin of its own -- the
+  // witness is not the tested value -- but remembers
+  // the tested origin, so the JZ reading it narrows
+  // every copy of that value: present part on the
+  // fallthrough, Void on the jump side. The proof
+  // closes only in a forward-jump stream, where one
+  // push site executes once per invocation and
+  // copies of one origin cannot mix executions; a
+  // backward jump declines the stream by name and
+  // the seats stand unnarrowed.
+  let nextOrigin = 0;
+  let origins: (number | undefined)[] =
+    entry.map(() => ++nextOrigin);
+  let witnesses: (number | undefined)[] =
+    entry.map(() => undefined);
+  // A witness whose value the seat already states:
+  // PRESENT of a present-certain seat is 1, of Void
+  // 0; ISFN of a Fn seat is 1, of a non-Fn seat 0.
+  // The JZ reading it then has one unreachable side
+  // (the | fn side beside a MaybeInt left, the
+  // guard value row's absent side beside an Int
+  // value), and only the reachable side's snapshot
+  // and narrowing stand -- otherwise the dead
+  // side's Void joins the result back to Maybe.
+  let knownWitness: (0 | 1 | undefined)[] =
+    entry.map(() => undefined);
+  const forwardOnly = words.every(([wop, warg], wi) =>
+    !((wop === "JMP" || wop === "JZ") &&
+      typeof warg === "number" && warg <= wi));
+  if (!forwardOnly) {
+    open.push(
+      `${where}: present-narrowing-backward-jump, ` +
+      `witness narrowing declines, seats stand`);
+  }
   let reachable = true;
   const snapshots = new Map<number, SeatX[]>();
   const provSnapshots =
     new Map<number, (number | undefined)[]>();
+  const originSnapshots =
+    new Map<number, (number | undefined)[]>();
+  const witnessSnapshots =
+    new Map<number, (number | undefined)[]>();
+  const knownSnapshots =
+    new Map<number, (0 | 1 | undefined)[]>();
   // Any identity consumption outside an APPLY head is an
   // escape for that definition (synthetic fold/map since
   // 3a, general definitions since 区切り4e): the closure
@@ -2122,18 +2210,40 @@ function annotate(
     return { seat: "Cell", mode: "cell" };
   };
 
-  const snapshotAt = (target: number): void => {
+  const snapshotAt = (
+    target: number, seats: SeatX[] = stack,
+  ): void => {
+    // A jump in a dead region (past a JMP/RET, or
+    // past a seat-determined witness JZ whose
+    // fallthrough cannot stand) arrives nowhere:
+    // its snapshot must not join the merge and
+    // widen the reachable side back.
+    if (!reachable) return;
     const prev = snapshots.get(target);
-    snapshots.set(target, prev && prev.length === stack.length
-      ? prev.map((p2, j) => widen(p2, stack[j] as SeatX))
-      : [...stack]);
-    const prevProv = provSnapshots.get(target);
-    const curProv = prov.slice(0, stack.length);
-    provSnapshots.set(target,
-      prevProv && prevProv.length === curProv.length
-        ? prevProv.map((p2, j) =>
-            p2 === curProv[j] ? p2 : undefined)
-        : curProv);
+    snapshots.set(target, prev && prev.length === seats.length
+      ? prev.map((p2, j) => widen(p2, seats[j] as SeatX))
+      : [...seats]);
+    // Provenance, origin and witness rows ride the
+    // snapshot the same way: a slot keeps its mark
+    // only where every arriving side states the
+    // same one, so a merge never claims one value
+    // where two paths brought different ones.
+    const mergeMarks = <T,>(
+      store: Map<number, (T | undefined)[]>,
+      cur: (T | undefined)[],
+    ): void => {
+      const prevMarks = store.get(target);
+      const curMarks = cur.slice(0, seats.length);
+      store.set(target,
+        prevMarks && prevMarks.length === curMarks.length
+          ? prevMarks.map((p2, j) =>
+              p2 === curMarks[j] ? p2 : undefined)
+          : curMarks);
+    };
+    mergeMarks(provSnapshots, prov);
+    mergeMarks(originSnapshots, origins);
+    mergeMarks(witnessSnapshots, witnesses);
+    mergeMarks(knownSnapshots, knownWitness);
   };
 
   words.forEach((word, i) => {
@@ -2151,9 +2261,31 @@ function annotate(
         ? prov.map((p2, j) =>
             p2 === provSnap[j] ? p2 : undefined)
         : [...provSnap];
+      const originSnap = originSnapshots.get(i) ?? [];
+      origins = reachable && stack.length === snap.length
+        ? origins.map((p2, j) =>
+            p2 === originSnap[j] ? p2 : undefined)
+        : [...originSnap];
+      const witnessSnap = witnessSnapshots.get(i) ?? [];
+      witnesses = reachable && stack.length === snap.length
+        ? witnesses.map((p2, j) =>
+            p2 === witnessSnap[j] ? p2 : undefined)
+        : [...witnessSnap];
+      const knownSnap = knownSnapshots.get(i) ?? [];
+      knownWitness = reachable &&
+          stack.length === snap.length
+        ? knownWitness.map((p2, j) =>
+            p2 === knownSnap[j] ? p2 : undefined)
+        : [...knownSnap];
       stack = reachable && stack.length === snap.length
         ? stack.map((s, j) => widen(s, snap[j] as SeatX))
         : [...snap];
+      // A merged slot whose arriving origins differ
+      // is still one value from here on: copies made
+      // after the merge copy that value, so it takes
+      // a fresh origin at the merge point (the
+      // ternary result slot at the | PRESENT test).
+      origins = origins.map((o) => o ?? ++nextOrigin);
       reachable = true;
     }
     const [op, arg] = word;
@@ -2183,6 +2315,10 @@ function annotate(
     // closure no candidate has named yet.
     const stackBefore = stack.length;
     const provBefore = [...prov];
+    const originBefore = [...origins];
+    const witnessBefore = [...witnesses];
+    const knownBefore = [...knownWitness];
+    const topSeatBefore = stack[stack.length - 1];
     let poppedCount = 0;
     let bottomConsumed = false;
     // Popping an identity into a consuming word is an
@@ -2542,8 +2678,25 @@ function annotate(
       const compare = ["LT", "LE", "EQ", "DEQ"].includes(op);
       if (a === "Void" || b === "Void") {
         // Arith: the surviving side stands. Comparison: !_.
+        // Beside an Int/MaybeInt/Void side the seat
+        // already carries the whole reading, so the
+        // lowering copies the surviving cell (or
+        // writes !_ for a comparison) with no tag
+        // read -- present-narrowing's absent side
+        // lands here, and a Cell helper or an
+        // AArch64 Cell-seat refusal would give back
+        // exactly the tag check the witness closed.
+        // Any other surviving seat keeps the helper.
         stack.push(compare ? "Void" : (a === "Void" ? b : a));
-        mode = "cell";
+        const other = a === "Void" ? b : a;
+        if (other === "Int" || other === "MaybeInt" ||
+            other === "Void") {
+          mode = "typed"; kind = "int";
+          voidSeats = a === "Void"
+            ? (b === "Void" ? "ab" : "a") : "b";
+        } else {
+          mode = "cell";
+        }
       } else if (ba === "Fn" || bb === "Fn" ||
                  ba === "Addr" || bb === "Addr" ||
                  ba === "Place" || bb === "Place") {
@@ -2728,6 +2881,11 @@ function annotate(
         if (s === "MaybeInt") maybeSeats = "a";
         wiring.typedDivmodNegXorval.push(where);
         stack.push(s); mode = "typed"; kind = "int";
+      } else if (s === "Void") {
+        // Known !_ negates to !_ by seat, no tag read
+        // (present-narrowing's absent side).
+        stack.push("Void"); mode = "typed"; kind = "int";
+        voidSeats = "a";
       } else if (NUMERIC.has(b)) {
         // Float/Char NEG rides neg_cell by name; its
         // result seat was already sound (sign flip /
@@ -3301,7 +3459,70 @@ function annotate(
         wiring.maybeIntArith.push(where);
       }
       else { open.push(`${where}: JZ on ${s}`); mode = "cell"; }
-      snapshotAt(arg as number);
+      // Present narrowing (区切り4f): a PRESENT
+      // witness read here states the tested value
+      // present on the fallthrough and absent on
+      // the jump side, so every copy of that value
+      // still standing narrows with it -- the
+      // present part seat one way, Void the other.
+      // A Cell copy narrows to Void on the absent
+      // side (absence is the whole claim) and keeps
+      // Cell on the present side, where no kind is
+      // stated (present-narrowing-cell-kind). A
+      // present-certain copy keeps its seat on the
+      // absent side: unreachable there, and Void
+      // would widen the merge back to Maybe. Bottom
+      // is unlanded either way and stands.
+      const tested = forwardOnly
+        ? witnessBefore[stackBefore - 1] : undefined;
+      const known = forwardOnly
+        ? knownBefore[stackBefore - 1] : undefined;
+      if (tested !== undefined || known !== undefined) {
+        const narrow = (
+          seat: SeatX, present: boolean,
+        ): SeatX => present
+          ? (isMaybe(seat) ? presentPartSeat(seat) : seat)
+          : (isMaybe(seat) || seat === "Cell"
+            ? "Void" : seat);
+        const presentSide = stack.map((seat, j) =>
+          tested !== undefined &&
+            originBefore[j] === tested
+            ? narrow(seat, true) : seat);
+        const absentSide = stack.map((seat, j) =>
+          tested !== undefined &&
+            originBefore[j] === tested
+            ? narrow(seat, false) : seat);
+        const changes = (
+          side: SeatX[],
+        ): string[] => [...new Set(stack.flatMap(
+          (seat, j) => side[j] !== seat
+            ? [`${seat}->${side[j]}`] : []))];
+        const presentChanges = known === 0
+          ? [] : changes(presentSide);
+        const absentChanges = known === 1
+          ? [] : changes(absentSide);
+        if (presentChanges.length > 0 ||
+            absentChanges.length > 0) {
+          wiring.presentNarrowing.push(
+            `${where}: JZ` +
+            (presentChanges.length > 0
+              ? ` present ${presentChanges.join(" ")}`
+              : "") +
+            (absentChanges.length > 0
+              ? ` absent ${absentChanges.join(" ")}`
+              : ""));
+        }
+        // A seat-determined witness has one
+        // unreachable side: only the reachable
+        // side's snapshot/narrowing stands.
+        if (known !== 1) {
+          snapshotAt(arg as number, absentSide);
+        }
+        stack = presentSide;
+        if (known === 0) reachable = false;
+      } else {
+        snapshotAt(arg as number);
+      }
     } else if (op === "CLOSURE") {
       const text = arg as string;
       const cut = text.lastIndexOf(":");
@@ -4348,6 +4569,106 @@ function annotate(
           prov[prov.length - 1 - j] = undefined;
         }
       }
+      // Origin/witness reconcile (区切り4f), the same
+      // shape as provenance: untouched slots keep
+      // their marks, pushed slots are fresh origins
+      // with no witness, and the transport words
+      // copy the mark of the value they move. SITE
+      // keeps the origin where the value stands as
+      // it is (a non-Fn, non-Cell seat); PRESENT
+      // answers the witness slot, origin cleared and
+      // the tested origin remembered for its JZ.
+      {
+        const untouched = Math.max(
+          0, stackBefore - poppedCount);
+        origins = [
+          ...originBefore.slice(0, untouched),
+          ...Array.from(
+            { length: Math.max(
+              0, stack.length - untouched) },
+            () => ++nextOrigin),
+        ];
+        witnesses = [
+          ...witnessBefore.slice(0, untouched),
+          ...Array.from(
+            { length: Math.max(
+              0, stack.length - untouched) },
+            () => undefined),
+        ];
+        knownWitness = [
+          ...knownBefore.slice(0, untouched),
+          ...Array.from(
+            { length: Math.max(
+              0, stack.length - untouched) },
+            () => undefined),
+        ];
+        const top = stack.length - 1;
+        if (op === "DUP" && stack.length > 0) {
+          origins[top] = originBefore[stackBefore - 1];
+          witnesses[top] = witnessBefore[stackBefore - 1];
+          knownWitness[top] = knownBefore[stackBefore - 1];
+        } else if (op === "PICK" && stack.length > 0) {
+          const from = stackBefore - 1 - (arg as number);
+          origins[top] = originBefore[from];
+          witnesses[top] = witnessBefore[from];
+          knownWitness[top] = knownBefore[from];
+        } else if (op === "SWAP" && stack.length >= 2) {
+          origins[top] = originBefore[stackBefore - 2];
+          origins[top - 1] = originBefore[stackBefore - 1];
+          witnesses[top] = witnessBefore[stackBefore - 2];
+          witnesses[top - 1] =
+            witnessBefore[stackBefore - 1];
+          knownWitness[top] = knownBefore[stackBefore - 2];
+          knownWitness[top - 1] =
+            knownBefore[stackBefore - 1];
+        } else if (op === "SLIDE" && stack.length > 0) {
+          origins[top] = originBefore[stackBefore - 1];
+          witnesses[top] = witnessBefore[stackBefore - 1];
+          knownWitness[top] = knownBefore[stackBefore - 1];
+        } else if (op === "SITE" && stack.length > 0 &&
+            topSeatBefore !== undefined &&
+            baseSeat(topSeatBefore) !== "Fn" &&
+            topSeatBefore !== "Cell" &&
+            topSeatBefore !== "Bottom") {
+          origins[top] = originBefore[stackBefore - 1];
+          witnesses[top] = witnessBefore[stackBefore - 1];
+          knownWitness[top] = knownBefore[stackBefore - 1];
+        } else if (op === "PRESENT" &&
+            stack.length > 0) {
+          origins[top] = undefined;
+          witnesses[top] = originBefore[stackBefore - 1];
+          knownWitness[top] = topSeatBefore === "Void"
+            ? 0
+            : topSeatBefore !== undefined &&
+                !isMaybe(topSeatBefore) &&
+                topSeatBefore !== "Cell" &&
+                topSeatBefore !== "Bottom"
+              ? 1 : undefined;
+        } else if (op === "ISFN" && stack.length > 0) {
+          // Kind witness: seat-determined only. A
+          // MaybeFn/Cell/Bottom seat states neither
+          // side (present-narrowing-isfn-kind).
+          knownWitness[top] = topSeatBefore === undefined ||
+              topSeatBefore === "MaybeFn" ||
+              topSeatBefore === "Cell" ||
+              topSeatBefore === "Bottom"
+            ? undefined
+            : baseSeat(topSeatBefore) === "Fn"
+              ? (isMaybe(topSeatBefore) ? undefined : 1)
+              : 0;
+        }
+        if (bottomConsumed) {
+          const pushed = stack.length - stackBefore +
+            poppedCount;
+          for (let j = 0;
+              j < pushed && j < witnesses.length; j++) {
+            witnesses[witnesses.length - 1 - j] =
+              undefined;
+            knownWitness[knownWitness.length - 1 - j] =
+              undefined;
+          }
+        }
+      }
     }
     out.push({
       word, mode,
@@ -4944,6 +5265,7 @@ function annotateProgram(
   productClaim: string[];
   consClaim: string[];
   escapeClaim: string[];
+  presentNarrowing: string[];
 } {
   const fns = prog.fns ?? new Map<string, FnInfo>();
   const nameCtx = nameSeatCtxOf(prog);
@@ -5408,6 +5730,7 @@ function annotateProgram(
     wiring.productClaim.push(...pw.productClaim);
     wiring.consClaim.push(...pw.consClaim);
     wiring.escapeClaim.push(...pw.escapeClaim);
+    wiring.presentNarrowing.push(...pw.presentNarrowing);
     guardClones.set(name, {
       present, checks, arity: info.arity,
     });
@@ -5579,6 +5902,7 @@ function annotateProgram(
     productClaim: wiring.productClaim,
     consClaim: wiring.consClaim,
     escapeClaim: wiring.escapeClaim,
+    presentNarrowing: wiring.presentNarrowing,
     pinLengthSeat: [...prog.defs.keys()].flatMap((name) => {
       const pin = pins.get(name);
       return pin && [...pin.in, ...pin.out].some(
@@ -5680,7 +6004,7 @@ export function emitX64(
     inferredEntry, entryGuardClone, guardClones,
     lengthSeat, pinLengthSeat,
     nameSeatClaim, seatClaimTransport, productClaim,
-    consClaim, escapeClaim } =
+    consClaim, escapeClaim, presentNarrowing } =
     annotateProgram(prog, pins, true);
   // Function table: code id = definition order. A closure
   // cell carries its code id; APPLY dispatches through here.
@@ -5789,7 +6113,26 @@ export function emitX64(
       } else if (op === "BOUNDARY") {
         lines.push("\tcall boundary_cell");
       } else if (["ADD", "SUB", "MUL", "DIV", "MOD", "LT", "LE", "EQ", "DEQ"].includes(op)) {
-        if (mode === "typed" && kind === "float") {
+        if (mode === "typed" && voidSeats) {
+          // Known !_ side (present-narrowing absent
+          // side): arithmetic answers the surviving
+          // cell as it stands, a comparison !_ -- no
+          // tag read, the seat carries it.
+          const compare = ["LT", "LE", "EQ", "DEQ"]
+            .includes(op);
+          if (compare || voidSeats === "ab") {
+            lines.push("\taddq $16, %rbx",
+              "\tmovq $0, (%rbx)", "\tmovq $0, 8(%rbx)");
+          } else if (voidSeats === "a") {
+            lines.push("\tmovq (%rbx), %rax",
+              "\tmovq 8(%rbx), %rcx",
+              "\tmovq %rax, 16(%rbx)",
+              "\tmovq %rcx, 24(%rbx)",
+              "\taddq $16, %rbx");
+          } else {
+            lines.push("\taddq $16, %rbx");
+          }
+        } else if (mode === "typed" && kind === "float") {
           // Pin-closed Float seat: SSE payload arithmetic.
           // A non-finite result is !_ (no silent infinity).
           lines.push("\tmovsd 16(%rbx), %xmm0");
@@ -5953,7 +6296,10 @@ export function emitX64(
           // in place; a MaybeInt side's tag is read once
           // and !_ answers !_ (payload zeroed, as
           // neg_cell), a present side rewrites tag 1.
-          if (maybe) {
+          if (voidSeats) {
+            lines.push("\tmovq $0, (%rbx)",
+              "\tmovq $0, 8(%rbx)");
+          } else if (maybe) {
             lines.push("\tcmpq $0, 8(%rbx)",
               `\tje .Lnegvoid${u}`,
               "\tnegq (%rbx)", "\tmovq $1, 8(%rbx)",
@@ -6197,6 +6543,7 @@ export function emitX64(
     typedDivmodNegXorval, distributiveFactor, inferredEntry,
     entryGuardClone, lengthSeat, pinLengthSeat, nameSeatClaim,
     seatClaimTransport, productClaim, consClaim, escapeClaim,
+    presentNarrowing,
   };
 }
 
@@ -10606,7 +10953,7 @@ export function emitAarch64(
     inferredEntry, entryGuardClone, guardClones,
     lengthSeat, pinLengthSeat,
     nameSeatClaim, seatClaimTransport, productClaim,
-    consClaim, escapeClaim } =
+    consClaim, escapeClaim, presentNarrowing } =
     annotateProgram(prog, pins, true);
   // Function table: code id = definition order, the
   // same reading as x64. A closure cell carries its
@@ -10762,6 +11109,22 @@ export function emitAarch64(
           } else {
             usedXorval = true;
             lines.push("\tbl xorval_cell");
+          }
+        } else if (voidSeats && op !== "XORVAL") {
+          // Known !_ side (present-narrowing absent
+          // side), the x64 reading: the surviving cell
+          // stands, NEG of !_ is !_ -- no tag read.
+          if (op === "NEG") {
+            lines.push("\tstp xzr, xzr, [x19]");
+          } else if (voidSeats === "ab") {
+            lines.push("\tadd x19, x19, #16",
+              "\tstp xzr, xzr, [x19]");
+          } else if (voidSeats === "a") {
+            lines.push("\tldp x9, x10, [x19]",
+              "\tadd x19, x19, #16",
+              "\tstp x9, x10, [x19]");
+          } else {
+            lines.push("\tadd x19, x19, #16");
           }
         } else if (op === "DIV" || op === "MOD") {
           // snir-typed-divmod-neg-xorval, the x64
@@ -10945,7 +11308,21 @@ export function emitAarch64(
           "\tcset x9, ne", "\tmov x10, #1", "\tstp x9, x10, [x19]");
       } else if (["ADD", "SUB", "MUL", "LT", "LE", "EQ", "DEQ"]
         .includes(op)) {
-        if (mode === "typed" && kind === "int" && maybe) {
+        if (mode === "typed" && voidSeats) {
+          // Known !_ side, the x64 reading.
+          const compare = ["LT", "LE", "EQ", "DEQ"]
+            .includes(op);
+          if (compare || voidSeats === "ab") {
+            lines.push("\tadd x19, x19, #16",
+              "\tstp xzr, xzr, [x19]");
+          } else if (voidSeats === "a") {
+            lines.push("\tldp x9, x10, [x19]",
+              "\tadd x19, x19, #16",
+              "\tstp x9, x10, [x19]");
+          } else {
+            lines.push("\tadd x19, x19, #16");
+          }
+        } else if (mode === "typed" && kind === "int" && maybe) {
           // snir-maybe-int-arith, the x64 reading: one
           // tag read per MaybeInt side, then the
           // survival select; arithmetic beside !_ leaves
@@ -15569,6 +15946,7 @@ export function emitAarch64(
     typedDivmodNegXorval, distributiveFactor, inferredEntry,
     entryGuardClone, lengthSeat, pinLengthSeat, nameSeatClaim,
     seatClaimTransport, productClaim, consClaim, escapeClaim,
+    presentNarrowing,
   };
 }
 
@@ -15585,7 +15963,7 @@ export function emitLlvm(
     typedDivmodNegXorval, inferredEntry, entryGuardClone,
     guardClones, lengthSeat, pinLengthSeat,
     nameSeatClaim, seatClaimTransport, productClaim,
-    consClaim, escapeClaim } =
+    consClaim, escapeClaim, presentNarrowing } =
     annotateProgram(prog, pins);
   const codeIds = new Map<string, number>();
   for (const name of defs.keys()) codeIds.set(name, codeIds.size);
@@ -15609,7 +15987,7 @@ export function emitLlvm(
     stream: Annotated[], prefix: string, isMain: boolean,
     ssaTag = "",
   ): void => {
-    stream.forEach(({ word, mode, kind, maybe }, i) => {
+    stream.forEach(({ word, mode, kind, maybe, voidSeats }, i) => {
       const [op, arg] = word;
       lines.push(`${prefix}_${i}:`);
       const next = `${prefix}_${i + 1}`;
@@ -15642,7 +16020,7 @@ export function emitLlvm(
             LT: "lt_float", LE: "le_float", EQ: "eq_float", DEQ: "eq_float",
             DIV: "div_float", MOD: "mod_float" }[op] as string;
           lines.push(`  call void @${h}()`);
-        } else if (mode === "typed" && !maybe) {
+        } else if (mode === "typed" && !maybe && !voidSeats) {
           const h = { ADD: "add_int", SUB: "sub_int", MUL: "mul_int",
             LT: "lt_int", LE: "le_int", EQ: "eq_int", DEQ: "eq_int",
             DIV: "div_int", MOD: "mod_int" }[op] as string;
@@ -15854,7 +16232,7 @@ export function emitLlvm(
     // perform).
     inferredEntry, entryGuardClone, lengthSeat, pinLengthSeat,
     nameSeatClaim, seatClaimTransport, productClaim, consClaim,
-    escapeClaim,
+    escapeClaim, presentNarrowing,
   };
 }
 
