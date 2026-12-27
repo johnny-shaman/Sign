@@ -160,7 +160,36 @@ export type SeatX = Seat | "[[Int]]" | "Void" | "Bottom" |
   // bias: selection by function/pattern name answers
   // !_ and the survival law downstream, biased where a
   // tagged union would refuse the variant outright.
-  `Struct{${string}}` | `MaybeStruct{${string}}`;
+  `Struct{${string}}` | `MaybeStruct{${string}}` |
+  // Product / nested-vessel claim
+  // (product-claim-vocab): the observed pin states
+  // the factor seats of a comma product and the
+  // element seat of a nested vessel -- `[[Int ~Int]@>=2
+  // Int]`, `[Int Int]`, `[[Int ~Int]@>=2
+  // ~[Int ~Int]@>=2]@>=2` -- in the same spelling the
+  // proposition literal is born with, but the seat
+  // vocabulary had no reading for them, so the pin
+  // mouth rode as Cell (452 of pinOpen585) although
+  // observation had stated the claim. The claim now
+  // stands in the seat itself: a product claim is
+  // exact arity with a present seat per factor, a
+  // sequence claim is the vessel reading whose
+  // element seat is itself a claim. It is spent
+  // where the seat kind is determined uniquely --
+  // pattern projection by static index, head/tail/
+  // rest by factor position, fold over Int factors,
+  // and == (DEQ), the structural-agreement kernel,
+  // whose result seat closes where both sides carry
+  // a claim. A Maybe/Cell/Fn factor declines the
+  // whole claim by name (the product collapse drops
+  // !_ factors and a single standing factor stands
+  // alone, so a maybe factor's product is a union
+  // this vocabulary does not carry); a join whose
+  // factors disagree in kind or arity beyond a
+  // common element seat falls to Cell, named at the
+  // join site. Observation is the claim's source;
+  // totality rides the *.st execution, as with pins.
+  `[${string}]` | `Maybe<[${string}]>`;
 
 export interface Pin {
   in: SeatX[];
@@ -348,6 +377,30 @@ export interface EmitResult {
    *  selfhost codegen.sn parity is
    *  seat-claim-transport-selfhost-parity, named open. */
   seatClaimTransport: string[];
+  /** product-claim-vocab firing record: sites where a
+   *  product / nested-vessel claim was constructed or
+   *  spent -- PRODUCT/LIST constructions that claimed
+   *  their factor seats (`where: PRODUCT [Int Int]`),
+   *  projections that spent a factor seat
+   *  (`where: PGET [Int Int] ' 0 -> Int`, the Cell
+   *  seat and its downstream tag/present check
+   *  dropped), folds over Int factors, and DEQ sites
+   *  where a claim side closed the structural-
+   *  agreement kernel's result seat (`where: DEQ
+   *  [Int Int] == [Int Int]`). The seat annotation
+   *  is common to all three routes; the selfhost
+   *  codegen.sn parity is product-claim-selfhost-
+   *  parity, named open. Declines stay named in
+   *  open: a Maybe/Fn factor
+   *  (product-claim-maybe-factor /
+   *  product-claim-fn-factor), a dynamic GET whose
+   *  factor join is heterogeneous
+   *  (get-product-claim), a spreading rest whose
+   *  factor join has no vessel reading
+   *  (spread-product-claim). = over a claim keeps
+   *  the scalar compare branch: = is the scalar
+   *  case split, == the structural agreement. */
+  productClaim: string[];
 }
 
 /** Target lowering rows for the canonical SNIR word set
@@ -668,7 +721,7 @@ const parseStructClaim = (s: SeatX): StructClaim | undefined => {
   for (let i = 0; i < body.length; i++) {
     const c = body[i];
     if (c === "{" || c === "[" || c === "<") depth++;
-    else if (c === "}" || c === "]" || c === ">") depth--;
+    else if (c === "}" || c === "]" || (c === ">" && body[i + 1] !== "=")) depth--;
     else if (c === "," && depth === 0) {
       parts.push(body.slice(start, i)); start = i + 1;
     }
@@ -726,7 +779,7 @@ const parseFnClaim = (s: SeatX): FnClaim | undefined => {
   for (let i = 0; i < inner.length; i++) {
     const c = inner[i];
     if (c === "<" || c === "{" || c === "[") depth++;
-    else if (c === ">" || c === "}" || c === "]") depth--;
+    else if ((c === ">" && inner[i + 1] !== "=") || c === "}" || c === "]") depth--;
     else if (c === ";" && depth === 0) {
       bound.push(inner.slice(start, i) as SeatX);
       start = i + 1;
@@ -783,11 +836,186 @@ const vesselSeat = (
     : min >= 1 ? `${base}@>=${min}` : base;
   return (maybe ? `Maybe<${body}>` : body) as SeatX;
 };
+// Product / nested-vessel claims (product-claim-
+// vocab): a product claim `[A B ...]` states exact
+// arity and a present seat per factor; a sequence
+// claim `[E ~E]@>=n` is the vessel reading whose
+// element seat E is itself a claim (a vessel with
+// its inner bound, a product, a struct claim). The
+// spelling is the proposition literal's birth
+// spelling, so the pin seat and the internal seat
+// are one vocabulary. A factor/element seat must be
+// present-certain and claimable -- Int/Float/Char/
+// Str/Struct/Range, a vessel seat, a struct claim,
+// or a nested product/sequence claim. A Maybe, Cell,
+// Bottom, Void, Fn, Addr or Place factor declines
+// the claim whole: the product collapse drops !_
+// factors (one standing factor stands alone, whole-
+// function factors void together), so a maybe
+// factor's product is a factor/vessel union with no
+// seat here, named at the construction site.
+interface ProductClaim {
+  maybe: boolean;
+  factors: SeatX[];
+}
+interface SeqClaim {
+  maybe: boolean;
+  elem: SeatX;
+  min: number;
+  exact?: number;
+}
+const splitTopSpaces = (body: string): string[] => {
+  const parts: string[] = [];
+  let depth = 0; let start = 0;
+  for (let i = 0; i < body.length; i++) {
+    const c = body[i];
+    if (c === "[" || c === "{" || c === "<") depth++;
+    else if (c === "]" || c === "}" || (c === ">" && body[i + 1] !== "=")) depth--;
+    else if (c === " " && depth === 0) {
+      parts.push(body.slice(start, i)); start = i + 1;
+    }
+  }
+  if (body.length > 0) parts.push(body.slice(start));
+  return parts;
+};
+const claimablePresent = (s: SeatX): boolean => {
+  if (s === "Int" || s === "Float" || s === "Char" ||
+      s === "Struct" || s === "Range") return true;
+  if (parseVessel(s) || parseStructClaim(s)) return true;
+  const p = parseProductClaim(s);
+  if (p) return !p.maybe;
+  const q = parseSeqClaim(s);
+  return q !== undefined && !q.maybe;
+};
+const parseProductClaim = (
+  s: SeatX,
+): ProductClaim | undefined => {
+  let body: string = s;
+  let maybe = false;
+  if (body.startsWith("Maybe<") && body.endsWith(">")) {
+    maybe = true;
+    body = body.slice(6, -1);
+  }
+  if (!body.startsWith("[") || !body.endsWith("]")) {
+    return undefined;
+  }
+  if (parseVessel(body as SeatX)) return undefined;
+  const parts = splitTopSpaces(body.slice(1, -1));
+  if (parts.length === 0 ||
+      parts.some((p) => p.startsWith("~"))) {
+    return undefined;
+  }
+  const factors = parts as SeatX[];
+  if (!factors.every(claimablePresent)) return undefined;
+  return { maybe, factors };
+};
+const parseSeqClaim = (s: SeatX): SeqClaim | undefined => {
+  let body: string = s;
+  let maybe = false;
+  if (body.startsWith("Maybe<") && body.endsWith(">")) {
+    maybe = true;
+    body = body.slice(6, -1);
+  }
+  let min = 0;
+  let exact: number | undefined;
+  const ann = /^(\[.*\])@(>=|=)(\d+)$/u.exec(body);
+  if (ann !== null) {
+    body = ann[1] as string;
+    const n = Number(ann[3]);
+    min = n;
+    if (ann[2] === "=") exact = n;
+  }
+  if (!body.startsWith("[") || !body.endsWith("]")) {
+    return undefined;
+  }
+  const parts = splitTopSpaces(body.slice(1, -1));
+  if (parts.length !== 2 ||
+      parts[1] !== `~${parts[0]}`) return undefined;
+  const elem = parts[0] as SeatX;
+  // A scalar element is the plain vessel base's own
+  // spelling ([Int ~Int] and kin, parseVessel's).
+  if (elem === "Int" || elem === "Float" ||
+      elem === "Char") return undefined;
+  if (!claimablePresent(elem)) return undefined;
+  return exact !== undefined
+    ? { maybe, elem, min, exact }
+    : { maybe, elem, min };
+};
+const productSeat = (
+  factors: SeatX[], maybe = false,
+): SeatX => {
+  const body = `[${factors.join(" ")}]`;
+  return (maybe ? `Maybe<${body}>` : body) as SeatX;
+};
+const seqClaimSeat = (
+  elem: SeatX, min: number, exact?: number,
+  maybe = false,
+): SeatX => {
+  // Normalize to the plain vessel base where the
+  // element seat is the base's own: [Int ~Int] and
+  // [[Int]] keep their established spellings.
+  if (elem === "Int" || elem === "Float" ||
+      elem === "Char") {
+    return vesselSeat(
+      `[${elem} ~${elem}]` as VesselBase, min, exact,
+      maybe);
+  }
+  if (elem === "[Int ~Int]") {
+    return vesselSeat("[[Int]]", min, exact, maybe);
+  }
+  const body = `[${elem} ~${elem}]` +
+    (exact !== undefined ? `@=${exact}`
+      : min >= 1 ? `@>=${min}` : "");
+  return (maybe ? `Maybe<${body}>` : body) as SeatX;
+};
+// The vessel reading of a seat, element seat stated:
+// a plain vessel base, or a sequence claim whose
+// element is a claim. Product claims are exact-arity
+// factor rows, read separately.
+interface VesselClaim {
+  elem: SeatX;
+  min: number;
+  exact?: number;
+  maybe: boolean;
+}
+const vesselClaimOf = (
+  s: SeatX,
+): VesselClaim | undefined => {
+  const v = parseVessel(s);
+  if (v) {
+    return {
+      elem: ELEM_OF_CLAIM[v.base], min: v.min,
+      ...(v.exact !== undefined ? { exact: v.exact } : {}),
+      maybe: v.maybe,
+    };
+  }
+  const q = parseSeqClaim(s);
+  if (q) {
+    return {
+      elem: q.elem, min: q.min,
+      ...(q.exact !== undefined ? { exact: q.exact } : {}),
+      maybe: q.maybe,
+    };
+  }
+  return undefined;
+};
+const ELEM_OF_CLAIM: Record<VesselBase, SeatX> = {
+  "[Int ~Int]": "Int", "[Float ~Float]": "Float",
+  "[Char ~Char]": "Char", "[[Int]]": "[Int ~Int]",
+  Str: "Char",
+};
+const isClaimSeat = (s: SeatX): boolean =>
+  parseProductClaim(s) !== undefined ||
+  parseSeqClaim(s) !== undefined;
 const baseSeat = (s: SeatX): SeatX => {
   if (identityName(s) !== undefined) return "Fn";
   if (parseStructClaim(s)) return "Struct";
   const v = parseVessel(s);
   if (v) return v.base;
+  const p = parseProductClaim(s);
+  if (p) return productSeat(p.factors);
+  const q = parseSeqClaim(s);
+  if (q) return seqClaimSeat(q.elem, q.min, q.exact);
   return BASE_OF[s] ?? s;
 };
 // The present part of a seat, length kept: what an
@@ -799,6 +1027,10 @@ const presentPartSeat = (s: SeatX): SeatX => {
     claim.fields, false, claim.exact);
   const v = parseVessel(s);
   if (v) return vesselSeat(v.base, v.min, v.exact);
+  const p = parseProductClaim(s);
+  if (p) return productSeat(p.factors);
+  const q = parseSeqClaim(s);
+  if (q) return seqClaimSeat(q.elem, q.min, q.exact);
   return baseSeat(s);
 };
 const maybeSeat = (s: SeatX): SeatX => {
@@ -809,6 +1041,10 @@ const maybeSeat = (s: SeatX): SeatX => {
     claim.fields, true, claim.exact);
   const v = parseVessel(s);
   if (v) return vesselSeat(v.base, v.min, v.exact, true);
+  const p = parseProductClaim(s);
+  if (p) return productSeat(p.factors, true);
+  const q = parseSeqClaim(s);
+  if (q) return seqClaimSeat(q.elem, q.min, q.exact, true);
   return MAYBE_OF[s] ?? "Cell";
 };
 // Seat join: a proven kind joined with known void is the
@@ -869,6 +1105,78 @@ const widenSeat = (a: SeatX, b: SeatX): SeatX => {
     return vesselSeat(va.base, Math.min(va.min, vb.min),
       exact, va.maybe || vb.maybe);
   }
+  // Product / sequence claim joins (product-claim-
+  // vocab): factor by factor at one arity; at
+  // differing arity, or beside a vessel/sequence
+  // claim, through the common element seat where
+  // every factor stands under it -- the product's
+  // exact length then bounds the join below. A
+  // factor join that lands Maybe/Cell (a !_ factor
+  // collapses the product to its standing factor,
+  // a kind disagreement has no common seat) falls
+  // to Cell, named at the join site, never a guessed
+  // factor row.
+  const pa = parseProductClaim(a);
+  const pb = parseProductClaim(b);
+  if (pa && pb) {
+    const maybe = pa.maybe || pb.maybe;
+    if (pa.factors.length === pb.factors.length) {
+      const factors = pa.factors.map(
+        (f, j) => widenSeat(f, pb.factors[j] as SeatX));
+      if (factors.every(claimablePresent)) {
+        return productSeat(factors, maybe);
+      }
+      return "Cell";
+    }
+    const elem = [...pa.factors, ...pb.factors]
+      .reduce<SeatX>((x, f) => widenSeat(x, f), "Bottom");
+    if (!claimablePresent(elem)) return "Cell";
+    return seqClaimSeat(elem,
+      Math.min(pa.factors.length, pb.factors.length),
+      undefined, maybe);
+  }
+  if (pa || pb) {
+    const p = (pa ?? pb) as ProductClaim;
+    const other = pa ? b : a;
+    const vc = vesselClaimOf(other);
+    if (!vc) return "Cell";
+    const elem = p.factors.reduce<SeatX>(
+      (x, f) => widenSeat(x, f), vc.elem);
+    if (!claimablePresent(elem)) return "Cell";
+    // A vessel candidate at the product's exact
+    // length whose element seat each factor already
+    // states ([Int Int] beside [Int ~Int]@=2) is the
+    // product claim itself: the join keeps the
+    // factor row. A factor stronger than the element
+    // seat (an inner bound the vessel side does not
+    // state) joins through the element seat below,
+    // the inner bound honestly dropped.
+    if (vc.exact === p.factors.length &&
+        p.factors.every((f) =>
+          widenSeat(f, vc.elem) === f)) {
+      return productSeat(p.factors, p.maybe || vc.maybe);
+    }
+    const exact = vc.exact !== undefined &&
+        vc.exact === p.factors.length
+      ? vc.exact : undefined;
+    return seqClaimSeat(elem,
+      Math.min(p.factors.length, vc.min), exact,
+      p.maybe || vc.maybe);
+  }
+  const qa = parseSeqClaim(a);
+  const qb = parseSeqClaim(b);
+  if (qa || qb) {
+    const ca2 = vesselClaimOf(a);
+    const cb2 = vesselClaimOf(b);
+    if (!ca2 || !cb2) return "Cell";
+    const elem = widenSeat(ca2.elem, cb2.elem);
+    if (!claimablePresent(elem)) return "Cell";
+    const exact = ca2.exact !== undefined &&
+        ca2.exact === cb2.exact ? ca2.exact : undefined;
+    return seqClaimSeat(elem,
+      Math.min(ca2.min, cb2.min), exact,
+      ca2.maybe || cb2.maybe);
+  }
   if (isMaybe(a) && baseSeat(a) === baseSeat(b)) return a;
   if (isMaybe(b) && baseSeat(b) === baseSeat(a)) return b;
   const fa = parseFnClaim(a);
@@ -902,6 +1210,34 @@ const widenAccum = (oldSeat: SeatX, next: SeatX): SeatX => {
       vj.min < vo.min) {
     return vesselSeat(vj.base, vj.min >= 1 ? 1 : 0,
       undefined, vj.maybe);
+  }
+  // The same accumulation inside a claim
+  // (product-claim-vocab): a recursive candidate
+  // walking a factor's or element's length bound
+  // down one step per pass jumps to the bound the
+  // chain heads for, factor by factor, so the entry
+  // fixed point settles at a seat still covering
+  // every candidate the chain produces.
+  const po = parseProductClaim(oldSeat);
+  const pj = parseProductClaim(joined);
+  if (po && pj && po.factors.length === pj.factors.length) {
+    const factors = po.factors.map(
+      (f, j) => widenAccum(f, pj.factors[j] as SeatX));
+    if (factors.every(claimablePresent)) {
+      return productSeat(factors, pj.maybe);
+    }
+    return joined;
+  }
+  const qo = parseSeqClaim(oldSeat);
+  const qj = parseSeqClaim(joined);
+  if (qo && qj) {
+    const elem = widenAccum(qo.elem, qj.elem);
+    const min = qo.exact === undefined &&
+        qj.exact === undefined && qj.min < qo.min
+      ? (qj.min >= 1 ? 1 : 0) : qj.min;
+    if (claimablePresent(elem)) {
+      return seqClaimSeat(elem, min, qj.exact, qj.maybe);
+    }
   }
   return joined;
 };
@@ -968,6 +1304,7 @@ interface SeatWiring {
   lengthSeat: string[];
   nameSeatClaim: string[];
   seatClaimTransport: string[];
+  productClaim: string[];
 }
 const freshWiring = (): SeatWiring => ({
   candidates: new Map(), callCandidates: new Map(),
@@ -977,6 +1314,7 @@ const freshWiring = (): SeatWiring => ({
   typedFoldop: [], maybeIntArith: [],
   typedDivmodNegXorval: [], distributiveFactor: [],
   lengthSeat: [], nameSeatClaim: [], seatClaimTransport: [],
+  productClaim: [],
 });
 
 // The effective entry/out seats of one definition at
@@ -1326,11 +1664,37 @@ function annotate(
         stack.push(vesselSeat("[Int ~Int]", n, n));
       } else if (n > 0 && items.every(
           (s) => baseSeat(s) === "[Int ~Int]" && !isMaybe(s))) {
-        stack.push(vesselSeat("[[Int]]", n, n));
+        // A counted row of vessels keeps each item's
+        // inner bound as a sequence claim
+        // (product-claim-vocab): [[Int ~Int]@>=2
+        // ~[Int ~Int]@>=2]@=2, where [[Int]]@=2
+        // dropped the inner length present.
+        const elem = items.reduce<SeatX>(
+          (x, s) => widenSeat(x, s), "Bottom");
+        const seat = seqClaimSeat(elem, n, n);
+        if (isClaimSeat(seat)) {
+          wiring.productClaim.push(`${where}: LIST ${seat}`);
+        }
+        stack.push(seat);
       } else if (n > 0 && items.every((s) => s === "Float")) {
         stack.push(vesselSeat("[Float ~Float]", n, n));
       } else if (n > 0 && items.every((s) => s === "Char")) {
         stack.push(vesselSeat("[Char ~Char]", n, n));
+      } else if (n > 0 &&
+          items.every(claimablePresent)) {
+        // A heterogeneous counted row is the product
+        // claim of its item seats, a uniform claim
+        // row the sequence claim of its element seat
+        // (product-claim-vocab).
+        const elem = items.reduce<SeatX>(
+          (x, s) => widenSeat(x, s), "Bottom");
+        const seat = claimablePresent(elem) &&
+            items.every((s) => widenSeat(elem, s) === elem) &&
+            isClaimSeat(items[0] as SeatX)
+          ? seqClaimSeat(elem, n, n)
+          : productSeat(items);
+        wiring.productClaim.push(`${where}: LIST ${seat}`);
+        stack.push(seat);
       } else if (n === 0) stack.push(vesselSeat("[Int ~Int]", 0, 0));
       else {
         if (items.some((s) => s === "Cell")) {
@@ -1437,6 +1801,30 @@ function annotate(
           : !v.maybe && v.min >= 1 ? ELEM_OF[b] as SeatX
           : maybeSeat(ELEM_OF[b] as SeatX));
         mode = "typed";
+      } else if (parseProductClaim(s) || parseSeqClaim(s)) {
+        // The claim spends at the head
+        // (product-claim-vocab): a product heads to
+        // its first factor seat present, a sequence
+        // claim to its element seat where the bound
+        // carries it -- the Cell seat and downstream
+        // tag/present check drop. A maybe claim heads
+        // to the maybe factor/element seat, its tag
+        // check standing.
+        const p = parseProductClaim(s);
+        const seat = p
+          ? (p.maybe
+            ? maybeSeat(p.factors[0] as SeatX)
+            : p.factors[0] as SeatX)
+          : (() => {
+              const q = parseSeqClaim(s) as SeqClaim;
+              return q.exact === 0 && !q.maybe ? "Void"
+                : !q.maybe && q.min >= 1 ? q.elem
+                : maybeSeat(q.elem);
+            })();
+        wiring.productClaim.push(
+          `${where}: HEAD ${s} -> ${seat}`);
+        stack.push(seat);
+        mode = "typed";
       }
       else if (s === "Void") { stack.push("Void"); mode = "typed"; }
       else if (b === "Struct" || b === "Range") { stack.push("Cell"); mode = "cell"; }
@@ -1467,6 +1855,31 @@ function annotate(
             Math.max(v.min - 1, 0), exact, v.maybe));
         }
         mode = "typed";
+      } else if (parseProductClaim(s) || parseSeqClaim(s)) {
+        // The claim tails by factor position
+        // (product-claim-vocab): a product tails to
+        // the product of its remaining factors (the
+        // empty vessel past the last factor), a
+        // sequence claim one shorter at its element
+        // seat, maybe-ness carried.
+        const p = parseProductClaim(s);
+        const seat = p
+          ? (p.factors.length <= 1
+            ? (p.maybe
+              ? maybeSeat(vesselSeat("[Int ~Int]", 0, 0))
+              : vesselSeat("[Int ~Int]", 0, 0))
+            : productSeat(p.factors.slice(1), p.maybe))
+          : (() => {
+              const q = parseSeqClaim(s) as SeqClaim;
+              const exact = q.exact !== undefined
+                ? Math.max(q.exact - 1, 0) : undefined;
+              return seqClaimSeat(q.elem,
+                Math.max(q.min - 1, 0), exact, q.maybe);
+            })();
+        wiring.productClaim.push(
+          `${where}: TAIL ${s} -> ${seat}`);
+        stack.push(seat);
+        mode = "typed";
       } else if (s === "Void") {
         stack.push("Void"); mode = "typed";
       } else if (b === "Struct") {
@@ -1476,7 +1889,12 @@ function annotate(
       else { open.push(`${where}: TAIL of ${s}`); stack.push("Cell"); mode = "cell"; }
     } else if (op === "EMPTY") {
       const s = pop();
-      if (VESSEL.has(baseSeat(s))) mode = "typed";
+      if (VESSEL.has(baseSeat(s)) || isClaimSeat(s)) {
+        if (isClaimSeat(s)) {
+          wiring.productClaim.push(`${where}: EMPTY ${s}`);
+        }
+        mode = "typed";
+      }
       else { open.push(`${where}: EMPTY of ${s}`); mode = "cell"; }
       stack.push("Int");
     } else if (op === "BOUNDARY") {
@@ -1589,6 +2007,26 @@ function annotate(
             : (a === "MaybeInt" && b === "MaybeInt"
               ? "MaybeInt" : "Int"));
         mode = "typed"; kind = "int";
+      } else if (op === "DEQ" &&
+          (isClaimSeat(a) || isClaimSeat(b))) {
+        // == is the structural-agreement kernel
+        // (product-claim-vocab): where a side carries
+        // a product / nested-vessel claim, the
+        // agreement question is between stated shapes,
+        // and the kernel's result seat closes Int
+        // (MaybeInt beside a maybe side) instead of
+        // consuming an open cell -- the witness form
+        // downstream then branches typed, and the
+        // surviving left claim joins !_ as its Maybe
+        // seat. The helper stands cell-carried; the
+        // seat is what closes. = beside a claim keeps
+        // the compare branch below: = is the scalar
+        // case split, and its kernel seat there makes
+        // no structural claim.
+        wiring.productClaim.push(
+          `${where}: DEQ ${a} == ${b}`);
+        stack.push(maybe ? "MaybeInt" : "Int");
+        mode = "cell"; kind = "int";
       } else if (compare) {
         const orderable =
           (ba === "Int" && bb === "Int") || (ba === "Char" && bb === "Char") ||
@@ -1723,6 +2161,37 @@ function annotate(
         stack.push(v && v.exact === 0 && !v.maybe ? "Void"
           : maybeSeat(ELEM_OF[b] as SeatX));
         mode = "typed";
+      } else if (parseProductClaim(s) || parseSeqClaim(s)) {
+        // A dynamic position over a claim
+        // (product-claim-vocab): a sequence claim
+        // answers its maybe element seat, a product
+        // the maybe join of its factor seats where
+        // they join -- a heterogeneous factor row
+        // declines by name, since no one seat states
+        // what a runtime position lands on.
+        const p = parseProductClaim(s);
+        if (p) {
+          const elem = p.factors.reduce<SeatX>(
+            (x, f) => widenSeat(x, f), "Bottom");
+          if (claimablePresent(elem)) {
+            const seat = maybeSeat(elem);
+            wiring.productClaim.push(
+              `${where}: GET ${s} -> ${seat}`);
+            stack.push(seat); mode = "typed";
+          } else {
+            open.push(
+              `${where}: GET get-product-claim (${s}), ` +
+              `factor join has no one seat, Cell result stands`);
+            stack.push("Cell"); mode = "cell";
+          }
+        } else {
+          const q = parseSeqClaim(s) as SeqClaim;
+          const seat = q.exact === 0 && !q.maybe
+            ? "Void" : maybeSeat(q.elem);
+          wiring.productClaim.push(
+            `${where}: GET ${s} -> ${seat}`);
+          stack.push(seat); mode = "typed";
+        }
       } else if (b === "Struct" || b === "Range") {
         stack.push("Cell"); mode = "cell";
       } else if (b === "Fn") {
@@ -1773,6 +2242,36 @@ function annotate(
           : v && !v.maybe && v.exact !== undefined &&
               index >= v.exact ? "Void"
           : maybeSeat(ELEM_OF[b] as SeatX));
+        mode = "typed";
+      } else if (parseProductClaim(s) || parseSeqClaim(s)) {
+        // Pattern projection spends the claim
+        // (product-claim-vocab): the static index
+        // lands on one stated factor seat, present
+        // where the product stands -- the pattern
+        // mouth's destructuring drops the Cell seat
+        // and its downstream tag/present check. Past
+        // the last factor the projection is the
+        // known !_ (a maybe product alike: absent or
+        // short, both !_). A sequence claim projects
+        // its element seat inside the bound, as a
+        // vessel does.
+        const index = (arg as number) >> 20;
+        const p = parseProductClaim(s);
+        const seat = p
+          ? (index >= p.factors.length ? "Void"
+            : p.maybe
+              ? maybeSeat(p.factors[index] as SeatX)
+              : p.factors[index] as SeatX)
+          : (() => {
+              const q = parseSeqClaim(s) as SeqClaim;
+              return !q.maybe && index < q.min ? q.elem
+                : !q.maybe && q.exact !== undefined &&
+                    index >= q.exact ? "Void"
+                : maybeSeat(q.elem);
+            })();
+        wiring.productClaim.push(
+          `${where}: PGET ${s} ' ${index} -> ${seat}`);
+        stack.push(seat);
         mode = "typed";
       } else if (b === "Struct") {
         // A struct binds by field name: the name claim
@@ -1850,6 +2349,56 @@ function annotate(
           `${where}: SLICE slice-length-seat (${s}), ` +
           `Cell result stands`);
         stack.push("Cell");
+      } else if (isClaimSeat(s)) {
+        // The claim at a slice-family word
+        // (product-claim-vocab): GETONE answers the
+        // one-position vessel of the first factor /
+        // element seat, SPREAD the plain sequence
+        // claim of the factor join where the factors
+        // join (a heterogeneous row declines by
+        // name), SLICE the same collapse decline a
+        // vessel carries.
+        const p = parseProductClaim(s);
+        const q = parseSeqClaim(s);
+        if (op === "GETONE") {
+          const first = p
+            ? p.factors[0] as SeatX
+            : (q as SeqClaim).elem;
+          const seat = productSeat([first], true);
+          wiring.productClaim.push(
+            `${where}: GETONE ${s} -> ${seat}`);
+          stack.push(seat);
+        } else if (op === "SPREAD") {
+          if (q) {
+            const seat = seqClaimSeat(q.elem, 0,
+              undefined, q.maybe);
+            wiring.productClaim.push(
+              `${where}: SPREAD ${s} -> ${seat}`);
+            stack.push(seat);
+          } else {
+            const elem = (p as ProductClaim).factors
+              .reduce<SeatX>(
+                (x, f) => widenSeat(x, f), "Bottom");
+            if (claimablePresent(elem)) {
+              const seat = seqClaimSeat(elem, 0,
+                undefined, (p as ProductClaim).maybe);
+              wiring.productClaim.push(
+                `${where}: SPREAD ${s} -> ${seat}`);
+              stack.push(seat);
+            } else {
+              open.push(
+                `${where}: SPREAD spread-product-claim ` +
+                `(${s}), factor join has no vessel ` +
+                `reading, Cell result stands`);
+              stack.push("Cell");
+            }
+          }
+        } else {
+          open.push(
+            `${where}: SLICE slice-length-seat (${s}), ` +
+            `Cell result stands`);
+          stack.push("Cell");
+        }
       } else if (VESSEL.has(b) || NUMERIC.has(b)) stack.push("Cell");
       else if (b === "Void") stack.push("Void");
       else {
@@ -1893,6 +2442,50 @@ function annotate(
             `Cell result stands`);
           stack.push("Cell");
         }
+      } else if (isClaimSeat(s)) {
+        // The claim rests by factor position
+        // (product-claim-vocab): past a pattern
+        // position the remaining factors stand as
+        // their product (the empty vessel past the
+        // last), a sequence claim that much shorter.
+        // A rest at position 0 is the whole receive:
+        // a product of two or more factors stands as
+        // itself, a single factor binds itself, a
+        // maybe product's collapse union declines by
+        // name, as a vessel's does.
+        const p = parseProductClaim(s);
+        const q = parseSeqClaim(s);
+        let seat: SeatX | undefined;
+        if (p && from > 0) {
+          seat = from >= p.factors.length
+            ? (p.maybe
+              ? maybeSeat(vesselSeat("[Int ~Int]", 0, 0))
+              : vesselSeat("[Int ~Int]", 0, 0))
+            : productSeat(p.factors.slice(from), p.maybe);
+        } else if (p && !p.maybe && p.factors.length === 1) {
+          seat = p.factors[0] as SeatX;
+        } else if (p && !p.maybe) {
+          seat = s;
+        } else if (q && from > 0) {
+          const exact = q.exact !== undefined
+            ? Math.max(q.exact - from, 0) : undefined;
+          seat = seqClaimSeat(q.elem,
+            Math.max(q.min - from, 0), exact, q.maybe);
+        } else if (q && !q.maybe && q.exact === 1) {
+          seat = q.elem;
+        } else if (q && (q.min >= 2 || q.exact === 0)) {
+          seat = s;
+        }
+        if (seat === undefined) {
+          open.push(
+            `${where}: REST rest-collapse-union (${s}), ` +
+            `Cell result stands`);
+          stack.push("Cell");
+        } else {
+          wiring.productClaim.push(
+            `${where}: REST ${s} -> ${seat}`);
+          stack.push(seat);
+        }
       } else if (b === "Struct") {
         stack.push(isMaybe(s) ? "MaybeStruct" : "Struct");
       }
@@ -1911,6 +2504,12 @@ function annotate(
         // length and all (区切り4c); a Str materializes
         // to a char sequence whose seat is not carried
         // yet, Cell as before.
+        stack.push(s);
+      } else if (isClaimSeat(s)) {
+        // Materialize of a claimed vessel is itself,
+        // factor/element claim and all
+        // (product-claim-vocab).
+        wiring.productClaim.push(`${where}: MAT ${s}`);
         stack.push(s);
       } else if (b === "Struct" || NUMERIC.has(b)) {
         stack.push(isMaybe(s) ? maybeSeat(b) : b);
@@ -1943,7 +2542,8 @@ function annotate(
       const cut = text.lastIndexOf(":");
       const n = Number(text.slice(cut + 1));
       const caps = spliceItems(n, true);
-      if (caps.some((s) => s === "Cell" || VESSEL.has(baseSeat(s)))) {
+      if (caps.some((s) => s === "Cell" ||
+          VESSEL.has(baseSeat(s)) || isClaimSeat(s))) {
         open.push(
           `${where}: CLOSURE capture on a dynamic seat ` +
           `($/@ A/B ruling pending)`);
@@ -2011,9 +2611,22 @@ function annotate(
           list.push(cand);
           wiring.candidates.set(headName, list);
           const argVessel = parseVessel(argSeat);
+          // A fold over a claim (product-claim-vocab):
+          // Int factors fold present Int at exact
+          // arity, a sequence claim folds its element
+          // seat at its bound, as a vessel does.
+          const argProduct = parseProductClaim(argSeat);
+          const argSeq = parseSeqClaim(argSeat);
+          const claimElem = headKind === "fold"
+            ? (argProduct && !argProduct.maybe &&
+                argProduct.factors.every((f) => f === "Int")
+              ? "Int" as SeatX
+              : argSeq && !argSeq.maybe
+                ? argSeq.elem : undefined)
+            : undefined;
           const elem = headKind === "fold" && argVessel &&
               !argVessel.maybe
-            ? ELEM_OF[argVessel.base] : undefined;
+            ? ELEM_OF[argVessel.base] : claimElem;
           // The fold result reads the length the same
           // way the FOLDOP word does (区切り4d): a
           // counted row (`[+] [1 2 3]`) or a pin-length
@@ -2026,10 +2639,20 @@ function annotate(
           // the Maybe reading the FOLDOP decline names.
           const foldOp = /fold(\d+)$/u.exec(headName);
           const foldPresent = elem === "Int" &&
-            argVessel !== undefined && argVessel.min >= 1 &&
+            ((argVessel !== undefined &&
+              argVessel.min >= 1) ||
+             (argProduct !== undefined &&
+              !argProduct.maybe)) &&
             foldOp !== null && Number(foldOp[1]) <= 2;
+          if (claimElem !== undefined) {
+            wiring.productClaim.push(
+              `${where}: APPLY fold ${argSeat} -> ` +
+              `${foldPresent ? elem : maybeSeat(elem as SeatX)}`);
+          }
           stack.push(elem
-            ? argVessel?.exact === 0 ? "Void"
+            ? (argVessel?.exact === 0 ||
+               (argSeq !== undefined && !argSeq.maybe &&
+                argSeq.exact === 0)) ? "Void"
               : foldPresent ? elem : maybeSeat(elem)
             : "Cell");
           mode = "cell";
@@ -2189,6 +2812,40 @@ function annotate(
           : v.min >= 1 ? "Int" : "MaybeInt");
         mode = "typed"; kind = "int";
         wiring.typedFoldop.push(where);
+      } else if (parseProductClaim(s)?.factors
+          .every((f) => f === "Int") &&
+          !parseProductClaim(s)?.maybe &&
+          foldOp >= 0 && foldOp <= 2) {
+        // A fold over Int factors (product-claim-
+        // vocab): exact arity, present Int factors,
+        // the typed loop's lodging guard and element
+        // trust exactly as the [Int ~Int] seat's.
+        stack.push("Int");
+        mode = "typed"; kind = "int";
+        wiring.typedFoldop.push(where);
+        wiring.productClaim.push(
+          `${where}: FOLDOP ${s} -> Int`);
+      } else if (isClaimSeat(s)) {
+        // A fold over a claim whose element seat is
+        // not Int factors: the result seat is the
+        // maybe element/factor-join seat, the helper
+        // stands, the decline is named.
+        const p = parseProductClaim(s);
+        const q = parseSeqClaim(s);
+        const elem = p
+          ? p.factors.reduce<SeatX>(
+              (x, f) => widenSeat(x, f), "Bottom")
+          : (q as SeqClaim).elem;
+        const decline = isMaybe(s)
+          ? "foldop-input-maybe" : "typed-foldop-input-seat";
+        open.push(
+          `${where}: FOLDOP ${decline} (input ${s}, op ` +
+          `${foldOp}), Cell helper stands`);
+        stack.push(q && !q.maybe && q.exact === 0
+          ? "Void"
+          : claimablePresent(elem)
+            ? maybeSeat(elem) : "Cell");
+        mode = "cell";
       } else if (ELEM_OF[b]) {
         stack.push(v && !v.maybe && v.exact === 0 ? "Void"
           : maybeSeat(ELEM_OF[b] as SeatX));
@@ -2246,7 +2903,7 @@ function annotate(
       // measured in 区切り4c).
       const item = pop(); const acc = pop();
       mode = "cell";
-      const av = parseVessel(acc);
+      const av = vesselClaimOf(acc);
       if (item === "Void") {
         stack.push(acc);
       } else if (!av || av.maybe) {
@@ -2269,9 +2926,42 @@ function annotate(
           deltaMin = itemVessel.maybe ? 0 : itemVessel.min;
           deltaExact = itemVessel.maybe
             ? undefined : itemVessel.exact;
+        } else if (spreads && isClaimSeat(item)) {
+          // A spreading claim flows its factors /
+          // elements in (product-claim-vocab): a
+          // product at its exact arity under the
+          // factor join, a sequence claim at its
+          // bound under its element seat. A
+          // heterogeneous factor join declines by
+          // name below (no one element seat).
+          const p = parseProductClaim(item);
+          const q = parseSeqClaim(item);
+          if (p) {
+            const elem = p.factors.reduce<SeatX>(
+              (x, f) => widenSeat(x, f), "Bottom");
+            if (claimablePresent(elem)) {
+              appended = elem;
+              deltaMin = p.maybe ? 0 : p.factors.length;
+              deltaExact = p.maybe
+                ? undefined : p.factors.length;
+            } else decline = "rowstep-element-seat";
+          } else if (q) {
+            appended = q.elem;
+            deltaMin = q.maybe ? 0 : q.min;
+            deltaExact = q.maybe ? undefined : q.exact;
+          }
         } else if (item === "Cell") {
           // Unknown item seat: silent Cell, as above.
           decline = "";
+        } else if (spreads &&
+            (baseSeat(item) === "Struct" ||
+             baseSeat(item) === "Range")) {
+          // A spreading struct/range item flows its
+          // fields/elements in, whose seats this row
+          // does not state: decline by name, where a
+          // non-spreading struct item stands whole as
+          // a sequence-claim element.
+          decline = "rowstep-element-seat";
         } else if (baseSeat(item) === "Fn" ||
             baseSeat(item) === "Addr" ||
             baseSeat(item) === "Place") {
@@ -2281,19 +2971,19 @@ function annotate(
           deltaMin = isMaybe(item) ? 0 : 1;
           deltaExact = isMaybe(item) ? undefined : 1;
         }
-        const accElem = ELEM_OF[av.base] as SeatX;
         const resultElem = appended === undefined ? undefined
           : av.exact === 0 ? appended
-          : widenSeat(accElem, appended);
-        const resultBase: VesselBase | undefined =
-          resultElem === "Int" ? "[Int ~Int]"
-          : resultElem === "Float" ? "[Float ~Float]"
-          : resultElem === "Char" ? "[Char ~Char]"
-          : resultElem !== undefined &&
-              baseSeat(resultElem) === "[Int ~Int]" &&
-              !isMaybe(resultElem) ? "[[Int]]"
-          : undefined;
-        if (decline !== undefined || resultBase === undefined) {
+          : widenSeat(av.elem, appended);
+        // The accumulator's element seat is a claim
+        // where the item's is (product-claim-vocab):
+        // a row of products / bounded vessels counts
+        // up as a sequence claim, where the plain
+        // vessel base dropped the element claim.
+        // seqClaimSeat normalizes a scalar or plain-
+        // vessel element back to its vessel base.
+        if (decline !== undefined ||
+            resultElem === undefined ||
+            !claimablePresent(resultElem)) {
           if (decline !== "") {
             open.push(
               `${where}: ROWSTEP ${decline ?? "rowstep-element-seat"} ` +
@@ -2304,8 +2994,13 @@ function annotate(
           const exact = av.exact !== undefined &&
               deltaExact !== undefined
             ? av.exact + deltaExact : undefined;
-          stack.push(vesselSeat(resultBase,
-            av.min + deltaMin, exact));
+          const seat = seqClaimSeat(resultElem,
+            av.min + deltaMin, exact);
+          if (isClaimSeat(seat)) {
+            wiring.productClaim.push(
+              `${where}: ROWSTEP ${seat}`);
+          }
+          stack.push(seat);
         }
       }
     } else if (op === "ROWFINISH") {
@@ -2333,7 +3028,46 @@ function annotate(
       mode = "cell";
       const av = parseVessel(acc);
       const flag = arg as number;
-      if (!av) {
+      const aq = av ? undefined : parseSeqClaim(acc);
+      if (aq) {
+        // The collapse over a sequence-claim
+        // accumulator (product-claim-vocab), the
+        // vessel reading at its element claim:
+        // exact 0 the known !_, exact 1 the element
+        // standing alone (flag 3 keeps the outer
+        // vessel where the element is itself a
+        // vessel/claim), length 2+ the sequence
+        // claim at its counted length.
+        let result: SeatX | undefined;
+        if (aq.exact === 0) result = "Void";
+        else if (flag === 2) {
+          result = aq.min >= 1
+            ? seqClaimSeat(aq.elem, aq.min, aq.exact)
+            : seqClaimSeat(aq.elem, 1, undefined, true);
+        } else if (aq.exact === 1) {
+          result = flag === 3 &&
+              (parseVessel(aq.elem) || isClaimSeat(aq.elem))
+            ? seqClaimSeat(aq.elem, 1, 1) : aq.elem;
+        } else if (aq.min >= 2) {
+          result = seqClaimSeat(aq.elem, aq.min, aq.exact);
+        } else if (flag === 3 && aq.min >= 1 &&
+            (parseVessel(aq.elem) || isClaimSeat(aq.elem))) {
+          result = seqClaimSeat(aq.elem, aq.min, aq.exact);
+        }
+        if (result === undefined) {
+          open.push(
+            `${where}: ROWFINISH rowfinish-collapse-union ` +
+            `(acc ${acc}, flag ${flag}), Cell result stands`);
+          stack.push("Cell");
+        } else {
+          const seat = aq.maybe && result !== "Void"
+            ? maybeSeat(result) : result;
+          wiring.productClaim.push(
+            `${where}: ROWFINISH ${acc} -> ${seat}`);
+          stack.push(seat);
+          wiring.lengthSeat.push(where);
+        }
+      } else if (!av) {
         if (acc !== "Cell" && acc !== "Bottom") {
           open.push(
             `${where}: ROWFINISH rowfinish-acc-seat ` +
@@ -2369,9 +3103,50 @@ function annotate(
         }
       }
     } else if (op === "PRODUCT") {
+      // The comma product claims its factor seats
+      // (product-claim-vocab) where every standing
+      // factor is present-certain and claimable:
+      // !_ factors drop (one standing factor stands
+      // alone, none is !_ itself), two or more
+      // stand as the product claim at exact arity.
+      // A Maybe factor declines by name -- it may
+      // drop, and the collapse union (factor alone
+      // beside the product vessel) has no seat here.
+      // A Fn/Addr/Place factor declines by name
+      // (whole-function factors void together). A
+      // Cell/Bottom factor rides silent Cell, as at
+      // ROWSTEP: its consumer names the open cell.
       const n = arg as number;
-      spliceItems(n);
-      stack.push("Cell"); mode = "cell";
+      const items = spliceItems(n);
+      mode = "cell";
+      const standing = items.filter((s) => s !== "Void");
+      if (standing.length === 0) {
+        stack.push("Void");
+      } else if (standing.some(
+          (s) => baseSeat(s) === "Fn" ||
+            baseSeat(s) === "Addr" ||
+            baseSeat(s) === "Place")) {
+        open.push(
+          `${where}: PRODUCT product-claim-fn-factor ` +
+          `(${items.join(", ")}), Cell result stands`);
+        stack.push("Cell");
+      } else if (standing.some((s) => isMaybe(s))) {
+        open.push(
+          `${where}: PRODUCT product-claim-maybe-factor ` +
+          `(${items.join(", ")}), Cell result stands`);
+        stack.push("Cell");
+      } else if (standing.every(claimablePresent)) {
+        const seat = standing.length === 1
+          ? standing[0] as SeatX
+          : productSeat(standing);
+        if (standing.length >= 2) {
+          wiring.productClaim.push(
+            `${where}: PRODUCT ${seat}`);
+        }
+        stack.push(seat);
+      } else {
+        stack.push("Cell");
+      }
     } else if (op === "XORVAL") {
       const b = pop(); const a = pop();
       const intSeat = (s: SeatX): boolean =>
@@ -3159,6 +3934,7 @@ function annotateProgram(
   distributiveFactor: string[]; inferredEntry: string[];
   lengthSeat: string[]; pinLengthSeat: string[];
   nameSeatClaim: string[]; seatClaimTransport: string[];
+  productClaim: string[];
 } {
   const fns = prog.fns ?? new Map<string, FnInfo>();
   const nameCtx = nameSeatCtxOf(prog);
@@ -3610,11 +4386,12 @@ function annotateProgram(
     inferredEntry, lengthSeat: wiring.lengthSeat,
     nameSeatClaim: wiring.nameSeatClaim,
     seatClaimTransport: wiring.seatClaimTransport,
+    productClaim: wiring.productClaim,
     pinLengthSeat: [...prog.defs.keys()].flatMap((name) => {
       const pin = pins.get(name);
       return pin && [...pin.in, ...pin.out].some(
-        (seat) => parseVessel(seat)?.min !== undefined &&
-          (seat.includes("@>=") || seat.includes("@=")))
+        (seat) => seat.includes("@>=") ||
+          seat.includes("@="))
         ? [`${name}: [${pin.in.join(", ")}] -> ` +
            `[${pin.out.join(", ")}]`]
         : [];
@@ -3709,7 +4486,7 @@ export function emitX64(
   const { main, defs, open, typedFoldop, maybeIntArith,
     typedDivmodNegXorval, distributiveFactor,
     inferredEntry, lengthSeat, pinLengthSeat,
-    nameSeatClaim, seatClaimTransport } =
+    nameSeatClaim, seatClaimTransport, productClaim } =
     annotateProgram(prog, pins, true);
   // Function table: code id = definition order. A closure
   // cell carries its code id; APPLY dispatches through here.
@@ -4194,7 +4971,7 @@ export function emitX64(
     selfTailJmp, typedFoldop, maybeIntArith,
     typedDivmodNegXorval, distributiveFactor, inferredEntry,
     lengthSeat, pinLengthSeat, nameSeatClaim,
-    seatClaimTransport,
+    seatClaimTransport, productClaim,
   };
 }
 
@@ -8602,7 +9379,7 @@ export function emitAarch64(
   const { main, defs, open, typedFoldop, maybeIntArith,
     typedDivmodNegXorval, distributiveFactor,
     inferredEntry, lengthSeat, pinLengthSeat,
-    nameSeatClaim, seatClaimTransport } =
+    nameSeatClaim, seatClaimTransport, productClaim } =
     annotateProgram(prog, pins, true);
   // Function table: code id = definition order, the
   // same reading as x64. A closure cell carries its
@@ -13517,7 +14294,7 @@ export function emitAarch64(
     selfTailJmp, typedFoldop, maybeIntArith,
     typedDivmodNegXorval, distributiveFactor, inferredEntry,
     lengthSeat, pinLengthSeat, nameSeatClaim,
-    seatClaimTransport,
+    seatClaimTransport, productClaim,
   };
 }
 
@@ -13532,7 +14309,7 @@ export function emitLlvm(
 ): EmitResult {
   const { main, defs, open, typedFoldop, maybeIntArith,
     typedDivmodNegXorval, inferredEntry, lengthSeat, pinLengthSeat,
-    nameSeatClaim, seatClaimTransport } =
+    nameSeatClaim, seatClaimTransport, productClaim } =
     annotateProgram(prog, pins);
   const codeIds = new Map<string, number>();
   for (const name of defs.keys()) codeIds.set(name, codeIds.size);
@@ -13759,7 +14536,7 @@ export function emitLlvm(
     // distributive rewrite, which this route does not
     // perform).
     inferredEntry, lengthSeat, pinLengthSeat, nameSeatClaim,
-    seatClaimTransport,
+    seatClaimTransport, productClaim,
   };
 }
 

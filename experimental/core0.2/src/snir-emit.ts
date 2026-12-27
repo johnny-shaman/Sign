@@ -1886,6 +1886,20 @@ export function emitSnir(
 // (covered, branches closed, no conflict, no failing test)
 // becomes the CALL word's stack effect, word-unit assert.
 // Pins that did not close stay open with their reasons.
+function splitTopSpaces(body: string): string[] {
+  const parts: string[] = [];
+  let depth = 0; let start = 0;
+  for (let i = 0; i < body.length; i++) {
+    const c = body[i];
+    if (c === "[" || c === "{" || c === "<") depth++;
+    else if (c === "]" || c === "}" || (c === ">" && body[i + 1] !== "=")) depth--;
+    else if (c === " " && depth === 0) {
+      parts.push(body.slice(start, i)); start = i + 1;
+    }
+  }
+  if (body.length > 0) parts.push(body.slice(start));
+  return parts;
+}
 function seatOf(text: string): SeatX {
   const t = text.trim();
   if (t === "Int" || t === "Float" || t === "Char" || t === "Str" ||
@@ -1899,10 +1913,22 @@ function seatOf(text: string): SeatX {
   if (/^(Maybe)?Struct\{[^}]*\}$/u.test(t)) return t as SeatX;
   if (t === "Addr") return "Place"; // pin seat name for a place
   if (t === "Void" || t === "!_") return "Void";
+  // The empty vessel birth `[]` is the exact-0 vessel
+  // seat NIL already carries (product-claim-vocab):
+  // its element claim is vacuous, head/fold/project
+  // answer the known !_.
+  if (t === "[]") return "[Int ~Int]@=0";
   if (/^\[Int ~Int\]$/u.test(t)) return "[Int ~Int]";
   if (/^\[Float ~Float\]$/u.test(t)) return "[Float ~Float]";
   if (/^\[Char ~Char\]$/u.test(t)) return "[Char ~Char]";
   if (/^\[\[Int ~Int\] ~\[Int ~Int\]\]$/u.test(t) || t === "[[Int]]") return "[[Int]]";
+  // A maybe claim stated in a pin library reads as
+  // the maybe seat of its present claim.
+  if (t.startsWith("Maybe<") && t.endsWith(">")) {
+    const inner = seatOf(t.slice(6, -1));
+    return inner === "Cell" ? "Cell"
+      : `Maybe<${inner}>` as SeatX;
+  }
   // Length seat in pin vocabulary (snir-pin-length-seat,
   // 区切り4d): the observed pin carries the literal's
   // counted length as a lower bound (`[Int ~Int]@>=2`,
@@ -1912,15 +1938,21 @@ function seatOf(text: string): SeatX {
   // pattern projection / fold downstream drops its
   // present check. An exact bound (`@=n`) reads too --
   // the vocabulary is one -- though observation only
-  // ever asserts the lower bound. The nested vessel's
-  // inner bound has no SeatX spelling ([[Int]] carries
-  // the outer length only), so it drops here, named by
-  // the seat itself standing plainer than the pin.
+  // ever asserts the lower bound. A sequence claim's
+  // outer bound reads the same way
+  // (product-claim-vocab); a product claim is exact
+  // arity and carries no bound, so a bound stated on
+  // one declines to the Cell mouth below.
   const ann = /^(.*)@(>=|=)(\d+)$/u.exec(t);
   if (ann !== null) {
     const base = seatOf(ann[1] as string);
+    const seqParts = base.startsWith("[") &&
+        base.endsWith("]")
+      ? splitTopSpaces(base.slice(1, -1)) : [];
     const vessel = base === "[Int ~Int]" || base === "[Float ~Float]" ||
-      base === "[Char ~Char]" || base === "[[Int]]" || base === "Str";
+      base === "[Char ~Char]" || base === "[[Int]]" || base === "Str" ||
+      (seqParts.length === 2 &&
+        seqParts[1] === `~${seqParts[0]}`);
     if (vessel) {
       const n = Number(ann[3]);
       if (ann[2] === ">=" && n === 0) return base;
@@ -1935,16 +1967,43 @@ function seatOf(text: string): SeatX {
       return `${base}@${ann[2]}${bound}` as SeatX;
     }
   }
-  // Nested vessel birth with an inner bound:
-  // `[[Int ~Int]@>=1 ~[Int ~Int]@>=1]` (outer bound
-  // already split off above) reads as [[Int]].
-  if (/^\[\[Int ~Int\]@>=\d+ ~\[Int ~Int\]@>=\d+\]$/u.test(t)) {
-    return "[[Int]]";
+  // Product / nested-vessel claim in pin vocabulary
+  // (product-claim-vocab): the observed pin states
+  // the factor seats of a comma product
+  // (`[[Int ~Int]@>=2 Int]`, `[Int Int]`) and the
+  // element seat of a nested vessel
+  // (`[[Int ~Int]@>=2 ~[Int ~Int]@>=2]`, its inner
+  // bound kept where [[Int]] dropped it) in the
+  // literal's birth spelling; the seat vocabulary
+  // now reads the same spelling, recursively. A
+  // factor/element outside the vocabulary (UInt, ?,
+  // a place) declines the whole claim to the Cell
+  // mouth, named by the caller -- observation
+  // stated a shape the claim cannot carry, never a
+  // guessed factor row.
+  if (t.startsWith("[") && t.endsWith("]")) {
+    const parts = splitTopSpaces(t.slice(1, -1));
+    const claimable = (s: SeatX): boolean =>
+      s !== "Cell" && s !== "Void" && s !== "Place" &&
+      !s.startsWith("Maybe");
+    if (parts.length === 2 &&
+        parts[1] === `~${parts[0]}`) {
+      const elem = seatOf(parts[0] as string);
+      if (!claimable(elem)) return "Cell";
+      if (elem === "[Int ~Int]") return "[[Int]]";
+      return `[${elem} ~${elem}]` as SeatX;
+    }
+    if (parts.length >= 1 &&
+        !parts.some((p) => p.startsWith("~"))) {
+      const factors = parts.map(seatOf);
+      if (!factors.every(claimable)) return "Cell";
+      return `[${factors.join(" ")}]` as SeatX;
+    }
   }
-  // A seat shape outside the typed vocabulary (product,
-  // nested record, other scalar birth) still asserts its
-  // arity as a Cell mouth: carried dynamic, named by the
-  // caller, never silently typed.
+  // A seat shape outside the typed vocabulary (other
+  // scalar birth, an unpinned ?) still asserts its
+  // arity as a Cell mouth: carried dynamic, named by
+  // the caller, never silently typed.
   return "Cell";
 }
 

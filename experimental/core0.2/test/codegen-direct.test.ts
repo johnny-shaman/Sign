@@ -145,14 +145,16 @@ test("codegen-direct: pins type the seat, open seat rides as Cell", () => {
       "(call 1, apply 0) pin-out-widened",
   ]);
   // Without pins the same stream infers h's entry at
-  // its counted length ([[Int]]@=2, 区切り4c), HEAD/
+  // its counted length with the inner bound kept
+  // ([[Int ~Int]@=2 ~[Int ~Int]@=2]@=2,
+  // product-claim-vocab), HEAD/
   // TAIL/HEAD project present elements, and f's entry
   // closes plain with no Maybe widening.
   const open = emitX64(prog, new Map());
   assert.deepEqual(open.open, []);
   assert.deepEqual(open.inferredEntry, [
     "f: [[Int ~Int]] -> [MaybeInt] (call 4, apply 0)",
-    "h: [[[Int]]@=2] -> [MaybeInt] (call 1, apply 0)",
+    "h: [[[Int ~Int]@=2 ~[Int ~Int]@=2]@=2] -> [MaybeInt] (call 1, apply 0)",
   ]);
 });
 
@@ -3144,9 +3146,14 @@ test("direct: snir-rowfinish-length-seat declines stay named", () => {
        ["ROWSTEP", 5], ["ROWFINISH", 1],
        ["PRESENT"], ...maybePrint],
       "rowstep-element-seat", "1\n"],
-    ["element-str",
-      [["NIL"], ["CLIT", 97], ["STRMAKE", 1], ["ROWSTEP", 1],
-       ["ROWFINISH", 1], ["PRESENT"], ...maybePrint],
+    // A spreading Range item likewise: its elements
+    // have no element seat counted into the row. (A
+    // non-spreading Str item now stands whole as a
+    // sequence-claim element, product-claim-vocab.)
+    ["spread-range",
+      [["NIL"], maybeLit(1), maybeLit(3), ["RANGE", 0],
+       ["ROWSTEP", 5], ["ROWFINISH", 1],
+       ["PRESENT"], ...maybePrint],
       "rowstep-element-seat", "1\n"],
     ["slice-vessel",
       [maybeLit(10), maybeLit(20), ["LIST", 2], maybeLit(0),
@@ -3742,6 +3749,207 @@ test("direct: seat-claim-transport through the --direct driver", (t) => {
     { encoding: "utf8" });
   assert.equal(builtA.status, 0, builtA.stderr);
   assert.ok(!builtA.stderr.includes("aarch64:"), builtA.stderr);
+  const qemu = ["qemu-aarch64", "qemu-aarch64-static"]
+    .find((c) => have(c));
+  if (!qemu) {
+    t.skip("qemu-aarch64 not available; assembled only");
+    return;
+  }
+  const runA = spawnSync(qemu, [aPath], { encoding: "utf8" });
+  assert.equal(runA.status, 0);
+  assert.equal(runA.stdout, "42\n42\n");
+});
+
+// product-claim-vocab: the observed pin states the
+// factor seats of a comma product and the element
+// seat of a nested vessel in the literal's birth
+// spelling; the seat vocabulary now reads the same
+// spelling, so the claim stands in the seat and is
+// spent at pattern projection, fold, and == (the
+// structural-agreement kernel). Declines stay named
+// where no one seat is determined: a Maybe factor
+// (the collapse union), a heterogeneous dynamic
+// GET, a factor outside the vocabulary (the Cell
+// mouth stands).
+test("direct: product-claim-vocab fires, values agree", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "sign-prodclaim-"));
+  const shapes: [string, string, string, string[],
+    number, number, number, string][] = [
+    // Product pin: pattern projection spends each
+    // factor seat present, no Cell mouth.
+    ["prod-pin",
+      "f: [x y]? x + y\nmain: say (f [40, 2])\n",
+      "f [40, 2] == 42\nf [1, 2] == 3\n",
+      ["f: PGET [Int Int] ' 0 -> Int",
+       "f: PGET [Int Int] ' 1 -> Int",
+       "main: PRODUCT [Int Int]"],
+      4, 6, 0, "42\n42\n"],
+    // Vessel factor inside a product: the inner
+    // bound stands in the factor seat, the fold
+    // over it answers present Int.
+    ["prod-vessel-pin",
+      "f: [xs n]? ([+] xs) + n\n" +
+      "main: say (f [[40 1], 1])\n",
+      "f [[40 1], 1] == 42\nf [[1 2], 3] == 6\n",
+      ["f: PGET [[Int ~Int]@>=2 Int] ' 0 -> " +
+       "[Int ~Int]@>=2",
+       "f: PGET [[Int ~Int]@>=2 Int] ' 1 -> Int",
+       "main: PRODUCT [[Int ~Int]@=2 Int]"],
+      5, 11, 0, "42\n42\n"],
+    // Nested vessel pin: the element claim keeps
+    // its inner bound through projection and rest.
+    ["nested-pin",
+      "f: [xs ~tl]? [+] xs\n" +
+      "main: say (f [[40 2] [1 2]])\n",
+      "f [[40 2] [1 2]] == 42\n" +
+      "f [[1 2] [3 4]] == 3\n",
+      ["f: PGET [[Int ~Int]@>=2 ~[Int ~Int]@>=2]@>=2 " +
+       "' 0 -> [Int ~Int]@>=2",
+       "f: REST [[Int ~Int]@>=2 ~[Int ~Int]@>=2]@>=2 -> " +
+       "[[Int ~Int]@>=2 ~[Int ~Int]@>=2]@>=1",
+       "main: ROWSTEP [[Int ~Int]@=2 ~[Int ~Int]@=2]@=1",
+       "main: ROWSTEP [[Int ~Int]@=2 ~[Int ~Int]@=2]@=2",
+       "main: ROWFINISH [[Int ~Int]@=2 ~[Int ~Int]@=2]@=2" +
+       " -> [[Int ~Int]@=2 ~[Int ~Int]@=2]@=2"],
+      2, 19, 0, "42\n42\n"],
+    // A row of products counts up as a sequence
+    // claim; the fold over Int factors is typed.
+    ["row-products",
+      "f: [p ~tl]? ([+] p)\n" +
+      "main: say (f [[40, 2] [1, 2]])\n",
+      "",
+      ["f: PGET [[Int Int] ~[Int Int]]@=2 ' 0 -> [Int Int]",
+       "f: REST [[Int Int] ~[Int Int]]@=2 -> " +
+       "[[Int Int] ~[Int Int]]@=1",
+       "f: APPLY fold [Int Int] -> Int",
+       "capture$fold0: FOLDOP [Int Int] -> Int",
+       "main: PRODUCT [Int Int]",
+       "main: ROWSTEP [[Int Int] ~[Int Int]]@=1",
+       "main: PRODUCT [Int Int]",
+       "main: ROWSTEP [[Int Int] ~[Int Int]]@=2",
+       "main: ROWFINISH [[Int Int] ~[Int Int]]@=2 -> " +
+       "[[Int Int] ~[Int Int]]@=2"],
+      2, 15, 0, "42\n42\n"],
+  ];
+  for (const [tag, sn, st, claim, typed, cell,
+    refusals, want] of shapes) {
+    const { prog, pins } = entrySrc(sn, st);
+    const x = emitX64(prog, pins);
+    const a = emitAarch64(prog, pins);
+    assert.deepEqual(x.productClaim, claim, tag);
+    assert.deepEqual(a.productClaim, claim, tag);
+    assert.deepEqual(emitLlvm(prog, pins).productClaim,
+      claim, tag);
+    assert.equal(x.typedWords, typed, `${tag} typed`);
+    assert.equal(x.cellWords, cell, `${tag} cell`);
+    assert.equal(a64Refusals(prog, pins), refusals, tag);
+    assert.ok(!x.open.some((o) =>
+      o.includes("Cell mouth") ||
+      o.includes("PGET of open cell")), tag);
+    assert.equal(entryRun(dir, tag, prog, pins), want, tag);
+    const aPath = join(dir, `${tag}-a64`);
+    writeFileSync(aPath, assembleElfAarch64(a.text));
+    chmodSync(aPath, 0o755);
+    const qemu = ["qemu-aarch64", "qemu-aarch64-static"]
+      .find((c) => have(c));
+    if (!qemu) {
+      t.skip("qemu-aarch64 not available; assembled only");
+      return;
+    }
+    const runA = spawnSync(qemu, [aPath], { encoding: "utf8" });
+    assert.equal(runA.status, 0, `${tag} a64 exit`);
+    assert.equal(runA.stdout, want, `${tag} a64`);
+  }
+  // == over a claim: the structural-agreement
+  // kernel's result seat closes Int and the witness
+  // branch stands typed; the DEQ helper itself
+  // still refuses on AArch64 by name (typed route),
+  // as a vessel DEQ does.
+  const deq = entrySrc(
+    "f: p? ((p == [40, 2]) ' 0) + 2\n" +
+    "main: say (f [40, 2])\n");
+  const dx = emitX64(deq.prog, deq.pins);
+  assert.ok(dx.productClaim.includes(
+    "f: DEQ [Int Int] == [Int Int]"));
+  assert.ok(!dx.open.some((o) =>
+    o.includes("DEQ consumes open cell")));
+  assert.deepEqual(dx.inferredEntry,
+    ["f: [[Int Int]] -> [Int] (call 0, apply 1)"]);
+  assert.equal(entryRun(dir, "deq-prod", deq.prog,
+    deq.pins), "42\n42\n");
+  assert.equal(a64Refusals(deq.prog, deq.pins), 1);
+});
+
+test("direct: product-claim-vocab declines stay named", () => {
+  const shapes: [string, string, string, string][] = [
+    // Maybe factor: it may drop, the collapse union
+    // (factor alone beside the product) has no seat.
+    ["maybe-factor",
+      "f: [x y]? x + y\n" +
+      "main: say (f [(10 / 0), 42])\n", "",
+      "product-claim-maybe-factor"],
+    // Dynamic position over heterogeneous factors:
+    // no one seat states what it lands on.
+    ["get-hetero",
+      "f: p? (p ' (1 + 0)) + 0\n" +
+      "main: say (f [[40 1], 1])\n",
+      "f [[40 1], 1] == 41\n",
+      "get-product-claim"],
+  ];
+  for (const [tag, sn, st, named] of shapes) {
+    const { prog, pins } = entrySrc(sn, st);
+    const x = emitX64(prog, pins);
+    assert.ok(x.open.some((o) => o.includes(named)),
+      `${tag}: ${x.open.join("; ")}`);
+  }
+  // A factor outside the vocabulary (UInt birth)
+  // declines the whole pin claim to the Cell mouth,
+  // named; the empty vessel birth reads exact-0.
+  const pinOf = (seat: string) => snirPinsFromSt([{
+    name: "f", seat, mouths: [], arity: 1, tests: [],
+    covered: true, branchesClosed: true,
+    conflicted: false, failingTest: false,
+    asserted: true, openReasons: [], sourceHash: "x",
+  }]);
+  const uint = pinOf("[UInt Int] -> Int");
+  assert.deepEqual(uint.pins.get("f")?.in, ["Cell"]);
+  assert.ok(uint.open.some((o) =>
+    o.includes("Cell mouth")));
+  const empty = pinOf("[] -> Int");
+  assert.deepEqual(empty.pins.get("f")?.in,
+    ["[Int ~Int]@=0"]);
+  assert.deepEqual(empty.open, []);
+});
+
+test("direct: product-claim-vocab through the --direct driver", (t) => {
+  const root = fileURLToPath(new URL("../../", import.meta.url));
+  const driver = join(root, "bin", "sign.mjs");
+  const dir = mkdtempSync(join(tmpdir(), "sign-prodclaim-driver-"));
+  writeFileSync(join(dir, "main.sn"),
+    "io@~\nf: [xs n]? ([+] xs) + n\n" +
+    "main: say (f [[40 1], 1])\n");
+  writeFileSync(join(dir, "main.st"),
+    "f [[40 1], 1] == 42\nf [[1 2], 3] == 6\n");
+  const progPath = join(dir, "prog");
+  const built = spawnSync("node",
+    [driver, "--direct", join(dir, "main.sn"), "-o", progPath],
+    { encoding: "utf8" });
+  assert.equal(built.status, 0, built.stderr);
+  assert.ok(!built.stderr.includes("Cell mouth"),
+    built.stderr);
+  assert.ok(!built.stderr.includes("PGET of open cell"),
+    built.stderr);
+  const run = spawnSync(progPath, [], { encoding: "utf8" });
+  assert.equal(run.status, 0);
+  assert.equal(run.stdout, "42\n42\n");
+  const aPath = join(dir, "prog-a64");
+  const builtA = spawnSync("node",
+    [driver, "--direct", "--target", "aarch64",
+     join(dir, "main.sn"), "-o", aPath],
+    { encoding: "utf8" });
+  assert.equal(builtA.status, 0, builtA.stderr);
+  assert.ok(!builtA.stderr.includes("aarch64:"),
+    builtA.stderr);
   const qemu = ["qemu-aarch64", "qemu-aarch64-static"]
     .find((c) => have(c));
   if (!qemu) {
