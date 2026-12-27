@@ -4267,7 +4267,8 @@ function annotate(
           // or plain row widens past it and is named.
           const covered = widenSeat(pin.in[j] as SeatX, got) ===
             pin.in[j];
-          if (pin.in[j] !== "Cell" && !covered &&
+          if (pin.in[j] !== "Cell" &&
+              pin.in[j] !== "Bottom" && !covered &&
               isMaybe(got) &&
               baseSeat(got) === baseSeat(pin.in[j] as SeatX)) {
             // pin-entry-maybe-call (named open, 区切り4b)
@@ -4281,7 +4282,8 @@ function annotate(
               `${where}: CALL ${String(arg)} ` +
               `pin-entry-maybe-call seat ${j} want ` +
               `${pin.in[j]} got ${got}, entry seat stands`);
-          } else if (pin.in[j] !== "Cell" && !covered &&
+          } else if (pin.in[j] !== "Cell" &&
+                     pin.in[j] !== "Bottom" && !covered &&
                      got !== "Bottom") {
             open.push(
               `${where}: CALL ${String(arg)} seat ${j} want ` +
@@ -5139,7 +5141,15 @@ function annotateProgram(
               () => "Bottom" as SeatX);
         for (const row of wiring.callCandidates.get(name) ?? []) {
           row.forEach((got, j) => {
-            if (got === "Bottom" || (pin && got === "Cell")) {
+            // A Cell candidate beside a pin seat does
+            // not refute the pin assert; at an
+            // unobserved (Bottom) pin mouth the pin
+            // asserts nothing, so the Cell candidate
+            // joins and the mouth rides Cell by name
+            // (unobserved-pin-seat).
+            if (got === "Bottom" ||
+                (pin && got === "Cell" &&
+                 pin.in[j] !== "Bottom")) {
               return;
             }
             joined[j] = widenSeat(joined[j] as SeatX, got);
@@ -5152,7 +5162,9 @@ function annotateProgram(
         // seat beside a pin does not refute the pin.
         for (const row of wiring.applyCandidates.get(name) ?? []) {
           row.forEach((got, j) => {
-            if (got === "Bottom" || (pin && got === "Cell")) {
+            if (got === "Bottom" ||
+                (pin && got === "Cell" &&
+                 pin.in[j] !== "Bottom")) {
               return;
             }
             joined[j] = widenSeat(joined[j] as SeatX, got);
@@ -5488,7 +5500,11 @@ function annotateProgram(
     const widenedPast = (
       base: SeatX[] | undefined, effective: SeatX[],
     ): boolean => base !== undefined && effective.some(
-      (s, j) => s !== base[j] &&
+      // An unobserved (Bottom) pin position claims
+      // nothing: the candidate join filling it is
+      // inference standing, not a widening past a
+      // pin assert (unobserved-pin-seat).
+      (s, j) => base[j] !== "Bottom" && s !== base[j] &&
         widenSeat(base[j] as SeatX, s) === s);
     const entryWidened = widenedPast(pin?.in, seat.entry);
     const outWidened = widenedPast(pin?.out, seat.out);
@@ -5529,7 +5545,8 @@ function annotateProgram(
           [];
         let deep = false;
         seat.entry.forEach((eff, mouth) => {
-          if (eff === pin.in[mouth]) return;
+          if (eff === pin.in[mouth] ||
+              pin.in[mouth] === "Bottom") return;
           const tags = guardTagsOf(pin.in[mouth] as SeatX);
           if (tags && eff === maybeSeat(pin.in[mouth] as SeatX)) {
             checks.push({ mouth, tags });

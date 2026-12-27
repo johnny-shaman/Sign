@@ -58,6 +58,8 @@ export interface StCompiledResult {
   readonly rows: readonly CompiledRow[];
   readonly emitOpen: readonly string[];
   readonly pinOpen: readonly string[];
+  readonly uintPinSeat: readonly string[];
+  readonly unobservedPinSeat: readonly string[];
   readonly prog: ForthProgram;
   readonly pins: Map<string, Pin>;
 }
@@ -67,7 +69,8 @@ const unwrap = (t: Tree): Tree =>
 
 export function runStCompiled(sn: string, st: string): StCompiledResult {
   const interp = runStTest(sn, st);
-  const { pins, open: pinOpen } = snirPinsFromSt(interp.pins);
+  const { pins, open: pinOpen, uintPinSeat,
+    unobservedPinSeat } = snirPinsFromSt(interp.pins);
   const lines = readProgram(st).rows.filter((r) => r.type === "line");
   const checks = interp.tests
     .map((t, i) => `stCheck${i} : (${t.text})`)
@@ -112,6 +115,8 @@ export function runStCompiled(sn: string, st: string): StCompiledResult {
     rows,
     emitOpen: emitted.open,
     pinOpen,
+    uintPinSeat,
+    unobservedPinSeat,
     prog: emitted.prog,
     pins,
   };

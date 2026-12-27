@@ -4068,9 +4068,9 @@ test("direct: product-claim-vocab declines stay named", () => {
     assert.ok(x.open.some((o) => o.includes(named)),
       `${tag}: ${x.open.join("; ")}`);
   }
-  // A factor outside the vocabulary (UInt birth)
-  // declines the whole pin claim to the Cell mouth,
-  // named; the empty vessel birth reads exact-0.
+  // A UInt factor reads at its Int magnitude seat
+  // (uint-pin-seat), the ring reading named in open;
+  // the empty vessel birth reads exact-0.
   const pinOf = (seat: string) => snirPinsFromSt([{
     name: "f", seat, mouths: [], arity: 1, tests: [],
     covered: true, branchesClosed: true,
@@ -4078,8 +4078,10 @@ test("direct: product-claim-vocab declines stay named", () => {
     asserted: true, openReasons: [], sourceHash: "x",
   }]);
   const uint = pinOf("[UInt Int] -> Int");
-  assert.deepEqual(uint.pins.get("f")?.in, ["Cell"]);
+  assert.deepEqual(uint.pins.get("f")?.in, ["[Int Int]"]);
   assert.ok(uint.open.some((o) =>
+    o.includes("uint-pin-seat-ring")));
+  assert.ok(!uint.open.some((o) =>
     o.includes("Cell mouth")));
   const empty = pinOf("[] -> Int");
   assert.deepEqual(empty.pins.get("f")?.in,
@@ -4481,4 +4483,200 @@ test("direct: escape-claim through the --direct driver", (t) => {
   const runA = spawnSync(qemu, [aPath], { encoding: "utf8" });
   assert.equal(runA.status, 0);
   assert.equal(runA.stdout, "42\n42\n");
+});
+
+// uint-pin-seat / unobserved-pin-seat: the last pin
+// positions outside the seat vocabulary. A UInt
+// position (the control integer, a 0r/0b bit-word)
+// reads at the Int magnitude seat SNIR already
+// carries its literal at, so wLo/wHi-shaped word
+// accumulation stands typed; the ring reading the
+// magnitude seat does not claim (unsigned
+// order/div/mod/shift past 2^63, birth-sensitive
+// == and printing, wrap magnitude) stays named
+// uint-pin-seat-ring in the pin ledger. A bare ?
+// position (a proposition argument whose birth
+// observation did not state) claims nothing and
+// rides as Bottom: the candidate join fills the
+// mouth where the sites determine it, and a Cell
+// candidate lands on Cell by name.
+test("direct: uint-pin-seat fires, values agree", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "sign-uintpin-"));
+  const shapes: [string, string, string, number,
+    number, number, string][] = [
+    ["uint-add",
+      "f: x? x + 1\nmain: say (f 0r29)\n",
+      "f 0r29 == 0r2A\n", 2, 5, 0, "42\n42\n"],
+    // Word accumulation, the bundle shape: the
+    // % 2^32 answer is the same under the ring and
+    // magnitude readings, and the MOD stands typed.
+    ["uint-wlo",
+      "f: lo base d? (lo * base + d) % 4294967296\n" +
+      "main: say (f 0rFFFFFFFF 16 0b1111)\n",
+      "f 0r5 16 0b1 == 0r51\n" +
+      "f 0rFFFFFFFF 16 0b1111 == 0rFFFFFFFF\n",
+      4, 5, 0, "4294967295\n4294967295\n"],
+    ["uint-whi",
+      "f: hi lo base d? (hi * base + " +
+      "(lo * base + d) / 4294967296) % 4294967296\n" +
+      "main: say (f 0r0 0rFFFFFFFF 16 0b1111)\n",
+      "f 0r0 0rFFFFFFFF 16 0b1111 == 0rF\n" +
+      "f 0r1 0r0 16 0b0 == 0r10\n",
+      7, 5, 0, "15\n15\n"],
+    // = is magnitude equality across the birth:
+    // the witness branch stands typed.
+    ["uint-eq-mag",
+      "f: x? (x = 42) & 7 | 9\n" +
+      "main: say (f 0r2A)\n",
+      "f 0r2A == 7\nf 0r1 == 9\n",
+      11, 9, 0, "7\n7\n"],
+  ];
+  for (const [tag, sn, st, typed, cell, refusals,
+    want] of shapes) {
+    const { prog, pins } = entrySrc(sn, st);
+    const x = emitX64(prog, pins);
+    assert.equal(x.typedWords, typed, `${tag} typed`);
+    assert.equal(x.cellWords, cell, `${tag} cell`);
+    assert.equal(a64Refusals(prog, pins), refusals, tag);
+    assert.ok(!x.open.some((o) =>
+      o.includes("consumes open cell") ||
+      o.includes("cell-join")), `${tag}: ${x.open}`);
+    assert.equal(entryRun(dir, tag, prog, pins), want, tag);
+    const a = emitAarch64(prog, pins);
+    const aPath = join(dir, `${tag}-a64`);
+    writeFileSync(aPath, assembleElfAarch64(a.text));
+    chmodSync(aPath, 0o755);
+    const qemu = ["qemu-aarch64", "qemu-aarch64-static"]
+      .find((c) => have(c));
+    if (!qemu) {
+      t.skip("qemu-aarch64 not available; assembled only");
+      return;
+    }
+    const runA = spawnSync(qemu, [aPath],
+      { encoding: "utf8" });
+    assert.equal(runA.status, 0, `${tag} a64 exit`);
+    assert.equal(runA.stdout, want, `${tag} a64`);
+  }
+});
+
+test("direct: uint/unobserved pin seat reading and declines", () => {
+  const pinOf = (seat: string) => snirPinsFromSt([{
+    name: "f", seat, mouths: [], arity: 1, tests: [],
+    covered: true, branchesClosed: true,
+    conflicted: false, failingTest: false,
+    asserted: true, openReasons: [], sourceHash: "x",
+  }]);
+  // UInt positions read Int, recursively through
+  // factor, element and maybe spellings; the ring
+  // reading is named once per definition.
+  const uint = pinOf("UInt -> Int -> UInt -> UInt");
+  assert.deepEqual(uint.pins.get("f"),
+    { in: ["Int", "Int", "Int"], out: ["Int"] });
+  assert.deepEqual(uint.uintPinSeat,
+    ["f: UInt -> Int -> UInt -> UInt " +
+     "read at Int magnitude seat"]);
+  assert.equal(uint.open.filter((o) =>
+    o.includes("uint-pin-seat-ring")).length, 1);
+  assert.ok(!uint.open.some((o) =>
+    o.includes("Cell mouth")));
+  assert.deepEqual(pinOf("[UInt ~UInt] -> UInt")
+    .pins.get("f")?.in, ["[Int ~Int]"]);
+  assert.deepEqual(pinOf("Maybe<UInt> -> Int")
+    .pins.get("f")?.in, ["MaybeInt"]);
+  assert.deepEqual(pinOf("Struct{ok:UInt} -> Int")
+    .pins.get("f")?.in, ["Struct{ok:Int}"]);
+  // A bare ? claims nothing: Bottom, recorded, no
+  // Cell mouth and no ring open. A nested ? declines
+  // the whole claim to the Cell mouth, named.
+  const unobs = pinOf("? -> Int");
+  assert.deepEqual(unobs.pins.get("f"),
+    { in: ["Bottom"], out: ["Int"] });
+  assert.deepEqual(unobs.open, []);
+  assert.equal(unobs.unobservedPinSeat.length, 1);
+  for (const seat of ["[? Int] -> Int",
+    "[? ~?] -> Int", "Maybe<?> -> Int",
+    "Struct{ok:?} -> Int"]) {
+    const declined = pinOf(seat);
+    assert.deepEqual(declined.pins.get("f")?.in,
+      ["Cell"], seat);
+    assert.ok(declined.open.some((o) =>
+      o.includes("Cell mouth")), seat);
+  }
+  // The candidate join fills an unobserved mouth:
+  // the vessel candidate stands, no cell-join, and
+  // filling a no-claim position is not a widening
+  // past the pin.
+  const dir = mkdtempSync(join(tmpdir(), "sign-unobs-"));
+  const q = entrySrc(
+    "vals: [40 2]\nf: [~xs]? [+] xs\n" +
+    "main: say (f [40 2])\n", "f vals == 42\n");
+  const qx = emitX64(q.prog, q.pins);
+  assert.ok(!qx.open.some((o) =>
+    o.includes("cell-join") ||
+    o.includes("pin-entry-widened")), qx.open.join("; "));
+  assert.equal(entryRun(dir, "q-vessel", q.prog,
+    q.pins), "42\n42\n");
+  // Candidates that disagree in kind at an
+  // unobserved mouth join to Cell by name: the pin
+  // asserts nothing there, so no candidate is
+  // ignored beside it and no seat is guessed.
+  const cellCand: ForthProgram = {
+    defs: new Map([
+      ["f", [["PICK", 0], ["LIT", 1], ["ADD"],
+        ["SLIDE", 1], ["RET"]]],
+    ]),
+    fns: new Map([["f",
+      { arity: 1, captures: 0, kind: "plain" }]]),
+    words: [
+      ["LIT", 40], ["CALL", "f"], ["DROP"],
+      ["CLIT", 97], ["CALL", "f"], ["EMIT"], ["DROP"],
+      ["LIT", 0], ["HALT"],
+    ],
+  };
+  const cellPins = new Map<string, Pin>(
+    [["f", { in: ["Bottom"], out: ["Int"] }]]);
+  const cx = emitX64(cellCand, cellPins);
+  assert.ok(cx.open.some((o) =>
+    o.includes("def f entry-inference-cell-join")),
+    cx.open.join("; "));
+});
+
+test("direct: uint-pin-seat through the --direct driver", (t) => {
+  const root = fileURLToPath(new URL("../../", import.meta.url));
+  const driver = join(root, "bin", "sign.mjs");
+  const dir = mkdtempSync(join(tmpdir(), "sign-uintpin-driver-"));
+  writeFileSync(join(dir, "main.sn"),
+    "io@~\nf: lo base d? (lo * base + d) % 4294967296\n" +
+    "main: say (f 0rFFFFFFFF 16 0b1111)\n");
+  writeFileSync(join(dir, "main.st"),
+    "f 0r5 16 0b1 == 0r51\n" +
+    "f 0rFFFFFFFF 16 0b1111 == 0rFFFFFFFF\n");
+  const progPath = join(dir, "prog");
+  const built = spawnSync("node",
+    [driver, "--direct", join(dir, "main.sn"),
+     "-o", progPath], { encoding: "utf8" });
+  assert.equal(built.status, 0, built.stderr);
+  assert.ok(!built.stderr.includes("Cell mouth"),
+    built.stderr);
+  const run = spawnSync(progPath, [], { encoding: "utf8" });
+  assert.equal(run.status, 0);
+  assert.equal(run.stdout, "4294967295\n4294967295\n");
+  const aPath = join(dir, "prog-a64");
+  const builtA = spawnSync("node",
+    [driver, "--direct", "--target", "aarch64",
+     join(dir, "main.sn"), "-o", aPath],
+    { encoding: "utf8" });
+  assert.equal(builtA.status, 0, builtA.stderr);
+  assert.ok(!builtA.stderr.includes("aarch64:"),
+    builtA.stderr);
+  const qemu = ["qemu-aarch64", "qemu-aarch64-static"]
+    .find((c) => have(c));
+  if (!qemu) {
+    t.skip("qemu-aarch64 not available; assembled only");
+    return;
+  }
+  const runA = spawnSync(qemu, [aPath],
+    { encoding: "utf8" });
+  assert.equal(runA.status, 0);
+  assert.equal(runA.stdout, "4294967295\n4294967295\n");
 });

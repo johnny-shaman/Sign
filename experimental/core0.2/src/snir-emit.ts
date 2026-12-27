@@ -1904,13 +1904,72 @@ function seatOf(text: string): SeatX {
   const t = text.trim();
   if (t === "Int" || t === "Float" || t === "Char" || t === "Str" ||
       t === "Struct" || t === "Range" || t === "Place") return t;
+  // UInt pin seat (uint-pin-seat): a UInt is the
+  // control integer, a bit-word born of 0r/0b whose
+  // sign is the reader's decision. SNIR already
+  // carries its literal as an Int cell at its
+  // magnitude (past the safe range it declines by
+  // name at emission, never rounding), and the
+  // compiled arithmetic on that cell is the wrapping
+  // i64 payload operation, bit-equal to the ring for
+  // +,-,* and negation. The pin seat therefore reads
+  // at the Int magnitude seat, recursively: a UInt
+  // factor, element or maybe side stands where an
+  // Int factor stands. What this reading does not
+  // claim stays named in the pin ledger
+  // (uint-pin-seat-ring, in snirPinsFromSt): the
+  // unsigned order/div/mod/shift reading at a
+  // payload past 2^63, the birth-sensitive == and
+  // printing, and the wrap magnitude past the word
+  // are the ring reading, not the magnitude seat.
+  // Measured on the bundles, the UInt positions are
+  // wLo/wHi's word accumulation, whose candidates
+  // stand Int and whose % 2^32 answer is the same
+  // under either reading; a UInt seat vocabulary of
+  // its own would join those Int candidates to Cell
+  // and close nothing.
+  if (t === "UInt") return "Int";
+  // Unobserved pin seat (unobserved-pin-seat): a
+  // bare ? is a proposition argument whose birth
+  // observation did not state (a name, a call, a
+  // construct with a non-literal item). It claims
+  // nothing, so it reads as Bottom, the no-claim
+  // seat entry inference already starts from: the
+  // candidate join fills the mouth where the sites
+  // determine it, and a Cell candidate or a kind
+  // conflict lands on Cell under the entry
+  // inference names, never a guessed seat. A ?
+  // nested in a claim (a factor, an element, a
+  // maybe side) is not a bare mouth and declines
+  // the whole claim to the Cell mouth below, as
+  // before.
+  if (t === "?") return "Bottom";
   // Name seat claim in pin vocabulary (name-as-seat-
   // claim): a pin library stating `Struct{ok:Int}`
   // asserts the tag field seat the plain Struct pin
   // drops at the entry join (name-seat-claim-pin).
   // Observed pins state plain Struct today; the
   // vocabulary reads the claim where it is stated.
-  if (/^(Maybe)?Struct\{[^}]*\}$/u.test(t)) return t as SeatX;
+  if (/^(Maybe)?Struct\{[^}]*\}$/u.test(t)) {
+    // A UInt field reads at its Int magnitude seat
+    // and a ? field declines the claim whole
+    // (uint-pin-seat / unobserved-pin-seat above);
+    // every other field seat stands as written.
+    if (!/\bUInt\b|\?/u.test(t)) return t as SeatX;
+    const maybe = t.startsWith("MaybeStruct{");
+    const body = t.slice(maybe ? 12 : 7, -1);
+    const fields: string[] = [];
+    for (const part of body.split(",")) {
+      const cut = part.indexOf(":");
+      if (cut <= 0) return "Cell";
+      const seat = seatOf(part.slice(cut + 1));
+      if (seat === "Cell" || seat === "Bottom") {
+        return "Cell";
+      }
+      fields.push(`${part.slice(0, cut)}:${seat}`);
+    }
+    return `${maybe ? "MaybeStruct" : "Struct"}{${fields.join(",")}}` as SeatX;
+  }
   if (t === "Addr") return "Place"; // pin seat name for a place
   if (t === "Void" || t === "!_") return "Void";
   // The empty vessel birth `[]` is the exact-0 vessel
@@ -1926,7 +1985,8 @@ function seatOf(text: string): SeatX {
   // the maybe seat of its present claim.
   if (t.startsWith("Maybe<") && t.endsWith(">")) {
     const inner = seatOf(t.slice(6, -1));
-    return inner === "Cell" ? "Cell"
+    return inner === "Cell" || inner === "Bottom" ? "Cell"
+      : inner === "Int" ? "MaybeInt"
       : `Maybe<${inner}>` as SeatX;
   }
   // Length seat in pin vocabulary (snir-pin-length-seat,
@@ -1976,16 +2036,18 @@ function seatOf(text: string): SeatX {
   // bound kept where [[Int]] dropped it) in the
   // literal's birth spelling; the seat vocabulary
   // now reads the same spelling, recursively. A
-  // factor/element outside the vocabulary (UInt, ?,
-  // a place) declines the whole claim to the Cell
-  // mouth, named by the caller -- observation
-  // stated a shape the claim cannot carry, never a
-  // guessed factor row.
+  // UInt factor/element reads at its Int magnitude
+  // seat (uint-pin-seat above); a factor/element
+  // outside the vocabulary (a nested ?, a place)
+  // declines the whole claim to the Cell mouth,
+  // named by the caller -- observation stated a
+  // shape the claim cannot carry, never a guessed
+  // factor row.
   if (t.startsWith("[") && t.endsWith("]")) {
     const parts = splitTopSpaces(t.slice(1, -1));
     const claimable = (s: SeatX): boolean =>
       s !== "Cell" && s !== "Void" && s !== "Place" &&
-      !s.startsWith("Maybe");
+      s !== "Bottom" && !s.startsWith("Maybe");
     if (parts.length === 2 &&
         parts[1] === `~${parts[0]}`) {
       const elem = seatOf(parts[0] as string);
@@ -2026,9 +2088,13 @@ function seatOf(text: string): SeatX {
 export function snirPinsFromSt(pins: readonly StPin[]): {
   pins: Map<string, Pin>;
   open: string[];
+  uintPinSeat: string[];
+  unobservedPinSeat: string[];
 } {
   const out = new Map<string, Pin>();
   const open: string[] = [];
+  const uintPinSeat: string[] = [];
+  const unobservedPinSeat: string[] = [];
   for (const pin of pins) {
     if (!pin.covered || !pin.branchesClosed || pin.conflicted || pin.failingTest) {
       open.push(`${pin.name}: pin not closed (${pin.openReasons.join("; ") || "open"})`);
@@ -2044,7 +2110,34 @@ export function snirPinsFromSt(pins: readonly StPin[]): {
     if (inSeats.includes("Cell") || outSeat === "Cell") {
       open.push(`${pin.name}: seat ${pin.seat} carried as Cell mouth (outside typed vocabulary)`);
     }
+    // Firing records (uint-pin-seat /
+    // unobserved-pin-seat): the positions observation
+    // stated as UInt read at the Int magnitude seat,
+    // and the bare ? positions claim nothing and
+    // ride as Bottom for the candidate join. The
+    // ring reading the magnitude seat does not claim
+    // stands named in open, one entry per definition:
+    // unsigned order/div/mod/shift past 2^63, the
+    // birth-sensitive == and printing, and the wrap
+    // magnitude are where the interpreter's UInt and
+    // the compiled Int cell part, and no typed seat
+    // here closes them.
+    if (/\bUInt\b/u.test(pin.seat)) {
+      uintPinSeat.push(
+        `${pin.name}: ${pin.seat} read at Int magnitude seat`);
+      open.push(
+        `${pin.name}: uint-pin-seat-ring, seat ${pin.seat} ` +
+        `read at the Int magnitude seat; the ring reading ` +
+        `(unsigned order/div/mod/shift past 2^63, ` +
+        `birth-sensitive == and printing, wrap magnitude) ` +
+        `stays open`);
+    }
+    if (parts.includes("?")) {
+      unobservedPinSeat.push(
+        `${pin.name}: ${pin.seat} unobserved position ` +
+        `claims nothing, candidate join fills the mouth`);
+    }
     out.set(pin.name, { in: inSeats as SeatX[], out: [outSeat] });
   }
-  return { pins: out, open };
+  return { pins: out, open, uintPinSeat, unobservedPinSeat };
 }
