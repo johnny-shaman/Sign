@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync, mkdtempSync, readFileSync, statSync, writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -119,7 +121,16 @@ test("codegen-direct: pins type the seat, open seat rides as Cell", () => {
   const x = emitX64(prog, pins);
   assert.ok(x.typedWords > 0, "pinned words on typed path");
   assert.ok(x.cellWords > 0, "survival ADD on Cell path");
-  assert.deepEqual(x.open, []);
+  // h feeds HEAD's Maybe<[Int ~Int]> into f's present
+  // pin mouth twice: pin-entry-maybe-call names that
+  // boundary (区切り4b) instead of passing it silently;
+  // the entry seat itself widens in 4e, not here.
+  assert.deepEqual(x.open, [
+    "h: CALL f pin-entry-maybe-call seat 0 want " +
+      "[Int ~Int] got Maybe<[Int ~Int]>, entry seat stands",
+    "h: CALL f pin-entry-maybe-call seat 0 want " +
+      "[Int ~Int] got Maybe<[Int ~Int]>, entry seat stands",
+  ]);
   // Without pins the same stream names its open seats instead
   // of silently asserting them.
   const open = emitX64(prog, new Map());
@@ -149,13 +160,19 @@ test("codegen-direct: x64 direct and LLVM agree on values", (t) => {
 test("codegen-direct: lowering table covers the whole word set", () => {
   assert.deepEqual(Object.keys(SNIR_LOWERING).sort(),
     [...SNIR_WORD_NAMES].sort());
-  // DIV/MOD are Cell-only today; ADD is typed-or-cell.
-  // The table names that instead of implying it.
+  // DIV/MOD/NEG/XORVAL are typed-or-cell since
+  // snir-typed-divmod-neg-xorval (区切り4b): Int seats
+  // inline on the direct targets, the Cell helper
+  // stands as fallback on every target, so unlike ADD
+  // no seat of theirs refuses on AArch64.
   assert.deepEqual(SNIR_LOWERING['DIV'], {
-    x64: "cell", llvm: "cell", aarch64: "cell",
+    x64: "typed-or-cell", llvm: "typed-or-cell",
+    aarch64: "typed-or-cell",
     riscv64: "named-open", wasm: "named-open",
   });
   assert.deepEqual(SNIR_LOWERING['MOD'], SNIR_LOWERING['DIV']);
+  assert.deepEqual(SNIR_LOWERING['NEG'], SNIR_LOWERING['DIV']);
+  assert.deepEqual(SNIR_LOWERING['XORVAL'], SNIR_LOWERING['DIV']);
   // AArch64 first bundle: ADD lowers on the typed Int
   // path only; its Cell seat stays named-open there.
   assert.deepEqual(SNIR_LOWERING['ADD'], {
@@ -220,7 +237,9 @@ test("codegen-direct: lowering table covers the whole word set", () => {
   // Cell helpers (FOLDOP's row is its Cell fallback;
   // snir-typed-foldop-int lowers its [Int ~Int] +,-,*
   // seat typed-or-cell on the direct targets, Cell on
-  // LLVM), and each word's main stream on both
+  // LLVM; DIV/MOD/NEG/XORVAL rows are their Cell-seat
+  // fallback since 区切り4b typed their Int seats), and
+  // each word's main stream on both
   // x64 and LLVM really calls the named helper (sliced
   // before the runtime bodies, so the definition alone
   // cannot satisfy this). The arena bundle (4 words),
@@ -243,12 +262,16 @@ test("codegen-direct: lowering table covers the whole word set", () => {
   assert.deepEqual(Object.fromEntries(bundles), {
     arena: 4, seq: 6, range: 7, arith: 4, fn: 12, io: 2,
   });
+  const typedOrCell = new Set(
+    ["FOLDOP", "DIV", "MOD", "NEG", "XORVAL"]);
   for (const op of cell35) {
     const rel = SNIR_CELL_RELATION[op] as
       (typeof SNIR_CELL_RELATION)[string];
     assert.equal(SNIR_LOWERING[op]?.x64,
-      op === "FOLDOP" ? "typed-or-cell" : "cell", op);
-    assert.equal(SNIR_LOWERING[op]?.llvm, "cell", op);
+      typedOrCell.has(op) ? "typed-or-cell" : "cell", op);
+    assert.equal(SNIR_LOWERING[op]?.llvm,
+      op === "FOLDOP" ? "cell"
+        : typedOrCell.has(op) ? "typed-or-cell" : "cell", op);
     const p: ForthProgram = {
       defs, words: [operand(op), ["LIT", 0], ["HALT"]],
     };
@@ -266,7 +289,7 @@ test("codegen-direct: lowering table covers the whole word set", () => {
       // Landed: AArch64 main calls the same helper and
       // carries no refusal for the word.
       assert.equal(SNIR_LOWERING[op]?.aarch64,
-        op === "FOLDOP" ? "typed-or-cell" : "cell", op);
+        typedOrCell.has(op) ? "typed-or-cell" : "cell", op);
       const a = emitAarch64(p, new Map());
       assert.ok(a.text.includes(`bl ${rel.helper}`),
         `${op}: aarch64 main calls ${rel.helper}`);
@@ -801,18 +824,36 @@ test("codegen-direct: aarch64 first bundle runs fib, refuses Cell seat by name",
   assert.ok(!rangeOnly.includes("head_cell:"));
   assert.ok(!rangeOnly.includes("get_cell:"));
   assert.ok(!rangeOnly.includes("rest_cell:"));
+  // 区切り4b: a typed Int DIV/NEG/XORVAL is inline, so
+  // no helper body stands; a Float seat keeps the
+  // fallback body (and answers through it, no refusal).
   const arithOnly = emitAarch64({ defs: new Map(), words: [
     ["LIT", 7], ["LIT", 2], ["DIV"], ["HALT"]] },
     new Map()).text;
-  assert.ok(arithOnly.includes("arith_cell:"));
+  assert.ok(!arithOnly.includes("arith_cell:"));
   assert.ok(!arithOnly.includes("neg_cell:"));
   assert.ok(!arithOnly.includes("xorval_cell:"));
   assert.ok(!arithOnly.includes("alloc:"));
+  const arithCellSeat = emitAarch64({ defs: new Map(), words: [
+    ["FLIT", 7], ["FLIT", 2], ["DIV"], ["HALT"]] },
+    new Map()).text;
+  assert.ok(arithCellSeat.includes("arith_cell:"));
   const negOnly = emitAarch64({ defs: new Map(), words: [
     ["LIT", 7], ["NEG"], ["HALT"]] }, new Map()).text;
-  assert.ok(negOnly.includes("neg_cell:"));
+  assert.ok(!negOnly.includes("neg_cell:"));
   assert.ok(!negOnly.includes("arith_cell:"));
   assert.ok(!negOnly.includes("alloc:"));
+  const negCellSeat = emitAarch64({ defs: new Map(), words: [
+    ["FLIT", 7], ["NEG"], ["HALT"]] }, new Map()).text;
+  assert.ok(negCellSeat.includes("neg_cell:"));
+  const xorOnly = emitAarch64({ defs: new Map(), words: [
+    ["LIT", 7], ["VOID"], ["XORVAL"], ["HALT"]] },
+    new Map()).text;
+  assert.ok(!xorOnly.includes("xorval_cell:"));
+  const xorCellSeat = emitAarch64({ defs: new Map(), words: [
+    ["FLIT", 7], ["LIT", 1], ["XORVAL"], ["HALT"]] },
+    new Map()).text;
+  assert.ok(xorCellSeat.includes("xorval_cell:"));
   const foldOnly = emitAarch64({ defs: new Map(), words: [
     ["LIT", 1], ["LIT", 2], ["LIST", 2],
     ["FOLDOP", 0], ["HALT"]] }, new Map()).text;
@@ -1250,9 +1291,10 @@ test("direct: snir-typed-foldop-int through the --direct driver", () => {
 // beside a present Int answers Int, so the downstream
 // present check the seat already carries drops out.
 // Declines stay named: maybe Float/Char arithmetic and
-// struct/range projections ride Cell by name, and
-// DIV/MOD stay Cell (4b) without this slice widening
-// their result-seat root.
+// struct/range projections ride Cell by name. (DIV/MOD
+// stayed Cell in this slice; 区切り4b typed them and
+// corrected their result seat -- its firing pins are
+// below, where the div-cell/div-zero shapes moved.)
 const maybeLit = (n: number): Word => ["LIT", n];
 const maybeList = (...xs: number[]): Word[] =>
   [...xs.map(maybeLit), ["LIST", xs.length]];
@@ -1502,16 +1544,6 @@ test("direct: snir-maybe-int-arith declines stay named", () => {
       { defs: new Map(), words: [...struct([1, 41]),
         ["PGET", 1], maybeLit(1), ["ADD"], ...maybePrint] },
       new Map(), "pget-struct-field-seat", "42\n"],
-    // DIV/MOD stay Cell in 4a (4b owns their typed form
-    // and result seat); the value reading stands.
-    ["div-cell",
-      { defs: new Map(), words: [maybeLit(7), maybeLit(2),
-        ["DIV"], maybeLit(1), ["ADD"], ...maybePrint] },
-      new Map(), "", "4\n"],
-    ["div-zero",
-      { defs: new Map(), words: [maybeLit(7), maybeLit(0),
-        ["DIV"], ...maybePresentPrint] },
-      new Map(), "", "0\n"],
   ];
   const dir = mkdtempSync(join(tmpdir(), "sign-maybe-decline-"));
   for (const [tag, prog, pins, named, want] of cases) {
@@ -1578,4 +1610,503 @@ test("direct: snir-maybe-int-arith through the --direct driver", (t) => {
     { input: "abcd", encoding: "utf8" });
   assert.equal(runA.status, 0);
   assert.equal(runA.stdout, "7\n");
+});
+
+// snir-typed-divmod-neg-xorval (区切り4b, 2026-12-27):
+// the result seat is corrected first -- DIV/MOD answer
+// MaybeInt always, Float arithmetic MaybeFloat, Char
+// ADD/SUB MaybeChar -- so a !_ result (divisor zero,
+// INT_MIN/-1, non-finite Float, past-the-end Char) can
+// no longer ride a present seat into downstream typed
+// arithmetic that trusts the payload: (10/0)*5 answered
+// 0 with no open before this slice, oracle 5. On the
+// corrected seats DIV/MOD/NEG type on Int/MaybeInt and
+// XORVAL on Int/MaybeInt/Void, inline on both direct
+// targets, with every present check the seat does not
+// carry standing (tag read per MaybeInt side, divisor
+// zero, INT_MIN/-1 branched around the trap; MOD there
+// answers 0 present). Float/Char/Fn mixes decline by
+// name to the Cell helpers, and a Maybe seat at a
+// present pin mouth is named pin-entry-maybe-call (the
+// entry seat itself widens in 4e, not here).
+const intMinWords: Word[] =
+  [maybeLit(1073741824), ["DUP"], ["MUL"], maybeLit(-8), ["MUL"]];
+const headEmpty: Word[] = [["NIL"], ["HEAD"]];
+const headOf = (n: number): Word[] => [...maybeList(n), ["HEAD"]];
+// [tag, main words, defs, pins, typedDivmodNegXorval
+// sites, maybeIntArith sites, stdout, named opens]
+const divmodCases: [string, Word[], [string, Word[]][],
+  Map<string, Pin>, string[], string[], string, string[]][] = [
+  // Moved from the 4a declines: DIV types now, and the
+  // downstream ADD reads its MaybeInt seat typed.
+  ["div-present-add",
+    [maybeLit(7), maybeLit(2), ["DIV"], maybeLit(1), ["ADD"],
+     ...maybePrint],
+    [], new Map(), ["main"], ["main"], "4\n", []],
+  ["div-zero-present",
+    [maybeLit(7), maybeLit(0), ["DIV"], ...maybePresentPrint],
+    [], new Map(), ["main"], [], "0\n", []],
+  // The silent-wrong shapes, oracle values.
+  ["div0-mul",
+    [maybeLit(10), maybeLit(0), ["DIV"], maybeLit(5), ["MUL"],
+     ...maybePrint],
+    [], new Map(), ["main"], ["main"], "5\n", []],
+  ["mod0-mul",
+    [maybeLit(10), maybeLit(0), ["MOD"], maybeLit(5), ["MUL"],
+     ...maybePrint],
+    [], new Map(), ["main"], ["main"], "5\n", []],
+  // INT_MIN by doubling (an LIT straight write rounds
+  // through JS number String on the x64 route).
+  ["intmin-div-mul",
+    [...intMinWords, maybeLit(-1), ["DIV"], maybeLit(5),
+     ["MUL"], ...maybePrint],
+    [], new Map(), ["main"], ["main"], "5\n", []],
+  ["intmin-mod-mul",
+    [...intMinWords, maybeLit(-1), ["MOD"], maybeLit(5),
+     ["MUL"], ...maybePrint],
+    [], new Map(), ["main"], ["main"], "0\n", []],
+  ["intmin-mod-present",
+    [...intMinWords, maybeLit(-1), ["MOD"],
+     ...maybePresentPrint],
+    [], new Map(), ["main"], [], "1\n", []],
+  ["div0-lt-present",
+    [maybeLit(10), maybeLit(0), ["DIV"], maybeLit(5), ["LT"],
+     ...maybePresentPrint],
+    [], new Map(), ["main"], ["main"], "0\n", []],
+  ["div0-jz",
+    [maybeLit(10), maybeLit(0), ["DIV"], ["JZ", 6],
+     maybeLit(1), ["JMP", 7], maybeLit(2), ...maybePrint],
+    [], new Map(), ["main"], ["main"], "1\n", []],
+  ["div0-div",
+    [maybeLit(10), maybeLit(0), ["DIV"], maybeLit(2), ["DIV"],
+     ...maybePrint],
+    [], new Map(), ["main", "main"], [], "2\n", []],
+  ["divmod-present",
+    [maybeLit(17), ["DUP"], maybeLit(2), ["DIV"], ["SWAP"],
+     maybeLit(3), ["MOD"], ["ADD"], ...maybePrint],
+    [], new Map(), ["main", "main"], ["main"], "10\n", []],
+  // Maybe sides: the survival select stands inline.
+  ["div-maybe-a",
+    [...headEmpty, maybeLit(2), ["DIV"], maybeLit(5), ["ADD"],
+     ...maybePrint],
+    [], new Map(), ["main"], ["main"], "7\n", []],
+  ["div-maybe-b",
+    [maybeLit(10), ...headEmpty, ["DIV"], maybeLit(5),
+     ["ADD"], ...maybePrint],
+    [], new Map(), ["main"], ["main"], "15\n", []],
+  ["div-maybe-ab-void",
+    [...headEmpty, ...headEmpty, ["DIV"], ...maybePresentPrint],
+    [], new Map(), ["main"], [], "0\n", []],
+  // Truncation and remainder signs, as arith_cell.
+  ["div-neg-sign",
+    [maybeLit(-7), maybeLit(2), ["DIV"], maybeLit(10), ["ADD"],
+     ...maybePrint],
+    [], new Map(), ["main"], ["main"], "7\n", []],
+  ["div-neg-divisor",
+    [maybeLit(7), maybeLit(-2), ["DIV"], maybeLit(10), ["ADD"],
+     ...maybePrint],
+    [], new Map(), ["main"], ["main"], "7\n", []],
+  ["mod-neg-sign",
+    [maybeLit(-7), maybeLit(2), ["MOD"], maybeLit(10), ["ADD"],
+     ...maybePrint],
+    [], new Map(), ["main"], ["main"], "9\n", []],
+  ["mod-neg-divisor",
+    [maybeLit(7), maybeLit(-2), ["MOD"], ...maybePrint],
+    [], new Map(), ["main"], [], "1\n", []],
+  // A MaybeInt element no longer seats the vessel as
+  // [Int ~Int], so the fold declines to its Cell helper
+  // by name and answers the survival value.
+  ["div-list-foldmul",
+    [maybeLit(10), maybeLit(0), ["DIV"], maybeLit(5),
+     ["LIST", 2], ["FOLDOP", 2], ...maybePrint],
+    [], new Map(), ["main"], [], "5\n",
+    ["FOLDOP of open cell"]],
+  // NEG: present, maybe both ways, and the SNIR wrapping
+  // reading at INT_MIN (the oracle answers !_ there; the
+  // seat is sound for the SNIR meaning neg_cell carries).
+  ["neg-pin",
+    [maybeLit(41), ["CALL", "f"], ...maybePrint],
+    [["f", [["NEG"], ["RET"]]]],
+    new Map<string, Pin>([["f", { in: ["Int"], out: ["Int"] }]]),
+    ["f"], [], "-41\n", []],
+  ["neg-present",
+    [maybeLit(-7), ["NEG"], ...maybePrint],
+    [], new Map(), ["main"], [], "7\n", []],
+  ["neg-maybe-empty",
+    [...headEmpty, ["NEG"], maybeLit(5), ["ADD"], ...maybePrint],
+    [], new Map(), ["main"], ["main"], "5\n", []],
+  ["neg-maybe-present",
+    [...headOf(7), ["NEG"], maybeLit(10), ["ADD"], ...maybePrint],
+    [], new Map(), ["main"], ["main"], "3\n", []],
+  ["neg-intmin-wrapping",
+    [...intMinWords, ["NEG"], ...maybePrint],
+    [], new Map(), ["main"], [], "-9223372036854775808\n", []],
+  // XORVAL seat table: Int/Int and Void/Void fold to
+  // Void, a Void side leaves the other standing, a
+  // MaybeInt side answers MaybeInt for the downstream
+  // typed ADD to read by tag.
+  ["xor-int-int",
+    [maybeLit(3), maybeLit(4), ["XORVAL"], ...maybePresentPrint],
+    [], new Map(), ["main"], [], "0\n", []],
+  ["xor-void-int",
+    [["VOID"], maybeLit(4), ["XORVAL"], ...maybePrint],
+    [], new Map(), ["main"], [], "4\n", []],
+  ["xor-int-void",
+    [maybeLit(3), ["VOID"], ["XORVAL"], ...maybePrint],
+    [], new Map(), ["main"], [], "3\n", []],
+  ["xor-void-void",
+    [["VOID"], ["VOID"], ["XORVAL"], ...maybePresentPrint],
+    [], new Map(), ["main"], [], "0\n", []],
+  ["xor-maybe-empty-int",
+    [...headEmpty, maybeLit(4), ["XORVAL"], maybeLit(10),
+     ["ADD"], ...maybePrint],
+    [], new Map(), ["main"], ["main"], "14\n", []],
+  ["xor-int-maybe-present",
+    [maybeLit(3), ...headOf(4), ["XORVAL"], maybeLit(10),
+     ["ADD"], ...maybePrint],
+    [], new Map(), ["main"], ["main"], "10\n", []],
+  ["xor-int-maybe-empty",
+    [maybeLit(3), ...headEmpty, ["XORVAL"], maybeLit(10),
+     ["ADD"], ...maybePrint],
+    [], new Map(), ["main"], ["main"], "13\n", []],
+  ["xor-maybe-empty-maybe-present",
+    [...headEmpty, ...headOf(4), ["XORVAL"], maybeLit(10),
+     ["ADD"], ...maybePrint],
+    [], new Map(), ["main"], ["main"], "14\n", []],
+  ["xor-maybe-present-maybe-empty",
+    [...headOf(3), ...headEmpty, ["XORVAL"], maybeLit(10),
+     ["ADD"], ...maybePrint],
+    [], new Map(), ["main"], ["main"], "13\n", []],
+  ["xor-maybe-both-present",
+    [...headOf(3), ...headOf(4), ["XORVAL"], maybeLit(10),
+     ["ADD"], ...maybePrint],
+    [], new Map(), ["main"], ["main"], "10\n", []],
+  ["xor-maybe-both-empty",
+    [...headEmpty, ...headEmpty, ["XORVAL"],
+     ...maybePresentPrint],
+    [], new Map(), ["main"], [], "0\n", []],
+];
+
+test("direct: snir-typed-divmod-neg-xorval fires, values agree on x64", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sign-divmod-x64-"));
+  for (const [tag, words, defs, pins, sites, maybeSites,
+    want, named] of divmodCases) {
+    const prog = maybeProgOf(words, defs);
+    const x = emitX64(prog, pins);
+    assert.deepEqual(x.typedDivmodNegXorval, sites, tag);
+    assert.deepEqual(x.maybeIntArith, maybeSites, tag);
+    for (const n of named) {
+      assert.ok(x.open.some((o) => o.includes(n)),
+        `${tag}: ${x.open.join("; ")}`);
+    }
+    if (named.length === 0) assert.deepEqual(x.open, [], tag);
+    // LLVM comparison route keeps the Cell helpers by
+    // name and records no firing
+    // (typed-divmod-neg-xorval-llvm); the corrected
+    // result seat is shared, so its value reading stands.
+    const l = emitLlvm(prog, pins);
+    assert.deepEqual(l.typedDivmodNegXorval, [], tag);
+    assert.deepEqual(l.maybeIntArith, [], tag);
+    const path = join(dir, tag);
+    writeFileSync(path, assembleElfX64(x.text));
+    chmodSync(path, 0o755);
+    const run = spawnSync(path, [], { encoding: "utf8" });
+    assert.equal(run.status, 0, `${tag}: exit ${run.status}`);
+    assert.equal(run.stdout, want, tag);
+  }
+});
+
+test("direct: snir-typed-divmod-neg-xorval values agree on aarch64", (t) => {
+  const qemu = ["qemu-aarch64", "qemu-aarch64-static"]
+    .find((c) => have(c));
+  if (!qemu) {
+    t.skip("qemu-aarch64 not available; assembled only");
+    return;
+  }
+  const dir = mkdtempSync(join(tmpdir(), "sign-divmod-a64-"));
+  for (const [tag, words, defs, pins, sites, maybeSites,
+    want] of divmodCases) {
+    const a = emitAarch64(maybeProgOf(words, defs), pins);
+    assert.deepEqual(a.typedDivmodNegXorval, sites, tag);
+    assert.deepEqual(a.maybeIntArith, maybeSites, tag);
+    // Typed-or-cell: no seat of these words refuses.
+    assert.ok(!a.open.some((o) => o.startsWith("aarch64:")),
+      `${tag}: ${a.open.join("; ")}`);
+    const path = join(dir, tag);
+    writeFileSync(path, assembleElfAarch64(a.text));
+    chmodSync(path, 0o755);
+    const run: { status: number | null; stdout: string } =
+      spawnSync(qemu as string, [path], { encoding: "utf8" });
+    assert.equal(run.status, 0, `${tag}: exit ${run.status}`);
+    assert.equal(run.stdout, want, tag);
+  }
+});
+
+test("direct: snir-typed-divmod-neg-xorval declines stay named", () => {
+  const incDefs = new Map<string, Word[]>([["inc", [["RET"]]]]);
+  const incFns = new Map([["inc", { arity: 1, captures: 0 }]]);
+  const incPins = new Map<string, Pin>(
+    [["inc", { in: ["Int"], out: ["Int"] }]]);
+  const gDefs = new Map<string, Word[]>(
+    [["g", [maybeLit(5), ["MUL"], ["RET"]]]]);
+  const gPins = new Map<string, Pin>(
+    [["g", { in: ["Int"], out: ["Int"] }]]);
+  // [tag, prog, pins, named opens, aarch64 refusals,
+  //  typedDivmodNegXorval sites, maybeIntArith sites, stdout]
+  const cases: [string, ForthProgram, Map<string, Pin>,
+    string[], number, string[], string[], string][] = [
+    // Float result seat corrected: the non-finite !_ is
+    // read by tag downstream, never as payload 0.0.
+    ["float-nonfinite-mul",
+      { defs: new Map(), words: [["FLIT", 1e308],
+        ["FLIT", 1e308], ["ADD"], ["FLIT", 5], ["MUL"],
+        ...maybePrint] },
+      new Map(), ["maybe-float-arith"], 2, [], [],
+      "5.000000\n"],
+    ["float-div0-mul",
+      { defs: new Map(), words: [["FLIT", 1], ["FLIT", 0],
+        ["DIV"], ["FLIT", 5], ["MUL"], ...maybePrint] },
+      new Map(), ["typed-divmod-float", "maybe-float-arith"],
+      1, [], [], "5.000000\n"],
+    ["float-mod0-mul",
+      { defs: new Map(), words: [["FLIT", 1], ["FLIT", 0],
+        ["MOD"], ["FLIT", 5], ["MUL"], ...maybePrint] },
+      new Map(), ["typed-divmod-float", "maybe-float-arith"],
+      1, [], [], "5.000000\n"],
+    // Present Float arithmetic still declines downstream:
+    // the seat cannot promise finite, so the next word
+    // reads the tag through arith_cell. Soundness first.
+    ["float-present-add",
+      { defs: new Map(), words: [["FLIT", 1.5], ["FLIT", 2.5],
+        ["ADD"], ["FLIT", 1], ["ADD"], ...maybePrint] },
+      new Map(), ["maybe-float-arith"], 2, [], [],
+      "5.000000\n"],
+    ["float-lt-nonfinite",
+      { defs: new Map(), words: [["FLIT", 1e308], ["FLIT", 2],
+        ["MUL"], ["FLIT", 5], ["LT"], ...maybePresentPrint] },
+      new Map(), ["maybe-float-arith"], 2, [], [], "0\n"],
+    ["neg-float",
+      { defs: new Map(), words: [["FLIT", 1.5], ["NEG"],
+        ...maybePrint] },
+      new Map(), ["typed-neg-float"], 0, [], [],
+      "-1.500000\n"],
+    ["neg-char",
+      { defs: new Map(), words: [["CLIT", 97], ["NEG"],
+        ...maybePrint] },
+      new Map(), ["typed-neg-char"], 0, [], [], "-97\n"],
+    // Char ADD/SUB result seat corrected (char-result-
+    // maybe, same root): boundary and surrogate !_ read
+    // by tag downstream.
+    ["char-boundary",
+      { defs: new Map(), words: [["CLIT", 0x10ffff],
+        maybeLit(1), ["ADD"], maybeLit(1), ["ADD"],
+        ...maybePrint] },
+      new Map(), ["maybe-char-arith"], 2, [], [], "1\n"],
+    ["char-surrogate",
+      { defs: new Map(), words: [["CLIT", 0xd7ff],
+        maybeLit(1), ["ADD"], maybeLit(1), ["ADD"],
+        ...maybePrint] },
+      new Map(), ["maybe-char-arith"], 2, [], [], "1\n"],
+    ["char-add-add",
+      { defs: new Map(), words: [["CLIT", 97], maybeLit(1),
+        ["ADD"], maybeLit(1), ["ADD"], ...maybePrint] },
+      new Map(), ["maybe-char-arith"], 2, [], [], "c\n"],
+    ["char-div-add",
+      { defs: new Map(), words: [["CLIT", 97], maybeLit(2),
+        ["DIV"], maybeLit(1), ["ADD"], ...maybePrint] },
+      new Map(), ["typed-divmod-char"], 0, [], ["main"],
+      "49\n"],
+    ["xor-fn-int",
+      { defs: incDefs, fns: incFns, words: [
+        ["CLOSURE", "inc:0"], maybeLit(4), ["XORVAL"],
+        ...maybePrint] },
+      incPins, ["xorval-fn-seat"], 0, [], [], "4\n"],
+    ["xor-int-fn",
+      { defs: incDefs, fns: incFns, words: [
+        maybeLit(3), ["CLOSURE", "inc:0"], ["XORVAL"],
+        ...maybePrint] },
+      incPins, ["xorval-fn-seat"], 0, [], [], "3\n"],
+    ["xor-float-int",
+      { defs: new Map(), words: [["FLIT", 1.5], maybeLit(4),
+        ["XORVAL"], ...maybePresentPrint] },
+      new Map(), ["xorval-seat"], 0, [], [], "0\n"],
+    ["neg-void",
+      { defs: new Map(), words: [["VOID"], ["NEG"],
+        ...maybePresentPrint] },
+      new Map(), ["NEG of Void"], 0, [], [], "0\n"],
+    // pin-entry-maybe-call: named in 4b, executed closed
+    // in 4e. The value is still the void payload reading
+    // (0, not oracle 5) -- but it is no longer silent.
+    ["call-pin-div0",
+      { defs: gDefs, words: [maybeLit(10), maybeLit(0),
+        ["DIV"], ["CALL", "g"], ...maybePrint] },
+      gPins, ["pin-entry-maybe-call"], 0, ["main"], [],
+      "0\n"],
+    ["call-pin-head-empty",
+      { defs: gDefs, words: [...headEmpty, ["CALL", "g"],
+        ...maybePrint] },
+      gPins, ["pin-entry-maybe-call"], 0, [], [], "0\n"],
+  ];
+  const dir = mkdtempSync(join(tmpdir(), "sign-divmod-decline-"));
+  for (const [tag, prog, pins, named, refusals, sites,
+    maybeSites, want] of cases) {
+    const x = emitX64(prog, pins);
+    assert.deepEqual(x.typedDivmodNegXorval, sites, tag);
+    assert.deepEqual(x.maybeIntArith, maybeSites, tag);
+    for (const n of named) {
+      assert.ok(x.open.some((o) => o.includes(n)),
+        `${tag}: ${x.open.join("; ")}`);
+    }
+    const a = emitAarch64(prog, pins);
+    assert.equal(
+      a.open.filter((o) => o.startsWith("aarch64:")).length,
+      refusals, `${tag}: ${a.open.join("; ")}`);
+    // Assembles on AArch64 even where a seat refuses.
+    assembleElfAarch64(a.text);
+    const path = join(dir, tag);
+    writeFileSync(path, assembleElfX64(x.text));
+    chmodSync(path, 0o755);
+    const run = spawnSync(path, [], { encoding: "utf8" });
+    assert.equal(run.status, 0, `${tag}: exit ${run.status}`);
+    assert.equal(run.stdout, want, tag);
+  }
+});
+
+test("direct: snir-typed-divmod-neg-xorval seat numbers", () => {
+  // Representative typed/cell and AArch64 refusal counts
+  // (定数分 EMIT 等込み), before -> after in comments.
+  const shapes: [string, ForthProgram, Map<string, Pin>,
+    number, number, number][] = [
+    // (10/0)*5: 2/1 -> 3/0, refusals 0
+    ["div0-mul",
+      { defs: new Map(), words: [maybeLit(10), maybeLit(0),
+        ["DIV"], maybeLit(5), ["MUL"], ...maybePrint] },
+      new Map(), 3, 0, 0],
+    // (17/2)+(17%3): 2/2 -> 4/0
+    ["divmod-present",
+      { defs: new Map(), words: [maybeLit(17), ["DUP"],
+        maybeLit(2), ["DIV"], ["SWAP"], maybeLit(3), ["MOD"],
+        ["ADD"], ...maybePrint] },
+      new Map(), 4, 0, 0],
+    // (1e308+1e308)*5.0: 3/0 -> 2/1, refusals 2 (the
+    // downstream word declines; soundness first)
+    ["float-nonfinite-mul",
+      { defs: new Map(), words: [["FLIT", 1e308],
+        ["FLIT", 1e308], ["ADD"], ["FLIT", 5], ["MUL"],
+        ...maybePrint] },
+      new Map(), 2, 1, 2],
+    // (HEAD[] ; 4)+10: 1/3 -> 4/0, refusals 1 -> 0
+    ["xor-maybe-int",
+      { defs: new Map(), words: [...headEmpty, maybeLit(4),
+        ["XORVAL"], maybeLit(10), ["ADD"], ...maybePrint] },
+      new Map(), 4, 0, 0],
+    // 3 ; 4 PRESENT: 1/2 -> 3/0
+    ["xor-int-int",
+      { defs: new Map(), words: [maybeLit(3), maybeLit(4),
+        ["XORVAL"], ...maybePresentPrint] },
+      new Map(), 3, 0, 0],
+    // Char boundary: 1/2 and refusals 2, unchanged; the
+    // downstream decline is named now.
+    ["char-boundary",
+      { defs: new Map(), words: [["CLIT", 0x10ffff],
+        maybeLit(1), ["ADD"], maybeLit(1), ["ADD"],
+        ...maybePrint] },
+      new Map(), 1, 2, 2],
+  ];
+  for (const [tag, prog, pins, typed, cell, refusals]
+    of shapes) {
+    const x = emitX64(prog, pins);
+    assert.equal(x.typedWords, typed, `${tag} typed`);
+    assert.equal(x.cellWords, cell, `${tag} cell`);
+    const a = emitAarch64(prog, pins);
+    assert.equal(
+      a.open.filter((o) => o.startsWith("aarch64:")).length,
+      refusals, `${tag} aarch64 refusals`);
+  }
+  // Source pin shapes (say/main constant words included):
+  // (x/2)+(x%3) 2/7 -> 4/5; (x/2.0)+1.0 2/6 -> 1/7 with
+  // the AArch64 refusal moving Float seat -> Cell seat.
+  const root = fileURLToPath(new URL("../../", import.meta.url));
+  const imports = new Map([["io",
+    readFileSync(join(root, "lib", "io.sn"), "utf8")]]);
+  const srcShape = (sn0: string, st: string) => {
+    const sn = "io@~\n" + sn0;
+    const interp = runStTest(sn, st, { imports });
+    const { pins } = snirPinsFromSt(interp.pins);
+    const { prog } = emitSnir(sn, new Set(pins.keys()),
+      { preevaluate: false, imports });
+    return { prog, pins };
+  };
+  const divmod = srcShape(
+    "f: x? (x / 2) + (x % 3)\nmain: say (f 17)\n",
+    "f 17 == 10\nf 10 == 6\n");
+  const dx = emitX64(divmod.prog, divmod.pins);
+  assert.equal(dx.typedWords, 4);
+  assert.equal(dx.cellWords, 5);
+  assert.deepEqual(dx.typedDivmodNegXorval, ["f", "f"]);
+  assert.deepEqual(dx.maybeIntArith, ["f"]);
+  assert.ok(!emitAarch64(divmod.prog, divmod.pins).open
+    .some((o) => o.startsWith("aarch64:")));
+  const floatDiv = srcShape(
+    "f: x? (x / 2.0) + 1.0\nmain: say (f 7.0)\n",
+    "f 7.0 == 4.5\nf 9.0 == 5.5\n");
+  const fx = emitX64(floatDiv.prog, floatDiv.pins);
+  assert.equal(fx.typedWords, 1);
+  assert.equal(fx.cellWords, 7);
+  assert.ok(fx.open.some((o) => o.includes("typed-divmod-float")));
+  assert.ok(fx.open.some((o) => o.includes("maybe-float-arith")));
+  assert.deepEqual(
+    emitAarch64(floatDiv.prog, floatDiv.pins).open
+      .filter((o) => o.startsWith("aarch64:")),
+    ["aarch64: ADD Cell seat named-open"]);
+});
+
+// Driver real entrance: (10 / y) * 5 with the divisor
+// read from stdin length -- empty input is the zero
+// divisor, and the answer is the survival 5 on both
+// targets, with no DIV/MUL open in the ledger.
+test("direct: snir-typed-divmod-neg-xorval through the --direct driver", (t) => {
+  const root = fileURLToPath(new URL("../../", import.meta.url));
+  const driver = join(root, "bin", "sign.mjs");
+  const dir = mkdtempSync(join(tmpdir(), "sign-divmod-driver-"));
+  writeFileSync(join(dir, "main.sn"),
+    "io@~\nf: x y? (x / y) * 5\n" +
+    "main: f 10 (ask 8x10000000)\n");
+  writeFileSync(join(dir, "main.st"),
+    "f 10 2 = 25\nf 10 0 = 5\n");
+  const progPath = join(dir, "prog");
+  const built = spawnSync("node",
+    [driver, "--direct", join(dir, "main.sn"), "-o", progPath],
+    { encoding: "utf8" });
+  assert.equal(built.status, 0, built.stderr);
+  assert.ok(!built.stderr.includes("f: DIV"), built.stderr);
+  assert.ok(!built.stderr.includes("f: MUL"), built.stderr);
+  assert.ok(!built.stderr.includes("pin-entry-maybe-call"),
+    built.stderr);
+  for (const [input, want] of [["", "5\n"], ["ab", "25\n"]]) {
+    const run = spawnSync(progPath, [],
+      { input, encoding: "utf8" });
+    assert.equal(run.status, 0);
+    assert.equal(run.stdout, want);
+  }
+  const aPath = join(dir, "prog-a64");
+  const builtA = spawnSync("node",
+    [driver, "--direct", "--target", "aarch64",
+     join(dir, "main.sn"), "-o", aPath],
+    { encoding: "utf8" });
+  assert.equal(builtA.status, 0, builtA.stderr);
+  assert.ok(!builtA.stderr.includes("aarch64:"),
+    builtA.stderr);
+  const qemu = ["qemu-aarch64", "qemu-aarch64-static"]
+    .find((c) => have(c));
+  if (!qemu) {
+    t.skip("qemu-aarch64 not available; assembled only");
+    return;
+  }
+  for (const [input, want] of [["", "5\n"], ["ab", "25\n"]]) {
+    const runA: { status: number | null; stdout: string } =
+      spawnSync(qemu, [aPath], { input, encoding: "utf8" });
+    assert.equal(runA.status, 0);
+    assert.equal(runA.stdout, want);
+  }
 });

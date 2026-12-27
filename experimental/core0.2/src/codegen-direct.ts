@@ -135,6 +135,22 @@ export interface EmitResult {
    *  LLVM comparison route, which keeps arith_cell
    *  (maybe-int-arith-llvm, named open). */
   maybeIntArith: string[];
+  /** snir-typed-divmod-neg-xorval firing record:
+   *  streams (in definition order, then main) whose
+   *  DIV/MOD/NEG/XORVAL lowered on the typed Int path
+   *  -- DIV/MOD/NEG on Int/MaybeInt seats, XORVAL on
+   *  Int/MaybeInt/Void seats -- one entry per site.
+   *  The present checks the seat does not carry stand
+   *  inline (a tag read per MaybeInt side, the divisor
+   *  zero check, the INT_MIN/-1 branch); the result
+   *  seats are the corrected ones (DIV/MOD answer
+   *  MaybeInt always, NEG keeps its maybe-ness,
+   *  XORVAL answers by its seat table), so a !_ result
+   *  can no longer ride a present seat into downstream
+   *  typed arithmetic. Empty on the LLVM comparison
+   *  route, which keeps the Cell helpers
+   *  (typed-divmod-neg-xorval-llvm, named open). */
+  typedDivmodNegXorval: string[];
 }
 
 /** Target lowering rows for the canonical SNIR word set
@@ -143,9 +159,12 @@ export interface EmitResult {
  *  comparison emitter lower it today. "typed-or-cell" is a
  *  pin-closed payload path with a Cell-helper fallback;
  *  "typed" is the pin-closed payload path only, the Cell
- *  seat still named-open on that target; DIV/MOD are
- *  cell-only today (annotation never types them), named
- *  here instead of implied by the arith group. Target
+ *  seat still named-open on that target. DIV/MOD/NEG/
+ *  XORVAL joined the typed-or-cell rows in
+ *  snir-typed-divmod-neg-xorval (区切り4b): Int/MaybeInt
+ *  seats (XORVAL also Void) lower inline on the direct
+ *  targets, every other seat keeps its Cell helper, so
+ *  no seat of theirs refuses on AArch64. Target
  *  order is x64 (the measured reference), then AArch64,
  *  RISC-V, WASM: a word whose direct emitter has not
  *  landed on a target carries an explicit "named-open"
@@ -232,8 +251,14 @@ const cellRange = lower("cell", "cell", "cell");
 // The arith bundle landed after range, same day: DIV/MOD
 // through arith_cell (codes 5/8; the Cell seats of the
 // typed arithmetic words stay named-open there), NEG and
-// XORVAL through their same-named helpers.
-const cellArith = lower("cell", "cell", "cell");
+// XORVAL through their same-named helpers. 区切り4b typed
+// their Int/MaybeInt seats inline on both direct targets
+// (snir-typed-divmod-neg-xorval); the helpers stand as
+// the Cell-seat fallback on every target, LLVM included,
+// so the row is typed-or-cell on all three -- unlike
+// typedBoth, whose AArch64 Cell seat refuses.
+const typedArith = lower("typed-or-cell", "typed-or-cell",
+  "typed-or-cell");
 // The fn bundle landed after arith, same day: closure
 // construction and application, map/fold/pf kernels,
 // row stepping/finishing and the comma product through
@@ -270,9 +295,9 @@ export const SNIR_LOWERING: Record<string, SnirLowering> = {
   HEAD: cellSeq, TAIL: cellSeq, EMPTY: cellSeq,
   BOUNDARY: cellSeq,
   ADD: typedBoth, SUB: typedBoth, MUL: typedBoth,
-  DIV: cellArith, MOD: cellArith,
+  DIV: typedArith, MOD: typedArith,
   LT: typedBoth, LE: typedBoth, EQ: typedBoth, DEQ: typedBoth,
-  NEG: cellArith, PRESENT: inlineX64, GET: cellRange,
+  NEG: typedArith, PRESENT: inlineX64, GET: cellRange,
   GETFIELD: cellSeq, PGET: cellSeq, RANGE: cellRange,
   SLICE: cellRange, GETONE: cellRange, SPREAD: cellRange,
   REST: cellRange, MAT: cellRange,
@@ -289,14 +314,16 @@ export const SNIR_LOWERING: Record<string, SnirLowering> = {
   // foldop_cell. The LLVM comparison route stays Cell.
   FOLDOP: lower("typed-or-cell", "cell", "typed-or-cell"),
   PFCMP: cellFn, ROWSTEP: cellFn,
-  ROWFINISH: cellFn, XORVAL: cellArith, PRODUCT: cellFn,
+  ROWFINISH: cellFn, XORVAL: typedArith, PRODUCT: cellFn,
   RET: controlBoth, HALT: controlBoth,
 };
 
 /** Mutual relation of the 35 Cell-helper words (FOLDOP
  *  included as its Cell fallback foldop_cell; its typed
- *  Int seat lowers direct-only to foldop_int_cell, see
- *  SNIR_LOWERING) (all
+ *  Int seat lowers direct-only to foldop_int_cell, and
+ *  DIV/MOD/NEG/XORVAL as their Cell-seat fallback since
+ *  区切り4b typed their Int seats, see SNIR_LOWERING)
+ *  (all
  *  landed on AArch64 2026-12-26, measured: the arena
  *  bundle of 4, the seq bundle of 6, the range bundle
  *  of 7, the arith bundle of 4, the fn bundle of 12
@@ -379,6 +406,14 @@ interface Annotated {
   // the inline present check stands; absent means both
   // seats are present-certain and no tag is read.
   maybe?: "a" | "b" | "ab";
+  // snir-typed-divmod-neg-xorval: which XORVAL operand
+  // seats are known Void ("a" left, "b" right, "ab"
+  // both). A Void side's tag is already carried by the
+  // seat, so the lowering copies the other side (or
+  // answers Void) without reading it; absent on a typed
+  // XORVAL means both sides are Int/MaybeInt and the
+  // tag comparison stands.
+  voidSeats?: "a" | "b" | "ab";
 }
 
 // Seat simulation over one stream. Branch joins widen to Cell
@@ -445,13 +480,15 @@ const ELEM_OF: Record<string, SeatX> = {
 // name, ...) is an escape, and the definition's entry
 // seat then rides as Cell. DROP/PRESENT/ISFN/SITE/EMIT
 // reads and PICK/DUP/SWAP/SLIDE transport do not escape:
-// the closure is not retained by them. typedFoldop and
-// maybeIntArith are the firing records (see EmitResult).
+// the closure is not retained by them. typedFoldop,
+// maybeIntArith and typedDivmodNegXorval are the firing
+// records (see EmitResult).
 interface SeatWiring {
   candidates: Map<string, SeatX[]>;
   escapes: Set<string>;
   typedFoldop: string[];
   maybeIntArith: string[];
+  typedDivmodNegXorval: string[];
 }
 const syntheticKind = (
   fns: Map<string, FnInfo>, name: string,
@@ -469,7 +506,7 @@ function annotate(
   fns: Map<string, FnInfo> = new Map(),
   wiring: SeatWiring = {
     candidates: new Map(), escapes: new Set(), typedFoldop: [],
-    maybeIntArith: [],
+    maybeIntArith: [], typedDivmodNegXorval: [],
   },
 ): Annotated[] {
   const out: Annotated[] = [];
@@ -519,6 +556,7 @@ function annotate(
     let mode: Mode = "na";
     let kind: "int" | "float" | undefined;
     let maybeSeats: Annotated["maybe"];
+    let voidSeats: Annotated["voidSeats"];
     // Popping a synthetic identity into a consuming word
     // is an escape unless the word only transports or
     // reads it (allowIdentity: SWAP/SLIDE top, DROP,
@@ -626,8 +664,7 @@ function annotate(
       } else if (ba === "Cell" || bb === "Cell") {
         open.push(`${where}: ${op} consumes open cell (${a}, ${b})`);
         stack.push("Cell"); mode = "cell";
-      } else if (op !== "DIV" && op !== "MOD" &&
-                 (a === "Int" || a === "MaybeInt") &&
+      } else if ((a === "Int" || a === "MaybeInt") &&
                  (b === "Int" || b === "MaybeInt")) {
         // snir-maybe-int-arith: a MaybeInt seat is tag 0
         // (!_ ) or tag 1 (Int) and nothing else, so the
@@ -644,18 +681,36 @@ function annotate(
         // beside MaybeInt stays MaybeInt, and a
         // comparison with a maybe side stays MaybeInt.
         // Only checks the seat does not already carry
-        // stand; DIV/MOD stay Cell here (their result
-        // seat is 4b's snir-typed-divmod-neg-xorval, and
-        // this slice does not widen that open root).
+        // stand. DIV/MOD joined this branch in
+        // snir-typed-divmod-neg-xorval (区切り4b): the
+        // same survival select stands, and the checks
+        // the seat cannot carry stand with it -- divisor
+        // zero answers !_ and INT_MIN/-1 answers !_ for
+        // DIV and 0 for MOD, branched around the idiv/
+        // sdiv trap -- so their result seat is MaybeInt
+        // always, present sides included. That seat is
+        // the correction: a present-seated DIV result
+        // used to let downstream typed arithmetic trust
+        // a void payload ((10/0)*5 answered 0, no open).
+        // No seat in the vocabulary yet proves a nonzero
+        // divisor (divmod-nonzero-divisor-seat, named
+        // open), so the zero check stands at every site.
         if (a === "MaybeInt" || b === "MaybeInt") {
           maybeSeats = a === "MaybeInt"
             ? (b === "MaybeInt" ? "ab" : "a") : "b";
-          wiring.maybeIntArith.push(where);
+          if (op !== "DIV" && op !== "MOD") {
+            wiring.maybeIntArith.push(where);
+          }
         }
-        stack.push(compare
-          ? (maybe ? "MaybeInt" : "Int")
-          : (a === "MaybeInt" && b === "MaybeInt"
-            ? "MaybeInt" : "Int"));
+        if (op === "DIV" || op === "MOD") {
+          wiring.typedDivmodNegXorval.push(where);
+        }
+        stack.push(op === "DIV" || op === "MOD"
+          ? "MaybeInt"
+          : compare
+            ? (maybe ? "MaybeInt" : "Int")
+            : (a === "MaybeInt" && b === "MaybeInt"
+              ? "MaybeInt" : "Int"));
         mode = "typed"; kind = "int";
       } else if (compare) {
         const orderable =
@@ -670,8 +725,10 @@ function annotate(
           stack.push(maybe ? "MaybeInt" : "Int");
           // Named declines beside snir-maybe-int-arith:
           // a maybe Float/Char side rides arith_cell
-          // until its own slice (the Float result seat
-          // is 4b's root besides).
+          // until its own slice. A MaybeFloat side now
+          // also arrives from a corrected Float result
+          // seat (区切り4b), so this decline is where a
+          // non-finite result's !_ is read by tag.
           if (maybe && NUMERIC.has(ba) && NUMERIC.has(bb) &&
               (ba === "Float" || bb === "Float" ||
                ba === "Char" || bb === "Char")) {
@@ -686,22 +743,46 @@ function annotate(
           (ba === "Float" && bb === "Float")) ? "typed" : "cell";
         kind = ba === "Float" ? "float" : "int";
       } else if (NUMERIC.has(ba) && NUMERIC.has(bb)) {
+        // Result-seat correction (区切り4b, the same root
+        // as DIV/MOD above): a Float arithmetic result
+        // can be !_ (non-finite, divisor zero) and a
+        // Char ADD/SUB result can be !_ (past the last
+        // code point, into the surrogate range), so
+        // those results answer MaybeFloat / MaybeChar
+        // even from present sides -- downstream then
+        // declines by name to arith_cell's tag dispatch
+        // instead of trusting a void payload. DIV/MOD
+        // over a Char side answer MaybeInt likewise.
+        // The present Float ADD/SUB/MUL lowering itself
+        // already writes the void tag; only the seat
+        // was lying. Int/Char wrapping results that
+        // cannot be !_ keep their present seat.
         let result: SeatX;
-        if (ba === "Float" || bb === "Float") result = "Float";
+        if (ba === "Float" || bb === "Float") result = "MaybeFloat";
         else if ((ba === "Char") !== (bb === "Char") &&
-                 (op === "ADD" || op === "SUB")) result = "Char";
-        else result = "Int";
-        stack.push(maybe ? maybeSeat(result) : result);
-        if (maybe && op !== "DIV" && op !== "MOD") {
+                 (op === "ADD" || op === "SUB")) result = "MaybeChar";
+        else if (op === "DIV" || op === "MOD") result = "MaybeInt";
+        else result = maybe ? "MaybeInt" : "Int";
+        stack.push(result);
+        if (op === "DIV" || op === "MOD") {
+          // Typed DIV/MOD covers Int/MaybeInt seats only
+          // (the branch above); a Float/Char side rides
+          // arith_cell by name until its own slice.
+          open.push(
+            `${where}: ${op} ` +
+            `${ba === "Float" || bb === "Float"
+              ? "typed-divmod-float" : "typed-divmod-char"} ` +
+            `(${a}, ${b}), Cell helper stands`);
+        } else if (maybe) {
           open.push(
             `${where}: ${op} ` +
             `${ba === "Float" || bb === "Float"
               ? "maybe-float-arith" : "maybe-char-arith"} ` +
             `(${a}, ${b}), Cell helper stands`);
         }
-        mode = !maybe && op !== "DIV" && op !== "MOD" &&
-          ((ba === "Int" && bb === "Int") ||
-           (ba === "Float" && bb === "Float")) ? "typed" : "cell";
+        mode = !maybe &&
+          (op === "ADD" || op === "SUB" || op === "MUL") &&
+          ba === "Float" && bb === "Float" ? "typed" : "cell";
         kind = ba === "Float" ? "float" : "int";
       } else {
         open.push(`${where}: ${op} over non-numeric seats (${a}, ${b})`);
@@ -709,8 +790,25 @@ function annotate(
       }
     } else if (op === "NEG") {
       const s = pop(); const b = baseSeat(s);
-      if (NUMERIC.has(b)) {
+      if (s === "Int" || s === "MaybeInt") {
+        // snir-typed-divmod-neg-xorval: wrapping neg of
+        // a present Int (INT_MIN negates to itself, the
+        // SNIR reading neg_cell already carries), a
+        // MaybeInt side's tag read once and !_ left as
+        // !_. The result seat keeps the maybe-ness:
+        // present is certain exactly when the input was.
+        if (s === "MaybeInt") maybeSeats = "a";
+        wiring.typedDivmodNegXorval.push(where);
+        stack.push(s); mode = "typed"; kind = "int";
+      } else if (NUMERIC.has(b)) {
+        // Float/Char NEG rides neg_cell by name; its
+        // result seat was already sound (sign flip /
+        // negated code point, present-certain).
         const result = b === "Char" ? "Int" : b;
+        open.push(
+          `${where}: NEG ` +
+          `${b === "Float" ? "typed-neg-float" : "typed-neg-char"} ` +
+          `(${s}), Cell helper stands`);
         stack.push(isMaybe(s) ? maybeSeat(result) : result);
         mode = "cell";
       } else {
@@ -1049,7 +1147,51 @@ function annotate(
       stack.splice(stack.length - n, n).forEach(noteEscapeSeat);
       stack.push("Cell"); mode = "cell";
     } else if (op === "XORVAL") {
-      pop(); pop(); stack.push("Cell"); mode = "cell";
+      const b = pop(); const a = pop();
+      const intSeat = (s: SeatX): boolean =>
+        s === "Int" || s === "MaybeInt" || s === "Void";
+      if (intSeat(a) && intSeat(b)) {
+        // snir-typed-divmod-neg-xorval: exactly one side
+        // a value stands, by seat table -- Int beside
+        // Int is Void, a Void side leaves the other
+        // side's seat standing, and any MaybeInt side
+        // beside a value side answers MaybeInt (present
+        // exactly when exactly one side is). The tag
+        // comparison stands only where a MaybeInt side
+        // leaves the answer open; a Void side is copied
+        // around and Int beside Int folds to Void, the
+        // checks the seat already carries dropped.
+        if (a === "Void" || b === "Void") {
+          voidSeats = a === "Void"
+            ? (b === "Void" ? "ab" : "a") : "b";
+        }
+        if (a === "MaybeInt" || b === "MaybeInt") {
+          maybeSeats = a === "MaybeInt"
+            ? (b === "MaybeInt" ? "ab" : "a") : "b";
+        }
+        wiring.typedDivmodNegXorval.push(where);
+        stack.push(a === "Void" ? b
+          : b === "Void" ? a
+          : a === "Int" && b === "Int" ? "Void"
+          : "MaybeInt");
+        mode = "typed"; kind = "int";
+      } else {
+        // A function side leaves the other standing
+        // unless both are functions; that seat table
+        // (Fn beside Int, MaybeFn joins) has no
+        // vocabulary yet, and every other seat pair
+        // answers Cell honestly. Declines are named,
+        // never a silent Cell.
+        const decline = baseSeat(a) === "Fn" ||
+            baseSeat(b) === "Fn" ? "xorval-fn-seat"
+          : a === "Cell" || b === "Cell"
+            ? "consumes open cell"
+            : "xorval-seat";
+        open.push(
+          `${where}: XORVAL ${decline} (${a}, ${b}), ` +
+          `Cell helper stands`);
+        stack.push("Cell"); mode = "cell";
+      }
     } else if (op === "CALL") {
       // A direct CALL of a synthetic definition feeds its
       // entry seat outside the APPLY join: an escape.
@@ -1066,7 +1208,20 @@ function annotate(
         for (let j = pin.in.length - 1; j >= 0; j--) {
           const got = pop();
           if (pin.in[j] !== "Cell" && got !== pin.in[j] &&
-              !(isMaybe(got) && baseSeat(got) === pin.in[j])) {
+              isMaybe(got) && baseSeat(got) === pin.in[j]) {
+            // pin-entry-maybe-call (named open, 区切り4b):
+            // a Maybe seat at a present pin mouth used to
+            // pass silently, and the callee's typed words
+            // then trusted a void payload -- the DIV
+            // result-seat root at the pin boundary. The
+            // entry seat is not widened here (joining it
+            // to Maybe is 4e entry inference's machinery);
+            // what closes in 4b is the silence.
+            open.push(
+              `${where}: CALL ${String(arg)} ` +
+              `pin-entry-maybe-call seat ${j} want ` +
+              `${pin.in[j]} got ${got}, entry seat stands`);
+          } else if (pin.in[j] !== "Cell" && got !== pin.in[j]) {
             open.push(
               `${where}: CALL ${String(arg)} seat ${j} want ` +
               `${pin.in[j]} got ${got}`);
@@ -1087,6 +1242,7 @@ function annotate(
       word, mode,
       ...(kind ? { kind } : {}),
       ...(maybeSeats ? { maybe: maybeSeats } : {}),
+      ...(voidSeats ? { voidSeats } : {}),
     });
   });
   return out;
@@ -1098,7 +1254,7 @@ function annotateProgram(
 ): {
   main: Annotated[]; defs: Map<string, Annotated[]>;
   open: string[]; typedFoldop: string[];
-  maybeIntArith: string[];
+  maybeIntArith: string[]; typedDivmodNegXorval: string[];
 } {
   const fns = prog.fns ?? new Map<string, FnInfo>();
   // Synthetic entry join (snir-typed-foldop-int): a
@@ -1130,14 +1286,14 @@ function annotateProgram(
   let open: string[] = [];
   let wiring: SeatWiring = {
     candidates: new Map(), escapes: new Set(), typedFoldop: [],
-    maybeIntArith: [],
+    maybeIntArith: [], typedDivmodNegXorval: [],
   };
   for (let pass = 0; pass <= prog.defs.size + 2; pass++) {
     open = [];
     defs = new Map();
     wiring = {
       candidates: new Map(), escapes: new Set(), typedFoldop: [],
-      maybeIntArith: [],
+      maybeIntArith: [], typedDivmodNegXorval: [],
     };
     for (const [name, body] of prog.defs) {
       const pin = pins.get(name);
@@ -1185,6 +1341,7 @@ function annotateProgram(
   return {
     main, defs, open, typedFoldop: wiring.typedFoldop,
     maybeIntArith: wiring.maybeIntArith,
+    typedDivmodNegXorval: wiring.typedDivmodNegXorval,
   };
 }
 
@@ -1273,8 +1430,8 @@ export function emitX64(
   prog: ForthProgram,
   pins: Map<string, Pin>,
 ): EmitResult {
-  const { main, defs, open, typedFoldop, maybeIntArith } =
-    annotateProgram(prog, pins);
+  const { main, defs, open, typedFoldop, maybeIntArith,
+    typedDivmodNegXorval } = annotateProgram(prog, pins);
   // Function table: code id = definition order. A closure
   // cell carries its code id; APPLY dispatches through here.
   const codeIds = new Map<string, number>();
@@ -1328,7 +1485,7 @@ export function emitX64(
     stream: Annotated[], prefix: string, isDef: boolean,
     selfName?: string,
   ): void => {
-    stream.forEach(({ word, mode, kind, maybe }, i) => {
+    stream.forEach(({ word, mode, kind, maybe, voidSeats }, i) => {
       const [op, arg] = word;
       lines.push(`${prefix}_${i}:`);
       const u = uid++;
@@ -1403,6 +1560,64 @@ export function emitX64(
               "\tmovzbq %al, %rax", "\taddq $16, %rbx",
               "\tmovq %rax, (%rbx)", "\tmovq $1, 8(%rbx)");
           }
+        } else if (mode === "typed" &&
+                   (op === "DIV" || op === "MOD")) {
+          // snir-typed-divmod-neg-xorval: the survival
+          // select stands (a !_ side leaves the other
+          // standing, both !_ answers the right cell),
+          // then the checks the seat cannot carry --
+          // divisor zero answers !_, INT_MIN/-1 answers
+          // !_ for DIV and 0 for MOD, branched around
+          // the idiv trap -- then truncating idiv (the
+          // remainder carries the dividend's sign, as
+          // arith_cell). The result tag is written
+          // explicitly either way: the MaybeInt seat
+          // downstream reads it, never the payload.
+          lines.push("\tmovq 16(%rbx), %rax",
+            "\tmovq (%rbx), %rcx");
+          if (maybe === "a" || maybe === "ab") {
+            lines.push("\tcmpq $0, 24(%rbx)",
+              `\tje .LmaybeA${u}`);
+          }
+          if (maybe === "b" || maybe === "ab") {
+            lines.push("\tcmpq $0, 8(%rbx)",
+              `\tje .LmaybeB${u}`);
+          }
+          lines.push("\ttestq %rcx, %rcx",
+            `\tje .Ldivvoid${u}`,
+            "\tcmpq $-1, %rcx",
+            `\tjne .Ldodiv${u}`,
+            "\tmovabsq $-9223372036854775808, %rdx",
+            "\tcmpq %rdx, %rax",
+            `\tjne .Ldodiv${u}`);
+          if (op === "MOD") {
+            lines.push("\txorl %eax, %eax",
+              `\tjmp .Ldivpresent${u}`);
+          } else {
+            lines.push(`\tjmp .Ldivvoid${u}`);
+          }
+          lines.push(`.Ldodiv${u}:`, "\tcqo", "\tidivq %rcx");
+          if (op === "MOD") lines.push("\tmovq %rdx, %rax");
+          lines.push(`.Ldivpresent${u}:`,
+            "\taddq $16, %rbx", "\tmovq %rax, (%rbx)",
+            "\tmovq $1, 8(%rbx)", `\tjmp .Ldone${u}`,
+            `.Ldivvoid${u}:`,
+            "\taddq $16, %rbx", "\tmovq $0, (%rbx)",
+            "\tmovq $0, 8(%rbx)");
+          if (maybe) lines.push(`\tjmp .Ldone${u}`);
+          if (maybe === "a" || maybe === "ab") {
+            lines.push(`.LmaybeA${u}:`,
+              "\tmovq 8(%rbx), %rdx",
+              "\taddq $16, %rbx", "\tmovq %rcx, (%rbx)",
+              "\tmovq %rdx, 8(%rbx)");
+            if (maybe === "ab") lines.push(`\tjmp .Ldone${u}`);
+          }
+          if (maybe === "b" || maybe === "ab") {
+            lines.push(`.LmaybeB${u}:`,
+              "\taddq $16, %rbx", "\tmovq %rax, (%rbx)",
+              "\tmovq $1, 8(%rbx)");
+          }
+          lines.push(`.Ldone${u}:`);
         } else if (mode === "typed" && maybe) {
           // snir-maybe-int-arith: the present check
           // stands inline, one tag read per MaybeInt
@@ -1483,7 +1698,26 @@ export function emitX64(
           lines.push(`\tmovl $${code}, %edi`, "\tcall arith_cell");
         }
       } else if (op === "NEG") {
-        lines.push("\tcall neg_cell");
+        if (mode === "typed") {
+          // snir-typed-divmod-neg-xorval: wrapping neg
+          // in place; a MaybeInt side's tag is read once
+          // and !_ answers !_ (payload zeroed, as
+          // neg_cell), a present side rewrites tag 1.
+          if (maybe) {
+            lines.push("\tcmpq $0, 8(%rbx)",
+              `\tje .Lnegvoid${u}`,
+              "\tnegq (%rbx)", "\tmovq $1, 8(%rbx)",
+              `\tjmp .Ldone${u}`,
+              `.Lnegvoid${u}:`,
+              "\tmovq $0, (%rbx)", "\tmovq $0, 8(%rbx)",
+              `.Ldone${u}:`);
+          } else {
+            lines.push("\tnegq (%rbx)",
+              "\tmovq $1, 8(%rbx)");
+          }
+        } else {
+          lines.push("\tcall neg_cell");
+        }
       } else if (op === "PICK") {
         const off = (arg as number) * 16;
         lines.push(`\tmovq ${off}(%rbx), %rax`, `\tmovq ${off + 8}(%rbx), %rcx`,
@@ -1568,7 +1802,51 @@ export function emitX64(
       } else if (op === "PRODUCT") {
         lines.push(`\tmovl $${arg as number}, %edi`, "\tcall product_cell");
       } else if (op === "XORVAL") {
-        lines.push("\tcall xorval_cell");
+        if (mode !== "typed") {
+          lines.push("\tcall xorval_cell");
+        } else if (voidSeats === "ab" || !maybe && !voidSeats) {
+          // Both Void, or Int beside Int: !_ by seat,
+          // no tag read stands.
+          lines.push("\taddq $16, %rbx",
+            "\tmovq $0, (%rbx)", "\tmovq $0, 8(%rbx)");
+        } else if (voidSeats === "a") {
+          // Left Void: the right cell stands as it is.
+          lines.push("\tmovq (%rbx), %rax",
+            "\tmovq 8(%rbx), %rcx", "\taddq $16, %rbx",
+            "\tmovq %rax, (%rbx)", "\tmovq %rcx, 8(%rbx)");
+        } else if (voidSeats === "b") {
+          // Right Void: the left cell stands as it is.
+          lines.push("\tmovq 16(%rbx), %rax",
+            "\tmovq 24(%rbx), %rcx", "\taddq $16, %rbx",
+            "\tmovq %rax, (%rbx)", "\tmovq %rcx, 8(%rbx)");
+        } else {
+          // A MaybeInt side leaves the answer open: the
+          // tag comparison stands, exactly one present
+          // side stands, both present or both !_ is !_.
+          lines.push("\tcmpq $0, 24(%rbx)",
+            `\tje .Lxorr${u}`,
+            "\tcmpq $0, 8(%rbx)",
+            `\tje .Lxorl${u}`,
+            "\taddq $16, %rbx",
+            "\tmovq $0, (%rbx)", "\tmovq $0, 8(%rbx)",
+            `\tjmp .Ldone${u}`,
+            `.Lxorr${u}:`,
+            "\tcmpq $0, 8(%rbx)",
+            `\tje .Lxorvoid${u}`,
+            "\tmovq (%rbx), %rax",
+            "\tmovq 8(%rbx), %rcx",
+            `\tjmp .Lxorstore${u}`,
+            `.Lxorl${u}:`,
+            "\tmovq 16(%rbx), %rax",
+            "\tmovq 24(%rbx), %rcx",
+            `\tjmp .Lxorstore${u}`,
+            `.Lxorvoid${u}:`,
+            "\txorl %eax, %eax", "\txorl %ecx, %ecx",
+            `.Lxorstore${u}:`,
+            "\taddq $16, %rbx",
+            "\tmovq %rax, (%rbx)", "\tmovq %rcx, 8(%rbx)",
+            `.Ldone${u}:`);
+        }
       } else if (op === "CALL") {
         const tailArity = isDef && selfName !== undefined &&
           arg === selfName
@@ -1635,6 +1913,7 @@ export function emitX64(
   return {
     text: lines.join("\n") + "\n", open, ...c,
     selfTailJmp, typedFoldop, maybeIntArith,
+    typedDivmodNegXorval,
   };
 }
 
@@ -6039,8 +6318,8 @@ export function emitAarch64(
   prog: ForthProgram,
   pins: Map<string, Pin>,
 ): EmitResult {
-  const { main, defs, open, typedFoldop, maybeIntArith } =
-    annotateProgram(prog, pins);
+  const { main, defs, open, typedFoldop, maybeIntArith,
+    typedDivmodNegXorval } = annotateProgram(prog, pins);
   // Function table: code id = definition order, the
   // same reading as x64. A closure cell carries its
   // code id; APPLY dispatches through fn_table.
@@ -6110,7 +6389,7 @@ export function emitAarch64(
     stream: Annotated[], prefix: string, isDef: boolean,
     selfName?: string,
   ): void => {
-    stream.forEach(({ word, mode, kind, maybe }, i) => {
+    stream.forEach(({ word, mode, kind, maybe, voidSeats }, i) => {
       const [op, arg] = word;
       lines.push(`${prefix}_${i}:`);
       const u = uid++;
@@ -6179,19 +6458,126 @@ export function emitAarch64(
         }
       } else if (op === "DIV" || op === "MOD" ||
                  op === "NEG" || op === "XORVAL") {
-        // Arith bundle: same helper and discriminator
-        // as the x64/LLVM relation row. No arena: these
-        // helpers read and write the stack cells only.
-        if (op === "DIV" || op === "MOD") {
-          usedArithCell = true;
-          lines.push(`\tmov x0, #${op === "DIV" ? 5 : 8}`,
-            "\tbl arith_cell");
+        if (mode !== "typed") {
+          // Arith bundle fallback: same helper and
+          // discriminator as the x64/LLVM relation row.
+          // No arena: these helpers read and write the
+          // stack cells only, so a Cell/Float/Char/Fn
+          // seat answers here instead of refusing.
+          if (op === "DIV" || op === "MOD") {
+            usedArithCell = true;
+            lines.push(`\tmov x0, #${op === "DIV" ? 5 : 8}`,
+              "\tbl arith_cell");
+          } else if (op === "NEG") {
+            usedNeg = true;
+            lines.push("\tbl neg_cell");
+          } else {
+            usedXorval = true;
+            lines.push("\tbl xorval_cell");
+          }
+        } else if (op === "DIV" || op === "MOD") {
+          // snir-typed-divmod-neg-xorval, the x64
+          // reading: survival select, divisor-zero and
+          // INT_MIN/-1 checks standing (DIV !_ / MOD 0,
+          // branched around the sdiv result), then
+          // sdiv and, for MOD, msub for the remainder
+          // with the dividend's sign. The result tag is
+          // written explicitly either way.
+          lines.push("\tldr x9, [x19, #16]",
+            "\tldr x10, [x19]");
+          if (maybe === "a" || maybe === "ab") {
+            lines.push("\tldr x11, [x19, #24]",
+              "\tcmp x11, #0", `\tb.eq .LmaybeA${u}`);
+          }
+          if (maybe === "b" || maybe === "ab") {
+            lines.push("\tldr x11, [x19, #8]",
+              "\tcmp x11, #0", `\tb.eq .LmaybeB${u}`);
+          }
+          lines.push(`\tcbz x10, .Ldivvoid${u}`,
+            "\tcmp x10, #-1",
+            `\tb.ne .Ldodiv${u}`,
+            "\tmov x11, #1", "\tlsl x11, x11, #63",
+            "\tcmp x9, x11",
+            `\tb.ne .Ldodiv${u}`);
+          if (op === "MOD") {
+            lines.push("\tmov x9, #0",
+              `\tb .Ldivpresent${u}`);
+          } else {
+            lines.push(`\tb .Ldivvoid${u}`);
+          }
+          lines.push(`.Ldodiv${u}:`,
+            "\tsdiv x11, x9, x10");
+          if (op === "MOD") {
+            lines.push("\tmsub x9, x11, x10, x9");
+          } else {
+            lines.push("\tmov x9, x11");
+          }
+          lines.push(`.Ldivpresent${u}:`,
+            "\tadd x19, x19, #16", "\tmov x10, #1",
+            "\tstp x9, x10, [x19]", `\tb .Ldone${u}`,
+            `.Ldivvoid${u}:`,
+            "\tadd x19, x19, #16",
+            "\tstp xzr, xzr, [x19]");
+          if (maybe) lines.push(`\tb .Ldone${u}`);
+          if (maybe === "a" || maybe === "ab") {
+            lines.push(`.LmaybeA${u}:`,
+              "\tldr x11, [x19, #8]",
+              "\tadd x19, x19, #16",
+              "\tstp x10, x11, [x19]");
+            if (maybe === "ab") lines.push(`\tb .Ldone${u}`);
+          }
+          if (maybe === "b" || maybe === "ab") {
+            lines.push(`.LmaybeB${u}:`,
+              "\tadd x19, x19, #16", "\tmov x10, #1",
+              "\tstp x9, x10, [x19]");
+          }
+          lines.push(`.Ldone${u}:`);
         } else if (op === "NEG") {
-          usedNeg = true;
-          lines.push("\tbl neg_cell");
+          // Wrapping neg in place; a MaybeInt side's tag
+          // is read once and !_ answers !_ (zeroed, as
+          // neg_cell), a present side rewrites tag 1.
+          lines.push("\tldr x9, [x19]");
+          if (maybe) {
+            lines.push("\tldr x10, [x19, #8]",
+              "\tcmp x10, #0", `\tb.eq .Lnegvoid${u}`,
+              "\tneg x9, x9", "\tmov x10, #1",
+              "\tstp x9, x10, [x19]", `\tb .Ldone${u}`,
+              `.Lnegvoid${u}:`,
+              "\tstp xzr, xzr, [x19]", `.Ldone${u}:`);
+          } else {
+            lines.push("\tneg x9, x9", "\tmov x10, #1",
+              "\tstp x9, x10, [x19]");
+          }
+        } else if (voidSeats === "ab" ||
+                   !maybe && !voidSeats) {
+          // Both Void, or Int beside Int: !_ by seat.
+          lines.push("\tadd x19, x19, #16",
+            "\tstp xzr, xzr, [x19]");
+        } else if (voidSeats === "a") {
+          lines.push("\tldp x9, x10, [x19]",
+            "\tadd x19, x19, #16",
+            "\tstp x9, x10, [x19]");
+        } else if (voidSeats === "b") {
+          lines.push("\tldp x9, x10, [x19, #16]",
+            "\tadd x19, x19, #16",
+            "\tstp x9, x10, [x19]");
         } else {
-          usedXorval = true;
-          lines.push("\tbl xorval_cell");
+          // A MaybeInt side leaves XORVAL open: the tag
+          // comparison stands, exactly one present side
+          // stands, both present or both !_ is !_.
+          lines.push("\tldp x9, x10, [x19]",
+            "\tldp x11, x12, [x19, #16]",
+            "\tadd x19, x19, #16",
+            `\tcbz x12, .Lxorr${u}`,
+            `\tcbz x10, .Lxorl${u}`,
+            "\tstp xzr, xzr, [x19]", `\tb .Ldone${u}`,
+            `.Lxorr${u}:`,
+            `\tcbz x10, .Lxorvoid${u}`,
+            "\tstp x9, x10, [x19]", `\tb .Ldone${u}`,
+            `.Lxorl${u}:`,
+            "\tstp x11, x12, [x19]", `\tb .Ldone${u}`,
+            `.Lxorvoid${u}:`,
+            "\tstp xzr, xzr, [x19]", `.Ldone${u}:`);
         }
       } else if (["CLOSURE", "APPLY", "MAPAPPLY", "ADDR",
                    "SITE", "ISFN", "CHECKFN", "FOLDOP",
@@ -8110,8 +8496,9 @@ export function emitAarch64(
     "// b, a; push result. The full code set landed",
     "// with the fn bundle (the fold/pf kernels read",
     "// it); the typed words' Cell seats stay named-open",
-    "// in the stream, so DIV/MOD are still the only",
-    "// words that call it directly. The surviving-side",
+    "// in the stream, and DIV/MOD call it directly",
+    "// only on a Cell/Float/Char seat (区切り4b typed",
+    "// their Int seats inline). The surviving-side",
     "// law holds for arithmetic, comparisons on !_",
     "// answer !_, a function/address side leaves the",
     "// other standing unless both are, /0 is !_,",
@@ -10844,6 +11231,7 @@ export function emitAarch64(
   return {
     text: lines.join("\n") + "\n", open, ...c,
     selfTailJmp, typedFoldop, maybeIntArith,
+    typedDivmodNegXorval,
   };
 }
 
@@ -10856,8 +11244,8 @@ export function emitLlvm(
   prog: ForthProgram,
   pins: Map<string, Pin>,
 ): EmitResult {
-  const { main, defs, open, typedFoldop, maybeIntArith } =
-    annotateProgram(prog, pins);
+  const { main, defs, open, typedFoldop, maybeIntArith,
+    typedDivmodNegXorval } = annotateProgram(prog, pins);
   const codeIds = new Map<string, number>();
   for (const name of defs.keys()) codeIds.set(name, codeIds.size);
   const KIND_CODE: Record<string, number> = {
@@ -11058,17 +11446,23 @@ export function emitLlvm(
   }
   const c = counts([main, ...defs.values()]);
   // self-tail-jmp-llvm / typed-foldop-llvm /
-  // maybe-int-arith-llvm (named open): this comparison
-  // route keeps CALL+RET at a self tail, foldop_cell
-  // at a typed FOLDOP seat, and arith_cell at a typed
-  // MaybeInt seat; the direct x64/AArch64 lowerings
-  // jump / loop / select typed. (JZ already reads the
-  // tag here, so its MaybeInt reading stands.)
+  // maybe-int-arith-llvm / typed-divmod-neg-xorval-llvm
+  // (named open): this comparison route keeps CALL+RET
+  // at a self tail, foldop_cell at a typed FOLDOP seat,
+  // and the Cell helpers at typed MaybeInt and typed
+  // DIV/MOD/NEG/XORVAL seats (div_int/mod_int delegate
+  // to arith_cell, so the corrected MaybeInt result
+  // seat's !_ is already the value here); the direct
+  // x64/AArch64 lowerings jump / loop / select typed.
+  // (JZ already reads the tag here, so its MaybeInt
+  // reading stands.)
   void typedFoldop;
   void maybeIntArith;
+  void typedDivmodNegXorval;
   return {
     text: lines.join("\n") + "\n", open, ...c,
     selfTailJmp: [], typedFoldop: [], maybeIntArith: [],
+    typedDivmodNegXorval: [],
   };
 }
 
