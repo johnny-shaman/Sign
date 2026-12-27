@@ -122,20 +122,32 @@ test("codegen-direct: pins type the seat, open seat rides as Cell", () => {
   assert.ok(x.typedWords > 0, "pinned words on typed path");
   assert.ok(x.cellWords > 0, "survival ADD on Cell path");
   // h feeds HEAD's Maybe<[Int ~Int]> into f's present
-  // pin mouth twice: pin-entry-maybe-call names that
-  // boundary (区切り4b) instead of passing it silently;
-  // the entry seat itself widens in 4e, not here.
+  // pin mouth twice: entry inference (区切り4e) widens
+  // f's effective entry to the Maybe vessel seat and
+  // its result to MaybeInt, closing the
+  // pin-entry-maybe-call boundary 4b named; the record
+  // keeps the pin assert and the widened execution
+  // entry apart (pin-entry-widened / pin-out-widened),
+  // and the widening itself stands in the open ledger.
   assert.deepEqual(x.open, [
-    "h: CALL f pin-entry-maybe-call seat 0 want " +
-      "[Int ~Int] got Maybe<[Int ~Int]>, entry seat stands",
-    "h: CALL f pin-entry-maybe-call seat 0 want " +
-      "[Int ~Int] got Maybe<[Int ~Int]>, entry seat stands",
+    "def f pin-entry-widened, effective entry seats " +
+      "[Maybe<[Int ~Int]>] widen past pin [[Int ~Int]]; " +
+      "pin assert stands, execution entry rides the join",
   ]);
-  // Without pins the same stream names its open seats instead
-  // of silently asserting them.
+  assert.deepEqual(x.inferredEntry, [
+    "f: [Maybe<[Int ~Int]>] -> [MaybeInt] " +
+      "(call 4, apply 0) pin-entry-widened pin-out-widened",
+    "h: [[[Int]]] -> [MaybeInt] " +
+      "(call 1, apply 0) pin-out-widened",
+  ]);
+  // Without pins the same stream infers the same seats
+  // from its CALL sites alone.
   const open = emitX64(prog, new Map());
-  assert.ok(open.open.some((s) => s.includes("CALL f unpinned")));
-  assert.ok(open.open.some((s) => s.includes("consumes open cell")));
+  assert.deepEqual(open.open, []);
+  assert.deepEqual(open.inferredEntry, [
+    "f: [Maybe<[Int ~Int]>] -> [MaybeInt] (call 4, apply 0)",
+    "h: [[[Int]]] -> [MaybeInt] (call 1, apply 0)",
+  ]);
 });
 
 test("codegen-direct: x64 direct and LLVM agree on values", (t) => {
@@ -1190,20 +1202,24 @@ const foldCases: [string, number, Word[], Map<string, Pin>,
   ["wrap", 2, [...foldList(1000000007, 1000000007,
     1000000007), ...foldCallPrint],
     foldHandPins, true, "-4377642754154037417\n"],
-  // Lodging guard: outside the pin contract the input
-  // cell falls back to foldop_cell untouched, so the
-  // Cell survival reading stands (Str chars sum, a
-  // scalar is its own fold, !_ is !_).
+  // Outside the pin contract the Cell survival reading
+  // stands (Str chars sum, a scalar is its own fold,
+  // !_ is !_). Entry inference (区切り4e) now sees the
+  // known incompatible candidate at the CALL site and
+  // declines f's entry to Cell by name
+  // (entry-inference-cell-join / entry-guard-clone), so
+  // the fold rides foldop_cell directly instead of the
+  // typed loop's lodging guard; the value is the same.
   ["lodging-str", 0, [["CLIT", 97], ["CLIT", 98],
     ["STRMAKE", 2], ...foldCallPrint],
-    foldHandPins, true, "195\n"],
+    foldHandPins, false, "195\n"],
   ["lodging-str-view", 0, [["CLIT", 97], ["CLIT", 98],
     ["CLIT", 99], ["STRMAKE", 3], ["TAIL"],
-    ...foldCallPrint], foldHandPins, true, "197\n"],
+    ...foldCallPrint], foldHandPins, false, "197\n"],
   ["lodging-scalar", 0, [foldLit(42), ...foldCallPrint],
-    foldHandPins, true, "42\n"],
+    foldHandPins, false, "42\n"],
   ["lodging-void", 2, [["VOID"], ...foldCallPrint],
-    foldHandPins, true, ""],
+    foldHandPins, false, ""],
   // !_ elements ride the decline path (no pin, Cell
   // helper): the survival law stands exactly as before.
   ["void-elem-decline", 2, [["VOID"], foldLit(7),
@@ -1935,17 +1951,20 @@ test("direct: snir-typed-divmod-neg-xorval declines stay named", () => {
         ...maybePresentPrint] },
       new Map(), ["NEG of Void"], 0, [], [], "0\n"],
     // pin-entry-maybe-call: named in 4b, executed closed
-    // in 4e. The value is still the void payload reading
-    // (0, not oracle 5) -- but it is no longer silent.
+    // in 4e -- the entry seat widens to MaybeInt, the
+    // body MUL reads the tag inline (maybeIntArith in
+    // g), and the answer is the oracle 5. The widening
+    // itself stands in the ledger (pin-entry-widened).
     ["call-pin-div0",
       { defs: gDefs, words: [maybeLit(10), maybeLit(0),
         ["DIV"], ["CALL", "g"], ...maybePrint] },
-      gPins, ["pin-entry-maybe-call"], 0, ["main"], [],
-      "0\n"],
+      gPins, ["def g pin-entry-widened"], 0, ["main"],
+      ["g"], "5\n"],
     ["call-pin-head-empty",
       { defs: gDefs, words: [...headEmpty, ["CALL", "g"],
         ...maybePrint] },
-      gPins, ["pin-entry-maybe-call"], 0, [], [], "0\n"],
+      gPins, ["def g pin-entry-widened"], 0, [], ["g"],
+      "5\n"],
   ];
   const dir = mkdtempSync(join(tmpdir(), "sign-divmod-decline-"));
   for (const [tag, prog, pins, named, refusals, sites,
@@ -2497,4 +2516,409 @@ test("direct: snir-distributive-factor-int through the --direct driver", (t) => 
   const runA: { status: number | null; stdout: string } =
     spawnSync(qemu, [aPath], { input: "abc", encoding: "utf8" });
   assert.equal(runA.status, 97);
+});
+
+// 区切り4e snir-entry-seat-inference: the effective
+// entry seat is the join of the pin seat with every
+// CALL candidate row and every APPLY present-part
+// contribution, the result seat is the RET join at
+// that entry, both widened monotonically from Bottom
+// in one fixed point. A Maybe argument at a present
+// pin mouth widens the entry to the Maybe seat and
+// the body reads the tag inline (4a), so g(!_) answers
+// the survival 5 instead of the void payload 0; an
+// unpinned definition whose sites agree closes typed
+// with no pin at all. Declines stay named: escape,
+// partial apply, capture, kind, io mouth, Cell join,
+// no site -- and where widening past a pin drops a
+// typed seat (vessel/float/char mouth or result), the
+// mouth guard plus absent-side clone that would keep
+// the present side typed is entry-guard-clone, named
+// open, with the widened entry standing so the answer
+// still closes.
+const entrySrc = (sn0: string, st = "") => {
+  const root = fileURLToPath(new URL("../../", import.meta.url));
+  const imports = new Map([["io",
+    readFileSync(join(root, "lib", "io.sn"), "utf8")]]);
+  const sn = "io@~\n" + sn0;
+  const interp = st ? runStTest(sn, st, { imports }) : null;
+  const { pins } = interp
+    ? snirPinsFromSt(interp.pins) : { pins: new Map() };
+  const { prog } = emitSnir(sn, new Set(pins.keys()),
+    { preevaluate: false, imports });
+  return { prog, pins };
+};
+const entryRun = (
+  dir: string, tag: string, prog: ForthProgram,
+  pins: Map<string, Pin>,
+): string => {
+  const x = emitX64(prog, pins);
+  const path = join(dir, tag);
+  writeFileSync(path, assembleElfX64(x.text));
+  chmodSync(path, 0o755);
+  const run = spawnSync(path, [], { encoding: "utf8" });
+  assert.equal(run.status, 0, `${tag}: exit ${run.status}`);
+  return run.stdout;
+};
+const a64Refusals = (
+  prog: ForthProgram, pins: Map<string, Pin>,
+): number => emitAarch64(prog, pins).open
+  .filter((o) => o.startsWith("aarch64:")).length;
+
+test("direct: snir-entry-seat-inference fires, values agree on x64", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sign-entry-x64-"));
+  // Pin widening: g pin Int fed a MaybeInt CALL row.
+  // The entry widens, pin-entry-maybe-call closes, the
+  // record marks pin-entry-widened and the open ledger
+  // carries the widening itself, and the present
+  // control g(41) records nothing (closed by pin).
+  const gProg = (words: Word[]): ForthProgram => ({
+    defs: new Map([["g", [["PICK", 0], maybeLit(5), ["MUL"],
+      ["SLIDE", 1], ["RET"]]]]),
+    fns: new Map([["g",
+      { arity: 1, captures: 0, kind: "plain" as const }]]),
+    words,
+  });
+  const gPins = new Map<string, Pin>(
+    [["g", { in: ["Int"], out: ["Int"] }]]);
+  const gMaybe = gProg([maybeLit(10), maybeLit(0), ["DIV"],
+    ["CALL", "g"], ...maybePrint]);
+  const gx = emitX64(gMaybe, gPins);
+  assert.deepEqual(gx.open, [
+    "def g pin-entry-widened, effective entry seats " +
+      "[MaybeInt] widen past pin [Int]; pin assert " +
+      "stands, execution entry rides the join",
+  ]);
+  assert.deepEqual(gx.inferredEntry, [
+    "g: [MaybeInt] -> [Int] (call 1, apply 0) " +
+      "pin-entry-widened",
+  ]);
+  assert.deepEqual(gx.maybeIntArith, ["g"]);
+  assert.equal(gx.typedWords, 4);
+  assert.equal(gx.cellWords, 0);
+  assert.equal(a64Refusals(gMaybe, gPins), 0);
+  assert.equal(entryRun(dir, "g-maybe", gMaybe, gPins), "5\n");
+  // The LLVM route shares the seat annotation, so the
+  // record stands there too.
+  assert.deepEqual(emitLlvm(gMaybe, gPins).inferredEntry,
+    gx.inferredEntry);
+  assert.deepEqual(emitLlvm(gMaybe, gPins).open, gx.open);
+  const gPresent = gProg([maybeLit(41), ["CALL", "g"],
+    ...maybePrint]);
+  assert.deepEqual(emitX64(gPresent, gPins).inferredEntry, []);
+  assert.equal(entryRun(dir, "g-present", gPresent, gPins),
+    "205\n");
+  // Result widening: sq(!_) answers !_ , the downstream
+  // MUL reads the MaybeInt result seat typed: 2, not 0.
+  const sqProg: ForthProgram = {
+    defs: new Map([["sq", [["PICK", 0], ["PICK", 1], ["MUL"],
+      ["SLIDE", 1], ["RET"]]]]),
+    fns: new Map([["sq",
+      { arity: 1, captures: 0, kind: "plain" as const }]]),
+    words: [...headEmpty, ["CALL", "sq"], maybeLit(2), ["MUL"],
+      ...maybePrint],
+  };
+  const sqPins = new Map<string, Pin>(
+    [["sq", { in: ["Int"], out: ["Int"] }]]);
+  const sqx = emitX64(sqProg, sqPins);
+  assert.deepEqual(sqx.open, [
+    "def sq pin-entry-widened, effective entry seats " +
+      "[MaybeInt] widen past pin [Int]; pin assert " +
+      "stands, execution entry rides the join",
+  ]);
+  assert.deepEqual(sqx.inferredEntry, [
+    "sq: [MaybeInt] -> [MaybeInt] (call 1, apply 0) " +
+      "pin-entry-widened pin-out-widened",
+  ]);
+  assert.deepEqual(sqx.maybeIntArith, ["sq", "main"]);
+  assert.equal(sqx.typedWords, 5);
+  assert.equal(sqx.cellWords, 0);
+  assert.equal(entryRun(dir, "sq-maybe", sqProg, sqPins),
+    "2\n");
+  // Unpinned sites agreeing close typed with no pin:
+  // inc Int rows, val arity 0, add2 two seats, and the
+  // cd recursion (external CALL Int plus self APPLY
+  // present part Int; Bottom start is what lets the
+  // self candidate close instead of sticking at Cell).
+  // Source shapes print twice (say plus the main
+  // result); typed/cell include the io constant words.
+  const shapes: [string, string, string, string[], number,
+    number, string][] = [
+    ["inc", "inc: x? x + 1\nmain: say ((inc 41) + (inc 1))\n",
+      "", ["inc: [Int] -> [Int] (call 2, apply 0)"], 4, 5,
+      "44\n44\n"],
+    ["val", "val: 41\nmain: say (val + 1)\n",
+      "", ["val: [] -> [Int] (call 1, apply 0)"], 2, 5,
+      "42\n42\n"],
+    ["add2", "add2: x y? x + y\nmain: say ((add2 40 1) + 1)\n",
+      "", ["add2: [Int, Int] -> [Int] (call 1, apply 0)"],
+      3, 5, "42\n42\n"],
+    ["cd", "cd: n?\n\tn = 0: 0\n\t(cd (n - 1)) + 1\n" +
+      "main: say (cd 5)\n",
+      "", ["cd: [Int] -> [Int] (call 1, apply 1)"], 11, 8,
+      "5\n5\n"],
+  ];
+  for (const [tag, sn, st, inferred, typed, cell, want]
+    of shapes) {
+    const { prog, pins } = entrySrc(sn, st);
+    const x = emitX64(prog, pins);
+    assert.deepEqual(x.inferredEntry, inferred, tag);
+    assert.equal(x.typedWords, typed, `${tag} typed`);
+    assert.equal(x.cellWords, cell, `${tag} cell`);
+    assert.equal(a64Refusals(prog, pins), 0, tag);
+    assert.ok(!x.open.some((o) =>
+      o.includes("unpinned") && !o.includes("CALL main") &&
+      !o.includes("CALL say")), `${tag}: ${x.open.join("; ")}`);
+    assert.equal(entryRun(dir, tag, prog, pins), want, tag);
+  }
+  // The walk chain: once's entry is the Int its APPLY
+  // site in lp feeds it, its result Int closes the lp
+  // seat, big's Cell result is recorded (the CALL big
+  // unpinned open closes), and the one AArch64 refusal
+  // (once's ADD) is gone. What stands named: the io
+  // mouths and the CALL sum seat mismatch (big's Cell
+  // result beside the vessel pin, 4c territory).
+  const bigRow = Array.from({ length: 64 }, (_, i) => i + 1)
+    .join(" ");
+  const walk = entrySrc(
+    "sum: [x ~xs]?\n\txs ' 0: x + (sum xs)\n\tx\n" +
+    `big: [${bigRow}]\n` +
+    "once: a? a + ((sum big) | 0)\n" +
+    "lp: n a?\n\tn = 0: a\n\tlp (n - 1) (once a)\n" +
+    "main: say (lp 3 0)\n",
+    "sum [1 2 3] == 6\nlp 3 0 == 6240\n");
+  const wx = emitX64(walk.prog, walk.pins);
+  assert.deepEqual(wx.inferredEntry, [
+    "sum: [[Int ~Int]] -> [MaybeInt] (call 2, apply 0) " +
+      "pin-out-widened",
+    "big: [] -> [Cell] (call 1, apply 0)",
+    "once: [Int] -> [Int] (call 0, apply 1)",
+  ]);
+  assert.deepEqual(wx.maybeIntArith, ["sum", "once"]);
+  assert.equal(wx.typedWords, 25);
+  assert.equal(wx.cellWords, 78);
+  assert.equal(a64Refusals(walk.prog, walk.pins), 0);
+  assert.ok(wx.open.some((o) =>
+    o.includes("CALL sum seat 0 want [Int ~Int] got Cell")),
+    wx.open.join("; "));
+  assert.ok(wx.open.some((o) => o.includes("io-mouth-seat")),
+    wx.open.join("; "));
+  assert.ok(!wx.open.some((o) =>
+    o.includes("pin-entry") ||
+    o.includes("CALL big") || o.includes("CALL once") ||
+    o.includes("CALL lp")), wx.open.join("; "));
+  assert.equal(entryRun(dir, "walk", walk.prog, walk.pins),
+    "6240\n6240\n");
+});
+
+test("direct: snir-entry-seat-inference declines stay named", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sign-entry-decline-"));
+  // [tag, source, st, named open, typed, cell, refusals,
+  //  stdout] -- the answer agrees with the oracle in
+  // every decline shape; only the seat claim drops.
+  const shapes: [string, string, string, string, number,
+    number, number, string][] = [
+    // Int/Str rows join to Cell.
+    ["cell-join-mixed",
+      "id2: x? x + 1\nmain: say ((id2 41) + (id2 `a`))\n",
+      "", "def id2 entry-inference-cell-join", 0, 9, 2,
+      "42\n42\n"],
+    // A Cell candidate (ROWFINISH result) beside an Int
+    // row: unpinned, the join declines to Cell.
+    ["cell-join-cell",
+      "inc: x? x + 1\nbig: [1 2 3]\n" +
+      "main: say ((inc 41) + (inc big))\n",
+      "", "def inc entry-inference-cell-join", 0, 15, 2,
+      "42\n42\n"],
+    // Identity stored in a vessel: escape.
+    ["escape-vessel",
+      "inc: x? x + 1\nmain: say (([inc] ' 0) 41)\n",
+      "", "def inc entry-inference-escape", 0, 11, 1,
+      "41\n41\n"],
+    // Identity handed to twice through the compose
+    // capture, pin standing: pin-entry-escape, and the
+    // typed retreat is honest (inc ADD typed -> Cell,
+    // AArch64 refusal 0 -> 1) until a kind-checking
+    // mouth guard lands.
+    ["escape-twice-pin",
+      "twice: f x? f (f x)\ninc: x? x + 1\n" +
+      "main: say (twice inc 40)\n",
+      "inc 41 == 42\ninc 0 == 1\n",
+      "def inc pin-entry-escape", 0, 22, 1, ""],
+    ["escape-twice-unpinned",
+      "twice: f x? f (f x)\ninc: x? x + 1\n" +
+      "main: say ((inc 1) + (twice inc 40))\n",
+      "", "def inc entry-inference-escape", 0, 22, 2,
+      "2\n2\n"],
+    // Arity 2 fed by APPLY: partial application, the
+    // bound identity is not tracked.
+    ["partial-apply",
+      "add2: x y? x + y\nmain: say (add2 40 (10 / 0))\n",
+      "", "def add2 entry-inference-partial-apply", 1, 9, 1,
+      ""],
+  ];
+  for (const [tag, sn, st, named, typed, cell, refusals,
+    want] of shapes) {
+    const { prog, pins } = entrySrc(sn, st);
+    const x = emitX64(prog, pins);
+    assert.ok(x.open.some((o) => o.includes(named)),
+      `${tag}: ${x.open.join("; ")}`);
+    assert.equal(x.typedWords, typed, `${tag} typed`);
+    assert.equal(x.cellWords, cell, `${tag} cell`);
+    assert.equal(a64Refusals(prog, pins), refusals, tag);
+    assert.equal(entryRun(dir, tag, prog, pins), want, tag);
+  }
+  // A Str present argument at a pin Int mouth through
+  // APPLY: the known incompatible candidate joins the
+  // entry to Cell, the body rides the Cell helper, and
+  // the answer is the survival !_ (no print), never
+  // the typed payload reading of a Str cell.
+  const strProg: ForthProgram = {
+    defs: new Map([["g", [["PICK", 0], maybeLit(5), ["MUL"],
+      ["SLIDE", 1], ["RET"]]]]),
+    fns: new Map([["g",
+      { arity: 1, captures: 0, kind: "plain" as const }]]),
+    words: [["CLOSURE", "g:0"], ["CLIT", 97], ["STRMAKE", 1],
+      ["APPLY", 0], ...maybePrint],
+  };
+  const strPins = new Map<string, Pin>(
+    [["g", { in: ["Int"], out: ["Int"] }]]);
+  const sx = emitX64(strProg, strPins);
+  assert.ok(sx.open.some((o) =>
+    o.includes("def g entry-inference-cell-join")),
+    sx.open.join("; "));
+  assert.equal(entryRun(dir, "str-apply", strProg, strPins),
+    "");
+});
+
+test("direct: snir-entry-seat-inference guard-clone shapes", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sign-entry-guard-"));
+  // Vessel mouth: f pin [Int ~Int] fed a Maybe vessel
+  // row. The entry widens, the typed fold loop drops
+  // to foldop_cell (foldop-input-maybe), the answer
+  // still closes, and entry-guard-clone names the
+  // typed seat the mouth guard plus clone would keep.
+  const foldProg: ForthProgram = {
+    defs: new Map([["f", [["PICK", 0], ["FOLDOP", 0],
+      ["SLIDE", 1], ["RET"]]]]),
+    fns: new Map([["f",
+      { arity: 1, captures: 0, kind: "plain" as const }]]),
+    words: [maybeLit(1), maybeLit(2), ["LIST", 2], ["LIST", 1],
+      ["HEAD"], ["CALL", "f"], maybeLit(10), ["ADD"],
+      ...maybePrint],
+  };
+  const foldPins = new Map<string, Pin>(
+    [["f", { in: ["[Int ~Int]"], out: ["Int"] }]]);
+  const fx = emitX64(foldProg, foldPins);
+  assert.deepEqual(fx.inferredEntry, [
+    "f: [Maybe<[Int ~Int]>] -> [MaybeInt] (call 1, apply 0) " +
+      "pin-entry-widened pin-out-widened",
+  ]);
+  assert.deepEqual(fx.typedFoldop, []);
+  assert.ok(fx.open.some((o) =>
+    o.includes("def f entry-guard-clone")), fx.open.join("; "));
+  assert.ok(fx.open.some((o) =>
+    o.includes("def f pin-entry-widened")), fx.open.join("; "));
+  assert.ok(fx.open.some((o) =>
+    o.includes("foldop-input-maybe")), fx.open.join("; "));
+  assert.equal(entryRun(dir, "fold-maybe", foldProg, foldPins),
+    "13\n");
+  // Vessel result: [x 1] at a MaybeInt entry answers a
+  // Cell seat (the element maybe has no vessel seat),
+  // the downstream fold declines to its Cell helper,
+  // and the survival answer 1 stands.
+  const vessel = entrySrc(
+    "f: x? [x 1]\nmain: say ([+] (f (10 / 0)))\n",
+    "f 1 == [1 1]\nf 2 == [2 1]\n");
+  const vx = emitX64(vessel.prog, vessel.pins);
+  assert.deepEqual(vx.inferredEntry, [
+    "f: [MaybeInt] -> [Cell] (call 1, apply 0) " +
+      "pin-entry-widened pin-out-widened",
+  ]);
+  assert.ok(vx.open.some((o) =>
+    o.includes("def f entry-guard-clone")), vx.open.join("; "));
+  assert.ok(vx.open.some((o) =>
+    o.includes("def f pin-entry-widened")), vx.open.join("; "));
+  assert.equal(entryRun(dir, "vessel", vessel.prog,
+    vessel.pins), "1\n1\n");
+  // Float mouth: MaybeFloat arithmetic declines to
+  // arith_cell by name (maybe-float-arith), the entry
+  // widening closes the answer 5.0, guard-clone names
+  // the typed Float seat that dropped.
+  const float = entrySrc(
+    "f: x? x * 5.0\nmain: say (f (([1.5] ' 5)))\n",
+    "f 1.0 == 5.0\nf 2.0 == 10.0\n");
+  const flx = emitX64(float.prog, float.pins);
+  assert.deepEqual(flx.inferredEntry, [
+    "f: [MaybeFloat] -> [MaybeFloat] (call 1, apply 0) " +
+      "pin-entry-widened pin-out-widened",
+  ]);
+  assert.ok(flx.open.some((o) =>
+    o.includes("def f entry-guard-clone")), flx.open.join("; "));
+  assert.ok(flx.open.some((o) =>
+    o.includes("def f pin-entry-widened")), flx.open.join("; "));
+  assert.ok(flx.open.some((o) =>
+    o.includes("maybe-float-arith")), flx.open.join("; "));
+  assert.equal(entryRun(dir, "float", float.prog, float.pins),
+    "5.000000\n5.000000\n");
+});
+
+// Driver real entrance: h pin Int fed the stdin
+// length, g pin Int fed h's 10 / y -- empty input is
+// the zero divisor, the MaybeInt row widens g's
+// entry, and the answer is the survival 5 with the
+// pin-entry-widened ledger entry standing, no
+// pin-entry-maybe-call, and no AArch64 refusal in the
+// ledger (the CALL h Cell seat mismatch at the io
+// boundary stands named, as the walk sum mouth does).
+// AArch64 execution needs qemu; assembled only
+// without it, never counted as a pass.
+test("direct: snir-entry-seat-inference through the --direct driver", (t) => {
+  const root = fileURLToPath(new URL("../../", import.meta.url));
+  const driver = join(root, "bin", "sign.mjs");
+  const dir = mkdtempSync(join(tmpdir(), "sign-entry-driver-"));
+  writeFileSync(join(dir, "main.sn"),
+    "io@~\ng: x? x * 5\nh: y? g (10 / y)\n" +
+    "main: h (ask 8x10000000)\n");
+  writeFileSync(join(dir, "main.st"),
+    "g 1 = 5\ng 0 = 0\nh 2 = 25\nh 5 = 10\n");
+  const progPath = join(dir, "prog");
+  const built = spawnSync("node",
+    [driver, "--direct", join(dir, "main.sn"), "-o", progPath],
+    { encoding: "utf8" });
+  assert.equal(built.status, 0, built.stderr);
+  assert.ok(built.stderr.includes("def g pin-entry-widened"),
+    built.stderr);
+  assert.ok(!built.stderr.includes("pin-entry-maybe-call"),
+    built.stderr);
+  for (const [input, want] of [["", "5\n"], ["ab", "25\n"]]) {
+    const run = spawnSync(progPath, [],
+      { input, encoding: "utf8" });
+    assert.equal(run.status, 0);
+    assert.equal(run.stdout, want);
+  }
+  const aPath = join(dir, "prog-a64");
+  const builtA = spawnSync("node",
+    [driver, "--direct", "--target", "aarch64",
+     join(dir, "main.sn"), "-o", aPath],
+    { encoding: "utf8" });
+  assert.equal(builtA.status, 0, builtA.stderr);
+  assert.ok(builtA.stderr.includes("def g pin-entry-widened"),
+    builtA.stderr);
+  assert.ok(!builtA.stderr.includes("pin-entry-maybe-call"),
+    builtA.stderr);
+  assert.ok(!builtA.stderr.includes("aarch64:"),
+    builtA.stderr);
+  const qemu = ["qemu-aarch64", "qemu-aarch64-static"]
+    .find((c) => have(c));
+  if (!qemu) {
+    t.skip("qemu-aarch64 not available; assembled only");
+    return;
+  }
+  for (const [input, want] of [["", "5\n"], ["ab", "25\n"]]) {
+    const runA: { status: number | null; stdout: string } =
+      spawnSync(qemu, [aPath], { input, encoding: "utf8" });
+    assert.equal(runA.status, 0);
+    assert.equal(runA.stdout, want);
+  }
 });

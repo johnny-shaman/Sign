@@ -80,8 +80,16 @@ const codeIdOf = (
 // join with a different identity, a plain Fn, or void
 // widens it to Fn/MaybeFn, and that widening is an escape
 // for a synthetic definition (its entry seat then rides
-// as Cell, named synthetic-seat-escape).
-export type SeatX = Seat | "[[Int]]" | "Void" |
+// as Cell, named synthetic-seat-escape). "Bottom" is the
+// entry-inference fixed point's internal start seat
+// (snir-entry-seat-inference, 区切り4e): no candidate has
+// reached the seat yet, so it joins away against any
+// real seat and a word consuming it answers Bottom
+// until a candidate lands. It never stands in pin
+// vocabulary, an open record, or a settled entry/out
+// seat -- a seat still Bottom at the fixed point rides
+// as Cell under entry-inference-no-site.
+export type SeatX = Seat | "[[Int]]" | "Void" | "Bottom" |
   "MaybeInt" | "MaybeFloat" | "MaybeChar" | "MaybeStr" |
   "MaybeStruct" | "MaybeRange" |
   // Maybe vessel seats carry their element seat
@@ -168,6 +176,38 @@ export interface EmitResult {
    *  expanded form (distributive-factor-llvm, named
    *  open). */
   distributiveFactor: string[];
+  /** snir-entry-seat-inference firing record (区切り4e):
+   *  definitions whose effective entry seat is the join
+   *  of the pin seat (when pinned) with every CALL
+   *  candidate row and every APPLY present-part
+   *  contribution, and whose result seat is the RET join
+   *  read at that entry, one entry per definition in
+   *  definition order: `name: [entry seats] -> [out
+   *  seats] (call n, apply m)`, with pin-entry-widened /
+   *  pin-out-widened marked where the join widened past
+   *  the pin. Where the entry join widened past the pin,
+   *  open carries the same fact as a named ledger entry
+   *  (def <name> pin-entry-widened): widening past the
+   *  pin is itself a place the pin proof did not stand,
+   *  so the ledger shows it, not only this record. The
+   *  pin assert and the execution entry guarantee are
+   *  kept apart in both: a pin that
+   *  already covers every site records nothing here
+   *  (closed by pin, not by inference), and a definition
+   *  whose identity escapes, whose APPLY is partial, or
+   *  which no site feeds records nothing either -- its
+   *  entry rides as Cell under a named decline in open
+   *  (pin-entry-escape / entry-inference-escape /
+   *  entry-inference-partial-apply /
+   *  entry-inference-no-site / entry-inference-capture /
+   *  entry-inference-kind / io-mouth-seat). A join that
+   *  lands on Cell records the Cell seat here and names
+   *  entry-inference-cell-join in open. The seat
+   *  annotation is common to all three routes, so the
+   *  record stands on LLVM too; the selfhost codegen.sn
+   *  parity is entry-inference-selfhost-parity, named
+   *  open. */
+  inferredEntry: string[];
 }
 
 /** Target lowering rows for the canonical SNIR word set
@@ -467,7 +507,7 @@ const identityName = (s: SeatX): string | undefined =>
 const baseSeat = (s: SeatX): SeatX =>
   identityName(s) !== undefined ? "Fn" : (BASE_OF[s] ?? s);
 const maybeSeat = (s: SeatX): SeatX =>
-  s === "Void" || isMaybe(s) ? s
+  s === "Void" || s === "Bottom" || isMaybe(s) ? s
     : identityName(s) !== undefined ? "MaybeFn"
     : (MAYBE_OF[s] ?? "Cell");
 // Seat join: a proven kind joined with known void is the
@@ -476,6 +516,8 @@ const maybeSeat = (s: SeatX): SeatX =>
 // identity is lost -- annotate records that as an escape
 // for a synthetic definition).
 const widenSeat = (a: SeatX, b: SeatX): SeatX => {
+  if (a === "Bottom") return b;
+  if (b === "Bottom") return a;
   if (a === b) return a;
   if (a === "Void") return maybeSeat(b);
   if (b === "Void") return maybeSeat(a);
@@ -507,19 +549,76 @@ const ELEM_OF: Record<string, SeatX> = {
 // maybeIntArith, typedDivmodNegXorval and
 // distributiveFactor are the firing records (see
 // EmitResult).
+//
+// snir-entry-seat-inference (区切り4e) generalises the
+// same wiring to plain/pattern/seats definitions with
+// no captures: a CALL site records its whole argument
+// row (a !_ argument enters the mouth at a CALL, so the
+// row stands as it is), an APPLY site whose head carries
+// the definition's identity records only the present
+// part of its argument (a !_ at an APPLY mouth binds
+// nothing and the body never runs -- the partial
+// application stands instead, so the contribution is
+// baseSeat(argSeat), and a Void argument contributes
+// nothing and answers the identity itself), and every
+// RET records its top seat for the result join. Any
+// other consumption of the identity is an escape, as
+// for synthetic definitions: the candidate list then
+// cannot be shown to exhaust the mouths, so the entry
+// seat rides as Cell under a named decline instead of
+// claiming a seat some unseen site could break. An
+// APPLY at arity other than 1 is a partial application
+// whose bound identity this wiring does not track
+// (entry-inference-partial-apply); a spreading APPLY
+// at arity other than 1 feeds elements mouth by mouth
+// and declines with it, while at arity 1 the vessel
+// whole enters the one mouth and the candidate stands.
 interface SeatWiring {
   candidates: Map<string, SeatX[]>;
+  callCandidates: Map<string, SeatX[][]>;
+  applyCandidates: Map<string, SeatX[]>;
+  callSites: Map<string, number>;
+  applySites: Map<string, number>;
+  retSeats: Map<string, SeatX[]>;
   escapes: Set<string>;
+  partialApply: Set<string>;
   typedFoldop: string[];
   maybeIntArith: string[];
   typedDivmodNegXorval: string[];
   distributiveFactor: string[];
 }
 const freshWiring = (): SeatWiring => ({
-  candidates: new Map(), escapes: new Set(), typedFoldop: [],
-  maybeIntArith: [], typedDivmodNegXorval: [],
-  distributiveFactor: [],
+  candidates: new Map(), callCandidates: new Map(),
+  applyCandidates: new Map(), callSites: new Map(),
+  applySites: new Map(), retSeats: new Map(),
+  escapes: new Set(), partialApply: new Set(),
+  typedFoldop: [], maybeIntArith: [],
+  typedDivmodNegXorval: [], distributiveFactor: [],
 });
+
+// The effective entry/out seats of one definition at
+// this annotateProgram pass (区切り4e). eligible marks
+// the plain/pattern/seats, captures-0 definitions entry
+// inference covers; decline is the named decline
+// standing for the definition this pass, if any
+// (entry-inference-kind / -capture / io-mouth-seat are
+// static, the rest are read off the wiring each pass).
+// A declined definition's entry/out ride as Cell, except
+// a static decline under a pin, where the pin contract
+// stands as before, and a Cell candidate beside a pin,
+// where the pin assert stands and only the site
+// mismatch is named (the walk sum mouth: big's result
+// seat is Cell until the exact-length seat lands, 4c,
+// and that unknown does not refute the pin -- while a
+// known Str candidate or an escape does).
+interface DefSeat {
+  entry: SeatX[];
+  out: SeatX[];
+  eligible: boolean;
+  mouths: number;
+  decline?: string;
+}
+type SeatCtx = Map<string, DefSeat>;
 const syntheticKind = (
   fns: Map<string, FnInfo>, name: string,
 ): "fold" | "map" | undefined => {
@@ -535,21 +634,23 @@ function annotate(
   where: string,
   fns: Map<string, FnInfo> = new Map(),
   wiring: SeatWiring = freshWiring(),
+  ctx: SeatCtx = new Map(),
+  retName?: string,
 ): Annotated[] {
   const out: Annotated[] = [];
   let stack: SeatX[] = [...entry];
   let reachable = true;
   const snapshots = new Map<number, SeatX[]>();
+  // Any identity consumption outside an APPLY head is an
+  // escape for that definition (synthetic fold/map since
+  // 3a, general definitions since 区切り4e): the closure
+  // can still be applied downstream, but no candidate
+  // site will name the seat it is fed there.
   const noteEscapeSeat = (s: SeatX): void => {
     const name = identityName(s);
-    if (name !== undefined && syntheticKind(fns, name)) {
-      wiring.escapes.add(name);
-    }
+    if (name !== undefined) wiring.escapes.add(name);
   };
-  // A join that loses a synthetic identity is an escape:
-  // the closure can still be applied downstream, but no
-  // APPLY site will name it, so its entry seat cannot be
-  // joined from the sites that do.
+  // A join that loses an identity is an escape, as above.
   const widen = (a: SeatX, b: SeatX): SeatX => {
     const joined = widenSeat(a, b);
     if (joined !== a) noteEscapeSeat(a);
@@ -584,15 +685,48 @@ function annotate(
     let kind: "int" | "float" | undefined;
     let maybeSeats: Annotated["maybe"];
     let voidSeats: Annotated["voidSeats"];
-    // Popping a synthetic identity into a consuming word
-    // is an escape unless the word only transports or
-    // reads it (allowIdentity: SWAP/SLIDE top, DROP,
-    // PRESENT, ISFN, SITE, and the APPLY/MAPAPPLY head,
-    // which records its own candidate/escape reading).
-    const pop = (allowIdentity = false): SeatX => {
+    // Bottom propagation (区切り4e): a word consuming a
+    // Bottom seat answers Bottom, so an entry seat no
+    // candidate has reached yet cannot pollute a
+    // downstream candidate with a Cell the settled entry
+    // would not have produced. Transport and witness
+    // reads are exempt: SWAP/SLIDE/DROP move or drop the
+    // seat itself, PRESENT/ISFN answer a present Int
+    // witness whatever stands there, SITE answers the
+    // seat itself, and CLOSURE answers its identity
+    // whatever capture seat is still Bottom (the capture
+    // definition declines by capture/kind anyway). The
+    // APPLY head is not exempt: a Bottom head is a
+    // closure no candidate has named yet.
+    const stackBefore = stack.length;
+    let poppedCount = 0;
+    let bottomConsumed = false;
+    // Popping an identity into a consuming word is an
+    // escape unless the word only transports or reads it
+    // (allowIdentity: SWAP/SLIDE top, DROP, PRESENT,
+    // ISFN, SITE, and the APPLY/MAPAPPLY head, which
+    // records its own candidate/escape reading).
+    const pop = (
+      allowIdentity = false, bottomExempt = allowIdentity,
+    ): SeatX => {
       const s = stack.pop() ?? "Cell";
+      poppedCount++;
+      if (s === "Bottom" && !bottomExempt) {
+        bottomConsumed = true;
+      }
       if (!allowIdentity) noteEscapeSeat(s);
       return s;
+    };
+    const spliceItems = (
+      n: number, bottomExempt = false,
+    ): SeatX[] => {
+      const items = stack.splice(stack.length - n, n);
+      poppedCount += items.length;
+      if (!bottomExempt && items.includes("Bottom")) {
+        bottomConsumed = true;
+      }
+      items.forEach(noteEscapeSeat);
+      return items;
     };
     if (op === "LIT") stack.push("Int");
     else if (op === "PLACE") { stack.push("Place"); mode = "cell"; }
@@ -602,8 +736,7 @@ function annotate(
     else if (op === "NIL") stack.push("[Int ~Int]");
     else if (op === "LIST" || op === "STRMAKE") {
       const n = arg as number;
-      const items = stack.splice(stack.length - n, n);
-      items.forEach(noteEscapeSeat);
+      const items = spliceItems(n);
       if (op === "STRMAKE") {
         if (!items.every((s) => s === "Char")) {
           open.push(`${where}: STRMAKE of non-Char seat`);
@@ -626,8 +759,7 @@ function annotate(
       }
     } else if (op === "STRUCT") {
       const n = arg as number;
-      const items = stack.splice(stack.length - 2 * n, 2 * n);
-      items.forEach(noteEscapeSeat);
+      const items = spliceItems(2 * n);
       if (items.some((s) => s === "Cell")) {
         open.push(`${where}: STRUCT field of open cell`);
       }
@@ -645,7 +777,12 @@ function annotate(
       const s = pop(); const b = baseSeat(s);
       if (b === "[Int ~Int]" || b === "[[Int]]" || b === "[Float ~Float]" ||
           b === "[Char ~Char]" || b === "Str" || b === "Struct") {
-        stack.push(b); mode = "typed";
+        // A maybe vessel's tail is a maybe vessel: the
+        // absent side answers !_ , not a present vessel
+        // (entry widening in 区切り4e feeds Maybe vessel
+        // seats here, so the seat must carry it).
+        stack.push(isMaybe(s) ? maybeSeat(b) : b);
+        mode = "typed";
       } else if (b === "Range") { stack.push("Cell"); mode = "cell"; }
       else { open.push(`${where}: TAIL of ${s}`); stack.push("Cell"); mode = "cell"; }
     } else if (op === "EMPTY") {
@@ -846,7 +983,12 @@ function annotate(
       stack.push(stack[stack.length - 1 - (arg as number)] ?? "Cell");
     } else if (op === "SLIDE") {
       const top = pop(true);
-      stack.splice(stack.length - (arg as number), arg as number);
+      // The seats under the answer are dropped frame
+      // mouths, not retained: no escape, no Bottom
+      // consumption -- the answer seat stands as it is.
+      const dropped = stack.splice(
+        stack.length - (arg as number), arg as number);
+      poppedCount += dropped.length;
       stack.push(top);
     } else if (op === "PRESENT") {
       const s = pop(true);
@@ -936,7 +1078,10 @@ function annotate(
       const bl = baseSeat(l); const br = baseSeat(r);
       const leftOk = bl === "Int" || bl === "Char" || bl === "Range" || l === "Void";
       const rightOk = br === "Int" || br === "Char" || r === "Void";
-      if (leftOk && rightOk && l !== "Void") stack.push("Range");
+      if (leftOk && rightOk && l !== "Void") {
+        stack.push(isMaybe(l) || isMaybe(r)
+          ? "MaybeRange" : "Range");
+      }
       else if (leftOk && rightOk) stack.push("Void");
       else {
         open.push(`${where}: RANGE over ${l} and ${r} has no code`);
@@ -953,11 +1098,12 @@ function annotate(
         // the one-position vessel of places.
         stack.push(op === "GETONE" ? "Cell" : "MaybePlace");
       }
-      else if (b === "Struct") stack.push("Struct");
-      else if (op === "SPREAD" &&
+      else if (b === "Struct") {
+        stack.push(isMaybe(s) ? "MaybeStruct" : "Struct");
+      } else if (op === "SPREAD" &&
                (b === "Str" || b === "[Int ~Int]" || b === "[[Int]]" ||
                 b === "[Float ~Float]" || b === "[Char ~Char]")) {
-        stack.push(b);
+        stack.push(isMaybe(s) ? maybeSeat(b) : b);
       } else if (VESSEL.has(b) || NUMERIC.has(b)) stack.push("Cell");
       else if (b === "Void") stack.push("Void");
       else {
@@ -971,7 +1117,9 @@ function annotate(
       const s = pop(); const b = baseSeat(s);
       if (b === "Struct" || b === "Str" || b === "[Int ~Int]" ||
           b === "[[Int]]" || b === "[Float ~Float]" ||
-          b === "[Char ~Char]") stack.push(b);
+          b === "[Char ~Char]") {
+        stack.push(isMaybe(s) ? maybeSeat(b) : b);
+      }
       else if (b === "Range" || NUMERIC.has(b)) stack.push("Cell");
       else if (b === "Void") stack.push("Void");
       else {
@@ -981,7 +1129,9 @@ function annotate(
       mode = "cell";
     } else if (op === "MAT") {
       const s = pop(); const b = baseSeat(s);
-      if (b === "Struct" || NUMERIC.has(b)) stack.push(b);
+      if (b === "Struct" || NUMERIC.has(b)) {
+        stack.push(isMaybe(s) ? maybeSeat(b) : b);
+      }
       else if (VESSEL.has(b)) stack.push("Cell");
       else if (b === "Void") stack.push("Void");
       else { open.push(`${where}: MAT of ${s}`); stack.push("Cell"); }
@@ -1017,8 +1167,7 @@ function annotate(
       const text = arg as string;
       const cut = text.lastIndexOf(":");
       const n = Number(text.slice(cut + 1));
-      const caps = stack.splice(stack.length - n, n);
-      caps.forEach(noteEscapeSeat);
+      const caps = spliceItems(n, true);
       if (caps.some((s) => s === "Cell" || VESSEL.has(baseSeat(s)))) {
         open.push(
           `${where}: CLOSURE capture on a dynamic seat ` +
@@ -1030,22 +1179,26 @@ function annotate(
       stack.push(`Fn:${text.slice(0, cut)}`); mode = "cell";
     } else if (op === "APPLY" || op === "MAPAPPLY") {
       const argSeat = pop();
-      const fnSeat = pop(true);
+      const fnSeat = pop(true, false);
       if (fnSeat === "Cell") {
         open.push(`${where}: ${op} of open cell`);
-      } else if (baseSeat(fnSeat) !== "Fn" && fnSeat !== "Void") {
+      } else if (baseSeat(fnSeat) !== "Fn" &&
+                 fnSeat !== "Void" && fnSeat !== "Bottom") {
         open.push(`${where}: ${op} head seat ${fnSeat}`);
       }
       const headName = identityName(fnSeat);
       const headKind = headName !== undefined
         ? syntheticKind(fns, headName) : undefined;
+      const headSeat = headName !== undefined
+        ? ctx.get(headName) : undefined;
       if (op === "MAPAPPLY") {
-        // Mapping a synthetic fold/map itself feeds it
-        // element seats this wiring does not join: an
-        // escape (typed-mapapply-generic-fn territory).
-        // A pf head is the map kernel's own shape; its
-        // capture seat is 3b's join, not recorded here.
-        if (headKind) noteEscapeSeat(fnSeat);
+        // Mapping a definition itself feeds it element
+        // seats this wiring does not join: an escape
+        // (typed-mapapply-generic-fn territory). A pf
+        // head is the map kernel's own shape; its capture
+        // seat is 3b's join, not recorded here -- a pf
+        // identity is a static kind decline either way.
+        noteEscapeSeat(fnSeat);
         stack.push("Cell"); mode = "cell";
       } else if (headKind && headName !== undefined) {
         // APPLY seat transfer: the argument seat is an
@@ -1070,6 +1223,48 @@ function annotate(
           ? ELEM_OF[argSeat] : undefined;
         stack.push(elem ? maybeSeat(elem) : "Cell");
         mode = "cell";
+      } else if (headSeat?.eligible && headName !== undefined) {
+        // APPLY entry candidate (区切り4e): only the
+        // present part of the argument enters the mouth.
+        // A Void argument binds nothing and answers the
+        // identity itself (the partial application
+        // stands), so it contributes no candidate and is
+        // not a feeding site. A Maybe/Cell argument may
+        // or may not enter, so the result is the union of
+        // the body answer and the partial application,
+        // which has no seat vocabulary: Cell, honestly,
+        // while the present part still joins the entry.
+        // A present argument answers the inferred out
+        // seat. An arity other than 1 binds one mouth
+        // and stands partial -- a spreading APPLY
+        // (mode 1/2) there feeds elements mouth by
+        // mouth -- spending the identity where this
+        // wiring cannot name the seats, so it declines
+        // the entry seat (partial-apply). At arity 1 a
+        // spreading APPLY does not spread: the vessel
+        // whole enters the one mouth (the row-literal
+        // argument shape, f [1 2 3]), so its candidate
+        // stands as a whole APPLY's.
+        if (headSeat.mouths !== 1) {
+          wiring.partialApply.add(headName);
+          wiring.escapes.add(headName);
+          stack.push("Cell"); mode = "cell";
+        } else if (argSeat === "Void") {
+          stack.push(fnSeat); mode = "cell";
+        } else {
+          const contribution = isMaybe(argSeat)
+            ? baseSeat(argSeat) : argSeat;
+          const list = wiring.applyCandidates.get(headName) ?? [];
+          list.push(contribution);
+          wiring.applyCandidates.set(headName, list);
+          wiring.applySites.set(headName,
+            (wiring.applySites.get(headName) ?? 0) + 1);
+          const present = !isMaybe(argSeat) &&
+            argSeat !== "Cell" && argSeat !== "Bottom";
+          stack.push(present && headSeat.out.length === 1
+            ? headSeat.out[0] as SeatX : "Cell");
+          mode = "cell";
+        }
       } else {
         stack.push("Cell"); mode = "cell";
       }
@@ -1107,10 +1302,11 @@ function annotate(
     } else if (op === "CHECKFN") {
       pop();
       // The substituted identity/void definitions stand
-      // as a plain Fn downstream: a synthetic name here
-      // is applied at seats this wiring never sees.
+      // as a plain Fn downstream: a name here is applied
+      // at seats this wiring never sees, an escape for
+      // synthetic and general definitions alike.
       for (const name of (arg as string).split(":")) {
-        if (syntheticKind(fns, name)) wiring.escapes.add(name);
+        wiring.escapes.add(name);
       }
       stack.push("Fn"); mode = "cell";
     } else if (op === "FOLDOP") {
@@ -1171,7 +1367,7 @@ function annotate(
       pop(); stack.push("Cell"); mode = "cell";
     } else if (op === "PRODUCT") {
       const n = arg as number;
-      stack.splice(stack.length - n, n).forEach(noteEscapeSeat);
+      spliceItems(n);
       stack.push("Cell"); mode = "cell";
     } else if (op === "XORVAL") {
       const b = pop(); const a = pop();
@@ -1226,7 +1422,54 @@ function annotate(
         wiring.escapes.add(arg as string);
       }
       const pin = pins.get(arg as string);
-      if (!pin) {
+      const target = ctx.get(arg as string);
+      if (target?.eligible) {
+        // Entry candidate (区切り4e): the whole argument
+        // row joins the effective entry seat, a !_ row
+        // included -- at a CALL the absent argument
+        // enters the mouth, unlike an APPLY. The result
+        // seat is the effective out seat (the RET join),
+        // so a Maybe entry answers a Maybe result and
+        // downstream typed words read it by tag instead
+        // of trusting a void payload. The seat check is
+        // got within the effective entry, not equality
+        // with the pin: a present Int at a MaybeInt entry
+        // is covered, and at the settled pass every
+        // candidate is covered by construction. What
+        // still stands named at the site is a Cell
+        // candidate beside a pin, which the join does
+        // not let refute the pin assert (the walk sum
+        // mouth), and any mismatch an unsettled or
+        // Bottom-converted pass leaves behind.
+        const args: SeatX[] = [];
+        for (let j = 0; j < target.mouths; j++) {
+          args.unshift(pop());
+        }
+        const rows = wiring.callCandidates.get(arg as string) ?? [];
+        rows.push(args);
+        wiring.callCandidates.set(arg as string, rows);
+        wiring.callSites.set(arg as string,
+          (wiring.callSites.get(arg as string) ?? 0) + 1);
+        args.forEach((got, j) => {
+          const want = target.entry[j] ?? "Cell";
+          if (want === "Cell" || got === "Bottom" ||
+              widenSeat(want, got) === want) return;
+          if (pin && isMaybe(got) && baseSeat(got) === want) {
+            open.push(
+              `${where}: CALL ${String(arg)} ` +
+              `pin-entry-maybe-call seat ${j} want ` +
+              `${want} got ${got}, entry seat stands`);
+          } else {
+            open.push(
+              `${where}: CALL ${String(arg)} seat ${j} want ` +
+              `${want} got ${got}`);
+          }
+        });
+        stack.push(...target.out);
+        mode = target.out.some(
+          (s) => s !== "Cell" && s !== "Bottom")
+          ? "typed" : "cell";
+      } else if (!pin) {
         open.push(`${where}: CALL ${String(arg)} unpinned`);
         const arity = fns.get(arg as string)?.arity ?? 1;
         for (let j = 0; j < arity; j++) pop();
@@ -1236,19 +1479,19 @@ function annotate(
           const got = pop();
           if (pin.in[j] !== "Cell" && got !== pin.in[j] &&
               isMaybe(got) && baseSeat(got) === pin.in[j]) {
-            // pin-entry-maybe-call (named open, 区切り4b):
-            // a Maybe seat at a present pin mouth used to
-            // pass silently, and the callee's typed words
-            // then trusted a void payload -- the DIV
-            // result-seat root at the pin boundary. The
-            // entry seat is not widened here (joining it
-            // to Maybe is 4e entry inference's machinery);
-            // what closes in 4b is the silence.
+            // pin-entry-maybe-call (named open, 区切り4b)
+            // for a definition entry inference does not
+            // cover (kind/capture/io/synthetic): a Maybe
+            // seat at a present pin mouth is named, the
+            // entry seat stands. Eligible definitions
+            // widen the entry instead (above), so the
+            // name closes there.
             open.push(
               `${where}: CALL ${String(arg)} ` +
               `pin-entry-maybe-call seat ${j} want ` +
               `${pin.in[j]} got ${got}, entry seat stands`);
-          } else if (pin.in[j] !== "Cell" && got !== pin.in[j]) {
+          } else if (pin.in[j] !== "Cell" && got !== pin.in[j] &&
+                     got !== "Bottom") {
             open.push(
               `${where}: CALL ${String(arg)} seat ${j} want ` +
               `${pin.in[j]} got ${got}`);
@@ -1257,13 +1500,29 @@ function annotate(
         stack.push(...pin.out); mode = "typed";
       }
     } else if (op === "RET" || op === "HALT") {
-      // A synthetic identity still standing at the frame
-      // edge is returned (or left for the caller): an
-      // escape, its entry seat rides as Cell.
+      // An identity still standing at the frame edge is
+      // returned (or left for the caller): an escape,
+      // its entry seat rides as Cell. A RET also records
+      // its top seat for the result join (区切り4e).
       stack.forEach(noteEscapeSeat);
+      if (op === "RET" && retName !== undefined) {
+        const list = wiring.retSeats.get(retName) ?? [];
+        list.push(stack[stack.length - 1] ?? "Void");
+        wiring.retSeats.set(retName, list);
+      }
       reachable = false;
     } else {
       open.push(`${where}: unknown word ${op}`);
+    }
+    if (bottomConsumed) {
+      const pushed = stack.length - stackBefore + poppedCount;
+      for (let j = 0; j < pushed && j < stack.length; j++) {
+        stack[stack.length - 1 - j] = "Bottom";
+      }
+      if (pushed > 0 && mode === "typed") mode = "cell";
+      maybeSeats = undefined;
+      voidSeats = undefined;
+      kind = undefined;
     }
     out.push({
       word, mode,
@@ -1465,6 +1724,7 @@ function distSimulate(
   pins: Map<string, Pin>,
   fns: Map<string, FnInfo>,
   seats: (SeatX | undefined)[] | undefined,
+  ctx: SeatCtx = new Map(),
 ): { candidates: DistCandidate[]; depthBefore: number[] } {
   const candidates: DistCandidate[] = [];
   const depthBefore: number[] = [];
@@ -1606,10 +1866,13 @@ function distSimulate(
       reachable = false;
     } else if (op === "CALL") {
       const pin = pins.get(arg as string);
-      const arity = pin ? pin.in.length
+      const target = ctx.get(arg as string);
+      const arity = target?.eligible ? target.mouths
+        : pin ? pin.in.length
         : (fns.get(arg as string)?.arity ?? 1);
       const consumed = pops(arity);
-      const outs = pin ? pin.out : ["Cell" as SeatX];
+      const outs = target?.eligible ? target.out
+        : pin ? pin.out : ["Cell" as SeatX];
       if (outs.length === 1) {
         stack.push(make(consumed, seats?.[i] ?? outs[0]));
       } else {
@@ -1800,16 +2063,22 @@ function distributivePass(
   where: string,
   open: string[],
   wiring: SeatWiring,
+  ctx: SeatCtx = new Map(),
 ): Word[] {
   let words = words0;
   for (;;) {
     const structural =
-      distSimulate(words, entry, pins, fns, undefined);
+      distSimulate(words, entry, pins, fns, undefined, ctx);
     if (structural.candidates.length === 0) return words;
+    // The probe annotate judges seats at this pass's
+    // effective entry/out seats (区切り4e); its wiring
+    // is discarded, only the seat column stands.
     const probe = annotate(
-      words, entry, pins, [], where, fns, freshWiring());
+      words, entry, pins, [], where, fns, freshWiring(),
+      ctx, where);
     const sim = distSimulate(
-      words, entry, pins, fns, probe.map((x) => x.seat));
+      words, entry, pins, fns, probe.map((x) => x.seat),
+      ctx);
     let fired = false;
     for (const cand of sim.candidates) {
       if (distDecide(words, cand, sim.depthBefore) === undefined) {
@@ -1841,7 +2110,7 @@ function annotateProgram(
   main: Annotated[]; defs: Map<string, Annotated[]>;
   open: string[]; typedFoldop: string[];
   maybeIntArith: string[]; typedDivmodNegXorval: string[];
-  distributiveFactor: string[];
+  distributiveFactor: string[]; inferredEntry: string[];
 } {
   const fns = prog.fns ?? new Map<string, FnInfo>();
   // Synthetic entry join (snir-typed-foldop-int): a
@@ -1849,12 +2118,43 @@ function annotateProgram(
   // of every APPLY candidate that names it, unless it
   // escaped or no site names it -- then Cell, as before.
   // Captures ride as Cell here; the pf capture join is
-  // 3b (snir-typed-mapapply-pf-int). The join is a fixed
-  // point because a joined entry can change a downstream
-  // candidate (a fold result feeding another fold);
-  // synthetic definitions do not recurse, so it settles
-  // in a few passes, bounded by the definition count.
-  // Only the final pass's open/firing records stand.
+  // 3b (snir-typed-mapapply-pf-int).
+  //
+  // Entry inference (snir-entry-seat-inference, 区切り4e)
+  // runs in the same fixed point for plain/pattern/seats
+  // definitions with no captures: the effective entry
+  // seat is widen(pin.in, every CALL candidate row, every
+  // APPLY present-part contribution) and the effective
+  // out seat is widen(pin.out, the RET join read at that
+  // entry), both starting from Bottom (or the pin) and
+  // widening monotonically -- a Cell start would stick:
+  // a recursive definition's self candidate read at a
+  // Cell entry is Cell, and the join could never close.
+  // Bottom seats propagate through consuming words, so a
+  // candidate read before its entry lands contributes
+  // Bottom, not a polluting Cell. Escapes and partial
+  // applications are sticky across passes: once an
+  // identity consumption is seen at some widening of the
+  // entry, the decline stands and the entry/out ride as
+  // Cell (pin-entry-escape under a pin, where the typed
+  // body honestly falls back to the Cell helpers --
+  // the kind-checking mouth guard that could rescue the
+  // present side is the next slice's named open, and
+  // the typed retreat is recorded, not hidden).
+  // say/ask/main stay outside by name (io-mouth-seat):
+  // their mouths are the io boundary, not a join the
+  // program's sites exhaust. Captures decline
+  // (entry-inference-capture: the CLOSURE-site capture
+  // join is a later candidate) and compose/pf/range/
+  // identity decline (entry-inference-kind; pf is 3b).
+  // A Cell candidate beside a pin does not widen the
+  // pin (see DefSeat); a known incompatible candidate
+  // joins to Cell and declines by seat
+  // (entry-inference-cell-join). Only the final pass's
+  // open/firing records stand, and the settled pass is
+  // the soundness gate: its candidates are covered by
+  // the entry they were read at, its RET join by the
+  // out seat, and no escape stands unrecorded there.
   const cellEntry = (name: string): SeatX[] => {
     const info = fns.get(name);
     return info ? Array.from(
@@ -1862,30 +2162,71 @@ function annotateProgram(
         () => "Cell" as SeatX)
       : ["Cell"];
   };
+  const ioMouths = new Set(["say", "ask", "main"]);
   let syntheticEntry = new Map<string, SeatX[]>();
   for (const name of prog.defs.keys()) {
     if (syntheticKind(fns, name) && !pins.has(name)) {
       syntheticEntry.set(name, cellEntry(name));
     }
   }
+  let ctx: SeatCtx = new Map();
+  for (const name of prog.defs.keys()) {
+    const pin = pins.get(name);
+    const info = fns.get(name);
+    const kind = info?.kind ?? "plain";
+    const captures = info?.captures ?? 0;
+    const mouths = pin ? pin.in.length : (info?.arity ?? 1);
+    const synthetic = kind === "fold" || kind === "map";
+    const eligible = !ioMouths.has(name) && !synthetic &&
+      (kind === "plain" || kind === "pattern" ||
+       kind === "seats") && captures === 0;
+    const decline = ioMouths.has(name) ? "io-mouth-seat"
+      : synthetic ? undefined
+      : !(kind === "plain" || kind === "pattern" ||
+          kind === "seats") ? "entry-inference-kind"
+      : captures > 0 ? "entry-inference-capture"
+      : undefined;
+    ctx.set(name, {
+      entry: eligible
+        ? (pin ? [...pin.in]
+          : Array.from({ length: mouths },
+              () => "Bottom" as SeatX))
+        : pin ? [...pin.in] : cellEntry(name),
+      out: eligible
+        ? (pin ? [...pin.out] : ["Bottom" as SeatX])
+        : pin ? [...pin.out] : ["Cell" as SeatX],
+      eligible, mouths,
+      ...(decline ? { decline } : {}),
+    });
+  }
+  const stickyEscapes = new Set<string>();
+  const stickyPartial = new Set<string>();
   let main: Annotated[] = [];
   let defs = new Map<string, Annotated[]>();
   let open: string[] = [];
   let wiring: SeatWiring = freshWiring();
-  for (let pass = 0; pass <= prog.defs.size + 2; pass++) {
+  let streams = new Map<string, Word[]>();
+  const runPass = (): void => {
     open = [];
     defs = new Map();
+    streams = new Map();
     wiring = freshWiring();
     for (const [name, body] of prog.defs) {
       const pin = pins.get(name);
-      const info = fns.get(name);
+      const seat = ctx.get(name) as DefSeat;
       const joined = syntheticEntry.get(name);
-      const entry: SeatX[] = pin ? [...pin.in]
-        : joined ? [...joined]
-        : cellEntry(name);
-      if (!pin && (info === undefined || info.arity > 0) &&
-          !(joined && joined.some((s) => s !== "Cell"))) {
-        open.push(`def ${name} unpinned, entry seats ride as Cell`);
+      const entry: SeatX[] = joined ? [...joined]
+        : [...seat.entry];
+      if (seat.decline &&
+          (!pin || (seat.eligible &&
+            seat.decline !== "entry-inference-no-site"))) {
+        open.push(
+          `def ${name} ${seat.decline}, ` +
+          `entry seats ride as Cell`);
+      } else if (!pin && syntheticEntry.has(name) &&
+          entry.every((s) => s === "Cell")) {
+        open.push(
+          `def ${name} unpinned, entry seats ride as Cell`);
       }
       // 区切りD1: the direct targets rewrite the
       // expanded distributive form before annotation,
@@ -1896,42 +2237,264 @@ function annotateProgram(
       // (distributive-factor-llvm, named open).
       const stream = distributive
         ? distributivePass(
-            body, entry, pins, fns, name, open, wiring)
+            body, entry, pins, fns, name, open, wiring, ctx)
         : body;
-      defs.set(name,
-        annotate(stream, entry, pins, open, name, fns, wiring));
+      streams.set(name, stream);
+      defs.set(name, annotate(
+        stream, entry, pins, open, name, fns, wiring, ctx,
+        name));
     }
     const mainStream = distributive
       ? distributivePass(
-          prog.words, [], pins, fns, "main", open, wiring)
+          prog.words, [], pins, fns, "main", open, wiring,
+          ctx)
       : prog.words;
-    main = annotate(mainStream, [], pins, open, "main", fns, wiring);
-    const next = new Map<string, SeatX[]>();
+    main = annotate(
+      mainStream, [], pins, open, "main", fns, wiring, ctx);
+  };
+  const seatsEqual = (a: SeatX[], b: SeatX[]): boolean =>
+    a.length === b.length && a.every((s, j) => s === b[j]);
+  let settled = false;
+  // Each pass widens at least one seat one lattice step
+  // (Bottom -> present -> Maybe -> Cell) or settles;
+  // the cap is generous over the definition count, and
+  // a program that still has not settled declines by
+  // name instead of claiming an unclosed seat.
+  for (let pass = 0;
+       pass <= (prog.defs.size + 2) * 4; pass++) {
+    runPass();
+    for (const name of wiring.escapes) stickyEscapes.add(name);
+    for (const name of wiring.partialApply) {
+      stickyPartial.add(name);
+    }
+    let changed = false;
+    const nextCtx: SeatCtx = new Map();
+    for (const [name, seat] of ctx) {
+      if (!seat.eligible) {
+        nextCtx.set(name, seat);
+        continue;
+      }
+      const pin = pins.get(name);
+      let entry: SeatX[];
+      let out: SeatX[];
+      let decline: string | undefined;
+      if (stickyPartial.has(name)) {
+        decline = "entry-inference-partial-apply";
+        entry = Array.from({ length: seat.mouths },
+          () => "Cell" as SeatX);
+        out = seat.out.map(() => "Cell" as SeatX);
+      } else if (stickyEscapes.has(name)) {
+        decline = pin ? "pin-entry-escape"
+          : "entry-inference-escape";
+        entry = Array.from({ length: seat.mouths },
+          () => "Cell" as SeatX);
+        out = seat.out.map(() => "Cell" as SeatX);
+      } else {
+        const sites = (wiring.callSites.get(name) ?? 0) +
+          (wiring.applySites.get(name) ?? 0);
+        const joined: SeatX[] = pin ? [...pin.in]
+          : Array.from({ length: seat.mouths },
+              () => "Bottom" as SeatX);
+        for (const row of wiring.callCandidates.get(name) ?? []) {
+          row.forEach((got, j) => {
+            if (got === "Bottom" || (pin && got === "Cell")) {
+              return;
+            }
+            joined[j] = widenSeat(joined[j] as SeatX, got);
+          });
+        }
+        for (const got of wiring.applyCandidates.get(name) ?? []) {
+          if (got === "Bottom" || (pin && got === "Cell") ||
+              seat.mouths === 0) {
+            continue;
+          }
+          joined[0] = widenSeat(joined[0] as SeatX, got);
+        }
+        if (seat.mouths > 0 && sites === 0) {
+          // No feeding site yet: the entry stays Bottom
+          // while the point runs (a site may still appear
+          // as another entry widens to an identity); a
+          // seat still Bottom at the settled pass rides
+          // as Cell under this name.
+          decline = "entry-inference-no-site";
+          entry = joined;
+        } else {
+          entry = joined;
+          if (entry.includes("Cell")) {
+            decline = "entry-inference-cell-join";
+          }
+        }
+        const rets = wiring.retSeats.get(name) ?? [];
+        const retJoin = rets.reduce<SeatX>(
+          (a, b) => widenSeat(a, b), "Bottom");
+        const computedOut = rets.length === 0
+          ? "Cell" as SeatX
+          : widenSeat(
+              pin ? pin.out[pin.out.length - 1] as SeatX
+                : "Bottom", retJoin);
+        out = [...seat.out];
+        out[out.length - 1] = widenSeat(
+          out[out.length - 1] as SeatX, computedOut);
+        if (rets.length === 0 && decline === undefined) {
+          decline = "entry-inference-no-site";
+        }
+      }
+      // Monotone accumulation: the next entry/out widen
+      // the current seats, never narrow them, so the
+      // chain settles in finitely many steps and an
+      // escape or Cell join, once landed, stands.
+      entry = entry.map((s, j) =>
+        widenSeat(seat.entry[j] ?? "Cell", s));
+      out = out.map((s, j) =>
+        widenSeat(seat.out[j] ?? "Cell", s));
+      if (decline === undefined && entry.includes("Cell")) {
+        decline = "entry-inference-cell-join";
+      }
+      const next: DefSeat = {
+        ...seat, entry, out,
+        ...(decline ? { decline } : {}),
+      };
+      if (!decline) delete next.decline;
+      if (!seatsEqual(entry, seat.entry) ||
+          !seatsEqual(out, seat.out) ||
+          decline !== seat.decline) {
+        changed = true;
+      }
+      nextCtx.set(name, next);
+    }
+    const nextSynthetic = new Map<string, SeatX[]>();
     for (const name of syntheticEntry.keys()) {
       const info = fns.get(name) as FnInfo;
       const cands = wiring.candidates.get(name) ?? [];
-      if (wiring.escapes.has(name) || cands.length === 0 ||
+      if (stickyEscapes.has(name) || cands.length === 0 ||
           info.arity !== 1) {
-        next.set(name, cellEntry(name));
+        nextSynthetic.set(name, cellEntry(name));
       } else {
-        const argSeat = cands.reduce(widenSeat);
-        next.set(name, [
+        const joined = cands.reduce(widenSeat);
+        nextSynthetic.set(name, [
           ...Array.from({ length: info.captures },
             () => "Cell" as SeatX),
-          argSeat,
+          joined === "Bottom" ? "Cell" as SeatX : joined,
         ]);
       }
+      if (!seatsEqual(nextSynthetic.get(name) as SeatX[],
+          syntheticEntry.get(name) as SeatX[])) {
+        changed = true;
+      }
     }
-    const settled = [...next].every(([name, entry]) =>
-      entry.length === syntheticEntry.get(name)?.length &&
-      entry.every((s, j) => s === syntheticEntry.get(name)?.[j]));
-    syntheticEntry = next;
-    if (settled) break;
+    ctx = nextCtx;
+    syntheticEntry = nextSynthetic;
+    if (!changed) {
+      settled = true;
+      break;
+    }
   }
-  for (const name of wiring.escapes) {
+  if (!settled) {
+    for (const seat of ctx.values()) {
+      if (!seat.eligible) continue;
+      seat.entry = seat.entry.map(() => "Cell" as SeatX);
+      seat.out = seat.out.map(() => "Cell" as SeatX);
+      seat.decline = "entry-inference-unsettled";
+    }
+    runPass();
+  } else if ([...ctx.values()].some((seat) => seat.eligible &&
+      (seat.entry.includes("Bottom") ||
+       seat.out.includes("Bottom")))) {
+    // A seat no candidate ever reached: Bottom is
+    // internal, so it rides as Cell in one final pass
+    // under entry-inference-no-site.
+    for (const seat of ctx.values()) {
+      if (!seat.eligible) continue;
+      const bottom = seat.entry.includes("Bottom") ||
+        seat.out.includes("Bottom");
+      seat.entry = seat.entry.map(
+        (s) => s === "Bottom" ? "Cell" as SeatX : s);
+      seat.out = seat.out.map(
+        (s) => s === "Bottom" ? "Cell" as SeatX : s);
+      if (bottom && seat.decline === undefined) {
+        seat.decline = "entry-inference-no-site";
+      }
+    }
+    runPass();
+  }
+  for (const name of stickyEscapes) {
     if (syntheticEntry.has(name)) {
       open.push(
         `synthetic-seat-escape: ${name} entry seat rides as Cell`);
+    }
+  }
+  // Firing records and the guard-clone decline. Where
+  // the join widened past a pin and a typed seat dropped
+  // with it (a vessel/float/char mouth or result: the
+  // fold loop, the vessel result, the Float arithmetic
+  // the present pin carried typed), the mouth guard
+  // plus absent-side Cell clone that would keep the
+  // present side typed is not landed: the clone's Cell
+  // arithmetic refuses on AArch64 without a helper route
+  // of its own, a second mechanism this slice does not
+  // grow. The widened entry stands -- the answer closes
+  // -- and entry-guard-clone names the typed seat that
+  // dropped. Int/MaybeInt widening drops no typed seat
+  // (4a reads the MaybeInt tag inline), so it records
+  // no decline.
+  const inferredEntry: string[] = [];
+  for (const name of prog.defs.keys()) {
+    const seat = ctx.get(name) as DefSeat;
+    if (!seat.eligible) continue;
+    if (seat.decline === "pin-entry-escape" ||
+        seat.decline === "entry-inference-escape" ||
+        seat.decline === "entry-inference-partial-apply" ||
+        seat.decline === "entry-inference-no-site" ||
+        seat.decline === "entry-inference-unsettled") {
+      continue;
+    }
+    const callSites = wiring.callSites.get(name) ?? 0;
+    const applySites = wiring.applySites.get(name) ?? 0;
+    if (seat.mouths > 0 && callSites + applySites === 0) {
+      continue;
+    }
+    const pin = pins.get(name);
+    const widenedPast = (
+      base: SeatX[] | undefined, effective: SeatX[],
+    ): boolean => base !== undefined && effective.some(
+      (s, j) => s !== base[j] &&
+        widenSeat(base[j] as SeatX, s) === s);
+    const entryWidened = widenedPast(pin?.in, seat.entry);
+    const outWidened = widenedPast(pin?.out, seat.out);
+    if (pin && !entryWidened && !outWidened) continue;
+    inferredEntry.push(
+      `${name}: [${seat.entry.join(", ")}] -> ` +
+      `[${seat.out.join(", ")}] ` +
+      `(call ${callSites}, apply ${applySites})` +
+      (entryWidened ? " pin-entry-widened" : "") +
+      (outWidened ? " pin-out-widened" : ""));
+    if (pin && entryWidened) {
+      // The widening itself stands in the open ledger,
+      // not only in the firing record: the pin assert
+      // keeps its authority over the tests, the
+      // execution entry rides the wider join, and the
+      // place the pin proof did not cover stays named.
+      open.push(
+        `def ${name} pin-entry-widened, effective entry ` +
+        `seats [${seat.entry.join(", ")}] widen past pin ` +
+        `[${pin.in.join(", ")}]; pin assert stands, ` +
+        `execution entry rides the join`);
+      const stream = streams.get(name) as Word[];
+      const typedAt = (entry: SeatX[]): number =>
+        annotate(stream, entry, pins, [], name, fns,
+          freshWiring(), ctx, name)
+          .filter((a) => a.mode === "typed").length;
+      const outSeat = seat.out[seat.out.length - 1] as SeatX;
+      const outDropped = outWidened &&
+        (outSeat === "Cell" ||
+         (isMaybe(outSeat) && outSeat !== "MaybeInt"));
+      if (typedAt(pin.in) > typedAt(seat.entry) || outDropped) {
+        open.push(
+          `def ${name} entry-guard-clone, entry join ` +
+          `widened past pin and a typed seat dropped; ` +
+          `mouth guard plus absent-side clone not landed, ` +
+          `widened entry stands`);
+      }
     }
   }
   return {
@@ -1939,9 +2502,9 @@ function annotateProgram(
     maybeIntArith: wiring.maybeIntArith,
     typedDivmodNegXorval: wiring.typedDivmodNegXorval,
     distributiveFactor: wiring.distributiveFactor,
+    inferredEntry,
   };
 }
-
 function counts(all: Annotated[][]): { typedWords: number; cellWords: number } {
   let typedWords = 0; let cellWords = 0;
   for (const stream of all) {
@@ -2028,8 +2591,8 @@ export function emitX64(
   pins: Map<string, Pin>,
 ): EmitResult {
   const { main, defs, open, typedFoldop, maybeIntArith,
-    typedDivmodNegXorval, distributiveFactor } =
-    annotateProgram(prog, pins, true);
+    typedDivmodNegXorval, distributiveFactor,
+    inferredEntry } = annotateProgram(prog, pins, true);
   // Function table: code id = definition order. A closure
   // cell carries its code id; APPLY dispatches through here.
   const codeIds = new Map<string, number>();
@@ -2511,7 +3074,7 @@ export function emitX64(
   return {
     text: lines.join("\n") + "\n", open, ...c,
     selfTailJmp, typedFoldop, maybeIntArith,
-    typedDivmodNegXorval, distributiveFactor,
+    typedDivmodNegXorval, distributiveFactor, inferredEntry,
   };
 }
 
@@ -6917,8 +7480,8 @@ export function emitAarch64(
   pins: Map<string, Pin>,
 ): EmitResult {
   const { main, defs, open, typedFoldop, maybeIntArith,
-    typedDivmodNegXorval, distributiveFactor } =
-    annotateProgram(prog, pins, true);
+    typedDivmodNegXorval, distributiveFactor,
+    inferredEntry } = annotateProgram(prog, pins, true);
   // Function table: code id = definition order, the
   // same reading as x64. A closure cell carries its
   // code id; APPLY dispatches through fn_table.
@@ -11830,7 +12393,7 @@ export function emitAarch64(
   return {
     text: lines.join("\n") + "\n", open, ...c,
     selfTailJmp, typedFoldop, maybeIntArith,
-    typedDivmodNegXorval, distributiveFactor,
+    typedDivmodNegXorval, distributiveFactor, inferredEntry,
   };
 }
 
@@ -11844,7 +12407,8 @@ export function emitLlvm(
   pins: Map<string, Pin>,
 ): EmitResult {
   const { main, defs, open, typedFoldop, maybeIntArith,
-    typedDivmodNegXorval } = annotateProgram(prog, pins);
+    typedDivmodNegXorval, inferredEntry } =
+    annotateProgram(prog, pins);
   const codeIds = new Map<string, number>();
   for (const name of defs.keys()) codeIds.set(name, codeIds.size);
   const KIND_CODE: Record<string, number> = {
@@ -12063,6 +12627,11 @@ export function emitLlvm(
     text: lines.join("\n") + "\n", open, ...c,
     selfTailJmp: [], typedFoldop: [], maybeIntArith: [],
     typedDivmodNegXorval: [], distributiveFactor: [],
+    // Entry inference is seat annotation, common to all
+    // routes: the widened entry/out seats stand here
+    // too, so the record stands (unlike the distributive
+    // rewrite, which this route does not perform).
+    inferredEntry,
   };
 }
 
