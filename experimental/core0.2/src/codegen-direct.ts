@@ -151,6 +151,23 @@ export interface EmitResult {
    *  route, which keeps the Cell helpers
    *  (typed-divmod-neg-xorval-llvm, named open). */
   typedDivmodNegXorval: string[];
+  /** snir-distributive-factor-int firing record
+   *  (区切りD1): streams (in definition order, then
+   *  main) whose expanded form (a*b) +/- (a*c) -- or
+   *  the right-factor (b*a) +/- (c*a) -- rewrote to
+   *  a*(b +/- c) in the word stream before annotation,
+   *  one entry per site. The rewrite fires only where
+   *  the ZeroRing condition closes in seats: b and c
+   *  present Int, a Int/MaybeInt/Void, the factor
+   *  segment pure, and the range seat closed (a known
+   *  !_ or 0, or intervals proving every intermediate
+   *  inside i64) -- everywhere else the expanded form
+   *  stands under a named decline in open
+   *  (distributive-overflow-oracle and kin). Empty on
+   *  the LLVM comparison route, which keeps the
+   *  expanded form (distributive-factor-llvm, named
+   *  open). */
+  distributiveFactor: string[];
 }
 
 /** Target lowering rows for the canonical SNIR word set
@@ -414,6 +431,12 @@ interface Annotated {
   // XORVAL means both sides are Int/MaybeInt and the
   // tag comparison stands.
   voidSeats?: "a" | "b" | "ab";
+  // Seat of the stack top after this word, recorded so
+  // the distributive factor pass (区切りD1) can judge
+  // its candidates in this same seat simulation instead
+  // of mirroring the seat rules a second time. Absent
+  // when the stack stands empty after the word.
+  seat?: SeatX;
 }
 
 // Seat simulation over one stream. Branch joins widen to Cell
@@ -481,15 +504,22 @@ const ELEM_OF: Record<string, SeatX> = {
 // seat then rides as Cell. DROP/PRESENT/ISFN/SITE/EMIT
 // reads and PICK/DUP/SWAP/SLIDE transport do not escape:
 // the closure is not retained by them. typedFoldop,
-// maybeIntArith and typedDivmodNegXorval are the firing
-// records (see EmitResult).
+// maybeIntArith, typedDivmodNegXorval and
+// distributiveFactor are the firing records (see
+// EmitResult).
 interface SeatWiring {
   candidates: Map<string, SeatX[]>;
   escapes: Set<string>;
   typedFoldop: string[];
   maybeIntArith: string[];
   typedDivmodNegXorval: string[];
+  distributiveFactor: string[];
 }
+const freshWiring = (): SeatWiring => ({
+  candidates: new Map(), escapes: new Set(), typedFoldop: [],
+  maybeIntArith: [], typedDivmodNegXorval: [],
+  distributiveFactor: [],
+});
 const syntheticKind = (
   fns: Map<string, FnInfo>, name: string,
 ): "fold" | "map" | undefined => {
@@ -504,10 +534,7 @@ function annotate(
   open: string[],
   where: string,
   fns: Map<string, FnInfo> = new Map(),
-  wiring: SeatWiring = {
-    candidates: new Map(), escapes: new Set(), typedFoldop: [],
-    maybeIntArith: [], typedDivmodNegXorval: [],
-  },
+  wiring: SeatWiring = freshWiring(),
 ): Annotated[] {
   const out: Annotated[] = [];
   let stack: SeatX[] = [...entry];
@@ -1243,18 +1270,578 @@ function annotate(
       ...(kind ? { kind } : {}),
       ...(maybeSeats ? { maybe: maybeSeats } : {}),
       ...(voidSeats ? { voidSeats } : {}),
+      ...(stack.length > 0
+        ? { seat: stack[stack.length - 1] as SeatX } : {}),
     });
   });
   return out;
 }
 
+// snir-distributive-factor-int (区切りD1, 2026-12-27):
+// the expanded form (a*b) +/- (a*c), or the right-factor
+// (b*a) +/- (c*a), rewrites to a*(b +/- c) in the word
+// stream before annotation -- two words and one MUL
+// fewer, no new word (58-word table and the Lambek
+// WordSet reading stand), stack effect 3 -> 1 invariant,
+// result seat Int in both forms. The expand direction
+// stays distributive-expand, a named open: it only pays
+// inside a later fusion/vectorize slice.
+//
+// The firing condition is the ZeroRing condition read in
+// seats: the guarantee travels with the seat and the
+// present tag, and !_ may stand as the ring's zero only
+// where the seat has already decided present-or-zero.
+// A Maybe factor is safe (the survival select answers
+// the summand sum either way); a Maybe summand breaks
+// the law -- 2*(3+!_) = 6 against (2*3)+(2*!_) = 8,
+// the survival law turning the absent summand into the
+// factor's value -- so b and c must be present Int
+// certain (Int seat only; a DIV/MOD result is MaybeInt
+// since 区切り4b and declines by seat alone), while a
+// may be Int, MaybeInt, or known Void. Float/Char/
+// vessel/product summands decline by name
+// (distributive-float / -char / -vessel / -product;
+// rat/uint have no seat vocabulary yet and ride those
+// declines until 4d, distributive-rat / -uint; DIV/MOD
+// distribution is not a candidate at all,
+// distributive-divmod). A factor segment that is not
+// pure -- a CALL above all, whose evaluation count the
+// rewrite would change -- declines as
+// distributive-effectful-factor; pure-CALL factoring is
+// D1b, with its own purity judgement. Fold pull-out and
+// map fusion are not touched here (3b + 4c territory).
+//
+// Overflow enters as a range-seat decline, not as the
+// wrapping ring's identity: the oracle answers !_ on
+// checked overflow, so an intermediate overflow breaks
+// the law in both directions even where the SNIR
+// wrapping reading is bit-exact. Until Shinichi rules
+// on that contract (distributive-overflow-oracle, named
+// open, judgement pending), the rewrite fires only
+// where the range seat closes: a known !_ factor (both
+// forms answer b +/- c, overflow !_ included), a known
+// 0 factor (both answer 0, or b +/- c when the factor
+// is the absent side of a MaybeInt), or intervals
+// carried beside the seats proving every intermediate
+// -- a*b, a*c, their sum, b +/- c, a*(b +/- c) --
+// inside i64. Everywhere else the expanded form stands
+// and the decline is named in open, per site.
+//
+// The candidate is a contiguous segment form: the two
+// MUL segments stand back to back before the ADD/SUB,
+// each operand a contiguous segment of its own, the
+// common factor one identity (entry slot, literal, or
+// the same pure producer shape) in both. Rewriting
+// keeps each kept segment at its original stack depth
+// (a at the base, b one up, c two up, on either side),
+// so PICK depths inside the segments stand; a PICK/DUP
+// that reads a pattern-internal slot whose value would
+// change under the rewrite, control/stack surgery
+// inside a segment, or a jump target strictly inside
+// the pattern declines by name
+// (distributive-segment-shape / -branch-target), and
+// jump targets past the pattern shift by the shrink.
+// Seats are judged in annotate's own simulation: a
+// probe annotate records each word's result seat, and
+// the symbolic stack below reads those seats rather
+// than mirroring the seat rules. The interval beside a
+// slot is the present-case range (a MaybeInt slot's
+// interval bounds its present reading; the absent
+// reading is the survival case, already equal).
+type DistRange = [bigint, bigint];
+const DIST_I64_MIN = -(2n ** 63n);
+const DIST_I64_MAX = 2n ** 63n - 1n;
+const distWithin = (r: DistRange): boolean =>
+  r[0] >= DIST_I64_MIN && r[1] <= DIST_I64_MAX;
+const distHull = (rs: DistRange[]): DistRange => {
+  let lo = (rs[0] as DistRange)[0];
+  let hi = (rs[0] as DistRange)[1];
+  for (const r of rs) {
+    if (r[0] < lo) lo = r[0];
+    if (r[1] > hi) hi = r[1];
+  }
+  return [lo, hi];
+};
+const distAdd = (a: DistRange, b: DistRange): DistRange =>
+  [a[0] + b[0], a[1] + b[1]];
+const distSub = (a: DistRange, b: DistRange): DistRange =>
+  [a[0] - b[1], a[1] - b[0]];
+const distMul = (a: DistRange, b: DistRange): DistRange => {
+  const ps = [a[0] * b[0], a[0] * b[1], a[1] * b[0], a[1] * b[1]];
+  return [ps.reduce((m, p) => (p < m ? p : m)),
+    ps.reduce((m, p) => (p > m ? p : m))];
+};
+
+interface DistSlot {
+  seat: SeatX;
+  start: number; // segment start, -1: not one segment
+  end: number;
+  op: string;
+  id: string; // value identity, for the common factor
+  args: DistSlot[];
+  range?: DistRange;
+}
+interface DistCandidate {
+  i: number; // the ADD/SUB word
+  op: string;
+  side: "left" | "right";
+  start: number;
+  base: number; // stack depth below the pattern
+  a: DistSlot; a2: DistSlot; b: DistSlot; c: DistSlot;
+}
+
+function distRangeOf(
+  op: string, arg: number | string | undefined,
+  args: DistSlot[], seat: SeatX,
+): DistRange | undefined {
+  const x = args[0];
+  const y = args[1];
+  if (op === "LIT" && typeof arg === "number" &&
+      Number.isInteger(arg)) {
+    const v = BigInt(arg);
+    return [v, v];
+  }
+  if ((op === "LT" || op === "LE" || op === "EQ" ||
+       op === "DEQ" || op === "PRESENT" || op === "EMPTY" ||
+       op === "ISFN") && seat === "Int") {
+    return [0n, 1n];
+  }
+  if (!x?.range) return undefined;
+  if (op === "NEG") {
+    const r: DistRange = [-x.range[1], -x.range[0]];
+    return distWithin(r) ? r : undefined;
+  }
+  if (!y?.range) return undefined;
+  if (op === "XORVAL") {
+    const r = distHull([x.range, y.range]);
+    return distWithin(r) ? r : undefined;
+  }
+  if (op === "DIV" || op === "MOD") {
+    // Present-case bound: a quotient's magnitude never
+    // passes the dividend's (a nonzero divisor has
+    // magnitude at least 1; INT_MIN/-1 is !_), a
+    // remainder's never passes the divisor's, and the
+    // survival readings stand in the hull. The result
+    // seat is MaybeInt (区切り4b), so this interval is
+    // what lets a DIV-result factor close its range.
+    const bound = op === "DIV" ? x.range : y.range;
+    const m = bound[0] < 0n ? -bound[0] : bound[0];
+    const n = bound[1] < 0n ? -bound[1] : bound[1];
+    const cap = m > n ? m : n;
+    const r = distHull([x.range, y.range, [-cap, cap]]);
+    return distWithin(r) ? r : undefined;
+  }
+  if (op !== "ADD" && op !== "SUB" && op !== "MUL") {
+    return undefined;
+  }
+  if (baseSeat(x.seat) !== "Int" || baseSeat(y.seat) !== "Int") {
+    return undefined;
+  }
+  // A maybe side's absent reading answers the surviving
+  // side standing, so its range joins the hull.
+  const parts = [op === "ADD" ? distAdd(x.range, y.range)
+    : op === "SUB" ? distSub(x.range, y.range)
+    : distMul(x.range, y.range)];
+  if (isMaybe(x.seat)) parts.push(y.range);
+  if (isMaybe(y.seat)) parts.push(x.range);
+  const r = distHull(parts);
+  return distWithin(r) ? r : undefined;
+}
+
+const DIST_BINARY = new Set([
+  "ADD", "SUB", "MUL", "DIV", "MOD", "LT", "LE", "EQ",
+  "DEQ", "GET", "RANGE", "GETONE", "SPREAD", "PFCMP",
+  "ROWSTEP", "XORVAL", "APPLY", "MAPAPPLY",
+]);
+const DIST_UNARY = new Set([
+  "HEAD", "TAIL", "EMPTY", "BOUNDARY", "NEG", "PRESENT",
+  "GETFIELD", "PGET", "MAT", "FOLDOP", "ROWFINISH",
+  "ADDR", "FORCE", "SITE", "ISFN", "CHECKFN",
+]);
+
+function distSimulate(
+  words: Word[],
+  entry: SeatX[],
+  pins: Map<string, Pin>,
+  fns: Map<string, FnInfo>,
+  seats: (SeatX | undefined)[] | undefined,
+): { candidates: DistCandidate[]; depthBefore: number[] } {
+  const candidates: DistCandidate[] = [];
+  const depthBefore: number[] = [];
+  let stack: DistSlot[] = entry.map((seat, j) => ({
+    seat, start: -1, end: -1, op: "ENTRY",
+    id: `entry:${j}`, args: [],
+  }));
+  let reachable = true;
+  const snapshots = new Map<number, DistSlot[]>();
+  const joinSlot = (a: DistSlot, b: DistSlot): DistSlot =>
+    a.id === b.id && a.start === b.start && a.end === b.end
+      ? { ...a, seat: widenSeat(a.seat, b.seat) }
+      : {
+          seat: widenSeat(a.seat, b.seat), start: -1, end: -1,
+          op: "JOIN", id: `join:${a.id}|${b.id}`, args: [],
+          ...(a.range && b.range
+            ? { range: distHull([a.range, b.range]) } : {}),
+        };
+  const snapshot = (target: number): void => {
+    const prev = snapshots.get(target);
+    snapshots.set(target,
+      prev && prev.length === stack.length
+        ? prev.map((s, j) => joinSlot(s, stack[j] as DistSlot))
+        : [...stack]);
+  };
+  words.forEach((word, i) => {
+    const snap = snapshots.get(i);
+    if (snap) {
+      stack = reachable && stack.length === snap.length
+        ? stack.map((s, j) => joinSlot(s, snap[j] as DistSlot))
+        : [...snap];
+      reachable = true;
+    }
+    depthBefore[i] = stack.length;
+    const [op, arg] = word;
+    if (!reachable) return;
+    const missing = (): DistSlot => ({
+      seat: "Cell", start: -1, end: i, op: "?",
+      id: `missing:${i}`, args: [],
+    });
+    const pop = (): DistSlot => stack.pop() ?? missing();
+    const pops = (n: number): DistSlot[] => {
+      const out: DistSlot[] = [];
+      for (let j = 0; j < n; j++) out.unshift(pop());
+      return out;
+    };
+    const segStart = (consumed: DistSlot[]): number => {
+      if (consumed.length === 0) return i;
+      let expect = (consumed[0] as DistSlot).start;
+      if (expect < 0) return -1;
+      for (const s of consumed) {
+        if (s.start !== expect || s.end < s.start) return -1;
+        expect = s.end + 1;
+      }
+      return expect === i ? (consumed[0] as DistSlot).start : -1;
+    };
+    const defaultSeat: SeatX = op === "LIT" ? "Int"
+      : op === "FLIT" ? "Float" : op === "CLIT" ? "Char"
+      : op === "VOID" ? "Void" : op === "NIL" ? "[Int ~Int]"
+      : op === "PLACE" ? "Place" : "Cell";
+    const make = (
+      consumed: DistSlot[], seatOverride?: SeatX,
+    ): DistSlot => {
+      const seat = seatOverride ?? seats?.[i] ?? defaultSeat;
+      const range = distRangeOf(op, arg, consumed, seat);
+      return {
+        seat, start: segStart(consumed), end: i, op,
+        id: `${op}${arg !== undefined ? `:${String(arg)}` : ""}` +
+          `(${consumed.map((s) => s.id).join(",")})`,
+        args: consumed, ...(range ? { range } : {}),
+      };
+    };
+    const copy = (s: DistSlot): DistSlot => ({
+      seat: s.seat, start: i, end: i, op, id: s.id,
+      args: [s], ...(s.range ? { range: s.range } : {}),
+    });
+    if ((op === "ADD" || op === "SUB") && stack.length >= 2) {
+      const s2 = stack[stack.length - 1] as DistSlot;
+      const s1 = stack[stack.length - 2] as DistSlot;
+      if (s1.op === "MUL" && s2.op === "MUL" &&
+          s1.args.length === 2 && s2.args.length === 2) {
+        const [x1, y1] = s1.args as [DistSlot, DistSlot];
+        const [x2, y2] = s2.args as [DistSlot, DistSlot];
+        const partition = (s: DistSlot): boolean =>
+          (s.args[0] as DistSlot).start === s.start &&
+          (s.args[0] as DistSlot).end + 1 ===
+            (s.args[1] as DistSlot).start &&
+          (s.args[1] as DistSlot).end === s.end - 1;
+        if (s1.start >= 0 && s2.start === s1.end + 1 &&
+            s2.end === i - 1 && partition(s1) && partition(s2)) {
+          if (x1.id === x2.id) {
+            candidates.push({
+              i, op, side: "left", start: s1.start,
+              base: stack.length - 2, a: x1, a2: x2, b: y1, c: y2,
+            });
+          } else if (y1.id === y2.id) {
+            candidates.push({
+              i, op, side: "right", start: s1.start,
+              base: stack.length - 2, a: y1, a2: y2, b: x1, c: x2,
+            });
+          }
+        }
+      }
+    }
+    if (["LIT", "FLIT", "CLIT", "PLACE", "VOID", "NIL"]
+        .includes(op)) {
+      stack.push(make([]));
+    } else if (op === "LIST" || op === "STRMAKE" ||
+               op === "PRODUCT") {
+      stack.push(make(pops(arg as number)));
+    } else if (op === "STRUCT") {
+      stack.push(make(pops(2 * (arg as number))));
+    } else if (op === "DUP") {
+      stack.push(copy(stack[stack.length - 1] ?? missing()));
+    } else if (op === "SWAP") {
+      const a = pop(); const b = pop(); stack.push(a, b);
+    } else if (op === "DROP") {
+      pop();
+    } else if (op === "PICK") {
+      stack.push(copy(
+        stack[stack.length - 1 - (arg as number)] ?? missing()));
+    } else if (op === "SLIDE") {
+      const top = pop();
+      pops(arg as number);
+      stack.push({
+        seat: top.seat, start: -1, end: i, op, id: top.id,
+        args: [top], ...(top.range ? { range: top.range } : {}),
+      });
+    } else if (op === "EMIT") {
+      const s = stack[stack.length - 1];
+      if (s) stack[stack.length - 1] = { ...s, end: i, op, args: [s] };
+    } else if (op === "JMP") {
+      snapshot(arg as number);
+      reachable = false;
+    } else if (op === "JZ") {
+      pop();
+      snapshot(arg as number);
+    } else if (op === "RET" || op === "HALT") {
+      reachable = false;
+    } else if (op === "CALL") {
+      const pin = pins.get(arg as string);
+      const arity = pin ? pin.in.length
+        : (fns.get(arg as string)?.arity ?? 1);
+      const consumed = pops(arity);
+      const outs = pin ? pin.out : ["Cell" as SeatX];
+      if (outs.length === 1) {
+        stack.push(make(consumed, seats?.[i] ?? outs[0]));
+      } else {
+        for (const seat of outs) {
+          stack.push({
+            seat, start: -1, end: i, op,
+            id: `CALL:${String(arg)}` +
+              `(${consumed.map((s) => s.id).join(",")})`,
+            args: consumed,
+          });
+        }
+      }
+    } else if (op === "CLOSURE") {
+      const text = arg as string;
+      const n = Number(text.slice(text.lastIndexOf(":") + 1));
+      stack.push(make(pops(n)));
+    } else if (op === "REST") {
+      stack.push(make(pops(1 + ((arg as number) & 0xfffff))));
+    } else if (op === "SLICE") {
+      stack.push(make(pops(3)));
+    } else if (DIST_BINARY.has(op)) {
+      stack.push(make(pops(2)));
+    } else if (DIST_UNARY.has(op)) {
+      stack.push(make(pops(1)));
+    }
+    // An unknown word leaves the stack standing, as
+    // annotate leaves it; emission refuses it by name.
+  });
+  return { candidates, depthBefore };
+}
+
+const DIST_PURE = new Set([
+  "PICK", "LIT", "FLIT", "CLIT", "VOID", "DUP", "DROP",
+  "ADD", "SUB", "MUL", "DIV", "MOD", "NEG", "LT", "LE",
+  "EQ", "DEQ", "PRESENT", "HEAD", "EMPTY", "ISFN",
+  // Vessel construction allocates and nothing else;
+  // dropping the second factor segment's allocation is
+  // unobservable in the value reading.
+  "NIL", "LIST", "STRMAKE",
+]);
+
+// The decline name for a candidate, or undefined when
+// the ZeroRing condition closes and the rewrite fires.
+function distDecide(
+  words: Word[], cand: DistCandidate, depthBefore: number[],
+): string | undefined {
+  // Segment shape: no control or stack surgery inside a
+  // segment, and a kept segment's PICK/DUP/DROP reads
+  // only below-pattern or segment-internal slots -- the
+  // one exception is the left form's b segment reading
+  // the factor slot below it, which stands there in
+  // both forms. The dropped second factor segment is
+  // checked for control words only; its reads die with
+  // it, its purity is judged below.
+  const bases: [DistSlot, number, boolean][] =
+    cand.side === "left"
+      ? [[cand.a, cand.base, true], [cand.b, cand.base + 1, true],
+         [cand.a2, cand.base + 1, false],
+         [cand.c, cand.base + 2, true]]
+      : [[cand.b, cand.base, true], [cand.a, cand.base + 1, true],
+         [cand.c, cand.base + 1, true],
+         [cand.a2, cand.base + 2, false]];
+  for (const [seg, segBase, kept] of bases) {
+    for (let w = seg.start; w <= seg.end; w++) {
+      const [op, arg] = words[w] as Word;
+      if (["JMP", "JZ", "RET", "HALT", "SWAP", "SLIDE"]
+          .includes(op)) {
+        return "distributive-segment-shape";
+      }
+      if (!kept) continue;
+      if (op === "DROP" && (depthBefore[w] as number) <= segBase) {
+        return "distributive-segment-shape";
+      }
+      if (op === "PICK" || op === "DUP") {
+        const pos = (depthBefore[w] as number) - 1 -
+          (op === "PICK" ? (arg as number) : 0);
+        const allowed = pos < cand.base || pos >= segBase ||
+          (cand.side === "left" && seg === cand.b &&
+           pos === cand.base);
+        if (!allowed) return "distributive-segment-shape";
+      }
+    }
+  }
+  for (const [op, arg] of words) {
+    if ((op === "JMP" || op === "JZ") &&
+        typeof arg === "number" &&
+        arg > cand.start && arg <= cand.i) {
+      return "distributive-branch-target";
+    }
+  }
+  const summand = (s: DistSlot): string | undefined => {
+    if (s.seat === "Int") return undefined;
+    if (s.seat === "MaybeInt" || s.seat === "Void") {
+      return "distributive-maybe-summand";
+    }
+    if (baseSeat(s.seat) === "Float") {
+      return "distributive-float";
+    }
+    if (baseSeat(s.seat) === "Char") {
+      return "distributive-char";
+    }
+    if (s.op === "PRODUCT") return "distributive-product";
+    if (VESSEL.has(baseSeat(s.seat)) ||
+        ["LIST", "NIL", "STRMAKE", "STRUCT", "ROWFINISH"]
+          .includes(s.op)) {
+      return "distributive-vessel";
+    }
+    return "distributive-open-seat";
+  };
+  const declineB = summand(cand.b);
+  if (declineB) return declineB;
+  const declineC = summand(cand.c);
+  if (declineC) return declineC;
+  const a = cand.a;
+  if (a.seat !== "Int" && a.seat !== "MaybeInt" &&
+      a.seat !== "Void") {
+    if (baseSeat(a.seat) === "Float") {
+      return "distributive-float";
+    }
+    if (baseSeat(a.seat) === "Char") {
+      return "distributive-char";
+    }
+    if (a.op === "PRODUCT") return "distributive-product";
+    if (VESSEL.has(baseSeat(a.seat))) {
+      return "distributive-vessel";
+    }
+    if (baseSeat(a.seat) === "Fn") {
+      return "distributive-fn-factor";
+    }
+    return "distributive-open-seat";
+  }
+  for (const seg of [cand.a, cand.a2]) {
+    for (let w = seg.start; w <= seg.end; w++) {
+      if (!DIST_PURE.has((words[w] as Word)[0])) {
+        return "distributive-effectful-factor";
+      }
+    }
+  }
+  // The range seat: known !_ and known 0 close it for
+  // every present summand pair; intervals close it
+  // where every intermediate stands inside i64.
+  if (a.seat === "Void") return undefined;
+  if (a.range && a.range[0] === 0n && a.range[1] === 0n) {
+    return undefined;
+  }
+  if (a.range && cand.b.range && cand.c.range) {
+    const sum = cand.op === "ADD"
+      ? distAdd(cand.b.range, cand.c.range)
+      : distSub(cand.b.range, cand.c.range);
+    const ab = distMul(a.range, cand.b.range);
+    const ac = distMul(a.range, cand.c.range);
+    const total = cand.op === "ADD"
+      ? distAdd(ab, ac) : distSub(ab, ac);
+    if ([sum, ab, ac, total, distMul(a.range, sum)]
+        .every(distWithin)) {
+      return undefined;
+    }
+  }
+  return "distributive-overflow-oracle";
+}
+
+function distRewrite(words: Word[], cand: DistCandidate): Word[] {
+  const seg = (s: DistSlot): Word[] =>
+    words.slice(s.start, s.end + 1);
+  const body: Word[] = cand.side === "left"
+    ? [...seg(cand.a), ...seg(cand.b), ...seg(cand.c),
+       [cand.op], ["MUL"]]
+    : [...seg(cand.b), ...seg(cand.c), [cand.op],
+       ...seg(cand.a), ["MUL"]];
+  const shrink = (cand.i + 1 - cand.start) - body.length;
+  const out = [...words.slice(0, cand.start), ...body,
+    ...words.slice(cand.i + 1)];
+  return out.map((w) =>
+    (w[0] === "JMP" || w[0] === "JZ") &&
+    typeof w[1] === "number" && w[1] > cand.i
+      ? [w[0], w[1] - shrink] as Word : w);
+}
+
+// One stream's factor pass: rewrite the first firing
+// candidate, resimulate, and name every candidate that
+// still declines once none fires. A stream with no
+// structural candidate never pays the probe annotate.
+function distributivePass(
+  words0: Word[],
+  entry: SeatX[],
+  pins: Map<string, Pin>,
+  fns: Map<string, FnInfo>,
+  where: string,
+  open: string[],
+  wiring: SeatWiring,
+): Word[] {
+  let words = words0;
+  for (;;) {
+    const structural =
+      distSimulate(words, entry, pins, fns, undefined);
+    if (structural.candidates.length === 0) return words;
+    const probe = annotate(
+      words, entry, pins, [], where, fns, freshWiring());
+    const sim = distSimulate(
+      words, entry, pins, fns, probe.map((x) => x.seat));
+    let fired = false;
+    for (const cand of sim.candidates) {
+      if (distDecide(words, cand, sim.depthBefore) === undefined) {
+        words = distRewrite(words, cand);
+        wiring.distributiveFactor.push(where);
+        fired = true;
+        break;
+      }
+    }
+    if (!fired) {
+      for (const cand of sim.candidates) {
+        const decline =
+          distDecide(words, cand, sim.depthBefore) as string;
+        open.push(
+          `${where}: ${cand.op} ${decline} ` +
+          `(a ${cand.a.seat}, b ${cand.b.seat}, ` +
+          `c ${cand.c.seat}), expanded form stands`);
+      }
+      return words;
+    }
+  }
+}
+
 function annotateProgram(
   prog: ForthProgram,
   pins: Map<string, Pin>,
+  distributive = false,
 ): {
   main: Annotated[]; defs: Map<string, Annotated[]>;
   open: string[]; typedFoldop: string[];
   maybeIntArith: string[]; typedDivmodNegXorval: string[];
+  distributiveFactor: string[];
 } {
   const fns = prog.fns ?? new Map<string, FnInfo>();
   // Synthetic entry join (snir-typed-foldop-int): a
@@ -1284,17 +1871,11 @@ function annotateProgram(
   let main: Annotated[] = [];
   let defs = new Map<string, Annotated[]>();
   let open: string[] = [];
-  let wiring: SeatWiring = {
-    candidates: new Map(), escapes: new Set(), typedFoldop: [],
-    maybeIntArith: [], typedDivmodNegXorval: [],
-  };
+  let wiring: SeatWiring = freshWiring();
   for (let pass = 0; pass <= prog.defs.size + 2; pass++) {
     open = [];
     defs = new Map();
-    wiring = {
-      candidates: new Map(), escapes: new Set(), typedFoldop: [],
-      maybeIntArith: [], typedDivmodNegXorval: [],
-    };
+    wiring = freshWiring();
     for (const [name, body] of prog.defs) {
       const pin = pins.get(name);
       const info = fns.get(name);
@@ -1306,10 +1887,25 @@ function annotateProgram(
           !(joined && joined.some((s) => s !== "Cell"))) {
         open.push(`def ${name} unpinned, entry seats ride as Cell`);
       }
+      // 区切りD1: the direct targets rewrite the
+      // expanded distributive form before annotation,
+      // judged at this pass's entry seats; only the
+      // final pass's firing/decline records stand, as
+      // with the seat wiring. The LLVM comparison route
+      // keeps the expanded form
+      // (distributive-factor-llvm, named open).
+      const stream = distributive
+        ? distributivePass(
+            body, entry, pins, fns, name, open, wiring)
+        : body;
       defs.set(name,
-        annotate(body, entry, pins, open, name, fns, wiring));
+        annotate(stream, entry, pins, open, name, fns, wiring));
     }
-    main = annotate(prog.words, [], pins, open, "main", fns, wiring);
+    const mainStream = distributive
+      ? distributivePass(
+          prog.words, [], pins, fns, "main", open, wiring)
+      : prog.words;
+    main = annotate(mainStream, [], pins, open, "main", fns, wiring);
     const next = new Map<string, SeatX[]>();
     for (const name of syntheticEntry.keys()) {
       const info = fns.get(name) as FnInfo;
@@ -1342,6 +1938,7 @@ function annotateProgram(
     main, defs, open, typedFoldop: wiring.typedFoldop,
     maybeIntArith: wiring.maybeIntArith,
     typedDivmodNegXorval: wiring.typedDivmodNegXorval,
+    distributiveFactor: wiring.distributiveFactor,
   };
 }
 
@@ -1431,7 +2028,8 @@ export function emitX64(
   pins: Map<string, Pin>,
 ): EmitResult {
   const { main, defs, open, typedFoldop, maybeIntArith,
-    typedDivmodNegXorval } = annotateProgram(prog, pins);
+    typedDivmodNegXorval, distributiveFactor } =
+    annotateProgram(prog, pins, true);
   // Function table: code id = definition order. A closure
   // cell carries its code id; APPLY dispatches through here.
   const codeIds = new Map<string, number>();
@@ -1913,7 +2511,7 @@ export function emitX64(
   return {
     text: lines.join("\n") + "\n", open, ...c,
     selfTailJmp, typedFoldop, maybeIntArith,
-    typedDivmodNegXorval,
+    typedDivmodNegXorval, distributiveFactor,
   };
 }
 
@@ -6319,7 +6917,8 @@ export function emitAarch64(
   pins: Map<string, Pin>,
 ): EmitResult {
   const { main, defs, open, typedFoldop, maybeIntArith,
-    typedDivmodNegXorval } = annotateProgram(prog, pins);
+    typedDivmodNegXorval, distributiveFactor } =
+    annotateProgram(prog, pins, true);
   // Function table: code id = definition order, the
   // same reading as x64. A closure cell carries its
   // code id; APPLY dispatches through fn_table.
@@ -11231,7 +11830,7 @@ export function emitAarch64(
   return {
     text: lines.join("\n") + "\n", open, ...c,
     selfTailJmp, typedFoldop, maybeIntArith,
-    typedDivmodNegXorval,
+    typedDivmodNegXorval, distributiveFactor,
   };
 }
 
@@ -11446,7 +12045,8 @@ export function emitLlvm(
   }
   const c = counts([main, ...defs.values()]);
   // self-tail-jmp-llvm / typed-foldop-llvm /
-  // maybe-int-arith-llvm / typed-divmod-neg-xorval-llvm
+  // maybe-int-arith-llvm / typed-divmod-neg-xorval-llvm /
+  // distributive-factor-llvm
   // (named open): this comparison route keeps CALL+RET
   // at a self tail, foldop_cell at a typed FOLDOP seat,
   // and the Cell helpers at typed MaybeInt and typed
@@ -11462,7 +12062,7 @@ export function emitLlvm(
   return {
     text: lines.join("\n") + "\n", open, ...c,
     selfTailJmp: [], typedFoldop: [], maybeIntArith: [],
-    typedDivmodNegXorval: [],
+    typedDivmodNegXorval: [], distributiveFactor: [],
   };
 }
 

@@ -2110,3 +2110,391 @@ test("direct: snir-typed-divmod-neg-xorval through the --direct driver", (t) => 
     assert.equal(runA.stdout, want);
   }
 });
+
+// 区切りD1 snir-distributive-factor-int: the expanded
+// form (a*b) +/- (a*c) rewrites to a*(b +/- c) only
+// where the ZeroRing condition closes in seats -- b, c
+// present Int, a Int/MaybeInt/Void, factor segment
+// pure -- and the range seat closes: a known !_ or 0
+// factor, or intervals proving every intermediate
+// inside i64. Overflow possibility declines by name
+// (distributive-overflow-oracle, Shinichi judgement
+// pending); the wrapping ring's identity alone does
+// not fire. A Maybe summand declines by seat (the DIV
+// result is MaybeInt since 4b): 2*(3+!_) = 6 against
+// the expanded 8. A CALL factor declines
+// (distributive-effectful-factor, D1b).
+const distPin = (inn: Pin["in"]): Map<string, Pin> =>
+  new Map([["f", { in: inn, out: ["Int"] }]]);
+const witnessBody: Word[] = [
+  ["PICK", 0], maybeLit(5), ["LT"], maybeLit(2), ["ADD"],
+  maybeLit(3), ["MUL"],
+  ["PICK", 1], maybeLit(5), ["LT"], maybeLit(2), ["ADD"],
+  maybeLit(4), ["MUL"], ["ADD"], ["SLIDE", 1], ["RET"],
+];
+// [tag, main words, defs, pins, distributiveFactor
+// sites, stdout, typed, cell, aarch64 refusals]
+const distCases: [string, Word[], [string, Word[]][],
+  Map<string, Pin>, string[], string, number, number,
+  number][] = [
+  // Literal intervals close the range seat; the word
+  // count drops by the second factor segment plus one
+  // MUL (7 pattern words -> 5), typed 4 -> 3.
+  ["lit-left",
+    [maybeLit(2), maybeLit(3), ["MUL"], maybeLit(2),
+     maybeLit(4), ["MUL"], ["ADD"], ...maybePrint],
+    [], new Map(), ["main"], "14\n", 3, 0, 0],
+  ["lit-right-sub",
+    [maybeLit(3), maybeLit(2), ["MUL"], maybeLit(4),
+     maybeLit(2), ["MUL"], ["SUB"], ...maybePrint],
+    [], new Map(), ["main"], "-2\n", 3, 0, 0],
+  // !_ factor: both forms answer b + c for present
+  // summands, overflow !_ included. The surviving MUL
+  // keeps its Cell seat (one AArch64 refusal stands,
+  // named; the expanded form refused twice).
+  ["void-factor",
+    [maybeLit(3), maybeLit(4), ["CALL", "f"], ...maybePrint],
+    [["f", [["VOID"], ["PICK", 2], ["MUL"], ["VOID"],
+      ["PICK", 2], ["MUL"], ["ADD"], ["SLIDE", 2],
+      ["RET"]]]],
+    distPin(["Int", "Int"]), ["f"], "7\n", 3, 1, 1],
+  // 0 factor over unknown present summands.
+  ["zero-factor",
+    [maybeLit(3), maybeLit(4), ["CALL", "f"], ...maybePrint],
+    [["f", [maybeLit(0), ["PICK", 2], ["MUL"], maybeLit(0),
+      ["PICK", 2], ["MUL"], ["ADD"], ["SLIDE", 2],
+      ["RET"]]]],
+    distPin(["Int", "Int"]), ["f"], "0\n", 4, 0, 0],
+  // MaybeInt factor from a DIV result: the present
+  // interval [-6, 6] closes the range, and the absent
+  // reading answers b + c in both forms.
+  ["maybe-factor-div",
+    [maybeLit(6), maybeLit(2), ["DIV"], maybeLit(3),
+     ["MUL"], maybeLit(6), maybeLit(2), ["DIV"],
+     maybeLit(4), ["MUL"], ["ADD"], ...maybePrint],
+    [], new Map(), ["main"], "21\n", 4, 0, 0],
+  ["maybe-factor-div0",
+    [maybeLit(6), maybeLit(0), ["DIV"], maybeLit(3),
+     ["MUL"], maybeLit(6), maybeLit(0), ["DIV"],
+     maybeLit(4), ["MUL"], ["ADD"], ...maybePrint],
+    [], new Map(), ["main"], "7\n", 4, 0, 0],
+  // A witness-bounded factor ((x<5)+2 in [2,3]) over
+  // literal summands: the second factor segment picks
+  // the entry slot one deeper and still names it.
+  ["witness-factor",
+    [maybeLit(3), ["CALL", "f"], ...maybePrint],
+    [["f", witnessBody]],
+    distPin(["Int"]), ["f"], "21\n", 6, 0, 0],
+  ["witness-factor-9",
+    [maybeLit(9), ["CALL", "f"], ...maybePrint],
+    [["f", witnessBody]],
+    distPin(["Int"]), ["f"], "14\n", 6, 0, 0],
+  // Nested: the first rewrite's result is the next
+  // candidate's summand segment, and it fires again.
+  ["nested",
+    [maybeLit(2), maybeLit(3), ["MUL"], maybeLit(2),
+     maybeLit(4), ["MUL"], ["ADD"], maybeLit(2),
+     maybeLit(5), ["MUL"], ["ADD"], ...maybePrint],
+    [], new Map(), ["main", "main"], "24\n", 4, 0, 0],
+  // A jump over the pattern remaps past the shrink.
+  ["jump-over-taken",
+    [maybeLit(0), ["JZ", 10], maybeLit(2), maybeLit(3),
+     ["MUL"], maybeLit(2), maybeLit(4), ["MUL"], ["ADD"],
+     ["JMP", 11], maybeLit(99), ...maybePrint],
+    [], new Map(), ["main"], "99\n", 4, 0, 0],
+  ["jump-over-fallthrough",
+    [maybeLit(1), ["JZ", 10], maybeLit(2), maybeLit(3),
+     ["MUL"], maybeLit(2), maybeLit(4), ["MUL"], ["ADD"],
+     ["JMP", 11], maybeLit(99), ...maybePrint],
+    [], new Map(), ["main"], "14\n", 4, 0, 0],
+];
+
+test("direct: snir-distributive-factor-int fires, values agree on x64", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sign-dist-x64-"));
+  for (const [tag, words, defs, pins, sites, want,
+    typed, cell, refusals] of distCases) {
+    const prog = maybeProgOf(words, defs);
+    const x = emitX64(prog, pins);
+    assert.deepEqual(x.distributiveFactor, sites, tag);
+    assert.deepEqual(x.open, [], tag);
+    assert.equal(x.typedWords, typed, `${tag} typed`);
+    assert.equal(x.cellWords, cell, `${tag} cell`);
+    // The LLVM comparison route keeps the expanded
+    // form (distributive-factor-llvm): no firing, and
+    // strictly more counted words (the dropped second
+    // factor segment and its MUL).
+    const l = emitLlvm(prog, pins);
+    assert.deepEqual(l.distributiveFactor, [], tag);
+    assert.ok(l.typedWords + l.cellWords > typed + cell,
+      `${tag} llvm words`);
+    const a = emitAarch64(prog, pins);
+    assert.deepEqual(a.distributiveFactor, sites, tag);
+    assert.equal(
+      a.open.filter((o) => o.startsWith("aarch64:")).length,
+      refusals, `${tag}: ${a.open.join("; ")}`);
+    assembleElfAarch64(a.text);
+    const path = join(dir, tag);
+    writeFileSync(path, assembleElfX64(x.text));
+    chmodSync(path, 0o755);
+    const run = spawnSync(path, [], { encoding: "utf8" });
+    assert.equal(run.status, 0, `${tag}: exit ${run.status}`);
+    assert.equal(run.stdout, want, tag);
+  }
+});
+
+test("direct: snir-distributive-factor-int values agree on aarch64", (t) => {
+  const qemu = ["qemu-aarch64", "qemu-aarch64-static"]
+    .find((c) => have(c));
+  if (!qemu) {
+    t.skip("qemu-aarch64 not available; assembled only");
+    return;
+  }
+  const dir = mkdtempSync(join(tmpdir(), "sign-dist-a64-"));
+  for (const [tag, words, defs, pins, sites, want,
+    , , refusals] of distCases) {
+    const a = emitAarch64(maybeProgOf(words, defs), pins);
+    assert.deepEqual(a.distributiveFactor, sites, tag);
+    // A refused seat (the !_ factor's Cell MUL) exits
+    // 97 by name there; only refusal-free shapes run.
+    if (refusals > 0) continue;
+    const path = join(dir, tag);
+    writeFileSync(path, assembleElfAarch64(a.text));
+    chmodSync(path, 0o755);
+    const run: { status: number | null; stdout: string } =
+      spawnSync(qemu as string, [path], { encoding: "utf8" });
+    assert.equal(run.status, 0, `${tag}: exit ${run.status}`);
+    assert.equal(run.stdout, want, tag);
+  }
+});
+
+test("direct: snir-distributive-factor-int declines stay named", () => {
+  const gDefs = new Map<string, Word[]>([
+    ["g", [["PICK", 0], ["PICK", 1], ["MUL"],
+      ["SLIDE", 1], ["RET"]]],
+    ["f", [["PICK", 2], ["CALL", "g"], ["PICK", 2],
+      ["MUL"], ["PICK", 3], ["CALL", "g"], ["PICK", 2],
+      ["MUL"], ["ADD"], ["SLIDE", 3], ["RET"]]],
+  ]);
+  const gPins = new Map<string, Pin>([
+    ["g", { in: ["Int"], out: ["Int"] }],
+    ["f", { in: ["Int", "Int", "Int"], out: ["Int"] }],
+  ]);
+  // [tag, prog, pins, named decline, aarch64 refusals,
+  //  stdout] -- every shape keeps the expanded form
+  // and its expanded value.
+  const cases: [string, ForthProgram, Map<string, Pin>,
+    string, number, string][] = [
+    // Pin Int mouths carry no range: an intermediate
+    // overflow would break the oracle law, so the
+    // range-seat decline stands (judgement pending).
+    ["pin-overflow",
+      { defs: new Map([["f", [["PICK", 2], ["PICK", 2],
+          ["MUL"], ["PICK", 3], ["PICK", 2], ["MUL"],
+          ["ADD"], ["SLIDE", 3], ["RET"]]]]),
+        words: [maybeLit(2), maybeLit(3), maybeLit(4),
+          ["CALL", "f"], ...maybePrint] },
+      distPin(["Int", "Int", "Int"]),
+      "distributive-overflow-oracle", 0, "14\n"],
+    // Literal intermediates past i64: the expanded
+    // SNIR wrapping value stands, unrewritten.
+    ["lit-overflow",
+      { defs: new Map(), words: [
+          maybeLit(4611686018427387904), maybeLit(2),
+          ["MUL"], maybeLit(4611686018427387904),
+          maybeLit(-1), ["MUL"], ["ADD"], ...maybePrint] },
+      new Map(), "distributive-overflow-oracle", 0,
+      "4611686018427388000\n"],
+    // Maybe summand, present DIV result: the seat
+    // alone declines (4b MaybeInt), value expanded.
+    ["maybe-summand-div",
+      { defs: new Map(), words: [
+          maybeLit(2), maybeLit(7), maybeLit(2), ["DIV"],
+          ["MUL"], maybeLit(2), maybeLit(3), ["MUL"],
+          ["ADD"], ...maybePrint] },
+      new Map(), "distributive-maybe-summand", 0, "12\n"],
+    // Maybe summand absent: expanded 2*!_ + 2*3 = 8,
+    // where the factored form would answer 6.
+    ["maybe-summand-head",
+      { defs: new Map(), words: [
+          maybeLit(2), ["NIL"], ["HEAD"], ["MUL"],
+          maybeLit(2), maybeLit(3), ["MUL"], ["ADD"],
+          ...maybePrint] },
+      new Map(), "distributive-maybe-summand", 0, "8\n"],
+    ["float-summand",
+      { defs: new Map(), words: [
+          maybeLit(2), ["FLIT", 1.5], ["MUL"], maybeLit(2),
+          ["FLIT", 2.5], ["MUL"], ["ADD"], ...maybePrint] },
+      new Map(), "distributive-float", 3, "8.000000\n"],
+    ["char-summand",
+      { defs: new Map(), words: [
+          maybeLit(2), ["CLIT", 97], ["MUL"], maybeLit(2),
+          maybeLit(1), ["MUL"], ["ADD"], ...maybePrint] },
+      new Map(), "distributive-char", 1, "196\n"],
+    ["vessel-summand",
+      { defs: new Map(), words: [
+          maybeLit(2), ...maybeList(1, 2), ["MUL"],
+          maybeLit(2), ...maybeList(3, 4), ["MUL"],
+          ["ADD"], ...maybePresentPrint] },
+      new Map(), "distributive-vessel", 3, "0\n"],
+    ["product-summand",
+      { defs: new Map(), words: [
+          maybeLit(2), maybeLit(3), maybeLit(4),
+          ["PRODUCT", 2], ["MUL"], maybeLit(2),
+          maybeLit(5), maybeLit(6), ["PRODUCT", 2],
+          ["MUL"], ["ADD"], ...maybePresentPrint] },
+      new Map(), "distributive-product", 3, "0\n"],
+    // CALL factor: evaluation count would change;
+    // pure-CALL factoring is D1b.
+    ["call-factor",
+      { defs: gDefs, words: [maybeLit(3), maybeLit(4),
+          maybeLit(5), ["CALL", "f"], ...maybePrint] },
+      gPins, "distributive-effectful-factor", 0, "81\n"],
+    ["fn-factor",
+      { defs: new Map([["inc", [["RET"]]]]),
+        fns: new Map([["inc", { arity: 1, captures: 0 }]]),
+        words: [["CLOSURE", "inc:0"], maybeLit(3), ["MUL"],
+          ["CLOSURE", "inc:0"], maybeLit(4), ["MUL"],
+          ["ADD"], ...maybePrint] },
+      new Map([["inc", { in: ["Int"], out: ["Int"] }]]),
+      "distributive-fn-factor", 2, "7\n"],
+    // The c segment reads the first product slot,
+    // whose value the rewrite would move.
+    ["segment-shape",
+      { defs: new Map(), words: [
+          maybeLit(2), maybeLit(3), ["MUL"], maybeLit(2),
+          ["PICK", 1], ["MUL"], ["ADD"], ...maybePrint] },
+      new Map(), "distributive-segment-shape", 0, "18\n"],
+    // A jump target strictly inside the pattern.
+    ["branch-target",
+      { defs: new Map([["f", [
+          maybeLit(2), maybeLit(3), ["MUL"], maybeLit(2),
+          maybeLit(4), ["MUL"], ["ADD"], ["RET"],
+          ["JMP", 2]]]]),
+        words: [["CALL", "f"], ...maybePrint] },
+      distPin([]), "distributive-branch-target", 0,
+      "14\n"],
+  ];
+  const dir = mkdtempSync(join(tmpdir(), "sign-dist-decline-"));
+  for (const [tag, prog, pins, named, refusals, want]
+    of cases) {
+    const x = emitX64(prog, pins);
+    assert.deepEqual(x.distributiveFactor, [], tag);
+    assert.ok(x.open.some((o) => o.includes(named)),
+      `${tag}: ${x.open.join("; ")}`);
+    assert.deepEqual(
+      emitLlvm(prog, pins).distributiveFactor, [], tag);
+    const a = emitAarch64(prog, pins);
+    assert.deepEqual(a.distributiveFactor, [], tag);
+    assert.equal(
+      a.open.filter((o) => o.startsWith("aarch64:")).length,
+      refusals, `${tag}: ${a.open.join("; ")}`);
+    assembleElfAarch64(a.text);
+    const path = join(dir, tag);
+    writeFileSync(path, assembleElfX64(x.text));
+    chmodSync(path, 0o755);
+    const run = spawnSync(path, [], { encoding: "utf8" });
+    assert.equal(run.status, 0, `${tag}: exit ${run.status}`);
+    assert.equal(run.stdout, want, tag);
+  }
+});
+
+test("direct: snir-distributive-factor-int seat numbers", () => {
+  // Source shapes (say/main constant words included,
+  // preevaluate off as in the design measurement):
+  // expand pin Int declines on the range seat at
+  // typed/cell 4/5; the !_ factor fires, cell 7 -> 6;
+  // the 0 factor fires, typed 4 -> 3. AArch64 refusals
+  // move only where a Cell MUL leaves the stream.
+  const root = fileURLToPath(new URL("../../", import.meta.url));
+  const imports = new Map([["io",
+    readFileSync(join(root, "lib", "io.sn"), "utf8")]]);
+  const srcShape = (sn0: string, st: string) => {
+    const sn = "io@~\n" + sn0;
+    const interp = runStTest(sn, st, { imports });
+    const { pins } = snirPinsFromSt(interp.pins);
+    const { prog } = emitSnir(sn, new Set(pins.keys()),
+      { preevaluate: false, imports });
+    return { prog, pins };
+  };
+  const expand = srcShape(
+    "f: a b c? (a * b) + (a * c)\nmain: say (f 2 3 4)\n",
+    "f 2 3 4 == 14\nf 1 1 1 == 2\n");
+  const ex = emitX64(expand.prog, expand.pins);
+  assert.deepEqual(ex.distributiveFactor, []);
+  assert.ok(ex.open.some((o) =>
+    o.includes("distributive-overflow-oracle")));
+  assert.equal(ex.typedWords, 4);
+  assert.equal(ex.cellWords, 5);
+  assert.ok(!emitAarch64(expand.prog, expand.pins).open
+    .some((o) => o.startsWith("aarch64:")));
+  const voidSrc = srcShape(
+    "f: b c? (!_ * b) + (!_ * c)\nmain: say (f 3 4)\n",
+    "f 3 4 == 7\nf 1 1 == 2\n");
+  const vx = emitX64(voidSrc.prog, voidSrc.pins);
+  assert.deepEqual(vx.distributiveFactor, ["f"]);
+  assert.equal(vx.typedWords, 2);
+  assert.equal(vx.cellWords, 6);
+  assert.equal(
+    emitAarch64(voidSrc.prog, voidSrc.pins).open
+      .filter((o) => o.startsWith("aarch64:")).length, 1);
+  const zeroSrc = srcShape(
+    "f: b c? (0 * b) + (0 * c)\nmain: say (f 3 4)\n",
+    "f 3 4 == 0\nf 1 1 == 0\n");
+  const zx = emitX64(zeroSrc.prog, zeroSrc.pins);
+  assert.deepEqual(zx.distributiveFactor, ["f"]);
+  assert.equal(zx.typedWords, 3);
+  assert.equal(zx.cellWords, 5);
+  assert.ok(!emitAarch64(zeroSrc.prog, zeroSrc.pins).open
+    .some((o) => o.startsWith("aarch64:")));
+});
+
+// Driver real entrance: (!_ * b) + (!_ * 4) with b read
+// from stdin length -- the !_ factor fires in f, the
+// answer is b + 4 on x64, and no distributive decline
+// stands in the ledger. AArch64 builds with the one
+// Cell MUL refusal named; execution needs qemu.
+test("direct: snir-distributive-factor-int through the --direct driver", (t) => {
+  const root = fileURLToPath(new URL("../../", import.meta.url));
+  const driver = join(root, "bin", "sign.mjs");
+  const dir = mkdtempSync(join(tmpdir(), "sign-dist-driver-"));
+  writeFileSync(join(dir, "main.sn"),
+    "io@~\nf: b c? (!_ * b) + (!_ * c)\n" +
+    "main: f (ask 8x10000000) 4\n");
+  writeFileSync(join(dir, "main.st"),
+    "f 3 4 = 7\nf 1 1 = 2\n");
+  const progPath = join(dir, "prog");
+  const built = spawnSync("node",
+    [driver, "--direct", join(dir, "main.sn"), "-o", progPath],
+    { encoding: "utf8" });
+  assert.equal(built.status, 0, built.stderr);
+  assert.ok(!built.stderr.includes("distributive-"),
+    built.stderr);
+  for (const [input, want] of [["abc", "7\n"], ["", "4\n"]]) {
+    const run = spawnSync(progPath, [],
+      { input, encoding: "utf8" });
+    assert.equal(run.status, 0);
+    assert.equal(run.stdout, want);
+  }
+  const aPath = join(dir, "prog-a64");
+  const builtA = spawnSync("node",
+    [driver, "--direct", "--target", "aarch64",
+     join(dir, "main.sn"), "-o", aPath],
+    { encoding: "utf8" });
+  assert.equal(builtA.status, 0, builtA.stderr);
+  assert.ok(!builtA.stderr.includes("distributive-"),
+    builtA.stderr);
+  assert.ok(builtA.stderr.includes(
+    "aarch64: MUL Cell seat named-open"), builtA.stderr);
+  const qemu = ["qemu-aarch64", "qemu-aarch64-static"]
+    .find((c) => have(c));
+  if (!qemu) {
+    t.skip("qemu-aarch64 not available; assembled only");
+    return;
+  }
+  // The Cell MUL seat refuses by name on AArch64
+  // (exit 97), in the expanded form twice and here
+  // once; there is no AArch64 value to agree on yet.
+  const runA: { status: number | null; stdout: string } =
+    spawnSync(qemu, [aPath], { input: "abc", encoding: "utf8" });
+  assert.equal(runA.status, 97);
+});
