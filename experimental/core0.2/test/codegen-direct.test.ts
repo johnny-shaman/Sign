@@ -2707,10 +2707,14 @@ test("direct: snir-entry-seat-inference fires, values agree on x64", () => {
   // The walk chain: once's entry is the Int its APPLY
   // site in lp feeds it, its result Int closes the lp
   // seat, big's result stands at its counted length
-  // ([Int ~Int]@=64, 区切り4c) under sum's plain vessel
-  // pin -- the CALL sum seat mismatch that stood here
-  // is gone -- and the one AArch64 refusal (once's
-  // ADD) is gone. What stands named: the io mouths.
+  // ([Int ~Int]@=64, 区切り4c) under sum's pin
+  // ([Int ~Int]@>=2 since 区切り4d, the proposition
+  // literal's bound capped at 2) -- the CALL sum seat
+  // mismatch that stood here is gone -- and the one
+  // AArch64 refusal (once's ADD) is gone. What stands
+  // named: the io mouths and sum's length widening
+  // (the recursive xs candidate stands plain, so the
+  // entry widens past the pin's bound by name).
   const bigRow = Array.from({ length: 64 }, (_, i) => i + 1)
     .join(" ");
   const walk = entrySrc(
@@ -2723,7 +2727,7 @@ test("direct: snir-entry-seat-inference fires, values agree on x64", () => {
   const wx = emitX64(walk.prog, walk.pins);
   assert.deepEqual(wx.inferredEntry, [
     "sum: [[Int ~Int]] -> [MaybeInt] (call 2, apply 0) " +
-      "pin-out-widened",
+      "pin-entry-widened pin-out-widened",
     "big: [] -> [[Int ~Int]@=64] (call 1, apply 0)",
     "once: [Int] -> [Int] (call 0, apply 1)",
   ]);
@@ -2736,8 +2740,11 @@ test("direct: snir-entry-seat-inference fires, values agree on x64", () => {
     wx.open.join("; "));
   assert.ok(wx.open.some((o) => o.includes("io-mouth-seat")),
     wx.open.join("; "));
+  assert.ok(wx.open.some((o) =>
+    o.includes("def sum pin-entry-widened") &&
+    o.includes("widen past pin [[Int ~Int]@>=2]")),
+    wx.open.join("; "));
   assert.ok(!wx.open.some((o) =>
-    o.includes("pin-entry") ||
     o.includes("CALL big") || o.includes("CALL once") ||
     o.includes("CALL lp")), wx.open.join("; "));
   assert.equal(entryRun(dir, "walk", walk.prog, walk.pins),
@@ -3002,8 +3009,11 @@ test("direct: snir-rowfinish-length-seat fires, values agree", (t) => {
     assert.equal(run.status, 0, `${tag} a64 exit`);
     assert.equal(run.stdout, want, `${tag} a64`);
   };
-  // big at its counted length under sum's plain pin:
-  // no CALL sum mismatch, lengthSeat records big.
+  // big at its counted length under sum's pin
+  // ([Int ~Int]@>=2, 区切り4d): no CALL sum mismatch,
+  // lengthSeat records big, and the recursive xs
+  // candidate widens the entry past the pin's bound
+  // by name (pin-entry-widened).
   const s1 = entrySrc(
     "sum: [x ~xs]?\n\txs ' 0: x + (sum xs)\n\tx\n" +
     "big: [1 2 3]\nmain: say (sum big)\n",
@@ -3011,7 +3021,7 @@ test("direct: snir-rowfinish-length-seat fires, values agree", (t) => {
   const s1x = emitX64(s1.prog, s1.pins);
   assert.deepEqual(s1x.inferredEntry, [
     "sum: [[Int ~Int]] -> [MaybeInt] (call 2, apply 0) " +
-      "pin-out-widened",
+      "pin-entry-widened pin-out-widened",
     "big: [] -> [[Int ~Int]@=3] (call 1, apply 0)",
   ]);
   assert.deepEqual(s1x.lengthSeat, ["big"]);
@@ -3234,4 +3244,166 @@ test("direct: snir-rowfinish-length-seat through the --direct driver", (t) => {
   const runA = spawnSync(qemu, [aPath], { encoding: "utf8" });
   assert.equal(runA.status, 0);
   assert.equal(runA.stdout, "9\n9\n");
+});
+
+// snir-pin-length-seat (区切り4d, 2026-12-27): the
+// observed pin carries the proposition literal's
+// counted length as a lower bound in the pin seat
+// (`[Int ~Int]@>=2`, joined at the smaller bound
+// across propositions, capped at 2 in this first
+// slice -- pin-length-bound-cap), so the length
+// present travels with the pin assert into the
+// entry/out seat: a pattern PGET inside the bound
+// projects a present element and a fold over the
+// mouth answers present Int, where the plain vessel
+// pin kept the Maybe seat and its downstream tag
+// check. Measured on the selfhost bundles before
+// landing: cap 2 typed/cell 28257/199716 ->
+// 28290/199683, open 98115 -> 98063, AArch64
+// refusals 10659 -> 10644, answers unchanged on the
+// whole stCheck stream; the MaybeInt arith sites
+// rise 66 -> 69 where a Cell seat became a Maybe
+// seat carrying present/absent typed -- named in
+// the record, not a silent wrong answer. A candidate
+// standing shorter widens the entry past the pin by
+// name and the body is read at the join.
+test("direct: snir-pin-length-seat fires, values agree", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "sign-pinlen-"));
+  const qemu = ["qemu-aarch64", "qemu-aarch64-static"]
+    .find((c) => have(c));
+  const runBoth = (
+    tag: string, prog: ForthProgram, pins: Map<string, Pin>,
+    want: string,
+  ): void => {
+    assert.equal(entryRun(dir, tag, prog, pins), want, tag);
+    assert.equal(a64Refusals(prog, pins), 0, tag);
+    if (!qemu) return;
+    const a = emitAarch64(prog, pins);
+    const path = join(dir, `${tag}-a64`);
+    writeFileSync(path, assembleElfAarch64(a.text));
+    chmodSync(path, 0o755);
+    const run: { status: number | null; stdout: string } =
+      spawnSync(qemu as string, [path], { encoding: "utf8" });
+    assert.equal(run.status, 0, `${tag} a64 exit`);
+    assert.equal(run.stdout, want, `${tag} a64`);
+  };
+  // [tag, source, st, pinLengthSeat, stdout]: pattern
+  // projection inside the bound, fold over the pin
+  // mouth, fold over a counted row straight in, the
+  // out bound feeding a downstream fold, and the Str
+  // bound. No maybe site stands in any of them: the
+  // present check the plain pin carried is gone.
+  const shapes: [string, string, string, string[], string][] = [
+    ["pat2", "f: [x y ~ys]? x + y\nmain: say (f [10 20 30])\n",
+      "f [1 2] == 3\nf [5 6 7] == 11\n",
+      ["f: [[Int ~Int]@>=2] -> [Int]"], "30\n30\n"],
+    ["fold-mouth", "f: xs? [+] xs\nmain: say ((f [10 20]) + 1)\n",
+      "f [1 2] == 3\n",
+      ["f: [[Int ~Int]@>=2] -> [Int]"], "31\n31\n"],
+    ["fold-literal", "main: say (([+] [1 2 3]) + 1)\n",
+      "", [], "7\n7\n"],
+    ["out-fold",
+      "g: x? [x (x + 1)]\nmain: say (([+] (g 10)) + 1)\n",
+      "g 1 == [1 2]\n",
+      ["g: [Int] -> [[Int ~Int]@>=2]"], "22\n22\n"],
+    ["str-pat", "f: [x y ~ys]? y\nmain: say (f `xy`)\n",
+      "f `ab` == \\b\n",
+      ["f: [Str@>=2] -> [Char]"], "y\ny\n"],
+  ];
+  for (const [tag, sn, st, pinLen, want] of shapes) {
+    const { prog, pins } = entrySrc(sn, st);
+    const x = emitX64(prog, pins);
+    assert.deepEqual(x.pinLengthSeat, pinLen, tag);
+    assert.deepEqual(x.maybeIntArith, [], tag);
+    assert.ok(!x.open.some((o) =>
+      o.includes("pin-entry-widened") ||
+      o.includes("entry-guard-clone")), `${tag}: ${x.open.join("; ")}`);
+    runBoth(tag, prog, pins, want);
+  }
+  if (!qemu) {
+    t.skip("qemu-aarch64 not available; assembled only");
+  }
+});
+
+test("direct: snir-pin-length-seat declines stay named", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sign-pinlen-decline-"));
+  // A shorter candidate than the pin bound: the entry
+  // widens past the pin by name, the answer still
+  // closes at the join (the singleton collapses to
+  // the scalar, the survival reading stands).
+  const short = entrySrc(
+    "f: [x y ~ys]? x + y\nmain: say (f [10])\n",
+    "f [1 2] == 3\n");
+  const sx = emitX64(short.prog, short.pins);
+  assert.ok(sx.open.some((o) =>
+    o.includes("def f pin-entry-widened") &&
+    o.includes("widen past pin [[Int ~Int]@>=2]")),
+    sx.open.join("; "));
+  assert.equal(entryRun(dir, "short", short.prog, short.pins),
+    "10\n10\n");
+  // A definition entry inference does not cover
+  // (captures): the CALL check reads the widen form --
+  // a counted row at the bound stands covered with no
+  // open, a shorter row is named at the site.
+  const capProg = (n: number): ForthProgram => ({
+    defs: new Map([["f", [["PICK", 0], ["SLIDE", 1], ["RET"]]]]),
+    fns: new Map([["f",
+      { arity: 1, captures: 1, kind: "plain" as const }]]),
+    words: [
+      ...Array.from({ length: n }, (_, i) => maybeLit(i + 10)),
+      ["LIST", n], ["CALL", "f"], ["HEAD"], ...maybePrint,
+    ] as Word[],
+  });
+  const capPins = new Map<string, Pin>(
+    [["f", { in: ["[Int ~Int]@>=2"], out: ["[Int ~Int]@>=2"] }]]);
+  const covered = emitX64(capProg(3), capPins);
+  assert.ok(!covered.open.some((o) => o.includes("CALL f")),
+    covered.open.join("; "));
+  assert.deepEqual(covered.pinLengthSeat,
+    ["f: [[Int ~Int]@>=2] -> [[Int ~Int]@>=2]"]);
+  const uncovered = emitX64(capProg(1), capPins);
+  assert.ok(uncovered.open.some((o) =>
+    o.includes("CALL f seat 0 want [Int ~Int]@>=2 got [Int ~Int]@=1")),
+    uncovered.open.join("; "));
+});
+
+// Driver real entrance: the pattern projection and
+// the fold mouth under the length pin, through
+// --direct on both targets; the ledger carries no
+// pin widening and no AArch64 refusal.
+test("direct: snir-pin-length-seat through the --direct driver", (t) => {
+  const root = fileURLToPath(new URL("../../", import.meta.url));
+  const driver = join(root, "bin", "sign.mjs");
+  const dir = mkdtempSync(join(tmpdir(), "sign-pinlen-driver-"));
+  writeFileSync(join(dir, "main.sn"),
+    "io@~\nf: [x y ~ys]? x + y\ng: xs? [+] xs\n" +
+    "main: say ((f [10 20 30]) + (g [1 2]))\n");
+  writeFileSync(join(dir, "main.st"),
+    "f [1 2] == 3\ng [1 2] == 3\n");
+  const progPath = join(dir, "prog");
+  const built = spawnSync("node",
+    [driver, "--direct", join(dir, "main.sn"), "-o", progPath],
+    { encoding: "utf8" });
+  assert.equal(built.status, 0, built.stderr);
+  assert.ok(!built.stderr.includes("pin-entry-widened"),
+    built.stderr);
+  const run = spawnSync(progPath, [], { encoding: "utf8" });
+  assert.equal(run.status, 0);
+  assert.equal(run.stdout, "33\n33\n");
+  const aPath = join(dir, "prog-a64");
+  const builtA = spawnSync("node",
+    [driver, "--direct", "--target", "aarch64",
+     join(dir, "main.sn"), "-o", aPath],
+    { encoding: "utf8" });
+  assert.equal(builtA.status, 0, builtA.stderr);
+  assert.ok(!builtA.stderr.includes("aarch64:"), builtA.stderr);
+  const qemu = ["qemu-aarch64", "qemu-aarch64-static"]
+    .find((c) => have(c));
+  if (!qemu) {
+    t.skip("qemu-aarch64 not available; assembled only");
+    return;
+  }
+  const runA = spawnSync(qemu, [aPath], { encoding: "utf8" });
+  assert.equal(runA.status, 0);
+  assert.equal(runA.stdout, "33\n33\n");
 });

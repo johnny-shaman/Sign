@@ -59,7 +59,7 @@ const PATTERN_SN = [
 test("st: pinned pattern mouth is consumed by AOT (asserted header shrinks wasm, value holds)", async () => {
   const r = runStTest(PATTERN_SN, "f [1 2 3] == 6\nf [4] == 4");
   assert.deepEqual(r.tests.map((t) => t.pass), [true, true]);
-  assert.equal(r.seats.find((s) => s.name === "f")?.observed, "[Int ~Int] -> Int");
+  assert.equal(r.seats.find((s) => s.name === "f")?.observed, "[Int ~Int]@>=1 -> Int");
   assert.deepEqual(r.aotHeader.get("f")?.assertedMouths, [{ t: "record", elem: { t: "scalar" } }]);
   const plain = compileProgram(PATTERN_SN);
   const wired = compileProgram(PATTERN_SN, r.aotHeader);
@@ -114,4 +114,44 @@ test("st: place slice birth and imported library faces pin by proposition", () =
   assert.equal(r.tests[0]?.pass, true);
   assert.equal(r.seats.find((s) => s.name === "say")?.observed,
     "Int -> Int");
+});
+
+test("st: vessel births pin the counted length as a bound, joined across propositions", () => {
+  // snir-pin-length-seat (区切り4d): the proposition
+  // literal's length stands in the pin seat as a lower
+  // bound, capped at 2 in this first slice
+  // (pin-length-bound-cap); several propositions join
+  // at the smaller bound instead of conflicting, and
+  // a vessel factor inside a shape seat joins too.
+  const sn = [
+    "f : [x y ~ys] ? x + y",
+    "g : xs ? [+] xs",
+    "h : s ? s",
+    "p : x ? x",
+  ].join("\n");
+  const r = runStTest(sn, [
+    "f [1 2] == 3",
+    "f [5 6 7] == 11",
+    "g [1 2 3 4] == 10",
+    "h `abcd` == `abcd`",
+    "p [1 `a`] == [1 `a`]",
+    "p [2 `bc`] == [2 `bc`]",
+  ].join("\n"));
+  assert.deepEqual(r.tests.map((t) => t.pass),
+    [true, true, true, true, true, true]);
+  assert.equal(r.seats.find((s) => s.name === "f")?.observed,
+    "[Int ~Int]@>=2 -> Int");
+  assert.equal(r.seats.find((s) => s.name === "g")?.observed,
+    "[Int ~Int]@>=2 -> Int");
+  assert.equal(r.seats.find((s) => s.name === "h")?.observed,
+    "Str@>=2 -> Str@>=2");
+  assert.equal(r.seats.find((s) => s.name === "p")?.observed,
+    "[Int Str@>=1] -> [Int Str@>=1]");
+  assert.ok(!r.ledger.some((l) => l.includes("conflicting")),
+    r.ledger.join("; "));
+  // A base disagreement still conflicts by name.
+  const conflict = runStTest(sn, "f [1 2] == 3\nf [1.5 2.5] == 4.0");
+  assert.ok(conflict.ledger.some((l) =>
+    l.includes("f: tests pin conflicting seats")),
+    conflict.ledger.join("; "));
 });

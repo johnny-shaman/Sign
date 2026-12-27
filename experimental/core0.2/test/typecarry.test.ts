@@ -38,7 +38,7 @@ test("typecarry: observed pin round-trips through the pin library", () => {
   assert.equal(r.pins.length, 1);
   const pin = r.pins[0];
   assert.equal(pin?.name, "f");
-  assert.equal(pin?.seat, "[Int ~Int] -> Int");
+  assert.equal(pin?.seat, "[Int ~Int]@>=1 -> Int");
   assert.deepEqual(pin?.tests, ["f [1 2 3] == 6", "f [4] == 4"]);
   assert.equal(pin?.asserted, true);
   const text = serializePinLibrary(r.pins);

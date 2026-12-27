@@ -52,7 +52,14 @@ export function carriedStLines(pins, option, freshHash) {
     if (option?.scope !== undefined && !option.scope.includes(pin.name)) { ledger.push(`${pin.name}: outside option.ms types scope (carried untyped into AOT)`); continue; }
     if (pin.sourceHash !== freshHash) { ledger.push(`${pin.name}: stale pin (source changed since observation; carried untyped into AOT)`); continue; }
     if (!pin.asserted) { ledger.push(`${pin.name}: open pin asserts nothing — ${pin.reasons.join("; ") || "proposition still open"}`); continue; }
-    stLines.push(`${pin.name} : ${pin.seat}`);
+    // The pin seat may carry a length bound
+    // (`[Int ~Int]@>=2`, snir-pin-length-seat 区切り4d);
+    // the selfhost worker's pin line reads the plain
+    // vessel seat only, so the bound drops here and the
+    // length assert stands on the SNIR direct route
+    // alone (pin-length-seat-selfhost-parity, named
+    // open). The library text keeps the bound.
+    stLines.push(`${pin.name} : ${pin.seat.replace(/@>=?\d+/g, "")}`);
   }
   return { stLines, ledger };
 }

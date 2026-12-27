@@ -93,12 +93,21 @@ const codeIdOf = (
 // Length seats (snir-rowfinish-length-seat, 区切り4c):
 // a vessel seat may carry the length the ROWSTEP chain
 // counted -- `[Int ~Int]@=64` exact, `[Int ~Int]@>=2` a
-// lower bound, and the Maybe forms of both. They are
-// codegen-internal, like Fn:<name> and Bottom: pin
-// vocabulary never carries them (that is 4d), and a join
+// lower bound, and the Maybe forms of both. A join
 // with the plain vessel seat drops the annotation, so
 // a length seat stands under its plain seat and a CALL
 // row carrying one is covered by a plain vessel pin.
+// Since 区切り4d (snir-pin-length-seat) the pin
+// vocabulary carries the lower-bound form too: the
+// observed pin asserts the proposition literal's
+// counted length as `@>=n` (joined at the smaller
+// bound across propositions, never exact), so the
+// length present travels with the pin assert into the
+// entry/out seat -- the pattern projection and the
+// fold downstream drop the present check the plain
+// vessel pin carried, and a candidate standing shorter
+// widens the entry past the pin by name
+// (pin-entry-widened), read at its own length.
 // ROWFINISH reads the length to settle its collapse
 // (0 -> !_, 1 -> the element, 2+ -> the vessel; the
 // keep flag keeps the vessel at 1), BOUNDARY answers
@@ -245,6 +254,28 @@ export interface EmitResult {
    *  selfhost codegen.sn parity is
    *  length-seat-selfhost-parity, named open. */
   lengthSeat: string[];
+  /** snir-pin-length-seat firing record (区切り4d):
+   *  definitions (in definition order) whose pin seat
+   *  carries a length bound (`[Int ~Int]@>=2` in or
+   *  out), one entry per definition:
+   *  `name: [pin in] -> [pin out]`. The bound is the
+   *  observed proposition literal's counted length,
+   *  joined at the smaller bound across propositions;
+   *  it stands in the entry/out seat join, so a
+   *  pattern PGET inside the bound and a fold over the
+   *  mouth answer present where the plain vessel pin
+   *  kept the Maybe seat and its tag check. Where a
+   *  candidate stands shorter the entry widens past
+   *  the pin by name (pin-entry-widened in open, the
+   *  inferredEntry record beside it) and the body is
+   *  read at the join, never at the pin alone. The
+   *  seat annotation is common to all three routes;
+   *  the selfhost worker's pin line keeps the plain
+   *  seat (pin-length-seat-selfhost-parity, named
+   *  open) and the AOT asserted-mouth header states
+   *  the vessel shape only
+   *  (pin-length-seat-aot-header, named open). */
+  pinLengthSeat: string[];
 }
 
 /** Target lowering rows for the canonical SNIR word set
@@ -1515,8 +1546,23 @@ function annotate(
           const elem = headKind === "fold" && argVessel &&
               !argVessel.maybe
             ? ELEM_OF[argVessel.base] : undefined;
+          // The fold result reads the length the same
+          // way the FOLDOP word does (区切り4d): a
+          // counted row (`[+] [1 2 3]`) or a pin-length
+          // mouth (`f: xs? [+] xs` under
+          // `[Int ~Int]@>=2`) folds present Int for
+          // +,-,* -- the synthetic name carries the op
+          // index -- where the plain vessel seat kept
+          // MaybeInt and its downstream tag check.
+          // Every other fold op and element seat keeps
+          // the Maybe reading the FOLDOP decline names.
+          const foldOp = /fold(\d+)$/u.exec(headName);
+          const foldPresent = elem === "Int" &&
+            argVessel !== undefined && argVessel.min >= 1 &&
+            foldOp !== null && Number(foldOp[1]) <= 2;
           stack.push(elem
-            ? argVessel?.exact === 0 ? "Void" : maybeSeat(elem)
+            ? argVessel?.exact === 0 ? "Void"
+              : foldPresent ? elem : maybeSeat(elem)
             : "Cell");
           mode = "cell";
         }
@@ -1927,8 +1973,15 @@ function annotate(
       } else {
         for (let j = pin.in.length - 1; j >= 0; j--) {
           const got = pop();
-          if (pin.in[j] !== "Cell" && got !== pin.in[j] &&
-              isMaybe(got) && baseSeat(got) === pin.in[j]) {
+          // Covered is the widen reading (区切り4d): a
+          // counted row at or past the pin's length
+          // bound stands under the pin seat, a shorter
+          // or plain row widens past it and is named.
+          const covered = widenSeat(pin.in[j] as SeatX, got) ===
+            pin.in[j];
+          if (pin.in[j] !== "Cell" && !covered &&
+              isMaybe(got) &&
+              baseSeat(got) === baseSeat(pin.in[j] as SeatX)) {
             // pin-entry-maybe-call (named open, 区切り4b)
             // for a definition entry inference does not
             // cover (kind/capture/io/synthetic): a Maybe
@@ -1940,7 +1993,7 @@ function annotate(
               `${where}: CALL ${String(arg)} ` +
               `pin-entry-maybe-call seat ${j} want ` +
               `${pin.in[j]} got ${got}, entry seat stands`);
-          } else if (pin.in[j] !== "Cell" && got !== pin.in[j] &&
+          } else if (pin.in[j] !== "Cell" && !covered &&
                      got !== "Bottom") {
             open.push(
               `${where}: CALL ${String(arg)} seat ${j} want ` +
@@ -2561,7 +2614,7 @@ function annotateProgram(
   open: string[]; typedFoldop: string[];
   maybeIntArith: string[]; typedDivmodNegXorval: string[];
   distributiveFactor: string[]; inferredEntry: string[];
-  lengthSeat: string[];
+  lengthSeat: string[]; pinLengthSeat: string[];
 } {
   const fns = prog.fns ?? new Map<string, FnInfo>();
   // Synthetic entry join (snir-typed-foldop-int): a
@@ -2974,6 +3027,15 @@ function annotateProgram(
     typedDivmodNegXorval: wiring.typedDivmodNegXorval,
     distributiveFactor: wiring.distributiveFactor,
     inferredEntry, lengthSeat: wiring.lengthSeat,
+    pinLengthSeat: [...prog.defs.keys()].flatMap((name) => {
+      const pin = pins.get(name);
+      return pin && [...pin.in, ...pin.out].some(
+        (seat) => parseVessel(seat)?.min !== undefined &&
+          (seat.includes("@>=") || seat.includes("@=")))
+        ? [`${name}: [${pin.in.join(", ")}] -> ` +
+           `[${pin.out.join(", ")}]`]
+        : [];
+    }),
   };
 }
 function counts(all: Annotated[][]): { typedWords: number; cellWords: number } {
@@ -3063,7 +3125,7 @@ export function emitX64(
 ): EmitResult {
   const { main, defs, open, typedFoldop, maybeIntArith,
     typedDivmodNegXorval, distributiveFactor,
-    inferredEntry, lengthSeat } =
+    inferredEntry, lengthSeat, pinLengthSeat } =
     annotateProgram(prog, pins, true);
   // Function table: code id = definition order. A closure
   // cell carries its code id; APPLY dispatches through here.
@@ -3547,7 +3609,7 @@ export function emitX64(
     text: lines.join("\n") + "\n", open, ...c,
     selfTailJmp, typedFoldop, maybeIntArith,
     typedDivmodNegXorval, distributiveFactor, inferredEntry,
-    lengthSeat,
+    lengthSeat, pinLengthSeat,
   };
 }
 
@@ -7954,7 +8016,7 @@ export function emitAarch64(
 ): EmitResult {
   const { main, defs, open, typedFoldop, maybeIntArith,
     typedDivmodNegXorval, distributiveFactor,
-    inferredEntry, lengthSeat } =
+    inferredEntry, lengthSeat, pinLengthSeat } =
     annotateProgram(prog, pins, true);
   // Function table: code id = definition order, the
   // same reading as x64. A closure cell carries its
@@ -12868,7 +12930,7 @@ export function emitAarch64(
     text: lines.join("\n") + "\n", open, ...c,
     selfTailJmp, typedFoldop, maybeIntArith,
     typedDivmodNegXorval, distributiveFactor, inferredEntry,
-    lengthSeat,
+    lengthSeat, pinLengthSeat,
   };
 }
 
@@ -12882,7 +12944,7 @@ export function emitLlvm(
   pins: Map<string, Pin>,
 ): EmitResult {
   const { main, defs, open, typedFoldop, maybeIntArith,
-    typedDivmodNegXorval, inferredEntry, lengthSeat } =
+    typedDivmodNegXorval, inferredEntry, lengthSeat, pinLengthSeat } =
     annotateProgram(prog, pins);
   const codeIds = new Map<string, number>();
   for (const name of defs.keys()) codeIds.set(name, codeIds.size);
@@ -13108,7 +13170,7 @@ export function emitLlvm(
     // here too, so the records stand (unlike the
     // distributive rewrite, which this route does not
     // perform).
-    inferredEntry, lengthSeat,
+    inferredEntry, lengthSeat, pinLengthSeat,
   };
 }
 

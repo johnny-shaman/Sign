@@ -40,7 +40,7 @@ test("snir-emit: tree -> SNIR -> interpreter, direct ELF, LLVM agree", () => {
   // The scalar pin fib: Int -> Int has no asserted-mouth
   // surface in compileProgram, but the CALL word asserts it.
   assert.deepEqual(pins.get("fib"), { in: ["Int"], out: ["Int"] });
-  assert.deepEqual(pins.get("f"), { in: ["[Int ~Int]"], out: ["Int"] });
+  assert.deepEqual(pins.get("f"), { in: ["[Int ~Int]@>=1"], out: ["Int"] });
 
   const x = emitX64(prog, pins);
   assert.ok(!x.open.some((o) => o.startsWith("fib:")), x.open.join("; "));

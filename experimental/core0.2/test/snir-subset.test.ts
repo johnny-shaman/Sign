@@ -97,7 +97,7 @@ test("snir-subset: Float and Str pins assert as CALL stack effects", () => {
   const st = runStTest(sn, "f 1.5 == 3.0\nf 0.5 == 1.0\ng `ab` == \\a\ng `xy` == \\x");
   const { pins, open } = snirPinsFromSt(st.pins);
   assert.deepEqual(pins.get("f"), { in: ["Float"], out: ["Float"] });
-  assert.deepEqual(pins.get("g"), { in: ["Str"], out: ["Char"] });
+  assert.deepEqual(pins.get("g"), { in: ["Str@>=2"], out: ["Char"] });
   assert.deepEqual(open, []);
   // g is rooted: main reaches only f, and without the
   // root snir-dead-def-elim would remove g and the pin

@@ -98,6 +98,115 @@ function unwrap(tree: Tree): Tree {
   return tree.type === "bracket" ? unwrap(tree.inner) : tree;
 }
 
+/** The length annotation a vessel birth carries
+ *  (snir-pin-length-seat, 区切り4d): `[Int ~Int]@>=2`,
+ *  `Str@>=2`. The observed literal's own length stands
+ *  as a lower bound in the pin seat, so the length
+ *  present travels with the pin assert the way the
+ *  internal length seat (区切り4c) travels with a
+ *  counted row: a pattern mouth PGET inside the bound
+ *  projects a present element, a fold over the mouth
+ *  answers present, and the present check the plain
+ *  vessel pin carried drops out downstream. Several
+ *  propositions join at the smaller bound (joinBirth),
+ *  never conflict on length alone; the exact length is
+ *  not asserted, because a proposition over `[1 2 3]`
+ *  states no exact-length contract for the next call.
+ *  The asserted bound caps at 2 in this first slice
+ *  (pin-length-bound-cap, named open): measured on the
+ *  selfhost bundles, cap 2 is where the downstream
+ *  present checks drop most (typed +33, open -52,
+ *  AArch64 refusals -15, answers unchanged) -- a
+ *  wider bound asserts more than the call sites
+ *  support and widens back past the pin, so widening
+ *  the cap waits for its own numbers. Pattern
+ *  projection at positions 0/1 and the fold present
+ *  result are what the bound spends on.
+ *  The entry join still widens past the pin where a
+ *  candidate stands shorter (pin-entry-widened, named),
+ *  so a shorter call site is read at its own length,
+ *  not at the pin's. */
+const LENGTH_ANN = /^(.*)@>=(\d+)$/u;
+function stripLength(birth: string): string {
+  const m = LENGTH_ANN.exec(birth);
+  return m === null ? birth : (m[1] as string);
+}
+function withLength(base: string, len: number): string {
+  return len >= 1 ? `${base}@>=${Math.min(len, 2)}` : base;
+}
+/** Join two observed births of one seat position: same
+ *  base joins at the smaller length bound (a plain
+ *  vessel birth is the bound-0 reading), and a product
+ *  or sequence birth joins factor by factor, so a
+ *  vessel factor standing at a different observed
+ *  length inside a shape seat joins instead of
+ *  conflicting. Anything else is a genuine conflict
+ *  and answers undefined. */
+function joinBirth(a: string, b: string): string | undefined {
+  if (a === b) return a;
+  const lenOf = (s: string): number => {
+    const m = LENGTH_ANN.exec(s);
+    return m === null ? 0 : Number(m[2]);
+  };
+  const baseA = stripLength(a);
+  const baseB = stripLength(b);
+  const bound = Math.min(lenOf(a), lenOf(b));
+  if (baseA === baseB) return withLength(baseA, bound);
+  if (!baseA.startsWith("[") || !baseA.endsWith("]") ||
+      !baseB.startsWith("[") || !baseB.endsWith("]")) {
+    return undefined;
+  }
+  const itemsOf = (s: string): string[] => {
+    const inner = s.slice(1, -1);
+    const items: string[] = [];
+    let depth = 0;
+    let cur = "";
+    for (const ch of inner) {
+      if (ch === "[") depth++;
+      if (ch === "]") depth--;
+      if (ch === " " && depth === 0) {
+        items.push(cur);
+        cur = "";
+      } else cur += ch;
+    }
+    if (cur !== "") items.push(cur);
+    return items;
+  };
+  const ia = itemsOf(baseA);
+  const ib = itemsOf(baseB);
+  if (ia.length !== ib.length) return undefined;
+  const joined: string[] = [];
+  for (let i = 0; i < ia.length; i++) {
+    const x = ia[i] as string;
+    const y = ib[i] as string;
+    if (x.startsWith("~") || y.startsWith("~")) {
+      // Sequence tail marker: `~elem` joins by its elem.
+      if (!x.startsWith("~") || !y.startsWith("~")) return undefined;
+      const j = joinBirth(x.slice(1), y.slice(1));
+      if (j === undefined) return undefined;
+      joined.push(`~${j}`);
+    } else {
+      const j = joinBirth(x, y);
+      if (j === undefined) return undefined;
+      joined.push(j);
+    }
+  }
+  return withLength(`[${joined.join(" ")}]`, bound);
+}
+/** Join two observed arrow seats position by position. */
+function joinSeat(a: string, b: string): string | undefined {
+  const pa = a.split(" -> ");
+  const pb = b.split(" -> ");
+  if (pa.length !== pb.length) return undefined;
+  const joined: string[] = [];
+  for (let i = 0; i < pa.length; i++) {
+    const j = joinBirth(pa[i] as string, pb[i] as string);
+    if (j === undefined) return undefined;
+    joined.push(j);
+  }
+  return joined.join(" -> ");
+}
+
 /** The type a literal is born with, by its spelling. A
  *  bracketed construct of uniform scalar literals is born a
  *  sequence of that scalar; a product keeps each factor. */
@@ -106,16 +215,23 @@ function literalBirth(tree: Tree): string | undefined {
   // it, born a sequence — not the scalar itself.
   if (tree.type === "bracket" && unwrap(tree).type === "literal") {
     const birth = literalBirth(unwrap(tree));
-    return birth === undefined ? undefined : `[${birth} ~${birth}]`;
+    return birth === undefined ? undefined
+      : withLength(`[${birth} ~${birth}]`, 1);
   }
   const t = unwrap(tree);
   if (t.type === "construct" || t.type === "product") {
     const births = t.items.map((item) => literalBirth(item));
     if (births.some((b) => b === undefined) || births.length === 0) return undefined;
-    if (t.type === "construct" && births.every((b) => b === births[0])) {
-      return `[${births[0]} ~${births[0]}]`;
+    const born = births as string[];
+    if (t.type === "construct" &&
+        born.every((b) => stripLength(b) === stripLength(born[0] as string))) {
+      // Uniform by base; the element birth joins at the
+      // smaller inner bound, the vessel carries its own
+      // counted length as the outer bound.
+      const elem = born.reduce((x, y) => joinBirth(x, y) as string);
+      return withLength(`[${elem} ~${elem}]`, born.length);
     }
-    return `[${births.join(" ")}]`;
+    return `[${born.join(" ")}]`;
   }
   // An open slice of a place literal (`8x10000000 ' 1~`)
   // is born a place, the same seat the literal itself
@@ -139,7 +255,13 @@ function literalBirth(tree: Tree): string | undefined {
   if (/^-?[0-9]+\/[0-9]+$/u.test(text)) return "Float";
   if (/^-?0(?:r[0-9A-Fa-f]+|b[01]+)$/u.test(text)) return "UInt";
   if (/^-?0u[0-9A-Fa-f]+$/u.test(text) || text.startsWith("\\")) return "Char";
-  if (text.startsWith("`")) return "Str";
+  if (text.startsWith("`")) {
+    // A string literal is a List of chars held as text;
+    // its counted length is the code-point count.
+    return text.endsWith("`") && text.length >= 2
+      ? withLength("Str", [...text.slice(1, -1)].length)
+      : "Str";
+  }
   if (/^(?:[0-9]+x|0x)[0-9A-Fa-f]+$/u.test(text)) return "Addr";
   if (text === "[]") return "[]";
   return undefined;
@@ -149,7 +271,13 @@ function literalBirth(tree: Tree): string | undefined {
  *  AOT header: a scalar birth is a scalar mouth, a uniform
  *  sequence birth a record of scalars, a product birth the
  *  shapes alternative of its factors. */
-function assertedOfBirth(birth: string): AssertedKind | undefined {
+function assertedOfBirth(birth0: string): AssertedKind | undefined {
+  // The length bound is the SNIR pin seat's reading; the
+  // asserted mouth kind the AOT header consumes states
+  // the vessel shape only (pin-length-seat-aot-header,
+  // named open: compileProgram's mouth vocabulary has
+  // no length bound yet).
+  const birth = stripLength(birth0);
   if (!birth.startsWith("[")) return { t: "scalar" };
   const seq = /^\[(\w+) ~\1\]$/u.exec(birth);
   if (seq !== null) return { t: "record", elem: { t: "scalar" } };
@@ -306,14 +434,19 @@ export function runStTest(snSource: string, stSource: string, options?: { device
       const argBirths = app.args.map((a) => literalBirth(a) ?? "?");
       const seat = [...argBirths, birth].join(" -> ");
       const prior = observed.get(app.head);
-      if (prior !== undefined && prior !== seat) {
+      // Length bounds join at the smaller bound across
+      // propositions (区切り4d): `f [1 2]` and `f [5 6 7]`
+      // pin `[Int ~Int]@>=2`, not a conflict. A base
+      // disagreement stays a named conflict, as before.
+      const joined = prior === undefined ? seat : joinSeat(prior, seat);
+      if (joined === undefined) {
         ledger.push(`${app.head}: tests pin conflicting seats ${prior} / ${seat} (open)`);
         conflicted.add(app.head);
       } else {
         const from = pinTests.get(app.head) ?? [];
         from.push(row.text);
         pinTests.set(app.head, from);
-        observed.set(app.head, seat);
+        observed.set(app.head, joined);
         observedMouths.set(app.head, argBirths.map((b) => (b === "?" ? undefined : assertedOfBirth(b))));
       }
     }

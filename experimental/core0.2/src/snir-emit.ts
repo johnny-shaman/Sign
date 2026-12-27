@@ -1892,6 +1892,44 @@ function seatOf(text: string): SeatX {
   if (/^\[Float ~Float\]$/u.test(t)) return "[Float ~Float]";
   if (/^\[Char ~Char\]$/u.test(t)) return "[Char ~Char]";
   if (/^\[\[Int ~Int\] ~\[Int ~Int\]\]$/u.test(t) || t === "[[Int]]") return "[[Int]]";
+  // Length seat in pin vocabulary (snir-pin-length-seat,
+  // 区切り4d): the observed pin carries the literal's
+  // counted length as a lower bound (`[Int ~Int]@>=2`,
+  // `Str@>=2`), the same spelling the internal length
+  // seat uses, so the pin assert itself carries the
+  // length present into the entry/out seat and the
+  // pattern projection / fold downstream drops its
+  // present check. An exact bound (`@=n`) reads too --
+  // the vocabulary is one -- though observation only
+  // ever asserts the lower bound. The nested vessel's
+  // inner bound has no SeatX spelling ([[Int]] carries
+  // the outer length only), so it drops here, named by
+  // the seat itself standing plainer than the pin.
+  const ann = /^(.*)@(>=|=)(\d+)$/u.exec(t);
+  if (ann !== null) {
+    const base = seatOf(ann[1] as string);
+    const vessel = base === "[Int ~Int]" || base === "[Float ~Float]" ||
+      base === "[Char ~Char]" || base === "[[Int]]" || base === "Str";
+    if (vessel) {
+      const n = Number(ann[3]);
+      if (ann[2] === ">=" && n === 0) return base;
+      // The pin lower bound caps at 2 in this first
+      // slice (pin-length-bound-cap): observation
+      // asserts at most @>=2, and a wider bound carried
+      // in a pin library reads at the cap until its
+      // own numbers widen it. An exact bound stands
+      // as written -- a different claim, never made
+      // by observation.
+      const bound = ann[2] === ">=" ? Math.min(n, 2) : n;
+      return `${base}@${ann[2]}${bound}` as SeatX;
+    }
+  }
+  // Nested vessel birth with an inner bound:
+  // `[[Int ~Int]@>=1 ~[Int ~Int]@>=1]` (outer bound
+  // already split off above) reads as [[Int]].
+  if (/^\[\[Int ~Int\]@>=\d+ ~\[Int ~Int\]@>=\d+\]$/u.test(t)) {
+    return "[[Int]]";
+  }
   // A seat shape outside the typed vocabulary (product,
   // nested record, other scalar birth) still asserts its
   // arity as a Cell mouth: carried dynamic, named by the

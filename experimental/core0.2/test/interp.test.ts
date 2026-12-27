@@ -125,9 +125,13 @@ test("interp.sn: *.st propositions agree with the TS interpreter", () => {
 
 test("interp.sn: observed pins match sttest seats feeding AOT", () => {
   const ts = runStTest(SN, ST);
-  // fib pin [1 1 1] = Int -> Int; sum pin [2 2 1] = [Int ~Int] -> Int.
+  // fib pin [1 1 1] = Int -> Int; sum pin [2 2 1] =
+  // [Int ~Int] -> Int, with the observed length bound
+  // on the TS seat since 区切り4d (the selfhost pin
+  // states the vessel shape; pin-length-seat-selfhost-
+  // parity is the named open for the bound itself).
   assert.equal(ts.seats.find((s) => s.name === "fib")?.observed, "Int -> Int");
-  assert.equal(runStTest(SN, "sum [3] == 3").seats.find((s) => s.name === "sum")?.observed, "[Int ~Int] -> Int");
+  assert.equal(runStTest(SN, "sum [3] == 3").seats.find((s) => s.name === "sum")?.observed, "[Int ~Int]@>=1 -> Int");
   // The AOT header the existing wiring consumes asserts sum's
   // pattern mouth; the self-hosted pin states the same seat.
   assert.deepEqual(runStTest(SN, "sum [3] == 3").aotHeader.get("sum")?.assertedMouths, [{ t: "record", elem: { t: "scalar" } }]);
