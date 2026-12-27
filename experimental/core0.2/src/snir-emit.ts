@@ -1993,6 +1993,22 @@ function seatOf(text: string): SeatX {
       if (elem === "[Int ~Int]") return "[[Int]]";
       return `[${elem} ~${elem}]` as SeatX;
     }
+    // Cons claim in pin vocabulary (cons-claim):
+    // `[A ~B]`, a head factor seat beside a tail
+    // vessel claim -- the length-1 collapse union.
+    // The tail must state a vessel reading; a scalar
+    // tail is the sequence spelling or outside the
+    // vocabulary, and declines to the Cell mouth.
+    if (parts.length === 2 &&
+        (parts[1] as string).startsWith("~")) {
+      const head = seatOf(parts[0] as string);
+      const tail = seatOf((parts[1] as string).slice(1));
+      const tailVessel = tail.startsWith("[") ||
+        tail === "Str";
+      if (!claimable(head) || !claimable(tail) ||
+          !tailVessel) return "Cell";
+      return `[${head} ~${tail}]` as SeatX;
+    }
     if (parts.length >= 1 &&
         !parts.some((p) => p.startsWith("~"))) {
       const factors = parts.map(seatOf);

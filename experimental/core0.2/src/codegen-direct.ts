@@ -189,6 +189,29 @@ export type SeatX = Seat | "[[Int]]" | "Void" | "Bottom" |
   // common element seat falls to Cell, named at the
   // join site. Observation is the claim's source;
   // totality rides the *.st execution, as with pins.
+  // Cons claim (cons-claim): `[A ~B]`, a head factor
+  // seat A beside a tail vessel claim B -- the value
+  // stands as the head factor alone (the length-1
+  // collapse: [x] is x) or as a vessel whose first
+  // element seats A and whose rest seats B. This is
+  // the collapse union the product claim declined:
+  // a cons candidate [head, tail] meeting a vessel
+  // pin, a scalar head meeting a vessel factor, a
+  // rowfinish/rest at lower bound 1 -- each joins
+  // here instead of widening the entry to Cell,
+  // where the head and tail joins themselves stand.
+  // It is spent only where the seat kind is
+  // determined uniquely under both readings: the
+  // static position 0 projects the head present
+  // (a scalar reads itself there, a vessel its
+  // first element), HEAD/TAIL keep the Maybe seat
+  // (a collapsed head heads to !_), a fold over
+  // Int elements answers present Int (nonempty
+  // under either reading), and == closes its
+  // result seat as over a product claim. A head or
+  // tail join with no one seat (Char beside Int, a
+  // Fn head) declines to Cell, named at the join
+  // or construction site, never a guessed row.
   `[${string}]` | `Maybe<[${string}]>`;
 
 export interface Pin {
@@ -401,6 +424,23 @@ export interface EmitResult {
    *  the scalar compare branch: = is the scalar
    *  case split, == the structural agreement. */
   productClaim: string[];
+  /** cons-claim firing record: sites where a cons
+   *  claim `[A ~B]` (head factor seat beside a tail
+   *  vessel claim, the length-1 collapse union) was
+   *  constructed or spent -- ROWFINISH/REST collapse
+   *  constructions at lower bound 1, projections
+   *  that spent the head seat present at position 0
+   *  or kept the Maybe seat at HEAD/TAIL, folds over
+   *  Int elements, and DEQ sites where a cons side
+   *  closed the structural-agreement kernel's result
+   *  seat. The seat annotation is common to all
+   *  three routes; the selfhost codegen.sn parity is
+   *  cons-claim-selfhost-parity, named open. Declines
+   *  stay named in open: a dynamic GET whose element
+   *  join has no one seat (get-cons-claim), a slice
+   *  over a cons claim (slice-cons-claim), a row
+   *  accumulator at a cons seat (rowstep-cons-acc). */
+  consClaim: string[];
 }
 
 /** Target lowering rows for the canonical SNIR word set
@@ -878,14 +918,31 @@ const splitTopSpaces = (body: string): string[] => {
   if (body.length > 0) parts.push(body.slice(start));
   return parts;
 };
+// Seat spelling parse/join memo (cons-claim): a
+// nested claim's parse reads its head/tail/factor
+// seats recursively, and a join reads its sub-joins
+// -- unmemoized, a deep cons/product nesting in the
+// selfhost bundles re-parses exponentially. The
+// seat spelling is the whole input, so the cache
+// is exact.
+const claimableCache = new Map<SeatX, boolean>();
 const claimablePresent = (s: SeatX): boolean => {
+  const hit = claimableCache.get(s);
+  if (hit !== undefined) return hit;
+  const result = claimablePresentRaw(s);
+  claimableCache.set(s, result);
+  return result;
+};
+const claimablePresentRaw = (s: SeatX): boolean => {
   if (s === "Int" || s === "Float" || s === "Char" ||
       s === "Struct" || s === "Range") return true;
   if (parseVessel(s) || parseStructClaim(s)) return true;
   const p = parseProductClaim(s);
   if (p) return !p.maybe;
   const q = parseSeqClaim(s);
-  return q !== undefined && !q.maybe;
+  if (q) return !q.maybe;
+  const c = parseConsClaim(s);
+  return c !== undefined && !c.maybe;
 };
 const parseProductClaim = (
   s: SeatX,
@@ -968,6 +1025,169 @@ const seqClaimSeat = (
       : min >= 1 ? `@>=${min}` : "");
   return (maybe ? `Maybe<${body}>` : body) as SeatX;
 };
+// Cons claim (cons-claim): `[A ~B]`, head factor
+// seat A beside tail vessel claim B. The value is
+// the head factor alone -- the length-1 collapse,
+// [x] standing as x -- or a vessel whose first
+// element seats A and whose rest seats B. The tail
+// is a vessel reading (a vessel base, a sequence
+// claim, an exact product claim, or a cons claim
+// where a tail join itself collapsed); a scalar
+// tail is the sequence claim's spelling, not this
+// one, and a bound annotation on a cons claim
+// states nothing the tail bound does not, so it
+// declines to the Cell mouth in pin vocabulary.
+interface ConsClaim {
+  maybe: boolean;
+  head: SeatX;
+  tail: SeatX;
+}
+const tailClaimable = (s: SeatX): boolean =>
+  claimablePresent(s) &&
+  (parseVessel(s) !== undefined ||
+   parseSeqClaim(s) !== undefined ||
+   parseProductClaim(s) !== undefined ||
+   parseConsClaim(s) !== undefined);
+const parseConsClaim = (
+  s: SeatX,
+): ConsClaim | undefined => {
+  let body: string = s;
+  let maybe = false;
+  if (body.startsWith("Maybe<") && body.endsWith(">")) {
+    maybe = true;
+    body = body.slice(6, -1);
+  }
+  if (!body.startsWith("[") || !body.endsWith("]")) {
+    return undefined;
+  }
+  const parts = splitTopSpaces(body.slice(1, -1));
+  if (parts.length !== 2 ||
+      !(parts[1] as string).startsWith("~")) {
+    return undefined;
+  }
+  const head = parts[0] as SeatX;
+  const tail = (parts[1] as string).slice(1) as SeatX;
+  if (tail === head) return undefined;
+  if (!claimablePresent(head) || !tailClaimable(tail)) {
+    return undefined;
+  }
+  return { maybe, head, tail };
+};
+const consSeat = (
+  head: SeatX, tail: SeatX, maybe = false,
+): SeatX => {
+  const body = `[${head} ~${tail}]`;
+  return (maybe ? `Maybe<${body}>` : body) as SeatX;
+};
+// The element seat a tail vessel claim states: a
+// vessel/sequence element, a product's factor join,
+// a cons tail's own element join. Cell where the
+// factors disagree in kind -- the dynamic-position
+// decline names it at the consumption site.
+const tailElemSeat = (tail: SeatX): SeatX => {
+  const vc = vesselClaimOf(tail);
+  if (vc) return vc.elem;
+  const p = parseProductClaim(tail);
+  if (p) {
+    return p.factors.reduce<SeatX>(
+      (x, f) => widenSeat(x, f), "Bottom");
+  }
+  const c = parseConsClaim(tail);
+  if (c) return consElemSeat(c);
+  return "Cell";
+};
+// The one element seat a cons claim states where
+// head and tail elements join; Cell where they do
+// not (a Char head beside an Int tail has no one
+// seat, and no guessed element stands).
+const consElemSeat = (c: ConsClaim): SeatX =>
+  widenSeat(c.head, tailElemSeat(c.tail));
+// The cons reading of a seat, where one stands: a
+// cons claim itself; a product by its first factor
+// and the vessel of the rest; a vessel/sequence
+// claim at lower bound 1+ by its element and the
+// vessel one shorter; a present scalar/claim seat
+// as the collapsed head alone beside an exact-0
+// tail of its own element seat. A vessel at lower
+// bound 0 may stand empty, so no head is stated
+// and no cons reading stands; Fn/Addr/Place/Cell/
+// Bottom/Void state no head factor either.
+const consOf = (
+  s: SeatX,
+): ConsClaim | undefined => {
+  const c = parseConsClaim(s);
+  if (c) return c;
+  const p = parseProductClaim(s);
+  if (p) {
+    const head = p.factors[0] as SeatX;
+    const tail = p.factors.length === 1
+      ? seqClaimSeat(head, 0, 0)
+      : p.factors.length === 2
+        ? seqClaimSeat(p.factors[1] as SeatX, 1, 1)
+        : productSeat(p.factors.slice(1));
+    return { maybe: p.maybe, head, tail };
+  }
+  const q = parseSeqClaim(s);
+  if (q) {
+    if (q.min < 1) return undefined;
+    const exact = q.exact !== undefined
+      ? q.exact - 1 : undefined;
+    return {
+      maybe: q.maybe, head: q.elem,
+      tail: seqClaimSeat(q.elem, q.min - 1, exact),
+    };
+  }
+  const v = parseVessel(s);
+  if (v) {
+    if (v.min < 1) return undefined;
+    const exact = v.exact !== undefined
+      ? v.exact - 1 : undefined;
+    return {
+      maybe: v.maybe, head: ELEM_OF_CLAIM[v.base],
+      tail: vesselSeat(v.base, v.min - 1, exact),
+    };
+  }
+  if (isMaybe(s)) {
+    const inner = consOf(presentPartSeat(s));
+    return inner ? { ...inner, maybe: true } : undefined;
+  }
+  if (claimablePresent(s)) {
+    return {
+      maybe: false, head: s, tail: seqClaimSeat(s, 0, 0),
+    };
+  }
+  return undefined;
+};
+// The cons join: head beside head, tail beside
+// tail, where both sides state a cons reading and
+// at least one side is a vessel/product/sequence/
+// cons claim -- two plain scalar seats disagreeing
+// in kind (Int beside Float) state no collapse
+// union and stay Cell, which also keeps the join
+// from recursing on its own head pair. A head or
+// tail join landing Maybe/Cell declines whole:
+// the union then has no one seat, named at the
+// join site by the caller's cell-join ledger.
+const widenCons = (
+  a: SeatX, b: SeatX,
+): SeatX | undefined => {
+  const vesselish = (s: SeatX): boolean =>
+    parseVessel(s) !== undefined ||
+    parseSeqClaim(s) !== undefined ||
+    parseProductClaim(s) !== undefined ||
+    parseConsClaim(s) !== undefined ||
+    (isMaybe(s) && vesselish(presentPartSeat(s)));
+  if (!vesselish(a) && !vesselish(b)) return undefined;
+  const ca = consOf(a);
+  const cb = consOf(b);
+  if (!ca || !cb) return undefined;
+  const head = widenSeat(ca.head, cb.head);
+  const tail = widenSeat(ca.tail, cb.tail);
+  if (!claimablePresent(head) || !tailClaimable(tail)) {
+    return undefined;
+  }
+  return consSeat(head, tail, ca.maybe || cb.maybe);
+};
 // The vessel reading of a seat, element seat stated:
 // a plain vessel base, or a sequence claim whose
 // element is a claim. Product claims are exact-arity
@@ -1006,7 +1226,8 @@ const ELEM_OF_CLAIM: Record<VesselBase, SeatX> = {
 };
 const isClaimSeat = (s: SeatX): boolean =>
   parseProductClaim(s) !== undefined ||
-  parseSeqClaim(s) !== undefined;
+  parseSeqClaim(s) !== undefined ||
+  parseConsClaim(s) !== undefined;
 const baseSeat = (s: SeatX): SeatX => {
   if (identityName(s) !== undefined) return "Fn";
   if (parseStructClaim(s)) return "Struct";
@@ -1016,6 +1237,8 @@ const baseSeat = (s: SeatX): SeatX => {
   if (p) return productSeat(p.factors);
   const q = parseSeqClaim(s);
   if (q) return seqClaimSeat(q.elem, q.min, q.exact);
+  const c = parseConsClaim(s);
+  if (c) return consSeat(c.head, c.tail);
   return BASE_OF[s] ?? s;
 };
 // The present part of a seat, length kept: what an
@@ -1031,6 +1254,8 @@ const presentPartSeat = (s: SeatX): SeatX => {
   if (p) return productSeat(p.factors);
   const q = parseSeqClaim(s);
   if (q) return seqClaimSeat(q.elem, q.min, q.exact);
+  const c = parseConsClaim(s);
+  if (c) return consSeat(c.head, c.tail);
   return baseSeat(s);
 };
 const maybeSeat = (s: SeatX): SeatX => {
@@ -1045,6 +1270,8 @@ const maybeSeat = (s: SeatX): SeatX => {
   if (p) return productSeat(p.factors, true);
   const q = parseSeqClaim(s);
   if (q) return seqClaimSeat(q.elem, q.min, q.exact, true);
+  const c = parseConsClaim(s);
+  if (c) return consSeat(c.head, c.tail, true);
   return MAYBE_OF[s] ?? "Cell";
 };
 // Seat join: a proven kind joined with known void is the
@@ -1057,7 +1284,136 @@ const maybeSeat = (s: SeatX): SeatX => {
 // side makes the join Maybe. The plain vessel seat is
 // the top of its base, so a length seat joined with it
 // stands plain -- and covered by it at a CALL mouth.
+// Claim depth cap (cons-claim): a recursive cons
+// builder's out seat nests one product/cons claim
+// per fixed-point pass ([head, joinW ...] beside
+// the pin out), doubling its spelling each pass
+// past any pass cap. The cap is a widening jump,
+// as the length accumulation is: past a spelling
+// bound the claim widens to the same reading at
+// claim depth 2 -- factors/head/tail capped
+// recursively, and at depth 0 a product/cons/seq
+// claim widens through its element join (a product
+// to the exact-length sequence claim of its factor
+// join, a cons to the cons claim of its element
+// join), which still covers every value the deep
+// claim covered. A capped seat that no longer
+// states a claim (element join Cell) stands as
+// Cell, named at the join site as before.
+const capParts = (
+  s: SeatX,
+): { maybe: boolean; parts: string[]; bound?: string | undefined } | undefined => {
+  let body: string = s;
+  let maybe = false;
+  if (body.startsWith("Maybe<") && body.endsWith(">")) {
+    maybe = true;
+    body = body.slice(6, -1);
+  }
+  let bound: string | undefined;
+  const ann = /^(\[.*\])@((?:>=|=)\d+)$/u.exec(body);
+  if (ann !== null) {
+    body = ann[1] as string;
+    bound = ann[2] as string;
+  }
+  if (!body.startsWith("[") || !body.endsWith("]")) {
+    return undefined;
+  }
+  return {
+    maybe, bound,
+    parts: splitTopSpaces(body.slice(1, -1)),
+  };
+};
+const elemJoinCap = (s: SeatX): SeatX => {
+  const v = parseVessel(s);
+  if (v) return ELEM_OF_CLAIM[v.base];
+  const parsed = capParts(s);
+  if (!parsed) return baseSeat(s);
+  const { parts } = parsed;
+  const joined = parts.length === 2 &&
+      (parts[1] as string).startsWith("~")
+    ? widenSeat(capSeat(parts[0] as SeatX, 0),
+        tailElemCap((parts[1] as string).slice(1) as SeatX))
+    : parts.reduce<SeatX>(
+        (x, f) => widenSeat(x, capSeat(f as SeatX, 0)),
+        "Bottom");
+  // The element join itself caps at depth 0: a
+  // cons beside a cons would otherwise re-nest the
+  // claim the cap is widening away, and a recursive
+  // cons list has no finite spelling in this
+  // vocabulary -- past the bound the element seat
+  // declines to Cell, named at the join site,
+  // rather than stating a recursive claim unsoundly.
+  return joined.length > 160 ? "Cell" : joined;
+};
+const tailElemCap = (tail: SeatX): SeatX => {
+  const vc = vesselClaimOf(tail);
+  if (vc) return capSeat(vc.elem, 0);
+  return elemJoinCap(tail);
+};
+const capSeat = (s: SeatX, depth: number): SeatX => {
+  if (s.length <= 160) return s;
+  const parsed = capParts(s);
+  if (!parsed) {
+    const claim = parseStructClaim(s);
+    if (claim) return claim.maybe ? "MaybeStruct" : "Struct";
+    if (baseSeat(s) === "Fn") {
+      return isMaybe(s) ? "MaybeFn" : "Fn";
+    }
+    return s;
+  }
+  const { maybe, parts, bound } = parsed;
+  const isConsShape = parts.length === 2 &&
+    (parts[1] as string).startsWith("~") &&
+    (parts[1] as string).slice(1) !== parts[0];
+  const isSeqShape = parts.length === 2 &&
+    (parts[1] as string) === `~${parts[0]}`;
+  if (depth <= 0) {
+    const elem = elemJoinCap(s);
+    if (!claimablePresent(elem)) return "Cell";
+    if (isConsShape) {
+      return consSeat(elem, seqClaimSeat(elem, 0), maybe);
+    }
+    if (isSeqShape) {
+      const min = bound?.startsWith(">=")
+        ? Number(bound.slice(2)) : 0;
+      const exact = bound?.startsWith("=")
+        ? Number(bound.slice(1)) : undefined;
+      return seqClaimSeat(elem, min, exact, maybe);
+    }
+    return seqClaimSeat(elem, parts.length,
+      parts.length, maybe);
+  }
+  if (isConsShape) {
+    const head = capSeat(parts[0] as SeatX, depth - 1);
+    const tail = capSeat(
+      (parts[1] as string).slice(1) as SeatX, depth - 1);
+    return claimablePresent(head) && tailClaimable(tail)
+      ? consSeat(head, tail, maybe) : "Cell";
+  }
+  if (isSeqShape) {
+    const elem = capSeat(parts[0] as SeatX, depth - 1);
+    if (!claimablePresent(elem)) return "Cell";
+    const min = bound?.startsWith(">=")
+      ? Number(bound.slice(2)) : 0;
+    const exact = bound?.startsWith("=")
+      ? Number(bound.slice(1)) : undefined;
+    return seqClaimSeat(elem, min, exact, maybe);
+  }
+  const factors = parts.map(
+    (f) => capSeat(f as SeatX, depth - 1));
+  return factors.every(claimablePresent)
+    ? productSeat(factors, maybe) : "Cell";
+};
+const widenCache = new Map<string, SeatX>();
 const widenSeat = (a: SeatX, b: SeatX): SeatX => {
+  const key = `${a}\0${b}`;
+  const hit = widenCache.get(key);
+  if (hit !== undefined) return hit;
+  const result = widenSeatRaw(a, b);
+  widenCache.set(key, result);
+  return result;
+};
+const widenSeatRaw = (a: SeatX, b: SeatX): SeatX => {
   if (a === "Bottom") return b;
   if (b === "Bottom") return a;
   if (a === b) return a;
@@ -1095,7 +1451,19 @@ const widenSeat = (a: SeatX, b: SeatX): SeatX => {
       return isMaybe(a) || isMaybe(b)
         ? "MaybeStruct" : "Struct";
     }
-    return "Cell";
+    // A name claim as a cons head factor joins a
+    // cons claim head beside head (cons-claim).
+    return widenCons(a, b) ?? "Cell";
+  }
+  // Cons claim join (cons-claim): a cons side joins
+  // head beside head and tail beside tail through
+  // the other side's cons reading -- a product
+  // candidate [head, tail] beside a vessel pin, a
+  // scalar beside a vessel factor. Where the head
+  // or tail join has no one seat the union declines
+  // to Cell, named at the join site.
+  if (parseConsClaim(a) || parseConsClaim(b)) {
+    return widenCons(a, b) ?? "Cell";
   }
   const va = parseVessel(a);
   const vb = parseVessel(b);
@@ -1126,11 +1494,17 @@ const widenSeat = (a: SeatX, b: SeatX): SeatX => {
       if (factors.every(claimablePresent)) {
         return productSeat(factors, maybe);
       }
-      return "Cell";
+      // A factor join with no present seat may still
+      // stand as a cons head/tail join (cons-claim):
+      // [vessel Int] beside [Int Int] heads to the
+      // collapse union, not to Cell.
+      return widenCons(a, b) ?? "Cell";
     }
     const elem = [...pa.factors, ...pb.factors]
       .reduce<SeatX>((x, f) => widenSeat(x, f), "Bottom");
-    if (!claimablePresent(elem)) return "Cell";
+    if (!claimablePresent(elem)) {
+      return widenCons(a, b) ?? "Cell";
+    }
     return seqClaimSeat(elem,
       Math.min(pa.factors.length, pb.factors.length),
       undefined, maybe);
@@ -1139,10 +1513,12 @@ const widenSeat = (a: SeatX, b: SeatX): SeatX => {
     const p = (pa ?? pb) as ProductClaim;
     const other = pa ? b : a;
     const vc = vesselClaimOf(other);
-    if (!vc) return "Cell";
+    if (!vc) return widenCons(a, b) ?? "Cell";
     const elem = p.factors.reduce<SeatX>(
       (x, f) => widenSeat(x, f), vc.elem);
-    if (!claimablePresent(elem)) return "Cell";
+    if (!claimablePresent(elem)) {
+      return widenCons(a, b) ?? "Cell";
+    }
     // A vessel candidate at the product's exact
     // length whose element seat each factor already
     // states ([Int Int] beside [Int ~Int]@=2) is the
@@ -1168,9 +1544,11 @@ const widenSeat = (a: SeatX, b: SeatX): SeatX => {
   if (qa || qb) {
     const ca2 = vesselClaimOf(a);
     const cb2 = vesselClaimOf(b);
-    if (!ca2 || !cb2) return "Cell";
+    if (!ca2 || !cb2) return widenCons(a, b) ?? "Cell";
     const elem = widenSeat(ca2.elem, cb2.elem);
-    if (!claimablePresent(elem)) return "Cell";
+    if (!claimablePresent(elem)) {
+      return widenCons(a, b) ?? "Cell";
+    }
     const exact = ca2.exact !== undefined &&
         ca2.exact === cb2.exact ? ca2.exact : undefined;
     return seqClaimSeat(elem,
@@ -1187,7 +1565,13 @@ const widenSeat = (a: SeatX, b: SeatX): SeatX => {
       (seat, j) => widenSeat(seat, fb.bound[j] as SeatX)));
   }
   if (baseSeat(a) === "Fn" && baseSeat(b) === "Fn") return "Fn";
-  return "Cell";
+  // The collapse union (cons-claim): a scalar head
+  // beside a vessel factor, a cons candidate beside
+  // a vessel pin -- where both sides state a cons
+  // reading and head/tail joins stand, the cons
+  // claim is the join; everywhere else Cell stands,
+  // named at the join site.
+  return widenCons(a, b) ?? "Cell";
 };
 // The entry fixed point's monotone accumulation
 // (区切り4e) with a length widening (区切り4c): a
@@ -1202,6 +1586,10 @@ const widenSeat = (a: SeatX, b: SeatX): SeatX => {
 // the chain produces, so the settled seat covers its
 // sites exactly as the precise join would.
 const widenAccum = (oldSeat: SeatX, next: SeatX): SeatX => {
+  const result = widenAccumRaw(oldSeat, next);
+  return result.length > 256 ? capSeat(result, 2) : result;
+};
+const widenAccumRaw = (oldSeat: SeatX, next: SeatX): SeatX => {
   const joined = widenSeat(oldSeat, next);
   const vo = parseVessel(oldSeat);
   const vj = parseVessel(joined);
@@ -1237,6 +1625,20 @@ const widenAccum = (oldSeat: SeatX, next: SeatX): SeatX => {
       ? (qj.min >= 1 ? 1 : 0) : qj.min;
     if (claimablePresent(elem)) {
       return seqClaimSeat(elem, min, qj.exact, qj.maybe);
+    }
+  }
+  // The same accumulation inside a cons claim
+  // (cons-claim): head and tail bounds walk down
+  // through widenAccum, so a recursive cons chain
+  // settles at the bound it heads for instead of
+  // nesting one claim per pass.
+  const co = parseConsClaim(oldSeat);
+  const cj = parseConsClaim(joined);
+  if (co && cj) {
+    const head = widenAccum(co.head, cj.head);
+    const tail = widenAccum(co.tail, cj.tail);
+    if (claimablePresent(head) && tailClaimable(tail)) {
+      return consSeat(head, tail, cj.maybe);
     }
   }
   return joined;
@@ -1305,6 +1707,7 @@ interface SeatWiring {
   nameSeatClaim: string[];
   seatClaimTransport: string[];
   productClaim: string[];
+  consClaim: string[];
 }
 const freshWiring = (): SeatWiring => ({
   candidates: new Map(), callCandidates: new Map(),
@@ -1314,7 +1717,7 @@ const freshWiring = (): SeatWiring => ({
   typedFoldop: [], maybeIntArith: [],
   typedDivmodNegXorval: [], distributiveFactor: [],
   lengthSeat: [], nameSeatClaim: [], seatClaimTransport: [],
-  productClaim: [],
+  productClaim: [], consClaim: [],
 });
 
 // The effective entry/out seats of one definition at
@@ -1826,6 +2229,19 @@ function annotate(
         stack.push(seat);
         mode = "typed";
       }
+      else if (parseConsClaim(s)) {
+        // The cons claim heads to the Maybe head seat
+        // (cons-claim): a vessel heads to its first
+        // element present, the collapsed head alone
+        // heads to !_ -- present is not proven under
+        // both readings, so the tag check stands.
+        const c = parseConsClaim(s) as ConsClaim;
+        const seat = maybeSeat(c.head);
+        wiring.consClaim.push(
+          `${where}: HEAD ${s} -> ${seat}`);
+        stack.push(seat);
+        mode = "typed";
+      }
       else if (s === "Void") { stack.push("Void"); mode = "typed"; }
       else if (b === "Struct" || b === "Range") { stack.push("Cell"); mode = "cell"; }
       else { open.push(`${where}: HEAD of ${s}`); stack.push("Cell"); mode = "cell"; }
@@ -1880,6 +2296,17 @@ function annotate(
           `${where}: TAIL ${s} -> ${seat}`);
         stack.push(seat);
         mode = "typed";
+      } else if (parseConsClaim(s)) {
+        // The cons claim tails to the Maybe tail seat
+        // (cons-claim): a vessel tails to its rest
+        // present, the collapsed head alone tails to
+        // !_ -- the Maybe seat carries both readings.
+        const c = parseConsClaim(s) as ConsClaim;
+        const seat = maybeSeat(c.tail);
+        wiring.consClaim.push(
+          `${where}: TAIL ${s} -> ${seat}`);
+        stack.push(seat);
+        mode = "typed";
       } else if (s === "Void") {
         stack.push("Void"); mode = "typed";
       } else if (b === "Struct") {
@@ -1890,7 +2317,9 @@ function annotate(
     } else if (op === "EMPTY") {
       const s = pop();
       if (VESSEL.has(baseSeat(s)) || isClaimSeat(s)) {
-        if (isClaimSeat(s)) {
+        if (parseConsClaim(s)) {
+          wiring.consClaim.push(`${where}: EMPTY ${s}`);
+        } else if (isClaimSeat(s)) {
           wiring.productClaim.push(`${where}: EMPTY ${s}`);
         }
         mode = "typed";
@@ -2023,8 +2452,13 @@ function annotate(
         // the compare branch below: = is the scalar
         // case split, and its kernel seat there makes
         // no structural claim.
-        wiring.productClaim.push(
-          `${where}: DEQ ${a} == ${b}`);
+        if (parseConsClaim(a) || parseConsClaim(b)) {
+          wiring.consClaim.push(
+            `${where}: DEQ ${a} == ${b}`);
+        } else {
+          wiring.productClaim.push(
+            `${where}: DEQ ${a} == ${b}`);
+        }
         stack.push(maybe ? "MaybeInt" : "Int");
         mode = "cell"; kind = "int";
       } else if (compare) {
@@ -2192,6 +2626,26 @@ function annotate(
             `${where}: GET ${s} -> ${seat}`);
           stack.push(seat); mode = "typed";
         }
+      } else if (parseConsClaim(s)) {
+        // A dynamic position over a cons claim
+        // (cons-claim): the Maybe element seat where
+        // head and tail elements join -- a scalar
+        // reads itself at position 0 and !_ past it,
+        // a vessel its element or !_ -- and a named
+        // decline where they do not join.
+        const elem = consElemSeat(
+          parseConsClaim(s) as ConsClaim);
+        if (claimablePresent(elem)) {
+          const seat = maybeSeat(elem);
+          wiring.consClaim.push(
+            `${where}: GET ${s} -> ${seat}`);
+          stack.push(seat); mode = "typed";
+        } else {
+          open.push(
+            `${where}: GET get-cons-claim (${s}), ` +
+            `element join has no one seat, Cell result stands`);
+          stack.push("Cell"); mode = "cell";
+        }
       } else if (b === "Struct" || b === "Range") {
         stack.push("Cell"); mode = "cell";
       } else if (b === "Fn") {
@@ -2273,6 +2727,46 @@ function annotate(
           `${where}: PGET ${s} ' ${index} -> ${seat}`);
         stack.push(seat);
         mode = "typed";
+      } else if (parseConsClaim(s)) {
+        // Pattern projection spends the cons claim
+        // (cons-claim): position 0 is the head seat
+        // present under both readings (a scalar reads
+        // itself there, a vessel its first element) --
+        // the pattern mouth's destructuring drops the
+        // Cell seat and its downstream tag check.
+        // Past the head the projection is the Maybe
+        // tail factor/element seat (the collapsed
+        // head answers !_ there), and past an exact
+        // tail length the known !_.
+        const index = (arg as number) >> 20;
+        const c = parseConsClaim(s) as ConsClaim;
+        let seat: SeatX;
+        if (index === 0) {
+          seat = c.maybe ? maybeSeat(c.head) : c.head;
+        } else {
+          const tp = parseProductClaim(c.tail);
+          const tv = vesselClaimOf(c.tail);
+          const exactLen = tp ? tp.factors.length
+            : tv?.exact;
+          seat = exactLen !== undefined &&
+              index - 1 >= exactLen
+            ? "Void"
+            : maybeSeat(tp
+              ? tp.factors[index - 1] as SeatX
+              : tailElemSeat(c.tail));
+          if (!claimablePresent(presentPartSeat(seat)) &&
+              seat !== "Void") {
+            open.push(
+              `${where}: PGET pget-cons-claim (${s} ' ` +
+              `${index}), tail element join has no one ` +
+              `seat, Cell result stands`);
+            seat = "Cell";
+          }
+        }
+        wiring.consClaim.push(
+          `${where}: PGET ${s} ' ${index} -> ${seat}`);
+        stack.push(seat);
+        mode = seat === "Cell" ? "cell" : "typed";
       } else if (b === "Struct") {
         // A struct binds by field name: the name claim
         // spends here (name-as-seat-claim), or the
@@ -2349,6 +2843,42 @@ function annotate(
           `${where}: SLICE slice-length-seat (${s}), ` +
           `Cell result stands`);
         stack.push("Cell");
+      } else if (parseConsClaim(s)) {
+        // The cons claim at a slice-family word
+        // (cons-claim): GETONE answers the
+        // one-position vessel of the head seat,
+        // SPREAD the plain sequence claim of the
+        // element join where it stands, SLICE the
+        // collapse decline by name -- a slice's
+        // bounds are runtime seats, so its length
+        // reading is not the cons claim's to state.
+        const c = parseConsClaim(s) as ConsClaim;
+        if (op === "GETONE") {
+          const seat = productSeat([c.head], true);
+          wiring.consClaim.push(
+            `${where}: GETONE ${s} -> ${seat}`);
+          stack.push(seat);
+        } else if (op === "SPREAD") {
+          const elem = consElemSeat(c);
+          if (claimablePresent(elem)) {
+            const seat = seqClaimSeat(elem, 0,
+              undefined, c.maybe);
+            wiring.consClaim.push(
+              `${where}: SPREAD ${s} -> ${seat}`);
+            stack.push(seat);
+          } else {
+            open.push(
+              `${where}: SPREAD spread-cons-claim ` +
+              `(${s}), element join has no vessel ` +
+              `reading, Cell result stands`);
+            stack.push("Cell");
+          }
+        } else {
+          open.push(
+            `${where}: SLICE slice-cons-claim (${s}), ` +
+            `Cell result stands`);
+          stack.push("Cell");
+        }
       } else if (isClaimSeat(s)) {
         // The claim at a slice-family word
         // (product-claim-vocab): GETONE answers the
@@ -2436,11 +2966,51 @@ function annotate(
           stack.push(ELEM_OF[v.base] as SeatX);
         } else if (v.min >= 2 || v.exact === 0) {
           stack.push(vesselSeat(v.base, v.min, v.exact, v.maybe));
+        } else if (!v.maybe && v.min >= 1) {
+          // The collapse union stands as a cons claim
+          // (cons-claim): the single element alone or
+          // the vessel, head factor beside tail vessel.
+          const seat = consSeat(ELEM_OF[v.base] as SeatX,
+            vesselSeat(v.base, v.min - 1,
+              v.exact !== undefined ? v.exact - 1 : undefined));
+          wiring.consClaim.push(
+            `${where}: REST ${s} -> ${seat}`);
+          stack.push(seat);
         } else {
           open.push(
             `${where}: REST rest-collapse-union (${s}), ` +
             `Cell result stands`);
           stack.push("Cell");
+        }
+      } else if (parseConsClaim(s)) {
+        // The cons claim rests (cons-claim): at
+        // position 0 the whole receive is itself --
+        // the collapse already stands in the seat.
+        // Past the head the rest is a vessel under
+        // both readings (the collapsed head rests to
+        // the empty vessel, a vessel to its tail), so
+        // the element join stands at lower bound 0
+        // where it joins, named where it does not.
+        const c = parseConsClaim(s) as ConsClaim;
+        if (from === 0) {
+          wiring.consClaim.push(
+            `${where}: REST ${s} -> ${s}`);
+          stack.push(s);
+        } else {
+          const elem = consElemSeat(c);
+          if (claimablePresent(elem)) {
+            const seat = seqClaimSeat(elem, 0,
+              undefined, c.maybe);
+            wiring.consClaim.push(
+              `${where}: REST ${s} -> ${seat}`);
+            stack.push(seat);
+          } else {
+            open.push(
+              `${where}: REST rest-cons-claim (${s}), ` +
+              `element join has no vessel reading, ` +
+              `Cell result stands`);
+            stack.push("Cell");
+          }
         }
       } else if (isClaimSeat(s)) {
         // The claim rests by factor position
@@ -2475,6 +3045,15 @@ function annotate(
           seat = q.elem;
         } else if (q && (q.min >= 2 || q.exact === 0)) {
           seat = s;
+        } else if (q && !q.maybe && q.min >= 1) {
+          // The collapse union as a cons claim
+          // (cons-claim), the sequence reading.
+          seat = consSeat(q.elem,
+            seqClaimSeat(q.elem, q.min - 1,
+              q.exact !== undefined ? q.exact - 1
+                : undefined));
+          wiring.consClaim.push(
+            `${where}: REST ${s} -> ${seat}`);
         }
         if (seat === undefined) {
           open.push(
@@ -2482,8 +3061,10 @@ function annotate(
             `Cell result stands`);
           stack.push("Cell");
         } else {
-          wiring.productClaim.push(
-            `${where}: REST ${s} -> ${seat}`);
+          if (!parseConsClaim(seat)) {
+            wiring.productClaim.push(
+              `${where}: REST ${s} -> ${seat}`);
+          }
           stack.push(seat);
         }
       } else if (b === "Struct") {
@@ -2508,8 +3089,13 @@ function annotate(
       } else if (isClaimSeat(s)) {
         // Materialize of a claimed vessel is itself,
         // factor/element claim and all
-        // (product-claim-vocab).
-        wiring.productClaim.push(`${where}: MAT ${s}`);
+        // (product-claim-vocab); a cons claim
+        // materializes as itself under both readings.
+        if (parseConsClaim(s)) {
+          wiring.consClaim.push(`${where}: MAT ${s}`);
+        } else {
+          wiring.productClaim.push(`${where}: MAT ${s}`);
+        }
         stack.push(s);
       } else if (b === "Struct" || NUMERIC.has(b)) {
         stack.push(isMaybe(s) ? maybeSeat(b) : b);
@@ -2617,12 +3203,16 @@ function annotate(
           // seat at its bound, as a vessel does.
           const argProduct = parseProductClaim(argSeat);
           const argSeq = parseSeqClaim(argSeat);
+          const argCons = parseConsClaim(argSeat);
           const claimElem = headKind === "fold"
             ? (argProduct && !argProduct.maybe &&
                 argProduct.factors.every((f) => f === "Int")
               ? "Int" as SeatX
               : argSeq && !argSeq.maybe
-                ? argSeq.elem : undefined)
+                ? argSeq.elem
+                : argCons && !argCons.maybe &&
+                    claimablePresent(consElemSeat(argCons))
+                  ? consElemSeat(argCons) : undefined)
             : undefined;
           const elem = headKind === "fold" && argVessel &&
               !argVessel.maybe
@@ -2642,12 +3232,20 @@ function annotate(
             ((argVessel !== undefined &&
               argVessel.min >= 1) ||
              (argProduct !== undefined &&
-              !argProduct.maybe)) &&
+              !argProduct.maybe) ||
+             (argCons !== undefined &&
+              !argCons.maybe)) &&
             foldOp !== null && Number(foldOp[1]) <= 2;
           if (claimElem !== undefined) {
-            wiring.productClaim.push(
-              `${where}: APPLY fold ${argSeat} -> ` +
-              `${foldPresent ? elem : maybeSeat(elem as SeatX)}`);
+            if (argCons) {
+              wiring.consClaim.push(
+                `${where}: APPLY fold ${argSeat} -> ` +
+                `${foldPresent ? elem : maybeSeat(elem as SeatX)}`);
+            } else {
+              wiring.productClaim.push(
+                `${where}: APPLY fold ${argSeat} -> ` +
+                `${foldPresent ? elem : maybeSeat(elem as SeatX)}`);
+            }
           }
           stack.push(elem
             ? (argVessel?.exact === 0 ||
@@ -2825,6 +3423,22 @@ function annotate(
         wiring.typedFoldop.push(where);
         wiring.productClaim.push(
           `${where}: FOLDOP ${s} -> Int`);
+      } else if (parseConsClaim(s) &&
+          !parseConsClaim(s)?.maybe &&
+          consElemSeat(parseConsClaim(s) as ConsClaim) ===
+            "Int" && foldOp >= 0 && foldOp <= 2) {
+        // A fold over a cons claim of Int elements
+        // (cons-claim): nonempty under both readings
+        // -- the collapsed head folds to itself, a
+        // vessel to its fold -- so the typed loop
+        // fires and answers present Int; its lodging
+        // guard falls back to foldop_cell on the
+        // scalar tag, the same survival reading.
+        stack.push("Int");
+        mode = "typed"; kind = "int";
+        wiring.typedFoldop.push(where);
+        wiring.consClaim.push(
+          `${where}: FOLDOP ${s} -> Int`);
       } else if (isClaimSeat(s)) {
         // A fold over a claim whose element seat is
         // not Int factors: the result seat is the
@@ -2832,10 +3446,12 @@ function annotate(
         // stands, the decline is named.
         const p = parseProductClaim(s);
         const q = parseSeqClaim(s);
+        const c = parseConsClaim(s);
         const elem = p
           ? p.factors.reduce<SeatX>(
               (x, f) => widenSeat(x, f), "Bottom")
-          : (q as SeqClaim).elem;
+          : q ? q.elem
+          : consElemSeat(c as ConsClaim);
         const decline = isMaybe(s)
           ? "foldop-input-maybe" : "typed-foldop-input-seat";
         open.push(
@@ -2909,7 +3525,9 @@ function annotate(
       } else if (!av || av.maybe) {
         if (acc !== "Cell" && acc !== "Bottom") {
           open.push(
-            `${where}: ROWSTEP rowstep-acc-seat ` +
+            `${where}: ROWSTEP ` +
+            `${parseConsClaim(acc)
+              ? "rowstep-cons-acc" : "rowstep-acc-seat"} ` +
             `(acc ${acc}, item ${item}), Cell result stands`);
         }
         stack.push("Cell");
@@ -2926,6 +3544,20 @@ function annotate(
           deltaMin = itemVessel.maybe ? 0 : itemVessel.min;
           deltaExact = itemVessel.maybe
             ? undefined : itemVessel.exact;
+        } else if (spreads && parseConsClaim(item)) {
+          // A spreading cons item flows its elements
+          // in (cons-claim): the collapsed head flows
+          // one element, a vessel its counted length
+          // -- the lower bound is the head alone, the
+          // element seat the head/tail join where it
+          // stands, named where it does not.
+          const c = parseConsClaim(item) as ConsClaim;
+          const elem = consElemSeat(c);
+          if (!c.maybe && claimablePresent(elem)) {
+            appended = elem;
+            deltaMin = 1;
+            deltaExact = undefined;
+          } else decline = "rowstep-element-seat";
         } else if (spreads && isClaimSeat(item)) {
           // A spreading claim flows its factors /
           // elements in (product-claim-vocab): a
@@ -3053,6 +3685,14 @@ function annotate(
         } else if (flag === 3 && aq.min >= 1 &&
             (parseVessel(aq.elem) || isClaimSeat(aq.elem))) {
           result = seqClaimSeat(aq.elem, aq.min, aq.exact);
+        } else if (aq.min >= 1) {
+          // The collapse union as a cons claim
+          // (cons-claim): the element alone beside
+          // the vessel, head factor and tail vessel.
+          result = consSeat(aq.elem,
+            seqClaimSeat(aq.elem, aq.min - 1,
+              aq.exact !== undefined ? aq.exact - 1
+                : undefined));
         }
         if (result === undefined) {
           open.push(
@@ -3062,15 +3702,22 @@ function annotate(
         } else {
           const seat = aq.maybe && result !== "Void"
             ? maybeSeat(result) : result;
-          wiring.productClaim.push(
-            `${where}: ROWFINISH ${acc} -> ${seat}`);
+          if (parseConsClaim(seat)) {
+            wiring.consClaim.push(
+              `${where}: ROWFINISH ${acc} -> ${seat}`);
+          } else {
+            wiring.productClaim.push(
+              `${where}: ROWFINISH ${acc} -> ${seat}`);
+          }
           stack.push(seat);
           wiring.lengthSeat.push(where);
         }
       } else if (!av) {
         if (acc !== "Cell" && acc !== "Bottom") {
           open.push(
-            `${where}: ROWFINISH rowfinish-acc-seat ` +
+            `${where}: ROWFINISH ` +
+            `${parseConsClaim(acc)
+              ? "rowfinish-cons-acc" : "rowfinish-acc-seat"} ` +
             `(acc ${acc}, flag ${flag}), Cell result stands`);
         }
         stack.push("Cell");
@@ -3090,6 +3737,13 @@ function annotate(
         } else if (flag === 3 && av.min >= 1 &&
             parseVessel(elem)) {
           result = vesselSeat(av.base, av.min, av.exact);
+        } else if (av.min >= 1 && av.base !== "Str") {
+          // The collapse union as a cons claim
+          // (cons-claim), the plain vessel reading.
+          result = consSeat(elem,
+            vesselSeat(av.base, av.min - 1,
+              av.exact !== undefined ? av.exact - 1
+                : undefined));
         }
         if (result === undefined) {
           open.push(
@@ -3097,8 +3751,13 @@ function annotate(
             `(acc ${acc}, flag ${flag}), Cell result stands`);
           stack.push("Cell");
         } else {
-          stack.push(av.maybe && result !== "Void"
-            ? maybeSeat(result) : result);
+          const seat = av.maybe && result !== "Void"
+            ? maybeSeat(result) : result;
+          if (parseConsClaim(seat)) {
+            wiring.consClaim.push(
+              `${where}: ROWFINISH ${acc} -> ${seat}`);
+          }
+          stack.push(seat);
           wiring.lengthSeat.push(where);
         }
       }
@@ -3935,6 +4594,7 @@ function annotateProgram(
   lengthSeat: string[]; pinLengthSeat: string[];
   nameSeatClaim: string[]; seatClaimTransport: string[];
   productClaim: string[];
+  consClaim: string[];
 } {
   const fns = prog.fns ?? new Map<string, FnInfo>();
   const nameCtx = nameSeatCtxOf(prog);
@@ -4387,6 +5047,7 @@ function annotateProgram(
     nameSeatClaim: wiring.nameSeatClaim,
     seatClaimTransport: wiring.seatClaimTransport,
     productClaim: wiring.productClaim,
+    consClaim: wiring.consClaim,
     pinLengthSeat: [...prog.defs.keys()].flatMap((name) => {
       const pin = pins.get(name);
       return pin && [...pin.in, ...pin.out].some(
@@ -4486,7 +5147,8 @@ export function emitX64(
   const { main, defs, open, typedFoldop, maybeIntArith,
     typedDivmodNegXorval, distributiveFactor,
     inferredEntry, lengthSeat, pinLengthSeat,
-    nameSeatClaim, seatClaimTransport, productClaim } =
+    nameSeatClaim, seatClaimTransport, productClaim,
+    consClaim } =
     annotateProgram(prog, pins, true);
   // Function table: code id = definition order. A closure
   // cell carries its code id; APPLY dispatches through here.
@@ -4971,7 +5633,7 @@ export function emitX64(
     selfTailJmp, typedFoldop, maybeIntArith,
     typedDivmodNegXorval, distributiveFactor, inferredEntry,
     lengthSeat, pinLengthSeat, nameSeatClaim,
-    seatClaimTransport, productClaim,
+    seatClaimTransport, productClaim, consClaim,
   };
 }
 
@@ -9379,7 +10041,8 @@ export function emitAarch64(
   const { main, defs, open, typedFoldop, maybeIntArith,
     typedDivmodNegXorval, distributiveFactor,
     inferredEntry, lengthSeat, pinLengthSeat,
-    nameSeatClaim, seatClaimTransport, productClaim } =
+    nameSeatClaim, seatClaimTransport, productClaim,
+    consClaim } =
     annotateProgram(prog, pins, true);
   // Function table: code id = definition order, the
   // same reading as x64. A closure cell carries its
@@ -14294,7 +14957,7 @@ export function emitAarch64(
     selfTailJmp, typedFoldop, maybeIntArith,
     typedDivmodNegXorval, distributiveFactor, inferredEntry,
     lengthSeat, pinLengthSeat, nameSeatClaim,
-    seatClaimTransport, productClaim,
+    seatClaimTransport, productClaim, consClaim,
   };
 }
 
@@ -14309,7 +14972,8 @@ export function emitLlvm(
 ): EmitResult {
   const { main, defs, open, typedFoldop, maybeIntArith,
     typedDivmodNegXorval, inferredEntry, lengthSeat, pinLengthSeat,
-    nameSeatClaim, seatClaimTransport, productClaim } =
+    nameSeatClaim, seatClaimTransport, productClaim,
+    consClaim } =
     annotateProgram(prog, pins);
   const codeIds = new Map<string, number>();
   for (const name of defs.keys()) codeIds.set(name, codeIds.size);
@@ -14536,7 +15200,7 @@ export function emitLlvm(
     // distributive rewrite, which this route does not
     // perform).
     inferredEntry, lengthSeat, pinLengthSeat, nameSeatClaim,
-    seatClaimTransport, productClaim,
+    seatClaimTransport, productClaim, consClaim,
   };
 }
 

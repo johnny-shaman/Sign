@@ -2767,12 +2767,14 @@ test("direct: snir-entry-seat-inference declines stay named", () => {
       "42\n42\n"],
     // A vessel candidate at its counted length
     // ([Int ~Int]@=3, 区切り4c) beside an Int row:
-    // unpinned, the known incompatible join declines
-    // to Cell by name; big's own CALL stands typed.
+    // the entry joins as the cons claim
+    // [Int ~[Int ~Int]] (cons-claim), and the ADD
+    // over it declines by name -- arithmetic over a
+    // collapse union has no one seat.
     ["cell-join-cell",
       "inc: x? x + 1\nbig: [1 2 3]\n" +
       "main: say ((inc 41) + (inc big))\n",
-      "", "def inc entry-inference-cell-join", 1, 14, 2,
+      "", "inc: ADD over non-numeric seats", 1, 14, 2,
       "42\n42\n"],
     // Identity stored in a vessel: escape.
     ["escape-vessel",
@@ -2880,19 +2882,21 @@ test("direct: snir-entry-seat-inference guard-clone shapes", () => {
     o.includes("foldop-input-maybe")), fx.open.join("; "));
   assert.equal(entryRun(dir, "fold-maybe", foldProg, foldPins),
     "13\n");
-  // Vessel result: [x 1] at a MaybeInt entry answers a
-  // Cell seat (the element maybe has no vessel seat),
-  // the downstream fold declines to its Cell helper,
-  // and the survival answer 1 stands.
+  // Vessel result: [x 1] at a MaybeInt entry answers
+  // the cons claim [Int ~[Int ~Int]] (cons-claim:
+  // the maybe element drops to the collapsed [1] or
+  // stands in the vessel), the downstream fold over
+  // it is typed, and the survival answer 1 stands.
+  // No typed seat drops, so no guard-clone stands.
   const vessel = entrySrc(
     "f: x? [x 1]\nmain: say ([+] (f (10 / 0)))\n",
     "f 1 == [1 1]\nf 2 == [2 1]\n");
   const vx = emitX64(vessel.prog, vessel.pins);
   assert.deepEqual(vx.inferredEntry, [
-    "f: [MaybeInt] -> [Cell] (call 1, apply 0) " +
+    "f: [MaybeInt] -> [[Int ~[Int ~Int]]] (call 1, apply 0) " +
       "pin-entry-widened pin-out-widened",
   ]);
-  assert.ok(vx.open.some((o) =>
+  assert.ok(!vx.open.some((o) =>
     o.includes("def f entry-guard-clone")), vx.open.join("; "));
   assert.ok(vx.open.some((o) =>
     o.includes("def f pin-entry-widened")), vx.open.join("; "));
@@ -3124,13 +3128,17 @@ test("direct: snir-rowfinish-length-seat fires, values agree", (t) => {
 test("direct: snir-rowfinish-length-seat declines stay named", () => {
   const dir = mkdtempSync(join(tmpdir(), "sign-length-decline-"));
   // Lower bound 1 under a collapsing ROWFINISH: the
-  // element/vessel union has no seat vocabulary, the
-  // result rides Cell by name, the answer still closes.
+  // element/vessel union stands as the cons claim
+  // [Int ~[Int ~Int]] (cons-claim), the fold over it
+  // is typed, and the answer closes.
   const union = entrySrc(
     "f: x? [x 1]\nmain: say ([+] (f (10 / 0)))\n",
     "f 1 == [1 1]\nf 2 == [2 1]\n");
   const ux = emitX64(union.prog, union.pins);
-  assert.ok(ux.open.some((o) =>
+  assert.ok(ux.consClaim.includes(
+    "f: ROWFINISH [Int ~Int]@>=1 -> [Int ~[Int ~Int]]"),
+    ux.consClaim.join("; "));
+  assert.ok(!ux.open.some((o) =>
     o.includes("rowfinish-collapse-union")), ux.open.join("; "));
   assert.equal(entryRun(dir, "union", union.prog, union.pins),
     "1\n1\n");
@@ -3160,14 +3168,16 @@ test("direct: snir-rowfinish-length-seat declines stay named", () => {
        maybeLit(0), ["SLICE"], ["PRESENT"], ...maybePrint],
       "slice-length-seat", "1\n"],
     // A lower-bound-1 rest at position 0: single
-    // element or vessel, the union declines by name.
+    // element or vessel stands as the cons claim
+    // (cons-claim), so no rest decline stands; the
+    // only open is the hand program's uncalled f.
     ["rest-union",
       [["NIL"], maybeLit(1), ["ROWSTEP", 1], maybeLit(10),
        maybeLit(0), ["DIV"], ["ROWSTEP", 1], maybeLit(2),
        ["ROWSTEP", 1], ["ROWFINISH", 1], ["TAIL"],
        ["REST", 0],
        ["PRESENT"], ...maybePrint],
-      "rest-collapse-union", "1\n"],
+      "def f entry-inference-no-site", "1\n"],
     ["boundary-fn",
       [["CLOSURE", "f:0"], ["BOUNDARY"], ["PRESENT"],
        ...maybePrint],
@@ -3889,12 +3899,15 @@ test("direct: product-claim-vocab declines stay named", () => {
       "main: say (f [(10 / 0), 42])\n", "",
       "product-claim-maybe-factor"],
     // Dynamic position over heterogeneous factors:
-    // no one seat states what it lands on.
+    // the factor join is the cons claim
+    // [Int ~[Int ~Int]] (cons-claim), so the GET
+    // answers its Maybe seat and the ADD over it
+    // declines by name instead.
     ["get-hetero",
       "f: p? (p ' (1 + 0)) + 0\n" +
       "main: say (f [[40 1], 1])\n",
       "f [[40 1], 1] == 41\n",
-      "get-product-claim"],
+      "f: ADD over non-numeric seats"],
   ];
   for (const [tag, sn, st, named] of shapes) {
     const { prog, pins } = entrySrc(sn, st);
@@ -3938,6 +3951,178 @@ test("direct: product-claim-vocab through the --direct driver", (t) => {
   assert.ok(!built.stderr.includes("Cell mouth"),
     built.stderr);
   assert.ok(!built.stderr.includes("PGET of open cell"),
+    built.stderr);
+  const run = spawnSync(progPath, [], { encoding: "utf8" });
+  assert.equal(run.status, 0);
+  assert.equal(run.stdout, "42\n42\n");
+  const aPath = join(dir, "prog-a64");
+  const builtA = spawnSync("node",
+    [driver, "--direct", "--target", "aarch64",
+     join(dir, "main.sn"), "-o", aPath],
+    { encoding: "utf8" });
+  assert.equal(builtA.status, 0, builtA.stderr);
+  assert.ok(!builtA.stderr.includes("aarch64:"),
+    builtA.stderr);
+  const qemu = ["qemu-aarch64", "qemu-aarch64-static"]
+    .find((c) => have(c));
+  if (!qemu) {
+    t.skip("qemu-aarch64 not available; assembled only");
+    return;
+  }
+  const runA = spawnSync(qemu, [aPath], { encoding: "utf8" });
+  assert.equal(runA.status, 0);
+  assert.equal(runA.stdout, "42\n42\n");
+});
+
+// cons-claim: `[A ~B]`, a head factor seat beside a
+// tail vessel claim -- the length-1 collapse union
+// ([x] standing as x, or the vessel [x ...tail]).
+// A cons candidate [head, tail] meeting a vessel
+// pin, and a scalar head meeting a vessel factor,
+// join here instead of widening the entry to Cell
+// (the tools/phaseio retreat product-claim-vocab
+// recorded). Position 0 projects the head present
+// under both readings, HEAD/TAIL keep the Maybe
+// seat, a fold over Int elements answers present
+// Int, and == closes its result seat. Declines
+// stay named where no one seat is determined: a
+// heterogeneous dynamic GET, a slice over a cons
+// claim, a scalar tail in pin vocabulary.
+test("direct: cons-claim fires, values agree", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "sign-consclaim-"));
+  const shapes: [string, string, string, string[],
+    number, number, number, string][] = [
+    // Product candidate [x, y] into a vessel-pin
+    // mouth: the entry joins as a sequence claim of
+    // cons elements, the pattern factors fold typed.
+    ["prod-into-vessel",
+      "f: [[~h] [~t] ~tl]? ([+] h) + ([+] t)\n" +
+      "g: x y? f [x, y]\nmain: say (g [40] [2])\n",
+      "f [[40] [2]] == 42\nf [[1] [2 3]] == 6\n" +
+      "g [40] [2] == 42\n",
+      ["f: REST [Int ~[Int ~Int]] -> [Int ~[Int ~Int]]",
+       "f: REST [Int ~[Int ~Int]] -> [Int ~[Int ~Int]]",
+       "f: APPLY fold [Int ~[Int ~Int]] -> Int",
+       "f: APPLY fold [Int ~[Int ~Int]] -> Int",
+       "capture$fold0: FOLDOP [Int ~[Int ~Int]] -> Int"],
+      6, 13, 0, "42\n42\n"],
+    // Scalar candidate into a vessel pin: the entry
+    // is the cons claim itself, the fold present Int
+    // under both readings (collapsed head or vessel).
+    ["scalar-into-vessel",
+      "f: [~xs]? [+] xs\ng: x? f x\nmain: say (g 42)\n",
+      "f [40 2] == 42\nf [1 2] == 3\ng 42 == 42\n",
+      ["f: REST [Int ~[Int ~Int]] -> [Int ~[Int ~Int]]",
+       "f: APPLY fold [Int ~[Int ~Int]] -> Int",
+       "capture$fold0: FOLDOP [Int ~[Int ~Int]] -> Int"],
+      3, 8, 0, "42\n42\n"],
+    // Cons cell pin: the head factor joins scalar
+    // and vessel readings as a cons element claim.
+    ["conscell-pin",
+      "headC: [[~h] [~t] ~tl]? h\n" +
+      "main: say ([+] (headC [[40] [2]]))\n",
+      "headC [[40] [2]] == [40]\n" +
+      "headC [[1 2] [3]] == [1 2]\n",
+      ["headC: REST [Int ~[Int ~Int]] -> " +
+       "[Int ~[Int ~Int]]",
+       "headC: REST [Int ~[Int ~Int]] -> " +
+       "[Int ~[Int ~Int]]",
+       "main: APPLY fold [Int ~[Int ~Int]] -> Int",
+       "capture$fold0: FOLDOP [Int ~[Int ~Int]] -> Int"],
+      3, 15, 0, "40\n40\n"],
+  ];
+  for (const [tag, sn, st, claim, typed, cell,
+    refusals, want] of shapes) {
+    const { prog, pins } = entrySrc(sn, st);
+    const x = emitX64(prog, pins);
+    const a = emitAarch64(prog, pins);
+    assert.deepEqual(x.consClaim, claim, tag);
+    assert.deepEqual(a.consClaim, claim, tag);
+    assert.deepEqual(emitLlvm(prog, pins).consClaim,
+      claim, tag);
+    assert.equal(x.typedWords, typed, `${tag} typed`);
+    assert.equal(x.cellWords, cell, `${tag} cell`);
+    assert.equal(a64Refusals(prog, pins), refusals, tag);
+    assert.ok(!x.open.some((o) =>
+      o.includes("entry-inference-cell-join")), tag);
+    assert.equal(entryRun(dir, tag, prog, pins), want, tag);
+    const aPath = join(dir, `${tag}-a64`);
+    writeFileSync(aPath, assembleElfAarch64(a.text));
+    chmodSync(aPath, 0o755);
+    const qemu = ["qemu-aarch64", "qemu-aarch64-static"]
+      .find((c) => have(c));
+    if (!qemu) {
+      t.skip("qemu-aarch64 not available; assembled only");
+      return;
+    }
+    const runA = spawnSync(qemu, [aPath], { encoding: "utf8" });
+    assert.equal(runA.status, 0, `${tag} a64 exit`);
+    assert.equal(runA.stdout, want, `${tag} a64`);
+  }
+  // == over a cons claim: the structural-agreement
+  // kernel's result seat closes Int, the witness
+  // branch stands typed, and the scalar candidate
+  // answers the mismatch witness (2), not a guess.
+  const deq = entrySrc(
+    "f: [~xs]? ((xs == [40 2]) ' 0) + 2\n" +
+    "g: x? f x\nmain: say (g 40)\n",
+    "f [40 2] == 42\nf [1 2] == 2\ng 40 == 2\n");
+  const dx = emitX64(deq.prog, deq.pins);
+  assert.ok(dx.consClaim.includes(
+    "f: DEQ [Int ~[Int ~Int]] == [Int ~Int]@=2"));
+  assert.ok(!dx.open.some((o) =>
+    o.includes("DEQ consumes open cell")));
+  assert.equal(entryRun(dir, "deq-cons", deq.prog,
+    deq.pins), "2\n2\n");
+  assert.equal(a64Refusals(deq.prog, deq.pins), 1);
+});
+
+test("direct: cons-claim declines stay named", () => {
+  const pinOf = (seat: string) => snirPinsFromSt([{
+    name: "f", seat, mouths: [], arity: 1, tests: [],
+    covered: true, branchesClosed: true,
+    conflicted: false, failingTest: false,
+    asserted: true, openReasons: [], sourceHash: "x",
+  }]);
+  // A cons claim stated in pin vocabulary reads as
+  // the claim seat; a scalar tail is outside the
+  // vocabulary and declines to the Cell mouth.
+  const cons = pinOf("[Int ~[Int ~Int]] -> Int");
+  assert.deepEqual(cons.pins.get("f")?.in,
+    ["[Int ~[Int ~Int]]"]);
+  assert.deepEqual(cons.open, []);
+  const scalarTail = pinOf("[Int ~Float] -> Int");
+  assert.deepEqual(scalarTail.pins.get("f")?.in, ["Cell"]);
+  assert.ok(scalarTail.open.some((o) =>
+    o.includes("Cell mouth")));
+  // Dynamic position over a heterogeneous cons
+  // claim (Char head, Int tail): no one element
+  // seat, named decline, Cell result stands.
+  const hetero = entrySrc(
+    "f: p? (p ' (1 + 0)) + 0\nmain: say (f [\\a 2])\n");
+  const heteroPins = pinOf("[Char ~[Int ~Int]] -> Int").pins;
+  const hx = emitX64(hetero.prog, heteroPins);
+  assert.ok(hx.open.some((o) =>
+    o.includes("get-cons-claim")),
+    hx.open.join("; "));
+});
+
+test("direct: cons-claim through the --direct driver", (t) => {
+  const root = fileURLToPath(new URL("../../", import.meta.url));
+  const driver = join(root, "bin", "sign.mjs");
+  const dir = mkdtempSync(join(tmpdir(), "sign-consclaim-driver-"));
+  writeFileSync(join(dir, "main.sn"),
+    "io@~\nf: [[~h] [~t] ~tl]? ([+] h) + ([+] t)\n" +
+    "g: x y? f [x, y]\nmain: say (g [40] [2])\n");
+  writeFileSync(join(dir, "main.st"),
+    "f [[40] [2]] == 42\nf [[1] [2 3]] == 6\n" +
+    "g [40] [2] == 42\n");
+  const progPath = join(dir, "prog");
+  const built = spawnSync("node",
+    [driver, "--direct", join(dir, "main.sn"), "-o", progPath],
+    { encoding: "utf8" });
+  assert.equal(built.status, 0, built.stderr);
+  assert.ok(!built.stderr.includes("cell-join"),
     built.stderr);
   const run = spawnSync(progPath, [], { encoding: "utf8" });
   assert.equal(run.status, 0);
