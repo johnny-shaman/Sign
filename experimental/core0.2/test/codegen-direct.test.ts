@@ -4298,3 +4298,187 @@ test("direct: cons-claim through the --direct driver", (t) => {
   assert.equal(runA.status, 0);
   assert.equal(runA.stdout, "42\n42\n");
 });
+
+test("direct: escape-claim row head fires, values agree", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "sign-escapeclaim-"));
+  // Source shape: a !_ argument leaves the partial
+  // application standing, the row head stores it, and
+  // the next row item fulfills the mouth the claim
+  // states. Defining is cloning: the row head is the
+  // snapshot, the item stands at its mouth position.
+  const src = entrySrc(
+    "add2: x y? x + y\nmain: say (add2 40 !_ 2)\n");
+  const sx = emitX64(src.prog, src.pins);
+  assert.deepEqual(sx.escapeClaim, [
+    "main: ROWSTEP Fn:add2<Int> row-head",
+    "main: ROWSTEP add2 fulfill [Int, Int]",
+  ]);
+  assert.deepEqual(emitAarch64(src.prog, src.pins)
+    .escapeClaim, sx.escapeClaim);
+  assert.deepEqual(emitLlvm(src.prog, src.pins)
+    .escapeClaim, sx.escapeClaim);
+  assert.ok(!sx.open.some((o) =>
+    o.includes("add2") && o.includes("escape")));
+  assert.equal(entryRun(dir, "row-void-src", src.prog,
+    src.pins), "42\n42\n");
+  // Hand-built row: head, !_ item (claim stands),
+  // fulfill item, collapse.
+  const prog: ForthProgram = {
+    defs: new Map([
+      ["add2", [["PICK", 1], ["PICK", 1], ["ADD"],
+        ["SLIDE", 2], ["RET"]]],
+    ]),
+    fns: new Map([["add2",
+      { arity: 2, captures: 0, kind: "plain" }]]),
+    words: [
+      ["NIL"], ["CLOSURE", "add2:0"], ["LIT", 40],
+      ["APPLY", 0], ["ROWSTEP", 0],
+      ["VOID"], ["ROWSTEP", 0],
+      ["LIT", 2], ["ROWSTEP", 0],
+      ["ROWFINISH", 0], ["EMIT"], ["DROP"],
+      ["LIT", 0], ["HALT"],
+    ],
+  };
+  const x = emitX64(prog, new Map());
+  assert.deepEqual(x.escapeClaim, [
+    "main: ROWSTEP Fn:add2<Int> row-head",
+    "main: ROWSTEP add2 void-item, claim stands",
+    "main: ROWSTEP add2 fulfill [Int, Int]",
+  ]);
+  assert.ok(x.inferredEntry.some((o) =>
+    o.startsWith("add2: [Int, Int] -> [Int]")));
+  assert.equal(x.typedWords, 2);
+  assert.equal(a64Refusals(prog, new Map()), 0);
+  assert.equal(entryRun(dir, "row-hand", prog,
+    new Map()), "42\n");
+  const a = emitAarch64(prog, new Map());
+  const aPath = join(dir, "row-hand-a64");
+  writeFileSync(aPath, assembleElfAarch64(a.text));
+  chmodSync(aPath, 0o755);
+  const qemu = ["qemu-aarch64", "qemu-aarch64-static"]
+    .find((c) => have(c));
+  if (!qemu) {
+    t.skip("qemu-aarch64 not available; assembled only");
+    return;
+  }
+  const runA = spawnSync(qemu, [aPath], { encoding: "utf8" });
+  assert.equal(runA.status, 0);
+  assert.equal(runA.stdout, "42\n");
+});
+
+test("direct: escape-claim declines stay named", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sign-escapeclaim-"));
+  // Stored claim returned at the frame edge: the
+  // ROWFINISH collapse answers the identity, the RET
+  // is an escape, entry rides Cell, answer closes
+  // under both a present Int and a Char (survival).
+  const mk: ForthProgram = {
+    defs: new Map([
+      ["inc", [["PICK", 0], ["LIT", 1], ["ADD"],
+        ["SLIDE", 1], ["RET"]]],
+      ["mk", [["NIL"], ["CLOSURE", "inc:0"],
+        ["ROWSTEP", 0], ["ROWFINISH", 0], ["RET"]]],
+    ]),
+    fns: new Map([
+      ["inc", { arity: 1, captures: 0, kind: "plain" }],
+      ["mk", { arity: 0, captures: 0, kind: "plain" }],
+    ]),
+    words: [["CALL", "mk"], ["LIT", 41], ["APPLY", 0],
+      ["EMIT"], ["DROP"], ["LIT", 0], ["HALT"]],
+  };
+  const mx = emitX64(mk, new Map());
+  assert.ok(mx.escapeClaim.includes(
+    "mk: ROWSTEP Fn:inc row-head"));
+  assert.ok(mx.open.some((o) =>
+    o.includes("def inc entry-inference-escape")));
+  assert.equal(entryRun(dir, "mk-int", mk, new Map()),
+    "42\n");
+  const mkStr: ForthProgram = {
+    defs: mk.defs,
+    ...(mk.fns ? { fns: mk.fns } : {}),
+    words: [["CALL", "mk"], ["CLIT", 97], ["APPLY", 0],
+      ["EMIT"], ["DROP"], ["LIT", 0], ["HALT"]],
+  };
+  assert.equal(entryRun(dir, "mk-char", mkStr,
+    new Map()), "b\n");
+  // Identity stored into a non-empty row: no unique
+  // mouth position stands, escape-claim-row decline.
+  const nonempty: ForthProgram = {
+    defs: mk.defs,
+    ...(mk.fns ? { fns: mk.fns } : {}),
+    words: [
+      ["NIL"], ["LIT", 9], ["ROWSTEP", 1],
+      ["CLOSURE", "inc:0"], ["ROWSTEP", 1],
+      ["LIT", 41], ["ROWSTEP", 1], ["ROWFINISH", 1],
+      ["DROP"], ["LIT", 0], ["HALT"],
+    ],
+  };
+  const nx = emitX64(nonempty, new Map());
+  assert.ok(nx.open.some((o) =>
+    o.includes("escape-claim-row")), nx.open.join("; "));
+  assert.ok(nx.open.some((o) =>
+    o.includes("def inc entry-inference-escape")));
+  // Maybe item before the last mouth: the bound
+  // count is undecided, partial-apply decline, and
+  // the answer still closes (the !_ item binds
+  // nothing, the following items bind and fulfill).
+  const maybeBind: ForthProgram = {
+    defs: new Map([
+      ["add3", [["PICK", 2], ["PICK", 2], ["ADD"],
+        ["PICK", 1], ["ADD"], ["SLIDE", 3], ["RET"]]],
+    ]),
+    fns: new Map([["add3",
+      { arity: 3, captures: 0, kind: "plain" }]]),
+    words: [
+      ["NIL"], ["CLOSURE", "add3:0"], ["LIT", 40],
+      ["APPLY", 0], ["ROWSTEP", 0],
+      ["LIT", 10], ["LIT", 0], ["DIV"], ["ROWSTEP", 0],
+      ["LIT", 1], ["ROWSTEP", 0],
+      ["LIT", 1], ["ROWSTEP", 0],
+      ["ROWFINISH", 0], ["EMIT"], ["DROP"],
+      ["LIT", 0], ["HALT"],
+    ],
+  };
+  const bx = emitX64(maybeBind, new Map());
+  assert.ok(bx.open.some((o) =>
+    o.includes("entry-inference-partial-apply")),
+    bx.open.join("; "));
+  assert.equal(entryRun(dir, "maybe-bind", maybeBind,
+    new Map()), "42\n");
+});
+
+test("direct: escape-claim through the --direct driver", (t) => {
+  const root = fileURLToPath(new URL("../../", import.meta.url));
+  const driver = join(root, "bin", "sign.mjs");
+  const dir = mkdtempSync(join(tmpdir(), "sign-escapeclaim-driver-"));
+  writeFileSync(join(dir, "main.sn"),
+    "io@~\nadd2: x y? x + y\nmain: say (add2 40 !_ 2)\n");
+  writeFileSync(join(dir, "main.st"), "");
+  const progPath = join(dir, "prog");
+  const built = spawnSync("node",
+    [driver, "--direct", join(dir, "main.sn"), "-o", progPath],
+    { encoding: "utf8" });
+  assert.equal(built.status, 0, built.stderr);
+  assert.ok(!built.stderr.includes("escape"),
+    built.stderr);
+  const run = spawnSync(progPath, [], { encoding: "utf8" });
+  assert.equal(run.status, 0);
+  assert.equal(run.stdout, "42\n42\n");
+  const aPath = join(dir, "prog-a64");
+  const builtA = spawnSync("node",
+    [driver, "--direct", "--target", "aarch64",
+     join(dir, "main.sn"), "-o", aPath],
+    { encoding: "utf8" });
+  assert.equal(builtA.status, 0, builtA.stderr);
+  assert.ok(!builtA.stderr.includes("aarch64:"),
+    builtA.stderr);
+  const qemu = ["qemu-aarch64", "qemu-aarch64-static"]
+    .find((c) => have(c));
+  if (!qemu) {
+    t.skip("qemu-aarch64 not available; assembled only");
+    return;
+  }
+  const runA = spawnSync(qemu, [aPath], { encoding: "utf8" });
+  assert.equal(runA.status, 0);
+  assert.equal(runA.stdout, "42\n42\n");
+});

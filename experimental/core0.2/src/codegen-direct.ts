@@ -479,6 +479,36 @@ export interface EmitResult {
    *  over a cons claim (slice-cons-claim), a row
    *  accumulator at a cons seat (rowstep-cons-acc). */
   consClaim: string[];
+  /** escape-claim firing record: sites where a seat
+   *  claim was preserved at the place a definition's
+   *  identity escapes to -- a partial application
+   *  stored as the head of a row accumulator
+   *  (`where: ROWSTEP Fn:name<bound> row-head`), the
+   *  next row items feeding its mouths bind by bind
+   *  until the fulfill row joins the entry seat in
+   *  that step (`where: ROWSTEP name bind [...]` /
+   *  `fulfill [...]`), and a ROWFINISH collapse
+   *  answering the claim itself. Defining is cloning:
+   *  the row head is the definition moment where the
+   *  bound claim is fixed as a snapshot, and the
+   *  items that follow stand at the mouth positions
+   *  the claim states, so the claim travels through
+   *  the storage instead of the identity escaping
+   *  unseen. It stands only where the seat kind is
+   *  determined uniquely: an exact-1 row whose sole
+   *  element is the identity claim of an eligible
+   *  definition with a mouth still open. Every other
+   *  consumption of a claim carrying an identity --
+   *  stored elsewhere, captured, returned, widened
+   *  away, projected at a seat that drops it --
+   *  records the escape as before
+   *  (entry-inference-escape / pin-entry-escape),
+   *  and a row shape this reading cannot state
+   *  declines as escape-claim-row in open. The seat
+   *  annotation is common to all three routes; the
+   *  selfhost codegen.sn parity is
+   *  escape-claim-selfhost-parity, named open. */
+  escapeClaim: string[];
 }
 
 /** Target lowering rows for the canonical SNIR word set
@@ -869,6 +899,17 @@ const parseFnClaim = (s: SeatX): FnClaim | undefined => {
 const fnClaimSeat = (name: string, bound: SeatX[]): SeatX =>
   (bound.length === 0 ? `Fn:${name}`
     : `Fn:${name}<${bound.join(";")}>`) as SeatX;
+// Identities a seat claim carries (escape-claim): the
+// identity itself and any identity nested in its
+// bound row, a sequence element, product factors, a
+// cons head/tail, or struct claim fields. A claim
+// consumed at a seat that does not preserve the
+// identity is an escape for that definition exactly
+// as consuming the bare identity is: the closure can
+// still be applied downstream at seats no candidate
+// names. Defined after the claim parsers below;
+// seatIdentities is the one reader.
+const capEscapeLog: string[] = [];
 // Length seats (区切り4c): a vessel base with an exact
 // length (`@=n`) or a lower bound (`@>=n`), present or
 // Maybe. The plain vessel seat is the same reading at
@@ -974,6 +1015,14 @@ const claimablePresent = (s: SeatX): boolean => {
 const claimablePresentRaw = (s: SeatX): boolean => {
   if (s === "Int" || s === "Float" || s === "Char" ||
       s === "Struct" || s === "Range") return true;
+  // An identity claim (escape-claim) is a present
+  // claim seat: a row/product/cons claim may carry
+  // it as an element/factor/head, the snapshot the
+  // definition moment fixed. Consuming such a claim
+  // at a seat that drops the identity records the
+  // escape (see noteEscapeSeat); the claim itself
+  // states the name and bound row uniquely.
+  if (identityName(s) !== undefined) return true;
   if (parseVessel(s) || parseStructClaim(s)) return true;
   const p = parseProductClaim(s);
   if (p) return !p.maybe;
@@ -1040,6 +1089,12 @@ const productSeat = (
   factors: SeatX[], maybe = false,
 ): SeatX => {
   const body = `[${factors.join(" ")}]`;
+  if (body.length > 256) {
+    for (const f of factors) {
+      capEscapeLog.push(...seatIdentities(f));
+    }
+    return "Cell";
+  }
   return (maybe ? `Maybe<${body}>` : body) as SeatX;
 };
 const seqClaimSeat = (
@@ -1061,6 +1116,10 @@ const seqClaimSeat = (
   const body = `[${elem} ~${elem}]` +
     (exact !== undefined ? `@=${exact}`
       : min >= 1 ? `@>=${min}` : "");
+  if (body.length > 256) {
+    capEscapeLog.push(...seatIdentities(elem));
+    return "Cell";
+  }
   return (maybe ? `Maybe<${body}>` : body) as SeatX;
 };
 // Cons claim (cons-claim): `[A ~B]`, head factor
@@ -1115,6 +1174,11 @@ const consSeat = (
   head: SeatX, tail: SeatX, maybe = false,
 ): SeatX => {
   const body = `[${head} ~${tail}]`;
+  if (body.length > 256) {
+    capEscapeLog.push(
+      ...seatIdentities(head), ...seatIdentities(tail));
+    return "Cell";
+  }
   return (maybe ? `Maybe<${body}>` : body) as SeatX;
 };
 // The element seat a tail vessel claim states: a
@@ -1266,6 +1330,27 @@ const isClaimSeat = (s: SeatX): boolean =>
   parseProductClaim(s) !== undefined ||
   parseSeqClaim(s) !== undefined ||
   parseConsClaim(s) !== undefined;
+const seatIdentities = (s: SeatX): string[] => {
+  const out: string[] = [];
+  const walk = (x: SeatX): void => {
+    const fn = parseFnClaim(x);
+    if (fn) {
+      out.push(fn.name);
+      fn.bound.forEach(walk);
+      return;
+    }
+    const q = parseSeqClaim(x);
+    if (q) { walk(q.elem); return; }
+    const p = parseProductClaim(x);
+    if (p) { p.factors.forEach(walk); return; }
+    const c = parseConsClaim(x);
+    if (c) { walk(c.head); walk(c.tail); return; }
+    const st = parseStructClaim(x);
+    if (st) { for (const f of st.fields.values()) walk(f); }
+  };
+  walk(s);
+  return out;
+};
 const baseSeat = (s: SeatX): SeatX => {
   if (identityName(s) !== undefined) return "Fn";
   if (parseStructClaim(s)) return "Struct";
@@ -1381,7 +1466,11 @@ const elemJoinCap = (s: SeatX): SeatX => {
   // vocabulary -- past the bound the element seat
   // declines to Cell, named at the join site,
   // rather than stating a recursive claim unsoundly.
-  return joined.length > 160 ? "Cell" : joined;
+  if (joined.length > 160) {
+    capEscapeLog.push(...seatIdentities(joined));
+    return "Cell";
+  }
+  return joined;
 };
 const tailElemCap = (tail: SeatX): SeatX => {
   const vc = vesselClaimOf(tail);
@@ -1390,6 +1479,15 @@ const tailElemCap = (tail: SeatX): SeatX => {
 };
 const capSeat = (s: SeatX, depth: number): SeatX => {
   if (s.length <= 160) return s;
+  const capped = capSeatRaw(s, depth);
+  for (const name of seatIdentities(s)) {
+    if (!seatIdentities(capped).includes(name)) {
+      capEscapeLog.push(name);
+    }
+  }
+  return capped;
+};
+const capSeatRaw = (s: SeatX, depth: number): SeatX => {
   const parsed = capParts(s);
   if (!parsed) {
     const claim = parseStructClaim(s);
@@ -1447,7 +1545,16 @@ const widenSeat = (a: SeatX, b: SeatX): SeatX => {
   const key = `${a}\0${b}`;
   const hit = widenCache.get(key);
   if (hit !== undefined) return hit;
-  const result = widenSeatRaw(a, b);
+  // Claim spelling cap at the join itself
+  // (escape-claim): a recursive row-head claim
+  // nests one seq/Fn claim per pass and the join
+  // spelling doubles where the entry accumulation
+  // cap never reads it (snapshot/RET/candidate
+  // joins). Past the bound the claim widens to its
+  // depth-2 reading, identities the cap drops
+  // recorded as escapes, never a guessed seat.
+  const raw = widenSeatRaw(a, b);
+  const result = raw.length > 256 ? capSeat(raw, 2) : raw;
   widenCache.set(key, result);
   return result;
 };
@@ -1746,6 +1853,7 @@ interface SeatWiring {
   seatClaimTransport: string[];
   productClaim: string[];
   consClaim: string[];
+  escapeClaim: string[];
 }
 const freshWiring = (): SeatWiring => ({
   candidates: new Map(), callCandidates: new Map(),
@@ -1755,7 +1863,7 @@ const freshWiring = (): SeatWiring => ({
   typedFoldop: [], maybeIntArith: [],
   typedDivmodNegXorval: [], distributiveFactor: [],
   lengthSeat: [], nameSeatClaim: [], seatClaimTransport: [],
-  productClaim: [], consClaim: [],
+  productClaim: [], consClaim: [], escapeClaim: [],
 });
 
 // The effective entry/out seats of one definition at
@@ -1871,9 +1979,14 @@ function annotate(
   // 3a, general definitions since 区切り4e): the closure
   // can still be applied downstream, but no candidate
   // site will name the seat it is fed there.
-  const noteEscapeSeat = (s: SeatX): void => {
-    const name = identityName(s);
-    if (name !== undefined) wiring.escapes.add(name);
+  const noteEscapeSeat = (
+    s: SeatX, preserved?: SeatX,
+  ): void => {
+    const kept = preserved !== undefined
+      ? seatIdentities(preserved) : [];
+    for (const name of seatIdentities(s)) {
+      if (!kept.includes(name)) wiring.escapes.add(name);
+    }
   };
   // A join that loses an identity is an escape, as above.
   const widen = (a: SeatX, b: SeatX): SeatX => {
@@ -1891,8 +2004,8 @@ function annotate(
       return "Bottom";
     }
     const joined = widenSeat(a, b);
-    if (joined !== a) noteEscapeSeat(a);
-    if (joined !== b) noteEscapeSeat(b);
+    if (joined !== a) noteEscapeSeat(a, joined);
+    if (joined !== b) noteEscapeSeat(b, joined);
     const ca = parseStructClaim(a);
     const cb = parseStructClaim(b);
     if (ca && cb && nameCtx) {
@@ -2031,7 +2144,7 @@ function annotate(
         // the fallthrough seats in this simulation; a
         // synthetic identity among them can still be
         // applied downstream at a seat never recorded.
-        stack.forEach(noteEscapeSeat);
+        stack.forEach((s2) => noteEscapeSeat(s2));
       }
       const provSnap = provSnapshots.get(i) ?? [];
       prov = reachable && stack.length === snap.length
@@ -2079,13 +2192,25 @@ function annotate(
     // records its own candidate/escape reading).
     const pop = (
       allowIdentity = false, bottomExempt = allowIdentity,
+      preserveEmbedded = allowIdentity,
     ): SeatX => {
       const s = stack.pop() ?? "Cell";
       poppedCount++;
       if (s === "Bottom" && !bottomExempt) {
         bottomConsumed = true;
       }
+      // A bare identity escapes unless the word only
+      // transports or reads it; an identity carried
+      // inside a claim seat escapes unless the word
+      // preserves the claim (ROWSTEP/ROWFINISH read
+      // it and record the escape themselves where
+      // they decline). Transport/read words preserve
+      // the seat itself, claim and all.
       if (!allowIdentity) noteEscapeSeat(s);
+      else if (!preserveEmbedded &&
+          identityName(s) === undefined) {
+        noteEscapeSeat(s);
+      }
       return s;
     };
     const spliceItems = (
@@ -2096,7 +2221,7 @@ function annotate(
       if (!bottomExempt && items.includes("Bottom")) {
         bottomConsumed = true;
       }
-      items.forEach(noteEscapeSeat);
+      items.forEach((s) => noteEscapeSeat(s));
       return items;
     };
     if (op === "LIT") stack.push("Int");
@@ -3194,7 +3319,7 @@ function annotate(
       stack.push(`Fn:${text.slice(0, cut)}`); mode = "cell";
     } else if (op === "APPLY" || op === "MAPAPPLY") {
       const argSeat = pop();
-      const fnSeat = pop(true, false);
+      const fnSeat = pop(true, false, false);
       if (fnSeat === "Cell") {
         open.push(`${where}: ${op} of open cell`);
       } else if (baseSeat(fnSeat) !== "Fn" &&
@@ -3545,6 +3670,131 @@ function annotate(
         open.push(`${where}: PFCMP consumes open cell (${l}, ${r})`);
       }
       stack.push("Cell"); mode = "cell";
+    } else if (op === "ROWSTEP" &&
+        (() => {
+          // escape-claim: a partial application stored
+          // as the head of an empty row accumulator, or
+          // a row whose sole element is that claim fed
+          // the next item at its open mouth. Defining
+          // is cloning: the row head fixes the bound
+          // claim as a snapshot, and the items that
+          // follow stand at the mouth positions the
+          // claim states ([x y ~zs] read by position),
+          // so bind/fulfill close exactly as at an
+          // APPLY head and the identity does not
+          // escape unseen. Only the shape whose seat
+          // kind is unique stands: exact-1 row, sole
+          // element the identity claim of an eligible
+          // definition with a mouth open, no spread
+          // bit on the stored head. Every other row
+          // shape falls through to the row reading
+          // below, which records the escape.
+          const packed0 = arg as number;
+          const itemSeat = stack[stack.length - 1] ?? "Cell";
+          const accSeat = stack[stack.length - 2] ?? "Cell";
+          const accClaim = parseSeqClaim(accSeat);
+          const headClaim = accClaim && !accClaim.maybe &&
+              accClaim.exact === 1
+            ? parseFnClaim(accClaim.elem) : undefined;
+          const itemClaim = parseFnClaim(itemSeat);
+          const accEmpty = (() => {
+            const vc = vesselClaimOf(accSeat);
+            return vc !== undefined && !vc.maybe &&
+              vc.exact === 0;
+          })();
+          return (headClaim !== undefined &&
+              (ctx.get(headClaim.name)?.eligible ?? false) &&
+              headClaim.bound.length <
+                (ctx.get(headClaim.name)?.mouths ?? 0)) ||
+            (itemClaim !== undefined && accEmpty &&
+              (packed0 & 4) === 0 &&
+              (ctx.get(itemClaim.name)?.eligible ?? false) &&
+              itemClaim.bound.length <
+                (ctx.get(itemClaim.name)?.mouths ?? 0));
+        })()) {
+      const item = pop(true, false, true);
+      const acc = pop(true, false, true);
+      mode = "cell";
+      const accClaim = parseSeqClaim(acc);
+      const headClaim = accClaim && !accClaim.maybe &&
+          accClaim.exact === 1
+        ? parseFnClaim(accClaim.elem) : undefined;
+      if (headClaim === undefined) {
+        // Row head: the snapshot stands as the sole
+        // element claim of an exact-1 row.
+        stack.push(seqClaimSeat(item, 1, 1));
+        wiring.escapeClaim.push(
+          `${where}: ROWSTEP ${item} row-head`);
+      } else {
+        const headSeat = ctx.get(headClaim.name) as DefSeat;
+        const bound = headClaim.bound;
+        if (item === "Void") {
+          // A !_ item binds nothing at the open mouth;
+          // the partial application stands in the row.
+          stack.push(acc);
+          wiring.escapeClaim.push(
+            `${where}: ROWSTEP ${headClaim.name} ` +
+            `void-item, claim stands`);
+        } else if (bound.length + 1 < headSeat.mouths) {
+          if (isMaybe(item)) {
+            // The bound count itself is undecided, as
+            // at an APPLY bind: partial-apply decline.
+            wiring.partialApply.add(headClaim.name);
+            noteEscapeSeat(acc);
+            noteEscapeSeat(item);
+            stack.push("Cell");
+          } else {
+            const next = [...bound, item];
+            stack.push(seqClaimSeat(
+              fnClaimSeat(headClaim.name, next), 1, 1));
+            wiring.escapeClaim.push(
+              `${where}: ROWSTEP ${headClaim.name} bind ` +
+              `[${next.join(", ")}] ` +
+              `(${next.length}/${headSeat.mouths})`);
+          }
+        } else {
+          const contribution = isMaybe(item)
+            ? presentPartSeat(item) : item;
+          const row = [...bound, contribution];
+          const list =
+            wiring.applyCandidates.get(headClaim.name) ?? [];
+          list.push(row);
+          wiring.applyCandidates.set(headClaim.name, list);
+          wiring.applySites.set(headClaim.name,
+            (wiring.applySites.get(headClaim.name) ?? 0) + 1);
+          wiring.escapeClaim.push(
+            `${where}: ROWSTEP ${headClaim.name} fulfill ` +
+            `[${row.join(", ")}]`);
+          const present = !isMaybe(item) &&
+            item !== "Cell" && item !== "Bottom";
+          if (present) {
+            noteSelection("ROWSTEP", headClaim.name, item);
+          }
+          const result = present && headSeat.out.length === 1
+            ? headSeat.out[0] as SeatX : "Cell";
+          // The row after the fulfill holds the answer
+          // alone, or stands empty where the answer is
+          // !_ (the runtime drops a void result from
+          // the row). A present answer seat states the
+          // exact-1 row; a Maybe answer states the
+          // collapse union as a Maybe cons claim
+          // (empty row beside the single element); a
+          // known !_ states the empty row. Cell/Bottom
+          // answers ride Cell/Bottom as before.
+          if (result === "Void") {
+            stack.push(vesselSeat("[Int ~Int]", 0, 0));
+          } else if (claimablePresent(result)) {
+            stack.push(seqClaimSeat(result, 1, 1));
+          } else if (isMaybe(result) &&
+              claimablePresent(presentPartSeat(result))) {
+            const inner = presentPartSeat(result);
+            stack.push(maybeSeat(consSeat(
+              inner, seqClaimSeat(inner, 0, 0))));
+          } else {
+            stack.push(result);
+          }
+        }
+      }
     } else if (op === "ROWSTEP") {
       // The row accumulator counts its length and element
       // seat (区切り4c): a present item appends one, a
@@ -3651,7 +3901,8 @@ function annotate(
         } else if (baseSeat(item) === "Fn" ||
             baseSeat(item) === "Addr" ||
             baseSeat(item) === "Place") {
-          decline = "rowstep-element-seat";
+          decline = identityName(item) !== undefined
+            ? "escape-claim-row" : "rowstep-element-seat";
         } else {
           appended = presentPartSeat(item);
           deltaMin = isMaybe(item) ? 0 : 1;
@@ -3688,6 +3939,45 @@ function annotate(
           }
           stack.push(seat);
         }
+      }
+    } else if (op === "ROWFINISH" &&
+        (() => {
+          const accSeat = stack[stack.length - 1] ?? "Cell";
+          const q = parseSeqClaim(accSeat);
+          if (q && !q.maybe && q.exact === 1 &&
+              identityName(q.elem) !== undefined) {
+            return true;
+          }
+          const c = parseConsClaim(accSeat);
+          return c !== undefined && c.maybe &&
+            parseSeqClaim(c.tail)?.exact === 0;
+        })()) {
+      const acc = pop(true, false, true);
+      mode = "cell";
+      const flag = arg as number;
+      const q = parseSeqClaim(acc);
+      if (q && identityName(q.elem) !== undefined) {
+        // The exact-1 row collapses to the claim
+        // itself (flag 2 keeps the row vessel); the
+        // identity stands downstream as it stood in
+        // the row, no escape.
+        stack.push(flag === 2 ? acc : q.elem);
+        wiring.escapeClaim.push(
+          `${where}: ROWFINISH ${acc} -> ` +
+          `${flag === 2 ? acc : q.elem}`);
+      } else if (flag === 0 || flag === 1) {
+        // The Maybe cons row a ROWSTEP fulfill leaves
+        // (empty beside the single element) collapses
+        // to that same union: !_ or the element.
+        stack.push(acc);
+        wiring.escapeClaim.push(
+          `${where}: ROWFINISH ${acc} -> ${acc}`);
+      } else {
+        noteEscapeSeat(acc);
+        open.push(
+          `${where}: ROWFINISH escape-claim-row ` +
+          `(acc ${acc}, flag ${flag}), Cell result stands`);
+        stack.push("Cell");
       }
     } else if (op === "ROWFINISH") {
       // The collapse reads the counted length (区切り4c):
@@ -4005,7 +4295,7 @@ function annotate(
       // returned (or left for the caller): an escape,
       // its entry seat rides as Cell. A RET also records
       // its top seat for the result join (区切り4e).
-      stack.forEach(noteEscapeSeat);
+      stack.forEach((s2) => noteEscapeSeat(s2));
       if (op === "RET" && retName !== undefined) {
         const list = wiring.retSeats.get(retName) ?? [];
         list.push(stack[stack.length - 1] ?? "Void");
@@ -4651,6 +4941,7 @@ function annotateProgram(
   nameSeatClaim: string[]; seatClaimTransport: string[];
   productClaim: string[];
   consClaim: string[];
+  escapeClaim: string[];
 } {
   const fns = prog.fns ?? new Map<string, FnInfo>();
   const nameCtx = nameSeatCtxOf(prog);
@@ -4754,6 +5045,7 @@ function annotateProgram(
   let wiring: SeatWiring = freshWiring();
   let streams = new Map<string, Word[]>();
   const runPass = (): void => {
+    capEscapeLog.length = 0;
     open = [];
     defs = new Map();
     streams = new Map();
@@ -4813,6 +5105,7 @@ function annotateProgram(
        pass <= (prog.defs.size + 2) * 4; pass++) {
     runPass();
     for (const name of wiring.escapes) stickyEscapes.add(name);
+    for (const name of capEscapeLog) stickyEscapes.add(name);
     for (const name of wiring.partialApply) {
       stickyPartial.add(name);
     }
@@ -5102,6 +5395,7 @@ function annotateProgram(
     wiring.seatClaimTransport.push(...pw.seatClaimTransport);
     wiring.productClaim.push(...pw.productClaim);
     wiring.consClaim.push(...pw.consClaim);
+    wiring.escapeClaim.push(...pw.escapeClaim);
     guardClones.set(name, {
       present, checks, arity: info.arity,
     });
@@ -5267,6 +5561,7 @@ function annotateProgram(
     seatClaimTransport: wiring.seatClaimTransport,
     productClaim: wiring.productClaim,
     consClaim: wiring.consClaim,
+    escapeClaim: wiring.escapeClaim,
     pinLengthSeat: [...prog.defs.keys()].flatMap((name) => {
       const pin = pins.get(name);
       return pin && [...pin.in, ...pin.out].some(
@@ -5368,7 +5663,7 @@ export function emitX64(
     inferredEntry, entryGuardClone, guardClones,
     lengthSeat, pinLengthSeat,
     nameSeatClaim, seatClaimTransport, productClaim,
-    consClaim } =
+    consClaim, escapeClaim } =
     annotateProgram(prog, pins, true);
   // Function table: code id = definition order. A closure
   // cell carries its code id; APPLY dispatches through here.
@@ -5884,7 +6179,7 @@ export function emitX64(
     selfTailJmp, typedFoldop, maybeIntArith,
     typedDivmodNegXorval, distributiveFactor, inferredEntry,
     entryGuardClone, lengthSeat, pinLengthSeat, nameSeatClaim,
-    seatClaimTransport, productClaim, consClaim,
+    seatClaimTransport, productClaim, consClaim, escapeClaim,
   };
 }
 
@@ -10294,7 +10589,7 @@ export function emitAarch64(
     inferredEntry, entryGuardClone, guardClones,
     lengthSeat, pinLengthSeat,
     nameSeatClaim, seatClaimTransport, productClaim,
-    consClaim } =
+    consClaim, escapeClaim } =
     annotateProgram(prog, pins, true);
   // Function table: code id = definition order, the
   // same reading as x64. A closure cell carries its
@@ -15256,7 +15551,7 @@ export function emitAarch64(
     selfTailJmp, typedFoldop, maybeIntArith,
     typedDivmodNegXorval, distributiveFactor, inferredEntry,
     entryGuardClone, lengthSeat, pinLengthSeat, nameSeatClaim,
-    seatClaimTransport, productClaim, consClaim,
+    seatClaimTransport, productClaim, consClaim, escapeClaim,
   };
 }
 
@@ -15273,7 +15568,7 @@ export function emitLlvm(
     typedDivmodNegXorval, inferredEntry, entryGuardClone,
     guardClones, lengthSeat, pinLengthSeat,
     nameSeatClaim, seatClaimTransport, productClaim,
-    consClaim } =
+    consClaim, escapeClaim } =
     annotateProgram(prog, pins);
   const codeIds = new Map<string, number>();
   for (const name of defs.keys()) codeIds.set(name, codeIds.size);
@@ -15542,6 +15837,7 @@ export function emitLlvm(
     // perform).
     inferredEntry, entryGuardClone, lengthSeat, pinLengthSeat,
     nameSeatClaim, seatClaimTransport, productClaim, consClaim,
+    escapeClaim,
   };
 }
 
