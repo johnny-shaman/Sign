@@ -89,7 +89,30 @@ const codeIdOf = (
 // vocabulary, an open record, or a settled entry/out
 // seat -- a seat still Bottom at the fixed point rides
 // as Cell under entry-inference-no-site.
+//
+// Length seats (snir-rowfinish-length-seat, 区切り4c):
+// a vessel seat may carry the length the ROWSTEP chain
+// counted -- `[Int ~Int]@=64` exact, `[Int ~Int]@>=2` a
+// lower bound, and the Maybe forms of both. They are
+// codegen-internal, like Fn:<name> and Bottom: pin
+// vocabulary never carries them (that is 4d), and a join
+// with the plain vessel seat drops the annotation, so
+// a length seat stands under its plain seat and a CALL
+// row carrying one is covered by a plain vessel pin.
+// ROWFINISH reads the length to settle its collapse
+// (0 -> !_, 1 -> the element, 2+ -> the vessel; the
+// keep flag keeps the vessel at 1), BOUNDARY answers
+// the length-4 descriptor vessel, and HEAD/PGET/TAIL/
+// REST/FOLDOP drop the present check exactly where
+// the lower bound carries it.
+export type VesselBase = "[Int ~Int]" | "[Float ~Float]" |
+  "[Char ~Char]" | "[[Int]]" | "Str";
+export type LengthSeat = `${VesselBase}@=${number}` |
+  `${VesselBase}@>=${number}` |
+  `Maybe<${VesselBase}@=${number}>` |
+  `Maybe<${VesselBase}@>=${number}>`;
 export type SeatX = Seat | "[[Int]]" | "Void" | "Bottom" |
+  LengthSeat |
   "MaybeInt" | "MaybeFloat" | "MaybeChar" | "MaybeStr" |
   "MaybeStruct" | "MaybeRange" |
   // Maybe vessel seats carry their element seat
@@ -208,6 +231,20 @@ export interface EmitResult {
    *  parity is entry-inference-selfhost-parity, named
    *  open. */
   inferredEntry: string[];
+  /** snir-rowfinish-length-seat firing record (区切り4c):
+   *  streams (in definition order, then main) whose
+   *  ROWFINISH collapse or BOUNDARY descriptor result
+   *  seat closed by the counted length seat -- the
+   *  vessel result, the single element, the known !_,
+   *  or the length-4 descriptor -- one entry per site.
+   *  A collapse the length cannot settle (lower bound
+   *  1, element/vessel union) declines by name in open
+   *  (rowfinish-collapse-union) and records nothing.
+   *  The seat annotation is common to all three
+   *  routes, so the record stands on LLVM too; the
+   *  selfhost codegen.sn parity is
+   *  length-seat-selfhost-parity, named open. */
+  lengthSeat: string[];
 }
 
 /** Target lowering rows for the canonical SNIR word set
@@ -501,30 +538,128 @@ const BASE_OF: Record<string, SeatX> = {
   MaybeFn: "Fn", MaybeAddr: "Addr",
   MaybePlace: "Place",
 };
-const isMaybe = (s: SeatX): boolean => s in BASE_OF;
+const isMaybe = (s: SeatX): boolean =>
+  s in BASE_OF || s.startsWith("Maybe<");
 const identityName = (s: SeatX): string | undefined =>
   s.startsWith("Fn:") ? s.slice(3) : undefined;
-const baseSeat = (s: SeatX): SeatX =>
-  identityName(s) !== undefined ? "Fn" : (BASE_OF[s] ?? s);
-const maybeSeat = (s: SeatX): SeatX =>
-  s === "Void" || s === "Bottom" || isMaybe(s) ? s
-    : identityName(s) !== undefined ? "MaybeFn"
-    : (MAYBE_OF[s] ?? "Cell");
+// Length seats (区切り4c): a vessel base with an exact
+// length (`@=n`) or a lower bound (`@>=n`), present or
+// Maybe. The plain vessel seat is the same reading at
+// lower bound 0 with no exact length. baseSeat strips
+// the annotation (and the Maybe) to the plain base, so
+// every kind check written before 4c reads a length
+// seat as its vessel kind; the words that spend the
+// length parse it back with parseVessel.
+interface VesselSeat {
+  base: VesselBase;
+  maybe: boolean;
+  min: number;
+  exact?: number;
+}
+const VESSEL_BASES: VesselBase[] = [
+  "[Int ~Int]", "[Float ~Float]", "[Char ~Char]",
+  "[[Int]]", "Str",
+];
+const parseVessel = (s: SeatX): VesselSeat | undefined => {
+  let body: string = s;
+  let maybe = false;
+  if (body.startsWith("Maybe<") && body.endsWith(">")) {
+    maybe = true;
+    body = body.slice(6, -1);
+  }
+  for (const base of VESSEL_BASES) {
+    if (body === base) return { base, maybe, min: 0 };
+    if (body.startsWith(`${base}@=`)) {
+      const n = Number(body.slice(base.length + 2));
+      return { base, maybe, min: n, exact: n };
+    }
+    if (body.startsWith(`${base}@>=`)) {
+      return { base, maybe, min: Number(body.slice(base.length + 3)) };
+    }
+  }
+  return undefined;
+};
+const vesselSeat = (
+  base: VesselBase, min: number, exact?: number,
+  maybe = false,
+): SeatX => {
+  const body = exact !== undefined ? `${base}@=${exact}`
+    : min >= 1 ? `${base}@>=${min}` : base;
+  return (maybe ? `Maybe<${body}>` : body) as SeatX;
+};
+const baseSeat = (s: SeatX): SeatX => {
+  if (identityName(s) !== undefined) return "Fn";
+  const v = parseVessel(s);
+  if (v) return v.base;
+  return BASE_OF[s] ?? s;
+};
+// The present part of a seat, length kept: what an
+// APPLY mouth actually receives when the argument
+// stands (a !_ binds nothing there, 区切り4e).
+const presentPartSeat = (s: SeatX): SeatX => {
+  const v = parseVessel(s);
+  if (v) return vesselSeat(v.base, v.min, v.exact);
+  return baseSeat(s);
+};
+const maybeSeat = (s: SeatX): SeatX => {
+  if (s === "Void" || s === "Bottom" || isMaybe(s)) return s;
+  if (identityName(s) !== undefined) return "MaybeFn";
+  const v = parseVessel(s);
+  if (v) return vesselSeat(v.base, v.min, v.exact, true);
+  return MAYBE_OF[s] ?? "Cell";
+};
 // Seat join: a proven kind joined with known void is the
 // witness seat; two different Fn identities, or an
 // identity joined with a plain Fn, widen to Fn (the
 // identity is lost -- annotate records that as an escape
-// for a synthetic definition).
+// for a synthetic definition). Two vessel seats of one
+// base join at the smaller lower bound, exact only
+// where both sides agree on the exact length; a Maybe
+// side makes the join Maybe. The plain vessel seat is
+// the top of its base, so a length seat joined with it
+// stands plain -- and covered by it at a CALL mouth.
 const widenSeat = (a: SeatX, b: SeatX): SeatX => {
   if (a === "Bottom") return b;
   if (b === "Bottom") return a;
   if (a === b) return a;
   if (a === "Void") return maybeSeat(b);
   if (b === "Void") return maybeSeat(a);
+  const va = parseVessel(a);
+  const vb = parseVessel(b);
+  if (va && vb && va.base === vb.base) {
+    const exact = va.exact !== undefined &&
+        va.exact === vb.exact ? va.exact : undefined;
+    return vesselSeat(va.base, Math.min(va.min, vb.min),
+      exact, va.maybe || vb.maybe);
+  }
   if (isMaybe(a) && baseSeat(a) === baseSeat(b)) return a;
   if (isMaybe(b) && baseSeat(b) === baseSeat(a)) return b;
   if (baseSeat(a) === "Fn" && baseSeat(b) === "Fn") return "Fn";
   return "Cell";
+};
+// The entry fixed point's monotone accumulation
+// (区切り4e) with a length widening (区切り4c): a
+// recursive REST chain fed an exact length would
+// otherwise walk the lower bound down one step per
+// pass (@=64, @>=63, @>=62, ...) past the pass cap
+// into an unsettled decline. Where a lower-bound seat
+// would drop again, the accumulation jumps to the
+// bound the chain is heading for -- @>=1 while a
+// present element still stands, the plain seat after
+// -- which is still an upper bound of every candidate
+// the chain produces, so the settled seat covers its
+// sites exactly as the precise join would.
+const widenAccum = (oldSeat: SeatX, next: SeatX): SeatX => {
+  const joined = widenSeat(oldSeat, next);
+  const vo = parseVessel(oldSeat);
+  const vj = parseVessel(joined);
+  if (vo && vj && vo.base === vj.base &&
+      vo.exact === undefined && vj.exact === undefined &&
+      vj.min < vo.min) {
+    return vesselSeat(vj.base, vj.min >= 1 ? 1 : 0,
+      undefined, vj.maybe);
+  }
+  return joined;
 };
 const NUMERIC = new Set<SeatX>(["Int", "Float", "Char"]);
 const VESSEL = new Set<SeatX>([
@@ -586,6 +721,7 @@ interface SeatWiring {
   maybeIntArith: string[];
   typedDivmodNegXorval: string[];
   distributiveFactor: string[];
+  lengthSeat: string[];
 }
 const freshWiring = (): SeatWiring => ({
   candidates: new Map(), callCandidates: new Map(),
@@ -594,6 +730,7 @@ const freshWiring = (): SeatWiring => ({
   escapes: new Set(), partialApply: new Set(),
   typedFoldop: [], maybeIntArith: [],
   typedDivmodNegXorval: [], distributiveFactor: [],
+  lengthSeat: [],
 });
 
 // The effective entry/out seats of one definition at
@@ -607,10 +744,11 @@ const freshWiring = (): SeatWiring => ({
 // a static decline under a pin, where the pin contract
 // stands as before, and a Cell candidate beside a pin,
 // where the pin assert stands and only the site
-// mismatch is named (the walk sum mouth: big's result
-// seat is Cell until the exact-length seat lands, 4c,
-// and that unknown does not refute the pin -- while a
-// known Str candidate or an escape does).
+// mismatch is named (an unknown seat does not refute
+// the pin -- while a known Str candidate or an escape
+// does; the walk sum mouth closed in 区切り4c, where
+// big's ROWFINISH result stands as a length seat the
+// plain vessel pin covers).
 interface DefSeat {
   entry: SeatX[];
   out: SeatX[];
@@ -733,24 +871,29 @@ function annotate(
     else if (op === "FLIT") stack.push("Float");
     else if (op === "CLIT") stack.push("Char");
     else if (op === "VOID") stack.push("Void");
-    else if (op === "NIL") stack.push("[Int ~Int]");
-    else if (op === "LIST" || op === "STRMAKE") {
+    else if (op === "NIL") {
+      // The empty vessel at exact length 0 (区切り4c):
+      // the ROWSTEP chain counts up from here, and a
+      // ROWFINISH over it answers the known !_.
+      stack.push(vesselSeat("[Int ~Int]", 0, 0));
+    } else if (op === "LIST" || op === "STRMAKE") {
       const n = arg as number;
       const items = spliceItems(n);
       if (op === "STRMAKE") {
         if (!items.every((s) => s === "Char")) {
           open.push(`${where}: STRMAKE of non-Char seat`);
-        }
-        stack.push("Str");
+          stack.push("Str");
+        } else stack.push(vesselSeat("Str", n, n));
       } else if (n > 0 && items.every((s) => s === "Int")) {
-        stack.push("[Int ~Int]");
-      } else if (n > 0 && items.every((s) => s === "[Int ~Int]")) {
-        stack.push("[[Int]]");
+        stack.push(vesselSeat("[Int ~Int]", n, n));
+      } else if (n > 0 && items.every(
+          (s) => baseSeat(s) === "[Int ~Int]" && !isMaybe(s))) {
+        stack.push(vesselSeat("[[Int]]", n, n));
       } else if (n > 0 && items.every((s) => s === "Float")) {
-        stack.push("[Float ~Float]");
+        stack.push(vesselSeat("[Float ~Float]", n, n));
       } else if (n > 0 && items.every((s) => s === "Char")) {
-        stack.push("[Char ~Char]");
-      } else if (n === 0) stack.push("[Int ~Int]");
+        stack.push(vesselSeat("[Char ~Char]", n, n));
+      } else if (n === 0) stack.push(vesselSeat("[Int ~Int]", 0, 0));
       else {
         if (items.some((s) => s === "Cell")) {
           open.push(`${where}: LIST of open cell`);
@@ -770,18 +913,53 @@ function annotate(
     } else if (op === "DROP") pop(true);
     else if (op === "HEAD") {
       const s = pop(); const b = baseSeat(s);
-      if (ELEM_OF[b]) { stack.push(maybeSeat(ELEM_OF[b] as SeatX)); mode = "typed"; }
+      const v = parseVessel(s);
+      if (v && ELEM_OF[b]) {
+        // The length seat spends here (区切り4c): a
+        // present vessel of lower bound 1+ heads to a
+        // present element -- the present check the
+        // Maybe seat carried drops out -- an exact-0
+        // vessel heads to the known !_, and every other
+        // vessel (plain, Maybe) keeps the Maybe element
+        // seat, its tag check standing.
+        stack.push(v.exact === 0 && !v.maybe ? "Void"
+          : !v.maybe && v.min >= 1 ? ELEM_OF[b] as SeatX
+          : maybeSeat(ELEM_OF[b] as SeatX));
+        mode = "typed";
+      }
+      else if (s === "Void") { stack.push("Void"); mode = "typed"; }
       else if (b === "Struct" || b === "Range") { stack.push("Cell"); mode = "cell"; }
       else { open.push(`${where}: HEAD of ${s}`); stack.push("Cell"); mode = "cell"; }
     } else if (op === "TAIL") {
       const s = pop(); const b = baseSeat(s);
-      if (b === "[Int ~Int]" || b === "[[Int]]" || b === "[Float ~Float]" ||
-          b === "[Char ~Char]" || b === "Str" || b === "Struct") {
+      const v = parseVessel(s);
+      if (v) {
+        // Length transfer (区切り4c): the tail is one
+        // shorter where the length is known. A list
+        // tail always stands present; a Str tail stands
+        // present only where a character is known to
+        // stand (the empty string's tail is !_, so a
+        // plain Str seat -- length unknown -- tails to
+        // MaybeStr, a seat correction in the 4b shape).
         // A maybe vessel's tail is a maybe vessel: the
-        // absent side answers !_ , not a present vessel
+        // absent side answers !_, not a present vessel
         // (entry widening in 区切り4e feeds Maybe vessel
         // seats here, so the seat must carry it).
-        stack.push(isMaybe(s) ? maybeSeat(b) : b);
+        if (v.base === "Str" && v.exact === 0 && !v.maybe) {
+          stack.push("Void");
+        } else if (v.base === "Str" && !v.maybe && v.min === 0) {
+          stack.push("MaybeStr");
+        } else {
+          const exact = v.exact !== undefined
+            ? Math.max(v.exact - 1, 0) : undefined;
+          stack.push(vesselSeat(v.base,
+            Math.max(v.min - 1, 0), exact, v.maybe));
+        }
+        mode = "typed";
+      } else if (s === "Void") {
+        stack.push("Void"); mode = "typed";
+      } else if (b === "Struct") {
+        stack.push(isMaybe(s) ? "MaybeStruct" : "Struct");
         mode = "typed";
       } else if (b === "Range") { stack.push("Cell"); mode = "cell"; }
       else { open.push(`${where}: TAIL of ${s}`); stack.push("Cell"); mode = "cell"; }
@@ -791,11 +969,35 @@ function annotate(
       else { open.push(`${where}: EMPTY of ${s}`); mode = "cell"; }
       stack.push("Int");
     } else if (op === "BOUNDARY") {
-      // ||x|| descriptor: a vessel of Int seats, or !_ when
-      // x is absent -- a maybe vessel seat, cell-carried.
-      pop();
+      // ||x|| descriptor (区切り4c): [length 1 1 1], a
+      // length-4 Int vessel, or !_ where x is absent --
+      // so the surface length ||x|| ' 0 reads Int at a
+      // present seat and MaybeInt at a Maybe seat,
+      // through HEAD/PGET's length reading. A Range
+      // counts under the materialization cap and a
+      // cut count answers !_, so its descriptor is
+      // Maybe; a Cell seat is descriptor-or-!_ the
+      // same way, the Fn/Addr cell never reaching
+      // downstream (boundary_cell refuses it by name,
+      // exit 99, as the interpreter does). A known
+      // Fn/Addr seat claims no descriptor seat: the
+      // refusal stands named in open and the result
+      // rides as Cell.
+      const s = pop(); const b = baseSeat(s);
       mode = "cell";
-      stack.push("Cell");
+      if (s === "Void") stack.push("Void");
+      else if (b === "Fn" || b === "Addr") {
+        open.push(
+          `${where}: BOUNDARY boundary-fn-addr-path-` +
+          `divergence (${s}), named refusal stands`);
+        stack.push("Cell");
+      } else if (isMaybe(s) || b === "Range" || s === "Cell") {
+        stack.push(vesselSeat("[Int ~Int]", 4, 4, true));
+        wiring.lengthSeat.push(where);
+      } else {
+        stack.push(vesselSeat("[Int ~Int]", 4, 4));
+        wiring.lengthSeat.push(where);
+      }
     } else if (["ADD", "SUB", "MUL", "DIV", "MOD", "LT", "LE", "EQ", "DEQ"].includes(op)) {
       const b = pop(); const a = pop();
       const ba = baseSeat(a); const bb = baseSeat(b);
@@ -1001,7 +1203,15 @@ function annotate(
         open.push(`${where}: GET by ${idx}`);
         stack.push("Cell"); mode = "cell";
       } else if (ELEM_OF[b]) {
-        stack.push(maybeSeat(ELEM_OF[b] as SeatX)); mode = "typed";
+        // The index is a runtime seat, so the length
+        // bound cannot prove the position stands: the
+        // Maybe element seat stands (its tag check with
+        // it), except at exact length 0, where every
+        // position answers the known !_ (区切り4c).
+        const v = parseVessel(s);
+        stack.push(v && v.exact === 0 && !v.maybe ? "Void"
+          : maybeSeat(ELEM_OF[b] as SeatX));
+        mode = "typed";
       } else if (b === "Struct" || b === "Range") {
         stack.push("Cell"); mode = "cell";
       } else if (b === "Fn") {
@@ -1043,7 +1253,19 @@ function annotate(
         // theirs); the seat is what closes, and a
         // MaybeInt projection then feeds the typed
         // arithmetic above without proving present.
-        stack.push(maybeSeat(ELEM_OF[b] as SeatX));
+        // The pattern index is static (operand >> 20),
+        // so the length seat spends here too (区切り4c):
+        // an index inside the lower bound of a present
+        // vessel projects to the present element seat,
+        // an index at or past an exact length to the
+        // known !_.
+        const v = parseVessel(s);
+        const index = (arg as number) >> 20;
+        stack.push(v && !v.maybe && index < v.min
+          ? ELEM_OF[b] as SeatX
+          : v && !v.maybe && v.exact !== undefined &&
+              index >= v.exact ? "Void"
+          : maybeSeat(ELEM_OF[b] as SeatX));
         mode = "typed";
       } else if (b === "Struct") {
         // A struct binds by field name and the field
@@ -1092,6 +1314,7 @@ function annotate(
       if (op === "SLICE") pop();
       pop();
       const s = pop(); const b = baseSeat(s);
+      const v = parseVessel(s);
       if (b === "Place") {
         // Open slice / spread advances the place (Maybe:
         // a bounded place slice answers !_); GETONE is
@@ -1100,10 +1323,26 @@ function annotate(
       }
       else if (b === "Struct") {
         stack.push(isMaybe(s) ? "MaybeStruct" : "Struct");
-      } else if (op === "SPREAD" &&
-               (b === "Str" || b === "[Int ~Int]" || b === "[[Int]]" ||
-                b === "[Float ~Float]" || b === "[Char ~Char]")) {
-        stack.push(isMaybe(s) ? maybeSeat(b) : b);
+      } else if (op === "SPREAD" && v) {
+        // The spread rest never melts and stands present
+        // where the vessel stands; the from position is
+        // a runtime seat, so the length drops to the
+        // plain vessel seat (区切り4c).
+        stack.push(vesselSeat(v.base, 0, undefined, v.maybe));
+      } else if (op === "GETONE" && v) {
+        // The one-position vessel (区切り4c): a list
+        // answers its length-1 vessel or !_, a string
+        // the char itself or !_.
+        stack.push(v.base === "Str" ? "MaybeChar"
+          : vesselSeat(v.base, 1, 1, true));
+      } else if (op === "SLICE" && v) {
+        // A plain slice collapses like a row (empty !_,
+        // single element, longer vessel): the union has
+        // no seat vocabulary yet, named decline.
+        open.push(
+          `${where}: SLICE slice-length-seat (${s}), ` +
+          `Cell result stands`);
+        stack.push("Cell");
       } else if (VESSEL.has(b) || NUMERIC.has(b)) stack.push("Cell");
       else if (b === "Void") stack.push("Void");
       else {
@@ -1115,10 +1354,40 @@ function annotate(
       const idCount = (arg as number) & 0xfffff;
       for (let j = 0; j < idCount; j++) pop();
       const s = pop(); const b = baseSeat(s);
-      if (b === "Struct" || b === "Str" || b === "[Int ~Int]" ||
-          b === "[[Int]]" || b === "[Float ~Float]" ||
-          b === "[Char ~Char]") {
-        stack.push(isMaybe(s) ? maybeSeat(b) : b);
+      const v = parseVessel(s);
+      const from = (arg as number) >> 20;
+      if (v && from > 0) {
+        // Length transfer (区切り4c): the rest past a
+        // pattern position is that much shorter, and
+        // stands present where the vessel stands (an
+        // empty rest is the empty vessel, never melted).
+        const exact = v.exact !== undefined
+          ? Math.max(v.exact - from, 0) : undefined;
+        stack.push(vesselSeat(v.base,
+          Math.max(v.min - from, 0), exact, v.maybe));
+      } else if (v) {
+        // A rest at position 0 is the whole receive: a
+        // single standing element binds itself, so the
+        // vessel seat stands only where the length
+        // excludes 1 (exact 0 or 2+, lower bound 2+);
+        // exact 1 answers the element seat, and the
+        // remaining union declines by name instead of
+        // claiming a vessel a scalar could stand in.
+        if (v.base === "Str") {
+          // A string rest never collapses to its char.
+          stack.push(s);
+        } else if (!v.maybe && v.exact === 1) {
+          stack.push(ELEM_OF[v.base] as SeatX);
+        } else if (v.min >= 2 || v.exact === 0) {
+          stack.push(vesselSeat(v.base, v.min, v.exact, v.maybe));
+        } else {
+          open.push(
+            `${where}: REST rest-collapse-union (${s}), ` +
+            `Cell result stands`);
+          stack.push("Cell");
+        }
+      } else if (b === "Struct") {
+        stack.push(isMaybe(s) ? "MaybeStruct" : "Struct");
       }
       else if (b === "Range" || NUMERIC.has(b)) stack.push("Cell");
       else if (b === "Void") stack.push("Void");
@@ -1129,7 +1398,14 @@ function annotate(
       mode = "cell";
     } else if (op === "MAT") {
       const s = pop(); const b = baseSeat(s);
-      if (b === "Struct" || NUMERIC.has(b)) {
+      const v = parseVessel(s);
+      if (v && v.base !== "Str") {
+        // Materialize of a list is the list itself,
+        // length and all (区切り4c); a Str materializes
+        // to a char sequence whose seat is not carried
+        // yet, Cell as before.
+        stack.push(s);
+      } else if (b === "Struct" || NUMERIC.has(b)) {
         stack.push(isMaybe(s) ? maybeSeat(b) : b);
       }
       else if (VESSEL.has(b)) stack.push("Cell");
@@ -1203,26 +1479,47 @@ function annotate(
       } else if (headKind && headName !== undefined) {
         // APPLY seat transfer: the argument seat is an
         // entry candidate for the synthetic definition.
-        // A spreading APPLY (mode 1/2) feeds elements,
-        // not the vessel whole, so its candidate is Cell
-        // and the join declines by construction. A fold
-        // over a present vessel seat answers
-        // Maybe<element> (empty vessel is !_); every
-        // other argument seat (Maybe/Cell/scalar/spread)
-        // answers Cell honestly -- the partial-application
-        // and survival readings stand there. A map answers
+        // A spreading APPLY (mode 1/2) at a fold/map
+        // head does not spread: the synthetic kinds take
+        // the vessel whole at their one mouth (the
+        // spread reading feeds plain/seats/range kinds
+        // mouth by mouth, never fold/map), so the
+        // candidate is the argument seat as it stands --
+        // a vessel literal straight in carries its
+        // counted length seat into the fold entry
+        // (区切り4c) and the typed loop fires there. A
+        // fold over a present vessel seat answers
+        // Maybe<element> (empty vessel is !_), exact
+        // length 0 the known !_ itself; every other
+        // argument seat (Maybe/Cell/scalar) answers Cell
+        // honestly -- the partial-application and
+        // survival readings stand there. A map answers
         // Cell: its collapse union (empty !_ / singleton
         // scalar / vessel) has no seat vocabulary yet
         // (mapapply-result-collapse, named open).
-        const whole = (arg as number) === 0;
-        const cand = whole ? argSeat : "Cell" as SeatX;
-        const list = wiring.candidates.get(headName) ?? [];
-        list.push(cand);
-        wiring.candidates.set(headName, list);
-        const elem = whole && headKind === "fold"
-          ? ELEM_OF[argSeat] : undefined;
-        stack.push(elem ? maybeSeat(elem) : "Cell");
-        mode = "cell";
+        // Only the present part enters the mouth, as at
+        // a general APPLY (区切り4e): a Void argument
+        // binds nothing and the identity stands partial,
+        // a Maybe argument contributes its present part
+        // to the entry join while the result stays the
+        // value/partial union, Cell.
+        if (argSeat === "Void") {
+          stack.push(fnSeat); mode = "cell";
+        } else {
+          const cand = isMaybe(argSeat)
+            ? presentPartSeat(argSeat) : argSeat;
+          const list = wiring.candidates.get(headName) ?? [];
+          list.push(cand);
+          wiring.candidates.set(headName, list);
+          const argVessel = parseVessel(argSeat);
+          const elem = headKind === "fold" && argVessel &&
+              !argVessel.maybe
+            ? ELEM_OF[argVessel.base] : undefined;
+          stack.push(elem
+            ? argVessel?.exact === 0 ? "Void" : maybeSeat(elem)
+            : "Cell");
+          mode = "cell";
+        }
       } else if (headSeat?.eligible && headName !== undefined) {
         // APPLY entry candidate (区切り4e): only the
         // present part of the argument enters the mouth.
@@ -1253,7 +1550,7 @@ function annotate(
           stack.push(fnSeat); mode = "cell";
         } else {
           const contribution = isMaybe(argSeat)
-            ? baseSeat(argSeat) : argSeat;
+            ? presentPartSeat(argSeat) : argSeat;
           const list = wiring.applyCandidates.get(headName) ?? [];
           list.push(contribution);
           wiring.applyCandidates.set(headName, list);
@@ -1311,15 +1608,22 @@ function annotate(
       stack.push("Fn"); mode = "cell";
     } else if (op === "FOLDOP") {
       const s = pop(); const b = baseSeat(s);
+      const v = parseVessel(s);
       const foldOp = arg as number;
-      if (s === "[Int ~Int]" && foldOp >= 0 && foldOp <= 2) {
-        // snir-typed-foldop-int fires: input seat exactly
-        // [Int ~Int] (present vessel, present Int
-        // elements -- the seat carries both, so the loop
-        // drops every element present/tag check), op
-        // +,-,* (wrapping i64, bit-equal to arith_cell).
-        // Result seat MaybeInt stands (empty vessel is
-        // !_); downstream arithmetic reads it typed by
+      if (v && !v.maybe && v.base === "[Int ~Int]" &&
+          foldOp >= 0 && foldOp <= 2) {
+        // snir-typed-foldop-int fires: input seat a
+        // present [Int ~Int] vessel, length annotation
+        // or not (present vessel, present Int elements
+        // -- the seat carries both, so the loop drops
+        // every element present/tag check; a vessel
+        // literal straight in now carries its counted
+        // length from ROWFINISH, 区切り4c), op +,-,*
+        // (wrapping i64, bit-equal to arith_cell). The
+        // result seat reads the length: lower bound 1+
+        // folds present Int, exact 0 is the known !_,
+        // and the plain seat keeps MaybeInt (empty
+        // vessel is !_), read typed downstream by
         // snir-maybe-int-arith (区切り4a). The helper keeps
         // one lodging guard: a non-list/view tag (or a
         // view over a non-list base) falls back to
@@ -1328,10 +1632,13 @@ function annotate(
         // Cell survival reading. Element tags inside a
         // list/view lodging are the pin contract's range,
         // trusted exactly as typed ADD trusts its payload.
-        stack.push("MaybeInt"); mode = "typed"; kind = "int";
+        stack.push(v.exact === 0 ? "Void"
+          : v.min >= 1 ? "Int" : "MaybeInt");
+        mode = "typed"; kind = "int";
         wiring.typedFoldop.push(where);
       } else if (ELEM_OF[b]) {
-        stack.push(maybeSeat(ELEM_OF[b] as SeatX));
+        stack.push(v && !v.maybe && v.exact === 0 ? "Void"
+          : maybeSeat(ELEM_OF[b] as SeatX));
         mode = "cell";
         // Named declines, never a silent Cell: the seat
         // closed but the typed loop does not cover it.
@@ -1359,12 +1666,155 @@ function annotate(
       }
       stack.push("Cell"); mode = "cell";
     } else if (op === "ROWSTEP") {
+      // The row accumulator counts its length and element
+      // seat (区切り4c): a present item appends one, a
+      // Maybe item appends its present part or drops
+      // (lower bound unchanged), a Void item leaves the
+      // accumulator standing, a spreading vessel item
+      // (spread bit, or a bare row) flows its elements
+      // in at its own counted length, and a vessel item
+      // in a vessel row appends whole as one element.
+      // The accumulator's elements are present-certain
+      // by its seat, so its top is never an open mouth
+      // and rowStep's apply reading cannot fire here.
+      // What does not close declines to Cell: named
+      // where the seat is known enough to judge -- an
+      // accumulator at a known non-vessel seat
+      // (rowstep-acc-seat), an element seat the
+      // vocabulary cannot carry or join
+      // (rowstep-element-seat; a Fn item stands there
+      // too, its identity already recorded as an escape
+      // by the pop, since the next step could feed its
+      // open mouth) -- and silent where the seat is
+      // Cell unknown, whose consumer already names the
+      // open cell downstream (naming every Cell
+      // accumulator in a row chain floods the ledger:
+      // 15480 sites across the selfhost bundles,
+      // measured in 区切り4c).
       const item = pop(); const acc = pop();
-      stack.push(acc === "[Int ~Int]" && item === "Int"
-        ? "[Int ~Int]" : "Cell");
       mode = "cell";
+      const av = parseVessel(acc);
+      if (item === "Void") {
+        stack.push(acc);
+      } else if (!av || av.maybe) {
+        if (acc !== "Cell" && acc !== "Bottom") {
+          open.push(
+            `${where}: ROWSTEP rowstep-acc-seat ` +
+            `(acc ${acc}, item ${item}), Cell result stands`);
+        }
+        stack.push("Cell");
+      } else {
+        const packed = arg as number;
+        const spreads = (packed & 4) !== 0 || (packed & 1) === 0;
+        const itemVessel = parseVessel(item);
+        let appended: SeatX | undefined;
+        let deltaMin = 0;
+        let deltaExact: number | undefined;
+        let decline: string | undefined;
+        if (spreads && itemVessel) {
+          appended = ELEM_OF[itemVessel.base] as SeatX;
+          deltaMin = itemVessel.maybe ? 0 : itemVessel.min;
+          deltaExact = itemVessel.maybe
+            ? undefined : itemVessel.exact;
+        } else if (item === "Cell") {
+          // Unknown item seat: silent Cell, as above.
+          decline = "";
+        } else if (baseSeat(item) === "Fn" ||
+            baseSeat(item) === "Addr" ||
+            baseSeat(item) === "Place") {
+          decline = "rowstep-element-seat";
+        } else {
+          appended = presentPartSeat(item);
+          deltaMin = isMaybe(item) ? 0 : 1;
+          deltaExact = isMaybe(item) ? undefined : 1;
+        }
+        const accElem = ELEM_OF[av.base] as SeatX;
+        const resultElem = appended === undefined ? undefined
+          : av.exact === 0 ? appended
+          : widenSeat(accElem, appended);
+        const resultBase: VesselBase | undefined =
+          resultElem === "Int" ? "[Int ~Int]"
+          : resultElem === "Float" ? "[Float ~Float]"
+          : resultElem === "Char" ? "[Char ~Char]"
+          : resultElem !== undefined &&
+              baseSeat(resultElem) === "[Int ~Int]" &&
+              !isMaybe(resultElem) ? "[[Int]]"
+          : undefined;
+        if (decline !== undefined || resultBase === undefined) {
+          if (decline !== "") {
+            open.push(
+              `${where}: ROWSTEP ${decline ?? "rowstep-element-seat"} ` +
+              `(acc ${acc}, item ${item}), Cell result stands`);
+          }
+          stack.push("Cell");
+        } else {
+          const exact = av.exact !== undefined &&
+              deltaExact !== undefined
+            ? av.exact + deltaExact : undefined;
+          stack.push(vesselSeat(resultBase,
+            av.min + deltaMin, exact));
+        }
+      }
     } else if (op === "ROWFINISH") {
-      pop(); stack.push("Cell"); mode = "cell";
+      // The collapse reads the counted length (区切り4c):
+      // exact 0 answers the known !_, exact 1 the single
+      // element standing alone (the keep flag 2 keeps
+      // its vessel, flag 3 keeps the outer vessel where
+      // the element is itself a vessel), and length 2+
+      // -- exact or lower bound -- the vessel at its
+      // counted length, which is how big's result seat
+      // stands under the plain vessel pin at the sum
+      // mouth. The keep flag at unknown length answers
+      // the Maybe vessel (empty row !_). A lower bound
+      // of 1 under a collapsing flag is the element/
+      // vessel union, which has no seat vocabulary:
+      // rowfinish-collapse-union declines to Cell by
+      // name. A Maybe accumulator maybes the result the
+      // same way; an accumulator at a known non-vessel
+      // seat declines as rowfinish-acc-seat, a Cell
+      // accumulator silently (its consumer names the
+      // open cell, as at ROWSTEP). The helper
+      // stands cell-carried either way; the seat is
+      // what closes.
+      const acc = pop();
+      mode = "cell";
+      const av = parseVessel(acc);
+      const flag = arg as number;
+      if (!av) {
+        if (acc !== "Cell" && acc !== "Bottom") {
+          open.push(
+            `${where}: ROWFINISH rowfinish-acc-seat ` +
+            `(acc ${acc}, flag ${flag}), Cell result stands`);
+        }
+        stack.push("Cell");
+      } else {
+        const elem = ELEM_OF[av.base] as SeatX;
+        let result: SeatX | undefined;
+        if (av.exact === 0) result = "Void";
+        else if (flag === 2) {
+          result = av.min >= 1
+            ? vesselSeat(av.base, av.min, av.exact)
+            : vesselSeat(av.base, 1, undefined, true);
+        } else if (av.exact === 1) {
+          result = flag === 3 && parseVessel(elem)
+            ? vesselSeat(av.base, 1, 1) : elem;
+        } else if (av.min >= 2) {
+          result = vesselSeat(av.base, av.min, av.exact);
+        } else if (flag === 3 && av.min >= 1 &&
+            parseVessel(elem)) {
+          result = vesselSeat(av.base, av.min, av.exact);
+        }
+        if (result === undefined) {
+          open.push(
+            `${where}: ROWFINISH rowfinish-collapse-union ` +
+            `(acc ${acc}, flag ${flag}), Cell result stands`);
+          stack.push("Cell");
+        } else {
+          stack.push(av.maybe && result !== "Void"
+            ? maybeSeat(result) : result);
+          wiring.lengthSeat.push(where);
+        }
+      }
     } else if (op === "PRODUCT") {
       const n = arg as number;
       spliceItems(n);
@@ -2111,6 +2561,7 @@ function annotateProgram(
   open: string[]; typedFoldop: string[];
   maybeIntArith: string[]; typedDivmodNegXorval: string[];
   distributiveFactor: string[]; inferredEntry: string[];
+  lengthSeat: string[];
 } {
   const fns = prog.fns ?? new Map<string, FnInfo>();
   // Synthetic entry join (snir-typed-foldop-int): a
@@ -2200,6 +2651,12 @@ function annotateProgram(
     });
   }
   const stickyEscapes = new Set<string>();
+  // The last landed synthetic entry seat per definition,
+  // for the length widening accumulation (区切り4c): the
+  // synthetic entry starts at the Cell placeholder, so
+  // the accumulation base is the first joined seat, not
+  // the placeholder.
+  const syntheticLanded = new Map<string, SeatX>();
   const stickyPartial = new Set<string>();
   let main: Annotated[] = [];
   let defs = new Map<string, Annotated[]>();
@@ -2342,11 +2799,15 @@ function annotateProgram(
       // Monotone accumulation: the next entry/out widen
       // the current seats, never narrow them, so the
       // chain settles in finitely many steps and an
-      // escape or Cell join, once landed, stands.
+      // escape or Cell join, once landed, stands. The
+      // accumulation is widenAccum, whose length
+      // widening keeps a recursive REST chain's lower
+      // bound from walking down one step per pass
+      // (区切り4c).
       entry = entry.map((s, j) =>
-        widenSeat(seat.entry[j] ?? "Cell", s));
+        widenAccum(seat.entry[j] ?? "Cell", s));
       out = out.map((s, j) =>
-        widenSeat(seat.out[j] ?? "Cell", s));
+        widenAccum(seat.out[j] ?? "Cell", s));
       if (decline === undefined && entry.includes("Cell")) {
         decline = "entry-inference-cell-join";
       }
@@ -2371,10 +2832,20 @@ function annotateProgram(
         nextSynthetic.set(name, cellEntry(name));
       } else {
         const joined = cands.reduce(widenSeat);
+        // A Bottom join is no landing yet (the candidate
+        // read an entry no site had reached): the Cell
+        // placeholder stands this pass and the
+        // accumulation base stays open for the real seat.
+        const landed = joined === "Bottom" ? "Cell" as SeatX
+          : widenAccum(
+              syntheticLanded.get(name) ?? "Bottom", joined);
+        if (joined !== "Bottom") {
+          syntheticLanded.set(name, landed);
+        }
         nextSynthetic.set(name, [
           ...Array.from({ length: info.captures },
             () => "Cell" as SeatX),
-          joined === "Bottom" ? "Cell" as SeatX : joined,
+          landed,
         ]);
       }
       if (!seatsEqual(nextSynthetic.get(name) as SeatX[],
@@ -2502,7 +2973,7 @@ function annotateProgram(
     maybeIntArith: wiring.maybeIntArith,
     typedDivmodNegXorval: wiring.typedDivmodNegXorval,
     distributiveFactor: wiring.distributiveFactor,
-    inferredEntry,
+    inferredEntry, lengthSeat: wiring.lengthSeat,
   };
 }
 function counts(all: Annotated[][]): { typedWords: number; cellWords: number } {
@@ -2592,7 +3063,8 @@ export function emitX64(
 ): EmitResult {
   const { main, defs, open, typedFoldop, maybeIntArith,
     typedDivmodNegXorval, distributiveFactor,
-    inferredEntry } = annotateProgram(prog, pins, true);
+    inferredEntry, lengthSeat } =
+    annotateProgram(prog, pins, true);
   // Function table: code id = definition order. A closure
   // cell carries its code id; APPLY dispatches through here.
   const codeIds = new Map<string, number>();
@@ -3075,6 +3547,7 @@ export function emitX64(
     text: lines.join("\n") + "\n", open, ...c,
     selfTailJmp, typedFoldop, maybeIntArith,
     typedDivmodNegXorval, distributiveFactor, inferredEntry,
+    lengthSeat,
   };
 }
 
@@ -7481,7 +7954,8 @@ export function emitAarch64(
 ): EmitResult {
   const { main, defs, open, typedFoldop, maybeIntArith,
     typedDivmodNegXorval, distributiveFactor,
-    inferredEntry } = annotateProgram(prog, pins, true);
+    inferredEntry, lengthSeat } =
+    annotateProgram(prog, pins, true);
   // Function table: code id = definition order, the
   // same reading as x64. A closure cell carries its
   // code id; APPLY dispatches through fn_table.
@@ -12394,6 +12868,7 @@ export function emitAarch64(
     text: lines.join("\n") + "\n", open, ...c,
     selfTailJmp, typedFoldop, maybeIntArith,
     typedDivmodNegXorval, distributiveFactor, inferredEntry,
+    lengthSeat,
   };
 }
 
@@ -12407,7 +12882,7 @@ export function emitLlvm(
   pins: Map<string, Pin>,
 ): EmitResult {
   const { main, defs, open, typedFoldop, maybeIntArith,
-    typedDivmodNegXorval, inferredEntry } =
+    typedDivmodNegXorval, inferredEntry, lengthSeat } =
     annotateProgram(prog, pins);
   const codeIds = new Map<string, number>();
   for (const name of defs.keys()) codeIds.set(name, codeIds.size);
@@ -12627,11 +13102,13 @@ export function emitLlvm(
     text: lines.join("\n") + "\n", open, ...c,
     selfTailJmp: [], typedFoldop: [], maybeIntArith: [],
     typedDivmodNegXorval: [], distributiveFactor: [],
-    // Entry inference is seat annotation, common to all
-    // routes: the widened entry/out seats stand here
-    // too, so the record stands (unlike the distributive
-    // rewrite, which this route does not perform).
-    inferredEntry,
+    // Entry inference and the length seat are seat
+    // annotation, common to all routes: the widened
+    // entry/out seats and the counted lengths stand
+    // here too, so the records stand (unlike the
+    // distributive rewrite, which this route does not
+    // perform).
+    inferredEntry, lengthSeat,
   };
 }
 

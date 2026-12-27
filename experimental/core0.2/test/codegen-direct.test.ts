@@ -122,13 +122,17 @@ test("codegen-direct: pins type the seat, open seat rides as Cell", () => {
   assert.ok(x.typedWords > 0, "pinned words on typed path");
   assert.ok(x.cellWords > 0, "survival ADD on Cell path");
   // h feeds HEAD's Maybe<[Int ~Int]> into f's present
-  // pin mouth twice: entry inference (区切り4e) widens
-  // f's effective entry to the Maybe vessel seat and
-  // its result to MaybeInt, closing the
-  // pin-entry-maybe-call boundary 4b named; the record
-  // keeps the pin assert and the widened execution
-  // entry apart (pin-entry-widened / pin-out-widened),
-  // and the widening itself stands in the open ledger.
+  // pin mouth twice: h's entry is its plain pin seat
+  // (the counted-length candidate [[Int]]@=2 stands
+  // under it, entry inference widens past a pin but
+  // never narrows below it), so entry inference
+  // (区切り4e) widens f's effective entry to the Maybe
+  // vessel seat and its result to MaybeInt, closing
+  // the pin-entry-maybe-call boundary 4b named; the
+  // record keeps the pin assert and the widened
+  // execution entry apart (pin-entry-widened /
+  // pin-out-widened), and the widening itself stands
+  // in the open ledger.
   assert.deepEqual(x.open, [
     "def f pin-entry-widened, effective entry seats " +
       "[Maybe<[Int ~Int]>] widen past pin [[Int ~Int]]; " +
@@ -140,13 +144,15 @@ test("codegen-direct: pins type the seat, open seat rides as Cell", () => {
     "h: [[[Int]]] -> [MaybeInt] " +
       "(call 1, apply 0) pin-out-widened",
   ]);
-  // Without pins the same stream infers the same seats
-  // from its CALL sites alone.
+  // Without pins the same stream infers h's entry at
+  // its counted length ([[Int]]@=2, 区切り4c), HEAD/
+  // TAIL/HEAD project present elements, and f's entry
+  // closes plain with no Maybe widening.
   const open = emitX64(prog, new Map());
   assert.deepEqual(open.open, []);
   assert.deepEqual(open.inferredEntry, [
-    "f: [Maybe<[Int ~Int]>] -> [MaybeInt] (call 4, apply 0)",
-    "h: [[[Int]]] -> [MaybeInt] (call 1, apply 0)",
+    "f: [[Int ~Int]] -> [MaybeInt] (call 4, apply 0)",
+    "h: [[[Int]]@=2] -> [MaybeInt] (call 1, apply 0)",
   ]);
 });
 
@@ -1032,8 +1038,8 @@ test("direct: snir-self-tail-jmp fires only on the plain self tail", () => {
 // its FOLDOP (+,-,*) lowers to the typed loop helper
 // foldop_int_cell on both direct targets. Result seat
 // stays MaybeInt (empty vessel is !_); the word stream is
-// untouched. Declines stay named: unpinned/literal seats
-// ride Cell, an escaped closure declines by
+// untouched. Declines stay named: an escaped closure
+// declines by
 // synthetic-seat-escape, and Float/divmod/compare/Char-Str/
 // Maybe-input seats name their open instead of silently
 // riding the Cell helper.
@@ -1095,6 +1101,29 @@ test("direct: snir-typed-foldop-int fires on the pin-closed seat", () => {
     new Set(twoPins.keys()), { preevaluate: false }).prog;
   assert.deepEqual(emitX64(two, twoPins).typedFoldop,
     ["capture$fold0", "capture$fold2"]);
+  // The length seat (区切り4c) carries a vessel literal
+  // straight into the fold entry, pin or no pin: the
+  // ROWFINISH result stands at its counted length and
+  // the spreading APPLY at a fold head takes the vessel
+  // whole. A Maybe vessel mouth fires too -- only its
+  // present part enters the fold APPLY, so the fold
+  // entry is the present vessel seat and the void side
+  // stands partial, never reaching the loop.
+  for (const [tag, litSrc, litPins] of [
+    ["literal", "main: [+] [1 2 3]", new Map()],
+    ["unpinned", "sum: xs? [+] xs\nmain: sum [1 2 3]",
+      new Map()],
+    ["maybe-input", "f: xs? [+] xs\nmain: f [1 2]",
+      new Map<string, Pin>([
+        ["f", { in: ["Maybe<[Int ~Int]>"], out: ["Int"] }]])],
+  ] as [string, string, Map<string, Pin>][]) {
+    const litProg = emitSnir(litSrc,
+      new Set(litPins.keys()), { preevaluate: false }).prog;
+    assert.deepEqual(emitX64(litProg, litPins).typedFoldop,
+      ["capture$fold0"], tag);
+    assert.deepEqual(emitAarch64(litProg, litPins).typedFoldop,
+      ["capture$fold0"], tag);
+  }
 });
 
 test("direct: snir-typed-foldop-int declines stay named", () => {
@@ -1104,19 +1133,6 @@ test("direct: snir-typed-foldop-int declines stay named", () => {
     ["sum", { in: ["[Int ~Int]"], out: ["Int"] }],
   ]);
   const cases: [string, string, Map<string, Pin>, string][] = [
-    // No pin: the entry seat never closes.
-    ["unpinned", "sum: xs? [+] xs\nmain: sum [1 2 3]",
-      new Map(), "FOLDOP of open cell"],
-    // Vessel literal straight in: ROWFINISH seat is Cell
-    // (exact-length seat is 区切り4).
-    ["literal", "main: [+] [1 2 3]", new Map(),
-      "FOLDOP of open cell"],
-    // The same synthetic fold also fed an unpinned seat:
-    // the entry join declines to Cell.
-    ["mixed-seat",
-      "sum: xs? [+] xs\nother: ys? [+] ys\n" +
-      "main: (sum [1 2]) + (other [3 4])",
-      sumPin, "FOLDOP of open cell"],
     // Closure handed to a consumer that applies it at a
     // seat the wiring never sees: escape decline.
     ["escape-arg",
@@ -1136,8 +1152,6 @@ test("direct: snir-typed-foldop-int declines stay named", () => {
       pin("[Int ~Int]", "Int"), "typed-foldop-compare"],
     ["char-str", "f: xs? [+] xs\nmain: f `ab`",
       pin("Str", "Int"), "typed-foldop-char-str"],
-    ["maybe-input", "f: xs? [+] xs\nmain: f [1 2]",
-      pin("Maybe<[Int ~Int]>", "Int"), "foldop-input-maybe"],
     // Map pf stays Cell in 3a: the pf MUL open is 3b's.
     ["map-pf", "f: xs? [* 2,] xs\nmain: f [1 2 3]",
       pin("[Int ~Int]", "[Int ~Int]"),
@@ -1218,8 +1232,13 @@ const foldCases: [string, number, Word[], Map<string, Pin>,
     ...foldCallPrint], foldHandPins, false, "197\n"],
   ["lodging-scalar", 0, [foldLit(42), ...foldCallPrint],
     foldHandPins, false, "42\n"],
+  // A !_ at the pin mouth widens f's entry to the Maybe
+  // vessel, and only its present part enters the fold
+  // APPLY (区切り4c/4e), so the typed loop stands for
+  // the present side and the void side answers the
+  // partial identity: no print, as before.
   ["lodging-void", 2, [["VOID"], ...foldCallPrint],
-    foldHandPins, false, ""],
+    foldHandPins, true, ""],
   // !_ elements ride the decline path (no pin, Cell
   // helper): the survival law stands exactly as before.
   ["void-elem-decline", 2, [["VOID"], foldLit(7),
@@ -1321,64 +1340,71 @@ const maybePresentPrint: Word[] =
 const vesselPin = new Map<string, Pin>([
   ["f", { in: ["[Int ~Int]"], out: ["Int"] }],
 ]);
+// MaybeInt sources: a DIV result seat (区切り4b). The
+// HEAD-of-list sources this set once used are settled
+// present/void by the length seat (区切り4c), so the
+// Maybe seat now arrives where length cannot decide.
+const maybeVal = (n: number): Word[] =>
+  [maybeLit(n), maybeLit(1), ["DIV"]];
+const maybeVoid: Word[] = [maybeLit(7), maybeLit(0), ["DIV"]];
 // [tag, main words, defs, pins, maybeIntArith sites, stdout]
 const maybeCases: [string, Word[], [string, Word[]][],
   Map<string, Pin>, string[], string][] = [
   ["add-left-present",
-    [...maybeList(7), ["HEAD"], maybeLit(10), ["ADD"],
+    [...maybeVal(7), maybeLit(10), ["ADD"],
      ...maybePrint], [], new Map(), ["main"], "17\n"],
   ["add-left-empty",
-    [["NIL"], ["HEAD"], maybeLit(10), ["ADD"],
+    [...maybeVoid, maybeLit(10), ["ADD"],
      ...maybePrint], [], new Map(), ["main"], "10\n"],
   ["sub-left-empty",
-    [["NIL"], ["HEAD"], maybeLit(10), ["SUB"],
+    [...maybeVoid, maybeLit(10), ["SUB"],
      ...maybePrint], [], new Map(), ["main"], "10\n"],
   ["sub-right-empty",
-    [maybeLit(10), ["NIL"], ["HEAD"], ["SUB"],
+    [maybeLit(10), ...maybeVoid, ["SUB"],
      ...maybePrint], [], new Map(), ["main"], "10\n"],
   ["mul-left-empty",
-    [["NIL"], ["HEAD"], maybeLit(7), ["MUL"],
+    [...maybeVoid, maybeLit(7), ["MUL"],
      ...maybePrint], [], new Map(), ["main"], "7\n"],
   ["mul-both-present",
-    [...maybeList(6), ["HEAD"], ...maybeList(7), ["HEAD"],
+    [...maybeVal(6), ...maybeVal(7),
      ["MUL"], ...maybePrint],
     [], new Map(), ["main"], "42\n"],
   ["add-both-void",
-    [["NIL"], ["HEAD"], ["NIL"], ["HEAD"], ["ADD"],
+    [...maybeVoid, ...maybeVoid, ["ADD"],
      ...maybePresentPrint], [], new Map(), ["main"], "0\n"],
   ["add-both-left-void",
-    [["NIL"], ["HEAD"], ...maybeList(5), ["HEAD"], ["ADD"],
+    [...maybeVoid, ...maybeVal(5), ["ADD"],
      ...maybePrint], [], new Map(), ["main"], "5\n"],
   ["add-both-right-void",
-    [...maybeList(5), ["HEAD"], ["NIL"], ["HEAD"], ["ADD"],
+    [...maybeVal(5), ...maybeVoid, ["ADD"],
      ...maybePrint], [], new Map(), ["main"], "5\n"],
   ["lt-present",
-    [...maybeList(3), ["HEAD"], maybeLit(5), ["LT"],
+    [...maybeVal(3), maybeLit(5), ["LT"],
      ...maybePrint], [], new Map(), ["main"], "1\n"],
   ["lt-void",
-    [["NIL"], ["HEAD"], maybeLit(5), ["LT"],
+    [...maybeVoid, maybeLit(5), ["LT"],
      ...maybePresentPrint], [], new Map(), ["main"], "0\n"],
   ["eq-void-right",
-    [maybeLit(5), ["NIL"], ["HEAD"], ["EQ"],
+    [maybeLit(5), ...maybeVoid, ["EQ"],
      ...maybePresentPrint], [], new Map(), ["main"], "0\n"],
   ["deq-present",
-    [...maybeList(5), ["HEAD"], maybeLit(5), ["DEQ"],
+    [...maybeVal(5), maybeLit(5), ["DEQ"],
      ...maybePrint], [], new Map(), ["main"], "1\n"],
   ["le-void-both",
-    [["NIL"], ["HEAD"], ["NIL"], ["HEAD"], ["LE"],
+    [...maybeVoid, ...maybeVoid, ["LE"],
      ...maybePresentPrint], [], new Map(), ["main"], "0\n"],
   // JZ on MaybeInt: !_ and a nonzero present fall
   // through, a present zero jumps.
   ["jz-void",
-    [["NIL"], ["HEAD"], ["JZ", 5], maybeLit(1), ["JMP", 6],
+    [...maybeVoid, ["JZ", 6], maybeLit(1), ["JMP", 7],
      maybeLit(2), ...maybePrint],
     [], new Map(), ["main"], "1\n"],
   ["jz-zero",
-    [...maybeList(0), ["HEAD"], ["JZ", 6], maybeLit(1),
+    [...maybeVal(0), ["JZ", 6], maybeLit(1),
      ["JMP", 7], maybeLit(2), ...maybePrint],
     [], new Map(), ["main"], "2\n"],
   ["jz-nonzero",
-    [...maybeList(3), ["HEAD"], ["JZ", 6], maybeLit(1),
+    [...maybeVal(3), ["JZ", 6], maybeLit(1),
      ["JMP", 7], maybeLit(2), ...maybePrint],
     [], new Map(), ["main"], "1\n"],
   // Result-seat refinement: MaybeInt beside Int answers
@@ -1386,11 +1412,11 @@ const maybeCases: [string, Word[], [string, Word[]][],
   // no second maybe site; MaybeInt beside MaybeInt
   // stays MaybeInt, so the second ADD records again.
   ["refined-then-add",
-    [["NIL"], ["HEAD"], maybeLit(10), ["ADD"], maybeLit(1),
+    [...maybeVoid, maybeLit(10), ["ADD"], maybeLit(1),
      ["ADD"], ...maybePrint],
     [], new Map(), ["main"], "11\n"],
   ["both-maybe-then-add",
-    [["NIL"], ["HEAD"], ...maybeList(5), ["HEAD"], ["ADD"],
+    [...maybeVoid, ...maybeVal(5), ["ADD"],
      maybeLit(1), ["ADD"], ...maybePrint],
     [], new Map(), ["main", "main"], "6\n"],
   // GET absent / present feeding the typed ADD.
@@ -1531,15 +1557,20 @@ test("direct: snir-maybe-int-arith declines stay named", () => {
   // [tag, prog, pins, named open, x64 stdout]
   const cases: [string, ForthProgram, Map<string, Pin>,
     string, string][] = [
+    // MaybeFloat from a Float DIV result seat (the
+    // HEAD-of-list source is present-settled by the
+    // length seat, 区切り4c).
     ["maybe-float",
-      { defs: new Map(), words: [["FLIT", 1.5], ["LIST", 1],
-        ["HEAD"], ["FLIT", 2.5], ["ADD"],
+      { defs: new Map(), words: [["FLIT", 1.5], ["FLIT", 1],
+        ["DIV"], ["FLIT", 2.5], ["ADD"],
         ...maybePresentPrint] },
       new Map(), "maybe-float-arith", "1\n"],
+    // MaybeChar from a past-the-end Char ADD result.
     ["maybe-char",
-      { defs: new Map(), words: [["CLIT", 97], ["STRMAKE", 1],
-        ["HEAD"], maybeLit(1), ["ADD"], ...maybePrint] },
-      new Map(), "maybe-char-arith", "b\n"],
+      { defs: new Map(), words: [["CLIT", 1114111],
+        maybeLit(1), ["ADD"], maybeLit(1), ["ADD"],
+        ...maybePrint] },
+      new Map(), "maybe-char-arith", "1\n"],
     // The maybe vessel seat carries its element seat:
     // HEAD of a maybe Float vessel is MaybeFloat and
     // declines, never a MaybeInt reading of Float bits.
@@ -1647,8 +1678,10 @@ test("direct: snir-maybe-int-arith through the --direct driver", (t) => {
 // entry seat itself widens in 4e, not here).
 const intMinWords: Word[] =
   [maybeLit(1073741824), ["DUP"], ["MUL"], maybeLit(-8), ["MUL"]];
-const headEmpty: Word[] = [["NIL"], ["HEAD"]];
-const headOf = (n: number): Word[] => [...maybeList(n), ["HEAD"]];
+// MaybeInt sources by DIV result seat, as in the 4a set
+// above (HEAD sources are length-settled since 区切り4c).
+const headEmpty: Word[] = maybeVoid;
+const headOf = (n: number): Word[] => maybeVal(n);
 // [tag, main words, defs, pins, typedDivmodNegXorval
 // sites, maybeIntArith sites, stdout, named opens]
 const divmodCases: [string, Word[], [string, Word[]][],
@@ -1705,14 +1738,14 @@ const divmodCases: [string, Word[], [string, Word[]][],
   ["div-maybe-a",
     [...headEmpty, maybeLit(2), ["DIV"], maybeLit(5), ["ADD"],
      ...maybePrint],
-    [], new Map(), ["main"], ["main"], "7\n", []],
+    [], new Map(), ["main", "main"], ["main"], "7\n", []],
   ["div-maybe-b",
     [maybeLit(10), ...headEmpty, ["DIV"], maybeLit(5),
      ["ADD"], ...maybePrint],
-    [], new Map(), ["main"], ["main"], "15\n", []],
+    [], new Map(), ["main", "main"], ["main"], "15\n", []],
   ["div-maybe-ab-void",
     [...headEmpty, ...headEmpty, ["DIV"], ...maybePresentPrint],
-    [], new Map(), ["main"], [], "0\n", []],
+    [], new Map(), ["main", "main", "main"], [], "0\n", []],
   // Truncation and remainder signs, as arith_cell.
   ["div-neg-sign",
     [maybeLit(-7), maybeLit(2), ["DIV"], maybeLit(10), ["ADD"],
@@ -1750,10 +1783,10 @@ const divmodCases: [string, Word[], [string, Word[]][],
     [], new Map(), ["main"], [], "7\n", []],
   ["neg-maybe-empty",
     [...headEmpty, ["NEG"], maybeLit(5), ["ADD"], ...maybePrint],
-    [], new Map(), ["main"], ["main"], "5\n", []],
+    [], new Map(), ["main", "main"], ["main"], "5\n", []],
   ["neg-maybe-present",
     [...headOf(7), ["NEG"], maybeLit(10), ["ADD"], ...maybePrint],
-    [], new Map(), ["main"], ["main"], "3\n", []],
+    [], new Map(), ["main", "main"], ["main"], "3\n", []],
   ["neg-intmin-wrapping",
     [...intMinWords, ["NEG"], ...maybePrint],
     [], new Map(), ["main"], [], "-9223372036854775808\n", []],
@@ -1776,31 +1809,31 @@ const divmodCases: [string, Word[], [string, Word[]][],
   ["xor-maybe-empty-int",
     [...headEmpty, maybeLit(4), ["XORVAL"], maybeLit(10),
      ["ADD"], ...maybePrint],
-    [], new Map(), ["main"], ["main"], "14\n", []],
+    [], new Map(), ["main", "main"], ["main"], "14\n", []],
   ["xor-int-maybe-present",
     [maybeLit(3), ...headOf(4), ["XORVAL"], maybeLit(10),
      ["ADD"], ...maybePrint],
-    [], new Map(), ["main"], ["main"], "10\n", []],
+    [], new Map(), ["main", "main"], ["main"], "10\n", []],
   ["xor-int-maybe-empty",
     [maybeLit(3), ...headEmpty, ["XORVAL"], maybeLit(10),
      ["ADD"], ...maybePrint],
-    [], new Map(), ["main"], ["main"], "13\n", []],
+    [], new Map(), ["main", "main"], ["main"], "13\n", []],
   ["xor-maybe-empty-maybe-present",
     [...headEmpty, ...headOf(4), ["XORVAL"], maybeLit(10),
      ["ADD"], ...maybePrint],
-    [], new Map(), ["main"], ["main"], "14\n", []],
+    [], new Map(), ["main", "main", "main"], ["main"], "14\n", []],
   ["xor-maybe-present-maybe-empty",
     [...headOf(3), ...headEmpty, ["XORVAL"], maybeLit(10),
      ["ADD"], ...maybePrint],
-    [], new Map(), ["main"], ["main"], "13\n", []],
+    [], new Map(), ["main", "main", "main"], ["main"], "13\n", []],
   ["xor-maybe-both-present",
     [...headOf(3), ...headOf(4), ["XORVAL"], maybeLit(10),
      ["ADD"], ...maybePrint],
-    [], new Map(), ["main"], ["main"], "10\n", []],
+    [], new Map(), ["main", "main", "main"], ["main"], "10\n", []],
   ["xor-maybe-both-empty",
     [...headEmpty, ...headEmpty, ["XORVAL"],
      ...maybePresentPrint],
-    [], new Map(), ["main"], [], "0\n", []],
+    [], new Map(), ["main", "main", "main"], [], "0\n", []],
 ];
 
 test("direct: snir-typed-divmod-neg-xorval fires, values agree on x64", () => {
@@ -1963,7 +1996,7 @@ test("direct: snir-typed-divmod-neg-xorval declines stay named", () => {
     ["call-pin-head-empty",
       { defs: gDefs, words: [...headEmpty, ["CALL", "g"],
         ...maybePrint] },
-      gPins, ["def g pin-entry-widened"], 0, [], ["g"],
+      gPins, ["def g pin-entry-widened"], 0, ["main"], ["g"],
       "5\n"],
   ];
   const dir = mkdtempSync(join(tmpdir(), "sign-divmod-decline-"));
@@ -2335,7 +2368,7 @@ test("direct: snir-distributive-factor-int declines stay named", () => {
     // where the factored form would answer 6.
     ["maybe-summand-head",
       { defs: new Map(), words: [
-          maybeLit(2), ["NIL"], ["HEAD"], ["MUL"],
+          maybeLit(2), ...maybeVoid, ["MUL"],
           maybeLit(2), maybeLit(3), ["MUL"], ["ADD"],
           ...maybePrint] },
       new Map(), "distributive-maybe-summand", 0, "8\n"],
@@ -2673,11 +2706,11 @@ test("direct: snir-entry-seat-inference fires, values agree on x64", () => {
   }
   // The walk chain: once's entry is the Int its APPLY
   // site in lp feeds it, its result Int closes the lp
-  // seat, big's Cell result is recorded (the CALL big
-  // unpinned open closes), and the one AArch64 refusal
-  // (once's ADD) is gone. What stands named: the io
-  // mouths and the CALL sum seat mismatch (big's Cell
-  // result beside the vessel pin, 4c territory).
+  // seat, big's result stands at its counted length
+  // ([Int ~Int]@=64, 区切り4c) under sum's plain vessel
+  // pin -- the CALL sum seat mismatch that stood here
+  // is gone -- and the one AArch64 refusal (once's
+  // ADD) is gone. What stands named: the io mouths.
   const bigRow = Array.from({ length: 64 }, (_, i) => i + 1)
     .join(" ");
   const walk = entrySrc(
@@ -2691,15 +2724,15 @@ test("direct: snir-entry-seat-inference fires, values agree on x64", () => {
   assert.deepEqual(wx.inferredEntry, [
     "sum: [[Int ~Int]] -> [MaybeInt] (call 2, apply 0) " +
       "pin-out-widened",
-    "big: [] -> [Cell] (call 1, apply 0)",
+    "big: [] -> [[Int ~Int]@=64] (call 1, apply 0)",
     "once: [Int] -> [Int] (call 0, apply 1)",
   ]);
   assert.deepEqual(wx.maybeIntArith, ["sum", "once"]);
-  assert.equal(wx.typedWords, 25);
-  assert.equal(wx.cellWords, 78);
+  assert.deepEqual(wx.lengthSeat, ["big"]);
+  assert.equal(wx.typedWords, 26);
+  assert.equal(wx.cellWords, 77);
   assert.equal(a64Refusals(walk.prog, walk.pins), 0);
-  assert.ok(wx.open.some((o) =>
-    o.includes("CALL sum seat 0 want [Int ~Int] got Cell")),
+  assert.ok(!wx.open.some((o) => o.includes("CALL sum")),
     wx.open.join("; "));
   assert.ok(wx.open.some((o) => o.includes("io-mouth-seat")),
     wx.open.join("; "));
@@ -2723,12 +2756,14 @@ test("direct: snir-entry-seat-inference declines stay named", () => {
       "id2: x? x + 1\nmain: say ((id2 41) + (id2 `a`))\n",
       "", "def id2 entry-inference-cell-join", 0, 9, 2,
       "42\n42\n"],
-    // A Cell candidate (ROWFINISH result) beside an Int
-    // row: unpinned, the join declines to Cell.
+    // A vessel candidate at its counted length
+    // ([Int ~Int]@=3, 区切り4c) beside an Int row:
+    // unpinned, the known incompatible join declines
+    // to Cell by name; big's own CALL stands typed.
     ["cell-join-cell",
       "inc: x? x + 1\nbig: [1 2 3]\n" +
       "main: say ((inc 41) + (inc big))\n",
-      "", "def inc entry-inference-cell-join", 0, 15, 2,
+      "", "def inc entry-inference-cell-join", 1, 14, 2,
       "42\n42\n"],
     // Identity stored in a vessel: escape.
     ["escape-vessel",
@@ -2794,21 +2829,30 @@ test("direct: snir-entry-seat-inference declines stay named", () => {
 test("direct: snir-entry-seat-inference guard-clone shapes", () => {
   const dir = mkdtempSync(join(tmpdir(), "sign-entry-guard-"));
   // Vessel mouth: f pin [Int ~Int] fed a Maybe vessel
-  // row. The entry widens, the typed fold loop drops
-  // to foldop_cell (foldop-input-maybe), the answer
-  // still closes, and entry-guard-clone names the
-  // typed seat the mouth guard plus clone would keep.
+  // row (g's pin out seat; a HEAD source is length-
+  // settled present since 区切り4c). The entry widens,
+  // the typed fold loop drops to foldop_cell
+  // (foldop-input-maybe), the answer still closes, and
+  // entry-guard-clone names the typed seat the mouth
+  // guard plus clone would keep.
   const foldProg: ForthProgram = {
-    defs: new Map([["f", [["PICK", 0], ["FOLDOP", 0],
-      ["SLIDE", 1], ["RET"]]]]),
-    fns: new Map([["f",
-      { arity: 1, captures: 0, kind: "plain" as const }]]),
-    words: [maybeLit(1), maybeLit(2), ["LIST", 2], ["LIST", 1],
-      ["HEAD"], ["CALL", "f"], maybeLit(10), ["ADD"],
-      ...maybePrint],
+    defs: new Map([
+      ["f", [["PICK", 0], ["FOLDOP", 0],
+        ["SLIDE", 1], ["RET"]]],
+      ["g", [maybeLit(1), maybeLit(2), ["LIST", 2],
+        ["LIST", 1], ["HEAD"], ["RET"]]],
+    ]),
+    fns: new Map([
+      ["f", { arity: 1, captures: 0, kind: "plain" as const }],
+      ["g", { arity: 0, captures: 0, kind: "plain" as const }],
+    ]),
+    words: [["CALL", "g"], ["CALL", "f"], maybeLit(10),
+      ["ADD"], ...maybePrint],
   };
-  const foldPins = new Map<string, Pin>(
-    [["f", { in: ["[Int ~Int]"], out: ["Int"] }]]);
+  const foldPins = new Map<string, Pin>([
+    ["f", { in: ["[Int ~Int]"], out: ["Int"] }],
+    ["g", { in: [], out: ["Maybe<[Int ~Int]>"] }],
+  ]);
   const fx = emitX64(foldProg, foldPins);
   assert.deepEqual(fx.inferredEntry, [
     "f: [Maybe<[Int ~Int]>] -> [MaybeInt] (call 1, apply 0) " +
@@ -2921,4 +2965,273 @@ test("direct: snir-entry-seat-inference through the --direct driver", (t) => {
     assert.equal(runA.status, 0);
     assert.equal(runA.stdout, want);
   }
+});
+
+// snir-rowfinish-length-seat (区切り4c, 2026-12-27): the
+// ROWSTEP chain counts its length and element seat into
+// an internal length seat ([Int ~Int]@=64 exact,
+// @>=2 lower bound, Maybe forms), ROWFINISH settles its
+// collapse by that length (0 -> !_, 1 -> the element,
+// 2+ -> the vessel; keep flag keeps the vessel at 1),
+// BOUNDARY answers the length-4 descriptor vessel so
+// the surface length ||x|| ' 0 reads Int/MaybeInt, and
+// HEAD/PGET/TAIL/REST/FOLDOP drop the present check
+// exactly where the lower bound carries it. No new
+// word, no pin vocabulary: a length seat stands under
+// its plain vessel seat, so big's counted result is
+// covered by sum's plain pin and the CALL sum seat
+// mismatch closes. Declines stay named where the
+// length cannot settle the seat.
+test("direct: snir-rowfinish-length-seat fires, values agree", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "sign-length-"));
+  const qemu = ["qemu-aarch64", "qemu-aarch64-static"]
+    .find((c) => have(c));
+  const runBoth = (
+    tag: string, prog: ForthProgram, pins: Map<string, Pin>,
+    want: string,
+  ): void => {
+    assert.equal(entryRun(dir, tag, prog, pins), want, tag);
+    assert.equal(a64Refusals(prog, pins), 0, tag);
+    if (!qemu) return;
+    const a = emitAarch64(prog, pins);
+    const path = join(dir, `${tag}-a64`);
+    writeFileSync(path, assembleElfAarch64(a.text));
+    chmodSync(path, 0o755);
+    const run: { status: number | null; stdout: string } =
+      spawnSync(qemu as string, [path], { encoding: "utf8" });
+    assert.equal(run.status, 0, `${tag} a64 exit`);
+    assert.equal(run.stdout, want, `${tag} a64`);
+  };
+  // big at its counted length under sum's plain pin:
+  // no CALL sum mismatch, lengthSeat records big.
+  const s1 = entrySrc(
+    "sum: [x ~xs]?\n\txs ' 0: x + (sum xs)\n\tx\n" +
+    "big: [1 2 3]\nmain: say (sum big)\n",
+    "sum [1 2 3] == 6\n");
+  const s1x = emitX64(s1.prog, s1.pins);
+  assert.deepEqual(s1x.inferredEntry, [
+    "sum: [[Int ~Int]] -> [MaybeInt] (call 2, apply 0) " +
+      "pin-out-widened",
+    "big: [] -> [[Int ~Int]@=3] (call 1, apply 0)",
+  ]);
+  assert.deepEqual(s1x.lengthSeat, ["big"]);
+  assert.equal(s1x.typedWords, 10);
+  assert.equal(s1x.cellWords, 11);
+  assert.ok(!s1x.open.some((o) => o.includes("CALL sum")),
+    s1x.open.join("; "));
+  runBoth("sum-big", s1.prog, s1.pins, "6\n6\n");
+  // Source shapes: [tag, source, typedFoldop, lengthSeat
+  // sites, stdout]. The fold literal fires the typed
+  // loop, the Maybe element drops out of the counted
+  // row, the double vessel keeps its outer length, and
+  // the boundary surface length reads typed.
+  const shapes: [string, string, string[], string[],
+    string][] = [
+    ["fold-literal", "main: say ([+] [1 2 3])\n",
+      ["capture$fold0"], ["main"], "6\n6\n"],
+    ["fold-maybe-elem", "main: say ([+] [1 (10 / 0) 3])\n",
+      ["capture$fold0"], ["main"], "4\n4\n"],
+    ["double-vessel", "main: say ([+] ([[5 6]] ' 0))\n",
+      ["capture$fold0"], ["main", "main"], "11\n11\n"],
+    ["vessel-of-vessels",
+      "main: say ([+] ([[1 2] [3 4]] ' 0))\n",
+      ["capture$fold0"], ["main", "main", "main"], "3\n3\n"],
+    ["boundary-length",
+      "main: say (((||[1 2 3]||) ' 0) + 10)\n",
+      [], ["main", "main"], "13\n13\n"],
+    ["boundary-scalar", "main: say ((||42||) ' 0)\n",
+      [], ["main"], "1\n1\n"],
+    ["boundary-void", "main: say ((||!_||) ' 0)\n",
+      [], [], ""],
+    ["boundary-maybe",
+      "main: say ((||([1 2] ' 5)||) ' 0)\n",
+      [], ["main", "main"], ""],
+    ["row-head", "main: say (([10 20] ' 0) + 1)\n",
+      [], ["main"], "11\n11\n"],
+  ];
+  for (const [tag, sn, foldop, lengthSites, want] of shapes) {
+    const { prog, pins } = entrySrc(sn);
+    const x = emitX64(prog, pins);
+    assert.deepEqual(x.typedFoldop, foldop, tag);
+    assert.deepEqual(x.lengthSeat, lengthSites, tag);
+    assert.ok(!x.open.some((o) =>
+      o.includes("FOLDOP of open cell") ||
+      o.includes("GET of Cell") ||
+      o.includes("rowfinish-") || o.includes("rowstep-")),
+      `${tag}: ${x.open.join("; ")}`);
+    runBoth(tag, prog, pins, want);
+  }
+  // Hand shapes: HEAD/PGET present element at the lower
+  // bound (no maybe site stands), TAIL length transfer,
+  // BOUNDARY descriptor head, ROWFINISH keep/single/
+  // empty collapse, FOLDOP over a counted row.
+  const hand: [string, Word[], string][] = [
+    ["list-head", [maybeLit(10), maybeLit(20), ["LIST", 2],
+      ["HEAD"], maybeLit(1), ["ADD"], ...maybePrint], "11\n"],
+    ["list-pget", [maybeLit(10), maybeLit(20), maybeLit(30),
+      ["LIST", 3], ["PGET", 1 << 20], maybeLit(1), ["ADD"],
+      ...maybePrint], "21\n"],
+    ["list-tail-head", [maybeLit(10), maybeLit(20),
+      maybeLit(30), ["LIST", 3], ["TAIL"], ["HEAD"],
+      maybeLit(1), ["ADD"], ...maybePrint], "21\n"],
+    ["boundary-head", [maybeLit(10), maybeLit(20),
+      ["LIST", 2], ["BOUNDARY"], ["HEAD"], maybeLit(10),
+      ["ADD"], ...maybePrint], "12\n"],
+    ["boundary-nil-head", [["NIL"], ["BOUNDARY"], ["HEAD"],
+      maybeLit(10), ["ADD"], ...maybePrint], "10\n"],
+    ["rowfinish-keep", [["NIL"], maybeLit(42),
+      ["ROWSTEP", 1], ["ROWFINISH", 2], ["HEAD"],
+      maybeLit(1), ["ADD"], ...maybePrint], "43\n"],
+    ["rowfinish-single", [["NIL"], maybeLit(42),
+      ["ROWSTEP", 1], ["ROWFINISH", 1], maybeLit(1),
+      ["ADD"], ...maybePrint], "43\n"],
+    ["rowfinish-empty", [["NIL"], ["ROWFINISH", 1],
+      ["PRESENT"], ...maybePrint], "0\n"],
+    ["rowstep-maybe-fold", [["NIL"], maybeLit(1),
+      ["ROWSTEP", 1], maybeLit(10), maybeLit(0), ["DIV"],
+      ["ROWSTEP", 1], maybeLit(3), ["ROWSTEP", 1],
+      ["ROWFINISH", 1], ["FOLDOP", 0], ...maybePrint],
+      "4\n"],
+  ];
+  for (const [tag, words, want] of hand) {
+    const prog: ForthProgram = { defs: new Map(), words };
+    const x = emitX64(prog, new Map());
+    assert.deepEqual(x.open, [], tag);
+    assert.deepEqual(x.maybeIntArith, [], tag);
+    runBoth(tag, prog, new Map(), want);
+  }
+  if (!qemu) {
+    t.skip("qemu-aarch64 not available; assembled only");
+  }
+});
+
+test("direct: snir-rowfinish-length-seat declines stay named", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sign-length-decline-"));
+  // Lower bound 1 under a collapsing ROWFINISH: the
+  // element/vessel union has no seat vocabulary, the
+  // result rides Cell by name, the answer still closes.
+  const union = entrySrc(
+    "f: x? [x 1]\nmain: say ([+] (f (10 / 0)))\n",
+    "f 1 == [1 1]\nf 2 == [2 1]\n");
+  const ux = emitX64(union.prog, union.pins);
+  assert.ok(ux.open.some((o) =>
+    o.includes("rowfinish-collapse-union")), ux.open.join("; "));
+  assert.equal(entryRun(dir, "union", union.prog, union.pins),
+    "1\n1\n");
+  // Hand declines: [tag, words, named open, stdout or
+  // null where the shape is emit-only]. The answer
+  // agrees wherever the shape runs; only the seat
+  // claim drops.
+  const cases: [string, Word[], string, string | null][] = [
+    // A spreading Struct item: its elements have no
+    // element seat to count into the row.
+    ["spread-struct",
+      [["NIL"], maybeLit(1), maybeLit(41), ["STRUCT", 1],
+       ["ROWSTEP", 5], ["ROWFINISH", 1],
+       ["PRESENT"], ...maybePrint],
+      "rowstep-element-seat", "1\n"],
+    ["element-str",
+      [["NIL"], ["CLIT", 97], ["STRMAKE", 1], ["ROWSTEP", 1],
+       ["ROWFINISH", 1], ["PRESENT"], ...maybePrint],
+      "rowstep-element-seat", "1\n"],
+    ["slice-vessel",
+      [maybeLit(10), maybeLit(20), ["LIST", 2], maybeLit(0),
+       maybeLit(0), ["SLICE"], ["PRESENT"], ...maybePrint],
+      "slice-length-seat", "1\n"],
+    // A lower-bound-1 rest at position 0: single
+    // element or vessel, the union declines by name.
+    ["rest-union",
+      [["NIL"], maybeLit(1), ["ROWSTEP", 1], maybeLit(10),
+       maybeLit(0), ["DIV"], ["ROWSTEP", 1], maybeLit(2),
+       ["ROWSTEP", 1], ["ROWFINISH", 1], ["TAIL"],
+       ["REST", 0],
+       ["PRESENT"], ...maybePrint],
+      "rest-collapse-union", "1\n"],
+    ["boundary-fn",
+      [["CLOSURE", "f:0"], ["BOUNDARY"], ["PRESENT"],
+       ...maybePrint],
+      "boundary-fn-addr-path-divergence", null],
+    ["rowstep-acc",
+      [maybeLit(42), maybeLit(1), ["ROWSTEP", 1],
+       ["PRESENT"], ...maybePrint],
+      "rowstep-acc-seat", null],
+    ["rowfinish-acc",
+      [maybeLit(42), ["ROWFINISH", 1], ["PRESENT"],
+       ...maybePrint],
+      "rowfinish-acc-seat", null],
+  ];
+  for (const [tag, words, named, want] of cases) {
+    const prog: ForthProgram = {
+      defs: new Map([["f", [["RET"]]]]),
+      fns: new Map([["f",
+        { arity: 1, captures: 0, kind: "plain" as const }]]),
+      words,
+    };
+    const x = emitX64(prog, new Map());
+    assert.ok(x.open.some((o) => o.includes(named)),
+      `${tag}: ${x.open.join("; ")}`);
+    if (want !== null) {
+      assert.equal(entryRun(dir, tag, prog, new Map()),
+        want, tag);
+    }
+  }
+  // The Fn boundary refusal itself stands at runtime:
+  // exit 99, never a descriptor answer.
+  const fnProg: ForthProgram = {
+    defs: new Map([["f", [["RET"]]]]),
+    fns: new Map([["f",
+      { arity: 1, captures: 0, kind: "plain" as const }]]),
+    words: [["CLOSURE", "f:0"], ["BOUNDARY"], ["PRESENT"],
+      ...maybePrint],
+  };
+  const fnPath = join(dir, "boundary-fn-run");
+  writeFileSync(fnPath,
+    assembleElfX64(emitX64(fnProg, new Map()).text));
+  chmodSync(fnPath, 0o755);
+  assert.equal(spawnSync(fnPath, [], { encoding: "utf8" }).status,
+    99);
+});
+
+// Driver real entrance: big's counted length under
+// sum's pin plus the boundary surface length, through
+// --direct on both targets; the ledger carries no CALL
+// sum mismatch and no AArch64 refusal. AArch64
+// execution needs qemu; assembled only without it,
+// never counted as a pass.
+test("direct: snir-rowfinish-length-seat through the --direct driver", (t) => {
+  const root = fileURLToPath(new URL("../../", import.meta.url));
+  const driver = join(root, "bin", "sign.mjs");
+  const dir = mkdtempSync(join(tmpdir(), "sign-length-driver-"));
+  writeFileSync(join(dir, "main.sn"),
+    "io@~\nsum: [x ~xs]?\n\txs ' 0: x + (sum xs)\n\tx\n" +
+    "big: [1 2 3]\n" +
+    "main: say ((sum big) + ((||big||) ' 0))\n");
+  writeFileSync(join(dir, "main.st"), "sum [1 2 3] = 6\n");
+  const progPath = join(dir, "prog");
+  const built = spawnSync("node",
+    [driver, "--direct", join(dir, "main.sn"), "-o", progPath],
+    { encoding: "utf8" });
+  assert.equal(built.status, 0, built.stderr);
+  assert.ok(!built.stderr.includes("CALL sum"), built.stderr);
+  assert.ok(!built.stderr.includes("rowfinish-"), built.stderr);
+  const run = spawnSync(progPath, [], { encoding: "utf8" });
+  assert.equal(run.status, 0);
+  assert.equal(run.stdout, "9\n9\n");
+  const aPath = join(dir, "prog-a64");
+  const builtA = spawnSync("node",
+    [driver, "--direct", "--target", "aarch64",
+     join(dir, "main.sn"), "-o", aPath],
+    { encoding: "utf8" });
+  assert.equal(builtA.status, 0, builtA.stderr);
+  assert.ok(!builtA.stderr.includes("CALL sum"), builtA.stderr);
+  assert.ok(!builtA.stderr.includes("aarch64:"), builtA.stderr);
+  const qemu = ["qemu-aarch64", "qemu-aarch64-static"]
+    .find((c) => have(c));
+  if (!qemu) {
+    t.skip("qemu-aarch64 not available; assembled only");
+    return;
+  }
+  const runA = spawnSync(qemu, [aPath], { encoding: "utf8" });
+  assert.equal(runA.status, 0);
+  assert.equal(runA.stdout, "9\n9\n");
 });
