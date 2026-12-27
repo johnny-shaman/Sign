@@ -1015,9 +1015,9 @@ test("direct: snir-typed-foldop-int fires on the pin-closed seat", () => {
   assert.ok(!x.open.some((o) => o.includes("capture$fold0")),
     x.open.join("; "));
   // APPLY seat transfer: the fold result reaches the
-  // downstream ADD as MaybeInt, not an open Cell. Its
-  // typed reading is foldop-result-maybe (区切り4), so
-  // AArch64 still refuses the ADD Cell seat by name.
+  // downstream ADD as MaybeInt, not an open Cell, and
+  // snir-maybe-int-arith (区切り4a) reads that ADD
+  // typed beside the present 10: no AArch64 refusal.
   const addSrc = "f: xs? ([+] xs) + 10\nmain: f [1 2 3]";
   const addPins = new Map<string, Pin>([
     ["f", { in: ["[Int ~Int]"], out: ["Int"] }],
@@ -1028,8 +1028,9 @@ test("direct: snir-typed-foldop-int fires on the pin-closed seat", () => {
   assert.deepEqual(addX.typedFoldop, ["capture$fold0"]);
   assert.ok(!addX.open.some((o) => o.includes("ADD consumes")),
     addX.open.join("; "));
-  assert.ok(emitAarch64(addProg, addPins).open
-    .some((o) => o.includes("aarch64: ADD Cell seat named-open")));
+  assert.deepEqual(addX.maybeIntArith, ["f"]);
+  assert.ok(!emitAarch64(addProg, addPins).open
+    .some((o) => o.includes("aarch64: ADD")));
   // Two synthetic folds in one program both fire.
   const twoPins = new Map<string, Pin>([
     ["sum", { in: ["[Int ~Int]"], out: ["Int"] }],
@@ -1083,7 +1084,7 @@ test("direct: snir-typed-foldop-int declines stay named", () => {
     ["char-str", "f: xs? [+] xs\nmain: f `ab`",
       pin("Str", "Int"), "typed-foldop-char-str"],
     ["maybe-input", "f: xs? [+] xs\nmain: f [1 2]",
-      pin("MaybeList", "Int"), "foldop-input-maybe"],
+      pin("Maybe<[Int ~Int]>", "Int"), "foldop-input-maybe"],
     // Map pf stays Cell in 3a: the pf MUL open is 3b's.
     ["map-pf", "f: xs? [* 2,] xs\nmain: f [1 2 3]",
       pin("[Int ~Int]", "[Int ~Int]"),
@@ -1221,7 +1222,7 @@ test("direct: snir-typed-foldop-int through the --direct driver", () => {
   const dir = mkdtempSync(join(tmpdir(), "sign-fold-driver-"));
   writeFileSync(join(dir, "main.sn"),
     "io@~\nsum: xs? [+] xs\n" +
-    "main: (sum [1 2 3]) + (ask 8x10000000)\n");
+    "main: sum [1 2 (ask 8x10000000)]\n");
   writeFileSync(join(dir, "main.st"), "sum [1 2 3] = 6\n");
   const progPath = join(dir, "prog");
   const built = spawnSync("node",
@@ -1234,5 +1235,347 @@ test("direct: snir-typed-foldop-int through the --direct driver", () => {
   const run = spawnSync(progPath, [],
     { input: "abcd", encoding: "utf8" });
   assert.equal(run.status, 0);
-  assert.equal(run.stdout, "10\n"); // 6 + stdin length 4
+  assert.equal(run.stdout, "7\n"); // 1 + 2 + stdin length 4
+});
+
+// snir-maybe-int-arith (区切り4a, 2026-12-27): PGET of a
+// vessel seat projects to Maybe<element seat>, and
+// ADD/SUB/MUL/LT/LE/EQ/DEQ/JZ on Int/MaybeInt seats
+// lower inline on both direct targets -- one tag read
+// per MaybeInt side, then the survival select, exactly
+// arith_cell's reading (arithmetic beside !_ answers
+// the surviving side as it stands, a comparison beside
+// !_ answers !_, JZ jumps only on a present Int zero).
+// The result seat refines by the same law: MaybeInt
+// beside a present Int answers Int, so the downstream
+// present check the seat already carries drops out.
+// Declines stay named: maybe Float/Char arithmetic and
+// struct/range projections ride Cell by name, and
+// DIV/MOD stay Cell (4b) without this slice widening
+// their result-seat root.
+const maybeLit = (n: number): Word => ["LIT", n];
+const maybeList = (...xs: number[]): Word[] =>
+  [...xs.map(maybeLit), ["LIST", xs.length]];
+const maybePrint: Word[] =
+  [["EMIT"], ["DROP"], maybeLit(0), ["HALT"]];
+const maybePresentPrint: Word[] =
+  [["PRESENT"], ...maybePrint];
+const vesselPin = new Map<string, Pin>([
+  ["f", { in: ["[Int ~Int]"], out: ["Int"] }],
+]);
+// [tag, main words, defs, pins, maybeIntArith sites, stdout]
+const maybeCases: [string, Word[], [string, Word[]][],
+  Map<string, Pin>, string[], string][] = [
+  ["add-left-present",
+    [...maybeList(7), ["HEAD"], maybeLit(10), ["ADD"],
+     ...maybePrint], [], new Map(), ["main"], "17\n"],
+  ["add-left-empty",
+    [["NIL"], ["HEAD"], maybeLit(10), ["ADD"],
+     ...maybePrint], [], new Map(), ["main"], "10\n"],
+  ["sub-left-empty",
+    [["NIL"], ["HEAD"], maybeLit(10), ["SUB"],
+     ...maybePrint], [], new Map(), ["main"], "10\n"],
+  ["sub-right-empty",
+    [maybeLit(10), ["NIL"], ["HEAD"], ["SUB"],
+     ...maybePrint], [], new Map(), ["main"], "10\n"],
+  ["mul-left-empty",
+    [["NIL"], ["HEAD"], maybeLit(7), ["MUL"],
+     ...maybePrint], [], new Map(), ["main"], "7\n"],
+  ["mul-both-present",
+    [...maybeList(6), ["HEAD"], ...maybeList(7), ["HEAD"],
+     ["MUL"], ...maybePrint],
+    [], new Map(), ["main"], "42\n"],
+  ["add-both-void",
+    [["NIL"], ["HEAD"], ["NIL"], ["HEAD"], ["ADD"],
+     ...maybePresentPrint], [], new Map(), ["main"], "0\n"],
+  ["add-both-left-void",
+    [["NIL"], ["HEAD"], ...maybeList(5), ["HEAD"], ["ADD"],
+     ...maybePrint], [], new Map(), ["main"], "5\n"],
+  ["add-both-right-void",
+    [...maybeList(5), ["HEAD"], ["NIL"], ["HEAD"], ["ADD"],
+     ...maybePrint], [], new Map(), ["main"], "5\n"],
+  ["lt-present",
+    [...maybeList(3), ["HEAD"], maybeLit(5), ["LT"],
+     ...maybePrint], [], new Map(), ["main"], "1\n"],
+  ["lt-void",
+    [["NIL"], ["HEAD"], maybeLit(5), ["LT"],
+     ...maybePresentPrint], [], new Map(), ["main"], "0\n"],
+  ["eq-void-right",
+    [maybeLit(5), ["NIL"], ["HEAD"], ["EQ"],
+     ...maybePresentPrint], [], new Map(), ["main"], "0\n"],
+  ["deq-present",
+    [...maybeList(5), ["HEAD"], maybeLit(5), ["DEQ"],
+     ...maybePrint], [], new Map(), ["main"], "1\n"],
+  ["le-void-both",
+    [["NIL"], ["HEAD"], ["NIL"], ["HEAD"], ["LE"],
+     ...maybePresentPrint], [], new Map(), ["main"], "0\n"],
+  // JZ on MaybeInt: !_ and a nonzero present fall
+  // through, a present zero jumps.
+  ["jz-void",
+    [["NIL"], ["HEAD"], ["JZ", 5], maybeLit(1), ["JMP", 6],
+     maybeLit(2), ...maybePrint],
+    [], new Map(), ["main"], "1\n"],
+  ["jz-zero",
+    [...maybeList(0), ["HEAD"], ["JZ", 6], maybeLit(1),
+     ["JMP", 7], maybeLit(2), ...maybePrint],
+    [], new Map(), ["main"], "2\n"],
+  ["jz-nonzero",
+    [...maybeList(3), ["HEAD"], ["JZ", 6], maybeLit(1),
+     ["JMP", 7], maybeLit(2), ...maybePrint],
+    [], new Map(), ["main"], "1\n"],
+  // Result-seat refinement: MaybeInt beside Int answers
+  // Int, so the second ADD is present-typed and records
+  // no second maybe site; MaybeInt beside MaybeInt
+  // stays MaybeInt, so the second ADD records again.
+  ["refined-then-add",
+    [["NIL"], ["HEAD"], maybeLit(10), ["ADD"], maybeLit(1),
+     ["ADD"], ...maybePrint],
+    [], new Map(), ["main"], "11\n"],
+  ["both-maybe-then-add",
+    [["NIL"], ["HEAD"], ...maybeList(5), ["HEAD"], ["ADD"],
+     maybeLit(1), ["ADD"], ...maybePrint],
+    [], new Map(), ["main", "main"], "6\n"],
+  // GET absent / present feeding the typed ADD.
+  ["get-absent",
+    [...maybeList(1, 2), ["CALL", "f"], ...maybePrint],
+    [["f", [["DUP"], maybeLit(5), ["GET"], maybeLit(10),
+      ["ADD"], ["SLIDE", 1], ["RET"]]]],
+    vesselPin, ["f"], "10\n"],
+  ["get-present",
+    [...maybeList(1, 2, 3, 4, 5, 6), ["CALL", "f"],
+     ...maybePrint],
+    [["f", [["DUP"], maybeLit(5), ["GET"], maybeLit(10),
+      ["ADD"], ["SLIDE", 1], ["RET"]]]],
+    vesselPin, ["f"], "16\n"],
+  // PGET projection: present element, empty vessel, and
+  // a !_ element (outside the pin contract at runtime;
+  // the tag check stands, so the survival answer does).
+  ["pget-present",
+    [...maybeList(7, 8), ["CALL", "f"], ...maybePrint],
+    [["f", [["DUP"], ["PGET", 0], maybeLit(10), ["ADD"],
+      ["SLIDE", 1], ["RET"]]]],
+    vesselPin, ["f"], "17\n"],
+  ["pget-empty",
+    [["NIL"], ["CALL", "f"], ...maybePrint],
+    [["f", [["DUP"], ["PGET", 0], maybeLit(10), ["ADD"],
+      ["SLIDE", 1], ["RET"]]]],
+    vesselPin, ["f"], "10\n"],
+  ["pget-void-elem",
+    [["VOID"], maybeLit(7), ["LIST", 2], ["CALL", "f"],
+     ...maybePrint],
+    [["f", [["DUP"], ["PGET", 0], maybeLit(10), ["ADD"],
+      ["SLIDE", 1], ["RET"]]]],
+    vesselPin, ["f"], "10\n"],
+  ["head-void-elem",
+    [["VOID"], maybeLit(7), ["LIST", 2], ["CALL", "f"],
+     ...maybePrint],
+    [["f", [["DUP"], ["HEAD"], maybeLit(10), ["ADD"],
+      ["SLIDE", 1], ["RET"]]]],
+    vesselPin, ["f"], "10\n"],
+];
+const maybeProgOf = (
+  words: Word[], defs: [string, Word[]][],
+): ForthProgram => ({ defs: new Map(defs), words });
+
+test("direct: snir-maybe-int-arith fires, values agree on x64", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sign-maybe-x64-"));
+  for (const [tag, words, defs, pins, sites, want]
+    of maybeCases) {
+    const prog = maybeProgOf(words, defs);
+    const x = emitX64(prog, pins);
+    assert.deepEqual(x.maybeIntArith, sites, tag);
+    const path = join(dir, tag);
+    writeFileSync(path, assembleElfX64(x.text));
+    chmodSync(path, 0o755);
+    const run = spawnSync(path, [], { encoding: "utf8" });
+    assert.equal(run.status, 0, `${tag}: exit ${run.status}`);
+    assert.equal(run.stdout, want, tag);
+  }
+  // LLVM comparison route keeps arith_cell by name and
+  // records no firing (maybe-int-arith-llvm).
+  const [, firstWords, firstDefs, firstPins] =
+    maybeCases[0] as (typeof maybeCases)[number];
+  const l = emitLlvm(maybeProgOf(firstWords, firstDefs),
+    firstPins);
+  assert.deepEqual(l.maybeIntArith, []);
+  assert.ok((l.text.split("define i32 @main()")[1] as string)
+    .includes("@arith_cell("));
+});
+
+test("direct: snir-maybe-int-arith values agree on aarch64", (t) => {
+  const qemu = ["qemu-aarch64", "qemu-aarch64-static"]
+    .find((c) => have(c));
+  if (!qemu) {
+    t.skip("qemu-aarch64 not available; assembled only");
+    return;
+  }
+  const dir = mkdtempSync(join(tmpdir(), "sign-maybe-a64-"));
+  for (const [tag, words, defs, pins, sites, want]
+    of maybeCases) {
+    const a = emitAarch64(maybeProgOf(words, defs), pins);
+    assert.deepEqual(a.maybeIntArith, sites, tag);
+    // The Cell-seat refusal is gone on this whole set:
+    // no exit-97 site stands in any of these streams.
+    assert.ok(!a.open.some((o) => o.startsWith("aarch64:")),
+      `${tag}: ${a.open.join("; ")}`);
+    const path = join(dir, tag);
+    writeFileSync(path, assembleElfAarch64(a.text));
+    chmodSync(path, 0o755);
+    const run: { status: number | null; stdout: string } =
+      spawnSync(qemu as string, [path], { encoding: "utf8" });
+    assert.equal(run.status, 0, `${tag}: exit ${run.status}`);
+    assert.equal(run.stdout, want, tag);
+  }
+});
+
+// The walk sum shape: pattern projection PGET feeds the
+// recursive ADD, and x's present never needs proving --
+// the MaybeInt seat plus the survival select carry it.
+// The AArch64 ADD refusal that stood here is gone.
+test("direct: snir-maybe-int-arith closes the walk sum ADD", () => {
+  const src = "sum: [x ~xs]?\n\txs ' 0: x + (sum xs)\n\tx\n" +
+    "main: sum [1 2 3]\n";
+  const st = runStTest(src, "sum [1 2 3] == 6\nsum [5] == 5\n");
+  const { pins } = snirPinsFromSt(st.pins);
+  const { prog } = emitSnir(src, new Set(pins.keys()),
+    { preevaluate: false });
+  const x = emitX64(prog, pins);
+  const a = emitAarch64(prog, pins);
+  assert.deepEqual(x.maybeIntArith, ["sum"]);
+  assert.deepEqual(a.maybeIntArith, ["sum"]);
+  assert.ok(!x.open.some((o) => o.includes("sum:")),
+    x.open.join("; "));
+  assert.ok(!a.open.some((o) => o.startsWith("aarch64:")),
+    a.open.join("; "));
+  const dir = mkdtempSync(join(tmpdir(), "sign-maybe-walk-"));
+  const xPath = join(dir, "walk-x64");
+  writeFileSync(xPath, assembleElfX64(x.text));
+  chmodSync(xPath, 0o755);
+  const runX = spawnSync(xPath, [], { encoding: "utf8" });
+  assert.equal(runX.status, 0);
+  assert.equal(runX.stdout, "6\n");
+  const qemu = ["qemu-aarch64", "qemu-aarch64-static"]
+    .find((c) => have(c));
+  if (qemu) {
+    const aPath = join(dir, "walk-a64");
+    writeFileSync(aPath, assembleElfAarch64(a.text));
+    chmodSync(aPath, 0o755);
+    const runA = spawnSync(qemu, [aPath], { encoding: "utf8" });
+    assert.equal(runA.status, 0);
+    assert.equal(runA.stdout, "6\n");
+  }
+});
+
+test("direct: snir-maybe-int-arith declines stay named", () => {
+  const struct = (...pairs: [number, number][]): Word[] =>
+    [...pairs.flatMap(([id, v]) => [maybeLit(id), maybeLit(v)]),
+     ["STRUCT", pairs.length]];
+  // [tag, prog, pins, named open, x64 stdout]
+  const cases: [string, ForthProgram, Map<string, Pin>,
+    string, string][] = [
+    ["maybe-float",
+      { defs: new Map(), words: [["FLIT", 1.5], ["LIST", 1],
+        ["HEAD"], ["FLIT", 2.5], ["ADD"],
+        ...maybePresentPrint] },
+      new Map(), "maybe-float-arith", "1\n"],
+    ["maybe-char",
+      { defs: new Map(), words: [["CLIT", 97], ["STRMAKE", 1],
+        ["HEAD"], maybeLit(1), ["ADD"], ...maybePrint] },
+      new Map(), "maybe-char-arith", "b\n"],
+    // The maybe vessel seat carries its element seat:
+    // HEAD of a maybe Float vessel is MaybeFloat and
+    // declines, never a MaybeInt reading of Float bits.
+    ["maybe-float-vessel-head",
+      { defs: new Map([["f", [["DUP"], ["HEAD"],
+          ["FLIT", 1], ["ADD"], ["SLIDE", 1], ["RET"]]]]),
+        words: [["FLIT", 1.5], ["LIST", 1], ["CALL", "f"],
+          ...maybePresentPrint] },
+      new Map<string, Pin>([
+        ["f", { in: ["Maybe<[Float ~Float]>"], out: ["Float"] }]]),
+      "maybe-float-arith", "1\n"],
+    ["getfield-struct",
+      { defs: new Map(), words: [...struct([1, 41]),
+        ["GETFIELD", 1], maybeLit(1), ["ADD"],
+        ...maybePrint] },
+      new Map(), "getfield-field-seat", "42\n"],
+    ["pget-struct",
+      { defs: new Map(), words: [...struct([1, 41]),
+        ["PGET", 1], maybeLit(1), ["ADD"], ...maybePrint] },
+      new Map(), "pget-struct-field-seat", "42\n"],
+    // DIV/MOD stay Cell in 4a (4b owns their typed form
+    // and result seat); the value reading stands.
+    ["div-cell",
+      { defs: new Map(), words: [maybeLit(7), maybeLit(2),
+        ["DIV"], maybeLit(1), ["ADD"], ...maybePrint] },
+      new Map(), "", "4\n"],
+    ["div-zero",
+      { defs: new Map(), words: [maybeLit(7), maybeLit(0),
+        ["DIV"], ...maybePresentPrint] },
+      new Map(), "", "0\n"],
+  ];
+  const dir = mkdtempSync(join(tmpdir(), "sign-maybe-decline-"));
+  for (const [tag, prog, pins, named, want] of cases) {
+    const x = emitX64(prog, pins);
+    assert.deepEqual(x.maybeIntArith, [], tag);
+    if (named) {
+      assert.ok(x.open.some((o) => o.includes(named)),
+        `${tag}: ${x.open.join("; ")}`);
+      // The decline is a Cell seat on AArch64: refused
+      // by name there, answered by arith_cell on x64.
+      assert.ok(emitAarch64(prog, pins).open
+        .some((o) => o.includes("aarch64: ADD Cell seat")),
+        tag);
+    }
+    const path = join(dir, tag);
+    writeFileSync(path, assembleElfX64(x.text));
+    chmodSync(path, 0o755);
+    const run = spawnSync(path, [], { encoding: "utf8" });
+    assert.equal(run.status, 0, `${tag}: exit ${run.status}`);
+    assert.equal(run.stdout, want, tag);
+  }
+});
+
+// Driver real entrance: the walk sum pattern through
+// --direct on both targets; the stdin-length term keeps
+// main at runtime, and the ledger carries no sum ADD /
+// PRESENT open and no AArch64 refusal for it.
+test("direct: snir-maybe-int-arith through the --direct driver", (t) => {
+  const root = fileURLToPath(new URL("../../", import.meta.url));
+  const driver = join(root, "bin", "sign.mjs");
+  const dir = mkdtempSync(join(tmpdir(), "sign-maybe-driver-"));
+  writeFileSync(join(dir, "main.sn"),
+    "io@~\nsum: [x ~xs]?\n\txs ' 0: x + (sum xs)\n\tx\n" +
+    "main: sum [1 2 (ask 8x10000000)]\n");
+  writeFileSync(join(dir, "main.st"),
+    "sum [1 2 3] = 6\nsum [5] = 5\n");
+  const progPath = join(dir, "prog");
+  const built = spawnSync("node",
+    [driver, "--direct", join(dir, "main.sn"), "-o", progPath],
+    { encoding: "utf8" });
+  assert.equal(built.status, 0, built.stderr);
+  assert.ok(!built.stderr.includes("sum: ADD"), built.stderr);
+  assert.ok(!built.stderr.includes("PRESENT of open cell"),
+    built.stderr);
+  const run = spawnSync(progPath, [],
+    { input: "abcd", encoding: "utf8" });
+  assert.equal(run.status, 0);
+  assert.equal(run.stdout, "7\n"); // 1 + 2 + stdin length 4
+  const aPath = join(dir, "prog-a64");
+  const builtA = spawnSync("node",
+    [driver, "--direct", "--target", "aarch64",
+     join(dir, "main.sn"), "-o", aPath],
+    { encoding: "utf8" });
+  assert.equal(builtA.status, 0, builtA.stderr);
+  assert.ok(!builtA.stderr.includes("aarch64: ADD"),
+    builtA.stderr);
+  const qemu = ["qemu-aarch64", "qemu-aarch64-static"]
+    .find((c) => have(c));
+  if (!qemu) {
+    t.skip("qemu-aarch64 not available; assembled only");
+    return;
+  }
+  const runA = spawnSync(qemu, [aPath],
+    { input: "abcd", encoding: "utf8" });
+  assert.equal(runA.status, 0);
+  assert.equal(runA.stdout, "7\n");
 });

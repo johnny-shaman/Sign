@@ -83,7 +83,18 @@ const codeIdOf = (
 // as Cell, named synthetic-seat-escape).
 export type SeatX = Seat | "[[Int]]" | "Void" |
   "MaybeInt" | "MaybeFloat" | "MaybeChar" | "MaybeStr" |
-  "MaybeStruct" | "MaybeRange" | "MaybeList" |
+  "MaybeStruct" | "MaybeRange" |
+  // Maybe vessel seats carry their element seat
+  // (snir-maybe-int-arith): one shared MaybeList seat
+  // joined [Float ~Float] / [Char ~Char] / [[Int]]
+  // absence into an [Int ~Int] reading, so HEAD of a
+  // maybe Float vessel answered MaybeInt -- harmless
+  // while every MaybeInt consumer rode arith_cell's
+  // tag dispatch, a silent wrong value once MaybeInt
+  // arithmetic trusts the payload. The split keeps
+  // each maybe vessel's element seat exact.
+  "Maybe<[Int ~Int]>" | "Maybe<[Float ~Float]>" |
+  "Maybe<[Char ~Char]>" | "Maybe<[[Int]]>" |
   "MaybeFn" | "MaybeAddr" | "MaybePlace" | `Fn:${string}`;
 
 export interface Pin {
@@ -110,6 +121,20 @@ export interface EmitResult {
    *  route, which keeps foldop_cell
    *  (typed-foldop-llvm, named open). */
   typedFoldop: string[];
+  /** snir-maybe-int-arith firing record: streams (in
+   *  definition order, then main) whose ADD/SUB/MUL/
+   *  LT/LE/EQ/DEQ/JZ lowered on the typed MaybeInt
+   *  path -- seats Int/MaybeInt with at least one
+   *  MaybeInt side, one entry per site. The present
+   *  check stands inline (tag read plus survival
+   *  select); what closes is the helper call / AArch64
+   *  Cell-seat refusal and, for arithmetic beside a
+   *  present Int, the result seat (MaybeInt beside
+   *  Int answers Int, so downstream present checks
+   *  the seat already carries drop out). Empty on the
+   *  LLVM comparison route, which keeps arith_cell
+   *  (maybe-int-arith-llvm, named open). */
+  maybeIntArith: string[];
 }
 
 /** Target lowering rows for the canonical SNIR word set
@@ -229,6 +254,10 @@ const cellIo = lower("cell", "cell", "cell");
 // words and control words, and takes the typed Int path
 // of the arithmetic/comparison words; their Cell seats
 // stay named-open there (route "typed", not typed-or-cell).
+// snir-maybe-int-arith (区切り4a) widened that typed path
+// to Int/MaybeInt seats on both direct targets (inline
+// tag check plus survival select; LLVM keeps arith_cell,
+// maybe-int-arith-llvm); Cell/Float seats refuse as before.
 const inlineX64 = lower("inline", "cell", "inline");
 const typedBoth = lower("typed-or-cell", "typed-or-cell", "typed");
 const controlBoth = lower("control", "control", "control");
@@ -344,6 +373,12 @@ interface Annotated {
   word: Word;
   mode: Mode;
   kind?: "int" | "float"; // typed arith/comparison payload kind
+  // snir-maybe-int-arith: which operand seats are
+  // MaybeInt ("a" left / sole JZ operand, "b" right,
+  // "ab" both). Present on a typed word exactly when
+  // the inline present check stands; absent means both
+  // seats are present-certain and no tag is read.
+  maybe?: "a" | "b" | "ab";
 }
 
 // Seat simulation over one stream. Branch joins widen to Cell
@@ -352,14 +387,20 @@ interface Annotated {
 const MAYBE_OF: Record<string, SeatX> = {
   Int: "MaybeInt", Float: "MaybeFloat", Char: "MaybeChar",
   Str: "MaybeStr", Struct: "MaybeStruct", Range: "MaybeRange",
-  "[Int ~Int]": "MaybeList", "[Float ~Float]": "MaybeList",
-  "[Char ~Char]": "MaybeList", "[[Int]]": "MaybeList",
+  "[Int ~Int]": "Maybe<[Int ~Int]>",
+  "[Float ~Float]": "Maybe<[Float ~Float]>",
+  "[Char ~Char]": "Maybe<[Char ~Char]>",
+  "[[Int]]": "Maybe<[[Int]]>",
   Fn: "MaybeFn", Addr: "MaybeAddr", Place: "MaybePlace",
 };
 const BASE_OF: Record<string, SeatX> = {
   MaybeInt: "Int", MaybeFloat: "Float", MaybeChar: "Char",
   MaybeStr: "Str", MaybeStruct: "Struct", MaybeRange: "Range",
-  MaybeList: "[Int ~Int]", MaybeFn: "Fn", MaybeAddr: "Addr",
+  "Maybe<[Int ~Int]>": "[Int ~Int]",
+  "Maybe<[Float ~Float]>": "[Float ~Float]",
+  "Maybe<[Char ~Char]>": "[Char ~Char]",
+  "Maybe<[[Int]]>": "[[Int]]",
+  MaybeFn: "Fn", MaybeAddr: "Addr",
   MaybePlace: "Place",
 };
 const isMaybe = (s: SeatX): boolean => s in BASE_OF;
@@ -404,12 +445,13 @@ const ELEM_OF: Record<string, SeatX> = {
 // name, ...) is an escape, and the definition's entry
 // seat then rides as Cell. DROP/PRESENT/ISFN/SITE/EMIT
 // reads and PICK/DUP/SWAP/SLIDE transport do not escape:
-// the closure is not retained by them. typedFoldop is
-// the firing record (see EmitResult).
+// the closure is not retained by them. typedFoldop and
+// maybeIntArith are the firing records (see EmitResult).
 interface SeatWiring {
   candidates: Map<string, SeatX[]>;
   escapes: Set<string>;
   typedFoldop: string[];
+  maybeIntArith: string[];
 }
 const syntheticKind = (
   fns: Map<string, FnInfo>, name: string,
@@ -427,6 +469,7 @@ function annotate(
   fns: Map<string, FnInfo> = new Map(),
   wiring: SeatWiring = {
     candidates: new Map(), escapes: new Set(), typedFoldop: [],
+    maybeIntArith: [],
   },
 ): Annotated[] {
   const out: Annotated[] = [];
@@ -475,6 +518,7 @@ function annotate(
     }
     let mode: Mode = "na";
     let kind: "int" | "float" | undefined;
+    let maybeSeats: Annotated["maybe"];
     // Popping a synthetic identity into a consuming word
     // is an escape unless the word only transports or
     // reads it (allowIdentity: SWAP/SLIDE top, DROP,
@@ -582,6 +626,37 @@ function annotate(
       } else if (ba === "Cell" || bb === "Cell") {
         open.push(`${where}: ${op} consumes open cell (${a}, ${b})`);
         stack.push("Cell"); mode = "cell";
+      } else if (op !== "DIV" && op !== "MOD" &&
+                 (a === "Int" || a === "MaybeInt") &&
+                 (b === "Int" || b === "MaybeInt")) {
+        // snir-maybe-int-arith: a MaybeInt seat is tag 0
+        // (!_ ) or tag 1 (Int) and nothing else, so the
+        // present check stands inline -- one tag read per
+        // maybe side, then the survival select -- and
+        // arith_cell's reading is reproduced exactly:
+        // arithmetic beside !_ answers the surviving side
+        // as it stands (both !_ answers the right cell),
+        // a comparison beside !_ answers !_, both present
+        // is the wrapping i64 payload operation / witness.
+        // The result seat is refined by the same law:
+        // MaybeInt beside a present Int answers Int
+        // (present is certain either way), MaybeInt
+        // beside MaybeInt stays MaybeInt, and a
+        // comparison with a maybe side stays MaybeInt.
+        // Only checks the seat does not already carry
+        // stand; DIV/MOD stay Cell here (their result
+        // seat is 4b's snir-typed-divmod-neg-xorval, and
+        // this slice does not widen that open root).
+        if (a === "MaybeInt" || b === "MaybeInt") {
+          maybeSeats = a === "MaybeInt"
+            ? (b === "MaybeInt" ? "ab" : "a") : "b";
+          wiring.maybeIntArith.push(where);
+        }
+        stack.push(compare
+          ? (maybe ? "MaybeInt" : "Int")
+          : (a === "MaybeInt" && b === "MaybeInt"
+            ? "MaybeInt" : "Int"));
+        mode = "typed"; kind = "int";
       } else if (compare) {
         const orderable =
           (ba === "Int" && bb === "Int") || (ba === "Char" && bb === "Char") ||
@@ -593,6 +668,19 @@ function annotate(
           stack.push("Void");
         } else {
           stack.push(maybe ? "MaybeInt" : "Int");
+          // Named declines beside snir-maybe-int-arith:
+          // a maybe Float/Char side rides arith_cell
+          // until its own slice (the Float result seat
+          // is 4b's root besides).
+          if (maybe && NUMERIC.has(ba) && NUMERIC.has(bb) &&
+              (ba === "Float" || bb === "Float" ||
+               ba === "Char" || bb === "Char")) {
+            open.push(
+              `${where}: ${op} ` +
+              `${ba === "Float" || bb === "Float"
+                ? "maybe-float-arith" : "maybe-char-arith"} ` +
+              `(${a}, ${b}), Cell helper stands`);
+          }
         }
         mode = !maybe && ((ba === "Int" && bb === "Int") ||
           (ba === "Float" && bb === "Float")) ? "typed" : "cell";
@@ -604,6 +692,13 @@ function annotate(
                  (op === "ADD" || op === "SUB")) result = "Char";
         else result = "Int";
         stack.push(maybe ? maybeSeat(result) : result);
+        if (maybe && op !== "DIV" && op !== "MOD") {
+          open.push(
+            `${where}: ${op} ` +
+            `${ba === "Float" || bb === "Float"
+              ? "maybe-float-arith" : "maybe-char-arith"} ` +
+            `(${a}, ${b}), Cell helper stands`);
+        }
         mode = !maybe && op !== "DIV" && op !== "MOD" &&
           ((ba === "Int" && bb === "Int") ||
            (ba === "Float" && bb === "Float")) ? "typed" : "cell";
@@ -657,15 +752,60 @@ function annotate(
       }
     } else if (op === "GETFIELD") {
       const s = pop(); const b = baseSeat(s);
-      if (b === "Struct") { stack.push("Cell"); mode = "cell"; }
+      if (b === "Struct") {
+        // The field's own seat is not carried yet
+        // (struct field seats are 4d): Cell, named.
+        open.push(
+          `${where}: GETFIELD getfield-field-seat (${s}), ` +
+          `Cell result stands`);
+        stack.push("Cell"); mode = "cell";
+      }
       else if (b === "Cell") {
         open.push(`${where}: GETFIELD of open cell`);
         stack.push("Cell"); mode = "cell";
       } else { stack.push("Void"); mode = "cell"; }
     } else if (op === "PGET") {
-      const s = pop();
-      if (s === "Cell") open.push(`${where}: PGET of open cell`);
-      stack.push("Cell"); mode = "cell";
+      const s = pop(); const b = baseSeat(s);
+      if (ELEM_OF[b]) {
+        // snir-maybe-int-arith, pattern projection: a
+        // vessel seat (present or maybe) projects to
+        // Maybe<element seat> -- a short vessel, an
+        // absent vessel, and a !_ element all answer
+        // !_, a present element answers itself. The
+        // helper stands (pget_cell, as HEAD/GET keep
+        // theirs); the seat is what closes, and a
+        // MaybeInt projection then feeds the typed
+        // arithmetic above without proving present.
+        stack.push(maybeSeat(ELEM_OF[b] as SeatX));
+        mode = "typed";
+      } else if (b === "Struct") {
+        // A struct binds by field name and the field
+        // seat is not carried yet (4d): Cell, named.
+        open.push(
+          `${where}: PGET pget-struct-field-seat (${s}), ` +
+          `Cell result stands`);
+        stack.push("Cell"); mode = "cell";
+      } else if (b === "Range") {
+        open.push(
+          `${where}: PGET pget-range-seat (${s}), ` +
+          `Cell result stands`);
+        stack.push("Cell"); mode = "cell";
+      } else if (s === "Cell") {
+        open.push(`${where}: PGET of open cell`);
+        stack.push("Cell"); mode = "cell";
+      } else if (b === "Fn") {
+        stack.push("Void"); mode = "cell";
+      } else if (b === "Addr") {
+        stack.push("MaybeAddr"); mode = "cell";
+      } else if (b === "Place") {
+        // pget_cell reads a place by position, as GET.
+        stack.push("MaybeInt"); mode = "cell";
+      } else if (NUMERIC.has(b) || b === "Void") {
+        stack.push(maybeSeat(b)); mode = "cell";
+      } else {
+        open.push(`${where}: PGET of ${s}`);
+        stack.push("Cell"); mode = "cell";
+      }
     } else if (op === "RANGE") {
       const r = pop(); const l = pop();
       const bl = baseSeat(l); const br = baseSeat(r);
@@ -735,6 +875,13 @@ function annotate(
     } else if (op === "JZ") {
       const s = pop();
       if (s === "Int") mode = "typed";
+      else if (s === "MaybeInt") {
+        // snir-maybe-int-arith: the tag check stands
+        // (jump only on a present Int zero; !_ falls
+        // through), the seat is what closes.
+        mode = "typed"; maybeSeats = "a";
+        wiring.maybeIntArith.push(where);
+      }
       else { open.push(`${where}: JZ on ${s}`); mode = "cell"; }
       const target = arg as number;
       const prev = snapshots.get(target);
@@ -851,8 +998,8 @@ function annotate(
         // drops every element present/tag check), op
         // +,-,* (wrapping i64, bit-equal to arith_cell).
         // Result seat MaybeInt stands (empty vessel is
-        // !_); its downstream typed reading is
-        // foldop-result-maybe (区切り4). The helper keeps
+        // !_); downstream arithmetic reads it typed by
+        // snir-maybe-int-arith (区切り4a). The helper keeps
         // one lodging guard: a non-list/view tag (or a
         // view over a non-list base) falls back to
         // foldop_cell with the input cell untouched, so a
@@ -936,7 +1083,11 @@ function annotate(
     } else {
       open.push(`${where}: unknown word ${op}`);
     }
-    out.push(kind ? { word, mode, kind } : { word, mode });
+    out.push({
+      word, mode,
+      ...(kind ? { kind } : {}),
+      ...(maybeSeats ? { maybe: maybeSeats } : {}),
+    });
   });
   return out;
 }
@@ -947,6 +1098,7 @@ function annotateProgram(
 ): {
   main: Annotated[]; defs: Map<string, Annotated[]>;
   open: string[]; typedFoldop: string[];
+  maybeIntArith: string[];
 } {
   const fns = prog.fns ?? new Map<string, FnInfo>();
   // Synthetic entry join (snir-typed-foldop-int): a
@@ -959,7 +1111,7 @@ function annotateProgram(
   // candidate (a fold result feeding another fold);
   // synthetic definitions do not recurse, so it settles
   // in a few passes, bounded by the definition count.
-  // Only the final pass's open/typedFoldop record stands.
+  // Only the final pass's open/firing records stand.
   const cellEntry = (name: string): SeatX[] => {
     const info = fns.get(name);
     return info ? Array.from(
@@ -978,12 +1130,14 @@ function annotateProgram(
   let open: string[] = [];
   let wiring: SeatWiring = {
     candidates: new Map(), escapes: new Set(), typedFoldop: [],
+    maybeIntArith: [],
   };
   for (let pass = 0; pass <= prog.defs.size + 2; pass++) {
     open = [];
     defs = new Map();
     wiring = {
       candidates: new Map(), escapes: new Set(), typedFoldop: [],
+      maybeIntArith: [],
     };
     for (const [name, body] of prog.defs) {
       const pin = pins.get(name);
@@ -1028,7 +1182,10 @@ function annotateProgram(
         `synthetic-seat-escape: ${name} entry seat rides as Cell`);
     }
   }
-  return { main, defs, open, typedFoldop: wiring.typedFoldop };
+  return {
+    main, defs, open, typedFoldop: wiring.typedFoldop,
+    maybeIntArith: wiring.maybeIntArith,
+  };
 }
 
 function counts(all: Annotated[][]): { typedWords: number; cellWords: number } {
@@ -1116,7 +1273,7 @@ export function emitX64(
   prog: ForthProgram,
   pins: Map<string, Pin>,
 ): EmitResult {
-  const { main, defs, open, typedFoldop } =
+  const { main, defs, open, typedFoldop, maybeIntArith } =
     annotateProgram(prog, pins);
   // Function table: code id = definition order. A closure
   // cell carries its code id; APPLY dispatches through here.
@@ -1171,7 +1328,7 @@ export function emitX64(
     stream: Annotated[], prefix: string, isDef: boolean,
     selfName?: string,
   ): void => {
-    stream.forEach(({ word, mode, kind }, i) => {
+    stream.forEach(({ word, mode, kind, maybe }, i) => {
       const [op, arg] = word;
       lines.push(`${prefix}_${i}:`);
       const u = uid++;
@@ -1246,6 +1403,64 @@ export function emitX64(
               "\tmovzbq %al, %rax", "\taddq $16, %rbx",
               "\tmovq %rax, (%rbx)", "\tmovq $1, 8(%rbx)");
           }
+        } else if (mode === "typed" && maybe) {
+          // snir-maybe-int-arith: the present check
+          // stands inline, one tag read per MaybeInt
+          // side, then the survival select. Arithmetic
+          // beside !_ answers the surviving side as it
+          // stands (payload and tag written back into
+          // the result slot), a comparison beside !_
+          // answers !_, both present is the payload
+          // operation with tag 1.
+          const compare = ["LT", "LE", "EQ", "DEQ"].includes(op);
+          lines.push("\tmovq 16(%rbx), %rax",
+            "\tmovq (%rbx), %rcx");
+          if (maybe !== "b") {
+            lines.push("\tcmpq $0, 24(%rbx)",
+              `\tje .LmaybeA${u}`);
+          }
+          if (maybe !== "a") {
+            lines.push("\tcmpq $0, 8(%rbx)",
+              `\tje .LmaybeB${u}`);
+          }
+          if (op === "ADD") lines.push("\taddq %rcx, %rax");
+          else if (op === "SUB") lines.push("\tsubq %rcx, %rax");
+          else if (op === "MUL") lines.push("\timulq %rcx, %rax");
+          else if (op === "EQ" || op === "DEQ") {
+            lines.push("\tcmpq %rcx, %rax", "\tsete %al",
+              "\tmovzbq %al, %rax");
+          } else if (op === "LE") {
+            lines.push("\tcmpq %rcx, %rax", "\tsetle %al",
+              "\tmovzbq %al, %rax");
+          } else {
+            lines.push("\tcmpq %rcx, %rax", "\tsetl %al",
+              "\tmovzbq %al, %rax");
+          }
+          lines.push("\taddq $16, %rbx", "\tmovq %rax, (%rbx)",
+            "\tmovq $1, 8(%rbx)", `\tjmp .Ldone${u}`);
+          if (maybe !== "b") {
+            lines.push(`.LmaybeA${u}:`);
+            if (compare) {
+              lines.push("\taddq $16, %rbx",
+                "\tmovq $0, (%rbx)", "\tmovq $0, 8(%rbx)");
+            } else {
+              lines.push("\tmovq 8(%rbx), %rdx",
+                "\taddq $16, %rbx", "\tmovq %rcx, (%rbx)",
+                "\tmovq %rdx, 8(%rbx)");
+            }
+            if (maybe === "ab") lines.push(`\tjmp .Ldone${u}`);
+          }
+          if (maybe !== "a") {
+            lines.push(`.LmaybeB${u}:`, "\taddq $16, %rbx");
+            if (compare) {
+              lines.push("\tmovq $0, (%rbx)",
+                "\tmovq $0, 8(%rbx)");
+            } else {
+              lines.push("\tmovq %rax, (%rbx)",
+                "\tmovq $1, 8(%rbx)");
+            }
+          }
+          lines.push(`.Ldone${u}:`);
         } else if (mode === "typed") {
           // Pin-closed Int seat: payload arithmetic only, tag
           // is known Int and rewritten as a constant.
@@ -1302,10 +1517,13 @@ export function emitX64(
       } else if (op === "EMIT") {
         lines.push("\tcall emit_cell");
       } else if (op === "JZ") {
-        if (mode === "typed") {
+        if (mode === "typed" && !maybe) {
           lines.push("\tmovq (%rbx), %rax", "\taddq $16, %rbx",
             "\ttestq %rax, %rax", `\tje ${prefix}_${arg as number}`);
         } else {
+          // Cell seat, and the MaybeInt seat of
+          // snir-maybe-int-arith alike: jump only on an
+          // Int zero; !_ and every other tag fall through.
           lines.push("\tmovq (%rbx), %rax", "\tmovq 8(%rbx), %rcx",
             "\taddq $16, %rbx", "\tcmpq $1, %rcx", `\tjne .Ldone${u}`,
             "\ttestq %rax, %rax", `\tje ${prefix}_${arg as number}`,
@@ -1416,7 +1634,7 @@ export function emitX64(
   const c = counts([main, ...defs.values()]);
   return {
     text: lines.join("\n") + "\n", open, ...c,
-    selfTailJmp, typedFoldop,
+    selfTailJmp, typedFoldop, maybeIntArith,
   };
 }
 
@@ -5821,7 +6039,7 @@ export function emitAarch64(
   prog: ForthProgram,
   pins: Map<string, Pin>,
 ): EmitResult {
-  const { main, defs, open, typedFoldop } =
+  const { main, defs, open, typedFoldop, maybeIntArith } =
     annotateProgram(prog, pins);
   // Function table: code id = definition order, the
   // same reading as x64. A closure cell carries its
@@ -5892,7 +6110,7 @@ export function emitAarch64(
     stream: Annotated[], prefix: string, isDef: boolean,
     selfName?: string,
   ): void => {
-    stream.forEach(({ word, mode, kind }, i) => {
+    stream.forEach(({ word, mode, kind, maybe }, i) => {
       const [op, arg] = word;
       lines.push(`${prefix}_${i}:`);
       const u = uid++;
@@ -6053,7 +6271,53 @@ export function emitAarch64(
           "\tcset x9, ne", "\tmov x10, #1", "\tstp x9, x10, [x19]");
       } else if (["ADD", "SUB", "MUL", "LT", "LE", "EQ", "DEQ"]
         .includes(op)) {
-        if (mode === "typed" && kind === "int") {
+        if (mode === "typed" && kind === "int" && maybe) {
+          // snir-maybe-int-arith, the x64 reading: one
+          // tag read per MaybeInt side, then the
+          // survival select; arithmetic beside !_ leaves
+          // the surviving side standing, a comparison
+          // beside !_ answers !_.
+          const compare = ["LT", "LE", "EQ", "DEQ"].includes(op);
+          lines.push("\tldr x9, [x19, #16]", "\tldr x10, [x19]");
+          if (maybe !== "b") {
+            lines.push("\tldr x11, [x19, #24]",
+              "\tcmp x11, #0", `\tb.eq .LmaybeA${u}`);
+          }
+          if (maybe !== "a") {
+            lines.push("\tldr x11, [x19, #8]",
+              "\tcmp x11, #0", `\tb.eq .LmaybeB${u}`);
+          }
+          if (op === "ADD") lines.push("\tadd x9, x9, x10");
+          else if (op === "SUB") lines.push("\tsub x9, x9, x10");
+          else if (op === "MUL") lines.push("\tmul x9, x9, x10");
+          else {
+            const cond = op === "LT" ? "lt" : op === "LE" ? "le" : "eq";
+            lines.push("\tcmp x9, x10", `\tcset x9, ${cond}`);
+          }
+          lines.push("\tadd x19, x19, #16", "\tmov x10, #1",
+            "\tstp x9, x10, [x19]", `\tb .Ldone${u}`);
+          if (maybe !== "b") {
+            lines.push(`.LmaybeA${u}:`);
+            if (compare) {
+              lines.push("\tadd x19, x19, #16",
+                "\tstp xzr, xzr, [x19]");
+            } else {
+              lines.push("\tldr x11, [x19, #8]",
+                "\tadd x19, x19, #16",
+                "\tstp x10, x11, [x19]");
+            }
+            if (maybe === "ab") lines.push(`\tb .Ldone${u}`);
+          }
+          if (maybe !== "a") {
+            lines.push(`.LmaybeB${u}:`, "\tadd x19, x19, #16");
+            if (compare) lines.push("\tstp xzr, xzr, [x19]");
+            else {
+              lines.push("\tmov x10, #1",
+                "\tstp x9, x10, [x19]");
+            }
+          }
+          lines.push(`.Ldone${u}:`);
+        } else if (mode === "typed" && kind === "int") {
           lines.push("\tldr x9, [x19, #16]", "\tldr x10, [x19]");
           if (op === "ADD") lines.push("\tadd x9, x9, x10");
           else if (op === "SUB") lines.push("\tsub x9, x9, x10");
@@ -6072,12 +6336,13 @@ export function emitAarch64(
         lines.push(`\tb ${prefix}_${arg as number}`);
       } else if (op === "JZ") {
         if ((arg as number) <= i) lines.push(...vstackCheck);
-        if (mode === "typed") {
+        if (mode === "typed" && !maybe) {
           lines.push("\tldr x9, [x19]", "\tadd x19, x19, #16",
             `\tcbz x9, ${prefix}_${arg as number}`);
         } else {
-          // Cell seat, as x64: jump only on an Int zero;
-          // !_ and every other tag fall through.
+          // Cell seat, and the MaybeInt seat of
+          // snir-maybe-int-arith alike, as x64: jump
+          // only on an Int zero; !_ falls through.
           lines.push("\tldp x9, x10, [x19]", "\tadd x19, x19, #16",
             "\tcmp x10, #1", `\tb.ne .Ldone${u}`,
             `\tcbz x9, ${prefix}_${arg as number}`, `.Ldone${u}:`);
@@ -10578,7 +10843,7 @@ export function emitAarch64(
   const c = counts([main, ...defs.values()]);
   return {
     text: lines.join("\n") + "\n", open, ...c,
-    selfTailJmp, typedFoldop,
+    selfTailJmp, typedFoldop, maybeIntArith,
   };
 }
 
@@ -10591,7 +10856,7 @@ export function emitLlvm(
   prog: ForthProgram,
   pins: Map<string, Pin>,
 ): EmitResult {
-  const { main, defs, open, typedFoldop } =
+  const { main, defs, open, typedFoldop, maybeIntArith } =
     annotateProgram(prog, pins);
   const codeIds = new Map<string, number>();
   for (const name of defs.keys()) codeIds.set(name, codeIds.size);
@@ -10614,7 +10879,7 @@ export function emitLlvm(
   const emitStream = (
     stream: Annotated[], prefix: string, isMain: boolean,
   ): void => {
-    stream.forEach(({ word, mode, kind }, i) => {
+    stream.forEach(({ word, mode, kind, maybe }, i) => {
       const [op, arg] = word;
       lines.push(`${prefix}_${i}:`);
       const next = `${prefix}_${i + 1}`;
@@ -10647,11 +10912,13 @@ export function emitLlvm(
             LT: "lt_float", LE: "le_float", EQ: "eq_float", DEQ: "eq_float",
             DIV: "div_float", MOD: "mod_float" }[op] as string;
           lines.push(`  call void @${h}()`);
-        } else if (mode === "typed") {
+        } else if (mode === "typed" && !maybe) {
           const h = { ADD: "add_int", SUB: "sub_int", MUL: "mul_int",
             LT: "lt_int", LE: "le_int", EQ: "eq_int", DEQ: "eq_int",
             DIV: "div_int", MOD: "mod_int" }[op] as string;
           lines.push(`  call void @${h}()`);
+          // A typed MaybeInt seat (maybe set) keeps
+          // arith_cell here: maybe-int-arith-llvm.
         } else {
           const code = ["ADD", "SUB", "LT", "MUL", "EQ", "DIV", "LE", "DEQ", "MOD"]
             .indexOf(op);
@@ -10790,14 +11057,18 @@ export function emitLlvm(
     lines.push("}");
   }
   const c = counts([main, ...defs.values()]);
-  // self-tail-jmp-llvm / typed-foldop-llvm (named
-  // open): this comparison route keeps CALL+RET at a
-  // self tail and foldop_cell at a typed FOLDOP seat;
-  // the direct x64/AArch64 lowerings jump / loop typed.
+  // self-tail-jmp-llvm / typed-foldop-llvm /
+  // maybe-int-arith-llvm (named open): this comparison
+  // route keeps CALL+RET at a self tail, foldop_cell
+  // at a typed FOLDOP seat, and arith_cell at a typed
+  // MaybeInt seat; the direct x64/AArch64 lowerings
+  // jump / loop / select typed. (JZ already reads the
+  // tag here, so its MaybeInt reading stands.)
   void typedFoldop;
+  void maybeIntArith;
   return {
     text: lines.join("\n") + "\n", open, ...c,
-    selfTailJmp: [], typedFoldop: [],
+    selfTailJmp: [], typedFoldop: [], maybeIntArith: [],
   };
 }
 
