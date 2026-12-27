@@ -45,6 +45,27 @@ import {
 const defLabel = (name: string): string =>
   `def_${name.length}_${name}`;
 
+// A CLOSURE / CHECKFN word names its definition; the code
+// id is that definition's fn_table row. A name with no
+// row -- removed past its reference, or never defined --
+// is a named refusal at emission, on every target.
+// Baking a placeholder id (-1) would dispatch into
+// whatever row the number happened to hit: a silent
+// wrong answer, the exact shape snir-dead-def-elim must
+// never be able to produce by over-removing.
+const codeIdOf = (
+  codeIds: Map<string, number>, name: string, op: string,
+): number => {
+  const id = codeIds.get(name);
+  if (id === undefined) {
+    throw new Error(
+      `${op} names definition ${name}, which has no ` +
+      `fn_table row (dead-def-code-id-unknown): named ` +
+      `refusal, no placeholder code id baked`);
+  }
+  return id;
+};
+
 
 // Local seat extension: list-of-lists, known-void, and
 // witness seats (a proven kind joined with known void).
@@ -966,7 +987,7 @@ export function emitX64(
         const cut = text.lastIndexOf(":");
         const name = text.slice(0, cut);
         const n = Number(text.slice(cut + 1));
-        lines.push(`\tmovl $${codeIds.get(name) ?? -1}, %edi`,
+        lines.push(`\tmovl $${codeIdOf(codeIds, name, op)}, %edi`,
           `\tmovl $${n}, %esi`, "\tcall closure_new");
       } else if (op === "APPLY") {
         lines.push(`\tmovl $${arg as number}, %edi`, "\tcall apply_cell");
@@ -982,8 +1003,9 @@ export function emitX64(
         lines.push("\tcall isfn_cell");
       } else if (op === "CHECKFN") {
         const [idName, voidName] = (arg as string).split(":");
-        lines.push(`\tmovl $${codeIds.get(idName as string) ?? -1}, %edi`,
-          `\tmovl $${codeIds.get(voidName as string) ?? -1}, %esi`,
+        lines.push(
+          `\tmovl $${codeIdOf(codeIds, idName as string, op)}, %edi`,
+          `\tmovl $${codeIdOf(codeIds, voidName as string, op)}, %esi`,
           "\tcall checkfn_cell");
       } else if (op === "FOLDOP") {
         lines.push(`\tmovl $${arg as number}, %edi`, "\tcall foldop_cell");
@@ -5534,13 +5556,13 @@ export function emitAarch64(
           const cut = text.lastIndexOf(":");
           const name = text.slice(0, cut);
           const n = Number(text.slice(cut + 1));
-          loadImm("x0", BigInt(codeIds.get(name) ?? -1));
+          loadImm("x0", BigInt(codeIdOf(codeIds, name, op)));
           loadImm("x1", BigInt(n));
           lines.push("\tbl closure_new");
         } else if (op === "CHECKFN") {
           const [idName, voidName] = (arg as string).split(":");
-          loadImm("x0", BigInt(codeIds.get(idName as string) ?? -1));
-          loadImm("x1", BigInt(codeIds.get(voidName as string) ?? -1));
+          loadImm("x0", BigInt(codeIdOf(codeIds, idName as string, op)));
+          loadImm("x1", BigInt(codeIdOf(codeIds, voidName as string, op)));
           lines.push("\tbl checkfn_cell");
         } else if (op === "APPLY" || op === "FOLDOP" ||
                    op === "PFCMP" || op === "ROWSTEP" ||
@@ -10124,7 +10146,7 @@ export function emitLlvm(
         const text = arg as string;
         const cut = text.lastIndexOf(":");
         lines.push(`  call void @closure_new(i64 ` +
-          `${codeIds.get(text.slice(0, cut)) ?? -1}, i64 ` +
+          `${codeIdOf(codeIds, text.slice(0, cut), op)}, i64 ` +
           `${Number(text.slice(cut + 1))})`);
       } else if (op === "APPLY") {
         lines.push(`  call void @apply_cell(i64 ${arg as number})`);
@@ -10136,8 +10158,8 @@ export function emitLlvm(
       else if (op === "CHECKFN") {
         const [idName, voidName] = (arg as string).split(":");
         lines.push(`  call void @checkfn_cell(i64 ` +
-          `${codeIds.get(idName as string) ?? -1}, i64 ` +
-          `${codeIds.get(voidName as string) ?? -1})`);
+          `${codeIdOf(codeIds, idName as string, op)}, i64 ` +
+          `${codeIdOf(codeIds, voidName as string, op)})`);
       } else if (op === "FOLDOP") {
         lines.push(`  call void @foldop_cell(i64 ${arg as number})`);
       } else if (op === "PFCMP") {

@@ -884,3 +884,29 @@ test("codegen-direct: aarch64 first bundle runs fib, refuses Cell seat by name",
   });
   assert.equal(spawnSync(qemu, [addrLowerBin]).status, 1);
 });
+
+// A CLOSURE / CHECKFN naming a definition with no
+// fn_table row is a named refusal on every target, never
+// a placeholder code id (-1) baked into the stream: the
+// over-removal shape snir-dead-def-elim must not be able
+// to produce silently.
+test("direct: CLOSURE/CHECKFN to a missing definition refuses by name", () => {
+  const missingClosure: ForthProgram = {
+    defs: new Map(),
+    words: [["CLOSURE", "ghost:0"], ["DROP"], ["LIT", 0], ["HALT"]],
+  };
+  const missingCheckfn: ForthProgram = {
+    defs: new Map([["id", [["PICK", 0], ["SLIDE", 1], ["RET"]]]]),
+    fns: new Map([["id", { arity: 1, captures: 0, kind: "identity" }]]),
+    words: [["VOID"], ["CHECKFN", "id:voidFn"], ["DROP"],
+      ["LIT", 0], ["HALT"]],
+  };
+  for (const [tag, emit] of [
+    ["x64", emitX64], ["aarch64", emitAarch64], ["llvm", emitLlvm],
+  ] as const) {
+    assert.throws(() => emit(missingClosure, new Map()),
+      /CLOSURE names definition ghost.*dead-def-code-id-unknown/u, tag);
+    assert.throws(() => emit(missingCheckfn, new Map()),
+      /CHECKFN names definition voidFn.*dead-def-code-id-unknown/u, tag);
+  }
+});

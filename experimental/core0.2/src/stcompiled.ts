@@ -72,7 +72,13 @@ export function runStCompiled(sn: string, st: string): StCompiledResult {
   const checks = interp.tests
     .map((t, i) => `stCheck${i} : (${t.text})`)
     .join("\n");
-  const emitted = emitSnir(sn + "\n" + checks, new Set(pins.keys()));
+  // The stCheck definitions are reached only by the
+  // checkWords stream swapped in below, never by the
+  // entry stream emitSnir builds; name them as roots so
+  // snir-dead-def-elim keeps them (and what they reach).
+  const emitted = emitSnir(sn + "\n" + checks, new Set(pins.keys()), {
+    roots: interp.tests.map((_, i) => `stCheck${i}`),
+  });
   const rows: CompiledRow[] = interp.tests.map((t, i) => {
     const line = lines[i];
     const top = line === undefined ? undefined : unwrap(line.tree);

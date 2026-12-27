@@ -99,7 +99,11 @@ test("snir-subset: Float and Str pins assert as CALL stack effects", () => {
   assert.deepEqual(pins.get("f"), { in: ["Float"], out: ["Float"] });
   assert.deepEqual(pins.get("g"), { in: ["Str"], out: ["Char"] });
   assert.deepEqual(open, []);
-  const { prog } = emitSnir(sn, new Set(), { preevaluate: false });
+  // g is rooted: main reaches only f, and without the
+  // root snir-dead-def-elim would remove g and the pin
+  // assertion below would measure nothing.
+  const { prog } = emitSnir(sn, new Set(),
+    { preevaluate: false, roots: ["g"] });
   const x = emitX64(prog, pins);
   assert.ok(!x.open.some((o) => o.startsWith("f:")), x.open.join("; "));
   assert.ok(!x.open.some((o) => o.startsWith("g:")), x.open.join("; "));
@@ -112,7 +116,12 @@ test("snir-subset: outside forms stay named open", () => {
   // Partial application closed in the capture slice: the
   // leftover mouth is a function value, no open form.
   assert.deepEqual(emitSnir("f : x y ? x + y\nmain : (f 1) 2").open, []);
-  assert.ok(emitSnir("pt :\n\ty : x + 1\n\tx : 3\nmain : pt ' y").open
+  // preevaluate off: with the beforehand answer (4) pt is
+  // orphaned and snir-dead-def-elim removes it with its
+  // open entry (dead-def-open-ledger); the named shape is
+  // measured on the standing runtime stream.
+  assert.ok(emitSnir("pt :\n\ty : x + 1\n\tx : 3\nmain : pt ' y",
+    new Set(), { preevaluate: false }).open
     .some((o) => o.includes("forward/cyclic field")));
   // Char beside Int orders by magnitude (the Char by
   // its code), as evaluate.ts reads it.

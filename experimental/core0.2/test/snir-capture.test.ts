@@ -123,8 +123,13 @@ test("snir-capture: $@/capture/partial/pointfree/compose agree", (t) => {
 });
 
 test("snir-capture: dynamic capture seat is named, not typed", () => {
+  // preevaluate off: with the beforehand answer (15) main
+  // folds to a literal and snir-dead-def-elim removes mk
+  // with its open entry (dead-def-open-ledger); the named
+  // seat is measured on the standing runtime stream.
   const { prog } = emitSnir(
-    "mk : n ? [x ? x + (n ' 0)]\nmain : (mk [10 20]) 5");
+    "mk : n ? [x ? x + (n ' 0)]\nmain : (mk [10 20]) 5",
+    new Set(), { preevaluate: false });
   const x = emitX64(prog, new Map());
   assert.ok(x.open.some((o) => o.includes("dynamic seat") &&
     o.includes("A/B ruling pending")), x.open.join("; "));

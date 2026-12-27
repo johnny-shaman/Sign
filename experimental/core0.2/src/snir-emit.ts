@@ -65,10 +65,20 @@ import type { StPin } from "./sttest.js";
 
 export interface SnirEmitResult {
   prog: ForthProgram;
-  /** Named open forms: unsupported shapes, in source order. */
+  /** Named open forms: unsupported shapes, in source order.
+   *  Entries belonging to a definition removed by
+   *  snir-dead-def-elim leave with it (dead-def-open-ledger:
+   *  the open count reads live definitions only). */
   open: string[];
-  /** Definition arities as read (mouths per name). */
+  /** Surviving definition arities (mouths per name);
+   *  definitions removed by snir-dead-def-elim are absent. */
   arities: Map<string, number>;
+  /** snir-dead-def-elim firing record: the definition
+   *  names removed as unreachable from the entry stream
+   *  plus options.roots, in definition order. Empty when
+   *  nothing was removed or the pass did not fire
+   *  (dead-def-no-main: no main and no roots). */
+  deadDefElim: string[];
   /** Answers the interpreter produced beforehand and the
    *  word stream now carries as literals (2026-12-24:
    *  「事前に答えがインタプリタで出る物は、その答えを
@@ -1575,6 +1585,119 @@ function preevaluateMain(
   return { words: [...words, ["RET"]], answer: printValue(line.value) };
 }
 
+/** Definition names one word stream references. Only three
+ *  of the 58 SNIR words carry a definition name: CALL
+ *  <name>, CLOSURE <name>:<nCaptures> (a `$`-lifted named
+ *  function rides here too; ADDR itself is nameless), and
+ *  CHECKFN <identity>:<void>. APPLY / FORCE / EMIT and kin
+ *  are nameless: a dynamic dispatch target's origin is
+ *  always a CLOSURE word, so the word-stream closure
+ *  catches every dynamic path. Premise, named
+ *  dead-def-dynamic-name: no word looks a definition up
+ *  by name at runtime (dynname/dynpos are structure-field
+ *  keys, not the definition table); a future eval-by-name
+ *  word breaks this closure and must revisit it. */
+function wordDefRefs(words: readonly Word[], into: string[]): void {
+  for (const [op, arg] of words) {
+    if (typeof arg !== "string") continue;
+    if (op === "CALL") {
+      into.push(arg);
+    } else if (op === "CLOSURE") {
+      const cut = arg.lastIndexOf(":");
+      if (cut > 0) into.push(arg.slice(0, cut));
+    } else if (op === "CHECKFN") {
+      const [idName, voidName] = arg.split(":");
+      if (idName) into.push(idName);
+      if (voidName) into.push(voidName);
+    }
+  }
+}
+
+/** snir-dead-def-elim (2026-12-27): drop every definition
+ *  unreachable from the entry stream plus the caller's
+ *  extra roots, over the post-pre-evaluation word streams
+ *  -- so a reference the beforehand answer cut (main
+ *  folded to a literal, the fib body left behind) dies
+ *  with the cut, which a tree-level closure cannot see.
+ *  This is the code-generation side of the principle that
+ *  an unused definition is marked !_ by the semantics
+ *  itself and discarded when code is generated.
+ *
+ *  Seat effect is invariant: the closure only reads.
+ *  Living streams are not rewritten by one word, CALL
+ *  keeps its pin by name, and no numeric code id is baked
+ *  into SNIR (the direct stage renumbers fn_table by
+ *  surviving definition order). Field ids are not
+ *  renumbered either; they are not definition references.
+ *
+ *  Firing condition: a main definition stands, or the
+ *  caller names roots explicitly. With neither, nothing
+ *  is removed (dead-def-no-main: a library-shaped caller
+ *  keeps every definition until it names its roots).
+ *  A root that names no definition is a named open entry,
+ *  never a silent no-op. Open entries belonging to a
+ *  removed definition leave with it
+ *  (dead-def-open-ledger); the removed names themselves
+ *  are returned so the firing is observable, never
+ *  silent. The emission of a dead definition is not
+ *  saved by this pass (dead-def-emit-cost). */
+function eliminateDeadDefs(
+  ctx: Ctx,
+  entryWords: readonly Word[],
+  roots: readonly string[] | undefined,
+): string[] {
+  const extraRoots = roots ?? [];
+  if (!ctx.defs.has("main") && extraRoots.length === 0) return [];
+  const live = new Set<string>();
+  const queue: string[] = [];
+  const seed = (name: string): void => {
+    if (ctx.defs.has(name) && !live.has(name)) {
+      live.add(name);
+      queue.push(name);
+    }
+  };
+  const entryRefs: string[] = [];
+  wordDefRefs(entryWords, entryRefs);
+  entryRefs.forEach(seed);
+  const unknownRoots: string[] = [];
+  for (const root of extraRoots) {
+    if (!ctx.defs.has(root)) unknownRoots.push(root);
+    else seed(root);
+  }
+  while (queue.length > 0) {
+    const name = queue.shift() as string;
+    const refs: string[] = [];
+    wordDefRefs(ctx.defs.get(name) as Word[], refs);
+    refs.forEach(seed);
+  }
+  const removed: string[] = [];
+  for (const name of [...ctx.defs.keys()]) {
+    if (live.has(name)) continue;
+    removed.push(name);
+    ctx.defs.delete(name);
+    ctx.fns.delete(name);
+    ctx.arities.delete(name);
+  }
+  if (removed.length > 0) {
+    // Open entries are named `<definition>: <shape>`; an
+    // entry whose definition was removed describes code
+    // that no longer stands, so it leaves with the body.
+    // Entries with no definition prefix (a bare line, no
+    // main) stand.
+    const dead = new Set(removed);
+    ctx.open = ctx.open.filter((o) => {
+      const cut = o.indexOf(": ");
+      return cut <= 0 || !dead.has(o.slice(0, cut));
+    });
+  }
+  for (const root of unknownRoots) {
+    ctx.open.push(
+      `snir-dead-def-elim: root ${root} names no definition ` +
+      `(dead-def-root-unknown)`);
+  }
+  return removed;
+}
+
 /** Emit a whole .sn source to a SNIR program. `main` (a value
  *  definition or 0-mouth function) is called, EMITted, and
  *  the process exits 0; without main the stream just halts. */
@@ -1591,6 +1714,14 @@ export function emitSnir(
      *  stream itself). The limits are the interpreter's
      *  work/depth budget per beforehand computation. */
     preevaluate?: boolean | { workLimit?: number; nestLimit?: number };
+    /** Extra survival roots for snir-dead-def-elim, beyond
+     *  the entry stream's CALL main: definitions a caller
+     *  reaches by replacing prog.words after emission
+     *  (stcompiled's stCheck definitions) must be named
+     *  here, or the closure would remove them and the
+     *  caller's stream would call into absence. Naming
+     *  roots also fires the pass when no main stands. */
+    roots?: readonly string[];
   },
 ): SnirEmitResult {
   // External libraries (lib/io.sn and kin) cross by the
@@ -1718,12 +1849,26 @@ export function emitSnir(
     ctx.open.push("no main definition: stream halts with 0");
     words.push(["LIT", 0], ["HALT"]);
   }
+  // snir-dead-def-elim, last: the closure reads the
+  // post-pre-evaluation streams, so a body the beforehand
+  // answer orphaned is removed with the reference that
+  // was cut. Partial pre-evaluation declines belonging to
+  // a removed definition leave with it, on the same
+  // dead-def-open-ledger reading as ctx.open.
+  const deadDefElim = eliminateDeadDefs(ctx, words, options?.roots);
+  const livePreevalOpen = deadDefElim.length === 0
+    ? preevalOpen
+    : preevalOpen.filter((o) => {
+        const cut = o.indexOf(": ");
+        return cut <= 0 || !deadDefElim.includes(o.slice(0, cut));
+      });
   return {
     prog: { words, defs: ctx.defs, fns: ctx.fns },
     open: ctx.open,
     arities: ctx.arities,
+    deadDefElim,
     preevaluated,
-    preevalOpen,
+    preevalOpen: livePreevalOpen,
   };
 }
 

@@ -5,8 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { emitLlvm, emitX64 } from "../src/codegen-direct.js";
+import { emitAarch64, emitLlvm, emitX64 } from "../src/codegen-direct.js";
 import { evaluateProgram, printValue } from "../src/evaluate.js";
+import { assembleElfAarch64 } from "../src/elf-aarch64.js";
 import { assembleElfX64 } from "../src/elf-x64.js";
 import { runForth } from "../src/snir.js";
 import { emitSnir, snirPinsFromSt } from "../src/snir-emit.js";
@@ -824,4 +825,156 @@ test("boundary norm of a function: named refusal, never !_", () => {
     assert.equal(llvm.status, 99, "llvm exit");
     assert.equal(llvm.stdout, "", "llvm stdout");
   }
+});
+
+// snir-dead-def-elim (2026-12-27): a definition unreachable
+// from the entry stream plus options.roots, over the
+// post-pre-evaluation word streams, is removed with its
+// open entries; living streams are not rewritten (seat
+// effect invariant). The removed names are the firing
+// record, never a silent drop.
+test("snir-dead-def-elim: dead definitions leave, living ones stand", () => {
+  const run = (src: string, options?: Parameters<typeof emitSnir>[2]) => {
+    const r = emitSnir(src, new Set(), options);
+    const io = { log: [] as (number | string)[] };
+    runForth(r.prog, io);
+    return { ...r, log: io.log };
+  };
+  // Every name a living stream references stands in defs:
+  // CALL, CLOSURE (the $ road), CHECKFN both sides.
+  const refsStand = (r: ReturnType<typeof run>, tag: string) => {
+    for (const words of [r.prog.words, ...r.prog.defs.values()]) {
+      for (const [op, arg] of words) {
+        if (typeof arg !== "string") continue;
+        const names = op === "CALL" ? [arg]
+          : op === "CLOSURE" ? [arg.slice(0, arg.lastIndexOf(":"))]
+          : op === "CHECKFN" ? arg.split(":")
+          : [];
+        for (const name of names) {
+          assert.ok(r.prog.defs.has(name),
+            `${tag}: ${op} ${arg} names a removed definition`);
+        }
+      }
+    }
+  };
+
+  // A dead function and a dead mutually-recursive pair
+  // leave; main's answer and stream stand.
+  const dead = run(
+    "dead : x ? x + 1\na : x ? b x\nb : x ? a x\nmain : 3",
+    { preevaluate: false });
+  assert.deepEqual(dead.deadDefElim, ["dead", "a", "b"]);
+  assert.deepEqual([...dead.prog.defs.keys()], ["main"]);
+  assert.deepEqual(dead.log, [3]);
+  refsStand(dead, "dead");
+
+  // The ELF is byte-size identical to the same program
+  // written without the dead definitions, both targets:
+  // no body, no fn_table row, no helper demand stands.
+  const base = run("main : 3", { preevaluate: false });
+  assert.deepEqual(base.deadDefElim, []);
+  assert.equal(
+    assembleElfX64(emitX64(dead.prog, new Map()).text).length,
+    assembleElfX64(emitX64(base.prog, new Map()).text).length);
+  assert.equal(
+    assembleElfAarch64(emitAarch64(dead.prog, new Map()).text).length,
+    assembleElfAarch64(emitAarch64(base.prog, new Map()).text).length);
+  // Annotate-level open follows the same reading: no
+  // unpinned entry for a definition that no longer stands.
+  assert.ok(!emitX64(dead.prog, new Map()).open
+    .some((o) => o.includes("dead")), "dead unpinned open stands");
+
+  // A dead definition's own open entry leaves with it
+  // (dead-def-open-ledger); the same shape in main stands
+  // (the unsupported-shapes test above).
+  const deadOpen = run("dead : 0x10\nmain : 3");
+  assert.deepEqual(deadOpen.deadDefElim, ["dead"]);
+  assert.deepEqual(deadOpen.open, []);
+  assert.deepEqual(deadOpen.log, [3]);
+
+  // Living roads keep their definitions: a direct CALL,
+  // a $-lifted function (CLOSURE + nameless ADDR/FORCE),
+  // and a compose stage (CHECKFN's identity/void pair).
+  const called = run("inc : x ? x + 1\nmain : inc 2",
+    { preevaluate: false });
+  assert.deepEqual(called.deadDefElim, []);
+  assert.ok(called.prog.defs.has("inc"));
+  assert.deepEqual(called.log, [3]);
+  refsStand(called, "called");
+
+  const lifted = run("inc : x ? x + 1\nmain : (@$inc) 5",
+    { preevaluate: false });
+  assert.deepEqual(lifted.deadDefElim, []);
+  assert.ok(lifted.prog.defs.has("inc"));
+  assert.deepEqual(lifted.log, [6]);
+  refsStand(lifted, "lifted");
+
+  const composed = run(
+    "inc : x ? x + 1\ndbl : x ? x * 2\nmain : inc dbl 5",
+    { preevaluate: false });
+  assert.deepEqual(composed.log, [12]); // stages in written order
+  refsStand(composed, "composed");
+
+  // Roots keep what the entry stream cannot reach (the
+  // stcompiled stCheck road); without the root the same
+  // definition is dead. A root naming nothing is named
+  // open, never a silent no-op.
+  const rooted = run("helper : x ? x + 1\nmain : 3",
+    { preevaluate: false, roots: ["helper"] });
+  assert.deepEqual(rooted.deadDefElim, []);
+  assert.ok(rooted.prog.defs.has("helper"));
+  const unrooted = run("helper : x ? x + 1\nmain : 3",
+    { preevaluate: false });
+  assert.deepEqual(unrooted.deadDefElim, ["helper"]);
+  const badRoot = run("main : 3", { roots: ["nope"] });
+  assert.ok(badRoot.open.some(
+    (o) => o.includes("dead-def-root-unknown")), badRoot.open.join("; "));
+  assert.deepEqual(badRoot.log, [3]);
+
+  // No main and no roots: nothing is removed
+  // (dead-def-no-main stands as current behaviour).
+  // Naming a root fires the pass without a main.
+  const noMain = emitSnir("helper : x ? x + 1\ndead : x ? x + 2");
+  assert.deepEqual(noMain.deadDefElim, []);
+  assert.equal(noMain.prog.defs.size, 2);
+  const noMainRooted = emitSnir(
+    "helper : x ? x + 1\ndead : x ? x + 2",
+    new Set(), { roots: ["helper"] });
+  assert.deepEqual(noMainRooted.deadDefElim, ["dead"]);
+  assert.deepEqual([...noMainRooted.prog.defs.keys()], ["helper"]);
+});
+
+test("snir-dead-def-elim: pre-evaluation orphan leaves with the cut", () => {
+  // The beforehand answer folds main to a literal; the
+  // fib body the fold orphaned is removed, and the ELF
+  // shrinks against the same program with folding off
+  // (where fib stands and answers at runtime).
+  const src =
+    "fib : n ? (n < 2 & n) | (fib (n - 1)) + (fib (n - 2))\n" +
+    "main : fib 20";
+  const folded = emitSnir(src);
+  assert.deepEqual(folded.preevaluated, [{ name: "main", answer: "6765" }]);
+  assert.deepEqual(folded.deadDefElim, ["fib"]);
+  assert.deepEqual([...folded.prog.defs.keys()], ["main"]);
+  assert.deepEqual(folded.prog.defs.get("main"), [["LIT", 6765], ["RET"]]);
+  assert.ok(!folded.open.some((o) => o.startsWith("fib:")),
+    folded.open.join("; "));
+  const io = { log: [] as number[] };
+  runForth(folded.prog, io);
+  assert.deepEqual(io.log, [6765]);
+
+  const standing = emitSnir(src, new Set(), { preevaluate: false });
+  assert.deepEqual(standing.deadDefElim, []);
+  assert.ok(standing.prog.defs.has("fib"));
+  const io2 = { log: [] as number[] };
+  runForth(standing.prog, io2);
+  assert.deepEqual(io2.log, [6765]);
+  assert.ok(
+    assembleElfX64(emitX64(folded.prog, new Map()).text).length <
+    assembleElfX64(emitX64(standing.prog, new Map()).text).length,
+    "folded ELF does not shrink");
+  assert.ok(
+    assembleElfAarch64(emitAarch64(folded.prog, new Map()).text).length <
+    assembleElfAarch64(emitAarch64(standing.prog, new Map()).text).length,
+    "folded AArch64 ELF does not shrink");
 });

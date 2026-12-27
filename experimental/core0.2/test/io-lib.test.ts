@@ -118,9 +118,14 @@ test("io lib ask: stdin place reads through SNIR, direct ELF, LLVM", () => {
   assert.ok(emitted.preevalOpen.some(
     (o) => o.includes("address literal 8x10000000")),
     emitted.preevalOpen.join("; "));
-  // The only emitter opens are the named boundary faces:
-  // say's EMIT address side and ask's @ of a local seat.
-  assert.equal(emitted.open.length, 2, emitted.open.join("; "));
+  // The only emitter open is the named boundary face
+  // this program stands: ask's @ of a local seat. say's
+  // EMIT address side left with say itself, which
+  // snir-dead-def-elim removed as unreachable from main
+  // (dead-def-open-ledger).
+  assert.ok(emitted.deadDefElim.includes("say"),
+    emitted.deadDefElim.join(", "));
+  assert.equal(emitted.open.length, 1, emitted.open.join("; "));
   const forth = (input: string) => {
     const io2 = {
       log: [] as (number | string)[],
