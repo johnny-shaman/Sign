@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, mkdtempSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 
 import {
@@ -14,6 +15,9 @@ import {
   SNIR_WORD_NAMES, type ForthProgram, type Word,
 } from "../src/snir.js";
 import { assembleElfAarch64 } from "../src/elf-aarch64.js";
+import { assembleElfX64 } from "../src/elf-x64.js";
+import { emitSnir, snirPinsFromSt } from "../src/snir-emit.js";
+import { runStTest } from "../src/sttest.js";
 
 // Same cell as snir.test.ts, combined into one main so both
 // code paths print their io and result:
@@ -213,7 +217,10 @@ test("codegen-direct: lowering table covers the whole word set", () => {
   }
   // Mutual relation of the 35 Cell-helper words: the
   // table covers exactly that set, 35 words share 29
-  // Cell helpers, and each word's main stream on both
+  // Cell helpers (FOLDOP's row is its Cell fallback;
+  // snir-typed-foldop-int lowers its [Int ~Int] +,-,*
+  // seat typed-or-cell on the direct targets, Cell on
+  // LLVM), and each word's main stream on both
   // x64 and LLVM really calls the named helper (sliced
   // before the runtime bodies, so the definition alone
   // cannot satisfy this). The arena bundle (4 words),
@@ -239,7 +246,8 @@ test("codegen-direct: lowering table covers the whole word set", () => {
   for (const op of cell35) {
     const rel = SNIR_CELL_RELATION[op] as
       (typeof SNIR_CELL_RELATION)[string];
-    assert.equal(SNIR_LOWERING[op]?.x64, "cell", op);
+    assert.equal(SNIR_LOWERING[op]?.x64,
+      op === "FOLDOP" ? "typed-or-cell" : "cell", op);
     assert.equal(SNIR_LOWERING[op]?.llvm, "cell", op);
     const p: ForthProgram = {
       defs, words: [operand(op), ["LIT", 0], ["HALT"]],
@@ -257,7 +265,8 @@ test("codegen-direct: lowering table covers the whole word set", () => {
         rel.bundle === "fn" || rel.bundle === "io") {
       // Landed: AArch64 main calls the same helper and
       // carries no refusal for the word.
-      assert.equal(SNIR_LOWERING[op]?.aarch64, "cell", op);
+      assert.equal(SNIR_LOWERING[op]?.aarch64,
+        op === "FOLDOP" ? "typed-or-cell" : "cell", op);
       const a = emitAarch64(p, new Map());
       assert.ok(a.text.includes(`bl ${rel.helper}`),
         `${op}: aarch64 main calls ${rel.helper}`);
@@ -961,4 +970,269 @@ test("direct: snir-self-tail-jmp fires only on the plain self tail", () => {
     assert.deepEqual(emitX64(p, new Map()).selfTailJmp, [], tag);
     assert.deepEqual(emitAarch64(p, new Map()).selfTailJmp, [], tag);
   }
+});
+
+// snir-typed-foldop-int (区切り3a, 2026-12-27): the seat
+// wiring (Fn identity seat + APPLY seat transfer +
+// synthetic entry join + escape decline) lets a pin-closed
+// [Int ~Int] seat reach the synthetic fold definition, and
+// its FOLDOP (+,-,*) lowers to the typed loop helper
+// foldop_int_cell on both direct targets. Result seat
+// stays MaybeInt (empty vessel is !_); the word stream is
+// untouched. Declines stay named: unpinned/literal seats
+// ride Cell, an escaped closure declines by
+// synthetic-seat-escape, and Float/divmod/compare/Char-Str/
+// Maybe-input seats name their open instead of silently
+// riding the Cell helper.
+test("direct: snir-typed-foldop-int fires on the pin-closed seat", () => {
+  const src = "sum: xs? [+] xs\nmain: sum [1 2 3]";
+  const st = runStTest(src, "sum [1 2 3] = 6");
+  const { pins: stPins } = snirPinsFromSt(st.pins);
+  const { prog } = emitSnir(src, new Set(stPins.keys()),
+    { preevaluate: false });
+  const x = emitX64(prog, stPins);
+  const a = emitAarch64(prog, stPins);
+  assert.deepEqual(x.typedFoldop, ["capture$fold0"]);
+  assert.deepEqual(a.typedFoldop, ["capture$fold0"]);
+  // LLVM comparison route keeps foldop_cell by name.
+  assert.deepEqual(emitLlvm(prog, stPins).typedFoldop, []);
+  assert.ok(x.text.includes("\tcall foldop_int_cell"));
+  assert.ok(a.text.includes("\tbl foldop_int_cell"));
+  assert.ok(a.text.includes("foldop_int_cell:"));
+  // The typed loop spends zero calls per element: no call
+  // stands in the helper body at all (the lodging guard
+  // tail-jumps to foldop_cell), where the Cell helper
+  // spends cell_push x2 + arith_cell per element.
+  const xBody = x.text.slice(x.text.indexOf("\nfoldop_int_cell:"),
+    x.text.indexOf("\n# foldop_cell:"));
+  assert.ok(!xBody.includes("\tcall "), xBody);
+  const aStart = a.text.indexOf("\nfoldop_int_cell:");
+  const aBody = a.text.slice(aStart,
+    a.text.indexOf(".Lfti_a_void:", aStart) + 80);
+  assert.ok(!aBody.includes("\tbl "), aBody);
+  assert.ok(aBody.includes("\tb.ne foldop_cell"), aBody);
+  // Seat closed end to end: no fold open stands.
+  assert.ok(!x.open.some((o) => o.includes("capture$fold0")),
+    x.open.join("; "));
+  // APPLY seat transfer: the fold result reaches the
+  // downstream ADD as MaybeInt, not an open Cell. Its
+  // typed reading is foldop-result-maybe (区切り4), so
+  // AArch64 still refuses the ADD Cell seat by name.
+  const addSrc = "f: xs? ([+] xs) + 10\nmain: f [1 2 3]";
+  const addPins = new Map<string, Pin>([
+    ["f", { in: ["[Int ~Int]"], out: ["Int"] }],
+  ]);
+  const addProg = emitSnir(addSrc, new Set(addPins.keys()),
+    { preevaluate: false }).prog;
+  const addX = emitX64(addProg, addPins);
+  assert.deepEqual(addX.typedFoldop, ["capture$fold0"]);
+  assert.ok(!addX.open.some((o) => o.includes("ADD consumes")),
+    addX.open.join("; "));
+  assert.ok(emitAarch64(addProg, addPins).open
+    .some((o) => o.includes("aarch64: ADD Cell seat named-open")));
+  // Two synthetic folds in one program both fire.
+  const twoPins = new Map<string, Pin>([
+    ["sum", { in: ["[Int ~Int]"], out: ["Int"] }],
+    ["prod", { in: ["[Int ~Int]"], out: ["Int"] }],
+  ]);
+  const two = emitSnir(
+    "sum: xs? [+] xs\nprod: xs? [*] xs\n" +
+    "main: (sum [1 2]) + (prod [3 4])",
+    new Set(twoPins.keys()), { preevaluate: false }).prog;
+  assert.deepEqual(emitX64(two, twoPins).typedFoldop,
+    ["capture$fold0", "capture$fold2"]);
+});
+
+test("direct: snir-typed-foldop-int declines stay named", () => {
+  const pin = (inn: Pin["in"][number], out: Pin["out"][number]) =>
+    new Map<string, Pin>([["f", { in: [inn], out: [out] }]]);
+  const sumPin = new Map<string, Pin>([
+    ["sum", { in: ["[Int ~Int]"], out: ["Int"] }],
+  ]);
+  const cases: [string, string, Map<string, Pin>, string][] = [
+    // No pin: the entry seat never closes.
+    ["unpinned", "sum: xs? [+] xs\nmain: sum [1 2 3]",
+      new Map(), "FOLDOP of open cell"],
+    // Vessel literal straight in: ROWFINISH seat is Cell
+    // (exact-length seat is 区切り4).
+    ["literal", "main: [+] [1 2 3]", new Map(),
+      "FOLDOP of open cell"],
+    // The same synthetic fold also fed an unpinned seat:
+    // the entry join declines to Cell.
+    ["mixed-seat",
+      "sum: xs? [+] xs\nother: ys? [+] ys\n" +
+      "main: (sum [1 2]) + (other [3 4])",
+      sumPin, "FOLDOP of open cell"],
+    // Closure handed to a consumer that applies it at a
+    // seat the wiring never sees: escape decline.
+    ["escape-arg",
+      "sum: xs? [+] xs\ng: f? f [10 20]\n" +
+      "main: (sum [1 2]) + (g [+])",
+      sumPin, "synthetic-seat-escape: capture$fold0"],
+    // Closure returned from a definition: escape decline.
+    ["escape-return",
+      "sum: xs? [+] xs\nmk: [+]\n" +
+      "main: (sum [1 2]) + ((mk) [10 20])",
+      sumPin, "synthetic-seat-escape: capture$fold0"],
+    ["float", "f: xs? [+] xs\nmain: f [1.5 2.5]",
+      pin("[Float ~Float]", "Float"), "typed-foldop-float"],
+    ["divmod", "f: xs? [/] xs\nmain: f [8 2]",
+      pin("[Int ~Int]", "Int"), "typed-foldop-divmod"],
+    ["compare", "f: xs? [<] xs\nmain: f [3 1]",
+      pin("[Int ~Int]", "Int"), "typed-foldop-compare"],
+    ["char-str", "f: xs? [+] xs\nmain: f `ab`",
+      pin("Str", "Int"), "typed-foldop-char-str"],
+    ["maybe-input", "f: xs? [+] xs\nmain: f [1 2]",
+      pin("MaybeList", "Int"), "foldop-input-maybe"],
+    // Map pf stays Cell in 3a: the pf MUL open is 3b's.
+    ["map-pf", "f: xs? [* 2,] xs\nmain: f [1 2 3]",
+      pin("[Int ~Int]", "[Int ~Int]"),
+      "MUL consumes open cell"],
+  ];
+  for (const [tag, src, pins, named] of cases) {
+    const { prog } = emitSnir(src, new Set(pins.keys()),
+      { preevaluate: false });
+    for (const emit of [emitX64, emitAarch64]) {
+      const r = emit(prog, pins);
+      assert.deepEqual(r.typedFoldop, [], tag);
+      assert.ok(r.open.some((o) => o.includes(named)),
+        `${tag}: ${r.open.join("; ")}`);
+    }
+  }
+});
+
+// Hand streams for value agreement: f is the pin-closed
+// mouth, capture$foldN the synthetic fold definition the
+// emitter writes. Main calls f and prints the answer.
+const foldHandProg = (op: number, mainWords: Word[]): ForthProgram => ({
+  defs: new Map<string, Word[]>([
+    ["f", [["CLOSURE", `capture$fold${op}:0`], ["PICK", 1],
+      ["APPLY", 0], ["SLIDE", 1], ["RET"]]],
+    [`capture$fold${op}`, [["PICK", 0], ["FOLDOP", op],
+      ["SLIDE", 1], ["RET"]]],
+  ]),
+  fns: new Map([
+    ["f", { arity: 1, captures: 0, kind: "plain" as const }],
+    [`capture$fold${op}`,
+      { arity: 1, captures: 0, kind: "fold" as const }],
+  ]),
+  words: mainWords,
+});
+const foldHandPins = new Map<string, Pin>([
+  ["f", { in: ["[Int ~Int]"], out: ["Int"] }],
+]);
+const foldLit = (n: number): Word => ["LIT", n];
+const foldList = (...xs: number[]): Word[] =>
+  [...xs.map(foldLit), ["LIST", xs.length]];
+const foldCallPrint: Word[] =
+  [["CALL", "f"], ["EMIT"], ["DROP"], foldLit(0), ["HALT"]];
+// [tag, op, main words, pins, typed?, stdout]
+const foldCases: [string, number, Word[], Map<string, Pin>,
+  boolean, string][] = [
+  ["sum", 0, [...foldList(1, 2, 3, 4), ...foldCallPrint],
+    foldHandPins, true, "10\n"],
+  ["sub", 1, [...foldList(10, 1, 2), ...foldCallPrint],
+    foldHandPins, true, "7\n"],
+  ["mul-neg", 2, [...foldList(-3, 4, -5), ...foldCallPrint],
+    foldHandPins, true, "60\n"],
+  // Empty vessel is !_ (MaybeInt result, present 0).
+  ["empty", 0, [["NIL"], ["CALL", "f"], ["PRESENT"],
+    ["EMIT"], ["DROP"], foldLit(0), ["HALT"]],
+    foldHandPins, true, "0\n"],
+  ["single", 2, [...foldList(42), ...foldCallPrint],
+    foldHandPins, true, "42\n"],
+  // View lodging (TAIL of a list): offset reads stand.
+  ["view-tail", 0, [...foldList(0, 10, 20, 30), ["TAIL"],
+    ...foldCallPrint], foldHandPins, true, "60\n"],
+  // Wrapping i64, bit-equal to the Cell helper.
+  ["wrap", 2, [...foldList(1000000007, 1000000007,
+    1000000007), ...foldCallPrint],
+    foldHandPins, true, "-4377642754154037417\n"],
+  // Lodging guard: outside the pin contract the input
+  // cell falls back to foldop_cell untouched, so the
+  // Cell survival reading stands (Str chars sum, a
+  // scalar is its own fold, !_ is !_).
+  ["lodging-str", 0, [["CLIT", 97], ["CLIT", 98],
+    ["STRMAKE", 2], ...foldCallPrint],
+    foldHandPins, true, "195\n"],
+  ["lodging-str-view", 0, [["CLIT", 97], ["CLIT", 98],
+    ["CLIT", 99], ["STRMAKE", 3], ["TAIL"],
+    ...foldCallPrint], foldHandPins, true, "197\n"],
+  ["lodging-scalar", 0, [foldLit(42), ...foldCallPrint],
+    foldHandPins, true, "42\n"],
+  ["lodging-void", 2, [["VOID"], ...foldCallPrint],
+    foldHandPins, true, ""],
+  // !_ elements ride the decline path (no pin, Cell
+  // helper): the survival law stands exactly as before.
+  ["void-elem-decline", 2, [["VOID"], foldLit(7),
+    ["LIST", 2], ...foldCallPrint], new Map(), false, "7\n"],
+  ["void-elem-mid-decline", 2, [foldLit(3), ["VOID"],
+    foldLit(4), ["LIST", 3], ...foldCallPrint],
+    new Map(), false, "12\n"],
+];
+
+test("direct: snir-typed-foldop-int values agree on x64", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sign-fold-x64-"));
+  for (const [tag, op, words, pins, typed, want] of foldCases) {
+    const prog = foldHandProg(op, words);
+    const x = emitX64(prog, pins);
+    assert.deepEqual(x.typedFoldop,
+      typed ? [`capture$fold${op}`] : [], tag);
+    const path = join(dir, tag);
+    writeFileSync(path, assembleElfX64(x.text));
+    chmodSync(path, 0o755);
+    const run = spawnSync(path, [], { encoding: "utf8" });
+    assert.equal(run.status, 0, `${tag}: exit ${run.status}`);
+    assert.equal(run.stdout, want, tag);
+  }
+});
+
+test("direct: snir-typed-foldop-int values agree on aarch64", (t) => {
+  const qemu = ["qemu-aarch64", "qemu-aarch64-static"]
+    .find((c) => have(c));
+  if (!qemu) {
+    t.skip("qemu-aarch64 not available; assembled only");
+    return;
+  }
+  const dir = mkdtempSync(join(tmpdir(), "sign-fold-a64-"));
+  for (const [tag, op, words, pins, typed, want] of foldCases) {
+    const prog = foldHandProg(op, words);
+    const a = emitAarch64(prog, pins);
+    assert.deepEqual(a.typedFoldop,
+      typed ? [`capture$fold${op}`] : [], tag);
+    const path = join(dir, tag);
+    writeFileSync(path, assembleElfAarch64(a.text));
+    chmodSync(path, 0o755);
+    const run: { status: number | null; stdout: string } =
+      spawnSync(qemu as string, [path], { encoding: "utf8" });
+    assert.equal(run.status, 0, `${tag}: exit ${run.status}`);
+    assert.equal(run.stdout, want, tag);
+  }
+});
+
+// Driver real entrance: bin/sign.mjs --direct collects the
+// sum pin from the sibling .st, and the stdin-length term
+// keeps main at runtime (pre-evaluation declines on the
+// address literal), so the typed fold really runs in the
+// produced ELF. The open ledger carries no fold seat.
+test("direct: snir-typed-foldop-int through the --direct driver", () => {
+  const root = fileURLToPath(new URL("../../", import.meta.url));
+  const driver = join(root, "bin", "sign.mjs");
+  const dir = mkdtempSync(join(tmpdir(), "sign-fold-driver-"));
+  writeFileSync(join(dir, "main.sn"),
+    "io@~\nsum: xs? [+] xs\n" +
+    "main: (sum [1 2 3]) + (ask 8x10000000)\n");
+  writeFileSync(join(dir, "main.st"), "sum [1 2 3] = 6\n");
+  const progPath = join(dir, "prog");
+  const built = spawnSync("node",
+    [driver, "--direct", join(dir, "main.sn"), "-o", progPath],
+    { encoding: "utf8" });
+  assert.equal(built.status, 0, built.stderr);
+  assert.ok(!built.stderr.includes("capture$fold0"),
+    built.stderr);
+  assert.ok(!built.stderr.includes("FOLDOP"), built.stderr);
+  const run = spawnSync(progPath, [],
+    { input: "abcd", encoding: "utf8" });
+  assert.equal(run.status, 0);
+  assert.equal(run.stdout, "10\n"); // 6 + stdin length 4
 });

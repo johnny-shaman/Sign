@@ -70,11 +70,21 @@ const codeIdOf = (
 // Local seat extension: list-of-lists, known-void, and
 // witness seats (a proven kind joined with known void).
 // Codegen needs to tell "known void, dispatch but proven"
-// from "open Cell".
+// from "open Cell". `Fn:<name>` is the codegen-internal
+// identity seat (snir-typed-foldop-int seat wiring,
+// 2026-12-27): a CLOSURE pushes the identity of the
+// definition it closes over, so an APPLY site can name
+// which synthetic definition (kind fold/map) it feeds and
+// the argument seat can travel into that definition's
+// entry by join. It never appears in pin vocabulary; a
+// join with a different identity, a plain Fn, or void
+// widens it to Fn/MaybeFn, and that widening is an escape
+// for a synthetic definition (its entry seat then rides
+// as Cell, named synthetic-seat-escape).
 export type SeatX = Seat | "[[Int]]" | "Void" |
   "MaybeInt" | "MaybeFloat" | "MaybeChar" | "MaybeStr" |
   "MaybeStruct" | "MaybeRange" | "MaybeList" |
-  "MaybeFn" | "MaybeAddr" | "MaybePlace";
+  "MaybeFn" | "MaybeAddr" | "MaybePlace" | `Fn:${string}`;
 
 export interface Pin {
   in: SeatX[];
@@ -92,6 +102,14 @@ export interface EmitResult {
    *  the LLVM comparison route, which keeps CALL+RET
    *  (self-tail-jmp-llvm, named open). */
   selfTailJmp: string[];
+  /** snir-typed-foldop-int firing record: streams (in
+   *  definition order, then main) whose FOLDOP lowered
+   *  to the typed Int loop helper foldop_int_cell --
+   *  input seat exactly [Int ~Int], op +,-,* -- one
+   *  entry per typed site. Empty on the LLVM comparison
+   *  route, which keeps foldop_cell
+   *  (typed-foldop-llvm, named open). */
+  typedFoldop: string[];
 }
 
 /** Target lowering rows for the canonical SNIR word set
@@ -235,12 +253,21 @@ export const SNIR_LOWERING: Record<string, SnirLowering> = {
   CALL: controlBoth, CLOSURE: cellFn, APPLY: cellFn,
   MAPAPPLY: cellFn, ADDR: cellFn, FORCE: cellIo,
   SITE: cellFn, ISFN: cellFn, CHECKFN: cellFn,
-  FOLDOP: cellFn, PFCMP: cellFn, ROWSTEP: cellFn,
+  // snir-typed-foldop-int: on the direct targets a
+  // [Int ~Int]-seated FOLDOP with op +,-,* lowers to
+  // the typed loop helper foldop_int_cell (lodging tag
+  // guard, Cell fallback); every other seat/op keeps
+  // foldop_cell. The LLVM comparison route stays Cell.
+  FOLDOP: lower("typed-or-cell", "cell", "typed-or-cell"),
+  PFCMP: cellFn, ROWSTEP: cellFn,
   ROWFINISH: cellFn, XORVAL: cellArith, PRODUCT: cellFn,
   RET: controlBoth, HALT: controlBoth,
 };
 
-/** Mutual relation of the 35 Cell-helper words (all
+/** Mutual relation of the 35 Cell-helper words (FOLDOP
+ *  included as its Cell fallback foldop_cell; its typed
+ *  Int seat lowers direct-only to foldop_int_cell, see
+ *  SNIR_LOWERING) (all
  *  landed on AArch64 2026-12-26, measured: the arena
  *  bundle of 4, the seq bundle of 6, the range bundle
  *  of 7, the arith bundle of 4, the fn bundle of 12
@@ -336,9 +363,28 @@ const BASE_OF: Record<string, SeatX> = {
   MaybePlace: "Place",
 };
 const isMaybe = (s: SeatX): boolean => s in BASE_OF;
-const baseSeat = (s: SeatX): SeatX => BASE_OF[s] ?? s;
+const identityName = (s: SeatX): string | undefined =>
+  s.startsWith("Fn:") ? s.slice(3) : undefined;
+const baseSeat = (s: SeatX): SeatX =>
+  identityName(s) !== undefined ? "Fn" : (BASE_OF[s] ?? s);
 const maybeSeat = (s: SeatX): SeatX =>
-  s === "Void" || isMaybe(s) ? s : (MAYBE_OF[s] ?? "Cell");
+  s === "Void" || isMaybe(s) ? s
+    : identityName(s) !== undefined ? "MaybeFn"
+    : (MAYBE_OF[s] ?? "Cell");
+// Seat join: a proven kind joined with known void is the
+// witness seat; two different Fn identities, or an
+// identity joined with a plain Fn, widen to Fn (the
+// identity is lost -- annotate records that as an escape
+// for a synthetic definition).
+const widenSeat = (a: SeatX, b: SeatX): SeatX => {
+  if (a === b) return a;
+  if (a === "Void") return maybeSeat(b);
+  if (b === "Void") return maybeSeat(a);
+  if (isMaybe(a) && baseSeat(a) === baseSeat(b)) return a;
+  if (isMaybe(b) && baseSeat(b) === baseSeat(a)) return b;
+  if (baseSeat(a) === "Fn" && baseSeat(b) === "Fn") return "Fn";
+  return "Cell";
+};
 const NUMERIC = new Set<SeatX>(["Int", "Float", "Char"]);
 const VESSEL = new Set<SeatX>([
   "[Int ~Int]", "[Float ~Float]", "[Char ~Char]", "[[Int]]",
@@ -349,6 +395,29 @@ const ELEM_OF: Record<string, SeatX> = {
   "[Char ~Char]": "Char", "[[Int]]": "[Int ~Int]", Str: "Char",
 };
 
+// Seat wiring collected over one annotateProgram pass
+// (snir-typed-foldop-int): APPLY sites whose head carries
+// a synthetic fold/map identity record the argument seat
+// as an entry candidate for that definition; any other
+// consumption of a synthetic identity (stored in a row or
+// struct, captured, returned, widened away, called by
+// name, ...) is an escape, and the definition's entry
+// seat then rides as Cell. DROP/PRESENT/ISFN/SITE/EMIT
+// reads and PICK/DUP/SWAP/SLIDE transport do not escape:
+// the closure is not retained by them. typedFoldop is
+// the firing record (see EmitResult).
+interface SeatWiring {
+  candidates: Map<string, SeatX[]>;
+  escapes: Set<string>;
+  typedFoldop: string[];
+}
+const syntheticKind = (
+  fns: Map<string, FnInfo>, name: string,
+): "fold" | "map" | undefined => {
+  const kind = fns.get(name)?.kind;
+  return kind === "fold" || kind === "map" ? kind : undefined;
+};
+
 function annotate(
   words: Word[],
   entry: SeatX[],
@@ -356,25 +425,41 @@ function annotate(
   open: string[],
   where: string,
   fns: Map<string, FnInfo> = new Map(),
+  wiring: SeatWiring = {
+    candidates: new Map(), escapes: new Set(), typedFoldop: [],
+  },
 ): Annotated[] {
   const out: Annotated[] = [];
   let stack: SeatX[] = [...entry];
   let reachable = true;
   const snapshots = new Map<number, SeatX[]>();
-  // A proven kind joined with known void is the witness
-  // seat: present-or-!_, still proven, not an open Cell.
+  const noteEscapeSeat = (s: SeatX): void => {
+    const name = identityName(s);
+    if (name !== undefined && syntheticKind(fns, name)) {
+      wiring.escapes.add(name);
+    }
+  };
+  // A join that loses a synthetic identity is an escape:
+  // the closure can still be applied downstream, but no
+  // APPLY site will name it, so its entry seat cannot be
+  // joined from the sites that do.
   const widen = (a: SeatX, b: SeatX): SeatX => {
-    if (a === b) return a;
-    if (a === "Void") return maybeSeat(b);
-    if (b === "Void") return maybeSeat(a);
-    if (isMaybe(a) && baseSeat(a) === b) return a;
-    if (isMaybe(b) && baseSeat(b) === a) return b;
-    return "Cell";
+    const joined = widenSeat(a, b);
+    if (joined !== a) noteEscapeSeat(a);
+    if (joined !== b) noteEscapeSeat(b);
+    return joined;
   };
 
   words.forEach((word, i) => {
     const snap = snapshots.get(i);
     if (snap) {
+      if (reachable && stack.length !== snap.length) {
+        // A join whose sides disagree in height discards
+        // the fallthrough seats in this simulation; a
+        // synthetic identity among them can still be
+        // applied downstream at a seat never recorded.
+        stack.forEach(noteEscapeSeat);
+      }
       stack = reachable && stack.length === snap.length
         ? stack.map((s, j) => widen(s, snap[j] as SeatX))
         : [...snap];
@@ -390,7 +475,16 @@ function annotate(
     }
     let mode: Mode = "na";
     let kind: "int" | "float" | undefined;
-    const pop = (): SeatX => stack.pop() ?? "Cell";
+    // Popping a synthetic identity into a consuming word
+    // is an escape unless the word only transports or
+    // reads it (allowIdentity: SWAP/SLIDE top, DROP,
+    // PRESENT, ISFN, SITE, and the APPLY/MAPAPPLY head,
+    // which records its own candidate/escape reading).
+    const pop = (allowIdentity = false): SeatX => {
+      const s = stack.pop() ?? "Cell";
+      if (!allowIdentity) noteEscapeSeat(s);
+      return s;
+    };
     if (op === "LIT") stack.push("Int");
     else if (op === "PLACE") { stack.push("Place"); mode = "cell"; }
     else if (op === "FLIT") stack.push("Float");
@@ -400,6 +494,7 @@ function annotate(
     else if (op === "LIST" || op === "STRMAKE") {
       const n = arg as number;
       const items = stack.splice(stack.length - n, n);
+      items.forEach(noteEscapeSeat);
       if (op === "STRMAKE") {
         if (!items.every((s) => s === "Char")) {
           open.push(`${where}: STRMAKE of non-Char seat`);
@@ -423,14 +518,15 @@ function annotate(
     } else if (op === "STRUCT") {
       const n = arg as number;
       const items = stack.splice(stack.length - 2 * n, 2 * n);
+      items.forEach(noteEscapeSeat);
       if (items.some((s) => s === "Cell")) {
         open.push(`${where}: STRUCT field of open cell`);
       }
       stack.push("Struct");
     } else if (op === "DUP") stack.push(stack[stack.length - 1] ?? "Cell");
     else if (op === "SWAP") {
-      const a = pop(); const b = pop(); stack.push(a, b);
-    } else if (op === "DROP") pop();
+      const a = pop(true); const b = pop(true); stack.push(a, b);
+    } else if (op === "DROP") pop(true);
     else if (op === "HEAD") {
       const s = pop(); const b = baseSeat(s);
       if (ELEM_OF[b]) { stack.push(maybeSeat(ELEM_OF[b] as SeatX)); mode = "typed"; }
@@ -529,11 +625,11 @@ function annotate(
     } else if (op === "PICK") {
       stack.push(stack[stack.length - 1 - (arg as number)] ?? "Cell");
     } else if (op === "SLIDE") {
-      const top = pop();
+      const top = pop(true);
       stack.splice(stack.length - (arg as number), arg as number);
       stack.push(top);
     } else if (op === "PRESENT") {
-      const s = pop();
+      const s = pop(true);
       mode = s === "Cell" ? "cell" : "typed";
       if (s === "Cell") open.push(`${where}: PRESENT of open cell`);
       stack.push("Int");
@@ -647,23 +743,64 @@ function annotate(
         : [...stack]);
     } else if (op === "CLOSURE") {
       const text = arg as string;
-      const n = Number(text.slice(text.lastIndexOf(":") + 1));
+      const cut = text.lastIndexOf(":");
+      const n = Number(text.slice(cut + 1));
       const caps = stack.splice(stack.length - n, n);
+      caps.forEach(noteEscapeSeat);
       if (caps.some((s) => s === "Cell" || VESSEL.has(baseSeat(s)))) {
         open.push(
           `${where}: CLOSURE capture on a dynamic seat ` +
           `($/@ A/B ruling pending)`);
       }
-      stack.push("Fn"); mode = "cell";
+      // Identity seat: the closure names its definition
+      // until an APPLY head, an escape, or a widening
+      // join spends it (seat wiring, see SeatWiring).
+      stack.push(`Fn:${text.slice(0, cut)}`); mode = "cell";
     } else if (op === "APPLY" || op === "MAPAPPLY") {
-      pop();
-      const fnSeat = pop();
+      const argSeat = pop();
+      const fnSeat = pop(true);
       if (fnSeat === "Cell") {
         open.push(`${where}: ${op} of open cell`);
       } else if (baseSeat(fnSeat) !== "Fn" && fnSeat !== "Void") {
         open.push(`${where}: ${op} head seat ${fnSeat}`);
       }
-      stack.push("Cell"); mode = "cell";
+      const headName = identityName(fnSeat);
+      const headKind = headName !== undefined
+        ? syntheticKind(fns, headName) : undefined;
+      if (op === "MAPAPPLY") {
+        // Mapping a synthetic fold/map itself feeds it
+        // element seats this wiring does not join: an
+        // escape (typed-mapapply-generic-fn territory).
+        // A pf head is the map kernel's own shape; its
+        // capture seat is 3b's join, not recorded here.
+        if (headKind) noteEscapeSeat(fnSeat);
+        stack.push("Cell"); mode = "cell";
+      } else if (headKind && headName !== undefined) {
+        // APPLY seat transfer: the argument seat is an
+        // entry candidate for the synthetic definition.
+        // A spreading APPLY (mode 1/2) feeds elements,
+        // not the vessel whole, so its candidate is Cell
+        // and the join declines by construction. A fold
+        // over a present vessel seat answers
+        // Maybe<element> (empty vessel is !_); every
+        // other argument seat (Maybe/Cell/scalar/spread)
+        // answers Cell honestly -- the partial-application
+        // and survival readings stand there. A map answers
+        // Cell: its collapse union (empty !_ / singleton
+        // scalar / vessel) has no seat vocabulary yet
+        // (mapapply-result-collapse, named open).
+        const whole = (arg as number) === 0;
+        const cand = whole ? argSeat : "Cell" as SeatX;
+        const list = wiring.candidates.get(headName) ?? [];
+        list.push(cand);
+        wiring.candidates.set(headName, list);
+        const elem = whole && headKind === "fold"
+          ? ELEM_OF[argSeat] : undefined;
+        stack.push(elem ? maybeSeat(elem) : "Cell");
+        mode = "cell";
+      } else {
+        stack.push("Cell"); mode = "cell";
+      }
     } else if (op === "ADDR") {
       const s = pop(); const b = baseSeat(s);
       if (b === "Fn") stack.push(isMaybe(s) ? "MaybeAddr" : "Addr");
@@ -686,7 +823,7 @@ function annotate(
       }
       mode = "cell";
     } else if (op === "SITE") {
-      const s = pop();
+      const s = pop(true);
       if (baseSeat(s) === "Fn") stack.push("Void");
       else {
         if (s === "Cell") open.push(`${where}: SITE of open cell`);
@@ -694,17 +831,59 @@ function annotate(
       }
       mode = "cell";
     } else if (op === "ISFN") {
-      pop(); stack.push("Int"); mode = "cell";
+      pop(true); stack.push("Int"); mode = "cell";
     } else if (op === "CHECKFN") {
-      pop(); stack.push("Fn"); mode = "cell";
+      pop();
+      // The substituted identity/void definitions stand
+      // as a plain Fn downstream: a synthetic name here
+      // is applied at seats this wiring never sees.
+      for (const name of (arg as string).split(":")) {
+        if (syntheticKind(fns, name)) wiring.escapes.add(name);
+      }
+      stack.push("Fn"); mode = "cell";
     } else if (op === "FOLDOP") {
       const s = pop(); const b = baseSeat(s);
-      if (ELEM_OF[b]) stack.push(maybeSeat(ELEM_OF[b] as SeatX));
-      else {
+      const foldOp = arg as number;
+      if (s === "[Int ~Int]" && foldOp >= 0 && foldOp <= 2) {
+        // snir-typed-foldop-int fires: input seat exactly
+        // [Int ~Int] (present vessel, present Int
+        // elements -- the seat carries both, so the loop
+        // drops every element present/tag check), op
+        // +,-,* (wrapping i64, bit-equal to arith_cell).
+        // Result seat MaybeInt stands (empty vessel is
+        // !_); its downstream typed reading is
+        // foldop-result-maybe (区切り4). The helper keeps
+        // one lodging guard: a non-list/view tag (or a
+        // view over a non-list base) falls back to
+        // foldop_cell with the input cell untouched, so a
+        // caller outside the pin contract still gets the
+        // Cell survival reading. Element tags inside a
+        // list/view lodging are the pin contract's range,
+        // trusted exactly as typed ADD trusts its payload.
+        stack.push("MaybeInt"); mode = "typed"; kind = "int";
+        wiring.typedFoldop.push(where);
+      } else if (ELEM_OF[b]) {
+        stack.push(maybeSeat(ELEM_OF[b] as SeatX));
+        mode = "cell";
+        // Named declines, never a silent Cell: the seat
+        // closed but the typed loop does not cover it.
+        const decline =
+          isMaybe(s) ? "foldop-input-maybe"
+          : b === "[Float ~Float]" ? "typed-foldop-float"
+          : b === "[Char ~Char]" || b === "Str"
+            ? "typed-foldop-char-str"
+          : foldOp === 3 || foldOp === 10
+            ? "typed-foldop-divmod"
+          : foldOp >= 4 && foldOp <= 9
+            ? "typed-foldop-compare"
+          : "typed-foldop-input-seat";
+        open.push(
+          `${where}: FOLDOP ${decline} (input ${s}, op ` +
+          `${foldOp}), Cell helper stands`);
+      } else {
         if (b === "Cell") open.push(`${where}: FOLDOP of open cell`);
-        stack.push("Cell");
+        stack.push("Cell"); mode = "cell";
       }
-      mode = "cell";
     } else if (op === "PFCMP") {
       const r = pop(); const l = pop();
       if (l === "Cell" || r === "Cell") {
@@ -720,11 +899,16 @@ function annotate(
       pop(); stack.push("Cell"); mode = "cell";
     } else if (op === "PRODUCT") {
       const n = arg as number;
-      stack.splice(stack.length - n, n);
+      stack.splice(stack.length - n, n).forEach(noteEscapeSeat);
       stack.push("Cell"); mode = "cell";
     } else if (op === "XORVAL") {
       pop(); pop(); stack.push("Cell"); mode = "cell";
     } else if (op === "CALL") {
+      // A direct CALL of a synthetic definition feeds its
+      // entry seat outside the APPLY join: an escape.
+      if (syntheticKind(fns, arg as string)) {
+        wiring.escapes.add(arg as string);
+      }
       const pin = pins.get(arg as string);
       if (!pin) {
         open.push(`${where}: CALL ${String(arg)} unpinned`);
@@ -744,6 +928,10 @@ function annotate(
         stack.push(...pin.out); mode = "typed";
       }
     } else if (op === "RET" || op === "HALT") {
+      // A synthetic identity still standing at the frame
+      // edge is returned (or left for the caller): an
+      // escape, its entry seat rides as Cell.
+      stack.forEach(noteEscapeSeat);
       reachable = false;
     } else {
       open.push(`${where}: unknown word ${op}`);
@@ -756,25 +944,91 @@ function annotate(
 function annotateProgram(
   prog: ForthProgram,
   pins: Map<string, Pin>,
-): { main: Annotated[]; defs: Map<string, Annotated[]>; open: string[] } {
-  const open: string[] = [];
-  const defs = new Map<string, Annotated[]>();
+): {
+  main: Annotated[]; defs: Map<string, Annotated[]>;
+  open: string[]; typedFoldop: string[];
+} {
   const fns = prog.fns ?? new Map<string, FnInfo>();
-  for (const [name, body] of prog.defs) {
-    const pin = pins.get(name);
+  // Synthetic entry join (snir-typed-foldop-int): a
+  // fold/map definition's argument entry seat is the join
+  // of every APPLY candidate that names it, unless it
+  // escaped or no site names it -- then Cell, as before.
+  // Captures ride as Cell here; the pf capture join is
+  // 3b (snir-typed-mapapply-pf-int). The join is a fixed
+  // point because a joined entry can change a downstream
+  // candidate (a fold result feeding another fold);
+  // synthetic definitions do not recurse, so it settles
+  // in a few passes, bounded by the definition count.
+  // Only the final pass's open/typedFoldop record stands.
+  const cellEntry = (name: string): SeatX[] => {
     const info = fns.get(name);
-    const entry: SeatX[] = pin ? [...pin.in]
-      : info ? Array.from(
-          { length: info.captures + info.arity },
-          () => "Cell" as SeatX)
+    return info ? Array.from(
+        { length: info.captures + info.arity },
+        () => "Cell" as SeatX)
       : ["Cell"];
-    if (!pin && (info === undefined || info.arity > 0)) {
-      open.push(`def ${name} unpinned, entry seats ride as Cell`);
+  };
+  let syntheticEntry = new Map<string, SeatX[]>();
+  for (const name of prog.defs.keys()) {
+    if (syntheticKind(fns, name) && !pins.has(name)) {
+      syntheticEntry.set(name, cellEntry(name));
     }
-    defs.set(name, annotate(body, entry, pins, open, name, fns));
   }
-  const main = annotate(prog.words, [], pins, open, "main", fns);
-  return { main, defs, open };
+  let main: Annotated[] = [];
+  let defs = new Map<string, Annotated[]>();
+  let open: string[] = [];
+  let wiring: SeatWiring = {
+    candidates: new Map(), escapes: new Set(), typedFoldop: [],
+  };
+  for (let pass = 0; pass <= prog.defs.size + 2; pass++) {
+    open = [];
+    defs = new Map();
+    wiring = {
+      candidates: new Map(), escapes: new Set(), typedFoldop: [],
+    };
+    for (const [name, body] of prog.defs) {
+      const pin = pins.get(name);
+      const info = fns.get(name);
+      const joined = syntheticEntry.get(name);
+      const entry: SeatX[] = pin ? [...pin.in]
+        : joined ? [...joined]
+        : cellEntry(name);
+      if (!pin && (info === undefined || info.arity > 0) &&
+          !(joined && joined.some((s) => s !== "Cell"))) {
+        open.push(`def ${name} unpinned, entry seats ride as Cell`);
+      }
+      defs.set(name,
+        annotate(body, entry, pins, open, name, fns, wiring));
+    }
+    main = annotate(prog.words, [], pins, open, "main", fns, wiring);
+    const next = new Map<string, SeatX[]>();
+    for (const name of syntheticEntry.keys()) {
+      const info = fns.get(name) as FnInfo;
+      const cands = wiring.candidates.get(name) ?? [];
+      if (wiring.escapes.has(name) || cands.length === 0 ||
+          info.arity !== 1) {
+        next.set(name, cellEntry(name));
+      } else {
+        const argSeat = cands.reduce(widenSeat);
+        next.set(name, [
+          ...Array.from({ length: info.captures },
+            () => "Cell" as SeatX),
+          argSeat,
+        ]);
+      }
+    }
+    const settled = [...next].every(([name, entry]) =>
+      entry.length === syntheticEntry.get(name)?.length &&
+      entry.every((s, j) => s === syntheticEntry.get(name)?.[j]));
+    syntheticEntry = next;
+    if (settled) break;
+  }
+  for (const name of wiring.escapes) {
+    if (syntheticEntry.has(name)) {
+      open.push(
+        `synthetic-seat-escape: ${name} entry seat rides as Cell`);
+    }
+  }
+  return { main, defs, open, typedFoldop: wiring.typedFoldop };
 }
 
 function counts(all: Annotated[][]): { typedWords: number; cellWords: number } {
@@ -862,7 +1116,8 @@ export function emitX64(
   prog: ForthProgram,
   pins: Map<string, Pin>,
 ): EmitResult {
-  const { main, defs, open } = annotateProgram(prog, pins);
+  const { main, defs, open, typedFoldop } =
+    annotateProgram(prog, pins);
   // Function table: code id = definition order. A closure
   // cell carries its code id; APPLY dispatches through here.
   const codeIds = new Map<string, number>();
@@ -1082,7 +1337,9 @@ export function emitX64(
           `\tmovl $${codeIdOf(codeIds, voidName as string, op)}, %esi`,
           "\tcall checkfn_cell");
       } else if (op === "FOLDOP") {
-        lines.push(`\tmovl $${arg as number}, %edi`, "\tcall foldop_cell");
+        lines.push(`\tmovl $${arg as number}, %edi`,
+          mode === "typed" ? "\tcall foldop_int_cell"
+            : "\tcall foldop_cell");
       } else if (op === "PFCMP") {
         lines.push(`\tmovl $${arg as number}, %edi`, "\tcall pfcmp_cell");
       } else if (op === "ROWSTEP") {
@@ -1157,7 +1414,10 @@ export function emitX64(
   lines.push("fn_table_end:", "\t.text");
   lines.push(X64_RUNTIME);
   const c = counts([main, ...defs.values()]);
-  return { text: lines.join("\n") + "\n", open, ...c, selfTailJmp };
+  return {
+    text: lines.join("\n") + "\n", open, ...c,
+    selfTailJmp, typedFoldop,
+  };
 }
 
 const X64_RUNTIME = `
@@ -4693,6 +4953,73 @@ mapapply_cell:
 	popq %r13
 	popq %r12
 	ret
+# foldop_int_cell (snir-typed-foldop-int): %edi = fold op
+# (0 + 1 - 2 *), top cell seated [Int ~Int] -> MaybeInt in
+# place (empty vessel is !_). The seat carries present
+# Int elements, so the loop reads payloads only, stride
+# 16, wrapping i64, zero calls per element (the Cell
+# helper below spends cell_push x2 + arith_cell). One
+# lodging guard stands: a tag other than list (2) / view
+# (11 over a list base) is outside the seat's lodging and
+# falls back to foldop_cell with the input cell and %edi
+# untouched, keeping the Cell survival reading for a
+# caller outside the pin contract.
+foldop_int_cell:
+	cmpq $2, 8(%rbx)
+	je .Lfti_list
+	cmpq $11, 8(%rbx)
+	jne foldop_cell
+	movq (%rbx), %rax
+	cmpq $2, 24(%rax)
+	jne foldop_cell
+	movq (%rax), %rsi
+	movq 16(%rax), %rdx
+	movq 8(%rax), %rcx
+	jmp .Lfti_go
+.Lfti_list:
+	movq (%rbx), %rcx
+	movq (%rcx), %rsi
+	xorl %edx, %edx
+.Lfti_go:
+	testq %rsi, %rsi
+	je .Lfti_void
+	shlq $4, %rdx
+	leaq 16(%rcx,%rdx), %rcx
+	movq (%rcx), %rax
+	movq $1, %rdx
+	cmpl $0, %edi
+	je .Lfti_add
+	cmpl $1, %edi
+	je .Lfti_sub
+.Lfti_mul:
+	cmpq %rsi, %rdx
+	jae .Lfti_done
+	addq $16, %rcx
+	imulq (%rcx), %rax
+	incq %rdx
+	jmp .Lfti_mul
+.Lfti_add:
+	cmpq %rsi, %rdx
+	jae .Lfti_done
+	addq $16, %rcx
+	addq (%rcx), %rax
+	incq %rdx
+	jmp .Lfti_add
+.Lfti_sub:
+	cmpq %rsi, %rdx
+	jae .Lfti_done
+	addq $16, %rcx
+	subq (%rcx), %rax
+	incq %rdx
+	jmp .Lfti_sub
+.Lfti_done:
+	movq %rax, (%rbx)
+	movq $1, 8(%rbx)
+	ret
+.Lfti_void:
+	movq $0, (%rbx)
+	movq $0, 8(%rbx)
+	ret
 # foldop_cell: %edi = fold op (0 + 1 - 2 * 3 / 4 < 5 <=
 # 6 > 7 >= 8 = 9 == 10 %). Top arg -> folded value in place.
 foldop_cell:
@@ -5494,7 +5821,8 @@ export function emitAarch64(
   prog: ForthProgram,
   pins: Map<string, Pin>,
 ): EmitResult {
-  const { main, defs, open } = annotateProgram(prog, pins);
+  const { main, defs, open, typedFoldop } =
+    annotateProgram(prog, pins);
   // Function table: code id = definition order, the
   // same reading as x64. A closure cell carries its
   // code id; APPLY dispatches through fn_table.
@@ -5556,6 +5884,7 @@ export function emitAarch64(
   let usedNeg = false;
   let usedXorval = false;
   const usedFn = new Set<string>();
+  let usedTypedFoldop = false;
   let usedEmit = false;
   let usedForce = false;
   const selfTailJmp: string[] = [];
@@ -5670,7 +5999,15 @@ export function emitAarch64(
                    op === "PFCMP" || op === "ROWSTEP" ||
                    op === "ROWFINISH" || op === "PRODUCT") {
           loadImm("x0", BigInt(arg as number));
-          lines.push(`\tbl ${SNIR_CELL_RELATION[op]?.helper}`);
+          if (op === "FOLDOP" && mode === "typed") {
+            // snir-typed-foldop-int, the x64 reading:
+            // typed Int loop, lodging guard inside the
+            // helper falls back to foldop_cell.
+            usedTypedFoldop = true;
+            lines.push("\tbl foldop_int_cell");
+          } else {
+            lines.push(`\tbl ${SNIR_CELL_RELATION[op]?.helper}`);
+          }
         } else {
           lines.push(`\tbl ${SNIR_CELL_RELATION[op]?.helper}`);
         }
@@ -9271,6 +9608,74 @@ export function emitAarch64(
       "\tldp x29, x30, [sp], #16",
       "\tret",
     );
+    if (usedTypedFoldop) lines.push(
+      "// foldop_int_cell (snir-typed-foldop-int), the",
+      "// x64 reading: x0 = fold op (0 + 1 - 2 *), top",
+      "// cell seated [Int ~Int] -> MaybeInt in place",
+      "// (empty vessel is !_). Payload-only loop, stride",
+      "// 16, wrapping i64, zero calls per element; one",
+      "// lodging guard (list 2 / view 11 over a list",
+      "// base) falls back to foldop_cell with the input",
+      "// cell and x0 untouched.",
+      "foldop_int_cell:",
+      "\tldp x9, x10, [x19]",
+      "\tcmp x10, #2",
+      "\tb.eq .Lfti_a_list",
+      "\tcmp x10, #11",
+      "\tb.ne foldop_cell",
+      "\tldr x14, [x9, #24]",
+      "\tcmp x14, #2",
+      "\tb.ne foldop_cell",
+      "\tldr x12, [x9]",
+      "\tldr x13, [x9, #16]",
+      "\tldr x11, [x9, #8]",
+      "\tb .Lfti_a_go",
+      ".Lfti_a_list:",
+      "\tmov x11, x9",
+      "\tldr x12, [x9]",
+      "\tmov x13, #0",
+      ".Lfti_a_go:",
+      "\tcbz x12, .Lfti_a_void",
+      "\tlsl x13, x13, #4",
+      "\tadd x11, x11, x13",
+      "\tldr x9, [x11, #16]",
+      "\tmov x13, #1",
+      "\tcmp x0, #0",
+      "\tb.eq .Lfti_a_add",
+      "\tcmp x0, #1",
+      "\tb.eq .Lfti_a_sub",
+      ".Lfti_a_mul:",
+      "\tcmp x13, x12",
+      "\tb.hs .Lfti_a_done",
+      "\tadd x11, x11, #16",
+      "\tldr x10, [x11, #16]",
+      "\tmul x9, x9, x10",
+      "\tadd x13, x13, #1",
+      "\tb .Lfti_a_mul",
+      ".Lfti_a_add:",
+      "\tcmp x13, x12",
+      "\tb.hs .Lfti_a_done",
+      "\tadd x11, x11, #16",
+      "\tldr x10, [x11, #16]",
+      "\tadd x9, x9, x10",
+      "\tadd x13, x13, #1",
+      "\tb .Lfti_a_add",
+      ".Lfti_a_sub:",
+      "\tcmp x13, x12",
+      "\tb.hs .Lfti_a_done",
+      "\tadd x11, x11, #16",
+      "\tldr x10, [x11, #16]",
+      "\tsub x9, x9, x10",
+      "\tadd x13, x13, #1",
+      "\tb .Lfti_a_sub",
+      ".Lfti_a_done:",
+      "\tmov x10, #1",
+      "\tstp x9, x10, [x19]",
+      "\tret",
+      ".Lfti_a_void:",
+      "\tstp xzr, xzr, [x19]",
+      "\tret",
+    );
     if (usedFn.has("PFCMP")) lines.push(
       "// pfcmp_cell: x0 = packed (op<<3 | pointfree<<2 |",
       "// missingRight<<1 | unit). Ops 0 < 1 <= 2 > 3 >=",
@@ -10171,7 +10576,10 @@ export function emitAarch64(
     ] : []),
   );
   const c = counts([main, ...defs.values()]);
-  return { text: lines.join("\n") + "\n", open, ...c, selfTailJmp };
+  return {
+    text: lines.join("\n") + "\n", open, ...c,
+    selfTailJmp, typedFoldop,
+  };
 }
 
 // ----------------------------------------------------------------
@@ -10183,7 +10591,8 @@ export function emitLlvm(
   prog: ForthProgram,
   pins: Map<string, Pin>,
 ): EmitResult {
-  const { main, defs, open } = annotateProgram(prog, pins);
+  const { main, defs, open, typedFoldop } =
+    annotateProgram(prog, pins);
   const codeIds = new Map<string, number>();
   for (const name of defs.keys()) codeIds.set(name, codeIds.size);
   const KIND_CODE: Record<string, number> = {
@@ -10381,10 +10790,15 @@ export function emitLlvm(
     lines.push("}");
   }
   const c = counts([main, ...defs.values()]);
-  // self-tail-jmp-llvm (named open): this comparison
-  // route keeps CALL+RET at a self tail; the direct
-  // x64/AArch64 lowerings jump.
-  return { text: lines.join("\n") + "\n", open, ...c, selfTailJmp: [] };
+  // self-tail-jmp-llvm / typed-foldop-llvm (named
+  // open): this comparison route keeps CALL+RET at a
+  // self tail and foldop_cell at a typed FOLDOP seat;
+  // the direct x64/AArch64 lowerings jump / loop typed.
+  void typedFoldop;
+  return {
+    text: lines.join("\n") + "\n", open, ...c,
+    selfTailJmp: [], typedFoldop: [],
+  };
 }
 
 const LLVM_RUNTIME = `
