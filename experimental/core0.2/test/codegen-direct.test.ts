@@ -2792,10 +2792,14 @@ test("direct: snir-entry-seat-inference declines stay named", () => {
       "main: say ((inc 1) + (twice inc 40))\n",
       "", "def inc entry-inference-escape", 0, 22, 2,
       "2\n2\n"],
-    // Arity 2 fed by APPLY: partial application, the
-    // bound identity is not tracked.
+    // Arity 2 fed a Maybe at the first mouth: the
+    // bound count itself is undecided (it binds or it
+    // does not), so no seat claim stands and the
+    // partial application declines by name
+    // (seat-claim-transport). A Maybe at the last
+    // mouth fulfills instead: the bound row joins.
     ["partial-apply",
-      "add2: x y? x + y\nmain: say (add2 40 (10 / 0))\n",
+      "add2: x y? x + y\nmain: say (add2 (10 / 0) 2)\n",
       "", "def add2 entry-inference-partial-apply", 1, 9, 1,
       ""],
   ];
@@ -3599,6 +3603,135 @@ test("direct: name-as-seat-claim through the --direct driver", (t) => {
     built.stderr);
   assert.ok(!built.stderr.includes("pget-struct-field-seat"),
     built.stderr);
+  const run = spawnSync(progPath, [], { encoding: "utf8" });
+  assert.equal(run.status, 0);
+  assert.equal(run.stdout, "42\n42\n");
+  const aPath = join(dir, "prog-a64");
+  const builtA = spawnSync("node",
+    [driver, "--direct", "--target", "aarch64",
+     join(dir, "main.sn"), "-o", aPath],
+    { encoding: "utf8" });
+  assert.equal(builtA.status, 0, builtA.stderr);
+  assert.ok(!builtA.stderr.includes("aarch64:"), builtA.stderr);
+  const qemu = ["qemu-aarch64", "qemu-aarch64-static"]
+    .find((c) => have(c));
+  if (!qemu) {
+    t.skip("qemu-aarch64 not available; assembled only");
+    return;
+  }
+  const runA = spawnSync(qemu, [aPath], { encoding: "utf8" });
+  assert.equal(runA.status, 0);
+  assert.equal(runA.stdout, "42\n42\n");
+});
+
+// seat-claim-transport: a partial application's bound
+// seats travel in the identity seat (`Fn:add2<Int>`)
+// until the fulfill APPLY, where the whole row joins
+// the entry seat in that step. The general form: name,
+// pin, length bound and present seat are all seat
+// claims; the bound row is the claim a function value
+// carries. Declines stay named where no one row is
+// determined: a Maybe before the last mouth, a
+// spreading APPLY, an escaped bound claim.
+test("direct: seat-claim-transport fires, values agree", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "sign-seatclaim-"));
+  const shapes: [string, string, string[], string[], number,
+    number, number, string][] = [
+    // Maybe at the last mouth: bind Int, fulfill with
+    // the present part, body typed; the !_ itself
+    // binds nothing, the partial application stands
+    // and say prints nothing, on both targets.
+    ["maybe-final",
+      "add2: x y? x + y\nmain: say (add2 40 (10 / 0))\n",
+      ["main: APPLY add2 bind [Int] (1/2)",
+       "main: APPLY add2 fulfill [Int, Int]"],
+      ["add2: [Int, Int] -> [Int] (call 0, apply 1)"],
+      2, 8, 0, ""],
+    // A name claim bound at the first mouth travels
+    // with the partial application and is spent at
+    // the projection after fulfill.
+    ["tag-bound",
+      "ok: v? [ ok: v ]\nhandle: s n? (s ' ok) + n\n" +
+      "main: say (handle (ok 41) 1)\n",
+      ["main: APPLY handle bind [Struct{ok:Int}] (1/2)",
+       "main: APPLY handle fulfill [Struct{ok:Int}, Int]"],
+      ["ok: [Int] -> [Struct{ok:Int}] (call 1, apply 0)",
+       "handle: [Struct{ok:Int}, Int] -> [Int] " +
+       "(call 0, apply 1)"],
+      3, 8, 0, "42\n42\n"],
+  ];
+  for (const [tag, sn, transport, inferred, typed, cell,
+    refusals, want] of shapes) {
+    const { prog, pins } = entrySrc(sn);
+    const x = emitX64(prog, pins);
+    const a = emitAarch64(prog, pins);
+    assert.deepEqual(x.seatClaimTransport, transport, tag);
+    assert.deepEqual(a.seatClaimTransport, transport, tag);
+    assert.deepEqual(emitLlvm(prog, pins).seatClaimTransport,
+      transport, tag);
+    assert.deepEqual(x.inferredEntry, inferred, tag);
+    assert.equal(x.typedWords, typed, `${tag} typed`);
+    assert.equal(x.cellWords, cell, `${tag} cell`);
+    assert.equal(a64Refusals(prog, pins), refusals, tag);
+    assert.equal(entryRun(dir, tag, prog, pins), want, tag);
+    const aPath = join(dir, `${tag}-a64`);
+    writeFileSync(aPath, assembleElfAarch64(a.text));
+    chmodSync(aPath, 0o755);
+    const qemu = ["qemu-aarch64", "qemu-aarch64-static"]
+      .find((c) => have(c));
+    if (!qemu) {
+      t.skip("qemu-aarch64 not available; assembled only");
+      return;
+    }
+    const runA = spawnSync(qemu, [aPath], { encoding: "utf8" });
+    assert.equal(runA.status, 0, `${tag} a64 exit`);
+    assert.equal(runA.stdout, want, `${tag} a64`);
+  }
+});
+
+test("direct: seat-claim-transport declines stay named", () => {
+  const shapes: [string, string, string][] = [
+    // Maybe before the last mouth: bound count
+    // undecided, no claim stands.
+    ["maybe-first",
+      "add2: x y? x + y\nmain: say (add2 (10 / 0) 2)\n",
+      "def add2 entry-inference-partial-apply"],
+    // Spreading APPLY at two mouths: elements feed
+    // mouth by mouth, no one row is determined here.
+    ["spread",
+      "f: xs n? ([+] xs) + n\nmain: say (f [1 2 3] 36)\n",
+      "def f entry-inference-partial-apply"],
+    // Bound claim stored in a vessel: escape, the
+    // candidate list cannot exhaust the mouths.
+    ["stored",
+      "add2: x y? x + y\nmain: say (([add2 40] ' 0) 2)\n",
+      "def add2 entry-inference-escape"],
+  ];
+  for (const [tag, sn, named] of shapes) {
+    const { prog, pins } = entrySrc(sn);
+    const x = emitX64(prog, pins);
+    assert.ok(x.open.some((o) => o.includes(named)),
+      `${tag}: ${x.open.join("; ")}`);
+    assert.ok(!x.inferredEntry.some((o) =>
+      o.startsWith(tag === "spread" ? "f:" : "add2:")),
+      `${tag}: ${x.inferredEntry.join("; ")}`);
+  }
+});
+
+test("direct: seat-claim-transport through the --direct driver", (t) => {
+  const root = fileURLToPath(new URL("../../", import.meta.url));
+  const driver = join(root, "bin", "sign.mjs");
+  const dir = mkdtempSync(join(tmpdir(), "sign-seatclaim-driver-"));
+  writeFileSync(join(dir, "main.sn"),
+    "io@~\nok: v? [ ok: v ]\n" +
+    "handle: s n? (s ' ok) + n\n" +
+    "main: say (handle (ok 41) 1)\n");
+  const progPath = join(dir, "prog");
+  const built = spawnSync("node",
+    [driver, "--direct", join(dir, "main.sn"), "-o", progPath],
+    { encoding: "utf8" });
+  assert.equal(built.status, 0, built.stderr);
+  assert.ok(!built.stderr.includes("partial-apply"), built.stderr);
   const run = spawnSync(progPath, [], { encoding: "utf8" });
   assert.equal(run.status, 0);
   assert.equal(run.stdout, "42\n42\n");

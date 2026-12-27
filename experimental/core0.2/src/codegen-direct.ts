@@ -323,6 +323,31 @@ export interface EmitResult {
    *  structure or two ids for one name declines as
    *  name-tag-namespace-collision. */
   nameSeatClaim: string[];
+  /** seat-claim-transport firing record: APPLY sites
+   *  where a partial application carried its bound
+   *  seats as a claim in the identity seat itself
+   *  (`Fn:add2<Int>`), one entry per bind and per
+   *  fulfill: `where: APPLY add2 bind [Int] (1/2)` and
+   *  `where: APPLY add2 fulfill [Int, Int]`. The claim
+   *  is the general form the individual slices stand
+   *  in: a name, a pin, a length bound and a present
+   *  seat are all seat claims, and a partial
+   *  application's bound row is the claim that travels
+   *  with the function value until the fulfill step,
+   *  where the whole row joins the entry seat at once
+   *  -- selection and proof close in the same step,
+   *  as at a name-claim fulfill. A claim stands only
+   *  where it determines the seat kind uniquely: a
+   *  spreading APPLY, a Maybe argument at a mouth
+   *  that is not the last (the bound count itself is
+   *  then undecided), a surplus argument past the
+   *  mouth row, and a bound claim that escapes all
+   *  decline by name (entry-inference-partial-apply /
+   *  -escape), never a guessed row. The seat
+   *  annotation is common to all three routes; the
+   *  selfhost codegen.sn parity is
+   *  seat-claim-transport-selfhost-parity, named open. */
+  seatClaimTransport: string[];
 }
 
 /** Target lowering rows for the canonical SNIR word set
@@ -667,8 +692,52 @@ const structClaimSeat = (
     .concat(exact ? [] : ["*"]).join(",");
   return `${maybe ? "MaybeStruct" : "Struct"}{${body}}` as SeatX;
 };
-const identityName = (s: SeatX): string | undefined =>
-  s.startsWith("Fn:") ? s.slice(3) : undefined;
+const identityName = (s: SeatX): string | undefined => {
+  if (!s.startsWith("Fn:")) return undefined;
+  const body = s.slice(3);
+  const cut = body.indexOf("<");
+  return cut < 0 ? body : body.slice(0, cut);
+};
+// Seat claim transport (seat-claim-transport): a
+// partial application's identity seat carries the
+// seats already bound, `Fn:add2<Int;[Int ~Int]@>=2>`,
+// bound seats split at top-level semicolons (a nested
+// claim or a struct claim carries its own separators
+// inside its brackets). The unbound identity
+// `Fn:add2` is the empty claim. Joining two claims of
+// one definition at the same bound count joins the
+// bound seats one by one and keeps the name; claims
+// at different bound counts, or beside a plain Fn,
+// widen to Fn and the identity is lost (an escape,
+// recorded by the annotate widen wrapper).
+interface FnClaim { name: string; bound: SeatX[] }
+const parseFnClaim = (s: SeatX): FnClaim | undefined => {
+  const name = identityName(s);
+  if (name === undefined) return undefined;
+  const body = s.slice(3 + name.length);
+  if (body === "") return { name, bound: [] };
+  if (!body.startsWith("<") || !body.endsWith(">")) {
+    return undefined;
+  }
+  const inner = body.slice(1, -1);
+  if (inner === "") return { name, bound: [] };
+  const bound: SeatX[] = [];
+  let depth = 0; let start = 0;
+  for (let i = 0; i < inner.length; i++) {
+    const c = inner[i];
+    if (c === "<" || c === "{" || c === "[") depth++;
+    else if (c === ">" || c === "}" || c === "]") depth--;
+    else if (c === ";" && depth === 0) {
+      bound.push(inner.slice(start, i) as SeatX);
+      start = i + 1;
+    }
+  }
+  bound.push(inner.slice(start) as SeatX);
+  return { name, bound };
+};
+const fnClaimSeat = (name: string, bound: SeatX[]): SeatX =>
+  (bound.length === 0 ? `Fn:${name}`
+    : `Fn:${name}<${bound.join(";")}>`) as SeatX;
 // Length seats (区切り4c): a vessel base with an exact
 // length (`@=n`) or a lower bound (`@>=n`), present or
 // Maybe. The plain vessel seat is the same reading at
@@ -802,6 +871,13 @@ const widenSeat = (a: SeatX, b: SeatX): SeatX => {
   }
   if (isMaybe(a) && baseSeat(a) === baseSeat(b)) return a;
   if (isMaybe(b) && baseSeat(b) === baseSeat(a)) return b;
+  const fa = parseFnClaim(a);
+  const fb = parseFnClaim(b);
+  if (fa && fb && fa.name === fb.name &&
+      fa.bound.length === fb.bound.length) {
+    return fnClaimSeat(fa.name, fa.bound.map(
+      (seat, j) => widenSeat(seat, fb.bound[j] as SeatX)));
+  }
   if (baseSeat(a) === "Fn" && baseSeat(b) === "Fn") return "Fn";
   return "Cell";
 };
@@ -879,7 +955,7 @@ const ELEM_OF: Record<string, SeatX> = {
 interface SeatWiring {
   candidates: Map<string, SeatX[]>;
   callCandidates: Map<string, SeatX[][]>;
-  applyCandidates: Map<string, SeatX[]>;
+  applyCandidates: Map<string, SeatX[][]>;
   callSites: Map<string, number>;
   applySites: Map<string, number>;
   retSeats: Map<string, SeatX[]>;
@@ -891,6 +967,7 @@ interface SeatWiring {
   distributiveFactor: string[];
   lengthSeat: string[];
   nameSeatClaim: string[];
+  seatClaimTransport: string[];
 }
 const freshWiring = (): SeatWiring => ({
   candidates: new Map(), callCandidates: new Map(),
@@ -899,7 +976,7 @@ const freshWiring = (): SeatWiring => ({
   escapes: new Set(), partialApply: new Set(),
   typedFoldop: [], maybeIntArith: [],
   typedDivmodNegXorval: [], distributiveFactor: [],
-  lengthSeat: [], nameSeatClaim: [],
+  lengthSeat: [], nameSeatClaim: [], seatClaimTransport: [],
 });
 
 // The effective entry/out seats of one definition at
@@ -1958,41 +2035,77 @@ function annotate(
           mode = "cell";
         }
       } else if (headSeat?.eligible && headName !== undefined) {
-        // APPLY entry candidate (区切り4e): only the
-        // present part of the argument enters the mouth.
-        // A Void argument binds nothing and answers the
-        // identity itself (the partial application
-        // stands), so it contributes no candidate and is
-        // not a feeding site. A Maybe/Cell argument may
-        // or may not enter, so the result is the union of
-        // the body answer and the partial application,
-        // which has no seat vocabulary: Cell, honestly,
-        // while the present part still joins the entry.
-        // A present argument answers the inferred out
-        // seat. An arity other than 1 binds one mouth
-        // and stands partial -- a spreading APPLY
-        // (mode 1/2) there feeds elements mouth by
-        // mouth -- spending the identity where this
-        // wiring cannot name the seats, so it declines
-        // the entry seat (partial-apply). At arity 1 a
+        // APPLY entry candidate (区切り4e) carried by
+        // seat claim transport: the identity seat holds
+        // the seats already bound (`Fn:add2<Int>`), so
+        // a partial application is a claim in transit,
+        // not a lost identity. Only the present part
+        // of an argument enters a mouth. A Void
+        // argument binds nothing and answers the claim
+        // itself, contributing no candidate. At the
+        // last mouth the whole bound row fulfills at
+        // once and joins the entry seat in that step;
+        // a Maybe/Cell final argument may or may not
+        // enter, so the result is the union of the body
+        // answer and the partial application, Cell,
+        // while its present part still joins the entry.
+        // Before the last mouth a present, Cell or
+        // Bottom argument binds and the claim travels
+        // on (a Cell bound beside a pin does not refute
+        // the pin assert, as at a CALL; unpinned it
+        // joins the entry to Cell at fulfill, named
+        // cell-join there). Declines stay named
+        // partial-apply: a spreading APPLY (mode 1/2)
+        // at more than one mouth feeds elements mouth
+        // by mouth, a Maybe argument before the last
+        // mouth leaves the bound count itself undecided
+        // (it binds or it does not), and a surplus
+        // argument past the mouth row stacks behind
+        // the answer -- none of these determines one
+        // seat row, so no claim stands. At one mouth a
         // spreading APPLY does not spread: the vessel
         // whole enters the one mouth (the row-literal
-        // argument shape, f [1 2 3]), so its candidate
-        // stands as a whole APPLY's.
-        if (headSeat.mouths !== 1) {
+        // argument shape, f [1 2 3]).
+        const claim = parseFnClaim(fnSeat);
+        const bound = claim?.bound ?? [];
+        const modeArg = typeof arg === "number" ? arg : 0;
+        const declinePartial = (): void => {
           wiring.partialApply.add(headName);
           wiring.escapes.add(headName);
           stack.push("Cell"); mode = "cell";
+        };
+        if (claim === undefined ||
+            bound.length >= headSeat.mouths ||
+            (modeArg !== 0 && headSeat.mouths !== 1)) {
+          declinePartial();
         } else if (argSeat === "Void") {
           stack.push(fnSeat); mode = "cell";
+        } else if (bound.length + 1 < headSeat.mouths) {
+          if (isMaybe(argSeat)) {
+            declinePartial();
+          } else {
+            const next = [...bound, argSeat];
+            wiring.seatClaimTransport.push(
+              `${where}: APPLY ${headName} bind ` +
+              `[${next.join(", ")}] ` +
+              `(${next.length}/${headSeat.mouths})`);
+            stack.push(fnClaimSeat(headName, next));
+            mode = "cell";
+          }
         } else {
           const contribution = isMaybe(argSeat)
             ? presentPartSeat(argSeat) : argSeat;
+          const row = [...bound, contribution];
           const list = wiring.applyCandidates.get(headName) ?? [];
-          list.push(contribution);
+          list.push(row);
           wiring.applyCandidates.set(headName, list);
           wiring.applySites.set(headName,
             (wiring.applySites.get(headName) ?? 0) + 1);
+          if (bound.length > 0) {
+            wiring.seatClaimTransport.push(
+              `${where}: APPLY ${headName} fulfill ` +
+              `[${row.join(", ")}]`);
+          }
           const present = !isMaybe(argSeat) &&
             argSeat !== "Cell" && argSeat !== "Bottom";
           if (present) {
@@ -3045,7 +3158,7 @@ function annotateProgram(
   maybeIntArith: string[]; typedDivmodNegXorval: string[];
   distributiveFactor: string[]; inferredEntry: string[];
   lengthSeat: string[]; pinLengthSeat: string[];
-  nameSeatClaim: string[];
+  nameSeatClaim: string[]; seatClaimTransport: string[];
 } {
   const fns = prog.fns ?? new Map<string, FnInfo>();
   const nameCtx = nameSeatCtxOf(prog);
@@ -3247,12 +3360,18 @@ function annotateProgram(
             joined[j] = widenSeat(joined[j] as SeatX, got);
           });
         }
-        for (const got of wiring.applyCandidates.get(name) ?? []) {
-          if (got === "Bottom" || (pin && got === "Cell") ||
-              seat.mouths === 0) {
-            continue;
-          }
-          joined[0] = widenSeat(joined[0] as SeatX, got);
+        // APPLY fulfill rows (seat-claim-transport):
+        // the bound claim row joins mouth by mouth in
+        // the fulfill step, the same join a CALL row
+        // makes; a Bottom seat is unlanded and a Cell
+        // seat beside a pin does not refute the pin.
+        for (const row of wiring.applyCandidates.get(name) ?? []) {
+          row.forEach((got, j) => {
+            if (got === "Bottom" || (pin && got === "Cell")) {
+              return;
+            }
+            joined[j] = widenSeat(joined[j] as SeatX, got);
+          });
         }
         if (seat.mouths > 0 && sites === 0) {
           // No feeding site yet: the entry stays Bottom
@@ -3426,8 +3545,9 @@ function annotateProgram(
         (wiring.callCandidates.get(name) ?? []).some((row) =>
           row.some((got, j) => parseStructClaim(got) &&
             plainStruct(pin.in[j]))) ||
-        (wiring.applyCandidates.get(name) ?? []).some((got) =>
-          parseStructClaim(got) && plainStruct(pin.in[0])) ||
+        (wiring.applyCandidates.get(name) ?? []).some((row) =>
+          row.some((got, j) => parseStructClaim(got) &&
+            plainStruct(pin.in[j]))) ||
         (wiring.retSeats.get(name) ?? []).some((got) =>
           parseStructClaim(got) &&
           plainStruct(pin.out[pin.out.length - 1]));
@@ -3489,6 +3609,7 @@ function annotateProgram(
     distributiveFactor: wiring.distributiveFactor,
     inferredEntry, lengthSeat: wiring.lengthSeat,
     nameSeatClaim: wiring.nameSeatClaim,
+    seatClaimTransport: wiring.seatClaimTransport,
     pinLengthSeat: [...prog.defs.keys()].flatMap((name) => {
       const pin = pins.get(name);
       return pin && [...pin.in, ...pin.out].some(
@@ -3588,7 +3709,7 @@ export function emitX64(
   const { main, defs, open, typedFoldop, maybeIntArith,
     typedDivmodNegXorval, distributiveFactor,
     inferredEntry, lengthSeat, pinLengthSeat,
-    nameSeatClaim } =
+    nameSeatClaim, seatClaimTransport } =
     annotateProgram(prog, pins, true);
   // Function table: code id = definition order. A closure
   // cell carries its code id; APPLY dispatches through here.
@@ -4073,6 +4194,7 @@ export function emitX64(
     selfTailJmp, typedFoldop, maybeIntArith,
     typedDivmodNegXorval, distributiveFactor, inferredEntry,
     lengthSeat, pinLengthSeat, nameSeatClaim,
+    seatClaimTransport,
   };
 }
 
@@ -8480,7 +8602,7 @@ export function emitAarch64(
   const { main, defs, open, typedFoldop, maybeIntArith,
     typedDivmodNegXorval, distributiveFactor,
     inferredEntry, lengthSeat, pinLengthSeat,
-    nameSeatClaim } =
+    nameSeatClaim, seatClaimTransport } =
     annotateProgram(prog, pins, true);
   // Function table: code id = definition order, the
   // same reading as x64. A closure cell carries its
@@ -13395,6 +13517,7 @@ export function emitAarch64(
     selfTailJmp, typedFoldop, maybeIntArith,
     typedDivmodNegXorval, distributiveFactor, inferredEntry,
     lengthSeat, pinLengthSeat, nameSeatClaim,
+    seatClaimTransport,
   };
 }
 
@@ -13409,7 +13532,7 @@ export function emitLlvm(
 ): EmitResult {
   const { main, defs, open, typedFoldop, maybeIntArith,
     typedDivmodNegXorval, inferredEntry, lengthSeat, pinLengthSeat,
-    nameSeatClaim } =
+    nameSeatClaim, seatClaimTransport } =
     annotateProgram(prog, pins);
   const codeIds = new Map<string, number>();
   for (const name of defs.keys()) codeIds.set(name, codeIds.size);
@@ -13636,6 +13759,7 @@ export function emitLlvm(
     // distributive rewrite, which this route does not
     // perform).
     inferredEntry, lengthSeat, pinLengthSeat, nameSeatClaim,
+    seatClaimTransport,
   };
 }
 
