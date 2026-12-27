@@ -2567,10 +2567,12 @@ test("direct: snir-distributive-factor-int through the --direct driver", (t) => 
 // partial apply, capture, kind, io mouth, Cell join,
 // no site -- and where widening past a pin drops a
 // typed seat (vessel/float/char mouth or result), the
-// mouth guard plus absent-side clone that would keep
-// the present side typed is entry-guard-clone, named
-// open, with the widened entry standing so the answer
-// still closes.
+// mouth guard plus absent-side clone
+// (entry-guard-clone) keeps the present side typed
+// where the tag check determines the seat kind
+// uniquely, and declines by name where the claim
+// stands deeper than the mouth tag, with the widened
+// entry standing so the answer still closes.
 const entrySrc = (sn0: string, st = "") => {
   const root = fileURLToPath(new URL("../../", import.meta.url));
   const imports = new Map([["io",
@@ -2782,15 +2784,17 @@ test("direct: snir-entry-seat-inference declines stay named", () => {
       "", "def inc entry-inference-escape", 0, 11, 1,
       "41\n41\n"],
     // Identity handed to twice through the compose
-    // capture, pin standing: pin-entry-escape, and the
-    // typed retreat is honest (inc ADD typed -> Cell,
-    // AArch64 refusal 0 -> 1) until a kind-checking
-    // mouth guard lands.
+    // capture, pin standing: pin-entry-escape stands,
+    // and the kind-checking mouth guard plus clone
+    // (entry-guard-clone) keeps the present side
+    // typed -- inc ADD typed on the present side, the
+    // Cell clone's ADD on arith_cell, so the AArch64
+    // refusal the Cell entry carried is gone.
     ["escape-twice-pin",
       "twice: f x? f (f x)\ninc: x? x + 1\n" +
       "main: say (twice inc 40)\n",
       "inc 41 == 42\ninc 0 == 1\n",
-      "def inc pin-entry-escape", 0, 22, 1, ""],
+      "def inc pin-entry-escape", 1, 22, 0, ""],
     ["escape-twice-unpinned",
       "twice: f x? f (f x)\ninc: x? x + 1\n" +
       "main: say ((inc 1) + (twice inc 40))\n",
@@ -2845,11 +2849,13 @@ test("direct: snir-entry-seat-inference guard-clone shapes", () => {
   const dir = mkdtempSync(join(tmpdir(), "sign-entry-guard-"));
   // Vessel mouth: f pin [Int ~Int] fed a Maybe vessel
   // row (g's pin out seat; a HEAD source is length-
-  // settled present since 区切り4c). The entry widens,
-  // the typed fold loop drops to foldop_cell
-  // (foldop-input-maybe), the answer still closes, and
-  // entry-guard-clone names the typed seat the mouth
-  // guard plus clone would keep.
+  // settled present since 区切り4c). The entry widens
+  // to Maybe<[Int ~Int]> and the guard clone lands:
+  // the present side keeps the typed fold loop, the
+  // absent clone keeps foldop_cell under
+  // foldop-input-maybe, and the answer closes on both
+  // sides (13 present; the absent side answers the
+  // survival 10 in the oracle shapes below).
   const foldProg: ForthProgram = {
     defs: new Map([
       ["f", [["PICK", 0], ["FOLDOP", 0],
@@ -2873,9 +2879,13 @@ test("direct: snir-entry-seat-inference guard-clone shapes", () => {
     "f: [Maybe<[Int ~Int]>] -> [MaybeInt] (call 1, apply 0) " +
       "pin-entry-widened pin-out-widened",
   ]);
-  assert.deepEqual(fx.typedFoldop, []);
-  assert.ok(fx.open.some((o) =>
+  assert.deepEqual(fx.typedFoldop, ["f"]);
+  assert.deepEqual(fx.entryGuardClone, [
+    "f: guard mouth0:2/11 present typed/cell 1/0 clone 0/1",
+  ]);
+  assert.ok(!fx.open.some((o) =>
     o.includes("def f entry-guard-clone")), fx.open.join("; "));
+  assert.equal(a64Refusals(foldProg, foldPins), 0);
   assert.ok(fx.open.some((o) =>
     o.includes("def f pin-entry-widened")), fx.open.join("; "));
   assert.ok(fx.open.some((o) =>
@@ -2902,10 +2912,13 @@ test("direct: snir-entry-seat-inference guard-clone shapes", () => {
     o.includes("def f pin-entry-widened")), vx.open.join("; "));
   assert.equal(entryRun(dir, "vessel", vessel.prog,
     vessel.pins), "1\n1\n");
-  // Float mouth: MaybeFloat arithmetic declines to
-  // arith_cell by name (maybe-float-arith), the entry
-  // widening closes the answer 5.0, guard-clone names
-  // the typed Float seat that dropped.
+  // Float mouth: the guard clone lands on the
+  // MaybeFloat widening -- present side typed Float
+  // arithmetic, absent clone arith_cell by name
+  // (maybe-float-arith) answering the survival 5.0.
+  // On AArch64 the clone's Cell MUL rides arith_cell
+  // and the present side's typed Float MUL is the one
+  // refusal that stands (Float seat, not Cell seat).
   const float = entrySrc(
     "f: x? x * 5.0\nmain: say (f (([1.5] ' 5)))\n",
     "f 1.0 == 5.0\nf 2.0 == 10.0\n");
@@ -2914,14 +2927,154 @@ test("direct: snir-entry-seat-inference guard-clone shapes", () => {
     "f: [MaybeFloat] -> [MaybeFloat] (call 1, apply 0) " +
       "pin-entry-widened pin-out-widened",
   ]);
-  assert.ok(flx.open.some((o) =>
+  assert.deepEqual(flx.entryGuardClone, [
+    "f: guard mouth0:3 present typed/cell 1/0 clone 0/1",
+  ]);
+  assert.ok(!flx.open.some((o) =>
     o.includes("def f entry-guard-clone")), flx.open.join("; "));
   assert.ok(flx.open.some((o) =>
     o.includes("def f pin-entry-widened")), flx.open.join("; "));
   assert.ok(flx.open.some((o) =>
     o.includes("maybe-float-arith")), flx.open.join("; "));
+  const fla = emitAarch64(float.prog, float.pins);
+  assert.deepEqual(
+    fla.open.filter((o) => o.startsWith("aarch64:")),
+    ["aarch64: MUL Float seat named-open"]);
+  assert.deepEqual(emitLlvm(float.prog, float.pins).entryGuardClone,
+    flx.entryGuardClone);
   assert.equal(entryRun(dir, "float", float.prog, float.pins),
     "5.000000\n5.000000\n");
+});
+
+test("direct: entry-guard-clone escape rescue and deep decline", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sign-guard-esc-"));
+  // Escaped scalar pin: inc stored in a vessel (the
+  // identity escapes, pin-entry-escape) and applied
+  // directly. The guard reads the mouth tag kind:
+  // Int enters the present side (42), a Str present
+  // and !_ ride the Cell clone and answer the
+  // survival !_ (no print), never the typed payload
+  // reading of a Str cell. The clone's Cell ADD rides
+  // arith_cell on AArch64, so no refusal stands.
+  for (const [tag, argWords, want] of [
+    ["esc-int", [maybeLit(41)], "42\n"],
+    ["esc-str", [["CLIT", 97], ["STRMAKE", 1]], ""],
+    ["esc-void", [["VOID"]], ""],
+  ] as [string, Word[], string][]) {
+    const prog: ForthProgram = {
+      defs: new Map([
+        ["inc", [["PICK", 0], maybeLit(1), ["ADD"],
+          ["SLIDE", 1], ["RET"]]],
+        ["keep", [["PICK", 0], ["LIST", 1],
+          ["SLIDE", 1], ["RET"]]],
+      ]),
+      fns: new Map([
+        ["inc", { arity: 1, captures: 0, kind: "plain" as const }],
+        ["keep", { arity: 1, captures: 0, kind: "plain" as const }],
+      ]),
+      words: [["CLOSURE", "inc:0"], ["CALL", "keep"], ["DROP"],
+        ["CLOSURE", "inc:0"], ...argWords, ["APPLY", 0],
+        ...maybePrint],
+    };
+    const pins = new Map<string, Pin>(
+      [["inc", { in: ["Int"], out: ["Int"] }]]);
+    const x = emitX64(prog, pins);
+    assert.deepEqual(x.entryGuardClone, [
+      "inc: guard mouth0:1 present typed/cell 1/0 " +
+        "clone 0/1 pin-entry-escape",
+    ], tag);
+    assert.ok(x.open.some((o) =>
+      o.includes("def inc pin-entry-escape, mouth guard")),
+      `${tag}: ${x.open.join("; ")}`);
+    assert.equal(a64Refusals(prog, pins), 0, tag);
+    assert.equal(entryRun(dir, tag, prog, pins), want, tag);
+  }
+  // Deep seat decline: a cons widening (vessel pin,
+  // collapsed scalar candidate beside a vessel row)
+  // states a shape the mouth tag alone cannot
+  // establish, so no clone lands and the widened
+  // entry stands; the answer still closes. Where a
+  // typed seat drops under such a widening the
+  // decline names entry-guard-clone-deep-seat.
+  const deep = entrySrc(
+    "f: [x ~xs]? x + 1\nmain: say ((f [40 1]) + (f 2))\n",
+    "f [1 2] == 2\nf [3 4] == 4\n");
+  const dx = emitX64(deep.prog, deep.pins);
+  assert.deepEqual(dx.entryGuardClone, []);
+  assert.equal(entryRun(dir, "deep-cons", deep.prog, deep.pins),
+    "44\n44\n");
+  // A vessel pin under escape is the same deep shape:
+  // the mouth tag cannot state the element seats, so
+  // the clone declines by name and the Cell entry
+  // stands, answer closing through foldop_cell.
+  const deepProg: ForthProgram = {
+    defs: new Map([
+      ["f", [["PICK", 0], ["FOLDOP", 0],
+        ["SLIDE", 1], ["RET"]]],
+      ["keep", [["PICK", 0], ["LIST", 1],
+        ["SLIDE", 1], ["RET"]]],
+    ]),
+    fns: new Map([
+      ["f", { arity: 1, captures: 0, kind: "plain" as const }],
+      ["keep", { arity: 1, captures: 0, kind: "plain" as const }],
+    ]),
+    words: [["CLOSURE", "f:0"], ["CALL", "keep"], ["DROP"],
+      ["CLOSURE", "f:0"], maybeLit(40), maybeLit(2),
+      ["LIST", 2], ["APPLY", 0], ...maybePrint],
+  };
+  const deepPins = new Map<string, Pin>(
+    [["f", { in: ["[Int ~Int]"], out: ["Int"] }]]);
+  const ddx = emitX64(deepProg, deepPins);
+  assert.deepEqual(ddx.entryGuardClone, []);
+  assert.ok(ddx.open.some((o) =>
+    o.includes("def f pin-entry-escape") &&
+    o.includes("entry-guard-clone-deep-seat")),
+    ddx.open.join("; "));
+  assert.equal(entryRun(dir, "deep-fold", deepProg, deepPins),
+    "42\n");
+});
+
+test("direct: entry-guard-clone through the --direct driver", (t) => {
+  const root = fileURLToPath(new URL("../../", import.meta.url));
+  const driver = join(root, "bin", "sign.mjs");
+  const dir = mkdtempSync(join(tmpdir(), "sign-guard-driver-"));
+  writeFileSync(join(dir, "main.sn"),
+    "io@~\nf: x? x * 5.0\nmain: say (f (([1.5] ' 5)))\n");
+  writeFileSync(join(dir, "main.st"),
+    "f 1.0 == 5.0\nf 2.0 == 10.0\n");
+  const progPath = join(dir, "prog");
+  const built = spawnSync("node",
+    [driver, "--direct", join(dir, "main.sn"), "-o", progPath],
+    { encoding: "utf8" });
+  assert.equal(built.status, 0, built.stderr);
+  assert.ok(built.stderr.includes("def f pin-entry-widened"),
+    built.stderr);
+  assert.ok(!built.stderr.includes("def f entry-guard-clone"),
+    built.stderr);
+  const run = spawnSync(progPath, [], { encoding: "utf8" });
+  assert.equal(run.status, 0);
+  assert.equal(run.stdout, "5.000000\n5.000000\n");
+  const aPath = join(dir, "prog-a64");
+  const builtA = spawnSync("node",
+    [driver, "--direct", "--target", "aarch64",
+     join(dir, "main.sn"), "-o", aPath],
+    { encoding: "utf8" });
+  assert.equal(builtA.status, 0, builtA.stderr);
+  // The clone's Cell MUL rides arith_cell; the present
+  // side's typed Float MUL is the refusal that stands.
+  assert.ok(builtA.stderr.includes(
+    "aarch64: MUL Float seat named-open"), builtA.stderr);
+  assert.ok(!builtA.stderr.includes("MUL Cell seat"),
+    builtA.stderr);
+  const qemu = ["qemu-aarch64", "qemu-aarch64-static"]
+    .find((c) => have(c));
+  if (!qemu) {
+    t.skip("qemu-aarch64 not available; assembled only");
+    return;
+  }
+  const runA: { status: number | null; stdout: string } =
+    spawnSync(qemu, [aPath], { encoding: "utf8" });
+  assert.equal(runA.status, 97);
 });
 
 // Driver real entrance: h pin Int fed the stdin

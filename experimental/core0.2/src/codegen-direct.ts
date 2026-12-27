@@ -317,6 +317,44 @@ export interface EmitResult {
    *  parity is entry-inference-selfhost-parity, named
    *  open. */
   inferredEntry: string[];
+  /** entry-guard-clone firing record: definitions whose
+   *  mouth guard plus absent-side clone landed -- the
+   *  guard reads the tag kind of each checked mouth
+   *  cell at the definition head, the present side
+   *  (every checked tag the pin kind) runs the body
+   *  annotated at the pin entry seats, and any other
+   *  tag runs the clone, the same body annotated at
+   *  the widened (or, under pin-entry-escape, Cell)
+   *  entry seats, whose Cell arithmetic rides the
+   *  arith_cell helper route on AArch64 instead of
+   *  refusing. It fires only where the tag check
+   *  determines the seat kind uniquely: a widened
+   *  mouth whose effective seat is exactly
+   *  Maybe<pin seat> with a tag-unique pin kind
+   *  (Int/Float/Char, a plain vessel/Str/Struct/Range
+   *  seat), or an escaped definition whose pin mouths
+   *  are all scalar Int/Float/Char, where the tag
+   *  alone establishes the pin seat. A widened seat
+   *  that is a cons/product claim or Cell, a pin seat
+   *  whose claim stands deeper than the mouth tag
+   *  (element/factor/field seats, a length the tag
+   *  cannot state), a self-tail jump that would enter
+   *  a side past the guard, and a present side that
+   *  opens a seat of its own all decline by name
+   *  (entry-guard-clone-deep-seat / -self-tail /
+   *  -present-open in open) with the widened entry
+   *  standing, so the answer still closes. One entry
+   *  per definition: `name: guard mouth<j>:<tags>...
+   *  present typed/cell t/c clone t/c`, with
+   *  pin-entry-escape marked where the escape decline
+   *  is what the guard answers (that open stands: the
+   *  guard is where the proof obligation now sits).
+   *  typedWords/cellWords count both emitted bodies.
+   *  The seat annotation is common to all three
+   *  routes, so the record stands on LLVM too; the
+   *  selfhost codegen.sn parity is
+   *  entry-guard-clone-selfhost-parity, named open. */
+  entryGuardClone: string[];
   /** snir-rowfinish-length-seat firing record (区切り4c):
    *  streams (in definition order, then main) whose
    *  ROWFINISH collapse or BOUNDARY descriptor result
@@ -1744,6 +1782,22 @@ interface DefSeat {
   decline?: string;
 }
 type SeatCtx = Map<string, DefSeat>;
+// entry-guard-clone: the present-side annotated body
+// (pin entry seats) beside the mouth tag checks that
+// select it. The clone side is the definition's own
+// annotated stream (widened or Cell entry); the guard
+// stands at the definition head in each emitter, after
+// the depth/vstack prologue, and any checked mouth
+// whose tag is not the pin kind falls to the clone.
+// mouth is the pin mouth index; at entry the mouth
+// cells stand on the value stack in mouth order, the
+// last mouth on top, so mouth j stands at depth
+// arity-1-j.
+interface GuardClone {
+  present: Annotated[];
+  checks: { mouth: number; tags: number[] }[];
+  arity: number;
+}
 const syntheticKind = (
   fns: Map<string, FnInfo>, name: string,
 ): "fold" | "map" | undefined => {
@@ -4591,6 +4645,8 @@ function annotateProgram(
   open: string[]; typedFoldop: string[];
   maybeIntArith: string[]; typedDivmodNegXorval: string[];
   distributiveFactor: string[]; inferredEntry: string[];
+  entryGuardClone: string[];
+  guardClones: Map<string, GuardClone>;
   lengthSeat: string[]; pinLengthSeat: string[];
   nameSeatClaim: string[]; seatClaimTransport: string[];
   productClaim: string[];
@@ -4936,21 +4992,161 @@ function annotateProgram(
         `synthetic-seat-escape: ${name} entry seat rides as Cell`);
     }
   }
-  // Firing records and the guard-clone decline. Where
-  // the join widened past a pin and a typed seat dropped
-  // with it (a vessel/float/char mouth or result: the
-  // fold loop, the vessel result, the Float arithmetic
-  // the present pin carried typed), the mouth guard
-  // plus absent-side Cell clone that would keep the
-  // present side typed is not landed: the clone's Cell
-  // arithmetic refuses on AArch64 without a helper route
-  // of its own, a second mechanism this slice does not
-  // grow. The widened entry stands -- the answer closes
-  // -- and entry-guard-clone names the typed seat that
-  // dropped. Int/MaybeInt widening drops no typed seat
-  // (4a reads the MaybeInt tag inline), so it records
-  // no decline.
+  // Firing records and the guard-clone decision
+  // (entry-guard-clone). Where the join widened past a
+  // pin and a typed seat dropped with it (a
+  // vessel/float/char mouth or result: the fold loop,
+  // the Float arithmetic the present pin carried
+  // typed), the mouth guard plus absent-side clone
+  // keeps the present side typed where the tag check
+  // determines the seat kind uniquely: every widened
+  // mouth stands at exactly Maybe<pin seat> and the
+  // pin kind is tag-unique, so a present tag is the
+  // pin seat the candidate join already stated and
+  // any other tag is !_ (or a kind the join never
+  // stated, which the clone's Cell seats answer
+  // honestly either way). An escaped definition whose
+  // pin mouths are all scalar Int/Float/Char is the
+  // same shape with no candidate join behind it: the
+  // tag alone establishes the pin seat, and every
+  // other tag rides the Cell clone. The clone is the
+  // body at the widened/Cell entry -- the stream
+  // already annotated -- and its Cell arithmetic
+  // rides arith_cell on AArch64 (the helper route the
+  // fold/pf kernels already read), so the absent side
+  // does not refuse there. Where the widened seat is
+  // a cons/product claim or Cell, or the pin claim
+  // stands deeper than the mouth tag (element, factor
+  // or field seats; a length the tag cannot state),
+  // the guard would have to validate the value
+  // deeply, a second mechanism this slice does not
+  // grow: entry-guard-clone-deep-seat names it and
+  // the widened entry stands, so the answer still
+  // closes. A self-tail jump would enter a side past
+  // the guard (entry-guard-clone-self-tail), and a
+  // present side that opens a seat of its own would
+  // hide that open behind the guard
+  // (entry-guard-clone-present-open); both decline
+  // the same way. Int/MaybeInt widening drops no
+  // typed seat (4a reads the MaybeInt tag inline), so
+  // it records neither firing nor decline.
   const inferredEntry: string[] = [];
+  const entryGuardClone: string[] = [];
+  const guardClones = new Map<string, GuardClone>();
+  const guardTagsOf = (s: SeatX): number[] | undefined => {
+    if (s === "Int") return [1];
+    if (s === "Float") return [3];
+    if (s === "Char") return [5];
+    if (s === "Str") return [4, 11];
+    if (s === "Struct") return [6];
+    if (s === "Range") return [7];
+    const v = parseVessel(s);
+    if (v && !v.maybe) {
+      return v.base === "[Char ~Char]" || v.base === "Str"
+        ? [2, 4, 11] : [2, 11];
+    }
+    return undefined;
+  };
+  // Land the guard clone for one definition, or answer
+  // the named decline reason. checks are the mouths
+  // the guard reads; unchecked mouths keep the seat
+  // the join (or the pin) already states on both
+  // sides. The present side is annotated at the pin
+  // entry over the same stream the clone rides; its
+  // firing records join the wiring (both bodies are
+  // emitted), its opens decline the clone instead of
+  // standing twice or hiding.
+  const tryGuardClone = (
+    name: string,
+    checks: { mouth: number; tags: number[] }[],
+    mark: string,
+  ): string | undefined => {
+    const pin = pins.get(name) as Pin;
+    const info = fns.get(name);
+    if (!info || info.captures !== 0 || info.arity < 1 ||
+        pin.in.length !== info.arity) {
+      return "entry-guard-clone-frame";
+    }
+    const stream = streams.get(name) as Word[];
+    const clone = defs.get(name) as Annotated[];
+    const presentOpen: string[] = [];
+    const pw = freshWiring();
+    const present = annotate(
+      stream, [...pin.in], pins, presentOpen, name, fns,
+      pw, ctx, name, nameCtx);
+    const selfTail = (s: Annotated[]): boolean =>
+      s.some((a, i) => a.word[0] === "CALL" &&
+        a.word[1] === name &&
+        selfTailJmpArity(prog, name, s, i) !== undefined);
+    if (selfTail(present) || selfTail(clone)) {
+      return "entry-guard-clone-self-tail";
+    }
+    // A present-side open already standing in the
+    // ledger from the clone annotation is named
+    // already; only a new one would hide behind the
+    // guard, and that declines the clone.
+    if (presentOpen.some((o) => !open.includes(o))) {
+      return "entry-guard-clone-present-open";
+    }
+    const typedOf = (s: Annotated[]): number =>
+      s.filter((a) => a.mode === "typed").length;
+    if (typedOf(present) <= typedOf(clone)) {
+      return "entry-guard-clone-no-typed-gain";
+    }
+    wiring.typedFoldop.push(...pw.typedFoldop);
+    wiring.maybeIntArith.push(...pw.maybeIntArith);
+    wiring.typedDivmodNegXorval.push(
+      ...pw.typedDivmodNegXorval);
+    wiring.lengthSeat.push(...pw.lengthSeat);
+    wiring.nameSeatClaim.push(...pw.nameSeatClaim);
+    wiring.seatClaimTransport.push(...pw.seatClaimTransport);
+    wiring.productClaim.push(...pw.productClaim);
+    wiring.consClaim.push(...pw.consClaim);
+    guardClones.set(name, {
+      present, checks, arity: info.arity,
+    });
+    const cellOf = (s: Annotated[]): number =>
+      s.filter((a) => a.mode === "cell").length;
+    entryGuardClone.push(
+      `${name}: guard ` +
+      checks.map((c) =>
+        `mouth${c.mouth}:${c.tags.join("/")}`).join(" ") +
+      ` present typed/cell ${typedOf(present)}/` +
+      `${cellOf(present)} clone ${typedOf(clone)}/` +
+      `${cellOf(clone)}` + (mark ? ` ${mark}` : ""));
+    return undefined;
+  };
+  // Escaped pin definitions: the guard answers the
+  // escape where every pin mouth is scalar. The
+  // pin-entry-escape open stands either way -- the
+  // candidate join still does not exhaust the entry;
+  // the guard is where the obligation now sits -- and
+  // its text says which side of it the body rides.
+  for (const name of prog.defs.keys()) {
+    const seat = ctx.get(name) as DefSeat;
+    if (!seat.eligible ||
+        seat.decline !== "pin-entry-escape") continue;
+    const pin = pins.get(name) as Pin;
+    const scalar = pin.in.length > 0 && pin.in.every(
+      (s) => s === "Int" || s === "Float" || s === "Char");
+    const reason = scalar
+      ? tryGuardClone(name, pin.in.map((s, mouth) => ({
+          mouth, tags: guardTagsOf(s) as number[],
+        })), "pin-entry-escape")
+      : "entry-guard-clone-deep-seat";
+    const at = open.findIndex((o) =>
+      o === `def ${name} pin-entry-escape, ` +
+        `entry seats ride as Cell`);
+    if (at >= 0) {
+      open[at] = reason === undefined
+        ? `def ${name} pin-entry-escape, mouth guard ` +
+          `plus absent-side clone stands; present side ` +
+          `rides pin seats, other tags ride Cell clone`
+        : `def ${name} pin-entry-escape, entry seats ` +
+          `ride as Cell (${reason}: mouth guard plus ` +
+          `absent-side clone not landed)`;
+    }
+  }
   for (const name of prog.defs.keys()) {
     const seat = ctx.get(name) as DefSeat;
     if (!seat.eligible) continue;
@@ -5030,11 +5226,33 @@ function annotateProgram(
         (outSeat === "Cell" ||
          (isMaybe(outSeat) && outSeat !== "MaybeInt"));
       if (typedAt(pin.in) > typedAt(seat.entry) || outDropped) {
-        open.push(
-          `def ${name} entry-guard-clone, entry join ` +
-          `widened past pin and a typed seat dropped; ` +
-          `mouth guard plus absent-side clone not landed, ` +
-          `widened entry stands`);
+        // The guard lands only where every widened
+        // mouth is exactly Maybe<pin seat> at a
+        // tag-unique pin kind; a cons/product/Cell
+        // widening states a shape the mouth tag alone
+        // cannot establish (deep-seat).
+        const checks: { mouth: number; tags: number[] }[] =
+          [];
+        let deep = false;
+        seat.entry.forEach((eff, mouth) => {
+          if (eff === pin.in[mouth]) return;
+          const tags = guardTagsOf(pin.in[mouth] as SeatX);
+          if (tags && eff === maybeSeat(pin.in[mouth] as SeatX)) {
+            checks.push({ mouth, tags });
+          } else {
+            deep = true;
+          }
+        });
+        const reason = deep || checks.length === 0
+          ? "entry-guard-clone-deep-seat"
+          : tryGuardClone(name, checks, "");
+        if (reason !== undefined) {
+          open.push(
+            `def ${name} entry-guard-clone, entry join ` +
+            `widened past pin and a typed seat dropped; ` +
+            `mouth guard plus absent-side clone not ` +
+            `landed (${reason}), widened entry stands`);
+        }
       }
     }
   }
@@ -5043,7 +5261,8 @@ function annotateProgram(
     maybeIntArith: wiring.maybeIntArith,
     typedDivmodNegXorval: wiring.typedDivmodNegXorval,
     distributiveFactor: wiring.distributiveFactor,
-    inferredEntry, lengthSeat: wiring.lengthSeat,
+    inferredEntry, entryGuardClone, guardClones,
+    lengthSeat: wiring.lengthSeat,
     nameSeatClaim: wiring.nameSeatClaim,
     seatClaimTransport: wiring.seatClaimTransport,
     productClaim: wiring.productClaim,
@@ -5146,7 +5365,8 @@ export function emitX64(
 ): EmitResult {
   const { main, defs, open, typedFoldop, maybeIntArith,
     typedDivmodNegXorval, distributiveFactor,
-    inferredEntry, lengthSeat, pinLengthSeat,
+    inferredEntry, entryGuardClone, guardClones,
+    lengthSeat, pinLengthSeat,
     nameSeatClaim, seatClaimTransport, productClaim,
     consClaim } =
     annotateProgram(prog, pins, true);
@@ -5613,7 +5833,37 @@ export function emitX64(
       "\tcmpq $100000, %rbp",
       "\tja depth_overflow",
       ...vstackCheck);
+    const guard = guardClones.get(name);
+    if (!guard) {
+      emitStream(stream, defLabel(name), true, name);
+      continue;
+    }
+    // entry-guard-clone: read each checked mouth tag
+    // (mouth j at depth arity-1-j); every tag the pin
+    // kind enters the present side, any other tag the
+    // clone. The clone keeps the definition's own
+    // label prefix, the present side its own.
+    lines.push(`\t# entry-guard-clone ${name}`);
+    guard.checks.forEach((check, ci) => {
+      const off = (guard.arity - 1 - check.mouth) * 16 + 8;
+      const next = ci + 1 < guard.checks.length
+        ? `${defLabel(name)}_guard_${ci + 1}`
+        : `${defLabel(name)}_present_0`;
+      for (const tag of check.tags) {
+        lines.push(`\tcmpq $${tag}, ${off}(%rbx)`,
+          `\tje ${next}`);
+      }
+      lines.push(`\tjmp ${defLabel(name)}_clone`);
+      if (ci + 1 < guard.checks.length) {
+        lines.push(`${defLabel(name)}_guard_${ci + 1}:`);
+      }
+    });
+    emitStream(guard.present, `${defLabel(name)}_present`,
+      true, name);
+    lines.push(`\tjmp ${defLabel(name)}_guard_end`,
+      `${defLabel(name)}_clone:`);
     emitStream(stream, defLabel(name), true, name);
+    lines.push(`${defLabel(name)}_guard_end:`);
   }
   // fn_table entry: code ptr, arity, captures, kind, seatMask.
   lines.push("\t.data", "fn_table:");
@@ -5627,12 +5877,13 @@ export function emitX64(
   }
   lines.push("fn_table_end:", "\t.text");
   lines.push(X64_RUNTIME);
-  const c = counts([main, ...defs.values()]);
+  const c = counts([main, ...defs.values(),
+    ...[...guardClones.values()].map((g) => g.present)]);
   return {
     text: lines.join("\n") + "\n", open, ...c,
     selfTailJmp, typedFoldop, maybeIntArith,
     typedDivmodNegXorval, distributiveFactor, inferredEntry,
-    lengthSeat, pinLengthSeat, nameSeatClaim,
+    entryGuardClone, lengthSeat, pinLengthSeat, nameSeatClaim,
     seatClaimTransport, productClaim, consClaim,
   };
 }
@@ -10040,7 +10291,8 @@ export function emitAarch64(
 ): EmitResult {
   const { main, defs, open, typedFoldop, maybeIntArith,
     typedDivmodNegXorval, distributiveFactor,
-    inferredEntry, lengthSeat, pinLengthSeat,
+    inferredEntry, entryGuardClone, guardClones,
+    lengthSeat, pinLengthSeat,
     nameSeatClaim, seatClaimTransport, productClaim,
     consClaim } =
     annotateProgram(prog, pins, true);
@@ -10111,7 +10363,7 @@ export function emitAarch64(
   const selfTailJmp: string[] = [];
   const emitStream = (
     stream: Annotated[], prefix: string, isDef: boolean,
-    selfName?: string,
+    selfName?: string, cellArithHelper = false,
   ): void => {
     stream.forEach(({ word, mode, kind, maybe, voidSeats }, i) => {
       const [op, arg] = word;
@@ -10439,7 +10691,20 @@ export function emitAarch64(
           lines.push("\tadd x19, x19, #16", "\tmov x10, #1",
             "\tstp x9, x10, [x19]");
         } else {
-          refuse(op, mode === "typed" ? "Float seat" : "Cell seat");
+          if (cellArithHelper && mode !== "typed") {
+            // entry-guard-clone clone side: the Cell
+            // arithmetic rides arith_cell (full code
+            // set, the x64/LLVM Cell reading) instead of
+            // refusing -- the absent side of a guard
+            // clone is the one stream whose Cell seats
+            // are stated by the guard itself.
+            usedArithCell = true;
+            const code = ["ADD", "SUB", "LT", "MUL", "EQ",
+              "DIV", "LE", "DEQ", "MOD"].indexOf(op);
+            lines.push(`\tmov x0, #${code}`, "\tbl arith_cell");
+          } else {
+            refuse(op, mode === "typed" ? "Float seat" : "Cell seat");
+          }
         }
       } else if (op === "JMP") {
         if ((arg as number) <= i) lines.push(...vstackCheck);
@@ -10527,7 +10792,40 @@ export function emitAarch64(
     lines.push("\tcmp x20, x9",
       "\tb.hi depth_overflow",
       ...vstackCheck);
-    emitStream(stream, defLabel(name), true, name);
+    const guard = guardClones.get(name);
+    if (!guard) {
+      emitStream(stream, defLabel(name), true, name);
+      continue;
+    }
+    // entry-guard-clone, the x64 reading: checked
+    // mouth tags select the present side, any other
+    // tag the clone, whose Cell arithmetic rides
+    // arith_cell instead of refusing.
+    lines.push(`\t// entry-guard-clone ${name}`);
+    guard.checks.forEach((check, ci) => {
+      const off = (guard.arity - 1 - check.mouth) * 16 + 8;
+      const next = ci + 1 < guard.checks.length
+        ? `${defLabel(name)}_guard_${ci + 1}`
+        : `${defLabel(name)}_present_0`;
+      if (off <= 504) lines.push(`\tldr x9, [x19, #${off}]`);
+      else {
+        loadImm("x11", BigInt(off));
+        lines.push("\tadd x11, x19, x11", "\tldr x9, [x11]");
+      }
+      for (const tag of check.tags) {
+        lines.push(`\tcmp x9, #${tag}`, `\tb.eq ${next}`);
+      }
+      lines.push(`\tb ${defLabel(name)}_clone`);
+      if (ci + 1 < guard.checks.length) {
+        lines.push(`${defLabel(name)}_guard_${ci + 1}:`);
+      }
+    });
+    emitStream(guard.present, `${defLabel(name)}_present`,
+      true, name);
+    lines.push(`\tb ${defLabel(name)}_guard_end`,
+      `${defLabel(name)}_clone:`);
+    emitStream(stream, defLabel(name), true, name, true);
+    lines.push(`${defLabel(name)}_guard_end:`);
   }
   // Fn bundle dependencies: closure/row machinery
   // allocates through the arena; the fold/pf kernels
@@ -14951,12 +15249,13 @@ export function emitAarch64(
       "\t.skip 262160",
     ] : []),
   );
-  const c = counts([main, ...defs.values()]);
+  const c = counts([main, ...defs.values(),
+    ...[...guardClones.values()].map((g) => g.present)]);
   return {
     text: lines.join("\n") + "\n", open, ...c,
     selfTailJmp, typedFoldop, maybeIntArith,
     typedDivmodNegXorval, distributiveFactor, inferredEntry,
-    lengthSeat, pinLengthSeat, nameSeatClaim,
+    entryGuardClone, lengthSeat, pinLengthSeat, nameSeatClaim,
     seatClaimTransport, productClaim, consClaim,
   };
 }
@@ -14971,7 +15270,8 @@ export function emitLlvm(
   pins: Map<string, Pin>,
 ): EmitResult {
   const { main, defs, open, typedFoldop, maybeIntArith,
-    typedDivmodNegXorval, inferredEntry, lengthSeat, pinLengthSeat,
+    typedDivmodNegXorval, inferredEntry, entryGuardClone,
+    guardClones, lengthSeat, pinLengthSeat,
     nameSeatClaim, seatClaimTransport, productClaim,
     consClaim } =
     annotateProgram(prog, pins);
@@ -14995,6 +15295,7 @@ export function emitLlvm(
       `[${entries.join(", ")}]`);
   const emitStream = (
     stream: Annotated[], prefix: string, isMain: boolean,
+    ssaTag = "",
   ): void => {
     stream.forEach(({ word, mode, kind, maybe }, i) => {
       const [op, arg] = word;
@@ -15065,13 +15366,13 @@ export function emitLlvm(
       } else if (op === "EMIT") lines.push("  call void @emit_cell()");
       else if (op === "JZ") {
         lines.push(
-          `  %c${i} = call %Cell @pop()`,
-          `  %v${i} = extractvalue %Cell %c${i}, 0`,
-          `  %t${i} = extractvalue %Cell %c${i}, 1`,
-          `  %isint${i} = icmp eq i64 %t${i}, 1`,
-          `  %iszero${i} = icmp eq i64 %v${i}, 0`,
-          `  %cond${i} = and i1 %isint${i}, %iszero${i}`,
-          `  br i1 %cond${i}, label %${prefix}_${arg as number}, label %${next}`);
+          `  %c${ssaTag}${i} = call %Cell @pop()`,
+          `  %v${ssaTag}${i} = extractvalue %Cell %c${ssaTag}${i}, 0`,
+          `  %t${ssaTag}${i} = extractvalue %Cell %c${ssaTag}${i}, 1`,
+          `  %isint${ssaTag}${i} = icmp eq i64 %t${ssaTag}${i}, 1`,
+          `  %iszero${ssaTag}${i} = icmp eq i64 %v${ssaTag}${i}, 0`,
+          `  %cond${ssaTag}${i} = and i1 %isint${ssaTag}${i}, %iszero${ssaTag}${i}`,
+          `  br i1 %cond${ssaTag}${i}, label %${prefix}_${arg as number}, label %${next}`);
         terminator = true;
       } else if (op === "CLOSURE") {
         const text = arg as string;
@@ -15106,21 +15407,21 @@ export function emitLlvm(
       else if (op === "RET") {
         if (!isMain) {
           lines.push(
-            `  %d${i} = load i64, ptr @call_depth`,
-            `  %ddec${i} = sub i64 %d${i}, 1`,
-            `  store i64 %ddec${i}, ptr @call_depth`);
+            `  %d${ssaTag}${i} = load i64, ptr @call_depth`,
+            `  %ddec${ssaTag}${i} = sub i64 %d${ssaTag}${i}, 1`,
+            `  store i64 %ddec${ssaTag}${i}, ptr @call_depth`);
         }
         lines.push("  ret void"); terminator = true;
       }
       else if (op === "HALT" && isMain) {
         lines.push(
-          `  %c${i} = call %Cell @pop()`,
-          `  %v${i} = extractvalue %Cell %c${i}, 0`,
-          `  %t${i} = extractvalue %Cell %c${i}, 1`,
-          `  %isint${i} = icmp eq i64 %t${i}, 1`,
-          `  %code${i} = select i1 %isint${i}, i64 %v${i}, i64 0`,
-          `  %rc${i} = trunc i64 %code${i} to i32`,
-          `  ret i32 %rc${i}`);
+          `  %c${ssaTag}${i} = call %Cell @pop()`,
+          `  %v${ssaTag}${i} = extractvalue %Cell %c${ssaTag}${i}, 0`,
+          `  %t${ssaTag}${i} = extractvalue %Cell %c${ssaTag}${i}, 1`,
+          `  %isint${ssaTag}${i} = icmp eq i64 %t${ssaTag}${i}, 1`,
+          `  %code${ssaTag}${i} = select i1 %isint${ssaTag}${i}, i64 %v${ssaTag}${i}, i64 0`,
+          `  %rc${ssaTag}${i} = trunc i64 %code${ssaTag}${i} to i32`,
+          `  ret i32 %rc${ssaTag}${i}`);
         terminator = true;
       } else {
         lines.push("  call void @llvm.trap()", "  unreachable");
@@ -15160,20 +15461,60 @@ export function emitLlvm(
   emitStream(main, "main", true);
   lines.push("}");
   for (const [name, stream] of defs) {
+    const guard = guardClones.get(name);
     lines.push(`define internal void @${defLabel(name)}() {`,
       "entry:",
       "  %depth = load i64, ptr @call_depth",
       "  %depth1 = add i64 %depth, 1",
       "  store i64 %depth1, ptr @call_depth",
       "  %toodeep = icmp ugt i64 %depth1, 100000",
-      `  br i1 %toodeep, label %depth_overflow, label %${defLabel(name)}_0`,
+      `  br i1 %toodeep, label %depth_overflow, label %` +
+        (guard ? `${defLabel(name)}_guard`
+          : `${defLabel(name)}_0`),
       "depth_overflow:",
       "  call void @exit(i32 99)",
       "  unreachable");
+    if (guard) {
+      // entry-guard-clone, the direct reading: checked
+      // mouth tags (stack_at depth arity-1-mouth)
+      // select the present side, any other tag the
+      // clone. Both bodies stand in this function; the
+      // present side's SSA names carry a p tag.
+      lines.push(`${defLabel(name)}_guard:`);
+      const conds: string[] = [];
+      guard.checks.forEach((check, ci) => {
+        const depth = guard.arity - 1 - check.mouth;
+        lines.push(
+          `  %gcc${ci} = call %Cell @stack_at(i64 ${depth})`,
+          `  %gct${ci} = extractvalue %Cell %gcc${ci}, 1`);
+        const tagConds = check.tags.map((tag, ti) => {
+          lines.push(
+            `  %gc${ci}_${ti} = icmp eq i64 %gct${ci}, ${tag}`);
+          return `%gc${ci}_${ti}`;
+        });
+        let cond = tagConds[0] as string;
+        tagConds.slice(1).forEach((tc, ti) => {
+          lines.push(`  %gco${ci}_${ti} = or i1 ${cond}, ${tc}`);
+          cond = `%gco${ci}_${ti}`;
+        });
+        conds.push(cond);
+      });
+      let all = conds[0] as string;
+      conds.slice(1).forEach((cond, ci) => {
+        lines.push(`  %gca${ci} = and i1 ${all}, ${cond}`);
+        all = `%gca${ci}`;
+      });
+      lines.push(
+        `  br i1 ${all}, label %${defLabel(name)}_present_0, ` +
+        `label %${defLabel(name)}_0`);
+      emitStream(guard.present, `${defLabel(name)}_present`,
+        false, "p");
+    }
     emitStream(stream, defLabel(name), false);
     lines.push("}");
   }
-  const c = counts([main, ...defs.values()]);
+  const c = counts([main, ...defs.values(),
+    ...[...guardClones.values()].map((g) => g.present)]);
   // self-tail-jmp-llvm / typed-foldop-llvm /
   // maybe-int-arith-llvm / typed-divmod-neg-xorval-llvm /
   // distributive-factor-llvm
@@ -15199,8 +15540,8 @@ export function emitLlvm(
     // here too, so the records stand (unlike the
     // distributive rewrite, which this route does not
     // perform).
-    inferredEntry, lengthSeat, pinLengthSeat, nameSeatClaim,
-    seatClaimTransport, productClaim, consClaim,
+    inferredEntry, entryGuardClone, lengthSeat, pinLengthSeat,
+    nameSeatClaim, seatClaimTransport, productClaim, consClaim,
   };
 }
 
