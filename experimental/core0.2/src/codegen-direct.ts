@@ -548,6 +548,40 @@ export interface EmitResult {
    *  parity is present-narrowing-selfhost-parity,
    *  named open. */
   presentNarrowing: string[];
+  /** cell-join-guard firing record: definitions whose
+   *  entry join landed on Cell
+   *  (entry-inference-cell-join) and whose Cell mouths
+   *  carry a scalar side -- candidate rows (beside the
+   *  pin, where one stands) whose seats are one scalar
+   *  kind Int/Float/Char, its Maybe, or Void, so the
+   *  mouth tag determines that seat uniquely (tag 1/3/5,
+   *  with tag 0 beside it for the Maybe seat; a Void-only
+   *  side checks tag 0 alone). The mouth guard plus
+   *  absent-side clone (entry-guard-clone) then stands
+   *  for the cell join itself: checked mouths ride the
+   *  scalar seat on the present side, every other tag
+   *  rides the clone, the body at the settled Cell
+   *  entry, and unchecked Cell mouths stand as Cell on
+   *  both sides. The cell-join open stands reworded --
+   *  the join still does not state one seat, the guard
+   *  is where the obligation now sits -- and a join
+   *  with no scalar side (cell-only candidates, a deep
+   *  claim join the mouth tag cannot state, a typed
+   *  conflict with no scalar side) declines in that
+   *  same line by name (cell-join-guard-cell-only /
+   *  -cell-deep-join / -conflict-deep /
+   *  -transient-accum / -pin-cell, and the guard's own
+   *  -self-tail / -present-open / -present-escape /
+   *  -present-row / -no-typed-gain / -frame), the
+   *  widened entry standing so the answer still
+   *  closes. One entry per definition: `name: guard
+   *  mouth<j>:<tags>=<seat>... present typed/cell t/c
+   *  clone t/c entry-inference-cell-join`. The seat
+   *  annotation is common to all three routes, so the
+   *  record stands on LLVM too; the selfhost
+   *  codegen.sn parity is cell-join-guard-selfhost-
+   *  parity, named open. */
+  cellJoinGuard: string[];
 }
 
 /** Target lowering rows for the canonical SNIR word set
@@ -5266,6 +5300,7 @@ function annotateProgram(
   consClaim: string[];
   escapeClaim: string[];
   presentNarrowing: string[];
+  cellJoinGuard: string[];
 } {
   const fns = prog.fns ?? new Map<string, FnInfo>();
   const nameCtx = nameSeatCtxOf(prog);
@@ -5659,6 +5694,7 @@ function annotateProgram(
   // it records neither firing nor decline.
   const inferredEntry: string[] = [];
   const entryGuardClone: string[] = [];
+  const cellJoinGuard: string[] = [];
   const guardClones = new Map<string, GuardClone>();
   const guardTagsOf = (s: SeatX): number[] | undefined => {
     if (s === "Int") return [1];
@@ -5685,13 +5721,17 @@ function annotateProgram(
   // standing twice or hiding.
   const tryGuardClone = (
     name: string,
-    checks: { mouth: number; tags: number[] }[],
+    checks: { mouth: number; tags: number[];
+      seat?: SeatX }[],
     mark: string,
+    presentEntry?: SeatX[],
   ): string | undefined => {
-    const pin = pins.get(name) as Pin;
+    const pin = pins.get(name);
     const info = fns.get(name);
+    const entry = presentEntry ?? pin?.in;
     if (!info || info.captures !== 0 || info.arity < 1 ||
-        pin.in.length !== info.arity) {
+        entry === undefined ||
+        entry.length !== info.arity) {
       return "entry-guard-clone-frame";
     }
     const stream = streams.get(name) as Word[];
@@ -5699,8 +5739,60 @@ function annotateProgram(
     const presentOpen: string[] = [];
     const pw = freshWiring();
     const present = annotate(
-      stream, [...pin.in], pins, presentOpen, name, fns,
+      stream, [...entry], pins, presentOpen, name, fns,
       pw, ctx, name, nameCtx);
+    if (presentEntry !== undefined) {
+      // cell-join-guard strictness: the present side is
+      // annotated at a seat no candidate join stated, so
+      // a consumption the clone pass did not record --
+      // a new escape or partial application, or a
+      // CALL/APPLY row the target entry does not cover
+      // -- would break a seat claim elsewhere. It
+      // declines by name instead of hiding behind the
+      // guard; rows the settled entry already covers
+      // (the clone pass read them wider) stand.
+      for (const escaped of pw.escapes) {
+        if (!stickyEscapes.has(escaped)) {
+          return "entry-guard-clone-present-escape";
+        }
+      }
+      for (const partial of pw.partialApply) {
+        if (!stickyPartial.has(partial)) {
+          return "entry-guard-clone-present-escape";
+        }
+      }
+      const rowCovered = (
+        target: string, row: SeatX[],
+      ): boolean => {
+        const seat = ctx.get(target);
+        if (!seat?.eligible) return true;
+        const targetPin = pins.get(target);
+        return row.every((got, j) => got === "Bottom" ||
+          widenSeat(seat.entry[j] ?? "Cell", got) ===
+            (seat.entry[j] ?? "Cell") ||
+          (targetPin !== undefined && got === "Cell" &&
+            targetPin.in[j] !== "Bottom"));
+      };
+      for (const [target, rows] of pw.callCandidates) {
+        if (!rows.every((row) => rowCovered(target, row))) {
+          return "entry-guard-clone-present-row";
+        }
+      }
+      for (const [target, rows] of pw.applyCandidates) {
+        if (!rows.every((row) => rowCovered(target, row))) {
+          return "entry-guard-clone-present-row";
+        }
+      }
+      for (const [target, seats] of pw.candidates) {
+        const joined = syntheticEntry.get(target);
+        if (joined === undefined) continue;
+        const want = joined[joined.length - 1] as SeatX;
+        if (!seats.every((got) => got === "Bottom" ||
+            widenSeat(want, got) === want)) {
+          return "entry-guard-clone-present-row";
+        }
+      }
+    }
     const selfTail = (s: Annotated[]): boolean =>
       s.some((a, i) => a.word[0] === "CALL" &&
         a.word[1] === name &&
@@ -5743,8 +5835,149 @@ function annotateProgram(
       ` present typed/cell ${typedOf(present)}/` +
       `${cellOf(present)} clone ${typedOf(clone)}/` +
       `${cellOf(clone)}` + (mark ? ` ${mark}` : ""));
+    if (mark === "entry-inference-cell-join") {
+      cellJoinGuard.push(
+        `${name}: guard ` +
+        checks.map((c) =>
+          `mouth${c.mouth}:${c.tags.join("/")}=${c.seat}`)
+          .join(" ") +
+        ` present typed/cell ${typedOf(present)}/` +
+        `${cellOf(present)} clone ${typedOf(clone)}/` +
+        `${cellOf(clone)} entry-inference-cell-join`);
+    }
     return undefined;
   };
+  // Cell-join guard (cell-join-guard): a definition
+  // whose entry join landed on Cell keeps the join
+  // named, but where a Cell mouth's candidate rows
+  // carry a scalar side -- one scalar kind, its Maybe,
+  // or Void beside Cell or beside a conflicting kind --
+  // the mouth tag determines that seat uniquely, and
+  // the guard plus clone stands for the join itself.
+  // The bundle measurement (10 bundles, overlap): 4403
+  // cell-join definitions, 15005 Cell mouths of 16328;
+  // 13989 mouths are cell-only (every candidate Cell,
+  // the upstream Cell chain: 29051 of the Cell
+  // candidate rows arrive from another cell-join
+  // definition), 575 cell beside a scalar join, 360
+  // cell beside a deep claim join, 37 transient
+  // accumulation (the final join stands typed but an
+  // earlier pass widened the entry to Cell and the
+  // monotone accumulation kept it), 22 typed conflicts
+  // with no Cell candidate. Only the scalar side
+  // closes here; a deep seat (vessel element, product
+  // factor, struct field, Fn identity, Str view base,
+  // Range element) is not stated by the mouth tag and
+  // declines by name in the cell-join line itself.
+  const scalarKinds: { seat: SeatX; tag: number }[] = [
+    { seat: "Int", tag: 1 }, { seat: "Float", tag: 3 },
+    { seat: "Char", tag: 5 },
+  ];
+  for (const name of prog.defs.keys()) {
+    const seat = ctx.get(name) as DefSeat;
+    if (!seat.eligible ||
+        seat.decline !== "entry-inference-cell-join" ||
+        guardClones.has(name)) continue;
+    const pin = pins.get(name);
+    const rows = [
+      ...(wiring.callCandidates.get(name) ?? []),
+      ...(wiring.applyCandidates.get(name) ?? []),
+    ];
+    const checks: { mouth: number; tags: number[];
+      seat: SeatX }[] = [];
+    const presentEntry: SeatX[] = [...seat.entry];
+    const declineCats: string[] = [];
+    seat.entry.forEach((eff, mouth) => {
+      if (eff !== "Cell") return;
+      const cands = rows.map((row) => row[mouth] as SeatX);
+      const pinSeat = pin?.in[mouth];
+      let best: { seat: SeatX; tags: number[];
+        weight: number } | undefined;
+      for (const kind of scalarKinds) {
+        const maybe = maybeSeat(kind.seat);
+        const inSide = cands.filter((c) =>
+          c === kind.seat || c === maybe || c === "Void");
+        const presentRows = inSide.filter(
+          (c) => c === kind.seat || c === maybe).length;
+        const pinPresent = pinSeat === kind.seat ||
+          pinSeat === maybe;
+        if (presentRows === 0 && !pinPresent) continue;
+        const sideSeat = inSide.includes(maybe) ||
+            pinSeat === maybe ||
+            (inSide.includes("Void") &&
+              (inSide.includes(kind.seat) || pinPresent))
+          ? maybe : kind.seat;
+        const weight = presentRows +
+          (pinPresent ? 1000 : 0);
+        if (!best || weight > best.weight) {
+          best = {
+            seat: sideSeat,
+            tags: sideSeat === kind.seat
+              ? [kind.tag] : [kind.tag, 0],
+            weight,
+          };
+        }
+      }
+      if (!best && cands.includes("Void") &&
+          (pinSeat === undefined || pinSeat === "Bottom" ||
+            pinSeat === "Void")) {
+        // A Void-only side: tag 0 is the whole seat.
+        best = { seat: "Void", tags: [0], weight: 0 };
+      }
+      if (best) {
+        checks.push({
+          mouth, tags: best.tags, seat: best.seat,
+        });
+        presentEntry[mouth] = best.seat;
+        return;
+      }
+      // No scalar side: name the collision shape.
+      let joinAll: SeatX = pinSeat ?? "Bottom";
+      for (const got of cands) {
+        if (got === "Bottom" ||
+            (pin && got === "Cell" &&
+              pinSeat !== "Bottom")) continue;
+        joinAll = widenSeat(joinAll, got);
+      }
+      const typed = cands.filter(
+        (c) => c !== "Cell" && c !== "Bottom");
+      const cat = pinSeat === "Cell" ? "pin-cell"
+        : joinAll !== "Cell" ? "transient-accum"
+        : typed.length === 0 ? "cell-only"
+        : cands.includes("Cell") ? "cell-deep-join"
+        : "conflict-deep";
+      if (!declineCats.includes(cat)) declineCats.push(cat);
+    });
+    const reason = checks.length === 0
+      ? `cell-join-guard-${declineCats.join("+")}`
+      : tryGuardClone(
+          name, checks, "entry-inference-cell-join",
+          presentEntry)?.replace(
+            "entry-guard-clone-", "cell-join-guard-");
+    const at = open.findIndex((o) =>
+      o === `def ${name} entry-inference-cell-join, ` +
+        `entry seats ride as Cell`);
+    if (at >= 0) {
+      const unchecked = seat.entry
+        .map((eff, mouth) => eff === "Cell" &&
+            !checks.some((c) => c.mouth === mouth)
+          ? mouth : -1)
+        .filter((mouth) => mouth >= 0);
+      open[at] = reason === undefined
+        ? `def ${name} entry-inference-cell-join, mouth ` +
+          `guard plus absent-side clone stands; checked ` +
+          `mouths ${checks.map((c) =>
+            `${c.mouth}:${c.seat}`).join(" ")} ride the ` +
+          `scalar seat, other tags ride Cell clone` +
+          (unchecked.length > 0
+            ? `; unchecked Cell mouths ` +
+              `${unchecked.join(" ")} stand on both sides`
+            : "")
+        : `def ${name} entry-inference-cell-join, entry ` +
+          `seats ride as Cell (${reason}: mouth guard ` +
+          `plus absent-side clone not landed)`;
+    }
+  }
   // Escaped pin definitions: the guard answers the
   // escape where every pin mouth is scalar. The
   // pin-entry-escape open stands either way -- the
@@ -5858,7 +6091,10 @@ function annotateProgram(
       const outDropped = outWidened &&
         (outSeat === "Cell" ||
          (isMaybe(outSeat) && outSeat !== "MaybeInt"));
-      if (typedAt(pin.in) > typedAt(seat.entry) || outDropped) {
+      if (seat.decline !== "entry-inference-cell-join" &&
+          !guardClones.has(name) &&
+          (typedAt(pin.in) > typedAt(seat.entry) ||
+            outDropped)) {
         // The guard lands only where every widened
         // mouth is exactly Maybe<pin seat> at a
         // tag-unique pin kind; a cons/product/Cell
@@ -5903,6 +6139,7 @@ function annotateProgram(
     consClaim: wiring.consClaim,
     escapeClaim: wiring.escapeClaim,
     presentNarrowing: wiring.presentNarrowing,
+    cellJoinGuard,
     pinLengthSeat: [...prog.defs.keys()].flatMap((name) => {
       const pin = pins.get(name);
       return pin && [...pin.in, ...pin.out].some(
@@ -6004,7 +6241,7 @@ export function emitX64(
     inferredEntry, entryGuardClone, guardClones,
     lengthSeat, pinLengthSeat,
     nameSeatClaim, seatClaimTransport, productClaim,
-    consClaim, escapeClaim, presentNarrowing } =
+    consClaim, escapeClaim, presentNarrowing, cellJoinGuard } =
     annotateProgram(prog, pins, true);
   // Function table: code id = definition order. A closure
   // cell carries its code id; APPLY dispatches through here.
@@ -6543,7 +6780,7 @@ export function emitX64(
     typedDivmodNegXorval, distributiveFactor, inferredEntry,
     entryGuardClone, lengthSeat, pinLengthSeat, nameSeatClaim,
     seatClaimTransport, productClaim, consClaim, escapeClaim,
-    presentNarrowing,
+    presentNarrowing, cellJoinGuard,
   };
 }
 
@@ -10953,7 +11190,7 @@ export function emitAarch64(
     inferredEntry, entryGuardClone, guardClones,
     lengthSeat, pinLengthSeat,
     nameSeatClaim, seatClaimTransport, productClaim,
-    consClaim, escapeClaim, presentNarrowing } =
+    consClaim, escapeClaim, presentNarrowing, cellJoinGuard } =
     annotateProgram(prog, pins, true);
   // Function table: code id = definition order, the
   // same reading as x64. A closure cell carries its
@@ -15946,7 +16183,7 @@ export function emitAarch64(
     typedDivmodNegXorval, distributiveFactor, inferredEntry,
     entryGuardClone, lengthSeat, pinLengthSeat, nameSeatClaim,
     seatClaimTransport, productClaim, consClaim, escapeClaim,
-    presentNarrowing,
+    presentNarrowing, cellJoinGuard,
   };
 }
 
@@ -15963,7 +16200,7 @@ export function emitLlvm(
     typedDivmodNegXorval, inferredEntry, entryGuardClone,
     guardClones, lengthSeat, pinLengthSeat,
     nameSeatClaim, seatClaimTransport, productClaim,
-    consClaim, escapeClaim, presentNarrowing } =
+    consClaim, escapeClaim, presentNarrowing, cellJoinGuard } =
     annotateProgram(prog, pins);
   const codeIds = new Map<string, number>();
   for (const name of defs.keys()) codeIds.set(name, codeIds.size);
@@ -16232,7 +16469,7 @@ export function emitLlvm(
     // perform).
     inferredEntry, entryGuardClone, lengthSeat, pinLengthSeat,
     nameSeatClaim, seatClaimTransport, productClaim, consClaim,
-    escapeClaim, presentNarrowing,
+    escapeClaim, presentNarrowing, cellJoinGuard,
   };
 }
 

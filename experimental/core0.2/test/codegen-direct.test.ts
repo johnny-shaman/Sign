@@ -923,7 +923,7 @@ test("codegen-direct: aarch64 first bundle runs fib, refuses Cell seat by name",
     return;
   }
   assert.equal(spawnSync(qemu, [fibBin]).status, 55);
-  assert.equal(spawnSync(qemu, [survBin]).status, 97);
+  assert.equal(spawnSync(qemu, [survBin]).status, 7);
   arenaShapes.forEach(([tag, , want], i) => {
     assert.equal(spawnSync(qemu, [arenaBins[i] as string]).status,
       want, tag);
@@ -2773,10 +2773,14 @@ test("direct: snir-entry-seat-inference declines stay named", () => {
   // every decline shape; only the seat claim drops.
   const shapes: [string, string, string, string, number,
     number, number, string][] = [
-    // Int/Str rows join to Cell.
+    // Int/Str rows join to Cell; the scalar side
+    // closes by mouth guard (cell-join-guard): the
+    // Int tag rides the typed present side, the Str
+    // tag the Cell clone on arith_cell, so one
+    // AArch64 refusal (main's own Cell ADD) stands.
     ["cell-join-mixed",
       "id2: x? x + 1\nmain: say ((id2 41) + (id2 `a`))\n",
-      "", "def id2 entry-inference-cell-join", 0, 9, 2,
+      "", "def id2 entry-inference-cell-join", 1, 9, 1,
       "42\n42\n"],
     // A vessel candidate at its counted length
     // ([Int ~Int]@=3, 区切り4c) beside an Int row:
@@ -3085,7 +3089,12 @@ test("direct: entry-guard-clone through the --direct driver", (t) => {
   }
   const runA: { status: number | null; stdout: string } =
     spawnSync(qemu, [aPath], { encoding: "utf8" });
-  assert.equal(runA.status, 97);
+  // The absent side rides the clone's arith_cell and
+  // answers the survival 5.0; the present side's
+  // typed Float MUL refusal word is not executed on
+  // this path (it stands named in the ledger above).
+  assert.equal(runA.status, 0);
+  assert.equal(runA.stdout, "5.000000\n5.000000\n");
 });
 
 // Driver real entrance: h pin Int fed the stdin
@@ -4906,4 +4915,196 @@ test("direct: present-narrowing through the --direct driver", (t) => {
     { encoding: "utf8" });
   assert.equal(runA.status, 0);
   assert.equal(runA.stdout, "2\n2\n");
+});
+
+// cell-join-guard: the entry join that lands on Cell
+// keeps its name, but a Cell mouth whose candidate
+// rows carry a scalar side -- one scalar kind, its
+// Maybe, or Void beside Cell or beside a conflicting
+// kind -- is determined uniquely by the mouth tag, so
+// the guard plus absent-side clone stands for the
+// join itself. The bundle collision is mostly
+// cell-only (every candidate Cell, the upstream Cell
+// chain); that and the deep claim joins decline by
+// name in the cell-join line, the widened entry
+// standing so the answer still closes.
+test("direct: cell-join-guard fires, values agree", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "sign-celljoin-"));
+  // [tag, source, st, guard record, stdout] -- say
+  // prints twice (the value and the main result).
+  const shapes: [string, string, string, string,
+    string][] = [
+    // Typed conflict, Int side: the Str tag rides
+    // the clone and answers the survival !_.
+    ["int-str",
+      "f: x? x + 1\nmain: say ((f 41) + (f `a`))\n",
+      "", "f: guard mouth0:1=Int", "42\n42\n"],
+    ["int-str-only",
+      "f: x? x + 1\nmain: say (f `a`)\n",
+      "f 41 == 42\n", "f: guard mouth0:1=Int", ""],
+    // Int/Float and Int/Char conflicts: one scalar
+    // side typed, the other kind on the clone.
+    ["int-float",
+      "f: x? x + 1\nmain: say ((f 41) + (f 1.5))\n",
+      "", "f: guard mouth0:1=Int",
+      "44.500000\n44.500000\n"],
+    ["int-char",
+      "f: x? x + 1\nmain: say ((f 41) + (f 0u61))\n",
+      "", "f: guard mouth0:1=Int", "\u008c\n\u008c\n"],
+    // Cell candidate beside Int (h's mouth is Cell):
+    // the Int tag is the whole seat proof.
+    ["cell-plus-int",
+      "f: x? x + 1\nh: y? f y\n" +
+      "main: say ((f 41) + (h `a`) + (h 1))\n",
+      "", "f: guard mouth0:1=Int", "44\n44\n"],
+    // Pin Int beside a Str candidate: the guard
+    // replaces the deep-seat decline, pin-entry-
+    // widened stands, no entry-guard-clone decline.
+    ["pin-int-str",
+      "f: x? x + 1\nmain: say ((f 41) + (f `a`))\n",
+      "f 41 == 42\nf 1 == 2\n", "f: guard mouth0:1=Int",
+      "42\n42\n"],
+    // Two mouths, both scalar sides checked.
+    ["two-mouth",
+      "f: x y? x + y\nmain: say ((f 40 2) + (f `a` `b`))\n",
+      "", "f: guard mouth0:1=Int mouth1:1=Int",
+      "42\n42\n"],
+    // Self recursion through the guard: each entry
+    // re-reads the tag, the Str entry rides the clone.
+    ["self-mixed",
+      "cd: n?\n\tn = 0: 0\n\tcd (n - 1)\n" +
+      "main: say ((cd 5) + (cd `a`))\n",
+      "", "cd: guard mouth0:1=Int", "0\n0\n"],
+    // Float side: present typed Float, the AArch64
+    // Float refusal stands named, the clone MUL
+    // rides arith_cell.
+    ["float-str",
+      "f: x? x * 5.0\nmain: say ((f 1.5) + (f `a`))\n",
+      "f 1.0 == 5.0\nf 2.0 == 10.0\n",
+      "f: guard mouth0:3=Float", "7.500000\n7.500000\n"],
+  ];
+  for (const [tag, sn, st, record, want] of shapes) {
+    const { prog, pins } = entrySrc(sn, st);
+    const x = emitX64(prog, pins);
+    assert.ok(x.cellJoinGuard.some((o) =>
+      o.startsWith(record)), `${tag}: ${x.cellJoinGuard}`);
+    assert.ok(x.open.some((o) =>
+      o.includes("entry-inference-cell-join, mouth " +
+        "guard plus absent-side clone stands")),
+      `${tag}: ${x.open.join("; ")}`);
+    assert.ok(!x.open.some((o) =>
+      o.includes("entry-guard-clone-deep-seat")),
+      `${tag}: ${x.open.join("; ")}`);
+    assert.deepEqual(emitAarch64(prog, pins).cellJoinGuard,
+      x.cellJoinGuard, tag);
+    assert.deepEqual(emitLlvm(prog, pins).cellJoinGuard,
+      x.cellJoinGuard, tag);
+    assert.deepEqual(emitLlvm(prog, pins).open, x.open, tag);
+    assert.equal(entryRun(dir, tag, prog, pins), want, tag);
+    const a = emitAarch64(prog, pins);
+    const aPath = join(dir, `${tag}-a64`);
+    writeFileSync(aPath, assembleElfAarch64(a.text));
+    chmodSync(aPath, 0o755);
+    const qemu = ["qemu-aarch64", "qemu-aarch64-static"]
+      .find((c) => have(c));
+    // Where a Cell/Float refusal stands (main's own
+    // Cell arithmetic, the present Float seat), the
+    // assembled program refuses by name at runtime;
+    // only the refusal-free shapes run here.
+    if (!qemu || a64Refusals(prog, pins) > 0) continue;
+    const runA = spawnSync(qemu, [aPath],
+      { encoding: "utf8" });
+    assert.equal(runA.status, 0, `${tag} a64 exit`);
+    assert.equal(runA.stdout, want, `${tag} a64`);
+  }
+  // MaybeInt side by hand: CALL rows Int, Str and a
+  // MaybeInt division row join to Cell; tags 1/0
+  // enter the MaybeInt present side (the !_ row
+  // answers the survival 1), the Str tag the clone.
+  const maybeProg: ForthProgram = {
+    defs: new Map([["f", [[ "PICK", 0], maybeLit(1),
+      ["ADD"], ["SLIDE", 1], ["RET"]]]]),
+    fns: new Map([["f",
+      { arity: 1, captures: 0, kind: "plain" as const }]]),
+    words: [
+      maybeLit(41), ["CALL", "f"],
+      ["CLIT", 97], ["STRMAKE", 1], ["CALL", "f"], ["ADD"],
+      maybeLit(10), maybeLit(0), ["DIV"], ["CALL", "f"],
+      ["ADD"], ...maybePrint,
+    ],
+  };
+  const mx = emitX64(maybeProg, new Map());
+  assert.ok(mx.cellJoinGuard.some((o) =>
+    o.startsWith("f: guard mouth0:1/0=MaybeInt")),
+    mx.cellJoinGuard.join("; "));
+  assert.equal(entryRun(dir, "maybeint-side", maybeProg,
+    new Map()), "43\n");
+  // Void-only side by hand: a Cell row (g's mouth)
+  // beside a Void row; tag 0 alone enters the Void
+  // present side, every other tag the clone.
+  const voidProg: ForthProgram = {
+    defs: new Map([
+      ["f", [["PICK", 0], maybeLit(1), ["ADD"],
+        ["SLIDE", 1], ["RET"]]],
+      ["g", [["PICK", 0], ["CALL", "f"], ["SLIDE", 1],
+        ["RET"]]],
+    ]),
+    fns: new Map([
+      ["f", { arity: 1, captures: 0, kind: "plain" as const }],
+      ["g", { arity: 1, captures: 0, kind: "plain" as const }],
+    ]),
+    words: [
+      ["VOID"], ["CALL", "f"],
+      ["CLIT", 97], ["STRMAKE", 1], ["CALL", "g"], ["ADD"],
+      maybeLit(41), ["CALL", "g"], ["ADD"], ...maybePrint,
+    ],
+  };
+  const vx = emitX64(voidProg, new Map());
+  assert.ok(vx.cellJoinGuard.some((o) =>
+    o.startsWith("f: guard mouth0:0=Void")),
+    vx.cellJoinGuard.join("; "));
+  assert.equal(entryRun(dir, "void-side", voidProg,
+    new Map()), "43\n");
+  if (!["qemu-aarch64", "qemu-aarch64-static"]
+      .some((c) => have(c))) {
+    t.skip("qemu-aarch64 not available; assembled only");
+  }
+});
+
+test("direct: cell-join-guard declines stay named", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sign-celljoin-"));
+  // [tag, source, st, named decline, stdout]
+  const shapes: [string, string, string, string,
+    string][] = [
+    // Cell-only: every candidate is Cell (the
+    // upstream chain), no kind is stated anywhere.
+    ["cell-only",
+      "f: x? x + 1\nh: y? f y\n" +
+      "main: say ((h `a`) + (h 1))\n",
+      "", "cell-join-guard-cell-only", "2\n2\n"],
+    // Deep join: vessel element seats disagree, the
+    // mouth tag (list) does not state the element.
+    ["vessel-deep",
+      "f: xs? [+] xs\n" +
+      "main: say ((f [40 2]) + (f [`a` `b`]))\n",
+      "", "cell-join-guard-conflict-deep", "42\n42\n"],
+    // Product factor conflict: same tag both sides.
+    ["product-deep",
+      "f: [a b]? a + 1\n" +
+      "main: say ((f [41 1]) + (f [`a` 1]))\n",
+      "", "cell-join-guard-cell-deep-join", "42\n42\n"],
+    // Scalar side stands but the body gains no typed
+    // word: no clone is emitted for nothing.
+    ["no-gain",
+      "f: x? 42\nmain: say ((f 1) + (f `a`))\n",
+      "", "cell-join-guard-no-typed-gain", "84\n84\n"],
+  ];
+  for (const [tag, sn, st, named, want] of shapes) {
+    const { prog, pins } = entrySrc(sn, st);
+    const x = emitX64(prog, pins);
+    assert.deepEqual(x.cellJoinGuard, [], tag);
+    assert.ok(x.open.some((o) => o.includes(named)),
+      `${tag}: ${x.open.join("; ")}`);
+    assert.equal(entryRun(dir, tag, prog, pins), want, tag);
+  }
 });
