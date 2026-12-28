@@ -325,6 +325,67 @@ export interface EmitResult {
    *  same named decline, there being no RISC-V
    *  lowering in this slice to fire on. */
   overflowWidthSeat: string[];
+  /** gpgpu-kernel-seat candidate record (2026-12-28):
+   *  sites whose seat claim already stands in the
+   *  analytic (massively parallel) shape a GPGPU
+   *  kernel launch would claim -- a MAPAPPLY or
+   *  FOLDOP over a present vessel seat, the buffer
+   *  seat carrying the value/element seat, the length
+   *  seat (exact, lower bound, or runtime-read where
+   *  the plain vessel seat states none) carrying the
+   *  lane count, and the result seat the word already
+   *  answers -- one entry per site: `<where>:
+   *  gpgpu-kernel-seat candidate (map|fold op <n>,
+   *  buffer <seat>, length <claim>, element <seat>,
+   *  result <seat>, execution
+   *  gpgpu-kernel-execution-open)`. This is the name
+   *  and the claim only: no kernel launches, no new
+   *  word stands (58-word table unchanged), and the
+   *  CPU lowering that already stands is the
+   *  execution, so values are the oracle's exactly.
+   *  The claim is what would drop the per-lane tag /
+   *  present check (present element seat), the
+   *  per-lane empty check (length seat), and the
+   *  lodging guard (buffer adjacency) if a kernel
+   *  fired; what does not stand yet declines by
+   *  name, never silently: execution itself
+   *  (gpgpu-kernel-execution-open: no device,
+   *  driver, or option.ms datasheet names a target),
+   *  the unboxed buffer layout a lane stride needs
+   *  (gpgpu-kernel-buffer-layout-open: the vessel
+   *  lodges as tagged 16B cells or a view over them,
+   *  adjacency of payloads unproven), the map result
+   *  collapse seat (mapapply-result-collapse, already
+   *  named), the kernel body's element seat and
+   *  captures as uniforms
+   *  (gpgpu-kernel-element-seat-open), completion /
+   *  synchronisation of the result register
+   *  (gpgpu-kernel-sync-open), and the analytic
+   *  error boundary a float reduction's reassociation
+   *  crosses (gpgpu-kernel-error-boundary-open:
+   *  analytic IO tolerates error inside a stated
+   *  bound, algebraic IO does not, and no bound is
+   *  stated yet), and the lane width
+   *  (gpgpu-kernel-lane-width-open: the premise is
+   *  the full-size width seat per lane -- an
+   *  integrated GPU is the default target shape,
+   *  not a special configuration, and a lane that
+   *  silently truncates the width the seat claims
+   *  declines by name; which device, driver, and
+   *  transfer the option.ms datasheet states is
+   *  the execution open above). A Maybe/Cell buffer
+   *  seat states
+   *  no claim and records nothing
+   *  (gpgpu-kernel-buffer-seat-open in the slice
+   *  ledger, not per site: no surface form asks for
+   *  a kernel yet, so the candidate record is the
+   *  ledger, and open keeps only seats the standing
+   *  execution failed to close). The seat annotation
+   *  is common to all three routes, so the record
+   *  stands on LLVM too; the selfhost codegen.sn
+   *  parity is gpgpu-kernel-seat-selfhost-parity,
+   *  named open. */
+  gpgpuKernelSeat: string[];
   /** snir-entry-seat-inference firing record (区切り4e):
    *  definitions whose effective entry seat is the join
    *  of the pin seat (when pinned) with every CALL
@@ -1962,6 +2023,7 @@ interface SeatWiring {
   typedDivmodNegXorval: string[];
   distributiveFactor: string[];
   overflowWidthSeat: string[];
+  gpgpuKernelSeat: string[];
   lengthSeat: string[];
   nameSeatClaim: string[];
   seatClaimTransport: string[];
@@ -1977,11 +2039,35 @@ const freshWiring = (): SeatWiring => ({
   escapes: new Set(), partialApply: new Set(),
   typedFoldop: [], maybeIntArith: [],
   typedDivmodNegXorval: [], distributiveFactor: [],
-  overflowWidthSeat: [],
+  overflowWidthSeat: [], gpgpuKernelSeat: [],
   lengthSeat: [], nameSeatClaim: [], seatClaimTransport: [],
   productClaim: [], consClaim: [], escapeClaim: [],
   presentNarrowing: [],
 });
+
+// gpgpu-kernel-seat candidate claim (see EmitResult):
+// the length register's claim read off the vessel
+// seat -- exact where counted, a lower bound where
+// the pin/row counted one, runtime-read where the
+// plain vessel seat states none (BOUNDARY's length
+// field is the runtime reading; the descriptor
+// itself is still the surface value today --
+// boundary-descriptor-surface-leak against the
+// 2026-12-26 ruling that the surface answer is the
+// length alone and the descriptor a VM-internal
+// cell -- so this claim reads the seat, never the
+// descriptor's other fields).
+const kernelLengthClaim = (v: VesselSeat): string =>
+  v.exact !== undefined ? `=${v.exact}`
+  : v.min >= 1 ? `>=${v.min}` : "runtime";
+const kernelCandidate = (
+  where: string, shape: string, seat: SeatX,
+  v: VesselSeat, result: SeatX,
+): string =>
+  `${where}: gpgpu-kernel-seat candidate (${shape}, ` +
+  `buffer ${seat}, length ${kernelLengthClaim(v)}, ` +
+  `element ${ELEM_OF_CLAIM[v.base]}, result ${result}, ` +
+  `execution gpgpu-kernel-execution-open)`;
 
 // The effective entry/out seats of one definition at
 // this annotateProgram pass (区切り4e). eligible marks
@@ -3636,6 +3722,17 @@ function annotate(
         // seat is 3b's join, not recorded here -- a pf
         // identity is a static kind decline either way.
         noteEscapeSeat(fnSeat);
+        // gpgpu-kernel-seat: a map over a present
+        // vessel is the elementwise lane shape; the
+        // result seat stays Cell (the collapse union
+        // is mapapply-result-collapse), so the claim
+        // records buffer/length/element and names the
+        // execution open, nothing more.
+        const mapVessel = parseVessel(argSeat);
+        if (mapVessel && !mapVessel.maybe) {
+          wiring.gpgpuKernelSeat.push(kernelCandidate(
+            where, "map", argSeat, mapVessel, "Cell"));
+        }
         stack.push("Cell"); mode = "cell";
       } else if (headKind && headName !== undefined) {
         // APPLY seat transfer: the argument seat is an
@@ -3960,6 +4057,17 @@ function annotate(
       } else {
         if (b === "Cell") open.push(`${where}: FOLDOP of open cell`);
         stack.push("Cell"); mode = "cell";
+      }
+      // gpgpu-kernel-seat: a fold over a present
+      // vessel is the reduction lane shape, whatever
+      // the typed loop already closes (Int +,-,*) or
+      // declines by name (Float/Char/Str, divmod,
+      // compare): the claim records buffer/length/
+      // element and the result seat just pushed.
+      if (v && !v.maybe) {
+        wiring.gpgpuKernelSeat.push(kernelCandidate(
+          where, `fold op ${foldOp}`, s, v,
+          stack[stack.length - 1] as SeatX));
       }
     } else if (op === "PFCMP") {
       const r = pop(); const l = pop();
@@ -5500,6 +5608,7 @@ function annotateProgram(
   maybeIntArith: string[]; typedDivmodNegXorval: string[];
   distributiveFactor: string[];
   overflowWidthSeat: string[];
+  gpgpuKernelSeat: string[];
   inferredEntry: string[];
   entryGuardClone: string[];
   guardClones: Map<string, GuardClone>;
@@ -6341,6 +6450,7 @@ function annotateProgram(
     typedDivmodNegXorval: wiring.typedDivmodNegXorval,
     distributiveFactor: wiring.distributiveFactor,
     overflowWidthSeat: wiring.overflowWidthSeat,
+    gpgpuKernelSeat: wiring.gpgpuKernelSeat,
     inferredEntry, entryGuardClone, guardClones,
     lengthSeat: wiring.lengthSeat,
     nameSeatClaim: wiring.nameSeatClaim,
@@ -6448,7 +6558,7 @@ export function emitX64(
 ): EmitResult {
   const { main, defs, open, typedFoldop, maybeIntArith,
     typedDivmodNegXorval, distributiveFactor,
-    overflowWidthSeat,
+    overflowWidthSeat, gpgpuKernelSeat,
     inferredEntry, entryGuardClone, guardClones,
     lengthSeat, pinLengthSeat,
     nameSeatClaim, seatClaimTransport, productClaim,
@@ -7001,7 +7111,7 @@ export function emitX64(
     text: lines.join("\n") + "\n", open, ...c,
     selfTailJmp, typedFoldop, maybeIntArith,
     typedDivmodNegXorval, distributiveFactor,
-    overflowWidthSeat, inferredEntry,
+    overflowWidthSeat, gpgpuKernelSeat, inferredEntry,
     entryGuardClone, lengthSeat, pinLengthSeat, nameSeatClaim,
     seatClaimTransport, productClaim, consClaim, escapeClaim,
     presentNarrowing, cellJoinGuard,
@@ -11411,7 +11521,7 @@ export function emitAarch64(
 ): EmitResult {
   const { main, defs, open, typedFoldop, maybeIntArith,
     typedDivmodNegXorval, distributiveFactor,
-    overflowWidthSeat,
+    overflowWidthSeat, gpgpuKernelSeat,
     inferredEntry, entryGuardClone, guardClones,
     lengthSeat, pinLengthSeat,
     nameSeatClaim, seatClaimTransport, productClaim,
@@ -16406,7 +16516,7 @@ export function emitAarch64(
     text: lines.join("\n") + "\n", open, ...c,
     selfTailJmp, typedFoldop, maybeIntArith,
     typedDivmodNegXorval, distributiveFactor,
-    overflowWidthSeat, inferredEntry,
+    overflowWidthSeat, gpgpuKernelSeat, inferredEntry,
     entryGuardClone, lengthSeat, pinLengthSeat, nameSeatClaim,
     seatClaimTransport, productClaim, consClaim, escapeClaim,
     presentNarrowing, cellJoinGuard,
@@ -16423,7 +16533,8 @@ export function emitLlvm(
   pins: Map<string, Pin>,
 ): EmitResult {
   const { main, defs, open, typedFoldop, maybeIntArith,
-    typedDivmodNegXorval, inferredEntry, entryGuardClone,
+    typedDivmodNegXorval, gpgpuKernelSeat,
+    inferredEntry, entryGuardClone,
     guardClones, lengthSeat, pinLengthSeat,
     nameSeatClaim, seatClaimTransport, productClaim,
     consClaim, escapeClaim, presentNarrowing, cellJoinGuard } =
@@ -16689,7 +16800,7 @@ export function emitLlvm(
     text: lines.join("\n") + "\n", open, ...c,
     selfTailJmp: [], typedFoldop: [], maybeIntArith: [],
     typedDivmodNegXorval: [], distributiveFactor: [],
-    overflowWidthSeat: [],
+    overflowWidthSeat: [], gpgpuKernelSeat,
     // Entry inference and the length seat are seat
     // annotation, common to all routes: the widened
     // entry/out seats and the counted lengths stand

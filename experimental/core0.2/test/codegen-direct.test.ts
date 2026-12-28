@@ -2730,6 +2730,123 @@ test("direct: overflow-width-exploration claims and endpoints", (t) => {
   }
 });
 
+// gpgpu-kernel-seat (2026-12-28): the analytic
+// (massively parallel) seat claim named before any
+// execution -- a MAPAPPLY/FOLDOP over a present
+// vessel records buffer/length/element/result, the
+// SPU value/address/length/result registers read as
+// seats, with execution declining by name
+// (gpgpu-kernel-execution-open). No kernel launches
+// and no new word stands: the CPU lowering is the
+// execution, so the printed values are the oracle's
+// on both direct targets, and the record stands on
+// LLVM too (seat annotation, common to all routes).
+// A Maybe/Cell buffer states no claim and records
+// nothing (gpgpu-kernel-buffer-seat-open, ledger
+// name, not per site).
+test("direct: gpgpu-kernel-seat candidate claims", (t) => {
+  const root = fileURLToPath(new URL("../../", import.meta.url));
+  const imports = new Map([["io",
+    readFileSync(join(root, "lib", "io.sn"), "utf8")]]);
+  const srcShape = (sn0: string, st: string) => {
+    const sn = "io@~\n" + sn0;
+    const interp = runStTest(sn, st, { imports });
+    const { pins } = snirPinsFromSt(interp.pins);
+    const { prog } = emitSnir(sn, new Set(pins.keys()),
+      { preevaluate: false, imports });
+    return { prog, pins };
+  };
+  const dir = mkdtempSync(join(tmpdir(), "sign-gpgpu-seat-"));
+  const runX64 = (
+    tag: string, prog: ForthProgram,
+    pins: Map<string, Pin>, want: string,
+  ): void => {
+    const x = emitX64(prog, pins);
+    const xPath = join(dir, `${tag}-x64`);
+    writeFileSync(xPath, assembleElfX64(x.text));
+    chmodSync(xPath, 0o755);
+    const run = spawnSync(xPath, [], { encoding: "utf8" });
+    assert.equal(run.status, 0, tag);
+    assert.equal(run.stdout, want, tag);
+    const qemu = ["qemu-aarch64", "qemu-aarch64-static"]
+      .find((cmd) => have(cmd));
+    if (!qemu) return;
+    const a = emitAarch64(prog, pins);
+    assert.deepEqual(a.gpgpuKernelSeat, x.gpgpuKernelSeat, tag);
+    const aPath = join(dir, `${tag}-a64`);
+    writeFileSync(aPath, assembleElfAarch64(a.text));
+    chmodSync(aPath, 0o755);
+    const aRun = spawnSync(qemu, [aPath], { encoding: "utf8" });
+    assert.equal(aRun.status, 0, tag);
+    assert.equal(aRun.stdout, want, `${tag} a64`);
+  };
+  // Fold over a counted vessel: exact length claim,
+  // present Int result, typed loop still the
+  // execution (6 on both targets).
+  const fold = srcShape("main: say ([+] [1 2 3])\n", "");
+  const fx = emitX64(fold.prog, fold.pins);
+  assert.deepEqual(fx.gpgpuKernelSeat,
+    ["capture$fold0: gpgpu-kernel-seat candidate " +
+     "(fold op 0, buffer [Int ~Int]@=3, length =3, " +
+     "element Int, result Int, execution " +
+     "gpgpu-kernel-execution-open)"]);
+  assert.deepEqual(
+    emitLlvm(fold.prog, fold.pins).gpgpuKernelSeat,
+    fx.gpgpuKernelSeat);
+  runX64("fold", fold.prog, fold.pins, "6\n6\n");
+  // Fold over a pin mouth: the length claim is the
+  // observed lower bound, not an exact lane count.
+  const pinFold = srcShape(
+    "f: xs? [+] xs\nmain: say (f [1 2 3])\n",
+    "f [1 2 3] = 6\nf [4 5] = 9\n");
+  assert.deepEqual(
+    emitX64(pinFold.prog, pinFold.pins).gpgpuKernelSeat,
+    ["capture$fold0: gpgpu-kernel-seat candidate " +
+     "(fold op 0, buffer [Int ~Int]@>=2, length >=2, " +
+     "element Int, result Int, execution " +
+     "gpgpu-kernel-execution-open)"]);
+  runX64("pin-fold", pinFold.prog, pinFold.pins, "6\n6\n");
+  // Float fold: the analytic element seat stands as
+  // a candidate where the typed loop declines by
+  // name (typed-foldop-float); result keeps its
+  // Maybe seat, the error boundary unstated.
+  const floatFold = srcShape(
+    "main: say ([+] [1.5 2.5])\n", "");
+  const ffx = emitX64(floatFold.prog, floatFold.pins);
+  assert.deepEqual(ffx.gpgpuKernelSeat,
+    ["capture$fold0: gpgpu-kernel-seat candidate " +
+     "(fold op 0, buffer [Float ~Float]@=2, length =2, " +
+     "element Float, result MaybeFloat, execution " +
+     "gpgpu-kernel-execution-open)"]);
+  assert.ok(ffx.open.some((o) =>
+    o.includes("typed-foldop-float")), ffx.open.join("; "));
+  // Map over a counted vessel: elementwise lane
+  // shape, result Cell (mapapply-result-collapse
+  // stands); execution is not asserted here, the
+  // claim record is this slice's object.
+  const map = srcShape("main: say ([+ 1,] [1 2 3])\n", "");
+  const mx = emitX64(map.prog, map.pins);
+  assert.equal(mx.gpgpuKernelSeat.length, 1);
+  assert.ok(mx.gpgpuKernelSeat[0]?.includes(
+    "gpgpu-kernel-seat candidate (map, buffer " +
+    "[Int ~Int]@=3, length =3, element Int, " +
+    "result Cell, execution " +
+    "gpgpu-kernel-execution-open)"),
+    mx.gpgpuKernelSeat.join("; "));
+  // No vessel seat, no claim: a scalar fold input
+  // records nothing.
+  const scalar: ForthProgram = {
+    defs: new Map(),
+    words: [["LIT", 7], ["FOLDOP", 0], ...maybePrint],
+  };
+  assert.deepEqual(
+    emitX64(scalar, new Map()).gpgpuKernelSeat, []);
+  if (!["qemu-aarch64", "qemu-aarch64-static"]
+      .some((cmd) => have(cmd))) {
+    t.skip("qemu-aarch64 not available; assembled only");
+  }
+});
+
 // Driver real entrance: (!_ * b) + (!_ * 4) with b read
 // from stdin length -- the !_ factor fires in f, the
 // answer is b + 4 on x64, and no distributive decline
