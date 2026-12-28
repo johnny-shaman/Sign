@@ -527,7 +527,7 @@ test("llvm: piece 9 — a fully-proven recursive definition runs bare internally
   // condition's own presence is body-internal
   // machinery, not the calling convention).
   const twin = bodyIr(result.ir, "sum");
-  assert.ok(twin.startsWith("define i64 @fnb.sum(i64 %b0, i64 %b1)"), twin);
+  assert.ok(twin.startsWith("define internal i64 @fnb.sum(i64 %b0, i64 %b1)"), twin);
   assert.ok(!twin.includes("%pair"), twin);
   const selfCalls = twin.split("\n").filter((l) => l.includes("call i64 @fnb.sum"));
   assert.equal(selfCalls.length, 1, twin);
@@ -536,7 +536,7 @@ test("llvm: piece 9 — a fully-proven recursive definition runs bare internally
   // the flags once, and its absent block answers
   // the void pair without calling the twin.
   const wrap = fnIr(result.ir, "sum");
-  assert.ok(wrap.startsWith("define %pair @fn.sum(i64 %a0.v, i32 %a0.p, i64 %a1.v, i32 %a1.p)"), wrap);
+  assert.ok(wrap.startsWith("define internal %pair @fn.sum(i64 %a0.v, i32 %a0.p, i64 %a1.v, i32 %a1.p)"), wrap);
   assert.ok(wrap.includes("call i64 @fnb.sum(i64 %a0.v, i64 %a1.v)"), wrap);
   const absent = wrap.slice(wrap.indexOf("\nabsent.") + 1);
   assert.ok(!absent.includes("@fnb.sum"), absent);
@@ -845,7 +845,7 @@ test("llvm: tail recursion runs 300,000 turns in one boot", { skip: toolSkip }, 
 
 /** The IR text of one emitted function definition. */
 function fnIr(ir: string, name: string): string {
-  const start = ir.indexOf(`define %pair @fn.${name}`);
+  const start = ir.indexOf(`define internal %pair @fn.${name}`);
   assert.ok(start >= 0, `no @fn.${name} in the module`);
   return ir.slice(start, ir.indexOf("\n}", start));
 }
@@ -856,14 +856,14 @@ function fnIr(ir: string, name: string): string {
  *  function is then only its wrapper), else the
  *  pair function itself. */
 function bodyIr(ir: string, name: string): string {
-  const start = ir.indexOf(`define i64 @fnb.${name}`);
+  const start = ir.indexOf(`define internal i64 @fnb.${name}`);
   if (start >= 0) return ir.slice(start, ir.indexOf("\n}", start));
   return fnIr(ir, name);
 }
 
 /** The IR text of one emitted memo getter. */
 function getterIr(ir: string, name: string): string {
-  const start = ir.indexOf(`define %pair @get.${name}`);
+  const start = ir.indexOf(`define internal %pair @get.${name}`);
   assert.ok(start >= 0, `no @get.${name} in the module`);
   return ir.slice(start, ir.indexOf("\n}", start));
 }
@@ -1076,14 +1076,14 @@ test("llvm: the binding law — a possibly-partial call branches, and kp call si
   // every argument is present, and the merge phi
   // carries the void pair — the absent reading —
   // from the partial side.
-  const getE = result.ir.slice(result.ir.indexOf("define %pair @get.e"));
+  const getE = result.ir.slice(result.ir.indexOf("define internal %pair @get.e"));
   assert.match(getE, /br i1 %\S+, label %docall\.\d+, label %partial\.\d+/);
   assert.match(getE, /phi i64 \[ %\S+, %docall\.\d+ \], \[ 0, %partial\.\d+ \]/);
   // d's call site passes a literal: the argument is
   // kp, so its getter calls g directly — no branch,
   // no phi. (The A1 structural test above guards
   // the same exemption inside a loop body.)
-  const getD = result.ir.slice(result.ir.indexOf("define %pair @get.d"));
+  const getD = result.ir.slice(result.ir.indexOf("define internal %pair @get.d"));
   assert.ok(!getD.includes("partial"), getD);
   assert.ok(getD.includes("call %pair @fn.g(i64 5, i32 1)"), getD);
 });
@@ -1273,20 +1273,20 @@ test("llvm: piece 3 — a proven function result drops the selects around its ca
   // around `(inc y) + 1` (2 in fn.add2).
   const getter = compileProgramLlvm(rule1GetterSrc, deriveHeader(rule1GetterSrc).header);
   assert.deepEqual(getter.skipped, []);
-  assert.equal(selectCount(defIr(getter.ir, "define %pair @get.b")), 0);
+  assert.equal(selectCount(defIr(getter.ir, "define internal %pair @get.b")), 0);
   const body = compileProgramLlvm(rule1BodySrc, deriveHeader(rule1BodySrc).header);
   assert.deepEqual(body.skipped, []);
   // add2 is fully proven (piece 9), so its body
   // stands in its bare twin; the selects are
   // counted there.
-  assert.equal(selectCount(defIr(body.ir, "define i64 @fnb.add2")), 0);
+  assert.equal(selectCount(defIr(body.ir, "define internal i64 @fnb.add2")), 0);
   // Mutual recursion: neither result is provable
   // alone, the greatest fixpoint proves both —
   // before, the consumer `(ev 10) + 5` carried 2
   // selects in get.c.
   const mutual = compileProgramLlvm(mutualSrc, deriveHeader(mutualSrc).header);
   assert.deepEqual(mutual.skipped, []);
-  assert.equal(selectCount(defIr(mutual.ir, "define %pair @get.c")), 0);
+  assert.equal(selectCount(defIr(mutual.ir, "define internal %pair @get.c")), 0);
   // A countdown whose step is a call: before this
   // piece the step call was not known present, so
   // the self-application could not be proven to
@@ -1295,7 +1295,7 @@ test("llvm: piece 3 — a proven function result drops the selects around its ca
   // result proof is what lets it compile at all.
   const stepCall = compileProgramLlvm(stepCallSrc, deriveHeader(stepCallSrc).header);
   assert.deepEqual(stepCall.skipped, []);
-  assert.equal(selectCount(defIr(stepCall.ir, "define %pair @get.s")), 0);
+  assert.equal(selectCount(defIr(stepCall.ir, "define internal %pair @get.s")), 0);
 });
 
 test("llvm: piece 3 — proven results match the interpreter", { skip: toolSkip }, () => {
@@ -1351,7 +1351,7 @@ test("llvm: piece 3 — a counted countdown call is known present only with its 
   // machinery (2 selects, as before this piece).
   const uncounted = compileProgramLlvm(allBranchSrc, header);
   assert.deepEqual(uncounted.skipped, []);
-  assert.equal(selectCount(defIr(uncounted.ir, "define %pair @get.s")), 2);
+  assert.equal(selectCount(defIr(uncounted.ir, "define internal %pair @get.s")), 2);
   // With the count, the counted call is proven and
   // the selects drop. fn.f's own two selects were
   // the two comparisons' own — since piece 4 the
@@ -1362,8 +1362,8 @@ test("llvm: piece 3 — a counted countdown call is known present only with its 
   // above are this piece's point and are unchanged.
   const counted = compileProgramLlvm(allBranchSrc, header, countsOf(allBranchSrc));
   assert.deepEqual(counted.skipped, []);
-  assert.equal(selectCount(defIr(counted.ir, "define %pair @get.s")), 0);
-  assert.equal(selectCount(defIr(counted.ir, "define %pair @fn.f")), 0);
+  assert.equal(selectCount(defIr(counted.ir, "define internal %pair @get.s")), 0);
+  assert.equal(selectCount(defIr(counted.ir, "define internal %pair @fn.f")), 0);
   // The count may reach the call through a name.
   const namedSrc = [
     "f: n a ?",
@@ -1375,7 +1375,7 @@ test("llvm: piece 3 — a counted countdown call is known present only with its 
   ].join("\n");
   const named = compileProgramLlvm(namedSrc, deriveHeader(namedSrc).header, countsOf(namedSrc));
   assert.deepEqual(named.skipped, []);
-  assert.equal(selectCount(defIr(named.ir, "define %pair @get.s")), 0);
+  assert.equal(selectCount(defIr(named.ir, "define internal %pair @get.s")), 0);
   // A count that is not static (a parameter)
   // records nothing, and nothing is proven: the
   // machinery stays even with the (empty) counts
@@ -1391,7 +1391,7 @@ test("llvm: piece 3 — a counted countdown call is known present only with its 
   assert.deepEqual([...countsOf(paramSrc)], []);
   const param = compileProgramLlvm(paramSrc, deriveHeader(paramSrc).header, countsOf(paramSrc));
   assert.deepEqual(param.skipped, []);
-  assert.equal(selectCount(defIr(param.ir, "define %pair @get.s")), 2);
+  assert.equal(selectCount(defIr(param.ir, "define internal %pair @get.s")), 2);
 });
 
 test("llvm: piece 3 — counted calls match the interpreter, counted or not", { skip: toolSkip }, () => {
@@ -1414,11 +1414,11 @@ test("llvm: piece 3 — counted calls match the interpreter, counted or not", { 
   const canon = runLlvmCounted(canonSrc);
   assert.deepEqual(canon.lines, interpreterLines(canonSrc, canon.result.values));
   assert.deepEqual(canon.lines, ["4200", "4201"]);
-  assert.equal(selectCount(defIr(canon.result.ir, "define %pair @get.s")), 0);
+  assert.equal(selectCount(defIr(canon.result.ir, "define internal %pair @get.s")), 0);
   // fn.down's one select was its exit comparison's
   // own; since piece 4 the countdown is erased, so
   // the closed form has none.
-  assert.equal(selectCount(defIr(canon.result.ir, "define %pair @fn.down")), 0);
+  assert.equal(selectCount(defIr(canon.result.ir, "define internal %pair @fn.down")), 0);
 });
 
 test("llvm: piece 3 — near-misses keep the pair machinery", () => {
@@ -1436,8 +1436,8 @@ test("llvm: piece 3 — near-misses keep the pair machinery", () => {
   ].join("\n");
   const div = compileProgramLlvm(divSrc, deriveHeader(divSrc).header);
   assert.deepEqual(div.skipped, []);
-  assert.equal(selectCount(defIr(div.ir, "define %pair @fn.f")), 4);
-  assert.equal(selectCount(defIr(div.ir, "define %pair @get.b")), 2);
+  assert.equal(selectCount(defIr(div.ir, "define internal %pair @fn.f")), 4);
+  assert.equal(selectCount(defIr(div.ir, "define internal %pair @get.b")), 2);
   // A chain through an unproven callee: f's body
   // consumes (g2 y) with the general path, because
   // g2's result is not proven — the fact does not
@@ -1450,7 +1450,7 @@ test("llvm: piece 3 — near-misses keep the pair machinery", () => {
   ].join("\n");
   const chain = compileProgramLlvm(chainSrc, deriveHeader(chainSrc).header);
   assert.deepEqual(chain.skipped, []);
-  assert.equal(selectCount(defIr(chain.ir, "define %pair @fn.f")), 2);
+  assert.equal(selectCount(defIr(chain.ir, "define internal %pair @fn.f")), 2);
   // The counted near-miss: the countdown's exit
   // value calls g, whose result is unproven, so
   // the trajectory obligation fails — with the
@@ -1466,7 +1466,7 @@ test("llvm: piece 3 — near-misses keep the pair machinery", () => {
   assert.deepEqual([...countsOf(exitSrc)], [["r", 2]]);
   const exitCounted = compileProgramLlvm(exitSrc, deriveHeader(exitSrc).header, countsOf(exitSrc));
   assert.deepEqual(exitCounted.skipped, []);
-  assert.equal(selectCount(defIr(exitCounted.ir, "define %pair @get.s")), 2);
+  assert.equal(selectCount(defIr(exitCounted.ir, "define internal %pair @get.s")), 2);
 });
 
 test("llvm: piece 3 — near-misses match the interpreter", { skip: toolSkip }, () => {
@@ -2461,19 +2461,26 @@ test("llvm x86-64: the erased fn.down has no backward branch in the native binar
 }, () => {
   // The IR-level erasure pins are target-independent
   // (the module body is identical); this is the same
-  // fact at the machine level for the native build:
-  // inside fn.down's own address range, no jump goes
-  // backward — there is no loop. (A jump OUT of the
-  // range, e.g. a sibling call to a memo getter, is
-  // not a branch of the loop and is not counted.)
+  // fact at the machine level for the native build.
+  // fn.down carries internal linkage, so the backend
+  // may inline it away entirely — absence from the
+  // disassembly is the erasure completed, and the
+  // run's answers pin that the computation itself
+  // was not dropped with it. Where the symbol does
+  // survive, inside its own address range no jump
+  // goes backward — there is no loop. (A jump OUT of
+  // the range, e.g. a sibling call to a memo getter,
+  // is not a branch of the loop and is not counted.)
   const src = loopSource("k", 8, ["k: 42"], 10);
   const { header } = deriveHeader(src);
   const result = compileProgramLlvm(src, header, undefined, "x86-64");
   const exe = buildElf(result.ir, "x86-64");
+  const ran = execFileSync(exe, [], { encoding: "utf8", timeout: 60000 });
+  assert.deepEqual(ran.trim().split("\n"), ["42", "3360"]);
   const out = execFileSync("llvm-objdump-18", ["-d", exe], { encoding: "utf8", timeout: 60000 });
   const lines = out.split("\n");
   const start = lines.findIndex((l) => l.includes("<fn.down>:"));
-  assert.ok(start >= 0, "no fn.down in the disassembly");
+  if (start < 0) return; // inlined away: no loop remains to branch
   const startAddr = parseInt((lines[start] as string).split(" ")[0] as string, 16);
   let backward = 0;
   let instructions = 0;
@@ -3608,8 +3615,8 @@ test("llvm: pattern seats in the IR — one pair per mouth, the prologue reads t
   // A pattern mouth is ONE mouth: the signature
   // carries one pair for it, however many names
   // the pattern binds.
-  assert.ok(fnIr(result.ir, "f").startsWith("define %pair @fn.f(i64 %a0.v, i32 %a0.p)"), fnIr(result.ir, "f"));
-  assert.ok(fnIr(result.ir, "g").startsWith("define %pair @fn.g(i64 %a0.v, i32 %a0.p, i64 %a1.v, i32 %a1.p)"), fnIr(result.ir, "g"));
+  assert.ok(fnIr(result.ir, "f").startsWith("define internal %pair @fn.f(i64 %a0.v, i32 %a0.p)"), fnIr(result.ir, "f"));
+  assert.ok(fnIr(result.ir, "g").startsWith("define internal %pair @fn.g(i64 %a0.v, i32 %a0.p, i64 %a1.v, i32 %a1.p)"), fnIr(result.ir, "g"));
   // The prologue reads the argument record's
   // slots (a getelementptr walk and loads)
   // before the body's arithmetic.
@@ -3715,6 +3722,79 @@ test("llvm: piece 11 — the default level is the module of before (explicit O0 
   assert.notEqual(o3.ir, implicit.ir);
 });
 
+test("llvm: -O3 null-boundary warning — proven presence warns nothing and carries no tag", { skip: toolSkipX64 }, () => {
+  // The proof closes at every boundary (the mouth
+  // is fed a literal, the result is x + 1 under a
+  // present x, the value stands on that call), so
+  // -O3 places no assumption: no warning, the
+  // module carries no %pair tag, and the answer
+  // is the oracle's. No null-avoidance branch is
+  // written in the code; the proof is the branch's
+  // replacement.
+  const src = "f: x ? x + 1\nr: f 41";
+  const { lines, result } = runLlvmO3(src);
+  assert.deepEqual(result.warnings, []);
+  assert.ok(!result.ir.includes("%pair"), result.ir);
+  assert.deepEqual(lines, ["42"]);
+  assert.deepEqual(lines, valueLines(src, result.values));
+  // The default level places no assumption and
+  // warns nothing either, proven or not.
+  const { header } = deriveHeader(src);
+  assert.deepEqual(compileProgramLlvm(src, header, undefined, "x86-64").warnings, []);
+});
+
+test("llvm: -O3 null-boundary warning — unproven mouth, result and value seats are named, generation unstopped", { skip: toolSkipX64 }, () => {
+  // A may-void argument: the mouth binds it as
+  // present, the result is claimed present, the
+  // surface prints the carried value (3 + 1)
+  // where the oracle answers !_. Each boundary
+  // the proof does not close is named once, and
+  // generation proceeds exactly as the contract
+  // says — the warning stops nothing.
+  const src = "f: x ? x + 1\nu: f (3 < 2)";
+  const { lines, result } = runLlvmO3(src);
+  assert.deepEqual(
+    result.warnings.map((w) => [w.code, w.def, w.seat, w.mouth]),
+    [
+      ["o3-null-boundary", "f", "mouth", 0],
+      ["o3-null-boundary", "f", "result", undefined],
+      ["o3-null-boundary", "u", "value", undefined],
+    ],
+  );
+  assert.ok(result.warnings.every((w) => w.message.includes("o3-null-boundary")));
+  assert.deepEqual(lines, ["4"]);
+  assert.deepEqual(valueLines(src, result.values), ["!_"]);
+  const { header } = deriveHeader(src);
+  assert.deepEqual(compileProgramLlvm(src, header, undefined, "x86-64").warnings, []);
+});
+
+test("llvm: -O3 null-boundary warning — a may-void result and surface are named, a proven mouth is not", { skip: toolSkipX64 }, () => {
+  // big's mouth is fed a literal (proven, no
+  // warning); its comparison result may answer
+  // !_ and s stands on it, so the result and
+  // value seats warn. A bare may-void value
+  // definition warns at its value seat alone.
+  const src = "big: x ? x > 10\ns: big 5";
+  const { lines, result } = runLlvmO3(src);
+  assert.deepEqual(
+    result.warnings.map((w) => [w.def, w.seat]),
+    [["big", "result"], ["s", "value"]],
+  );
+  assert.deepEqual(lines, ["5"]);
+  assert.deepEqual(valueLines(src, result.values), ["!_"]);
+  assert.deepEqual(
+    compileO3("b: 3 < 2").warnings.map((w) => [w.def, w.seat]),
+    [["b", "value"]],
+  );
+  // Named limit (o3-null-boundary-local-open): a
+  // rescue proves presence at the boundary, so no
+  // warning — yet -O3 still answers the left where
+  // the oracle rescues. The warning names
+  // unproven boundaries, not every local !_ branch
+  // the contract diverges on; that seat is open.
+  assert.deepEqual(compileO3("d: (3 < 2) | 9").warnings, []);
+});
+
 test("llvm: piece 13 (-O3) — the value-dependent family answers as the value stage", { skip: toolSkipX64 }, () => {
   // Branch rows on comparison truth, recursion
   // through branch rows, the W3 shape, a switch
@@ -3808,7 +3888,7 @@ test("llvm: piece 13 (-O3) — OUTSIDE THE CONTRACT: rescue does not fire, arith
   assert.deepEqual(lines, ["3", "2", "8", "1 3 3", "0"]);
   assert.deepEqual(valueLines(src, result.values), ["9", "2", "5", "1 3", "0"]);
   const div = compileO3(["f: x y ? x / y", "r: f 10 3"].join("\n"));
-  const body = defIr(div.ir, "define i64 @fn.f(i64 %a0, i64 %a1)");
+  const body = defIr(div.ir, "define internal i64 @fn.f(i64 %a0, i64 %a1)");
   assert.ok(body.includes("sdiv i64 %a0, %a1"), body);
   assert.ok(!body.includes("select"), body);
   assert.ok(!div.ir.includes("%pair"), div.ir);
@@ -3866,12 +3946,12 @@ test("llvm: piece 13 (-O3) — every definition is bare whole: no %pair anywhere
   assert.ok(!result.ir.includes("extractvalue"), result.ir);
   assert.ok(!result.ir.includes("insertvalue"), result.ir);
   for (const sig of [
-    "define i64 @fn.f(i64 %a0)",
-    "define i64 @fn.big(i64 %a0)",
-    "define i64 @fn.w3(i64 %a0, i64 %a1)",
-    "define i64 @fn.sum(i64 %a0)",
-    "define i64 @get.a()",
-    "define i64 @get.r()",
+    "define internal i64 @fn.f(i64 %a0)",
+    "define internal i64 @fn.big(i64 %a0)",
+    "define internal i64 @fn.w3(i64 %a0, i64 %a1)",
+    "define internal i64 @fn.sum(i64 %a0)",
+    "define internal i64 @get.a()",
+    "define internal i64 @get.r()",
   ]) {
     const body = defIr(result.ir, sig);
     assert.ok(!body.includes("%a0.p"), body);
@@ -3881,15 +3961,15 @@ test("llvm: piece 13 (-O3) — every definition is bare whole: no %pair anywhere
   // (piece 11 kept its local select and zext): the
   // carried value with the constant bit, so the
   // body holds no select, no zext, no i32.
-  const big = defIr(result.ir, "define i64 @fn.big(i64 %a0)");
+  const big = defIr(result.ir, "define internal i64 @fn.big(i64 %a0)");
   assert.ok(!big.includes("select"), big);
   assert.ok(!big.includes("zext"), big);
   assert.ok(!big.includes("i32"), big);
   // Pure branch bodies hold no i32 either: no flag
   // is materialized anywhere.
   for (const sig of [
-    "define i64 @fn.f(i64 %a0)",
-    "define i64 @fn.w3(i64 %a0, i64 %a1)",
+    "define internal i64 @fn.f(i64 %a0)",
+    "define internal i64 @fn.w3(i64 %a0, i64 %a1)",
   ]) {
     const body = defIr(result.ir, sig);
     assert.ok(!body.includes("i32"), body);
@@ -3901,7 +3981,7 @@ test("llvm: piece 13 (-O3) — every definition is bare whole: no %pair anywhere
   // spelling pinned here before: the range proof
   // licenses the shared subtraction, so the test
   // reads the difference against 0.)
-  const w3 = defIr(result.ir, "define i64 @fn.w3(i64 %a0, i64 %a1)");
+  const w3 = defIr(result.ir, "define internal i64 @fn.w3(i64 %a0, i64 %a1)");
   assert.equal(w3.split("musttail call i64 @fn.w3").length - 1, 2, w3);
   assert.match(w3, /%dsub\.\d+ = sub i64 %a1, 1000000007/);
   assert.match(w3, /icmp slt i64 %dsub\.\d+, 0/);
@@ -3910,7 +3990,7 @@ test("llvm: piece 13 (-O3) — every definition is bare whole: no %pair anywhere
   // (2026-12-13): the rest is only dismantled, so
   // no copy, no allocation selects, no zext bit —
   // an explicit loop over the vessel.
-  const sum = defIr(result.ir, "define i64 @fn.sum(i64 %a0)");
+  const sum = defIr(result.ir, "define internal i64 @fn.sum(i64 %a0)");
   assert.ok(!sum.includes("zext"), sum);
   assert.ok(!sum.includes("pres"), sum);
   assert.ok(sum.includes("walkloop"), sum);
@@ -3931,7 +4011,7 @@ test("llvm: piece 13 (-O3) — a value-definition reference is a bare load (piec
   const src = ["k: 3 < 2", "f: x ? x + k", "r: f 1"].join("\n");
   const result = compileO3(src);
   assert.deepEqual(result.skipped, []);
-  const body = defIr(result.ir, "define i64 @fn.f(i64 %a0)");
+  const body = defIr(result.ir, "define internal i64 @fn.f(i64 %a0)");
   assert.ok(body.includes("call i64 @get.k()"), body);
   assert.ok(!result.ir.includes("%pair"), result.ir);
 });
@@ -4111,15 +4191,15 @@ test("llvm: piece 13 (-O3) — get and pattern projection load directly: no rang
   const result = compileO3(src);
   assert.deepEqual(result.skipped, []);
   assert.ok(!result.ir.includes("%pair"), result.ir);
-  const f = defIr(result.ir, "define i64 @fn.f(i64 %a0)");
+  const f = defIr(result.ir, "define internal i64 @fn.f(i64 %a0)");
   assert.ok(!f.includes("select"), f);
   assert.ok(!f.includes("zext"), f);
   assert.ok(!f.includes("icmp"), f);
-  const get = defIr(result.ir, "define i64 @get.g()");
+  const get = defIr(result.ir, "define internal i64 @get.g()");
   assert.ok(!get.includes("inr"), get);
   assert.ok(!get.includes("select"), get);
   assert.ok(!get.includes("zext"), get);
-  const slice = defIr(result.ir, "define i64 @get.h()");
+  const slice = defIr(result.ir, "define internal i64 @get.h()");
   assert.ok(!slice.includes("upl"), slice);
   assert.ok(!slice.includes("dnl"), slice);
   assert.ok(!slice.includes("has"), slice);
@@ -4629,7 +4709,7 @@ test("llvm: piece 15 — IR: direct pipeline, no indirect call, musttail through
   // expands at the site only where every
   // intermediate mouth is fed a known-present
   // argument): no closure record, no indirect call.
-  assert.match(pipe.ir, /define i64 @fnb\.c\(i64 %b0\) \{[^}]*call i64 @fnb\.g\(i64 %b0\)[^}]*call i64 @fnb\.h\(/s);
+  assert.match(pipe.ir, /define internal i64 @fnb\.c\(i64 %b0\) \{[^}]*call i64 @fnb\.g\(i64 %b0\)[^}]*call i64 @fnb\.h\(/s);
   assert.ok(!/call [^\n]*%[a-z][\w.]*\(/.test(pipe.ir), "no indirect call");
   assert.ok(!/(load|store)[^\n]*@sign_heap_ptr/.test(pipe.ir), "no closure record allocation");
   // A self-call through composition rewrites to

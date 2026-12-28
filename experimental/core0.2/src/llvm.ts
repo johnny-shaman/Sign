@@ -693,6 +693,48 @@
  * out-of-range slot read) are named there, not
  * executed.
  *
+ * The -O3 null-boundary warning (2026-12-28): the
+ * assumption above is placed at definition
+ * boundaries — a mouth binds its argument as
+ * present, a call's result is claimed present at
+ * the site, a value definition's getter and the
+ * entry print the carried value — and the
+ * presence analysis already knows, per boundary,
+ * whether the proof closes there (paramKp /
+ * resultKp / valueKp over the final compiled
+ * set, the same facts generation reads). Where
+ * it does not close, -O3 generation proceeds
+ * exactly as before (the warning never stops
+ * generation and the module is byte-identical;
+ * the contract is unchanged) and the result
+ * carries one named warning per unproven
+ * boundary, code `o3-null-boundary`, seat
+ * mouth / result / value. Where the proof closes
+ * at every boundary there is no warning, and the
+ * presence tag is already gone from the module
+ * (no %pair anywhere): proven presence needs no
+ * null-avoidance branch written in the code and
+ * no tag carried for it. The default level
+ * carries no warnings — it places no assumption.
+ * Named limits of this slice: the seats are
+ * definition boundaries, so a local void source
+ * inside a body (a get out of range, a rescue, a
+ * comparison consumed as a value) is reported
+ * only through the boundary it reaches
+ * (o3-null-boundary-local-open); a pattern
+ * mouth's element coverage is not its own seat
+ * yet (o3-null-boundary-pattern-seat-open); a
+ * counted call's site proof does not silence the
+ * callee's result seat, whose generation still
+ * assumes in general; skipped definitions place
+ * no assumption and warn nothing; hidden
+ * (desugared) definitions are not boundaries the
+ * writer wrote and warn nothing. Surfacing the
+ * warning in the editor (the LSP seat warnings'
+ * road) and any stronger strength (stopping
+ * generation) are the designer's call, not this
+ * slice's.
+ *
  * Aliasing metadata (piece 14): the snapshot
  * discipline, stated to the backend. Records are
  * immutable after construction — every heap store
@@ -821,6 +863,28 @@ export interface LlvmSkippedDef {
   readonly reason: string;
 }
 
+/** One -O3 null-boundary warning: a definition
+ *  boundary where presence is not proven and the
+ *  -O3 contract's assumption is placed instead.
+ *  Generation is not stopped and the module is
+ *  unchanged; the warning names the seat so the
+ *  assumption is never silent. */
+export interface LlvmWarning {
+  readonly code: "o3-null-boundary";
+  /** The definition whose boundary it is. */
+  readonly def: string;
+  /** mouth: an argument may arrive `!_` and is
+   *  bound as present. result: the function may
+   *  answer `!_` and the call site claims it
+   *  present. value: the value definition may
+   *  answer `!_` and the surface prints its
+   *  carried value. */
+  readonly seat: "mouth" | "result" | "value";
+  /** The mouth index, for seat "mouth". */
+  readonly mouth?: number;
+  readonly message: string;
+}
+
 /** The machine the module is generated for. The
  *  module body is the same for all three; only the
  *  header's target triple / datalayout lines (and
@@ -850,6 +914,10 @@ export interface LlvmCompileResult {
    *  definitions. */
   readonly arities: Readonly<Record<string, number>>;
   readonly skipped: readonly LlvmSkippedDef[];
+  /** The -O3 null-boundary warnings (empty at the
+   *  default level, and empty under -O3 where
+   *  presence is proven at every boundary). */
+  readonly warnings: readonly LlvmWarning[];
 }
 
 const I64_MIN = -(2n ** 63n);
@@ -10561,6 +10629,46 @@ export function compileProgramLlvm(
       bare.add(d.name);
     }
   }
+  // The -O3 null-boundary warnings, judged over
+  // the same final set and facts: one per
+  // boundary where the presence proof does not
+  // close and the -O3 assumption is placed.
+  // Generation reads nothing from this list.
+  const warnings: LlvmWarning[] = [];
+  if (o3) {
+    for (const d of compiledDefs) {
+      if (d.hidden) continue;
+      if (d.fn) {
+        const flags = presence.paramKp.get(d.name) ?? d.mouths.map(() => false);
+        d.mouths.forEach((m, i) => {
+          if (flags[i] === true) return;
+          const seat = m.kind === "name" ? `mouth ${i} (${m.name})` : `mouth ${i} (pattern)`;
+          warnings.push({
+            code: "o3-null-boundary",
+            def: d.name,
+            seat: "mouth",
+            mouth: i,
+            message: `${d.name}: o3-null-boundary ${seat} may arrive !_ and is bound as present under -O3 (presence not proven)`,
+          });
+        });
+        if (!presence.resultKp.has(d.name)) {
+          warnings.push({
+            code: "o3-null-boundary",
+            def: d.name,
+            seat: "result",
+            message: `${d.name}: o3-null-boundary result may answer !_ and is claimed present under -O3 (presence not proven)`,
+          });
+        }
+      } else if (!presence.valueKp.has(d.name)) {
+        warnings.push({
+          code: "o3-null-boundary",
+          def: d.name,
+          seat: "value",
+          message: `${d.name}: o3-null-boundary value may answer !_ and its carried value is printed under -O3 (presence not proven)`,
+        });
+      }
+    }
+  }
   // Range claims (piece 16), judged over the same
   // final set and facts generation reads.
   const ranges = analyzeRanges(compiledDefs, presence);
@@ -11084,5 +11192,6 @@ export function compileProgramLlvm(
     skipped: defs
       .filter((d) => d.reason !== undefined && !d.hidden)
       .map((d) => ({ name: d.name, reason: d.reason as string })),
+    warnings,
   };
 }
