@@ -750,7 +750,16 @@ export interface EmitResult {
  *  through emit_cell, and FORCE, the input half,
  *  through force_cell with the stdin region machinery
  *  (the GET/PGET place seat reads the same machinery):
- *  58 of 58 words. */
+ *  58 of 58 words. RISC-V landed its first bundle
+ *  2026-12-28 (snir-riscv64-first-bundle, the selfhost
+ *  axis at minimum steps: the same inline stack words,
+ *  typed Int arithmetic/comparison and control words
+ *  AArch64's first bundle carried, 27 of 58 words;
+ *  DIV/MOD/NEG/XORVAL typed-only there, their Cell
+ *  fallback is the arith bundle, still named-open).
+ *  The 31 Cell-helper words stay named-open on RISC-V,
+ *  bundle by bundle in the same dependency order, and
+ *  their refusal names the relation that closes them. */
 export type SnirLoweringRoute = "inline" | "typed" |
   "typed-or-cell" | "typed-or-cell-control" | "cell" |
   "control" | "named-open";
@@ -773,9 +782,9 @@ export interface SnirLowering {
 const lower = (
   x64: SnirLoweringRoute, llvm: SnirLoweringRoute,
   aarch64: SnirLoweringRoute = "named-open",
+  riscv64: SnirLoweringRoute = "named-open",
 ): SnirLowering => ({
-  x64, llvm, aarch64,
-  riscv64: "named-open", wasm: "named-open",
+  x64, llvm, aarch64, riscv64, wasm: "named-open",
 });
 /** Named refusal for a direct target the driver cannot
  *  emit end to end yet, or null when it lowers today.
@@ -785,9 +794,16 @@ const lower = (
  *  (58/58 words; the typed words' Cell/Float seats stay
  *  named-open inside the stream) plus direct ELF
  *  assembly (elf-aarch64.ts), so the driver emits the
- *  needed AArch64 binary and nothing else. */
+ *  needed AArch64 binary and nothing else. RISC-V
+ *  lowers its first bundle end to end since
+ *  2026-12-28: emitRiscv64 (27/58 words; the 31
+ *  Cell-helper words and the typed words' Cell/Float
+ *  seats refuse by name inside the stream, exit 97 if
+ *  reached, the open ledger stating them) plus direct
+ *  ELF assembly (elf-riscv64.ts, RV64IM, no C/F/D). */
 export function snirDirectTargetOpen(target: string): string | null {
-  if (target === "x64" || target === "aarch64") return null;
+  if (target === "x64" || target === "aarch64" ||
+      target === "riscv64") return null;
   if ((SNIR_TARGET_ORDER as string[]).includes(target)) {
     return `no SNIR direct emitter for ${target} yet ` +
       `(named-open, order ${SNIR_TARGET_ORDER.join(" -> ")})`;
@@ -817,7 +833,7 @@ const cellRange = lower("cell", "cell", "cell");
 // so the row is typed-or-cell on all three -- unlike
 // typedBoth, whose AArch64 Cell seat refuses.
 const typedArith = lower("typed-or-cell", "typed-or-cell",
-  "typed-or-cell");
+  "typed-or-cell", "typed");
 // The fn bundle landed after arith, same day: closure
 // construction and application, map/fold/pf kernels,
 // row stepping/finishing and the comma product through
@@ -842,9 +858,11 @@ const cellIo = lower("cell", "cell", "cell");
 // to Int/MaybeInt seats on both direct targets (inline
 // tag check plus survival select; LLVM keeps arith_cell,
 // maybe-int-arith-llvm); Cell/Float seats refuse as before.
-const inlineX64 = lower("inline", "cell", "inline");
-const typedBoth = lower("typed-or-cell", "typed-or-cell", "typed");
-const controlBoth = lower("control", "control", "control");
+const inlineX64 = lower("inline", "cell", "inline", "inline");
+const typedBoth = lower("typed-or-cell", "typed-or-cell", "typed",
+  "typed");
+const controlBoth = lower("control", "control", "control",
+  "control");
 export const SNIR_LOWERING: Record<string, SnirLowering> = {
   LIT: inlineX64, FLIT: inlineX64, CLIT: inlineX64,
   PLACE: inlineX64, VOID: inlineX64, NIL: cellArena,
@@ -862,7 +880,7 @@ export const SNIR_LOWERING: Record<string, SnirLowering> = {
   REST: cellRange, MAT: cellRange,
   JMP: controlBoth, EMIT: cellIo,
   JZ: lower("typed-or-cell-control", "control",
-    "typed-or-cell-control"),
+    "typed-or-cell-control", "typed-or-cell-control"),
   CALL: controlBoth, CLOSURE: cellFn, APPLY: cellFn,
   MAPAPPLY: cellFn, ADDR: cellFn, FORCE: cellIo,
   SITE: cellFn, ISFN: cellFn, CHECKFN: cellFn,
@@ -16547,6 +16565,435 @@ export function emitAarch64(
   );
   const c = counts([main, ...defs.values(),
     ...[...guardClones.values()].map((g) => g.present)]);
+  return {
+    text: lines.join("\n") + "\n", open, ...c,
+    selfTailJmp, typedFoldop, maybeIntArith,
+    typedDivmodNegXorval, distributiveFactor,
+    overflowWidthSeat, gpgpuKernelSeat, inferredEntry,
+    entryGuardClone, lengthSeat, pinLengthSeat, nameSeatClaim,
+    seatClaimTransport, productClaim, consClaim, escapeClaim,
+    presentNarrowing, cellJoinGuard,
+  };
+}
+
+// ----------------------------------------------------------------
+// RISC-V direct emission, first bundle (2026-12-28,
+// snir-riscv64-first-bundle). Shinichi: RISC-V on the
+// selfhost axis, landing at minimum steps. The same
+// first bundle AArch64 landed 2026-12-26, word for
+// word: the inline stack words, the typed Int
+// arithmetic/comparison words (MaybeInt survival and
+// known-!_ seats inline, the x64/AArch64 reading), and
+// control -- 27 of the 58 SNIR words. The 31
+// Cell-helper words refuse by name, each naming the
+// mutual relation (helper, discriminator, bundle)
+// that closes it, in the dependency order the bundles
+// landed on AArch64: arena, seq, range, arith, fn,
+// io. DIV/MOD/NEG/XORVAL are typed-only here (their
+// Cell fallback is the arith bundle); ADD..DEQ
+// Cell/Float seats refuse as on AArch64. A refusal is
+// an open-ledger line plus exit 97 if reached, never
+// a silent wrong answer and never x64 bytes.
+//
+// Seat effects are the SNIR_WORDS rows, shared with
+// every target; only the lowering is new. Cell =
+// payload+tag, 16 bytes, s0 = vsp, s1 = call depth
+// (past 100000 exits 99), t6 reserved as the far-jump
+// scratch (elf-riscv64.ts `j`), ra saved per
+// definition. ISA seat: RV64I + M, no C (fixed
+// 4-byte words -- the width seat's fixed length), no
+// F/D. Linux user ABI: HALT/refusal/depth exit via
+// ecall 93, code in a0, as x64/AArch64. The
+// bare-metal tree route (src/riscv.ts) and real
+// hardware stay named opens beside this bundle; the
+// entry-guard-clone present/clone split is
+// entry-guard-clone-riscv64 named-open (the clone's
+// Cell arithmetic rides the arith bundle), so a
+// guarded definition emits its Cell-entry stream and
+// its Cell seats refuse by name.
+export function emitRiscv64(
+  prog: ForthProgram,
+  pins: Map<string, Pin>,
+): EmitResult {
+  const { main, defs, open, typedFoldop, maybeIntArith,
+    typedDivmodNegXorval, distributiveFactor,
+    overflowWidthSeat, gpgpuKernelSeat,
+    inferredEntry, entryGuardClone, guardClones,
+    lengthSeat, pinLengthSeat,
+    nameSeatClaim, seatClaimTransport, productClaim,
+    consClaim, escapeClaim, presentNarrowing, cellJoinGuard } =
+    annotateProgram(prog, pins, true);
+  let uid = 0;
+  const lines: string[] = [
+    "// SNIR -> RISC-V 64 direct (no LLVM), first bundle.",
+    "// Cell = payload+tag, s0 = vsp, s1 = call depth",
+    "// (past 100000 exits 99). RV64IM, no C/F/D.",
+    "\t.option norvc",
+    "\t.text",
+    "\t.globl _start",
+    "_start:",
+    "\tla s0, vstack_top",
+    "\tli s1, 0",
+  ];
+  const vstackCheck = (u: number): string[] => [
+    "\tla t0, vstack_guard",
+    `\tbgeu s0, t0, .Lvok${u}`,
+    "\tj depth_overflow",
+    `.Lvok${u}:`,
+  ];
+  const refuse = (op: string, why: string): void => {
+    open.push(`riscv64: ${op} ${why} named-open`);
+    lines.push(`\t// ${op} ${why}: named refusal at runtime`,
+      "\tli a0, 97", "\tli a7, 93", "\tecall");
+  };
+  const selfTailJmp: string[] = [];
+  const emitStream = (
+    stream: Annotated[], prefix: string, isDef: boolean,
+    selfName?: string,
+  ): void => {
+    stream.forEach(({ word, mode, kind, maybe, voidSeats }, i) => {
+      const [op, arg] = word;
+      lines.push(`${prefix}_${i}:`);
+      const u = uid++;
+      const pushLit = (value: bigint, tag: number): void => {
+        lines.push("\taddi s0, s0, -16",
+          `\tli t0, ${value}`, `\tli t1, ${tag}`,
+          "\tsd t0, 0(s0)", "\tsd t1, 8(s0)");
+      };
+      if (op === "LIT") pushLit(BigInt(arg as number), 1);
+      else if (op === "PLACE") pushLit(BigInt(arg as number), 10);
+      else if (op === "CLIT") pushLit(BigInt(arg as number), 5);
+      else if (op === "FLIT") {
+        const buf = new DataView(new ArrayBuffer(8));
+        buf.setFloat64(0, arg as number, true);
+        pushLit(buf.getBigInt64(0, true), 3);
+      } else if (op === "VOID") pushLit(0n, 0);
+      else if (op === "DUP") {
+        lines.push("\tld t0, 0(s0)", "\tld t1, 8(s0)",
+          "\taddi s0, s0, -16",
+          "\tsd t0, 0(s0)", "\tsd t1, 8(s0)");
+      } else if (op === "SWAP") {
+        lines.push("\tld t0, 0(s0)", "\tld t1, 8(s0)",
+          "\tld t2, 16(s0)", "\tld t3, 24(s0)",
+          "\tsd t2, 0(s0)", "\tsd t3, 8(s0)",
+          "\tsd t0, 16(s0)", "\tsd t1, 24(s0)");
+      } else if (op === "DROP") {
+        lines.push("\taddi s0, s0, 16");
+      } else if (op === "PICK") {
+        const off = (arg as number) * 16;
+        if (off <= 2040) {
+          lines.push(`\tld t0, ${off}(s0)`,
+            `\tld t1, ${off + 8}(s0)`);
+        } else {
+          lines.push(`\tli t2, ${off}`, "\tadd t2, s0, t2",
+            "\tld t0, 0(t2)", "\tld t1, 8(t2)");
+        }
+        lines.push("\taddi s0, s0, -16",
+          "\tsd t0, 0(s0)", "\tsd t1, 8(s0)");
+      } else if (op === "SLIDE") {
+        const bytes = (arg as number) * 16;
+        lines.push("\tld t0, 0(s0)", "\tld t1, 8(s0)");
+        if (bytes <= 2047) lines.push(`\taddi s0, s0, ${bytes}`);
+        else lines.push(`\tli t2, ${bytes}`, "\tadd s0, s0, t2");
+        lines.push("\tsd t0, 0(s0)", "\tsd t1, 8(s0)");
+      } else if (op === "PRESENT") {
+        lines.push("\tld t1, 8(s0)", "\tsnez t0, t1",
+          "\tli t1, 1", "\tsd t0, 0(s0)", "\tsd t1, 8(s0)");
+      } else if (op === "DIV" || op === "MOD" ||
+                 op === "NEG" || op === "XORVAL") {
+        if (mode !== "typed") {
+          // Cell fallback is the arith bundle, named-open
+          // on RISC-V (typed-only in the first bundle).
+          const r = SNIR_CELL_RELATION[op];
+          refuse(op, `Cell seat (relation ${r?.helper} ` +
+            `${r?.arg}, ${r?.bundle} bundle)`);
+        } else if (voidSeats && op !== "XORVAL") {
+          // Known !_ side, the x64/AArch64 reading.
+          if (op === "NEG") {
+            lines.push("\tsd zero, 0(s0)", "\tsd zero, 8(s0)");
+          } else if (voidSeats === "ab") {
+            lines.push("\taddi s0, s0, 16",
+              "\tsd zero, 0(s0)", "\tsd zero, 8(s0)");
+          } else if (voidSeats === "a") {
+            lines.push("\tld t0, 0(s0)", "\tld t1, 8(s0)",
+              "\taddi s0, s0, 16",
+              "\tsd t0, 0(s0)", "\tsd t1, 8(s0)");
+          } else {
+            lines.push("\taddi s0, s0, 16");
+          }
+        } else if (op === "DIV" || op === "MOD") {
+          // Typed DIV/MOD, the AArch64 reading: survival
+          // select, divisor-zero and INT_MIN/-1 checks
+          // standing (DIV !_ / MOD 0) -- RV64M div/rem
+          // are defined at those points (-1 / dividend /
+          // INT_MIN / 0) but the seat semantics are not
+          // the hardware's, so the checks stand.
+          lines.push("\tld t0, 16(s0)", "\tld t1, 0(s0)");
+          if (maybe === "a" || maybe === "ab") {
+            lines.push("\tld t2, 24(s0)",
+              `\tbeq t2, zero, .LmaybeA${u}`);
+          }
+          if (maybe === "b" || maybe === "ab") {
+            lines.push("\tld t2, 8(s0)",
+              `\tbeq t2, zero, .LmaybeB${u}`);
+          }
+          lines.push(`\tbeq t1, zero, .Ldivvoid${u}`,
+            "\tli t2, -1", `\tbne t1, t2, .Ldodiv${u}`,
+            "\tli t2, 1", "\tslli t2, t2, 63",
+            `\tbne t0, t2, .Ldodiv${u}`);
+          if (op === "MOD") {
+            lines.push("\tli t0, 0", `\tj .Ldivpresent${u}`);
+          } else {
+            lines.push(`\tj .Ldivvoid${u}`);
+          }
+          lines.push(`.Ldodiv${u}:`,
+            op === "MOD" ? "\trem t0, t0, t1" : "\tdiv t0, t0, t1",
+            `.Ldivpresent${u}:`,
+            "\taddi s0, s0, 16", "\tli t1, 1",
+            "\tsd t0, 0(s0)", "\tsd t1, 8(s0)",
+            `\tj .Ldone${u}`,
+            `.Ldivvoid${u}:`,
+            "\taddi s0, s0, 16",
+            "\tsd zero, 0(s0)", "\tsd zero, 8(s0)");
+          if (maybe) lines.push(`\tj .Ldone${u}`);
+          if (maybe === "a" || maybe === "ab") {
+            lines.push(`.LmaybeA${u}:`,
+              "\tld t2, 8(s0)", "\taddi s0, s0, 16",
+              "\tsd t1, 0(s0)", "\tsd t2, 8(s0)");
+            if (maybe === "ab") lines.push(`\tj .Ldone${u}`);
+          }
+          if (maybe === "b" || maybe === "ab") {
+            lines.push(`.LmaybeB${u}:`,
+              "\taddi s0, s0, 16", "\tli t1, 1",
+              "\tsd t0, 0(s0)", "\tsd t1, 8(s0)");
+          }
+          lines.push(`.Ldone${u}:`);
+        } else if (op === "NEG") {
+          lines.push("\tld t0, 0(s0)");
+          if (maybe) {
+            lines.push("\tld t1, 8(s0)",
+              `\tbeq t1, zero, .Lnegvoid${u}`,
+              "\tneg t0, t0", "\tli t1, 1",
+              "\tsd t0, 0(s0)", "\tsd t1, 8(s0)",
+              `\tj .Ldone${u}`,
+              `.Lnegvoid${u}:`,
+              "\tsd zero, 0(s0)", "\tsd zero, 8(s0)",
+              `.Ldone${u}:`);
+          } else {
+            lines.push("\tneg t0, t0", "\tli t1, 1",
+              "\tsd t0, 0(s0)", "\tsd t1, 8(s0)");
+          }
+        } else if (voidSeats === "ab" ||
+                   !maybe && !voidSeats) {
+          lines.push("\taddi s0, s0, 16",
+            "\tsd zero, 0(s0)", "\tsd zero, 8(s0)");
+        } else if (voidSeats === "a") {
+          lines.push("\tld t0, 0(s0)", "\tld t1, 8(s0)",
+            "\taddi s0, s0, 16",
+            "\tsd t0, 0(s0)", "\tsd t1, 8(s0)");
+        } else if (voidSeats === "b") {
+          lines.push("\tld t0, 16(s0)", "\tld t1, 24(s0)",
+            "\taddi s0, s0, 16",
+            "\tsd t0, 0(s0)", "\tsd t1, 8(s0)");
+        } else {
+          // MaybeInt XORVAL: exactly one present side
+          // stands, both present or both !_ is !_.
+          lines.push("\tld t0, 0(s0)", "\tld t1, 8(s0)",
+            "\tld t2, 16(s0)", "\tld t3, 24(s0)",
+            "\taddi s0, s0, 16",
+            `\tbeq t3, zero, .Lxorr${u}`,
+            `\tbeq t1, zero, .Lxorl${u}`,
+            "\tsd zero, 0(s0)", "\tsd zero, 8(s0)",
+            `\tj .Ldone${u}`,
+            `.Lxorr${u}:`,
+            `\tbeq t1, zero, .Lxorvoid${u}`,
+            "\tsd t0, 0(s0)", "\tsd t1, 8(s0)",
+            `\tj .Ldone${u}`,
+            `.Lxorl${u}:`,
+            "\tsd t2, 0(s0)", "\tsd t3, 8(s0)",
+            `\tj .Ldone${u}`,
+            `.Lxorvoid${u}:`,
+            "\tsd zero, 0(s0)", "\tsd zero, 8(s0)",
+            `.Ldone${u}:`);
+        }
+      } else if (["ADD", "SUB", "MUL", "LT", "LE", "EQ", "DEQ"]
+        .includes(op)) {
+        const compare = ["LT", "LE", "EQ", "DEQ"].includes(op);
+        const compute = (): void => {
+          // t0 = left, t1 = right -> t0, wrapping i64
+          // (the fixed-64 seat; wide-exact intermediates
+          // ride the low bits, as x64/AArch64).
+          if (op === "ADD") lines.push("\tadd t0, t0, t1");
+          else if (op === "SUB") lines.push("\tsub t0, t0, t1");
+          else if (op === "MUL") lines.push("\tmul t0, t0, t1");
+          else if (op === "LT") lines.push("\tslt t0, t0, t1");
+          else if (op === "LE") {
+            lines.push("\tslt t0, t1, t0", "\txori t0, t0, 1");
+          } else {
+            lines.push("\tsub t0, t0, t1", "\tseqz t0, t0");
+          }
+        };
+        if (mode === "typed" && voidSeats) {
+          if (compare || voidSeats === "ab") {
+            lines.push("\taddi s0, s0, 16",
+              "\tsd zero, 0(s0)", "\tsd zero, 8(s0)");
+          } else if (voidSeats === "a") {
+            lines.push("\tld t0, 0(s0)", "\tld t1, 8(s0)",
+              "\taddi s0, s0, 16",
+              "\tsd t0, 0(s0)", "\tsd t1, 8(s0)");
+          } else {
+            lines.push("\taddi s0, s0, 16");
+          }
+        } else if (mode === "typed" && kind === "int" && maybe) {
+          lines.push("\tld t0, 16(s0)", "\tld t1, 0(s0)");
+          if (maybe !== "b") {
+            lines.push("\tld t2, 24(s0)",
+              `\tbeq t2, zero, .LmaybeA${u}`);
+          }
+          if (maybe !== "a") {
+            lines.push("\tld t2, 8(s0)",
+              `\tbeq t2, zero, .LmaybeB${u}`);
+          }
+          compute();
+          lines.push("\taddi s0, s0, 16", "\tli t1, 1",
+            "\tsd t0, 0(s0)", "\tsd t1, 8(s0)",
+            `\tj .Ldone${u}`);
+          if (maybe !== "b") {
+            lines.push(`.LmaybeA${u}:`);
+            if (compare) {
+              lines.push("\taddi s0, s0, 16",
+                "\tsd zero, 0(s0)", "\tsd zero, 8(s0)");
+            } else {
+              lines.push("\tld t2, 8(s0)",
+                "\taddi s0, s0, 16",
+                "\tsd t1, 0(s0)", "\tsd t2, 8(s0)");
+            }
+            if (maybe === "ab") lines.push(`\tj .Ldone${u}`);
+          }
+          if (maybe !== "a") {
+            lines.push(`.LmaybeB${u}:`, "\taddi s0, s0, 16");
+            if (compare) {
+              lines.push("\tsd zero, 0(s0)", "\tsd zero, 8(s0)");
+            } else {
+              lines.push("\tli t1, 1",
+                "\tsd t0, 0(s0)", "\tsd t1, 8(s0)");
+            }
+          }
+          lines.push(`.Ldone${u}:`);
+        } else if (mode === "typed" && kind === "int") {
+          lines.push("\tld t0, 16(s0)", "\tld t1, 0(s0)");
+          compute();
+          lines.push("\taddi s0, s0, 16", "\tli t1, 1",
+            "\tsd t0, 0(s0)", "\tsd t1, 8(s0)");
+        } else {
+          refuse(op, mode === "typed" ? "Float seat" : "Cell seat");
+        }
+      } else if (op === "JMP") {
+        if ((arg as number) <= i) lines.push(...vstackCheck(u));
+        lines.push(`\tj ${prefix}_${arg as number}`);
+      } else if (op === "JZ") {
+        if ((arg as number) <= i) lines.push(...vstackCheck(u));
+        if (mode === "typed" && !maybe) {
+          lines.push("\tld t0, 0(s0)", "\taddi s0, s0, 16",
+            `\tbne t0, zero, .Ljzskip${u}`,
+            `\tj ${prefix}_${arg as number}`,
+            `.Ljzskip${u}:`);
+        } else {
+          // Cell / MaybeInt seat, as x64/AArch64: jump
+          // only on an Int zero; !_ falls through.
+          lines.push("\tld t0, 0(s0)", "\tld t1, 8(s0)",
+            "\taddi s0, s0, 16", "\tli t2, 1",
+            `\tbne t1, t2, .Ljzskip${u}`,
+            `\tbne t0, zero, .Ljzskip${u}`,
+            `\tj ${prefix}_${arg as number}`,
+            `.Ljzskip${u}:`);
+        }
+      } else if (op === "CALL") {
+        const tailArity = isDef && selfName !== undefined &&
+          arg === selfName
+          ? selfTailJmpArity(prog, selfName, stream, i)
+          : undefined;
+        if (tailArity !== undefined) {
+          // snir-self-tail-jmp, the x64/AArch64 reading.
+          selfTailJmp.push(selfName as string);
+          lines.push(`\t// snir-self-tail-jmp ${selfName}`);
+          for (let j = 0; j < tailArity; j++) {
+            const src = (tailArity - 1 - j) * 16;
+            const dst = (2 * tailArity - 1 - j) * 16;
+            if (dst + 8 <= 2040) {
+              lines.push(`\tld t0, ${src}(s0)`,
+                `\tld t1, ${src + 8}(s0)`,
+                `\tsd t0, ${dst}(s0)`,
+                `\tsd t1, ${dst + 8}(s0)`);
+            } else {
+              lines.push(`\tli t2, ${src}`, "\tadd t2, s0, t2",
+                "\tld t0, 0(t2)", "\tld t1, 8(t2)",
+                `\tli t2, ${dst}`, "\tadd t2, s0, t2",
+                "\tsd t0, 0(t2)", "\tsd t1, 8(t2)");
+            }
+          }
+          const bytes = tailArity * 16;
+          if (bytes <= 2047) lines.push(`\taddi s0, s0, ${bytes}`);
+          else lines.push(`\tli t2, ${bytes}`, "\tadd s0, s0, t2");
+          lines.push(...vstackCheck(u), `\tj ${prefix}_0`);
+        } else {
+          lines.push(`\tcall ${defLabel(arg as string)}`);
+        }
+      } else if (op === "RET") {
+        if (isDef) {
+          lines.push("\taddi s1, s1, -1",
+            "\tld ra, 0(sp)", "\taddi sp, sp, 16");
+        }
+        lines.push("\tret");
+      } else if (op === "HALT") {
+        lines.push("\tli a0, 0", "\tld t1, 8(s0)",
+          "\tli t2, 1", `\tbne t1, t2, .Ldone${u}`,
+          "\tld a0, 0(s0)", `.Ldone${u}:`,
+          "\tli a7, 93", "\tecall");
+      } else {
+        // The 31 Cell-helper words (and any unknown
+        // word): the refusal names the mutual relation
+        // that closes the seat -- the shared Cell
+        // helper and the bundle whose bodies land it
+        // on RISC-V, in AArch64's dependency order.
+        const r = SNIR_CELL_RELATION[op];
+        refuse(op, r
+          ? `word (relation ${r.helper} ${r.arg}, ` +
+            `${r.bundle} bundle)`
+          : "word");
+      }
+    });
+  };
+  emitStream(main, "main", false);
+  for (const [name, stream] of defs) {
+    lines.push(`${defLabel(name)}:`,
+      "\taddi sp, sp, -16", "\tsd ra, 0(sp)",
+      "\taddi s1, s1, 1");
+    const u = uid++;
+    lines.push("\tli t0, 100000",
+      `\tbge t0, s1, .Ldok${u}`,
+      "\tj depth_overflow",
+      `.Ldok${u}:`,
+      ...vstackCheck(u));
+    if (guardClones.has(name)) {
+      open.push(`riscv64: entry-guard-clone ${name} ` +
+        "named-open (entry-guard-clone-riscv64; the " +
+        "clone Cell arithmetic rides the arith bundle)");
+    }
+    emitStream(stream, defLabel(name), true, name);
+  }
+  lines.push(
+    "depth_overflow:",
+    "\tli a0, 99", "\tli a7, 93", "\tecall",
+    "\t.bss",
+    "\t.align 4",
+    "vstack:",
+    "\t.skip 1048576",
+    "vstack_guard:",
+    "\t.skip 32505856",
+    "vstack_top:",
+  );
+  const c = counts([main, ...defs.values()]);
   return {
     text: lines.join("\n") + "\n", open, ...c,
     selfTailJmp, typedFoldop, maybeIntArith,

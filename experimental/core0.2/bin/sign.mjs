@@ -23,7 +23,7 @@
 // never fed to the worker as a type header; asserted pins
 // ride option.ms types.library.
 //   sign --llvm input.sn [-o out.ll] [--target x64|...]
-//   sign --direct input.sn [-o out] [--target x64|aarch64] [--llvm] [--st file.st]
+//   sign --direct input.sn [-o out] [--target x64|aarch64|riscv64] [--llvm] [--st file.st]
 //        [--pkgs dir] [--quiet]
 //   sign --version | --help
 //
@@ -87,7 +87,7 @@ const USAGE = `sign — Sign compiler driver (native worker, host ${HOST})
 usage: sign input.sn [-o out] [--target wasm|x64|aarch64|riscv64]
              [--st file.st] [--pkgs dir] [--split | --cut] [--quiet]
        sign --llvm input.sn [-o out.ll] [--target x64|aarch64|riscv64]
-       sign --direct input.sn [-o out] [--target x64|aarch64] [--llvm] [--st file.st]
+       sign --direct input.sn [-o out] [--target x64|aarch64|riscv64] [--llvm] [--st file.st]
              [--pkgs dir] [--quiet]
        sign --version | --help`;
 
@@ -115,12 +115,13 @@ async function compileDirect({ input, out, stPath, pkgsDir, llvm, quiet, meta, t
       `(searched the input folder, the --pkgs folder, and ` +
       `lib/ for operators/io/fs; no fallback taken)`);
   }
-  let emitSnir, snirPinsFromSt, emitX64, emitAarch64, emitLlvm, snirDirectTargetOpen, assembleElfX64, assembleElfAarch64, runStTest;
+  let emitSnir, snirPinsFromSt, emitX64, emitAarch64, emitRiscv64, emitLlvm, snirDirectTargetOpen, assembleElfX64, assembleElfAarch64, assembleElfRiscv64, runStTest;
   try {
     ({ emitSnir, snirPinsFromSt } = await import("../dist/src/snir-emit.js"));
-    ({ emitX64, emitAarch64, emitLlvm, snirDirectTargetOpen } = await import("../dist/src/codegen-direct.js"));
+    ({ emitX64, emitAarch64, emitRiscv64, emitLlvm, snirDirectTargetOpen } = await import("../dist/src/codegen-direct.js"));
     ({ assembleElfX64 } = await import("../dist/src/elf-x64.js"));
     ({ assembleElfAarch64 } = await import("../dist/src/elf-aarch64.js"));
+    ({ assembleElfRiscv64 } = await import("../dist/src/elf-riscv64.js"));
     ({ runStTest } = await import("../dist/src/sttest.js"));
   } catch (e) {
     throw new Error(
@@ -176,6 +177,13 @@ async function compileDirect({ input, out, stPath, pkgsDir, llvm, quiet, meta, t
     const gen = emitAarch64(emitted.prog, pins);
     ledger.push(...gen.open);
     bytes = Buffer.from(assembleElfAarch64(gen.text));
+  } else if (target === "riscv64") {
+    // First bundle (27/58 words): Cell-helper words and
+    // Cell/Float seats stand in the ledger by name and
+    // exit 97 if reached; nothing reroutes to x64.
+    const gen = emitRiscv64(emitted.prog, pins);
+    ledger.push(...gen.open);
+    bytes = Buffer.from(assembleElfRiscv64(gen.text));
   } else {
     const gen = emitX64(emitted.prog, pins);
     ledger.push(...gen.open);
@@ -244,7 +252,8 @@ async function main(argv) {
     console.error(`sign: unknown target ${target} (wasm|x64|aarch64|riscv64)`); process.exit(2);
   }
   if (direct) {
-    // The SNIR direct route lowers x64 and aarch64 end to
+    // The SNIR direct route lowers x64, aarch64 and
+    // riscv64 (first bundle) end to
     // end (direct ELF assemblers, no toolchain); other
     // targets are a named refusal, not a silent reroute
     // to the worker path.
@@ -253,7 +262,7 @@ async function main(argv) {
       process.exit(2);
     }
     // An explicit target the lowering table still names
-    // open (riscv64/wasm) is a named refusal; no target
+    // open (wasm) is a named refusal; no target
     // given means the x64 reference route. Explicit wasm
     // must not silently produce x64 ELF bytes.
     // A target declared in option.ms stands where the CLI
@@ -268,7 +277,8 @@ async function main(argv) {
           await import("../dist/src/codegen-direct.js"));
       } catch { /* dist missing: compileDirect names it */ }
       const why = open ? open(target) :
-        (target === "x64" || target === "aarch64" ? null :
+        (target === "x64" || target === "aarch64" ||
+         target === "riscv64" ? null :
         `no SNIR direct emitter for ${target} yet (named-open)`);
       if (why) {
         console.error(`sign: --direct target refused (named limit: ${why})`);

@@ -32,6 +32,7 @@ never a generated type header; pins ride option.ms types.library.
 bin/sign input.sn --target x64|aarch64|riscv64 [-o out.ll]
 bin/sign --llvm input.sn [-o out.ll]
 node bin/sign.mjs --direct input.sn [-o out] [--llvm]
+     [--target x64|aarch64|riscv64]
      [--st file.st] [--pkgs dir] [--quiet]
 bin/sign --version
 ```
@@ -43,14 +44,16 @@ shared host shape — same folder first, then `--pkgs`,
 then `lib/` for the standard external libraries
 (`bin/libresolve.mjs`, the same resolution the language
 server uses) — pins are collected from the sibling `.st`
-propositions, and the output is a direct x64 ELF
-executable, or LLVM IR text with `--llvm`. This is the
+propositions, and the output is a direct ELF
+executable (x64, AArch64, or RISC-V first bundle --
+27/58 SNIR words, the Cell bundles named-open in the
+ledger), or LLVM IR text with `--llvm`. This is the
 route the stdin place (`8x10000000`) and the `io.sn`
 ask/say faces run native on: pre-evaluation declines by
 name on the address literal, and open seats are named on
 stderr. An unresolved package or an unknown name is a
 loud refusal with no output; there is no fallback.
-Named limits: x64 only, `dist/` must be built
+Named limits: `dist/` must be built
 (`npm run build`), no device is bound at compile time
 for `.st` propositions (stdin belongs to the running
 program), and the shipped `bin/sign` worker route does

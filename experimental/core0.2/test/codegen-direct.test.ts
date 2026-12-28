@@ -9,7 +9,8 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 
 import {
-  emitAarch64, emitLlvm, emitX64, SNIR_CELL_RELATION,
+  emitAarch64, emitLlvm, emitRiscv64, emitX64,
+  SNIR_CELL_RELATION,
   SNIR_LOWERING,
   SNIR_TARGET_ORDER, snirDirectTargetOpen, type Pin,
 } from "../src/codegen-direct.js";
@@ -17,6 +18,7 @@ import {
   SNIR_WORD_NAMES, type ForthProgram, type Word,
 } from "../src/snir.js";
 import { assembleElfAarch64 } from "../src/elf-aarch64.js";
+import { assembleElfRiscv64 } from "../src/elf-riscv64.js";
 import { assembleElfX64 } from "../src/elf-x64.js";
 import { emitSnir, snirPinsFromSt } from "../src/snir-emit.js";
 import { runStTest } from "../src/sttest.js";
@@ -191,7 +193,9 @@ test("codegen-direct: lowering table covers the whole word set", () => {
   assert.deepEqual(SNIR_LOWERING['DIV'], {
     x64: "typed-or-cell", llvm: "typed-or-cell",
     aarch64: "typed-or-cell",
-    riscv64: "named-open", wasm: "named-open",
+    // RISC-V first bundle: typed-only, the Cell
+    // fallback is the arith bundle, named-open there.
+    riscv64: "typed", wasm: "named-open",
   });
   assert.deepEqual(SNIR_LOWERING['MOD'], SNIR_LOWERING['DIV']);
   assert.deepEqual(SNIR_LOWERING['NEG'], SNIR_LOWERING['DIV']);
@@ -200,7 +204,7 @@ test("codegen-direct: lowering table covers the whole word set", () => {
   // path only; its Cell seat stays named-open there.
   assert.deepEqual(SNIR_LOWERING['ADD'], {
     x64: "typed-or-cell", llvm: "typed-or-cell",
-    aarch64: "typed", riscv64: "named-open",
+    aarch64: "typed", riscv64: "typed",
     wasm: "named-open",
   });
   // Target order and named absence: x64 is the reference
@@ -208,9 +212,11 @@ test("codegen-direct: lowering table covers the whole word set", () => {
   // plus the arena, seq, range, arith and fn Cell
   // bundles and the io bundle (58/58, no named-open
   // word; the typed words' Cell/Float seats stay
-  // named-open),
-  // RISC-V/WASM are named-open on every word, never a
-  // silent x64 fallback.
+  // named-open), RISC-V lowers its first bundle
+  // (27/58: inline 11, typed 11, control 4, JZ
+  // typed-or-cell-control; the 31 Cell-helper words
+  // named-open bundle by bundle), WASM is named-open
+  // on every word, never a silent x64 fallback.
   assert.deepEqual(SNIR_TARGET_ORDER,
     ["x64", "aarch64", "riscv64", "wasm"]);
   assert.equal(Object.values(SNIR_LOWERING)
@@ -218,12 +224,15 @@ test("codegen-direct: lowering table covers the whole word set", () => {
   assert.equal(Object.values(SNIR_LOWERING)
     .filter((r) => r.aarch64 !== "named-open").length, 58);
   assert.equal(snirDirectTargetOpen("aarch64"), null);
-  for (const t of ["riscv64", "wasm"] as const) {
-    assert.equal(Object.values(SNIR_LOWERING)
-      .filter((r) => r[t] === "named-open").length, 58, t);
-    assert.match(snirDirectTargetOpen(t) ?? "",
-      new RegExp(`no SNIR direct emitter for ${t}`));
-  }
+  assert.equal(Object.values(SNIR_LOWERING)
+    .filter((r) => r.riscv64 === "named-open").length, 31);
+  assert.equal(Object.values(SNIR_LOWERING)
+    .filter((r) => r.riscv64 !== "named-open").length, 27);
+  assert.equal(snirDirectTargetOpen("riscv64"), null);
+  assert.equal(Object.values(SNIR_LOWERING)
+    .filter((r) => r.wasm === "named-open").length, 58);
+  assert.match(snirDirectTargetOpen("wasm") ?? "",
+    /no SNIR direct emitter for wasm/);
   assert.equal(Object.values(SNIR_LOWERING)
     .filter((r) => r.x64 !== "named-open").length, 58);
   assert.equal(snirDirectTargetOpen("x64"), null);
@@ -249,7 +258,8 @@ test("codegen-direct: lowering table covers the whole word set", () => {
     const p: ForthProgram = {
       defs, words: [operand(op), ["LIT", 0], ["HALT"]],
     };
-    for (const emit of [emitX64, emitLlvm, emitAarch64]) {
+    for (const emit of [emitX64, emitLlvm, emitAarch64,
+                        emitRiscv64]) {
       const r = emit(p, new Map());
       assert.ok(!r.open.some((o) => o.includes("unknown word")),
         `${op}: ${r.open.join("; ")}`);
@@ -333,6 +343,78 @@ test("codegen-direct: lowering table covers the whole word set", () => {
     .some((o) => o.includes("unknown word NOPE")));
   assert.ok(emitAarch64(bad, new Map()).open
     .some((o) => o.includes("unknown word NOPE")));
+  assert.ok(emitRiscv64(bad, new Map()).open
+    .some((o) => o.includes("unknown word NOPE")));
+});
+
+test("codegen-direct: riscv64 first bundle assembles, refuses Cell words by name", (t) => {
+  // snir-riscv64-first-bundle: the inline / typed /
+  // control words (27/58) lower with no refusal; the
+  // Cell-helper words refuse naming the relation and
+  // bundle that closes them. Direct ELF assembly
+  // (elf-riscv64.ts, RV64IM) is the driver route;
+  // outside its subset it refuses by name.
+  const fib10: ForthProgram = {
+    defs: fibProg.defs,
+    words: [["LIT", 10], ["CALL", "fib"], ["HALT"]],
+  };
+  const v = emitRiscv64(fib10, fibPins);
+  assert.deepEqual(v.open, []);
+  const survival: ForthProgram = {
+    defs: new Map(),
+    words: [["LIT", 7], ["VOID"], ["ADD"], ["HALT"]],
+  };
+  assert.deepEqual(emitRiscv64(survival, new Map()).open, []);
+  // Typed DIV/MOD checks stand (RV64M div/rem are
+  // defined at zero / INT_MIN/-1, the seat is not).
+  const divmod: ForthProgram = {
+    defs: new Map(),
+    words: [["LIT", -7], ["LIT", 2], ["MOD"], ["HALT"]],
+  };
+  assert.deepEqual(emitRiscv64(divmod, new Map()).open, []);
+  for (const [words, pat] of [
+    [[["LIT", 1], ["LIST", 1], ["HALT"]],
+     /riscv64: LIST word \(relation list_new .*arena bundle\)/],
+    [[["NIL"], ["HEAD"], ["HALT"]],
+     /riscv64: HEAD word \(relation head_cell none, seq bundle\)/],
+    [[["LIT", 1], ["EMIT"], ["HALT"]],
+     /riscv64: EMIT word \(relation emit_cell none, io bundle\)/],
+    [[["LIT", 1], ["FOLDOP", 0], ["HALT"]],
+     /riscv64: FOLDOP word \(relation foldop_cell .*fn bundle\)/],
+  ] as [Word[], RegExp][]) {
+    const r = emitRiscv64({ defs: new Map(), words }, new Map());
+    assert.ok(r.open.some((o) => pat.test(o)),
+      `${pat}: ${r.open.join("; ")}`);
+    assembleElfRiscv64(r.text); // refusal path assembles
+  }
+  assert.throws(
+    () => assembleElfRiscv64(
+      ".text\n.globl _start\n_start:\n\tfadd.d f0, f1, f2\n"),
+    /unsupported instruction fadd\.d/);
+  const dir = mkdtempSync(join(tmpdir(), "sign-riscv64-"));
+  const build = (p: ForthProgram, pn: Map<string, Pin>,
+                 tag: string) => {
+    const xPath = join(dir, tag);
+    const elf = assembleElfRiscv64(emitRiscv64(p, pn).text);
+    // ELF64, RISC-V (0xf3), entry past the header page.
+    assert.equal(elf[18]! | (elf[19]! << 8), 0xf3);
+    writeFileSync(xPath, elf);
+    chmodSync(xPath, 0o755);
+    return xPath;
+  };
+  const fibBin = build(fib10, fibPins, "fib10");
+  const survBin = build(survival, new Map(), "survival");
+  if (!have("qemu-riscv64")) {
+    t.skip("qemu-riscv64 is not installed; assembly only, " +
+      "execution unconfirmed (skip is not a pass)");
+    return;
+  }
+  // fib(10) = 55 and 7 + !_ = 7 through HALT's exit code,
+  // the x64 oracle's answers.
+  assert.equal(spawnSync("qemu-riscv64", [fibBin],
+    { encoding: "utf8" }).status, 55);
+  assert.equal(spawnSync("qemu-riscv64", [survBin],
+    { encoding: "utf8" }).status, 7);
 });
 
 test("codegen-direct: aarch64 first bundle runs fib, refuses Cell seat by name", (t) => {
