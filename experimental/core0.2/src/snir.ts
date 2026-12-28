@@ -421,11 +421,14 @@ function emptyValue(v: Value): Value {
   return 0;
 }
 
-/** Boundary norm ||x|| (2026-12-25, Lambek Boundary.lean):
- *  the descriptor [length, forward, backward, present].
+/** Boundary norm ||x|| (2026-12-25, Lambek Boundary.lean;
+ *  surface ruling 2026-12-26, leak fix 2026-12-28): the
+ *  internal descriptor [length, forward, backward,
+ *  present] stays VM-internal (seat annotation); the
+ *  surface answer is the length alone, an Int.
  *  !_ is absent -- the surface is !_ itself, length
- *  contribution 0; an empty vessel is present at length 0,
- *  continuous both ways; a scalar is one present seat.
+ *  contribution 0; an empty vessel is present at length 0;
+ *  a scalar is one present seat.
  *  A function/address cell has no proved descriptor:
  *  the interpreter refuses it by name, so this stream
  *  refuses by name too and the compiled routes exit 99
@@ -433,7 +436,7 @@ function emptyValue(v: Value): Value {
  *  (boundary-fn-addr-path-divergence, Lambek 2026-12-25;
  *  outside the result-preservation proof, never Certified). */
 function boundaryValue(v: Value): Value {
-  const descriptor = (length: number): Value => [length, 1, 1, 1];
+  const descriptor = (length: number): Value => length;
   if (v === "void") return "void";
   if (Array.isArray(v)) return descriptor(v.length);
   if (isStr(v)) return descriptor([...v.text].length);
@@ -746,8 +749,9 @@ export function lispSize(node: unknown): number {
 //     an open mouth on top receives the term, !_ drops, a
 //     sequence term spreads into a bare row unless bracketed
 //   ROWFINISH <vessel>  collapse a row accumulator
-//   BOUNDARY (x)  ||x|| boundary descriptor vessel
-//     [length forward backward present]; !_ -> !_
+//   BOUNDARY (x)  ||x|| surface length Int (the internal
+//     descriptor [length forward backward present] rides
+//     the seat annotation, never the surface); !_ -> !_
 //   XORVAL (l r)  the ; edge: exactly one side a value
 //   PRODUCT <n>  the comma product (V4/R61): !_ factors
 //     drop, one standing factor stands, whole-function
@@ -1316,7 +1320,7 @@ const EFFECTS: Record<string, { in: Seat[]; out: Seat[] }> = {
   HEAD: { in: ["[Int ~Int]"], out: ["Int"] },
   TAIL: { in: ["[Int ~Int]"], out: ["[Int ~Int]"] },
   EMPTY: { in: ["[Int ~Int]"], out: ["Int"] },
-  // Descriptor vessel or !_ for an absent x: the union
+  // Length Int or !_ for an absent x: the union
   // rides as Cell in the pin check.
   BOUNDARY: { in: ["Cell"], out: ["Cell"] },
   ADD: { in: ["Int", "Int"], out: ["Int"] },

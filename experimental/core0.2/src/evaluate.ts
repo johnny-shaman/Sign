@@ -1753,22 +1753,25 @@ class Evaluator {
     }
     if (tree.marks.length === 1 && tree.marks[0] === "||") {
       // Boundary norm (2026-12-25, Lambek Boundary.lean
-      // 3085f72/e32244b): ||x|| is the boundary descriptor
-      // [length, forward-continuity, backward-continuity,
+      // 3085f72/e32244b; surface ruling 2026-12-26, leak
+      // fix 2026-12-28): the internal boundary descriptor
+      // is [length, forward-continuity, backward-continuity,
       // result-present] -- the SPU length/result registers
-      // as one vessel. The proof forces: ||!_|| is absent,
-      // its surface !_ (length contribution 0, the adjacency
-      // identity); ||[]|| is present, length 0, continuous
-      // both ways; ||0|| is present, one seat; adjacency
-      // adds lengths and ORs result-present (the inside
-      // coproduct already concatenates, !_ terms drop).
-      // Only the proved range is implemented; a function /
-      // address inside is named not-yet, not guessed.
-      const descriptor = (length: number): Value => ({
-        type: "seq",
-        vessel: true,
-        items: [length, 1, 1, 1].map((n) => ({ type: "int", value: BigInt(n) }) as Value),
-      });
+      // as one VM-internal cell -- but the surface answer
+      // is the length alone, an Int. The descriptor's
+      // other fields are not surface-readable
+      // (boundary-descriptor-surface-leak, closed here:
+      // ||[1 2]|| ' 3 is !_ and [+] ||[1 2]|| is 2, never
+      // the descriptor vessel). The proof forces: ||!_||
+      // is absent, its surface !_ (length contribution 0,
+      // the adjacency identity); ||[]|| is present, length
+      // 0; ||0|| is present, one seat; adjacency adds
+      // lengths (the inside coproduct already
+      // concatenates, !_ terms drop). Only the proved
+      // range is implemented; a function / address inside
+      // is named not-yet, not guessed.
+      const descriptor = (length: number): Value =>
+        ({ type: "int", value: BigInt(length) });
       // `[]` inside the norm is the empty vessel, not the
       // identity function it is at an ordinary seat.
       if (tree.core.type === "literal" && tree.core.text === "[]") {

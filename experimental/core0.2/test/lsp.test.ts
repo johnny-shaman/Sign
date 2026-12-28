@@ -42,7 +42,7 @@ test("lsp hover shows the derived type and the seat context", () => {
   assert.match(seatHoverFor("f: [x ~xs]? xs", 0, 8)!, /seat: restPositive/);
   assert.match(seatHoverFor("f: [~xs]? xs", 0, 5)!, /rest position 0/);
   assert.match(seatHoverFor("main: [5]", 0, 7)!, /seat: grouping/);
-  assert.match(seatHoverFor("main: ||[1 2]||", 0, 8)!, /boundary descriptor.*length, forward-continuity, backward-continuity, result-present/);
+  assert.match(seatHoverFor("main: ||[1 2]||", 0, 8)!, /boundary norm.*length alone.*VM-internal, not surface-readable/);
   assert.match(seatHoverFor("main: + 2  * 4  5", 0, 10)!, /blank2.*looser coproduct tier/);
 });
 

@@ -38,7 +38,8 @@
  * in the coproduct flow but keep their vessel at an
  * element/factor seat, blank2 is a looser coproduct
  * tier whose width formatting must not collapse, and
- * the boundary descriptor ||x|| refuses fn/delay-
+ * the boundary norm ||x|| (surface length alone; the
+ * descriptor is VM-internal) refuses fn/delay-
  * address by name and stands only for a complete
  * range within cap — are surfaced where they are
  * written: a parenthesised construct holding a vessel
@@ -46,7 +47,7 @@
  * element, the three explicit seats), a blank2 gap
  * hints its tier, hover names the seat context
  * (flow / factor / element / restPositive / grouping /
- * boundary descriptor), and ||fn|| / ||$addr|| /
+ * boundary norm), and ||fn|| / ||$addr|| /
  * over-cap ||range|| diagnose by name. Seat scans are
  * textual per row line (the reader's tree carries no
  * columns); strings are masked, comment lines are not
@@ -278,10 +279,10 @@ function boundarySpans(masked: string): { start: number; end: number; inner: str
 /** ||fn|| / ||$addr|| named refusal and ||range|| cap
  *  note. A place literal (`||0x1000||`) stands as one
  *  present seat and is not refused; the refusal is the
- *  function / delay-address descriptor, which would
+ *  function / delay-address norm, which would
  *  collapse to the absent surface !_ and break result-
  *  register preservation (boundary-fn-addr-path-
- *  divergence, outside Certified). A range descriptor
+ *  divergence, outside Certified). A range norm
  *  stands only complete within cap 100000; past it the
  *  surface is !_ (boundary-range-cap, the cap's nature
  *  still a ruling). */
@@ -303,9 +304,9 @@ function boundaryHits(
         severity: 2,
         source: "sign",
         code: "boundary-fn-addr",
-        message: "boundary descriptor: ||fn|| / ||$addr|| is refused by name "
+        message: "boundary norm: ||fn|| / ||$addr|| is refused by name "
           + "(boundary-fn-addr-path-divergence; a present function/address must not collapse "
-          + "to the absent descriptor ||!_||, so it stands outside Certified).",
+          + "to the absent ||!_||, so it stands outside Certified).",
       });
       continue;
     }
@@ -318,8 +319,8 @@ function boundaryHits(
           severity: 2,
           source: "sign",
           code: "boundary-range-cap",
-          message: `boundary descriptor: ||range|| stands only complete within cap 100000 terms; `
-            + `this range has ${count}, so the descriptor is absent (surface !_) `
+          message: `boundary norm: ||range|| stands only complete within cap 100000 terms; `
+            + `this range has ${count}, so the norm is absent (surface !_) `
             + "(boundary-range-cap).",
         });
       }
@@ -331,8 +332,8 @@ function boundaryHits(
         severity: 3,
         source: "sign",
         code: "boundary-range-cap",
-        message: "boundary descriptor: ||range|| stands only complete within cap 100000 terms; "
-          + "past the cap the descriptor is absent (surface !_) (boundary-range-cap).",
+        message: "boundary norm: ||range|| stands only complete within cap 100000 terms; "
+          + "past the cap the norm is absent (surface !_) (boundary-range-cap).",
       });
     }
   }
@@ -511,7 +512,7 @@ export function completionsFor(source: string, imports?: ImportSources): { label
  *  restPositive (a pattern rest past position 0, a
  *  vessel even at length 0/1; position 0 is the whole),
  *  grouping (a lone bracket/paren around one item), and
- *  the boundary descriptor seats. A blank2 gap names
+ *  the boundary norm seat. A blank2 gap names
  *  its tier. The definition name itself has no seat. */
 export function seatHoverFor(source: string, line: number, character: number): string | null {
   const text = source.split("\n")[line] ?? "";
@@ -526,8 +527,9 @@ export function seatHoverFor(source: string, line: number, character: number): s
   if (def && character <= def[0].length) return null;
   for (const span of boundarySpans(masked)) {
     if (character >= span.start && character < span.end) {
-      return "seat: boundary descriptor ||x|| = [length, forward-continuity, "
-        + "backward-continuity, result-present] (the SPU length/result registers); "
+      return "seat: boundary norm ||x|| answers the length alone (Int); "
+        + "the descriptor [length, forward-continuity, backward-continuity, "
+        + "result-present] is VM-internal, not surface-readable; "
         + "||!_|| is absent, ||[]|| present at length 0, ||0|| one present seat.";
     }
   }

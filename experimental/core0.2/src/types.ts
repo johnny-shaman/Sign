@@ -1343,6 +1343,13 @@ function markedType(marks: readonly string[], core: Tree, env: Env, pt: Pointed 
     return t.kind === "A" ? A : UNK;
   }
   if (head === "!") return A;
+  if (head === "||") {
+    // Boundary norm: the surface answer is the length
+    // alone (Int; !_ where x is absent, as arithmetic's
+    // !_ side rides its Int type). The internal
+    // descriptor is not a surface type.
+    return INT;
+  }
   return typeOf(core, env, pt);
 }
 

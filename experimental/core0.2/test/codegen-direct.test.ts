@@ -428,11 +428,11 @@ test("codegen-direct: aarch64 first bundle runs fib, refuses Cell seat by name",
     ["empty-scalar", [lit(42), ["EMPTY"], ["HALT"]], 0],
     ["empty-void", [["VOID"], ["EMPTY"], ["HALT"]], 0],
     ["boundary-list", [...list(10, 20, 30),
-      ["BOUNDARY"], ["HEAD"], ["HALT"]], 3],
+      ["BOUNDARY"], ["HALT"]], 3],
     ["boundary-struct", [...struct([1, 11], [2, 42]),
-      ["BOUNDARY"], ["HEAD"], ["HALT"]], 2],
-    ["boundary-scalar", [lit(42), ["BOUNDARY"], ["HEAD"], ["HALT"]], 1],
-    ["boundary-empty", [["NIL"], ["BOUNDARY"], ["HEAD"], ["HALT"]], 0],
+      ["BOUNDARY"], ["HALT"]], 2],
+    ["boundary-scalar", [lit(42), ["BOUNDARY"], ["HALT"]], 1],
+    ["boundary-empty", [["NIL"], ["BOUNDARY"], ["HALT"]], 0],
     ["boundary-void", [["VOID"], ["BOUNDARY"],
       ["PRESENT"], ["HALT"]], 0],
     ["getfield", [...struct([1, 11], [2, 42]),
@@ -476,7 +476,7 @@ test("codegen-direct: aarch64 first bundle runs fib, refuses Cell seat by name",
     ["range-empty", [...rng(5, 1), ["EMPTY"], ["HALT"]], 0],
     ["range-desc-head", [...rng(5, 1), ["HEAD"], ["HALT"]], 5],
     ["range-boundary", [...rng(1, 5),
-      ["BOUNDARY"], ["HEAD"], ["HALT"]], 5],
+      ["BOUNDARY"], ["HALT"]], 5],
     ["range-pget", [...rng(10, 10, 1), lit(50), ["RANGE", 0],
       ["PGET", 2 << 20], ["HALT"]], 30],
     ["range-get", [...rng(1, 5), lit(2), ["GET"], ["HALT"]], 3],
@@ -3501,8 +3501,9 @@ test("direct: snir-entry-seat-inference through the --direct driver", (t) => {
 // @>=2 lower bound, Maybe forms), ROWFINISH settles its
 // collapse by that length (0 -> !_, 1 -> the element,
 // 2+ -> the vessel; keep flag keeps the vessel at 1),
-// BOUNDARY answers the length-4 descriptor vessel so
-// the surface length ||x|| ' 0 reads Int/MaybeInt, and
+// BOUNDARY answers the surface length Int alone
+// (Int/MaybeInt seat; the internal descriptor rides
+// the seat annotation), and
 // HEAD/PGET/TAIL/REST/FOLDOP drop the present check
 // exactly where the lower bound carries it. No new
 // word, no pin vocabulary: a length seat stands under
@@ -3594,7 +3595,7 @@ test("direct: snir-rowfinish-length-seat fires, values agree", (t) => {
   }
   // Hand shapes: HEAD/PGET present element at the lower
   // bound (no maybe site stands), TAIL length transfer,
-  // BOUNDARY descriptor head, ROWFINISH keep/single/
+  // BOUNDARY surface length, ROWFINISH keep/single/
   // empty collapse, FOLDOP over a counted row.
   const hand: [string, Word[], string][] = [
     ["list-head", [maybeLit(10), maybeLit(20), ["LIST", 2],
@@ -3605,10 +3606,10 @@ test("direct: snir-rowfinish-length-seat fires, values agree", (t) => {
     ["list-tail-head", [maybeLit(10), maybeLit(20),
       maybeLit(30), ["LIST", 3], ["TAIL"], ["HEAD"],
       maybeLit(1), ["ADD"], ...maybePrint], "21\n"],
-    ["boundary-head", [maybeLit(10), maybeLit(20),
-      ["LIST", 2], ["BOUNDARY"], ["HEAD"], maybeLit(10),
+    ["boundary-length", [maybeLit(10), maybeLit(20),
+      ["LIST", 2], ["BOUNDARY"], maybeLit(10),
       ["ADD"], ...maybePrint], "12\n"],
-    ["boundary-nil-head", [["NIL"], ["BOUNDARY"], ["HEAD"],
+    ["boundary-nil", [["NIL"], ["BOUNDARY"],
       maybeLit(10), ["ADD"], ...maybePrint], "10\n"],
     ["rowfinish-keep", [["NIL"], maybeLit(42),
       ["ROWSTEP", 1], ["ROWFINISH", 2], ["HEAD"],
@@ -3718,7 +3719,7 @@ test("direct: snir-rowfinish-length-seat declines stay named", () => {
     }
   }
   // The Fn boundary refusal itself stands at runtime:
-  // exit 99, never a descriptor answer.
+  // exit 99, never a length answer.
   const fnProg: ForthProgram = {
     defs: new Map([["f", [["RET"]]]]),
     fns: new Map([["f",

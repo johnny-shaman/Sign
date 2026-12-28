@@ -130,7 +130,7 @@ test("snir: canonical word set names every word; unknown refuses", () => {
   assert.deepEqual(SNIR_WORDS['BOUNDARY'],
     { operand: "none", effect: "1 -> 1" });
   assert.deepEqual(SNIR_WORDS['CALL'], { operand: "name", effect: "pin" });
-  // BOUNDARY has a pin effect row: descriptor-or-absent
+  // BOUNDARY has a pin effect row: length-or-absent
   // rides as Cell, never a misnamed unpinned CALL.
   const boundary = checkForthPins(
     [["VOID"], ["BOUNDARY"], ["HALT"]] as Word[], new Map());

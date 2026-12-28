@@ -1906,24 +1906,33 @@ test("a bracket row that fed a call answers whole, not as a written vessel", () 
   assert.deepEqual(lineValues(src), ["7"]);
 });
 
-test("boundary norm ||x||: descriptor, ||!_|| absent, adjacency identity", () => {
-  // Lambek Boundary.lean (2026-12-25): ||x|| is
-  // [length, forward, backward, present]. ||!_|| is absent
-  // (surface !_), ||[]|| present at length 0 continuous
-  // both ways, ||0|| one present seat, adjacency adds
+test("boundary norm ||x||: surface length alone, ||!_|| absent, adjacency identity", () => {
+  // Lambek Boundary.lean (2026-12-25); surface ruling
+  // 2026-12-26, leak fix 2026-12-28: the internal
+  // descriptor [length, forward, backward, present] is
+  // VM-internal; the surface answer is the length alone.
+  // ||!_|| is absent (surface !_), ||[]|| present at
+  // length 0, ||0|| one present seat, adjacency adds
   // lengths with !_ contributing 0.
   assert.deepEqual(lineValues("||!_||"), ["!_"]);
-  assert.deepEqual(lineValues("||[]||"), ["0 1 1 1"]);
-  assert.deepEqual(lineValues("||0||"), ["1 1 1 1"]);
-  assert.deepEqual(lineValues("||[1 2]||"), ["2 1 1 1"]);
-  assert.deepEqual(lineValues("||[1 2] [3 4]||"), ["4 1 1 1"]);
-  assert.deepEqual(lineValues("||[1 2] !_||"), ["2 1 1 1"]);
-  assert.deepEqual(lineValues("||!_ [1 2]||"), ["2 1 1 1"]);
-  assert.deepEqual(lineValues("||`ab` `cd`||"), ["4 1 1 1"]);
+  assert.deepEqual(lineValues("||[]||"), ["0"]);
+  assert.deepEqual(lineValues("||0||"), ["1"]);
+  assert.deepEqual(lineValues("||[1 2]||"), ["2"]);
+  assert.deepEqual(lineValues("||[1 2] [3 4]||"), ["4"]);
+  assert.deepEqual(lineValues("||[1 2] !_||"), ["2"]);
+  assert.deepEqual(lineValues("||!_ [1 2]||"), ["2"]);
+  assert.deepEqual(lineValues("||`ab` `cd`||"), ["4"]);
+  // The descriptor's other fields are not surface-
+  // readable: no ' 3 present field, no fold over the
+  // descriptor vessel (boundary-descriptor-surface-leak).
+  assert.deepEqual(lineValues("||[1 2]|| ' 3"), ["!_"]);
+  assert.deepEqual(lineValues("[+] ||[1 2]||"), ["2"]);
+  // Length comparison stands on the surface Int.
+  assert.deepEqual(lineValues("||1 2 3|| = ||4 5 6||"), ["3"]);
   // An empty rest is a present empty vessel inside the norm.
   assert.deepEqual(
     lineValues("f : [x ~xs] ? ||xs||\nf [1]\nf [1 2 3]"),
-    ["0 1 1 1", "2 1 1 1"],
+    ["0", "2"],
   );
   // The spaced / tight bit_or reading is untouched.
   assert.deepEqual(lineValues("1 || 2"), ["3"]);

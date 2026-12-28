@@ -111,7 +111,9 @@ const codeIdOf = (
 // ROWFINISH reads the length to settle its collapse
 // (0 -> !_, 1 -> the element, 2+ -> the vessel; the
 // keep flag keeps the vessel at 1), BOUNDARY answers
-// the length-4 descriptor vessel, and HEAD/PGET/TAIL/
+// the surface length Int alone (its internal descriptor
+// [length, forward, backward, present] rides this seat
+// annotation, never a surface vessel), and HEAD/PGET/TAIL/
 // REST/FOLDOP drop the present check exactly where
 // the lower bound carries it.
 export type VesselBase = "[Int ~Int]" | "[Float ~Float]" |
@@ -458,10 +460,11 @@ export interface EmitResult {
   entryGuardClone: string[];
   /** snir-rowfinish-length-seat firing record (区切り4c):
    *  streams (in definition order, then main) whose
-   *  ROWFINISH collapse or BOUNDARY descriptor result
+   *  ROWFINISH collapse or BOUNDARY length result
    *  seat closed by the counted length seat -- the
    *  vessel result, the single element, the known !_,
-   *  or the length-4 descriptor -- one entry per site.
+   *  or the surface length Int (the internal descriptor
+   *  read at its length field) -- one entry per site.
    *  A collapse the length cannot settle (lower bound
    *  1, element/vessel union) declines by name in open
    *  (rowfinish-collapse-union) and records nothing.
@@ -2049,13 +2052,10 @@ const freshWiring = (): SeatWiring => ({
 // the length register's claim read off the vessel
 // seat -- exact where counted, a lower bound where
 // the pin/row counted one, runtime-read where the
-// plain vessel seat states none (BOUNDARY's length
-// field is the runtime reading; the descriptor
-// itself is still the surface value today --
-// boundary-descriptor-surface-leak against the
-// 2026-12-26 ruling that the surface answer is the
-// length alone and the descriptor a VM-internal
-// cell -- so this claim reads the seat, never the
+// plain vessel seat states none (BOUNDARY's surface
+// answer is that length field alone, the internal
+// descriptor a VM-internal cell per the 2026-12-26
+// ruling; this claim reads the seat, never the
 // descriptor's other fields).
 const kernelLengthClaim = (v: VesselSeat): string =>
   v.exact !== undefined ? `=${v.exact}`
@@ -2804,20 +2804,19 @@ function annotate(
       else { open.push(`${where}: EMPTY of ${s}`); mode = "cell"; }
       stack.push("Int");
     } else if (op === "BOUNDARY") {
-      // ||x|| descriptor (区切り4c): [length 1 1 1], a
-      // length-4 Int vessel, or !_ where x is absent --
-      // so the surface length ||x|| ' 0 reads Int at a
-      // present seat and MaybeInt at a Maybe seat,
-      // through HEAD/PGET's length reading. A Range
-      // counts under the materialization cap and a
-      // cut count answers !_, so its descriptor is
-      // Maybe; a Cell seat is descriptor-or-!_ the
-      // same way, the Fn/Addr cell never reaching
-      // downstream (boundary_cell refuses it by name,
-      // exit 99, as the interpreter does). A known
-      // Fn/Addr seat claims no descriptor seat: the
-      // refusal stands named in open and the result
-      // rides as Cell.
+      // ||x|| surface length (区切り4c seat, surface
+      // ruling 2026-12-26, leak fix 2026-12-28): the
+      // internal descriptor [length 1 1 1] rides this
+      // annotation (lengthSeat records the site); the
+      // surface answer is the length field alone, Int
+      // at a present seat and MaybeInt where absence
+      // stands -- a Maybe seat, a Range whose cut count
+      // answers !_, a Cell seat (length-or-!_ the same
+      // way, the Fn/Addr cell never reaching downstream:
+      // boundary_cell refuses it by name, exit 99, as
+      // the interpreter does). A known Fn/Addr seat
+      // claims no length seat: the refusal stands named
+      // in open and the result rides as Cell.
       const s = pop(); const b = baseSeat(s);
       mode = "cell";
       if (s === "Void") stack.push("Void");
@@ -2826,11 +2825,12 @@ function annotate(
           `${where}: BOUNDARY boundary-fn-addr-path-` +
           `divergence (${s}), named refusal stands`);
         stack.push("Cell");
-      } else if (isMaybe(s) || b === "Range" || s === "Cell") {
-        stack.push(vesselSeat("[Int ~Int]", 4, 4, true));
+      } else if (isMaybe(s) || b === "Range" ||
+                 s === "Cell" || s === "Bottom") {
+        stack.push("MaybeInt");
         wiring.lengthSeat.push(where);
       } else {
-        stack.push(vesselSeat("[Int ~Int]", 4, 4));
+        stack.push("Int");
         wiring.lengthSeat.push(where);
       }
     } else if (["ADD", "SUB", "MUL", "DIV", "MOD", "LT", "LE", "EQ", "DEQ"].includes(op)) {
@@ -7513,13 +7513,15 @@ empty_cell:
 	movq %rcx, (%rbx)
 	movq $1, 8(%rbx)
 	ret
-# boundary_cell: top cell in place -> ||x|| descriptor
-# [length forward backward present] as a list vessel.
+# boundary_cell: top cell in place -> ||x|| surface
+# length Int alone. The internal descriptor [length
+# forward backward present] is VM-internal (the seat
+# annotation); only its length field materializes.
 # !_ (tag 0) stays !_ -- absent, length contribution 0.
 # A vessel (2/4/6/11) reads its length word, a range (7)
 # counts under the materialization cap (cut -> !_), a
 # scalar/place (1/3/5/10) is one present seat. A
-# function/address (8/9) has no proved descriptor: the
+# function/address (8/9) has no proved norm: the
 # interpreter refuses it by name, so the compiled route
 # refuses too (exit 99) -- answering !_ would break
 # result preservation (Lambek 2026-12-25 15:30).
@@ -7565,19 +7567,8 @@ boundary_cell:
 .Lboundary_one:
 	movq $1, %r12
 .Lboundary_make:
-	movl $80, %edi
-	call alloc
-	movq $4, (%rax)
-	movq %r12, 16(%rax)
-	movq $1, 24(%rax)
-	movq $1, 32(%rax)
-	movq $1, 40(%rax)
-	movq $1, 48(%rax)
-	movq $1, 56(%rax)
-	movq $1, 64(%rax)
-	movq $1, 72(%rax)
-	movq %rax, (%rbx)
-	movq $2, 8(%rbx)
+	movq %r12, (%rbx)
+	movq $1, 8(%rbx)
 .Lboundary_ret:
 	popq %r12
 	ret
@@ -13599,11 +13590,11 @@ export function emitAarch64(
       "\tstp x9, x10, [x19]",
       "\tret",
       "// boundary_cell: top cell in place -> ||x||",
-      "// descriptor [length forward backward present]",
-      "// as a list vessel. !_ stays !_ (absent); a vessel",
-      "// reads its length word; a scalar/place is one",
-      "// present seat; a function/address has no proved",
-      "// descriptor and refuses (exit 99), as x64.",
+      "// surface length Int alone (the internal",
+      "// descriptor rides the seat annotation). !_",
+      "// stays !_ (absent); a vessel reads its length",
+      "// word; a scalar/place is one present seat; a",
+      "// function/address refuses (exit 99), as x64.",
       "boundary_cell:",
       "\tstp x29, x30, [sp, #-16]!",
       "\tstp x21, x22, [sp, #-16]!",
@@ -13644,17 +13635,8 @@ export function emitAarch64(
       "\tldr x9, [x19]",
       "\tldr x21, [x9]",
       ".Lboundary_a_make:",
-      "\tmov x0, #80",
-      "\tbl alloc",
-      "\tmov x9, #4",
-      "\tstr x9, [x0]",
       "\tmov x9, #1",
-      "\tstp x21, x9, [x0, #16]",
-      "\tstp x9, x9, [x0, #32]",
-      "\tstp x9, x9, [x0, #48]",
-      "\tstp x9, x9, [x0, #64]",
-      "\tmov x9, #2",
-      "\tstp x0, x9, [x19]",
+      "\tstp x21, x9, [x19]",
       ".Lboundary_a_ret:",
       "\tldp x21, x22, [sp], #16",
       "\tldp x29, x30, [sp], #16",
@@ -17632,26 +17614,7 @@ one:
   br label %make
 make:
   %len = phi i64 [%slen, %seq], [%rlen, %range], [1, %one]
-  %dobj = call ptr @alloc(i64 80)
-  store i64 4, ptr %dobj
-  %p0 = getelementptr i8, ptr %dobj, i64 16
-  store i64 %len, ptr %p0
-  %p1 = getelementptr i8, ptr %dobj, i64 24
-  store i64 1, ptr %p1
-  %p2 = getelementptr i8, ptr %dobj, i64 32
-  store i64 1, ptr %p2
-  %p3 = getelementptr i8, ptr %dobj, i64 40
-  store i64 1, ptr %p3
-  %p4 = getelementptr i8, ptr %dobj, i64 48
-  store i64 1, ptr %p4
-  %p5 = getelementptr i8, ptr %dobj, i64 56
-  store i64 1, ptr %p5
-  %p6 = getelementptr i8, ptr %dobj, i64 64
-  store i64 1, ptr %p6
-  %p7 = getelementptr i8, ptr %dobj, i64 72
-  store i64 1, ptr %p7
-  %daddr = ptrtoint ptr %dobj to i64
-  call void @push(i64 %daddr, i64 2)
+  call void @push(i64 %len, i64 1)
   ret void
 void:
   call void @push(i64 0, i64 0)

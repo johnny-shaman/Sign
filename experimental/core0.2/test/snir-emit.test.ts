@@ -751,19 +751,25 @@ test("definition labels are injective: f and f_12", () => {
 });
 
 test("boundary norm ||x||: forth, direct, LLVM agree", () => {
-  // BOUNDARY word: descriptor [length forward backward
-  // present]; ||!_|| absent (empty stdout), ||[]|| present
-  // length 0, adjacency length adds with !_ contributing 0.
+  // BOUNDARY word: surface length Int alone (the internal
+  // descriptor [length forward backward present] rides
+  // the seat annotation, never the surface); ||!_||
+  // absent (empty stdout), ||[]|| present length 0,
+  // adjacency length adds with !_ contributing 0, and
+  // the descriptor fields are not surface-readable
+  // (' 3 is !_, [+] folds the length alone).
   const dir = mkdtempSync(join(tmpdir(), "snir-boundary-"));
   const cases: [string, string, string][] = [
-    ["len-void", "main : ||!_|| ' 0", ""],
-    ["len-empty", "main : ||[]|| ' 0", "0\n"],
-    ["present-empty", "main : ||[]|| ' 3", "1\n"],
-    ["len-zero", "main : ||0|| ' 0", "1\n"],
-    ["len-adj", "main : ||[1 2] [3 4]|| ' 0", "4\n"],
-    ["len-ident", "main : ||[1 2] !_|| ' 0", "2\n"],
-    ["sum-desc", "main : [+] ||[1 2]||", "5\n"],
-    ["len-str", "main : ||`ab` `cd`|| ' 0", "4\n"],
+    ["len-void", "main : ||!_||", ""],
+    ["len-empty", "main : ||[]||", "0\n"],
+    ["present-field", "main : ||[]|| ' 3", ""],
+    ["len-zero", "main : ||0||", "1\n"],
+    ["len-adj", "main : ||[1 2] [3 4]||", "4\n"],
+    ["len-ident", "main : ||[1 2] !_||", "2\n"],
+    ["sum-len", "main : [+] ||[1 2]||", "2\n"],
+    ["len-str", "main : ||`ab` `cd`||", "4\n"],
+    ["len-compare", "main : ||1 2 3|| = ||4 5 6||", "3\n"],
+    ["get3", "main : ||[1 2]|| ' 3", ""],
   ];
   for (const [tag, src, want] of cases) {
     const { prog, open } = emitSnir(src, new Set(),
