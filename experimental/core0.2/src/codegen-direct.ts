@@ -281,10 +281,9 @@ export interface EmitResult {
    *  an entry / CALL / projection Int seat carrying
    *  the full i64 present-case interval -- proving
    *  every intermediate and the final sum / product
-   *  inside i64; a final-only overflow declines by
-   *  name until a static width seat carries the
-   *  required width, at most 129, to a target that
-   *  can implement it) --
+   *  inside i64, or past it only in a width-seat
+   *  class whose oracle forms agree -- see
+   *  overflowWidthSeat) --
    *  everywhere else the expanded form stands under a
    *  named decline in open (distributive-overflow-
    *  oracle carrying its width claim,
@@ -294,6 +293,38 @@ export interface EmitResult {
    *  expanded form (distributive-factor-llvm, named
    *  open). */
   distributiveFactor: string[];
+  /** overflow-width-seat firing record (区切りB,
+   *  2026-12-28): sites where the distributive rewrite
+   *  fired past the fixed 64 under a static width seat
+   *  -- the required signed width (at most 129 over
+   *  full-i64 mouths) carried as a seat claim, one
+   *  entry per site: `<where>: overflow-width-seat
+   *  (required width N, <class>, fixed length 64)`.
+   *  The seat fires only the classes whose oracle
+   *  forms agree at that width (final-only: a*b, a*c
+   *  and b +/- c inside i64, the final sum / product
+   *  alone past it, width 65; both-products-out: a*b
+   *  and a*c wholly past i64, b +/- c inside, the
+   *  factored product wholly past it, both oracle
+   *  forms !_); the x64 and AArch64 lowerings
+   *  implement the seat with the fixed-64 wrapping
+   *  MUL, whose low bits and present seat are the
+   *  expanded form's exactly, so no wide intermediate
+   *  is materialised and no new word stands (58-word
+   *  table unchanged). Every other width past 64 --
+   *  an intermediate overflow the survival law
+   *  answers differently in the two forms, up to the
+   *  width-129 full-mouth shape -- declines by name
+   *  (overflow-width-exceeds-fixed-64 with its width,
+   *  or overflow-width-open where no interval states
+   *  one): a width seat does not make the law true
+   *  where the oracle forms part. Empty on the LLVM
+   *  comparison route with distributiveFactor
+   *  (distributive-factor-llvm); a RISC fixed-length
+   *  excess past the implementable classes is the
+   *  same named decline, there being no RISC-V
+   *  lowering in this slice to fire on. */
+  overflowWidthSeat: string[];
   /** snir-entry-seat-inference firing record (区切り4e):
    *  definitions whose effective entry seat is the join
    *  of the pin seat (when pinned) with every CALL
@@ -1930,6 +1961,7 @@ interface SeatWiring {
   maybeIntArith: string[];
   typedDivmodNegXorval: string[];
   distributiveFactor: string[];
+  overflowWidthSeat: string[];
   lengthSeat: string[];
   nameSeatClaim: string[];
   seatClaimTransport: string[];
@@ -1945,6 +1977,7 @@ const freshWiring = (): SeatWiring => ({
   escapes: new Set(), partialApply: new Set(),
   typedFoldop: [], maybeIntArith: [],
   typedDivmodNegXorval: [], distributiveFactor: [],
+  overflowWidthSeat: [],
   lengthSeat: [], nameSeatClaim: [], seatClaimTransport: [],
   productClaim: [], consClaim: [], escapeClaim: [],
   presentNarrowing: [],
@@ -4773,32 +4806,46 @@ function annotate(
 // each operand's present-case range states a required
 // signed width for every intermediate (a*b, a*c,
 // b +/- c, their sum), and the fixed length is 64.
-// The rewrite fires only where the width closes at
-// the fixed length, intermediates and final alike
-// (this slice's narrowing, 2026-12-28: an endpoint
-// shape whose targets parted under open=[] -- the
-// final-overflow pin-a-ones form -- does not fire
-// until a width seat closes it): a known !_ factor
-// (both forms answer b +/- c, overflow !_ included),
-// a known 0 factor (both answer 0, or b +/- c when
-// the factor is the absent side of a MaybeInt), or
-// every intermediate and the final inside i64
-// (overflow-width-fixed-64). A known required width
-// past 64 -- a final-only overflow at width 65
-// included, though the oracle law alone would close
-// it -- declines as overflow-width-exceeds-fixed-64
-// with the width stated in the ledger, and an operand
-// with no present-case interval declines as
-// overflow-width-open, its width not statically
-// determined from the seats. Both ride the
-// distributive-overflow-oracle decline name, per
-// site, the expanded form standing. The main line
-// past this slice is a static width seat carrying
-// the required width (at most 129 over full-i64
-// mouths: a*b 128, the sum 129) to a target that can
-// implement it, a RISC fixed-length excess declining
-// by name there; a __int128 intermediate alone does
-// not close it, 129 not fitting 128.
+// The rewrite fires where the width closes at the
+// fixed length, intermediates and final alike
+// (overflow-width-fixed-64, the A safety valve), and
+// -- the B static width seat (overflow-width-seat,
+// 2026-12-28) -- past it in the two classes whose
+// oracle forms agree at the carried width: a known
+// !_ factor (both forms answer b +/- c, overflow !_
+// included), a known 0 factor (both answer 0, or
+// b +/- c when the factor is the absent side of a
+// MaybeInt), every intermediate and the final inside
+// i64, final-only (a*b, a*c and b +/- c inside i64,
+// the final sum / product alone past it, required
+// width 65: in i64 both forms answer the sum, past
+// it both answer !_), or both-products-out (a*b and
+// a*c wholly past i64, b +/- c inside, the factored
+// product wholly past it: both forms answer !_,
+// !_ being the additive identity and the
+// multiplicative identity in the survival law). The
+// seat carries the required signed width (at most
+// 129 over full-i64 mouths: a*b 128, the sum 129)
+// as a claim in the firing record; x64 and AArch64
+// implement it with the fixed-64 wrapping MUL, whose
+// low bits and present seat are the expanded form's
+// exactly -- the wide exact value is never
+// materialised, so 128bit-plus-carry is the reading
+// of the claim, not a lowering obligation, and no
+// new word stands. A known required width past 64
+// outside those classes -- an intermediate overflow
+// exactly one side of which the survival law
+// rescues, a b +/- c overflow answering the factor
+// standing, up to the width-129 full-mouth shape --
+// declines as overflow-width-exceeds-fixed-64 with
+// the width stated in the ledger: the width seat
+// does not make the law true where the oracle forms
+// part, and a RISC fixed-length excess is that same
+// named decline. An operand with no present-case
+// interval declines as overflow-width-open, its
+// width not statically determined from the seats.
+// Both ride the distributive-overflow-oracle decline
+// name, per site, the expanded form standing.
 //
 // The candidate is a contiguous segment form: the two
 // MUL segments stand back to back before the ADD/SUB,
@@ -5167,11 +5214,17 @@ const DIST_PURE = new Set([
   "NIL", "LIST", "STRMAKE",
 ]);
 
-// The decline name for a candidate, or undefined when
-// the ZeroRing condition closes and the rewrite fires.
+// The judgement for a candidate: a named decline, or
+// the rewrite fires -- under the overflow-width-seat
+// claim when the carried required width passes the
+// fixed 64 in a class whose oracle forms agree.
+interface DistJudgement {
+  decline?: string;
+  widthSeat?: string;
+}
 function distDecide(
   words: Word[], cand: DistCandidate, depthBefore: number[],
-): string | undefined {
+): DistJudgement {
   // Segment shape: no control or stack surgery inside a
   // segment, and a kept segment's PICK/DUP/DROP reads
   // only below-pattern or segment-internal slots -- the
@@ -5193,11 +5246,11 @@ function distDecide(
       const [op, arg] = words[w] as Word;
       if (["JMP", "JZ", "RET", "HALT", "SWAP", "SLIDE"]
           .includes(op)) {
-        return "distributive-segment-shape";
+        return { decline: "distributive-segment-shape" };
       }
       if (!kept) continue;
       if (op === "DROP" && (depthBefore[w] as number) <= segBase) {
-        return "distributive-segment-shape";
+        return { decline: "distributive-segment-shape" };
       }
       if (op === "PICK" || op === "DUP") {
         const pos = (depthBefore[w] as number) - 1 -
@@ -5205,7 +5258,7 @@ function distDecide(
         const allowed = pos < cand.base || pos >= segBase ||
           (cand.side === "left" && seg === cand.b &&
            pos === cand.base);
-        if (!allowed) return "distributive-segment-shape";
+        if (!allowed) return { decline: "distributive-segment-shape" };
       }
     }
   }
@@ -5213,7 +5266,7 @@ function distDecide(
     if ((op === "JMP" || op === "JZ") &&
         typeof arg === "number" &&
         arg > cand.start && arg <= cand.i) {
-      return "distributive-branch-target";
+      return { decline: "distributive-branch-target" };
     }
   }
   const summand = (s: DistSlot): string | undefined => {
@@ -5236,52 +5289,61 @@ function distDecide(
     return "distributive-open-seat";
   };
   const declineB = summand(cand.b);
-  if (declineB) return declineB;
+  if (declineB) return { decline: declineB };
   const declineC = summand(cand.c);
-  if (declineC) return declineC;
+  if (declineC) return { decline: declineC };
   const a = cand.a;
   if (a.seat !== "Int" && a.seat !== "MaybeInt" &&
       a.seat !== "Void") {
     if (baseSeat(a.seat) === "Float") {
-      return "distributive-float";
+      return { decline: "distributive-float" };
     }
     if (baseSeat(a.seat) === "Char") {
-      return "distributive-char";
+      return { decline: "distributive-char" };
     }
-    if (a.op === "PRODUCT") return "distributive-product";
+    if (a.op === "PRODUCT") return { decline: "distributive-product" };
     if (VESSEL.has(baseSeat(a.seat))) {
-      return "distributive-vessel";
+      return { decline: "distributive-vessel" };
     }
     if (baseSeat(a.seat) === "Fn") {
-      return "distributive-fn-factor";
+      return { decline: "distributive-fn-factor" };
     }
-    return "distributive-open-seat";
+    return { decline: "distributive-open-seat" };
   }
   for (const seg of [cand.a, cand.a2]) {
     for (let w = seg.start; w <= seg.end; w++) {
       if (!DIST_PURE.has((words[w] as Word)[0])) {
-        return "distributive-effectful-factor";
+        return { decline: "distributive-effectful-factor" };
       }
     }
   }
-  // The width exploration, narrowed to the safety
-  // valve (A, 2026-12-28): known !_ and known 0 close
-  // it for every present summand pair; intervals close
-  // it only where every intermediate and the final
-  // sum / product stand inside the fixed 64
-  // (overflow-width-fixed-64). A final-only overflow
-  // -- the pin-a-ones endpoint, oracle-equal in both
-  // forms but parting across targets under open=[] --
-  // declines by name until the static width seat (B)
-  // carries its required width to a target that can
-  // implement it; the distributive law's conditional
-  // theorem then stands exactly over the width-closed
-  // range. A wider known width or a missing interval
+  // The width exploration and the static width seat
+  // (overflow-width-seat, B, 2026-12-28): known !_ and
+  // known 0 close it for every present summand pair;
+  // intervals close it at the fixed 64 where every
+  // intermediate and the final stand inside i64 (the
+  // A safety valve, no seat claim needed), and past
+  // 64 only in the classes whose oracle forms agree
+  // at the carried width -- final-only (a*b, a*c and
+  // b +/- c inside i64: the final in i64 answers the
+  // sum in both forms, past it !_ in both) and
+  // both-products-out (a*b and a*c wholly past i64,
+  // b +/- c inside, the factored product wholly past
+  // it: !_ +/- !_ and a product past i64 are both
+  // !_). A MaybeInt factor's absent reading answers
+  // b +/- c in both forms either way, so the
+  // present-case intervals judge it. Every other
+  // shape past 64 -- exactly one product past i64
+  // (the survival law rescues the other standing), a
+  // b +/- c past i64 (the factored form answers the
+  // factor standing), the width-129 full mouth --
   // declines under distributive-overflow-oracle, the
-  // width claim stated by distWidthClaim.
-  if (a.seat === "Void") return undefined;
+  // width claim stated by distWidthClaim: carrying
+  // the width does not close a law the oracle forms
+  // part on.
+  if (a.seat === "Void") return {};
   if (a.range && a.range[0] === 0n && a.range[1] === 0n) {
-    return undefined;
+    return {};
   }
   if (a.range && cand.b.range && cand.c.range) {
     const sum = cand.op === "ADD"
@@ -5293,10 +5355,28 @@ function distDecide(
       ? distAdd(ab, ac) : distSub(ab, ac);
     if ([sum, ab, ac, total, distMul(a.range, sum)]
         .every(distWithin)) {
-      return undefined;
+      return {};
+    }
+    const width = Math.max(
+      distWidth(ab), distWidth(ac), distWidth(sum),
+      distWidth(total));
+    const whollyOut = (r: DistRange): boolean =>
+      r[1] < DIST_I64_MIN || r[0] > DIST_I64_MAX;
+    const seat = (klass: string): DistJudgement => ({
+      widthSeat: `overflow-width-seat (required width ` +
+        `${width}, ${klass}, fixed length 64)`,
+    });
+    if (distWithin(ab) && distWithin(ac) &&
+        distWithin(sum)) {
+      return seat("final-only");
+    }
+    if (whollyOut(ab) && whollyOut(ac) &&
+        distWithin(sum) &&
+        whollyOut(distMul(a.range, sum))) {
+      return seat("both-products-out");
     }
   }
-  return "distributive-overflow-oracle";
+  return { decline: "distributive-overflow-oracle" };
 }
 
 // The width claim a distributive-overflow-oracle
@@ -5381,17 +5461,23 @@ function distributivePass(
       ctx);
     let fired = false;
     for (const cand of sim.candidates) {
-      if (distDecide(words, cand, sim.depthBefore) === undefined) {
+      const judgement =
+        distDecide(words, cand, sim.depthBefore);
+      if (judgement.decline === undefined) {
         words = distRewrite(words, cand);
         wiring.distributiveFactor.push(where);
+        if (judgement.widthSeat !== undefined) {
+          wiring.overflowWidthSeat.push(
+            `${where}: ${judgement.widthSeat}`);
+        }
         fired = true;
         break;
       }
     }
     if (!fired) {
       for (const cand of sim.candidates) {
-        const decline =
-          distDecide(words, cand, sim.depthBefore) as string;
+        const decline = distDecide(
+          words, cand, sim.depthBefore).decline as string;
         open.push(
           `${where}: ${cand.op} ${decline} ` +
           (decline === "distributive-overflow-oracle"
@@ -5412,7 +5498,9 @@ function annotateProgram(
   main: Annotated[]; defs: Map<string, Annotated[]>;
   open: string[]; typedFoldop: string[];
   maybeIntArith: string[]; typedDivmodNegXorval: string[];
-  distributiveFactor: string[]; inferredEntry: string[];
+  distributiveFactor: string[];
+  overflowWidthSeat: string[];
+  inferredEntry: string[];
   entryGuardClone: string[];
   guardClones: Map<string, GuardClone>;
   lengthSeat: string[]; pinLengthSeat: string[];
@@ -6252,6 +6340,7 @@ function annotateProgram(
     maybeIntArith: wiring.maybeIntArith,
     typedDivmodNegXorval: wiring.typedDivmodNegXorval,
     distributiveFactor: wiring.distributiveFactor,
+    overflowWidthSeat: wiring.overflowWidthSeat,
     inferredEntry, entryGuardClone, guardClones,
     lengthSeat: wiring.lengthSeat,
     nameSeatClaim: wiring.nameSeatClaim,
@@ -6359,6 +6448,7 @@ export function emitX64(
 ): EmitResult {
   const { main, defs, open, typedFoldop, maybeIntArith,
     typedDivmodNegXorval, distributiveFactor,
+    overflowWidthSeat,
     inferredEntry, entryGuardClone, guardClones,
     lengthSeat, pinLengthSeat,
     nameSeatClaim, seatClaimTransport, productClaim,
@@ -6910,7 +7000,8 @@ export function emitX64(
   return {
     text: lines.join("\n") + "\n", open, ...c,
     selfTailJmp, typedFoldop, maybeIntArith,
-    typedDivmodNegXorval, distributiveFactor, inferredEntry,
+    typedDivmodNegXorval, distributiveFactor,
+    overflowWidthSeat, inferredEntry,
     entryGuardClone, lengthSeat, pinLengthSeat, nameSeatClaim,
     seatClaimTransport, productClaim, consClaim, escapeClaim,
     presentNarrowing, cellJoinGuard,
@@ -11320,6 +11411,7 @@ export function emitAarch64(
 ): EmitResult {
   const { main, defs, open, typedFoldop, maybeIntArith,
     typedDivmodNegXorval, distributiveFactor,
+    overflowWidthSeat,
     inferredEntry, entryGuardClone, guardClones,
     lengthSeat, pinLengthSeat,
     nameSeatClaim, seatClaimTransport, productClaim,
@@ -16313,7 +16405,8 @@ export function emitAarch64(
   return {
     text: lines.join("\n") + "\n", open, ...c,
     selfTailJmp, typedFoldop, maybeIntArith,
-    typedDivmodNegXorval, distributiveFactor, inferredEntry,
+    typedDivmodNegXorval, distributiveFactor,
+    overflowWidthSeat, inferredEntry,
     entryGuardClone, lengthSeat, pinLengthSeat, nameSeatClaim,
     seatClaimTransport, productClaim, consClaim, escapeClaim,
     presentNarrowing, cellJoinGuard,
@@ -16596,6 +16689,7 @@ export function emitLlvm(
     text: lines.join("\n") + "\n", open, ...c,
     selfTailJmp: [], typedFoldop: [], maybeIntArith: [],
     typedDivmodNegXorval: [], distributiveFactor: [],
+    overflowWidthSeat: [],
     // Entry inference and the length seat are seat
     // annotation, common to all routes: the widened
     // entry/out seats and the counted lengths stand
