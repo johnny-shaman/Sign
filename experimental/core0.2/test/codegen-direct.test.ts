@@ -2720,8 +2720,9 @@ test("direct: snir-entry-seat-inference fires, values agree on x64", () => {
   // site in lp feeds it, its result Int closes the lp
   // seat, big's result stands at its counted length
   // ([Int ~Int]@=64, 区切り4c) under sum's pin
-  // ([Int ~Int]@>=2 since 区切り4d, the proposition
-  // literal's bound capped at 2) -- the CALL sum seat
+  // ([Int ~Int]@>=3 since the pin-length-bound-cap
+  // widening, the plain bound capped at 3) -- the
+  // CALL sum seat
   // mismatch that stood here is gone -- and the one
   // AArch64 refusal (once's ADD) is gone. What stands
   // named: the io mouths and sum's length widening
@@ -2757,7 +2758,7 @@ test("direct: snir-entry-seat-inference fires, values agree on x64", () => {
     wx.open.join("; "));
   assert.ok(wx.open.some((o) =>
     o.includes("def sum pin-entry-widened") &&
-    o.includes("widen past pin [[Int ~Int]@>=2]")),
+    o.includes("widen past pin [[Int ~Int]@>=3]")),
     wx.open.join("; "));
   assert.ok(!wx.open.some((o) =>
     o.includes("CALL big") || o.includes("CALL once") ||
@@ -3444,8 +3445,10 @@ test("direct: snir-rowfinish-length-seat through the --direct driver", (t) => {
 // observed pin carries the proposition literal's
 // counted length as a lower bound in the pin seat
 // (`[Int ~Int]@>=2`, joined at the smaller bound
-// across propositions, capped at 2 in this first
-// slice -- pin-length-bound-cap), so the length
+// across propositions; the plain vessel / Str bound
+// caps at 3 since the pin-length-bound-cap widening,
+// a sequence claim's outer bound at 2 --
+// pin-length-claim-bound-cap), so the length
 // present travels with the pin assert into the
 // entry/out seat: a pattern PGET inside the bound
 // projects a present element and a fold over the
@@ -3503,6 +3506,18 @@ test("direct: snir-pin-length-seat fires, values agree", (t) => {
     ["str-pat", "f: [x y ~ys]? y\nmain: say (f `xy`)\n",
       "f `ab` == \\b\n",
       ["f: [Str@>=2] -> [Char]"], "y\ny\n"],
+    // Pattern position 2 (pin-length-bound-cap
+    // widening): the plain bound at cap 3 projects
+    // the third element present, where cap 2 kept
+    // its Maybe seat and downstream tag check.
+    ["pat3", "f: [x y z ~ys]? x + y + z\n" +
+      "main: say (f [10 20 30 40])\n",
+      "f [1 2 3] == 6\nf [5 6 7 8] == 18\n",
+      ["f: [[Int ~Int]@>=3] -> [Int]"], "60\n60\n"],
+    ["out-pget2",
+      "g: x? [x (x + 1) (x + 2)]\nmain: say ((g 10) ' 2)\n",
+      "g 1 == [1 2 3]\n",
+      ["g: [Int] -> [[Int ~Int]@>=3]"], "12\n12\n"],
   ];
   for (const [tag, sn, st, pinLen, want] of shapes) {
     const { prog, pins } = entrySrc(sn, st);

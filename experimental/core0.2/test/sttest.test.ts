@@ -119,15 +119,20 @@ test("st: place slice birth and imported library faces pin by proposition", () =
 test("st: vessel births pin the counted length as a bound, joined across propositions", () => {
   // snir-pin-length-seat (区切り4d): the proposition
   // literal's length stands in the pin seat as a lower
-  // bound, capped at 2 in this first slice
-  // (pin-length-bound-cap); several propositions join
-  // at the smaller bound instead of conflicting, and
-  // a vessel factor inside a shape seat joins too.
+  // bound; several propositions join at the smaller
+  // bound instead of conflicting, and a vessel factor
+  // inside a shape seat joins too. The cap widening
+  // (pin-length-bound-cap, 2026-12-28) caps a plain
+  // vessel / Str bound at 3 and a sequence claim's
+  // outer bound at 2 (pin-length-claim-bound-cap):
+  // g's counted 4 and h's counted 4 assert @>=3,
+  // q's nested claim asserts its outer @>=2.
   const sn = [
     "f : [x y ~ys] ? x + y",
     "g : xs ? [+] xs",
     "h : s ? s",
     "p : x ? x",
+    "q : xs ? xs",
   ].join("\n");
   const r = runStTest(sn, [
     "f [1 2] == 3",
@@ -136,15 +141,19 @@ test("st: vessel births pin the counted length as a bound, joined across proposi
     "h `abcd` == `abcd`",
     "p [1 `a`] == [1 `a`]",
     "p [2 `bc`] == [2 `bc`]",
+    "q [[1 2] [3 4] [5 6]] == [[1 2] [3 4] [5 6]]",
   ].join("\n"));
   assert.deepEqual(r.tests.map((t) => t.pass),
-    [true, true, true, true, true, true]);
+    [true, true, true, true, true, true, true]);
   assert.equal(r.seats.find((s) => s.name === "f")?.observed,
     "[Int ~Int]@>=2 -> Int");
   assert.equal(r.seats.find((s) => s.name === "g")?.observed,
-    "[Int ~Int]@>=2 -> Int");
+    "[Int ~Int]@>=3 -> Int");
   assert.equal(r.seats.find((s) => s.name === "h")?.observed,
-    "Str@>=2 -> Str@>=2");
+    "Str@>=3 -> Str@>=3");
+  assert.equal(r.seats.find((s) => s.name === "q")?.observed,
+    "[[Int ~Int]@>=2 ~[Int ~Int]@>=2]@>=2 -> " +
+    "[[Int ~Int]@>=2 ~[Int ~Int]@>=2]@>=2");
   assert.equal(r.seats.find((s) => s.name === "p")?.observed,
     "[Int Str@>=1] -> [Int Str@>=1]");
   assert.ok(!r.ledger.some((l) => l.includes("conflicting")),

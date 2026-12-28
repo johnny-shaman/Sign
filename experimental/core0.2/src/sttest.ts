@@ -112,16 +112,29 @@ function unwrap(tree: Tree): Tree {
  *  never conflict on length alone; the exact length is
  *  not asserted, because a proposition over `[1 2 3]`
  *  states no exact-length contract for the next call.
- *  The asserted bound caps at 2 in this first slice
- *  (pin-length-bound-cap, named open): measured on the
- *  selfhost bundles, cap 2 is where the downstream
- *  present checks drop most (typed +33, open -52,
- *  AArch64 refusals -15, answers unchanged) -- a
- *  wider bound asserts more than the call sites
- *  support and widens back past the pin, so widening
- *  the cap waits for its own numbers. Pattern
- *  projection at positions 0/1 and the fold present
- *  result are what the bound spends on.
+ *  The asserted bound caps at 2 in the first slice
+ *  (区切り4d: typed +33, open -52, AArch64 refusals
+ *  -15 on the selfhost bundles, answers unchanged).
+ *  The cap widening slice (pin-length-bound-cap,
+ *  2026-12-28) measured cap 1/2/3/4/5/6/8/unbounded
+ *  on the current bundles: cap 3 and wider are
+ *  identical to each other and slightly worse than
+ *  cap 2 in-bundle (typed -4, open +20, AArch64
+ *  refusals +1, maybeIntArith unchanged -- no bundle
+ *  site spends a third position), while a pattern
+ *  mouth at position 2 (`[x y z ~ys]`) projects
+ *  present only at cap 3. The loss is concentrated:
+ *  a sequence claim's outer bound at 3 (bytesGo's
+ *  factor claim in the main bundle) flips a cons
+ *  entry to Cell downstream, and one plain mouth
+ *  (idL, interp bundle) widens by name where its
+ *  candidates support only 2. So the bound on a
+ *  plain vessel base / Str caps at 3 -- the pattern
+ *  and fold mouth form -- and a sequence claim's
+ *  outer bound stays at cap 2
+ *  (pin-length-claim-bound-cap, named open; widening
+ *  it waits for the cons-entry join it flips).
+ *  Bounds past 3 stay pin-length-bound-cap, named.
  *  The entry join still widens past the pin where a
  *  candidate stands shorter (pin-entry-widened, named),
  *  so a shorter call site is read at its own length,
@@ -131,8 +144,13 @@ function stripLength(birth: string): string {
   const m = LENGTH_ANN.exec(birth);
   return m === null ? birth : (m[1] as string);
 }
+const PLAIN_VESSEL_BIRTH = new Set([
+  "Str", "[Int ~Int]", "[Float ~Float]", "[Char ~Char]",
+  "[[Int ~Int] ~[Int ~Int]]",
+]);
 function withLength(base: string, len: number): string {
-  return len >= 1 ? `${base}@>=${Math.min(len, 2)}` : base;
+  const cap = PLAIN_VESSEL_BIRTH.has(base) ? 3 : 2;
+  return len >= 1 ? `${base}@>=${Math.min(len, cap)}` : base;
 }
 /** Join two observed births of one seat position: same
  *  base joins at the smaller length bound (a plain

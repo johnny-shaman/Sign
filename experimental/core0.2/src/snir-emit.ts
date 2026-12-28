@@ -2016,14 +2016,28 @@ function seatOf(text: string): SeatX {
     if (vessel) {
       const n = Number(ann[3]);
       if (ann[2] === ">=" && n === 0) return base;
-      // The pin lower bound caps at 2 in this first
-      // slice (pin-length-bound-cap): observation
-      // asserts at most @>=2, and a wider bound carried
+      // The pin lower bound cap (pin-length-bound-cap
+      // widening, 2026-12-28): a plain vessel base /
+      // Str bound reads at cap 3, so a pattern mouth
+      // at position 2 projects present; a sequence
+      // claim's outer bound stays at cap 2
+      // (pin-length-claim-bound-cap, named open --
+      // measured on the selfhost bundles, a claim
+      // bound at 3 flips a cons entry to Cell
+      // downstream in the main bundle, typed -4 /
+      // open +19 there, while the plain bound at 3
+      // is bundle-neutral outside one named widening
+      // in the interp bundle). A wider bound carried
       // in a pin library reads at the cap until its
       // own numbers widen it. An exact bound stands
       // as written -- a different claim, never made
       // by observation.
-      const bound = ann[2] === ">=" ? Math.min(n, 2) : n;
+      const plain = base === "[Int ~Int]" ||
+        base === "[Float ~Float]" ||
+        base === "[Char ~Char]" || base === "[[Int]]" ||
+        base === "Str";
+      const bound = ann[2] === ">="
+        ? Math.min(n, plain ? 3 : 2) : n;
       return `${base}@${ann[2]}${bound}` as SeatX;
     }
   }
