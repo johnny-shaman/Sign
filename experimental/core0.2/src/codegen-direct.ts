@@ -795,6 +795,45 @@ export interface EmitResult {
    *  codegen.sn parity is cell-join-guard-selfhost-
    *  parity, named open. */
   cellJoinGuard: string[];
+  /** spread-apply-claim firing record: spreading APPLY
+   *  sites (mode 1 written vessel / mode 2 force) whose
+   *  reading the seat claim states uniquely. Two
+   *  readings stand. Whole-seat: the written vessel
+   *  stands whole at the open mouth -- a bracket seat
+   *  lifts it whole (seats kind, seatMask bit at the
+   *  open mouth), a plain definition already bound
+   *  takes it whole at the next mouth, and one open
+   *  mouth takes it whole whatever the kind -- so the
+   *  ordinary bind/fulfill claim transport carries it
+   *  (`where: APPLY name spread whole-bind [...]` /
+   *  `whole-fulfill [...]`). Element-feed: at no bound
+   *  mouth of a plain definition, or a seats
+   *  definition whose first seat is plain, a vessel /
+   *  sequence / product claim whose element count is
+   *  exact, or whose lower bound already reaches the
+   *  last mouth, feeds its elements mouth by mouth:
+   *  a short exact row binds and the claim travels
+   *  (`spread bind [...] (k/m)`), an exact row at the
+   *  mouth count fulfills in that step
+   *  (`spread fulfill [...]`, selection by name tag
+   *  executed in the same step where an element
+   *  carries one), and a row past the last mouth
+   *  fulfills the mouths it reaches with the surplus
+   *  stacking behind the answer, whose result seat
+   *  rides Cell (`spread fulfill [...] surplus`).
+   *  Declines stay named in the partial-apply def
+   *  line: an element count the claim does not state
+   *  (Cell / Maybe / cons / unknown-length vessel,
+   *  spread-apply-claim-count), and a seats
+   *  definition bound past a plain open seat with
+   *  more than one mouth open, where the interpreter
+   *  spreads and the compiled apply binds whole, so
+   *  no one row covers both readings
+   *  (spread-apply-claim-seats-bound-divergence).
+   *  The seat annotation is common to all three
+   *  routes; the selfhost codegen.sn parity is
+   *  spread-apply-claim-selfhost-parity, named open. */
+  spreadApplyClaim: string[];
 }
 
 /** Target lowering rows for the canonical SNIR word set
@@ -2162,6 +2201,8 @@ interface SeatWiring {
   consClaim: string[];
   escapeClaim: string[];
   presentNarrowing: string[];
+  spreadApplyClaim: string[];
+  partialReasons: Map<string, Set<string>>;
 }
 const freshWiring = (): SeatWiring => ({
   candidates: new Map(), callCandidates: new Map(),
@@ -2173,7 +2214,8 @@ const freshWiring = (): SeatWiring => ({
   overflowWidthSeat: [], gpgpuKernelSeat: [], timerSeat: [],
   lengthSeat: [], nameSeatClaim: [], seatClaimTransport: [],
   productClaim: [], consClaim: [], escapeClaim: [],
-  presentNarrowing: [],
+  presentNarrowing: [], spreadApplyClaim: [],
+  partialReasons: new Map(),
 });
 
 // gpgpu-kernel-seat candidate claim (see EmitResult):
@@ -4014,33 +4056,188 @@ function annotate(
         // (it binds or it does not), and a surplus
         // argument past the mouth row stacks behind
         // the answer -- none of these determines one
-        // seat row, so no claim stands. At one mouth a
-        // spreading APPLY does not spread: the vessel
-        // whole enters the one mouth (the row-literal
-        // argument shape, f [1 2 3]).
+        // seat row, so no claim stands. A spreading
+        // APPLY reads whole or element by element
+        // under spread-apply-claim below: the vessel
+        // whole enters a bracket seat, a bound plain
+        // mouth, or the one open mouth; at no bound
+        // mouth a counted vessel feeds its elements
+        // mouth by mouth.
         const claim = parseFnClaim(fnSeat);
         const bound = claim?.bound ?? [];
         const modeArg = typeof arg === "number" ? arg : 0;
-        const declinePartial = (): void => {
+        const declinePartial = (reason: string): void => {
           wiring.partialApply.add(headName);
           wiring.escapes.add(headName);
+          const reasons =
+            wiring.partialReasons.get(headName) ?? new Set();
+          reasons.add(reason);
+          wiring.partialReasons.set(headName, reasons);
           stack.push("Cell"); mode = "cell";
         };
+        // spread-apply-claim: a spreading APPLY (mode
+        // 1 written vessel / mode 2 force) reads whole
+        // or element by element, and the claim states
+        // which where the seat kind is unique. Whole:
+        // one open mouth, a bracket seat at the open
+        // mouth (seats kind, seatMask bit -- the
+        // sequence is lifted into the bracket whole),
+        // a plain definition already bound (a written
+        // vessel spreads only at no bound mouth), or
+        // an argument seat that is no sequence reading
+        // (scalar / Str / Struct / Range / Fn: only a
+        // sequence spreads). Element-feed: no bound
+        // mouth, plain kind or a plain first seat, and
+        // a vessel / sequence / product claim whose
+        // count is exact or already reaches the last
+        // mouth. A seats definition bound past a plain
+        // open seat with mouths still open declines:
+        // the interpreter spreads there and the
+        // compiled apply binds whole, and no one row
+        // covers both readings
+        // (spread-apply-claim-seats-bound-divergence,
+        // measured: interp 42 beside x64 0 on the
+        // minimal shape). An element count the claim
+        // does not state declines the same way
+        // (spread-apply-claim-count). A Bottom argument
+        // declines nothing: its seat has not landed,
+        // and the settled pass reads the claim then.
+        const info = fns.get(headName);
+        const kind = info?.kind ?? "plain";
+        const remaining = headSeat.mouths - bound.length;
+        const vessel = parseVessel(argSeat);
+        const seqClaim = parseSeqClaim(argSeat);
+        const product = parseProductClaim(argSeat);
+        const seqReading = argSeat === "Cell" ||
+          parseConsClaim(argSeat) !== undefined ||
+          (vessel !== undefined && vessel.base !== "Str") ||
+          seqClaim !== undefined || product !== undefined ||
+          (isMaybe(argSeat) &&
+            (parseVessel(presentPartSeat(argSeat)) !==
+              undefined &&
+             parseVessel(presentPartSeat(argSeat))?.base !==
+               "Str" ||
+             parseSeqClaim(presentPartSeat(argSeat)) !==
+               undefined ||
+             parseProductClaim(presentPartSeat(argSeat)) !==
+               undefined ||
+             parseConsClaim(presentPartSeat(argSeat)) !==
+               undefined));
+        const wholeSeat = modeArg === 0 || remaining <= 1 ||
+          !seqReading ||
+          (kind === "seats" &&
+            (((info?.seatMask ?? 0) >> bound.length) & 1) ===
+              1) ||
+          (kind === "plain" && bound.length > 0);
+        const spreadMark = modeArg !== 0 && wholeSeat &&
+          headSeat.mouths > 1;
         if (claim === undefined ||
-            bound.length >= headSeat.mouths ||
-            (modeArg !== 0 && headSeat.mouths !== 1)) {
-          declinePartial();
+            bound.length >= headSeat.mouths) {
+          declinePartial(claim === undefined
+            ? "partial-apply-claim-undefined"
+            : "partial-apply-surplus");
+        } else if (!wholeSeat && argSeat === "Bottom") {
+          stack.push(fnSeat); mode = "cell";
+        } else if (!wholeSeat && bound.length > 0) {
+          declinePartial(
+            "spread-apply-claim-seats-bound-divergence");
+        } else if (!wholeSeat) {
+          // Element-feed at no bound mouth.
+          const feed: { elems: SeatX[]; exact?: number;
+            min: number } | undefined =
+            vessel && !vessel.maybe
+              ? { elems: Array.from(
+                    { length: Math.min(
+                        vessel.exact ?? remaining,
+                        remaining) },
+                    () => ELEM_OF_CLAIM[vessel.base]),
+                  ...(vessel.exact !== undefined
+                    ? { exact: vessel.exact } : {}),
+                  min: vessel.min }
+            : seqClaim && !seqClaim.maybe
+              ? { elems: Array.from(
+                    { length: Math.min(
+                        seqClaim.exact ?? remaining,
+                        remaining) },
+                    () => seqClaim.elem),
+                  ...(seqClaim.exact !== undefined
+                    ? { exact: seqClaim.exact } : {}),
+                  min: seqClaim.min }
+            : product && !product.maybe
+              ? { elems: product.factors.slice(0, remaining),
+                  exact: product.factors.length,
+                  min: product.factors.length }
+            : undefined;
+          if (feed === undefined ||
+              (feed.exact === undefined &&
+                feed.min < remaining)) {
+            declinePartial("spread-apply-claim-count");
+          } else if (feed.exact === 0) {
+            // An empty vessel feeds no mouth; the
+            // partial application stands.
+            wiring.spreadApplyClaim.push(
+              `${where}: APPLY ${headName} spread ` +
+              `empty, claim stands`);
+            stack.push(fnSeat); mode = "cell";
+          } else if (feed.exact !== undefined &&
+              feed.exact < remaining) {
+            const next = [...bound, ...feed.elems];
+            wiring.seatClaimTransport.push(
+              `${where}: APPLY ${headName} bind ` +
+              `[${next.join(", ")}] ` +
+              `(${next.length}/${headSeat.mouths})`);
+            wiring.spreadApplyClaim.push(
+              `${where}: APPLY ${headName} spread bind ` +
+              `[${next.join(", ")}] ` +
+              `(${next.length}/${headSeat.mouths})`);
+            stack.push(fnClaimSeat(headName, next));
+            mode = "cell";
+          } else {
+            const row = [...bound, ...feed.elems];
+            const list =
+              wiring.applyCandidates.get(headName) ?? [];
+            list.push(row);
+            wiring.applyCandidates.set(headName, list);
+            wiring.applySites.set(headName,
+              (wiring.applySites.get(headName) ?? 0) + 1);
+            wiring.seatClaimTransport.push(
+              `${where}: APPLY ${headName} fulfill ` +
+              `[${row.join(", ")}]`);
+            const surplus = feed.exact === undefined ||
+              feed.exact > remaining;
+            wiring.spreadApplyClaim.push(
+              `${where}: APPLY ${headName} spread fulfill ` +
+              `[${row.join(", ")}]` +
+              (surplus ? " surplus" : ""));
+            for (const elem of feed.elems) {
+              noteSelection("APPLY", headName, elem);
+            }
+            // A surplus stacks behind the answer: the
+            // result is the answer/surplus sequence
+            // collapse, Cell honestly. An exact row
+            // answers the out seat, elements present.
+            stack.push(!surplus &&
+                headSeat.out.length === 1
+              ? headSeat.out[0] as SeatX : "Cell");
+            mode = "cell";
+          }
         } else if (argSeat === "Void") {
           stack.push(fnSeat); mode = "cell";
         } else if (bound.length + 1 < headSeat.mouths) {
           if (isMaybe(argSeat)) {
-            declinePartial();
+            declinePartial("partial-apply-maybe-bind");
           } else {
             const next = [...bound, argSeat];
             wiring.seatClaimTransport.push(
               `${where}: APPLY ${headName} bind ` +
               `[${next.join(", ")}] ` +
               `(${next.length}/${headSeat.mouths})`);
+            if (spreadMark) {
+              wiring.spreadApplyClaim.push(
+                `${where}: APPLY ${headName} spread ` +
+                `whole-bind [${next.join(", ")}] ` +
+                `(${next.length}/${headSeat.mouths})`);
+            }
             stack.push(fnClaimSeat(headName, next));
             mode = "cell";
           }
@@ -4057,6 +4254,11 @@ function annotate(
             wiring.seatClaimTransport.push(
               `${where}: APPLY ${headName} fulfill ` +
               `[${row.join(", ")}]`);
+          }
+          if (spreadMark) {
+            wiring.spreadApplyClaim.push(
+              `${where}: APPLY ${headName} spread ` +
+              `whole-fulfill [${row.join(", ")}]`);
           }
           const present = !isMaybe(argSeat) &&
             argSeat !== "Cell" && argSeat !== "Bottom";
@@ -4315,6 +4517,11 @@ function annotate(
             // The bound count itself is undecided, as
             // at an APPLY bind: partial-apply decline.
             wiring.partialApply.add(headClaim.name);
+            const reasons =
+              wiring.partialReasons.get(headClaim.name) ??
+              new Set();
+            reasons.add("partial-apply-rowstep-maybe-bind");
+            wiring.partialReasons.set(headClaim.name, reasons);
             noteEscapeSeat(acc);
             noteEscapeSeat(item);
             stack.push("Cell");
@@ -5819,6 +6026,7 @@ function annotateProgram(
   escapeClaim: string[];
   presentNarrowing: string[];
   cellJoinGuard: string[];
+  spreadApplyClaim: string[];
 } {
   const fns = prog.fns ?? new Map<string, FnInfo>();
   const nameCtx = nameSeatCtxOf(prog);
@@ -5916,6 +6124,8 @@ function annotateProgram(
   // the placeholder.
   const syntheticLanded = new Map<string, SeatX>();
   const stickyPartial = new Set<string>();
+  const stickyPartialReasons =
+    new Map<string, Set<string>>();
   let main: Annotated[] = [];
   let defs = new Map<string, Annotated[]>();
   let open: string[] = [];
@@ -5936,9 +6146,14 @@ function annotateProgram(
       if (seat.decline &&
           (!pin || (seat.eligible &&
             seat.decline !== "entry-inference-no-site"))) {
+        const reasons = seat.decline ===
+            "entry-inference-partial-apply"
+          ? stickyPartialReasons.get(name) : undefined;
         open.push(
           `def ${name} ${seat.decline}, ` +
-          `entry seats ride as Cell`);
+          `entry seats ride as Cell` +
+          (reasons && reasons.size > 0
+            ? ` (${[...reasons].sort().join(", ")})` : ""));
       } else if (!pin && syntheticEntry.has(name) &&
           entry.every((s) => s === "Cell")) {
         open.push(
@@ -5985,6 +6200,12 @@ function annotateProgram(
     for (const name of capEscapeLog) stickyEscapes.add(name);
     for (const name of wiring.partialApply) {
       stickyPartial.add(name);
+    }
+    for (const [name, reasons] of wiring.partialReasons) {
+      const kept = stickyPartialReasons.get(name) ??
+        new Set<string>();
+      for (const reason of reasons) kept.add(reason);
+      stickyPartialReasons.set(name, kept);
     }
     let changed = false;
     const nextCtx: SeatCtx = new Map();
@@ -6341,6 +6562,7 @@ function annotateProgram(
     wiring.consClaim.push(...pw.consClaim);
     wiring.escapeClaim.push(...pw.escapeClaim);
     wiring.presentNarrowing.push(...pw.presentNarrowing);
+    wiring.spreadApplyClaim.push(...pw.spreadApplyClaim);
     guardClones.set(name, {
       present, checks, arity: info.arity,
     });
@@ -6661,6 +6883,7 @@ function annotateProgram(
     escapeClaim: wiring.escapeClaim,
     presentNarrowing: wiring.presentNarrowing,
     cellJoinGuard,
+    spreadApplyClaim: wiring.spreadApplyClaim,
     pinLengthSeat: [...prog.defs.keys()].flatMap((name) => {
       const pin = pins.get(name);
       return pin && [...pin.in, ...pin.out].some(
@@ -6763,7 +6986,8 @@ export function emitX64(
     inferredEntry, entryGuardClone, guardClones,
     lengthSeat, pinLengthSeat,
     nameSeatClaim, seatClaimTransport, productClaim,
-    consClaim, escapeClaim, presentNarrowing, cellJoinGuard } =
+    consClaim, escapeClaim, presentNarrowing, cellJoinGuard,
+    spreadApplyClaim } =
     annotateProgram(prog, pins, true);
   // Function table: code id = definition order. A closure
   // cell carries its code id; APPLY dispatches through here.
@@ -7315,7 +7539,7 @@ export function emitX64(
     overflowWidthSeat, gpgpuKernelSeat, timerSeat, inferredEntry,
     entryGuardClone, lengthSeat, pinLengthSeat, nameSeatClaim,
     seatClaimTransport, productClaim, consClaim, escapeClaim,
-    presentNarrowing, cellJoinGuard,
+    presentNarrowing, cellJoinGuard, spreadApplyClaim,
   };
 }
 
@@ -11717,7 +11941,8 @@ export function emitAarch64(
     inferredEntry, entryGuardClone, guardClones,
     lengthSeat, pinLengthSeat,
     nameSeatClaim, seatClaimTransport, productClaim,
-    consClaim, escapeClaim, presentNarrowing, cellJoinGuard } =
+    consClaim, escapeClaim, presentNarrowing, cellJoinGuard,
+    spreadApplyClaim } =
     annotateProgram(prog, pins, true);
   // Function table: code id = definition order, the
   // same reading as x64. A closure cell carries its
@@ -16702,7 +16927,7 @@ export function emitAarch64(
     overflowWidthSeat, gpgpuKernelSeat, timerSeat, inferredEntry,
     entryGuardClone, lengthSeat, pinLengthSeat, nameSeatClaim,
     seatClaimTransport, productClaim, consClaim, escapeClaim,
-    presentNarrowing, cellJoinGuard,
+    presentNarrowing, cellJoinGuard, spreadApplyClaim,
   };
 }
 
@@ -16751,7 +16976,8 @@ export function emitRiscv64(
     inferredEntry, entryGuardClone, guardClones,
     lengthSeat, pinLengthSeat,
     nameSeatClaim, seatClaimTransport, productClaim,
-    consClaim, escapeClaim, presentNarrowing, cellJoinGuard } =
+    consClaim, escapeClaim, presentNarrowing, cellJoinGuard,
+    spreadApplyClaim } =
     annotateProgram(prog, pins, true);
   let uid = 0;
   const lines: string[] = [
@@ -17131,7 +17357,7 @@ export function emitRiscv64(
     overflowWidthSeat, gpgpuKernelSeat, timerSeat, inferredEntry,
     entryGuardClone, lengthSeat, pinLengthSeat, nameSeatClaim,
     seatClaimTransport, productClaim, consClaim, escapeClaim,
-    presentNarrowing, cellJoinGuard,
+    presentNarrowing, cellJoinGuard, spreadApplyClaim,
   };
 }
 
@@ -17149,7 +17375,8 @@ export function emitLlvm(
     inferredEntry, entryGuardClone,
     guardClones, lengthSeat, pinLengthSeat,
     nameSeatClaim, seatClaimTransport, productClaim,
-    consClaim, escapeClaim, presentNarrowing, cellJoinGuard } =
+    consClaim, escapeClaim, presentNarrowing, cellJoinGuard,
+    spreadApplyClaim } =
     annotateProgram(prog, pins);
   const codeIds = new Map<string, number>();
   for (const name of defs.keys()) codeIds.set(name, codeIds.size);
@@ -17422,6 +17649,7 @@ export function emitLlvm(
     inferredEntry, entryGuardClone, lengthSeat, pinLengthSeat,
     nameSeatClaim, seatClaimTransport, productClaim, consClaim,
     escapeClaim, presentNarrowing, cellJoinGuard,
+    spreadApplyClaim,
   };
 }
 

@@ -4502,11 +4502,6 @@ test("direct: seat-claim-transport declines stay named", () => {
     ["maybe-first",
       "add2: x y? x + y\nmain: say (add2 (10 / 0) 2)\n",
       "def add2 entry-inference-partial-apply"],
-    // Spreading APPLY at two mouths: elements feed
-    // mouth by mouth, no one row is determined here.
-    ["spread",
-      "f: xs n? ([+] xs) + n\nmain: say (f [1 2 3] 36)\n",
-      "def f entry-inference-partial-apply"],
     // Bound claim stored in a vessel: escape, the
     // candidate list cannot exhaust the mouths.
     ["stored",
@@ -4519,8 +4514,146 @@ test("direct: seat-claim-transport declines stay named", () => {
     assert.ok(x.open.some((o) => o.includes(named)),
       `${tag}: ${x.open.join("; ")}`);
     assert.ok(!x.inferredEntry.some((o) =>
-      o.startsWith(tag === "spread" ? "f:" : "add2:")),
+      o.startsWith("add2:")),
       `${tag}: ${x.inferredEntry.join("; ")}`);
+  }
+});
+
+
+// spread-apply-claim: a spreading APPLY (mode 1
+// written vessel) reads whole or element by element,
+// and the claim states which where the seat kind is
+// unique. Whole: a bracket seat lifts the vessel
+// whole, a bound plain definition takes it whole at
+// the next mouth. Element-feed: at no bound mouth a
+// counted vessel feeds its elements mouth by mouth,
+// bind short of the last mouth, fulfill at it, and
+// surplus past it stacks behind the answer (Cell
+// result seat). Declines stay named in the
+// partial-apply def line.
+test("direct: spread-apply-claim fires, values agree", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "sign-spreadclaim-"));
+  const shapes: [string, string, string[], string[],
+    number, number, number, string][] = [
+    // Exact element-feed fulfill.
+    ["spread-exact",
+      "add2: x y? x + y\n" +
+      "main: say ((add2 [40 2]) + 0)\n",
+      ["main: APPLY add2 spread fulfill [Int, Int]"],
+      ["add2: [Int, Int] -> [Int] (call 0, apply 1)"],
+      2, 10, 0, "42\n42\n"],
+    // Short exact row binds, the next argument
+    // fulfills the claim it carried.
+    ["spread-short",
+      "add3: x y z? x + y + z\n" +
+      "main: say ((add3 [40 1] 1) + 0)\n",
+      ["main: APPLY add3 spread bind [Int, Int] (2/3)"],
+      ["add3: [Int, Int, Int] -> [Int] " +
+       "(call 0, apply 1)"],
+      3, 11, 0, "42\n42\n"],
+    // Surplus past the last mouth stacks behind the
+    // answer; the entry row still closes.
+    ["spread-surplus",
+      "add2: x y? x + y\n" +
+      "main: say (((add2 [40 2 9]) ' 1) + 0)\n",
+      ["main: APPLY add2 spread fulfill [Int, Int] " +
+       "surplus"],
+      ["add2: [Int, Int] -> [Int] (call 0, apply 1)"],
+      1, 13, 1, "9\n9\n"],
+    // Bracket seat: the written vessel stands whole
+    // at the open mouth, the next argument fulfills.
+    ["seats-bracket-first",
+      "f: [~xs] n? ([+] xs) + n\n" +
+      "main: say ((f [40 1] 1) + 0)\n",
+      ["main: APPLY f spread whole-bind " +
+       "[[Int ~Int]@=2] (1/2)"],
+      ["f: [[Int ~Int]@=2, Int] -> [Int] " +
+       "(call 0, apply 1)"],
+      3, 14, 0, "42\n42\n"],
+    // Bound plain definition: the written vessel
+    // stands whole at the next mouth.
+    ["bound-whole",
+      "f: a xs n? a + ([+] xs) + n\n" +
+      "main: say ((f 1 [10 20] 11) + 0)\n",
+      ["main: APPLY f spread whole-bind " +
+       "[Int, [Int ~Int]@=2] (2/3)"],
+      ["f: [Int, [Int ~Int]@=2, Int] -> [Int] " +
+       "(call 0, apply 1)"],
+      4, 14, 0, "42\n42\n"],
+    // Seats bound to the last mouth: whole-fulfill.
+    ["seats-bound-whole-last",
+      "f: a [~xs]? a + ([+] xs)\n" +
+      "main: say (((f 1) [40 1]) + 0)\n",
+      ["main: APPLY f spread whole-fulfill " +
+       "[Int, [Int ~Int]@=2]"],
+      ["f: [Int, [Int ~Int]@=2] -> [Int] " +
+       "(call 0, apply 1)"],
+      3, 14, 0, "42\n42\n"],
+  ];
+  for (const [tag, sn, spread, inferred, typed, cell,
+    refusals, want] of shapes) {
+    const { prog, pins } = entrySrc(sn);
+    const x = emitX64(prog, pins);
+    const a = emitAarch64(prog, pins);
+    assert.deepEqual(x.spreadApplyClaim, spread, tag);
+    assert.deepEqual(a.spreadApplyClaim, spread, tag);
+    assert.deepEqual(emitLlvm(prog, pins).spreadApplyClaim,
+      spread, tag);
+    assert.deepEqual(x.inferredEntry, inferred, tag);
+    assert.equal(x.typedWords, typed, `${tag} typed`);
+    assert.equal(x.cellWords, cell, `${tag} cell`);
+    assert.equal(a64Refusals(prog, pins), refusals, tag);
+    assert.equal(entryRun(dir, tag, prog, pins), want, tag);
+    const aPath = join(dir, `${tag}-a64`);
+    writeFileSync(aPath, assembleElfAarch64(a.text));
+    chmodSync(aPath, 0o755);
+    const qemu = ["qemu-aarch64", "qemu-aarch64-static"]
+      .find((c) => have(c));
+    if (!qemu) {
+      t.skip("qemu-aarch64 not available; assembled only");
+      return;
+    }
+    const runA = spawnSync(qemu, [aPath], { encoding: "utf8" });
+    if (refusals > 0) {
+      // A named AArch64 refusal stands in this shape:
+      // the refusal exit, not a silent wrong answer.
+      assert.equal(runA.status, 97, `${tag} a64 exit`);
+    } else {
+      assert.equal(runA.status, 0, `${tag} a64 exit`);
+      assert.equal(runA.stdout, want, `${tag} a64`);
+    }
+  }
+});
+
+test("direct: spread-apply-claim declines stay named", () => {
+  const shapes: [string, string, string][] = [
+    // Element count the claim does not state: the
+    // written row's element join is Cell (a name
+    // claim beside an Int), so no mouth row stands.
+    ["spread-count",
+      "ok: v? [ ok: v ]\n" +
+      "handle: s n? (s ' ok) + n\n" +
+      "main: say ((handle [(ok 41) 1]) + 0)\n",
+      "def handle entry-inference-partial-apply, " +
+      "entry seats ride as Cell " +
+      "(spread-apply-claim-count)"],
+    // Seats bound past a plain open seat: the
+    // interpreter spreads, the compiled apply binds
+    // whole (measured interp 42 beside x64 0), so no
+    // one row covers both readings.
+    ["seats-bound-divergence",
+      "f: a x [~ys]? a + x + ([+] ys)\n" +
+      "main: say (((f 1) [40 1]) + 0)\n",
+      "def f entry-inference-partial-apply, " +
+      "entry seats ride as Cell " +
+      "(spread-apply-claim-seats-bound-divergence)"],
+  ];
+  for (const [tag, sn, named] of shapes) {
+    const { prog, pins } = entrySrc(sn);
+    const x = emitX64(prog, pins);
+    assert.ok(x.open.some((o) => o.includes(named)),
+      `${tag}: ${x.open.join("; ")}`);
+    assert.deepEqual(x.spreadApplyClaim, [], tag);
   }
 });
 
