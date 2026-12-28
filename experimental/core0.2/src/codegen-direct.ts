@@ -412,6 +412,91 @@ export interface EmitResult {
    *  parity is gpgpu-kernel-seat-selfhost-parity,
    *  named open. */
   gpgpuKernelSeat: string[];
+  /** timer-seat candidate record (2026-12-28): sites
+   *  whose seat claim already stands in the shape a
+   *  timer-bounded IO step would claim -- the analytic
+   *  / algebraic IO boundary (analytic IO, video /
+   *  audio / mass-parallel, tolerates error inside a
+   *  stated time; algebraic IO does not, and the
+   *  operations that need a Timer stand on that seam:
+   *  an RTOS-shaped boundary). Two faces, one entry
+   *  per site: a write-once EMIT (#) of a present
+   *  scalar seat (Int/Float/Char/Str exactly, the
+   *  value stays, the result seat unchanged) and a
+   *  read-once FORCE (@) of a Place seat (the ask
+   *  face: one word read once, MaybeInt result,
+   *  present is arrived (the length word itself
+   *  stands present 0 on empty input), !_ is
+   *  not-yet / past the written words / no device,
+   *  nothing blocks and the receiver's
+   *  recursion or next turn is what retries -- the
+   *  turn-based, TCP-shaped face; the realtime,
+   *  UDP-shaped face is the one a deadline would
+   *  state). Read as the SPU registers: value is the
+   *  EMIT value seat / the word read, address is the
+   *  Place seat (the EMIT address side already rides
+   *  as its own named open at the emitter), length is
+   *  one word, once -- neither word loops -- and
+   *  result is the present claim the seat already
+   *  answers. This is the name and the claim only:
+   *  no clock is read, no deadline is armed, no new
+   *  word stands (58-word table unchanged), and the
+   *  lowering that already stands is the execution,
+   *  so values are the oracle's exactly. What does
+   *  not stand yet declines by name, never silently:
+   *  the clock source itself
+   *  (timer-clock-source-open: no source, frequency,
+   *  or monotonicity claim stands in the option.ms
+   *  datasheet, whose targets table states triple
+   *  and datalayout only -- which per-target source
+   *  (invariant TSC / CNTVCT / time CSR / host clock)
+   *  a datasheet names is undecided), the counter
+   *  width and wrap ring a deadline comparison would
+   *  close in (timer-width-wrap-open: the seat claim
+   *  would carry width/wrap as the overflow width
+   *  seat carries its width, and under that claim
+   *  the wrap-ring deadline comparison closes (the
+   *  Lambek reading, no hesitation), but no such
+   *  claim stands yet), the deadline itself
+   *  (timer-deadline-open: no deadline value or seat
+   *  stands, expiry and not-yet both answer !_ today
+   *  and are indistinguishable at the result seat;
+   *  the analytic side needs an expiry witness, a
+   *  !_ cannot tell expiry from absence, and who
+   *  states the tolerated time -- option.ms, a seat
+   *  claim, a pin observation -- is undecided),
+   *  write completion
+   *  (timer-completion-open: EMIT's result seat is
+   *  the value unchanged, so no success / completion
+   *  witness stands in the result register), the
+   *  scheduling boundary (timer-scheduling-open:
+   *  immediate counter read / deadline interrupt on
+   *  the analytic side against a regular-boundary
+   *  receive on the algebraic side, and targets that
+   *  cannot state the guarantee decline by name
+   *  rather than fabricate it), and the analytic
+   *  error boundary (timer-error-boundary-open, the
+   *  same root as gpgpu-kernel-error-boundary-open:
+   *  tolerated error inside tolerated time against
+   *  algebraic error-NG, no bound stated yet). A
+   *  Cell/Maybe EMIT seat, a MaybePlace/Cell FORCE
+   *  seat, and the io.sn mouths (io-mouth-seat: IO
+   *  carries no type, say/ask entry seats ride as
+   *  Cell) state no claim and record nothing
+   *  (timer-seat-io-seat-open in the slice ledger,
+   *  not per site: no surface form asks for a timer
+   *  yet, so the candidate record is the ledger, and
+   *  open keeps only seats the standing execution
+   *  failed to close). FORCE of an Addr is the
+   *  algebraic delay force, not an IO read, and
+   *  states no timer claim by design. The seat
+   *  annotation is common to all routes, so the
+   *  record stands on LLVM and RISC-V too (RISC-V
+   *  EMIT/FORCE lowering itself still refuses by
+   *  name in the io bundle); the selfhost codegen.sn
+   *  parity is timer-seat-selfhost-parity, named
+   *  open. */
+  timerSeat: string[];
   /** snir-entry-seat-inference firing record (区切り4e):
    *  definitions whose effective entry seat is the join
    *  of the pin seat (when pinned) with every CALL
@@ -2069,6 +2154,7 @@ interface SeatWiring {
   distributiveFactor: string[];
   overflowWidthSeat: string[];
   gpgpuKernelSeat: string[];
+  timerSeat: string[];
   lengthSeat: string[];
   nameSeatClaim: string[];
   seatClaimTransport: string[];
@@ -2084,7 +2170,7 @@ const freshWiring = (): SeatWiring => ({
   escapes: new Set(), partialApply: new Set(),
   typedFoldop: [], maybeIntArith: [],
   typedDivmodNegXorval: [], distributiveFactor: [],
-  overflowWidthSeat: [], gpgpuKernelSeat: [],
+  overflowWidthSeat: [], gpgpuKernelSeat: [], timerSeat: [],
   lengthSeat: [], nameSeatClaim: [], seatClaimTransport: [],
   productClaim: [], consClaim: [], escapeClaim: [],
   presentNarrowing: [],
@@ -2110,6 +2196,28 @@ const kernelCandidate = (
   `buffer ${seat}, length ${kernelLengthClaim(v)}, ` +
   `element ${ELEM_OF_CLAIM[v.base]}, result ${result}, ` +
   `execution gpgpu-kernel-execution-open)`;
+
+// timer-seat candidate claims (see EmitResult): the
+// write-once face states the present scalar seat and
+// its unchanged result; the read-once face states
+// the Place address seat and the MaybeInt present
+// claim (arrived, or !_ not-yet). Deadline, clock,
+// and completion ride as their named opens in the
+// claim itself, never as silent guarantees.
+const timerWriteCandidate = (
+  where: string, seat: SeatX,
+): string =>
+  `${where}: timer-seat candidate (write-once, ` +
+  `value ${seat}, result ${seat} unchanged, ` +
+  `present stated, completion ` +
+  `timer-completion-open, deadline ` +
+  `timer-deadline-open, clock ` +
+  `timer-clock-source-open)`;
+const timerReadCandidate = (where: string): string =>
+  `${where}: timer-seat candidate (read-once, ` +
+  `address Place, result MaybeInt, present ` +
+  `arrived-or-!_, deadline timer-deadline-open, ` +
+  `clock timer-clock-source-open)`;
 
 // The effective entry/out seats of one definition at
 // this annotateProgram pass (区切り4e). eligible marks
@@ -3652,6 +3760,14 @@ function annotate(
       const s = stack[stack.length - 1] ?? "Cell";
       if (["Int", "Float", "Char", "Str"].includes(baseSeat(s))) mode = "typed";
       else { open.push(`${where}: EMIT of ${s}`); mode = "cell"; }
+      // timer-seat: a write-once EMIT of a present
+      // scalar seat is the write face a deadline /
+      // completion claim would stand on; a Maybe seat
+      // states no present claim and records nothing
+      // (timer-seat-io-seat-open, ledger name).
+      if (["Int", "Float", "Char", "Str"].includes(s)) {
+        wiring.timerSeat.push(timerWriteCandidate(where, s));
+      }
     } else if (op === "JZ") {
       const s = pop();
       if (s === "Int") mode = "typed";
@@ -3966,7 +4082,19 @@ function annotate(
     } else if (op === "FORCE") {
       const s = pop(); const b = baseSeat(s);
       if (b === "Addr") stack.push(isMaybe(s) ? "MaybeFn" : "Fn");
-      else if (b === "Place") stack.push("MaybeInt");
+      else if (b === "Place") {
+        stack.push("MaybeInt");
+        // timer-seat: a read-once FORCE of a Place
+        // seat is the read face a deadline claim
+        // would stand on (present arrived, !_ not-yet);
+        // MaybePlace states no address claim and
+        // records nothing (timer-seat-io-seat-open),
+        // and FORCE of an Addr above is the algebraic
+        // delay force, no timer claim by design.
+        if (s === "Place") {
+          wiring.timerSeat.push(timerReadCandidate(where));
+        }
+      }
       else if (b === "Cell") {
         open.push(`${where}: FORCE of open cell`);
         stack.push("Cell");
@@ -5680,6 +5808,7 @@ function annotateProgram(
   distributiveFactor: string[];
   overflowWidthSeat: string[];
   gpgpuKernelSeat: string[];
+  timerSeat: string[];
   inferredEntry: string[];
   entryGuardClone: string[];
   guardClones: Map<string, GuardClone>;
@@ -6522,6 +6651,7 @@ function annotateProgram(
     distributiveFactor: wiring.distributiveFactor,
     overflowWidthSeat: wiring.overflowWidthSeat,
     gpgpuKernelSeat: wiring.gpgpuKernelSeat,
+    timerSeat: wiring.timerSeat,
     inferredEntry, entryGuardClone, guardClones,
     lengthSeat: wiring.lengthSeat,
     nameSeatClaim: wiring.nameSeatClaim,
@@ -6629,7 +6759,7 @@ export function emitX64(
 ): EmitResult {
   const { main, defs, open, typedFoldop, maybeIntArith,
     typedDivmodNegXorval, distributiveFactor,
-    overflowWidthSeat, gpgpuKernelSeat,
+    overflowWidthSeat, gpgpuKernelSeat, timerSeat,
     inferredEntry, entryGuardClone, guardClones,
     lengthSeat, pinLengthSeat,
     nameSeatClaim, seatClaimTransport, productClaim,
@@ -7182,7 +7312,7 @@ export function emitX64(
     text: lines.join("\n") + "\n", open, ...c,
     selfTailJmp, typedFoldop, maybeIntArith,
     typedDivmodNegXorval, distributiveFactor,
-    overflowWidthSeat, gpgpuKernelSeat, inferredEntry,
+    overflowWidthSeat, gpgpuKernelSeat, timerSeat, inferredEntry,
     entryGuardClone, lengthSeat, pinLengthSeat, nameSeatClaim,
     seatClaimTransport, productClaim, consClaim, escapeClaim,
     presentNarrowing, cellJoinGuard,
@@ -11583,7 +11713,7 @@ export function emitAarch64(
 ): EmitResult {
   const { main, defs, open, typedFoldop, maybeIntArith,
     typedDivmodNegXorval, distributiveFactor,
-    overflowWidthSeat, gpgpuKernelSeat,
+    overflowWidthSeat, gpgpuKernelSeat, timerSeat,
     inferredEntry, entryGuardClone, guardClones,
     lengthSeat, pinLengthSeat,
     nameSeatClaim, seatClaimTransport, productClaim,
@@ -16569,7 +16699,7 @@ export function emitAarch64(
     text: lines.join("\n") + "\n", open, ...c,
     selfTailJmp, typedFoldop, maybeIntArith,
     typedDivmodNegXorval, distributiveFactor,
-    overflowWidthSeat, gpgpuKernelSeat, inferredEntry,
+    overflowWidthSeat, gpgpuKernelSeat, timerSeat, inferredEntry,
     entryGuardClone, lengthSeat, pinLengthSeat, nameSeatClaim,
     seatClaimTransport, productClaim, consClaim, escapeClaim,
     presentNarrowing, cellJoinGuard,
@@ -16617,7 +16747,7 @@ export function emitRiscv64(
 ): EmitResult {
   const { main, defs, open, typedFoldop, maybeIntArith,
     typedDivmodNegXorval, distributiveFactor,
-    overflowWidthSeat, gpgpuKernelSeat,
+    overflowWidthSeat, gpgpuKernelSeat, timerSeat,
     inferredEntry, entryGuardClone, guardClones,
     lengthSeat, pinLengthSeat,
     nameSeatClaim, seatClaimTransport, productClaim,
@@ -16998,7 +17128,7 @@ export function emitRiscv64(
     text: lines.join("\n") + "\n", open, ...c,
     selfTailJmp, typedFoldop, maybeIntArith,
     typedDivmodNegXorval, distributiveFactor,
-    overflowWidthSeat, gpgpuKernelSeat, inferredEntry,
+    overflowWidthSeat, gpgpuKernelSeat, timerSeat, inferredEntry,
     entryGuardClone, lengthSeat, pinLengthSeat, nameSeatClaim,
     seatClaimTransport, productClaim, consClaim, escapeClaim,
     presentNarrowing, cellJoinGuard,
@@ -17015,7 +17145,7 @@ export function emitLlvm(
   pins: Map<string, Pin>,
 ): EmitResult {
   const { main, defs, open, typedFoldop, maybeIntArith,
-    typedDivmodNegXorval, gpgpuKernelSeat,
+    typedDivmodNegXorval, gpgpuKernelSeat, timerSeat,
     inferredEntry, entryGuardClone,
     guardClones, lengthSeat, pinLengthSeat,
     nameSeatClaim, seatClaimTransport, productClaim,
@@ -17282,7 +17412,7 @@ export function emitLlvm(
     text: lines.join("\n") + "\n", open, ...c,
     selfTailJmp: [], typedFoldop: [], maybeIntArith: [],
     typedDivmodNegXorval: [], distributiveFactor: [],
-    overflowWidthSeat: [], gpgpuKernelSeat,
+    overflowWidthSeat: [], gpgpuKernelSeat, timerSeat,
     // Entry inference and the length seat are seat
     // annotation, common to all routes: the widened
     // entry/out seats and the counted lengths stand

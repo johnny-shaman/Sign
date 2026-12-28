@@ -2991,6 +2991,119 @@ test("direct: gpgpu-kernel-seat candidate claims", (t) => {
   }
 });
 
+// timer-seat (2026-12-28): the analytic / algebraic
+// IO boundary named before any clock stands -- a
+// write-once EMIT of a present scalar seat and a
+// read-once FORCE of a Place seat record the claim
+// (value/address/result present, one word once) with
+// deadline, clock source, and write completion
+// declining by name (timer-deadline-open,
+// timer-clock-source-open, timer-completion-open).
+// No clock is read and no new word stands: the
+// lowering that already stands is the execution, so
+// the printed values are the oracle's on both direct
+// targets, and the record stands on LLVM too (seat
+// annotation, common to all routes). A Cell/Maybe
+// seat states no claim and records nothing
+// (timer-seat-io-seat-open, ledger name, not per
+// site); FORCE of an Addr is the algebraic delay
+// force and records nothing by design.
+test("direct: timer-seat candidate claims", (t) => {
+  const root = fileURLToPath(new URL("../../", import.meta.url));
+  const imports = new Map([["io",
+    readFileSync(join(root, "lib", "io.sn"), "utf8")]]);
+  const srcShape = (sn0: string, st: string) => {
+    const sn = "io@~\n" + sn0;
+    const interp = runStTest(sn, st, { imports });
+    const { pins } = snirPinsFromSt(interp.pins);
+    const { prog } = emitSnir(sn, new Set(pins.keys()),
+      { preevaluate: false, imports });
+    return { prog, pins };
+  };
+  const dir = mkdtempSync(join(tmpdir(), "sign-timer-seat-"));
+  const runBoth = (
+    tag: string, prog: ForthProgram,
+    pins: Map<string, Pin>, want: string,
+    input?: string,
+  ): void => {
+    const x = emitX64(prog, pins);
+    const xPath = join(dir, `${tag}-x64`);
+    writeFileSync(xPath, assembleElfX64(x.text));
+    chmodSync(xPath, 0o755);
+    const run = spawnSync(xPath, [], {
+      encoding: "utf8", input });
+    assert.equal(run.status, 0, tag);
+    assert.equal(run.stdout, want, tag);
+    const qemu = ["qemu-aarch64", "qemu-aarch64-static"]
+      .find((cmd) => have(cmd));
+    if (!qemu) return;
+    const a = emitAarch64(prog, pins);
+    assert.deepEqual(a.timerSeat, x.timerSeat, tag);
+    const aPath = join(dir, `${tag}-a64`);
+    writeFileSync(aPath, assembleElfAarch64(a.text));
+    chmodSync(aPath, 0o755);
+    const aRun = spawnSync(qemu, [aPath], {
+      encoding: "utf8", input });
+    assert.equal(aRun.status, 0, tag);
+    assert.equal(aRun.stdout, want, `${tag} a64`);
+  };
+  // Write face: say pinned Int -> Int, so the EMIT
+  // inside say stands at a present Int seat; the
+  // value writes once and crosses back unchanged
+  // (42 twice: say's write, then main's own EMIT,
+  // whose Cell seat records nothing).
+  const say = srcShape("main: say 42\n",
+    "say 42 = 42\nsay 0 = 0\n");
+  const sx = emitX64(say.prog, say.pins);
+  assert.deepEqual(sx.timerSeat,
+    ["say: timer-seat candidate (write-once, " +
+     "value Int, result Int unchanged, present " +
+     "stated, completion timer-completion-open, " +
+     "deadline timer-deadline-open, clock " +
+     "timer-clock-source-open)"]);
+  assert.deepEqual(
+    emitLlvm(say.prog, say.pins).timerSeat, sx.timerSeat);
+  runBoth("say", say.prog, say.pins, "42\n42\n");
+  // Read face: @ of the stdin place reads one word
+  // once; present is the length word (2 for "56",
+  // 0 on empty input -- the length word itself
+  // stands present), and past the written words
+  // the answer is !_ (no output), never a
+  // fabricated word and never a block.
+  const ask = srcShape("main: @8x10000000\n", "");
+  const ax = emitX64(ask.prog, ask.pins);
+  assert.deepEqual(ax.timerSeat,
+    ["main: timer-seat candidate (read-once, " +
+     "address Place, result MaybeInt, present " +
+     "arrived-or-!_, deadline timer-deadline-open, " +
+     "clock timer-clock-source-open)"]);
+  assert.deepEqual(
+    emitLlvm(ask.prog, ask.pins).timerSeat, ax.timerSeat);
+  runBoth("ask", ask.prog, ask.pins, "2\n", "56");
+  runBoth("ask-empty", ask.prog, ask.pins, "0\n", "");
+  const past = srcShape("main: @8x10000010\n", "");
+  assert.deepEqual(
+    emitX64(past.prog, past.pins).timerSeat, ax.timerSeat);
+  runBoth("ask-past", past.prog, past.pins, "", "5");
+  // No seat claim, no record: say unpinned rides as
+  // Cell at its mouth (io-mouth-seat), and the
+  // algebraic delay force (@ of an Addr) is not an
+  // IO read.
+  const unpinned = srcShape("main: say 42\n", "");
+  assert.deepEqual(
+    emitX64(unpinned.prog, unpinned.pins).timerSeat, []);
+  const delay = srcShape(
+    "g: x? x + 1\nd : $[g]\nmain: (@d) 41\n",
+    "g 41 = 42\ng 0 = 1\n");
+  assert.deepEqual(
+    emitX64(delay.prog, delay.pins).timerSeat, []);
+  runBoth("delay", delay.prog, delay.pins, "42\n");
+  if (!["qemu-aarch64", "qemu-aarch64-static"]
+      .some((cmd) => have(cmd))) {
+    t.skip("qemu-aarch64 not available; assembled only");
+  }
+});
+
 // Driver real entrance: (!_ * b) + (!_ * 4) with b read
 // from stdin length -- the !_ factor fires in f, the
 // answer is b + 4 on x64, and no distributive decline
