@@ -2174,15 +2174,27 @@ test("direct: snir-typed-divmod-neg-xorval through the --direct driver", (t) => 
 // form (a*b) +/- (a*c) rewrites to a*(b +/- c) only
 // where the ZeroRing condition closes in seats -- b, c
 // present Int, a Int/MaybeInt/Void, factor segment
-// pure -- and the range seat closes: a known !_ or 0
-// factor, or intervals proving every intermediate
-// inside i64. Overflow possibility declines by name
-// (distributive-overflow-oracle, Shinichi judgement
-// pending); the wrapping ring's identity alone does
-// not fire. A Maybe summand declines by seat (the DIV
-// result is MaybeInt since 4b): 2*(3+!_) = 6 against
-// the expanded 8. A CALL factor declines
-// (distributive-effectful-factor, D1b).
+// pure -- and the width exploration closes at the
+// fixed 64 (overflow-width-exploration, 2026-12-28:
+// overflow is the trigger to search the upper bits, a
+// static width comes out, the RISC fixed length
+// settles it): a known !_ or 0 factor, or intervals
+// proving every intermediate and the final sum /
+// product inside i64 -- the safety-valve narrowing
+// (A): a final-only overflow declines by name until
+// the static width seat (B, required width at most
+// 129) carries it to a target that can implement it.
+// An entry Int mouth carries the full i64 present-case
+// interval, so a pin factor over literal summands
+// closes where the summands' widths allow. A required
+// width past 64 declines by name with the width stated
+// (distributive-overflow-oracle / overflow-width-
+// exceeds-fixed-64; overflow-width-open where no
+// interval states a width); the wrapping ring's
+// identity alone does not fire. A Maybe summand
+// declines by seat (the DIV result is MaybeInt since
+// 4b): 2*(3+!_) = 6 against the expanded 8. A CALL
+// factor declines (distributive-effectful-factor, D1b).
 const distPin = (inn: Pin["in"]): Map<string, Pin> =>
   new Map([["f", { in: inn, out: ["Int"] }]]);
 const witnessBody: Word[] = [
@@ -2266,6 +2278,19 @@ const distCases: [string, Word[], [string, Word[]][],
      ["MUL"], maybeLit(2), maybeLit(4), ["MUL"], ["ADD"],
      ["JMP", 11], maybeLit(99), ...maybePrint],
     [], new Map(), ["main"], "14\n", 4, 0, 0],
+  // Width exploration over a pin mouth: the entry Int
+  // seat carries the full i64 interval, so a*0 + a*1
+  // closes -- every intermediate and the final inside
+  // i64 (overflow-width-fixed-64). The a*1 + a*1 form
+  // over the same mouth declines: its final needs
+  // width 65, and the safety valve does not fire it
+  // (regression-pinned in the width test below).
+  ["pin-a-zero-one",
+    [maybeLit(21), ["CALL", "f"], ...maybePrint],
+    [["f", [["PICK", 0], maybeLit(0), ["MUL"],
+      ["PICK", 1], maybeLit(1), ["MUL"], ["ADD"],
+      ["SLIDE", 1], ["RET"]]]],
+    distPin(["Int"]), ["f"], "21\n", 4, 0, 0],
 ];
 
 test("direct: snir-distributive-factor-int fires, values agree on x64", () => {
@@ -2343,9 +2368,11 @@ test("direct: snir-distributive-factor-int declines stay named", () => {
   // and its expanded value.
   const cases: [string, ForthProgram, Map<string, Pin>,
     string, number, string][] = [
-    // Pin Int mouths carry no range: an intermediate
-    // overflow would break the oracle law, so the
-    // range-seat decline stands (judgement pending).
+    // Pin Int mouths carry the full i64 interval: the
+    // required width is 129, past the fixed 64, so the
+    // width decline stands with the width stated
+    // (overflow-width-exceeds-fixed-64, asserted in
+    // the width-exploration test below).
     ["pin-overflow",
       { defs: new Map([["f", [["PICK", 2], ["PICK", 2],
           ["MUL"], ["PICK", 3], ["PICK", 2], ["MUL"],
@@ -2355,14 +2382,16 @@ test("direct: snir-distributive-factor-int declines stay named", () => {
       distPin(["Int", "Int", "Int"]),
       "distributive-overflow-oracle", 0, "14\n"],
     // Literal intermediates past i64: the expanded
-    // SNIR wrapping value stands, unrewritten.
+    // SNIR wrapping value stands, unrewritten, exact
+    // on both targets since lit-decimal-spelling-past-
+    // safe-integer closed the x64 spelling divergence.
     ["lit-overflow",
       { defs: new Map(), words: [
           maybeLit(4611686018427387904), maybeLit(2),
           ["MUL"], maybeLit(4611686018427387904),
           maybeLit(-1), ["MUL"], ["ADD"], ...maybePrint] },
       new Map(), "distributive-overflow-oracle", 0,
-      "4611686018427388000\n"],
+      "4611686018427387904\n"],
     // Maybe summand, present DIV result: the seat
     // alone declines (4b MaybeInt), value expanded.
     ["maybe-summand-div",
@@ -2508,6 +2537,133 @@ test("direct: snir-distributive-factor-int seat numbers", () => {
   assert.equal(zx.cellWords, 5);
   assert.ok(!emitAarch64(zeroSrc.prog, zeroSrc.pins).open
     .some((o) => o.startsWith("aarch64:")));
+});
+
+// overflow-width-exploration (2026-12-28): the width
+// claim rides the decline ledger; firing is narrowed
+// to intermediates and final inside i64 (safety valve
+// A, both boards agreed; the static width seat
+// carrying the required width, at most 129, to an
+// implementing target is B, the main line, and a
+// __int128 intermediate alone does not close 129).
+// Pin a, b, c at full i64 needs width 129 (a*b 128,
+// the sum 129) -- past the fixed 64, named with its
+// width. A literal intermediate at width 65 declines
+// the same way. A summand computed past its interval
+// (x + 1 over a pin mouth) states no width:
+// overflow-width-open. Endpoint regressions, pinned
+// with their open names asserted, never open=[]:
+// pin-a-ones (a*1 + a*1 over a pin mouth, final width
+// 65) declines, its expanded wrapping value standing
+// exact on both targets since lit-decimal-spelling-
+// past-safe-integer closed the x64 LIT spelling
+// divergence this shape measured; a=MIN, b=1, c=-1
+// declines at width 65 (the a*c endpoint); and
+// pin-a-zero-one at 2^62 fires with the exact value
+// on both targets.
+test("direct: overflow-width-exploration claims and endpoints", (t) => {
+  const root = fileURLToPath(new URL("../../", import.meta.url));
+  const imports = new Map([["io",
+    readFileSync(join(root, "lib", "io.sn"), "utf8")]]);
+  const srcShape = (sn0: string, st: string) => {
+    const sn = "io@~\n" + sn0;
+    const interp = runStTest(sn, st, { imports });
+    const { pins } = snirPinsFromSt(interp.pins);
+    const { prog } = emitSnir(sn, new Set(pins.keys()),
+      { preevaluate: false, imports });
+    return { prog, pins };
+  };
+  const exceeds = srcShape(
+    "f: a b c? (a * b) + (a * c)\nmain: say (f 2 3 4)\n",
+    "f 2 3 4 == 14\nf 1 1 1 == 2\n");
+  const ex = emitX64(exceeds.prog, exceeds.pins);
+  assert.deepEqual(ex.distributiveFactor, []);
+  assert.ok(ex.open.some((o) => o.includes(
+    "overflow-width-exceeds-fixed-64 " +
+    "(required width 129, fixed length 64)")),
+    ex.open.join("; "));
+  const lit65 = srcShape(
+    "main: say ((4611686018427387904 * 2) + " +
+    "(4611686018427387904 * -1))\n", "");
+  const lx = emitX64(lit65.prog, lit65.pins);
+  assert.deepEqual(lx.distributiveFactor, []);
+  assert.ok(lx.open.some((o) => o.includes(
+    "overflow-width-exceeds-fixed-64 " +
+    "(required width 65, fixed length 64)")),
+    lx.open.join("; "));
+  const widthOpen = srcShape(
+    "f: x? (2 * (x + 1)) + (2 * 3)\nmain: say (f 4)\n",
+    "f 4 == 16\nf 1 == 10\n");
+  const wx = emitX64(widthOpen.prog, widthOpen.pins);
+  assert.deepEqual(wx.distributiveFactor, []);
+  assert.ok(wx.open.some((o) => o.includes(
+    "overflow-width-open (b width not statically " +
+    "determined from the seats)")), wx.open.join("; "));
+  const hand = (
+    b: number, c: number, arg: number,
+  ): ForthProgram => ({
+    defs: new Map([["f", [["PICK", 0], maybeLit(b),
+      ["MUL"], ["PICK", 1], maybeLit(c), ["MUL"],
+      ["ADD"], ["SLIDE", 1], ["RET"]]]]),
+    words: [maybeLit(arg), ["CALL", "f"], ...maybePrint],
+  });
+  const handPins = distPin(["Int"]);
+  const dir = mkdtempSync(join(tmpdir(), "sign-ovf-width-"));
+  const runBoth = (
+    tag: string, prog: ForthProgram, want: string,
+  ): void => {
+    const x = emitX64(prog, handPins);
+    const xPath = join(dir, `${tag}-x64`);
+    writeFileSync(xPath, assembleElfX64(x.text));
+    chmodSync(xPath, 0o755);
+    const xRun = spawnSync(xPath, [], { encoding: "utf8" });
+    assert.equal(xRun.status, 0, tag);
+    assert.equal(xRun.stdout, want, `${tag} x64`);
+    const a = emitAarch64(prog, handPins);
+    assert.equal(
+      a.open.filter((o) => o.startsWith("aarch64:")).length,
+      0, tag);
+    const qemu = ["qemu-aarch64", "qemu-aarch64-static"]
+      .find((cmd) => have(cmd));
+    if (!qemu) return;
+    const aPath = join(dir, `${tag}-a64`);
+    writeFileSync(aPath, assembleElfAarch64(a.text));
+    chmodSync(aPath, 0o755);
+    const aRun: { status: number | null; stdout: string } =
+      spawnSync(qemu, [aPath], { encoding: "utf8" });
+    assert.equal(aRun.status, 0, tag);
+    assert.equal(aRun.stdout, want, `${tag} a64`);
+  };
+  // pin-a-ones-final-ovf: final width 65, decline by
+  // name, expanded wrapping INT_MIN exact both targets.
+  const ones = hand(1, 1, 4611686018427387904);
+  const ox = emitX64(ones, handPins);
+  assert.deepEqual(ox.distributiveFactor, []);
+  assert.ok(ox.open.some((o) => o.includes(
+    "overflow-width-exceeds-fixed-64 " +
+    "(required width 65, fixed length 64)")),
+    ox.open.join("; "));
+  runBoth("ones", ones, "-9223372036854775808\n");
+  // a=MIN, b=1, c=-1: the a*c endpoint needs width 65.
+  const minEnd = hand(1, -1, -9223372036854775808);
+  const mx = emitX64(minEnd, handPins);
+  assert.deepEqual(mx.distributiveFactor, []);
+  assert.ok(mx.open.some((o) => o.includes(
+    "overflow-width-exceeds-fixed-64 " +
+    "(required width 65, fixed length 64)")),
+    mx.open.join("; "));
+  runBoth("min-end", minEnd, "0\n");
+  // pin-a-zero-one: width closes at 64, fires, exact
+  // 2^62 on both targets.
+  const zeroOne = hand(0, 1, 4611686018427387904);
+  const zx = emitX64(zeroOne, handPins);
+  assert.deepEqual(zx.distributiveFactor, ["f"]);
+  assert.deepEqual(zx.open, []);
+  runBoth("zero-one", zeroOne, "4611686018427387904\n");
+  if (!["qemu-aarch64", "qemu-aarch64-static"]
+      .some((cmd) => have(cmd))) {
+    t.skip("qemu-aarch64 not available; assembled only");
+  }
 });
 
 // Driver real entrance: (!_ * b) + (!_ * 4) with b read

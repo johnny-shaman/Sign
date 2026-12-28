@@ -276,11 +276,20 @@ export interface EmitResult {
    *  one entry per site. The rewrite fires only where
    *  the ZeroRing condition closes in seats: b and c
    *  present Int, a Int/MaybeInt/Void, the factor
-   *  segment pure, and the range seat closed (a known
-   *  !_ or 0, or intervals proving every intermediate
-   *  inside i64) -- everywhere else the expanded form
-   *  stands under a named decline in open
-   *  (distributive-overflow-oracle and kin). Empty on
+   *  segment pure, and the width exploration closed at
+   *  the fixed 64 (a known !_ or 0, or intervals --
+   *  an entry / CALL / projection Int seat carrying
+   *  the full i64 present-case interval -- proving
+   *  every intermediate and the final sum / product
+   *  inside i64; a final-only overflow declines by
+   *  name until a static width seat carries the
+   *  required width, at most 129, to a target that
+   *  can implement it) --
+   *  everywhere else the expanded form stands under a
+   *  named decline in open (distributive-overflow-
+   *  oracle carrying its width claim,
+   *  overflow-width-exceeds-fixed-64 with the required
+   *  width or overflow-width-open, and kin). Empty on
    *  the LLVM comparison route, which keeps the
    *  expanded form (distributive-factor-llvm, named
    *  open). */
@@ -4750,21 +4759,46 @@ function annotate(
 // D1b, with its own purity judgement. Fold pull-out and
 // map fusion are not touched here (3b + 4c territory).
 //
-// Overflow enters as a range-seat decline, not as the
-// wrapping ring's identity: the oracle answers !_ on
-// checked overflow, so an intermediate overflow breaks
-// the law in both directions even where the SNIR
-// wrapping reading is bit-exact. Until Shinichi rules
-// on that contract (distributive-overflow-oracle, named
-// open, judgement pending), the rewrite fires only
-// where the range seat closes: a known !_ factor (both
-// forms answer b +/- c, overflow !_ included), a known
-// 0 factor (both answer 0, or b +/- c when the factor
-// is the absent side of a MaybeInt), or intervals
-// carried beside the seats proving every intermediate
-// -- a*b, a*c, their sum, b +/- c, a*(b +/- c) --
-// inside i64. Everywhere else the expanded form stands
-// and the decline is named in open, per site.
+// Overflow enters as a width exploration, not as the
+// wrapping ring's identity (overflow-width-exploration,
+// 2026-12-28, Shinichi's reading: overflow is the
+// trigger to search whether the computation can extend
+// to the upper bits; a static binary width comes out
+// at compile time, and the RISC fixed length settles
+// it). The oracle answers !_ on checked overflow, so
+// an intermediate overflow breaks the law in both
+// directions even where the SNIR wrapping reading is
+// bit-exact -- the ring identity alone never fires.
+// The intervals beside the seats are the exploration:
+// each operand's present-case range states a required
+// signed width for every intermediate (a*b, a*c,
+// b +/- c, their sum), and the fixed length is 64.
+// The rewrite fires only where the width closes at
+// the fixed length, intermediates and final alike
+// (this slice's narrowing, 2026-12-28: an endpoint
+// shape whose targets parted under open=[] -- the
+// final-overflow pin-a-ones form -- does not fire
+// until a width seat closes it): a known !_ factor
+// (both forms answer b +/- c, overflow !_ included),
+// a known 0 factor (both answer 0, or b +/- c when
+// the factor is the absent side of a MaybeInt), or
+// every intermediate and the final inside i64
+// (overflow-width-fixed-64). A known required width
+// past 64 -- a final-only overflow at width 65
+// included, though the oracle law alone would close
+// it -- declines as overflow-width-exceeds-fixed-64
+// with the width stated in the ledger, and an operand
+// with no present-case interval declines as
+// overflow-width-open, its width not statically
+// determined from the seats. Both ride the
+// distributive-overflow-oracle decline name, per
+// site, the expanded form standing. The main line
+// past this slice is a static width seat carrying
+// the required width (at most 129 over full-i64
+// mouths: a*b 128, the sum 129) to a target that can
+// implement it, a RISC fixed-length excess declining
+// by name there; a __int128 intermediate alone does
+// not close it, 129 not fitting 128.
 //
 // The candidate is a contiguous segment form: the two
 // MUL segments stand back to back before the ADD/SUB,
@@ -4810,6 +4844,38 @@ const distMul = (a: DistRange, b: DistRange): DistRange => {
   return [ps.reduce((m, p) => (p < m ? p : m)),
     ps.reduce((m, p) => (p > m ? p : m))];
 };
+// The required signed width of an interval: the
+// smallest w with the interval inside
+// [-2^(w-1), 2^(w-1)-1]. The fixed length the RISC
+// word settles is 64; a width past it is the
+// extension the ledger names, never a silent wrap.
+const distWidth = (r: DistRange): number => {
+  let w = 1;
+  while (r[0] < -(2n ** BigInt(w - 1)) ||
+         r[1] > 2n ** BigInt(w - 1) - 1n) w++;
+  return w;
+};
+// A present Int / MaybeInt seat itself states the
+// full i64 present-case interval: the seat claim is
+// that a present reading stands in i64 (the pin /
+// entry-guard trust typed arithmetic already rides),
+// so an entry mouth, a CALL result at a pin seat, and
+// a vessel projection (GET / PGET / HEAD) carry that
+// interval into the width exploration even where no
+// narrower bound is known. A computed ADD/SUB/MUL/NEG
+// result carries no such interval past its own
+// overflow -- its oracle reading there is !_ under a
+// present seat, the summand shape the law breaks on
+// -- so distRangeOf still drops those ranges, and
+// the width stays open by name.
+const DIST_FULL: DistRange = [DIST_I64_MIN, DIST_I64_MAX];
+const distSeatRange = (
+  op: string, seat: SeatX,
+): DistRange | undefined =>
+  (seat === "Int" || seat === "MaybeInt") &&
+  (op === "ENTRY" || op === "CALL" || op === "GET" ||
+   op === "PGET" || op === "HEAD")
+    ? DIST_FULL : undefined;
 
 interface DistSlot {
   seat: SeatX;
@@ -4908,10 +4974,14 @@ function distSimulate(
 ): { candidates: DistCandidate[]; depthBefore: number[] } {
   const candidates: DistCandidate[] = [];
   const depthBefore: number[] = [];
-  let stack: DistSlot[] = entry.map((seat, j) => ({
-    seat, start: -1, end: -1, op: "ENTRY",
-    id: `entry:${j}`, args: [],
-  }));
+  let stack: DistSlot[] = entry.map((seat, j) => {
+    const range = distSeatRange("ENTRY", seat);
+    return {
+      seat, start: -1, end: -1, op: "ENTRY",
+      id: `entry:${j}`, args: [],
+      ...(range ? { range } : {}),
+    };
+  });
   let reachable = true;
   const snapshots = new Map<number, DistSlot[]>();
   const joinSlot = (a: DistSlot, b: DistSlot): DistSlot =>
@@ -4969,7 +5039,8 @@ function distSimulate(
       consumed: DistSlot[], seatOverride?: SeatX,
     ): DistSlot => {
       const seat = seatOverride ?? seats?.[i] ?? defaultSeat;
-      const range = distRangeOf(op, arg, consumed, seat);
+      const range = distRangeOf(op, arg, consumed, seat) ??
+        distSeatRange(op, seat);
       return {
         seat, start: segStart(consumed), end: i, op,
         id: `${op}${arg !== undefined ? `:${String(arg)}` : ""}` +
@@ -5057,11 +5128,13 @@ function distSimulate(
         stack.push(make(consumed, seats?.[i] ?? outs[0]));
       } else {
         for (const seat of outs) {
+          const range = distSeatRange(op, seat);
           stack.push({
             seat, start: -1, end: i, op,
             id: `CALL:${String(arg)}` +
               `(${consumed.map((s) => s.id).join(",")})`,
             args: consumed,
+            ...(range ? { range } : {}),
           });
         }
       }
@@ -5191,9 +5264,21 @@ function distDecide(
       }
     }
   }
-  // The range seat: known !_ and known 0 close it for
-  // every present summand pair; intervals close it
-  // where every intermediate stands inside i64.
+  // The width exploration, narrowed to the safety
+  // valve (A, 2026-12-28): known !_ and known 0 close
+  // it for every present summand pair; intervals close
+  // it only where every intermediate and the final
+  // sum / product stand inside the fixed 64
+  // (overflow-width-fixed-64). A final-only overflow
+  // -- the pin-a-ones endpoint, oracle-equal in both
+  // forms but parting across targets under open=[] --
+  // declines by name until the static width seat (B)
+  // carries its required width to a target that can
+  // implement it; the distributive law's conditional
+  // theorem then stands exactly over the width-closed
+  // range. A wider known width or a missing interval
+  // declines under distributive-overflow-oracle, the
+  // width claim stated by distWidthClaim.
   if (a.seat === "Void") return undefined;
   if (a.range && a.range[0] === 0n && a.range[1] === 0n) {
     return undefined;
@@ -5212,6 +5297,40 @@ function distDecide(
     }
   }
   return "distributive-overflow-oracle";
+}
+
+// The width claim a distributive-overflow-oracle
+// decline carries in the ledger: the required signed
+// width the exploration found past the fixed 64
+// (overflow-width-exceeds-fixed-64, the extension
+// named with its width), or the operand whose width
+// no interval states (overflow-width-open). Empty
+// for every other decline, whose name already states
+// its root.
+function distWidthClaim(cand: DistCandidate): string {
+  const a = cand.a;
+  if (!a.range || !cand.b.range || !cand.c.range) {
+    const open = [!a.range ? "a" : "",
+      !cand.b.range ? "b" : "", !cand.c.range ? "c" : ""]
+      .filter((s) => s !== "").join(",");
+    return `overflow-width-open (${open} width not ` +
+      `statically determined from the seats)`;
+  }
+  const sum = cand.op === "ADD"
+    ? distAdd(cand.b.range, cand.c.range)
+    : distSub(cand.b.range, cand.c.range);
+  const widths = [
+    distWidth(distMul(a.range, cand.b.range)),
+    distWidth(distMul(a.range, cand.c.range)),
+    distWidth(sum),
+    distWidth(cand.op === "ADD"
+      ? distAdd(distMul(a.range, cand.b.range),
+          distMul(a.range, cand.c.range))
+      : distSub(distMul(a.range, cand.b.range),
+          distMul(a.range, cand.c.range))),
+  ];
+  return `overflow-width-exceeds-fixed-64 (required ` +
+    `width ${Math.max(...widths)}, fixed length 64)`;
 }
 
 function distRewrite(words: Word[], cand: DistCandidate): Word[] {
@@ -5275,6 +5394,8 @@ function distributivePass(
           distDecide(words, cand, sim.depthBefore) as string;
         open.push(
           `${where}: ${cand.op} ${decline} ` +
+          (decline === "distributive-overflow-oracle"
+            ? `${distWidthClaim(cand)} ` : "") +
           `(a ${cand.a.seat}, b ${cand.b.seat}, ` +
           `c ${cand.c.seat}), expanded form stands`);
       }
@@ -6313,9 +6434,21 @@ export function emitX64(
         lines.push("\tsubq $16, %rbx", `\tmovq $${value}, (%rbx)`,
           `\tmovq $${tag}, 8(%rbx)`);
       };
-      if (op === "LIT") pushLit(String(arg as number), 1);
-      else if (op === "PLACE") pushLit(String(arg as number), 10);
-      else if (op === "CLIT") pushLit(String(arg as number), 5);
+      // The literal spelling is the exact integer the
+      // f64 arg stands for (lit-decimal-spelling-past-
+      // safe-integer): String(2^62) spells the rounded
+      // decimal 4611686018427388000, a different payload
+      // than the AArch64 route's BigInt(arg) bits -- a
+      // target divergence with open=[] until named and
+      // closed here, in the width exploration slice
+      // that measured it.
+      if (op === "LIT") {
+        pushLit(BigInt(arg as number).toString(), 1);
+      } else if (op === "PLACE") {
+        pushLit(BigInt(arg as number).toString(), 10);
+      } else if (op === "CLIT") {
+        pushLit(BigInt(arg as number).toString(), 5);
+      }
       else if (op === "FLIT") {
         // f64 bits as an i64 immediate (movabsq).
         const buf = new DataView(new ArrayBuffer(8));
@@ -16229,9 +16362,11 @@ export function emitLlvm(
       lines.push(`${prefix}_${i}:`);
       const next = `${prefix}_${i + 1}`;
       let terminator = false;
-      if (op === "LIT") lines.push(`  call void @push(i64 ${arg as number}, i64 1)`);
-      else if (op === "PLACE") lines.push(`  call void @push(i64 ${arg as number}, i64 10)`);
-      else if (op === "CLIT") lines.push(`  call void @push(i64 ${arg as number}, i64 5)`);
+      // Exact literal spelling, as the x64 route
+      // (lit-decimal-spelling-past-safe-integer).
+      if (op === "LIT") lines.push(`  call void @push(i64 ${BigInt(arg as number).toString()}, i64 1)`);
+      else if (op === "PLACE") lines.push(`  call void @push(i64 ${BigInt(arg as number).toString()}, i64 10)`);
+      else if (op === "CLIT") lines.push(`  call void @push(i64 ${BigInt(arg as number).toString()}, i64 5)`);
       else if (op === "FLIT") {
         const buf = new DataView(new ArrayBuffer(8));
         buf.setFloat64(0, arg as number, true);
