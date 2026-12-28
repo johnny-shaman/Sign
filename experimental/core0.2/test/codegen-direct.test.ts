@@ -2180,23 +2180,35 @@ test("direct: snir-typed-divmod-neg-xorval through the --direct driver", (t) => 
 // static width comes out, the RISC fixed length
 // settles it): a known !_ or 0 factor, or intervals
 // proving every intermediate and the final sum /
-// product inside i64 (the A safety valve), or past
-// 64 only under the B static width seat
-// (overflow-width-seat, required width at most 129
-// carried as a seat claim) in the classes whose
-// oracle forms agree at that width -- final-only
-// (width 65) and both-products-out -- implemented
-// on x64/AArch64 by the fixed-64 wrapping MUL, whose
-// low bits and present seat are the expanded form's
-// exactly; no new word stands.
+// i64 (the A safety valve), or past
+// 64 under the wide-exact seat
+// (wide-exact-128-carry, required width at most
+// 129 = 128+carry carried as a seat claim, Shinichi's
+// ruling that wide exact is 128+carry and nothing
+// else): the exact reading agrees in both forms at
+// that width -- final-only (width 65),
+// both-products-out, a one-sided intermediate
+// overflow (wide-intermediate), a b +/- c past i64
+// (sum-wide), and the width-129 full mouth
+// (full-width-129, the carry bit itself) --
+// implemented on x64/AArch64 by the fixed-64
+// wrapping ADD/SUB/MUL, whose low bits are the exact
+// total's exactly. Where the exact total provably
+// stands in i64 the surface is the exact value (the
+// conditional theorem in the closed seat); past i64
+// the exact-gated surface is !_ and the typed
+// wrapping surface is not correct -- the named open
+// wide-exact-surface-void-open, stated in the claim;
+// no new word stands.
 // An entry Int mouth carries the full i64 present-case
 // interval, so a pin factor over literal summands
-// closes where the summands' widths allow. A required
-// width past 64 declines by name with the width stated
-// (distributive-overflow-oracle / overflow-width-
-// exceeds-fixed-64; overflow-width-open where no
-// interval states a width); the wrapping ring's
-// identity alone does not fire. A Maybe summand
+// closes where the summands' widths allow, and pin
+// a, b, c closes at width 129. A required width past
+// 129 declines by name with the width stated
+// (distributive-overflow-oracle / wide-exact-exceeds-
+// 128-carry; overflow-width-open where no interval
+// states a width); the wrapping ring's identity
+// alone does not fire. A Maybe summand
 // declines by seat (the DIV result is MaybeInt since
 // 4b): 2*(3+!_) = 6 against the expanded 8. A CALL
 // factor declines (distributive-effectful-factor, D1b).
@@ -2307,6 +2319,27 @@ const distCases: [string, Word[], [string, Word[]][],
       ["SLIDE", 1], ["RET"]]]],
     distPin(["Int"]), ["f"], "-9223372036854775808\n",
     4, 0, 0],
+  // Wide-exact: a one-sided intermediate overflow
+  // fires at width 65 (wide-intermediate); the exact
+  // total 2^62 stands in i64, where the checked
+  // expanded oracle answered -2^62 by survival.
+  ["lit-one-side-wide",
+    [maybeLit(4611686018427387904), maybeLit(2),
+     ["MUL"], maybeLit(4611686018427387904),
+     maybeLit(-1), ["MUL"], ["ADD"], ...maybePrint],
+    [], new Map(), ["main"], "4611686018427387904\n",
+    3, 0, 0],
+  // Pin a, b, c at full i64: required width 129 =
+  // 128+carry (full-width-129), the carry bit carried
+  // in the claim, never folded into the 128 seat.
+  ["pin-abc-full-width-129",
+    [maybeLit(2), maybeLit(3), maybeLit(4),
+     ["CALL", "f"], ...maybePrint],
+    [["f", [["PICK", 2], ["PICK", 2], ["MUL"],
+      ["PICK", 3], ["PICK", 2], ["MUL"], ["ADD"],
+      ["SLIDE", 3], ["RET"]]]],
+    distPin(["Int", "Int", "Int"]), ["f"], "14\n",
+    4, 0, 0],
 ];
 
 test("direct: snir-distributive-factor-int fires, values agree on x64", () => {
@@ -2318,8 +2351,16 @@ test("direct: snir-distributive-factor-int fires, values agree on x64", () => {
     assert.deepEqual(x.distributiveFactor, sites, tag);
     assert.deepEqual(x.overflowWidthSeat,
       tag === "pin-a-ones-final-only"
-        ? ["f: overflow-width-seat (required width " +
-           "65, final-only, fixed length 64)"]
+        ? ["f: wide-exact-128-carry (required width " +
+           "65, final-only, 128+carry, " +
+           "wide-exact-surface-void-open)"]
+        : tag === "lit-one-side-wide"
+        ? ["main: wide-exact-128-carry (required " +
+           "width 65, wide-intermediate, 128+carry)"]
+        : tag === "pin-abc-full-width-129"
+        ? ["f: wide-exact-128-carry (required width " +
+           "129, full-width-129, 128+carry, " +
+           "wide-exact-surface-void-open)"]
         : [], tag);
     assert.deepEqual(x.open, [], tag);
     assert.equal(x.typedWords, typed, `${tag} typed`);
@@ -2390,30 +2431,11 @@ test("direct: snir-distributive-factor-int declines stay named", () => {
   // and its expanded value.
   const cases: [string, ForthProgram, Map<string, Pin>,
     string, number, string][] = [
-    // Pin Int mouths carry the full i64 interval: the
-    // required width is 129, past the fixed 64, so the
-    // width decline stands with the width stated
-    // (overflow-width-exceeds-fixed-64, asserted in
-    // the width-exploration test below).
-    ["pin-overflow",
-      { defs: new Map([["f", [["PICK", 2], ["PICK", 2],
-          ["MUL"], ["PICK", 3], ["PICK", 2], ["MUL"],
-          ["ADD"], ["SLIDE", 3], ["RET"]]]]),
-        words: [maybeLit(2), maybeLit(3), maybeLit(4),
-          ["CALL", "f"], ...maybePrint] },
-      distPin(["Int", "Int", "Int"]),
-      "distributive-overflow-oracle", 0, "14\n"],
-    // Literal intermediates past i64: the expanded
-    // SNIR wrapping value stands, unrewritten, exact
-    // on both targets since lit-decimal-spelling-past-
-    // safe-integer closed the x64 spelling divergence.
-    ["lit-overflow",
-      { defs: new Map(), words: [
-          maybeLit(4611686018427387904), maybeLit(2),
-          ["MUL"], maybeLit(4611686018427387904),
-          maybeLit(-1), ["MUL"], ["ADD"], ...maybePrint] },
-      new Map(), "distributive-overflow-oracle", 0,
-      "4611686018427387904\n"],
+    // Pin a, b, c (width 129) and the literal one-sided
+    // overflow (width 65) fired under wide-exact-128-
+    // carry above; the declines left are the seat and
+    // shape names below, plus overflow-width-open and
+    // wide-exact-exceeds-128-carry in the width test.
     // Maybe summand, present DIV result: the seat
     // alone declines (4b MaybeInt), value expanded.
     ["maybe-summand-div",
@@ -2511,8 +2533,9 @@ test("direct: snir-distributive-factor-int declines stay named", () => {
 test("direct: snir-distributive-factor-int seat numbers", () => {
   // Source shapes (say/main constant words included,
   // preevaluate off as in the design measurement):
-  // expand pin Int declines on the range seat at
-  // typed/cell 4/5; the !_ factor fires, cell 7 -> 6;
+  // expand pin a, b, c fires under wide-exact-128-
+  // carry at width 129, typed 4 -> 3, cell 5; the
+  // !_ factor fires, cell 7 -> 6;
   // the 0 factor fires, typed 4 -> 3. AArch64 refusals
   // move only where a Cell MUL leaves the stream.
   const root = fileURLToPath(new URL("../../", import.meta.url));
@@ -2530,10 +2553,12 @@ test("direct: snir-distributive-factor-int seat numbers", () => {
     "f: a b c? (a * b) + (a * c)\nmain: say (f 2 3 4)\n",
     "f 2 3 4 == 14\nf 1 1 1 == 2\n");
   const ex = emitX64(expand.prog, expand.pins);
-  assert.deepEqual(ex.distributiveFactor, []);
-  assert.ok(ex.open.some((o) =>
-    o.includes("distributive-overflow-oracle")));
-  assert.equal(ex.typedWords, 4);
+  assert.deepEqual(ex.distributiveFactor, ["f"]);
+  assert.deepEqual(ex.overflowWidthSeat,
+    ["f: wide-exact-128-carry (required width 129, " +
+     "full-width-129, 128+carry, " +
+     "wide-exact-surface-void-open)"]);
+  assert.equal(ex.typedWords, 3);
   assert.equal(ex.cellWords, 5);
   assert.ok(!emitAarch64(expand.prog, expand.pins).open
     .some((o) => o.startsWith("aarch64:")));
@@ -2561,37 +2586,38 @@ test("direct: snir-distributive-factor-int seat numbers", () => {
     .some((o) => o.startsWith("aarch64:")));
 });
 
-// overflow-width-exploration A (2026-12-28) and the
-// B static width seat (overflow-width-seat, same
-// day): the width claim rides the decline ledger
-// past the implementable classes, and the seat
-// carries the required width, at most 129, where
-// the oracle forms agree at that width -- final-only
-// at width 65 and both-products-out -- x64/AArch64
-// implementing it with the fixed-64 wrapping MUL
-// (128bit-plus-carry is the reading of the claim,
-// never materialised; a __int128 intermediate alone
-// does not close 129, and the width-129 full mouth
-// declines by name, its oracle forms parting).
-// Pin a, b, c at full i64 needs width 129 (a*b 128,
-// the sum 129) -- past the fixed 64, named with its
-// width. A literal intermediate at width 65 declines
-// the same way. A summand computed past its interval
-// (x + 1 over a pin mouth) states no width:
-// overflow-width-open. Endpoint regressions, pinned with
-// their seat / open names asserted, never silent:
-// pin-a-ones (a*1 + a*1 over a pin mouth, final width
-// 65) fires final-only under the width seat, its
-// wrapping INT_MIN exact on both targets since
+// overflow-width-exploration A, the B static width
+// seat, and wide-exact-128-carry (all 2026-12-28):
+// the seat carries the required width, at most
+// 129 = 128+carry, where the exact reading agrees
+// in both forms -- final-only at width 65,
+// both-products-out, wide-intermediate (a one-sided
+// intermediate overflow), sum-wide (b +/- c past
+// i64), and full-width-129 (pin a, b, c: a*b width
+// 128, the sum 129, the 129th bit the carry, never
+// folded into the 128 seat; a __int128 intermediate
+// alone does not close it) -- x64/AArch64
+// implementing it with the fixed-64 wrapping
+// ADD/SUB/MUL, the wide exact value never
+// materialised, the result seat Int present with
+// the exact total's low bits. Past 129 the decline
+// is wide-exact-exceeds-128-carry with its width; a
+// summand computed past its interval (x + 1 over a
+// pin mouth) states no width: overflow-width-open.
+// Endpoint regressions, pinned with their seat /
+// open names asserted, never silent: pin-a-ones
+// fires final-only, wrapping INT_MIN exact since
 // lit-decimal-spelling-past-safe-integer closed the
-// x64 LIT spelling divergence this shape measured,
-// and both oracle forms answer !_ at 2^62;
-// both-products-out literals fire at width 66 in
-// ADD and SUB form; a=MIN, b=1, c=-1 still declines
-// at width 65 (exactly one product past i64, the
-// a*c endpoint, the survival law rescuing the other
-// standing); and pin-a-zero-one at 2^62 fires at
-// the fixed 64 with the exact value on both targets.
+// x64 LIT spelling divergence, both checked oracle
+// forms !_ at 2^62; both-products-out literals fire
+// at width 66 in ADD and SUB form; a=MIN, b=1, c=-1
+// fires wide-intermediate at width 65 with the
+// exact 0 (the checked expanded oracle answered
+// MIN by survival); the literal one-sided shape
+// fires with the exact 2^62; sum-wide fires with
+// the wrapping INT_MIN (exact 2^63, gated !_); and
+// pin-a-zero-one at 2^62 fires at the fixed 64 with
+// the exact value.
 test("direct: overflow-width-exploration claims and endpoints", (t) => {
   const root = fileURLToPath(new URL("../../", import.meta.url));
   const imports = new Map([["io",
@@ -2604,26 +2630,26 @@ test("direct: overflow-width-exploration claims and endpoints", (t) => {
       { preevaluate: false, imports });
     return { prog, pins };
   };
-  const exceeds = srcShape(
+  const full129 = srcShape(
     "f: a b c? (a * b) + (a * c)\nmain: say (f 2 3 4)\n",
     "f 2 3 4 == 14\nf 1 1 1 == 2\n");
-  const ex = emitX64(exceeds.prog, exceeds.pins);
-  assert.deepEqual(ex.distributiveFactor, []);
-  assert.deepEqual(ex.overflowWidthSeat, []);
-  assert.ok(ex.open.some((o) => o.includes(
-    "overflow-width-exceeds-fixed-64 " +
-    "(required width 129, fixed length 64)")),
-    ex.open.join("; "));
+  const ex = emitX64(full129.prog, full129.pins);
+  assert.deepEqual(ex.distributiveFactor, ["f"]);
+  assert.deepEqual(ex.overflowWidthSeat,
+    ["f: wide-exact-128-carry (required width 129, " +
+     "full-width-129, 128+carry, " +
+     "wide-exact-surface-void-open)"]);
+  assert.deepEqual(
+    emitLlvm(full129.prog, full129.pins)
+      .overflowWidthSeat, []);
   const lit65 = srcShape(
     "main: say ((4611686018427387904 * 2) + " +
     "(4611686018427387904 * -1))\n", "");
   const lx = emitX64(lit65.prog, lit65.pins);
-  assert.deepEqual(lx.distributiveFactor, []);
-  assert.deepEqual(lx.overflowWidthSeat, []);
-  assert.ok(lx.open.some((o) => o.includes(
-    "overflow-width-exceeds-fixed-64 " +
-    "(required width 65, fixed length 64)")),
-    lx.open.join("; "));
+  assert.deepEqual(lx.distributiveFactor, ["main"]);
+  assert.deepEqual(lx.overflowWidthSeat,
+    ["main: wide-exact-128-carry (required width " +
+     "65, wide-intermediate, 128+carry)"]);
   const widthOpen = srcShape(
     "f: x? (2 * (x + 1)) + (2 * 3)\nmain: say (f 4)\n",
     "f 4 == 16\nf 1 == 10\n");
@@ -2675,8 +2701,9 @@ test("direct: overflow-width-exploration claims and endpoints", (t) => {
   const ox = emitX64(ones, handPins);
   assert.deepEqual(ox.distributiveFactor, ["f"]);
   assert.deepEqual(ox.overflowWidthSeat,
-    ["f: overflow-width-seat (required width 65, " +
-     "final-only, fixed length 64)"]);
+    ["f: wide-exact-128-carry (required width 65, " +
+     "final-only, 128+carry, " +
+     "wide-exact-surface-void-open)"]);
   assert.deepEqual(ox.open, []);
   assert.deepEqual(
     emitAarch64(ones, handPins).overflowWidthSeat,
@@ -2701,21 +2728,56 @@ test("direct: overflow-width-exploration claims and endpoints", (t) => {
     const bx = emitX64(prog, new Map());
     assert.deepEqual(bx.distributiveFactor, ["main"], tag);
     assert.deepEqual(bx.overflowWidthSeat,
-      ["main: overflow-width-seat (required width " +
-       "66, both-products-out, fixed length 64)"], tag);
+      ["main: wide-exact-128-carry (required width " +
+       "66, both-products-out, 128+carry, " +
+       "wide-exact-surface-void-open)"], tag);
     assert.deepEqual(bx.open, [], tag);
     runBoth(tag, prog, "-9223372036854775808\n");
   }
-  // a=MIN, b=1, c=-1: the a*c endpoint needs width 65.
+  // a=MIN, b=1, c=-1: the a*c endpoint needs width
+  // 65, wide-intermediate; the exact total is 0.
   const minEnd = hand(1, -1, -9223372036854775808);
   const mx = emitX64(minEnd, handPins);
-  assert.deepEqual(mx.distributiveFactor, []);
-  assert.deepEqual(mx.overflowWidthSeat, []);
-  assert.ok(mx.open.some((o) => o.includes(
-    "overflow-width-exceeds-fixed-64 " +
-    "(required width 65, fixed length 64)")),
-    mx.open.join("; "));
+  assert.deepEqual(mx.distributiveFactor, ["f"]);
+  assert.deepEqual(mx.overflowWidthSeat,
+    ["f: wide-exact-128-carry (required width 65, " +
+     "wide-intermediate, 128+carry)"]);
+  assert.deepEqual(mx.open, []);
   runBoth("min-end", minEnd, "0\n");
+  // sum-wide: 1*2^62 + 1*2^62, b + c = 2^63 past
+  // i64; exact total 2^63 (gated !_), wrapping
+  // INT_MIN stands.
+  const sumWide: ForthProgram = {
+    defs: new Map(), words: [
+      maybeLit(1), maybeLit(4611686018427387904),
+      ["MUL"], maybeLit(1),
+      maybeLit(4611686018427387904), ["MUL"], ["ADD"],
+      ...maybePrint] };
+  const sx = emitX64(sumWide, new Map());
+  assert.deepEqual(sx.distributiveFactor, ["main"]);
+  assert.deepEqual(sx.overflowWidthSeat,
+    ["main: wide-exact-128-carry (required width " +
+     "65, sum-wide, 128+carry, " +
+     "wide-exact-surface-void-open)"]);
+  assert.deepEqual(sx.open, []);
+  runBoth("sum-wide", sumWide,
+    "-9223372036854775808\n");
+  // Past 128+carry: a literal factor at 2^70 needs
+  // width 142; the carry bit is the last extension
+  // the seat states, so the decline stands named
+  // and the expanded form answers.
+  const exceeds: ForthProgram = {
+    defs: new Map(), words: [
+      maybeLit(2 ** 70), maybeLit(2 ** 70), ["MUL"],
+      maybeLit(2 ** 70), maybeLit(1), ["MUL"], ["ADD"],
+      ...maybePrint] };
+  const wx2 = emitX64(exceeds, new Map());
+  assert.deepEqual(wx2.distributiveFactor, []);
+  assert.deepEqual(wx2.overflowWidthSeat, []);
+  assert.ok(wx2.open.some((o) => o.includes(
+    "wide-exact-exceeds-128-carry (required width " +
+    "142, 128+carry)")), wx2.open.join("; "));
+  runBoth("exceeds-128-carry", exceeds, "0\n");
   // pin-a-zero-one: width closes at 64, fires, exact
   // 2^62 on both targets.
   const zeroOne = hand(0, 1, 4611686018427387904);
