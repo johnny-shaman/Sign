@@ -5790,6 +5790,247 @@ test("direct: cell-kind-narrowing declines stay named", () => {
   assert.deepEqual(bx.cellKindNarrowing, []);
 });
 
+// checkfn-capture-claim: a compose stage's claim
+// travels through CHECKFN into the closure capture
+// and the APPLY of the claim reads the chain in that
+// step, so stage candidates join their entries
+// instead of escaping unseen. The claim rides the
+// closure instance (the shared compose body joins
+// every instance's stages and states only the Fn
+// kind, named checkfn-capture-claim-shared-body).
+test("direct: checkfn-capture-claim fires, values agree", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "sign-captureclaim-"));
+  // Source compose of two named stages applied at an
+  // Int: both stage entries close Int, the answer
+  // seat is Int, no escape stands, AArch64 refusals
+  // drop with the Cell arithmetic.
+  const src = entrySrc(
+    "inc: x? x + 1\ndbl: x? x * 2\n" +
+    "main: say (inc dbl 40)\n");
+  const sx = emitX64(src.prog, src.pins);
+  assert.deepEqual(sx.captureClaim, [
+    "main: CHECKFN Fn:inc stands",
+    "main: CHECKFN Fn:dbl stands",
+    "main: CLOSURE capture$compose2 capture " +
+      "[Fn:inc, Fn:dbl]",
+    "main: APPLY capture$compose2 capture-chain " +
+      "[Fn:inc, Fn:dbl] arg Int -> Int",
+  ]);
+  assert.deepEqual(emitAarch64(src.prog, src.pins)
+    .captureClaim, sx.captureClaim);
+  assert.deepEqual(emitLlvm(src.prog, src.pins)
+    .captureClaim, sx.captureClaim);
+  assert.ok(sx.inferredEntry.includes(
+    "inc: [Int] -> [Int] (call 0, apply 1)"));
+  assert.ok(sx.inferredEntry.includes(
+    "dbl: [Int] -> [Int] (call 0, apply 1)"));
+  assert.ok(!sx.open.some((o) => o.includes("escape")),
+    sx.open.join("; "));
+  assert.ok(sx.open.some((o) =>
+    o.includes("checkfn-capture-claim-shared-body")),
+    sx.open.join("; "));
+  assert.equal(a64Refusals(src.prog, src.pins), 0);
+  assert.equal(entryRun(dir, "compose-src", src.prog,
+    src.pins), "82\n82\n");
+  const a = emitAarch64(src.prog, src.pins);
+  const aPath = join(dir, "compose-src-a64");
+  writeFileSync(aPath, assembleElfAarch64(a.text));
+  chmodSync(aPath, 0o755);
+  const qemu = ["qemu-aarch64", "qemu-aarch64-static"]
+    .find((c) => have(c));
+  if (qemu) {
+    const runA = spawnSync(qemu, [aPath],
+      { encoding: "utf8" });
+    assert.equal(runA.status, 0);
+    assert.equal(runA.stdout, "82\n82\n");
+  }
+  // Bound stage and nested compose: the bound claim
+  // and the inner capture claim both travel.
+  const bound = entrySrc(
+    "add2: x y? x + y\ndbl: x? x * 2\n" +
+    "main: say ((add2 40) dbl 1)\n");
+  const bx = emitX64(bound.prog, bound.pins);
+  assert.ok(bx.captureClaim.includes(
+    "main: CHECKFN Fn:add2<Int> stands"));
+  assert.ok(bx.inferredEntry.includes(
+    "add2: [Int, Int] -> [Int] (call 0, apply 1)"));
+  assert.equal(entryRun(dir, "compose-bound",
+    bound.prog, bound.pins), "82\n82\n");
+  const nested = entrySrc(
+    "inc: x? x + 1\ndbl: x? x * 2\ndec: x? x - 1\n" +
+    "main: say ((inc dbl) dec 40)\n");
+  const nx = emitX64(nested.prog, nested.pins);
+  assert.ok(nx.captureClaim.some((o) =>
+    o.includes("Fn:capture$compose2<Fn:inc;Fn:dbl>")));
+  assert.equal(entryRun(dir, "compose-nested",
+    nested.prog, nested.pins), "81\n81\n");
+  // Hand-built CHECKFN gates: identity stands, Void
+  // drops to the identity claim, a present non-Fn
+  // seat answers the void claim; a !_ argument to a
+  // compose claim binds nothing and the claim stands
+  // for the next application; a !_ stage drops to
+  // the identity and the chain seat travels through
+  // it.
+  const defs = new Map<string, Word[]>([
+    ["inc", [["PICK", 0], ["LIT", 1], ["ADD"],
+      ["SLIDE", 1], ["RET"]]],
+    ["dbl", [["PICK", 0], ["LIT", 2], ["MUL"],
+      ["SLIDE", 1], ["RET"]]],
+    ["id", [["PICK", 0], ["SLIDE", 1], ["RET"]]],
+    ["voidfn", [["VOID"], ["SLIDE", 1], ["RET"]]],
+    ["capture$compose2", [["PICK", 2], ["PICK", 1],
+      ["APPLY", 2], ["PICK", 2], ["SWAP"],
+      ["APPLY", 2], ["SLIDE", 3], ["RET"]]],
+  ]);
+  const fns = new Map([
+    ["inc", { arity: 1, captures: 0, kind: "plain" as const }],
+    ["dbl", { arity: 1, captures: 0, kind: "plain" as const }],
+    ["id", { arity: 1, captures: 0, kind: "identity" as const }],
+    ["voidfn", { arity: 1, captures: 0, kind: "plain" as const }],
+    ["capture$compose2",
+      { arity: 1, captures: 2, kind: "compose" as const }],
+  ]);
+  const tail: Word[] = [["EMIT"], ["DROP"],
+    ["LIT", 0], ["HALT"]];
+  const hand = (words: Word[]): ForthProgram =>
+    ({ defs, fns, words });
+  const voidStage = hand([
+    ["VOID"], ["CHECKFN", "id:voidfn"],
+    ["CLOSURE", "inc:0"], ["CHECKFN", "id:voidfn"],
+    ["CLOSURE", "capture$compose2:2"],
+    ["LIT", 41], ["APPLY", 0], ...tail]);
+  const vx = emitX64(voidStage, new Map());
+  assert.ok(vx.captureClaim.includes(
+    "main: CHECKFN Void -> Fn:id"));
+  assert.ok(vx.captureClaim.includes(
+    "main: APPLY capture$compose2 capture-chain " +
+    "[Fn:id, Fn:inc] arg Int -> Int"));
+  assert.equal(entryRun(dir, "void-stage", voidStage,
+    new Map()), "42\n");
+  const voidArg = hand([
+    ["CLOSURE", "inc:0"], ["CHECKFN", "id:voidfn"],
+    ["CLOSURE", "dbl:0"], ["CHECKFN", "id:voidfn"],
+    ["CLOSURE", "capture$compose2:2"],
+    ["VOID"], ["APPLY", 0],
+    ["LIT", 40], ["APPLY", 0], ...tail]);
+  const ax = emitX64(voidArg, new Map());
+  assert.ok(ax.captureClaim.some((o) =>
+    o.includes("void-arg, claim stands")));
+  assert.equal(entryRun(dir, "void-arg", voidArg,
+    new Map()), "82\n");
+  const nonFn = hand([
+    ["LIT", 7], ["CHECKFN", "id:voidfn"],
+    ["LIT", 42], ["APPLY", 0], ...tail]);
+  const fx = emitX64(nonFn, new Map());
+  assert.ok(fx.captureClaim.includes(
+    "main: CHECKFN Int -> Fn:voidfn"));
+  assert.ok(fx.inferredEntry.includes(
+    "voidfn: [Int] -> [Void] (call 0, apply 1)"));
+  assert.equal(entryRun(dir, "nonfn-stage", nonFn,
+    new Map()), "");
+  if (!qemu) {
+    t.skip("qemu-aarch64 not available; assembled only");
+  }
+});
+
+test("direct: checkfn-capture-claim declines stay named", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sign-captureclaim-"));
+  // Compose claim returned at the frame edge: the
+  // RET escapes every stage identity it carries,
+  // entry seats ride Cell, the answer still closes.
+  const returned = entrySrc(
+    "inc: x? x + 1\ndbl: x? x * 2\nmk: inc dbl\n" +
+    "main: say (mk 40)\n");
+  const rx = emitX64(returned.prog, returned.pins);
+  assert.ok(rx.open.some((o) =>
+    o.includes("def inc entry-inference-escape")),
+    rx.open.join("; "));
+  assert.ok(rx.open.some((o) =>
+    o.includes("def dbl entry-inference-escape")),
+    rx.open.join("; "));
+  assert.equal(entryRun(dir, "returned", returned.prog,
+    returned.pins), "82\n82\n");
+  // Two compose claims joined at a branch: the bound
+  // rows join to the plain Fn kind and the stage
+  // identities escape at the join; the chain then
+  // states no stage and answers Cell.
+  const defs = new Map<string, Word[]>([
+    ["inc", [["PICK", 0], ["LIT", 1], ["ADD"],
+      ["SLIDE", 1], ["RET"]]],
+    ["dbl", [["PICK", 0], ["LIT", 2], ["MUL"],
+      ["SLIDE", 1], ["RET"]]],
+    ["id", [["PICK", 0], ["SLIDE", 1], ["RET"]]],
+    ["voidfn", [["VOID"], ["SLIDE", 1], ["RET"]]],
+    ["capture$compose2", [["PICK", 2], ["PICK", 1],
+      ["APPLY", 2], ["PICK", 2], ["SWAP"],
+      ["APPLY", 2], ["SLIDE", 3], ["RET"]]],
+  ]);
+  const fns = new Map([
+    ["inc", { arity: 1, captures: 0, kind: "plain" as const }],
+    ["dbl", { arity: 1, captures: 0, kind: "plain" as const }],
+    ["id", { arity: 1, captures: 0, kind: "identity" as const }],
+    ["voidfn", { arity: 1, captures: 0, kind: "plain" as const }],
+    ["capture$compose2",
+      { arity: 1, captures: 2, kind: "compose" as const }],
+  ]);
+  const joined: ForthProgram = {
+    defs, fns,
+    words: [
+      ["LIT", 1], ["JZ", 8],
+      ["CLOSURE", "inc:0"], ["CHECKFN", "id:voidfn"],
+      ["CLOSURE", "dbl:0"], ["CHECKFN", "id:voidfn"],
+      ["CLOSURE", "capture$compose2:2"], ["JMP", 13],
+      ["CLOSURE", "dbl:0"], ["CHECKFN", "id:voidfn"],
+      ["CLOSURE", "inc:0"], ["CHECKFN", "id:voidfn"],
+      ["CLOSURE", "capture$compose2:2"],
+      ["LIT", 40], ["APPLY", 0],
+      ["EMIT"], ["DROP"], ["LIT", 0], ["HALT"],
+    ],
+  };
+  const jx = emitX64(joined, new Map());
+  assert.ok(jx.captureClaim.includes(
+    "main: APPLY capture$compose2 capture-chain " +
+    "[Fn, Fn] arg Int -> Cell"), jx.captureClaim.join("; "));
+  assert.ok(jx.open.some((o) =>
+    o.includes("def inc entry-inference-escape")),
+    jx.open.join("; "));
+  assert.equal(entryRun(dir, "joined", joined,
+    new Map()), "82\n");
+  // Cell stage seat at CHECKFN: only the Fn kind
+  // stands, the substituted definitions escape by
+  // name (checkfn-capture-claim-unstated), and the
+  // chain answers Cell. The stage value is the
+  // identity closure handed through a Cell pin mouth.
+  const cellStage: ForthProgram = {
+    defs: new Map<string, Word[]>([
+      ...defs,
+      ["g", [["PICK", 0], ["CHECKFN", "id:voidfn"],
+        ["CLOSURE", "inc:0"], ["CHECKFN", "id:voidfn"],
+        ["CLOSURE", "capture$compose2:2"],
+        ["LIT", 40], ["APPLY", 0], ["SLIDE", 1],
+        ["RET"]]],
+    ]),
+    fns: new Map([
+      ...fns,
+      ["g", { arity: 1, captures: 0, kind: "plain" as const }],
+    ]),
+    words: [["CLOSURE", "inc:0"], ["CALL", "g"],
+      ["EMIT"], ["DROP"], ["LIT", 0], ["HALT"]],
+  };
+  const cellPins = new Map<string, Pin>(
+    [["g", { in: ["Cell"], out: ["Cell"] }]]);
+  const cx = emitX64(cellStage, cellPins);
+  assert.ok(cx.captureClaim.some((o) =>
+    o.includes("CHECKFN Cell -> Fn " +
+      "(checkfn-capture-claim-unstated)")),
+    cx.captureClaim.join("; "));
+  assert.ok(cx.open.some((o) =>
+    o.includes("def voidfn entry-inference-escape")),
+    cx.open.join("; "));
+  assert.equal(entryRun(dir, "cell-stage", cellStage,
+    cellPins), "42\n");
+});
+
 test("direct: present-narrowing through the --direct driver", (t) => {
   const root = fileURLToPath(new URL("../../", import.meta.url));
   const driver = join(root, "bin", "sign.mjs");

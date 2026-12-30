@@ -869,6 +869,47 @@ export interface EmitResult {
    *  routes; the selfhost codegen.sn parity is
    *  spread-apply-claim-selfhost-parity, named open. */
   spreadApplyClaim: string[];
+  /** checkfn-capture-claim firing record: sites where a
+   *  compose stage's seat claim travelled through the
+   *  capture instead of escaping unseen. CHECKFN is the
+   *  stage gate (a function stands, !_ drops to the
+   *  identity, anything else is the void function), so
+   *  its result seat states exactly which of those
+   *  stands where the input seat determines it: an
+   *  identity claim stands as itself, Void answers the
+   *  identity claim, a present non-Fn seat the void
+   *  claim, and a Cell/Maybe seat the plain Fn kind
+   *  (the substituted definitions then escape by name,
+   *  as before). A CLOSURE of a compose definition
+   *  carries its capture seats as the bound claim of
+   *  its identity seat (`Fn:capture$compose2<Fn:inc;
+   *  Fn:dbl>`), the snapshot the definition moment
+   *  fixed, per closure instance -- the shared compose
+   *  body joins every instance's stages and cannot
+   *  state them, so the claim rides the instance, not
+   *  the body. An APPLY of that claim reads the chain
+   *  in that step: each stage is applied (mode 2, the
+   *  compose body's own reading) to the previous
+   *  stage's answer seat, so every stage's candidate
+   *  row joins its entry exactly as at a direct APPLY
+   *  head, and the last stage's answer seat is the
+   *  result. A !_ argument binds nothing and the claim
+   *  stands; a Maybe argument contributes its present
+   *  part to the chain and answers Cell (the partial
+   *  application beside the answer). Every other
+   *  consumption of the claim -- returned, stored,
+   *  captured elsewhere, joined with a different
+   *  claim -- escapes every identity it carries, as
+   *  before. The generic compose body keeps the
+   *  capture join downgraded to the Fn kind (its APPLY
+   *  heads record no candidate; the per-instance chain
+   *  is the candidate recorder) under
+   *  checkfn-capture-claim-shared-body in open. The
+   *  seat annotation is common to all routes; the
+   *  selfhost codegen.sn parity is
+   *  checkfn-capture-claim-selfhost-parity, named
+   *  open. */
+  captureClaim: string[];
 }
 
 /** Target lowering rows for the canonical SNIR word set
@@ -2238,6 +2279,19 @@ interface SeatWiring {
   presentNarrowing: string[];
   cellKindNarrowing: string[];
   spreadApplyClaim: string[];
+  captureClaim: string[];
+  // Capture rows at CLOSURE sites of compose
+  // definitions (checkfn-capture-claim): the generic
+  // body's capture entry join reads them, downgraded
+  // to the Fn kind; the per-instance bound claim is
+  // the candidate recorder, so a join that loses a
+  // stage identity here escapes nothing.
+  captureCandidates: Map<string, SeatX[][]>;
+  // Direct CALLs of a compose definition: no closure
+  // instance claim stands there, so the capture-row
+  // stage identities escape (checkfn-capture-claim-
+  // call) instead of riding the body join unseen.
+  captureClaimCall: Set<string>;
   partialReasons: Map<string, Set<string>>;
 }
 const freshWiring = (): SeatWiring => ({
@@ -2251,7 +2305,9 @@ const freshWiring = (): SeatWiring => ({
   lengthSeat: [], nameSeatClaim: [], seatClaimTransport: [],
   productClaim: [], consClaim: [], escapeClaim: [],
   presentNarrowing: [], cellKindNarrowing: [],
-  spreadApplyClaim: [],
+  spreadApplyClaim: [], captureClaim: [],
+  captureCandidates: new Map(),
+  captureClaimCall: new Set(),
   partialReasons: new Map(),
 });
 
@@ -3987,18 +4043,79 @@ function annotate(
     } else if (op === "CLOSURE") {
       const text = arg as string;
       const cut = text.lastIndexOf(":");
+      const name = text.slice(0, cut);
       const n = Number(text.slice(cut + 1));
-      const caps = spliceItems(n, true);
-      if (caps.some((s) => s === "Cell" ||
-          VESSEL.has(baseSeat(s)) || isClaimSeat(s))) {
-        open.push(
-          `${where}: CLOSURE capture on a dynamic seat ` +
-          `($/@ A/B ruling pending)`);
+      const info = fns.get(name);
+      if (info?.kind === "compose" && n === info.captures &&
+          info.captures >= 1 && info.arity === 1) {
+        // checkfn-capture-claim: the capture seats are
+        // the bound claim of the compose identity seat,
+        // per closure instance. Defining is cloning:
+        // the CLOSURE site is the definition moment
+        // where the stage claims are fixed as a
+        // snapshot, and the APPLY of the claim reads
+        // the chain at the mouth positions the claim
+        // states. The captures are not escapes; every
+        // other consumption of the claim escapes the
+        // identities it carries (seatIdentities reads
+        // the bound row). A claim spelling past the cap
+        // declines by name and the captures escape, as
+        // a capped join does.
+        const caps = stack.splice(stack.length - n, n);
+        poppedCount += caps.length;
+        if (caps.length !== n) {
+          caps.forEach((s) => noteEscapeSeat(s));
+          open.push(
+            `${where}: CLOSURE checkfn-capture-claim-frame ` +
+            `(${name} captures ${n}, stack states ` +
+            `${caps.length}), captures escape`);
+          stack.push(`Fn:${name}`); mode = "cell";
+        } else {
+        if (caps.some((s) => s === "Cell" ||
+            VESSEL.has(baseSeat(s)) || isClaimSeat(s))) {
+          open.push(
+            `${where}: CLOSURE capture on a dynamic seat ` +
+            `($/@ A/B ruling pending)`);
+        }
+        const rows = wiring.captureCandidates.get(name) ?? [];
+        rows.push([...caps]);
+        wiring.captureCandidates.set(name, rows);
+        const claim = fnClaimSeat(name, caps);
+        if (claim.length > 256) {
+          caps.forEach((s) => noteEscapeSeat(s));
+          open.push(
+            `${where}: CLOSURE checkfn-capture-claim-cap ` +
+            `(${name} capture claim past the spelling ` +
+            `cap), plain Fn seat stands`);
+          stack.push(`Fn:${name}`);
+        } else {
+          wiring.captureClaim.push(
+            `${where}: CLOSURE ${name} capture ` +
+            `[${caps.join(", ")}]`);
+          stack.push(claim);
+        }
+        mode = "cell";
+        }
+      } else {
+        if (info?.kind === "compose") {
+          open.push(
+            `${where}: CLOSURE checkfn-capture-claim-frame ` +
+            `(${name} captures ${n}, frame states ` +
+            `${info.captures} captures arity ` +
+            `${info.arity}), captures escape`);
+        }
+        const caps = spliceItems(n, true);
+        if (caps.some((s) => s === "Cell" ||
+            VESSEL.has(baseSeat(s)) || isClaimSeat(s))) {
+          open.push(
+            `${where}: CLOSURE capture on a dynamic seat ` +
+            `($/@ A/B ruling pending)`);
+        }
+        // Identity seat: the closure names its definition
+        // until an APPLY head, an escape, or a widening
+        // join spends it (seat wiring, see SeatWiring).
+        stack.push(`Fn:${name}`); mode = "cell";
       }
-      // Identity seat: the closure names its definition
-      // until an APPLY head, an escape, or a widening
-      // join spends it (seat wiring, see SeatWiring).
-      stack.push(`Fn:${text.slice(0, cut)}`); mode = "cell";
     } else if (op === "APPLY" || op === "MAPAPPLY") {
       const argSeat = pop();
       const fnSeat = pop(true, false, false);
@@ -4127,6 +4244,93 @@ function annotate(
             : "Cell");
           mode = "cell";
         }
+      } else if (headName !== undefined &&
+          fns.get(headName)?.kind === "identity" &&
+          (fns.get(headName)?.captures ?? -1) === 0 &&
+          (parseFnClaim(fnSeat)?.bound.length ?? -1) === 0) {
+        // The identity stage a !_ compose stage drops
+        // to (checkfn-capture-claim): its answer seat
+        // is the argument seat itself, present part
+        // beside a Maybe argument (the partial
+        // application stands on the absent side, so
+        // the union rides Cell), and a !_ argument
+        // binds nothing and the claim stands. No
+        // candidate records: the identity definition
+        // keeps its entry-inference-kind decline, and
+        // no mouth seat is claimed for it.
+        if (argSeat === "Void") {
+          stack.push(fnSeat);
+        } else if (isMaybe(argSeat)) {
+          stack.push("Cell");
+        } else {
+          stack.push(argSeat);
+        }
+        mode = "cell";
+      } else if (headName !== undefined &&
+          fns.get(headName)?.kind === "compose" &&
+          (fns.get(headName)?.captures ?? 0) >= 1 &&
+          (fns.get(headName)?.arity ?? -1) === 1 &&
+          parseFnClaim(fnSeat) !== undefined &&
+          (parseFnClaim(fnSeat)?.bound.length ?? -1) ===
+            (fns.get(headName)?.captures ?? -2)) {
+        // checkfn-capture-claim chain: the bound claim
+        // states the stage seats of this closure
+        // instance, and the APPLY reads the chain in
+        // this step -- each stage applied mode 2 (the
+        // compose body's own reading: a stage's answer
+        // spreads as it stands) to the previous answer
+        // seat, through the same APPLY seat rules a
+        // direct head reads, so stage candidates,
+        // partial declines and escapes record exactly
+        // as at a direct site. A !_ argument binds
+        // nothing and the claim stands; a Maybe
+        // argument contributes its present part and
+        // answers Cell, the partial application beside
+        // the answer. The shared body records no
+        // candidate (its capture join is the Fn kind
+        // alone); this chain is the recorder, and it
+        // stands only where the claim determines the
+        // stages uniquely -- a claim joined with a
+        // different claim has already widened to Fn
+        // and escaped its stages at the join.
+        const stages = (parseFnClaim(fnSeat) as FnClaim).bound;
+        if (argSeat === "Void") {
+          wiring.captureClaim.push(
+            `${where}: APPLY ${headName} capture-chain ` +
+            `[${stages.join(", ")}] void-arg, claim stands`);
+          stack.push(fnSeat); mode = "cell";
+        } else {
+          let cur: SeatX = isMaybe(argSeat)
+            ? presentPartSeat(argSeat) : argSeat;
+          for (const stage of stages) {
+            const sub = annotate(
+              [["APPLY", 2]], [stage, cur], pins, open,
+              where, fns, wiring, ctx, undefined, nameCtx);
+            cur = sub[0]?.seat ?? "Cell";
+          }
+          const result = isMaybe(argSeat) ? "Cell" as SeatX
+            : cur;
+          wiring.captureClaim.push(
+            `${where}: APPLY ${headName} capture-chain ` +
+            `[${stages.join(", ")}] arg ${argSeat} -> ` +
+            `${result}`);
+          stack.push(result); mode = "cell";
+        }
+      } else if (headName !== undefined &&
+          fns.get(headName)?.kind === "compose" &&
+          identityName(fnSeat) !== undefined) {
+        // A compose claim whose bound row does not
+        // state the frame captures (a malformed
+        // CLOSURE capture count): the stages escape
+        // by name and the result rides Cell, never a
+        // guessed chain.
+        noteEscapeSeat(fnSeat);
+        open.push(
+          `${where}: APPLY checkfn-capture-claim-frame ` +
+          `(${fnSeat} bound row does not state the ` +
+          `${fns.get(headName)?.captures} captures), ` +
+          `stage identities escape`);
+        stack.push("Cell"); mode = "cell";
       } else if (headSeat?.eligible && headName !== undefined) {
         // APPLY entry candidate (区切り4e) carried by
         // seat claim transport: the identity seat holds
@@ -4415,15 +4619,58 @@ function annotate(
     } else if (op === "ISFN") {
       pop(true); stack.push("Int"); mode = "cell";
     } else if (op === "CHECKFN") {
-      pop();
-      // The substituted identity/void definitions stand
-      // as a plain Fn downstream: a name here is applied
-      // at seats this wiring never sees, an escape for
-      // synthetic and general definitions alike.
-      for (const name of (arg as string).split(":")) {
-        wiring.escapes.add(name);
+      // checkfn-capture-claim stage gate: a function
+      // stands, !_ drops to the identity, anything
+      // else is the void function. Where the input
+      // seat determines which of those stands, the
+      // result seat states it -- an identity claim
+      // stands as itself (the stage claim travels into
+      // the capture), Void answers the identity claim,
+      // a present non-Fn seat the void claim, a plain
+      // Fn seat the plain Fn kind. A Cell/Maybe seat
+      // determines only the Fn kind: the result rides
+      // as plain Fn and every substituted definition
+      // that may stand there escapes by name, as
+      // before. A Bottom seat is unlanded and answers
+      // Bottom (the bottom propagation below), no
+      // escape recorded yet. An identity embedded in
+      // a claim seat escapes at the pop: the vessel
+      // itself is not a function, and the identity
+      // inside it is not the stage that stands.
+      const s = pop(true, false, false);
+      const [idName, voidName] = (arg as string).split(":");
+      if (identityName(s) !== undefined) {
+        wiring.captureClaim.push(
+          `${where}: CHECKFN ${s} stands`);
+        stack.push(s);
+      } else if (s === "Void") {
+        wiring.captureClaim.push(
+          `${where}: CHECKFN Void -> Fn:${idName}`);
+        stack.push(`Fn:${idName}` as SeatX);
+      } else if (s === "Bottom") {
+        stack.push("Fn");
+      } else if (baseSeat(s) === "Fn" && !isMaybe(s)) {
+        wiring.captureClaim.push(
+          `${where}: CHECKFN Fn stands`);
+        stack.push("Fn");
+      } else if (s === "Cell" || isMaybe(s)) {
+        // A MaybeFn seat may stand as the identity
+        // alone; every other Cell/Maybe seat may stand
+        // as either substituted definition.
+        wiring.escapes.add(idName as string);
+        if (!(isMaybe(s) && baseSeat(s) === "Fn")) {
+          wiring.escapes.add(voidName as string);
+        }
+        wiring.captureClaim.push(
+          `${where}: CHECKFN ${s} -> Fn ` +
+          `(checkfn-capture-claim-unstated)`);
+        stack.push("Fn");
+      } else {
+        wiring.captureClaim.push(
+          `${where}: CHECKFN ${s} -> Fn:${voidName}`);
+        stack.push(`Fn:${voidName}` as SeatX);
       }
-      stack.push("Fn"); mode = "cell";
+      mode = "cell";
     } else if (op === "FOLDOP") {
       const s = pop(); const b = baseSeat(s);
       const v = parseVessel(s);
@@ -5082,6 +5329,20 @@ function annotate(
       // entry seat outside the APPLY join: an escape.
       if (syntheticKind(fns, arg as string)) {
         wiring.escapes.add(arg as string);
+      }
+      // A direct CALL of a compose definition stands
+      // outside the per-instance capture claim: the
+      // frame captures are whatever the caller left
+      // below the argument, so the capture-row stage
+      // identities escape by name
+      // (checkfn-capture-claim-call) rather than ride
+      // the generic body join unseen.
+      if (fns.get(arg as string)?.kind === "compose") {
+        wiring.captureClaimCall.add(arg as string);
+        open.push(
+          `${where}: CALL ${String(arg)} ` +
+          `checkfn-capture-claim-call, capture stage ` +
+          `identities escape`);
       }
       const pin = pins.get(arg as string);
       const target = ctx.get(arg as string);
@@ -6152,6 +6413,7 @@ function annotateProgram(
   cellKindNarrowing: string[];
   cellJoinGuard: string[];
   spreadApplyClaim: string[];
+  captureClaim: string[];
 } {
   const fns = prog.fns ?? new Map<string, FnInfo>();
   const nameCtx = nameSeatCtxOf(prog);
@@ -6222,8 +6484,11 @@ function annotateProgram(
     const eligible = !ioMouths.has(name) && !synthetic &&
       (kind === "plain" || kind === "pattern" ||
        kind === "seats") && captures === 0;
+    const composeClaim = kind === "compose" && !pin &&
+      !ioMouths.has(name);
     const decline = ioMouths.has(name) ? "io-mouth-seat"
       : synthetic ? undefined
+      : composeClaim ? "checkfn-capture-claim-shared-body"
       : !(kind === "plain" || kind === "pattern" ||
           kind === "seats") ? "entry-inference-kind"
       : captures > 0 ? "entry-inference-capture"
@@ -6233,6 +6498,11 @@ function annotateProgram(
         ? (pin ? [...pin.in]
           : Array.from({ length: mouths },
               () => "Bottom" as SeatX))
+        : composeClaim
+          ? [...Array.from({ length: captures },
+              () => "Bottom" as SeatX),
+             ...Array.from({ length: mouths },
+              () => "Cell" as SeatX)]
         : pin ? [...pin.in] : cellEntry(name),
       out: eligible
         ? (pin ? [...pin.out] : ["Bottom" as SeatX])
@@ -6274,11 +6544,19 @@ function annotateProgram(
         const reasons = seat.decline ===
             "entry-inference-partial-apply"
           ? stickyPartialReasons.get(name) : undefined;
-        open.push(
-          `def ${name} ${seat.decline}, ` +
-          `entry seats ride as Cell` +
-          (reasons && reasons.size > 0
-            ? ` (${[...reasons].sort().join(", ")})` : ""));
+        open.push(seat.decline ===
+            "checkfn-capture-claim-shared-body"
+          ? `def ${name} ${seat.decline}, generic body ` +
+            `capture seats join as ` +
+            `[${entry.slice(0, entry.length - seat.mouths)
+              .join(", ")}], arg/out ride as Cell; ` +
+            `per-instance capture claim transports at ` +
+            `APPLY sites`
+          : `def ${name} ${seat.decline}, ` +
+            `entry seats ride as Cell` +
+            (reasons && reasons.size > 0
+              ? ` (${[...reasons].sort().join(", ")})`
+              : ""));
       } else if (!pin && syntheticEntry.has(name) &&
           entry.every((s) => s === "Cell")) {
         open.push(
@@ -6332,10 +6610,64 @@ function annotateProgram(
       for (const reason of reasons) kept.add(reason);
       stickyPartialReasons.set(name, kept);
     }
+    // checkfn-capture-claim-call: a direct CALL of a
+    // compose definition applies the capture-row
+    // stages at seats no instance claim states, so
+    // those stage identities escape stickily.
+    for (const name of wiring.captureClaimCall) {
+      for (const row of
+          wiring.captureCandidates.get(name) ?? []) {
+        for (const cap of row) {
+          for (const id of seatIdentities(cap)) {
+            stickyEscapes.add(id);
+          }
+        }
+      }
+    }
     let changed = false;
     const nextCtx: SeatCtx = new Map();
     for (const [name, seat] of ctx) {
       if (!seat.eligible) {
+        // checkfn-capture-claim generic body: the
+        // capture entry seats are the join of every
+        // CLOSURE capture row, downgraded from an
+        // identity claim to the Fn kind -- the shared
+        // body states no instance's stages, records no
+        // stage candidate, and a join that loses a
+        // stage identity here escapes nothing (the
+        // per-instance claim is the recorder). A direct
+        // CALL of the compose definition drops the
+        // capture seats to Cell, as does a definition
+        // no CLOSURE site captures into. The arg/out
+        // seats ride as Cell; the chain at each APPLY
+        // site states the answer seat there.
+        const info = fns.get(name);
+        if (info?.kind === "compose" && !pins.has(name) &&
+            seat.decline ===
+              "checkfn-capture-claim-shared-body") {
+          const rows =
+            wiring.captureCandidates.get(name) ?? [];
+          const called = wiring.captureClaimCall.has(name);
+          const entry = seat.entry.map((old, j) => {
+            if (j >= info.captures) return "Cell" as SeatX;
+            if (called || rows.length === 0) {
+              return widenAccum(old, "Cell");
+            }
+            const joined = rows.reduce<SeatX>(
+              (a, row) => widenSeat(a, row[j] as SeatX),
+              "Bottom");
+            const downgraded =
+              identityName(joined) !== undefined
+                ? "Fn" as SeatX : joined;
+            return widenAccum(old, downgraded);
+          });
+          const next: DefSeat = { ...seat, entry };
+          if (!seatsEqual(entry, seat.entry)) {
+            changed = true;
+          }
+          nextCtx.set(name, next);
+          continue;
+        }
         nextCtx.set(name, seat);
         continue;
       }
@@ -6690,6 +7022,7 @@ function annotateProgram(
     wiring.cellKindNarrowing.push(
       ...pw.cellKindNarrowing);
     wiring.spreadApplyClaim.push(...pw.spreadApplyClaim);
+    wiring.captureClaim.push(...pw.captureClaim);
     guardClones.set(name, {
       present, checks, arity: info.arity,
     });
@@ -7012,6 +7345,7 @@ function annotateProgram(
     cellKindNarrowing: wiring.cellKindNarrowing,
     cellJoinGuard,
     spreadApplyClaim: wiring.spreadApplyClaim,
+    captureClaim: wiring.captureClaim,
     pinLengthSeat: [...prog.defs.keys()].flatMap((name) => {
       const pin = pins.get(name);
       return pin && [...pin.in, ...pin.out].some(
@@ -7116,7 +7450,7 @@ export function emitX64(
     nameSeatClaim, seatClaimTransport, productClaim,
     consClaim, escapeClaim, presentNarrowing,
     cellKindNarrowing, cellJoinGuard,
-    spreadApplyClaim } =
+    spreadApplyClaim, captureClaim } =
     annotateProgram(prog, pins, true);
   // Function table: code id = definition order. A closure
   // cell carries its code id; APPLY dispatches through here.
@@ -7669,7 +8003,7 @@ export function emitX64(
     entryGuardClone, lengthSeat, pinLengthSeat, nameSeatClaim,
     seatClaimTransport, productClaim, consClaim, escapeClaim,
     presentNarrowing, cellKindNarrowing,
-    cellJoinGuard, spreadApplyClaim,
+    cellJoinGuard, spreadApplyClaim, captureClaim,
   };
 }
 
@@ -12073,7 +12407,7 @@ export function emitAarch64(
     nameSeatClaim, seatClaimTransport, productClaim,
     consClaim, escapeClaim, presentNarrowing,
     cellKindNarrowing, cellJoinGuard,
-    spreadApplyClaim } =
+    spreadApplyClaim, captureClaim } =
     annotateProgram(prog, pins, true);
   // Function table: code id = definition order, the
   // same reading as x64. A closure cell carries its
@@ -17059,7 +17393,7 @@ export function emitAarch64(
     entryGuardClone, lengthSeat, pinLengthSeat, nameSeatClaim,
     seatClaimTransport, productClaim, consClaim, escapeClaim,
     presentNarrowing, cellKindNarrowing,
-    cellJoinGuard, spreadApplyClaim,
+    cellJoinGuard, spreadApplyClaim, captureClaim,
   };
 }
 
@@ -17110,7 +17444,7 @@ export function emitRiscv64(
     nameSeatClaim, seatClaimTransport, productClaim,
     consClaim, escapeClaim, presentNarrowing,
     cellKindNarrowing, cellJoinGuard,
-    spreadApplyClaim } =
+    spreadApplyClaim, captureClaim } =
     annotateProgram(prog, pins, true);
   let uid = 0;
   const lines: string[] = [
@@ -17491,7 +17825,7 @@ export function emitRiscv64(
     entryGuardClone, lengthSeat, pinLengthSeat, nameSeatClaim,
     seatClaimTransport, productClaim, consClaim, escapeClaim,
     presentNarrowing, cellKindNarrowing,
-    cellJoinGuard, spreadApplyClaim,
+    cellJoinGuard, spreadApplyClaim, captureClaim,
   };
 }
 
@@ -17511,7 +17845,7 @@ export function emitLlvm(
     nameSeatClaim, seatClaimTransport, productClaim,
     consClaim, escapeClaim, presentNarrowing,
     cellKindNarrowing, cellJoinGuard,
-    spreadApplyClaim } =
+    spreadApplyClaim, captureClaim } =
     annotateProgram(prog, pins);
   const codeIds = new Map<string, number>();
   for (const name of defs.keys()) codeIds.set(name, codeIds.size);
@@ -17784,7 +18118,7 @@ export function emitLlvm(
     inferredEntry, entryGuardClone, lengthSeat, pinLengthSeat,
     nameSeatClaim, seatClaimTransport, productClaim, consClaim,
     escapeClaim, presentNarrowing, cellKindNarrowing,
-    cellJoinGuard, spreadApplyClaim,
+    cellJoinGuard, spreadApplyClaim, captureClaim,
   };
 }
 
