@@ -5623,6 +5623,173 @@ test("direct: present-narrowing declines stay named", () => {
   }
 });
 
+// cell-kind-narrowing: an ISFN witness states the Fn
+// kind uniquely (tag 8) on its JZ fallthrough, so a
+// Cell copy rides as Fn there and a MaybeFn copy as
+// Fn; the jump side states non-Fn, exact only for
+// MaybeFn (Void) -- a Cell copy there is present-or-
+// absent non-Fn, which no seat states, and stands by
+// name (cell-kind-isfn-nonfn). The PRESENT present
+// side states presence, not kind, and keeps Cell
+// (present-narrowing-cell-kind). Same copy condition
+// and forward-jump condition as present-narrowing.
+test("direct: cell-kind-narrowing fires, values agree", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "sign-cellkind-"));
+  const applyWords: Word[] = [
+    ["DUP"], ["DUP"], ["ISFN"], ["JZ", 7], ["LIT", 41],
+    ["APPLY", 0], ["JMP", 9], ["DROP"], ["LIT", 7],
+    ["SLIDE", 1], ["RET"],
+  ];
+  const hand = (
+    words: Word[], pin: Pin, mainArg: Word,
+  ): { prog: ForthProgram; pins: Map<string, Pin> } => ({
+    prog: {
+      defs: new Map<string, Word[]>([
+        ["f", words],
+        ["inc", [["LIT", 1], ["ADD"], ["SLIDE", 1],
+          ["RET"]]],
+      ]),
+      fns: new Map([
+        ["f", { arity: 1, captures: 0, kind: "plain" }],
+        ["inc", { arity: 1, captures: 0, kind: "plain" }],
+      ]),
+      words: [mainArg, ["CALL", "f"], ["EMIT"], ["DROP"],
+        ["LIT", 0], ["HALT"]],
+    },
+    pins: new Map<string, Pin>([["f", pin]]),
+  });
+  const shapes: [string, Word[], Pin, Word, string,
+    string][] = [
+    // Cell copy on the fn side is the APPLY head: the
+    // APPLY of open cell open drops, value 42.
+    ["isfn-cell-apply", applyWords,
+      { in: ["Cell"], out: ["Cell"] },
+      ["CLOSURE", "inc:0"], "42\n",
+      "fn Cell->Fn"],
+    // The non-fn side answers 7 for an Int argument.
+    ["isfn-cell-apply-int", applyWords,
+      { in: ["Cell"], out: ["Cell"] },
+      ["LIT", 2], "7\n", "fn Cell->Fn"],
+    // MaybeFn narrows both sides exactly.
+    ["isfn-maybefn-apply", applyWords,
+      { in: ["MaybeFn"], out: ["Cell"] },
+      ["CLOSURE", "inc:0"], "42\n",
+      "fn MaybeFn->Fn nonfn MaybeFn->Void"],
+  ];
+  for (const [tag, words, pin, mainArg, want, rec]
+      of shapes) {
+    const { prog, pins: hp } = hand(words, pin, mainArg);
+    const x = emitX64(prog, hp);
+    assert.ok(x.cellKindNarrowing.some((o) =>
+      o.includes(rec)), `${tag}: ` +
+      x.cellKindNarrowing.join("; "));
+    assert.ok(!x.open.some((o) =>
+      o.includes("APPLY of open cell")), `${tag}: ` +
+      x.open.join("; "));
+    assert.deepEqual(emitAarch64(prog, hp)
+      .cellKindNarrowing, x.cellKindNarrowing, tag);
+    assert.deepEqual(emitLlvm(prog, hp)
+      .cellKindNarrowing, x.cellKindNarrowing, tag);
+    assert.equal(entryRun(dir, tag, prog, hp), want, tag);
+    const a = emitAarch64(prog, hp);
+    const aPath = join(dir, `${tag}-a64`);
+    writeFileSync(aPath, assembleElfAarch64(a.text));
+    chmodSync(aPath, 0o755);
+    const qemu = ["qemu-aarch64", "qemu-aarch64-static"]
+      .find((c) => have(c));
+    if (!qemu) continue;
+    const runA = spawnSync(qemu, [aPath],
+      { encoding: "utf8" });
+    // A64 refusals stand by name where they stand
+    // (inc's Cell ADD); where the refused word stands
+    // on the executed path the program exits 97 and
+    // is not counted as an A64 pass, where it does
+    // not the value still agrees.
+    if (runA.status === 0) {
+      assert.equal(runA.stdout, want, `${tag} a64`);
+    } else {
+      assert.equal(runA.status, 97, `${tag} a64 refusal`);
+      assert.ok(a64Refusals(prog, hp) > 0, tag);
+    }
+  }
+  // Source | form at a Cell entry: the fn side drops
+  // the left copy, the non-fn side keeps Cell by name
+  // and the PRESENT test there still stands open.
+  const root = fileURLToPath(new URL("../../", import.meta.url));
+  const imports = new Map([["io",
+    readFileSync(join(root, "lib", "io.sn"), "utf8")]]);
+  const sn = "io@~\nf: x? x | (x + 40)\n" +
+    "main: say (f 2)\n";
+  const cellPins = new Map<string, Pin>(
+    [["f", { in: ["Cell"], out: ["Cell"] }]]);
+  const { prog: orProg } = emitSnir(
+    sn, new Set(cellPins.keys()),
+    { preevaluate: false, imports });
+  const orx = emitX64(orProg, cellPins);
+  assert.ok(orx.cellKindNarrowing.some((o) =>
+    o.includes("fn Cell->Fn") &&
+    o.includes("cell-kind-isfn-nonfn")),
+    orx.cellKindNarrowing.join("; "));
+  assert.ok(orx.open.some((o) =>
+    o.includes("PRESENT of open cell")),
+    orx.open.join("; "));
+  // The re-read x + 40 on the fn side is Fn beside
+  // Int: survival, no consumes-open-cell open.
+  assert.ok(!orx.open.some((o) =>
+    o.includes("ADD consumes open cell")),
+    orx.open.join("; "));
+  assert.equal(entryRun(dir, "or-cell-reread", orProg,
+    cellPins), "2\n2\n");
+  if (!["qemu-aarch64", "qemu-aarch64-static"]
+      .some((c) => have(c))) {
+    t.skip("qemu-aarch64 not available; assembled only");
+  }
+});
+
+test("direct: cell-kind-narrowing declines stay named", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sign-cellkind-"));
+  // Non-fn side arithmetic: non-Fn is not one kind,
+  // the Cell seat and its open stand.
+  const arith: ForthProgram = {
+    defs: new Map<string, Word[]>([
+      ["f", [["DUP"], ["DUP"], ["ISFN"], ["JZ", 7],
+        ["DROP"], ["LIT", 7], ["JMP", 9], ["LIT", 40],
+        ["ADD"], ["SLIDE", 1], ["RET"]]],
+    ]),
+    fns: new Map([["f",
+      { arity: 1, captures: 0, kind: "plain" }]]),
+    words: [["LIT", 2], ["CALL", "f"], ["EMIT"],
+      ["DROP"], ["LIT", 0], ["HALT"]],
+  };
+  const arithPins = new Map<string, Pin>(
+    [["f", { in: ["Cell"], out: ["Cell"] }]]);
+  const ax = emitX64(arith, arithPins);
+  assert.ok(ax.cellKindNarrowing.some((o) =>
+    o.includes("cell-kind-isfn-nonfn")),
+    ax.cellKindNarrowing.join("; "));
+  assert.ok(ax.open.some((o) =>
+    o.includes("ADD consumes open cell")),
+    ax.open.join("; "));
+  assert.equal(entryRun(dir, "nonfn-arith", arith,
+    arithPins), "42\n");
+  // Backward jump: copies of one push site could mix
+  // executions, the stream declines by name and no
+  // kind record stands.
+  const back: ForthProgram = {
+    defs: new Map(),
+    words: [
+      ["VOID"], ["DUP"], ["ISFN"], ["JZ", 6],
+      ["LIT", 1], ["JMP", 1],
+      ["EMIT"], ["DROP"], ["LIT", 0], ["HALT"],
+    ],
+  };
+  const bx = emitX64(back, new Map());
+  assert.ok(bx.open.some((o) =>
+    o.includes("present-narrowing-backward-jump")),
+    bx.open.join("; "));
+  assert.deepEqual(bx.cellKindNarrowing, []);
+});
+
 test("direct: present-narrowing through the --direct driver", (t) => {
   const root = fileURLToPath(new URL("../../", import.meta.url));
   const driver = join(root, "bin", "sign.mjs");

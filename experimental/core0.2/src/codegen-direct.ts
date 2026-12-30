@@ -749,8 +749,8 @@ export interface EmitResult {
    *  its seat (present-narrowing-cell-kind, named
    *  at the PRESENT site as PRESENT of open cell);
    *  an ISFN witness states kind, not presence, and
-   *  narrows nothing (present-narrowing-isfn-kind,
-   *  named open); a backward jump declines the
+   *  narrows the kind side only (cell-kind-narrowing);
+   *  a backward jump declines the
    *  whole stream by name
    *  (present-narrowing-backward-jump in open). A
    *  present-certain seat is not narrowed on the
@@ -761,6 +761,41 @@ export interface EmitResult {
    *  parity is present-narrowing-selfhost-parity,
    *  named open. */
   presentNarrowing: string[];
+  /** cell-kind-narrowing firing record: JZ sites where
+   *  an ISFN witness narrowed the copies of the tested
+   *  value -- the fallthrough (witness nonzero, tag 8)
+   *  states the Fn kind uniquely, so a Cell copy rides
+   *  as Fn and a MaybeFn copy as Fn; the jump side
+   *  (witness zero) states non-Fn, which no seat
+   *  vocabulary carries for a Cell copy (present
+   *  non-Fn is not one kind), so the Cell seat stands
+   *  there by name (cell-kind-isfn-nonfn in the
+   *  record), while a MaybeFn copy is Void there
+   *  exactly. It stands only where witness and
+   *  narrowed slot are copies of one value in a
+   *  forward-jump stream, the present-narrowing
+   *  condition; a backward jump declines the stream
+   *  by the same name. The PRESENT present side
+   *  states presence, not kind, and a Cell copy
+   *  there keeps its seat (present-narrowing-cell-
+   *  kind, PRESENT of open cell in open): the bundle
+   *  measurement is that the present-side Cell copy
+   *  is consumed by JZ/DROP in the large, and the
+   *  only tag witness standing on the same origin
+   *  is ISFN (the | form), whose fallthrough copy
+   *  is dropped -- the narrowing closes the seat
+   *  where a copy does stand (APPLY head, SITE,
+   *  candidate row), and claims no typed word where
+   *  none does. EMPTY states no unique kind and no
+   *  Cell seat stands under it in the bundle;
+   *  EQ/DEQ/LT witnesses answer !_ beside an
+   *  incomparable side, so neither JZ side states
+   *  one kind (cell-kind-compare-witness, named
+   *  open). The seat annotation is common to all
+   *  routes; selfhost parity is
+   *  cell-kind-narrowing-selfhost-parity, named
+   *  open. */
+  cellKindNarrowing: string[];
   /** cell-join-guard firing record: definitions whose
    *  entry join landed on Cell
    *  (entry-inference-cell-join) and whose Cell mouths
@@ -2201,6 +2236,7 @@ interface SeatWiring {
   consClaim: string[];
   escapeClaim: string[];
   presentNarrowing: string[];
+  cellKindNarrowing: string[];
   spreadApplyClaim: string[];
   partialReasons: Map<string, Set<string>>;
 }
@@ -2214,7 +2250,8 @@ const freshWiring = (): SeatWiring => ({
   overflowWidthSeat: [], gpgpuKernelSeat: [], timerSeat: [],
   lengthSeat: [], nameSeatClaim: [], seatClaimTransport: [],
   productClaim: [], consClaim: [], escapeClaim: [],
-  presentNarrowing: [], spreadApplyClaim: [],
+  presentNarrowing: [], cellKindNarrowing: [],
+  spreadApplyClaim: [],
   partialReasons: new Map(),
 });
 
@@ -2387,6 +2424,15 @@ function annotate(
     entry.map(() => ++nextOrigin);
   let witnesses: (number | undefined)[] =
     entry.map(() => undefined);
+  // Cell-kind narrowing: an ISFN result slot remembers
+  // the tested origin the same way, so the JZ reading
+  // it narrows every copy of that value to the Fn kind
+  // on the fallthrough (tag 8 is one kind) and, for a
+  // MaybeFn copy, to Void on the jump side. A Cell
+  // copy on the jump side is present-or-absent non-Fn,
+  // which no seat states; it stands by name.
+  let kindWitnesses: (number | undefined)[] =
+    entry.map(() => undefined);
   // A witness whose value the seat already states:
   // PRESENT of a present-certain seat is 1, of Void
   // 0; ISFN of a Fn seat is 1, of a non-Fn seat 0.
@@ -2413,6 +2459,8 @@ function annotate(
   const originSnapshots =
     new Map<number, (number | undefined)[]>();
   const witnessSnapshots =
+    new Map<number, (number | undefined)[]>();
+  const kindWitnessSnapshots =
     new Map<number, (number | undefined)[]>();
   const knownSnapshots =
     new Map<number, (0 | 1 | undefined)[]>();
@@ -2597,6 +2645,7 @@ function annotate(
     mergeMarks(provSnapshots, prov);
     mergeMarks(originSnapshots, origins);
     mergeMarks(witnessSnapshots, witnesses);
+    mergeMarks(kindWitnessSnapshots, kindWitnesses);
     mergeMarks(knownSnapshots, knownWitness);
   };
 
@@ -2625,6 +2674,13 @@ function annotate(
         ? witnesses.map((p2, j) =>
             p2 === witnessSnap[j] ? p2 : undefined)
         : [...witnessSnap];
+      const kindWitnessSnap =
+        kindWitnessSnapshots.get(i) ?? [];
+      kindWitnesses = reachable &&
+          stack.length === snap.length
+        ? kindWitnesses.map((p2, j) =>
+            p2 === kindWitnessSnap[j] ? p2 : undefined)
+        : [...kindWitnessSnap];
       const knownSnap = knownSnapshots.get(i) ?? [];
       knownWitness = reachable &&
           stack.length === snap.length
@@ -2671,6 +2727,7 @@ function annotate(
     const provBefore = [...prov];
     const originBefore = [...origins];
     const witnessBefore = [...witnesses];
+    const kindWitnessBefore = [...kindWitnesses];
     const knownBefore = [...knownWitness];
     const topSeatBefore = stack[stack.length - 1];
     let poppedCount = 0;
@@ -3837,32 +3894,53 @@ function annotate(
       // is unlanded either way and stands.
       const tested = forwardOnly
         ? witnessBefore[stackBefore - 1] : undefined;
+      const kindTested = forwardOnly
+        ? kindWitnessBefore[stackBefore - 1] : undefined;
       const known = forwardOnly
         ? knownBefore[stackBefore - 1] : undefined;
-      if (tested !== undefined || known !== undefined) {
+      if (tested !== undefined || kindTested !== undefined ||
+          known !== undefined) {
         const narrow = (
           seat: SeatX, present: boolean,
         ): SeatX => present
           ? (isMaybe(seat) ? presentPartSeat(seat) : seat)
           : (isMaybe(seat) || seat === "Cell"
             ? "Void" : seat);
+        // Cell-kind narrowing: the ISFN fallthrough
+        // states tag 8, the Fn kind uniquely; the jump
+        // side states non-Fn, exact only for MaybeFn
+        // (Void), a Cell copy standing by name.
+        const narrowKind = (
+          seat: SeatX, fn: boolean,
+        ): SeatX => fn
+          ? (seat === "Cell" || seat === "MaybeFn"
+            ? "Fn" : seat)
+          : (seat === "MaybeFn" ? "Void" : seat);
         const presentSide = stack.map((seat, j) =>
           tested !== undefined &&
             originBefore[j] === tested
-            ? narrow(seat, true) : seat);
+            ? narrow(seat, true)
+            : kindTested !== undefined &&
+                originBefore[j] === kindTested
+              ? narrowKind(seat, true) : seat);
         const absentSide = stack.map((seat, j) =>
           tested !== undefined &&
             originBefore[j] === tested
-            ? narrow(seat, false) : seat);
+            ? narrow(seat, false)
+            : kindTested !== undefined &&
+                originBefore[j] === kindTested
+              ? narrowKind(seat, false) : seat);
         const changes = (
-          side: SeatX[],
+          side: SeatX[], origin: number | undefined,
         ): string[] => [...new Set(stack.flatMap(
-          (seat, j) => side[j] !== seat
+          (seat, j) => origin !== undefined &&
+              originBefore[j] === origin &&
+              side[j] !== seat
             ? [`${seat}->${side[j]}`] : []))];
         const presentChanges = known === 0
-          ? [] : changes(presentSide);
+          ? [] : changes(presentSide, tested);
         const absentChanges = known === 1
-          ? [] : changes(absentSide);
+          ? [] : changes(absentSide, tested);
         if (presentChanges.length > 0 ||
             absentChanges.length > 0) {
           wiring.presentNarrowing.push(
@@ -3873,6 +3951,27 @@ function annotate(
             (absentChanges.length > 0
               ? ` absent ${absentChanges.join(" ")}`
               : ""));
+        }
+        const fnChanges = known === 0
+          ? [] : changes(presentSide, kindTested);
+        const nonFnChanges = known === 1
+          ? [] : changes(absentSide, kindTested);
+        const nonFnCell = kindTested !== undefined &&
+          known !== 1 && stack.some((seat, j) =>
+            originBefore[j] === kindTested &&
+            seat === "Cell");
+        if (fnChanges.length > 0 ||
+            nonFnChanges.length > 0) {
+          wiring.cellKindNarrowing.push(
+            `${where}: JZ isfn` +
+            (fnChanges.length > 0
+              ? ` fn ${fnChanges.join(" ")}` : "") +
+            (nonFnChanges.length > 0
+              ? ` nonfn ${nonFnChanges.join(" ")}`
+              : "") +
+            (nonFnCell
+              ? " nonfn Cell stands" +
+                " (cell-kind-isfn-nonfn)" : ""));
         }
         // A seat-determined witness has one
         // unreachable side: only the reachable
@@ -5156,6 +5255,13 @@ function annotate(
               0, stack.length - untouched) },
             () => undefined),
         ];
+        kindWitnesses = [
+          ...kindWitnessBefore.slice(0, untouched),
+          ...Array.from(
+            { length: Math.max(
+              0, stack.length - untouched) },
+            () => undefined),
+        ];
         knownWitness = [
           ...knownBefore.slice(0, untouched),
           ...Array.from(
@@ -5167,11 +5273,14 @@ function annotate(
         if (op === "DUP" && stack.length > 0) {
           origins[top] = originBefore[stackBefore - 1];
           witnesses[top] = witnessBefore[stackBefore - 1];
+          kindWitnesses[top] =
+            kindWitnessBefore[stackBefore - 1];
           knownWitness[top] = knownBefore[stackBefore - 1];
         } else if (op === "PICK" && stack.length > 0) {
           const from = stackBefore - 1 - (arg as number);
           origins[top] = originBefore[from];
           witnesses[top] = witnessBefore[from];
+          kindWitnesses[top] = kindWitnessBefore[from];
           knownWitness[top] = knownBefore[from];
         } else if (op === "SWAP" && stack.length >= 2) {
           origins[top] = originBefore[stackBefore - 2];
@@ -5179,12 +5288,18 @@ function annotate(
           witnesses[top] = witnessBefore[stackBefore - 2];
           witnesses[top - 1] =
             witnessBefore[stackBefore - 1];
+          kindWitnesses[top] =
+            kindWitnessBefore[stackBefore - 2];
+          kindWitnesses[top - 1] =
+            kindWitnessBefore[stackBefore - 1];
           knownWitness[top] = knownBefore[stackBefore - 2];
           knownWitness[top - 1] =
             knownBefore[stackBefore - 1];
         } else if (op === "SLIDE" && stack.length > 0) {
           origins[top] = originBefore[stackBefore - 1];
           witnesses[top] = witnessBefore[stackBefore - 1];
+          kindWitnesses[top] =
+            kindWitnessBefore[stackBefore - 1];
           knownWitness[top] = knownBefore[stackBefore - 1];
         } else if (op === "SITE" && stack.length > 0 &&
             topSeatBefore !== undefined &&
@@ -5193,6 +5308,8 @@ function annotate(
             topSeatBefore !== "Bottom") {
           origins[top] = originBefore[stackBefore - 1];
           witnesses[top] = witnessBefore[stackBefore - 1];
+          kindWitnesses[top] =
+            kindWitnessBefore[stackBefore - 1];
           knownWitness[top] = knownBefore[stackBefore - 1];
         } else if (op === "PRESENT" &&
             stack.length > 0) {
@@ -5206,9 +5323,11 @@ function annotate(
                 topSeatBefore !== "Bottom"
               ? 1 : undefined;
         } else if (op === "ISFN" && stack.length > 0) {
-          // Kind witness: seat-determined only. A
-          // MaybeFn/Cell/Bottom seat states neither
-          // side (present-narrowing-isfn-kind).
+          // Kind witness (cell-kind-narrowing): the
+          // result slot remembers the tested origin
+          // for its JZ. A MaybeFn/Cell/Bottom seat
+          // states neither side in the seat itself;
+          // the JZ sides narrow the copies.
           knownWitness[top] = topSeatBefore === undefined ||
               topSeatBefore === "MaybeFn" ||
               topSeatBefore === "Cell" ||
@@ -5217,6 +5336,9 @@ function annotate(
             : baseSeat(topSeatBefore) === "Fn"
               ? (isMaybe(topSeatBefore) ? undefined : 1)
               : 0;
+          origins[top] = undefined;
+          kindWitnesses[top] =
+            originBefore[stackBefore - 1];
         }
         if (bottomConsumed) {
           const pushed = stack.length - stackBefore +
@@ -5224,6 +5346,8 @@ function annotate(
           for (let j = 0;
               j < pushed && j < witnesses.length; j++) {
             witnesses[witnesses.length - 1 - j] =
+              undefined;
+            kindWitnesses[kindWitnesses.length - 1 - j] =
               undefined;
             knownWitness[knownWitness.length - 1 - j] =
               undefined;
@@ -6025,6 +6149,7 @@ function annotateProgram(
   consClaim: string[];
   escapeClaim: string[];
   presentNarrowing: string[];
+  cellKindNarrowing: string[];
   cellJoinGuard: string[];
   spreadApplyClaim: string[];
 } {
@@ -6562,6 +6687,8 @@ function annotateProgram(
     wiring.consClaim.push(...pw.consClaim);
     wiring.escapeClaim.push(...pw.escapeClaim);
     wiring.presentNarrowing.push(...pw.presentNarrowing);
+    wiring.cellKindNarrowing.push(
+      ...pw.cellKindNarrowing);
     wiring.spreadApplyClaim.push(...pw.spreadApplyClaim);
     guardClones.set(name, {
       present, checks, arity: info.arity,
@@ -6882,6 +7009,7 @@ function annotateProgram(
     consClaim: wiring.consClaim,
     escapeClaim: wiring.escapeClaim,
     presentNarrowing: wiring.presentNarrowing,
+    cellKindNarrowing: wiring.cellKindNarrowing,
     cellJoinGuard,
     spreadApplyClaim: wiring.spreadApplyClaim,
     pinLengthSeat: [...prog.defs.keys()].flatMap((name) => {
@@ -6986,7 +7114,8 @@ export function emitX64(
     inferredEntry, entryGuardClone, guardClones,
     lengthSeat, pinLengthSeat,
     nameSeatClaim, seatClaimTransport, productClaim,
-    consClaim, escapeClaim, presentNarrowing, cellJoinGuard,
+    consClaim, escapeClaim, presentNarrowing,
+    cellKindNarrowing, cellJoinGuard,
     spreadApplyClaim } =
     annotateProgram(prog, pins, true);
   // Function table: code id = definition order. A closure
@@ -7539,7 +7668,8 @@ export function emitX64(
     overflowWidthSeat, gpgpuKernelSeat, timerSeat, inferredEntry,
     entryGuardClone, lengthSeat, pinLengthSeat, nameSeatClaim,
     seatClaimTransport, productClaim, consClaim, escapeClaim,
-    presentNarrowing, cellJoinGuard, spreadApplyClaim,
+    presentNarrowing, cellKindNarrowing,
+    cellJoinGuard, spreadApplyClaim,
   };
 }
 
@@ -11941,7 +12071,8 @@ export function emitAarch64(
     inferredEntry, entryGuardClone, guardClones,
     lengthSeat, pinLengthSeat,
     nameSeatClaim, seatClaimTransport, productClaim,
-    consClaim, escapeClaim, presentNarrowing, cellJoinGuard,
+    consClaim, escapeClaim, presentNarrowing,
+    cellKindNarrowing, cellJoinGuard,
     spreadApplyClaim } =
     annotateProgram(prog, pins, true);
   // Function table: code id = definition order, the
@@ -16927,7 +17058,8 @@ export function emitAarch64(
     overflowWidthSeat, gpgpuKernelSeat, timerSeat, inferredEntry,
     entryGuardClone, lengthSeat, pinLengthSeat, nameSeatClaim,
     seatClaimTransport, productClaim, consClaim, escapeClaim,
-    presentNarrowing, cellJoinGuard, spreadApplyClaim,
+    presentNarrowing, cellKindNarrowing,
+    cellJoinGuard, spreadApplyClaim,
   };
 }
 
@@ -16976,7 +17108,8 @@ export function emitRiscv64(
     inferredEntry, entryGuardClone, guardClones,
     lengthSeat, pinLengthSeat,
     nameSeatClaim, seatClaimTransport, productClaim,
-    consClaim, escapeClaim, presentNarrowing, cellJoinGuard,
+    consClaim, escapeClaim, presentNarrowing,
+    cellKindNarrowing, cellJoinGuard,
     spreadApplyClaim } =
     annotateProgram(prog, pins, true);
   let uid = 0;
@@ -17357,7 +17490,8 @@ export function emitRiscv64(
     overflowWidthSeat, gpgpuKernelSeat, timerSeat, inferredEntry,
     entryGuardClone, lengthSeat, pinLengthSeat, nameSeatClaim,
     seatClaimTransport, productClaim, consClaim, escapeClaim,
-    presentNarrowing, cellJoinGuard, spreadApplyClaim,
+    presentNarrowing, cellKindNarrowing,
+    cellJoinGuard, spreadApplyClaim,
   };
 }
 
@@ -17375,7 +17509,8 @@ export function emitLlvm(
     inferredEntry, entryGuardClone,
     guardClones, lengthSeat, pinLengthSeat,
     nameSeatClaim, seatClaimTransport, productClaim,
-    consClaim, escapeClaim, presentNarrowing, cellJoinGuard,
+    consClaim, escapeClaim, presentNarrowing,
+    cellKindNarrowing, cellJoinGuard,
     spreadApplyClaim } =
     annotateProgram(prog, pins);
   const codeIds = new Map<string, number>();
@@ -17648,8 +17783,8 @@ export function emitLlvm(
     // perform).
     inferredEntry, entryGuardClone, lengthSeat, pinLengthSeat,
     nameSeatClaim, seatClaimTransport, productClaim, consClaim,
-    escapeClaim, presentNarrowing, cellJoinGuard,
-    spreadApplyClaim,
+    escapeClaim, presentNarrowing, cellKindNarrowing,
+    cellJoinGuard, spreadApplyClaim,
   };
 }
 
