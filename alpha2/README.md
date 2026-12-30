@@ -4,6 +4,8 @@ alpha1 の解釈器を土台にした3本目の実装である。`javascript/` �
 読む段と値の段の規則は alpha1 と同じで、`alpha1/docs/coproduct_spec.md`・`alpha1/docs/value_spec.md` にある（`resolve.js` の断りが引く仕様も alpha1 の物のまま）。
 違うのは、空白2つ以上の余積と比較演算の段（下の2節）だけで、ここに書くのは alpha1 から足した物と変えた物だけである。
 
+型を推論だけで出して ASM を書くコンパイラは `compiler/` にある（`compiler/README.md`）。読む段は `javascript/` の物をそのまま使う。
+
 ## 空白2つ以上の余積
 
 空白2つ以上は、空白1つの余積より結合度が低い余積である（演算子表 `documents/ja-jp/impl/syntax/operator_table.md` の段 10、利用者 2026-12-23。間に段 11 の比較演算がある、12-24）。

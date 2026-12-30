@@ -107,3 +107,18 @@ static double outer(long i, double acc) { return i < 1 ? acc : outer(i - 1, inne
 ` + main("outer(n, 0.0)", "%f"),
   },
 ];
+
+/** 上の器の核は、C の側が連結リスト。Sign の器は隣り合って並ぶので、C も配列にした物と並べる（C は溢れを見ないので、SIMD にできる）。 */
+const flat = (id, type, fill, f) => {
+  const k = KERNELS.find((x) => x.id === id);
+  KERNELS.push({
+    ...k, id: `${id}[]`, note: "配列。端の番地に壁",
+    c: head + `${type}
+static long f(const T *p, const T *e) { ${f} }
+static long it(long k, const T *p, const T *e, long acc) { if (k < 1) return acc; ${wall("p")} return it(k - 1, p, e, acc + f(p, e)); }
+` + `int main(int argc, char **argv) { (void)argc; long n = strtol(argv[1], 0, 10); T *a = malloc(500 * sizeof *a); for (long i = 0; i < 500; i++) { ${fill} } printf("%ld\\n", it(n, a, a + 500, 0)); return 0; }\n`,
+  });
+};
+flat("sum", "typedef long T;", "a[i] = 500 - i;", "return p < e ? *p + f(p + 1, e) : 0;");
+flat("fold", "typedef long T;", "a[i] = 500 - i;", "long s = 0; for (p++; p < e; p++) s += *p; return s;");
+flat("pairs", "typedef struct { long a, b; } T;", "a[i].a = a[i].b = 500 - i;", "return p + 1 < e ? p->a + f(p + 1, e) : p->a;");

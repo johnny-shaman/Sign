@@ -134,7 +134,7 @@ export class Elaborator {
     }
     this.live = [...this.specs.values()].filter((s) => s.round === this.round);
     this.count = this.specs.size;
-    for (const s of this.live) if (s.global && s.ret === NEVER) throw new NotYet("自分に戻る値の定義の輪", s.line);
+    for (const s of this.live) if (s.global && s.ret === NEVER && s.body.n === "stop") throw new NotYet("自分に戻る値の定義の輪", s.line);
   }
 
   spec(key, make) {
