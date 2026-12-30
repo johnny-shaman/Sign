@@ -164,6 +164,11 @@ export const aarch64 = {
   // ---- 比べ
   cmp(g, e, later, st) {
     const [a, b] = e.args;
+    if (e.c === "half") {
+      const r = g.reg(a, "g", st, g.keep(st, new Set([...later, a.p?.id])));
+      g.put(`cmn ${r}, ${r}`);
+      return ["vc", "vs"];
+    }
     const busy = g.keep(st, new Set([...later, ...e.args.filter((x) => x.a === "v").map((x) => x.p.id)]));
     if (e.c === "x") {
       const r = g.reg(a, "x", st, busy);

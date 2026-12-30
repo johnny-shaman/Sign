@@ -90,7 +90,7 @@ function copies(n) {
 }
 /** 字面のまま端に書ける、短い置いてある器か。 */
 const brief = ({ p: [p, e] }) => p.a === "l" && e.a === "l" && e.off - p.off <= 32;
-const weight = (n) => (n ? (calls(n) ? 1000 : 0) + (n.n === "bind" ? 1 + weight(n.k) + weight(n.a) : n.n === "void" || n.n === "stop" ? 0 : 1) : 0);
+const weight = (n) => (n && !(n.n === "call" && n.spec.cold) ? (calls(n) ? 1000 : 0) + (n.n === "bind" ? 1 + weight(n.k) + weight(n.a) : n.n === "void" || n.n === "stop" ? 0 : 1) : 0);
 /** 節のどこかに割り算があるか（x64 は rax と rdx を使う）。 */
 const divCache = new WeakMap();
 function divides(n) {
@@ -204,6 +204,7 @@ export class Generator {
     const { T } = this;
     this.spec = s;
     this.queue = [];
+    this.retry = new Map();
     this.start = this.lines.length;
     const src = s.line ? (this.P.source[s.line - 1] || "").trim() : "";
     this.put(`${T.comment} ${s.name}${src ? `   ${s.line}: ${src}` : ""}   →  ${showType(s.ret)}${s.mv ? " か !_" : ""}`, true);
@@ -223,10 +224,17 @@ export class Generator {
       // 回る関数が中で呼ぶなら、返り番地は輪の外で1度だけ積む。
       let inner = false;
       walk(s.body, (n, tail) => (inner ||= !tail && (n.n === "call" || n.n === "ext")));
-      if (loops && inner) {
+      if (loops && inner && !s.pins) {
         this.spill(st, live);
         st.loc.get(this.link.id).r = null;
       }
+    }
+    // 足し上げの輪は、返り番地と、呼ばれた時の引数を、もう積んだ所から始まる。
+    if (s.pins) {
+      const held = [...(this.link ? [this.link] : []), ...s.pins];
+      held.forEach((p, i) => st.loc.set(p.id, { p, r: null, s: i }));
+      st.slots.push(...held.map((p) => p.id));
+      live = union(live, s.pins.map((p) => p.id));
     }
     s.moving = loops ? this.movingVessel(s) : null;
     if (s.moving !== null) {
@@ -373,6 +381,14 @@ export class Generator {
     const l = this.link && st.loc.get(this.link.id);
     return l ? l.r || l.s : null;
   }
+  /** 合流の所で、続きがレジスタに在るつもりの席。 */
+  holds(base) {
+    return [...base.loc.values()].filter((l) => l.r).map(({ p, r }) => ({ p, r }));
+  }
+  /** 中の道が席をスタックへ移していたら、合流の前に、続きの見る所へ戻す。 */
+  back(hold, st) {
+    return hold.filter(({ p, r }) => st.loc.get(p.id).r !== r).map(({ p, r }) => ({ c: p.c, dst: r, src: this.op(V(p), st) }));
+  }
   /** 関数を出る（か、頭へ戻る）前に、返り番地を戻して、n 段降ろす。 */
   unwind(st, n) {
     const at = this.linkAt(st);
@@ -393,7 +409,34 @@ export class Generator {
       l.s = i;
       st.slots[i] = l.p.id;
     }
+    // 返り番地と引数を下に積む。輪へ跳ぶ時に、そのまま残しておける（enter）。
+    const rank = (l) => (l.p === this.link ? -2 : this.spec.args.includes(l.p) ? this.spec.args.indexOf(l.p) - 1 : 1e9);
+    need.sort((l, m) => rank(l) - rank(m));
     if (need.length) this.T.pushAll(this, need, st);
+  }
+  /** 足し上げの輪へ跳ぶ。段には、返り番地と、輪が持っておく引数（pins）だけを残す。 */
+  enter(n, st) {
+    const { T } = this;
+    const held = [...(this.link ? [V(this.link)] : []), ...n.pins];
+    const ready = held.every((at, i) => at.a === "v" && st.slots[i] === at.p.id && st.loc.get(at.p.id).s === i);
+    const regs = this.argRegs(n.args.map((at) => this.classOf(at)), n.spec);
+    const ms = n.args.map((at, i) => ({ c: this.classOf(at), dst: regs[i], src: this.op(at, st) }));
+    if (ready) {
+      T.moves(this, ms);
+      T.release(this, st.frame - held.length);
+    } else {
+      const used = new Set(regs);
+      const stay = held.map((at) => {
+        const c = this.classOf(at);
+        const l = at === held[0] && this.link ? T.link : T.pool[c].find((r) => !used.has(r));
+        used.add(l);
+        return { p: at.p, c, r: l };
+      });
+      T.moves(this, [...ms, ...stay.map((l, i) => ({ c: l.c, dst: l.r, src: this.op(held[i], st) }))]);
+      T.release(this, st.frame);
+      T.pushAll(this, stay.map((l) => ({ p: l.p, r: l.r, s: null })), new State());
+    }
+    return T.jump(this, this.name(n.spec));
   }
   forget(st) {
     for (const [id, l] of st.loc) {
@@ -482,10 +525,13 @@ export class Generator {
   edge(n, live, C, st) {
     if (n.n === "void") return C.absent(st);
     const s = st.clone();
-    return this.later(() => {
-      this.prune(s, union(fv(n), live));
-      this.follow(n, live, C, s);
-    });
+    this.prune(s, union(fv(n), live));
+    const out = () => this.later(() => this.follow(n, live, C, s));
+    if (!(n.n === "call" && n.spec.cold)) return out();
+    // やり直しへの道は、段の形が同じなら1つで足りる。
+    const key = `${n.spec.id}/${s.frame}/${this.linkAt(s)}/${n.args.map((at) => Object.values(this.op(at, s)).join(":"))}`;
+    if (!this.retry.has(key)) this.retry.set(key, out());
+    return this.retry.get(key);
   }
   /** 続きを出す。続きがもう見ない器の囲いは、ここで閉じる（端を元へ戻す）。 */
   follow(n, live, C, st) {
@@ -820,18 +866,20 @@ class Return {
   call(n, live, st) {
     const { g, spec } = this;
     if (n.t.k !== "never" && !g.sameReturn(n.spec, spec)) return g.bound(n, live, this, st);
+    if (n.pins && n.spec !== spec) return g.enter(n, st);
     g.passArgs(n, st);
-    const again = n.spec === spec && g.head !== g.name(spec);
+    const again = n.spec === spec && (n.pins || g.head !== g.name(spec));
     g.unwind(st, again ? st.frame - g.base : st.frame);
     return g.T.jump(g, again ? g.head : g.name(n.spec));
   }
 }
 
 /** 式の答えを席に置いて、続きへ合流する。 */
+const backKey = (n, back) => `${n}/${back.map((m) => `${m.dst}=${m.src.r || m.src.off}`)}`;
 class Join {
   constructor(g, base, regs, x, yes, no) {
     // 合流の所の段の数。base は続きの節が書き換えていくので、いまの数を取っておく。
-    Object.assign(this, { g, frame: base.frame, regs, x, yes, no, append: false, stubs: new Map() });
+    Object.assign(this, { g, frame: base.frame, hold: g.holds(base), regs, x, yes, no, append: false, stubs: new Map() });
   }
   place(n, i) {
     return this.regs[i] || null;
@@ -843,21 +891,24 @@ class Join {
       g.T.branch(g, cc, this.absent(st), true);
     }
     if (n.d.p.length !== this.regs.length) throw new Error("内部の誤り：合流の語の数が合わない");
-    g.T.moves(g, n.d.p.map((at, i) => ({ c: g.classOf(at), dst: this.regs[i], src: g.op(at, st) })));
+    g.T.moves(g, [...n.d.p.map((at, i) => ({ c: g.classOf(at), dst: this.regs[i], src: g.op(at, st) })), ...g.back(this.hold, st)]);
     g.T.release(g, st.frame - this.frame);
     g.T.jump(g, this.yes);
   }
   absent(st) {
     const { g } = this;
     const n = st.frame - this.frame;
-    if (!n) return this.no;
-    if (!this.stubs.has(n)) {
-      this.stubs.set(n, g.later(() => {
+    const back = g.back(this.hold, st);
+    if (!n && !back.length) return this.no;
+    const key = backKey(n, back);
+    if (!this.stubs.has(key)) {
+      this.stubs.set(key, g.later(() => {
+        g.T.moves(g, back);
         g.T.release(g, n);
         g.T.jump(g, this.no);
       }));
     }
-    return this.stubs.get(n);
+    return this.stubs.get(key);
   }
   call(n, live, st) {
     return this.g.bound(n, live, this, st);
@@ -867,7 +918,7 @@ class Join {
 /** 端に置いて、続きへ。無い物は何も置かないだけ。 */
 class AppendJoin {
   constructor(g, base, next, el) {
-    Object.assign(this, { g, frame: base.frame, next, el, append: true, stubs: new Map() });
+    Object.assign(this, { g, frame: base.frame, hold: g.holds(base), next, el, append: true, stubs: new Map() });
   }
   place() {
     return null;
@@ -877,15 +928,22 @@ class AppendJoin {
     this.done(st);
   }
   done(st) {
-    this.g.T.release(this.g, st.frame - this.frame);
-    this.g.T.jump(this.g, this.next);
+    const { g } = this;
+    g.T.moves(g, g.back(this.hold, st));
+    g.T.release(g, st.frame - this.frame);
+    g.T.jump(g, this.next);
   }
   absent(st) {
     const { g } = this;
     const n = st.frame - this.frame;
-    if (!n) return this.next;
-    if (!this.stubs.has(n)) this.stubs.set(n, g.later(() => this.done({ frame: st.frame })));
-    return this.stubs.get(n);
+    const back = g.back(this.hold, st);
+    if (!n && !back.length) return this.next;
+    const key = backKey(n, back);
+    if (!this.stubs.has(key)) {
+      const s = st.clone();
+      this.stubs.set(key, g.later(() => this.done(s)));
+    }
+    return this.stubs.get(key);
   }
   call(n, live, st) {
     const { g } = this;

@@ -19,7 +19,7 @@
  *   stop { why, line }            まだ持っていない形に走っている時に来たら、名指しして止まる
  *   prim { op, args, … }          命令1つか2つの計算。mv なら無い出口もある（溢れ・0 除算）
  *   cmp  { op, args, c }          比べ。値は持たず、在る・無いの2つの出口だけ
- *   call { spec, args }           呼び出し
+ *   call { spec, args }           呼び出し（pins は、足し上げの輪が積んで持つ引数。accumulate.js）
  *   ext  { name, args }           ランタイムの呼び出し（外へ書く）
  *   build { el, items }           器を1つ、要素を前から置いて作る
  *   bind { x, e, k, a }           e が在れば席 x に置いて k へ、無ければ a へ（a が null なら e はいつも在る）
@@ -70,6 +70,7 @@ export function fv(n) {
     case "call":
     case "ext":
       n.args.forEach(add);
+      if (n.pins) n.pins.forEach(add);
       break;
     case "build":
       for (const it of n.items) it.e ? all(it.e) : it.p.forEach(add);

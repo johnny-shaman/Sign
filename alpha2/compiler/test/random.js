@@ -1,13 +1,14 @@
 /**
  * 乱数で作った Int のプログラムを、解釈器と突き合わせる。
- *   node test/random.js [種] [本数] [的]
+ *   node test/random.js [種] [本数] [的] [sums|wide]
+ * 的の後ろに wide を付けると、口の数を 6〜8 にして席を溢れさせる。sums を付けると、足し上げ・掛け上げの再帰（accumulate.js）を、溢れの際の数で作る。
  * 再帰は、第1引数が 1 ずつ減る形だけ（必ず止まる）。`!=`・`!x`・絶対値は、解釈器がまだ持っていないので作らない（cases.js が手の答えで当てる）。
  */
 import { compile } from "../compile.js";
 import { oracle } from "./oracle.js";
 import { runAll } from "./machine.js";
 
-const [seed0 = "1", count = "200", target = "x64"] = process.argv.slice(2);
+const [seed0 = "1", count = "200", target = "x64", kind = "all"] = process.argv.slice(2);
 let s = BigInt(seed0) * 7919n + 17n;
 const rnd = (n) => {
   s = (s * 6364136223846793005n + 1442695040888963407n) & ((1n << 64n) - 1n);
@@ -36,7 +37,7 @@ function program() {
   let src = "";
   const n = 1 + rnd(4);
   for (let i = 0; i < n; i++) {
-    const vars = ["a", "b", "c", "x"].slice(0, 1 + rnd(4));
+    const vars = ["a", "b", "c", "x", "d", "e", "g", "h"].slice(0, kind === "wide" ? 6 + rnd(3) : 1 + rnd(4));
     const f = { name: `f${i}`, n: vars.length, rec: rnd(2) === 1 };
     const d = 1 + rnd(3);
     const self = () => `(${f.name} (a - 1)${vars.slice(1).map(() => ` ${expr(1, vars, fns)}`).join("")})`;
@@ -57,12 +58,28 @@ function program() {
   return src;
 }
 
+// 際の数を選びやすくした、足し上げの再帰。
+const EDGE = ["1", "2", "3", "9223372036854775807", "4611686018427387904", "4611686018427387903", "2147483648", "3037000500", "6000000000000000000", "0"];
+function sums() {
+  const val = () => (rnd(3) ? pick(EDGE) : `(0 - ${pick(EDGE)})`);
+  const term = () => pick([() => "b", () => "a", () => "c", val, () => "(0 - b)", () => "(b * a)", () => "(c + b)", () => "(b % 7)", () => "(0 - 1)", () => "(b / 3)"])();
+  const next = () => `(f (a - 1) ${pick(["b", "c", "(0 - b)", "(b / 2)", "a"])} ${pick(["c", "b", "(c * 2)", "(0 - c)"])})`;
+  const op = pick(["+", "*"]);
+  const up = () => (rnd(2) ? `${term()} ${op} ${next()}` : `${next()} ${op} ${term()}`);
+  const rows = [`a < 1 : ${pick([term, () => "b < 0"])()}`];
+  for (let i = rnd(3); i > 0; i--) rows.push(`${pick(["b < 0", "b >= 0", "c > b", "(a % 2) = 0", "(a % 3) = 1", "0 <= b < 1000"])} : ${pick([up, up, () => next().slice(1, -1), term])()}`);
+  rows.push(up());
+  let src = `f : a b c ?\n${rows.map((r) => `\t${r}\n`).join("")}\n`;
+  for (let i = 0; i < 6; i++) src += `f ${rnd(8)} ${val()} ${val()}\n`;
+  return src;
+}
+
 const jobs = [];
 let broken = 0;
 const why = new Map();
 const note = (w) => why.set(w, (why.get(w) || 0) + 1);
 for (let tries = 0; jobs.length < Number(count) && tries < 20 * Number(count); tries++) {
-  const src = program();
+  const src = kind === "sums" ? sums() : program();
   const want = oracle(src);
   if (!want.lines) {
     note(`解釈器: ${want.why}`);
@@ -85,5 +102,5 @@ runAll(jobs.map((j) => j.asm), target).forEach((r, i) => {
   process.exitCode = 1;
   if (++bad <= 4) console.log(`食い違い（${r.code}）\n${jobs[i].src}\n解釈器：\n${jobs[i].want}\nコンパイルした物：\n${r.out}${r.err}\n`);
 });
-console.log(`種 ${seed0}・${target}：${jobs.length} 本のうち ${jobs.length - bad} 本が一致、${bad} 本が食い違い`);
+console.log(`種 ${seed0}・${target}${{ sums: "・足し上げ", wide: "・口が多い" }[kind] || ""}：${jobs.length} 本のうち ${jobs.length - bad} 本が一致、${bad} 本が食い違い`);
 for (const [w, n] of [...why].sort((a, b) => b[1] - a[1]).slice(0, 8)) console.log(`  飛ばした ${n} 本：${w.slice(0, 160)}`);

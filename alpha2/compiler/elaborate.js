@@ -133,6 +133,7 @@ export class Elaborator {
       if (!this.changed) break;
     }
     this.live = [...this.specs.values()].filter((s) => s.round === this.round);
+    this.count = this.specs.size;
     for (const s of this.live) if (s.global && s.ret === NEVER) throw new NotYet("自分に戻る値の定義の輪", s.line);
   }
 
@@ -830,8 +831,8 @@ export class Elaborator {
       if (c.a === "i" && c.v === 0n) return this.leaf(value(INT, [I(0)]), facts);
     }
     const op = { "+": "add", "-": "sub", "*": "mul", "/": "div", "%": "mod" }[sym];
-    const args = (sym === "+" || sym === "*") && x.a === "i" ? [y, x] : [x, y];
-    return this.prim(op, args, INT, facts, { mv: ov, r, ra, rb });
+    if ((sym === "+" || sym === "*") && x.a === "i") return this.prim(op, [y, x], INT, facts, { mv: ov, r, ra: rb, rb: ra });
+    return this.prim(op, [x, y], INT, facts, { mv: ov, r, ra, rb });
   }
   floatArith(sym, a, b, facts) {
     const [x, y] = [a.p[0], b.p[0]];
@@ -1004,8 +1005,8 @@ export class Elaborator {
   instance(f, recv, facts, line) {
     const atoms = [];
     const plan = this.abstract({ d: "fn", stages: [{ f, recv }] }, atoms);
-    const n = (this.count ||= new Map()).get(f.id) || 0;
-    if (!this.specs.has(plan.key)) this.count.set(f.id, n + 1);
+    const n = (this.made ||= new Map()).get(f.id) || 0;
+    if (!this.specs.has(plan.key)) this.made.set(f.id, n + 1);
     if (n > 60) throw new NotYet(`呼ぶたびに渡す型が大きくなる再帰（\`${f.name}\`）`, line);
     const s = this.spec(plan.key, () => ({
       name: f.name, line: f.line,

@@ -135,6 +135,14 @@ export const x64 = {
   cmp(g, e, later, st) {
     let [a, b] = e.args;
     let { op } = e;
+    if (e.c === "half") {
+      const busy = g.keep(st, new Set([...later, a.p?.id]));
+      const s = g.reg(a, "g", st, busy);
+      const t = g.alloc("g", new Set([...busy, s]));
+      g.put(`mov ${t}, ${s}`);
+      g.put(`add ${t}, ${s}`);
+      return ["no", "o"];
+    }
     const busy = g.keep(st, new Set([...later, ...e.args.filter((x) => x.a === "v").map((x) => x.p.id)]));
     if (e.c === "x") {
       if (op === "<" || op === "<=") [a, b, op] = [b, a, op === "<" ? ">" : ">="];
@@ -236,7 +244,7 @@ export const x64 = {
       if (k !== null && imm32(k)) {
         const p = reg(a, "g", { hint: want.hint });
         const r = dest(a);
-        g.put(r === p ? `${k < 0n ? "sub" : "add"} ${r}, ${k < 0n ? -k : k}` : `lea ${r}, ${plus(p, Number(k))}`);
+        g.put(r === p ? `${k < 0n && imm32(-k) ? "sub" : "add"} ${r}, ${k < 0n && imm32(-k) ? -k : k}` : `lea ${r}, ${plus(p, Number(k))}`);
         return set(r);
       }
       if (op === "add") {
