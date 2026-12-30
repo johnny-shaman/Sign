@@ -1104,3 +1104,27 @@ test("snir-self-tail-jmp: deep self tail completes, declines keep exit 99", (t) 
     { preevaluate: false });
   assert.deepEqual(emitLlvm(prog, pin(["cd", 2])).selfTailJmp, []);
 });
+
+test("snir-emit: struct join over known keys stands; unknown keys and rewriting refuse by name", () => {
+  const base = "this:\n\tfoo:1\n\tbar:2\n";
+  // Known base keys: written wins, filled key rides as a
+  // GETFIELD pair; interp and the word stream agree.
+  const keep = base + "main: ([foo:99 this~] ' foo) + ([foo:99 this~] ' bar)\n";
+  const kept = emitSnir(keep, new Set(), { preevaluate: false });
+  assert.ok(!kept.open.some((o) => o.includes("struct-join")), kept.open.join("; "));
+  const io = { log: [] as number[] };
+  runForth(kept.prog, io);
+  assert.deepEqual(io.log, [101]);
+  // Unknown keys (a parameter's structure): named open.
+  const unknown = base + "regreet: [~this] ? ([foo:99 this~] ' bar)\nmain: regreet this\n";
+  const unk = emitSnir(unknown, new Set(), { preevaluate: false });
+  assert.ok(unk.open.some((o) => o.includes("struct-join-both-spread")), unk.open.join("; "));
+  // The rewriting join: named open, and pre-evaluation
+  // does not fold the write-back away.
+  const mut = base + "main: (this~[foo:99]~ ' foo) + (this ' foo)\n";
+  for (const preevaluate of [false, true]) {
+    const m = emitSnir(mut, new Set(), { preevaluate });
+    assert.ok(m.open.some((o) => o.includes("struct-join-both-spread")),
+      `${preevaluate}: ${m.open.join("; ")}`);
+  }
+});

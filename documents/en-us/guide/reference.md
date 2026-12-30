@@ -497,7 +497,7 @@ Mapped directly to hardware register operations:
 
 ## Spread & Rest Parameter Operators (`~` Postfix / Prefix)
 
-- **Postfix `~` (Spread / Force Evaluation)**: Flattens lists/dicts or forces evaluation of generators/thunks:
+- **Postfix `~` (Spread / Force Evaluation)**: Flattens lists or forces evaluation of generators/thunks. A structure is not flattened into a row by `~`; joining structures is written as below.
   ```sign
   a : 1 2 3
   f a~
@@ -528,6 +528,27 @@ l ' i~~
 ```
 
 Struct keys follow the same rule: `s ' k~` looks up by the contents of `k` (see the Property Access section).
+
+### Joining structures (struct join)
+
+The old both-postfix-`~` form (`[a~ b~]` merging two spreads) is abolished (2026-12-30 ruling); it reads as a row of the two spread values and is named `struct-join-both-spread` where it is seen (the LSP warns on it). The join is written in two forms:
+
+- **Without rewriting the base**: `[foo:v this~]`, or with several written rows the trailing spread row of a multi-line bracket. The written rows win, the spread base fills only the keys not written (in the base's order, after the written fields), and the base itself is unchanged. A written field whose value is `!_` wins as absence and deletes the key; a base that is not a structure fills nothing.
+
+  ```sign
+  regreet : [~this] ? [
+  	greet : [
+  		welcome : `welcome to our `
+  		(this ' greet)~
+  	]
+  	world : `metaverse!`
+  	this~
+  ]
+  ```
+
+- **Rewriting the base**: `this~[foo:99]~` (tight or spaced, `this~ [foo:99]~`). The joined structure is written back to the base binding, so later reads of `this` see the new fields. Writing to a place itself is the address seat (`$(car ' brand ' 0) # ...`), a different seat from this binding rewrite.
+
+Named opens (`struct-join-both-spread`): in generation, the non-rewriting join stands when the base's field names are known at emission (a struct literal or a definition of one); a join over unknown keys (a parameter's structure, say) and the rewriting join are refused by name in the SNIR word stream and the other generators, while the interpreter answers both. The self-host side does not read the join forms yet.
 
 ## Address Pointer Operator (`$` Prefix)
 

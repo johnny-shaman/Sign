@@ -1474,6 +1474,7 @@ function checkExpr(tree: Tree, env: CheckEnv): Check {
       return { kind: "seq", ...(elem !== undefined && !mixed ? { elem } : {}) };
     }
     case "struct": {
+      if (tree.spread !== undefined) return { reason: "struct-join-both-spread struct join (a later piece)" };
       // A structure: its fields, in written order, each
       // with the kind its value compiles to. A field
       // whose value is certainly !_ is not in the

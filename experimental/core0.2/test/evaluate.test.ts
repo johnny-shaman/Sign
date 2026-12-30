@@ -1971,3 +1971,77 @@ test("boundary norm ||x||: surface length alone, ||!_|| absent, adjacency identi
   assert.deepEqual(lineValues("1 || 2"), ["3"]);
   assert.deepEqual(lineValues("1||2"), ["3"]);
 });
+
+test("struct join without rewriting: [foo:v this~] written wins, base fills, original stands (2026-12-30)", () => {
+  const base = "this : \n\tfoo : 1\n\tbar : 2\n";
+  assert.deepEqual(allValues(base + "[foo:99 this~]\nthis").slice(1), [
+    "[foo : 99 bar : 2]",
+    "[foo : 1 bar : 2]",
+  ]);
+  // A new key stands first; the base's keys fill after it.
+  assert.deepEqual(allValues(base + "[baz:7 this~]").slice(1), ["[baz : 7 foo : 1 bar : 2]"]);
+  // A written !_ wins as absence and deletes the key.
+  assert.deepEqual(allValues(base + "[foo:!_ this~]").slice(1), ["[bar : 2]"]);
+  // A base that is not a structure fills nothing.
+  assert.deepEqual(allValues("this : 5\n[foo:99 this~]").slice(1), ["[foo : 99]"]);
+  // A written field may read a filled key by name.
+  assert.deepEqual(allValues(base + "[foo:bar + 10 this~]").slice(1), ["[foo : 12 bar : 2]"]);
+});
+
+test("struct join multi-line: the regreet form, trailing spread row (2026-12-30)", () => {
+  const src = [
+    "myGreet : ",
+    "\tgreet :",
+    "\t\thello : `hello,`",
+    "\t\twelcome : `welcome,`",
+    "\tworld : ` world`",
+    "regreet : [~this] ? [",
+    "\tgreet: [",
+    "\t\twelcome:`welcome to our `",
+    "\t\t(this ' greet)~",
+    "\t]",
+    "\tworld:`metaverse!`",
+    "\tthis~",
+    "]",
+    "regreet myGreet",
+    "myGreet ' world",
+  ].join("\n");
+  assert.deepEqual(allValues(src).slice(2), [
+    "[greet : [welcome : `welcome to our ` hello : `hello,`] world : `metaverse!`]",
+    "` world`",
+  ]);
+});
+
+test("struct join rewriting: this~[foo:99]~ writes the base binding back (2026-12-30)", () => {
+  const base = "this : \n\tfoo : 1\n\tbar : 2\n";
+  assert.deepEqual(allValues(base + "this~[foo:99]~\nthis ' foo\nthis ' bar").slice(1), [
+    "[foo : 99 bar : 2]",
+    "99",
+    "2",
+  ]);
+  // The spaced spelling is the same form.
+  assert.deepEqual(allValues(base + "this~ [foo:99]~\nthis ' foo").slice(1), [
+    "[foo : 99 bar : 2]",
+    "99",
+  ]);
+  // A new key is added to the binding.
+  assert.deepEqual(allValues(base + "this~[baz:7]~\nthis ' baz").slice(1), [
+    "[baz : 7 foo : 1 bar : 2]",
+    "7",
+  ]);
+  // Through a function, the definition cell is rewritten.
+  assert.deepEqual(
+    allValues(base + "bump : v ? this~[foo:v]~\nbump 99\nthis ' foo").slice(2),
+    ["[foo : 99 bar : 2]", "99"],
+  );
+  // A base that is not a name answers the join and names
+  // the missing place (struct-join-both-spread).
+  const { values, notices } = evaluateProgram(base + "(this ' greet)~[foo:99]~\n");
+  assert.equal(printValue(values.at(-1)!.value as never), "[foo : 99]");
+  assert.ok(notices.some((n) => n.reason === "struct-join-both-spread"));
+});
+
+test("the abolished both-postfix join [a~ b~] is a row of two spreads, not a merge", () => {
+  const src = "a :\n\tfoo : 1\n\tbar : 2\nb :\n\tfoo : 99\n[a~ b~]";
+  assert.equal(allValues(src).at(-1), "[foo : 1 bar : 2] [foo : 99]");
+});

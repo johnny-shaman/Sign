@@ -199,10 +199,12 @@ function freeNames(tree: Tree | BlockBody, bound: Set<string>,
       return;
     case "struct": {
       // Sibling fields read each other by name (any order),
-      // so field names are bound inside the structure.
+      // so field names are bound inside the structure. The
+      // join's spread base is read outside it.
       const inner = new Set(bound);
       for (const f of tree.fields) inner.add(f.name);
       for (const f of tree.fields) freeNames(f.value, inner, into);
+      if (tree.spread !== undefined) freeNames(tree.spread, bound, into);
       return;
     }
     case "infix":
@@ -917,6 +919,69 @@ class Emitter {
   }
 
   struct(tree: Extract<Tree, { type: "struct" }>): void {
+    // The struct join (ruling, 2026-12-30). The rewriting
+    // form writes a binding back, a seat the word stream
+    // does not carry yet: named open, never a silent
+    // non-rewriting answer. The non-rewriting form stands
+    // when the spread base's field names are known here —
+    // a struct literal, or a name whose definition is one
+    // and which no local seat shadows — by emitting the
+    // written pairs and then a GETFIELD pair per filled
+    // key. A base whose keys are not known (a parameter,
+    // a computed structure) is the same named open: the
+    // join needs a runtime merge the 58 words do not have.
+    if (tree.mutate === true) {
+      this.ctx.open.push(
+        `${this.where}: struct-join-both-spread rewriting join outside SNIR subset`);
+      this.emit(["VOID"], 1);
+      return;
+    }
+    let filled: string[] = [];
+    if (tree.spread !== undefined) {
+      const baseNames = (t: Tree, seen: Set<string>): string[] | undefined => {
+        if (t.type === "struct") {
+          if (t.mutate === true) return undefined;
+          const own = t.fields.map((f) => f.name);
+          if (t.spread === undefined) return own;
+          const rest = baseNames(t.spread, seen);
+          return rest === undefined ? undefined
+            : [...own, ...rest.filter((n) => !own.includes(n))];
+        }
+        if (t.type === "bracket") return baseNames(t.inner, seen);
+        if (t.type === "name" && !this.locals.includes(t.text) && !seen.has(t.text)) {
+          const def = this.ctx.defTrees.get(t.text);
+          if (def === undefined) return undefined;
+          seen.add(t.text);
+          return baseNames(def, seen);
+        }
+        // A literal base is not a structure: it fills
+        // nothing, as the interpreter reads it.
+        if (t.type === "literal" || t.type === "void") return [];
+        return undefined;
+      };
+      const known = baseNames(tree.spread, new Set());
+      if (known === undefined) {
+        this.ctx.open.push(
+          `${this.where}: struct-join-both-spread join over unknown keys outside SNIR subset`);
+        this.emit(["VOID"], 1);
+        return;
+      }
+      const written = new Set(tree.fields.map((f) => f.name));
+      filled = known.filter((n) => !written.has(n));
+      // A written field reading a filled key by name would
+      // need the filled seat under it on the stack, which
+      // would change the field order: named open.
+      for (const field of tree.fields) {
+        const refs = new Set<string>();
+        freeNames(field.value, new Set(), refs);
+        if (filled.some((n) => refs.has(n))) {
+          this.ctx.open.push(
+            `${this.where}: struct-join-both-spread written field reads a filled key outside SNIR subset`);
+          this.emit(["VOID"], 1);
+          return;
+        }
+      }
+    }
     const names = tree.fields.map((f) => f.name);
     let forward = false;
     tree.fields.forEach((field, i) => {
@@ -941,7 +1006,15 @@ class Emitter {
       this.expr(field.value);
       this.locals.push(field.name);
     }
-    this.emit(["STRUCT", tree.fields.length], 1 - 2 * tree.fields.length);
+    for (const name of filled) {
+      this.emit(["LIT", this.internField(name)], 1);
+      this.locals.push("\0field-id");
+      this.expr(tree.spread as Tree);
+      this.emit(["GETFIELD", this.internField(name)], 0);
+      this.locals.push(name);
+    }
+    const pairCount = tree.fields.length + filled.length;
+    this.emit(["STRUCT", pairCount], 1 - 2 * pairCount);
     this.locals.length = origLocals;
   }
 
@@ -1342,12 +1415,19 @@ function scanImpure(tree: Tree | BlockBody, top: boolean): string | undefined {
         if (hit) return hit;
       }
       return undefined;
-    case "struct":
+    case "struct": {
+      // The rewriting join writes a binding back: a
+      // boundary act pre-evaluation must not fold away.
+      if (tree.mutate === true) {
+        return "struct-join-both-spread rewriting join (write-back boundary)";
+      }
       for (const f of tree.fields) {
         const hit = scanImpure(f.value, false);
         if (hit) return hit;
       }
+      if (tree.spread !== undefined) return scanImpure(tree.spread, false);
       return undefined;
+    }
     case "infix":
       return scanImpure(tree.left, false) ?? scanImpure(tree.right, false);
   }

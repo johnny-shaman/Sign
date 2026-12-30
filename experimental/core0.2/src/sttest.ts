@@ -340,7 +340,10 @@ function walk(tree: Tree, visit: (t: Tree) => void): void {
       else walk(body, visit);
       break;
     }
-    case "struct": for (const field of tree.fields) walk(field.value, visit); break;
+    case "struct":
+      for (const field of tree.fields) walk(field.value, visit);
+      if (tree.spread !== undefined) walk(tree.spread, visit);
+      break;
     default: break;
   }
 }

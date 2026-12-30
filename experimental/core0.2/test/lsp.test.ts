@@ -218,3 +218,13 @@ test("lsp imports: spread resolves for completion/hover, unresolved and selectiv
   assert.equal(selective.length, 1);
   assert.match(selective[0]!.message, /@~ spread only/);
 });
+
+test("lsp seat warnings: [a~ b~] names struct-join-both-spread", () => {
+  const diags = diagnosticsFor("a:\n\tfoo:1\nb:\n\tfoo:99\nmain: [a~ b~]\n");
+  assert.deepEqual(diags.map((d) => [d.severity, d.code]),
+    [[2, "struct-join-both-spread"]]);
+  assert.match(diags[0]!.message, /does not merge/);
+  // The ruling forms do not warn.
+  assert.deepEqual(diagnosticsFor("this:\n\tfoo:1\nmain: [foo:99 this~]\n"), []);
+  assert.deepEqual(diagnosticsFor("this:\n\tfoo:1\nmain: this~[foo:99]~\n"), []);
+});

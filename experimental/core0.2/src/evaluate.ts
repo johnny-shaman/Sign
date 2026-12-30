@@ -319,6 +319,7 @@ function collectFieldRefs(tree: Tree, into: Set<string>): void {
       break;
     case "struct":
       for (const f of tree.fields) collectFieldRefs(f.value, into);
+      if (tree.spread !== undefined) collectFieldRefs(tree.spread, into);
       break;
     case "construct":
     case "compose":
@@ -473,7 +474,12 @@ interface Env {
 
 export interface Notice {
   readonly line: number;
-  readonly reason: "zero-division" | "int-overflow" | "no-operation" | "resource-depth" | "resource-work" | "name-cycle" | "dollar-non-function" | "address-number-mix" | "address-without-arrow" | "level-mismatch";
+  readonly reason: "zero-division" | "int-overflow" | "no-operation" | "resource-depth" | "resource-work" | "name-cycle" | "dollar-non-function" | "address-number-mix" | "address-without-arrow" | "level-mismatch"
+  // The rewriting struct join (`this~[foo:99]~`) whose base
+  // is not a name standing in a place: the joined structure
+  // is answered, but there is no binding to write it back
+  // to (struct-join-both-spread).
+  | "struct-join-both-spread";
 }
 
 export interface LineValue {
@@ -851,7 +857,7 @@ class Evaluator {
       case "name":
         return yield* this.lookup(tree.text, env, line);
       case "struct":
-        return yield* this.evalStruct(tree.fields, env, line);
+        return yield* this.evalStruct(tree, env, line);
       case "bracket": {
         const inner = tree.inner;
         if (inner.type === "construct") {
@@ -1580,12 +1586,25 @@ class Evaluator {
    * all-void sequence is.
    */
   private *evalStruct(
-    fields: readonly { readonly name: string; readonly value: Tree }[],
+    tree: Extract<Tree, { type: "struct" }>,
     env: Env | undefined,
     line: number,
   ): EvalGen {
+    const fields = tree.fields;
     const vars = new Map<string, Value>();
     const fieldEnv: Env = { vars, parent: env };
+    // The join's base is read in the outer environment and
+    // its fields seed the field scope, so a written field
+    // may read a filled key by name; written fields then
+    // overwrite their keys in dependency order.
+    let baseFields: readonly (readonly [string, Value])[] = [];
+    if (tree.spread !== undefined) {
+      const base = yield { tree: tree.spread, env: env, line: line };
+      if (base.type === "struct") {
+        baseFields = base.fields;
+        for (const [k, v] of baseFields) vars.set(k, v);
+      }
+    }
     const names = new Set(fields.map((f) => f.name));
     const deps = new Map<string, string[]>();
     for (const f of fields) {
@@ -1616,11 +1635,56 @@ class Evaluator {
         vars.set(name, (yield { tree: (byName.get(name) as { value: Tree }).value, env: fieldEnv, line: line }));
       }
     }
-    const live = fields
-      .map((f) => [f.name, vars.get(f.name) ?? VOID] as const)
-      .filter(([, v]) => v.type !== "void");
+    // The struct join (ruling, 2026-12-30): the written
+    // rows win — a written field whose value is !_ wins as
+    // absence, deleting the key — and the spread base
+    // fills only the keys not written, in the base's own
+    // order, after the written fields. A base that is not
+    // a structure (or is !_) fills nothing; the written
+    // fields stand. The non-rewriting form leaves the base
+    // binding as it was; the rewriting form
+    // (`this~[foo:99]~`) writes the joined structure back
+    // to the base name's place — the nearest environment
+    // binding, else the definition cell. A base that is
+    // not a name has no place to write back to: the joined
+    // structure is answered and the seat is named
+    // (struct-join-both-spread). Writing to a place itself
+    // is the address seat (`$... # ...`), a different seat.
+    const writtenNames = new Set(fields.map((f) => f.name));
+    const filled = baseFields.filter(([k]) => !writtenNames.has(k));
+    const live = [
+      ...fields
+        .map((f) => [f.name, vars.get(f.name) ?? VOID] as const)
+        .filter(([, v]) => v.type !== "void"),
+      ...filled,
+    ];
     if (live.length === 0) return VOID; // every field absent: the structure is !_ (R84)
-    return { type: "struct", fields: live };
+    const joined: Value = { type: "struct", fields: live };
+    if (tree.mutate === true && tree.spread !== undefined) {
+      if (tree.spread.type === "name") {
+        const name = tree.spread.text;
+        let placed = false;
+        for (let e = env; e !== undefined; e = e.parent) {
+          if (e.vars.has(name)) {
+            (e.vars as Map<string, Value>).set(name, joined);
+            placed = true;
+            break;
+          }
+        }
+        if (!placed) {
+          const cell = this.defs.get(name);
+          if (cell !== undefined) {
+            cell.value = joined;
+            cell.state = "done";
+            placed = true;
+          }
+        }
+        if (!placed) this.notice(line, "struct-join-both-spread");
+      } else {
+        this.notice(line, "struct-join-both-spread");
+      }
+    }
+    return joined;
   }
 
   /**

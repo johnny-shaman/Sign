@@ -606,7 +606,7 @@ function childrenOf(tree: Tree): Tree[] {
     case "infix":
       return [tree.left, tree.right];
     case "struct":
-      return tree.fields.map((f) => f.value);
+      return [...tree.fields.map((f) => f.value), ...(tree.spread !== undefined ? [tree.spread] : [])];
     case "pointfree":
       return [...tree.args];
     case "lambda":
@@ -835,6 +835,7 @@ function depsOf(tree: Tree): LambdaDeps | null {
           fields.add(f.name);
           stack.push(f.value);
         }
+        if (t.spread !== undefined) stack.push(t.spread);
         break;
       case "lambda": {
         const rows = t.seats ?? t.rows;
@@ -1065,10 +1066,22 @@ function typeOfInner(tree: Tree, env: Env, pt: Pointed = NO_POINTED): Type {
     }
     case "struct": {
       const solved = solve(tree.fields.map((f) => [f.name, f.value] as const), env, pt);
-      return {
-        kind: "struct",
-        fields: tree.fields.map((f) => [f.name, solved.get(f.name) as Type] as const),
-      };
+      const written = tree.fields.map((f) => [f.name, solved.get(f.name) as Type] as const);
+      // The struct join: filled keys ride when the base's
+      // type is a known structure; an unknown base leaves
+      // the written fields (the observed pin carries the
+      // rest, struct-join-both-spread).
+      if (tree.spread !== undefined) {
+        const baseType = typeOf(tree.spread, env, pt);
+        if (baseType.kind === "struct") {
+          const names = new Set(written.map(([n]) => n));
+          return {
+            kind: "struct",
+            fields: [...written, ...baseType.fields.filter(([n]) => !names.has(n))],
+          };
+        }
+      }
+      return { kind: "struct", fields: written };
     }
     case "lambda": {
       const paramNames = new Set<string>(tree.params);
@@ -1706,7 +1719,8 @@ function treeSize(t: Tree): number {
     case "pointfree":
       return 1 + t.args.reduce((n, a) => n + treeSize(a), 0);
     case "struct":
-      return 1 + t.fields.reduce((n, f) => n + treeSize(f.value), 0);
+      return 1 + t.fields.reduce((n, f) => n + treeSize(f.value), 0) +
+        (t.spread !== undefined ? treeSize(t.spread) : 0);
     case "lambda": {
       let n = 1;
       const rows = t.seats ?? t.rows;
@@ -1784,6 +1798,7 @@ function collectInputUses(rows: readonly ReadRow[], defined: ReadonlySet<string>
         const inner = new Set(bound);
         for (const f of t.fields) inner.add(f.name);
         for (const f of t.fields) walk(f.value, inner);
+        if (t.spread !== undefined) walk(t.spread, bound);
         return;
       }
       case "infix": {

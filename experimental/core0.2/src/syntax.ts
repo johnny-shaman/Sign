@@ -228,7 +228,19 @@ export interface StructField {
 }
 
 export type Tree =
-  | { readonly type: "struct"; readonly fields: readonly StructField[] }
+  // A structure, optionally joined with a spread base
+  // (struct-join ruling, 2026-12-30): `[foo:v this~]` and
+  // the multi-line row form carry `spread` (the base
+  // expression, its postfix `~` consumed by the reading);
+  // the written fields win and the base fills only the
+  // keys not written, the base itself unchanged. The
+  // rewriting form `this~[foo:99]~` (tight or spaced)
+  // carries the same fields and base with `mutate`, and
+  // writes the joined structure back to the base's place.
+  // The old both-postfix-`~` row (`[a~ b~]` merging two
+  // spreads) is abolished: it keeps its row reading and
+  // is named `struct-join-both-spread` where it is seen.
+  | { readonly type: "struct"; readonly fields: readonly StructField[]; readonly spread?: Tree; readonly mutate?: boolean }
   | { readonly type: "literal"; readonly text: string }
   | { readonly type: "name"; readonly text: string }
   | { readonly type: "unit" }
@@ -313,8 +325,13 @@ export function printParamRow(row: ParamRow): string {
 /** Print a tree in the spec's §1.3 notation. */
 export function printTree(tree: Tree): string {
   switch (tree.type) {
-    case "struct":
-      return `[${tree.fields.map((f) => `${f.name} : ${printTree(f.value)}`).join(" ")}]`;
+    case "struct": {
+      const fields = tree.fields.map((f) => `${f.name} : ${printTree(f.value)}`).join(" ");
+      if (tree.spread === undefined) return `[${fields}]`;
+      return tree.mutate === true
+        ? `(struct-join! ${printTree(tree.spread)} [${fields}])`
+        : `[${fields} ${printTree(tree.spread)}~]`;
+    }
     case "literal":
     case "name":
       return tree.text;
@@ -694,16 +711,26 @@ function parseCore(segment: string, line: number, defs: ReadonlyMap<string, DefE
       if (rowTrees.some(isField)) {
         // Field separators are line breaks, always: if one row
         // is a field, every row is a field — a field's value
-        // never absorbs the next line.
-        if (!rowTrees.every(isField)) {
+        // never absorbs the next line. The one row that may
+        // stand with the fields is a trailing spread row
+        // (`this~`, struct-join ruling 2026-12-30, the
+        // regreet form): the written rows win and the spread
+        // base fills only the keys not written.
+        const last = rowTrees[rowTrees.length - 1] as Tree;
+        const spreadRow = !isField(last) && last.type === "marked" &&
+          last.marks.length === 1 && (last.marks[0] === "_~" || last.marks[0] === "~")
+          ? last.core : undefined;
+        const fieldRows = spreadRow === undefined ? rowTrees : rowTrees.slice(0, -1);
+        if (!fieldRows.every(isField)) {
           throw new SignSyntaxError(line, "in a multi-line bracket, either every row is a field or none is: field separators are line breaks (R117)");
         }
         return {
           type: "struct",
-          fields: rowTrees.map((t) => {
+          fields: fieldRows.map((t) => {
             const infix = t as Extract<Tree, { type: "infix" }>;
             return { name: (infix.left as Extract<Tree, { type: "name" }>).text, value: infix.right };
           }),
+          ...(spreadRow !== undefined ? { spread: spreadRow } : {}),
         };
       }
       }
@@ -721,6 +748,28 @@ function parseCore(segment: string, line: number, defs: ReadonlyMap<string, DefE
       }
       if (inner.right.type === "infix" && inner.right.op === ":") {
         throw new SignSyntaxError(line, "fields are one per line: write [x : 3] on one line, or a block of fields under `name :` (R144)");
+      }
+      // `[foo:v this~]` (struct-join ruling, 2026-12-30): a
+      // trailing spread term after the written field's value
+      // is the join's spread row, not part of the value; the
+      // written field wins and the base fills the unwritten
+      // keys. A value that itself ends in a spread is
+      // written bracketed (`[foo:[v xs~]]`).
+      if (inner.right.type === "construct" && inner.right.items.length >= 2) {
+        const items = inner.right.items;
+        const last = items[items.length - 1] as Tree;
+        if (last.type === "marked" && last.marks.length === 1 &&
+            (last.marks[0] === "_~" || last.marks[0] === "~")) {
+          const rest = items.slice(0, -1);
+          return {
+            type: "struct",
+            fields: [{
+              name: inner.left.text,
+              value: rest.length === 1 ? (rest[0] as Tree) : { type: "construct", items: rest },
+            }],
+            spread: last.core,
+          };
+        }
       }
       return { type: "struct", fields: [{ name: inner.left.text, value: inner.right }] };
     }
@@ -961,8 +1010,13 @@ function chunkToItems(chunk: string, line: number, defs: ReadonlyMap<string, Def
 /** The fields of a structure tree, looking through brackets and names. */
 function structFieldsOf(tree: Tree, defs: ReadonlyMap<string, DefEntry>, seen: Set<string> = new Set()): readonly StructField[] | undefined {
   switch (tree.type) {
-    case "struct":
-      return tree.fields;
+    case "struct": {
+      if (tree.spread === undefined) return tree.fields;
+      const base = structFieldsOf(tree.spread, defs, seen);
+      if (base === undefined) return tree.fields;
+      const written = new Set(tree.fields.map((f) => f.name));
+      return [...tree.fields, ...base.filter((f) => !written.has(f.name))];
+    }
     case "bracket":
       return structFieldsOf(tree.inner, defs, seen);
     case "name": {
@@ -1856,7 +1910,103 @@ function parseLineExpression(text: string, line: number, defs: ReadonlyMap<strin
   // point-free function (§2). Detected at bracket level in parseBracketKind:
   // here, a whole line cannot be point-free, only brackets can.
   const tree = parseExpressionItems(items, line, defs);
-  return tree;
+  return rewriteStructJoin(tree);
+}
+
+/**
+ * The rewriting struct join (ruling, 2026-12-30):
+ * `this~[foo:99]~`, tight or spaced, writes the joined
+ * structure back to the base's place — the written fields
+ * win, the base fills the unwritten keys, and the base
+ * binding afterwards holds the joined structure. Tight,
+ * the reader first makes a range over the spread struct
+ * literal; spaced, a row of two spreads whose second is a
+ * struct literal. Both spellings are this one form. A row
+ * of two spreads with no struct literal (`a~ b~`, the
+ * abolished both-postfix merge) is not this form and keeps
+ * its row reading, named `struct-join-both-spread`.
+ */
+function rewriteStructJoin(tree: Tree): Tree {
+  const spreadStruct = (t: Tree): Extract<Tree, { type: "struct" }> | undefined =>
+    t.type === "marked" && t.marks.length === 1 &&
+    (t.marks[0] === "_~" || t.marks[0] === "~") && t.core.type === "struct"
+      ? t.core : undefined;
+  const spreadCore = (t: Tree): Tree | undefined =>
+    t.type === "marked" && t.marks.length === 1 &&
+    (t.marks[0] === "_~" || t.marks[0] === "~") ? t.core : undefined;
+  const join = (base: Tree, fields: Extract<Tree, { type: "struct" }>): Tree => ({
+    type: "struct",
+    fields: fields.fields,
+    spread: rewriteStructJoin(base),
+    mutate: true,
+  });
+  switch (tree.type) {
+    case "infix": {
+      if (tree.op === "~") {
+        const fields = spreadStruct(tree.right);
+        if (fields !== undefined) return join(tree.left, fields);
+        // `this~[foo:99]~ ' foo`: the get binds to the
+        // spread struct literal first in the reader, so
+        // the join stands under the get.
+        if (tree.right.type === "infix" && tree.right.op === "'") {
+          const inner = spreadStruct(tree.right.left);
+          if (inner !== undefined) {
+            return { ...tree.right, left: join(tree.left, inner) };
+          }
+        }
+      }
+      return { ...tree, left: rewriteStructJoin(tree.left), right: rewriteStructJoin(tree.right) };
+    }
+    case "construct": {
+      if (tree.items.length === 2) {
+        const base = spreadCore(tree.items[0] as Tree);
+        const fields = spreadStruct(tree.items[1] as Tree);
+        if (base !== undefined && fields !== undefined) return join(base, fields);
+        const second = tree.items[1] as Tree;
+        if (base !== undefined && second.type === "infix" && second.op === "'") {
+          const inner = spreadStruct(second.left);
+          if (inner !== undefined) return { ...second, left: join(base, inner) };
+        }
+      }
+      return { ...tree, items: tree.items.map(rewriteStructJoin) };
+    }
+    case "bracket":
+      return { ...tree, inner: rewriteStructJoin(tree.inner) };
+    case "marked":
+      return { ...tree, core: rewriteStructJoin(tree.core) };
+    case "product":
+      return { ...tree, items: tree.items.map(rewriteStructJoin) };
+    case "compose":
+      return { ...tree, stages: tree.stages.map(rewriteStructJoin) };
+    case "apply":
+      return { ...tree, fn: rewriteStructJoin(tree.fn), arg: rewriteStructJoin(tree.arg) };
+    case "pointfree":
+      return { ...tree, args: tree.args.map(rewriteStructJoin) };
+    case "struct":
+      return {
+        ...tree,
+        fields: tree.fields.map((f) => ({ name: f.name, value: rewriteStructJoin(f.value) })),
+        ...(tree.spread !== undefined ? { spread: rewriteStructJoin(tree.spread) } : {}),
+      };
+    case "lambda": {
+      const block = (b: BlockBody): BlockBody => ({
+        ...b,
+        rows: b.rows.map((r) => r.type === "row"
+          ? { ...r, tree: rewriteStructJoin(r.tree) }
+          : {
+              ...r,
+              cond: rewriteStructJoin(r.cond),
+              value: r.value.type === "block" ? block(r.value) : rewriteStructJoin(r.value),
+            }),
+      });
+      return {
+        ...tree,
+        body: tree.body.type === "block" ? block(tree.body) : rewriteStructJoin(tree.body),
+      };
+    }
+    default:
+      return tree;
+  }
 }
 
 /** Re-read a bracket's inner tree: detect point-free forms. */
@@ -1993,7 +2143,7 @@ function treeChildren(t: Tree): Tree[] {
     case "infix":
       return [t.left, t.right];
     case "struct":
-      return t.fields.map((f) => f.value);
+      return [...t.fields.map((f) => f.value), ...(t.spread !== undefined ? [t.spread] : [])];
     case "pointfree":
       return [...t.args];
     case "lambda": {
@@ -2127,8 +2277,9 @@ function rewriteDynKeys(
       return { ...tree, args: tree.args.map((t) => rewriteDynKeys(t, line, scope) as Tree) };
     case "struct":
       return {
-        type: "struct",
+        ...tree,
         fields: tree.fields.map((f) => ({ name: f.name, value: rewriteDynKeys(f.value, line, scope) as Tree })),
+        ...(tree.spread !== undefined ? { spread: rewriteDynKeys(tree.spread, line, scope) as Tree } : {}),
       };
     case "infix": {
       const left = rewriteDynKeys(tree.left, line, scope) as Tree;
@@ -2810,7 +2961,11 @@ function readProgramInner(source: string, header?: ReadonlyMap<string, HeaderSig
       case "pointfree":
         return { ...tree, args: tree.args.map((t) => rewritePkgRefs(t, line) as Tree) };
       case "struct":
-        return { type: "struct", fields: tree.fields.map((f) => ({ name: f.name, value: rewritePkgRefs(f.value, line) as Tree })) };
+        return {
+          ...tree,
+          fields: tree.fields.map((f) => ({ name: f.name, value: rewritePkgRefs(f.value, line) as Tree })),
+          ...(tree.spread !== undefined ? { spread: rewritePkgRefs(tree.spread, line) as Tree } : {}),
+        };
       case "lambda":
         return {
           ...tree,

@@ -426,6 +426,37 @@ function paramBracketHits(lineText: string, line: number): SeatHit[] {
   return out;
 }
 
+/** The abolished both-postfix-`~` struct join
+ *  (struct-join-both-spread, 2026-12-30 ruling): a
+ *  bracket row of two spreads (`[a~ b~]`) no longer
+ *  merges structures; it reads as a row of the two
+ *  spread values. The join is written `[foo:v this~]`
+ *  (written rows win, the spread fills the unwritten
+ *  keys, the base unchanged) or `this~[foo:99]~` to
+ *  rewrite the base binding. */
+function structJoinHits(lineText: string, line: number): SeatHit[] {
+  const masked = maskStrings(lineText);
+  const out: SeatHit[] = [];
+  for (const m of masked.matchAll(/\[\s*[\p{L}_][\p{L}0-9_]*~\s+[\p{L}_][\p{L}0-9_]*~\s*\]/gu)) {
+    out.push({
+      diagnostic: {
+        range: {
+          start: { line, character: m.index },
+          end: { line, character: m.index + m[0].length },
+        },
+        severity: 2,
+        source: "sign",
+        code: "struct-join-both-spread",
+        message: "seat: a bracket row of two spreads does not merge structures "
+          + "(struct-join-both-spread); write `[foo:v this~]` to join without "
+          + "rewriting the base, or `this~[foo:99]~` to rewrite it.",
+      },
+      fixes: [],
+    });
+  }
+  return out;
+}
+
 /** Row lines of a read program (definitions, plain
  *  lines, block rows): the lines seat scans may touch.
  *  Comment lines are not rows. */
@@ -457,6 +488,7 @@ function seatHits(source: string, read: ReturnType<typeof readProgram>): SeatHit
     const text = lines[line] ?? "";
     out.push(...elementSeatHits(text, line));
     out.push(...paramBracketHits(text, line));
+    out.push(...structJoinHits(text, line));
     blank2.push(...blank2Hits(text, line));
     for (const d of boundaryHits(text, line, read.definitions)) out.push({ diagnostic: d, fixes: [] });
   }

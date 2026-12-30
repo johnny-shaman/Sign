@@ -721,3 +721,13 @@ test("comparison stands at 10.5, between the two coproducts; == alone below the 
   // == keeps its old refusal in that position.
   assert.throws(() => readProgram("== 5  5"), SignSyntaxError);
 });
+
+test("struct join trees: [foo:v this~] and this~[foo:99]~ (2026-12-30)", () => {
+  assert.equal(onlyTree("[foo:99 this~]"), "[foo : 99 this~]");
+  assert.equal(onlyTree("this~[foo:99]~"), "(struct-join! this [foo : 99])");
+  assert.equal(onlyTree("this~ [foo:99]~"), "(struct-join! this [foo : 99])");
+  // The abolished both-postfix row keeps its row reading.
+  assert.equal(onlyTree("[a~ b~]"), "[(construct _~a _~b)]");
+  // A list spread in the rewriting position is not a join.
+  assert.equal(onlyTree("xs~[99]~"), "(range xs _~[99])");
+});

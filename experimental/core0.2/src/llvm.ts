@@ -1268,8 +1268,9 @@ function completeRowCalls(rows: readonly ReadRow[]): readonly ReadRow[] {
       case "struct": {
         const inner = new Set([...locals, ...tree.fields.map((f) => f.name)]);
         return {
-          type: "struct",
+          ...tree,
           fields: tree.fields.map((f) => ({ ...f, value: walk(f.value, inner) })),
+          ...(tree.spread !== undefined ? { spread: walk(tree.spread, locals) } : {}),
         };
       }
       case "lambda": {
@@ -1697,7 +1698,11 @@ function desugarStaticFunctions(rows: readonly ReadRow[]): DesugaredRows {
         return { ...tree, core: rewrite(tree.core, locals) };
       case "struct": {
         const inner = new Set([...locals, ...tree.fields.map((f) => f.name)]);
-        return { type: "struct", fields: tree.fields.map((f) => ({ ...f, value: rewrite(f.value, inner, presentLocals, selfName) })) };
+        return {
+          ...tree,
+          fields: tree.fields.map((f) => ({ ...f, value: rewrite(f.value, inner, presentLocals, selfName) })),
+          ...(tree.spread !== undefined ? { spread: rewrite(tree.spread, locals, presentLocals, selfName) } : {}),
+        };
       }
       case "lambda": {
         const inner = new Set([...locals, ...tree.params]);
