@@ -1,0 +1,10 @@
+{
+  "name": "sign-alpha2-compiler",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Sign の -O3 コンパイラ（木 → 型 → ASM。組み立てと結合はメーカーの as と ld）",
+  "type": "module",
+  "scripts": {
+    "test": "node test/run.js"
+  }
+}

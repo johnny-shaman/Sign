@@ -1,0 +1,955 @@
+/**
+ * 型の付いた木 → ASM の字面。命令の綴りは的（x64.js・aarch64.js）が持ち、ここは席の置き場だけを持つ。
+ *
+ * - 値は素のままレジスタに置く。型も印も「在る」の語も置かない。
+ * - 呼び出しをまたいで要る値だけを、呼ぶ前にスタックへ積む。積んだ数は道ごとに分かっているので、降ろす数はいつも合う。守るレジスタの取り決めは無い。
+ * - 無いことは道の行き先。関数から返る時だけ、溢れの旗（x64 は OF、AArch64 は V）で伝える。呼んだ所は次の1命令で分かれる。
+ *   溢れない足し算の後は旗がもう立っていないので、返す所の命令はふつう増えない。
+ * - 末尾の呼び出しは全部ジャンプ。自分への末尾の呼び出しは、頭へ戻るループになる。
+ * - 器は器のスタック（x64 は r15、AArch64 は x28 が端）に前から置く。器を返す関数は、答えを端に続けて置くだけなので、`[n ~(build (n - 1))]` の
+ *   ような末尾の撒きもジャンプになる。器は、最後に使った所で端を元へ戻す（囲い Region）。ループの1回で作った器は、その回で返る。
+ * - 器の要素になる器は、別の積み場（arena）へ移してから番地を置く。だから器のスタックの上の物を下へ詰めても、要素の指す先は動かない。
+ */
+import { NotYet, INT, words, sizeOf, layout, sameType, hasList, showType } from "./types.js";
+import { fv, V, val, nothing, fresh, leaves, walk, isNew } from "./core.js";
+
+const union = (...ss) => {
+  const s = new Set();
+  for (const x of ss) for (const y of x) s.add(y);
+  return s;
+};
+const minus = (s, ps) => {
+  const r = new Set(s);
+  for (const p of ps) r.delete(p.id);
+  return r;
+};
+
+class State {
+  constructor(loc = new Map(), slots = []) {
+    this.loc = loc; // 席の id → { p, r: レジスタ | null, s: 段 | null }
+    this.slots = slots; // 積んだ段 → 席の id | null
+  }
+  clone() {
+    return new State(new Map([...this.loc].map(([k, l]) => [k, { ...l }])), [...this.slots]);
+  }
+  get frame() {
+    return this.slots.length;
+  }
+}
+
+/** e の中（末尾も含む）に、レジスタを全部使ってしまう所（呼び出し・外の呼び出し・器の写し）があるか。 */
+const callCache = new WeakMap();
+function calls(n) {
+  if (!n) return false;
+  if (callCache.has(n)) return callCache.get(n);
+  let r = false;
+  if (n.n === "call" || n.n === "ext") r = true;
+  else if (n.n === "bind") r = calls(n.e) || calls(n.k) || calls(n.a);
+  else if (n.n === "build") r = n.items.some((it) => it.e && copies(it.e));
+  callCache.set(n, r);
+  return r;
+}
+/** 端に置く式として出す時に、レジスタを使ってしまうか（答えの器を写す所も、ランタイムの呼び出しになる）。 */
+function copies(n) {
+  let r = calls(n);
+  leaves(n, (m) => (r ||= m.n === "val" && m.t.k === "list" && !brief(m.d)));
+  return r;
+}
+/** 字面のまま端に書ける、短い置いてある器か。 */
+const brief = ({ p: [p, e] }) => p.a === "l" && e.a === "l" && e.off - p.off <= 32;
+const weight = (n) => (n ? (calls(n) ? 1000 : 0) + (n.n === "bind" ? 1 + weight(n.k) + weight(n.a) : n.n === "void" || n.n === "stop" ? 0 : 1) : 0);
+/** 節のどこかに割り算があるか（x64 は rax と rdx を使う）。 */
+const divCache = new WeakMap();
+function divides(n) {
+  if (!n || typeof n !== "object") return false;
+  if (divCache.has(n)) return divCache.get(n);
+  let r = false;
+  if (n.n === "prim") r = n.op === "div" || n.op === "mod";
+  else if (n.n === "bind") r = divides(n.e) || divides(n.k) || divides(n.a);
+  else if (n.n === "build") r = n.items.some((it) => divides(it.e));
+  divCache.set(n, r);
+  return r;
+}
+/** 器の答えを、番地の組でなく「端に置いた物」として作る節か。 */
+function places(n) {
+  let r = false;
+  leaves(n, (m) => (r ||= m.n === "build" || (m.n === "val" && m.t.k !== "list") || (m.n === "call" && (m.spec.append || (m.t.k !== "list" && m.t.k !== "never")))));
+  return r;
+}
+
+export class Generator {
+  constructor(target, program) {
+    this.T = target;
+    this.P = program;
+    this.lines = [];
+    this.labels = 0;
+    this.floats = new Map();
+    this.stops = new Map();
+    this.arenas = new Set();
+    this.nested = program.nested;
+    this.narrow = [...program.data.values()].some((d) => d.cells.some((c) => c.size === 1));
+  }
+
+  // -------------------------------------------------------------------------
+  // 全体
+  // -------------------------------------------------------------------------
+  text() {
+    const { P, T } = this;
+    this.flags();
+    this.leavers();
+    for (const s of P.live) if (!s.global || this.initialised(s)) this.func(s);
+    const body = this.lines;
+    this.lines = [];
+    T.entry(this, P.globals.filter((s) => this.initialised(s)), P.rows);
+    const main = this.lines;
+    this.lines = [];
+    T.data(this, P.data, this.floats, this.stops, P.live.filter((s) => this.initialised(s)));
+    return [...T.head(P), ...main, ...body, ...this.lines].join("\n") + "\n";
+  }
+  initialised(s) {
+    return s.global && s.used === this.P.round;
+  }
+  name(s) {
+    return `${s.name.replace(/[^A-Za-z0-9_.]/g, "_").replace(/^([0-9])/, "_$1")}.${s.id}`;
+  }
+  // 器を残して返る関数（Generator.leaves）。
+  leavers() {
+    for (let more = true; more; ) {
+      more = false;
+      for (const s of this.P.live) if (!s.leaves && !s.append && this.leaves(s.body)) s.leaves = more = true;
+    }
+  }
+  // 「無い」を旗で返す関数。無いことの無い関数でも、旗を見る関数の末尾から呼ばれるなら、旗を下ろして返す。
+  flags() {
+    const live = this.P.live;
+    for (const s of live) s.flag = s.mv && s.ret.k !== "list";
+    for (let more = true; more; ) {
+      more = false;
+      for (const s of live) {
+        if (!s.flag) continue;
+        walk(s.body, (n, tail) => {
+          if (tail && n.n === "call" && this.sameReturn(n.spec, s) && !n.spec.flag) n.spec.flag = more = true;
+        });
+      }
+    }
+  }
+  sameReturn(from, to) {
+    return !!from.append === !!to.append && sameType(from.ret, to.ret);
+  }
+
+  // -------------------------------------------------------------------------
+  // 関数1つ
+  // -------------------------------------------------------------------------
+  func(s) {
+    const { T } = this;
+    this.spec = s;
+    this.queue = [];
+    this.start = this.lines.length;
+    const src = s.line ? (this.P.source[s.line - 1] || "").trim() : "";
+    this.put(`# ${s.name}${src ? `   ${s.line}: ${src}` : ""}   →  ${showType(s.ret)}${s.mv ? " か !_" : ""}`, true);
+    T.funcHead(this, this.name(s));
+    let loops = false;
+    walk(s.body, (n, tail) => (loops ||= tail && n.n === "call" && n.spec === s));
+    this.head = this.name(s);
+    this.from = new Map(); // 席の id → その席の指す器を持つ囲いの目印の id
+    const st = new State();
+    let live = new Set();
+    let C = new Return(this, s);
+    s.moving = loops ? this.movingVessel(s) : null;
+    if (s.moving !== null) {
+      const [mark] = fresh(INT).x;
+      T.pushTop(this, mark, st);
+      C = new Region(this, C, mark, "top", live, true);
+      live = new Set([mark.id]);
+      this.from.set(s.args[s.moving].id, live).set(s.args[s.moving + 1].id, live);
+    }
+    this.argRegs(s.args.map((p) => p.c), s).forEach((r, i) => st.loc.set(s.args[i].id, { p: s.args[i], r, s: null }));
+    if (loops) {
+      this.head = this.label();
+      T.loopHead(this, this.head);
+    }
+    this.gen(s.body, live, C, st);
+    while (this.queue.length) this.queue.shift()();
+    this.tidy();
+  }
+  // 自分への末尾の呼び出しが、いつも同じ1つの口にだけ新しい器を渡すか（`it (k - 1) (map xs)` の形）。ほかの器の口は素通しの時だけ。
+  // そうなら、回るたびに新しい器を同じ所へ詰めて、頭へ跳べる（前の回の器はもう誰も見ない）。
+  movingVessel(s) {
+    if (s.append) return null;
+    const moved = new Set();
+    let made = false;
+    walk(s.body, (n, tail) => {
+      if (!tail || n.n !== "call" || n.spec !== s) return;
+      s.args.forEach((p, i) => {
+        if (!p.vessel) return;
+        if (n.args[i].a !== "v" || n.args[i].p !== p) moved.add(p.vessel === "plain" ? i - (i > 0 && s.args[i - 1].pair === p.pair ? 1 : 0) : -1);
+        made ||= isNew(n.args[i]);
+      });
+    });
+    const [i] = moved;
+    return made && moved.size === 1 && i >= 0 ? i : null;
+  }
+  argRegs(classes, s) {
+    const n = { g: 0, x: 0 };
+    return classes.map((c) => {
+      const r = this.T.args[c][n[c]++];
+      if (!r) throw new NotYet(`レジスタに入り切らない数の仮引数（\`${s.name}\`）`, s.line);
+      return r;
+    });
+  }
+  retRegs(classes) {
+    const n = { g: 0, x: 0 };
+    return classes.map((c) => {
+      const r = this.T.rets[c][n[c]++];
+      if (!r) throw new NotYet(`レジスタに入り切らない答え（\`${this.spec.name}\`）`, this.spec.line);
+      return r;
+    });
+  }
+
+  put(line, raw = false) {
+    this.lines.push(raw ? line : `\t${line}`);
+  }
+  wordsOf(t) {
+    return words(t);
+  }
+  label() {
+    return `.L${this.labels++}`;
+  }
+  mark(l) {
+    this.lines.push(`${l}:`);
+  }
+  later(f) {
+    const l = this.label();
+    this.queue.push(() => {
+      this.mark(l);
+      f();
+    });
+    return l;
+  }
+  // すぐ次の行へのジャンプを消す。
+  tidy() {
+    const head = this.lines.slice(0, this.start);
+    let body = this.lines.slice(this.start);
+    for (let again = true; again; ) {
+      again = false;
+      const out = [];
+      for (let i = 0; i < body.length; i++) {
+        const m = this.T.jumpOf(body[i]);
+        if (m) {
+          let j = i + 1;
+          while (j < body.length && /^\S+:$/.test(body[j]) && body[j] !== `${m}:`) j++;
+          if (body[j] === `${m}:`) {
+            again = true;
+            continue;
+          }
+        }
+        out.push(body[i]);
+      }
+      body = out;
+    }
+    this.lines = [...head, ...body];
+  }
+
+  // -------------------------------------------------------------------------
+  // 席
+  // -------------------------------------------------------------------------
+  op(at, st) {
+    if (at.a === "i") return { k: "i", v: at.v };
+    if (at.a === "f") return { k: "f", v: at.v };
+    if (at.a === "l") return { k: "l", label: at.label, off: at.off };
+    const l = st.loc.get(at.p.id);
+    if (!l) throw new Error(`内部の誤り：席 %${at.p.id} の置き場が無い（${this.spec.name}）`);
+    return l.r ? { k: "r", r: l.r } : { k: "s", off: this.T.slotOff(st.frame, l.s) };
+  }
+  keep(st, live) {
+    const s = new Set();
+    for (const id of live) {
+      const l = st.loc.get(id);
+      if (l && l.r) s.add(l.r);
+    }
+    return s;
+  }
+  alloc(c, busy, { hint = null, avoid = null } = {}) {
+    if (hint && !busy.has(hint) && !(avoid && avoid.has(hint))) return hint;
+    for (const r of this.T.pool[c]) if (!busy.has(r) && !(avoid && avoid.has(r))) return r;
+    for (const r of this.T.pool[c]) if (!busy.has(r)) return r;
+    throw new NotYet(`同時に要る値がレジスタに入り切らない式（\`${this.spec.name}\`）`, this.spec.line);
+  }
+  /** 原子をレジスタに置く。席なら、読んだ所を覚えておく。 */
+  reg(at, c, st, busy, more) {
+    const o = this.op(at, st);
+    if (o.k === "r") return o.r;
+    const r = this.alloc(c, busy, more);
+    this.T.load(this, c, r, o);
+    if (at.a === "v") st.loc.get(at.p.id).r = r;
+    return r;
+  }
+  prune(st, live) {
+    for (const [id, l] of st.loc) {
+      if (live.has(id)) continue;
+      if (l.s !== null) st.slots[l.s] = null;
+      st.loc.delete(id);
+    }
+  }
+  /** 呼ぶ前に、後で要る値を積む。 */
+  spill(st, live) {
+    const need = [];
+    for (const id of live) {
+      const l = st.loc.get(id);
+      if (l && l.s === null) need.push(l);
+    }
+    for (let i = 0; i < st.slots.length && need.length; i++) {
+      if (st.slots[i] !== null) continue;
+      const l = need.shift();
+      this.T.store(this, l.p.c, l.r, this.T.slotOff(st.frame, i));
+      l.s = i;
+      st.slots[i] = l.p.id;
+    }
+    if (need.length) this.T.pushAll(this, need, st);
+  }
+  forget(st) {
+    for (const [id, l] of st.loc) {
+      l.r = null;
+      if (l.s === null) st.loc.delete(id);
+    }
+  }
+  setRegs(x, regs, st) {
+    x.forEach((p, i) => st.loc.set(p.id, { p, r: regs[i], s: null }));
+  }
+
+  /** 席 p を次に使う所のレジスタ（そこで生まれれば、移す命令が要らない）。 */
+  hint(p, n, C) {
+    for (let i = 0; i < 40 && n; i++) {
+      if (n.n === "bind") {
+        const { e } = n;
+        const at = e.args ? e.args.findIndex((x) => x.a === "v" && x.p === p) : -1;
+        if (at >= 0 && (e.n === "call" || e.n === "ext")) return this.argOf(e, at);
+        if (at === 0 && e.n === "prim" && n.x.length === 1 && n.x[0].c === p.c && !["ld", "div", "mod"].includes(e.op) && !fv(n.k).has(p.id)) p = n.x[0];
+        n = n.a && weight(n.a) > weight(n.k) && fv(n.a).has(p.id) ? n.a : fv(n.k).has(p.id) ? n.k : n.a;
+        continue;
+      }
+      if (n.n === "val") {
+        const at = n.d.p.findIndex((x) => x.a === "v" && x.p === p);
+        return at < 0 ? null : C.place(n, at);
+      }
+      if (n.n === "call") {
+        const at = n.args.findIndex((x) => x.a === "v" && x.p === p);
+        return at < 0 ? null : this.argOf(n, at);
+      }
+      return null;
+    }
+    return null;
+  }
+  argOf(e, i) {
+    const c = this.classOf(e.args[i]);
+    let k = 0;
+    for (let j = 0; j < i; j++) if (this.classOf(e.args[j]) === c) k++;
+    return this.T.args[c][k] || null;
+  }
+  classOf(at) {
+    return at.a === "f" ? "x" : at.a === "v" ? at.p.c : "g";
+  }
+
+  // -------------------------------------------------------------------------
+  // 節
+  // -------------------------------------------------------------------------
+  /** n を出す。live は n の後でも要る席、C は答えの行き先。 */
+  gen(n, live, C, st) {
+    switch (n.n) {
+      case "val":
+        return C.value(n, live, st);
+      case "void":
+        return this.T.jump(this, C.absent(st));
+      case "stop":
+        return this.T.stop(this, this.why(n));
+      case "bind":
+        return this.genBind(n, live, C, st);
+      case "call":
+        return C.call(n, live, st);
+      case "build":
+        if (!C.append) break;
+        if (C.region) ({ C, live } = C.open(live, st));
+        return this.genBuild(n, live, C, st);
+    }
+    return this.bound(n, live, C, st);
+  }
+  why(n) {
+    const key = `${n.why}${n.line ? `（${n.line} 行目）` : ""}`;
+    if (!this.stops.has(key)) this.stops.set(key, `s${this.stops.size}`);
+    return this.stops.get(key);
+  }
+  // 末尾の節を、席に受けてから答えにする。
+  bound(n, live, C, st) {
+    if (n.t.k === "never") {
+      // 返らない呼び出し。続きは無い。
+      this.passArgs(n, st);
+      this.T.call(this, this.name(n.spec));
+      return this.T.trap(this);
+    }
+    const { x, d } = fresh(n.t, true);
+    const k = val(d);
+    return this.genBind({ n: "bind", x, e: n, k, a: n.mv ? nothing() : null, t: n.t, mv: n.mv }, live, C, st);
+  }
+  // 「無い」の行き先。続きが無いだけなら、答えの行き先の「無い」へ直に行く。
+  edge(n, live, C, st) {
+    if (n.n === "void") return C.absent(st);
+    const s = st.clone();
+    return this.later(() => {
+      this.prune(s, union(fv(n), live));
+      this.follow(n, live, C, s);
+    });
+  }
+  /** 続きを出す。続きがもう見ない器の囲いは、ここで閉じる（端を元へ戻す）。 */
+  follow(n, live, C, st) {
+    const seen = this.marks(fv(n));
+    const open = { top: null, arena: null };
+    while (C.region && !C.pinned && !seen.has(C.mark.id)) {
+      open[C.kind] = C;
+      live = C.live;
+      C = C.C;
+    }
+    this.close(open, st);
+    this.prune(st, union(fv(n), live));
+    return this.gen(n, live, C, st);
+  }
+  close({ top, arena }, st) {
+    if (top) this.T.writeTop(this, this.op(V(top.mark), st));
+    if (arena) this.T.writeArena(this, arena.mark, st);
+  }
+  /** 席たちの指す器の、囲いの目印。 */
+  marks(ids) {
+    const s = new Set();
+    for (const id of ids) for (const m of this.from.get(id) || []) s.add(m);
+    return s;
+  }
+  /** 囲いの列の目印（vessels なら器の端の物だけ）。 */
+  chain(C) {
+    const s = new Set();
+    for (; C.region; C = C.C) s.add(C.mark.id);
+    return s;
+  }
+
+  genBind(n, live, C, st) {
+    const { T } = this;
+    const { x, e, k, a } = n;
+    let later = union(minus(fv(k), x), a ? fv(a) : [], live);
+    switch (e.n) {
+      case "prim": {
+        this.prune(st, union(later, fv(e)));
+        const lab = e.mv ? this.edge(a, live, C, this.after(st, later)) : null;
+        T.prim(this, e, x[0], later, st, { hint: this.hint(x[0], k, C), avoid: divides(k) ? T.divRegs : null }, lab);
+        const from = this.marks(fv(e));
+        if (from.size && e.op === "padd") this.from.set(x[0].id, from);
+        // 要素の持つ器は arena に在る。読んだ番地は、器のスタックの囲いには縛られない。
+        if (from.size && e.op === "ld" && this.nested) this.from.set(x[0].id, new Set([...from].filter((m) => this.arenas.has(m))));
+        return this.follow(k, live, C, st);
+      }
+      case "cmp":
+        return this.genCmp(n, live, C, st, later);
+      case "ext":
+      case "call":
+        if (e.n === "ext" || !(e.t.k === "list" && e.spec.append)) return this.genCall(n, live, C, st, later);
+    }
+    if (e.t.k === "list" && (e.n === "build" || places(e))) return this.genPlace(n, live, C, st, later);
+    // 道の分かれる式：答えを席に置いて、1か所に合流する。
+    this.prune(st, union(later, fv(e)));
+    const busy = calls(e) || later.size > 7;
+    if (busy) this.spill(st, later);
+    const own = this.fence(e, live, C, st);
+    ({ C, live } = own);
+    later = union(later, live);
+    const base = st.clone();
+    this.prune(base, later);
+    if (busy) this.forget(base);
+    const kept = this.keep(base, later);
+    const regs = x.map((p) => {
+      const r = this.alloc(p.c, kept, { hint: this.hint(p, k, C), avoid: divides(k) ? T.divRegs : null });
+      kept.add(r);
+      return r;
+    });
+    const [yes, no] = [this.label(), a ? this.label() : null];
+    this.gen(e, later, new Join(this, base, regs, x, yes, no), st);
+    if (a) {
+      const s = base.clone();
+      this.queue.push(() => {
+        this.mark(no);
+        this.prune(s, union(fv(a), live));
+        this.follow(a, live, C, s);
+      });
+    }
+    this.mark(yes);
+    this.setRegs(x, regs, base);
+    this.trace(x, e, own.mark);
+    this.follow(k, live, C, base);
+  }
+  /** 器のスタックに、答えの指す器を残していく計算なら、その前の端に目印を置いて、続きを囲いに入れる。 */
+  fence(e, live, C, st) {
+    if (!this.leaves(e)) return { C, live, mark: null };
+    const [mark] = fresh(INT).x;
+    this.T.pushTop(this, mark, st);
+    return { C: new Region(this, C, mark, "top", live), live: union(live, [mark.id]), mark };
+  }
+  /** 答え（器か、器を持つ積）が、中で作って残した器を指すかもしれないか。 */
+  leaves(n) {
+    if (!n || !hasList(n.t)) return false;
+    if (n.n === "call") return !n.spec.append && !!n.spec.leaves;
+    if (n.n !== "bind") return n.n === "build";
+    const { e } = n;
+    const placed = e.t.k === "list" && (e.n === "build" || (e.n === "call" && e.spec.append) || (e.n === "bind" && places(e)));
+    return placed || this.leaves(e) || this.leaves(n.k) || this.leaves(n.a);
+  }
+  /** 器を指すかもしれない答えは、渡した物の指す器と、残した器（mark）を指す。 */
+  trace(x, e, mark) {
+    if (!hasList(e.t)) return;
+    const from = union(this.marks(fv(e)), mark ? [mark.id] : []);
+    if (from.size) for (const p of x) this.from.set(p.id, from);
+  }
+  after(st, later) {
+    const s = st.clone();
+    this.prune(s, later);
+    return s;
+  }
+
+  // 比べ：重い方（呼び出しのある方）を下へ流し、軽い方へ跳ぶ。
+  genCmp(n, live, C, st, later) {
+    const { e, k, a } = n;
+    this.prune(st, union(later, fv(e)));
+    const cc = this.T.cmp(this, e, later, st);
+    const s = this.after(st, later);
+    const [hot, cold, holds] = weight(k) >= weight(a) ? [k, a, false] : [a, k, true];
+    const lab = this.edge(cold, live, C, s);
+    this.T.branch(this, cc, lab, holds);
+    this.follow(hot, live, C, s);
+  }
+
+  passArgs(e, st) {
+    const regs = this.argRegs(e.args.map((at) => this.classOf(at)), e.spec || { name: e.name });
+    this.T.moves(this, e.args.map((at, i) => ({ c: this.classOf(at), dst: regs[i], src: this.op(at, st) })));
+  }
+  genCall(n, live, C, st, later) {
+    const { x, e, k, a } = n;
+    this.prune(st, union(later, fv(e)));
+    this.spill(st, later);
+    const own = e.n === "call" ? this.fence(e, live, C, st) : { C, live, mark: null };
+    ({ C, live } = own);
+    later = union(later, live);
+    this.passArgs(e, st);
+    this.T.call(this, e.n === "ext" ? e.name : this.name(e.spec));
+    this.prune(st, later);
+    this.forget(st);
+    if (e.t.k === "void") return this.T.jump(this, this.edge(a, live, C, st));
+    if (x.length) {
+      const regs = this.retRegs(x.map((p) => p.c));
+      this.setRegs(x, regs, st);
+      // 後で割り算をまたぐなら、割り算の使わない所へ移しておく。
+      if (a && e.t.k === "list") {
+        this.T.branch(this, this.T.cmp(this, { op: "=", args: x.map(V), c: "p" }, union(later, x.map((p) => p.id)), st), this.edge(a, live, C, this.after(st, later)), true);
+      } else if (a) this.T.ifAbsent(this, this.edge(a, live, C, this.after(st, later)));
+      if (divides(k)) {
+        const kept = this.keep(st, union(fv(k), live));
+        for (const p of x) {
+          const l = st.loc.get(p.id);
+          if (!this.T.divRegs.has(l.r) || !fv(k).has(p.id)) continue;
+          const r = this.alloc(p.c, kept, { avoid: this.T.divRegs, hint: this.hint(p, k, C) });
+          this.T.moves(this, [{ c: p.c, dst: r, src: { k: "r", r: l.r } }]);
+          kept.add(r);
+          l.r = r;
+        }
+      }
+    } else if (a && e.n === "call" && e.mv) this.T.ifAbsent(this, this.edge(a, live, C, this.after(st, later)));
+    if (e.n === "call") this.trace(x, e, own.mark);
+    else if (x.length) this.from.set(x[0].id, new Set([...this.marks(fv(e)), ...this.chain(C)].filter((m) => this.arenas.has(m))));
+    this.follow(k, live, C, st);
+  }
+
+  // -------------------------------------------------------------------------
+  // 器
+  // -------------------------------------------------------------------------
+  // 器を端に作って、（頭, 終わり）を席に受ける。囲いの目印は、作る前の端。
+  genPlace(n, live, C, st, later) {
+    const { T } = this;
+    const { x, e, k, a } = n;
+    const [p, end] = x;
+    const busy = copies(e);
+    this.prune(st, union(later, fv(e)));
+    if (busy) this.spill(st, later);
+    let mark = p;
+    let arena = null;
+    if (this.nested && hasList(e.t.el) && !C.append) {
+      [arena] = fresh(INT).x;
+      T.pushArena(this, arena, st);
+      this.arenas.add(arena.id);
+    }
+    if (this.narrow && e.t.el.k !== "char") {
+      [mark] = fresh(INT).x;
+      T.pushTop(this, mark, st);
+      T.alignTop(this);
+    }
+    if (busy) T.pushTop(this, p, st);
+    const marks = [mark.id, ...(arena ? [arena.id] : [])];
+    const base = st.clone();
+    this.prune(base, union(later, [p.id, ...marks]));
+    if (busy) this.forget(base);
+    else {
+      const r = this.alloc("g", union(this.keep(base, later), this.keep(st, fv(e))), { hint: this.hint(p, k, C) });
+      T.readTop(this, r);
+      base.loc.set(p.id, { p, r, s: null });
+      st.loc.set(p.id, { p, r, s: null });
+    }
+    const yes = this.label();
+    this.gen(e, union(later, [p.id, ...marks]), new AppendJoin(this, base, yes, e.t.el), st);
+    this.mark(yes);
+    const from = new Set([mark.id]);
+    if (hasList(e.t.el)) for (const m of [...this.marks(fv(e)), ...(arena ? [arena.id] : [])]) if (this.arenas.has(m)) from.add(m);
+    this.from.set(p.id, from).set(end.id, from);
+    let outer = live;
+    if (arena) {
+      C = new Region(this, C, arena, "arena", outer);
+      outer = union(outer, [arena.id]);
+    }
+    C = new Region(this, C, mark, "top", outer);
+    outer = union(outer, [mark.id]);
+    if (fv(k).has(end.id)) {
+      const r = this.alloc("g", this.keep(base, union(later, [p.id, ...marks])), { hint: this.hint(end, k, C) });
+      T.readTop(this, r);
+      base.loc.set(end.id, { p: end, r, s: null });
+    }
+    if (a) T.branch(this, T.cmpTop(this, p, base), this.edge(a, outer, C, this.after(base, union(later, marks))), true);
+    this.follow(k, outer, C, base);
+  }
+
+  /** 要素を前から端に置く。撒いた物は、その場で端に作らせる。最後の撒きは末尾のまま。 */
+  genBuild(n, live, C, st) {
+    const { T } = this;
+    const w = sizeOf(n.el);
+    let off = 0;
+    const rest = (i) => {
+      const s = new Set(live);
+      for (const it of n.items.slice(i)) it.e ? fv(it.e).forEach((id) => s.add(id)) : it.p.forEach((at) => at.a === "v" && s.add(at.p.id));
+      return s;
+    };
+    for (let i = 0; i < n.items.length; i++) {
+      const it = n.items[i];
+      const need = rest(i + 1);
+      if (!it.e) {
+        layout(n.el).forEach((cell, j) => T.storeTop(this, it.p[j], cell, off + cell.off, st, union(need, fv({ n: "val", d: { p: it.p } }))));
+        off += w;
+        this.prune(st, need);
+        continue;
+      }
+      if (off) T.bumpTop(this, off);
+      off = 0;
+      if (i === n.items.length - 1) return this.gen(it.e, live, C, st);
+      const busy = copies(it.e);
+      this.prune(st, union(need, fv(it.e)));
+      if (busy) this.spill(st, need);
+      const base = st.clone();
+      this.prune(base, need);
+      if (busy) this.forget(base);
+      const next = this.label();
+      this.gen(it.e, need, new AppendJoin(this, base, next, n.el), st);
+      this.mark(next);
+      st = base;
+    }
+    if (off) T.bumpTop(this, off);
+    return C.done(st);
+  }
+  /** 値を端に置く（器なら要素を写す、点なら1つの要素）。 */
+  append(d, el, live, st) {
+    const { T } = this;
+    if (d.t.k === "list") {
+      if (!sameType(d.t.el, el)) throw new NotYet(`${showType(d.t)} を ${showType(el)} の器へ撒く形`, this.spec.line);
+      const [p, e] = d.p;
+      if (brief(d)) return T.appendText(this, this.P.data, p, e, st, live);
+      this.spill(st, live);
+      T.moves(this, [{ c: "g", dst: T.args.g[0], src: this.op(p, st) }, { c: "g", dst: T.args.g[1], src: this.op(e, st) }]);
+      T.call(this, "sign_append");
+      this.prune(st, live);
+      return this.forget(st);
+    }
+    if (d.t.k === "tup" && !sameType(d.t, el)) {
+      let i = 0;
+      const all = union(live, fv({ n: "val", d }));
+      for (const t of d.t.ts) this.append({ t, p: d.p.slice(i, (i += words(t).length)) }, el, all, st);
+      return undefined;
+    }
+    if (!sameType(d.t, el)) throw new NotYet(`${showType(d.t)} を ${showType(el)} の器へ置く形`, this.spec.line);
+    layout(el).forEach((cell, j) => T.storeTop(this, d.p[j], cell, cell.off, st, union(live, fv({ n: "val", d }))));
+    return T.bumpTop(this, sizeOf(el));
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 答えの行き先
+// ---------------------------------------------------------------------------
+
+/** 関数の答え。 */
+class Return {
+  constructor(g, spec) {
+    this.g = g;
+    this.spec = spec;
+    this.append = !!spec.append;
+    this.el = spec.append ? spec.ret.el : null;
+    this.stubs = new Map();
+  }
+  place(n, i) {
+    if (this.append || n.t.k === "one") return null;
+    const c = n.d.p.map((at) => this.g.classOf(at));
+    let k = 0;
+    for (let j = 0; j < i; j++) if (c[j] === c[i]) k++;
+    return this.g.T.rets[c[i]][k] || null;
+  }
+  value(n, live, st) {
+    const { g, spec } = this;
+    if (this.append) {
+      g.append(n.d, spec.ret.el, new Set(), st);
+      return this.done(st);
+    }
+    const regs = g.retRegs(n.d.p.map((at) => g.classOf(at)));
+    g.T.moves(g, n.d.p.map((at, i) => ({ c: g.classOf(at), dst: regs[i], src: g.op(at, st) })));
+    g.T.release(g, st.frame);
+    if (spec.flag) g.T.present(g);
+    return g.T.ret(g);
+  }
+  done(st) {
+    this.g.T.release(this.g, st.frame);
+    this.g.T.ret(this.g);
+  }
+  absent(st) {
+    const { g, spec } = this;
+    if (!this.stubs.has(st.frame)) {
+      const n = st.frame;
+      this.stubs.set(n, g.later(() => {
+        g.T.release(g, n);
+        if (!this.append && spec.ret.k === "list") g.T.empty(g);
+        else if (spec.flag) g.T.absent(g);
+        g.T.ret(g);
+      }));
+    }
+    return this.stubs.get(st.frame);
+  }
+  call(n, live, st) {
+    const { g, spec } = this;
+    if (n.t.k !== "never" && !g.sameReturn(n.spec, spec)) return g.bound(n, live, this, st);
+    g.passArgs(n, st);
+    g.T.release(g, st.frame);
+    return g.T.jump(g, n.spec === spec ? g.head : g.name(n.spec));
+  }
+}
+
+/** 式の答えを席に置いて、続きへ合流する。 */
+class Join {
+  constructor(g, base, regs, x, yes, no) {
+    // 合流の所の段の数。base は続きの節が書き換えていくので、いまの数を取っておく。
+    Object.assign(this, { g, frame: base.frame, regs, x, yes, no, append: false, stubs: new Map() });
+  }
+  place(n, i) {
+    return this.regs[i] || null;
+  }
+  value(n, live, st) {
+    const { g } = this;
+    if (n.me) {
+      const cc = g.T.cmp(g, { op: "=", args: n.d.p, c: "p" }, union(live, fv(n)), st);
+      g.T.branch(g, cc, this.absent(st), true);
+    }
+    if (n.d.p.length !== this.regs.length) throw new Error("内部の誤り：合流の語の数が合わない");
+    g.T.moves(g, n.d.p.map((at, i) => ({ c: g.classOf(at), dst: this.regs[i], src: g.op(at, st) })));
+    g.T.release(g, st.frame - this.frame);
+    g.T.jump(g, this.yes);
+  }
+  absent(st) {
+    const { g } = this;
+    const n = st.frame - this.frame;
+    if (!n) return this.no;
+    if (!this.stubs.has(n)) {
+      this.stubs.set(n, g.later(() => {
+        g.T.release(g, n);
+        g.T.jump(g, this.no);
+      }));
+    }
+    return this.stubs.get(n);
+  }
+  call(n, live, st) {
+    return this.g.bound(n, live, this, st);
+  }
+}
+
+/** 端に置いて、続きへ。無い物は何も置かないだけ。 */
+class AppendJoin {
+  constructor(g, base, next, el) {
+    Object.assign(this, { g, frame: base.frame, next, el, append: true, stubs: new Map() });
+  }
+  place() {
+    return null;
+  }
+  value(n, live, st) {
+    this.g.append(n.d, this.el, live, st);
+    this.done(st);
+  }
+  done(st) {
+    this.g.T.release(this.g, st.frame - this.frame);
+    this.g.T.jump(this.g, this.next);
+  }
+  absent(st) {
+    const { g } = this;
+    const n = st.frame - this.frame;
+    if (!n) return this.next;
+    if (!this.stubs.has(n)) this.stubs.set(n, g.later(() => this.done({ frame: st.frame })));
+    return this.stubs.get(n);
+  }
+  call(n, live, st) {
+    const { g } = this;
+    if (n.t.k === "never") return g.bound(n, live, this, st);
+    if (!n.spec.append || !sameType(n.t.el, this.el)) return g.bound(n, live, this, st);
+    g.prune(st, union(live, fv(n)));
+    g.spill(st, live);
+    g.passArgs(n, st);
+    g.T.call(g, g.name(n.spec));
+    g.prune(st, live);
+    g.forget(st);
+    return this.done(st);
+  }
+}
+
+/**
+ * 器を使う計算の囲い。中で器を作る前の端（目印 mark）を覚えていて、中の答えを外（C）へ渡す所で、端をそこへ戻す。
+ * 続きが器をもう見なくなれば、答えを待たずに閉じる（Generator.follow）。kind が arena の物は、要素の器の積み場の端を戻す。
+ * pinned は、回るたびに新しい器を渡す末尾のループの囲い（関数の頭から終わりまで。movingVessel）。
+ */
+class Region {
+  constructor(g, C, mark, kind, live, pinned = false) {
+    Object.assign(this, { g, C, mark, kind, live, pinned, region: true, append: C.append, el: C.el, stubs: new Map() });
+  }
+  place(n, i) {
+    return this.C.place(n, i);
+  }
+  /** 答えが指さない囲いのうち、一番外の物。 */
+  outermost(ids) {
+    const seen = this.g.marks(ids);
+    const open = { top: null, arena: null };
+    const stuck = { top: false, arena: false };
+    for (let C = this; C.region; C = C.C) {
+      stuck[C.kind] ||= seen.has(C.mark.id);
+      if (!stuck[C.kind]) open[C.kind] = C;
+    }
+    return { open, all: !stuck.top && !stuck.arena };
+  }
+  get outside() {
+    let C = this;
+    while (C.region) C = C.C;
+    return C;
+  }
+  value(n, live, st) {
+    const { g } = this;
+    if (this.append) {
+      const o = this.open(live, st);
+      return o.C.value(n, o.live, st);
+    }
+    g.close(this.outermost(fv(n)).open, st);
+    this.outside.value(n, live, st);
+  }
+  /** 器の答えを、中の器の上に作り始める。作り終わったら、一番外の目印まで詰める。 */
+  open(live, st) {
+    const { g } = this;
+    const { open } = this.outermost(new Set());
+    const [start] = fresh(INT).x;
+    g.spill(st, new Set([open.top.mark.id]));
+    g.T.pushTop(g, start, st);
+    const inner = union(live, [open.top.mark.id, start.id]);
+    return { C: new Settle(g, this.outside, open.top.mark, start), live: inner };
+  }
+  absent(st) {
+    const { g } = this;
+    const { open } = this.outermost(new Set());
+    const key = JSON.stringify([st.frame, ...["top", "arena"].map((k) => open[k] && g.op(V(open[k].mark), st))]);
+    const { stubs } = this.outside;
+    if (!stubs.has(key)) {
+      const s = st.clone();
+      stubs.set(key, g.later(() => {
+        g.close(open, s);
+        g.T.jump(g, this.outside.absent(s));
+      }));
+    }
+    return stubs.get(key);
+  }
+  call(n, live, st) {
+    const { g } = this;
+    if (this.append) {
+      const o = this.open(live, st);
+      return o.C.call(n, o.live, st);
+    }
+    const { open, all } = this.outermost(fv(n));
+    if (n.spec === g.spec && g.spec.moving !== null && this.outside instanceof Return) return this.again(n, st);
+    // 中で作った器を渡すなら、呼んだ後まで器は要る（末尾にしない）。
+    if (!all) return g.bound(n, live, this, st);
+    g.close(open, st);
+    return this.outside.call(n, live, st);
+  }
+  // 末尾のループの次の回：新しい器を、ループの目印の所へ詰めてから、頭へ跳ぶ。
+  again(n, st) {
+    const { g } = this;
+    const { T } = g;
+    const i = g.spec.moving;
+    let loop = this;
+    let inner = null;
+    let arena = null;
+    for (; !loop.pinned; loop = loop.C) loop.kind === "top" ? (inner = loop) : (arena = loop);
+    const [p, e] = [n.args[i], n.args[i + 1]];
+    const seen = g.marks(fv(n));
+    if (arena && !seen.has(arena.mark.id)) T.writeArena(g, arena.mark, st);
+    const made = [...seen].some((m) => m !== loop.mark.id && !g.arenas.has(m));
+    const regs = g.argRegs(n.args.map((at) => g.classOf(at)), g.spec);
+    if (made) {
+      const rest = n.args.filter((_, j) => j !== i && j !== i + 1);
+      g.spill(st, union(fv({ n: "val", d: { p: rest } }), [loop.mark.id]));
+      T.moves(g, [loop.mark, p, e].map((at, j) => ({ c: "g", dst: T.args.g[j], src: g.op(j ? at : V(at), st) })));
+      T.call(g, "sign_move");
+      g.forget(st);
+      T.moves(g, n.args.map((at, j) => ({ c: g.classOf(at), dst: regs[j], src: j === i ? g.op(V(loop.mark), st) : j === i + 1 ? { k: "r", r: T.top } : g.op(at, st) })));
+    } else {
+      if (inner) T.writeTop(g, g.op(V(inner.mark), st));
+      T.moves(g, n.args.map((at, j) => ({ c: g.classOf(at), dst: regs[j], src: g.op(at, st) })));
+    }
+    T.release(g, st.frame - 1);
+    T.jump(g, g.head);
+  }
+}
+
+/** 囲いの中で作った器の答えを、[start, 端) から目印の所へ詰めて、外へ渡す。 */
+class Settle {
+  constructor(g, C, mark, start) {
+    Object.assign(this, { g, C, mark, start, append: true, el: C.el, stubs: new Map() });
+  }
+  place() {
+    return null;
+  }
+  value(n, live, st) {
+    this.g.append(n.d, this.el, live, st);
+    this.done(st);
+  }
+  done(st) {
+    const { g } = this;
+    const { T } = g;
+    const live = new Set([...st.loc.keys()].filter((id) => id !== this.mark.id && id !== this.start.id));
+    g.spill(st, live);
+    T.moves(g, [this.mark, this.start].map((p, i) => ({ c: "g", dst: T.args.g[i], src: g.op(V(p), st) })));
+    T.call(g, "sign_settle");
+    g.forget(st);
+    this.C.done(st);
+  }
+  absent(st) {
+    const s = st.clone();
+    return this.g.later(() => this.done(s));
+  }
+  call(n, live, st) {
+    const { g } = this;
+    if (n.t.k === "never" || !n.spec.append || !sameType(n.t.el, this.el)) return g.bound(n, live, this, st);
+    g.prune(st, union(live, fv(n)));
+    g.spill(st, live);
+    g.passArgs(n, st);
+    g.T.call(g, g.name(n.spec));
+    g.prune(st, live);
+    g.forget(st);
+    return this.done(st);
+  }
+}
