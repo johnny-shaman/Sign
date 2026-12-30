@@ -872,9 +872,12 @@ nativeTest("self-hosting pins: mini equality over sequences compares the slot, n
   // them unequal. != / !== ride the same machinery, so
   // over sequence values mini answers the surviving side
   // where the TS stages' deep equality answers !_.
-  // Pinned as the mini slice's reach, the same reach its
-  // = already had; identity against oneself agrees on
-  // every stage.
+  // Pinned as the mini slice's reach
+  // (eq-scalar-seat-selfhost-parity, named open): the
+  // TS stages now answer !_ for = / != over vessels
+  // (the scalar seat) and deep for !==, mini still
+  // reads the slot; v != v agrees !_ on every stage,
+  // for different reasons.
   const pair = (program: string) => {
     const inst = new WebAssembly.Instance(
       new WebAssembly.Module(runSignCompiler(program)),

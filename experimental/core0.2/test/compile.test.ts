@@ -1783,12 +1783,16 @@ test("compiler literals: 0u is a char constant, 0r / 0b are UInt word constants"
   assert.equal(val(exports["w"]!()), 0n);
 });
 
-test("compiler: the question = over composites is outside the slice, by name; the char mix agrees (2026-12-06)", () => {
-  // The value stage answers the question `=` over
-  // composites by identity now; the compiled slice
-  // has never carried a composite as a comparison
+test("compiler: the question = over composites is outside the slice, by name; the char mix agrees (eq-scalar-seat)", () => {
+  // The value stage answers `=` over composites with
+  // `!_` (the scalar seat); the compiled slice has
+  // never carried a composite as a comparison
   // operand, so those definitions are skipped with
-  // their standing reasons rather than miscompiled.
+  // their standing reasons rather than miscompiled —
+  // a named refusal, never a silent identity answer.
+  // An either/unknown operand that stands as a record
+  // at run time answers `!_` in the slice itself
+  // (the either-operands test below).
   const seq = compileProgram("a : [1 2]\nsame : a = a");
   assert.deepEqual(seq.compiled, ["a"]);
   assert.deepEqual(seq.skipped.map((s) => [s.name, s.reason]), [["same", "a sequence as an operand (a later piece)"]]);
@@ -1808,9 +1812,9 @@ test("compiler: the question = over composites is outside the slice, by name; th
   assert.equal(val(exports["e"]!()), undefined);
 });
 
-test("compiler: != over composites is outside the slice, by name; the char mix agrees (2026-12-06)", () => {
-  // The value stage answers `!=` over composites by
-  // the identity reading negated now; the compiled
+test("compiler: != over composites is outside the slice, by name; the char mix agrees (eq-scalar-seat)", () => {
+  // The value stage answers `!=` over composites with
+  // `!_` (the scalar seat, negated); the compiled
   // slice has never carried a composite as a
   // comparison operand, so those definitions are
   // skipped with their standing reasons rather than
@@ -3092,6 +3096,9 @@ test("compiler either operands: arithmetic and comparison read the word, a seque
     "cmpRec : (headW rec) > 5",
     "cmpSca : (headW sca) > 5",
     "neqRec : (headW rec) != 1024",
+    "eqRec : (headW rec) = 1024",
+    "eqSca : (headW sca) = 7",
+    "neqSca : (headW sca) != 8",
     "eqEqRec : (headW rec) == 1024",
     "negRec : -(headW rec)",
     "negSca : -(headW sca)",
@@ -3114,7 +3121,13 @@ test("compiler either operands: arithmetic and comparison read the word, a seque
   assert.equal(get("arithVoid")[1], 1);
   assert.equal(val(get("cmpRec")), undefined);
   assert.equal(val(get("cmpSca")), 7n);
-  assert.equal(get("neqRec")[1], 1);
+  // A record beside a scalar is outside !='s scalar
+  // seat (eq-scalar-seat): !_ , as the value stage
+  // answers — not the identity-negated witness.
+  assert.equal(get("neqRec")[1], 0);
+  assert.equal(get("eqRec")[1], 0);
+  assert.equal(val(get("eqSca")), 7n);
+  assert.equal(val(get("neqSca")), 7n);
   assert.equal(val(get("eqEqRec")), undefined);
   assert.equal(val(get("negRec")), undefined);
   assert.equal(val(get("negSca")), -7n);

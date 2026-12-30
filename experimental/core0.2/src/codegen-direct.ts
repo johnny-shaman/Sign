@@ -9045,35 +9045,16 @@ arith_cell:
 	movq $1, %r11
 	jmp .Larith_done
 .Larith_identity:
-	# = over composites is identity; Str by text. A view
-	# of a Str reads as the Str's text; a view of a list
-	# keeps pointer identity against views only.
-	cmpq $4, %rsi
-	je .Larith_ident_str_a
-	cmpq $11, %rsi
-	jne .Larith_ident2
-	cmpq $4, 24(%rdx)
-	jne .Larith_ident2
-.Larith_ident_str_a:
-	cmpq $4, %rcx
-	je .Larith_ident_str
-	cmpq $11, %rcx
+	# The scalar seat of = (eq-scalar-seat): a present
+	# non-scalar side (Str, list, struct, range, view)
+	# answers 0 here, so the witness is !_ -- never
+	# identity, never Str by text. What stands inside
+	# the seat on this path is a place (tag 10) beside
+	# a place, by address; a lifted function's address
+	# (tag 9) took the fn path above.
+	cmpq $10, %rsi
 	jne .Larith_zero
-	cmpq $4, 24(%r13)
-	jne .Larith_zero
-.Larith_ident_str:
-	movq %rsi, %r10
-	movq %rcx, %r11
-	movq %rdx, %rdi
-	movq %r13, %rsi
-	movq %r10, %rdx
-	movq %r11, %rcx
-	call str_cmp
-	testq %rax, %rax
-	jz .Larith_one
-	jmp .Larith_zero
-.Larith_ident2:
-	cmpq %rcx, %rsi
+	cmpq $10, %rcx
 	jne .Larith_zero
 	cmpq %r13, %rdx
 	je .Larith_one
@@ -11871,6 +11852,56 @@ pfcmp_cell:
 	je .Lpfcmp_witness_l
 	cmpq $7, 40(%rsp)
 	je .Lpfcmp_neq_deep
+	# The scalar seat of != (eq-scalar-seat): a present
+	# non-scalar side (list 2, Str 4, struct 6, range 7,
+	# fn 8, view 11) answers !_ -- the arith kernel's 0
+	# must not read as "unequal, witness stands". The
+	# place-number mix (tag 10 beside 1/3/5) answers the
+	# carried !_ likewise. The surviving-side law above
+	# already answered a !_ side.
+	cmpq $2, 16(%rsp)
+	je .Lpfcmp_void
+	cmpq $4, 16(%rsp)
+	je .Lpfcmp_void
+	cmpq $6, 16(%rsp)
+	je .Lpfcmp_void
+	cmpq $7, 16(%rsp)
+	je .Lpfcmp_void
+	cmpq $8, 16(%rsp)
+	je .Lpfcmp_void
+	cmpq $11, 16(%rsp)
+	je .Lpfcmp_void
+	cmpq $2, 32(%rsp)
+	je .Lpfcmp_void
+	cmpq $4, 32(%rsp)
+	je .Lpfcmp_void
+	cmpq $6, 32(%rsp)
+	je .Lpfcmp_void
+	cmpq $7, 32(%rsp)
+	je .Lpfcmp_void
+	cmpq $8, 32(%rsp)
+	je .Lpfcmp_void
+	cmpq $11, 32(%rsp)
+	je .Lpfcmp_void
+	cmpq $10, 16(%rsp)
+	je .Lpfcmp_neq_place_l
+	cmpq $10, 32(%rsp)
+	jne .Lpfcmp_neq_seat_ok
+	cmpq $1, 16(%rsp)
+	je .Lpfcmp_void
+	cmpq $3, 16(%rsp)
+	je .Lpfcmp_void
+	cmpq $5, 16(%rsp)
+	je .Lpfcmp_void
+	jmp .Lpfcmp_neq_seat_ok
+.Lpfcmp_neq_place_l:
+	cmpq $1, 32(%rsp)
+	je .Lpfcmp_void
+	cmpq $3, 32(%rsp)
+	je .Lpfcmp_void
+	cmpq $5, 32(%rsp)
+	je .Lpfcmp_void
+.Lpfcmp_neq_seat_ok:
 	movl 0(%rsp), %eax
 	andq $4, %rax
 	jz .Lpfcmp_neq_eq
@@ -14942,31 +14973,14 @@ export function emitAarch64(
     "\tmov x15, #1",
     "\tb .Larith_a_done",
     ".Larith_a_identity:",
-    "\tcmp x12, #4",
-    "\tb.eq .Larith_a_ident_str_a",
-    "\tcmp x12, #11",
-    "\tb.ne .Larith_a_ident2",
-    "\tldr x16, [x11, #24]",
-    "\tcmp x16, #4",
-    "\tb.ne .Larith_a_ident2",
-    ".Larith_a_ident_str_a:",
-    "\tcmp x10, #4",
-    "\tb.eq .Larith_a_ident_str",
-    "\tcmp x10, #11",
+    "// The scalar seat of = (eq-scalar-seat): a present",
+    "// non-scalar side answers 0, so the witness is !_;",
+    "// a place (tag 10) beside a place compares by",
+    "// address. A lifted function's address (tag 9)",
+    "// took the fn path above.",
+    "\tcmp x12, #10",
     "\tb.ne .Larith_a_zero",
-    "\tldr x16, [x9, #24]",
-    "\tcmp x16, #4",
-    "\tb.ne .Larith_a_zero",
-    ".Larith_a_ident_str:",
-    "\tmov x0, x11",
-    "\tmov x1, x9",
-    "\tmov x2, x12",
-    "\tmov x3, x10",
-    "\tbl str_cmp",
-    "\tcbz x0, .Larith_a_one",
-    "\tb .Larith_a_zero",
-    ".Larith_a_ident2:",
-    "\tcmp x12, x10",
+    "\tcmp x10, #10",
     "\tb.ne .Larith_a_zero",
     "\tcmp x11, x9",
     "\tb.eq .Larith_a_one",
@@ -16583,6 +16597,55 @@ export function emitAarch64(
       "\tldr x9, [sp, #40]",
       "\tcmp x9, #7",
       "\tb.eq .Lpfcmp_a_neq_deep",
+      "// The scalar seat of != (eq-scalar-seat): a present",
+      "// non-scalar side (list 2, Str 4, struct 6, range 7,",
+      "// fn 8, view 11) answers !_; the place-number mix",
+      "// (tag 10 beside 1/3/5) answers the carried !_.",
+      "\tldr x10, [sp, #16]",
+      "\tcmp x10, #2",
+      "\tb.eq .Lpfcmp_a_void",
+      "\tcmp x10, #4",
+      "\tb.eq .Lpfcmp_a_void",
+      "\tcmp x10, #6",
+      "\tb.eq .Lpfcmp_a_void",
+      "\tcmp x10, #7",
+      "\tb.eq .Lpfcmp_a_void",
+      "\tcmp x10, #8",
+      "\tb.eq .Lpfcmp_a_void",
+      "\tcmp x10, #11",
+      "\tb.eq .Lpfcmp_a_void",
+      "\tldr x11, [sp, #32]",
+      "\tcmp x11, #2",
+      "\tb.eq .Lpfcmp_a_void",
+      "\tcmp x11, #4",
+      "\tb.eq .Lpfcmp_a_void",
+      "\tcmp x11, #6",
+      "\tb.eq .Lpfcmp_a_void",
+      "\tcmp x11, #7",
+      "\tb.eq .Lpfcmp_a_void",
+      "\tcmp x11, #8",
+      "\tb.eq .Lpfcmp_a_void",
+      "\tcmp x11, #11",
+      "\tb.eq .Lpfcmp_a_void",
+      "\tcmp x10, #10",
+      "\tb.eq .Lpfcmp_a_neq_place_l",
+      "\tcmp x11, #10",
+      "\tb.ne .Lpfcmp_a_neq_seat_ok",
+      "\tcmp x10, #1",
+      "\tb.eq .Lpfcmp_a_void",
+      "\tcmp x10, #3",
+      "\tb.eq .Lpfcmp_a_void",
+      "\tcmp x10, #5",
+      "\tb.eq .Lpfcmp_a_void",
+      "\tb .Lpfcmp_a_neq_seat_ok",
+      ".Lpfcmp_a_neq_place_l:",
+      "\tcmp x11, #1",
+      "\tb.eq .Lpfcmp_a_void",
+      "\tcmp x11, #3",
+      "\tb.eq .Lpfcmp_a_void",
+      "\tcmp x11, #5",
+      "\tb.eq .Lpfcmp_a_void",
+      ".Lpfcmp_a_neq_seat_ok:",
       "\tldr x9, [sp, #0]",
       "\tand x9, x9, #4",
       "\tcbz x9, .Lpfcmp_a_neq_eq",
@@ -19379,22 +19442,14 @@ deep:
   call void @push(i64 %deqv, i64 1)
   ret void
 identity:
-  %astr = call i1 @is_strlike(i64 %av, i64 %at)
-  %bstr = call i1 @is_strlike(i64 %bv, i64 %bt)
-  %bothstr = and i1 %astr, %bstr
-  br i1 %bothstr, label %strident, label %ident
-strident:
-  %oa = inttoptr i64 %av to ptr
-  %ob = inttoptr i64 %bv to ptr
-  %cmp = call i64 @str_cmp(ptr %oa, ptr %ob, i64 %at, i64 %bt)
-  %streq = icmp eq i64 %cmp, 0
-  %streqv = zext i1 %streq to i64
-  call void @push(i64 %streqv, i64 1)
-  ret void
-ident:
-  %sametag3 = icmp eq i64 %at, %bt
+  ; The scalar seat of = (eq-scalar-seat): a present
+  ; non-scalar side answers 0, so the witness is !_;
+  ; a place (tag 10) beside a place compares by address.
+  %aplace = icmp eq i64 %at, 10
+  %bplace = icmp eq i64 %bt, 10
+  %bothplace = and i1 %aplace, %bplace
   %sameaddr = icmp eq i64 %av, %bv
-  %identb = and i1 %sametag3, %sameaddr
+  %identb = and i1 %bothplace, %sameaddr
   %identv = zext i1 %identb to i64
   call void @push(i64 %identv, i64 1)
   ret void
@@ -21710,6 +21765,51 @@ neqdeep:
   %ndeq = call i1 @deep_eq(ptr %lp, ptr %rp)
   br i1 %ndeq, label %void, label %witnessl2
 neqeqcheck:
+  ; The scalar seat of != (eq-scalar-seat): a present
+  ; non-scalar side (list 2, Str 4, struct 6, range 7,
+  ; fn 8, view 11) answers !_; the place-number mix
+  ; (tag 10 beside 1/3/5) answers the carried !_.
+  %lns2 = icmp eq i64 %lt3, 2
+  %lns4 = icmp eq i64 %lt3, 4
+  %lns6 = icmp eq i64 %lt3, 6
+  %lns7 = icmp eq i64 %lt3, 7
+  %lns8 = icmp eq i64 %lt3, 8
+  %lns11 = icmp eq i64 %lt3, 11
+  %lns01 = or i1 %lns2, %lns4
+  %lns02 = or i1 %lns01, %lns6
+  %lns03 = or i1 %lns02, %lns7
+  %lns04 = or i1 %lns03, %lns8
+  %lns = or i1 %lns04, %lns11
+  %rns2 = icmp eq i64 %rt3, 2
+  %rns4 = icmp eq i64 %rt3, 4
+  %rns6 = icmp eq i64 %rt3, 6
+  %rns7 = icmp eq i64 %rt3, 7
+  %rns8 = icmp eq i64 %rt3, 8
+  %rns11 = icmp eq i64 %rt3, 11
+  %rns01 = or i1 %rns2, %rns4
+  %rns02 = or i1 %rns01, %rns6
+  %rns03 = or i1 %rns02, %rns7
+  %rns04 = or i1 %rns03, %rns8
+  %rns = or i1 %rns04, %rns11
+  %anyns = or i1 %lns, %rns
+  %lplace = icmp eq i64 %lt3, 10
+  %rplace = icmp eq i64 %rt3, 10
+  %lnum1 = icmp eq i64 %lt3, 1
+  %lnum3 = icmp eq i64 %lt3, 3
+  %lnum5 = icmp eq i64 %lt3, 5
+  %lnum01 = or i1 %lnum1, %lnum3
+  %lnum = or i1 %lnum01, %lnum5
+  %rnum1 = icmp eq i64 %rt3, 1
+  %rnum3 = icmp eq i64 %rt3, 3
+  %rnum5 = icmp eq i64 %rt3, 5
+  %rnum01 = or i1 %rnum1, %rnum3
+  %rnum = or i1 %rnum01, %rnum5
+  %mixl = and i1 %lplace, %rnum
+  %mixr = and i1 %rplace, %lnum
+  %mix = or i1 %mixl, %mixr
+  %seatvoid = or i1 %anyns, %mix
+  br i1 %seatvoid, label %void, label %neqseat
+neqseat:
   br i1 %pointfree, label %neqpfint, label %neqeq
 neqpfint:
   %lint2 = icmp eq i64 %lt3, 1

@@ -557,8 +557,22 @@ function orderOf(a: Value, b: Value): number | undefined {
   return undefined; // e.g. Char beside Int: no order reading
 }
 
-/** `=` : by value within a family, identity over composites. */
+/** The scalar seat of `=` / `!=` (eq-scalar-seat, #313
+ *  Q1; evaluate.ts isScalarSeat): the number family, a
+ *  Char, and an Address. A present string, sequence,
+ *  structure, range or function stands outside it. */
+function isScalarSeat(v: Value): boolean {
+  return typeof v === "number" || isFloat(v) || isChar(v) ||
+    isAddr(v) || isPlace(v);
+}
+
+/** `=` inside its scalar seat: by value within a family,
+ *  an address by its key. Outside the seat `=` does not
+ *  hold (the kernel answers 0, the witness `!_`), and
+ *  `!=` answers `!_` there too (pfCompare) — never the
+ *  identity reading. */
 function equalByValue(a: Value, b: Value): boolean {
+  if (!isScalarSeat(a) || !isScalarSeat(b)) return false;
   // A lifted function's identity is its address (R62): the
   // same code with the same bound cells is the same one.
   if (isAddr(a) && isAddr(b)) {
@@ -567,14 +581,13 @@ function equalByValue(a: Value, b: Value): boolean {
   }
   if (isPlace(a) && isPlace(b)) return a.at === b.at;
   if (isChar(a) && isChar(b)) return a.code === b.code;
-  if (isStr(a) && isStr(b)) return a.text === b.text;
   if (isFloat(a) || isFloat(b)) {
     const na = numOf(a); const nb = numOf(b);
     return na !== undefined && nb !== undefined && na === nb;
   }
   const na = numOf(a); const nb = numOf(b);
   if (na !== undefined && nb !== undefined) return na === nb;
-  return a === b; // same one: the identical vessel object
+  return false;
 }
 
 /** `==` : the entity's data being the same, nothing else.
@@ -1123,7 +1136,9 @@ export function runForth(prog: ForthProgram, io: Io): Value {
     }
     // Comparison fold (R31): min/max answer the extreme
     // itself; =/== answer the common value (deep) or !_.
-    // A !_ term drops out.
+    // A !_ term drops out. The fold's seat is its own
+    // (eq-scalar-seat-fold, named open): the infix scalar
+    // seat does not reach it here.
     let acc: Value | undefined;
     for (const item of items) {
       if (item === "void") continue;
@@ -1155,6 +1170,14 @@ export function runForth(prog: ForthProgram, io: Io): Value {
           : l === "void" ? r : l;
       }
       if (op === "!==") return deepEqual(l, r) ? "void" : l;
+      // The scalar seat (eq-scalar-seat): a present
+      // non-scalar side answers !_ for !=, as for =; the
+      // place-number mix answers the carried !_.
+      if (!isScalarSeat(l) || !isScalarSeat(r)) return "void";
+      if (isPlace(l) !== isPlace(r)) {
+        const other = isPlace(l) ? r : l;
+        if (typeof other === "number" || isChar(other) || isFloat(other)) return "void";
+      }
       if (pointfree && (typeof l !== "number" || typeof r !== "number")) {
         return "void"; // evaluate refuses by name
       }

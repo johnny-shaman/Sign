@@ -292,16 +292,24 @@ test("llvm list walk: rest is a view, sum 1..40000 stands", () => {
     ["view-eq",
       "e: [x ~xs]? ((xs == [2 3]) & 1) | 0\nmain: e [1 2 3]",
       "1\n"],
-    ["view-identity-self",
-      "e: [x ~xs]? ((xs = xs) & 1) | 0\nmain: e [1 2 3]", "1\n"],
+    ["view-eq-self-seat",
+      // eq-scalar-seat: a view beside itself is still
+      // outside ='s scalar seat — !_ , the 0 arm.
+      "e: [x ~xs]? ((xs = xs) & 1) | 0\nmain: e [1 2 3]", "0\n"],
+    ["view-deq-self",
+      "e: [x ~xs]? ((xs == xs) & 1) | 0\nmain: e [1 2 3]", "1\n"],
     ["two-rests",
       "t: [x ~xs]? xs\n" +
       "main: (((t [1 2]) = (t [1 2])) & 1) | 0", "0\n"],
     ["singleton-rest", "g: [x ~xs]? xs ' 0\nmain: g [10 33]",
       "33\n"],
     ["str-view", "s: [x ~xs]? xs\nmain: s `abc`", "bc\n"],
-    ["str-view-eq",
+    ["str-view-eq-seat",
+      // eq-scalar-seat: a string is outside ='s seat.
       "s: [x ~xs]? xs\nmain: (((s `abc`) = `bc`) & 1) | 0",
+      "0\n"],
+    ["str-view-deq",
+      "s: [x ~xs]? xs\nmain: (((s `abc`) == `bc`) & 1) | 0",
       "1\n"],
     ["str-view-order",
       "s: [x ~xs]? xs\nmain: (((s `abc`) < `bd`) & 1) | 0",

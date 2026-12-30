@@ -8007,11 +8007,11 @@ function emitInfix(e: FnEmit, tree: Extract<Tree, { type: "infix" }>): void {
     spill(e, b);
     const r = freshTemp(e);
     // Either/unknown operands are read as the words
-    // they are: a record has no order and is no
-    // scalar's identity or data equal, and it is
-    // unequal (identity) to every scalar — where
-    // the bare word comparison would read its
-    // address as a number that might coincide.
+    // they are: a record has no order, is no scalar's
+    // data equal, and stands outside the scalar seat
+    // of `=` / `!=` (eq-scalar-seat) — where the bare
+    // word comparison would read its address as a
+    // number that might coincide.
     const seqA = emitEitherSeq(e, left, lc, a);
     const seqB = emitEitherSeq(e, right, rc, b);
     // A UInt on either side compares unsigned (its word
@@ -8025,22 +8025,41 @@ function emitInfix(e: FnEmit, tree: Extract<Tree, { type: "infix" }>): void {
       // The surviving-side law, not the left-witness form.
       emitNeqPair(e, r, a, b, cmpMap.get(op) as number);
       if (seqA !== undefined || seqB !== undefined) {
-        // A record beside a scalar is unequal to it
-        // even where the scalar equals its address.
-        // (Both records under !== are refused at the
-        // check; under != the address comparison is
-        // the identity reading itself.)
         e.out.push(0x21, ...uleb(r.f), 0x21, ...uleb(r.v)); // spill the pair back
-        e.out.push(
-          0x20, ...uleb(r.f),
-          0x20, ...uleb(a.f), 0x20, ...uleb(b.f), 0x71,
-        );
-        if (seqA !== undefined && seqB !== undefined) {
-          e.out.push(0x20, ...uleb(seqA), 0x20, ...uleb(seqB), 0x73, 0x71);
+        if (op === "!=") {
+          // The scalar seat (eq-scalar-seat): a record
+          // standing present on either side answers !_
+          // for !=, beside a scalar or a record alike.
+          // The surviving-side law stands above the
+          // seat: beside !_ the record itself answers,
+          // so the flag clears only where both sides
+          // are present and a record stands.
+          e.out.push(
+            0x20, ...uleb(r.f),
+            0x20, ...uleb(a.f), 0x20, ...uleb(b.f), 0x71,
+          );
+          if (seqA !== undefined && seqB !== undefined) {
+            e.out.push(0x20, ...uleb(seqA), 0x20, ...uleb(seqB), 0x72, 0x71);
+          } else {
+            e.out.push(0x20, ...uleb((seqA ?? seqB) as number), 0x71);
+          }
+          e.out.push(0x45, 0x71, 0x21, ...uleb(r.f)); // and-not, into the flag
         } else {
-          e.out.push(0x20, ...uleb((seqA ?? seqB) as number), 0x71);
+          // !== : a record beside a scalar is deep-unequal
+          // to it even where the scalar equals its
+          // address. (Both records under !== are refused
+          // at the check.)
+          e.out.push(
+            0x20, ...uleb(r.f),
+            0x20, ...uleb(a.f), 0x20, ...uleb(b.f), 0x71,
+          );
+          if (seqA !== undefined && seqB !== undefined) {
+            e.out.push(0x20, ...uleb(seqA), 0x20, ...uleb(seqB), 0x73, 0x71);
+          } else {
+            e.out.push(0x20, ...uleb((seqA ?? seqB) as number), 0x71);
+          }
+          e.out.push(0x72, 0x21, ...uleb(r.f)); // or, into the flag
         }
-        e.out.push(0x72, 0x21, ...uleb(r.f)); // or, into the flag
         load(e, r);
       }
       return;
@@ -8053,13 +8072,12 @@ function emitInfix(e: FnEmit, tree: Extract<Tree, { type: "infix" }>): void {
     e.out.push(0x20, ...uleb(a.f), 0x20, ...uleb(b.f), 0x71);
     e.out.push(0x20, ...uleb(a.v), 0x20, ...uleb(b.v), cmpMap.get(op) as number, 0x71);
     if (op === "=") {
-      // Identity: a record beside a scalar is never
-      // the same; two records are the same exactly
-      // at one address, as the word comparison says.
-      if (seqA !== undefined && seqB !== undefined) {
-        e.out.push(0x20, ...uleb(seqA), 0x20, ...uleb(seqB), 0x46, 0x71);
-      } else if (seqA !== undefined || seqB !== undefined) {
-        e.out.push(0x20, ...uleb((seqA ?? seqB) as number), 0x45, 0x71);
+      // The scalar seat (eq-scalar-seat): a record
+      // standing on either side answers !_, at one
+      // address or two — the word comparison alone
+      // would read two records at one address as equal.
+      for (const s of [seqA, seqB]) {
+        if (s !== undefined) e.out.push(0x20, ...uleb(s), 0x45, 0x71);
       }
     } else {
       // Order and data equality (== with a proved

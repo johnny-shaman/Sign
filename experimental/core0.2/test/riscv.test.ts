@@ -1484,8 +1484,9 @@ test("riscv pins: a 0u char literal is outside the slice, like \\a; bit ops over
 });
 
 test("riscv pins: the question = over composites and the char mix are outside the slice, by name (2026-12-06)", () => {
-  // The value stage answers the question `=` over
-  // composites by identity now; this stage's slice
+  // The value stage answers `=` over composites with
+  // `!_` (the scalar seat, eq-scalar-seat); this
+  // stage's slice
   // has never carried a composite as a comparison
   // operand (nor char literals at all), so the
   // definitions are skipped with their standing
@@ -1499,8 +1500,8 @@ test("riscv pins: the question = over composites and the char mix are outside th
 });
 
 test("riscv pins: != over composites and the char mix are outside the slice, by name (2026-12-06)", () => {
-  // The value stage answers `!=` over composites by
-  // the identity reading negated now; this stage's
+  // The value stage answers `!=` over composites
+  // with `!_` (the scalar seat); this stage's
   // slice has never carried a composite as a
   // comparison operand (nor char literals at all),
   // so the definitions are skipped with their

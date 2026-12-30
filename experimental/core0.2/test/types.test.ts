@@ -36,29 +36,26 @@ test("type file: the revived negations derive the left type (2026-12-04)", () =>
   );
 });
 
-test("type file: derivation over the identity `=` does not crash (2026-12-06)", () => {
-  // The question `=` over composites is identity in
-  // the value stage now; derivation measures those
-  // programs like any other — the identity def
-  // carries its sequence's birth, the char mix its
-  // Char.
+test("type file: derivation over the scalar seat `=` (eq-scalar-seat)", () => {
+  // `=` over a known vessel answers !_ in the value
+  // stage (the scalar seat); the record does not claim
+  // the vessel's birth for a witness that never
+  // stands — it is unknown. The char mix, inside the
+  // seat, carries its Char.
   const src = ["a : [1 2]", "same : a = a", "ci : \\a = 97"].join("\n");
   assert.equal(
     deriveTypes(src).text,
-    ["a    : [Int Int]", "same : [Int Int]", "ci   : Char", "sizes", "a    : 4", "same : 3", "ci   : 3"].join("\n"),
+    ["a    : [Int Int]", "same : ?", "ci   : Char", "sizes", "a    : 4", "same : 3", "ci   : 3"].join("\n"),
   );
 });
 
-test("type file: derivation over the identity `!=` does not crash (2026-12-06)", () => {
-  // `!=` over composites is the identity reading
-  // negated in the value stage now; derivation
-  // measures those programs like any other — the
-  // != definitions carry their left side's birth,
-  // the char mix its Char.
+test("type file: derivation over the scalar seat `!=` (eq-scalar-seat)", () => {
+  // `!=` keeps the seat: over known vessels the record
+  // is unknown, the char mix carries its Char.
   const src = ["a : [1 2]", "b : [1 2]", "w : a != b", "v : a != a", "ci : \\a != 98"].join("\n");
   assert.equal(
     deriveTypes(src).text,
-    ["a  : [Int Int]", "b  : [Int Int]", "w  : [Int Int]", "v  : [Int Int]", "ci : Char", "sizes", "a  : 4", "b  : 4", "w  : 3", "v  : 3", "ci : 3"].join("\n"),
+    ["a  : [Int Int]", "b  : [Int Int]", "w  : ?", "v  : ?", "ci : Char", "sizes", "a  : 4", "b  : 4", "w  : 3", "v  : 3", "ci : 3"].join("\n"),
   );
 });
 

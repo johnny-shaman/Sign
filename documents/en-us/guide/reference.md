@@ -387,12 +387,30 @@ Infix `~` constructs range lists:
 
 ## Structural Comparison Operators (`==`, `!==`)
 
-- `==`: Structural equality operator (deeply compares lists, dictionaries, structs).
-- `!==`: Structural inequality operator.
+- `==`: Structural equality operator (deeply compares lists, dictionaries, structs, strings).
+- `!==`: Structural inequality operator (the negation of `==`).
 
 ## Scalar Comparison Operators (`<`, `<=`, `=`, `>=`, `>`, `!=`)
 
 Scalar comparison operators return a value on True and `!_` (Unit) on False.
+
+`=` and its negation `!=` hold a scalar seat (`eq-scalar-seat`):
+they compare only scalars — the number family (Int, UInt,
+Float, fractions), chars, and addresses (a place, a lifted
+function's address). With both sides present and either side
+a list, a struct, a string, a range, or a place view, both
+`=` and `!=` answer `!_` (with an `eq-scalar-seat` notice),
+even when the two sides are the very same list: with
+`u:1 2 3`, `u = u` is `!_` and `u == u` is `1 2 3`. There is
+no identity reading of `=` over composites; the deep
+question is `==` / `!==`. Scalar equality is by value across
+births (`1 = 1`, `2/2 = 1`, `||1 2 3|| = ||4 5 6|| = 3`), and
+`!=` answers the left side when scalar sides differ. Beside
+a produced `!_`, `=` answers `!_` and `!=` / `!==` keep the
+surviving-side law: the present side stands, whatever its
+kind. The comparison fold `[=]` is a separate seat — the
+common-value fold — and whether it follows the scalar seat
+is the named open `eq-scalar-seat-fold`.
 
 ### Return Value Rules (Value-Based Algebra)
 When comparison $L \text{ op } R$ evaluates to True:

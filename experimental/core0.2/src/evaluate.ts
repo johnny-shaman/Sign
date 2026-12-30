@@ -194,6 +194,24 @@ const ADDR_MASK = ADDR_MAX;
 const CARRIED: Value = { type: "void", carried: true };
 const isCarried = (v: Value): boolean => v.type === "void" && v.carried === true;
 const isAddress = (v: Value): boolean => v.type === "place" || v.type === "addr";
+/** The scalar seat of `=` / `!=` (eq-scalar-seat, #313
+ *  Q1 ruling: `=` is for scalars, a list is `==`'s
+ *  question). A scalar is the number family (Int, UInt,
+ *  Float, a fraction), a Char, and an Address (a place,
+ *  a lifted function's address) — the reference guide's
+ *  target set for `=`. Everything else present — a
+ *  string, a sequence, a structure, a range descriptor,
+ *  a place view, a function — stands outside the seat:
+ *  with both sides present, `=` and its negation `!=`
+ *  answer `!_` there (with an eq-scalar-seat notice),
+ *  never the identity reading the seat carried before
+ *  the ruling (2026-12-06, superseded). The deep
+ *  question is `==` / `!==`, unchanged. A `!_` side is
+ *  not decided here: `=` beside `!_` answers `!_` and
+ *  `!=` keeps the surviving-side law (2026-12-04). */
+const isScalarSeat = (v: Value): boolean =>
+  v.type === "int" || v.type === "uint" || v.type === "float" ||
+  v.type === "rat" || v.type === "char" || isAddress(v);
 const placeAt = (base: bigint, width: number, pos: number): Value => ({ type: "place", at: base + BigInt(pos) * BigInt(width), width });
 const pviewItems = (v: Extract<Value, { type: "pview" }>): Value[] =>
   Array.from({ length: v.count }, (_, i) => placeAt(v.base, v.width, v.from + i * v.step));
@@ -479,7 +497,11 @@ export interface Notice {
   // is not a name standing in a place: the joined structure
   // is answered, but there is no binding to write it back
   // to (struct-join-both-spread).
-  | "struct-join-both-spread";
+  | "struct-join-both-spread"
+  // `=` / `!=` with a present non-scalar side (a string,
+  // a sequence, a structure, a range, a place view):
+  // the scalar seat answers !_ (eq-scalar-seat, #313 Q1).
+  | "eq-scalar-seat";
 }
 
 export interface LineValue {
@@ -2290,7 +2312,13 @@ class Evaluator {
    * `[>=]` are max — the extreme value itself, not a witness —
    * and `[==]` / `[=]` give the common value when all terms are
    * equal, else `!_`. A `!_` term is the unit of a comparison
-   * and drops out.
+   * and drops out. The fold's seat is its own: `[=]` here is
+   * the common-value fold (deep), not the infix scalar seat
+   * (eq-scalar-seat); whether the fold follows the infix seat
+   * is the named open eq-scalar-seat-fold — the compiled
+   * stage's `[=]` reads word identity (the recursion-copy
+   * probes stand on it), so the fold's three readings are
+   * measured and named, not silently unified here.
    */
   private foldCompare(op: string, items: readonly Value[], line: number): Value {
     let acc: Value | undefined;
@@ -2713,10 +2741,23 @@ class Evaluator {
         // no surviving side. With both sides present, the
         // answer is the left when unequal, `!_` when equal —
         // `!=` negating `=` by value, `!==` negating `==`
-        // (the data itself, deepEqual).
+        // (the data itself, deepEqual). The negation keeps
+        // its operator's seat: `!=` is the scalar seat's
+        // negation (eq-scalar-seat), so with both sides
+        // present and either outside the seat it answers
+        // `!_` — not the identity reading negated, under
+        // which two deep-equal sequences answered the left
+        // for `!=` and the left for `==` at once. The
+        // surviving-side law above the seat is unchanged:
+        // a `!_` side still answers the survivor, vessel
+        // or scalar.
         if (l.type === "void" || r.type === "void") {
           if (l.type === "void" && r.type === "void") return VOID;
           return l.type === "void" ? r : l;
+        }
+        if (op === "!=" && (!isScalarSeat(l) || !isScalarSeat(r))) {
+          this.notice(line, "eq-scalar-seat");
+          return VOID;
         }
         if (op === "!==") {
           if (isAddress(l) !== isAddress(r)) {
@@ -2733,11 +2774,12 @@ class Evaluator {
             this.notice(line, "address-number-mix");
             return CARRIED; // the mix's !_ is carried, as for `=` (R62)
           }
-          // An address beside a value of another kind is
-          // never the same one — the `=` branch below
-          // answers `!_` for the pair — so the negation
-          // answers the left (2026-12-06: `!=` over
-          // composites is the identity reading negated).
+          // A place beside another scalar kind (a lifted
+          // function's address, a fraction): the `=` branch
+          // below answers `!_` for the pair, so the
+          // negation answers the left. A non-scalar side
+          // never reaches here — the scalar seat above
+          // answered `!_` for it (eq-scalar-seat).
           return l;
         }
         return this.equalByValue(l, r, line) ? VOID : l;
@@ -2757,6 +2799,18 @@ class Evaluator {
         return CARRIED;
       }
       if (op === "==") return this.deepEqual(l, r) ? l : VOID; // deep comparison (V6)
+      if (op === "=" && (!isScalarSeat(l) || !isScalarSeat(r))) {
+        // The scalar seat (eq-scalar-seat, #313 Q1): a
+        // present string, sequence, structure, range or
+        // place view on either side is outside `=`'s
+        // question, however the contents agree or the
+        // sides are the one object — `u = u` over a list
+        // is `!_`, and `u == u` is the deep question.
+        // Order comparisons keep their own readings
+        // (strings order by text below).
+        this.notice(line, "eq-scalar-seat");
+        return VOID;
+      }
       if (l.type === "place" && r.type === "place") {
         // Addresses compare unsigned; the witness is the left.
         if (op === "=") {
@@ -2781,10 +2835,10 @@ class Evaluator {
         return this.compare(op, BigInt(l.code), BigInt(r.code)) ? l : VOID;
       }
       if (l.type === "str" && r.type === "str") {
+        // Order only: `=` over strings is outside the
+        // scalar seat and answered `!_` above
+        // (eq-scalar-seat); text equality is `==`'s.
         const cmp = compareText(l.text, r.text);
-        if (op === "=") {
-          return cmp === 0 ? l : VOID;
-        }
         return this.compare(op, BigInt(cmp), 0n) ? l : VOID;
       }
       if ((l.type === "rat" || r.type === "rat") && l.type !== "float" && r.type !== "float") {
@@ -2845,17 +2899,15 @@ class Evaluator {
         return this.compare(op, lm, rm) ? witness : VOID;
       }
       if (op === "=") {
-        // The question `=` over everything else is
-        // identity (2026-12-06): not "do the contents
-        // agree" — that is `==`'s question, answered
-        // deeply above — but "is it the same one?". A
-        // sequence, a structure, a range descriptor or a
-        // function value that reaches here answers with
-        // itself when both sides are the one object, and
-        // `!_` when they are two, however much their
-        // contents agree; values of different kinds are
-        // never the same one.
-        return this.sameOne(l, r) ? l : VOID;
+        // What reaches here inside the scalar seat is the
+        // Address family the magnitude reading does not
+        // carry: a lifted function's address beside
+        // another address answers by its address key
+        // (R62: the same tree lives at the same one), and
+        // beside any other scalar kind it is `!_`. A
+        // non-scalar side never reaches here — the seat
+        // above answered `!_` for it (eq-scalar-seat).
+        return l.type === "addr" && r.type === "addr" && l.key === r.key ? l : VOID;
       }
       throw new SignNotYetError(line, "an ordering comparison over a sequence has no reading (V6)");
     }
@@ -2886,22 +2938,21 @@ class Evaluator {
     throw new SignNotYetError(line, `operator ${op} (infix # … are V12)`);
   }
 
-  /** Whether `=` holds between two present values, family by
-   *  family, exactly as the comparison block decides it for
-   *  `=` itself — the decision `!=` negates. The
-   *  address-number mix is the caller's (it answers the
-   *  carried `!_` there, not a boolean). Over composites
-   *  the decision is identity, through the same sameOne
-   *  the comparison block's `=` fall-through uses, so
-   *  the two operators cannot drift apart on what "the
-   *  same one" means: `!=` over a sequence, a structure,
-   *  a range descriptor or a function address is "not
-   *  the same one", exactly as `!==` is the negation of
-   *  the deep `==` (designer's direction, 2026-12-06). */
+  /** Whether `=` holds between two present scalar-seat
+   *  values, family by family, exactly as the comparison
+   *  block decides it for `=` itself — the decision `!=`
+   *  negates. The caller has already answered the seat
+   *  itself: a present non-scalar side is `!_` for both
+   *  operators (eq-scalar-seat), and the address-number
+   *  mix is the caller's (it answers the carried `!_`
+   *  there, not a boolean). What remains is the scalar
+   *  families and the Address key, so the two operators
+   *  cannot drift apart on the seat's inside, exactly as
+   *  `!==` is the negation of the deep `==`. */
   private equalByValue(l: Value, r: Value, line: number): boolean {
     if (l.type === "place" && r.type === "place") return l.at === r.at;
+    if (l.type === "addr" && r.type === "addr") return l.key === r.key;
     if (l.type === "char" && r.type === "char") return l.code === r.code;
-    if (l.type === "str" && r.type === "str") return compareText(l.text, r.text) === 0;
     if ((l.type === "rat" || r.type === "rat") && l.type !== "float" && r.type !== "float") {
       const ra = ratOf(l); const rb = ratOf(r);
       if (ra === undefined || rb === undefined) {
@@ -2935,31 +2986,12 @@ class Evaluator {
     ) {
       return l.value === r.value;
     }
-    // Everything else is a composite, and the question
-    // there is identity: `=` holds exactly when the two
-    // are the same one (sameOne, as the comparison
-    // block's own fall-through decides).
-    return this.sameOne(l, r);
-  }
-
-  /** Identity for the question `=` (2026-12-06): whether
-   *  two values are the same one, not whether their
-   *  contents agree (that is `==`'s question, deepEqual).
-   *  A lifted function's identity is its address key (R62:
-   *  the same tree lives at the same address); a place
-   *  view's identity is the view itself — base, width,
-   *  from, step, count — as a place's identity is its
-   *  address; every other composite is the object it is,
-   *  so two separately built sequences, structures or
-   *  range descriptors are two, however equal their
-   *  contents, and values of different kinds are never
-   *  the same one. */
-  private sameOne(l: Value, r: Value): boolean {
-    if (l.type === "addr" && r.type === "addr") return l.key === r.key;
-    if (l.type === "pview" && r.type === "pview") {
-      return l.base === r.base && l.width === r.width && l.from === r.from && l.step === r.step && l.count === r.count;
-    }
-    return l === r;
+    // Everything else inside the seat is two scalar kinds
+    // with no common family (an address beside a number
+    // the mix reading did not carry, a place beside a
+    // fraction): `=` does not hold, as the comparison
+    // block's own fall-through decides.
+    return false;
   }
 
   /** Deep equality for `==` (V6): Ints by value, sequences
@@ -3503,11 +3535,23 @@ class Evaluator {
             return l.type === "void" ? r : l;
           }
           if (f.op === "!==") return this.deepEqual(l, r) ? VOID : l;
+          // The scalar seat decides a present non-scalar
+          // side outright (eq-scalar-seat), as infix does;
+          // a scalar non-Int side stays the path's named
+          // boundary below.
+          if (!isScalarSeat(l) || !isScalarSeat(r)) {
+            this.notice(line, "eq-scalar-seat");
+            return VOID;
+          }
           if (l.type !== "int" || r.type !== "int") throw new SignNotYetError(line, "point-free comparison over non-Int");
           return l.value !== r.value ? l : VOID;
         }
         if (l.type === "void" || r.type === "void") return VOID;
         if (f.op === "==") return this.deepEqual(l, r) ? l : VOID;
+        if (f.op === "=" && (!isScalarSeat(l) || !isScalarSeat(r))) {
+          this.notice(line, "eq-scalar-seat");
+          return VOID;
+        }
         if (l.type !== "int" || r.type !== "int") throw new SignNotYetError(line, "point-free comparison over non-Int");
         if (f.op === "=") return l.value === r.value ? l : VOID;
         // A unit-form core answers its subject — the

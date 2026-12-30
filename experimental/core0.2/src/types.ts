@@ -1646,6 +1646,22 @@ function comparisonType(op: string, left: Tree, right: Tree, env: Env, pt: Point
   ) {
     return typeOf(left.right, env, pt);
   }
+  if (op === "=" || op === "!=") {
+    // The scalar seat (eq-scalar-seat, #313 Q1): where a
+    // side's birth is known non-scalar — a string, a
+    // vessel, a structure, a range, a product, a
+    // function — no witness of that birth stands when
+    // both sides are present, so the record does not
+    // claim it; the answer's birth is unknown here
+    // (presence itself is not this file's to state).
+    // An open side (A, unknown, a union, a cell) keeps
+    // the standing witness record below.
+    const nonScalar = (t: Type): boolean =>
+      t.kind === "str" || t.kind === "vessel" || t.kind === "struct" ||
+      t.kind === "range" || t.kind === "product" || t.kind === "arrow" ||
+      t.kind === "L";
+    if (nonScalar(typeOf(left, env, pt)) || nonScalar(typeOf(right, env, pt))) return UNK;
+  }
   if (ORDER_OPS.has(op) && isUnitForm(op, left, right)) {
     const lt = typeOf(left, env, pt);
     const rt = typeOf(right, env, pt);

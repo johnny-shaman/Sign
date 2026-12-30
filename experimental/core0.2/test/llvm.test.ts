@@ -276,12 +276,12 @@ test("llvm: definitions outside the slice are skipped with reasons", () => {
 });
 
 test("llvm: the question = over composites is refused by shape; the char mix compiles for = and is refused for order, by name (2026-12-06, updated 2026-12-07)", () => {
-  // The value stage answers the question `=` over
-  // composites by identity now. Sequences are in
-  // the slice since piece 5, so `a` compiles; the
-  // identity reading over a sequence operand is
-  // not — the shape pass refuses `same` with the
-  // operand reason rather than miscompiling it.
+  // The value stage answers `=` over composites with
+  // `!_` (the scalar seat, eq-scalar-seat). Sequences
+  // are in the slice since piece 5, so `a` compiles;
+  // a sequence operand of `=` is not — the shape pass
+  // refuses `same` with the operand reason rather
+  // than miscompiling it.
   // Chars are in the slice since piece 6: the
   // char mix for `=` (read by code, as the value
   // stage reads it) compiles, and the order mix —
@@ -1723,8 +1723,8 @@ test("llvm: where the slice refuses a produced !_ it refuses the literal with th
 });
 
 test("llvm: != over composites is outside the slice, by name (2026-12-06, updated 2026-12-07)", () => {
-  // The value stage answers `!=` over composites by
-  // the identity reading negated now; the !=
+  // The value stage answers `!=` over composites
+  // with `!_` (the scalar seat); the !=
   // operator is outside this stage's slice, so the
   // definition is skipped with its standing reason
   // — the same posture as for `=`. The sequences

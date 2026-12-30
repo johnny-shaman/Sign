@@ -119,18 +119,19 @@ to a plain function spreads over its mouths, one mouth takes it
 whole, and a sequence returned by one composition stage feeds the
 next stage's mouths. Infix arithmetic and ordering over a sequence
 have no reading (computation over a sequence is by folds and
-maps, R31). The question `=` over a composite is identity
-(2026-12-06, superseding alpha1's refusal): `==` asks whether
-the contents all agree, `=` asks whether it is the same one —
-a sequence, structure, range descriptor or lifted function
-answers with itself when both sides are the one object (a
-lifted function's identity is its R62 address), and `!_` when
-they are two, however much their contents agree. A char beside
+maps, R31). The question `=` holds a scalar seat
+(eq-scalar-seat, #313 Q1 ruling, superseding the 2026-12-06
+identity reading): it compares only the number family, chars,
+and addresses, by value across births. With both sides
+present and either a sequence, structure, string, range
+descriptor or place view, `=` and its negation `!=` answer
+`!_` with an eq-scalar-seat notice — `u = u` over a list is
+`!_`, and the deep question is `==` / `!==`. A char beside
 an Int or a UInt compares by its code, as a char beside a Float
-already did. `!=` is the same question negated — not the same
-one — through the same identity, exactly as `!==` negates the
-deep `==`; the void surviving-side law beside either operator
-is unchanged.
+already did; a lifted function's address compares by its R62
+address key. The void surviving-side law beside `!=` / `!==`
+is unchanged. The comparison fold `[=]` keeps its own
+common-value seat (eq-scalar-seat-fold, named open).
 
 Bracket functions are in (R64): a parameter written with one
 bracket is one reference seat. The seat gathers the whole row

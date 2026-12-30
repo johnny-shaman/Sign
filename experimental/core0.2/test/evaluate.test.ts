@@ -186,34 +186,46 @@ test("the unit form in point-free spelling: [0 <] answers its subject (2026-12-0
   assert.deepEqual(lineValues("[0.0 <] 5\n[1.0 <=] 5\n[0 <] 5.5\n[0 <] 0r10\n[0r0 <] 5"), ["not-yet", "not-yet", "not-yet", "not-yet", "not-yet"]);
 });
 
-test("the question = over composites is identity: the same one, not the same contents (2026-12-06)", () => {
-  // `==` asks whether the contents all agree; the question
-  // `=` asks whether it is the same one — the same address,
-  // the same object. Two separately built sequences with
-  // agreeing contents are two.
-  assert.deepEqual(lineValues("a : [1 2]\na = a"), ["1 2"]);
-  assert.deepEqual(lineValues("a : [1 2]\nb : a\na = b"), ["1 2"]); // an alias holds the same one
+test("the question = holds a scalar seat: a list is =='s question (eq-scalar-seat, #313 Q1)", () => {
+  // `=` compares scalars by value; a present list on
+  // either side is outside its seat and answers `!_`
+  // with an eq-scalar-seat notice, even the same list
+  // against itself. `==` asks whether the contents
+  // all agree, as before.
+  assert.deepEqual(lineValues("u : 1 2 3\nu = u"), ["!_"]);
+  assert.deepEqual(lineValues("u : 1 2 3\nu == u"), ["1 2 3"]);
+  assert.deepEqual(lineValues("a : [1 2]\na = a"), ["!_"]);
+  assert.deepEqual(lineValues("a : [1 2]\nb : a\na = b"), ["!_"]); // an alias is still a list
   assert.deepEqual(lineValues("[1 2] = [1 2]"), ["!_"]);
   assert.deepEqual(lineValues("[1 2] = [1 3]"), ["!_"]);
   assert.deepEqual(lineValues("[1 2] == [1 2]"), ["1 2"]); // == still compares the contents themselves
-  assert.deepEqual(lineValues("[1 2] = 3\n3 = [1 2]"), ["!_", "!_"]); // different kinds are never the same one
-  // A slice a definition holds is one object; two slices
-  // of the same source are two.
-  assert.deepEqual(lineValues("a : [1 2 3]\nb : a ' [0 ~ 1]\nb = b"), ["1 2"]);
-  assert.deepEqual(lineValues("a : [1 2 3]\na ' [0 ~ 1] = a ' [0 ~ 1]"), ["!_"]);
-  // Chains fold right, identity per adjacent pair.
-  assert.deepEqual(lineValues("a : [1 2]\na = a = a"), ["1 2"]);
-  assert.deepEqual(lineValues("[1 2] = [1 2] = [1 2]"), ["!_"]);
+  assert.deepEqual(lineValues("[1 2] = 3\n3 = [1 2]"), ["!_", "!_"]);
+  assert.deepEqual(lineValues("a : [1 2 3]\nb : a ' [0 ~ 1]\nb = b"), ["!_"]);
+  // Strings stand outside the seat too; text equality
+  // is ==, text order keeps its reading.
+  assert.deepEqual(lineValues("`ab` = `ab`"), ["!_"]);
+  assert.deepEqual(lineValues("`ab` == `ab`"), ["`ab`"]);
+  assert.deepEqual(lineValues("`ab` < `cd`"), ["`ab`"]);
+  // Chains fold right; a list link voids the chain.
+  assert.deepEqual(lineValues("a : [1 2]\na = a = a"), ["!_"]);
+  // The scalar seat itself, by value across births.
+  assert.deepEqual(lineValues("1 = 1\n1 = 2\n2/2 = 1\n||1 2 3|| = ||4 5 6|| = 3"), ["1", "!_", "1/1", "3"]);
+  // The seat answers by name, not silently.
+  const { notices } = evaluateProgram("u : 1 2 3\nu = u");
+  assert.deepEqual(notices.map((n) => n.reason), ["eq-scalar-seat"]);
 });
 
-test("identity for structures, ranges and function addresses (2026-12-06)", () => {
-  assert.deepEqual(allValues("s :\n\tx : 1\n\ty : 2\ns = s"), ["[x : 1 y : 2]", "[x : 1 y : 2]"]);
-  assert.deepEqual(allValues("s :\n\tx : 1\nt :\n\tx : 1\ns = t"), ["[x : 1]", "[x : 1]", "!_"]); // equal contents, two structures
+test("the scalar seat over structures and ranges; function addresses stand inside it (eq-scalar-seat)", () => {
+  assert.deepEqual(allValues("s :\n\tx : 1\n\ty : 2\ns = s"), ["[x : 1 y : 2]", "!_"]);
+  assert.deepEqual(allValues("s :\n\tx : 1\nt :\n\tx : 1\ns = t"), ["[x : 1]", "[x : 1]", "!_"]);
   assert.deepEqual(allValues("s :\n\tx : 1\nt :\n\tx : 1\ns == t"), ["[x : 1]", "[x : 1]", "[x : 1]"]);
-  assert.deepEqual(lineValues("r : (1 ~ 5)\nr = r"), ["1 ~ 5"]);
-  assert.deepEqual(lineValues("(1 ~ 5) = (1 ~ 5)"), ["!_"]); // two descriptors
-  assert.deepEqual(lineValues("r : (1 ~ 5)\nr = (r ~ 5)"), ["!_"]); // re-stepping builds a new descriptor
+  assert.deepEqual(lineValues("r : (1 ~ 5)\nr = r"), ["!_"]);
+  assert.deepEqual(lineValues("(1 ~ 5) == (1 ~ 5)"), ["1 ~ 5"]);
   assert.deepEqual(lineValues("(1 ~ 5) = [1 2 3 4 5]"), ["!_"]);
+  // An address is a scalar: a place beside a place
+  // compares by address, beside a number it is the
+  // carried mix.
+  assert.deepEqual(lineValues("0x1000 = 0x1000\n0x1000 = 0x2000"), ["0x1000", "!_"]);
   // A lifted function's identity is its address (R62):
   // two instances of the same tree live at the same one.
   const prog = "mk : n ? x ? x + n\na3 : mk 3\nb3 : mk 3\na4 : mk 4\n";
@@ -237,16 +249,17 @@ test("a char beside an Int or a UInt compares by its code (2026-12-06)", () => {
   assert.deepEqual(lineValues("\\a == 97"), ["!_"]); // == stays within the kind
 });
 
-test("identity in branch conditions; a produced !_ beside = answers !_ (2026-12-06)", () => {
+test("the scalar seat in branch conditions; a produced !_ beside = answers !_ (eq-scalar-seat)", () => {
   // Recursion termination reads `=` over present
   // parameters exactly as before.
   const down = "down : n a ?\n\tn = 0 : a\n\tdown (n - 1) (a + 1)\ndown 5 0";
   assert.deepEqual(allValues(down), ["<function>", "5"]);
-  // The branch question over a sequence is the identity
-  // question: the same object takes the branch, an
-  // equal-but-separate one does not.
-  assert.deepEqual(allValues("a : [1 2]\nf : x ?\n\tx = a : 10\n\t20\nf a"), ["1 2", "<function>", "10"]);
-  assert.deepEqual(allValues("a : [1 2]\nf : x ?\n\tx = [1 2] : 10\n\t20\nf a"), ["1 2", "<function>", "20"]);
+  // The branch question over a sequence is not `=`'s:
+  // the seat answers !_ and the branch falls through,
+  // the same object or an equal-but-separate one.
+  // `==` takes the branch on deep agreement.
+  assert.deepEqual(allValues("a : [1 2]\nf : x ?\n\tx = a : 10\n\t20\nf a"), ["1 2", "<function>", "20"]);
+  assert.deepEqual(allValues("a : [1 2]\nf : x ?\n\tx == a : 10\n\t20\nf a"), ["1 2", "<function>", "10"]);
   // A produced !_ is not the same as anything, not even
   // another produced !_.
   assert.deepEqual(lineValues("x : 5\nx = (1 / 0)"), ["!_"]);
@@ -254,28 +267,28 @@ test("identity in branch conditions; a produced !_ beside = answers !_ (2026-12-
   assert.deepEqual(lineValues("x : 5\nx == (1 / 0)"), ["!_"]);
 });
 
-test("!= over composites is the identity reading negated: not the same one (2026-12-06)", () => {
+test("!= keeps the scalar seat of =: composites answer !_ (eq-scalar-seat, #313 Q1)", () => {
   // `!=` is the negation of the question `=`, exactly
-  // as `!==` is the negation of the deep `==`: over a
-  // sequence, a structure, a range descriptor or a
-  // function address it asks "not the same one?" —
-  // the left when they are two, `!_` when they are
-  // one. The first pair is the divergence point: two
-  // sequences whose contents agree are two for `!=`
-  // and one for `!==`.
-  assert.deepEqual(lineValues("a : [1 2]\nb : [1 2]\na != b"), ["1 2"]);
+  // as `!==` is the negation of the deep `==` — and the
+  // negation keeps its operator's seat. With both
+  // sides present and either outside the scalar seat,
+  // `!=` answers `!_`: two deep-equal sequences no
+  // longer answer the left for `!=` and for `==` at
+  // once, and deep-unequal ones are `!==`'s question.
+  assert.deepEqual(lineValues("a : [1 2]\nb : [1 2]\na != b"), ["!_"]);
   assert.deepEqual(lineValues("a : [1 2]\nb : [1 2]\na !== b"), ["!_"]);
   assert.deepEqual(lineValues("a : [1 2]\na != a"), ["!_"]);
-  assert.deepEqual(lineValues("a : [1 2]\nb : a\na != b"), ["!_"]); // an alias holds the same one
-  assert.deepEqual(lineValues("[1 2] != [1 3]"), ["1 2"]);
-  assert.deepEqual(lineValues("[1 2] != 3"), ["1 2"]); // different kinds are never the same one
-  // Ranges: two descriptors are two; the one descriptor is one.
-  assert.deepEqual(lineValues("(1 ~ 5) != (1 ~ 5)"), ["1 ~ 5"]);
-  assert.deepEqual(lineValues("r : (1 ~ 5)\nr != r"), ["!_"]);
+  assert.deepEqual(lineValues("[1 2] != [1 3]"), ["!_"]);
+  assert.deepEqual(lineValues("[1 2] !== [1 3]"), ["1 2"]);
+  assert.deepEqual(lineValues("[1 2] != 3"), ["!_"]);
+  assert.deepEqual(lineValues("`ab` != `ab`\n`ab` != `cd`\n`ab` !== `cd`"), ["!_", "!_", "`ab`"]);
+  // Ranges and structures likewise.
+  assert.deepEqual(lineValues("(1 ~ 5) != (1 ~ 5)"), ["!_"]);
   assert.deepEqual(lineValues("(1 ~ 5) !== (1 ~ 5)"), ["!_"]);
-  // Structures likewise.
-  assert.deepEqual(allValues("s :\n\tx : 1\nt :\n\tx : 1\ns != t"), ["[x : 1]", "[x : 1]", "[x : 1]"]);
+  assert.deepEqual(allValues("s :\n\tx : 1\nt :\n\tx : 1\ns != t"), ["[x : 1]", "[x : 1]", "!_"]);
   assert.deepEqual(allValues("s :\n\tx : 1\ns != s"), ["[x : 1]", "!_"]);
+  // Scalar != is unchanged: the left when unequal.
+  assert.deepEqual(lineValues("1 != 2\n1 != 1"), ["1", "!_"]);
   // A lifted function's identity is its address (R62):
   // the same tree lives at the same one, so != between
   // two instances of it is `!_`, and against another
@@ -286,15 +299,25 @@ test("!= over composites is the identity reading negated: not the same one (2026
   const diff = lineValues(prog + "$a3 != $a4");
   assert.notEqual(diff[diff.length - 1], "!_");
   assert.notEqual(diff[diff.length - 1], "not-yet");
-  // An address beside a composite is never the same
-  // one either; the address-number mix keeps its
-  // carried `!_` and is untouched.
-  assert.deepEqual(lineValues("0x1000 != [1 2]"), ["0x1000"]);
+  // An address beside a composite is outside the seat
+  // on the composite side; the address-number mix
+  // keeps its carried `!_` and is untouched.
+  assert.deepEqual(lineValues("0x1000 != [1 2]"), ["!_"]);
+  assert.deepEqual(lineValues("0x1000 != 0x2000\n0x1000 != 4096"), ["0x1000", "!_"]);
   // The char mix negates the `=` reading, by code.
   assert.deepEqual(lineValues("\\a != 97\n\\a != 98\n\\a != 0r61"), ["!_", "\\a", "!_"]);
-  // Chains fold right, identity per adjacent pair.
+  // Chains fold right: the inner composite link
+  // answers !_ (with the seat notice), and the outer
+  // link then reads the void law — the survivor
+  // stands. The = chain voids instead, as !_ beside
+  // = always does.
   assert.deepEqual(lineValues("a : [1 2]\nb : [1 2]\na != b != a"), ["1 2"]);
-  assert.deepEqual(lineValues("a : [1 2]\nb : [1 2]\na != a != b"), ["!_"]);
+  assert.deepEqual(lineValues("a : [1 2]\na = a = a"), ["!_"]);
+  assert.deepEqual(lineValues("1 != 2 != 1"), ["1"]);
+  // Point-free forms keep the seat too.
+  assert.deepEqual(lineValues("a : [1 2]\nb : [1 2]\n[!= b] a"), ["!_"]);
+  assert.deepEqual(lineValues("[= 3] [1 2]"), ["!_"]);
+  assert.deepEqual(lineValues("[!= 3] 4"), ["4"]);
   // The void law stands beside composites untouched:
   // a produced !_ is strictly not equal to what is there.
   assert.deepEqual(lineValues("(3 < 2) != [1 2]"), ["1 2"]);
@@ -537,6 +560,11 @@ test("comparison folds: [<] is min, [>] is max, [==] is all-equal (R31)", () => 
   assert.deepEqual(lineValues("[==] [2 2 2]"), ["2"]);
   assert.deepEqual(lineValues("[==] [2 2 3]"), ["!_"]);
   assert.deepEqual(lineValues("[=] [7 7]"), ["7"]);
+  // The fold's seat is its own (eq-scalar-seat-fold,
+  // named open): [=] here is the common-value fold,
+  // deep over vessel terms, where infix = over the
+  // same vessels answers !_ (eq-scalar-seat).
+  assert.deepEqual(lineValues("[=] [[1 2] [1 2]]"), ["1 2"]);
   assert.deepEqual(lineValues("[<] `cab`"), ["\\a"]); // over a string, over its chars
   assert.deepEqual(lineValues("[>] `cab`"), ["\\c"]);
 });
