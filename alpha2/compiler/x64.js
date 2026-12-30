@@ -4,6 +4,8 @@
  * rsp が呼び出しのスタック、r15 が器のスタックの端。ほかの 14 本は全部、値の席に使う。守るレジスタは無い（codegen.js の頭）。
  * 溢れの検査は、計算した命令の旗をそのまま見る `jo` の1つ。
  */
+import { bytesOf, magic } from "./codegen.js";
+
 const LOW = { rax: "eax", rbx: "ebx", rcx: "ecx", rdx: "edx", rsi: "esi", rdi: "edi", rbp: "ebp", rsp: "esp" };
 const BYTE = { rax: "al", rbx: "bl", rcx: "cl", rdx: "dl", rsi: "sil", rdi: "dil", rbp: "bpl" };
 const low = (r) => LOW[r] || `${r}d`;
@@ -19,6 +21,8 @@ const plus = (r, off) => (off > 0 ? `[${r}+${off}]` : off < 0 ? `[${r}-${-off}]`
 
 export const x64 = {
   name: "x64",
+  comment: "#",
+  link: null,
   args: { g: ["rdi", "rsi", "rcx", "r8", "r9", "r10", "r11", "rbx"], x: ["xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7"] },
   rets: { g: ["rax", "rdx", "rcx", "rdi", "rsi", "r8", "r9", "r10"], x: ["xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7"] },
   pool: {
@@ -536,62 +540,6 @@ export const x64 = {
     }
     g.put("ret");
   },
-  data(g, data, floats, stops, globals) {
-    g.put("\t.section .rodata", true);
-    for (const d of data.values()) {
-      const b = bytesOf(d.cells);
-      if (d.cells.some((c) => c.size === 8)) g.put("\t.p2align 3", true);
-      g.mark(d.label);
-      for (let i = 0; i < b.length; i += 16) g.put(`.byte ${[...b.subarray(i, i + 16)].join(", ")}`);
-    }
-    if (floats.size) g.put("\t.p2align 3", true);
-    for (const [key, f] of floats) {
-      g.mark(f.label);
-      g.put(`.quad 0x${Buffer.from(key, "hex").readBigUInt64LE(0).toString(16)}   # ${f.v}`);
-    }
-    for (const [why, l] of stops) {
-      g.mark(l);
-      g.put(`.byte ${[...Buffer.from(why, "utf8")].join(", ")}`);
-      g.mark(`${l}.end`);
-    }
-    if (!globals.length) return;
-    g.put("\t.bss", true);
-    g.put("\t.p2align 3", true);
-    for (const s of globals) {
-      g.mark(`g${s.id}`);
-      g.put(`.zero ${8 * (g.wordsOf(s.ret).length + 1)}`);
-    }
-  },
+
 };
 
-/** 置いてある字面のバイト列（どちらの的もリトルエンディアン）。 */
-export function bytesOf(cells) {
-  const out = [];
-  for (const c of cells) {
-    if (c.size === 1) out.push(Buffer.from([Number(c.v)]));
-    else {
-      const b = Buffer.alloc(8);
-      if (c.c === "x") b.writeDoubleLE(c.v);
-      else b.writeBigInt64LE(c.v);
-      out.push(b);
-    }
-  }
-  return Buffer.concat(out);
-}
-
-/** 符号付き 64 bit を字面 d で割るための、掛ける数と桁ずらし（Hacker's Delight 10-1 の求め方を、BigInt でそのまま）。 */
-export function magic(d) {
-  const ad = d < 0n ? -d : d;
-  const two63 = 1n << 63n;
-  const t = two63 + (d < 0n ? 1n : 0n);
-  const anc = t - 1n - (t % ad);
-  let p = 63n;
-  for (;;) {
-    p++;
-    const delta = ad - ((1n << p) % ad);
-    if (1n << p > anc * delta) {
-      const m = ((1n << p) + delta) / ad;
-      return { m: BigInt.asIntN(64, d < 0n ? -m : m), sh: Number(p - 64n) };
-    }
-  }
-}

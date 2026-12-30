@@ -5,6 +5,7 @@
  * - 呼び出しをまたいで要る値だけを、呼ぶ前にスタックへ積む。積んだ数は道ごとに分かっているので、降ろす数はいつも合う。守るレジスタの取り決めは無い。
  * - 無いことは道の行き先。関数から返る時だけ、溢れの旗（x64 は OF、AArch64 は V）で伝える。呼んだ所は次の1命令で分かれる。
  *   溢れない足し算の後は旗がもう立っていないので、返す所の命令はふつう増えない。
+ * - 返り番地をレジスタに受ける的（AArch64）では、それも呼び出しをまたぐ値の1つとして扱う（link）。葉の道は積まずに返る。
  * - 末尾の呼び出しは全部ジャンプ。自分への末尾の呼び出しは、頭へ戻るループになる。
  * - 器は器のスタック（x64 は r15、AArch64 は x28 が端）に前から置く。器を返す関数は、答えを端に続けて置くだけなので、`[n ~(build (n - 1))]` の
  *   ような末尾の撒きもジャンプになる。器は、最後に使った所で端を元へ戻す（囲い Region）。ループの1回で作った器は、その回で返る。
@@ -12,6 +13,38 @@
  */
 import { NotYet, INT, words, sizeOf, layout, sameType, hasList, showType } from "./types.js";
 import { fv, V, val, nothing, fresh, leaves, walk, isNew } from "./core.js";
+
+/** 置いてある字面のバイト列（どちらの的もリトルエンディアン）。 */
+export function bytesOf(cells) {
+  const out = [];
+  for (const c of cells) {
+    if (c.size === 1) out.push(Buffer.from([Number(c.v)]));
+    else {
+      const b = Buffer.alloc(8);
+      if (c.c === "x") b.writeDoubleLE(c.v);
+      else b.writeBigInt64LE(c.v);
+      out.push(b);
+    }
+  }
+  return Buffer.concat(out);
+}
+
+/** 符号付き 64 bit を字面 d で割るための、掛ける数と桁ずらし（Hacker's Delight 10-1 の求め方を、BigInt でそのまま）。 */
+export function magic(d) {
+  const ad = d < 0n ? -d : d;
+  const two63 = 1n << 63n;
+  const t = two63 + (d < 0n ? 1n : 0n);
+  const anc = t - 1n - (t % ad);
+  let p = 63n;
+  for (;;) {
+    p++;
+    const delta = ad - ((1n << p) % ad);
+    if (1n << p > anc * delta) {
+      const m = ((1n << p) + delta) / ad;
+      return { m: BigInt.asIntN(64, d < 0n ? -m : m), sh: Number(p - 64n) };
+    }
+  }
+}
 
 const union = (...ss) => {
   const s = new Set();
@@ -103,8 +136,35 @@ export class Generator {
     T.entry(this, P.globals.filter((s) => this.initialised(s)), P.rows);
     const main = this.lines;
     this.lines = [];
-    T.data(this, P.data, this.floats, this.stops, P.live.filter((s) => this.initialised(s)));
+    this.data(P.live.filter((s) => this.initialised(s)));
     return [...T.head(P), ...main, ...body, ...this.lines].join("\n") + "\n";
+  }
+  // 置いてある字面と、値の定義の置き場。
+  data(globals) {
+    this.put("\t.section .rodata", true);
+    for (const d of this.P.data.values()) {
+      const b = bytesOf(d.cells);
+      if (d.cells.some((c) => c.size === 8)) this.put("\t.p2align 3", true);
+      this.mark(d.label);
+      for (let i = 0; i < b.length; i += 16) this.put(`.byte ${[...b.subarray(i, i + 16)].join(", ")}`);
+    }
+    if (this.floats.size) this.put("\t.p2align 3", true);
+    for (const [key, f] of this.floats) {
+      this.mark(f.label);
+      this.put(`.quad 0x${Buffer.from(key, "hex").readBigUInt64LE(0).toString(16)}   ${this.T.comment} ${f.v}`);
+    }
+    for (const [why, l] of this.stops) {
+      this.mark(l);
+      this.put(`.byte ${[...Buffer.from(why, "utf8")].join(", ")}`);
+      this.mark(`${l}.end`);
+    }
+    if (!globals.length) return;
+    this.put("\t.bss", true);
+    this.put("\t.p2align 3", true);
+    for (const s of globals) {
+      this.mark(`g${s.id}`);
+      this.put(`.zero ${8 * (words(s.ret).length + 1)}`);
+    }
   }
   initialised(s) {
     return s.global && s.used === this.P.round;
@@ -146,7 +206,7 @@ export class Generator {
     this.queue = [];
     this.start = this.lines.length;
     const src = s.line ? (this.P.source[s.line - 1] || "").trim() : "";
-    this.put(`# ${s.name}${src ? `   ${s.line}: ${src}` : ""}   →  ${showType(s.ret)}${s.mv ? " か !_" : ""}`, true);
+    this.put(`${T.comment} ${s.name}${src ? `   ${s.line}: ${src}` : ""}   →  ${showType(s.ret)}${s.mv ? " か !_" : ""}`, true);
     T.funcHead(this, this.name(s));
     let loops = false;
     walk(s.body, (n, tail) => (loops ||= tail && n.n === "call" && n.spec === s));
@@ -155,14 +215,29 @@ export class Generator {
     const st = new State();
     let live = new Set();
     let C = new Return(this, s);
+    this.link = null;
+    if (T.link) {
+      [this.link] = fresh(INT).x;
+      live = this.linked();
+      st.loc.set(this.link.id, { p: this.link, r: T.link, s: null });
+      // 回る関数が中で呼ぶなら、返り番地は輪の外で1度だけ積む。
+      let inner = false;
+      walk(s.body, (n, tail) => (inner ||= !tail && (n.n === "call" || n.n === "ext")));
+      if (loops && inner) {
+        this.spill(st, live);
+        st.loc.get(this.link.id).r = null;
+      }
+    }
     s.moving = loops ? this.movingVessel(s) : null;
     if (s.moving !== null) {
       const [mark] = fresh(INT).x;
       T.pushTop(this, mark, st);
       C = new Region(this, C, mark, "top", live, true);
-      live = new Set([mark.id]);
-      this.from.set(s.args[s.moving].id, live).set(s.args[s.moving + 1].id, live);
+      live = union(live, [mark.id]);
+      const from = new Set([mark.id]);
+      this.from.set(s.args[s.moving].id, from).set(s.args[s.moving + 1].id, from);
     }
+    this.base = st.frame;
     this.argRegs(s.args.map((p) => p.c), s).forEach((r, i) => st.loc.set(s.args[i].id, { p: s.args[i], r, s: null }));
     if (loops) {
       this.head = this.label();
@@ -290,6 +365,19 @@ export class Generator {
       if (l.s !== null) st.slots[l.s] = null;
       st.loc.delete(id);
     }
+  }
+  linked() {
+    return new Set(this.link ? [this.link.id] : []);
+  }
+  linkAt(st) {
+    const l = this.link && st.loc.get(this.link.id);
+    return l ? l.r || l.s : null;
+  }
+  /** 関数を出る（か、頭へ戻る）前に、返り番地を戻して、n 段降ろす。 */
+  unwind(st, n) {
+    const at = this.linkAt(st);
+    if (typeof at === "number" && at >= st.frame - n) this.T.relink(this, this.T.slotOff(st.frame, at), n);
+    else this.T.release(this, n);
   }
   /** 呼ぶ前に、後で要る値を積む。 */
   spill(st, live) {
@@ -702,38 +790,40 @@ class Return {
   value(n, live, st) {
     const { g, spec } = this;
     if (this.append) {
-      g.append(n.d, spec.ret.el, new Set(), st);
+      g.append(n.d, spec.ret.el, live, st);
       return this.done(st);
     }
     const regs = g.retRegs(n.d.p.map((at) => g.classOf(at)));
     g.T.moves(g, n.d.p.map((at, i) => ({ c: g.classOf(at), dst: regs[i], src: g.op(at, st) })));
-    g.T.release(g, st.frame);
+    g.unwind(st, st.frame);
     if (spec.flag) g.T.present(g);
     return g.T.ret(g);
   }
   done(st) {
-    this.g.T.release(this.g, st.frame);
+    this.g.unwind(st, st.frame);
     this.g.T.ret(this.g);
   }
   absent(st) {
     const { g, spec } = this;
-    if (!this.stubs.has(st.frame)) {
-      const n = st.frame;
-      this.stubs.set(n, g.later(() => {
-        g.T.release(g, n);
+    const key = `${st.frame}/${g.linkAt(st)}`;
+    if (!this.stubs.has(key)) {
+      const s = st.clone();
+      this.stubs.set(key, g.later(() => {
+        g.unwind(s, s.frame);
         if (!this.append && spec.ret.k === "list") g.T.empty(g);
         else if (spec.flag) g.T.absent(g);
         g.T.ret(g);
       }));
     }
-    return this.stubs.get(st.frame);
+    return this.stubs.get(key);
   }
   call(n, live, st) {
     const { g, spec } = this;
     if (n.t.k !== "never" && !g.sameReturn(n.spec, spec)) return g.bound(n, live, this, st);
     g.passArgs(n, st);
-    g.T.release(g, st.frame);
-    return g.T.jump(g, n.spec === spec ? g.head : g.name(n.spec));
+    const again = n.spec === spec && g.head !== g.name(spec);
+    g.unwind(st, again ? st.frame - g.base : st.frame);
+    return g.T.jump(g, again ? g.head : g.name(n.spec));
   }
 }
 
@@ -861,7 +951,7 @@ class Region {
   absent(st) {
     const { g } = this;
     const { open } = this.outermost(new Set());
-    const key = JSON.stringify([st.frame, ...["top", "arena"].map((k) => open[k] && g.op(V(open[k].mark), st))]);
+    const key = JSON.stringify([st.frame, g.linkAt(st), ...["top", "arena"].map((k) => open[k] && g.op(V(open[k].mark), st))]);
     const { stubs } = this.outside;
     if (!stubs.has(key)) {
       const s = st.clone();
@@ -901,7 +991,7 @@ class Region {
     const regs = g.argRegs(n.args.map((at) => g.classOf(at)), g.spec);
     if (made) {
       const rest = n.args.filter((_, j) => j !== i && j !== i + 1);
-      g.spill(st, union(fv({ n: "val", d: { p: rest } }), [loop.mark.id]));
+      g.spill(st, union(fv({ n: "val", d: { p: rest } }), [loop.mark.id, ...g.linked()]));
       T.moves(g, [loop.mark, p, e].map((at, j) => ({ c: "g", dst: T.args.g[j], src: g.op(j ? at : V(at), st) })));
       T.call(g, "sign_move");
       g.forget(st);
@@ -910,7 +1000,7 @@ class Region {
       if (inner) T.writeTop(g, g.op(V(inner.mark), st));
       T.moves(g, n.args.map((at, j) => ({ c: g.classOf(at), dst: regs[j], src: g.op(at, st) })));
     }
-    T.release(g, st.frame - 1);
+    g.unwind(st, st.frame - g.base);
     T.jump(g, g.head);
   }
 }
