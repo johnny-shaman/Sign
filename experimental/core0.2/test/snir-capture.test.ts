@@ -28,6 +28,10 @@ const CELLS: [string, string, (number | string)[], string,
     "f : x y ? (x ' 0) + y\nvs : [3 4]\nmain : (f vs) 10", [13], "13\n"],
   ["pattern", "f : [x y] ? x + y\nmain : f 3 4", [7], "7\n"],
   ["seats", "f : x [a b] ? x + a + b\nmain : f 1 [2 3]", [6], "6\n"],
+  // param-bracket-ref-mismatch (2026-12-30 ruling):
+  // tight brackets are two reference seats, first
+  // element each, on every route.
+  ["seats-tight-refs", "f : [x][y] ? x + y\nmain : f[30 99][12 88]", [42], "42\n"],
   ["capture", "mk : n ? [x ? x + n]\nmain : (mk 10) 5", [15], "15\n"],
   // Capture through a list/structure cell rides a dynamic
   // seat: the $/@ A/B ruling is pending, so the seat is

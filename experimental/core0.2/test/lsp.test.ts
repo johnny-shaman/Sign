@@ -94,6 +94,32 @@ test("lsp seat warnings: element vessel, blank2 tier, boundary refusal and cap",
   assert.equal(actions[0]!.result.length, 3);
 });
 
+test("lsp seat warnings: tight parameter brackets name param-bracket-ref-mismatch", () => {
+  // One reference per parameter bracket (2026-12-30):
+  // the tight header reads as the spaced seats and
+  // warns with a space quickfix; the spaced header and
+  // tight adjacency in expression position do not.
+  const tight = diagnosticsFor("f: [x][y]? x + y\nmain: f [30] [12]\n");
+  assert.deepEqual(tight.map((d) => [d.severity, d.code]),
+    [[2, "param-bracket-ref-mismatch"]]);
+  assert.match(tight[0]!.message, /one reference per bracket/);
+  const fixes = codeActionsFor(
+    "f: [x][y]? x + y\n", "file:///t.sn",
+    { start: { line: 0, character: 6 }, end: { line: 0, character: 8 } },
+  );
+  assert.deepEqual(fixes.map((a) => a.edit.changes["file:///t.sn"]![0]!.newText), ["] ["]);
+  assert.deepEqual(diagnosticsFor("f: [x] [y]? x + y\nmain: f[30][12]\n"), []);
+  assert.deepEqual(diagnosticsFor("f: [x y]? x + y\n"), []);
+  const tabbed = diagnosticsFor("f: [x]\t[y]? x + y\n");
+  assert.deepEqual(tabbed.map((d) => d.code), ["param-bracket-ref-mismatch"]);
+  // An empty bracket seat is one discarded reference
+  // and warns under the empty-seat name.
+  const empty = diagnosticsFor("f: [x] []? x\n");
+  assert.deepEqual(empty.map((d) => [d.severity, d.code]),
+    [[2, "param-bracket-ref-mismatch-empty-seat"]]);
+  assert.match(empty[0]!.message, /discarded reference/);
+});
+
 test("lsp framing round-trips, split chunks included", () => {
   const wire = encodeMessage({ jsonrpc: "2.0", id: 1, method: "initialize" })
     + encodeMessage({ jsonrpc: "2.0", method: "exit" });

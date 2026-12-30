@@ -129,6 +129,53 @@ test("empty brackets are a value (the empty vessel)", () => {
   assert.equal(definitions.get("none")?.kind, "A");
 });
 
+test("param-bracket-ref-mismatch: tight brackets read as spaced seats, one reference per bracket", () => {
+  // 2026-12-30 ruling: `f : [x][y] ?` is two references,
+  // x and y the first element of each — the tight and
+  // spaced writings are one tree. `[x y] ?` stays one
+  // reference (pattern), `[[x][y]] ?` one reference
+  // holding two bracket elements.
+  for (const [src, seats] of [
+    ["f : [x] [y] ? x + y", "(? [[x] [y]] (add x y))"],
+    ["f : [x][y] ? x + y", "(? [[x] [y]] (add x y))"],
+    ["f : [x]\t[y] ? x + y", "(? [[x] [y]] (add x y))"],
+    // A tight name is a name seat (binds whole), as spaced.
+    ["f : [x]y ? x + y", "(? [[x] y] (add x y))"],
+    ["f : x[y] ? x + y", "(? [x [y]] (add x y))"],
+  ] as const) {
+    const { definitions } = readProgram(src);
+    const tree = definitions.get("f")?.tree as { seats?: unknown[]; pattern?: unknown };
+    assert.equal(printTree(tree as never), seats, src);
+    assert.equal(tree.seats?.length, 2, src);
+    assert.equal(tree.pattern, undefined, src);
+  }
+  const pattern = readProgram("f : [x y] ? x + y").definitions.get("f")?.tree as
+    { seats?: unknown; pattern?: unknown[] };
+  assert.equal(pattern.seats, undefined);
+  assert.equal(pattern.pattern?.length, 2);
+  const nested = readProgram("f : [[x][y]] ? x + y").definitions.get("f")?.tree as
+    { seats?: unknown; pattern?: unknown[] };
+  assert.equal(nested.seats, undefined);
+  assert.equal(nested.pattern?.length, 2);
+  // Tight adjacency in expression position is the same
+  // blank: a tight call, and a tab separates terms
+  // instead of gluing one name / literal.
+  assert.equal(onlyTree("f[30][12]"), onlyTree("f [30] [12]"));
+  assert.equal(onlyTree("f 30\t12"), onlyTree("f 30 12"));
+  // A prefix mark tight on a bracket is still one term.
+  assert.equal(onlyTree("-[30]"), "-[30]");
+  // An empty/unit bracket seat binds no name but is
+  // still one reference (a discard seat, as the
+  // self-host reader already took it).
+  const discard = readProgram("f : [] ? 42").definitions.get("f")?.tree as
+    { pattern?: unknown[] };
+  assert.deepEqual(discard.pattern, []);
+  for (const src of ["f : [x] [] ? x", "f : [_] [y] ? y"]) {
+    const tree = readProgram(src).definitions.get("f")?.tree as { seats?: unknown[] };
+    assert.equal(tree.seats?.length, 2, src);
+  }
+});
+
 test("unbalanced brackets are refused with the line number", () => {
   assert.throws(
     () => readProgram("x : 1\n[+ 2"),

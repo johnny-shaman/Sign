@@ -382,7 +382,16 @@ function splitChunks(text: string, line: number): { text: string; gap: number }[
   const chunks: { text: string; gap: number }[] = [];
   let current = "";
   let gap = 0;
-  let pendingGap = 0;
+  // The separator run before the next chunk: spaces
+  // count toward the blank2 tier, a tab is one blank1
+  // separator however often repeated (the self-host
+  // lexer skips tabs the same way). A tab glued into a
+  // chunk used to make one name of `x\ty` / `[x]\t[y]`
+  // (param-bracket-ref-mismatch, 2026-12-30 ruling).
+  let pendingSpaces = 0;
+  let pendingTab = false;
+  const pendingGap = (): number =>
+    pendingSpaces >= 2 ? pendingSpaces : pendingSpaces + (pendingTab ? 1 : 0) > 0 ? 1 : 0;
   let depth = 0;
   let inString = false;
   // Boundary norm `||x||` (2026-12-25, Lambek Boundary.lean):
@@ -415,7 +424,7 @@ function splitChunks(text: string, line: number): { text: string; gap: number }[
       if (!inNorm && (current === "" || /[[({,]$/u.test(current)) &&
           after !== undefined && after !== " " && after !== "|") {
         inNorm = true;
-        if (current === "") gap = pendingGap;
+        if (current === "") gap = pendingGap();
         current += "||";
         i += 1;
         continue;
@@ -430,16 +439,18 @@ function splitChunks(text: string, line: number): { text: string; gap: number }[
     if (ch === "[" || ch === "{" || ch === "(") depth += 1;
     if (ch === "]" || ch === "}" || ch === ")") depth -= 1;
     if (depth < 0) throw new SignSyntaxError(line, "unbalanced closing bracket");
-    if (ch === " " && depth === 0 && !inNorm) {
+    if ((ch === " " || ch === "\t") && depth === 0 && !inNorm) {
       if (current !== "") {
         chunks.push({ text: current, gap });
         current = "";
-        pendingGap = 0;
+        pendingSpaces = 0;
+        pendingTab = false;
       }
-      pendingGap += 1;
+      if (ch === " ") pendingSpaces += 1;
+      else pendingTab = true;
       continue;
     }
-    if (current === "") gap = pendingGap;
+    if (current === "") gap = pendingGap();
     current += ch;
   }
   if (inString) throw new SignSyntaxError(line, "unterminated string");
@@ -832,6 +843,31 @@ function chunkToItems(chunk: string, line: number, defs: ReadonlyMap<string, Def
     }
     if (ch === "`") { inString = true; i += 1; continue; }
     if (ch === "\\") { i += 2; continue; }
+    // Tight adjacency reads as one blank (param-bracket-
+    // ref-mismatch, 2026-12-30 ruling: one reference per
+    // parameter bracket, `f : [x][y] ?` is two seats).
+    // A bracket term tight against the next term, or a
+    // term tight against a bracket, is two items in the
+    // coproduct flow exactly as the spaced writing is:
+    // `[x][y]`, `[x]y`, `x[y]`, `f[30][12]`. Before this
+    // the first two refused as unbalanced / not spanning
+    // and `x[y]` silently read as one name. A segment of
+    // prefix marks alone (`-[30]`, `$[30]`) is one term
+    // and does not cut; postfix-mark adjacency
+    // (`[x]~[y]`) keeps its operator reading.
+    if (depth === 0 && i > start) {
+      const prev = rest[i - 1] as string;
+      const seg = rest.slice(start, i);
+      const marksOnly = [...seg].every((c) => "#!~$@-".includes(c));
+      const opensBracket = ch === "[" || ch === "(";
+      const afterBracket = prev === "]" || prev === ")";
+      const termEnd = afterBracket || /[\p{L}0-9_`]/u.test(prev);
+      const termStart = /[\p{L}0-9_]/u.test(ch);
+      if (!marksOnly && ((opensBracket && termEnd) || (afterBracket && termStart))) {
+        flush(i);
+        start = i;
+      }
+    }
     if (ch === "[" || ch === "{" || ch === "(") depth += 1;
     if (ch === "]" || ch === "}" || ch === ")") depth -= 1;
     if (depth === 0 && i === start && rest.startsWith("||", i) &&
@@ -1719,10 +1755,25 @@ function bindingItems(tree: Tree): Tree[] {
   return [tree];
 }
 
+/** An empty / unit bracket in parameter position: one
+ *  reference seat binding no name (a discard seat).
+ *  The self-host reader already took it so; the TS
+ *  reader refused it (param-bracket-ref-mismatch-
+ *  empty-seat). It now reads as a bracket seat with
+ *  no elements — the bracket count still states the
+ *  reference count — and the LSP warns under that
+ *  name, since a discarded reference is easily
+ *  misread as no seat at all. */
+function emptySeat(item: Tree): boolean {
+  return item.type === "unit" || (item.type === "literal" && item.text === "[]");
+}
+
 /** Read the inside of a parameter bracket as a pattern (R64). */
 function patternElems(inner: Tree, line: number): PatternElem[] {
+  if (emptySeat(inner)) return [];
   const items = bindingItems(inner);
   const elems: PatternElem[] = items.map((item, i) => {
+    if (emptySeat(item)) return { type: "bracket", elems: [] } as PatternElem;
     if (item.type === "name") return { type: "name", name: item.text } as PatternElem;
     if (item.type === "bracket") return { type: "bracket", elems: patternElems(item.inner, line) } as PatternElem;
     if (item.type === "marked" && item.core.type === "name" && item.marks.includes("~")) {
@@ -1756,14 +1807,35 @@ function patternNames(elems: readonly PatternElem[]): string[] {
  * received thing is taken apart (in a sense, its type). The
  * seats ride as ParamRows, the parameter block's own seat
  * shape, only without defaults (a default lives in a block).
+ *
+ * Seat effect (param-bracket-ref-mismatch, 2026-12-30
+ * ruling): each parameter bracket is exactly one
+ * reference seat — `[x] [y] ?` (tight `[x][y] ?` the
+ * same) is two references, x and y the first element
+ * of each; `[x y] ?` is one reference taken apart.
+ * The firing condition is the bracket count on the
+ * left of `?` (a parameter block's bracket rows the
+ * same), never the name count inside a bracket. What
+ * still does not follow the bracket count — a surplus
+ * argument stacking past the last seat, a written
+ * vessel spreading over plain mouths, defaults filling
+ * a leftover partial — keeps its own named reading
+ * and is not decided by this name.
  */
 function lambdaParams(left: Tree, line: number): { params: string[]; pattern?: PatternElem[]; seats?: ParamRow[] } {
+  if (emptySeat(left)) return { params: [], pattern: [] };
   if (left.type === "bracket") {
     const pattern = patternElems(left.inner, line);
     return { params: patternNames(pattern), pattern };
   }
-  if (left.type === "construct" && left.items.some((item) => item.type === "bracket")) {
-    const seats: ParamRow[] = left.items.map((item) => {
+  // bindingItems unfolds an application/composition
+  // fold too: a bracket whose inside is function-kind
+  // (`[_] [y] ?`) folds as a compose stage, but in
+  // parameter position it is still one seat.
+  const seatItems = bindingItems(left);
+  if (seatItems.length > 1 && seatItems.some((item) => item.type === "bracket" || emptySeat(item))) {
+    const seats: ParamRow[] = seatItems.map((item) => {
+      if (emptySeat(item)) return { type: "bracket", elems: [] } as ParamRow;
       if (item.type === "name") return { type: "name", name: item.text } as ParamRow;
       if (item.type === "bracket") return { type: "bracket", elems: patternElems(item.inner, line) } as ParamRow;
       throw new SignSyntaxError(line, "lambda parameters must be names or bracket seats");

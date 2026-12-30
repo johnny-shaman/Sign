@@ -1519,6 +1519,39 @@ test("mixed headers: the inline seats read as the parameter block's rows", () =>
   assert.deepEqual(lineValues(block), ["<function>", "105"]);
 });
 
+test("param-bracket-ref-mismatch: each parameter bracket is one reference, tight or spaced", () => {
+  // 2026-12-30 ruling. Two brackets take two
+  // references (first element each, the rest of each
+  // vessel unbound); one bracket takes one reference
+  // apart; one vessel handed to a two-bracket function
+  // fills only the first seat and the partial stands.
+  const two = [
+    "f : [x][y] ? x + y",
+    "f [30] [12]",
+    "f [30 99] [12 88]",
+    "f 30 12",
+    "(f [30]) [12]",
+    "f[30][12]",
+  ].join("\n");
+  assert.deepEqual(lineValues(two), ["42", "42", "42", "42", "42"]);
+  const one = [
+    "g : [x y] ? x + y",
+    "g [30 12]",
+    "h : [x] [y] ? x + y",
+    "(h [30 12]) [7]",
+  ].join("\n");
+  assert.deepEqual(lineValues(one), ["42", "37"]);
+  // An empty bracket is a discarded reference, still
+  // one seat in the count.
+  const discard = [
+    "d : [x][] ? x",
+    "d [42] [9]",
+    "e : [] ? 42",
+    "e [9]",
+  ].join("\n");
+  assert.deepEqual(lineValues(discard), ["42", "42"]);
+});
+
 test("packages: an imported file's exported definitions evaluate here; its own names win", () => {
   const lib = "#inc: x? x + 1\nbase: 40\n#answer: base + 2\nsecret: 99\n";
   const imports = new Map([["lib.sn", lib]]);

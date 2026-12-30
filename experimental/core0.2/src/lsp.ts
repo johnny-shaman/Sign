@@ -48,7 +48,11 @@
  * hints its tier, hover names the seat context
  * (flow / factor / element / restPositive / grouping /
  * boundary norm), and ||fn|| / ||$addr|| /
- * over-cap ||range|| diagnose by name. Seat scans are
+ * over-cap ||range|| diagnose by name. Tight
+ * parameter brackets (`[x][y] ?`, one reference per
+ * bracket, 2026-12-30 ruling) warn as
+ * param-bracket-ref-mismatch with a space quickfix.
+ * Seat scans are
  * textual per row line (the reader's tree carries no
  * columns); strings are masked, comment lines are not
  * rows and never scanned. Named limit: a seat shape
@@ -340,6 +344,88 @@ function boundaryHits(
   return out;
 }
 
+/** Tight parameter brackets (param-bracket-ref-
+ *  mismatch, 2026-12-30 ruling: one reference per
+ *  parameter bracket). The header left of a `?` —
+ *  back to the last top-level `:` / `(` / line head —
+ *  written tight (`[x][y] ?`, `[x]y ?`, `x[y] ?`) or
+ *  tab-separated reads as the spaced seats, each
+ *  bracket one reference; it is the shape most easily
+ *  misread as one vessel / one name, so it warns with
+ *  a space quickfix. The spaced header and tight
+ *  adjacency in expression position do not warn.
+ *  Named limit: a header split across lines (the
+ *  parameter block) is not scanned. An empty/unit
+ *  bracket seat (`[] ?`, `[_] [y] ?`) is one
+ *  discarded reference and warns as
+ *  param-bracket-ref-mismatch-empty-seat. */
+function paramBracketHits(lineText: string, line: number): SeatHit[] {
+  const masked = maskStrings(lineText);
+  const out: SeatHit[] = [];
+  for (let q = 0; q < masked.length; q++) {
+    if (masked[q] !== "?") continue;
+    let start = 0;
+    let depth = 0;
+    for (let i = q - 1; i >= 0; i--) {
+      const c = masked[i]!;
+      if (c === "]" || c === ")") depth++;
+      else if (c === "[" || c === "(") {
+        if (depth === 0) { start = i + 1; break; }
+        depth--;
+      } else if (c === ":" && depth === 0) { start = i + 1; break; }
+    }
+    const header = masked.slice(start, q);
+    if (!header.includes("[") && !header.includes("\t")) continue;
+    const hit = (at: number, len: number, spaced: string): void => {
+      const range = {
+        start: { line, character: start + at },
+        end: { line, character: start + at + len },
+      };
+      out.push({
+        diagnostic: {
+          range,
+          severity: 2,
+          source: "sign",
+          code: "param-bracket-ref-mismatch",
+          message: "seat: tight parameter brackets read as spaced seats, one reference per bracket "
+            + "(`[x][y] ?` is two references, x and y the first element of each; `[x y] ?` is one). "
+            + "Write the blank so the bracket count is visible.",
+        },
+        fixes: [{ title: `space the seats: ${spaced}`, range, newText: spaced }],
+      });
+    };
+    for (let i = 0; i + 1 < header.length; i++) {
+      const a = header[i]!;
+      const b = header[i + 1]!;
+      if ((a === "]" && (b === "[" || /[\p{L}0-9_]/u.test(b))) ||
+          (b === "[" && /[\p{L}0-9_]/u.test(a))) {
+        hit(i, 2, `${a} ${b}`);
+      } else if (a === "\t" && i > 0 && !/[\s:(]/.test(header[i - 1]!) && !/\s/.test(b)) {
+        hit(i, 1, " ");
+      }
+    }
+    for (const empty of header.matchAll(/\[\]|\[_\]/g)) {
+      const at = empty.index;
+      out.push({
+        diagnostic: {
+          range: {
+            start: { line, character: start + at },
+            end: { line, character: start + at + empty[0].length },
+          },
+          severity: 2,
+          source: "sign",
+          code: "param-bracket-ref-mismatch-empty-seat",
+          message: "seat: an empty/unit parameter bracket is one discarded reference "
+            + "(the bracket count states the reference count); write a name inside it "
+            + "if the reference is meant to bind.",
+        },
+        fixes: [],
+      });
+    }
+  }
+  return out;
+}
+
 /** Row lines of a read program (definitions, plain
  *  lines, block rows): the lines seat scans may touch.
  *  Comment lines are not rows. */
@@ -370,6 +456,7 @@ function seatHits(source: string, read: ReturnType<typeof readProgram>): SeatHit
   for (const line of [...rowLines(read)].sort((a, b) => a - b)) {
     const text = lines[line] ?? "";
     out.push(...elementSeatHits(text, line));
+    out.push(...paramBracketHits(text, line));
     blank2.push(...blank2Hits(text, line));
     for (const d of boundaryHits(text, line, read.definitions)) out.push({ diagnostic: d, fixes: [] });
   }
