@@ -673,7 +673,10 @@ export class Elaborator {
     const go = (i, f) => {
       const row = rows[i];
       if (!row) return nothing(f);
-      if (branches && isOp(row, ":")) return this.bind(this.condition(row.left, env, f, line), f, (_, g) => this.settle(this.row(row.right, env, "eval", g, line), g), (g) => go(i + 1, g));
+      if (branches && isOp(row, ":")) {
+        const at = (this.line = this.lineOf(row) ?? line); // information の行は、枝の行
+        return this.bind(this.condition(row.left, env, f, at), f, (_, g) => this.settle(this.row(row.right, env, "eval", g, at), g), (g) => go(i + 1, g));
+      }
       const r = this.settle(this.row(row, env, "eval", f, line), f);
       return i === rows.length - 1 ? r : this.bind(r, f, (_, g) => go(i + 1, g), (g) => nothing(g));
     };
@@ -1013,7 +1016,8 @@ export class Elaborator {
     }
     // 撒いた積（長さの分かる物）は、その場で並べる。
     s = s.flatMap((d) => (d.d === "sp" && d.v && d.t.k !== "list" && d.t.k !== "range" ? this.fields(d.v).map((x) => (x.d === "fn" ? this.pack(x) : x)) : [d]));
-    const text = s.some((d) => isText(d.t)) && s.every((d) => isText(d.t) || d.t.k === "char");
+    // 自分を撒く再帰の1周目は、撒く物の型がまだ出ていない（NEVER か、無い道しか見えない VOID）。それは数えずに決める（1段ずつ剥がした形と、同じ答えになるように）。
+    const text = s.some((d) => isText(d.t)) && s.every((d) => isText(d.t) || ["char", "never", "void"].includes(d.t.k));
     if (!text && !s.some((d) => d.d === "sp")) return this.leaf(rowOf(s), facts);
     // 文字列どうしの隣は繋がる。撒いた物があれば、要素を前から置いた1つの器。
     return this.vessel(s.map((d) => (d.d === "sp" ? { e: d.e } : text && isText(d.t) ? { e: this.leaf(d, facts) } : { d })), facts);

@@ -72,7 +72,7 @@ Sign の元を読み、型を推論だけで全部出して、演算子を機械
 	node test/run.js aarch64
 
 `cases.js` と `forms.js` は手で出した答え（`forms.js` は形ごとに1本ずつで、断りと知らせの文も見る）、`random.js` は乱数で作った Int のプログラムを解釈器と、`vessels.js` は器・構造体・文字列のプログラムを、`structs.js` は構造体の席と撒きと書き換えを、`points.js` は Int・UInt・Float・文字の混ざった式を、JS で書いた同じ計算と突き合わせる。
-`random.js` には、足し上げを溢れの際の数で試す `sums` と、口の数を 6〜8 にする `wide` がある。AArch64 は qemu で走らせている（実機ではまだ）。
+`random.js` のプログラムは `programs.js` が作る（`sign/test/codegen.test.js` も使う）。`random.js` には、足し上げを溢れの際の数で試す `sums` と、口の数を 6〜8 にする `wide` がある。AArch64 は qemu で走らせている（実機ではまだ）。
 
 ## 計測
 
