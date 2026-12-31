@@ -6,7 +6,7 @@
  * 番地と数の混ぜ、器どうしの算術には射が無いので `!_`。ただし長さ 1 の器は中の値と同じ（`[x] ≅ x`）なので、長さを見てから決める。
  */
 import {
-  NotYet, Widen, INT, UINT, ADDR, FLOAT, CHAR, INT_MIN, INT_MAX, list, isPoint, isText, charTop, arithRange, refine, nonZero,
+  NotYet, Widen, INT, UINT, ADDR, FLOAT, CHAR, INT_MIN, INT_MAX, list, sameType, facing, isPoint, isText, charTop, arithRange, refine, nonZero,
 } from "./types.js";
 import { I, F, nothing, one, bind as mkBind, stop, ends } from "./core.js";
 
@@ -435,7 +435,12 @@ export const numbers = {
       return pairs(this.cells(a), this.cells(b), facts);
     }
     for (const d of [a, b]) if (d.t.k === "range") return this.coerce(d, list(d.t.el), facts, (x, f) => (d === a ? this.same(x, b, f, K, A) : this.same(a, x, f, K, A)));
-    if (s.k === "struct" || t.k === "struct") return s.k === t.k && s.names.join("\n") === t.names.join("\n") ? pairs(this.fields(a), this.fields(b), facts) : A(facts);
+    if (s.k === "struct" || t.k === "struct") {
+      const to = s.k === t.k && facing(s, t);
+      if (!to) return A(facts);
+      const ys = this.fields(b);
+      return pairs(this.fields(a), to.map((i) => ys[i]), facts);
+    }
     if (s.k !== "list" && t.k !== "list") return pairs(this.fields(a), this.fields(b), facts);
     if (s.k !== "list" || t.k !== "list") {
       // 長さの分かる並びと器：長さがそろう時だけ、要素ごとに。
@@ -447,7 +452,7 @@ export const numbers = {
     }
     if (isPoint(s.el) && isPoint(t.el) && s.el.k !== t.el.k) return A(facts);
     // 置いてある字面どうしは、いま比べられる。
-    const [u, v] = [a, b].map((d) => this.placed(d));
+    const [u, v] = sameType(s, t) ? [a, b].map((d) => this.placed(d)) : [];
     if (u && v) return u.length === v.length && u.every((c, i) => c.c === v[i].c && c.v === v[i].v) ? K(facts) : A(facts);
     const go = this.loop("same", 2, (el, [xs, ys], f) => el.each(xs, f, (x, more, g) => el.each(ys, g, (y, next, h) => el.same(x, y, h, (m) =>
       more(m, (r, o) => next(o, (r2, q) => el.call(go, [r, r2], q), nothing), (o) => next(o, (_, q) => nothing(q), one)), nothing))));

@@ -30,7 +30,9 @@ const show = (v, top = true) => {
   const t = v.s.map(([n, x]) => `${n}:${show(x, false)}`).join(" ");
   return top ? t : `[${t}]`;
 };
-const same = (a, b) => show(a, false) === show(b, false);
+// 構造体は、欄を書いた順に依らずに比べる。
+const sorted = (v) => (v && v.s ? { s: v.s.map(([n, x]) => [n, sorted(x)]).sort(([m], [n]) => (m < n ? -1 : 1)) } : v);
+const same = (a, b) => show(sorted(a), false) === show(sorted(b), false);
 const div = (k, x) => (x === 0 ? null : Math.trunc(k / x) + 0);
 
 const NAMES = ["p", "q", "r", "t", "u", "v"];
@@ -86,6 +88,8 @@ function program() {
   let src = LIB + defs.map((d) => d.src).join("");
   // 枝で分かれる物、並びに入れた物、口で受ける物。
   for (const d of defs) src += `w${d.name} : x ?\n\tx > 0 : ${d.name} x\n\t${d.name} (x + 1)\n\nl${d.name} : n ?\n\tn > 0 : [(${d.name} (n - 2)) ~(l${d.name} (n - 1))]\n\n`;
+  // 同じ欄を、違う順に書いた物。
+  for (const d of defs) src += `m${d.name} : x ? [\n${[...d.names].map((n) => [rnd(1000), n]).sort(([p], [q]) => p - q).map(([, n]) => `\t${n} : (${d.name} x) ' ${n}\n`).join("")}]\n`;
   src += NAMES.map((n) => `g${n} : [~o] ? o ' ${n}\n`).join("");
   const want = [];
   const say = (t, v) => ((src += `${t}\n`), want.push(show(v)));
@@ -101,7 +105,7 @@ function program() {
     }
     const size = v.s.length;
     const n = pick(NAMES);
-    const k = rnd(12);
+    const k = rnd(13);
     if (k < 2) say(t, v);
     else if (k === 2) say(`${t} ' ${n}`, get(v, n));
     else if (k === 3) say(`g${n} ${t}`, get(v, n));
@@ -116,6 +120,12 @@ function program() {
     } else if (k === 7) {
       const y = rnd(2) ? x : small();
       say(`${t} == (${d.name} ${num(y)})`, same(v, d.make(y)) ? v : null);
+    } else if (k === 12) {
+      const o = rnd(4) ? d : pick(defs);
+      const y = rnd(3) ? x : small();
+      // 左が無いかもしれないと、`!==` の答えがどちらの辺にもなって、順の違う構造体の合流で断る。左が字面の数から作った物の時だけ使う。
+      const [is, eq] = [same(v, o.make(y)), rnd(3) > 0 || !/^\(s\d (\d+|\(0 - \d+\))\)$/.test(t)];
+      say(`${t} ${eq ? "==" : "!=="} (m${o.name} ${num(y)})`, is === eq ? v : null);
     } else if (k === 8 || k === 9) {
       // 括りの名前：順に依らず、同じ名前の欄。無ければ `!_`。`~all` は、渡した構造体そのもの。
       const own = NAMES.map((m) => [rnd(1000), m]).sort(([p], [q]) => p - q).map(([, m]) => m).slice(0, 1 + rnd(3));

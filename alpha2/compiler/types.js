@@ -97,6 +97,16 @@ export const isText = (t) => t.k === "list" && t.el.k === "char";
 export const isPoint = (t) => ["int", "uint", "float", "char", "addr"].includes(t.k);
 
 export const sameNames = (a, b) => a.names.length === b.names.length && a.names.every((n, i) => n === b.names[i]);
+/**
+ * 構造体 a の欄ごとに、突き合わせる b の欄の番号。名前の付いた欄は同じ名前どうし（書いた順に依らない）、鍵の無い要素は書いた順に。
+ * 欄の名前がそろわなければ null。
+ */
+export function facing(a, b) {
+  if (a.names.length !== b.names.length) return null;
+  const bare = b.names.flatMap((n, i) => (n === null ? [i] : []));
+  const to = a.names.map((n) => (n === null ? bare.shift() ?? -1 : b.names.indexOf(n)));
+  return to.includes(-1) ? null : to;
+}
 /** 欄の席どうし。片方の道に解が無ければ、走るまで在るか分からない欄になる。 */
 function joinSeat(a, b, line) {
   if (sameType(a, b)) return a;
