@@ -32,6 +32,10 @@ export const CHAR = { k: "char" };
 export const list = (el) => ({ k: "list", el });
 export const tup = (ts) => ({ k: "tup", ts });
 export const struct = (names, ts) => ({ k: "struct", names, ts });
+/** 構造体の欄のうち、走るまで在るか分からない物。語は、在るかの印（0 か 1）と、在る時の値。いつも無い欄の型は VOID（語は無い）。 */
+export const opt = (t) => ({ k: "opt", of: t, ts: [INT, t] });
+/** 解の無い（かもしれない）欄の席があるか。 */
+export const gaps = (t) => t.k === "struct" && t.ts.some((u) => u.k === "void" || u.k === "opt");
 /**
  * 範囲。要素を並べずに、いまの値・刻み・終わりだけを持つ（語は ts の順）。op は次の値の作り方で、"~" は終わりへ向かって1つずつ。
  * 刻みが字面なら型の側に持つ（lit）。終わりが無ければ閉じていない（closed が偽）。
@@ -48,6 +52,8 @@ export function typeKey(t) {
       return `[${t.ts.map(typeKey).join(" ")}]`;
     case "struct":
       return `[${t.names.map((n, i) => `${n}:${typeKey(t.ts[i])}`).join(" ")}]`;
+    case "opt":
+      return `${typeKey(t.of)}?`;
     case "range":
       return `${typeKey(t.el)}~${t.op}${t.lit ?? "?"}${t.closed ? "~" : ""}`;
     case "code":
@@ -90,11 +96,21 @@ export const isText = (t) => t.k === "list" && t.el.k === "char";
 /** 数か文字か番地（語1つの点）。 */
 export const isPoint = (t) => ["int", "uint", "float", "char", "addr"].includes(t.k);
 
+export const sameNames = (a, b) => a.names.length === b.names.length && a.names.every((n, i) => n === b.names[i]);
+/** 欄の席どうし。片方の道に解が無ければ、走るまで在るか分からない欄になる。 */
+function joinSeat(a, b, line) {
+  if (sameType(a, b)) return a;
+  const bare = (t) => (t.k === "opt" ? t.of : t);
+  if (a.k === "void" || b.k === "void") return opt(bare(a.k === "void" ? b : a));
+  return a.k === "opt" || b.k === "opt" ? opt(join(bare(a), bare(b), line)) : join(a, b, line);
+}
+
 /** 2つの道の型を合わせる。`!_` と「返らない」はどちらの型にも合う。`[x] ≅ x` なので、点と器は器に合う。 */
 export function join(a, b, line) {
   if (a.k === "never" || a.k === "void") return b.k === "never" ? a : b;
   if (b.k === "never" || b.k === "void") return a;
   if (sameType(a, b)) return a;
+  if (a.k === "struct" && b.k === "struct" && sameNames(a, b)) return struct(a.names, a.ts.map((t, i) => joinSeat(t, b.ts[i], line)));
   // 閉じた範囲は、要素を並べた器と同じ物。
   if (a.k === "range" && a.closed) return join(list(a.el), b, line);
   if (b.k === "range" && b.closed) return join(a, list(b.el), line);
@@ -120,6 +136,7 @@ export function showType(t) {
   if (t.k === "list") return t.el.k === "char" ? "String" : `[~${showType(t.el)}]`;
   if (t.k === "tup") return `[${t.ts.map(showType).join(" ")}]`;
   if (t.k === "struct") return `[${t.names.map((n, i) => `${n}:${showType(t.ts[i])}`).join(" ")}]`;
+  if (t.k === "opt") return `${showType(t.of)}?`;
   if (t.k === "range") return `${showType(t.el)} の範囲`;
   if (t.k === "code") return "関数";
   if (t.k === "ref") return "関数の番地";

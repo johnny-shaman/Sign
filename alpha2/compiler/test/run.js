@@ -47,5 +47,5 @@ const run = (file, ...args) =>
     const p = spawn(process.execPath, [fileURLToPath(new URL(file, import.meta.url)), ...args], { stdio: "inherit" });
     p.on("exit", (code) => ((bad += code ? 1 : 0), done()));
   });
-for (const t of targets) await Promise.all([run("random.js", "1", "200", t), run("random.js", "2", "200", t), run("vessels.js", "1", "40", t), run("random.js", "1", "200", t, "sums"), run("random.js", "1", "100", t, "wide"), run("points.js", "1", "150", t)]);
+for (const t of targets) await Promise.all([run("random.js", "1", "200", t), run("random.js", "2", "200", t), run("vessels.js", "1", "40", t), run("structs.js", "1", "60", t), run("random.js", "1", "200", t, "sums"), run("random.js", "1", "100", t, "wide"), run("points.js", "1", "150", t)]);
 process.exitCode = bad ? 1 : 0;

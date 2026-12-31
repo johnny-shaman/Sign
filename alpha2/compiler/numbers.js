@@ -416,6 +416,11 @@ export const numbers = {
   same(a, b, facts, K, A) {
     if (a.d === "fn" || b.d === "fn") return A(facts);
     const [s, t] = [a.t, b.t];
+    // 欄の席どうし：どちらにも解が無ければ、同じ。
+    if ([s, t].some((u) => u.k === "opt" || u.k === "void")) {
+      const both = (x, f) => this.bind(this.cell(b, f), f, (y, g) => this.same(x, y, g, one, nothing), nothing);
+      return this.bind(this.bind(this.cell(a, facts), facts, both, (f) => this.bind(this.cell(b, f), f, (_, g) => nothing(g), one)), facts, (_, f) => K(f), A);
+    }
     if (isPoint(s) && isPoint(t)) {
       if (s.k !== t.k) return A(facts);
       return this.compare("=", s.k === "char" ? value(INT, a.p) : a, t.k === "char" ? value(INT, b.p) : b, facts, K, A);

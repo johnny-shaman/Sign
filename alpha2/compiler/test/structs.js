@@ -1,0 +1,150 @@
+/**
+ * 乱数で作った構造体を、手で書いた模型と突き合わせる（解釈器は、まだ字下げのブロックを持っていない）。
+ *   node test/structs.js [種] [本数] [的]
+ *
+ * 模型の決まりは3つ。書いた欄は、解が無くても席が残る。撒いた土台は、書いていない欄だけを、撒いた所に埋める。並びへ撒くと、解の無い欄は消える。
+ */
+import { compile } from "../compile.js";
+import { runAll } from "./machine.js";
+
+const [seed0 = "1", count = "40", target = "x64"] = process.argv.slice(2);
+let s = BigInt(seed0) * 104729n + 31n;
+const rnd = (n) => {
+  s = (s * 6364136223846793005n + 1442695040888963407n) & ((1n << 64n) - 1n);
+  return Number((s >> 33n) % BigInt(n));
+};
+const pick = (xs) => xs[rnd(xs.length)];
+
+// z は、コンパイルの時には値の分からない 0 以下の数（`z 97` は -3）。
+const LIB = "z : n ?\n\tn > 100 : z (n - 1)\n\tn - 100\n\nb : n ?\n\tn > 0 : [n ~(b (n - 1))]\n\n";
+const num = (v) => (rnd(3) ? (v > 0 ? `(0 - (z ${100 - v}))` : `(z ${100 + v})`) : v < 0 ? `(0 - ${-v})` : `${v}`);
+const small = () => rnd(7) - 3;
+
+// 値の模型：数、{ f: 小数 }、文字列、並び（配列）、{ s: [[名前, 値か null], …] }。
+const show = (v, top = true) => {
+  if (v === null) return "!_";
+  if (typeof v === "number") return `${v}`;
+  if (typeof v === "string") return top ? v : `\`${v}\``;
+  if (Array.isArray(v)) return top ? v.join(" ") : `[${v.join(" ")}]`;
+  if ("f" in v) return v.f.toFixed(6);
+  const t = v.s.map(([n, x]) => `${n}:${show(x, false)}`).join(" ");
+  return top ? t : `[${t}]`;
+};
+const same = (a, b) => show(a, false) === show(b, false);
+const div = (k, x) => (x === 0 ? null : Math.trunc(k / x) + 0);
+
+const NAMES = ["p", "q", "r", "t", "u", "v"];
+/** 欄の式：[綴り, (x, 前の欄) → 値, 種類]。 */
+function field(defs, before) {
+  const [j, k] = [small(), 2 + rnd(20)];
+  const kinds = [
+    () => [`x + ${k}`, (x) => x + k, "int"],
+    () => [`${k} / x`, (x) => div(k, x), "int"],
+    () => [`${k} / x`, (x) => div(k, x), "int"],
+    () => [`${k} / (x - ${j < 0 ? `(0 - ${-j})` : j})`, (x) => div(k, x - j), "int"],
+    () => [`x > ${Math.abs(j)}`, (x) => (x > Math.abs(j) ? x : null), "int"],
+    () => ["1.5 / x", (x) => (x === 0 ? null : { f: 1.5 / x }), "float"],
+    () => ["b x", (x) => (x > 0 ? Array.from({ length: x }, (_, i) => x - i) : null), "list"],
+    () => ["`ab`", () => "ab", "text"],
+  ];
+  const ints = before.filter((f) => f.kind === "int");
+  if (ints.length) kinds.push(() => ((f) => [`${f.name} + 1`, (x, own) => (own.get(f.name) ?? 0) + 1, "int"])(pick(ints)));
+  if (defs.length) kinds.push(() => ((d) => [`${d.name} x`, (x) => d.make(x), "struct"])(pick(defs)));
+  return pick(kinds)();
+}
+function define(name, defs) {
+  const names = [...NAMES].sort(() => rnd(3) - 1).slice(0, 1 + rnd(4));
+  const rows = [];
+  for (const n of names) {
+    const [src, value, kind] = field(defs, rows);
+    rows.push({ name: n, src: `${n} : ${src}`, value, kind });
+  }
+  // 土台は2つまで。同じ欄を持つ土台どうしは断るので、重ならない物だけ。
+  const taken = new Set();
+  for (const d of defs) {
+    if (rows.filter((r) => r.base).length > 1 || !rnd(2) || d.names.some((n) => taken.has(n))) continue;
+    d.names.forEach((n) => taken.add(n));
+    rows.splice(rnd(rows.length + 1), 0, { base: d, src: `(${d.name} x)~` });
+  }
+  const make = (x) => {
+    const own = new Map();
+    for (const r of rows) if (!r.base) own.set(r.name, r.value(x, own));
+    const out = [];
+    for (const r of rows) {
+      if (r.base) out.push(...r.base.make(x).s.filter(([n]) => !own.has(n)));
+      else out.push([r.name, own.get(r.name)]);
+    }
+    return { s: out };
+  };
+  const ints = rows.every((r) => (r.base ? r.base.ints : r.kind === "int"));
+  return { name, names: make(1).s.map(([n]) => n), ints, make, src: `${name} : x ? [\n${rows.map((r) => `\t${r.src}\n`).join("")}]\n` };
+}
+
+function program() {
+  const defs = [];
+  for (let i = 0; i < 2 + rnd(3); i++) defs.push(define(`s${i}`, defs));
+  let src = LIB + defs.map((d) => d.src).join("");
+  // 枝で分かれる物、並びに入れた物、口で受ける物。
+  for (const d of defs) src += `w${d.name} : x ?\n\tx > 0 : ${d.name} x\n\t${d.name} (x + 1)\n\nl${d.name} : n ?\n\tn > 0 : [(${d.name} (n - 2)) ~(l${d.name} (n - 1))]\n\n`;
+  src += NAMES.map((n) => `g${n} : [~o] ? o ' ${n}\n`).join("");
+  const want = [];
+  const say = (t, v) => ((src += `${t}\n`), want.push(show(v)));
+  const get = (v, n) => (v.s.find(([m]) => m === n) || [n, null])[1];
+  for (let i = 0; i < 16; i++) {
+    const d = pick(defs);
+    const x = small();
+    let [t, v] = [`(${d.name} ${num(x)})`, d.make(x)];
+    if (rnd(4) === 0) [t, v] = [`(w${d.name} ${num(x)})`, d.make(x > 0 ? x : x + 1)];
+    else if (rnd(4) === 0) {
+      const at = rnd(4);
+      [t, v] = [`((l${d.name} 4) ' ${at})`, d.make(4 - at - 2)];
+    }
+    const size = v.s.length;
+    const n = pick(NAMES);
+    const k = rnd(9);
+    if (k < 2) say(t, v);
+    else if (k === 2) say(`${t} ' ${n}`, get(v, n));
+    else if (k === 3) say(`g${n} ${t}`, get(v, n));
+    else if (k === 4) {
+      const at = rnd(size + 2) - 1;
+      say(`${t} ' ${at}`, at < 0 ? v.s[size - 1][1] : at < size ? v.s[at][1] : null);
+    } else if (k === 5) say(`||${t}||`, size);
+    else if (k === 6) {
+      const a = rnd(size);
+      const z = a + rnd(size - a);
+      say(`${t} ' [${a} ~ ${z}]`, { s: v.s.slice(a, z + 1) });
+    } else if (k === 7) {
+      const y = rnd(2) ? x : small();
+      say(`${t} == (${d.name} ${num(y)})`, same(v, d.make(y)) ? v : null);
+    } else {
+      // 並びから引いた構造体を撒く形は、読む段が断る（G7）。
+      if (d.ints && !t.startsWith("((l")) say(`[${t}~ 9]`, [...v.s.map(([, u]) => u).filter((u) => u !== null), 9]);
+      else say(`(${t} ' ${n} & 1) | 0`, get(v, n) === null ? 0 : 1);
+    }
+  }
+  return { src, want: want.join("\n") + "\n" };
+}
+
+const jobs = Array.from({ length: Number(count) }, program);
+let failed = 0;
+for (const j of jobs) {
+  try {
+    j.asm = compile(j.src, target).asm;
+  } catch (e) {
+    process.exitCode = 1;
+    if (++failed <= 2) console.log(`コンパイルできない：${e.reason ? e.message : e.stack.split("\n").slice(0, 8).join("\n")}\n${j.src}`);
+  }
+}
+const ran = jobs.filter((j) => j.asm);
+let bad = 0;
+runAll(ran.map((j) => j.asm), target).forEach((r, i) => {
+  const { src, want } = ran[i];
+  if (r.out === want && r.code === "0") return;
+  process.exitCode = 1;
+  if (++bad > 3) return;
+  const [w, o] = [want.split("\n"), r.out.split("\n")];
+  const k = w.findIndex((x, n) => x !== o[n]);
+  const rows = src.split("\n");
+  console.log(`食い違い（${r.code}）\n${src.slice(LIB.length)}\n${rows[rows.length - w.length + k]}\n望む答え：${w[k]}\n出た答え：${o[k]}\n${r.err}`);
+});
+console.log(`種 ${seed0}・${target}・構造体：${ran.length} 本（1本に 16 行）のうち ${ran.length - bad} 本が一致、${bad} 本が食い違い、${failed} 本がコンパイルできない`);

@@ -4,7 +4,7 @@
  * 範囲は要素を並べないまま流し、要素の並びが要る所（器に置く・撒く・後ろから数える）でだけ並べる。前から1つずつ見る所は each の1か所なので、
  * 畳みも写しも、器でも範囲でも長さの分かる並びでも同じ書き方になる。
  */
-import { NotYet, INT, UINT, FLOAT, CHAR, FULL, list, tup, struct, range, join, sizeOf, layout, words, sameType, showType, isPoint, isText, arithRange } from "./types.js";
+import { NotYet, INT, UINT, FLOAT, CHAR, FULL, list, tup, struct, gaps, range, join, sizeOf, layout, words, sameType, showType, isPoint, isText, arithRange } from "./types.js";
 import { I, V, L, val, nothing, one, stop, bind as mkBind, fresh, isNew } from "./core.js";
 import { ARITH, BITS, FLIP, value } from "./numbers.js";
 
@@ -67,7 +67,7 @@ export const vessels = {
     if (d.t.k !== "list") {
       const parts = this.fields(d);
       const x = parts[i < 0 ? parts.length + i : i];
-      return x ? this.leaf(x, facts) : nothing(facts);
+      return x ? this.cell(x, facts) : nothing(facts);
     }
     const w = this.widthOf(d);
     const [p, e] = d.p;
@@ -113,7 +113,7 @@ export const vessels = {
       const { ts } = d.t.k === "tup" ? d.t : { ts: [] };
       if (ts.length > 1 && ts.every((t) => sameType(t, ts[0]))) return this.coerce(d, list(ts[0]), facts, (x, f) => this.pick(x, i, f));
       // 型のそろわない並びと構造体：位置ごとに分ける。
-      const go = (k, f) => (k === parts.length ? nothing(f) : this.compare("=", i, int(k), f, (g) => this.leaf(parts[k], g), (g) => this.compare("=", i, int(k - parts.length), g, (h) => this.leaf(parts[k], h), (h) => go(k + 1, h))));
+      const go = (k, f) => (k === parts.length ? nothing(f) : this.compare("=", i, int(k), f, (g) => this.cell(parts[k], g), (g) => this.compare("=", i, int(k - parts.length), g, (h) => this.cell(parts[k], h), (h) => go(k + 1, h))));
       return go(0, facts);
     }
     const w = this.widthOf(d);
@@ -369,7 +369,7 @@ export const vessels = {
     switch (key.k) {
       case "name": {
         const i = d.d !== "fn" && d.t.k === "struct" ? d.t.names.indexOf(key.name) : -1;
-        return i < 0 ? nothing(facts) : this.leaf(this.fields(d)[i], facts);
+        return i < 0 ? nothing(facts) : this.cell(this.fields(d)[i], facts);
       }
       case "at":
         return this.at(d, key.i, facts);
@@ -391,7 +391,7 @@ export const vessels = {
       // 文字列の鍵は、欄の名前。
       if (d.d === "fn" || d.t.k !== "struct") return nothing(facts);
       const parts = this.fields(d);
-      const go = (n, f) => (n === parts.length ? nothing(f) : this.same(i, this.text(d.t.names[n]), f, (g) => this.leaf(parts[n], g), (g) => go(n + 1, g)));
+      const go = (n, f) => (n === parts.length ? nothing(f) : this.same(i, this.text(d.t.names[n]), f, (g) => this.cell(parts[n], g), (g) => go(n + 1, g)));
       return go(0, facts);
     }
     if (isPoint(i.t)) throw new NotYet(`${showType(i.t)} の番号`, this.line);
@@ -498,6 +498,7 @@ export const vessels = {
   /** `[F,] x1 … xn`：要素ごとに F。無くなった要素は抜ける。 */
   mapAll(fn, d, facts) {
     if (d.d === "fn") return nothing(facts);
+    if (gaps(d.t)) return this.stand(d, facts, (ds, f) => (ds.length ? this.mapAll(fn, row(ds), f) : nothing(f)));
     if (d.t.k !== "list" && d.t.k !== "range") {
       const parts = this.fields(d);
       const go = (i, out, f) => {
