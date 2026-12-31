@@ -773,7 +773,12 @@ export class Elaborator {
     if (i === terms.length) {
       if (!col) return this.close(stack, cx.place, facts, line);
       const e = col.dead ? nothing(facts) : this.close(stack, "keep", facts, line);
-      return this.bind(e, facts, (d, f) => this.apply(cx, i, col.base, col.fn, d, f), (f) => this.close([...col.base, col.fn], cx.place, f, line));
+      const none = (f) => this.close([...col.base, col.fn], cx.place, f, line);
+      const give = (d, f) => this.apply(cx, i, col.base, col.fn, d, f);
+      // 撒いた構造体（`p~`）を前から割る括りは、名前でなく、並べた値の位置で受ける。
+      const { f: to, recv } = col.fn.stages[0];
+      const lined = stack.length === 1 && stack[0].d === "sp" && stack[0].t.k === "struct" && to.params[recv.length].pats?.length;
+      return this.bind(e, facts, (d, f) => (lined ? this.stand(d, f, (ds, g) => (ds.length ? give(rowOf(ds), g) : none(g))) : give(d, f)), none);
     }
     const t = terms[i];
     if (t.given) return this.pour(cx, i, stack, col, this.leaf(t.given, facts), facts);
@@ -980,7 +985,7 @@ export class Elaborator {
       if (b.b === "spread") throw new NotYet(`撒いた構造体の欄 \`${name}\` を、同じ構造体のほかの欄から名前で見る形`, line);
       if (b.b === "knot") return this.leaf(fnDesc({ ...b.f, env: e }), facts);
       // 括りの仮引数の中の名前：渡した物からの道。
-      const go = (i, d, f) => (i === b.path.length ? this.leaf(d, f) : this.bind(b.path[i][0] === "at" ? this.at(d, b.path[i][1], f) : this.from(d, b.path[i][1], f), f, (x, g) => go(i + 1, x, g), nothing));
+      const go = (i, d, f) => (i === b.path.length ? this.leaf(d, f) : this.bind(this.received(d, b.path[i], f, line), f, (x, g) => go(i + 1, x, g), nothing));
       return go(0, b.d, facts);
     }
     const def = this.defs.get(name);
@@ -1217,15 +1222,25 @@ export class Elaborator {
     });
   }
 
-  // 口に渡した物を名前に束ねる。括りの中の名前は、渡した器の前からの射影。渡していない口は、既定値（前の口の名前が見える）。
+  // 括りの中の名前が受ける物。並びは、前からの位置と、その残り。構造体は、同じ名前の欄（無ければ `!_`。位置では当てない、R115）と、渡した構造体
+  // そのもの（名前を挙げても、器からは何も減らない）。
+  received(d, step, facts, line) {
+    const struct = d.d !== "fn" && d.t.k === "struct";
+    if (step.from !== undefined) return struct ? this.leaf(d, facts) : this.from(d, step.from, facts);
+    if (!struct) return this.at(d, step.at, facts);
+    if (step.name === null) throw new NotYet("構造体の欄を、入れ子の括りで受ける形（どの欄かを言う名前が無い）", line);
+    return this.getKey(d, { k: "name", name: step.name }, facts);
+  }
+
+  // 口に渡した物を名前に束ねる。括りの中の名前は、渡した器からの道（received）。渡していない口は、既定値（前の口の名前が見える）。
   mouths(f, recv, facts, K) {
     const vars = new Map();
     const env = { vars, parent: f.env || null };
     const put = (m, d, path) => {
       if (m.k === "name") vars.set(m.name, path.length ? { b: "path", d, path } : { b: "d", d });
       else {
-        m.pats.forEach((p, j) => put(p, d, [...path, ["at", j]]));
-        if (m.rest !== null) put({ k: "name", name: m.rest }, d, m.pats.length ? [...path, ["from", m.pats.length]] : path);
+        m.pats.forEach((p, j) => put(p, d, [...path, { at: j, name: p.k === "name" ? p.name : null }]));
+        if (m.rest !== null) put({ k: "name", name: m.rest }, d, m.pats.length ? [...path, { from: m.pats.length }] : path);
       }
     };
     const go = (i, g) => {
@@ -1387,7 +1402,7 @@ export class Elaborator {
       const parts = [];
       for (const s of ["l", "r"]) if (f[s]) parts.push([s, this.abstract(f[s], atoms)]);
       const envs = f.env ? this.capture(f).map((m) => [...m].sort(([p], [q]) => (p < q ? -1 : 1)).map(([n, b]) => [n, b, b.d ? this.abstract(b.d, atoms) : null])) : [];
-      const show = ([n, b, a]) => `${n}=${b.b}${b.path ? b.path.join("/") : ""}${b.f ? `${b.f.id}${this.late(b.f.op)}` : ""}${b.field ? "." : ""}${a ? a.key : ""}`;
+      const show = ([n, b, a]) => `${n}=${b.b}${b.path ? b.path.map((s) => s.from !== undefined ? `~${s.from}` : `${s.at}${s.name ?? ""}`).join("/") : ""}${b.f ? `${b.f.id}${this.late(b.f.op)}` : ""}${b.field ? "." : ""}${a ? a.key : ""}`;
       return {
         key: `${f.id}${f.op ? this.late(f.op) : ""}{${[...parts.map(([s, a]) => `${s}=${a.key}`), ...envs.map((vars) => vars.map(show).join(","))].join(";")}}(${rs.map((r) => r.key).join(" ")}${closed ? ";" : ""})`,
         make: (take) => {

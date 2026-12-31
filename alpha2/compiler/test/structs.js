@@ -101,7 +101,7 @@ function program() {
     }
     const size = v.s.length;
     const n = pick(NAMES);
-    const k = rnd(9);
+    const k = rnd(12);
     if (k < 2) say(t, v);
     else if (k === 2) say(`${t} ' ${n}`, get(v, n));
     else if (k === 3) say(`g${n} ${t}`, get(v, n));
@@ -116,6 +116,18 @@ function program() {
     } else if (k === 7) {
       const y = rnd(2) ? x : small();
       say(`${t} == (${d.name} ${num(y)})`, same(v, d.make(y)) ? v : null);
+    } else if (k === 8 || k === 9) {
+      // 括りの名前：順に依らず、同じ名前の欄。無ければ `!_`。`~all` は、渡した構造体そのもの。
+      const own = NAMES.map((m) => [rnd(1000), m]).sort(([p], [q]) => p - q).map(([, m]) => m).slice(0, 1 + rnd(3));
+      const m = pick(own);
+      const [body, u] = pick([[m, get(v, m)], ["all", v], ["||all||", size], [`all ' ${n}`, get(v, n)]]);
+      if (body === m && rnd(2)) say(`([${own.join(" ")}] ? ${m}) ${t}`, u);
+      else say(`([${own.join(" ")} ~all] ? ${body}) ${t}`, u);
+    } else if (k === 10 && d.ints && !t.startsWith("((l")) {
+      // 撒けば、並べた値の位置で受ける。
+      const all = v.s.map(([, u]) => u).filter((u) => u !== null);
+      const at = rnd(3);
+      say(`([q0 q1 q2] ? q${at}) ${t}~`, at < all.length ? all[at] : null);
     } else {
       // 並びから引いた構造体を撒く形は、読む段が断る（G7）。
       if (d.ints && !t.startsWith("((l")) say(`[${t}~ 9]`, [...v.s.map(([, u]) => u).filter((u) => u !== null), 9]);
