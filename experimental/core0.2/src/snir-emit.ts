@@ -2084,9 +2084,18 @@ function seatOf(text: string): SeatX {
   // the maybe seat of its present claim.
   if (t.startsWith("Maybe<") && t.endsWith(">")) {
     const inner = seatOf(t.slice(6, -1));
+    // A scalar maybe side reads at its own maybe seat
+    // (float-seat: Maybe<Float> is MaybeFloat, the
+    // seat the arithmetic reads by tag; the
+    // Maybe<...> spelling is the vessel/claim form).
+    const scalarMaybe: Record<string, SeatX> = {
+      Int: "MaybeInt", Float: "MaybeFloat",
+      Char: "MaybeChar", Str: "MaybeStr",
+      Struct: "MaybeStruct", Range: "MaybeRange",
+      Place: "MaybePlace",
+    };
     return inner === "Cell" || inner === "Bottom" ? "Cell"
-      : inner === "Int" ? "MaybeInt"
-      : `Maybe<${inner}>` as SeatX;
+      : scalarMaybe[inner] ?? `Maybe<${inner}>` as SeatX;
   }
   // Length seat in pin vocabulary (snir-pin-length-seat,
   // 区切り4d): the observed pin carries the literal's

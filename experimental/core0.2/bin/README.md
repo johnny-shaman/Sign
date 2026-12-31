@@ -62,7 +62,28 @@ a helper-lodged result keeps its store under a named
 decline in the emitter record. The LLVM route and the
 self-hosted compiler keep their tag/present stores
 (`typed-register-notag-llvm`,
-`typed-register-notag-selfhost-parity`, named open). An unresolved package or an unknown name is a
+`typed-register-notag-selfhost-parity`, named open).
+The Float/MaybeFloat seat closes on the direct route
+(`float-seat`): a Float slot is tag 3 with a finite
+f64 payload, a MaybeFloat slot tag 0 (`!_`) or tag 3
+finite; binary arithmetic/comparison/DIV/MOD with a
+Float side over numeric seats (Int/Char join by
+value), NEG, a known-`!_` side, JZ (never an Int
+zero: drop only), XORVAL, and the `+,-,*,/` fold over
+a present `[Float ~Float]` vessel or Float claim
+lower inline on x64 and AArch64 (AArch64 binary MOD
+rides `arith_cell`, `float-seat-aarch64-mod-helper`).
+Arithmetic beside `!_` answers the surviving cell as
+it stands, a comparison beside `!_` answers `!_`, a
+non-finite result or zero divisor answers `!_`, `=`
+is by value and `==` kind-strict. RISC-V (RV64IM, no
+F/D) lowers the integer-shaped Float sites and
+refuses the FP sites by name
+(`float-seat-riscv-no-fd`); LLVM records only present
+Float/Float payload-helper sites, the rest keep
+`arith_cell` (`float-seat-llvm-helper`); the
+self-hosted compiler is unchanged
+(`float-seat-selfhost-parity`, named open). An unresolved package or an unknown name is a
 loud refusal with no output; there is no fallback.
 Named limits: `dist/` must be built
 (`npm run build`), no device is bound at compile time

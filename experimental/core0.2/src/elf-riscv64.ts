@@ -15,8 +15,11 @@
 // ISA seat, stated once: RV64I + M (mul/div/rem), no
 // C (every instruction is one fixed 4-byte word --
 // the fixed length the width seat reads), no F/D
-// (Float seats refuse by name in the emitter, as on
-// AArch64). Linux user ABI, as the x64/AArch64 direct
+// (float-seat: the FP sites refuse by name in the
+// emitter, float-seat-riscv-no-fd; the integer-
+// shaped Float sites -- NEG sign flip, JZ, XORVAL,
+// known-!_ survival -- lower in integer registers).
+// Linux user ABI, as the x64/AArch64 direct
 // routes: exit is ecall 93 with the code in a0. The
 // bare-metal tree route (src/riscv.ts, UART / test
 // finisher under QEMU virt) is a different seat and
@@ -89,7 +92,7 @@ const R_TYPE: Record<string, [number, number]> = {
   // mn: [funct7, funct3]
   add: [0x00, 0], sub: [0x20, 0], mul: [0x01, 0],
   div: [0x01, 4], rem: [0x01, 6],
-  slt: [0x00, 2], sltu: [0x00, 3],
+  slt: [0x00, 2], sltu: [0x00, 3], xor: [0x00, 4],
 };
 const I_TYPE: Record<string, number> = {
   addi: 0, sltiu: 3, xori: 4,

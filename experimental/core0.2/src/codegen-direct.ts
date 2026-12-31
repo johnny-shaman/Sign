@@ -963,6 +963,75 @@ export interface EmitResult {
    *  typed-register-notag-selfhost-parity, named
    *  open. */
   typedRegisterNotag: string[];
+  /** float-seat firing record (opt-six #5,
+   *  2026-12-31): sites this target lowered on the
+   *  typed Float path, one entry per site
+   *  (`stream: OP`). The seat effect that closes
+   *  it: a Float seat's slot carries tag 3 with a
+   *  finite f64 payload, a MaybeFloat seat's tag 0
+   *  (!_) or tag 3, and no other cell -- the same
+   *  invariant the present Float ADD/SUB/MUL
+   *  lowering already trusted, now spent at every
+   *  word whose reading the seat determines:
+   *  arithmetic and comparison over numeric seats
+   *  with a Float side (present or maybe, DIV/MOD
+   *  included; an Int/Char side joins by value
+   *  conversion, a !_ side answers the survival
+   *  cell as it stands for arithmetic and !_ for a
+   *  comparison, a non-finite or zero-divisor
+   *  result is !_ -- never a silent infinity), NEG
+   *  of Float/MaybeFloat (sign flip in place), a
+   *  known-!_ side beside a Float seat (survival
+   *  copy / comparison !_, no tag read), JZ on
+   *  Float/MaybeFloat (never an Int zero, so the
+   *  jump never stands), XORVAL with a Float side
+   *  (exactly one present side stands), and
+   *  FOLDOP +,-,*,/ over a present [Float ~Float]
+   *  vessel (or Float product/cons claim) through
+   *  foldop_float_cell, whose loop carries the
+   *  survival law across a non-finite step: a !_
+   *  accumulator leaves the next element standing,
+   *  exactly as foldop_cell's arith_cell steps
+   *  read. Result seats state the same law:
+   *  Float arithmetic answers MaybeFloat (finite
+   *  is not proven), a comparison Int/MaybeInt, a
+   *  fold MaybeFloat (Void at exact length 0).
+   *  Where the survival cell can stand at a
+   *  non-Float kind beside a maybe side
+   *  (MaybeFloat beside a present Int), the
+   *  lowering still stands typed but the result
+   *  seat is Cell under
+   *  float-seat-mixed-survival-result -- the seat
+   *  vocabulary states no Float-or-Int union, and
+   *  normalising the survival cell to Float would
+   *  change its kind. Declines stay named: fold
+   *  % (typed-foldop-float-mod) and fold
+   *  order/deep (typed-foldop-float-compare) keep
+   *  foldop_cell, a maybe vessel fold keeps
+   *  foldop-input-maybe, distributive factoring
+   *  over Float keeps distributive-float
+   *  (reassociation crosses the analytic error
+   *  boundary no seat states), and PFCMP/MAPAPPLY
+   *  result seats stay Cell
+   *  (float-seat-pfcmp-open /
+   *  mapapply-result-collapse). Per target: x64
+   *  lowers every site above inline (MOD by the
+   *  exact fprem remainder); AArch64 lowers them
+   *  inline except MOD, which rides arith_cell's
+   *  exact-remainder loop
+   *  (float-seat-aarch64-mod-helper, no record
+   *  entry there); RISC-V (RV64IM, no F/D) lowers
+   *  only the integer-shaped sites -- NEG sign
+   *  flip, JZ, XORVAL, known-!_ survival -- and
+   *  refuses the FP sites by name
+   *  (float-seat-riscv-no-fd, the Float seat
+   *  refusal); LLVM records only the present
+   *  Float/Float sites its payload helpers lower
+   *  and keeps the Cell helpers at the rest
+   *  (float-seat-llvm-helper, named open). The
+   *  selfhost codegen.sn parity is
+   *  float-seat-selfhost-parity, named open. */
+  floatSeat: string[];
 }
 
 /** Target lowering rows for the canonical SNIR word set
@@ -1044,8 +1113,9 @@ const lower = (
  *  The driver consumes this so `--direct --target wasm`
  *  can never silently produce x64 ELF bytes. AArch64
  *  lowers end to end since 2026-12-26: emitAarch64
- *  (58/58 words; the typed words' Cell/Float seats stay
- *  named-open inside the stream) plus direct ELF
+ *  (58/58 words; the typed words' Cell seats stay
+ *  named-open inside the stream; float-seat lowers
+ *  the Float seats, MOD via arith_cell) plus direct ELF
  *  assembly (elf-aarch64.ts), so the driver emits the
  *  needed AArch64 binary and nothing else. RISC-V
  *  lowers its first bundle end to end since
@@ -1110,7 +1180,12 @@ const cellIo = lower("cell", "cell", "cell");
 // snir-maybe-int-arith (区切り4a) widened that typed path
 // to Int/MaybeInt seats on both direct targets (inline
 // tag check plus survival select; LLVM keeps arith_cell,
-// maybe-int-arith-llvm); Cell/Float seats refuse as before.
+// maybe-int-arith-llvm); float-seat (opt-six #5) widened
+// it again to the Float/MaybeFloat seats and mixed
+// numeric pairs on x64/AArch64 (LLVM records only the
+// present Float/Float payload helpers,
+// float-seat-llvm-helper; RISC-V refuses the FP sites,
+// float-seat-riscv-no-fd); Cell seats refuse as before.
 const inlineX64 = lower("inline", "cell", "inline", "inline");
 const typedBoth = lower("typed-or-cell", "typed-or-cell", "typed",
   "typed");
@@ -1244,6 +1319,15 @@ interface Annotated {
   // XORVAL means both sides are Int/MaybeInt and the
   // tag comparison stands.
   voidSeats?: "a" | "b" | "ab";
+  // float-seat: the operand seats of a typed Float
+  // binary word (arithmetic / comparison / DIV /
+  // MOD / known-!_ survival), so each target's
+  // lowering reads which side converts from Int/Char
+  // by value, which side's tag stands proven in the
+  // result slot, and whether == is kind-strict
+  // across a mixed pair -- the seat pair is the
+  // claim, never re-derived from tags at runtime.
+  operandSeats?: [SeatX, SeatX];
   // Seat of the stack top after this word, recorded so
   // the distributive factor pass (区切りD1) can judge
   // its candidates in this same seat simulation instead
@@ -2819,6 +2903,7 @@ function annotate(
     let kind: "int" | "float" | undefined;
     let maybeSeats: Annotated["maybe"];
     let voidSeats: Annotated["voidSeats"];
+    let operandSeats: Annotated["operandSeats"];
     // Bottom propagation (区切り4e): a word consuming a
     // Bottom seat answers Bottom, so an entry seat no
     // candidate has reached yet cannot pollute a
@@ -3210,13 +3295,21 @@ function annotate(
         // AArch64 Cell-seat refusal would give back
         // exactly the tag check the witness closed.
         // Any other surviving seat keeps the helper.
+        // float-seat: a numeric surviving seat (Float /
+        // MaybeFloat / Char beside the Int seats above)
+        // closes the same way -- the survival cell is
+        // copied as it stands, its kind whatever the
+        // seat states, and a comparison answers !_.
         stack.push(compare ? "Void" : (a === "Void" ? b : a));
         const other = a === "Void" ? b : a;
-        if (other === "Int" || other === "MaybeInt" ||
+        if (NUMERIC.has(baseSeat(other)) ||
             other === "Void") {
-          mode = "typed"; kind = "int";
+          mode = "typed";
+          kind = baseSeat(other) === "Float"
+            ? "float" : "int";
           voidSeats = a === "Void"
             ? (b === "Void" ? "ab" : "a") : "b";
+          operandSeats = [a, b];
         } else {
           mode = "cell";
         }
@@ -3327,25 +3420,37 @@ function annotate(
           stack.push("Void");
         } else {
           stack.push(maybe ? "MaybeInt" : "Int");
-          // Named declines beside snir-maybe-int-arith:
-          // a maybe Float/Char side rides arith_cell
-          // until its own slice. A MaybeFloat side now
-          // also arrives from a corrected Float result
-          // seat (区切り4b), so this decline is where a
-          // non-finite result's !_ is read by tag.
+          // float-seat: a Float side (present or
+          // MaybeFloat, the corrected result seat of
+          // 区切り4b included) lowers typed -- the
+          // maybe tag read stands inline, a !_ side
+          // answers !_ for the comparison, both
+          // present compare by value with an Int/Char
+          // side converted; == stays kind-strict, so
+          // a mixed Float/Int pair answers 0 present.
+          // A maybe Char side beside no Float keeps
+          // its named decline to arith_cell.
           if (maybe && NUMERIC.has(ba) && NUMERIC.has(bb) &&
-              (ba === "Float" || bb === "Float" ||
-               ba === "Char" || bb === "Char")) {
+              ba !== "Float" && bb !== "Float" &&
+              (ba === "Char" || bb === "Char")) {
             open.push(
-              `${where}: ${op} ` +
-              `${ba === "Float" || bb === "Float"
-                ? "maybe-float-arith" : "maybe-char-arith"} ` +
+              `${where}: ${op} maybe-char-arith ` +
               `(${a}, ${b}), Cell helper stands`);
           }
         }
-        mode = !maybe && ((ba === "Int" && bb === "Int") ||
-          (ba === "Float" && bb === "Float")) ? "typed" : "cell";
-        kind = ba === "Float" ? "float" : "int";
+        if (NUMERIC.has(ba) && NUMERIC.has(bb) &&
+            (ba === "Float" || bb === "Float")) {
+          mode = "typed"; kind = "float";
+          operandSeats = [a, b];
+          if (maybe) {
+            maybeSeats = isMaybe(a)
+              ? (isMaybe(b) ? "ab" : "a") : "b";
+          }
+        } else {
+          mode = !maybe && ba === "Int" && bb === "Int"
+            ? "typed" : "cell";
+          kind = ba === "Float" ? "float" : "int";
+        }
       } else if (NUMERIC.has(ba) && NUMERIC.has(bb)) {
         // Result-seat correction (区切り4b, the same root
         // as DIV/MOD above): a Float arithmetic result
@@ -3361,33 +3466,60 @@ function annotate(
         // already writes the void tag; only the seat
         // was lying. Int/Char wrapping results that
         // cannot be !_ keep their present seat.
+        // float-seat: every numeric pair with a Float
+        // side lowers typed now, DIV/MOD included --
+        // the maybe tag reads stand inline, a !_ side
+        // answers the survival cell as it stands, a
+        // zero divisor and a non-finite result answer
+        // !_. The result seat is MaybeFloat wherever
+        // every standing answer is Float-or-!_; where
+        // a maybe side beside a present Int/Char can
+        // leave that Int/Char cell standing, no seat
+        // states the union, so the result rides as
+        // Cell under float-seat-mixed-survival-result
+        // (the lowering stands, the downstream seat
+        // is what stays open -- normalising the
+        // survival cell to Float would change its
+        // kind, a silent wrong answer).
+        const floatSide = ba === "Float" || bb === "Float";
+        const mixedSurvival = floatSide &&
+          ((isMaybe(a) && (bb === "Int" || bb === "Char")) ||
+           (isMaybe(b) && (ba === "Int" || ba === "Char")));
         let result: SeatX;
-        if (ba === "Float" || bb === "Float") result = "MaybeFloat";
+        if (mixedSurvival) result = "Cell";
+        else if (floatSide) result = "MaybeFloat";
         else if ((ba === "Char") !== (bb === "Char") &&
                  (op === "ADD" || op === "SUB")) result = "MaybeChar";
         else if (op === "DIV" || op === "MOD") result = "MaybeInt";
         else result = maybe ? "MaybeInt" : "Int";
         stack.push(result);
-        if (op === "DIV" || op === "MOD") {
-          // Typed DIV/MOD covers Int/MaybeInt seats only
-          // (the branch above); a Float/Char side rides
+        if (mixedSurvival) {
+          open.push(
+            `${where}: ${op} ` +
+            `float-seat-mixed-survival-result ` +
+            `(${a}, ${b}), typed lowering stands, ` +
+            `Cell result seat`);
+        } else if (!floatSide && (op === "DIV" || op === "MOD")) {
+          // A Char side beside no Float rides
           // arith_cell by name until its own slice.
           open.push(
-            `${where}: ${op} ` +
-            `${ba === "Float" || bb === "Float"
-              ? "typed-divmod-float" : "typed-divmod-char"} ` +
+            `${where}: ${op} typed-divmod-char ` +
             `(${a}, ${b}), Cell helper stands`);
-        } else if (maybe) {
+        } else if (!floatSide && maybe) {
           open.push(
-            `${where}: ${op} ` +
-            `${ba === "Float" || bb === "Float"
-              ? "maybe-float-arith" : "maybe-char-arith"} ` +
+            `${where}: ${op} maybe-char-arith ` +
             `(${a}, ${b}), Cell helper stands`);
         }
-        mode = !maybe &&
-          (op === "ADD" || op === "SUB" || op === "MUL") &&
-          ba === "Float" && bb === "Float" ? "typed" : "cell";
-        kind = ba === "Float" ? "float" : "int";
+        if (floatSide) {
+          mode = "typed"; kind = "float";
+          operandSeats = [a, b];
+          if (maybe) {
+            maybeSeats = isMaybe(a)
+              ? (isMaybe(b) ? "ab" : "a") : "b";
+          }
+        } else {
+          mode = "cell"; kind = "int";
+        }
       } else {
         open.push(`${where}: ${op} over non-numeric seats (${a}, ${b})`);
         stack.push("Cell"); mode = "cell";
@@ -3409,16 +3541,22 @@ function annotate(
         // (present-narrowing's absent side).
         stack.push("Void"); mode = "typed"; kind = "int";
         voidSeats = "a";
+      } else if (b === "Float") {
+        // float-seat: NEG of Float/MaybeFloat is the
+        // sign flip in place -- finite stays finite,
+        // -0.0 included -- a MaybeFloat tag read once
+        // and !_ left as !_. The result seat keeps
+        // its maybe-ness.
+        if (isMaybe(s)) maybeSeats = "a";
+        stack.push(s); mode = "typed"; kind = "float";
       } else if (NUMERIC.has(b)) {
-        // Float/Char NEG rides neg_cell by name; its
-        // result seat was already sound (sign flip /
-        // negated code point, present-certain).
-        const result = b === "Char" ? "Int" : b;
+        // Char NEG rides neg_cell by name; its result
+        // seat was already sound (negated code point,
+        // present-certain).
         open.push(
-          `${where}: NEG ` +
-          `${b === "Float" ? "typed-neg-float" : "typed-neg-char"} ` +
+          `${where}: NEG typed-neg-char ` +
           `(${s}), Cell helper stands`);
-        stack.push(isMaybe(s) ? maybeSeat(result) : result);
+        stack.push(isMaybe(s) ? "MaybeInt" : "Int");
         mode = "cell";
       } else {
         open.push(`${where}: NEG of ${s}`);
@@ -3990,6 +4128,15 @@ function annotate(
         // through), the seat is what closes.
         mode = "typed"; maybeSeats = "a";
         wiring.maybeIntArith.push(where);
+      }
+      else if (s === "Float" || s === "MaybeFloat") {
+        // float-seat: JZ jumps only on an Int zero; a
+        // Float/MaybeFloat cell (tag 3 or 0, 0.0 and
+        // -0.0 included) never stands there, so the
+        // word is a drop and the jump never stands --
+        // no tag read, the seat carries it.
+        mode = "typed"; kind = "float";
+        if (s === "MaybeFloat") maybeSeats = "a";
       }
       else { open.push(`${where}: JZ on ${s}`); mode = "cell"; }
       // Present narrowing (区切り4f): a PRESENT
@@ -4788,6 +4935,47 @@ function annotate(
         wiring.typedFoldop.push(where);
         wiring.consClaim.push(
           `${where}: FOLDOP ${s} -> Int`);
+      } else if (v && !v.maybe &&
+          v.base === "[Float ~Float]" &&
+          foldOp >= 0 && foldOp <= 3) {
+        // float-seat: a present [Float ~Float] vessel
+        // folds +,-,*,/ through foldop_float_cell --
+        // present Float elements, payload loop, the
+        // lodging guard and pin-contract trust of the
+        // Int loop. The result is MaybeFloat at every
+        // length past exact 0: a non-finite step or a
+        // zero divisor answers !_ at that step, and
+        // the survival law then leaves the next
+        // element standing (the loop carries the
+        // accumulator's present flag, foldop_cell's
+        // reading), so present is never proven by
+        // length alone. Exact 0 is the known !_.
+        stack.push(v.exact === 0 ? "Void" : "MaybeFloat");
+        mode = "typed"; kind = "float";
+      } else if (parseProductClaim(s)?.factors
+          .every((f) => f === "Float") &&
+          !parseProductClaim(s)?.maybe &&
+          foldOp >= 0 && foldOp <= 3) {
+        // A fold over Float factors (product claim):
+        // the same typed loop and lodging guard; a
+        // single standing factor lodges as the scalar
+        // and the guard falls back to foldop_cell.
+        // MaybeFloat result, as the vessel seat's.
+        stack.push("MaybeFloat");
+        mode = "typed"; kind = "float";
+        wiring.productClaim.push(
+          `${where}: FOLDOP ${s} -> MaybeFloat`);
+      } else if (parseConsClaim(s) &&
+          !parseConsClaim(s)?.maybe &&
+          consElemSeat(parseConsClaim(s) as ConsClaim) ===
+            "Float" && foldOp >= 0 && foldOp <= 3) {
+        // A fold over a cons claim of Float elements:
+        // nonempty under both readings, the collapsed
+        // head through the lodging guard's fallback.
+        stack.push("MaybeFloat");
+        mode = "typed"; kind = "float";
+        wiring.consClaim.push(
+          `${where}: FOLDOP ${s} -> MaybeFloat`);
       } else if (isClaimSeat(s)) {
         // A fold over a claim whose element seat is
         // not Int factors: the result seat is the
@@ -4802,24 +4990,45 @@ function annotate(
           : q ? q.elem
           : consElemSeat(c as ConsClaim);
         const decline = isMaybe(s)
-          ? "foldop-input-maybe" : "typed-foldop-input-seat";
+          ? "foldop-input-maybe"
+          : elem === "Float" && foldOp === 10
+            ? "typed-foldop-float-mod"
+          : elem === "Float" && foldOp >= 4 && foldOp <= 9
+            ? "typed-foldop-float-compare"
+            : "typed-foldop-input-seat";
         open.push(
           `${where}: FOLDOP ${decline} (input ${s}, op ` +
           `${foldOp}), Cell helper stands`);
+        // A Float claim's order fold (min/max over
+        // present factors/elements) answers present
+        // Float; the deep fold and % keep MaybeFloat.
         stack.push(q && !q.maybe && q.exact === 0
           ? "Void"
-          : claimablePresent(elem)
-            ? maybeSeat(elem) : "Cell");
+          : elem === "Float" && !isMaybe(s) &&
+              foldOp >= 4 && foldOp <= 7
+            ? "Float"
+            : claimablePresent(elem)
+              ? maybeSeat(elem) : "Cell");
         mode = "cell";
       } else if (ELEM_OF[b]) {
+        // A present Float vessel's order fold at lower
+        // bound 1+ answers present Float (min/max of
+        // present elements); every other declined
+        // fold keeps the Maybe element seat.
         stack.push(v && !v.maybe && v.exact === 0 ? "Void"
-          : maybeSeat(ELEM_OF[b] as SeatX));
+          : b === "[Float ~Float]" && v && !v.maybe &&
+              v.min >= 1 && foldOp >= 4 && foldOp <= 7
+            ? "Float"
+            : maybeSeat(ELEM_OF[b] as SeatX));
         mode = "cell";
         // Named declines, never a silent Cell: the seat
         // closed but the typed loop does not cover it.
         const decline =
           isMaybe(s) ? "foldop-input-maybe"
-          : b === "[Float ~Float]" ? "typed-foldop-float"
+          : b === "[Float ~Float]" && foldOp === 10
+            ? "typed-foldop-float-mod"
+          : b === "[Float ~Float]"
+            ? "typed-foldop-float-compare"
           : b === "[Char ~Char]" || b === "Str"
             ? "typed-foldop-char-str"
           : foldOp === 3 || foldOp === 10
@@ -5365,6 +5574,46 @@ function annotate(
           : a === "Int" && b === "Int" ? "Void"
           : "MaybeInt");
         mode = "typed"; kind = "int";
+      } else if ((baseSeat(a) === "Float" ||
+                   baseSeat(b) === "Float") &&
+                  [a, b].every((s) => s === "Void" ||
+                    NUMERIC.has(baseSeat(s)))) {
+        // float-seat: XORVAL with a Float side beside
+        // a numeric/Void side, the Int seat table read
+        // at the stated kinds -- exactly one present
+        // side stands as it is, both present or both
+        // !_ is !_, a Void side leaves the other seat
+        // standing. The tag comparison stands only
+        // where a maybe side leaves the answer open.
+        // Two maybe sides of different kinds can leave
+        // either kind standing: no seat states that
+        // union, so the result rides as Cell under
+        // float-seat-xorval-mixed-result, the typed
+        // select standing.
+        if (a === "Void" || b === "Void") {
+          voidSeats = a === "Void"
+            ? (b === "Void" ? "ab" : "a") : "b";
+        }
+        if (isMaybe(a) || isMaybe(b)) {
+          maybeSeats = isMaybe(a)
+            ? (isMaybe(b) ? "ab" : "a") : "b";
+        }
+        const mixed = isMaybe(a) && isMaybe(b) &&
+          baseSeat(a) !== baseSeat(b);
+        if (mixed) {
+          open.push(
+            `${where}: XORVAL ` +
+            `float-seat-xorval-mixed-result (${a}, ${b}), ` +
+            `typed lowering stands, Cell result seat`);
+        }
+        stack.push(a === "Void" ? b
+          : b === "Void" ? a
+          : !isMaybe(a) && !isMaybe(b) ? "Void"
+          : mixed ? "Cell"
+          : maybeSeat(baseSeat(isMaybe(a) && !isMaybe(b)
+              ? b : a)));
+        mode = "typed"; kind = "float";
+        operandSeats = [a, b];
       } else {
         // A function side leaves the other standing
         // unless both are functions; that seat table
@@ -5515,6 +5764,7 @@ function annotate(
       if (pushed > 0 && mode === "typed") mode = "cell";
       maybeSeats = undefined;
       voidSeats = undefined;
+      operandSeats = undefined;
       kind = undefined;
     }
     {
@@ -5679,6 +5929,7 @@ function annotate(
       ...(kind ? { kind } : {}),
       ...(maybeSeats ? { maybe: maybeSeats } : {}),
       ...(voidSeats ? { voidSeats } : {}),
+      ...(operandSeats ? { operandSeats } : {}),
       ...(stack.length > 0
         ? { seat: stack[stack.length - 1] as SeatX } : {}),
     });
@@ -7563,12 +7814,13 @@ export function emitX64(
   ];
   const selfTailJmp: string[] = [];
   const typedRegisterNotag: string[] = [];
+  const floatSeat: string[] = [];
   const emitStream = (
     stream: Annotated[], prefix: string, isDef: boolean,
     selfName?: string,
   ): void => {
     const streamName = selfName ?? "main";
-    stream.forEach(({ word, mode, kind, maybe, voidSeats }, i) => {
+    stream.forEach(({ word, mode, kind, maybe, voidSeats, operandSeats }, i) => {
       const [op, arg] = word;
       lines.push(`${prefix}_${i}:`);
       const u = uid++;
@@ -7639,6 +7891,9 @@ export function emitX64(
           // side): arithmetic answers the surviving
           // cell as it stands, a comparison !_ -- no
           // tag read, the seat carries it.
+          if (kind === "float") {
+            floatSeat.push(`${streamName}: ${op}`);
+          }
           const compare = ["LT", "LE", "EQ", "DEQ"]
             .includes(op);
           if (compare || voidSeats === "ab") {
@@ -7654,29 +7909,120 @@ export function emitX64(
             lines.push("\taddq $16, %rbx");
           }
         } else if (mode === "typed" && kind === "float") {
-          // Pin-closed Float seat: SSE payload arithmetic.
-          // A non-finite result is !_ (no silent infinity).
-          lines.push("\tmovsd 16(%rbx), %xmm0");
-          if (["ADD", "SUB", "MUL"].includes(op)) {
-            const insn = op === "ADD" ? "addsd" : op === "SUB" ? "subsd" : "mulsd";
-            // typed-register-notag: the finite result
-            // lodges in the left Float slot, tag 3
-            // standing; only the payload store stands.
-            typedRegisterNotag.push(`${streamName}: ${op}`);
-            lines.push(`\t${insn} (%rbx), %xmm0`,
-              "\tmovq %xmm0, %rax", "\taddq $16, %rbx",
-              "\tmovq %rax, (%rbx)",
+          // float-seat: SSE payload arithmetic over the
+          // stated operand seats. A maybe side's tag is
+          // read once -- !_ answers the survival cell
+          // as it stands (arithmetic) or !_ (comparison)
+          // -- both present convert an Int/Char side by
+          // value and compute; a zero divisor and a
+          // non-finite result are !_ (no silent
+          // infinity), MOD the exact fprem remainder
+          // arith_cell reads. == is kind-strict: a
+          // mixed Float/Int pair answers 0 present.
+          floatSeat.push(`${streamName}: ${op}`);
+          const compare = ["LT", "LE", "EQ", "DEQ"]
+            .includes(op);
+          const [seatA, seatB] = operandSeats ??
+            ["Float", "Float"];
+          lines.push("\tmovq 16(%rbx), %rax",
+            "\tmovq (%rbx), %rcx");
+          if (maybe === "a" || maybe === "ab") {
+            lines.push("\tcmpq $0, 24(%rbx)",
+              `\tje .LfloatA${u}`);
+          }
+          if (maybe === "b" || maybe === "ab") {
+            lines.push("\tcmpq $0, 8(%rbx)",
+              `\tje .LfloatB${u}`);
+          }
+          lines.push(baseSeat(seatA) === "Float"
+            ? "\tmovq %rax, %xmm0"
+            : "\tcvtsi2sdq %rax, %xmm0");
+          lines.push(baseSeat(seatB) === "Float"
+            ? "\tmovq %rcx, %xmm1"
+            : "\tcvtsi2sdq %rcx, %xmm1");
+          if (compare) {
+            if (op === "DEQ" &&
+                baseSeat(seatA) !== baseSeat(seatB)) {
+              lines.push("\txorl %eax, %eax");
+            } else {
+              // comisd a, b: flags as unsigned a-b; NaN
+              // absent (a non-finite Float never stands
+              // as a value, conversions are finite).
+              lines.push("\tcomisd %xmm1, %xmm0",
+                op === "LT" ? "\tsetb %al"
+                  : op === "LE" ? "\tsetbe %al" : "\tsete %al",
+                "\tmovzbq %al, %rax");
+            }
+            lines.push("\taddq $16, %rbx",
+              "\tmovq %rax, (%rbx)", "\tmovq $1, 8(%rbx)");
+          } else {
+            if (op === "DIV" || op === "MOD") {
+              lines.push("\txorpd %xmm2, %xmm2",
+                "\tucomisd %xmm2, %xmm1",
+                `\tje .LfloatVoid${u}`);
+            }
+            if (op === "ADD") lines.push("\taddsd %xmm1, %xmm0");
+            else if (op === "SUB") {
+              lines.push("\tsubsd %xmm1, %xmm0");
+            } else if (op === "MUL") {
+              lines.push("\tmulsd %xmm1, %xmm0");
+            } else if (op === "DIV") {
+              lines.push("\tdivsd %xmm1, %xmm0");
+            } else {
+              lines.push("\tmovsd %xmm1, -16(%rsp)",
+                "\tmovsd %xmm0, -8(%rsp)",
+                "\tfldl -16(%rsp)", "\tfldl -8(%rsp)",
+                `.LfloatPrem${u}:`, "\tfprem",
+                "\tfnstsw %ax", "\tsahf",
+                `\tjp .LfloatPrem${u}`,
+                "\tfstpl -8(%rsp)", "\tfstpl -16(%rsp)",
+                "\tmovsd -8(%rsp), %xmm0");
+            }
+            lines.push("\tmovq %xmm0, %rax",
               "\tmovq %rax, %rcx", "\tshrq $52, %rcx",
               "\tandq $2047, %rcx", "\tcmpq $2047, %rcx",
-              `\tjne .Ldone${u}`,
-              "\tmovq $0, (%rbx)", "\tmovq $0, 8(%rbx)", `.Ldone${u}:`);
-          } else {
-            // comisd a, b: flags as unsigned a-b; NaN absent
-            // (a non-finite Float never stands as a value).
-            lines.push("\tcomisd (%rbx), %xmm0",
-              op === "LT" ? "\tsetb %al" : op === "LE" ? "\tsetbe %al" : "\tsete %al",
-              "\tmovzbq %al, %rax", "\taddq $16, %rbx",
-              "\tmovq %rax, (%rbx)", "\tmovq $1, 8(%rbx)");
+              `\tje .LfloatVoid${u}`,
+              "\taddq $16, %rbx", "\tmovq %rax, (%rbx)");
+            if (baseSeat(seatA) === "Float") {
+              // typed-register-notag: the finite result
+              // lodges in the left Float slot, tag 3
+              // standing (the maybe present branch
+              // proved it); only the payload store
+              // stands.
+              typedRegisterNotag.push(`${streamName}: ${op}`);
+            } else {
+              lines.push("\tmovq $3, 8(%rbx)");
+            }
+            lines.push(`\tjmp .Ldone${u}`,
+              `.LfloatVoid${u}:`,
+              "\taddq $16, %rbx",
+              "\tmovq $0, (%rbx)", "\tmovq $0, 8(%rbx)");
+          }
+          if (maybe) lines.push(`\tjmp .Ldone${u}`);
+          if (maybe === "a" || maybe === "ab") {
+            lines.push(`.LfloatA${u}:`);
+            if (compare) {
+              lines.push("\taddq $16, %rbx",
+                "\tmovq $0, (%rbx)", "\tmovq $0, 8(%rbx)");
+            } else {
+              lines.push("\tmovq 8(%rbx), %rdx",
+                "\taddq $16, %rbx", "\tmovq %rcx, (%rbx)",
+                "\tmovq %rdx, 8(%rbx)");
+            }
+            if (maybe === "ab") {
+              lines.push(`\tjmp .Ldone${u}`);
+            }
+          }
+          if (maybe === "b" || maybe === "ab") {
+            lines.push(`.LfloatB${u}:`, "\taddq $16, %rbx");
+            if (compare) {
+              lines.push("\tmovq $0, (%rbx)",
+                "\tmovq $0, 8(%rbx)");
+            }
+            // Arithmetic: the left cell stands as it is.
+          }
+          if (maybe || !compare) {
+            lines.push(`.Ldone${u}:`);
           }
         } else if (mode === "typed" &&
                    (op === "DIV" || op === "MOD")) {
@@ -7828,7 +8174,26 @@ export function emitX64(
           lines.push(`\tmovl $${code}, %edi`, "\tcall arith_cell");
         }
       } else if (op === "NEG") {
-        if (mode === "typed") {
+        if (mode === "typed" && kind === "float") {
+          // float-seat: sign flip in place; a
+          // MaybeFloat tag read once, !_ left as !_.
+          // typed-register-notag: tag 3 stands.
+          floatSeat.push(`${streamName}: ${op}`);
+          typedRegisterNotag.push(`${streamName}: ${op}`);
+          if (maybe) {
+            lines.push("\tcmpq $0, 8(%rbx)",
+              `\tje .Lnegvoid${u}`);
+          }
+          lines.push(
+            "\tmovabsq $-9223372036854775808, %rax",
+            "\txorq %rax, (%rbx)");
+          if (maybe) {
+            lines.push(`\tjmp .Ldone${u}`,
+              `.Lnegvoid${u}:`,
+              "\tmovq $0, (%rbx)", "\tmovq $0, 8(%rbx)",
+              `.Ldone${u}:`);
+          }
+        } else if (mode === "typed") {
           // snir-typed-divmod-neg-xorval: wrapping neg
           // in place; a MaybeInt side's tag is read once
           // and !_ answers !_ (payload zeroed, as
@@ -7886,7 +8251,11 @@ export function emitX64(
       } else if (op === "EMIT") {
         lines.push("\tcall emit_cell");
       } else if (op === "JZ") {
-        if (mode === "typed" && !maybe) {
+        if (mode === "typed" && kind === "float") {
+          // float-seat: never an Int zero; drop only.
+          floatSeat.push(`${streamName}: ${op}`);
+          lines.push("\taddq $16, %rbx");
+        } else if (mode === "typed" && !maybe) {
           lines.push("\tmovq (%rbx), %rax", "\taddq $16, %rbx",
             "\ttestq %rax, %rax", `\tje ${prefix}_${arg as number}`);
         } else {
@@ -7924,8 +8293,13 @@ export function emitX64(
           `\tmovl $${codeIdOf(codeIds, voidName as string, op)}, %esi`,
           "\tcall checkfn_cell");
       } else if (op === "FOLDOP") {
+        if (mode === "typed" && kind === "float") {
+          floatSeat.push(`${streamName}: ${op}`);
+        }
         lines.push(`\tmovl $${arg as number}, %edi`,
-          mode === "typed" ? "\tcall foldop_int_cell"
+          mode === "typed" && kind === "float"
+            ? "\tcall foldop_float_cell"
+            : mode === "typed" ? "\tcall foldop_int_cell"
             : "\tcall foldop_cell");
       } else if (op === "PFCMP") {
         lines.push(`\tmovl $${arg as number}, %edi`, "\tcall pfcmp_cell");
@@ -7937,6 +8311,9 @@ export function emitX64(
       } else if (op === "PRODUCT") {
         lines.push(`\tmovl $${arg as number}, %edi`, "\tcall product_cell");
       } else if (op === "XORVAL") {
+        if (mode === "typed" && kind === "float") {
+          floatSeat.push(`${streamName}: ${op}`);
+        }
         if (mode !== "typed") {
           lines.push("\tcall xorval_cell");
         } else if (voidSeats === "ab" || !maybe && !voidSeats) {
@@ -8085,7 +8462,7 @@ export function emitX64(
     seatClaimTransport, productClaim, consClaim, escapeClaim,
     presentNarrowing, cellKindNarrowing,
     cellJoinGuard, spreadApplyClaim, captureClaim,
-    typedRegisterNotag,
+    typedRegisterNotag, floatSeat,
   };
 }
 
@@ -11609,6 +11986,99 @@ foldop_int_cell:
 	movq $0, (%rbx)
 	movq $0, 8(%rbx)
 	ret
+# foldop_float_cell (float-seat): %edi = fold op
+# (0 + 1 - 2 * 3 /), top cell seated [Float ~Float]
+# (or a Float product/cons claim) -> MaybeFloat in
+# place (empty vessel is !_). Payload-only loop,
+# stride 16, zero calls per element; one lodging
+# guard (list 2 / view 11 over a list base) falls
+# back to foldop_cell with the input cell and %edi
+# untouched, so a collapsed scalar claim and a
+# caller outside the pin contract keep the Cell
+# survival reading. The accumulator carries its
+# present flag (%r8): a non-finite step or a zero
+# divisor answers !_ at that step and the next
+# element then stands by survival, foldop_cell's
+# arith_cell reading exactly -- never a silent
+# infinity carried to the end.
+foldop_float_cell:
+	cmpq $2, 8(%rbx)
+	je .Lftf_list
+	cmpq $11, 8(%rbx)
+	jne foldop_cell
+	movq (%rbx), %rax
+	cmpq $2, 24(%rax)
+	jne foldop_cell
+	movq (%rax), %rsi
+	movq 16(%rax), %rdx
+	movq 8(%rax), %rcx
+	jmp .Lftf_go
+.Lftf_list:
+	movq (%rbx), %rcx
+	movq (%rcx), %rsi
+	xorl %edx, %edx
+.Lftf_go:
+	testq %rsi, %rsi
+	je .Lftf_void
+	shlq $4, %rdx
+	leaq 16(%rcx,%rdx), %rcx
+	movq (%rcx), %rax
+	movl $1, %r8d
+	movq $1, %r10
+.Lftf_loop:
+	cmpq %rsi, %r10
+	jae .Lftf_done
+	addq $16, %rcx
+	testq %r8, %r8
+	je .Lftf_take
+	movq %rax, %xmm0
+	movsd (%rcx), %xmm1
+	cmpl $0, %edi
+	je .Lftf_add
+	cmpl $1, %edi
+	je .Lftf_sub
+	cmpl $2, %edi
+	je .Lftf_mul
+	xorpd %xmm2, %xmm2
+	ucomisd %xmm2, %xmm1
+	je .Lftf_voidacc
+	divsd %xmm1, %xmm0
+	jmp .Lftf_result
+.Lftf_add:
+	addsd %xmm1, %xmm0
+	jmp .Lftf_result
+.Lftf_sub:
+	subsd %xmm1, %xmm0
+	jmp .Lftf_result
+.Lftf_mul:
+	mulsd %xmm1, %xmm0
+.Lftf_result:
+	movq %xmm0, %rax
+	movq %rax, %rdx
+	shrq $52, %rdx
+	andq $2047, %rdx
+	cmpq $2047, %rdx
+	je .Lftf_voidacc
+	jmp .Lftf_next
+.Lftf_take:
+	movq (%rcx), %rax
+	movl $1, %r8d
+	jmp .Lftf_next
+.Lftf_voidacc:
+	xorl %r8d, %r8d
+.Lftf_next:
+	incq %r10
+	jmp .Lftf_loop
+.Lftf_done:
+	testq %r8, %r8
+	je .Lftf_void
+	movq %rax, (%rbx)
+	movq $3, 8(%rbx)
+	ret
+.Lftf_void:
+	movq $0, (%rbx)
+	movq $0, 8(%rbx)
+	ret
 # foldop_cell: %edi = fold op (0 + 1 - 2 * 3 / 4 < 5 <=
 # 6 > 7 >= 8 = 9 == 10 %). Top arg -> folded value in place.
 foldop_cell:
@@ -12532,16 +13002,97 @@ export function emitAarch64(
   let usedXorval = false;
   const usedFn = new Set<string>();
   let usedTypedFoldop = false;
+  let usedTypedFloatFoldop = false;
   let usedEmit = false;
   let usedForce = false;
   const selfTailJmp: string[] = [];
   const typedRegisterNotag: string[] = [];
+  const floatSeat: string[] = [];
+  // float-seat binary lowering, the x64 reading:
+  // maybe tag reads inline, survival cell as it
+  // stands, Int/Char converted by value, zero
+  // divisor / non-finite result !_ , == kind-strict
+  // across a mixed pair. MOD is not here: it rides
+  // arith_cell's exact-remainder loop
+  // (float-seat-aarch64-mod-helper).
+  const emitFloatBinary = (
+    streamName: string, op: string,
+    maybe: Annotated["maybe"],
+    operandSeats: Annotated["operandSeats"], u: number,
+  ): void => {
+    floatSeat.push(`${streamName}: ${op}`);
+    const compare = ["LT", "LE", "EQ", "DEQ"].includes(op);
+    const [seatA, seatB] = operandSeats ?? ["Float", "Float"];
+    lines.push("\tldr x9, [x19, #16]", "\tldr x10, [x19]");
+    if (maybe === "a" || maybe === "ab") {
+      lines.push("\tldr x11, [x19, #24]", "\tcmp x11, #0",
+        `\tb.eq .LfloatA${u}`);
+    }
+    if (maybe === "b" || maybe === "ab") {
+      lines.push("\tldr x11, [x19, #8]", "\tcmp x11, #0",
+        `\tb.eq .LfloatB${u}`);
+    }
+    lines.push(baseSeat(seatA) === "Float"
+      ? "\tfmov d0, x9" : "\tscvtf d0, x9");
+    lines.push(baseSeat(seatB) === "Float"
+      ? "\tfmov d1, x10" : "\tscvtf d1, x10");
+    if (compare) {
+      if (op === "DEQ" && baseSeat(seatA) !== baseSeat(seatB)) {
+        lines.push("\tmov x9, #0");
+      } else {
+        const cond = op === "LT" ? "lt"
+          : op === "LE" ? "le" : "eq";
+        lines.push("\tfcmp d0, d1", `\tcset x9, ${cond}`);
+      }
+      lines.push("\tadd x19, x19, #16", "\tmov x11, #1",
+        "\tstp x9, x11, [x19]");
+    } else {
+      if (op === "DIV") {
+        lines.push("\tfcmp d1, #0.0",
+          `\tb.eq .LfloatVoid${u}`);
+      }
+      const insn = op === "ADD" ? "fadd"
+        : op === "SUB" ? "fsub"
+        : op === "MUL" ? "fmul" : "fdiv";
+      lines.push(`\t${insn} d0, d0, d1`,
+        "\tfmov x9, d0", "\tlsr x11, x9, #52",
+        "\tand x11, x11, #2047", "\tcmp x11, #2047",
+        `\tb.eq .LfloatVoid${u}`,
+        "\tadd x19, x19, #16", "\tstr x9, [x19]");
+      if (baseSeat(seatA) === "Float") {
+        // typed-register-notag, the x64 reading.
+        typedRegisterNotag.push(`${streamName}: ${op}`);
+      } else {
+        lines.push("\tmov x11, #3", "\tstr x11, [x19, #8]");
+      }
+      lines.push(`\tb .Ldone${u}`,
+        `.LfloatVoid${u}:`,
+        "\tadd x19, x19, #16", "\tstp xzr, xzr, [x19]");
+    }
+    if (maybe) lines.push(`\tb .Ldone${u}`);
+    if (maybe === "a" || maybe === "ab") {
+      lines.push(`.LfloatA${u}:`);
+      if (compare) {
+        lines.push("\tadd x19, x19, #16",
+          "\tstp xzr, xzr, [x19]");
+      } else {
+        lines.push("\tldr x11, [x19, #8]",
+          "\tadd x19, x19, #16", "\tstp x10, x11, [x19]");
+      }
+      if (maybe === "ab") lines.push(`\tb .Ldone${u}`);
+    }
+    if (maybe === "b" || maybe === "ab") {
+      lines.push(`.LfloatB${u}:`, "\tadd x19, x19, #16");
+      if (compare) lines.push("\tstp xzr, xzr, [x19]");
+    }
+    if (maybe || !compare) lines.push(`.Ldone${u}:`);
+  };
   const emitStream = (
     stream: Annotated[], prefix: string, isDef: boolean,
     selfName?: string, cellArithHelper = false,
   ): void => {
     const streamName = selfName ?? "main";
-    stream.forEach(({ word, mode, kind, maybe, voidSeats }, i) => {
+    stream.forEach(({ word, mode, kind, maybe, voidSeats, operandSeats }, i) => {
       const [op, arg] = word;
       lines.push(`${prefix}_${i}:`);
       const u = uid++;
@@ -12610,6 +13161,10 @@ export function emitAarch64(
         }
       } else if (op === "DIV" || op === "MOD" ||
                  op === "NEG" || op === "XORVAL") {
+        if (op === "XORVAL" && mode === "typed" &&
+            kind === "float") {
+          floatSeat.push(`${streamName}: ${op}`);
+        }
         if (mode !== "typed") {
           // Arith bundle fallback: same helper and
           // discriminator as the x64/LLVM relation row.
@@ -12631,6 +13186,9 @@ export function emitAarch64(
           // Known !_ side (present-narrowing absent
           // side), the x64 reading: the surviving cell
           // stands, NEG of !_ is !_ -- no tag read.
+          if (kind === "float") {
+            floatSeat.push(`${streamName}: ${op}`);
+          }
           if (op === "NEG") {
             lines.push("\tstp xzr, xzr, [x19]");
           } else if (voidSeats === "ab") {
@@ -12642,6 +13200,18 @@ export function emitAarch64(
               "\tstp x9, x10, [x19]");
           } else {
             lines.push("\tadd x19, x19, #16");
+          }
+        } else if ((op === "DIV" || op === "MOD") &&
+                   kind === "float") {
+          // float-seat: DIV inline; MOD rides
+          // arith_cell's exact-remainder loop
+          // (float-seat-aarch64-mod-helper).
+          if (op === "MOD") {
+            usedArithCell = true;
+            lines.push("\tmov x0, #8", "\tbl arith_cell");
+          } else {
+            emitFloatBinary(streamName, op, maybe,
+              operandSeats, u);
           }
         } else if (op === "DIV" || op === "MOD") {
           // snir-typed-divmod-neg-xorval, the x64
@@ -12707,6 +13277,23 @@ export function emitAarch64(
               "\tstr x9, [x19]");
           }
           lines.push(`.Ldone${u}:`);
+        } else if (op === "NEG" && kind === "float") {
+          // float-seat: sign flip in place, the x64
+          // reading; tag 3 stands (notag).
+          floatSeat.push(`${streamName}: ${op}`);
+          typedRegisterNotag.push(`${streamName}: ${op}`);
+          lines.push("\tldr x9, [x19]");
+          if (maybe) {
+            lines.push("\tldr x10, [x19, #8]",
+              "\tcmp x10, #0", `\tb.eq .Lnegvoid${u}`);
+          }
+          lines.push("\tmov x10, #1", "\tlsl x10, x10, #63",
+            "\teor x9, x9, x10", "\tstr x9, [x19]");
+          if (maybe) {
+            lines.push(`\tb .Ldone${u}`,
+              `.Lnegvoid${u}:`,
+              "\tstp xzr, xzr, [x19]", `.Ldone${u}:`);
+          }
         } else if (op === "NEG") {
           // Wrapping neg in place; a MaybeInt side's tag
           // is read once and !_ answers !_ (zeroed, as
@@ -12780,7 +13367,13 @@ export function emitAarch64(
                    op === "PFCMP" || op === "ROWSTEP" ||
                    op === "ROWFINISH" || op === "PRODUCT") {
           loadImm("x0", BigInt(arg as number));
-          if (op === "FOLDOP" && mode === "typed") {
+          if (op === "FOLDOP" && mode === "typed" &&
+              kind === "float") {
+            // float-seat fold, the x64 reading.
+            usedTypedFloatFoldop = true;
+            floatSeat.push(`${streamName}: ${op}`);
+            lines.push("\tbl foldop_float_cell");
+          } else if (op === "FOLDOP" && mode === "typed") {
             // snir-typed-foldop-int, the x64 reading:
             // typed Int loop, lodging guard inside the
             // helper falls back to foldop_cell.
@@ -12836,6 +13429,9 @@ export function emitAarch64(
         .includes(op)) {
         if (mode === "typed" && voidSeats) {
           // Known !_ side, the x64 reading.
+          if (kind === "float") {
+            floatSeat.push(`${streamName}: ${op}`);
+          }
           const compare = ["LT", "LE", "EQ", "DEQ"]
             .includes(op);
           if (compare || voidSeats === "ab") {
@@ -12848,6 +13444,9 @@ export function emitAarch64(
           } else {
             lines.push("\tadd x19, x19, #16");
           }
+        } else if (mode === "typed" && kind === "float") {
+          emitFloatBinary(streamName, op, maybe,
+            operandSeats, u);
         } else if (mode === "typed" && kind === "int" && maybe) {
           // snir-maybe-int-arith, the x64 reading: one
           // tag read per MaybeInt side, then the
@@ -12921,7 +13520,7 @@ export function emitAarch64(
               "DIV", "LE", "DEQ", "MOD"].indexOf(op);
             lines.push(`\tmov x0, #${code}`, "\tbl arith_cell");
           } else {
-            refuse(op, mode === "typed" ? "Float seat" : "Cell seat");
+            refuse(op, mode === "typed" ? "typed seat" : "Cell seat");
           }
         }
       } else if (op === "JMP") {
@@ -12929,7 +13528,11 @@ export function emitAarch64(
         lines.push(`\tb ${prefix}_${arg as number}`);
       } else if (op === "JZ") {
         if ((arg as number) <= i) lines.push(...vstackCheck);
-        if (mode === "typed" && !maybe) {
+        if (mode === "typed" && kind === "float") {
+          // float-seat: never an Int zero; drop only.
+          floatSeat.push(`${streamName}: ${op}`);
+          lines.push("\tadd x19, x19, #16");
+        } else if (mode === "typed" && !maybe) {
           lines.push("\tldr x9, [x19]", "\tadd x19, x19, #16",
             `\tcbz x9, ${prefix}_${arg as number}`);
         } else {
@@ -16495,6 +17098,91 @@ export function emitAarch64(
       "\tstp xzr, xzr, [x19]",
       "\tret",
     );
+    if (usedTypedFloatFoldop) lines.push(
+      "// foldop_float_cell (float-seat), the x64",
+      "// reading: x0 = fold op (0 + 1 - 2 * 3 /), top",
+      "// cell seated [Float ~Float] -> MaybeFloat in",
+      "// place (empty vessel is !_). Payload loop,",
+      "// lodging guard falls back to foldop_cell with",
+      "// the input cell and x0 untouched; the",
+      "// accumulator present flag (x14) carries the",
+      "// survival law across a non-finite / zero-",
+      "// divisor step, exactly as foldop_cell reads.",
+      "foldop_float_cell:",
+      "\tldp x9, x10, [x19]",
+      "\tcmp x10, #2",
+      "\tb.eq .Lftf_a_list",
+      "\tcmp x10, #11",
+      "\tb.ne foldop_cell",
+      "\tldr x14, [x9, #24]",
+      "\tcmp x14, #2",
+      "\tb.ne foldop_cell",
+      "\tldr x12, [x9]",
+      "\tldr x13, [x9, #16]",
+      "\tldr x11, [x9, #8]",
+      "\tb .Lftf_a_go",
+      ".Lftf_a_list:",
+      "\tmov x11, x9",
+      "\tldr x12, [x9]",
+      "\tmov x13, #0",
+      ".Lftf_a_go:",
+      "\tcbz x12, .Lftf_a_void",
+      "\tlsl x13, x13, #4",
+      "\tadd x11, x11, x13",
+      "\tldr x9, [x11, #16]",
+      "\tmov x13, #1",
+      "\tmov x14, #1",
+      ".Lftf_a_loop:",
+      "\tcmp x13, x12",
+      "\tb.hs .Lftf_a_done",
+      "\tadd x11, x11, #16",
+      "\tldr x10, [x11, #16]",
+      "\tcbz x14, .Lftf_a_take",
+      "\tfmov d0, x9",
+      "\tfmov d1, x10",
+      "\tcmp x0, #0",
+      "\tb.eq .Lftf_a_add",
+      "\tcmp x0, #1",
+      "\tb.eq .Lftf_a_sub",
+      "\tcmp x0, #2",
+      "\tb.eq .Lftf_a_mul",
+      "\tfcmp d1, #0.0",
+      "\tb.eq .Lftf_a_voidacc",
+      "\tfdiv d0, d0, d1",
+      "\tb .Lftf_a_result",
+      ".Lftf_a_add:",
+      "\tfadd d0, d0, d1",
+      "\tb .Lftf_a_result",
+      ".Lftf_a_sub:",
+      "\tfsub d0, d0, d1",
+      "\tb .Lftf_a_result",
+      ".Lftf_a_mul:",
+      "\tfmul d0, d0, d1",
+      ".Lftf_a_result:",
+      "\tfmov x9, d0",
+      "\tlsr x15, x9, #52",
+      "\tand x15, x15, #2047",
+      "\tcmp x15, #2047",
+      "\tb.eq .Lftf_a_voidacc",
+      "\tb .Lftf_a_next",
+      ".Lftf_a_take:",
+      "\tmov x9, x10",
+      "\tmov x14, #1",
+      "\tb .Lftf_a_next",
+      ".Lftf_a_voidacc:",
+      "\tmov x14, #0",
+      ".Lftf_a_next:",
+      "\tadd x13, x13, #1",
+      "\tb .Lftf_a_loop",
+      ".Lftf_a_done:",
+      "\tcbz x14, .Lftf_a_void",
+      "\tmov x10, #3",
+      "\tstp x9, x10, [x19]",
+      "\tret",
+      ".Lftf_a_void:",
+      "\tstp xzr, xzr, [x19]",
+      "\tret",
+    );
     if (usedFn.has("PFCMP")) lines.push(
       "// pfcmp_cell: x0 = packed (op<<3 | pointfree<<2 |",
       "// missingRight<<1 | unit). Ops 0 < 1 <= 2 > 3 >=",
@@ -17454,7 +18142,7 @@ export function emitAarch64(
     seatClaimTransport, productClaim, consClaim, escapeClaim,
     presentNarrowing, cellKindNarrowing,
     cellJoinGuard, spreadApplyClaim, captureClaim,
-    typedRegisterNotag,
+    typedRegisterNotag, floatSeat,
   };
 }
 
@@ -17473,7 +18161,9 @@ export function emitAarch64(
 // landed on AArch64: arena, seq, range, arith, fn,
 // io. DIV/MOD/NEG/XORVAL are typed-only here (their
 // Cell fallback is the arith bundle); ADD..DEQ
-// Cell/Float seats refuse as on AArch64. A refusal is
+// Cell seats refuse, and the Float FP sites refuse
+// Float seat (float-seat-riscv-no-fd: no F/D; the
+// integer-shaped Float sites lower). A refusal is
 // an open-ledger line plus exit 97 if reached, never
 // a silent wrong answer and never x64 bytes.
 //
@@ -17532,12 +18222,13 @@ export function emitRiscv64(
   };
   const selfTailJmp: string[] = [];
   const typedRegisterNotag: string[] = [];
+  const floatSeat: string[] = [];
   const emitStream = (
     stream: Annotated[], prefix: string, isDef: boolean,
     selfName?: string,
   ): void => {
     const streamName = selfName ?? "main";
-    stream.forEach(({ word, mode, kind, maybe, voidSeats }, i) => {
+    stream.forEach(({ word, mode, kind, maybe, voidSeats, operandSeats }, i) => {
       const [op, arg] = word;
       lines.push(`${prefix}_${i}:`);
       const u = uid++;
@@ -17587,6 +18278,10 @@ export function emitRiscv64(
           "\tli t1, 1", "\tsd t0, 0(s0)", "\tsd t1, 8(s0)");
       } else if (op === "DIV" || op === "MOD" ||
                  op === "NEG" || op === "XORVAL") {
+        if (op === "XORVAL" && mode === "typed" &&
+            kind === "float") {
+          floatSeat.push(`${streamName}: ${op}`);
+        }
         if (mode !== "typed") {
           // Cell fallback is the arith bundle, named-open
           // on RISC-V (typed-only in the first bundle).
@@ -17595,6 +18290,9 @@ export function emitRiscv64(
             `${r?.arg}, ${r?.bundle} bundle)`);
         } else if (voidSeats && op !== "XORVAL") {
           // Known !_ side, the x64/AArch64 reading.
+          if (kind === "float") {
+            floatSeat.push(`${streamName}: ${op}`);
+          }
           if (op === "NEG") {
             lines.push("\tsd zero, 0(s0)", "\tsd zero, 8(s0)");
           } else if (voidSeats === "ab") {
@@ -17607,6 +18305,13 @@ export function emitRiscv64(
           } else {
             lines.push("\taddi s0, s0, 16");
           }
+        } else if ((op === "DIV" || op === "MOD") &&
+                   kind === "float") {
+          // float-seat-riscv-no-fd: RV64IM has no FP
+          // registers; the Float DIV/MOD seat refuses
+          // by name, never an integer reading of the
+          // f64 bits.
+          refuse(op, "Float seat");
         } else if (op === "DIV" || op === "MOD") {
           // Typed DIV/MOD, the AArch64 reading: survival
           // select, divisor-zero and INT_MIN/-1 checks
@@ -17658,6 +18363,24 @@ export function emitRiscv64(
               "\tsd t0, 0(s0)");
           }
           lines.push(`.Ldone${u}:`);
+        } else if (op === "NEG" && kind === "float") {
+          // float-seat: sign flip in integer registers
+          // (no F/D needed); tag 3 stands (notag).
+          floatSeat.push(`${streamName}: ${op}`);
+          typedRegisterNotag.push(`${streamName}: ${op}`);
+          lines.push("\tld t0, 0(s0)");
+          if (maybe) {
+            lines.push("\tld t1, 8(s0)",
+              `\tbeq t1, zero, .Lnegvoid${u}`);
+          }
+          lines.push("\tli t1, 1", "\tslli t1, t1, 63",
+            "\txor t0, t0, t1", "\tsd t0, 0(s0)");
+          if (maybe) {
+            lines.push(`\tj .Ldone${u}`,
+              `.Lnegvoid${u}:`,
+              "\tsd zero, 0(s0)", "\tsd zero, 8(s0)",
+              `.Ldone${u}:`);
+          }
         } else if (op === "NEG") {
           // typed-register-notag, the x64 reading.
           typedRegisterNotag.push(`${streamName}: ${op}`);
@@ -17726,6 +18449,9 @@ export function emitRiscv64(
           }
         };
         if (mode === "typed" && voidSeats) {
+          if (kind === "float") {
+            floatSeat.push(`${streamName}: ${op}`);
+          }
           if (compare || voidSeats === "ab") {
             lines.push("\taddi s0, s0, 16",
               "\tsd zero, 0(s0)", "\tsd zero, 8(s0)");
@@ -17788,7 +18514,11 @@ export function emitRiscv64(
         lines.push(`\tj ${prefix}_${arg as number}`);
       } else if (op === "JZ") {
         if ((arg as number) <= i) lines.push(...vstackCheck(u));
-        if (mode === "typed" && !maybe) {
+        if (mode === "typed" && kind === "float") {
+          // float-seat: never an Int zero; drop only.
+          floatSeat.push(`${streamName}: ${op}`);
+          lines.push("\taddi s0, s0, 16");
+        } else if (mode === "typed" && !maybe) {
           lines.push("\tld t0, 0(s0)", "\taddi s0, s0, 16",
             `\tbne t0, zero, .Ljzskip${u}`,
             `\tj ${prefix}_${arg as number}`,
@@ -17898,7 +18628,7 @@ export function emitRiscv64(
     seatClaimTransport, productClaim, consClaim, escapeClaim,
     presentNarrowing, cellKindNarrowing,
     cellJoinGuard, spreadApplyClaim, captureClaim,
-    typedRegisterNotag,
+    typedRegisterNotag, floatSeat,
   };
 }
 
@@ -17926,6 +18656,7 @@ export function emitLlvm(
     plain: 0, pattern: 1, seats: 2, compose: 3, pf: 4,
     fold: 5, map: 6, range: 7, identity: 8,
   };
+  const floatSeat: string[] = [];
   const lines: string[] = [LLVM_RUNTIME];
   const entries = [...defs.keys()].map((name) => {
     const info = prog.fns?.get(name);
@@ -17942,7 +18673,7 @@ export function emitLlvm(
     stream: Annotated[], prefix: string, isMain: boolean,
     ssaTag = "",
   ): void => {
-    stream.forEach(({ word, mode, kind, maybe, voidSeats }, i) => {
+    stream.forEach(({ word, mode, kind, maybe, voidSeats, operandSeats }, i) => {
       const [op, arg] = word;
       lines.push(`${prefix}_${i}:`);
       const next = `${prefix}_${i + 1}`;
@@ -17972,11 +18703,29 @@ export function emitLlvm(
       else if (op === "EMPTY") lines.push("  call void @empty_cell()");
       else if (op === "BOUNDARY") lines.push("  call void @boundary_cell()");
       else if (["ADD", "SUB", "MUL", "DIV", "MOD", "LT", "LE", "EQ", "DEQ"].includes(op)) {
-        if (mode === "typed" && kind === "float") {
-          const h = { ADD: "add_float", SUB: "sub_float", MUL: "mul_float",
-            LT: "lt_float", LE: "le_float", EQ: "eq_float", DEQ: "eq_float",
-            DIV: "div_float", MOD: "mod_float" }[op] as string;
+        if (mode === "typed" && kind === "float" &&
+            operandSeats?.[0] === "Float" &&
+            operandSeats?.[1] === "Float" &&
+            ["ADD", "SUB", "MUL", "LT", "LE", "EQ", "DEQ"]
+              .includes(op)) {
+          // float-seat, the LLVM reading: only the
+          // present Float/Float payload helpers lower
+          // here and record; maybe / mixed / DIV / MOD
+          // / known-!_ sites keep arith_cell
+          // (float-seat-llvm-helper) -- the payload
+          // helpers read both payloads as present
+          // f64 bits and would answer silently wrong
+          // beside a !_ or an Int/Char cell.
+          const h = { ADD: "add_float", SUB: "sub_float",
+            MUL: "mul_float", LT: "lt_float",
+            LE: "le_float", EQ: "eq_float",
+            DEQ: "eq_float" }[op] as string;
+          floatSeat.push(`${prefix}: ${op}`);
           lines.push(`  call void @${h}()`);
+        } else if (mode === "typed" && kind === "float") {
+          const code = ["ADD", "SUB", "LT", "MUL", "EQ",
+            "DIV", "LE", "DEQ", "MOD"].indexOf(op);
+          lines.push(`  call void @arith_cell(i64 ${code})`);
         } else if (mode === "typed" && !maybe && !voidSeats) {
           const h = { ADD: "add_int", SUB: "sub_int", MUL: "mul_int",
             LT: "lt_int", LE: "le_int", EQ: "eq_int", DEQ: "eq_int",
@@ -18195,6 +18944,7 @@ export function emitLlvm(
     escapeClaim, presentNarrowing, cellKindNarrowing,
     cellJoinGuard, spreadApplyClaim, captureClaim,
     typedRegisterNotag: [],
+    floatSeat,
   };
 }
 
