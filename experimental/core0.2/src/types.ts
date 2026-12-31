@@ -999,6 +999,13 @@ function solve(entries: readonly (readonly [string, Tree])[], base: Env, pt: Poi
   return env;
 }
 
+/** The type of a block body: a branch block joins
+ *  every arm and the default — a taken arm answers
+ *  as it stands, `!_` included
+ *  (branch-void-no-fallthrough), so no arm's type
+ *  may be dropped in favour of the default's; the
+ *  join already read it that way, and presence is
+ *  not a type here. */
 function typeOfBody(body: Tree | BlockBody, env: Env, pt: Pointed = NO_POINTED): Type {
   if (body.type !== "block") return typeOf(body, env, pt);
   const branches = body.rows.filter((r) => r.type === "branch");

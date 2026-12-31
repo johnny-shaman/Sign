@@ -153,11 +153,14 @@
  *    (V8): a procedure's rows run in order, a `!_` row
  *    ends the block with `!_` (the later rows are not
  *    read), and the last row answers; a branch block
- *    tries its branches in order — a branch whose
- *    condition holds and whose value is not `!_` wins,
- *    a `!_` value falls through to the next branch —
- *    the trailing bare row is the default, and no
- *    branch answering leaves `!_`. A branch value may
+ *    tries its branches in order — the first branch
+ *    whose condition holds answers its value as it
+ *    stands, `!_` included, with no fall-through to
+ *    the next branch (branch-void-no-fallthrough,
+ *    2026-12-31 ruling); a condition that does not
+ *    hold moves on, the trailing bare row is the
+ *    default, and no branch answering leaves `!_`.
+ *    A branch value may
  *    itself be a block. Branches answering different
  *    kinds wait; branches answering different delays
  *    compile, the answer travelling as a record with
@@ -1092,10 +1095,12 @@ interface VoidEnv {
  *  and an application is read as the call it makes
  *  (a partial application in fact answers a present
  *  record, but reading it as a call only ever costs
- *  a tail call, never soundness). A branch block is
- *  present whenever its default is: a matched branch
- *  whose value is `!_` falls through to it, and a
- *  branch answering present is present itself. */
+ *  a tail call, never soundness). A branch block can
+ *  answer `!_` through any taken arm, so it is
+ *  present only when every arm is present and its
+ *  default is present too (branch-void-no-
+ *  fallthrough); with no default an all-miss block
+ *  answers `!_` as well. */
 function treeMayVoid(t: Tree | BlockBody, ve: VoidEnv): boolean {
   if (t.type === "block") {
     const rows = t.rows;
@@ -1103,7 +1108,11 @@ function treeMayVoid(t: Tree | BlockBody, ve: VoidEnv): boolean {
       return rows.some((r) => r.type === "row" && treeMayVoid(r.tree, ve));
     }
     let bare: Tree | undefined;
-    for (const r of rows) if (r.type === "row") bare = r.tree;
+    for (const r of rows) {
+      if (r.type === "branch") {
+        if (treeMayVoid(r.value, ve)) return true;
+      } else bare = r.tree;
+    }
     return bare === undefined ? true : treeMayVoid(bare, ve);
   }
   switch (t.type) {
@@ -1133,22 +1142,25 @@ function treeMayVoid(t: Tree | BlockBody, ve: VoidEnv): boolean {
 /** Whether a tree standing in a verbatim tail
  *  position — its pair becomes the function's answer
  *  exactly as it stands — may be emitted with tail
- *  calls inside it. At a branch arm the position is
- *  verbatim only when the tree can never answer `!_`
- *  (a `!_` there would have fallen through to the
- *  next arm), which is the test applied here; the
- *  caller passes tail unconditionally only where the
- *  pair already flows verbatim today (a body root, a
- *  block's default row). A block or bracket delegates
- *  to what it wraps. */
-function tailEligible(t: Tree | BlockBody, ve: VoidEnv): boolean {
-  if (t.type === "block") return !treeMayVoid(t, ve);
+ *  calls inside it. A branch arm's pair flows
+ *  verbatim as it stands, `!_` included
+ *  (branch-void-no-fallthrough), so with
+ *  `verbatimArm` the never-void test is dropped:
+ *  only a call that actually completes tail-jumps,
+ *  and its pair — present or `!_` — is exactly the
+ *  block's answer. Without it (a procedure's last
+ *  row, whose `!_` ends the block with the
+ *  canonical void pair) the conservative
+ *  never-void test stands. A block or bracket
+ *  delegates to what it wraps. */
+function tailEligible(t: Tree | BlockBody, ve: VoidEnv, verbatimArm = false): boolean {
+  if (t.type === "block") return verbatimArm || !treeMayVoid(t, ve);
   switch (t.type) {
     case "apply": {
       const { head, args } = spine(t);
       if (head.type !== "name") return false;
       const info = ve.cenv.infos.get(head.text);
-      if (info?.kind !== "fn" || !ve.neverVoid.has(head.text)) return false;
+      if (info?.kind !== "fn" || (!verbatimArm && !ve.neverVoid.has(head.text))) return false;
       const den = denOfName(head.text, ve.cenv);
       if (den === undefined) return false;
       const total = den.caps.length + spreadArgs(den, args, ve.cenv).length;
@@ -1157,10 +1169,10 @@ function tailEligible(t: Tree | BlockBody, ve: VoidEnv): boolean {
     case "name": {
       if (ve.params.has(t.text)) return false;
       const info = ve.cenv.infos.get(t.text);
-      return info !== undefined && info.kind !== "fn" && ve.neverVoid.has(t.text);
+      return info !== undefined && info.kind !== "fn" && (verbatimArm || ve.neverVoid.has(t.text));
     }
     case "bracket":
-      return tailEligible(t.inner, ve);
+      return tailEligible(t.inner, ve, verbatimArm);
     default:
       return false;
   }
@@ -2316,7 +2328,7 @@ function bodyFresh(
 }
 
 /** The trees that can be a block's answer: every
- *  branch value and the fall-through row of a branch
+ *  branch value and the default row of a branch
  *  block (recursing into nested blocks); the last row
  *  of a procedure block. Null when the shape is
  *  neither. */
@@ -4558,10 +4570,12 @@ interface FnEmit {
   readonly subst: ReadonlyMap<string, { readonly tree: Tree; readonly refs: ReadonlySet<string> }>;
   /** Definitions proven to answer a present value on
    *  every path (a greatest fixpoint over the settled
-   *  table). A branch arm whose value calls one can
-   *  never fall through on `!_`, so that call may be
-   *  emitted as a tail call without changing what the
-   *  block answers. */
+   *  table, treeMayVoid reading every branch arm as a
+   *  possible `!_` answer since branch-void-no-
+   *  fallthrough). A branch arm whose value calls one
+   *  answers present, so that call may be emitted as
+   *  a tail call without changing what the block
+   *  answers. */
   readonly neverVoid: ReadonlySet<string>;
   /** The binding law's neverVoid set: the same
    *  fixpoint under the binding discipline's
@@ -6080,8 +6094,8 @@ function emitBindForce(
     }
     if (verbatim && recMap !== undefined && e.defName === den.target) {
       // A verbatim self-call (its pair flows to the
-      // enclosing answer exactly, modulo a branch
-      // arm's presence fall-through) enters the raw
+      // enclosing answer exactly — a taken branch
+      // arm's pair included, !_ and all) enters the raw
       // twin by a plain call: the workspace is handed
       // over, and the boundary stays owned by the
       // outermost wrapper, under which this frame
@@ -6184,10 +6198,10 @@ function emitBindForce(
  *  return: a call standing here may replace this
  *  raw frame with the callee's (return_call). The
  *  caller passes tail only where that flow already
- *  holds — a body root, a block's default row — or
- *  where tailEligible has proven the tree can never
- *  answer `!_` (a branch arm, whose `!_` would have
- *  fallen through). */
+ *  holds — a body root, a block's default row, a
+ *  taken branch arm (branch-void-no-fallthrough) —
+ *  or where tailEligible has proven the tree can
+ *  never answer `!_` (a procedure's last row). */
 /** The CSE keys worth caching across a set of trees
  *  read as one scope (one expression, or a branch
  *  row's condition and arm together): get-over-
@@ -6726,11 +6740,13 @@ function emitComposeChain(
 /** A block body: a procedure's rows run in order —
  *  a `!_` row ends the block with `!_` and the later
  *  rows are not read — and the last row answers. A
- *  branch block tries its branches in order: a branch
- *  whose condition holds and whose value is not `!_`
- *  answers; the trailing bare row is the default, and
- *  no branch answering leaves `!_`. A branch value may
- *  itself be a block. */
+ *  branch block tries its branches in order: the
+ *  first branch whose condition holds answers its
+ *  value as it stands, `!_` included, with no
+ *  fall-through (branch-void-no-fallthrough); the
+ *  trailing bare row is the default, and no branch
+ *  answering leaves `!_`. A branch value may itself
+ *  be a block. */
 function emitBlock(e: FnEmit, body: BlockBody, tail = false, verbatim = false): void {
   const rows = body.rows;
   const result = freshTemp(e);
@@ -6797,15 +6813,16 @@ function emitBlock(e: FnEmit, body: BlockBody, tail = false, verbatim = false): 
       spill(e, ct);
       e.out.push(0x20, ...uleb(ct.f), 0x04, 0x40); // if the condition holds
       const vt = freshTemp(e);
-      // A branch arm's !_ falls through to the next
-      // arm, so its calls are tail calls only when
-      // the value can never be !_ (tailEligible).
-      const elig = tail && tailEligible(row.value, ve as VoidEnv);
+      // A taken arm answers as it stands, !_ included
+      // (branch-void-no-fallthrough), so its pair is
+      // verbatim and its calls may tail-call without
+      // a never-void proof.
+      const elig = tail && tailEligible(row.value, ve as VoidEnv, true);
       // The arm's pair flows to the block's answer
-      // exactly, modulo the fall-through below — a
-      // verbatim position for the recursion copy
-      // rule's site certification, whether or not a
-      // return_call is available here.
+      // exactly — a verbatim position for the
+      // recursion copy rule's site certification,
+      // whether or not a return_call is available
+      // here.
       const verb = tail || verbatim;
       if (row.value.type === "block") emitBlock(e, row.value, elig, verb);
       else emit(e, row.value, elig, false, verb);
@@ -6814,10 +6831,11 @@ function emitBlock(e: FnEmit, body: BlockBody, tail = false, verbatim = false): 
       e.cseWanted = savedWanted;
       e.cseBareWanted = savedBareWanted;
       spill(e, vt);
-      e.out.push(0x20, ...uleb(vt.f), 0x04, 0x40); // if the value is not !_
+      // Taken is taken: the arm's pair is the answer
+      // even when its flag is 0 (!_), and no later
+      // row is read (branch-void-no-fallthrough).
       setPair(e, result, [0x20, ...uleb(vt.v)], [0x20, ...uleb(vt.f)]);
       e.out.push(0x41, 0x01, 0x21, ...uleb(taken)); // taken = 1
-      e.out.push(0x0b); // end if (value)
       e.out.push(0x0b); // end if (condition)
     }
     e.out.push(0x0b); // end if (not taken)

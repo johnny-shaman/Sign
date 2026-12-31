@@ -86,8 +86,9 @@ tyLookupGo : [~cell] id ?
 	cell ' 1 : tyLookupStep  headC cell  tailC cell  id
 	[9, 0]
 
+`頭が対でないセルでは ty が !_ になる。その時は当たった事にせず歩きを続ける (branch-void-no-fallthrough: 当たった行の !_ は答えになるので、条件の側で ty の存在まで見る)`
 tyLookupStep : [eid [~ty] ~tl] [~rest] id ?
-	eid = id : ty
+	eid = id & (ty ' 0) : ty
 	tyLookupGo rest id
 
 `==== 入力 (定義されていない名前) の収集: refsDef の参照から定義名を除いた残り、初出順 ====`

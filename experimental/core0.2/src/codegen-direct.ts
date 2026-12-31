@@ -7409,9 +7409,12 @@ function counts(all: Annotated[][]): { typedWords: number; cellWords: number } {
  *  - self-tail-frame: pattern/seats projections or
  *    captures in the frame (SLIDE k past the arity);
  *    the entry shape is more than the mouths.
- *  - self-tail-branch: a branch-row tail, where DUP /
- *    PRESENT / JMP-to-SLIDE stands between CALL and RET
- *    and a !_ answer falls through to the next row.
+ *  - self-tail-branch: a branch-row tail, where the
+ *    condition's PRESENT / JZ and the arm's JMP-to-end
+ *    stand between CALL and RET (a taken arm answers
+ *    as it stands, !_ included —
+ *    branch-void-no-fallthrough — so no presence test
+ *    on the arm's answer remains in the stream).
  *  - self-tail-llvm: the LLVM comparison route and
  *    runForth keep CALL+RET; only the direct x64 and
  *    AArch64 lowerings jump. */

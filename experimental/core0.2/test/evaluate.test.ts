@@ -674,9 +674,66 @@ test("a procedure block stops at a !_ row and returns the last row (V8)", () => 
   assert.deepEqual(lineValues(src), ["99", "!_"]);
 });
 
-test("a branch whose value is !_ moves to the next branch (V8)", () => {
-  const src = "h : x ?\n\tx > 0 : 5 / (x - x)\n\t7\nh 1";
-  assert.deepEqual(lineValues(src), ["7"]);
+test("a taken branch answers !_ as it stands, no fall-through (branch-void-no-fallthrough)", () => {
+  // The ruling's own shape: x < 3 holds for 2, the arm
+  // x / 0 is !_, and the answer is !_ — never the
+  // default 7. A condition that does not hold still
+  // moves to the next branch, and a condition that is
+  // itself !_ does too; only the taken arm's value
+  // stopped falling through.
+  const f = "f : x ?\n\tx < 3 : x / 0\n\t7\n";
+  assert.deepEqual(lineValues(f + "f 2\nf 5"), ["!_", "7"]);
+  const h = "h : x ?\n\tx > 0 : 5 / (x - x)\n\t7\nh 1\nh 0";
+  assert.deepEqual(lineValues(h), ["!_", "7"]);
+  // The second branch taken with a void arm, a literal
+  // !_ arm, and a call answering !_ all answer !_.
+  assert.deepEqual(
+    lineValues("g : x ?\n\tx < 0 : 1\n\tx < 3 : x / 0\n\t7\ng 2"),
+    ["!_"],
+  );
+  assert.deepEqual(lineValues("g : x ?\n\tx < 3 : !_\n\t7\ng 2"), ["!_"]);
+  assert.deepEqual(
+    lineValues("k : y ?\n\ty < 0 : 1\ng : x ?\n\tx < 3 : k x\n\t7\ng 2"),
+    ["!_"],
+  );
+  // No default: taken-void and all-miss are both !_.
+  assert.deepEqual(
+    lineValues("g : x ?\n\tx < 3 : x / 0\ng 2\ng 5"),
+    ["!_", "!_"],
+  );
+  // A void condition falls through; a void default
+  // answers !_ as it stands.
+  assert.deepEqual(lineValues("g : x ?\n\t5 / 0 : 99\n\t7\ng 2"), ["7"]);
+  assert.deepEqual(lineValues("g : x ?\n\tx < 3 : 10\n\t5 / 0\ng 5"), ["!_"]);
+  // Nested: the inner taken arm's !_ is the outer
+  // taken arm's answer; an inner all-miss is !_ too,
+  // while an inner miss reaching its default stands.
+  const n = "g : x ?\n\tx < 3 :\n\t\tx < 2 : x / 0\n\t\t9\n\t7\n";
+  assert.deepEqual(lineValues(n + "g 1\ng 2\ng 5"), ["!_", "9", "7"]);
+  assert.deepEqual(
+    lineValues("g : x ?\n\tx < 3 :\n\t\tx < 0 : 9\n\t7\ng 2"),
+    ["!_"],
+  );
+  // Later rows are not read once an arm is taken:
+  // exactly one zero-division notice.
+  const later = evaluateProgram(
+    "g : x ?\n\tx < 3 : x / 0\n\tx < 10 : x / 0\n\t5 / 0\ng 2",
+  );
+  assert.deepEqual(
+    later.notices.map((notice) => notice.reason),
+    ["zero-division"],
+  );
+  // & / | keep their own readings: | is an explicit
+  // rescue the writer wrote, not a branch fall-through.
+  assert.deepEqual(lineValues("((2 < 3) & (2 / 0)) | 7"), ["7"]);
+  assert.deepEqual(lineValues("(2 < 3) & (2 / 0)"), ["!_"]);
+  // An earlier branch's call is now the body's last
+  // act: deep recursion through it stays in tail
+  // position and does not nest.
+  assert.deepEqual(
+    lineValues("down : n ?\n\tn > 0 : down (n - 1)\n\t42\ndown 100000"),
+    ["42"],
+  );
 });
 
 test("nested blocks and recursion through a block body (V8, V9)", () => {

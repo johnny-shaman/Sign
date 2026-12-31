@@ -202,11 +202,16 @@ nativeTest("self-hosting stage 3: prog4 (gets, slices, comparisons, blocks, patt
   );
 });
 
-nativeTest("self-hosting stage 3: prog5 (constructs, products, & |, branch fall-through)", () => {
+nativeTest("self-hosting stage 3: prog5 (constructs, products, & |, taken void arm answers !_)", () => {
+  // f1 (fb 1) is !_ since branch-void-no-fallthrough:
+  // the taken arm (5 ' 9) is !_ and answers itself,
+  // never the default 42. checkProgram pins present
+  // answers only, so f1 stands outside the table;
+  // fb 1 through the samples would answer !_ too.
   checkProgram(
     "prog5.sn",
-    { fb: [1n] },
-    { n1: 5n, n2: 7n, n3: 3n, u1: 10n, a1: 7n, a2: 7n, fb: 42n, f1: 42n, f2: 42n, ng: -5n, md: 1n },
+    { fb: [2n] },
+    { n1: 5n, n2: 7n, n3: 3n, u1: 10n, a1: 7n, a2: 7n, fb: 42n, f2: 42n, ng: -5n, md: 1n },
   );
 });
 

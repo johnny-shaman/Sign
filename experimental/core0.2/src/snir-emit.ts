@@ -40,8 +40,12 @@
 //   is !_ first); | and ; read function edges (V7): a value
 //   on the left of | wins unread-right, a function edge
 //   drops for a value, two functions are !_.
-// - a block branch is taken when its condition is present
-//   and its value is not !_ (V8); a bare last row defaults.
+// - a block branch is taken when its condition is present,
+//   and its value answers as it stands, !_ included — no
+//   fall-through to the next branch
+//   (branch-void-no-fallthrough, 2026-12-31 ruling); a
+//   condition that is itself !_ moves to the next branch,
+//   and a bare last row defaults.
 // - string/char/float literals, structures (fields in
 //   written order, earlier fields in scope for later ones;
 //   a forward field reference is a named open form), the
@@ -1310,6 +1314,7 @@ class Emitter {
       return;
     }
     const endJumps: number[] = [];
+    const base = this.height;
     for (const row of rows) {
       if (row.type === "row") { this.expr(row.tree); break; }
       this.expr(row.cond);
@@ -1318,16 +1323,20 @@ class Emitter {
       const jz = this.emit(["JZ", -1], -1);
       if (row.value.type === "block") this.block(row.value);
       else this.expr(row.value);
-      this.emit(["DUP"], 1);
-      this.emit(["PRESENT"], 0);
-      const jz2 = this.emit(["JZ", -1], -1);
+      // The taken arm answers as it stands, !_ included:
+      // jump straight to the block's end, never to the
+      // next branch (branch-void-no-fallthrough). Only
+      // the condition's own !_ (the JZ above) moves on,
+      // and it lands here at the base height — the arm's
+      // answer cell leaves by the jump, so the next
+      // row's PICKs read from base again.
       endJumps.push(this.emit(["JMP", -1], 0));
-      this.patch(jz2, this.here());
-      this.emit(["DROP"], -1);
       this.patch(jz, this.here());
+      this.height = base;
     }
     if (rows[rows.length - 1]?.type === "branch") this.emit(["VOID"], 1);
     for (const j of endJumps) this.patch(j, this.here());
+    this.height = base + 1;
   }
 }
 

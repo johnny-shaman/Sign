@@ -423,8 +423,11 @@ genStructBind : nd [~nmap] sb tgt [~all] pd pos [~el] ?
 genStructSpread : nd [~nmap] sb tgt [~all] pd id ?
 	catL [lg tgt, ls (projVL sb pd), [65, 1], ls (projPL sb pd), (genStructDrops nd sb pd all [0]) ' 1~, lg (projVL sb pd), ls (localOf nmap id), lg (projPL sb pd), ls ((localOf nmap id) + 1)]
 
+`名前要素でない要素は落とす物が無い。genStructDropOne の空の答えは !_ (空 slice) なので、cat の引数に渡すと歩き全体が !_ になって残りの欄の drop が消える。条件側で名前要素だけに絞る`
 genStructDrops : nd sb pd [~cell] [~acc] ?
-	cell ' 1 : genStructDrops nd sb pd (tailC cell) (cat acc (genStructDropOne nd sb pd (headC cell)))
+	cell ' 1 :
+		(headC cell) ' 0 = 2 : genStructDrops nd sb pd (tailC cell) (cat acc (genStructDropOne nd sb pd (headC cell)))
+		genStructDrops nd sb pd (tailC cell) acc
 	acc
 
 genStructDropOne : nd sb pd [~el] ?
@@ -689,7 +692,7 @@ structRemoveStep : [~cell] id [~field] ?
 	[field, structRemove  tailC cell  id]
 
 structMentionsFrom : [~cell] [~tree] ?
-	cell ' 1 : (defMentions tree ((headC cell) ' 0)) = 1 | (structMentionsFrom (tailC cell) tree) = 1
+	cell ' 1 : (defMentions tree ((headC cell) ' 0)) = 1 | (structMentionsFrom (tailC cell) tree) = 1 | 0
 	0
 
 `一意な欄名 -> 作業領域の局所 (depth+2+i の av/ap)。nmap の頭に積むので外側の同名より先に当たる`
@@ -747,7 +750,7 @@ structDupStep : [~cell] id n [~field] ?
 	structDupName (tailC cell) id n
 
 structReadsAny : [~cell] [~tree] ?
-	cell ' 1 : (defMentions tree ((headC cell) ' 0)) = 1 | (structReadsAny (tailC cell) tree) = 1
+	cell ' 1 : (defMentions tree ((headC cell) ' 0)) = 1 | (structReadsAny (tailC cell) tree) = 1 | 0
 	0
 
 genStruct : [~sig] [~inputs] nd [~nmap] sb depth bd [~fields] ?
@@ -930,7 +933,7 @@ genCallLoadPresent : sb depth dmask j ?
 - 行の構築 並び・積、適用の文脈: !_ の項目は落ちる 圧縮。残り 0 は !_、残り 1 はその要素そのもの 長さ1のリストに包まない、残り 2 以上だけレコードになる。
 - 算術の合流 加算・乗算の文脈: 不在が明示された被演算子は生き残り法則、それ以外は O3 の読みで present を確定として素の算術 証明された事は確定で動いて良い。型合わせは後。
 - スプレッド座 適用の座の文脈: 空の残りは !_。
-- 分岐行 lambda の文脈: 値が !_ なら次の行へ落ちる ! _ は null と false の同型。
+- 分岐行 lambda の文脈: 条件が立たなければ次の行へ進む。条件が立った行の値は !_ でもそのまま答えで、次行へ落ちない (branch-void-no-fallthrough、2026-12-31 心一裁定)。
 散らばっていた present 解決はこの順序に一致させる。一つの事は一つの書き方で`
 coprodRowTail : sb depth ?
 	catL [lg  cntL sb depth, [66, 1, 81, 4, 0], lg  dstL sb depth, loadB 8, [65, 1, 5], lg  dstL sb depth, [65, 1, 11]]
@@ -1073,7 +1076,7 @@ genProdCopyGo : [~sig] [~inputs] nd [~nmap] sb depth [~cell] i acc ?
 genProdCopyItem : sb depth i ?
 	catL [lg  tgtL sb depth, loadB  16 * i + 8, [80, 69, 4, 64], lgw  srcL sb depth, lg  tgtL sb depth, loadB  16 * i, [55, 0, 0], lg  srcL sb depth, [66, 8, 124], ls  srcL sb depth, [11]]
 
-`==== ブロック: 条件行が当たって値もあればそれが答え。値が !_ なら次の行へ ====`
+`==== ブロック: 条件行が当たればその値が答え (!_ でもそのまま、次行へ落ちない)。条件が立たない時だけ次の行へ ====`
 genBlockD : [~sig] [~inputs] nd [~nmap] sb depth bd [tag [~rows] ~tl] ?
 	genBlockGo sig inputs nd nmap sb depth bd rows (catL [ic32 0, ls (blkDL sb bd), ic32 0, ls (blkPL sb bd)])
 
@@ -1089,7 +1092,7 @@ genBlockBranch : [~sig] [~inputs] nd [~nmap] sb depth bd [~cond] [~value] ?
 	genBlockBranchV sig inputs nd nmap sb depth bd cond (genExpr2 sig inputs nd nmap sb (depth + 1) bd (cseArm sig cond value depth))
 
 genBlockBranchV : [~sig] [~inputs] nd [~nmap] sb depth bd [~cond] [~vb] ?
-	catL [lg (blkDL sb bd), [69, 4, 64], genExpr2 sig inputs nd nmap sb (depth + 1) bd cond, stA sb depth, lg (apL sb depth), [4, 64], vb, stB sb depth, lg (bpL sb depth), [4, 64], lg (bvL sb depth), ls (blkVL sb bd), [65, 1], ls (blkPL sb bd), [65, 1], ls (blkDL sb bd), [11, 11, 11]]
+	catL [lg (blkDL sb bd), [69, 4, 64], genExpr2 sig inputs nd nmap sb (depth + 1) bd cond, stA sb depth, lg (apL sb depth), [4, 64], vb, stB sb depth, lg (bvL sb depth), ls (blkVL sb bd), lg (bpL sb depth), ls (blkPL sb bd), [65, 1], ls (blkDL sb bd), [11, 11]]
 
 genBlockBare : [~sig] [~inputs] nd [~nmap] sb depth bd [~value] ?
 	genBlockBareV sig inputs nd nmap sb depth bd genExpr2 sig inputs nd nmap sb depth + 1 bd value
@@ -1098,7 +1101,7 @@ genBlockBareV : [~sig] [~inputs] nd [~nmap] sb depth bd [~vb] ?
 	catL [lg  blkDL sb bd, [69, 4, 64], vb, ls  blkPL sb bd, ls  blkVL sb bd, [65, 1], ls  blkDL sb bd, [11]]
 
 `==== 末尾位置の生成: 組がそのまま関数の答えになる所では return_call を使う ====`
-`分岐行の値は、最後の行か、値が決して !_ にならない (nv) 場合だけ末尾にできる (! なら落ち抜けが要るので)`
+`分岐行の値は組そのままが答えなので、nv の証明なしに末尾にできる (branch-void-no-fallthrough: 当たった行の !_ も答えそのもの)`
 moreQ : [~cell] ?
 	(tailC cell) ' 1 : 1
 	0
@@ -1115,9 +1118,7 @@ genBlockRowT : [~sig] [~inputs] nd [~nmap] sb depth bd [~nv] [~ds] [~pats] [rtag
 	genBlockBareV sig inputs nd nmap sb depth bd  genExprT sig inputs nd nmap sb depth + 1 bd nv ds pats x
 
 genBlockBranchT : [~sig] [~inputs] nd [~nmap] sb depth bd [~nv] [~ds] [~pats] [~cond] [~value] more ?
-	more = 0 : genBlockBranchV sig inputs nd nmap sb depth bd cond  genExprT sig inputs nd nmap sb (depth + 1) bd nv ds pats (cseArm sig cond value depth)
-	(nvValueQ ds pats sig nv value) = 1 : genBlockBranchV sig inputs nd nmap sb depth bd cond (genExprT sig inputs nd nmap sb (depth + 1) bd nv ds pats (cseArm sig cond value depth))
-	genBlockBranchV sig inputs nd nmap sb depth bd cond  genExpr2 sig inputs nd nmap sb (depth + 1) bd (cseArm sig cond value depth)
+	genBlockBranchV sig inputs nd nmap sb depth bd cond  genExprT sig inputs nd nmap sb (depth + 1) bd nv ds pats (cseArm sig cond value depth)
 
 genExprT : [~sig] [~inputs] nd [~nmap] sb depth bd [~nv] [~ds] [~pats] [~tree] ?
 	tree ' 0 = 4 : genCallT sig inputs nd nmap sb depth bd tree
@@ -1516,8 +1517,19 @@ mvLR : [~ds] [~pats] [~sig] [~nv] [~pp] [tag [~l] [~r] ~tl] both ?
 	both = 1 : mvAnd ds pats sig nv pp l r
 	mvOr ds pats sig nv pp l r
 
+`ブロックが !_ になりうるか: 当たった行の !_ が答えになるので、どの分岐行の値でも !_ になりうれば全体もなりうる。裸の行はその値次第。行が尽きれば !_`
 mvBlockT : [~ds] [~pats] [~sig] [~nv] [~pp] [tag [~rows] ~tl] ?
-	mvLastRow ds pats sig nv pp rows
+	mvBlockRows ds pats sig nv pp rows
+
+mvBlockRows : [~ds] [~pats] [~sig] [~nv] [~pp] [~cell] ?
+	cell ' 1 :
+		(headC cell) ' 0 = 11 : mvBlockArm ds pats sig nv pp cell
+		mvTree ds pats sig nv pp ((headC cell) ' 1)
+	1
+
+mvBlockArm : [~ds] [~pats] [~sig] [~nv] [~pp] [~cell] ?
+	(mvTree ds pats sig nv pp ((headC cell) ' 2)) = 1 : 1
+	mvBlockRows ds pats sig nv pp (tailC cell)
 
 mvWrap : [~ds] [~pats] [~sig] [~nv] [~pp] [tag [~inner] ~tl] ?
 	mvTree ds pats sig nv pp inner
@@ -1539,14 +1551,6 @@ mvItems : [~ds] [~pats] [~sig] [~nv] [~pp] [~cell] ?
 		mvItems ds pats sig nv pp  tailC cell
 	1
 
-mvLastRow : [~ds] [~pats] [~sig] [~nv] [~pp] [~cell] ?
-	(tailC cell) ' 1 : mvLastRow ds pats sig nv pp (tailC cell)
-	(headC cell) ' 0 = 12 : mvRowVal ds pats sig nv pp (headC cell)
-	1
-
-mvRowVal : [~ds] [~pats] [~sig] [~nv] [~pp] [tag [~v] ~tl] ?
-	mvTree ds pats sig nv pp v
-
 `歩きは 256 件ずつの塊に割る (revJoin と同じ流儀): 定義の数に比例する深さでスタックを積まないため。塊の中は nvStepBlock が受け持ち、外側は dropC で塊ごと進む。集まった集合は名前の集合なので順序は問わない`
 nvStepGo : [~ds] [~pats] [~cell] [~sig] [~nv] [~acc] ?
 	cell ' 1 : nvStepGo ds pats (dropC cell 256) sig nv (nvStepBlock ds pats cell sig nv 256 acc)
@@ -1560,7 +1564,7 @@ nvStepBlockGo : mv [~def] [~ds] [~pats] [~cell] [~sig] [~nv] n [~acc] ?
 	mv = 0 : nvStepBlock ds pats (tailC cell) sig nv (n - 1) [def ' 0, acc]
 	nvStepBlock ds pats (tailC cell) sig nv (n - 1) acc
 
-`条件付き nv: 素の口 (plain mouth) はプロローグが present=1 で束縛し、呼び出し側が引数の present を門で確かめるので、本体の証明では素の口の名前を present として読んで良い。括り座 (tag14/16) の要素名は !_ で束縛されうるので入れない。既定値座 (tag28) も入れない (nvFilter が dmask で外す)。これで countdown / acc 歩きの形が nv になり、条件行の腕が return_call になる (落ち抜けは callee が本当に !_ の時だけ要るので、証明が広がる分だけ末尾になる)`
+`条件付き nv: 素の口 (plain mouth) はプロローグが present=1 で束縛し、呼び出し側が引数の present を門で確かめるので、本体の証明では素の口の名前を present として読んで良い。括り座 (tag14/16) の要素名は !_ で束縛されうるので入れない。既定値座 (tag28) も入れない (nvFilter が dmask で外す)。これで countdown / acc 歩きの形が nv になる (条件行の腕は組そのままが答えなので nv なしでも return_call になる)`
 ppOf : [~ds] [~pats] [~sig] did [~dps] ?
 	fnIdx sig did >= 0 : ppOfGo pats fnIdx sig did dps
 	paramsNames dps
@@ -2199,23 +2203,23 @@ genCodesFrags : [[~ae] [~ar] ~tl] ?
 	joinList  revCons ae  revCons ar
 
 `断片の列は素の座で歩く: (fc ' 1) ' 1 の present が「対が居る」証明で、尾アドレスを素の座から素の座へ渡す (spread 座と headC/tailC は歩くたびに背骨と断片をコピーして二乗に膨れる)。断片そのものは fc ' 0 のアドレスを cat の列の座へ渡す`
-`断片が9〜16個まで減ったら round をもう1回回さず catNF で1回だけつなぐ (genCodesFrags は 5,660 -> 708 -> 89 -> 12 個で、従来は 12 -> 2 -> 1 と全体コピーが2回残っていた。尾の present の連なりが個数の証明で、cat9F〜cat16F は catL と共用。行の重なりを避けるため joinTMid へ分ける)`
+`断片が9〜16個まで減ったら round をもう1回回さず catNF で1回だけつなぐ (genCodesFrags は 5,660 -> 708 -> 89 -> 12 個で、従来は 12 -> 2 -> 1 と全体コピーが2回残っていた。尾の present の連なりが個数の証明で、cat9F〜cat16F は catL と共用。行の重なりを避けるため joinTMid へ分ける。cons の終端 0 も present なので、fc の get 連鎖はセル数ちょうどでも立つ: 値が1つ先 (終端の先) を読む行の条件は get を1つ多くして、ちょうどの個数は次の行が受ける (branch-void-no-fallthrough: 当たった行の !_ は次行へ落ちないので、旧読みの落下救済に寄らない)`
 joinT : fc ?
 	(((((((((((((fc ' 1 ' 1 ' 1) ' 1) ' 1) ' 1) ' 1) ' 1) ' 1) ' 1) ' 1) ' 1) ' 1) ' 1) ' 1) ' 1  : joinT  joinRound fc
-	fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 : joinTMid fc
+	fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 : joinTMid fc
 	fc ' 1 ' 1 : joinT (joinRound fc)
 	fc ' 1 : fc ' 0
 	(push [0] 0) ' 1~
 
 joinTMid : fc ?
-	fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 : cat16F fc ' 0 fc ' 1 ' 0 fc ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0
-	fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 : cat15F fc ' 0 fc ' 1 ' 0 fc ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0
-	fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 : cat14F fc ' 0 fc ' 1 ' 0 fc ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0
-	fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 : cat13F fc ' 0 fc ' 1 ' 0 fc ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0
-	fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 : cat12F fc ' 0 fc ' 1 ' 0 fc ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0
-	fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 : cat11F fc ' 0 fc ' 1 ' 0 fc ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0
-	fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 : cat10F fc ' 0 fc ' 1 ' 0 fc ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0
-	fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 : cat9F fc ' 0 fc ' 1 ' 0 fc ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0
+	fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 : cat16F fc ' 0 fc ' 1 ' 0 fc ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0
+	fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 : cat15F fc ' 0 fc ' 1 ' 0 fc ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0
+	fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 : cat14F fc ' 0 fc ' 1 ' 0 fc ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0
+	fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 : cat13F fc ' 0 fc ' 1 ' 0 fc ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0
+	fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 : cat12F fc ' 0 fc ' 1 ' 0 fc ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0
+	fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 : cat11F fc ' 0 fc ' 1 ' 0 fc ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0
+	fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 : cat10F fc ' 0 fc ' 1 ' 0 fc ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0
+	fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 : cat9F fc ' 0 fc ' 1 ' 0 fc ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0
 
 `潰しは対ごとではなく8個/4個ずつ: 対ごとの潰しは断片のバイト列全体を log2(断片数) 回コピーする (genCodesJoin は断片約5,660個で13回、catL の16個でも4回)。8個ずつなら5回/2回で済む。尾の present の連なりが「その個数の断片が居る」証明で、断片のアドレスを cat8/cat4 の列の座へ渡す (因子席の隣接はアドレスの列になり溶けない)。余り1個はコピーせずそのまま次へ`
 cat4 : [~a] [~b] [~c] [~d] ?
@@ -2225,8 +2229,8 @@ cat8 : [~a] [~b] [~c] [~d] [~e] [~f] [~g] [~h] ?
 	a b c d e f g h
 
 joinRound : fc ?
-	fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 : [cat8 fc ' 0 fc ' 1 ' 0 fc ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0, joinRound fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1]
-	fc ' 1 ' 1 ' 1 : [cat4 fc ' 0 fc ' 1 ' 0 fc ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 0, joinRound fc ' 1 ' 1 ' 1 ' 1]
+	fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 : [cat8 fc ' 0 fc ' 1 ' 0 fc ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 0, joinRound fc ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1 ' 1]
+	fc ' 1 ' 1 ' 1 ' 1 : [cat4 fc ' 0 fc ' 1 ' 0 fc ' 1 ' 1 ' 0 fc ' 1 ' 1 ' 1 ' 0, joinRound fc ' 1 ' 1 ' 1 ' 1]
 	fc ' 1 ' 1 : [cat fc ' 0 fc ' 1 ' 0, joinRound fc ' 1 ' 1]
 	fc
 
@@ -2569,9 +2573,9 @@ rwPow2 : j ?
 	j = 0 : 1
 	2 * (rwPow2 (j - 1))
 
-`木が名前を言及するか`
+`木が名前を言及するか。証明歩きの比較・論理の答えは !_ になりうるので | 0 で present な 0/1 に正規化する: 条件成立枝の !_ は次の行へ落ちないため、正規化しないと dispatch の既定行へ落ち抜けた旧来の答えと食い違う (rwFreshCall と同じ法則)`
 rwMentions : [~t] name ?
-	t ' 0 = 2 : t ' 1 = name
+	t ' 0 = 2 : t ' 1 = name | 0
 	t ' 0 = 3 : rwMentionsBin t name
 	t ' 0 = 7 : rwMentionsBin t name
 	t ' 0 = 19 : rwMentionsBin t name
@@ -2595,23 +2599,23 @@ rwMentionsStruct : [tag [~fields] ~tl] name ?
 	rwMentionsFields fields name
 
 rwMentionsFields : [~cell] name ?
-	cell ' 1 : (rwMentions ((headC cell) ' 1) name) = 1 | (rwMentionsFields (tailC cell) name) = 1
+	cell ' 1 : (rwMentions ((headC cell) ' 1) name) = 1 | (rwMentionsFields (tailC cell) name) = 1 | 0
 	0
 
 rwMentionsBin : [tag x [~l] [~r] ~tl] name ?
-	rwMentions l name = 1 | rwMentions r name = 1
+	rwMentions l name = 1 | rwMentions r name = 1 | 0
 
 rwMentionsLogic : [tag [~l] [~r] ~tl] name ?
-	rwMentions l name = 1 | rwMentions r name = 1
+	rwMentions l name = 1 | rwMentions r name = 1 | 0
 
 rwMentionsCall : [tag fid [~args] ~tl] name ?
-	fid = name | rwMentionsList args name = 1
+	fid = name | rwMentionsList args name = 1 | 0
 
 rwMentionsGet : [tag [~tt] k ~tl] name ?
 	rwMentions tt name
 
 rwMentionsSliceB : [tag [~tt] [~lo] [~hi] ~tl] name ?
-	rwMentions tt name = 1 | rwMentions lo name = 1 | rwMentions hi name = 1
+	rwMentions tt name = 1 | rwMentions lo name = 1 | rwMentions hi name = 1 | 0
 
 rwMentionsBracket : [tag [~inner] ~tl] name ?
 	rwMentions inner name
@@ -2620,14 +2624,14 @@ rwMentionsItemsOf : [tag [~items] ~tl] name ?
 	rwMentionsList items name
 
 rwMentionsList : [~cell] name ?
-	cell ' 1 : (rwMentions (headC cell) name) = 1 | (rwMentionsList (tailC cell) name) = 1
+	cell ' 1 : (rwMentions (headC cell) name) = 1 | (rwMentionsList (tailC cell) name) = 1 | 0
 	0
 
 rwMentionsBlock : [tag [~rows] ~tl] name ?
 	rwMentionsRows rows name
 
 rwMentionsRows : [~cell] name ?
-	cell ' 1 : (rwMentionsRow (headC cell) name) = 1 | (rwMentionsRows (tailC cell) name) = 1
+	cell ' 1 : (rwMentionsRow (headC cell) name) = 1 | (rwMentionsRows (tailC cell) name) = 1 | 0
 	0
 
 rwMentionsRow : [~row] name ?
@@ -2635,7 +2639,7 @@ rwMentionsRow : [~row] name ?
 	rwMentionsRowV row name
 
 rwMentionsRowB : [tag [~c] [~v] ~tl] name ?
-	rwMentions c name = 1 | rwMentions v name = 1
+	rwMentions c name = 1 | rwMentions v name = 1 | 0
 
 rwMentionsRowV : [tag [~v] ~tl] name ?
 	rwMentions v name
@@ -2665,20 +2669,20 @@ rwCaptureStruct : [tag [~fields] ~tl] name [~sig] ?
 	rwCaptureFields fields name sig
 
 rwCaptureFields : [~cell] name [~sig] ?
-	cell ' 1 : (rwCaptureFree ((headC cell) ' 1) name sig) = 1 & (rwCaptureFields (tailC cell) name sig) = 1
+	cell ' 1 : (rwCaptureFree ((headC cell) ' 1) name sig) = 1 & (rwCaptureFields (tailC cell) name sig) = 1 | 0
 	1
 
 rwCaptureBin : [tag x [~l] [~r] ~tl] name [~sig] ?
-	rwCaptureFree l name sig = 1 & rwCaptureFree r name sig = 1
+	rwCaptureFree l name sig = 1 & rwCaptureFree r name sig = 1 | 0
 
 rwCaptureLogic : [tag [~l] [~r] ~tl] name [~sig] ?
-	rwCaptureFree l name sig = 1 & rwCaptureFree r name sig = 1
+	rwCaptureFree l name sig = 1 & rwCaptureFree r name sig = 1 | 0
 
 rwCaptureGet : [tag [~tt] k ~tl] name [~sig] ?
 	rwCaptureFree tt name sig
 
 rwCaptureSliceB : [tag [~tt] [~lo] [~hi] ~tl] name [~sig] ?
-	rwCaptureFree tt name sig = 1 & rwCaptureFree lo name sig = 1 & rwCaptureFree hi name sig = 1
+	rwCaptureFree tt name sig = 1 & rwCaptureFree lo name sig = 1 & rwCaptureFree hi name sig = 1 | 0
 
 rwCaptureBracket : [tag [~inner] ~tl] name [~sig] ?
 	rwCaptureFree inner name sig
@@ -2702,7 +2706,7 @@ rwCaptureRow : [~row] name [~sig] ?
 	rwCaptureRowV row name sig
 
 rwCaptureRowB : [tag [~c] [~v] ~tl] name [~sig] ?
-	rwCaptureFree c name sig = 1 & rwCaptureFree v name sig = 1
+	rwCaptureFree c name sig = 1 & rwCaptureFree v name sig = 1 | 0
 
 rwCaptureRowV : [tag [~v] ~tl] name [~sig] ?
 	rwCaptureFree v name sig
@@ -2710,7 +2714,7 @@ rwCaptureRowV : [tag [~v] ~tl] name [~sig] ?
 rwCaptureCall : [tag fid [~args] ~tl] name [~sig] ?
 	fid = name : 0
 	(roArityOk sig fid (countC args)) = 1 : rwCaptureList args name sig
-	rwMentionsList args name = 0
+	rwMentionsList args name = 0 & 1 | 0
 
 `新鮮な供給か (gate A): その評価で背骨が生まれる形だけ。呼び出しは新鮮な背骨を返す定義 (fr) への飽和した呼び出しだけ`
 rwFresh : [~t] [~fr] [~sig] ?
@@ -2781,7 +2785,7 @@ rwFreshRetDef : [did [~dps] [~dbd] ~tl] [~sig] [~fr] [~acc] ?
 
 `作業場の系譜か: 束縛自身、その get/スライス、捕獲の無い構築、括りの内側、答えの全部が系譜のブロック、両辺が系譜の伝達`
 rwLin : [~t] name [~sig] ?
-	t ' 0 = 2 : t ' 1 = name
+	t ' 0 = 2 : t ' 1 = name | 0
 	t ' 0 = 1 : 1
 	t ' 0 = 21 : 1
 	t ' 0 = 20 : 1
@@ -2800,7 +2804,7 @@ rwLinGet : [tag [~tt] k ~tl] name [~sig] ?
 	rwLin tt name sig
 
 rwLinSliceB : [tag [~tt] [~lo] [~hi] ~tl] name [~sig] ?
-	rwLin tt name sig = 1 & rwCaptureFree lo name sig = 1 & rwCaptureFree hi name sig = 1
+	rwLin tt name sig = 1 & rwCaptureFree lo name sig = 1 & rwCaptureFree hi name sig = 1 | 0
 
 rwLinItemsOf : [tag [~items] ~tl] name [~sig] ?
 	rwCaptureList items name sig
@@ -2809,7 +2813,7 @@ rwLinBracket : [tag [~inner] ~tl] name [~sig] ?
 	rwLin inner name sig
 
 rwLinLogic : [tag [~l] [~r] ~tl] name [~sig] ?
-	rwLin l name sig = 1 & rwLin r name sig = 1
+	rwLin l name sig = 1 & rwLin r name sig = 1 | 0
 
 rwLinBlock : [tag [~rows] ~tl] name [~sig] ?
 	rwLinRows rows name sig roBranchy rows
@@ -2823,7 +2827,7 @@ rwLinRow : [~row] name [~sig] branchy more ?
 	rwLinRowV row name sig branchy more
 
 rwLinRowB : [tag [~c] [~v] ~tl] name [~sig] ?
-	rwCaptureFree c name sig = 1 & rwLin v name sig = 1
+	rwCaptureFree c name sig = 1 & rwLin v name sig = 1 | 0
 
 rwLinRowV : [tag [~v] ~tl] name [~sig] branchy more ?
 	rwLin v name sig
@@ -2850,7 +2854,7 @@ rwPrivBracket : [tag [~inner] ~tl] [~privates] ?
 	rwPriv inner privates
 
 rwPrivLogic : [tag [~l] [~r] ~tl] [~privates] ?
-	rwPriv l privates = 1 & rwPriv r privates = 1
+	rwPriv l privates = 1 & rwPriv r privates = 1 | 0
 
 rwPrivBlock : [tag [~rows] ~tl] [~privates] ?
 	rwPrivRows rows privates roBranchy rows
@@ -2889,26 +2893,26 @@ rwWs : [~t] name self [~sig] ctx ?
 	t ' 0 = 16 : rwWsConstruct t name self sig ctx
 	t ' 0 = 17 : rwWsProduct t name self sig ctx
 	t ' 0 = 10 : rwWsBlock t name self sig ctx
-	rwMentions t name = 0
+	rwMentions t name = 0 & 1 | 0
 
 rwWsName : [tag nid ~tl] name ctx ?
 	nid = name & ctx = 2 : 0
 	1
 
 rwWsBin : [tag x [~l] [~r] ~tl] name self [~sig] ?
-	rwWs l name self sig 1 = 1 & rwWs r name self sig 1 = 1
+	rwWs l name self sig 1 = 1 & rwWs r name self sig 1 = 1 | 0
 
 rwWsCmp : [tag x [~l] [~r] ~tl] name self [~sig] ?
-	rwWs l name self sig 2 = 1 & rwWs r name self sig 2 = 1
+	rwWs l name self sig 2 = 1 & rwWs r name self sig 2 = 1 | 0
 
 rwWsLogic : [tag [~l] [~r] ~tl] name self [~sig] ?
-	rwWs l name self sig 1 = 1 & rwWs r name self sig 1 = 1
+	rwWs l name self sig 1 = 1 & rwWs r name self sig 1 = 1 | 0
 
 rwWsGet : [tag [~tt] k ~tl] name self [~sig] ?
 	rwWs tt name self sig 1
 
 rwWsSliceB : [tag [~tt] [~lo] [~hi] ~tl] name self [~sig] ?
-	rwWs tt name self sig 1 = 1 & rwWs lo name self sig 2 = 1 & rwWs hi name self sig 2 = 1
+	rwWs tt name self sig 1 = 1 & rwWs lo name self sig 2 = 1 & rwWs hi name self sig 2 = 1 | 0
 
 rwWsBracket : [tag [~inner] ~tl] name self [~sig] ctx ?
 	ctx = 0 : rwWs inner name self sig 3
@@ -2941,7 +2945,7 @@ rwWsRow : [~row] name self [~sig] ctx branchy more ?
 	rwWsRowV row name self sig ctx branchy more
 
 rwWsRowB : [tag [~c] [~v] ~tl] name self [~sig] ctx ?
-	rwWs c name self sig 2 = 1 & rwWs v name self sig ctx = 1
+	rwWs c name self sig 2 = 1 & rwWs v name self sig ctx = 1 | 0
 
 rwWsRowV : [tag [~v] ~tl] name self [~sig] ctx branchy more ?
 	branchy = 1 : rwWs v name self sig ctx
@@ -2951,7 +2955,7 @@ rwWsRowV : [tag [~v] ~tl] name self [~sig] ctx branchy more ?
 rwWsCall : [tag fid [~args] ~tl] name self [~sig] ?
 	fid = name : 0
 	(roArityOk sig fid (countC args)) = 1 : rwWsItems args name self sig 1
-	rwMentionsList args name = 0
+	rwMentionsList args name = 0 & 1 | 0
 
 `自己再帰か: 飽和した自己呼び出しが本体にある`
 rwSelfRec : [~t] self [~sig] ?
@@ -2975,16 +2979,16 @@ rwSelfRecCall : [tag fid [~args] ~tl] self [~sig] ?
 	rwSelfRecList args self sig
 
 rwSelfRecBin : [tag x [~l] [~r] ~tl] self [~sig] ?
-	rwSelfRec l self sig = 1 | rwSelfRec r self sig = 1
+	rwSelfRec l self sig = 1 | rwSelfRec r self sig = 1 | 0
 
 rwSelfRecLogic : [tag [~l] [~r] ~tl] self [~sig] ?
-	rwSelfRec l self sig = 1 | rwSelfRec r self sig = 1
+	rwSelfRec l self sig = 1 | rwSelfRec r self sig = 1 | 0
 
 rwSelfRecGet : [tag [~tt] k ~tl] self [~sig] ?
 	rwSelfRec tt self sig
 
 rwSelfRecSliceB : [tag [~tt] [~lo] [~hi] ~tl] self [~sig] ?
-	rwSelfRec tt self sig = 1 | rwSelfRec lo self sig = 1 | rwSelfRec hi self sig = 1
+	rwSelfRec tt self sig = 1 | rwSelfRec lo self sig = 1 | rwSelfRec hi self sig = 1 | 0
 
 rwSelfRecBracket : [tag [~inner] ~tl] self [~sig] ?
 	rwSelfRec inner self sig
@@ -2993,14 +2997,14 @@ rwSelfRecItemsOf : [tag [~items] ~tl] self [~sig] ?
 	rwSelfRecList items self sig
 
 rwSelfRecList : [~cell] self [~sig] ?
-	cell ' 1 : (rwSelfRec (headC cell) self sig) = 1 | (rwSelfRecList (tailC cell) self sig) = 1
+	cell ' 1 : (rwSelfRec (headC cell) self sig) = 1 | (rwSelfRecList (tailC cell) self sig) = 1 | 0
 	0
 
 rwSelfRecBlock : [tag [~rows] ~tl] self [~sig] ?
 	rwSelfRecRows rows self sig
 
 rwSelfRecRows : [~cell] self [~sig] ?
-	cell ' 1 : (rwSelfRecRow (headC cell) self sig) = 1 | (rwSelfRecRows (tailC cell) self sig) = 1
+	cell ' 1 : (rwSelfRecRow (headC cell) self sig) = 1 | (rwSelfRecRows (tailC cell) self sig) = 1 | 0
 	0
 
 rwSelfRecRow : [~row] self [~sig] ?
@@ -3008,7 +3012,7 @@ rwSelfRecRow : [~row] self [~sig] ?
 	rwSelfRecRowV row self sig
 
 rwSelfRecRowB : [tag [~c] [~v] ~tl] self [~sig] ?
-	rwSelfRec c self sig = 1 | rwSelfRec v self sig = 1
+	rwSelfRec c self sig = 1 | rwSelfRec v self sig = 1 | 0
 
 rwSelfRecRowV : [tag [~v] ~tl] self [~sig] ?
 	rwSelfRec v self sig
@@ -3075,7 +3079,7 @@ rwArgOk : [~arg] [fid j gate name] caller [~privates] [~fr] [~sig] ?
 	0
 
 rwArgOkRec : [~arg] name [~privates] [~fr] [~sig] ?
-	rwLin arg name sig = 1 | rwPriv arg privates = 1 | rwFresh arg fr sig = 1
+	rwLin arg name sig = 1 | rwPriv arg privates = 1 | rwFresh arg fr sig = 1 | 0
 
 `証明できる呼び出し場所が一つでもある定義の集合 (包みが要る定義)`
 rwNeeded : [~ds] [~pats] [~gates] [~fr] [~sig] ?
@@ -3635,7 +3639,7 @@ defMaskReadsLater : [~cell] j [~tree] ?
 	defMaskReadsAny cell tree
 
 defMaskReadsAny : [~cell] [~tree] ?
-	cell ' 1 : (defMentions tree ((headC cell) ' 1)) = 1 | (defMaskReadsAny (tailC cell) tree) = 1
+	cell ' 1 : (defMentions tree ((headC cell) ' 1)) = 1 | (defMaskReadsAny (tailC cell) tree) = 1 | 0
 	0
 
 `名前の出現を 1 / 0 で返す歩行 (rwMentions は一致で名前 id 自体を返し、複合の木では !_ になる形なので、入場判定には使えない)`
@@ -3664,10 +3668,10 @@ defMentionsName : [~t] name ?
 	0
 
 defMentionsBin : [tag x [~l] [~r] ~tl] name ?
-	defMentions l name = 1 | defMentions r name = 1
+	defMentions l name = 1 | defMentions r name = 1 | 0
 
 defMentionsLogic : [tag [~l] [~r] ~tl] name ?
-	defMentions l name = 1 | defMentions r name = 1
+	defMentions l name = 1 | defMentions r name = 1 | 0
 
 defMentionsCall : [tag fid [~args] ~tl] name ?
 	fid = name : 1
@@ -3677,7 +3681,7 @@ defMentionsGet : [tag [~tt] k ~tl] name ?
 	defMentions tt name
 
 defMentionsSliceB : [tag [~tt] [~lo] [~hi] ~tl] name ?
-	defMentions tt name = 1 | defMentions lo name = 1 | defMentions hi name = 1
+	defMentions tt name = 1 | defMentions lo name = 1 | defMentions hi name = 1 | 0
 
 defMentionsBracket : [tag [~inner] ~tl] name ?
 	defMentions inner name
@@ -3686,14 +3690,14 @@ defMentionsItemsOf : [tag [~items] ~tl] name ?
 	defMentionsList items name
 
 defMentionsList : [~cell] name ?
-	cell ' 1 : (defMentions (headC cell) name) = 1 | (defMentionsList (tailC cell) name) = 1
+	cell ' 1 : (defMentions (headC cell) name) = 1 | (defMentionsList (tailC cell) name) = 1 | 0
 	0
 
 defMentionsBlock : [tag [~rows] ~tl] name ?
 	defMentionsRows rows name
 
 defMentionsRows : [~cell] name ?
-	cell ' 1 : (defMentionsRow (headC cell) name) = 1 | (defMentionsRows (tailC cell) name) = 1
+	cell ' 1 : (defMentionsRow (headC cell) name) = 1 | (defMentionsRows (tailC cell) name) = 1 | 0
 	0
 
 defMentionsRow : [~row] name ?
@@ -3701,7 +3705,7 @@ defMentionsRow : [~row] name ?
 	defMentionsRowV row name
 
 defMentionsRowB : [tag [~c] [~v] ~tl] name ?
-	defMentions c name = 1 | defMentions v name = 1
+	defMentions c name = 1 | defMentions v name = 1 | 0
 
 defMentionsRowV : [tag [~v] ~tl] name ?
 	defMentions v name
@@ -3710,7 +3714,7 @@ defMentionsStruct : [tag [~fields] ~tl] name ?
 	defMentionsFields fields name
 
 defMentionsFields : [~cell] name ?
-	cell ' 1 : (defMentions ((headC cell) ' 1) name) = 1 | (defMentionsFields (tailC cell) name) = 1
+	cell ' 1 : (defMentions ((headC cell) ' 1) name) = 1 | (defMentionsFields (tailC cell) name) = 1 | 0
 	0
 
 projSigPair : [~ds] [~pats] [[~sig2] raw ~tl] ?

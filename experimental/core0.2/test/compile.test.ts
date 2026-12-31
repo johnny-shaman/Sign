@@ -458,7 +458,7 @@ test("compiler composition: a !_ in the flow stops it; a stage that takes two wa
   assert.ok(result.skipped.some((s) => s.name === "bad"));
 });
 
-test("compiler blocks: branches try in order, a !_ value falls through, the bare row is the default", () => {
+test("compiler blocks: branches try in order, a taken !_ answers as it stands, the bare row is the default (branch-void-no-fallthrough)", () => {
   const src = [
     "abs : x ?",
     "  x < 0 : -x",
@@ -468,7 +468,7 @@ test("compiler blocks: branches try in order, a !_ value falls through, the bare
     "  x = 0 : 0",
     "  1",
     "fall : x ?",
-    "  x < 0 : 2 < 1", // the condition holds, the value is !_
+    "  x < 0 : 2 < 1", // the condition holds, the value is !_ — that !_ is the answer
     "  x * 3",
     "nest : x ?",
     "  x < 0 :",
@@ -485,7 +485,7 @@ test("compiler blocks: branches try in order, a !_ value falls through, the bare
   assert.equal(val((exports["abs"] as Exported)(-7n)), 7n);
   assert.equal(val((exports["s2"] as Exported)()), 0n);
   assert.equal(val((exports["sgn"] as Exported)(4n)), 1n);
-  assert.equal(val((exports["f1"] as Exported)()), -6n);
+  assert.equal(val((exports["f1"] as Exported)()), undefined); // never the default -6
   assert.equal(val((exports["n1"] as Exported)()), -1n);
 });
 
@@ -1539,8 +1539,9 @@ test("compiler tail calls: a branch arm calling a never-void cycle is a tail cal
   // hop2's branch arm calls skip2; the pair {hop2, skip2}
   // can never answer !_ (the default is a literal, and
   // every other answer is one of the pair's own calls),
-  // so the arm's !_ fall-through is provably dead and
-  // the call replaces the frame.
+  // and a taken arm's pair is verbatim in any case
+  // (branch-void-no-fallthrough), so the call replaces
+  // the frame.
   const src = [
     "hop2 : n ?",
     "\tn > 0 : skip2 n",
@@ -1553,11 +1554,11 @@ test("compiler tail calls: a branch arm calling a never-void cycle is a tail cal
   assert.equal(val((exports["r2"] as Exported)()), 7n);
 });
 
-test("compiler tail calls: a branch arm whose call can answer !_ still falls through", () => {
-  // maybe can answer !_ (a get outside its sequence),
-  // so fall's arm keeps the plain call and the !_
-  // falls through to the default, as the value stage
-  // reads it.
+test("compiler tail calls: a branch arm whose call answers !_ answers !_ (branch-void-no-fallthrough)", () => {
+  // maybe answers !_ (a get outside its sequence), so
+  // fall's taken arm answers !_ — never the default
+  // 42 — as the value stage reads it. The arm's pair
+  // is verbatim, so the call may still tail-call.
   const src = [
     "maybe : n ?",
     "\tn = 0 : [5] ' 9",
@@ -1569,7 +1570,7 @@ test("compiler tail calls: a branch arm whose call can answer !_ still falls thr
   ].join("\n");
   const { exports, skipped } = runWasm(src);
   assert.deepEqual(skipped, []);
-  assert.equal(val((exports["r3"] as Exported)()), 42n);
+  assert.equal(val((exports["r3"] as Exported)()), undefined);
   assert.equal(val((exports["r4"] as Exported)()), undefined);
 });
 

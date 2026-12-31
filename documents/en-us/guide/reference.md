@@ -313,6 +313,23 @@ ABS : x ?
 ABS -5
 ```
 
+The first branch whose condition holds answers its value as it
+stands — even when that value is `!_`. A taken branch never falls
+through to the next branch or to the default row; only a condition
+that does not hold (itself `!_`) moves to the next branch. So
+
+```sign
+f : x ?
+	x < 3 : x / 0
+	7
+
+` Result: !_ (never 7)
+f 2
+```
+
+answers `!_`. To rescue a void answer, write the rescue explicitly
+with `|`.
+
 ### 7. Recursion & Short-Circuit Termination
 
 ```sign

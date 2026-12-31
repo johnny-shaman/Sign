@@ -372,16 +372,21 @@ nativeTest("llvm.sn slice 4: branch blocks, recursion, void-argument calls", () 
     `${symbolOf(ir, "pick")}(9, true)`,
     `${symbolOf(ir, "abs")}(0, false)`,
   ]);
-  assert.deepEqual(lines.slice(0, 7), [
+  assert.deepEqual(lines.slice(0, 3), [
     "5 1",
     "55 1",
     "99 1",
-    "30 1",
+  ]);
+  // fallVoid 1: the taken arm (2 < 1) is !_ and
+  // answers !_ itself (branch-void-no-fallthrough),
+  // never the default 30.
+  assert.match(lines[3]!, / 0$/);
+  assert.deepEqual(lines.slice(4, 7), [
     "10 1",
     "99 1",
     "20 1",
   ]);
-  // Fall-through and a void seat are void pairs.
+  // All-miss and a void seat are void pairs.
   assert.match(lines[7]!, / 0$/);
   assert.match(lines[8]!, / 0$/);
 });

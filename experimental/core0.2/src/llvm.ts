@@ -41,9 +41,11 @@
  * compiled stages), function definitions, tail
  * recursion, integer arithmetic `+ - * /`,
  * comparisons, `|`-rescue, and block bodies whose
- * branch arms answer only when their value is
- * present — a `!_` arm falls through to the next
- * row, as the value stage reads it.
+ * first branch with a present condition answers
+ * its value as it stands, `!_` included — no
+ * fall-through to the next row
+ * (branch-void-no-fallthrough), as the value stage
+ * reads it.
  *
  * Presence proofs (pieces 2 and 3): a static
  * analysis over the compiled definitions marks a
@@ -74,10 +76,11 @@
  * Piece 3 adds the next two facts. (1) A
  * function's RESULT is kp — a call result can be
  * kp — when every answer site of its body is kp
- * under the parameter facts (a branch row answers
- * only with a present value, so a block body's
- * answer sites are its branch arms' values and
- * its first plain row), by the same greatest
+ * under the parameter facts (a taken branch row
+ * answers its value as it stands, so a block
+ * body's answer sites are its branch arms' values
+ * and its first plain row, and every arm that can
+ * be taken must be kp), by the same greatest
  * fixpoint as the parameters; a call is then kp
  * when the callee's result is kp and every
  * argument is kp (a void argument would leave the
@@ -551,8 +554,9 @@
  * designer's specification holds (2026-12-10):
  * mouths do not inspect `!_` — absence is
  * described inside the conditional branching (a
- * void condition falls through, a void arm falls
- * through, an all-miss block answers `!_`), so it
+ * void condition falls through, a taken arm
+ * answers its `!_` as it stands, an all-miss
+ * block answers `!_`), so it
  * is delivered by control flow and never needs
  * inspection at a mouth. Presence is therefore
  * born at branching (and at the other local void
@@ -627,12 +631,12 @@
  * subject and either constant; a record-shaped
  * subject stays sequential (identity against an
  * Int is the oracle's `!_`, not a pointer
- * comparison to entrench). An arm joins only
- * where it returns outright under piece 8's rule
- * (known present, or the block's last row, or
- * claim-present under -O3): a may-answer-`!_` arm
- * with rows behind it breaks the run, its
- * fall-through continuation not approximated.
+ * comparison to entrench). Every arm returns
+ * outright — a taken arm answers as it stands,
+ * `!_` included (branch-void-no-fallthrough) —
+ * so a may-answer-`!_` arm joins the run like any
+ * other, with no fall-through continuation to
+ * approximate.
  * Duplicate constants keep the first row (later
  * duplicates are unreachable once the first arm
  * returns outright); a run needs at least two
@@ -669,8 +673,8 @@
  * termination) — remains exact, generated in
  * condition position as that value test directly,
  * as piece 10 generates a comparison's truth.
- * Branching on presence — fall-through on a void
- * arm, a rescue firing, arithmetic surviving, a
+ * Branching on presence — a rescue firing,
+ * arithmetic surviving, a
  * construction dropping, the surface reporting
  * `!_`, compression — is wholly outside the
  * contract and diverges as the assumption
@@ -2521,13 +2525,15 @@ function exprKp(
  *  is evaluated, under the given facts? A plain
  *  body answers its expression. A block body's
  *  answer sites are its rows, read in order: a
- *  branch row answers only when its condition is
- *  present AND its value is present — so a branch
- *  row never answers a void value, and it is a
- *  guaranteed answer exactly when both its
- *  condition and its value are kp; the first plain
- *  row answers as it comes. A block of branch rows
- *  only may answer nothing at all. */
+ *  taken branch row answers its value as it stands,
+ *  `!_` included (branch-void-no-fallthrough), so
+ *  every arm that can be taken must itself be kp —
+ *  one may-void arm ends the proof, however present
+ *  the default is — and a kp arm under a kp
+ *  condition is a guaranteed answer that ends the
+ *  scan; the first plain row answers as it comes.
+ *  A block of branch rows only may answer nothing
+ *  at all. */
 function bodyResultKp(
   body: Tree | BlockBody,
   params: ReadonlyMap<string, boolean>,
@@ -2537,13 +2543,12 @@ function bodyResultKp(
   if (body.type !== "block") return exprKp(body, params, info, siteDef);
   for (const row of body.rows) {
     if (row.type === "branch") {
-      if (
-        row.value.type !== "block" &&
-        exprKp(row.cond, params, info, siteDef) &&
-        exprKp(row.value, params, info, siteDef)
-      ) {
-        return true;
-      }
+      const armKp =
+        row.value.type === "block"
+          ? bodyResultKp(row.value, params, info, siteDef)
+          : exprKp(row.value, params, info, siteDef);
+      if (!armKp) return false;
+      if (exprKp(row.cond, params, info, siteDef)) return true;
     } else {
       return exprKp(row.tree, params, info, siteDef);
     }
@@ -2667,19 +2672,31 @@ function countedKpHolds(def: Def, info: PresenceInfo): boolean {
         if (!exprKp(row.value, traj, info, def.name)) return false;
         continue;
       }
-      // A branch row answers only with a present
-      // value, so it needs no obligation — except
-      // the one carrying the trajectory: under a
-      // condition true at every positive turn, the
+      // A taken branch row answers its value as it
+      // stands, !_ included (branch-void-no-
+      // fallthrough), so every branch row that can
+      // answer a turn owes an obligation: the one
+      // carrying the trajectory — under a condition
+      // true at every positive turn, the
       // self-application's answer is the turn's
       // answer, present by induction when its
-      // arguments are kp.
-      if (exitSeen && !carried && isPositiveCond(row.cond, p0)) {
+      // arguments are kp — or an arm that is itself
+      // kp. Any other arm may answer !_ on a turn
+      // and the proof declines. Rows past the
+      // carrying branch are dead (the exit row
+      // answers turn 0, the carrying branch every
+      // positive turn) and owe nothing.
+      if (!carried && exitSeen && isPositiveCond(row.cond, p0)) {
         const call = selfCountdownCall(row.value, def.name, p0);
         if (call !== undefined) {
           if (!call.every((a) => exprKp(a, traj, info, def.name))) return false;
           carried = true;
+          continue;
         }
+      }
+      if (!carried) {
+        if (row.value.type === "block") return false;
+        if (!exprKp(row.value, traj, info, def.name)) return false;
       }
       continue;
     }
@@ -2695,9 +2712,10 @@ function countedKpHolds(def: Def, info: PresenceInfo): boolean {
       return true; // this row carries every positive turn; later rows are dead
     }
     // A kp plain row answers every positive turn
-    // that reaches it (the rows before it are
-    // branches, which answer only present values);
-    // a non-kp one may answer void.
+    // that reaches it (the branch rows before it
+    // each owed a kp arm above, since a taken arm
+    // answers as it stands); a non-kp one may
+    // answer void.
     return exprKp(row.tree, traj, info, def.name);
   }
   return exitSeen && carried;
@@ -3911,26 +3929,22 @@ function analyzeRanges(compiled: readonly Def[], presence: PresenceInfo): RangeI
     }
   };
 
-  // The fall-through refinement is sound only
-  // where the arm cannot answer void: a row also
-  // falls through when its condition held and its
-  // arm answered `!_`, and on that path the
-  // negated bound claims nothing. An arm the
-  // presence facts prove present whenever it
-  // answers (exprKp over the greatest-fixpoint
-  // result facts) leaves the negated bound as the
-  // only fall-through path — for a name-against-
-  // literal condition, a void condition is the
-  // name itself absent, which the present-value
-  // claim reads vacuously.
+  // The fall-through refinement: a later row is
+  // reached only where every earlier condition did
+  // not hold — a taken arm answers as it stands,
+  // !_ included, and never falls through
+  // (branch-void-no-fallthrough) — so the negated
+  // bound claims the whole fall-through path,
+  // whatever the arm could answer. For a
+  // name-against-literal condition, a void
+  // condition is the name itself absent, which the
+  // present-value claim reads vacuously.
   const fallThrough = (
     env: ReadonlyMap<string, Interval>,
     row: Extract<BlockBody["rows"][number], { type: "branch" }>,
-    scope: ReadonlyMap<string, boolean>,
-    siteDef: string,
+    _scope: ReadonlyMap<string, boolean>,
+    _siteDef: string,
   ): ReadonlyMap<string, Interval> | undefined => {
-    if (row.value.type === "block") return env;
-    if (!exprKp(row.value, scope, presence, siteDef)) return env;
     return refineRange(env, row.cond, false);
   };
 
@@ -8801,30 +8815,27 @@ function tailSafeArm(g: FnGen, arm: Tree, selfName: string | undefined, site: st
   return args.every((a) => genKp(g, a, site, ctx));
 }
 
-/** Generate a block body: a branch row answers only
- *  when its condition is present AND its value is
- *  present — a `!_` arm falls through to the next
- *  row, as the value stage reads it. The plain rows
- *  answer as they come; a block no row answers
- *  answers `!_`.
+/** Generate a block body: the first branch row
+ *  whose condition is present answers its value as
+ *  it stands, `!_` included — no fall-through to
+ *  the next row (branch-void-no-fallthrough,
+ *  2026-12-31 ruling, as the value stage reads it);
+ *  a condition that is itself `!_` moves to the
+ *  next row. The plain rows answer as they come; a
+ *  block no row answers answers `!_`.
  *
  *  The block stands in return position (a function
  *  body or a memo getter's), and its rows are read
  *  as the designer's switch (true): a row that hits
- *  returns its value. So an arm whose value is
- *  known present returns it outright — generated in
- *  tail position, where a self-call is a musttail
- *  call rather than a plain call feeding a presence
- *  test — and the last row's arm returns its pair
- *  outright too (an arm answering `!_` there
- *  answers the block's own `!_`). The presence test
- *  and its yield block remain only for an arm that
- *  may answer `!_` with rows behind it, where the
- *  fall-through genuinely consumes the pair. The
- *  row's own test is a presence test, so a
- *  comparison standing as the condition is
- *  generated in condition position (piece 10):
- *  its truth fold alone, no pair. */
+ *  returns its pair outright — generated in tail
+ *  position, where a self-call is a musttail call
+ *  rather than a plain call feeding a presence
+ *  test, and an arm answering `!_` returns that
+ *  `!_` as the block's own answer. The row's own
+ *  test is a presence test, so a comparison
+ *  standing as the condition is generated in
+ *  condition position (piece 10): its truth fold
+ *  alone, no pair. */
 /** One branch row read as a switch case (piece
  *  12): an equality test of an env-bound name
  *  against an integer or char constant, whose arm
@@ -8897,24 +8908,15 @@ function switchCaseOf(
   // its rows join freely.
   if (condTree.op === "==" && charConst !== (kind === "char")) return undefined;
   if (condTree.op === "==" && kind === "any") return undefined;
-  // The arm must return outright under piece 8's
-  // rule; a may-answer-`!_` arm with rows behind
-  // it breaks the run, its fall-through
-  // continuation not approximated. Under the
-  // sharpened -O3 contract (piece 13) every arm
-  // returns outright, so such arms join the run
-  // there (genKp answers true). A nested block
-  // arm is outside the slice's generation here.
+  // The arm returns outright: a taken arm answers
+  // as it stands, !_ included, with no fall-through
+  // continuation to approximate
+  // (branch-void-no-fallthrough), so a may-answer-
+  // `!_` arm joins the run like any other. A nested
+  // block arm is outside the slice's generation
+  // here.
   const arm = row.value;
   if (arm.type === "block") return undefined;
-  const last = i === body.rows.length - 1;
-  if (
-    !last &&
-    !exprKp(arm, kpScopeOfGen(g), ctx.presence, site) &&
-    !(ctx.o3 && genKp(g, arm, site, ctx))
-  ) {
-    return undefined;
-  }
   return { subject, value, arm };
 }
 
@@ -9009,11 +9011,14 @@ function sharedSubCond(
   const mouthInterval = (ctx.ranges.mouth.get(site) as readonly Interval[])[mouthIndex];
   if (mouthInterval === undefined) return undefined;
   let env: ReadonlyMap<string, Interval> | undefined = new Map([[b.name, mouthInterval]]);
-  const scope = scopeOfPresence(def, ctx.presence);
   for (let j = 0; j < i && env !== undefined; j++) {
     const prev = body.rows[j] as BlockBody["rows"][number];
-    if (prev.type !== "branch" || prev.value.type === "block") continue;
-    if (!exprKp(prev.value, scope, ctx.presence, site)) continue;
+    if (prev.type !== "branch") continue;
+    // This row is reached only where the earlier
+    // condition did not hold — a taken arm answers
+    // as it stands and never falls through
+    // (branch-void-no-fallthrough) — so the
+    // negated refinement needs no arm-presence gate.
     env = refineRange(env, prev.cond, false);
   }
   if (env === undefined) return undefined;
@@ -9209,11 +9214,10 @@ function genBlock(g: FnGen, body: BlockBody, selfName: string | undefined, site:
   // The range environment threading the rows: an
   // arm generates under its condition's
   // refinement, later rows under the fall-through
-  // refinement where the arm is proven present
-  // whenever it answers (analyzeRanges' own
-  // fall-through rule — a may-void arm also falls
-  // through with the condition true, so its
-  // negation claims nothing there).
+  // refinement (analyzeRanges' own rule — a later
+  // row is reached only where the condition did
+  // not hold, since a taken arm answers as it
+  // stands and never falls through).
   let rangeCur: ReadonlyMap<string, Interval> | undefined = rangeEnvOf(g, site, ctx);
   for (let i = 0; i < body.rows.length; i++) {
     const row = body.rows[i] as BlockBody["rows"][number];
@@ -9307,26 +9311,19 @@ function genBlock(g: FnGen, body: BlockBody, selfName: string | undefined, site:
       if (rangeCur !== undefined) {
         g.rangeEnv = refineRange(rangeCur, row.cond, true) ?? rangeCur;
       }
-      // Under the sharpened -O3 contract (piece 13)
-      // every arm returns directly in tail position:
-      // the fall-through presence test is deleted,
-      // and a void arm's carried value is the
-      // answer where the oracle would fall through —
-      // branching on being `!_` is wholly outside
-      // the contract, pinned loud in the tests.
-      if (ctx.o3 || last || exprKp(arm, kpScopeOfGen(g), ctx.presence, site)) {
-        const val = genExpr(g, arm, tailSafeArm(g, arm, selfName, site, ctx), selfName, site, ctx);
-        if (val !== null) retPair(g, val);
-      } else {
-        const val = genExpr(g, arm, false, selfName, site, ctx) as Pair;
-        const vp = pres1(g, val);
-        const yld = `yield.${id}`;
-        g.emit(`br i1 ${vp}, label %${yld}, label %${next}`);
-        g.newBlock(yld);
-        retPair(g, val);
-      }
+      // Every arm returns directly in tail position:
+      // a taken arm answers as it stands, !_ included
+      // (branch-void-no-fallthrough). Under the
+      // sharpened -O3 contract (piece 13) the pair's
+      // presence bit is the constant claim, so a
+      // void arm's carried value is what the surface
+      // reads there — branching on being `!_` is
+      // wholly outside that contract, pinned loud in
+      // the tests.
+      const val = genExpr(g, arm, tailSafeArm(g, arm, selfName, site, ctx), selfName, site, ctx);
+      if (val !== null) retPair(g, val);
       g.rangeEnv = savedRange;
-      if (rangeCur !== undefined && exprKp(arm, kpScopeOfGen(g), ctx.presence, site)) {
+      if (rangeCur !== undefined) {
         rangeCur = refineRange(rangeCur, row.cond, false);
         g.rangeEnv = rangeCur;
       }

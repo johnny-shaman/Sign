@@ -627,11 +627,15 @@ test("product spread keeps its factor; vessel levels agree", () => {
   const buildS = "build: n?\n\tn < 1: []\n" +
     "\t[[n n] ~(build (n - 1))]\n";
   const fS = "f: [x ~xs]?\n\txs ' 0: (x ' 0) + (f xs)\n\tx ' 0\n";
-  const cells: [string, string, number][] = [
+  const cells: [string, string, number | null][] = [
     ["len-prod", len + "main: len [1, ~[2 3]]", 2],
-    ["sum-prod", sum + "main: sum [1, ~[2 3]]", 1],
+    // branch-void-no-fallthrough: the taken arm
+    // x + (sum xs) is !_ (arithmetic over the kept
+    // factor), so the answer is !_ on every route —
+    // the old reading fell through to the default x.
+    ["sum-prod", sum + "main: sum [1, ~[2 3]]", null],
     ["sum-coprod", sum + "main: sum [1 ~[2 3]]", 6],
-    ["build-prod-sum", buildP + sum + "main: sum (build 3)", 3],
+    ["build-prod-sum", buildP + sum + "main: sum (build 3)", null],
     ["build-prod-len", buildP + len + "main: len (build 3)", 2],
     ["build-struct", buildS + fS + "main: f (build 3)", 6],
     ["struct-literal", fS + "main: f [[3 3] [2 2] [1 1]]", 6],
@@ -689,12 +693,13 @@ test("product spread keeps its factor; vessel levels agree", () => {
   ];
   for (const [tag, src, want] of cells) {
     const r = routes(src, tag);
-    assert.deepEqual(r.forth, [want], `forth ${tag}`);
+    // A null want is a !_ answer: nothing is emitted.
+    assert.deepEqual(r.forth, want === null ? [] : [want], `forth ${tag}`);
     assert.equal(r.direct.status, 0, `direct ${tag} exit`);
-    assert.equal(r.direct.stdout, want + "\n", `direct ${tag}`);
+    assert.equal(r.direct.stdout, want === null ? "" : want + "\n", `direct ${tag}`);
     if (r.llvm) {
       assert.equal(r.llvm.status, 0, `llvm ${tag} exit`);
-      assert.equal(r.llvm.stdout, want + "\n", `llvm ${tag}`);
+      assert.equal(r.llvm.stdout, want === null ? "" : want + "\n", `llvm ${tag}`);
     }
   }
   const interp = (src: string): string => {
@@ -716,10 +721,13 @@ test("product spread keeps its factor; vessel levels agree", () => {
     "f: [a ~t]?\n\tt ' 0: 111\n\t222\nmain: f [1]"), "222");
   // Vessel keep (2026-12-25 ruling A): the interpreter's
   // pattern rest is a vessel at length 0/1 too, so the
-  // product factor stands and it agrees with the
-  // compiled seat (1 and 6 above). The length-1 vessel
-  // is written [[33]]; [33] alone is grouping.
-  assert.equal(interp(sum + "main: sum [1, ~[2 3]]"), "1");
+  // product factor stands. The taken arm's arithmetic
+  // over that factor is !_ and answers !_ with no
+  // fall-through to the default (branch-void-no-
+  // fallthrough), agreeing with the compiled routes
+  // above. The length-1 vessel is written [[33]]; [33]
+  // alone is grouping.
+  assert.equal(interp(sum + "main: sum [1, ~[2 3]]"), "!_");
   assert.equal(interp(len + "main: len [1, ~[2 3]]"), "2");
   assert.equal(interp(fS + "main: f [[3 3] [2 2] [1 1]]"), "6");
   assert.equal(interp("main: ([[x ~xs] ? xs] [1 33]) == [[33]]"), "33");

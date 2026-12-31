@@ -1110,7 +1110,7 @@ class Evaluator {
   /**
    * Run a function body. A call in tail position — the body's
    * root, inside a root bracket, the right of `&` or of a
-   * void-left `|`, a block's last row or last branch — does
+   * void-left `|`, a block's last row or any branch arm — does
    * not nest: it hands the next call to this loop (V10), so
    * tail recursion is bounded by the line's work, not by
    * depth. Any other call runs as usual.
@@ -1517,9 +1517,12 @@ class Evaluator {
   }
 
   /** Evaluate a block body in tail position (see runBody):
-   *  only the last row, or a branch in last place, holds the
-   *  tail — a branch value of !_ moves to the next branch,
-   *  so an earlier branch's call is not the body's last act. */
+   *  the last row and every branch arm hold the tail — a
+   *  taken branch answers its value as it stands, `!_`
+   *  included (branch-void-no-fallthrough, 2026-12-31
+   *  ruling), so an arm's call is the body's last act
+   *  whenever its condition holds. Only a condition that
+   *  does not hold moves to the next branch. */
   private *evalBlockTail(body: BlockBody, env: Env | undefined): EvalGen {
     const rows = body.rows;
     if (!rows.some((r) => r.type === "branch")) {
@@ -1542,12 +1545,13 @@ class Evaluator {
         return last ? yield* this.evalTail(row.tree, env, row.line, false) : (yield { tree: row.tree, env: env, line: row.line });
       }
       const cond = yield* this.atSite((yield { tree: row.cond, env: env, line: row.line }), true, row.line);
-      if (cond.type === "void") continue;
-      const value = row.value.type === "block"
-        ? (last ? yield* this.evalBlockTail(row.value, env) : yield* this.evalBlock(row.value, env))
-        : (last ? yield* this.evalTail(row.value, env, row.line, false) : (yield { tree: row.value, env: env, line: row.line }));
-      if (value.type === "void") continue; // a !_ branch value moves to the next branch
-      return value;
+      if (cond.type === "void") continue; // a condition that does not hold moves on
+      // The taken arm answers as it stands, !_ included:
+      // no fall-through to the next branch
+      // (branch-void-no-fallthrough).
+      return row.value.type === "block"
+        ? yield* this.evalBlockTail(row.value, env)
+        : yield* this.evalTail(row.value, env, row.line, false);
     }
     return VOID;
   }
@@ -1713,8 +1717,12 @@ class Evaluator {
    * A block body (V8). With no branches it is a procedure
    * (`l1 & … & ln`): a `!_` row stops it, the last row's value is
    * returned. With branches it chooses: the first branch whose
-   * condition holds and whose value is not `!_` wins; a trailing
-   * bare row is the default.
+   * condition holds answers its value as it stands — a `!_`
+   * value does not fall through to the next branch
+   * (branch-void-no-fallthrough, 2026-12-31 ruling: `x < 3 :
+   * x / 0` over a default `7` answers `!_`, never `7`); a
+   * condition that does not hold (itself `!_`) moves to the
+   * next branch, and a trailing bare row is the default.
    */
   private *evalBlock(body: BlockBody, env: Env | undefined): EvalGen {
     const rows = body.rows;
@@ -1734,12 +1742,12 @@ class Evaluator {
         return (yield { tree: row.tree, env: env, line: row.line });
       }
       const cond = yield* this.atSite((yield { tree: row.cond, env: env, line: row.line }), true, row.line);
-      if (cond.type === "void") continue;
-      const value = row.value.type === "block"
+      if (cond.type === "void") continue; // a condition that does not hold moves on
+      // The taken arm answers as it stands, !_ included
+      // (branch-void-no-fallthrough).
+      return row.value.type === "block"
         ? yield* this.evalBlock(row.value, env)
         : (yield { tree: row.value, env: env, line: row.line });
-      if (value.type === "void") continue; // a !_ branch value moves to the next branch
-      return value;
     }
     return VOID;
   }

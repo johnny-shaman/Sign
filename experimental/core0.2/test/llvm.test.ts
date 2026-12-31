@@ -380,7 +380,7 @@ test("llvm: the void laws match the interpreter", { skip: toolSkip }, () => {
   assert.deepEqual(lines, interpreterLines(src, result.values));
 });
 
-test("llvm: functions and branch blocks match the interpreter — a !_ arm falls through", { skip: toolSkip }, () => {
+test("llvm: functions and branch blocks match the interpreter — a taken !_ arm answers !_", { skip: toolSkip }, () => {
   const src = [
     "inc: x ? x + 1",
     "a: inc 41",
@@ -398,9 +398,10 @@ test("llvm: functions and branch blocks match the interpreter — a !_ arm falls
   ].join("\n");
   const { lines, result } = runLlvm(src);
   assert.deepEqual(lines, interpreterLines(src, result.values));
-  // The fall-through, stated plainly: f 1's arm is
-  // 5 / 0, so f 1 answers the default row's 40.
-  assert.deepEqual(lines, ["42", "4200", "7", "40", "40"]);
+  // branch-void-no-fallthrough, stated plainly:
+  // f 1's taken arm is 5 / 0, so f 1 answers !_ —
+  // never the default row's 40.
+  assert.deepEqual(lines, ["42", "4200", "7", "!_", "40"]);
 });
 
 test("llvm: branch rows return directly where the reading allows — the family matches the interpreter", { skip: toolSkip }, () => {
@@ -425,8 +426,9 @@ test("llvm: branch rows return directly where the reading allows — the family 
     "\t8",
     "e: h 0",
     "i: h 1",
-    // A void arm value falls through to the next
-    // row — the pair is genuinely consumed there.
+    // A taken void arm answers !_ itself
+    // (branch-void-no-fallthrough) — the next row
+    // is not read.
     "k: n?",
     "\tn = 0: 5 / 0",
     "\tn = 0: 11",
@@ -458,7 +460,7 @@ test("llvm: branch rows return directly where the reading allows — the family 
   ].join("\n");
   const { lines, result } = runLlvm(src);
   assert.deepEqual(lines, interpreterLines(src, result.values));
-  assert.deepEqual(lines, ["10", "20", "30", "!_", "7", "8", "11", "12", "7", "200", "!_", "5", "!_", "12"]);
+  assert.deepEqual(lines, ["10", "20", "30", "!_", "7", "8", "!_", "12", "7", "200", "!_", "5", "!_", "12"]);
   // The branch arm's self-call stands in return
   // position: both of sum's self-calls are
   // musttail, none is a plain call feeding a
@@ -583,11 +585,10 @@ test("llvm: piece 9 — a void argument at the pair surface still answers !_ wit
 });
 
 test("llvm: piece 9 — a branch family over a bare twin matches the interpreter", { skip: toolSkip }, () => {
-  // pick is fully proven, so its body stands in
-  // the twin — including the branch arm that may
-  // answer !_ (n = 1), whose presence test and
-  // fall-through the twin keeps: the arm never
-  // yields, the plain row answers.
+  // The n = 1 arm may answer !_ and, taken, that
+  // !_ is the answer (branch-void-no-fallthrough),
+  // so pick is no longer fully proven and no bare
+  // twin stands: the pair body carries the absence.
   const src = [
     "pick: n x?",
     "\tn = 0: x",
@@ -600,8 +601,8 @@ test("llvm: piece 9 — a branch family over a bare twin matches the interpreter
   ].join("\n");
   const { lines, result } = runLlvm(src);
   assert.deepEqual(lines, interpreterLines(src, result.values));
-  assert.deepEqual(lines, ["10", "11", "12", "13"]);
-  assert.ok(result.ir.includes("@fnb.pick"), result.ir);
+  assert.deepEqual(lines, ["10", "!_", "!_", "!_"]);
+  assert.ok(!result.ir.includes("@fnb.pick"), result.ir);
 });
 
 /* ------------------------------------------------------------------ */
@@ -732,8 +733,8 @@ test("llvm: piece 10 — the condition family matches the interpreter", { skip: 
     "u: t 3",
     "v: t 9",
     // An arm answering !_ with rows behind it:
-    // the arm's pair is genuinely consumed by the
-    // fall-through, exactly as before.
+    // taken, it answers !_ itself
+    // (branch-void-no-fallthrough).
     "w: x?",
     "\tx < 5: 1 / 0",
     "\t20",
@@ -742,7 +743,7 @@ test("llvm: piece 10 — the condition family matches the interpreter", { skip: 
     // An arm that IS a comparison: its value is
     // the row's answer, so it keeps the pair —
     // holding it answers the carried value, a
-    // false arm falls through.
+    // false arm is !_ and answers !_.
     "aa: x?",
     "\tx = 0: (x < 5)",
     "\t20",
@@ -791,9 +792,9 @@ test("llvm: piece 10 — the condition family matches the interpreter", { skip: 
     "20", // p: void equality operand falls through
     "20", // s: == birth mismatch falls through
     "10", "20", // t: bracketed condition
-    "20", "20", // w: void arm falls through; not holding
+    "!_", "20", // w: taken void arm answers !_; not holding
     "0", "20", // aa: the arm comparison answers its carried 0; row misses
-    "20", // ae: a false comparison arm falls through
+    "!_", // ae: a false comparison arm answers !_
     "10", "20", "20", // af: unit chain holds / past the end / below
     "10", "20", "20", // aj: equality chain
     "10", "20", // ao: call condition
@@ -1310,12 +1311,12 @@ test("llvm: piece 3 — proven results match the interpreter", { skip: toolSkip 
   assert.deepEqual(runLlvm(stepCallSrc).lines, ["50", "51"]);
 });
 
-test("llvm: piece 3 — an arm that divides by a parameter falls through, and the function still proves", { skip: toolSkip }, () => {
-  // The arm `100 / (x - 12)` answers !_ at x = 12,
-  // but a branch arm that answers !_ falls through
-  // to the plain row — the function's answer is
-  // present at every shown call, and the proof
-  // (answer sites, not arms) sees exactly that.
+test("llvm: piece 3 — an arm that divides by a parameter answers !_ taken, and the function no longer proves", { skip: toolSkip }, () => {
+  // The arm `100 / (x - 12)` answers !_ at x = 12
+  // and, taken, that !_ is the function's answer
+  // (branch-void-no-fallthrough) — the plain row
+  // behind it is not read, and the never-void
+  // proof rightly refuses this body.
   const src = [
     "f: x ?",
     "\t(x > 10): 100 / (x - 12)",
@@ -1325,7 +1326,7 @@ test("llvm: piece 3 — an arm that divides by a parameter falls through, and th
   ].join("\n");
   const { lines, result } = runLlvm(src);
   assert.deepEqual(lines, interpreterLines(src, result.values));
-  assert.deepEqual(lines, ["13", "12"]);
+  assert.deepEqual(lines, ["!_", "12"]);
 });
 
 /* The all-branch countdown: no plain row ever
@@ -1490,8 +1491,8 @@ test("llvm: piece 3 — near-misses match the interpreter", { skip: toolSkip }, 
   assert.deepEqual(chain.lines, ["1", "6"]);
   // The counted near-miss, run counted: at the
   // exit turn the accumulator is 0, g 0 is !_, the
-  // exit arm falls through, no row answers — r is
-  // !_ and s reads it as absent.
+  // taken exit arm answers !_ itself — r is !_
+  // and s reads it as absent.
   const exitSrc = [
     "g: x ? 10 / x",
     "cd: n a ?",
@@ -2160,7 +2161,7 @@ test("llvm x86-64: arithmetic, the void laws, and functions with branch blocks m
   ].join("\n");
   const fnRun = runLlvm(fns, 15000, "x86-64");
   assert.deepEqual(fnRun.lines, interpreterLines(fns, fnRun.result.values));
-  assert.deepEqual(fnRun.lines, ["42", "4200", "7", "40", "40"]);
+  assert.deepEqual(fnRun.lines, ["42", "4200", "7", "!_", "40"]); // f 1 taken arm 5/0 answers !_
 });
 
 test("llvm x86-64: a program with skipped definitions still runs its compiled part natively", { skip: toolSkipX64 }, () => {
@@ -3671,7 +3672,11 @@ test("llvm: pattern seats in the IR — one pair per mouth, the prologue reads t
  * on values (a comparison row's truth, a switch
  * run's cases, a get's in-range-ness, a sequence
  * name's nonemptiness) remains exact, while
- * fall-through on a void arm, a rescue firing,
+ * a taken void arm's !_ (at the default level
+ * that !_ is now the answer itself since
+ * branch-void-no-fallthrough, 2026-12-31; -O3
+ * answers the carried value instead), a rescue
+ * firing,
  * arithmetic surviving, a construction dropping,
  * and the surface reporting `!_` are wholly
  * outside the contract. The piece-11 pins this
@@ -4058,8 +4063,10 @@ test("llvm: piece 13 (-O3) — OUTSIDE THE CONTRACT: a void argument at a mouth 
 test("llvm: piece 13 (-O3) — OUTSIDE THE CONTRACT: absence forwarded across a mouth does not fall through and does not reach the surface", { skip: toolSkipX64 }, () => {
   // THE SPEC, named: `g 9` all-misses inside `g`'s
   // branching. At the default level that absence
-  // crosses back: `f`'s arm falls through to 77,
-  // `r` answers `!_`, and the rescue answers 7.
+  // crosses back and is `f`'s taken arm's answer
+  // itself (branch-void-no-fallthrough — never
+  // the 77 behind it), `r` answers `!_`, and the
+  // rescue answers 7.
   // Under -O3 no bit exists to carry back — the
   // call's result is claimed present with its
   // carried value (the all-miss block's 0), every
@@ -4076,7 +4083,7 @@ test("llvm: piece 13 (-O3) — OUTSIDE THE CONTRACT: absence forwarded across a 
   ].join("\n");
   const { lines, result } = runLlvmO3(src);
   assert.deepEqual(lines, ["0", "77", "0", "0"]);
-  assert.deepEqual(valueLines(src, result.values), ["77", "77", "!_", "7"]);
+  assert.deepEqual(valueLines(src, result.values), ["!_", "77", "!_", "7"]);
 });
 
 test("llvm: piece 13 (-O3) — OUTSIDE THE CONTRACT: a void comparison operand compares by its carried value", { skip: toolSkipX64 }, () => {
@@ -4151,8 +4158,11 @@ test("llvm: piece 13 (-O3) — OUTSIDE THE CONTRACT: a void arm returns, a void 
   // THE SPEC, named (piece 13, superseding piece
   // 11's branch-inclusive family): 「!_ である事を
   // 条件分岐するなら、O3だけは挙動が完全に別でも
-  // 良い」. A void arm no longer falls through —
-  // it returns its carried value directly. A
+  // 良い」. A void arm returns its carried value
+  // directly (at the default level the taken
+  // arm's !_ is the answer itself since
+  // branch-void-no-fallthrough; the divergence
+  // here is carried value against !_). A
   // condition whose presence is not a value fact
   // (a rescue of comparisons, the written `!_`) is
   // assumed present and its row always taken. A
@@ -4168,7 +4178,7 @@ test("llvm: piece 13 (-O3) — OUTSIDE THE CONTRACT: a void arm returns, a void 
   ].join("\n");
   const { lines, result } = runLlvmO3(src);
   assert.deepEqual(lines, ["3", "12", "99", "99", "99", "10", "20", "10"]);
-  assert.deepEqual(valueLines(src, result.values), ["11", "12", "7", "8", "8", "10", "20", "20"]);
+  assert.deepEqual(valueLines(src, result.values), ["!_", "12", "7", "8", "8", "10", "20", "20"]);
 });
 
 test("llvm: piece 13 (-O3) — get and pattern projection load directly: no range check, no clamp selects", () => {
@@ -4215,8 +4225,7 @@ test("llvm: piece 13 (-O3) — get and pattern projection load directly: no rang
  * Shapes recognition cannot reproduce exactly —
  * an expression or value-definition subject
  * (re-evaluated per row today), a birth-mismatched
- * `==` row (static void), a may-answer-`!_` arm
- * with rows behind it (fall-through), order rows,
+ * `==` row (static void), order rows,
  * a single equality row — stay sequential, named
  * in the pins below. */
 
@@ -4376,20 +4385,18 @@ test("llvm: piece 12 — the switch is emitted for recognized runs, and only the
     ["expression subject (re-evaluated per row)", "pick: x?\n\t(x + 1) = 1: 10\n\t(x + 1) = 2: 20\n\t(x + 1) = 3: 30\na: pick 1", false],
     ["value-definition subject (getter per row)", "k: 2\npick: x?\n\tk = 1: 10\n\tk = 2: 20\n\tk = 3: 30\na: pick 0", false],
     ["different subjects", "f: x y?\n\tx = 1: 10\n\ty = 2: 20\n\tx = 3: 30\n\t77\na: f 1 2", false],
-    ["may-answer-void arms with rows behind", "g: x?\n\tx = 1: 1 / 0\n\tx = 2: 1 / 0\n\t77\na: g 1", false],
+    ["may-answer-void arms with rows behind", "g: x?\n\tx = 1: 1 / 0\n\tx = 2: 1 / 0\n\t77\na: g 1", true],
   ];
   for (const [name, src, want] of cases) {
     const { header } = deriveHeader(src);
     for (const lvl of ["O0", "O3"] as const) {
       const r = compileProgramLlvm(src, header, undefined, "x86-64", lvl);
       assert.deepEqual(r.skipped, [], `${name} ${lvl} skipped`);
-      // Piece 13 supersedes the may-answer-void arm
-      // case at -O3: every arm returns outright
-      // there, so the run is recognized and the
-      // switch is emitted; at the default level the
-      // fall-through still breaks the run.
-      const wantLvl = name.startsWith("may-answer-void") && lvl === "O3" ? true : want;
-      assert.equal(/switch i64/.test(r.ir), wantLvl, `${name} ${lvl}: switch presence`);
+      // Since branch-void-no-fallthrough a taken
+      // may-void arm returns outright at the
+      // default level too, so it joins the run at
+      // both levels.
+      assert.equal(/switch i64/.test(r.ir), want, `${name} ${lvl}: switch presence`);
     }
   }
   // Duplicate constants dedupe to one case,
@@ -4776,15 +4783,6 @@ test("llvm: piece 16 — IR: no proof, no shared form", () => {
     ["entry outside the invariant",
      ["f: x?", "\tx < 1000000007: 1", "\tx - 1000000007",
       "a: f 5", "b: f -9223372036854775808"].join("\n")],
-    // The fall-through refinement is gated on the
-    // arm answering present: this arm is a
-    // comparison, which may answer void and fall
-    // through with x < K, so the invariant the
-    // refinement would state is not claimed and
-    // the mouth widens past the proof.
-    ["may-void arm blocks the refinement",
-     ["h: n x?", "\tn = 0: x", "\tx < 1000000007: x < 5",
-      "\th (n - 1) (x - 1000000007)", "r: h 3 2000000000"].join("\n")],
     // A mouth no live call site reaches is the
     // full range.
     ["unreached mouth",
@@ -4797,6 +4795,19 @@ test("llvm: piece 16 — IR: no proof, no shared form", () => {
       assert.ok(!/dsub/.test(result.ir), `${name} ${lvl}: no shared subtraction`);
       assert.match(result.ir, /icmp slt i64 %[ab]\d+, 1000000007/, `${name} ${lvl}`);
     }
+  }
+  // Since branch-void-no-fallthrough the later row
+  // is reached only when the earlier condition did
+  // not hold — a may-void arm no longer blocks the
+  // refinement: the shared subtraction stands and
+  // the compare against K is gone.
+  const mayVoid = ["h: n x?", "\tn = 0: x", "\tx < 1000000007: x < 5",
+    "\th (n - 1) (x - 1000000007)", "r: h 3 2000000000"].join("\n");
+  for (const lvl of ["O0", "O3"] as const) {
+    const result = compileProgramLlvm(mayVoid, deriveHeader(mayVoid).header, undefined, "x86-64", lvl);
+    assert.deepEqual(result.skipped, [], "may-void arm refinement");
+    assert.ok(/dsub/.test(result.ir), `may-void arm ${lvl}: shared subtraction stands`);
+    assert.ok(!/icmp slt i64 %[ab]\d+, 1000000007/.test(result.ir), `may-void arm ${lvl}: no compare against K`);
   }
 });
 
@@ -4843,13 +4854,14 @@ test("llvm: piece 16 — the boundary family answers as the value stage (O0 and 
     assert.deepEqual(runLlvm(src, 15000, "x86-64").lines, want, `${name} O0`);
     assert.deepEqual(runLlvmO3(src).lines, want, `${name} O3`);
   }
-  // The may-void arm fall-through at the default
-  // level: the arm comparison answers void at
-  // x = 999999993 and the plain row runs. Under
-  // the sharpened -O3 contract (piece 13) the arm
-  // returns directly and its carried value is the
-  // answer — branching on being `!_` is outside
-  // that contract, pinned here as its behavior.
+  // The may-void arm at the default level: the arm
+  // comparison answers void at x = 999999993 and,
+  // taken, that !_ is the answer
+  // (branch-void-no-fallthrough). Under the
+  // sharpened -O3 contract (piece 13) the arm
+  // returns its carried value instead — branching
+  // on being `!_` is outside that contract, pinned
+  // here as its behavior.
   const mayVoid = ["h: n x?", "\tn = 0: x", "\tx < 1000000007: x < 5",
     "\th (n - 1) (x - 1000000007)", "r: h 3 2000000000"].join("\n");
   assert.deepEqual(runLlvm(mayVoid, 15000, "x86-64").lines, interpreterLines(mayVoid, ["r"]), "may-void arm O0");

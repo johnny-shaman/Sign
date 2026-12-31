@@ -190,8 +190,13 @@ chars, and functions.
   first, then read whole-function edges.
 - V8: block bodies — a branchless block is a procedure
   (`l1 & … & ln`, stopping at a `!_` row); a block with branches
-  chooses the first branch whose condition holds and whose value is
-  not `!_`, with one optional default row.
+  chooses the first branch whose condition holds and answers its
+  value as it stands, `!_` included — a taken arm's `!_` never
+  falls through to the next branch
+  (branch-void-no-fallthrough, 2026-12-31 ruling: `x < 3 : x / 0`
+  over a default `7` answers `!_`, never `7`); a condition that
+  does not hold moves to the next branch, with one optional
+  default row. `|` remains the explicit rescue a writer writes.
 - V9: definitions evaluate once, on their own line or when first
   referenced; names resolve innermost-first. A repeated
   definition does not replace the first: the first definition
@@ -899,11 +904,12 @@ Block bodies: a lambda whose body is an indented
 block compiles with the value stage's readings (V8)
 — a procedure's rows run in order, a `!_` row ends
 the block with `!_` and the last row answers; a
-branch block tries its branches in order, a branch
-whose condition holds and whose value is not `!_`
-wins (a `!_` value falls through), the trailing
-bare row is the default, and a branch value may
-itself be a block.
+branch block tries its branches in order, the first
+branch whose condition holds answers its value as
+it stands, `!_` included (branch-void-no-
+fallthrough — only a condition that does not hold
+moves on), the trailing bare row is the default,
+and a branch value may itself be a block.
 Sequences: a vessel, a written row and a product
 are records in the same memory (a length slot, then
 the elements; a `!_` element drops out, an empty
@@ -1054,13 +1060,16 @@ the callee's raw twin (`return_call`), so a chain
 of such calls runs in constant stack under the one
 outermost wrapper; a million-deep tail recursion
 is a test, not a hope. A branch arm's value is
-verbatim only when it can never answer `!_` (a
-`!_` there falls through to the next arm), so arm
-calls tail only for definitions proven never to
-answer `!_`: a greatest fixpoint over the settled
-table, conservative at every step — a parameter
+verbatim as it stands, `!_` included
+(branch-void-no-fallthrough), so an arm call that
+actually completes may tail-call without a
+never-void proof; the never-void greatest fixpoint
+over the settled table still gates the positions
+whose pair is not verbatim (a procedure's last
+row), conservative at every step — a parameter
 can be `!_`, a get can miss, an application is
-read as the call it makes. A force whose arguments
+read as the call it makes, and every branch arm
+is a possible `!_` answer. A force whose arguments
 include a `!_` still answers the void pair without
 calling, tail position or not. Two kind
 mechanisms feed this: the provisional result kind

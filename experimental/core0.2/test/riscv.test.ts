@@ -422,7 +422,7 @@ test("riscv: compositions run their stages in written order", { skip: qemuSkip }
   assert.equal(lines[5], "12");
 });
 
-test("riscv: block bodies — branches in order, !_ falls through, the bare row defaults", { skip: qemuSkip }, () => {
+test("riscv: block bodies — branches in order, a taken !_ answers as it stands, the bare row defaults (branch-void-no-fallthrough)", { skip: qemuSkip }, () => {
   const src = [
     "abs : x ?",
     "  x < 0 : -x",
@@ -440,7 +440,7 @@ test("riscv: block bodies — branches in order, !_ falls through, the bare row 
     "s7 : sgn 7",
     "f1 : fall -2",
   ].join("\n");
-  assert.deepEqual(runQemu(src), ["5", "0", "-1", "1", "-6"]);
+  assert.deepEqual(runQemu(src), ["5", "0", "-1", "1", "!_"]); // fall -2: never the default -6
 });
 
 test("riscv: sequences — builds, gets, slices, folds, spread, pattern seats", { skip: qemuSkip }, () => {
@@ -1366,9 +1366,9 @@ test("riscv tail calls: branch arms answer as the value stage answers", { skip: 
   // Each program's value definitions are compared
   // against the interpreter's own answers. The
   // corpus walks the eligibility rule's edges: a
-  // branch arm whose value may be !_ is NOT a tail
-  // call (its !_ still falls through to the next
-  // arm), an arm calling a never-void function is,
+  // branch arm's pair is verbatim as it stands, !_
+  // included (branch-void-no-fallthrough), so its
+  // call may tail-jump without a never-void proof;
   // a default row flows verbatim (including to a
   // function the defaults complete, and to a
   // shared value definition entered through its
