@@ -228,19 +228,28 @@ export interface StructField {
 }
 
 export type Tree =
-  // A structure, optionally joined with a spread base
-  // (struct-join ruling, 2026-12-30): `[foo:v this~]` and
-  // the multi-line row form carry `spread` (the base
-  // expression, its postfix `~` consumed by the reading);
-  // the written fields win and the base fills only the
-  // keys not written, the base itself unchanged. The
-  // rewriting form `this~[foo:99]~` (tight or spaced)
-  // carries the same fields and base with `mutate`, and
-  // writes the joined structure back to the base's place.
-  // The old both-postfix-`~` row (`[a~ b~]` merging two
-  // spreads) is abolished: it keeps its row reading and
-  // is named `struct-join-both-spread` where it is seen.
-  | { readonly type: "struct"; readonly fields: readonly StructField[]; readonly spread?: Tree; readonly mutate?: boolean }
+  // A structure, optionally joined with a spread base.
+  // The order inside the bracket states the seat
+  // (struct-join-order-seat, 2026-12-31 ruling, on the
+  // 2026-12-30 struct-join ruling): fields first and the
+  // spread last (`[foo:v this~]`, or the trailing spread
+  // row of a multi-line bracket) makes a new structure —
+  // the written fields win, the base fills only the keys
+  // not written, the base itself unchanged. The spread
+  // first and the fields after it (`[this~ foo:5]`, or
+  // the leading spread row) is the overwrite seat: the
+  // same join written back into the base's place
+  // (`mutate` with `spreadFirst`), the base's seats
+  // keeping their order under the overwritten keys.
+  // Neither a structure alone nor a coproduct alone
+  // states this; the order does, inside a function block
+  // and outside it alike. The rewriting spelling
+  // `this~[foo:99]~` (tight or spaced) carries the same
+  // fields and base with `mutate` alone. The old
+  // both-postfix-`~` row (`[a~ b~]` merging two spreads)
+  // is abolished: it keeps its row reading and is named
+  // `struct-join-both-spread` where it is seen.
+  | { readonly type: "struct"; readonly fields: readonly StructField[]; readonly spread?: Tree; readonly mutate?: boolean; readonly spreadFirst?: boolean }
   | { readonly type: "literal"; readonly text: string }
   | { readonly type: "name"; readonly text: string }
   | { readonly type: "unit" }
@@ -328,6 +337,7 @@ export function printTree(tree: Tree): string {
     case "struct": {
       const fields = tree.fields.map((f) => `${f.name} : ${printTree(f.value)}`).join(" ");
       if (tree.spread === undefined) return `[${fields}]`;
+      if (tree.spreadFirst === true) return `[${printTree(tree.spread)}~ ${fields}]`;
       return tree.mutate === true
         ? `(struct-join! ${printTree(tree.spread)} [${fields}])`
         : `[${fields} ${printTree(tree.spread)}~]`;
@@ -712,17 +722,30 @@ function parseCore(segment: string, line: number, defs: ReadonlyMap<string, DefE
         // Field separators are line breaks, always: if one row
         // is a field, every row is a field — a field's value
         // never absorbs the next line. The one row that may
-        // stand with the fields is a trailing spread row
-        // (`this~`, struct-join ruling 2026-12-30, the
-        // regreet form): the written rows win and the spread
-        // base fills only the keys not written.
-        const last = rowTrees[rowTrees.length - 1] as Tree;
-        const spreadRow = !isField(last) && last.type === "marked" &&
-          last.marks.length === 1 && (last.marks[0] === "_~" || last.marks[0] === "~")
-          ? last.core : undefined;
-        const fieldRows = spreadRow === undefined ? rowTrees : rowTrees.slice(0, -1);
+        // stand with the fields is a spread row (`this~`),
+        // and its place states the seat
+        // (struct-join-order-seat, 2026-12-31): trailing
+        // (the regreet form) makes a new structure, the
+        // written rows winning and the base filling only
+        // the keys not written; leading is the overwrite
+        // seat, the join written back into the base's
+        // place. A spread row between fields, or at both
+        // ends, states no order and is refused by name.
+        const spreadCore = (t: Tree): Tree | undefined =>
+          !isField(t) && t.type === "marked" &&
+          t.marks.length === 1 && (t.marks[0] === "_~" || t.marks[0] === "~")
+          ? t.core : undefined;
+        const firstSpread = spreadCore(rowTrees[0] as Tree);
+        const lastSpread = spreadCore(rowTrees[rowTrees.length - 1] as Tree);
+        if (firstSpread !== undefined && lastSpread !== undefined && rowTrees.length > 1) {
+          throw new SignSyntaxError(line, "a spread row at both ends states no order: write it first to overwrite the base, or last to make a new structure (struct-join-order-seat)");
+        }
+        const spreadFirst = firstSpread !== undefined;
+        const spreadRow = spreadFirst ? firstSpread : lastSpread;
+        const fieldRows = spreadRow === undefined ? rowTrees
+          : spreadFirst ? rowTrees.slice(1) : rowTrees.slice(0, -1);
         if (!fieldRows.every(isField)) {
-          throw new SignSyntaxError(line, "in a multi-line bracket, either every row is a field or none is: field separators are line breaks (R117)");
+          throw new SignSyntaxError(line, "in a multi-line bracket, either every row is a field or none is: field separators are line breaks (R117); a spread row stands first (overwrite) or last (new structure), never between fields (struct-join-order-seat)");
         }
         return {
           type: "struct",
@@ -731,6 +754,7 @@ function parseCore(segment: string, line: number, defs: ReadonlyMap<string, DefE
             return { name: (infix.left as Extract<Tree, { type: "name" }>).text, value: infix.right };
           }),
           ...(spreadRow !== undefined ? { spread: spreadRow } : {}),
+          ...(spreadFirst ? { mutate: true, spreadFirst: true } : {}),
         };
       }
       }
@@ -743,18 +767,52 @@ function parseCore(segment: string, line: number, defs: ReadonlyMap<string, DefE
     // are one per line, so a second top-level `:` in the value is
     // the stacked-fields form alpha1 refuses (R144).
     if (inner.type === "infix" && inner.op === ":") {
+      // `[this~ foo:5]` (struct-join-order-seat,
+      // 2026-12-31): the spread standing first, before
+      // the written field, is the overwrite seat — the
+      // reader first makes a row of the spread and the
+      // field name under the `:`. The join is written
+      // back into the base's place; the fields-first
+      // spelling below makes a new structure instead.
+      // A spread at both ends states no order.
+      if (inner.left.type === "construct" && inner.left.items.length === 2) {
+        const [head, fieldName] = inner.left.items as [Tree, Tree];
+        if (head.type === "marked" && head.marks.length === 1 &&
+            (head.marks[0] === "_~" || head.marks[0] === "~") &&
+            fieldName.type === "name") {
+          if (inner.right.type === "infix" && inner.right.op === ":") {
+            throw new SignSyntaxError(line, "fields are one per line: write [x : 3] on one line, or a block of fields under `name :` (R144)");
+          }
+          if (inner.right.type === "construct" && inner.right.items.length >= 2) {
+            const tail = inner.right.items[inner.right.items.length - 1] as Tree;
+            if (tail.type === "marked" && tail.marks.length === 1 &&
+                (tail.marks[0] === "_~" || tail.marks[0] === "~")) {
+              throw new SignSyntaxError(line, "a spread at both ends states no order: write it first to overwrite the base, or last to make a new structure (struct-join-order-seat)");
+            }
+          }
+          return {
+            type: "struct",
+            fields: [{ name: fieldName.text, value: inner.right }],
+            spread: head.core,
+            mutate: true,
+            spreadFirst: true,
+          };
+        }
+      }
       if (inner.left.type !== "name") {
         throw new SignSyntaxError(line, "a field's left must be a name (§2, R144)");
       }
       if (inner.right.type === "infix" && inner.right.op === ":") {
         throw new SignSyntaxError(line, "fields are one per line: write [x : 3] on one line, or a block of fields under `name :` (R144)");
       }
-      // `[foo:v this~]` (struct-join ruling, 2026-12-30): a
-      // trailing spread term after the written field's value
-      // is the join's spread row, not part of the value; the
-      // written field wins and the base fills the unwritten
-      // keys. A value that itself ends in a spread is
-      // written bracketed (`[foo:[v xs~]]`).
+      // `[foo:v this~]` (struct-join ruling, 2026-12-30;
+      // the fields-first side of struct-join-order-seat):
+      // a trailing spread term after the written field's
+      // value is the join's spread row, not part of the
+      // value; a new structure is made, the written field
+      // wins and the base fills the unwritten keys, the
+      // base unchanged. A value that itself ends in a
+      // spread is written bracketed (`[foo:[v xs~]]`).
       if (inner.right.type === "construct" && inner.right.items.length >= 2) {
         const items = inner.right.items;
         const last = items[items.length - 1] as Tree;

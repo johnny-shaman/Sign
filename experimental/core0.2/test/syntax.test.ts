@@ -731,3 +731,22 @@ test("struct join trees: [foo:v this~] and this~[foo:99]~ (2026-12-30)", () => {
   // A list spread in the rewriting position is not a join.
   assert.equal(onlyTree("xs~[99]~"), "(range xs _~[99])");
 });
+
+test("struct join order seat trees: spread first overwrites (2026-12-31)", () => {
+  // The order states the seat: spread first is the
+  // overwrite form, fields first the new structure.
+  assert.equal(onlyTree("[this~ foo:99]"), "[this~ foo : 99]");
+  assert.equal(onlyTree("[\n\tthis~\n\tfoo:99\n\tbaz:7\n]"), "[this~ foo : 99 baz : 7]");
+  assert.equal(onlyTree("[\n\tfoo:99\n\tthis~\n]"), "[foo : 99 this~]");
+  // A spread at both ends, or between fields, states
+  // no order and is refused by name.
+  assert.throws(() => readProgram("[this~ foo:99 other~]"), /struct-join-order-seat/);
+  assert.throws(
+    () => readProgram("[\n\tthis~\n\tfoo:99\n\tother~\n]"),
+    /struct-join-order-seat/,
+  );
+  assert.throws(
+    () => readProgram("[\n\tfoo:99\n\tthis~\n\tbaz:7\n]"),
+    /struct-join-order-seat/,
+  );
+});

@@ -227,4 +227,30 @@ test("lsp seat warnings: [a~ b~] names struct-join-both-spread", () => {
   // The ruling forms do not warn.
   assert.deepEqual(diagnosticsFor("this:\n\tfoo:1\nmain: [foo:99 this~]\n"), []);
   assert.deepEqual(diagnosticsFor("this:\n\tfoo:1\nmain: this~[foo:99]~\n"), []);
+  assert.deepEqual(diagnosticsFor("this:\n\tfoo:1\nmain: [this~ foo:99]\n"), []);
+});
+
+test("lsp seat warnings: adjacent structures guide to the order forms", () => {
+  const base = "this:\n\tfoo:1\n\tbar:2\nother:\n\tbaz:7\n";
+  for (const src of [
+    base + "main: [foo:99] [bar:7]\n",
+    base + "main: [foo:99][bar:7]\n",
+    base + "main: this [foo:99]\n",
+    base + "main: [foo:99] this\n",
+    base + "main: this other\n",
+    base + "main: [[foo:99] [bar:7]]\n",
+  ]) {
+    const diags = diagnosticsFor(src);
+    assert.deepEqual(diags.map((d) => [d.severity, d.code]),
+      [[2, "struct-join-order-seat"]], src);
+    assert.match(diags[0]!.message, /\[this~ foo:5\]/);
+    assert.match(diags[0]!.message, /\[foo:v this~\]/);
+  }
+  // A product states its seat; application arguments
+  // are not a row; a list beside a structure is not
+  // structure adjacency.
+  assert.deepEqual(diagnosticsFor(base + "main: [foo:99], [bar:7]\n"), []);
+  assert.deepEqual(
+    diagnosticsFor(base + "f: x y? x\nmain: f [foo:99] [bar:7]\n"), []);
+  assert.deepEqual(diagnosticsFor(base + "main: [1 2] [bar:7]\n"), []);
 });

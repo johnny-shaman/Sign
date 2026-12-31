@@ -1143,4 +1143,13 @@ test("snir-emit: struct join over known keys stands; unknown keys and rewriting 
     assert.ok(m.open.some((o) => o.includes("struct-join-both-spread")),
       `${preevaluate}: ${m.open.join("; ")}`);
   }
+  // The spread-first overwrite seat ([this~ foo:99],
+  // struct-join-order-seat): the same write-back open,
+  // named for the order seat, pre-evaluation included.
+  const over = base + "main: ([this~ foo:99] ' foo) + (this ' foo)\n";
+  for (const preevaluate of [false, true]) {
+    const m = emitSnir(over, new Set(), { preevaluate });
+    assert.ok(m.open.some((o) => o.includes("struct-join-order-seat")),
+      `${preevaluate}: ${m.open.join("; ")}`);
+  }
 });

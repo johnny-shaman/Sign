@@ -569,9 +569,9 @@ Struct keys follow the same rule: `s ' k~` looks up by the contents of `k` (see 
 
 ### Joining structures (struct join)
 
-The old both-postfix-`~` form (`[a~ b~]` merging two spreads) is abolished (2026-12-30 ruling); it reads as a row of the two spread values and is named `struct-join-both-spread` where it is seen (the LSP warns on it). The join is written in two forms:
+The old both-postfix-`~` form (`[a~ b~]` merging two spreads) is abolished (2026-12-30 ruling); it reads as a row of the two spread values and is named `struct-join-both-spread` where it is seen (the LSP warns on it). Neither a structure alone nor a coproduct alone states how structures join — the order inside the bracket states the seat (`struct-join-order-seat`, 2026-12-31 ruling), inside a function block and outside it alike:
 
-- **Without rewriting the base**: `[foo:v this~]`, or with several written rows the trailing spread row of a multi-line bracket. The written rows win, the spread base fills only the keys not written (in the base's order, after the written fields), and the base itself is unchanged. A written field whose value is `!_` wins as absence: its seat stands and the base does not fill that key (the key reads `!_`); a base that is not a structure fills nothing.
+- **Fields first, spread last — a new structure**: `[foo:v this~]`, or with several written rows the trailing spread row of a multi-line bracket. The written rows win, the spread base fills only the keys not written (in the base's order, after the written fields), and the base itself is unchanged. A written field whose value is `!_` wins as absence: its seat stands and the base does not fill that key (the key reads `!_`); a base that is not a structure fills nothing.
 
   ```sign
   regreet : [~this] ? [
@@ -584,9 +584,11 @@ The old both-postfix-`~` form (`[a~ b~]` merging two spreads) is abolished (2026
   ]
   ```
 
-- **Rewriting the base**: `this~[foo:99]~` (tight or spaced, `this~ [foo:99]~`). The joined structure is written back to the base binding, so later reads of `this` see the new fields. Writing to a place itself is the address seat (`$(car ' brand ' 0) # ...`), a different seat from this binding rewrite.
+- **Spread first, fields after — overwrite**: `[this~ foo:5]`, or with several written rows the leading spread row of a multi-line bracket. The base's seats keep their order, a written key overwrites its seat in place (a written `!_` as an absent seat), a new key stands after the base's seats, and the joined structure is written back to the base binding, so later reads of `this` see the new fields. The spelling `this~[foo:99]~` (tight or spaced, `this~ [foo:99]~`) rewrites the base the same way, with the written fields first. Writing to a place itself is the address seat (`$(car ' brand ' 0) # ...`), a different seat from this binding rewrite. A spread row between fields, or at both ends, states no order and is refused by name.
 
-Named opens (`struct-join-both-spread`): in generation, the non-rewriting join stands when the base's field names are known at emission (a struct literal or a definition of one); a join over unknown keys (a parameter's structure, say) and the rewriting join are refused by name in the SNIR word stream and the other generators, while the interpreter answers both. The self-host side does not read the join forms yet.
+Two structures standing adjacent (`[foo:1] [bar:2]`, `this [foo:99]`) neither join nor concat: they read as a row of the two structures, and the LSP warns (`struct-join-order-seat`) and guides to the order forms above. A row of two structures that is meant as a row is written as a product, with a comma.
+
+Named opens: in generation, the fields-first join stands when the base's field names are known at emission (a struct literal or a definition of one); a join over unknown keys (a parameter's structure, say) and the rewriting joins are refused by name in the SNIR word stream and the other generators (`struct-join-order-seat` for the spread-first spelling, `struct-join-both-spread` otherwise), while the interpreter answers all of them. The self-host side does not read the join forms yet.
 
 ## Address Pointer Operator (`$` Prefix)
 

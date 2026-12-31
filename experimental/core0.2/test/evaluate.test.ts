@@ -2115,6 +2115,65 @@ test("struct join rewriting: this~[foo:99]~ writes the base binding back (2026-1
   assert.ok(notices.some((n) => n.reason === "struct-join-both-spread"));
 });
 
+test("struct join order seat: [this~ foo:5] overwrites, [foo:v this~] makes new (2026-12-31)", () => {
+  const base = "this : \n\tfoo : 1\n\tbar : 2\n";
+  // Spread first, outside any function block: the
+  // base's seats keep their order, foo is overwritten
+  // in place, and the binding itself is rewritten.
+  assert.deepEqual(allValues(base + "[this~ foo:99]\nthis ' foo\nthis").slice(1), [
+    "[foo : 99 bar : 2]",
+    "99",
+    "[foo : 99 bar : 2]",
+  ]);
+  // Fields first: a new structure, the base unchanged.
+  assert.deepEqual(allValues(base + "[foo:99 this~]\nthis ' foo").slice(1), [
+    "[foo : 99 bar : 2]",
+    "1",
+  ]);
+  // A new key stands after the base's seats, written back.
+  assert.deepEqual(allValues(base + "[this~ baz:7]\nthis").slice(1), [
+    "[foo : 1 bar : 2 baz : 7]",
+    "[foo : 1 bar : 2 baz : 7]",
+  ]);
+  // Multi-line leading spread row, several fields.
+  assert.deepEqual(
+    allValues(base + "[\n\tthis~\n\tfoo:99\n\tbaz:7\n]\nthis ' baz").slice(1),
+    ["[foo : 99 bar : 2 baz : 7]", "7"],
+  );
+  // Inside a function, and as a definition's value:
+  // the definition cell is rewritten either way.
+  assert.deepEqual(
+    allValues(base + "bump : v ? [this~ foo:v]\nbump 99\nthis ' foo").slice(2),
+    ["[foo : 99 bar : 2]", "99"],
+  );
+  assert.deepEqual(allValues(base + "x : [this~ foo:99]\nx ' foo\nthis ' foo").slice(1), [
+    "[foo : 99 bar : 2]",
+    "99",
+    "99",
+  ]);
+  // A written !_ overwrites as an absent seat in place.
+  assert.deepEqual(allValues(base + "[this~ foo:!_]\nthis").slice(1), [
+    "[foo : !_ bar : 2]",
+    "[foo : !_ bar : 2]",
+  ]);
+  // A written field may read a base key by name.
+  assert.deepEqual(allValues(base + "[this~ foo:bar + 10]\nthis ' foo").slice(1), [
+    "[foo : 12 bar : 2]",
+    "12",
+  ]);
+  // A base that is not a structure fills nothing; the
+  // written fields stand and are written back.
+  assert.deepEqual(allValues("this : 5\n[this~ foo:99]\nthis").slice(1), [
+    "[foo : 99]",
+    "[foo : 99]",
+  ]);
+  // A base that is not a name answers the join and
+  // names the missing place (struct-join-order-seat).
+  const { values, notices } = evaluateProgram(base + "[[foo:1]~ baz:7]\n");
+  assert.equal(printValue(values.at(-1)!.value as never), "[foo : 1 baz : 7]");
+  assert.ok(notices.some((n) => n.reason === "struct-join-order-seat"));
+});
+
 test("the abolished both-postfix join [a~ b~] is a row of two spreads, not a merge", () => {
   const src = "a :\n\tfoo : 1\n\tbar : 2\nb :\n\tfoo : 99\n[a~ b~]";
   assert.equal(allValues(src).at(-1), "[foo : 1 bar : 2] [foo : 99]");

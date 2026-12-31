@@ -1077,14 +1077,26 @@ function typeOfInner(tree: Tree, env: Env, pt: Pointed = NO_POINTED): Type {
       // The struct join: filled keys ride when the base's
       // type is a known structure; an unknown base leaves
       // the written fields (the observed pin carries the
-      // rest, struct-join-both-spread).
+      // rest, struct-join-both-spread). The field order
+      // follows the seat the order states
+      // (struct-join-order-seat): fields-first puts the
+      // written fields first, spread-first keeps the
+      // base's seats in place under the overwritten keys.
       if (tree.spread !== undefined) {
         const baseType = typeOf(tree.spread, env, pt);
         if (baseType.kind === "struct") {
           const names = new Set(written.map(([n]) => n));
+          const byName = new Map(written);
           return {
             kind: "struct",
-            fields: [...written, ...baseType.fields.filter(([n]) => !names.has(n))],
+            fields: tree.spreadFirst === true
+              ? [
+                  ...baseType.fields.map(([n, t]) =>
+                    [n, byName.get(n) ?? t] as const),
+                  ...written.filter(([n]) =>
+                    !baseType.fields.some(([bn]) => bn === n)),
+                ]
+              : [...written, ...baseType.fields.filter(([n]) => !names.has(n))],
           };
         }
       }

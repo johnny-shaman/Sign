@@ -52,6 +52,11 @@
  * parameter brackets (`[x][y] ?`, one reference per
  * bracket, 2026-12-30 ruling) warn as
  * param-bracket-ref-mismatch with a space quickfix.
+ * Two structures standing adjacent warn as
+ * struct-join-order-seat (2026-12-31): adjacency does
+ * not join or concat, the order inside one bracket
+ * states the seat (`[this~ foo:5]` overwrite,
+ * `[foo:v this~]` new structure).
  * Seat scans are
  * textual per row line (the reader's tree carries no
  * columns); strings are masked, comment lines are not
@@ -59,7 +64,7 @@
  * split across lines is not scanned.
  */
 
-import { readProgram, SignSyntaxError } from "./syntax.js";
+import { readProgram, SignSyntaxError, type Tree } from "./syntax.js";
 import { deriveTypes, printType } from "./types.js";
 import { OPERATOR_TABLE } from "./operators.js";
 
@@ -430,10 +435,12 @@ function paramBracketHits(lineText: string, line: number): SeatHit[] {
  *  (struct-join-both-spread, 2026-12-30 ruling): a
  *  bracket row of two spreads (`[a~ b~]`) no longer
  *  merges structures; it reads as a row of the two
- *  spread values. The join is written `[foo:v this~]`
- *  (written rows win, the spread fills the unwritten
- *  keys, the base unchanged) or `this~[foo:99]~` to
- *  rewrite the base binding. */
+ *  spread values. The order in the bracket states the
+ *  join's seat (struct-join-order-seat, 2026-12-31):
+ *  `[this~ foo:5]` overwrites the base, `[foo:v this~]`
+ *  makes a new structure (written rows win, the spread
+ *  fills the unwritten keys, the base unchanged), and
+ *  `this~[foo:99]~` rewrites the base binding. */
 function structJoinHits(lineText: string, line: number): SeatHit[] {
   const masked = maskStrings(lineText);
   const out: SeatHit[] = [];
@@ -448,12 +455,136 @@ function structJoinHits(lineText: string, line: number): SeatHit[] {
         source: "sign",
         code: "struct-join-both-spread",
         message: "seat: a bracket row of two spreads does not merge structures "
-          + "(struct-join-both-spread); write `[foo:v this~]` to join without "
-          + "rewriting the base, or `this~[foo:99]~` to rewrite it.",
+          + "(struct-join-both-spread); the order states the seat — write "
+          + "`[this~ foo:5]` to overwrite the base, or `[foo:v this~]` to make "
+          + "a new structure without rewriting it.",
       },
       fixes: [],
     });
   }
+  return out;
+}
+
+/** Two structures standing adjacent in a row
+ *  (struct-join-order-seat, 2026-12-31): adjacency
+ *  neither joins nor concats them — it reads as a row
+ *  of the two structures, and the join the writer may
+ *  have meant is stated by order inside one bracket,
+ *  so the warning guides there instead of letting the
+ *  row stand silently. Fires on a construct row whose
+ *  neighbouring items are both structures as written
+ *  (a struct literal, or a name this file defines as
+ *  one); a product (comma) states its factor seat and
+ *  does not warn, and application arguments are not a
+ *  row. One hit per line; the range is the trimmed
+ *  line (the reader's tree carries no columns). */
+function structAdjacencyHits(
+  source: string,
+  read: ReturnType<typeof readProgram>,
+): SeatHit[] {
+  const lines = source.split("\n");
+  const out: SeatHit[] = [];
+  const hitLines = new Set<number>();
+  const structish = (t: Tree, seen: Set<string>): boolean => {
+    switch (t.type) {
+      case "struct":
+        return true;
+      case "bracket":
+        return structish(t.inner, seen);
+      case "name": {
+        if (seen.has(t.text)) return false;
+        const def = read.definitions.get(t.text);
+        return def !== undefined && structish(def.tree, new Set([...seen, t.text]));
+      }
+      default:
+        return false;
+    }
+  };
+  const hit = (line: number): void => {
+    if (hitLines.has(line)) return;
+    hitLines.add(line);
+    const text = lines[line] ?? "";
+    const start = text.length - text.trimStart().length;
+    out.push({
+      diagnostic: {
+        range: {
+          start: { line, character: start },
+          end: { line, character: Math.max(start, text.trimEnd().length) },
+        },
+        severity: 2,
+        source: "sign",
+        code: "struct-join-order-seat",
+        message: "seat: two structures standing adjacent do not join or concat "
+          + "(struct-join-order-seat); the order states the seat — write "
+          + "`[this~ foo:5]` to overwrite the base, or `[foo:v this~]` to make "
+          + "a new structure and expand the base into the unwritten keys. "
+          + "A row of two structures is written as a product, with a comma.",
+      },
+      fixes: [],
+    });
+  };
+  const walk = (t: Tree, line: number): void => {
+    switch (t.type) {
+      case "construct":
+        for (let i = 0; i + 1 < t.items.length; i++) {
+          if (structish(t.items[i] as Tree, new Set()) &&
+              structish(t.items[i + 1] as Tree, new Set())) {
+            hit(line);
+            break;
+          }
+        }
+        for (const item of t.items) walk(item, line);
+        break;
+      case "product":
+        for (const item of t.items) walk(item, line);
+        break;
+      case "compose":
+        for (const stage of t.stages) walk(stage, line);
+        break;
+      case "struct":
+        for (const f of t.fields) walk(f.value, line);
+        if (t.spread !== undefined) walk(t.spread, line);
+        break;
+      case "bracket":
+        walk(t.inner, line);
+        break;
+      case "marked":
+        walk(t.core, line);
+        break;
+      case "infix":
+        walk(t.left, line);
+        walk(t.right, line);
+        break;
+      case "apply":
+        walk(t.fn, line);
+        walk(t.arg, line);
+        break;
+      case "pointfree":
+        for (const arg of t.args) walk(arg, line);
+        break;
+      case "lambda": {
+        const walkBody = (body: Extract<Tree, { type: "lambda" }>["body"]): void => {
+          if (body.type !== "block") {
+            walk(body, line);
+            return;
+          }
+          for (const row of body.rows) {
+            if (row.type === "row") {
+              walk(row.tree, row.line - 1);
+            } else {
+              walk(row.cond, row.line - 1);
+              walkBody(row.value);
+            }
+          }
+        };
+        walkBody(t.body);
+        break;
+      }
+      default:
+        break;
+    }
+  };
+  for (const row of read.rows) walk(row.tree, row.line - 1);
   return out;
 }
 
@@ -492,6 +623,7 @@ function seatHits(source: string, read: ReturnType<typeof readProgram>): SeatHit
     blank2.push(...blank2Hits(text, line));
     for (const d of boundaryHits(text, line, read.definitions)) out.push({ diagnostic: d, fixes: [] });
   }
+  out.push(...structAdjacencyHits(source, read));
   // Blank2 is deliberate stream writing (1301 gaps in
   // selfhost): one file-level hint at the first gap,
   // naming the count, instead of a hint per gap. Hover

@@ -496,8 +496,10 @@ export interface Notice {
   // The rewriting struct join (`this~[foo:99]~`) whose base
   // is not a name standing in a place: the joined structure
   // is answered, but there is no binding to write it back
-  // to (struct-join-both-spread).
-  | "struct-join-both-spread"
+  // to (struct-join-both-spread). The spread-first
+  // overwrite seat (`[this~ foo:5]`) names the same
+  // missing place struct-join-order-seat.
+  | "struct-join-both-spread" | "struct-join-order-seat"
   // `=` / `!=` with a present non-scalar side (a string,
   // a sequence, a structure, a range, a place view):
   // the scalar seat answers !_ (eq-scalar-seat, #313 Q1).
@@ -1668,32 +1670,48 @@ class Evaluator {
         vars.set(name, (yield { tree: (byName.get(name) as { value: Tree }).value, env: fieldEnv, line: line }));
       }
     }
-    // The struct join (ruling, 2026-12-30): the written
-    // rows win — a written field whose value is !_ wins as
-    // absence: its seat stands written-first and the base
-    // does not fill that key (struct-field-void-seat; the
-    // key reads !_ exactly as the old deleting reading,
-    // only the seat now remains) — and the spread base
-    // fills only the keys not written, in the base's own
-    // order, after the written fields. A base that is not
-    // a structure (or is !_) fills nothing; the written
-    // fields stand. The non-rewriting form leaves the base
-    // binding as it was; the rewriting form
-    // (`this~[foo:99]~`) writes the joined structure back
-    // to the base name's place — the nearest environment
-    // binding, else the definition cell. A base that is
-    // not a name has no place to write back to: the joined
-    // structure is answered and the seat is named
-    // (struct-join-both-spread). Writing to a place itself
-    // is the address seat (`$... # ...`), a different seat.
+    // The struct join: the order in the bracket states
+    // the seat (struct-join-order-seat, 2026-12-31, on
+    // the 2026-12-30 ruling). Fields first, spread last
+    // (`[foo:v this~]`) makes a new structure: the written
+    // rows win — a written field whose value is !_ wins
+    // as absence, its seat standing and the base not
+    // filling that key (struct-field-void-seat) — and the
+    // spread base fills only the keys not written, in
+    // the base's own order, after the written fields; the
+    // base binding is left as it was. Spread first,
+    // fields after (`[this~ foo:5]`) is the overwrite
+    // seat: the base's seats keep their order, a written
+    // key overwrites its seat in place (void included, as
+    // an absent seat), a new key stands after the base's
+    // seats, and the joined structure is written back to
+    // the base name's place — the nearest environment
+    // binding, else the definition cell, inside a
+    // function block and outside it alike. The rewriting
+    // spelling (`this~[foo:99]~`) writes back the same
+    // way with the written fields first. A base that is
+    // not a structure (or is !_) fills nothing; the
+    // written fields stand. A base that is not a name has
+    // no place to write back to: the joined structure is
+    // answered and the seat is named
+    // (struct-join-order-seat spread-first,
+    // struct-join-both-spread for the rewriting spelling).
+    // Writing to a place itself is the address seat
+    // (`$... # ...`), a different seat.
     const writtenNames = new Set(fields.map((f) => f.name));
-    const filled = baseFields.filter(([k]) => !writtenNames.has(k));
+    const written = fields.map((f) => [f.name, vars.get(f.name) ?? VOID] as const);
     // Every written seat stands, !_ values included
     // (struct-field-void-seat); filled seats keep theirs.
-    const live = [
-      ...fields.map((f) => [f.name, vars.get(f.name) ?? VOID] as const),
-      ...filled,
-    ];
+    const live = tree.spreadFirst === true
+      ? [
+          ...baseFields.map(([k, v]) =>
+            writtenNames.has(k) ? [k, vars.get(k) ?? VOID] as const : [k, v] as const),
+          ...written.filter(([k]) => !baseFields.some(([bk]) => bk === k)),
+        ]
+      : [
+          ...written,
+          ...baseFields.filter(([k]) => !writtenNames.has(k)),
+        ];
     if (live.length === 0) return VOID; // no seats at all
     const joined: Value = { type: "struct", fields: live };
     if (tree.mutate === true && tree.spread !== undefined) {
@@ -1715,9 +1733,13 @@ class Evaluator {
             placed = true;
           }
         }
-        if (!placed) this.notice(line, "struct-join-both-spread");
+        if (!placed) {
+          this.notice(line, tree.spreadFirst === true
+            ? "struct-join-order-seat" : "struct-join-both-spread");
+        }
       } else {
-        this.notice(line, "struct-join-both-spread");
+        this.notice(line, tree.spreadFirst === true
+          ? "struct-join-order-seat" : "struct-join-both-spread");
       }
     }
     return joined;

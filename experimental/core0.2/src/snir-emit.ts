@@ -923,9 +923,12 @@ class Emitter {
   }
 
   struct(tree: Extract<Tree, { type: "struct" }>): void {
-    // The struct join (ruling, 2026-12-30). The rewriting
-    // form writes a binding back, a seat the word stream
-    // does not carry yet: named open, never a silent
+    // The struct join (ruling, 2026-12-30; order seat
+    // 2026-12-31). The rewriting forms — `this~[foo:99]~`
+    // and the spread-first overwrite `[this~ foo:5]` —
+    // write a binding back, a seat the word stream does
+    // not carry yet: named open (struct-join-order-seat
+    // for the spread-first spelling), never a silent
     // non-rewriting answer. The non-rewriting form stands
     // when the spread base's field names are known here —
     // a struct literal, or a name whose definition is one
@@ -935,8 +938,9 @@ class Emitter {
     // a computed structure) is the same named open: the
     // join needs a runtime merge the 58 words do not have.
     if (tree.mutate === true) {
-      this.ctx.open.push(
-        `${this.where}: struct-join-both-spread rewriting join outside SNIR subset`);
+      this.ctx.open.push(tree.spreadFirst === true
+        ? `${this.where}: struct-join-order-seat spread-first overwrite join outside SNIR subset`
+        : `${this.where}: struct-join-both-spread rewriting join outside SNIR subset`);
       this.emit(["VOID"], 1);
       return;
     }
@@ -1428,7 +1432,9 @@ function scanImpure(tree: Tree | BlockBody, top: boolean): string | undefined {
       // The rewriting join writes a binding back: a
       // boundary act pre-evaluation must not fold away.
       if (tree.mutate === true) {
-        return "struct-join-both-spread rewriting join (write-back boundary)";
+        return tree.spreadFirst === true
+          ? "struct-join-order-seat spread-first overwrite join (write-back boundary)"
+          : "struct-join-both-spread rewriting join (write-back boundary)";
       }
       for (const f of tree.fields) {
         const hit = scanImpure(f.value, false);

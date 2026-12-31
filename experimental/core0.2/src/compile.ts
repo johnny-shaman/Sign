@@ -4243,7 +4243,7 @@ function checkExprWalk(tree: Tree, env: CheckEnv): Check {
     case "product":
       return checkRow(tree.items, env, false);
     case "struct": {
-      if (tree.spread !== undefined) return { reason: "struct-join-both-spread struct join (a later piece)" };
+      if (tree.spread !== undefined) return { reason: tree.spreadFirst === true ? "struct-join-order-seat spread-first overwrite join (a later piece)" : "struct-join-both-spread struct join (a later piece)" };
       // A structure: its fields, in written order, each
       // with the kind its value compiles to. A field
       // is a seat (struct-field-void-seat, #313 Q1):
