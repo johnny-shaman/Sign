@@ -3966,10 +3966,13 @@ test("direct: snir-rowfinish-length-seat declines stay named", () => {
        ["ROWSTEP", 5], ["ROWFINISH", 1],
        ["PRESENT"], ...maybePrint],
       "rowstep-element-seat", "1\n"],
+    // A vessel slice now stands as the Maybe cons
+    // claim (list-string-entry), so no slice decline
+    // stands; the only open is the uncalled f.
     ["slice-vessel",
       [maybeLit(10), maybeLit(20), ["LIST", 2], maybeLit(0),
        maybeLit(0), ["SLICE"], ["PRESENT"], ...maybePrint],
-      "slice-length-seat", "1\n"],
+      "def f entry-inference-no-site", "1\n"],
     // A lower-bound-1 rest at position 0: single
     // element or vessel stands as the cons claim
     // (cons-claim), so no rest decline stands; the
@@ -4643,6 +4646,235 @@ test("direct: struct-key-param declines stay named", () => {
   assert.ok(!claimPin.open.some((o) =>
     o.includes("name-seat-claim-pin")),
     claimPin.open.join("; "));
+});
+
+// list-string-entry: a string and a written-out char
+// sequence are one char sequence at the words that
+// walk it, so their entry join stands as the CharSeq
+// seat with its length bound, and slice / rest / head
+// state the element and length seats at the entrance
+// instead of opening to Cell. Kind-deciding words
+// (EMIT, order, whole-receive rest collapse, MAT of a
+// plain CharSeq) decline by name; a heterogeneous
+// product's GETONE states no first-factor seat (the
+// position is runtime), and a Char fold's result seat
+// is Cell, since the fold kind alternates by length.
+test("direct: list-string-entry fires, values agree", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "sign-liststr-"));
+  const qemu = ["qemu-aarch64", "qemu-aarch64-static"]
+    .find((c) => have(c));
+  const cases: [string, string, string[], string][] = [
+    ["charseq-entry",
+      "hd: s? s ' 0\n" +
+      "main: (hd `abc`) + (hd [0u61 0u62])\n",
+      ["hd: GET CharSeq@>=2 -> MaybeChar",
+       "hd: JOIN mouth0 [str beside vessel] -> CharSeq@>=2"],
+      "194\n"],
+    ["charseq-pattern",
+      "f: [a b ~cs]? a + b + (cs ' 0)\n" +
+      "main: (f `abcd`) + (f [0u61 0u62 0u63])\n",
+      ["f: PGET CharSeq@>=3 ' 0 -> Char",
+       "f: PGET CharSeq@>=3 ' 1 -> Char",
+       "f: REST CharSeq@>=3 -> CharSeq@>=1",
+       "f: GET CharSeq@>=1 -> MaybeChar",
+       "f: JOIN mouth0 [str beside vessel] -> CharSeq@>=3"],
+      "588\n"],
+    ["charseq-tail",
+      "f: s? (s ' 1~) ' 0\n" +
+      "main: (f `abc`) + (f [0u61 0u62 0u63])\n",
+      ["f: SLICE CharSeq@=3 -> Maybe<[Char ~CharSeq@>=1]>",
+       "f: JOIN mouth0 [str beside vessel] -> CharSeq@=3"],
+      "196\n"],
+    ["charseq-boundary",
+      "f: s? ||s||\nmain: (f `abc`) + (f [0u61 0u62])\n",
+      ["f: JOIN mouth0 [str beside vessel] -> CharSeq@>=2"],
+      "5\n"],
+    ["slice-entry",
+      "sum: xs? [+] xs\n" +
+      "main: sum ([10 20 30 40] ' [1 ~ 3])\n",
+      ["main: SLICE [Int ~Int]@=4 -> " +
+       "Maybe<[Int ~[Int ~Int]@>=1]>"],
+      "90\n"],
+    ["slice-head",
+      "main: ([10 20 30] ' [1 ~ 2]) ' 0\n",
+      ["main: SLICE [Int ~Int]@=3 -> " +
+       "Maybe<[Int ~[Int ~Int]@>=1]>"],
+      "20\n"],
+    ["mat-str",
+      "main: ((`abc`)~) ' 0\n",
+      ["main: MAT Str@=3 -> Maybe<[Char ~[Char ~Char]@>=1]>"],
+      "a\n"],
+    ["str-walk",
+      "len: s?\n\t(s ' 0): 1 + (len (s ' 1~))\n\t0\n" +
+      "main: len `abc`\n",
+      ["len: SLICE [Char ~CharSeq@>=1] -> " +
+       "Maybe<[Char ~[Char ~Char]@>=1]>"],
+      "3\n"],
+    // A Maybe cons slice result bound before the
+    // last mouth states its Maybe seat in the bound
+    // row instead of declining the entry to Cell.
+    ["maybe-bind",
+      "lenGo: [~s] i?\n" +
+      "\t(s ' 2): lenGo (s ' 2~) (i + 2)\n\ti\n" +
+      "len: s? lenGo s 0\nmain: len `abcde`\n",
+      ["lenGo: SLICE Maybe<[Char ~CharSeq@>=1]> -> " +
+       "Maybe<[Char ~[Char ~Char]@>=1]>",
+       "lenGo: APPLY lenGo maybe-bind " +
+       "[Maybe<[Char ~[Char ~Char]@>=1]>] (1/2)"],
+      "4\n"],
+    ["walk-plain",
+      "sum: xs?\n" +
+      "\t(xs ' 0): (xs ' 0) + (sum (xs ' 1~))\n\t0\n" +
+      "main: sum [1 2 3]\n",
+      ["sum: SLICE [Int ~[Int ~Int]@>=1] -> " +
+       "Maybe<[Int ~[Int ~Int]@>=1]>"],
+      "6\n"],
+  ];
+  for (const [tag, src, claim, want] of cases) {
+    const { prog, open: emitOpen } = emitSnir(
+      src, new Set(), { preevaluate: false });
+    assert.deepEqual(emitOpen, [], tag);
+    const x = emitX64(prog, new Map());
+    const a = emitAarch64(prog, new Map());
+    const rv = emitRiscv64(prog, new Map());
+    const ll = emitLlvm(prog, new Map());
+    assert.deepEqual(x.listStringEntry, claim, tag);
+    assert.deepEqual(a.listStringEntry, claim, tag);
+    assert.deepEqual(rv.listStringEntry, claim, tag);
+    assert.deepEqual(ll.listStringEntry, claim, tag);
+    assert.ok(!x.open.some((o) =>
+      o.includes("entry-inference-cell-join")), tag);
+    if (tag === "charseq-entry") {
+      assert.ok(x.inferredEntry.some((o) =>
+        o.includes("hd: [CharSeq@>=2] -> [MaybeChar]")),
+        x.inferredEntry.join("; "));
+    }
+    if (tag === "str-walk") {
+      assert.ok(x.inferredEntry.some((o) =>
+        o.includes("len: [[Char ~CharSeq@>=1]]")),
+        x.inferredEntry.join("; "));
+    }
+    if (tag === "slice-entry") {
+      assert.ok(x.inferredEntry.some((o) =>
+        o.includes("sum: [[Int ~[Int ~Int]@>=1]] -> [Int]")),
+        x.inferredEntry.join("; "));
+    }
+    const xPath = join(dir, tag);
+    writeFileSync(xPath, assembleElfX64(x.text));
+    chmodSync(xPath, 0o755);
+    const runX = spawnSync(xPath, [], { encoding: "utf8" });
+    assert.equal(runX.status, 0, `${tag} x64 exit`);
+    assert.equal(runX.stdout, want, `${tag} x64`);
+    const aPath = join(dir, tag + "-a64");
+    writeFileSync(aPath, assembleElfAarch64(a.text));
+    chmodSync(aPath, 0o755);
+    assembleElfRiscv64(rv.text);
+    if (qemu) {
+      const runA = spawnSync(qemu, [aPath],
+        { encoding: "utf8" });
+      assert.equal(runA.status, 0, `${tag} a64 exit`);
+      assert.equal(runA.stdout, want, `${tag} a64`);
+    }
+    if (have("clang")) {
+      const llPath = join(dir, tag + ".ll");
+      const lPath = join(dir, tag + "-llvm");
+      writeFileSync(llPath, ll.text);
+      const cc = spawnSync("clang",
+        ["-O2", llPath, "-o", lPath, "-lm"],
+        { encoding: "utf8" });
+      assert.equal(cc.status, 0, `${tag} clang: ${cc.stderr}`);
+      const runL = spawnSync(lPath, [], { encoding: "utf8" });
+      assert.equal(runL.stdout, want, `${tag} llvm`);
+    }
+  }
+  if (!qemu) t.skip("qemu-aarch64 not available; assembled only");
+});
+
+test("direct: list-string-entry declines stay named", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sign-liststr-dec-"));
+  const runMain = (tag: string, prog: ForthProgram,
+      pins: Map<string, Pin>, named: string,
+      want: string): void => {
+    const x = emitX64(prog, pins);
+    assert.ok(x.open.some((o) => o.includes(named)),
+      `${tag}: ${x.open.join("; ")}`);
+    const path = join(dir, tag);
+    writeFileSync(path, assembleElfX64(x.text));
+    chmodSync(path, 0o755);
+    const run = spawnSync(path, [], { encoding: "utf8" });
+    assert.equal(run.status, 0, `${tag} exit`);
+    assert.equal(run.stdout, want, tag);
+  };
+  const srcCases: [string, string, string, string][] = [
+    ["slice-range",
+      "main: ((1 ~ 5) ' [1 ~ 2]) ' 0\n",
+      "list-string-entry-slice-range", "2\n"],
+    ["mat-range",
+      "main: ((1 ~ 5)~) ' 0\n",
+      "list-string-entry-mat-range", "1\n"],
+    // A Char fold's kind alternates by length (Char,
+    // Int sum, shifted Char or !_), so no MaybeChar
+    // result seat stands; the helper answers.
+    ["char-fold",
+      "main: ([+] `ab`) + 1\n",
+      "typed-foldop-char-str", "196\n"],
+  ];
+  for (const [tag, src, named, want] of srcCases) {
+    const { prog } = emitSnir(src, new Set(),
+      { preevaluate: false });
+    runMain(tag, prog, new Map(), named, want);
+  }
+  const print: [string, ...unknown[]][] = [
+    ["EMIT"], ["DROP"], ["LIT", 0], ["HALT"]];
+  const str2: [string, ...unknown[]][] = [
+    ["CLIT", 97], ["CLIT", 98], ["STRMAKE", 2]];
+  const handDef = (tag: string,
+      fwords: [string, ...unknown[]][], out: Pin["out"][number],
+      named: string, want: string): void => {
+    runMain(tag, {
+      defs: new Map([["f", fwords as ForthProgram["words"]]]),
+      words: [...str2, ["CALL", "f"], ...print] as
+        ForthProgram["words"],
+    }, new Map<string, Pin>(
+      [["f", { in: ["CharSeq"], out: [out] }]]), named, want);
+  };
+  // Whole-receive rest of a plain CharSeq collapses
+  // by kind (Str stands, a one-char vessel answers
+  // the Char), so no one seat stands.
+  handDef("rest-collapse",
+    [["REST", 0], ["HEAD"], ["RET"]], "Cell",
+    "list-string-entry-rest-collapse", "a\n");
+  handDef("order",
+    [...str2, ["LT"], ["RET"]], "MaybeInt",
+    "list-string-entry-order", "0\n");
+  handDef("emit",
+    [["EMIT"], ["LIT", 0], ["RET"]], "Int",
+    "list-string-entry-emit", "ab\n0\n");
+  handDef("mat-charseq",
+    [["MAT"], ["HEAD"], ["RET"]], "Cell",
+    "list-string-entry-mat-charseq", "a\n");
+  // A heterogeneous product's GETONE: the position is
+  // runtime, so the first factor's seat does not
+  // stand for the wrapped element; the decline keeps
+  // the value (the Str element) on the Cell path.
+  runMain("getone-hetero", {
+    defs: new Map(),
+    words: [
+      ["LIT", 10], ...str2, ["LIST", 2], ["LIT", 1],
+      ["GETONE"], ["HEAD"], ...print,
+    ] as ForthProgram["words"],
+  }, new Map(), "list-string-entry-getone-seat", "ab\n");
+  // == over a CharSeq beside a Str is deepEqual's one
+  // kind exception: the result seat closes Int.
+  const deq = emitX64({
+    defs: new Map([["f",
+      [...str2, ["DEQ"], ["RET"]] as ForthProgram["words"]]]),
+    words: [...str2, ["CALL", "f"], ...print] as
+      ForthProgram["words"],
+  }, new Map<string, Pin>(
+    [["f", { in: ["CharSeq"], out: ["Int"] }]]));
+  assert.deepEqual(deq.listStringEntry,
+    ["f: DEQ CharSeq == Str@=2"]);
 });
 
 // Driver real entrance: constructor name as tag key

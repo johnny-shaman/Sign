@@ -124,6 +124,26 @@ export type LengthSeat = `${VesselBase}@=${number}` |
   `Maybe<${VesselBase}@>=${number}>`;
 export type SeatX = Seat | "[[Int]]" | "Void" | "Bottom" |
   LengthSeat |
+  // Char sequence claim (list-string-entry, opt-six
+  // #6): a Str and a written-out char vessel are one
+  // char sequence to every traversing word -- head,
+  // tail, rest, slice, positional get, empty,
+  // boundary and == read both kinds alike (== holds
+  // a string against a char sequence, deepEqual's
+  // one kind exception) -- so their join stands as
+  // `CharSeq` with its length bound, instead of
+  // widening a traversing entry to Cell where the
+  // head re-searches as an open cell. What the kind
+  // still decides declines by name: EMIT prints a
+  // Str and not a vessel, order reads Str beside
+  // Str only, a whole-receive rest collapses a
+  // one-char vessel and not a one-char string, and
+  // MAT materialises a Str to chars where a vessel
+  // stands itself.
+  "CharSeq" | `CharSeq@=${number}` |
+  `CharSeq@>=${number}` | `Maybe<CharSeq>` |
+  `Maybe<CharSeq@=${number}>` |
+  `Maybe<CharSeq@>=${number}>` |
   "MaybeInt" | "MaybeFloat" | "MaybeChar" | "MaybeStr" |
   "MaybeStruct" | "MaybeRange" |
   // Maybe vessel seats carry their element seat
@@ -704,9 +724,10 @@ export interface EmitResult {
    *  three routes; the selfhost codegen.sn parity is
    *  cons-claim-selfhost-parity, named open. Declines
    *  stay named in open: a dynamic GET whose element
-   *  join has no one seat (get-cons-claim), a slice
-   *  over a cons claim (slice-cons-claim), a row
-   *  accumulator at a cons seat (rowstep-cons-acc). */
+   *  join has no one seat (get-cons-claim), a row
+   *  accumulator at a cons seat (rowstep-cons-acc).
+   *  A slice over a cons claim stands as the Maybe
+   *  cons claim under list-string-entry. */
   consClaim: string[];
   /** escape-claim firing record: sites where a seat
    *  claim was preserved at the place a definition's
@@ -1213,6 +1234,58 @@ export interface EmitResult {
    *  (struct-key-param-selfhost-parity). No new SNIR
    *  word stands. */
   structKeyParam: string[];
+  /** list-string-entry firing record (opt-six #6,
+   *  2026-12-31): sites where a list/string
+   *  traversing entry or result closed in the seat
+   *  instead of opening to Cell -- a Str beside a
+   *  char vessel joining as the CharSeq claim with
+   *  its length bound (`where: JOIN mouth0 [str
+   *  beside vessel] -> CharSeq@>=2`, recorded at
+   *  the settled entry join that states it), the
+   *  traversing spends of that claim (HEAD/TAIL/
+   *  GET/PGET/REST/SPREAD/GETONE/EMPTY/DEQ answering
+   *  the Char element seat, the shorter CharSeq, or
+   *  the agreement Int), a SLICE collapse standing
+   *  as the Maybe cons claim its length readings
+   *  state (`where: SLICE [Int ~Int]@=4 ->
+   *  Maybe<[Int ~[Int ~Int]@>=1]>`: empty !_, a
+   *  single scalar element alone, a longer vessel;
+   *  a vessel element keeps its段 as the Maybe
+   *  sequence claim at lower bound 1), MAT of a Str
+   *  as the Maybe cons of its chars, and a GETONE
+   *  one-position vessel at the element join of a
+   *  product/cons claim (the position is a runtime
+   *  seat, so the first factor alone never states
+   *  it). The seat annotation is common to all four
+   *  routes; the helpers stand cell-carried where
+   *  they stood, the seat is what closes, and a
+   *  recursive traversing candidate (a slice result
+   *  fed back to the mouth) joins the entry as the
+   *  cons/CharSeq claim instead of polluting it to
+   *  Cell, and a Maybe cons/CharSeq bound before
+   *  the last mouth states its Maybe seat in the
+   *  bound row (`where: APPLY name maybe-bind
+   *  [Maybe<...>] (1/2)`) instead of declining the
+   *  entry under partial-apply-maybe-bind.
+   *  Declines stay named in open: a slice
+   *  whose element join has no one seat
+   *  (list-string-entry-slice-seat), a slice/MAT/
+   *  spread/getone over a Range whose element kind
+   *  no seat states (list-string-entry-slice-range
+   *  / -mat-range / -spread-range / -getone-range),
+   *  MAT of a plain CharSeq (the empty vessel
+   *  stands where the empty string answers !_:
+   *  list-string-entry-mat-charseq), a whole-receive
+   *  rest over a plain CharSeq
+   *  (list-string-entry-rest-collapse), EMIT and
+   *  order over a CharSeq, where the kind decides
+   *  (list-string-entry-emit / -order), a char fold
+   *  whose result kind alternates with length
+   *  (typed-foldop-char-str, Cell result seat), and
+   *  the selfhost codegen.sn parity
+   *  (list-string-entry-selfhost-parity). No new
+   *  SNIR word stands. */
+  listStringEntry: string[];
 }
 
 /** Target lowering rows for the canonical SNIR word set
@@ -1739,6 +1812,45 @@ const vesselSeat = (
     : min >= 1 ? `${base}@>=${min}` : base;
   return (maybe ? `Maybe<${body}>` : body) as SeatX;
 };
+// Char sequence claim (list-string-entry): the join
+// of a Str seat and a char-vessel seat, length bound
+// carried the vessel way. parseCharSeq reads the
+// claim itself; charSeqOf reads every seat whose
+// value is a char sequence of a stated length --
+// the claim, a Str vessel, a [Char ~Char] vessel,
+// or a product of Char factors -- with its kind, so
+// the join can tell a same-kind vessel join (which
+// keeps its vessel seat) from the cross-kind join
+// the claim states.
+interface CharSeqSeat {
+  maybe: boolean;
+  min: number;
+  exact?: number;
+}
+const parseCharSeq = (s: SeatX): CharSeqSeat | undefined => {
+  let body: string = s;
+  let maybe = false;
+  if (body.startsWith("Maybe<") && body.endsWith(">")) {
+    maybe = true;
+    body = body.slice(6, -1);
+  }
+  if (body === "CharSeq") return { maybe, min: 0 };
+  if (body.startsWith("CharSeq@=")) {
+    const n = Number(body.slice(9));
+    return { maybe, min: n, exact: n };
+  }
+  if (body.startsWith("CharSeq@>=")) {
+    return { maybe, min: Number(body.slice(10)) };
+  }
+  return undefined;
+};
+const charSeqSeat = (
+  min: number, exact?: number, maybe = false,
+): SeatX => {
+  const body = exact !== undefined ? `CharSeq@=${exact}`
+    : min >= 1 ? `CharSeq@>=${min}` : "CharSeq";
+  return (maybe ? `Maybe<${body}>` : body) as SeatX;
+};
 // Product / nested-vessel claims (product-claim-
 // vocab): a product claim `[A B ...]` states exact
 // arity and a present seat per factor; a sequence
@@ -1807,7 +1919,8 @@ const claimablePresentRaw = (s: SeatX): boolean => {
   // escape (see noteEscapeSeat); the claim itself
   // states the name and bound row uniquely.
   if (identityName(s) !== undefined) return true;
-  if (parseVessel(s) || parseStructClaim(s)) return true;
+  if (parseVessel(s) || parseStructClaim(s) ||
+      parseCharSeq(s)) return true;
   const p = parseProductClaim(s);
   if (p) return !p.maybe;
   const q = parseSeqClaim(s);
@@ -1926,6 +2039,7 @@ interface ConsClaim {
 const tailClaimable = (s: SeatX): boolean =>
   claimablePresent(s) &&
   (parseVessel(s) !== undefined ||
+   parseCharSeq(s) !== undefined ||
    parseSeqClaim(s) !== undefined ||
    parseProductClaim(s) !== undefined ||
    parseConsClaim(s) !== undefined);
@@ -1971,6 +2085,7 @@ const consSeat = (
 // factors disagree in kind -- the dynamic-position
 // decline names it at the consumption site.
 const tailElemSeat = (tail: SeatX): SeatX => {
+  if (parseCharSeq(tail)) return "Char";
   const vc = vesselClaimOf(tail);
   if (vc) return vc.elem;
   const p = parseProductClaim(tail);
@@ -2033,6 +2148,16 @@ const consOf = (
       tail: vesselSeat(v.base, v.min - 1, exact),
     };
   }
+  const cs = parseCharSeq(s);
+  if (cs) {
+    if (cs.min < 1) return undefined;
+    const exact = cs.exact !== undefined
+      ? cs.exact - 1 : undefined;
+    return {
+      maybe: cs.maybe, head: "Char",
+      tail: charSeqSeat(cs.min - 1, exact),
+    };
+  }
   if (isMaybe(s)) {
     const inner = consOf(presentPartSeat(s));
     return inner ? { ...inner, maybe: true } : undefined;
@@ -2059,6 +2184,7 @@ const widenCons = (
 ): SeatX | undefined => {
   const vesselish = (s: SeatX): boolean =>
     parseVessel(s) !== undefined ||
+    parseCharSeq(s) !== undefined ||
     parseSeqClaim(s) !== undefined ||
     parseProductClaim(s) !== undefined ||
     parseConsClaim(s) !== undefined ||
@@ -2110,6 +2236,43 @@ const ELEM_OF_CLAIM: Record<VesselBase, SeatX> = {
   "[Char ~Char]": "Char", "[[Int]]": "[Int ~Int]",
   Str: "Char",
 };
+// The char-sequence reading of a seat
+// (list-string-entry): the CharSeq claim, a Str
+// vessel, a [Char ~Char] vessel, or a product of
+// Char factors, each with its length and kind. The
+// kind is what the join spends: same-kind sides
+// keep their vessel/product seat, cross-kind sides
+// (or a claim side) stand as CharSeq.
+interface CharSeqOf extends CharSeqSeat {
+  kind: "claim" | "str" | "vessel" | "product";
+}
+const charSeqOf = (s: SeatX): CharSeqOf | undefined => {
+  const cs = parseCharSeq(s);
+  if (cs) return { ...cs, kind: "claim" };
+  const v = parseVessel(s);
+  if (v && v.base === "Str") {
+    return {
+      maybe: v.maybe, min: v.min,
+      ...(v.exact !== undefined ? { exact: v.exact } : {}),
+      kind: "str",
+    };
+  }
+  if (v && v.base === "[Char ~Char]") {
+    return {
+      maybe: v.maybe, min: v.min,
+      ...(v.exact !== undefined ? { exact: v.exact } : {}),
+      kind: "vessel",
+    };
+  }
+  const p = parseProductClaim(s);
+  if (p && p.factors.every((f) => f === "Char")) {
+    return {
+      maybe: p.maybe, min: p.factors.length,
+      exact: p.factors.length, kind: "product",
+    };
+  }
+  return undefined;
+};
 const isClaimSeat = (s: SeatX): boolean =>
   parseProductClaim(s) !== undefined ||
   parseSeqClaim(s) !== undefined ||
@@ -2140,6 +2303,7 @@ const baseSeat = (s: SeatX): SeatX => {
   if (parseStructClaim(s)) return "Struct";
   const v = parseVessel(s);
   if (v) return v.base;
+  if (parseCharSeq(s)) return "CharSeq";
   const p = parseProductClaim(s);
   if (p) return productSeat(p.factors);
   const q = parseSeqClaim(s);
@@ -2157,6 +2321,8 @@ const presentPartSeat = (s: SeatX): SeatX => {
     claim.fields, false, claim.exact, claim.ordered);
   const v = parseVessel(s);
   if (v) return vesselSeat(v.base, v.min, v.exact);
+  const cs = parseCharSeq(s);
+  if (cs) return charSeqSeat(cs.min, cs.exact);
   const p = parseProductClaim(s);
   if (p) return productSeat(p.factors);
   const q = parseSeqClaim(s);
@@ -2173,6 +2339,8 @@ const maybeSeat = (s: SeatX): SeatX => {
     claim.fields, true, claim.exact, claim.ordered);
   const v = parseVessel(s);
   if (v) return vesselSeat(v.base, v.min, v.exact, true);
+  const cs = parseCharSeq(s);
+  if (cs) return charSeqSeat(cs.min, cs.exact, true);
   const p = parseProductClaim(s);
   if (p) return productSeat(p.factors, true);
   const q = parseSeqClaim(s);
@@ -2403,6 +2571,38 @@ const widenSeatRaw = (a: SeatX, b: SeatX): SeatX => {
     // cons claim head beside head (cons-claim).
     return widenCons(a, b) ?? "Cell";
   }
+  // Char sequence join (list-string-entry): a Str
+  // beside a char vessel or a Char product, or a
+  // CharSeq claim beside any char-sequence seat,
+  // stands as CharSeq at the smaller length bound
+  // -- the traversing entry keeps its Char element
+  // seat and length instead of widening to Cell.
+  // Same-kind vessel/product joins keep their
+  // established seats below. A plain CharSeq beside
+  // a Char cons claim (a slice result fed back to
+  // the mouth) stands as the Maybe cons claim: the
+  // empty sequence is the absent side, a nonempty
+  // one the vessel reading, the cons side itself.
+  {
+    const csa = charSeqOf(a);
+    const csb = charSeqOf(b);
+    if (csa && csb &&
+        (csa.kind === "claim" || csb.kind === "claim" ||
+         csa.kind === "str" || csb.kind === "str") &&
+        !(csa.kind === "str" && csb.kind === "str")) {
+      const exact = csa.exact !== undefined &&
+          csa.exact === csb.exact ? csa.exact : undefined;
+      return charSeqSeat(Math.min(csa.min, csb.min),
+        exact, csa.maybe || csb.maybe);
+    }
+    const csSide = csa?.kind === "claim" ? csa
+      : csb?.kind === "claim" ? csb : undefined;
+    const consSide = parseConsClaim(a) ?? parseConsClaim(b);
+    if (csSide && consSide && csSide.min < 1 &&
+        consElemSeat(consSide) === "Char") {
+      return maybeSeat(consSeat("Char", "CharSeq"));
+    }
+  }
   // Cons claim join (cons-claim): a cons side joins
   // head beside head and tail beside tail through
   // the other side's cons reading -- a product
@@ -2564,6 +2764,18 @@ const widenAccumRaw = (oldSeat: SeatX, next: SeatX): SeatX => {
     }
     return joined;
   }
+  // The same length accumulation at a CharSeq entry
+  // (list-string-entry): a recursive tail/rest chain
+  // over a char sequence walks the bound down one
+  // step per pass and jumps to the bound it heads
+  // for, as a vessel chain does.
+  const cso = parseCharSeq(oldSeat);
+  const csj = parseCharSeq(joined);
+  if (cso && csj && cso.exact === undefined &&
+      csj.exact === undefined && csj.min < cso.min) {
+    return charSeqSeat(csj.min >= 1 ? 1 : 0,
+      undefined, csj.maybe);
+  }
   const qo = parseSeqClaim(oldSeat);
   const qj = parseSeqClaim(joined);
   if (qo && qj) {
@@ -2599,6 +2811,120 @@ const VESSEL = new Set<SeatX>([
 const ELEM_OF: Record<string, SeatX> = {
   "[Int ~Int]": "Int", "[Float ~Float]": "Float",
   "[Char ~Char]": "Char", "[[Int]]": "[Int ~Int]", Str: "Char",
+};
+
+
+// Slice / getone result seats (list-string-entry):
+// a slice collapses like a row -- empty is !_, a
+// single scalar element stands alone, a longer
+// vessel stands as the vessel, and a single vessel
+// element keeps its段 as the length-1 vessel -- so
+// the result is the Maybe cons claim of the element
+// seat beside the vessel one shorter than the
+// shortest standing vessel, or the Maybe sequence
+// claim at lower bound 1 where the element itself
+// is a vessel/claim. The bounds are runtime seats,
+// so no length past that stands. A Str slice is
+// the Char cons beside a Str tail; a CharSeq slice
+// the same beside a CharSeq tail. Where the element
+// join has no one seat (a heterogeneous product, a
+// mixed scalar/vessel factor row, a Range whose
+// element kind no seat states) the helper answers
+// undefined and the site declines by name.
+const sliceSeatOf = (s: SeatX): SeatX | undefined => {
+  const v = parseVessel(s);
+  if (v) {
+    if (v.exact === 0) return "Void";
+    if (v.base === "Str") {
+      return maybeSeat(consSeat("Char",
+        vesselSeat("Str", 1)));
+    }
+    const elem = ELEM_OF_CLAIM[v.base];
+    return NUMERIC.has(elem)
+      ? maybeSeat(consSeat(elem, vesselSeat(v.base, 1)))
+      : maybeSeat(seqClaimSeat(elem, 1));
+  }
+  const cs = parseCharSeq(s);
+  if (cs) {
+    if (cs.exact === 0) return "Void";
+    return maybeSeat(consSeat("Char", charSeqSeat(1)));
+  }
+  const q = parseSeqClaim(s);
+  if (q) {
+    if (q.exact === 0) return "Void";
+    return NUMERIC.has(q.elem)
+      ? maybeSeat(consSeat(q.elem,
+          seqClaimSeat(q.elem, 1)))
+      : maybeSeat(seqClaimSeat(q.elem, 1));
+  }
+  const prod = parseProductClaim(s);
+  if (prod) {
+    const elem = prod.factors.reduce<SeatX>(
+      (x, f) => widenSeat(x, f), "Bottom");
+    if (!claimablePresent(elem)) return undefined;
+    const scalar = prod.factors.every(
+      (f) => NUMERIC.has(f));
+    const vesselish = prod.factors.every(
+      (f) => !NUMERIC.has(f));
+    if (scalar) {
+      return maybeSeat(consSeat(elem,
+        seqClaimSeat(elem, 1)));
+    }
+    if (vesselish) return maybeSeat(seqClaimSeat(elem, 1));
+    return undefined;
+  }
+  const c = parseConsClaim(s);
+  if (c) {
+    const elem = consElemSeat(c);
+    if (!claimablePresent(elem)) return undefined;
+    return NUMERIC.has(elem)
+      ? maybeSeat(consSeat(elem, seqClaimSeat(elem, 1)))
+      : maybeSeat(seqClaimSeat(elem, 1));
+  }
+  if (s === "Void") return "Void";
+  if (baseSeat(s) === "Int") return "MaybeInt";
+  if (baseSeat(s) === "Char" || baseSeat(s) === "Float") {
+    // A plain slice of a non-Int scalar has no
+    // reading in the evaluator: the known !_.
+    return "Void";
+  }
+  return undefined;
+};
+// The one-position vessel seat (list-string-entry):
+// GETONE at a runtime position answers the length-1
+// vessel of the element seat that position lands
+// on, so a product/cons claim spends its element
+// join, never its first factor/head alone -- the
+// head-only reading claimed an Int seat over a
+// string element at position 1. A Str/CharSeq
+// answers the Char itself or !_.
+const getoneSeatOf = (s: SeatX): SeatX | undefined => {
+  const v = parseVessel(s);
+  if (v) {
+    return v.base === "Str" ? "MaybeChar"
+      : vesselSeat(v.base, 1, 1, true);
+  }
+  if (parseCharSeq(s)) return "MaybeChar";
+  const q = parseSeqClaim(s);
+  if (q) return productSeat([q.elem], true);
+  const prod = parseProductClaim(s);
+  if (prod) {
+    const elem = prod.factors.reduce<SeatX>(
+      (x, f) => widenSeat(x, f), "Bottom");
+    return claimablePresent(elem)
+      ? productSeat([elem], true) : undefined;
+  }
+  const c = parseConsClaim(s);
+  if (c) {
+    const elem = consElemSeat(c);
+    return claimablePresent(elem)
+      ? productSeat([elem], true) : undefined;
+  }
+  if (s === "Void") return "Void";
+  if (NUMERIC.has(baseSeat(s))) {
+    return maybeSeat(baseSeat(s));
+  }
+  return undefined;
 };
 
 // Seat wiring collected over one annotateProgram pass
@@ -2657,6 +2983,7 @@ interface SeatWiring {
   lengthSeat: string[];
   nameSeatClaim: string[];
   structKeyParam: string[];
+  listStringEntry: string[];
   seatClaimTransport: string[];
   productClaim: string[];
   consClaim: string[];
@@ -2688,6 +3015,7 @@ const freshWiring = (): SeatWiring => ({
   typedDivmodNegXorval: [], distributiveFactor: [],
   overflowWidthSeat: [], gpgpuKernelSeat: [], timerSeat: [],
   lengthSeat: [], nameSeatClaim: [], structKeyParam: [],
+  listStringEntry: [],
   seatClaimTransport: [],
   productClaim: [], consClaim: [], escapeClaim: [],
   presentNarrowing: [], cellKindNarrowing: [],
@@ -2938,6 +3266,13 @@ function annotate(
     const joined = widenSeat(a, b);
     if (joined !== a) noteEscapeSeat(a, joined);
     if (joined !== b) noteEscapeSeat(b, joined);
+    if (parseCharSeq(joined) && !parseCharSeq(a) &&
+        !parseCharSeq(b)) {
+      // The cross-kind char sequence join stands at
+      // this branch merge (list-string-entry).
+      wiring.listStringEntry.push(
+        `${where}: JOIN ${a} beside ${b} -> ${joined}`);
+    }
     const ca = parseStructClaim(a);
     const cb = parseStructClaim(b);
     if (ca && cb && nameCtx) {
@@ -3498,6 +3833,19 @@ function annotate(
           : !v.maybe && v.min >= 1 ? ELEM_OF[b] as SeatX
           : maybeSeat(ELEM_OF[b] as SeatX));
         mode = "typed";
+      } else if (parseCharSeq(s)) {
+        // The char sequence heads to its Char element
+        // seat (list-string-entry): present where the
+        // length bound carries it, the known !_ at
+        // exact 0, the MaybeChar tag check otherwise
+        // -- both kinds head alike.
+        const cs = parseCharSeq(s) as CharSeqSeat;
+        const seat = cs.exact === 0 && !cs.maybe ? "Void"
+          : !cs.maybe && cs.min >= 1 ? "Char" : "MaybeChar";
+        wiring.listStringEntry.push(
+          `${where}: HEAD ${s} -> ${seat}`);
+        stack.push(seat);
+        mode = "typed";
       } else if (parseProductClaim(s) || parseSeqClaim(s)) {
         // The claim spends at the head
         // (product-claim-vocab): a product heads to
@@ -3573,6 +3921,27 @@ function annotate(
             Math.max(v.min - 1, 0), exact, v.maybe));
         }
         mode = "typed";
+      } else if (parseCharSeq(s)) {
+        // The char sequence tails one shorter
+        // (list-string-entry): present where a char
+        // is known to stand (a Str tail then stands,
+        // a vessel tail always stands), the Maybe
+        // claim at plain length (the empty string
+        // tails to !_, the empty vessel to itself),
+        // exact 0 to the Maybe empty claim.
+        const cs = parseCharSeq(s) as CharSeqSeat;
+        const exact = cs.exact !== undefined
+          ? Math.max(cs.exact - 1, 0) : undefined;
+        const seat = cs.exact === 0 && !cs.maybe
+          ? charSeqSeat(0, 0, true)
+          : !cs.maybe && cs.min === 0
+            ? charSeqSeat(0, undefined, true)
+            : charSeqSeat(Math.max(cs.min - 1, 0),
+                exact, cs.maybe);
+        wiring.listStringEntry.push(
+          `${where}: TAIL ${s} -> ${seat}`);
+        stack.push(seat);
+        mode = "typed";
       } else if (parseProductClaim(s) || parseSeqClaim(s)) {
         // The claim tails by factor position
         // (product-claim-vocab): a product tails to
@@ -3639,7 +4008,10 @@ function annotate(
       else { open.push(`${where}: TAIL of ${s}`); stack.push("Cell"); mode = "cell"; }
     } else if (op === "EMPTY") {
       const s = pop();
-      if (VESSEL.has(baseSeat(s)) || isClaimSeat(s)) {
+      if (parseCharSeq(s)) {
+        wiring.listStringEntry.push(`${where}: EMPTY ${s}`);
+        mode = "typed";
+      } else if (VESSEL.has(baseSeat(s)) || isClaimSeat(s)) {
         if (parseConsClaim(s)) {
           wiring.consClaim.push(`${where}: EMPTY ${s}`);
         } else if (isClaimSeat(s)) {
@@ -3799,6 +4171,20 @@ function annotate(
         stack.push(maybe ? "MaybeInt" : "Int");
         mode = "cell"; kind = "int";
       } else if (op === "DEQ" &&
+          (parseCharSeq(a) || parseCharSeq(b)) &&
+          (charSeqOf(a) !== undefined &&
+           charSeqOf(b) !== undefined)) {
+        // == over char sequences (list-string-entry):
+        // a string against a written-out char
+        // sequence is deepEqual's one kind exception,
+        // so the agreement kernel's result seat
+        // closes Int (MaybeInt beside a maybe side)
+        // where both sides state a char sequence.
+        wiring.listStringEntry.push(
+          `${where}: DEQ ${a} == ${b}`);
+        stack.push(maybe ? "MaybeInt" : "Int");
+        mode = "cell"; kind = "int";
+      } else if (op === "DEQ" &&
           (isClaimSeat(a) || isClaimSeat(b))) {
         // == is the structural-agreement kernel
         // (product-claim-vocab): where a side carries
@@ -3822,6 +4208,19 @@ function annotate(
             `${where}: DEQ ${a} == ${b}`);
         }
         stack.push(maybe ? "MaybeInt" : "Int");
+        mode = "cell"; kind = "int";
+      } else if (compare &&
+          (parseCharSeq(a) || parseCharSeq(b)) &&
+          (op === "LT" || op === "LE")) {
+        // Order reads a Str beside a Str only; a
+        // CharSeq side may stand as the vessel, where
+        // order answers !_ -- the MaybeInt seat
+        // carries both, declined by name
+        // (list-string-entry), never the known !_.
+        open.push(
+          `${where}: ${op} list-string-entry-order ` +
+          `(${a}, ${b}), Cell helper stands`);
+        stack.push("MaybeInt");
         mode = "cell"; kind = "int";
       } else if (compare) {
         const orderable =
@@ -4007,6 +4406,17 @@ function annotate(
         stack.push(v && v.exact === 0 && !v.maybe ? "Void"
           : maybeSeat(ELEM_OF[b] as SeatX));
         mode = "typed";
+      } else if (parseCharSeq(s)) {
+        // A dynamic position over a char sequence
+        // (list-string-entry): the MaybeChar element
+        // seat, the known !_ at exact length 0.
+        const cs = parseCharSeq(s) as CharSeqSeat;
+        const seat = cs.exact === 0 && !cs.maybe
+          ? "Void" : "MaybeChar";
+        wiring.listStringEntry.push(
+          `${where}: GET ${s} -> ${seat}`);
+        stack.push(seat);
+        mode = "typed";
       } else if (parseProductClaim(s) || parseSeqClaim(s)) {
         // A dynamic position over a claim
         // (product-claim-vocab): a sequence claim
@@ -4115,6 +4525,21 @@ function annotate(
           : v && !v.maybe && v.exact !== undefined &&
               index >= v.exact ? "Void"
           : maybeSeat(ELEM_OF[b] as SeatX));
+        mode = "typed";
+      } else if (parseCharSeq(s)) {
+        // Pattern projection over a char sequence
+        // (list-string-entry): the static index
+        // inside the length bound projects the Char
+        // present, past an exact length the known
+        // !_, otherwise MaybeChar.
+        const cs = parseCharSeq(s) as CharSeqSeat;
+        const index = (arg as number) >> 20;
+        const seat = !cs.maybe && index < cs.min ? "Char"
+          : !cs.maybe && cs.exact !== undefined &&
+              index >= cs.exact ? "Void" : "MaybeChar";
+        wiring.listStringEntry.push(
+          `${where}: PGET ${s} ' ${index} -> ${seat}`);
+        stack.push(seat);
         mode = "typed";
       } else if (parseProductClaim(s) || parseSeqClaim(s)) {
         // Pattern projection spends the claim
@@ -4244,121 +4669,147 @@ function annotate(
         stack.push(op === "GETONE" ? "Cell" : "MaybePlace");
       }
       else if (b === "Struct") {
+        // A slice/spread/getone over a structure
+        // answers the structure of the standing pairs
+        // or !_ where none stand (list-string-entry
+        // seat correction: the plain Struct seat
+        // claimed present where the empty slice is
+        // !_); a key claim does not ride it, the
+        // standing keys are the runtime bounds' to
+        // state.
         if (parseStructClaim(s)) {
           open.push(
             `${where}: ${op} struct-key-param-slice-seat ` +
             `(${s}), the key claim does not ride a ` +
             `slice/spread, plain Struct seat stands`);
         }
-        stack.push(isMaybe(s) ? "MaybeStruct" : "Struct");
-      } else if (op === "SPREAD" && v) {
+        stack.push("MaybeStruct");
+      } else if (op === "SLICE") {
+        // The slice collapse stands in the seat
+        // (list-string-entry): Maybe cons of the
+        // element seat, or the Maybe sequence claim
+        // where the element keeps its段. A Range
+        // slice's element kind (Int or Char terms)
+        // no seat states, and a heterogeneous
+        // element join has no one seat: both decline
+        // by name, the Cell result standing.
+        const seat = sliceSeatOf(s);
+        if (seat !== undefined) {
+          wiring.listStringEntry.push(
+            `${where}: SLICE ${s} -> ${seat}`);
+          stack.push(seat);
+        } else {
+          open.push(
+            `${where}: SLICE ${b === "Range"
+              ? "list-string-entry-slice-range"
+              : "list-string-entry-slice-seat"} (${s}), ` +
+            `Cell result stands`);
+          stack.push("Cell");
+        }
+      } else if (op === "GETONE") {
+        // The one-position vessel at the element join
+        // (list-string-entry), never the first factor
+        // alone.
+        const seat = getoneSeatOf(s);
+        if (seat !== undefined) {
+          if (parseCharSeq(s) || parseProductClaim(s) ||
+              parseConsClaim(s)) {
+            wiring.listStringEntry.push(
+              `${where}: GETONE ${s} -> ${seat}`);
+          } else if (isClaimSeat(s)) {
+            wiring.productClaim.push(
+              `${where}: GETONE ${s} -> ${seat}`);
+          }
+          stack.push(seat);
+        } else {
+          open.push(
+            `${where}: GETONE ${b === "Range"
+              ? "list-string-entry-getone-range"
+              : "list-string-entry-getone-seat"} (${s}), ` +
+            `Cell result stands`);
+          stack.push("Cell");
+        }
+      } else if (v) {
         // The spread rest never melts and stands present
         // where the vessel stands; the from position is
         // a runtime seat, so the length drops to the
         // plain vessel seat (区切り4c).
         stack.push(vesselSeat(v.base, 0, undefined, v.maybe));
-      } else if (op === "GETONE" && v) {
-        // The one-position vessel (区切り4c): a list
-        // answers its length-1 vessel or !_, a string
-        // the char itself or !_.
-        stack.push(v.base === "Str" ? "MaybeChar"
-          : vesselSeat(v.base, 1, 1, true));
-      } else if (op === "SLICE" && v) {
-        // A plain slice collapses like a row (empty !_,
-        // single element, longer vessel): the union has
-        // no seat vocabulary yet, named decline.
-        open.push(
-          `${where}: SLICE slice-length-seat (${s}), ` +
-          `Cell result stands`);
-        stack.push("Cell");
+      } else if (parseCharSeq(s)) {
+        // The char sequence spread rest stands present
+        // where the sequence stands (the empty Str /
+        // empty vessel past the end), length dropped
+        // to the plain claim at the runtime from.
+        const cs = parseCharSeq(s) as CharSeqSeat;
+        const seat = charSeqSeat(0, undefined, cs.maybe);
+        wiring.listStringEntry.push(
+          `${where}: SPREAD ${s} -> ${seat}`);
+        stack.push(seat);
       } else if (parseConsClaim(s)) {
-        // The cons claim at a slice-family word
-        // (cons-claim): GETONE answers the
-        // one-position vessel of the head seat,
-        // SPREAD the plain sequence claim of the
-        // element join where it stands, SLICE the
-        // collapse decline by name -- a slice's
-        // bounds are runtime seats, so its length
-        // reading is not the cons claim's to state.
+        // The cons claim spreads to the plain sequence
+        // claim of the element join where it stands
+        // (cons-claim), named where it does not.
         const c = parseConsClaim(s) as ConsClaim;
-        if (op === "GETONE") {
-          const seat = productSeat([c.head], true);
+        const elem = consElemSeat(c);
+        if (claimablePresent(elem)) {
+          const seat = seqClaimSeat(elem, 0,
+            undefined, c.maybe);
           wiring.consClaim.push(
-            `${where}: GETONE ${s} -> ${seat}`);
+            `${where}: SPREAD ${s} -> ${seat}`);
           stack.push(seat);
-        } else if (op === "SPREAD") {
-          const elem = consElemSeat(c);
-          if (claimablePresent(elem)) {
-            const seat = seqClaimSeat(elem, 0,
-              undefined, c.maybe);
-            wiring.consClaim.push(
-              `${where}: SPREAD ${s} -> ${seat}`);
-            stack.push(seat);
-          } else {
-            open.push(
-              `${where}: SPREAD spread-cons-claim ` +
-              `(${s}), element join has no vessel ` +
-              `reading, Cell result stands`);
-            stack.push("Cell");
-          }
         } else {
           open.push(
-            `${where}: SLICE slice-cons-claim (${s}), ` +
-            `Cell result stands`);
+            `${where}: SPREAD spread-cons-claim ` +
+            `(${s}), element join has no vessel ` +
+            `reading, Cell result stands`);
           stack.push("Cell");
         }
       } else if (isClaimSeat(s)) {
-        // The claim at a slice-family word
-        // (product-claim-vocab): GETONE answers the
-        // one-position vessel of the first factor /
-        // element seat, SPREAD the plain sequence
-        // claim of the factor join where the factors
-        // join (a heterogeneous row declines by
-        // name), SLICE the same collapse decline a
-        // vessel carries.
+        // The claim spreads to the plain sequence
+        // claim of the factor/element join
+        // (product-claim-vocab), a heterogeneous row
+        // declining by name.
         const p = parseProductClaim(s);
         const q = parseSeqClaim(s);
-        if (op === "GETONE") {
-          const first = p
-            ? p.factors[0] as SeatX
-            : (q as SeqClaim).elem;
-          const seat = productSeat([first], true);
+        if (q) {
+          const seat = seqClaimSeat(q.elem, 0,
+            undefined, q.maybe);
           wiring.productClaim.push(
-            `${where}: GETONE ${s} -> ${seat}`);
+            `${where}: SPREAD ${s} -> ${seat}`);
           stack.push(seat);
-        } else if (op === "SPREAD") {
-          if (q) {
-            const seat = seqClaimSeat(q.elem, 0,
-              undefined, q.maybe);
+        } else {
+          const elem = (p as ProductClaim).factors
+            .reduce<SeatX>(
+              (x, f) => widenSeat(x, f), "Bottom");
+          if (claimablePresent(elem)) {
+            const seat = seqClaimSeat(elem, 0,
+              undefined, (p as ProductClaim).maybe);
             wiring.productClaim.push(
               `${where}: SPREAD ${s} -> ${seat}`);
             stack.push(seat);
           } else {
-            const elem = (p as ProductClaim).factors
-              .reduce<SeatX>(
-                (x, f) => widenSeat(x, f), "Bottom");
-            if (claimablePresent(elem)) {
-              const seat = seqClaimSeat(elem, 0,
-                undefined, (p as ProductClaim).maybe);
-              wiring.productClaim.push(
-                `${where}: SPREAD ${s} -> ${seat}`);
-              stack.push(seat);
-            } else {
-              open.push(
-                `${where}: SPREAD spread-product-claim ` +
-                `(${s}), factor join has no vessel ` +
-                `reading, Cell result stands`);
-              stack.push("Cell");
-            }
+            open.push(
+              `${where}: SPREAD spread-product-claim ` +
+              `(${s}), factor join has no vessel ` +
+              `reading, Cell result stands`);
+            stack.push("Cell");
           }
-        } else {
-          open.push(
-            `${where}: SLICE slice-length-seat (${s}), ` +
-            `Cell result stands`);
-          stack.push("Cell");
         }
-      } else if (VESSEL.has(b) || NUMERIC.has(b)) stack.push("Cell");
-      else if (b === "Void") stack.push("Void");
+      } else if (NUMERIC.has(b)) {
+        // A scalar spread stands itself or the empty
+        // vessel past its one element: no cons claim
+        // states that union (the empty vessel has no
+        // head factor), so it declines by name.
+        open.push(
+          `${where}: SPREAD list-string-entry-spread-scalar ` +
+          `(${s}), Cell result stands`);
+        stack.push("Cell");
+      } else if (b === "Range") {
+        open.push(
+          `${where}: SPREAD list-string-entry-spread-range ` +
+          `(${s}), Cell result stands`);
+        stack.push("Cell");
+      } else if (b === "Void") stack.push("Void");
       else {
         open.push(`${where}: ${op} of ${s}`);
         stack.push("Cell");
@@ -4409,6 +4860,46 @@ function annotate(
           open.push(
             `${where}: REST rest-collapse-union (${s}), ` +
             `Cell result stands`);
+          stack.push("Cell");
+        }
+      } else if (parseCharSeq(s)) {
+        // The char sequence rests (list-string-entry):
+        // past a pattern position the shorter claim
+        // stands present where the sequence stands
+        // (an empty rest is the empty Str / empty
+        // vessel, never melted); a whole receive at
+        // lower bound 2+ stands itself, at lower
+        // bound 1 as the cons claim (a one-char
+        // vessel collapses to its Char, a one-char
+        // Str stands as the vessel reading), and at
+        // plain length declines by name -- the empty
+        // vessel beside the collapsed Char has no
+        // one seat.
+        const cs = parseCharSeq(s) as CharSeqSeat;
+        if (from > 0) {
+          const exact = cs.exact !== undefined
+            ? Math.max(cs.exact - from, 0) : undefined;
+          const seat = charSeqSeat(
+            Math.max(cs.min - from, 0), exact, cs.maybe);
+          wiring.listStringEntry.push(
+            `${where}: REST ${s} -> ${seat}`);
+          stack.push(seat);
+        } else if (cs.min >= 2 || cs.exact === 0) {
+          wiring.listStringEntry.push(
+            `${where}: REST ${s} -> ${s}`);
+          stack.push(s);
+        } else if (!cs.maybe && cs.min >= 1) {
+          const seat = consSeat("Char",
+            charSeqSeat(cs.min - 1,
+              cs.exact !== undefined ? cs.exact - 1
+                : undefined));
+          wiring.listStringEntry.push(
+            `${where}: REST ${s} -> ${seat}`);
+          stack.push(seat);
+        } else {
+          open.push(
+            `${where}: REST list-string-entry-rest-collapse ` +
+            `(${s}), Cell result stands`);
           stack.push("Cell");
         }
       } else if (parseConsClaim(s)) {
@@ -4545,11 +5036,52 @@ function annotate(
     } else if (op === "MAT") {
       const s = pop(); const b = baseSeat(s);
       const v = parseVessel(s);
-      if (v && v.base !== "Str") {
+      if (v && v.base === "Str") {
+        // Materialize of a Str is its char sequence
+        // collapsed like a row (list-string-entry):
+        // empty is !_, one char stands alone, a
+        // longer string the char vessel -- the Maybe
+        // cons claim of Char beside the char vessel
+        // one shorter than the shortest standing
+        // vessel. Exact length 0 is the known !_.
+        const seat = v.exact === 0 && !v.maybe ? "Void"
+          : maybeSeat(consSeat("Char",
+              vesselSeat("[Char ~Char]", 1)));
+        wiring.listStringEntry.push(
+          `${where}: MAT ${s} -> ${seat}`);
+        stack.push(seat);
+      } else if (parseCharSeq(s)) {
+        // Materialize of a char sequence at lower
+        // bound 1+ is the same Maybe cons claim (the
+        // Str side collapses, the vessel side stands
+        // itself as the vessel reading); at plain
+        // length the empty vessel stands where the
+        // empty string answers !_, a union no seat
+        // states, declined by name.
+        const cs = parseCharSeq(s) as CharSeqSeat;
+        if (cs.exact === 0 && !cs.maybe) {
+          // "" materialises to !_, [] to itself: the
+          // Maybe empty vessel claim.
+          const seat = maybeSeat(
+            vesselSeat("[Char ~Char]", 0, 0));
+          wiring.listStringEntry.push(
+            `${where}: MAT ${s} -> ${seat}`);
+          stack.push(seat);
+        } else if (!cs.maybe && cs.min >= 1) {
+          const seat = maybeSeat(consSeat("Char",
+            vesselSeat("[Char ~Char]", 0)));
+          wiring.listStringEntry.push(
+            `${where}: MAT ${s} -> ${seat}`);
+          stack.push(seat);
+        } else {
+          open.push(
+            `${where}: MAT list-string-entry-mat-charseq ` +
+            `(${s}), Cell result stands`);
+          stack.push("Cell");
+        }
+      } else if (v) {
         // Materialize of a list is the list itself,
-        // length and all (区切り4c); a Str materializes
-        // to a char sequence whose seat is not carried
-        // yet, Cell as before.
+        // length and all (区切り4c).
         stack.push(s);
       } else if (isClaimSeat(s)) {
         // Materialize of a claimed vessel is itself,
@@ -4573,6 +5105,15 @@ function annotate(
       } else if (NUMERIC.has(b)) {
         stack.push(isMaybe(s) ? maybeSeat(b) : b);
       }
+      else if (b === "Range") {
+        // Materialize of a Range is its term sequence
+        // collapsed like a row, at an element kind
+        // (Int or Char terms) no seat states.
+        open.push(
+          `${where}: MAT list-string-entry-mat-range ` +
+          `(${s}), Cell result stands`);
+        stack.push("Cell");
+      }
       else if (VESSEL.has(b)) stack.push("Cell");
       else if (b === "Void") stack.push("Void");
       else { open.push(`${where}: MAT of ${s}`); stack.push("Cell"); }
@@ -4583,6 +5124,16 @@ function annotate(
     } else if (op === "EMIT") {
       const s = stack[stack.length - 1] ?? "Cell";
       if (["Int", "Float", "Char", "Str"].includes(baseSeat(s))) mode = "typed";
+      else if (parseCharSeq(s)) {
+        // EMIT prints a Str and not a char vessel:
+        // the kind decides, so the CharSeq claim
+        // declines by name and the helper reads the
+        // tag (list-string-entry).
+        open.push(
+          `${where}: EMIT list-string-entry-emit (${s}), ` +
+          `Cell helper stands`);
+        mode = "cell";
+      }
       else { open.push(`${where}: EMIT of ${s}`); mode = "cell"; }
       // timer-seat: a write-once EMIT of a present
       // scalar seat is the write face a deadline /
@@ -4881,9 +5432,13 @@ function annotate(
                     claimablePresent(consElemSeat(argCons))
                   ? consElemSeat(argCons) : undefined)
             : undefined;
+          const argCharSeq = parseCharSeq(argSeat);
           const elem = headKind === "fold" && argVessel &&
               !argVessel.maybe
-            ? ELEM_OF[argVessel.base] : claimElem;
+            ? ELEM_OF[argVessel.base]
+            : headKind === "fold" && argCharSeq &&
+                !argCharSeq.maybe
+              ? "Char" as SeatX : claimElem;
           // The fold result reads the length the same
           // way the FOLDOP word does (区切り4d): a
           // counted row (`[+] [1 2 3]`) or a pin-length
@@ -4914,10 +5469,16 @@ function annotate(
                 `${foldPresent ? elem : maybeSeat(elem as SeatX)}`);
             }
           }
-          stack.push(elem
+          stack.push(elem === "Char" &&
+              !(argCharSeq !== undefined &&
+                argCharSeq.exact === 0)
+            ? "Cell"
+            : elem
             ? (argVessel?.exact === 0 ||
                (argSeq !== undefined && !argSeq.maybe &&
-                argSeq.exact === 0)) ? "Void"
+                argSeq.exact === 0) ||
+               (argCharSeq !== undefined &&
+                argCharSeq.exact === 0)) ? "Void"
               : foldPresent ? elem : maybeSeat(elem)
             : "Cell");
           mode = "cell";
@@ -5252,7 +5813,28 @@ function annotate(
         } else if (argSeat === "Void") {
           stack.push(fnSeat); mode = "cell";
         } else if (bound.length + 1 < headSeat.mouths) {
-          if (isMaybe(argSeat)) {
+          if (isMaybe(argSeat) &&
+              (parseConsClaim(presentPartSeat(argSeat)) ||
+               parseCharSeq(presentPartSeat(argSeat)))) {
+            // A Maybe cons/CharSeq claim before the
+            // last mouth (list-string-entry): the
+            // slice/rest result a traversing recursion
+            // feeds back may stand absent, and the
+            // bound row states that Maybe seat itself
+            // instead of declining the whole entry to
+            // Cell -- the fulfill row joins the entry
+            // at the Maybe claim, where the body's
+            // present checks read it. The result of
+            // this bind is the claim in transit, as a
+            // present bind's is.
+            const next = [...bound, argSeat];
+            wiring.listStringEntry.push(
+              `${where}: APPLY ${headName} maybe-bind ` +
+              `[${next.join(", ")}] ` +
+              `(${next.length}/${headSeat.mouths})`);
+            stack.push(fnClaimSeat(headName, next));
+            mode = "cell";
+          } else if (isMaybe(argSeat)) {
             declinePartial("partial-apply-maybe-bind");
           } else {
             const next = [...bound, argSeat];
@@ -5515,6 +6097,8 @@ function annotate(
             ? "typed-foldop-float-mod"
           : elem === "Float" && foldOp >= 4 && foldOp <= 9
             ? "typed-foldop-float-compare"
+          : elem === "Char"
+            ? "typed-foldop-char-str"
             : "typed-foldop-input-seat";
         open.push(
           `${where}: FOLDOP ${decline} (input ${s}, op ` +
@@ -5522,23 +6106,63 @@ function annotate(
         // A Float claim's order fold (min/max over
         // present factors/elements) answers present
         // Float; the deep fold and % keep MaybeFloat.
+        // A Char fold's result kind alternates with
+        // length (one Char, two an Int sum, three a
+        // shifted Char or !_): no one seat states
+        // it, so the result rides Cell under the
+        // decline (list-string-entry seat correction:
+        // the MaybeChar seat claimed a kind the Int
+        // sum does not stand in), an order fold over
+        // present chars answering Char.
         stack.push(q && !q.maybe && q.exact === 0
           ? "Void"
           : elem === "Float" && !isMaybe(s) &&
               foldOp >= 4 && foldOp <= 7
             ? "Float"
+          : elem === "Char" && !isMaybe(s) &&
+              foldOp >= 4 && foldOp <= 7 &&
+              (p !== null && p !== undefined ||
+               c !== null && c !== undefined ||
+               (q !== null && q !== undefined &&
+                q.min >= 1))
+            ? "Char"
+          : elem === "Char" ? "Cell"
             : claimablePresent(elem)
               ? maybeSeat(elem) : "Cell");
         mode = "cell";
+      } else if (parseCharSeq(s)) {
+        // A fold over a char sequence declines as a
+        // Char fold does (typed-foldop-char-str):
+        // the result kind alternates with length, so
+        // Cell stands, an order fold at lower bound
+        // 1+ answering the present Char.
+        const cs = parseCharSeq(s) as CharSeqSeat;
+        stack.push(cs.exact === 0 && !cs.maybe ? "Void"
+          : !cs.maybe && cs.min >= 1 &&
+              foldOp >= 4 && foldOp <= 7
+            ? "Char" : "Cell");
+        mode = "cell";
+        open.push(
+          `${where}: FOLDOP ${cs.maybe
+            ? "foldop-input-maybe"
+            : "typed-foldop-char-str"} (input ${s}, op ` +
+          `${foldOp}), Cell helper stands`);
       } else if (ELEM_OF[b]) {
         // A present Float vessel's order fold at lower
         // bound 1+ answers present Float (min/max of
-        // present elements); every other declined
+        // present elements); a Char/Str fold's result
+        // kind alternates with length and rides Cell
+        // (list-string-entry); every other declined
         // fold keeps the Maybe element seat.
         stack.push(v && !v.maybe && v.exact === 0 ? "Void"
           : b === "[Float ~Float]" && v && !v.maybe &&
               v.min >= 1 && foldOp >= 4 && foldOp <= 7
             ? "Float"
+          : (b === "[Char ~Char]" || b === "Str") &&
+              v && !v.maybe && v.min >= 1 &&
+              foldOp >= 4 && foldOp <= 7
+            ? "Char"
+          : b === "[Char ~Char]" || b === "Str" ? "Cell"
             : maybeSeat(ELEM_OF[b] as SeatX));
         mode = "cell";
         // Named declines, never a silent Cell: the seat
@@ -5763,6 +6387,14 @@ function annotate(
           deltaMin = itemVessel.maybe ? 0 : itemVessel.min;
           deltaExact = itemVessel.maybe
             ? undefined : itemVessel.exact;
+        } else if (spreads && parseCharSeq(item)) {
+          // A spreading char sequence flows its chars
+          // in at its counted length
+          // (list-string-entry), either kind alike.
+          const cs = parseCharSeq(item) as CharSeqSeat;
+          appended = "Char";
+          deltaMin = cs.maybe ? 0 : cs.min;
+          deltaExact = cs.maybe ? undefined : cs.exact;
         } else if (spreads && parseConsClaim(item)) {
           // A spreading cons item flows its elements
           // in (cons-claim): the collapsed head flows
@@ -7239,6 +7871,7 @@ function annotateProgram(
   guardClones: Map<string, GuardClone>;
   lengthSeat: string[]; pinLengthSeat: string[];
   nameSeatClaim: string[]; structKeyParam: string[];
+  listStringEntry: string[];
   seatClaimTransport: string[];
   productClaim: string[];
   consClaim: string[];
@@ -7731,6 +8364,7 @@ function annotateProgram(
     if (s === "Float") return [3];
     if (s === "Char") return [5];
     if (s === "Str") return [4, 11];
+    if (s === "CharSeq") return [2, 4, 11];
     if (s === "Struct") return [6];
     if (s === "Range") return [7];
     const v = parseVessel(s);
@@ -7849,6 +8483,7 @@ function annotateProgram(
     wiring.lengthSeat.push(...pw.lengthSeat);
     wiring.nameSeatClaim.push(...pw.nameSeatClaim);
     wiring.structKeyParam.push(...pw.structKeyParam);
+    wiring.listStringEntry.push(...pw.listStringEntry);
     wiring.seatClaimTransport.push(...pw.seatClaimTransport);
     wiring.productClaim.push(...pw.productClaim);
     wiring.consClaim.push(...pw.consClaim);
@@ -8100,6 +8735,30 @@ function annotateProgram(
           `carries widens to its Maybe seat`);
       }
     }
+    {
+      // The traversing entry claim (list-string-
+      // entry): candidate rows at one mouth stating
+      // both char-sequence kinds join as CharSeq in
+      // the settled entry, the Char element seat and
+      // length bound crossing the mouth instead of
+      // the entry widening to Cell.
+      const rows = [
+        ...(wiring.callCandidates.get(name) ?? []),
+        ...(wiring.applyCandidates.get(name) ?? []),
+      ];
+      for (let j = 0; j < seat.mouths; j++) {
+        const kinds = new Set(rows
+          .map((row) => charSeqOf(row[j] as SeatX)?.kind)
+          .filter((k) => k !== undefined));
+        if (parseCharSeq(seat.entry[j] as SeatX) &&
+            kinds.size >= 2) {
+          wiring.listStringEntry.push(
+            `${name}: JOIN mouth${j} ` +
+            `[${[...kinds].join(" beside ")}] -> ` +
+            `${seat.entry[j]}`);
+        }
+      }
+    }
     const pin = pins.get(name);
     if (pin) {
       // A name claim candidate beside a plain Struct
@@ -8214,6 +8873,7 @@ function annotateProgram(
     lengthSeat: wiring.lengthSeat,
     nameSeatClaim: wiring.nameSeatClaim,
     structKeyParam: wiring.structKeyParam,
+    listStringEntry: wiring.listStringEntry,
     seatClaimTransport: wiring.seatClaimTransport,
     productClaim: wiring.productClaim,
     consClaim: wiring.consClaim,
@@ -8327,7 +8987,8 @@ export function emitX64(
     overflowWidthSeat, gpgpuKernelSeat, timerSeat,
     inferredEntry, entryGuardClone, guardClones,
     lengthSeat, pinLengthSeat,
-    nameSeatClaim, structKeyParam, seatClaimTransport,
+    nameSeatClaim, structKeyParam, listStringEntry,
+    seatClaimTransport,
     productClaim,
     consClaim, escapeClaim, presentNarrowing,
     cellKindNarrowing, cellJoinGuard,
@@ -9082,7 +9743,7 @@ export function emitX64(
     presentNarrowing, cellKindNarrowing,
     cellJoinGuard, spreadApplyClaim, captureClaim,
     typedRegisterNotag, floatSeat, loopVesselReturn,
-    namedComposeDirect, structKeyParam,
+    namedComposeDirect, structKeyParam, listStringEntry,
   };
 }
 
@@ -13699,7 +14360,8 @@ export function emitAarch64(
     overflowWidthSeat, gpgpuKernelSeat, timerSeat,
     inferredEntry, entryGuardClone, guardClones,
     lengthSeat, pinLengthSeat,
-    nameSeatClaim, structKeyParam, seatClaimTransport,
+    nameSeatClaim, structKeyParam, listStringEntry,
+    seatClaimTransport,
     productClaim,
     consClaim, escapeClaim, presentNarrowing,
     cellKindNarrowing, cellJoinGuard,
@@ -19079,7 +19741,7 @@ export function emitAarch64(
     presentNarrowing, cellKindNarrowing,
     cellJoinGuard, spreadApplyClaim, captureClaim,
     typedRegisterNotag, floatSeat, loopVesselReturn,
-    namedComposeDirect, structKeyParam,
+    namedComposeDirect, structKeyParam, listStringEntry,
   };
 }
 
@@ -19129,7 +19791,8 @@ export function emitRiscv64(
     overflowWidthSeat, gpgpuKernelSeat, timerSeat,
     inferredEntry, entryGuardClone, guardClones,
     lengthSeat, pinLengthSeat,
-    nameSeatClaim, structKeyParam, seatClaimTransport,
+    nameSeatClaim, structKeyParam, listStringEntry,
+    seatClaimTransport,
     productClaim,
     consClaim, escapeClaim, presentNarrowing,
     cellKindNarrowing, cellJoinGuard,
@@ -19620,7 +20283,7 @@ export function emitRiscv64(
     presentNarrowing, cellKindNarrowing,
     cellJoinGuard, spreadApplyClaim, captureClaim,
     typedRegisterNotag, floatSeat, loopVesselReturn,
-    namedComposeDirect, structKeyParam,
+    namedComposeDirect, structKeyParam, listStringEntry,
   };
 }
 
@@ -19637,7 +20300,8 @@ export function emitLlvm(
     typedDivmodNegXorval, gpgpuKernelSeat, timerSeat,
     inferredEntry, entryGuardClone,
     guardClones, lengthSeat, pinLengthSeat,
-    nameSeatClaim, structKeyParam, seatClaimTransport,
+    nameSeatClaim, structKeyParam, listStringEntry,
+    seatClaimTransport,
     productClaim,
     consClaim, escapeClaim, presentNarrowing,
     cellKindNarrowing, cellJoinGuard,
@@ -19970,7 +20634,8 @@ export function emitLlvm(
     // distributive rewrite, which this route does not
     // perform).
     inferredEntry, entryGuardClone, lengthSeat, pinLengthSeat,
-    nameSeatClaim, structKeyParam, seatClaimTransport,
+    nameSeatClaim, structKeyParam, listStringEntry,
+    seatClaimTransport,
     productClaim, consClaim,
     escapeClaim, presentNarrowing, cellKindNarrowing,
     cellJoinGuard, spreadApplyClaim, captureClaim,

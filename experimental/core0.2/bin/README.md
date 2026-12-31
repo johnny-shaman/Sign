@@ -144,6 +144,35 @@ claim unordered and open, a plain `Struct` pin drops
 the claim at the entry join (`name-seat-claim-pin`),
 and the self-hosted compiler is unchanged
 (`struct-key-param-selfhost-parity`, named open).
+A list/string traversing entry closes in the seat
+(`list-string-entry`): a string beside a written-out
+char sequence joins at the mouth as the `CharSeq`
+claim with its length bound, and head/tail/rest/
+slice/position reads state the element seat and the
+shorter sequence instead of opening to Cell, so a
+recursive walk's slice result joins its own entry as
+the cons/CharSeq claim. A slice collapse stands as
+the Maybe cons claim its length readings state
+(empty `!_`, a single scalar element alone, a longer
+vessel; a vessel element keeps its level), MAT of a
+string as the Maybe cons of its chars, and a
+one-position GETONE at the element join of a
+product/cons claim — the position is a runtime seat,
+so the first factor alone never states it. A Maybe
+cons/CharSeq slice result bound before the last
+mouth states its Maybe seat in the bound row instead
+of declining the entry to Cell. Where
+the kind decides (EMIT, order, a whole-receive rest
+or MAT over a plain `CharSeq`), over a Range whose
+element kind no seat states, and for a char fold
+whose result kind alternates with length, the seat
+declines by name (`list-string-entry-emit` /
+`-order` / `-rest-collapse` / `-mat-charseq` /
+`-slice-range` / `-mat-range` / `-spread-range` /
+`-getone-range`, `typed-foldop-char-str`) and the
+cell helper stands; the self-hosted compiler is
+unchanged (`list-string-entry-selfhost-parity`,
+named open). No new SNIR word stands.
 An unresolved package or an unknown name is a
 loud refusal with no output; there is no fallback.
 Named limits: `dist/` must be built

@@ -2003,6 +2003,14 @@ function seatOf(text: string): SeatX {
   const t = text.trim();
   if (t === "Int" || t === "Float" || t === "Char" || t === "Str" ||
       t === "Struct" || t === "Range" || t === "Place") return t;
+  // Char sequence claim in pin vocabulary
+  // (list-string-entry): a pin library stating
+  // CharSeq asserts the traversing entry both kinds
+  // share, length bound read below with the vessel
+  // bounds. Observed pins state Str or the char
+  // vessel today; the vocabulary reads the claim
+  // where it is stated.
+  if (t === "CharSeq") return "CharSeq";
   // UInt pin seat (uint-pin-seat): a UInt is the
   // control integer, a bit-word born of 0r/0b whose
   // sign is the reader's decision. SNIR already
@@ -2125,6 +2133,7 @@ function seatOf(text: string): SeatX {
       ? splitTopSpaces(base.slice(1, -1)) : [];
     const vessel = base === "[Int ~Int]" || base === "[Float ~Float]" ||
       base === "[Char ~Char]" || base === "[[Int]]" || base === "Str" ||
+      base === "CharSeq" ||
       (seqParts.length === 2 &&
         seqParts[1] === `~${seqParts[0]}`);
     if (vessel) {
@@ -2149,7 +2158,7 @@ function seatOf(text: string): SeatX {
       const plain = base === "[Int ~Int]" ||
         base === "[Float ~Float]" ||
         base === "[Char ~Char]" || base === "[[Int]]" ||
-        base === "Str";
+        base === "Str" || base === "CharSeq";
       const bound = ann[2] === ">="
         ? Math.min(n, plain ? 3 : 2) : n;
       return `${base}@${ann[2]}${bound}` as SeatX;
@@ -2194,7 +2203,7 @@ function seatOf(text: string): SeatX {
       const head = seatOf(parts[0] as string);
       const tail = seatOf((parts[1] as string).slice(1));
       const tailVessel = tail.startsWith("[") ||
-        tail === "Str";
+        tail === "Str" || tail.startsWith("CharSeq");
       if (!claimable(head) || !claimable(tail) ||
           !tailVessel) return "Cell";
       return `[${head} ~${tail}]` as SeatX;
