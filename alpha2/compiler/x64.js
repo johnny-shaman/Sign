@@ -45,6 +45,8 @@ export const x64 = {
   // ---- レジスタに入り切らない語（xmm15 だけを借りる）
   need: (e) => ({ g: ["div", "mod", "udiv", "umod"].includes(e.op) ? 6 : 3, x: 3 }),
   slotMem: (off) => mem(off),
+  /** 値の定義の置き場。 */
+  homeMem: (l, off) => `[rip+${l}${off ? `+${off}` : ""}]`,
   areaMem: (g, k) => `[rip+sign_area${k ? `+${8 * k}` : ""}]`,
   reserve: (g, n) => g.put(`lea rsp, [rsp-${8 * n}]`),
   copy64(g, to, from) {

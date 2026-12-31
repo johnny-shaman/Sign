@@ -71,6 +71,7 @@ export function fv(n) {
     case "cmp":
     case "call":
     case "ext":
+    case "store":
       n.args.forEach(add);
       if (n.pins) n.pins.forEach(add);
       break;

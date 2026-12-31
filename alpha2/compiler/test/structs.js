@@ -2,7 +2,8 @@
  * 乱数で作った構造体を、手で書いた模型と突き合わせる（解釈器は、まだ字下げのブロックを持っていない）。
  *   node test/structs.js [種] [本数] [的]
  *
- * 模型の決まりは3つ。書いた欄は、解が無くても席が残る。終わりに撒いた土台は、書いていない欄だけを埋める。並びへ撒くと、解の無い欄は消える。
+ * 模型の決まりは4つ。書いた欄は、解が無くても席が残る。終わりに撒いた土台は、書いていない欄だけを埋める。並びへ撒くと、解の無い欄は消える。始めに
+ * 撒いた構造体は、書いた欄だけがその場所で変わり、写した物（`k0 : h0`）は変わらない。
  */
 import { compile } from "../compile.js";
 import { runAll } from "./machine.js";
@@ -16,7 +17,7 @@ const rnd = (n) => {
 const pick = (xs) => xs[rnd(xs.length)];
 
 // z は、コンパイルの時には値の分からない 0 以下の数（`z 97` は -3）。
-const LIB = "z : n ?\n\tn > 100 : z (n - 1)\n\tn - 100\n\nb : n ?\n\tn > 0 : [n ~(b (n - 1))]\n\n";
+const LIB = "z : n ?\n\tn > 100 : z (n - 1)\n\tn - 100\n\nb : n ?\n\tn > 0 : [n ~(b (n - 1))]\n\nshout : s ? s `!`\n\n";
 const num = (v) => (rnd(3) ? (v > 0 ? `(0 - (z ${100 - v}))` : `(z ${100 + v})`) : v < 0 ? `(0 - ${-v})` : `${v}`);
 const small = () => rnd(7) - 3;
 
@@ -48,10 +49,11 @@ function field(defs, before) {
     () => ["1.5 / x", (x) => (x === 0 ? null : { f: 1.5 / x }), "float"],
     () => ["b x", (x) => (x > 0 ? Array.from({ length: x }, (_, i) => x - i) : null), "list"],
     () => ["`ab`", () => "ab", "text"],
+    () => ["(shout `c`)", () => "c!", "text"],
   ];
   const ints = before.filter((f) => f.kind === "int");
   if (ints.length) kinds.push(() => ((f) => [`${f.name} + 1`, (x, own) => (own.get(f.name) ?? 0) + 1, "int"])(pick(ints)));
-  if (defs.length) kinds.push(() => ((d) => [`${d.name} x`, (x) => d.make(x), "struct"])(pick(defs)));
+  if (defs.length) kinds.push(() => ((d) => [`${d.name} x`, (x) => d.make(x), `struct ${d.name}`])(pick(defs)));
   return pick(kinds)();
 }
 function define(name, defs) {
@@ -79,7 +81,58 @@ function define(name, defs) {
     return { s: out };
   };
   const ints = rows.every((r) => (r.base ? r.base.ints : r.kind === "int"));
-  return { name, names: make(1).s.map(([n]) => n), ints, make, src: `${name} : x ? [\n${rows.map((r) => `\t${r.src}\n`).join("")}]\n` };
+  const kinds = new Map(rows.flatMap((r) => (r.base ? [...r.base.kinds].filter(([n]) => !rows.some((o) => o.name === n)) : [[r.name, r.kind]])));
+  return { name, names: make(1).s.map(([n]) => n), ints, kinds, make, src: `${name} : x ? [\n${rows.map((r) => `\t${r.src}\n`).join("")}]\n` };
+}
+
+/** 構造体を持つトップレベルの名前と、それを書き換える関数。値は、書き換えるたびに模型の中でも変わる。 */
+function holder(i, d, defs) {
+  const x = small();
+  const h = { name: `h${i}`, d, v: d.make(x), copies: [] };
+  const kinds = [...d.kinds];
+  const now = () => new Map(h.v.s);
+  const set = (sets) => (h.v = { s: h.v.s.map(([n, u]) => [n, sets.has(n) ? sets.get(n) : u]) });
+  // 始めに撒いて、いくつかの欄を書く関数。右辺からは、撒いた欄と、前に書いた欄が見える。
+  const rows = [];
+  const own = [...kinds].sort(() => rnd(3) - 1).slice(0, 1 + rnd(3));
+  const ints = kinds.filter(([, k]) => k === "int").map(([name]) => ({ name, kind: "int" }));
+  for (const [n, kind] of own) {
+    let f;
+    do f = field(defs, ints);
+    while (f[2] !== kind);
+    rows.push([n, f[0], f[1]]);
+  }
+  const line = rows.length === 1 && rnd(2) === 0;
+  let src = `h${i} : ${d.name} ${num(x)}\n`;
+  src += line ? `e${i} : x ? [h${i}~ ${rows[0][0]} : ${rows[0][1]}]\n` : `e${i} : x ? [\n\th${i}~\n${rows.map(([n, t]) => `\t${n} : ${t}\n`).join("")}]\n`;
+  h.write = (y) => {
+    const seen = now();
+    const sets = new Map();
+    for (const [n, , value] of rows) {
+      const u = value(y, seen);
+      seen.set(n, u);
+      sets.set(n, u);
+    }
+    return set(sets);
+  };
+  const at = ints.length ? pick(ints).name : null;
+  if (at) {
+    // 輪の中の書き換えと、括りの口で丸ごと受けた物の書き換え。
+    src += `o${i} : n ?\n\tn > 0 : [h${i}~ ${at} : ${at} + n] & (o${i} (n - 1))\n\th${i} ' ${at}\n\n`;
+    src += `a${i} : n [~all] ? ([all~ ${at} : n + ${at}] ' ${at}) , (all ' ${at}) , (h${i} ' ${at})\n`;
+    h.loop = (n) => {
+      let u = now().get(at);
+      for (; n > 0; n--) u = (u ?? 0) + n;
+      set(new Map([[at, u]]));
+      return u;
+    };
+    h.mouth = (n) => {
+      const u = n + (now().get(at) ?? 0);
+      set(new Map([[at, u]]));
+      return [u, u, u];
+    };
+  }
+  return { h, src };
 }
 
 function program() {
@@ -91,10 +144,31 @@ function program() {
   // 同じ欄を、違う順に書いた物。
   for (const d of defs) src += `m${d.name} : x ? [\n${[...d.names].map((n) => [rnd(1000), n]).sort(([p], [q]) => p - q).map(([, n]) => `\t${n} : (${d.name} x) ' ${n}\n`).join("")}]\n`;
   src += NAMES.map((n) => `g${n} : [~o] ? o ' ${n}\n`).join("");
+  const held = [0, 1].map((i) => holder(i, pick(defs), defs));
+  src += held.map((h) => h.src).join("");
   const want = [];
   const say = (t, v) => ((src += `${t}\n`), want.push(show(v)));
   const get = (v, n) => (v.s.find(([m]) => m === n) || [n, null])[1];
-  for (let i = 0; i < 16; i++) {
+  for (let i = 0; i < 24; i++) {
+    if (rnd(3) === 0) {
+      const { h } = pick(held);
+      const [y, m] = [small(), pick(NAMES)];
+      const k = rnd(9);
+      if (k < 2) say(`e${h.name.slice(1)} ${num(y)}`, h.write(y));
+      else if (k === 2) say(`(e${h.name.slice(1)} ${num(y)}) ' ${m}`, get(h.write(y), m));
+      else if (k === 3) say(h.name, h.v);
+      else if (k === 4) say(`${h.name} ' ${m}`, get(h.v, m));
+      else if (k === 5 && h.loop) say(`o${h.name.slice(1)} ${y + 3}`, h.loop(y + 3));
+      else if (k === 6 && h.mouth) say(`a${h.name.slice(1)} ${num(y)} ${h.name}`, h.mouth(y));
+      else if (k === 7) {
+        src += `k${i} : ${h.name}\n`;
+        h.copies.push([`k${i}`, h.v]);
+      } else if (h.copies.length) {
+        const [c, v] = pick(h.copies);
+        say(c, v);
+      } else say(`${h.name} == ${h.name}`, h.v);
+      continue;
+    }
     const d = pick(defs);
     const x = small();
     let [t, v] = [`(${d.name} ${num(x)})`, d.make(x)];
@@ -169,4 +243,4 @@ runAll(ran.map((j) => j.asm), target).forEach((r, i) => {
   const rows = src.split("\n");
   console.log(`食い違い（${r.code}）\n${src.slice(LIB.length)}\n${rows[rows.length - w.length + k]}\n望む答え：${w[k]}\n出た答え：${o[k]}\n${r.err}`);
 });
-console.log(`種 ${seed0}・${target}・構造体：${ran.length} 本（1本に 16 行）のうち ${ran.length - bad} 本が一致、${bad} 本が食い違い、${failed} 本がコンパイルできない`);
+console.log(`種 ${seed0}・${target}・構造体：${ran.length} 本（1本に 24 行まで）のうち ${ran.length - bad} 本が一致、${bad} 本が食い違い、${failed} 本がコンパイルできない`);

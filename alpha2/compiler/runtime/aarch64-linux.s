@@ -4,6 +4,7 @@
 	.set CALL_BYTES, 1 << 28          // 呼び出しのスタック（256 MiB）
 	.set VESSEL_BYTES, 1 << 30        // 器のスタック（1 GiB）
 	.set ARENA_BYTES, 1 << 30         // 要素になった器の積み場（1 GiB）
+	.set KEEP_BYTES, 1 << 30          // 構造体の欄へ書いた並びの置き場（1 GiB）
 	.set GUARD_BYTES, 1 << 20
 	.set OUT_BYTES, 1 << 16
 
@@ -33,8 +34,8 @@
 	.text
 	.globl _start
 _start:
-	mov x0, #0                        // mmap：低い方から [番][呼び出し][器][番][要素][番]
-	ldr x1, =CALL_BYTES + VESSEL_BYTES + ARENA_BYTES + 3 * GUARD_BYTES
+	mov x0, #0                        // mmap：低い方から [番][呼び出し][器][番][要素][番][欄の並び][番]
+	ldr x1, =CALL_BYTES + VESSEL_BYTES + ARENA_BYTES + KEEP_BYTES + 4 * GUARD_BYTES
 	mov x2, #3
 	mov x3, #0x4022                   // PRIVATE | ANONYMOUS | NORESERVE
 	mov x4, #-1
@@ -62,6 +63,15 @@ _start:
 	mov x1, #GUARD_BYTES
 	mov x2, #0
 	sys 226                           // 要素の上の番
+	get x20, sign_end
+	add x20, x20, #GUARD_BYTES
+	set_ x20, sign_kept
+	ldr x0, =KEEP_BYTES
+	add x0, x20, x0
+	set_ x0, sign_last
+	mov x1, #GUARD_BYTES
+	mov x2, #0
+	sys 226                           // 欄の並びの上の番
 	lea x0, sign_altstack
 	mov x1, #0
 	sys 132                           // sigaltstack
@@ -183,6 +193,10 @@ sign_fault:
 	get x4, sign_end
 	sub x4, x3, x4
 	cmp x4, x5
+	b.lo .Lresource
+	get x4, sign_last
+	sub x4, x3, x4
+	cmp x4, x5
 	b.hs .Lwild
 .Lresource:
 	get x4, sign_row_sp
@@ -273,22 +287,35 @@ sign_lodge:
 	cmp x0, x3
 	b.lo .Lcopied
 	get x3, sign_high
+	lea x7, sign_arena
+.Lstow:
 	cmp x0, x3
 	b.hs .Lcopied
 	sub x2, x1, x0
 	mov x1, x0
-	get x0, sign_arena
+	ldr x0, [x7]
 	add x0, x0, #7
 	and x0, x0, #-8
 	mov x5, x0
 	add x6, x0, x2
-	set_ x6, sign_arena
 	push x30
 	bl sign_copy
 	pop x30
+	str x6, [x7]
 	mov x0, x5
 	mov x1, x6
 	ret
+// 構造体の欄へ書く並び [x0, x1) を、行が終わっても残る所へ写す。字面と、もう写した物は、そのまま。答えは x0, x1。
+	.globl sign_keep
+sign_keep:
+	get x3, sign_low
+	ldr x4, =CALL_BYTES + GUARD_BYTES
+	add x3, x3, x4
+	cmp x0, x3
+	b.lo .Lcopied
+	get x3, sign_end
+	lea x7, sign_kept
+	b .Lstow
 // 16 バイトより近い所へ下ろす時は、2語ずつ読んで書くと重なるので、8 バイトずつ、8 より近ければ1バイトずつ写す。
 sign_down:
 	sub x3, x1, x0
@@ -981,6 +1008,10 @@ sign_low:
 sign_high:
 	.zero 8
 sign_end:
+	.zero 8
+sign_kept:
+	.zero 8
+sign_last:
 	.zero 8
 sign_row_def:
 	.zero 8

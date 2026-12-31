@@ -7,7 +7,8 @@
  *   前からの和が、いつも ±2^62 の中に在れば、後ろからの和（＝全体 − 前からの和）はどれも Int に収まる。だから2つの答えは同じ。
  *   足す物が全部 0 以上と分かっているなら、後ろからの和は全体を超えないので、全体が溢れていないことだけでよい。
  *
- * 外れたら、呼ばれた時の引数（pins、スタックに積んである）で、書いたとおりの再帰（exact）をやり直す。関数は値を書き換えないので、やり直しても同じ答え。
+ * 外れたら、呼ばれた時の引数（pins、スタックに積んである）で、書いたとおりの再帰（exact）をやり直す。値を書き換えない関数なら、やり直しても同じ答え。
+ * 構造体を書き換えうる関数（stirs）は、2度書くことになるので、輪にしない。
  * 掛け算も同じ：0 が1つでも在れば、どこで溢れても答えは 0。無ければ、後ろからの積の大きさは全体を超えない。
  * ただ、大きさ 2^63 は負の側にだけ在るので（全体が MIN、後ろからの積が +2^63）、全体も見てから答える。
  */
@@ -40,7 +41,7 @@ function fits(s, T) {
 export function accumulate(program, T) {
   for (const s of [...program.live]) {
     for (const op of ["+", "*"]) {
-      if (s.ret.k !== "int" || s.global || s.root || !s.args.length || !fits(s, T) || !plain(s)) continue;
+      if (s.ret.k !== "int" || s.global || s.root || !s.args.length || !fits(s, T) || !plain(s) || stirs(s)) continue;
       let steps = 0;
       let calm = true; // 足す物も底の値も、全部 0 以上
       const scan = (n) => {
@@ -67,6 +68,15 @@ function plain(s) {
   let ok = true;
   walk(s.body, (n) => (ok &&= n.n !== "build" && !(n.n === "call" && hasList(n.spec.ret))));
   return ok;
+}
+
+/** 走らせると、構造体を書き換えうるか。 */
+function stirs(s, seen = new Set()) {
+  if (seen.has(s)) return false;
+  seen.add(s);
+  let r = false;
+  walk(s.body, (n) => (r ||= n.n === "store" || (n.n === "call" && stirs(n.spec, seen))));
+  return r;
 }
 
 function rewrite(program, s, op, calm) {

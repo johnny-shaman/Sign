@@ -710,6 +710,10 @@ export class Generator {
         this.prune(st, later);
         T.note(this, e.id);
         return this.follow(k, live, C, st);
+      case "store":
+        this.prune(st, union(later, fv(e)));
+        T.put64(this, T.homeMem(e.label, e.off), this.op(e.args[0], st));
+        return this.follow(k, live, C, st);
       case "ext":
       case "call":
         if (e.n === "ext" || !(e.t.k === "list" && e.spec.append)) return this.genCall(n, live, C, st, later);

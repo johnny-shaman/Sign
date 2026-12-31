@@ -84,6 +84,8 @@ export const aarch64 = {
   // ---- レジスタに入り切らない語
   need: () => ({ g: 3, x: 3 }),
   slotMem: (off) => mem(SP, off),
+  /** 値の定義の置き場。 */
+  homeMem: (l, off) => `@${l}${off ? `+${off}` : ""}`,
   areaMem: (g, k) => `@sign_area${k ? `+${8 * k}` : ""}`,
   reserve: (g, n) => g.put(`sub ${SP}, ${SP}, #${8 * n}`),
   copy64(g, to, from) {

@@ -5,14 +5,15 @@
 	.set CALL_BYTES, 1 << 28          # 呼び出しのスタック（256 MiB）
 	.set VESSEL_BYTES, 1 << 30        # 器のスタック（1 GiB）
 	.set ARENA_BYTES, 1 << 30         # 要素になった器の積み場（1 GiB）
+	.set KEEP_BYTES, 1 << 30          # 構造体の欄へ書いた並びの置き場（1 GiB）
 	.set GUARD_BYTES, 1 << 20
 	.set OUT_BYTES, 1 << 16
 
 	.text
 	.globl _start
 _start:
-	mov rsi, CALL_BYTES + VESSEL_BYTES + ARENA_BYTES + 3 * GUARD_BYTES
-	mov eax, 9                        # mmap：低い方から [番][呼び出し][器][番][要素][番]
+	mov rsi, CALL_BYTES + VESSEL_BYTES + ARENA_BYTES + KEEP_BYTES + 4 * GUARD_BYTES
+	mov eax, 9                        # mmap：低い方から [番][呼び出し][器][番][要素][番][欄の並び][番]
 	mov edi, 0
 	mov edx, 3
 	mov r10d, 0x4022                  # PRIVATE | ANONYMOUS | NORESERVE
@@ -44,6 +45,16 @@ _start:
 	mov rsi, GUARD_BYTES
 	mov edx, 0
 	mov eax, 10                       # 要素の上の番
+	syscall
+	mov rdi, qword ptr [rip+sign_end]
+	add rdi, GUARD_BYTES
+	mov qword ptr [rip+sign_kept], rdi
+	mov rax, KEEP_BYTES
+	add rdi, rax
+	mov qword ptr [rip+sign_last], rdi
+	mov rsi, GUARD_BYTES
+	mov edx, 0
+	mov eax, 10                       # 欄の並びの上の番
 	syscall
 	lea rdi, [rip+sign_altstack]
 	mov eax, 131                      # sigaltstack
@@ -165,6 +176,12 @@ sign_fault:
 	jb .Lwild
 	add rcx, GUARD_BYTES
 	cmp rax, rcx
+	jb .Lresource
+	mov rcx, qword ptr [rip+sign_last]
+	cmp rax, rcx
+	jb .Lwild
+	add rcx, GUARD_BYTES
+	cmp rax, rcx
 	jae .Lwild
 .Lresource:
 	mov rax, qword ptr [rip+sign_row_sp]
@@ -268,22 +285,34 @@ sign_lodge:
 	cmp rdi, rcx
 	jb .Lcopied
 	mov rcx, qword ptr [rip+sign_high]
+	lea r8, [rip+sign_arena]
+.Lstow:
 	cmp rdi, rcx
 	jae .Lcopied
 	mov rcx, rsi
 	sub rcx, rdi
 	mov rsi, rdi
-	mov rdi, qword ptr [rip+sign_arena]
+	mov rdi, qword ptr [r8]
 	add rdi, 7
 	and rdi, -8
 	push rdi
 	lea rdx, [rdi+rcx]
-	push rdx
-	mov qword ptr [rip+sign_arena], rdx
 	call .Lcopy
-	pop rdx
+	mov qword ptr [r8], rdx
 	pop rax
 	ret
+# 構造体の欄へ書く並び [rdi, rsi) を、行が終わっても残る所へ写す。字面と、もう写した物は、そのまま。答えは rax, rdx。
+	.globl sign_keep
+sign_keep:
+	mov rax, rdi
+	mov rdx, rsi
+	mov rcx, qword ptr [rip+sign_low]
+	add rcx, CALL_BYTES + GUARD_BYTES
+	cmp rdi, rcx
+	jb .Lcopied
+	mov rcx, qword ptr [rip+sign_end]
+	lea r8, [rip+sign_kept]
+	jmp .Lstow
 
 # ---- 書く
 	.globl sign_put_text
@@ -1000,4 +1029,8 @@ sign_row_arena:
 sign_arena:
 	.zero 8
 sign_end:
+	.zero 8
+sign_kept:
+	.zero 8
+sign_last:
 	.zero 8
