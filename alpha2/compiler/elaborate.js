@@ -79,6 +79,13 @@ function namesIn(x) {
   go(x);
   return s;
 }
+/**
+ * 立った比べが返す辺。構文木で変数の辺（名前を含む辺）が1つに決まれば、その辺。両方か、どちらも名前を含まなければ左。
+ * 右の辺が答えになるのは、左が名前を含まず、右が含む時だけ。
+ */
+const answersRight = (left, right) => !namesIn(left).size && namesIn(right).size > 0;
+/** 左だけを書いた比べの点なし（`[3 <]`・`[3 ==]`）の、書いた左が名前を含まないか。 */
+const holeAnswers = (t) => (t.sym in FLIP || t.sym === "==" || t.sym === "!==") && !!t.left && !namesIn(t.left).size;
 const sizeCache = new WeakMap();
 function treeSize(x) {
   if (!x || typeof x !== "object") return 0;
@@ -498,7 +505,7 @@ export class Elaborator {
         const left = this.settle(this.row(row.left, env, "eval", facts, line), facts);
         const right = (f) => this.settle(this.row(row.right, env, "eval", f, line), f);
         return this.bind(left, facts, (a, f) => this.bind(right(f), f, (b, g) => {
-          const yes = (h) => this.leaf(a, h);
+          const yes = (h) => this.leaf(answersRight(row.left, row.right) ? b : a, h);
           return eq ? this.same(a, b, g, yes, nothing) : this.same(a, b, g, nothing, yes);
         }, (g) => (eq ? nothing(g) : this.leaf(a, g))), (f) => (eq ? nothing(f) : right(f)));
       }
@@ -932,8 +939,9 @@ export class Elaborator {
     }
     if (FLIP[sym]) {
       const alone = sym === "!=";
+      const right = answersRight(t.left, t.right);
       const e = l(facts);
-      return born(this.bind(e, facts, (a, f) => this.bind(r(f), f, (b, g) => this.compareTo(sym, a, b, g, (h) => this.leaf(a, h), nothing), (g) => (alone ? this.leaf(a, g) : nothing(g))), (f) => (alone ? r(f) : nothing(f))), () => birth(e));
+      return born(this.bind(e, facts, (a, f) => this.bind(r(f), f, (b, g) => this.compareTo(sym, a, b, g, (h) => this.leaf(right ? b : a, h), nothing), (g) => (alone ? this.leaf(a, g) : nothing(g))), (f) => (alone ? r(f) : nothing(f))), () => birth(right ? r(facts) : e));
     }
     // `x ' k` と、その鏡の `k @ x`。鍵は字面で読む。
     if (sym === "'" || sym === "@") {
@@ -968,7 +976,7 @@ export class Elaborator {
         return this.bind(this.row(row.left, env, "keep", facts, line), facts, (d, f) => this.leaf(d.d === "fn" ? this.mapOf(d) : d, f), nothing);
       }
       const e = this.settle(this.row(row.left || row.right, env, "eval", facts, line), facts);
-      return this.bind(e, facts, (d, f) => this.leaf(this.sectionOf(row.sym, row.left ? d : null, row.left ? null : d), f), (f) => this.leaf(this.sectionOf(row.sym, null, null), f));
+      return this.bind(e, facts, (d, f) => this.leaf(this.sectionOf(row.sym, row.left ? d : null, row.left ? null : d, null, holeAnswers(row)), f), (f) => this.leaf(this.sectionOf(row.sym, null, null), f));
     }
     const t = singleTerm(row);
     if (!t) return null;
@@ -981,16 +989,17 @@ export class Elaborator {
     const key = sym === "'" ? t.right : sym === "@" ? t.left : null;
     if (key) return this.keyOf(key, env, facts, line, (k, f) => this.leaf(this.sectionOf(sym, null, null, k), f));
     const e = this.settle(this.term(t.left || t.right, env, facts, line), facts);
-    return this.bind(e, facts, (d, f) => this.leaf(this.sectionOf(sym, t.left ? d : null, t.left ? null : d), f), (f) => this.leaf(this.sectionOf(sym, null, null), f));
+    return this.bind(e, facts, (d, f) => this.leaf(this.sectionOf(sym, t.left ? d : null, t.left ? null : d, null, holeAnswers(t)), f), (f) => this.leaf(this.sectionOf(sym, null, null), f));
   }
-  sectionOf(sym, l, r, key = null) {
+  // hole は、比べが立った時に、後から来る右の値が答えになる印（`[3 <] x` は `3 < x` と同じ x）。
+  sectionOf(sym, l, r, key = null, hole = false) {
     const name = `[${sym}]`;
     if (!l && !r && !key && FOLDS.has(sym)) return fnDesc({ id: name, name, fold: sym, params: [{ k: "rest" }], inline: true, native: (el, [d], facts) => el.foldAll(sym, d, facts) });
-    const say = key ? `(${sym}${key.k}:${key.name ?? key.i ?? ""})` : `(${sym})`;
+    const say = key ? `(${sym}${key.k}:${key.name ?? key.i ?? ""})` : hole ? `(${sym} _)` : `(${sym})`;
     // 計算した鍵は、束ねた値として持つ（切り出しの両端は l と r）。
     if (key && key.k === "slice") [l, r] = [key.a, key.b];
     else if (key && key.d) r = key.d;
-    return fnDesc({ id: say, name, sec: sym, key: key ? { k: key.k, name: key.name, i: key.i } : null, l, r, params: Array(key ? 1 : (l ? 0 : 1) + (r ? 0 : 1)).fill({ k: "name" }) });
+    return fnDesc({ id: say, name, sec: sym, hole, key: key ? { k: key.k, name: key.name, i: key.i } : null, l, r, params: Array(key ? 1 : (l ? 0 : 1) + (r ? 0 : 1)).fill({ k: "name" }) });
   }
   mapOf(fn) {
     return fnDesc({ id: "[,]", name: "[F,]", l: fn, r: null, params: [{ k: "rest" }], inline: true, native: (el, [d], facts, line, f) => el.mapAll(f.l, d, facts) });
@@ -1005,13 +1014,13 @@ export class Elaborator {
       const k = f.key;
       return this.getKey(recv[0], k.k === "slice" ? { ...k, a: f.l, b: f.r } : { ...k, d: f.r }, facts);
     }
-    return this.apply2(f.sec, f.l || recv[0], f.r || recv[recv.length - 1], facts);
+    return this.apply2(f.sec, f.l || recv[0], f.r || recv[recv.length - 1], facts, f.hole);
   }
-  /** 在る2つの値に、中置の演算子を当てる。 */
-  apply2(sym, a, b, facts) {
+  /** 在る2つの値に、中置の演算子を当てる。right は、立った比べが右を返す印。 */
+  apply2(sym, a, b, facts, right = false) {
     if (ARITH.has(sym)) return this.arith(sym, a, b, facts);
     if (BITS.has(sym)) return this.bits(sym, a, b, facts);
-    const yes = (f) => this.leaf(a, f);
+    const yes = (f) => this.leaf(right ? b : a, f);
     if (FLIP[sym]) return this.compareTo(sym, a, b, facts, yes, nothing);
     if (sym[0] === "~") return this.range(sym, a, b, facts);
     switch (sym) {
