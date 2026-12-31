@@ -104,7 +104,29 @@ accumulator stay named open
 `loop-vessel-return-apply-surplus`), RISC-V refuses the
 three words in the fn bundle as before, and the
 self-hosted compiler is unchanged
-(`loop-vessel-return-selfhost-parity`, named open). An unresolved package or an unknown name is a
+(`loop-vessel-return-selfhost-parity`, named open). A
+named composition applied where its bound claim states
+the stages (`Fn:capture$compose2<Fn:inc;Fn:dbl>`) and
+the argument and every intermediate answer seat are
+present-certain lowers to direct calls of the stage
+labels in written order (`named-compose-direct`), on
+x64, AArch64, RISC-V (the APPLY site; the closure
+construction still refuses in its fn bundle) and the
+LLVM route: no outer `apply_cell`, no compose body
+frame, no per-stage `apply_cell` or fn_table dispatch.
+A bound, capturing, multi-mouth or unnamed stage, a
+`!_`/Maybe/Cell argument, and an intermediate answer
+that may be `!_` (the next stage then stands unbound
+as a closure value) keep `apply_cell` under named
+declines (`named-compose-direct-bound-stage`,
+`-capture-stage`, `-arity-stage`, `-unstated-stage`,
+`-void-arg`, `-maybe-arg`, `-cell-arg`,
+`-intermediate-open`); the stage/CHECKFN/compose
+closure construction itself still stands
+(`named-compose-direct-closure-construction`), and the
+self-hosted compiler is unchanged
+(`named-compose-direct-selfhost-parity`, named open).
+An unresolved package or an unknown name is a
 loud refusal with no output; there is no fallback.
 Named limits: `dist/` must be built
 (`npm run build`), no device is bound at compile time

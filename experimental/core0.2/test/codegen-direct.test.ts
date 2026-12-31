@@ -6813,3 +6813,258 @@ test("direct: loop-vessel-return fires, values agree", (t) => {
       "assembled only, execution unconfirmed");
   }
 });
+
+// named-compose-direct (opt-six #3, 2026-12-31): a
+// compose closure applied where its bound claim states
+// the stages and the argument and every intermediate
+// answer seat are present-certain lowers to direct
+// calls of the named stage labels in written order --
+// no outer apply_cell, no compose body frame, no
+// per-stage apply_cell or fn_table dispatch. The
+// intermediate present proof is load-bearing: a !_
+// stage answer binds nothing at the next stage, whose
+// closure then stands as the value, so a chain whose
+// intermediate seat may be !_ never calls directly.
+// Bound, capturing, multi-mouth and unnamed stages and
+// a !_ / Maybe / Cell argument keep apply_cell under
+// the named declines in the EmitResult record; the
+// closure construction itself still stands
+// (named-compose-direct-closure-construction), RISC-V
+// lowers the APPLY site while that construction still
+// refuses in its fn bundle, and the selfhost parity is
+// named-compose-direct-selfhost-parity, named open.
+test("direct: named-compose-direct fires, values agree", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "sign-named-compose-"));
+  const incDbl = "inc: x? x + 1\ndbl: x? x * 2\n";
+  // Source compose of two named stages: the record
+  // stands on every target, the capture claim and the
+  // typed seats stand as before, AArch64 refusals 0.
+  const src = entrySrc(incDbl + "main: say (inc dbl 40)\n");
+  const sx = emitX64(src.prog, src.pins);
+  assert.deepEqual(sx.namedComposeDirect,
+    ["main: APPLY inc dbl"]);
+  assert.deepEqual(emitAarch64(src.prog, src.pins)
+    .namedComposeDirect, sx.namedComposeDirect);
+  assert.deepEqual(emitRiscv64(src.prog, src.pins)
+    .namedComposeDirect, sx.namedComposeDirect);
+  assert.deepEqual(emitLlvm(src.prog, src.pins)
+    .namedComposeDirect, sx.namedComposeDirect);
+  assert.ok(sx.captureClaim.includes(
+    "main: APPLY capture$compose2 capture-chain " +
+    "[Fn:inc, Fn:dbl] arg Int -> Int"));
+  assert.equal(a64Refusals(src.prog, src.pins), 0);
+  // RISC-V: the APPLY site lowers, the closure
+  // construction before it still refuses by name.
+  assert.ok(emitRiscv64(src.prog, src.pins).open.some(
+    (o) => o.startsWith("riscv64: CLOSURE")));
+  assert.equal(entryRun(dir, "basic", src.prog, src.pins),
+    "82\n82\n");
+  const a = emitAarch64(src.prog, src.pins);
+  const aPath = join(dir, "basic-a64");
+  writeFileSync(aPath, assembleElfAarch64(a.text));
+  chmodSync(aPath, 0o755);
+  assembleElfRiscv64(emitRiscv64(src.prog, src.pins).text);
+  const qemu = ["qemu-aarch64", "qemu-aarch64-static"]
+    .find((c) => have(c));
+  if (qemu) {
+    const runA = spawnSync(qemu, [aPath],
+      { encoding: "utf8" });
+    assert.equal(runA.status, 0);
+    assert.equal(runA.stdout, "82\n82\n");
+  }
+  if (have("clang")) {
+    const llPath = join(dir, "basic.ll");
+    const lPath = join(dir, "basic-llvm");
+    writeFileSync(llPath,
+      emitLlvm(src.prog, src.pins).text);
+    const cc = spawnSync("clang",
+      ["-O2", llPath, "-o", lPath, "-lm"],
+      { encoding: "utf8" });
+    assert.equal(cc.status, 0, `clang: ${cc.stderr}`);
+    const runL = spawnSync(lPath, [], { encoding: "utf8" });
+    assert.equal(runL.stdout, "82\n82\n");
+  }
+  // Nested compose flattens to one direct site; three
+  // stages, a recursive stage and mutually recursive
+  // stages call directly in written order.
+  const shapes: [string, string, string, string][] = [
+    ["nested",
+      incDbl + "dec: x? x - 1\n" +
+      "main: say ((inc dbl) dec 40)\n",
+      "81\n81\n", "main: APPLY inc dbl dec"],
+    ["three", "inc: x? x + 1\n" +
+      "main: say (inc inc inc 40)\n",
+      "43\n43\n", "main: APPLY inc inc inc"],
+    ["recursion", "inc: x? x + 1\n" +
+      "sum: n? (n < 1 & 0) | (n + (sum (n - 1)))\n" +
+      "main: say (inc sum 4)\n",
+      "15\n15\n", "main: APPLY inc sum"],
+    ["vessel-mid", "pair: x? [x (x + 1)]\n" +
+      "sumv: xs? [+] xs~\n" +
+      "main: say (pair sumv 20)\n",
+      "41\n41\n", "main: APPLY pair sumv"],
+    ["mutual", "inc: x? x + 1\n" +
+      "even: n? (n < 1 & 1) | (odd (n - 1))\n" +
+      "odd: n? (n < 1 & 0) | (even (n - 1))\n" +
+      "main: say (even inc 4)\n",
+      "2\n2\n", "main: APPLY even inc"],
+  ];
+  for (const [tag, sn, want, record] of shapes) {
+    const s = entrySrc(sn);
+    assert.deepEqual(
+      emitX64(s.prog, s.pins).namedComposeDirect,
+      [record], tag);
+    assert.equal(entryRun(dir, tag, s.prog, s.pins),
+      want, tag);
+  }
+  // CHECKFN substitution stages: a !_ stage drops to
+  // the identity claim and calls directly; a non-Fn
+  // stage drops to the void function as the last
+  // stage, its !_ answer standing as it is.
+  const L = (n: number): Word => ["LIT", n];
+  const clo = (n: string): Word => ["CLOSURE", `${n}:0`];
+  const chk: Word = ["CHECKFN", "id:voidfn"];
+  const compose2: Word = ["CLOSURE", "capture$compose2:2"];
+  const print: Word[] = [["EMIT"], ["DROP"], L(0), ["HALT"]];
+  const defs = new Map<string, Word[]>([
+    ["inc", [["PICK", 0], L(1), ["ADD"], ["SLIDE", 1],
+      ["RET"]]],
+    ["id", [["PICK", 0], ["SLIDE", 1], ["RET"]]],
+    ["voidfn", [["VOID"], ["SLIDE", 1], ["RET"]]],
+    ["capture$compose2", [["PICK", 2], ["PICK", 1],
+      ["APPLY", 2], ["PICK", 2], ["SWAP"], ["APPLY", 2],
+      ["SLIDE", 3], ["RET"]]],
+  ]);
+  const fns = new Map([
+    ["inc", { arity: 1, captures: 0, kind: "plain" as const }],
+    ["id", { arity: 1, captures: 0,
+      kind: "identity" as const }],
+    ["voidfn", { arity: 1, captures: 0,
+      kind: "plain" as const }],
+    ["capture$compose2",
+      { arity: 1, captures: 2, kind: "compose" as const }],
+  ]);
+  const voidStage: ForthProgram = {
+    defs, fns,
+    words: [["VOID"], chk, clo("inc"), chk, compose2,
+      L(41), ["APPLY", 0], ...print],
+  };
+  assert.deepEqual(
+    emitX64(voidStage, new Map()).namedComposeDirect,
+    ["main: APPLY id inc"]);
+  assert.equal(entryRun(dir, "void-stage", voidStage,
+    new Map()), "42\n");
+  const nonFnLast: ForthProgram = {
+    defs, fns,
+    words: [clo("inc"), chk, L(7), chk, compose2,
+      L(41), ["APPLY", 0], ["PRESENT"], ...print],
+  };
+  assert.deepEqual(
+    emitX64(nonFnLast, new Map()).namedComposeDirect,
+    ["main: APPLY inc voidfn"]);
+  assert.equal(entryRun(dir, "nonfn-last", nonFnLast,
+    new Map()), "0\n");
+  if (!qemu) {
+    t.skip("qemu-aarch64 not available; AArch64/RISC-V " +
+      "assembled only, execution unconfirmed");
+  }
+});
+
+test("direct: named-compose-direct declines stay named", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sign-named-compose-"));
+  const incDbl = "inc: x? x + 1\ndbl: x? x * 2\n";
+  // Every decline keeps apply_cell and the interpreter
+  // value: bound stage, pf/capture stage, !_ / Maybe
+  // argument (the claim stands, then applies), a void
+  // or Maybe intermediate (the next stage stands
+  // unbound), and a returned compose whose claim
+  // escaped (intermediate seat Cell).
+  const shapes: [string, string, string][] = [
+    ["bound", "add2: x y? x + y\ndbl: x? x * 2\n" +
+      "main: say ((add2 40) dbl 1)\n", "82\n82\n"],
+    ["pf", "dbl: x? x * 2\n" +
+      "main: say ([+ 2] dbl 40)\n", "84\n84\n"],
+    ["capture", "dbl: x? x * 2\n" +
+      "f: x? [y? y + x] dbl 40\nmain: say (f 1)\n", "82\n82\n"],
+    ["void-mid", "vf: x? !_\ndbl: x? x * 2\n" +
+      "main: say ((vf dbl 40) 1)\n", "2\n2\n"],
+    ["void-arg", incDbl +
+      "main: say ((inc dbl !_) 40)\n", "82\n82\n"],
+    ["maybe-arg", incDbl +
+      "main: say ((inc dbl (7 / 0)) 40)\n", "82\n82\n"],
+    ["maybe-mid", "half: x? x / 2\ndbl: x? x * 2\n" +
+      "main: say (half dbl 40)\n", "40\n40\n"],
+    ["returned", incDbl + "mk: inc dbl\n" +
+      "main: say (mk 40)\n", "82\n82\n"],
+  ];
+  for (const [tag, sn, want] of shapes) {
+    const s = entrySrc(sn);
+    assert.deepEqual(
+      emitX64(s.prog, s.pins).namedComposeDirect, [], tag);
+    assert.deepEqual(
+      emitAarch64(s.prog, s.pins).namedComposeDirect,
+      [], tag);
+    assert.deepEqual(
+      emitLlvm(s.prog, s.pins).namedComposeDirect, [], tag);
+    assert.equal(entryRun(dir, tag, s.prog, s.pins),
+      want, tag);
+  }
+  // Hand shapes: a two-mouth stage binds partial and
+  // the identity stage answers that partial; a
+  // capturing stage reads its capture cell; two claims
+  // joined at a branch state no stage name. All keep
+  // apply_cell, values as the generic body reads.
+  const L = (n: number): Word => ["LIT", n];
+  const clo = (n: string): Word => ["CLOSURE", `${n}:0`];
+  const chk: Word = ["CHECKFN", "id:voidfn"];
+  const compose2: Word = ["CLOSURE", "capture$compose2:2"];
+  const print: Word[] = [["EMIT"], ["DROP"], L(0), ["HALT"]];
+  const defs = new Map<string, Word[]>([
+    ["inc", [["PICK", 0], L(1), ["ADD"], ["SLIDE", 1],
+      ["RET"]]],
+    ["dbl", [["PICK", 0], L(2), ["MUL"], ["SLIDE", 1],
+      ["RET"]]],
+    ["add2", [["PICK", 1], ["PICK", 1], ["ADD"],
+      ["SLIDE", 2], ["RET"]]],
+    ["lam", [["PICK", 1], ["PICK", 1], ["ADD"],
+      ["SLIDE", 2], ["RET"]]],
+    ["id", [["PICK", 0], ["SLIDE", 1], ["RET"]]],
+    ["voidfn", [["VOID"], ["SLIDE", 1], ["RET"]]],
+    ["capture$compose2", [["PICK", 2], ["PICK", 1],
+      ["APPLY", 2], ["PICK", 2], ["SWAP"], ["APPLY", 2],
+      ["SLIDE", 3], ["RET"]]],
+  ]);
+  const fns = new Map([
+    ["inc", { arity: 1, captures: 0, kind: "plain" as const }],
+    ["dbl", { arity: 1, captures: 0, kind: "plain" as const }],
+    ["add2", { arity: 2, captures: 0,
+      kind: "plain" as const }],
+    ["lam", { arity: 1, captures: 1,
+      kind: "plain" as const }],
+    ["id", { arity: 1, captures: 0,
+      kind: "identity" as const }],
+    ["voidfn", { arity: 1, captures: 0,
+      kind: "plain" as const }],
+    ["capture$compose2",
+      { arity: 1, captures: 2, kind: "compose" as const }],
+  ]);
+  const hand: [string, Word[], string][] = [
+    ["arity2", [clo("add2"), chk, clo("id"), chk,
+      compose2, L(40), ["APPLY", 0], L(1), ["APPLY", 0],
+      ...print], "41\n"],
+    ["capture-hand", [L(100), ["CLOSURE", "lam:1"], chk,
+      clo("dbl"), chk, compose2, L(40), ["APPLY", 0],
+      ...print], "280\n"],
+    ["joined", [L(1), ["JZ", 8], clo("inc"), chk,
+      clo("dbl"), chk, compose2, ["JMP", 13], clo("dbl"),
+      chk, clo("inc"), chk, compose2, L(40),
+      ["APPLY", 0], ...print], "82\n"],
+  ];
+  for (const [tag, words, want] of hand) {
+    const prog: ForthProgram = { defs, fns, words };
+    assert.deepEqual(
+      emitX64(prog, new Map()).namedComposeDirect, [], tag);
+    assert.equal(entryRun(dir, tag, prog, new Map()),
+      want, tag);
+  }
+});

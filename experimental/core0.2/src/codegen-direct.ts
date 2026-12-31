@@ -1083,6 +1083,77 @@ export interface EmitResult {
    *  parity is loop-vessel-return-selfhost-parity,
    *  named open. No new SNIR word stands. */
   loopVesselReturn: string[];
+  /** named-compose-direct firing record (opt-six #3,
+   *  2026-12-31): APPLY sites this target lowered to
+   *  direct calls of the named stages, one entry per
+   *  site (`stream: APPLY stage...`). The seat effect
+   *  that closes it: the head seat is a compose
+   *  closure's bound claim
+   *  (`Fn:capture$compose2<Fn:inc;Fn:dbl>`, the
+   *  checkfn-capture-claim snapshot), so the stage
+   *  names and their order stand for this closure
+   *  instance, and the argument seat and every
+   *  intermediate answer seat but the last are
+   *  present-certain (never Void / Maybe / Cell /
+   *  Bottom). Each stage is a named definition with
+   *  no captures, one mouth and an empty bound row
+   *  (plain / pattern / seats / identity), or a
+   *  nested compose claim flattening under the same
+   *  reading. Then every step of the compose body --
+   *  apply(stage, cur) at mode 2 -- is determined:
+   *  a present argument enters the one mouth whole,
+   *  so no bind / partial / surplus / spread branch
+   *  of apply_cell stands, and the frame apply_cell
+   *  would push (no bound cells, the argument) is
+   *  the cell already on the stack. The lowering
+   *  drops the compose closure cell under the
+   *  argument (read, never written: the definition
+   *  snapshot stands) and calls each stage label in
+   *  written order, so the outer apply_cell, the
+   *  compose body frame and one apply_cell plus
+   *  fn_table dispatch per stage are gone; the call
+   *  depth stands one compose frame lower. The
+   *  intermediate present proof is the load-bearing
+   *  half: a !_ stage answer binds nothing at the
+   *  next stage, whose closure itself then stands
+   *  as the value the stage after receives, so a
+   *  chain whose intermediate seat may be !_ is
+   *  never called directly. Declines stay named,
+   *  the apply_cell path standing with the same
+   *  value: a bound stage
+   *  (named-compose-direct-bound-stage, the bound
+   *  cell's value is no seat claim), a capturing or
+   *  synthetic stage (named-compose-direct-capture-
+   *  stage), a stage whose mouth row is not one
+   *  (named-compose-direct-arity-stage), a stage
+   *  seat stating no name
+   *  (named-compose-direct-unstated-stage, the join
+   *  or escape that dropped the claim), a Void /
+   *  Maybe / Cell argument
+   *  (named-compose-direct-void-arg / -maybe-arg /
+   *  -cell-arg: a !_ argument binds nothing and the
+   *  claim stands), an intermediate answer seat
+   *  that may be !_ (named-compose-direct-
+   *  intermediate-open), and the stage / CHECKFN /
+   *  compose closure construction itself, which
+   *  still stands before the site
+   *  (named-compose-direct-closure-construction:
+   *  the argument code between construction and
+   *  APPLY reads stack depths the seat claim alone
+   *  does not transport). A tail site keeps direct
+   *  call plus RET (named-compose-direct-self-tail).
+   *  The evaluator's compose answers !_ at a void
+   *  intermediate where this body stands the next
+   *  stage's closure; that divergence stands as it
+   *  was, the decline keeping the compiled value
+   *  (named-compose-direct-evaluate-void-divergence).
+   *  RISC-V lowers the APPLY site itself (CALL
+   *  stands in its first bundle) while the closure
+   *  construction still refuses there in the fn
+   *  bundle. The selfhost codegen.sn parity is
+   *  named-compose-direct-selfhost-parity, named
+   *  open. No new SNIR word stands. */
+  namedComposeDirect: string[];
 }
 
 /** Target lowering rows for the canonical SNIR word set
@@ -1379,6 +1450,15 @@ interface Annotated {
   // across a mixed pair -- the seat pair is the
   // claim, never re-derived from tags at runtime.
   operandSeats?: [SeatX, SeatX];
+  // named-compose-direct: on an APPLY word whose head
+  // seat is a compose bound claim meeting the firing
+  // reading (see EmitResult), the flattened named
+  // stages in written order. The emitter drops the
+  // compose closure cell under the argument and calls
+  // each stage label directly instead of apply_cell.
+  // Absent on every declined site, where apply_cell
+  // stands with the same value.
+  directStages?: string[];
   // Seat of the stack top after this word, recorded so
   // the distributive factor pass (区切りD1) can judge
   // its candidates in this same seat simulation instead
@@ -2955,6 +3035,7 @@ function annotate(
     let maybeSeats: Annotated["maybe"];
     let voidSeats: Annotated["voidSeats"];
     let operandSeats: Annotated["operandSeats"];
+    let directStages: Annotated["directStages"];
     // Bottom propagation (区切り4e): a word consuming a
     // Bottom seat answers Bottom, so an entry seat no
     // candidate has reached yet cannot pollute a
@@ -4558,11 +4639,58 @@ function annotate(
         } else {
           let cur: SeatX = isMaybe(argSeat)
             ? presentPartSeat(argSeat) : argSeat;
-          for (const stage of stages) {
+          // named-compose-direct: the chain reads
+          // direct exactly where every step is
+          // determined -- a present-certain argument
+          // and intermediate answer seats (a !_ answer
+          // would leave the next stage unbound, its
+          // closure standing as the value), and each
+          // stage a named captures-0 one-mouth
+          // definition with an empty bound row, or a
+          // nested compose claim whose own chain
+          // already read direct at this input seat
+          // (flattened here, its internal intermediate
+          // proof carried). Every other shape declines
+          // by the names in the EmitResult record and
+          // apply_cell stands.
+          const presentCertain = (s: SeatX): boolean =>
+            s !== "Void" && s !== "Cell" &&
+            s !== "Bottom" && !isMaybe(s);
+          const flat: string[] = [];
+          let directOk = presentCertain(argSeat);
+          stages.forEach((stage, stageIdx) => {
             const sub = annotate(
               [["APPLY", 2]], [stage, cur], pins, open,
               where, fns, wiring, ctx, undefined, nameCtx);
-            cur = sub[0]?.seat ?? "Cell";
+            const next = sub[0]?.seat ?? "Cell";
+            const claim = parseFnClaim(stage);
+            const info = claim !== undefined
+              ? fns.get(claim.name) : undefined;
+            if (claim === undefined || info === undefined) {
+              directOk = false;
+            } else if (info.kind === "compose") {
+              const inner = sub[0]?.directStages;
+              if (inner === undefined) directOk = false;
+              else flat.push(...inner);
+            } else if (claim.bound.length !== 0 ||
+                info.captures !== 0 || info.arity !== 1 ||
+                (info.kind !== undefined &&
+                 info.kind !== "plain" &&
+                 info.kind !== "pattern" &&
+                 info.kind !== "seats" &&
+                 info.kind !== "identity")) {
+              directOk = false;
+            } else {
+              flat.push(claim.name);
+            }
+            if (stageIdx < stages.length - 1 &&
+                !presentCertain(next)) {
+              directOk = false;
+            }
+            cur = next;
+          });
+          if (directOk && flat.length > 0) {
+            directStages = flat;
           }
           const result = isMaybe(argSeat) ? "Cell" as SeatX
             : cur;
@@ -5816,6 +5944,7 @@ function annotate(
       maybeSeats = undefined;
       voidSeats = undefined;
       operandSeats = undefined;
+      directStages = undefined;
       kind = undefined;
     }
     {
@@ -5981,6 +6110,7 @@ function annotate(
       ...(maybeSeats ? { maybe: maybeSeats } : {}),
       ...(voidSeats ? { voidSeats } : {}),
       ...(operandSeats ? { operandSeats } : {}),
+      ...(directStages ? { directStages } : {}),
       ...(stack.length > 0
         ? { seat: stack[stack.length - 1] as SeatX } : {}),
     });
@@ -7867,12 +7997,13 @@ export function emitX64(
   const typedRegisterNotag: string[] = [];
   const floatSeat: string[] = [];
   const loopVesselReturn: string[] = [];
+  const namedComposeDirect: string[] = [];
   const emitStream = (
     stream: Annotated[], prefix: string, isDef: boolean,
     selfName?: string,
   ): void => {
     const streamName = selfName ?? "main";
-    stream.forEach(({ word, mode, kind, maybe, voidSeats, operandSeats }, i) => {
+    stream.forEach(({ word, mode, kind, maybe, voidSeats, operandSeats, directStages }, i) => {
       const [op, arg] = word;
       lines.push(`${prefix}_${i}:`);
       const u = uid++;
@@ -8327,7 +8458,25 @@ export function emitX64(
         lines.push(`\tmovl $${codeIdOf(codeIds, name, op)}, %edi`,
           `\tmovl $${n}, %esi`, "\tcall closure_new");
       } else if (op === "APPLY") {
-        lines.push(`\tmovl $${arg as number}, %edi`, "\tcall apply_cell");
+        if (directStages !== undefined &&
+            directStages.every((n) => defs.has(n))) {
+          // named-compose-direct: drop the compose
+          // closure cell under the argument (the
+          // snapshot is read, never written), then
+          // call each named stage label in order --
+          // no apply_cell, no fn_table dispatch.
+          namedComposeDirect.push(
+            `${streamName}: APPLY ${directStages.join(" ")}`);
+          lines.push("\tmovq (%rbx), %rax",
+            "\tmovq 8(%rbx), %rcx", "\taddq $16, %rbx",
+            "\tmovq %rax, (%rbx)", "\tmovq %rcx, 8(%rbx)");
+          for (const n of directStages) {
+            lines.push(`\tcall ${defLabel(n)}`);
+          }
+        } else {
+          lines.push(`\tmovl $${arg as number}, %edi`,
+            "\tcall apply_cell");
+        }
       } else if (op === "MAPAPPLY") {
         loopVesselReturn.push(`${streamName}: ${op}`);
         lines.push("\tcall mapapply_cell");
@@ -8518,6 +8667,7 @@ export function emitX64(
     presentNarrowing, cellKindNarrowing,
     cellJoinGuard, spreadApplyClaim, captureClaim,
     typedRegisterNotag, floatSeat, loopVesselReturn,
+    namedComposeDirect,
   };
 }
 
@@ -13208,6 +13358,7 @@ export function emitAarch64(
   const typedRegisterNotag: string[] = [];
   const floatSeat: string[] = [];
   const loopVesselReturn: string[] = [];
+  const namedComposeDirect: string[] = [];
   // float-seat binary lowering, the x64 reading:
   // maybe tag reads inline, survival cell as it
   // stands, Int/Char converted by value, zero
@@ -13292,7 +13443,7 @@ export function emitAarch64(
     selfName?: string, cellArithHelper = false,
   ): void => {
     const streamName = selfName ?? "main";
-    stream.forEach(({ word, mode, kind, maybe, voidSeats, operandSeats }, i) => {
+    stream.forEach(({ word, mode, kind, maybe, voidSeats, operandSeats, directStages }, i) => {
       const [op, arg] = word;
       lines.push(`${prefix}_${i}:`);
       const u = uid++;
@@ -13549,6 +13700,19 @@ export function emitAarch64(
                    "PRODUCT"].includes(op)) {
         // Fn bundle: same helper and discriminator as
         // the x64/LLVM relation row.
+        if (op === "APPLY" && directStages !== undefined &&
+            directStages.every((n) => defs.has(n))) {
+          // named-compose-direct, the x64 reading:
+          // drop the compose closure cell under the
+          // argument, call each named stage label.
+          namedComposeDirect.push(
+            `${streamName}: APPLY ${directStages.join(" ")}`);
+          lines.push("\tldp x9, x10, [x19]",
+            "\tadd x19, x19, #16", "\tstp x9, x10, [x19]");
+          for (const n of directStages) {
+            lines.push(`\tbl ${defLabel(n)}`);
+          }
+        } else {
         usedFn.add(op);
         if (op === "MAPAPPLY" || op === "ROWSTEP" ||
             op === "PRODUCT") {
@@ -13588,6 +13752,7 @@ export function emitAarch64(
           }
         } else {
           lines.push(`\tbl ${SNIR_CELL_RELATION[op]?.helper}`);
+        }
         }
       } else if (op === "DUP") {
         lines.push("\tldp x9, x10, [x19]", "\tsub x19, x19, #16",
@@ -18467,6 +18632,7 @@ export function emitAarch64(
     presentNarrowing, cellKindNarrowing,
     cellJoinGuard, spreadApplyClaim, captureClaim,
     typedRegisterNotag, floatSeat, loopVesselReturn,
+    namedComposeDirect,
   };
 }
 
@@ -18548,12 +18714,13 @@ export function emitRiscv64(
   const typedRegisterNotag: string[] = [];
   const floatSeat: string[] = [];
   const loopVesselReturn: string[] = [];
+  const namedComposeDirect: string[] = [];
   const emitStream = (
     stream: Annotated[], prefix: string, isDef: boolean,
     selfName?: string,
   ): void => {
     const streamName = selfName ?? "main";
-    stream.forEach(({ word, mode, kind, maybe, voidSeats, operandSeats }, i) => {
+    stream.forEach(({ word, mode, kind, maybe, voidSeats, operandSeats, directStages }, i) => {
       const [op, arg] = word;
       lines.push(`${prefix}_${i}:`);
       const u = uid++;
@@ -18858,6 +19025,24 @@ export function emitRiscv64(
             `\tj ${prefix}_${arg as number}`,
             `.Ljzskip${u}:`);
         }
+      } else if (op === "APPLY" &&
+          directStages !== undefined &&
+          directStages.every((n) => defs.has(n))) {
+        // named-compose-direct: the APPLY site itself
+        // lowers here (CALL stands in the first
+        // bundle) -- drop the compose closure cell
+        // under the argument, call each named stage
+        // label. The closure construction before the
+        // site still refuses in the fn bundle, named
+        // as before; a declined APPLY refuses below.
+        namedComposeDirect.push(
+          `${streamName}: APPLY ${directStages.join(" ")}`);
+        lines.push("\tld t0, 0(s0)", "\tld t1, 8(s0)",
+          "\taddi s0, s0, 16",
+          "\tsd t0, 0(s0)", "\tsd t1, 8(s0)");
+        for (const n of directStages) {
+          lines.push(`\tcall ${defLabel(n)}`);
+        }
       } else if (op === "CALL") {
         const tailArity = isDef && selfName !== undefined &&
           arg === selfName
@@ -18954,6 +19139,7 @@ export function emitRiscv64(
     presentNarrowing, cellKindNarrowing,
     cellJoinGuard, spreadApplyClaim, captureClaim,
     typedRegisterNotag, floatSeat, loopVesselReturn,
+    namedComposeDirect,
   };
 }
 
@@ -18983,6 +19169,7 @@ export function emitLlvm(
   };
   const floatSeat: string[] = [];
   const loopVesselReturn: string[] = [];
+  const namedComposeDirect: string[] = [];
   const lines: string[] = [LLVM_RUNTIME];
   const entries = [...defs.keys()].map((name) => {
     const info = prog.fns?.get(name);
@@ -18997,9 +19184,9 @@ export function emitLlvm(
       `[${entries.join(", ")}]`);
   const emitStream = (
     stream: Annotated[], prefix: string, isMain: boolean,
-    ssaTag = "",
+    ssaTag = "", streamName = prefix,
   ): void => {
-    stream.forEach(({ word, mode, kind, maybe, voidSeats, operandSeats }, i) => {
+    stream.forEach(({ word, mode, kind, maybe, voidSeats, operandSeats, directStages }, i) => {
       const [op, arg] = word;
       lines.push(`${prefix}_${i}:`);
       const next = `${prefix}_${i + 1}`;
@@ -19103,7 +19290,23 @@ export function emitLlvm(
           `${codeIdOf(codeIds, text.slice(0, cut), op)}, i64 ` +
           `${Number(text.slice(cut + 1))})`);
       } else if (op === "APPLY") {
-        lines.push(`  call void @apply_cell(i64 ${arg as number})`);
+        if (directStages !== undefined &&
+            directStages.every((n) => defs.has(n))) {
+          // named-compose-direct, the direct reading:
+          // swap the compose closure cell over the
+          // argument and drop it, then call each
+          // named stage function in order.
+          namedComposeDirect.push(
+            `${streamName}: APPLY ${directStages.join(" ")}`);
+          lines.push("  call void @swap_cell()",
+            "  call void @drop_cell()");
+          for (const n of directStages) {
+            lines.push(`  call void @${defLabel(n)}()`);
+          }
+        } else {
+          lines.push(
+            `  call void @apply_cell(i64 ${arg as number})`);
+        }
       } else if (op === "MAPAPPLY") {
         loopVesselReturn.push(`${prefix}: ${op}`);
         lines.push("  call void @mapapply_cell()");
@@ -19235,9 +19438,9 @@ export function emitLlvm(
         `  br i1 ${all}, label %${defLabel(name)}_present_0, ` +
         `label %${defLabel(name)}_0`);
       emitStream(guard.present, `${defLabel(name)}_present`,
-        false, "p");
+        false, "p", name);
     }
-    emitStream(stream, defLabel(name), false);
+    emitStream(stream, defLabel(name), false, "", name);
     lines.push("}");
   }
   const c = counts([main, ...defs.values(),
@@ -19275,7 +19478,7 @@ export function emitLlvm(
     escapeClaim, presentNarrowing, cellKindNarrowing,
     cellJoinGuard, spreadApplyClaim, captureClaim,
     typedRegisterNotag: [],
-    floatSeat, loopVesselReturn,
+    floatSeat, loopVesselReturn, namedComposeDirect,
   };
 }
 
