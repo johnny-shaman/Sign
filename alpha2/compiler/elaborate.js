@@ -79,13 +79,6 @@ function namesIn(x) {
   go(x);
   return s;
 }
-/**
- * 立った比べが返す辺。構文木で変数の辺（名前を含む辺）が1つに決まれば、その辺。両方か、どちらも名前を含まなければ左。
- * 右の辺が答えになるのは、左が名前を含まず、右が含む時だけ。
- */
-const answersRight = (left, right) => !namesIn(left).size && namesIn(right).size > 0;
-/** 左だけを書いた比べの点なし（`[3 <]`・`[3 ==]`）の、書いた左が名前を含まないか。 */
-const holeAnswers = (t) => (t.sym in FLIP || t.sym === "==" || t.sym === "!==") && !!t.left && !namesIn(t.left).size;
 const sizeCache = new WeakMap();
 function treeSize(x) {
   if (!x || typeof x !== "object") return 0;
@@ -95,6 +88,63 @@ function treeSize(x) {
   for (const k of ["terms", "rows"]) if (x[k]) for (const y of x[k]) n += treeSize(y);
   sizeCache.set(x, n);
   return n;
+}
+
+// ---------------------------------------------------------------------------
+// 立った比べが返す辺。木だけで決まる：最後に具体化される名前を含む辺（いちばん抽象度の高い辺）。
+//
+// 具体化の順は、束ねた順である。字面は初めから値（0）、`:` の名前は定義した所で値（1）、仮引数は口に渡した所で値になり、外の `?` が先、
+// 同じ `?` の中では前の口が先。だから `f : x y ? x < y` の答えは y で、`f 1` と `y ? 1 < y` のどちらで呼んでも変わらない。
+// 並べば左。3項の範囲は、2つの比べの両方に出る真ん中で、ここでは決めない。
+// ---------------------------------------------------------------------------
+const COMPARE = new Set([...Object.keys(FLIP), "==", "!=="]);
+/** 木に出る、外で束ねた名前。鍵の字面（`x ' k` の k）と、欄の名前は除く。 */
+function freeIn(x, bound = new Set(), out = new Set()) {
+  if (!x || typeof x !== "object") return out;
+  if (x.c === "name") return bound.has(x.name) ? out : out.add(x.name);
+  const go = (y, b = bound) => freeIn(y, b, out);
+  if (isOp(x, "?")) go(x.right, new Set([...bound, ...namesIn(x.left)]));
+  else {
+    if (!((x.sym === "@" || isOp(x, ":")) && bareName(isOp(x, ":") ? singleTerm(x.left) : x.left))) go(x.left);
+    if (!(x.sym === "'" && bareName(x.right))) go(x.right);
+    go(x.core);
+    for (const k of ["terms", "rows"]) if (x[k]) x[k].forEach((y) => go(y));
+  }
+  return out;
+}
+/** 右の辺が答えになる比べの節を、answers へ集める。at は名前 → 具体化の順、level はそれまでに束ねた物の数、body は関数の本体か枝の値か。 */
+function rankSides(x, at, level, body, answers) {
+  if (!x || typeof x !== "object") return;
+  const go = (y, inBody = false) => rankSides(y, at, level, inBody, answers);
+  if (isOp(x, "?")) {
+    const inner = new Map(at);
+    const rows = blockOf(x.left);
+    let n = level;
+    for (const m of rows ? rows.flatMap((r) => (isOp(r, ":") ? [r] : r.terms || [])) : (x.left && x.left.terms) || []) {
+      n++;
+      if (isOp(m, ":")) rankSides(m.right, new Map(inner), n, false, answers);
+      for (const name of namesIn(isOp(m, ":") ? m.left : m)) inner.set(name, n);
+    }
+    return rankSides(x.right, inner, n, true, answers);
+  }
+  if (COMPARE.has(x.sym) && x.left && x.right) {
+    const rank = (side) => Math.max(0, ...[...freeIn(side)].map((n) => at.get(n) ?? 1));
+    if (rank(x.right) > rank(x.left)) answers.add(x);
+  }
+  const rows = blockOf(x) || (x.c === "bracket" && x.rows.length > 1 ? x.rows : null);
+  if (rows && !(body && blockOf(x)) && (rows.length > 1 || isOp(rows[0], ":"))) {
+    // 器の欄：前の欄は、置いた所で値になる名前。欄どうしは並ぶ。
+    const inner = new Map(at);
+    for (const r of rows) {
+      const name = isOp(r, ":") ? bareName(singleTerm(r.left)) : null;
+      rankSides(isOp(r, ":") ? r.right : r, inner, level + 1, false, answers);
+      if (name !== null) inner.set(name, level + 1);
+    }
+    return;
+  }
+  if (rows) return rows.forEach((r) => (isOp(r, ":") ? (go(r.left), go(r.right, true)) : go(r, true)));
+  for (const k of ["left", "right", "core"]) go(x[k]);
+  for (const k of ["terms", "rows"]) if (x[k]) x[k].forEach((y) => go(y));
 }
 
 const ID = { id: "_", name: "_", params: [{ k: "name", name: "x" }], native: (el, [d], facts) => el.leaf(d, facts), inline: true };
@@ -142,6 +192,8 @@ export class Elaborator {
     this.reached = new WeakMap();
     this.hush = 0;
     this.order = rows.length;
+    this.answers = new WeakSet();
+    for (const row of rows) rankSides(isOp(row, ":") ? row.right : row, new Map(), 1, false, this.answers);
     rows.forEach((row, at) => {
       const name = this.defName(row);
       if (name === null) this.roots.push([row, at]);
@@ -505,7 +557,7 @@ export class Elaborator {
         const left = this.settle(this.row(row.left, env, "eval", facts, line), facts);
         const right = (f) => this.settle(this.row(row.right, env, "eval", f, line), f);
         return this.bind(left, facts, (a, f) => this.bind(right(f), f, (b, g) => {
-          const yes = (h) => this.leaf(answersRight(row.left, row.right) ? b : a, h);
+          const yes = (h) => this.leaf(this.answers.has(row) ? b : a, h);
           return eq ? this.same(a, b, g, yes, nothing) : this.same(a, b, g, nothing, yes);
         }, (g) => (eq ? nothing(g) : this.leaf(a, g))), (f) => (eq ? nothing(f) : right(f)));
       }
@@ -939,7 +991,7 @@ export class Elaborator {
     }
     if (FLIP[sym]) {
       const alone = sym === "!=";
-      const right = answersRight(t.left, t.right);
+      const right = this.answers.has(t);
       const e = l(facts);
       return born(this.bind(e, facts, (a, f) => this.bind(r(f), f, (b, g) => this.compareTo(sym, a, b, g, (h) => this.leaf(right ? b : a, h), nothing), (g) => (alone ? this.leaf(a, g) : nothing(g))), (f) => (alone ? r(f) : nothing(f))), () => birth(right ? r(facts) : e));
     }
@@ -976,7 +1028,7 @@ export class Elaborator {
         return this.bind(this.row(row.left, env, "keep", facts, line), facts, (d, f) => this.leaf(d.d === "fn" ? this.mapOf(d) : d, f), nothing);
       }
       const e = this.settle(this.row(row.left || row.right, env, "eval", facts, line), facts);
-      return this.bind(e, facts, (d, f) => this.leaf(this.sectionOf(row.sym, row.left ? d : null, row.left ? null : d, null, holeAnswers(row)), f), (f) => this.leaf(this.sectionOf(row.sym, null, null), f));
+      return this.bind(e, facts, (d, f) => this.leaf(this.sectionOf(row.sym, row.left ? d : null, row.left ? null : d), f), (f) => this.leaf(this.sectionOf(row.sym, null, null), f));
     }
     const t = singleTerm(row);
     if (!t) return null;
@@ -989,17 +1041,16 @@ export class Elaborator {
     const key = sym === "'" ? t.right : sym === "@" ? t.left : null;
     if (key) return this.keyOf(key, env, facts, line, (k, f) => this.leaf(this.sectionOf(sym, null, null, k), f));
     const e = this.settle(this.term(t.left || t.right, env, facts, line), facts);
-    return this.bind(e, facts, (d, f) => this.leaf(this.sectionOf(sym, t.left ? d : null, t.left ? null : d, null, holeAnswers(t)), f), (f) => this.leaf(this.sectionOf(sym, null, null), f));
+    return this.bind(e, facts, (d, f) => this.leaf(this.sectionOf(sym, t.left ? d : null, t.left ? null : d), f), (f) => this.leaf(this.sectionOf(sym, null, null), f));
   }
-  // hole は、比べが立った時に、後から来る右の値が答えになる印（`[3 <] x` は `3 < x` と同じ x）。
-  sectionOf(sym, l, r, key = null, hole = false) {
+  sectionOf(sym, l, r, key = null) {
     const name = `[${sym}]`;
     if (!l && !r && !key && FOLDS.has(sym)) return fnDesc({ id: name, name, fold: sym, params: [{ k: "rest" }], inline: true, native: (el, [d], facts) => el.foldAll(sym, d, facts) });
-    const say = key ? `(${sym}${key.k}:${key.name ?? key.i ?? ""})` : hole ? `(${sym} _)` : `(${sym})`;
+    const say = key ? `(${sym}${key.k}:${key.name ?? key.i ?? ""})` : `(${sym})`;
     // 計算した鍵は、束ねた値として持つ（切り出しの両端は l と r）。
     if (key && key.k === "slice") [l, r] = [key.a, key.b];
     else if (key && key.d) r = key.d;
-    return fnDesc({ id: say, name, sec: sym, hole, key: key ? { k: key.k, name: key.name, i: key.i } : null, l, r, params: Array(key ? 1 : (l ? 0 : 1) + (r ? 0 : 1)).fill({ k: "name" }) });
+    return fnDesc({ id: say, name, sec: sym, key: key ? { k: key.k, name: key.name, i: key.i } : null, l, r, params: Array(key ? 1 : (l ? 0 : 1) + (r ? 0 : 1)).fill({ k: "name" }) });
   }
   mapOf(fn) {
     return fnDesc({ id: "[,]", name: "[F,]", l: fn, r: null, params: [{ k: "rest" }], inline: true, native: (el, [d], facts, line, f) => el.mapAll(f.l, d, facts) });
@@ -1014,7 +1065,8 @@ export class Elaborator {
       const k = f.key;
       return this.getKey(recv[0], k.k === "slice" ? { ...k, a: f.l, b: f.r } : { ...k, d: f.r }, facts);
     }
-    return this.apply2(f.sec, f.l || recv[0], f.r || recv[recv.length - 1], facts, f.hole);
+    // 比べの答えは、後から来る穴の方（`[p <]` は `x ? p < x`、`[!=]` は `x y ? x != y`）。
+    return this.apply2(f.sec, f.l || recv[0], f.r || recv[recv.length - 1], facts, !f.r);
   }
   /** 在る2つの値に、中置の演算子を当てる。right は、立った比べが右を返す印。 */
   apply2(sym, a, b, facts, right = false) {

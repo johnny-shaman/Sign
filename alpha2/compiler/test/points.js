@@ -3,7 +3,7 @@
  *   node test/points.js [種] [本数] [的]
  *
  * JS の側の決まり：Int は BigInt、UInt は { u }、Float は Number、Char は { c }。無いことは null で、算術とビットは残った方を返す（Float か UInt の演算なら、
- * その型にそろえて）。比べは、立てば変数の辺の値（構文木で1つに決まらなければ左）。
+ * その型にそろえて）。比べは、立てば後の口の名前を含む辺の値（並べば左）。
  */
 import { compile } from "../compile.js";
 import { runAll } from "./machine.js";
@@ -71,8 +71,8 @@ const lit = (k) => (([t, v]) => [t, () => v])(LIT[k]());
 const VARS = [["a", "I"], ["b", "I"], ["d", "I"], ["e", "I"], ["g", "I"], ["u", "U"], ["v", "U"], ["w", "U"], ["x", "F"], ["y", "F"], ["z", "F"], ["p", "C"], ["q", "C"]];
 const name = (k, vars) => ((of) => (of.length ? ((n) => [n, (env) => env[n]])(pick(of)[0]) : lit(k)))(vars.filter(([, t]) => t === k));
 const bin = (op, l, r, f) => [`(${l[0]} ${op} ${r[0]})`, (env) => f(l[1](env), r[1](env))];
-/** 字面に変数の名前があるか（文字の `\\a` と UInt の `0rFF` の字は名前ではない）。 */
-const named = ([t]) => /[a-z]/.test(t.replace(/\\.|0r[0-9A-F]+/g, ""));
+/** 字面に出る名前のうち、いちばん後の口の番号（文字の `\\a` と UInt の `0rFF` の字は名前ではない）。名前が無ければ -1。 */
+const late = ([t], vars) => Math.max(-1, ...[...t.replace(/\\.|0r[0-9A-F]+/g, "")].map((c) => vars.findIndex(([x]) => x === c)));
 function expr(k, d, vars) {
   if (d <= 0) return rnd(3) ? name(k, vars) : lit(k);
   const e = (t = k) => expr(t, d - 1, vars);
@@ -87,13 +87,13 @@ function expr(k, d, vars) {
   if (m === 0) return ((l, r) => [`[${l[0]} | ${r[0]}]`, (env) => l[1](env) ?? r[1](env)])(e(), e());
   if (m === 1) return ((l, r) => [`[${l[0]} & ${r[0]}]`, (env) => (l[1](env) === null ? null : r[1](env))])(expr(pick(["I", "U", "F"]), d - 1, vars), e());
   if (m === 2) {
-    // 比べ：型を跨いでもよい。答えは変数の辺で、両方か、どちらも変数を含まなければ左。
+    // 比べ：型を跨いでもよい。答えは、後の口の名前を含む辺。並べば左。
     const [op, t] = [pick(Object.keys(cmp)), k === "F" ? pick(["F", "I"]) : pick(["I", "U"])];
     const l = e();
     let r = expr(t, d - 1, vars);
-    // 右が答えになるなら、式の型 k にそろえる（その型の変数が無ければ字面になり、答えは左）。
-    if (!named(l) && named(r) && t !== k) r = name(k, vars);
-    const right = !named(l) && named(r);
+    // 右が答えになるなら、式の型 k にそろえる。
+    if (late(r, vars) > late(l, vars) && t !== k) r = name(k, vars);
+    const right = late(r, vars) > late(l, vars);
     return bin(op, l, r, (a, b) => (a === null || b === null ? (op === "!=" ? a ?? b : null) : cmp[op](num(a), num(b)) ? (right ? b : a) : null));
   }
   if (k === "F") {
