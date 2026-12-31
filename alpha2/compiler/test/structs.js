@@ -3,7 +3,7 @@
  *   node test/structs.js [種] [本数] [的]
  *
  * 模型の決まりは4つ。書いた欄は、解が無くても席が残る。終わりに撒いた土台は、書いていない欄だけを埋める。並びへ撒くと、解の無い欄は消える。始めに
- * 撒いた構造体は、書いた欄だけがその場所で変わり、写した物（`k0 : h0`）は変わらない。
+ * 撒いた構造体は、書いた欄だけがその場所で変わり、写した物（`k0 : h0`）は変わらない。撒いた欄と同じ名前の口があれば、口の方を見る（`c0`）。
  */
 import { compile } from "../compile.js";
 import { runAll } from "./machine.js";
@@ -125,6 +125,13 @@ function holder(i, d, defs) {
       set(new Map([[at, u]]));
       return u;
     };
+    // 口の名前が、撒いた欄と同じ。口が勝ち、後の行は、書いた欄を見る。
+    const to = pick(ints).name;
+    src += `c${i} : ${at} ? [\n\th${i}~\n\t${to} : ${at} * 2 + (h${i} ' ${at})\n\t${at} : ${at} + 1\n]\n`;
+    h.clash = (n) => {
+      const u = n * 2 + (now().get(at) ?? 0);
+      return set(new Map([[to, u], [at, (to === at ? u : n) + 1]]));
+    };
     h.mouth = (n) => {
       const u = n + (now().get(at) ?? 0);
       set(new Map([[at, u]]));
@@ -152,14 +159,15 @@ function program() {
     if (rnd(3) === 0) {
       const { h } = pick(held);
       const [y, m] = [small(), pick(NAMES)];
-      const k = rnd(9);
+      const k = rnd(10);
       if (k < 2) say(`e${h.name.slice(1)} ${num(y)}`, h.write(y));
       else if (k === 2) say(`(e${h.name.slice(1)} ${num(y)}) ' ${m}`, get(h.write(y), m));
       else if (k === 3) say(h.name, h.v);
       else if (k === 4) say(`${h.name} ' ${m}`, get(h.v, m));
       else if (k === 5 && h.loop) say(`o${h.name.slice(1)} ${y + 3}`, h.loop(y + 3));
       else if (k === 6 && h.mouth) say(`a${h.name.slice(1)} ${num(y)} ${h.name}`, h.mouth(y));
-      else if (k === 7) {
+      else if (k === 7 && h.clash) say(`c${h.name.slice(1)} ${num(y)}`, h.clash(y));
+      else if (k === 8) {
         src += `k${i} : ${h.name}\n`;
         h.copies.push([`k${i}`, h.v]);
       } else if (h.copies.length) {

@@ -720,14 +720,14 @@ export class Elaborator {
       if (to.base.has(name)) throw new NotYet(`同じ欄 \`${name}\` を持つ構造体を、1つの構造体へ2つ撒く形`, here);
       return to.names.includes(name) ? to : { ...put(to, name, x, { b: "spread" }), base: new Set(to.base).add(name) };
     }, at);
-    // 始めに撒いた構造体：欄は前の欄として見え、後の行は、その場所へ書く値になる。撒いた欄の名前は、ここには書いていない。だから外にも同じ名前が
-    // あれば、どちらとも決めない。
+    // 始めに撒いた構造体：欄は前の欄として見え、後の行は、その場所へ書く値になる。撒いた欄の名前はここに書いていないので、外に同じ名前が在れば、
+    // 外が勝つ（利用者 2026-12-31「外の名前を勝たせよう」）。負けた欄は `p ' n` で引ける。
     const over = (d, base) => {
       if (d.d === "fn" || d.t.k !== "struct") throw new NotYet(`構造体でない物（${d.d === "fn" ? "関数" : showType(d.t)}）を始めに撒いて、欄を書く形`, line);
       const def = this.homeOf(base, env);
       if (!def) throw new NotYet("トップレベルの名前でない構造体を、始めに撒いて書き換える形（新しく作るなら、終わりに撒く）", line);
       const outer = (n) => this.defs.has(n) || !!this.lookup(n, env)[0];
-      const vars = new Map(this.fields(d).map((x, k) => [d.t.names[k], outer(d.t.names[k]) ? { b: "either" } : { b: "d", d: x }]));
+      const vars = new Map(this.fields(d).flatMap((x, k) => (outer(d.t.names[k]) ? [] : [[d.t.names[k], { b: "d", d: x }]])));
       return { names: d.t.names, vals: [], vars, base: new Set(), over: { def, sets: new Map() } };
     };
     const mine = (row) => ((n) => (n !== null && this.isMouth(n, env) ? n : null))(bareName(singleTerm(row)));
@@ -761,7 +761,7 @@ export class Elaborator {
       }
       if (!isOp(row, ":")) {
         const name = mine(row);
-        if (name !== null) return this.seat(this.row(row, at.over ? env : view, "keep", f, here), f, (d, g) => go(i + 1, put(at, name, d, { b: "d", d }), g));
+        if (name !== null) return this.seat(this.row(row, view, "keep", f, here), f, (d, g) => go(i + 1, put(at, name, d, { b: "d", d }), g));
         return this.bind(this.row(row, view, "keep", f, here), f, (d, g) => go(i + 1, put(at, null, d), g), (g) => go(i + 1, at, g));
       }
       const name = bareName(singleTerm(row.left));
@@ -1111,7 +1111,6 @@ export class Elaborator {
       if (b.b === "later") return this.before(name, line);
       if (b.b === "d") return this.cell(b.d, facts);
       if (b.b === "home") return this.global(b.def, facts);
-      if (b.b === "either") throw new NotYet(`始めに撒いた構造体の欄と、外の名前とが、同じ \`${name}\` の時に、どちらかを名前で見る形`, line);
       if (b.b === "spread") throw new NotYet(`撒いた構造体の欄 \`${name}\` を、同じ構造体のほかの欄から名前で見る形`, line);
       if (b.b === "knot") return this.leaf(fnDesc({ ...b.f, env: e }), facts);
       // 括りの仮引数の中の名前：渡した物からの道。
