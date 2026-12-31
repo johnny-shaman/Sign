@@ -433,6 +433,7 @@ export const x64 = {
       const t = g.alloc("g", new Set([...busy, "rax", "rdx", ...saved.map((s) => s[1])]));
       g.put(`mov ${t}, ${r}`);
       saved.push([r, t]);
+      busy.add(t); // 退けた値は最後まで要る。割る数を段から読む先に選ばせない
     };
     const finish = (r) => {
       let d = r;
