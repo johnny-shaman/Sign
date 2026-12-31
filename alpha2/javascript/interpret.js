@@ -665,49 +665,29 @@ function* callFn(cx, f, args, line) {
       const bf = frame.f;
       const env = { vars: new Map(bf.params.map((p, i) => [p, frame.args[i]])), parent: bf.env, imports: importsInBody(bf.body) };
       const bline = cx.lineOf(bf.body) ?? bf.line;
-      const bt = singleTerm(bf.body);
-      let r;
-      if (bareAtom(bt) && bt.core.c === "indent") {
-        // 字下げの本体（V8。前の evalBlock を溶かした）。枝（`:` の行）が有れば選び、無ければ手続き `l1 & … & ln`（R76）。
+      // 字下げのブロック（V8。前の evalBlock を溶かした）から、答えになる行を1つ選ぶ。枝の値がブロックなら、本体と同じに読み直す。
+      // - 枝（`:` の行）が有れば選び：条件の在る最初の枝の値が答えで、`!_` でも次の枝へは進まない（alpha2/README.md の「選んだ枝の値が答え」。
+      //   alpha1 の V8 は次の枝へ進む）。条件が全部外れたら既定の行、それも無ければ `!_`。本体の `:` の行は左が何でも枝で、何も定義しない（寄せ1 の R128、
+      //   U〔答え〕10-29 12:18「ガイドに戻す」）。左が名前1つでも、条件として読む（未定義の名前は読む段が断る、R138）。
+      // - 無ければ手続き `l1 & … & ln`（R76）：`!_` の行で止まり、最後の行が答え。
+      let pick = { row: bf.body, line: bline };
+      for (let bt = singleTerm(pick.row); bareAtom(bt) && bt.core.c === "indent"; bt = pick && singleTerm(pick.row)) {
         const rows = bt.core.rows;
-        r = UNIT;
-        if (rows.some((x) => isOp(x, ":"))) {
-          // 選び：`(c1 & v1) | … | 既定`。値が `!_` の枝は次の枝へ進む（U〔答え〕10-29 12:46、U 12:52）。
-          for (let i = 0; i < rows.length; i++) {
-            const row = rows[i];
-            const rl = cx.lineOf(row) ?? bline;
-            const last = i === rows.length - 1;
-            // 枝の前か間の裸の行と2つ目からの既定の行は、読む段が名指しして止める（寄せ1 の R130、body-bare-row-between）ので、ここには来ない。来たら読む段の
-            // 抜けなので、言語の `!_` に倒さず「まだ」で止める。
-            if (!isOp(row, ":")) {
-              if (!last) throw notYet("枝の間に置いた既定の行（読む段の R130 の抜け）", rl);
-              r = yield evalRow(cx, row, env, rl, "tail");
-              break;
-            }
-            // 本体の `:` の行は左が何でも枝で、何も定義しない（寄せ1 の R128、U〔答え〕10-29 12:18「ガイドに戻す」）。左が名前1つでも、条件として読む（未定義の名前は読む段が断る、R138）。
-            // 最後でない枝の値は末尾でない（値が `!_` なら次の枝へ進むので、値を見るまで戻れない。R129）。
-            if (valueOf(yield evalRow(cx, row.left, env, rl, "eval"), rl) === UNIT) continue;
-            if (last) {
-              r = yield evalRow(cx, row.right, env, rl, "tail");
-              break;
-            }
-            const v = valueOf(yield evalRow(cx, row.right, env, rl, "eval"), rl);
-            if (v !== UNIT) {
-              r = v;
-              break;
-            }
-          }
-        } else {
-          for (let i = 0; i < rows.length; i++) {
-            const rl = cx.lineOf(rows[i]) ?? bline;
-            if (i === rows.length - 1) {
-              r = yield evalRow(cx, rows[i], env, rl, "tail");
-              break;
-            }
-            if (valueOf(yield evalRow(cx, rows[i], env, rl, "eval"), rl) === UNIT) break;
-          }
+        const branched = rows.some((x) => isOp(x, ":"));
+        pick = null;
+        for (let i = 0; i < rows.length && !pick; i++) {
+          const row = rows[i];
+          const rl = cx.lineOf(row) ?? bline;
+          if (isOp(row, ":")) {
+            if (valueOf(yield evalRow(cx, row.left, env, rl, "eval"), rl) !== UNIT) pick = { row: row.right, line: rl };
+          } else if (i === rows.length - 1) pick = { row, line: rl };
+          // 枝の前か間の裸の行と2つ目からの既定の行は、読む段が名指しして止める（寄せ1 の R130、body-bare-row-between）ので、ここには来ない。来たら読む段の
+          // 抜けなので、言語の `!_` に倒さず「まだ」で止める。
+          else if (branched) throw notYet("枝の間に置いた既定の行（読む段の R130 の抜け）", rl);
+          else if (valueOf(yield evalRow(cx, row, env, rl, "eval"), rl) === UNIT) break;
         }
-      } else r = yield evalRow(cx, bf.body, env, bline, "tail");
+      }
+      let r = pick ? yield evalRow(cx, pick.row, env, pick.line, "tail") : UNIT;
       if (Array.isArray(r)) r = valueOf(r, bline);
       if (!(r instanceof TailCall)) return r;
       if (r.f === savedF && sameArgs(r.args, saved)) throw notYet("前に通った状態へ戻る末尾の輪（アイドル、問12）", r.line);

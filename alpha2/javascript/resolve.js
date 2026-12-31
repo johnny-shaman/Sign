@@ -74,7 +74,7 @@
  * R111〜R116 は 2026-10-28 の片9b：取り込みの無い範囲の未定義の名前は `un : _` の un と同じ「`_` と分かる値」（印 zero。R111、lookup・pointsToMark・dollarNameTarget）、
  * 値の口に着いた `_` と分かる名前と括りは同じ位置に書いた `_` と同じ（R112、classifyItems の isKnownUnitItem で R94 の読み直しの道に乗せる。評価する所の値の隣の
  * 未定義の名前も同じ、undefinedLikeName）、`x : _` は書かなかったことと同じ（R113、ファイルの定義は定義の表に入れず、構造体の欄は rowsInfo。外の x が見える欄は
- * information の erased-unit-shadow。枝の無い本体の局所の定義の分（erasedRowsOf）は寄せ1 の R128・R129 で外した：本体の `x : _` は値が `_` の枝で、消えて次へ進む）、
+ * information の erased-unit-shadow。枝の無い本体の局所の定義の分（erasedRowsOf）は寄せ1 の R128・R129 で外した：本体の `:` の行は枝）、
  * 既定値に書いた `_` の仮引数は G22（R114、unitDefaultParam。R111・R112 の根の読み（undefinedLikeName）・R113・R114 の道は、2026-11-09 の R138 の片2 で外した：
  * 手で書いた void・書いた空の器・未定義の名前は読む段で断るので、当たる形が無い）、
  * 無い欄は `_`（R115、bindBracket・pickDesc）、`#` の右の被演算子は評価する所（R116、evaluatePlace の "#r"）、
@@ -88,8 +88,8 @@
  * G16 は廃止）、G15・G6 は廃止、G18 は単位律で恒等射を消して畳み直す（R126、defaultUnit・reduceFold。読まない所から括りの関数を呼ぶ G7 は残す、§5 Q85 (j)）、
  * 断りと知らせは元のソースの行 `line` を持つ（R127、withLine・rowRefusal）、
  * R128〜R130 は 2026-11-04 の寄せ1：関数の本体（と枝の値のブロック）の `:` の行は左が何でも枝で、本体に局所の定義は無く（R128。R80 と local-* の門を外し、局所の
- * 名前を持つのは括りと構造体の範囲 local-field だけ。枝の条件は `&` の左と同じに解く、resolveBranch・resolveBranchCondition）、値が `_` の枝は消えて次へ進む（R129、
- * 値の段。最後でない枝の bare-function-return の言い分）、枝のある本体の最後でない裸の行は読む段で止める（R130、refuseBareRowBetween の body-bare-row-between）、
+ * 名前を持つのは括りと構造体の範囲 local-field だけ。枝の条件は `&` の左と同じに解く、resolveBranch・resolveBranchCondition）、選んだ枝の値は `!_` でも答えになり
+ * （値の段。alpha2/README.md の「選んだ枝の値が答え」。alpha1 の R129 は次の枝へ進む）、枝のある本体の最後でない裸の行は読む段で止める（R130、refuseBareRowBetween の body-bare-row-between）、
  * R131 は 2026-11-04 の寄せ2：仮引数の括り（参照の口）に既定値は書けず、括りの中に `:` のある仮引数と、仮引数のブロックの左に括りのある `:` の行は読む段で止める
  * （bracketDefault・refuseBracketDefault の param-default-bracket。checkParamNames）。既定値は字下げの仮引数のブロックの `名前 : 既定値` の行だけなので、
  * defaultsBare・defaultsSlots・defaultsArity・unitDefaultParam・bareRestParam・visitDefaults もブロックの行だけを見る、
@@ -7145,15 +7145,15 @@ function resolveDefine(tree, ctx) {
 //   undefined-name の information、R21・R111）。条件に残った関数は評価する所の関数で `!_`（V4）で、`&` の左に置いた時と同じ知らせ（leftover-lambda）。前（P3）は1項の左を解かず、
 //   名前でない1項の中で括りの関数を呼べば G7 で断っていた（§5 Q85 (j)。条件を解くので実体が作れ、閉じた）。
 // - 値は本体の返す所（R125。印 bodyRoot は1行の本体の根と同じ、R70）。2026-10-26 の R76 の最初の版は、枝の値を評価する所（丸ごとの関数は `_`。前の綴り）にしていたが、
-//   1行の本体の根の G16 と字下げのしかたで割れたので、返す所に直した（確かめ 2026-10-26、§5 Q35）。値が `!_` の枝は消えて次の枝へ進む（R129、値の段 V8）が、
-//   解決器は値を知らないので木は変えない。返す所に残った裸の関数の `!_` は resolveBlockBody が包む（bareReturnUnit）。
+//   1行の本体の根の G16 と字下げのしかたで割れたので、返す所に直した（確かめ 2026-10-26、§5 Q35）。選んだ枝の値は `!_` でも答えになる（alpha2/README.md の「選んだ枝の値が答え」）。
+//   返す所に残った裸の関数の `!_` は resolveBlockBody が包む（bareReturnUnit）。
 // - 値が括りで囲まない字下げのブロック（枝の値のブロック）なら、本体と同じ規則（枝・手続き・R130）で読む（resolveBlockBody。U 2026-09-28「枝の先の入れ子のブロックも
-//   同じ」、細目1）。前は構造体のブロックと同じく欄の範囲（blockScope）で読んでいた。notLast は、この枝の値が `!_` なら消えて次へ進む所か（resolveBlockBody）。
+//   同じ」、細目1）。前は構造体のブロックと同じく欄の範囲（blockScope）で読んでいた。
 // fieldName は持たない（枝の左は欄の名前ではない）。呼ぶのは resolveBlockBody だけ（resolveTree の `:` は resolveDefine）。
-function resolveBranch(tree, ctx, notLast) {
+function resolveBranch(tree, ctx) {
   const left = resolveBranchCondition(tree, ctx);
   refuseClosedBranch(tree, "条件", tree.left, left, ctx);
-  const right = isBlockSeq(tree.right) ? resolveBlockBody(tree.right, ctx, notLast).tree : resolveTree(tree.right, tree.right && tree.right.type === "seq" ? { ...ctx, bodyRoot: true } : ctx);
+  const right = isBlockSeq(tree.right) ? resolveBlockBody(tree.right, ctx).tree : resolveTree(tree.right, tree.right && tree.right.type === "seq" ? { ...ctx, bodyRoot: true } : ctx);
   if (!isBlockSeq(tree.right)) refuseClosedBranch(tree, "値", tree.right, right, ctx);
   return { t: "op", sym: ":", left, right, kind: A() };
 }
@@ -7171,7 +7171,7 @@ function refuseClosedBranch(row, side, written, t, ctx) {
   const what = names.length ? names.map((n) => `\`${n}\``).join("・") : "長さの見えない器";
   throw gate(
     "G22",
-    `本体の枝 \`${cutShape(writeTree(row))}\` の${side} \`${cutShape(writeTree(written))}\` は、長さの決まらない ${what} の要素が決まった口2つ以上に届くので、書いた所で \`!_\` です（§4 R143）。その枝は、条件なら選ばれず、値なら選ばれても次の枝へ進むだけです（§4 R128）。要素を口に渡すなら、括りの仮引数で要素に名前を付けます（\`[a b ~r]\` のように）。長さや型で振り分けるなら、条件に同じ型どうしの比べを書きます。`
+    `本体の枝 \`${cutShape(writeTree(row))}\` の${side} \`${cutShape(writeTree(written))}\` は、長さの決まらない ${what} の要素が決まった口2つ以上に届くので、書いた所で \`!_\` です（§4 R143）。その枝は、条件なら選ばれず、値なら選ばれても答えが \`!_\` になるだけです（§4 R128）。要素を口に渡すなら、括りの仮引数で要素に名前を付けます（\`[a b ~r]\` のように）。長さや型で振り分けるなら、条件に同じ型どうしの比べを書きます。`
   );
 }
 // 枝の条件を `&` の左と同じに解く（R128、細目3・4。resolveTree の中置の枝の `&` の左の所と同じ：評価する所で解き（resolveEvaluatedSide）、括らない `_` は G7
@@ -7692,7 +7692,7 @@ function unitRowRefusals(lines, F) {
     withLine(
       gate(
         "G22",
-        `${label(op)} の本体の枝 \`${cutShape(writeTree(row))}\` の${side} \`${cutShape(writeTree(tree))}\` は、${zeroWhy(k, tree, cx)}。その枝は、条件なら選ばれず、値なら選ばれても次の枝へ進むだけです${k === "closed" ? "（§4 R128）" : ""}。` +
+        `${label(op)} の本体の枝 \`${cutShape(writeTree(row))}\` の${side} \`${cutShape(writeTree(tree))}\` は、${zeroWhy(k, tree, cx)}。その枝は、条件なら選ばれず、値なら選ばれても答えが \`!_\` になるだけです${k === "closed" ? "（§4 R128）" : ""}。` +
           (k === "closed"
             ? "要素を口に渡すなら、括りの仮引数で要素に名前を付けます（`[a b ~r]` のように）。長さや型で振り分けるなら、条件に同じ型どうしの比べを書きます。"
             : "名前の書き間違いを直すか、その枝を消します。本体の `:` の行は名前を定義しません（§4 R128）。")
@@ -8218,7 +8218,7 @@ function isBlockSeq(tree) {
 // 実体の範囲は、この鍵を実体の鍵で置き換え、仮引数に当てた desc を持つ（instantiate）。
 // 関数の範囲は局所の名前を持たない（locals は空のまま）：2026-11-04 の寄せ1（R128）から、本体の字下げの `:` の行は左が何でも枝で、何も定義しない
 // （U〔答え〕[2026-10-29 12:18:19 32fe4b9c]「ガイドに戻す」）。前（2026-10-26 の R80）は本体の行から局所の定義を探し（defRows・scanLocals）、枝の無い本体の
-// `x : _`（前の綴り）を書かなかったことにしていた（R113 の erasedRowsOf）。本体の `x : !_` は今は値が `!_` の枝で、消えて次へ進む（R129）。
+// `x : _`（前の綴り）を書かなかったことにしていた（R113 の erasedRowsOf）。本体の `x : !_` は今は枝で、手で書いた `!_` として断る（R138）。
 function makeLambda(op, ctx) {
   const params = parseParams(op.left);
   const scope = {
@@ -8275,8 +8275,7 @@ function lambdaIn(op, ctx) {
 // 片イ（R125、U〔答え〕[2026-10-30 17:58 159479c9]「全部 _」）から断らない：返す所に残った裸の関数・区間の綴りは `!_` にした木 `(unit …)` で、恒等射でなければ
 // information の bare-function-return で知らせる（前は G16 で断っていた。上の注の「断る」は G16 の頃の言葉で、見分ける所は今も同じ）。本体は括りの関数の実体ごとに
 // 読み直すので、書いた所（at）ごとに1回だけ知らせる（reportLeftover と同じ）。区間の未知を「並びの中では G7 にする側」と書いた所も、片イ（R120）から並びの中で断らず、種類の未知な項として畳む。
-// goesOn（寄せ1 の R129）：返す所が最後でない枝の値（値が `!_` なら消えて次の枝へ進む所、resolveBlockBody）なら、言い分を「この枝は消えて次へ進みます」にする。
-function bareReturnUnit(tree, ctx, at, goesOn = false) {
+function bareReturnUnit(tree, ctx, at) {
   if (ctx && ctx.diag && ctx.F && !isIdentityKind(tree.kind) && !ctx.F.reportedBare.has(at)) {
     ctx.F.reportedBare.add(at);
     const name = cutShape(show(tree));
@@ -8284,9 +8283,7 @@ function bareReturnUnit(tree, ctx, at, goesOn = false) {
     const advice = nested
       ? "カリー化はシステムの側が持つので、入れ子の `?` で関数を返さずに、仮引数を並べて書きます（`x y ? x + y`。足りない適用は自動で部分適用になります）"
       : "関数を返すなら `$` を付けて持ち上げます（`$[+ m]`、§4 R33）。カリー化はシステムの側が持つので、関数を返す代わりに仮引数を並べて書けば、足りない適用は自動で部分適用になります（`x y ? x + y`）";
-    const what = goesOn
-      ? `本体の最後でない枝の値に裸の関数 \`${name}\` が残ったので、その値は \`!_\` で、この枝は消えて次へ進みます（§4 R125・R129。前は G16 で断っていた）`
-      : `本体の返す所に裸の関数 \`${name}\` が残ったので、関数は \`!_\` を返します（§4 R125。前は G16 で断っていた）`;
+    const what = `本体の返す所に裸の関数 \`${name}\` が残ったので、関数は \`!_\` を返します（§4 R125。前は G16 で断っていた）`;
     pushDiag(ctx, "bare-function-return", name, `${what}。${advice}。`, at); // 行は枝の行か返す行（R127。行を全部解いた後に出るので at で渡す）
   }
   return { t: "unit", inner: tree, kind: A() };
@@ -8490,17 +8487,14 @@ function resolveBodyIn(right, ctx) {
 //   前（R76）は評価する所として通し、値の段が「まだ」（枝の間に置いた既定の行）で止めていた。
 // 2026-11-04 の寄せ1（R128）から、`:` の行は左が何でも枝で、本体の行は何も定義しない。前（2026-10-26 の R80）は左が名前1つの `:` の行を局所の定義と読み
 // （isQualifiedDef）、手続きの行にも枝の行にも数えなかった（法則27）。
-// notLast は、このブロックが最後でない枝の値（値が `!_` なら消えて次の枝へ進む所、R129）か。返す所の bare-function-return の言い分を分ける。
-function resolveBlockBody(right, ctx, notLast = false) {
+function resolveBlockBody(right, ctx) {
   const src = right.terms[0].core.rows;
   const branched = src.some(isColonRow);
   if (branched) refuseBareRowBetween(src);
   const returnsAt = (i) => !isColonRow(src[i]) && (branched ? i === src.length - 1 : src.length === 1);
-  // 返す所の値が `!_` なら消えて次の枝へ進むか（R129）：最後でない枝の値と、最後でない枝の値のブロックの中の返す所。
-  const goesOn = (i) => notLast || (isColonRow(src[i]) && i !== src.length - 1);
   // 行ごとに、読む段の今の行をその行にする（R127 の書いた行。枝の行は resolveBranch が左右を解くので、行の木そのものは resolveTree を通らない）。
   const resolvedRows = src.map((r, i) => atRow(ctx.F, r, () => {
-    if (isColonRow(r)) return resolveBranch(r, ctx, goesOn(i));
+    if (isColonRow(r)) return resolveBranch(r, ctx);
     if (returnsAt(i)) return resolveTree(r, r && r.type === "seq" ? { ...ctx, bodyRoot: true } : ctx);
     if (r && r.type === "seq" && loneHole(r.terms, ctx)) throw refuseProcedureHole();
     // 行が `,` で、恒等射か書いた `!_` で消えて片方の並びだけが残れば、その並びも評価する所（resolveEvaluatedSide、2026-10-28 の片9 の確かめの直し）。
@@ -8513,10 +8507,10 @@ function resolveBlockBody(right, ctx, notLast = false) {
     if (r && r.type !== "seq" && (r.sym === "," || r.sym === "|" || r.sym === ";") && t && t.t === "leaf" && t.cat === "hole") throw refuseProcedureHole();
     return r && r.type !== "seq" && r.sym === "?" && t && t.kind.k === "L" ? leftoverUnit(t, ctx, r, "place") : t;
   }));
-  // 返す所（枝の値・返す行）に残った裸の関数・区間の綴りは `!_`（R125）。最後でない枝の値なら、その枝は消えて次へ進む（R129）。
+  // 返す所（枝の値・返す行）に残った裸の関数・区間の綴りは `!_`（R125）。どの枝の値も返す所（alpha2/README.md の「選んだ枝の値が答え」）。
   const rows = resolvedRows.map((t, i) => {
-    if (isColonRow(src[i])) return bareReturned(t.right) ? { ...t, right: bareReturnUnit(t.right, ctx, src[i], goesOn(i)) } : t;
-    return returnsAt(i) && bareReturned(t) ? bareReturnUnit(t, ctx, src[i], goesOn(i)) : t;
+    if (isColonRow(src[i])) return bareReturned(t.right) ? { ...t, right: bareReturnUnit(t.right, ctx, src[i]) } : t;
+    return returnsAt(i) && bareReturned(t) ? bareReturnUnit(t, ctx, src[i]) : t;
   });
   // 返す番地の G21 は、その返す行（枝の行・返す行）で断る（R127。2026-11-06 の寄せ5 の確かめの直し：前は本体の書き始めの行（枝の値のブロックの中は、そのブロックを持つ枝の行）を指した）。
   rows.forEach((t, i) => inRowLine(src[i], () => refuseReturnedAddress([t])));

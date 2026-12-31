@@ -500,7 +500,7 @@ const fixPasses = [
 	// 括りの中の `:` の左の名前は、その括りの外では局所の名前にしない。
 	["[qq : 1] は information を出さない", std("[qq : 1]"), "[qq : 1]", "A", { diagCount: 0 }],
 	// P2 の文面どおり：本体の `:` の左が仮引数なら、その名前は仮引数のまま。寄せ1（R128、2026-11-04）から本体の `:` の行は枝で、条件 a は仮引数、
-	// 値の inc は返す所（R125）に残った裸の関数で `(unit inc)`（R129 で最後でない枝は消えて次へ）。前は局所の定義か枝か決まらず `(: a inc)`。
+	// 値の inc は返す所（R125）に残った裸の関数で `(unit inc)`。前は局所の定義か枝か決まらず `(: a inc)`。
 	["本体 a : inc ⏎ a 5（a は仮引数）", std(["hh : a ?", "\ta : inc", "\ta 5"]), "(block (: a (unit inc)) (construct a 5))", null, { body: true, severities: ["information/bare-function-return"] }],
 	// 片イ（R120・R126、2026-11-03）から、下の fixRefused の G2(a) と種類の未知な項の G7 の行は通る。木は畳みの予想（R118）で、種類の未知な項の後ろの
 	// 項は積む予想、根に余った関数は `!_`（R42・R48）。`[' 0] fs` は R123 で fs の要素が関数の番地（値）なので A。
@@ -7255,7 +7255,7 @@ for (const [name, lines, want] of [
 // 案内（U [2026-11-22 09:54:37 UTC 828ee417]「関数を返したいなら、必ず$で返す。型チェックしたいなら同型の不等号とかでいける！」）。R143 の閉じが R48 の被演算子・`&` の辺に
 // ある所（`(add t) > 0 : 1`）も同じ言い分。[名前, gt の仮引数, gt の本体の行, 断る行（gt の定義の行から数えた行）, 条件か値か, 言い分が名指す書いた式]。
 const r143G22Why = (side, part) =>
-	`の${side} \`${part}\` は、長さの決まらない \`t\` の要素が決まった口2つ以上に届くので、書いた所で \`!_\` です（§4 R143）。その枝は、条件なら選ばれず、値なら選ばれても次の枝へ進むだけです（§4 R128）。` +
+	`の${side} \`${part}\` は、長さの決まらない \`t\` の要素が決まった口2つ以上に届くので、書いた所で \`!_\` です（§4 R143）。その枝は、条件なら選ばれず、値なら選ばれても答えが \`!_\` になるだけです（§4 R128）。` +
 	"要素を口に渡すなら、括りの仮引数で要素に名前を付けます（`[a b ~r]` のように）。長さや型で振り分けるなら、条件に同じ型どうしの比べを書きます。";
 for (const [name, params, rows, at, side, part] of [
 	["値の add t", "[~t]", ["\t1 > 0 : add t", "\t5"], 1, "値", "add t"],
@@ -9369,8 +9369,8 @@ for (const [name, s, want, inst] of fix9bRefused) checkRefused(name, s, want, in
 const fix9bMessages = [
 	// R139：既定値の G22 は、`!_` を置くのは既定値を書かないのと同じことと、値で受ける `y`・参照で受ける `[y]` を案内する。
 	["R139 既定値の y : no の G22 は y と [y] を案内する", r111(["gz :", "\t\tx", "\t\ty : no", "\t? x", ""]), "G22", ["関数 `gz` の仮引数のブロックの行 `y : no` の既定値 `no` は、", "既定値に `!_` を置くのは、既定値を書かないのと同じです。", "値で受けるなら `y`、参照で受けるなら `[y]`", "§4 R139"], ["Q84"]],
-	// R128：枝の G22 は、条件なら選ばれず、値なら次の枝へ進むだけのことと、本体の `:` の行が名前を定義しないことを言う。
-	["R128 本体の枝の条件 ⇥y : x + 1 の G22 は R128 を言う", r111(["pr : x ?", "\ty : x + 1", "\ty * 2"]), "G22", ["関数 `pr` の本体の枝 `y : x + 1` の条件 `y` は、", "条件なら選ばれず、値なら選ばれても次の枝へ進むだけです。", "本体の `:` の行は名前を定義しません（§4 R128）。"], ["Q84"]],
+	// R128：枝の G22 は、条件なら選ばれず、値なら答えが `!_` になるだけのことと、本体の `:` の行が名前を定義しないことを言う。
+	["R128 本体の枝の条件 ⇥y : x + 1 の G22 は R128 を言う", r111(["pr : x ?", "\ty : x + 1", "\ty * 2"]), "G22", ["関数 `pr` の本体の枝 `y : x + 1` の条件 `y` は、", "条件なら選ばれず、値なら選ばれても答えが `!_` になるだけです。", "本体の `:` の行は名前を定義しません（§4 R128）。"], ["Q84"]],
 	["R128 本体の枝の値 ⇥x > 0 : pw ' zz の G22 は値を名指す", r111(["pw : [a : 1]", "f : x ?", "\tx > 0 : pw ' zz", "\t7"]), "G22", ["関数 `f` の本体の枝 `x > 0 : pw ' zz` の値 `pw ' zz` は、", "§4 R128"], []],
 	// 「確かめ R114 の括りを重ねた綴りも R114 の言い分」は、前に寄せ2（R131）で「寄せ2 R131」の節の言い分へ移し、R138 でそこからも外した。
 ];
@@ -9678,20 +9678,18 @@ const yose1ConditionRefused = [
 ];
 for (const [name, s, want] of yose1ConditionRefused) checkRefused(name, s, want);
 
-// 寄せ1 の R129 の代金：最後でない枝の値の裸の関数は「この枝は消えて次へ進みます」と言い、最後の枝と既定の行は今のまま「関数は `!_` を返します」（R125）。
-// 確かめ2人目の変異 M6（bareReturnUnit で最後でない枝を見ない）が素通りした所の守り。
+// どの枝の値も本体の返す所なので、残った裸の関数は、最後の枝でも最後でない枝でも「関数は `!_` を返します」と知らせる（R125）。
 {
 	const bfrCases = [
-		["最後でない枝2つと既定の行", src(["inc : x ? x + 1", "t : x ?", "\tx > 0 : inc", "\tx < 0 : inc", "\tinc", "", "t 1"]), 2, 1],
-		["既定の行の無い本体の最後の枝は返す所", src(["inc : x ? x + 1", "t : x ?", "\tx > 0 : inc", "\tx < 0 : inc", "", "t 1"]), 1, 1],
+		["最後でない枝2つと既定の行", src(["inc : x ? x + 1", "t : x ?", "\tx > 0 : inc", "\tx < 0 : inc", "\tinc", "", "t 1"]), 3],
+		["既定の行の無い本体の最後の枝は返す所", src(["inc : x ? x + 1", "t : x ?", "\tx > 0 : inc", "\tx < 0 : inc", "", "t 1"]), 2],
 	];
-	for (const [name, s, goesOn, returns] of bfrCases) {
+	for (const [name, s, returns] of bfrCases) {
 		total++;
 		const msgs = resolve(s).diagnostics.filter((d) => d.reason === "bare-function-return").map((d) => d.message);
-		const g = msgs.filter((m) => m.includes("この枝は消えて次へ進みます") && m.includes("R129")).length;
-		const r = msgs.filter((m) => m.includes("関数は `!_` を返します") && !m.includes("次へ進みます")).length;
-		if (msgs.length === goesOn + returns && g === goesOn && r === returns) ok(`言い分 寄せ1 bare-function-return ${name}`);
-		else fail(`言い分 寄せ1 bare-function-return ${name}`, `次へ ${g}/${goesOn}・返す ${r}/${returns}`, ...msgs);
+		const r = msgs.filter((m) => m.includes("関数は `!_` を返します")).length;
+		if (msgs.length === returns && r === returns) ok(`言い分 寄せ1 bare-function-return ${name}`);
+		else fail(`言い分 寄せ1 bare-function-return ${name}`, `返す ${r}/${returns}`, ...msgs);
 	}
 }
 
