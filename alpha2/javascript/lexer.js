@@ -56,6 +56,7 @@ export function markGroupSpaces(text) {
   let i = 0;
   const n = text.length;
   let blank = true; // 行の頭から空白と TAB しか無い
+  let literal = 0; // 直前の文字の字面の終わり（`\[` の `[` は、括りの縁ではない）
   while (i < n) {
     const ch = text[i];
     if (ch === '\r') {
@@ -68,6 +69,7 @@ export function markGroupSpaces(text) {
       out += text.slice(i, i + 2);
       i += 2;
       blank = false;
+      literal = out.length;
       continue;
     }
     if (ch === '`' || ch === '"') {
@@ -84,7 +86,7 @@ export function markGroupSpaces(text) {
       while (k < n && text[k] === ' ') k++;
       const prev = out[out.length - 1];
       const next = text[k];
-      const inner = !blank && k - i >= 2 && next !== undefined && next !== '\r' && !'[({'.includes(prev) && !'])}'.includes(next);
+      const inner = !blank && k - i >= 2 && next !== undefined && next !== '\r' && (out.length === literal || !'[({'.includes(prev)) && !'])}'.includes(next);
       out += inner ? ' \x1D ' : text.slice(i, k);
       i = k;
       continue;
@@ -339,9 +341,10 @@ function questionAfterClose(content, depth) {
 // させる演算子で、改行をはさんだ下のブロックの前置にはならない（位置は隣接で決まる）ので、ここでは値と同じに断る。
 // 前置にも中置にもなる綴り（`-`・`~`・`#`・`@`）は、前の行の末尾で空白に区切られているので中置である。
 function endsWithInfixOperator(text) {
-  const words = separateInfix(text).trimEnd().split(' ');
-  const defs = OPERATOR_DICT[words[words.length - 1]];
-  return !!defs && defs.some((d) => d.position === 'infix');
+  const word = separateInfix(text).trimEnd().split(' ').pop();
+  // 文字の字面（`\n`）と、演算子表に無い名前（`constructor` は、JS の物の内の名前）は、演算子ではない。
+  if (word.startsWith('\\') || !Object.hasOwn(OPERATOR_DICT, word)) return false;
+  return OPERATOR_DICT[word].some((d) => d.position === 'infix');
 }
 
 // 断りの文面で引く行。続きの行をつないだときの空白の重なりと、文字の改行（`\` + LF）を見える形にする。
@@ -379,7 +382,7 @@ function hasTopLevelDefine(text) {
   for (let i = 0; i < s.length; ) {
     const ch = s[i];
     if (ch === '\\') {
-      word += s.slice(i, i + 2);
+      word += '\\'; // 文字の字面は、囲みも `:` も作らない
       i += 2;
       continue;
     }
@@ -540,7 +543,7 @@ function bareColonCount(text) {
   for (let i = 0; i < s.length; ) {
     const ch = s[i];
     if (ch === '\\') {
-      word += s.slice(i, i + 2);
+      word += '\\'; // 文字の字面は、囲みも `:` も作らない
       i += 2;
       continue;
     }

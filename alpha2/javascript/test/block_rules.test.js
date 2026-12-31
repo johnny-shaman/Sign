@@ -45,6 +45,9 @@ const passes = [
 const refuses = [
 	["値のすぐ後ろの字下げ", L("k : 7", "k", "\t1 2"), "block-after-value"],
 	["語（関数の名前）のすぐ後ろの字下げ", L("inc : x ? x + 1", "inc", "\t5"), "block-after-value"],
+	["JS の内の名前と同じ語の後ろの字下げ", L("constructor", "\t5"), "block-after-value"],
+	["文字の字面で終わる行の後ろの字下げ", L("s : `a`", "s \\n", "\t`b`"), "block-after-value"],
+	["文字の字面の `|` は囲みを閉じない", L("x \\| : 1 +", "\t2", "x"), "definition-end-blank-line"],
 	["ブロックの中の語の後ろの字下げ", L("g : 5", "h :", "\tg", "\t\t1 2", "", "h"), "block-after-value"],
 	["文字列で終わる行の後ろの字下げ", L("s : `a`", "s", "\t`b`"), "block-after-value"],
 	["定義のブロックの後に空行が無い", L("abs : x ?", "\tx < 0 : 0 - x", "\tx", "abs -3"), "definition-end-blank-line"],

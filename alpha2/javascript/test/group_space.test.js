@@ -87,6 +87,8 @@ same("行の終わりの空白は組を作らない", DEFS + "inc 1  ", DEFS + "
 same("続きの行のつなぎ目は組を作らない", "n : 1 2\n 3 4\nn", "n : 1 2 3 4\nn");
 same("頭に空白を2つ置いた続きの行も同じ", "n : 1 2\n  3 4\nn", "n : 1 2 3 4\nn");
 same("文字の字面の空白の後の空白2つ", "\\   \\a", "\\  \\a");
+same("文字の字面の括りは、括りの縁ではない", "\\[  \\a \\b", "\\[ [\\a \\b]");
+check("文字の字面の括りの後の空白2つに印を置く", preprocess("\\[  a").includes("\x1D"), JSON.stringify(preprocess("\\[  a")));
 {
 	const o = outcome("s : `a  b`\ns");
 	// 値の段はまだ文字列を返さない（interpret-not-yet）ので、読む段の木で見る。
