@@ -373,6 +373,7 @@ export class Elaborator {
       throw new NotYet("この大きさの式（無いことの分かれ道が多すぎる）", this.line);
     }
     const f = e.facts || facts;
+    let kept = null; // 作ってみた無い道は、捨てずに使う（作り直すと、枝が並ぶたびに倍になる）
     switch (e.n) {
       case "val":
         if (!e.me) return K(e.d, f);
@@ -396,7 +397,7 @@ export class Elaborator {
       });
       let cheap = null;
       if (present <= 1 && absent > 1) {
-        cheap = A(facts);
+        cheap = kept = A(f);
         if (cheap.n !== "void" && !(cheap.n === "val" && !cheap.me)) cheap = null;
       }
       if (present <= 1 && (absent <= 1 || cheap)) return this.splice(e, f, K, A);
@@ -411,7 +412,7 @@ export class Elaborator {
     if (e.t.k === "int") g = g.with(V(x[0]), rangeOf(e, f));
     if (e.t.k === "list") g = g.with(V(x[0]), { ne: true });
     const k = K(this.open(d), this.solid(d, g));
-    return mkBind(x, e, k, e.mv ? A(f) : null, this.line);
+    return mkBind(x, e, k, e.mv ? kept || A(f) : null, this.line);
   }
   // 在る出口が1つだけの節は、その出口に続きを直に繋ぐ（合流の席を作らない）。道によって関数が残る節（`inc (a / b)` の 0 除算の道など）も、道ごとに続ける。
   splice(e, facts, K, A) {
