@@ -160,6 +160,8 @@ const ID = { id: "_", name: "_", params: [{ k: "name", name: "x" }], native: (el
 const fnDesc = (f, recv = []) => ({ d: "fn", stages: [{ f, recv }] });
 /** 型 t の、解の無い席。語は 0 で埋める（印を見てから読むので、読まれない）。 */
 const vacant = (t) => value(opt(t), [I(0), ...words(t).map((c) => (c === "x" ? F(0) : I(0)))]);
+/** 1つの括りの中では、撒く順が挙動を決める（利用者 2026-12-31「最初に撒いてからなら構造体の上書き / 最後に撒けば構造体を新たに作る」）。 */
+const OVERWRITE = "始めに撒いた構造体を書き換える形（`p~` の後に `b : 5`。新しく作るなら、`p~` を終わりに書く）";
 /** 名前の付いた関数の口に置いた `_`。 */
 const HOLE = { d: "hole" };
 const holes = (s) => s.recv.some((d) => d === HOLE);
@@ -667,10 +669,11 @@ export class Elaborator {
     return this.settle(this.row(row, env, "eval", facts, line), facts);
   }
 
-  // 欄の並び。書いた行が勝ち、撒いた土台（`this~`）は、書いていない欄だけを埋める（前に撒いても、後ろに撒いても）。書いた欄に解が無くても、
-  // 土台では埋まらない。欄の右辺からは、前の欄が見える（P2・R133）。
+  // 欄の並び。終わりに撒けば新しい構造体で、書いた行が勝ち、撒いた土台（`this~`）は書いていない欄だけを埋める。書いた欄に解が無くても、土台では
+  // 埋まらない。始めに撒けば、撒いた構造体そのものの書き換えになる（まだ持っていないので断る）。欄の右辺からは、前の欄が見える（P2・R133）。
   // 2行以上の括りでは、仮引数の名前だけの行は `x : x`、ほかの行は鍵の無い要素で、書いた順の位置で引ける。
   structure(rows, env, facts, line, bracket = true) {
+    const pours = (r) => ((t) => !!t && t.type === "atom" && t.post[t.post.length - 1] === "~")(singleTerm(r));
     const all = new Set(rows.map((r) => (isOp(r, ":") ? bareName(singleTerm(r.left)) : null)).filter((n) => n !== null));
     const scope = (vars) => ({ vars, parent: env, fields: true, all });
     // 器に入れた関数は、後から呼ばれる。その時には走っている欄を、入れる時に「まだ無い」と決めてしまわない。
@@ -685,11 +688,7 @@ export class Elaborator {
     // 置いた欄の並びと、欄の右辺から見える名前。道が分かれても混ざらないように、足すたびに新しく作る。base は、土台から来た欄の名前。
     const put = (at, name, d, bind) => {
       const vars = bind ? new Map(at.vars).set(name, bind) : at.vars;
-      if (name !== null && at.names.includes(name)) {
-        if (!at.base.has(name)) return { ...at, vars };
-        const keep = (xs) => xs.filter((_, k) => at.names[k] !== name);
-        at = { names: keep(at.names), vals: keep(at.vals), base: new Set([...at.base].filter((n) => n !== name)) };
-      }
+      if (name !== null && at.names.includes(name)) return { ...at, vars };
       return { names: [...at.names, name], vals: [...at.vals, d.d === "fn" ? hold(d) : d], vars, base: at.base };
     };
     const spread = (at, d, here) => this.fields(d).reduce((to, x, k) => {
@@ -711,9 +710,13 @@ export class Elaborator {
       const row = rows[i];
       const here = this.lineOf(row) ?? line;
       const view = scope(at.vars);
-      const only = singleTerm(row);
-      if (only && only.type === "atom" && only.post[only.post.length - 1] === "~") {
-        return this.bind(this.settle(this.term(spreadOf(only), view, f, here), f), f, (d, g) => go(i + 1, d.d !== "fn" && d.t.k === "struct" ? spread(at, d, here) : put(at, null, d), g), (g) => go(i + 1, at, g));
+      if (pours(row)) {
+        return this.bind(this.settle(this.term(spreadOf(singleTerm(row)), view, f, here), f), f, (d, g) => {
+          if (d.d === "fn" || d.t.k !== "struct") return go(i + 1, put(at, null, d), g);
+          if (!i && rows.length > 1) throw new NotYet(OVERWRITE, here);
+          if (!rows.slice(i).every(pours)) throw new NotYet("書いた欄の間に構造体を撒く形（撒くのは、始めか終わり）", here);
+          return go(i + 1, spread(at, d, here), g);
+        }, (g) => go(i + 1, at, g));
       }
       if (!isOp(row, ":")) {
         const own = bareName(singleTerm(row));
@@ -725,6 +728,7 @@ export class Elaborator {
       if (name) return field(i, at, name, row, here, view, f);
       // `[k~ : v]` は、k の運ぶ文字列が鍵の欄。文字列でない物が来れば、答えは `!_`（R144）。
       const key = singleTerm(row.left);
+      if (!key && row.left && row.left.type === "seq" && row.left.terms.length > 1 && spreadOf(row.left.terms[0])) throw new NotYet(OVERWRITE, here);
       if (!bracket || !key || key.type !== "atom" || key.core.c !== "name" || key.pre.length || key.post.join("") !== "~") throw new NotYet("鍵が名前でない欄", here);
       return this.bind(this.settle(this.name(key.core.name, view, f, here), f), f, (d, g) => {
         if (d.d === "fn" || !(isText(d.t) || d.t.k === "char")) return nothing(g);
@@ -864,7 +868,7 @@ export class Elaborator {
     if (!s.length) return nothing(facts);
     if (s.length === 1) return s[0].d === "sp" ? s[0].e : this.leaf(s[0], facts);
     const structs = s.filter((d) => d.d === "sp" && d.t.k === "struct");
-    if (structs.length > 1) throw new NotYet("構造体を2つ並べて撒く形（`p~ [b : 5]~`。上書きの意味が、まだ決まっていない）", line);
+    if (structs.length > 1) throw new NotYet("構造体を2つ並べて撒く形（`p~ [b : 5]~`。1つの括りの中で、`b : 5` の後に `p~` を書けば新しく作れる）", line);
     if (structs.length && (!structs[0].v || gaps(structs[0].t))) {
       const k = s.indexOf(structs[0]);
       const put = (ds, f) => this.close([...s.slice(0, k), ...ds, ...s.slice(k + 1)], place, f, line);

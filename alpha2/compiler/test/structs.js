@@ -2,7 +2,7 @@
  * 乱数で作った構造体を、手で書いた模型と突き合わせる（解釈器は、まだ字下げのブロックを持っていない）。
  *   node test/structs.js [種] [本数] [的]
  *
- * 模型の決まりは3つ。書いた欄は、解が無くても席が残る。撒いた土台は、書いていない欄だけを、撒いた所に埋める。並びへ撒くと、解の無い欄は消える。
+ * 模型の決まりは3つ。書いた欄は、解が無くても席が残る。終わりに撒いた土台は、書いていない欄だけを埋める。並びへ撒くと、解の無い欄は消える。
  */
 import { compile } from "../compile.js";
 import { runAll } from "./machine.js";
@@ -64,7 +64,7 @@ function define(name, defs) {
   for (const d of defs) {
     if (rows.filter((r) => r.base).length > 1 || !rnd(2) || d.names.some((n) => taken.has(n))) continue;
     d.names.forEach((n) => taken.add(n));
-    rows.splice(rnd(rows.length + 1), 0, { base: d, src: `(${d.name} x)~` });
+    rows.push({ base: d, src: `(${d.name} x)~` });
   }
   const make = (x) => {
     const own = new Map();
