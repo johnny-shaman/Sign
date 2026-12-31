@@ -51,7 +51,18 @@ ledger), or LLVM IR text with `--llvm`. This is the
 route the stdin place (`8x10000000`) and the `io.sn`
 ask/say faces run native on: pre-evaluation declines by
 name on the address literal, and open seats are named on
-stderr. An unresolved package or an unknown name is a
+stderr. On the direct targets a typed result lodged in
+a slot whose tag the seat already proves (the left Int
+slot of typed arithmetic, the present branch of a
+MaybeInt word, the finite branch of typed Float
+arithmetic, typed NEG in place) stands with no tag
+store (`typed-register-notag`); the cell in memory is
+unchanged, and a fresh slot, a copy, a tag change, or
+a helper-lodged result keeps its store under a named
+decline in the emitter record. The LLVM route and the
+self-hosted compiler keep their tag/present stores
+(`typed-register-notag-llvm`,
+`typed-register-notag-selfhost-parity`, named open). An unresolved package or an unknown name is a
 loud refusal with no output; there is no fallback.
 Named limits: `dist/` must be built
 (`npm run build`), no device is bound at compile time

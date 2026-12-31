@@ -6259,3 +6259,147 @@ test("direct: cell-join-guard declines stay named", () => {
     assert.equal(entryRun(dir, tag, prog, pins), want, tag);
   }
 });
+
+// typed-register-notag (opt-six #2, 2026-12-31): a
+// typed result lodged in a slot whose tag the seat
+// already proves stands with no tag store -- the left
+// Int slot of typed arithmetic/comparison, the present
+// branch of MaybeInt arithmetic and DIV/MOD (the tag
+// read just proved tag 1 standing, the !_ -right
+// survival branch likewise), the finite branch of
+// typed Float ADD/SUB/MUL (tag 3 standing; the
+// non-finite branch still writes the void cell), and
+// typed NEG in place. The cell in memory is the cell
+// the rewrite would have left, so a downstream Cell
+// reader (EMIT here, PRESENT, an entry guard, an
+// escape) reads the same tag; only the redundant
+// store is gone. Declines keep the store and stay
+// named in the EmitResult record comment: fresh slot
+// (LIT), copy (DUP/PICK/SWAP/SLIDE), tag change
+// (Float comparison answering Int, PRESENT, void
+// writes), helper-lodged results, and the LLVM route
+// (typed-register-notag-llvm, record empty there).
+test("direct: typed-register-notag fires, values agree", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "sign-notag-"));
+  const print: Word[] = [["EMIT"], ["DROP"], ["LIT", 0],
+    ["HALT"]];
+  // [tag, words, notag record, stdout]
+  const shapes: [string, Word[], string[], string][] = [
+    ["int-chain",
+      [["LIT", 40], ["LIT", 1], ["ADD"], ["LIT", 1],
+        ["ADD"], ...print],
+      ["main: ADD", "main: ADD"], "42\n"],
+    ["int-cmp",
+      [["LIT", 3], ["LIT", 4], ["LT"], ["LIT", 41],
+        ["ADD"], ...print],
+      ["main: LT", "main: ADD"], "42\n"],
+    ["neg", [["LIT", -42], ["NEG"], ...print],
+      ["main: NEG"], "42\n"],
+    // MaybeInt beside present Int: the present branch
+    // and the survival branch both stand on tag 1
+    // already in the left slot.
+    ["maybe-present",
+      [["LIT", 7], ["LIT", 1], ["DIV"], ["LIT", 35],
+        ["ADD"], ...print],
+      ["main: DIV", "main: ADD"], "42\n"],
+    ["maybe-void-right",
+      [["LIT", 42], ["LIT", 7], ["LIT", 0], ["DIV"],
+        ["ADD"], ...print],
+      ["main: DIV", "main: ADD"], "42\n"],
+    ["maybe-void-left",
+      [["LIT", 7], ["LIT", 0], ["DIV"], ["LIT", 42],
+        ["ADD"], ...print],
+      ["main: DIV", "main: ADD"], "42\n"],
+    ["div-present",
+      [["LIT", 84], ["LIT", 2], ["DIV"], ...print],
+      ["main: DIV"], "42\n"],
+    // The void branch still writes tag 0: PRESENT of
+    // the !_ answer is 0, never the standing tag 1.
+    ["div-void-present",
+      [["LIT", 84], ["LIT", 0], ["DIV"], ["PRESENT"],
+        ...print],
+      ["main: DIV"], "0\n"],
+    ["div-maybe-right-void",
+      [["LIT", 42], ["LIT", 7], ["LIT", 0], ["DIV"],
+        ["DIV"], ...print],
+      ["main: DIV", "main: DIV"], "42\n"],
+    ["float-add",
+      [["FLIT", 1.5], ["FLIT", 2.25], ["ADD"], ...print],
+      ["main: ADD"], "3.750000\n"],
+    ["float-nonfinite-present",
+      [["FLIT", 1e308], ["FLIT", 1e308], ["ADD"],
+        ["PRESENT"], ...print],
+      ["main: ADD"], "0\n"],
+    // Tag change decline: the Float comparison answers
+    // Int in a Float slot, so its tag store stands;
+    // only the downstream Int ADD fires.
+    ["float-cmp-tag-change",
+      [["FLIT", 1.5], ["FLIT", 2.5], ["LT"], ["LIT", 41],
+        ["ADD"], ...print],
+      ["main: ADD"], "42\n"],
+    // Fresh-slot decline: a bare LIT keeps its tag
+    // store (the stale tag under a fresh slot is
+    // unproven), record empty.
+    ["lit-fresh-slot", [["LIT", 42], ...print], [],
+      "42\n"],
+    // Copy decline with escape: DUP copies the cell
+    // (tag included) and the second ADD reads it.
+    ["dup-copy",
+      [["LIT", 21], ["LIT", 21], ["ADD"], ["DUP"],
+        ["ADD"], ...print],
+      ["main: ADD", "main: ADD"], "84\n"],
+  ];
+  for (const [tag, words, notag, want] of shapes) {
+    const prog: ForthProgram = { defs: new Map(), words };
+    const x = emitX64(prog, new Map());
+    assert.deepEqual(x.typedRegisterNotag, notag, tag);
+    assert.deepEqual(x.open, [], tag);
+    assert.equal(entryRun(dir, tag, prog, new Map()),
+      want, tag);
+    // AArch64 / RISC-V fire on the same Int seats and
+    // assemble; the Float seat refuses by name there
+    // (no record), execution unconfirmed without qemu.
+    const a = emitAarch64(prog, new Map());
+    assembleElfAarch64(a.text);
+    const r = emitRiscv64(prog, new Map());
+    assembleElfRiscv64(r.text);
+    if (!tag.startsWith("float-")) {
+      assert.deepEqual(a.typedRegisterNotag, notag,
+        `${tag} a64`);
+      assert.deepEqual(r.typedRegisterNotag, notag,
+        `${tag} riscv`);
+      assert.equal(a64Refusals(prog, new Map()), 0, tag);
+    } else {
+      // The Float word itself refuses there; a
+      // downstream Int word still fires (float-cmp).
+      assert.deepEqual(a.typedRegisterNotag,
+        tag === "float-cmp-tag-change" ? ["main: ADD"]
+          : [], tag);
+      assert.ok(a64Refusals(prog, new Map()) > 0, tag);
+    }
+    // LLVM comparison route: named open, record empty.
+    assert.deepEqual(
+      emitLlvm(prog, new Map()).typedRegisterNotag, [],
+      `${tag} llvm`);
+  }
+  // Source shape through the pin/entry seat: the
+  // definition body's typed chain fires under its own
+  // stream name, the answer is the interpreter's.
+  const src = entrySrc(
+    "f: x? ((x + 1) * 2) - 2\nmain: say (f 20)\n",
+    "f 20 = 40\nf 1 = 2\n");
+  const sx = emitX64(src.prog, src.pins);
+  assert.ok(sx.typedRegisterNotag.includes("f: ADD"),
+    sx.typedRegisterNotag.join("; "));
+  assert.ok(sx.typedRegisterNotag.includes("f: MUL"),
+    sx.typedRegisterNotag.join("; "));
+  assert.ok(sx.typedRegisterNotag.includes("f: SUB"),
+    sx.typedRegisterNotag.join("; "));
+  assert.equal(entryRun(dir, "src-f", src.prog, src.pins),
+    "40\n40\n");
+  if (!["qemu-aarch64", "qemu-aarch64-static"]
+      .some((c) => have(c))) {
+    t.skip("qemu-aarch64 not available; AArch64/RISC-V " +
+      "assembled only, execution unconfirmed");
+  }
+});

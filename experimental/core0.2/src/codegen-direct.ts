@@ -910,6 +910,59 @@ export interface EmitResult {
    *  checkfn-capture-claim-selfhost-parity, named
    *  open. */
   captureClaim: string[];
+  /** typed-register-notag firing record (opt-six #2,
+   *  2026-12-31): direct-target sites where the typed
+   *  result stands in a register and no tag write
+   *  stands, one entry per site (`stream: OP`). The
+   *  seat effect that closes it: the result slot is a
+   *  slot whose tag the seat already proves -- the
+   *  left operand slot of a typed Int arithmetic /
+   *  comparison word (left seat Int, result Int, tag
+   *  1 standing), the present branch of a MaybeInt
+   *  arithmetic / DIV / MOD word (the inline tag read
+   *  just proved the left side present, so tag 1
+   *  stands in the result slot; the survival branch
+   *  beside a !_ right side likewise), the finite
+   *  branch of a typed Float ADD/SUB/MUL (left seat
+   *  Float, result Float, tag 3 standing; the
+   *  non-finite branch still writes the void cell),
+   *  and a typed NEG in place (Int seat, or the
+   *  present branch of MaybeInt). The cell in memory
+   *  is byte-for-byte the cell the tag rewrite would
+   *  have left, so every downstream reader -- a Cell
+   *  helper, an entry guard, PRESENT, HALT, an escape
+   *  through CALL/RET/APPLY -- reads the same tag as
+   *  before; only the redundant store is gone. The
+   *  proof obligation is the seat invariant itself
+   *  (an Int seat's slot carries tag 1, a Float
+   *  seat's tag 3, a MaybeInt seat's tag 0 or 1),
+   *  the same invariant typed payload arithmetic
+   *  already trusts, carried by pin / entry join /
+   *  guard exactly as before.
+   *  Declines stay named, the tag write standing:
+   *  a fresh slot (LIT/FLIT/CLIT/VOID push, the stale
+   *  tag under it unproven -- typed-register-notag-
+   *  fresh-slot), a copy into another slot (DUP/
+   *  PICK/SWAP/SLIDE and the self-tail arg row --
+   *  typed-register-notag-copy), a result whose tag
+   *  differs from the slot's standing tag (Float
+   *  comparison answering Int, PRESENT over a
+   *  non-Int seat, every void/survival write --
+   *  typed-register-notag-tag-change), a typed word
+   *  whose result a helper lodges (EMPTY, FOLDOP,
+   *  HEAD/TAIL projections --
+   *  typed-register-notag-helper), and a value kept
+   *  in a register across words with no payload
+   *  store at all, which needs a consumer/escape
+   *  interval proof this slice does not claim
+   *  (typed-register-notag-interval). The LLVM
+   *  comparison route keeps its payload helpers and
+   *  their tag stores (typed-register-notag-llvm,
+   *  named open, record empty there); the selfhost
+   *  codegen.sn (value, present) pair parity is
+   *  typed-register-notag-selfhost-parity, named
+   *  open. */
+  typedRegisterNotag: string[];
 }
 
 /** Target lowering rows for the canonical SNIR word set
@@ -7509,10 +7562,12 @@ export function emitX64(
     "\tjb depth_overflow",
   ];
   const selfTailJmp: string[] = [];
+  const typedRegisterNotag: string[] = [];
   const emitStream = (
     stream: Annotated[], prefix: string, isDef: boolean,
     selfName?: string,
   ): void => {
+    const streamName = selfName ?? "main";
     stream.forEach(({ word, mode, kind, maybe, voidSeats }, i) => {
       const [op, arg] = word;
       lines.push(`${prefix}_${i}:`);
@@ -7604,9 +7659,13 @@ export function emitX64(
           lines.push("\tmovsd 16(%rbx), %xmm0");
           if (["ADD", "SUB", "MUL"].includes(op)) {
             const insn = op === "ADD" ? "addsd" : op === "SUB" ? "subsd" : "mulsd";
+            // typed-register-notag: the finite result
+            // lodges in the left Float slot, tag 3
+            // standing; only the payload store stands.
+            typedRegisterNotag.push(`${streamName}: ${op}`);
             lines.push(`\t${insn} (%rbx), %xmm0`,
               "\tmovq %xmm0, %rax", "\taddq $16, %rbx",
-              "\tmovq %rax, (%rbx)", "\tmovq $3, 8(%rbx)",
+              "\tmovq %rax, (%rbx)",
               "\tmovq %rax, %rcx", "\tshrq $52, %rcx",
               "\tandq $2047, %rcx", "\tcmpq $2047, %rcx",
               `\tjne .Ldone${u}`,
@@ -7629,9 +7688,11 @@ export function emitX64(
           // !_ for DIV and 0 for MOD, branched around
           // the idiv trap -- then truncating idiv (the
           // remainder carries the dividend's sign, as
-          // arith_cell). The result tag is written
-          // explicitly either way: the MaybeInt seat
-          // downstream reads it, never the payload.
+          // arith_cell). The MaybeInt seat downstream
+          // reads the result tag, never the payload:
+          // the present branch's tag 1 stands in the
+          // left slot (typed-register-notag), the void
+          // branch writes tag 0 explicitly.
           lines.push("\tmovq 16(%rbx), %rax",
             "\tmovq (%rbx), %rcx");
           if (maybe === "a" || maybe === "ab") {
@@ -7657,9 +7718,15 @@ export function emitX64(
           }
           lines.push(`.Ldodiv${u}:`, "\tcqo", "\tidivq %rcx");
           if (op === "MOD") lines.push("\tmovq %rdx, %rax");
+          // typed-register-notag: the present branch
+          // proved the left side present, tag 1 standing
+          // in the result slot (and beside a !_ right
+          // side below); the void branch still writes
+          // its tag.
+          typedRegisterNotag.push(`${streamName}: ${op}`);
           lines.push(`.Ldivpresent${u}:`,
             "\taddq $16, %rbx", "\tmovq %rax, (%rbx)",
-            "\tmovq $1, 8(%rbx)", `\tjmp .Ldone${u}`,
+            `\tjmp .Ldone${u}`,
             `.Ldivvoid${u}:`,
             "\taddq $16, %rbx", "\tmovq $0, (%rbx)",
             "\tmovq $0, 8(%rbx)");
@@ -7673,8 +7740,7 @@ export function emitX64(
           }
           if (maybe === "b" || maybe === "ab") {
             lines.push(`.LmaybeB${u}:`,
-              "\taddq $16, %rbx", "\tmovq %rax, (%rbx)",
-              "\tmovq $1, 8(%rbx)");
+              "\taddq $16, %rbx", "\tmovq %rax, (%rbx)");
           }
           lines.push(`.Ldone${u}:`);
         } else if (mode === "typed" && maybe) {
@@ -7710,8 +7776,12 @@ export function emitX64(
             lines.push("\tcmpq %rcx, %rax", "\tsetl %al",
               "\tmovzbq %al, %rax");
           }
+          // typed-register-notag: both sides present
+          // here, tag 1 standing in the left slot; the
+          // !_ -right survival branch below likewise.
+          typedRegisterNotag.push(`${streamName}: ${op}`);
           lines.push("\taddq $16, %rbx", "\tmovq %rax, (%rbx)",
-            "\tmovq $1, 8(%rbx)", `\tjmp .Ldone${u}`);
+            `\tjmp .Ldone${u}`);
           if (maybe !== "b") {
             lines.push(`.LmaybeA${u}:`);
             if (compare) {
@@ -7730,14 +7800,16 @@ export function emitX64(
               lines.push("\tmovq $0, (%rbx)",
                 "\tmovq $0, 8(%rbx)");
             } else {
-              lines.push("\tmovq %rax, (%rbx)",
-                "\tmovq $1, 8(%rbx)");
+              lines.push("\tmovq %rax, (%rbx)");
             }
           }
           lines.push(`.Ldone${u}:`);
         } else if (mode === "typed") {
-          // Pin-closed Int seat: payload arithmetic only, tag
-          // is known Int and rewritten as a constant.
+          // Pin-closed Int seat: payload arithmetic only.
+          // typed-register-notag: the result lodges in
+          // the left Int slot, tag 1 standing, so no
+          // tag store stands.
+          typedRegisterNotag.push(`${streamName}: ${op}`);
           lines.push("\tmovq 16(%rbx), %rax");
           if (op === "ADD") lines.push("\taddq (%rbx), %rax");
           else if (op === "SUB") lines.push("\tsubq (%rbx), %rax");
@@ -7749,8 +7821,7 @@ export function emitX64(
           } else {
             lines.push("\tcmpq (%rbx), %rax", "\tsetl %al", "\tmovzbq %al, %rax");
           }
-          lines.push("\taddq $16, %rbx", "\tmovq %rax, (%rbx)",
-            "\tmovq $1, 8(%rbx)");
+          lines.push("\taddq $16, %rbx", "\tmovq %rax, (%rbx)");
         } else {
           const code = ["ADD", "SUB", "LT", "MUL", "EQ", "DIV", "LE", "DEQ", "MOD"]
             .indexOf(op);
@@ -7761,21 +7832,23 @@ export function emitX64(
           // snir-typed-divmod-neg-xorval: wrapping neg
           // in place; a MaybeInt side's tag is read once
           // and !_ answers !_ (payload zeroed, as
-          // neg_cell), a present side rewrites tag 1.
+          // neg_cell). typed-register-notag: a present
+          // side's tag 1 stands in place, no tag store.
           if (voidSeats) {
             lines.push("\tmovq $0, (%rbx)",
               "\tmovq $0, 8(%rbx)");
           } else if (maybe) {
+            typedRegisterNotag.push(`${streamName}: ${op}`);
             lines.push("\tcmpq $0, 8(%rbx)",
               `\tje .Lnegvoid${u}`,
-              "\tnegq (%rbx)", "\tmovq $1, 8(%rbx)",
+              "\tnegq (%rbx)",
               `\tjmp .Ldone${u}`,
               `.Lnegvoid${u}:`,
               "\tmovq $0, (%rbx)", "\tmovq $0, 8(%rbx)",
               `.Ldone${u}:`);
           } else {
-            lines.push("\tnegq (%rbx)",
-              "\tmovq $1, 8(%rbx)");
+            typedRegisterNotag.push(`${streamName}: ${op}`);
+            lines.push("\tnegq (%rbx)");
           }
         } else {
           lines.push("\tcall neg_cell");
@@ -8012,6 +8085,7 @@ export function emitX64(
     seatClaimTransport, productClaim, consClaim, escapeClaim,
     presentNarrowing, cellKindNarrowing,
     cellJoinGuard, spreadApplyClaim, captureClaim,
+    typedRegisterNotag,
   };
 }
 
@@ -12461,10 +12535,12 @@ export function emitAarch64(
   let usedEmit = false;
   let usedForce = false;
   const selfTailJmp: string[] = [];
+  const typedRegisterNotag: string[] = [];
   const emitStream = (
     stream: Annotated[], prefix: string, isDef: boolean,
     selfName?: string, cellArithHelper = false,
   ): void => {
+    const streamName = selfName ?? "main";
     stream.forEach(({ word, mode, kind, maybe, voidSeats }, i) => {
       const [op, arg] = word;
       lines.push(`${prefix}_${i}:`);
@@ -12573,8 +12649,10 @@ export function emitAarch64(
           // INT_MIN/-1 checks standing (DIV !_ / MOD 0,
           // branched around the sdiv result), then
           // sdiv and, for MOD, msub for the remainder
-          // with the dividend's sign. The result tag is
-          // written explicitly either way.
+          // with the dividend's sign. The present
+          // branch's tag 1 stands in the left slot
+          // (typed-register-notag); the void branch
+          // writes its tag explicitly.
           lines.push("\tldr x9, [x19, #16]",
             "\tldr x10, [x19]");
           if (maybe === "a" || maybe === "ab") {
@@ -12604,9 +12682,14 @@ export function emitAarch64(
           } else {
             lines.push("\tmov x9, x11");
           }
+          // typed-register-notag, the x64 reading:
+          // tag 1 stands in the left slot on the
+          // present branch (and beside a !_ right
+          // side below); payload store only.
+          typedRegisterNotag.push(`${streamName}: ${op}`);
           lines.push(`.Ldivpresent${u}:`,
-            "\tadd x19, x19, #16", "\tmov x10, #1",
-            "\tstp x9, x10, [x19]", `\tb .Ldone${u}`,
+            "\tadd x19, x19, #16",
+            "\tstr x9, [x19]", `\tb .Ldone${u}`,
             `.Ldivvoid${u}:`,
             "\tadd x19, x19, #16",
             "\tstp xzr, xzr, [x19]");
@@ -12620,25 +12703,27 @@ export function emitAarch64(
           }
           if (maybe === "b" || maybe === "ab") {
             lines.push(`.LmaybeB${u}:`,
-              "\tadd x19, x19, #16", "\tmov x10, #1",
-              "\tstp x9, x10, [x19]");
+              "\tadd x19, x19, #16",
+              "\tstr x9, [x19]");
           }
           lines.push(`.Ldone${u}:`);
         } else if (op === "NEG") {
           // Wrapping neg in place; a MaybeInt side's tag
           // is read once and !_ answers !_ (zeroed, as
-          // neg_cell), a present side rewrites tag 1.
+          // neg_cell). typed-register-notag: a present
+          // side's tag 1 stands in place.
+          typedRegisterNotag.push(`${streamName}: ${op}`);
           lines.push("\tldr x9, [x19]");
           if (maybe) {
             lines.push("\tldr x10, [x19, #8]",
               "\tcmp x10, #0", `\tb.eq .Lnegvoid${u}`,
-              "\tneg x9, x9", "\tmov x10, #1",
-              "\tstp x9, x10, [x19]", `\tb .Ldone${u}`,
+              "\tneg x9, x9",
+              "\tstr x9, [x19]", `\tb .Ldone${u}`,
               `.Lnegvoid${u}:`,
               "\tstp xzr, xzr, [x19]", `.Ldone${u}:`);
           } else {
-            lines.push("\tneg x9, x9", "\tmov x10, #1",
-              "\tstp x9, x10, [x19]");
+            lines.push("\tneg x9, x9",
+              "\tstr x9, [x19]");
           }
         } else if (voidSeats === "ab" ||
                    !maybe && !voidSeats) {
@@ -12786,8 +12871,10 @@ export function emitAarch64(
             const cond = op === "LT" ? "lt" : op === "LE" ? "le" : "eq";
             lines.push("\tcmp x9, x10", `\tcset x9, ${cond}`);
           }
-          lines.push("\tadd x19, x19, #16", "\tmov x10, #1",
-            "\tstp x9, x10, [x19]", `\tb .Ldone${u}`);
+          // typed-register-notag, the x64 reading.
+          typedRegisterNotag.push(`${streamName}: ${op}`);
+          lines.push("\tadd x19, x19, #16",
+            "\tstr x9, [x19]", `\tb .Ldone${u}`);
           if (maybe !== "b") {
             lines.push(`.LmaybeA${u}:`);
             if (compare) {
@@ -12804,8 +12891,7 @@ export function emitAarch64(
             lines.push(`.LmaybeB${u}:`, "\tadd x19, x19, #16");
             if (compare) lines.push("\tstp xzr, xzr, [x19]");
             else {
-              lines.push("\tmov x10, #1",
-                "\tstp x9, x10, [x19]");
+              lines.push("\tstr x9, [x19]");
             }
           }
           lines.push(`.Ldone${u}:`);
@@ -12818,8 +12904,10 @@ export function emitAarch64(
             const cond = op === "LT" ? "lt" : op === "LE" ? "le" : "eq";
             lines.push("\tcmp x9, x10", `\tcset x9, ${cond}`);
           }
-          lines.push("\tadd x19, x19, #16", "\tmov x10, #1",
-            "\tstp x9, x10, [x19]");
+          // typed-register-notag, the x64 reading.
+          typedRegisterNotag.push(`${streamName}: ${op}`);
+          lines.push("\tadd x19, x19, #16",
+            "\tstr x9, [x19]");
         } else {
           if (cellArithHelper && mode !== "typed") {
             // entry-guard-clone clone side: the Cell
@@ -17366,6 +17454,7 @@ export function emitAarch64(
     seatClaimTransport, productClaim, consClaim, escapeClaim,
     presentNarrowing, cellKindNarrowing,
     cellJoinGuard, spreadApplyClaim, captureClaim,
+    typedRegisterNotag,
   };
 }
 
@@ -17442,10 +17531,12 @@ export function emitRiscv64(
       "\tli a0, 97", "\tli a7, 93", "\tecall");
   };
   const selfTailJmp: string[] = [];
+  const typedRegisterNotag: string[] = [];
   const emitStream = (
     stream: Annotated[], prefix: string, isDef: boolean,
     selfName?: string,
   ): void => {
+    const streamName = selfName ?? "main";
     stream.forEach(({ word, mode, kind, maybe, voidSeats }, i) => {
       const [op, arg] = word;
       lines.push(`${prefix}_${i}:`);
@@ -17523,6 +17614,7 @@ export function emitRiscv64(
           // are defined at those points (-1 / dividend /
           // INT_MIN / 0) but the seat semantics are not
           // the hardware's, so the checks stand.
+          typedRegisterNotag.push(`${streamName}: ${op}`);
           lines.push("\tld t0, 16(s0)", "\tld t1, 0(s0)");
           if (maybe === "a" || maybe === "ab") {
             lines.push("\tld t2, 24(s0)",
@@ -17544,8 +17636,11 @@ export function emitRiscv64(
           lines.push(`.Ldodiv${u}:`,
             op === "MOD" ? "\trem t0, t0, t1" : "\tdiv t0, t0, t1",
             `.Ldivpresent${u}:`,
-            "\taddi s0, s0, 16", "\tli t1, 1",
-            "\tsd t0, 0(s0)", "\tsd t1, 8(s0)",
+            // typed-register-notag, the x64 reading:
+            // tag 1 stands in the left slot here and
+            // beside a !_ right side below.
+            "\taddi s0, s0, 16",
+            "\tsd t0, 0(s0)",
             `\tj .Ldone${u}`,
             `.Ldivvoid${u}:`,
             "\taddi s0, s0, 16",
@@ -17559,24 +17654,26 @@ export function emitRiscv64(
           }
           if (maybe === "b" || maybe === "ab") {
             lines.push(`.LmaybeB${u}:`,
-              "\taddi s0, s0, 16", "\tli t1, 1",
-              "\tsd t0, 0(s0)", "\tsd t1, 8(s0)");
+              "\taddi s0, s0, 16",
+              "\tsd t0, 0(s0)");
           }
           lines.push(`.Ldone${u}:`);
         } else if (op === "NEG") {
+          // typed-register-notag, the x64 reading.
+          typedRegisterNotag.push(`${streamName}: ${op}`);
           lines.push("\tld t0, 0(s0)");
           if (maybe) {
             lines.push("\tld t1, 8(s0)",
               `\tbeq t1, zero, .Lnegvoid${u}`,
-              "\tneg t0, t0", "\tli t1, 1",
-              "\tsd t0, 0(s0)", "\tsd t1, 8(s0)",
+              "\tneg t0, t0",
+              "\tsd t0, 0(s0)",
               `\tj .Ldone${u}`,
               `.Lnegvoid${u}:`,
               "\tsd zero, 0(s0)", "\tsd zero, 8(s0)",
               `.Ldone${u}:`);
           } else {
-            lines.push("\tneg t0, t0", "\tli t1, 1",
-              "\tsd t0, 0(s0)", "\tsd t1, 8(s0)");
+            lines.push("\tneg t0, t0",
+              "\tsd t0, 0(s0)");
           }
         } else if (voidSeats === "ab" ||
                    !maybe && !voidSeats) {
@@ -17650,8 +17747,10 @@ export function emitRiscv64(
               `\tbeq t2, zero, .LmaybeB${u}`);
           }
           compute();
-          lines.push("\taddi s0, s0, 16", "\tli t1, 1",
-            "\tsd t0, 0(s0)", "\tsd t1, 8(s0)",
+          // typed-register-notag, the x64 reading.
+          typedRegisterNotag.push(`${streamName}: ${op}`);
+          lines.push("\taddi s0, s0, 16",
+            "\tsd t0, 0(s0)",
             `\tj .Ldone${u}`);
           if (maybe !== "b") {
             lines.push(`.LmaybeA${u}:`);
@@ -17670,16 +17769,17 @@ export function emitRiscv64(
             if (compare) {
               lines.push("\tsd zero, 0(s0)", "\tsd zero, 8(s0)");
             } else {
-              lines.push("\tli t1, 1",
-                "\tsd t0, 0(s0)", "\tsd t1, 8(s0)");
+              lines.push("\tsd t0, 0(s0)");
             }
           }
           lines.push(`.Ldone${u}:`);
         } else if (mode === "typed" && kind === "int") {
           lines.push("\tld t0, 16(s0)", "\tld t1, 0(s0)");
           compute();
-          lines.push("\taddi s0, s0, 16", "\tli t1, 1",
-            "\tsd t0, 0(s0)", "\tsd t1, 8(s0)");
+          // typed-register-notag, the x64 reading.
+          typedRegisterNotag.push(`${streamName}: ${op}`);
+          lines.push("\taddi s0, s0, 16",
+            "\tsd t0, 0(s0)");
         } else {
           refuse(op, mode === "typed" ? "Float seat" : "Cell seat");
         }
@@ -17798,6 +17898,7 @@ export function emitRiscv64(
     seatClaimTransport, productClaim, consClaim, escapeClaim,
     presentNarrowing, cellKindNarrowing,
     cellJoinGuard, spreadApplyClaim, captureClaim,
+    typedRegisterNotag,
   };
 }
 
@@ -18063,7 +18164,7 @@ export function emitLlvm(
     ...[...guardClones.values()].map((g) => g.present)]);
   // self-tail-jmp-llvm / typed-foldop-llvm /
   // maybe-int-arith-llvm / typed-divmod-neg-xorval-llvm /
-  // distributive-factor-llvm
+  // distributive-factor-llvm / typed-register-notag-llvm
   // (named open): this comparison route keeps CALL+RET
   // at a self tail, foldop_cell at a typed FOLDOP seat,
   // and the Cell helpers at typed MaybeInt and typed
@@ -18072,7 +18173,9 @@ export function emitLlvm(
   // seat's !_ is already the value here); the direct
   // x64/AArch64 lowerings jump / loop / select typed.
   // (JZ already reads the tag here, so its MaybeInt
-  // reading stands.)
+  // reading stands.) The payload helpers keep their
+  // tag stores here; the direct routes drop the
+  // redundant one where the slot tag stands proven.
   void typedFoldop;
   void maybeIntArith;
   void typedDivmodNegXorval;
@@ -18091,6 +18194,7 @@ export function emitLlvm(
     nameSeatClaim, seatClaimTransport, productClaim, consClaim,
     escapeClaim, presentNarrowing, cellKindNarrowing,
     cellJoinGuard, spreadApplyClaim, captureClaim,
+    typedRegisterNotag: [],
   };
 }
 
