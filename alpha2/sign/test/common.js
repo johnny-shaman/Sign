@@ -1,4 +1,4 @@
-/** lexer.test.js・parser.test.js・tree.test.js が一緒に使う物：選んだソース、乱数のソース、文字列の綴り、走らせる所。 */
+/** lexer.test.js・parser.test.js・tree.test.js・coproduct.test.js が一緒に使う物：選んだソース、乱数のソース、文字列の綴り、走らせる所。 */
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import { compile } from "../../compiler/compile.js";
