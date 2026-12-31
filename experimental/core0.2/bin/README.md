@@ -83,7 +83,28 @@ refuses the FP sites by name
 Float/Float payload-helper sites, the rest keep
 `arith_cell` (`float-seat-llvm-helper`); the
 self-hosted compiler is unchanged
-(`float-seat-selfhost-parity`, named open). An unresolved package or an unknown name is a
+(`float-seat-selfhost-parity`, named open). A loop
+accumulator born inside its helper, capacity known at
+entry and never escaping or aliasing during the loop,
+is written in place turn by turn and finished in place
+(`loop-vessel-return`): MAPAPPLY at item-count capacity,
+PRODUCT's many path at factor-count capacity, and
+ROWSTEP's open-mouth rest rebuild at acc-length-minus-1
+capacity (the applied result's append still copies
+once), on x64, AArch64, and the LLVM route. The input
+vessel, the fn cell, and a partial application's bound
+row are never written. A walk's view advanced in place
+would change its aliases
+(`loop-vessel-return-view-alias`), a stream row chain's
+accumulator confinement is no seat claim yet
+(`loop-vessel-return-row-chain-confinement`), a partial
+clone returned to the next bind and apply's surplus
+accumulator stay named open
+(`loop-vessel-return-partial-clone`,
+`loop-vessel-return-apply-surplus`), RISC-V refuses the
+three words in the fn bundle as before, and the
+self-hosted compiler is unchanged
+(`loop-vessel-return-selfhost-parity`, named open). An unresolved package or an unknown name is a
 loud refusal with no output; there is no fallback.
 Named limits: `dist/` must be built
 (`npm run build`), no device is bound at compile time

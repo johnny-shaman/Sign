@@ -6652,3 +6652,164 @@ test("direct: float-seat fires, values agree", (t) => {
       "assembled only, execution unconfirmed");
   }
 });
+
+// loop-vessel-return (opt-six #1, 2026-12-31): a loop
+// accumulator born inside its helper, capacity known at
+// entry, never escaping or aliasing during the loop, is
+// written in place turn by turn and finished in place
+// (rowfinish_owned_cell) instead of list_append
+// allocating and copying it every turn. It fires at
+// MAPAPPLY (capacity = item count), PRODUCT's many path
+// (capacity = factor count), and ROWSTEP's open-mouth
+// rest rebuild (capacity = acc length - 1, the applied
+// result's append still copying once). The input vessel,
+// the fn cell, and a partial application's bound row
+// (definition is cloning) are never written. A walk's
+// view advanced in place would change its aliases
+// (loop-vessel-return-view-alias), a stream row chain's
+// confinement is no seat claim yet
+// (loop-vessel-return-row-chain-confinement), and
+// RISC-V refuses the three words in the fn bundle
+// (record empty there). AArch64/RISC-V assemble only
+// where qemu is absent, execution unconfirmed.
+test("direct: loop-vessel-return fires, values agree", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "sign-loop-vessel-"));
+  const L = (n: number): Word => ["LIT", n];
+  const clo = (n: string): Word => ["CLOSURE", `${n}:0`];
+  const list = (...ns: number[]): Word[] =>
+    [...ns.map(L), ["LIST", ns.length]];
+  const print: Word[] = [["EMIT"], ["DROP"], L(0), ["HALT"]];
+  const pprint: Word[] = [["PRESENT"], ...print];
+  const partial = (n: string, bound: number): Word[] =>
+    [clo(n), L(bound), ["APPLY", 0]];
+  const defs = new Map<string, Word[]>([
+    ["inc", [L(1), ["LIST", 2], ["FOLDOP", 0], ["RET"]]],
+    ["voidFn", [["DROP"], ["VOID"], ["RET"]]],
+    ["add2", [["LIST", 2], ["FOLDOP", 0], ["RET"]]],
+    ["void2", [["DROP"], ["DROP"], ["VOID"], ["RET"]]],
+    // cond: 0 answers the open add2 partial, else 7 --
+    // the owned finish drops the open mouth beside the
+    // value, and keeps both where no value stands.
+    ["cond", [["DUP"], L(0), ["EQ"], ["JZ", 7], ["DROP"],
+      clo("add2"), ["RET"], ["DROP"], L(7), ["RET"]]],
+    ["mapInc", [clo("inc"), ["SWAP"], ["MAPAPPLY"], ["RET"]]],
+  ]);
+  const fns = new Map([
+    ["inc", { arity: 1, captures: 0 }],
+    ["voidFn", { arity: 1, captures: 0 }],
+    ["add2", { arity: 2, captures: 0 }],
+    ["void2", { arity: 2, captures: 0 }],
+    ["cond", { arity: 1, captures: 0 }],
+    ["mapInc", { arity: 1, captures: 0 }],
+  ]);
+  // [tag, words, stdout] -- every shape also carries
+  // mapInc's MAPAPPLY site in its definitions, so the
+  // record counts below are main sites plus that one.
+  const shapes: [string, Word[], string][] = [
+    ["map-64", [clo("inc"),
+      ...list(...Array.from({ length: 64 }, (_, i) => i + 1)),
+      ["MAPAPPLY"], ["FOLDOP", 0], ...print], "2144\n"],
+    ["map-void-drop", [clo("voidFn"), ...list(1, 2, 3),
+      ["MAPAPPLY"], ...pprint], "0\n"],
+    ["map-single", [clo("inc"), ...list(41),
+      ["MAPAPPLY"], ...print], "42\n"],
+    ["map-empty", [clo("inc"), ["NIL"],
+      ["MAPAPPLY"], ...pprint], "0\n"],
+    ["map-scalar", [clo("inc"), L(41),
+      ["MAPAPPLY"], ...print], "42\n"],
+    ["map-view", [clo("inc"), ...list(1, 2, 3, 4), ["TAIL"],
+      ["MAPAPPLY"], ["FOLDOP", 0], ...print], "12\n"],
+    ["map-str", [clo("inc"), ["CLIT", 97], ["CLIT", 98],
+      ["STRMAKE", 2], ["MAPAPPLY"], ["TAIL"], ["HEAD"],
+      ...print], "c\n"],
+    ["map-open-mouth-mixed", [clo("cond"), ...list(0, 1),
+      ["MAPAPPLY"], ...print], "7\n"],
+    ["map-open-mouth-all", [clo("cond"), ...list(0, 0),
+      ["MAPAPPLY"], ["HEAD"], ["ISFN"], ...print], "1\n"],
+    // The arg vessel stands unchanged beside the mapped
+    // row: 9 (mapped sum) + 6 (original sum).
+    ["map-alias-arg", [...list(1, 2, 3), ["DUP"], clo("inc"),
+      ["SWAP"], ["MAPAPPLY"], ["FOLDOP", 0], ["SWAP"],
+      ["FOLDOP", 0], ["ADD"], ...print], "15\n"],
+    ["map-nested", [clo("mapInc"), ...list(1, 2), ...list(3),
+      ["LIST", 2], ["MAPAPPLY"], ["HEAD"], ["FOLDOP", 0],
+      ...print], "5\n"],
+    ["product-many", [L(1), ["VOID"], L(2), clo("inc"), L(3),
+      ["PRODUCT", 5], ["FOLDOP", 0], ...print], "6\n"],
+    ["product-single", [["VOID"], L(42),
+      ["PRODUCT", 2], ...print], "42\n"],
+    ["product-none", [["VOID"], ["VOID"],
+      ["PRODUCT", 2], ...pprint], "0\n"],
+    ["product-fn-many", [clo("inc"), clo("inc"), L(7),
+      ["PRODUCT", 3], ...print], "7\n"],
+    ["product-vessel-factor", [...list(1, 2), L(10),
+      ["PRODUCT", 2], ["HEAD"], ["FOLDOP", 0], ...print],
+      "3\n"],
+    // Rest [10 20] written in place, partial add2 bound
+    // 30 applied to 5 answers 35 appended once: sum 65.
+    ["rowstep-rest", [L(10), L(20), ...partial("add2", 30),
+      ["LIST", 3], L(5), ["ROWSTEP", 0], ["FOLDOP", 0],
+      ...print], "65\n"],
+    ["rowstep-rest-void-result",
+      [L(10), L(20), ...partial("void2", 30), ["LIST", 3],
+        L(5), ["ROWSTEP", 0], ["FOLDOP", 0], ...print],
+      "30\n"],
+    ["rowstep-rest-void-cell",
+      [L(10), ["VOID"], ...partial("add2", 30), ["LIST", 3],
+        L(5), ["ROWSTEP", 0], ["FOLDOP", 0], ...print],
+      "45\n"],
+    // A plain row chain still rides rowstep_cell; its
+    // accumulator confinement is the named open above,
+    // the value is the row's either way.
+    ["rowstep-plain", [["NIL"], L(1), ["ROWSTEP", 1], L(2),
+      ["ROWSTEP", 1], ["ROWFINISH", 1], ["FOLDOP", 0],
+      ...print], "3\n"],
+  ];
+  for (const [tag, words, want] of shapes) {
+    const prog: ForthProgram = { defs, fns, words };
+    const x = emitX64(prog, new Map());
+    const a = emitAarch64(prog, new Map());
+    const r = emitRiscv64(prog, new Map());
+    const ll = emitLlvm(prog, new Map());
+    assert.ok(x.loopVesselReturn.length >= 2, tag);
+    assert.equal(a.loopVesselReturn.length,
+      x.loopVesselReturn.length, tag);
+    assert.equal(ll.loopVesselReturn.length,
+      x.loopVesselReturn.length, tag);
+    assert.equal(r.loopVesselReturn.length, 0, tag);
+    assert.ok(r.open.some((o) =>
+      o.startsWith("riscv64: MAPAPPLY") ||
+      o.startsWith("riscv64: PRODUCT") ||
+      o.startsWith("riscv64: ROWSTEP")), tag);
+    assembleElfAarch64(a.text);
+    assembleElfRiscv64(r.text);
+    assert.equal(entryRun(dir, tag, prog, new Map()),
+      want, tag);
+    if (have("clang")) {
+      const llPath = join(dir, `${tag}.ll`);
+      const lPath = join(dir, `${tag}-llvm`);
+      writeFileSync(llPath, ll.text);
+      const cc = spawnSync("clang",
+        ["-O2", llPath, "-o", lPath, "-lm"],
+        { encoding: "utf8" });
+      assert.equal(cc.status, 0, `${tag} clang: ${cc.stderr}`);
+      const runL = spawnSync(lPath, [], { encoding: "utf8" });
+      assert.equal(runL.stdout, want, `${tag} llvm`);
+    }
+  }
+  // Source shape: the map synthetic definition carries
+  // the MAPAPPLY site, the answer is the interpreter's.
+  const src = entrySrc(
+    "f: [x ~xs]? [+] [* 2,] xs~\n" +
+    "main: say (f [0 1 2 3])\n",
+    "f [0 1 2 3] == 12\n");
+  assert.ok(emitX64(src.prog, src.pins).loopVesselReturn
+    .some((o) => o.endsWith(": MAPAPPLY")));
+  assert.equal(entryRun(dir, "src-map", src.prog, src.pins),
+    "12\n12\n");
+  if (!["qemu-aarch64", "qemu-aarch64-static"]
+      .some((c) => have(c))) {
+    t.skip("qemu-aarch64 not available; AArch64/RISC-V " +
+      "assembled only, execution unconfirmed");
+  }
+});

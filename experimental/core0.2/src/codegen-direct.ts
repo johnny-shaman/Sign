@@ -1032,6 +1032,57 @@ export interface EmitResult {
    *  selfhost codegen.sn parity is
    *  float-seat-selfhost-parity, named open. */
   floatSeat: string[];
+  /** loop-vessel-return firing record (opt-six #1,
+   *  2026-12-31): sites this target lowered through a
+   *  returned loop vessel, one entry per site
+   *  (`stream: OP`). The seat effect that closes it:
+   *  the accumulator vessel is born inside the loop
+   *  helper, its capacity is known at loop entry, it
+   *  never escapes or aliases during the loop, and
+   *  only the final form leaves -- so each turn
+   *  writes its cell into the same vessel and
+   *  advances the length, instead of list_append
+   *  allocating a fresh vessel and copying the
+   *  accumulator every turn, and the finish compacts
+   *  that same vessel in place (rowfinish_owned_cell)
+   *  instead of copying the kept cells into a new
+   *  one. It fires where that shape stands by
+   *  construction: MAPAPPLY (capacity = item count,
+   *  one answer cell per item at most, !_ drops),
+   *  PRODUCT's many path (capacity = factor count),
+   *  and ROWSTEP's open-mouth rest rebuild (capacity
+   *  = acc length - 1; the record names the site
+   *  whose helper carries the returned rest path,
+   *  which stands at runtime only where an open
+   *  mouth tops the accumulator, and the applied
+   *  result's append still copies once through
+   *  list_append). Nothing the caller owns is
+   *  written: the input vessel, the fn cell (copied
+   *  per item as before), and a partial application's
+   *  bound row (definition is cloning; apply_cell
+   *  still copies it at each bind) stand unchanged,
+   *  so the deep-copy-one-overwrite reading of
+   *  recursion is untouched. Declines stay named:
+   *  a walk's TAIL/SLICE view advanced in place
+   *  would silently change every alias of that view
+   *  (loop-vessel-return-view-alias), a stream row
+   *  chain's accumulator confinement (item code
+   *  picking the accumulator, a hand-built alias) is
+   *  no seat claim yet
+   *  (loop-vessel-return-row-chain-confinement), a
+   *  partial clone returned to the next bind needs
+   *  an ownership mark carried through apply_cell's
+   *  recursion (loop-vessel-return-partial-clone),
+   *  and apply's surplus accumulator has no entry
+   *  capacity (a spreading result's length is not
+   *  known at loop entry;
+   *  loop-vessel-return-apply-surplus). FOLDOP
+   *  builds no vessel. RISC-V refuses MAPAPPLY /
+   *  PRODUCT / ROWSTEP in the fn bundle as before
+   *  (record empty there); the selfhost codegen.sn
+   *  parity is loop-vessel-return-selfhost-parity,
+   *  named open. No new SNIR word stands. */
+  loopVesselReturn: string[];
 }
 
 /** Target lowering rows for the canonical SNIR word set
@@ -7815,6 +7866,7 @@ export function emitX64(
   const selfTailJmp: string[] = [];
   const typedRegisterNotag: string[] = [];
   const floatSeat: string[] = [];
+  const loopVesselReturn: string[] = [];
   const emitStream = (
     stream: Annotated[], prefix: string, isDef: boolean,
     selfName?: string,
@@ -8277,6 +8329,7 @@ export function emitX64(
       } else if (op === "APPLY") {
         lines.push(`\tmovl $${arg as number}, %edi`, "\tcall apply_cell");
       } else if (op === "MAPAPPLY") {
+        loopVesselReturn.push(`${streamName}: ${op}`);
         lines.push("\tcall mapapply_cell");
       } else if (op === "ADDR") {
         lines.push("\tcall addr_cell");
@@ -8304,11 +8357,13 @@ export function emitX64(
       } else if (op === "PFCMP") {
         lines.push(`\tmovl $${arg as number}, %edi`, "\tcall pfcmp_cell");
       } else if (op === "ROWSTEP") {
+        loopVesselReturn.push(`${streamName}: ${op}`);
         lines.push(`\tmovl $${arg as number}, %edi`, "\tcall rowstep_cell");
       } else if (op === "ROWFINISH") {
         lines.push(`\tmovl $${arg as number}, %edi`,
           "\tcall rowfinish_cell");
       } else if (op === "PRODUCT") {
+        loopVesselReturn.push(`${streamName}: ${op}`);
         lines.push(`\tmovl $${arg as number}, %edi`, "\tcall product_cell");
       } else if (op === "XORVAL") {
         if (mode === "typed" && kind === "float") {
@@ -8462,7 +8517,7 @@ export function emitX64(
     seatClaimTransport, productClaim, consClaim, escapeClaim,
     presentNarrowing, cellKindNarrowing,
     cellJoinGuard, spreadApplyClaim, captureClaim,
-    typedRegisterNotag, floatSeat,
+    typedRegisterNotag, floatSeat, loopVesselReturn,
   };
 }
 
@@ -11441,6 +11496,95 @@ rowfinish_cell:
 	popq %r13
 	popq %r12
 	ret
+# rowfinish_owned_cell: top cell is a loop vessel this
+# helper's caller born and owns alone (loop-vessel-return:
+# map/product accumulator, capacity already allocated, no
+# alias, nothing stored into it but its own turns). The
+# flag-0 row finish in place: !_ drops, a leftover open
+# mouth beside a value drops, one standing cell stands
+# alone, none is !_, two or more stand as this same
+# vessel with its length set to the kept count. The
+# compaction writes kept cell w only after reading cell
+# i >= w, so no unread cell is overwritten.
+rowfinish_owned_cell:
+	pushq %r12
+	pushq %r13
+	pushq %r14
+	pushq %r15
+	subq $16, %rsp
+	movq (%rbx), %r12
+	movq (%r12), %r13
+	movq $0, 0(%rsp)
+	xorl %r14d, %r14d
+.Lfinish_owned_scan:
+	cmpq %r13, %r14
+	jae .Lfinish_owned_compact
+	movq %r14, %rax
+	shlq $4, %rax
+	cmpq $0, 24(%r12,%rax)
+	je .Lfinish_owned_scan_next
+	cmpq $8, 24(%r12,%rax)
+	je .Lfinish_owned_scan_next
+	movq $1, 0(%rsp)
+.Lfinish_owned_scan_next:
+	incq %r14
+	jmp .Lfinish_owned_scan
+.Lfinish_owned_compact:
+	xorl %r15d, %r15d
+	xorl %r14d, %r14d
+.Lfinish_owned_loop:
+	cmpq %r13, %r14
+	jae .Lfinish_owned_done
+	movq %r14, %rax
+	shlq $4, %rax
+	cmpq $0, 24(%r12,%rax)
+	je .Lfinish_owned_next
+	cmpq $0, 0(%rsp)
+	je .Lfinish_owned_take
+	cmpq $8, 24(%r12,%rax)
+	jne .Lfinish_owned_take
+	leaq 16(%r12,%rax), %rdi
+	call has_open_mouth
+	testq %rax, %rax
+	jnz .Lfinish_owned_next
+.Lfinish_owned_take:
+	movq %r14, %rax
+	shlq $4, %rax
+	movq 16(%r12,%rax), %rdx
+	movq 24(%r12,%rax), %rsi
+	movq %r15, %rax
+	shlq $4, %rax
+	movq %rdx, 16(%r12,%rax)
+	movq %rsi, 24(%r12,%rax)
+	incq %r15
+.Lfinish_owned_next:
+	incq %r14
+	jmp .Lfinish_owned_loop
+.Lfinish_owned_done:
+	testq %r15, %r15
+	jz .Lfinish_owned_void
+	cmpq $1, %r15
+	je .Lfinish_owned_single
+	movq %r15, (%r12)
+	movq %r12, (%rbx)
+	movq $2, 8(%rbx)
+	jmp .Lfinish_owned_ret
+.Lfinish_owned_single:
+	movq 16(%r12), %rax
+	movq 24(%r12), %rcx
+	movq %rax, (%rbx)
+	movq %rcx, 8(%rbx)
+	jmp .Lfinish_owned_ret
+.Lfinish_owned_void:
+	movq $0, (%rbx)
+	movq $0, 8(%rbx)
+.Lfinish_owned_ret:
+	addq $16, %rsp
+	popq %r15
+	popq %r14
+	popq %r13
+	popq %r12
+	ret
 # nil_push: push an empty list cell (row accumulator).
 nil_push:
 	movl $16, %edi
@@ -11758,8 +11902,21 @@ rowstep_cell:
 	call has_open_mouth
 	testq %rax, %rax
 	jz .Lrowstep_append
-	# rest accumulator without the open mouth
-	call nil_push
+	# rest accumulator without the open mouth:
+	# loop-vessel-return -- capacity acc length - 1 is
+	# known here and the rest vessel is born in this
+	# helper, so allocate it once and write each rest
+	# cell into it in place (!_ rest cells drop, as
+	# list_append dropped them); the applied result's
+	# append below still copies once.
+	movq %r13, %rdi
+	shlq $4, %rdi
+	call alloc
+	movq %rax, %r15
+	movq $0, (%r15)
+	subq $16, %rbx
+	movq %r15, (%rbx)
+	movq $2, 8(%rbx)
 	xorl %r14d, %r14d
 .Lrowstep_rest:
 	movq %r13, %rax
@@ -11768,11 +11925,18 @@ rowstep_cell:
 	jae .Lrowstep_apply
 	movq %r14, %rax
 	shlq $4, %rax
-	movq 16(%r12,%rax), %rdi
+	cmpq $0, 24(%r12,%rax)
+	je .Lrowstep_rest_next
+	movq 16(%r12,%rax), %rdx
 	movq 24(%r12,%rax), %rsi
-	call cell_push
-	xorl %edi, %edi
-	call list_append
+	movq (%r15), %rax
+	movq %rax, %rcx
+	shlq $4, %rcx
+	movq %rdx, 16(%r15,%rcx)
+	movq %rsi, 24(%r15,%rcx)
+	incq %rax
+	movq %rax, (%r15)
+.Lrowstep_rest_next:
 	incq %r14
 	jmp .Lrowstep_rest
 .Lrowstep_apply:
@@ -11833,13 +11997,18 @@ rowstep_cell:
 	ret
 # mapapply_cell: stack fn, arg -> mapped row. Items are a
 # sequence's cells, a string's chars, or the single value;
-# !_ answers drop.
+# !_ answers drop. loop-vessel-return: the accumulator is
+# born here at the item count's capacity and each present
+# answer is written into it in place, the same vessel
+# returned to the next turn; the finish compacts it in
+# place. The fn cell is copied per item and the arg
+# vessel is only read, as before.
 mapapply_cell:
 	pushq %r12
 	pushq %r13
 	pushq %r14
 	pushq %r15
-	subq $64, %rsp
+	subq $80, %rsp
 	movq (%rbx), %rax
 	movq %rax, 8(%rsp)
 	movq 8(%rbx), %rax
@@ -11849,7 +12018,6 @@ mapapply_cell:
 	movq 24(%rbx), %rax
 	movq %rax, 32(%rsp)
 	addq $32, %rbx
-	call nil_push
 	movq $0, 40(%rsp)
 	movq $0, 56(%rsp)
 	cmpq $11, 16(%rsp)
@@ -11859,7 +12027,7 @@ mapapply_cell:
 	cmpq $4, 16(%rsp)
 	je .Lmap_seq
 	movq $1, 48(%rsp)
-	jmp .Lmap_loop
+	jmp .Lmap_buffer
 .Lmap_view:
 	movq 8(%rsp), %rax
 	movq 16(%rax), %rcx
@@ -11868,6 +12036,16 @@ mapapply_cell:
 	movq 8(%rsp), %rax
 	movq (%rax), %rax
 	movq %rax, 48(%rsp)
+.Lmap_buffer:
+	movq 48(%rsp), %rdi
+	incq %rdi
+	shlq $4, %rdi
+	call alloc
+	movq %rax, 64(%rsp)
+	movq $0, (%rax)
+	subq $16, %rbx
+	movq %rax, (%rbx)
+	movq $2, 8(%rbx)
 .Lmap_loop:
 	movq 40(%rsp), %rax
 	cmpq 48(%rsp), %rax
@@ -11902,18 +12080,24 @@ mapapply_cell:
 	call apply_cell
 	cmpq $0, 8(%rbx)
 	je .Lmap_drop
-	xorl %edi, %edi
-	call list_append
-	jmp .Lmap_next
+	movq 64(%rsp), %rcx
+	movq (%rcx), %rax
+	movq %rax, %rdx
+	shlq $4, %rdx
+	movq (%rbx), %rsi
+	movq %rsi, 16(%rcx,%rdx)
+	movq 8(%rbx), %rsi
+	movq %rsi, 24(%rcx,%rdx)
+	incq %rax
+	movq %rax, (%rcx)
 .Lmap_drop:
 	addq $16, %rbx
 .Lmap_next:
 	incq 40(%rsp)
 	jmp .Lmap_loop
 .Lmap_done:
-	xorl %edi, %edi
-	call rowfinish_cell
-	addq $64, %rsp
+	call rowfinish_owned_cell
+	addq $80, %rsp
 	popq %r15
 	popq %r14
 	popq %r13
@@ -12459,6 +12643,9 @@ pfcmp_cell:
 # product_cell: %edi = n. Stack n factors -> the comma
 # product: !_ factors drop; one standing factor stands;
 # with two or more, whole-function factors void together.
+# loop-vessel-return: the many path's accumulator is born
+# here at capacity n and each standing factor is written
+# into it in place; the finish compacts it in place.
 product_cell:
 	pushq %r12
 	pushq %r13
@@ -12501,7 +12688,15 @@ product_cell:
 	incq %rcx
 	jmp .Lproduct_find
 .Lproduct_many:
-	call nil_push
+	movq 0(%rsp), %rdi
+	incq %rdi
+	shlq $4, %rdi
+	call alloc
+	movq %rax, 24(%rsp)
+	movq $0, (%rax)
+	subq $16, %rbx
+	movq %rax, (%rbx)
+	movq $2, 8(%rbx)
 	xorl %r15d, %r15d
 .Lproduct_loop:
 	cmpq 0(%rsp), %r15
@@ -12513,17 +12708,21 @@ product_cell:
 	je .Lproduct_next
 	cmpq $8, 8(%rbx,%rax)
 	je .Lproduct_next
-	movq (%rbx,%rax), %rdi
+	movq (%rbx,%rax), %rdx
 	movq 8(%rbx,%rax), %rsi
-	call cell_push
-	xorl %edi, %edi
-	call list_append
+	movq 24(%rsp), %rcx
+	movq (%rcx), %rax
+	movq %rax, %rdi
+	shlq $4, %rdi
+	movq %rdx, 16(%rcx,%rdi)
+	movq %rsi, 24(%rcx,%rdi)
+	incq %rax
+	movq %rax, (%rcx)
 .Lproduct_next:
 	incq %r15
 	jmp .Lproduct_loop
 .Lproduct_finish:
-	xorl %edi, %edi
-	call rowfinish_cell
+	call rowfinish_owned_cell
 	movq (%rbx), %rax
 	movq %rax, 8(%rsp)
 	movq 8(%rbx), %rax
@@ -13008,6 +13207,7 @@ export function emitAarch64(
   const selfTailJmp: string[] = [];
   const typedRegisterNotag: string[] = [];
   const floatSeat: string[] = [];
+  const loopVesselReturn: string[] = [];
   // float-seat binary lowering, the x64 reading:
   // maybe tag reads inline, survival cell as it
   // stands, Int/Char converted by value, zero
@@ -13350,6 +13550,10 @@ export function emitAarch64(
         // Fn bundle: same helper and discriminator as
         // the x64/LLVM relation row.
         usedFn.add(op);
+        if (op === "MAPAPPLY" || op === "ROWSTEP" ||
+            op === "PRODUCT") {
+          loopVesselReturn.push(`${streamName}: ${op}`);
+        }
         if (op === "CLOSURE") {
           const text = arg as string;
           const cut = text.lastIndexOf(":");
@@ -16385,6 +16589,84 @@ export function emitAarch64(
       "\tldp x21, x22, [sp], #16",
       "\tldp x29, x30, [sp], #16",
       "\tret",
+      "// rowfinish_owned_cell: top cell is a loop vessel",
+      "// the caller born and owns alone (loop-vessel-",
+      "// return, the x64 reading). Flag-0 finish in place:",
+      "// compact kept cells, one stands alone, none is",
+      "// !_, two or more stand as this same vessel.",
+      "rowfinish_owned_cell:",
+      "\tstp x29, x30, [sp, #-16]!",
+      "\tstp x21, x22, [sp, #-16]!",
+      "\tstp x23, x24, [sp, #-16]!",
+      "\tsub sp, sp, #16",
+      "\tldr x21, [x19]",
+      "\tldr x22, [x21]",
+      "\tstr xzr, [sp, #0]",
+      "\tmov x24, #0",
+      ".Lfinish_owned_a_scan:",
+      "\tcmp x24, x22",
+      "\tb.hs .Lfinish_owned_a_compact",
+      "\tlsl x9, x24, #4",
+      "\tadd x11, x21, x9",
+      "\tldr x11, [x11, #24]",
+      "\tcbz x11, .Lfinish_owned_a_scan_next",
+      "\tcmp x11, #8",
+      "\tb.eq .Lfinish_owned_a_scan_next",
+      "\tmov x9, #1",
+      "\tstr x9, [sp, #0]",
+      ".Lfinish_owned_a_scan_next:",
+      "\tadd x24, x24, #1",
+      "\tb .Lfinish_owned_a_scan",
+      ".Lfinish_owned_a_compact:",
+      "\tmov x23, #0",
+      "\tmov x24, #0",
+      ".Lfinish_owned_a_loop:",
+      "\tcmp x24, x22",
+      "\tb.hs .Lfinish_owned_a_done",
+      "\tlsl x9, x24, #4",
+      "\tadd x11, x21, x9",
+      "\tldr x11, [x11, #24]",
+      "\tcbz x11, .Lfinish_owned_a_next",
+      "\tldr x9, [sp, #0]",
+      "\tcbz x9, .Lfinish_owned_a_take",
+      "\tcmp x11, #8",
+      "\tb.ne .Lfinish_owned_a_take",
+      "\tlsl x9, x24, #4",
+      "\tadd x0, x21, x9",
+      "\tadd x0, x0, #16",
+      "\tbl has_open_mouth",
+      "\tcbnz x0, .Lfinish_owned_a_next",
+      ".Lfinish_owned_a_take:",
+      "\tlsl x9, x24, #4",
+      "\tadd x11, x21, x9",
+      "\tldp x12, x13, [x11, #16]",
+      "\tlsl x9, x23, #4",
+      "\tadd x11, x21, x9",
+      "\tstp x12, x13, [x11, #16]",
+      "\tadd x23, x23, #1",
+      ".Lfinish_owned_a_next:",
+      "\tadd x24, x24, #1",
+      "\tb .Lfinish_owned_a_loop",
+      ".Lfinish_owned_a_done:",
+      "\tcbz x23, .Lfinish_owned_a_void",
+      "\tcmp x23, #1",
+      "\tb.eq .Lfinish_owned_a_single",
+      "\tstr x23, [x21]",
+      "\tmov x10, #2",
+      "\tstp x21, x10, [x19]",
+      "\tb .Lfinish_owned_a_ret",
+      ".Lfinish_owned_a_single:",
+      "\tldp x9, x10, [x21, #16]",
+      "\tstp x9, x10, [x19]",
+      "\tb .Lfinish_owned_a_ret",
+      ".Lfinish_owned_a_void:",
+      "\tstp xzr, xzr, [x19]",
+      ".Lfinish_owned_a_ret:",
+      "\tadd sp, sp, #16",
+      "\tldp x23, x24, [sp], #16",
+      "\tldp x21, x22, [sp], #16",
+      "\tldp x29, x30, [sp], #16",
+      "\tret",
     );
     if (usedFn.has("CLOSURE")) lines.push(
       "// closure_new: x0 = code id, x1 = capture count.",
@@ -16709,7 +16991,15 @@ export function emitAarch64(
       "\tadd x0, x0, #16",
       "\tbl has_open_mouth",
       "\tcbz x0, .Lrowstep_a_append",
-      "\tbl nil_push",
+      "// loop-vessel-return rest buffer, the x64 reading:",
+      "// capacity acc length - 1, written in place.",
+      "\tlsl x0, x22, #4",
+      "\tbl alloc",
+      "\tmov x23, x0",
+      "\tstr xzr, [x23]",
+      "\tsub x19, x19, #16",
+      "\tmov x10, #2",
+      "\tstp x23, x10, [x19]",
       "\tmov x24, #0",
       ".Lrowstep_a_rest:",
       "\tsub x9, x22, #1",
@@ -16717,10 +17007,15 @@ export function emitAarch64(
       "\tb.hs .Lrowstep_a_apply",
       "\tlsl x9, x24, #4",
       "\tadd x11, x21, x9",
-      "\tldp x0, x1, [x11, #16]",
-      "\tbl cell_push",
-      "\tmov x0, #0",
-      "\tbl list_append",
+      "\tldp x12, x13, [x11, #16]",
+      "\tcbz x13, .Lrowstep_a_rest_next",
+      "\tldr x9, [x23]",
+      "\tlsl x10, x9, #4",
+      "\tadd x11, x23, x10",
+      "\tstp x12, x13, [x11, #16]",
+      "\tadd x9, x9, #1",
+      "\tstr x9, [x23]",
+      ".Lrowstep_a_rest_next:",
       "\tadd x24, x24, #1",
       "\tb .Lrowstep_a_rest",
       ".Lrowstep_a_apply:",
@@ -16775,18 +17070,19 @@ export function emitAarch64(
     if (usedFn.has("MAPAPPLY")) lines.push(
       "// mapapply_cell: stack fn, arg -> mapped row. Items",
       "// are a sequence's cells, a string's chars, or the",
-      "// single value; !_ answers drop.",
+      "// single value; !_ answers drop. loop-vessel-return:",
+      "// accumulator born at item-count capacity, answers",
+      "// written in place, finish compacts in place.",
       "mapapply_cell:",
       "\tstp x29, x30, [sp, #-16]!",
       "\tstp x21, x22, [sp, #-16]!",
       "\tstp x23, x24, [sp, #-16]!",
-      "\tsub sp, sp, #64",
+      "\tsub sp, sp, #80",
       "\tldp x9, x10, [x19]",
       "\tstp x9, x10, [sp, #8]",
       "\tldp x9, x10, [x19, #16]",
       "\tstp x9, x10, [sp, #24]",
       "\tadd x19, x19, #32",
-      "\tbl nil_push",
       "\tstr xzr, [sp, #40]",
       "\tstr xzr, [sp, #56]",
       "\tldr x10, [sp, #16]",
@@ -16798,7 +17094,7 @@ export function emitAarch64(
       "\tb.eq .Lmap_a_seq",
       "\tmov x9, #1",
       "\tstr x9, [sp, #48]",
-      "\tb .Lmap_a_loop",
+      "\tb .Lmap_a_buffer",
       ".Lmap_a_view:",
       "\tldr x9, [sp, #8]",
       "\tldr x11, [x9, #16]",
@@ -16807,6 +17103,16 @@ export function emitAarch64(
       "\tldr x9, [sp, #8]",
       "\tldr x9, [x9]",
       "\tstr x9, [sp, #48]",
+      ".Lmap_a_buffer:",
+      "\tldr x0, [sp, #48]",
+      "\tadd x0, x0, #1",
+      "\tlsl x0, x0, #4",
+      "\tbl alloc",
+      "\tstr x0, [sp, #64]",
+      "\tstr xzr, [x0]",
+      "\tsub x19, x19, #16",
+      "\tmov x10, #2",
+      "\tstp x0, x10, [x19]",
       ".Lmap_a_loop:",
       "\tldr x9, [sp, #40]",
       "\tldr x11, [sp, #48]",
@@ -16843,9 +17149,15 @@ export function emitAarch64(
       "\tbl apply_cell",
       "\tldr x10, [x19, #8]",
       "\tcbz x10, .Lmap_a_drop",
-      "\tmov x0, #0",
-      "\tbl list_append",
-      "\tb .Lmap_a_next",
+      "\tldr x11, [sp, #64]",
+      "\tldr x9, [x11]",
+      "\tlsl x10, x9, #4",
+      "\tadd x11, x11, x10",
+      "\tldp x12, x13, [x19]",
+      "\tstp x12, x13, [x11, #16]",
+      "\tldr x11, [sp, #64]",
+      "\tadd x9, x9, #1",
+      "\tstr x9, [x11]",
       ".Lmap_a_drop:",
       "\tadd x19, x19, #16",
       ".Lmap_a_next:",
@@ -16854,9 +17166,8 @@ export function emitAarch64(
       "\tstr x9, [sp, #40]",
       "\tb .Lmap_a_loop",
       ".Lmap_a_done:",
-      "\tmov x0, #0",
-      "\tbl rowfinish_cell",
-      "\tadd sp, sp, #64",
+      "\tbl rowfinish_owned_cell",
+      "\tadd sp, sp, #80",
       "\tldp x23, x24, [sp], #16",
       "\tldp x21, x22, [sp], #16",
       "\tldp x29, x30, [sp], #16",
@@ -17384,7 +17695,8 @@ export function emitAarch64(
       "// product_cell: x0 = n. Stack n factors -> the",
       "// comma product: !_ factors drop; one standing",
       "// factor stands; with two or more, whole-function",
-      "// factors void together.",
+      "// factors void together. loop-vessel-return: many",
+      "// path accumulator born at capacity n, in place.",
       "product_cell:",
       "\tstp x29, x30, [sp, #-16]!",
       "\tstp x21, x22, [sp, #-16]!",
@@ -17428,7 +17740,15 @@ export function emitAarch64(
       "\tadd x24, x24, #1",
       "\tb .Lproduct_a_find",
       ".Lproduct_a_many:",
-      "\tbl nil_push",
+      "\tldr x0, [sp, #0]",
+      "\tadd x0, x0, #1",
+      "\tlsl x0, x0, #4",
+      "\tbl alloc",
+      "\tstr x0, [sp, #24]",
+      "\tstr xzr, [x0]",
+      "\tsub x19, x19, #16",
+      "\tmov x10, #2",
+      "\tstp x0, x10, [x19]",
       "\tmov x24, #0",
       ".Lproduct_a_loop:",
       "\tldr x9, [sp, #0]",
@@ -17445,16 +17765,20 @@ export function emitAarch64(
       "\tsub x9, x9, x24",
       "\tlsl x9, x9, #4",
       "\tadd x11, x19, x9",
-      "\tldp x0, x1, [x11]",
-      "\tbl cell_push",
-      "\tmov x0, #0",
-      "\tbl list_append",
+      "\tldp x12, x13, [x11]",
+      "\tldr x11, [sp, #24]",
+      "\tldr x9, [x11]",
+      "\tlsl x10, x9, #4",
+      "\tadd x11, x11, x10",
+      "\tstp x12, x13, [x11, #16]",
+      "\tldr x11, [sp, #24]",
+      "\tadd x9, x9, #1",
+      "\tstr x9, [x11]",
       ".Lproduct_a_next:",
       "\tadd x24, x24, #1",
       "\tb .Lproduct_a_loop",
       ".Lproduct_a_finish:",
-      "\tmov x0, #0",
-      "\tbl rowfinish_cell",
+      "\tbl rowfinish_owned_cell",
       "\tldp x9, x10, [x19]",
       "\tstp x9, x10, [sp, #8]",
       "\tadd x19, x19, #16",
@@ -18142,7 +18466,7 @@ export function emitAarch64(
     seatClaimTransport, productClaim, consClaim, escapeClaim,
     presentNarrowing, cellKindNarrowing,
     cellJoinGuard, spreadApplyClaim, captureClaim,
-    typedRegisterNotag, floatSeat,
+    typedRegisterNotag, floatSeat, loopVesselReturn,
   };
 }
 
@@ -18223,6 +18547,7 @@ export function emitRiscv64(
   const selfTailJmp: string[] = [];
   const typedRegisterNotag: string[] = [];
   const floatSeat: string[] = [];
+  const loopVesselReturn: string[] = [];
   const emitStream = (
     stream: Annotated[], prefix: string, isDef: boolean,
     selfName?: string,
@@ -18628,7 +18953,7 @@ export function emitRiscv64(
     seatClaimTransport, productClaim, consClaim, escapeClaim,
     presentNarrowing, cellKindNarrowing,
     cellJoinGuard, spreadApplyClaim, captureClaim,
-    typedRegisterNotag, floatSeat,
+    typedRegisterNotag, floatSeat, loopVesselReturn,
   };
 }
 
@@ -18657,6 +18982,7 @@ export function emitLlvm(
     fold: 5, map: 6, range: 7, identity: 8,
   };
   const floatSeat: string[] = [];
+  const loopVesselReturn: string[] = [];
   const lines: string[] = [LLVM_RUNTIME];
   const entries = [...defs.keys()].map((name) => {
     const info = prog.fns?.get(name);
@@ -18778,7 +19104,10 @@ export function emitLlvm(
           `${Number(text.slice(cut + 1))})`);
       } else if (op === "APPLY") {
         lines.push(`  call void @apply_cell(i64 ${arg as number})`);
-      } else if (op === "MAPAPPLY") lines.push("  call void @mapapply_cell()");
+      } else if (op === "MAPAPPLY") {
+        loopVesselReturn.push(`${prefix}: ${op}`);
+        lines.push("  call void @mapapply_cell()");
+      }
       else if (op === "ADDR") lines.push("  call void @addr_cell()");
       else if (op === "FORCE") lines.push("  call void @force_cell()");
       else if (op === "SITE") lines.push("  call void @site_cell()");
@@ -18793,10 +19122,12 @@ export function emitLlvm(
       } else if (op === "PFCMP") {
         lines.push(`  call void @pfcmp_cell(i64 ${arg as number})`);
       } else if (op === "ROWSTEP") {
+        loopVesselReturn.push(`${prefix}: ${op}`);
         lines.push(`  call void @rowstep_cell(i64 ${arg as number})`);
       } else if (op === "ROWFINISH") {
         lines.push(`  call void @rowfinish_cell(i64 ${arg as number})`);
       } else if (op === "PRODUCT") {
+        loopVesselReturn.push(`${prefix}: ${op}`);
         lines.push(`  call void @product_cell(i64 ${arg as number})`);
       } else if (op === "XORVAL") lines.push("  call void @xorval_cell()");
       else if (op === "CALL") lines.push(`  call void @${defLabel(arg as string)}()`);
@@ -18944,7 +19275,7 @@ export function emitLlvm(
     escapeClaim, presentNarrowing, cellKindNarrowing,
     cellJoinGuard, spreadApplyClaim, captureClaim,
     typedRegisterNotag: [],
-    floatSeat,
+    floatSeat, loopVesselReturn,
   };
 }
 
@@ -21961,6 +22292,82 @@ listdone:
   call void @push(i64 %addr, i64 2)
   ret void
 }
+; rowfinish_owned_cell: top cell is a loop vessel the
+; caller born and owns alone (loop-vessel-return, the
+; direct reading). Flag-0 finish in place: compact kept
+; cells, one stands alone, none is !_, two or more stand
+; as this same vessel with its length set to kept.
+define internal void @rowfinish_owned_cell() {
+entry:
+  %acc = call %Cell @pop()
+  %av = extractvalue %Cell %acc, 0
+  %aobj = inttoptr i64 %av to ptr
+  %alen = load i64, ptr %aobj
+  %hnp = alloca i1
+  store i1 false, ptr %hnp
+  %ip = alloca i64
+  store i64 0, ptr %ip
+  br label %scanloop
+scanloop:
+  %i = load i64, ptr %ip
+  %done = icmp sge i64 %i, %alen
+  br i1 %done, label %compactinit, label %scanbody
+scanbody:
+  %c = call %Cell @obj_cell(ptr %aobj, i64 %i)
+  %ct = extractvalue %Cell %c, 1
+  %isvalue = icmp ne i64 %ct, 0
+  %notfn = icmp ne i64 %ct, 8
+  %nonfn = and i1 %isvalue, %notfn
+  %hn = load i1, ptr %hnp
+  %nhn = or i1 %hn, %nonfn
+  store i1 %nhn, ptr %hnp
+  %ni = add i64 %i, 1
+  store i64 %ni, ptr %ip
+  br label %scanloop
+compactinit:
+  %hasnonfn = load i1, ptr %hnp
+  %wp = alloca i64
+  store i64 0, ptr %wp
+  store i64 0, ptr %ip
+  br label %compactloop
+compactloop:
+  %ci = load i64, ptr %ip
+  %cdone = icmp sge i64 %ci, %alen
+  br i1 %cdone, label %finish, label %compactbody
+compactbody:
+  %cc = call %Cell @obj_cell(ptr %aobj, i64 %ci)
+  %live = call i1 @row_live(%Cell %cc, i64 0, i1 %hasnonfn)
+  br i1 %live, label %compacttake, label %compactnext
+compacttake:
+  %w = load i64, ptr %wp
+  call void @obj_store(ptr %aobj, i64 %w, %Cell %cc)
+  %nw = add i64 %w, 1
+  store i64 %nw, ptr %wp
+  br label %compactnext
+compactnext:
+  %nci = add i64 %ci, 1
+  store i64 %nci, ptr %ip
+  br label %compactloop
+finish:
+  %kept = load i64, ptr %wp
+  %is0 = icmp eq i64 %kept, 0
+  br i1 %is0, label %void, label %check1
+check1:
+  %is1 = icmp eq i64 %kept, 1
+  br i1 %is1, label %single, label %list
+void:
+  call void @push(i64 0, i64 0)
+  ret void
+single:
+  %sc = call %Cell @obj_cell(ptr %aobj, i64 0)
+  call void @push_cell(%Cell %sc)
+  ret void
+list:
+  store i64 %kept, ptr %aobj
+  %addr = ptrtoint ptr %aobj to i64
+  call void @push(i64 %addr, i64 2)
+  ret void
+}
 define internal void @nil_push() {
 entry:
   call void @list_new(i64 0, i64 2)
@@ -22183,7 +22590,14 @@ topcheck:
   %open = call i1 @has_open_mouth(%Cell %last)
   br i1 %open, label %applytop, label %append
 applytop:
-  call void @nil_push()
+  ; loop-vessel-return rest buffer, the direct reading:
+  ; capacity acc length - 1, written in place.
+  %rcells = add i64 %lastidx, 1
+  %rbytes = mul i64 %rcells, 16
+  %robj = call ptr @alloc(i64 %rbytes)
+  store i64 0, ptr %robj
+  %raddr = ptrtoint ptr %robj to i64
+  call void @push(i64 %raddr, i64 2)
   %ip = alloca i64
   store i64 0, ptr %ip
   br label %restloop
@@ -22193,8 +22607,16 @@ restloop:
   br i1 %done, label %applygo, label %restbody
 restbody:
   %c = call %Cell @obj_cell(ptr %aobj, i64 %i)
-  call void @push_cell(%Cell %c)
-  call void @list_append(i64 0)
+  %ct = extractvalue %Cell %c, 1
+  %present = icmp ne i64 %ct, 0
+  br i1 %present, label %resttake, label %restnext
+resttake:
+  %rw = load i64, ptr %robj
+  call void @obj_store(ptr %robj, i64 %rw, %Cell %c)
+  %nrw = add i64 %rw, 1
+  store i64 %nrw, ptr %robj
+  br label %restnext
+restnext:
   %ni = add i64 %i, 1
   store i64 %ni, ptr %ip
   br label %restloop
@@ -22227,11 +22649,13 @@ append:
   call void @list_append(i64 %spreadv)
   ret void
 }
+; loop-vessel-return: accumulator born at item-count
+; capacity, answers written in place, finish compacts
+; in place (the direct reading).
 define internal void @mapapply_cell() {
 entry:
   %arg = call %Cell @pop()
   %fn = call %Cell @pop()
-  call void @nil_push()
   %at = extractvalue %Cell %arg, 1
   %isseq = icmp eq i64 %at, 2
   %isstr = icmp eq i64 %at, 4
@@ -22249,6 +22673,12 @@ seqcount:
   br label %loopinit
 loopinit:
   %count = load i64, ptr %countp
+  %bcells = add i64 %count, 1
+  %bbytes = mul i64 %bcells, 16
+  %bobj = call ptr @alloc(i64 %bbytes)
+  store i64 0, ptr %bobj
+  %baddr = ptrtoint ptr %bobj to i64
+  call void @push(i64 %baddr, i64 2)
   %ip = alloca i64
   store i64 0, ptr %ip
   br label %loop
@@ -22278,14 +22708,18 @@ dropres:
   %dropped = call %Cell @pop()
   br label %next
 appendres:
-  call void @list_append(i64 0)
+  %res2 = call %Cell @pop()
+  %bw = load i64, ptr %bobj
+  call void @obj_store(ptr %bobj, i64 %bw, %Cell %res2)
+  %nbw = add i64 %bw, 1
+  store i64 %nbw, ptr %bobj
   br label %next
 next:
   %ni = add i64 %i, 1
   store i64 %ni, ptr %ip
   br label %loop
 finish:
-  call void @rowfinish_cell(i64 0)
+  call void @rowfinish_owned_cell()
   ret void
 }
 define internal void @foldop_cell(i64 %op) {
@@ -22649,7 +23083,14 @@ singlefinish:
   call void @push_cell(%Cell %res)
   ret void
 manycase:
-  call void @nil_push()
+  ; loop-vessel-return: accumulator born at capacity n,
+  ; standing factors written in place.
+  %pcells = add i64 %n, 1
+  %pbytes = mul i64 %pcells, 16
+  %pobj = call ptr @alloc(i64 %pbytes)
+  store i64 0, ptr %pobj
+  %paddr = ptrtoint ptr %pobj to i64
+  call void @push(i64 %paddr, i64 2)
   store i64 0, ptr %ip
   br label %manyloop
 manyloop:
@@ -22665,15 +23106,17 @@ manybody:
   %standing = and i1 %mpresent, %mnotfn
   br i1 %standing, label %manytake, label %manynext
 manytake:
-  call void @push_cell(%Cell %mc)
-  call void @list_append(i64 0)
+  %pw = load i64, ptr %pobj
+  call void @obj_store(ptr %pobj, i64 %pw, %Cell %mc)
+  %npw = add i64 %pw, 1
+  store i64 %npw, ptr %pobj
   br label %manynext
 manynext:
   %nmi = add i64 %mi, 1
   store i64 %nmi, ptr %ip
   br label %manyloop
 manyfinish:
-  call void @rowfinish_cell(i64 0)
+  call void @rowfinish_owned_cell()
   %mres = call %Cell @pop()
   %neg2 = sub i64 0, %n
   call void @sp_add(i64 %neg2)
