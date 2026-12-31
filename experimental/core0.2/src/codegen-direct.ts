@@ -138,30 +138,46 @@ export type SeatX = Seat | "[[Int]]" | "Void" | "Bottom" |
   "Maybe<[Int ~Int]>" | "Maybe<[Float ~Float]>" |
   "Maybe<[Char ~Char]>" | "Maybe<[[Int]]>" |
   "MaybeFn" | "MaybeAddr" | "MaybePlace" | `Fn:${string}` |
-  // Name seat claim (name-as-seat-claim): a structure
-  // whose tag fields -- fields named after a definition,
-  // the function name standing as the tag key -- carry
-  // present seats claims them in the seat itself,
-  // `Struct{ok:Int}`, the Maybe form for a structure
-  // that may itself be !_ . No tag cell is carried at
-  // runtime: the name is the claim, read at the
-  // destructuring projection (PGET/GETFIELD), where a
-  // claimed present field drops the Cell seat and its
-  // downstream tag/present check. A claim is complete
-  // over tag fields or it does not stand: a tag field
-  // whose value seat is Maybe/Cell/Fn declines the
-  // whole claim by name, so a claimed seat's absent
-  // tag field is proven absent, never merely unclaimed.
-  // Joining two different tags (ok beside err) widens
-  // each field to its Maybe seat -- the union reading,
-  // name-tag-exhaustiveness named at the join, since
-  // the name list is not proven closed the way a
-  // tagged union's variant list is. Projecting a tag
-  // name the claim proves absent, or a plain Struct
-  // seat that carries no claim, is function-selection-
-  // bias: selection by function/pattern name answers
-  // !_ and the survival law downstream, biased where a
-  // tagged union would refuse the variant outright.
+  // Name seat claim (name-as-seat-claim) and struct
+  // key claim (struct-key-param): a structure claims
+  // its keys in the seat itself -- tag fields (named
+  // after a definition, the function name standing as
+  // the tag key) and ordinary keys alike -- so the
+  // keys ride through a parameter mouth as the entry
+  // seat claim instead of falling to a plain Struct
+  // seat whose projection re-searches by field id and
+  // answers Cell. `Struct{x:Int;y:Int}` (semicolons)
+  // is the ordered claim: the claim order is the
+  // runtime pair order and every pair stands accounted
+  // -- a present seat, a Void absent seat (a written
+  // !_ field keeps its seat, struct-field-void-seat),
+  // or a Cell placeholder for a present field whose
+  // seat no claim states -- so a projection reads its
+  // pair slot directly, no search. `Struct{x:Int,y:Int}`
+  // (commas) is the unordered claim: name to seat, the
+  // projection searches but answers the claimed seat;
+  // a trailing `*` is the open row (an unaccounted
+  // pair may stand), no `*` the exact row (an absent
+  // name is proven absent). A claim is complete over
+  // tag fields or it does not stand: a tag field whose
+  // value seat is Maybe/Cell/Fn declines the whole
+  // claim by name, so a claimed seat's absent tag
+  // field is proven absent, never merely unclaimed.
+  // Joining two shapes widens a field only one exact
+  // side carries to its Maybe seat -- the union
+  // reading, name-tag-exhaustiveness named at the
+  // join for tag names, struct-key-param-shape-join
+  // for ordinary keys -- and a field only one open
+  // side carries to Cell, since the open side may
+  // carry that key at any seat. Ordered claims join
+  // ordered only at one name sequence; any other
+  // join stands unordered and the search stands with
+  // it. Projecting a tag name the claim proves
+  // absent, or a plain Struct seat that carries no
+  // claim, is function-selection-bias: selection by
+  // function/pattern name answers !_ and the survival
+  // law downstream, biased where a tagged union would
+  // refuse the variant outright.
   `Struct{${string}}` | `MaybeStruct{${string}}` |
   // Product / nested-vessel claim
   // (product-claim-vocab): the observed pin states
@@ -1154,6 +1170,49 @@ export interface EmitResult {
    *  named-compose-direct-selfhost-parity, named
    *  open. No new SNIR word stands. */
   namedComposeDirect: string[];
+  /** struct-key-param firing record: sites where a
+   *  structure's ordinary keys rode the seat claim --
+   *  STRUCT constructions claiming a key
+   *  (`where: STRUCT x:Int`, a written !_ field as
+   *  `where: STRUCT y:Void absent`, a present field
+   *  no seat states as `where: STRUCT y:Cell`),
+   *  PGET/GETFIELD projections spending it
+   *  (`where: PGET x:Int slot 0` at an ordered claim,
+   *  the pair slot read directly with no field-id
+   *  search and no Cell seat; `where: PGET z:Void
+   *  absent` at a proven absent seat, the !_ written
+   *  with no read at all), CALL/APPLY sites where a
+   *  claimed structure fulfilled a mouth whose body
+   *  projects that key (`where: APPLY f selection
+   *  x:Int fulfill`: the key claim crossed the
+   *  parameter mouth in the entry seat), REST sites
+   *  carrying the unused keys on (`where: REST
+   *  Struct{x:Int;y:Int;z:Int} -> Struct{y:Int;z:Int}`),
+   *  MAT keeping the claim, and DEQ sites where a key
+   *  claim closed the structural-agreement result
+   *  seat. Tag fields keep their nameSeatClaim
+   *  records; this record is the ordinary keys and
+   *  the absent seats. The seat annotation is common
+   *  to all four routes; RISC-V lowers a slot
+   *  projection inline where the unclaimed GETFIELD/
+   *  PGET still refuses in the seq bundle. Declines
+   *  stay named in open: an open field seat
+   *  (struct-key-param-open-field), a duplicate
+   *  ordinary key (struct-key-param-duplicate-key,
+   *  the claim stands unordered and open), an
+   *  unspellable key (struct-key-param-unspellable-
+   *  key), a shape join
+   *  (struct-key-param-shape-join), a Maybe field at
+   *  projection (struct-key-param-maybe-field), an
+   *  absent ordinary key projected
+   *  (struct-key-param-absent-key), a rest whose used
+   *  names are lost (struct-key-param-rest-names), a
+   *  slice/spread/head over a claim
+   *  (struct-key-param-slice-seat / -head-seat), and
+   *  the selfhost codegen.sn parity
+   *  (struct-key-param-selfhost-parity). No new SNIR
+   *  word stands. */
+  structKeyParam: string[];
 }
 
 /** Target lowering rows for the canonical SNIR word set
@@ -1459,6 +1518,17 @@ interface Annotated {
   // Absent on every declined site, where apply_cell
   // stands with the same value.
   directStages?: string[];
+  // struct-key-param: on a GETFIELD/PGET word whose
+  // struct seat is an ordered key claim, the pair
+  // slot the projection reads directly (index into
+  // the runtime pair sequence, maybeStruct where the
+  // structure itself may be !_ and the tag check
+  // stands), or the proven absent seat (the !_ is
+  // written, no read at all). Absent on every
+  // unordered or unclaimed site, where the field-id
+  // search helper stands with the same value.
+  fieldSlot?: { index: number; maybeStruct: boolean } |
+    { absent: true };
   // Seat of the stack top after this word, recorded so
   // the distributive factor pass (区切りD1) can judge
   // its candidates in this same seat simulation instead
@@ -1492,19 +1562,28 @@ const BASE_OF: Record<string, SeatX> = {
 const isMaybe = (s: SeatX): boolean =>
   s in BASE_OF || s.startsWith("Maybe<") ||
   s.startsWith("MaybeStruct{");
-// Name seat claim parsing (name-as-seat-claim): fields
-// split at top-level commas, name at the first colon;
-// a nested claim seat carries its own braces.
+// Struct key claim parsing (name-as-seat-claim /
+// struct-key-param): fields split at top-level
+// separators, name at the first colon; a nested claim
+// seat carries its own braces. Semicolons spell the
+// ordered claim (the claim order is the runtime pair
+// order, every pair accounted -- a present seat, a
+// Void absent seat, or a Cell placeholder; a single
+// ordered field keeps its trailing semicolon so the
+// order claim is never guessed from one field).
+// Commas spell the unordered claim (name to seat, the
+// projection searches). Exact: no unaccounted pair
+// stands, so any other name is proven absent. Open
+// (`*` in the unordered seat): an unaccounted pair
+// may stand, so absence is proven only for
+// definition-named tags, whose completeness the claim
+// construction checked. An ordered claim is exact by
+// construction; the fields map keeps claim order.
 interface StructClaim {
   maybe: boolean;
   fields: Map<string, SeatX>;
-  // Exact: the construction carried no field beyond
-  // the claimed tags (Void fields drop), so any other
-  // name is proven absent. Open (`*` in the seat): a
-  // non-tag field stood beside the tags, so absence
-  // is proven only for definition-named tags, whose
-  // completeness the claim construction checked.
   exact: boolean;
+  ordered: boolean;
 }
 const parseStructClaim = (s: SeatX): StructClaim | undefined => {
   const maybe = s.startsWith("MaybeStruct{");
@@ -1513,33 +1592,51 @@ const parseStructClaim = (s: SeatX): StructClaim | undefined => {
   const fields = new Map<string, SeatX>();
   let depth = 0; let start = 0;
   const parts: string[] = [];
+  const seps: string[] = [];
   for (let i = 0; i < body.length; i++) {
     const c = body[i];
     if (c === "{" || c === "[" || c === "<") depth++;
     else if (c === "}" || c === "]" || (c === ">" && body[i + 1] !== "=")) depth--;
-    else if (c === "," && depth === 0) {
-      parts.push(body.slice(start, i)); start = i + 1;
+    else if ((c === "," || c === ";") && depth === 0) {
+      parts.push(body.slice(start, i)); seps.push(c);
+      start = i + 1;
     }
   }
   if (body.length > 0) parts.push(body.slice(start));
+  // Ordered exactly where every separator is a
+  // semicolon and at least one stands (the trailing
+  // semicolon of a single ordered field leaves an
+  // empty last part).
+  const ordered = seps.length > 0 &&
+    seps.every((c) => c === ";");
   let exact = true;
   for (const part of parts) {
+    if (part === "") continue;
     if (part === "*") { exact = false; continue; }
     const cut = part.indexOf(":");
     if (cut <= 0) return undefined;
     fields.set(part.slice(0, cut), part.slice(cut + 1) as SeatX);
   }
-  return { maybe, fields, exact };
+  if (ordered && !exact) return undefined;
+  return { maybe, fields, exact, ordered };
 };
 const structClaimSeat = (
   fields: Map<string, SeatX>, maybe = false, exact = true,
+  ordered = false,
 ): SeatX => {
-  const body = [...fields].sort(([a], [b]) =>
-    a < b ? -1 : a > b ? 1 : 0)
-    .map(([name, seat]) => `${name}:${seat}`)
-    .concat(exact ? [] : ["*"]).join(",");
+  const entries = [...fields]
+    .map(([name, seat]) => `${name}:${seat}`);
+  // An ordered claim accounts every pair, so it is
+  // exact; an open row stands unordered with its `*`.
+  const body = ordered && exact
+    ? entries.join(";") + (entries.length <= 1 ? ";" : "")
+    : entries.concat(exact ? [] : ["*"]).join(",");
   return `${maybe ? "MaybeStruct" : "Struct"}{${body}}` as SeatX;
 };
+// Exactness of a claim row: ordered accounts every
+// pair, unordered exact states no unaccounted pair.
+const structClaimExact = (c: StructClaim): boolean =>
+  c.ordered || c.exact;
 const identityName = (s: SeatX): string | undefined => {
   if (!s.startsWith("Fn:")) return undefined;
   const body = s.slice(3);
@@ -2057,7 +2154,7 @@ const baseSeat = (s: SeatX): SeatX => {
 const presentPartSeat = (s: SeatX): SeatX => {
   const claim = parseStructClaim(s);
   if (claim) return structClaimSeat(
-    claim.fields, false, claim.exact);
+    claim.fields, false, claim.exact, claim.ordered);
   const v = parseVessel(s);
   if (v) return vesselSeat(v.base, v.min, v.exact);
   const p = parseProductClaim(s);
@@ -2073,7 +2170,7 @@ const maybeSeat = (s: SeatX): SeatX => {
   if (identityName(s) !== undefined) return "MaybeFn";
   const claim = parseStructClaim(s);
   if (claim) return structClaimSeat(
-    claim.fields, true, claim.exact);
+    claim.fields, true, claim.exact, claim.ordered);
   const v = parseVessel(s);
   if (v) return vesselSeat(v.base, v.min, v.exact, true);
   const p = parseProductClaim(s);
@@ -2254,24 +2351,43 @@ const widenSeatRaw = (a: SeatX, b: SeatX): SeatX => {
   const ca = parseStructClaim(a);
   const cb = parseStructClaim(b);
   if (ca && cb) {
-    // Two tag claims join field by field; a tag only
-    // one side carries may be absent on the other
-    // (proven absent there, the claim being complete
-    // over tag fields), so its field seat widens to
-    // Maybe -- the union reading. The join site names
-    // name-tag-exhaustiveness where the tag sets
-    // differ: the names are not a closed variant list.
+    // Two key claims join field by field
+    // (struct-key-param). Ordered claims at one name
+    // sequence join ordered: every pair stands at the
+    // same slot on both sides, a Void absent seat
+    // beside a present seat widening to the Maybe
+    // seat at that slot. Any other join stands
+    // unordered -- the pair order is not one order,
+    // so the projection search stands -- and a field
+    // only one side carries widens to its Maybe seat
+    // where the other side is exact (proven absent
+    // there: the union reading, name-tag-
+    // exhaustiveness named at the join for tag names,
+    // struct-key-param-shape-join for ordinary keys),
+    // or to Cell where the other side is open (it may
+    // carry that key at any seat, so even a Maybe
+    // claim would be unsound; the Cell placeholder
+    // keeps the name accounted and the projection
+    // declines by name).
+    const namesA = [...ca.fields.keys()];
+    const namesB = [...cb.fields.keys()];
+    const sameOrder = ca.ordered && cb.ordered &&
+      namesA.length === namesB.length &&
+      namesA.every((n, j) => n === namesB[j]);
     const fields = new Map<string, SeatX>();
-    for (const name of new Set(
-        [...ca.fields.keys(), ...cb.fields.keys()])) {
+    for (const name of new Set([...namesA, ...namesB])) {
       const fa = ca.fields.get(name);
       const fb = cb.fields.get(name);
       fields.set(name, fa !== undefined && fb !== undefined
         ? widenSeat(fa, fb)
-        : maybeSeat((fa ?? fb) as SeatX));
+        : fa !== undefined
+          ? structClaimExact(cb) ? maybeSeat(fa) : "Cell"
+          : structClaimExact(ca) ? maybeSeat(fb as SeatX)
+          : "Cell");
     }
-    return structClaimSeat(
-      fields, ca.maybe || cb.maybe, ca.exact && cb.exact);
+    return structClaimSeat(fields, ca.maybe || cb.maybe,
+      structClaimExact(ca) && structClaimExact(cb),
+      sameOrder);
   }
   if (ca || cb) {
     // A claim joined with a plain Struct seat drops:
@@ -2540,6 +2656,7 @@ interface SeatWiring {
   timerSeat: string[];
   lengthSeat: string[];
   nameSeatClaim: string[];
+  structKeyParam: string[];
   seatClaimTransport: string[];
   productClaim: string[];
   consClaim: string[];
@@ -2570,7 +2687,8 @@ const freshWiring = (): SeatWiring => ({
   typedFoldop: [], maybeIntArith: [],
   typedDivmodNegXorval: [], distributiveFactor: [],
   overflowWidthSeat: [], gpgpuKernelSeat: [], timerSeat: [],
-  lengthSeat: [], nameSeatClaim: [], seatClaimTransport: [],
+  lengthSeat: [], nameSeatClaim: [], structKeyParam: [],
+  seatClaimTransport: [],
   productClaim: [], consClaim: [], escapeClaim: [],
   presentNarrowing: [], cellKindNarrowing: [],
   spreadApplyClaim: [], captureClaim: [],
@@ -2823,25 +2941,46 @@ function annotate(
     const ca = parseStructClaim(a);
     const cb = parseStructClaim(b);
     if (ca && cb && nameCtx) {
-      const onlyA = [...ca.fields.keys()]
-        .filter((n) => !cb.fields.has(n));
-      const onlyB = [...cb.fields.keys()]
-        .filter((n) => !ca.fields.has(n));
-      if (onlyA.length > 0 || onlyB.length > 0) {
-        open.push(
-          `${where}: name-tag-exhaustiveness, tag claims ` +
-          `[${[...ca.fields.keys()].join(", ")}] and ` +
-          `[${[...cb.fields.keys()].join(", ")}] join to ` +
-          `${joined}; the name list is not a closed ` +
-          `variant list, Maybe field seats stand`);
+      const only = [
+        ...[...ca.fields.keys()]
+          .filter((n) => !cb.fields.has(n)),
+        ...[...cb.fields.keys()]
+          .filter((n) => !ca.fields.has(n)),
+      ];
+      if (only.length > 0) {
+        // A differing tag name is the union reading
+        // (name-tag-exhaustiveness); a differing
+        // ordinary key is the shape join
+        // (struct-key-param-shape-join). One open
+        // names the join either way.
+        const tagDiff = only.some(
+          (n) => nameCtx.defNames.has(n));
+        open.push(tagDiff
+          ? `${where}: name-tag-exhaustiveness, tag claims ` +
+            `[${[...ca.fields.keys()].join(", ")}] and ` +
+            `[${[...cb.fields.keys()].join(", ")}] join to ` +
+            `${joined}; the name list is not a closed ` +
+            `variant list, Maybe field seats stand`
+          : `${where}: struct-key-param-shape-join, key ` +
+            `claims [${[...ca.fields.keys()].join(", ")}] ` +
+            `and [${[...cb.fields.keys()].join(", ")}] ` +
+            `join to ${joined}; a key only one exact ` +
+            `side carries widens to its Maybe seat, a ` +
+            `key only one open side carries to Cell, ` +
+            `and the pair order is not one order, so ` +
+            `the projection search stands`);
       }
     }
     return joined;
   };
   // Selection executed at fulfill: a claimed structure
-  // entering a mouth whose body projects that tag by
-  // name. The fulfill condition is the selection
-  // condition; a !_ argument never reaches here.
+  // entering a mouth whose body projects that key by
+  // name -- a tag field's selection
+  // (name-as-seat-claim), an ordinary key crossing the
+  // parameter mouth in the entry seat claim
+  // (struct-key-param). The fulfill condition is the
+  // selection condition; a !_ argument never reaches
+  // here, and a Maybe structure records none.
   const noteSelection = (
     op: string, target: string, argSeat: SeatX,
   ): void => {
@@ -2850,7 +2989,8 @@ function annotate(
     const body = nameCtx.defWords.get(target);
     if (!body) return;
     for (const [field, seat] of claim.fields) {
-      if (isMaybe(seat)) continue;
+      if (isMaybe(seat) || seat === "Void" ||
+          seat === "Cell") continue;
       const projects = body.some(([wop, warg]) =>
         (wop === "PGET" &&
           nameCtx.fieldNames.get(
@@ -2858,63 +2998,114 @@ function annotate(
         (wop === "GETFIELD" &&
           nameCtx.fieldNames.get(warg as number) === field));
       if (projects) {
-        wiring.nameSeatClaim.push(
+        const record =
           `${where}: ${op} ${target} selection ` +
-          `${field}:${seat} fulfill`);
+          `${field}:${seat} fulfill`;
+        if (nameCtx.defNames.has(field)) {
+          wiring.nameSeatClaim.push(record);
+        } else {
+          wiring.structKeyParam.push(record);
+        }
       }
     }
   };
 
-  // Tag projection (name-as-seat-claim): PGET/GETFIELD
-  // by field id on a Struct seat. A claimed present
-  // field answers its seat typed -- the helper stands,
-  // the Cell seat and its downstream tag/present check
-  // drop. A claimed Maybe field (union join) answers
-  // the Maybe seat, present check standing, named
-  // name-tag-exhaustiveness. A tag the claim proves
-  // absent answers the known !_ and names
-  // function-selection-bias: selection by name biased
-  // to survival where a tagged union would refuse.
-  // A plain Struct seat projecting a tag name names
+  // Key projection (name-as-seat-claim /
+  // struct-key-param): PGET/GETFIELD by field id on a
+  // Struct seat. A claimed present field answers its
+  // seat typed -- at an ordered claim the pair slot
+  // reads directly (fieldSlot, no field-id search),
+  // at an unordered claim the search helper stands --
+  // and the Cell seat and its downstream tag/present
+  // check drop either way. A claimed Maybe field
+  // (shape join) answers the Maybe seat, present
+  // check standing, named name-tag-exhaustiveness for
+  // a tag, struct-key-param-maybe-field for an
+  // ordinary key. A Void absent seat, and a name the
+  // exact claim proves absent, answer the known !_:
+  // written with no read at all, a tag naming
+  // function-selection-bias (selection by name biased
+  // to survival where a tagged union would refuse),
+  // an ordinary key struct-key-param-absent-key. A
+  // plain Struct seat projecting a tag name names
   // the same bias beside the field-seat decline.
   const projectTag = (
     op: string, s: SeatX, fieldId: number,
-  ): { seat: SeatX; mode: Mode } => {
+  ): { seat: SeatX; mode: Mode;
+       fieldSlot?: Annotated["fieldSlot"] } => {
     const name = nameCtx?.fieldNames.get(fieldId);
     const claim = parseStructClaim(s);
     const declineName = op === "PGET"
       ? "pget-struct-field-seat" : "getfield-field-seat";
     if (claim && name !== undefined && nameCtx &&
         !nameCtx.collidedNames.has(name)) {
+      const isTag = nameCtx.defNames.has(name);
+      const record = (text: string): void => {
+        if (isTag) wiring.nameSeatClaim.push(text);
+        else wiring.structKeyParam.push(text);
+      };
       const field = claim.fields.get(name);
       if (field !== undefined) {
+        if (field === "Void") {
+          // The absent seat stands in the claim: the
+          // pair (where one stands) holds !_ by the
+          // field-void reading, and a Maybe structure
+          // answers !_ alike, so the !_ is written
+          // with no read.
+          wiring.structKeyParam.push(
+            `${where}: ${op} ${name}:Void absent`);
+          return { seat: "Void", mode: "typed",
+            fieldSlot: { absent: true } };
+        }
         const seat = claim.maybe ? maybeSeat(field) : field;
-        wiring.nameSeatClaim.push(
-          `${where}: ${op} ${name}:${seat}`);
+        const index = claim.ordered
+          ? [...claim.fields.keys()].indexOf(name)
+          : undefined;
+        record(`${where}: ${op} ${name}:${seat}` +
+          (index !== undefined ? ` slot ${index}` : ""));
         if (isMaybe(field)) {
-          open.push(
-            `${where}: ${op} name-tag-exhaustiveness ` +
-            `(${name}:${field} in ${s}), the tag may be ` +
-            `absent from the union join, present check ` +
-            `stands downstream`);
+          open.push(isTag
+            ? `${where}: ${op} name-tag-exhaustiveness ` +
+              `(${name}:${field} in ${s}), the tag may be ` +
+              `absent from the union join, present check ` +
+              `stands downstream`
+            : `${where}: ${op} struct-key-param-maybe-` +
+              `field (${name}:${field} in ${s}), the key ` +
+              `may be absent from the shape join, ` +
+              `present check stands downstream`);
         }
         if (field === "Cell") {
           open.push(
             `${where}: ${op} ${declineName} (${s}), ` +
             `Cell result stands`);
         }
-        return { seat, mode: seat === "Cell" ? "cell" : "typed" };
+        return { seat, mode: seat === "Cell" ? "cell" : "typed",
+          ...(index !== undefined
+            ? { fieldSlot: { index,
+                maybeStruct: claim.maybe } }
+            : {}) };
       }
-      if (claim.exact || nameCtx.defNames.has(name)) {
-        wiring.nameSeatClaim.push(
-          `${where}: ${op} ${name}:Void absent`);
-        open.push(
-          `${where}: ${op} function-selection-bias ` +
-          `(${name} absent in ${s}), selection by name ` +
-          `answers !_ and survival stands downstream; ` +
-          `the selection responsibility is the ` +
-          `function's, not a closed variant list's`);
-        return { seat: "Void", mode: "typed" };
+      if (structClaimExact(claim) || isTag) {
+        if (isTag) {
+          wiring.nameSeatClaim.push(
+            `${where}: ${op} ${name}:Void absent`);
+          open.push(
+            `${where}: ${op} function-selection-bias ` +
+            `(${name} absent in ${s}), selection by name ` +
+            `answers !_ and survival stands downstream; ` +
+            `the selection responsibility is the ` +
+            `function's, not a closed variant list's`);
+        } else {
+          wiring.structKeyParam.push(
+            `${where}: ${op} ${name}:Void absent`);
+          open.push(
+            `${where}: ${op} struct-key-param-absent-key ` +
+            `(${name} absent in ${s}), the absent seat ` +
+            `stands in the claim, !_ binds and survival ` +
+            `stands downstream`);
+        }
+        return { seat: "Void", mode: "typed",
+          fieldSlot: { absent: true } };
       }
     }
     if (name !== undefined && nameCtx?.collidedNames.has(name)) {
@@ -3036,6 +3227,7 @@ function annotate(
     let voidSeats: Annotated["voidSeats"];
     let operandSeats: Annotated["operandSeats"];
     let directStages: Annotated["directStages"];
+    let fieldSlot: Annotated["fieldSlot"];
     // Bottom propagation (区切り4e): a word consuming a
     // Bottom seat answers Bottom, so an entry seat no
     // candidate has reached yet cannot pollute a
@@ -3164,21 +3356,29 @@ function annotate(
       if (items.some((s) => s === "Cell")) {
         open.push(`${where}: STRUCT field of open cell`);
       }
-      // Name seat claim (name-as-seat-claim): a field
-      // named after a definition claims its present
-      // value seat under that name. The claim is
-      // complete over tag fields or it does not stand:
-      // a tag field at a Maybe/Cell/Bottom/Fn seat, a
-      // duplicate tag name, a collided name, or a pair
-      // whose field name provenance was lost declines
-      // the whole claim by name, so an absent tag in a
-      // claimed seat is proven absent. A Void tag
-      // value keeps its seat at runtime
-      // (struct-field-void-seat) and stands absent.
+      // Struct key claim (name-as-seat-claim /
+      // struct-key-param): every pair claims its key
+      // in construction order -- a present value seat,
+      // a Void absent seat (a !_ field keeps its seat
+      // at runtime, struct-field-void-seat), or a Cell
+      // placeholder for a present ordinary field whose
+      // seat no claim states -- so the ordered claim
+      // accounts every pair and a projection reads its
+      // slot. The claim is complete over tag fields or
+      // it does not stand: a tag field at a Maybe/
+      // Cell/Bottom/Fn seat, a duplicate tag name, a
+      // collided name, or a pair whose field name
+      // provenance was lost declines the whole claim
+      // by name, so an absent tag in a claimed seat is
+      // proven absent. A duplicate ordinary key (the
+      // first pair wins the search) or an unspellable
+      // ordinary key stands the claim unordered and
+      // open instead, named at the site.
       const claims = new Map<string, SeatX>();
-      const seenTags = new Set<string>();
+      const seenNames = new Set<string>();
       let claimDecline: string | undefined;
       let anyValue = false;
+      let ordered = true;
       let exact = true;
       for (let j = 0; j < n; j++) {
         const value = items[2 * j + 1] as SeatX;
@@ -3191,24 +3391,55 @@ function annotate(
           claimDecline ??= "name-seat-claim-field-names";
           continue;
         }
-        if (!nameCtx.defNames.has(name)) {
-          if (value !== "Void") exact = false;
-          continue;
-        }
-        if (seenTags.has(name) ||
-            nameCtx.collidedNames.has(name) ||
-            /[\s{},:]/u.test(name)) {
+        const isTag = nameCtx.defNames.has(name);
+        if (nameCtx.collidedNames.has(name)) {
           claimDecline = "name-tag-namespace-collision";
           continue;
         }
-        seenTags.add(name);
-        if (value === "Void") continue;
-        if (baseSeat(value) === "Fn") {
-          claimDecline = "name-seat-claim-fn-field";
-        } else if (value === "Cell" || value === "Bottom" ||
+        if (/[\s{},:;*]/u.test(name)) {
+          if (isTag) {
+            claimDecline = "name-tag-namespace-collision";
+          } else {
+            ordered = false; exact = false;
+            open.push(
+              `${where}: STRUCT struct-key-param-` +
+              `unspellable-key (${name}), the key stands ` +
+              `unclaimed, claim unordered and open`);
+          }
+          continue;
+        }
+        if (seenNames.has(name)) {
+          if (isTag) {
+            claimDecline = "name-tag-namespace-collision";
+          } else {
+            ordered = false; exact = false;
+            open.push(
+              `${where}: STRUCT struct-key-param-` +
+              `duplicate-key (${name}), the first pair ` +
+              `wins the search, claim unordered and open`);
+          }
+          continue;
+        }
+        seenNames.add(name);
+        if (value === "Void") {
+          claims.set(name, "Void");
+        } else if (baseSeat(value) === "Fn" ||
+            value === "Cell" || value === "Bottom" ||
             isMaybe(value) || baseSeat(value) === "Addr" ||
             baseSeat(value) === "Place") {
-          claimDecline ??= "name-seat-claim-open-field";
+          if (isTag) {
+            claimDecline = baseSeat(value) === "Fn"
+              ? "name-seat-claim-fn-field"
+              : "name-seat-claim-open-field";
+          } else {
+            claims.set(name, "Cell");
+            if (value !== "Cell") {
+              open.push(
+                `${where}: STRUCT struct-key-param-` +
+                `open-field (${name}:${value}), the key ` +
+                `stands at a Cell placeholder seat`);
+            }
+          }
         } else {
           claims.set(name, value);
         }
@@ -3216,24 +3447,32 @@ function annotate(
       if (!anyValue) {
         // Every field !_ : the structure still stands as
         // its seats (struct-field-void-seat), a plain
-        // Struct seat with no name claim. No fields at
+        // Struct seat with no key claim -- the absent
+        // seats alone do not close the claim
+        // (struct-key-param-all-void). No fields at
         // all is !_.
         stack.push(n === 0 ? "Void" : "Struct");
       } else if (claims.size > 0 && claimDecline === undefined) {
         for (const [name, seat] of claims) {
-          wiring.nameSeatClaim.push(
-            `${where}: STRUCT ${name}:${seat}`);
+          if (seat === "Void") {
+            wiring.structKeyParam.push(
+              `${where}: STRUCT ${name}:Void absent`);
+          } else if (nameCtx?.defNames.has(name)) {
+            wiring.nameSeatClaim.push(
+              `${where}: STRUCT ${name}:${seat}`);
+          } else {
+            wiring.structKeyParam.push(
+              `${where}: STRUCT ${name}:${seat}`);
+          }
         }
-        stack.push(structClaimSeat(claims, false, exact));
+        stack.push(structClaimSeat(
+          claims, false, exact, ordered));
       } else {
         if (claimDecline !== undefined &&
-            (claims.size > 0 || seenTags.size > 0)) {
-          open.push(
-            `${where}: STRUCT ${claimDecline}, name claim ` +
-            `declines, plain Struct seat stands`);
-        } else if (claimDecline ===
-            "name-tag-namespace-collision" ||
-            claimDecline === "name-seat-claim-fn-field") {
+            (claims.size > 0 || seenNames.size > 0 ||
+             claimDecline ===
+               "name-tag-namespace-collision" ||
+             claimDecline === "name-seat-claim-fn-field")) {
           open.push(
             `${where}: STRUCT ${claimDecline}, name claim ` +
             `declines, plain Struct seat stands`);
@@ -3298,7 +3537,15 @@ function annotate(
         mode = "typed";
       }
       else if (s === "Void") { stack.push("Void"); mode = "typed"; }
-      else if (b === "Struct" || b === "Range") { stack.push("Cell"); mode = "cell"; }
+      else if (b === "Struct" || b === "Range") {
+        if (parseStructClaim(s)) {
+          open.push(
+            `${where}: HEAD struct-key-param-head-seat ` +
+            `(${s}), the head pair seat is not carried, ` +
+            `Cell result stands`);
+        }
+        stack.push("Cell"); mode = "cell";
+      }
       else { open.push(`${where}: HEAD of ${s}`); stack.push("Cell"); mode = "cell"; }
     } else if (op === "TAIL") {
       const s = pop(); const b = baseSeat(s);
@@ -3365,7 +3612,28 @@ function annotate(
       } else if (s === "Void") {
         stack.push("Void"); mode = "typed";
       } else if (b === "Struct") {
-        stack.push(isMaybe(s) ? "MaybeStruct" : "Struct");
+        // An ordered key claim tails to its remaining
+        // keys in pair order (struct-key-param); an
+        // unordered claim does not state which pair
+        // the tail dropped, so it declines by name.
+        const claim = parseStructClaim(s);
+        if (claim?.ordered) {
+          const rest = new Map(
+            [...claim.fields].slice(1));
+          const seat = structClaimSeat(
+            rest, claim.maybe, true, rest.size > 0);
+          wiring.structKeyParam.push(
+            `${where}: TAIL ${s} -> ${seat}`);
+          stack.push(seat);
+        } else {
+          if (claim) {
+            open.push(
+              `${where}: TAIL struct-key-param-tail-seat ` +
+              `(${s}), the dropped pair is not stated, ` +
+              `plain Struct seat stands`);
+          }
+          stack.push(isMaybe(s) ? "MaybeStruct" : "Struct");
+        }
         mode = "typed";
       } else if (b === "Range") { stack.push("Cell"); mode = "cell"; }
       else { open.push(`${where}: TAIL of ${s}`); stack.push("Cell"); mode = "cell"; }
@@ -3516,6 +3784,20 @@ function annotate(
             : (a === "MaybeInt" && b === "MaybeInt"
               ? "MaybeInt" : "Int"));
         mode = "typed"; kind = "int";
+      } else if (op === "DEQ" && ba === "Struct" &&
+          bb === "Struct" &&
+          (parseStructClaim(a) || parseStructClaim(b))) {
+        // == over claimed structures (struct-key-
+        // param): the structural-agreement kernel
+        // answers present Int (MaybeInt beside a maybe
+        // side) where a key claim states one side's
+        // shape, instead of the non-numeric Cell
+        // decline. The helper stands cell-carried; the
+        // seat is what closes.
+        wiring.structKeyParam.push(
+          `${where}: DEQ ${a} == ${b}`);
+        stack.push(maybe ? "MaybeInt" : "Int");
+        mode = "cell"; kind = "int";
       } else if (op === "DEQ" &&
           (isClaimSeat(a) || isClaimSeat(b))) {
         // == is the structural-agreement kernel
@@ -3777,6 +4059,12 @@ function annotate(
           stack.push("Cell"); mode = "cell";
         }
       } else if (b === "Struct" || b === "Range") {
+        if (parseStructClaim(s)) {
+          open.push(
+            `${where}: GET struct-key-param-get-seat ` +
+            `(${s}), a dynamic position does not state ` +
+            `a key, Cell result stands`);
+        }
         stack.push("Cell"); mode = "cell";
       } else if (b === "Fn") {
         stack.push("Void"); mode = "cell";
@@ -3796,6 +4084,7 @@ function annotate(
       if (b === "Struct") {
         const projected = projectTag(op, s, arg as number);
         stack.push(projected.seat); mode = projected.mode;
+        fieldSlot = projected.fieldSlot;
       }
       else if (b === "Cell") {
         open.push(`${where}: GETFIELD of open cell`);
@@ -3904,6 +4193,7 @@ function annotate(
         const projected = projectTag(
           op, s, (arg as number) & 0xfffff);
         stack.push(projected.seat); mode = projected.mode;
+        fieldSlot = projected.fieldSlot;
       } else if (b === "Range") {
         open.push(
           `${where}: PGET pget-range-seat (${s}), ` +
@@ -3954,6 +4244,12 @@ function annotate(
         stack.push(op === "GETONE" ? "Cell" : "MaybePlace");
       }
       else if (b === "Struct") {
+        if (parseStructClaim(s)) {
+          open.push(
+            `${where}: ${op} struct-key-param-slice-seat ` +
+            `(${s}), the key claim does not ride a ` +
+            `slice/spread, plain Struct seat stands`);
+        }
         stack.push(isMaybe(s) ? "MaybeStruct" : "Struct");
       } else if (op === "SPREAD" && v) {
         // The spread rest never melts and stands present
@@ -4070,6 +4366,7 @@ function annotate(
       mode = "cell";
     } else if (op === "REST") {
       const idCount = (arg as number) & 0xfffff;
+      const restIdProv = prov.slice(stack.length - idCount);
       for (let j = 0; j < idCount; j++) pop();
       const s = pop(); const b = baseSeat(s);
       const v = parseVessel(s);
@@ -4200,7 +4497,43 @@ function annotate(
           stack.push(seat);
         }
       } else if (b === "Struct") {
-        stack.push(isMaybe(s) ? "MaybeStruct" : "Struct");
+        // The key claim rests (struct-key-param): the
+        // unused keys stand on in claim order, an
+        // ordered rest keeping its pair order (the
+        // runtime rest is the unused pairs in order),
+        // an exact rest with no key left answering the
+        // known !_ (rest_cell counts no unused pair).
+        // Used names whose provenance was lost decline
+        // the claim by name, never a guessed remainder.
+        const claim = parseStructClaim(s);
+        if (!claim) {
+          stack.push(isMaybe(s) ? "MaybeStruct" : "Struct");
+        } else {
+          const used = restIdProv.map((id) => id !== undefined
+            ? nameCtx?.fieldNames.get(id) : undefined);
+          if (!nameCtx || used.some((n) => n === undefined ||
+              nameCtx.collidedNames.has(n as string))) {
+            open.push(
+              `${where}: REST struct-key-param-rest-names ` +
+              `(${s}), the used key names are not ` +
+              `carried, plain Struct seat stands`);
+            stack.push(claim.maybe ? "MaybeStruct" : "Struct");
+          } else {
+            const usedSet = new Set(used as string[]);
+            const rest = new Map([...claim.fields]
+              .filter(([n]) => !usedSet.has(n)));
+            const seat = rest.size === 0 &&
+                structClaimExact(claim)
+              ? "Void"
+              : rest.size === 0
+                ? (claim.maybe ? "MaybeStruct" : "Struct")
+                : structClaimSeat(rest, claim.maybe,
+                    claim.exact, claim.ordered);
+            wiring.structKeyParam.push(
+              `${where}: REST ${s} -> ${seat}`);
+            stack.push(seat);
+          }
+        }
       }
       else if (b === "Range" || NUMERIC.has(b)) stack.push("Cell");
       else if (b === "Void") stack.push("Void");
@@ -4229,7 +4562,15 @@ function annotate(
           wiring.productClaim.push(`${where}: MAT ${s}`);
         }
         stack.push(s);
-      } else if (b === "Struct" || NUMERIC.has(b)) {
+      } else if (b === "Struct") {
+        // Materialize of a claimed structure is itself,
+        // key claim and pair order and all
+        // (struct-key-param).
+        if (parseStructClaim(s)) {
+          wiring.structKeyParam.push(`${where}: MAT ${s}`);
+        }
+        stack.push(s);
+      } else if (NUMERIC.has(b)) {
         stack.push(isMaybe(s) ? maybeSeat(b) : b);
       }
       else if (VESSEL.has(b)) stack.push("Cell");
@@ -5945,6 +6286,7 @@ function annotate(
       voidSeats = undefined;
       operandSeats = undefined;
       directStages = undefined;
+      fieldSlot = undefined;
       kind = undefined;
     }
     {
@@ -6111,6 +6453,7 @@ function annotate(
       ...(voidSeats ? { voidSeats } : {}),
       ...(operandSeats ? { operandSeats } : {}),
       ...(directStages ? { directStages } : {}),
+      ...(fieldSlot ? { fieldSlot } : {}),
       ...(stack.length > 0
         ? { seat: stack[stack.length - 1] as SeatX } : {}),
     });
@@ -6895,7 +7238,8 @@ function annotateProgram(
   entryGuardClone: string[];
   guardClones: Map<string, GuardClone>;
   lengthSeat: string[]; pinLengthSeat: string[];
-  nameSeatClaim: string[]; seatClaimTransport: string[];
+  nameSeatClaim: string[]; structKeyParam: string[];
+  seatClaimTransport: string[];
   productClaim: string[];
   consClaim: string[];
   escapeClaim: string[];
@@ -7504,6 +7848,7 @@ function annotateProgram(
       ...pw.typedDivmodNegXorval);
     wiring.lengthSeat.push(...pw.lengthSeat);
     wiring.nameSeatClaim.push(...pw.nameSeatClaim);
+    wiring.structKeyParam.push(...pw.structKeyParam);
     wiring.seatClaimTransport.push(...pw.seatClaimTransport);
     wiring.productClaim.push(...pw.productClaim);
     wiring.consClaim.push(...pw.consClaim);
@@ -7714,6 +8059,47 @@ function annotateProgram(
     if (seat.mouths > 0 && callSites + applySites === 0) {
       continue;
     }
+    // Shape join at the entry (struct-key-param):
+    // candidate key claims at one mouth whose key
+    // sets or pair orders differ join unordered, a
+    // key only one exact side carries widening to
+    // Maybe -- named here at the settled entry, as
+    // the snapshot join names it in the body
+    // (name-tag-exhaustiveness where a tag name
+    // differs).
+    {
+      const rows = [
+        ...(wiring.callCandidates.get(name) ?? []),
+        ...(wiring.applyCandidates.get(name) ?? []),
+      ];
+      for (let j = 0; j < seat.mouths; j++) {
+        const claims = rows
+          .map((row) => row[j] as SeatX)
+          .filter((got) => parseStructClaim(got));
+        const shapes = new Set(claims.map((got) => {
+          const c = parseStructClaim(got) as StructClaim;
+          return [...c.fields.keys()].join(";");
+        }));
+        if (claims.length < 2 || shapes.size < 2) continue;
+        const allNames = new Set(claims.flatMap((got) =>
+          [...(parseStructClaim(got) as StructClaim)
+            .fields.keys()]));
+        const tagDiff = [...allNames].some((n) =>
+          nameCtx.defNames.has(n) &&
+          claims.some((got) =>
+            !(parseStructClaim(got) as StructClaim)
+              .fields.has(n)));
+        open.push(
+          `def ${name} ${tagDiff
+            ? "name-tag-exhaustiveness"
+            : "struct-key-param-shape-join"}, key claims ` +
+          `[${claims.join("] and [")}] join at mouth ` +
+          `${j} to ${seat.entry[j]}; the pair order is ` +
+          `not one order, so the projection search ` +
+          `stands and a key only one exact side ` +
+          `carries widens to its Maybe seat`);
+      }
+    }
     const pin = pins.get(name);
     if (pin) {
       // A name claim candidate beside a plain Struct
@@ -7740,7 +8126,7 @@ function annotateProgram(
           `def ${name} name-seat-claim-pin, a name claim ` +
           `candidate joins the plain Struct pin seat and ` +
           `the claim drops; the pin assert does not ` +
-          `state the tag fields`);
+          `state the key fields`);
       }
     }
     const widenedPast = (
@@ -7827,6 +8213,7 @@ function annotateProgram(
     inferredEntry, entryGuardClone, guardClones,
     lengthSeat: wiring.lengthSeat,
     nameSeatClaim: wiring.nameSeatClaim,
+    structKeyParam: wiring.structKeyParam,
     seatClaimTransport: wiring.seatClaimTransport,
     productClaim: wiring.productClaim,
     consClaim: wiring.consClaim,
@@ -7940,7 +8327,8 @@ export function emitX64(
     overflowWidthSeat, gpgpuKernelSeat, timerSeat,
     inferredEntry, entryGuardClone, guardClones,
     lengthSeat, pinLengthSeat,
-    nameSeatClaim, seatClaimTransport, productClaim,
+    nameSeatClaim, structKeyParam, seatClaimTransport,
+    productClaim,
     consClaim, escapeClaim, presentNarrowing,
     cellKindNarrowing, cellJoinGuard,
     spreadApplyClaim, captureClaim } =
@@ -8003,7 +8391,7 @@ export function emitX64(
     selfName?: string,
   ): void => {
     const streamName = selfName ?? "main";
-    stream.forEach(({ word, mode, kind, maybe, voidSeats, operandSeats, directStages }, i) => {
+    stream.forEach(({ word, mode, kind, maybe, voidSeats, operandSeats, directStages, fieldSlot }, i) => {
       const [op, arg] = word;
       lines.push(`${prefix}_${i}:`);
       const u = uid++;
@@ -8415,10 +8803,37 @@ export function emitX64(
           "\tmovq %rcx, (%rbx)", "\tmovq $1, 8(%rbx)");
       } else if (op === "GET") {
         lines.push("\tcall get_cell");
-      } else if (op === "GETFIELD") {
-        lines.push(`\tmovl $${arg as number}, %edi`, "\tcall getfield_cell");
-      } else if (op === "PGET") {
-        lines.push(`\tmovl $${arg as number}, %edi`, "\tcall pget_cell");
+      } else if (op === "GETFIELD" || op === "PGET") {
+        if (fieldSlot && "absent" in fieldSlot) {
+          // struct-key-param absent seat: the !_ is
+          // written, no search and no read.
+          lines.push("\tmovq $0, (%rbx)",
+            "\tmovq $0, 8(%rbx)");
+        } else if (fieldSlot) {
+          // struct-key-param ordered claim: the pair
+          // slot reads directly, no field-id search.
+          // A Maybe structure keeps its tag check.
+          const off = 16 + fieldSlot.index * 16;
+          if (fieldSlot.maybeStruct) {
+            lines.push("\tcmpq $6, 8(%rbx)",
+              `\tjne .Lfieldvoid${u}`);
+          }
+          lines.push("\tmovq (%rbx), %rax",
+            `\tmovq ${off}(%rax), %rax`,
+            "\tmovq 32(%rax), %rcx",
+            "\tmovq 40(%rax), %rdx",
+            "\tmovq %rcx, (%rbx)",
+            "\tmovq %rdx, 8(%rbx)");
+          if (fieldSlot.maybeStruct) {
+            lines.push(`\tjmp .Ldone${u}`,
+              `.Lfieldvoid${u}:`,
+              "\tmovq $0, (%rbx)", "\tmovq $0, 8(%rbx)",
+              `.Ldone${u}:`);
+          }
+        } else {
+          lines.push(`\tmovl $${arg as number}, %edi`,
+            `\tcall ${op === "GETFIELD" ? "getfield_cell" : "pget_cell"}`);
+        }
       } else if (op === "REST") {
         lines.push(`\tmovl $${arg as number}, %edi`, "\tcall rest_cell");
       } else if (op === "RANGE") {
@@ -8667,7 +9082,7 @@ export function emitX64(
     presentNarrowing, cellKindNarrowing,
     cellJoinGuard, spreadApplyClaim, captureClaim,
     typedRegisterNotag, floatSeat, loopVesselReturn,
-    namedComposeDirect,
+    namedComposeDirect, structKeyParam,
   };
 }
 
@@ -13284,7 +13699,8 @@ export function emitAarch64(
     overflowWidthSeat, gpgpuKernelSeat, timerSeat,
     inferredEntry, entryGuardClone, guardClones,
     lengthSeat, pinLengthSeat,
-    nameSeatClaim, seatClaimTransport, productClaim,
+    nameSeatClaim, structKeyParam, seatClaimTransport,
+    productClaim,
     consClaim, escapeClaim, presentNarrowing,
     cellKindNarrowing, cellJoinGuard,
     spreadApplyClaim, captureClaim } =
@@ -13443,7 +13859,7 @@ export function emitAarch64(
     selfName?: string, cellArithHelper = false,
   ): void => {
     const streamName = selfName ?? "main";
-    stream.forEach(({ word, mode, kind, maybe, voidSeats, operandSeats, directStages }, i) => {
+    stream.forEach(({ word, mode, kind, maybe, voidSeats, operandSeats, directStages, fieldSlot }, i) => {
       const [op, arg] = word;
       lines.push(`${prefix}_${i}:`);
       const u = uid++;
@@ -13474,6 +13890,37 @@ export function emitAarch64(
           usedListNew = true;
           lines.push(`\tmov x1, #${op === "STRMAKE" ? 4 : 2}`,
             "\tbl list_new");
+        }
+      } else if ((op === "GETFIELD" || op === "PGET") &&
+                 fieldSlot) {
+        // struct-key-param: the absent seat writes !_
+        // with no read; an ordered claim reads its
+        // pair slot directly, no field-id search (a
+        // Maybe structure keeps its tag check).
+        if ("absent" in fieldSlot) {
+          lines.push("\tstp xzr, xzr, [x19]");
+        } else {
+          const off = 16 + fieldSlot.index * 16;
+          if (fieldSlot.maybeStruct) {
+            lines.push("\tldr x11, [x19, #8]",
+              "\tcmp x11, #6",
+              `\tb.ne .Lfieldvoid${u}`);
+          }
+          lines.push("\tldr x9, [x19]");
+          if (off <= 32760) {
+            lines.push(`\tldr x9, [x9, #${off}]`);
+          } else {
+            loadImm("x10", BigInt(off));
+            lines.push("\tldr x9, [x9, x10]");
+          }
+          lines.push("\tldp x10, x11, [x9, #32]",
+            "\tstp x10, x11, [x19]");
+          if (fieldSlot.maybeStruct) {
+            lines.push(`\tb .Ldone${u}`,
+              `.Lfieldvoid${u}:`,
+              "\tstp xzr, xzr, [x19]",
+              `.Ldone${u}:`);
+          }
         }
       } else if (op === "HEAD" || op === "TAIL" ||
                  op === "EMPTY" || op === "BOUNDARY" ||
@@ -18632,7 +19079,7 @@ export function emitAarch64(
     presentNarrowing, cellKindNarrowing,
     cellJoinGuard, spreadApplyClaim, captureClaim,
     typedRegisterNotag, floatSeat, loopVesselReturn,
-    namedComposeDirect,
+    namedComposeDirect, structKeyParam,
   };
 }
 
@@ -18682,7 +19129,8 @@ export function emitRiscv64(
     overflowWidthSeat, gpgpuKernelSeat, timerSeat,
     inferredEntry, entryGuardClone, guardClones,
     lengthSeat, pinLengthSeat,
-    nameSeatClaim, seatClaimTransport, productClaim,
+    nameSeatClaim, structKeyParam, seatClaimTransport,
+    productClaim,
     consClaim, escapeClaim, presentNarrowing,
     cellKindNarrowing, cellJoinGuard,
     spreadApplyClaim, captureClaim } =
@@ -18720,7 +19168,7 @@ export function emitRiscv64(
     selfName?: string,
   ): void => {
     const streamName = selfName ?? "main";
-    stream.forEach(({ word, mode, kind, maybe, voidSeats, operandSeats, directStages }, i) => {
+    stream.forEach(({ word, mode, kind, maybe, voidSeats, operandSeats, directStages, fieldSlot }, i) => {
       const [op, arg] = word;
       lines.push(`${prefix}_${i}:`);
       const u = uid++;
@@ -18768,6 +19216,39 @@ export function emitRiscv64(
       } else if (op === "PRESENT") {
         lines.push("\tld t1, 8(s0)", "\tsnez t0, t1",
           "\tli t1, 1", "\tsd t0, 0(s0)", "\tsd t1, 8(s0)");
+      } else if ((op === "GETFIELD" || op === "PGET") &&
+                 fieldSlot) {
+        // struct-key-param: the absent seat writes !_
+        // with no read; an ordered claim reads its
+        // pair slot directly, no field-id search, so
+        // the site lowers inline where the unclaimed
+        // projection still refuses in the seq bundle
+        // below. A Maybe structure keeps its tag check.
+        if ("absent" in fieldSlot) {
+          lines.push("\tsd zero, 0(s0)",
+            "\tsd zero, 8(s0)");
+        } else {
+          const off = 16 + fieldSlot.index * 16;
+          if (fieldSlot.maybeStruct) {
+            lines.push("\tld t1, 8(s0)", "\tli t2, 6",
+              `\tbne t1, t2, .Lfieldvoid${u}`);
+          }
+          lines.push("\tld t0, 0(s0)");
+          if (off <= 2040) {
+            lines.push(`\tld t0, ${off}(t0)`);
+          } else {
+            lines.push(`\tli t2, ${off}`,
+              "\tadd t0, t0, t2", "\tld t0, 0(t0)");
+          }
+          lines.push("\tld t1, 32(t0)", "\tld t2, 40(t0)",
+            "\tsd t1, 0(s0)", "\tsd t2, 8(s0)");
+          if (fieldSlot.maybeStruct) {
+            lines.push(`\tj .Ldone${u}`,
+              `.Lfieldvoid${u}:`,
+              "\tsd zero, 0(s0)", "\tsd zero, 8(s0)",
+              `.Ldone${u}:`);
+          }
+        }
       } else if (op === "DIV" || op === "MOD" ||
                  op === "NEG" || op === "XORVAL") {
         if (op === "XORVAL" && mode === "typed" &&
@@ -19139,7 +19620,7 @@ export function emitRiscv64(
     presentNarrowing, cellKindNarrowing,
     cellJoinGuard, spreadApplyClaim, captureClaim,
     typedRegisterNotag, floatSeat, loopVesselReturn,
-    namedComposeDirect,
+    namedComposeDirect, structKeyParam,
   };
 }
 
@@ -19156,7 +19637,8 @@ export function emitLlvm(
     typedDivmodNegXorval, gpgpuKernelSeat, timerSeat,
     inferredEntry, entryGuardClone,
     guardClones, lengthSeat, pinLengthSeat,
-    nameSeatClaim, seatClaimTransport, productClaim,
+    nameSeatClaim, structKeyParam, seatClaimTransport,
+    productClaim,
     consClaim, escapeClaim, presentNarrowing,
     cellKindNarrowing, cellJoinGuard,
     spreadApplyClaim, captureClaim } =
@@ -19186,7 +19668,7 @@ export function emitLlvm(
     stream: Annotated[], prefix: string, isMain: boolean,
     ssaTag = "", streamName = prefix,
   ): void => {
-    stream.forEach(({ word, mode, kind, maybe, voidSeats, operandSeats, directStages }, i) => {
+    stream.forEach(({ word, mode, kind, maybe, voidSeats, operandSeats, directStages, fieldSlot }, i) => {
       const [op, arg] = word;
       lines.push(`${prefix}_${i}:`);
       const next = `${prefix}_${i + 1}`;
@@ -19256,7 +19738,21 @@ export function emitLlvm(
       else if (op === "SLIDE") lines.push(`  call void @slide_cell(i64 ${arg as number})`);
       else if (op === "PRESENT") lines.push("  call void @present_cell()");
       else if (op === "GET") lines.push("  call void @get_cell()");
-      else if (op === "GETFIELD") {
+      else if ((op === "GETFIELD" || op === "PGET") &&
+               fieldSlot && "absent" in fieldSlot) {
+        // struct-key-param absent seat: pop the
+        // structure, push !_ -- no search, no read.
+        lines.push(`  %abs${ssaTag}${i} = call %Cell @pop()`,
+          "  call void @push(i64 0, i64 0)");
+      } else if ((op === "GETFIELD" || op === "PGET") &&
+                 fieldSlot && "index" in fieldSlot) {
+        // struct-key-param ordered claim: the pair
+        // slot reads directly (the helper checks the
+        // struct tag, so a Maybe structure answers !_
+        // there), no field-id search.
+        lines.push(
+          `  call void @getfield_slot_cell(i64 ${fieldSlot.index})`);
+      } else if (op === "GETFIELD") {
         lines.push(`  call void @getfield_cell(i64 ${arg as number})`);
       } else if (op === "PGET") {
         lines.push(`  call void @pget_cell(i64 ${arg as number})`);
@@ -19474,7 +19970,8 @@ export function emitLlvm(
     // distributive rewrite, which this route does not
     // perform).
     inferredEntry, entryGuardClone, lengthSeat, pinLengthSeat,
-    nameSeatClaim, seatClaimTransport, productClaim, consClaim,
+    nameSeatClaim, structKeyParam, seatClaimTransport,
+    productClaim, consClaim,
     escapeClaim, presentNarrowing, cellKindNarrowing,
     cellJoinGuard, spreadApplyClaim, captureClaim,
     typedRegisterNotag: [],
@@ -21310,6 +21807,31 @@ found:
 next:
   %ni = add i64 %i, 1
   br label %loop
+void:
+  call void @push(i64 0, i64 0)
+  ret void
+}
+define internal void @getfield_slot_cell(i64 %index) {
+entry:
+  %c = call %Cell @pop()
+  %v = extractvalue %Cell %c, 0
+  %t = extractvalue %Cell %c, 1
+  %isstruct = icmp eq i64 %t, 6
+  br i1 %isstruct, label %slot, label %void
+slot:
+  %obj = inttoptr i64 %v to ptr
+  %off0 = mul i64 %index, 16
+  %off = add i64 %off0, 16
+  %pairp = getelementptr i8, ptr %obj, i64 %off
+  %pairc = load %Cell, ptr %pairp
+  %pairv = extractvalue %Cell %pairc, 0
+  %pair = inttoptr i64 %pairv to ptr
+  %valp = getelementptr i8, ptr %pair, i64 32
+  %valc = load %Cell, ptr %valp
+  %valv = extractvalue %Cell %valc, 0
+  %valt = extractvalue %Cell %valc, 1
+  call void @push(i64 %valv, i64 %valt)
+  ret void
 void:
   call void @push(i64 0, i64 0)
   ret void

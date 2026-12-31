@@ -126,6 +126,24 @@ closure construction itself still stands
 (`named-compose-direct-closure-construction`), and the
 self-hosted compiler is unchanged
 (`named-compose-direct-selfhost-parity`, named open).
+A structure's keys ride its seat claim through a
+parameter mouth (`struct-key-param`): the ordered
+claim `Struct{x:Int;y:Int}` states key name, pair
+order and absent seat (`y:Void` for a written `!_`
+field, a Cell placeholder for a present field no
+seat states), so a pattern/field projection reads
+its pair slot directly on x64, AArch64, RISC-V and
+the LLVM route instead of re-searching by field id
+into a Cell seat, and a proven absent key writes
+`!_` with no read. A shape join (differing key sets
+or pair orders) stands unordered — the search
+stands, a key only one exact side carries widens
+to its Maybe seat (`struct-key-param-shape-join`) —
+a duplicate or unspellable ordinary key stands the
+claim unordered and open, a plain `Struct` pin drops
+the claim at the entry join (`name-seat-claim-pin`),
+and the self-hosted compiler is unchanged
+(`struct-key-param-selfhost-parity`, named open).
 An unresolved package or an unknown name is a
 loud refusal with no output; there is no fallback.
 Named limits: `dist/` must be built

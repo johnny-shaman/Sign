@@ -2044,10 +2044,12 @@ function seatOf(text: string): SeatX {
   // before.
   if (t === "?") return "Bottom";
   // Name seat claim in pin vocabulary (name-as-seat-
-  // claim): a pin library stating `Struct{ok:Int}`
-  // asserts the tag field seat the plain Struct pin
-  // drops at the entry join (name-seat-claim-pin).
-  // Observed pins state plain Struct today; the
+  // claim / struct-key-param): a pin library stating
+  // `Struct{ok:Int}` asserts the tag field seat the
+  // plain Struct pin drops at the entry join
+  // (name-seat-claim-pin), and `Struct{x:Int;y:Int}`
+  // asserts the ordered key claim, pair order and
+  // all. Observed pins state plain Struct today; the
   // vocabulary reads the claim where it is stated.
   if (/^(Maybe)?Struct\{[^}]*\}$/u.test(t)) {
     // A UInt field reads at its Int magnitude seat
@@ -2057,8 +2059,10 @@ function seatOf(text: string): SeatX {
     if (!/\bUInt\b|\?/u.test(t)) return t as SeatX;
     const maybe = t.startsWith("MaybeStruct{");
     const body = t.slice(maybe ? 12 : 7, -1);
+    const ordered = body.includes(";");
     const fields: string[] = [];
-    for (const part of body.split(",")) {
+    for (const part of body.split(/[,;]/u)) {
+      if (part === "") continue;
       const cut = part.indexOf(":");
       if (cut <= 0) return "Cell";
       const seat = seatOf(part.slice(cut + 1));
@@ -2067,7 +2071,9 @@ function seatOf(text: string): SeatX {
       }
       fields.push(`${part.slice(0, cut)}:${seat}`);
     }
-    return `${maybe ? "MaybeStruct" : "Struct"}{${fields.join(",")}}` as SeatX;
+    const sep = ordered ? ";" : ",";
+    const tail = ordered && fields.length <= 1 ? ";" : "";
+    return `${maybe ? "MaybeStruct" : "Struct"}{${fields.join(sep)}${tail}}` as SeatX;
   }
   if (t === "Addr") return "Place"; // pin seat name for a place
   if (t === "Void" || t === "!_") return "Void";

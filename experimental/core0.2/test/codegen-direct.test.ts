@@ -4264,12 +4264,12 @@ test("direct: name-as-seat-claim fires, values agree", (t) => {
     ["tag-ok",
       "ok: v? [\n\tok: v\n]\nhandle: [ok]? ok + 1\n" +
       "main: handle (ok 41)\n",
-      ["ok: STRUCT ok:Int", "handle: PGET ok:Int",
+      ["ok: STRUCT ok:Int", "handle: PGET ok:Int slot 0",
        "main: APPLY handle selection ok:Int fulfill"],
       "42\n"],
     ["tag-getfield",
       "ok: v? [\n\tok: v\n]\nmain: ((ok 41) ' ok) + 1\n",
-      ["ok: STRUCT ok:Int", "main: GETFIELD ok:Int"],
+      ["ok: STRUCT ok:Int", "main: GETFIELD ok:Int slot 0"],
       "42\n"],
     // The guard condition reads a MaybeInt get: a
     // present-certain condition would close the union
@@ -4285,7 +4285,7 @@ test("direct: name-as-seat-claim fires, values agree", (t) => {
     ["tag-absent-bias",
       "err: v? [\n\terr: v\n]\nhandle: [ok]? ok + 1\n" +
       "main: handle (err 41)\n",
-      ["err: STRUCT err:Int", "handle: PGET ok:Void absent"],
+      ["err: STRUCT err:Int"],
       "1\n"],
     ["fulfill-void",
       "handle: [ok]? ok + 1\nmain: handle !_\n",
@@ -4307,14 +4307,19 @@ test("direct: name-as-seat-claim fires, values agree", (t) => {
         a.open.join("; "));
     }
     if (tag === "tag-absent-bias") {
+      // ok names no definition here, so the absent
+      // seat is the ordinary key claim's
+      // (struct-key-param-absent-key), recorded there.
       assert.ok(x.open.some((o) =>
-        o.includes("function-selection-bias")), tag);
+        o.includes("struct-key-param-absent-key")), tag);
+      assert.deepEqual(x.structKeyParam,
+        ["handle: PGET ok:Void absent"], tag);
     }
     if (tag === "tag-ok") {
       assert.ok(!a.open.some((o) => o.startsWith("aarch64:")),
         a.open.join("; "));
       assert.ok(x.inferredEntry.some((o) =>
-        o.includes("handle: [Struct{ok:Int}] -> [Int]")),
+        o.includes("handle: [Struct{ok:Int;}] -> [Int]")),
         x.inferredEntry.join("; "));
     }
     const xPath = join(dir, tag);
@@ -4359,9 +4364,6 @@ test("direct: name-as-seat-claim declines stay named", () => {
       "ok: v? [\n\tok: v\n\tok: v + 1\n]\n" +
       "main: ((ok 41) ' ok) + 1\n",
       "name-tag-namespace-collision", "42\n"],
-    ["plain-fields",
-      "pt:\n\tx: 3\n\ty: 4\nf: [x y]? x + y\nmain: f pt\n",
-      "pget-struct-field-seat", "7\n"],
   ];
   for (const [tag, src, named, want] of srcCases) {
     const { prog } = emitSnir(src, new Set(),
@@ -4419,6 +4421,225 @@ test("direct: name-as-seat-claim declines stay named", () => {
   assert.ok(claimPin.nameSeatClaim.some((o) =>
     o.includes("handle: PGET ok:Int")),
     claimPin.nameSeatClaim.join("; "));
+  assert.ok(!claimPin.open.some((o) =>
+    o.includes("name-seat-claim-pin")),
+    claimPin.open.join("; "));
+});
+
+
+// struct-key-param: ordinary keys ride the seat claim
+// through a parameter mouth -- key name, pair order
+// and absent seat in the claim itself -- so the
+// pattern projection reads its pair slot directly
+// instead of re-searching by field id into a Cell
+// seat. A shape join stands unordered (search
+// stands, Maybe field), a written !_ field stands as
+// the absent seat, and the struct-join spread form
+// claims its written-then-filled order.
+test("direct: struct-key-param fires, values agree", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "sign-structkey-"));
+  const qemu = ["qemu-aarch64", "qemu-aarch64-static"]
+    .find((c) => have(c));
+  const cases: [string, string, string[], string][] = [
+    ["plain-param",
+      "pt:\n\tx: 3\n\ty: 4\nf: [x y]? x + y\nmain: f pt\n",
+      ["pt: STRUCT x:Int", "pt: STRUCT y:Int",
+       "f: PGET x:Int slot 0", "f: PGET y:Int slot 1",
+       "main: APPLY f selection x:Int fulfill",
+       "main: APPLY f selection y:Int fulfill"],
+      "7\n"],
+    ["plain-getfield",
+      "pt:\n\tx: 3\n\ty: 4\nmain: (pt ' x) + (pt ' y)\n",
+      ["pt: STRUCT x:Int", "pt: STRUCT y:Int",
+       "main: GETFIELD x:Int slot 0",
+       "main: GETFIELD y:Int slot 1"],
+      "7\n"],
+    ["absent-key",
+      "pt:\n\tx: 3\nf: [x z]? x + z\nmain: f pt\n",
+      ["pt: STRUCT x:Int", "f: PGET x:Int slot 0",
+       "f: PGET z:Void absent",
+       "main: APPLY f selection x:Int fulfill"],
+      "3\n"],
+    ["void-field",
+      "pt:\n\tx: 3\n\ty: !_\nf: [x y]? x + y\nmain: f pt\n",
+      ["pt: STRUCT x:Int", "pt: STRUCT y:Void absent",
+       "f: PGET x:Int slot 0", "f: PGET y:Void absent",
+       "main: APPLY f selection x:Int fulfill"],
+      "3\n"],
+    ["rest-keys",
+      "pt:\n\tx: 3\n\ty: 4\n\tz: 5\n" +
+      "f: [x ~r]? x + (r ' z)\nmain: f pt\n",
+      ["pt: STRUCT x:Int", "pt: STRUCT y:Int",
+       "pt: STRUCT z:Int", "f: PGET x:Int slot 0",
+       "f: REST Struct{x:Int;y:Int;z:Int} -> " +
+         "Struct{y:Int;z:Int}",
+       "f: GETFIELD z:Int slot 1",
+       "main: APPLY f selection x:Int fulfill",
+       "main: APPLY f selection z:Int fulfill"],
+      "8\n"],
+    ["nested-key",
+      "pt:\n\tp: [x: 3]\n\tq: 4\n" +
+      "f: [p q]? (p ' x) + q\nmain: f pt\n",
+      ["pt: STRUCT x:Int", "pt: STRUCT p:Struct{x:Int;}",
+       "pt: STRUCT q:Int",
+       "f: PGET p:Struct{x:Int;} slot 0",
+       "f: PGET q:Int slot 1",
+       "f: GETFIELD x:Int slot 0",
+       "main: APPLY f selection p:Struct{x:Int;} fulfill",
+       "main: APPLY f selection q:Int fulfill"],
+      "7\n"],
+    ["join-spread",
+      "pt:\n\tx: 3\n\ty: 4\nf: [x y]? x + y\n" +
+      "main: f [y: 40 pt~]\n",
+      ["pt: STRUCT x:Int", "pt: STRUCT y:Int",
+       "f: PGET x:Int slot 1", "f: PGET y:Int slot 0",
+       "main: GETFIELD x:Int slot 0",
+       "main: STRUCT y:Int", "main: STRUCT x:Int",
+       "main: CALL f selection y:Int fulfill",
+       "main: CALL f selection x:Int fulfill"],
+      "43\n"],
+    ["shape-join",
+      "a:\n\tx: 3\n\tz: 9\nb:\n\tx: 4\nf: [x]? x + 1\n" +
+      "g: c?\n\tc : f a\n\tf b\nmain: g 1\n",
+      ["a: STRUCT x:Int", "a: STRUCT z:Int",
+       "b: STRUCT x:Int", "f: PGET x:Int",
+       "g: APPLY f selection x:Int fulfill",
+       "g: APPLY f selection x:Int fulfill"],
+      "4\n"],
+    ["order-join",
+      "a:\n\tx: 3\n\ty: 4\nb:\n\ty: 5\n\tx: 6\n" +
+      "f: [x y]? x + y\ng: c?\n\tc : f a\n\tf b\nmain: g 1\n",
+      ["a: STRUCT x:Int", "a: STRUCT y:Int",
+       "b: STRUCT y:Int", "b: STRUCT x:Int",
+       "f: PGET x:Int", "f: PGET y:Int",
+       "g: APPLY f selection x:Int fulfill",
+       "g: APPLY f selection y:Int fulfill",
+       "g: APPLY f selection y:Int fulfill",
+       "g: APPLY f selection x:Int fulfill"],
+      "7\n"],
+  ];
+  for (const [tag, src, claim, want] of cases) {
+    const { prog, open: emitOpen } = emitSnir(
+      src, new Set(), { preevaluate: false });
+    assert.deepEqual(emitOpen, [], tag);
+    const x = emitX64(prog, new Map());
+    const a = emitAarch64(prog, new Map());
+    const rv = emitRiscv64(prog, new Map());
+    const ll = emitLlvm(prog, new Map());
+    assert.deepEqual(x.structKeyParam, claim, tag);
+    assert.deepEqual(a.structKeyParam, claim, tag);
+    assert.deepEqual(rv.structKeyParam, claim, tag);
+    assert.deepEqual(ll.structKeyParam, claim, tag);
+    assert.ok(!a.open.some((o) => o.startsWith("aarch64:")),
+      `${tag}: ${a.open.join("; ")}`);
+    if (tag === "shape-join" || tag === "order-join") {
+      assert.ok(x.open.some((o) =>
+        o.includes("struct-key-param-shape-join")), tag);
+      // The unordered projection still searches, so
+      // RISC-V refuses it in the seq bundle by name.
+      assert.ok(rv.open.some((o) =>
+        o.startsWith("riscv64: PGET")), tag);
+    } else {
+      // A slot projection lowers inline on RISC-V:
+      // no GETFIELD/PGET refusal stands for it.
+      assert.ok(!rv.open.some((o) =>
+        o.startsWith("riscv64: PGET") ||
+        o.startsWith("riscv64: GETFIELD")),
+        `${tag}: ${rv.open.join("; ")}`);
+    }
+    if (tag === "plain-param") {
+      assert.ok(x.inferredEntry.some((o) =>
+        o.includes(
+          "f: [Struct{x:Int;y:Int}] -> [Int]")),
+        x.inferredEntry.join("; "));
+    }
+    if (tag === "absent-key") {
+      assert.ok(x.open.some((o) =>
+        o.includes("struct-key-param-absent-key")), tag);
+    }
+    const xPath = join(dir, tag);
+    writeFileSync(xPath, assembleElfX64(x.text));
+    chmodSync(xPath, 0o755);
+    const runX = spawnSync(xPath, [], { encoding: "utf8" });
+    assert.equal(runX.status, 0, `${tag} x64 exit`);
+    assert.equal(runX.stdout, want, `${tag} x64`);
+    const aPath = join(dir, tag + "-a64");
+    writeFileSync(aPath, assembleElfAarch64(a.text));
+    chmodSync(aPath, 0o755);
+    assembleElfRiscv64(rv.text);
+    if (qemu) {
+      const runA = spawnSync(qemu, [aPath],
+        { encoding: "utf8" });
+      assert.equal(runA.status, 0, `${tag} a64 exit`);
+      assert.equal(runA.stdout, want, `${tag} a64`);
+    }
+    if (have("clang")) {
+      const llPath = join(dir, tag + ".ll");
+      const lPath = join(dir, tag + "-llvm");
+      writeFileSync(llPath, ll.text);
+      const cc = spawnSync("clang",
+        ["-O2", llPath, "-o", lPath, "-lm"],
+        { encoding: "utf8" });
+      assert.equal(cc.status, 0, `${tag} clang: ${cc.stderr}`);
+      const runL = spawnSync(lPath, [], { encoding: "utf8" });
+      assert.equal(runL.stdout, want, `${tag} llvm`);
+    }
+  }
+  if (!qemu) t.skip("qemu-aarch64 not available; assembled only");
+});
+
+test("direct: struct-key-param declines stay named", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sign-structkey-dec-"));
+  const cases: [string, string, string, string][] = [
+    // A Maybe field stands at a Cell placeholder: the
+    // other key still slots, this projection declines
+    // by the field-seat name with the same value.
+    ["maybe-field",
+      "pt:\n\tx: 3\n\ty: 4 / 0\nf: [x y]? x + y\nmain: f pt\n",
+      "struct-key-param-open-field", "3\n"],
+    // A duplicate ordinary key: the first pair wins
+    // the search, the claim stands unordered and open.
+    ["duplicate-key",
+      "pt:\n\tx: 3\n\tx: 4\nf: [x]? x + 1\nmain: f pt\n",
+      "struct-key-param-duplicate-key", "4\n"],
+    // A shape join's Maybe key: present check stands.
+    ["maybe-key",
+      "a:\n\tx: 3\nb:\n\ty: 4\nf: [x]? x + 1\n" +
+      "g: c?\n\tc : f a\n\tf b\nmain: g 1\n",
+      "struct-key-param-maybe-field", "4\n"],
+  ];
+  for (const [tag, src, named, want] of cases) {
+    const { prog } = emitSnir(src, new Set(),
+      { preevaluate: false });
+    const x = emitX64(prog, new Map());
+    assert.ok(x.open.some((o) => o.includes(named)),
+      `${tag}: ${x.open.join("; ")}`);
+    const path = join(dir, tag);
+    writeFileSync(path, assembleElfX64(x.text));
+    chmodSync(path, 0o755);
+    const run = spawnSync(path, [], { encoding: "utf8" });
+    assert.equal(run.status, 0, `${tag} exit`);
+    assert.equal(run.stdout, want, tag);
+  }
+  // A plain Struct pin drops the key claim at the
+  // entry join, named; a pin stating the ordered key
+  // claim keeps the slot projection.
+  const src = "pt:\n\tx: 3\n\ty: 4\nf: [x y]? x + y\n" +
+    "main: f pt\n";
+  const { prog } = emitSnir(src, new Set(),
+    { preevaluate: false });
+  const plainPin = emitX64(prog, new Map<string, Pin>(
+    [["f", { in: ["Struct"], out: ["Int"] }]]));
+  assert.ok(plainPin.open.some((o) =>
+    o.includes("name-seat-claim-pin")),
+    plainPin.open.join("; "));
+  assert.ok(!plainPin.structKeyParam.some((o) =>
+    o.includes("PGET")), plainPin.structKeyParam.join("; "));
+  const claimPin = emitX64(prog, new Map<string, Pin>(
+    [["f", { in: ["Struct{x:Int;y:Int}"], out: ["Int"] }]]));
+  assert.ok(claimPin.structKeyParam.some((o) =>
+    o.includes("f: PGET x:Int slot 0")),
+    claimPin.structKeyParam.join("; "));
   assert.ok(!claimPin.open.some((o) =>
     o.includes("name-seat-claim-pin")),
     claimPin.open.join("; "));
