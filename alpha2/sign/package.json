@@ -5,6 +5,6 @@
   "description": "Sign で書いた Sign の道具（alpha2 のセルフホスト）。compiler でコンパイルする。",
   "type": "module",
   "scripts": {
-    "test": "node test/lexer.test.js && node test/parser.test.js"
+    "test": "node test/lexer.test.js && node test/parser.test.js && node test/tree.test.js"
   }
 }

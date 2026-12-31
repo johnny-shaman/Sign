@@ -1,4 +1,4 @@
-/** lexer.test.js と parser.test.js が一緒に使う物：選んだソース、乱数のソース、文字列の綴り、走らせる所。 */
+/** lexer.test.js・parser.test.js・tree.test.js が一緒に使う物：選んだソース、乱数のソース、文字列の綴り、走らせる所。 */
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import { compile } from "../../compiler/compile.js";
@@ -55,6 +55,64 @@ export function randomSources(rnd, count) {
     return tabs + Array.from({ length: 1 + rnd(8) }, () => pick(PIECES)).join("");
   };
   return [...new Set(Array.from({ length: count }, () => Array.from({ length: 1 + rnd(7) }, row).join(pick(["\n", "\n", "\n", "\r\n", "\r"]))).filter((s) => !odd(s)))];
+}
+
+// ---------------------------------------------------------------- 手で選んだソース（構文の段の決まりを、1つずつ）
+export const ROWS = [
+  "a + b c < d", "a b < c d", "a + b < c", "5 < a b", "a b = c = d e", "f : a b < 3", "a b == c d", "- a < 1", "a b < 3 , 1 2", "a < b c ? d", "a ~ b < c", "a -| b < 1", "a -| b c  d",
+  "+ 2  * 4  5", "1 2  3 4 , 5  6", "f : x ?  x + 1", "a ,  b  c", "a  b  ,  c", "a  +  b", "x + 1  inc 1 < 9", "1 2  3 < 4", "~x  y", "[a]  b", "a  b!", "[a b  c]  d e", "a : b  c : d  e f",
+  "-1", "- 1", "-x", "-[x]", "-_", "--x", "a -1", "a - 1", "a-1", "~-5", "~-x", "-|x|", "-`a`", "$-3", "!!!x", "####x", "##x ###y #z", "x!~@", "x!!", "~", "!!", "$ x", "$@x~!",
+  "|a|", "|a b|", "|a|b", "|a| b", "[|a|]", "||a||", "||a|| b", "||a| + b|", "|a + |b||", "| a |", "a | b | c", "|a : 1|", "||a : 1||", "|[a : 1] ' a|", "|a|!", "|-|", "||", "|", "|||a|||",
+  "[]", "[ ]", "()", "{}", "[[]]", "(a]", "[a", "a]", "[a\nb]", "[ a b ]", "{a (b)}", "[a]b", "[a][b]", "a[b]",
+  "0x1F", "0xg", "8x1", "0r1f", "00r1", "0b102", "0b2", "0u41", "12u4", "1.5", "1.", "1..5", ".5", "1a", "_", "__", "_a", "_1", "a_1", "\\", "\\a b", "\\ab", "`a`", "`a` b", "x `a``b`", "\"a\"",
+  "=== b", "a === b", "a !== b", "a =! b", "a ** b", "a @ b", "a ' 1", "a # b", "a << b >> c || d ;; e && f", "a ~+ 1 ~- 2 ~/ 3 ~^ 4", "a # b ; c | d & e",
+  "f : x ?\n\tx + 1 : 2\n\t3\n\na", "a :\n\tb :\n\t\tc  d\n\te < f g\n\nh", "a :\n\tb\n c", "[f : x ?\n\tx]", "a ? [\n\tb : 1\n\tc : 2\n]",
+];
+
+// ---------------------------------------------------------------- 文法に沿った乱数のソース
+/** 文法に沿った行を作り、少し壊した物も混ぜる。holds は、ソースが通るか（true）断るか（false）、当てない物か（undefined）を答える。通る物を多めに取る（組み合わせの半分ほどは、文法が断る）。 */
+export function grammatical(rnd, count, holds) {
+  const pick = (xs) => xs[rnd(xs.length)];
+  const some = (n, f) => Array.from({ length: n }, f);
+  const LITERALS = ["a", "b", "x", "xs", "inc", "_", "_x", "__", "f_1", "0", "1", "42", "-5", "2.5", "3.", "0x1F", "8x10", "0r2", "0b101", "0u41", "4u00e9", "`s`", "`a  b`", "``", "\\a", "\\ ", "\\[", "\\|", "\\+", "-x", "-_"];
+  const INFIX = ["+", "-", "*", "/", "%", "^", "'", "@", "~", "~+", "~*", "<", "<=", "=", ">=", ">", "!=", "==", "!==", "===", "|", "&", ";", ",", ":", "?", "#", "<<", ">>", "||", ";;", "&&", "-|", "!", "$"];
+  const gap = () => pick([" ", " ", " ", " ", "  ", "   "]);
+  const term = (d) => {
+    const core = d > 0 && rnd(3) === 0 ? enclosed(d - 1) : pick(LITERALS);
+    return pick(["", "", "", "", "", "~", "!", "!!", "-", "$", "@", "#", "##", "###", "~-", "$!"]) + core + pick(["", "", "", "", "", "", "~", "!", "@", "~~", "!@"]);
+  };
+  const enclosed = (d) => {
+    const [l, r] = pick([["[", "]"], ["[", "]"], ["(", ")"], ["{", "}"], ["|", "|"], ["||", "||"]]);
+    const inner = rnd(12) ? some(1 + (rnd(6) === 0 ? 1 : 0), () => row(d)).join("\n\t".slice(0, 1 + rnd(2))) : "";
+    return l + pick(["", "", "", " "]) + inner + pick(["", "", "", " "]) + r;
+  };
+  const row = (d) => {
+    let s = term(d);
+    for (let n = rnd(6); n > 0; n--) s += rnd(5) < 2 ? gap() + pick(INFIX) + gap() + term(d) : gap() + term(d);
+    if (rnd(12) === 0) s = pick(INFIX) + gap() + s;
+    if (rnd(12) === 0) s += gap() + pick(INFIX);
+    return s;
+  };
+  const block = (t) => {
+    const tabs = "\t".repeat(t);
+    if (t < 3 && rnd(4) === 0) return [`${tabs}${row(1)}${pick([" :", " ?", " : x ?", " +", " ,", " |"])}`, ...some(1 + rnd(3), () => block(t + 1)).flat()];
+    return [tabs + row(2)];
+  };
+  const source = () => {
+    const s = some(1 + rnd(2), () => block(0)).flat().join("\n");
+    if (rnd(3)) return s;
+    // 1字を消すか、足すか、替える（断る側の近く）。
+    const i = rnd(s.length + 1);
+    return s.slice(0, i) + pick(["", "", " ", "|", "]", "[", "-", "~", ":", "a", "1"]) + s.slice(i + rnd(2));
+  };
+  const pass = new Set(), refused = new Set();
+  while (pass.size < (count * 2) / 3 || refused.size < count / 3) {
+    const s = source();
+    const held = holds(s);
+    if (held) pass.add(s);
+    else if (held === false && refused.size < count / 3) refused.add(s);
+  }
+  return [...pass, ...refused];
 }
 
 // ---------------------------------------------------------------- 綴る

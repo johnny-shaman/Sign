@@ -12206,6 +12206,22 @@ function holeMismatch(h, ts, n, ctx) {
 // ---------------------------------------------------------------------------
 
 /**
+ * ソースを前段に通し、中置を演算子表の段で組んだ行の木と、その元の行（1 から）を返す。余積はまだ解かない。alpha2/sign/tree.sn と同じ仕事をする所。
+ * @param {string} source
+ */
+export function stageRows(source) {
+  const front = frontEnd(source);
+  rowLineOf = front.lineOf;
+  qLinesOf = front.qLinesOf;
+  try {
+    return { rows: front.rows.map((words) => parseRow(words)), lines: front.rows.map(front.lineOf) };
+  } finally {
+    rowLineOf = null;
+    qLinesOf = null;
+  }
+}
+
+/**
  * ソースを前段に通し、余積を解いた木を返す。
  * @param {string} source
  * @param {{ typed?: boolean }} [how] typed は、値の生まれから型を出す相手（alpha2/compiler）が読む時の印。欄の名前の種類は、その相手が欄の値から決めるので、ここでは断らない
@@ -12216,16 +12232,9 @@ export function resolve(source, { typed = false } = {}) {
   // 行の木 → 元のソースの行（1 から）。断りと知らせに行を持たせる（R127。行の木を解く所で、今の行を F.line に置く）。
   const rowLines = new Map();
   try {
-    const front = frontEnd(source);
-    rowLineOf = front.lineOf;
-    qLinesOf = front.qLinesOf;
-    try {
-      lines = front.rows.map((words) => parseRow(words));
-    } finally {
-      rowLineOf = null;
-      qLinesOf = null;
-    }
-    lines.forEach((t, i) => rowLines.set(t, front.lineOf(front.rows[i])));
+    const stage = stageRows(source);
+    lines = stage.rows;
+    lines.forEach((t, i) => rowLines.set(t, stage.lines[i]));
   } catch (e) {
     throw stackRefusal(e) || e; // 前段の深い括弧の入れ子でも、スタックの溢れは内部の例外にしない（stackRefusal の注）
   }

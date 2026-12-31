@@ -7,7 +7,7 @@
 import { createRequire } from "node:module";
 import { preprocess } from "../../javascript/lexer.js";
 import { OPERATOR_DICT } from "../../javascript/operator_table.js";
-import { CHOSEN, COMPILER, dice, option, randomSources, read, report, root, runSources } from "./common.js";
+import { CHOSEN, COMPILER, ROWS, dice, grammatical, option, randomSources, read, report, root, runSources } from "./common.js";
 
 const target = option("--target", "x64");
 const seed = Number(option("--seed", 1));
@@ -96,70 +96,17 @@ function kindsHold(ns, text) {
   return null;
 }
 
-// ---------------------------------------------------------------- 手で選んだソース（構文の段の決まりを、1つずつ）
-const ROWS = [
-  "a + b c < d", "a b < c d", "a + b < c", "5 < a b", "a b = c = d e", "f : a b < 3", "a b == c d", "- a < 1", "a b < 3 , 1 2", "a < b c ? d", "a ~ b < c", "a -| b < 1", "a -| b c  d",
-  "+ 2  * 4  5", "1 2  3 4 , 5  6", "f : x ?  x + 1", "a ,  b  c", "a  b  ,  c", "a  +  b", "x + 1  inc 1 < 9", "1 2  3 < 4", "~x  y", "[a]  b", "a  b!", "[a b  c]  d e", "a : b  c : d  e f",
-  "-1", "- 1", "-x", "-[x]", "-_", "--x", "a -1", "a - 1", "a-1", "~-5", "~-x", "-|x|", "-`a`", "$-3", "!!!x", "####x", "##x ###y #z", "x!~@", "x!!", "~", "!!", "$ x", "$@x~!",
-  "|a|", "|a b|", "|a|b", "|a| b", "[|a|]", "||a||", "||a|| b", "||a| + b|", "|a + |b||", "| a |", "a | b | c", "|a : 1|", "||a : 1||", "|[a : 1] ' a|", "|a|!", "|-|", "||", "|", "|||a|||",
-  "[]", "[ ]", "()", "{}", "[[]]", "(a]", "[a", "a]", "[a\nb]", "[ a b ]", "{a (b)}", "[a]b", "[a][b]", "a[b]",
-  "0x1F", "0xg", "8x1", "0r1f", "00r1", "0b102", "0b2", "0u41", "12u4", "1.5", "1.", "1..5", ".5", "1a", "_", "__", "_a", "_1", "a_1", "\\", "\\a b", "\\ab", "`a`", "`a` b", "x `a``b`", "\"a\"",
-  "=== b", "a === b", "a !== b", "a =! b", "a ** b", "a @ b", "a ' 1", "a # b", "a << b >> c || d ;; e && f", "a ~+ 1 ~- 2 ~/ 3 ~^ 4", "a # b ; c | d & e",
-  "f : x ?\n\tx + 1 : 2\n\t3\n\na", "a :\n\tb :\n\t\tc  d\n\te < f g\n\nh", "a :\n\tb\n c", "[f : x ?\n\tx]", "a ? [\n\tb : 1\n\tc : 2\n]",
-];
-
-// ---------------------------------------------------------------- 文法に沿った乱数のソース
-function grammatical(rnd, count) {
-  const pick = (xs) => xs[rnd(xs.length)];
-  const some = (n, f) => Array.from({ length: n }, f);
-  const LITERALS = ["a", "b", "x", "xs", "inc", "_", "_x", "__", "f_1", "0", "1", "42", "-5", "2.5", "3.", "0x1F", "8x10", "0r2", "0b101", "0u41", "4u00e9", "`s`", "`a  b`", "``", "\\a", "\\ ", "\\[", "\\|", "\\+", "-x", "-_"];
-  const INFIX = ["+", "-", "*", "/", "%", "^", "'", "@", "~", "~+", "~*", "<", "<=", "=", ">=", ">", "!=", "==", "!==", "===", "|", "&", ";", ",", ":", "?", "#", "<<", ">>", "||", ";;", "&&", "-|", "!", "$"];
-  const gap = () => pick([" ", " ", " ", " ", "  ", "   "]);
-  const term = (d) => {
-    const core = d > 0 && rnd(3) === 0 ? enclosed(d - 1) : pick(LITERALS);
-    return pick(["", "", "", "", "", "~", "!", "!!", "-", "$", "@", "#", "##", "###", "~-", "$!"]) + core + pick(["", "", "", "", "", "", "~", "!", "@", "~~", "!@"]);
-  };
-  const enclosed = (d) => {
-    const [l, r] = pick([["[", "]"], ["[", "]"], ["(", ")"], ["{", "}"], ["|", "|"], ["||", "||"]]);
-    const inner = rnd(12) ? some(1 + (rnd(6) === 0 ? 1 : 0), () => row(d)).join("\n\t".slice(0, 1 + rnd(2))) : "";
-    return l + pick(["", "", "", " "]) + inner + pick(["", "", "", " "]) + r;
-  };
-  const row = (d) => {
-    let s = term(d);
-    for (let n = rnd(6); n > 0; n--) s += rnd(5) < 2 ? gap() + pick(INFIX) + gap() + term(d) : gap() + term(d);
-    if (rnd(12) === 0) s = pick(INFIX) + gap() + s;
-    if (rnd(12) === 0) s += gap() + pick(INFIX);
-    return s;
-  };
-  const block = (t) => {
-    const tabs = "\t".repeat(t);
-    if (t < 3 && rnd(4) === 0) return [`${tabs}${row(1)}${pick([" :", " ?", " : x ?", " +", " ,", " |"])}`, ...some(1 + rnd(3), () => block(t + 1)).flat()];
-    return [tabs + row(2)];
-  };
-  const source = () => {
-    const s = some(1 + rnd(2), () => block(0)).flat().join("\n");
-    if (rnd(3)) return s;
-    // 1字を消すか、足すか、替える（断る側の近く）。
-    const i = rnd(s.length + 1);
-    return s.slice(0, i) + pick(["", "", " ", "|", "]", "[", "-", "~", ":", "a", "1"]) + s.slice(i + rnd(2));
-  };
-  // 通る物を多めに取る（組み合わせの半分ほどは、文法が断る）。
-  const pass = new Set(), refused = new Set();
-  while (pass.size < (count * 2) / 3 || refused.size < count / 3) {
-    const s = source();
-    let text;
-    try {
-      text = preprocess(s);
-    } catch {
-      continue;
-    }
-    if (expected(text)) pass.add(s);
-    else if (refused.size < count / 3) refused.add(s);
-  }
-  return [...pass, ...refused];
-}
-
 // ---------------------------------------------------------------- 突き合わせ
+/** 文法が通すか。前処理が断る物は当てない。 */
+function holds(source) {
+  let text;
+  try {
+    text = preprocess(source);
+  } catch {
+    return undefined;
+  }
+  return expected(text) !== null;
+}
 function check(name, sources, batch = size) {
   const kinds = {};
   const bad = [];
@@ -198,6 +145,6 @@ let bad = 0;
 bad += check("手で選んだソース", [...CHOSEN, ...ROWS]);
 bad += check("compiler の試験のソース", COMPILER);
 bad += check(`乱数のソース（種 ${seed}）`, randomSources(dice(seed), count));
-bad += check(`文法に沿った乱数のソース（種 ${seed}）`, grammatical(dice(seed + 1000), count));
+bad += check(`文法に沿った乱数のソース（種 ${seed}）`, grammatical(dice(seed + 1000), count, holds));
 bad += check("ファイル", ["alpha2/sign/lexer.sn", "alpha2/sign/parser.sn", "alpha/sign/lexer.sn", "alpha/sign/preprocess.sn"].map(read), 1);
 process.exit(bad ? 1 : 0);
