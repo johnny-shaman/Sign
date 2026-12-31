@@ -1599,6 +1599,20 @@ function colonLeftNonName(left) {
   if (left.sym === ",") return colonLeftNonName(left.left) || colonLeftNonName(left.right);
   return { tree: left };
 }
+// `:` の左に、撒く項を名前と並べた形（`p~ b : 5`）。構造体は必ず改行で区切る（利用者 2026-12-31「構造体は必ず改行区切り」、2026-11-30「区切りは改行のみ。」）。
+// 鍵の綴りの左（`k~ : v`）は項1つなので、ここには来ない。
+function pouredBesideName(left) {
+  if (!left || left.type !== "seq" || left.terms.length < 2) return null;
+  return left.terms.find((t) => t.type === "atom" && t.post[t.post.length - 1] === "~") || null;
+}
+function refusePouredBesideName(row, colon, term) {
+  const name = writeTree({ type: "seq", terms: colon.left.terms.filter((t) => t !== term) });
+  return shapeError(
+    "define-not-name",
+    `行 \`${cutShape(writeTree(row))}\` の \`:\` の左に、撒く項 \`${cutShape(writeTerm(term))}\` を並べています。構造体の欄と撒きは、改行だけで区切ります（§1.2 P2）。1行に1つずつ書きます（\`${cutShape(writeTerm(term))}\` ⏎ \`${cutShape(name)} : …\`）。${R144_END}`,
+    "§4 R144"
+  );
+}
 // 定義・欄・既定値の行の `:` の左に名前でない物（R144）。i は鎖の何番目の `:` か（1 から右に重ねた `:`）、place は置き場。
 function refuseDefineNotName(row, colon, i, place, bad) {
   const t = bad.term;
@@ -1705,7 +1719,9 @@ function refuseColonPlace(lines, F) {
         if (!chained) hit(1, cur, () => refuseBranchOneLine(c.left, bindLeft, place));
       } else if (!branch && !bindLeft) {
         const bad = colonLeftNonName(c.left);
+        const poured = pouredBesideName(c.left);
         if (bad) hit(2, cur, () => refuseDefineNotName(row, c, i, place, bad));
+        else if (poured) hit(2, cur, () => refusePouredBesideName(row, c, poured));
       }
       // 枝の条件と、名前でない左の中の括り・`?` も歩く（仮引数のブロックの行の左は束ねる所で、歩かない）。
       if (!bindLeft) withAt(from, () => visitExpr(c.left));

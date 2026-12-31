@@ -97,7 +97,10 @@ rec : n xs ? [
 	bar : [n (n + 1)]
 ]
 
-poke : s d ? [foo : (s ' foo) + d s~]
+poke : s d ? [
+	foo : (s ' foo) + d
+	s~
+]
 str : n ?
 	n < 2 : \`xy\`
 	\`ab\` (str (n - 1))

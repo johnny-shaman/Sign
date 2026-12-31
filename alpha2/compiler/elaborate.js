@@ -50,19 +50,14 @@ const blockOf = (row) => {
   return bareAtom(t) && t.core.c === "indent" ? t.core.rows : null;
 };
 
-/** 始めの行で撒いて、後の行で欄を書く並びか（撒いた構造体の書き換え）。`[p~ b : 5]` は1行で書いた物なので、2行にほどく。 */
+/** 撒くだけの行か（`p~`）。構造体の欄と撒きは、改行だけで区切る。 */
 const pours = (row) => ((t) => !!t && t.type === "atom" && t.post[t.post.length - 1] === "~")(singleTerm(row));
-function unfolded(rows) {
-  const [row] = rows;
-  const terms = isOp(row, ":") && row.left && row.left.type === "seq" ? row.left.terms : [];
-  if (terms.length !== 2 || !pours({ type: "seq", terms: [terms[0]] })) return rows;
-  return [{ type: "seq", terms: [terms[0]] }, { ...row, left: { type: "seq", terms: [terms[1]] } }, ...rows.slice(1)];
-}
+/** 始めの行で撒いて、後の行で欄を書く並び（撒いた構造体の書き換え）が、木のどこかにあるか。 */
 function rewrites(x) {
   if (!x || typeof x !== "object") return false;
   if (Array.isArray(x)) return x.some(rewrites);
   if (x.rows && x.rows.length) {
-    const [first, ...rest] = unfolded(x.rows);
+    const [first, ...rest] = x.rows;
     if (pours(first) && rest.some((r) => isOp(r, ":") || bareName(singleTerm(r)) !== null)) return true;
   }
   return ["left", "right", "core", "terms", "rows"].some((k) => rewrites(x[k]));
@@ -696,7 +691,6 @@ export class Elaborator {
   // 始めに撒けば、撒いた構造体そのものの書き換え（at.over、終わりに rewrite が書く）。欄の右辺からは、前の欄が見える（P2・R133）。
   // 2行以上の括りでは、仮引数の名前だけの行は `x : x`、ほかの行は鍵の無い要素で、書いた順の位置で引ける。
   structure(rows, env, facts, line, bracket = true) {
-    rows = unfolded(rows);
     const all = new Set(rows.map((r) => (isOp(r, ":") ? bareName(singleTerm(r.left)) : null)).filter((n) => n !== null));
     const scope = (vars) => ({ vars, parent: env, fields: true, all });
     // 器に入れた関数は、後から呼ばれる。その時には走っている欄を、入れる時に「まだ無い」と決めてしまわない。
@@ -787,19 +781,7 @@ export class Elaborator {
         const knot = this.lambda(row.right, null, null, here);
         return go(i + 1, put(at, name, { knot }, { b: "knot", f: knot }), f);
       }
-      const terms = row.right && row.right.type === "seq" ? row.right.terms : null;
-      let n = terms ? terms.length : 0;
-      if (i === rows.length - 1 && terms) while (n > 1 && terms[n - 1].type === "atom" && terms[n - 1].post.join("") === "~") n--;
-      const rhs = terms && n < terms.length ? { type: "seq", terms: terms.slice(0, n) } : row.right;
-      const bases = (j, to, g) => {
-        if (!terms || j === terms.length || n === terms.length) return go(i + 1, to, g);
-        if (at.over) throw new NotYet("始めに撒いた構造体を、さらに撒いて書き換える形", here);
-        return this.bind(this.term(naked(terms[j]), view, g, here), g, (d, h) => {
-          if (d.d === "fn" || d.t.k !== "struct") throw new NotYet(`構造体でない土台（${d.d === "fn" ? "関数" : showType(d.t)}）`, here);
-          return bases(j + 1, spread(to, d, here), h);
-        }, (h) => bases(j + 1, to, h));
-      };
-      return this.seat(this.row(rhs, view, "keep", f, here), f, (d, g) => bases(n, put(at, name, d, { b: "d", d }), g));
+      return this.seat(this.row(row.right, view, "keep", f, here), f, (d, g) => go(i + 1, put(at, name, d, { b: "d", d }), g));
     };
     return go(0, { names: [], vals: [], vars: new Map(), base: new Set() }, facts);
   }

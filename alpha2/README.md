@@ -2,7 +2,7 @@
 
 alpha1 の解釈器を土台にした3本目の実装である。`javascript/` は alpha1 の `javascript/`（b2dd5f39 の時点、alpha1 の最後の変更は 536cfb43）を写して始めた。
 読む段と値の段の規則は alpha1 と同じで、`alpha1/docs/coproduct_spec.md`・`alpha1/docs/value_spec.md` にある（`resolve.js` の断りが引く仕様も alpha1 の物のまま）。
-違うのは、空白2つ以上の余積、比較演算の段、立った比べが返す辺、選んだ枝の値（下の4節）だけで、ここに書くのは alpha1 から足した物と変えた物だけである。
+違うのは、空白2つ以上の余積、比較演算の段、立った比べが返す辺、選んだ枝の値、構造体の区切り（下の5節）だけで、ここに書くのは alpha1 から足した物と変えた物だけである。
 
 型を推論だけで出して ASM を書くコンパイラは `compiler/` にある（`compiler/README.md`）。読む段は `javascript/` の物をそのまま使う。
 Sign で書いた Sign の道具は `sign/` に置く（下の「Sign で書いた前処理」「Sign で書いた構文の段」）。
@@ -109,6 +109,24 @@ Sign で書いた Sign の道具は `sign/` に置く（下の「Sign で書い�
 | `javascript/resolve.js` | 知らせの言い分だけ。枝の G22 と、枝の値に残った裸の関数（`bare-function-return`） |
 | `javascript/test/interpret.test.js`・`coproduct.test.js` | 次の枝へ進むと書いた期待値と言い分。1枝ずつ別の関数へ剥がしても同じ、という法則を足した |
 | `compiler/` | 初めから同じ決まり |
+
+## 構造体の区切り
+
+構造体の欄と撒きは、改行だけで区切る（利用者 2026-12-31「構造体は必ず改行区切り」。仕様 §1.2 P2 の「区切りは改行だけ」と同じ）。
+
+	[
+		p~
+		b : 5
+	]
+
+1行に並べた `[p~ b : 5]` は、`:` の左に撒く項を名前と並べた形で、読む段が断る（define-not-name）。alpha1 の読む段は通す。
+`[b : 5 p~]` は、`:` が余積より緩いので、欄 `b` の値が並び `5 p~` になる1つの欄である。1つだけの欄は1行で書ける（`[b : 5]`）。
+
+### 実装
+
+| ファイル | alpha1 から変えた所 |
+|---|---|
+| `javascript/resolve.js` | `:` の左の検査（`refuseColonPlace`）に、撒く項を名前と並べた左（`pouredBesideName`）を足した。鍵の綴りの左（`k~ : v`）は項1つなので、今までどおり通す |
 
 ## Sign で書いた前処理
 

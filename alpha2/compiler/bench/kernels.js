@@ -75,7 +75,7 @@ static long outer(long i, long acc) { return i < 1 ? acc : outer(i - 1, inner(10
   },
   {
     id: "join", what: "構造体を撒いて作り直す", size: 600, want: "301500000",
-    sign: (n) => thisS + loops("j acc", "inner (j - 1) (acc + (([foo : j this~] ' foo) + ([foo : j this~] ' bar)))", "inner 1000 acc") + `outer ${n} 0\n`,
+    sign: (n) => thisS + loops("j acc", "inner (j - 1) (acc + (([\n\tfoo : j\n\tthis~\n] ' foo) + ([\n\tfoo : j\n\tthis~\n] ' bar)))", "inner 1000 acc") + `outer ${n} 0\n`,
     c: head + `typedef struct { long foo, bar; } S;
 static const S this_ = {1, 2};
 static long inner(long j, long acc) { if (j < 1) return acc; S t = this_, u = this_; t.foo = j; u.foo = j; __asm__ volatile("" : : "r"(&t), "r"(&u) : "memory"); return inner(j - 1, acc + t.foo + u.bar); }

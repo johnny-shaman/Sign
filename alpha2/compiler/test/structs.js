@@ -102,9 +102,8 @@ function holder(i, d, defs) {
     while (f[2] !== kind);
     rows.push([n, f[0], f[1]]);
   }
-  const line = rows.length === 1 && rnd(2) === 0;
   let src = `h${i} : ${d.name} ${num(x)}\n`;
-  src += line ? `e${i} : x ? [h${i}~ ${rows[0][0]} : ${rows[0][1]}]\n` : `e${i} : x ? [\n\th${i}~\n${rows.map(([n, t]) => `\t${n} : ${t}\n`).join("")}]\n`;
+  src += `e${i} : x ? [\n\th${i}~\n${rows.map(([n, t]) => `\t${n} : ${t}\n`).join("")}]\n`;
   h.write = (y) => {
     const seen = now();
     const sets = new Map();
@@ -118,8 +117,8 @@ function holder(i, d, defs) {
   const at = ints.length ? pick(ints).name : null;
   if (at) {
     // 輪の中の書き換えと、括りの口で丸ごと受けた物の書き換え。
-    src += `o${i} : n ?\n\tn > 0 : [h${i}~ ${at} : ${at} + n] & (o${i} (n - 1))\n\th${i} ' ${at}\n\n`;
-    src += `a${i} : n [~all] ? ([all~ ${at} : n + ${at}] ' ${at}) , (all ' ${at}) , (h${i} ' ${at})\n`;
+    src += `o${i} : n ?\n\tn > 0 : [\n\t\th${i}~\n\t\t${at} : ${at} + n\n\t] & (o${i} (n - 1))\n\th${i} ' ${at}\n\n`;
+    src += `a${i} : n [~all] ? ([\n\tall~\n\t${at} : n + ${at}\n] ' ${at}) , (all ' ${at}) , (h${i} ' ${at})\n`;
     h.loop = (n) => {
       let u = now().get(at);
       for (; n > 0; n--) u = (u ?? 0) + n;
