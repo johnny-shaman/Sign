@@ -1482,7 +1482,7 @@ nativeTest("self-hosting: prog14 (mini structures — field-name binding, name g
     assert.deepEqual(ex[name]?.(), [value, 1], `prog14: ${name}`);
   }
   // Absence, never a present wrong answer: a missing
-  // field, a dropped void field, name elements that
+  // field, an absent void field seat, name elements that
   // are not fields, an empty remaining-fields spread,
   // a slice past the end, an all-void structure, a
   // name get on a seq, and a headW-shaped def over a

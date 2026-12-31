@@ -630,7 +630,7 @@ test("compiler sequences: a pattern seat projects the vessel — a missing eleme
   assert.equal(val((exports["fv"] as Exported)()), 7n);
 });
 
-test("compiler structures: fields are (value, flag) pairs — a certainly-!_ field is dropped, gets read by name and position", () => {
+test("compiler structures: fields are (value, flag) pairs — a certainly-!_ field keeps its seat, gets read by name and position", () => {
   const src = [
     "pt :",
     "  x : 3",
@@ -643,11 +643,12 @@ test("compiler structures: fields are (value, flag) pairs — a certainly-!_ fie
     "one : pt ' [0] ' x", // a one-position slice keeps its field
     "sl : pt ' [1~0] ' x", // a descending slice reverses the fields
     "vf :",
-    "  a : 1 / 0", // a field whose value is certainly !_ is not in the structure (ruling, 2026-12-06)
+    "  a : 1 / 0", // a certainly-!_ field keeps its seat (struct-field-void-seat)
     "  b : 9",
-    "va : vf ' a", // the dropped field reads as a missing field: !_
+    "va : vf ' a", // the absent seat reads !_ by name
     "vb : vf ' b",
-    "vp : vf ' 0", // positions count the kept fields only: b stands at 0
+    "vp : vf ' 0", // position 0 is the absent seat: !_ (b stands at 1)
+    "vq : vf ' 1",
     "inner :",
     "  v : 7",
     "outer :",
@@ -676,7 +677,8 @@ test("compiler structures: fields are (value, flag) pairs — a certainly-!_ fie
   assert.equal(val((exports["sl"] as Exported)()), 3n);
   assert.equal(val((exports["va"] as Exported)()), undefined);
   assert.equal(val((exports["vb"] as Exported)()), 9n);
-  assert.equal(val((exports["vp"] as Exported)()), 9n);
+  assert.equal(val((exports["vp"] as Exported)()), undefined);
+  assert.equal(val((exports["vq"] as Exported)()), 9n);
   assert.equal(val((exports["ov"] as Exported)()), 7n);
   assert.equal(val((exports["mkv"] as Exported)()), 50n);
   assert.equal(val((exports["hf"] as Exported)()), 42n);
@@ -684,15 +686,12 @@ test("compiler structures: fields are (value, flag) pairs — a certainly-!_ fie
   assert.ok(result.structures.includes("pt"));
 });
 
-test("compiler structures: a field that may be !_ is skipped by name; an all-!_ structure answers !_ (ruling, 2026-12-06)", () => {
-  // The value stage drops a !_ field, so which fields
-  // stand is settled by the field values. A compiled
-  // shape is static: a field that may be !_ (a failing
-  // comparison, a get that can miss) cannot be held,
-  // and the construction is skipped by name — where a
-  // certainly-!_ field simply leaves the shape (the
-  // structures test above) and an all-!_ structure
-  // answers !_ itself.
+test("compiler structures: a field that may be !_ is skipped by name; an all-!_ structure stands as its seats", () => {
+  // A field is a seat (struct-field-void-seat): a
+  // certainly-!_ field stays in the shape as an absent
+  // pair and an all-!_ structure stands. A field that
+  // may be !_ (a failing comparison, a get that can
+  // miss) is still skipped by name for now.
   const src = [
     "mf :",
     "  a : 2 < 1", // a comparison: may be !_
@@ -700,7 +699,9 @@ test("compiler structures: a field that may be !_ is skipped by name; an all-!_ 
     "mv : mf ' b", // a dependent of a skipped definition
     "af :",
     "  a : 1 / 0",
-    "  b : 1 / 0", // every field certainly !_ : the structure is !_
+    "  b : 1 / 0", // every field certainly !_ : the seats stand
+    "ap : af ' 0", // absent seat by position
+    "an : af ' a",
     "ok : 5",
   ].join("\n");
   const { exports, result } = runWasm(src);
@@ -708,7 +709,9 @@ test("compiler structures: a field that may be !_ is skipped by name; an all-!_ 
     ["mf", "a structure field that may be !_ (a later piece)"],
     ["mv", "a name outside the compiled slice"],
   ]);
-  assert.equal(val((exports["af"] as Exported)()), undefined); // !_ itself
+  assert.notEqual(val((exports["af"] as Exported)()), undefined); // the seats stand
+  assert.equal(val((exports["ap"] as Exported)()), undefined);
+  assert.equal(val((exports["an"] as Exported)()), undefined);
   assert.equal(val((exports["ok"] as Exported)()), 5n);
 });
 

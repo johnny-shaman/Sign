@@ -215,21 +215,13 @@ const RANGE_OPS = ["~", "~+", "~-", "~*", "~/", "~^"];
  *  `a ~+ d` open progression, a following `~ end` caps, a
  *  stepped op on a range re-steps it keeping its end. The
  *  birth follows the start; the right side is read by code.
- *  A !_ end does not kill the descriptor; a !_ step does. */
+ *  A written !_ end/step seat leaves the range unestablished
+ *  (range-end-void, #313 Q1): the whole is !_. An open
+ *  progression is written without an end seat, a different
+ *  writing. */
 function rangeMake(opCode: number, l: Value, r: Value): Value {
   const op = RANGE_OPS[opCode] as string;
-  if (l === "void") return "void";
-  if (r === "void") {
-    if (op !== "~") return "void";
-    if (isRange(l)) return l;
-    if (isChar(l)) {
-      return { kind: "range", start: l.code, op: "~+", param: 1, elem: "char" };
-    }
-    if (typeof l === "number") {
-      return { kind: "range", start: l, op: "~+", param: 1, elem: "int" };
-    }
-    return "void";
-  }
+  if (l === "void" || r === "void") return "void";
   const rc = typeof r === "number" ? r : isChar(r) ? r.code : undefined;
   if (rc === undefined) return "void";
   if (op === "~") {
@@ -400,7 +392,7 @@ function tailValue(v: Value): Value {
       : { kind: "str", text: chars.slice(1).join("") };
   }
   if (isStruct(v)) {
-    return v.fields.length === 0 ? "void"
+    return v.fields.length <= 1 ? "void"
       : { kind: "struct", fields: v.fields.slice(1) };
   }
   if (isRange(v)) {
@@ -611,10 +603,13 @@ function deepEqual(a: Value, b: Value): boolean {
       a.every((item, i) => deepEqual(item, b[i] as Value));
   }
   if (isStruct(a) && isStruct(b)) {
+    // An absent seat is data (struct-field-void-seat):
+    // void against void in the same seat holds.
     return a.fields.length === b.fields.length &&
       a.fields.every((f, i) => {
         const g = b.fields[i] as [number, Value];
-        return f[0] === g[0] && deepEqual(f[1], g[1]);
+        return f[0] === g[0] &&
+          (f[1] === "void" && g[1] === "void" || deepEqual(f[1], g[1]));
       });
   }
   if (isRange(a) && isRange(b)) {
@@ -898,15 +893,17 @@ export function runForth(prog: ForthProgram, io: Io): Value {
               text: items.map((c) => String.fromCodePoint((c as CharValue).code)).join("") }
           : "void");
       } else if (op === "STRUCT") {
-        // Pop n (field-id, value) pairs. A !_ field drops out;
-        // a structure whose fields are all !_ is !_ itself.
+        // Pop n (field-id, value) pairs. A !_ field keeps
+        // its seat (struct-field-void-seat, #313 Q1): later
+        // fields do not shift up, and an all-!_ structure
+        // stands as its seats.
         const n = arg as number;
         const cells = stack.splice(stack.length - 2 * n, 2 * n);
         const fields: [number, Value][] = [];
         for (let i = 0; i < n; i++) {
           const id = cells[2 * i] as Value;
           const value = cells[2 * i + 1] as Value;
-          if (typeof id === "number" && value !== "void") fields.push([id, value]);
+          if (typeof id === "number") fields.push([id, value]);
         }
         stack.push(fields.length === 0 ? "void" : { kind: "struct", fields });
       } else if (op === "DUP") stack.push(stack[stack.length - 1] ?? "void");

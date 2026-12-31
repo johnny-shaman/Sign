@@ -504,33 +504,33 @@ test("riscv: structures hold the fields that stand; defaults fill in order", { s
   assert.deepEqual(lines.slice(4), ["7", "!_", "11", "15", "21"]);
 });
 
-test("riscv: a !_ field is not in the structure — positions shift, an all-!_ structure is !_ (ruling, 2026-12-06)", { skip: qemuSkip }, () => {
+test("riscv: a !_ field keeps its seat — positions do not shift, an all-!_ structure stands", { skip: qemuSkip }, () => {
   // The same alignment as the WASM stage's: a field
-  // whose value is certainly !_ leaves the shape, a
-  // field that may be !_ is skipped by name (a compiled
-  // shape is static), and a structure whose fields all
-  // drop answers !_ itself.
+  // is a seat (struct-field-void-seat), a field that
+  // may be !_ is skipped by name for now, and an
+  // all-!_ structure stands as its seats.
   const src = [
     "s :",
-    "\ta : 1 / 0", // certainly !_ : not in the structure
+    "\ta : 1 / 0", // certainly !_ : absent seat
     "\tb : 7",
-    "p0 : s ' 0", // positions count the kept fields: b stands at 0
-    "p1 : s ' 1", // past the kept fields: !_
-    "na : s ' a", // the dropped field reads as a missing field
+    "p0 : s ' 0", // position 0 is the absent seat
+    "p1 : s ' 1", // b stands at 1
+    "na : s ' a", // the absent seat reads !_ by name
     "af :",
     "\ta : 1 / 0",
-    "\tb : 1 / 0", // every field drops: the structure is !_
+    "\tb : 1 / 0", // every field absent: the seats stand
   ].join("\n");
   const lines = runQemu(src);
   assert.match(lines[0] as string, /^[0-9]+$/); // s, a record
-  assert.deepEqual(lines.slice(1), ["7", "!_", "!_", "!_"]);
+  assert.deepEqual(lines.slice(1, 4), ["!_", "7", "!_"]);
+  assert.match(lines[4] as string, /^[0-9]+$/); // af, a record of absent seats
   const open = compileProgramRiscv("mf :\n\ta : 2 < 1\n\tb : 9\nmv : mf ' b");
   assert.deepEqual(open.skipped.map((s) => [s.name, s.reason]), [
     ["mf", "a structure field that may be !_ (a later piece)"],
     ["mv", "a name outside the compiled slice"],
   ]);
   // Range values are outside this slice as they stand;
-  // the void-end forms skip with the family's reasons.
+  // the void-end form (range-end-void in the value stage) skips with the family's reason.
   const range = compileProgramRiscv("r : (1 ~+ 2 ~ (1 / 0))\nw : 3");
   assert.deepEqual(range.skipped.map((s) => [s.name, s.reason]), [
     ["r", "the operator ~+ is outside the slice"],

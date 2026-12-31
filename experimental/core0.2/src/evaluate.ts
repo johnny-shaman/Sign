@@ -1603,13 +1603,20 @@ class Evaluator {
    * the fields shadow outer names and function fields capture the
    * finished map. A cycle among fields is !_ with a name-cycle
    * notice. Field values are not evaluation sites, so a field can
-   * hold a function as it is. A field whose value is !_ is not in
-   * the structure (ruling, 2026-12-06): a structure drops its
-   * absent members exactly as a sequence drops its void items
-   * (R84), so the get of a dropped field answers as a missing
-   * field's does and `==` is not poisoned by an absent field.
-   * A structure whose fields are all !_ is !_ itself, as an
-   * all-void sequence is.
+   * hold a function as it is. A field is a seat
+   * (struct-field-void-seat, #313 Q1 ケ, 2026-12-31): a field
+   * whose value is !_ keeps its written seat, so the fields
+   * behind it do not shift up — `s{a:1/0,b:2} ' 0` is !_ and
+   * `s ' 1` is 2. The seat is part of the data: printing shows
+   * `[a : !_ b : 2]`, the boundary length counts seats, a slice
+   * keeps the seats it walks, and `==` compares seat by seat
+   * (an absent seat against an absent seat holds; against a
+   * structure without that seat it does not). A structure
+   * whose fields are all !_ still stands as its seats; only a
+   * rest/slice with no seats at all is !_. This supersedes
+   * the 2026-12-06 drop reading for fields (a sequence still
+   * drops its void items, R84 — an element is a value, a
+   * field is a seat).
    */
   private *evalStruct(
     tree: Extract<Tree, { type: "struct" }>,
@@ -1663,7 +1670,10 @@ class Evaluator {
     }
     // The struct join (ruling, 2026-12-30): the written
     // rows win — a written field whose value is !_ wins as
-    // absence, deleting the key — and the spread base
+    // absence: its seat stands written-first and the base
+    // does not fill that key (struct-field-void-seat; the
+    // key reads !_ exactly as the old deleting reading,
+    // only the seat now remains) — and the spread base
     // fills only the keys not written, in the base's own
     // order, after the written fields. A base that is not
     // a structure (or is !_) fills nothing; the written
@@ -1678,13 +1688,13 @@ class Evaluator {
     // is the address seat (`$... # ...`), a different seat.
     const writtenNames = new Set(fields.map((f) => f.name));
     const filled = baseFields.filter(([k]) => !writtenNames.has(k));
+    // Every written seat stands, !_ values included
+    // (struct-field-void-seat); filled seats keep theirs.
     const live = [
-      ...fields
-        .map((f) => [f.name, vars.get(f.name) ?? VOID] as const)
-        .filter(([, v]) => v.type !== "void"),
+      ...fields.map((f) => [f.name, vars.get(f.name) ?? VOID] as const),
       ...filled,
     ];
-    if (live.length === 0) return VOID; // every field absent: the structure is !_ (R84)
+    if (live.length === 0) return VOID; // no seats at all
     const joined: Value = { type: "struct", fields: live };
     if (tree.mutate === true && tree.spread !== undefined) {
       if (tree.spread.type === "name") {
@@ -2187,27 +2197,22 @@ class Evaluator {
    * stands as the end (a bound) or as a step (a count of code
    * steps), so `(\a ~ 101)` is a char range ending at code 101
    * and `(97 ~ \e)` an Int range bounded by \e's code.
-   * A !_ start or a !_ step leaves nothing to walk from or
-   * by, and the descriptor is !_. A !_ end does not kill the
-   * descriptor (ruling, 2026-12-06): the extent is settled by
-   * the values at consumption — the walk runs from the start
-   * by the step and stops at the first value the step cannot
-   * reach (an Int overflow, a code no char can stand for),
-   * the last present value being the final element. A !_
-   * cap on a range already standing contributes nothing, and
-   * an interval capped by !_ is the open progression by 1 —
-   * the descriptor an open range already is, consumed
-   * exactly as one.
+   * Every written seat must stand (range-end-void, #313 Q1
+   * ク, 2026-12-31): a !_ start, a !_ step, and a !_ end
+   * each leave the range expression unestablished, and the
+   * whole is !_ — `(5 ~ (1/0)) ' 0` is !_, never 5. The cap
+   * seat is written the same way whether it caps an
+   * interval, a stepped progression, or a range already
+   * standing, and the point-free spelling settles the same.
+   * An open progression written without an end seat
+   * (`5 ~+ 1`) is a different writing and stands as before:
+   * no seat is not a seat answered !_. This supersedes the
+   * 2026-12-06 reading where a !_ end left the descriptor
+   * open.
    */
   private rangeInfix(op: string, l: Value, r: Value, line: number): Value {
     if (l.type === "void") return VOID; // a !_ start: no descriptor stands
-    if (r.type === "void") {
-      if (op !== "~") return VOID; // a !_ step: nothing to walk by
-      if (l.type === "range") return l; // a !_ cap contributes nothing
-      if (l.type === "char") return mkRange(BigInt(l.code), "~+", 1n, undefined, "char");
-      if (l.type === "int" || l.type === "uint") return mkRange(l.value, "~+", 1n, undefined, "int");
-      return VOID;
-    }
+    if (r.type === "void") return VOID; // a !_ end/step seat: the range does not stand
     const codeOf = (v: Value): bigint | undefined =>
       v.type === "int" || v.type === "uint" ? v.value : v.type === "char" ? BigInt(v.code) : undefined;
     const rc = codeOf(r);
@@ -3034,11 +3039,16 @@ class Evaluator {
     if (a.type === "struct" && b.type === "struct") {
       // == is the entity's data being the same, nothing else: the
       // fields in written order, names and values recursively.
+      // An absent seat is data here (struct-field-void-seat):
+      // !_ against !_ in the same seat holds, even though a
+      // bare !_ == !_ at the top is !_ by the void law.
       return (
         a.fields.length === b.fields.length &&
-        a.fields.every(
-          (f, i) => f[0] === (b.fields[i] as readonly [string, Value])[0] && this.deepEqual(f[1], (b.fields[i] as readonly [string, Value])[1]),
-        )
+        a.fields.every((f, i) => {
+          const g = b.fields[i] as readonly [string, Value];
+          return f[0] === g[0] &&
+            (f[1].type === "void" && g[1].type === "void" || this.deepEqual(f[1], g[1]));
+        })
       );
     }
     if (a.type === "range" && b.type === "range") {

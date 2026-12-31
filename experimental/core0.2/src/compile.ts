@@ -196,14 +196,15 @@
  *
  * 9. Structures and defaults. A structure is a
  *    record of (value, flag) field pairs in written
- *    order, holding the fields that stand: a field
- *    whose value is `!_` is not in the structure
- *    (the value stage drops it, as it drops a
- *    sequence element — ruling, 2026-12-06), so a
- *    certainly-`!_` field leaves the shape at check
- *    time and a field that may be `!_` is outside
- *    the slice, its shape being settled at runtime.
- *    The kept shape is static (the fields and their
+ *    order, one pair per written seat: a field whose
+ *    value is `!_` keeps its seat as an absent pair
+ *    (struct-field-void-seat, #313 Q1, 2026-12-31),
+ *    so a certainly-`!_` field stays in the shape
+ *    and a field that may be `!_` is outside the
+ *    slice for now, by name. Ranges are outside
+ *    this slice; a written `!_` end seat voids the
+ *    range in the value stage (range-end-void).
+ *    The shape is static (the fields and their
  *    kinds travel in the checker),
  *    so a get by name or position reads the pair
  *    straight from the record, a one-position slice
@@ -781,10 +782,11 @@ function mayBeVoid(tree: Tree, env: CheckEnv): boolean {
         : true;
     }
     case "struct":
-      // A structure is !_ only when every field drops:
-      // a field whose value is !_ is not in the structure
-      // (ruling, 2026-12-06), as with a sequence's items.
-      return tree.fields.every((f) => mayBeVoid(f.value, env));
+      // A field is a seat (struct-field-void-seat,
+      // #313 Q1): a !_ field keeps its seat, so a
+      // structure with written fields stands; only
+      // no seats at all is !_.
+      return tree.fields.length === 0;
     case "construct":
     case "product":
       // A sequence is !_ only when every element drops.
@@ -913,10 +915,9 @@ function certainlyVoid(tree: Tree, env: CheckEnv): boolean {
     case "bracket":
       return certainlyVoid(tree.inner, env);
     case "struct":
-      // A structure whose fields are all certainly !_ is
-      // certainly !_ itself: every field drops (ruling,
-      // 2026-12-06), as an all-void sequence is !_.
-      return tree.fields.every((f) => certainlyVoid(f.value, env));
+      // An all-!_ structure stands as its seats
+      // (struct-field-void-seat); no seats is !_.
+      return tree.fields.length === 0;
     case "infix":
       return (
         (tree.op === "/" || tree.op === "%") &&
@@ -953,10 +954,9 @@ function certainlyPresent(tree: Tree, env: CheckEnv): boolean {
     case "bracket":
       return certainlyPresent(tree.inner, env);
     case "struct":
-      // A structure stands when one field stands: the
-      // fields that drop are the !_ ones (ruling,
-      // 2026-12-06), as with a vessel's elements.
-      return tree.fields.some((f) => certainlyPresent(f.value, env));
+      // A structure with written seats stands
+      // (struct-field-void-seat), absent seats included.
+      return tree.fields.length > 0;
     case "construct":
     case "product":
       return tree.items.some((item) => certainlyPresent(item, env));
@@ -972,9 +972,9 @@ function certainlyPresent(tree: Tree, env: CheckEnv): boolean {
 }
 
 /** How a structure field's presence settles, for the
- *  shape the checker carries (ruling, 2026-12-06):
- *  "drops" when the value is certainly `!_` (the field
- *  is not in the structure), "stands" when it is
+ *  shape the checker carries (#313 Q1, 2026-12-31):
+ *  "absent" when the value is certainly `!_` (the seat
+ *  stands absent, struct-field-void-seat), "stands" when it is
  *  certainly present, "open" when the value settles
  *  it at runtime — an open field is outside the
  *  slice, a compiled shape being static. The forms
@@ -985,10 +985,10 @@ function certainlyPresent(tree: Tree, env: CheckEnv): boolean {
  *  function value — the function a name denotes, a
  *  point-free form — stands as it stands, a field
  *  not being an evaluation site. */
-function fieldPresence(tree: Tree, env: CheckEnv): "drops" | "stands" | "open" {
-  if (certainlyVoid(tree, env)) return "drops";
+function fieldPresence(tree: Tree, env: CheckEnv): "absent" | "stands" | "open" {
+  if (certainlyVoid(tree, env)) return "absent";
   if (tree.type === "bracket") return fieldPresence(tree.inner, env);
-  if (tree.type === "literal") return tree.text === "``" ? "drops" : "stands";
+  if (tree.type === "literal") return tree.text === "``" ? "absent" : "stands";
   if (tree.type === "marked") {
     const key = tree.marks.join(" ");
     if (key === "$" || key === "$ $" || key === "@ $") {
@@ -4246,15 +4246,14 @@ function checkExprWalk(tree: Tree, env: CheckEnv): Check {
       if (tree.spread !== undefined) return { reason: "struct-join-both-spread struct join (a later piece)" };
       // A structure: its fields, in written order, each
       // with the kind its value compiles to. A field
-      // whose value is certainly !_ is not in the
-      // structure (the value stage drops it — ruling,
-      // 2026-12-06), so it leaves the shape here too;
-      // a field that may be !_ settles the shape at
-      // runtime, and a compiled shape is static, so the
-      // construction is outside the slice, by name. A
-      // structure whose fields all drop answers !_ —
-      // it checks as the scalar a certainly-!_ value
-      // checks as, and its emission is the !_ pair.
+      // is a seat (struct-field-void-seat, #313 Q1):
+      // a certainly-!_ field keeps its seat in the
+      // shape as an absent pair, and an all-!_
+      // structure stands as its seats. A field that
+      // may be !_ settles presence at runtime; the
+      // record pair could carry it, but admitting it
+      // is a later piece, so it stays outside the
+      // slice by name for now.
       // Sibling field references and duplicate field
       // names wait, by name: the value stage evaluates
       // fields in dependency order in a scope where the
@@ -4279,7 +4278,6 @@ function checkExprWalk(tree: Tree, env: CheckEnv): Check {
       const fields: { name: string; kind: CheckOk }[] = [];
       for (const f of tree.fields) {
         const presence = fieldPresence(f.value, env);
-        if (presence === "drops") continue;
         const c = checkExpr(f.value, env);
         if ("reason" in c) return c;
         if (presence === "open") return { reason: "a structure field that may be !_ (a later piece)" };
@@ -5818,7 +5816,7 @@ function heapPresentGuaranteed(e: FnEmit, tree: Tree): boolean {
     case "bracket":
       return heapPresentGuaranteed(e, tree.inner);
     case "struct":
-      return tree.fields.some((f) => heapPresentGuaranteed(e, f.value));
+      return tree.fields.length > 0;
     case "construct":
     case "product":
       return tree.items.some((item) => heapPresentGuaranteed(e, item));
@@ -6557,12 +6555,10 @@ function emitTree(e: FnEmit, tree: Tree, tail = false, site = false, verbatim = 
       return;
     }
     case "struct": {
-      // The record holds the fields the checker kept:
-      // a certainly-!_ field is not in the structure
-      // (ruling, 2026-12-06), and a structure whose
-      // fields all drop answers !_ itself.
-      const env = checkEnvOf(e);
-      const kept = tree.fields.filter((f) => fieldPresence(f.value, env) !== "drops");
+      // The record holds every written seat
+      // (struct-field-void-seat): a certainly-!_
+      // field is an absent pair in its seat.
+      const kept = tree.fields;
       if (kept.length === 0) {
         e.out.push(0x42, 0x00, 0x41, 0x00); // (0, absent): !_
         return;

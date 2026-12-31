@@ -1547,7 +1547,11 @@ function bitType(op: string, l: Type, r: Type): Type {
  *  birth follows its start — the left side, which for a
  *  re-stepped or capped range is the range it already is.
  *  A start that does not derive Char leaves the birth Int,
- *  as it was before char ranges were read. */
+ *  as it was before char ranges were read. Presence is
+ *  not typed here: a written !_ end seat voids the whole
+ *  range at evaluation (range-end-void, #313 Q1), and a
+ *  structure type already carries every written field
+ *  seat in order (struct-field-void-seat). */
 function rangeType(left: Tree, env: Env, pt: Pointed): Type {
   const lt = typeOf(left, env, pt);
   if (lt.kind === "char") return RANGE_CHAR;

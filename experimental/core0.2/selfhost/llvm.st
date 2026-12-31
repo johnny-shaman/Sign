@@ -17,8 +17,11 @@ llCat3 [0u41] [0u42] [0u43] == [0u41 0u42 0u43]
 `種類 (kind) の小さい判定: guard 両枝`
 llSynMax 3 7 == 7
 llSynMax 7 3 == 7
-llRangeFlags 61 == 2
-llRangeFlags 60 == 0
+`旗: Char=2、書かれた終端席 (op 126) =4 (range-end-void)`
+llRangeFlags [19 1] 61 == 2
+llRangeFlags [19 1] 60 == 0
+llRangeFlags [19 126] 61 == 6
+llRangeFlags [19 126] 60 == 4
 llElemKind [13 1] == 1
 llElemKind [12 1] == 0
 llSeatKind [14 1] == 1

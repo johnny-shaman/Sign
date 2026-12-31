@@ -47,7 +47,7 @@ import {
  *  scalar fields (indented rows under a definition or
  *  in a bracket, or one bracketed field) is a record
  *  [-2, count, (name id, value, presence) ...] at its
- *  own kind; a void field drops, name get, positional
+ *  own kind; a void field keeps its seat, name get, positional
  *  get, and open slice (names kept) read it through
  *  helpers. Sibling field references, nested
  *  structure fields, and bracket seats receiving a

@@ -150,6 +150,7 @@ Sign supports the following literal forms:
 * Hierarchically scoped via tab indentation.
 * Keys are identifiers, characters, or strings.
 * Values can be any valid literal or expression.
+* A field is a seat: a field whose value is `!_` keeps its written position and later fields do not shift up (`s` with `a : 1 / 0`, `b : 2` prints `[a : !_ b : 2]`; `s ' 0` is `!_`, `s ' 1` and `s ' b` are 2). The absent seat counts in the length, rides slices, and is data for `==`; an all-`!_` structure stands as its seats. A vessel element is a value, not a seat, and still drops.
 
 ## Identifiers
 
@@ -395,6 +396,8 @@ Infix `~` constructs range lists:
 [1 ~* 2 ~ 16]
 ```
 
+Every written seat of a range must stand: a written end (or cap, or step) that is `!_` leaves the range expression unestablished and the whole is `!_` (`(5 ~ (1 / 0)) ' 0` is `!_`, never 5). An open progression written without an end seat (`5 ~+ 1`) is a different writing and stands as before — no seat is not a seat answered `!_`.
+
 ## Logical Operators (`|`, `&`, `;`, `!`)
 
 - `|` (OR): Infix, short-circuits. Returns left operand if truthy, otherwise right operand.
@@ -568,7 +571,7 @@ Struct keys follow the same rule: `s ' k~` looks up by the contents of `k` (see 
 
 The old both-postfix-`~` form (`[a~ b~]` merging two spreads) is abolished (2026-12-30 ruling); it reads as a row of the two spread values and is named `struct-join-both-spread` where it is seen (the LSP warns on it). The join is written in two forms:
 
-- **Without rewriting the base**: `[foo:v this~]`, or with several written rows the trailing spread row of a multi-line bracket. The written rows win, the spread base fills only the keys not written (in the base's order, after the written fields), and the base itself is unchanged. A written field whose value is `!_` wins as absence and deletes the key; a base that is not a structure fills nothing.
+- **Without rewriting the base**: `[foo:v this~]`, or with several written rows the trailing spread row of a multi-line bracket. The written rows win, the spread base fills only the keys not written (in the base's order, after the written fields), and the base itself is unchanged. A written field whose value is `!_` wins as absence: its seat stands and the base does not fill that key (the key reads `!_`); a base that is not a structure fills nothing.
 
   ```sign
   regreet : [~this] ? [

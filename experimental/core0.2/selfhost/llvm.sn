@@ -754,10 +754,10 @@ llTxtRtRange0 : [100 101 102 105 110 101 32 112 116 114 32 64 115 105 103 110 46
 llTxtRtRange1 : [101 110 116 114 121 58 10]
 
 `  %both = and i1 %sp, %pp`
-llTxtRtRange2 : [32 32 37 98 111 116 104 32 61 32 97 110 100 32 105 49 32 37 115 112 44 32 37 112 112 10]
+llTxtRtRange2 : [32 32 37 98 111 116 104 32 61 32 97 110 100 32 105 49 32 37 115 112 44 32 37 112 112 10 32 32 37 119 114 105 116 116 101 110 32 61 32 97 110 100 32 105 54 52 32 37 102 108 97 103 115 44 32 52 10 32 32 37 105 115 119 114 105 116 116 101 110 32 61 32 105 99 109 112 32 110 101 32 105 54 52 32 37 119 114 105 116 116 101 110 44 32 48 10 32 32 37 110 111 101 112 32 61 32 120 111 114 32 105 49 32 37 101 112 44 32 116 114 117 101 10 32 32 37 101 110 100 98 97 100 32 61 32 97 110 100 32 105 49 32 37 105 115 119 114 105 116 116 101 110 44 32 37 110 111 101 112 10 32 32 37 101 110 100 111 107 32 61 32 120 111 114 32 105 49 32 37 101 110 100 98 97 100 44 32 116 114 117 101 10 32 32 37 111 107 32 61 32 97 110 100 32 105 49 32 37 98 111 116 104 44 32 37 101 110 100 111 107 10]
 
 `  br i1 %both, label %go, label %void`
-llTxtRtRange3 : [32 32 98 114 32 105 49 32 37 98 111 116 104 44 32 108 97 98 101 108 32 37 103 111 44 32 108 97 98 101 108 32 37 118 111 105 100 10]
+llTxtRtRange3 : [32 32 98 114 32 105 49 32 37 111 107 44 32 108 97 98 101 108 32 37 103 111 44 32 108 97 98 101 108 32 37 118 111 105 100 10]
 
 `void:`
 llTxtRtRange4 : [118 111 105 100 58 10]
@@ -1618,10 +1618,10 @@ llTxtRtRcap0 : [100 101 102 105 110 101 32 112 116 114 32 64 115 105 103 110 46 
 llTxtRtRcap1 : [101 110 116 114 121 58 10]
 
 `  %isnull = icmp eq ptr %p, null`
-llTxtRtRcap2 : [32 32 37 105 115 110 117 108 108 32 61 32 105 99 109 112 32 101 113 32 112 116 114 32 37 112 44 32 110 117 108 108 10]
+llTxtRtRcap2 : [32 32 37 105 115 110 117 108 108 32 61 32 105 99 109 112 32 101 113 32 112 116 114 32 37 112 44 32 110 117 108 108 10 32 32 37 110 111 101 112 32 61 32 120 111 114 32 105 49 32 37 101 112 44 32 116 114 117 101 10 32 32 37 98 97 100 32 61 32 111 114 32 105 49 32 37 105 115 110 117 108 108 44 32 37 110 111 101 112 10]
 
 `  br i1 %isnull, label %void, label %check`
-llTxtRtRcap3 : [32 32 98 114 32 105 49 32 37 105 115 110 117 108 108 44 32 108 97 98 101 108 32 37 118 111 105 100 44 32 108 97 98 101 108 32 37 99 104 101 99 107 10]
+llTxtRtRcap3 : [32 32 98 114 32 105 49 32 37 98 97 100 44 32 108 97 98 101 108 32 37 118 111 105 100 44 32 108 97 98 101 108 32 37 99 104 101 99 107 10]
 
 `void:`
 llTxtRtRcap4 : [118 111 105 100 58 10]
@@ -1697,7 +1697,7 @@ llTxtRtRcap :  llTxtRtRcap0 llTxtRtRcap1 llTxtRtRcap2 llTxtRtRcap3 llTxtRtRcap4 
 
 llTxtRtStruct0 : [100 101 102 105 110 101 32 112 116 114 32 64 115 105 103 110 46 114 116 46 115 97 112 112 101 110 100 40 112 116 114 32 37 112 44 32 105 54 52 32 37 110 97 109 101 44 32 105 54 52 32 37 118 44 32 105 49 32 37 112 114 101 115 41 32 123 10]
 llTxtRtStruct1 : [101 110 116 114 121 58 10]
-llTxtRtStruct2 : [32 32 98 114 32 105 49 32 37 112 114 101 115 44 32 108 97 98 101 108 32 37 103 111 44 32 108 97 98 101 108 32 37 100 111 110 101 10]
+llTxtRtStruct2 : [32 32 98 114 32 108 97 98 101 108 32 37 103 111 10]
 llTxtRtStruct3 : [100 111 110 101 58 10]
 llTxtRtStruct4 : [32 32 114 101 116 32 112 116 114 32 37 112 10]
 llTxtRtStruct5 : [103 111 58 10]
@@ -1713,7 +1713,7 @@ llTxtRtStruct14 : [32 32 115 116 111 114 101 32 105 54 52 32 37 110 97 109 101 4
 llTxtRtStruct15 : [32 32 37 102 118 32 61 32 103 101 116 101 108 101 109 101 110 116 112 116 114 32 105 54 52 44 32 112 116 114 32 37 102 112 44 32 105 54 52 32 51 10]
 llTxtRtStruct16 : [32 32 115 116 111 114 101 32 105 54 52 32 37 118 44 32 112 116 114 32 37 102 118 10]
 llTxtRtStruct17 : [32 32 37 102 113 32 61 32 103 101 116 101 108 101 109 101 110 116 112 116 114 32 105 54 52 44 32 112 116 114 32 37 102 112 44 32 105 54 52 32 52 10]
-llTxtRtStruct18 : [32 32 115 116 111 114 101 32 105 54 52 32 49 44 32 112 116 114 32 37 102 113 10]
+llTxtRtStruct18 : [32 32 37 112 114 101 115 54 52 32 61 32 122 101 120 116 32 105 49 32 37 112 114 101 115 32 116 111 32 105 54 52 10 32 32 115 116 111 114 101 32 105 54 52 32 37 112 114 101 115 54 52 44 32 112 116 114 32 37 102 113 10]
 llTxtRtStruct19 : [32 32 114 101 116 32 112 116 114 32 37 102 112 10]
 llTxtRtStruct20 : [103 114 111 119 58 10]
 llTxtRtStruct21 : [32 32 37 99 110 116 112 32 61 32 103 101 116 101 108 101 109 101 110 116 112 116 114 32 105 54 52 44 32 112 116 114 32 37 112 44 32 105 54 52 32 49 10]
@@ -1760,7 +1760,7 @@ llTxtRtStruct61 : [32 32 37 116 118 32 61 32 103 101 116 101 108 101 109 101 110
 llTxtRtStruct62 : [32 32 115 116 111 114 101 32 105 54 52 32 37 118 44 32 112 116 114 32 37 116 118 10]
 llTxtRtStruct63 : [32 32 37 116 113 111 102 102 32 61 32 97 100 100 32 105 54 52 32 37 116 111 102 102 44 32 50 10]
 llTxtRtStruct64 : [32 32 37 116 113 32 61 32 103 101 116 101 108 101 109 101 110 116 112 116 114 32 105 54 52 44 32 112 116 114 32 37 110 112 44 32 105 54 52 32 37 116 113 111 102 102 10]
-llTxtRtStruct65 : [32 32 115 116 111 114 101 32 105 54 52 32 49 44 32 112 116 114 32 37 116 113 10]
+llTxtRtStruct65 : [32 32 37 112 114 101 115 54 52 32 61 32 122 101 120 116 32 105 49 32 37 112 114 101 115 32 116 111 32 105 54 52 10 32 32 115 116 111 114 101 32 105 54 52 32 37 112 114 101 115 54 52 44 32 112 116 114 32 37 116 113 10]
 llTxtRtStruct66 : [32 32 114 101 116 32 112 116 114 32 37 110 112 10]
 llTxtRtStruct67 : [125 10]
 llTxtRtStruct68 : [100 101 102 105 110 101 32 123 32 105 54 52 44 32 105 49 32 125 32 64 115 105 103 110 46 114 116 46 115 112 111 115 40 112 116 114 32 37 112 44 32 105 54 52 32 37 105 100 120 41 32 123 10]
@@ -2862,7 +2862,7 @@ llExprWrap : [~tree] [~ctx] n cur lab ?
 llWrapStep : [[~t] [~v] [~p] n cur lab ak] ?
 	llConstructEnd (llCat t (llInst n (llCat10 llTxtCallAppend llTxtNull llTxtComma llTxtI64 v llTxtComma llTxtI1 p llTxtClose llTxtNl))) (llTempRef n) (n + 1) cur lab (ak + 1)
 
-`範囲の生成: 有限・開いた・再刻み・上限付け。記述子の旗 (開いた=1、Charの生まれ=2) は @sign.rt.range の最後の引数で、終端の presence が無ければ開いた進行になる`
+`範囲の生成: 有限・開いた・再刻み・上限付け。記述子の旗 (開いた=1、Charの生まれ=2、書かれた終端席=4) は @sign.rt.range の最後の引数で、書かれた終端が !_ なら範囲は成り立たず !_ (range-end-void)。終端席の無い開いた進行だけが開く`
 llExprRange : [~tree] [~ctx] n cur lab ?
 	tree ' 1 = 126 : llExprRangeCapCheck tree ctx n cur lab
 	llIsStepOp tree ' 1 = 1 : llExprRangeStepCheck tree ctx n cur lab
@@ -2936,12 +2936,15 @@ llRangeSteppedEnd : [~tree] [~ctx] kind [~st] [~sv] [~sp] [[~pt] [~pv] [~pp] pn 
 llRangeCallText : [~sv] [~sp] op [~pv] [~pp] [~ev] [~ep] flags ?
 	llTxtCallRange sv llTxtComma llTxtI1 sp llTxtComma llTxtI64 (llDec op) llTxtComma llTxtI64  (llCat9 pv llTxtComma llTxtI1 pp llTxtComma llTxtI64 ev llTxtComma llTxtI1) (llCat6 ep llTxtComma llTxtI64 (llDec flags) llTxtClose llTxtNl)
 
-llRangeFlags : kind ?
+`旗: 開いた=1 は helper が終端 presence から付け、Char=2、書かれた終端席=4 (range-end-void: 書かれた終端が !_ なら範囲は成り立たず、終端席の無い開いた進行とは区別する)`
+llRangeFlags : [~tree] kind ?
+	tree ' 1 = 126 & kind = 61 : 6
+	tree ' 1 = 126 : 4
 	kind = 61 : 2
 	0
 
 llRangeFinish : [~tree] kind [~st] [~sv] [~sp] [~pt] [~pv] [~pp] [[~et] [~ev] [~ep] en ecur elab ~tl] ?
-	llRangePtrFinish kind (llCat4 st pt et (llInst en (llRangeCallText sv sp (llRangeOp tree) pv pp ev ep (llRangeFlags kind)))) en ecur elab
+	llRangePtrFinish kind (llCat4 st pt et (llInst en (llRangeCallText sv sp (llRangeOp tree) pv pp ev ep (llRangeFlags tree kind)))) en ecur elab
 
 `名前: 環境の名前はその被演算子、未定義の名前 (!_ を含む) は void、口数0の定義は取得`
 llExprName : id [~ctx] n cur lab ?
@@ -3268,7 +3271,7 @@ llBareValue : merge [~accT] [~phiV] [~phiP] kind lab [[~vt] [~vv] [~vp] vn vcur 
 	[accT vt  (llBrText merge) (llMergeText merge phiV phiP vv vp vcur vn), llTempRef vn, llTempRef  vn + 1, vn + 2, merge, vlab, llKindJoin kind vk]
 
 `==== 構造体: 構築・名前 get ====
-欄を順に @sign.rt.sappend で足す ! _ の欄は helper が落とす。全部落ちれば null で !_`
+欄を順に @sign.rt.sappend で足す。!_ の欄は席として残る (struct-field-void-seat)。全部 !_ でも席の構造体として立つ`
 llExprStruct : [~fields] [~ctx] n cur lab ?
 	llStructGo fields ctx llEmpty n cur lab llTxtEmpty llTxtNull
 

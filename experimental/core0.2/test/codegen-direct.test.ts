@@ -453,8 +453,8 @@ test("codegen-direct: aarch64 first bundle runs fib, refuses Cell seat by name",
   // Arena bundle shapes, read through HALT's exit code:
   // an empty vessel is present, LIST/STRMAKE/STRUCT
   // consume exactly their operand cells (DROP then
-  // exposes the 7 below), a !_ struct field drops out
-  // and an all-!_ struct is !_ (present 0). Element
+  // exposes the 7 below), a !_ struct field keeps its
+  // seat and an all-!_ struct stands (present 1). Element
   // contents become observable with the seq bundle;
   // the object layout and index arithmetic are the
   // x64 relation row's, generated not re-derived.
@@ -469,7 +469,7 @@ test("codegen-direct: aarch64 first bundle runs fib, refuses Cell seat by name",
     ["struct-mixed", [["LIT", 1], ["VOID"], ["LIT", 2],
       ["LIT", 42], ["STRUCT", 2], ["PRESENT"], ["HALT"]], 1],
     ["struct-void", [["LIT", 1], ["VOID"],
-      ["STRUCT", 1], ["PRESENT"], ["HALT"]], 0],
+      ["STRUCT", 1], ["PRESENT"], ["HALT"]], 1],
   ];
   const arenaBins = arenaShapes.map(([tag, words]) => {
     const p: ForthProgram = { defs: new Map(), words };
@@ -567,8 +567,8 @@ test("codegen-direct: aarch64 first bundle runs fib, refuses Cell seat by name",
       ["PRESENT"], ["HALT"]], 0],
     ["range-step-get", [...rng(1, 2, 1), lit(10), ["RANGE", 0],
       lit(3), ["GET"], ["HALT"]], 7],
-    ["range-open-head", [lit(3), ["VOID"], ["RANGE", 0],
-      ["HEAD"], ["HALT"]], 3],
+    ["range-end-void", [lit(3), ["VOID"], ["RANGE", 0],
+      ["PRESENT"], ["HALT"]], 0],
     ["range-char-head", [["CLIT", 97], ["CLIT", 99],
       ["RANGE", 0], ["HEAD"], ["PRESENT"], ["HALT"]], 1],
     ["range-void-left", [["VOID"], lit(5), ["RANGE", 0],
@@ -3294,7 +3294,7 @@ test("direct: snir-entry-seat-inference fires, values agree on x64", () => {
       3, 5, "42\n42\n"],
     ["cd", "cd: n?\n\tn = 0: 0\n\t(cd (n - 1)) + 1\n" +
       "main: say (cd 5)\n",
-      "", ["cd: [Int] -> [Int] (call 1, apply 1)"], 11, 8,
+      "", ["cd: [Int] -> [Int] (call 1, apply 1)"], 9, 8,
       "5\n5\n"],
   ];
   for (const [tag, sn, st, inferred, typed, cell, want]
@@ -3343,7 +3343,7 @@ test("direct: snir-entry-seat-inference fires, values agree on x64", () => {
   // seat; sum's guard-row ADD still reads MaybeInt.
   assert.deepEqual(wx.maybeIntArith, ["sum"]);
   assert.deepEqual(wx.lengthSeat, ["big"]);
-  assert.equal(wx.typedWords, 26);
+  assert.equal(wx.typedWords, 22);
   assert.equal(wx.cellWords, 77);
   assert.equal(a64Refusals(walk.prog, walk.pins), 0);
   assert.ok(!wx.open.some((o) => o.includes("CALL sum")),
@@ -3804,7 +3804,7 @@ test("direct: snir-rowfinish-length-seat fires, values agree", (t) => {
     "big: [] -> [[Int ~Int]@=3] (call 1, apply 0)",
   ]);
   assert.deepEqual(s1x.lengthSeat, ["big"]);
-  assert.equal(s1x.typedWords, 10);
+  assert.equal(s1x.typedWords, 8);
   assert.equal(s1x.cellWords, 11);
   assert.ok(!s1x.open.some((o) => o.includes("CALL sum")),
     s1x.open.join("; "));
@@ -4316,7 +4316,7 @@ test("direct: name-as-seat-claim declines stay named", () => {
     ["maybe-field",
       "ok: v? [\n\tok: v / 0\n]\nhandle: [ok]? ok + 1\n" +
       "main: handle (ok 41)\n",
-      "name-seat-claim-open-field", ""],
+      "name-seat-claim-open-field", "1\n"], // absent seat stands: ok binds !_ and +1 survives
     ["fn-field",
       "inc: x? x + 1\nok: v? [\n\tok: inc\n]\n" +
       "main: ((ok 41) ' ok) 41\n",

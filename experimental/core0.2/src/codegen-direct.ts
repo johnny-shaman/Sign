@@ -2903,7 +2903,8 @@ function annotate(
       // whose field name provenance was lost declines
       // the whole claim by name, so an absent tag in a
       // claimed seat is proven absent. A Void tag
-      // value drops at runtime and stands absent.
+      // value keeps its seat at runtime
+      // (struct-field-void-seat) and stands absent.
       const claims = new Map<string, SeatX>();
       const seenTags = new Set<string>();
       let claimDecline: string | undefined;
@@ -2943,9 +2944,11 @@ function annotate(
         }
       }
       if (!anyValue) {
-        // Every field !_ (or none): the structure is
-        // !_ itself at runtime.
-        stack.push("Void");
+        // Every field !_ : the structure still stands as
+        // its seats (struct-field-void-seat), a plain
+        // Struct seat with no name claim. No fields at
+        // all is !_.
+        stack.push(n === 0 ? "Void" : "Struct");
       } else if (claims.size > 0 && claimDecline === undefined) {
         for (const [name, seat] of claims) {
           wiring.nameSeatClaim.push(
@@ -3604,7 +3607,9 @@ function annotate(
       const bl = baseSeat(l); const br = baseSeat(r);
       const leftOk = bl === "Int" || bl === "Char" || bl === "Range" || l === "Void";
       const rightOk = br === "Int" || br === "Char" || r === "Void";
-      if (leftOk && rightOk && l !== "Void") {
+      // A written !_ end/step seat voids the whole range
+      // (range-end-void), as a !_ start does.
+      if (leftOk && rightOk && l !== "Void" && r !== "Void") {
         stack.push(isMaybe(l) || isMaybe(r)
           ? "MaybeRange" : "Range");
       }
@@ -8111,29 +8116,15 @@ list_new:
 	popq %r12
 	ret
 # struct_new: %edi = n (field-id, value) pairs on the stack,
-# first pair deepest. A !_ field drops out; all !_ is !_.
+# first pair deepest. A !_ field keeps its seat
+# (struct-field-void-seat); all !_ stands as its seats.
 struct_new:
 	pushq %r12
 	pushq %r13
 	pushq %r14
 	pushq %r15
 	movl %edi, %r12d
-	xorl %r14d, %r14d
-	xorl %ecx, %ecx
-.Lstruct_count:
-	cmpq %r12, %rcx
-	jae .Lstruct_counted
-	movq %r12, %rax
-	subq %rcx, %rax
-	decq %rax
-	shlq $5, %rax
-	cmpq $0, 8(%rbx,%rax)
-	je .Lstruct_count_next
-	incq %r14
-.Lstruct_count_next:
-	incq %rcx
-	jmp .Lstruct_count
-.Lstruct_counted:
+	movq %r12, %r14
 	testq %r14, %r14
 	jz .Lstruct_void
 	leaq 1(%r14), %rdi
@@ -8146,12 +8137,6 @@ struct_new:
 .Lstruct_loop:
 	cmpq %r12, %r15
 	jae .Lstruct_done
-	movq %r12, %rax
-	subq %r15, %rax
-	decq %rax
-	shlq $5, %rax
-	cmpq $0, 8(%rbx,%rax)
-	je .Lstruct_next
 	movl $48, %edi
 	call alloc
 	movq $2, (%rax)
@@ -8564,8 +8549,14 @@ deep_eq:
 	movq %rsi, 8(%rsp)
 	movq 8(%rdi), %rax
 	movq 8(%rsi), %rcx
+	# An absent seat against an absent seat holds
+	# (struct-field-void-seat); one void side does not.
 	testq %rax, %rax
-	jz .Ldeep_no
+	jnz .Ldeep_a_present
+	testq %rcx, %rcx
+	jz .Ldeep_yes
+	jmp .Ldeep_no
+.Ldeep_a_present:
 	testq %rcx, %rcx
 	jz .Ldeep_no
 	# normalize view tags to their base tag
@@ -9424,53 +9415,15 @@ range_new:
 	# %r13/%r14 = left payload/tag, %r15/%rcx = right
 	cmpq $0, %r14
 	je .Lrange_void
+	# A written !_ end/step seat voids the whole range
+	# (range-end-void).
 	cmpq $0, %rcx
-	je .Lrange_rvoid
+	je .Lrange_void
 	cmpq $1, %rcx
 	je .Lrange_code
 	cmpq $5, %rcx
 	je .Lrange_code
 	jmp .Lrange_void
-.Lrange_rvoid:
-	cmpl $0, %r12d
-	jne .Lrange_void
-	cmpq $7, %r14
-	je .Lrange_left
-	cmpq $5, %r14
-	je .Lrange_open_char
-	cmpq $1, %r14
-	je .Lrange_open_int
-	jmp .Lrange_void
-.Lrange_left:
-	movq %r13, (%rbx)
-	movq %r14, 8(%rbx)
-	jmp .Lrange_ret
-.Lrange_open_char:
-	movl $56, %edi
-	call alloc
-	movq $6, (%rax)
-	movq %r13, 8(%rax)
-	movq $1, 16(%rax)
-	movq $1, 24(%rax)
-	movq $0, 32(%rax)
-	movq $0, 40(%rax)
-	movq $1, 48(%rax)
-	movq %rax, (%rbx)
-	movq $7, 8(%rbx)
-	jmp .Lrange_ret
-.Lrange_open_int:
-	movl $56, %edi
-	call alloc
-	movq $6, (%rax)
-	movq %r13, 8(%rax)
-	movq $1, 16(%rax)
-	movq $1, 24(%rax)
-	movq $0, 32(%rax)
-	movq $0, 40(%rax)
-	movq $0, 48(%rax)
-	movq %rax, (%rbx)
-	movq $7, 8(%rbx)
-	jmp .Lrange_ret
 .Lrange_code:
 	cmpq $7, %r14
 	je .Lrange_copy
@@ -12415,7 +12368,7 @@ stdin_bytes:
 // fn_table/list_append/deep_eq/str_cmp machinery,
 // all generated from the same relation rows as x64
 // (same object layout, same index arithmetic; a !_
-// struct field drops out, all !_ is !_), and EMIT
+// struct field keeps its seat), and EMIT
 // through emit_cell (the output half of the io bundle;
 // the value stays, Int/Float/Char/Str write once with
 // a newline, other kinds write nothing), and FORCE
@@ -13021,7 +12974,7 @@ export function emitAarch64(
     // (overflow exits 99), list_new pops n cells into
     // one vessel object [len, cells...], struct_new
     // pops n (id, value) pairs into pair objects,
-    // dropping !_ fields; all !_ is !_. Only the bodies
+    // keeping !_ field seats. Only the bodies
     // a used word needs are emitted.
     lines.push(
       "// alloc: x0 = bytes -> x0 = ptr (bump arena).",
@@ -13082,29 +13035,14 @@ export function emitAarch64(
     );
     if (usedStructNew) lines.push(
       "// struct_new: x0 = n (field-id, value) pairs on",
-      "// the stack, first pair deepest. A !_ field drops",
-      "// out; all !_ is !_ (same reading as x64).",
+      "// the stack, first pair deepest. A !_ field keeps",
+      "// its seat (struct-field-void-seat, as x64).",
       "struct_new:",
       "\tstp x29, x30, [sp, #-16]!",
       "\tstp x21, x22, [sp, #-16]!",
       "\tstp x23, x24, [sp, #-16]!",
       "\tmov x21, x0",
-      "\tmov x23, #0",
-      "\tmov x24, #0",
-      ".Lstruct_count:",
-      "\tcmp x24, x21",
-      "\tb.hs .Lstruct_counted",
-      "\tsub x9, x21, x24",
-      "\tsub x9, x9, #1",
-      "\tlsl x9, x9, #5",
-      "\tadd x9, x19, x9",
-      "\tldr x10, [x9, #8]",
-      "\tcbz x10, .Lstruct_count_next",
-      "\tadd x23, x23, #1",
-      ".Lstruct_count_next:",
-      "\tadd x24, x24, #1",
-      "\tb .Lstruct_count",
-      ".Lstruct_counted:",
+      "\tmov x23, x21",
       "\tcbz x23, .Lstruct_void",
       "\tadd x0, x23, #1",
       "\tlsl x0, x0, #4",
@@ -13116,12 +13054,6 @@ export function emitAarch64(
       ".Lstruct_loop:",
       "\tcmp x24, x21",
       "\tb.hs .Lstruct_done",
-      "\tsub x9, x21, x24",
-      "\tsub x9, x9, #1",
-      "\tlsl x9, x9, #5",
-      "\tadd x9, x19, x9",
-      "\tldr x10, [x9, #8]",
-      "\tcbz x10, .Lstruct_next",
       "\tmov x0, #48",
       "\tbl alloc",
       "\tmov x10, #2",
@@ -13949,44 +13881,14 @@ export function emitAarch64(
       "\tldp x22, x23, [x19, #16]",
       "\tadd x19, x19, #16",
       "\tcbz x23, .Lrange_a_void",
-      "\tcbz x25, .Lrange_a_rvoid",
+      "// A written !_ end/step seat voids the whole",
+      "// range (range-end-void).",
+      "\tcbz x25, .Lrange_a_void",
       "\tcmp x25, #1",
       "\tb.eq .Lrange_a_code",
       "\tcmp x25, #5",
       "\tb.eq .Lrange_a_code",
       "\tb .Lrange_a_void",
-      ".Lrange_a_rvoid:",
-      "\tcbnz x21, .Lrange_a_void",
-      "\tcmp x23, #7",
-      "\tb.eq .Lrange_a_left",
-      "\tcmp x23, #5",
-      "\tb.eq .Lrange_a_open_char",
-      "\tcmp x23, #1",
-      "\tb.eq .Lrange_a_open_int",
-      "\tb .Lrange_a_void",
-      ".Lrange_a_left:",
-      "\tstp x22, x23, [x19]",
-      "\tb .Lrange_a_ret",
-      ".Lrange_a_open_char:",
-      "\tmov x26, #1",
-      "\tb .Lrange_a_open",
-      ".Lrange_a_open_int:",
-      "\tmov x26, #0",
-      ".Lrange_a_open:",
-      "\tmov x0, #56",
-      "\tbl alloc",
-      "\tmov x9, #6",
-      "\tstr x9, [x0]",
-      "\tstr x22, [x0, #8]",
-      "\tmov x9, #1",
-      "\tstr x9, [x0, #16]",
-      "\tstr x9, [x0, #24]",
-      "\tstr xzr, [x0, #32]",
-      "\tstr xzr, [x0, #40]",
-      "\tstr x26, [x0, #48]",
-      "\tmov x9, #7",
-      "\tstp x0, x9, [x19]",
-      "\tb .Lrange_a_ret",
       ".Lrange_a_code:",
       "\tcmp x23, #7",
       "\tb.eq .Lrange_a_copy",
@@ -15220,7 +15122,11 @@ export function emitAarch64(
       "\tmov x22, x1",
       "\tldr x9, [x21, #8]",
       "\tldr x10, [x22, #8]",
-      "\tcbz x9, .Ldeep_a_no",
+      "// Absent seat against absent seat holds.",
+      "\tcbnz x9, .Ldeep_a_a_present",
+      "\tcbz x10, .Ldeep_a_yes",
+      "\tb .Ldeep_a_no",
+      ".Ldeep_a_a_present:",
       "\tcbz x10, .Ldeep_a_no",
       "\tcmp x9, #11",
       "\tb.ne .Ldeep_a_a_ready",
@@ -18433,14 +18339,15 @@ countbody:
   %ni = add i64 %i, 1
   br label %count
 counted:
-  %livef = load i64, ptr %livep
-  %any = icmp ne i64 %livef, 0
+  ; A !_ field keeps its seat (struct-field-void-seat):
+  ; the object holds all n seats, all-!_ included.
+  %any = icmp ne i64 %n, 0
   br i1 %any, label %build, label %void
 build:
-  %lp1 = add i64 %livef, 1
+  %lp1 = add i64 %n, 1
   %bytes = mul i64 %lp1, 16
   %obj = call ptr @alloc(i64 %bytes)
-  store i64 %livef, ptr %obj
+  store i64 %n, ptr %obj
   %jp = alloca i64
   store i64 0, ptr %jp
   br label %loop
@@ -18453,10 +18360,6 @@ body:
   %e0 = sub i64 %rev2, %k
   %vdepth = mul i64 %e0, 2
   %val = call %Cell @stack_at(i64 %vdepth)
-  %valt = extractvalue %Cell %val, 1
-  %vpresent = icmp ne i64 %valt, 0
-  br i1 %vpresent, label %pair, label %next
-pair:
   %idepth = add i64 %vdepth, 1
   %idc = call %Cell @stack_at(i64 %idepth)
   %pairObj = call ptr @alloc(i64 48)
@@ -19090,6 +18993,11 @@ entry:
   %bt = extractvalue %Cell %bc, 1
   %avoid = icmp eq i64 %at, 0
   %bvoid = icmp eq i64 %bt, 0
+  ; Absent seat against absent seat holds
+  ; (struct-field-void-seat).
+  %bothvoid = and i1 %avoid, %bvoid
+  br i1 %bothvoid, label %yes, label %voidcheck
+voidcheck:
   %anyvoid = or i1 %avoid, %bvoid
   br i1 %anyvoid, label %no, label %tags
 tags:
@@ -20065,26 +19973,10 @@ entry:
 checkr:
   %rvoid = icmp eq i64 %rt, 0
   br i1 %rvoid, label %rvoidcase, label %code
+; A written !_ end/step seat voids the whole range
+; (range-end-void).
 rvoidcase:
-  %isunit = icmp eq i64 %op, 0
-  br i1 %isunit, label %rvoidunit, label %void
-rvoidunit:
-  %lisrange = icmp eq i64 %lt, 7
-  br i1 %lisrange, label %pushleft, label %open
-pushleft:
-  call void @push(i64 %lv, i64 %lt)
-  ret void
-open:
-  %lchar = icmp eq i64 %lt, 5
-  %lint = icmp eq i64 %lt, 1
-  %lcode = or i1 %lchar, %lint
-  br i1 %lcode, label %openmake, label %void
-openmake:
-  %elem = select i1 %lchar, i64 1, i64 0
-  %obj = call ptr @range_desc(i64 %lv, i64 1, i64 1, i64 0, i64 0, i64 %elem)
-  %addr = ptrtoint ptr %obj to i64
-  call void @push(i64 %addr, i64 7)
-  ret void
+  br label %void
 code:
   %rint = icmp eq i64 %rt, 1
   %rchar = icmp eq i64 %rt, 5

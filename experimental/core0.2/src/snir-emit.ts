@@ -1491,8 +1491,11 @@ function answerWords(
       if (value.fields.length === 0) return "empty structure";
       const words: Word[] = [];
       for (const [name, field] of value.fields) {
-        if (field.type === "void") return `structure field ${name} is !_`;
-        const part = answerWords(field, internField, budget);
+        // An absent seat bakes as VOID in its seat
+        // (struct-field-void-seat): STRUCT keeps it.
+        const part = field.type === "void"
+          ? [["VOID"]] as Word[]
+          : answerWords(field, internField, budget);
         if (typeof part === "string") return part;
         words.push(["LIT", internField(name)], ...part);
       }
@@ -1561,8 +1564,9 @@ function evaluatePartial(
   if (!row || row.value === undefined) {
     return { open: `interpreter not-yet: ${row?.notYet ?? "no answer"}` };
   }
-  // An all-void structure is !_ itself: the candidate
-  // answered plain !_ and its field dropped out.
+  // The candidate stands as a structure field so its
+  // answer is read as it is; an absent field seat reads
+  // back as void here and declines baking below.
   let value: EvalValue = row.value;
   if (value.type === "struct") {
     const held = value.fields.find(([fieldName]) => fieldName === field);

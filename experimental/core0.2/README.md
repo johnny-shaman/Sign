@@ -219,6 +219,13 @@ chars, and functions.
   re-steps it, keeping its end. With no end, a get or a slice
   pulls only the numbers it reaches for. The point-free forms
   (`[~+]`, `[1 ~+]`) are plain two-argument functions (R32).
+  Every written seat must stand (range-end-void, #313 Q1):
+  a written end/cap/step that is `!_` voids the whole range
+  (`(5 ~ (1/0)) ' 0` is `!_`); an open progression has no
+  end seat and stands. A structure field is likewise a
+  seat (struct-field-void-seat): a `!_` field keeps its
+  written position, counts in length/slice/`==`, and an
+  all-`!_` structure stands as its seats.
 
 - Strings and chars: a string literal is a List of chars (§2),
   held as text; `'` indexes and slices it as chars (a length-1
