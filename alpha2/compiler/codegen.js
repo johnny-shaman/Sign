@@ -9,10 +9,12 @@
  * - 末尾の呼び出しは全部ジャンプ。自分への末尾の呼び出しは、頭へ戻るループになる。
  * - 器は器のスタック（x64 は r15、AArch64 は x28 が端）に前から置く。器を返す関数は、答えを端に続けて置くだけなので、`[n ~(build (n - 1))]` の
  *   ような末尾の撒きもジャンプになる。器は、最後に使った所で端を元へ戻す（囲い Region）。ループの1回で作った器は、その回で返る。
+ * - 答えの頭に撒く器が、いちばん下に作った器そのものなら（`f : s x ? [x~ ~(g s x)]` を `f s (h s)` と呼ぶ形）、写さずに、その後ろへ続けて置く（Region.grow）。
+ *   呼ぶ先がその形なら、器ごと渡して末尾のまま跳ぶ（owned）。
  * - 器の要素になる器は、別の積み場（arena）へ移してから番地を置く。だから器のスタックの上の物を下へ詰めても、要素の指す先は動かない。
  */
 import { NotYet, INT, words, sizeOf, layout, sameType, hasList, showType } from "./types.js";
-import { fv, V, val, nothing, fresh, leaves, walk, isNew, ends } from "./core.js";
+import { fv, V, val, nothing, fresh, leaves, walk, isNew, ends, sameAtom } from "./core.js";
 
 /** 置いてある字面のバイト列（どちらの的もリトルエンディアン）。 */
 export function bytesOf(cells) {
@@ -135,6 +137,7 @@ export class Generator {
     this.nested = program.nested;
     this.quads = new Map();
     this.areaWords = 0;
+    this.handed = new Map(); // 器ごと受け取る形の関数（owned）
     this.narrow = [...program.data.values()].some((d) => d.cells.some((c) => c.size < 8));
   }
 
@@ -146,6 +149,7 @@ export class Generator {
     this.flags();
     this.leavers();
     for (const s of P.live) this.func(s);
+    for (const s of this.handed.values()) this.func(s);
     const body = this.lines;
     this.lines = [];
     T.entry(this, [...P.globals, ...P.rows].sort((a, b) => a.at - b.at));
@@ -286,6 +290,14 @@ export class Generator {
       const from = new Set([mark.id]);
       this.from.set(s.args[s.moving].id, from).set(s.args[s.moving + 1].id, from);
     }
+    // 器ごと受け取る形：口の器は、答えを置く所に在り、その終わりが端。
+    if (s.own !== undefined) {
+      const x = s.args.slice(s.own, s.own + 2);
+      C = new Region(this, C, x[0], "top", live);
+      C.vessel = x;
+      live = union(live, [x[0].id]);
+      for (const p of x) this.from.set(p.id, new Set([x[0].id]));
+    }
     this.base = st.frame;
     regs.forEach((r, i) => typeof r === "string" && st.loc.set(s.args[i].id, { p: s.args[i], r, s: null }));
     this.fromArea(s.args, regs, st);
@@ -315,6 +327,26 @@ export class Generator {
     });
     const [i] = moved;
     return made && moved.size === 1 && i >= 0 ? i : null;
+  }
+  /** s の i 番目の口（器の頭）から始まる答えの道があるか。 */
+  grows(s, i, seen = new Set()) {
+    const key = `${s.id}/${i}`;
+    if (!s.append || seen.has(key)) return false;
+    seen.add(key);
+    const head = (d) => d.t.k === "list" && d.p[0].a === "v" && d.p[0].p === s.args[i];
+    let r = false;
+    leaves(s.body, (n) => {
+      if (n.n === "val") r ||= head(n.d);
+      else if (n.n === "build") r ||= n.items[0]?.e?.n === "val" && head(n.items[0].e.d);
+      else if (n.n === "call") r ||= n.args.some((at, j) => at.a === "v" && at.p === s.args[i] && this.grows(n.spec, j, seen));
+    });
+    return r;
+  }
+  /** s の、i 番目の口の器を、答えを置く所ごと受け取る形。 */
+  owned(s, i) {
+    const key = `${s.id}/${i}`;
+    if (!this.handed.has(key)) this.handed.set(key, { ...s, own: i, name: `${s.name}.own${i}` });
+    return this.handed.get(key);
   }
   /** 語の級の並び → 渡すレジスタ。入り切らない語は、ランタイムの置き場（sign_area）の番号。 */
   assign(classes, bank) {
@@ -575,7 +607,12 @@ export class Generator {
         return C.call(n, live, st);
       case "build":
         if (!C.append) break;
-        if (C.region) ({ C, live } = C.open(live, st));
+        if (C.region) {
+          const [first, ...rest] = n.items;
+          const to = first?.e?.n === "val" && C.grow(first.e.d);
+          if (to) return this.genBuild({ ...n, items: rest }, to.live, to.C, st);
+          ({ C, live } = C.open(live, st));
+        }
         return this.genBuild(n, live, C, st);
     }
     return this.bound(n, live, C, st);
@@ -818,7 +855,9 @@ export class Generator {
       T.pushArena(this, arena, st);
       this.arenas.add(arena.id);
     }
-    if (this.narrow && e.t.el.k !== "char") {
+    // 答えを置く所へじかに置くなら、揃えは外の器のまま（隙間を空けない）。
+    const flush = C.append && !C.region && sameType(C.el, e.t.el);
+    if (this.narrow && e.t.el.k !== "char" && !flush) {
       [mark] = fresh(INT).x;
       T.pushTop(this, mark, st);
       T.alignTop(this);
@@ -846,6 +885,7 @@ export class Generator {
       outer = union(outer, [arena.id]);
     }
     C = new Region(this, C, mark, "top", outer);
+    if (mark === p) C.vessel = x;
     outer = union(outer, [mark.id]);
     if (fv(k).has(end.id)) {
       this.room(base, { g: 1 }, union(later, [p.id, ...marks]));
@@ -1078,6 +1118,7 @@ class AppendJoin {
  * 器を使う計算の囲い。中で器を作る前の端（目印 mark）を覚えていて、中の答えを外（C）へ渡す所で、端をそこへ戻す。
  * 続きが器をもう見なくなれば、答えを待たずに閉じる（Generator.follow）。kind が arena の物は、要素の器の積み場の端を戻す。
  * pinned は、回るたびに新しい器を渡す末尾のループの囲い（関数の頭から終わりまで。movingVessel）。
+ * vessel は、目印の所に作った器の席（頭と終わり）。
  */
 class Region {
   constructor(g, C, mark, kind, live, pinned = false) {
@@ -1105,11 +1146,27 @@ class Region {
   value(n, live, st) {
     const { g } = this;
     if (this.append) {
+      const to = this.grow(n.d);
+      if (to) return to.C.done(st);
       const o = this.open(live, st);
       return o.C.value(n, o.live, st);
     }
     g.close(this.outermost(fv(n)).open, st);
     this.outside.value(n, live, st);
+  }
+  /**
+   * 器 d が、一番外の囲いの目印の所に作った物で、その終わりが端なら、そのまま答えの頭に成る。囲いの外の行き先を返す。
+   * まだ見る器が上に残っているなら、成らない。
+   */
+  grow(d) {
+    const { top } = this.outermost(new Set()).open;
+    if (!top.vessel || d.t.k !== "list" || !sameType(d.t.el, this.el) || !top.vessel.every((p, i) => sameAtom(d.p[i], V(p)))) return null;
+    let { live } = this;
+    for (let C = this; C.region; C = C.C) {
+      if (C.kind === "top" && C !== top) return null;
+      live = C.live;
+    }
+    return { C: this.outside, live };
   }
   /** 器の答えを、中の器の上に作り始める。作り終わったら、一番外の目印まで詰める。 */
   open(live, st) {
@@ -1138,6 +1195,8 @@ class Region {
   call(n, live, st) {
     const { g } = this;
     if (this.append) {
+      const to = this.give(n);
+      if (to) return to.C.call(to.n, to.live, st);
       const o = this.open(live, st);
       return o.C.call(n, o.live, st);
     }
@@ -1147,6 +1206,18 @@ class Region {
     if (!all) return g.bound(n, live, this, st);
     g.close(open, st);
     return this.outside.call(n, live, st);
+  }
+  /** 一番外の器を口に渡して、そこから始まる答えを受ける呼び出しなら、器ごと渡す。ほかの口が同じ器を見ているなら、渡さない。 */
+  give(n) {
+    const { g } = this;
+    const { top } = this.outermost(new Set()).open;
+    if (!top.vessel || !n.spec.append) return null;
+    const i = n.args.findIndex((at, j) => j + 1 < n.args.length && top.vessel.every((p, k) => sameAtom(n.args[j + k], V(p))));
+    if (i < 0 || !g.grows(n.spec, i)) return null;
+    const rest = fv({ n: "val", d: { p: n.args.filter((_, j) => j !== i && j !== i + 1) } });
+    if (g.marks(rest).has(top.mark.id)) return null;
+    const to = this.grow({ t: n.t, p: top.vessel.map(V) });
+    return to && { ...to, n: { ...n, spec: g.owned(n.spec, i) } };
   }
   // 末尾のループの次の回：新しい器を、ループの目印の所へ詰めてから、頭へ跳ぶ。
   again(n, st) {

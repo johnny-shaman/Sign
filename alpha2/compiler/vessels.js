@@ -294,9 +294,8 @@ export const vessels = {
     }
     const w = this.widthOf(d);
     const [p] = d.p;
-    const norm = (x, n, f) => this.compare(">=", x, int(0), f, (g) => this.leaf(x, g), (g) => this.quietly(() => this.arith("+", x, n, g)));
-    return this.bind(this.length(d, facts), facts, (n, f) => this.bind(norm(a, n, f), f, (s, g) => this.within(s, 0n, 1n << 62n, g, (h) => this.compare("<", s, n, h, (m) =>
-      this.bind(norm(b, n, m), m, (z, o) => {
+    return this.bind(this.length(d, facts), facts, (n, f) => this.bind(this.fromEnd(a, n, f), f, (s, g) => this.within(s, 0n, 1n << 62n, g, (h) => this.compare("<", s, n, h, (m) =>
+      this.bind(this.fromEnd(b, n, m), m, (z, o) => {
         const clip = this.compare("<", z, n, o, (q) => this.compare(">=", z, int(0), q, (r) => this.leaf(z, r), (r) => this.leaf(int(0), r)), (q) => this.quietly(() => this.arith("-", n, int(1), q)));
         return this.bind(clip, o, (e, q) => {
           const cut = (x, y, K) => (r) => this.index(p, x, w, r, (l, u) => this.index(p, y, w, u, (h2, v) => this.move(h2, w, v, (r2, k) => K(value(d.t, [l, r2]), k.with(l, { ne: true })))));
@@ -304,12 +303,19 @@ export const vessels = {
         }, nothing);
       }, nothing), nothing), nothing), nothing), nothing);
   },
-  /** 計算した番号から後ろ。 */
+  /** 負の番号は、長さ n の器の後ろから数える。 */
+  fromEnd(x, n, facts) {
+    return this.compare(">=", x, int(0), facts, (f) => this.leaf(x, f), (f) => this.quietly(() => this.arith("+", x, n, f)));
+  },
+  /** 計算した番号から後ろ。器の終わりは動かないので、写さない。 */
   fromKey(d, i, facts) {
     const n = lit(i);
     if (n !== null && d.t.k !== "range") return this.from(d, Number(n), facts);
     if (d.t.k === "range") return this.bind(this.nth(d, i, facts), facts, (s, f) => this.leaf(value(d.t, [...s.p, ...d.p.slice(1)]), f), nothing);
-    return this.slice(d, i, int(-1), facts);
+    if (d.d === "fn" || d.t.k !== "list") return this.slice(d, i, int(-1), facts);
+    const [p, end] = d.p;
+    return this.bind(this.length(d, facts), facts, (n0, f) => this.bind(this.fromEnd(i, n0, f), f, (s, g) => this.within(s, 0n, 1n << 62n, g, (h) => this.compare("<", s, n0, h, (m) =>
+      this.index(p, s, this.widthOf(d), m, (l, u) => this.leaf(value(d.t, [l, end]), u.with(l, { ne: true }))), nothing), nothing), nothing), nothing);
   },
   take(r, n, facts) {
     const go = this.loop("take", 2, (el, [xs, k], f) => el.each(xs, f, (x, more, g) => el.compare(">", k, int(1), g, (h) =>

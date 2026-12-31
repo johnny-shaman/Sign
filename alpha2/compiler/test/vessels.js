@@ -102,12 +102,64 @@ str : n ?
 	n < 2 : \`xy\`
 	\`ab\` (str (n - 1))
 
-`.replace(/sq : [^]*?\n\n/, "");
+`.replace(/sq : [^]*?\n\n/, "") + `
+climb : k xs ? [xs~ ~(next k (last xs) (len xs))]
+next : k a n ?
+	k > 0 : climb (k - 1) (build (a % 5 + n % 3))
+
+pick : k xs ?
+	(len xs) > k + 4 : [k xs~]
+	k = 0 : xs
+	k = 1 : xs ' 2~
+	k = 2 : [xs~ ~(rev xs)]
+	k = 3 : twin ((len xs) % 5) xs xs
+	[~(rev xs) xs~]
+
+twin : k xs ys ?
+	k > 3 : [(sum ys) ~(map ys)]
+	k > 2 : [xs~ k ys~]
+	k > 1 : [ys~ ~(map xs)]
+	[xs~ ~(even ys)]
+
+cut : k xs ? xs ' (k)~
+head : k xs ? [~(xs ' [0 ~ k]) ~(map xs)]
+lap : k xs ? app (xs ' [0 ~ k]) xs
+clip : k xs ?
+	k > 1 : xs ' [0 ~ k]
+	k > 0 : app (xs ' [0 ~ k]) (build k)
+	[xs~ k]
+
+heard : k xs s ?
+	k > 2 : [xs~ (len s) ~(map xs)]
+	k > 1 : [xs~ ~(build k)]
+	[~(cut k xs) (len s)]
+
+stairs : k ps ?
+	k > 0 : [ps~ ~(stairs (k - 1) (pairs k))]
+	ps
+
+chant : k s ?
+	k > 0 : [s~ ~(chant (k - 1) (str k))]
+	s
+
+`;
 
 const seq = (n) => Array.from({ length: Math.max(0, n) }, (_, i) => n - i);
 const some = (xs) => (xs && xs.length ? xs : null);
 const step = (xs) => xs.map((x) => (x * 37) % 101);
 const sum = (xs) => xs.reduce((a, b) => a + b, 0);
+
+const climb = (k, x) => {
+  const n = (x[x.length - 1] % 5) + (x.length % 3);
+  return [...x, ...(k > 0 && n > 0 ? climb(k - 1, seq(n)) : [])];
+};
+const twin = (k, x, y) => (k > 3 ? [sum(y), ...step(y)] : k > 2 ? [...x, k, ...y] : k > 1 ? [...y, ...step(x)] : [...x, ...y.filter((v) => v % 2 === 0)]);
+const pick = (k, x) => {
+  if (x.length > k + 4) return [k, ...x];
+  if (k < 2) return some(x.slice(2 * k));
+  const r = [...x].reverse();
+  return k === 2 ? [...x, ...r] : k === 3 ? twin(x.length % 5, x, x) : [...r, ...x];
+};
 
 const [seed0 = "1", count = "120", target = "x64"] = process.argv.slice(2);
 let s = BigInt(seed0) * 104729n + 3n;
@@ -123,7 +175,7 @@ function ints(d) {
   return [`[${t} | 0]`, v === null ? 0 : v];
 }
 function maybeInt(d) {
-  const k = d <= 0 ? 0 : rnd(12);
+  const k = d <= 0 ? 0 : rnd(14);
   if (k === 0) return ((n) => [`${n}`, n])(rnd(12));
   if (k === 1) {
     const [a, b] = [ints(d - 1), ints(d - 1)];
@@ -132,6 +184,9 @@ function maybeInt(d) {
   if (k === 2) return ((n) => [`(len (str ${n}))`, 2 * Math.max(1, n)])(rnd(20));
   if (k === 3) return ((n) => [`(snd (pairs ${n}))`, n < 1 ? null : sum(seq(n)) + 100 * n])(rnd(9));
   if (k === 4) return ((n, a) => [`(sum (lens (groups ${n})))`, n < 1 ? null : sum(seq(n)) + 2 * n])(rnd(6));
+  // 続けて置く形（codegen.js の Region.grow・give）を、2語の要素と文字の器でも。
+  if (k === 12) return ((n, m) => [`(snd (stairs ${n} (pairs ${m})))`, m < 1 ? null : [...seq(m), ...seq(n).flatMap(seq)].reduce((a, b) => a + b + 100, 0)])(rnd(5), rnd(5));
+  if (k === 13) return ((n, m) => [`(len (chant ${n} (str ${m})))`, 2 * (Math.max(1, m) + sum(seq(n)))])(rnd(5), rnd(9));
   const [t, xs] = ints2(d - 1);
   if (k === 5) return [`(sum ${t})`, on(sum, xs)];
   if (k === 6) return [`(len ${t})`, on((x) => x.length, xs)];
@@ -159,7 +214,7 @@ function maybeInt(d) {
   }, xs, ys)];
 }
 function ints2(d) {
-  const k = d <= 0 ? rnd(2) : rnd(17);
+  const k = d <= 0 ? rnd(2) : rnd(25);
   if (k === 0) return ((n) => [`(build ${n})`, some(seq(n))])(rnd(8));
   if (k === 1) {
     const xs = Array.from({ length: 2 + rnd(4) }, () => rnd(60));
@@ -182,6 +237,14 @@ function ints2(d) {
   const [u, ys] = ints2(d - 1);
   if (k === 14) return [`(app ${t} ${u})`, on((x, y) => [...x, ...y], xs, ys)];
   if (k === 15) return [`(mid ${t} ${u})`, on((x, y) => [...x, 5, ...y], xs, ys)];
+  if (k === 17) return [`(climb ${n} ${t})`, on((x) => climb(n, x), xs)];
+  if (k === 18) return [`(pick ${n} ${t})`, on((x) => pick(n, x), xs)];
+  if (k === 19) return [`(twin ${n} ${t} ${u})`, on((x, y) => twin(n, x, y), xs, ys)];
+  if (k === 20) return [`(cut ${n} ${t})`, on((x) => some(x.slice(n)), xs)];
+  if (k === 21) return [`(head ${n} ${t})`, on((x) => [...x.slice(0, n + 1), ...step(x)], xs)];
+  if (k === 23) return [`(lap ${n} ${t})`, on((x) => [...x.slice(0, n + 1), ...x], xs)];
+  if (k === 24) return [`(clip ${n} ${t})`, on((x) => (n < 1 ? [...x, n] : [...x.slice(0, n + 1), ...(n > 1 ? [] : seq(n))]), xs)];
+  if (k === 22) return ((m) => [`(heard ${n} ${t} (str ${m}))`, on((x) => (n > 2 ? [...x, 2 * m, ...step(x)] : n > 1 ? [...x, ...seq(n)] : [...x.slice(n), 2 * m]), xs)])(1 + rnd(9));
   const [a, b] = [ints(d - 1), ints(d - 1)];
   return [`[~${t} ${a[0]} ~${u} ${b[0]}]`, [...(xs || []), a[1], ...(ys || []), b[1]]];
 }
