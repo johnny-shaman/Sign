@@ -37,6 +37,10 @@ const bareAtom = (t) => !!t && t.type === "atom" && t.pre.length === 0 && t.post
 const bareName = (t) => (bareAtom(t) && t.core.c === "name" ? t.core.name : null);
 const singleTerm = (row) => (row && row.type === "seq" && row.terms.length === 1 ? row.terms[0] : null);
 const isIdAtom = (t) => !!t && t.type === "atom" && t.pre.length === 1 && t.pre[0] === "!" && !t.post.length && t.core.c === "unit" && !!t.core.nId;
+/** 印の付いた点なしの席（`-_`・`!_`・`!!_`・`_!`）。 */
+const isSeat = (t) => !!t && t.type === "atom" && t.core.c === "unit" && !t.core.nId && t.pre.length + t.post.length > 0;
+/** 囲みの中が、括らない `_` 1つか（`||_||`・`|_|`）。 */
+const isHollow = (row) => isIdAtom(singleTerm(row));
 const naked = (t) => ({ ...t, pre: [], post: [] });
 /** 撒いた項なら、撒く中身の項（`xs~`・`~e`・`~x~`）。違えば null。 */
 function spreadOf(t) {
@@ -1072,8 +1076,11 @@ export class Elaborator {
       case "indent":
         return this.block(c.rows, env, "keep", facts, line);
       case "abs":
+        // `|_|` と `||_||` は、並び全体を受ける絶対値とノルム（仕様 R27）。
+        if (isHollow(c.rows[0])) return this.leaf(fnDesc({ id: "|_|", name: "|_|", params: [{ k: "rest" }], inline: true, native: (el, [d], f) => el.alike(el.leaf(d, f), f, (x, g) => el.absolute(x, g)) }), facts);
         return this.alike(this.row(c.rows[0], env, "eval", facts, line), facts, (d, f) => this.absolute(d, f));
       case "norm":
+        if (isHollow(c.rows[0])) return this.leaf(fnDesc({ id: "||_||", name: "||_||", params: [{ k: "rest" }], inline: true, native: (el, [d], f) => el.length(d, f) }), facts);
         return this.bind(this.settle(this.row(c.rows[0], env, "keep", facts, line), facts), facts, (d, f) => this.length(d, f), (f) => this.leaf(value(INT, [I(0)]), f));
       default:
         throw new NotYet(`\`${c.c}\``, line);
@@ -1265,7 +1272,9 @@ export class Elaborator {
       if (!ROWS.has(row.sym) || (row.left && row.right)) return null;
       if (!row.left && !row.right) return this.leaf(this.sectionOf(row.sym, null, null), facts);
       if (row.sym === "," && row.left) {
-        // `[F,]` は、並びの1つずつに F を当てる。
+        // `[F,]` は、並びの1つずつに F を当てる。F は点なしの席でもよい（`[-_ ,]`）。
+        const t = singleTerm(row.left);
+        if (isSeat(t)) return this.leaf(this.mapOf(this.marksOf(t)), facts);
         return this.bind(this.row(row.left, env, "keep", facts, line), facts, (d, f) => this.leaf(d.d === "fn" ? this.mapOf(d) : d, f), nothing);
       }
       const e = this.settle(this.row(row.left || row.right, env, "eval", facts, line), facts);
@@ -1273,7 +1282,7 @@ export class Elaborator {
     }
     const t = singleTerm(row);
     if (!t) return null;
-    if (t.type === "atom" && t.core.c === "unit" && !t.core.nId && t.pre.length + t.post.length) return this.leaf(this.marksOf(t), facts);
+    if (isSeat(t)) return this.leaf(this.marksOf(t), facts);
     return t.type === "infix" && !(t.left && t.right) ? this.sectionTerm(t, env, facts, line) : null;
   }
   sectionTerm(t, env, facts, line) {
@@ -1296,10 +1305,11 @@ export class Elaborator {
   mapOf(fn) {
     return fnDesc({ id: "[,]", name: "[F,]", l: fn, r: null, params: [{ k: "rest" }], inline: true, native: (el, [d], facts, line, f) => el.mapAll(f.l, d, facts) });
   }
+  /** 点なしの席。口は並び全体（仕様 R35）。 */
   marksOf(t) {
     const marks = [...[...t.pre].reverse().map((p) => [p, true]), ...t.post.map((p) => [p, false])];
     const name = `[${t.pre.join("")}_${t.post.join("")}]`;
-    return fnDesc({ id: name, name, params: [{ k: "name" }], inline: true, native: (el, [d], facts, line) => marks.reduce((e, [p, before]) => el.mark(p, before, e, facts, line), el.leaf(d, facts)) });
+    return fnDesc({ id: name, name, params: [{ k: "rest" }], inline: true, native: (el, [d], facts, line) => marks.reduce((e, [p, before]) => el.mark(p, before, e, facts, line), el.leaf(d, facts)) });
   }
   useSection(f, recv, facts) {
     if (f.key) {
