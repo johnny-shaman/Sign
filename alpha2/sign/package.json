@@ -1,0 +1,10 @@
+{
+  "name": "sign-alpha2-sign",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Sign で書いた Sign の道具（alpha2 のセルフホスト）。compiler でコンパイルする。",
+  "type": "module",
+  "scripts": {
+    "test": "node test/lexer.test.js"
+  }
+}

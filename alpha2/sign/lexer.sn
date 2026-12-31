@@ -1,0 +1,313 @@
+`Sign で書いた前処理（javascript/lexer.js の preprocess と同じ仕事）`
+``
+`ソースの文字列を受けて、文法へ渡す文字列を返す。作りは3段である。`
+`  1. rows    ソースを、行の記録の並びにする。空白2つ以上の印と、中置の前後の空白も、ここで1回の歩きで付ける`
+`  2. refuse  記録の並びから、断る所を探す。無ければ答えは無い`
+`  3. layout  記録の並びを、字下げの印でつなぐ`
+``
+`記録は [字下げ 括りの深さ 空行の後か コメントの後か 行番号 行の頭 本文]。空行とコメントの行は記録にせず、次の行に印を残す。`
+`続きの行・字下げのブロック・断る形の決まりは、javascript/lexer.js の注にある。`
+``
+`「c でない」は、値の中では c ; p c と書く（p c が在れば両方が在るので消え、無ければ c が残る）。前置の ! は、枝の条件の全体に置く時だけ使う。`
+
+`---- 文字 ----`
+
+tab : 0u09
+lf : 0u0A
+cr : 0u0D
+indent : 0u02
+dedent : 0u03
+group : 0u1D
+space : 0u20
+quote : \`
+dquote : \"
+escape : \\
+
+eol : c ? c = cr | c = lf
+blank : c ? c = space | c = tab
+open : c ? c = \[ | c = \( | c = \{
+close : c ? c = \] | c = \) | c = \}
+edge : c ? c = space | open c | close c
+plain : c ? c ; eol c
+ink : c ? c != space
+
+`---- 中置と決まっている綴り（多義的な - ~ # @ ! | は入らない） ----`
+
+three : a b c ?
+	c = \= : b = \= & (a = \= | a = \!)
+
+two : a b ?
+	b = \= : a = \= | a = \< | a = \> | a = \!
+	a = \~ : b = \+ | b = \- | b = \* | b = \/ | b = \^
+	a = \< | a = \> | a = \; | a = \& : b = a
+
+one : c ? c = \: | c = \? | c = \, | c = \+ | c = \* | c = \/ | c = \= | c = \< | c = \> | c = \' | c = \; | c = \& | c = \% | c = \^
+
+`---- 歩き ----`
+
+skip : w [c ~cs] ?
+	c = w : skip w cs
+	[c ~cs]
+
+count : w [c ~cs] ?
+	c = w : 1 + (count w cs)
+	0
+
+`改行の後ろ（CRLF は1つに数える）`
+after : c s ?
+	c = cr & s ' 0 = lf : s ' 1~
+	s
+
+`行の終わりまで読み飛ばす`
+over : [c ~cs] ?
+	eol c : after c cs
+	over cs
+
+`閉じの後ろ（行の中で閉じない " は、行の終わりまで）`
+past : q [c ~cs] ?
+	c = q : cs
+	eol c : [c ~cs]
+	c = escape & q = dquote & plain (cs ' 0) : past q (cs ' 1~)
+	past q cs
+
+`---- 1. 行の記録 ----`
+
+`本文。p は直前の文字で、空白の続きの間は変えない`
+body : p [c ~cs] ?
+	c = escape : [c ~(escaped cs)]
+	c = quote : [c ~(quoted cs)]
+	c = dquote : [c ~(dquoted cs)]
+	c = space & cs ' 0 = space & (p ; open p) & inner (skip space cs) : [space group space ~(body c (skip space cs))]
+	c = space : [c ~(body p cs)]
+	c = \! & cs ' 0 = \! : [c c ~(body c (cs ' 1~))]
+	three c (cs ' 0) (cs ' 1) : [space c (cs ' 0) (cs ' 1) space ~(body c (cs ' 2~))]
+	two c (cs ' 0) : [space c (cs ' 0) space ~(body c (cs ' 1~))]
+	one c : [space c space ~(body c cs)]
+	!(eol c) : [c ~(body c cs)]
+
+`空白の続きの後ろが、行の終わりでも括りの閉じでもない`
+inner : [c ~cs] ? c ; (eol c | close c)
+
+`改行なら文字の改行にして、続きの行の頭の TAB を落とす。ほかの文字の後は、括りの縁に見えないように、直前を空白にして続ける`
+escaped : [c ~cs] ?
+	eol c : [lf ~(body lf (skip tab (after c cs)))]
+	[c ~(body space cs)]
+
+quoted : [c ~cs] ?
+	c = quote : [c ~(body c cs)]
+	!(eol c) : [c ~(quoted cs)]
+
+dquoted : [c ~cs] ?
+	c = dquote : [c ~(body c cs)]
+	c = escape & plain (cs ' 0) : [c (cs ' 0) ~(dquoted (cs ' 1~))]
+	!(eol c) : [c ~(dquoted cs)]
+
+`行の頭の空白と TAB は、そのまま写す`
+text : s ?
+	blank (s ' 0) : [(s ' 0) ~(text (s ' 1~))]
+	body space s
+
+`行の頭：0 は続きでない、1 は空白、2 は中置の ?、3 は空白の後の ?`
+head : s ?
+	s ' 0 = \? : 2
+	s ' 0 = space : headed (skip space s)
+	0
+
+headed : [c ~cs] ?
+	c = \? : 3
+	1
+
+`空行でない`
+solid : [c ~cs] ?
+	blank c : solid cs
+	!(eol c) : c
+
+`行頭のバッククォートが式の始まり（閉じの直後が後置の演算子か空白）`
+expr : [c ~cs] ?
+	c = quote : follow (cs ' 0)
+	!(eol c) : expr cs
+
+follow : c ? c = \@ | c = \~ | c = \! | c = space
+
+`行の頭。d は括りの深さ、n は行番号、b と m は、前の記録からここまでに空行とコメントの行が在ったか`
+rows : d n b m s ?
+	d < 1 & s ' 0 = quote & (s ' 0 ; expr (s ' 1~)) : rows d (n + 1) b 1 (over s)
+	!(solid s) : rows d (n + 1) 1 m (over s)
+	row d n b m (count tab s) (skip tab s)
+
+row : d n b m t s ?
+	[(record t d b m n (head s) (text s)) ~(next d n s)]
+
+record : t d b m n k x ? [t d b m n k x]
+
+`本文を読み飛ばして、次の行の頭へ`
+next : d n [c ~cs] ?
+	eol c : rows d (n + 1) 0 0 (after c cs)
+	c = escape & eol (cs ' 0) : next d (n + 1) (after (cs ' 0) (cs ' 1~))
+	c = escape : next d n (cs ' 1~)
+	c = quote : next d n (past c cs)
+	c = dquote : next d n (past c cs)
+	open c : next (d + 1) n cs
+	close c : next (d - 1) n cs
+	next d n cs
+
+`---- 2. 断る所 ----`
+
+`閉じていないバッククォート（文字列は行をまたげない）`
+torn : n [c ~cs] ?
+	c = escape & cs ' 0 = lf : torn (n + 1) (cs ' 1~)
+	c = escape : torn n (cs ' 1~)
+	c = quote & (c ; shut cs) : [n `unclosed-string`]
+	c = quote | c = dquote : torn n (past c cs)
+	torn n cs
+
+shut : [c ~cs] ?
+	c = quote : c
+	shut cs
+
+unclosed : [[t d b m n k x] ~rs] ? (torn n x) | (unclosed rs)
+
+`前の行が中置の演算子で終わる。k は終わりから数えた所`
+ends : k x ?
+	blank (x ' (0 - k)) : ends (k + 1) x
+	!(ink (x ' (0 - k - 1))) : last1 (x ' (0 - k))
+	!(ink (x ' (0 - k - 2))) : last2 (x ' (0 - k - 1)) (x ' (0 - k))
+	!(ink (x ' (0 - k - 3))) : three (x ' (0 - k - 2)) (x ' (0 - k - 1)) (x ' (0 - k))
+
+last1 : c ? one c | c = \- | c = \~ | c = \# | c = \@ | c = \|
+
+last2 : a b ?
+	a = \| : b = \|
+	two a b
+
+ended : x ?
+	ends 1 x : 1
+	0
+
+`括りの外へ出た後ろの ?`
+late : d [c ~cs] ?
+	c = escape : late d (cs ' 1~)
+	c = quote | c = dquote : late d (past c cs)
+	open c : late (d + 1) cs
+	close c : late (d - 1) cs
+	d < 1 & c = \? : c
+	late d cs
+
+`囲みと括りの外の定義。w は囲みと括りの深さ、p は直前の文字。x の終わりには空白が1つ足してある`
+colon : w p [c ~cs] ?
+	c = escape : colon w c (cs ' 1~)
+	c = quote | c = dquote : colon w c (past c cs)
+	c = \| : colon (w + (side p (count c cs) ((skip c cs) ' 0))) c (skip c cs)
+	w = 0 & c = \: : c
+	open c : colon (w + 1) c cs
+	close c : colon (w - 1) c cs
+	colon w c cs
+
+wall : w p [c ~cs] ?
+	!cs : w
+	c = escape : wall w c (cs ' 1~)
+	c = quote | c = dquote : wall w c (past c cs | [space])
+	c = \| : wall (w + (side p (count c cs) ((skip c cs) ' 0))) c (skip c cs)
+	open c : wall (w + 1) c cs
+	close c : wall (w - 1) c cs
+	wall w c cs
+
+`密着した | で始まる語は囲みを開き、密着した | で終わる語は閉じる。p と q は | の並びの前と後ろの文字、n は続きの | の数`
+side : p n q ?
+	n > 1 : 0
+	edge p & (q ; edge q) : 1
+	(p ; edge p) & edge q : 0 - 1
+	0
+
+`書いた行の深さの積み。1つは 深さ * 2 + 字下げを深くして開いたか で、底は深さ -1`
+drop : t s ?
+	s ' 0 > t * 2 + 1 : drop t (s ' 1~)
+	s
+
+push : t o s ?
+	s ' 0 >= t * 2 : s
+	[(t * 2 + o) ~s]
+
+`? の行を置ける所。u は、t より深い行のうちいちばん浅い物（無ければ 0）`
+placed : t u s ?
+	s ' 0 > t * 2 + 1 : placed t (s ' 0) (s ' 1~)
+	t > 0 & t * 2 - 2 <= s ' 0 < t * 2 : u = 0 | u = t * 2 + 3
+
+`続きの行か。いちばん外の段では、空行の後の行は続きにならない`
+joins : g t b k ?
+	k > 0 : k ; (b = 1 & (t = 0 | g = 0))
+
+`g は今の深さ、a は前の行の終わり（0 は値、1 は中置、2 は前の行が無い）、`
+`z・f・w はいちばん外の文の、ブロックを開いたか・定義か・囲みと括りの深さ、u は書いた行の積み`
+refuse : g a z f w u [[t d b m n k x] ~rs] ?
+	d > 0 & late d x : [n `question-row-indent`]
+	d > 0 & k > 1 : [n `param-block-bracket`]
+	d > 0 : refuse g (ended x) z (define z f w x) (around z w x) u rs
+	k = 1 & a = 2 : [n `leading-space`]
+	k = 3 & a = 2 : [n `leading-space`]
+	k > 0 & m = 1 : [n `continue-after-comment`]
+	(k = 1 | k = 3) & b = 1 & (t = 0 | g = 0) : [n `continue-after-blank`]
+	joins g t b k & k > 1 & a < 2 & (1 ; placed t 0 u) : [n `question-row-indent`]
+	joins g t b k : refuse (lower g t) (ended x) z (define z f w x) (around z w x) (drop t u) rs
+	t = 0 & z = 1 & f = 1 & b = 0 : [n `definition-end-blank-line`]
+	t = 0 : refuse t (ended x) 0 (define 0 0 0 x) (around 0 0 x) (push t 0 (drop t u)) rs
+	t > g & a < 2 & m = 1 : [n `block-after-comment`]
+	t > g & a < 2 & b = 1 & g = 0 : [n `block-after-blank`]
+	t > g & a = 0 : [n `block-after-value`]
+	t > g & g = 0 : refuse t (ended x) 1 f w (push t 1 (drop t u)) rs
+	t > g : refuse t (ended x) z f w (push t 1 (drop t u)) rs
+	refuse t (ended x) z f w (push t 0 (drop t u)) rs
+
+lower : a b ?
+	a < b : a
+	b
+
+define : z f w x ?
+	z = 1 : f
+	f = 1 : f
+	colon w space [x~ space] : 1
+	0
+
+around : z w x ?
+	z = 1 : w
+	wall w space [x~ space]
+
+`---- 3. 字下げの印 ----`
+
+times : n c ?
+	n > 0 : [c ~(times (n - 1) c)]
+
+`行の前に置く区切りと、本文`
+piece : g [t d b m n k x] ?
+	d > 0 & k > 0 : [space x~]
+	d > 0 : [cr x~]
+	joins g t b k : [~(times (g - t) dedent) space x~]
+	t > g : [space ~(times (t - g) indent) x~]
+	[~(times (g - t) dedent) cr x~]
+
+`行を読んだ後の深さ`
+level : g [t d b m n k x] ?
+	d > 0 : g
+	joins g t b k : lower g t
+	t
+
+glue : g [r ~rs] ?
+	rs : [~(piece g r) ~(glue (level g r) rs)]
+	[~(piece g r) ~(times (level g r) dedent)]
+
+`最初の行には、前の行へつなぐ区切りが無い`
+layout : [[t d b m n k x] ~rs] ?
+	joins 0 t b k : [x~ ~(glue 0 rs)]
+	rs : [~(times t indent) x~ ~(glue t rs)]
+	[~(times t indent) x~ ~(times t dedent)]
+
+`---- 全体 ----`
+
+`断る行と理由。無ければ、答えは無い`
+verdict : rs ? (unclosed rs) | (refuse 0 2 0 0 0 [(0 - 2)] rs)
+
+`断る物が在れば、答えは無い`
+preprocess : s ? judged (rows 0 1 0 0 s)
+
+judged : rs ?
+	!(verdict rs) : layout rs
