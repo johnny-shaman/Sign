@@ -95,6 +95,7 @@ function treeSize(x) {
 //
 // 具体化の順は、束ねた順である。字面は初めから値（0）、`:` の名前は定義した所で値（1）、仮引数は口に渡した所で値になり、外の `?` が先、
 // 同じ `?` の中では前の口が先。だから `f : x y ? x < y` の答えは y で、`f 1` と `y ? 1 < y` のどちらで呼んでも変わらない。
+// 単位の名前（未定義の名前と、恒等射の名前）は並びに何も足さないので 0（`0 < 5 nope` は `0 < 5`）。
 // 並べば左。3項の範囲は、2つの比べの両方に出る真ん中で、ここでは決めない。
 // ---------------------------------------------------------------------------
 const COMPARE = new Set([...Object.keys(FLIP), "==", "!=="]);
@@ -112,34 +113,49 @@ function freeIn(x, bound = new Set(), out = new Set()) {
   }
   return out;
 }
+/** 木を見れば単位と分かる名前か：未定義の名前と、右辺が恒等射と単位の名前だけの名前（`i : _`・`j : i i`）。 */
+function unitName(name, defs, seen = new Set()) {
+  if (!defs.has(name)) return true;
+  if (seen.has(name)) return false;
+  const inner = new Set(seen).add(name);
+  const unit = (t) => {
+    if (isIdAtom(t)) return true;
+    if (!bareAtom(t)) return false;
+    return t.core.c === "name" ? unitName(t.core.name, defs, inner) : t.core.c === "bracket" && t.core.rows.length === 1 && units(t.core.rows[0]);
+  };
+  const units = (row) => !!row && row.type === "seq" && row.terms.every(unit);
+  return units(defs.get(name).rhs);
+}
 /** 右の辺が答えになる比べの節を、answers へ集める。at は名前 → 具体化の順、level はそれまでに束ねた物の数、body は関数の本体か枝の値か。 */
-function rankSides(x, at, level, body, answers) {
+function rankSides(x, at, level, body, defs, answers) {
   if (!x || typeof x !== "object") return;
-  const go = (y, inBody = false) => rankSides(y, at, level, inBody, answers);
+  const go = (y, inBody = false) => rankSides(y, at, level, inBody, defs, answers);
   if (isOp(x, "?")) {
     const inner = new Map(at);
     const rows = blockOf(x.left);
     let n = level;
     for (const m of rows ? rows.flatMap((r) => (isOp(r, ":") ? [r] : r.terms || [])) : (x.left && x.left.terms) || []) {
       n++;
-      if (isOp(m, ":")) rankSides(m.right, new Map(inner), n, false, answers);
+      if (isOp(m, ":")) rankSides(m.right, new Map(inner), n, false, defs, answers);
       for (const name of namesIn(isOp(m, ":") ? m.left : m)) inner.set(name, n);
     }
-    return rankSides(x.right, inner, n, true, answers);
+    return rankSides(x.right, inner, n, true, defs, answers);
   }
   if (COMPARE.has(x.sym) && x.left && x.right) {
-    const rank = (side) => Math.max(0, ...[...freeIn(side)].map((n) => at.get(n) ?? 1));
+    const rank = (side) => Math.max(0, ...[...freeIn(side)].map((n) => at.get(n) ?? (unitName(n, defs) ? 0 : 1)));
     if (rank(x.right) > rank(x.left)) answers.add(x);
   }
   const rows = blockOf(x) || (x.c === "bracket" && x.rows.length > 1 ? x.rows : null);
   if (rows && !(body && blockOf(x)) && (rows.length > 1 || isOp(rows[0], ":"))) {
-    // 器の欄：前の欄は、置いた所で値になる名前。欄どうしは並ぶ。
+    // 器の欄：欄は、置いた所で値になる名前。欄どうしは並ぶ。値の欄からは前の欄だけ、関数の欄からは全部の欄が見える。
     const inner = new Map(at);
-    for (const r of rows) {
-      const name = isOp(r, ":") ? bareName(singleTerm(r.left)) : null;
-      rankSides(isOp(r, ":") ? r.right : r, inner, level + 1, false, answers);
-      if (name !== null) inner.set(name, level + 1);
-    }
+    const names = rows.map((r) => (isOp(r, ":") ? bareName(singleTerm(r.left)) : null));
+    const all = new Map([...at, ...names.filter((n) => n !== null).map((n) => [n, level + 1])]);
+    rows.forEach((r, i) => {
+      const value = isOp(r, ":") ? r.right : r;
+      rankSides(value, isOp(value, "?") ? all : new Map(inner), level + 1, false, defs, answers);
+      if (names[i] !== null) inner.set(names[i], level + 1);
+    });
     return;
   }
   if (rows) return rows.forEach((r) => (isOp(r, ":") ? (go(r.left), go(r.right, true)) : go(r, true)));
@@ -193,12 +209,12 @@ export class Elaborator {
     this.hush = 0;
     this.order = rows.length;
     this.answers = new WeakSet();
-    for (const row of rows) rankSides(isOp(row, ":") ? row.right : row, new Map(), 1, false, this.answers);
     rows.forEach((row, at) => {
       const name = this.defName(row);
       if (name === null) this.roots.push([row, at]);
       else if (!this.defs.has(name)) this.defs.set(name, { name, at, rhs: row.right, line: lineOf(row), op: lambdaOf(row.right) });
     });
+    for (const row of rows) rankSides(isOp(row, ":") ? row.right : row, new Map(), 1, false, this.defs, this.answers);
     this.run();
   }
 

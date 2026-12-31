@@ -792,7 +792,7 @@ function termNow(cx, t, env, line) {
     try {
       const vals = [];
       for (const x of ops) vals.push(operandOf(atomNow(cx, x, env, line), line));
-      return infixValue(cx, t, vals, line);
+      return infixValue(cx, t, vals, line, env);
     } finally {
       cx.nest--;
     }
@@ -827,7 +827,7 @@ function* evalTerm(cx, t, env, line, place = "keep") {
         if (v === NEED) v = yield evalTerm(cx, x, env, line);
         vals.push(operandOf(v, line));
       }
-      return infixValue(cx, t, vals, line);
+      return infixValue(cx, t, vals, line, env);
     }
     // 識別子の id（2026-11-09、R138。value_spec V5）：芯が id の値の印は、印に依らず `!_`（下の idMarked）。
     if (idMarked(t)) return UNIT;
@@ -966,7 +966,7 @@ const INFIX = new Set([...ARITH, ...ORDER, "="]);
 const infixOperands = (t) => (ORDER.has(t.sym) && t.left.type === "infix" && ORDER.has(t.left.sym) ? [t.left.left, t.left.right, t.right] : [t.left, t.right]);
 
 // 被演算子の値（operandOf の後）から中置の値（前の evalInfix の値の計算）。
-function infixValue(cx, t, vals, line) {
+function infixValue(cx, t, vals, line, env) {
   if (ARITH.has(t.sym)) return arith(cx, t.sym, vals[0], vals[1], line);
   if (ORDER.has(t.sym)) {
     // 括らない3項の連鎖（読む段が通すのは向きの揃った3項の範囲だけで、`<` と `<=`、`>` と `>=` は混ぜてもいい。2026-11-06 の寄せ5）：
@@ -977,15 +977,56 @@ function infixValue(cx, t, vals, line) {
       return holds(t.left.sym, a, b) && holds(t.sym, b, c) ? b : UNIT;
     }
     const [a, b] = vals;
-    // 成り立てば左、外れたら `!_`（0/1 の例外なし、U 10-27 23:01・U〔答え〕23:5x）。どちらかが `!_` なら `!_`（U 11-04）。
+    // 成り立てば、最後に具体化される名前を含む辺で、並べば左（alpha2/README.md の「立った比べが返す辺」、利用者 2026-12-31。alpha1 の V6 はいつも左）。
+    // 外れたら `!_`、どちらかが `!_` なら `!_`（U 11-04）。
     if (a === UNIT || b === UNIT) return UNIT;
-    return holds(t.sym, a, b) ? a : UNIT;
+    return !holds(t.sym, a, b) ? UNIT : rightIsLater(cx, t, env) ? b : a;
   }
   // Int の `=`（2026-11-06 の寄せ5、R119・V6）：`==` と同じ値で、等しければ左、違えば `!_`、どちらかが `!_` なら `!_`。
-  // 連鎖（`1 = 1 = 1`）は左の背骨の左畳みで、全部等しければ一番左、どこかが違えば `!_`。並び・番地・文字の `=` は V12 のまま（並びは operandOf が止める）。
+  // 連鎖（`1 = 1 = 1`）は左の背骨の左畳みで、全部等しければその値、どこかが違えば `!_`。並び・番地・文字の `=` は V12 のまま（並びは operandOf が止める）。
+  // 等しい Int は同じ値なので、どちらの辺を返しても変わらない（`==` も）。
   const [a, b] = vals;
   if (a === UNIT || b === UNIT) return UNIT;
   return a === b ? a : UNIT;
+}
+
+// 立った2項の比べ t の答えが右の辺か。木と束ねた順だけで決まるので、節ごとに1度だけ数える。
+const laterSides = new WeakMap();
+function rightIsLater(cx, t, env) {
+  let right = laterSides.get(t);
+  if (right === undefined) laterSides.set(t, (right = lastBound(cx, t.right, env) > lastBound(cx, t.left, env)));
+  return right;
+}
+// 木に出る名前のうち、最後に具体化される物の順（辺の中の関数が自分で束ねた名前は除く）。名前が無ければ 0。
+function lastBound(cx, tree, env) {
+  let last = 0;
+  const todo = [[tree, []]];
+  while (todo.length) {
+    const [x, own] = todo.pop();
+    if (!x || typeof x !== "object") continue;
+    if (x.c === "name") last = Math.max(last, own.includes(x.name) ? 0 : boundAt(cx, x.name, env));
+    else if (x.type === "op" && x.sym === "?") todo.push([x.right, [...own, ...((x.left && x.left.terms) || []).map(bareName)]]);
+    else for (const y of [x.left, x.right, x.core, ...(x.terms || []), ...(x.rows || [])]) todo.push([y, own]);
+  }
+  return last;
+}
+// 名前が具体化される順：`:` の名前は 1、仮引数は 2 からで、外の関数の口が先、同じ関数の中では前の口が先。単位の名前は並びに何も足さないので 0（`0 < 5 nope` は `0 < 5`）。
+function boundAt(cx, name, env) {
+  for (let e = env; e; e = e.parent) {
+    if (!e.vars.has(name)) continue;
+    let n = 2 + [...e.vars.keys()].indexOf(name);
+    for (let o = e.parent; o; o = o.parent) n += o.vars.size;
+    return n;
+  }
+  return unitName(cx, name) ? 0 : 1;
+}
+// 木を見れば単位と分かる名前か：未定義の名前（`!_`、R21）と、右辺が恒等射と単位の名前だけの名前（`i : _`・`j : i i`、R74）。
+function unitName(cx, name, seen = []) {
+  const d = cx.defs.get(name);
+  const only = (row) =>
+    !!row && row.type === "seq" &&
+    row.terms.every((t) => isIdAtom(t) || (bareAtom(t) && (t.core.c === "name" ? unitName(cx, t.core.name, [...seen, name]) : t.core.c === "bracket" && t.core.rows.length === 1 && only(t.core.rows[0]))));
+  return !d || (!seen.includes(name) && only(d.rhs));
 }
 
 function holds(sym, a, b) {
