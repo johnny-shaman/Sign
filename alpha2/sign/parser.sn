@@ -1,0 +1,341 @@
+`Sign で書いた構文の段（javascript/sign.pegjs と同じ仕事）。lexer.sn の後ろにつないで使う`
+``
+`前処理を通した文字列を受けて、行の木を返す。木は、節を1本の平らな並びに置き、番号で指す。`
+``
+`節は数4つ [種類 頭 尻 大きさ] である。頭と尻は、文字列のどこからどこまでかで、綴りはそこから読む。`
+`大きさは、その節と中の節が並びに占める数の数である。番号は、並びの中の位置である。`
+`  番号 i の節の、最初の子は   i + 4`
+`  番号 i の節の、次の兄弟は   i + 大きさ`
+`大きさは、置き場所に依らない。だから、後から括りで包んでも、中の節は書き直さない。`
+``
+`読む関数は、文字列 s と位置 p を受けて、読めた節の並びを返す。読めなければ、答えは無い。`
+`文法の「どちらか」は | 、「続けて」は関数の口になる（口の1つが無ければ、答えは無い）。`
+``
+`使い方は  parse (preprocess ソース)  である。読めないソースの答えは、無い。`
+
+`---- 節の種類 ----`
+
+aRow : 0
+aBracket : 1
+aNorm : 2
+aAbs : 3
+aIndent : 4
+aTerm : 5
+aPre : 6
+aPost : 7
+aString : 8
+aChar : 9
+aAddress : 10
+aRegister : 11
+aUnicode : 12
+aNumber : 13
+aName : 14
+aUnit : 15
+
+`中置は、ここに演算子表の段を足した数。表に無い綴りは、段が 0。段 10 と 12（空白）は、節にならない`
+aSign : 16
+aDefine : 18
+aGap : 26
+aCompare : 27
+aProduct : 28
+
+`---- 節 ----`
+
+leaf : k a b ? [k a b 4]
+
+node : k a b xs ? [k a b (||xs|| + 4) xs~]
+
+both : xs ys ? [xs~ ys~]
+
+`並びの最後の兄弟の尻`
+tail : i xs ?
+	i + xs ' (i + 3) < ||xs|| : tail (i + xs ' (i + 3)) xs
+	xs ' (i + 2)
+
+`並びの、番号 i より前`
+front : i xs ?
+	i > 0 : xs ' [0 ~ (i - 1)]
+
+`番号 i の、子の無い節`
+only : i xs ? leaf (xs ' (i)) (xs ' (i + 1)) (xs ' (i + 2))
+
+`---- 文字 ----`
+
+digit : c ? \0 <= c <= \9
+hex : c ? (digit c) | \a <= c <= \f | \A <= c <= \F
+bit : c ? c = \0 | c = \1
+letter : c ? \a <= c <= \z | \A <= c <= \Z
+word : c ? (letter c) | (digit c) | c = \_
+sign : c ? (one c) | c = \! | c = \" | c = \# | c = \$ | c = \- | c = \~ | c = \| | c = \@
+white : c ? c = space
+loose : c ? c = space | c = cr
+other : c ? c != quote & c != cr & c != lf
+
+`f に当たる文字の続きの後ろ`
+run : f s p ?
+	@f (s ' (p)) : run f s (p + 1)
+	p
+
+spaces : s p ? run $white s p
+
+`---- 値 ----`
+
+atom : s p ? atomBy (s ' (p)) s p
+
+atomBy : c s p ?
+	c = quote : string s p (run $other s (p + 1))
+	c = escape : letterOf (s ' (p + 1)) p
+	digit c : number s p (run $digit s p)
+	c = \- : negative s p (run $digit s (p + 1))
+	named s p
+
+string : s p e ?
+	s ' (e) = quote : leaf aString p (e + 1)
+
+letterOf : c p ?
+	c != cr : leaf aChar p (p + 2)
+
+`e は、数字の続きの後ろ`
+number : s p e ?
+	s ' (e) = \x & hex (s ' (e + 1)) : leaf aAddress p (run $hex s (e + 1))
+	s ' (e) = \u & hex (s ' (e + 1)) : leaf aUnicode p (run $hex s (e + 1))
+	e = p + 1 & s ' (p) = \0 & s ' (e) = \r & hex (s ' (e + 1)) : leaf aRegister p (run $hex s (e + 1))
+	e = p + 1 & s ' (p) = \0 & s ' (e) = \b & bit (s ' (e + 1)) : leaf aRegister p (run $bit s (e + 1))
+	decimal s p e
+
+decimal : s p e ?
+	s ' (e) = \. : leaf aNumber p (run $digit s (e + 1))
+	leaf aNumber p e
+
+negative : s p e ?
+	e > p + 1 : decimal s p e
+
+`名前と単位`
+named : s p ? namedBy (s ' (p)) s p
+
+namedBy : c s p ?
+	c = \_ & word (s ' (p + 1)) : leaf aName p (run $word s (p + 1))
+	c = \_ : leaf aUnit p (p + 1)
+	letter c : leaf aName p (run $word s p)
+
+`---- 括りと囲み ----`
+
+block : s p ? blockBy (s ' (p)) s p
+
+blockBy : c s p ?
+	c = \[ : bracket \] s p
+	c = \( : bracket \) s p
+	c = \{ : bracket \} s p
+	c = \| & s ' (p + 1) = \| : (fence 2 aNorm s p) | (fence 1 aAbs s p)
+	c = \| : fence 1 aAbs s p
+	c = indent : indented s p (lines s (spaces s (p + 1)))
+
+`q は閉じ。括りの縁では、空白と改行を読み飛ばす`
+bracket : q s p ? (filled q s p (lines s (run $loose s (p + 1)))) | (hollow q s p (run $loose s (p + 1)))
+
+filled : q s p xs ? shut1 q aBracket s p (run $loose s (tail 0 xs)) xs
+
+shut1 : q k s p e xs ?
+	s ' (e) = q : node k p (e + 1) xs
+
+hollow : q s p e ?
+	s ' (e) = q : leaf aBracket p (e + 1)
+
+indented : s p xs ? shut1 dedent aIndent s p (spaces s (tail 0 xs)) xs
+
+`ノルムは w が 2、絶対値は w が 1。囲みのすぐ中には、定義を置けない`
+fence : w k s p ? fenced w k s p (lines s (p + w))
+
+fenced : w k s p xs ?
+	defineAt 0 xs = ||xs|| & bars w s (tail 0 xs) : node k p ((tail 0 xs) + w) xs
+
+bars : w s e ?
+	s ' (e) = \| & w = 1 : rim s (e + 1)
+	s ' (e) = \| & s ' (e + 1) = \| : rim s (e + 2)
+
+`閉じた囲みの後ろは、空白・行の終わり・閉じのどれか`
+rim : s e ?
+	e = ||s|| : e
+	rimBy (s ' (e)) : e
+
+rimBy : c ? c = space | c = indent | c = cr | c = dedent | c = \] | c = \} | c = \)
+
+`行の並びにじかに在る : の番号。無ければ、並びの長さ`
+defineAt : i xs ?
+	i >= ||xs|| : i
+	xs ' (i) = aRow : defineAt (i + 4) xs
+	xs ' (i) = aDefine : i
+	defineAt (i + xs ' (i + 3)) xs
+
+`---- 項 ----`
+
+`印の付いた項は、印と核を1つの節にまとめる`
+item : s p ? (operand s p) | (operator s p (run $sign s p))
+
+operand : s p ? dressed p (pieces s p)
+
+dressed : p xs ?
+	xs ' 3 < ||xs|| : node aTerm p (tail 0 xs) xs
+	xs
+
+pieces : s p ? (marked (width (s ' (p)) s p) s p) | (dashed s p) | (posted s (core s p))
+
+marked : w s p ? both (leaf aPre p (p + w)) (pieces s (p + w))
+
+`前置の - は、括りと囲み・名前・単位の前でだけ印になる`
+dashed : s p ?
+	s ' (p) = \- : both (leaf aPre p (p + 1)) (posted s (bare s (p + 1)))
+
+bare : s p ? (block s p) | (named s p)
+
+core : s p ? (block s p) | (atom s p)
+
+posted : s xs ? [xs~ ~(posts s (xs ' 2))]
+
+posts : s e ?
+	postfix (s ' (e)) : [~(leaf aPost e (e + 1)) ~(posts s (e + 1))]
+
+postfix : c ? c = \! | c = \~ | c = \@
+
+`前置の印の長さ`
+width : c s p ?
+	c = \# & s ' (p + 1) = \# & s ' (p + 2) = \# : 3
+	c = \# & s ' (p + 1) = \# : 2
+	c = \! & s ' (p + 1) = \! : 2
+	c = \# | c = \! | c = \~ | c = \$ | c = \@ : 1
+
+`---- 中置 ----`
+
+operator : s p e ?
+	e > p : leaf (aSign + (stage s p (e - p))) p e
+
+`演算子表の段`
+stage : s p n ?
+	n = 1 : stage1 (s ' (p))
+	n = 2 : stage2 (s ' (p)) (s ' (p + 1))
+	n = 3 : stage3 (s ' (p)) (s ' (p + 1)) (s ' (p + 2))
+	0
+
+stage1 : c ?
+	c = \: : 2
+	c = \? : 3
+	c = \# : 4
+	c = \; : 5
+	c = \| : 6
+	c = \& : 7
+	c = \, : 9
+	c = \< | c = \= | c = \> : 11
+	c = \~ : 13
+	c = \+ | c = \- : 14
+	c = \* | c = \/ | c = \% : 15
+	c = \^ : 16
+	c = \' | c = \@ : 18
+	0
+
+stage2 : a b ?
+	a = \= & b = \= : 8
+	(a = \< | a = \> | a = \!) & b = \= : 11
+	a = \~ & (b = \+ | b = \- | b = \* | b = \/ | b = \^) : 13
+	(a = \< | a = \>) & a = b : 19
+	a = \| & b = \| : 20
+	a = \; & b = \; : 21
+	a = \& & b = \& : 22
+	0
+
+stage3 : a b c ?
+	(a = \= | a = \!) & b = \= & c = \= : 8
+	0
+
+`---- 行 ----`
+
+items : s p ? chain s (item s p)
+
+chain : s x ? [x~ ~(more s (x ' 2) (spaces s (x ' 2)))]
+
+`項の後ろ。e は項の尻、q は空白の後ろ`
+more : s e q ?
+	s ' (q) = group : items s (spaces s (q + 1))
+	q > e : items s q
+	s ' (q) = indent : items s q
+
+line : s p ? lined s p (items s p)
+
+lined : s p xs ? node aRow p (tail 0 xs) (grouped s 0 xs)
+
+lines : s p ? under s (line s p)
+
+under : s x ? [x~ ~(below s (x ' 2))]
+
+below : s e ?
+	s ' (e) = cr : lines s (spaces s (e + 1))
+
+`---- 組と、比較の辺 ----`
+
+cut : k ? aSign < k < aGap
+
+`空白2つ以上が続く所`
+gapped : s e ? s ' (spaces s e) = group
+
+`組の終わり。段 1〜9 の中置の番号か、空白2つ以上の後ろの項の番号。無ければ、並びの長さ`
+bound : s i xs ?
+	i >= ||xs|| : i
+	cut (xs ' (i)) : i
+	gapped s (xs ' (i + 2)) : i + xs ' (i + 3)
+	bound s (i + xs ' (i + 3)) xs
+
+`行を組に分ける。w は、前の組との境が空白2つ以上なら 1。段 1〜9 の中置の隣では、組の境にならない`
+grouped : s w xs ? groupedAt s w (bound s 0 xs) xs
+
+groupedAt : s w i xs ?
+	i >= ||xs|| : boxed w xs
+	cut (xs ' (i)) : [~(boxed w (front i xs)) ~(only i xs) ~(grouped s 0 (xs ' (i + 4)~))]
+	[~(boxed 1 (front i xs)) ~(grouped s 1 (xs ' (i)~))]
+
+`空白2つ以上の隣の組は、項が2つ以上なら括りにする。項が1つの組は、そのまま置く`
+boxed : w xs ?
+	w = 1 & xs ' 3 < ||xs|| : wrap (sided 0 xs)
+	sided 0 xs
+
+`比較の番号。無ければ、並びの長さ`
+comparison : i xs ?
+	i >= ||xs|| : i
+	xs ' (i) = aCompare : i
+	comparison (i + xs ' (i + 3)) xs
+
+`組を比較で切り、隣の切れ端を括りにする。w は、前の境が比較なら 1`
+sided : w xs ? sidedAt w (comparison 0 xs) xs
+
+sidedAt : w i xs ?
+	i >= ||xs|| : edged w xs
+	[~(edged 1 (front i xs)) ~(only i xs) ~(sided 1 (xs ' (i + 4)~))]
+
+`比較の隣の切れ端は、空白1つの余積の項が2つ以上なら括りにする`
+edged : w xs ?
+	w = 1 & apart 0 (xs ' 3) xs : wrap xs
+	xs
+
+`空白1つより強い中置でつながらずに隣り合う、2つの項の後ろの番号。無ければ、答えは無い`
+apart : i j xs ?
+	j < ||xs|| & xs ' (i) <= aProduct & xs ' (j) <= aProduct : j
+	j < ||xs|| : apart j (j + xs ' (j + 3)) xs
+
+`書いた括りと同じ形`
+wrap : xs ? node aBracket (xs ' 1) (tail 0 xs) (node aRow (xs ' 1) (tail 0 xs) xs)
+
+`---- 全体 ----`
+
+`行を読めるところまで読む。最後の行の尻が、読めた所になる`
+program : s p ? page s (line s (spaces s p))
+
+page : s x ? [x~ ~(turn s (spaces s (x ' 2)))]
+
+turn : s e ?
+	s ' (e) = cr : program s (run $eol s e)
+
+`読めた所。全部読めれば、文字列の長さ`
+reached : s xs ? run $loose s (tail 0 xs)
+
+parse : s ? parsed s (program s 0)
+
+parsed : s xs ?
+	reached s xs = ||s|| : xs
