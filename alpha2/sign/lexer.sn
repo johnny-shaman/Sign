@@ -43,11 +43,11 @@ two : a b ?
 
 one : c ? c = \: | c = \? | c = \, | c = \+ | c = \* | c = \/ | c = \= | c = \< | c = \> | c = \' | c = \; | c = \& | c = \% | c = \^
 
-`---- 歩き ----`
+`---- 歩き。残りを返す物は、受けた並びをそのまま返す（[c ~cs] と組み直すと、残り全部の写しになる） ----`
 
-skip : w [c ~cs] ?
-	c = w : skip w cs
-	[c ~cs]
+skip : w s ?
+	s ' 0 = w : skip w (s ' 1~)
+	s
 
 count : w [c ~cs] ?
 	c = w : 1 + (count w cs)
@@ -64,11 +64,11 @@ over : [c ~cs] ?
 	over cs
 
 `閉じの後ろ（行の中で閉じない " は、行の終わりまで）`
-past : q [c ~cs] ?
-	c = q : cs
-	eol c : [c ~cs]
-	c = escape & q = dquote & plain (cs ' 0) : past q (cs ' 1~)
-	past q cs
+past : q s ?
+	s ' 0 = q : s ' 1~
+	eol (s ' 0) : s
+	s ' 0 = escape & q = dquote & plain (s ' 1) : past q (s ' 2~)
+	past q (s ' 1~)
 
 `---- 1. 行の記録 ----`
 

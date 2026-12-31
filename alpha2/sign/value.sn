@@ -1,0 +1,373 @@
+`Sign で書いた値の段（compiler/elaborate.js の仕事のうち、Int だけのプログラムの分）。lexer.sn・parser.sn・tree.sn・coproduct.sn の後ろにつないで使う`
+``
+`余積解決器の木を受けて、文字列を見なくても命令にできる木を返す。節は今までと同じ、数4つ [種類 甲 乙 大きさ] の平らな並びである。`
+`ここで決まる物は、字面の値、名前の指す物（口の番号か、定義の番号）、立った比べが返す辺、知らせに書く行番号、上の行で下の名前を使った所。`
+``
+`まだ持っていない形には cRefuse の節を置く。flaw が、そこから [行 理由] を答える。`
+``
+`使い方は  elaborate s (numbered 0 0 行の表 木)  である（s は前処理を通した文字列、行の表は origins が作る）。`
+
+`---- 節の種類。甲と乙に何を置くかと、子 ----`
+
+`甲は値`
+cInt : 60
+`口。甲は口の番号`
+cSeat : 61
+`値の定義の答え。甲は定義の番号`
+cHome : 62
+`いつも無い`
+cNone : 63
+`Int に入らない字面。乙は行`
+cOver : 64
+`まだ走っていない名前。甲は名前の場所、乙は行`
+cLate : 65
+`算術とビット。甲は演算の番号、乙は行。片方が無ければ、残った方`
+cArith : 66
+`; 両方が在れば無い`
+cXor : 67
+cAnd : 68
+cOr : 69
+`比べ。甲は関係の番号、乙は、立った時に右の辺を返すなら 1`
+cMatch : 70
+`3項の範囲。甲と乙は、2つの関係の番号`
+cRange : 71
+`!= と !== 。乙は cMatch と同じ。片方が無ければ、残った方`
+cUnlike : 72
+`前置の - 。乙は行`
+cMinus : 73
+`絶対値。乙は行`
+cAbs : 74
+`ノルム`
+cNorm : 75
+`値の所の前置の ! 。中を計算して、いつも無い`
+cNot : 76
+`!!`
+cFlip : 77
+`呼び出し。甲は関数の番号`
+cCall : 78
+`走るまで分からない前後。甲の定義が走った後か見て、まだなら最初の子（cLate）、済んでいれば次の子`
+cGuard : 79
+`場合分け。子は、枝（cWhen・cUnless）と、ただの行`
+cCase : 80
+cWhen : 81
+`条件が無い時に選ぶ枝（!x）`
+cUnless : 82
+`関数。甲は番号、乙は口の数`
+cFunc : 83
+`走らせる行。甲は番号`
+cRow : 84
+`値の定義。甲は番号`
+cDef : 85
+`まだ持っていない形。甲は理由の番号、乙は行`
+cRefuse : 86
+
+`---- 行の表。前処理を通した文字列の場所と、元のソースの行の組 ----`
+
+`記録の前に置いた区切りの長さ（lexer.sn の piece と同じ）`
+gutter : g [t d b m n k x] ?
+	d > 0 : 1
+	joins g t b k & t > g : 1
+	1 + |g - t|
+
+`g は今の深さ、p は今の場所`
+origins : g p [r ~rs] ?
+	rs : [(p + (gutter g r)) (r ' 4) ~(origins (level g r) (p + (gutter g r) + ||r ' 6||) rs)]
+	[(p + (gutter g r)) (r ' 4)]
+
+`最初の行の前には、区切りが1つ少ない`
+origin : rs ? origins 0 -1 rs
+
+`行の節の頭を、元のソースの行番号に替える。j は、行の表の今の所`
+numbered : i j ls ts ?
+	i < ||ts|| & ts ' (i) != aRow : [~(ts ' [i ~ (i + 3)]) ~(numbered (i + 4) j ls ts)]
+	i < ||ts|| & ls ' (j + 2) <= ts ' (i + 1) : numbered i (j + 2) ls ts
+	i < ||ts|| : [aRow (ls ' (j + 1)) ~(ts ' [(i + 2) ~ (i + 3)]) ~(numbered (i + 4) j ls ts)]
+
+`---- 行の名札。行ごとに、数4つ [名前の頭 名前の尻 番号 種類] ----`
+``
+`番号は、木の中の行の番号。種類は、0 値の定義、1 名前だけを受ける関数、2 まだ持っていない関数、3 走らせる行`
+
+census : i e ts ?
+	i < e : [~((enrol i (i + 4) ts) | [0 0 i 3]) ~(census (sibling i ts) e ts)]
+
+enrol : i j ts ?
+	ts ' (j) = aDefine : enrolAs i (nameOf (j + 4) ts) (skin (right j ts) ts) ts
+
+enrolAs : i n r ts ? [~(ts ' [(n + 1) ~ (n + 2)]) i (sortOf r ts)]
+
+`1行の括りと行を外した中身`
+skin : i ts ?
+	ts ' (i) = aRow : skin (i + 4) ts
+	ts ' (i) > aIndent | ts ' (i) = aNorm | ts ' (i) = aAbs | ts ' (i + 3) = 4 : i
+	vessel i ts : i
+	skin (i + 4) ts
+
+sortOf : r ts ?
+	ts ' (r) = aLambda & (arity (r + 4) ts) : 1
+	ts ' (r) = aLambda | ts ' (r) = aShort | ts ' (r) = aCompose | ts ' (r) = aUnit : 2
+	0
+
+`名前だけの仮引数の数。ほかの形が混ざれば、答えは無い`
+arity : i ts ?
+	ts ' (i) = aName : 1
+	ts ' (i) = aProduct : arityIn (i + 4) (sibling i ts) 0 ts
+
+arityIn : i e n ts ?
+	i >= e : n
+	ts ' (i) = aName : arityIn (i + 4) e (n + 1) ts
+
+`名前 p〜q の名札の番号。同じ名前が2つ在れば、始めの方`
+tagOf : s p q i fs ?
+	i < ||fs|| & fs ' (i + 1) - fs ' (i) = q - p & (alike s p (fs ' (i)) (q - p)) : i
+	i < ||fs|| : tagOf s p q (i + 4) fs
+
+`---- 口。l は仮引数の節の番号で、関数の外では -1 ----`
+
+`名前 p〜q の口の番号。同じ名前が2つ在れば、後ろの方`
+mouthOf : s p q l ts ?
+	l >= 0 & ts ' (l) = aName : mouthAt s p q l 0 ts
+	l >= 0 : mouthIn s p q (l + 4) (sibling l ts) 0 ts
+
+mouthIn : s p q i e k ts ?
+	i < e : (mouthIn s p q (i + 4) e (k + 1) ts) | (mouthAt s p q i k ts)
+
+mouthAt : s p q i k ts ?
+	ts ' (i + 2) - ts ' (i + 1) = q - p & (alike s p (ts ' (i + 1)) (q - p)) : k
+
+`---- 値。r は行番号、o は、今の行（関数の中なら、その定義の行）の番号 ----`
+
+made : i l r o fs s ts ? madeBy (ts ' (i)) i l r o fs s ts
+
+madeBy : k i l r o fs s ts ?
+	k = aRow : made (i + 4) l (ts ' (i + 1)) o fs s ts
+	k = aNumber : literal (ts ' (i + 1)) (ts ' (i + 2)) r s
+	k = aName : pointed (ts ' (i + 1)) (ts ' (i + 2)) l r o fs s ts
+	(k = aBracket | k = aIndent) & ts ' (i + 3) = 4 : leaf cNone 0 0
+	(k = aBracket | k = aIndent) & (vessel i ts) : leaf cRefuse 2 r
+	k = aBracket | k = aIndent : made (i + 4) l r o fs s ts
+	(k = aAbs | k = aNorm) & (ts ' (i + 3) = 4 | ts ' (i + 8) = aUnit | (vessel i ts)) : leaf cRefuse 4 r
+	k = aAbs : node cAbs 0 r (made (i + 4) l r o fs s ts)
+	k = aNorm : node cNorm 0 r (made (i + 4) l r o fs s ts)
+	k = aTerm : worn (i + 4) (sibling i ts) l r o fs s ts
+	k = aCall : applied (skin (i + 4) ts) (sibling (i + 4) ts) (sibling i ts) l r o fs s ts
+	k = aUnit | k = aVoid | k = aShort | k = aCompose : leaf cNone 0 0
+	k = aProduct : leaf cRefuse 3 r
+	joint k : paired k (i + 4) (right i ts) i l r o fs s ts
+	k <= aUnit : leaf cRefuse 1 r
+	leaf cRefuse 4 r
+
+`字面。小数は、まだ無い`
+literal : p q r s ?
+	dotted p q s : leaf cRefuse 1 r
+	(valued p q s) | (leaf cOver 0 r)
+
+dotted : p q s ?
+	p < q & s ' (p) = \. : 1
+	p < q : dotted (p + 1) q s
+
+`負の側へ積んでから、正の数なら符号を戻す（一番小さい Int も読める）`
+valued : p q s ?
+	s ' (p) = \- : integer (tally 0 (p + 1) q s)
+	integer -(tally 0 p q s)
+
+integer : v ? leaf cInt v 0
+
+tally : a p q s ?
+	p < q : tally (a * 10 & a * 10 - (s ' (p) - \0)) (p + 1) q s
+	a
+
+`名前。関数の名前は、値の所に置けば、口が残るので無い`
+pointed : p q l r o fs s ts ? (seated1 (mouthOf s p q l ts)) | (homed (tagOf s p q 0 fs) p l r o fs) | (leaf cNone 0 0)
+
+seated1 : k ? leaf cSeat k 0
+
+homed : t p l r o fs ?
+	fs ' (t + 3) = 0 : guarded (fs ' (t + 2)) p l r o fs (leaf cHome (fs ' (t + 2)) 0)
+	leaf cNone 0 0
+
+`定義 g を使う節 xs を、g が走った後かで包む。関数の中から後ろの定義を使う時だけ、走る時に見る`
+guarded : g p l r o fs xs ?
+	g < o : xs
+	l < 0 : leaf cLate p r
+	g = o : xs
+	apartOf o g 0 fs : node cGuard g 0 [~(leaf cLate p r) xs~]
+	xs
+
+`2つの行の間に、走る行が在るか`
+apartOf : o g i fs ?
+	i < ||fs|| & o < fs ' (i + 2) < g & fs ' (i + 3) != 1 : 1
+	i < ||fs|| : apartOf o g (i + 4) fs
+
+`---- 印の付いた項。j は、まだ当てていない最初の印 ----`
+
+worn : j e l r o fs s ts ?
+	ts ' (j) = aPre : wornBy (s ' (ts ' (j + 1))) (ts ' (j + 2) - ts ' (j + 1)) (j + 4) e l r o fs s ts
+	sibling j ts = e : made j l r o fs s ts
+	leaf cRefuse 5 r
+
+wornBy : c n j e l r o fs s ts ?
+	c = \- : node cMinus 0 r (worn j e l r o fs s ts)
+	c = \! & n = 1 : node cNot 0 r (worn j e l r o fs s ts)
+	c = \! : node cFlip 0 r (worn j e l r o fs s ts)
+	c = \~ : worn j e l r o fs s ts
+	leaf cRefuse 5 r
+
+`---- 中置。a と b は、左と右の被演算子 ----`
+
+paired : k a b i l r o fs s ts ?
+	ts ' (a) = aHole | ts ' (b) = aHole : leaf cRefuse 4 r
+	k = aCompare & ts ' (a) = aCompare & (ordered a s ts) & (ordered i s ts) : node cRange (relation a s ts) (relation i s ts) [~(made (a + 4) l r o fs s ts) ~(made (right a ts) l r o fs s ts) ~(made b l r o fs s ts)]
+	pairedAs k (s ' (ts ' (i + 1))) a b i l r o fs s ts
+
+pairedAs : k c a b i l r o fs s ts ?
+	k = 21 : node cXor 0 r (sides a b l r o fs s ts)
+	k = aEither : node cOr 0 r (sides a b l r o fs s ts)
+	k = 23 : node cAnd 0 r (sides a b l r o fs s ts)
+	(k = aEqual | k = aCompare) & c = \! : node cUnlike 6 (later2 a b l fs s ts) (sides a b l r o fs s ts)
+	k = aEqual : node cMatch 5 0 (sides a b l r o fs s ts)
+	k = aCompare : node cMatch (relation i s ts) (later2 a b l fs s ts) (sides a b l r o fs s ts)
+	(k = 30 | k = 31 | 35 <= k <= 38) : node cArith (calculus c) r (sides a b l r o fs s ts)
+	k = aComma | k = 29 : leaf cRefuse 3 r
+	leaf cRefuse 6 r
+
+sides : a b l r o fs s ts ? [~(made a l r o fs s ts) ~(made b l r o fs s ts)]
+
+`演算の番号`
+calculus : c ?
+	c = \+ : 1
+	c = \- : 2
+	c = \* : 3
+	c = \/ : 4
+	c = \% : 5
+	c = \| : 6
+	c = \; : 7
+	c = \& : 8
+	c = \< : 9
+	10
+
+`関係の番号。< <= > >= = !=`
+relation : i s ts ? relationBy (s ' (ts ' (i + 1))) (ts ' (i + 2) - ts ' (i + 1))
+
+relationBy : c n ?
+	c = \< : n
+	c = \> : n + 2
+	c = \= : 5
+	6
+
+ordered : i s ts ? (relation i s ts) < 5
+
+`立った比べが右の辺を返すか。最後に具体化される名前を含む辺が答えで、並べば左（README の「立った比べが返す辺」）`
+later2 : a b l fs s ts ?
+	(birth b (sibling b ts) 0 l fs s ts) > (birth a (sibling a ts) 0 l fs s ts) : 1
+	0
+
+`番号 i から e までの中の名前の、具体化の順。字面は 0、定義の名前は 1、口は前から 2・3・…`
+birth : i e m l fs s ts ?
+	i >= e : m
+	ts ' (i) = aName : birth (i + 4) e (most m (birthOf (ts ' (i + 1)) (ts ' (i + 2)) l fs s ts)) l fs s ts
+	birth (i + 4) e m l fs s ts
+
+birthOf : p q l fs s ts ? (bornAt (mouthOf s p q l ts)) | (bornHome (tagOf s p q 0 fs)) | 0
+
+bornAt : k ? k + 2
+
+bornHome : t ? 1 | t
+
+most : a b ?
+	a > b : a
+	b
+
+`---- 適用。f は関数の節、j〜e は実引数 ----`
+
+applied : f j e l r o fs s ts ?
+	ts ' (f) = aName : (appliedTo (tagOf s (ts ' (f + 1)) (ts ' (f + 2)) 0 fs) f j e l r o fs s ts) | (leaf cRefuse 4 r)
+	leaf cRefuse 4 r
+
+`口の数と実引数の数が同じ時だけ`
+appliedTo : t f j e l r o fs s ts ?
+	fs ' (t + 3) = 1 & (arity (mouthsOf (fs ' (t + 2)) ts) ts) = (tallied j e 0 ts) : guarded (fs ' (t + 2)) (ts ' (f + 1)) l r o fs (node cCall (fs ' (t + 2)) r (arguments j e l r o fs s ts))
+
+tallied : j e n ts ?
+	j < e : tallied (sibling j ts) e (n + 1) ts
+	n
+
+arguments : j e l r o fs s ts ?
+	j < e : [~(made j l r o fs s ts) ~(arguments (sibling j ts) e l r o fs s ts)]
+
+`定義の行 g の、関数の節と、仮引数の節`
+lambdaOf : g ts ? skin (right (g + 4) ts) ts
+
+mouthsOf : g ts ? (lambdaOf g ts) + 4
+
+`---- 本体。行が2つ以上なら、場合分け ----`
+
+bodied : i l r o fs s ts ?
+	ts ' (i) = aIndent & (vessel i ts) & (muddled (i + 4) (sibling i ts) 0 0 ts) : leaf cRefuse 9 (muddled (i + 4) (sibling i ts) 0 0 ts)
+	ts ' (i) = aIndent & (vessel i ts) : node cCase 0 r (branches (i + 4) (sibling i ts) l o fs s ts)
+	made i l r o fs s ts
+
+`枝のある本体の、枝の前か間に在る、裸の行の行番号（仕様 R130）。b は今までに見た裸の行、w は枝が今までに在ったか`
+muddled : j e b w ts ?
+	j < e & ts ' (j + 4) = aDefine & b > 0 : ts ' (b + 1)
+	j < e & ts ' (j + 4) = aDefine : muddled (sibling j ts) e b 1 ts
+	j < e & sibling j ts < e & w = 1 : ts ' (j + 1)
+	j < e : muddled (sibling j ts) e j w ts
+
+branches : j e l o fs s ts ?
+	j < e : [~(branch (j + 4) l (ts ' (j + 1)) o fs s ts) ~(branches (sibling j ts) e l o fs s ts)]
+
+branch : i l r o fs s ts ?
+	ts ' (i) = aDefine & (denied (i + 4) s ts) : node cUnless 0 r [~(made (i + 12) l r o fs s ts) ~(bodied (right i ts) l r o fs s ts)]
+	ts ' (i) = aDefine : node cWhen 0 r [~(made (i + 4) l r o fs s ts) ~(bodied (right i ts) l r o fs s ts)]
+	made i l r o fs s ts
+
+`条件の全体が !x か（印は ! 1つだけ）`
+denied : i s ts ?
+	ts ' (i) = aTerm & ts ' (i + 4) = aPre & s ' (ts ' (i + 5)) = \! & ts ' (i + 6) - ts ' (i + 5) = 1 : sibling (i + 8) ts = sibling i ts
+
+`---- 全体 ----`
+
+elaborate : s ts ? worked 0 (census 0 (||ts||) ts) s ts
+
+`名札の番号 i から後ろの行`
+worked : i fs s ts ?
+	i < ||fs|| & (repeated i fs s) : leaf cRefuse 8 (ts ' (fs ' (i + 2) + 1))
+	i < ||fs|| : [~(workedAs (fs ' (i + 3)) (fs ' (i + 2)) (ts ' (fs ' (i + 2) + 1)) fs s ts) ~(worked (i + 4) fs s ts)]
+
+`同じ名前が、前の行にも在るか`
+repeated : i fs s ? fs ' (i + 3) < 3 & (tagOf s (fs ' (i)) (fs ' (i + 1)) 0 fs) < i
+
+workedAs : k g r fs s ts ?
+	k = 0 : defined g r (skin (right (g + 4) ts) ts) fs s ts
+	k = 1 & (doubled ((mouthsOf g ts) + 4) (sibling (mouthsOf g ts) ts) 0 (mouthsOf g ts) s ts) : leaf cRefuse 8 r
+	k = 1 : node cFunc g (arity (mouthsOf g ts) ts) (bodied (right (lambdaOf g ts) ts) (mouthsOf g ts) r g fs s ts)
+	k = 2 : leaf cRefuse 7 r
+	node cRow g 0 (made (g + 4) -1 r g fs s ts)
+
+`i から後ろの仮引数に、同じ名前が2つ在るか。k は i の口の番号、l は仮引数の節`
+doubled : i e k l s ts ?
+	i < e & (mouthOf s (ts ' (i + 1)) (ts ' (i + 2)) l ts) != k : 1
+	i < e : doubled (i + 4) e (k + 1) l s ts
+
+`関数の別名は、まだ無い`
+defined : g r j fs s ts ?
+	ts ' (j) = aName & fs ' ((tagOf s (ts ' (j + 1)) (ts ' (j + 2)) 0 fs) + 3) != 0 : leaf cRefuse 7 r
+	node cDef g 0 (made (right (g + 4) ts) -1 r g fs s ts)
+
+`まだ持っていない形の、行と理由。無ければ、答えは無い`
+flaw : i cs ?
+	i < ||cs|| & cs ' (i) = cRefuse : told (cs ' (i + 2)) (cs ' (i + 1))
+	i < ||cs|| : flaw (i + 4) cs
+
+told : r n ? [r (reason n)]
+
+reason : n ?
+	n = 1 : `value-literal`
+	n = 2 : `value-fields`
+	n = 3 : `value-list`
+	n = 4 : `value-function`
+	n = 5 : `value-mark`
+	n = 6 : `value-operator`
+	n = 7 : `value-definition`
+	n = 8 : `name-duplicate`
+	`body-bare-row-between`
