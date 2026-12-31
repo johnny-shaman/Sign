@@ -2,8 +2,8 @@
  * 型と区間。型はコンパイルの間だけ在り、出した ASM には1つも残らない。
  *
  * 型は書いた人から受け取らない。値の生まれ（字面・演算子・器の形）から出して、枝の合う所で合わせる（join）だけで全部決まる。
- * 種類は Lambek の席（`ReturnDispatch.lean` の Seat）に合わせた：点（Int・Float・Char）、番地の範囲（List）、積（Tup・Struct）、関数。
- * 関数は種類でなく値（どの木か）で持つので、ここには無い（elaborate.js の fn）。
+ * 種類は Lambek の席（`ReturnDispatch.lean` の Seat）に合わせた：点（Int・UInt・Float・Char・番地）、番地の範囲（List）、積（Tup・Struct）、関数。
+ * 関数は種類でなく値（どの木か）で持つ（elaborate.js の fn）。欄にしまう時と `$` で持ち上げた時だけ、木を鍵に、束ねた値を語にして、ここの型になる。
  */
 import { OperationError } from "../javascript/errors.js";
 
@@ -16,15 +16,29 @@ export class NotYet extends OperationError {
   }
 }
 
+/** Char の幅を変えてやり直す合図（字面か計算が ASCII の外へ出た）。 */
+export class Widen extends Error {}
+/** 書き写しで式が大きくなりすぎた合図。大きい被演算子を呼び出しに分けて、始めからやり直す。 */
+export class TooBig extends Error {}
+
 export const NEVER = { k: "never" }; // 返らない・まだ決まっていない（不動点の出発点）
 export const VOID = { k: "void" }; // `!_`
 export const ONE = { k: "one" }; // 在ることだけ（`!x` が立った時。語を持たない）
 export const INT = { k: "int" };
+export const UINT = { k: "uint" }; // `0r…`・`0b…`。2^64 で回る
+export const ADDR = { k: "addr" }; // `0x…`。番地どうしの足し引きと比べだけが在る
 export const FLOAT = { k: "float" };
 export const CHAR = { k: "char" };
 export const list = (el) => ({ k: "list", el });
 export const tup = (ts) => ({ k: "tup", ts });
 export const struct = (names, ts) => ({ k: "struct", names, ts });
+/**
+ * 範囲。要素を並べずに、いまの値・刻み・終わりだけを持つ（語は ts の順）。op は次の値の作り方で、"~" は終わりへ向かって1つずつ。
+ * 刻みが字面なら型の側に持つ（lit）。終わりが無ければ閉じていない（closed が偽）。
+ */
+export const range = (op, el, { lit = null, by = null, closed = true } = {}) => ({ k: "range", op, el, lit, closed, ts: [el, ...(op === "~" || lit !== null ? [] : [by]), ...(closed ? [el] : [])] });
+/** 関数を値として運ぶ時の型。k は "code"（欄の関数）か "ref"（`$` で持ち上げた番地）。語は束ねた値だけで、どの関数かは型が持つ。 */
+export const code = (k, key, ts, make, name) => ({ k, key, ts, make, name });
 
 export function typeKey(t) {
   switch (t.k) {
@@ -34,6 +48,11 @@ export function typeKey(t) {
       return `[${t.ts.map(typeKey).join(" ")}]`;
     case "struct":
       return `[${t.names.map((n, i) => `${n}:${typeKey(t.ts[i])}`).join(" ")}]`;
+    case "range":
+      return `${typeKey(t.el)}~${t.op}${t.lit ?? "?"}${t.closed ? "~" : ""}`;
+    case "code":
+    case "ref":
+      return `${t.k}<${t.key}>`;
     default:
       return t.k;
   }
@@ -44,32 +63,41 @@ export const sameType = (a, b) => typeKey(a) === typeKey(b);
 export function words(t) {
   switch (t.k) {
     case "int":
+    case "uint":
+    case "addr":
     case "char":
       return ["g"];
     case "float":
       return ["x"];
     case "list":
       return ["g", "g"];
-    case "tup":
-    case "struct":
-      return t.ts.flatMap(words);
     default:
-      return [];
+      return t.ts ? t.ts.flatMap(words) : [];
   }
 }
 
-/** 器の中の1要素の大きさ（バイト）。Char だけが詰まる（1）。積の中の語は 8 ずつ並ぶ。 */
-export const sizeOf = (t) => (t.k === "char" ? 1 : 8 * words(t).length);
+/** 文字列の1文字の幅（バイト）。プログラムの中の Char が全部 ASCII と分かれば 1、そうでなければ 4。 */
+let charBytes = 1;
+export const setCharBytes = (n) => (charBytes = n);
+export const charTop = () => (charBytes === 1 ? 127n : 0x10ffffn);
+/** 器の中の1要素の大きさ（バイト）。Char だけが詰まる。積の中の語は 8 ずつ並ぶ。 */
+export const sizeOf = (t) => (t.k === "char" ? charBytes : 8 * words(t).length);
 /** 器の中の1要素の語の置き場：{ off, c, size }。 */
-export const layout = (t) => (t.k === "char" ? [{ off: 0, c: "g", size: 1 }] : words(t).map((c, i) => ({ off: 8 * i, c, size: 8 })));
+export const layout = (t) => (t.k === "char" ? [{ off: 0, c: "g", size: charBytes }] : words(t).map((c, i) => ({ off: 8 * i, c, size: 8 })));
 
-export const hasList = (t) => t.k === "list" || ((t.k === "tup" || t.k === "struct") && t.ts.some(hasList));
+export const hasList = (t) => t.k === "list" || (!!t.ts && t.ts.some(hasList));
+export const isText = (t) => t.k === "list" && t.el.k === "char";
+/** 数か文字か番地（語1つの点）。 */
+export const isPoint = (t) => ["int", "uint", "float", "char", "addr"].includes(t.k);
 
 /** 2つの道の型を合わせる。`!_` と「返らない」はどちらの型にも合う。`[x] ≅ x` なので、点と器は器に合う。 */
 export function join(a, b, line) {
   if (a.k === "never" || a.k === "void") return b.k === "never" ? a : b;
   if (b.k === "never" || b.k === "void") return a;
   if (sameType(a, b)) return a;
+  // 閉じた範囲は、要素を並べた器と同じ物。
+  if (a.k === "range" && a.closed) return join(list(a.el), b, line);
+  if (b.k === "range" && b.closed) return join(a, list(b.el), line);
   if (a.k === "list" || b.k === "list") {
     const [l, o] = a.k === "list" ? [a, b] : [b, a];
     if (o.k === "list") return list(join(l.el, o.el, line));
@@ -87,11 +115,14 @@ export function join(a, b, line) {
   throw new NotYet(`型の違う2つの道（${showType(a)} と ${showType(b)}）の合流`, line);
 }
 
-const NAMES = { int: "Int", float: "Float", char: "Char", never: "返らない", void: "!_", one: "_" };
+const NAMES = { int: "Int", uint: "UInt", addr: "番地", float: "Float", char: "Char", never: "返らない", void: "!_", one: "_" };
 export function showType(t) {
   if (t.k === "list") return t.el.k === "char" ? "String" : `[~${showType(t.el)}]`;
   if (t.k === "tup") return `[${t.ts.map(showType).join(" ")}]`;
   if (t.k === "struct") return `[${t.names.map((n, i) => `${n}:${showType(t.ts[i])}`).join(" ")}]`;
+  if (t.k === "range") return `${showType(t.el)} の範囲`;
+  if (t.k === "code") return "関数";
+  if (t.k === "ref") return "関数の番地";
   return NAMES[t.k];
 }
 

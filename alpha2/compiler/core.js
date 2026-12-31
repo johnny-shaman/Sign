@@ -20,11 +20,13 @@
  *   prim { op, args, … }          命令1つか2つの計算。mv なら無い出口もある（溢れ・0 除算）
  *   cmp  { op, args, c }          比べ。値は持たず、在る・無いの2つの出口だけ
  *   call { spec, args }           呼び出し（pins は、足し上げの輪が積んで持つ引数。accumulate.js）
- *   ext  { name, args }           ランタイムの呼び出し（外へ書く）
+ *   ext  { name, args }           ランタイムの呼び出し（外へ書く・Float の冪と余り）
+ *   note { id }                   information の印を1つ立てる（無い道の途中に置く。書くのは行の終わり）
+ *   cut  { id }                   走っている行をここで打ち切る（答えは `!_`。まだ走っていない定義の名前を引いた時）
  *   build { el, items }           器を1つ、要素を前から置いて作る
  *   bind { x, e, k, a }           e が在れば席 x に置いて k へ、無ければ a へ（a が null なら e はいつも在る）
  */
-import { NEVER, VOID, ONE, join, words, hull, FULL, point } from "./types.js";
+import { NEVER, VOID, ONE, join, words, hull, FULL, point, sameType } from "./types.js";
 
 let ids = 0;
 export const seat = (c, nw = false) => ({ id: ++ids, c, nw });
@@ -72,6 +74,9 @@ export function fv(n) {
       n.args.forEach(add);
       if (n.pins) n.pins.forEach(add);
       break;
+    case "fn":
+      if (n.held) n.held().forEach(add); // 関数が捕まえている値
+      break;
     case "build":
       for (const it of n.items) it.e ? all(it.e) : it.p.forEach(add);
       break;
@@ -92,10 +97,16 @@ export const val = (d, facts, me = false) => ({ n: "val", d, t: d.t, mv: me, me,
 export const nothing = (facts) => ({ n: "void", t: VOID, mv: true, facts });
 export const one = (facts) => val({ d: "val", t: ONE, p: [] }, facts);
 export const stop = (why, line) => ({ n: "stop", why, line, t: NEVER, mv: false });
+export const cut = (id) => ({ n: "cut", id, t: NEVER, mv: false });
+/** 続きの無い節か（まだ持っていない形か、行の打ち切り）。 */
+export const ends = (n) => n.n === "stop" || n.n === "cut";
 
 export function bind(x, e, k, a, line) {
   // 答えがそのまま e の答えなら、包まない（末尾の呼び出しが末尾のまま残る）。
-  if (e.n !== "cmp" && k.n === "val" && !k.me && k.d.p.length === x.length && x.length > 0 && k.d.p.every((at, i) => at.a === "v" && at.p === x[i]) && (!a || a.n === "void")) return e;
+  if (e.n !== "cmp" && k.n === "val" && !k.me && k.d.p.length === x.length && x.length > 0 && k.d.p.every((at, i) => at.a === "v" && at.p === x[i]) && (!a || a.n === "void")) {
+    if (sameType(k.t, e.t)) return e;
+    if (e.n === "prim") return { ...e, t: k.t }; // 同じ語を、別の型として読む（文字の番号と Int など）
+  }
   if (pure(e) && x.every((p) => !fv(k).has(p.id))) return k;
   return { n: "bind", x, e, k, a, t: a ? join(k.t, a.t, line) : k.t, mv: k.mv || (!!a && a.mv) };
 }
@@ -122,7 +133,7 @@ export function walk(n, f, tail = true) {
 export function rangeOf(n, facts) {
   let r = null;
   leaves(n, (m) => {
-    if (m.n === "void" || m.n === "stop") return;
+    if (m.n === "void" || ends(m)) return;
     const x = m.n === "val" && m.d.p.length === 1 ? (m.facts || facts).get(m.d.p[0]) : m.n === "prim" && m.r ? m.r : FULL;
     r = r ? hull(r, x) : x;
   });

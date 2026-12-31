@@ -12,14 +12,18 @@
  * - 器の要素になる器は、別の積み場（arena）へ移してから番地を置く。だから器のスタックの上の物を下へ詰めても、要素の指す先は動かない。
  */
 import { NotYet, INT, words, sizeOf, layout, sameType, hasList, showType } from "./types.js";
-import { fv, V, val, nothing, fresh, leaves, walk, isNew } from "./core.js";
+import { fv, V, val, nothing, fresh, leaves, walk, isNew, ends } from "./core.js";
 
 /** 置いてある字面のバイト列（どちらの的もリトルエンディアン）。 */
 export function bytesOf(cells) {
   const out = [];
   for (const c of cells) {
     if (c.size === 1) out.push(Buffer.from([Number(c.v)]));
-    else {
+    else if (c.size === 4) {
+      const b = Buffer.alloc(4);
+      b.writeUInt32LE(Number(c.v));
+      out.push(b);
+    } else {
       const b = Buffer.alloc(8);
       if (c.c === "x") b.writeDoubleLE(c.v);
       else b.writeBigInt64LE(c.v);
@@ -45,6 +49,14 @@ export function magic(d) {
     }
   }
 }
+
+const NOTICE = {
+  "zero-division": "0 で割ったので `!_` です",
+  "int-overflow": "Int（64 bit）に入らないので `!_` です",
+  "no-operation": "当たる演算が無いので `!_` です",
+};
+/** information の文（理由の名前の後ろに、名前が付くことがある）。 */
+const noticeText = (why) => NOTICE[why] || `まだ走っていない定義の名前 ${why.split(" ")[1]} を引いたので、この行の答えは \`!_\` です`;
 
 const union = (...ss) => {
   const s = new Set();
@@ -90,14 +102,15 @@ function copies(n) {
 }
 /** 字面のまま端に書ける、短い置いてある器か。 */
 const brief = ({ p: [p, e] }) => p.a === "l" && e.a === "l" && e.off - p.off <= 32;
-const weight = (n) => (n && !(n.n === "call" && n.spec.cold) ? (calls(n) ? 1000 : 0) + (n.n === "bind" ? 1 + weight(n.k) + weight(n.a) : n.n === "void" || n.n === "stop" ? 0 : 1) : 0);
+const weight = (n) => (n && !(n.n === "call" && n.spec.cold) && !(n.n === "bind" && n.e.n === "note") ? (calls(n) ? 1000 : 0) + (n.n === "bind" ? 1 + weight(n.k) + weight(n.a) : n.n === "void" || ends(n) ? 0 : 1) : 0);
+const DIV = new Set(["div", "mod", "udiv", "umod"]);
 /** 節のどこかに割り算があるか（x64 は rax と rdx を使う）。 */
 const divCache = new WeakMap();
 function divides(n) {
   if (!n || typeof n !== "object") return false;
   if (divCache.has(n)) return divCache.get(n);
   let r = false;
-  if (n.n === "prim") r = n.op === "div" || n.op === "mod";
+  if (n.n === "prim") r = DIV.has(n.op);
   else if (n.n === "bind") r = divides(n.e) || divides(n.k) || divides(n.a);
   else if (n.n === "build") r = n.items.some((it) => divides(it.e));
   divCache.set(n, r);
@@ -120,7 +133,9 @@ export class Generator {
     this.stops = new Map();
     this.arenas = new Set();
     this.nested = program.nested;
-    this.narrow = [...program.data.values()].some((d) => d.cells.some((c) => c.size === 1));
+    this.quads = new Map();
+    this.areaWords = 0;
+    this.narrow = [...program.data.values()].some((d) => d.cells.some((c) => c.size < 8));
   }
 
   // -------------------------------------------------------------------------
@@ -130,13 +145,13 @@ export class Generator {
     const { P, T } = this;
     this.flags();
     this.leavers();
-    for (const s of P.live) if (!s.global || this.initialised(s)) this.func(s);
+    for (const s of P.live) this.func(s);
     const body = this.lines;
     this.lines = [];
-    T.entry(this, P.globals.filter((s) => this.initialised(s)), P.rows);
+    T.entry(this, [...P.globals, ...P.rows].sort((a, b) => a.at - b.at));
     const main = this.lines;
     this.lines = [];
-    this.data(P.live.filter((s) => this.initialised(s)));
+    this.data(P.globals);
     return [...T.head(P), ...main, ...body, ...this.lines].join("\n") + "\n";
   }
   // 置いてある字面と、値の定義の置き場。
@@ -148,26 +163,46 @@ export class Generator {
       this.mark(d.label);
       for (let i = 0; i < b.length; i += 16) this.put(`.byte ${[...b.subarray(i, i + 16)].join(", ")}`);
     }
-    if (this.floats.size) this.put("\t.p2align 3", true);
+    if (this.floats.size || this.quads.size) this.put("\t.p2align 3", true);
+    for (const [v, l] of this.quads) {
+      this.mark(l);
+      this.put(`.quad ${v}`);
+    }
     for (const [key, f] of this.floats) {
       this.mark(f.label);
       this.put(`.quad 0x${Buffer.from(key, "hex").readBigUInt64LE(0).toString(16)}   ${this.T.comment} ${f.v}`);
     }
+    // information の文。番号 → 頭と終わりの番地。
+    const notes = [...this.P.notes.values()];
+    notes.forEach((n) => {
+      this.mark(`i${n.id}`);
+      this.put(`.byte ${[...Buffer.from(`information: ${noticeText(n.why)}（${n.line} 行目）\n`, "utf8")].join(", ")}`);
+      this.mark(`i${n.id}.end`);
+    });
+    this.put("\t.p2align 3", true);
+    this.put("\t.globl sign_note_text, sign_notes, sign_notes_end", true);
+    this.mark("sign_note_text");
+    for (const n of notes) this.put(`.quad i${n.id}, i${n.id}.end`);
     for (const [why, l] of this.stops) {
       this.mark(l);
       this.put(`.byte ${[...Buffer.from(why, "utf8")].join(", ")}`);
       this.mark(`${l}.end`);
     }
-    if (!globals.length) return;
     this.put("\t.bss", true);
     this.put("\t.p2align 3", true);
     for (const s of globals) {
       this.mark(`g${s.id}`);
       this.put(`.zero ${8 * (words(s.ret).length + 1)}`);
     }
+    this.area();
   }
-  initialised(s) {
-    return s.global && s.used === this.P.round;
+  area() {
+    this.mark("sign_notes");
+    this.put(`.zero ${Math.max(1, this.P.notes.size)}`);
+    this.mark("sign_notes_end");
+    this.put("\t.p2align 3", true);
+    this.mark("sign_area");
+    if (this.areaWords) this.put(`.zero ${8 * this.areaWords}`);
   }
   name(s) {
     return `${s.name.replace(/[^A-Za-z0-9_.]/g, "_").replace(/^([0-9])/, "_$1")}.${s.id}`;
@@ -205,12 +240,14 @@ export class Generator {
     this.spec = s;
     this.queue = [];
     this.retry = new Map();
+    this.notes = new Map();
     this.start = this.lines.length;
     const src = s.line ? (this.P.source[s.line - 1] || "").trim() : "";
     this.put(`${T.comment} ${s.name}${src ? `   ${s.line}: ${src}` : ""}   →  ${showType(s.ret)}${s.mv ? " か !_" : ""}`, true);
     T.funcHead(this, this.name(s));
     let loops = false;
     walk(s.body, (n, tail) => (loops ||= tail && n.n === "call" && n.spec === s));
+    if (this.argRegs(s.args.map((p) => p.c)).some((r) => typeof r === "number")) loops = false;
     this.head = this.name(s);
     this.from = new Map(); // 席の id → その席の指す器を持つ囲いの目印の id
     const st = new State();
@@ -236,6 +273,10 @@ export class Generator {
       st.slots.push(...held.map((p) => p.id));
       live = union(live, s.pins.map((p) => p.id));
     }
+    // 口がレジスタに入り切らない関数は、いつも頭から入り直す（溢れた口は、ランタイムの置き場で渡して、入口でスタックへ積む）。
+    const regs = this.argRegs(s.args.map((p) => p.c));
+    const wide = regs.some((r) => typeof r === "number");
+    if (wide) loops = false;
     s.moving = loops ? this.movingVessel(s) : null;
     if (s.moving !== null) {
       const [mark] = fresh(INT).x;
@@ -246,10 +287,13 @@ export class Generator {
       this.from.set(s.args[s.moving].id, from).set(s.args[s.moving + 1].id, from);
     }
     this.base = st.frame;
-    this.argRegs(s.args.map((p) => p.c), s).forEach((r, i) => st.loc.set(s.args[i].id, { p: s.args[i], r, s: null }));
+    regs.forEach((r, i) => typeof r === "string" && st.loc.set(s.args[i].id, { p: s.args[i], r, s: null }));
+    this.fromArea(s.args, regs, st);
     if (loops) {
       this.head = this.label();
-      T.loopHead(this, this.head);
+      let calls = false;
+      walk(s.body, (n, tail) => (calls ||= (n.n === "call" && !tail) || n.n === "ext"));
+      T.loopHead(this, this.head, !calls);
     }
     this.gen(s.body, live, C, st);
     while (this.queue.length) this.queue.shift()();
@@ -272,21 +316,51 @@ export class Generator {
     const [i] = moved;
     return made && moved.size === 1 && i >= 0 ? i : null;
   }
-  argRegs(classes, s) {
+  /** 語の級の並び → 渡すレジスタ。入り切らない語は、ランタイムの置き場（sign_area）の番号。 */
+  assign(classes, bank) {
     const n = { g: 0, x: 0 };
-    return classes.map((c) => {
-      const r = this.T.args[c][n[c]++];
-      if (!r) throw new NotYet(`レジスタに入り切らない数の仮引数（\`${s.name}\`）`, s.line);
-      return r;
-    });
+    let k = 0;
+    const out = classes.map((c) => bank[c][n[c]++] ?? k++);
+    this.areaWords = Math.max(this.areaWords, k);
+    return out;
+  }
+  argRegs(classes) {
+    return this.assign(classes, this.T.args);
   }
   retRegs(classes) {
-    const n = { g: 0, x: 0 };
-    return classes.map((c) => {
-      const r = this.T.rets[c][n[c]++];
-      if (!r) throw new NotYet(`レジスタに入り切らない答え（\`${this.spec.name}\`）`, this.spec.line);
-      return r;
-    });
+    return this.assign(classes, this.T.rets);
+  }
+  /** 語をまとめて渡す：置き場の分を先に、それからレジスタの分をいちどきに。 */
+  hand(atoms, dst, st, more = []) {
+    atoms.forEach((at, i) => typeof dst[i] === "number" && this.T.put64(this, this.T.areaMem(this, dst[i]), this.op(at, st)));
+    this.T.moves(this, [...atoms.map((at, i) => ({ c: this.classOf(at), dst: dst[i], src: this.op(at, st) })).filter((m) => typeof m.dst === "string"), ...more]);
+  }
+  /** 置き場で受けた語を、スタックに積む。 */
+  fromArea(x, regs, st) {
+    const over = x.filter((_, i) => typeof regs[i] === "number");
+    this.reserve(over, st);
+    x.forEach((p, i) => typeof regs[i] === "number" && this.T.copy64(this, this.T.slotMem(this.T.slotOff(st.frame, st.loc.get(p.id).s)), this.T.areaMem(this, regs[i])));
+  }
+  /** 席の置き場を、スタックに空ける。 */
+  reserve(ps, st) {
+    if (!ps.length) return;
+    this.T.reserve(this, ps.length);
+    for (const p of ps) {
+      st.loc.set(p.id, { p, r: null, s: st.slots.length });
+      st.slots.push(p.id);
+    }
+  }
+  /** 計算の前に、使えるレジスタを空けておく（need は級ごとの本数）。足りない分は、この計算で使わない値をスタックへ移す。 */
+  room(st, need, later, ids = new Set()) {
+    for (const c of ["g", "x"]) {
+      if (!need[c]) continue;
+      const held = [...st.loc].filter(([id, l]) => l.r && l.p.c === c && this.T.pool[c].includes(l.r) && (later.has(id) || ids.has(id)));
+      const over = held.length + need[c] - this.T.pool[c].length;
+      if (over <= 0) continue;
+      const out = held.filter(([id]) => !ids.has(id)).sort(([, l], [, m]) => (l.s === null) - (m.s === null)).slice(0, over);
+      this.spill(st, new Set(out.map(([id]) => id)));
+      for (const [, l] of out) l.r = null;
+    }
   }
 
   put(line, raw = false) {
@@ -356,7 +430,7 @@ export class Generator {
     if (hint && !busy.has(hint) && !(avoid && avoid.has(hint))) return hint;
     for (const r of this.T.pool[c]) if (!busy.has(r) && !(avoid && avoid.has(r))) return r;
     for (const r of this.T.pool[c]) if (!busy.has(r)) return r;
-    throw new NotYet(`同時に要る値がレジスタに入り切らない式（\`${this.spec.name}\`）`, this.spec.line);
+    throw new Error(`内部の誤り：レジスタが空いていない（\`${this.spec.name}\`、${this.spec.line} 行目）`);
   }
   /** 原子をレジスタに置く。席なら、読んだ所を覚えておく。 */
   reg(at, c, st, busy, more) {
@@ -419,7 +493,7 @@ export class Generator {
     const { T } = this;
     const held = [...(this.link ? [V(this.link)] : []), ...n.pins];
     const ready = held.every((at, i) => at.a === "v" && st.slots[i] === at.p.id && st.loc.get(at.p.id).s === i);
-    const regs = this.argRegs(n.args.map((at) => this.classOf(at)), n.spec);
+    const regs = this.argRegs(n.args.map((at) => this.classOf(at)));
     const ms = n.args.map((at, i) => ({ c: this.classOf(at), dst: regs[i], src: this.op(at, st) }));
     if (ready) {
       T.moves(this, ms);
@@ -445,7 +519,7 @@ export class Generator {
     }
   }
   setRegs(x, regs, st) {
-    x.forEach((p, i) => st.loc.set(p.id, { p, r: regs[i], s: null }));
+    x.forEach((p, i) => st.loc.set(p.id, typeof regs[i] === "number" ? { p, r: null, s: regs[i] } : { p, r: regs[i], s: null }));
   }
 
   /** 席 p を次に使う所のレジスタ（そこで生まれれば、移す命令が要らない）。 */
@@ -455,7 +529,7 @@ export class Generator {
         const { e } = n;
         const at = e.args ? e.args.findIndex((x) => x.a === "v" && x.p === p) : -1;
         if (at >= 0 && (e.n === "call" || e.n === "ext")) return this.argOf(e, at);
-        if (at === 0 && e.n === "prim" && n.x.length === 1 && n.x[0].c === p.c && !["ld", "div", "mod"].includes(e.op) && !fv(n.k).has(p.id)) p = n.x[0];
+        if (at === 0 && e.n === "prim" && n.x.length === 1 && n.x[0].c === p.c && !e.op !== "ld" && !DIV.has(e.op) && !fv(n.k).has(p.id)) p = n.x[0];
         n = n.a && weight(n.a) > weight(n.k) && fv(n.a).has(p.id) ? n.a : fv(n.k).has(p.id) ? n.k : n.a;
         continue;
       }
@@ -493,6 +567,8 @@ export class Generator {
         return this.T.jump(this, C.absent(st));
       case "stop":
         return this.T.stop(this, this.why(n));
+      case "cut":
+        return this.T.cut(this, n.id);
       case "bind":
         return this.genBind(n, live, C, st);
       case "call":
@@ -503,6 +579,18 @@ export class Generator {
         return this.genBuild(n, live, C, st);
     }
     return this.bound(n, live, C, st);
+  }
+  /** 無い道の頭で、information の印を立ててから行く。 */
+  noted(id, to) {
+    if (id === undefined) return to;
+    const key = `${id}/${to}`;
+    if (!this.notes.has(key)) {
+      this.notes.set(key, this.later(() => {
+        this.T.note(this, id);
+        this.T.jump(this, to);
+      }));
+    }
+    return this.notes.get(key);
   }
   why(n) {
     const key = `${n.why}${n.line ? `（${n.line} 行目）` : ""}`;
@@ -570,7 +658,8 @@ export class Generator {
     switch (e.n) {
       case "prim": {
         this.prune(st, union(later, fv(e)));
-        const lab = e.mv ? this.edge(a, live, C, this.after(st, later)) : null;
+        this.room(st, T.need(e), later, fv(e));
+        const lab = e.mv ? this.noted(e.note, this.edge(a, live, C, this.after(st, later))) : null;
         T.prim(this, e, x[0], later, st, { hint: this.hint(x[0], k, C), avoid: divides(k) ? T.divRegs : null }, lab);
         const from = this.marks(fv(e));
         if (from.size && e.op === "padd") this.from.set(x[0].id, from);
@@ -580,6 +669,10 @@ export class Generator {
       }
       case "cmp":
         return this.genCmp(n, live, C, st, later);
+      case "note":
+        this.prune(st, later);
+        T.note(this, e.id);
+        return this.follow(k, live, C, st);
       case "ext":
       case "call":
         if (e.n === "ext" || !(e.t.k === "list" && e.spec.append)) return this.genCall(n, live, C, st, later);
@@ -587,22 +680,30 @@ export class Generator {
     if (e.t.k === "list" && (e.n === "build" || places(e))) return this.genPlace(n, live, C, st, later);
     // 道の分かれる式：答えを席に置いて、1か所に合流する。
     this.prune(st, union(later, fv(e)));
-    const busy = calls(e) || later.size > 7;
+    const count = (ps, c) => ps.filter((p) => p.c === c).length;
+    const kin = [...later].map((id) => st.loc.get(id)).filter((l) => l).map((l) => l.p);
+    const tight = ["g", "x"].some((c) => count(x, c) + count(kin, c) + 4 > T.pool[c].length);
+    const busy = calls(e) || later.size > 7 || tight;
     if (busy) this.spill(st, later);
     const own = this.fence(e, live, C, st);
     ({ C, live } = own);
     later = union(later, live);
+    // レジスタに入り切らない席は、始めからスタックで受ける。
+    const used = { g: 0, x: 0 };
+    const over = x.filter((p) => ++used[p.c] > T.pool[p.c].length - 4);
+    this.reserve(over, st);
     const base = st.clone();
-    this.prune(base, later);
+    this.prune(base, union(later, over.map((p) => p.id)));
     if (busy) this.forget(base);
     const kept = this.keep(base, later);
     const regs = x.map((p) => {
+      if (over.includes(p)) return base.loc.get(p.id).s;
       const r = this.alloc(p.c, kept, { hint: this.hint(p, k, C), avoid: divides(k) ? T.divRegs : null });
       kept.add(r);
       return r;
     });
     const [yes, no] = [this.label(), a ? this.label() : null];
-    this.gen(e, later, new Join(this, base, regs, x, yes, no), st);
+    this.gen(e, union(later, over.map((p) => p.id)), new Join(this, base, regs, x, yes, no), st);
     if (a) {
       const s = base.clone();
       this.queue.push(() => {
@@ -648,6 +749,7 @@ export class Generator {
   genCmp(n, live, C, st, later) {
     const { e, k, a } = n;
     this.prune(st, union(later, fv(e)));
+    this.room(st, { g: 3, x: 3 }, later, fv(e));
     const cc = this.T.cmp(this, e, later, st);
     const s = this.after(st, later);
     const [hot, cold, holds] = weight(k) >= weight(a) ? [k, a, false] : [a, k, true];
@@ -657,8 +759,7 @@ export class Generator {
   }
 
   passArgs(e, st) {
-    const regs = this.argRegs(e.args.map((at) => this.classOf(at)), e.spec || { name: e.name });
-    this.T.moves(this, e.args.map((at, i) => ({ c: this.classOf(at), dst: regs[i], src: this.op(at, st) })));
+    this.hand(e.args, this.argRegs(e.args.map((at) => this.classOf(at))), st);
   }
   genCall(n, live, C, st, later) {
     const { x, e, k, a } = n;
@@ -674,11 +775,13 @@ export class Generator {
     if (e.t.k === "void") return this.T.jump(this, this.edge(a, live, C, st));
     if (x.length) {
       const regs = this.retRegs(x.map((p) => p.c));
-      this.setRegs(x, regs, st);
+      const inside = (_, i) => typeof regs[i] === "string";
+      this.setRegs(x.filter(inside), regs.filter((r) => typeof r === "string"), st);
       // 後で割り算をまたぐなら、割り算の使わない所へ移しておく。
       if (a && e.t.k === "list") {
         this.T.branch(this, this.T.cmp(this, { op: "=", args: x.map(V), c: "p" }, union(later, x.map((p) => p.id)), st), this.edge(a, live, C, this.after(st, later)), true);
       } else if (a) this.T.ifAbsent(this, this.edge(a, live, C, this.after(st, later)));
+      this.fromArea(x, regs, st);
       if (divides(k)) {
         const kept = this.keep(st, union(fv(k), live));
         for (const p of x) {
@@ -707,6 +810,7 @@ export class Generator {
     const busy = copies(e);
     this.prune(st, union(later, fv(e)));
     if (busy) this.spill(st, later);
+    else this.room(st, { g: 2 }, later, fv(e));
     let mark = p;
     let arena = null;
     if (this.nested && hasList(e.t.el) && !C.append) {
@@ -744,6 +848,7 @@ export class Generator {
     C = new Region(this, C, mark, "top", outer);
     outer = union(outer, [mark.id]);
     if (fv(k).has(end.id)) {
+      this.room(base, { g: 1 }, union(later, [p.id, ...marks]));
       const r = this.alloc("g", this.keep(base, union(later, [p.id, ...marks])), { hint: this.hint(end, k, C) });
       T.readTop(this, r);
       base.loc.set(end.id, { p: end, r, s: null });
@@ -766,7 +871,7 @@ export class Generator {
       const it = n.items[i];
       const need = rest(i + 1);
       if (!it.e) {
-        layout(n.el).forEach((cell, j) => T.storeTop(this, it.p[j], cell, off + cell.off, st, union(need, fv({ n: "val", d: { p: it.p } }))));
+        this.cells(it.p, n.el, off, need, st);
         off += w;
         this.prune(st, need);
         continue;
@@ -788,6 +893,14 @@ export class Generator {
     if (off) T.bumpTop(this, off);
     return C.done(st);
   }
+  /** 1つの要素の語を、端から off の所へ置く。 */
+  cells(p, el, off, live, st) {
+    layout(el).forEach((cell, j) => {
+      const left = fv({ n: "val", d: { p: p.slice(j) } });
+      this.room(st, { g: 1, x: 1 }, union(live, left));
+      this.T.storeTop(this, p[j], cell, off + cell.off, st, union(live, left));
+    });
+  }
   /** 値を端に置く（器なら要素を写す、点なら1つの要素）。 */
   append(d, el, live, st) {
     const { T } = this;
@@ -808,7 +921,7 @@ export class Generator {
       return undefined;
     }
     if (!sameType(d.t, el)) throw new NotYet(`${showType(d.t)} を ${showType(el)} の器へ置く形`, this.spec.line);
-    layout(el).forEach((cell, j) => T.storeTop(this, d.p[j], cell, cell.off, st, union(live, fv({ n: "val", d }))));
+    this.cells(d.p, el, 0, live, st);
     return T.bumpTop(this, sizeOf(el));
   }
 }
@@ -839,8 +952,7 @@ class Return {
       g.append(n.d, spec.ret.el, live, st);
       return this.done(st);
     }
-    const regs = g.retRegs(n.d.p.map((at) => g.classOf(at)));
-    g.T.moves(g, n.d.p.map((at, i) => ({ c: g.classOf(at), dst: regs[i], src: g.op(at, st) })));
+    g.hand(n.d.p, g.retRegs(n.d.p.map((at) => g.classOf(at))), st);
     g.unwind(st, st.frame);
     if (spec.flag) g.T.present(g);
     return g.T.ret(g);
@@ -882,7 +994,7 @@ class Join {
     Object.assign(this, { g, frame: base.frame, hold: g.holds(base), regs, x, yes, no, append: false, stubs: new Map() });
   }
   place(n, i) {
-    return this.regs[i] || null;
+    return typeof this.regs[i] === "string" ? this.regs[i] : null;
   }
   value(n, live, st) {
     const { g } = this;
@@ -891,7 +1003,10 @@ class Join {
       g.T.branch(g, cc, this.absent(st), true);
     }
     if (n.d.p.length !== this.regs.length) throw new Error("内部の誤り：合流の語の数が合わない");
-    g.T.moves(g, [...n.d.p.map((at, i) => ({ c: g.classOf(at), dst: this.regs[i], src: g.op(at, st) })), ...g.back(this.hold, st)]);
+    // スタックで受ける席を先に置いてから、レジスタの分をいちどきに。
+    const ms = n.d.p.map((at, i) => ({ c: g.classOf(at), dst: this.regs[i], src: g.op(at, st) }));
+    for (const m of ms) if (typeof m.dst === "number") g.T.put64(g, g.T.slotMem(g.T.slotOff(st.frame, m.dst)), m.src);
+    g.T.moves(g, [...ms.filter((m) => typeof m.dst === "string"), ...g.back(this.hold, st)]);
     g.T.release(g, st.frame - this.frame);
     g.T.jump(g, this.yes);
   }
@@ -1046,7 +1161,7 @@ class Region {
     const seen = g.marks(fv(n));
     if (arena && !seen.has(arena.mark.id)) T.writeArena(g, arena.mark, st);
     const made = [...seen].some((m) => m !== loop.mark.id && !g.arenas.has(m));
-    const regs = g.argRegs(n.args.map((at) => g.classOf(at)), g.spec);
+    const regs = g.argRegs(n.args.map((at) => g.classOf(at)));
     if (made) {
       const rest = n.args.filter((_, j) => j !== i && j !== i + 1);
       g.spill(st, union(fv({ n: "val", d: { p: rest } }), [loop.mark.id, ...g.linked()]));

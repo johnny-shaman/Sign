@@ -42,6 +42,28 @@ export const x64 = {
     if (o.k === "l") return g.put(`lea ${r}, ${at(o)}`);
     return g.put(`mov ${r}, ${o.k === "s" ? `qword ptr ${mem(o.off)}` : o.r}`);
   },
+  // ---- レジスタに入り切らない語（xmm15 だけを借りる）
+  need: (e) => ({ g: ["div", "mod", "udiv", "umod"].includes(e.op) ? 6 : 3, x: 3 }),
+  slotMem: (off) => mem(off),
+  areaMem: (g, k) => `[rip+sign_area${k ? `+${8 * k}` : ""}]`,
+  reserve: (g, n) => g.put(`lea rsp, [rsp-${8 * n}]`),
+  copy64(g, to, from) {
+    g.put(`movsd xmm15, qword ptr ${from}`);
+    g.put(`movsd qword ptr ${to}, xmm15`);
+  },
+  put64(g, to, o) {
+    if (o.k === "r") return g.put(`${o.r[0] === "x" ? "movsd" : "mov"} qword ptr ${to}, ${o.r}`);
+    if (o.k === "i" && imm32(o.v)) return g.put(`mov qword ptr ${to}, ${hex(o.v)}`);
+    if (o.k === "s") return this.copy64(g, to, mem(o.off));
+    const v = o.k === "l" ? `${o.label}+${o.off}` : null;
+    if (o.k === "f") g.put(`movsd xmm15, ${this.fp(g, o.v)}`);
+    else {
+      const key = v || hex(o.v);
+      if (!g.quads.has(key)) g.quads.set(key, `q${g.quads.size}`);
+      g.put(`movsd xmm15, qword ptr [rip+${g.quads.get(key)}]`);
+    }
+    return g.put(`movsd qword ptr ${to}, xmm15`);
+  },
   move(g, r, o) {
     if (o.k !== "r" || o.r !== r) this.load(g, "g", r, o);
   },
@@ -117,6 +139,12 @@ export const x64 = {
     g.put("mov eax, 0");
     g.put("mov edx, 0");
   },
+  // information の印を立てる。行の打ち切りは、印を立ててから、行の始まりへ戻る。
+  note: (g, id) => g.put(`or byte ptr [rip+sign_notes+${id}], 1`),
+  cut(g, id) {
+    g.put(`mov edi, ${id}`);
+    g.put("jmp sign_cut");
+  },
   stop(g, l) {
     g.put(`lea rdi, [rip+${l}]`);
     g.put(`lea rsi, [rip+${l}.end]`);
@@ -126,8 +154,9 @@ export const x64 = {
     g.put("\t.p2align 4", true);
     g.mark(name);
   },
-  loopHead(g, l) {
-    g.put("\t.p2align 4", true);
+  /** 中で何も呼ばない短い輪は、命令の置き場の1段（32 バイト）に収まると速い。 */
+  loopHead(g, l, tight) {
+    g.put(`\t.p2align ${tight ? 5 : 4}`, true);
     g.mark(l);
   },
 
@@ -156,7 +185,7 @@ export const x64 = {
       } else g.put(`ucomisd ${r}, ${o.k === "f" ? this.fp(g, o.v) : o.k === "s" ? `qword ptr ${mem(o.off)}` : o.r}`);
       return op === ">" ? ["a", "be"] : op === ">=" ? ["ae", "b"] : { eq: op === "=" };
     }
-    const cc = (e.c === "p" ? PC : CC)[op];
+    const cc = (e.c === "p" || e.c === "u" ? PC : CC)[op];
     const oa = g.op(a, st);
     const ob = g.op(b, st);
     if (ob.k === "i" && ob.v === 0n && e.c !== "p") {
@@ -223,7 +252,39 @@ export const x64 = {
       const base = a.a === "l" ? null : reg(a);
       const m = base ? plus(base, e.off) : at({ label: a.label, off: a.off + e.off });
       const r = dest(e.c === "x" ? null : a);
-      g.put(e.c === "x" ? `movsd ${r}, qword ptr ${m}` : e.size === 1 ? `movzx ${low(r)}, byte ptr ${m}` : `mov ${r}, qword ptr ${m}`);
+      g.put(e.c === "x" ? `movsd ${r}, qword ptr ${m}` : e.size === 1 ? `movzx ${low(r)}, byte ptr ${m}` : e.size === 4 ? `mov ${low(r)}, dword ptr ${m}` : `mov ${r}, qword ptr ${m}`);
+      return set(r);
+    }
+    if (op === "i2f" || op === "u2f") {
+      const o = g.op(a, st);
+      const r = dest(null);
+      g.put(`xorps ${r}, ${r}`);
+      if (op === "i2f") {
+        g.put(`cvtsi2sd ${r}, ${o.k === "s" ? `qword ptr ${mem(o.off)}` : reg(a)}`);
+        return set(r);
+      }
+      // 上の桁の立った数は、半分にして写してから倍にする（落ちる桁は、丸めのために残す）。
+      const s = reg(a);
+      const done = g.label();
+      const big = g.later(() => {
+        const [t, u] = ["rax", "rdx"];
+        g.put(`push ${t}`);
+        g.put(`push ${u}`);
+        g.put(`mov ${t}, ${s}`);
+        g.put(`mov ${u}, ${t}`);
+        g.put(`shr ${t}, 1`);
+        g.put(`and ${low(u)}, 1`);
+        g.put(`or ${t}, ${u}`);
+        g.put(`cvtsi2sd ${r}, ${t}`);
+        g.put(`addsd ${r}, ${r}`);
+        g.put(`pop ${u}`);
+        g.put(`pop ${t}`);
+        g.put(`jmp ${done}`);
+      });
+      g.put(`test ${s}, ${s}`);
+      g.put(`js ${big}`);
+      g.put(`cvtsi2sd ${r}, ${s}`);
+      g.mark(done);
       return set(r);
     }
     if (e.t.k === "float") {
@@ -283,6 +344,44 @@ export const x64 = {
       if (lab) g.put(`jo ${lab}`);
       return set(r);
     }
+    if (op === "and" || op === "or" || op === "xor") {
+      const [p, q] = b.a !== "i" && !dying(a) && dying(b) ? [b, a] : [a, b];
+      const y = src(q);
+      const r = dest(p, [y].filter((s) => /^r\w+$/.test(s) && s !== g.op(p, st).r));
+      this.move(g, r, g.op(p, st));
+      g.put(`${op} ${r}, ${y}`);
+      return set(r);
+    }
+    if (op === "not") {
+      const r = dest(a);
+      this.move(g, r, g.op(a, st));
+      g.put(`not ${r}`);
+      return set(r);
+    }
+    if (op === "shl" || op === "sar" || op === "shr") {
+      if (b.a === "i") {
+        const r = dest(a);
+        this.move(g, r, g.op(a, st));
+        if (b.v) g.put(`${op} ${r}, ${b.v}`);
+        return set(r);
+      }
+      // 桁の数は cl に置く決まりなので、rcx に居る値は借りた所へ退ける。
+      const [s, n] = [reg(a), reg(b)];
+      const r = dest(a, ["rcx", n]);
+      if (r !== s) g.put(`mov ${r}, ${s}`);
+      let t = null;
+      if (n !== "rcx") {
+        if (kept.has("rcx")) {
+          t = g.alloc("g", new Set([...busy, r]));
+          g.put(`mov ${t}, rcx`);
+        }
+        g.put(`mov ecx, ${low(n)}`);
+      }
+      g.put(`${op} ${r}, cl`);
+      if (t) g.put(`mov rcx, ${t}`);
+      else if (n !== "rcx") for (const l of st.loc.values()) if (l.r === "rcx") l.r = null;
+      return set(r);
+    }
     if (op === "plen") {
       const p = src(a);
       const r = dest(b, [p].filter((s) => /^r\w+$/.test(s)));
@@ -304,7 +403,7 @@ export const x64 = {
       }
       return set(r);
     }
-    if (op === "div" || op === "mod") return this.divide(g, e, x, { st, later, kept, busy, dest, reg, set, want, lab });
+    if (["div", "mod", "udiv", "umod"].includes(op)) return this.divide(g, e, x, { st, later, kept, busy, dest, reg, set, want, lab });
     throw new Error(`内部の誤り：x64 に無い計算 ${op}`);
   },
   // 割り切れる長さの割り算（k は要素の大きさ）。2 の冪は桁ずらし、残りの奇数は逆元を掛ける。
@@ -322,9 +421,10 @@ export const x64 = {
 
   // 0 へ切り捨てる割り算と余り。割る数が 0 でないことは、枝がもう見ている。
   divide(g, e, x, { st, later, kept, busy, dest, reg, set, want, lab }) {
-    const mod = e.op === "mod";
+    const mod = e.op === "mod" || e.op === "umod";
+    const un = e.op[0] === "u";
     const [a, b] = e.args;
-    const { ra, rb } = e;
+    const [ra, rb] = un ? [{ lo: 0n }, {}] : [e.ra, e.rb];
     const saved = [];
     const save = (r) => {
       if (!kept.has(r)) return;
@@ -343,10 +443,10 @@ export const x64 = {
       for (const l of st.loc.values()) if ((l.r === "rax" || l.r === "rdx") && !saved.some(([s]) => s === l.r)) l.r = null;
       return set(d);
     };
-    if (b.a === "i") {
+    if (b.a === "i" && (!un || (b.v > 0n && (b.v & (b.v - 1n)) === 0n))) {
       const d = b.v;
       const abs = d < 0n ? -d : d;
-      const pow = abs > 1n && (abs & (abs - 1n)) === 0n ? BigInt(abs.toString(2).length - 1) : null;
+      const pow = abs > (un ? 0n : 1n) && (abs & (abs - 1n)) === 0n ? BigInt(abs.toString(2).length - 1) : null;
       if (pow !== null && ra.lo >= 0n && (mod || d > 0n)) {
         const s = reg(a);
         const mask = abs - 1n;
@@ -417,7 +517,7 @@ export const x64 = {
       g.put(`div ${low(d)}`);
       g.put(`jmp ${done}`);
     });
-    if (rb.lo <= -1n && rb.hi >= -1n && (lab || ra.lo === -(1n << 63n))) {
+    if (!un && rb.lo <= -1n && rb.hi >= -1n && (lab || ra.lo === -(1n << 63n))) {
       const minus = g.later(() => {
         if (mod) g.put("mov edx, 0");
         else {
@@ -441,8 +541,8 @@ export const x64 = {
     g.put(`or rdx, ${d}`);
     g.put("shr rdx, 32");
     g.put(`je ${slim}`);
-    g.put("cqo");
-    g.put(`idiv ${d}`);
+    g.put(un ? "xor edx, edx" : "cqo");
+    g.put(`${un ? "div" : "idiv"} ${d}`);
     g.mark(done);
     return finish(mod ? "rdx" : "rax");
   },
@@ -467,11 +567,9 @@ export const x64 = {
   },
   writeArena(g, p, st) {
     const l = st.loc.get(p.id);
-    const o = l.s === null ? null : `qword ptr ${mem(this.slotOff(st.frame, l.s))}`;
-    // 答えのレジスタが決まる前なので、使っていない1本を借りる。
-    const r = g.alloc("g", g.keep(st, st.loc.keys()));
-    if (o) g.put(`mov ${r}, ${o}`);
-    g.put(`mov qword ptr [rip+sign_arena], ${o ? r : l.r}`);
+    if (l.s === null) return g.put(`mov qword ptr [rip+sign_arena], ${l.r}`);
+    g.put(`movsd xmm15, qword ptr ${mem(this.slotOff(st.frame, l.s))}`);
+    return g.put("movsd qword ptr [rip+sign_arena], xmm15");
   },
   readTop: (g, r) => g.put(`mov ${r}, r15`),
   writeTop(g, o) {
@@ -494,22 +592,22 @@ export const x64 = {
       const r = o.k === "i" ? null : g.reg(y, "g", st, g.keep(st, live));
       return g.put(`mov byte ptr ${m}, ${r ? byte(r) : o.v}`);
     }
+    if (cell.size === 4) return g.put(`mov dword ptr ${m}, ${o.k === "i" ? o.v : low(g.reg(y, "g", st, g.keep(st, live)))}`);
     if (o.k === "i" && imm32(o.v)) return g.put(`mov qword ptr ${m}, ${hex(o.v)}`);
     const c = g.classOf(y);
     const r = g.reg(y, c, st, g.keep(st, live));
     return g.put(c === "x" ? `movsd qword ptr ${m}, ${r}` : `mov qword ptr ${m}, ${r}`);
   },
   // 短い字面は、読まずに直に置く。
-  appendText(g, data, p, e, st, live) {
+  appendText(g, data, p, e) {
     const bytes = bytesOf([...data.values()].find((d) => d.label === p.label).cells).subarray(p.off, e.off);
     let i = 0;
     const put = (n) => {
       const v = n === 8 ? bytes.readBigInt64LE(i) : BigInt(n === 4 ? bytes.readInt32LE(i) : n === 2 ? bytes.readUInt16LE(i) : bytes[i]);
       const m = plus("r15", i);
       if (n === 8 && !imm32(v)) {
-        const t = g.alloc("g", g.keep(st, live));
-        g.put(`movabs ${t}, ${v}`);
-        g.put(`mov qword ptr ${m}, ${t}`);
+        g.put(`mov dword ptr ${m}, ${bytes.readInt32LE(i)}`);
+        g.put(`mov dword ptr ${plus("r15", i + 4)}, ${bytes.readInt32LE(i + 4)}`);
       } else g.put(`mov ${{ 8: "qword", 4: "dword", 2: "word", 1: "byte" }[n]} ptr ${m}, ${v}`);
       i += n;
     };
@@ -519,35 +617,38 @@ export const x64 = {
 
   // ---- ファイルの形
   head: () => ["\t.intel_syntax noprefix", "\t.text"],
-  entry(g, globals, rows) {
+  // 定義と根の行を、書いた順に走らせる。定義の答えは、置き場（語の並びと、終わりに在るかどうか）へ置く。
+  entry(g, all) {
     g.put("\t.globl sign_main", true);
     g.mark("sign_main");
-    for (const s of globals) {
-      const l = `g${s.id}`;
-      if (s.ret.k === "list" && s.append) {
-        this.alignTop(g);
-        g.put(`mov qword ptr [rip+${l}], r15`);
-        g.put(`call ${g.name(s)}`);
-        g.put(`mov qword ptr [rip+${l}+8], r15`);
-        continue;
-      }
-      g.put(`call ${g.name(s)}`);
-      const skip = s.flag ? g.label() : null;
-      if (skip) g.put(`jo ${skip}`);
-      const cs = g.wordsOf(s.ret);
-      const n = { g: 0, x: 0 };
-      cs.forEach((c, i) => g.put(`${c === "x" ? "movsd" : "mov"} qword ptr [rip+${l}+${8 * i}], ${this.rets[c][n[c]++]}`));
-      if (skip) {
-        g.put(`mov qword ptr [rip+${l}+${8 * cs.length}], 1`);
-        g.mark(skip);
-      }
-    }
-    for (const s of rows) {
-      g.put(`lea rdi, [rip+${g.name(s)}]`);
-      g.put("call sign_row");
+    for (const s of all) {
+      g.put(`lea rdi, [rip+${s.global ? `init${s.id}` : g.name(s)}]`);
+      g.put(`call ${s.global ? "sign_define" : "sign_row"}`);
     }
     g.put("ret");
+    for (const s of all) if (s.global) this.define(g, s);
   },
-
+  define(g, s) {
+    const l = `g${s.id}`;
+    const cs = g.wordsOf(s.ret);
+    const has = (v) => g.put(`mov qword ptr [rip+${l}+${8 * cs.length}], ${v}`);
+    g.mark(`init${s.id}`);
+    if (s.ret.k === "list" && s.append) {
+      this.alignTop(g);
+      g.put(`mov qword ptr [rip+${l}], r15`);
+      g.put(`call ${g.name(s)}`);
+      g.put(`mov qword ptr [rip+${l}+8], r15`);
+      g.put(`sub r15, qword ptr [rip+${l}]`);
+      has("r15");
+      g.put(`mov r15, qword ptr [rip+${l}+8]`);
+      return g.put("ret");
+    }
+    g.put(`call ${g.name(s)}`);
+    const skip = s.flag ? g.label() : null;
+    if (skip) g.put(`jo ${skip}`);
+    g.retRegs(cs).forEach((r, i) => (typeof r === "number" ? this.copy64(g, `[rip+${l}+${8 * i}]`, this.areaMem(g, r)) : this.put64(g, `[rip+${l}+${8 * i}]`, { k: "r", r })));
+    has(s.ret.k === "list" ? "rax" : 1);
+    if (skip) g.mark(skip);
+    return g.put("ret");
+  },
 };
-

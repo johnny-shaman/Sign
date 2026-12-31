@@ -5937,7 +5937,7 @@ function undecidedWhy(name, ctx) {
   let imported = false;
   for (let s = ctx.scope; s; s = s.parent) {
     if ((s.descs && s.descs.has(name)) || (s.params && s.params.has(name))) return null;
-    if (s.locals && s.locals.has(name)) return "local-field";
+    if (s.locals && s.locals.has(name)) return ctx.F.typed ? null : "local-field";
     if (s.hasImport) imported = true;
   }
   return imported && !ctx.F.defs.get(name) ? "imported" : null;
@@ -12198,9 +12198,10 @@ function holeMismatch(h, ts, n, ctx) {
 /**
  * ソースを前段に通し、余積を解いた木を返す。
  * @param {string} source
+ * @param {{ typed?: boolean }} [how] typed は、値の生まれから型を出す相手（alpha2/compiler）が読む時の印。欄の名前の種類は、その相手が欄の値から決めるので、ここでは断らない
  * @returns {{ trees: object[], diagnostics: object[], rows: object[], lineOf: (row: object) => (number|undefined) }}
  */
-export function resolve(source) {
+export function resolve(source, { typed = false } = {}) {
   let lines;
   // 行の木 → 元のソースの行（1 から）。断りと知らせに行を持たせる（R127。行の木を解く所で、今の行を F.line に置く）。
   const rowLines = new Map();
@@ -12221,6 +12222,7 @@ export function resolve(source) {
 
   const diagnostics = [];
   const F = {
+    typed,
     defs: new Map(),
     namedLambdas: new Map(),
     valueMemo: new Map(),

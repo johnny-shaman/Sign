@@ -2,7 +2,7 @@
  * AArch64（Linux、GNU 記法。clang か GNU as で組む）。演算子を命令へ写す所だけを持つ。
  *
  * x29 が呼び出しのスタック、x28 が器のスタックの端。sp は使わない（16 バイトそろえの決まりが、8 バイトずつ積むのに合わない）。
- * x16・x17・d31 は、1つの命令の組の中だけで使う借り場。x18 は環境の物なので触らない。
+ * x16・x17・d31（と、Float の計算の d30）は、1つの命令の組の中だけで使う借り場。x18 は環境の物なので触らない。
  * 返り番地 x30 も値の1つとして扱い、呼び出しをまたぐ道でだけ積む（codegen.js の link）。
  */
 import { bytesOf, magic } from "./codegen.js";
@@ -17,6 +17,13 @@ const TOP = "x28";
 const mem = (r, off) => (off ? `[${r}, #${off}]` : `[${r}]`);
 const small = (v) => v >= 0n && (v < 4096n || (v < 1n << 24n && (v & 4095n) === 0n));
 const u64 = (v) => BigInt.asUintN(64, v);
+const LOAD = { 1: "ldrb", 4: "ldr", 8: "ldr" };
+/** 1つの場所。`@名札` は、番地の上の桁を x17 に取ってから触る。 */
+const place = (g, m) => {
+  if (m[0] !== "@") return m;
+  g.put(`adrp x17, ${m.slice(1)}`);
+  return `[x17, :lo12:${m.slice(1)}]`;
+};
 
 /** fmov の字面に入る Float か（±n/16 × 2^r、n は 16〜31、r は -3〜4）。 */
 function fimm(v) {
@@ -73,6 +80,21 @@ export const aarch64 = {
     if (o.k === "i") return this.imm(g, r, o.v);
     if (o.k === "l") return this.addr(g, r, o);
     return g.put(o.k === "s" ? `ldr ${r}, ${mem(SP, o.off)}` : `mov ${r}, ${o.r}`);
+  },
+  // ---- レジスタに入り切らない語
+  need: () => ({ g: 3, x: 3 }),
+  slotMem: (off) => mem(SP, off),
+  areaMem: (g, k) => `@sign_area${k ? `+${8 * k}` : ""}`,
+  reserve: (g, n) => g.put(`sub ${SP}, ${SP}, #${8 * n}`),
+  copy64(g, to, from) {
+    g.put(`ldr x16, ${place(g, from)}`);
+    g.put(`str x16, ${place(g, to)}`);
+  },
+  put64(g, to, o) {
+    let r = o.r;
+    if (o.k === "i" && o.v === 0n) r = "xzr";
+    else if (o.k !== "r") this.load(g, o.k === "f" ? "x" : "g", (r = o.k === "f" ? "d31" : "x16"), o);
+    g.put(`str ${r}, ${place(g, to)}`);
   },
   store(g, c, r, off) {
     g.put(`str ${r}, ${mem(SP, off)}`);
@@ -137,7 +159,7 @@ export const aarch64 = {
     for (let i = g.lines.length - 1; i > g.start; i--) {
       const m = /^\t(\S+)/.exec(g.lines[i]);
       if (!m) break;
-      if (/^(mov|movz|movn|movk|movi|fmov|ldr|ldrb|ldp|str|strb|stp|add|sub|lsl|mul|madd|msub|adrp)$/.test(m[1])) continue;
+      if (/^(mov|movz|movn|movk|movi|fmov|ldr|ldrb|ldp|str|strb|stp|add|sub|lsl|lsr|asr|and|orr|eor|mvn|mul|madd|msub|sdiv|udiv|scvtf|ucvtf|fadd|fsub|fmul|fdiv|adrp)$/.test(m[1])) continue;
       if (/^(b\.vs|tst|ands)$/.test(m[1]) || (m[1] === "b.ne" && /asr #63$/.test(g.lines[i - 1]))) return;
       break;
     }
@@ -146,6 +168,18 @@ export const aarch64 = {
   empty(g) {
     g.put("mov x0, #0");
     g.put("mov x1, #0");
+  },
+  // information の印を立てる。行の打ち切りは、印を立ててから、行の始まりへ戻る。
+  note(g, id) {
+    const l = `sign_notes+${id}`;
+    g.put(`adrp x16, ${l}`);
+    g.put(`ldrb w17, [x16, :lo12:${l}]`);
+    g.put("orr w17, w17, #1");
+    g.put(`strb w17, [x16, :lo12:${l}]`);
+  },
+  cut(g, id) {
+    this.imm(g, "x0", BigInt(id));
+    g.put("b sign_cut");
   },
   stop(g, l) {
     this.addr(g, "x0", { label: l, off: 0 });
@@ -187,7 +221,7 @@ export const aarch64 = {
     if (o.k === "i" && o.v === 0n && (e.op === "=" || e.op === "!=")) return { zero: x, eq: e.op === "=" };
     if (o.k === "i") this.against(g, x, o.v);
     else g.put(`cmp ${x}, ${g.reg(b, "g", st, busy)}`);
-    return (e.c === "p" ? PC : CC)[e.op];
+    return (e.c === "p" || e.c === "u" ? PC : CC)[e.op];
   },
   against(g, x, v) {
     if (small(v)) return g.put(`cmp ${x}, #${v}`);
@@ -232,17 +266,44 @@ export const aarch64 = {
     const [a, b] = e.args;
 
     if (op === "ld") {
-      const ins = e.size === 1 ? "ldrb" : "ldr";
+      const ins = LOAD[e.size];
+      const wide = (r) => (e.size === 8 ? r : w(r));
       if (a.a === "l") {
         const l = a.off + e.off ? `${a.label}+${a.off + e.off}` : a.label;
         g.put(`adrp x16, ${l}`);
         const r = dest(null);
-        g.put(`${ins} ${e.size === 1 ? w(r) : r}, [x16, :lo12:${l}]`);
+        g.put(`${ins} ${wide(r)}, [x16, :lo12:${l}]`);
         return set(r);
       }
       const base = reg(a);
       const r = dest(e.c === "x" ? null : a);
-      g.put(`${ins} ${e.size === 1 ? w(r) : r}, ${mem(base, e.off)}`);
+      g.put(`${ins} ${wide(r)}, ${mem(base, e.off)}`);
+      return set(r);
+    }
+    if (op === "i2f" || op === "u2f") {
+      const p = reg(a);
+      const r = dest(null);
+      g.put(`${op === "i2f" ? "scvtf" : "ucvtf"} ${r}, ${p}`);
+      return set(r);
+    }
+    if (op === "and" || op === "or" || op === "xor") {
+      const p = reg(a);
+      const q = b.a === "i" && mask(b.v) ? `#${b.v}` : reg(b, "g", "x17");
+      const r = dest(dying(a) ? a : b);
+      g.put(`${{ and: "and", or: "orr", xor: "eor" }[op]} ${r}, ${p}, ${q}`);
+      return set(r);
+    }
+    if (op === "not") {
+      const p = reg(a);
+      const r = dest(a);
+      g.put(`mvn ${r}, ${p}`);
+      return set(r);
+    }
+    if (op === "shl" || op === "sar" || op === "shr") {
+      const p = reg(a);
+      const q = b.a === "i" ? `#${b.v}` : reg(b, "g", "x17");
+      const r = dest(dying(a) || b.a === "i" ? a : b);
+      g.put(`${{ shl: "lsl", sar: "asr", shr: "lsr" }[op]} ${r}, ${p}, ${q}`);
       return set(r);
     }
     if (e.t.k === "float") {
@@ -306,7 +367,7 @@ export const aarch64 = {
       }
       return set(r);
     }
-    if (op === "div" || op === "mod") return this.divide(g, e, { set, dest, reg, lab });
+    if (["div", "mod", "udiv", "umod"].includes(op)) return this.divide(g, e, { set, dest, reg, lab });
     throw new Error(`内部の誤り：AArch64 に無い計算 ${op}`);
   },
   exact(g, r, k) {
@@ -321,17 +382,18 @@ export const aarch64 = {
   },
   // 0 へ切り捨てる割り算と余り。割る数が 0 でないことは、枝がもう見ている。MIN / -1 だけ、溢れとして見る（余りは式のまま 0 になる）。
   divide(g, e, { set, dest, reg, lab }) {
-    const mod = e.op === "mod";
+    const mod = e.op === "mod" || e.op === "umod";
+    const un = e.op[0] === "u";
     const [a, b] = e.args;
-    const { ra } = e;
+    const ra = un ? { lo: 0n } : e.ra;
     const p = reg(a);
-    if (b.a === "i") {
+    if (b.a === "i" && (!un || (b.v > 0n && (b.v & (b.v - 1n)) === 0n))) {
       const d = b.v;
       const abs = d < 0n ? -d : d;
-      const pow = abs > 1n && (abs & (abs - 1n)) === 0n ? abs.toString(2).length - 1 : null;
+      const pow = abs > (un ? 0n : 1n) && (abs & (abs - 1n)) === 0n ? abs.toString(2).length - 1 : null;
       if (pow !== null && ra.lo >= 0n && (mod || d > 0n)) {
         const r = dest(a);
-        g.put(mod ? `and ${r}, ${p}, #${abs - 1n}` : `lsr ${r}, ${p}, #${pow}`);
+        g.put(mod && !pow ? `mov ${r}, #0` : mod ? `and ${r}, ${p}, #${abs - 1n}` : `lsr ${r}, ${p}, #${pow}`);
         return set(r);
       }
       if (d === -1n) {
@@ -373,13 +435,13 @@ export const aarch64 = {
       // 借り場に商を置く。被演算子が借り場に居ても、msub が読むのは商を置く前の所ではないので、別の方を使う。
       const t = q === "x17" ? "x16" : "x17";
       if (p === t) throw new Error("内部の誤り：借り場が足りない余り");
-      g.put(`sdiv ${t}, ${p}, ${q}`);
+      g.put(`${un ? "udiv" : "sdiv"} ${t}, ${p}, ${q}`);
       const r = dest(a);
       g.put(`msub ${r}, ${t}, ${q}, ${p}`);
       return set(r);
     }
     const r = dest(a);
-    g.put(`sdiv ${r}, ${p}, ${q}`);
+    g.put(`${un ? "udiv" : "sdiv"} ${r}, ${p}, ${q}`);
     return set(r);
   },
 
@@ -436,7 +498,7 @@ export const aarch64 = {
     if (o.k === "i" && o.v === 0n) r = "xzr";
     else if (o.k === "r" || o.k === "s") r = g.reg(y, c, st, g.keep(st, live));
     else this.load(g, c, (r = c === "x" ? "d31" : "x16"), o);
-    if (cell.size === 1) return g.put(`strb ${w(r)}, ${mem(TOP, off)}`);
+    if (cell.size !== 8) return g.put(`${cell.size === 1 ? "strb" : "str"} ${w(r)}, ${mem(TOP, off)}`);
     // 隣り合う2語は、まとめて置く。
     const m = /^\tstr ([xd]\w+), \[x28(?:, #(\d+))?\]$/.exec(g.lines[g.lines.length - 1]);
     if (m && m[1][0] === r[0] && m[1] !== "x16" && m[1] !== "d31" && Number(m[2] || 0) === off - 8 && off <= 504) {
@@ -462,37 +524,42 @@ export const aarch64 = {
 
   // ---- ファイルの形
   head: () => ["\t.text"],
-  entry(g, globals, rows) {
+  // 定義と根の行を、書いた順に走らせる。定義の答えは、置き場（語の並びと、終わりに在るかどうか）へ置く。
+  entry(g, all) {
     g.put("\t.globl sign_main", true);
     g.mark("sign_main");
     g.put(`str x30, [${SP}, #-8]!`);
-    for (const s of globals) {
-      const l = `g${s.id}`;
-      if (s.ret.k === "list" && s.append) {
-        this.alignTop(g);
-        g.put(`adrp x16, ${l}`);
-        g.put(`str ${TOP}, [x16, :lo12:${l}]`);
-        g.put(`bl ${g.name(s)}`);
-        g.put(`adrp x16, ${l}+8`);
-        g.put(`str ${TOP}, [x16, :lo12:${l}+8]`);
-        continue;
-      }
+    for (const s of all) {
+      this.addr(g, "x0", { label: s.global ? `init${s.id}` : g.name(s), off: 0 });
+      g.put(`bl ${s.global ? "sign_define" : "sign_row"}`);
+    }
+    g.put(`ldr x30, [${SP}], #8`);
+    g.put("ret");
+    for (const s of all) if (s.global) this.define(g, s);
+  },
+  define(g, s) {
+    const l = `g${s.id}`;
+    const cs = g.wordsOf(s.ret);
+    const cell = (i) => `@${l}${i ? `+${8 * i}` : ""}`;
+    const put = (i, r) => this.put64(g, cell(i), { k: "r", r });
+    g.mark(`init${s.id}`);
+    g.put(`str x30, [${SP}, #-8]!`);
+    if (s.ret.k === "list" && s.append) {
+      this.alignTop(g);
+      put(0, TOP);
+      g.put(`bl ${g.name(s)}`);
+      put(1, TOP);
+      g.put(`ldr x16, ${place(g, cell(0))}`);
+      g.put(`sub x16, ${TOP}, x16`);
+      put(2, "x16");
+    } else {
       g.put(`bl ${g.name(s)}`);
       const skip = s.flag ? g.label() : null;
       if (skip) g.put(`b.vs ${skip}`);
-      const cs = g.wordsOf(s.ret);
-      const n = { g: 0, x: 0 };
-      this.addr(g, "x16", { label: l, off: 0 });
-      cs.forEach((c, i) => g.put(`str ${this.rets[c][n[c]++]}, ${mem("x16", 8 * i)}`));
-      if (skip) {
-        g.put("mov x17, #1");
-        g.put(`str x17, ${mem("x16", 8 * cs.length)}`);
-        g.mark(skip);
-      }
-    }
-    for (const s of rows) {
-      this.addr(g, "x0", { label: g.name(s), off: 0 });
-      g.put("bl sign_row");
+      g.retRegs(cs).forEach((r, i) => (typeof r === "number" ? this.copy64(g, cell(i), this.areaMem(g, r)) : put(i, r)));
+      if (s.ret.k !== "list") g.put("mov x16, #1");
+      put(cs.length, s.ret.k === "list" ? "x0" : "x16");
+      if (skip) g.mark(skip);
     }
     g.put(`ldr x30, [${SP}], #8`);
     g.put("ret");

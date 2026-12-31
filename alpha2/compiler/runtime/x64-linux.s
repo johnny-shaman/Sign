@@ -81,21 +81,69 @@ sign_row:
 	mov rax, qword ptr [rip+sign_row_arena]
 	mov qword ptr [rip+sign_arena], rax
 	mov qword ptr [rip+sign_row_sp], 0
-	ret
-sign_row_cut:
-	mov r15, qword ptr [rip+sign_row_top]
-	mov rax, qword ptr [rip+sign_row_arena]
-	mov qword ptr [rip+sign_arena], rax
+	jmp sign_tell
+# 定義を1つ走らせる。答えは器のスタックにも残るので、端は戻さない。
+	.globl sign_define
+sign_define:
+	mov qword ptr [rip+sign_row_sp], rsp
+	mov qword ptr [rip+sign_row_top], r15
+	mov rax, qword ptr [rip+sign_arena]
+	mov qword ptr [rip+sign_row_arena], rax
+	mov byte ptr [rip+sign_row_def], 1
+	call rdi
+	mov byte ptr [rip+sign_row_def], 0
 	mov qword ptr [rip+sign_row_sp], 0
+	jmp sign_tell
+sign_row_cut:
 	call sign_flush
 	lea rsi, [rip+.Lcut_text]
 	mov edx, OFFSET .Lcut_end - .Lcut_text
 	mov edi, 2
 	mov eax, 1
 	syscall
+	jmp .Lcut
+# 走っている行を打ち切る（rdi は information の番号）。
+	.globl sign_cut
+sign_cut:
+	lea rax, [rip+sign_notes]
+	or byte ptr [rax+rdi], 1
+	mov rsp, qword ptr [rip+sign_row_sp]
+.Lcut:
+	mov r15, qword ptr [rip+sign_row_top]
+	mov rax, qword ptr [rip+sign_row_arena]
+	mov qword ptr [rip+sign_arena], rax
+	mov qword ptr [rip+sign_row_sp], 0
+	mov al, byte ptr [rip+sign_row_def]
+	mov byte ptr [rip+sign_row_def], 0
+	test al, al
+	jne sign_tell
 	lea rdi, [rip+.Lvoid_text]
 	lea rsi, [rip+.Lvoid_end]
-	jmp sign_put_text
+	call sign_put_text
+# 立った印の information を書く。同じ物は1度だけ。
+sign_tell:
+	lea rbx, [rip+sign_notes]
+	lea r12, [rip+sign_note_text]
+.Ltell:
+	lea rax, [rip+sign_notes_end]
+	cmp rbx, rax
+	je .Ltold
+	cmp byte ptr [rbx], 1
+	jne .Lquiet
+	mov byte ptr [rbx], 3
+	call sign_flush
+	mov rsi, qword ptr [r12]
+	mov rdx, qword ptr [r12+8]
+	sub rdx, rsi
+	mov edi, 2
+	mov eax, 1
+	syscall
+.Lquiet:
+	inc rbx
+	add r12, 16
+	jmp .Ltell
+.Ltold:
+	ret
 
 # SIGSEGV：番の頁に当たったのなら資源の打ち切り。それ以外はコンパイラの誤りなので、答えのふりをせずに止まる。
 sign_fault:
@@ -271,12 +319,77 @@ sign_put_text:
 	mov eax, 1
 	syscall
 	ret
+# 文字の番号 rdi を、UTF-8 で書く。
 	.globl sign_put_char
 sign_put_char:
-	lea rsi, [rip+sign_digits]
+	lea rsi, [rip+sign_digits+8]
+	cmp rdi, 0x80
+	jae .Lmulti
 	mov byte ptr [rsi], dil
 	mov rdi, rsi
 	inc rsi
+	jmp sign_put_text
+.Lmulti:
+	mov eax, 0x1f                     # 頭の1バイトに入る分
+	mov ecx, 0xc0
+	lea rdx, [rsi]
+.Ltail:
+	mov r8d, edi
+	and r8d, 0x3f
+	or r8d, 0x80
+	dec rdx
+	mov byte ptr [rdx], r8b
+	shr rdi, 6
+	cmp rdi, rax
+	jbe .Lhead
+	shr eax, 1
+	shr ecx, 1
+	or ecx, 0x80
+	jmp .Ltail
+.Lhead:
+	or edi, ecx
+	dec rdx
+	mov byte ptr [rdx], dil
+	mov rdi, rdx
+	jmp sign_put_text
+# 4 バイトずつの文字の並び [rdi, rsi)。
+	.globl sign_put_wide
+sign_put_wide:
+	mov rbx, rdi
+	mov r12, rsi
+.Lwide:
+	cmp rbx, r12
+	je .Lcopied
+	mov edi, dword ptr [rbx]
+	add rbx, 4
+	call sign_put_char
+	jmp .Lwide
+# UInt は `0r`、番地は `0x` を頭に、大文字の 16 進で。
+	.globl sign_put_uint
+sign_put_uint:
+	mov r8d, 114
+	jmp .Lhex
+	.globl sign_put_addr
+sign_put_addr:
+	mov r8d, 120
+.Lhex:
+	lea rsi, [rip+sign_digits+32]
+	mov rdx, rsi
+.Lnibble:
+	mov eax, edi
+	and eax, 15
+	add eax, 48
+	cmp eax, 58
+	jb .Lten
+	add eax, 7
+.Lten:
+	dec rdx
+	mov byte ptr [rdx], al
+	shr rdi, 4
+	jne .Lnibble
+	mov byte ptr [rdx-1], r8b
+	mov byte ptr [rdx-2], 48
+	lea rdi, [rdx-2]
 	jmp sign_put_text
 	.globl sign_put_int
 sign_put_int:
@@ -317,6 +430,10 @@ sign_put_float:
 	mov r8d, 0
 	btr rbx, 63
 	adc r8, 0
+	test rbx, rbx                     # -0.0 は 0.0 と同じ値
+	jne .Lsigned
+	mov r8d, 0
+.Lsigned:
 	mov rax, rbx
 	shr rax, 52
 	cmp eax, 2047
@@ -348,7 +465,10 @@ sign_put_float:
 	lea rdi, [rip+.Linf_text]
 	lea rsi, [rdi+3]
 	shl rbx, 12
-	je sign_put_text
+	jne .Lnan
+	sub rdi, r8                       # 負なら、前の `-` から
+	jmp sign_put_text
+.Lnan:
 	lea rdi, [rip+.Lnan_text]
 	lea rsi, [rdi+3]
 	jmp sign_put_text
@@ -429,8 +549,396 @@ sign_flush:
 .Lwritten:
 	ret
 
+# ---- Float の余りと冪（xmm0, xmm1 → xmm0）
+# 余りは 0 へ切り捨てる割り算の余りで、いつも正確。
+	.globl sign_fmod
+sign_fmod:
+	movsd qword ptr [rsp-8], xmm0
+	movsd qword ptr [rsp-16], xmm1
+	fld qword ptr [rsp-16]
+	fld qword ptr [rsp-8]
+.Lremain:
+	fprem
+	fnstsw ax
+	test ah, 4
+	jne .Lremain
+	fstp st(1)
+	fstp qword ptr [rsp-8]
+	movsd xmm0, qword ptr [rsp-8]
+	ret
+# 冪。答えを2つの Float の和（hi, lo）で持って計算し、終わりに1度だけ丸める。aarch64-linux.s と同じ手順なので、答えも同じ。
+# 小さい整数の指数は 2乗していき、ほかは 2^(y log2 x)。負の底の整数でない冪と、0 の負の冪（0 で割る）は NaN を返す。
+	.globl sign_pow
+sign_pow:
+	movq r8, xmm0
+	movq r10, xmm1
+	movabs r9, 0x7ff0000000000000
+	mov r13d, 0                       # 答えの符号
+	btr r10, 63
+	setc bl                           # 指数が負か
+	test r10, r10
+	je .Lpow_one
+	btr r8, 63
+	setc r14b                         # 底が負か
+	cmp r8, r9
+	ja .Lpow_nan
+	cmp r10, r9
+	ja .Lpow_nan
+	cvttsd2si rcx, xmm1
+	cvtsi2sd xmm2, rcx
+	ucomisd xmm2, xmm1
+	jne .Lpow_real
+	mov eax, ecx
+	and al, r14b
+	and eax, 1
+	mov r13, rax
+	shl r13, 63
+	jmp .Lpow_edge
+.Lpow_real:                               # 整数でないか、とても大きい（大きい Float はどれも偶数）
+	movabs rcx, 1 << 62
+	movabs rax, 0x4340000000000000
+	cmp r10, rax
+	jae .Lpow_edge
+	test r14b, r14b
+	je .Lpow_edge
+	test r8, r8
+	jne .Lpow_nan
+.Lpow_edge:
+	test r8, r8
+	jne .Lpow_some
+	test bl, bl
+	jne .Lpow_nan
+	jmp .Lpow_zero
+.Lpow_some:
+	movabs rax, 0x3ff0000000000000
+	cmp r8, rax
+	je .Lpow_one
+	seta al
+	cmp r8, r9
+	je .Lpow_far
+	cmp r10, r9
+	je .Lpow_far
+	mov r12d, 0                       # x = m 2^r12、m は 0.75 以上 1.5 未満
+	movabs rax, 0x10000000000000
+	cmp r8, rax
+	jae .Lpow_normal
+	movq xmm0, r8
+	mulsd xmm0, qword ptr [rip+.Ltwo54]
+	movq r8, xmm0
+	mov r12, -54
+.Lpow_normal:
+	movabs rdx, 0x3fe8000000000000
+	mov rax, r8
+	sub rax, rdx
+	sar rax, 52
+	add r12, rax
+	shl rax, 52
+	sub r8, rax
+	mov rax, rcx
+	neg rax
+	cmovs rax, rcx
+	cmp rax, 1024
+	ja .Lpow_log
+	imul r12, rcx
+	movq xmm2, r8
+	xorps xmm3, xmm3
+	movsd xmm10, qword ptr [rip+.Lone]
+	xorps xmm11, xmm11
+.Lpow_bits:
+	test al, 1
+	je .Lpow_square
+	movaps xmm0, xmm10
+	movaps xmm1, xmm11
+	call .Lddmul
+	movaps xmm10, xmm0
+	movaps xmm11, xmm1
+.Lpow_square:
+	shr eax, 1
+	je .Lpow_all
+	movaps xmm0, xmm2
+	movaps xmm1, xmm3
+	call .Lddmul
+	movaps xmm2, xmm0
+	movaps xmm3, xmm1
+	jmp .Lpow_bits
+.Lpow_all:
+	movaps xmm0, xmm10
+	test bl, bl
+	je .Lpow_scale
+	movaps xmm2, xmm10
+	movaps xmm3, xmm11
+	movsd xmm0, qword ptr [rip+.Lone]
+	movaps xmm12, xmm0
+	divsd xmm0, xmm2
+	movaps xmm13, xmm0
+	xorps xmm1, xmm1
+	call .Lddmul
+	subsd xmm12, xmm0
+	subsd xmm12, xmm1
+	divsd xmm12, xmm10
+	movaps xmm0, xmm13
+	addsd xmm0, xmm12
+	jmp .Lpow_scale
+.Lpow_log:                                # log2 m = 2/ln2 (s + s^3/3 + s^5/5 + …)、s = (m-1)/(m+1)
+	movaps xmm14, xmm1
+	movq xmm10, r8
+	movsd xmm4, qword ptr [rip+.Lone]
+	movaps xmm2, xmm10
+	addsd xmm2, xmm4
+	movaps xmm5, xmm2
+	subsd xmm5, xmm4
+	movaps xmm3, xmm10
+	subsd xmm3, xmm5
+	subsd xmm10, xmm4
+	movaps xmm0, xmm10
+	divsd xmm0, xmm2
+	movaps xmm11, xmm0
+	xorps xmm1, xmm1
+	call .Lddmul
+	subsd xmm10, xmm0
+	subsd xmm10, xmm1
+	divsd xmm10, xmm2
+	movaps xmm0, xmm11
+	addsd xmm0, xmm10
+	movaps xmm1, xmm0
+	subsd xmm1, xmm11
+	subsd xmm10, xmm1
+	movaps xmm11, xmm10
+	movaps xmm10, xmm0
+	movaps xmm1, xmm11
+	movaps xmm2, xmm0
+	movaps xmm3, xmm1
+	call .Lddmul
+	movaps xmm2, xmm0
+	movaps xmm3, xmm1
+	lea rsi, [rip+.Llog_table]
+	call .Lhorner
+	movaps xmm2, xmm10
+	movaps xmm3, xmm11
+	call .Lddmul
+	movsd xmm2, qword ptr [rip+.Ltwo_over_ln2]
+	movsd xmm3, qword ptr [rip+.Ltwo_over_ln2+8]
+	call .Lddmul
+	cvtsi2sd xmm4, r12
+	call .Lddplus
+	movaps xmm2, xmm14
+	movaps xmm4, xmm0
+	mulsd xmm4, xmm2
+	movq rax, xmm4
+	btr rax, 63
+	setnc al
+	setc bl
+	movabs rcx, 0x4091300000000000    # 1100.0
+	movq rdx, xmm4
+	btr rdx, 63
+	cmp rdx, rcx
+	jae .Lpow_side
+	xorps xmm3, xmm3
+	call .Lddmul
+	cvtsd2si r12, xmm0
+	cvtsi2sd xmm4, r12
+	subsd xmm0, xmm4
+	movaps xmm4, xmm0
+	movaps xmm0, xmm1
+	xorps xmm1, xmm1
+	call .Lddplus
+	movsd xmm2, qword ptr [rip+.Lln2]
+	movsd xmm3, qword ptr [rip+.Lln2+8]
+	call .Lddmul
+	movaps xmm2, xmm0
+	movaps xmm3, xmm1
+	lea rsi, [rip+.Lexp_table]
+	call .Lhorner
+.Lpow_scale:                              # xmm0 2^r12
+	movq rax, xmm0
+	mov rcx, rax
+	shr rcx, 52
+	lea r12, [r12+rcx-1023]
+	shl rax, 12
+	shr rax, 12
+	cmp r12, 1024
+	jge .Lpow_inf
+	cmp r12, -1022
+	jl .Lpow_tiny
+	add r12, 1023
+	shl r12, 52
+	or rax, r12
+	jmp .Lpow_out
+.Lpow_tiny:
+	cmp r12, -1100
+	jl .Lpow_zero
+	add r12, 2023
+	shl r12, 52
+	or rax, r12
+	movq xmm0, rax
+	mulsd xmm0, qword ptr [rip+.Ldown]
+	movq rax, xmm0
+	jmp .Lpow_out
+.Lpow_far:                                # 端：al は底が 1 より大きいか、bl は指数が負か
+	xor al, bl
+	jmp .Lpow_end
+.Lpow_side:
+.Lpow_end:
+	test al, al
+	je .Lpow_zero
+.Lpow_inf:
+	movabs rax, 0x7ff0000000000000
+	jmp .Lpow_out
+.Lpow_zero:
+	mov eax, 0
+	jmp .Lpow_out
+.Lpow_one:
+	movabs rax, 0x3ff0000000000000
+.Lpow_out:
+	or rax, r13
+	movq xmm0, rax
+	ret
+.Lpow_nan:
+	movabs rax, 0x7ff8000000000000
+	movq xmm0, rax
+	ret
+# (xmm0, xmm1) と (xmm2, xmm3) の積を (xmm0, xmm1) に。積の誤差は、仮数を半分ずつに割って正確に取る。
+.Lddmul:
+	movsd xmm8, qword ptr [rip+.Lsplit]
+	movaps xmm4, xmm0
+	mulsd xmm4, xmm8
+	movaps xmm5, xmm4
+	subsd xmm5, xmm0
+	subsd xmm4, xmm5
+	movaps xmm5, xmm0
+	subsd xmm5, xmm4
+	mulsd xmm8, xmm2
+	movaps xmm7, xmm8
+	subsd xmm7, xmm2
+	movaps xmm6, xmm8
+	subsd xmm6, xmm7
+	movaps xmm7, xmm2
+	subsd xmm7, xmm6
+	movaps xmm8, xmm0
+	mulsd xmm8, xmm2
+	movaps xmm9, xmm4
+	mulsd xmm9, xmm6
+	subsd xmm9, xmm8
+	mulsd xmm4, xmm7
+	addsd xmm9, xmm4
+	mulsd xmm6, xmm5
+	addsd xmm9, xmm6
+	mulsd xmm5, xmm7
+	addsd xmm9, xmm5
+	mulsd xmm0, xmm3
+	mulsd xmm1, xmm2
+	addsd xmm0, xmm1
+	addsd xmm9, xmm0
+	movaps xmm0, xmm8
+	addsd xmm0, xmm9
+	movaps xmm1, xmm0
+	subsd xmm1, xmm8
+	subsd xmm9, xmm1
+	movaps xmm1, xmm9
+	ret
+# xmm4 + (xmm0, xmm1) を (xmm0, xmm1) に。
+.Lddplus:
+	movaps xmm5, xmm4
+	addsd xmm5, xmm0
+	movaps xmm6, xmm5
+	subsd xmm6, xmm4
+	movaps xmm7, xmm5
+	subsd xmm7, xmm6
+	subsd xmm4, xmm7
+	subsd xmm0, xmm6
+	addsd xmm4, xmm0
+	addsd xmm4, xmm1
+	movaps xmm0, xmm5
+	addsd xmm0, xmm4
+	movaps xmm6, xmm0
+	subsd xmm6, xmm5
+	movaps xmm1, xmm4
+	subsd xmm1, xmm6
+	ret
+# rsi の表（高い次数から 21 個）の多項式の、(xmm2, xmm3) での値。
+.Lhorner:
+	mov ecx, 20
+	movsd xmm0, qword ptr [rsi]
+	movsd xmm1, qword ptr [rsi+8]
+.Lterm:
+	add rsi, 16
+	call .Lddmul
+	movsd xmm4, qword ptr [rsi]
+	movaps xmm5, xmm4
+	addsd xmm5, xmm0
+	movaps xmm6, xmm5
+	subsd xmm6, xmm4
+	subsd xmm0, xmm6
+	addsd xmm1, qword ptr [rsi+8]
+	addsd xmm1, xmm0
+	movaps xmm0, xmm5
+	addsd xmm0, xmm1
+	movaps xmm6, xmm0
+	subsd xmm6, xmm5
+	subsd xmm1, xmm6
+	dec ecx
+	jne .Lterm
+	ret
+
 	.section .rodata
 	.p2align 3
+.Lone:
+	.double 1.0
+.Lsplit:
+	.double 134217729.0
+.Ltwo54:
+	.double 18014398509481984.0
+.Ldown:
+	.quad 0x0170000000000000
+# log2 と 2^x の多項式の係数（1/(2k+1) と 1/k!、k は 20 から 0）と、2/ln2 と ln2。それぞれ2つの Float の和。
+.Llog_table:
+	.quad 0x3f98f9c18f9c18fa, 0xbc2f3831f3831f38
+	.quad 0x3f9a41a41a41a41a, 0x3c30690690690690
+	.quad 0x3f9bacf914c1bad0, 0xbc3bacf914c1bad0
+	.quad 0x3f9d41d41d41d41d, 0x3c30750750750750
+	.quad 0x3f9f07c1f07c1f08, 0xbc2f07c1f07c1f08
+	.quad 0x3fa0842108421084, 0x3c30842108421084
+	.quad 0x3fa1a7b9611a7b96, 0x3c21a7b9611a7b96
+	.quad 0x3fa2f684bda12f68, 0x3c42f684bda12f68
+	.quad 0x3fa47ae147ae147b, 0xbc2eb851eb851eb8
+	.quad 0x3fa642c8590b2164, 0x3c3642c8590b2164
+	.quad 0x3fa8618618618618, 0x3c48618618618618
+	.quad 0x3faaf286bca1af28, 0x3c4af286bca1af28
+	.quad 0x3fae1e1e1e1e1e1e, 0x3c2e1e1e1e1e1e1e
+	.quad 0x3fb1111111111111, 0x3c31111111111111
+	.quad 0x3fb3b13b13b13b14, 0xbc53b13b13b13b14
+	.quad 0x3fb745d1745d1746, 0xbc4745d1745d1746
+	.quad 0x3fbc71c71c71c71c, 0x3c5c71c71c71c71c
+	.quad 0x3fc2492492492492, 0x3c62492492492492
+	.quad 0x3fc999999999999a, 0xbc6999999999999a
+	.quad 0x3fd5555555555555, 0x3c75555555555555
+	.quad 0x3ff0000000000000, 0x0000000000000000
+.Lexp_table:
+	.quad 0x3c1e542ba4020225, 0x387ea72b4afe3c2f
+	.quad 0x3c62f49b46814157, 0x38f2650f61dbdcb4
+	.quad 0x3ca6827863b97d97, 0x394eec01221a8b0b
+	.quad 0x3ce952c77030ad4a, 0x398ac981465ddc6c
+	.quad 0x3d2ae7f3e733b81f, 0x39a1d8656b0ee8cb
+	.quad 0x3d6ae7f3e733b81f, 0x39e1d8656b0ee8cb
+	.quad 0x3da93974a8c07c9d, 0x3a305d6f8a2efd1f
+	.quad 0x3de6124613a86d09, 0x3a8f28e0cc748ebe
+	.quad 0x3e21eed8eff8d898, 0xbac2aec959e14c06
+	.quad 0x3e5ae64567f544e4, 0xbafc062e06d1f209
+	.quad 0x3e927e4fb7789f5c, 0x3b3cbbc05b4fa99a
+	.quad 0x3ec71de3a556c734, 0xbb6c154f8ddc6c00
+	.quad 0x3efa01a01a01a01a, 0x3b3a01a01a01a01a
+	.quad 0x3f2a01a01a01a01a, 0x3b6a01a01a01a01a
+	.quad 0x3f56c16c16c16c17, 0xbbef49f49f49f49f
+	.quad 0x3f81111111111111, 0x3c01111111111111
+	.quad 0x3fa5555555555555, 0x3c45555555555555
+	.quad 0x3fc5555555555555, 0x3c65555555555555
+	.quad 0x3fe0000000000000, 0x0000000000000000
+	.quad 0x3ff0000000000000, 0x0000000000000000
+	.quad 0x3ff0000000000000, 0x0000000000000000
+.Ltwo_over_ln2:
+	.quad 0x40071547652b82fe, 0x3c8777d0ffda0d24
+.Lln2:
+	.quad 0x3fe62e42fefa39ef, 0x3c7abc9e3b39803f
 .Lmillion:
 	.double 1000000.0
 .Lstop_text:
@@ -445,6 +953,7 @@ sign_flush:
 .Lnomem_text:
 	.ascii "スタックを取れませんでした。\n"
 .Lnomem_end:
+	.ascii "-"
 .Linf_text:
 	.ascii "inf"
 .Lnan_text:
@@ -478,6 +987,8 @@ sign_limbs:
 sign_low:
 	.zero 8
 sign_high:
+	.zero 8
+sign_row_def:
 	.zero 8
 sign_row_sp:
 	.zero 8

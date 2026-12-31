@@ -12,7 +12,7 @@
  * ただ、大きさ 2^63 は負の側にだけ在るので（全体が MIN、後ろからの積が +2^63）、全体も見てから答える。
  */
 import { INT, INT_MAX, FULL, arithRange, hasList } from "./types.js";
-import { V, Facts, fresh, sameAtom, val, bind, walk } from "./core.js";
+import { V, Facts, fresh, sameAtom, val, bind, walk, ends } from "./core.js";
 
 const HALF = { lo: -(1n << 62n), hi: (1n << 62n) - 1n, nz: false };
 const POS = { lo: 0n, hi: INT_MAX, nz: false };
@@ -51,7 +51,7 @@ export function accumulate(program, T) {
         } else if (n.n === "bind") {
           scan(n.k);
           if (n.a) scan(n.a);
-        } else if (n.n !== "void" && n.n !== "stop" && !(n.n === "call" && n.spec === s)) calm &&= rangeAt(n).lo >= 0n;
+        } else if (n.n !== "void" && !ends(n) && !(n.n === "call" && n.spec === s)) calm &&= rangeAt(n).lo >= 0n;
       };
       scan(s.body);
       if (!steps) continue;
@@ -102,7 +102,7 @@ function rewrite(program, s, op, calm) {
     if (m) return add(m.t, m.r, pins, (at, r) => going(at, r, pins, jump(m.args, at, pins)));
     if (n.n === "bind") return bind(n.x, n.e, loop(n.k), n.a && loop(n.a), n.line);
     if (n.n === "void") return answer(V(acc));
-    if (n.n === "stop") return n;
+    if (ends(n)) return n;
     if (n.n === "call" && n.spec === s) return jump(n.args, V(acc), pins);
     if (n.n === "val") return add(n.d.p[0], rangeAt(n), pins, total);
     const { x } = fresh(INT);

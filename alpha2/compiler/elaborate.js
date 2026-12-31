@@ -2,27 +2,32 @@
  * 木 → 型の付いた木（core.js）。
  *
  * やることは1つ：値の段（alpha2/javascript/interpret.js）と同じ順に行を畳む。ただし値の代わりに、型と原子（まだ値の決まらない席）を流す。
- * だから型は、書いた人に訊かず、値の生まれから全部出る。関数は種類でなく「どの木か」で流れるので、合成・部分適用・関数を渡す口は、ここで
- * 全部ほどけて、残るのは直に呼ぶ呼び出しだけになる（閉包も間接呼び出しも出さない）。
+ * だから型は、書いた人に訊かず、値の生まれから全部出る。関数は種類でなく「どの木か」で流れるので、合成・部分適用・関数を渡す口・関数の欄は、
+ * ここで全部ほどけて、残るのは直に呼ぶ呼び出しだけになる（閉包も間接呼び出しも出さない）。
  *
  * 再帰する関数は、渡す物の型ごとに1つの実体（spec）にする。答えの型と「無いことがあるか」は、返らない（NEVER）から始めて変わらなくなるまで
  * 回す。型の生まれは有限なので止まる（呼ぶたびに型が大きくなる再帰だけは、名指しして断る）。
  *
  * 枝は場合分け：条件の在る最初の枝を選び、その値が答え（`!_` でも。次の枝へは落ちない）。どの枝の値も末尾になる。
+ *
+ * 点の計算と比べは numbers.js、器と範囲は vessels.js。どちらも、終わりでこのクラスに混ぜる。
  */
 import { resolve } from "../javascript/resolve.js";
 import {
-  NotYet, NEVER, VOID, ONE, INT, FLOAT, CHAR, INT_MIN, INT_MAX, FULL, list, tup, struct, typeKey, sameType, showType, sizeOf, layout, words, hasList, join,
-  arithRange, refine, nonZero,
+  NotYet, Widen, TooBig, NEVER, VOID, ONE, INT, UINT, ADDR, FLOAT, CHAR, INT_MIN, INT_MAX, list, tup, struct, code, typeKey, sameType, showType, sizeOf, layout, words, hasList, join,
+  isText, isPoint, setCharBytes, charTop,
 } from "./types.js";
-import { I, F, V, L, Facts, fv, bind as mkBind, val, nothing, one, stop, leaves, walk, rangeOf, fresh, isNew } from "./core.js";
+import { I, F, V, L, Facts, fv, bind as mkBind, val, nothing, one, stop, cut, ends, leaves, walk, rangeOf, fresh, isNew } from "./core.js";
+import { numbers, ARITH, BITS, ORDER, FLIP, value, lost, birth, born, fruit } from "./numbers.js";
+import { vessels, row as rowOf } from "./vessels.js";
 
-const ARITH = new Set(["+", "-", "*", "/", "%", "^"]);
-const ORDER = new Set(["<", "<=", ">", ">="]);
-const FLIP = { "<": ">", "<=": ">=", ">": "<", ">=": "<=", "=": "=", "!=": "!=" };
 const INLINE_SIZE = 80;
+const OUTLINE_SIZE = 24;
 const INLINE_DEPTH = 40;
 const NODE_LIMIT = 200_000;
+/** 両側の欠けた点なしのうち、並びを畳む物（R31）。ほかは2つの口の関数。 */
+const FOLDS = new Set([...ARITH, "||", ";;", "&&", "|", "&", ";", ",", ...ORDER, "=", "=="]);
+const ROWS = new Set(["==", "!==", "|", "&", ";", ","]);
 
 // ---------------------------------------------------------------------------
 // 木を見る小物（interpret.js と同じ形）
@@ -32,11 +37,24 @@ const bareAtom = (t) => !!t && t.type === "atom" && t.pre.length === 0 && t.post
 const bareName = (t) => (bareAtom(t) && t.core.c === "name" ? t.core.name : null);
 const singleTerm = (row) => (row && row.type === "seq" && row.terms.length === 1 ? row.terms[0] : null);
 const isIdAtom = (t) => !!t && t.type === "atom" && t.pre.length === 1 && t.pre[0] === "!" && !t.post.length && t.core.c === "unit" && !!t.core.nId;
-const spreads = (t) => !!t && t.type === "atom" && ((t.post.length === 1 && t.post[0] === "~" && !t.pre.length) || (t.pre.length === 1 && t.pre[0] === "~" && !t.post.length));
 const naked = (t) => ({ ...t, pre: [], post: [] });
+/** 撒いた項なら、撒く中身の項（`xs~`・`~e`・`~x~`）。違えば null。 */
+function spreadOf(t) {
+  if (!t || t.type !== "atom") return null;
+  const last = t.post[t.post.length - 1] === "~";
+  if (last) return { ...t, pre: t.pre[0] === "~" ? t.pre.slice(1) : t.pre, post: t.post.slice(0, -1) };
+  return t.pre.length === 1 && t.pre[0] === "~" && !t.post.length ? naked(t) : null;
+}
 const blockOf = (row) => {
   const t = singleTerm(row);
   return bareAtom(t) && t.core.c === "indent" ? t.core.rows : null;
+};
+
+/** どの道でも無い節か。 */
+const never = (e) => {
+  let r = true;
+  leaves(e, (n) => (r &&= n.n === "void"));
+  return r;
 };
 
 function lambdaOf(rhs) {
@@ -74,26 +92,36 @@ function treeSize(x) {
 
 const ID = { id: "_", name: "_", params: [{ k: "name", name: "x" }], native: (el, [d], facts) => el.leaf(d, facts), inline: true };
 const fnDesc = (f, recv = []) => ({ d: "fn", stages: [{ f, recv }] });
-const isId = (d) => d.d === "fn" && d.stages.length === 1 && d.stages[0].f === ID;
-const value = (t, p) => ({ d: "val", t, p });
-
-/** 積と構造体の中の器は、いつも空でない（無い物は欄にも要素にもならない）。 */
-function solid(d, facts) {
-  let i = 0;
-  const go = (t, inner) => {
-    if (t.k === "list") {
-      if (inner) facts = facts.with(d.p[i], { ne: true });
-      i += 2;
-    } else if (t.ts) t.ts.forEach((u) => go(u, true));
-    else i += words(t).length;
-  };
-  if (hasList(d.t)) go(d.t, false);
-  return facts;
+/** 名前の付いた関数の口に置いた `_`。 */
+const HOLE = { d: "hole" };
+const holes = (s) => s.recv.some((d) => d === HOLE);
+/** 書いた側の順で、次の値を口に入れる。閉じた後（括り・定義の右辺を出た後）は、穴が先。 */
+function receive(s, d) {
+  const recv = [...s.recv];
+  const i = recv.indexOf(HOLE);
+  if (d !== HOLE && i >= 0 && (s.closed || recv.length === s.f.params.length)) recv[i] = d;
+  else recv.push(d);
+  return { ...s, recv };
 }
+const full = (s) => s.recv.length === s.f.params.length && !holes(s);
+/** 並びの残りを丸ごと受ける口（括りの口と、点なしの畳み・写し）だけが残っているか。 */
+const takesRest = (fn) => {
+  const { f, recv } = fn.stages[0];
+  return f.params.length - recv.length === 1 && f.params[recv.length].k !== "name" && !holes(fn.stages[0]);
+};
+/** 1つ以上受けて、残りの口に全部既定値があるか（R107）。 */
+const ready = (d) => {
+  if (d.d !== "fn") return false;
+  const [s] = d.stages;
+  return s.recv.length > 0 && s.recv.length < s.f.params.length && !holes(s) && s.f.params.slice(s.recv.length).every((p) => p.def);
+};
 
 export class Elaborator {
-  constructor(source) {
-    const { rows, diagnostics, lineOf } = resolve(source);
+  constructor(source, { wide = false, outline = false } = {}) {
+    const { rows, diagnostics, lineOf } = resolve(source, { typed: true });
+    setCharBytes(wide ? 4 : 1);
+    this.outline = outline;
+    this.apart = new WeakMap();
     this.source = source.split(/\r\n|\r|\n/);
     this.diagnostics = diagnostics;
     this.lineOf = lineOf;
@@ -103,11 +131,15 @@ export class Elaborator {
     this.lambdaCount = 0;
     this.data = new Map();
     this.specs = new Map();
-    for (const row of rows) {
+    this.notes = new Map();
+    this.reached = new WeakMap();
+    this.hush = 0;
+    this.order = rows.length;
+    rows.forEach((row, at) => {
       const name = this.defName(row);
-      if (name === null) this.roots.push(row);
-      else if (!this.defs.has(name)) this.defs.set(name, { name, rhs: row.right, line: lineOf(row), op: lambdaOf(row.right) });
-    }
+      if (name === null) this.roots.push([row, at]);
+      else if (!this.defs.has(name)) this.defs.set(name, { name, at, rhs: row.right, line: lineOf(row), op: lambdaOf(row.right) });
+    });
     this.run();
   }
 
@@ -123,18 +155,45 @@ export class Elaborator {
   // -------------------------------------------------------------------------
   run() {
     for (let round = 0; ; round++) {
-      if (round > 60) throw new Error("内部の誤り：型の不動点が 60 回で落ち着かない");
+      if (round > 60) throw new NotYet(`自分の答えを中に持つ器（回るたびに型の入れ子が深くなる、\`${this.grew.name}\`）`, this.grew.line);
       this.changed = false;
       this.round = round;
       this.nodes = 0;
       this.depth = 0;
-      this.globals = [];
-      this.rows = this.roots.map((row, i) => this.visit(this.rowSpec(row, i)));
+      this.rows = this.roots.map(([row, at], i) => this.visit(this.rowSpec(row, i, at)));
+      // 使われない値の定義も、information を出しうるなら走らせる。
+      this.spoken = [];
+      for (const def of this.defs.values()) if (!def.op) this.idle(def);
       if (!this.changed) break;
     }
-    this.live = [...this.specs.values()].filter((s) => s.round === this.round);
+    // 根の行と、走らせる定義から届く実体だけを出す。
+    const seen = new Set();
+    const reach = (s) => {
+      if (seen.has(s)) return;
+      seen.add(s);
+      s.reads.forEach(reach);
+      walk(s.body, (n) => n.n === "call" && reach(n.spec));
+    };
+    [...this.rows, ...this.spoken].forEach(reach);
+    this.live = [...this.specs.values()].filter((s) => seen.has(s));
+    this.globals = this.live.filter((s) => s.global).sort((a, b) => a.at - b.at);
     this.count = this.specs.size;
-    for (const s of this.live) if (s.global && s.ret === NEVER && s.body.n === "stop") throw new NotYet("自分に戻る値の定義の輪", s.line);
+  }
+  idle(def) {
+    try {
+      const s = this.visit(this.globalSpec(def));
+      if (this.speaks(s, new Set())) this.spoken.push(s);
+    } catch (e) {
+      if (!(e instanceof NotYet)) throw e; // 誰も読まない定義の、持っていない形は、答えに出ない
+    }
+  }
+  /** 走らせると information を出しうる実体か。 */
+  speaks(s, seen) {
+    if (seen.has(s)) return false;
+    seen.add(s);
+    let r = false;
+    walk(s.body, (n) => (r ||= n.n === "note" || n.n === "cut" || n.note !== undefined || (n.n === "call" && this.speaks(n.spec, seen))));
+    return r;
   }
 
   spec(key, make) {
@@ -145,29 +204,49 @@ export class Elaborator {
 
   // この回でまだなら、実体の本体を畳む。呼ぶ側より先に決まるので、輪でなければ1回で型が出る。
   visit(s) {
-    if (s.round === this.round) return s;
-    s.round = this.round;
-    const depth = this.depth;
-    this.depth = 0;
-    const { args, body } = s.build();
-    this.depth = depth;
+    if (s.round === this.round) {
+      if (s.failed) throw s.failed;
+      return s;
+    }
+    const { depth, hush, now, line, cur, nodes } = this;
+    Object.assign(s, { round: this.round, failed: null, reads: new Set() });
+    Object.assign(this, { depth: 0, hush: 0, nodes: 0, cur: s, now: s.at ?? now });
+    try {
+      return this.settled(s, s.build());
+    } catch (e) {
+      s.failed = e;
+      throw e;
+    } finally {
+      Object.assign(this, { depth, hush, now, line, cur, nodes });
+    }
+  }
+  settled(s, { args, body }) {
     const ret = join(s.ret, body.t, s.line);
     s.args = args;
     s.body = body.n === "fn" ? body : this.fit(body, ret);
     const mv = s.mv || body.mv;
     let append = s.append;
     if (ret.k === "list") leaves(s.body, (n) => (append ||= n.n === "build" || (n.n === "val" && n.t.k !== "list") || (n.n === "call" && (n.spec.append || (n.t.k !== "list" && n.t.k !== "never")))));
-    if (!sameType(ret, s.ret) || mv !== s.mv || append !== s.append) this.changed = true;
-    Object.assign(s, { ret, mv, append });
-    if (s.global && !this.globals.includes(s)) this.globals.push(s);
-    return s;
+    if (!sameType(ret, s.ret) || mv !== s.mv || append !== s.append) {
+      if (!this.changed) this.grew = s;
+      this.changed = true;
+    }
+    return Object.assign(s, { ret, mv, append });
   }
 
   // -------------------------------------------------------------------------
   // 節を作る口
   // -------------------------------------------------------------------------
   leaf(d, facts) {
-    if (d.d === "fn") return { n: "fn", d, t: NEVER, mv: false, facts };
+    if (d.d === "val" && d.t.k === "code") d = this.open(d);
+    if (d.d === "fn") {
+      const held = () => {
+        const atoms = [];
+        this.abstract(d, atoms);
+        return atoms;
+      };
+      return { n: "fn", d, t: NEVER, mv: false, facts, held };
+    }
     if (d.t.k === "list") {
       const f = this.vesselFact(d, facts);
       if (f === "em") return nothing(facts);
@@ -181,12 +260,43 @@ export class Elaborator {
     const f = facts.m.get(p.p.id);
     return f && f.ne ? "ne" : f && f.em ? "em" : null;
   }
+  /** 積と構造体の中の器は、いつも空でない（無い物は欄にも要素にもならない）。 */
+  solid(d, facts) {
+    let i = 0;
+    const go = (t, inner) => {
+      if (t.k === "list") {
+        if (inner) facts = facts.with(d.p[i], { ne: true });
+        i += 2;
+      } else if (t.ts) t.ts.forEach((u) => go(u, true));
+      else i += words(t).length;
+    };
+    if (hasList(d.t)) go(d.t, false);
+    return facts;
+  }
+  /** 関数を値にする（欄と `$`）。語は束ねた値だけ。 */
+  pack(d, k = "code") {
+    const atoms = [];
+    const plan = this.abstract(d, atoms);
+    const ts = [];
+    plan.make((t) => (ts.push(t), fresh(t).d));
+    return value(code(k, plan.key, ts, plan.make, d.stages.map((s) => s.f.name).join(" ")), atoms);
+  }
+  /** 値にした関数を、関数に戻す。 */
+  open(d) {
+    if (d.d !== "val" || d.t.k !== "code") return d;
+    const cells = this.cells(d);
+    let i = 0;
+    return d.t.make(() => cells[i++]);
+  }
 
   /** e が在れば K(値, 証拠)、無ければ A(証拠)。在る・無いの分かれ目は、全部ここを通る。 */
   bind(e, facts, K, none) {
     // 無い時の道でまだ持っていない形に当たっても、その道へ来るとは限らない。来た時に名指しして止まる。
     const A = (f) => this.hedge(() => none(f));
-    if (++this.nodes > NODE_LIMIT) throw new NotYet("この大きさの式（無いことの分かれ道が多すぎる）", this.line);
+    if (++this.nodes > NODE_LIMIT) {
+      if (!this.outline) throw new TooBig();
+      throw new NotYet("この大きさの式（無いことの分かれ道が多すぎる）", this.line);
+    }
     const f = e.facts || facts;
     switch (e.n) {
       case "val":
@@ -195,6 +305,7 @@ export class Elaborator {
       case "void":
         return A(f);
       case "stop":
+      case "cut":
         return e;
       case "fn":
         return K(e.d, f);
@@ -206,7 +317,7 @@ export class Elaborator {
       let fns = 0;
       leaves(e, (n) => {
         if (n.n === "void") absent++;
-        else if (n.n !== "stop") present++, (absent += n.mv ? 1 : 0), (fns += n.n === "fn" ? 1 : 0);
+        else if (!ends(n)) present++, (absent += n.mv ? 1 : 0), (fns += n.n === "fn" ? 1 : 0);
       });
       let cheap = null;
       if (present <= 1 && absent > 1) {
@@ -224,7 +335,7 @@ export class Elaborator {
     let g = f;
     if (e.t.k === "int") g = g.with(V(x[0]), rangeOf(e, f));
     if (e.t.k === "list") g = g.with(V(x[0]), { ne: true });
-    const k = K(d, solid(d, g));
+    const k = K(this.open(d), this.solid(d, g));
     return mkBind(x, e, k, e.mv ? A(f) : null, this.line);
   }
   // 在る出口が1つだけの節は、その出口に続きを直に繋ぐ（合流の席を作らない）。道によって関数が残る節（`inc (a / b)` の 0 除算の道など）も、道ごとに続ける。
@@ -239,7 +350,7 @@ export class Elaborator {
       const [k, a] = [this.fit(e.k, t), e.a && this.fit(e.a, t)];
       return k === e.k && a === e.a ? e : mkBind(e.x, e.e, k, a, this.line);
     }
-    if (["void", "stop", "fn"].includes(e.n) || e.t.k === "never" || sameType(e.t, t)) return e;
+    if (["void", "stop", "cut", "fn"].includes(e.n) || e.t.k === "never" || sameType(e.t, t)) return e;
     const f = e.facts || new Facts();
     if (e.n === "val" && !e.me) return this.coerce(e.d, t, f, (d, g) => this.leaf(d, g));
     return this.bind(e, f, (d, g) => this.coerce(d, t, g, (x, h) => this.leaf(x, h)), (g) => nothing(g));
@@ -252,13 +363,19 @@ export class Elaborator {
       return stop(err.what, err.line);
     }
   }
-  // 評価する所：残った関数は `!_`。
+  // 評価する所：既定値の口だけが残った関数は既定値で埋め、ほかの残った関数は `!_`。
   settle(e, facts) {
-    if (e.n === "fn") return nothing(e.facts || facts);
+    if (e.n === "fn") return ready(e.d) ? this.complete(e.d, e.facts || facts) : nothing(e.facts || facts);
     if (e.n !== "bind") return e;
     let fns = false;
     leaves(e, (n) => (fns ||= n.n === "fn"));
     return fns ? mkBind(e.x, e.e, this.settle(e.k, facts), e.a && this.settle(e.a, facts), this.line) : e;
+  }
+  /** 既定値で埋めて呼ぶ。後ろに合成した段があれば、そこへ渡す。 */
+  complete(d, facts) {
+    const [{ f, recv }, ...later] = d.stages;
+    const e = this.call(f, recv, facts, this.line);
+    return later.length ? this.settle(this.bind(e, facts, (v, g) => this.give({ d: "fn", stages: later }, [v], g), nothing), facts) : e;
   }
 
   prim(op, args, t, facts, more = {}) {
@@ -271,43 +388,21 @@ export class Elaborator {
     });
   }
 
-  compare(sym, a, b, facts, K, A, cls) {
-    let [x] = a.p;
-    let [y] = b.p;
-    const c = cls || (a.t.k === "float" ? "x" : "g");
-    let g = facts;
-    let h = facts;
-    if (c === "g") {
-      const [ra, rb] = [facts.get(x), facts.get(y)];
-      const yes = refine(sym, ra, rb, true);
-      const no = refine(sym, ra, rb, false);
-      if (!yes) return A(facts);
-      if (!no) return K(facts);
-      g = facts.with(x, yes[0]).with(y, yes[1]);
-      h = facts.with(x, no[0]).with(y, no[1]);
-    } else if (c === "x" && x.a === "f" && y.a === "f") {
-      return ({ "<": x.v < y.v, "<=": x.v <= y.v, ">": x.v > y.v, ">=": x.v >= y.v, "=": x.v === y.v, "!=": x.v !== y.v })[sym] ? K(facts) : A(facts);
-    } else if (c === "p") {
-      g = facts.with(x, { ne: true });
-      h = facts.with(x, { em: true });
-    }
-    if (x.a !== "v" && y.a === "v") [x, y, sym] = [y, x, FLIP[sym]];
-    return mkBind([], { n: "cmp", op: sym, args: [x, y], c, t: VOID, mv: true }, K(g), A(h), this.line);
-  }
-
   // -------------------------------------------------------------------------
   // 型を合わせる（字面の Int は Float の相手に合わせる。器の要る所では、並べた物を器に置く）
   // -------------------------------------------------------------------------
   coerce(d, t, facts, K) {
-    if (d.d === "fn" || sameType(d.t, t)) return K(d, facts);
+    if (d.d === "fn") return K(t.k === "code" ? this.pack(d) : d, facts);
+    if (sameType(d.t, t)) return K(d, facts);
     if (d.t.k === "int" && t.k === "float" && d.p[0].a === "i") return K(value(FLOAT, [F(Number(d.p[0].v))]), facts);
+    if (d.t.k === "range" && t.k === "list" && d.t.closed) return this.bind(this.fill(d, facts), facts, (x, f) => this.coerce(x, t, f, K), nothing);
     if (d.t.k === "tup" && t.k === "tup" && d.t.ts.length === t.ts.length) {
-      const parts = this.fields(d);
+      const parts = this.cells(d);
       const go = (i, p, f) => (i === parts.length ? K(value(t, p), f) : this.coerce(parts[i], t.ts[i], f, (x, g) => go(i + 1, [...p, ...x.p], g)));
       return go(0, [], facts);
     }
     if (t.k === "list" && (d.t.k !== "list" || t.el.k === "list")) {
-      const items = d.t.k === "tup" && !sameType(d.t, t.el) ? this.fields(d) : [d];
+      const items = d.t.k === "tup" && !sameType(d.t, t.el) ? this.cells(d) : [d];
       const go = (i, out, f) => {
         if (i < items.length) return this.coerce(items[i], t.el, f, (x, g) => go(i + 1, [...out, x], g));
         if (out.every((x) => x.p.every((at) => at.a === "i" || at.a === "f"))) return K(this.constant(t, out), f);
@@ -345,23 +440,22 @@ export class Elaborator {
   }
   // 全部が字面の器は、置いてある字面にする。
   constant(t, items) {
-    const cells = items.flatMap((x) => x.p.map((at, i) => ({ ...layout(t.el)[i], v: at.v })));
-    const key = `${sizeOf(t.el)}:${cells.map((c) => `${c.c}${c.size}${c.v}`).join(",")}`;
-    if (!this.data.has(key)) this.data.set(key, { label: `d${this.data.size}`, cells });
-    const { label } = this.data.get(key);
+    const at = layout(t.el);
+    const cells = items.flatMap((x) => x.p.map((a, i) => ({ ...at[i], v: a.v })));
+    const { label } = this.place(cells, sizeOf(t.el));
     return value(t, [L(label), L(label, sizeOf(t.el) * items.length)]);
   }
+  place(cells, w) {
+    const key = `${w}:${cells.map((c) => `${c.c}${c.size}${c.v}`).join(",")}`;
+    if (!this.data.has(key)) this.data.set(key, { label: `d${this.data.size}`, cells });
+    return this.data.get(key);
+  }
   text(s) {
-    const chars = [...s];
-    if (chars.some((c) => c.codePointAt(0) > 127)) throw new NotYet("ASCII でない文字の字面", this.line);
-    return this.constant(list(CHAR), chars.map((c) => value(CHAR, [I(c.codePointAt(0))])));
+    const chars = [...s].map((c) => BigInt(c.codePointAt(0)));
+    if (chars.some((c) => c > charTop())) throw new Widen();
+    return this.constant(list(CHAR), chars.map((c) => value(CHAR, [I(c)])));
   }
 
-  fields(d) {
-    if (d.t.k !== "tup" && d.t.k !== "struct") return [d];
-    let i = 0;
-    return d.t.ts.map((t) => value(t, d.p.slice(i, (i += words(t).length))));
-  }
 
   // -------------------------------------------------------------------------
   // 行
@@ -376,8 +470,10 @@ export class Elaborator {
     switch (row.sym) {
       case "?":
         return place === "keep" ? this.leaf(fnDesc(this.lambda(row, env, null, line)), facts) : nothing(facts);
-      case "&":
-        return this.bind(this.row(row.left, env, "eval", facts, line), facts, (d, f) => this.row(row.right, env, "eval", f, line), (f) => nothing(f));
+      case "&": {
+        const right = (f) => this.row(row.right, env, "eval", f, line);
+        return born(this.bind(this.row(row.left, env, "eval", facts, line), facts, (d, f) => right(f), (f) => nothing(f)), () => birth(right(facts)));
+      }
       case "|": {
         const l = this.row(row.left, env, side, facts, line);
         if (l.n === "fn") {
@@ -385,7 +481,8 @@ export class Elaborator {
           if (r.n === "void") return l;
           return r.n === "fn" ? nothing(facts) : r.mv ? this.bind(r, facts, (d, f) => this.leaf(d, f), (f) => this.leaf(l.d, f)) : r;
         }
-        return this.bind(this.settle(l, facts), facts, (d, f) => this.leaf(d, f), (f) => this.row(row.right, env, place, f, line));
+        const e = this.settle(l, facts);
+        return born(this.bind(e, facts, (d, f) => this.leaf(d, f), (f) => this.row(row.right, env, place, f, line)), () => birth(e));
       }
       case ";": {
         const right = (f) => this.settle(this.row(row.right, env, "eval", f, line), f);
@@ -396,27 +493,20 @@ export class Elaborator {
         return this.product(row, env, place, facts, line);
       case "==":
       case "!==": {
-        const sym = row.sym === "==" ? "=" : "!=";
-        return this.bind(this.row(row.left, env, "eval", facts, line), facts, (a, f) =>
-          this.bind(this.row(row.right, env, "eval", f, line), f, (b, g) => this.compareTo(sym, a, b, g, (h) => this.leaf(a, h), (h) => nothing(h)), (g) => nothing(g)), (f) => nothing(f));
+        // `==` はどちらが無くても無い。`!==` は、片方が無ければもう片方（演算子表の恒等射）。
+        const eq = row.sym === "==";
+        const left = this.settle(this.row(row.left, env, "eval", facts, line), facts);
+        const right = (f) => this.settle(this.row(row.right, env, "eval", f, line), f);
+        return this.bind(left, facts, (a, f) => this.bind(right(f), f, (b, g) => {
+          const yes = (h) => this.leaf(a, h);
+          return eq ? this.same(a, b, g, yes, nothing) : this.same(a, b, g, nothing, yes);
+        }, (g) => (eq ? nothing(g) : this.leaf(a, g))), (f) => (eq ? nothing(f) : right(f)));
       }
       case ":":
         return this.structure([row], env, facts, line);
       default:
         throw new NotYet(`段 ${row.stage} の \`${row.sym}\``, line);
     }
-  }
-
-  compareTo(sym, a, b, facts, K, A) {
-    const line = this.line;
-    const go = (x, y, f) => {
-      if (!sameType(x.t, y.t) || !["int", "float", "char"].includes(x.t.k)) throw new NotYet(`${showType(a.t)} と ${showType(b.t)} の比べ`, line);
-      return this.compare(sym, x, y, f, K, A);
-    };
-    if (a.d === "fn" || b.d === "fn") return A(facts);
-    if (a.t.k === "float") return this.coerce(b, FLOAT, facts, (y, f) => go(a, y, f));
-    if (b.t.k === "float") return this.coerce(a, FLOAT, facts, (x, f) => go(x, b, f));
-    return go(a, b, facts);
   }
 
   // `,` の積：無い辺は消え、丸ごとの関数は（2つ以上残れば）消える。辺が全部1つの値なら1次元。
@@ -428,19 +518,21 @@ export class Elaborator {
     const go = (i, kept, f) => {
       if (i === sides.length) {
         if (kept.length <= 1) return this.close(kept, place, f, line);
+        const k = kept.findIndex(ready);
+        if (k >= 0) return this.bind(this.complete(kept[k], f), f, (d, g) => go(i, [...kept.slice(0, k), d, ...kept.slice(k + 1)], g), (g) => go(i, [...kept.slice(0, k), ...kept.slice(k + 1)], g));
         const vals = kept.filter((d) => d.d !== "fn");
         if (vals.length <= 1) return this.close(vals, place, f, line);
-        return this.leaf(value(tup(vals.map((d) => d.t)), vals.flatMap((d) => d.p)), f);
+        return this.leaf(rowOf(vals), f);
       }
       return this.bind(this.row(sides[i], env, "keep", f, line), f, (d, g) => go(i + 1, [...kept, d], g), (g) => go(i + 1, kept, g));
     };
     return go(0, [], facts);
   }
 
-  // 字下げのブロック：欄の並び（定義の右辺・括りの中）か、枝（場合分け）か、手続き（`l1 & … & ln`）。
+  // 字下げのブロック：定義や欄の右辺なら、2行以上の括りと同じ器（欄と、鍵の無い要素の並び）。関数の本体と枝の値なら、枝（場合分け）か、手続き（`l1 & … & ln`）。
   block(rows, env, place, facts, line) {
-    if (place === "keep" && rows.every((r) => isOp(r, ":") && bareName(singleTerm(r.left)))) return this.structure(rows, env, facts, line);
     if (rows.length === 1 && !isOp(rows[0], ":")) return this.row(rows[0], env, place, facts, line);
+    if (place === "keep") return this.structure(rows, env, facts, line, false);
     const branches = rows.some((r) => isOp(r, ":"));
     const go = (i, f) => {
       const row = rows[i];
@@ -462,141 +554,192 @@ export class Elaborator {
     return this.settle(this.row(row, env, "eval", facts, line), facts);
   }
 
-  // 欄の並び。書いた行が勝ち、終わりに撒いた土台（`this~`）は、書いていない欄だけを埋める。
-  structure(rows, env, facts, line) {
-    const names = [];
-    const vals = [];
-    const put = (name, d) => names.includes(name) || (names.push(name), vals.push(d));
-    const go = (i, f) => {
-      if (i === rows.length) return names.length ? this.leaf(value(struct([...names], vals.map((d) => d.t)), vals.flatMap((d) => d.p)), f) : nothing(f);
+  // 欄の並び。書いた行が勝ち、終わりに撒いた土台（`this~`）は、書いていない欄だけを埋める。欄の右辺からは、前の欄が見える（P2・R133）。
+  // 2行以上の括りでは、仮引数の名前だけの行は `x : x`、ほかの行は鍵の無い要素で、書いた順の位置で引ける。
+  structure(rows, env, facts, line, bracket = true) {
+    const all = new Set(rows.map((r) => (isOp(r, ":") ? bareName(singleTerm(r.left)) : null)).filter((n) => n !== null));
+    const scope = (vars) => ({ vars, parent: env, fields: true, all });
+    // 器に入れた関数は、後から呼ばれる。その時には走っている欄を、入れる時に「まだ無い」と決めてしまわない。
+    const hold = (d) => {
+      for (const { f } of d.stages) {
+        for (const m of f.env ? this.capture(f) : []) {
+          for (const [n, b] of m) if (b.b === "later") throw new NotYet(`欄に入れた関数が、後ろの欄 \`${n}\` を見る形（関数をそのまま欄に書いた \`f : x ? …\` で、同じ構造体の欄を見る分は持っている）`, line);
+        }
+      }
+      return this.pack(d);
+    };
+    // 置いた欄の並びと、欄の右辺から見える名前。道が分かれても混ざらないように、足すたびに新しく作る。
+    const put = (at, name, d, bind) => {
+      const vars = bind ? new Map(at.vars).set(name, bind) : at.vars;
+      if (name !== null && at.names.includes(name)) return { ...at, vars };
+      return { names: [...at.names, name], vals: [...at.vals, d.d === "fn" ? hold(d) : d], vars };
+    };
+    const go = (i, at, f) => {
+      if (i === rows.length) {
+        const { names } = at;
+        if (!names.length) return nothing(f);
+        // 関数の欄は、本体を呼ばれた時に読むので、後ろの欄も自分も見える。
+        const env2 = scope(at.vars);
+        const vals = at.vals.map((d) => (d.knot ? hold(fnDesc({ ...d.knot, env: env2 })) : d));
+        if (names.every((n) => n === null)) return this.leaf(rowOf(vals), f);
+        return this.leaf(value(struct(names, vals.map((d) => d.t)), vals.flatMap((d) => d.p)), f);
+      }
       const row = rows[i];
-      const name = isOp(row, ":") ? bareName(singleTerm(row.left)) : null;
-      if (!name) throw new NotYet("鍵が名前でない欄", line);
+      const here = this.lineOf(row) ?? line;
+      const view = scope(at.vars);
+      if (!isOp(row, ":")) {
+        const own = bareName(singleTerm(row));
+        const name = own !== null && this.isMouth(own, env) ? own : null;
+        return this.bind(this.row(row, view, "keep", f, here), f, (d, g) => go(i + 1, put(at, name, d, name !== null && { b: "d", d }), g), (g) => go(i + 1, at, g));
+      }
+      const name = bareName(singleTerm(row.left));
+      if (name) return field(i, at, name, row, here, view, f);
+      // `[k~ : v]` は、k の運ぶ文字列が鍵の欄。文字列でない物が来れば、答えは `!_`（R144）。
+      const key = singleTerm(row.left);
+      if (!bracket || !key || key.type !== "atom" || key.core.c !== "name" || key.pre.length || key.post.join("") !== "~") throw new NotYet("鍵が名前でない欄", here);
+      return this.bind(this.settle(this.name(key.core.name, view, f, here), f), f, (d, g) => {
+        if (d.d === "fn" || !(isText(d.t) || d.t.k === "char")) return nothing(g);
+        const cells = d.t.k === "char" ? d.p : (this.placed(d) || [{ c: "?" }]).map((c) => (c.c === "?" ? {} : I(c.v)));
+        if (cells.some((c) => c.a !== "i")) throw new NotYet("走るまで決まらない文字列を鍵にする欄", here);
+        return field(i, at, String.fromCodePoint(...cells.map((c) => Number(c.v))), row, here, view, g);
+      }, nothing);
+    };
+    const field = (i, at, name, row, here, view, f) => {
+      if (isOp(row.right, "?")) {
+        const knot = this.lambda(row.right, null, null, here);
+        return go(i + 1, put(at, name, { knot }, { b: "knot", f: knot }), f);
+      }
       const terms = row.right && row.right.type === "seq" ? row.right.terms : null;
       let n = terms ? terms.length : 0;
       if (i === rows.length - 1 && terms) while (n > 1 && terms[n - 1].type === "atom" && terms[n - 1].post.join("") === "~") n--;
       const rhs = terms && n < terms.length ? { type: "seq", terms: terms.slice(0, n) } : row.right;
-      const bases = (j, g) => {
-        if (!terms || j === terms.length || n === terms.length) return go(i + 1, g);
-        return this.bind(this.term(naked(terms[j]), env, g, line), g, (d, h) => {
-          if (d.d === "fn" || d.t.k !== "struct") throw new NotYet(`構造体でない土台（${d.d === "fn" ? "関数" : showType(d.t)}）`, line);
-          this.fields(d).forEach((x, k) => put(d.t.names[k], x));
-          return bases(j + 1, h);
-        }, (h) => bases(j + 1, h));
+      const bases = (j, to, g) => {
+        if (!terms || j === terms.length || n === terms.length) return go(i + 1, to, g);
+        return this.bind(this.term(naked(terms[j]), view, g, here), g, (d, h) => {
+          if (d.d === "fn" || d.t.k !== "struct") throw new NotYet(`構造体でない土台（${d.d === "fn" ? "関数" : showType(d.t)}）`, here);
+          return bases(j + 1, this.fields(d).reduce((o, x, k) => put(o, d.t.names[k], x), to), h);
+        }, (h) => bases(j + 1, to, h));
       };
-      const e = this.row(rhs, env, "keep", f, this.lineOf(row) ?? line);
-      const missing = e.n === "void" ? (g) => bases(n, g) : () => stop(`欄 \`${name}\` の値が無い構造体`, line);
-      return this.bind(e, f, (d, g) => {
-        if (d.d === "fn") throw new NotYet("関数を持つ欄", line);
-        put(name, d);
-        return bases(n, g);
-      }, missing);
+      const e = this.row(rhs, view, "keep", f, here);
+      const missing = never(e) ? (g) => bases(n, at, g) : () => stop(`欄 \`${name}\` が、走るまで在るか分からない構造体`, here);
+      return this.bind(e, f, (d, g) => bases(n, put(at, name, d, { b: "d", d }), g), missing);
     };
-    return go(0, facts);
+    return go(0, { names: [], vals: [], vars: new Map() }, facts);
+  }
+  /** 関数の仮引数の名前か（欄の名前でなく）。 */
+  isMouth(name, env) {
+    for (let e = env; e; e = e.parent) if (e.vars.has(name)) return !e.fields && !e.vars.get(name).field;
+    return false;
   }
 
   // -------------------------------------------------------------------------
   // 並び（空白の余積）：左から畳む。関数の後ろの値は適用、関数の後ろの関数は合成、ほかは積む。
-  // 最後の口が括りの関数は、並びの残りを1つの器で受ける（仕様 852 行）。col がその時の、受ける関数と、その前までの並び。
+  // 最後の口が括りの関数と点なしの畳みは、並びの残りを1つの器で受ける。col がその時の、受ける関数と、その前までの並び。
+  // 残りの途中に来た関数は、受ける関数の後ろに合成する（`[+] 5 inc 3` は `inc ([+] 5 3)`）。
   // -------------------------------------------------------------------------
   fold(cx, i, stack, col, facts) {
     const { terms, env, line } = cx;
     if (i === terms.length) {
       if (!col) return this.close(stack, cx.place, facts, line);
-      const e = this.close(stack, "keep", facts, line);
+      const e = col.dead ? nothing(facts) : this.close(stack, "keep", facts, line);
       return this.bind(e, facts, (d, f) => this.apply(cx, i, col.base, col.fn, d, f), (f) => this.close([...col.base, col.fn], cx.place, f, line));
     }
     const t = terms[i];
-    if (spreads(t)) return this.spread(cx, i, stack, col, facts);
+    if (t.given) return this.pour(cx, i, stack, col, this.leaf(t.given, facts), facts);
+    const inner = spreadOf(t);
+    if (inner) {
+      const e = this.settle(this.term(inner, env, facts, line), facts);
+      return this.pour(cx, i, stack, col, e, facts);
+    }
+    if (isIdAtom(t) && !col) {
+      const top = stack[stack.length - 1];
+      if (top && top.d === "fn") {
+        const { f, recv } = top.stages[0];
+        const left = f.params.length - recv.length;
+        if (left > 1 || (left === 1 && (f.params[recv.length].def || holes(top.stages[0])))) return this.fold(cx, i + 1, [...stack.slice(0, -1), this.feed(top, HOLE)], col, facts);
+      }
+    }
     const e = this.term(t, env, facts, line);
     if (i === terms.length - 1 && !stack.length && !col) return cx.place === "keep" ? e : this.settle(e, facts);
-    return this.bind(e, facts, (d, f) => this.step(cx, i + 1, stack, col, d, f), (f) => this.fold(cx, i + 1, stack, col, f));
+    // `[&]` だけは、無い項を飛ばさない（1つでも無ければ、答えも無い）。
+    const strict = col && col.fn.stages[0].f.fold === "&";
+    return this.bind(e, facts, (d, f) => this.step(cx, i + 1, stack, col, d, f), (f) => this.fold(cx, i + 1, stack, strict ? { ...col, dead: true } : col, f));
+  }
+  feed(fn, d) {
+    return { d: "fn", stages: [receive(fn.stages[0], d), ...fn.stages.slice(1)] };
   }
   step(cx, i, stack, col, d, facts) {
     const top = stack[stack.length - 1];
+    if (d.d === "fn" && col) return this.fold(cx, i, stack, { ...col, fn: this.compose(col.fn, d) }, facts);
     if (!top || top.d !== "fn") return this.fold(cx, i, [...stack, d], col, facts);
     const base = stack.slice(0, -1);
     if (d.d === "fn") {
-      const stages = [...top.stages, ...d.stages].filter((s) => s.f !== ID);
-      return this.fold(cx, i, [...base, stages.length ? { d: "fn", stages } : fnDesc(ID)], col, facts);
+      // 既定値の口だけが残った関数は、次の関数の前で閉じる（`f 5 inc 3` は `(f 5) (inc 3)`）。
+      if (ready(top)) return this.bind(this.complete(top, facts), facts, (v, f) => this.fold(cx, i, [...base, v, d], col, f), (f) => this.fold(cx, i, [...base, d], col, f));
+      return this.fold(cx, i, [...base, this.compose(top, d)], col, facts);
     }
-    if (!col && this.takesRest(top) && i < cx.terms.length) return this.fold(cx, i, [d], { base, fn: top }, facts);
+    if (!col && takesRest(top) && i < cx.terms.length) return this.fold(cx, i, [d], { base, fn: top }, facts);
     return this.apply(cx, i, base, top, d, facts, col);
   }
-  takesRest(fn) {
-    const { f, recv } = fn.stages[0];
-    return !!f.params && f.params.length - recv.length === 1 && f.params[recv.length].k === "vessel";
+  compose(f, g) {
+    const stages = [...f.stages, ...g.stages].filter((s) => s.f !== ID);
+    return stages.length ? { d: "fn", stages } : fnDesc(ID);
   }
   apply(cx, i, base, fn, d, facts, col = null) {
-    const [{ f, recv }, ...later] = fn.stages;
-    const got = [...recv, d];
+    const next = this.feed(fn, d);
+    const [first, ...later] = next.stages;
+    if (!full(first)) return this.fold(cx, i, [...base, next], col, facts);
     const rest = later.length ? [{ d: "fn", stages: later }] : [];
-    if (got.length < f.params.length) return this.fold(cx, i, [...base, { d: "fn", stages: [{ f, recv: got }, ...later] }], col, facts);
-    const e = this.call(f, got, facts, cx.line);
+    const e = this.call(first.f, first.recv, facts, cx.line);
     if (!later.length && !base.length && !col && i === cx.terms.length) return e;
-    return this.bind(e, facts, (v, g) => (later.length ? this.apply(cx, i, base, rest[0], v, g, col) : this.step(cx, i, base, col, v, g)), (g) => this.fold(cx, i, [...base, ...rest], col, g));
+    return this.bind(e, facts, (v, g) => this.step(cx, i, [...base, ...rest], col, v, g), (g) => this.fold(cx, i, [...base, ...rest], col, g));
   }
 
-  // 撒いた項（`xs~`・`~e`）。関数の口へは要素を前から渡し、並びの中では要素を並べる。
-  spread(cx, i, stack, col, facts) {
-    const { env, line } = cx;
-    const e = this.settle(this.term(naked(cx.terms[i]), env, facts, line), facts);
+  // 撒いた流れ（`xs~`・`~e`）は1つの項（R51）。受ける関数全体の残りの口の数で受ける：1つなら頭を当てて残りは後ろに積み、2つなら左からの
+  // 畳み込み、並びの残りを受ける口なら丸ごと。関数が居なければ、並びの中へ要素を並べる。
+  pour(cx, i, stack, col, e, facts) {
+    const { line } = cx;
     const top = stack[stack.length - 1];
-    if (top && top.d === "fn") {
-      if (!col && this.takesRest(top)) return this.fold(cx, i, [], { base: stack.slice(0, -1), fn: top }, facts);
-      return this.bind(e, facts, (d, f) => {
-        const { f: g, recv } = top.stages[0];
-        if (g.sec && g.params.length === 2 && !recv.length && top.stages.length === 1) {
-          const r = this.foldAll(g, d, f, line);
-          return this.bind(r, f, (v, h) => this.step(cx, i + 1, stack.slice(0, -1), col, v, h), (h) => this.fold(cx, i + 1, stack.slice(0, -1), col, h));
-        }
-        if (d.t.k !== "tup" || i + 1 < cx.terms.length) throw new NotYet("長さの分からない器を撒いて関数の口へ渡す形", line);
-        const feed = (j, st, h) => {
-          const parts = this.fields(d);
-          if (j === parts.length) return this.fold(cx, i + 1, st, col, h);
-          const sub = { ...cx, terms: [], place: "keep" };
-          return this.bind(this.step(sub, 0, st, null, parts[j], h), h, (v, m) => feed(j + 1, [v], m), (m) => feed(j + 1, [], m));
-        };
-        return feed(0, stack, f);
-      }, (f) => this.fold(cx, i + 1, stack, col, f));
+    // 終わりの無い範囲は並べられない。丸ごと受ける口へ渡す時だけ、流れのまま渡る。
+    const whole = i === cx.terms.length - 1 && (col ? !stack.length : top && top.d === "fn" && takesRest(top));
+    if (e.n === "void" || (e.t.k === "range" && !e.t.closed && !whole)) return this.fold(cx, i + 1, stack, col, facts);
+    if (!top || top.d !== "fn") {
+      const sp = e.n === "val" ? { d: "sp", t: e.t, v: e.d, e } : { d: "sp", t: e.t, e };
+      return this.fold(cx, i + 1, [...stack, sp], col, facts);
     }
-    if (e.n === "void") return this.fold(cx, i + 1, stack, col, facts);
-    const sp = e.n === "val" ? { d: "sp", t: e.t, v: e.d, e } : { d: "sp", t: e.t, e };
-    return this.fold(cx, i + 1, [...stack, sp], col, facts);
+    if (!col && takesRest(top)) return this.pour(cx, i, [], { base: stack.slice(0, -1), fn: top }, e, facts);
+    const [first, ...later] = top.stages;
+    const open = first.recv.filter((d) => d === HOLE).length + first.f.params.length - first.recv.length;
+    const mouths = open + later.reduce((n, s) => n + s.f.params.length - s.recv.length - 1, 0);
+    return this.bind(e, facts, (d, f) => {
+      if (mouths === 2 && !later.some((s) => takesRest({ stages: [s] }))) {
+        const base = stack.slice(0, -1);
+        return this.bind(this.foldWith(top, d, f), f, (v, g) => this.step(cx, i + 1, base, col, v, g), (g) => this.fold(cx, i + 1, base, col, g));
+      }
+      if (open !== 1) throw new NotYet("口が3つ以上残った関数へ撒く形", line);
+      const after = (r) => ({ ...cx, terms: [...(r ? [{ given: r }] : []), ...cx.terms.slice(i + 1)] });
+      return this.each(d, f, (x, more, g) => more(g, (r, h) => this.step(after(r), 0, stack, col, x, h), (h) => this.step(after(null), 0, stack, col, x, h)));
+    }, (f) => this.fold(cx, i + 1, stack, col, f));
   }
 
   // 並びの終わり：関数が値の後ろに残れば `!_`、値が1つならその値、2つ以上なら器。
   close(stack, place, facts, line) {
     let s = stack;
     const top = s[s.length - 1];
-    if (top && top.d === "fn" && (place !== "keep" || s.length > 1)) s = s.slice(0, -1);
+    if (top && top.d === "fn") {
+      if (place !== "keep" || s.length > 1) {
+        s = s.slice(0, -1);
+        if (ready(top)) return this.bind(this.complete(top, facts), facts, (v, f) => this.close([...s, v], place, f, line), (f) => this.close(s, place, f, line));
+      } else if (holes(top.stages[0])) return this.leaf({ d: "fn", stages: [{ ...top.stages[0], closed: true }, ...top.stages.slice(1)] }, facts);
+    }
     if (!s.length) return nothing(facts);
-    if (s.length === 1 && s[0].d !== "sp") return this.leaf(s[0], facts);
-    if (s.length === 1) return s[0].e;
+    if (s.length === 1) return s[0].d === "sp" ? s[0].e : this.leaf(s[0], facts);
     // 撒いた積（長さの分かる物）は、その場で並べる。
-    s = s.flatMap((d) => (d.d === "sp" && d.v && d.t.k !== "list" ? this.fields(d.v) : [d]));
-    const isText = (d) => d.t.k === "list" && d.t.el.k === "char";
-    const text = s.some((d) => isText(d)) && s.every((d) => isText(d) || d.t.k === "char");
-    if (!text && !s.some((d) => d.d === "sp")) return this.leaf(value(tup(s.map((d) => d.t)), s.flatMap((d) => d.p)), facts);
+    s = s.flatMap((d) => (d.d === "sp" && d.v && d.t.k !== "list" && d.t.k !== "range" ? this.fields(d.v).map((x) => (x.d === "fn" ? this.pack(x) : x)) : [d]));
+    const text = s.some((d) => isText(d.t)) && s.every((d) => isText(d.t) || d.t.k === "char");
+    if (!text && !s.some((d) => d.d === "sp")) return this.leaf(rowOf(s), facts);
     // 文字列どうしの隣は繋がる。撒いた物があれば、要素を前から置いた1つの器。
-    const flows = (d) => d.d === "sp" || (text && isText(d));
-    let el = NEVER;
-    for (const d of s) el = join(el, !flows(d) || !["list", "tup"].includes(d.t.k) ? d.t : d.t.k === "list" ? d.t.el : d.t.ts.reduce((x, y) => join(x, y, line)), line);
-    if (el.k === "never" || el.k === "void") return stop("まだ型の決まらない器", line);
-    const go = (i, items, f) => {
-      if (i === s.length) {
-        const mv = items.every((it) => it.e && it.e.mv);
-        const own = items.filter((it) => it.d).map((it) => it.d);
-        return this.lodge(own, f, (ds, g) => {
-          let j = 0;
-          return { n: "build", el, items: items.map((it) => (it.d ? { p: ds[j++].p } : it)), t: list(el), mv, facts: g };
-        });
-      }
-      const d = s[i];
-      if (flows(d)) return go(i + 1, [...items, { e: d.e || this.leaf(d, f) }], f);
-      return this.coerce(d, el, f, (x, g) => go(i + 1, [...items, { d: x }], g));
-    };
-    return go(0, [], facts);
+    return this.vessel(s.map((d) => (d.d === "sp" ? { e: d.e } : text && isText(d.t) ? { e: this.leaf(d, facts) } : { d })), facts);
   }
 
   // -------------------------------------------------------------------------
@@ -607,299 +750,291 @@ export class Elaborator {
     this.line = line;
     if (t.type === "infix") return this.infix(t, env, facts, line);
     if (isIdAtom(t)) return this.leaf(fnDesc(ID), facts);
-    if (t.post.length) throw new NotYet(`後置の印 \`${t.post.join("")}\``, line);
     let e = this.core(t.core, env, facts, line);
-    for (let i = t.pre.length - 1; i >= 0; i--) {
-      const p = t.pre[i];
-      if (p === "!" && !t.core.nId) {
-        e = this.bind(this.settle(e, facts), facts, (_, f) => nothing(f), (f) => this.leaf(fnDesc(ID), f));
-        continue;
-      }
-      if (p !== "-") throw new NotYet(`前置の印 \`${p}\``, line);
-      e = this.bind(this.settle(e, facts), facts, (d, f) => this.negate(d, f), (f) => nothing(f));
-    }
+    // 前置の印は、内（後ろに書いた方）から。後置より先に結ぶ（段 24 と 23）。
+    const marks = [...[...t.pre].reverse().map((p) => [p, true]), ...t.post.map((p) => [p, false])];
+    if (t.core.nId) marks.shift();
+    for (const [p, before] of marks) e = this.mark(p, before, e, facts, line);
     return e;
+  }
+  /** 1つの数を、同じ型の数へ写す（文字は、その番号）。 */
+  alike(e, facts, K) {
+    return born(this.bind(e, facts, K, nothing), () => ((t) => (t.k === "char" ? INT : t))(birth(e)));
+  }
+  mark(p, before, e, facts, line) {
+    const on = (K) => this.alike(this.settle(e, facts), facts, K);
+    if (before) {
+      switch (p) {
+        case "!":
+          return this.bind(this.settle(e, facts), facts, (_, f) => nothing(f), (f) => this.leaf(fnDesc(ID), f));
+        case "-":
+          return on((d, f) => this.negate(d, f));
+        case "!!":
+          return on((d, f) => this.bitNot(d, f));
+        case "~":
+          return e; // `~x` は書いた `[x]`（R79）
+        case "$":
+          return this.bind(e, facts, (d, f) => (d.d === "fn" ? this.leaf(this.pack(d, "ref"), f) : d.t.k === "ref" ? this.leaf(d, f) : nothing(f)), nothing);
+        case "@":
+          return this.bind(e, facts, (d, f) => {
+            if (d.d !== "fn" && d.t.k === "ref") return this.leaf({ ...d, t: { ...d.t, k: "code" } }, f);
+            throw new NotYet(d.d !== "fn" && d.t.k === "addr" ? "番地の中身を読む `@`" : "番地でない物の `@`", line);
+          }, nothing);
+      }
+    } else if (p === "!") return on((d, f) => this.factorial(d, f));
+    throw new NotYet(`${before ? "前置" : "後置"}の印 \`${p}\``, line);
   }
 
   core(c, env, facts, line) {
     switch (c.c) {
       case "lit":
-        return this.leaf(this.literal(c.text, line), facts);
+        return this.literal(c.text, facts, line);
       case "unit":
         return nothing(facts);
       case "name":
         return this.name(c.name, env, facts, line);
       case "bracket":
-        if (c.rows.length !== 1) return this.block(c.rows, env, "keep", facts, line);
+        if (c.rows.length !== 1) return c.rows.length ? this.structure(c.rows, env, facts, line) : nothing(facts);
         return this.section(c.rows[0], env, facts, line) || this.row(c.rows[0], env, "keep", facts, line);
       case "indent":
         return this.block(c.rows, env, "keep", facts, line);
       case "abs":
-        return this.bind(this.row(c.rows[0], env, "eval", facts, line), facts, (d, f) => this.absolute(d, f), (f) => nothing(f));
+        return this.alike(this.row(c.rows[0], env, "eval", facts, line), facts, (d, f) => this.absolute(d, f));
       case "norm":
-        return this.bind(this.row(c.rows[0], env, "eval", facts, line), facts, (d, f) => this.length(d, f), (f) => this.leaf(value(INT, [I(0)]), f));
+        return this.bind(this.settle(this.row(c.rows[0], env, "keep", facts, line), facts), facts, (d, f) => this.length(d, f), (f) => this.leaf(value(INT, [I(0)]), f));
       default:
         throw new NotYet(`\`${c.c}\``, line);
     }
   }
 
-  literal(text, line) {
+  literal(text, facts, line) {
+    const put = (t, v) => this.leaf(value(t, [I(BigInt.asIntN(64, v))]), facts);
     if (/^-?[0-9]+$/.test(text)) {
       const v = BigInt(text);
-      if (v < INT_MIN || v > INT_MAX) throw new NotYet(`Int に入らない字面 \`${text}\``, line);
-      return value(INT, [I(v)]);
+      return v < INT_MIN || v > INT_MAX ? this.note("int-overflow", nothing(facts)) : put(INT, v);
     }
-    if (/^-?[0-9]+\.[0-9]+$/.test(text)) return value(FLOAT, [F(Number(text))]);
-    if (/^`[^]+`$/.test(text)) return this.text(text.slice(1, -1));
-    if (/^\\[^]$/.test(text)) return value(CHAR, [I(text.codePointAt(1))]);
+    if (/^-?[0-9]+\.[0-9]+$/.test(text)) return this.leaf(value(FLOAT, [F(Number(text))]), facts);
+    if (/^`[^]*`$/.test(text)) return text.length === 2 ? nothing(facts) : this.leaf(this.text(text.slice(1, -1)), facts);
+    if (/^\\[^]+$/.test(text) && [...text].length === 2) return this.letter(text.codePointAt(1), facts);
+    const m = /^(-?)0([rbux])([0-9A-Fa-f]+)$/.exec(text);
+    if (m) {
+      const v = BigInt(m[2] === "b" ? `0b${m[3]}` : `0x${m[3]}`);
+      if (m[2] === "u") return m[1] || v > 0x10ffffn ? nothing(facts) : this.letter(Number(v), facts);
+      if (m[2] === "x" && !m[1] && v <= INT_MAX) return put(ADDR, v);
+      if (m[2] !== "x" && v < 1n << 64n) return put(UINT, m[1] ? -v : v);
+    }
     throw new NotYet(`字面 \`${text}\``, line);
+  }
+  letter(c, facts) {
+    if (BigInt(c) > charTop()) throw new Widen();
+    return this.leaf(value(CHAR, [I(c)]), facts);
   }
 
   name(name, env, facts, line) {
     for (let e = env; e; e = e.parent) {
       const b = e.vars.get(name);
       if (!b) continue;
-      if (b.b === "d") return this.leaf(b.d, facts);
       if (b.b === "none") return nothing(facts);
-      return b.b === "get" ? this.at(b.d, b.i, facts) : this.from(b.d, b.i, facts);
+      if (b.b === "later") return this.before(name, line);
+      if (b.b === "d") return this.leaf(b.d, facts);
+      if (b.b === "knot") return this.leaf(fnDesc({ ...b.f, env: e }), facts);
+      // 括りの仮引数の中の名前：渡した物からの道。
+      const go = (i, d, f) => (i === b.path.length ? this.leaf(d, f) : this.bind(b.path[i][0] === "at" ? this.at(d, b.path[i][1], f) : this.from(d, b.path[i][1], f), f, (x, g) => go(i + 1, x, g), nothing));
+      return go(0, b.d, facts);
     }
     const def = this.defs.get(name);
-    if (!def) return nothing(facts); // 未定義の名前は、読む段が warning で知らせて `!_`
+    if (!def) return this.ahead(name, env) ? this.before(name, line) : nothing(facts); // 未定義の名前は、読む段が warning で知らせて `!_`
+    if (def.at >= this.now) return this.before(name, line);
     if (def.op) return this.leaf(fnDesc(this.lambda(def.op, null, name, def.line)), facts);
     return this.global(def, facts);
   }
+  /** 名前の束縛と、それの居る環境。 */
+  lookup(name, env) {
+    for (let e = env; e; e = e.parent) if (e.vars.has(name)) return [e.vars.get(name), e];
+    return [!this.defs.has(name) && this.ahead(name, env) ? { b: "later" } : null, null];
+  }
+  /** 欄の名前で、まだその欄まで来ていないか（自分の欄か、後ろの欄。外にも同じ名前が無い時だけ、ここへ来る）。 */
+  ahead(name, env) {
+    for (let e = env; e; e = e.parent) if (e.fields && e.all && e.all.has(name)) return true;
+    return false;
+  }
+  /** 評価の時までに定義が走っていない名前：走っている行の答えが `!_`（V9）。 */
+  before(name, line) {
+    const hush = this.hush;
+    this.hush = 0;
+    this.line = line ?? this.line;
+    const id = this.noteId(`name-before-definition \`${name}\``);
+    this.hush = hush;
+    return cut(id);
+  }
 
   // 値の定義。畳んだ答えが字面か関数だけなら、その場で使う。そうでなければ、始めに1度だけ計算して置いた場所から読む。
+  globalSpec(def) {
+    const key = `:${def.name}`;
+    if (!this.specs.has(key)) {
+      this.specs.set(key, {
+        key, id: this.specs.size, name: def.name, line: def.line, at: def.at, global: true, ret: NEVER, mv: false, append: false, round: -1,
+        build: () => ({ args: [], body: this.row(def.rhs, null, "keep", new Facts(), def.line) }),
+      });
+    }
+    return this.specs.get(key);
+  }
   global(def, facts) {
-    const s = this.spec(`:${def.name}`, () => ({
-      name: def.name, line: def.line, global: true,
-      build: () => ({ args: [], body: this.row(def.rhs, null, "keep", new Facts(), def.line) }),
-    }));
+    const s = this.visit(this.globalSpec(def));
     const b = s.body;
-    if (!b || s.ret.k === "never") return b && b.n === "fn" ? this.leaf(b.d, facts) : stop(`まだ値の無い定義 \`${def.name}\``, def.line);
+    if (!b) return stop(`まだ値の無い定義 \`${def.name}\``, def.line);
     if (b.n === "fn") return this.leaf(b.d, facts);
     if (b.n === "val" && b.d.p.every((at) => at.a !== "v")) return this.leaf(b.d, facts);
-    if (b.n === "void") return nothing(facts);
-    s.used = this.round;
+    if (b.n === "void") return born(nothing(facts), () => birth(b));
+    this.cur.reads.add(s);
+    if (s.ret.k === "never" || s.ret.k === "void") return ends(b) && b.n === "stop" ? b : nothing(facts);
+    // 途中で打ち切られうる定義は、在るかどうかの語も見る。
+    let risky = s.mv;
+    walk(b, (n) => (risky ||= n.n === "call" || n.n === "build" || ends(n)));
+    s.flagged = risky;
     const read = (f) => this.load(L(`g${s.id}`), 0, s.ret, f, (d, g) => this.leaf(d, g));
-    if (!s.mv || s.ret.k === "list") return read(facts);
-    return this.let1(this.prim("ld", [L(`g${s.id}`, 8 * words(s.ret).length)], INT, facts, { off: 0, size: 8 }), facts, (p, f) => this.compare("!=", p, value(INT, [I(0)]), f, read, (g) => nothing(g)));
+    if (!risky) return read(facts);
+    return this.let1(this.prim("ld", [L(`g${s.id}`, 8 * words(s.ret).length)], INT, facts, { off: 0, size: 8 }), facts, (p, f) => this.compare("!=", p, value(INT, [I(0)]), f, read, nothing));
   }
 
-  // 番地 p + off から型 t の値を読む。使わない語は、後で消える。
-  load(p, off, t, facts, K) {
-    const cells = t.k === "char" ? layout(t) : words(t).map((c, i) => ({ off: 8 * i, c, size: 8 }));
-    const go = (i, out, f) => {
-      if (i === cells.length) {
-        const d = value(t, out);
-        return K(d, solid(d, t.k === "list" ? f.with(out[0], { ne: true }) : f));
-      }
-      const { off: o, c, size } = cells[i];
-      const e = this.prim("ld", [p], c === "x" ? FLOAT : size === 1 ? CHAR : INT, f, { off: off + o, size, c });
-      const { x } = fresh(e.t, isNew(p));
-      return mkBind(x, e, go(i + 1, [...out, V(x[0])], size === 1 ? f.with(V(x[0]), { lo: 0n, hi: 255n, nz: false }) : f), null, this.line);
-    };
-    return go(0, [], facts);
-  }
-
-  move(p, k, facts, K) {
-    if (k === 0) return K(p, facts);
-    if (p.a === "l") return K(L(p.label, p.off + k), facts);
-    const { x } = fresh(INT, isNew(p));
-    return mkBind(x, this.prim("padd", [p], INT, facts, { k }), K(V(x[0]), facts), null, this.line);
-  }
-
-  // 前から i 番目（負なら後ろから）。
-  at(d, i, facts) {
-    if (d.t.k !== "list") {
-      const parts = this.fields(d);
-      const x = parts[i < 0 ? parts.length + i : i];
-      return x ? this.leaf(x, facts) : nothing(facts);
-    }
-    const w = sizeOf(d.t.el);
-    const [p, e] = d.p;
-    if (i === 0 && this.vesselFact(d, facts) === "ne") return this.load(p, 0, d.t.el, facts, (x, f) => this.leaf(x, f));
-    const read = (q) => (f) => this.load(q, 0, d.t.el, f, (x, g) => this.leaf(x, g));
-    if (i >= 0) return this.move(p, i * w, facts, (q, f) => this.compare("<", value(INT, [q]), value(INT, [e]), f, read(q), (g) => nothing(g), "p"));
-    return this.move(e, i * w, facts, (q, f) => this.compare("<=", value(INT, [p]), value(INT, [q]), f, read(q), (g) => nothing(g), "p"));
-  }
-  // i 番目から後ろ全部。
-  from(d, i, facts) {
-    if (i === 0) return this.leaf(d, facts);
-    if (d.t.k !== "list") {
-      const parts = this.fields(d).slice(i);
-      if (!parts.length || i < 0) return i < 0 ? this.leaf(d, facts) : nothing(facts);
-      if (parts.length === 1) return this.leaf(parts[0], facts);
-      return this.leaf(value(d.t.k === "struct" ? struct(d.t.names.slice(i), d.t.ts.slice(i)) : tup(parts.map((x) => x.t)), parts.flatMap((x) => x.p)), facts);
-    }
-    if (i < 0) throw new NotYet("後ろから数えた始まりの範囲", this.line);
-    const [p, e] = d.p;
-    return this.move(p, i * sizeOf(d.t.el), facts, (q, f) => this.compare("<", value(INT, [q]), value(INT, [e]), f, (g) => this.leaf(value(d.t, [q, e]), g), (g) => nothing(g), "p"));
-  }
-  // 計算した番号。負なら後ろから。
-  pick(d, i, facts) {
-    if (d.t.k !== "list") {
-      if (d.t.k !== "tup") throw new NotYet("計算した番号で構造体を引く形", this.line);
-      return this.coerce(d, list(d.t.ts.reduce((x, y) => join(x, y, this.line))), facts, (x, f) => this.pick(x, i, f));
-    }
-    const w = sizeOf(d.t.el);
-    const [p, e] = d.p;
-    const zero = value(INT, [I(0)]);
-    const hit = (j, n) => (f) => this.compare("<", j, n, f, (g) => this.let1(this.prim("pidx", [p, j.p[0]], INT, g, { k: w }), g, (q, h) => this.load(q.p[0], 0, d.t.el, h, (x, m) => this.leaf(x, m))), (g) => nothing(g));
-    return this.let1(this.prim("plen", [p, e], INT, facts, { k: w, r: { lo: 1n, hi: 1n << 48n, nz: true } }), facts, (n, f) =>
-      this.compare(">=", i, zero, f, hit(i, n), (g) => this.let1(this.prim("add", [i.p[0], n.p[0]], INT, g, { r: arithRange("+", g.get(i.p[0]), g.get(n.p[0])).r }), g, (j, h) => this.compare(">=", j, zero, h, hit(j, n), (m) => nothing(m)))));
-  }
-
+  // 中置。片方が無い時は、演算子表の Unit の欄：算術とビットは残った方、`!=` も残った方、ほかの比べと範囲と `'` は `!_`。
   infix(t, env, facts, line) {
     const { sym } = t;
-    if (!t.left || !t.right) throw new NotYet("点なしの区間", line);
-    const side = (x) => (f) => this.settle(this.term(x, env, f, line), f);
-    if (ARITH.has(sym)) {
-      const [l, r] = [side(t.left), side(t.right)];
+    if (!t.left || !t.right) return this.sectionTerm(t, env, facts, line);
+    const side = (x) => (f) => this.settle(this.outline && treeSize(x) > OUTLINE_SIZE ? this.aside(x, env, f, line) : this.term(x, env, f, line), f);
+    const [l, r] = [side(t.left), side(t.right)];
+    if (ARITH.has(sym) || BITS.has(sym)) {
+      const op = (a, b, f) => born(ARITH.has(sym) ? this.arith(sym, a, b, f) : this.bits(sym, a, b, f), () => fruit(sym, a.t, b.t) || VOID);
       const e = l(facts);
-      // 片方が無ければ、もう片方がそのまま答え（`!_` は両側の単位）。書き写しが要る時は、小さい方を写す。
-      if (e.mv && treeSize(t.right) > treeSize(t.left))
-        return this.bind(r(facts), facts, (b, f) => this.bind(l(f), f, (a, g) => this.arith(sym, a, b, g), (g) => this.leaf(b, g)), (f) => l(f));
-      return this.bind(e, facts, (a, f) => this.bind(r(f), f, (b, g) => this.arith(sym, a, b, g), (g) => this.leaf(a, g)), (f) => r(f));
+      const gone = (f) => ({ ...nothing(f), addr: true });
+      const made = (e, b0) => fruit(sym, birth(e), birth(b0));
+      const none = (e, b0) => (f) => born(nothing(f), () => made(e, b0) || nothing(f).t);
+      // 書き写しが要る時は、小さい方を写す。
+      if (e.mv && treeSize(t.right) > treeSize(t.left) && !lost(e)) {
+        const b0 = r(facts);
+        const dead = lost(b0);
+        return this.bind(b0, facts, (b, f) => this.bind(l(f), f, (a, g) => op(a, b, g), (g) => (dead ? gone(g) : this.rest(b, made(e, b0), g))), (f) => (dead ? gone(f) : this.bind(l(f), f, (a, g) => this.rest(a, made(e, b0), g), none(e, b0))));
+      }
+      return this.bind(e, facts, (a, f) => {
+        const b0 = r(f);
+        return this.bind(b0, f, (b, g) => op(a, b, g), (g) => (lost(e) || lost(b0) ? gone(g) : this.rest(a, made(e, b0), g)));
+      }, (f) => {
+        const b0 = r(f);
+        if (lost(e) || lost(b0)) return gone(f);
+        // 残った方の型が変わらないなら、そのまま返す（末尾の呼び出しのまま）。
+        const t = made(e, b0);
+        return !t || !isPoint(b0.t) || sameType(t, b0.t) || t.k === "char" ? (b0.t.k === "void" ? { ...b0, was: t || b0.was } : b0) : this.bind(b0, f, (b, g) => this.rest(b, t, g), none(e, b0));
+      });
     }
-    if (ORDER.has(sym) && t.left.type === "infix" && ORDER.has(t.left.sym)) {
-      const none = (f) => nothing(f);
-      return this.bind(side(t.left.left)(facts), facts, (a, f) => this.bind(side(t.left.right)(f), f, (b, g) => this.bind(side(t.right)(g), g, (c, h) =>
-        this.compareTo(t.left.sym, a, b, h, (m) => this.compareTo(sym, b, c, m, (n) => this.leaf(b, n), none), none), none), none), none);
+    if (ORDER.has(sym) && t.left.type === "infix" && ORDER.has(t.left.sym) && t.left.left && t.left.right) {
+      return this.bind(side(t.left.left)(facts), facts, (a, f) => this.bind(side(t.left.right)(f), f, (b, g) => this.bind(r(g), g, (c, h) =>
+        this.compareTo(t.left.sym, a, b, h, (m) => this.compareTo(sym, b, c, m, (n) => this.leaf(b, n), nothing), nothing), nothing), nothing), nothing);
     }
     if (FLIP[sym]) {
-      const none = (f) => nothing(f);
-      return this.bind(side(t.left)(facts), facts, (a, f) => this.bind(side(t.right)(f), f, (b, g) => this.compareTo(sym, a, b, g, (h) => this.leaf(a, h), none), none), none);
+      const alone = sym === "!=";
+      const e = l(facts);
+      return born(this.bind(e, facts, (a, f) => this.bind(r(f), f, (b, g) => this.compareTo(sym, a, b, g, (h) => this.leaf(a, h), nothing), (g) => (alone ? this.leaf(a, g) : nothing(g))), (f) => (alone ? r(f) : nothing(f))), () => birth(e));
     }
-    if (sym === "'") return this.get(t, env, facts, line);
+    // `x ' k` と、その鏡の `k @ x`。鍵は字面で読む。
+    if (sym === "'" || sym === "@") {
+      const [x, k] = sym === "'" ? [t.left, t.right] : [t.right, t.left];
+      const e = this.settle(this.term(x, env, facts, line), facts);
+      return born(this.bind(e, facts, (d, f) => this.keyOf(k, env, f, line, (key, g) => this.getKey(d, key, g)), nothing), () => birth(e).el || nothing(facts).t);
+    }
+    if (sym[0] === "~") return this.bind(l(facts), facts, (a, f) => this.bind(r(f), f, (b, g) => this.range(sym, a, b, g), nothing), nothing);
     throw new NotYet(`中置 \`${sym}\``, line);
   }
 
-  // `x ' k`：鍵は字面で読む。名前は欄、整数は位置、`k~` はそこから後ろ、括った式は計算した番号。
-  get(t, env, facts, line) {
-    const k = t.right;
-    const e = this.settle(this.term(t.left, env, facts, line), facts);
-    const none = (f) => nothing(f);
-    if (k.type !== "atom") throw new NotYet("鍵の形", line);
-    if (bareAtom(k) && k.core.c === "bracket") {
-      return this.bind(e, facts, (d, f) => this.bind(this.settle(this.term(k, env, f, line), f), f, (i, g) => {
-        if (i.t.k !== "int") throw new NotYet(`${showType(i.t)} の番号`, line);
-        return this.pick(d, i, g);
-      }, none), none);
+  /** 項を、口の無い関数の呼び出しにする（同じ項が何度も書き写されないように）。 */
+  aside(t, env, facts, line) {
+    if (!this.apart.has(t)) {
+      const op = { type: "op", sym: "?", left: null, right: { type: "seq", terms: [t] } };
+      const f = { id: `t${this.lambdaCount++}`, name: "part", params: [], body: op.right, line, op, apart: true, recursive: true };
+      this.lambdas.set(op, f);
+      this.apart.set(t, f);
     }
-    const name = bareName(k);
-    const lit = k.core.c === "lit" && /^[0-9]+$/.test(k.core.text) && !(k.pre.length && k.pre.join("") !== "-") ? Number(k.core.text) * (k.pre.length ? -1 : 1) : null;
-    const neg = lit === null && k.core.c === "lit" && /^-[0-9]+$/.test(k.core.text) && !k.pre.length ? Number(k.core.text) : lit;
-    const rest = k.post.join("") === "~";
-    if (name === null && (neg === null || (k.post.length && !rest))) throw new NotYet("鍵の形", line);
-    return this.bind(e, facts, (d, f) => {
-      if (name !== null) {
-        const i = d.t.k === "struct" ? d.t.names.indexOf(name) : -1;
-        return i < 0 ? nothing(f) : this.leaf(this.fields(d)[i], f);
-      }
-      return rest ? this.from(d, neg, f) : this.at(d, neg, f);
-    }, none);
+    return this.call({ ...this.apart.get(t), env }, [], facts, line);
   }
 
-  arith(sym, a, b, facts) {
-    const line = this.line;
-    const [s, t] = [a.t.k, b.t.k];
-    if (s === "float" || t === "float") {
-      if (s !== t && (s !== "float" ? a : b).t.k !== "int") throw new NotYet(`${showType(a.t)} と ${showType(b.t)} の \`${sym}\``, line);
-      return this.coerce(a, FLOAT, facts, (x, f) => this.coerce(b, FLOAT, f, (y, g) => this.floatArith(sym, x, y, g)));
-    }
-    if (s === "char" && t === "char" && sym === "-") return this.prim("sub", [a.p[0], b.p[0]], INT, facts, { r: { lo: -255n, hi: 255n, nz: false } });
-    if (s !== "int" || t !== "int") throw new NotYet(`${showType(a.t)} と ${showType(b.t)} の \`${sym}\``, line);
-    const [x, y] = [a.p[0], b.p[0]];
-    if (sym === "^") return this.power(a, b, facts);
-    const [ra, rb] = [facts.get(x), facts.get(y)];
-    if (sym === "/" || sym === "%") {
-      if (rb.lo === 0n && rb.hi === 0n) return nothing(facts);
-      if (!nonZero(rb)) return this.compare("!=", b, value(INT, [I(0)]), facts, (f) => this.arith(sym, a, b, f), (f) => nothing(f));
-      if (y.a === "i" && y.v === 1n) return this.leaf(sym === "/" ? a : value(INT, [I(0)]), facts);
-    }
-    const { r, ov } = arithRange(sym, ra, rb);
-    if (x.a === "i" && y.a === "i") {
-      const v = { "+": x.v + y.v, "-": x.v - y.v, "*": x.v * y.v, "/": y.v && x.v / y.v, "%": y.v && x.v % y.v }[sym];
-      return v < INT_MIN || v > INT_MAX ? nothing(facts) : this.leaf(value(INT, [I(v)]), facts);
-    }
-    if (y.a === "i" && y.v === 0n && (sym === "+" || sym === "-")) return this.leaf(a, facts);
-    if (x.a === "i" && x.v === 0n && sym === "+") return this.leaf(b, facts);
-    if (sym === "*") {
-      const [c, o] = x.a === "i" ? [x, b] : [y, a];
-      if (c.a === "i" && c.v === 1n) return this.leaf(o, facts);
-      if (c.a === "i" && c.v === 0n) return this.leaf(value(INT, [I(0)]), facts);
-    }
-    const op = { "+": "add", "-": "sub", "*": "mul", "/": "div", "%": "mod" }[sym];
-    if ((sym === "+" || sym === "*") && x.a === "i") return this.prim(op, [y, x], INT, facts, { mv: ov, r, ra: rb, rb: ra });
-    return this.prim(op, [x, y], INT, facts, { mv: ov, r, ra, rb });
-  }
-  floatArith(sym, a, b, facts) {
-    const [x, y] = [a.p[0], b.p[0]];
-    if (sym === "%" || sym === "^") throw new NotYet(`Float の \`${sym}\``, this.line);
-    const op = { "+": "fadd", "-": "fsub", "*": "fmul", "/": "fdiv" }[sym];
-    if (sym === "/" && y.a === "f" && y.v === 0) return nothing(facts);
-    if (x.a === "f" && y.a === "f") return this.leaf(value(FLOAT, [F({ fadd: x.v + y.v, fsub: x.v - y.v, fmul: x.v * y.v, fdiv: x.v / y.v }[op])]), facts);
-    if (sym === "/" && y.a !== "f") return this.compare("!=", b, value(FLOAT, [F(0)]), facts, (f) => this.prim(op, [x, y], FLOAT, f), (f) => nothing(f));
-    return this.prim(op, [x, y], FLOAT, facts);
-  }
-  power(a, b, facts) {
-    const n = b.p[0].a === "i" ? b.p[0].v : null;
-    if (n === null || n > 63n) throw new NotYet("字面の 0〜63 でない指数の `^`", this.line);
-    if (n < 0n) return nothing(facts);
-    const go = (k, acc, f) => (k === 0n ? this.leaf(acc, f) : this.bind(this.arith("*", acc, a, f), f, (d, g) => go(k - 1n, d, g), (g) => nothing(g)));
-    return n === 0n ? this.leaf(value(INT, [I(1)]), facts) : go(n - 1n, a, facts);
-  }
-  negate(d, facts) {
-    if (d.t.k === "float") return this.floatArith("-", value(FLOAT, [F(-0)]), d, facts);
-    if (d.t.k !== "int") throw new NotYet(`${showType(d.t)} に前置 \`-\``, this.line);
-    return this.arith("-", value(INT, [I(0)]), d, facts);
-  }
-  absolute(d, facts) {
-    const zero = d.t.k === "float" ? value(FLOAT, [F(0)]) : value(INT, [I(0)]);
-    if (d.t.k !== "float" && d.t.k !== "int") throw new NotYet(`${showType(d.t)} の絶対値`, this.line);
-    return this.compare("<", d, zero, facts, (f) => this.negate(d, f), (f) => this.leaf(d, f));
-  }
-  length(d, facts) {
-    if (d.t.k !== "list") return this.leaf(value(INT, [I(this.fields(d).length)]), facts);
-    if (d.p.every((at) => at.a === "l")) return this.leaf(value(INT, [I((d.p[1].off - d.p[0].off) / sizeOf(d.t.el))]), facts);
-    return this.prim("plen", d.p, INT, facts, { k: sizeOf(d.t.el), r: { lo: 1n, hi: 1n << 48n, nz: true } });
-  }
-
-  // 点なしの区間 `[+]`・`[+ 2]`・`[2 -]`。
+  // -------------------------------------------------------------------------
+  // 点なし：`[+]`・`[+ 2]`・`[2 -]`・`[== 1]`・`[' 0]`・`[F,]`・`[-_]`
+  // -------------------------------------------------------------------------
   section(row, env, facts, line) {
+    if (row.type === "op") {
+      if (!ROWS.has(row.sym) || (row.left && row.right)) return null;
+      if (!row.left && !row.right) return this.leaf(this.sectionOf(row.sym, null, null), facts);
+      if (row.sym === "," && row.left) {
+        // `[F,]` は、並びの1つずつに F を当てる。
+        return this.bind(this.row(row.left, env, "keep", facts, line), facts, (d, f) => this.leaf(d.d === "fn" ? this.mapOf(d) : d, f), nothing);
+      }
+      const e = this.settle(this.row(row.left || row.right, env, "eval", facts, line), facts);
+      return this.bind(e, facts, (d, f) => this.leaf(this.sectionOf(row.sym, row.left ? d : null, row.left ? null : d), f), (f) => this.leaf(this.sectionOf(row.sym, null, null), f));
+    }
     const t = singleTerm(row);
-    if (!t || t.type !== "infix" || (t.left && t.right) || !(ARITH.has(t.sym) || FLIP[t.sym])) return null;
-    const make = (l, r, f) => this.leaf(fnDesc({ id: `(${t.sym})`, name: `[${t.sym}]`, sec: t.sym, l, r, params: Array((l ? 0 : 1) + (r ? 0 : 1)).fill({ k: "name" }) }), f);
-    if (!t.left && !t.right) return make(null, null, facts);
+    if (!t) return null;
+    if (t.type === "atom" && t.core.c === "unit" && !t.core.nId && t.pre.length + t.post.length) return this.leaf(this.marksOf(t), facts);
+    return t.type === "infix" && !(t.left && t.right) ? this.sectionTerm(t, env, facts, line) : null;
+  }
+  sectionTerm(t, env, facts, line) {
+    const { sym } = t;
+    if (!t.left && !t.right) return this.leaf(this.sectionOf(sym, null, null), facts);
+    const key = sym === "'" ? t.right : sym === "@" ? t.left : null;
+    if (key) return this.keyOf(key, env, facts, line, (k, f) => this.leaf(this.sectionOf(sym, null, null, k), f));
     const e = this.settle(this.term(t.left || t.right, env, facts, line), facts);
-    return this.bind(e, facts, (d, f) => make(t.left ? d : null, t.right ? d : null, f), (f) => make(null, null, f));
+    return this.bind(e, facts, (d, f) => this.leaf(this.sectionOf(sym, t.left ? d : null, t.left ? null : d), f), (f) => this.leaf(this.sectionOf(sym, null, null), f));
+  }
+  sectionOf(sym, l, r, key = null) {
+    const name = `[${sym}]`;
+    if (!l && !r && !key && FOLDS.has(sym)) return fnDesc({ id: name, name, fold: sym, params: [{ k: "rest" }], inline: true, native: (el, [d], facts) => el.foldAll(sym, d, facts) });
+    const say = key ? `(${sym}${key.k}:${key.name ?? key.i ?? ""})` : `(${sym})`;
+    // 計算した鍵は、束ねた値として持つ（切り出しの両端は l と r）。
+    if (key && key.k === "slice") [l, r] = [key.a, key.b];
+    else if (key && key.d) r = key.d;
+    return fnDesc({ id: say, name, sec: sym, key: key ? { k: key.k, name: key.name, i: key.i } : null, l, r, params: Array(key ? 1 : (l ? 0 : 1) + (r ? 0 : 1)).fill({ k: "name" }) });
+  }
+  mapOf(fn) {
+    return fnDesc({ id: "[,]", name: "[F,]", l: fn, r: null, params: [{ k: "rest" }], inline: true, native: (el, [d], facts, line, f) => el.mapAll(f.l, d, facts) });
+  }
+  marksOf(t) {
+    const marks = [...[...t.pre].reverse().map((p) => [p, true]), ...t.post.map((p) => [p, false])];
+    const name = `[${t.pre.join("")}_${t.post.join("")}]`;
+    return fnDesc({ id: name, name, params: [{ k: "name" }], inline: true, native: (el, [d], facts, line) => marks.reduce((e, [p, before]) => el.mark(p, before, e, facts, line), el.leaf(d, facts)) });
   }
   useSection(f, recv, facts) {
-    const a = f.l || recv[0];
-    const b = f.r || recv[recv.length - 1];
-    if (ARITH.has(f.sec)) return this.arith(f.sec, a, b, facts);
-    return this.compareTo(f.sec, a, b, facts, (g) => this.leaf(a, g), (g) => nothing(g));
+    if (f.key) {
+      const k = f.key;
+      return this.getKey(recv[0], k.k === "slice" ? { ...k, a: f.l, b: f.r } : { ...k, d: f.r }, facts);
+    }
+    return this.apply2(f.sec, f.l || recv[0], f.r || recv[recv.length - 1], facts);
+  }
+  /** 在る2つの値に、中置の演算子を当てる。 */
+  apply2(sym, a, b, facts) {
+    if (ARITH.has(sym)) return this.arith(sym, a, b, facts);
+    if (BITS.has(sym)) return this.bits(sym, a, b, facts);
+    const yes = (f) => this.leaf(a, f);
+    if (FLIP[sym]) return this.compareTo(sym, a, b, facts, yes, nothing);
+    if (sym[0] === "~") return this.range(sym, a, b, facts);
+    switch (sym) {
+      case "==":
+        return this.same(a, b, facts, yes, nothing);
+      case "!==":
+        return this.same(a, b, facts, nothing, yes);
+      case "|":
+        return this.leaf(a, facts);
+      case "&":
+        return this.leaf(b, facts);
+      case ";":
+        return nothing(facts);
+      case ",":
+        return this.close([a, b].filter((d) => d.d !== "fn"), "keep", facts, this.line);
+      case "'":
+        return this.getKey(a, { k: "value", d: b }, facts);
+      case "@":
+        return this.getKey(b, { k: "value", d: a }, facts);
+    }
+    throw new NotYet(`点なしの \`${sym}\``, this.line);
   }
 
-  // `[+] xs~`：前から2つずつ畳む。途中で溢れて無くなったら、次の要素から続ける（`!_` は両側の単位なので、並びをそのまま畳むのと同じ）。
-  foldAll(sec, d, facts, line) {
-    if (d.t.k !== "list") {
-      const go = (parts, f) => (parts.length === 1 ? this.leaf(parts[0], f) : this.bind(this.useSection(sec, parts.slice(0, 2), f), f, (v, g) => go([v, ...parts.slice(2)], g), (g) => (parts.length > 2 ? go(parts.slice(2), g) : nothing(g))));
-      return go(this.fields(d), facts);
-    }
-    const start = this.loop(`fold${sec.sec}`, 1, (el, [xs], f) => el.each(xs, f, (x, rest, g) => rest(g, (r, h) => el.call(go, [x, r], h, line), (h) => el.leaf(x, h))), line);
-    const go = this.loop(`fold${sec.sec}.go`, 2, (el, [acc, xs], f) => el.each(xs, f, (x, rest, g) =>
-      el.bind(el.useSection(sec, [acc, x], g), g, (s, h) => rest(h, (r, m) => el.call(go, [s, r], m, line), (m) => el.leaf(s, m)), (h) => rest(h, (r, m) => el.call(start, [r], m, line), (m) => nothing(m)))), line);
-    return this.call(start, [d], facts, line);
-  }
-  loop(name, n, native, line) {
-    return { id: `~${name}`, name, params: Array(n).fill({ k: "name" }), native, recursive: true, line };
-  }
-  // 空でない器の先頭 x と、残り（在れば K(残り)、無ければ A）。
-  each(xs, facts, K) {
-    return this.load(xs.p[0], 0, xs.t.el, facts, (x, f) => K(x, (g, more, none) => this.bind(this.from(xs, 1, g), g, more, none), f));
-  }
 
   // -------------------------------------------------------------------------
   // 関数
@@ -912,49 +1047,63 @@ export class Elaborator {
     const f = this.lambdas.get(op);
     return env ? { ...f, env } : f;
   }
+  // 仮引数：名前、既定値の付いた名前（字下げの行の `x : 1`）、括り（渡す器の形。入れ子でも、終わりに `~残り` があってもよい）。
   patterns(left, line) {
-    if (blockOf(left)) throw new NotYet("仮引数のブロック", line);
-    if (!left || left.type !== "seq" || !left.terms.length) throw new NotYet("仮引数の無い関数か、この形の仮引数", line);
-    return left.terms.map((t) => {
+    const rows = blockOf(left);
+    if (!rows && (!left || left.type !== "seq" || !left.terms.length)) throw new NotYet("仮引数の無い関数か、この形の仮引数", line);
+    const one = (t) => {
       const name = bareName(t);
       if (name !== null) return { k: "name", name };
       if (!bareAtom(t) || t.core.c !== "bracket" || t.core.rows.length !== 1 || t.core.rows[0].type !== "seq") throw new NotYet("この形の仮引数", line);
-      const names = [];
+      const pats = [];
       let rest = null;
       for (const x of t.core.rows[0].terms) {
-        const n = bareName(x);
         const r = x.type === "atom" && x.pre.join("") === "~" && !x.post.length && x.core.c === "name" ? x.core.name : null;
-        if ((n === null && r === null) || rest !== null) throw new NotYet("この形の括りの仮引数", line);
-        if (n !== null) names.push(n);
-        else rest = r;
+        if (rest !== null) throw new NotYet("この形の括りの仮引数", line);
+        if (r !== null) rest = r;
+        else pats.push(one(x));
       }
-      return { k: "vessel", names, rest };
+      return { k: "vessel", pats, rest };
+    };
+    if (!rows) return left.terms.map(one);
+    return rows.flatMap((r) => {
+      if (!isOp(r, ":")) return this.patterns(r, line);
+      const name = bareName(singleTerm(r.left));
+      if (name === null) throw new NotYet("名前でない仮引数の既定値", line);
+      return [{ k: "name", name, def: r.right }];
     });
   }
 
-  // 口に渡した物を名前に束ねる。括りの中の名前は、渡した器の前からの射影。
+  // 口に渡した物を名前に束ねる。括りの中の名前は、渡した器の前からの射影。渡していない口は、既定値（前の口の名前が見える）。
   mouths(f, recv, facts, K) {
     const vars = new Map();
+    const env = { vars, parent: f.env || null };
+    const put = (m, d, path) => {
+      if (m.k === "name") vars.set(m.name, path.length ? { b: "path", d, path } : { b: "d", d });
+      else {
+        m.pats.forEach((p, j) => put(p, d, [...path, ["at", j]]));
+        if (m.rest !== null) put({ k: "name", name: m.rest }, d, m.pats.length ? [...path, ["from", m.pats.length]] : path);
+      }
+    };
     const go = (i, g) => {
-      if (i === recv.length) return K({ vars, parent: f.env || null }, g);
+      if (i === f.params.length) return K(env, g);
       const m = f.params[i];
+      if (i >= recv.length) {
+        return this.bind(this.row(m.def, env, "keep", g, f.line), g, (d, h) => (vars.set(m.name, { b: "d", d }), go(i + 1, h)), (h) => (vars.set(m.name, { b: "none" }), go(i + 1, h)));
+      }
       const d = recv[i];
-      if (m.k === "name") return vars.set(m.name, { b: "d", d }), go(i + 1, g);
-      m.names.forEach((n, j) => vars.set(n, d.d === "fn" ? (j ? { b: "none" } : { b: "d", d }) : { b: "get", d, i: j }));
-      if (m.rest === null) return go(i + 1, g);
-      if (!m.names.length) return vars.set(m.rest, { b: "d", d }), go(i + 1, g);
-      if (d.d === "fn") return vars.set(m.rest, { b: "none" }), go(i + 1, g);
-      if (d.t.k === "list" && m.names.length === 1) {
+      put(m, d, []);
+      if (m.k === "vessel" && m.rest !== null && m.pats.length === 1 && m.pats[0].k === "name" && d.d !== "fn" && d.t.k === "list") {
         // 空でない器の頭を1つ進めた所。空になるかは、使う所の枝が見る。
         return this.move(d.p[0], sizeOf(d.t.el), g, (q, h) => (vars.set(m.rest, { b: "d", d: value(d.t, [q, d.p[1]]) }), go(i + 1, h)));
       }
-      return vars.set(m.rest, { b: "from", d, i: m.names.length }), go(i + 1, g);
+      return go(i + 1, g);
     };
     return go(0, facts);
   }
 
   body(f, recv, facts, line) {
-    if (f.native) return f.native(this, recv, facts, line);
+    if (f.native) return f.native(this, recv, facts, line, f);
     return this.mouths(f, recv, facts, (env, g) => this.settle(this.row(f.body, env, "eval", g, f.line), g));
   }
 
@@ -962,29 +1111,51 @@ export class Elaborator {
   recursive(f) {
     if (f.recursive !== undefined) return f.recursive;
     if (f.native) return false;
+    // 欄の関数どうしの輪（自分を呼ぶ欄も）。
     const seen = new Set();
-    const reach = (x) => {
-      if (seen.has(x)) return;
-      seen.add(x);
-      const def = this.defs.get(x);
-      if (def) namesIn(def.rhs).forEach(reach);
-    };
-    namesIn(f.op).forEach(reach);
+    const back = (op, env) => [...namesIn(op)].some((n) => {
+      const [b, e] = this.lookup(n, env);
+      if (!b || b.b !== "knot" || seen.has(b.f.op)) return !!b && b.b === "knot" && b.f.op === f.op;
+      seen.add(b.f.op);
+      return b.f.op === f.op || back(b.f.op, e);
+    });
+    if (f.env && back(f.op, f.env)) return true;
     // 本体から着く定義の中に、この関数を書いた所があれば輪。
     const inside = (x, y) => x === y || (!!x && typeof x === "object" && ["left", "right", "core"].some((k) => inside(x[k], y)) || (!!x && ["terms", "rows"].some((k) => Array.isArray(x[k]) && x[k].some((z) => inside(z, y)))));
     let r = false;
-    for (const x of seen) if (this.defs.has(x) && inside(this.defs.get(x).rhs, f.op)) r = true;
+    for (const def of this.reaches(f.op)) if (inside(def.rhs, f.op)) r = true;
     this.lambdas.get(f.op).recursive = r;
     return r;
   }
+  /** 木から名前を辿って着く、全部の定義。 */
+  reaches(op) {
+    if (!this.reached.has(op)) {
+      const seen = new Set();
+      const reach = (x) => {
+        const def = this.defs.get(x);
+        if (!def || seen.has(def)) return;
+        seen.add(def);
+        namesIn(def.rhs).forEach(reach);
+      };
+      namesIn(op).forEach(reach);
+      this.reached.set(op, seen);
+    }
+    return this.reached.get(op);
+  }
+  /** 着く定義のうち、まだ走っていない物。同じ関数でも、これが違えば別の実体になる（V9）。 */
+  late(op) {
+    const s = [...this.reaches(op)].filter((d) => d.at >= this.now).map((d) => d.name).sort();
+    return s.length ? `!${s.join(",")}` : "";
+  }
 
-  call(f, recv, facts, line) {
+  call(f, recv, facts, line = this.line) {
     if (f.sec) return this.useSection(f, recv, facts);
     const small = f.native ? f.inline : !this.recursive(f) && treeSize(f.op) <= INLINE_SIZE;
     if (small && this.depth < INLINE_DEPTH) {
       this.depth++;
       try {
-        return this.body(f, recv, facts, line);
+        const e = this.body(f, recv, facts, line);
+        return f.native || e.t.k !== "void" ? e : born(e, () => birth(this.instance(f, recv, facts, line)));
       } finally {
         this.depth--;
         this.line = line;
@@ -1008,9 +1179,11 @@ export class Elaborator {
     const n = (this.made ||= new Map()).get(f.id) || 0;
     if (!this.specs.has(plan.key)) this.made.set(f.id, n + 1);
     if (n > 60) throw new NotYet(`呼ぶたびに渡す型が大きくなる再帰（\`${f.name}\`）`, line);
+    const { hush } = this;
     const s = this.spec(plan.key, () => ({
       name: f.name, line: f.line,
       build: () => {
+        this.hush = f.op ? 0 : hush;
         const args = [];
         let g = new Facts();
         const take = (t) => {
@@ -1028,7 +1201,7 @@ export class Elaborator {
         };
         const inner = plan.make(take).stages[0];
         // 口に来た器は、いつも空でない。
-        for (const d of inner.recv) if (d.d === "val") g = solid(d, d.t.k === "list" ? g.with(d.p[0], { ne: true }) : g);
+        for (const d of inner.recv) if (d.d === "val") g = this.solid(d, d.t.k === "list" ? g.with(d.p[0], { ne: true }) : g);
         return { args, body: this.body(inner.f, inner.recv, g, f.line) };
       },
     }));
@@ -1037,31 +1210,53 @@ export class Elaborator {
   }
 
   // 値の生まれを、型（鍵）と、渡す原子とに分ける。関数は木と、束ねた物の生まれで決まる。
+  /** 関数の本体が要る名前の束縛。[関数の外の値, …欄の関数の居る構造体ごとに（内から）、その関数たちの要る名前]。 */
+  capture(f) {
+    const own = new Map();
+    const groups = new Map();
+    const see = (n, env, into) => {
+      const [b, e] = this.lookup(n, env);
+      if (!b) return;
+      if (b.b !== "knot") return into.set(n, e && e.fields ? { ...b, field: true } : b);
+      if (!groups.has(e)) groups.set(e, new Map());
+      const g = groups.get(e);
+      if (g.has(n)) return;
+      g.set(n, b);
+      for (const m of namesIn(b.f.op)) see(m, e, g);
+    };
+    for (const n of namesIn(f.op)) see(n, f.env, own);
+    const depth = (x) => {
+      let i = 0;
+      for (let e = f.env; e && e !== x; e = e.parent) i++;
+      return i;
+    };
+    return [own, ...[...groups].sort(([a], [b]) => depth(a) - depth(b)).map(([, g]) => g)];
+  }
   abstract(d, atoms) {
+    if (d === HOLE) return { key: "_", make: () => HOLE };
     if (d.d === "val") {
       atoms.push(...d.p);
       return { key: typeKey(d.t), make: (take) => take(d.t) };
     }
-    const stages = d.stages.map(({ f, recv }) => {
+    const stages = d.stages.map((stage) => {
+      const { f, recv, closed } = stage;
       const rs = recv.map((x) => this.abstract(x, atoms));
       const parts = [];
-      if (f.sec) for (const s of ["l", "r"]) if (f[s]) parts.push([s, this.abstract(f[s], atoms)]);
-      const vars = [];
-      if (f.env) {
-        for (const n of [...namesIn(f.op)].sort()) {
-          let b = null;
-          for (let e = f.env; e && !b; e = e.parent) b = e.vars.get(n) || null;
-          if (b) vars.push([n, b, b.d ? this.abstract(b.d, atoms) : null]);
-        }
-      }
+      for (const s of ["l", "r"]) if (f[s]) parts.push([s, this.abstract(f[s], atoms)]);
+      const envs = f.env ? this.capture(f).map((m) => [...m].sort(([p], [q]) => (p < q ? -1 : 1)).map(([n, b]) => [n, b, b.d ? this.abstract(b.d, atoms) : null])) : [];
+      const show = ([n, b, a]) => `${n}=${b.b}${b.path ? b.path.join("/") : ""}${b.f ? `${b.f.id}${this.late(b.f.op)}` : ""}${b.field ? "." : ""}${a ? a.key : ""}`;
       return {
-        key: `${f.id}{${[...parts.map(([s, a]) => `${s}=${a.key}`), ...vars.map(([n, b, a]) => `${n}=${b.b}${b.i ?? ""}${a ? a.key : ""}`)].join(",")}}(${rs.map((r) => r.key).join(" ")})`,
+        key: `${f.id}${f.op ? this.late(f.op) : ""}{${[...parts.map(([s, a]) => `${s}=${a.key}`), ...envs.map((vars) => vars.map(show).join(","))].join(";")}}(${rs.map((r) => r.key).join(" ")}${closed ? ";" : ""})`,
         make: (take) => {
           const recv2 = rs.map((r) => r.make(take));
           let g = f;
           for (const [s, a] of parts) g = { ...g, [s]: a.make(take) };
-          if (f.env) g = { ...g, env: { vars: new Map(vars.map(([n, b, a]) => [n, a ? { ...b, d: a.make(take) } : b])), parent: null } };
-          return { f: g, recv: recv2 };
+          if (f.env) {
+            const made = envs.map((vars, i) => ({ vars: new Map(vars.map(([n, b, a]) => [n, a ? { ...b, d: a.make(take) } : b])), parent: null, fields: i > 0 }));
+            made.forEach((e, i) => (e.parent = made[i + 1] || null));
+            g = { ...g, env: made[0] };
+          }
+          return { f: g, recv: recv2, closed };
         },
       };
     });
@@ -1071,17 +1266,17 @@ export class Elaborator {
   // -------------------------------------------------------------------------
   // 根の行：値の段の答え（showValue）と同じ字面を、1行ずつ書く。
   // -------------------------------------------------------------------------
-  rowSpec(row, i) {
+  rowSpec(row, i, at) {
     const key = `row${i}`;
     if (!this.specs.has(key)) {
       const line = this.lineOf(row);
       this.specs.set(key, {
-        key, id: this.specs.size, name: `row${i + 1}`, line, root: true, ret: NEVER, mv: false, append: false, round: -1,
+        key, id: this.specs.size, name: `row${i + 1}`, line, at, root: true, ret: NEVER, mv: false, append: false, round: -1,
         build: () => {
           const facts = new Facts();
-          const end = (f) => this.put("text", [...this.text("\n").p], f, (g) => one(g));
+          const end = (f) => this.say("\n", f, (g) => one(g));
           const e = this.settle(this.row(row, null, "eval", facts, line), facts);
-          return { args: [], body: this.bind(e, facts, (d, f) => this.show(d, true, f, end), (f) => this.put("text", [...this.text("!_").p], f, end)) };
+          return { args: [], body: this.bind(e, facts, (d, f) => this.show(d, true, f, end), (f) => this.say("!_\n", f, (g) => one(g))) };
         },
       });
     }
@@ -1090,10 +1285,14 @@ export class Elaborator {
   put(what, args, facts, K) {
     return mkBind([], { n: "ext", name: `sign_put_${what}`, args, t: ONE, mv: false }, K(facts), null, this.line);
   }
+  /** 決まった字面を書く（文字の幅に依らない UTF-8）。 */
   say(s, facts, K) {
-    return this.put("text", [...this.text(s).p], facts, K);
+    const bytes = [...Buffer.from(s, "utf8")];
+    const { label } = this.place(bytes.map((b) => ({ c: "g", size: 1, v: BigInt(b) })), 1);
+    return this.put("text", [L(label), L(label, bytes.length)], facts, K);
   }
   show(d, top, facts, K) {
+    if (d.d === "fn") return this.say(`関数(${d.stages.map((s) => s.f.name).join(" ")})`, facts, K);
     const seq = (parts, open, shut) => {
       const go = (i, f) => (i === parts.length ? (top ? K(f) : this.say(shut, f, K)) : (i ? (g, k) => this.say(" ", g, k) : (g, k) => k(g))(f, (g) => parts[i](g, (h) => go(i + 1, h))));
       return top ? go(0, facts) : this.say(open, facts, (f) => go(0, f));
@@ -1102,24 +1301,35 @@ export class Elaborator {
       case "one":
         return this.say("_", facts, K);
       case "int":
+      case "uint":
+      case "addr":
       case "float":
       case "char":
         return this.put(d.t.k, d.p, facts, K);
       case "tup":
         return seq(this.fields(d).map((x) => (f, k) => this.show(x, false, f, k)), "[", "]");
       case "struct":
-        return seq(this.fields(d).map((x, i) => (f, k) => this.say(`${d.t.names[i]}:`, f, (g) => this.show(x, false, g, k))), "[", "]");
+        return seq(this.fields(d).map((x, i) => (f, k) => (d.t.names[i] === null ? this.show(x, false, f, k) : this.say(`${d.t.names[i]}:`, f, (g) => this.show(x, false, g, k)))), "[", "]");
+      case "ref":
+        return this.say(`$${d.t.name}`, facts, K);
+      case "range":
+        if (!d.t.closed) {
+          // 終わりの無い範囲は、書いた形のまま。
+          const { start, by } = this.parts(d);
+          return (top ? (f, k) => k(f) : (f, k) => this.say("[", f, k))(facts, (f) => this.show(start, false, f, (g) => this.say(` ~${d.t.op} `, g, (h) => this.show(by, false, h, (m) => (top ? K(m) : this.say("]", m, K))))));
+        }
+      // falls through
       case "list": {
-        if (d.t.el.k === "char") return top ? this.put("text", d.p, facts, K) : this.say("`", facts, (f) => this.put("text", d.p, f, (g) => this.say("`", g, K)));
-        const each = this.loop("show", 1, (el, [xs], f) => el.each(xs, f, (x, rest, g) => el.show(x, false, g, (h) => rest(h, (r, m) => el.say(" ", m, (o) => el.call(each, [r], o, 0)), (m) => one(m)))), 0);
-        const run = (f, k) => this.bind(this.call(each, [d], f, 0), f, (_, g) => k(g), (g) => k(g));
-        const go = (f) => run(f, (g) => (top ? K(g) : this.say("]", g, K)));
+        const text = sizeOf(CHAR) === 1 ? "text" : "wide";
+        if (isText(d.t)) return top ? this.put(text, d.p, facts, K) : this.say("`", facts, (f) => this.put(text, d.p, f, (g) => this.say("`", g, K)));
+        const each = this.loop("show", 1, (el, [xs], f) => el.each(xs, f, (x, rest, g) => el.show(x, false, g, (h) => rest(h, (r, m) => el.say(" ", m, (o) => el.call(each, [r], o)), (m) => one(m)))));
+        const go = (f) => this.bind(this.call(each, [d], f), f, (_, g) => (top ? K(g) : this.say("]", g, K)), nothing);
         // 空の器は、値の段では `!_`。
-        const some = (f) => this.bind(this.leaf(d, f), f, (_, g) => (top ? go(g) : this.say("[", g, go)), (g) => this.say("!_", g, K));
-        return some(facts);
+        return this.bind(this.leaf(d, facts), facts, (_, g) => (top ? go(g) : this.say("[", g, go)), (g) => this.say("!_", g, K));
       }
       default:
         throw new NotYet(`${showType(d.t)} を書く形`, this.line);
     }
   }
 }
+Object.assign(Elaborator.prototype, numbers, vessels);
