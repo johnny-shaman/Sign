@@ -1,0 +1,639 @@
+`Sign で書いた構造体。value.sn・kind.sn・codegen.sn の仕事のうち、欄を持つ括りの所。kind.sn の後ろ、codegen.sn の前につないで使う`
+``
+`トップレベルの定義の右辺に書いた構造体の欄は、1つずつが、ふつうの定義になる（名札を持つ。value.sn の enrol）。だから p ' a は、欄の置き場をそのまま読み、関数の欄は、その関数をそのまま呼ぶ。`
+`関数の本体や行の中の構造体は、その場で作る。欄の計算は、引かれる欄が先。`
+``
+`値は、番地を中に持たない、1つの平らな並びである。だから、器と同じ2本のスタックに置けて、どこへ写しても同じ物になる。`
+`  [欄ごとに2語…  器の欄の中身…]   2語は、数と文字なら、値と、在るかの印。器と構造体なら、中身の頭と尻で、この並びの頭から数えたバイト数（同じなら、無い）`
+``
+`型は 1000 + u で、u は、実体の表に置いた形の場所。形は [大きさ -2 0 0 (名前の頭 名前の尻 型)…] で、欄は書いた順に並ぶ。名前の無い欄の頭と尻は -1。`
+`いつも無い欄と、関数の欄は、席を持たない。`
+
+`---- 節の種類の続き ----`
+
+`構造体。値の段の木では、子が欄（cFace）と、撒いた土台（cPour）で、計算する順。型の段の後は、甲が、作っている並びの頭を覚える席、乙が、頭の語の数`
+cForm : 104
+`欄。甲は何番目か（行の番号）、乙は定義の名前の頭。子は、名前と値。型の段の後は、甲が場所、乙が型、子は値だけ`
+cFace : 105
+`終わりに撒いた構造体。甲は cFace と同じ`
+cPour : 106
+`作っている構造体の、欄の値。甲は定義の名前の頭`
+cPeek : 107
+`名前で引く。甲は、括りの口の中なら何番目か、' の鍵なら -1。乙は行。子は、名前と器`
+cTake : 108
+`欄を読む。甲は場所、乙は型。子は構造体`
+cField : 109
+`行の答えの書き方。甲は型、乙は場所。子は、名前と、中の構造体の書き方`
+cTell : 110
+`2つの構造体の、比べる欄の組。甲は型。子は、左の場所、右の場所、中の構造体の組`
+cTwin : 111
+`構造体の == 。甲は、立った時に右の辺を返すなら 1、乙は型。子は、左、右、cTwin の並び`
+cEven : 112
+
+`1度だけ計算した構造体を、席 甲 に覚える。乙 は語の数。並びや構造体の子の中に居て、自分では何も足さない。欄は、後ろの cField が席から読む`
+cHeld : 113
+
+`---- 欄の名前の表。名札（value.sn の census）の後ろに続ける。種類は、6 その場で作る構造体の欄、7 名前だけの行 ----`
+
+`欄を持つ括りか（定義の行が在るか）`
+roomful : i ts ? (ts ' (i) = aBracket | ts ' (i) = aIndent) & vessel i ts & definedIn (i + 4) (sibling i ts) ts
+
+definedIn : j e ts ?
+	j < e & ts ' (j + 4) = aDefine : 1
+	j < e : definedIn (sibling j ts) e ts
+
+`定義の左が、ただの名前（か #name）なら、名前の節の番号`
+titleAt1 : i ts ?
+	ts ' (i) = aName : i
+	ts ' (i) = aTerm & ts ' (i + 4) = aPre & ts ' (i + 8) = aName : i + 8
+
+`トップレベルの行`
+faces : i e ts ?
+	i < e & ts ' (i + 4) = aDefine : (facedHome (skin (right (i + 4) ts) ts) ts)~ (faces (sibling i ts) e ts)
+	i < e : (faced (i + 4) ts)~ (faces (sibling i ts) e ts)
+
+`定義の右辺。欄を持つ括りなら、その欄の名前は、もう名札に在る`
+facedHome : i ts ?
+	roomful i ts : faces (i + 4) (sibling i ts) ts
+	faced i ts
+
+faced : i ts ? facedBy (ts ' (i)) i ts
+
+facedBy : k i ts ?
+	ts ' (i + 3) = 4 : 0 > 1
+	k = aLambda : facedBody (right i ts) ts
+	(k = aBracket | k = aIndent) & vessel i ts : facedRows (i + 4) (sibling i ts) ts
+	facedIn (i + 4) (sibling i ts) ts
+
+facedIn : j e ts ?
+	j < e : (faced j ts)~ (facedIn (sibling j ts) e ts)
+
+facedRows : j e ts ?
+	j < e & ts ' (j + 4) = aDefine : (namedFace (titleAt1 (j + 8) ts) j ts)~ (faced (right (j + 4) ts) ts)~ (facedRows (sibling j ts) e ts)
+	j < e & ts ' (j + 4) = aName : (ts ' (j + 5)) (ts ' (j + 6)) j 7 (facedRows (sibling j ts) e ts)
+	j < e : (faced (j + 4) ts)~ (facedRows (sibling j ts) e ts)
+
+namedFace : n j ts ? (ts ' (n + 1)) (ts ' (n + 2)) j 6
+
+`本体。字下げの行は、枝`
+facedBody : i ts ?
+	ts ' (i) = aIndent & vessel i ts : facedBranches (i + 4) (sibling i ts) ts
+	faced i ts
+
+facedBranches : j e ts ?
+	j < e & ts ' (j + 4) = aDefine : (faced (j + 8) ts)~ (facedBody (right (j + 4) ts) ts)~ (facedBranches (sibling j ts) e ts)
+	j < e : (facedBody (j + 4) ts)~ (facedBranches (sibling j ts) e ts)
+
+`綴りが p〜q の名前の節。同じ綴りなら、いつも同じ頭と尻になる。どの欄の名前でも定義の名前でもなければ、無い`
+spelling : p q i s fs ?
+	i < ||fs|| & fs ' (i + 1) - fs ' (i) = q - p & alike s p (fs ' (i)) (q - p) : leaf cText (fs ' (i)) (fs ' (i + 1))
+	i < ||fs|| : spelling p q (i + 4) s fs
+
+`---- 作る ----`
+
+`欄を持つ括り（名前だけの行は、口の名前なら欄）。始めに撒く形（書き換え）は、まだ無い`
+formed : i l r fs s ts ?
+	laidOut (i + 4) (sibling i ts) l ts & (spilt (i + 8) s ts | midway (i + 4) (sibling i ts) 0 s ts | hazy (i + 4) i fs s ts) : leaf cRefuse 2 r
+	laidOut (i + 4) (sibling i ts) l ts : stagedAs r (rowsMade (i + 4) (i + 4) (sibling i ts) l fs s ts)
+	leaf cRefuse 3 r
+
+`撒く行の後ろに、撒かない行が在るか。n は、撒く行をもう見たか`
+midway : j e n s ts ?
+	j < e & spilt (j + 4) s ts : midway (sibling j ts) e 1 s ts
+	j < e & n > 0 : 1
+	j < e : midway (sibling j ts) e n s ts
+
+`撒く行が在って、節 v の関数の欄の本体が、どこかの構造体の欄と同じ綴りの名前を読むか。v に書いた欄と、自分の口は除く。撒いた構造体の欄を名前で見る形は、まだ無い`
+hazy : j v fs s ts ? midway v (sibling v ts) 1 s ts & strewing j (sibling v ts) s ts & hazyIn j v (sibling v ts) fs s ts
+
+strewing : j e s ts ?
+	j < e & spilt (j + 4) s ts : 1
+	j < e : strewing (sibling j ts) e s ts
+
+hazyIn : j v e fs s ts ?
+	j < e & ts ' (j + 4) = aDefine & ts ' (skin (right (j + 4) ts) ts) = aLambda : hazyBy (skin (right (j + 4) ts) ts) j v e fs s ts
+	j < e : hazyIn (sibling j ts) v e fs s ts
+
+`f は関数の節`
+hazyBy : f j v e fs s ts ?
+	foggy (right f ts) (sibling f ts) (f + 4) v fs s ts : 1
+	hazyIn (sibling j ts) v e fs s ts
+
+foggy : k f l v fs s ts ?
+	k < f & ts ' (k) = aName & misty (ts ' (k + 1)) (ts ' (k + 2)) l v fs s ts : 1
+	k < f : foggy (k + 4) f l v fs s ts
+
+misty : p q l v fs s ts ?
+	mouthOf p l ts >= 0 : 0 > 1
+	vesselAt (tagOf p 0 fs) fs ts = v : 0 > 1
+	echoes p q 0 fs s ts
+
+vesselAt : t fs ts ? vesselOf (fs ' (t + 2)) 0 -1 ts
+
+`綴りが p〜q の欄が、どこかに在るか`
+echoes : p q t fs s ts ?
+	t < ||fs|| & fs ' (t + 1) - fs ' (t) = q - p & alike s p (fs ' (t)) (q - p) & vesselAt t fs ts >= 0 : 1
+	t < ||fs|| : echoes p q (t + 4) fs s ts
+
+laidOut : j e l ts ?
+	j < e & (ts ' (j + 4) = aDefine | ts ' (j + 4) = aName & mouthOf (ts ' (j + 5)) l ts >= 0) : 1
+	j < e : laidOut (sibling j ts) e l ts
+
+`b は、最初の行`
+rowsMade : b j e l fs s ts ?
+	j < e : (rowMade (ts ' (j + 4)) (j + 4) b j e l fs s ts)~ (rowsMade b (sibling j ts) e l fs s ts)
+
+rowMade : k c b j e l fs s ts ?
+	k = aDefine & titleAt1 (c + 4) ts : faceMade (titleAt1 (c + 4) ts) c b j e l fs s ts
+	k = aDefine : leaf cRefuse 2 (ts ' (j + 1))
+	k = aName & mouthOf (ts ' (c + 1)) l ts >= 0 : node cFace j -1 [(spelling (ts ' (c + 1)) (ts ' (c + 2)) 0 s fs)~ (made c l (ts ' (j + 1)) fs s ts)~]
+	spilt c s ts : node cPour j 0 (made (spilt c s ts) l (ts ' (j + 1)) fs s ts)
+	node cFace j -1 [(leaf cNone -1 -1)~ (fieldMade 0 c l (ts ' (j + 1)) fs s ts)~]
+
+`n は名前の節の番号。同じ名前の欄が後ろに在れば、この行は負ける。場所は、始めの行の物`
+faceMade : n c b j e l fs s ts ?
+	rowNamed (ts ' (n + 1)) (ts ' (n + 2)) (sibling j ts) e s ts : 0 > 1
+	node cFace (rowNamed (ts ' (n + 1)) (ts ' (n + 2)) b e s ts) (ts ' (n + 1)) [(spelling (ts ' (n + 1)) (ts ' (n + 2)) 0 s fs)~ (fieldMade (tagOf (ts ' (n + 1)) 0 fs) (right c ts) l (ts ' (j + 1)) fs s ts)~]
+
+`綴りが p〜q の欄の、最初の行`
+rowNamed : p q j e s ts ?
+	j < e & ts ' (j + 4) = aDefine & titled2 p q (titleAt1 (j + 8) ts) s ts : j
+	j < e : rowNamed p q (sibling j ts) e s ts
+
+titled2 : p q n s ts ? ts ' (n + 2) - ts ' (n + 1) = q - p & alike s p (ts ' (n + 1)) (q - p)
+
+`欄の値。t は名札の番号で、トップレベルの構造体の欄なら、その定義か関数を指す。i は右辺`
+fieldMade : t i l r fs s ts ?
+	t > 0 & fs ' (t + 3) < 2 : fieldHome t r fs ts
+	t > 0 & fs ' (t + 3) = 2 | sortOf (skin i ts) ts > 0 : leaf cRefuse 7 r
+	ts ' (skin i ts) = aName & active (skin i ts) l fs s ts : fieldHome (tagOf (ts ' ((skin i ts) + 1)) 0 fs) r fs ts
+	active (skin i ts) l fs s ts : leaf cRefuse 4 r
+	made i l r fs s ts
+
+fieldHome : t r fs ts ?
+	fs ' (t + 3) = 0 : leaf cHome (fs ' (t + 2)) 0
+	fs ' (t + 3) = 1 : leaf cFun (fs ' (t + 2)) (arity (mouthsOf (fs ' (t + 2)) ts) ts)
+	leaf cRefuse 7 r
+
+`欄の節 xs を、引かれる欄が先になる順に並べる`
+stagedAs : r xs ?
+	peeking 0 (||xs||) xs : stagedBy r (seated3 [-1] xs) xs
+	node cForm 0 r xs
+
+`番号 i から e の前までに、作っている構造体の欄を引く所が在るか`
+peeking : i e xs ?
+	i < e & xs ' (i) = cPeek : 1
+	i < e : peeking (i + 4) e xs
+
+stagedBy : r os xs ?
+	remaining 0 os xs : leaf cRefuse 11 r
+	node cForm 0 r (picked1 1 os xs)
+
+`os は、もう並べた欄の番号（始めの -1 は、空にしない為）`
+seated3 : os xs ? seatedOn3 (ripe 0 os xs | -1) os xs
+
+seatedOn3 : i os xs ?
+	i < 0 : os
+	seated3 [os~ i] xs
+
+ripe : i os xs ?
+	i < ||xs|| & (holds i 0 os ; 1) & clear1 (i + 4) (sibling i xs) os xs : i
+	i < ||xs|| : ripe (sibling i xs) os xs
+
+`番号 j から e までに、まだ並べていない欄を引く所が無いか`
+clear1 : j e os xs ?
+	j < e & xs ' (j) = cPeek & awaited (xs ' (j + 1)) 0 os xs : 0 > 1
+	j < e : clear1 (j + 4) e os xs
+	1
+
+awaited : p k os xs ?
+	k < ||xs|| & xs ' (k) = cFace & xs ' (k + 2) = p : holds k 0 os ; 1
+	k < ||xs|| : awaited p (sibling k xs) os xs
+
+remaining : i os xs ?
+	i < ||xs|| & (holds i 0 os ; 1) : 1
+	i < ||xs|| : remaining (sibling i xs) os xs
+
+`---- 名前で引く ----`
+
+`鍵なら、その綴りの所 [頭 尻]。括りの中は、文字列か、文字列の定義の名前`
+keyed : b l fs ts ?
+	ts ' (b) = aName : (ts ' (b + 1)) (ts ' (b + 2))
+	ts ' (skin b ts) = aString : keyText (skin b ts) ts
+	ts ' (b) = aBracket & ts ' (skin b ts) = aName & (mouthOf (ts ' ((skin b ts) + 1)) l ts ; 1) : keyHome (tagOf (ts ' ((skin b ts) + 1)) 0 fs) fs ts
+
+keyText : i ts ? (ts ' (i + 1) + 1) (ts ' (i + 2) - 1)
+
+keyHome : t fs ts ?
+	fs ' (t + 3) = 0 & ts ' (skin (right (fs ' (t + 2) + 4) ts) ts) = aString : keyText (skin (right (fs ' (t + 2) + 4) ts) ts) ts
+
+`a の、綴りが ks の欄`
+keyTaken : a ks l r fs s ts ? keyTakenAt (fieldTag (standing a l fs s ts) ks fs s ts) fs | node cTake -1 r [(spelling (ks ' 0) (ks ' 1) 0 s fs | leaf cNone -2 -2)~ (made a l r fs s ts)~]
+
+keyTakenAt : t fs ? homed t 0 fs
+
+`トップレベルに書いた構造体そのものなら、その括りの節の番号`
+standing : a l fs s ts ? standingAt (skin a ts) l fs s ts
+
+standingAt : j l fs s ts ?
+	ts ' (j) = aName & mouthOf (ts ' (j + 1)) l ts >= 0 : 0 > 1
+	ts ' (j) = aName : standingHome (tagOf (ts ' (j + 1)) 0 fs) fs ts
+	ts ' (j) = aGet & s ' (ts ' (j + 1)) = \' & ts ' (right j ts) = aName : standingHome (fieldTag (standing (j + 4) l fs s ts) (keyed (right j ts) l fs ts) fs s ts) fs ts
+
+standingHome : t fs ts ?
+	fs ' (t + 3) = 0 & roomful (skin (right (fs ' (t + 2) + 4) ts) ts) ts : skin (right (fs ' (t + 2) + 4) ts) ts
+
+`括り v の、綴りが ks の欄の、名札の番号`
+fieldTag : v ks fs s ts ? fieldTagAt (rowLast (ks ' 0) (ks ' 1) (v + 4) (sibling v ts) s ts) fs ts
+
+fieldTagAt : j fs ts ? tagOf (ts ' ((titleAt1 (j + 8) ts) + 1)) 0 fs
+
+rowLast : p q j e s ts ? rowLastBy (rowNamed p q j e s ts) p q e s ts
+
+rowLastBy : j p q e s ts ?
+	rowNamed p q (sibling j ts) e s ts : rowLastBy (rowNamed p q (sibling j ts) e s ts) p q e s ts
+	j
+
+`関数の欄を引く所 p ' f なら、その関数の名札の番号`
+method : f l fs s ts ?
+	ts ' (f) = aGet & s ' (ts ' (f + 1)) = \' : methodAt (fieldTag (standing (f + 4) l fs s ts) (keyed (right f ts) l fs ts) fs s ts) fs
+
+methodAt : t fs ?
+	1 <= fs ' (t + 3) <= 2 : t
+
+`---- 型 ---- us は実体の表。形も、同じ表に置く`
+
+`関数の番地の型の、始まり`
+afar : 1000000000
+
+distant : k ? k >= afar
+
+shaped : k ? 1000 <= k < afar
+
+`形 k の、欄の並びの始まりと終わり`
+firstOf : k ? k - 996
+
+endingOf : k us ? k - 1000 + us ' (k - 1000)
+
+`欄の数`
+facets : k us ? (us ' (k - 1000) - 4) / 3
+
+`引いた関数が、在るとは限らないか。引く構造体が無ければ、後ろの実引数が残る。その形は、まだ無い`
+shaky : i cs ?
+	cs ' (i) = cTake : (surely (i + 8) cs) ; 1
+	cs ' (i) = cPart : (surely (i + 4) cs) ; 1
+
+`何番目かが o より後の、最初の欄か土台の節。m は今までの候補で、無ければ 0`
+nextFace : o m j e cs ?
+	j < e & o < cs ' (j + 1) & (m = 0 | cs ' (j + 1) < cs ' (m + 1)) : nextFace o j (sibling j cs) e cs
+	j < e : nextFace o m (sibling j cs) e cs
+	m
+
+`構造体の節 i の欄 (頭 尻 型)… を、書いた順に。m は今の欄の節`
+traits : m i e us cs ?
+	m > 0 : (traitsOf m i e us cs)~ (traits (nextFace (cs ' (m + 1)) 0 (i + 4) (sibling i cs) cs) i e us cs)
+
+traitsFrom : i e us cs ? traits (nextFace -1 0 (i + 4) (sibling i cs) cs) i e us cs
+
+traitsOf : m i e us cs ?
+	cs ' (m) = cFace : (cs ' (m + 5)) (cs ' (m + 6)) (faceKind (kind (m + 8) e us cs))
+	infirm (m + 4) 8 cs : -1 -1 -2
+	inherited (kind (m + 4) e us cs) i us cs
+
+faceKind : k ?
+	k = 5 : -3
+	k
+
+`無いかもしれない節か。撒く土台が無ければ、欄ごと無くなって形が変わるので、必ず在ると分かる物だけを撒く。関数は本体を見て、n は、あと何回辿るか`
+infirm : i n cs ? (firm (cs ' (i)) i n cs) ; 1
+
+firm : k i n cs ?
+	certain i cs : 1
+	k = cHome : firmAt ((definitionAt (cs ' (i + 1)) 0 cs) + 4) n cs
+	k = cCall & n > 0 : firmCall i (n - 1) cs
+	k = cCase : firmRows (i + 4) (sibling i cs) n cs
+
+firmAt : i n cs ? firm (cs ' (i)) i n cs
+
+`実引数が1つでも無ければ、答えも無い`
+firmCall : i n cs ?
+	unsure (i + 4) (sibling i cs) cs : 0 > 1
+	firmAt ((functionAt (cs ' (i + 1)) 0 cs) + 4) n cs
+
+`どの枝の値も、終わりの行も、必ず在るか。途中の手続きの行が在れば、そこで終わるかもしれない`
+firmRows : j e n cs ?
+	cs ' (j) = cWhen | cs ' (j) = cUnless : firmAt (right j cs) n cs & firmRows (sibling j cs) e n cs
+	sibling j cs >= e : firmAt j n cs
+
+`並びに、構造体を2つ撒いているか（`p~ [b : 5]~`。1つの括りの中で、`b : 5` の後に `p~` を書けば新しく作れる）`
+twice1 : j f n e us cs ?
+	j < f & shaped (strewnKind j e us cs) & n > 0 : 1
+	j < f & shaped (strewnKind j e us cs) : twice1 (sibling j cs) f 1 e us cs
+	j < f : twice1 (sibling j cs) f n e us cs
+
+`撒いている物の型。撒いていなければ 0`
+strewnKind : j e us cs ?
+	cs ' (j) = cBuild & cs ' (j + 1) = 1 : kind (j + 4) e us cs
+	cs ' (j) = cSeat & cs ' (j + 2) = 1 : e ' (cs ' (j + 1) + 1)
+	0
+
+`撒いた土台 k の、節 i に書いていない欄。合わなければ、合わない型の欄が1つ`
+inherited : k i us cs ?
+	shaped k : heirs (firstOf k) (endingOf k us) i us cs
+	k > 0 : -1 -1 -2
+	k < 0 | us ' 3 = 0 : -1 -1 k
+
+heirs : x f i us cs ?
+	x < f & us ' (x) < 0 : -1 -1 -2
+	x < f & written1 (us ' (x)) (i + 4) (sibling i cs) cs : heirs (x + 3) f i us cs
+	x < f : (us ' [x ~ (x + 2)]) (heirs (x + 3) f i us cs)
+
+`綴り p の欄が、書いて在るか`
+written1 : p j e cs ?
+	j < e & cs ' (j) = cFace & cs ' (j + 5) = p : 1
+	j < e : written1 p (sibling j cs) e cs
+
+`欄の並び vs の型。まだ表に無い形は、まだ分からない`
+kindForm : vs us ?
+	settledTraits 2 vs us < 1 : settledTraits 2 vs us
+	echoed 0 vs : -2
+	shapeKind (shapeOf vs 4 us) | 0
+
+shapeKind : u ? u + 1000
+
+`合わない欄・まだ分からない欄が在れば、それ。全部決まっていれば 1`
+settledTraits : j vs us ?
+	j >= ||vs|| : 1
+	vs ' (j) < 0 : vs ' (j)
+	vs ' (j) = 0 & us ' 3 = 0 : 0
+	settledTraits (j + 3) vs us
+
+`同じ名前の欄が2つ在るか（同じ欄を持つ土台を、2つ撒いた時）`
+echoed : j vs ?
+	j < ||vs|| & vs ' (j) >= 0 & titledIn (vs ' (j)) (j + 3) vs : 1
+	j < ||vs|| : echoed (j + 3) vs
+
+titledIn : p j vs ?
+	j < ||vs|| & vs ' (j) = p : 1
+	j < ||vs|| : titledIn p (j + 3) vs
+
+`表の中の、同じ形の場所`
+shapeOf : vs u us ?
+	u < ||us|| & us ' (u + 1) = -2 & us ' (u) = ||vs|| + 4 & alike1 vs 0 (u + 4) us : u
+	u < ||us|| : shapeOf vs (u + us ' (u)) us
+
+`まだ表に無い形を、積み重ねに置く。中の節を先に`
+unmetForm : i f e ws us cs ? unmet (i + 4) (sibling i cs) e ws us cs | unmetShape (traitsFrom i e us cs) i f e ws us cs
+
+unmetShape : vs i f e ws us cs ?
+	settledTraits 2 vs us < 1 | shapeOf vs 4 us : unmet (sibling i cs) f e ws us cs
+	(||vs|| + 5) -2 0 0 vs~ (||vs|| + 5)
+
+`作っている構造体の欄の節。p は定義の名前の頭`
+faceAt : p i cs ?
+	i < ||cs|| & cs ' (i) = cFace & cs ' (i + 2) = p : i
+	i < ||cs|| : faceAt p (i + 4) cs
+
+kindPeek : p e us cs ? peekKind (faceAt p 0 cs) e us cs | -2
+
+peekKind : j e us cs ? faceKind (kind (j + 8) e us cs)
+
+`綴りが p の欄の、表の中の場所`
+traitOf : p x f us ?
+	x < f & us ' (x) = p : x
+	x < f : traitOf p (x + 3) f us
+
+`名前で引く。a は引かれる物の型、n は、括りの口の中なら何番目か、p は綴り`
+kindTake : a n p us ?
+	a <= 0 : a
+	shaped a : traitKind (traitOf p (firstOf a) (endingOf a us) us) us | 0
+	n < 0 | a <= 2 & n > 0 : 0
+	a >= afar : -6
+	grain1 a
+
+traitKind : x us ? us ' (x + 2)
+
+`点は、そのまま`
+grain1 : a ?
+	a <= 2 : a
+	grain a
+
+`番号で引く構造体の欄の、表の中の場所。n は後ろからなら負`
+traitAt : n a us ?
+	0 <= n < facets a us : (firstOf a) + n * 3
+	n < 0 & n + (facets a us) >= 0 : (firstOf a) + (n + (facets a us)) * 3
+
+`v は cPart の甲（1 は、入れ子の括りの口。どの欄かを言う名前が無い）、l は番号の節`
+kindFacet : v a l us cs ?
+	v = 2 : 0
+	v = 1 | plainAt l cs < 0 : -2
+	traitKind (traitAt (plainWord l cs) a us) us | 0
+
+`番号の字面の節。値の定義なら、その右辺を見る。走らせるまで決まらない番号なら -1`
+plainAt : l cs ?
+	cs ' (l) = cInt : l
+	cs ' (l) = cHome : plainAt ((definitionAt (cs ' (l + 1)) 0 cs) + 4) cs
+	-1
+
+plainWord : l cs ? wordOf (cs ' ((plainAt l cs) + 1)) (cs ' ((plainAt l cs) + 2))
+
+`並びへ撒いた構造体。t は今までの型。欄の器は、並びの並びになる`
+kindPoured : t x f us ?
+	x < f & us ' (x + 2) > 2 : -3
+	x < f : kindPoured (blend t (us ' (x + 2))) (x + 3) f us
+	t
+
+pouredKind : k us ?
+	shaped k : kindPoured 0 (firstOf k) (endingOf k us) us
+	k
+
+`構造体の == と !== 。欄の名前がそろわなければ、等しくない。t は cSame の甲、q は、立った時に右の辺を返すか`
+kindEven : t q a b us ?
+	a = b : a
+	a < 1000 | b < 1000 | a >= afar | b >= afar : evenless t
+	matched1 (firstOf a) (endingOf a us) b us = 0 | facets a us != facets b us : evenless t
+	matched1 (firstOf a) (endingOf a us) b us < 0 : -2
+	q = 1 : b
+	a
+
+evenless : t ?
+	t = 1 : 0
+	-2
+
+`a の欄の全部が、b にも在るか。無ければ 0、型が合わなければ負`
+matched1 : x f b us ?
+	x >= f : 1
+	us ' (x) < 0 : -2
+	traitOf (us ' (x)) (firstOf b) (endingOf b us) us : matchedAt (traitOf (us ' (x)) (firstOf b) (endingOf b us) us) x f b us
+	0
+
+matchedAt : y x f b us ?
+	us ' (x + 2) = us ' (y + 2) | shaped (us ' (x + 2)) & shaped (us ' (y + 2)) & kindEven 1 0 (us ' (x + 2)) (us ' (y + 2)) us > 0 : matched1 (x + 3) f b us
+	-2
+
+`関数を持つ形か（書き方は、まだ無い）`
+facetious : x f us ?
+	x < f & (distant (us ' (x + 2)) | shaped (us ' (x + 2)) & facetious (firstOf (us ' (x + 2))) (endingOf (us ' (x + 2)) us) us) : 1
+	x < f : facetious (x + 3) f us
+
+`---- 木を書き直す ----`
+
+`欄の語の数`
+stock : k ?
+	k = 0 | k >= afar : 0
+	2
+
+`欄 x の場所。y は、形の始めの欄`
+placeOf : y x us ?
+	y < x : (stock (us ' (y + 2))) + (placeOf (y + 3) x us)
+	0
+
+`節 m より前に書いた欄の、数の3倍`
+rank : o j f i e us cs ?
+	j < f & cs ' (j + 1) < o : ||traitsOf j i e us cs|| + (rank o (sibling j cs) f i e us cs)
+	j < f : rank o (sibling j cs) f i e us cs
+	0
+
+`節 m の、形の中の最初の欄`
+rankOf : m i k e us cs ? (firstOf k) + (rank (cs ' (m + 1)) (i + 4) (sibling i cs) i e us cs)
+
+`節 i の構造体の頭を覚える席。口の席の後ろに、囲む構造体の使う席の分だけ`
+rooted : i e cs ? (breadth e) + (nested1 i 0 0 cs)
+
+nested1 : i t n cs ?
+	t = i : n
+	sibling t cs <= i : nested1 i (sibling t cs) n cs
+	cs ' (t) = cForm : nested1 i (t + 4) (n + 1 + (poursIn (t + 4) (sibling t cs) 0 cs)) cs
+	nested1 i (t + 4) n cs
+
+`番号 j から e までの、撒く土台の数。土台ごとに、頭の次の席を1つずつ使う`
+poursIn : j e n cs ?
+	j < e & cs ' (j) = cPour : poursIn (sibling j cs) e (n + 1) cs
+	j < e : poursIn (sibling j cs) e n cs
+	n
+
+`節 i の居る、いちばん内の構造体。m は今までの物`
+formOf : i t m cs ?
+	t = i : m
+	sibling t cs <= i : formOf i (sibling t cs) m cs
+	cs ' (t) = cForm : formOf i (t + 4) t cs
+	formOf i (t + 4) m cs
+
+builtForm : k i r e us cs ? formWith (rooted i e cs) (breadthIn k us) (facesAs (i + 4) (sibling i cs) i k r e us cs | 0)
+
+`置く欄が無ければ、xs は 0。頭と尻が同じ器は無い物なので、語は2つより減らさない`
+formWith : a b xs ?
+	xs ' 0 = 0 : leaf cForm a b
+	node cForm a b xs
+
+atLeast2 : n ?
+	n < 2 : 2
+	n
+
+`子は、計算する順のまま`
+facesAs : j f i k r e us cs ?
+	j < f & cs ' (j) = cPour : (heirsAs (kind (j + 4) e us cs) (cast (j + 4) 0 (cs ' (i + 2)) e us cs) (rankOf j i k e us cs) k (rooted i e cs) + 1 + (poursIn (i + 4) j 0 cs) i us cs)~ (facesAs (sibling j cs) f i k r e us cs)
+	j < f : (faceAs (us ' ((rankOf j i k e us cs) + 2)) (rankOf j i k e us cs) j k r e us cs)~ (facesAs (sibling j cs) f i k r e us cs)
+
+`t は欄の型、x は形の中の場所。いつも無い欄でも、計算はする。関数の欄は、何も置かない`
+faceAs : t x j k r e us cs ?
+	distant t & certain (j + 8) cs : 0 > 1
+	distant t : leaf cRefuse 4 r
+	node cFace (placeOf (firstOf k) x us) t (cast (j + 8) t r e us cs)
+
+`土台 b から受け継ぐ欄。xs は土台の節、x は、形の中の次の場所、w は、土台を覚える席`
+heirsAs : b xs x k w i us cs ?
+	shaped b & handy 0 xs : heirsIn (firstOf b) (endingOf b us) b xs x k i us cs
+	shaped b : (node cHeld w (breadthIn b us) xs)~ (heirsIn (firstOf b) (endingOf b us) b (leaf cSeat w 1) x k i us cs)
+
+breadthIn : k us ? atLeast2 (placeOf (firstOf k) (endingOf k us) us)
+
+heirsIn : y f b xs x k i us cs ?
+	y < f & written1 (us ' (y)) (i + 4) (sibling i cs) cs : heirsIn (y + 3) f b xs x k i us cs
+	y < f & stock (us ' (y + 2)) = 0 : heirsIn (y + 3) f b xs (x + 3) k i us cs
+	y < f : (node cFace (placeOf (firstOf k) x us) (us ' (y + 2)) (node cField (placeOf (firstOf b) y us) (us ' (y + 2)) xs))~ (heirsIn (y + 3) f b xs (x + 3) k i us cs)
+
+`何度読んでも同じ節か`
+handy : i xs ?
+	xs ' (i) = cField : handy (i + 4) xs
+	xs ' (i) = cSeat | xs ' (i) = cHome
+
+`作っている構造体の欄 j を読む`
+peeked : j k e us cs ? peekedIn j (formOf j 0 0 cs) k e us cs
+
+peekedIn : j i k e us cs ? peekedAt (rankOf j i (kind i e us cs) e us cs) (kind i e us cs) i k e us cs
+
+peekedAt : x w i k e us cs ?
+	k >= afar : leaf cInt 0 0
+	node cField (placeOf (firstOf w) x us) k (leaf cSeat (rooted i e cs) 1)
+
+`構造体 a（節 j）の、表の中の場所 x の欄`
+facetAs : x a k j f r e us cs ?
+	k = 0 : spent j f r e us cs
+	k >= afar : node cAnd 0 0 [(cast j 0 r e us cs)~ (leaf cInt 0 0)]
+	node cField (placeOf (firstOf a) x us) k (cast j 0 r e us cs)
+
+`名前で引く。a は引かれる物の型`
+takenAs : a k i r e us cs ?
+	k = 0 : spent (i + 8) (sibling i cs) r e us cs
+	shaped a : facetAs (traitOf (cs ' (i + 5)) (firstOf a) (endingOf a us) us) a k (i + 8) (sibling i cs) r e us cs
+	a <= 2 : cast (i + 8) 0 r e us cs
+	node cPart (grain a) 0 [(cast (i + 8) 0 r e us cs)~ (leaf cInt (cs ' (i + 1)) 0)]
+
+`並びへ撒く。k は並びの型`
+pouredAs : k a j w r e us cs ? pouredIn k (cast j 0 r e us cs) a w (rooted (j - 4) e cs) us
+
+pouredIn : k xs a w h us ?
+	k = 0 : leaf cNone 0 0
+	handy 0 xs : pouredOut k w (scatter (firstOf a) (endingOf a us) a xs us)
+	pourable (firstOf a) (endingOf a us) 0 us < 2 : pouredOut k w (scatter (firstOf a) (endingOf a us) a xs us)
+	node cBuild 0 (grain k) [(node cHeld h (breadthIn a us) xs)~ (scatter (firstOf a) (endingOf a us) a (leaf cSeat h 1) us)]
+
+`並びに足す欄の数`
+pourable : x f n us ?
+	x < f & us ' (x + 2) > 0 : pourable (x + 3) f (n + 1) us
+	x < f : pourable (x + 3) f n us
+	n
+
+`残る欄が1つだけなら、その欄`
+pouredOut : k w xs ?
+	sibling 0 xs < ||xs|| : node cBuild 0 (grain k) xs
+	w > 2 : lone k xs
+	xs
+
+scatter : x f a xs us ?
+	x < f & us ' (x + 2) > 0 : (node cField (placeOf (firstOf a) x us) (us ' (x + 2)) xs)~ (scatter (x + 3) f a xs us)
+	x < f : scatter (x + 3) f a xs us
+
+`欄の数。構造体が無ければ 0`
+countedAs : a i r e us cs ? node cOr 0 1 [(node cAnd 0 0 [(cast (i + 4) 0 r e us cs)~ (asReal (leaf cInt (facets a us) 0))])~ (asReal (leaf cInt 0 0))]
+
+`== は cEven、!== は、甲が 7 の cUnlike`
+evenAs : t k a b i r e us cs ?
+	k = 0 : spent (i + 4) (sibling i cs) r e us cs
+	t = 0 : node cUnlike 7 (cs ' (i + 2)) [(cast (i + 4) 0 r e us cs)~ (cast (right i cs) 0 r e us cs)~ (twinsFor a b us)~]
+	node cEven (cs ' (i + 2)) k [(cast (i + 4) 0 r e us cs)~ (cast (right i cs) 0 r e us cs)~ (twinsFor a b us)~]
+
+`比べる欄の組`
+twinsFor : a b us ? twinsIn (firstOf a) (endingOf a us) a b us
+
+twinsIn : x f a b us ?
+	x < f & stock (us ' (x + 2)) = 0 : twinsIn (x + 3) f a b us
+	x < f : (twinAs x (twinPlace x a b us) a b us)~ (twinsIn (x + 3) f a b us)
+
+twinPlace : x a b us ?
+	a = b : x
+	traitOf (us ' (x)) (firstOf b) (endingOf b us) us
+
+twinAs : x y a b us ? node cTwin (us ' (x + 2)) 0 [(leaf cInt (placeOf (firstOf a) x us) 0)~ (leaf cInt (placeOf (firstOf b) y us) 0)~ (shaped (us ' (x + 2)) & twinsFor (us ' (x + 2)) (us ' (y + 2)) us)~]
+
+`行の答えの書き方`
+tellings : k us ? tellingsIn (firstOf k) (endingOf k us) 0 us
+
+tellingsIn : x f o us ?
+	x < f : (node cTell (us ' (x + 2)) o [(titleNode (us ' (x)) (us ' (x + 1)))~ (shaped (us ' (x + 2)) & tellings (us ' (x + 2)) us)~])~ (tellingsIn (x + 3) f (o + (stock (us ' (x + 2)))) us)
+
+titleNode : p q ?
+	p < 0 : leaf cNone 0 0
+	leaf cText p q
+

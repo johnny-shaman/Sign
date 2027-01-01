@@ -289,6 +289,74 @@ shiftBack : a k ?
 	k < rooms : reach `ldr` (register k) `x16` (area a)
 	(reach `ldr` `x17` `x16` (area a))~ tab `str x17, ` (slot k) lf
 
+`---- 構造体。席 b が、作っている並びの頭。o は、頭から何語目か ----`
+
+wordAt : x o ? \[ x~ `, #` (figures (o * 8))~ `]`
+
+`手元の点を置いて、在る印を付ける`
+inlaid : b o ? (loaded `x16` [0 b]) tab `mov x17, #1` lf tab `str x0, ` (wordAt (place `x16` [0 b]) o)~ lf tab `str x17, ` (wordAt (place `x16` [0 b]) (o + 1))~ lf
+
+`無い点。値も 0 にして、比べる時に、見分けなくてよくする`
+blanked : b o ? (loaded `x16` [0 b]) tab `str xzr, ` (wordAt (place `x16` [0 b]) o)~ lf tab `str xzr, ` (wordAt (place `x16` [0 b]) (o + 1))~ lf
+
+`書き足す側の、今の端を、頭からのバイト数で`
+rimmed : b o ? (loaded `x16` [0 b]) tab `sub x17, x28, ` (place `x16` [0 b]) lf tab `str x17, ` (wordAt (place `x16` [0 b]) o)~ lf
+
+`構造体 v の、型 t の欄を手元へ。無ければ z へ。m が 1 なら、在るかだけ`
+fieldOf : m v o t z ?
+	t <= 2 : (loaded `x16` v) tab `ldr x17, ` (wordAt (place `x16` v) (o + 1))~ lf tab `cbz x17, .L` (figures z) lf (m != 1 & fieldPoint (place `x16` v) o)~
+	(loaded `x16` v) tab `ldr x15, ` (wordAt (place `x16` v) o)~ lf tab `ldr x17, ` (wordAt (place `x16` v) (o + 1))~ lf tab `cmp x15, x17` lf (wrong `eq` z 0) (m != 1 & fieldHerd (place `x16` v))~
+
+fieldPoint : x o ? tab `ldr x0, ` (wordAt x o)~ lf
+
+fieldHerd : x ? (threes `add` `x27` x `x17`) (threes `add` `x0` x `x15`)
+
+`x の構造体から、道 p（始めの1つは読まない）の先の構造体へ。x17 を潰す`
+strode : x p j ?
+	j < ||p|| : tab `ldr x17, ` (wordAt x (p ' (j)))~ lf (threes `add` x x `x17`) (strode x p (j + 1))
+
+`無い構造体の代わりの番地を、手元へ`
+blanket : address `x0` `sign_blank`
+
+`行の答えの構造体を、枠の始めに置いて書く`
+tellBegin : tab `str x0, ` (slot 0) lf
+
+tellField : m p o t z ? tab `ldr x16, ` (slot 0) lf (strode `x16` p 1) (fieldOf m [3 0] o t z)
+
+tellHand : t ?
+	t = 1 : putting 0
+	t = 2 : tab `bl sign_put_char` lf
+	t = 3 : tab `bl sign_tell_ints` lf
+	tab `bl sign_tell_text` lf
+
+tellMark : c ? tab `mov x0, #` (figures (c - \0 + 48))~ lf tab `bl sign_put_char` lf
+
+tellName : i ? (address `x0` [`lit` (figures i)]) (address `x1` [`end` (figures i)]) tab `bl sign_put_wide` lf
+
+tellVoid : (address `x0` `sign_say_void`) (address `x1` `sign_say_void+2`) tab `bl sign_put_text` lf
+
+leapLine : tab `str x30, [x29, #-8]!` lf tab `b .Lsay_lf` lf
+
+`中の並びは、2つ以上なら [ ] で、文字列は、バッククォートで囲む`
+telling : `sign_tell_ints:` lf tab `add x16, x0, #8` lf tab `cmp x16, x27` lf tab `b.eq .Ltell_run` lf tab `str x30, [x29, #-8]!` lf tab `stp x0, x27, [x29, #-16]!` lf (tellMark \[) tab `ldp x0, x27, [x29], #16` lf tab `bl .Ltell_run` lf (tellMark \]) tab `ldr x30, [x29], #8` lf tab `ret` lf `sign_tell_text:` lf tab `str x30, [x29, #-8]!` lf tab `stp x0, x27, [x29, #-16]!` lf (tellMark quote) tab `ldp x0, x1, [x29], #16` lf tab `bl sign_put_wide` lf (tellMark quote) tab `ldr x30, [x29], #8` lf tab `ret` lf
+
+`2つの構造体の、点の欄。無い点は、値も 0`
+twinPoint : t v w p q a b z ? (into `x15` v) (strode `x15` p 1)~ (into `x16` w) (strode `x16` q 1)~ tab `ldr d0, ` (wordAt `x15` a)~ lf tab `ldr d1, ` (wordAt `x16` b)~ lf (twinWord t z) tab `ldr x15, ` (wordAt `x15` (a + 1))~ lf tab `ldr x16, ` (wordAt `x16` (b + 1))~ lf tab `cmp x15, x16` lf (wrong `ne` z 0)
+
+twinWord : t z ?
+	t = 1 & layer >= 2 : tab `fcmp d0, d1` lf (wrong `ne` z 0)
+	tab `cmeq d0, d0, d1` lf tab `fmov x17, d0` lf tab `cbz x17, .L` (figures z) lf
+
+`器の欄の、頭と尻の番地を、sign_pair の n バイト先へ`
+twinHerd : v p o n ? (into `x15` v) (strode `x15` p 1)~ (twinEdge o n) (twinEdge (o + 1) (n + 8))
+
+twinEdge : o n ? tab `ldr x17, ` (wordAt `x15` o)~ lf tab `add x17, x17, x15` lf (reach `str` `x17` `x16` [`sign_pair+` (figures n)])
+
+twinSame : k z ? tab `bl ` (unlikeBy k) lf (wrong `ne` z 0)
+
+`中の構造体の、在る無しがそろわなければ z へ、どちらも無ければ e へ`
+twinBoth : v w p q a b e z ? (into `x15` v) (strode `x15` p 1)~ tab `ldr x16, ` (wordAt `x15` a)~ lf tab `ldr x17, ` (wordAt `x15` (a + 1))~ lf tab `cmp x16, x17` lf tab `cset x16, ne` lf (into `x15` w) (strode `x15` q 1)~ tab `ldr x17, ` (wordAt `x15` b)~ lf tab `ldr x15, ` (wordAt `x15` (b + 1))~ lf tab `cmp x17, x15` lf tab `cset x17, ne` lf tab `cmp x16, x17` lf (wrong `ne` z 0) tab `cbz x16, .L` (figures e) lf
+
 `---- 計算。演算の番号は value.sn の calculus。q は名札 3（溢れ）・4（0 除算、桁の外）・5・6 の元 ----`
 
 wrong : c q n ? tab `b.` c~ ` .L` (figures (q + n))~ lf
@@ -481,7 +549,8 @@ sayInt : `sign_say_int:` lf tab `str x30, [x29, #-8]!` lf (putting 0) `.Lsay_lf:
 
 sayText : `sign_say_char:` lf tab `str x30, [x29, #-8]!` lf tab `bl sign_put_char` lf tab `b .Lsay_lf` lf `sign_say_text:` lf tab `str x30, [x29, #-8]!` lf tab `mov x1, x27` lf tab `bl sign_put_wide` lf tab `b .Lsay_lf` lf
 
-sayInts : `sign_say_ints:` lf tab `str x30, [x29, #-8]!` lf tab `stp x0, x27, [x29, #-16]!` lf `.Lsay_next:` lf tab `ldr x16, [x29]` lf tab `ldr x0, [x16]` lf (putting 0) tab `ldp x16, x17, [x29]` lf tab `add x16, x16, #8` lf tab `str x16, [x29]` lf tab `cmp x16, x17` lf tab `b.eq .Lsay_done` lf (address `x0` `sign_say_gap`) (address `x1` `sign_say_gap+1`) tab `bl sign_put_text` lf tab `b .Lsay_next` lf `.Lsay_done:` lf tab `add x29, x29, #16` lf tab `b .Lsay_lf` lf
+`.Ltell_run は、間を空けて並べるだけ`
+sayInts : `sign_say_ints:` lf tab `str x30, [x29, #-8]!` lf tab `bl .Ltell_run` lf tab `b .Lsay_lf` lf `.Ltell_run:` lf tab `str x30, [x29, #-8]!` lf tab `stp x0, x27, [x29, #-16]!` lf `.Lsay_next:` lf tab `ldr x16, [x29]` lf tab `ldr x0, [x16]` lf (putting 0) tab `ldp x16, x17, [x29]` lf tab `add x16, x16, #8` lf tab `str x16, [x29]` lf tab `cmp x16, x17` lf tab `b.eq .Lsay_done` lf (address `x0` `sign_say_gap`) (address `x1` `sign_say_gap+1`) tab `bl sign_put_text` lf tab `b .Lsay_next` lf `.Lsay_done:` lf tab `add x29, x29, #16` lf tab `ldr x30, [x29], #8` lf tab `ret` lf
 
 `足場の余りは、口のレジスタも使う。まだ読むかもしれないので、ここで残す`
 resting : n ?

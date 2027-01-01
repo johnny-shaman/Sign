@@ -585,6 +585,7 @@ sign_unlike:
 	sub x17, x4, x3
 	cmp x16, x17
 	b.ne .Lunlike_end
+	cbz x16, .Lunlike_end             // どちらも空（構造体の、無い欄）なら、同じ
 .Lunlike_words:
 	ldr w16, [x1], #4
 	ldr w17, [x3], #4
@@ -646,6 +647,7 @@ sign_unlike_real:
 	sub x17, x4, x3
 	cmp x16, x17
 	b.ne .Lunlike_end
+	cbz x16, .Lunlike_end
 .Lunlike_reals:
 	ldr d0, [x1], #8
 	ldr d1, [x3], #8

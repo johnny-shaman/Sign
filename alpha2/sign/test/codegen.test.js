@@ -4,21 +4,22 @@
  *   答え：行の答えの字面と、終わり方。
  *   information：compiler の出した文だけが出ているか（Sign の側は、実引数が1つ無いと分かった所で残りを計算しないので、少ない事はある）。
  *   断り：まだ持っていない形は、行と理由を答えて、ASM を出さない。
- * 1〜7 は整数だけの層（layer0.sn）、8 からは、プレフィックスの無い数が浮動小数点の層（layer4.sn）。
- *   node test/codegen.test.js [--target x64|aarch64] [--seed N] [--random N] [--only 1〜11]
+ * 1〜7 と 12 は整数だけの層（layer0.sn）、8〜11 と 13 は、プレフィックスの無い数が浮動小数点の層（layer4.sn）。12 と 13 は構造体（structs.js）。
+ *   node test/codegen.test.js [--target x64|aarch64] [--seed N] [--random N] [--only 1〜13]
  */
 import { compile } from "../../compiler/compile.js";
 import { runAll } from "../../compiler/test/machine.js";
 import { oracle } from "../../compiler/test/oracle.js";
 import { programs } from "../../compiler/test/programs.js";
 import { COMPILER, option, read, report, runSources } from "./common.js";
+import { HAND as SHAPES, REFUSED as UNSHAPED, structs } from "./structs.js";
 
 const target = option("--target", "x64");
 const seed = Number(option("--seed", 1));
 const count = Number(option("--random", 300));
 const only = option("--only", null);
 
-const before = (layer) => ["lexer", "parser", "tree", "tables", "coproduct", "real", `layer${layer}`, "value", "kind", "codegen", target].map((f) => read(`alpha2/sign/${f}.sn`)).join("\n");
+const before = (layer) => ["lexer", "parser", "tree", "tables", "coproduct", "real", `layer${layer}`, "value", "kind", "struct", "codegen", target].map((f) => read(`alpha2/sign/${f}.sn`)).join("\n");
 
 // ---------------------------------------------------------------- 手で選んだソース
 const T = (s) => s.split("⏎").join("\n").split("⇥").join("\t") + "\n";
@@ -139,6 +140,7 @@ const HAND = [
   "`注釈だけ",
   "`一つ⏎⏎a : 1⏎`二つ⏎f : x ?⏎⇥x / 0⏎⏎f⏎ 3⏎⏎(1 / 0)⏎a / 0",
   // いつも両方在る `;` は、いつも無い。型にも残らない
+  ...SHAPES,
   "g : a ? \\d - (a ; a)⏎⏎h : a ? 1 + (\\b ; a)⏎⏎k : a ? (\\b ; \\c)⏎⏎p : a ? (a ; 3)⏎⏎g \\b⏎h \\b⏎\\d - (k 1)⏎(k 1) + 1⏎(k 1) == \\b⏎p 1⏎(p 2) | 9⏎\\d - (`ab` ; `c`)⏎\\d - (\\b ; 1)⏎[(1 2 ; 3 4)~ 5]⏎(1 2 ; 3 4)⏎((\\b ; \\c) | \\a) - 1",
 ].map(T);
 
@@ -214,7 +216,7 @@ const REFUSED = [
   ["3 value-function", "inc : x ? x + 1⏎p : (1 / 0) | inc⏎p 3"],
   ["2 value-function", "inc : x ? x + 1⏎h : n ? [((n > 3) | inc) 3]⏎h 1"],
   ["3 value-function", "inc : x ? x + 1⏎f : x ? x⏎(f ((1 / 0) | inc)) 5"],
-  ["3 value-fields", "a : 1⏎⏎p :⏎⇥x : 1⏎⇥y : 2⏎p ' x"],
+  ...UNSHAPED,
   ["1 value-operator", "2 ^ 3"],
   ["1 value-mark", "3!"],
   ["4 value-function", "k : a b ? b⏎⏎1⏎(k _ 2) 1"],
@@ -326,7 +328,9 @@ if (!only || only === "7") failed += check(`7. 途中の物の片付け（${targ
   ["9. 浮動小数点：1 と 2 と 7 のソース", () => [...HAND, ...COMPILER, ...TIDY], true],
   ["10. 浮動小数点：乱数のプログラム", () => [...many("all", count, true), ...many("wide", Math.ceil(count / 3), true), ...many("sums", Math.ceil(count / 3), true)], false],
   ["11. 浮動小数点：文字と並びの、乱数のプログラム", () => many("lists", count, true), false, true],
-].forEach(([name, make, strict, loose], i) => {
-  if (!only || only === String(i + 8)) failed += check(`${name}（${target}）`, make(), strict, loose, {}, 4);
+  ["12. 乱数の構造体", () => structs(seed, Math.ceil(count / 2), false), false, true, {}, 0],
+  ["13. 浮動小数点：乱数の構造体（置き場を小さくして）", () => structs(seed + 100, Math.ceil(count / 2), true), false, true, SMALL],
+].forEach(([name, make, strict, loose, sizes = {}, layer = 4], i) => {
+  if (!only || only === String(i + 8)) failed += check(`${name}（${target}）`, make(), strict, loose, sizes, layer);
 });
 process.exitCode = failed ? 1 : 0;

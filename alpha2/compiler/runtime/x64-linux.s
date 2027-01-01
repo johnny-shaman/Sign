@@ -605,6 +605,8 @@ sign_unlike:
 	sub rdx, rdi
 	cmp rcx, rdx
 	jne .Lunlike_end
+	test rcx, rcx                     # どちらも空（構造体の、無い欄）なら、同じ
+	je .Lunlike_end
 .Lunlike_words:
 	mov edx, dword ptr [rsi+rcx-4]
 	cmp edx, dword ptr [rdi+rcx-4]
@@ -668,6 +670,8 @@ sign_unlike_real:
 	sub rdx, rdi
 	cmp rcx, rdx
 	jne .Lunlike_end
+	test rcx, rcx
+	je .Lunlike_end
 .Lunlike_reals:
 	movsd xmm0, qword ptr [rsi+rcx-8]
 	ucomisd xmm0, qword ptr [rdi+rcx-8]

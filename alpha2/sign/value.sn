@@ -100,13 +100,21 @@ numbered : i j ls ts ?
 
 `---- 行の名札。行ごとに、数4つ [名前の頭 名前の尻 番号 種類] ----`
 ``
-`番号は、木の中の行の番号。種類は、0 値の定義、1 名前だけを受ける関数、2 まだ持っていない関数、3 走らせる行`
+`番号は、木の中の行の番号。種類は、0 値の定義、1 名前だけを受ける関数、2 まだ持っていない関数、3 走らせる行。後ろに、構造体の欄の名前（struct.sn の faces）が続く`
 
 census : i e ts ?
 	i < e : (enrol i (i + 4) ts | 0 0 i 3)~ (census (sibling i ts) e ts)
 
+`定義の右辺が構造体なら、その欄も、1つずつが定義`
 enrol : i j ts ?
-	ts ' (j) = aDefine : enrolAs i (nameOf (j + 4) ts) (skin (right j ts) ts) ts
+	ts ' (j) = aDefine : (enrolAs i (nameOf (j + 4) ts) (skin (right j ts) ts) ts)~ (enrolFields (skin (right j ts) ts) ts)
+
+enrolFields : r ts ?
+	roomful r ts : enrolIn (r + 4) (sibling r ts) ts
+
+enrolIn : i e ts ?
+	i < e & ts ' (i + 4) = aDefine & titleAt1 (i + 8) ts : (enrol i (i + 4) ts)~ (enrolIn (sibling i ts) e ts)
+	i < e : enrolIn (sibling i ts) e ts
 
 enrolAs : i n r ts ? (ts ' [(n + 1) ~ (n + 2)]) i (sortOf r ts)
 
@@ -177,23 +185,27 @@ named1 : p i e ts ?
 
 same1 : p i ts ? ts ' (i) = aName & ts ' (i + 1) = p
 
-`頭が p の名前の口を読む節。括りの中の名前は、渡した器からの道（番号と、その残り）になる`
-mouthed : p l ts ?
-	l >= 0 & ts ' (l) = aProduct : mouthedIn p (l + 4) (sibling l ts) 0 ts
-	l >= 0 : mouthedAs p l (leaf cSeat 0 0) ts
+`頭が p の名前の口を読む節。括りの中の名前は、渡した器からの道（番号と、その残り）になる。渡した器が構造体なら、名前で引くので、欄の名前も覚える（struct.sn の cTake）`
+mouthed : p l fs s ts ?
+	l >= 0 & ts ' (l) = aProduct : mouthedIn p (l + 4) (sibling l ts) 0 fs s ts
+	l >= 0 : mouthedAs p l (leaf cSeat 0 0) fs s ts
 
-mouthedIn : p i e k ts ?
-	i < e : mouthedAs p i (leaf cSeat k 0) ts | mouthedIn p (sibling i ts) e (k + 1) ts
+mouthedIn : p i e k fs s ts ?
+	i < e : mouthedAs p i (leaf cSeat k 0) fs s ts | mouthedIn p (sibling i ts) e (k + 1) fs s ts
 
 `b は、口 i に来た物を読む節`
-mouthedAs : p i b ts ?
+mouthedAs : p i b fs s ts ?
 	same1 p i ts : b
-	ts ' (i) = aBracket : roomed p (inmost i ts) (sibling i ts) 0 b ts
+	ts ' (i) = aBracket : roomed p (inmost i ts) (sibling i ts) 0 b fs s ts
 
-roomed : p j e n b ts ?
+`cPart の甲は、括りの口の中の括りなら 1、どの構造体の欄の名前でもない名前なら 2。cRest の甲は、~残り なら 1`
+roomed : p j e n b fs s ts ?
 	j < e & ts ' (j) = aTerm & same1 p (j + 8) ts & n = 0 : b
-	j < e & ts ' (j) = aTerm & same1 p (j + 8) ts : node cRest 0 0 [b~ (leaf cInt n 0)]
-	j < e & ts ' (j) != aTerm : mouthedAs p j (node cPart 0 0 [b~ (leaf cInt n 0)]) ts | roomed p (sibling j ts) e (n + 1) b ts
+	j < e & ts ' (j) = aTerm & same1 p (j + 8) ts : node cRest 1 0 [b~ (leaf cInt n 0)]
+	j < e & same1 p j ts : roomedAs (spelling p (ts ' (j + 2)) 0 s fs) n b | node cPart 2 0 [b~ (leaf cInt n 0)]
+	j < e & ts ' (j) != aTerm : mouthedAs p j (node cPart 1 0 [b~ (leaf cInt n 0)]) fs s ts | roomed p (sibling j ts) e (n + 1) b fs s ts
+
+roomedAs : x n b ? node cTake n 0 [x~ b~]
 
 `---- 値。r は行番号 ----`
 
@@ -205,9 +217,9 @@ madeBy : k i l r fs s ts ?
 	k = aChar : leaf cChar (s ' (ts ' (i + 1) + 1) - \0 + 48) 0
 	k = aUnicode : unicode (ts ' (i + 1)) (ts ' (i + 2)) r s
 	k = aString : leaf cText (ts ' (i + 1) + 1) (ts ' (i + 2) - 1)
-	k = aName : pointed (ts ' (i + 1)) l fs ts
+	k = aName : pointed (ts ' (i + 1)) l fs s ts
 	(k = aBracket | k = aIndent) & ts ' (i + 3) = 4 : leaf cNone 0 0
-	(k = aBracket | k = aIndent) & vessel i ts : leaf cRefuse 2 r
+	(k = aBracket | k = aIndent) & vessel i ts : formed i l r fs s ts
 	k = aBracket | k = aIndent : made (i + 4) l r fs s ts
 	(k = aAbs | k = aNorm) & (ts ' (i + 3) = 4 | ts ' (i + 8) = aUnit | vessel i ts) : leaf cRefuse 4 r
 	k = aAbs : node cAbs 0 r (made (i + 4) l r fs s ts)
@@ -218,16 +230,21 @@ madeBy : k i l r fs s ts ?
 	k = aUnit | k = aVoid : leaf cNone 0 0
 	k = aShort | k = aCompose : leaf cNone 1 0
 	k = aAny & active (i + 4) l fs s ts : ran (i + 4) (sibling i ts) l r fs s ts
-	k = aAny : node cBuild 0 r (strand (i + 4) (sibling i ts) l r fs s ts)
+	k = aAny : stranded r (strand (i + 4) (sibling i ts) l r fs s ts)
 	k = aProduct : node cBuild 0 r (elements (i + 4) (sibling i ts) l r fs s ts)
 	k = aGet : got (s ' (ts ' (i + 1))) (i + 4) (right i ts) l r fs s ts
 	joint k : paired k (i + 4) (right i ts) i l r fs s ts
 	k <= aUnit : leaf cRefuse 1 r
 	leaf cRefuse 4 r
 
-`撒いた物 xs を、要素1つの並びにして、撒いた印に 1 を残す。撒いた物に残った関数は、並びに何も足さない（(rev xs)~ x は、xs が無ければ x）`
+`呼ぶ時に決まる並び。始めの項が、欄の関数かもしれなければ、印に 2 を残す`
+stranded : r xs ?
+	xs ' 0 = cTake | xs ' 0 = cPeek : node cBuild 2 r xs
+	node cBuild 0 r xs
+
+`撒いた物 xs を、要素1つの並びにして、撒いた印に 1 を残す（口なら、口の乙に）。撒いた物に残った関数は、並びに何も足さない（(rev xs)~ x は、xs が無ければ x）`
 scattered : xs r ?
-	xs ' 0 = cSeat : xs
+	xs ' 0 = cSeat : leaf cSeat (xs ' 1) 1
 	node cBuild 1 r xs
 
 `後置 ~ の付いた項（x~・~x~）なら、その中身。並びは1段までなので、1段下ろしても同じ物`
@@ -258,7 +275,7 @@ ran : j e l r fs s ts ?
 	sibling j ts >= e | busy (sibling j ts) e l fs s ts : leaf cRefuse 3 r
 	reached1 j s ts : through (j + 8) (sibling j ts) e l r fs s ts
 	ts ' (j) = aShort & ts ' (j + 4) = aName : applied (j + 4) (sibling (j + 4) ts) e l r fs s ts
-	ts ' (j) = aName : applied j (sibling j ts) e l r fs s ts
+	ts ' (j) = aName | ts ' (j) = aBracket | ts ' (j) = aGet : applied (skin j ts) (sibling j ts) e l r fs s ts
 	leaf cRefuse 3 r
 
 `@x か（印は @ 1つだけ）`
@@ -284,14 +301,16 @@ active : j l fs s ts ?
 	ts ' (j) = aShort | ts ' (j) = aCompose | ts ' (j) = aLambda | reached1 j s ts : 1
 	ts ' (j) = aName & 0 <= mouthOf (ts ' (j + 1)) l ts : 0 > 1
 	ts ' (j) = aName : activeBy (tagOf (ts ' (j + 1)) 0 fs) fs
+	ts ' (j) = aGet | ts ' (j) = aBracket : method (skin j ts) l fs s ts & 1
 
 activeBy : t fs ? 1 <= fs ' (t + 3) <= 2
 
-`xs ' k 。k は、番号・番号から後ろ・両端。名前の鍵は、まだ無い`
+`xs ' k 。k は、番号・番号から後ろ・両端・欄の名前。k @ xs は、名前の鍵だけ`
 got : c a b l r fs s ts ?
-	c != \' : leaf cRefuse 6 r
 	ts ' (a) = aHole | ts ' (b) = aHole : leaf cRefuse 4 r
-	ts ' (b) = aName : leaf cRefuse 2 r
+	c = \@ & keyed a l fs ts : keyTaken b (keyed a l fs ts) l r fs s ts
+	c != \' : leaf cRefuse 6 r
+	keyed b l fs ts : keyTaken a (keyed b l fs ts) l r fs s ts
 	spilt b s ts & ts ' (b + 4) != aPre : node cRest 0 r (sides a (spilt b s ts) l r fs s ts)
 	(ts ' (b) = aBracket | ts ' (b) = aIndent) & ts ' (b + 3) > 8 & ts ' (b + 8) = 29 : cutOut a (b + 8) l r fs s ts
 	node cPart 0 r (sides a b l r fs s ts)
@@ -349,10 +368,11 @@ tally : a p q s ?
 	a
 
 `名前。関数の名前は、値の所に置けば、口が残るので無い。関数だった印に 1 を残す`
-pointed : p l fs ts ? mouthed p l ts | homed (tagOf p 0 fs) fs | leaf cNone 0 0
+pointed : p l fs s ts ? mouthed p l fs s ts | homed (tagOf p 0 fs) p fs | leaf cNone 0 0
 
-homed : t fs ?
+homed : t p fs ?
 	fs ' (t + 3) = 0 : leaf cHome (fs ' (t + 2)) 0
+	fs ' (t + 3) = 6 : leaf cPeek p 0
 	leaf cNone 1 0
 
 `---- 印の付いた項。j は、まだ当てていない最初の印 ----`
@@ -441,17 +461,30 @@ later2 : a b l fs s ts ?
 	birth b (sibling b ts) 0 l fs s ts > birth a (sibling a ts) 0 l fs s ts : 1
 	0
 
-`番号 i から e までの中の名前の、具体化の順。字面は 0、定義の名前は 1、口は前から 2・3・…`
+`番号 i から e までの中の名前の、具体化の順。字面は 0、定義の名前は 1、トップレベルの構造体の欄、口は前から順に、その場で作る構造体の欄（README の「構造体の欄は、置いた所で値になる名前」）`
 birth : i e m l fs s ts ?
 	i >= e : m
-	ts ' (i) = aName : birth (i + 4) e (most m (birthOf (ts ' (i + 1)) l fs ts)) l fs s ts
+	ts ' (i) = aName : birth (i + 4) e (most m (birthOf (ts ' (i + 1)) i l fs ts)) l fs s ts
 	birth (i + 4) e m l fs s ts
 
-birthOf : p l fs ts ? bornAt (mouthOf p l ts) | bornHome (tagOf p 0 fs) | 0
+birthOf : p i l fs ts ? bornAt (mouthOf p l ts) ts | bornHome (tagOf p 0 fs) i l fs ts | 0
 
-bornAt : k ? k + 2
+bornAt : k ts ? k + 2 + ||ts||
 
-bornHome : t ? 1 | t
+bornHome : t i l fs ts ? bornIn (vesselOf (fs ' (t + 2)) 0 -1 ts) (fs ' (t + 3)) (fs ' (t + 2)) i l ts
+
+`行 j の欄の、具体化の順。v は、その構造体の節（-1 なら、ただの定義）、k は名札の種類、i は読む所。値の欄からは、まだ置いていない後ろの行の欄は、定義の名前と並ぶ`
+bornIn : v k j i l ts ?
+	v < 0 | j > i & (l < 0 | k = 6) : 1
+	k = 6 : 2 * ||ts|| + v
+	v + 2
+
+`行 j を囲む、いちばん内の括り`
+vesselOf : j t m ts ?
+	t >= j : m
+	sibling t ts <= j : vesselOf j (sibling t ts) m ts
+	ts ' (t) = aBracket | ts ' (t) = aIndent : vesselOf j (t + 4) t ts
+	vesselOf j (t + 4) m ts
 
 most : a b ?
 	a > b : a
@@ -459,7 +492,10 @@ most : a b ?
 
 `---- 適用。f は関数の節、j〜e は実引数 ----`
 
+`欄を引く所なら、その欄の関数。トップレベルの構造体でなければ、どの関数かは、型の段が決める`
 applied : f j e l r fs s ts ?
+	ts ' (f) = aGet & strewn j e s ts : leaf cRefuse 4 r
+	ts ' (f) = aGet : appliedTo (method f l fs s ts) f j e l r fs s ts | node cVia 0 r [(made f l r fs s ts) (arguments j e l r fs s ts)]
 	ts ' (f) = aName : appliedTo (tagOf (ts ' (f + 1)) 0 fs) f j e l r fs s ts | leaf cRefuse 4 r
 	leaf cRefuse 4 r
 
@@ -545,11 +581,11 @@ denied : i s ts ?
 
 `---- 全体 ----`
 
-elaborate : s ts ? ordered1 (worked 0 (census 0 (||ts||) ts) s ts)
+elaborate : s ts ? ordered1 (worked 0 [(census 0 (||ts||) ts)~ (faces 0 (||ts||) ts)~] s ts)
 
 `名札の番号 i から後ろの行`
 worked : i fs s ts ?
-	i < ||fs|| : (workedAs (fs ' (i + 3)) (fs ' (i + 2)) (ts ' (fs ' (i + 2) + 1)) fs s ts)~ (worked (i + 4) fs s ts)
+	i < ||fs|| & fs ' (i + 3) < 4 : (workedAs (fs ' (i + 3)) (fs ' (i + 2)) (ts ' (fs ' (i + 2) + 1)) fs s ts)~ (worked (i + 4) fs s ts)
 
 `---- 走らせる順。定義は、それを引く行の前に置く（輪になる定義は断る） ----`
 
