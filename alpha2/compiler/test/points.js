@@ -2,8 +2,8 @@
  * 点（Int・UInt・Float・Char）の計算の試験。同じ意味の JS を横に置いて、乱数で組んだ式の答えを当てる。口は 13 まで（レジスタに入り切らない）。
  *   node test/points.js [種] [本数] [的]
  *
- * JS の側の決まり：Int は BigInt、UInt は { u }、Float は Number、Char は { c }。無いことは null で、算術とビットは残った方を返す（Float か UInt の演算なら、
- * その型にそろえて）。比べは、立てば後の口の名前を含む辺の値（並べば左）。
+ * JS の側の決まり：Int は BigInt、UInt は { u }、Float は Number、Char は { c }。無いことは null で、算術とビットは残った方を返す（Float の演算なら、その型にそろえて）。
+ * UInt の居る演算は、片方が無ければ答えも無い（プレフィックスの付いた数では、`!_` は吸収元）。比べは、立てば後の口の名前を含む辺の値（並べば左）。
  */
 import { compile } from "../compile.js";
 import { runAll } from "./machine.js";
@@ -57,6 +57,7 @@ const same = (x) => {
 };
 /** 両側の単位律。to は、残った方をそろえる型。 */
 const unit = (f, to = same) => (a, b) => (a === null ? (b === null ? null : to(b)) : b === null ? to(a) : to === same ? f(same(a), same(b)) : f(a, b));
+const sink = (f) => (a, b) => (a === null || b === null ? null : f(a, b));
 const wrap = (v) => (v === null ? null : U(v));
 
 const INTS = ["0", "1", "2", "3", "7", "10", "63", "64", "100", "255", "65537", "4294967296", "9223372036854775807", "4611686018427387904"];
@@ -98,9 +99,11 @@ function expr(k, d, vars) {
   }
   if (k === "F") {
     const op = pick(["+", "-", "*", "/", "%"]);
-    const [l, r] = rnd(3) ? [e(), e()] : rnd(2) ? [e(), expr(pick(["I", "U"]), d - 1, vars)] : [expr(pick(["I", "U"]), d - 1, vars), e()];
+    const t = pick(["I", "U"]);
+    const mix = rnd(3) === 0;
+    const [l, r] = !mix ? [e(), e()] : rnd(2) ? [e(), e(t)] : [e(t), e()];
     if (m === 3) return ((x) => [`(0 - ${x[0]})`, (env) => ((v) => (v === null ? 0 : 0 - v))(x[1](env))])(e());
-    return bin(op, l, r, (a, b) => unit(floats[op], F)(a === null ? null : F(a), b === null ? null : F(b)));
+    return bin(op, l, r, (a, b) => (mix && t === "U" ? sink : (f) => unit(f, F))(floats[op])(a === null ? null : F(a), b === null ? null : F(b)));
   }
   if (k === "U") {
     if (m === 3) return ((x) => [`(!!${x[0]})`, (env) => ((v) => (v === null ? null : U(~v.u)))(x[1](env))])(name("U", vars));
@@ -110,7 +113,7 @@ function expr(k, d, vars) {
     }
     const op = pick(Object.keys(uints));
     const [l, r] = rnd(3) ? [e(), e()] : rnd(2) ? [e(), expr("I", d - 1, vars)] : [expr("I", d - 1, vars), e()];
-    return bin(op, l, r, (a, b) => unit((x, y) => wrap(uints[op](U(num(x)).u, U(num(y)).u)), (x) => U(num(x)))(a, b));
+    return bin(op, l, r, sink((x, y) => wrap(uints[op](U(num(x)).u, U(num(y)).u))));
   }
   if (m === 3) return ((x) => [`(!!${x[0]})`, (env) => ((v) => (v === null ? null : ~v))(x[1](env))])(name("I", vars));
   if (m === 4) return bin("-", name("C", vars), name("C", vars), (a, b) => a.c - b.c);

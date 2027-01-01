@@ -23,7 +23,7 @@ const u64 = (v) => BigInt.asUintN(64, v);
 const s64 = (v) => BigInt.asIntN(64, v);
 const lit = (d) => (d.p[0].a === "i" ? d.p[0].v : null);
 /** 番地の演算が無くした `!_`。ふつうの `!_` と違って、どの演算でも単位にならない（R62）。 */
-const gone = (facts) => ({ ...nothing(facts), addr: true });
+const gone = (facts) => ({ ...nothing(facts), was: ADDR });
 /**
  * 式の型。いつも無い式でも、在ったならなった型（was）を持つ。書き写して解いても、呼んでも、答えの型が変わらないように。
  * was は、要る時にだけ調べる（関数で持つ）。
@@ -57,7 +57,12 @@ export const fruit = (sym, s, t) => {
   if (k.includes("uint")) return UINT;
   return (sym === "+" || sym === "-") && (a.k === "char") !== (b.k === "char") ? CHAR : INT;
 };
-export const lost = (e) => e.t.k === "addr" || !!e.addr;
+const kinds = (t) => (t.k === "list" || t.k === "range" ? kinds(t.el) : t.k === "tup" ? t.ts.flatMap(kinds) : [t.k]);
+const among = (k, es) => es.some((e) => kinds(birth(e)).includes(k));
+/** 算術とビットの片方が無い時に、残りも消える演算か。プレフィックスの付いた数（`0r`・`0b`・`0x`）では、`!_` は吸収元（ほかの数では単位元）。 */
+export const sinks = (...es) => among("addr", es) || among("uint", es);
+/** その時の、無い答え。なったはずの型を持つので、次の演算も同じ法則を選ぶ。 */
+export const sunk = (sym, l, r, facts) => born(nothing(facts), () => (among("addr", [l, r]) ? ADDR : fruit(sym, birth(l), birth(r)) || VOID));
 
 /** 21! から先は Int に入らない。UInt は回るので、66! から先はずっと 0。 */
 const FACT = Array.from({ length: 67 }, () => 1n);

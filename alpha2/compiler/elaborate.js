@@ -19,7 +19,7 @@ import {
   isText, isPoint, setCharBytes, charTop,
 } from "./types.js";
 import { I, F, V, L, Facts, fv, bind as mkBind, val, nothing, one, stop, cut, ends, leaves, walk, rangeOf, fresh, isNew } from "./core.js";
-import { numbers, ARITH, BITS, ORDER, FLIP, value, lost, birth, born, fruit } from "./numbers.js";
+import { numbers, ARITH, BITS, ORDER, FLIP, value, sinks, sunk, birth, born, fruit } from "./numbers.js";
 import { vessels, row as rowOf } from "./vessels.js";
 
 const INLINE_SIZE = 30;
@@ -1369,22 +1369,22 @@ export class Elaborator {
     if (ARITH.has(sym) || BITS.has(sym)) {
       const op = (a, b, f) => born(ARITH.has(sym) ? this.arith(sym, a, b, f) : this.bits(sym, a, b, f), () => fruit(sym, a.t, b.t) || VOID);
       const e = l(facts);
-      const gone = (f) => ({ ...nothing(f), addr: true });
       const made = (e, b0) => fruit(sym, birth(e), birth(b0));
       const none = (e, b0) => (f) => born(nothing(f), () => made(e, b0) || nothing(f).t);
       // 書き写しが要る時は、小さい方を写す。
       // ただし書き換えのあるプログラムでは、書いた順に計算する。
-      if (!this.rewrites && e.mv && treeSize(t.right) > treeSize(t.left) && !lost(e)) {
+      if (!this.rewrites && e.mv && treeSize(t.right) > treeSize(t.left) && !sinks(e)) {
         const b0 = r(facts);
-        const dead = lost(b0);
-        return this.bind(b0, facts, (b, f) => this.bind(l(f), f, (a, g) => op(a, b, g), (g) => (dead ? gone(g) : this.rest(b, made(e, b0), g))), (f) => (dead ? gone(f) : this.bind(l(f), f, (a, g) => this.rest(a, made(e, b0), g), none(e, b0))));
+        const dead = sinks(b0);
+        return this.bind(b0, facts, (b, f) => this.bind(l(f), f, (a, g) => op(a, b, g), (g) => (dead ? sunk(sym, e, b0, g) : this.rest(b, made(e, b0), g))), (f) => (dead ? this.bind(l(f), f, (_, g) => sunk(sym, e, b0, g), (g) => sunk(sym, e, b0, g)) : this.bind(l(f), f, (a, g) => this.rest(a, made(e, b0), g), none(e, b0))));
       }
       return this.bind(e, facts, (a, f) => {
         const b0 = r(f);
-        return this.bind(b0, f, (b, g) => op(a, b, g), (g) => (lost(e) || lost(b0) ? gone(g) : this.rest(a, made(e, b0), g)));
+        return this.bind(b0, f, (b, g) => op(a, b, g), (g) => (sinks(e, b0) ? sunk(sym, e, b0, g) : this.rest(a, made(e, b0), g)));
       }, (f) => {
         const b0 = r(f);
-        if (lost(e) || lost(b0)) return gone(f);
+        // 残った方も計算はする（中の information は、どの数でも同じに出る）。
+        if (sinks(e, b0)) return this.bind(b0, f, (_, g) => sunk(sym, e, b0, g), (g) => sunk(sym, e, b0, g));
         // 残った方の型が変わらないなら、そのまま返す（末尾の呼び出しのまま）。
         const t = made(e, b0);
         return !t || !isPoint(b0.t) || sameType(t, b0.t) || t.k === "char" ? (b0.t.k === "void" ? { ...b0, was: t || b0.was } : b0) : this.bind(b0, f, (b, g) => this.rest(b, t, g), none(e, b0));
