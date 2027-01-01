@@ -85,7 +85,6 @@ kindBy : k i e us cs ?
 	k = cNorm : kindNorm (kind (i + 4) e us cs)
 	k = cNot : least 0 (kind (i + 4) e us cs)
 	k = cCall : kindCall (cs ' (i + 1)) (kinds (i + 4) (sibling i cs) e us cs) us
-	k = cGuard : kind (right i cs) e us cs
 	k = cCase : kindCase (i + 4) (sibling i cs) e us cs
 	k = cBuild : closed1 (kindBuild (i + 4) (sibling i cs) 0 e us cs)
 	k = cPart : kindPart (kind (i + 4) e us cs) (kind (right i cs) e us cs) (right i cs) cs
@@ -231,7 +230,7 @@ unfinishedBy : k i cs ?
 	k = cHome : unfinished (inwardly (definitionAt (cs ' (i + 1)) 0 cs) cs) cs
 	k = cCall : unsure (i + 4) (sibling i cs) cs
 	k = cOr : (unfinished (i + 4) cs) | (unfinished (right i cs) cs)
-	k = cAnd | k = cGuard | k = cWhen | k = cUnless : unfinished (right i cs) cs
+	k = cAnd | k = cWhen | k = cUnless : unfinished (right i cs) cs
 	k = cCase : unfinishedIn (i + 4) (sibling i cs) cs
 
 unfinishedIn : j e cs ?
@@ -490,7 +489,7 @@ lone : k xs ?
 
 `c は節の種類、k は今の型、w は出す型`
 emit : c k w i r e us cs ?
-	c = cInt | c = cNone | c = cOver | c = cLate | c = cText : whole i cs
+	c = cInt | c = cNone | c = cOver | c = cText : whole i cs
 	c = cChar : leaf cInt (cs ' (i + 1)) 0
 	c = cSeat : leaf cSeat (seatAt (cs ' (i + 1)) e) k
 	c = cHome : settledHome (inwardly (us ' ((unitOf (cs ' (i + 1)) us) + 2)) cs) k i cs
@@ -502,7 +501,6 @@ emit : c k w i r e us cs ?
 	c = cNorm & kind (i + 4) e us cs > 2 : node cSize (grain (kind (i + 4) e us cs)) 0 (cast (i + 4) 0 r e us cs)
 	c = cCall & k = 0 & (settling (kinds (i + 4) (sibling i cs) e us cs) 0) < 1 : spent (i + 4) (sibling i cs) r e us cs
 	c = cCall : node c (unitFor (cs ' (i + 1)) (kinds (i + 4) (sibling i cs) e us cs) us) k (limbs (i + 4) (sibling i cs) r e us cs)
-	c = cGuard : node c (cs ' (i + 1)) 0 [~(whole (i + 4) cs) ~(cast (right i cs) w r e us cs)]
 	c = cCase : node c 0 w (rowsAs (i + 4) (sibling i cs) w r e us cs)
 	c = cBuild : builtAs k w i r e us cs
 	c = cPart | c = cRest | c = cSlice : pickedAs c k (kind (i + 4) e us cs) i r e us cs
@@ -560,7 +558,7 @@ forewarned : j f w xs r e us cs ?
 	forewarned (sibling j cs) f w xs r e us cs
 
 noisy : i e cs ?
-	i < e & (cs ' (i) = cArith | cs ' (i) = cMinus | cs ' (i) = cAbs | cs ' (i) = cOver | cs ' (i) = cLate | cs ' (i) = cCall) : 1
+	i < e & (cs ' (i) = cArith | cs ' (i) = cMinus | cs ' (i) = cAbs | cs ' (i) = cOver | cs ' (i) = cCall) : 1
 	i < e : noisy (i + 4) e cs
 
 builtRest : k w i r e us cs ?
@@ -654,7 +652,7 @@ leafy : i ms ts ? leafyBy (ts ' (i)) i ms ts
 leafyBy : k i ms ts ?
 	k = cBuild : 1
 	k = cCall : flagOf (ts ' (i + 1)) ms >= 2
-	k = cAnd | k = cGuard | k = cWhen | k = cUnless : leafy (right i ts) ms ts
+	k = cAnd | k = cWhen | k = cUnless : leafy (right i ts) ms ts
 	k = cOr : (leafy (i + 4) ms ts) | (leafy (right i ts) ms ts)
 	k = cCase : leafyIn (i + 4) (sibling i ts) ms ts
 
@@ -669,7 +667,7 @@ spillBy : k m i ms ts ?
 	k = cBuild & m < 3 : 1
 	k = cSlice : 1
 	k = cCall & (spillCall m (flagOf (ts ' (i + 1)) ms)) : 1
-	k = cAnd | k = cGuard | k = cOr | k = cWhen | k = cUnless : (spill 0 (i + 4) ms ts) | (spill m (right i ts) ms ts)
+	k = cAnd | k = cOr | k = cWhen | k = cUnless : (spill 0 (i + 4) ms ts) | (spill m (right i ts) ms ts)
 	k = cBuild : spillIn 4 (i + 4) (sibling i ts) ms ts
 	k = cCase : spillRows m (i + 4) (sibling i ts) ms ts
 	spillIn 0 (i + 4) (sibling i ts) ms ts

@@ -362,17 +362,11 @@ settleHome : t ? [tab `mov qword ptr [rip+g` ~(figures t) `], rax` lf tab `mov q
 
 note : k r ? [tab `or byte ptr [rip+` ~(noteName k r) `], 1` lf]
 
-`今の行を打ち切る`
-cutting : p ? [tab `lea rdi, [rip+` ~(noteName 4 p) `]` lf tab `lea rax, [rip+sign_notes]` lf tab `sub rdi, rax` lf tab `jmp sign_cut` lf]
-
-`定義 t が、まだ走っていなければ z へ`
-guarding : t z ? [tab `cmp qword ptr [rip+sign_now], ` ~(figures t) lf tab `jbe .L` ~(figures z) lf]
-
 `---- 全体の決まり文句 ----`
 
 routine : t ? [tab `.p2align 4` lf `f` ~(figures t) `:` lf]
 
-running : t ? [`row` ~(figures t) `:` lf tab `mov qword ptr [rip+sign_now], ` ~(figures t) lf]
+running : t ? [`row` ~(figures t) `:` lf]
 
 launch : t x ? [tab `lea rdi, [rip+row` ~(figures t) `]` lf tab `call ` x~ lf]
 

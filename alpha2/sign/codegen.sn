@@ -69,7 +69,7 @@ listyBy : k i cs ?
 	k = cSeat | k = cHome | k = cCall | k = cOr | k = cXor | k = cCase | k = cSame : 3 <= cs ' (i + 2)
 	k = cText | k = cData | k = cBuild | k = cRest | k = cSlice : 1
 	k = cUnlike & cs ' (i + 1) != 6 : 1
-	k = cAnd | k = cGuard : listy (right i cs) cs
+	k = cAnd : listy (right i cs) cs
 
 `節 i の値の使う席の数`
 span : i cs ?
@@ -159,8 +159,6 @@ codeBy : k m i d z h g cs ?
 codeRare : k m i d z h g cs ?
 	k = cNone : leap z
 	k = cOver : [~(note 1 (cs ' (i + 2))) ~(leap z)]
-	k = cLate : cutting (cs ' (i + 1))
-	k = cGuard : [~(guarding (cs ' (i + 1)) (spot i 0)) ~(cold [~(labelled (spot i 0)) ~(code 0 (i + 4) d z h g cs)]) ~(code m (right i cs) d z h g cs)]
 	k = cMinus : [~(code 0 (i + 4) d z h g cs) ~(negate (spot i 0)) ~(blamed1 1 3 i z cs) ~(returned m g)]
 	k = cAbs : [~(code 0 (i + 4) d z h g cs) ~(absolute (spot i 0)) ~(blamed1 1 3 i z cs) ~(returned m g)]
 	k = cFlip : [~(code 0 (i + 4) d z h g cs) ~invert ~(returned m g)]
@@ -188,7 +186,7 @@ poured1 : m g ?
 `書き足す形を持たない節か（番地の組を出してから、写す）`
 viewed : k i cs ?
 	k = cCall : flagged1 (cs ' (i + 1)) cs < 2
-	k = cBuild | k = cAnd | k = cOr | k = cGuard | k = cCase | k = cNone | k = cLate | k = cOver : 0 > 1
+	k = cBuild | k = cAnd | k = cOr | k = cCase | k = cNone | k = cOver : 0 > 1
 	1
 
 `関数の節 t の、器のスタックの使い方の印`
@@ -468,7 +466,7 @@ listIn : j e cs ?
 inward : w i cs ? inwardBy (cs ' (i)) w i cs
 
 inwardBy : k w i cs ?
-	k = cAnd | k = cOr | k = cWhen | k = cUnless | k = cGuard : (calls (i + 4) (right i cs) cs) | (inward w (right i cs) cs)
+	k = cAnd | k = cOr | k = cWhen | k = cUnless : (calls (i + 4) (right i cs) cs) | (inward w (right i cs) cs)
 	k = cCase : inwardIn w (i + 4) (sibling i cs) cs
 	k = cCall & w = 1 & flagged1 (cs ' (i + 1)) cs < 2 : 1
 	k = cCall : calls (i + 4) (sibling i cs) cs
@@ -487,7 +485,7 @@ chased : i cs ? chasedBy (cs ' (i)) i cs
 chasedBy : k i cs ?
 	k = cCall : (flagged1 (cs ' (i + 1)) cs) % 2 = 1
 	k = cBuild : chased (lastIn (i + 4) (sibling i cs) cs) cs
-	k = cAnd | k = cOr | k = cWhen | k = cUnless | k = cGuard : chased (right i cs) cs
+	k = cAnd | k = cOr | k = cWhen | k = cUnless : chased (right i cs) cs
 	k = cCase : chasedIn (i + 4) (sibling i cs) cs
 
 lastIn : j e cs ?
@@ -592,38 +590,36 @@ letters : [c ~xs] ? [tab `.long ` ~(figures (c - \0 + 48)) lf ~(letters xs)]
 `---- 知らせ。印は1バイト、表は文の頭と尻。同じ行の同じ知らせは1つ（.ifndef で、2つ目を捨てる） ----`
 
 `節ごとの知らせの種類。y は、的に依らず表に置く物`
-notes : t i s cs ?
-	i < ||cs|| : [~(noteBy (cs ' (i)) t i s cs) ~(notes t (i + 4) s cs)]
+notes : t i cs ?
+	i < ||cs|| : [~(noteBy (cs ' (i)) t i cs) ~(notes t (i + 4) cs)]
 
-noteBy : k t i s cs ?
-	k = cArith : noteArith (cs ' (i + 1)) t (cs ' (i + 2)) s
-	k = cMinus | k = cAbs | k = cOver : noted1 t 1 (cs ' (i + 2)) 0 s
-	k = cLate : noted1 t 4 (cs ' (i + 1)) (cs ' (i + 2)) s
+noteBy : k t i cs ?
+	k = cArith : noteArith (cs ' (i + 1)) t (cs ' (i + 2))
+	k = cMinus | k = cAbs | k = cOver : noted1 t 1 (cs ' (i + 2))
 
-noteArith : c t r s ?
-	c <= 3 : noted1 t 1 r 0 s
-	c = 4 : [~(noted1 t 1 r 0 s) ~(noted1 t 2 r 0 s)]
-	c = 5 : noted1 t 2 r 0 s
-	c = 9 : [~(noted1 t 1 r 0 s) ~(noted1 t 3 r 0 s)]
-	c = 10 : noted1 t 3 r 0 s
+noteArith : c t r ?
+	c <= 3 : noted1 t 1 r
+	c = 4 : [~(noted1 t 1 r) ~(noted1 t 2 r)]
+	c = 5 : noted1 t 2 r
+	c = 9 : [~(noted1 t 1 r) ~(noted1 t 3 r)]
+	c = 10 : noted1 t 3 r
 
-`種類 k の知らせの名札。r は行（種類 4 だけは、名前の場所）`
+`種類 k の知らせの名札。r は行`
 noteName : k r ? [`n` ~(figures k) `.` ~(figures r)]
 
 `t が 0 なら印、1 なら文`
-noted1 : t k r l s ?
+noted1 : t k r ?
 	t = 0 : [tab `.ifndef ` ~(noteName k r) lf ~(noteName k r) `:` lf tab `.zero 1` lf tab `.endif` lf]
-	[tab `.ifndef t` ~(noteName k r) lf `t` ~(noteName k r) `:` lf tab `.quad u` ~(noteName k r) `, v` ~(noteName k r) lf tab `.subsection 1` lf `u` ~(noteName k r) `:` lf tab `.ascii "information: ` ~(wording k r l s) ` 行目）\n"` lf `v` ~(noteName k r) `:` lf tab `.subsection 0` lf tab `.endif` lf]
+	[tab `.ifndef t` ~(noteName k r) lf `t` ~(noteName k r) `:` lf tab `.quad u` ~(noteName k r) `, v` ~(noteName k r) lf tab `.subsection 1` lf `u` ~(noteName k r) `:` lf tab `.ascii "information: ` ~(wording k r) ` 行目）\n"` lf `v` ~(noteName k r) `:` lf tab `.subsection 0` lf tab `.endif` lf]
 
-wording : k r l s ?
+wording : k r ?
 	k = 1 : [`Int（64 bit）に入らないので ` quote `!_` quote ` です（` ~(figures r)]
 	k = 2 : [`0 で割ったので ` quote `!_` quote ` です（` ~(figures r)]
-	k = 3 : [`当たる演算が無いので ` quote `!_` quote ` です（` ~(figures r)]
-	[`まだ走っていない定義の名前 ` quote ~(s ' [r ~ ((run $word s r) - 1)]) quote ` を引いたので、この行の答えは ` quote `!_` quote ` です（` ~(figures l)]
+	[`当たる演算が無いので ` quote `!_` quote ` です（` ~(figures r)]
 
 generate : s cs ? [~opening1 ~(launches 0 cs) ~closing1 ~(parts 0 cs) ~saying ~(tables s cs)]
 
-tables : s cs ? [tab `.section .rodata` lf `sign_say_lf:` lf tab `.byte 10` lf `sign_say_void:` lf tab `.byte 33, 95, 10` lf `sign_say_gap:` lf tab `.byte 32` lf ~(datas 0 s cs) tab `.p2align 3` lf tab `.globl sign_note_text, sign_notes, sign_notes_end` lf `sign_note_text:` lf ~(notes 1 0 s cs) tab `.bss` lf tab `.p2align 3` lf ~(homes 0 cs) `sign_now:` lf tab `.zero 8` lf `sign_area:` lf tab `.zero ` ~(figures (8 * (widest 0 1 cs))) lf `sign_notes:` lf ~(notes 0 0 s cs) `sign_notes_end:` lf]
+tables : s cs ? [tab `.section .rodata` lf `sign_say_lf:` lf tab `.byte 10` lf `sign_say_void:` lf tab `.byte 33, 95, 10` lf `sign_say_gap:` lf tab `.byte 32` lf ~(datas 0 s cs) tab `.p2align 3` lf tab `.globl sign_note_text, sign_notes, sign_notes_end` lf `sign_note_text:` lf ~(notes 1 0 cs) tab `.bss` lf tab `.p2align 3` lf ~(homes 0 cs) `sign_area:` lf tab `.zero ` ~(figures (8 * (widest 0 1 cs))) lf `sign_notes:` lf ~(notes 0 0 cs) `sign_notes_end:` lf]
 
 `いちばん口の多い関数の、口の席の数（置き場の大きさ）`
 widest : i m cs ?

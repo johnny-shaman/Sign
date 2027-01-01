@@ -390,17 +390,11 @@ settleHome : t ? [~(address `x16` (homeName t)) tab `mov x17, #1` lf tab `stp x0
 
 note : k r ? [~(reach `ldrb` `w17` `x16` (noteName k r)) tab `orr w17, w17, #1` lf tab `strb w17, [x16, :lo12:` ~(noteName k r) `]` lf]
 
-`今の行を打ち切る`
-cutting : p ? [~(address `x0` (noteName 4 p)) ~(address `x1` `sign_notes`) tab `sub x0, x0, x1` lf tab `b sign_cut` lf]
-
-`定義 t が、まだ走っていなければ z へ`
-guarding : t z ? [~(reach `ldr` `x16` `x16` `sign_now`) ~(build `x17` t) tab `cmp x16, x17` lf tab `b.ls .L` ~(figures z) lf]
-
 `---- 全体の決まり文句 ----`
 
 routine : t ? [tab `.p2align 4` lf \f ~(figures t) \: lf]
 
-running : t ? [`row` ~(figures t) \: lf ~(build `x17` t) ~(reach `str` `x17` `x16` `sign_now`)]
+running : t ? [`row` ~(figures t) \: lf]
 
 launch : t x ? [~(address `x0` [`row` ~(figures t)]) tab `bl ` x~ lf]
 

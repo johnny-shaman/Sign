@@ -21,7 +21,8 @@
 `  続き    次の段が、同じ節（合成の名前や括り）の中に在れば 1`
 ``
 `名前の表は、[大きさ 頭 尻 主 形] の並びで、前に置いた物が内側の名前である。主は、0 なら見える名前、-1 なら撒いた欄の名前（見える名前が無い時に見える）、`
-`-2 なら後の行の名前（ほかに何も無い時に見える。関数の中からは、呼ぶ時には在るので、見える名前になる）、ほかは、その番号の括りの欄。`
+`-2 なら、同じ括りの後の行の欄（ほかに何も無い時に見える。関数の中からは、呼ぶ時には在るので、見える名前になる）、ほかは、その番号の括りの欄。`
+`ファイルの行の定義は、どの行からも見える（引く行の前に走るので）。`
 ``
 `使い方は  settle s (arrange s)  である（s は前処理を通した文字列）。断る形には aStream・aWhich の節が残り、snag が行と理由を答える。`
 
@@ -70,12 +71,23 @@ formBy : k s i es ts ?
 	k = aUnit : [1 0 3 0 0 0]
 	k = aProduct : mass s (i + 4) (sibling i ts) es ts
 	k = aBracket | k = aIndent : inside s i es ts
+	k = aLambda & (higher s (right i ts) [~(mouths s (i + 4) (right i ts) 0 es ts) ~(awake es)] ts) : [1 0 2 0 0 0]
 	k = aLambda : taking (ts ' (i + 4)) (i + 4) ts
 	k = aGet & ts ' (i + 4) != aHole & ts ' (right i ts) != aHole : picked s i es ts
 	k = aTerm : marked1 s (i + 4) ts
 	(k = aNorm | k = aAbs) & ts ' (i + 3) = 12 & ts ' (i + 8) = aUnit : [1 0 1 0 0 0]
 	joint k : (gapful k s i es ts) | (either k s i es ts) | [0 0 0 0 0 0]
 	[0 0 0 0 0 0]
+
+`本体の返す所に、関数が残ると決まっているか。そういう関数の答えは関数なので、呼んだ所の並びは、呼ぶ時に決まる`
+higher : s i es ts ?
+	ts ' (i) = aIndent & (vessel i ts) : higherIn s (i + 4) (sibling i ts) es ts
+	heavy (form s i es ts)
+
+higherIn : s i e es ts ?
+	i < e & ts ' (i + 4) = aDefine : (higher s (right (i + 4) ts) es ts) | (higherIn s (sibling i ts) e es ts)
+	i < e & sibling i ts = e : heavy (form s i es ts)
+	i < e : higherIn s (sibling i ts) e es ts
 
 `欄を持つ括りか。行が2つ以上か、定義の1行`
 vessel : i ts ?
@@ -297,14 +309,14 @@ laterBy : w s i e es ts ?
 
 `---- 名前を集める ----`
 
-`行 i〜e の定義を、表の前に足す。形が名前に依るので、変わらなくなるまで繰り返す（輪になる定義は、段の数の限りで止まる）`
-known : s i e es ts ? knownBy s i e es [~(learn s 0 i e es ts) es~] 64 ts
+`行 i〜e の定義を、表の前に足す。v は、括りの欄なら 1、ファイルの行なら 0。形が名前に依るので、変わらなくなるまで繰り返す（輪になる定義は、段の数の限りで止まる）`
+known : v s i e es ts ? knownBy v s i e es [~(learn v s 0 i e es ts) es~] 64 ts
 
-knownBy : s i e es now n ts ? knownAt s i e es now [~(learn s 0 i e now ts) es~] n ts
+knownBy : v s i e es now n ts ? knownAt v s i e es now [~(learn v s 0 i e now ts) es~] n ts
 
-knownAt : s i e es now next n ts ?
+knownAt : v s i e es now next n ts ?
 	n = 0 | ||now|| = ||next|| & (level2 (||now|| - 1) now next) : now
-	knownBy s i e es next (n - 1) ts
+	knownBy v s i e es next (n - 1) ts
 
 `2つの表が、番号 i から前まで同じか`
 level2 : i a b ?
@@ -312,11 +324,13 @@ level2 : i a b ?
 	a ' (i) = b ' (i) : level2 (i - 1) a b
 
 `後ろの行を、前に置く`
-learn : s o i e es ts ?
-	i < e : [~(learn s o (sibling i ts) e es ts) ~(learnRow (ts ' (i + 4)) s o (i + 4) (until i e es ts) ts)]
+learn : v s o i e es ts ?
+	i < e : [~(learn v s o (sibling i ts) e es ts) ~(learnRow (ts ' (i + 4)) s o (i + 4) (until v i e es ts) ts)]
 
-`行 i を読む時の表。i から後ろの行の名前は、まだ走っていない`
-until : i e es ts ? delayed (ts ' (i + 1)) (finish i e ts) 0 es
+`行 i を読む時の表。括りの欄では、i から後ろの行の名前は、まだ引けない`
+until : v i e es ts ?
+	v = 0 : es
+	delayed (ts ' (i + 1)) (finish i e ts) 0 es
 
 `p から e の前までに書いた名前を、後の行の物にする`
 delayed : p e i es ?
@@ -351,12 +365,12 @@ nameOf : i ts ?
 	ts ' (i) = aTerm : nameOf (i + 4) ts
 	ts ' (i) = aPre : nameOf (i + 4) ts
 
-`まだ走っていない名前を使う定義は、値が !_ なので、並びから消える`
+`まだ引けない欄を使う定義は、値が !_ なので、並びから消える`
 learnName : j s o r es ts ?
 	ahead (ts ' (r)) s r es ts : entry (ts ' (j + 1)) (ts ' (j + 2)) o [0 0 4 0 0 0]
 	[~(entry (ts ' (j + 1)) (ts ' (j + 2)) o (capped (form s r es ts))) ~(fields s r es ts)]
 
-`番号 i の節を読むと、まだ走っていない名前に当たるか。関数の中は、呼ぶ時に読む`
+`番号 i の節を読むと、まだ引けない欄の名前に当たるか。関数の中は、呼ぶ時に読む`
 ahead : k s i es ts ?
 	k = aName : unborn s (ts ' (i + 1)) (ts ' (i + 2)) es
 	k = aLambda : 0 > 1
@@ -374,7 +388,7 @@ unborn : s p e es ?
 
 `欄の行を、上から順に`
 aheadRows : s i e es ts ?
-	i < e & ts ' (i + 4) = aDefine : (ahead (ts ' (right (i + 4) ts)) s (right (i + 4) ts) (until i e es ts) ts) | (aheadRows s (sibling i ts) e es ts)
+	i < e & ts ' (i + 4) = aDefine : (ahead (ts ' (right (i + 4) ts)) s (right (i + 4) ts) (until 1 i e es ts) ts) | (aheadRows s (sibling i ts) e es ts)
 	i < e : aheadRows s (sibling i ts) e es ts
 
 `欄の名前だけの表`
@@ -390,7 +404,7 @@ capped : w ?
 	w
 
 fields : s r es ts ?
-	(ts ' (r) = aBracket | ts ' (r) = aIndent) & (vessel r ts) : learn s r (r + 4) (sibling r ts) (known s (r + 4) (sibling r ts) es ts) ts
+	(ts ' (r) = aBracket | ts ' (r) = aIndent) & (vessel r ts) : learn 1 s r (r + 4) (sibling r ts) (known 1 s (r + 4) (sibling r ts) es ts) ts
 
 poured : w o es ?
 	w ' 0 = 0 & w ' 4 > 0 & o = 0 : pour (w ' 4) (0 - 1) 0 es
@@ -445,12 +459,12 @@ remade : i xs ts ? node (ts ' (i)) (ts ' (i + 1)) (ts ' (i + 2)) xs
 `括り。欄を持つ括りなら、中で名前が見える`
 cased : s i es ts ?
 	ts ' (i + 3) = 4 : only i ts
-	vessel i ts : remade i (written s (i + 4) (sibling i ts) (known s (i + 4) (sibling i ts) es ts) ts) ts
+	vessel i ts : remade i (written s (i + 4) (sibling i ts) (known 1 s (i + 4) (sibling i ts) es ts) ts) ts
 	remade i (remade (i + 4) (held s (i + 8) es ts) ts) ts
 
 `欄の行`
 written : s i e es ts ?
-	i < e : [~(remade i (writing s (i + 4) (until i e es ts) ts) ts) ~(written s (sibling i ts) e es ts)]
+	i < e : [~(remade i (writing s (i + 4) (until 1 i e es ts) ts) ts) ~(written s (sibling i ts) e es ts)]
 
 `i は、行の木。: の左は、書いたまま`
 writing : s i es ts ?
@@ -626,7 +640,7 @@ countable : ws ?
 
 `---- 全体 ----`
 
-settle : s ts ? settled s 0 (||ts||) (known s 0 (||ts||) [10 0 0 0 0 0 0 0 0 0] ts) ts
+settle : s ts ? settled s 0 (||ts||) (known 0 s 0 (||ts||) [10 0 0 0 0 0 0 0 0 0] ts) ts
 
 `いちばん外の行。定義の右辺だけが、関数のまま渡る`
 settled : s i e es ts ?

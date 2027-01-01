@@ -223,6 +223,8 @@ function agree(pairs, tally, rows) {
   const out = made.map(([a, b]) => (a.no !== undefined || b.no !== undefined ? (a.no !== undefined ? (tally(`compiler が断る`), null) : `断り ${a.no ?? ""} ‖ ${b.no ?? ""}`) : a.bare === b.bare ? null : undefined));
   // 解いて括った物を見て、読む段が「中身に種類の未知な物が見える」と断る事がある（§6.2 の G7）。元のソースは通るので、比べない。
   made.forEach(([a, b], i) => a.no === undefined && /種類の未知な物が見え/.test(b.no ?? "") && ((out[i] = null), tally("綴り直した方が断られる")));
+  // 枝によって関数か値を返す関数は、呼ぶ所へ開ける大きさの時だけ compiler が持っている。括りを足した分だけ大きくなって、綴り直した方だけが当たる事がある。
+  made.forEach(([a, b], i) => a.no === undefined && /関数か値のどちらかが返る関数/.test(b.no ?? "") && ((out[i] = null), tally("綴り直した方だけ、まだの形に当たる")));
   const left = out.flatMap((x, i) => (x === undefined ? [i] : []));
   const ran = runAll(left.flatMap((i) => made[i].map((x) => x.asm)), target, 20);
   left.forEach((i, j) => {
@@ -347,8 +349,8 @@ const HAND = [
   ["p ' f 1 2", "[p ' f] 1 2"], ["p ' k 1", "[p ' k] 1"], ["inc p ' k 1", "[inc [p ' k]] 1"], ["xs ' [1 ~ 2] 3", "[xs ' [1 ~ 2]] 3"], ["inc xs ' 1~ 3", "[inc [xs ' 1~]] 3"],
   // 呼ぶ時に決まる並び。
   ["g : q ? @q inc 2", "g : q ? @q inc 2"], ["g : q ? add 1 @q 2", "g : q ? [add 1] @q 2"], ["g : q ? inc 1 @q 2", "g : q ? [inc 1] @q 2"], ["g : q ? put 1 @q 2", "g : q ? [put 1] @q 2"], ["g : q ? put 1 2 @q", "g : q ? [put 1] 2 @q"], ["g : q ? inc hd 1 @q", "g : q ? hd [inc 1] @q"], ["g : q ? [inc hd] 1 2 @q 6", "g : q ? [inc hd] 1 2 @q 6"], ["g : q ? thr 1 [inc hd] 2 3 @q 6", "g : q ? [inc hd] [thr 1 2 3] @q 6"], ["[inc | dbl] 5 inc 2", "[inc | dbl] 5 inc 2"], ["[1 | 2] 5 inc 2", "[1 | 2] 5 [inc 2]"], ["g : [q] ? add 1 q 2", "g : [q] ? [add 1] q 2"],
-  // 上の行で下の名前を使った定義は `!_` で、並びから消える。関数の中で使うなら、呼ぶ時には在る。
-  ["a : [b _]\n\nb : add\n\na 1 inc 2", "1 [inc 2]"], ["b : add\n\na : [b _]\n\na 1 inc 2", "inc [a 1 2]"], ["a : [\n\tk : b\n]\n\nb : add\n\nput 1 a", "put 1…"], ["a : [\n\tb : 1\n\tc : b\n]\n\nb : add\n\nput 1 a", "put 1 a"], ["a : [\n\tc : b\n\tb : 1\n]\n\nput 1 a", "put 1…"], ["a : x ? b x 1\n\nb : add\n\ninc a 1 2", "[a [inc 1]] 2"], ["a : p ' b\n\nb : add\n\nadd 1 a 2", "[add 1] a 2"],
+  // ファイルの行の定義は、下の行からも引ける。括りの欄は、書いた順に引く。関数の中で使うなら、呼ぶ時には在る。
+  ["a : [b _]\n\nb : add\n\na 1 inc 2", "inc [a 1 2]"], ["b : add\n\na : [b _]\n\na 1 inc 2", "inc [a 1 2]"], ["a : [\n\tk : b\n]\n\nb : add\n\nput 1 a", "put 1 a"], ["a : [\n\tb : 1\n\tc : b\n]\n\nb : add\n\nput 1 a", "put 1 a"], ["a : [\n\tc : b\n\tb : 1\n]\n\nput 1 a", "put 1…"], ["a : x ? b x 1\n\nb : add\n\ninc a 1 2", "[a [inc 1]] 2"], ["a : p ' b\n\nb : add\n\nadd 1 a 2", "[add 1] a 2"],
   // 仮引数の名前は、外の関数を隠す値。
   ["g : inc ? add 1 inc 2", "g : inc ? [add 1 inc] 2"], ["g : inc ? inc 1", "g : inc ? inc 1"], ["g : x ? add x inc 2", "g : x ? inc [add x 2]"],
   // 欄は、書いた行から後ろで見える。関数の中からは、全部見える。
@@ -403,7 +405,7 @@ function randomRows(rnd, count, more = [], defs = DEFS, points = undefined) {
   return [...new Set(Array.from({ length: count }, () => rowOf(rnd, atoms, 2, points)))].map((r) => defs + r);
 }
 /** 並びを、関数の本体・枝・欄・渡した関数の中に置いたプログラム。 */
-/** 互いを使う定義を、並べ替えた物。上の行で下の名前を使った定義は `!_` になり、並びから消える。関数の中で使うなら、呼ぶ時には在る。 */
+/** 互いを使う定義を、並べ替えた物。下の行の定義も引けるので、どの順でも同じ木になる。 */
 function shuffled(rnd) {
   const any = (xs) => xs[Math.floor(rnd() * xs.length)];
   const rows = [1, 2, 3, 4].map((i) => {
