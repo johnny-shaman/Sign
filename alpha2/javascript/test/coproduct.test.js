@@ -271,7 +271,6 @@ const GATE_REASON = {
 	G13: "coproduct-hole-arity",
 	// G14（coproduct-pointfree-unit）は 2026-10-21 に廃止（resolve.js の写しと同じ）。
 	G15: "coproduct-default-unit",
-	G16: "coproduct-bare-function-return",
 	// G17（coproduct-manual-curry）は 2026-10-22 に廃止（答えは U〔答え〕10-21 22:46、UTC。resolve.js の写しと同じ）。
 	G18: "coproduct-identity-row",
 	// G19 は 2026-10-24 の R51（2026-10-25 に決定。撒いた流れを受ける口の数が決まらない・書き下しで答えが割れる・合成に来た流れの読みが割れる。resolve.js の写しと同じ）。
@@ -501,7 +500,7 @@ const fixPasses = [
 	["[qq : 1] は information を出さない", std("[qq : 1]"), "[qq : 1]", "A", { diagCount: 0 }],
 	// P2 の文面どおり：本体の `:` の左が仮引数なら、その名前は仮引数のまま。寄せ1（R128、2026-11-04）から本体の `:` の行は枝で、条件 a は仮引数、
 	// 値の inc は返す所（R125）に残った裸の関数で `(unit inc)`。前は局所の定義か枝か決まらず `(: a inc)`。
-	["本体 a : inc ⏎ a 5（a は仮引数）", std(["hh : a ?", "\ta : inc", "\ta 5"]), "(block (: a (unit inc)) (construct a 5))", null, { body: true, severities: ["information/bare-function-return"] }],
+	["本体 a : inc ⏎ a 5（a は仮引数）", std(["hh : a ?", "\ta : inc", "\ta 5"]), "(block (: a inc) (construct a 5))", null, { body: true, diagCount: 0 }],
 	// 片イ（R120・R126、2026-11-03）から、下の fixRefused の G2(a) と種類の未知な項の G7 の行は通る。木は畳みの予想（R118）で、種類の未知な項の後ろの
 	// 項は積む予想、根に余った関数は `!_`（R42・R48）。`[' 0] fs` は R123 で fs の要素が関数の番地（値）なので A。
 	// 下の `[,] 2 3 inc`・`[@ 0] fs inc`・`[@] fs 0 inc` の3行（間の `[' 0] fs inc` は A なので今のまま知らせる）と G2(a) の2行・恒等射の2行・R28 の1行は、2026-11-06 の寄せ5（R136）から leftover-lambda を知らせない：余った inc の下が種類の未知な項（点なしの
@@ -744,7 +743,7 @@ const unitPasses = [
 	// 足りない適用を含む合成を囲んだノルムも、括りの `[use 5 inc] 3` と同じく流れで読む（R36）。use の本体の根が未知なので未知。前は G2(b)。
 	["||use 5 inc|| 3（前は G2(b)）", std("||use 5 inc|| 3"), "(apply ||use 5 inc|| 3)", "未知"],
 	// 片イ（R125、2026-11-03）：本体の返す所の裸の関数は `(unit …)` で、恒等射は知らせない（G16 は廃止）。
-	["本体が _ だけ（前は通る）（前は G16）", std("tt : a ? _"), "(unit _)", "A", { body: true, diagCount: 0 }],
+	["本体が _ だけ（前は通る）（前は G16）", std("tt : a ? _"), "_", "L", { body: true, diagCount: 0 }],
 	// 片イ（R126）：G18 は単位律の側に決まり、恒等射を消した `1 2 inc` と同じ木で畳み直す。
 	["G18 i 1 2 inc（恒等射の並びの後ろに関数。G12(a) → G18）（前は G18）", std(["i : _", "i 1 2 inc"]), "(construct 1 2 (unit inc))", "A", { leftoverDiag: ["inc"] }],
 	// 片イ（R120）：囲みは種類の未知な項として通る。
@@ -897,9 +896,9 @@ const holeCountPasses = [
 	// 片イ（R120、2026-11-03）：種類の未知な、埋めた適用の後ろの項は積む予想で通る（G2(a) は廃止）。
 	["use _ 5 3 4（埋めた後の余りで、本体の根が未知。G2(a)）（前は G2(a)）", std("use _ 5 3 4"), "(construct (apply use (construct 3 5)) 4)", "未知"],
 	["[use _] 5 5 3（同じ。G2(a)）（前は G2(a)）", std("[use _] 5 5 3"), "(apply [use _] (construct 5 5 3))", "未知"],
-	// 片イ（R125）：本体の返す所の裸の関数は `(unit …)` と information の bare-function-return（G16 は廃止）。
-	["本体の根が穴の関数 q : x ? add _（前は G16）", std("q : x ? add _"), "(unit (? [$p0 [~$p1]] (apply add (construct $p0 $p1~))))", "A", { body: true, severities: ["information/bare-function-return"] }],
-	["G16 q : x ? (f4 _) 7 xs（撒いて足りない適用、R41。G13 → G16）（前は G16）", std(["xs : 1 , 2", "q : x ? (f4 _) 7 xs"]), "(unit (apply [f4 _] (construct 7 xs)))", "A", { body: true, severities: ["information/bare-function-return"] }],
+	// 本体の返す所に残った関数は、関数のまま返る。
+	["本体の根が穴の関数 q : x ? add _（前は G16）", std("q : x ? add _"), "(? [$p0 [~$p1]] (apply add (construct $p0 $p1~)))", "L", { body: true, diagCount: 0 }],
+	["G16 q : x ? (f4 _) 7 xs（撒いて足りない適用、R41。G13 → G16）（前は G16）", std(["xs : 1 , 2", "q : x ? (f4 _) 7 xs"]), "(apply [f4 _] (construct 7 xs))", "L", { body: true, diagCount: 0 }],
 ];
 const holeCountRefused = [
 	// 種類の未知な、埋めた適用の後ろに項が来る（R40 の読み6。G12(b) → G2(a)、G12 は廃止）。
@@ -1442,13 +1441,11 @@ const answerPasses = [
 	["R24 pair [1] [2] [3]（a は [1]、[b ~bs] は [2] [3]）", src(["pair : [a ~as] [b ~bs] ? a + b", "pair [1] [2] [3]"]), "(: pair (? [[a ~as] [b ~bs]] (inst N [N…] (+ a b))))", null, { at: 0 }],
 	["R24 h 1 2 3（v は 1、[x ~xs] は 2 3）", src(["h : v [x ~xs] ? v 1", "h 1 2 3"]), "(: h (? [v [x ~xs]] (inst A [N…] (construct v 1))))", null, { at: 0 }],
 	// 片2-2 D3・D4（R24）：`~` の名前だけの括りは渡された物を丸ごと受け、数は長さ1の List（丸ごと受けるのは U〔答え〕[2026-11-29 01:09:30 UTC 90eb1ea2]「確かにそうなる。」、
-	// 数の持ち上げは U [2026-11-29 08:47:55 UTC a3461e2b]「…これは、持ち上がるわけだ。」、`f 3` の 3 は R）。参照は形を保って読む（`hd us` は 1、`hd [us]`・`hd ~us` は `1 2 3`。U〔答え〕[2026-11-29 10:41:09 UTC
-	// d4d78e65]「1 2 3 は全部正しい」）。`[us]`・`~us` は us を持つ構造体として形を保つと読み、実体の綴りは `hd m`（`m : 1 2 , 3 4`）の List の List と同じ `[[N…]…]` と読んだ（どちらも R）。
-	// HEAD は `[us]`・`~us` を us の形に潰して `hd us` と同じ `[N…]` にするので、D4 の下の2つは実装が追い付くまで落ちる（§6.4）。
+	// 数の持ち上げは U [2026-11-29 08:47:55 UTC a3461e2b]「…これは、持ち上がるわけだ。」、`f 3` の 3 は R）。参照は形を保って読む。括り1つで包んだ参照は、包まない参照と同じ（`hd us`・`hd [us]`・`hd ~us` は 1、[x] ≅ x。利用者 2027-01-01）。
 	["D3 f 3 の実体（数は長さ1の List）", src(["f : [~x] ? x ' 0", "f 3"]), "(: f (? [[~x]] (inst N (' x 0))))", null, { at: 0 }],
 	["D4 hd us の実体", src(["us : 1 2 3", "hd : [~x] ? x ' 0", "hd us"]), "(: hd (? [[~x]] (inst [N…] (' x 0))))", null, { at: 1 }],
-	["D4 hd [us] の実体は us を持つ構造体の形（R）", src(["us : 1 2 3", "hd : [~x] ? x ' 0", "hd [us]"]), "(: hd (? [[~x]] (inst [[N…]…] (' x 0))))", null, { at: 1 }],
-	["D4 hd ~us の実体は hd [us] と同じ", src(["us : 1 2 3", "hd : [~x] ? x ' 0", "hd ~us"]), "(: hd (? [[~x]] (inst [[N…]…] (' x 0))))", null, { at: 1 }],
+	["D4 hd [us] の実体は hd us と同じ", src(["us : 1 2 3", "hd : [~x] ? x ' 0", "hd [us]"]), "(: hd (? [[~x]] (inst [N…] (' x 0))))", null, { at: 1 }],
+	["D4 hd ~us の実体は hd [us] と同じ", src(["us : 1 2 3", "hd : [~x] ? x ' 0", "hd ~us"]), "(: hd (? [[~x]] (inst [N…] (' x 0))))", null, { at: 1 }],
 	// R49（2026-10-24）：裸の仮引数 f に渡った `$[* 2]` は関数を指す番地で、印ごと実体の鍵に入り、形は `$L`（前は `A`）。
 	["R24 map $[* 2] 1 2 3 4 5 は map $[* 2] [1 2 3 4 5] と同じ実体", src(["map : f [x ~y] ? x", "map $[* 2] 1 2 3 4 5", "map $[* 2] [1 2 3 4 5]"]), "(: map (? [f [x ~y]] (inst $L [N…] x)))", null, { at: 0 }],
 	// 最後の括りが受けている間に来た inc は合成の後ろ（R41）。木は入れ子の適用（2026-10-24 の R47 で `·rev` の綴りが無くなった。前は
@@ -2220,10 +2217,10 @@ const checkPasses = [
 	// 関数は見えない（前は G7）。
 	["直した 撒く項を含む並びの ~rest を撒く（片イの R123 で inc は `!_`）（前は G7）", src(["inc : x ? x + 1", "vs : 1 2", "fs2 : inc , vs~", "g : [x ~xs] ? 5 xs~", "g fs2"]), "(apply g fs2)", "A", { leftoverDiag: ["inc"] }],
 	// 片イ（R120）：仮置きの上の無名の関数の2行は、hh1 の行の G7 で断らず、hh1 の本体の根の種類（未知）で見る（F1 の直しを戻して仮置きの答えが残れば
-	// 根が変わる）。f の中の行は、本体の根が括った `?`（裸の関数）なので R125 で `!_` を返し、bare-function-return を知らせる（前は G7）。
+	// 根が変わる）。f の中の行は、本体の根が括った `?`（裸の関数）なので、関数のまま返る。
 	["直した 仮置きの上の無名の関数（kk が先）（前は G7）", src([...AF1, AF1_KK, AF1_HH1]), "(construct [g [say : [w ? f [1 2]]]] y)", "未知", { body: true }],
 	["守り 仮置きの上の無名の関数（hh1 が先。直す前も G7。hh1 の行を見る）（前は G7）", src([...AF1, AF1_HH1, AF1_KK]), "(construct [g [say : [w ? f [1 2]]]] y)", "未知", { body: true, at: -2 }],
-	["直した 仮置きの上の無名の関数（f の中）（前は G7）", src(["g : [say] ? say 1", "f : [x ~xs] ? [z ? (g [say : [y ? f [1 2]]]) z]", "f [1 2]"]), "(apply f [1 2])", "A", { severities: ["information/bare-function-return"] }],
+	["直した 仮置きの上の無名の関数（f の中）（前は G7）", src(["g : [say] ? say 1", "f : [x ~xs] ? [z ? (g [say : [y ? f [1 2]]]) z]", "f [1 2]"]), "(apply f [1 2])", "未知", { diagCount: 0 }],
 	// 片イ（R120）：裸の仮引数・行の混ざったブロック・入れ子の分解・形の違う要素の List から引いた物は種類の未知な項のままで、後ろの項は積む予想で通る。
 	// 引いた物が中身の見えない A なことは根の種類（未知）で見る。
 	["穴 裸の仮引数から引く（前は G7）", src([...M, "mp : f [x ~y] ? (f ' say) 1", "mp m [1 2]"]), "(apply mp (construct m [1 2]))", "未知"],
@@ -2265,7 +2262,7 @@ const checkRefusedRows = [
 	// `[,] [z ? hh1 z]` も合成で L なので G16）。だから f の本体を字下げのブロックにした：ブロックの本体の根は L にならない（今は、
 	// R33 の R の所・§5 Q35）ので G16 に当たらず、前と同じ道（f の実体が仮置きを読まれて外れる）を通る。F1 の直しを戻すと、kk が
 	// 先の行が通る（確かめた）。ブロックの本体の根の読みが決まって G16 に当たるようになったら、この2行は別の形に替える。
-	// 片イ（R120・R125）で、この3行は上の checkPasses へ移した（hh1 の本体の根の種類と、f の本体の bare-function-return で見る）。
+	// 片イ（R120・R125）で、この3行は上の checkPasses へ移した（hh1 の本体の根の種類で見る）。
 	// 直した（反証 F2）：断る行で使った関数を名指しする（同じ綴りの別の関数が先に実体を作っていても）。
 	// 2026-10-28 の片9b：門を作っていた無い欄（`[nope] ? nope 21`）は R115 で `_`（前の綴り）になって通るので、本体を欄の関数から引いた物（`(say ' k) 21`）に替えた。
 	// 片イ（R120）で `(say ' k) 21` も通るので、本体を `$say + 21`（下の NAMING と同じ綴り。関数を指す番地を値の演算子に置いて G7）に替えた。
@@ -3168,28 +3165,20 @@ const BARE_INST = [
 	["実体の中の実体 p : [x] ? [y ? p [y]]", ["p : [x] ? [y ? p [y]]", "p [1]"], [["p", "N"], ["p", "A"]]],
 	["' で欄の関数を引いて返す c : [~r] ? r ' say", [...M, "c : [~r] ? r ' say", "c m"], [["c", "{say:L other:N}"]]],
 ];
-// 片イ（R125、2026-11-02。U〔答え〕[2026-10-30 17:58 159479c9]「全部 _」）から G16 は廃止：上の2つの表は断らずに通り、本体の返す所に残った裸の関数は
-// `!_` になって、書いた所に information の bare-function-return が出る（重さは U [2026-10-30 15:28 159479c9]「…まぁinfomationは出そう。」）。
-// 表の行は前の G16 の当たる形の記録として残し、通ることと知らせが出ることを見る。括りの関数の実体（BARE_INST）の名指しは、断らないので比べない。
-const checkBareUnit = (name, s) => {
+// 返す所に残った関数は、関数のまま返る（利用者 2027-01-01）：上の2つの表は断らずに通り、知らせも出ない。
+const checkGiven = (name, s) => {
 	total++;
-	let r;
 	try {
-		r = resolve(s);
+		const r = resolve(s);
+		if (r.diagnostics.length) fail(name, `知らせが出た: ${JSON.stringify(r.diagnostics)}`);
+		else ok(`${name} → 関数のまま返る`);
 	} catch (e) {
 		fail(name, `断られた: ${e.reason || e.name} ${e.gate || ""} ${e.message}`);
-		return;
 	}
-	const bare = r.diagnostics.filter((d) => d.reason === "bare-function-return");
-	if (!bare.length) fail(name, `bare-function-return が出ていない: ${JSON.stringify(r.diagnostics)}`);
-	else if (bare.some((d) => d.severity !== "information" || !d.message.includes("R125"))) fail(name, `bare-function-return の重さか文面が違う: ${JSON.stringify(bare)}`);
-	else ok(`${name} → !_ と知らせ`);
 };
-for (const [name, lines] of BARE) checkBareUnit(`Q21 ${name}（前は G16）`, src(lines));
-for (const [name, lines] of BARE_INST) checkBareUnit(`Q21 ${name}（前は G16）`, src(lines));
-// 片イ（R125）：本体の返す所の恒等射は `(unit …)` で、知らせない（前は G16）。
-checkPass("Q21 恒等射 f : x ? _ は知らせない（前は G16）", src(["f : x ? _"]), "(: f (? [x] (unit _)))", null, { diagCount: 0 });
-checkPass("Q21 恒等射の名前 f : x ? i（i : _）も知らせない（前は G16）", src(["i : _", "f : x ? i"]), "(: f (? [x] (unit i)))", null, { diagCount: 0, at: 1 });
+for (const [name, lines] of [...BARE, ...BARE_INST]) checkGiven(`Q21 ${name}`, src(lines));
+checkPass("Q21 恒等射 f : x ? _ は知らせない（前は G16）", src(["f : x ? _"]), "(: f (? [x] _))", null, { diagCount: 0 });
+checkPass("Q21 恒等射の名前 f : x ? i（i : _）も知らせない（前は G16）", src(["i : _", "f : x ? i"]), "(: f (? [x] i))", null, { diagCount: 0, at: 1 });
 // §5 Q35 の答え（2026-10-21 22:46、G17 は廃止）：`$` で包んだ入れ子の `?` は、`$[+ m]` と同じく本体の根が A で通る。括りの関数の
 // 実体でも、呼ぶ行が先でも同じ。呼ぶ行は adder と同じく、足りた適用は A、k > n は A（根、`excess`）、合成の後ろでも A。
 const CURRY_PASSES = [
@@ -3203,33 +3192,6 @@ const CURRY_PASSES = [
 	["括りの関数の実体の木", src(["gi : [x ~xs] ? $[y ? y]", "gi 1 2"]), "(: gi (? [[x ~xs]] (inst [N…] $[y ? y])))", null, { at: 0 }],
 ];
 for (const [name, s, want, kind, extra] of CURRY_PASSES) checkPass(`Q35 答え ${name}`, s, want, kind, extra);
-// 入れ子の `?` で断ったときの言い分は、`$` を勧めず、仮引数を並べる書き方だけを勧める（U〔答え〕10-21 16:02「理由は、カリー化は
-// システムの側で持つべき。 / ユーザーが明示はね…」）。ほかの裸の関数は `$` を先に勧める（U 10-21 12:50）。
-// 片イ（R125）で G16 は廃止、（R120）で G2(a) も廃止したので、言い分は本体の返す所の bare-function-return の知らせの文面で見る（勧め方は前の G16 と同じ）。
-{
-	const infoOf = (lines) => {
-		try {
-			const r = resolve(src(lines));
-			const d = r.diagnostics.find((x) => x.reason === "bare-function-return");
-			return d ? { line: d.line, m: d.message } : { m: `知らせ無し ${JSON.stringify(r.diagnostics)}` };
-		} catch (e) {
-			return { m: `断られた ${e.gate || e.reason} ${e.message}` };
-		}
-	};
-	const rows = [
-		["入れ子の ? の知らせは仮引数を並べる書き方だけ（前は G16 の言い分）", infoOf(["add : x ? y ? x + y"]), (d) => d.m.includes("仮引数を並べて書きます") && !d.m.includes("`$` を付けて")],
-		["区間の知らせは $ を先に勧める（前は G16 の言い分）", infoOf(["adder : m ? [+ m]"]), (d) => d.m.includes("`$` を付けて持ち上げます（`$[+ m]`") && d.m.indexOf("`$` を付けて") < d.m.indexOf("仮引数を並べて")],
-		// 定義より前の行の G12(b)（下の「今は」）は、根が L なら定義の行の G16 を指す（確かめ 2026-10-22）。
-		// 2026-10-23 から G12(b) は G2(a)（R40 の読み6、G12 は廃止）。定義の行の G16 を指すことは同じ。
-		// 片イ（R120・R125・R127）からその行は通り、知らせが定義の行（2 行目）を `line` で指す。
-		["定義より前の adder 5 3 の知らせは定義の行を指す（前は G2(a) の言い分が G16 を指す、その前は G12(b)）", infoOf(["adder 5 3", "adder : m ? [+ m]"]), (d) => d.line === 2 && d.m.includes("R125")],
-	];
-	for (const [name, d, good] of rows) {
-		total++;
-		if (good(d)) ok(`Q21 言い分 ${name}`);
-		else fail(`Q21 言い分 ${name}`, JSON.stringify(d));
-	}
-}
 // 数え方（INSTANCE_DEPTH_MARGIN の注の2）：G16 に当たる入れ子の `?` の後ろで呼んだ括りの関数の実体は、最後の木に無いので、確定した
 // 実体の総数に数えない。前は前段（根の種類を解く所）で G16 を見ないので数えてしまい、p の実体がちょうど上限（512）のとき、G16 の
 // 代わりに総数の G7 を言った（確かめ 2026-10-22。どちらの行の順でも）。素の関数の本体・値の定義・実体の本体のどこでも同じ。
@@ -3266,8 +3228,8 @@ for (const [name, s, want, kind, extra] of CURRY_PASSES) checkPass(`Q35 答え $
 // G12(b) を言う。定義が先なら G16。呼ぶ行を根に置く（`adder 5`）なら、断るのは定義の行だけで、行の順に依らず G16（上の行）。
 // 2026-10-23 から、その行の門は G2(a)（種類の未知な適用の後ろに項が来る、R40 の読み6。G12 は廃止）。
 // 片イ（R120・R125）から、どちらの行の順でも通り、adder の本体の返す所の `[+ m]` が `!_` と知らせになる。
-checkPass("Q21 今は 定義より前の adder 5 3（前は G2(a)、その前は G12(b)）", src(["adder 5 3", "adder : m ? [+ m]"]), "(construct (apply adder 5) 3)", "A", { at: 0, severities: ["information/bare-function-return"] });
-checkPass("Q21 定義が先なら adder 5 3（前は G16）", src(["adder : m ? [+ m]", "adder 5 3"]), "(construct (apply adder 5) 3)", "A", { severities: ["information/bare-function-return"] });
+checkPass("Q21 今は 定義より前の adder 5 3（前は G2(a)、その前は G12(b)）", src(["adder 5 3", "adder : m ? [+ m]"]), "(construct (apply adder 5) 3)", "未知", { at: 0, diagCount: 0 });
+checkPass("Q21 定義が先なら adder 5 3（前は G16）", src(["adder : m ? [+ m]", "adder 5 3"]), "(construct (apply adder 5) 3)", "未知", { diagCount: 0 });
 // 当たらない形
 const BARE_PASSES = [
 	["$ で値にした関数 adder : m ? $[+ m]", src(["adder : m ? $[+ m]", "adder 5"]), "(apply adder 5)", "A"],
@@ -3292,25 +3254,24 @@ const BARE_PASSES = [
 	["本体で関数を呼ぶ f : x ? inc x", src([INC, "f : x ? inc x"]), "(: f (? [x] (apply inc x)))", null],
 	// 今は：字下げのブロックの本体は、全部の行（枝なら値の側）の根が A のときだけ A で、ほかは未知（§3.4）。根が L になることは
 	// 無いので、最後の行や枝の値が裸の関数でも G16 に当たらない。ブロックの本体の根を行からどう決めるか（手続きの最後の行・枝の
-	// 値）は §3.4 と R125・R76 で決まる（返す所に残った裸の関数は `!_` で bare-function-return。実装は2行以上の手続きの最後の行を評価する所に入れて leftover-lambda、§6.4）。
+	// 値）は §3.4 と R76 で決まる（返す所に残った関数は、関数のまま返る。実装は2行以上の手続きの最後の行を評価する所に入れて leftover-lambda、§6.4）。
 	// 2026-10-26 の R76（§5 Q37 の答え：2行以上の手続きの行は評価する所）で、行の丸ごとの関数は余ったラムダで `!_`（知らせる）。前は `(block x inc)`。
 	// 手続きは `l1 & … & ln` なので、最後の行も1行の `f : x ? x & inc` の右の被演算子と同じ。1行だけの本体 `f : x ?` ⏎ `⇥inc` は、同じ日の確かめの直しから
 	// 1行の本体の根と同じ所で G16（いちばん後ろの「R73〜R79」の節の断られる側。R76 の最初の版は `(block (unit inc))` で通していた）。
 	["R76 字下げの手続きの最後の行が関数（前は `(block x inc)`）", src([INC, "f : x ?", "\tx", "\tinc", ""]), "(: f (? [x] (block x (unit inc))))", null, { leftoverDiag: ["inc"] }],
 	// `$` で値にした部分適用（D type_system.md の `g : x ? $(add3 x + 1)` と同じ形）は G16 に当たらない。
 	["$ で値にした部分適用 q : x ? $[add x]", src(["add : a b ? a + b", "q : x ? $[add x]", "q 1"]), "(apply q 1)", "A"],
-	// 今は（§5 Q35）：次の形は、裸の関数を返すのに根が L にならないので G16 に当たらない。どれも断らず、返す所に残った裸の関数は `!_` と bare-function-return（R125、§5 Q35）。
+	// 今は（§5 Q35）：次の形は、裸の関数を返すのに根が L にならないので G16 に当たらない。どれも断らず、返す所に残った関数は、関数のまま返る。
 	// - 仮置きの上でだけ根が L になる関数（h は k の仮置き A の上では引いた区間で L、確定した値の上では未知。区間を欄に入れて引くと、
 	//   引いた物は被演算子が未知の区間で、種類が未知になる）。どの定義から解いても断らない（仮置きの途中で断ると、解く順で割れる）。
 	// 片イ（R125）：引いた区間は本体の返す所の裸の関数なので `(unit …)` と知らせになり、h は `!_` を返して `k 1` は A（前は未知）。
-	["今は 区間を欄に入れて引いて返す（h が先）（前は未知）", src(["h : x ? [s : [+ [k x]]] ' s", "k : x ? h x", "k 1"]), "(apply k 1)", "A", { severities: ["information/bare-function-return"] }],
-	["今は 区間を欄に入れて引いて返す（k が先）（前は未知）", src(["k : x ? h x", "h : x ? [s : [+ [k x]]] ' s", "k 1"]), "(apply k 1)", "A", { severities: ["information/bare-function-return"] }],
-	["今は 区間を欄に入れて引いて返す h の行（k が先）（前は `(unit …)` 無し）", src(["k : x ? h x", "h : x ? [s : [+ [k x]]] ' s", "k 1"]), "(: h (? [x] (unit (' [s : [+ [k x]]] s))))", null, { at: 1 }],
+	["今は 区間を欄に入れて引いて返す（h が先）（前は未知）", src(["h : x ? [s : [+ [k x]]] ' s", "k : x ? h x", "k 1"]), "(apply k 1)", "未知", { diagCount: 0 }],
+	["今は 区間を欄に入れて引いて返す（k が先）（前は未知）", src(["k : x ? h x", "h : x ? [s : [+ [k x]]] ' s", "k 1"]), "(apply k 1)", "未知", { diagCount: 0 }],
+	["今は 区間を欄に入れて引いて返す h の行（k が先）（前は `(unit …)` 無し）", src(["k : x ? h x", "h : x ? [s : [+ [k x]]] ' s", "k 1"]), "(: h (? [x] (' [s : [+ [k x]]] s)))", null, { at: 1 }],
 	// - 1行の条件の値が関数（段4〜8 の中置は、被演算子が全部 A でなければ未知。§2）。2026-10-26 の R76（§5 Q37 の答え：論理の被演算子は評価する所）で、
 	//   被演算子の丸ごとの関数は `!_` になって知らせる（前は `(| (& (= x 0) inc) double)` で未知）。
-	//   2026-11-07 の R137（§5 Q91 の答え）から、左の `x = 0 & inc` は inc が `!_` で片側が `!_` の `&` なので `|` の単位で消え、double が本体の返す所に残る（R125 の
-	//   bare-function-return、information）。前は `(| (& (= x 0) (unit inc)) (unit double))` で leftover-lambda が inc と double の2つ。
-	["R76 1行の条件の値が関数 q : x ? x = 0 & inc | double（R137。前は `(| (& (= x 0) (unit inc)) (unit double))`、その前は被演算子が L のまま）", src([INC, DOUBLE, "q : x ? x = 0 & inc | double"]), "(: q (? [x] (unit double)))", null, { leftoverDiag: ["inc"], severities: ["information/bare-function-return", "warning/leftover-lambda"] }],
+	//   2026-11-07 の R137（§5 Q91 の答え）から、左の `x = 0 & inc` は inc が `!_` で片側が `!_` の `&` なので `|` の単位で消え、double が本体の返す所に残って、関数のまま返る。
+	["R76 1行の条件の値が関数 q : x ? x = 0 & inc | double（R137。前は `(| (& (= x 0) (unit inc)) (unit double))`、その前は被演算子が L のまま）", src([INC, DOUBLE, "q : x ? x = 0 & inc | double"]), "(: q (? [x] double))", null, { leftoverDiag: ["inc"], severities: ["warning/leftover-lambda"] }],
 	// - 関数を並べた器を返す（`,` は A。D type_system.md は止める側、U 2026-10-18 は構造体に入った関数を「完全な裸」と分ける）。
 	// 片イ（R123）：`,` の被演算子に丸ごと残った関数は `!_`（木は `(unit …)`）と leftover-lambda（前は `(, inc double)`）。
 	["今は 関数を並べた器を返す q : x ? inc , double（前は `(, inc double)`）", src([INC, DOUBLE, "q : x ? inc , double"]), "(: q (? [x] (, (unit inc) (unit double))))", null, { leftoverDiag: ["inc", "double"] }],
@@ -3469,7 +3430,7 @@ const flowPasses = [
 		{ at: 1 },
 	],
 	// 片イ（R125）：流れで足りない適用になる本体の根は裸の関数なので `(unit …)` と知らせ（前は G16）。
-	["R36 ff : x ? inc add x（本体の根が L）（前は G16）", std("ff : x ? inc add x"), "(: ff (? [x] (unit (apply (compose inc add) x))))", null, { at: -1, severities: ["information/bare-function-return"] }],
+	["R36 ff : x ? inc add x（本体の根が L）（前は G16）", std("ff : x ? inc add x"), "(: ff (? [x] (apply (compose inc add) x)))", null, { at: -1, diagCount: 0 }],
 	// 片イ（R126）：G15 は廃止。前の `go 1 2 !_ 3`・`gz !_ 3`（書いた `!_` は木では消える予想、前は G15）は、2026-11-09 の R138 で手で書いた `!_` を断るので消した
 	// （断る代表は下の flowRefused の R38・R39 の行）。
 ];
@@ -4685,7 +4646,6 @@ const writeOutFixPasses = [
 // 下の writeOutFixRefused へ移し、ほかの空の List の行は消した。
 const K3 = "k3 : [~t] ? 5 + (inc t~)";
 const writeOutFixKeys = [
-	// 片イ（R125）で G16 は廃止：空の List を受けた実体の本体の根に残った関数は `!_` と bare-function-return だった（R125 の文面の「`fold $add []`（R109）も `_`」、前の綴り）。
 	// 2026-11-09 の R138 で書いた空の器は断るので、`fold $first []` ⏎ `(fold $first (tl fs3)) 5` と空の List の行（`fold $add []`・`map2 $inc []`・`k2 []`・
 	// `map $inc []`）は、代表の `fold $add []` を下の writeOutFixRefused へ移して消した。（R120）文字列の名前の `uu st~` は種類の未知な書き下しで、断らずに未知（前は G2(a)）。
 	["文字列の名前 st : `abc` ⏎ uu st~（字面の uu `abc`~ と同じ）（前は G2(a)、その前は未知）", trial(["st : `abc`", "uu st~"]), "(apply uu st~)", "未知"],
@@ -5182,12 +5142,12 @@ const oneFnPasses = [
 	// 条件の名前はファイルの定義・仮引数なら、ファイルに同じ形を書いた時と同じ答えで通る（細目7）。未定義の条件の名前の枝（自分・互いを `$` で指す枝、同じ条件 sq の
 	// 枝2つ、枝の値のブロックの中の枝、`sq : inc`、同じ条件 w の枝2つ、`w : [w]`）は G22（R128・R21）。
 	// 条件の inc はファイルの関数で、評価する所に残った関数として `!_`（細目4、leftover-lambda）。`$inc` はファイルの inc の番地（前は隠しで G20、その前は黙ってファイルの inc）。
-	["寄せ1 本体の行の条件がファイルの定義の名前 inc（前は隠しで G20）", trial(["tt : x ?", "\tinc : z ? z * z", "\tmap $inc x"]), "(: tt (? [x] (block (: (unit inc) (unit (? [z] (* z z)))) (apply map (construct $inc x)))))", null, { leftoverDiag: ["inc"] }],
+	["寄せ1 本体の行の条件がファイルの定義の名前 inc（前は隠しで G20）", trial(["tt : x ?", "\tinc : z ? z * z", "\tmap $inc x"]), "(: tt (? [x] (block (: (unit inc) (? [z] (* z z))) (apply map (construct $inc x)))))", null, { leftoverDiag: ["inc"] }],
 	// 条件の x は仮引数で、`$x` は仮引数の持ち上げ（値なので dollar-non-function）。
-	["寄せ1 本体の行の条件が仮引数 x（前は G20）", trial(["tt : x ?", "\tx : inc", "\tmap $x vs"]), "(: tt (? [x] (block (: x (unit inc)) (apply map (construct $x vs)))))", null, { severities: ["information/bare-function-return", "warning/dollar-non-function"] }],
+	["寄せ1 本体の行の条件が仮引数 x（前は G20）", trial(["tt : x ?", "\tx : inc", "\tmap $x vs"]), "(: tt (? [x] (block (: x inc) (apply map (construct $x vs)))))", null, { severities: ["warning/dollar-non-function"] }],
 	["寄せ1 w : v ⏎ v : w ⏎ $v は輪でない（どちらも枝。w・v はファイルの名前。前は未定義の名前の条件、その前は R80 で name-cycle、その前は G20）", trial(["w : 1", "v : 2", "tt : x ?", "\tw : v", "\tv : w", "\t$v"]), "(: tt (? [x] (block (: w v) (: v w) $v)))", null],
-	// 片イ（R125）：実体の `@f` が関数として開き、本体の返す所に残った裸の関数は `!_` と bare-function-return（前は G16）。
-	["R55 p : inc ⏎ tw : f [~r] ? @f ⏎ tw $p vs（`tw $inc vs` と同じ）（前は G16、その前は通る・未知）", trial(["p : inc", "tw : f [~r] ? @f", "tw $p vs"]), "(apply tw (construct $p vs))", "A", { severities: ["information/bare-function-return"] }],
+	// 実体の `@f` が関数として開き、本体の返す所に残った関数は、関数のまま返る。
+	["R55 p : inc ⏎ tw : f [~r] ? @f ⏎ tw $p vs（`tw $inc vs` と同じ）（前は G16、その前は通る・未知）", trial(["p : inc", "tw : f [~r] ? @f", "tw $p vs"]), "(apply tw (construct $p vs))", "未知", { diagCount: 0 }],
 	// R137（§5 Q91 の答え）：未定義の名前 zz は `!_` と分かる値（R21）で、その上に積んだ double は並置の単位で残る（`$[zz double]` は double の番地）。
 	["R137 $[zz double]（zz は未定義の名前で並置の単位、R21）", std("$[zz double]"), "$[zz double]", "A", { undef: ["zz@17"] }],
 ];
@@ -5772,15 +5732,15 @@ const r62Passes = [
 	["R62 hc [1] ($five + 0x10)（実体の f は点で、f == $vs は点どうしの比べ）", r62("hc [1] ($five + 0x10)"), "(apply hc (construct [1] [$five + 0x10]))", "A"],
 	["R62 その hc の実体（形 `N $+`。hc は R62 の定義の7つ目の行）", r62("hc [1] ($five + 0x10)"), "(: hc (? [[k] f] (inst N $+ (== f $vs))))", null, { at: STD.length + 6 }],
 	// R63（§5 Q64 の答え）：`!_` と分かる値を実体に渡しても、`$s` は s と同じ `!_` と分かる値（R56）。`use $s 1` は `use 1` と同じで、本体の返す所に残った
-	// 部分適用（bare-function-return、R125）。呼んだ所の答えは A（R81）。
+	// 部分適用は、渡した物が `!_` なので、値の段で `!_`。呼んだ所の種類は未知。
 	// 2026-11-08 の R138 から、書いた `!_`・`!_` を右辺に書いた名前（`un : !_`）・`$!_` は読む段で断る（代表は下の r62Written）。印 zero は R91・R115・R102 の
 	// 名前に残るので、下の行の `!_` と un は R115 の wv（欄 a だけの構造体 oz の無い欄 zz）に替えて、R63 の実体の形を見続ける。
-	["R63 hb : [s] ? use $s 1 ⏎ hb [s : wv]（R138 の前は `hb [s : !_]`。R60 の確かめの片は G20、その前は通った。R81 で A、前は未知）", r62([...R115W, "hb : [s] ? use $s 1", "hb [s : wv]"]), "(apply hb [s : wv])", "A"],
+	["R63 hb : [s] ? use $s 1 ⏎ hb [s : wv]（R138 の前は `hb [s : !_]`。R60 の確かめの片は G20、その前は通った。R81 で A、前は未知）", r62([...R115W, "hb : [s] ? use $s 1", "hb [s : wv]"]), "(apply hb [s : wv])", "未知"],
 	// 2026-10-28 の片9b：欄の `s : !_` は書かなかったことと同じ（R113）で `[s : !_]` は `[]`（R90 で実体を作らない）。上の行の答え（A）は同じ。実体の形を見る行は、
 	// 欄の値を `_` と分かる括り `[_]` に替えて R63 の意図（`_` を指す印は実体の鍵に入る）を保った（前は `hb [s : _]`。どれも前の綴り）。
-	["R63 その hb の実体（形 `{s:!_}`。`!_` を指す印は実体の鍵に入り、`$s` は値の口で消えて `use 1`。R56・R112）", r62([...R115W, "hb : [s] ? use $s 1", "hb [s : [wv]]"]), "(: hb (? [[s]] (inst {s:!_} (unit (apply use 1)))))", null, { at: -2 }],
-	["R63 hb [s : wv]（`!_` と分かる R115 の名前。R138 の前は `un : !_` の `hb [s : un]`。R81 で A）", r62([...R115W, "hb : [s] ? use $s 1", "hb [s : wv]"]), "(apply hb [s : wv])", "A"],
-	["R63 hb [s : [wv]]（`!_` と分かる名前だけの括り。R81 で A。R138 の前は `[s : [un]]`、その前は括った void の `[s : [_]]`（前の綴り））", r62([...R115W, "hb : [s] ? use $s 1", "hb [s : [wv]]"]), "(apply hb [s : [wv]])", "A"],
+	["R63 その hb の実体（形 `{s:!_}`。`!_` を指す印は実体の鍵に入り、`$s` は値の口で消えて `use 1`。R56・R112）", r62([...R115W, "hb : [s] ? use $s 1", "hb [s : [wv]]"]), "(: hb (? [[s]] (inst {s:!_} (apply use 1))))", null, { at: -2 }],
+	["R63 hb [s : wv]（`!_` と分かる R115 の名前。R138 の前は `un : !_` の `hb [s : un]`。R81 で A）", r62([...R115W, "hb : [s] ? use $s 1", "hb [s : wv]"]), "(apply hb [s : wv])", "未知"],
+	["R63 hb [s : [wv]]（`!_` と分かる名前だけの括り。R81 で A。R138 の前は `[s : [un]]`、その前は括った void の `[s : [_]]`（前の綴り））", r62([...R115W, "hb : [s] ? use $s 1", "hb [s : [wv]]"]), "(apply hb [s : [wv]])", "未知"],
 	["R63 hz : [s] ? $s ⏎ hz [s : wv]（R138 の前は `hz [s : !_]`）", r62([...R115W, "hz : [s] ? $s", "hz [s : wv]"]), "(apply hz [s : wv])", "A"],
 	["R63 hz : [s] ? $[s , _] ⏎ hz [s : wv]（単位律で縮む中身も。R138 の前は `hz [s : !_]`）", r62([...R115W, "hz : [s] ? $[s , _]", "hz [s : wv]"]), "(apply hz [s : wv])", "A"],
 	["R63 hz : [s] ? $[s , wv] ⏎ hz [s : vs]（形の見える値は値を読む参照で、今のまま。2026-11-16 の前は `$[s , _]`。恒等射の版は ff の版と比べる、R99〜R104 の節の終わり）", r62([...R115W, "hz : [s] ? $[s , wv]", "hz [s : vs]"]), "(apply hz [s : vs])", "A"],
@@ -6106,7 +6066,6 @@ const r64Passes = [
 	["R121 pb2 1 , 2（`,` の左の値が最後でない括りに入る）（前は G3）", r64("pb2 1 , 2"), "(, (unit (apply pb2 1)) 2)", "A", { leftoverDiag: ["(apply pb2 1)"] }],
 	["R121 fp inc 1 , 2（`,` の左の値が合成の最初の inc の口に入る）（前は G3）", r64("fp inc 1 , 2"), "(, (apply (compose fp inc) 1) 2)", "A", { leftoverDiag: [] }],
 	["R121 fp vs~ , 4（撒く項）（前は G3）", r64("fp vs~ , 4"), "(, (apply fp vs~) 4)", "A", { leftoverDiag: [] }],
-	// 片イ（R125）で G16 は廃止：空の流れ（R84 で書いた `!_` と同じ）を受けた本体の返す所に残った関数は `!_` と bare-function-return。
 	// （ここにあった `k2 : [~t] ? (inc t~)` ⏎ `k2 []`・`k2 : [~t] ? inc t~` ⏎ `k2 []`・`mq $_ []`・`t : y ? inc []~` の4行は、2026-11-08 の R138 で上の R70 の行と一緒に消した。）
 ];
 const r64Refused = [
@@ -6537,7 +6496,7 @@ const p1Passes = [
 	["R142 head (i 5 6) の head の実体（head (5 6) と同じ）", p1(["i : _", "head : [x ~xs] ? x", "head (i 5 6)"]), "(: head (? [[x ~xs]] (inst [N…] x)))", null, { at: -2 }],
 	// 射影の名前も器を運ぶ名前：括りの関数の実体の List の形の物は、実体を長さで分けない（R91）ので中身の見えない並び。
 	["R142 gt : [a b] ? add b ⏎ gt [1 2 , 3 4]（b は 3 4 を運び、届く口が2つなので未知）", p1(["gt : [a b] ? add b", "gt [1 2 , 3 4]"]), "(apply gt [1 2 , 3 4])", "未知", { severities: [] }],
-	["R142 その gt の実体（本体の根は未知で、bare-function-return を出さない）", p1(["gt : [a b] ? add b", "gt [1 2 , 3 4]"]), "(: gt (? [[a b]] (inst [[N…]…] (apply add b))))", null, { at: -2 }],
+	["R142 その gt の実体（本体の根は未知）", p1(["gt : [a b] ? add b", "gt [1 2 , 3 4]"]), "(: gt (? [[a b]] (inst [[N…]…] (apply add b))))", null, { at: -2 }],
 	["R142 gt : [a b] ? inc b ⏎ gt [1 2 , 3 4]（届く口が1つなら今のまま1項）", p1(["gt : [a b] ? inc b", "gt [1 2 , 3 4]"]), "(apply gt [1 2 , 3 4])", "A", { severities: [] }],
 	// 名前を名前で運ぶ別名（`c2 : cc`・`c2 : [cc]`）も、定義の根まで辿って要素の木で数える。
 	["R142 c2 : cc ⏎ use c2（cc : $inc 1。use cc と同じ）", p1(["cc : $inc 1", "c2 : cc", "use c2"]), "(apply use c2)", "A", { severities: [] }],
@@ -7050,7 +7009,7 @@ const r143Rows = [
 	["add _ 5 t（前に書いた 5 が2つ目の口を埋め、t は穴だけに届く）", "[~t]", "add _ 5 t", ["gt 1 2"], gtInst("(apply add (construct t 5))"), [], []],
 	["add 1 _ t", "[~t]", "add 1 _ t", ["gt 1 2"], gtInst("(apply add (construct 1 t))"), [], []],
 	["pair t（[a ~as] が頭を受け、[b ~bs] が残りを丸ごと受ける）", "[~t]", "pair t", ["gt 1 2"], gtInst("(apply pair t)"), [], []],
-	["add [~t]（括った持ち上げも要素1つ。add ~t と同じく本体の根に裸の関数が残る、R125）", "[~t]", "add [~t]", ["gt 1 2"], gtInst("(unit (apply add [~t]))"), [], ["information/bare-function-return"]],
+	["add [~t]（括った持ち上げも要素1つ。add ~t と同じく、残った関数が返る）", "[~t]", "add [~t]", ["gt 1 2"], gtInst("(apply add [~t])"), [], [], "未知"],
 	["inc t（下書きの例。値 2 2）", "[~t]", "inc t", ["gt 1 2"], gtInst("(apply inc t)"), [], []],
 	["inc t 5", "[~t]", "inc t 5", ["gt 1 2"], gtInst("(construct (apply inc t) 5)"), [], []],
 	["inc (inc t)（外の届く口も1つ）", "[~t]", "inc (inc t)", ["gt 1 2"], gtInst("(apply inc [inc t])"), [], []],
@@ -7062,15 +7021,15 @@ const r143Rows = [
 	["[+] t（可変長の口は丸ごと受ける。下書きの例、値 3）", "[~t]", "[+] t", ["gt 1 2"], gtInst("(apply [+] t)"), [], []],
 	["hf t（最後の括りの口は丸ごと受ける。下書きの例、値 1 2）", "[~t]", "hf t", ["gt 1 2"], gtInst("(apply hf t)"), [], []],
 	["fp t（名前を並べた括りの口は射影、R91）", "[~t]", "fp t", ["gt 1 2"], gtInst("(apply fp t)"), [], []],
-	["use $add t（t は use の2つ目の口だけに届く）", "[~t]", "use $add t", ["gt 1 2"], gtInst("(apply use (construct $add t))"), [], ["information/bare-function-return"]],
+	["use $add t（t は use の2つ目の口だけに届く）", "[~t]", "use $add t", ["gt 1 2"], gtInst("(apply use (construct $add t))"), [], [], "未知"],
 	["f3 1 2 t（残りの口が1つ）", "[~t]", "f3 1 2 t", ["gt 1 2"], gtInst("(apply f3 (construct 1 2 t))"), [], []],
 	["add (t ' 0) t（t ' 0 が1つ目の口を埋める）", "[~t]", "add (t ' 0) t", ["gt 1 2"], gtInst("(apply add (construct [t ' 0] t))"), [], []],
 	["h t（h : a [~xs] ? a。a が頭、xs が残り。実装で決めた所）", "[~t]", "h t", ["gt 1 2"], gtInst("(apply h t)"), [], []],
-	["add ~t（~t は要素1つなので add の2つ目の口が空き、本体の根に裸の関数が残る、R125）", "[~t]", "add ~t", ["gt 1 2"], gtInst("(unit (apply add ~t))"), [], ["information/bare-function-return"]],
-	["gt : [a b] ? add b（射影の名前は長さの見えない器でない）", "[a b]", "add b", ["gt 1 2"], gtInst("(unit (apply add b))", "[a b]"), [], ["information/bare-function-return"]],
-	["gt : [s] ? add s（射影の名前）", "[s]", "add s", ["gt 1 2"], gtInst("(unit (apply add s))", "[s]"), [], ["information/bare-function-return", "information/bracket-excess"]],
+	["add ~t（~t は要素1つなので add の2つ目の口が空き、残った関数が返る）", "[~t]", "add ~t", ["gt 1 2"], gtInst("(apply add ~t)"), [], [], "未知"],
+	["gt : [a b] ? add b（射影の名前は長さの見えない器でない）", "[a b]", "add b", ["gt 1 2"], gtInst("(apply add b)", "[a b]"), [], [], "未知"],
+	["gt : [s] ? add s（射影の名前）", "[s]", "add s", ["gt 1 2"], gtInst("(apply add s)", "[s]"), [], ["information/bracket-excess"], "未知"],
 ];
-for (const [name, params, body, calls, want, unsized, others] of r143Rows) {
+for (const [name, params, body, calls, want, unsized, others, kind = "A"] of r143Rows) {
 	total++;
 	let r;
 	try {
@@ -7083,7 +7042,7 @@ for (const [name, params, body, calls, want, unsized, others] of r143Rows) {
 	const got = show(r.trees[R143_AT]);
 	if (got !== want) problems.push(`gt の木 got:  ${got}`, `       want: ${want}`);
 	const last = r.trees[r.trees.length - 1];
-	if (calls[0].startsWith("gt ") && kindOf(last) !== "A") problems.push(`根の種類 got: ${kindOf(last)}  want: A`);
+	if (calls[0].startsWith("gt ") && kindOf(last) !== kind) problems.push(`根の種類 got: ${kindOf(last)}  want: ${kind}`);
 	const us = r.diagnostics.filter((d) => d.reason === "unsized-container");
 	if (JSON.stringify(us.map((d) => d.name)) !== JSON.stringify(unsized)) problems.push(`unsized-container got: ${JSON.stringify(us.map((d) => d.name))}  want: ${JSON.stringify(unsized)}`);
 	for (const d of us) {
@@ -7480,9 +7439,9 @@ const r73Passes = [
 	["R76 手続きの行の名前の恒等射は知らせない（1行の `i & y` と同じ、§5 Q15）", r73(["t7 : y ?", "\ti", "\ty", ""]), "(: t7 (? [y] (block (unit i) y)))", "A", { diagCount: 0 }],
 	["R76 1行の i & y（上と同じ）", r73(["t7 : y ? i & y"]), "(: t7 (? [y] (& (unit i) y)))", "A", { diagCount: 0 }],
 	["R76 枝の値の値の上に積まれた関数は R52 のまま", std(["t : y ?", "\ty > 0 : 5 inc", "\ty", ""]), "(: t (? [y] (block (: (> y 0) (construct 5 (unit inc))) y)))", "A", { leftoverDiag: ["inc"] }],
-	// 寄せ1（R128）から本体の `⇥w : inc inc` は条件 w の枝で、右辺は枝の値（返す所、R125）。合成は返す所に残った裸の関数で `(unit …)` と bare-function-return。
+	// 寄せ1（R128）から本体の `⇥w : inc inc` は条件 w の枝で、右辺は枝の値（返す所、R125）。合成は返す所に残った関数で、関数のまま返る。
 	// 条件 w が未定義の名前なら `!_` と分かる値で、定義の所で G22（R128・R21）なので、返す所の読みを見るため w をファイルで定義した。
-	["R76 本体の w : inc inc は枝の値で返す所（寄せ1。前は局所の定義の右辺は除く、Q50。R138 の前は w が未定義）", std(["w : 1", "t : y ?", "\tw : inc inc", "\ty", ""]), "(: t (? [y] (block (: w (unit (compose inc inc))) y)))", "A", { severities: ["information/bare-function-return"] }],
+	["R76 本体の w : inc inc は枝の値で返す所（寄せ1。前は局所の定義の右辺は除く、Q50。R138 の前は w が未定義）", std(["w : 1", "t : y ?", "\tw : inc inc", "\ty", ""]), "(: t (? [y] (block (: w (compose inc inc)) y)))", "A", { diagCount: 0 }],
 	["R76 名前の定義の右辺は今のまま L（Q50）", std(["c1 : inc inc", "c1 5"]), "(apply c1 5)", "A"],
 	// 片イ（R123）：`,` の被演算子に丸ごと残った関数は `!_`（木は `(unit inc)`）と leftover-lambda（前は `(, inc 3)` で、器の要素は関数を値として持った）。
 	["R76 器の要素（片イの R123 で inc は `!_`）（前は `(, inc 3)`）", std("inc , 3"), "(, (unit inc) 3)", "A", { diagCount: 1, leftoverDiag: ["inc"] }],
@@ -7545,26 +7504,25 @@ const r73Passes = [
 	["R74 i 1 2 inc（前は G18）", r73("i 1 2 inc"), "(construct 1 2 (unit inc))", "A", { leftoverDiag: ["inc"] }],
 	// 2026-11-06 の寄せ5（R136）から、余った inc は予想の上の余りで知らせない（前は leftoverDiag ["inc"]）。
 	["R74 i [,] 5 inc（`[,] 5 inc` と同じ）（前は G2(a)、その前は G18）", r73("i [,] 5 inc"), "(construct (apply [,] 5) (unit inc))", "未知", { leftoverDiag: [] }],
-	// 片イ（R125）：G16 は廃止。本体の返す所（1行の本体の根・1行だけの本体の行・枝の値・枝の後の既定の行）に残った裸の関数は `(unit …)` と
-	// bare-function-return、恒等射は知らせない。括りの関数の実体（mp2 の `[@h,] !_`・gi・AF1 の前の綴り）も同じ。
+	// 本体の返す所（1行の本体の根・1行だけの本体の行・枝の値・枝の後の既定の行）に残った関数と恒等射は、関数のまま返る。括りの関数の実体（mp2 の `[@h,] !_`・gi・AF1 の前の綴り）も同じ。
 	// 「R75 mp2 $[[x] ? x inc] []（写像は呼ばれず G20 ではない。片6 の R95 で本体 `[@h,] !_`）」は、2026-11-08 の R138 で書いた `[]` を断るので消した（代表は下の
 	// r73Written。読む段が長さ 0 と分かる流れは R91 の足りない射影の名前の `c~` だけ、R84・R95 の狭め）。
-	["R76 t : y ? inc（`?` の本体の根の丸ごとの関数、R33）（前は G16）", std("t : y ? inc"), "(: t (? [y] (unit inc)))", null, { severities: ["information/bare-function-return"] }],
-	["R76 1行だけの本体 ⇥inc（1行の `t : y ? inc` と同じ。最初の版は `!_` で通した）（前は G16）", std(["t : y ?", "\tinc", ""]), "(: t (? [y] (block (unit inc))))", null, { severities: ["information/bare-function-return"] }],
-	["R76 1行だけの本体 ⇥[+ m] の adder2 5 3（1行の `adder2 : m ? [+ m]` と同じ。最初の版は A）（前は G16）", std(["adder2 : m ?", "\t[+ m]", "", "adder2 5 3"]), "(construct (apply adder2 5) 3)", "A", { severities: ["information/bare-function-return"] }],
-	["R76 1行だけの本体 ⇥add y（最初の版は A）（前は G16）", std(["t : y ?", "\tadd y", "", "t 1 2"]), "(construct (apply t 1) 2)", "A", { severities: ["information/bare-function-return"] }],
-	["R76 1行だけの本体 ⇥(inc)（前は G16）", std(["t : y ?", "\t(inc)", ""]), "(: t (? [y] (block (unit [inc]))))", null, { severities: ["information/bare-function-return"] }],
-	["R76 1行だけの本体 ⇥_（1行の `t : y ? _` と同じ。恒等射は知らせない）（前は G16）", std(["t : y ?", "\t_", ""]), "(: t (? [y] (block (unit _))))", null, { diagCount: 0 }],
-	["R76 1行だけの本体 ⇥z ? z + y（裸のラムダ）（前は G16）", std(["t : y ?", "\tz ? z + y", ""]), "(: t (? [y] (block (unit (? [z] (+ z y))))))", null, { severities: ["information/bare-function-return"] }],
-	["R76 1行だけの本体 ⇥[z ? z + y]（括ったラムダ、上と同じ）（前は G16）", std(["t : y ?", "\t[z ? z + y]", ""]), "(: t (? [y] (block (unit [z ? z + y]))))", null, { severities: ["information/bare-function-return"] }],
-	["R76 枝の値が関数（最初の版は `!_` で通した）（前は G16）", std(["t : y ?", "\ty > 0 : inc", "\ty", ""]), "(: t (? [y] (block (: (> y 0) (unit inc)) y)))", null, { severities: ["information/bare-function-return"] }],
-	["R76 枝の値が恒等射（知らせない）（前は G16）", std(["t : y ?", "\ty > 0 : _", "\ty", ""]), "(: t (? [y] (block (: (> y 0) (unit _)) y)))", null, { diagCount: 0 }],
-	["R76 枝の値が裸のラムダ（前は G16）", std(["t : y ?", "\ty > 0 : z ? z + y", "\ty", ""]), "(: t (? [y] (block (: (> y 0) (unit (? [z] (+ z y)))) y)))", null, { severities: ["information/bare-function-return"] }],
-	["R76 枝の後の既定の行が関数（前は G16）", std(["t : y ?", "\ty > 0 : 1", "\tinc", ""]), "(: t (? [y] (block (: (> y 0) 1) (unit inc))))", null, { severities: ["information/bare-function-return"] }],
-	["R76 1行だけの本体 ⇥[+ inc]（区間の綴りは種類が未知でも、1行の `q : x ? [+ inc]` と同じ）（前は G16）", std(["q : x ?", "\t[+ inc]", ""]), "(: q (? [x] (block (unit [+ inc]))))", null, { severities: ["information/bare-function-return"] }],
-	["R76 枝の値の区間の綴り（前は G16）", std(["q : x ?", "\tx > 0 : [+ inc]", "\tx", ""]), "(: q (? [x] (block (: (> x 0) (unit [+ inc])) x)))", null, { severities: ["information/bare-function-return"] }],
-	["R76 括りの関数の実体の1行だけの本体の区間の綴り（前は G16）", std(["gi : [x ~xs] ?", "\t[+ inc]", "", "gi 1 2"]), "(apply gi (construct 1 2))", "A", { severities: ["information/bare-function-return"] }],
-	["R76 括りの関数の実体の1行だけの本体（AF1 の前の綴り）（前は G16）", src(["g : [say] ? say 1", "f : [x ~xs] ?", "\t[z ? hh1 z]", "", "kk : y ? f [1 2]", "hh1 : y ? (g [say : [w ? f [1 2]]]) y"]), "(: hh1 (? [y] (construct [g [say : [w ? f [1 2]]]] y)))", null, { severities: ["information/bare-function-return"] }],
+	["R76 t : y ? inc（`?` の本体の根の丸ごとの関数、R33）（前は G16）", std("t : y ? inc"), "(: t (? [y] inc))", null, { diagCount: 0 }],
+	["R76 1行だけの本体 ⇥inc（1行の `t : y ? inc` と同じ。最初の版は `!_` で通した）（前は G16）", std(["t : y ?", "\tinc", ""]), "(: t (? [y] (block inc)))", null, { diagCount: 0 }],
+	["R76 1行だけの本体 ⇥[+ m] の adder2 5 3（1行の `adder2 : m ? [+ m]` と同じ。最初の版は A）（前は G16）", std(["adder2 : m ?", "\t[+ m]", "", "adder2 5 3"]), "(construct (apply adder2 5) 3)", "未知", { diagCount: 0 }],
+	["R76 1行だけの本体 ⇥add y（最初の版は A）（前は G16）", std(["t : y ?", "\tadd y", "", "t 1 2"]), "(construct (apply t 1) 2)", "未知", { diagCount: 0 }],
+	["R76 1行だけの本体 ⇥(inc)（前は G16）", std(["t : y ?", "\t(inc)", ""]), "(: t (? [y] (block [inc])))", null, { diagCount: 0 }],
+	["R76 1行だけの本体 ⇥_（1行の `t : y ? _` と同じ。恒等射は知らせない）（前は G16）", std(["t : y ?", "\t_", ""]), "(: t (? [y] (block _)))", null, { diagCount: 0 }],
+	["R76 1行だけの本体 ⇥z ? z + y（裸のラムダ）（前は G16）", std(["t : y ?", "\tz ? z + y", ""]), "(: t (? [y] (block (? [z] (+ z y)))))", null, { diagCount: 0 }],
+	["R76 1行だけの本体 ⇥[z ? z + y]（括ったラムダ、上と同じ）（前は G16）", std(["t : y ?", "\t[z ? z + y]", ""]), "(: t (? [y] (block [z ? z + y])))", null, { diagCount: 0 }],
+	["R76 枝の値が関数（最初の版は `!_` で通した）（前は G16）", std(["t : y ?", "\ty > 0 : inc", "\ty", ""]), "(: t (? [y] (block (: (> y 0) inc) y)))", null, { diagCount: 0 }],
+	["R76 枝の値が恒等射（知らせない）（前は G16）", std(["t : y ?", "\ty > 0 : _", "\ty", ""]), "(: t (? [y] (block (: (> y 0) _) y)))", null, { diagCount: 0 }],
+	["R76 枝の値が裸のラムダ（前は G16）", std(["t : y ?", "\ty > 0 : z ? z + y", "\ty", ""]), "(: t (? [y] (block (: (> y 0) (? [z] (+ z y))) y)))", null, { diagCount: 0 }],
+	["R76 枝の後の既定の行が関数（前は G16）", std(["t : y ?", "\ty > 0 : 1", "\tinc", ""]), "(: t (? [y] (block (: (> y 0) 1) inc)))", null, { diagCount: 0 }],
+	["R76 1行だけの本体 ⇥[+ inc]（区間の綴りは種類が未知でも、1行の `q : x ? [+ inc]` と同じ）（前は G16）", std(["q : x ?", "\t[+ inc]", ""]), "(: q (? [x] (block [+ inc])))", null, { diagCount: 0 }],
+	["R76 枝の値の区間の綴り（前は G16）", std(["q : x ?", "\tx > 0 : [+ inc]", "\tx", ""]), "(: q (? [x] (block (: (> x 0) [+ inc]) x)))", null, { diagCount: 0 }],
+	["R76 括りの関数の実体の1行だけの本体の区間の綴り（前は G16）", std(["gi : [x ~xs] ?", "\t[+ inc]", "", "gi 1 2"]), "(apply gi (construct 1 2))", "未知", { diagCount: 0 }],
+	["R76 括りの関数の実体の1行だけの本体（AF1 の前の綴り）（前は G16）", src(["g : [say] ? say 1", "f : [x ~xs] ?", "\t[z ? hh1 z]", "", "kk : y ? f [1 2]", "hh1 : y ? (g [say : [w ? f [1 2]]]) y"]), "(: hh1 (? [y] (construct [g [say : [w ? f [1 2]]]] y)))", null, { diagCount: 0 }],
 	// 片イ（R120）：口1つで閉じた `[' 0]` が引いた物（種類の未知な項）の後ろの項は積む予想（前は G2(a)）。STD の fs は `$inc , $double , 3` で、
 	// `[' 0] fs` は番地（値）なので A（R123）。
 	["R77 inc [' 0] [1 2] 5（引いた物が未知で、後ろに項。前は未知の根）（前は G2(a)）", std("inc [' 0] [1 2] 5"), "(construct (apply (compose inc [' 0]) [1 2]) 5)", "未知"],
@@ -7635,7 +7593,7 @@ for (const [name, s, want, inst] of r73Refused) checkRefused(name, s, want, inst
 // R138 の代表の断り（この節で主題が書いた `!_`・書いた空の器だった行）。
 const r73Written = [
 	["R74 i inc !_（末尾の書いた `!_`。R138 の前は R28 で inc が残り `(unit inc)`）", r73("i inc !_"), "void-written", 0, "!_"],
-	["R75 mp2 $[[x] ? x inc] []（書いた空の器。R138 の前は `(apply mp2 (construct $[[x] ? x inc] []))` と bare-function-return）", r73("mp2 $[[x] ? x inc] []"), "empty-written", 0, "[]"],
+	["R75 mp2 $[[x] ? x inc] []（書いた空の器）", r73("mp2 $[[x] ? x inc] []"), "empty-written", 0, "[]"],
 ];
 for (const [name, s, reason, fromEnd, x] of r73Written) checkWrittenAt(name, s, reason, fromEnd, x);
 // R78 `5 @x`：x は未定義の名前で、読む段は name-undefined を知らせる（R21）。`@x` は `@w`（w : pw ' zz）と同じく `!_` と分かる値（R49、§5 Q109 の答え）で、
@@ -7737,20 +7695,19 @@ const r80Passes = [
 	["R82 p : 5 ⏎ @p 3（印の無い値は今のまま入力の項）", std(["p : 5", "@p 3"]), "(apply @p 3)", "未知"],
 	// 片イ（R120）：局所の関数の再帰は、ファイルの再帰と同じく読みが決まっているので通る（R120 の文面の例。前は G7）。
 	// 寄せ1（R128）から sq は未定義の名前で、本体の `sq z`・`sq y` は `!_ z`・`!_ y`（前は R120 で局所の関数の再帰として通り、diagnostics は無かった）。
-	// 片イ（R125）：本体の返す行に残った局所の関数は `!_` と bare-function-return（前は G16）。寄せ1（R128）から最後の行の sq は未定義の名前の `!_`（関数でない）で、
-	// bare-function-return は枝の値の `z ? z * z` の分。
+	// 寄せ1（R128）から最後の行の sq は未定義の名前の `!_`（関数でない）。
 	// 局所の定義の覚えの2行は、h の定義の行の `uu (p [x])`（種類の未知な項の G7）で見ていたが、片イ（R120）でその G7 が無くなり通る。今は、並べ方に依らず
 	// 同じ根（`p [zz]` の zz は未定義で、括りの口には空の器が届き、最後の括りなので本体を読まずに `!_`、R122）で通ることだけを見る（前は G7）。
 	// 寄せ1（R128）から `⇥v : h 1` は条件 v の枝で、v も未定義の名前（undefined-name が v と zz の2つ）。
 	// 条件は p の括りの仮引数 k、実引数は R115 の wv（`[wv]` は R90 で本体を読まない）。枝の条件に未定義の名前を置けば `!_` と分かる値で、定義の所の G22（R128・R21）。
 	["R80 局所の定義の覚えは解き直しで消す（p が先）（前は G7。R138 の前は `⇥v : h 1` ⏎ `⇥v` の `p [zz]`）", src([...R115W, "uu : x ? [,] x", "p : [k] ?", "\tk : h 1", "\tk", "", "h : x ? uu (p [x])", "p [wv]"]), "(apply p [wv])", "A"],
 	["R80 局所の定義の覚えは解き直しで消す（h が先）（前は G7。R138 の前は `⇥v : h 1` ⏎ `⇥v` の `p [zz]`）", src([...R115W, "uu : x ? [,] x", "h : x ? uu (p [x])", "p : [k] ?", "\tk : h 1", "\tk", "", "p [wv]"]), "(apply p [wv])", "A"],
-	// 片イ（R125）：実体の本体の根の `@f x`（add の部分適用）は `!_` と bare-function-return（R125 の文面の `use $add 5 3` の例と同じ。前は G16）。
+	// 実体の本体の根の `@f x`（add の部分適用）は、関数のまま返る。
 	// 2026-11-07 の R137（§5 Q91 の答え）：未定義の名前 sq は `!_` と分かる値で、その上に積んだ double は並置の単位で残る（ファイルの `$[zz double]` と同じ）。
-	// 前は値 `_` の上に積まれて余った double で R59 の G20（下の r80Refused にあった）。知らせは undefined-name と、枝の値の bare-function-return（どれも information）。
+	// 前は値 `_` の上に積まれて余った double で R59 の G20（下の r80Refused にあった）。知らせは undefined-name（information）。
 	// `!_` と分かる名前は R115 の wv で見る（ファイルの行）。未定義の名前の `$[zz double]` も同じ木で、読む段は name-undefined を知らせる（R21）。
 	["R137 $[wv double]（`!_` と分かる名前の上に積んだ double は並置の単位で残る。R138 の前は本体の未定義の sq の `$[sq double]`、その前は R59 の G20、その前は R80 で A）", std([...R115W, "$[wv double]"]), "$[wv double]", "A", { diagCount: 0 }],
-	["R81 use $add 5（実体の本体の根が口の開いた関数、括りの関数の実体と同じ）（前は G16、その前は未知の根）", std("use $add 5"), "(apply use (construct $add 5))", "A", { severities: ["information/bare-function-return"] }],
+	["R81 use $add 5（実体の本体の根が口の開いた関数、括りの関数の実体と同じ）（前は G16、その前は未知の根）", std("use $add 5"), "(apply use (construct $add 5))", "未知", { diagCount: 0 }],
 ];
 const r80Refused = [
 	// R80：今のまま断る所と、局所の値の輪。局所の値の輪（`w : v` ⏎ `v : w`・`v : f9 1` ⏎ `f9 : z ? v`）の name-cycle と局所の関数の番地（`lf : $inc` ⏎ `lf + 1`）の
@@ -8301,9 +8258,8 @@ const r94Passes = [
 	// `inc [e0~]`・`(add [!_~] 3) 5`・`inc [!_~] 5`・`map inc [!_~]`）も、R138 で外した。
 	// 合成の中で値の口に入る所は、いちばん上の関数の今の段（合成の頭から順）の口：頭が可変長の口なら器を受ける（§5 Q75 (b)）。この2行（`mx inc []`・`[* 2,] inc []`）と、
 	// 2026-10-28 の R105 で下の r94Refused から移した3行（`double f2 [] inc 5`・`go [] inc 5`・`mx !_ [] inc`）も、書いた `[]`・`!_` の行なので外した。
-	// 片イ（R125）で G16 は廃止。R95 の帰結の本体の根に残る点なしの関数は `!_` と bare-function-return、恒等射は知らせない（前は G16）。`[~t]` だけの括りは空でも本体を
-	// 読む（R122）。この3行（`k3 []`・`k5 []`・`k6 []`）と、問い2 の書いた時点で長さ 0 と分かる List を畳む3行（`fold $add []`・`fold $add e0`・`g3 []`。R125 の文面の
-	// `fold $add []`）は、書いた `[]` と `e0 : []` の行なので外した（実行時に空になる List の行は上の問い2 の記録）。
+	// 本体の根に残る点なしの関数と恒等射は、関数のまま返る。`[~t]` だけの括りは空でも本体を
+	// 読む（R122）。この3行（`k3 []`・`k5 []`・`k6 []`）と、問い2 の書いた時点で長さ 0 と分かる List を畳む3行（`fold $add []`・`fold $add e0`・`g3 []`）は、書いた `[]` と `e0 : []` の行なので外した（実行時に空になる List の行は上の問い2 の記録）。
 ];
 const r94Refused = [
 	// R94：書いた `!_` と同じ門
@@ -8698,9 +8654,9 @@ const r99Passes = [
 	["R101 [$five , 1]（要素ごとに持ち上げる。案内の綴り）", r99("[$five , 1]"), "[$five , 1]", "A", { severities: WARN }],
 	["R101 [$inc , $double]", r99("[$inc , $double]"), "[$inc , $double]", "A", { diagCount: 0 }],
 	["R101 pq9 : 5 , 99 ⏎ $pq9（名前を通した積は値の持ち上げで警告）", r99(["pq9 : 5 , 99", "$pq9"]), "$pq9", "A", { severities: WARN }],
-	// 片イ（R125）で G16 は廃止。下ろした関数を本体の根に返す形は `!_` と bare-function-return（前は G16）。
-	["R102 hw [s : $inc]（前は G16）", r99("hw [s : $inc]"), "(apply hw [s : $inc])", "A", { severities: ["information/bare-function-return"] }],
-	["R102 t : y ? $inc ' 0（下ろした関数を本体の根に返す）（前は G16）", r99("t : y ? $inc ' 0"), "(: t (? [y] (unit (' $inc 0))))", null, { severities: ["information/bare-function-return"] }],
+	// 下ろした関数を本体の根に返す形は、関数のまま返る。
+	["R102 hw [s : $inc]（前は G16）", r99("hw [s : $inc]"), "(apply hw [s : $inc])", "未知", { diagCount: 0 }],
+	["R102 t : y ? $inc ' 0（下ろした関数を本体の根に返す）（前は G16）", r99("t : y ? $inc ' 0"), "(: t (? [y] (' $inc 0)))", null, { diagCount: 0 }],
 	// 寄せ1（R128）：本体の `⇥p : 1 , $[p + 1]` は条件 p の枝で、持ち上げの中の p も未定義の名前なので輪は無い（§5 Q78 (b) の本体の分は無い）。条件 p は
 	// 未定義の名前で `!_` と分かる値なので、定義の所で G22（R128・R21。下の r99WrittenRows）。
 	// 2026-11-07 の R137（§5 Q91 の答え）：括った `(inc , double)` は、R123 で両方の辺が `!_` の `,`（`!_ , !_`）を括った物で、`!_` と分かる値として `,` の単位で消える。
@@ -9038,7 +8994,6 @@ const r105Refused = [
 for (const [name, s, want, kind, extra] of r105Passes) checkPass(name, s, want, kind, extra);
 for (const [name, s, want, inst] of r105Refused) checkRefused(name, s, want, inst);
 // 片イ（R125・R126）で G16・G15 は廃止したので、R109 の G16 の言い分の3行（`fold $add []`・`g16 []`・`k7 [1]`）と G15 の言い分の1行（`go 1 2 _ 3`）は外した。
-// 今の bare-function-return の文面には、R109 の「空は `_` と書く」（前の綴り）の案内は無い（空の List でも同じ文面）。
 // R105 の残りの G5 の言い分（`(go _ 2) 1 !_ 5`）は、2026-11-08 の R138 で外した（書いた `!_` は読む段の void-written）。
 const r105Messages = [];
 for (const [name, s, gateId, must, mustNot] of r105Messages) {
@@ -9307,10 +9262,10 @@ const fix9bPasses = [
 	// 片9a の直しの確かめ：R110 の「適用の結果と分かる項」に、枝の無い本体の局所の定義（R80）も入る（法則27）。→ 2026-11-04 の寄せ1（R128）で R80 と法則27 は
 	// 廃止。本体の `⇥wl : gq 1` ⏎ `⇥wl !_` ⏎ `⇥a` は、最後の枝の後に裸の行が2つの本体で R130 の断り（下の fix9bRefused）。ファイルの `wl : gq 1` の形（本体の `⇥wl !_`）と、
 	// `(_ !_) , i == 2`（R108 の恒等射の括り）の2行は、2026-11-08 の R138 で外した（R110・R108 は廃止、書いた `!_` は読む段の void-written）。
-	// 片イ（R125）で G16 は廃止。名前を挟んでも本体の根の裸の関数は `inc (ob ' c)` と同じく `!_` と bare-function-return（前は G16）。
-	// 本体の `inc w` の w はファイルの `!_` と分かる名前で、`inc (ob ' c)` と同じく返す所の inc は `!_` と bare-function-return。本体の枝 `⇥w : ob ' c` を前に
+	// 名前を挟んでも、本体の根に残った関数は `inc (ob ' c)` と同じ。
+	// 本体の `inc w` の w はファイルの `!_` と分かる名前で、`inc (ob ' c)` と同じく返す所に inc が残る（渡した物の解が無いので、値の段で `!_`）。本体の枝 `⇥w : ob ' c` を前に
 	// 置くと、条件 w も値 `ob ' c` も `!_` と分かる値なので、定義の所で G22（R128。下の fix9bRefused）。
-	["確かめ g2 : y ? ⏎ ⇥inc w は `inc (ob ' c)` の本体と同じ（w はファイルの `!_` と分かる名前）", r111([...OB, "w : ob ' c", "g2 : y ?", "\tinc w", "", "g2 1"]), "(apply g2 1)", "A", { severities: ["information/bare-function-return"] }],
+	["確かめ g2 : y ? ⏎ ⇥inc w は `inc (ob ' c)` の本体と同じ（w はファイルの `!_` と分かる名前）", r111([...OB, "w : ob ' c", "g2 : y ?", "\tinc w", "", "g2 1"]), "(apply g2 1)", "未知", { diagCount: 0 }],
 	// 片イ（R120）で種類の未知な項の G7 は廃止。外の名前を隠す行の無い本体の局所の wz は局所の定義として読めるので、`wz _` は通った（前は G7）。
 	// 片イ（R120）：外の名前を隠しうる行のある本体の w は R120 の例外（局所の名前）に入らず、ファイルの定義で読んだ（§5 Q85 (h)）。
 	// → 2026-11-04 の寄せ1（R128）で、この2つの3行の本体（`⇥wz : @$gf` ⏎ `⇥wz !_` ⏎ `⇥a`・`⇥w : @$gf` ⏎ `⇥w !_` ⏎ `⇥a`）は最後の枝の後に裸の行が2つで R130 の断り
@@ -9678,19 +9633,13 @@ const yose1ConditionRefused = [
 ];
 for (const [name, s, want] of yose1ConditionRefused) checkRefused(name, s, want);
 
-// どの枝の値も本体の返す所なので、残った裸の関数は、最後の枝でも最後でない枝でも「関数は `!_` を返します」と知らせる（R125）。
+// どの枝の値も本体の返す所なので、残った関数は、最後の枝でも最後でない枝でも、関数のまま返る（知らせは出ない）。
 {
 	const bfrCases = [
-		["最後でない枝2つと既定の行", src(["inc : x ? x + 1", "t : x ?", "\tx > 0 : inc", "\tx < 0 : inc", "\tinc", "", "t 1"]), 3],
-		["既定の行の無い本体の最後の枝は返す所", src(["inc : x ? x + 1", "t : x ?", "\tx > 0 : inc", "\tx < 0 : inc", "", "t 1"]), 2],
+		["最後でない枝2つと既定の行", src(["inc : x ? x + 1", "t : x ?", "\tx > 0 : inc", "\tx < 0 : inc", "\tinc", "", "t 1"]), "(: t (? [x] (block (: (> x 0) inc) (: (< x 0) inc) inc)))"],
+		["既定の行の無い本体の最後の枝は返す所", src(["inc : x ? x + 1", "t : x ?", "\tx > 0 : inc", "\tx < 0 : inc", "", "t 1"]), "(: t (? [x] (block (: (> x 0) inc) (: (< x 0) inc))))"],
 	];
-	for (const [name, s, returns] of bfrCases) {
-		total++;
-		const msgs = resolve(s).diagnostics.filter((d) => d.reason === "bare-function-return").map((d) => d.message);
-		const r = msgs.filter((m) => m.includes("関数は `!_` を返します")).length;
-		if (msgs.length === returns && r === returns) ok(`言い分 寄せ1 bare-function-return ${name}`);
-		else fail(`言い分 寄せ1 bare-function-return ${name}`, `返す ${r}/${returns}`, ...msgs);
-	}
+	for (const [name, s, tree] of bfrCases) checkPass(`寄せ1 枝の値の関数 ${name}`, s, tree, null, { at: 1, diagCount: 0 });
 }
 
 // 寄せ1 の R128 の外：括った関数の本体（`? [` ⏎ 字下げの行 ⏎ `]`）の行は枝でなく、返す構造体の欄（細目2。match_case.md「`?` 直後のトークンが Indent か `[` か
@@ -10124,12 +10073,12 @@ for (const [name, s, must, mustNot] of r131Messages) {
 		["入れ子の構造体の欄", ["o :", "\tn :", "\t\tm :", "\t\t\t\ty : 2", "\t\t\t? y", "", "o"], "o", "A"],
 		["括りの関数の本体の中置の右のブロックの欄", ["b : [z] ? z ,", "\t\tm :", "\t\t\t\ty : 2", "\t\t\t? y", "", "b [1]"], "(apply b [1])", "A"],
 		["ファイルの定義", ["h :", "\t\ty : 1", "\t? y + 1", "", "h 2"], "(apply h 2)", "未知"],
-		["枝の値の1行の関数", ["f : c ?", "\tc : [y ? y]", "\t0", "", "f 1"], "(apply f 1)", "A"],
+		["枝の値の1行の関数", ["f : c ?", "\tc : [y ? y]", "\t0", "", "f 1"], "(apply f 1)", "未知"],
 		["既定値の値の1行の関数", ["g :", "\t\tx", "\t\tz : [y ? y]", "\t? x", "", "g 1"], "(apply g (construct 1 !_))", "未知"],
 		["既定値の値が関数の名前", ["g : y ? y", "h :", "\t\tx", "\t\tz : g", "\t? x", "", "h 1"], "(apply h (construct 1 !_))", "未知"],
 		["枝の値が `$g`", ["g : y ? y", "f : c ?", "\tc : $g", "\t0", "", "f 1"], "(apply f 1)", "A"],
 		// 本体の入れ子の `?` の右のブロック：仕様は param-block-position（R134）、実装は通る（§6.4）。
-		["本体の入れ子の `?` の右のブロック（§5 Q88、今のまま）", ["f : x ?", "\t\ty : 1", "\t? x + y", "", "f 1"], "(apply f 1)", "A"],
+		["本体の入れ子の `?` の右のブロック（§5 Q88、今のまま）", ["f : x ?", "\t\ty : 1", "\t? x + y", "", "f 1"], "(apply f 1)", "未知"],
 		// 枝の値・既定値の値の中の構造体の欄の関数：仕様は param-block-position（R134）、実装は通る（§6.4）。
 		["枝の値の中置の右のブロックの欄（§5 Q88 (b)、今のまま）", ["f : c ?", "\tc : 1 ,", "\t\tm :", "\t\t\t\ty : 1", "\t\t\t? y", "\t0", "", "f 1"], "(apply f 1)", "A"],
 		["既定値の値のブロックの欄（§5 Q88 (b)、今のまま）", ["g :", "\t\tx", "\t\tk :", "\t\t\tm :", "\t\t\t\t\ty : 1", "\t\t\t\t? y", "\t? x", "", "g 1"], "(apply g (construct 1 !_))", "未知"],
@@ -10298,7 +10247,7 @@ for (const [name, s, must, mustNot] of r131Messages) {
 		// 本体の行と枝の行（前は定義の行 1）
 		["本体の枝の値の未定義の名前 inc は、その枝の行の G22（R128・R21）", ["hh : a ?", "\ta : inc", "\ta 5"], "ERR coproduct-bare-rest-param G22 @2"],
 		["枝の条件の未定義の名前 yy は、その枝の行の G22（R128・R21）", ["t : a ?", "\ta > 0 : 1", "\tyy : 5", "\ta", "", "t 1 inc"], "ERR coproduct-bare-rest-param G22 @3"],
-		["枝の値の裸の関数（bare-function-return）は、その枝の行（条件の sq はファイルの sq。前の綴りは sq が未定義の名前で、既定の行は `$[sq]`）", ["sq : 0", "tt : x ?", "\tsq : z ? z * z", "\t0"], "bare-function-return@3"],
+		["枝の値の関数は、関数のまま返るので知らせない（条件の sq はファイルの sq）", ["sq : 0", "tt : x ?", "\tsq : z ? z * z", "\t0"], ""],
 		["枝の値のブロックの中の枝は、その行（条件の未定義の名前 sq の G22）", ["tt : x ?", "\tx > 0 :", "\t\tsq : z ? z * z", "\t\tmap $sq x", "\t0"], "ERR coproduct-bare-rest-param G22 @3"],
 		["本体の最後の行の余る関数は、その行", ["inc : x ? x + 1", "h : f x ?", "\tf x", "\tinc"], "leftover-lambda@4"],
 		// 返す所の番地の G21 も、その返す行・枝の行（2026-11-06 の寄せ5 の確かめの直し。前は本体の書き始めの行 2・2 と、ブロックを値に持つ枝の行 3）
@@ -10319,12 +10268,12 @@ for (const [name, s, must, mustNot] of r131Messages) {
 		["仮引数のブロックの ? の行の1行の本体は、? の行", ["inc : x ? x + 1", "p :", "\t\tx", "\t? zz"], "name-undefined@4"],
 		["欄の仮引数のブロックの ? の行の本体は、? の行", ["inc : x ? x + 1", "o :", "\tm :", "\t\t\ty", "\t\t? zz + y"], "name-undefined@5"],
 		// `?` の行の本体の中の入れ子の関数の P2（同名と隠し）と param-not-name も、その `?` の行（読む段の checkParamNames。2026-11-06 の寄せ5 の確かめの直し。
-		// 前は定義の書き始めの行 2。解く段の bare-function-return と同じ `?` の行に揃えた）
+		// 前は定義の書き始めの行 2。`?` の行に揃えた）
 		["定義の行の下の ? の行の入れ子の同名は、? の行", ["a : 1", "f : x", "\t? y y ? 1"], "ERR name-duplicate P2 @3"],
-		["定義の行の下の ? の行の入れ子の隠しは、? の行", ["a : 1", "f : x", "\t? a ? a"], "bare-function-return@3,name-shadow@3"],
+		["定義の行の下の ? の行の入れ子の隠しは、? の行", ["a : 1", "f : x", "\t? a ? a"], "name-shadow@3"],
 		["定義の行の下の ? の行の入れ子の名前でない仮引数は、? の行", ["a : 1", "f : x", "\t? 1 ? 1"], "ERR param-not-name  @3"],
 		["仮引数のブロックの下の ? の行の入れ子の同名は、? の行", ["a : 1", "f :", "\t\tx", "\t? y y ? 1"], "ERR name-duplicate P2 @4"],
-		["仮引数のブロックの下の ? の行の入れ子の隠しは、? の行", ["a : 1", "f :", "\t\tx", "\t? a ? a"], "bare-function-return@4,name-shadow@4"],
+		["仮引数のブロックの下の ? の行の入れ子の隠しは、? の行", ["a : 1", "f :", "\t\tx", "\t? a ? a"], "name-shadow@4"],
 		["仮引数のブロックの下の ? の行の入れ子の名前でない仮引数は、? の行", ["a : 1", "f :", "\t\tx", "\t? 1 ? 1"], "ERR param-not-name  @4"],
 		// 2行以上の括りの行（前は括りの書き始めの行 1）
 		["2行の括りの2行目の門（G7）は、その行", ["[sq : z ? z * z", "sq 5]"], "ERR coproduct-unknown-kind G7 @2"],
@@ -10354,7 +10303,7 @@ for (const [name, s, must, mustNot] of r131Messages) {
 		["括りの関数の返す行の番地は、本体の書いた行（寄せ5 の確かめの直し。前は 2）", ["x : 5", "gw : [y] ?", "\ty > 0 : 1", "\t$x + 0x10", "", "gw [1]"], "ERR coproduct-address-arith G21 @4"],
 		["実体の本体の未定義の名前は、本体の書いた行（実体が2つでも1回）", ["kk : [y] ? y inc", "kk 1", "kk [1 2]"], "bracket-excess@3,name-undefined@1"],
 		["bracket-excess は呼んだ行のまま（前の行の inc を外した形）", ["kk : [y] ? y", "kk 1", "kk [1 2]"], "bracket-excess@3"],
-		["実体の本体の bare-function-return は、本体の書いた行", ["p : [x] ? [y ? p [y]]", "p [1]"], "bare-function-return@1"],
+		["実体の本体が返す関数は、関数のまま返るので知らせない", ["p : [x] ? [y ? p [y]]", "p [1]"], ""],
 		["実体の字下げの本体の未定義の名前は、その行", ["b : [y] ?", "\ty > 0 : 1", "\ty inc", "", "b [1]"], "name-undefined@3"],
 		["深さの門（G7、普通の門）は、深くする呼び出しを書いた本体の行", ["f : [x ~xs] ? f [xs xs]", "f [1 2]"], "ERR coproduct-unknown-kind G7 @1"],
 		// 呼ばない括りの関数の本体（name-shadow は読まない本体でも出す、R133）
@@ -10402,7 +10351,7 @@ for (const [name, s, must, mustNot] of r131Messages) {
 	}
 }
 // 寄せ5 R136（2026-11-06、§5 Q85 (l) を閉じた）：種類の未知な項（関数でありうる項）の上に積んで余った関数は、読む段の予想の木の上では leftover-lambda を
-// 知らせない（木の `(unit …)` は今のまま）。実体が当たれば、当たった方の知らせを1つ出す（`h $inc 5` は leftover-lambda、`h $add 5` は bare-function-return。
+// 知らせない（木の `(unit …)` は今のまま）。実体が当たれば、当たった方の知らせを1つ出す（`h $inc 5` は leftover-lambda、`h $add 5` は部分適用の合成なので知らせない。
 // 行は本体の書いた行、R127）。関数になりえない答え（`?` を呼び終えた答え・中身の見えない値・論理・比べ・算術・ビット・範囲・`,` の答えと値の印（前置 `-`・`!!`・後置 `!`）の答え。いちばん外の前置が `!` の否定・ノルム・絶対値と `'`・中置 `@` は関数でありうる側、仕様 R136 の R の所）の上の余りは今のまま warning。
 // [名前, 源の行（頭に inc と add の定義を足す）, 最後の木, 種類, 診断（重さ/reason@行 の並び）]
 {
@@ -10411,7 +10360,7 @@ for (const [name, s, must, mustNot] of r131Messages) {
 		// 知らせない（前は warning/leftover-lambda も出た）
 		["`@f x` の上の inc は定義の行で何も言わない", ["h : f x ? @f x inc"], "(: h (? [f x] (construct (apply @f x) (unit inc))))", "A", []],
 		["h $inc 5 は実体の leftover-lambda だけ", ["h : f x ? @f x inc", "h $inc 5"], "(apply h (construct $inc 5))", "A", ["warning/leftover-lambda@3"]],
-		["h $add 5 は実体の bare-function-return だけ", ["h : f x ? @f x inc", "h $add 5"], "(apply h (construct $add 5))", "A", ["information/bare-function-return@3"]],
+		["h $add 5 は知らせない（add の部分適用と inc の合成が返る）", ["h : f x ? @f x inc", "h $add 5"], "(apply h (construct $add 5))", "未知", []],
 		["印の無い値を渡す k 5 5 は実体を作らず、何も言わない", ["h : f x ? @f x inc", "k : g y ? h g y", "k 5 5"], "(apply k (construct 5 5))", "未知", []],
 		["既定値の口だけ開いた gq 1 の上の inc", ["gq :", "\t\tx", "\t\ty : 1", "\t? x + y", "", "gq 1 inc"], "(construct (apply gq 1) (unit inc))", "未知", []],
 		["点なし `[,] 2` の答えの上の inc", ["(5 < 3) | ([,] 2) inc"], "(| [5 < 3] (construct [[,] 2] (unit inc)))", "未知", []],
@@ -10534,7 +10483,7 @@ for (const [name, s, must, mustNot] of r131Messages) {
 		["(1 & inc | double) 5 は apply（知らせは inc の1つ。前は2つ）", ["(1 & inc | double) 5"], "(apply [1 & inc | double] 5)", "A", ["warning/leftover-lambda@6"]],
 		["(add 1 , w) 5 は apply（前の綴りは `(add 1 , nope) 5`。前は construct と leftover-lambda）", [...W, "(add 1 , w) 5"], "(apply [add 1 , w] 5)", "A", []],
 		// 本体の返す所の裸の関数（R136 の書き換え、R125）
-		["h : y ? w inc は (unit inc) で information の bare-function-return（前の綴りは `h : y ? zz inc`。前は warning の leftover-lambda）", [...W, "h : y ? w inc"], "(: h (? [y] (unit inc)))", "A", ["information/bare-function-return@8"]],
+		["h : y ? w inc は (unit inc) で information の bare-function-return（前の綴りは `h : y ? zz inc`。前は warning の leftover-lambda）", [...W, "h : y ? w inc"], "(: h (? [y] inc))", "A", []],
 		// `$` の先（R59・R99）
 		["v : inc , w ⏎ $v は inc の番地（dollar-non-function も leftover-lambda も消える。前の綴りは `w : inc , nope` ⏎ `$w`）", [...W, "v : inc , w", "$v"], "$v", "A", []],
 		["$[w , 5] は $5 と同じ値の持ち上げの警告（前の綴りは `un : !_` ⏎ `$[un , 5]`。前は G20）", [...W, "$[w , 5]"], "$[w , 5]", "A", ["warning/dollar-non-function@8"]],
@@ -10558,10 +10507,10 @@ for (const [name, s, must, mustNot] of r131Messages) {
 		// 右が解いて `!_` と分かり、左が評価する所で `(unit X)` にした丸ごとの関数なら、左は余らないので X を残して左の知らせを捨てる（R137 の 2 の右）
 		["(inc | 1 & w) 5 は apply（右の 1 & w が `!_` と分かる。前の綴りは `(inc | 1 & !_) 5`）", [...W, "(inc | 1 & w) 5"], "(apply [inc | 1 & w] 5)", "A", []],
 		["(add 1 | 1 & w) 5 も apply（前の綴りは `(add 1 | 1 & !_) 5`）", [...W, "(add 1 | 1 & w) 5"], "(apply [add 1 | 1 & w] 5)", "A", []],
-		["h : y ? inc | 1 & w は (unit inc) で bare-function-return だけ（前の綴りは `h : y ? inc | 1 & !_`）", [...W, "h : y ? inc | 1 & w"], "(: h (? [y] (unit inc)))", "A", ["information/bare-function-return@8"]],
+		["h : y ? inc | 1 & w は (unit inc) で bare-function-return だけ（前の綴りは `h : y ? inc | 1 & !_`）", [...W, "h : y ? inc | 1 & w"], "(: h (? [y] inc))", "A", []],
 		["根の inc | 1 & w は (unit inc)（前の綴りは `inc | 1 & !_`）", [...W, "inc | 1 & w"], "(unit inc)", "A", ["warning/leftover-lambda@8"]],
 		// 入れ子の後回しは外の後回しへ渡す（知らせは1つ）
-		["h : y ? inc | 1 & w | 1 & w も bare-function-return だけ（前の綴りは `1 & !_` が2つ）", [...W, "h : y ? inc | 1 & w | 1 & w"], "(: h (? [y] (unit inc)))", "A", ["information/bare-function-return@8"]],
+		["h : y ? inc | 1 & w | 1 & w も bare-function-return だけ（前の綴りは `1 & !_` が2つ）", [...W, "h : y ? inc | 1 & w | 1 & w"], "(: h (? [y] inc))", "A", []],
 		["(inc | 1 & w | 1 & w) 5 は apply（同上）", [...W, "(inc | 1 & w | 1 & w) 5"], "(apply [inc | 1 & w | 1 & w] 5)", "A", []],
 		["根の inc | 1 & w | 1 & w は (unit inc) で知らせは1つ（同上）", [...W, "inc | 1 & w | 1 & w"], "(unit inc)", "A", ["warning/leftover-lambda@8"]],
 		// 並置の下を落とすのは下が全部 `!_` と分かる時だけ。片側だけ `!_` と分かる `|` は `!_` と分からない
@@ -10682,7 +10631,7 @@ const unitLeafShow = (x) => {
 		["v : [* 2,] w ⏎ v 5 は (apply v 5)（v は `[* 2,]`）", ["v : [* 2,] w", "v 5"], "(apply v 5)", "A", []],
 		// 仕様の例の名前は x。PRE の仮引数 x と重ねると name-shadow の information が出るので u にした。
 		["u : [* 2,] w ⏎ $u は関数の番地で知らせ無し", ["u : [* 2,] w", "$u"], "$u", "A", []],
-		["f : x ? [* 2,] w ⏎ f 1 は bare-function-return", ["f : x ? [* 2,] w", "f 1"], "(apply f 1)", "A", ["information/bare-function-return@1"]],
+		["f : x ? [* 2,] w ⏎ f 1 は bare-function-return", ["f : x ? [* 2,] w", "f 1"], "(apply f 1)", "未知", []],
 		// R27
 		["||_|| w 5 は (apply ||_|| 5)", ["||_|| w 5"], "(apply ||_|| 5)", "A", []],
 		// R64
@@ -11560,7 +11509,7 @@ const unitLeafShow = (x) => {
 		["恒等射の名前 i : _ は知らせ無し", ["i : _"], "(: i _)", "A", []],
 		["`,` の恒等射 inc , _ は inc , ff と同じく2つの因子で、根なので (unit …) と inc の leftover-lambda（2026-11-16。前は `,` の単位で inc、R45・R42）", ["inc , _"], "(, (unit inc) (unit _))", "A", ["warning/leftover-lambda@1"]],
 		["`|` の被演算子 _ | 5 は (| (unit _) 5)（R137）", ["_ | 5"], "(| (unit _) 5)", "A", []],
-		["本体の返す所 h : x ? _ は (unit _) で知らせない", ["h : x ? _"], "(: h (? [x] (unit _)))", "A", []],
+		["本体の返す所 h : x ? _ は (unit _) で知らせない", ["h : x ? _"], "(: h (? [x] _))", "A", []],
 		["括った id [_] 5 は木の葉が括りのまま (apply [_] 5)（U [22:52:02] の「なる」、R24）", ["[_] 5"], "(apply [_] 5)", "A", []],
 		["[_] 1 2 3 4 5 は (apply [_] (construct 1 2 3 4 5))", ["[_] 1 2 3 4 5"], "(apply [_] (construct 1 2 3 4 5))", "A", []],
 		["(_) , 5 は値の 5 で、木は (, (unit [_]) 5)（括った恒等射も `,` の因子で知らせない、2026-11-16。前は `,` の単位で消えて 5）", ["(_) , 5"], "(, (unit [_]) 5)", "A", []],
@@ -12190,7 +12139,7 @@ const unitLeafShow = (x) => {
 		["枝の値のブロックの枝と裸の行", ["f : x ?", "\tx > 0 :", "\t\tx > 1 : 2", "\t\t1", "\t0"], "(: f (? [x] (block (: (> x 0) (block (: (> x 1) 2) 1)) 0)))", "A"],
 		["左が名前の行も枝（条件の y はファイルの定義）", ["y : 5", "f : x ?", "\ty : x + 1", "\ty"], "(: f (? [x] (block (: y (+ x 1)) y)))", null],
 		["枝の値の括りの構造体（括りの中の行は欄）", ["f : x ?", "\tx > 0 : [a : x]", "\t[a : 0]"], "(: f (? [x] (block (: (> x 0) [a : x]) [a : 0])))", null],
-		["枝の値の1行の関数", ["f : x ?", "\tx > 0 : y ? y + 1", "\t0"], "(: f (? [x] (block (: (> x 0) (unit (? [y] (+ y 1)))) 0)))", null, { severities: ["information/bare-function-return"] }],
+		["枝の値の1行の関数", ["f : x ?", "\tx > 0 : y ? y + 1", "\t0"], "(: f (? [x] (block (: (> x 0) (? [y] (+ y 1))) 0)))", null, { diagCount: 0 }],
 		["仮引数のブロックの関数の `?` の下の枝", ["g :", "\t\tx", "\t?", "\t\tx > 0 : 1", "\t\t0"], "(: g (block (? [{x}] (block (: (> x 0) 1) 0))))", "A"],
 		["呼ばない括りの関数の枝", ["pb : [x] ?", "\tx > 0 : 1", "\t0"], "(: pb (? [[x]] (defer {x > 0 : 1 ⏎ 0})))", "A"],
 		["ブロックだけの行は外の役（枝）を継ぐ", ["f : x ?", "\t\tx > 0 : 1", "\t\t0", "", "f 1"], "(apply f 1)", "A"],

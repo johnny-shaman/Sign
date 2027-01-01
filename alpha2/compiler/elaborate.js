@@ -203,6 +203,9 @@ const ready = (d) => {
   return s.recv.length > 0 && s.recv.length < s.f.params.length && !holes(s) && s.f.params.slice(s.recv.length).every((p) => p.def);
 };
 
+/** 並びの端の関数に渡した物の解が無かった、という印を付ける。 */
+const lacking = (stack) => ((top) => (top && top.d === "fn" ? [...stack.slice(0, -1), { ...top, lacking: true }] : stack))(stack[stack.length - 1]);
+
 export class Elaborator {
   constructor(source, { wide = false, outline = false } = {}) {
     const { rows, diagnostics, lineOf } = resolve(source, { typed: true });
@@ -222,6 +225,7 @@ export class Elaborator {
     this.reached = new WeakMap();
     this.hush = 0;
     this.order = rows.length;
+    this.tree = rows;
     this.answers = new WeakSet();
     rows.forEach((row, at) => {
       const name = this.defName(row);
@@ -267,6 +271,24 @@ export class Elaborator {
     [...this.rows, ...this.spoken].forEach(reach);
     this.live = [...this.specs.values()].filter((s) => seen.has(s));
     this.globals = this.live.filter((s) => s.global).sort((a, b) => a.at - b.at);
+    // 走らせる順：書いた順で、行か定義が引く定義は、その前に置く（輪は読む段が断っている）。
+    this.sequence = [];
+    const placed = new Set();
+    const place = (s) => {
+      if (placed.has(s)) return;
+      placed.add(s);
+      const needs = new Set();
+      const look = (x) => {
+        if (needs.has(x) || (x !== s && x.global)) return needs.add(x);
+        needs.add(x);
+        x.reads.forEach(look);
+        walk(x.body, (n) => n.n === "call" && look(n.spec));
+      };
+      look(s);
+      [...needs].filter((x) => x !== s && x.global).sort((a, b) => a.at - b.at).forEach(place);
+      this.sequence.push(s);
+    };
+    [...this.globals, ...this.rows].sort((a, b) => a.at - b.at).forEach(place);
     this.count = this.specs.size;
   }
   idle(def) {
@@ -457,12 +479,28 @@ export class Elaborator {
     }
   }
   // 評価する所：既定値の口だけが残った関数は既定値で埋め、ほかの残った関数は `!_`。
-  settle(e, facts) {
-    if (e.n === "fn") return ready(e.d) ? this.complete(e.d, e.facts || facts) : nothing(e.facts || facts);
-    if (e.n !== "bind") return e;
+  /**
+   * 残った関数を始末する。値の所（eval）では `!_`。本体の返す所（give）では、関数のまま返る（`k : x ? inc` の `k 1 5` は 6、利用者 2027-01-01）。
+   * ただし、渡した物の解が無くて口が残った関数は、返す所でも `!_`（利用者 2026-12-31「内部で評価しきれなくて関数残ったら!_」）。
+   */
+  settle(e, facts, place = "eval") {
+    if (e.n === "fn") return ready(e.d) ? this.complete(e.d, e.facts || facts) : place === "give" && !e.d.lacking ? e : nothing(e.facts || facts);
+    if (e.n !== "bind") {
+      if (e.t.k !== "code" || (place === "give" && !ready(this.open(fresh(e.t).d)))) return e;
+      return this.bind(e, facts, (d, f) => this.settle(this.leaf(d, f), f, place), nothing);
+    }
     let fns = false;
-    leaves(e, (n) => (fns ||= n.n === "fn"));
-    return fns ? mkBind(e.x, e.e, this.settle(e.k, facts), e.a && this.settle(e.a, facts), this.line) : e;
+    leaves(e, (n) => (fns ||= n.n === "fn" || n.t.k === "code"));
+    return fns ? mkBind(e.x, e.e, this.settle(e.k, facts, place), e.a && this.settle(e.a, facts, place), this.line) : e;
+  }
+  /** 実体の答えに残った関数は、束ねた値ごと、値にして返す。 */
+  given(e) {
+    let [fns, others] = [false, false];
+    leaves(e, (n) => (n.n === "fn" ? (fns = true) : !ends(n) && !["never", "void", "code"].includes(n.t.k) && (others = true)));
+    if (!fns) return e;
+    if (others) throw new NotYet("枝によって、関数か値のどちらかが返る関数", this.line);
+    const go = (n) => (n.n === "bind" ? mkBind(n.x, n.e, go(n.k), n.a && go(n.a), this.line) : n.n === "fn" ? val(this.pack(n.d), n.facts) : n);
+    return go(e);
   }
   /** 既定値で埋めて呼ぶ。後ろに合成した段があれば、そこへ渡す。 */
   complete(d, facts) {
@@ -601,29 +639,35 @@ export class Elaborator {
     this.line = line = this.lineOf(row) ?? line;
     const rows = blockOf(row);
     if (rows) return this.block(rows, env, place, facts, line);
-    if (row.type === "seq") return this.fold({ terms: row.terms, env, place, line }, 0, [], null, facts);
-    const side = place === "keep" ? "keep" : "eval";
+    if (row.type === "seq") {
+      // 返す所に括りが1つだけなら、中も返す所（[x] ≅ x）。
+      const t = place === "give" ? singleTerm(row) : null;
+      if (bareAtom(t) && t.core.c === "bracket" && t.core.rows.length === 1) return this.section(t.core.rows[0], env, facts, line) || this.row(t.core.rows[0], env, place, facts, line);
+      return this.fold({ terms: row.terms, env, place, line }, 0, [], null, facts);
+    }
+    // 辺の置き所。値の所では、丸ごとの関数の辺は `!_`。括りの中と返す所では、`!_` の辺が先に消えて、関数1つだけが残れば、それが答え。
+    const side = place === "eval" ? "eval" : "keep";
+    const fns = (e) => { let some = false; leaves(e, (n) => (some ||= n.n === "fn" || n.t.k === "code")); return some; };
     switch (row.sym) {
       case "?":
-        return place === "keep" ? this.leaf(fnDesc(this.lambda(row, env, null, line)), facts) : nothing(facts);
+        return place !== "eval" ? this.leaf(fnDesc(this.lambda(row, env, null, line)), facts) : nothing(facts);
       case "&": {
-        const right = (f) => this.row(row.right, env, "eval", f, line);
+        const right = (f) => this.row(row.right, env, place === "give" ? "give" : "eval", f, line);
         return born(this.bind(this.row(row.left, env, "eval", facts, line), facts, (d, f) => right(f), (f) => nothing(f)), () => birth(right(facts)));
       }
       case "|": {
         const l = this.row(row.left, env, side, facts, line);
-        if (l.n === "fn") {
-          const r = this.row(row.right, env, side, facts, line);
-          if (r.n === "void") return l;
-          return r.n === "fn" ? nothing(facts) : r.mv ? this.bind(r, facts, (d, f) => this.leaf(d, f), (f) => this.leaf(l.d, f)) : r;
+        if (side === "keep" && fns(l)) {
+          const beside = (fn, f) => this.bind(this.row(row.right, env, side, f, line), f, (d, g) => (d.d === "fn" ? nothing(g) : this.leaf(d, g)), (g) => this.leaf(fn, g));
+          return this.bind(l, facts, (d, f) => (d.d === "fn" ? beside(d, f) : this.leaf(d, f)), (f) => this.row(row.right, env, place, f, line));
         }
         const e = this.settle(l, facts);
         return born(this.bind(e, facts, (d, f) => this.leaf(d, f), (f) => this.row(row.right, env, place, f, line)), () => birth(e));
       }
       case ";": {
-        const right = (f) => this.settle(this.row(row.right, env, "eval", f, line), f);
-        const left = this.settle(this.row(row.left, env, "eval", facts, line), facts);
-        return this.bind(left, facts, (d, f) => this.bind(right(f), f, (_, g) => nothing(g), (g) => this.leaf(d, g)), (f) => right(f));
+        const at = (x, f) => (side === "keep" ? this.row(x, env, side, f, line) : this.settle(this.row(x, env, side, f, line), f));
+        const both = (a, b, f) => (a.d !== "fn" && b.d === "fn" ? this.leaf(a, f) : a.d === "fn" && b.d !== "fn" ? this.leaf(b, f) : nothing(f));
+        return this.bind(at(row.left, facts), facts, (d, f) => this.bind(at(row.right, f), f, (b, g) => both(d, b, g), (g) => this.leaf(d, g)), (f) => at(row.right, f));
       }
       case ",":
         return this.product(row, env, place, facts, line);
@@ -675,9 +719,10 @@ export class Elaborator {
       if (!row) return nothing(f);
       if (branches && isOp(row, ":")) {
         const at = (this.line = this.lineOf(row) ?? line); // information の行は、枝の行
-        return this.bind(this.condition(row.left, env, f, at), f, (_, g) => this.settle(this.row(row.right, env, "eval", g, at), g), (g) => go(i + 1, g));
+        return this.bind(this.condition(row.left, env, f, at), f, (_, g) => this.settle(this.row(row.right, env, place, g, at), g, place), (g) => go(i + 1, g));
       }
-      const r = this.settle(this.row(row, env, "eval", f, line), f);
+      const here = i === rows.length - 1 ? place : "eval";
+      const r = this.settle(this.row(row, env, here, f, line), f, here);
       return i === rows.length - 1 ? r : this.bind(r, f, (_, g) => go(i + 1, g), (g) => nothing(g));
     };
     return go(0, facts);
@@ -903,7 +948,7 @@ export class Elaborator {
     if (i === terms.length) {
       if (!col) return this.close(stack, cx.place, facts, line);
       const e = col.dead ? nothing(facts) : this.close(stack, "keep", facts, line);
-      const none = (f) => this.close([...col.base, col.fn], cx.place, f, line);
+      const none = (f) => this.close(lacking([...col.base, col.fn]), cx.place, f, line);
       const give = (d, f) => this.apply(cx, i, col.base, col.fn, d, f);
       // 撒いた構造体（`p~`）を前から割る括りは、名前でなく、並べた値の位置で受ける。
       const { f: to, recv } = col.fn.stages[0];
@@ -926,18 +971,18 @@ export class Elaborator {
       }
     }
     const e = this.term(t, env, facts, line);
-    if (i === terms.length - 1 && !stack.length && !col) return cx.place === "keep" ? e : this.settle(e, facts);
+    if (i === terms.length - 1 && !stack.length && !col) return cx.place === "keep" ? e : this.settle(e, facts, cx.place);
     // `[&]` だけは、無い項を飛ばさない（1つでも無ければ、答えも無い）。
     const strict = col && col.fn.stages[0].f.fold === "&";
     const home = this.homeOf(t, env);
-    return this.bind(e, facts, (d, f) => this.step(cx, i + 1, stack, col, this.homed(d, home), f), (f) => this.fold(cx, i + 1, stack, strict ? { ...col, dead: true } : col, f));
+    return this.bind(e, facts, (d, f) => this.step(cx, i + 1, stack, col, this.homed(d, home), f), (f) => this.fold(cx, i + 1, col ? stack : lacking(stack), strict ? { ...col, dead: true } : col, f));
   }
   /** 項の値に、書き換えられる場所の印を付ける。 */
   homed(d, home) {
     return d.d === "val" && (home || d.home) ? { ...d, home } : d;
   }
   feed(fn, d) {
-    return { d: "fn", stages: [receive(fn.stages[0], d), ...fn.stages.slice(1)] };
+    return { d: "fn", stages: [receive(fn.stages[0], d), ...fn.stages.slice(1)], lacking: fn.lacking };
   }
   step(cx, i, stack, col, d, facts) {
     const top = stack[stack.length - 1];
@@ -954,7 +999,7 @@ export class Elaborator {
   }
   compose(f, g) {
     const stages = [...f.stages, ...g.stages].filter((s) => s.f !== ID);
-    return stages.length ? { d: "fn", stages } : fnDesc(ID);
+    return stages.length ? { d: "fn", stages, lacking: f.lacking || g.lacking } : fnDesc(ID);
   }
   apply(cx, i, base, fn, d, facts, col = null) {
     const next = this.feed(fn, d);
@@ -962,8 +1007,8 @@ export class Elaborator {
     if (!full(first)) return this.fold(cx, i, [...base, next], col, facts);
     const rest = later.length ? [{ d: "fn", stages: later }] : [];
     const e = this.call(first.f, first.recv, facts, cx.line);
-    if (!later.length && !base.length && !col && i === cx.terms.length) return e;
-    return this.bind(e, facts, (v, g) => this.step(cx, i, [...base, ...rest], col, v, g), (g) => this.fold(cx, i, [...base, ...rest], col, g));
+    if (!later.length && !base.length && !col && i === cx.terms.length) return cx.place === "keep" ? e : this.settle(e, facts, cx.place);
+    return this.bind(e, facts, (v, g) => this.step(cx, i, [...base, ...rest], col, v, g), (g) => this.fold(cx, i, lacking([...base, ...rest]), col, g));
   }
 
   // 撒いた流れ（`xs~`・`~e`）は1つの項（R51）。受ける関数全体の残りの口の数で受ける：1つなら頭を当てて残りは後ろに積み、2つなら左からの
@@ -991,7 +1036,7 @@ export class Elaborator {
       const after = (r) => ({ ...cx, terms: [...(r ? [{ given: r }] : []), ...cx.terms.slice(i + 1)] });
       return this.each(d, f, (x, more, g) => more(g, (r, h) => this.step(after(r), 0, stack, col, x, h), (h) => this.step(after(null), 0, stack, col, x, h)));
     };
-    const past = (f) => this.fold(cx, i + 1, stack, col, f);
+    const past = (f) => this.fold(cx, i + 1, lacking(stack), col, f);
     return this.bind(e, facts, (d, f) => (d.d !== "fn" && gaps(d.t) ? this.stand(d, f, (ds, g) => (ds.length ? give(rowOf(ds), g) : past(g))) : give(d, f)), past);
   }
 
@@ -1000,7 +1045,7 @@ export class Elaborator {
     let s = stack;
     const top = s[s.length - 1];
     if (top && top.d === "fn") {
-      if (place !== "keep" || s.length > 1) {
+      if (place === "eval" || s.length > 1 || (place === "give" && ready(top))) {
         s = s.slice(0, -1);
         if (ready(top)) return this.bind(this.complete(top, facts), facts, (v, f) => this.close([...s, v], place, f, line), (f) => this.close(s, place, f, line));
       } else if (holes(top.stages[0])) return this.leaf({ d: "fn", stages: [{ ...top.stages[0], closed: true }, ...top.stages.slice(1)] }, facts);
@@ -1130,7 +1175,7 @@ export class Elaborator {
     }
     const def = this.defs.get(name);
     if (!def) return this.ahead(name, env) ? this.before(name, line) : nothing(facts); // 未定義の名前は、読む段が warning で知らせて `!_`
-    if (def.at >= this.now) return this.before(name, line);
+    if (this.blocked(def)) return this.before(name, line);
     if (def.op) return this.leaf(fnDesc(this.lambda(def.op, null, name, def.line)), facts);
     return this.global(def, facts);
   }
@@ -1153,7 +1198,24 @@ export class Elaborator {
     for (let e = env; e; e = e.parent) if (e.fields && e.all && e.all.has(name)) return true;
     return false;
   }
-  /** 評価の時までに定義が走っていない名前：走っている行の答えが `!_`（V9）。 */
+  /**
+   * 下の行の定義も引ける（`k + 1` ⏎ `k : 5` は 6、利用者 2027-01-01）。引く行の前に走らせる（run の sequence）。
+   * 間に構造体を書き換える行があれば、そこで書いた後の値になる定義なので、まだ引けない（利用者 2026-11-29「3 , 5」）。
+   */
+  blocked(def) {
+    if (def.op || def.at < this.now) return false;
+    for (let at = this.now + 1; this.rewrites && at <= def.at; at++) if (this.writes(at)) return true;
+    return false;
+  }
+  /** ファイルの行 at を走らせると、構造体を書き換えうるか。 */
+  writes(at) {
+    const row = this.tree[at];
+    const def = isOp(row, ":") ? this.defs.get(this.defName(row)) : null;
+    if (def && def.op) return false;
+    const x = def ? def.rhs : row;
+    return rewrites(x) || [...this.reaches(x)].some((d) => rewrites(d.rhs));
+  }
+  /** 欄の順でまだ来ていない名前と、まだ引けない名前：走っている行の答えが `!_`。 */
   before(name, line) {
     const hush = this.hush;
     this.hush = 0;
@@ -1434,7 +1496,7 @@ export class Elaborator {
 
   body(f, recv, facts, line) {
     if (f.native) return f.native(this, recv, facts, line, f);
-    return this.mouths(f, recv, facts, (env, g) => this.settle(this.row(f.body, env, "eval", g, f.line), g));
+    return this.mouths(f, recv, facts, (env, g) => this.settle(this.row(f.body, env, "give", g, f.line), g, "give"));
   }
 
   // 名前を辿って自分に戻る関数か。
@@ -1472,9 +1534,9 @@ export class Elaborator {
     }
     return this.reached.get(op);
   }
-  /** 着く定義のうち、まだ走っていない物。同じ関数でも、これが違えば別の実体になる（V9）。 */
+  /** 着く定義のうち、まだ引けない物。同じ関数でも、これが違えば別の実体になる。 */
   late(op) {
-    const s = [...this.reaches(op)].filter((d) => d.at >= this.now).map((d) => d.name).sort();
+    const s = [...this.reaches(op)].filter((d) => this.blocked(d)).map((d) => d.name).sort();
     return s.length ? `!${s.join(",")}` : "";
   }
 
@@ -1533,7 +1595,7 @@ export class Elaborator {
         const inner = plan.make(take).stages[0];
         // 口に来た器は、いつも空でない。
         for (const d of inner.recv) if (d.d === "val") g = this.solid(d, d.t.k === "list" ? g.with(d.p[0], { ne: true }) : g);
-        return { args, body: this.body(inner.f, inner.recv, g, f.line) };
+        return { args, body: this.given(this.body(inner.f, inner.recv, g, f.line)) };
       },
     }));
     this.line = line;

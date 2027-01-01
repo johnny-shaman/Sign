@@ -215,14 +215,12 @@ import { interpret, showValue } from "../interpret.js";
 
 // 診断の比べの鍵。2026-10-27 の片8 の dollar-non-function（R100：`$` が関数以外を持ち上げた）は、書いた `$` の項ごとに1回出て、名前は書いた綴り（`$[5 _]` と
 // `$[5 _ , _]`・`$vs` と `$[vs]`）なので、比べる2つの綴りでは名前も数も違う。出たかどうかだけにまとめる。leftover-lambda は、leftNames が偽なら名前を外す（余った
-// ラムダの綴りは比べる2つの綴りで違う。前からの outcome の読み）。片イ（R125、2026-11-02）の bare-function-return（本体の返す所に残った裸の関数）は、
-// 名前が書いた所の綴り（局所の別名 `@w` と仮引数 `@x`）なので、いつも名前を外して数だけを比べる。
+// ラムダの綴りは比べる2つの綴りで違う。前からの outcome の読み）。
 const diagKeys = (r, leftNames = false) => {
 	const out = [];
 	let lifted = false;
 	for (const d of r.diagnostics) {
 		if (d.reason === "dollar-non-function") lifted = true;
-		else if (d.reason === "bare-function-return") out.push(d.reason);
 		else out.push(d.reason === "leftover-lambda" && !leftNames ? d.reason : `${d.reason}/${d.name}`);
 	}
 	if (lifted) out.push("dollar-non-function");
@@ -4685,8 +4683,7 @@ law("25 `$v` の輪を通す形は、`$v` を輪の外の値の `$u25` に替え
 // 本体の返す所は、1行の本体の根（`t26 : y ? F`）・1行だけの字下げの本体（`⇥F`）・枝の値（`⇥y > 0 : F`）・枝の後の既定の行（`⇥F`）。どこに置いても、断るなら
 // 同じ門、通るなら `t26 5` の種類と知らせの数が同じ。期待値は書かず、1行の本体の根と比べる。2行以上の手続きの最後の行は `&` の右の
 // 被演算子（法則24）で、返す所ではない。最初の版の R76 は字下げの返す所を評価する所にしていて、`⇥[+ m]` が `_`（前の綴り）で通り、1行の `[+ m]` の G16 と割れた。
-// 片イ（R125、2026-11-02）から G16 は廃止：裸の関数は `!_` を返して bare-function-return（information）で知らせるので、断る組は無くなり、
-// 知らせの数（裸の関数の information）も比べる。
+// 返す所に残った関数は、関数のまま返る（利用者 2027-01-01）ので、答えの種類は未知になる。
 // 枝の値に `!_` と分かる値（ZERO26：関数を被演算子に置いた `inc == y`・`y & inc`。関数に演算子が当たれば `!_`、R49）を書いた枝は、定義の所で G22
 // （R128）。1行の根と字下げの返す所は枝でないので、そのまま比べ、枝の値の所だけは G22 を答えにする。
 const DEFS26 = [INC, "add : x y ? x + y", "f2 : x y ? x - y", "i : _"];
@@ -4703,21 +4700,20 @@ const ans26 = (lines) => {
 	try {
 		const r = resolve(s);
 		const left = r.diagnostics.filter((d) => d.reason === "leftover-lambda").length;
-		const bare = r.diagnostics.filter((d) => d.reason === "bare-function-return" && d.severity === "information").length;
-		return `通る ${kindOf(r.trees[r.trees.length - 1])} 知らせ${left} 裸の関数${bare}`;
+		return `通る ${kindOf(r.trees[r.trees.length - 1])} 知らせ${left}`;
 	} catch (e) {
 		return `断り ${e.reason} ${e.gate || ""}`;
 	}
 };
 law("26 本体の返す所（1行だけの字下げの本体・枝の値・枝の後の既定の行）に置いた F は、1行の本体の根に置いた F と同じ答え（R33・R76・R125）", () => {
 	const problems = [];
-	const count = { 比べた組: 0, 通る組: 0, 裸の関数を知らせる組: 0, "枝の値の `!_` と分かる値（G22、R128）": 0 };
+	const count = { 比べた組: 0, 通る組: 0, 関数の返る組: 0, "枝の値の `!_` と分かる値（G22、R128）": 0 };
 	let refused = 0;
 	for (const f of F26) {
 		const root = ans26([`t26 : y ? ${f}`]);
 		if (root.startsWith("断り")) refused++;
 		else count.通る組++;
-		if (/裸の関数[1-9]/.test(root)) count.裸の関数を知らせる組++;
+		if (/^通る 未知/.test(root)) count.関数の返る組++;
 		for (const [label, place] of PLACES26) {
 			const a = ans26(place(f));
 			if (label === "枝の値" && ZERO26.has(f)) {
@@ -5490,7 +5486,7 @@ law("37 `$x ' 0` は x（R102）：C[($x ' 0)] と C[(x)] と C[@[$x]] が同じ
 	anchor(["$five37 ' 0"], "通る A");
 	anchor(["($inc ' 0) 5"], "通る A");
 	anchor(["$vs37 ' 1"], "通る A");
-	// 断る組は、片イ（R125、2026-11-02）で G16 が廃止されて無くなった（`t37 : y ? (inc)` は本体の根の裸の関数で `!_` と知らせ）。数えるだけで、無くても落とさない。
+	// 断る組は、数えるだけで、無くても落とさない（`t37 : y ? (inc)` は、関数のまま返るので通る）。
 	for (const [k, v] of Object.entries(count)) if (!v && k !== "断る") problems.push(`「${k}」の組が無い（法則がその枝を見ていない）`);
 	return { problems, note: Object.entries(count).map(([k, v]) => `${k} ${v}`).join("・") };
 });

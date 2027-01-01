@@ -34,10 +34,13 @@ export class Seq {
 /**
  * 関数の値。段の並びで、段は `{ f, recv }`（受けた実引数）。段が2つ以上なら合成で、左の段から実行する（R11）。
  * f は `{ name, params, body, env, line }`（素の関数：仮引数が全部裸の名前）。値は書き換えない（部分適用は新しい値を作る）ので、定義の記録に置いても写さない。
+ * lacking は、渡した物の解が無くて口が残った印。本体の返す所では `!_` になる（利用者 2026-12-31「内部で評価しきれなくて関数残ったら!_」）。印の無い関数は、
+ * 関数のまま返る（`k : x ? inc` の `k 1 5` は 6、利用者 2027-01-01）。
  */
 export class Fn {
-  constructor(stages) {
+  constructor(stages, lacking = false) {
     this.stages = stages;
+    this.lacking = lacking;
   }
 }
 
@@ -48,28 +51,31 @@ const ID_FN = new Fn([{ f: ID_F, recv: [] }]);
 const isIdFn = (v) => v instanceof Fn && v.stages.length === 1 && v.stages[0].f === ID_F;
 function composeFn(a, b) {
   const stages = [...a.stages, ...b.stages].filter((s) => s.f !== ID_F);
-  return stages.length ? new Fn(stages) : ID_FN;
+  return stages.length ? new Fn(stages, a.lacking || b.lacking) : ID_FN;
 }
 
 // 本体の返す所の、最後の1歩が呼び出しになる形（V10 の末尾呼び出し）。呼んだ側のループが受けて回す。
 // orElse は「呼んだ答えが `!_` なら、この所の答えはこの関数」（括りの中の `,`・`|`・`;` で、単位律が関数1つを残す形。11-04、2026-11-07 の誤2・誤4）。
-// 残った関数が `!_` になる所（"tail"）では要らないので evalRow が外し、callFn のループは見ない。後ろに項が続いて呼ぶ所（callPending）だけが当てる。
-// 当てるのは答えが `!_` の時だけ。今は呼び出しの答えが関数になる形が無い（本体の返す所の関数は `!_`、R125）ので、関数を返す呼び出しが入る片（ウの `$`・`@`）で
-// 「答えが関数なら `!_`（R123）」の枝が要る。
+// drop は「呼んだ答えが関数なら、この所の答えは `!_`」（隣の辺も関数の `,`・`|`・`;`（R123）と、値だけを受ける `;`・`&`）。
+// 当てるのは、後ろに項が続いて呼ぶ所（callPending）と、callFn のループ（回ってきた分を1つに畳んで持つ）。
 class TailCall {
-  constructor(f, args, line, orElse = null) {
+  constructor(f, args, line, orElse = null, drop = false) {
     this.f = f;
     this.args = args;
     this.line = line;
     this.orElse = orElse;
+    this.drop = drop;
   }
 }
 
 // 取っておいた末尾呼び出しを、後ろに `!_` でない物が来たので呼ぶ。呼び手が3つ（evalRow の畳み・product・xorRow）なので溶かさず、生成器のまま呼ぶ（呼び手は yield で頼む）。
 function* callPending(cx, tc) {
   const r = yield callFn(cx, tc.f, tc.args, tc.line);
-  return r === UNIT && tc.orElse ? tc.orElse : r;
+  if (r === UNIT && tc.orElse) return tc.orElse;
+  return tc.drop && r instanceof Fn ? UNIT : r;
 }
+// 値だけを受ける所の答え：関数は `!_`。
+const valueOnly = (r) => (r instanceof TailCall ? new TailCall(r.f, r.args, r.line, null, true) : lone(r) ? [] : r);
 
 /** 値を書く。並びは空白でつなぎ、入れ子の並びは `[…]`、関数は `関数(名前)`。 */
 export function showValue(v, top = true) {
@@ -361,7 +367,8 @@ function makeLambda(cx, op, env, name, line) {
  * 1行を畳んで並び（値の配列）にする。place は置かれた所：
  * - "eval"：評価する所（根・演算子の被演算子・手続きの行・枝の条件と値）。余った関数は `!_`（V4）。
  * - "keep"：定義の右辺と括りの中。1つだけ残った関数は関数のまま、値の上の関数は `!_`（R52）。
- * - "tail"：本体の返す所。"eval" と同じで、行の答えが最後の呼び出しの答えそのものなら、呼ばずに TailCall を返す（V10）。
+ * - "tail"：本体の返す所。1つだけ残った関数は関数のまま返り（渡した物の解が無くて残った物は `!_`）、行の答えが最後の呼び出しの答えそのものなら、
+ *   呼ばずに TailCall を返す（V10）。
  * - "tailkeep"：返す所に置いた括りの中。"keep" と同じで、TailCall も返す。
  * 返す所かどうかは綴りでなく意味で決める：後ろの項が全部 `!_` の呼び出し、括りの中、`&`・`|` の右（`|` の左が丸ごとの関数でも）、`,`・`;` の辺の呼び出しで
  * 後ろの辺が全部 `!_` の物（`;` は後ろの辺が丸ごとの関数でも。`!_` は出どころに依らず消えるので、隣の辺が行の答え。11-04、2026-11-07 の誤2・誤4）も返す所。
@@ -393,17 +400,21 @@ function* evalRow(cx, row, env, line, place) {
         let v = termNow(cx, t, env, line);
         // 返す所の括りの中の最後の呼び出しは、並びが空か、頭が id だけの所（`_ (cd (q - 1))`。id は受けた物をそのまま返す、R74）なら取っておける。
         const headId = stack.length === 1 && isIdFn(stack[0]);
-        if (v === NEED) v = yield evalTerm(cx, t, env, line, tail && !pending && (!stack.length || headId) ? "tailkeep" : "keep");
+        if (v === NEED) v = yield evalTerm(cx, t, env, line, tail && !pending && (!stack.length || headId) ? (row.terms.length === 1 ? place : "tailkeep") : "keep");
         if (v instanceof TailCall) {
           // 並びが空の所の括りの中の最後の呼び出し。頭の id は答えの前で消える（答えが `!_` なら id が残る、根の `_ !_` と同じ）。
           if (stack.length) {
             stack.pop();
-            if (!v.orElse) v = new TailCall(v.f, v.args, v.line, ID_FN);
+            if (!v.orElse) v = new TailCall(v.f, v.args, v.line, ID_FN, v.drop);
           }
           pending = v;
           continue;
         }
-        if (v === UNIT) continue;
+        if (v === UNIT) {
+          const top = pending ? null : stack[stack.length - 1];
+          if (top instanceof Fn && !top.lacking) stack[stack.length - 1] = new Fn(top.stages, true);
+          continue;
+        }
         if (pending && !pending.orElse && isIdFn(v)) {
           idAfter = true;
           continue;
@@ -419,10 +430,12 @@ function* evalRow(cx, row, env, line, place) {
         if (pending === NEED) pending = yield applyStep(cx, stack, v, line, tail);
       }
       // 答えの後ろの id は、答えが値なら置かれた所の終わりで落ち、`!_` なら id が残る（括りの中。根・返す所では `!_`）。
-      r = pending ? (idAfter ? new TailCall(pending.f, pending.args, pending.line, ID_FN) : pending) : close(stack, place);
+      r = pending ? (idAfter ? new TailCall(pending.f, pending.args, pending.line, ID_FN, pending.drop) : pending) : close(stack, place);
     } else r = yield rowOf(cx, row, env, line, place);
-    // "tail" は評価する所なので、残った関数は `!_`（V4）。呼んだ答えが `!_` の時の関数（orElse）は要らない（外さないと、`&` の右を通った括りの関数が残る）。
-    return r instanceof TailCall && r.orElse && place === "tail" ? new TailCall(r.f, r.args, r.line) : r;
+    // 返す所では、渡した物の解が無くて残った関数は `!_`（close と同じ）。id が残るのも `!_` と同じ（受けた物をそのまま返す）。
+    if (place !== "tail") return r;
+    if (lone(r) && r[0].lacking) return [];
+    return r instanceof TailCall && r.orElse && (r.orElse.lacking || r.orElse === ID_FN) ? new TailCall(r.f, r.args, r.line, null, r.drop) : r;
   } finally {
     cx.nest--;
   }
@@ -442,8 +455,8 @@ function* rowOf(cx, row, env, line, place) {
     }
     case "|": {
       // 左が `!_` でなければ右を読まない（V7）。右の答えが行の答え。
-      // 評価する所・返す所では残った関数も `!_` なので、左の関数は `!_` と同じ（今のまま）。違うのは括りの中と定義の右辺だけ（orKeep、2026-11-07 の誤4）。
-      if (isKeep(place)) return yield orKeep(cx, row, env, line, place);
+      // 評価する所では残った関数も `!_` なので、左の関数は `!_` と同じ。括りの中・定義の右辺・返す所では、関数が残りうる（orKeep）。
+      if (place !== "eval") return yield orKeep(cx, row, env, line, place);
       const l = valueOf(yield evalRow(cx, row.left, env, line, "eval"), line);
       return l !== UNIT ? spread(l) : yield sideRow(cx, row.right, env, line, place);
     }
@@ -472,7 +485,7 @@ const lone = (s) => Array.isArray(s) && s.length === 1 && s[0] instanceof Fn;
 // keep で読んだ辺の並びを、論理の辺の形（関数1つ・`!_`・値1つ。2つ以上の値は並び）にする（評価する所の `valueOf(yield evalRow(…, "eval"), line)` と同じ形）。
 const asSide = (s, line) => (s instanceof TailCall || lone(s) ? s : spread(valueOf(s, line)));
 
-// 括りの中・定義の右辺の `|`（V7、2026-11-07 の誤4。U〔答え〕11-04 05:34「6 に揃える」・06:04「消える」）。`!_` は両側の単位で出どころに依らず先に消え、
+// 括りの中・定義の右辺・返す所の `|`（V7、2026-11-07 の誤4。U〔答え〕11-04 05:34「6 に揃える」・06:04「消える」）。`!_` は両側の単位で出どころに依らず先に消え、
 // 残った辺は行の置かれた所のまま。消えた後にも `|` が残れば丸ごとの関数は `!_`（R123）で、それも単位で消える。左が値なら右を読まない（V7）。
 function* orKeep(cx, row, env, line, place) {
   const l = yield evalRow(cx, row.left, env, line, "keep");
@@ -480,7 +493,7 @@ function* orKeep(cx, row, env, line, place) {
   if (!lone(l)) return asSide(l, line);
   // 左が関数：右が `!_` なら左の関数だけが残り、右が値なら左の関数は `!_`、右も関数なら両方 `!_`。右が返す所の呼び出しなら、呼んだ答えが `!_` の時に左の関数。
   const r = yield evalRow(cx, row.right, env, line, place);
-  if (r instanceof TailCall) return new TailCall(r.f, r.args, r.line, r.orElse ? null : l[0]);
+  if (r instanceof TailCall) return new TailCall(r.f, r.args, r.line, r.orElse ? null : l[0], true);
   if (!r.length) return l;
   // 両方とも丸ごとの関数なら、どちらも `!_`（V7 の字面）。id もほかの関数と同じ（2026-11-16、恒等射の片：`(_ | inc) 5`・`(inc | i) 5` は 5）。
   return lone(r) ? [] : asSide(r, line);
@@ -490,20 +503,20 @@ function* orKeep(cx, row, env, line, place) {
 // 消えた後にも `;` が残れば丸ごとの関数は `!_`（R123）で、それも消える（2026-11-07 の誤4）。評価する所では残った関数は `!_` なので、前と同じ答え。
 // 返す所では、左の最後の呼び出しを取っておき（V10。右が `!_` か関数なら左が答えで、右が関数なら呼んだ答えが `!_` の時にその関数）、
 // 左が `!_` か関数なら右を行の置かれた所のまま（返す所なら返す所）に読む。
-// 辺を関数のまま（keep）読むのは括りの中と定義の右辺だけ。評価する所・返す所の辺は評価する所のまま読む（評価する所に丸ごと残った関数は `!_` なので、
+// 辺を関数のまま（keep）読むのは括りの中・定義の右辺・返す所。評価する所の辺は評価する所のまま読む（評価する所に丸ごと残った関数は `!_` なので、
 // 辺の関数も `!_` で単位に消える。`inc , double , add 1 ; 7` は 7。V4・V7）。
 function* xorRow(cx, row, env, line, place) {
-  const side = isKeep(place) ? "keep" : "eval";
-  const l = yield evalRow(cx, row.left, env, line, isKeep(place) ? (isTail(place) ? "tailkeep" : "keep") : place);
+  const side = place === "eval" ? "eval" : "keep";
+  const l = yield evalRow(cx, row.left, env, line, isTail(place) ? "tailkeep" : place);
   if (l instanceof TailCall) {
     const r = asSide(yield evalRow(cx, row.right, env, line, side), line);
     if (!r.length) return l;
-    if (lone(r)) return new TailCall(l.f, l.args, l.line, l.orElse ? null : r[0]);
+    if (lone(r)) return new TailCall(l.f, l.args, l.line, l.orElse ? null : r[0], true);
     return close(xorOf(spread(yield callPending(cx, l)), r), place);
   }
   if (!l.length || lone(l)) {
     const r = yield evalRow(cx, row.right, env, line, place);
-    if (r instanceof TailCall) return lone(l) ? new TailCall(r.f, r.args, r.line, r.orElse ? null : l[0]) : r;
+    if (r instanceof TailCall) return lone(l) ? new TailCall(r.f, r.args, r.line, r.orElse ? null : l[0], true) : r;
     return close(xorOf(l, asSide(r, line)), place);
   }
   return close(xorOf(asSide(l, line), asSide(yield evalRow(cx, row.right, env, line, side), line)), place);
@@ -518,10 +531,11 @@ function xorOf(l, r) {
   return [];
 }
 
-// 答えが行の答えになる辺（`&`・`|` の右）。評価する所で、行が返す所なら辺も返す所。
+// 答えが行の答えになる辺（`&`・`|` の右）。行が返す所なら辺も返す所で、残った関数は関数のまま返る。括りの中では評価する所。
 function* sideRow(cx, row, env, line, place) {
   const r = yield evalRow(cx, row, env, line, isTail(place) ? "tail" : "eval");
-  return r instanceof TailCall ? r : spread(valueOf(r, line));
+  const out = r instanceof TailCall ? r : spread(valueOf(r, line));
+  return place === "tailkeep" ? valueOnly(out) : out;
 }
 
 // `,` の積（V4、2026-11-07 の誤2）。括らない `,` の鎖は1つの平らな積で、辺（因子。括った `(…)` は1つの因子）を左から、関数のまま（keep）読む（R121）。
@@ -560,7 +574,7 @@ function* product(cx, row, env, line, place) {
     // 後ろの辺は全部 `!_`、前の辺は関数だけ。呼んだ答えが `!_` でなければそれが答え（前の関数は R61 の 2 で消える）、`!_` なら残るのは関数だけで、
     // 1つならその関数（orElse）、2つ以上なら `,` が残るので一斉に `!_`（3）。
     const fns = [...kept.map((s) => s[0]), ...(pending.orElse ? [pending.orElse] : [])];
-    return fns.length === 0 ? pending : new TailCall(pending.f, pending.args, pending.line, fns.length === 1 ? fns[0] : null);
+    return kept.length === 0 ? pending : new TailCall(pending.f, pending.args, pending.line, fns.length === 1 ? fns[0] : null, true);
   }
   if (kept.length <= 1) return close(kept[0] || [], place);
   const vals = kept.filter((s) => !lone(s));
@@ -574,8 +588,7 @@ function* product(cx, row, env, line, place) {
 
 function close(stack, place) {
   const top = stack[stack.length - 1];
-  const keep = place === "keep" || place === "tailkeep";
-  if (top instanceof Fn && (!keep || stack.length > 1)) stack.pop();
+  if (top instanceof Fn && (place === "eval" || stack.length > 1 || (place === "tail" && top.lacking))) stack.pop();
   return stack;
 }
 
@@ -619,7 +632,7 @@ function* applyStep(cx, stack, v, line, tail) {
     if (v instanceof Seq) throw notYet("並びを関数の口へ渡す形（器の片）", line);
     const recv = [...st.recv, v];
     if (recv.length < st.f.params.length) {
-      rest = new Fn([{ f: st.f, recv }, ...later]);
+      rest = new Fn([{ f: st.f, recv }, ...later], fn.lacking);
       break;
     }
     if (last && !later.length) return new TailCall(st.f, recv, line);
@@ -629,7 +642,12 @@ function* applyStep(cx, stack, v, line, tail) {
       break;
     }
     if (r === UNIT) {
-      rest = new Fn(later);
+      rest = new Fn(later, true);
+      break;
+    }
+    // 途中の段が関数を返したら、後ろの段との合成になる（関数の後ろの関数は合成）。
+    if (r instanceof Fn) {
+      rest = composeFn(new Fn(later, fn.lacking), r);
       break;
     }
     stages = later;
@@ -660,6 +678,10 @@ function* callFn(cx, f, args, line) {
     let savedF = f;
     let power = 1;
     let lam = 0;
+    // 回ってきた返す所の後始末（TailCall の orElse と drop）を畳んだ物。答えが `!_` なら ifUnit、関数なら ifFn（null は、その関数のまま）。値はそのまま通る。
+    let ifUnit = UNIT;
+    let ifFn = null;
+    const settle = (v) => (v === UNIT ? ifUnit : v instanceof Fn && ifFn !== null ? ifFn : v);
     for (;;) {
       // 本体を走らせる（前の runBody を溶かした）。
       const bf = frame.f;
@@ -689,7 +711,10 @@ function* callFn(cx, f, args, line) {
       }
       let r = pick ? yield evalRow(cx, pick.row, env, pick.line, "tail") : UNIT;
       if (Array.isArray(r)) r = valueOf(r, bline);
-      if (!(r instanceof TailCall)) return r;
+      if (!(r instanceof TailCall)) return settle(r);
+      const unit = settle(r.orElse || UNIT);
+      if (r.drop) ifFn = ifUnit;
+      ifUnit = unit;
       if (r.f === savedF && sameArgs(r.args, saved)) throw notYet("前に通った状態へ戻る末尾の輪（アイドル、問12）", r.line);
       if (++lam === power) {
         savedF = r.f;
@@ -839,7 +864,7 @@ function* evalTerm(cx, t, env, line, place = "keep") {
       case "bracket": {
         // 括り（1行だけ。前の bracketValue）。中身を畳んで、空なら `!_`、1つならその値（[x] ≅ x。関数も）。2つ以上は器でまだ。
         // 中身が点なし（区間・前置と後置の点なし `[-_]`・片側の欠けた中置の行 `[5 |]`）なら、括り1つではないので V12 のまだ（V5・V12、2026-11-07 の誤1）。
-        // 印の無い括りで place が "tailkeep" なら中身も返す所で、最後の呼び出しは TailCall で返る。
+        // 印の無い括りで place が "tailkeep" か "tail"（括り1つだけの行。[x] ≅ x）なら中身も返す所で、最後の呼び出しは TailCall で返る。
         // 書いた空の括りは、読む段の empty-written が先に断る（R138。前はここで「書いた `[]`」のまだ）。
         if (c.rows.length !== 1) throw notYet("2行以上の括り（器の片）", line);
         const row = c.rows[0];
@@ -847,7 +872,7 @@ function* evalTerm(cx, t, env, line, place = "keep") {
         if (row && row.type === "seq" && row.terms.some(hasMissing)) throw notYet("点なしの区間", inner);
         if (row && row.type === "seq" && row.terms.length === 1 && valueMarkUnit(row.terms[0])) throw notYet("前置・後置の点なし", inner);
         if (row && row.type === "op" && rowMissing(row)) throw notYet("被演算子の欠けた行（点なし）", inner);
-        const st = yield evalRow(cx, row, env, inner, !t.pre.length && place === "tailkeep" ? "tailkeep" : "keep");
+        const st = yield evalRow(cx, row, env, inner, !t.pre.length && isTail(place) ? place : "keep");
         if (st instanceof TailCall) return st;
         if (st.length >= 2) throw notYet("2つ以上の値の括り（器の片）", inner);
         v = st.length ? st[0] : UNIT;

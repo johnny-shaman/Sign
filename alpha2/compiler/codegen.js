@@ -58,7 +58,7 @@ const NOTICE = {
   "no-operation": "当たる演算が無いので `!_` です",
 };
 /** information の文（理由の名前の後ろに、名前が付くことがある）。 */
-const noticeText = (why) => NOTICE[why] || `まだ走っていない定義の名前 ${why.split(" ")[1]} を引いたので、この行の答えは \`!_\` です`;
+const noticeText = (why) => NOTICE[why] || `まだ引けない定義の名前 ${why.split(" ")[1]} を引いたので、この行の答えは \`!_\` です`;
 
 const union = (...ss) => {
   const s = new Set();
@@ -152,7 +152,7 @@ export class Generator {
     for (const s of this.handed.values()) this.func(s);
     const body = this.lines;
     this.lines = [];
-    T.entry(this, [...P.globals, ...P.rows].sort((a, b) => a.at - b.at));
+    T.entry(this, P.sequence);
     const main = this.lines;
     this.lines = [];
     this.data(P.globals);
