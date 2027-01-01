@@ -123,7 +123,7 @@ function spell(source) {
   return parts ? `[${parts.map((p) => NAMES.get(p) || `\`${p}\``).join(" ")}]` : "_";
 }
 /** 長いソースは、小分けの定義をつなぐ（1つの括りに並べられる数は、コンパイラの再帰の深さで決まる）。 */
-function spellLong(source, k) {
+export function spellLong(source, k) {
   const size = 1500;
   if (source.length <= size) return { defs: "", s: spell(source) };
   const parts = [];

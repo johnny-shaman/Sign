@@ -15,7 +15,13 @@ const count = Number(option("--random", 1500));
 const size = Number(option("--size", 40));
 
 const before = `${["lexer", "parser", "tree"].map((f) => read(`alpha2/sign/${f}.sn`)).join("\n")}
-refused : s ? fault s (grow s (parse s))
+refused : s ? said (fault s (grow s (parse s)))
+
+said : [h w] ? [(digits h)~ space (reason w)~]
+
+digits : n ?
+	n > 9 : [(digits (n / 10))~ (\\0 + n % 10)]
+	[(\\0 + n)]
 `;
 
 // ---------------------------------------------------------------- 正しい答え
@@ -162,7 +168,7 @@ function check(name, sources, batch = size) {
     let answer = stopped;
     if (!stopped) {
       const [made, no] = got.split("\n");
-      const held = /^(\d+) `(\S+)`$/.exec(no);
+      const held = /^(\d+) (\S+)$/.exec(no);
       try {
         if (held && made === "!_") answer = { line: preprocessWithLines(source).lineAt(Number(held[1])), reason: held[2] };
         else if (no !== "!_") answer = got;

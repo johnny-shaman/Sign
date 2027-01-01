@@ -24,6 +24,15 @@ const T = (s) => s.split("⏎").join("\n").split("⇥").join("\t") + "\n";
 const L = (n, from = 0) => Array.from({ length: n - from }, (_, i) => `a${i + from}`).join(" ");
 const N = (n) => Array.from({ length: n }, (_, i) => i + 1).join(" ");
 const HAND = [
+  // 関数を渡す $f と、渡された物への適用 @f x
+  "inc : x ? x + 1⏎dbl : x ? x * 2⏎ap : f x ? @f x⏎ap $inc 5⏎ap $dbl 5⏎ap [$inc] 5⏎h : $inc⏎ap h 5⏎@h 7⏎ap $inc 5 6",
+  "inc : x ? x + 1⏎dbl : x ? x * 2⏎ap : f x ? @f x⏎pick : n ? n > 0 & $inc⏎ap (pick 1) 5⏎ap (pick 0) 5⏎(ap (pick 0) 5) + 1",
+  "inc : x ? x + 1⏎dbl : x ? x * 2⏎ap : f x ? @f x⏎map : f [x ~xs] ? (@f x) (map f xs)⏎map $inc 1 2 3⏎map $dbl [4 5]",
+  "up : c ? c - \\a + \\A⏎each : f [c ~cs] ? (@f c) (each f cs)⏎each $up `hello`⏎len : xs ? ||xs||⏎ap : f xs ? @f xs⏎ap $len `abc`⏎ap $len [1 2 3 4]",
+  "v : 3⏎h : x ? x + v⏎g : $h⏎@g 5⏎a : g ? @g 1⏎b : x ? a $c⏎c : x ? x + 1⏎b 3",
+  "twice : f x ? @f (@f x)⏎q : x ? 100 / x⏎twice $q 5⏎twice $q 0⏎(twice $q 0) | 7⏎fib : f n ?⏎⇥n < 2 : n⏎⇥(@f (n - 1)) + (@f (n - 2))⏎⏎id : n ? n⏎fib $id 10",
+  "add : a b ? a + b⏎fold : f a [x ~xs] ? fold f (@f a x) xs | a⏎fold $add 0 1 2 3 4",
+  "dig : c ? \\0 <= c <= \\9⏎run : f s p ?⏎⇥@f (s ' (p)) : run f s (p + 1)⏎⇥p⏎⏎run $dig `123ab` 0⏎run $dig `ab` 0",
   // 文字の居る計算は、片方が無ければ答えも無い。左が無くても、右の知らせは出る
   "f : a b ? (a < \\b) + (1 / b)⏎⏎g : a b ? (1 / b) + a⏎⏎h : a b ? (a < \\b) - (b % b)⏎⏎f \\a 1⏎f \\c 1⏎f \\c 0⏎f \\a 0⏎g \\a 1⏎g \\a 0⏎h \\a 2⏎h \\c 0",
   // 演算と、片方が無い時（1つでも在れば残った方、; は両方在れば無い）
@@ -146,6 +155,13 @@ const TIDY = [
 
 // ---------------------------------------------------------------- 断るソース：行と理由
 const REFUSED = [
+  ["4 value-join", "inc : x ? x + 1⏎dbl : x ? x * 2⏎ap : f x ? @f x⏎pick : n ?⏎⇥n > 0 : $inc⏎⇥$dbl⏎⏎ap (pick 1) 5"],
+  ["3 value-function", "inc : x ? x + 1⏎dbl : x ? x * 2⏎ap : f x ? @f x⏎ap 3 5"],
+  ["4 value-list", "inc : x ? x + 1⏎dbl : x ? x * 2⏎ap : f x ? @f x⏎g : f ? f 5⏎g $inc"],
+  ["2 value-function", "inc : x ? x + 1⏎$inc"],
+  ["2 value-operator", "inc : x ? x + 1⏎$inc + 1"],
+  ["2 value-function", "add : a b ? a + b⏎ap : f x ? @f x⏎ap $add 5"],
+  ["1 value-mark", "$3"],
   ["3 body-bare-row-between", "f : x ?⏎⇥x > 5 : 1⏎⇥x > 0⏎⇥x = 3 : 7⏎⇥9⏎⏎f 1"],
   ["1 name-cycle", "a : b + 1⏎b : a + 1⏎a"],
   ["1 name-cycle", "x : x⏎x"],
@@ -192,7 +208,7 @@ function check(name, sources, strict, loose, sizes = {}) {
   const kinds = {};
   const bad = [];
   let good = 0;
-  const got = runSources(sources, { before, ask: (s) => `(compile ${s}) | [\`refused\` (blamedBy (complaint ${s}))]\n[\`#next\`]`, ends: "\n#next\n", batch: 240, target });
+  const got = runSources(sources, { before, ask: (s) => `(compile ${s}) | [\`refused \` (complaint ${s})]\n[\`#next\`]`, ends: "\n#next\n", batch: 240, target });
   const jobs = [];
   for (const r of got) {
     if (r.stopped) bad.push({ source: r.source, want: "ASM", got: r.stopped });
@@ -269,7 +285,7 @@ const CHECKS = [
 /** 断るソースは、行と理由まで見る。 */
 function refusals(name) {
   const bad = [];
-  const got = runSources(REFUSED.map(([, s]) => T(s)), { before, ask: (s) => `(compile ${s}) | [\`refused\` (blamedBy (complaint ${s}))]\n[\`#next\`]`, ends: "\n#next\n", batch: 240, target });
+  const got = runSources(REFUSED.map(([, s]) => T(s)), { before, ask: (s) => `(compile ${s}) | [\`refused \` (complaint ${s})]\n[\`#next\`]`, ends: "\n#next\n", batch: 240, target });
   got.forEach((r, i) => {
     const g = r.stopped || r.got.trim();
     if (g !== `refused ${REFUSED[i][0]}`) bad.push({ source: r.source, want: REFUSED[i][0], got: g.slice(0, 200) });

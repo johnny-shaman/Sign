@@ -12,13 +12,13 @@ const count = Number(option("--random", 1500));
 const size = Number(option("--size", 60));
 
 const before = `${read("alpha2/sign/lexer.sn")}
-ask : s ? answer (rows 0 1 0 0 s)
+ask : s ? answer s (rows 0 1 0 0 s)
 
-answer : rs ?
-	verdict rs : [\\! (told (verdict rs))]
-	layout rs
+answer : s rs ?
+	verdict s rs : [\\! (told (verdict s rs))]
+	layout s rs
 
-told : [n why] ? [(digits n)~ space why~]
+told : [n w] ? [(digits n)~ space (reason w)~]
 
 digits : n ?
 	n > 9 : [(digits (n / 10))~ (\\0 + n % 10)]

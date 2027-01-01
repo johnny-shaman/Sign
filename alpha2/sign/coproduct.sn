@@ -37,6 +37,10 @@ aAny : 46
 aStream : 47
 aWhich : 48
 
+`断る理由の番号（名前は lexer.sn の reason）`
+wStream : 37
+wWhich : 38
+
 `---- 名前の表 ----`
 
 entry : p e o w ? (||w|| + 4) p e o w~
@@ -588,7 +592,7 @@ snag : ts ? snagIn 0 0 (||ts||) ts
 
 snagIn : h i e ts ?
 	i < e & ts ' (i) = aRow : snagIn (ts ' (i + 1)) (i + 4) (sibling i ts) ts | snagIn h (sibling i ts) e ts
-	i < e & ts ' (i) = aStream : h , `coproduct-stream-arity`
-	i < e & ts ' (i) = aWhich : h , `coproduct-unknown-kind`
+	i < e & ts ' (i) = aStream : h wStream
+	i < e & ts ' (i) = aWhich : h wWhich
 	i < e & ts ' (i + 3) > 4 : snagIn h (i + 4) (sibling i ts) ts | snagIn h (sibling i ts) e ts
 	i < e : snagIn h (sibling i ts) e ts

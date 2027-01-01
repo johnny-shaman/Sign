@@ -5,7 +5,8 @@
 `  2. refuse  記録の並びから、断る所を探す。無ければ答えは無い`
 `  3. layout  記録の並びを、字下げの印でつなぐ`
 ``
-`記録は [字下げ 括りの深さ 空行の後か コメントの後か 行番号 行の頭 本文]。空行とコメントの行は記録にせず、次の行に印を残す。`
+`記録は、数7つ [字下げ 括りの深さ 空行の後か コメントの後か 行番号 行の頭 残り]。残りは、字下げの後ろからソースの終わりまでの長さで、本文はそこから読む（worded）。`
+`空行とコメントの行は記録にせず、次の行に印を残す。`
 `続きの行・字下げのブロック・断る形の決まりは、javascript/lexer.js の注にある。`
 ``
 `「c でない」は、値の中では c ; p c と書く（p c が在れば両方が在るので消え、無ければ c が残る）。前置の ! は、枝の条件の全体に置く時だけ使う。`
@@ -135,11 +136,10 @@ rows : d n b m s ?
 	!(solid s) : rows d (n + 1) 1 m (over s)
 	row d n b m (count tab s) (skip tab s)
 
-row : d n b m t s ? record t d b m n (head s) (text s) s
+row : d n b m t s ? t d b m n (head s) (||s||) (next d n s)
 
-`行の記録は、行の並びの1要素なので、前置 ~ で1段上げてから積む`
-record : t d b m n k x s ?
-	(~(t , d , b , m , n , k , x)) (next d n s)
+`残りが z の行の、本文`
+worded : src z ? text (src ' (||src|| - z)~)
 
 `本文を読み飛ばして、次の行の頭へ`
 next : d n [c ~cs] ?
@@ -152,13 +152,24 @@ next : d n [c ~cs] ?
 	close c : next (d - 1) n cs
 	next d n cs
 
-`---- 2. 断る所 ----`
+`---- 2. 断る所。答えは [行番号 理由の番号] ----`
+
+wString : 21
+wQuestion : 22
+wParams : 23
+wSpace : 24
+wAfterNote : 25
+wAfterBlank : 26
+wDefinition : 27
+wBlockNote : 28
+wBlockBlank : 29
+wBlockValue : 30
 
 `閉じていないバッククォート（文字列は行をまたげない）`
 torn : n [c ~cs] ?
 	c = escape & cs ' 0 = lf : torn (n + 1) (cs ' 1~)
 	c = escape : torn n (cs ' 1~)
-	c = quote & (c ; shut cs) : n , `unclosed-string`
+	c = quote & (c ; shut cs) : n wString
 	c = quote | c = dquote : torn n (past c cs)
 	torn n cs
 
@@ -166,7 +177,7 @@ shut : [c ~cs] ?
 	c = quote : c
 	shut cs
 
-unclosed : [[t d b m n k x] ~rs] ? torn n x | unclosed rs
+unclosed : src [t d b m n k z ~rs] ? torn n (worded src z) | unclosed src rs
 
 `前の行が中置の演算子で終わる。k は終わりから数えた所`
 ends : k x ?
@@ -239,25 +250,27 @@ joins : g t b k ?
 	k > 0 : k ; b = 1 & (t = 0 | g = 0)
 
 `g は今の深さ、a は前の行の終わり（0 は値、1 は中置、2 は前の行が無い）、`
-`z・f・w はいちばん外の文の、ブロックを開いたか・定義か・囲みと括りの深さ、u は書いた行の積み`
-refuse : g a z f w u [[t d b m n k x] ~rs] ?
-	d > 0 & late d x : n , `question-row-indent`
-	d > 0 & k > 1 : n , `param-block-bracket`
-	d > 0 : refuse g (ended x) z (define z f w x) (around z w x) u rs
-	k = 1 & a = 2 : n , `leading-space`
-	k = 3 & a = 2 : n , `leading-space`
-	k > 0 & m = 1 : n , `continue-after-comment`
-	(k = 1 | k = 3) & b = 1 & (t = 0 | g = 0) : n , `continue-after-blank`
-	joins g t b k & k > 1 & a < 2 & (1 ; placed t 0 u) : n , `question-row-indent`
-	joins g t b k : refuse (lower g t) (ended x) z (define z f w x) (around z w x) (drop t u) rs
-	t = 0 & z = 1 & f = 1 & b = 0 : n , `definition-end-blank-line`
-	t = 0 : refuse t (ended x) 0 (define 0 0 0 x) (around 0 0 x) (push t 0 (drop t u)) rs
-	t > g & a < 2 & m = 1 : n , `block-after-comment`
-	t > g & a < 2 & b = 1 & g = 0 : n , `block-after-blank`
-	t > g & a = 0 : n , `block-after-value`
-	t > g & g = 0 : refuse t (ended x) 1 f w (push t 1 (drop t u)) rs
-	t > g : refuse t (ended x) z f w (push t 1 (drop t u)) rs
-	refuse t (ended x) z f w (push t 0 (drop t u)) rs
+`y・f・w はいちばん外の文の、ブロックを開いたか・定義か・囲みと括りの深さ、u は書いた行の積み`
+refuse : g a y f w u src rs ? refused g a y f w u (worded src (rs ' 6)) src rs
+
+refused : g a y f w u x src [t d b m n k z ~rs] ?
+	d > 0 & late d x : n wQuestion
+	d > 0 & k > 1 : n wParams
+	d > 0 : refuse g (ended x) y (define y f w x) (around y w x) u src rs
+	k = 1 & a = 2 : n wSpace
+	k = 3 & a = 2 : n wSpace
+	k > 0 & m = 1 : n wAfterNote
+	(k = 1 | k = 3) & b = 1 & (t = 0 | g = 0) : n wAfterBlank
+	joins g t b k & k > 1 & a < 2 & (1 ; placed t 0 u) : n wQuestion
+	joins g t b k : refuse (lower g t) (ended x) y (define y f w x) (around y w x) (drop t u) src rs
+	t = 0 & y = 1 & f = 1 & b = 0 : n wDefinition
+	t = 0 : refuse t (ended x) 0 (define 0 0 0 x) (around 0 0 x) (push t 0 (drop t u)) src rs
+	t > g & a < 2 & m = 1 : n wBlockNote
+	t > g & a < 2 & b = 1 & g = 0 : n wBlockBlank
+	t > g & a = 0 : n wBlockValue
+	t > g & g = 0 : refuse t (ended x) 1 f w (push t 1 (drop t u)) src rs
+	t > g : refuse t (ended x) y f w (push t 1 (drop t u)) src rs
+	refuse t (ended x) y f w (push t 0 (drop t u)) src rs
 
 lower : a b ?
 	a < b : a
@@ -278,37 +291,70 @@ around : z w x ?
 times : n c ?
 	n > 0 : c (times (n - 1) c)
 
-`行の前に置く区切りと、本文`
-piece : g [t d b m n k x] ?
-	d > 0 & k > 0 : space x~
-	d > 0 : cr x~
-	joins g t b k : (times (g - t) dedent)~ space x~
-	t > g : space (times (t - g) indent)~ x~
-	(times (g - t) dedent)~ cr x~
+`最初の記録の行の前に置く区切りと、本文`
+piece : g src [t d b m n k z ~rs] ?
+	d > 0 & k > 0 : space (worded src z)
+	d > 0 : cr (worded src z)
+	joins g t b k : (times (g - t) dedent)~ space (worded src z)
+	t > g : space (times (t - g) indent)~ (worded src z)
+	(times (g - t) dedent)~ cr (worded src z)
 
 `行を読んだ後の深さ`
-level : g [t d b m n k x] ?
+level : g [t d b m n k z ~rs] ?
 	d > 0 : g
 	joins g t b k : lower g t
 	t
 
-glue : g [r ~rs] ?
-	rs : (piece g r) (glue (level g r) rs)
-	(piece g r) (times (level g r) dedent)
+glue : g src rs ?
+	||rs|| > 7 : (piece g src rs) (glue (level g rs) src (rs ' 7~))
+	(piece g src rs) (times (level g rs) dedent)
 
 `最初の行には、前の行へつなぐ区切りが無い`
-layout : [[t d b m n k x] ~rs] ?
-	joins 0 t b k : x~ (glue 0 rs)
-	rs : (times t indent) x~ (glue t rs)
-	(times t indent) x~ (times t dedent)
+layout : src [t d b m n k z ~rs] ?
+	joins 0 t b k : (worded src z)~ (glue 0 src rs)
+	rs : (times t indent)~ (worded src z)~ (glue t src rs)
+	(times t indent)~ (worded src z)~ (times t dedent)
 
 `---- 全体 ----`
 
 `断る行と理由。無ければ、答えは無い`
-verdict : rs ? unclosed rs | refuse 0 2 0 0 0 [(0 - 2)] rs
+verdict : src rs ? unclosed src rs | refuse 0 2 0 0 0 [(0 - 2)] src rs
 
 `断る物が在れば、答えは無い`
-preprocess : s ? judged (rows 0 1 0 0 s)
+preprocess : s ? judged s (rows 0 1 0 0 s)
 
-judged : rs ?
-	!(verdict rs) : layout rs
+judged : s rs ?
+	!(verdict s rs) : layout s rs
+
+`理由の名前。番号は、段ごとにまとめてある（1〜11 は値と型の段、21〜30 はここ、31〜36 は木を組む段、37・38 は余積解決器）`
+reason : n ?
+	n = 1 : `value-literal`
+	n = 2 : `value-fields`
+	n = 3 : `value-list`
+	n = 4 : `value-function`
+	n = 5 : `value-mark`
+	n = 6 : `value-operator`
+	n = 7 : `value-definition`
+	n = 8 : `name-duplicate`
+	n = 9 : `body-bare-row-between`
+	n = 10 : `value-join`
+	n = 11 : `name-cycle`
+	n = 21 : `unclosed-string`
+	n = 22 : `question-row-indent`
+	n = 23 : `param-block-bracket`
+	n = 24 : `leading-space`
+	n = 25 : `continue-after-comment`
+	n = 26 : `continue-after-blank`
+	n = 27 : `definition-end-blank-line`
+	n = 28 : `block-after-comment`
+	n = 29 : `block-after-blank`
+	n = 30 : `block-after-value`
+	n = 31 : `operator-unknown`
+	n = 32 : `operator-removed`
+	n = 33 : `pointfree-tree-notation`
+	n = 34 : `infix-missing-operand`
+	n = 35 : `infix-mixed-assoc`
+	n = 36 : `compare-chain`
+	n = 37 : `coproduct-stream-arity`
+	n = 38 : `coproduct-unknown-kind`
+

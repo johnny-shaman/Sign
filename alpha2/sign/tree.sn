@@ -10,7 +10,7 @@
 ``
 `作りは2段である。`
 `  1. grow   木を組む。断る形でも、最後まで組む`
-`  2. fault  組んだ木から、断る所を探す。答えは [行の頭 理由] で、無ければ答えは無い`
+`  2. fault  組んだ木から、断る所を探す。答えは [行の頭 理由の番号]（名前は lexer.sn の reason）で、無ければ答えは無い`
 ``
 `使い方は  arrange (preprocess ソース)  である。断る形の答えは、無い。`
 
@@ -37,6 +37,14 @@ sibling : i xs ? i + xs ' (i + 3)
 right : i ts ? sibling (i + 4) ts
 
 `---- 一番緩い中置 ----`
+
+`断る理由の番号（名前は lexer.sn の reason）`
+wOperator : 31
+wRemoved : 32
+wPointfree : 33
+wOperand : 34
+wMixed : 35
+wChain : 36
 
 `右に結ぶ中置か。k は種類、c は綴りの頭の文字`
 rightward : k c ?
@@ -162,19 +170,19 @@ wordsIn : s h i e ts ?
 	i < e : words s h i ts | wordsIn s h (sibling i ts) e ts
 
 unlisted : k s h i ts ?
-	k = aSign : h , `operator-unknown`
-	k = aEqual & ts ' (i + 1) + 3 = ts ' (i + 2) & s ' (ts ' (i + 1)) = \= : h , `operator-removed`
+	k = aSign : h wOperator
+	k = aEqual & ts ' (i + 1) + 3 = ts ' (i + 2) & s ' (ts ' (i + 1)) = \= : h wRemoved
 
 `1行の括りの、片側の欠けた : と ?`
 halved : h i ts ?
-	sibling (i + 4) ts = sibling i ts & (ts ' (i + 8) = 18 | ts ' (i + 8) = 19) & (ts ' (i + 12) = aHole | ts ' (right (i + 8) ts) = aHole) : h , `pointfree-tree-notation`
+	sibling (i + 4) ts = sibling i ts & (ts ' (i + 8) = 18 | ts ' (i + 8) = 19) & (ts ' (i + 12) = aHole | ts ' (right (i + 8) ts) = aHole) : h wPointfree
 
 `---- 欠けた被演算子 ----`
 
 `欠けてよいのは、括りの行が中置で始まるか終わる時だけ。その時も、2つ以上並んだ項の中では欠けてはいけない`
 missing : z h i ts ?
-	holed i ts & (1 ; z = 1 & (opens i ts | closes i ts)) : h , `infix-missing-operand`
-	sectioned i ts : h , `infix-missing-operand`
+	holed i ts & (1 ; z = 1 & (opens i ts | closes i ts)) : h wOperand
+	sectioned i ts : h wOperand
 
 holed : i ts ? holedBy (ts ' (i)) i ts
 
@@ -223,11 +231,11 @@ tangleIn : s h i e ts ?
 
 `番号 i の中置の子 j`
 tangleAt : k s h i j ts ?
-	k = aGet & ts ' (j) = aGet & s ' (ts ' (i + 1)) != s ' (ts ' (j + 1)) : h , `infix-mixed-assoc`
+	k = aGet & ts ' (j) = aGet & s ' (ts ' (i + 1)) != s ' (ts ' (j + 1)) : h wMixed
 	tangle s h j ts
 
 chained : k s h i ts ?
-	(k = aCompare | k = aEqual) & snarled (links s i ts) : h , `compare-chain`
+	(k = aCompare | k = aEqual) & snarled (links s i ts) : h wChain
 
 `通る連鎖は、向きの揃った範囲が3項まで、= だけ、== だけ`
 snarled : cs ?

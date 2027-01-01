@@ -52,7 +52,7 @@ into : r w ?
 `字面をレジスタに。16 ビットずつ`
 build : r n ?
 	n >= -65536 & n < 65536 : tab `mov ` r~ `, #` (figures n) lf
-	tab `movz ` r~ `, #` (figures (n && 65535))~ lf (patch r 16 ((n >> 16) && 65535)) (patch r 32 ((n >> 32) && 65535)) (patch r 48 ((n >> 48) && 65535))
+	tab `movz ` r~ `, #` (figures (n && 65535))~ lf (patch r 16 ((n >> 16) && 65535))~ (patch r 32 ((n >> 32) && 65535))~ (patch r 48 ((n >> 48) && 65535))
 
 patch : r k n ?
 	n > 0 : tab `movk ` r~ `, #` (figures n) `, lsl #` (figures k) lf
@@ -104,7 +104,7 @@ shift : k t v ?
 
 area : k ? `sign_area+` (figures (k * 8))
 
-receive : k ? (reach `ldr` `x17` `x15` (area k)) tab `str x17, ` (slot k) lf
+receive : k ? (reach `ldr` `x17` `x15` (area k))~ tab `str x17, ` (slot k) lf
 
 stash : k ? into `x16` [0 k]
 
@@ -195,7 +195,7 @@ emptied : z ? tab `cmp x0, x27` lf (wrong `eq` z 0)
 `器 v の、番号 w の要素（k が cPart）か、そこから後ろ（cRest）。q は名札 5（後ろから数える）・6（見つけた）の元`
 pickItem : k m t v w z q ?
 	w ' 0 = 1 & -134217728 <= w ' 1 <= 134217727 : pickItemAt k m t v (w ' 1) z
-	(into `x16` w) (loaded `x15` v) (loaded `x17` (endOf v)) (threes `sub` `x17` (place `x17` (endOf v)) (place `x15` v))~ tab `asr x17, x17, #` (scale t) lf tab `cmp x16, x17` lf (wrong `hs` q 5) (labelled (q + 6))~ (pickTake k m t (place `x15` v) v)~ (cold [(labelled (q + 5))~ tab `add x16, x16, x17` lf tab `cmp x16, x17` lf (wrong `hs` z 0) (leap (q + 6))])
+	(into `x16` w) (loaded `x15` v) (loaded `x17` (endOf v))~ (threes `sub` `x17` (place `x17` (endOf v)) (place `x15` v))~ tab `asr x17, x17, #` (scale t) lf tab `cmp x16, x17` lf (wrong `hs` q 5) (labelled (q + 6))~ (pickTake k m t (place `x15` v) v)~ (cold [(labelled (q + 5))~ tab `add x16, x16, x17` lf tab `cmp x16, x17` lf (wrong `hs` z 0) (leap (q + 6))])
 
 scale : t ?
 	t = 1 : `3`
@@ -211,9 +211,9 @@ pickItemAt : k m t v n z ?
 	m = 1 & -1 <= n <= 0 : 0 > 1
 	n = 0 & k = cPart : (loaded `x15` v) (load1 t (place `x15` v))
 	n = 0 : fetched v
-	n = -1 & k = cPart : (loaded `x15` (endOf v)) (load1 t [(place `x15` (endOf v)) `, #-` (figures (sizeOf t))])
-	n > 0 : (loaded `x15` v) (offset (place `x15` v) (n * (sizeOf t)))~ (loaded `x17` (endOf v)) tab `cmp x16, ` (place `x17` (endOf v)) lf (wrong `ge` z 0) (pickTakeAt k m t v)
-	(loaded `x15` (endOf v)) (offset (place `x15` (endOf v)) (n * (sizeOf t)))~ (loaded `x17` v) tab `cmp x16, ` (place `x17` v) lf (wrong `lt` z 0) (pickTakeAt k m t v)
+	n = -1 & k = cPart : (loaded `x15` (endOf v))~ (load1 t [(place `x15` (endOf v))~ `, #-` (figures (sizeOf t))])
+	n > 0 : (loaded `x15` v) (offset (place `x15` v) (n * (sizeOf t)))~ (loaded `x17` (endOf v))~ tab `cmp x16, ` (place `x17` (endOf v))~ lf (wrong `ge` z 0) (pickTakeAt k m t v)
+	(loaded `x15` (endOf v))~ (offset (place `x15` (endOf v)) (n * (sizeOf t)))~ (loaded `x17` v) tab `cmp x16, ` (place `x17` v) lf (wrong `lt` z 0) (pickTakeAt k m t v)
 
 `x16 に、x から n バイト先の番地`
 offset : x n ?
@@ -223,9 +223,9 @@ offset : x n ?
 pickTakeAt : k m t v ?
 	m = 1 : 0 > 1
 	k = cPart : load1 t `x16`
-	(fetchEnd (endOf v)) tab `mov x0, x16` lf
+	(fetchEnd (endOf v))~ tab `mov x0, x16` lf
 
-measure : t v ? (loaded `x16` (endOf v)) (loaded `x15` v) (threes `sub` `x0` (place `x16` (endOf v)) (place `x15` v))~ tab `asr x0, x0, #` (scale t) lf
+measure : t v ? (loaded `x16` (endOf v))~ (loaded `x15` v) (threes `sub` `x0` (place `x16` (endOf v)) (place `x15` v))~ tab `asr x0, x0, #` (scale t) lf
 
 `文字の番号でなければ z へ（上の 48 ビットが 16 を超えるか、下から 11 ビットを除いた所が 27）`
 glyphic : z ? tab `lsr x16, x0, #16` lf tab `cmp x16, #16` lf (wrong `hi` z 0) tab `lsr x16, x0, #11` lf tab `cmp x16, #27` lf (wrong `eq` z 0)
@@ -252,9 +252,9 @@ baseKept : k ? (reach `ldr` `x16` `x16` `sign_base`) tab `str x16, ` (slot k) lf
 rebased : k ? tab `ldr x17, ` (slot k) lf (reach `str` `x17` `x16` `sign_base`)
 
 `入れ替えて呼ぶ前と後。枠の k 番目から、始まり、書き足す側の端、前の sign_base（f が 3 の時）`
-lending : k f ? sideStart tab `str x0, ` (slot k) lf tab `str x28, ` (slot (k + 1))~ lf (f = 3 & baseKept (k + 2)) sideBack (f = 3 & grounding) tab `mov x28, x0` lf
+lending : k f ? sideStart tab `str x0, ` (slot k) lf tab `str x28, ` (slot (k + 1))~ lf (f = 3 & baseKept (k + 2))~ sideBack (f = 3 & grounding) tab `mov x28, x0` lf
 
-lent : k f ? builtEnd sideBack (f = 3 & rebased (k + 2)) tab `ldr x0, ` (slot k) lf tab `ldr x28, ` (slot (k + 1))~ lf
+lent : k f ? builtEnd sideBack (f = 3 & rebased (k + 2))~ tab `ldr x0, ` (slot k) lf tab `ldr x28, ` (slot (k + 1))~ lf
 
 `返った後。w は答えの語の数。溢れの旗は変えない`
 unbasing : k w ? (reach `ldr` `x16` `x16` `sign_base`) (gathered1 w) (rebased k)
@@ -274,7 +274,7 @@ crowded : z ? (reach `ldr` `x16` `x16` `sign_base`) (reach `ldr` `x17` `x17` `si
 `席の並び ks（先頭の -1 は読まない）の器だけを残して、詰める`
 tidied : ks ?
 	||ks|| = 1 : ungrounded
-	(tidyOut 1 ks) tab `str x30, [x29, #-8]!` lf (address `x16` `sign_area`) (build `x17` (||ks|| - 1)) tab `bl sign_tidy` lf tab `ldr x30, [x29], #8` lf (tidyIn 1 ks)
+	(tidyOut 1 ks) tab `str x30, [x29, #-8]!` lf (address `x16` `sign_area`) (build `x17` (||ks|| - 1))~ tab `bl sign_tidy` lf tab `ldr x30, [x29], #8` lf (tidyIn 1 ks)
 
 tidyOut : n ks ?
 	n < ||ks|| : (shift (1 - n - n) 0 (ks ' (n)))~ (shift (0 - n - n) 0 (ks ' (n) + 1))~ (tidyOut (n + 1) ks)
@@ -285,7 +285,7 @@ tidyIn : n ks ?
 `置き場の a 番目から、席 k へ`
 shiftBack : a k ?
 	k < rooms : reach `ldr` (register k) `x16` (area a)
-	(reach `ldr` `x17` `x16` (area a)) tab `str x17, ` (slot k) lf
+	(reach `ldr` `x17` `x16` (area a))~ tab `str x17, ` (slot k) lf
 
 `---- 計算。演算の番号は value.sn の calculus。q は名札 3（溢れ）・4（0 除算、桁の外）・5・6 の元 ----`
 
@@ -386,9 +386,9 @@ homeEnd : t ? reach `ldr` `x27` `x16` [(homeName t) `+16`]
 
 settleEnd : t ? reach `str` `x27` `x16` [(homeName t) `+16`]
 
-settleHome : t ? (address `x16` (homeName t)) tab `mov x17, #1` lf tab `stp x0, x17, [x16]` lf
+settleHome : t ? (address `x16` (homeName t))~ tab `mov x17, #1` lf tab `stp x0, x17, [x16]` lf
 
-note : k r ? (reach `ldrb` `w17` `x16` (noteName k r)) tab `orr w17, w17, #1` lf tab `strb w17, [x16, :lo12:` (noteName k r) `]` lf
+note : k r ? (reach `ldrb` `w17` `x16` (noteName k r))~ tab `orr w17, w17, #1` lf tab `strb w17, [x16, :lo12:` (noteName k r) `]` lf
 
 `---- 全体の決まり文句 ----`
 

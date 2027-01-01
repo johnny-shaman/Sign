@@ -10,6 +10,7 @@
 `  3  数の並び（[~Int]）`
 `  4  文字列`
 `  5  文字を2つ以上並べただけの、長さの決まった器。文字列と合わされば文字列。行の答えに書く時は間を空けるので、そこと、渡す所と、切り出す所は、まだ断る`
+`  1000 から  関数の番地（$f）。どの関数かと、口の数を、型が持つ（refAt）。命令には残らず、席も無い`
 `  負  合わない。符号を返せば、断る理由の番号`
 ``
 `決め方は3段で、型は回して探さずに、木を降りて出す。`
@@ -58,6 +59,17 @@ numeral : k ?
 	k > 0 : 1
 	k
 
+`関数の番地の型。g は関数の番号、n は口の数（100 より少ない）`
+refAt : g n ? 1000 + g * 100 + n
+
+`番地の型 k の、指す関数の番号`
+refTo : k ? k / 100 - 10
+
+`命令に書く型。番地は、数 0 として書く`
+plainly1 : k ?
+	k >= 1000 : 1
+	k
+
 `無いか、合わない物が在れば、それを先に`
 `both は、両方の型が要る演算。どちらも在る型の時だけ、答えは無い`
 lacks : a b ?
@@ -87,6 +99,8 @@ kindBy : k i e us cs ?
 	k = cNorm : kindNorm (kind (i + 4) e us cs)
 	k = cNot : least 0 (kind (i + 4) e us cs)
 	k = cCall : kindCall (cs ' (i + 1)) (kinds (i + 4) (sibling i cs) e us cs) us
+	k = cFun : refAt (cs ' (i + 1)) (cs ' (i + 2))
+	k = cVia : kindVia (kind (i + 4) e us cs) (kinds (right i cs) (sibling i cs) e us cs) us
 	k = cCase : kindCase (i + 4) (sibling i cs) e us cs
 	k = cBuild : kindBuild (i + 4) (sibling i cs) 0 e us cs
 	k = cPart : kindPart (kind (i + 4) e us cs) (kind (right i cs) e us cs) (right i cs) cs
@@ -120,6 +134,7 @@ inkedBy : c i e us cs ?
 	c = cOr | c = cMatch : inkedAt (i + 4) e us cs
 	c = cCase : inkedRow (i + 4) (sibling i cs) e us cs
 	c = cCall : inkedIn (functionAt (cs ' (i + 1)) 0 cs) (0 (kinds (i + 4) (sibling i cs) e us cs)) us cs
+	c = cVia & kind (i + 4) e us cs >= 1000 : inkedIn (functionAt (refTo (kind (i + 4) e us cs)) 0 cs) (0 (kinds (right i cs) (sibling i cs) e us cs)) us cs
 
 inkedAt : i e us cs ? kind i e us cs = 2 | inked i e us cs
 
@@ -129,7 +144,7 @@ inkedIn : g e us cs ?
 
 `節 i〜f に、呼び出しが在るか`
 dials : i f cs ?
-	i < f & cs ' (i) = cCall : 1
+	i < f & (cs ' (i) = cCall | cs ' (i) = cVia) : 1
 	i < f : dials (i + 4) f cs
 
 `場合分けの、どれかの枝が文字だったか`
@@ -168,11 +183,12 @@ kindUnlike : a b ?
 	a <= 2 & b <= 2 : merge a b
 	a <= 0 | b <= 0 : merge a b
 	a = 5 | b = 5 : -3
-	herd a = herd b & a > 2 & b > 2 : herd a
+	herd a = herd b & 2 < a < 1000 & b > 2 : herd a
 	-6
 
 kindSame : t q a b ?
 	t = 0 & (a <= 0 | b <= 0 | a <= 2 & b <= 2) : merge a b
+	a >= 1000 | b >= 1000 : -6
 	t = 0 & a != 5 & b != 5 & herd a != herd b : -6
 	a <= 0 | b <= 0 : lacks a b
 	a = b & a <= 2 : a
@@ -183,6 +199,7 @@ kindSame : t q a b ?
 
 kindNorm : a ?
 	a < 0 : a
+	a >= 1000 : -4
 	1
 
 `字面の番号か（l は字面の節の番号）`
@@ -191,7 +208,7 @@ within1 : l cs ? cs ' (l) = cInt & -1 <= cs ' (l + 1) <= 0
 `点は、1つだけの器`
 kindPart : a b l cs ?
 	a <= 0 | b <= 0 : lacks a b
-	b != 1 : -6
+	b != 1 | a >= 1000 : -6
 	a > 2 : grain a
 	within1 l cs : a
 	cs ' (l) = cInt : 0
@@ -199,7 +216,7 @@ kindPart : a b l cs ?
 
 kindRest : a b l cs ?
 	a <= 0 | b <= 0 : lacks a b
-	b != 1 : -6
+	b != 1 | a >= 1000 : -6
 	a = 5 : -3
 	a > 2 : a
 	within1 l cs : a
@@ -209,7 +226,7 @@ kindRest : a b l cs ?
 kindSlice : a b c ?
 	a <= 0 | b <= 0 : lacks a b
 	c <= 0 : c
-	b != 1 | c != 1 : -6
+	b != 1 | c != 1 | a >= 1000 : -6
 	a = 5 : -3
 	herd a
 
@@ -223,6 +240,12 @@ kindCall : g ks us ?
 	answerOf (unitFor g ks us) us | 0
 
 answerOf : u us ? us ' (u + 3)
+
+`@f x。h は番地の型。口の数の合わない適用は、まだ無い`
+kindVia : h ks us ?
+	h <= 0 : h
+	h < 1000 | h % 100 != ||ks|| : -4
+	kindCall (refTo h) ks us
 
 `実引数の型に、合わない物・まだ分からない物が在れば、それ。全部決まっていれば 1`
 settling : ks j ?
@@ -251,7 +274,7 @@ callable : i cs ? callableBy (cs ' (i)) i cs
 
 callableBy : k i cs ?
 	k = cNone : cs ' (i + 1) = 1
-	k = cCall : unsure (i + 4) (sibling i cs) cs
+	k = cCall | k = cVia : unsure (i + 4) (sibling i cs) cs
 	k = cHome : callable ((definitionAt (cs ' (i + 1)) 0 cs) + 4) cs
 	k = cOr | k = cXor : callable (i + 4) cs | callable (right i cs) cs
 	k = cAnd | k = cWhen | k = cUnless : callable (right i cs) cs
@@ -260,7 +283,7 @@ callableBy : k i cs ?
 
 `在るとは限らない引数が在るか`
 unsure : j e cs ?
-	j < e & certain j cs : unsure (sibling j cs) e cs
+	j < e & surely j cs : unsure (sibling j cs) e cs
 	j < e : 1
 
 callableIn : j e cs ?
@@ -282,7 +305,7 @@ definitionAt : g i cs ?
 blend : t k ?
 	t < 0 | k = 0 : t
 	k < 0 | t = 0 : k
-	herd t != herd k : -3
+	herd t != herd k | t >= 1000 : -3
 	t = 4 | k = 4 : 4
 	t = 1 | t = 3 : 3
 	5
@@ -355,12 +378,17 @@ certainly : k ?
 `節 i〜f の中で、まだ表にも積み重ねにも無い実体の、最初の1つ`
 unmet : i f e ws us cs ?
 	i < f & cs ' (i) = cCall : unmetCall (cs ' (i + 1)) (kinds (i + 4) (sibling i cs) e us cs) i f e ws us cs
+	i < f & cs ' (i) = cVia : unmetVia (kind (i + 4) e us cs) (kinds (right i cs) (sibling i cs) e us cs) i f e ws us cs
 	i < f & cs ' (i) = cHome : unmetHome (cs ' (i + 1)) i f e ws us cs
 	i < f : unmet (i + 4) f e ws us cs
 
 unmetCall : g ks i f e ws us cs ?
 	settling ks 0 < 1 | unitFor g ks us | descending g ks ||ws|| ws : unmet (i + 4) f e ws us cs
 	(||ks|| + 5) g (functionAt g 0 cs) 0 ks~ (||ks|| + 5)
+
+unmetVia : h ks i f e ws us cs ?
+	h < 1000 | h % 100 != ||ks|| : unmet (i + 4) f e ws us cs
+	unmetCall (refTo h) ks i f e ws us cs
 
 unmetHome : g i f e ws us cs ?
 	unitOf g us | descendingHome g ||ws|| ws : unmet (i + 4) f e ws us cs
@@ -430,6 +458,7 @@ arrivals : j ms us cs ?
 
 met : i f e ms us cs ?
 	i < f & cs ' (i) = cCall : metBy (unitFor (cs ' (i + 1)) (kinds (i + 4) (sibling i cs) e us cs) us | -1) i f e ms us cs
+	i < f & cs ' (i) = cVia & kind (i + 4) e us cs >= 1000 : metBy (unitFor (refTo (kind (i + 4) e us cs)) (kinds (right i cs) (sibling i cs) e us cs) us | -1) i f e ms us cs
 	i < f : met (i + 4) f e ms us cs
 	ms
 
@@ -438,7 +467,12 @@ metBy : u i f e ms us cs ?
 	met (i + 4) f e [ms~ u] us cs
 
 `関数の実体 u。k は答えの型`
-unit : u i k e us cs ? node cFunc u (breadth e) [(node cInfo k 0 (seats 0 0 e))~ (fitted (kind (i + 4) e us cs) k (i + 4) (cs ' (i + 2)) e us cs)]
+unit : u i k e us cs ? node cFunc u (breadth e) [(infoOf (plainly1 k) (seats 0 0 e | 0))~ (fitted (kind (i + 4) e us cs) k (i + 4) (cs ' (i + 2)) e us cs)]
+
+`口の席 ss を子に持つ印。口の無い関数（番地だけを受ける物）は、子も無い`
+infoOf : k ss ?
+	ss ' 0 = 0 : leaf cInfo k 0
+	node cInfo k 0 ss
 
 `行と定義`
 rowUnits : i us cs ?
@@ -449,7 +483,7 @@ rowKind : i us cs ?
 	cs ' (i) = cDef : answerOf (unitOf (cs ' (i + 1)) us) us
 	kind (i + 4) [0] us cs
 
-rowUnit : i k us cs ? node (cs ' (i)) (cs ' (i + 1)) 0 [(leaf cInfo k 0) (shownAs k (i + 4) (cs ' (i + 2)) [0] us cs)]
+rowUnit : i k us cs ? node (cs ' (i)) (cs ' (i + 1)) 0 [(leaf cInfo (plainly1 k) 0)~ (shownAs k (i + 4) (cs ' (i + 2)) [0] us cs)]
 
 `表の型 k と、いまの型 t が合わなければ、決まらなかった`
 fitted : t k i r e us cs ?
@@ -459,20 +493,23 @@ fitted : t k i r e us cs ?
 `文字を並べただけの器を、行の答えに書く形は、まだ無い`
 shownAs : k i r e us cs ?
 	k = 5 : leaf cRefuse 3 r
+	k >= 1000 & cs ' (i - 4) = cRow : leaf cRefuse 4 r
 	fitted (kind i e us cs) k i r e us cs
 
-`口 n の、最初の席。器は2つ使う`
+`口 n の、最初の席。器は2つ使い、番地は使わない`
 seatAt : n e ?
 	n > 0 : (seatAt (n - 1) e) + (breadthOf (e ' (n)))
 	0
 
 breadthOf : k ?
+	k >= 1000 : 0
 	k > 2 : 2
 	1
 
 breadth : e ? seatAt (||e|| - 1) e
 
 seats : n p e ?
+	n < ||e|| - 1 & e ' (n + 1) >= 1000 : seats (n + 1) p e
 	n < ||e|| - 1 : cSeat p (e ' (n + 1)) 4 (seats (n + 1) (p + (breadthOf (e ' (n + 1)))) e)
 
 `節 i を、型 w にして書く`
@@ -480,15 +517,16 @@ cast : i w r e us cs ? castBy (kind i e us cs) i w (lineAt i r cs) e us cs
 
 castBy : k i w r e us cs ?
 	k < 0 : leaf cRefuse (0 - k) r
+	k >= 1000 : emit (cs ' (i)) 1 1 i r e us cs
 	k = 1 & w = 3 | k = 2 & w = 4 : lone k (emit (cs ' (i)) k k i r e us cs)
-	w > 0 : emit (cs ' (i)) k w i r e us cs
+	w > 0 : emit (cs ' (i)) k (plainly1 w) i r e us cs
 	emit (cs ' (i)) k k i r e us cs
 
 `行を持つ節なら、その行`
 lineAt : i r cs ? lineBy (cs ' (i)) (cs ' (i + 2)) r
 
 lineBy : k n r ?
-	n > 0 & (k = cArith | k = cMinus | k = cAbs | k = cCall | k = cBuild | k = cPart | k = cRest | k = cSlice) : n
+	n > 0 & (k = cArith | k = cMinus | k = cAbs | k = cCall | k = cVia | k = cBuild | k = cPart | k = cRest | k = cSlice) : n
 	r
 
 `点を1つだけの並びに`
@@ -500,6 +538,7 @@ lone : k xs ?
 emit : c k w i r e us cs ?
 	c = cInt | c = cNone | c = cOver | c = cText : whole i cs
 	c = cChar : leaf cInt (cs ' (i + 1)) 0
+	c = cFun | c = cSeat & e ' (cs ' (i + 1) + 1) >= 1000 : leaf cInt 0 0
 	c = cSeat : leaf cSeat (seatAt (cs ' (i + 1)) e) k
 	c = cHome : settledHome (us ' ((unitOf (cs ' (i + 1)) us) + 2) + 4) k i cs
 	c = cArith & k = 2 : node cGlyph 0 0 (node cStern (cs ' (i + 1)) (cs ' (i + 2)) (limbs (i + 4) (sibling i cs) r e us cs))
@@ -509,12 +548,29 @@ emit : c k w i r e us cs ?
 	(c = cUnlike | c = cSame & cs ' (i + 1) = 0) & k > 2 : unlikeAs c k i r e us cs
 	c = cSame : sameAs (cs ' (i + 1)) k (kind (i + 4) e us cs) (kind (right i cs) e us cs) i r e us cs
 	c = cNorm & kind (i + 4) e us cs > 2 : node cSize (grain (kind (i + 4) e us cs)) 0 (cast (i + 4) 0 r e us cs)
-	c = cCall & k = 0 & settling (kinds (i + 4) (sibling i cs) e us cs) 0 < 1 : spent (i + 4) (sibling i cs) r e us cs
-	c = cCall : node c (unitFor (cs ' (i + 1)) (kinds (i + 4) (sibling i cs) e us cs) us) k (limbs (i + 4) (sibling i cs) r e us cs)
+	(c = cCall | c = cVia) & k = 0 & settling (kinds (i + 4) (sibling i cs) e us cs) 0 < 1 : spent (i + 4) (sibling i cs) r e us cs
+	c = cCall : dialed (unitFor (cs ' (i + 1)) (kinds (i + 4) (sibling i cs) e us cs) us) k (i + 4) (sibling i cs) r e us cs
+	c = cVia : dialed (unitFor (refTo (kind (i + 4) e us cs)) (kinds (right i cs) (sibling i cs) e us cs) us) k (i + 4) (sibling i cs) r e us cs
 	c = cCase : node c 0 w (rowsAs (i + 4) (sibling i cs) w r e us cs)
 	c = cBuild : builtAs k w i r e us cs
 	c = cPart | c = cRest | c = cSlice : pickedAs c k (kind (i + 4) e us cs) i r e us cs
 	node c (cs ' (i + 1)) (cs ' (i + 2)) (limbs (i + 4) (sibling i cs) r e us cs)
+
+`実体 u を呼ぶ節。番地は渡さない。在るとは限らない番地だけは、先に確かめる`
+dialed : u k j f r e us cs ? proven j f (callOf u k (handed j f r e us cs | 0)) r e us cs
+
+proven : j f xs r e us cs ?
+	j < f & kind j e us cs >= 1000 & (1 ; certain j cs) : node cAnd 0 0 [(cast j 0 r e us cs)~ (proven (sibling j cs) f xs r e us cs)]
+	j < f : proven (sibling j cs) f xs r e us cs
+	xs
+
+callOf : u k xs ?
+	xs ' 0 = 0 : leaf cCall u k
+	node cCall u k xs
+
+handed : j f r e us cs ?
+	j < f & kind j e us cs >= 1000 : handed (sibling j cs) f r e us cs
+	j < f : (cast j 0 r e us cs) (handed (sibling j cs) f r e us cs)
 
 `子を、そのままの型で`
 limbs : j f r e us cs ?
@@ -567,7 +623,7 @@ forewarned : j f w xs r e us cs ?
 	forewarned (sibling j cs) f w xs r e us cs
 
 noisy : i e cs ?
-	i < e & (cs ' (i) = cArith | cs ' (i) = cMinus | cs ' (i) = cAbs | cs ' (i) = cOver | cs ' (i) = cCall) : 1
+	i < e & (cs ' (i) = cArith | cs ' (i) = cMinus | cs ' (i) = cAbs | cs ' (i) = cOver | cs ' (i) = cCall | cs ' (i) = cVia) : 1
 	i < e : noisy (i + 4) e cs
 
 builtRest : k w i r e us cs ?
@@ -595,7 +651,7 @@ plainly : i xs ?
 	i
 
 joinedAt : n xs ?
-	n >= 8 : (node cData 0 0 (xs ' [0 ~ (n - 1)])) (joinedOn n xs)
+	n >= 8 : (node cData 0 0 (xs ' [0 ~ (n - 1)]))~ (joinedOn n xs)
 	joinedOn 0 xs
 
 `番号 n の節をそのまま置いて、その後ろを寄せる`

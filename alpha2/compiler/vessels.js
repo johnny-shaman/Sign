@@ -295,7 +295,9 @@ export const vessels = {
     if (d.t.k !== "list") {
       const n = BigInt(this.fields(d).length);
       if (i === null || j === null) {
-        if (d.t.k !== "tup") throw new NotYet("計算した番号で構造体を切り出す形", this.line);
+        // 点は、要素1つの並び。
+        if (isPoint(d.t)) return this.bind(this.fromEnd(a, int(1), facts), facts, (s, f) => this.compare("=", s, int(0), f, (g) => this.leaf(d, g), nothing), nothing);
+        if (d.t.k !== "tup") throw new NotYet(`計算した番号で${showType(d.t)}を切り出す形`, this.line);
         return this.coerce(d, list(d.t.ts.reduce((x, y) => join(x, y, this.line))), facts, (x, f) => this.slice(x, a, b, f));
       }
       const [s, z] = [i, j].map((x) => (x < 0n ? x + n : x));

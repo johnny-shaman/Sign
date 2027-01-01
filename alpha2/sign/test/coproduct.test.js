@@ -19,7 +19,13 @@ const size = Number(option("--size", 120));
 
 const before = `${["lexer", "parser", "tree", "tables", "coproduct"].map((f) => read(`alpha2/sign/${f}.sn`)).join("\n")}
 solution : s ? settle s (tabled s (arrange s))
-blamed : s ? snag (settle s (tabled s (arrange s)))
+blamed : s ? said (snag (settle s (tabled s (arrange s))))
+
+said : [h w] ? [(digits h)~ space (reason w)~]
+
+digits : n ?
+	n > 9 : [(digits (n / 10))~ (\\0 + n % 10)]
+	[(\\0 + n)]
 `;
 
 // ---------------------------------------------------------------- 節の並びを読む
@@ -267,7 +273,7 @@ function check(name, sources, { batch = size, js = false, wants = null, values =
       const rows = nodes(made.split(" ").map(Number), preprocessWithLines(source).text);
       const reason = no === "!_" ? null : no;
       const want = wants?.get(source);
-      const last = reason ? reason.replace(/^\d+ `|`$/g, "") : respell(rows.slice(-1), source).trimEnd() + (opened(rows.at(-1).kids[0]) ? "…" : "");
+      const last = reason ? reason.replace(/^\d+ /, "") : respell(rows.slice(-1), source).trimEnd() + (opened(rows.at(-1).kids[0]) ? "…" : "");
       if (want !== undefined && want !== last) bad.push({ source, want, got: last });
       const like = js ? likeJs(source, rows, reason) : undefined;
       if (like?.no) tally("JS だけが断る " + like.no), process.argv.includes("--more") && console.log("  JS だけが断る", like.no, source.replace(DEFS, ""));
@@ -275,7 +281,7 @@ function check(name, sources, { batch = size, js = false, wants = null, values =
       else if (like === null) tally(reason ? "JS も断る" : "JS と同じ木");
       if (typeof like === "string") continue;
       if (!reason) pairs.push({ source, back: respell(rows, source), row: rows.at(-1) });
-      else if (built(source + "\n").no) good++, tally(reason.replace(/^\d+ `|`$/g, ""));
+      else if (built(source + "\n").no) good++, tally(reason.replace(/^\d+ /, ""));
       else if (/stream-arity/.test(reason) && [holed(source), single(holed(source))].some((s) => built(s + "\n").no)) good++, tally("並びを1つの値にすれば、compiler も断る");
       else if (/(?<![\w`])(df|dg|ea|dp|dc|di)(?!\w)[^\n]*$/.test(source)) good++, tally("既定値のある関数は、JS が種類を決めずに通す");
       else bad.push({ source, want: "通る", got: reason });

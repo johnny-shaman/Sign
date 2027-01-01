@@ -71,21 +71,26 @@ cSlice : 92
 `== なら甲が 1、!== なら 0。乙は cMatch と同じ`
 cSame : 93
 
+`関数の番地（$f）。甲は関数の番号、乙は口の数`
+cFun : 100
+`番地の指す関数への適用（@f x）。子は、番地と実引数。乙は行`
+cVia : 101
+
 `---- 行の表。前処理を通した文字列の場所と、元のソースの行の組 ----`
 
-`記録の前に置いた区切りの長さ（lexer.sn の piece と同じ）`
-gutter : g [t d b m n k x] ?
+`最初の記録の前に置いた区切りの長さ（lexer.sn の piece と同じ）`
+gutter : g [t d b m n k z ~rs] ?
 	d > 0 : 1
 	joins g t b k & t > g : 1
 	1 + |g - t|
 
 `g は今の深さ、p は今の場所`
-origins : g p [r ~rs] ?
-	rs : (p + (gutter g r)) (r ' 4) (origins (level g r) (p + (gutter g r) + ||r ' 6||) rs)
-	(p + (gutter g r)) (r ' 4)
+origins : g p src rs ?
+	||rs|| > 7 : (p + (gutter g rs)) (rs ' 4) (origins (level g rs) (p + (gutter g rs) + ||worded src (rs ' 6)||) src (rs ' 7~))
+	(p + (gutter g rs)) (rs ' 4)
 
 `最初の行の前には、区切りが1つ少ない`
-origin : rs ? origins 0 -1 rs
+origin : src rs ? origins 0 -1 src rs
 
 `行の節の頭を、元のソースの行番号に替える。j は、行の表の今の所`
 numbered : i j ls ts ?
@@ -98,7 +103,7 @@ numbered : i j ls ts ?
 `番号は、木の中の行の番号。種類は、0 値の定義、1 名前だけを受ける関数、2 まだ持っていない関数、3 走らせる行`
 
 census : i e ts ?
-	i < e : (enrol i (i + 4) ts | 0 0 i 3) (census (sibling i ts) e ts)
+	i < e : (enrol i (i + 4) ts | 0 0 i 3)~ (census (sibling i ts) e ts)
 
 enrol : i j ts ?
 	ts ' (j) = aDefine : enrolAs i (nameOf (j + 4) ts) (skin (right j ts) ts) ts
@@ -251,9 +256,23 @@ strand : j e l r fs s ts ?
 `口の残った適用（aShort）なら、その実引数の後ろへ、並びの残りが続く`
 ran : j e l r fs s ts ?
 	sibling j ts >= e | busy (sibling j ts) e l fs s ts : leaf cRefuse 3 r
+	reached1 j s ts : through (j + 8) (sibling j ts) e l r fs s ts
 	ts ' (j) = aShort & ts ' (j + 4) = aName : applied (j + 4) (sibling (j + 4) ts) e l r fs s ts
 	ts ' (j) = aName : applied j (sibling j ts) e l r fs s ts
 	leaf cRefuse 3 r
+
+`@x か（印は @ 1つだけ）`
+reached1 : j s ts ? ts ' (j) = aTerm & ts ' (j + 4) = aPre & s ' (ts ' (j + 5)) = \@ & ts ' (j + 6) - ts ' (j + 5) = 1 & sibling (j + 8) ts = sibling j ts
+
+`@x に、後ろの項を当てる。x は、番地を運ぶ口か名前。口の数は、型の段が見る`
+through : i j e l r fs s ts ?
+	active i l fs s ts | strewn j e s ts : leaf cRefuse 4 r
+	node cVia 0 r [(made i l r fs s ts) (arguments j e l r fs s ts)]
+
+`撒いた物が混ざっているか`
+strewn : j e s ts ?
+	j < e & spilt j s ts : 1
+	j < e : strewn (sibling j ts) e s ts
 
 `関数が混ざっているか`
 busy : j e l fs s ts ?
@@ -262,7 +281,7 @@ busy : j e l fs s ts ?
 
 `関数の項か。名前なら、口でない、関数の定義の名前`
 active : j l fs s ts ?
-	ts ' (j) = aShort | ts ' (j) = aCompose | ts ' (j) = aLambda : 1
+	ts ' (j) = aShort | ts ' (j) = aCompose | ts ' (j) = aLambda | reached1 j s ts : 1
 	ts ' (j) = aName & 0 <= mouthOf (ts ' (j + 1)) l ts : 0 > 1
 	ts ' (j) = aName : activeBy (tagOf (ts ' (j + 1)) 0 fs) fs
 
@@ -338,7 +357,12 @@ wornBy : c n j e l r fs s ts ?
 	c = \! & n = 1 : node cNot 0 r (worn j e l r fs s ts)
 	c = \! : node cFlip 0 r (worn j e l r fs s ts)
 	c = \~ : leaf cRefuse 3 r
+	c = \$ & n = 1 & sibling j ts = e & ts ' (j) = aName : lifted (tagOf (ts ' (j + 1)) 0 fs) fs ts | leaf cRefuse 5 r
 	leaf cRefuse 5 r
+
+`$f。t は、関数の名前の名札の番号`
+lifted : t fs ts ?
+	fs ' (t + 3) = 1 : leaf cFun (fs ' (t + 2)) (arity (mouthsOf (fs ' (t + 2)) ts) ts)
 
 `---- 中置。a と b は、左と右の被演算子 ----`
 
@@ -354,7 +378,7 @@ pairedAs : k c a b i l r fs s ts ?
 	k = aEqual & c = \! : node cSame 0 (later2 a b l fs s ts) (sides a b l r fs s ts)
 	k = aEqual : node cSame 1 (later2 a b l fs s ts) (sides a b l r fs s ts)
 	k = aCompare & c = \! : node cUnlike 6 (later2 a b l fs s ts) (sides a b l r fs s ts)
-	k = aCompare : node cMatch (relation i s ts) (later2 a b l fs s ts) (sides a b l r fs s ts)
+	k = aCompare : decided (node cMatch (relation i s ts) (later2 a b l fs s ts) (sides a b l r fs s ts))
 	k = 30 | k = 31 | 35 <= k <= 38 : node cArith (calculus c) r (sides a b l r fs s ts)
 	k = aComma | k = 29 : leaf cRefuse 3 r
 	leaf cRefuse 6 r
@@ -373,6 +397,18 @@ calculus : c ?
 	c = \& : 8
 	c = \< : 9
 	10
+
+`字面どうしで、立たない比べ（0 > 1）は、解が無い`
+decided : c ?
+	c ' 4 = cInt & c ' 8 = cInt : related (c ' 1) (c ' 5) (c ' 9) & c | leaf cNone 0 0
+	c
+
+related : q a b ?
+	q = 1 : a < b
+	q = 2 : a <= b
+	q = 3 : a > b
+	q = 4 : a >= b
+	a = b
 
 `関係の番号。< <= > >= = !=`
 relation : i s ts ? relationBy (s ' (ts ' (i + 1))) (ts ' (i + 2) - ts ' (i + 1))
@@ -534,9 +570,9 @@ holds : g j vs ?
 
 `番号 i から e までの節が引く定義と、呼ぶ関数と、その先の番号を、vs に足す。w が 1 なら、引いた定義の先も`
 pulled : w i e vs cs ?
-	i < e & (cs ' (i) = cHome | cs ' (i) = cCall) & holds (cs ' (i + 1)) 0 vs : pulled w (i + 4) e vs cs
+	i < e & (cs ' (i) = cHome | cs ' (i) = cCall | cs ' (i) = cFun) & holds (cs ' (i + 1)) 0 vs : pulled w (i + 4) e vs cs
 	i < e & cs ' (i) = cHome & w = 0 : pulled w (i + 4) e [vs~ (cs ' (i + 1))] cs
-	i < e & (cs ' (i) = cHome | cs ' (i) = cCall) : pulled w (i + 4) e (pulledIn w (unitAt (cs ' (i + 1)) 0 cs) [vs~ (cs ' (i + 1))] cs) cs
+	i < e & (cs ' (i) = cHome | cs ' (i) = cCall | cs ' (i) = cFun) : pulled w (i + 4) e (pulledIn w (unitAt (cs ' (i + 1)) 0 cs) [vs~ (cs ' (i + 1))] cs) cs
 	i < e : pulled w (i + 4) e vs cs
 	vs
 
@@ -588,22 +624,7 @@ defined : g r j fs s ts ?
 	ts ' (j) = aName & fs ' ((tagOf (ts ' (j + 1)) 0 fs) + 3) != 0 : leaf cRefuse 7 r
 	node cDef g r (made (right (g + 4) ts) -1 r fs s ts)
 
-`まだ持っていない形の、行と理由。無ければ、答えは無い`
+`まだ持っていない形の、行と理由の番号（名前は lexer.sn の reason）。無ければ、答えは無い`
 flaw : i cs ?
-	i < ||cs|| & cs ' (i) = cRefuse : told (cs ' (i + 2)) (cs ' (i + 1))
+	i < ||cs|| & cs ' (i) = cRefuse : (cs ' (i + 2)) (cs ' (i + 1))
 	i < ||cs|| : flaw (i + 4) cs
-
-told : r n ? r , (reason n)
-
-reason : n ?
-	n = 1 : `value-literal`
-	n = 2 : `value-fields`
-	n = 3 : `value-list`
-	n = 4 : `value-function`
-	n = 5 : `value-mark`
-	n = 6 : `value-operator`
-	n = 7 : `value-definition`
-	n = 8 : `name-duplicate`
-	n = 9 : `body-bare-row-between`
-	n = 11 : `name-cycle`
-	`value-join`
