@@ -8,12 +8,12 @@ import { NotYet, VOID, INT, UINT, FLOAT, CHAR, FULL, list, tup, struct, gaps, ra
 import { I, V, L, val, nothing, one, stop, bind as mkBind, fresh, isNew } from "./core.js";
 import { ARITH, BITS, FLIP, value, born } from "./numbers.js";
 
-const int = (v) => value(INT, [I(v)]);
+export const int = (v) => value(INT, [I(v)]);
 const lit = (d) => (d.p[0].a === "i" ? d.p[0].v : null);
 /** 器のどのスタックよりも長い（足場の VESSEL_BYTES など）。これだけ先の要素は、どの器にも無い。番地に足すと、命令に書けず、64 bit で回り込みもする。 */
 const LONGEST = 2 ** 30;
 /** 番号にできる数か。プレフィックスの無い数は、四捨五入して番号にする。 */
-const seats = (t) => t.k === "int" || kin(t, INT);
+export const seats = (t) => t.k === "int" || kin(t, INT);
 /** 要素の並び。1つだけ残った物は、数・文字・関数ならその値で、並びや構造体なら長さ1の並びのまま（利用者 2027-01-01「スカラーが確定してる時だけ、[x] ⇒ x」）。 */
 export const row = (ds) => (ds.length === 1 && (ds[0].d === "fn" || (!tier(ds[0].t) && ds[0].t.k !== "struct")) ? ds[0] : value(tup(ds.map((d) => d.t)), ds.flatMap((d) => d.p)));
 

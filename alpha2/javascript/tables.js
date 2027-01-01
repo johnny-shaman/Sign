@@ -35,8 +35,12 @@ const loneOperator = (t) => {
   const n = isSeq(row) ? onlyTerm(row) : row;
   return n && n.type !== "atom" && n.left === null && n.right === null && !SHAPES.has(n.sym) ? n : null;
 };
+/** 取り込みの項（`math@`・`` `math.sn`@ ``）か。 */
+export const isImport = (t) => t.type === "atom" && t.post[0] === "@" && !t.pre.length && (t.core.c === "name" || (t.core.c === "lit" && /^`.+`$/.test(t.core.text)));
+/** 渡した定義を、書いたブロックへ撒く行（`math@~`）か。 */
+export const isImportRow = (row) => ((t) => !!t && isImport(t) && t.post.length === 2 && t.post[1] === "~")(onlyTerm(row));
 /** `:` の左が名前1つか演算子1つなら、その名前。 */
-const definedName = (row) => {
+export const definedName = (row) => {
   const t = isColon(row) ? onlyTerm(row.left) : null;
   if (!t || t.type !== "atom" || t.post.length || t.pre.length > 1 || !t.pre.every((p) => /^#+$/.test(p))) return null;
   if (t.core.c === "name") return t.core.name;
@@ -44,17 +48,27 @@ const definedName = (row) => {
   return op && `[${op.sym}]`;
 };
 
+/** 前置 `#` の付いた定義（外へ渡す物）か。 */
+export const marked = (row) => definedName(row) !== null && onlyTerm(row.left).pre.length > 0;
+
 /**
  * 行の木 rows を読んで、書き直す所があれば語の並び words をその場で書き直す。
  * @param {object[]} rows 行の木
  * @param {any[][]} words 行ごとの語の並び（前段の物）
  * @param {{ spanOf: (term: object) => object, scopesOf: (op: object) => object[], lineOf: (row: object) => (number|undefined), newRow: (words: any[], line: number|undefined) => void }} how
- * @returns {{ changed: boolean, notices: Map<number, object[]> }} notices は、いちばん外の行の番号 → 2つ目の定義の知らせ
+ *   files.js がファイルをつなぐ時は、ほかに、取り込んだファイルのいちばん外の名前に付ける名前（keys）と、取り込みを読む関数（brought・fileOf・clash・strange）も持つ
+ * @returns {{ changed: boolean, notices: Map<number, object[]>, gone: Set<object> }} notices は、いちばん外の行の番号 → 2つ目の定義の知らせ。gone は、読み終えて消す行
  */
-export function bindTables(rows, words, { spanOf, scopesOf, lineOf, newRow }) {
+export function bindTables(rows, words, { spanOf, scopesOf, lineOf, newRow, made = new Map(), keys = null, brought = () => null, clash, fileOf = null, strange = () => null }) {
   const renamed = new Map(); // 名前の項 → 付けた名前（定義の左と、それを引く所）
   const calls = new Map(); // 中置の節 → 呼ぶ演算子の名前
-  const made = new Map(); // 書いた名前 → 付けた数
+  const gone = new Set(); // 取り込みの行と、先に取り込んだ名前に負けた定義
+  const asFile = new Set(); // 構造体として読む取り込みの項
+  const given = new Set(); // 前置 `#` の付いた定義の左。渡す先が決まったら、印は要らない
+  const fresh = (name) => {
+    made.set(name, (made.get(name) || 0) + 1);
+    return `${name}'${made.get(name)}`;
+  };
   const notices = new Map();
   let top = 0;
 
@@ -75,16 +89,31 @@ export function bindTables(rows, words, { spanOf, scopesOf, lineOf, newRow }) {
     }
     return null;
   };
+  /** 取り込みの行が、渡された名前をブロックの名前に足す。先に在る名前が勝つ。 */
+  const bring = (row, at, defs) => {
+    const names = brought(row);
+    if (!names) return;
+    gone.add(row);
+    for (const [name, to] of names) {
+      const old = defs.get(name);
+      if (!old) defs.set(name, [{ at, to, from: true }]);
+      else if (old[0].to !== to) clash(name, lineOf(row));
+    }
+  };
   const block = (rs, parent) => {
     const names = rs.map(definedName);
     const defs = new Map();
     names.forEach((name, at) => {
-      if (name === null) return;
+      if (name === null) return bring(rs[at], at, defs);
+      if (defs.has(name) && defs.get(name)[0].from) {
+        gone.add(rs[at]);
+        return clash(name, lineOf(rs[at]));
+      }
       const last = names.lastIndexOf(name) === at;
-      if (!last) made.set(name, (made.get(name) || 0) + 1);
-      const to = last ? name : `${name}'${made.get(name)}`;
+      const to = !last ? fresh(name) : !parent && keys ? keys.get(name) : name;
       const t = onlyTerm(rs[at].left);
-      if (!last || t.core.c !== "name") renamed.set(t, to);
+      if (fileOf && !parent && t.pre.length) given.add(t);
+      if (to !== name || t.core.c !== "name") renamed.set(t, to);
       if (defs.has(name)) {
         const row = parent ? top : at;
         notices.set(row, [...(notices.get(row) || []), { name, line: lineOf(rs[at]) }]);
@@ -96,6 +125,7 @@ export function bindTables(rows, words, { spanOf, scopesOf, lineOf, newRow }) {
   const visitRows = (rs, parent) => {
     const env = block(rs, parent);
     rs.forEach((r, at) => {
+      if (gone.has(r)) return;
       if (!parent) top = at;
       env.at = at;
       env.own = definedName(r);
@@ -105,7 +135,11 @@ export function bindTables(rows, words, { spanOf, scopesOf, lineOf, newRow }) {
   // 関数の本体と枝の値のブロックでは、`:` の行は枝で、左は条件。
   const visitBody = (t, env) => {
     if (!isBlock(t)) return visit(t, env);
+    const defs = new Map();
+    t.terms[0].core.rows.forEach((r, at) => bring(r, at, defs));
+    if (defs.size) env = { parent: env, defs, at: Infinity, own: null };
     for (const r of t.terms[0].core.rows) {
+      if (gone.has(r)) continue;
       if (isColon(r)) {
         visit(r.left, env);
         visitBody(r.right, env);
@@ -136,13 +170,16 @@ export function bindTables(rows, words, { spanOf, scopesOf, lineOf, newRow }) {
       if (!(t.sym === "'" && bare(t.right) && t.right.core.c === "name")) visitTerm(t.right, env);
       return;
     }
-    if (t.core.c === "name") {
-      const to = find(env, t.core.name);
+    if (fileOf && isImport(t)) {
+      asFile.add(t);
+      renamed.set(t, fileOf(t));
+    } else if (t.core.c === "name") {
+      const to = find(env, t.core.name) ?? strange(t.core.name);
       if (to !== null && to !== t.core.name) renamed.set(t, to);
     } else if (t.core.rows) visitRows(t.core.rows, env);
   };
   visitRows(rows, null);
-  if (!renamed.size && !calls.size) return { changed: false, notices };
+  if (!renamed.size && !calls.size && !gone.size && !given.size) return { changed: false, notices, gone };
 
   // ---- 語の並びへ書き直す。
   let line;
@@ -166,6 +203,7 @@ export function bindTables(rows, words, { spanOf, scopesOf, lineOf, newRow }) {
     return gap && named;
   };
   const rewrite = (row, ws) => {
+    if (gone.has(row)) return;
     const before = line;
     line = lineOf(row) ?? line;
     const out = tree(row);
@@ -212,10 +250,11 @@ export function bindTables(rows, words, { spanOf, scopesOf, lineOf, newRow }) {
       const own = hole;
       hole = null;
       t.core.rows.forEach((r, k) => rewrite(r, ws[at][1][k]));
+      if (t.core.rows.some((r) => gone.has(r))) ws[at][1].splice(0, Infinity, ...ws[at][1].filter((_, k) => !gone.has(t.core.rows[k])));
       hole = own;
     }
-    return [...ws.slice(from, at), core, ...ws.slice(at + 1, to)];
+    return [...(given.has(t) ? [] : ws.slice(from, at)), core, ...ws.slice(at + (asFile.has(t) ? 2 : 1), to)];
   };
   rows.forEach((r, k) => rewrite(r, words[k]));
-  return { changed: true, notices };
+  return { changed: true, notices, gone };
 }

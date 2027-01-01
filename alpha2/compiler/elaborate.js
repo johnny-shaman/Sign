@@ -15,12 +15,12 @@
 import { resolve } from "../javascript/resolve.js";
 import { keyOf, isOperatorName } from "../javascript/tables.js";
 import {
-  NotYet, Beyond, Widen, TooBig, NEVER, VOID, ONE, INT, UINT, ADDR, FLOAT, CHAR, INT_MIN, INT_MAX, list, tup, struct, opt, gaps, sameNames, code, typeKey, sameType, showType, sizeOf, layout, words, hasList, tier, join,
+  NotYet, Beyond, Widen, TooBig, NEVER, VOID, ONE, INT, UINT, ADDR, FLOAT, CHAR, INT_MIN, INT_MAX, list, tup, struct, opt, gaps, sameNames, code, typeKey, sameType, showType, sizeOf, layout, words, hasList, holdsAddress, tier, join,
   isText, isPoint, setCharBytes, charTop, setReal, isReal, kin, common,
 } from "./types.js";
-import { I, F, V, L, Facts, fv, bind as mkBind, val, nothing, one, stop, cut, ends, leaves, walk, rangeOf, fresh, isNew } from "./core.js";
+import { I, F, V, L, Facts, fv, bind as mkBind, val, nothing, one, stop, cut, ends, acts, leaves, walk, rangeOf, fresh, isNew } from "./core.js";
 import { numbers, ARITH, BITS, ORDER, FLIP, value, number, sinks, sunk, either, birth, born, fruit } from "./numbers.js";
-import { vessels, row as rowOf } from "./vessels.js";
+import { vessels, int, seats, row as rowOf } from "./vessels.js";
 
 const INLINE_SIZE = 30;
 const OUTLINE_SIZE = 9;
@@ -57,16 +57,34 @@ const blockOf = (row) => {
 
 /** 撒くだけの行か（`p~`）。構造体の欄と撒きは、改行だけで区切る。 */
 const pours = (row) => ((t) => !!t && t.type === "atom" && t.post[t.post.length - 1] === "~")(singleTerm(row));
-/** 始めの行で撒いて、後の行で欄を書く並び（撒いた構造体の書き換え）が、木のどこかにあるか。 */
+/** 場所へ書く所が、木のどこかにあるか：中置 `#` と、始めの行で撒いて後の行で欄を書く並び（撒いた構造体の書き換え）。 */
 function rewrites(x) {
   if (!x || typeof x !== "object") return false;
   if (Array.isArray(x)) return x.some(rewrites);
+  if (x.type !== "atom" && x.sym === "#") return true;
   if (x.rows && x.rows.length) {
     const [first, ...rest] = x.rows;
     if (pours(first) && rest.some((r) => isOp(r, ":") || bareName(singleTerm(r)) !== null)) return true;
   }
   return ["left", "right", "core", "terms", "rows"].some((k) => rewrites(x[k]));
 }
+
+/** 器から鍵で1つ引く項か（`x ' k`・`k @ x`）。 */
+const gets = (t) => !!t && t.type === "infix" && (t.sym === "'" || t.sym === "@") && !!t.left && !!t.right;
+/** 次の口が、残りを丸ごと1つの場所として受ける括り（`[~q]`）の関数か。 */
+const whole1 = (d) => {
+  if (!d || d.d !== "fn") return false;
+  const { f, recv } = d.stages[0];
+  return !f.native && !f.sec && holds(f.params[recv.length]) && !f.params[recv.length].pats.length;
+};
+/** 書く場所の綴り。引く項1つを包んだ括りは、外して読む（`(DR @ uart) # 65`）。 */
+function spot(row) {
+  const t = singleTerm(row);
+  const inner = bareAtom(t) && t.core.c === "bracket" && t.core.rows.length === 1 ? spot(t.core.rows[0]) : null;
+  return gets(inner) ? inner : t;
+}
+/** 引く項の、いちばん元の項。 */
+const rootOf = (t) => (gets(t) ? rootOf(t.sym === "'" ? t.left : t.right) : t);
 
 function lambdaOf(rhs) {
   let r = rhs;
@@ -213,13 +231,15 @@ const lacking = (stack) => ((top) => (top && top.d === "fn" ? [...stack.slice(0,
 const without = (e, name) => ({ ...e, vars: new Map([...e.vars].filter(([n]) => n !== name)), all: new Set([...(e.all || [])].filter((n) => n !== name)) });
 
 export class Elaborator {
-  constructor(source, { wide = false, outline = false, layer = 4 } = {}) {
-    const { rows, diagnostics, lineOf } = resolve(source, { typed: true });
+  constructor(source, { wide = false, outline = false, layer = 4, load, path } = {}) {
+    const { rows, diagnostics, lineOf, files, texts } = resolve(source, { typed: true, load, path });
     setCharBytes(wide ? 4 : 1);
+    this.layer = layer;
     setReal(layer >= 2);
     this.outline = outline;
     this.apart = new WeakMap();
-    this.source = source.split(/\r\n|\r|\n/);
+    this.files = files;
+    this.texts = texts.map((s) => s.split(/\r\n|\r|\n/));
     this.diagnostics = diagnostics;
     this.lineOf = lineOf;
     this.defs = new Map();
@@ -262,12 +282,14 @@ export class Elaborator {
       this.round = round;
       this.nodes = 0;
       this.depth = 0;
+      this.stored = new Set();
       this.rows = this.roots.map(([row, at], i) => this.visit(this.rowSpec(row, i, at)));
       // 使われない値の定義も、information を出すか構造体を書き換えうるなら走らせる。
       this.spoken = [];
       for (const def of this.defs.values()) if (!def.op) this.idle(def);
       if (!this.changed) break;
     }
+    this.noteStored();
     // 根の行と、走らせる定義から届く実体だけを出す。
     const seen = new Set();
     const reach = (s) => {
@@ -299,6 +321,22 @@ export class Elaborator {
     [...this.globals, ...this.rows].sort((a, b) => a.at - b.at).forEach(place);
     this.count = this.specs.size;
   }
+  /** 番地（`0x…` と `$f`）を、`:` か `#` で場所にしまう行を、行に1つ知らせる（R62）。構造体の欄は、欄の行ごと。 */
+  noteStored() {
+    const look = (rhs, t, line) => {
+      const rows = t.k === "struct" && blockOf(rhs);
+      if (!rows) return holdsAddress(t) && this.stored.add(line);
+      for (const r of rows) {
+        const k = isOp(r, ":") ? t.names.indexOf(keyOf(bareName(singleTerm(r.left)) ?? "")) : -1;
+        if (k >= 0) look(r.right, t.ts[k], this.lineOf(r));
+      }
+    };
+    for (const def of this.defs.values()) {
+      const s = def.op ? null : this.globalSpec(def);
+      if (s && !s.failed && s.body && s.body.n !== "fn") look(def.rhs, s.ret, def.line);
+    }
+    for (const line of [...this.stored].sort((a, b) => a - b)) this.diagnostics.push({ reason: "address-stored", severity: "warning", line, message: "番地を場所にしまう行です（`address-stored`）。" });
+  }
   idle(def) {
     const writes = this.rewrites && (rewrites(def.rhs) || [...this.reaches(def.rhs)].some((d) => rewrites(d.rhs)));
     try {
@@ -314,7 +352,7 @@ export class Elaborator {
     if (seen.has(s)) return false;
     seen.add(s);
     let r = false;
-    walk(s.body, (n) => (r ||= n.n === "note" || n.n === "cut" || n.n === "store" || n.note !== undefined || (n.n === "call" && this.speaks(n.spec, seen))));
+    walk(s.body, (n) => (r ||= n.n === "note" || n.n === "cut" || acts(n) || n.note !== undefined || (n.n === "call" && this.speaks(n.spec, seen))));
     return r;
   }
 
@@ -703,6 +741,8 @@ export class Elaborator {
       }
       case ":":
         return this.structure([row], env, facts, line);
+      case "#":
+        return this.output(row, env, facts, line);
       default:
         throw new NotYet(`段 ${row.stage} の \`${row.sym}\``, line);
     }
@@ -857,7 +897,7 @@ export class Elaborator {
       const key = singleTerm(row.left);
       if (!bracket || !key || key.type !== "atom" || key.core.c !== "name" || key.pre.length || key.post.join("") !== "~") throw new NotYet("鍵が名前でない欄", here);
       return this.bind(this.settle(this.name(key.core.name, view, f, here), f), f, (d, g) => {
-        if (d.d === "fn" || !(isText(d.t) || d.t.k === "char")) return nothing(g);
+        if (d.d === "fn" || !(isText(d.t) || d.t.k === "char")) return this.note("field-key-not-string", nothing(g));
         const cells = d.t.k === "char" ? d.p : (this.placed(d) || [{ c: "?" }]).map((c) => (c.c === "?" ? {} : I(c.v)));
         if (cells.some((c) => c.a !== "i")) throw new NotYet("走るまで決まらない文字列を鍵にする欄", here);
         return field(k, at, String.fromCodePoint(...cells.map((c) => Number(c.v))), row, here, view, g);
@@ -954,6 +994,127 @@ export class Elaborator {
       return ready(0, [], f0);
     });
   }
+  /**
+   * 中置 `#`：右の値を、左の場所に書く。答えは、書いた後のその場所。場所は、トップレベルの名前（括りの仮引数が丸ごと受けた物も）、その欄と要素、
+   * 番地の指す先。演算の答えや字面は場所でないので、何も書かずに `!_`（右は計算する）。右に値が無ければ、何も書かずに場所を返す（演算子表の段4）。
+   */
+  output(row, env, facts, line) {
+    const right = (f, K, none) => this.bind(this.settle(this.row(row.right, env, "eval", f, line), f), f, K, none);
+    const away = (f) => right(f, (d, g) => nothing(g), nothing);
+    const t = spot(row.left);
+    const [base, key] = gets(t) ? (t.sym === "'" ? [t.left, t.right] : [t.right, t.left]) : [t, null];
+    const def = this.homeOf(base, env);
+    if (!def) {
+      const root = bareName(rootOf(base));
+      const [b] = root === null ? [null] : this.lookup(root, env);
+      if (b ? b.b === "home" || !this.isMouth(root, env) : gets(base) && this.defs.has(root)) throw new NotYet(b && b.b !== "home" ? "括りや字下げの中で定義した名前に `#` で書く形" : "欄や要素の、そのまた中に `#` で書く形", line);
+    }
+    const now = (f) => (t ? this.settle(this.term(t, env, f, line), f) : this.settle(this.row(row.left, env, "eval", f, line), f));
+    const e = now(facts);
+    // 左が番地なら、書くのは名前や欄でなく、その指す先。
+    if (e.t.k === "addr" || !def) return this.bind(e, facts, (a, f) => (a.d !== "fn" && a.t.k === "addr" ? this.poke(a, right, f) : away(f)), away);
+    const write = (d, f) => (key ? this.setAt(def, key, d, env, f, line) : this.setAll(def, d, f, line));
+    return right(facts, (d, f) => (this.wasSpread(base, env) ? this.note("spread-write", write(d, f)) : write(d, f)), now);
+  }
+  /** 番地 a の指す先に書く。幅は値の型が言う（文字は1文字ぶん、ほかは語1つ）。語1つに入らない並びは、何も書かずに `!_`。 */
+  poke(a, right, facts) {
+    return right(facts, (d, f) => this.single(d, f, (x, g) => {
+      this.stores(x, this.line);
+      const put = (v, size, h) => mkBind([], this.prim("st", [a.p[0], v.p[0]], ONE, h, { off: 0, size, c: "g", io: true }), this.leaf(a, h), null, this.line);
+      return x.t.k === "char" ? put(x, sizeOf(CHAR), g) : x.t.k === "float" ? this.toWord(x, g, (y, h) => put(y, 8, h)) : put(x, 8, g);
+    }), (f) => this.leaf(a, f));
+  }
+  /** 番地 a の指す先の語を読む。読むたびに値が変わりうるので、消しも写しもしない。 */
+  peek(a, facts) {
+    const { x, d } = fresh(UINT);
+    return mkBind(x, this.prim("ld", [a.p[0]], UINT, facts, { off: 0, size: 8, c: "g", io: true }), this.leaf(d, facts), null, this.line);
+  }
+  /** 値 d を場所に置く行が、番地をしまう行なら覚える。 */
+  stores(d, line) {
+    if (d.d !== "fn" && holdsAddress(d.t)) this.stored.add(line);
+  }
+  /** 定義 def の場所の型を、型 t の値も置ける型にする。広がったら、始めの値も読む所も、次の回でその型になる。 */
+  stretch(s, def, t) {
+    this.cur.reads.add(s);
+    if (def.written && sameType(t, s.ret)) return;
+    if (!this.changed) this.grew = s;
+    this.changed = def.written = true;
+    s.ret = t;
+  }
+  /** 型 t の場所に d も置ける型。数の場所に文字を書くような、生まれた種類を跨ぐ書き込みなら null。 */
+  mates(t, d, line) {
+    try {
+      return d.d === "fn" ? null : join(t, d.t, line);
+    } catch (e) {
+      if (!(e instanceof NotYet)) throw e;
+      return null;
+    }
+  }
+  /** 定義 def の場所の値を、まるごと d に替える。 */
+  setAll(def, d, facts, line) {
+    const s = this.visit(this.globalSpec(def));
+    if (!s.body) return stop(`まだ値の無い定義 \`${def.name}\``, def.line);
+    const wide = s.body.n === "fn" ? null : this.mates(s.ret, d, line);
+    if (!wide) return this.note("address-cross-kind", nothing(facts));
+    this.stores(d, line);
+    this.stretch(s, def, wide);
+    return this.install(L(`g${s.id}`), d, wide, facts, line, (x, f) => {
+      // 走るまで在るか分からなかった定義は、ここで在る物になる。
+      const end = this.leaf(x, f);
+      return s.flagged ? this.lay(L(`g${s.id}`, 8 * x.p.length), [I(1)], ["g"], end) : end;
+    });
+  }
+  /** 定義 def の並びか構造体の、鍵 key の所だけを d に替える。 */
+  setAt(def, key, d, env, facts, line) {
+    const s = this.visit(this.globalSpec(def));
+    if (!s.body) return stop(`まだ値の無い定義 \`${def.name}\``, def.line);
+    const cross = (f) => this.note("address-cross-kind", nothing(f));
+    // 場所に値が無ければ、その要素も無い。
+    return this.bind(this.global(def, facts), facts, (_, f0) => this.keyOf(key, env, f0, line, (k, f) => {
+      const { ret } = s;
+      if (ret.k === "struct") {
+        const at = k.k === "name" ? ret.names.indexOf(k.name) : k.k === "at" ? (k.i < 0 ? ret.names.length + k.i : k.i) : null;
+        if (at === null || ret.names[at] === null) throw new NotYet("走るまで名前の分からない欄に `#` で書く形", line);
+        if (!(at in ret.names)) return nothing(f);
+        if (!this.mates(ret.ts[at], d, line)) return cross(f);
+        this.stores(d, line);
+        return this.bind(this.rewrite({ def, sets: new Map([[ret.names[at], d]]) }, f, line), f, (x, g) => this.cell(this.cells(x)[at], g), nothing);
+      }
+      if (k.k === "name") return nothing(f);
+      if (ret.k !== "tup" || !(k.k === "at" || (k.k === "value" && k.d.d !== "fn" && seats(k.d.t)))) throw new NotYet(`${showType(ret)} の並びの要素に \`#\` で書く形`, line);
+      const n = ret.ts.length;
+      const home = (off = 0) => L(`g${s.id}`, off);
+      if (k.k === "at") {
+        const at = k.i < 0 ? n + k.i : k.i;
+        if (!(at in ret.ts)) return nothing(f);
+        const t = this.mates(ret.ts[at], d, line);
+        if (!t) return cross(f);
+        this.stores(d, line);
+        this.stretch(s, def, tup(ret.ts.with(at, t)));
+        return this.install(home(8 * s.ret.ts.slice(0, at).flatMap(words).length), d, t, f, line, (x, g) => this.leaf(x, g));
+      }
+      const el = common(ret.ts) && this.mates(common(ret.ts), d, line);
+      if (!el) return cross(f);
+      this.stores(d, line);
+      this.stretch(s, def, tup(ret.ts.map(() => el)));
+      const put = (j) => (g) => this.index(home(), j, 8 * words(el).length, g, (q, h) => this.install(q, d, el, h, line, (x, m) => this.leaf(x, m)));
+      const ok = (j) => (g) => this.compare("<", j, int(n), g, put(j), nothing);
+      return this.toWord(k.d, f, (i, g) => this.compare(">=", i, int(0), g, ok(i), (h) => this.bind(this.count("+", i, int(n), h), h, (j, m) => this.compare(">=", j, int(0), m, ok(j), nothing), nothing)));
+    }), nothing);
+  }
+  /** 番地 q から、d を型 t の語にして置く。K には、置いた値を渡す。 */
+  install(q, d, t, facts, line, K) {
+    return this.seatTo(d, t, facts, (p, f) => this.keep(t, p, f, line, (xs, g) => this.lay(q, xs, words(t), K(value(t, xs), g))));
+  }
+  /** 語 xs（級は cs）を番地 q から順に置いて、続き k へ。 */
+  lay(q, xs, cs, k) {
+    const put = (i) => {
+      if (i === xs.length) return k;
+      const e = q.a === "l" ? { n: "store", label: q.label, off: q.off + 8 * i, args: [xs[i]], t: ONE, mv: false } : this.prim("st", [q, xs[i]], ONE, k.facts, { off: 8 * i, size: 8, c: cs[i], io: true });
+      return mkBind([], e, put(i + 1), null, this.line);
+    };
+    return put(0);
+  }
   /** 構造体の関数の欄が、名前で見ている欄。どの木から来た関数か分からなければ null。 */
   seers(def, t) {
     const rows = blockOf(def.rhs) || [];
@@ -1024,6 +1185,11 @@ export class Elaborator {
     }
     const inner = spreadOf(t);
     if (inner) {
+      // 1段の器を撒いた `xs~` は、`[~q]` にとっては xs そのもの（R64）。
+      const home = !col && i === terms.length - 1 && whole1(stack[stack.length - 1]) ? this.homeOf(inner, env) : null;
+      if (home && tier(this.visit(this.globalSpec(home)).ret) === 1) {
+        return this.bind(this.term(inner, env, facts, line), facts, (d, f) => this.apply(cx, i + 1, stack.slice(0, -1), stack[stack.length - 1], this.homed(d, home, true), f), (f) => this.fold(cx, i + 1, lacking(stack), col, f));
+      }
       const e = this.lower(this.settle(this.term(inner, env, facts, line), facts), facts);
       return this.pour(cx, i, stack, col, e, facts);
     }
@@ -1042,13 +1208,14 @@ export class Elaborator {
     // `[&]` だけは、無い項を飛ばさない（1つでも無ければ、答えも無い）。
     const strict = col && col.fn.stages[0].f.fold === "&";
     const home = this.homeOf(t, env);
+    const spread = !!home && this.wasSpread(t, env);
     if (!strict && this.flows(e)) {
       const top = stack[stack.length - 1];
       const d = { d: "sp", t: e.t, e };
       if (!top || top.d !== "fn") return this.fold(cx, i + 1, [...stack, d], col, facts);
       if (!col && i + 1 < terms.length && takesRest(top)) return this.fold(cx, i + 1, [d], { base: stack.slice(0, -1), fn: top }, facts);
     }
-    return this.bind(e, facts, (d, f) => this.step(cx, i + 1, stack, col, this.homed(d, home), f), (f) => this.fold(cx, i + 1, col ? stack : lacking(stack), strict ? { ...col, dead: true } : col, f));
+    return this.bind(e, facts, (d, f) => this.step(cx, i + 1, stack, col, this.homed(d, home, spread), f), (f) => this.fold(cx, i + 1, col ? stack : lacking(stack), strict ? { ...col, dead: true } : col, f));
   }
   /** 並びの中で計算される器か。先に作ってから写すのでなく、繋ぐ先の器へ直に並べる。自分を呼ぶ再帰の1周目は、型がまだ出ていない（NEVER か VOID）。 */
   flows(e) {
@@ -1057,8 +1224,8 @@ export class Elaborator {
     return !fns && !["val", "void", "stop", "cut"].includes(e.n) && (["list", "never"].includes(e.t.k) || (e.t.k === "void" && e.n === "call"));
   }
   /** 項の値に、書き換えられる場所の印を付ける。 */
-  homed(d, home) {
-    return d.d === "val" && (home || d.home) ? { ...d, home } : d;
+  homed(d, home, spread = false) {
+    return d.d === "val" && (home || d.home) ? { ...d, home, spread } : d;
   }
   feed(fn, d) {
     return { d: "fn", stages: [receive(fn.stages[0], d), ...fn.stages.slice(1)], lacking: fn.lacking };
@@ -1194,7 +1361,8 @@ export class Elaborator {
         case "@":
           return this.bind(e, facts, (d, f) => {
             if (d.d !== "fn" && d.t.k === "ref") return this.leaf({ ...d, t: { ...d.t, k: "code" } }, f);
-            throw new NotYet(d.d !== "fn" && d.t.k === "addr" ? "番地の中身を読む `@`" : "番地でない物の `@`", line);
+            if (d.d !== "fn" && d.t.k === "addr") return this.peek(d, f);
+            throw new NotYet("番地でない物の `@`", line);
           }, nothing);
       }
     } else if (p === "!") return on((d, f) => this.factorial(d, f));
@@ -1240,7 +1408,8 @@ export class Elaborator {
     if (m) {
       const v = BigInt(m[2] === "b" ? `0b${m[3]}` : `0x${m[3]}`);
       if (m[2] === "u") return m[1] || v > 0x10ffffn ? nothing(facts) : this.letter(Number(v), facts);
-      if (m[2] === "x" && !m[1] && v <= INT_MAX) return put(ADDR, v);
+      // layer 4（アプリ）は、番地を作る射を持たない（R62）。
+      if (m[2] === "x" && !m[1] && v <= INT_MAX) return this.layer > 3 ? born(this.note("address-layer4", nothing(facts)), ADDR) : put(ADDR, v);
       if (m[2] !== "x" && v < 1n << 64n) return put(UINT, m[1] ? -v : v);
     }
     throw new NotYet(`字面 \`${text}\``, line);
@@ -1297,6 +1466,11 @@ export class Elaborator {
     if (b) return b.b === "home" ? b.def : null;
     const def = this.defs.get(name);
     return def && !def.op ? def : null;
+  }
+  /** その場所を、撒いて（`xs~`）受け取った名前か。 */
+  wasSpread(t, env) {
+    const [b] = this.lookup(bareName(t), env);
+    return !!b && b.b === "home" && !!b.spread;
   }
   /**
    * 下の行の定義も引ける（`k + 1` ⏎ `k : 5` は 6、利用者 2027-01-01）。引く行の前に走らせる（run の sequence）。
@@ -1357,12 +1531,12 @@ export class Elaborator {
     if (!b) return stop(`まだ値の無い定義 \`${def.name}\``, def.line);
     if (b.n === "fn") return this.leaf(b.d, facts);
     if (!def.written && b.n === "val" && b.d.p.every((at) => at.a !== "v")) return this.leaf(b.d, facts);
-    if (b.n === "void") return born(nothing(facts), () => birth(b));
+    if (b.n === "void" && !def.written) return born(nothing(facts), () => birth(b));
     this.cur.reads.add(s);
     if (s.ret.k === "never" || s.ret.k === "void") return ends(b) && b.n === "stop" ? b : nothing(facts);
     // 途中で打ち切られうる定義は、在るかどうかの語も見る。
     let risky = s.mv;
-    walk(b, (n) => (risky ||= n.n === "call" || n.n === "build" || ends(n)));
+    walk(b, (n) => (risky ||= n.n === "void" || n.n === "call" || n.n === "build" || ends(n)));
     s.flagged = risky;
     const read = (f) => this.load(L(`g${s.id}`), 0, s.ret, f, (d, g) => this.leaf(d, g));
     if (!risky) return read(facts);
@@ -1568,10 +1742,10 @@ export class Elaborator {
     const env = { vars, parent: f.env || null };
     const put = (m, d, path) => {
       if (m.k === "name") vars.set(m.name, path.length ? { b: "path", d, path } : { b: "d", d });
-      else if (d.home && d.t.k === "struct" && m.rest !== null) {
-        // トップレベルの名前の構造体を丸ごと受けた名前は、その場所を見る（書き換えれば、渡した側にも見える）。
+      else if (d.home && m.rest !== null && (d.t.k === "struct" || !m.pats.length)) {
+        // トップレベルの名前の値を丸ごと受けた名前は、その場所を見る（書けば、渡した側にも見える、R116）。構造体は、名前を挙げても減らない。
         m.pats.forEach((p, j) => put(p, d, [...path, { at: j, name: p.k === "name" ? p.name : null }]));
-        vars.set(m.rest, { b: "home", d, def: d.home });
+        vars.set(m.rest, { b: "home", d, def: d.home, spread: d.spread });
       } else {
         m.pats.forEach((p, j) => put(p, d, [...path, { at: j, name: p.k === "name" ? p.name : null }]));
         if (m.rest !== null) put({ k: "name", name: m.rest }, d, m.pats.length ? [...path, { from: m.pats.length }] : path);
@@ -1642,7 +1816,8 @@ export class Elaborator {
 
   call(f, recv, facts, line = this.line) {
     if (f.sec) return this.useSection(f, recv, facts);
-    recv = recv.map((d, i) => (d.home && !holds(f.params[i]) ? this.homed(d, null) : d));
+    // 場所を丸ごと受ける口（`[~q]`）へは、場所の名前だけが渡る。中身は、本体が読む所で場所から読む。
+    recv = recv.map((d, i) => (!d.home ? d : !holds(f.params[i]) ? this.homed(d, null) : f.params[i].pats.length ? d : { d: "val", t: ONE, p: [], home: d.home, spread: d.spread }));
     const small = f.native ? f.inline : !this.recursive(f) && treeSize(f.op) <= INLINE_SIZE;
     if (small && this.depth < INLINE_DEPTH) {
       this.depth++;
@@ -1739,7 +1914,7 @@ export class Elaborator {
     if (d === HOLE) return { key: "_", make: () => HOLE };
     if (d.d === "val") {
       atoms.push(...d.p);
-      if (d.home) return { key: `${typeKey(d.t)}@${d.home.name}`, make: (take) => ({ ...take(d.t), home: d.home }) };
+      if (d.home) return { key: `${typeKey(d.t)}@${d.home.name}${d.spread ? "~" : ""}`, make: (take) => ({ ...take(d.t), home: d.home, spread: d.spread }) };
       return { key: typeKey(d.t), make: (take) => take(d.t) };
     }
     const stages = d.stages.map((stage) => {

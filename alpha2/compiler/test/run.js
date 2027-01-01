@@ -76,7 +76,7 @@ const targets = process.argv.slice(2).length ? process.argv.slice(2) : ["x64"];
 let bad = 0;
 for (const t of targets) {
   if (!TARGETS[t]) throw new Error(`的 ${t} が無い`);
-  for (const layer of [4, 0]) bad += cases(t, layer) + forms(t, layer);
+  for (const layer of [3, 0]) bad += cases(t, layer) + forms(t, layer);
   bad += brackets(t) + refusal(t);
 }
 const run = (file, ...args) =>
@@ -87,7 +87,7 @@ const run = (file, ...args) =>
 for (const t of targets) {
   for (const [layer, k] of [["4", 1], ["0", 0.5]]) {
     const n = (x) => String(x * k);
-    await Promise.all([run("random.js", "1", n(200), t, "all", layer), run("random.js", "2", n(200), t, "all", layer), run("vessels.js", "1", n(40), t, layer), run("structs.js", "1", n(60), t, layer), run("random.js", "1", n(200), t, "sums", layer), run("random.js", "1", n(100), t, "wide", layer), run("points.js", "1", n(150), t, layer), ...(layer === "4" ? [run("ranges.js", "1", "60", t)] : [])]);
+    await Promise.all([run("random.js", "1", n(200), t, "all", layer), run("random.js", "2", n(200), t, "all", layer), run("vessels.js", "1", n(40), t, layer), run("structs.js", "1", n(60), t, layer), run("random.js", "1", n(200), t, "sums", layer), run("random.js", "1", n(100), t, "wide", layer), run("points.js", "1", n(150), t, layer), ...(layer === "4" ? [run("ranges.js", "1", "60", t), run("files.js", t), run("writes.js", t)] : [])]);
   }
 }
 process.exitCode = bad ? 1 : 0;

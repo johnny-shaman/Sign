@@ -118,6 +118,8 @@ export const sizeOf = (t) => (t.k === "char" ? charBytes : 8 * words(t).length);
 /** 器の中の1要素の語の置き場：{ off, c, size }。 */
 export const layout = (t) => (t.k === "char" ? [{ off: 0, c: "g", size: charBytes }] : words(t).map((c, i) => ({ off: 8 * i, c, size: 8 })));
 
+/** 番地（`0x…` と、`$f` の関数の番地）を、中のどこかに持つ型か。 */
+export const holdsAddress = (t) => t.k === "addr" || t.k === "ref" || (t.ts || [t.el].filter(Boolean)).some(holdsAddress);
 export const hasList = (t) => t.k === "list" || (!!t.ts && t.ts.some(hasList));
 export const isText = (t) => t.k === "list" && t.el.k === "char";
 /** 並びの階。数・文字・構造体・関数は 0、その並びは 1、並びの並びは 2。 */

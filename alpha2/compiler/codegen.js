@@ -14,6 +14,7 @@
  * - 器の要素になる器は、別の積み場（arena）へ移してから番地を置く。だから器のスタックの上の物を下へ詰めても、要素の指す先は動かない。
  */
 import { NotYet, INT, words, sizeOf, layout, sameType, hasList, showType } from "./types.js";
+import { placeOf, whereText } from "../javascript/files.js";
 import { fv, V, val, nothing, fresh, leaves, walk, isNew, ends, sameAtom } from "./core.js";
 
 /** 置いてある字面のバイト列（どちらの的もリトルエンディアン）。 */
@@ -56,7 +57,13 @@ const NOTICE = {
   "zero-division": "0 で割ったので `!_` です",
   "int-overflow": "Int（64 bit）に入らないので `!_` です",
   "no-operation": "当たる演算が無いので `!_` です",
+  "address-cross-kind": "場所の生まれた種類と違う値なので、何も書かずに `!_` です",
+  "address-layer4": "番地（`0x…`）を書けるのは、option.ms の layer が 0〜3 の機械だけなので `!_` です",
+  "field-key-not-string": "構造体の欄の鍵が文字列でないので `!_` です",
+  "spread-write": "撒いて（`~`）受け取った器の、元の場所に書きました",
 };
+/** 危険のある事の知らせ。 */
+const WARN = new Set(["address-cross-kind", "address-layer4", "field-key-not-string", "spread-write"]);
 /** information の文（理由の名前の後ろに、名前が付くことがある）。 */
 const noticeText = (why) => NOTICE[why] || `まだ引けない定義の名前 ${why.split(" ")[1]} を引いたので、この行の答えは \`!_\` です`;
 
@@ -182,7 +189,7 @@ export class Generator {
     const notes = [...this.P.notes.values()];
     notes.forEach((n) => {
       this.mark(`i${n.id}`);
-      this.put(`.byte ${[...Buffer.from(`information: ${noticeText(n.why)}（${n.line} 行目）\n`, "utf8")].join(", ")}`);
+      this.put(`.byte ${[...Buffer.from(`${WARN.has(n.why) ? "warning" : "information"}: ${noticeText(n.why)}（${whereText(n.line, this.P.files)}）\n`, "utf8")].join(", ")}`);
       this.mark(`i${n.id}.end`);
     });
     this.put("\t.p2align 3", true);
@@ -248,8 +255,9 @@ export class Generator {
     this.retry = new Map();
     this.notes = new Map();
     this.start = this.lines.length;
-    const src = s.line ? (this.P.source[s.line - 1] || "").trim() : "";
-    this.put(`${T.comment} ${s.name}${src ? `   ${s.line}: ${src}` : ""}   →  ${showType(s.ret)}${s.mv ? " か !_" : ""}`, true);
+    const { index, line } = placeOf(s.line || 0, this.P.files);
+    const src = s.line ? (this.P.texts[index][line - 1] || "").trim() : "";
+    this.put(`${T.comment} ${s.name}${src ? `   ${line}: ${src}` : ""}   →  ${showType(s.ret)}${s.mv ? " か !_" : ""}`, true);
     T.funcHead(this, this.name(s));
     let loops = false;
     walk(s.body, (n, tail) => (loops ||= tail && n.n === "call" && n.spec === s));
@@ -632,7 +640,7 @@ export class Generator {
     return this.notes.get(key);
   }
   why(n) {
-    const key = `${n.why}${n.line ? `（${n.line} 行目）` : ""}`;
+    const key = `${n.why}${n.line ? `（${whereText(n.line, this.P.files)}）` : ""}`;
     if (!this.stops.has(key)) this.stops.set(key, `s${this.stops.size}`);
     return this.stops.get(key);
   }
@@ -699,7 +707,7 @@ export class Generator {
         this.prune(st, union(later, fv(e)));
         this.room(st, T.need(e), later, fv(e));
         const lab = e.mv ? this.noted(e.note, this.edge(a, live, C, this.after(st, later))) : null;
-        T.prim(this, e, x[0], later, st, { hint: this.hint(x[0], k, C), avoid: divides(k) ? T.divRegs : null }, lab);
+        T.prim(this, e, x[0], later, st, { hint: x[0] ? this.hint(x[0], k, C) : null, avoid: divides(k) ? T.divRegs : null }, lab);
         const from = this.marks(fv(e));
         if (from.size && e.op === "padd") this.from.set(x[0].id, from);
         // 要素の持つ器は arena に在る。読んだ番地は、器のスタックの囲いには縛られない。

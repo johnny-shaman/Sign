@@ -272,6 +272,12 @@ export const aarch64 = {
       busy.add(r);
       return r;
     };
+    /** 番地の入ったレジスタ。xzr は番地の所では sp と読まれる。 */
+    const base = (y) => {
+      const r = reg(y);
+      if (r === "xzr") g.put("mov x16, xzr");
+      return r === "xzr" ? "x16" : r;
+    };
     const { op } = e;
     const [a, b] = e.args;
 
@@ -285,10 +291,14 @@ export const aarch64 = {
         g.put(`${ins} ${wide(r)}, [x16, :lo12:${l}]`);
         return set(r);
       }
-      const base = reg(a);
+      const p = base(a);
       const r = dest(e.c === "x" ? null : a);
-      g.put(`${ins} ${wide(r)}, ${mem(base, e.off)}`);
+      g.put(`${ins} ${wide(r)}, ${mem(p, e.off)}`);
       return set(r);
+    }
+    if (op === "st") {
+      const [p, r] = [base(a), reg(b, e.c, e.c === "x" ? "d31" : "x17")];
+      return g.put(`${e.size === 1 ? "strb" : "str"} ${e.size === 8 ? r : w(r)}, ${mem(p, e.off)}`);
     }
     if (op === "i2f" || op === "u2f") {
       const p = reg(a);

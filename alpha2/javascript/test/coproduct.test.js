@@ -2122,8 +2122,8 @@ law("最後の仮引数が括りの関数に、残りを並びで渡しても括
 			const r = resolve(s);
 			const ts = r.trees.map((t) => `${show(t)} : ${kindOf(t)}`);
 			ts[ts.length - 1] = `呼ぶ行 : ${kindOf(r.trees[r.trees.length - 1])}`;
-			// bracket-flat は、書いた並びが括りだけの所に出る（`f [1 2] [3 4]` には出ず、`f [[1 2] [3 4]]` には出る）。読みの違いではない。
-			return `${ts.join(" | ")} || ${r.diagnostics.filter((d) => d.reason !== "bracket-flat").map((d) => `${d.reason}/${d.name}`).sort().join(" ")}`;
+			// bracket-concat は、書いた並びが括りだけの所に出る（`f [1 2] [3 4]` には出ず、`f [[1 2] [3 4]]` には出る）。読みの違いではない。
+			return `${ts.join(" | ")} || ${r.diagnostics.filter((d) => d.reason !== "bracket-concat").map((d) => `${d.reason}/${d.name}`).sort().join(" ")}`;
 		} catch (e) {
 			return `断り ${e.reason} ${e.gate || ""} ${JSON.stringify((e.instances || []).map((i) => [i.fn, i.shape]))}`;
 		}
@@ -9923,7 +9923,7 @@ for (const [name, s, must, mustNot] of r131Messages) {
 		["関数へ渡す並びは、関数も項", L("sum : [x ~xs] ? x + (sum xs)", "sum [1 2] [3 4]"), []],
 	]) {
 		total++;
-		const got = resolve(s).diagnostics.filter((d) => d.reason === "bracket-flat").map((d) => `${d.line}:${d.severity}/${d.name}`);
+		const got = resolve(s).diagnostics.filter((d) => d.reason === "bracket-concat").map((d) => `${d.line}:${d.severity}/${d.name}`);
 		if (JSON.stringify(got) !== JSON.stringify(want)) fail(`括りを並べた知らせ ${name}`, `got: ${JSON.stringify(got)}  want: ${JSON.stringify(want)}`);
 		else ok(`括りを並べた知らせ ${name}`);
 	}

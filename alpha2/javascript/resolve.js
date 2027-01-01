@@ -181,6 +181,7 @@ import { preprocessWithLines } from "./lexer.js";
 import { OPERATOR_DICT } from "./operator_table.js";
 import { OperationError } from "./errors.js";
 import { bindTables, isOperatorName, keyOf } from "./tables.js";
+import { link } from "./files.js";
 
 const SPEC = "alpha1/docs/coproduct_spec.md";
 
@@ -1855,7 +1856,7 @@ function undefinedNameNotices(lines, F) {
     if (term.core.c === "name") {
       const name = term.core.name;
       if (!defined(name, sc)) {
-        const d = { severity: DIAG_SEVERITY["name-undefined"], reason: "name-undefined", name, message: `名前 \`${name}\` は、ここから見える所に定義がありません。\`!_\` と読みます（§4 R21）。` };
+        const d = { severity: DIAG_SEVERITY["name-undefined"], reason: "name-undefined", name, message: `名前 \`${keyOf(name)}\` は、ここから見える所に定義がありません。\`!_\` と読みます（§4 R21）。` };
         if (at !== undefined) d.line = at;
         notices.get(line).push(d);
       }
@@ -2746,7 +2747,7 @@ const DIAG_SEVERITY = {
   "bracket-excess": "information",
   "leftover-lambda": "warning",
   // 書いた括りだけを並べた `[1 2] [3 4]` は、平らな `1 2 3 4`（noticeFlat）。名前は主の Claude が仮に付けた（仕様では未決）。
-  "bracket-flat": "warning",
+  "bracket-concat": "warning",
   // 2026-10-27 の片8（R100）：`$` が関数以外を持ち上げた（U [2026-10-27 10:11 UTC 58a809c9]「$が関数以外のものを運んでいたら警告クラスだｗ」）。断らない。
   "dollar-non-function": "warning",
   // 2026-11-04 の寄せ3（R133）：仮引数がファイルの定義か外の関数の仮引数を隠す（前は断り）。U〔答え〕[2026-10-29 12:12:33 32fe4b9c]「内側が勝つ」（押したボタンの文
@@ -8617,7 +8618,7 @@ function noticeFlat(tree, terms, items, ctx) {
   const written = tree.items.map(show);
   const row = written.join(" ");
   const rows = written.map((w) => w.slice(1, -1));
-  pushDiag(ctx, "bracket-flat", row, `書いた括りを並べた \`${row}\` は、同じ階を平らに繋いだ1つの並びです。2次元なら \`${rows.join(" , ")}\`、平らなら \`${rows.join(" ")}\` と書きます。`);
+  pushDiag(ctx, "bracket-concat", row, `書いた括りを並べた \`${row}\` は、同じ階を平らに繋いだ1つの並びです。2次元なら \`${rows.join(" , ")}\`、平らなら \`${rows.join(" ")}\` と書きます。`);
   return tree;
 }
 // 2項以上の値を1行に書いた、印の無い括りか（`[1 2]`・`[x 1]`）。適用の括り（`[add 1 2]`）は値1つなので、要素の並び（desc の shape）を持たない。
@@ -12194,54 +12195,82 @@ function holeMismatch(h, ts, n, ctx) {
 
 /**
  * ソースを前段に通し、中置を演算子表の段で組んだ行の木と、その元の行（1 から）を返す。余積はまだ解かない。alpha2/sign/tree.sn と同じ仕事をする所。
- * bind なら、定義1つに名前を1つずつ付けた後の木を返す（tables.js）。notices は、いちばん外の行の番号 → 同じブロックの2つ目の定義。
+ * bind なら、定義1つに名前を1つずつ付けた後の木を返す（tables.js）。again は、いちばん外の行の番号 → 同じブロックの2つ目の定義。
+ * load なら、取り込んだファイルもつなぐ（files.js）。
  * @param {string} source
+ * @param {boolean} [bind]
+ * @param {{ load?: (name: string, from: string|undefined) => ({ path: string, source: string }|null), path?: string }} [how]
  */
-export function stageRows(source, bind = false) {
-  const front = frontEnd(source);
+export function stageRows(source, bind = false, { load, path: from } = {}) {
   const added = new WeakMap(); // 名前の表が足した括りの行 → 元のソースの行
-  rowLineOf = (words) => front.lineOf(words) ?? added.get(words);
-  qLinesOf = front.qLinesOf;
-  const parse = () => front.rows.map((words) => parseRow(words));
-  try {
-    let rows = parse();
-    const lines = front.rows.map(front.lineOf);
-    if (!bind) return { rows, lines };
-    const { changed, notices } = bindTables(rows, front.rows, {
-      spanOf: (term) => termSpan.get(term),
-      scopesOf: lambdaScopes,
-      lineOf: (row) => rowTreeLine.get(row),
-      newRow: (words, line) => line !== undefined && added.set(words, line),
+  const newRow = (words, line) => line !== undefined && added.set(words, line);
+  // 1つのファイルを読む。base は、行の番号に足す数（files.js）。
+  const read = (text, base = 0) => {
+    const shift = (line) => (line === undefined ? line : line + base);
+    let front;
+    try {
+      front = frontEnd(text);
+    } catch (e) {
+      if (base && e && typeof e === "object") e.line = shift(e.line);
+      throw e;
+    }
+    const lineOf = (words) => shift(front.lineOf(words)) ?? added.get(words);
+    const parse = () => {
+      rowLineOf = lineOf;
+      qLinesOf = base ? (words) => front.qLinesOf(words)?.map(shift) : front.qLinesOf;
+      try {
+        return front.rows.map((words) => parseRow(words));
+      } finally {
+        rowLineOf = null;
+        qLinesOf = null;
+      }
+    };
+    return { words: front.rows, lineOf, parse };
+  };
+  const how = { spanOf: (term) => termSpan.get(term), scopesOf: lambdaScopes, lineOf: (row) => rowTreeLine.get(row), newRow };
+  if (bind && load) {
+    return link(source, {
+      read,
+      bind: (f, hooks) => {
+        const done = bindTables(f.rows, f.words, { ...how, ...hooks });
+        f.again = done.notices;
+        return done;
+      },
+      lineOf: how.lineOf,
+      note: newRow,
+      load,
+      path: from,
     });
-    if (changed) rows = parse();
-    return { rows, lines, notices };
-  } finally {
-    rowLineOf = null;
-    qLinesOf = null;
   }
+  const f = read(source);
+  const rows = f.parse();
+  const lines = f.words.map(f.lineOf);
+  if (!bind) return { rows, lines };
+  const { changed, notices } = bindTables(rows, f.words, how);
+  return { rows: changed ? f.parse() : rows, lines, again: notices, notices: [], files: [from], texts: [source] };
 }
 
 /**
  * ソースを前段に通し、余積を解いた木を返す。
  * @param {string} source
- * @param {{ typed?: boolean }} [how] typed は、値の生まれから型を出す相手（alpha2/compiler）が読む時の印。欄の名前の種類は、その相手が欄の値から決めるので、ここでは断らない
+ * @param {{ typed?: boolean, load?: Function, path?: string }} [how] load は、取り込むファイルを読む関数（files.js。無ければ、取り込みは取り込みの項のまま残る）。path は元のファイル。typed は、値の生まれから型を出す相手（alpha2/compiler）が読む時の印。欄の名前の種類は、その相手が欄の値から決めるので、ここでは断らない
  * @returns {{ trees: object[], diagnostics: object[], rows: object[], lineOf: (row: object) => (number|undefined) }}
  */
-export function resolve(source, { typed = false } = {}) {
-  let lines;
+export function resolve(source, { typed = false, load, path: from } = {}) {
+  let lines, stage;
   // 行の木 → 元のソースの行（1 から）。断りと知らせに行を持たせる（R127。行の木を解く所で、今の行を F.line に置く）。
   const rowLines = new Map();
   const again = new Map(); // いちばん外の行 → 同じブロックの2つ目の定義の知らせ
   try {
-    const stage = stageRows(source, true);
+    stage = stageRows(source, true, { load, path: from });
     lines = stage.rows;
-    for (const [at, ns] of stage.notices) again.set(lines[at], ns);
+    for (const [at, ns] of stage.again) again.set(lines[at], ns);
     lines.forEach((t, i) => rowLines.set(t, stage.lines[i]));
   } catch (e) {
     throw stackRefusal(e) || e; // 前段の深い括弧の入れ子でも、スタックの溢れは内部の例外にしない（stackRefusal の注）
   }
 
-  const diagnostics = [];
+  const diagnostics = [...stage.notices];
   const F = {
     typed,
     defs: new Map(),
@@ -12515,7 +12544,7 @@ export function resolve(source, { typed = false } = {}) {
   }
   // 値の段（interpret.js）へ、書いた行の木（parseRow の行）と、行の木（括りと字下げのブロックの中の行も）から元のソースの行を引く関数も渡す。値は書いた項の並びを
   // 左から畳んで決める（R118）ので、木の予想ではなく行を読む。知らせは `!_` の生まれた行を持つ。
-  return { trees, diagnostics, rows: lines, lineOf: (row) => rowTreeLine.get(row) };
+  return { trees, diagnostics, rows: lines, lineOf: (row) => rowTreeLine.get(row), files: stage.files, texts: stage.texts };
 }
 
 // ---------------------------------------------------------------------------

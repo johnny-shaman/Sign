@@ -17,7 +17,8 @@
  *   void                          無い
  *   fn   { d }                    関数が答え（コンパイルの間だけ在る）
  *   stop { why, line }            まだ持っていない形に走っている時に来たら、名指しして止まる
- *   prim { op, args, … }          命令1つか2つの計算。mv なら無い出口もある（溢れ・0 除算）
+ *   prim { op, args, … }          命令1つか2つの計算。mv なら無い出口もある（溢れ・0 除算）。io なら外の番地の読み書き（ld・st）
+ *   store { label, off, args }    定義の置き場に、語を1つ置く
  *   cmp  { op, args, c }          比べ。値は持たず、在る・無いの2つの出口だけ
  *   call { spec, args }           呼び出し（pins は、足し上げの輪が積んで持つ引数。accumulate.js）
  *   ext  { name, args }           ランタイムの呼び出し（外へ書く・Float の冪と余り）
@@ -91,8 +92,10 @@ export function fv(n) {
   return (n.fv = s);
 }
 
+/** 場所か番地の先を、読み書きする節か（答えを使わなくても消せない）。 */
+export const acts = (n) => n.n === "store" || (n.n === "prim" && !!n.io);
 /** 副作用も無い出口も持たない計算か（答えを使わないなら消せる）。 */
-const pure = (e) => e.n === "prim" && !e.mv;
+const pure = (e) => e.n === "prim" && !e.mv && !e.io;
 
 export const val = (d, facts, me = false) => ({ n: "val", d, t: d.t, mv: me, me, facts });
 export const nothing = (facts) => ({ n: "void", t: VOID, mv: true, facts });

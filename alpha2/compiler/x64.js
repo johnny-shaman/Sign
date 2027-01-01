@@ -268,6 +268,11 @@ export const x64 = {
       g.put(e.c === "x" ? `movsd ${r}, qword ptr ${m}` : e.size === 1 ? `movzx ${low(r)}, byte ptr ${m}` : e.size === 4 ? `mov ${low(r)}, dword ptr ${m}` : `mov ${r}, qword ptr ${m}`);
       return set(r);
     }
+    if (op === "st") {
+      const [p, r] = [reg(a), reg(b, e.c)];
+      const m = plus(p, e.off);
+      return g.put(e.c === "x" ? `movsd qword ptr ${m}, ${r}` : e.size === 1 ? `mov byte ptr ${m}, ${byte(r)}` : e.size === 4 ? `mov dword ptr ${m}, ${low(r)}` : `mov qword ptr ${m}, ${r}`);
+    }
     if (op === "i2f" || op === "u2f") {
       const o = g.op(a, st);
       const r = dest(null);

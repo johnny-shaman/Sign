@@ -18,7 +18,7 @@
  *   足す物が全部 0 以上なら、全体が 2^53 を超えないことだけでよい。掛け算は、全体が 0 でなくて ±2^53 に収まる時。
  */
 import { INT, FLOAT, WHOLE, INT_MAX, FULL, arithRange, hasList, isReal } from "./types.js";
-import { V, Facts, fresh, sameAtom, val, bind, walk, ends } from "./core.js";
+import { V, Facts, fresh, sameAtom, val, bind, walk, ends, acts } from "./core.js";
 
 const HALF = { lo: -(1n << 62n), hi: (1n << 62n) - 1n, nz: false };
 const POS = { lo: 0n, hi: INT_MAX, nz: false };
@@ -130,7 +130,7 @@ function stirs(s, seen = new Set()) {
   if (seen.has(s)) return false;
   seen.add(s);
   let r = false;
-  walk(s.body, (n) => (r ||= n.n === "store" || (n.n === "call" && stirs(n.spec, seen))));
+  walk(s.body, (n) => (r ||= acts(n) || (n.n === "call" && stirs(n.spec, seen))));
   return r;
 }
 

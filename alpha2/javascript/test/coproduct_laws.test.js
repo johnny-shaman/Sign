@@ -220,8 +220,8 @@ const diagKeys = (r, leftNames = false) => {
 	const out = [];
 	let lifted = false;
 	for (const d of r.diagnostics) {
-		// bracket-flat は、書いた並びが括りだけの所に出る（`f [1 2] [3 4]` には出ず、`f [[1 2] [3 4]]` には出る）。読みの違いではない。
-		if (d.reason === "bracket-flat") continue;
+		// bracket-concat は、書いた並びが括りだけの所に出る（`f [1 2] [3 4]` には出ず、`f [[1 2] [3 4]]` には出る）。読みの違いではない。
+		if (d.reason === "bracket-concat") continue;
 		if (d.reason === "dollar-non-function") lifted = true;
 		else out.push(d.reason === "leftover-lambda" && !leftNames ? d.reason : `${d.reason}/${d.name}`);
 	}

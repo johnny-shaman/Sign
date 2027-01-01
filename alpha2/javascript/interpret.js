@@ -11,6 +11,7 @@
  */
 import { resolve } from "./resolve.js";
 import { OperationError } from "./errors.js";
+import { tracked } from "./files.js";
 import { power } from "./float.js";
 
 const SPEC = "alpha1/docs/value_spec.md";
@@ -163,6 +164,7 @@ const NOTICE_TEXT = {
   "zero-division": "0 で割ったので `!_` です（V5）。",
   "int-overflow": "Int（64 bit）に入らないので `!_` です（V5）。",
   "no-operation": "当たる演算が無いので `!_` です（V5）。",
+  "address-cross-kind": "場所の生まれた種類と違う値なので、何も書かずに `!_` です（仕様 R62）。",
   "resource-depth": (cx) => `評価の入れ子（呼び出し・項・行）が深さの上限（${cx.nestLimit}）を超えたので打ち切りました。${cutRow(cx)}`,
   "resource-work": (cx) => `走っている行の計算の量が上限（${cx.workLimit}）を超えたので打ち切りました。${cutRow(cx)}`,
 };
@@ -174,13 +176,25 @@ const NOTICE_TEXT = {
 /**
  * ソースを読んで値の段で走らせる。
  * @param {string} source
- * @param {{ workLimit?: number, nestLimit?: number }} [options] workLimit は走っている行の計算の量の上限、nestLimit は評価の入れ子の深さの上限（どちらも試験が小さくして確かめる）
+ * @param {{ workLimit?: number, nestLimit?: number, layer?: number, load?: Function, path?: string }} [options] load は、取り込むファイルを読む関数（files.js）、path は元のファイル。workLimit は走っている行の計算の量の上限、nestLimit は評価の入れ子の深さの上限（どちらも試験が小さくして確かめる）
  * @returns {{ values: { index: number, line: number|undefined, value: any }[], notices: object[], diagnostics: object[], trees: object[] }}
  */
-export function interpret(source, { workLimit = WORK_LIMIT, nestLimit = NEST_LIMIT, layer = 4 } = {}) {
-  const { trees, diagnostics, rows, lineOf } = resolve(source);
+export function interpret(source, { load, path, ...how } = {}) {
+  if (!load) return run(source, how);
+  const files = tracked(load, path);
+  try {
+    const got = run(source, { ...how, load: files.load, path });
+    [...got.diagnostics, ...got.notices, ...got.values].forEach(files.place);
+    return got;
+  } catch (e) {
+    files.place(e);
+    throw e;
+  }
+}
+function run(source, { workLimit = WORK_LIMIT, nestLimit = NEST_LIMIT, layer = 4, load, path }) {
+  const { trees, diagnostics, rows, lineOf } = resolve(source, { load, path });
   // frames は答えを出している途中の呼び出しを関数ごとに（callFn）。row と rowDef は走っている行と、それが定義の行か（行の輪が置き、打ち切りの知らせが読む、V11）。
-  const cx = { whole: layer < 2, defs: new Map(), notices: [], noticed: new Set(), lineOf, nest: 0, nestLimit, work: 0, workLimit, frames: new Map() };
+  const cx = { whole: layer < 2, defs: new Map(), notices: [], noticed: new Set(), lineOf, nest: 0, nestLimit, work: 0, workLimit, writes: 0, frames: new Map() };
   // ファイルのいちばん外が取り込み（後置 `@`）のある範囲か（P2）。取り込みのある範囲（ここか、名前を書いた所を囲む関数の本体、importedAt）の定義の見えない名前は
   // 取り込み先の名前かもしれないので、値はまだ（V12）。取り込みの無い範囲なら未定義の名前で `!_`（R21）。範囲は読む段と同じ（resolve.js の hasImportIn）。
   cx.fileImports = rows.some(importsInRow);
@@ -475,6 +489,24 @@ function* rowOf(cx, row, env, line, place) {
       if (l instanceof Seq || r instanceof Seq) throw notYet("並びを `==` で比べる形（器の片）", line);
       return l === UNIT || r === UNIT || l !== r ? [] : spread(l);
     }
+    case "#": {
+      // 書く場所は、ファイルのいちばん外で定義した名前（R116）。ほかは場所でないので、右を計算するだけで `!_`。右に値が無ければ、何も書かずに場所を返す。
+      const name = bareName(singleTerm(row.left));
+      let own = false;
+      for (let e = env; e; e = e.parent) own ||= e.vars.has(name);
+      const d = own ? undefined : cx.defs.get(name);
+      const v = valueOf(yield evalRow(cx, row.right, env, line, "eval"), line);
+      if (!d) return [];
+      const now = yield lookup(cx, name, env, line);
+      if (v === UNIT) return spread(now);
+      if (now instanceof Fn) {
+        notice(cx, "address-cross-kind", line);
+        return [];
+      }
+      d.value = v;
+      cx.writes++;
+      return spread(v);
+    }
     default:
       throw notYet(`段 ${row.stage} の \`${row.sym}\``, line);
   }
@@ -674,7 +706,7 @@ function* applyStep(cx, stack, v, line, tail) {
 // - 末尾呼び出しのループが前に通った状態へ戻る（アイドル。問12「アイドルでいい」の `!_ !_ = !_` の永久ループで、解釈器にはまだ無い）。Brent の方法で見つける。
 //   見つける前に計算の量が上限を超えれば、量の打ち切りが先（V10）。
 function* callFn(cx, f, args, line) {
-  const key = argsKey(args);
+  const key = stateKey(cx, args);
   if (reentered(cx, f, key, null)) throw notYet(REENTER, line);
   enter(cx, line);
   const frame = { f, args, key };
@@ -682,6 +714,7 @@ function* callFn(cx, f, args, line) {
   try {
     let saved = frame.args;
     let savedF = f;
+    let savedAt = cx.writes;
     let power = 1;
     let lam = 0;
     // 回ってきた返す所の後始末（TailCall の orElse と drop）を畳んだ物。答えが `!_` なら ifUnit、関数なら ifFn（null は、その関数のまま）。値はそのまま通る。
@@ -721,14 +754,15 @@ function* callFn(cx, f, args, line) {
       const unit = settle(r.orElse || UNIT);
       if (r.drop) ifFn = ifUnit;
       ifUnit = unit;
-      if (r.f === savedF && sameArgs(r.args, saved)) throw notYet("前に通った状態へ戻る末尾の輪（アイドル、問12）", r.line);
+      if (r.f === savedF && savedAt === cx.writes && sameArgs(r.args, saved)) throw notYet("前に通った状態へ戻る末尾の輪（アイドル、問12）", r.line);
       if (++lam === power) {
         savedF = r.f;
         saved = r.args;
+        savedAt = cx.writes;
         power *= 2;
         lam = 0;
       }
-      const rkey = argsKey(r.args);
+      const rkey = stateKey(cx, r.args);
       if (reentered(cx, r.f, rkey, frame)) throw notYet(REENTER, r.line);
       popFrame(cx, frame);
       frame.f = r.f;
@@ -762,6 +796,8 @@ function valueKey(v) {
   throw new Error("内部の誤り：鍵を持たない値");
 }
 // 1つの数の実引数は値そのものを鍵にする（Map は数を値で引くので、文字の鍵と混ざらない）。
+// `#` で書いた後は、同じ実引数でも同じ状態ではない。
+const stateKey = (cx, args) => (cx.writes ? `${cx.writes}:${argsKey(args)}` : argsKey(args));
 const argsKey = (args) => (args.length === 1 && (typeof args[0] === "bigint" || typeof args[0] === "number") ? args[0] : args.map(valueKey).join(","));
 
 function reentered(cx, f, key, self) {

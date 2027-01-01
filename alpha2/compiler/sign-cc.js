@@ -9,6 +9,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { compile, TARGETS } from "./compile.js";
+import { readBeside } from "../javascript/files.js";
 import { readOption } from "./option.js";
 
 const args = process.argv.slice(2);
@@ -33,14 +34,16 @@ const [file] = args;
 if (!file || args.length > 1) fail("使い方：node sign-cc.js 元.sn [-o 目的] [--target x64|aarch64] [-S] [--run]");
 if (!TARGETS[target] || !option.targets[target]) fail(`的 \`${target}\` は、まだ在りません。`);
 
+/** 知らせと断りの頭に書く、ファイルと行。 */
+const at = (d) => (d.file ? path.relative("", d.file) : file) + (d.line ? `:${d.line}` : "");
 let built;
 try {
-  built = compile(fs.readFileSync(file, "utf8"), target, { layer: option.layer });
+  built = compile(fs.readFileSync(file, "utf8"), target, { layer: option.layer, load: readBeside, path: path.resolve(file) });
 } catch (e) {
-  if (!e.reason) throw e;
-  fail(`${file}${e.line ? `:${e.line}` : ""}: ${e.message}`);
+  if (!e.reason && e.name !== "SyntaxError") throw e;
+  fail(`${at(e)}: ${e.message}`);
 }
-for (const d of built.program.diagnostics) console.error(`${file}${d.line ? `:${d.line}` : ""}: ${d.severity || "information"}: ${d.message}`);
+for (const d of built.program.diagnostics) console.error(`${at(d)}: ${d.severity || "information"}: ${d.message}`);
 
 const stem = (output || file).replace(/\.(sn|s|out)$/, "");
 if (onlyAsm) {
