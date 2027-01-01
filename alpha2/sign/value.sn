@@ -9,7 +9,7 @@
 
 `---- 節の種類。甲と乙に何を置くかと、子 ----`
 
-`甲は値`
+`甲は値。乙は、倍精度の浮動小数点のビットなら 1、整数なら 0`
 cInt : 60
 `口。甲は口の番号`
 cSeat : 61
@@ -318,10 +318,20 @@ nibble : c ?
 	c <= \F : c - \A + 10
 	c - \a + 10
 
-`字面。小数は、まだ無い`
+`字面。小数は、浮動小数点の在る層だけ`
 literal : p q r s ?
+	layer >= 2 : leaf cInt (fractioned p q s) 1
 	dotted p q s : leaf cRefuse 1 r
 	valued p q s | leaf cOver 0 r
+
+fractioned : p q s ?
+	s ' (p) = \- : opposed (realAt (p + 1) (pointAt p q s) q s)
+	realAt p (pointAt p q s) q s
+
+`点の所。無ければ、終わり`
+pointAt : p q s ?
+	p < q & s ' (p) != \. : pointAt (p + 1) q s
+	p
 
 dotted : p q s ?
 	p < q & s ' (p) = \. : 1
@@ -400,8 +410,13 @@ calculus : c ?
 
 `字面どうしで、立たない比べ（0 > 1）は、解が無い`
 decided : c ?
-	c ' 4 = cInt & c ' 8 = cInt : related (c ' 1) (c ' 5) (c ' 9) & c | leaf cNone 0 0
+	c ' 4 = cInt & c ' 8 = cInt : related (c ' 1) (ranked (c ' 5)) (ranked (c ' 9)) & c | leaf cNone 0 0
 	c
+
+`字面の値を、整数の比べで並ぶ番号に（浮動小数点のビットは、符号と大きさの組なので、負の数を折り返す）`
+ranked : v ?
+	layer >= 2 & v < 0 : 0 - (v && 9223372036854775807)
+	v
 
 related : q a b ?
 	q = 1 : a < b

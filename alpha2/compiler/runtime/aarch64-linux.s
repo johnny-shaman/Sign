@@ -618,6 +618,54 @@ sign_apart8:
 .Lapart_no:
 	cmp x15, x15
 	ret
+// 浮動小数点の並びの、同じ3つ（0 と -0 は同じで、NaN は何とも同じでない）。d0 と d1 も潰す。
+	.globl sign_same_real
+sign_same_real:
+	mov x0, x1
+	mov x27, x2
+	sub x16, x2, x1
+	sub x17, x4, x3
+	cmp x16, x17
+	b.ne sign_none
+.Lsame_reals:
+	cmp x1, x2
+	b.hs .Lsame_yes
+	ldr d0, [x1], #8
+	ldr d1, [x3], #8
+	fcmp d0, d1
+	b.ne sign_none
+	b .Lsame_reals
+	.globl sign_unlike_real
+sign_unlike_real:
+	stp x1, x2, [x29, #-32]!
+	stp x3, x4, [x29, #16]
+	lea x17, sign_pair
+	ldp x1, x2, [x17]
+	ldp x3, x4, [x17, #16]
+	sub x16, x2, x1
+	sub x17, x4, x3
+	cmp x16, x17
+	b.ne .Lunlike_end
+.Lunlike_reals:
+	ldr d0, [x1], #8
+	ldr d1, [x3], #8
+	fcmp d0, d1
+	b.ne .Lunlike_end
+	cmp x1, x2
+	b.ne .Lunlike_reals
+	b .Lunlike_end
+	.globl sign_apart_real
+sign_apart_real:
+	lea x17, sign_pair
+	ldp x16, x15, [x17]
+	sub x15, x15, x16
+	ldp x16, x17, [x17, #16]
+	sub x16, x17, x16
+	orr x15, x15, x16
+	cmp x15, #8
+	b.eq sign_unlike_real
+	cmp x15, x15
+	ret
 sign_none:
 	mov w0, #0x80000000
 	cmp w0, #1

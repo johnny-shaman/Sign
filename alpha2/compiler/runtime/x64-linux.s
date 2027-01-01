@@ -635,6 +635,61 @@ sign_apart8:
 .Lapart_no:
 	cmp ecx, ecx
 	ret
+# 浮動小数点の並びの、同じ3つ（0 と -0 は同じで、NaN は何とも同じでない）。xmm0 も潰す。
+	.globl sign_same_real
+sign_same_real:
+	mov rax, rdi
+	mov r14, rsi
+	mov rdx, r9
+	sub rdx, r8
+	mov rcx, rsi
+	sub rcx, rdi
+	cmp rcx, rdx
+	jne sign_none
+.Lsame_reals:
+	cmp rdi, rsi
+	jae .Lsame_yes
+	movsd xmm0, qword ptr [rdi]
+	ucomisd xmm0, qword ptr [r8]
+	jne sign_none
+	jp sign_none
+	add rdi, 8
+	add r8, 8
+	jmp .Lsame_reals
+	.globl sign_unlike_real
+sign_unlike_real:
+	push rsi
+	push rdi
+	mov rsi, qword ptr [rip+sign_pair]
+	mov rdi, qword ptr [rip+sign_pair+16]
+	mov rcx, qword ptr [rip+sign_pair+8]
+	mov rdx, qword ptr [rip+sign_pair+24]
+	sub rcx, rsi
+	sub rdx, rdi
+	cmp rcx, rdx
+	jne .Lunlike_end
+.Lunlike_reals:
+	movsd xmm0, qword ptr [rsi+rcx-8]
+	ucomisd xmm0, qword ptr [rdi+rcx-8]
+	jne .Lunlike_end
+	jp .Lunlike_nan
+	sub rcx, 8
+	jne .Lunlike_reals
+	jmp .Lunlike_end
+.Lunlike_nan:
+	test rsp, rsp
+	jmp .Lunlike_end
+	.globl sign_apart_real
+sign_apart_real:
+	mov rcx, qword ptr [rip+sign_pair+8]
+	sub rcx, qword ptr [rip+sign_pair]
+	mov rdx, qword ptr [rip+sign_pair+24]
+	sub rdx, qword ptr [rip+sign_pair+16]
+	or rcx, rdx
+	cmp rcx, 8
+	je sign_unlike_real
+	cmp ecx, ecx
+	ret
 sign_none:
 	mov eax, 0x7fffffff
 	add eax, 1

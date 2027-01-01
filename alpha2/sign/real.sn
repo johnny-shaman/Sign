@@ -1,0 +1,133 @@
+`Sign で書いた、浮動小数点の字面。coproduct.sn の後ろ、value.sn の前につないで使う`
+``
+`プレフィックスの無い数は、倍精度の浮動小数点（javascript の Number と同じ）である。この道具は整数だけで動くので、浮動小数点の数は、そのビットの並びを Int として持つ。`
+`字面は、いちばん近い数に丸める。真ん中なら、仮数が偶数の方。`
+``
+`仮数 m と指数 e で、m × 2^e を表す。仮数は 2^52 以上、2^53 より小さい（一番小さい指数 -1074 の時だけ、もっと小さくてよい）。`
+
+`---- 仮数と指数から、ビットへ ----`
+
+`m × 2^e のビット。b は、m より下に捨てた物が在れば 1（その時の m は、2^53 より小さくない）`
+real1 : m e b ?
+	m = 0 : 0
+	m >= 9007199254740992 : rounded m e b (excess m 1)
+	m < 4398046511104 & e > -1064 : real1 (m * 1024) (e - 10) b
+	m < 4503599627370496 & e > -1074 : real1 (m * 2) (e - 1) b
+	fielded m e
+
+`2^53 より小さくなるまでの、右へのずらし`
+excess : m t ?
+	(m >> t) < 9007199254740992 : t
+	excess m (t + 1)
+
+rounded : m e b t ? nearest (m >> t) (m % (1 << t)) (1 << (t - 1)) (e + t) b
+
+`q は残した桁、r は捨てた桁、h はその真ん中`
+nearest : q r h e b ?
+	r > h : carried (q + 1) e
+	r = h & (b = 1 | q % 2 = 1) : carried (q + 1) e
+	carried q e
+
+`切り上げで、仮数が1桁伸びた時`
+carried : m e ?
+	m >= 9007199254740992 : fielded (m / 2) (e + 1)
+	fielded m e
+
+`大きすぎれば、無限大`
+fielded : m e ?
+	e > 971 : 9218868437227405312
+	m + (e + 1074) * 4503599627370496
+
+`負の数のビット`
+opposed : v ? v || -9223372036854775808
+
+`Int から`
+realOf : v ?
+	v < 0 : opposed (real1 (0 - v) 0 0)
+	real1 v 0 0
+
+`いちばん近い Int。真ん中なら、0 から遠い方。Int に入らなければ、無い`
+wholeOf : v ?
+	v < 0 : contrary (wholly ((v && 9223372036854775807) >> 52) (v && 4503599627370495))
+	wholly (v >> 52) (v && 4503599627370495)
+
+`無い物は、無いまま`
+contrary : v ?
+	v >= 0 : 0 - v
+
+`x は指数の欄、m は仮数の欄`
+wholly : x m ?
+	x < 1022 : 0
+	x >= 1086 : 0 > 1
+	x >= 1075 : (m + 4503599627370496) << (x - 1075)
+	(m + 4503599627370496 + (1 << (1074 - x))) >> (1075 - x)
+
+`---- 字面から、ビットへ ----`
+
+`p から q までの字面。d は点の所（無ければ q）`
+realAt : p d q s ?
+	p < d & s ' (p) = \0 : realAt (p + 1) d q s
+	d - p > 18 : lengthy (figured p d s) 0 (fraction (d + 1) q s | 0)
+	realBy (summed 0 p d s) (d + 1) q s
+
+`m は整数の部分、p から q までが小数の桁`
+realBy : m p q s ?
+	!(fraction p q s) : real1 m 0 0
+	m >= 9007199254740992 : real1 m 0 1
+	fractional m 0 (backward p q s)
+
+`0 でない桁が在れば 1`
+fraction : p q s ?
+	p < q & s ' (p) > \0 : 1
+	p < q : fraction (p + 1) q s
+
+summed : a p q s ?
+	p < q : summed (a * 10 + (s ' (p) - \0)) (p + 1) q s
+	a
+
+`桁の並び。上の桁からと、下の桁から`
+figured : p q s ?
+	p < q : (s ' (p) - \0) (figured (p + 1) q s)
+
+backward : p q s ?
+	p < q : (s ' (q - 1) - \0) (backward p (q - 1) s)
+
+`18 桁より長い整数の部分 ds（上の桁から）。8 で割って短くし、余りの在った事だけを b に残す`
+lengthy : ds e b ?
+	ds ' 0 = 0 : lengthy (ds ' 1~) e b
+	||ds|| > 18 : shrunk (eighthed 0 ds) (e + 3) b
+	real1 (piled 0 0 ds) e b
+
+shrunk : xs e b ? lengthy (xs ' [0 ~ (||xs|| - 2)]) e ((xs ' -1 > 0 & 1) | b)
+
+`終わりに、余りを置く`
+eighthed : r ds ?
+	||ds|| > 1 : ((r * 10 + ds ' 0) / 8) (eighthed ((r * 10 + ds ' 0) % 8) (ds ' 1~))
+	((r * 10 + ds ' 0) / 8) ((r * 10 + ds ' 0) % 8)
+
+piled : a i ds ?
+	i < ||ds|| : piled (a * 10 + ds ' (i)) (i + 1) ds
+	a
+
+`小数の桁 ds（下の桁から）を2倍しては、繰り上がりを仮数へ送る`
+fractional : m e ds ?
+	m >= 4503599627370496 | e <= -1074 : halfway m e ds
+	m < 4398046511104 & e > -1064 : stepped m (e - 10) 1024 (scaled 1024 0 ds)
+	stepped m (e - 1) 2 (scaled 2 0 ds)
+
+stepped : m e p xs ? fractional (m * p + xs ' -1) e (xs ' [0 ~ (||xs|| - 2)])
+
+`桁の並びの p 倍。終わりに、繰り上がりを置く`
+scaled : p c ds ?
+	||ds|| > 1 : ((ds ' 0 * p + c) % 10) (scaled p ((ds ' 0 * p + c) / 10) (ds ' 1~))
+	((ds ' 0 * p + c) % 10) ((ds ' 0 * p + c) / 10)
+
+`残った小数が、半分より大きいか`
+halfway : m e ds ?
+	ds ' -1 > 5 | ds ' -1 = 5 & (m % 2 = 1 | remains 0 ds) : carried (m + 1) e
+	carried m e
+
+`いちばん上の桁の下に、0 でない桁が在るか`
+remains : i ds ?
+	i < ||ds|| - 1 & ds ' (i) > 0 : 1
+	i < ||ds|| - 1 : remains (i + 1) ds

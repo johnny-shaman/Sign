@@ -32,6 +32,10 @@ cSize : 97
 cGlyph : 98
 `片方でも無ければ答えも無い算術（文字の居る物）。甲と乙は cArith と同じ`
 cStern : 99
+`整数を、浮動小数点の数に`
+cReal : 102
+`浮動小数点の数を、いちばん近い整数に（真ん中なら、0 から遠い方）。Int に入らなければ無い`
+cWord : 103
 
 `---- 型を合わせる ----`
 
@@ -202,8 +206,13 @@ kindNorm : a ?
 	a >= 1000 : -4
 	1
 
-`字面の番号か（l は字面の節の番号）`
-within1 : l cs ? cs ' (l) = cInt & -1 <= cs ' (l + 1) <= 0
+`いつも在る要素の番号か（l は番号の節の番号）`
+within1 : l cs ? cs ' (l) = cInt & -1 <= wordOf (cs ' (l + 1)) (cs ' (l + 2)) <= 0
+
+`字面の値を、整数に。f は cInt の乙`
+wordOf : v f ?
+	f = 1 : wholeOf v
+	v
 
 `点は、1つだけの器`
 kindPart : a b l cs ?
@@ -541,13 +550,18 @@ emit : c k w i r e us cs ?
 	c = cFun | c = cSeat & e ' (cs ' (i + 1) + 1) >= 1000 : leaf cInt 0 0
 	c = cSeat : leaf cSeat (seatAt (cs ' (i + 1)) e) k
 	c = cHome : settledHome (us ' ((unitOf (cs ' (i + 1)) us) + 2) + 4) k i cs
-	c = cArith & k = 2 : node cGlyph 0 0 (node cStern (cs ' (i + 1)) (cs ' (i + 2)) (limbs (i + 4) (sibling i cs) r e us cs))
-	c = cArith & inky (kind (i + 4) e us cs) (kind (right i cs) e us cs) i e us cs : node cStern (cs ' (i + 1)) (cs ' (i + 2)) (limbs (i + 4) (sibling i cs) r e us cs)
+	c = cArith & k = 2 : node cGlyph 0 0 (node cStern (wrapped1 (cs ' (i + 1))) (cs ' (i + 2)) (wordLimbs (i + 4) (sibling i cs) r e us cs))
+	c = cArith & inky (kind (i + 4) e us cs) (kind (right i cs) e us cs) i e us cs : node cStern (operation (cs ' (i + 1))) (cs ' (i + 2)) (realLimbs (i + 4) (sibling i cs) r e us cs)
+	c = cArith | c = cMinus | c = cAbs : node c (operation (cs ' (i + 1))) (cs ' (i + 2)) (realLimbs (i + 4) (sibling i cs) r e us cs)
+	c = cFlip : asReal (node c 0 0 (wordLimbs (i + 4) (sibling i cs) r e us cs))
+	c = cMatch | c = cUnlike & k <= 2 : node c (relationAs (cs ' (i + 1)) (kind (i + 4) e us cs) (kind (right i cs) e us cs)) (cs ' (i + 2)) (limbs (i + 4) (sibling i cs) r e us cs)
+	c = cRange : node c (relationAs (cs ' (i + 1)) (kind (i + 4) e us cs) (kind (right i cs) e us cs)) (relationAs (cs ' (i + 2)) (kind (right i cs) e us cs) (kind (sibling (right i cs) cs) e us cs)) (limbs (i + 4) (sibling i cs) r e us cs)
 	c = cAnd : node c 0 0 [(cast (i + 4) 0 r e us cs)~ (cast (right i cs) w r e us cs)]
 	c = cOr | c = cXor : node c 0 w [(cast (i + 4) w r e us cs)~ (cast (right i cs) w r e us cs)]
 	(c = cUnlike | c = cSame & cs ' (i + 1) = 0) & k > 2 : unlikeAs c k i r e us cs
 	c = cSame : sameAs (cs ' (i + 1)) k (kind (i + 4) e us cs) (kind (right i cs) e us cs) i r e us cs
-	c = cNorm & kind (i + 4) e us cs > 2 : node cSize (grain (kind (i + 4) e us cs)) 0 (cast (i + 4) 0 r e us cs)
+	c = cNorm & kind (i + 4) e us cs > 2 : asReal (node cSize (grain (kind (i + 4) e us cs)) 0 (cast (i + 4) 0 r e us cs))
+	c = cNorm : asReal (node c 0 0 (limbs (i + 4) (sibling i cs) r e us cs))
 	(c = cCall | c = cVia) & k = 0 & settling (kinds (i + 4) (sibling i cs) e us cs) 0 < 1 : spent (i + 4) (sibling i cs) r e us cs
 	c = cCall : dialed (unitFor (cs ' (i + 1)) (kinds (i + 4) (sibling i cs) e us cs) us) k (i + 4) (sibling i cs) r e us cs
 	c = cVia : dialed (unitFor (refTo (kind (i + 4) e us cs)) (kinds (right i cs) (sibling i cs) e us cs) us) k (i + 4) (sibling i cs) r e us cs
@@ -576,6 +590,48 @@ handed : j f r e us cs ?
 limbs : j f r e us cs ?
 	j < f : (cast j 0 r e us cs) (limbs (sibling j cs) f r e us cs)
 
+`---- 浮動小数点の在る層（layer が 2 から）では、型 1 の数は、どこに居ても倍精度のビットである。整数の要る所（番号・ビット・文字との足し引き）の前と後ろで、直す ----`
+
+`演算の番号。浮動小数点の物は、整数の物に 20 を足す。ビットの演算も、中で整数に直して、戻す`
+operation : c ?
+	layer >= 2 : c + 20
+	c
+
+`文字になる足し引き。浮動小数点の在る層では、10 を足して、溢れを知らせない（溢れた物は、文字の番号にならない）`
+wrapped1 : c ?
+	layer >= 2 : c + 10
+	c
+
+`関係の番号。a と b は左と右の型。10 を足した物は両方が浮動小数点、20 は左だけが整数（文字）、30 は右だけが整数`
+relationAs : r a b ?
+	layer < 2 | a = 2 & b = 2 : r
+	a = 2 : r + 20
+	b = 2 : r + 30
+	r + 10
+
+`整数の節 xs を、数に`
+asReal : xs ?
+	layer < 2 : xs
+	xs ' 0 = cInt : leaf cInt (realOf (xs ' 1)) 1
+	node cReal 0 0 xs
+
+`数の節 xs を、整数に`
+asWord : xs ?
+	layer < 2 | xs ' 0 = cInt & xs ' 2 = 0 : xs
+	xs ' 0 = cInt & wholeOf (xs ' 1) : leaf cInt (wholeOf (xs ' 1)) 0
+	xs ' 0 = cInt : leaf cNone 0 0
+	node cWord 0 0 xs
+
+`子を、文字なら数にして`
+realLimbs : j f r e us cs ?
+	j < f & layer >= 2 & kind j e us cs = 2 : (asReal (cast j 0 r e us cs))~ (realLimbs (sibling j cs) f r e us cs)
+	j < f : (cast j 0 r e us cs) (realLimbs (sibling j cs) f r e us cs)
+
+`子を、数なら整数にして`
+wordLimbs : j f r e us cs ?
+	j < f & layer >= 2 & kind j e us cs = 1 : (asWord (cast j 0 r e us cs))~ (wordLimbs (sibling j cs) f r e us cs)
+	j < f : (cast j 0 r e us cs) (wordLimbs (sibling j cs) f r e us cs)
+
 `計算だけして、いつも無い`
 spent : j f r e us cs ?
 	j < f : node cAnd 0 0 [(cast j 0 r e us cs) (spent (sibling j cs) f r e us cs)]
@@ -589,15 +645,20 @@ settledHome : b k i cs ?
 
 `== と !== 。型の違う物どうしは、等しくない`
 sameAs : t k a b i r e us cs ?
-	t = 0 : node cUnlike 6 (cs ' (i + 2)) (limbs (i + 4) (sibling i cs) r e us cs)
+	t = 0 : node cUnlike (relationAs 6 a b) (cs ' (i + 2)) (limbs (i + 4) (sibling i cs) r e us cs)
 	k = 0 : spent (i + 4) (sibling i cs) r e us cs
-	k <= 2 : node cMatch 5 (cs ' (i + 2)) (limbs (i + 4) (sibling i cs) r e us cs)
-	node cSame 0 k [(cast (i + 4) k r e us cs)~ (cast (right i cs) k r e us cs)]
+	k <= 2 : node cMatch (relationAs 5 a b) (cs ' (i + 2)) (limbs (i + 4) (sibling i cs) r e us cs)
+	node cSame (k = 3 & layer >= 2 & 1 | 0) k [(cast (i + 4) k r e us cs)~ (cast (right i cs) k r e us cs)]
 
 `器の !== は、甲に型を持つ cUnlike。!= は、甲に 10 を足して持つ（要素が1つずつの時だけ、その要素を比べる。ほかは、両方在れば無く、片方なら在る方）`
 unlikeAs : c k i r e us cs ?
-	c = cUnlike : node cUnlike (k + 10) (cs ' (i + 2)) [(cast (i + 4) k r e us cs)~ (cast (right i cs) k r e us cs)]
-	node cUnlike k (cs ' (i + 2)) [(cast (i + 4) k r e us cs)~ (cast (right i cs) k r e us cs)]
+	c = cUnlike : node cUnlike ((herdAs k) + 10) (cs ' (i + 2)) [(cast (i + 4) k r e us cs)~ (cast (right i cs) k r e us cs)]
+	node cUnlike (herdAs k) (cs ' (i + 2)) [(cast (i + 4) k r e us cs)~ (cast (right i cs) k r e us cs)]
+
+`浮動小数点の並びは、5`
+herdAs : k ?
+	k = 3 & layer >= 2 : 5
+	k
 
 `場合分けの行`
 rowsAs : j f w r e us cs ?
@@ -609,8 +670,8 @@ rowsAs : j f w r e us cs ?
 pickedAs : c k a i r e us cs ?
 	k = 0 : spent (i + 4) (sibling i cs) r e us cs
 	a <= 2 & c != cSlice & within1 (right i cs) cs : cast (i + 4) 0 r e us cs
-	c = cSlice : node c (grain a) 0 [(cast (i + 4) (herd a) r e us cs)~ (limbs (right i cs) (sibling i cs) r e us cs)]
-	node c (grain a) 0 [(cast (i + 4) (herd a) r e us cs)~ (cast (right i cs) 0 r e us cs)]
+	c = cSlice : node c (grain a) 0 [(cast (i + 4) (herd a) r e us cs)~ (wordLimbs (right i cs) (sibling i cs) r e us cs)]
+	node c (grain a) 0 [(cast (i + 4) (herd a) r e us cs)~ (wordLimbs (right i cs) (sibling i cs) r e us cs)]
 
 `---- 並び ----`
 

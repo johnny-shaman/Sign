@@ -68,7 +68,7 @@ listy : i cs ? listyBy (cs ' (i)) i cs
 listyBy : k i cs ?
 	k = cSeat | k = cHome | k = cCall | k = cOr | k = cXor | k = cCase | k = cSame : 3 <= cs ' (i + 2)
 	k = cText | k = cData | k = cBuild | k = cRest | k = cSlice : 1
-	k = cUnlike & cs ' (i + 1) != 6 : 1
+	k = cUnlike & cs ' (i + 1) % 10 != 6 : 1
 	k = cAnd : listy (right i cs) cs
 
 `節 i の値の使う席の数`
@@ -116,7 +116,7 @@ certainBy : k i cs ?
 	atomicBy k | k = cNorm | k = cChar | k = cSize | k = cFun : 1
 	k = cPart | k = cRest : certain (i + 4) cs & within1 (right i cs) cs
 	k = cBuild : certainIn (i + 4) (sibling i cs) cs
-	k = cFlip : certain (i + 4) cs
+	k = cFlip | k = cReal : certain (i + 4) cs
 	k = cOr : certain (i + 4) cs | certain (right i cs) cs
 	k = cAnd : certain (i + 4) cs & certain (right i cs) cs
 
@@ -159,6 +159,10 @@ codeBy : k m i d z h g cs ?
 codeRare : k m i d z h g cs ?
 	k = cNone : leap z
 	k = cOver : (note 1 (cs ' (i + 2)))~ (leap z)
+	k = cReal & m = 1 : code 1 (i + 4) d z h g cs
+	k = cReal : (code 0 (i + 4) d z h g cs)~ toReal (returned m g)
+	k = cWord : (code 0 (i + 4) d z h g cs)~ (toWord z) (returned m g)
+	(k = cMinus | k = cAbs) & cs ' (i + 1) = 20 : (code 0 (i + 4) d z h g cs)~ (resigned k) (returned m g)
 	k = cMinus : (code 0 (i + 4) d z h g cs)~ (negate (spot i 0))~ (blamed1 1 3 i z cs) (returned m g)
 	k = cAbs : (code 0 (i + 4) d z h g cs)~ (absolute (spot i 0))~ (blamed1 1 3 i z cs) (returned m g)
 	k = cFlip : (code 0 (i + 4) d z h g cs)~ invert (returned m g)
@@ -168,10 +172,14 @@ codeRare : k m i d z h g cs ?
 	k = cBuild : (build1 i d z h g cs) (returned m g)
 	k = cPart | k = cRest : (pickOf k m i (i + 4) (right i cs) d z h g cs)~ (returned m g)
 	k = cSlice : (helped `slice` (sizeOf (cs ' (i + 1))) i d z h g cs)~ (returned m g)
-	k = cSame : (helped `same` 0 i d z h g cs) (returned m g)
+	k = cSame : (helped (sameBy (cs ' (i + 1))) 0 i d z h g cs)~ (returned m g)
 	k = cSize : (sized (cs ' (i + 1)) i (i + 4) d h g cs)~ (returned m g)
 	k = cGlyph : (code 0 (i + 4) d z h g cs)~ (glyphic z) (returned m g)
 	tab `.error "node ` (figures k) `"` lf
+
+sameBy : t ?
+	t = 1 : `same_real`
+	`same`
 
 `関数の答えとして返す所なら、返る`
 returned : m g ?
@@ -232,16 +240,17 @@ loud : i e cs ?
 meets : m i v w z cs ?
 	cs ' (i) = cXor : leap z
 	cs ' (i) = cUnlike & listy i cs : (paired2 v w) (unlike1 (cs ' (i + 1)) z)~ (sideTaken m (cs ' (i + 2)) v w)
-	cs ' (i) = cUnlike : (against v w 6 z) (chosen m (cs ' (i + 2)) v w)
+	cs ' (i) = cUnlike : (against v w (cs ' (i + 1)) z)~ (chosen m (cs ' (i + 2)) v w)
+	cs ' (i + 1) > 20 : (reckon (cs ' (i + 1)) v w (spot i 0) z)~ (blames (cs ' (i + 1)) i z cs)
 	(compute (cs ' (i + 1)) v w (spot i 0))~ (blames (cs ' (i + 1)) i z cs)
 
-`演算ごとの、知らせの要る行き先。名札 3 は溢れ、4 は 0 除算と、桁の外のずらし`
+`演算ごとの、知らせの要る行き先。名札 3 は溢れ、4 は 0 除算と、桁の外のずらし。浮動小数点の物（20 から）は、溢れない`
 blames : c i z cs ?
 	c <= 3 : blamed1 1 3 i z cs
 	c = 4 : (blamed1 1 3 i z cs) (blamed1 2 4 i z cs)
-	c = 5 : blamed1 2 4 i z cs
+	c = 5 | c = 24 | c = 25 : blamed1 2 4 i z cs
 	c = 9 : (blamed1 1 3 i z cs) (blamed1 3 4 i z cs)
-	c = 10 : blamed1 3 4 i z cs
+	c = 10 | c = 29 | c = 30 : blamed1 3 4 i z cs
 
 `---- 比べ ----`
 
@@ -613,14 +622,15 @@ notes : t i cs ?
 
 noteBy : k t i cs ?
 	k = cArith | k = cStern : noteArith (cs ' (i + 1)) t (cs ' (i + 2))
+	(k = cMinus | k = cAbs) & cs ' (i + 1) = 20 : 0 > 1
 	k = cMinus | k = cAbs | k = cOver : noted1 t 1 (cs ' (i + 2))
 
 noteArith : c t r ?
 	c <= 3 : noted1 t 1 r
 	c = 4 : (noted1 t 1 r) (noted1 t 2 r)
-	c = 5 : noted1 t 2 r
+	c = 5 | c = 24 | c = 25 : noted1 t 2 r
 	c = 9 : (noted1 t 1 r) (noted1 t 3 r)
-	c = 10 : noted1 t 3 r
+	c = 10 | c = 29 | c = 30 : noted1 t 3 r
 
 `種類 k の知らせの名札。r は行`
 noteName : k r ? `n` (figures k) `.` (figures r)

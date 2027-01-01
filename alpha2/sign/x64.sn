@@ -215,12 +215,14 @@ glyphic : z ? tab `cmp rax, 0x10ffff` lf (wrong `a` z 0) tab `lea rcx, [rax-0xd8
 `比べる器の番地を、sign_pair の o バイト先へ`
 pairing : o w ? (loaded `rcx` w) tab `mov qword ptr [rip+sign_pair+` (figures o) `], ` (place `rcx` w) lf
 
-`並べた器を比べて、答えが無ければ z へ。k は 3 と 4 なら !== 、13 と 14 なら !=`
+`並べた器を比べて、答えが無ければ z へ。k は 3 と 4 と 5 なら !== 、13 と 14 と 15 なら !=（5 と 15 は、浮動小数点の並び）`
 unlike1 : k z ? tab `call ` (unlikeBy k) lf tab `je .L` (figures z) lf
 
 unlikeBy : k ?
 	k = 13 : `sign_apart8`
 	k = 14 : `sign_apart4`
+	k = 5 : `sign_unlike_real`
+	k = 15 : `sign_apart_real`
 	`sign_unlike`
 
 invokeAid : x ? tab `call sign_` x~ lf
@@ -271,8 +273,8 @@ wrong : c q n ? tab `j` c~ ` .L` (figures (q + n))~ lf
 
 compute : c v w q ?
 	c = 4 | c = 5 : divide c v w q
-	c >= 9 : slide c v w q
-	c != 2 & w ' 0 = 2 : compute c w v q
+	c = 9 | c = 10 : slide c v w q
+	c != 2 & c != 12 & w ' 0 = 2 : compute c w v q
 	w ' 0 = 2 | bulky w : (into `rcx` w) (fetch v) (operate c `rcx` q)
 	(fetch v) (operate c (spelled w) q)
 
@@ -283,6 +285,8 @@ operate : c w q ?
 	c = 3 : tab `imul rax, ` w~ lf (wrong `o` q 3)
 	c = 6 : tab `or rax, ` w~ lf
 	c = 7 : tab `xor rax, ` w~ lf
+	c = 11 : tab `add rax, ` w~ lf
+	c = 12 : tab `sub rax, ` w~ lf
 	tab `and rax, ` w~ lf
 
 `0 で割る所と、-1 で割る所（一番小さい Int は、idiv が止まる）は、分けて先に見る`
@@ -323,8 +327,78 @@ invert : tab `not rax` lf
 
 absolute : q ? tab `test rax, rax` lf (wrong `ns` q 6) tab `neg rax` lf (wrong `o` q 3) (labelled (q + 6))
 
+`---- 浮動小数点。席と手元に居るのは、倍精度のビットの並び。計算の間だけ、xmm0〜xmm2 へ移す ----`
+
+`被演算子 w の数を、x へ`
+floated : x w ?
+	w ' 0 = 1 & w ' 1 = 0 : tab `pxor ` x~ `, ` x~ lf
+	w ' 0 = 1 : (into `rdx` w) tab `movq ` x~ `, rdx` lf
+	framed w : tab `movsd ` x~ `, ` (spelled w) lf
+	tab `movq ` x~ `, ` (spelled w) lf
+
+`整数の被演算子 w を、x へ`
+risen : x w ?
+	w ' 0 = 1 : (into `rdx` w) tab `cvtsi2sd ` x~ `, rdx` lf
+	tab `pxor ` x~ `, ` x~ lf tab `cvtsi2sd ` x~ `, ` (spelled w) lf
+
+`x の数にいちばん近い整数を、レジスタ r へ（0 から遠い方への四捨五入）。入らなければ z へ`
+fallen : r x z ? tab `movapd xmm2, ` x~ lf tab `andpd xmm2, xmmword ptr [rip+sign_signs]` lf tab `orpd xmm2, xmmword ptr [rip+sign_halves]` lf tab `addsd xmm2, ` x~ lf tab `cvttsd2si ` r~ `, xmm2` lf tab `cmp ` r~ `, 1` lf (wrong `o` z 0)
+
+`手元の整数を数に、数を整数に`
+toReal : (risen `xmm0` [2 0]) homeward
+
+toWord : z ? (floated `xmm0` [2 0]) (fallen `rax` `xmm0` z)
+
+homeward : tab `movq rax, xmm0` lf
+
+`手元の数の符号を、返すか、落とす。k は節の種類`
+resigned : k ?
+	k = cMinus : tab `btc rax, 63` lf
+	tab `btr rax, 63` lf
+
+`c は、整数の演算の番号に 20 を足した物。q は名札 4（0 除算、桁の外）の元、z は無い時の行き先`
+reckon : c v w q z ?
+	(c = 24 | c = 25) & w ' 0 = 1 & ranked (w ' 1) = 0 : leap (q + 4)
+	c <= 24 & framed w : (floated `xmm0` v) (shielded c w q) tab (sum1 c) ` xmm0, ` (spelled w) lf homeward
+	c <= 24 : (floated `xmm0` v) (floated `xmm1` w) (shielded c w q) tab (sum1 c) ` xmm0, xmm1` lf homeward
+	c = 25 : (floated `xmm0` v) (floated `xmm1` w) (shielded c w q) tab `call sign_fmod` lf homeward
+	c <= 28 : (floated `xmm0` v) (floated `xmm1` w) (fallen `rax` `xmm0` z) (fallen `rcx` `xmm1` z) (operate (c - 20) `rcx` q)~ toReal
+	(floated `xmm0` v) (floated `xmm1` w) (fallen `rcx` `xmm1` z) tab `cmp rcx, 63` lf (wrong `a` q 4) (fallen `rax` `xmm0` z) (slidden c)
+
+sum1 : c ?
+	c = 21 : `addsd`
+	c = 22 : `subsd`
+	c = 23 : `mulsd`
+	`divsd`
+
+`0 で割る所。足して 0 になるビットは、0 と -0 だけ`
+shielded : c w q ?
+	c < 24 | w ' 0 = 1 : 0 > 1
+	(into `rdx` w) tab `add rdx, rdx` lf (wrong `e` q 4)
+
+`左への桁のずらしは、2 の冪倍`
+slidden : c ?
+	c = 29 : (risen `xmm0` [2 0]) tab `add rcx, 1023` lf tab `shl rcx, 52` lf tab `movq xmm1, rcx` lf tab `mulsd xmm0, xmm1` lf homeward
+	tab `sar rax, cl` lf toReal
+
+`浮動小数点の居る比べ。r の十の位は、1 両方、2 左は整数（文字）、3 右は整数。NaN は、!= だけが立つ`
+weighed : v w r z ? (weighing `xmm0` v (r / 10 = 2 | 0))~ (weighing `xmm1` w (r / 10 = 3 | 0))~ (balanced (r % 10) z)
+
+weighing : x w c ?
+	c > 0 : risen x w
+	floated x w
+
+balanced : r z ?
+	r = 1 : tab `ucomisd xmm1, xmm0` lf (wrong `be` z 0)
+	r = 2 : tab `ucomisd xmm1, xmm0` lf (wrong `b` z 0)
+	r = 3 : tab `ucomisd xmm0, xmm1` lf (wrong `be` z 0)
+	r = 4 : tab `ucomisd xmm0, xmm1` lf (wrong `b` z 0)
+	r = 5 : tab `ucomisd xmm0, xmm1` lf (wrong `ne` z 0) (wrong `p` z 0)
+	tab `cmpneqsd xmm0, xmm1` lf tab `movq rdx, xmm0` lf tab `test edx, edx` lf (wrong `e` z 0)
+
 `v と w が関係 r でなければ、z へ`
 against : v w r z ?
+	r > 10 : weighed v w r z
 	v ' 0 = 1 & w ' 0 != 1 : against w v (flipped r) z
 	(v ' 0 = 1 | framed v) & bulky w : (into `rcx` v) (into `rdx` w) (comparing `rcx` `rdx` r z)
 	v ' 0 = 1 | framed v : (into `rcx` v) (comparing `rcx` (spelled w) r z)
@@ -375,10 +449,15 @@ opening1 : tab `.intel_syntax noprefix` lf tab `.text` lf tab `.globl sign_main`
 closing1 : back
 
 
-sayInt : `sign_say_int:` lf tab `mov rdi, rax` lf tab `call sign_put_int` lf `.Lsay_lf:` lf tab `lea rdi, [rip+sign_say_lf]` lf tab `lea rsi, [rip+sign_say_lf+1]` lf tab `jmp sign_put_text` lf
+`x に在る数を書く`
+putting : x ?
+	layer >= 2 : tab `movq xmm0, ` x~ lf tab `call sign_put_float` lf
+	tab `mov rdi, ` x~ lf tab `call sign_put_int` lf
+
+sayInt : `sign_say_int:` lf (putting `rax`) `.Lsay_lf:` lf tab `lea rdi, [rip+sign_say_lf]` lf tab `lea rsi, [rip+sign_say_lf+1]` lf tab `jmp sign_put_text` lf
 
 sayText : `sign_say_char:` lf tab `mov rdi, rax` lf tab `call sign_put_char` lf tab `jmp .Lsay_lf` lf `sign_say_text:` lf tab `mov rdi, rax` lf tab `mov rsi, r14` lf tab `call sign_put_wide` lf tab `jmp .Lsay_lf` lf
 
-sayInts : `sign_say_ints:` lf tab `push r14` lf tab `push rax` lf `.Lsay_next:` lf tab `mov rax, qword ptr [rsp]` lf tab `mov rdi, qword ptr [rax]` lf tab `call sign_put_int` lf tab `add qword ptr [rsp], 8` lf tab `mov rax, qword ptr [rsp]` lf tab `cmp rax, qword ptr [rsp+8]` lf tab `je .Lsay_done` lf tab `lea rdi, [rip+sign_say_gap]` lf tab `lea rsi, [rip+sign_say_gap+1]` lf tab `call sign_put_text` lf tab `jmp .Lsay_next` lf `.Lsay_done:` lf tab `add rsp, 16` lf tab `jmp .Lsay_lf` lf
+sayInts : `sign_say_ints:` lf tab `push r14` lf tab `push rax` lf `.Lsay_next:` lf tab `mov rax, qword ptr [rsp]` lf (putting `qword ptr [rax]`) tab `add qword ptr [rsp], 8` lf tab `mov rax, qword ptr [rsp]` lf tab `cmp rax, qword ptr [rsp+8]` lf tab `je .Lsay_done` lf tab `lea rdi, [rip+sign_say_gap]` lf tab `lea rsi, [rip+sign_say_gap+1]` lf tab `call sign_put_text` lf tab `jmp .Lsay_next` lf `.Lsay_done:` lf tab `add rsp, 16` lf tab `jmp .Lsay_lf` lf
 
 saying : sayInt sayText sayInts `sign_say_none:` lf tab `lea rdi, [rip+sign_say_void]` lf tab `lea rsi, [rip+sign_say_void+3]` lf tab `jmp sign_put_text` lf

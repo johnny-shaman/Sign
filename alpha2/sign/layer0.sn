@@ -1,0 +1,2 @@
+`Sign で書いたコンパイラの層。整数だけの機械（compiler の --layer 0 と同じ）。value.sn の前につないで使う`
+layer : 0

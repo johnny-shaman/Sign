@@ -4,7 +4,8 @@
  *   答え：行の答えの字面と、終わり方。
  *   information：compiler の出した文だけが出ているか（Sign の側は、実引数が1つ無いと分かった所で残りを計算しないので、少ない事はある）。
  *   断り：まだ持っていない形は、行と理由を答えて、ASM を出さない。
- *   node test/codegen.test.js [--target x64|aarch64] [--seed N] [--random N] [--only 1〜7]
+ * 1〜7 は整数だけの層（layer0.sn）、8 からは、プレフィックスの無い数が浮動小数点の層（layer4.sn）。
+ *   node test/codegen.test.js [--target x64|aarch64] [--seed N] [--random N] [--only 1〜11]
  */
 import { compile } from "../../compiler/compile.js";
 import { runAll } from "../../compiler/test/machine.js";
@@ -17,7 +18,7 @@ const seed = Number(option("--seed", 1));
 const count = Number(option("--random", 300));
 const only = option("--only", null);
 
-const before = ["lexer", "parser", "tree", "tables", "coproduct", "value", "kind", "codegen", target].map((f) => read(`alpha2/sign/${f}.sn`)).join("\n");
+const before = (layer) => ["lexer", "parser", "tree", "tables", "coproduct", "real", `layer${layer}`, "value", "kind", "codegen", target].map((f) => read(`alpha2/sign/${f}.sn`)).join("\n");
 
 // ---------------------------------------------------------------- 手で選んだソース
 const T = (s) => s.split("⏎").join("\n").split("⇥").join("\t") + "\n";
@@ -141,6 +142,27 @@ const HAND = [
   "g : a ? \\d - (a ; a)⏎⏎h : a ? 1 + (\\b ; a)⏎⏎k : a ? (\\b ; \\c)⏎⏎p : a ? (a ; 3)⏎⏎g \\b⏎h \\b⏎\\d - (k 1)⏎(k 1) + 1⏎(k 1) == \\b⏎p 1⏎(p 2) | 9⏎\\d - (`ab` ; `c`)⏎\\d - (\\b ; 1)⏎[(1 2 ; 3 4)~ 5]⏎(1 2 ; 3 4)⏎((\\b ; \\c) | \\a) - 1",
 ].map(T);
 
+// ---------------------------------------------------------------- 浮動小数点の在る層
+const REAL = [
+  // 字面と計算
+  "7 / 2⏎0.1 + 0.2⏎-2.5 * 2⏎1.5⏎0.0⏎-0.0⏎00012.50⏎9007199254740993⏎123456789012345678901234567890⏎0.1000000000000000055511151231257827⏎100000000000000000000 / 3⏎1 / 3 * 3⏎10 - 2.5 - 2.5⏎2 * 3.5 + 1",
+  "f : x ? x⏎⏎(f 7) % 2.5⏎(f -7) % 2⏎(f 7) % 0⏎(f 7) / 0⏎(f 5.5) % (f -2)⏎-9 % 5⏎(f 1) / 3⏎(f 1000000) * 1000000 * 1000000 * 1000000⏎(f 99999999999999999999) % 7⏎(f 1) / 0.0⏎(f 1) / -0.0⏎((f 1) / 0) + 2.5⏎2.5 - ((f 1) / 0)⏎-(f 2.5)⏎|f -2.5|⏎-((f 1) / 0)⏎1 / -(f 4)",
+  // ビットの演算と桁のずらしは、両方が在る時だけ、四捨五入して整数で
+  "f : x ? x⏎⏎(f 2.5) << 1⏎(f 1) << (f 62)⏎(f 1) << (f 63)⏎(f 1) << (f 64)⏎(f -1) >> (f 70)⏎(f 1.5) >> (f 0.4)⏎((f 1) / 0) << 3⏎2.5 << 1⏎1 << 63⏎7 && 2.6⏎!!2.5⏎!!0⏎2.4 ;; 1⏎99999999999999999999 && 1⏎(1 / 0) || 2.5⏎2.5 || (1 / 0)⏎-3 >> 1⏎1 << 64⏎(f 6.5) && (f 3.5)⏎(f -2.5) || (f 0.5)⏎(f 3) << 63⏎(f 99999999999999999999) >> 1⏎(f 1) << (f 99999999999999999999)",
+  // 無限大と NaN。比べは != だけが立つ
+  "f : x ? x⏎⏎g : b n ?⏎⇥n < 1 : b⏎⇥g (b * b) (n - 1)⏎⏎i : g 100000000000000000000 5⏎n : i - i⏎i⏎-i⏎|-i|⏎n⏎n = n⏎n != 3⏎n == n⏎n !== n⏎n < 3⏎3 > n⏎3 <= n⏎n >= 3⏎i * 0⏎i > 1000⏎1 / i⏎i % 3⏎3 % i⏎!!i⏎[n 1] == [n 1]⏎[n 1] !== [n 1]⏎[(f 0) 1] == [((f -1) * 0) 1]⏎(f 0) == ((f -1) * 0)⏎[0 1] == [0 1]⏎[0.5 1] != [0.5 1]",
+  // 文字と混ざる所：足し引きは、数の方を整数にして文字に。ほかは、文字を数にして
+  "f : x ? x⏎⏎-(f \\a)⏎|f \\a|⏎!!(f \\a)⏎(f \\a) || 1⏎(f \\a) / 2⏎(f \\a) + (f \\b)⏎(f \\a) << 1⏎(f \\a) + 99999999999999999999⏎(f \\a) + (1 / 0)⏎(f \\a) % 2.5⏎(f \\a) * (1 / 0)⏎(f \\a) + 9223372036854775000⏎(f \\a) + 0.5⏎(f \\a) - 0.5⏎(f \\a) + -0.5⏎(f 200) - (f \\a)⏎(f 5) - (f \\a)⏎(f \\z) - (f \\a)⏎\\a + 1.5⏎98.6 + \\a⏎\\a * 2.5",
+  "f : x ? x⏎⏎(f 1) < (f 2.5) < (f 3)⏎(f \\a) < (f \\b) < (f 99.5)⏎(f 96.5) < (f \\a) < (f 97.5)⏎(f \\a) == (f \\a)⏎(f 1) != (f 1.5)⏎(f 1) !== (f 1)⏎(f \\a) < (f 97)⏎(f \\a) <= (f 97)⏎(f 97) >= (f \\a)⏎(f 97) = (f \\a)⏎(f 97.5) > (f \\a)⏎\\a == 97⏎\\a = 97⏎\\a < 98.5⏎98.5 > \\a",
+  "0.1 < 0.2⏎0.3 < 0.2⏎-1 < -2⏎-2 < -1⏎-0.0 = 0⏎1 == 1.0⏎-0.5 < 0⏎0 < -0.5⏎-0.5 < 0.5⏎0.25 <= 0.25 < 0.5⏎f : x ? 0.5 < x⏎⏎g : x ? x = 0.1 + 0.2⏎⏎f 0.6⏎f 0.5⏎g 0.3⏎g 0.30000000000000004⏎h : x ? -1.5 <= x < 1.5⏎⏎h -1.5⏎h 1.5⏎h -2",
+  // 番号と長さ
+  "xs : 5 6 7⏎f : x ? x⏎⏎xs ' 1.5⏎xs ' (f 0.5)⏎xs ' (f 0.4)⏎xs ' (f -0.5)⏎xs ' ((f 1) / 0)⏎||xs|| / 2⏎||5||⏎||(1 / 0)|| - 0.5⏎xs ' [(f 0.6) ~ (f 1.6)]⏎xs ' 99999999999999999999⏎xs ' (f 99999999999999999999)⏎xs ' -1⏎xs ' -0.4⏎xs ' 1~⏎xs ' (f 1.4)~⏎[1.5 2.5 xs]⏎[0.5 (f 1.5)]⏎xs !== [5 6 7.5]⏎xs == [5 6 7]⏎[(f 1.5) 2] != [(f 2.5) 2]⏎`abc` ' (f 1.2)⏎`abc` ' (||xs|| - 1)⏎(f 5) ' 0⏎(f 5) ' (f 0.2)",
+  // 呼び出し、再帰、並び、渡す関数、値の定義
+  "fib : n ?⏎⇥n < 2 : n⏎⇥(fib (n - 1)) + (fib (n - 2))⏎⏎fib 20⏎sum : [x ~xs] a ?⏎⇥!xs : a + x⏎⇥sum xs (a + x)⏎⏎sum [0.1 0.2 0.3] 0⏎newton : x n ?⏎⇥n < 1 : x⏎⇥newton ((x + 2 / x) / 2) (n - 1)⏎⏎newton 1 6⏎ap : f x ? @f x⏎half : x ? x / 2⏎ap $half 5⏎pi : 3.14159⏎area : r ? pi * r * r⏎⏎area 2⏎map : f [x ~xs] ? (@f x) (map f xs)⏎map $half 1 2 3",
+  "up : n ?⏎⇥n < 10 : [(\\0 + n)]⏎⇥[(up ((n - n % 10) / 10))~ (\\0 + n % 10)]⏎⏎up 1234567⏎gcd : a b ?⏎⇥b = 0 : a⏎⇥gcd b (a % b)⏎⏎gcd 1071 462⏎mid : a b c d ? (a % b) + (c % d) * (b % d) - (a % c)⏎⏎mid 17.5 5 9 4⏎mid 17 5 9 0⏎both : x ? (x % 3) < (x % 5)⏎⏎both 4⏎both 9",
+  `g : a b c d e u h i j k l m n p ?⏎⇥a < 1 : b + c * 2 + d * 3 + e * 4 + u * 5 + h * 6 + i * 7 + j * 8 + k * 9 + l % 10 + m / 11 + n * 12 + p * 13⏎⇥g (a - 1) c d e u h i j k l m n p b⏎⏎s : a b c d e u h i j k l m n p ? (g a p n m l k j i h u e d c b) / 2 + p - (g a b c d e u h i j k l m n p)⏎⏎g 0 1 2 3 4 5 6 7 8 9 10 11 12 13⏎g 3 1 2 3 4 5.5 6 7 8 9 10 11 12 13⏎s 2 1 2 3 4 5 6 7 8 9.25 10 11 12 13⏎w : a b c d e u h i j k l m n p ? (a < n) + (p = 13) + (m && p) + (n << 1) + (p % m) - (h > n) + (-n) + |m|⏎⏎w 1 2 3 4 5 6 7 8 9 10 11 12 12.5 13`,
+].map(T);
+
 // ---------------------------------------------------------------- 途中の物を片付けるか：置き場を小さくして走らせる
 /** 器のスタックは 16 MB と 8 MB だけ（2本は、呼ぶ時に役が入れ替わる）、64 バイト溜まったら片付ける。片付け忘れは、足りなくなって止まる。片付けすぎは、答えが化ける。 */
 const SMALL = { VESSEL_BYTES: 1 << 24, SPARE_BYTES: 1 << 23, ROOM_BYTES: 64 };
@@ -204,11 +226,11 @@ const REFUSED = [
 // ---------------------------------------------------------------- 突き合わせる
 /** 空の答えや、組めなかった物も、そのまま比べる。 */
 const shown = (r) => ({ out: r.out, code: r.code });
-function check(name, sources, strict, loose, sizes = {}) {
+function check(name, sources, strict, loose, sizes = {}, layer = 0) {
   const kinds = {};
   const bad = [];
   let good = 0;
-  const got = runSources(sources, { before, ask: (s) => `(compile ${s}) | [\`refused \` (complaint ${s})]\n[\`#next\`]`, ends: "\n#next\n", batch: 240, target });
+  const got = runSources(sources, { before: before(layer), ask: (s) => `(compile ${s}) | [\`refused \` (complaint ${s})]\n[\`#next\`]`, ends: "\n#next\n", batch: 240, target });
   const jobs = [];
   for (const r of got) {
     if (r.stopped) bad.push({ source: r.source, want: "ASM", got: r.stopped });
@@ -218,20 +240,20 @@ function check(name, sources, strict, loose, sizes = {}) {
   // compiler も断るソースは、断る事だけを見る。
   const held = jobs.filter((r) => {
     try {
-      r.asm = compile(r.source, target, { layer: 0 }).asm;
+      r.asm = compile(r.source, target, { layer }).asm;
       return true;
     } catch (e) {
       // 乱数の並びのプログラムには、余積の解き方の違う所（README の「器1つと口1つ」など）で、compiler の側だけが断る物が混ざる。
       if (loose) kinds["compiler だけが断った"] = (kinds["compiler だけが断った"] || 0) + 1;
       // 分かれ道が多すぎて、compiler がソースごと断る物は、解釈器の答えと比べる。
-      else if (/分かれ道が多すぎる/.test(e.message)) return (r.asm = compile("1\n", target, { layer: 0 }).asm), (r.large = true);
+      else if (/分かれ道が多すぎる/.test(e.message)) return (r.asm = compile("1\n", target, { layer }).asm), (r.large = true);
       else bad.push({ source: r.source, want: `断り：${e.message.slice(0, 160)}`, got: "ASM" });
       return false;
     }
   });
   // 末尾でない 3000 万回の再帰は、compiler が輪に直すので通る（accumulate.js）。Sign の側はまだ持っていないので、呼び出しのスタックが尽きる。
-  const deep = held.filter((r) => /30000000/.test(r.source)).length;
-  for (let i = held.length; i--; ) if (/30000000/.test(held[i].source)) held.splice(i, 1);
+  const deep = held.filter((r) => /\b30000000\b/.test(r.source)).length;
+  for (let i = held.length; i--; ) if (/\b30000000\b/.test(held[i].source)) held.splice(i, 1);
   if (deep) kinds["深すぎる再帰（見ない）"] = deep;
   const mine = runAll(held.map((r) => `${r.got}\n`), target, 5, sizes);
   const theirs = runAll(held.map((r) => r.asm), target);
@@ -242,7 +264,7 @@ function check(name, sources, strict, loose, sizes = {}) {
     const [a, b] = [mine[i], theirs[i]];
     // 分かれ道が多すぎる式は、compiler がそこで止まるプログラムを出す。その時は解釈器の答えと比べる。
     if (b.code === "70" || r.large) {
-      const { lines } = oracle(r.source, 0);
+      const { lines } = oracle(r.source, layer);
       // 解釈器は、器をまだ持っていない。並びのプログラムでは、compiler が止まる所までの答えを比べる。
       if (loose && !lines) {
         if (!a.out.startsWith(b.out) || a.code !== "0") return bad.push({ source: r.source, want: shown(b), got: shown(a) });
@@ -270,8 +292,8 @@ function check(name, sources, strict, loose, sizes = {}) {
   if (fewer) kinds["information が少ない"] = fewer;
   return report(name, good, bad, kinds);
 }
-const many = (kind, n) => {
-  const next = programs(seed, kind);
+const many = (kind, n, small = false) => {
+  const next = programs(seed, kind, small);
   return [...new Set(Array.from({ length: n }, next))];
 };
 
@@ -285,7 +307,7 @@ const CHECKS = [
 /** 断るソースは、行と理由まで見る。 */
 function refusals(name) {
   const bad = [];
-  const got = runSources(REFUSED.map(([, s]) => T(s)), { before, ask: (s) => `(compile ${s}) | [\`refused \` (complaint ${s})]\n[\`#next\`]`, ends: "\n#next\n", batch: 240, target });
+  const got = runSources(REFUSED.map(([, s]) => T(s)), { before: before(0), ask: (s) => `(compile ${s}) | [\`refused \` (complaint ${s})]\n[\`#next\`]`, ends: "\n#next\n", batch: 240, target });
   got.forEach((r, i) => {
     const g = r.stopped || r.got.trim();
     if (g !== `refused ${REFUSED[i][0]}`) bad.push({ source: r.source, want: REFUSED[i][0], got: g.slice(0, 200) });
@@ -299,4 +321,12 @@ CHECKS.forEach(([name, make], i) => {
 });
 if (!only || only === "6") failed += refusals(`6. 断るソース（${target}）`);
 if (!only || only === "7") failed += check(`7. 途中の物の片付け（${target}）`, [...TIDY, ...HAND], true, false, SMALL);
+[
+  ["8. 浮動小数点：手で選んだソース", () => REAL, true],
+  ["9. 浮動小数点：1 と 2 と 7 のソース", () => [...HAND, ...COMPILER, ...TIDY], true],
+  ["10. 浮動小数点：乱数のプログラム", () => [...many("all", count, true), ...many("wide", Math.ceil(count / 3), true), ...many("sums", Math.ceil(count / 3), true)], false],
+  ["11. 浮動小数点：文字と並びの、乱数のプログラム", () => many("lists", count, true), false, true],
+].forEach(([name, make, strict, loose], i) => {
+  if (!only || only === String(i + 8)) failed += check(`${name}（${target}）`, make(), strict, loose, {}, 4);
+});
 process.exitCode = failed ? 1 : 0;
