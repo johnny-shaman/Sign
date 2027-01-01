@@ -1,5 +1,6 @@
 /**
  * 計測の核。同じ計算を Sign（alpha2 の綴り）と C で書いて並べる。
+ * C の側は 64 bit の整数で書いてあり、double() が、プレフィックスの無い数と同じ倍精度の浮動小数点に読み替える（器の番地と大きさは整数のまま）。
  * C の側は、clang が回る輪の外へ計算を出したり閉じた式にしたりする所にだけ、空の asm の壁を置いてある（note に書いた）。
  */
 const loops = (head, step, start) => `inner : ${head} ?\n\tj < 1 : acc\n\t${step}\n\nouter : i acc ?\n\ti < 1 : acc\n\touter (i - 1) (${start})\n\n`;
@@ -16,6 +17,14 @@ const cList = `typedef struct Node { long x; struct Node *next; } Node;
 static Node *build(long n) { if (n < 1) return 0; Node *p = malloc(sizeof *p); p->x = n; p->next = build(n - 1); return p; }
 `;
 const wall = (x) => `__asm__ volatile("" : "+r"(${x}));`;
+
+/** 整数で書いた核の C を、数を double で持つ物にする。 */
+export const double = (c) => c
+  .replace(/\blong\b/g, "double")
+  .replace(/double n = strtol/, "long n = strtol").replace(/for \(double i = 0/g, "for (long i = 0")
+  .replace(/%ld/g, "%.0f").replace(/%f/g, "%.0f")
+  .replace(/gcd\(b, a % b\)/, "gcd(b, fmod(a, b))").replace(/acc % 1000003/, "fmod(acc, 1000003)")
+  .replace("#include <stdio.h>\n", "#include <stdio.h>\n#include <math.h>\n");
 
 export const KERNELS = [
   {
@@ -100,7 +109,7 @@ static long it(long k, long acc) { if (k < 1) return acc; char *s = mk(250); ${w
 ` + main("it(n, 0)"), note: "malloc と memcpy で繋ぐ。作った文字列に壁",
   },
   {
-    id: "float", what: "Float の輪 acc + x * x", size: 5000, want: "417291875000.000000",
+    id: "float", what: "小数の輪 acc + x * x", size: 5000, want: "417291875000",
     sign: (n) => "inner : j x acc ?\n\tj < 1 : acc\n\tinner (j - 1) (x + 0.5) (acc + (x * x))\n\nouter : i acc ?\n\ti < 1 : acc\n\touter (i - 1) (inner 1000 0.5 acc)\n\n" + `outer ${n} 0.0\n`,
     c: head + `static double inner(long j, double x, double acc) { return j < 1 ? acc : inner(j - 1, x + 0.5, acc + x * x); }
 static double outer(long i, double acc) { return i < 1 ? acc : outer(i - 1, inner(1000, 0.5, acc)); }

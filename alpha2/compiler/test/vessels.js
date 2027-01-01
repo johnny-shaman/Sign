@@ -1,6 +1,6 @@
 /**
  * 器・構造体・文字列の試験。解釈器がまだ持っていない形なので、同じ意味の JS を横に置いて、乱数で組んだ式の答えを当てる。
- *   node test/vessels.js [種] [本数] [的]
+ *   node test/vessels.js [種] [本数] [的] [層]
  *
  * JS の側の決まり：器は配列、無いことは null（空の器は無い）、要素1つの器は点と同じ（書いた字面で比べるので違いは出ない）。
  * 無い器を渡した呼び出しは起きず、残った関数は `!_`。
@@ -159,7 +159,7 @@ const pick = (k, x) => {
   return k === 2 ? [...x, ...r] : k === 3 ? twin(x.length % 5, x, x) : [...r, ...x];
 };
 
-const [seed0 = "1", count = "120", target = "x64"] = process.argv.slice(2);
+const [seed0 = "1", count = "120", target = "x64", layer = "4"] = process.argv.slice(2);
 let s = BigInt(seed0) * 104729n + 3n;
 const rnd = (n) => {
   s = (s * 6364136223846793005n + 1442695040888963407n) & ((1n << 64n) - 1n);
@@ -275,7 +275,7 @@ for (let i = 0; i < Number(count); i++) {
 let failed = 0;
 for (const j of jobs) {
   try {
-    j.asm = compile(j.src, target).asm;
+    j.asm = compile(j.src, target, { layer: Number(layer) }).asm;
   } catch (e) {
     process.exitCode = 1;
     if (++failed <= 2) console.log(`コンパイルできない：${e.reason ? e.message : e.stack.split("\n").slice(0, 8).join("\n")}\n${j.src.slice(LIB.length)}`);

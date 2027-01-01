@@ -206,7 +206,7 @@ function likeJs(source, rows, no) {
 /** コンパイルした命令と、断りの言い分。行番号（注釈と、知らせの「N 行目」）は、綴り直すと変わるので消す。 */
 function built(source) {
   try {
-    const { asm } = compile(source, target);
+    const { asm } = compile(source, target, { layer: 0 });
     const bare = asm.replace(/^\s*(#|\/\/).*$/gm, "").replace(/\.byte ([\d, ]+)/g, (_, b) => JSON.stringify(plain(Buffer.from(b.split(",").map(Number)).toString("utf8"))));
     return { asm, bare };
   } catch (e) {

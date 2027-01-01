@@ -4,7 +4,7 @@
  * 範囲は要素を並べないまま流し、要素の並びが要る所（器に置く・撒く・後ろから数える）でだけ並べる。前から1つずつ見る所は each の1か所なので、
  * 畳みも写しも、器でも範囲でも長さの分かる並びでも同じ書き方になる。
  */
-import { NotYet, VOID, INT, UINT, FLOAT, CHAR, FULL, list, tup, struct, gaps, range, join, sizeOf, layout, words, sameType, showType, isPoint, isText, tier, arithRange } from "./types.js";
+import { NotYet, VOID, INT, UINT, FLOAT, CHAR, FULL, list, tup, struct, gaps, range, join, sizeOf, layout, words, sameType, typeKey, showType, isPoint, isText, tier, arithRange, kin, common, isReal } from "./types.js";
 import { I, V, L, val, nothing, one, stop, bind as mkBind, fresh, isNew } from "./core.js";
 import { ARITH, BITS, FLIP, value, born } from "./numbers.js";
 
@@ -12,6 +12,8 @@ const int = (v) => value(INT, [I(v)]);
 const lit = (d) => (d.p[0].a === "i" ? d.p[0].v : null);
 /** 器のどのスタックよりも長い（足場の VESSEL_BYTES など）。これだけ先の要素は、どの器にも無い。番地に足すと、命令に書けず、64 bit で回り込みもする。 */
 const LONGEST = 2 ** 30;
+/** 番号にできる数か。プレフィックスの無い数は、四捨五入して番号にする。 */
+const seats = (t) => t.k === "int" || kin(t, INT);
 /** 要素の並び。1つだけ残った物は、数・文字・関数ならその値で、並びや構造体なら長さ1の並びのまま（利用者 2027-01-01「スカラーが確定してる時だけ、[x] ⇒ x」）。 */
 export const row = (ds) => (ds.length === 1 && (ds[0].d === "fn" || (!tier(ds[0].t) && ds[0].t.k !== "struct")) ? ds[0] : value(tup(ds.map((d) => d.t)), ds.flatMap((d) => d.p)));
 
@@ -70,7 +72,7 @@ export const vessels = {
       const parts = this.fields(d);
       const x = parts[i < 0 ? parts.length + i : i];
       // 範囲の外でも、要素の型がそろっていれば、在ったならなった型は分かる。
-      return x ? this.cell(x, facts) : born(nothing(facts), () => (d.t.k === "tup" && d.t.ts.every((t) => sameType(t, d.t.ts[0])) ? d.t.ts[0] : VOID));
+      return x ? this.cell(x, facts) : born(nothing(facts), () => ((d.t.k === "tup" && common(d.t.ts)) || VOID));
     }
     const w = this.widthOf(d);
     if (Math.abs(i) * w >= LONGEST) return nothing(facts);
@@ -116,7 +118,7 @@ export const vessels = {
     if (d.t.k !== "list") {
       const parts = this.fields(d);
       const { ts } = d.t.k === "tup" ? d.t : { ts: [] };
-      if (ts.length > 1 && ts.every((t) => sameType(t, ts[0]))) return this.coerce(d, list(ts[0]), facts, (x, f) => this.pick(x, i, f));
+      if (ts.length > 1 && common(ts)) return this.coerce(d, list(common(ts)), facts, (x, f) => this.pick(x, i, f));
       // 型のそろわない並びと構造体：位置ごとに分ける。
       const go = (k, f) => (k === parts.length ? nothing(f) : this.compare("=", i, int(k), f, (g) => this.cell(parts[k], g), (g) => this.compare("=", i, int(k - parts.length), g, (h) => this.cell(parts[k], h), (h) => go(k + 1, h))));
       return go(0, facts);
@@ -125,7 +127,7 @@ export const vessels = {
     const [p, e] = d.p;
     const hit = (j, len) => (f) => this.compare("<", j, len, f, (g) => this.index(p, j, w, g, (q, h) => this.load(q, 0, d.t.el, h, (x, m) => this.leaf(x, m))), nothing);
     return this.bind(this.length(d, facts), facts, (len, f) =>
-      this.compare(">=", i, int(0), f, hit(i, len), (g) => this.bind(this.quietly(() => this.arith("+", i, len, g)), g, (j, h) => this.compare(">=", j, int(0), h, hit(j, len), nothing), nothing)));
+      this.compare(">=", i, int(0), f, hit(i, len), (g) => this.bind(this.count("+", i, len, g), g, (j, h) => this.compare(">=", j, int(0), h, hit(j, len), nothing), nothing)));
   },
   /** 要素の数。Int の値。 */
   length(d, facts) {
@@ -135,11 +137,11 @@ export const vessels = {
       const { start, by, end } = this.parts(d);
       const [s, e] = [start, end].map((x) => value(INT, x.p));
       if (d.t.op === "~" && ["int", "char"].includes(d.t.el.k)) {
-        const count = (a, b) => (f) => this.bind(this.arith("-", b, a, f), f, (n, g) => this.arith("+", n, int(1), g), nothing);
+        const count = (a, b) => (f) => this.bind(this.count("-", b, a, f), f, (n, g) => this.count("+", n, int(1), g), nothing);
         return this.compare("<=", s, e, facts, count(s, e), count(e, s));
       }
       if ((d.t.op === "+" || d.t.op === "-") && ["int", "char"].includes(d.t.el.k) && d.t.lit) {
-        return this.bind(d.t.op === "+" ? this.arith("-", e, s, facts) : this.arith("-", s, e, facts), facts, (n, f) => this.bind(this.arith("/", n, by, f), f, (k, g) => this.arith("+", k, int(1), g), nothing), nothing);
+        return this.bind(d.t.op === "+" ? this.count("-", e, s, facts) : this.count("-", s, e, facts), facts, (n, f) => this.bind(this.count("/", n, by, f), f, (k, g) => this.count("+", k, int(1), g), nothing), nothing);
       }
       return this.coerce(d, list(d.t.el), facts, (x, f) => this.length(x, f));
     }
@@ -214,6 +216,8 @@ export const vessels = {
       const go = (i, f) => (i === 3 ? this.ranged(op, ...all, f) : all[i] ? this.toFloat(all[i], f, (x, g) => ((all[i] = x), go(i + 1, g))) : go(i + 1, f));
       return go(0, facts);
     }
+    // 終わりの無い掛け算の範囲と、割り算の範囲は、整数から出うる。
+    if (isReal() && !kinds.includes("float") && kinds.every((k) => k === "int") && (op === "/" || (op === "*" && !end))) return this.toFloat(start, facts, (x, f) => this.toFloat(by, f, (y, g) => (end ? this.toFloat(end, g, (z, h) => this.ranged(op, x, y, z, h)) : this.ranged(op, x, y, null, g))));
     const uint = kinds.includes("uint");
     // 掛けて進む文字の範囲は、数の範囲。
     let [s, k, e] = all.map((d, i) => (!d || kinds.includes("float") ? d : uint ? value(UINT, d.p) : i === 1 || op === "*" || op === "/" ? value(INT, d.p) : d));
@@ -235,10 +239,12 @@ export const vessels = {
     const { t } = d;
     const { start: x, by, end } = this.parts(d);
     const on = (n, f) => K(value(t, [...n.p, ...d.p.slice(1)]), f);
-    const step = (op, k, sym) => (f) => this.bind(this.quietly(() => this.arith(op, x, k, f)), f, (n, g) => {
+    // 字面どうしの計算は整数の字面になりうるので、範囲の要素の型に置き直す。
+    const seat = (n, f, go) => (t.el.k === "float" ? this.toFloat(n, f, go) : go(n, f));
+    const step = (op, k, sym) => (f) => this.bind(this.count(op, x, k, f), f, (v, h0) => seat(v, h0, (n, g) => {
       const inside = (h) => (sym && !(t.op === "~" && t.el.k !== "float") ? this.compareTo(sym, n, end, h, (m) => on(n, m), none) : on(n, h));
       return t.op === "~" || ((op === "+" || op === "-") && t.lit) ? inside(g) : this.compareTo("!=", n, x, g, inside, none);
-    }, none);
+    }), none);
     if (t.op === "~") return this.compareTo("<", x, end, facts, step("+", int(1), "<="), (f) => this.compareTo(">", x, end, f, step("-", int(1), ">="), none));
     if (!t.closed) return step(t.op, by, null)(facts);
     if ((t.op === "+" || t.op === "-") && t.lit) {
@@ -256,13 +262,13 @@ export const vessels = {
     const { start, by, end } = this.parts(d);
     const back = (f) => (t.closed ? this.coerce(d, list(t.el), f, (x, g) => this.pick(x, i, g)) : nothing(f));
     return this.compare(">=", i, int(0), facts, (f) => {
-      const jump = (op, k, sym) => (g) => this.bind(this.quietly(() => this.bind(this.arith("*", i, k, g), g, (m, h) => this.arith(op, start, m, h), nothing)), g, (v, h) =>
+      const jump = (op, k, sym) => (g) => this.bind(this.bind(this.count("*", i, k, g), g, (m, h) => this.count(op, start, m, h), nothing), g, (v, h) =>
         (sym ? this.compareTo(sym, v, end, h, (m) => this.leaf(v, m), nothing) : this.leaf(v, h)), nothing);
       const near = ["int", "char"].includes(t.el.k);
       if (t.op === "~" && near) return this.compareTo("<=", start, end, f, jump("+", int(1), "<="), jump("-", int(1), ">="));
       if ((t.op === "+" || t.op === "-") && t.lit && near) return jump(t.op, by, t.closed ? ((t.op === "+") === (t.lit > 0n) ? "<=" : ">=") : null)(f);
       const go = this.loop("nth", 2, (el, [r, k], g) => el.compare("=", k, int(0), g, (h) => el.leaf(el.parts(r).start, h), (h) =>
-        el.next(r, h, (r2, m) => el.bind(el.arith("-", k, int(1), m), m, (k2, o) => el.call(go, [r2, k2], o), nothing), nothing)));
+        el.next(r, h, (r2, m) => el.bind(el.count("-", k, int(1), m), m, (k2, o) => el.call(go, [r2, k2], o), nothing), nothing)));
       return this.call(go, [d, i], f);
     }, back);
   },
@@ -301,7 +307,7 @@ export const vessels = {
     const [p] = d.p;
     return this.bind(this.length(d, facts), facts, (n, f) => this.bind(this.fromEnd(a, n, f), f, (s, g) => this.within(s, 0n, 1n << 62n, g, (h) => this.compare("<", s, n, h, (m) =>
       this.bind(this.fromEnd(b, n, m), m, (z, o) => {
-        const clip = this.compare("<", z, n, o, (q) => this.compare(">=", z, int(0), q, (r) => this.leaf(z, r), (r) => this.leaf(int(0), r)), (q) => this.quietly(() => this.arith("-", n, int(1), q)));
+        const clip = this.compare("<", z, n, o, (q) => this.compare(">=", z, int(0), q, (r) => this.leaf(z, r), (r) => this.leaf(int(0), r)), (q) => this.count("-", n, int(1), q));
         return this.bind(clip, o, (e, q) => {
           const cut = (x, y, K) => (r) => this.index(p, x, w, r, (l, u) => this.index(p, y, w, u, (h2, v) => this.move(h2, w, v, (r2, k) => K(value(d.t, [l, r2]), k.with(l, { ne: true })))));
           return this.compare("<=", s, e, q, cut(s, e, (x, r) => this.leaf(x, r)), cut(e, s, (x, r) => this.reverse(x, r)));
@@ -310,7 +316,7 @@ export const vessels = {
   },
   /** 負の番号は、長さ n の器の後ろから数える。 */
   fromEnd(x, n, facts) {
-    return this.compare(">=", x, int(0), facts, (f) => this.leaf(x, f), (f) => this.quietly(() => this.arith("+", x, n, f)));
+    return this.compare(">=", x, int(0), facts, (f) => this.leaf(x, f), (f) => this.count("+", x, n, f));
   },
   /** 計算した番号から後ろ。器の終わりは動かないので、写さない。 */
   fromKey(d, i, facts) {
@@ -324,7 +330,7 @@ export const vessels = {
   },
   take(r, n, facts) {
     const go = this.loop("take", 2, (el, [xs, k], f) => el.each(xs, f, (x, more, g) => el.compare(">", k, int(1), g, (h) =>
-      more(h, (ys, m) => el.bind(el.arith("-", k, int(1), m), m, (k2, o) => el.cons(x, el.call(go, [ys, k2], o), o), nothing), (m) => el.cons(x, null, m)), (h) => el.cons(x, null, h))));
+      more(h, (ys, m) => el.bind(el.count("-", k, int(1), m), m, (k2, o) => el.cons(x, el.call(go, [ys, k2], o), o), nothing), (m) => el.cons(x, null, m)), (h) => el.cons(x, null, h))));
     return this.call(go, [r, n], facts);
   },
   reverse(d, facts) {
@@ -335,7 +341,7 @@ export const vessels = {
   /** 番号の範囲 r の順に引いて並べる。外へ出たら、そこまで。 */
   gather(d, r, facts) {
     if (d.t.k !== "list" && d.t.k !== "range") return this.coerce(d, list(this.fields(d).reduce((t, x) => join(t, x.t, this.line), { k: "never" })), facts, (x, f) => this.gather(x, r, f));
-    const go = this.loop("gather", 2, (el, [xs, is], f) => el.each(is, f, (i, more, g) => el.bind(el.pick(xs, i, g), g, (x, h) =>
+    const go = this.loop("gather", 2, (el, [xs, is], f) => el.each(is, f, (i, more, g) => el.bind(el.toWord(i, g, (w, h) => el.pick(xs, w, h)), g, (x, h) =>
       more(h, (rest, m) => el.cons(x, el.call(go, [xs, rest], m), m), (m) => el.cons(x, null, m)), nothing)));
     return this.call(go, [d, r], facts);
   },
@@ -360,8 +366,8 @@ export const vessels = {
       const t = r && r.type === "seq" && r.terms.length === 1 ? r.terms[0] : null;
       if (t && t.type === "infix" && t.sym === "~" && t.left && t.right && !(t.left.type === "infix" && t.left.sym[0] === "~")) {
         return run(t.left, facts, (a, f) => run(t.right, f, (b, g) => this.points([a, b], g, (x, y, h) => {
-          if (x.t.k === "int" && y.t.k === "int") return K({ k: "slice", a: x, b: y }, h);
-          throw new NotYet(`${showType(x.t)} の番号`, line);
+          if (!seats(x.t) || !seats(y.t)) throw new NotYet(`${showType(seats(x.t) ? y.t : x.t)} の番号`, line);
+          return this.toWord(x, h, (p, m) => this.toWord(y, m, (q, o) => K({ k: "slice", a: p, b: q }, o), none), none);
         })));
       }
     }
@@ -384,14 +390,14 @@ export const vessels = {
         return this.slice(d, key.a, key.b, facts);
       case "after":
         return this.single(key.d, facts, (i, f) => {
-          if (i.t.k !== "int") throw new NotYet(`${showType(i.t)} の番号`, this.line);
-          return this.fromKey(d, i, f);
+          if (!seats(i.t)) throw new NotYet(`${showType(i.t)} の番号`, this.line);
+          return this.toWord(i, f, (w, g) => this.fromKey(d, w, g));
         });
     }
     const i = key.d;
     if (i.d === "fn") return nothing(facts);
-    if (i.t.k === "int") return this.pick(d, i, facts);
-    if (i.t.k === "range" && i.t.el.k === "int") return this.gather(d, i, facts);
+    if (seats(i.t)) return this.toWord(i, facts, (w, f) => this.pick(d, w, f));
+    if (i.t.k === "range" && seats(i.t.el)) return this.gather(d, i, facts);
     if (isText(i.t) || i.t.k === "char") {
       // 文字列の鍵は、欄の名前。
       if (d.d === "fn" || d.t.k !== "struct") return nothing(facts);
@@ -453,7 +459,7 @@ export const vessels = {
     return this.bind(e, facts, (d, f) => {
       if (d.t.k === "range") return this.spill(this.fill(d, f), el, f);
       if (d.t.k !== "list") return this.coerce(d, list(el), f, (x, g) => this.leaf(x, g));
-      const go = this.loop("recast", 1, (me, [xs], g) => me.each(xs, g, (x, more, h) => more(h, (r, m) => me.cons(x, me.call(go, [r], m), m, el), (m) => me.cons(x, null, m, el))));
+      const go = this.loop(`recast ${typeKey(el)}`, 1, (me, [xs], g) => me.each(xs, g, (x, more, h) => more(h, (r, m) => me.cons(x, me.call(go, [r], m), m, el), (m) => me.cons(x, null, m, el))));
       return this.call(go, [d], f);
     }, nothing);
   },

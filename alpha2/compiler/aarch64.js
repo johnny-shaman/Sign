@@ -151,6 +151,7 @@ export const aarch64 = {
   jump: (g, l) => g.put(`b ${l}`),
   call: (g, l) => g.put(`bl ${l}`),
   ret: (g) => g.put("ret"),
+  sink: (g) => g.put("str x30, [x29, #-8]!"),
   trap: (g) => g.put("brk #1"),
   ifAbsent: (g, l) => g.put(`b.vs ${l}`),
   absent(g) {
@@ -200,6 +201,13 @@ export const aarch64 = {
   // ---- 比べ
   cmp(g, e, later, st) {
     const [a, b] = e.args;
+    if (e.c === "52" || e.c === "53") {
+      const r = g.reg(a, "g", st, g.keep(st, new Set([...later, a.p?.id])));
+      g.put(`mov x16, #${1n << BigInt(e.c)}`);
+      g.put(`add x16, x16, ${r}`);
+      g.put(`lsr x16, x16, #${Number(e.c) + 1}`);
+      return { eq: true, zero: "x16" };
+    }
     if (e.c === "half") {
       const r = g.reg(a, "g", st, g.keep(st, new Set([...later, a.p?.id])));
       g.put(`cmn ${r}, ${r}`);
@@ -288,6 +296,26 @@ export const aarch64 = {
       g.put(`${op === "i2f" ? "scvtf" : "ucvtf"} ${r}, ${p}`);
       return set(r);
     }
+    if (op === "clip") {
+      const s = reg(a);
+      const r = dest(null);
+      g.put(`mov x16, #${b.v}`);
+      g.put(`cmp ${s}, x16`);
+      g.put(`csel ${r}, ${s}, x16, ${b.v > 0n ? "le" : "ge"}`);
+      return set(r);
+    }
+    if (op === "f2i") {
+      // 0 から遠い方への四捨五入（fcvtas）。2^63 以上と NaN は無い。
+      const s = reg(a, "x");
+      const r = dest(null);
+      g.put(`fabs d31, ${s}`);
+      g.put("mov x16, #0x43e0000000000000");
+      g.put("fmov d30, x16");
+      g.put("fcmp d31, d30");
+      if (lab) g.put(`b.pl ${lab}`);
+      g.put(`fcvtas ${r}, ${s}`);
+      return set(r);
+    }
     if (op === "and" || op === "or" || op === "xor") {
       const p = reg(a);
       const q = b.a === "i" && mask(b.v) ? `#${b.v}` : reg(b, "g", "x17");
@@ -308,7 +336,7 @@ export const aarch64 = {
       g.put(`${{ shl: "lsl", sar: "asr", shr: "lsr" }[op]} ${r}, ${p}, ${q}`);
       return set(r);
     }
-    if (e.t.k === "float") {
+    if (x.c === "x") {
       const [p, q] = [reg(a, "x", "d31"), reg(b, "x", "d30")];
       const r = dest(dying(a) ? a : b);
       g.put(`${op} ${r}, ${p}, ${q}`);

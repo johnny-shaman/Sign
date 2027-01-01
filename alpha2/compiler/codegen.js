@@ -1024,6 +1024,8 @@ class Return {
   call(n, live, st) {
     const { g, spec } = this;
     if (n.t.k !== "never" && !g.sameReturn(n.spec, spec)) return g.bound(n, live, this, st);
+    // 答えの無い再帰は、跳ばずに呼ぶ。いつか段が尽きて、行が `!_` になる。
+    if (n.t.k === "never" && spec.ret.k === "never") return (g.T.sink(g), g.bound(n, live, this, st));
     if (n.pins && n.spec !== spec) return g.enter(n, st);
     g.passArgs(n, st);
     const again = n.spec === spec && (n.pins || g.head !== g.name(spec));

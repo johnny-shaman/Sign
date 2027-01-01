@@ -202,13 +202,13 @@ function check(name, sources, strict, loose, sizes = {}) {
   // compiler も断るソースは、断る事だけを見る。
   const held = jobs.filter((r) => {
     try {
-      r.asm = compile(r.source, target).asm;
+      r.asm = compile(r.source, target, { layer: 0 }).asm;
       return true;
     } catch (e) {
       // 乱数の並びのプログラムには、余積の解き方の違う所（README の「器1つと口1つ」など）で、compiler の側だけが断る物が混ざる。
       if (loose) kinds["compiler だけが断った"] = (kinds["compiler だけが断った"] || 0) + 1;
       // 分かれ道が多すぎて、compiler がソースごと断る物は、解釈器の答えと比べる。
-      else if (/分かれ道が多すぎる/.test(e.message)) return (r.asm = compile("1\n", target).asm), (r.large = true);
+      else if (/分かれ道が多すぎる/.test(e.message)) return (r.asm = compile("1\n", target, { layer: 0 }).asm), (r.large = true);
       else bad.push({ source: r.source, want: `断り：${e.message.slice(0, 160)}`, got: "ASM" });
       return false;
     }
@@ -226,7 +226,7 @@ function check(name, sources, strict, loose, sizes = {}) {
     const [a, b] = [mine[i], theirs[i]];
     // 分かれ道が多すぎる式は、compiler がそこで止まるプログラムを出す。その時は解釈器の答えと比べる。
     if (b.code === "70" || r.large) {
-      const { lines } = oracle(r.source);
+      const { lines } = oracle(r.source, 0);
       // 解釈器は、器をまだ持っていない。並びのプログラムでは、compiler が止まる所までの答えを比べる。
       if (loose && !lines) {
         if (!a.out.startsWith(b.out) || a.code !== "0") return bad.push({ source: r.source, want: shown(b), got: shown(a) });

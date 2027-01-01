@@ -120,6 +120,7 @@ export const x64 = {
   jump: (g, l) => g.put(`jmp ${l}`),
   call: (g, l) => g.put(`call ${l}`),
   ret: (g) => g.put("ret"),
+  sink() {},
   trap: (g) => g.put("ud2"),
   ifAbsent: (g, l) => g.put(`jo ${l}`),
   absent(g) {
@@ -166,6 +167,16 @@ export const x64 = {
   cmp(g, e, later, st) {
     let [a, b] = e.args;
     let { op } = e;
+    if (e.c === "52" || e.c === "53") {
+      // ±2^52（2^53）の中か。同じだけずらして、上の桁が残らないかを見る。
+      const busy = g.keep(st, new Set([...later, a.p?.id]));
+      const s = g.reg(a, "g", st, busy);
+      const t = g.alloc("g", new Set([...busy, s]));
+      g.put(`movabs ${t}, ${1n << BigInt(e.c)}`);
+      g.put(`add ${t}, ${s}`);
+      g.put(`shr ${t}, ${Number(e.c) + 1}`);
+      return ["e", "ne"];
+    }
     if (e.c === "half") {
       const busy = g.keep(st, new Set([...later, a.p?.id]));
       const s = g.reg(a, "g", st, busy);
@@ -289,7 +300,31 @@ export const x64 = {
       g.mark(done);
       return set(r);
     }
-    if (e.t.k === "float") {
+    if (op === "clip") {
+      const r = dest(a);
+      const s = reg(a);
+      if (r !== s) g.put(`mov ${r}, ${s}`);
+      const t = g.alloc("g", new Set([...busy, r]));
+      g.put(`movabs ${t}, ${b.v}`);
+      g.put(`cmp ${r}, ${t}`);
+      g.put(`${b.v > 0n ? "cmovg" : "cmovl"} ${r}, ${t}`);
+      return set(r);
+    }
+    if (op === "f2i") {
+      // 0 から遠い方への四捨五入：0.5 の1つ手前を、数の符号で足してから切り捨てる。入らない数は 0x8000000000000000 になる。
+      const s = reg(a, "x");
+      const t = g.alloc("x", busy);
+      const r = dest(null);
+      g.put(`movapd ${t}, ${s}`);
+      g.put(`andpd ${t}, xmmword ptr [rip+sign_signs]`);
+      g.put(`orpd ${t}, xmmword ptr [rip+sign_halves]`);
+      g.put(`addsd ${t}, ${s}`);
+      g.put(`cvttsd2si ${r}, ${t}`);
+      g.put(`cmp ${r}, 1`);
+      if (lab) g.put(`jo ${lab}`);
+      return set(r);
+    }
+    if (x.c === "x") {
       const ins = { fadd: "addsd", fsub: "subsd", fmul: "mulsd", fdiv: "divsd" }[op];
       const comm = op === "fadd" || op === "fmul";
       let [p, q] = [a, b];

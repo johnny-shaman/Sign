@@ -14,5 +14,7 @@ export function readOption(file = new URL("./option.ms", import.meta.url)) {
   };
   const fields = (rs) => Object.fromEntries(rs.map((r) => [r.left.terms[0].core.name, rowOf(r.right)]));
   const { option } = fields(rows.filter((r) => r.type === "op" && r.sym === ":"));
-  return { target: option.target[0], host: (option.host && option.host[process.platform]) || [], targets: option.targets };
+  const layer = Number(option.layer?.[0] ?? 4);
+  if (![0, 1, 2, 3, 4].includes(layer)) throw new NotYet(`option.ms の \`layer : ${option.layer[0]}\`（0〜4 の数）`);
+  return { target: option.target[0], layer, host: (option.host && option.host[process.platform]) || [], targets: option.targets };
 }

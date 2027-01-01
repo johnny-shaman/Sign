@@ -16,6 +16,14 @@ export class NotYet extends OperationError {
   }
 }
 
+/** 的の機械が持っていない物（option.ms の layer）。 */
+export class Beyond extends OperationError {
+  constructor(text, line) {
+    super(`浮動小数点の無い機械（option.ms の layer が 0 か 1）では、小数 \`${text}\` を持てません。`, { reason: "compile-beyond-layer" });
+    if (line !== undefined) this.line = line;
+  }
+}
+
 /** Char の幅を変えてやり直す合図（字面か計算が ASCII の外へ出た）。 */
 export class Widen extends Error {}
 /** 書き写しで式が大きくなりすぎた合図。大きい被演算子を呼び出しに分けて、始めからやり直す。 */
@@ -64,6 +72,25 @@ export function typeKey(t) {
   }
 }
 export const sameType = (a, b) => typeKey(a) === typeKey(b);
+
+/**
+ * プレフィックスの無い数は、倍精度の浮動小数点（利用者 2027-01-01「一番理想的なのは、通常の数値リテラルならばNumPyやjavascriptのそれと同一となります。」）。
+ * 浮動小数点の無い機械（option.ms の layer 0・1）でだけ、64 bit の Int になる（real が偽）。
+ *
+ * 浮動小数点の数のうち、±2^53 の整数と分かっている物は、整数のまま持つ（INT）。この中の整数は、どれも倍精度でそのまま表せるので、どちらで持っても答えは同じ。
+ * 出るかもしれない計算は、始めから浮動小数点でする（numbers.js の plainArith）。だから INT と FLOAT は、機械での持ち方が違うだけの、同じ数。
+ */
+let real = true;
+export const setReal = (on) => (real = on);
+export const isReal = () => real;
+export const WHOLE = 1n << 53n;
+/** 64 bit の整数の語（ビットの演算の被演算子や、プレフィックスの付いた数へ合わせる数）。±2^53 に収まるとは限らない。 */
+export const WORD = { k: "int", word: true };
+const plain = (t) => t.k === "int" || t.k === "float";
+/** 持ち方が違うだけの、同じ数の型か。 */
+export const kin = (a, b) => real && plain(a) && plain(b);
+/** 並びの要素が全部そろう型。そろわなければ null。 */
+export const common = (ts) => (ts.every((t) => sameType(t, ts[0])) ? ts[0] : ts.every((t) => kin(t, ts[0])) ? FLOAT : null);
 
 /** 値がレジスタに持つ語の級。"g" は汎用レジスタ、"x" は浮動小数点レジスタ。List は（頭の番地, 終わりの番地）。 */
 export function words(t) {
@@ -122,6 +149,8 @@ export function join(a, b, line) {
   if (a.k === "never" || a.k === "void") return b.k === "never" ? a : b;
   if (b.k === "never" || b.k === "void") return a;
   if (sameType(a, b)) return a;
+  if (kin(a, b)) return FLOAT;
+  if (a.k === "code" && b.k === "code" && alike(a, b)) return merged(a, b, line);
   if (a.k === "struct" && b.k === "struct" && sameNames(a, b)) return struct(a.names, a.ts.map((t, i) => joinSeat(t, b.ts[i], line)));
   // 閉じた範囲は、要素を並べた器と同じ物。
   if (a.k === "range" && a.closed) return join(list(a.el), b, line);
@@ -135,6 +164,17 @@ export function join(a, b, line) {
     return list([...(ta === tb ? inner(lo) : [lo]), ...inner(hi)].reduce((x, y) => join(x, y, line)));
   }
   throw new NotYet(`型の違う2つの道（${showType(a)} と ${showType(b)}）の合流`, line);
+}
+
+/** 束ねた数の持ち方（INT か FLOAT か）だけが違う、同じ関数か。 */
+const HELD = /\b(int|float)\b/g;
+const alike = (a, b) => real && a.ts.length === b.ts.length && a.key.replace(HELD, "#") === b.key.replace(HELD, "#");
+function merged(a, b, line) {
+  const ts = a.ts.map((t, i) => join(t, b.ts[i], line));
+  const held = b.key.match(HELD);
+  let i = 0;
+  const key = a.key.replace(HELD, (w) => (held[i++] === w ? w : "float"));
+  return code("code", key, ts, (take) => ((j) => a.make(() => take(ts[j++])))(0), a.name);
 }
 
 const NAMES = { int: "Int", uint: "UInt", addr: "番地", float: "Float", char: "Char", never: "返らない", void: "!_", one: "_" };

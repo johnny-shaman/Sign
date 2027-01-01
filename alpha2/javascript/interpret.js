@@ -11,6 +11,7 @@
  */
 import { resolve } from "./resolve.js";
 import { OperationError } from "./errors.js";
+import { power } from "./float.js";
 
 const SPEC = "alpha1/docs/value_spec.md";
 
@@ -20,7 +21,8 @@ const SPEC = "alpha1/docs/value_spec.md";
 
 /** void の値（今の綴りの `!_`。Symbol の名の "_" は前の綴りのまま）。値の口でも並びでも消える（R105・R106・R112）。 */
 export const UNIT = Symbol("_");
-// Int は 64 bit（U〔答え〕[2026-10-27 23:57:45 UTC 438d5b1a]）。値は BigInt で持つ。
+// プレフィックスの無い数は、倍精度の浮動小数点（利用者 2027-01-01「一番理想的なのは、通常の数値リテラルならばNumPyやjavascriptのそれと同一となります。」）。
+// 浮動小数点の無い機械（option.ms の layer 0・1）だけは 64 bit の Int で、値は BigInt で持つ（U〔答え〕[2026-10-27 23:57:45 UTC 438d5b1a]）。
 const INT_MIN = -(1n << 63n);
 const INT_MAX = (1n << 63n) - 1n;
 
@@ -77,10 +79,14 @@ function* callPending(cx, tc) {
 // 値だけを受ける所の答え：関数は `!_`。
 const valueOnly = (r) => (r instanceof TailCall ? new TailCall(r.f, r.args, r.line, null, true) : lone(r) ? [] : r);
 
+/** 数の字面。元の数に戻る、いちばん短い十進（JavaScript と同じ）。 */
+export const numberText = (v) => (Number.isNaN(v) ? "nan" : Number.isFinite(v) ? String(v === 0 ? 0 : v) : v < 0 ? "-inf" : "inf");
+
 /** 値を書く。並びは空白でつなぎ、入れ子の並びは `[…]`、関数は `関数(名前)`。 */
 export function showValue(v, top = true) {
   if (v === UNIT) return "!_";
   if (typeof v === "bigint") return String(v);
+  if (typeof v === "number") return numberText(v);
   if (v instanceof Seq) {
     const s = v.items.map((x) => showValue(x, false)).join(" ");
     return top ? s : `[${s}]`;
@@ -171,10 +177,10 @@ const NOTICE_TEXT = {
  * @param {{ workLimit?: number, nestLimit?: number }} [options] workLimit は走っている行の計算の量の上限、nestLimit は評価の入れ子の深さの上限（どちらも試験が小さくして確かめる）
  * @returns {{ values: { index: number, line: number|undefined, value: any }[], notices: object[], diagnostics: object[], trees: object[] }}
  */
-export function interpret(source, { workLimit = WORK_LIMIT, nestLimit = NEST_LIMIT } = {}) {
+export function interpret(source, { workLimit = WORK_LIMIT, nestLimit = NEST_LIMIT, layer = 4 } = {}) {
   const { trees, diagnostics, rows, lineOf } = resolve(source);
   // frames は答えを出している途中の呼び出しを関数ごとに（callFn）。row と rowDef は走っている行と、それが定義の行か（行の輪が置き、打ち切りの知らせが読む、V11）。
-  const cx = { defs: new Map(), notices: [], noticed: new Set(), lineOf, nest: 0, nestLimit, work: 0, workLimit, frames: new Map() };
+  const cx = { whole: layer < 2, defs: new Map(), notices: [], noticed: new Set(), lineOf, nest: 0, nestLimit, work: 0, workLimit, frames: new Map() };
   // ファイルのいちばん外が取り込み（後置 `@`）のある範囲か（P2）。取り込みのある範囲（ここか、名前を書いた所を囲む関数の本体、importedAt）の定義の見えない名前は
   // 取り込み先の名前かもしれないので、値はまだ（V12）。取り込みの無い範囲なら未定義の名前で `!_`（R21）。範囲は読む段と同じ（resolve.js の hasImportIn）。
   cx.fileImports = rows.some(importsInRow);
@@ -745,7 +751,7 @@ const sameArgs = (a, b) => a.length === b.length && a.every((x, i) => deepEqual(
 const fnIds = new WeakMap();
 let fnCount = 0;
 function valueKey(v) {
-  if (typeof v === "bigint") return String(v);
+  if (typeof v === "bigint" || typeof v === "number") return String(v);
   if (v === UNIT) return "_";
   if (v instanceof Fn) {
     let id = fnIds.get(v);
@@ -755,8 +761,8 @@ function valueKey(v) {
   if (v instanceof Seq) return `[${v.items.map(valueKey).join(" ")}]`;
   throw new Error("内部の誤り：鍵を持たない値");
 }
-// 1つの Int の実引数は値そのものを鍵にする（Map は BigInt を値で引くので、文字の鍵と混ざらない）。
-const argsKey = (args) => (args.length === 1 && typeof args[0] === "bigint" ? args[0] : args.map(valueKey).join(","));
+// 1つの数の実引数は値そのものを鍵にする（Map は数を値で引くので、文字の鍵と混ざらない）。
+const argsKey = (args) => (args.length === 1 && (typeof args[0] === "bigint" || typeof args[0] === "number") ? args[0] : args.map(valueKey).join(","));
 
 function reentered(cx, f, key, self) {
   const active = cx.frames.get(f);
@@ -811,7 +817,7 @@ function atomNow(cx, t, env, line) {
   enter(cx, line);
   try {
     const c = t.core;
-    return c.c === "lit" ? literal(c.text, line) : c.c === "unit" ? UNIT : known(cx, c.name, env);
+    return c.c === "lit" ? literal(cx, c.text, line) : c.c === "unit" ? UNIT : known(cx, c.name, env);
   } finally {
     cx.nest--;
   }
@@ -852,7 +858,7 @@ function* evalTerm(cx, t, env, line, place = "keep") {
     const c = t.core;
     switch (c.c) {
       case "lit":
-        v = literal(c.text, line);
+        v = literal(cx, c.text, line);
         break;
       case "name":
         v = known(cx, c.name, env);
@@ -937,8 +943,9 @@ function isParam(env, name) {
   return false;
 }
 
-function literal(text, line) {
-  if (!/^-?[0-9]+$/.test(text)) throw notYet(`字面 \`${text}\`（数は 10 進の Int だけ）`, line);
+function literal(cx, text, line) {
+  if (!cx.whole && /^-?[0-9]+(\.[0-9]+)?$/.test(text)) return Number(text);
+  if (!/^-?[0-9]+$/.test(text)) throw notYet(`字面 \`${text}\`（${cx.whole ? "数は 10 進の Int だけ" : "数はプレフィックスの無い物だけ"}）`, line);
   const n = BigInt(text);
   if (n < INT_MIN || n > INT_MAX) throw notYet(`Int に入らない字面 \`${text}\``, line);
   return n;
@@ -1038,42 +1045,31 @@ function holds(sym, a, b) {
   return sym === "<" ? a < b : sym === "<=" ? a <= b : sym === ">" ? a > b : a >= b;
 }
 
-// 算術（V5、U〔答え〕[2026-10-27 23:57:45 UTC 438d5b1a]）。`!_` は両側の単位（`!_ - 2` は 2）。
+// 算術（V5）。`!_` は両側の単位（`!_ - 2` は 2）。0 で割ると `!_`。
 function arith(cx, sym, a, b, line) {
   if (a === UNIT) return b;
   if (b === UNIT) return a;
-  let r;
+  const none = (why) => (notice(cx, why, line), UNIT);
+  if ((sym === "/" || sym === "%") && Number(b) === 0) return none("zero-division");
   switch (sym) {
     case "+":
-      r = a + b;
-      break;
+      return fits(cx, a + b, line);
     case "-":
-      r = a - b;
-      break;
+      return fits(cx, a - b, line);
     case "*":
-      r = a * b;
-      break;
+      return fits(cx, a * b, line);
     case "/":
+      return fits(cx, a / b, line); // Int の割り算は 0 へ切り捨て（BigInt の `/`）
     case "%":
-      if (b === 0n) {
-        notice(cx, "zero-division", line);
-        return UNIT;
-      }
-      r = sym === "/" ? a / b : a % b; // BigInt の割り算は 0 へ切り捨て
-      break;
-    case "^":
-      if (b < 0n) {
-        notice(cx, "no-operation", line); // 負の指数の冪は `!_`
-        return UNIT;
-      }
-      if ((a > 1n || a < -1n) && b > 63n) {
-        notice(cx, "int-overflow", line);
-        return UNIT;
-      }
-      r = a ** b;
-      break;
+      return fits(cx, a % b, line); // 符号は割られる数
   }
-  return fits(cx, r, line);
+  if (!cx.whole) {
+    const r = power(a, b);
+    return Number.isNaN(r) ? none("no-operation") : r; // 負の底の整数でない冪と、0 の負の冪
+  }
+  if (b < 0n) return none("no-operation"); // Int の、負の指数の冪
+  if ((a > 1n || a < -1n) && b > 63n) return none("int-overflow");
+  return fits(cx, a ** b, line);
 }
 
 function negate(cx, v, line) {
@@ -1081,7 +1077,7 @@ function negate(cx, v, line) {
 }
 
 function fits(cx, r, line) {
-  if (r < INT_MIN || r > INT_MAX) {
+  if (cx.whole && (r < INT_MIN || r > INT_MAX)) {
     notice(cx, "int-overflow", line);
     return UNIT;
   }

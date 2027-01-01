@@ -5,9 +5,9 @@
 import { interpret, showValue } from "../../javascript/interpret.js";
 
 /** ソース → 行ごとの答えの字面。解釈器が断る・持っていない形なら null と、その訳。 */
-export function oracle(source) {
+export function oracle(source, layer = 4) {
   try {
-    const { values } = interpret(source);
+    const { values } = interpret(source, { layer });
     return { lines: values.map((v) => showValue(v.value)) };
   } catch (e) {
     return { lines: null, why: e.reason === "interpret-not-yet" ? e.message : e.reason || e.message };

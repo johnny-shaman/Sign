@@ -141,7 +141,7 @@ export function runSources(sources, { before, ask, ends, batch, target }) {
   for (const s of sources) (/^[\0-\x7f]*$/.test(s) ? ascii : wide).push(s);
   const jobs = [];
   for (const group of [ascii, wide]) for (let i = 0; i < group.length; i += batch) jobs.push(group.slice(i, i + batch));
-  const asm = jobs.map((job) => compile(`${before}\n${job.map(spellLong).map(({ defs, s }) => `${defs}${ask(s)}`).join("\n")}\n`, target).asm);
+  const asm = jobs.map((job) => compile(`${before}\n${job.map(spellLong).map(({ defs, s }) => `${defs}${ask(s)}`).join("\n")}\n`, target, { layer: 0 }).asm);
   const results = runAll(asm, target, 60);
   return jobs.flatMap((job, j) => {
     const { out, err, code } = results[j];

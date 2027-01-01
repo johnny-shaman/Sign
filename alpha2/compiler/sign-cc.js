@@ -35,7 +35,7 @@ if (!TARGETS[target] || !option.targets[target]) fail(`的 \`${target}\` は、�
 
 let built;
 try {
-  built = compile(fs.readFileSync(file, "utf8"), target);
+  built = compile(fs.readFileSync(file, "utf8"), target, { layer: option.layer });
 } catch (e) {
   if (!e.reason) throw e;
   fail(`${file}${e.line ? `:${e.line}` : ""}: ${e.message}`);

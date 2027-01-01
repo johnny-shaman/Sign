@@ -2,15 +2,16 @@
 import { Elaborator } from "./elaborate.js";
 import { Generator } from "./codegen.js";
 import { accumulate } from "./accumulate.js";
-import { NotYet, Widen, TooBig, setCharBytes } from "./types.js";
+import { NotYet, Widen, TooBig, setCharBytes, setReal } from "./types.js";
 import { x64 } from "./x64.js";
 import { aarch64 } from "./aarch64.js";
 
 export const TARGETS = { x64, aarch64 };
 
-export function compile(source, target = "x64") {
+/** layer は的の機械の層（option.ms）。0・1 は浮動小数点の無い機械で、プレフィックスの無い数も 64 bit の整数になる。 */
+export function compile(source, target = "x64", { layer = 4 } = {}) {
   const T = TARGETS[target];
-  const how = { wide: false, outline: false };
+  const how = { wide: false, outline: false, layer };
   const make = () => {
     const program = new Elaborator(source, how);
     accumulate(program, T);
@@ -31,5 +32,6 @@ export function compile(source, target = "x64") {
     }
   } finally {
     setCharBytes(1);
+    setReal(true);
   }
 }

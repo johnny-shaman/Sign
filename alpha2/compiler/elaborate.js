@@ -15,11 +15,11 @@
 import { resolve } from "../javascript/resolve.js";
 import { keyOf, isOperatorName } from "../javascript/tables.js";
 import {
-  NotYet, Widen, TooBig, NEVER, VOID, ONE, INT, UINT, ADDR, FLOAT, CHAR, INT_MIN, INT_MAX, list, tup, struct, opt, gaps, sameNames, code, typeKey, sameType, showType, sizeOf, layout, words, hasList, tier, join,
-  isText, isPoint, setCharBytes, charTop,
+  NotYet, Beyond, Widen, TooBig, NEVER, VOID, ONE, INT, UINT, ADDR, FLOAT, CHAR, INT_MIN, INT_MAX, list, tup, struct, opt, gaps, sameNames, code, typeKey, sameType, showType, sizeOf, layout, words, hasList, tier, join,
+  isText, isPoint, setCharBytes, charTop, setReal, isReal, kin, common,
 } from "./types.js";
 import { I, F, V, L, Facts, fv, bind as mkBind, val, nothing, one, stop, cut, ends, leaves, walk, rangeOf, fresh, isNew } from "./core.js";
-import { numbers, ARITH, BITS, ORDER, FLIP, value, sinks, sunk, either, birth, born, fruit } from "./numbers.js";
+import { numbers, ARITH, BITS, ORDER, FLIP, value, number, sinks, sunk, either, birth, born, fruit } from "./numbers.js";
 import { vessels, row as rowOf } from "./vessels.js";
 
 const INLINE_SIZE = 30;
@@ -213,9 +213,10 @@ const lacking = (stack) => ((top) => (top && top.d === "fn" ? [...stack.slice(0,
 const without = (e, name) => ({ ...e, vars: new Map([...e.vars].filter(([n]) => n !== name)), all: new Set([...(e.all || [])].filter((n) => n !== name)) });
 
 export class Elaborator {
-  constructor(source, { wide = false, outline = false } = {}) {
+  constructor(source, { wide = false, outline = false, layer = 4 } = {}) {
     const { rows, diagnostics, lineOf } = resolve(source, { typed: true });
     setCharBytes(wide ? 4 : 1);
+    setReal(layer >= 2);
     this.outline = outline;
     this.apart = new WeakMap();
     this.source = source.split(/\r\n|\r|\n/);
@@ -227,6 +228,7 @@ export class Elaborator {
     this.lambdaCount = 0;
     this.data = new Map();
     this.specs = new Map();
+    this.wides = new Map();
     this.notes = new Map();
     this.reached = new WeakMap();
     this.hush = 0;
@@ -531,7 +533,13 @@ export class Elaborator {
   coerce(d, t, facts, K) {
     if (d.d === "fn") return K(t.k === "code" ? this.pack(d) : d, facts);
     if (sameType(d.t, t)) return K(d, facts);
-    if (d.t.k === "int" && t.k === "float" && d.p[0].a === "i") return K(value(FLOAT, [F(Number(d.p[0].v))]), facts);
+    if (d.t.k === "int" && t.k === "float" && (isReal() || d.p[0].a === "i")) return this.toFloat(d, facts, K);
+    if (d.t.k === "list" && t.k === "list" && isReal() && tier(d.t) === tier(t)) return this.bind(this.spill(this.leaf(d, facts), t.el, facts), facts, K, nothing);
+    if (d.t.k === "code" && t.k === "code" && d.t.ts.length === t.ts.length) {
+      const parts = this.cells(d);
+      const go = (i, p, f) => (i === parts.length ? K(value(t, p), f) : this.coerce(parts[i], t.ts[i], f, (x, g) => go(i + 1, [...p, ...x.p], g)));
+      return go(0, [], facts);
+    }
     if (d.t.k === "range" && t.k === "list" && d.t.closed) return this.bind(this.fill(d, facts), facts, (x, f) => this.coerce(x, t, f, K), nothing);
     if (d.t.k === "tup" && t.k === "tup" && d.t.ts.length === t.ts.length) {
       const parts = this.cells(d);
@@ -909,7 +917,7 @@ export class Elaborator {
       const t = s.ret.ts[k].k === "opt" ? s.ret.ts[k].of : s.ret.ts[k];
       // 必ず解の無い値（`1 / 0`）は、型を言わない。
       if (d && d.t.k === "opt" && d.p[0].a === "i" && d.p[0].v === 0n) sets.set(names[k], value(VOID, []));
-      if (!d || d.t.k !== "int" || t.k !== "float" || d.p[0].a !== "i") return suit(k + 1, f, K);
+      if (!d || d.t.k !== "int" || t.k !== "float" || (!isReal() && d.p[0].a !== "i")) return suit(k + 1, f, K);
       return this.coerce(d, t, f, (x, g) => (sets.set(names[k], x), suit(k + 1, g, K)));
     };
     return suit(0, facts, (f0) => {
@@ -1220,11 +1228,12 @@ export class Elaborator {
 
   literal(text, facts, line) {
     const put = (t, v) => this.leaf(value(t, [I(BigInt.asIntN(64, v))]), facts);
+    if (isReal() && /^-?[0-9]+(\.[0-9]+)?$/.test(text)) return this.leaf(number(Number(text)), facts);
     if (/^-?[0-9]+$/.test(text)) {
       const v = BigInt(text);
       return v < INT_MIN || v > INT_MAX ? this.note("int-overflow", nothing(facts)) : put(INT, v);
     }
-    if (/^-?[0-9]+\.[0-9]+$/.test(text)) return this.leaf(value(FLOAT, [F(Number(text))]), facts);
+    if (/^-?[0-9]+\.[0-9]+$/.test(text)) throw new Beyond(text, line);
     if (/^`[^]*`$/.test(text)) return text.length === 2 ? nothing(facts) : this.leaf(this.text(text.slice(1, -1)), facts);
     if (/^\\[^]+$/.test(text) && [...text].length === 2) return this.letter(text.codePointAt(1), facts);
     const m = /^(-?)0([rbux])([0-9A-Fa-f]+)$/.exec(text);
@@ -1387,7 +1396,7 @@ export class Elaborator {
         if (sinks(e, b0)) return this.bind(b0, f, (_, g) => sunk(sym, e, b0, g), (g) => sunk(sym, e, b0, g));
         // 残った方の型が変わらないなら、そのまま返す（末尾の呼び出しのまま）。
         const t = made(e, b0);
-        return !t || !isPoint(b0.t) || sameType(t, b0.t) || t.k === "char" ? (b0.t.k === "void" ? { ...b0, was: t || b0.was } : b0) : this.bind(b0, f, (b, g) => this.rest(b, t, g), none(e, b0));
+        return !t || !isPoint(b0.t) || sameType(t, b0.t) || kin(t, b0.t) || t.k === "char" ? (b0.t.k === "void" ? { ...b0, was: t || b0.was } : b0) : this.bind(b0, f, (b, g) => this.rest(b, t, g), none(e, b0));
       });
     }
     if (ORDER.has(sym) && t.left.type === "infix" && ORDER.has(t.left.sym) && t.left.left && t.left.right) {
@@ -1651,13 +1660,23 @@ export class Elaborator {
       const d = recv[i];
       const m = f.params[i];
       let t = d.t;
-      if (d.d !== "fn" && t.k === "tup" && t.ts.every((x) => sameType(x, t.ts[0])) && ((m.k === "vessel" && m.rest !== null) || t.ts.length > 3)) t = list(t.ts[0]);
+      if (d.d !== "fn" && t.k === "tup" && common(t.ts) && ((m.k === "vessel" && m.rest !== null) || t.ts.length > 3)) t = list(common(t.ts));
+      if (d.d !== "fn" && t.k === "int" && this.wides.get(f.id)?.has(i)) t = FLOAT;
       return d.d === "fn" ? go(i + 1, [...ds, d], g) : this.coerce(d, t, g, (x, h) => go(i + 1, [...ds, x], h));
     };
     return go(0, [], facts);
   }
 
+  widen(id, i) {
+    if (!this.wides.has(id)) this.wides.set(id, new Set());
+    if (this.wides.get(id).has(i)) return;
+    this.wides.get(id).add(i);
+    if (!this.changed) this.grew = this.cur;
+    this.changed = true;
+  }
   instance(f, recv, facts, line) {
+    // 回るうちに浮動小数点になる口は、始めから浮動小数点で受ける（同じ本体を2つ作らない）。
+    if (this.cur.of === f.id) this.cur.took.forEach((t, i) => t && t.k === "int" && recv[i].t?.k === "float" && this.widen(f.id, i));
     const atoms = [];
     const plan = this.abstract({ d: "fn", stages: [{ f, recv }] }, atoms);
     const n = (this.made ||= new Map()).get(f.id) || 0;
@@ -1665,7 +1684,7 @@ export class Elaborator {
     if (n > 60) throw new NotYet(`呼ぶたびに渡す型が大きくなる再帰（\`${f.name}\`）`, line);
     const { hush } = this;
     const s = this.spec(plan.key, () => ({
-      name: f.name, line: f.line,
+      name: f.name, line: f.line, of: f.id, took: recv.map((d) => d.t),
       build: () => {
         this.hush = f.op ? 0 : hush;
         const args = [];

@@ -1,6 +1,6 @@
 /**
  * 乱数で作った構造体を、手で書いた模型と突き合わせる（解釈器は、まだ字下げのブロックを持っていない）。
- *   node test/structs.js [種] [本数] [的]
+ *   node test/structs.js [種] [本数] [的] [層]
  *
  * 模型の決まりは4つ。書いた欄は、解が無くても席が残る。終わりに撒いた土台は、書いていない欄だけを埋める。並びへ撒くと、解の無い欄は消える。始めに
  * 撒いた構造体は、書いた欄だけがその場所で変わり、写した物（`k0 : h0`）は変わらない。
@@ -9,7 +9,8 @@
 import { compile } from "../compile.js";
 import { runAll } from "./machine.js";
 
-const [seed0 = "1", count = "40", target = "x64"] = process.argv.slice(2);
+const [seed0 = "1", count = "40", target = "x64", layer = "4"] = process.argv.slice(2);
+const real = Number(layer) >= 2;
 let s = BigInt(seed0) * 104729n + 31n;
 const rnd = (n) => {
   s = (s * 6364136223846793005n + 1442695040888963407n) & ((1n << 64n) - 1n);
@@ -29,14 +30,14 @@ const show = (v, top = true) => {
   if (typeof v === "number") return `${v}`;
   if (typeof v === "string") return top ? v : `\`${v}\``;
   if (Array.isArray(v)) return top ? v.join(" ") : `[${v.join(" ")}]`;
-  if ("f" in v) return v.f.toFixed(6);
+  if ("f" in v) return String(v.f);
   const t = v.s.map(([n, x]) => `${n}:${show(x, false)}`).join(" ");
   return top ? t : `[${t}]`;
 };
 // 構造体は、欄を書いた順に依らずに比べる。
 const sorted = (v) => (v && v.s ? { s: v.s.map(([n, x]) => [n, sorted(x)]).sort(([m], [n]) => (m < n ? -1 : 1)) } : v);
 const same = (a, b) => show(sorted(a), false) === show(sorted(b), false);
-const div = (k, x) => (x === 0 ? null : Math.trunc(k / x) + 0);
+const div = (k, x) => (x === 0 ? null : real ? k / x : Math.trunc(k / x) + 0);
 
 const NAMES = ["p", "q", "r", "t", "u", "v"];
 /** 欄の式：[綴り, (x, 前の欄) → 値, 種類]。 */
@@ -48,7 +49,7 @@ function field(defs, before) {
     () => [`${k} / x`, (x) => div(k, x), "int"],
     () => [`${k} / (x - ${j < 0 ? `(0 - ${-j})` : j})`, (x) => div(k, x - j), "int"],
     () => [`x > ${Math.abs(j)}`, (x) => (x > Math.abs(j) ? x : null), "int"],
-    () => ["1.5 / x", (x) => (x === 0 ? null : { f: 1.5 / x }), "float"],
+    ...(real ? [() => ["1.5 / x", (x) => (x === 0 ? null : { f: 1.5 / x }), "float"]] : []),
     () => ["b x", (x) => (x > 0 ? Array.from({ length: x }, (_, i) => x - i) : null), "list"],
     () => ["`ab`", () => "ab", "text"],
     () => ["(shout `c`)", () => "c!", "text"],
@@ -242,7 +243,7 @@ const jobs = Array.from({ length: Number(count) }, program);
 let failed = 0;
 for (const j of jobs) {
   try {
-    j.asm = compile(j.src, target).asm;
+    j.asm = compile(j.src, target, { layer: Number(layer) }).asm;
   } catch (e) {
     process.exitCode = 1;
     if (++failed <= 2) console.log(`コンパイルできない：${e.reason ? e.message : e.stack.split("\n").slice(0, 8).join("\n")}\n${j.src}`);
