@@ -3,7 +3,7 @@
  *   node test/points.js [種] [本数] [的]
  *
  * JS の側の決まり：Int は BigInt、UInt は { u }、Float は Number、Char は { c }。無いことは null で、算術とビットは残った方を返す（Float の演算なら、その型にそろえて）。
- * UInt の居る演算は、片方が無ければ答えも無い（プレフィックスの付いた数では、`!_` は吸収元）。比べは、立てば後の口の名前を含む辺の値（並べば左）。
+ * UInt か Char の居る演算は、片方が無ければ答えも無い（プレフィックスの付いた数では、`!_` は吸収元）。比べは、立てば後の口の名前を含む辺の値（並べば左）。
  */
 import { compile } from "../compile.js";
 import { runAll } from "./machine.js";
@@ -79,7 +79,7 @@ function expr(k, d, vars) {
   const e = (t = k) => expr(t, d - 1, vars);
   if (k === "C") {
     // 文字 ± 数。範囲の外は無い（文字は、いつも在る名前から）。
-    const to = (f) => (a, b) => (a === null || b === null ? (a ?? b) : ((v) => ({ c: v }))(f(num(a.c ?? a), num(b.c ?? b))));
+    const to = (f) => (a, b) => (a === null || b === null ? null : ((v) => ({ c: v }))(f(num(a.c ?? a), num(b.c ?? b))));
     const small = [`(${name("I", vars)[0]} % 5)`, null];
     small[1] = ((n) => (env) => env[n] % 5n)(small[0].slice(1, -5));
     return vars.some(([, t]) => t === "I") && rnd(3) ? bin("+", rnd(2) ? name("C", vars) : lit("C"), small, to((a, b) => a + b)) : name("C", vars);
@@ -117,7 +117,7 @@ function expr(k, d, vars) {
   }
   if (m === 3) return ((x) => [`(!!${x[0]})`, (env) => ((v) => (v === null ? null : ~v))(x[1](env))])(name("I", vars));
   if (m === 4) return bin("-", name("C", vars), name("C", vars), (a, b) => a.c - b.c);
-  if (m === 5) return bin("*", name("C", vars), e(), (a, b) => (b === null ? a.c : fit(a.c * b)));
+  if (m === 5) return bin("*", name("C", vars), e(), (a, b) => (b === null ? null : fit(a.c * b)));
   if (m === 6) return ((x) => [`|${x[0][0] === "|" ? `(${x[0]})` : x[0]}|`, (env) => ((v) => (v === null ? null : fit(v < 0n ? -v : v)))(x[1](env))])(e());
   const op = pick(Object.keys(ints));
   return bin(op, e(), e(), unit(ints[op]));

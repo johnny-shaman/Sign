@@ -19,7 +19,7 @@ import {
   isText, isPoint, setCharBytes, charTop,
 } from "./types.js";
 import { I, F, V, L, Facts, fv, bind as mkBind, val, nothing, one, stop, cut, ends, leaves, walk, rangeOf, fresh, isNew } from "./core.js";
-import { numbers, ARITH, BITS, ORDER, FLIP, value, sinks, sunk, birth, born, fruit } from "./numbers.js";
+import { numbers, ARITH, BITS, ORDER, FLIP, value, sinks, sunk, either, birth, born, fruit } from "./numbers.js";
 import { vessels, row as rowOf } from "./vessels.js";
 
 const INLINE_SIZE = 30;
@@ -677,7 +677,7 @@ export class Elaborator {
       }
       case ";": {
         const at = (x, f) => (side === "keep" ? this.row(x, env, side, f, line) : this.settle(this.row(x, env, side, f, line), f));
-        const both = (a, b, f) => (a.d !== "fn" && b.d === "fn" ? this.leaf(a, f) : a.d === "fn" && b.d !== "fn" ? this.leaf(b, f) : nothing(f));
+        const both = (a, b, f) => (a.d !== "fn" && b.d === "fn" ? this.leaf(a, f) : a.d === "fn" && b.d !== "fn" ? this.leaf(b, f) : born(nothing(f), () => either(a, b)));
         return this.bind(at(row.left, facts), facts, (d, f) => this.bind(at(row.right, f), f, (b, g) => both(d, b, g), (g) => this.leaf(d, g)), (f) => at(row.right, f));
       }
       case ",":
@@ -1493,7 +1493,7 @@ export class Elaborator {
       case "&":
         return this.leaf(b, facts);
       case ";":
-        return nothing(facts);
+        return born(nothing(facts), () => either(a, b));
       case ",":
         return this.close([a, b].filter((d) => d.d !== "fn"), "keep", facts, this.line);
       case "'":

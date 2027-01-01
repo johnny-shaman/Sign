@@ -4,9 +4,9 @@
  * 範囲は要素を並べないまま流し、要素の並びが要る所（器に置く・撒く・後ろから数える）でだけ並べる。前から1つずつ見る所は each の1か所なので、
  * 畳みも写しも、器でも範囲でも長さの分かる並びでも同じ書き方になる。
  */
-import { NotYet, INT, UINT, FLOAT, CHAR, FULL, list, tup, struct, gaps, range, join, sizeOf, layout, words, sameType, showType, isPoint, isText, tier, arithRange } from "./types.js";
+import { NotYet, VOID, INT, UINT, FLOAT, CHAR, FULL, list, tup, struct, gaps, range, join, sizeOf, layout, words, sameType, showType, isPoint, isText, tier, arithRange } from "./types.js";
 import { I, V, L, val, nothing, one, stop, bind as mkBind, fresh, isNew } from "./core.js";
-import { ARITH, BITS, FLIP, value } from "./numbers.js";
+import { ARITH, BITS, FLIP, value, born } from "./numbers.js";
 
 const int = (v) => value(INT, [I(v)]);
 const lit = (d) => (d.p[0].a === "i" ? d.p[0].v : null);
@@ -69,7 +69,8 @@ export const vessels = {
     if (d.t.k !== "list") {
       const parts = this.fields(d);
       const x = parts[i < 0 ? parts.length + i : i];
-      return x ? this.cell(x, facts) : nothing(facts);
+      // 範囲の外でも、要素の型がそろっていれば、在ったならなった型は分かる。
+      return x ? this.cell(x, facts) : born(nothing(facts), () => (d.t.k === "tup" && d.t.ts.every((t) => sameType(t, d.t.ts[0])) ? d.t.ts[0] : VOID));
     }
     const w = this.widthOf(d);
     if (Math.abs(i) * w >= LONGEST) return nothing(facts);

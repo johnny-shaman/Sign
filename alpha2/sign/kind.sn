@@ -29,6 +29,8 @@ cData : 96
 cSize : 97
 `数を文字にする。文字の番号でなければ無い`
 cGlyph : 98
+`片方でも無ければ答えも無い算術（文字の居る物）。甲と乙は cArith と同じ`
+cStern : 99
 
 `---- 型を合わせる ----`
 
@@ -73,7 +75,7 @@ kindBy : k i e us cs ?
 	k = cText : 4
 	k = cSeat : e ' (cs ' (i + 1) + 1)
 	k = cHome : answerOf (unitOf (cs ' (i + 1)) us) us | 0
-	k = cArith : kindArith (cs ' (i + 1)) (kind (i + 4) e us cs) (kind (right i cs) e us cs) i (us ' 3) cs
+	k = cArith : kindArith (cs ' (i + 1)) (kind (i + 4) e us cs) (kind (right i cs) e us cs) i e us cs
 	k = cXor : kindXor (kind (i + 4) e us cs) (kind (right i cs) e us cs) (i + 4) (right i cs) cs
 	k = cOr : merge (kind (i + 4) e us cs) (kind (right i cs) e us cs)
 	k = cAnd : kindAnd (kind (i + 4) e us cs) (kind (right i cs) e us cs)
@@ -92,21 +94,50 @@ kindBy : k i e us cs ?
 	k = cSlice : kindSlice (kind (i + 4) e us cs) (kind (right i cs) e us cs) (kind (sibling (right i cs) cs) e us cs)
 	0
 
-kindArith : c a b i p cs ?
+kindArith : c a b i e us cs ?
 	a < 0 : a
 	b < 0 : b
 	a > 2 | b > 2 : -6
-	p = 0 & (a = 0 | b = 0) : 0
+	us ' 3 = 0 & (a = 0 | b = 0) : 0
+	(a = 0 | b = 0) & inky a b i e us cs : 0
 	a = 0 : b
 	b = 0 : a
-	c <= 2 & a != b : kindShift a i cs
+	c <= 2 & a != b : 2
 	1
 
-`文字 ± 数 は文字。文字の方が無い事があれば、数が残るので合わない`
-kindShift : a i cs ?
-	a = 2 & surely (i + 4) cs : 2
-	a = 1 & surely (right i cs) cs : 2
-	-10
+`文字の居る算術か。文字も、プレフィックスの付いた数（0u）なので、片方が無ければ答えも無い。a と b は左と右の型`
+inky : a b i e us cs ?
+	a = 2 | b = 2 : 1
+	a = 0 & inked (i + 4) e us cs : 1
+	b = 0 & inked (right i cs) e us cs : 1
+
+`いつも無い節 i が、在ったなら文字だったか。中で何も呼ばない関数なら、その本体も見る`
+inked : i e us cs ? inkedBy (cs ' (i)) i e us cs
+
+inkedBy : c i e us cs ?
+	c = cXor | c = cArith & cs ' (i + 1) <= 2 : inky (kind (i + 4) e us cs) (kind (right i cs) e us cs) i e us cs
+	c = cAnd | c = cMatch & cs ' (i + 2) = 1 : inkedAt (right i cs) e us cs
+	c = cOr | c = cMatch : inkedAt (i + 4) e us cs
+	c = cCase : inkedRow (i + 4) (sibling i cs) e us cs
+	c = cCall : inkedIn (functionAt (cs ' (i + 1)) 0 cs) (0 (kinds (i + 4) (sibling i cs) e us cs)) us cs
+
+inkedAt : i e us cs ? kind i e us cs = 2 | inked i e us cs
+
+inkedIn : g e us cs ?
+	dials (g + 4) (sibling g cs) cs : 0 > 1
+	inkedAt (g + 4) e us cs
+
+`節 i〜f に、呼び出しが在るか`
+dials : i f cs ?
+	i < f & cs ' (i) = cCall : 1
+	i < f : dials (i + 4) f cs
+
+`場合分けの、どれかの枝が文字だったか`
+inkedRow : j f e us cs ?
+	j >= f : 0 > 1
+	(cs ' (j) = cWhen | cs ' (j) = cUnless) & inkedAt (right j cs) e us cs : 1
+	sibling j cs >= f : inkedAt j e us cs
+	inkedRow (sibling j cs) f e us cs
 
 `両方がいつも在る `;` は、いつも無い`
 kindXor : a b i j cs ?
@@ -471,7 +502,8 @@ emit : c k w i r e us cs ?
 	c = cChar : leaf cInt (cs ' (i + 1)) 0
 	c = cSeat : leaf cSeat (seatAt (cs ' (i + 1)) e) k
 	c = cHome : settledHome (us ' ((unitOf (cs ' (i + 1)) us) + 2) + 4) k i cs
-	c = cArith & k = 2 : node cGlyph 0 0 (node c (cs ' (i + 1)) (cs ' (i + 2)) (limbs (i + 4) (sibling i cs) r e us cs))
+	c = cArith & k = 2 : node cGlyph 0 0 (node cStern (cs ' (i + 1)) (cs ' (i + 2)) (limbs (i + 4) (sibling i cs) r e us cs))
+	c = cArith & inky (kind (i + 4) e us cs) (kind (right i cs) e us cs) i e us cs : node cStern (cs ' (i + 1)) (cs ' (i + 2)) (limbs (i + 4) (sibling i cs) r e us cs)
 	c = cAnd : node c 0 0 [(cast (i + 4) 0 r e us cs)~ (cast (right i cs) w r e us cs)]
 	c = cOr | c = cXor : node c 0 w [(cast (i + 4) w r e us cs)~ (cast (right i cs) w r e us cs)]
 	(c = cUnlike | c = cSame & cs ' (i + 1) = 0) & k > 2 : unlikeAs c k i r e us cs

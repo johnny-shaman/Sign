@@ -6,7 +6,7 @@
  * 番地と数の混ぜ、器どうしの算術には射が無いので `!_`。ただし長さ 1 の器は中の値と同じ（`[x] ≅ x`）なので、長さを見てから決める。
  */
 import {
-  NotYet, Widen, INT, UINT, ADDR, FLOAT, CHAR, INT_MIN, INT_MAX, list, sameType, facing, isPoint, isText, charTop, arithRange, refine, nonZero,
+  NotYet, Widen, VOID, INT, UINT, ADDR, FLOAT, CHAR, INT_MIN, INT_MAX, list, sameType, facing, isPoint, isText, charTop, arithRange, refine, nonZero,
 } from "./types.js";
 import { I, F, nothing, one, bind as mkBind, stop, ends } from "./core.js";
 
@@ -47,6 +47,8 @@ export const birth = (e) => {
 };
 /** いつも無い節に、在ったならなった型を添える。 */
 export const born = (e, was) => (e.t.k === "void" && !e.was && !ends(e) ? { ...e, was } : e);
+/** 両方が在って消えた `;` の、在ったならなった型。プレフィックスの付いた方が、次の演算の法則を選ぶ。 */
+export const either = (a, b) => (a.d === "fn" || b.d === "fn" ? VOID : [b, a].find((d) => ["addr", "uint", "char"].includes(d.t.k)) || a).t || VOID;
 /** s と t の2つに sym を当てた答えの型。どちらかが分からなければ null。 */
 export const fruit = (sym, s, t) => {
   const [a, b] = [s, t].map((x) => (x.k === "list" || x.k === "range" ? x.el : x));
@@ -59,8 +61,8 @@ export const fruit = (sym, s, t) => {
 };
 const kinds = (t) => (t.k === "list" || t.k === "range" ? kinds(t.el) : t.k === "tup" ? t.ts.flatMap(kinds) : [t.k]);
 const among = (k, es) => es.some((e) => kinds(birth(e)).includes(k));
-/** 算術とビットの片方が無い時に、残りも消える演算か。プレフィックスの付いた数（`0r`・`0b`・`0x`）では、`!_` は吸収元（ほかの数では単位元）。 */
-export const sinks = (...es) => among("addr", es) || among("uint", es);
+/** 算術とビットの片方が無い時に、残りも消える演算か。プレフィックスの付いた数（回る `0r`・`0b` も、回らない `0x`・`0u` も）では、`!_` は吸収元（ほかの数では単位元）。 */
+export const sinks = (...es) => ["addr", "uint", "char"].some((k) => among(k, es));
 /** その時の、無い答え。なったはずの型を持つので、次の演算も同じ法則を選ぶ。 */
 export const sunk = (sym, l, r, facts) => born(nothing(facts), () => (among("addr", [l, r]) ? ADDR : fruit(sym, birth(l), birth(r)) || VOID));
 

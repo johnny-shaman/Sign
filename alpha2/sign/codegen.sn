@@ -140,6 +140,7 @@ codeBy : k m i d z h g cs ?
 	atomicBy k & m != 1 : (fetched (atomOf i cs))~ (returned m g)
 	atomicBy k : 0 > 1
 	k = cArith | k = cXor | k = cUnlike : (mixed m i (i + 4) (right i cs) d z h g cs)~ (labelled (spot i 2))~ (returned m g)
+	k = cStern : (sternly m i (i + 4) (right i cs) d z h g cs)~ (returned m g)
 	k = cMatch : (matched m (cs ' (i + 1)) (cs ' (i + 2)) (i + 4) (right i cs) d z h g cs)~ (returned m g)
 	k = cAnd : (code 1 (i + 4) d z h g cs)~ (code m (right i cs) d z h g cs)
 	k = cOr & certain (i + 4) cs : code m (i + 4) d z h g cs
@@ -208,6 +209,24 @@ mixed : m i a b d z h g cs ?
 
 `左が在ったかを、席 d の印で持つ。左の値は、席 d + 1 から`
 alone1 : i a d z cs ? (labelled (spot i 0)) (mark1 d 0) (leap (spot i 7))~ (labelled (spot i 1))~ (unmarked d z) (fetched (handled 0 (d + 1) a cs))~ (leap (spot i 2))
+
+`片方でも無ければ、答えも無い演算。左が無くても、右が知らせを出しうるなら計算はする`
+sternly : m i a b d z h g cs ?
+	atomic a cs & atomic b cs : meets m i (atomOf a cs) (atomOf b cs) z cs
+	atomic b cs : (code 0 a d z h g cs) (meets m i hand (atomOf b cs) z cs)
+	atomic a cs : (code 0 b d z (holding h a cs) g cs) (meets m i (atomOf a cs) hand z cs)
+	loud b (sibling b cs) cs & possible a cs : (code 0 a d (spot i 0) h g cs) (kept (d + 1) a cs)~ (mark1 d 1) (labelled (spot i 7))~ (code 0 b (d + 2) z h g cs)~ (unmarked d z)~ (meets m i (handled 0 (d + 1) a cs) hand z cs)~ (cold [(labelled (spot i 0)) (mark1 d 0) (leap (spot i 7))])
+	(code 0 a d z h g cs) (kept d a cs) (code 0 b (d + 1) z h g cs)~ (meets m i (handled 0 d a cs) hand z cs)
+
+`無い事がありうる節か`
+possible : i cs ?
+	certain i cs : 0 > 1
+	1
+
+`節 i〜e の中に、知らせを出しうる計算が在るか`
+loud : i e cs ?
+	i < e & (cs ' (i) = cArith | cs ' (i) = cStern | cs ' (i) = cMinus | cs ' (i) = cAbs | cs ' (i) = cOver | cs ' (i) = cCall) : 1
+	i < e : loud (i + 4) e cs
 
 `両方が在る時。v と w は被演算子`
 meets : m i v w z cs ?
@@ -430,7 +449,7 @@ depthBy : k i cs ?
 	sibling i cs = i + 4 | k = cData : 0
 	k = cCall : most 3 (stacked (i + 4) (sibling i cs) 0 0 0 0 cs)
 	k = cSlice | k = cSame | k = cPart | k = cRest | k = cMatch : stacked (i + 4) (sibling i cs) 0 0 0 0 cs
-	k = cArith | k = cXor | k = cUnlike : stacked (i + 4) (sibling i cs) 0 0 1 0 cs
+	k = cArith | k = cStern | k = cXor | k = cUnlike : stacked (i + 4) (sibling i cs) 0 0 1 0 cs
 	k = cRange : stacked (i + 4) (sibling i cs) 0 0 0 1 cs
 	k = cBuild : 2 + (deepest (i + 4) (sibling i cs) 0 cs)
 	deepest (i + 4) (sibling i cs) 0 cs
@@ -593,7 +612,7 @@ notes : t i cs ?
 	i < ||cs|| : (noteBy (cs ' (i)) t i cs)~ (notes t (i + 4) cs)
 
 noteBy : k t i cs ?
-	k = cArith : noteArith (cs ' (i + 1)) t (cs ' (i + 2))
+	k = cArith | k = cStern : noteArith (cs ' (i + 1)) t (cs ' (i + 2))
 	k = cMinus | k = cAbs | k = cOver : noted1 t 1 (cs ' (i + 2))
 
 noteArith : c t r ?
