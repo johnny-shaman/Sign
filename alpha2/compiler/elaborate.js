@@ -21,8 +21,8 @@ import { I, F, V, L, Facts, fv, bind as mkBind, val, nothing, one, stop, cut, en
 import { numbers, ARITH, BITS, ORDER, FLIP, value, lost, birth, born, fruit } from "./numbers.js";
 import { vessels, row as rowOf } from "./vessels.js";
 
-const INLINE_SIZE = 80;
-const OUTLINE_SIZE = 24;
+const INLINE_SIZE = 30;
+const OUTLINE_SIZE = 9;
 const INLINE_DEPTH = 40;
 const NODE_LIMIT = 200_000;
 /** 両側の欠けた点なしのうち、並びを畳む物（R31）。ほかは2つの口の関数。 */
@@ -90,10 +90,12 @@ function namesIn(x) {
   return s;
 }
 const sizeCache = new WeakMap();
+/** 木の大きさ：名前・字面・演算の数。括りと並びの入れ物は数えないので、括りを足しても外しても、関数を開くかどうかは変わらない。 */
 function treeSize(x) {
   if (!x || typeof x !== "object") return 0;
   if (sizeCache.has(x)) return sizeCache.get(x);
-  let n = 1;
+  let n = x.type === "op" || x.type === "infix" || (x.c && x.c !== "bracket" && x.c !== "indent") ? 1 : 0;
+  if (x.type === "atom") n += x.pre.length + x.post.length;
   for (const k of ["left", "right", "core"]) if (x[k]) n += treeSize(x[k]);
   for (const k of ["terms", "rows"]) if (x[k]) for (const y of x[k]) n += treeSize(y);
   sizeCache.set(x, n);

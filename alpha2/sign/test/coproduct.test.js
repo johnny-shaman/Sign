@@ -223,8 +223,6 @@ function agree(pairs, tally, rows) {
   const out = made.map(([a, b]) => (a.no !== undefined || b.no !== undefined ? (a.no !== undefined ? (tally(`compiler が断る`), null) : `断り ${a.no ?? ""} ‖ ${b.no ?? ""}`) : a.bare === b.bare ? null : undefined));
   // 解いて括った物を見て、読む段が「中身に種類の未知な物が見える」と断る事がある（§6.2 の G7）。元のソースは通るので、比べない。
   made.forEach(([a, b], i) => a.no === undefined && /種類の未知な物が見え/.test(b.no ?? "") && ((out[i] = null), tally("綴り直した方が断られる")));
-  // 枝によって関数か値を返す関数は、呼ぶ所へ開ける大きさの時だけ compiler が持っている。括りを足した分だけ大きくなって、綴り直した方だけが当たる事がある。
-  made.forEach(([a, b], i) => a.no === undefined && /関数か値のどちらかが返る関数/.test(b.no ?? "") && ((out[i] = null), tally("綴り直した方だけ、まだの形に当たる")));
   const left = out.flatMap((x, i) => (x === undefined ? [i] : []));
   const ran = runAll(left.flatMap((i) => made[i].map((x) => x.asm)), target, 20);
   left.forEach((i, j) => {
