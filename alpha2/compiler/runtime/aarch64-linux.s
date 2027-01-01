@@ -5,6 +5,8 @@
 	.set VESSEL_BYTES, 1 << 30        // 器のスタック（1 GiB）
 	.set ARENA_BYTES, 1 << 30         // 要素になった器の積み場（1 GiB）
 	.set KEEP_BYTES, 1 << 30          // 構造体の欄へ書いた並びの置き場（1 GiB）
+	.set SPARE_BYTES, 1 << 30         // 2本目の器のスタック（1 GiB。Sign で書いたコンパイラだけが使う）
+	.set ROOM_BYTES, 1 << 20          // 2本目に、これより溜まったら片付ける（sign_room の始めの値）
 	.set GUARD_BYTES, 1 << 20
 	.set OUT_BYTES, 1 << 16
 
@@ -34,8 +36,8 @@
 	.text
 	.globl _start
 _start:
-	mov x0, #0                        // mmap：低い方から [番][呼び出し][器][番][要素][番][欄の並び][番]
-	ldr x1, =CALL_BYTES + VESSEL_BYTES + ARENA_BYTES + KEEP_BYTES + 4 * GUARD_BYTES
+	mov x0, #0                        // mmap：低い方から [番][呼び出し][器][番][要素][番][欄の並び][番][2本目][番]
+	ldr x1, =CALL_BYTES + VESSEL_BYTES + ARENA_BYTES + KEEP_BYTES + SPARE_BYTES + 5 * GUARD_BYTES
 	mov x2, #3
 	mov x3, #0x4022                   // PRIVATE | ANONYMOUS | NORESERVE
 	mov x4, #-1
@@ -69,9 +71,19 @@ _start:
 	ldr x0, =KEEP_BYTES
 	add x0, x20, x0
 	set_ x0, sign_last
+	mov x20, x0
 	mov x1, #GUARD_BYTES
 	mov x2, #0
 	sys 226                           // 欄の並びの上の番
+	add x20, x20, #GUARD_BYTES
+	set_ x20, sign_under
+	set_ x20, sign_spare
+	ldr x0, =SPARE_BYTES
+	add x0, x20, x0
+	set_ x0, sign_over
+	mov x1, #GUARD_BYTES
+	mov x2, #0
+	sys 226                           // 2本目の上の番
 	lea x0, sign_altstack
 	mov x1, #0
 	sys 132                           // sigaltstack
@@ -195,6 +207,10 @@ sign_fault:
 	cmp x4, x5
 	b.lo .Lresource
 	get x4, sign_last
+	sub x4, x3, x4
+	cmp x4, x5
+	b.lo .Lresource
+	get x4, sign_over
 	sub x4, x3, x4
 	cmp x4, x5
 	b.hs .Lwild
@@ -335,6 +351,276 @@ sign_down:
 	add x2, x2, #8
 .Lnear:
 	cbnz x2, .Lbytes
+	ret
+
+// ---- Sign で書いたコンパイラ（alpha2/sign/codegen.sn）の使う、器の扱い
+// 取り決め：器は x0（頭）と x27（尻）。器のスタックは2本で、答えを書き足す方の端が x28、途中の物を置く方の端が sign_spare。
+// sign_base は、今の呼び出しの連なりが始まった時の sign_spare で、そこから下は動かさない。x15・x16・x17 だけは、いつも潰してよい。
+// [x0, x27) を、x28 へ続けて写す。
+	.globl sign_pour
+sign_pour:
+	sub x27, x27, x0
+	subs x27, x27, #8
+	b.lo .Lpour_rest
+.Lpour_words:
+	ldr x17, [x0], #8
+	str x17, [x28], #8
+	subs x27, x27, #8
+	b.hs .Lpour_words
+.Lpour_rest:
+	adds x27, x27, #8
+	b.eq .Lpour_done
+	ldr w17, [x0], #4                 // 残りは、文字1つ（4 バイト）
+	str w17, [x28], #4
+.Lpour_done:
+	ret
+// [x0, x27) を、x16 から始まる所へ置いて、そこを x28 にする（もう居れば写さない）。いつも、下へ動かすか、重ならない。
+sign_land:
+	cmp x0, x16
+	b.eq .Lland_here
+	mov x28, x16
+	b sign_pour
+.Lland_here:
+	mov x28, x27
+	ret
+// 途中の物の側に在るかもしれない答えを、呼び出しが返ってから片付ける。x16 は sign_base。溢れの旗が立っていれば（答えが無ければ）、旗を残したまま端だけ戻す。
+// 答えの下に溜まった物が、答えの半分より大きければ詰める。
+	.globl sign_shrink
+sign_shrink:
+	b.vs .Lshrink_old
+	cmp x0, x16
+	b.lo .Lshrink_old
+	get x17, sign_spare
+	cmp x0, x17
+	b.hs .Lshrink_old
+	sub x17, x0, x16
+	lsl x17, x17, #1
+	sub x1, x27, x0
+	cmp x17, x1
+	b.lo .Lshrink_keep
+	mov x2, x30
+	mov x3, x28
+	mov x28, x16
+	bl sign_pour
+	mov x27, x28
+	mov x0, x16
+	mov x28, x3
+	mov x30, x2
+.Lshrink_keep:
+	set_ x27, sign_spare
+	tst x0, x0
+	ret
+.Lshrink_old:
+	set_ x16, sign_spare
+	ret
+// 末尾の輪で溜まった物を片付ける。x16 から、まだ読む器が x17 組在る（頭, 尻）。sign_base から sign_spare までに在る物だけを、低い方から順に詰める。
+// 重なっている物と、隣り合う物は、一緒に動かす。潰すのは x0, x15, x16, x17, x27 だけ。
+	.globl sign_tidy
+sign_tidy:
+	stp x1, x2, [x29, #-80]!
+	stp x3, x4, [x29, #16]
+	stp x5, x6, [x29, #32]
+	stp x7, x30, [x29, #48]
+	stp x8, x28, [x29, #64]
+	mov x1, x16
+	add x2, x1, x17, lsl #4           // 組の終わり
+	get x28, sign_base
+	get x8, sign_spare
+	sub x3, x28, #1                   // ここまでは済んだ（元の番地で）
+.Ltidy_next:
+	mov x0, x8                        // 済んだ所より上で、いちばん低い頭
+	mov x4, x1
+.Ltidy_find:
+	cmp x4, x2
+	b.hs .Ltidy_found
+	ldp x5, x6, [x4], #16
+	cmp x5, x3
+	b.ls .Ltidy_find
+	cmp x5, x0
+	b.hs .Ltidy_find
+	mov x0, x5
+	mov x27, x6
+	b .Ltidy_find
+.Ltidy_found:
+	cmp x0, x8
+	b.eq .Ltidy_done
+.Ltidy_grow:
+	mov x7, x27
+	mov x4, x1
+.Ltidy_touch:
+	cmp x4, x2
+	b.hs .Ltidy_grown
+	ldp x5, x6, [x4], #16
+	cmp x5, x0
+	b.lo .Ltidy_touch
+	cmp x5, x27
+	b.hi .Ltidy_touch
+	cmp x6, x27
+	csel x27, x6, x27, hi
+	b .Ltidy_touch
+.Ltidy_grown:
+	cmp x7, x27
+	b.ne .Ltidy_grow
+	mov x3, x27
+	sub x7, x0, x28                   // 動かす幅
+	mov x4, x1
+.Ltidy_shift:
+	cmp x4, x2
+	b.hs .Ltidy_move
+	ldp x5, x6, [x4], #16
+	cmp x5, x0
+	b.lo .Ltidy_shift
+	cmp x5, x27
+	b.hi .Ltidy_shift
+	sub x5, x5, x7
+	sub x6, x6, x7
+	stp x5, x6, [x4, #-16]
+	b .Ltidy_shift
+.Ltidy_move:
+	mov x16, x28
+	bl sign_land
+	b .Ltidy_next
+.Ltidy_done:
+	set_ x28, sign_spare
+	get x0, sign_base                 // 残った物の2倍までは、次も溜めてよい
+	sub x0, x28, x0
+	lsl x0, x0, #1
+	get x3, sign_room
+	cmp x0, x3
+	b.ls .Ltidy_enough
+	set_ x0, sign_room
+.Ltidy_enough:
+	ldp x3, x4, [x29, #16]
+	ldp x5, x6, [x29, #32]
+	ldp x7, x30, [x29, #48]
+	ldp x8, x28, [x29, #64]
+	ldp x1, x2, [x29], #80
+	ret
+// 切り出し `xs ' [a ~ b]`。x1, x2 が器、x3 と x4 が両端の番号。負は後ろから、始まりが外なら無い、終わりは器の端まで。a が b より後ろなら逆順に写す（途中の物の側へ）。
+	.globl sign_slice4
+sign_slice4:
+	mov x17, #2
+	b .Lslice
+	.globl sign_slice8
+sign_slice8:
+	mov x17, #3
+.Lslice:
+	sub x15, x2, x1
+	asr x15, x15, x17                 // 要素の数
+	add x16, x3, x15
+	cmp x3, #0
+	csel x3, x16, x3, lt
+	cmp x3, x15
+	b.hs sign_none
+	add x16, x4, x15
+	cmp x4, #0
+	csel x4, x16, x4, lt
+	bic x4, x4, x4, asr #63
+	sub x16, x15, #1
+	cmp x4, x15
+	csel x4, x16, x4, ge
+	cmp x3, x4
+	b.gt .Lslice_back
+	lsl x0, x3, x17
+	add x0, x0, x1
+	add x27, x4, #1
+	lsl x27, x27, x17
+	add x27, x27, x1
+	tst x0, x0
+	ret
+.Lslice_back:
+	mov x5, x28
+	get x28, sign_spare
+	mov x0, x28
+	cmp x17, #2
+	b.ne .Lslice_back8
+.Lslice_back4:
+	ldr w16, [x1, x3, lsl #2]
+	str w16, [x28], #4
+	sub x3, x3, #1
+	cmp x3, x4
+	b.ge .Lslice_back4
+	b .Lslice_done
+.Lslice_back8:
+	ldr x16, [x1, x3, lsl #3]
+	str x16, [x28], #8
+	sub x3, x3, #1
+	cmp x3, x4
+	b.ge .Lslice_back8
+.Lslice_done:
+	mov x27, x28
+	set_ x28, sign_spare
+	mov x28, x5
+	tst x0, x0
+	ret
+// 2つの器 [x1, x2) と [x3, x4) の中が同じなら、始めの器。違えば無い。
+	.globl sign_same
+sign_same:
+	mov x0, x1
+	mov x27, x2
+	sub x16, x2, x1
+	sub x17, x4, x3
+	cmp x16, x17
+	b.ne sign_none
+.Lsame_words:
+	cmp x1, x2
+	b.hs .Lsame_yes
+	ldr w16, [x1], #4
+	ldr w17, [x3], #4
+	cmp w16, w17
+	b.ne sign_none
+	b .Lsame_words
+.Lsame_yes:
+	tst x0, x0
+	ret
+// sign_pair に置いた2つの器の中が同じなら、等しいの旗を立てる。潰すのは x15・x16・x17 だけ。
+	.globl sign_unlike
+sign_unlike:
+	stp x1, x2, [x29, #-32]!
+	stp x3, x4, [x29, #16]
+	lea x17, sign_pair
+	ldp x1, x2, [x17]
+	ldp x3, x4, [x17, #16]
+	sub x16, x2, x1
+	sub x17, x4, x3
+	cmp x16, x17
+	b.ne .Lunlike_end
+.Lunlike_words:
+	ldr w16, [x1], #4
+	ldr w17, [x3], #4
+	cmp w16, w17
+	b.ne .Lunlike_end
+	cmp x1, x2
+	b.ne .Lunlike_words
+.Lunlike_end:
+	ldp x3, x4, [x29, #16]
+	ldp x1, x2, [x29], #32
+	ret
+// sign_pair に置いた2つの器が、どちらも要素1つで、中が違う時だけ、等しいの旗を下ろす。潰すのは x15・x16・x17 だけ。
+	.globl sign_apart4
+sign_apart4:
+	mov x15, #4
+	b .Lapart
+	.globl sign_apart8
+sign_apart8:
+	mov x15, #8
+.Lapart:
+	lea x17, sign_pair
+	ldp x16, x17, [x17]
+	sub x16, x17, x16
+	cmp x16, x15
+	b.ne .Lapart_no
+	lea x17, sign_pair
+	ldp x16, x17, [x17, #16]
+	sub x16, x17, x16
+	cmp x16, x15
+	b.eq sign_unlike
+.Lapart_no:
+	cmp x15, x15
+	ret
+sign_none:
+	mov w0, #0x80000000
+	cmp w0, #1
 	ret
 
 // ---- 書く
@@ -990,6 +1276,12 @@ sign_altstack:
 sign_action:
 	.quad sign_fault, 0x4C000004, sign_restore, 0   // SIGINFO | ONSTACK | NODEFER | RESTORER
 
+	.data
+	.p2align 3
+	.globl sign_room                  // sign_base から上に、これより溜まったら片付ける
+sign_room:
+	.quad ROOM_BYTES
+
 	.bss
 	.p2align 4
 sign_signal:
@@ -1020,6 +1312,20 @@ sign_row_sp:
 sign_row_top:
 	.zero 8
 sign_row_arena:
+	.zero 8
+	.globl sign_pair
+sign_pair:
+	.zero 32
+	.globl sign_base
+sign_base:
+	.zero 8
+	.globl sign_spare
+sign_spare:
+	.zero 8
+	.globl sign_under
+sign_under:
+	.zero 8
+sign_over:
 	.zero 8
 	.globl sign_arena
 sign_arena:

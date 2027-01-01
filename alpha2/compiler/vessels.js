@@ -10,6 +10,8 @@ import { ARITH, BITS, FLIP, value } from "./numbers.js";
 
 const int = (v) => value(INT, [I(v)]);
 const lit = (d) => (d.p[0].a === "i" ? d.p[0].v : null);
+/** 器のどのスタックよりも長い（足場の VESSEL_BYTES など）。これだけ先の要素は、どの器にも無い。番地に足すと、命令に書けず、64 bit で回り込みもする。 */
+const LONGEST = 2 ** 30;
 /** 並び（2つ以上なら積、1つならその値。`[x] ≅ x`）。 */
 export const row = (ds) => (ds.length === 1 ? ds[0] : value(tup(ds.map((d) => d.t)), ds.flatMap((d) => d.p)));
 
@@ -70,6 +72,7 @@ export const vessels = {
       return x ? this.cell(x, facts) : nothing(facts);
     }
     const w = this.widthOf(d);
+    if (Math.abs(i) * w >= LONGEST) return nothing(facts);
     const [p, e] = d.p;
     if (i === 0 && this.vesselFact(d, facts) === "ne") return this.load(p, 0, d.t.el, facts, (x, f) => this.leaf(x, f));
     const read = (q) => (f) => this.load(q, 0, d.t.el, f, (x, g) => this.leaf(x, g));
@@ -91,6 +94,7 @@ export const vessels = {
     }
     const [p, e] = d.p;
     const w = this.widthOf(d);
+    if (Math.abs(i) * w >= LONGEST) return nothing(facts);
     if (i < 0) return this.move(e, i * w, facts, (q, f) => this.compare("<=", value(INT, [p]), value(INT, [q]), f, (g) => this.leaf(value(d.t, [q, e]), g.with(q, { ne: true })), nothing, "q"));
     return this.move(p, i * w, facts, (q, f) => this.compare("<", value(INT, [q]), value(INT, [e]), f, (g) => this.leaf(value(d.t, [q, e]), g), nothing, "p"));
   },

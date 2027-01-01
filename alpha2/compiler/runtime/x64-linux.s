@@ -6,14 +6,16 @@
 	.set VESSEL_BYTES, 1 << 30        # 器のスタック（1 GiB）
 	.set ARENA_BYTES, 1 << 30         # 要素になった器の積み場（1 GiB）
 	.set KEEP_BYTES, 1 << 30          # 構造体の欄へ書いた並びの置き場（1 GiB）
+	.set SPARE_BYTES, 1 << 30         # 2本目の器のスタック（1 GiB。Sign で書いたコンパイラだけが使う）
+	.set ROOM_BYTES, 1 << 20          # 2本目に、これより溜まったら片付ける（sign_room の始めの値）
 	.set GUARD_BYTES, 1 << 20
 	.set OUT_BYTES, 1 << 16
 
 	.text
 	.globl _start
 _start:
-	mov rsi, CALL_BYTES + VESSEL_BYTES + ARENA_BYTES + KEEP_BYTES + 4 * GUARD_BYTES
-	mov eax, 9                        # mmap：低い方から [番][呼び出し][器][番][要素][番][欄の並び][番]
+	mov rsi, CALL_BYTES + VESSEL_BYTES + ARENA_BYTES + KEEP_BYTES + SPARE_BYTES + 5 * GUARD_BYTES
+	mov eax, 9                        # mmap：低い方から [番][呼び出し][器][番][要素][番][欄の並び][番][2本目][番]
 	mov edi, 0
 	mov edx, 3
 	mov r10d, 0x4022                  # PRIVATE | ANONYMOUS | NORESERVE
@@ -55,6 +57,17 @@ _start:
 	mov rsi, GUARD_BYTES
 	mov edx, 0
 	mov eax, 10                       # 欄の並びの上の番
+	syscall
+	mov rdi, qword ptr [rip+sign_last]
+	add rdi, GUARD_BYTES
+	mov qword ptr [rip+sign_under], rdi
+	mov qword ptr [rip+sign_spare], rdi
+	mov rax, SPARE_BYTES
+	add rdi, rax
+	mov qword ptr [rip+sign_over], rdi
+	mov rsi, GUARD_BYTES
+	mov edx, 0
+	mov eax, 10                       # 2本目の上の番
 	syscall
 	lea rdi, [rip+sign_altstack]
 	mov eax, 131                      # sigaltstack
@@ -178,6 +191,12 @@ sign_fault:
 	cmp rax, rcx
 	jb .Lresource
 	mov rcx, qword ptr [rip+sign_last]
+	cmp rax, rcx
+	jb .Lwild
+	add rcx, GUARD_BYTES
+	cmp rax, rcx
+	jb .Lresource
+	mov rcx, qword ptr [rip+sign_over]
 	cmp rax, rcx
 	jb .Lwild
 	add rcx, GUARD_BYTES
@@ -313,6 +332,313 @@ sign_keep:
 	mov rcx, qword ptr [rip+sign_end]
 	lea r8, [rip+sign_kept]
 	jmp .Lstow
+
+# ---- Sign で書いたコンパイラ（alpha2/sign/codegen.sn）の使う、器の扱い
+# 取り決め：器は rax（頭）と r14（尻）。器のスタックは2本で、答えを書き足す方の端が r15、途中の物を置く方の端が sign_spare。
+# sign_base は、今の呼び出しの連なりが始まった時の sign_spare で、そこから下は動かさない。rcx と rdx だけは、いつも潰してよい。
+# [rax, r14) を、r15 へ続けて写す。
+	.globl sign_pour
+sign_pour:
+	sub r14, rax
+	cmp r14, 256
+	jae .Lpour_big
+	sub r14, 8
+	jb .Lpour_rest
+.Lpour_words:
+	mov rdx, qword ptr [rax]
+	mov qword ptr [r15], rdx
+	add rax, 8
+	add r15, 8
+	sub r14, 8
+	jae .Lpour_words
+.Lpour_rest:
+	add r14, 8
+	je .Lpour_done
+	mov edx, dword ptr [rax]          # 残りは、文字1つ（4 バイト）
+	mov dword ptr [r15], edx
+	add r15, 4
+.Lpour_done:
+	ret
+.Lpour_big:
+	push rdi
+	push rsi
+	mov rdi, r15
+	mov rsi, rax
+	mov rcx, r14
+	add r15, r14
+	rep movsb
+	pop rsi
+	pop rdi
+	ret
+# [rax, r14) を、rcx から始まる所へ置いて、そこを r15 にする（もう居れば写さない）。いつも、下へ動かすか、重ならない。
+sign_land:
+	cmp rax, rcx
+	je .Lland_here
+	mov r15, rcx
+	jmp sign_pour
+.Lland_here:
+	mov r15, r14
+	ret
+# 途中の物の側に在るかもしれない答えを、呼び出しが返ってから片付ける。rcx は sign_base。溢れの旗が立っていれば（答えが無ければ）、旗を残したまま端だけ戻す。
+# 答えの下に溜まった物が、答えの半分より大きければ詰める。
+	.globl sign_shrink
+sign_shrink:
+	jo .Lshrink_old
+	cmp rax, rcx
+	jb .Lshrink_old
+	cmp rax, qword ptr [rip+sign_spare]
+	jae .Lshrink_old
+	mov rdx, rax
+	sub rdx, rcx
+	add rdx, rdx
+	mov rsi, r14
+	sub rsi, rax
+	cmp rdx, rsi
+	jb .Lshrink_keep
+	push r15
+	push rcx
+	mov r15, rcx
+	call sign_pour
+	mov r14, r15
+	pop rax
+	pop r15
+.Lshrink_keep:
+	mov qword ptr [rip+sign_spare], r14
+	test eax, eax
+	ret
+.Lshrink_old:
+	mov qword ptr [rip+sign_spare], rcx
+	ret
+# 末尾の輪で溜まった物を片付ける。rdx から、まだ読む器が rcx 組在る（頭, 尻）。sign_base から sign_spare までに在る物だけを、低い方から順に詰める。
+# 重なっている物と、隣り合う物は、一緒に動かす。潰すのは rax, rcx, rdx だけ。
+	.globl sign_tidy
+sign_tidy:
+	push rdi
+	push rsi
+	push r8
+	push r9
+	push r10
+	push r11
+	push r14
+	push r15
+	mov r8, rdx
+	shl rcx, 4
+	lea r9, [r8+rcx]                  # 組の終わり
+	mov r15, qword ptr [rip+sign_base]
+	lea r10, [r15-1]                  # ここまでは済んだ（元の番地で）
+.Ltidy_next:
+	mov rax, qword ptr [rip+sign_spare] # 済んだ所より上で、いちばん低い頭
+	mov rdx, r8
+.Ltidy_find:
+	cmp rdx, r9
+	jae .Ltidy_found
+	mov rcx, qword ptr [rdx]
+	cmp rcx, r10
+	jbe .Ltidy_skip
+	cmp rcx, rax
+	jae .Ltidy_skip
+	mov rax, rcx
+	mov r14, qword ptr [rdx+8]
+.Ltidy_skip:
+	add rdx, 16
+	jmp .Ltidy_find
+.Ltidy_found:
+	cmp rax, qword ptr [rip+sign_spare]
+	je .Ltidy_done
+.Ltidy_grow:
+	mov r11, r14
+	mov rdx, r8
+.Ltidy_touch:
+	cmp rdx, r9
+	jae .Ltidy_grown
+	mov rcx, qword ptr [rdx]
+	cmp rcx, rax
+	jb .Ltidy_apart
+	cmp rcx, r14
+	ja .Ltidy_apart
+	mov rcx, qword ptr [rdx+8]
+	cmp rcx, r14
+	cmova r14, rcx
+.Ltidy_apart:
+	add rdx, 16
+	jmp .Ltidy_touch
+.Ltidy_grown:
+	cmp r11, r14
+	jne .Ltidy_grow
+	mov r10, r14
+	mov rdi, rax
+	sub rdi, r15                      # 動かす幅
+	mov rdx, r8
+.Ltidy_shift:
+	cmp rdx, r9
+	jae .Ltidy_move
+	mov rcx, qword ptr [rdx]
+	cmp rcx, rax
+	jb .Ltidy_still
+	cmp rcx, r14
+	ja .Ltidy_still
+	sub qword ptr [rdx], rdi
+	sub qword ptr [rdx+8], rdi
+.Ltidy_still:
+	add rdx, 16
+	jmp .Ltidy_shift
+.Ltidy_move:
+	mov rcx, r15
+	call sign_land
+	jmp .Ltidy_next
+.Ltidy_done:
+	mov qword ptr [rip+sign_spare], r15
+	mov rax, r15                      # 残った物の2倍までは、次も溜めてよい
+	sub rax, qword ptr [rip+sign_base]
+	add rax, rax
+	cmp rax, qword ptr [rip+sign_room]
+	jbe .Ltidy_enough
+	mov qword ptr [rip+sign_room], rax
+.Ltidy_enough:
+	pop r15
+	pop r14
+	pop r11
+	pop r10
+	pop r9
+	pop r8
+	pop rsi
+	pop rdi
+	ret
+# 切り出し `xs ' [a ~ b]`。rdi, rsi が器、r8 と r9 が両端の番号。負は後ろから、始まりが外なら無い、終わりは器の端まで。a が b より後ろなら逆順に写す（途中の物の側へ）。
+	.globl sign_slice4
+sign_slice4:
+	mov ecx, 2
+	jmp .Lslice
+	.globl sign_slice8
+sign_slice8:
+	mov ecx, 3
+.Lslice:
+	mov rdx, rsi
+	sub rdx, rdi
+	sar rdx, cl                       # 要素の数
+	test r8, r8
+	jns .Lslice_from
+	add r8, rdx
+.Lslice_from:
+	cmp r8, rdx
+	jae sign_none
+	test r9, r9
+	jns .Lslice_to
+	add r9, rdx
+	jns .Lslice_to
+	mov r9d, 0
+.Lslice_to:
+	cmp r9, rdx
+	jl .Lslice_in
+	lea r9, [rdx-1]
+.Lslice_in:
+	cmp r8, r9
+	jg .Lslice_back
+	mov rax, r8
+	shl rax, cl
+	add rax, rdi
+	lea r14, [r9+1]
+	shl r14, cl
+	add r14, rdi
+	test eax, eax
+	ret
+.Lslice_back:
+	push r15
+	mov r15, qword ptr [rip+sign_spare]
+	mov rax, r15
+	cmp ecx, 2
+	jne .Lslice_back8
+.Lslice_back4:
+	mov edx, dword ptr [rdi+r8*4]
+	mov dword ptr [r15], edx
+	add r15, 4
+	dec r8
+	cmp r8, r9
+	jge .Lslice_back4
+	jmp .Lslice_done
+.Lslice_back8:
+	mov rdx, qword ptr [rdi+r8*8]
+	mov qword ptr [r15], rdx
+	add r15, 8
+	dec r8
+	cmp r8, r9
+	jge .Lslice_back8
+.Lslice_done:
+	mov r14, r15
+	mov qword ptr [rip+sign_spare], r15
+	pop r15
+	test eax, eax
+	ret
+# 2つの器 [rdi, rsi) と [r8, r9) の中が同じなら、始めの器。違えば無い。
+	.globl sign_same
+sign_same:
+	mov rax, rdi
+	mov r14, rsi
+	mov rdx, r9
+	sub rdx, r8
+	mov rcx, rsi
+	sub rcx, rdi
+	cmp rcx, rdx
+	jne sign_none
+.Lsame_words:
+	cmp rdi, rsi
+	jae .Lsame_yes
+	mov ecx, dword ptr [rdi]
+	cmp ecx, dword ptr [r8]
+	jne sign_none
+	add rdi, 4
+	add r8, 4
+	jmp .Lsame_words
+.Lsame_yes:
+	test eax, eax
+	ret
+# sign_pair に置いた2つの器の中が同じなら、等しいの旗を立てる。潰すのは rcx と rdx だけ。
+	.globl sign_unlike
+sign_unlike:
+	push rsi
+	push rdi
+	mov rsi, qword ptr [rip+sign_pair]
+	mov rdi, qword ptr [rip+sign_pair+16]
+	mov rcx, qword ptr [rip+sign_pair+8]
+	mov rdx, qword ptr [rip+sign_pair+24]
+	sub rcx, rsi
+	sub rdx, rdi
+	cmp rcx, rdx
+	jne .Lunlike_end
+.Lunlike_words:
+	mov edx, dword ptr [rsi+rcx-4]
+	cmp edx, dword ptr [rdi+rcx-4]
+	jne .Lunlike_end
+	sub rcx, 4
+	jne .Lunlike_words
+.Lunlike_end:
+	pop rdi
+	pop rsi
+	ret
+# sign_pair に置いた2つの器が、どちらも要素1つで、中が違う時だけ、等しいの旗を下ろす。潰すのは rcx と rdx だけ。
+	.globl sign_apart4
+sign_apart4:
+	mov ecx, 4
+	jmp .Lapart
+	.globl sign_apart8
+sign_apart8:
+	mov ecx, 8
+.Lapart:
+	mov rdx, qword ptr [rip+sign_pair+8]
+	sub rdx, qword ptr [rip+sign_pair]
+	cmp rdx, rcx
+	jne .Lapart_no
+	mov rdx, qword ptr [rip+sign_pair+24]
+	sub rdx, qword ptr [rip+sign_pair+16]
+	cmp rdx, rcx
+	je sign_unlike
+.Lapart_no:
+	cmp ecx, ecx
+	ret
+sign_none:
+	mov eax, 0x7fffffff
+	add eax, 1
+	ret
 
 # ---- 書く
 	.globl sign_put_text
@@ -1000,6 +1326,12 @@ sign_altstack:
 sign_action:
 	.quad sign_fault, 0x4C000004, sign_restore, 0   # SIGINFO | ONSTACK | NODEFER | RESTORER
 
+	.data
+	.p2align 3
+	.globl sign_room                   # sign_base から上に、これより溜まったら片付ける
+sign_room:
+	.quad ROOM_BYTES
+
 	.bss
 	.p2align 4
 sign_signal:
@@ -1024,6 +1356,20 @@ sign_row_sp:
 sign_row_top:
 	.zero 8
 sign_row_arena:
+	.zero 8
+	.globl sign_pair
+sign_pair:
+	.zero 32
+	.globl sign_base
+sign_base:
+	.zero 8
+	.globl sign_spare
+sign_spare:
+	.zero 8
+	.globl sign_under
+sign_under:
+	.zero 8
+sign_over:
 	.zero 8
 	.globl sign_arena
 sign_arena:

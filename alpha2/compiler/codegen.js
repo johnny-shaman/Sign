@@ -163,7 +163,9 @@ export class Generator {
     this.put("\t.section .rodata", true);
     for (const d of this.P.data.values()) {
       const b = bytesOf(d.cells);
-      if (d.cells.some((c) => c.size === 8)) this.put("\t.p2align 3", true);
+      // 幅の違う字面が並ぶので、要素の幅に揃える（AArch64 の `ldr w0, [x16, :lo12:…]` は、揃っていない番地を書けない）。
+      const wide = Math.max(...d.cells.map((c) => c.size || 0));
+      if (wide > 1) this.put(`\t.p2align ${Math.log2(wide)}`, true);
       this.mark(d.label);
       for (let i = 0; i < b.length; i += 16) this.put(`.byte ${[...b.subarray(i, i + 16)].join(", ")}`);
     }

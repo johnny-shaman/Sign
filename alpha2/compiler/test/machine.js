@@ -18,14 +18,15 @@ export function shell(script, timeout = 100_000) {
   return r;
 }
 
-/** programs: ASM の字面の並び → { out, err, code } の並び。 */
-export function runAll(programs, target = "x64", limit = 5) {
+/** programs: ASM の字面の並び → { out, err, code } の並び。sizes は、足場の置き場の大きさを替える時の { 名前: 大きさ }。 */
+export function runAll(programs, target = "x64", limit = 5, sizes = {}) {
   const { as, ld, run } = HOW[target];
   const dir = fs.mkdtempSync(`${here}test/.build-`);
   try {
     programs.forEach((asm, i) => fs.writeFileSync(`${dir}/p${i}.s`, asm));
     const script = `d=$(mktemp -d); cp ${inside(dir)}/*.s $d/; cd $d
-${as} -o rt.o ${inside(here)}runtime/${target}-linux.s || exit 1
+sed ${["-e ''", ...Object.entries(sizes).map(([k, v]) => `-e 's/\\(\\.set ${k}, \\)[^/#]*/\\1${v} /'`)].join(" ")} ${inside(here)}runtime/${target}-linux.s >rt.s
+${as} -o rt.o rt.s || exit 1
 one() { ${as} -o $1.o $1.s 2>$1.err && ${ld} -o $1.x $1.o rt.o 2>>$1.err && { timeout ${limit} ${run} ./$1.x >$1.out 2>>$1.err; echo $? >$1.code; } || echo as >$1.code; }
 export -f one
 ls p*.s | sed 's/\\.s$//' | xargs -P 6 -I{} bash -c 'one {}'

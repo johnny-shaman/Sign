@@ -1,6 +1,7 @@
 /**
- * 乱数で作る Int のプログラム。random.js（解釈器と突き合わせる）と、sign/test/codegen.test.js（Sign で書いたコンパイラを突き合わせる）が使う。
- * kind は、all（ふつう）・wide（口が 6〜8）・sums（足し上げ・掛け上げの再帰を、溢れの際の数で）。再帰は、第1引数が 1 ずつ減る形だけ（必ず止まる）。
+ * 乱数で作るプログラム。random.js（解釈器と突き合わせる）と、sign/test/codegen.test.js（Sign で書いたコンパイラを突き合わせる）が使う。
+ * kind は、Int だけの all（ふつう）・wide（口が 6〜8）・sums（足し上げ・掛け上げの再帰を、溢れの際の数で）と、文字と平らな並びの lists。
+ * 再帰は、第1引数が 1 ずつ減る形か、並びを頭から食べる形だけ（必ず止まる）。
  */
 export function programs(seed, kind = "all") {
   let s = BigInt(seed) * 7919n + 17n;
@@ -67,5 +68,120 @@ export function programs(seed, kind = "all") {
     for (let i = 0; i < 6; i++) src += `f ${rnd(8)} ${val()} ${val()}\n`;
     return src;
   }
-  return kind === "sums" ? sums : program;
+
+  // 文字と平らな並び。種類（i：数、c：文字、l：数の並び、s：文字列）を合わせて作る。
+  const NAMES = { i: ["a", "b", "d"], c: ["p", "q"], l: ["xs", "ys"], s: ["s", "t"] };
+  const point = { l: "i", s: "c" };
+  function lists() {
+    const fns = [];
+    const small = () => pick(["0", "1", "2", "3", "4", "7", "10", "64"]);
+    const text = () => "`" + Array.from({ length: 1 + rnd(5) }, () => pick([..."abcxyz -"])).join("") + "`";
+    const term = { i: small, c: () => "\\" + pick([..."abcxyz,"]), l: () => `[${Array.from({ length: 2 + rnd(4) }, small).join(" ")}]`, s: text };
+    /** 種類 k の式。vars は [名前 種類]、fns はもう書いた関数。 */
+    function make(k, d, vars) {
+      const mine = vars.filter((v) => v[1] === k);
+      if (d <= 0 || rnd(6) === 0) return mine.length && rnd(4) ? pick(mine)[0] : term[k]();
+      const go = (j) => make(j, d - 1, vars);
+      const called = () => {
+        const f = pick(fns.filter((g) => g.ret === k));
+        return `(${f.name}${f.mouths.map((m, i) => ` ${i === f.rec ? `${rnd(5)}` : go(m)}`).join("")})`;
+      };
+      if (fns.some((g) => g.ret === k) && rnd(4) === 0) return called();
+      if (rnd(9) === 0) return `[${go(k)} ${pick(["|", ";", "&"])} ${go(k)}]`;
+      if (rnd(9) === 0) return `[(${go("i")} ${pick(["<", ">=", "="])} ${go("i")}) & ${go(k)}]`;
+      if (rnd(12) === 0) return `[${go(pick(["l", "s"]))} & ${go(k)}]`;
+      const w = pick(["l", "s"]);
+      if (k === "i") {
+        const r = rnd(9);
+        if (r < 3) return `(${go("i")} ${pick(["+", "-", "*", "/", "%"])} ${go("i")})`;
+        if (r === 3) return `(${go("i")} ${pick(["<", "<=", ">", "="])} ${go("i")})`;
+        if (r < 6) return `||${pick([() => go(w), () => pick([...vars.filter((v) => v[1] === w).map((v) => v[0]), term[w]()])])()}||`;
+        if (r === 6) return `(${go("c")} - ${go("c")})`;
+        return at("l", d, vars);
+      }
+      if (k === "c") {
+        const r = rnd(6);
+        if (r === 0) return `(${go("c")} ${pick(["+", "-"])} ${rnd(4)})`;
+        if (r === 1) return `(${go("c")} ${pick(["<", ">=", "="])} ${go("c")})`;
+        return at("s", d, vars);
+      }
+      const r = rnd(12);
+      if (r < 7) {
+        // 文字列には、必ず在る文字列を1つ撒く。文字だけの並びは、compiler では定数が畳めたかどうかで、空白を挟んで書かれる。
+        const spread = () => `~${go(k)}`;
+        const parts = Array.from({ length: 1 + rnd(3) }, () => (rnd(2) ? spread() : go(point[k])));
+        if (!parts.some((x) => x[0] === "~")) parts.splice(rnd(parts.length + 1), 0, spread());
+        if (parts.length < 2) parts.push(go(point[k]));
+        if (k === "s") parts[rnd(parts.length)] = `~${pick(vars.filter((v) => v[1] === "s" && v[0] !== "zs").map((v) => v[0]).concat(text()))}`;
+        return `[${parts.join(" ")}]`;
+      }
+      if (r === 7) return `(${go(k)} ${pick(["==", "!="])} ${go(k)})`;
+      const from = pick(vars.filter((v) => v[1] === k).map((v) => v[0]).concat(term[k]()));
+      if (r < 10) return `(${from} ' [${index(d, vars)} ~ ${index(d, vars)}])`;
+      return `(${from} ' ${index(d, vars)}~)`;
+    }
+    const index = (d, vars) => pick([() => `${rnd(5)}`, () => `${rnd(3)}`, () => `(${make("i", d - 1, vars)})`, () => "(0 - 1)"])().replace(/^\((\d+)\)$/, "$1").replace(/^\(([a-z])\)$/, "($1)");
+    const at = (w, d, vars) => `(${pick([() => make(w, d - 1, vars), () => pick(vars.filter((v) => v[1] === w).map((v) => v[0]).concat(term[w]()))])()} ' ${index(d, vars)})`;
+    const said = (k, vars) => (k === "i" ? `${make("i", 1, vars)} ${pick(["<", ">", "="])} ${make("i", 1, vars)}` : k === "c" ? `${make("c", 1, vars)} ${pick(["=", "<"])} ${make("c", 1, vars)}` : `||${make(k, 1, vars)}|| ${pick(["<", ">"])} ${rnd(5)}`);
+
+    let src = "";
+    for (let i = 0; i < 2; i++) if (rnd(3) === 0) src += `v${i} : ${term[["l", "s"][i]]()}\n`;
+    const homes = [["v0", "l"], ["v1", "s"]].filter(([n]) => src.includes(`${n} :`));
+    for (let i = 0, n = 1 + rnd(3); i < n; i++) {
+      const f = { name: `f${i}`, ret: pick(["l", "s", "l", "s", "i", "c"]), mouths: [] };
+      const vars = [...homes];
+      const names = [];
+      const used = { i: 0, c: 0, l: 0, s: 0 };
+      const mouth = (k) => {
+        f.mouths.push(k);
+        names.push(NAMES[k][used[k]++]);
+        vars.push([names[names.length - 1], k]);
+      };
+      const others = () => {
+        for (let j = rnd(3); j > 0; j--) mouth(pick(["i", "c", "l", "s"]));
+      };
+      const shape = rnd(4);
+      const rows = [];
+      const d = 1 + rnd(2);
+      if (shape === 0) {
+        // 再帰しない
+        others();
+        if (!f.mouths.length) mouth(pick(["i", "l", "s"]));
+        for (let j = rnd(3); j > 0; j--) rows.push(`${said(pick(f.mouths), vars)} : ${make(f.ret, d, vars)}`);
+        rows.push(make(f.ret, d + 1, vars));
+      } else {
+        // 数を減らすか、並びを頭から食べる
+        const eats = shape > 1 ? pick(["l", "s"]) : null;
+        if (eats) {
+          f.mouths.push(eats);
+          names.push("[x ~zs]");
+          vars.push(["x", point[eats]], ["zs", eats]);
+        } else {
+          f.rec = 0;
+          mouth("i");
+        }
+        others();
+        const next = () => `${f.name} ${eats ? "zs" : "(a - 1)"}${f.mouths.slice(1).map((k) => ` ${make(k, 1, vars)}`).join("")}`;
+        const inner = () => {
+          const parts = [`~(${next()})`, make(point[f.ret], d - 1, vars)];
+          if (f.ret === "s") parts[1] = `~${pick(vars.filter((v) => v[1] === "s" && v[0] !== "zs").map((v) => v[0]).concat(text()))}`;
+          if (rnd(3) === 0) parts.push(`~${make(f.ret, d - 1, vars)}`);
+          return `[${(rnd(2) ? parts : parts.reverse()).join(" ")}]`;
+        };
+        const round = () => (point[f.ret] && rnd(3) ? inner() : f.ret === "i" && rnd(2) ? `(${next()}) ${pick(["+", "-", "*"])} ${make("i", d - 1, vars)}` : next());
+        if (!eats) rows.push(`a < 1 : ${make(f.ret, d, vars)}`);
+        else if (rnd(4)) rows.push(`!zs : ${make(f.ret, d, vars.filter((v) => v[0] !== "zs"))}`);
+        for (let j = rnd(3); j > 0; j--) rows.push(`${said(pick(vars)[1], vars)} :${rnd(2) ? `\n\t\t${round()}` : ` ${make(f.ret, d, vars)}`}`);
+        rows.push(round());
+      }
+      src += `${f.name} : ${names.join(" ")} ?\n${rows.map((r) => `\t${r}\n`).join("")}\n`;
+      fns.push(f);
+    }
+    for (let i = 2 + rnd(4); i > 0; i--) {
+      const f = pick(fns);
+      src += rnd(4) ? `${f.name}${f.mouths.map((m, j) => ` ${j === f.rec ? rnd(6) : make(m, rnd(2), homes)}`).join("")}\n` : `${make(pick(["l", "s"]), 2, homes)}\n`;
+    }
+    return src;
+  }
+  return { sums, lists }[kind] || program;
 }
