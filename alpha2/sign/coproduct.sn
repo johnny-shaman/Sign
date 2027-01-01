@@ -1,6 +1,6 @@
-`Sign で書いた余積解決器（documents/ja-jp/impl/core/coproduct_resolver.md の仕事）。lexer.sn・parser.sn・tree.sn の後ろにつないで使う`
+`Sign で書いた余積解決器（documents/ja-jp/impl/core/coproduct_resolver.md の仕事）。lexer.sn・parser.sn・tree.sn・tables.sn の後ろにつないで使う`
 ``
-`木を組む段の木を受けて、空白で並んだ項（aProduct）を、適用・合成・構築に解いた木を返す。木は、節の平らな並びのまま（parser.sn の頭の注）。`
+`名前の段（tables.sn）の木を受けて、空白で並んだ項（aProduct）を、適用・合成・構築に解いた木を返す。木は、節の平らな並びのまま（parser.sn の頭の注）。`
 `関数の後ろの値は適用、関数の後ろの関数は合成、値の後ろの項は構築である。解いた後の節は、次の5つになる。`
 `  aCall     口の埋まった適用。最初の子が関数で、残りの子が実引数`
 `  aShort    口の残った適用。まだ関数である。実引数の所の _ は穴`
@@ -20,11 +20,10 @@
 `  受けた  1つでも受けた関数なら 1。欄を持つ値なら、その括りの番号`
 `  続き    次の段が、同じ節（合成の名前や括り）の中に在れば 1`
 ``
-`名前の表は、[大きさ 頭 尻 主 形] の並びで、前に置いた物が内側の名前である。主は、0 なら見える名前、-1 なら撒いた欄の名前（見える名前が無い時に見える）、`
-`-2 なら、同じ括りの後の行の欄（ほかに何も無い時に見える。関数の中からは、呼ぶ時には在るので、見える名前になる）、ほかは、その番号の括りの欄。`
-`ファイルの行の定義は、どの行からも見える（引く行の前に走るので）。`
+`名前の表は、[大きさ 頭 尻 主 形] の並びで、前に置いた物が内側の名前である。主は、0 なら見える名前、-1 なら撒いた欄の名前（定義の無い名前から見える）、ほかは、その番号の括りの欄。`
+`名前の節は、指す定義の場所を持っているので、頭だけで引ける。綴りで探すのは、撒いた欄と、器から引く鍵だけ。`
 ``
-`使い方は  settle s (arrange s)  である（s は前処理を通した文字列）。断る形には aStream・aWhich の節が残り、snag が行と理由を答える。`
+`使い方は  settle s (tabled s (arrange s))  である（s は前処理を通した文字列）。断る形には aStream・aWhich の節が残り、snag が行と理由を答える。`
 
 `---- 節の種類の続き ----`
 
@@ -38,28 +37,22 @@ aAny : 46
 aStream : 47
 aWhich : 48
 
-`番号 i の節を、子ごと`
-whole : i ts ? ts ' [i ~ ((sibling i ts) - 1)]
-
-`番号 i から後ろ`
-after1 : i xs ? xs ' (i)~
-
 `---- 名前の表 ----`
 
 entry : p e o w ? (||w|| + 4) p e o w~
-
-`文字列の p からと q からの、n 字が同じか`
-alike : s p q n ?
-	n = 0 : 1
-	s ' (p) = s ' (q) : alike s (p + 1) (q + 1) (n - 1)
 
 `名前 p〜e の、主が o の形`
 seek : s o p e i es ?
 	i < ||es|| & es ' (i + 3) = o & es ' (i + 2) - es ' (i + 1) = e - p & alike s p (es ' (i + 1)) (e - p) : es ' [(i + 4) ~ (i + es ' (i) - 1)]
 	i < ||es|| : seek s o p e (i + es ' (i)) es
 
-`見える名前の形。どこにも無ければ、種が 4`
-looked : s p e es ? seek s 0 p e 0 es | seek s (0 - 1) p e 0 es | seek s (0 - 2) p e 0 es | 0 0 4 0 0 0
+`定義の頭が p の名前の形`
+shapeAt : p i es ?
+	i < ||es|| & es ' (i + 1) = p : es ' [(i + 4) ~ (i + es ' (i) - 1)]
+	i < ||es|| : shapeAt p (i + es ' (i)) es
+
+`名前の形。どこにも定義が無ければ、撒いた欄から同じ綴りの物を探す。それも無ければ、種が 4`
+looked : s p e es ? shapeAt p 0 es | seek s (0 - 1) p e 0 es | 0 0 4 0 0 0
 
 `---- 形 ----`
 
@@ -71,7 +64,7 @@ formBy : k s i es ts ?
 	k = aUnit : 1 0 3 0 0 0
 	k = aProduct : mass s (i + 4) (sibling i ts) es ts
 	k = aBracket | k = aIndent : inside s i es ts
-	k = aLambda & higher s (right i ts) [~(mouths s (i + 4) (right i ts) 0 es ts) ~(awake es)] ts : 1 0 2 0 0 0
+	k = aLambda & higher s (right i ts) [~(mouths s (i + 4) (right i ts) 0 es ts) es~] ts : 1 0 2 0 0 0
 	k = aLambda : taking (ts ' (i + 4)) (i + 4) ts
 	k = aGet & ts ' (i + 4) != aHole & ts ' (right i ts) != aHole : picked s i es ts
 	k = aTerm : marked1 s (i + 4) ts
@@ -252,7 +245,7 @@ tied : w ?
 `---- 並びの形。値が1つでも決まれば値で、口が残れば関数 ----`
 
 `後置 ~ で撒いた項か`
-spread : s i ts ? ts ' (i) = aTerm & s ' (ts ' (i + 2) - 1) = \~ & ts ' ((sibling i ts) - 4) = aPost
+spread : s i ts ? ts ' (i) = aTerm & ts ' ((sibling i ts) - 4) = aPost & pouring s ((sibling i ts) - 4) ts
 
 `番号 i から後ろに、呼ぶ時に決まる項が在るか`
 murky : s i e es ts ?
@@ -309,14 +302,14 @@ laterBy : w s i e es ts ?
 
 `---- 名前を集める ----`
 
-`行 i〜e の定義を、表の前に足す。v は、括りの欄なら 1、ファイルの行なら 0。形が名前に依るので、変わらなくなるまで繰り返す（輪になる定義は、段の数の限りで止まる）`
-known : v s i e es ts ? knownBy v s i e es [~(learn v s 0 i e es ts) es~] 64 ts
+`行 i〜e の定義を、表の前に足す。形が名前に依るので、変わらなくなるまで繰り返す（輪になる定義は、段の数の限りで止まる）`
+known : s i e es ts ? knownBy s i e es [~(learn s 0 i e es ts) es~] 64 ts
 
-knownBy : v s i e es now n ts ? knownAt v s i e es now [~(learn v s 0 i e now ts) es~] n ts
+knownBy : s i e es now n ts ? knownAt s i e es now [~(learn s 0 i e now ts) es~] n ts
 
-knownAt : v s i e es now next n ts ?
+knownAt : s i e es now next n ts ?
 	n = 0 | ||now|| = ||next|| & level2 (||now|| - 1) now next : now
-	knownBy v s i e es next (n - 1) ts
+	knownBy s i e es next (n - 1) ts
 
 `2つの表が、番号 i から前まで同じか`
 level2 : i a b ?
@@ -324,34 +317,8 @@ level2 : i a b ?
 	a ' (i) = b ' (i) : level2 (i - 1) a b
 
 `後ろの行を、前に置く`
-learn : v s o i e es ts ?
-	i < e : ~(learn v s o (sibling i ts) e es ts) ~(learnRow (ts ' (i + 4)) s o (i + 4) (until v i e es ts) ts)
-
-`行 i を読む時の表。括りの欄では、i から後ろの行の名前は、まだ引けない`
-until : v i e es ts ?
-	v = 0 : es
-	delayed (ts ' (i + 1)) (finish i e ts) 0 es
-
-`p から e の前までに書いた名前を、後の行の物にする`
-delayed : p e i es ?
-	i < ||es|| & es ' (i + 3) = 0 & es ' (i + 1) >= p & es ' (i + 1) < e : ~(owner (0 - 2) i es) ~(delayed p e (i + es ' (i)) es)
-	i < ||es|| : ~(owner (es ' (i + 3)) i es) ~(delayed p e (i + es ' (i)) es)
-
-`番号 i の名前の、主を o に替える`
-owner : o i es ? entry (es ' (i + 1)) (es ' (i + 2)) o (es ' [(i + 4) ~ (i + es ' (i) - 1)])
-
-`関数の中から見る表`
-awake : es ?
-	asleep 0 es : woken 0 es
-	es
-
-asleep : i es ?
-	i < ||es|| & es ' (i + 3) = 0 - 2 : 1
-	i < ||es|| : asleep (i + es ' (i)) es
-
-woken : i es ?
-	i < ||es|| & es ' (i + 3) = 0 - 2 : ~(owner 0 i es) ~(woken (i + es ' (i)) es)
-	i < ||es|| : ~(owner (es ' (i + 3)) i es) ~(woken (i + es ' (i)) es)
+learn : s o i e es ts ?
+	i < e : ~(learn s o (sibling i ts) e es ts) ~(learnRow (ts ' (i + 4)) s o (i + 4) es ts)
 
 `i は、行の木。名前だけの行は、名前と同じ欄。p~ の行は、p の欄を撒く`
 learnRow : k s o i es ts ?
@@ -365,38 +332,7 @@ nameOf : i ts ?
 	ts ' (i) = aTerm : nameOf (i + 4) ts
 	ts ' (i) = aPre : nameOf (i + 4) ts
 
-`まだ引けない欄を使う定義は、値が !_ なので、並びから消える`
-learnName : j s o r es ts ?
-	ahead (ts ' (r)) s r es ts : entry (ts ' (j + 1)) (ts ' (j + 2)) o [0 0 4 0 0 0]
-	~(entry (ts ' (j + 1)) (ts ' (j + 2)) o (capped (form s r es ts))) ~(fields s r es ts)
-
-`番号 i の節を読むと、まだ引けない欄の名前に当たるか。関数の中は、呼ぶ時に読む`
-ahead : k s i es ts ?
-	k = aName : unborn s (ts ' (i + 1)) (ts ' (i + 2)) es
-	k = aLambda : 0 > 1
-	k = aGet & s ' (ts ' (i + 1)) = \' : ahead (ts ' (i + 4)) s (i + 4) es ts
-	k = aGet : ahead (ts ' (right i ts)) s (right i ts) es ts
-	(k = aBracket | k = aIndent) & vessel i ts : aheadRows s (i + 4) (sibling i ts) [~(names (i + 4) (sibling i ts) ts) es~] ts
-	ts ' (i + 3) > 4 : aheadIn s (i + 4) (sibling i ts) es ts
-
-aheadIn : s i e es ts ?
-	i < e : ahead (ts ' (i)) s i es ts | aheadIn s (sibling i ts) e es ts
-
-unborn : s p e es ?
-	seek s 0 p e 0 es | seek s (0 - 1) p e 0 es : 0 > 1
-	seek s (0 - 2) p e 0 es : 1
-
-`欄の行を、上から順に`
-aheadRows : s i e es ts ?
-	i < e & ts ' (i + 4) = aDefine : ahead (ts ' (right (i + 4) ts)) s (right (i + 4) ts) (until 1 i e es ts) ts | aheadRows s (sibling i ts) e es ts
-	i < e : aheadRows s (sibling i ts) e es ts
-
-`欄の名前だけの表`
-names : i e ts ?
-	i < e & ts ' (i + 4) = aDefine : ~(titled (nameOf (i + 8) ts) ts) ~(names (sibling i ts) e ts)
-	i < e : names (sibling i ts) e ts
-
-titled : j ts ? entry (ts ' (j + 1)) (ts ' (j + 2)) 0 [0 0 0 0 0 0]
+learnName : j s o r es ts ? ~(entry (ts ' (j + 1)) (ts ' (j + 2)) o (capped (form s r es ts))) ~(fields s r es ts)
 
 `段の数の限り`
 capped : w ?
@@ -404,11 +340,14 @@ capped : w ?
 	w
 
 fields : s r es ts ?
-	(ts ' (r) = aBracket | ts ' (r) = aIndent) & vessel r ts : learn 1 s r (r + 4) (sibling r ts) (known 1 s (r + 4) (sibling r ts) es ts) ts
+	(ts ' (r) = aBracket | ts ' (r) = aIndent) & vessel r ts : learn s r (r + 4) (sibling r ts) (known s (r + 4) (sibling r ts) es ts) ts
 
 poured : w o es ?
 	w ' 0 = 0 & w ' 4 > 0 & o = 0 : pour (w ' 4) (0 - 1) 0 es
 	w ' 0 = 0 & w ' 4 > 0 : pour (w ' 4) o 0 es
+
+`番号 i の名前の、主を o に替える`
+owner : o i es ? entry (es ' (i + 1)) (es ' (i + 2)) o (es ' [(i + 4) ~ (i + es ' (i) - 1)])
 
 pour : b o i es ?
 	i < ||es|| & es ' (i + 3) = b : ~(owner o i es) ~(pour b o (i + es ' (i)) es)
@@ -442,7 +381,7 @@ solve : s i es ts ? solveBy (ts ' (i)) s i es ts
 solveBy : k s i es ts ?
 	ts ' (i + 3) = 4 : only i ts
 	k = aProduct : gathered i (flow s (i + 4) (sibling i ts) 0 es ts) ts | whole (i + 4) ts
-	k = aLambda : opening s i (awake es) ts
+	k = aLambda : opening s i es ts
 	k = aBracket : cased s i es ts
 	k = aComma & ts ' (right i ts) = aHole : remade i [~(held s (i + 4) es ts) ~(only (right i ts) ts)] ts
 	remade i (solved s (i + 4) (sibling i ts) es ts) ts
@@ -453,18 +392,15 @@ held : s i es ts ?
 	ts ' (i) = aIndent : cased s i es ts
 	solve s i es ts
 
-`同じ種類の節に戻す`
-remade : i xs ts ? node (ts ' (i)) (ts ' (i + 1)) (ts ' (i + 2)) xs
-
 `括り。欄を持つ括りなら、中で名前が見える`
 cased : s i es ts ?
 	ts ' (i + 3) = 4 : only i ts
-	vessel i ts : remade i (written s (i + 4) (sibling i ts) (known 1 s (i + 4) (sibling i ts) es ts) ts) ts
+	vessel i ts : remade i (written s (i + 4) (sibling i ts) (known s (i + 4) (sibling i ts) es ts) ts) ts
 	remade i (remade (i + 4) (held s (i + 8) es ts) ts) ts
 
 `欄の行`
 written : s i e es ts ?
-	i < e : ~(remade i (writing s (i + 4) (until 1 i e es ts) ts) ts) ~(written s (sibling i ts) e es ts)
+	i < e : ~(remade i (writing s (i + 4) es ts) ts) ~(written s (sibling i ts) e es ts)
 
 `i は、行の木。: の左は、書いたまま`
 writing : s i es ts ?
@@ -640,7 +576,7 @@ countable : ws ?
 
 `---- 全体 ----`
 
-settle : s ts ? settled s 0 (||ts||) (known 0 s 0 (||ts||) [10 0 0 0 0 0 0 0 0 0] ts) ts
+settle : s ts ? settled s 0 (||ts||) (known s 0 (||ts||) [10 -1 -1 0 0 0 0 0 0 0] ts) ts
 
 `いちばん外の行。定義の右辺だけが、関数のまま渡る`
 settled : s i e es ts ?

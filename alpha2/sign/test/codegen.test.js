@@ -17,7 +17,7 @@ const seed = Number(option("--seed", 1));
 const count = Number(option("--random", 300));
 const only = option("--only", null);
 
-const before = ["lexer", "parser", "tree", "coproduct", "value", "kind", "codegen", target].map((f) => read(`alpha2/sign/${f}.sn`)).join("\n");
+const before = ["lexer", "parser", "tree", "tables", "coproduct", "value", "kind", "codegen", target].map((f) => read(`alpha2/sign/${f}.sn`)).join("\n");
 
 // ---------------------------------------------------------------- 手で選んだソース
 const T = (s) => s.split("⏎").join("\n").split("⇥").join("\t") + "\n";
@@ -82,6 +82,13 @@ const HAND = [
   "s ' 1⏎t⏎||t||⏎s : `abc`⏎t : [s~ s~]⏎n : [~m 4]⏎n ' 1~⏎m : [1 2 3]⏎[~n ~m]",
   "y : n ?⏎⇥n > 0 : y (n / 0)⏎⏎g : n ? [(y n) 2]⏎⏎g 3",
   "f : x ? x⏎⏎nope⏎nope + 1⏎f nope⏎f⏎f + 1⏎_⏎[[3]]⏎((f 2))",
+  // 同じ名前の2つ目の定義：上の行と、上で書いた関数と、2つ目の右辺は、前の定義を見る
+  "x : 5⏎x⏎x : 6⏎x", "x : 5⏎⏎f : n ? n + x⏎⏎f 1⏎x : 6⏎f 1⏎x", "rate : 100⏎rate : rate + 8⏎rate : rate * 2⏎rate", "k + 1⏎k : 5⏎k : 7⏎k",
+  "fare : d ? d * 20⏎⏎fare 3⏎fare : d ? (fare d) + 100⏎⏎fare 3⏎fare : d ?⏎⇥d < 1 : 0⏎⇥(fare (d - 1)) + 1⏎⏎fare 2", "x : 2⏎⏎f : x ? x * 10⏎⏎x : 3⏎f x⏎g : y ? y + x⏎⏎x : 4⏎g x",
+  // 演算子の定義：右辺はいつもの演算子、結合の強さは表のまま、両側・左・右の欠けた形、比べと論理、2つ目の定義
+  "[+] : a b ? (a + b) % 7⏎⏎5 + 4 + 6⏎([+ 2]) 6⏎[6 +] 3⏎10 * 2 + 3⏎f : x ? x + x * 3⏎⏎f 5", "[-] : a b ? b - a⏎⏎10 - 3⏎([- 3]) 10⏎-4 - 1⏎1 - 2 - 3",
+  "area : w h ? w + h⏎⏎area 3 4⏎[+] : a b ? a * b⏎⏎[+] : a b ? (a + b) - 1⏎⏎area 3 4⏎3 + 4", "[<] : a b ? b - a⏎⏎3 < 10⏎[<] : a b ? a * b⏎⏎3 < 10⏎3 <= 10",
+  "[|] : a b ? a * 100 + b⏎⏎3 | 4⏎(1 / 0) | 4⏎3 & 4 | 5", "[%] : a b ?⏎⇥b < 1 : a⏎⇥(a % b) + 1⏎⏎7 % 3⏎7 % 0⏎(7 % 3) * 10", "[+] : a b ? a * 10 + b⏎⏎add : c d ? c + d + 1⏎⏎add 2 3⏎xs : 3 4⏎||xs|| + (xs ' 1)",
   // 文字：足し引き・比べ・終わりの外
   "\\a + 1⏎(\\a - \\b)⏎(\\a + 9223372036854775807)⏎(\\a + 2000000)⏎(\\a - 200)⏎\\a < \\b⏎\\b < \\a⏎0u3042⏎0u110000⏎0uD800⏎0u41 = \\A⏎\\あ⏎`あいう`⏎f : c ? c + 1⏎⏎g : c d ? c - d⏎⏎f \\a⏎f (f \\a)⏎g \\z \\a⏎f 0u10FFFF⏎f 0uD7FF⏎(g \\z \\a) * 2",
   // 引く・切り出す：前から、後ろから、外れ、向きの逆
@@ -135,7 +142,6 @@ const TIDY = [
 // ---------------------------------------------------------------- 断るソース：行と理由
 const REFUSED = [
   ["3 body-bare-row-between", "f : x ?⏎⇥x > 5 : 1⏎⇥x > 0⏎⇥x = 3 : 7⏎⇥9⏎⏎f 1"],
-  ["4 name-duplicate", "a : 1⏎b : 2⏎⏎a : 3⏎a"],
   ["1 name-cycle", "a : b + 1⏎b : a + 1⏎a"],
   ["1 name-cycle", "x : x⏎x"],
   ["4 name-cycle", "f : x ? v⏎⏎1⏎v : f 1⏎v"],

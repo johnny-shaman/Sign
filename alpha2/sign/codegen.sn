@@ -638,7 +638,7 @@ barren : src ?
 compiled : rs ?
 	!(verdict rs) : assembled (layout rs) (origin rs)
 
-assembled : s ls ? finished s (elaborate s (numbered 0 0 ls (settle s (arrange s))))
+assembled : s ls ? finished s (elaborate s (numbered 0 0 ls (settle s (tabled s (arrange s)))))
 
 finished : s cs ?
 	!(flaw 0 cs) : generated s (kinded cs)
@@ -651,7 +651,7 @@ complaint : src ? complained (rows 0 1 0 0 src)
 
 complained : rs ? complained1 (layout rs) (origin rs)
 
-complained1 : s ls ? complained2 (elaborate s (numbered 0 0 ls (settle s (arrange s))))
+complained1 : s ls ? complained2 (elaborate s (numbered 0 0 ls (settle s (tabled s (arrange s)))))
 
 complained2 : cs ? flaw 0 cs | flaw 0 (kinded cs)
 

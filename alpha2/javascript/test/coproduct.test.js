@@ -447,7 +447,7 @@ const extraRefused = [
 for (const [name, src, want, kind, extra] of extraPasses) checkPass(`追加 ${name}`, src, want, kind, extra);
 for (const [name, src, want] of extraRefused) checkRefused(`追加 ${name}`, src, want);
 // 片 D1-8：トップレベルの自分の定義の2つ目は断らずに、新しく同じ名前を付ける（仕様 P2。主の Claude の問い [2026-11-30 00:01:12 UTC d4d78e65] に、
-// U〔答え〕[2026-11-30 01:23:09 UTC = 10:23:09 JST d4d78e65]「1 Y / 2 Y / 3 Y」）。実装は2つ目の行を name-duplicate で断る（仕様 §6.4）ので落ちる。
+// U〔答え〕[2026-11-30 01:23:09 UTC = 10:23:09 JST d4d78e65]「1 Y / 2 Y / 3 Y」）。2つ目の行には information を1つ出す（tables.js）。
 for (const [name, src] of [["D1 同じ名前の定義が2つでも断らない p : 1 ⏎ p : 2", "p : 1\np : 2"]]) {
 	total++;
 	let e = null;
@@ -2223,6 +2223,8 @@ const checkPasses = [
 	["直した 仮置きの上の無名の関数（f の中）（前は G7）", src(["g : [say] ? say 1", "f : [x ~xs] ? [z ? (g [say : [y ? f [1 2]]]) z]", "f [1 2]"]), "(apply f [1 2])", "未知", { diagCount: 0 }],
 	// 片イ（R120）：裸の仮引数・行の混ざったブロック・入れ子の分解・形の違う要素の List から引いた物は種類の未知な項のままで、後ろの項は積む予想で通る。
 	// 引いた物が中身の見えない A なことは根の種類（未知）で見る。
+	// 同じ名前の欄は、後に書いた方だけが残る（利用者 2027-01-01「飽くまで新しく定義する」）ので、中身に関数は見えない。
+	["同じ名前の欄の ~rest を撒く：残るのは後の k : 5", src(["inc : x ? x + 1", "q3 :", "\tk : inc", "\tk : 5", "", SPREAD_REST, "f q3"]), "(apply f q3)", "A"],
 	["穴 裸の仮引数から引く（前は G7）", src([...M, "mp : f [x ~y] ? (f ' say) 1", "mp m [1 2]"]), "(apply mp (construct m [1 2]))", "未知"],
 	["穴 行の混ざったブロックは構造体でない（前は G7）", src(["inc : x ? x + 1", "sa : [say] ? say 21", "w :", "\tsay : inc", "\t5", "", "sa w"]), "(apply sa w)", "未知"],
 	["穴 入れ子の分解の名前は未知（前は G7）", src(["nd : [[a b] c] ? a 1", "nd [[1 2] 3]"]), "(apply nd [[1 2] 3])", "未知"],
@@ -2232,7 +2234,6 @@ const checkRefusedRows = [
 	// 直した（F2・反証 F3）：行の混ざったブロック・同じ名前の欄・欄の混ざった括り・撒く項を含む並びは、形は中身の見えない
 	// A だが中身に関数が見える。`~rest` は中身を持ち越すので、撒けば呼んだ行で G7（直に撒く `q~` と同じ）。
 	["直した 混ざったブロックの ~rest を撒く", src([...MIX, SPREAD_REST, "f q"]), "G7", [["f", "A(U)"]]],
-	["直した 同じ名前の欄の ~rest を撒く", src(["inc : x ? x + 1", "q3 :", "\tk : inc", "\tk : 5", "", SPREAD_REST, "f q3"]), "G7", [["f", "A(U)"]]],
 	["直した 欄の混ざった括りの ~rest を撒く", src(["inc : x ? x + 1", "g : [~r] ? 5 r~", "g [a : inc", "5]"]), "G7", [["g", "A(U)"]]],
 	// 撒く項を含む並びの行は、片イ（R123）で inc が `_`（前の綴り）になって通る（上の checkPasses へ移した）。
 	// 中身の見えない A（`$inc`）の実体を先に作っても、中身に関数の見える器は別の実体（鍵が A(U)）。数の字面は 2026-10-19
@@ -9219,7 +9220,7 @@ for (const [name, wrap, lines, want, k] of r111Written) {
 	else fail(`R138 ${name}`, `got: ${got}  want: ${want} line ${line}`, e ? String(e.message) : "");
 }
 // §6：`x : _` は恒等射の定義（書かなかったことにならない）で、席を取る普通の定義。片 D1-8 から、トップレベルの自分の定義の2つ目 `x : 5` は
-// 断らずに新しく x という名前を付ける（仕様 P2・§6.4）。実装は2行目を name-duplicate で断るので落ちる。
+// 断らずに新しく x という名前を付ける（仕様 P2・§6.4）。
 for (const [name, lines] of [["D1 §6 x : _ ⏎ x : 5 は断らない", ["x : _", "x : 5"]]]) {
 	total++;
 	const e = refusalOfSrc(r111(lines));
@@ -9481,10 +9482,10 @@ for (const [name, s, want, line] of refusalLines) {
 // 関数の本体でない字下げのブロック（`ob :` のブロック。w は欄の名前（P2）で、実装は種類を決めない、§6.4）に置いて見る。答えは前の UW と同じ（通る行は ob の定義の行の木で見る）。
 const UW = (row) => src(["inc : x ? x + 1", "ob :", "\tw : inc", "\tw : 6", `\t${row}`, "", "ob"]);
 const undecidedMarkPasses = [
-	["Q85 (i) 値の印の -w 2 は通る", UW("-w 2"), "(: ob (block (: w inc) (: w 6) (construct -w 2)))", null, { at: -2 }],
-	["Q85 (i) !w 2 も通る", UW("!w 2"), "(: ob (block (: w inc) (: w 6) (construct !w 2)))", null, { at: -2 }],
-	["Q85 (i) ||w|| 2 も通る", UW("||w|| 2"), "(: ob (block (: w inc) (: w 6) (construct ||w|| 2)))", null, { at: -2 }],
-	["Q85 (k) 1項の w~ は並びでないので通る", UW("w~"), "(: ob (block (: w inc) (: w 6) w~))", null, { at: -2 }],
+	["Q85 (i) 値の印の -w 2 は通る", UW("-w 2"), "(: ob (block (: w'1 inc) (: w 6) (construct -w 2)))", null, { at: -2 }],
+	["Q85 (i) !w 2 も通る", UW("!w 2"), "(: ob (block (: w'1 inc) (: w 6) (construct !w 2)))", null, { at: -2 }],
+	["Q85 (i) ||w|| 2 も通る", UW("||w|| 2"), "(: ob (block (: w'1 inc) (: w 6) (construct ||w|| 2)))", null, { at: -2 }],
+	["Q85 (k) 1項の w~ は並びでないので通る", UW("w~"), "(: ob (block (: w'1 inc) (: w 6) w~))", null, { at: -2 }],
 	// 寄せ1（R128）から本体の `⇥w : 2` は枝で、`w~ 2` の w は読みが決まっている。条件 w が未定義の名前なら G22（R128・R21）なので、ファイルに `w : 2` を
 	// 置いた（`w~ 2` の w はファイルの w）。
 	["Q85 (k) 読みの決まった w の w~ 2 は通る（w はファイルの w）", src(["w : 2", "t : y ?", "\tw : 2", "\tw~ 2", "", "t 1"]), "(apply t 1)", "A"],
@@ -9801,7 +9802,7 @@ const r131Order = [
 	// 並びの中の中置の項は名前でも括りでもない項なので、括りの中の `:` より先に param-not-name（並びでない左の `x , [y : 1] ' 0` は上の r131Shapes で R131）。
 	["並びの中置の項は param-not-name が先：h : x [y : 1] ' 0 ? x", src(["h : x [y : 1] ' 0 ? x", "", "h 1"]), "param-not-name", 1],
 	// ファイルの全部の行で見る物との順（寄せ2 の確かめ）：R130 の body-bare-row-between は R131 の後（前の行でも）。トップレベルの自分の定義の2つ目は、
-	// 片 D1-8 から断らずに新しく同じ名前を付ける（仕様 P2）ので、下の形は1行目の R131。実装は R131 より先に3行目を name-duplicate で断るので落ちる（仕様 §6.4）。
+	// 片 D1-8 から断らずに新しく同じ名前を付ける（仕様 P2）ので、下の形は1行目の R131。
 	["D1 トップレベルの自分の定義の2つ目は断らないので R131（1行目）", src(["h : x [y : 1] ? x", "a : 1", "a : 2"]), "param-default-bracket", 1],
 	["R130 の body-bare-row-between より先（前の行でも）", src(["g : x ?", "\tx > 0 : 1", "\t5", "\t0", "", "h : x [y : 1] ? x"]), "param-default-bracket", 6],
 	// 2026-11-08 の R138（片2）：手で書いた `!_` と書いた空の器は、読む段で R131 より先に断る（bunmen11 §1.2 の順。前は `[y : !_]`・`[y : []]` も R131 の unit の言い分）。
@@ -9891,6 +9892,21 @@ for (const [name, s, must, mustNot] of r131Messages) {
 // 閉じた）。既定値の行の右に見えるのは前の仮引数まで（D documents/en-us/guide/function_guide.md:104 の "preceding parameters"）。
 {
 	const L = (...a) => a.join("\n");
+	// 同じブロックの2つ目の定義は、その行に information を1つ（利用者 2027-01-01「飽くまで新しく定義する」）。[名前, ソース, 「行:重さ/名前」]
+	for (const [name, s, want] of [
+		["ファイルの行", L("x : 5", "x", "x : 6", "x"), ["3:information/x"]],
+		["3つ書けば、2つ目から1つずつ", L("x : 5", "x : x + 1", "x : x * 2", "x"), ["2:information/x", "3:information/x"]],
+		["関数と値", L("rate : n ? n * 3", "rate : 7", "rate"), ["2:information/rate"]],
+		["構造体の欄", L("lamp :", "\thue : 1", "\tlum : 2", "\thue : 3", "", "lamp"), ["4:information/hue"]],
+		["演算子の2つ目の定義", L("[+] : a b ? (a + b) % 7", "[+] : a b ? (a + b) % 5", "3 + 4"), ["2:information/[+]"]],
+		["いつもの演算子を新しく定義するだけなら、知らせは無い", L("[+] : a b ? (a + b) % 7", "3 + 4"), []],
+		["内側の欄が外と同じ名前でも、知らせは無い", L("x : 5", "s :", "\tx : x + 1", "\ty : 2", "", "s"), []],
+	]) {
+		total++;
+		const got = resolve(s).diagnostics.filter((d) => d.reason === "name-duplicate").map((d) => `${d.line}:${d.severity}/${/^\`(.*?)\`/.exec(d.message)[1]}`);
+		if (JSON.stringify(got) !== JSON.stringify(want)) fail(`2つ目の定義の知らせ ${name}`, `got: ${JSON.stringify(got)}  want: ${JSON.stringify(want)}`);
+		else ok(`2つ目の定義の知らせ ${name}`);
+	}
 	// [名前, ソース, 最後の木, 種類, name-shadow の「行:名前」（並べ替え）, ほかの診断の「重さ/reason」（並べ替え）]
 	const r133Notices = [
 		["ファイルの定義を隠す h : inc ? inc 5 ⏎ h 2", L("inc : x ? x + 1", "h : inc ? inc 5", "h 2"), "(apply h 2)", "A", ["2:inc"]],
@@ -11487,7 +11503,7 @@ const unitLeafShow = (x) => {
 		["3. は行の順：[] ⏎ !_ 5 は1行目の empty-written", ["[]", "!_ 5"], ew("[]")],
 		["3. は行の順：!_ 5 ⏎ [] は1行目の void-written", ["!_ 5", "[]"], vw("!_")],
 		["未定義の名前は断らない：nope 5 ⏎ !_ 5 は2行目の void-written", ["nope 5", "!_ 5"], vw("!_", 2)],
-		// 片 D1-8：トップレベルの自分の定義の2つ目は断らない（仕様 P2）ので通る。実装は3行目を name-duplicate で断るので落ちる（仕様 §6.4）。
+		// 片 D1-8：トップレベルの自分の定義の2つ目は断らない（仕様 P2）ので通る。
 		["D1 未定義の名前は断らない：nope 5 ⏎ a : 1 ⏎ a : 2 は通る", ["nope 5", "a : 1", "a : 2"], null, null, null],
 		["未定義の名前は断らない：nope 5 ⏎ h : x x ? 5 は2行目の name-duplicate", ["nope 5", "h : x x ? 5"], { reason: "name-duplicate", line: 2 }],
 		["h : 5 ? nope は param-not-name", ["h : 5 ? nope"], { reason: "param-not-name", line: 1 }],
@@ -11530,7 +11546,7 @@ const unitLeafShow = (x) => {
 		["包みの下でも：w0 : [!_] は席の名前", ["w0 : [!_]"], "(: w0 [!_])", "A", []],
 		["包みの下でも：欄の右辺 p : [s : [!_]]", ["p : [s : [!_]]"], "(: p [s : [!_]])", "A", []],
 		["包みの下でも：本体の t : x ? [!_] x", ["t : x ? [!_] x"], "(: t (? [x] (apply [!_] x)))", "A", []],
-		// x : _ は席を取る普通の定義で、片 D1-8 からトップレベルの自分の定義の2つ目は断らない（仕様 P2）。実装は2行目を name-duplicate で断るので落ちる（仕様 §6.4）。
+		// x : _ は席を取る普通の定義で、片 D1-8 からトップレベルの自分の定義の2つ目は断らない（仕様 P2）。
 		["D1 x : _ ⏎ x : 5 は通る", ["x : _", "x : 5"], null, null, null],
 
 		// 6. 席の口は並び全体（`||_||` と同じ数え方。`[!_]` は U [22:52:02]、ほかの席は R。値の段に点なしはまだ）。区間は口1つのまま

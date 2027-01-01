@@ -17,15 +17,21 @@ const seed = Number(option("--seed", 1));
 const count = Number(option("--random", 500));
 const size = Number(option("--size", 120));
 
-const before = `${["lexer", "parser", "tree", "coproduct"].map((f) => read(`alpha2/sign/${f}.sn`)).join("\n")}
-solution : s ? settle s (arrange s)
-blamed : s ? snag (settle s (arrange s))
+const before = `${["lexer", "parser", "tree", "tables", "coproduct"].map((f) => read(`alpha2/sign/${f}.sn`)).join("\n")}
+solution : s ? settle s (tabled s (arrange s))
+blamed : s ? snag (settle s (tabled s (arrange s)))
 `;
 
 // ---------------------------------------------------------------- 節の並びを読む
 const [ROW, BRACKET, NORM, ABS, INDENT, TERM, POST] = [0, 1, 2, 3, 4, 5, 7];
 const [NAME, UNIT, DEFINE, LAMBDA, PRODUCT, VOID, HOLE] = [14, 15, 18, 19, 28, 40, 42];
 const [CALL, SHORT, COMPOSE, ANY, STREAM, WHICH] = [43, 44, 45, 46, 47, 48];
+/** 節の綴り。演算子の名前は括り、作った口（綴りの無い名前）には名前を付け、作った `~`（頭と尻が 0）は `~` と書く（tables.sn）。 */
+const lettersOf = (k, from, to, text) => {
+  const s = text.slice(from, to);
+  if (k === POST && !to) return "~";
+  return k !== NAME ? s : s ? (/^\w/.test(s) ? s : `[${s}]`) : `gap_${from}`;
+};
 /** 節を { k, text, kids } の木にする。大きさが合わなければ断る。 */
 function nodes(ns, text) {
   const read = (i) => {
@@ -33,7 +39,7 @@ function nodes(ns, text) {
     let j = i + 4;
     for (; j < i + ns[i + 3]; j += ns[j + 3]) kids.push(read(j));
     if (!(ns[i + 3] >= 4) || j !== i + ns[i + 3]) throw new Error(`節の大きさが合いません（番号 ${i}）`);
-    return { k: ns[i], text: text.slice(ns[i + 1], ns[i + 2]), kids };
+    return { k: ns[i], text: lettersOf(ns[i], ns[i + 1], ns[i + 2], text), kids };
   };
   const rows = [];
   for (let i = 0; i < ns.length; i += ns[i + 3]) rows.push(read(i));
@@ -115,7 +121,8 @@ const respell = (rows, source) => ((shuts = /\n\t\t\S+ : .*(\n\t\t.*)*\n\t\?/.te
  * 2つ以上の値を口へ渡す行は比べない（resolve.js は alpha1 のまま、並びを繋いで口を前から埋める。compiler は、器1つを口1つで受ける）。
  */
 const bare = (w) => {
-  const s = w.replace(/[\s[\](){}·]/g, "");
+  // JS は、同じ名前の前の方の定義を `x'1`、作った口を `l'1` と書く（tables.js）。
+  const s = w.replace(/\b[lr]'\d+|gap_\d+/g, "gap").replace(/(?<=\S)'\d+/g, "").replace(/[\s[\](){}·]/g, "");
   return s === "id" ? "_" : s;
 };
 /** 節の綴り。中置は、JS と同じに演算子を先に書く。 */
@@ -347,12 +354,17 @@ const HAND = [
   ["p ' f 1 2", "[p ' f] 1 2"], ["p ' k 1", "[p ' k] 1"], ["inc p ' k 1", "[inc [p ' k]] 1"], ["xs ' [1 ~ 2] 3", "[xs ' [1 ~ 2]] 3"], ["inc xs ' 1~ 3", "[inc [xs ' 1~]] 3"],
   // 呼ぶ時に決まる並び。
   ["g : q ? @q inc 2", "g : q ? @q inc 2"], ["g : q ? add 1 @q 2", "g : q ? [add 1] @q 2"], ["g : q ? inc 1 @q 2", "g : q ? [inc 1] @q 2"], ["g : q ? put 1 @q 2", "g : q ? [put 1] @q 2"], ["g : q ? put 1 2 @q", "g : q ? [put 1] 2 @q"], ["g : q ? inc hd 1 @q", "g : q ? hd [inc 1] @q"], ["g : q ? [inc hd] 1 2 @q 6", "g : q ? [inc hd] 1 2 @q 6"], ["g : q ? thr 1 [inc hd] 2 3 @q 6", "g : q ? [inc hd] [thr 1 2 3] @q 6"], ["[inc | dbl] 5 inc 2", "[inc | dbl] 5 inc 2"], ["[1 | 2] 5 inc 2", "[1 | 2] 5 [inc 2]"], ["g : [q] ? add 1 q 2", "g : [q] ? [add 1] q 2"],
-  // ファイルの行の定義は、下の行からも引ける。括りの欄は、書いた順に引く。関数の中で使うなら、呼ぶ時には在る。
-  ["a : [b _]\n\nb : add\n\na 1 inc 2", "inc [a 1 2]"], ["b : add\n\na : [b _]\n\na 1 inc 2", "inc [a 1 2]"], ["a : [\n\tk : b\n]\n\nb : add\n\nput 1 a", "put 1 a"], ["a : [\n\tb : 1\n\tc : b\n]\n\nb : add\n\nput 1 a", "put 1 a"], ["a : [\n\tc : b\n\tb : 1\n]\n\nput 1 a", "put 1…"], ["a : x ? b x 1\n\nb : add\n\ninc a 1 2", "[a [inc 1]] 2"], ["a : p ' b\n\nb : add\n\nadd 1 a 2", "[add 1] a 2"],
+  // ファイルの行の定義は、下の行からも引ける。括りの欄も、後ろの行の欄を引ける。
+  ["a : [b _]\n\nb : add\n\na 1 inc 2", "inc [a 1 2]"], ["b : add\n\na : [b _]\n\na 1 inc 2", "inc [a 1 2]"], ["a : [\n\tk : b\n]\n\nb : add\n\nput 1 a", "put 1 a"], ["a : [\n\tb : 1\n\tc : b\n]\n\nb : add\n\nput 1 a", "put 1 a"], ["a : [\n\tc : b\n\tb : 1\n]\n\nput 1 a", "put 1 a"], ["a : x ? b x 1\n\nb : add\n\ninc a 1 2", "[a [inc 1]] 2"], ["a : p ' b\n\nb : add\n\nadd 1 a 2", "[add 1] a 2"],
+  // 同じ名前の2つ目の定義からは、新しい表。上の行と、2つ目の定義の右辺は、前の定義を見る（tables.sn）。
+  ["g : add\n\ng : inc\n\ng 1 2", "[g 1] 2"], ["g : add\n\nh : [g _ 5]\n\ng : inc\n\nh 1 2", "[h 1] 2"], ["g : add\n\nh : x y ? g x y inc\n\ng : inc\n\ng : x y ? g x y\n\ng 1 2", "g 1 2"],
+  ["inc : add\n\ninc 1 2", "inc 1 2"], ["r : [\n\tadd : inc\n\ta : add 1 2\n\tadd : add 7\n]\nr ' add 2 3", "[r ' add] 2 3"],
+  // 演算子の定義。付け直した演算子を通る所は、呼び出しになる。結合の強さは、演算子表のまま。
+  ["[+] : a b ? a * b\n\ninc 2 + 3 * 4", "inc [[+] 2 [3 * 4]]"], ["[+] : a b ? a * b\n\n[+] 1 2 3", "[+] [1 2 3]~"], ["[+] : a b ? a * b\n\nthr 1 2 3 + 4", "thr 1 2 [[+] 3 4]"], ["[+] : a b ? a * b\n\nt : w h ? w + h\n\ninc t 2 3", "t [inc 2] 3"],
   // 仮引数の名前は、外の関数を隠す値。
   ["g : inc ? add 1 inc 2", "g : inc ? [add 1 inc] 2"], ["g : inc ? inc 1", "g : inc ? inc 1"], ["g : x ? add x inc 2", "g : x ? inc [add x 2]"],
-  // 欄は、書いた行から後ろで見える。関数の中からは、全部見える。
-  ["r : [\n\tadd : inc\n\ta : add 1 inc 2\n]", "r : [\n\tadd : inc\n\ta : [add 1] [inc 2]\n]"], ["r : [\n\ta : add 1 inc 2\n\tadd : inc\n]", "r : [\n\ta : inc [add 1 2]\n\tadd : inc\n]"],
+  // 欄は、括りの中の全部の行から見える。
+  ["r : [\n\tadd : inc\n\ta : add 1 inc 2\n]", "r : [\n\tadd : inc\n\ta : [add 1] [inc 2]\n]"], ["r : [\n\ta : add 1 inc 2\n\tadd : inc\n]", "r : [\n\ta : [add 1] [inc 2]\n\tadd : inc\n]"],
   ["r : [\n\ta : x ? add 1 inc 2\n\tadd : inc\n]", "r : [\n\ta : x ? [add 1] [inc 2]\n\tadd : inc\n]"], ["r : [\n\tm : add\n\tn : m 1\n]\nr ' n 2 3", "[[r ' n] 2] 3"],
   ["q : [\n\tp~\n\tc : f 1 inc 2\n]", "q : [\n\tp~\n\tc : inc [f 1 2]\n]"], ["q : [\n\tp~\n\tk : inc\n]\nq ' k 2 3", "[[q ' k] 2] 3"],
   // 撒いた欄と外の名前が同じなら、外の名前が勝つ。
@@ -364,8 +376,8 @@ const HAND2 = [
   ["[df 5] 7", "[df 5] 7"], ["g : df 5", "g : df 5…"], ["ea inc 3", "inc [1 & ea 3]"], ["[df _ 5] inc 3", "inc [1 & [df _ 5] 3]"], ["kb :\n\t\tx : 1\n\t\t[y ~ys]\n\t? x + y\n\nkb 5 inc 3", "inc [1 & kb 5 3]"], ["dp 7", "dp 7"], ["dp inc 7", "[1 & dp] [1 & inc 7]"], ["df add 4 inc 3", "inc 3"], ["[df add 4 inc] 3", "[inc] 3"], ["1 df add 4 inc 3", "1 [1 & inc 3]"], ["dg 1 2 inc 3", "[1 & dg 1 2] [1 & inc 3]"], ["dg 1 2 3 4", "[1 & dg 1 2 3] 4"], ["df xs~", "coproduct-stream-arity"], ["df 5 _", "df 5 _…"], ["[df 5 _] 7", "[df 5 _] 7"],
 ].map(([row, want]) => [DEFS + DEFAULTS + row, want]);
 /** Sign で書いた道具そのもの。解いて綴り直した物から、同じ命令が出る。 */
-const ASKS = [["lexer", "preprocess `a+b  c`"], ["parser", "parse (preprocess `a+b  c`)"], ["tree", "arrange (preprocess `a+b  c`)"], ["coproduct", "blamed `a+b  c`"]];
-const TOOLS = ASKS.map(([name, ask], i) => `${i === 3 ? before : ASKS.slice(0, i + 1).map(([f]) => read(`alpha2/sign/${f}.sn`)).join("\n")}\n${ask}\n`);
+const ASKS = [["lexer", "preprocess `a+b  c`"], ["parser", "parse (preprocess `a+b  c`)"], ["tree", "arrange (preprocess `a+b  c`)"], ["tables", "tabled `a+b  c` (arrange (preprocess `a+b  c`))"], ["coproduct", "blamed `a+b  c`"]];
+const TOOLS = ASKS.map(([name, ask], i) => `${i === 4 ? before : ASKS.slice(0, i + 1).map(([f]) => read(`alpha2/sign/${f}.sn`)).join("\n")}\n${ask}\n`);
 
 /** 数を計算せず、受けた物を印を付けて並べるだけの定義。答えに適用の形がそのまま出て、途中に `!_` が出ない。 */
 const FREE = DEFS.replace("x + 1", "[91 x]").replace("x * 2\n", "[92 x]\n").replace("x + y * 2", "[93 x y]").replace("[x ~xs] ? x\n", "[x ~xs] ? [97 x]\n").replace("a * 3 + x", "[95 a x xs]").replace("x * 100 + y * 10 + z", "[94 x y z]").replace("fd : [-]", "fd : [~xs] ? [96 xs~]");

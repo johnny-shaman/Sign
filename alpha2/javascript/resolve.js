@@ -180,6 +180,7 @@ import { fileURLToPath } from "url";
 import { preprocessWithLines } from "./lexer.js";
 import { OPERATOR_DICT } from "./operator_table.js";
 import { OperationError } from "./errors.js";
+import { bindTables, isOperatorName, keyOf } from "./tables.js";
 
 const SPEC = "alpha1/docs/coproduct_spec.md";
 
@@ -218,6 +219,8 @@ let qLinesOf = null;
 // 中の行で断ったときにその行を持たせる（R127 の「書いた行」。2026-11-03 の片イの確かめの直し：前はその2つだけ
 // いちばん外の行を名指しし、parseRow の段で見る compare-chain などは中の行を名指しして割れていた）。
 const rowTreeLine = new WeakMap();
+// 項 → 前段の語の並びの中の場所 {words, from, at, to}（at が核の語）。名前の表（tables.js）が、語を書き直す時に読む。
+const termSpan = new WeakMap();
 // 行の木の中の `?` の木 → その行（R127。2026-11-06 の寄せ5、§5 Q85 (n)）。1行の本体の `?` は行の木でないので、括りの関数の実体の本体を解く間、
 // 書いた行をここから引く（materialize）。
 const opLine = new WeakMap();
@@ -501,8 +504,10 @@ function tokenize(words) {
       continue;
     }
     const pre = [];
+    const from = i;
     while (typeof words[i] === "string" && PREFIX_MARK.test(words[i])) pre.push(words[i++].slice(0, -1));
     if (i >= words.length) throw shapeError("front-end-shape", "前置の印の後ろに核がありません。");
+    const at = i;
     const core = makeCore(words[i++]);
     const post = [];
     while (typeof words[i] === "string" && POSTFIX_MARK.test(words[i])) post.push(words[i++].slice(1));
@@ -519,7 +524,9 @@ function tokenize(words) {
         meant = { c: "unit", nId: true };
       }
     }
-    toks.push({ t: "atom", term: { type: "atom", pre, core: meant, post } });
+    const term = { type: "atom", pre, core: meant, post };
+    termSpan.set(term, { words, from, at, to: i });
+    toks.push({ t: "atom", term });
   }
   return toks;
 }
@@ -2251,6 +2258,8 @@ function descOfTree(tree) {
 function rowsShape(trees) {
   const isField = (t) => !!t && t.t === "op" && t.sym === ":" && !!t.fieldName;
   if (trees.every(isField)) {
+    // 同じ名前の欄は、終わりの物だけが残る。演算子の定義は、欄にならない（tables.js）。
+    trees = trees.filter((t) => keyOf(t.fieldName) === t.fieldName && !isOperatorName(t.fieldName));
     const names = trees.map((t) => t.fieldName);
     if (new Set(names).size !== names.length || trees.some((t) => isSpreadNode(t.right))) return null;
     // 欄の右辺が書いた `!_`（`[s : !_]`）なら、`!_` を指す印 zero を付ける（R63。実体の中の `$s` は s と同じ `!_` と分かる値、R56）。
@@ -2741,6 +2750,8 @@ const DIAG_SEVERITY = {
   // 2026-11-04 の寄せ3（R133）：仮引数がファイルの定義か外の関数の仮引数を隠す（前は断り）。U〔答え〕[2026-10-29 12:12:33 32fe4b9c]「内側が勝つ」（押したボタンの文
   // 「…断りは information に下げる。」）。
   "name-shadow": "information",
+  // 同じブロックの2つ目の定義（利用者 2027-01-01「上書きじゃないねｗ / 飽くまで新しく定義する」）。そこから新しい表になる（tables.js）。
+  "name-duplicate": "information",
   // R21（2026-11-18）：見える範囲に定義の無い名前は `!_` と分かる値で、書いた所ごとに知らせる（undefinedNameNotices）。重さは利用者の答え「warning」。
   "name-undefined": "warning",
   // R143（片 p1）：長さの見えない器（`[~t]` の t）の要素が2つ以上の決まった口に届いた所。答えは `!_` で、言い分は「括りの口で受けて」。名前は実装で決めた所。
@@ -12160,14 +12171,27 @@ function holeMismatch(h, ts, n, ctx) {
 
 /**
  * ソースを前段に通し、中置を演算子表の段で組んだ行の木と、その元の行（1 から）を返す。余積はまだ解かない。alpha2/sign/tree.sn と同じ仕事をする所。
+ * bind なら、定義1つに名前を1つずつ付けた後の木を返す（tables.js）。notices は、いちばん外の行の番号 → 同じブロックの2つ目の定義。
  * @param {string} source
  */
-export function stageRows(source) {
+export function stageRows(source, bind = false) {
   const front = frontEnd(source);
-  rowLineOf = front.lineOf;
+  const added = new WeakMap(); // 名前の表が足した括りの行 → 元のソースの行
+  rowLineOf = (words) => front.lineOf(words) ?? added.get(words);
   qLinesOf = front.qLinesOf;
+  const parse = () => front.rows.map((words) => parseRow(words));
   try {
-    return { rows: front.rows.map((words) => parseRow(words)), lines: front.rows.map(front.lineOf) };
+    let rows = parse();
+    const lines = front.rows.map(front.lineOf);
+    if (!bind) return { rows, lines };
+    const { changed, notices } = bindTables(rows, front.rows, {
+      spanOf: (term) => termSpan.get(term),
+      scopesOf: lambdaScopes,
+      lineOf: (row) => rowTreeLine.get(row),
+      newRow: (words, line) => line !== undefined && added.set(words, line),
+    });
+    if (changed) rows = parse();
+    return { rows, lines, notices };
   } finally {
     rowLineOf = null;
     qLinesOf = null;
@@ -12184,9 +12208,11 @@ export function resolve(source, { typed = false } = {}) {
   let lines;
   // 行の木 → 元のソースの行（1 から）。断りと知らせに行を持たせる（R127。行の木を解く所で、今の行を F.line に置く）。
   const rowLines = new Map();
+  const again = new Map(); // いちばん外の行 → 同じブロックの2つ目の定義の知らせ
   try {
-    const stage = stageRows(source);
+    const stage = stageRows(source, true);
     lines = stage.rows;
+    for (const [at, ns] of stage.notices) again.set(lines[at], ns);
     lines.forEach((t, i) => rowLines.set(t, stage.lines[i]));
   } catch (e) {
     throw stackRefusal(e) || e; // 前段の深い括弧の入れ子でも、スタックの溢れは内部の例外にしない（stackRefusal の注）
@@ -12374,6 +12400,10 @@ export function resolve(source, { typed = false } = {}) {
       // その書いた行（atRow・materialize。前は実体の中の門は呼んだ行）。知らせも、行を持たない物はこの行を持つ（下の finally）。
       F.line = F.outerLine = rowLines.get(line);
       // R21：この行に書いた未定義の名前の知らせ（書いた所ごとに1つ、行を解く前に）。
+      for (const { name, line: at } of again.get(line) || []) {
+        const message = `\`${name}\` を、この行で新しく定義しました。ここから下の行は新しい方を見ます。上の行と、この行の右辺は、前の定義を見続けます。`;
+        diagnostics.push({ severity: DIAG_SEVERITY["name-duplicate"], reason: "name-duplicate", name, message, ...(at !== undefined && { line: at }) });
+      }
       for (const d of undefinedNotices.get(line) || []) diagnostics.push(d);
       const diagFrom = diagnostics.length;
       // 行を解いて木を返す。

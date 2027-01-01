@@ -3,7 +3,8 @@
  *   node test/structs.js [種] [本数] [的]
  *
  * 模型の決まりは4つ。書いた欄は、解が無くても席が残る。終わりに撒いた土台は、書いていない欄だけを埋める。並びへ撒くと、解の無い欄は消える。始めに
- * 撒いた構造体は、書いた欄だけがその場所で変わり、写した物（`k0 : h0`）は変わらない。撒いた欄と同じ名前の口があれば、口の方を見る（`c0`）。
+ * 撒いた構造体は、書いた欄だけがその場所で変わり、写した物（`k0 : h0`）は変わらない。
+ * 名前は、書いた順でなくブロックで決まる：欄の右辺から見えるのは、同じ括りに書いた欄の新しい値で、自分の名前だけは、外（口か、書く前の欄）を見る（`c0`）。
  */
 import { compile } from "../compile.js";
 import { runAll } from "./machine.js";
@@ -56,6 +57,12 @@ function field(defs, before) {
   if (defs.length) kinds.push(() => ((d) => [`${d.name} x`, (x) => d.make(x), `struct ${d.name}`])(pick(defs)));
   return pick(kinds)();
 }
+/** 並べ替えた写し。 */
+function shuffle(xs) {
+  const out = [...xs];
+  for (let i = out.length - 1; i > 0; i--) ((j) => ([out[i], out[j]] = [out[j], out[i]]))(rnd(i + 1));
+  return out;
+}
 function define(name, defs) {
   const names = [...NAMES].sort(() => rnd(3) - 1).slice(0, 1 + rnd(4));
   const rows = [];
@@ -63,18 +70,20 @@ function define(name, defs) {
     const [src, value, kind] = field(defs, rows);
     rows.push({ name: n, src: `${n} : ${src}`, value, kind });
   }
+  const seats = shuffle(rows);
   // 土台は2つまで。同じ欄を持つ土台どうしは断るので、重ならない物だけ。
   const taken = new Set();
   for (const d of defs) {
     if (rows.filter((r) => r.base).length > 1 || !rnd(2) || d.names.some((n) => taken.has(n))) continue;
     d.names.forEach((n) => taken.add(n));
     rows.push({ base: d, src: `(${d.name} x)~` });
+    seats.push(rows.at(-1));
   }
   const make = (x) => {
     const own = new Map();
     for (const r of rows) if (!r.base) own.set(r.name, r.value(x, own));
     const out = [];
-    for (const r of rows) {
+    for (const r of seats) {
       if (r.base) out.push(...r.base.make(x).s.filter(([n]) => !own.has(n)));
       else out.push([r.name, own.get(r.name)]);
     }
@@ -82,7 +91,7 @@ function define(name, defs) {
   };
   const ints = rows.every((r) => (r.base ? r.base.ints : r.kind === "int"));
   const kinds = new Map(rows.flatMap((r) => (r.base ? [...r.base.kinds].filter(([n]) => !rows.some((o) => o.name === n)) : [[r.name, r.kind]])));
-  return { name, names: make(1).s.map(([n]) => n), ints, kinds, make, src: `${name} : x ? [\n${rows.map((r) => `\t${r.src}\n`).join("")}]\n` };
+  return { name, names: make(1).s.map(([n]) => n), ints, kinds, make, src: `${name} : x ? [\n${seats.map((r) => `\t${r.src}\n`).join("")}]\n` };
 }
 
 /** 構造体を持つトップレベルの名前と、それを書き換える関数。値は、書き換えるたびに模型の中でも変わる。 */
@@ -92,18 +101,18 @@ function holder(i, d, defs) {
   const kinds = [...d.kinds];
   const now = () => new Map(h.v.s);
   const set = (sets) => (h.v = { s: h.v.s.map(([n, u]) => [n, sets.has(n) ? sets.get(n) : u]) });
-  // 始めに撒いて、いくつかの欄を書く関数。右辺からは、撒いた欄と、前に書いた欄が見える。
+  // 始めに撒いて、いくつかの欄を書く関数。右辺からは、撒いた欄と、書いた欄の新しい値と、自分の書く前の値が見える。own は計算する順で、書く順は乱数。
   const rows = [];
   const own = [...kinds].sort(() => rnd(3) - 1).slice(0, 1 + rnd(3));
   const ints = kinds.filter(([, k]) => k === "int").map(([name]) => ({ name, kind: "int" }));
-  for (const [n, kind] of own) {
+  for (const [i, [n, kind]] of own.entries()) {
     let f;
-    do f = field(defs, ints);
+    do f = field(defs, ints.filter((x) => !own.slice(i + 1).some(([m]) => m === x.name)));
     while (f[2] !== kind);
     rows.push([n, f[0], f[1]]);
   }
   let src = `h${i} : ${d.name} ${num(x)}\n`;
-  src += `e${i} : x ? [\n\th${i}~\n${rows.map(([n, t]) => `\t${n} : ${t}\n`).join("")}]\n`;
+  src += `e${i} : x ? [\n\th${i}~\n${shuffle(rows).map(([n, t]) => `\t${n} : ${t}\n`).join("")}]\n`;
   h.write = (y) => {
     const seen = now();
     const sets = new Map();
@@ -125,11 +134,11 @@ function holder(i, d, defs) {
       set(new Map([[at, u]]));
       return u;
     };
-    // 口の名前が、撒いた欄と同じ。口が勝ち、後の行は、書いた欄を見る。
+    // 口の名前が、撒いた欄と同じ。その欄の右辺は口を見て、ほかの行は、書いた欄の新しい値を見る。
     const to = pick(ints).name;
     src += `c${i} : ${at} ? [\n\th${i}~\n\t${to} : ${at} * 2 + (h${i} ' ${at})\n\t${at} : ${at} + 1\n]\n`;
     h.clash = (n) => {
-      const u = n * 2 + (now().get(at) ?? 0);
+      const u = (to === at ? n : n + 1) * 2 + (now().get(at) ?? 0);
       return set(new Map([[to, u], [at, (to === at ? u : n) + 1]]));
     };
     h.mouth = (n) => {

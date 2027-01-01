@@ -13,6 +13,7 @@
  * 点の計算と比べは numbers.js、器と範囲は vessels.js。どちらも、終わりでこのクラスに混ぜる。
  */
 import { resolve } from "../javascript/resolve.js";
+import { keyOf, isOperatorName } from "../javascript/tables.js";
 import {
   NotYet, Widen, TooBig, NEVER, VOID, ONE, INT, UINT, ADDR, FLOAT, CHAR, INT_MIN, INT_MAX, list, tup, struct, opt, gaps, sameNames, code, typeKey, sameType, showType, sizeOf, layout, words, hasList, join,
   isText, isPoint, setCharBytes, charTop,
@@ -207,6 +208,9 @@ const ready = (d) => {
 
 /** 並びの端の関数に渡した物の解が無かった、という印を付ける。 */
 const lacking = (stack) => ((top) => (top && top.d === "fn" ? [...stack.slice(0, -1), { ...top, lacking: true }] : stack))(stack[stack.length - 1]);
+
+/** 環境 e から、名前 name を除いた物。関数の欄の本体が、自分の名前で外の物を見る。 */
+const without = (e, name) => ({ ...e, vars: new Map([...e.vars].filter(([n]) => n !== name)), all: new Set([...(e.all || [])].filter((n) => n !== name)) });
 
 export class Elaborator {
   constructor(source, { wide = false, outline = false } = {}) {
@@ -742,11 +746,13 @@ export class Elaborator {
 
   // 欄の並び。1つの括りの中では、撒く順が挙動を決める（利用者 2026-12-31「最初に撒いてからなら構造体の上書き / 最後に撒けば構造体を新たに作る」）。
   // 終わりに撒けば新しい構造体で、書いた行が勝ち、撒いた土台（`this~`）は書いていない欄だけを埋める。書いた欄に解が無くても、土台では埋まらない。
-  // 始めに撒けば、撒いた構造体そのものの書き換え（at.over、終わりに rewrite が書く）。欄の右辺からは、前の欄が見える（P2・R133）。
+  // 始めに撒けば、撒いた構造体そのものの書き換え（at.over、終わりに rewrite が書く）。
+  // 欄の右辺からは、後ろの欄も見える（利用者 2027-01-01「問17は 引ける（6）が答え」）。引かれる欄から先に計算して、書いた順に並べる（fieldOrder）。
+  // 同じ名前の欄は、後に書いた方が残る。前の方を引いた行は、前の値のまま。欄の右辺に書いた自分の名前は、外に同じ名前が在ればそれ、無ければ自分（再帰）。
   // 2行以上の括りでは、仮引数の名前だけの行は `x : x`、ほかの行は鍵の無い要素で、書いた順の位置で引ける。
   structure(rows, env, facts, line, bracket = true) {
     const all = new Set(rows.map((r) => (isOp(r, ":") ? bareName(singleTerm(r.left)) : null)).filter((n) => n !== null));
-    const scope = (vars) => ({ vars, parent: env, fields: true, all });
+    const scope = (vars, own = null) => ({ vars, parent: env, fields: true, all: own === null ? all : new Set([...all].filter((n) => n !== own)) });
     // 器に入れた関数は、後から呼ばれる。その時には走っている欄を、入れる時に「まだ無い」と決めてしまわない。
     const hold = (d) => {
       for (const { f } of d.stages) {
@@ -757,22 +763,29 @@ export class Elaborator {
       return this.pack(d);
     };
     // 置いた欄の並びと、欄の右辺から見える名前。道が分かれても混ざらないように、足すたびに新しく作る。base は、土台から来た欄の名前。
-    const put = (at, name, d, bind) => {
+    const put = (at, i, name, d, bind) => {
       const vars = bind ? new Map(at.vars).set(name, bind) : at.vars;
+      if (name !== null && isOperatorName(name)) return { ...at, vars };
+      const key = name === null ? null : keyOf(name);
       if (at.over) {
         if (name === null) throw new NotYet("始めに撒いた構造体に、鍵の無い要素を足す形", line);
-        if (!at.names.includes(name)) throw new NotYet(`始めに撒いた構造体に無い欄 \`${name}\` を足す形（型が変わる。新しく作るなら、終わりに撒く）`, line);
-        if (d.knot || d.d === "fn") throw new NotYet(`始めに撒いた構造体の欄 \`${name}\` に、関数を書く形`, line);
-        return { ...at, vars, over: { ...at.over, sets: new Map(at.over.sets).set(name, d) } };
+        if (!at.over.names.includes(key)) throw new NotYet(`始めに撒いた構造体に無い欄 \`${key}\` を足す形（型が変わる。新しく作るなら、終わりに撒く）`, line);
+        if (d.knot || d.d === "fn") throw new NotYet(`始めに撒いた構造体の欄 \`${key}\` に、関数を書く形`, line);
+        const { sets, rows: from } = at.over;
+        if (from.get(key) > i) return { ...at, vars };
+        return { ...at, vars, over: { ...at.over, sets: new Map(sets).set(key, d), rows: new Map(from).set(key, i) } };
       }
-      if (name !== null && at.names.includes(name)) return { ...at, vars };
-      return { names: [...at.names, name], vals: [...at.vals, d.d === "fn" ? hold(d) : d], vars, base: at.base };
+      const cell = { key, name, d: d.d === "fn" ? hold(d) : d, at: i, seat: i };
+      const old = key === null ? -1 : at.cells.findIndex((c) => c.key === key);
+      if (old < 0) return { ...at, vars, cells: [...at.cells, cell] };
+      const seat = Math.min(i, at.cells[old].seat);
+      return { ...at, vars, cells: at.cells.map((c, k) => (k === old ? { ...(c.at > i ? c : cell), seat } : c)) };
     };
-    const spread = (at, d, here) => this.fields(d).reduce((to, x, k) => {
+    const spread = (at, i, d, here) => this.fields(d).reduce((to, x, k) => {
       const name = d.t.names[k];
-      if (name === null) return put(to, null, x);
+      if (name === null) return put(to, i, null, x);
       if (to.base.has(name)) throw new NotYet(`同じ欄 \`${name}\` を持つ構造体を、1つの構造体へ2つ撒く形`, here);
-      return to.names.includes(name) ? to : { ...put(to, name, x, { b: "spread" }), base: new Set(to.base).add(name) };
+      return to.cells.some((c) => c.key === name) ? to : { ...put(to, i, name, x, { b: "spread" }), base: new Set(to.base).add(name) };
     }, at);
     // 始めに撒いた構造体：欄は前の欄として見え、後の行は、その場所へ書く値になる。撒いた欄の名前はここに書いていないので、外に同じ名前が在れば、
     // 外が勝つ（利用者 2026-12-31「外の名前を勝たせよう」）。負けた欄は `p ' n` で引ける。
@@ -780,46 +793,53 @@ export class Elaborator {
       if (d.d === "fn" || d.t.k !== "struct") throw new NotYet(`構造体でない物（${d.d === "fn" ? "関数" : showType(d.t)}）を始めに撒いて、欄を書く形`, line);
       const def = this.homeOf(base, env);
       if (!def) throw new NotYet("トップレベルの名前でない構造体を、始めに撒いて書き換える形（新しく作るなら、終わりに撒く）", line);
-      const outer = (n) => this.defs.has(n) || !!this.lookup(n, env)[0];
-      const vars = new Map(this.fields(d).flatMap((x, k) => (outer(d.t.names[k]) ? [] : [[d.t.names[k], { b: "d", d: x }]])));
-      return { names: d.t.names, vals: [], vars, base: new Set(), over: { def, sets: new Map() } };
+      const seen = this.fields(d).flatMap((x, k) => (this.outside(d.t.names[k], env) ? [] : [[d.t.names[k], { b: "d", d: x }]]));
+      // ここに書いた欄の、書く前の値は、その欄の右辺からだけ見える。
+      const vars = new Map(seen.filter(([n]) => !all.has(n)));
+      return { cells: [], vars, old: new Map(seen.filter(([n]) => all.has(n))), base: new Set(), over: { def, names: d.t.names, sets: new Map(), rows: new Map() } };
     };
     const mine = (row) => ((n) => (n !== null && this.isMouth(n, env) ? n : null))(bareName(singleTerm(row)));
     const writes = pours(rows[0]) && rows.slice(1).some((r) => isOp(r, ":") || mine(r) !== null);
-    const go = (i, at, f) => {
-      if (i === rows.length && at.over) return this.rewrite(at.over, f, line);
-      if (i === rows.length) {
-        const { names } = at;
+    const order = this.fieldOrder(rows);
+    const go = (k, at, f) => {
+      if (k === rows.length && at.over) return this.rewrite(at.over, f, line);
+      if (k === rows.length) {
+        const cells = [...at.cells].sort((a, b) => a.seat - b.seat);
+        const names = cells.map((c) => c.key);
         if (!names.length) return nothing(f);
         // 関数の欄は、本体を呼ばれた時に読むので、後ろの欄も自分も見える。
         const env2 = scope(at.vars);
-        const vals = at.vals.map((d) => (d.knot ? hold(fnDesc({ ...d.knot, env: env2 })) : d));
+        const vals = cells.map(({ d, name }) => (d.knot ? hold(this.tied(d.knot, name, env2)) : d));
         if (names.every((n) => n === null)) return this.leaf(rowOf(vals), f);
         return this.leaf(value(struct(names, vals.map((d) => d.t)), vals.flatMap((d) => d.p)), f);
       }
+      const i = order[k];
       const row = rows[i];
       const here = this.lineOf(row) ?? line;
-      const view = scope(at.vars);
+      const mark = isOp(row, ":") ? bareName(singleTerm(row.left)) : null;
+      const own = mark === null ? null : keyOf(mark);
+      const was = at.old ? at.old.get(own) : null;
+      const view = scope(was ? new Map(at.vars).set(mark, was).set(own, was) : at.vars, own !== null && this.outside(own, env) ? own : null);
       if (pours(row)) {
         return this.bind(this.settle(this.term(spreadOf(singleTerm(row)), view, f, here), f), f, (d, g) => {
-          if (!i && writes) return go(1, over(d, spreadOf(singleTerm(row))), g);
+          if (!i && writes) return go(k + 1, over(d, spreadOf(singleTerm(row))), g);
           if (at.over) throw new NotYet("始めに撒いた構造体を、さらに撒いて書き換える形", here);
-          if (d.d === "fn" || d.t.k !== "struct") return go(i + 1, put(at, null, d), g);
+          if (d.d === "fn" || d.t.k !== "struct") return go(k + 1, put(at, i, null, d), g);
           if (!i && rows.length > 1) throw new NotYet(rows.every(pours) ? "構造体を2つ以上撒くだけの形" : "始めに撒いた構造体に、鍵の無い要素を足す形", here);
           if (!rows.slice(i).every(pours)) throw new NotYet("書いた欄の間に構造体を撒く形（撒くのは、始めか終わり）", here);
-          return go(i + 1, spread(at, d, here), g);
+          return go(k + 1, spread(at, i, d, here), g);
         }, (g) => {
           if (!i && writes) throw new NotYet("始めに撒く構造体に解が無い時の書き換え", here);
-          return go(i + 1, at, g);
+          return go(k + 1, at, g);
         });
       }
       if (!isOp(row, ":")) {
         const name = mine(row);
-        if (name !== null) return this.seat(this.row(row, view, "keep", f, here), f, (d, g) => go(i + 1, put(at, name, d, { b: "d", d }), g));
-        return this.bind(this.row(row, view, "keep", f, here), f, (d, g) => go(i + 1, put(at, null, d), g), (g) => go(i + 1, at, g));
+        if (name !== null) return this.seat(this.row(row, view, "keep", f, here), f, (d, g) => go(k + 1, put(at, i, name, d, { b: "d", d }), g));
+        return this.bind(this.row(row, view, "keep", f, here), f, (d, g) => go(k + 1, put(at, i, null, d), g), (g) => go(k + 1, at, g));
       }
       const name = bareName(singleTerm(row.left));
-      if (name) return field(i, at, name, row, here, view, f);
+      if (name) return field(k, at, name, row, here, view, f);
       // `[k~ : v]` は、k の運ぶ文字列が鍵の欄。文字列でない物が来れば、答えは `!_`（R144）。
       const key = singleTerm(row.left);
       if (!bracket || !key || key.type !== "atom" || key.core.c !== "name" || key.pre.length || key.post.join("") !== "~") throw new NotYet("鍵が名前でない欄", here);
@@ -827,17 +847,40 @@ export class Elaborator {
         if (d.d === "fn" || !(isText(d.t) || d.t.k === "char")) return nothing(g);
         const cells = d.t.k === "char" ? d.p : (this.placed(d) || [{ c: "?" }]).map((c) => (c.c === "?" ? {} : I(c.v)));
         if (cells.some((c) => c.a !== "i")) throw new NotYet("走るまで決まらない文字列を鍵にする欄", here);
-        return field(i, at, String.fromCodePoint(...cells.map((c) => Number(c.v))), row, here, view, g);
+        return field(k, at, String.fromCodePoint(...cells.map((c) => Number(c.v))), row, here, view, g);
       }, nothing);
     };
-    const field = (i, at, name, row, here, view, f) => {
+    const field = (k, at, name, row, here, view, f) => {
+      const i = order[k];
       if (isOp(row.right, "?")) {
         const knot = this.lambda(row.right, null, null, here);
-        return go(i + 1, put(at, name, { knot }, { b: "knot", f: knot }), f);
+        return go(k + 1, put(at, i, name, { knot }, { b: "knot", f: knot }), f);
       }
-      return this.seat(this.row(row.right, view, "keep", f, here), f, (d, g) => go(i + 1, put(at, name, d, { b: "d", d }), g));
+      return this.seat(this.row(row.right, view, "keep", f, here), f, (d, g) => go(k + 1, put(at, i, name, d, { b: "d", d }), g));
     };
-    return go(0, { names: [], vals: [], vars: new Map(), base: new Set() }, facts);
+    return go(0, { cells: [], vars: new Map(), base: new Set() }, facts);
+  }
+  /**
+   * 欄を計算する順（行の番号の並び）：始めに撒く行、関数の欄（書くだけで、計算は呼ばれた時）、値の欄を引かれる方から、終わりに撒く行。
+   * 関数を通して引く欄も、先にする（`v : f 3`・`f : n ? n + w`・`w : 10` は w、v の順）。値の輪は書いた順のままで、まだ来ていない欄を引いた行が `!_`。
+   */
+  fieldOrder(rows) {
+    const names = rows.map((r) => (isOp(r, ":") ? bareName(singleTerm(r.left)) : null));
+    const named = new Map(names.flatMap((n, i) => (n ? [[n, i]] : [])));
+    const out = rows.length && pours(rows[0]) ? [0] : [];
+    const seen = new Set(out);
+    const isFn = (i) => isOp(rows[i], ":") && isOp(rows[i].right, "?");
+    rows.forEach((_, i) => !seen.has(i) && isFn(i) && out.push(i));
+    const visit = (i) => {
+      if (seen.has(i)) return;
+      seen.add(i);
+      // 自分の名前は外側の物なので、同じ名前の2つ目の定義を待たない。
+      for (const n of freeIn(rows[i])) if (named.has(n) && !(names[i] && n === keyOf(names[i]))) visit(named.get(n));
+      if (!isFn(i)) out.push(i);
+    };
+    rows.forEach((r, i) => !pours(r) && visit(i));
+    rows.forEach((_, i) => !seen.has(i) && out.push(i));
+    return out;
   }
   /**
    * 始めに撒いた構造体の書き換え。書く値が全部揃ってから、定義 def の場所の、書いた欄にだけ置く。答えは、書いた後のその構造体（欄の順は変わらない）。
@@ -901,12 +944,12 @@ export class Elaborator {
   /** 構造体の関数の欄が、名前で見ている欄。どの木から来た関数か分からなければ null。 */
   seers(def, t) {
     const rows = blockOf(def.rhs) || [];
-    const own = new Map(rows.filter((r) => isOp(r, ":")).map((r) => [bareName(singleTerm(r.left)), r.right]));
+    const own = new Map(rows.filter((r) => isOp(r, ":") && bareName(singleTerm(r.left))).map((r) => [keyOf(bareName(singleTerm(r.left))), r.right]));
     const s = new Set();
     for (const [k, n] of t.names.entries()) {
       if (t.ts[k].k !== "code") continue;
       if (!isOp(own.get(n), "?")) return null;
-      for (const m of namesIn(own.get(n))) s.add(m);
+      for (const m of namesIn(own.get(n))) s.add(keyOf(m));
     }
     return s;
   }
@@ -1164,27 +1207,41 @@ export class Elaborator {
   name(name, env, facts, line) {
     for (let e = env; e; e = e.parent) {
       const b = e.vars.get(name);
+      // 同じブロックの欄で、まだ計算していない物（欄の輪）。外に同じ名前が在っても、中は中の物を見る。
+      if (!b && e.all && e.all.has(name)) return this.before(name, line);
       if (!b) continue;
       if (b.b === "none") return nothing(facts);
       if (b.b === "later") return this.before(name, line);
       if (b.b === "d") return this.cell(b.d, facts);
       if (b.b === "home") return this.global(b.def, facts);
       if (b.b === "spread") throw new NotYet(`撒いた構造体の欄 \`${name}\` を、同じ構造体のほかの欄から名前で見る形`, line);
-      if (b.b === "knot") return this.leaf(fnDesc({ ...b.f, env: e }), facts);
+      if (b.b === "knot") return this.leaf(this.tied(b.f, name, e), facts);
       // 括りの仮引数の中の名前：渡した物からの道。
       const go = (i, d, f) => (i === b.path.length ? this.leaf(d, f) : this.bind(this.received(d, b.path[i], f, line), f, (x, g) => go(i + 1, x, g), nothing));
       return go(0, b.d, facts);
     }
     const def = this.defs.get(name);
-    if (!def) return this.ahead(name, env) ? this.before(name, line) : nothing(facts); // 未定義の名前は、読む段が warning で知らせて `!_`
+    if (!def) return nothing(facts); // 未定義の名前は、読む段が warning で知らせて `!_`
     if (this.blocked(def)) return this.before(name, line);
     if (def.op) return this.leaf(fnDesc(this.lambda(def.op, null, name, def.line)), facts);
     return this.global(def, facts);
   }
+  /** 欄 name の関数 f に、欄の並ぶ環境 e を結ぶ。本体に書いた自分の名前は、外に同じ名前が在ればそれ、無ければ自分。 */
+  tied(f, name, e) {
+    const own = keyOf(name);
+    return fnDesc({ ...f, env: this.outside(own, e.parent) ? without(e, own) : e });
+  }
+  /** 外の範囲に、その名前が在るか。 */
+  outside(name, env) {
+    return this.defs.has(name) || !!this.lookup(name, env)[0];
+  }
   /** 名前の束縛と、それの居る環境。 */
   lookup(name, env) {
-    for (let e = env; e; e = e.parent) if (e.vars.has(name)) return [e.vars.get(name), e];
-    return [!this.defs.has(name) && this.ahead(name, env) ? { b: "later" } : null, null];
+    for (let e = env; e; e = e.parent) {
+      if (e.vars.has(name)) return [e.vars.get(name), e];
+      if (e.all && e.all.has(name)) return [{ b: "later" }, null];
+    }
+    return [null, null];
   }
   /** 項が、書き換えられる場所（トップレベルの名前の値か、それを丸ごと受けた括りの名前）なら、その定義。 */
   homeOf(t, env) {
@@ -1194,11 +1251,6 @@ export class Elaborator {
     if (b) return b.b === "home" ? b.def : null;
     const def = this.defs.get(name);
     return def && !def.op ? def : null;
-  }
-  /** 欄の名前で、まだその欄まで来ていないか（自分の欄か、後ろの欄。外にも同じ名前が無い時だけ、ここへ来る）。 */
-  ahead(name, env) {
-    for (let e = env; e; e = e.parent) if (e.fields && e.all && e.all.has(name)) return true;
-    return false;
   }
   /**
    * 下の行の定義も引ける（`k + 1` ⏎ `k : 5` は 6、利用者 2027-01-01）。引く行の前に走らせる（run の sequence）。
@@ -1222,7 +1274,7 @@ export class Elaborator {
     const hush = this.hush;
     this.hush = 0;
     this.line = line ?? this.line;
-    const id = this.noteId(`name-before-definition \`${name}\``);
+    const id = this.noteId(`name-before-definition \`${keyOf(name)}\``);
     this.hush = hush;
     return cut(id);
   }

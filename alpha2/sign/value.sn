@@ -151,46 +151,46 @@ roomyIn : i e ts ?
 	sibling i ts < e : roomyIn (sibling i ts) e ts
 	ts ' (i) = aBracket : 1
 
-`名前 p〜q の名札の番号。同じ名前が2つ在れば、始めの方`
-tagOf : s p q i fs ?
-	i < ||fs|| & fs ' (i + 1) - fs ' (i) = q - p & alike s p (fs ' (i)) (q - p) : i
-	i < ||fs|| : tagOf s p q (i + 4) fs
+`頭が p の名前の、名札の番号（名前の節は、指す定義の場所を持っている。tables.sn）`
+tagOf : p i fs ?
+	i < ||fs|| & fs ' (i) = p : i
+	i < ||fs|| : tagOf p (i + 4) fs
 
 `---- 口。l は仮引数の節の番号で、関数の外では -1 ----`
 
-`名前 p〜q の居る口の番号。括りの中の名前も、その括りの番号`
-mouthOf : s p q l ts ?
-	l >= 0 & ts ' (l) = aProduct : mouthIn s p q (l + 4) (sibling l ts) 0 ts
-	l >= 0 & named1 s p q l (sibling l ts) ts : 0
+`頭が p の名前の居る口の番号。括りの中の名前も、その括りの番号`
+mouthOf : p l ts ?
+	l >= 0 & ts ' (l) = aProduct : mouthIn p (l + 4) (sibling l ts) 0 ts
+	l >= 0 & named1 p l (sibling l ts) ts : 0
 
-mouthIn : s p q i e k ts ?
-	i < e & named1 s p q i (sibling i ts) ts : k
-	i < e : mouthIn s p q (sibling i ts) e (k + 1) ts
+mouthIn : p i e k ts ?
+	i < e & named1 p i (sibling i ts) ts : k
+	i < e : mouthIn p (sibling i ts) e (k + 1) ts
 
-`番号 i から e までに、名前 p〜q が在るか`
-named1 : s p q i e ts ?
-	i < e & same1 s p q i ts : 1
-	i < e : named1 s p q (i + 4) e ts
+`番号 i から e までに、頭が p の名前が在るか`
+named1 : p i e ts ?
+	i < e & same1 p i ts : 1
+	i < e : named1 p (i + 4) e ts
 
-same1 : s p q i ts ? ts ' (i) = aName & ts ' (i + 2) - ts ' (i + 1) = q - p & alike s p (ts ' (i + 1)) (q - p)
+same1 : p i ts ? ts ' (i) = aName & ts ' (i + 1) = p
 
-`名前 p〜q の口を読む節。括りの中の名前は、渡した器からの道（番号と、その残り）になる`
-mouthed : s p q l ts ?
-	l >= 0 & ts ' (l) = aProduct : mouthedIn s p q (l + 4) (sibling l ts) 0 ts
-	l >= 0 : mouthedAs s p q l (leaf cSeat 0 0) ts
+`頭が p の名前の口を読む節。括りの中の名前は、渡した器からの道（番号と、その残り）になる`
+mouthed : p l ts ?
+	l >= 0 & ts ' (l) = aProduct : mouthedIn p (l + 4) (sibling l ts) 0 ts
+	l >= 0 : mouthedAs p l (leaf cSeat 0 0) ts
 
-mouthedIn : s p q i e k ts ?
-	i < e : mouthedAs s p q i (leaf cSeat k 0) ts | mouthedIn s p q (sibling i ts) e (k + 1) ts
+mouthedIn : p i e k ts ?
+	i < e : mouthedAs p i (leaf cSeat k 0) ts | mouthedIn p (sibling i ts) e (k + 1) ts
 
 `b は、口 i に来た物を読む節`
-mouthedAs : s p q i b ts ?
-	same1 s p q i ts : b
-	ts ' (i) = aBracket : roomed s p q (inmost i ts) (sibling i ts) 0 b ts
+mouthedAs : p i b ts ?
+	same1 p i ts : b
+	ts ' (i) = aBracket : roomed p (inmost i ts) (sibling i ts) 0 b ts
 
-roomed : s p q j e n b ts ?
-	j < e & ts ' (j) = aTerm & same1 s p q (j + 8) ts & n = 0 : b
-	j < e & ts ' (j) = aTerm & same1 s p q (j + 8) ts : node cRest 0 0 [b~ ~(leaf cInt n 0)]
-	j < e & ts ' (j) != aTerm : mouthedAs s p q j (node cPart 0 0 [b~ ~(leaf cInt n 0)]) ts | roomed s p q (sibling j ts) e (n + 1) b ts
+roomed : p j e n b ts ?
+	j < e & ts ' (j) = aTerm & same1 p (j + 8) ts & n = 0 : b
+	j < e & ts ' (j) = aTerm & same1 p (j + 8) ts : node cRest 0 0 [b~ ~(leaf cInt n 0)]
+	j < e & ts ' (j) != aTerm : mouthedAs p j (node cPart 0 0 [b~ ~(leaf cInt n 0)]) ts | roomed p (sibling j ts) e (n + 1) b ts
 
 `---- 値。r は行番号 ----`
 
@@ -202,7 +202,7 @@ madeBy : k i l r fs s ts ?
 	k = aChar : leaf cChar (s ' (ts ' (i + 1) + 1) - \0 + 48) 0
 	k = aUnicode : unicode (ts ' (i + 1)) (ts ' (i + 2)) r s
 	k = aString : leaf cText (ts ' (i + 1) + 1) (ts ' (i + 2) - 1)
-	k = aName : pointed (ts ' (i + 1)) (ts ' (i + 2)) l r fs s ts
+	k = aName : pointed (ts ' (i + 1)) l fs ts
 	(k = aBracket | k = aIndent) & ts ' (i + 3) = 4 : leaf cNone 0 0
 	(k = aBracket | k = aIndent) & vessel i ts : leaf cRefuse 2 r
 	(k = aBracket | k = aIndent) & spilt (i + 8) s ts : made (spilt (i + 8) s ts) l r fs s ts
@@ -233,7 +233,9 @@ spiltTo : j e s ts ?
 	ts ' (sibling j ts) = aPost & sibling (sibling j ts) ts = e & tilde (sibling j ts) s ts : j
 
 `印が ~ 1つか`
-tilde : i s ts ? s ' (ts ' (i + 1)) = \~ & ts ' (i + 2) - ts ' (i + 1) = 1
+tilde : i s ts ?
+	ts ' (i) = aPost : pouring s i ts & ts ' (i + 2) - ts ' (i + 1) < 2
+	s ' (ts ' (i + 1)) = \~ & ts ' (i + 2) - ts ' (i + 1) = 1
 
 `並びの要素。呼ぶ時に決まる並びの中の物も、続けて並べる`
 elements : j e l r fs s ts ?
@@ -260,8 +262,8 @@ busy : j e l fs s ts ?
 `関数の項か。名前なら、口でない、関数の定義の名前`
 active : j l fs s ts ?
 	ts ' (j) = aShort | ts ' (j) = aCompose | ts ' (j) = aLambda : 1
-	ts ' (j) = aName & 0 <= mouthOf s (ts ' (j + 1)) (ts ' (j + 2)) l ts : 0 > 1
-	ts ' (j) = aName : activeBy (tagOf s (ts ' (j + 1)) (ts ' (j + 2)) 0 fs) fs
+	ts ' (j) = aName & 0 <= mouthOf (ts ' (j + 1)) l ts : 0 > 1
+	ts ' (j) = aName : activeBy (tagOf (ts ' (j + 1)) 0 fs) fs
 
 activeBy : t fs ? 1 <= fs ' (t + 3) <= 2
 
@@ -317,7 +319,7 @@ tally : a p q s ?
 	a
 
 `名前。関数の名前は、値の所に置けば、口が残るので無い`
-pointed : p q l r fs s ts ? mouthed s p q l ts | homed (tagOf s p q 0 fs) fs | leaf cNone 0 0
+pointed : p l fs ts ? mouthed p l ts | homed (tagOf p 0 fs) fs | leaf cNone 0 0
 
 homed : t fs ?
 	fs ' (t + 3) = 0 : leaf cHome (fs ' (t + 2)) 0
@@ -390,10 +392,10 @@ later2 : a b l fs s ts ?
 `番号 i から e までの中の名前の、具体化の順。字面は 0、定義の名前は 1、口は前から 2・3・…`
 birth : i e m l fs s ts ?
 	i >= e : m
-	ts ' (i) = aName : birth (i + 4) e (most m (birthOf (ts ' (i + 1)) (ts ' (i + 2)) l fs s ts)) l fs s ts
+	ts ' (i) = aName : birth (i + 4) e (most m (birthOf (ts ' (i + 1)) l fs ts)) l fs s ts
 	birth (i + 4) e m l fs s ts
 
-birthOf : p q l fs s ts ? bornAt (mouthOf s p q l ts) | bornHome (tagOf s p q 0 fs) | 0
+birthOf : p l fs ts ? bornAt (mouthOf p l ts) | bornHome (tagOf p 0 fs) | 0
 
 bornAt : k ? k + 2
 
@@ -406,7 +408,7 @@ most : a b ?
 `---- 適用。f は関数の節、j〜e は実引数 ----`
 
 applied : f j e l r fs s ts ?
-	ts ' (f) = aName : appliedTo (tagOf s (ts ' (f + 1)) (ts ' (f + 2)) 0 fs) f j e l r fs s ts | leaf cRefuse 4 r
+	ts ' (f) = aName : appliedTo (tagOf (ts ' (f + 1)) 0 fs) f j e l r fs s ts | leaf cRefuse 4 r
 	leaf cRefuse 4 r
 
 `口の数と実引数の数が同じ時と、最後の括りの口が、並びの残りを1つの器で受ける時`
@@ -495,7 +497,6 @@ elaborate : s ts ? ordered1 (worked 0 (census 0 (||ts||) ts) s ts)
 
 `名札の番号 i から後ろの行`
 worked : i fs s ts ?
-	i < ||fs|| & repeated i fs s : leaf cRefuse 8 (ts ' (fs ' (i + 2) + 1))
 	i < ||fs|| : ~(workedAs (fs ' (i + 3)) (fs ' (i + 2)) (ts ' (fs ' (i + 2) + 1)) fs s ts) ~(worked (i + 4) fs s ts)
 
 `---- 走らせる順。定義は、それを引く行の前に置く（輪になる定義は断る） ----`
@@ -564,9 +565,6 @@ readied : j f m vs os cs ?
 picked1 : j os cs ?
 	j < ||os|| : ~(whole (os ' (j)) cs) ~(picked1 (j + 1) os cs)
 
-`同じ名前が、前の行にも在るか`
-repeated : i fs s ? fs ' (i + 3) < 3 & tagOf s (fs ' (i)) (fs ' (i + 1)) 0 fs < i
-
 workedAs : k g r fs s ts ?
 	k = 0 : defined g r (skin (right (g + 4) ts) ts) fs s ts
 	k = 1 & doubled (mouthsOf g ts) (sibling (mouthsOf g ts) ts) s ts : leaf cRefuse 8 r
@@ -576,12 +574,17 @@ workedAs : k g r fs s ts ?
 
 `i から後ろの仮引数に、同じ名前が2つ在るか`
 doubled : i e s ts ?
-	i < e & ts ' (i) = aName & named1 s (ts ' (i + 1)) (ts ' (i + 2)) (i + 4) e ts : 1
+	i < e & ts ' (i) = aName & twin s (ts ' (i + 1)) (ts ' (i + 2)) (i + 4) e ts : 1
 	i < e : doubled (i + 4) e s ts
+
+`綴りが p〜q の名前が、番号 i から e までに在るか。作った口（綴りが無い）は数えない`
+twin : s p q i e ts ?
+	i < e & p < q & ts ' (i) = aName & ts ' (i + 2) - ts ' (i + 1) = q - p & alike s p (ts ' (i + 1)) (q - p) : 1
+	i < e : twin s p q (i + 4) e ts
 
 `関数の別名は、まだ無い`
 defined : g r j fs s ts ?
-	ts ' (j) = aName & fs ' ((tagOf s (ts ' (j + 1)) (ts ' (j + 2)) 0 fs) + 3) != 0 : leaf cRefuse 7 r
+	ts ' (j) = aName & fs ' ((tagOf (ts ' (j + 1)) 0 fs) + 3) != 0 : leaf cRefuse 7 r
 	node cDef g r (made (right (g + 4) ts) -1 r fs s ts)
 
 `まだ持っていない形の、行と理由。無ければ、答えは無い`
