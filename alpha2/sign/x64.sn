@@ -19,12 +19,12 @@ register : k ?
 
 `64 ビットのレジスタの、下の 32 ビットの名前`
 narrow : x ?
-	x ' 1 >= \a : [\e ~(x ' 1~)]
-	[x~ \d]
+	x ' 1 >= \a : \e ~(x ' 1~)
+	x~ \d
 
-slot : k ? [`qword ptr [rsp+` ~(figures (k * 8)) `]`]
+slot : k ? `qword ptr [rsp+` ~(figures (k * 8)) `]`
 
-area : k ? [`qword ptr [rip+sign_area+` ~(figures (k * 8)) `]`]
+area : k ? `qword ptr [rip+sign_area+` ~(figures (k * 8)) `]`
 
 `被演算子の綴り`
 spelled : w ?
@@ -39,7 +39,7 @@ spelled : w ?
 lettered : w ? 4 <= w ' 0 <= 5
 
 letterName : w ?
-	w ' 0 = 4 : [`lit` ~(figures (w ' 1))]
+	w ' 0 = 4 : `lit` ~(figures (w ' 1))
 	[`end` ~(figures (w ' 1))]
 
 `命令1つに書けない字面か`
@@ -51,15 +51,15 @@ framed : w ? w ' 0 = 0 & w ' 1 >= rooms
 `---- 移す ----`
 
 into : r w ?
-	lettered w : [tab `lea ` r~ `, [rip+` ~(letterName w) `]` lf]
-	[tab `mov ` r~ `, ` ~(spelled w) lf]
+	lettered w : tab `lea ` r~ `, [rip+` ~(letterName w) `]` lf
+	tab `mov ` r~ `, ` ~(spelled w) lf
 
 `被演算子 w をレジスタで読む。居なければ r へ読む。居場所は place が答える`
 loaded : r w ?
-	(framed w) | (lettered w) | w ' 0 = 1 : into r w
+	framed w | lettered w | w ' 0 = 1 : into r w
 
 place : r w ?
-	(framed w) | (lettered w) | w ' 0 = 1 : r
+	framed w | lettered w | w ' 0 = 1 : r
 	spelled w
 
 fetch : w ?
@@ -70,13 +70,13 @@ fetch : w ?
 fetchEnd : w ?
 	w ' 0 != 6 : into `r14` w
 
-keepEnd : k ? [tab `mov ` ~(spelled [0 k]) `, r14` lf]
+keepEnd : k ? tab `mov ` ~(spelled [0 k]) `, r14` lf
 
-keep : k ? [tab `mov ` ~(spelled [0 k]) `, rax` lf]
+keep : k ? tab `mov ` ~(spelled [0 k]) `, rax` lf
 
-save : k ? [tab `mov ` ~(slot k) `, ` ~(register k) lf]
+save : k ? tab `mov ` ~(slot k) `, ` ~(register k) lf
 
-restore : k ? [tab `mov ` ~(register k) `, ` ~(slot k) lf]
+restore : k ? tab `mov ` ~(register k) `, ` ~(slot k) lf
 
 `被演算子 [t v] を、席 k（負なら置き場）へ`
 shift : k t v ?
@@ -85,102 +85,102 @@ shift : k t v ?
 
 `o は、行き先がメモリなら 0 以上`
 shiftTo : to o w ?
-	o >= 0 & ((bulky w) | (framed w) | (lettered w)) : [~(into `rdx` w) tab `mov ` to~ `, rdx` lf]
+	o >= 0 & (bulky w | framed w | lettered w) : ~(into `rdx` w) tab `mov ` to~ `, rdx` lf
 	into to w
 
-receive : k ? [tab `mov rdx, ` ~(area k) lf tab `mov ` ~(slot k) `, rdx` lf]
+receive : k ? tab `mov rdx, ` ~(area k) lf tab `mov ` ~(slot k) `, rdx` lf
 
 stash : k ? into `rcx` [0 k]
 
 `席を印に使う`
 mark1 : k n ? into (spelled [0 k]) [1 n]
 
-unmarked : k z ? [tab `cmp ` ~(spelled [0 k]) `, 0` lf tab `je .L` ~(figures z) lf]
+unmarked : k z ? tab `cmp ` ~(spelled [0 k]) `, 0` lf tab `je .L` ~(figures z) lf
 
 `---- 流れ ----`
 
-leap : z ? [tab `jmp .L` ~(figures z) lf]
+leap : z ? tab `jmp .L` ~(figures z) lf
 
-leapTo : t ? [tab `jmp f` ~(figures t) lf]
+leapTo : t ? tab `jmp f` ~(figures t) lf
 
-leapSay : x ? [tab `jmp sign_say_` x~ lf]
+leapSay : x ? tab `jmp sign_say_` x~ lf
 
-invoke : t ? [tab `call f` ~(figures t) lf]
+invoke : t ? tab `call f` ~(figures t) lf
 
-missed : z ? [tab `jo .L` ~(figures z) lf]
+missed : z ? tab `jo .L` ~(figures z) lf
 
 reserve : f ?
-	f > 0 : [tab `sub rsp, ` ~(figures f) lf]
+	f > 0 : tab `sub rsp, ` ~(figures f) lf
 
 leave : f ?
-	f > 0 : [tab `lea rsp, [rsp+` ~(figures f) `]` lf]
+	f > 0 : tab `lea rsp, [rsp+` ~(figures f) `]` lf
 
-giving : [tab `test eax, eax` lf tab `ret` lf]
+giving : tab `test eax, eax` lf tab `ret` lf
 
-lacking : [tab `mov eax, 0x7fffffff` lf tab `add eax, 1` lf tab `ret` lf]
+lacking : tab `mov eax, 0x7fffffff` lf tab `add eax, 1` lf tab `ret` lf
 
-back : [tab `ret` lf]
+back : tab `ret` lf
 
 `---- 器 ----`
 
 `大きさ t の要素を、番地 x から手元へ`
 load1 : t x ?
-	t = 1 : [tab `mov rax, qword ptr [` x~ `]` lf]
-	[tab `mov eax, dword ptr [` x~ `]` lf]
+	t = 1 : tab `mov rax, qword ptr [` x~ `]` lf
+	tab `mov eax, dword ptr [` x~ `]` lf
 
 `点 w を、端から o バイト先へ書く。s が 1 なら、途中の物の側（始まりが rax に在る）`
 store : s t o w ?
-	bulky w : [~(into `rdx` w) ~(stored s t o `rdx`)]
+	bulky w : ~(into `rdx` w) ~(stored s t o `rdx`)
 	w ' 0 = 1 : stored s t o (figures (w ' 1))
-	t = 1 : [~(loaded `rdx` w) ~(stored s t o (place `rdx` w))]
-	[~(loaded `rdx` w) ~(stored s t o (narrow (place `rdx` w)))]
+	t = 1 : ~(loaded `rdx` w) ~(stored s t o (place `rdx` w))
+	~(loaded `rdx` w) ~(stored s t o (narrow (place `rdx` w)))
 
 stored : s t o x ?
-	t = 1 : [tab `mov qword ptr [` ~(sideOf s) \+ ~(figures o) `], ` x~ lf]
-	[tab `mov dword ptr [` ~(sideOf s) \+ ~(figures o) `], ` x~ lf]
+	t = 1 : tab `mov qword ptr [` ~(sideOf s) \+ ~(figures o) `], ` x~ lf
+	tab `mov dword ptr [` ~(sideOf s) \+ ~(figures o) `], ` x~ lf
 
 sideOf : s ?
 	s = 1 : `rax`
 	`r15`
 
-bump : n ? [tab `add r15, ` ~(figures n) lf]
+bump : n ? tab `add r15, ` ~(figures n) lf
 
-beginAt : k ? [tab `mov ` ~(spelled [0 k]) `, r15` lf]
+beginAt : k ? tab `mov ` ~(spelled [0 k]) `, r15` lf
 
-pourOn : [tab `call sign_pour` lf]
+pourOn : tab `call sign_pour` lf
 
-pourOff : [tab `jmp sign_pour` lf]
+pourOff : tab `jmp sign_pour` lf
 
 `途中の物の側へ、続けて書く始まりと、n バイト書いた終わり`
-sideStart : [tab `mov rax, qword ptr [rip+sign_spare]` lf]
+sideStart : tab `mov rax, qword ptr [rip+sign_spare]` lf
 
-sideEnd : n ? [tab `lea r14, [rax+` ~(figures n) `]` lf tab `mov qword ptr [rip+sign_spare], r14` lf]
+sideEnd : n ? tab `lea r14, [rax+` ~(figures n) `]` lf tab `mov qword ptr [rip+sign_spare], r14` lf
 
 `手元の点を、1つだけの器に`
-sidePoint : t ? [tab `mov rcx, qword ptr [rip+sign_spare]` lf ~(sideStore t) tab `mov rax, rcx` lf ~(sideEnd (sizeOf t))]
+sidePoint : t ? tab `mov rcx, qword ptr [rip+sign_spare]` lf ~(sideStore t) tab `mov rax, rcx` lf ~(sideEnd (sizeOf t))
 
 sideStore : t ?
-	t = 1 : [tab `mov qword ptr [rcx], rax` lf]
-	[tab `mov dword ptr [rcx], eax` lf]
+	t = 1 : tab `mov qword ptr [rcx], rax` lf
+	tab `mov dword ptr [rcx], eax` lf
 
 `2本を入れ替える。席 k に始まり、席 k + 1 に、書き足す側の端`
-swapIn : k ? [~sideStart tab `mov qword ptr [rip+sign_spare], r15` lf ~(beginAt (k + 1)) tab `mov r15, rax` lf ~(beginAt k)]
+swapIn : k ? ~sideStart tab `mov qword ptr [rip+sign_spare], r15` lf ~(beginAt (k + 1)) tab `mov r15, rax` lf ~(beginAt k)
 
-swapOut : k ? [~builtEnd tab `mov qword ptr [rip+sign_spare], r15` lf ~(fetch [0 k]) ~(into `r15` [0 (k + 1)])]
+swapOut : k ? ~builtEnd tab `mov qword ptr [rip+sign_spare], r15` lf ~(fetch [0 k]) ~(into `r15` [0 (k + 1)])
 
 `入れ替えて呼ぶ前と後。枠の k 番目から、始まり、書き足す側の端、前の sign_base（f が 3 の時）`
-lending : k f ? [~sideStart tab `mov ` ~(slot k) `, rax` lf tab `mov ` ~(slot (k + 1)) `, r15` lf ~(f = 3 & (baseKept (k + 2))) tab `mov qword ptr [rip+sign_spare], r15` lf ~(f = 3 & grounding) tab `mov r15, rax` lf]
+lending : k f ? ~sideStart tab `mov ` ~(slot k) `, rax` lf tab `mov ` ~(slot (k + 1)) `, r15` lf ~(f = 3 & baseKept (k + 2)) tab `mov qword ptr [rip+sign_spare], r15` lf ~(f = 3 & grounding) tab `mov r15, rax` lf
 
-lent : k f ? [~builtEnd tab `mov qword ptr [rip+sign_spare], r15` lf ~(f = 3 & (rebased (k + 2))) tab `mov rax, ` ~(slot k) lf tab `mov r15, ` ~(slot (k + 1)) lf]
+lent : k f ? ~builtEnd tab `mov qword ptr [rip+sign_spare], r15` lf ~(f = 3 & rebased (k + 2)) tab `mov rax, ` ~(slot k) lf tab `mov r15, ` ~(slot (k + 1)) lf
 
-builtEnd : [tab `mov r14, r15` lf]
+builtEnd : tab `mov r14, r15` lf
 
-emptied : z ? [tab `cmp rax, r14` lf tab `je .L` ~(figures z) lf]
+emptied : z ? tab `cmp rax, r14` lf tab `je .L` ~(figures z) lf
 
 `器 v の、番号 w の要素（k が cPart）か、そこから後ろ（cRest）。q は名札 5（後ろから数える）・6（見つけた）の元`
 pickItem : k m t v w z q ?
 	w ' 0 = 1 & -134217728 <= w ' 1 <= 134217727 : pickItemAt k m t v (w ' 1) z
-	[~(into `rcx` w) ~(loaded `rax` v) ~(into `rdx` (endOf v)) tab `sub rdx, ` ~(place `rax` v) lf tab `sar rdx, ` ~(scale t) lf tab `cmp rcx, rdx` lf ~(wrong `ae` q 5) ~(labelled (q + 6)) ~(pickTake k m t (place `rax` v) v) ~(cold [~(labelled (q + 5)) tab `add rcx, rdx` lf tab `cmp rcx, rdx` lf ~(wrong `ae` z 0) ~(leap (q + 6))])]
+	~(into `rcx` w) ~(loaded `rax` v) ~(into `rdx` (endOf v)) tab `sub rdx, ` ~(place `rax` v) lf tab `sar rdx, ` ~(scale t) lf tab `cmp rcx, rdx` lf ~(wrong `ae` q 5) ~(labelled (q + 6)) ~(pickTake k m t (place `rax` v) v) ~(cold [~(labelled (q + 5)) tab `add rcx, rdx` lf tab `cmp rcx, rdx` lf ~(wrong `ae` z 0) ~(leap (q + 6))])
 
 scale : t ?
 	t = 1 : `3`
@@ -189,149 +189,149 @@ scale : t ?
 pickTake : k m t x v ?
 	m = 1 : 0 > 1
 	k = cPart : load1 t [x~ `+rcx*` ~(figures (sizeOf t))]
-	[tab `lea rax, [` x~ `+rcx*` ~(figures (sizeOf t)) `]` lf ~(fetchEnd (endOf v))]
+	tab `lea rax, [` x~ `+rcx*` ~(figures (sizeOf t)) `]` lf ~(fetchEnd (endOf v))
 
 `字面の番号 n。両端の要素は、いつも在る`
 pickItemAt : k m t v n z ?
 	m = 1 & -1 <= n <= 0 : 0 > 1
-	n = 0 & k = cPart : [~(loaded `rcx` v) ~(load1 t (place `rcx` v))]
+	n = 0 & k = cPart : ~(loaded `rcx` v) ~(load1 t (place `rcx` v))
 	n = 0 : fetched v
-	n = -1 & k = cPart : [~(loaded `rcx` (endOf v)) ~(load1 t [~(place `rcx` (endOf v)) \- ~(figures (sizeOf t))])]
-	n > 0 : [~(loaded `rcx` v) tab `lea rcx, [` ~(place `rcx` v) \+ ~(figures (n * (sizeOf t))) `]` lf ~(loaded `rdx` (endOf v)) tab `cmp rcx, ` ~(place `rdx` (endOf v)) lf ~(wrong `ge` z 0) ~(pickTakeAt k m t v)]
-	[~(loaded `rcx` (endOf v)) tab `lea rcx, [` ~(place `rcx` (endOf v)) ~(figures (n * (sizeOf t))) `]` lf ~(loaded `rdx` v) tab `cmp rcx, ` ~(place `rdx` v) lf ~(wrong `l` z 0) ~(pickTakeAt k m t v)]
+	n = -1 & k = cPart : ~(loaded `rcx` (endOf v)) ~(load1 t [~(place `rcx` (endOf v)) \- ~(figures (sizeOf t))])
+	n > 0 : ~(loaded `rcx` v) tab `lea rcx, [` ~(place `rcx` v) \+ ~(figures (n * (sizeOf t))) `]` lf ~(loaded `rdx` (endOf v)) tab `cmp rcx, ` ~(place `rdx` (endOf v)) lf ~(wrong `ge` z 0) ~(pickTakeAt k m t v)
+	~(loaded `rcx` (endOf v)) tab `lea rcx, [` ~(place `rcx` (endOf v)) ~(figures (n * (sizeOf t))) `]` lf ~(loaded `rdx` v) tab `cmp rcx, ` ~(place `rdx` v) lf ~(wrong `l` z 0) ~(pickTakeAt k m t v)
 
 pickTakeAt : k m t v ?
 	m = 1 : 0 > 1
 	k = cPart : load1 t `rcx`
-	[~(fetchEnd (endOf v)) tab `mov rax, rcx` lf]
+	~(fetchEnd (endOf v)) tab `mov rax, rcx` lf
 
 measure : t v ?
-	v ' 0 = 2 : [tab `sub r14, rax` lf tab `mov rax, r14` lf tab `sar rax, ` ~(scale t) lf]
-	[~(into `rax` (endOf v)) ~(loaded `rcx` v) tab `sub rax, ` ~(place `rcx` v) lf tab `sar rax, ` ~(scale t) lf]
+	v ' 0 = 2 : tab `sub r14, rax` lf tab `mov rax, r14` lf tab `sar rax, ` ~(scale t) lf
+	~(into `rax` (endOf v)) ~(loaded `rcx` v) tab `sub rax, ` ~(place `rcx` v) lf tab `sar rax, ` ~(scale t) lf
 
 `文字の番号でなければ z へ`
-glyphic : z ? [tab `cmp rax, 0x10ffff` lf ~(wrong `a` z 0) tab `lea rcx, [rax-0xd800]` lf tab `cmp rcx, 0x800` lf ~(wrong `b` z 0)]
+glyphic : z ? tab `cmp rax, 0x10ffff` lf ~(wrong `a` z 0) tab `lea rcx, [rax-0xd800]` lf tab `cmp rcx, 0x800` lf ~(wrong `b` z 0)
 
 `比べる器の番地を、sign_pair の o バイト先へ`
-pairing : o w ? [~(loaded `rcx` w) tab `mov qword ptr [rip+sign_pair+` ~(figures o) `], ` ~(place `rcx` w) lf]
+pairing : o w ? ~(loaded `rcx` w) tab `mov qword ptr [rip+sign_pair+` ~(figures o) `], ` ~(place `rcx` w) lf
 
 `並べた器を比べて、答えが無ければ z へ。k は 3 と 4 なら !== 、13 と 14 なら !=`
-unlike1 : k z ? [tab `call ` ~(unlikeBy k) lf tab `je .L` ~(figures z) lf]
+unlike1 : k z ? tab `call ` ~(unlikeBy k) lf tab `je .L` ~(figures z) lf
 
 unlikeBy : k ?
 	k = 13 : `sign_apart8`
 	k = 14 : `sign_apart4`
 	`sign_unlike`
 
-invokeAid : x ? [tab `call sign_` x~ lf]
+invokeAid : x ? tab `call sign_` x~ lf
 
 `途中の物の側の、今の端を sign_base にする。前の値は、枠の k 番目へ`
-basing : k ? [~(baseKept k) ~grounding]
+basing : k ? ~(baseKept k) ~grounding
 
-baseKept : k ? [tab `mov rcx, qword ptr [rip+sign_base]` lf tab `mov ` ~(slot k) `, rcx` lf]
+baseKept : k ? tab `mov rcx, qword ptr [rip+sign_base]` lf tab `mov ` ~(slot k) `, rcx` lf
 
-grounding : [tab `mov rcx, qword ptr [rip+sign_spare]` lf tab `mov qword ptr [rip+sign_base], rcx` lf]
+grounding : tab `mov rcx, qword ptr [rip+sign_spare]` lf tab `mov qword ptr [rip+sign_base], rcx` lf
 
-rebased : k ? [tab `mov rcx, ` ~(slot k) lf tab `mov qword ptr [rip+sign_base], rcx` lf]
+rebased : k ? tab `mov rcx, ` ~(slot k) lf tab `mov qword ptr [rip+sign_base], rcx` lf
 
 `返った後。w は答えの語の数。溢れの旗は変えない`
-unbasing : k w ? [tab `mov rcx, qword ptr [rip+sign_base]` lf ~(gathered1 w) ~(rebased k)]
+unbasing : k w ? tab `mov rcx, qword ptr [rip+sign_base]` lf ~(gathered1 w) ~(rebased k)
 
 gathered1 : w ?
-	w = 1 : [tab `mov qword ptr [rip+sign_spare], rcx` lf]
-	[tab `call sign_shrink` lf]
+	w = 1 : tab `mov qword ptr [rip+sign_spare], rcx` lf
+	tab `call sign_shrink` lf
 
 `行の始まり。途中の物は、まだ何も無い`
-grounded : [tab `mov rax, qword ptr [rip+sign_under]` lf tab `mov qword ptr [rip+sign_spare], rax` lf tab `mov qword ptr [rip+sign_base], rax` lf]
+grounded : tab `mov rax, qword ptr [rip+sign_under]` lf tab `mov qword ptr [rip+sign_spare], rax` lf tab `mov qword ptr [rip+sign_base], rax` lf
 
-ungrounded : [tab `mov rcx, qword ptr [rip+sign_base]` lf tab `mov qword ptr [rip+sign_spare], rcx` lf]
+ungrounded : tab `mov rcx, qword ptr [rip+sign_base]` lf tab `mov qword ptr [rip+sign_spare], rcx` lf
 
 `溜まり過ぎていれば z へ`
-crowded : z ? [tab `mov rcx, qword ptr [rip+sign_spare]` lf tab `sub rcx, qword ptr [rip+sign_base]` lf tab `cmp rcx, qword ptr [rip+sign_room]` lf ~(wrong `a` z 0)]
+crowded : z ? tab `mov rcx, qword ptr [rip+sign_spare]` lf tab `sub rcx, qword ptr [rip+sign_base]` lf tab `cmp rcx, qword ptr [rip+sign_room]` lf ~(wrong `a` z 0)
 
 `席の並び ks（先頭の -1 は読まない）の器だけを残して、詰める`
 tidied : ks ?
 	||ks|| = 1 : ungrounded
-	[~(tidyOut 1 ks) tab `lea rdx, [rip+sign_area]` lf tab `mov ecx, ` ~(figures (||ks|| - 1)) lf tab `call sign_tidy` lf ~(tidyIn 1 ks)]
+	~(tidyOut 1 ks) tab `lea rdx, [rip+sign_area]` lf tab `mov ecx, ` ~(figures (||ks|| - 1)) lf tab `call sign_tidy` lf ~(tidyIn 1 ks)
 
 tidyOut : n ks ?
-	n < ||ks|| : [~(shift (1 - n - n) 0 (ks ' (n))) ~(shift (0 - n - n) 0 (ks ' (n) + 1)) ~(tidyOut (n + 1) ks)]
+	n < ||ks|| : ~(shift (1 - n - n) 0 (ks ' (n))) ~(shift (0 - n - n) 0 (ks ' (n) + 1)) ~(tidyOut (n + 1) ks)
 
 tidyIn : n ks ?
-	n < ||ks|| : [~(shiftBack (n + n - 2) (ks ' (n))) ~(shiftBack (n + n - 1) (ks ' (n) + 1)) ~(tidyIn (n + 1) ks)]
+	n < ||ks|| : ~(shiftBack (n + n - 2) (ks ' (n))) ~(shiftBack (n + n - 1) (ks ' (n) + 1)) ~(tidyIn (n + 1) ks)
 
 `置き場の a 番目から、席 k へ`
 shiftBack : a k ?
-	k < rooms : [tab `mov ` ~(register k) `, ` ~(area a) lf]
-	[tab `mov rdx, ` ~(area a) lf tab `mov ` ~(slot k) `, rdx` lf]
+	k < rooms : tab `mov ` ~(register k) `, ` ~(area a) lf
+	tab `mov rdx, ` ~(area a) lf tab `mov ` ~(slot k) `, rdx` lf
 
 `---- 計算。演算の番号は value.sn の calculus。q は名札 3（溢れ）・4（0 除算、桁の外）・5・6 の元 ----`
 
-wrong : c q n ? [tab `j` c~ ` .L` ~(figures (q + n)) lf]
+wrong : c q n ? tab `j` c~ ` .L` ~(figures (q + n)) lf
 
 compute : c v w q ?
 	c = 4 | c = 5 : divide c v w q
 	c >= 9 : slide c v w q
 	c != 2 & w ' 0 = 2 : compute c w v q
-	(w ' 0 = 2) | (bulky w) : [~(into `rcx` w) ~(fetch v) ~(operate c `rcx` q)]
-	[~(fetch v) ~(operate c (spelled w) q)]
+	w ' 0 = 2 | bulky w : ~(into `rcx` w) ~(fetch v) ~(operate c `rcx` q)
+	~(fetch v) ~(operate c (spelled w) q)
 
 operate : c w q ?
-	c = 1 : [tab `add rax, ` w~ lf ~(wrong `o` q 3)]
-	c = 2 : [tab `sub rax, ` w~ lf ~(wrong `o` q 3)]
-	c = 3 & (digit (w ' 0) | w ' 0 = \-) : [tab `imul rax, rax, ` w~ lf ~(wrong `o` q 3)]
-	c = 3 : [tab `imul rax, ` w~ lf ~(wrong `o` q 3)]
-	c = 6 : [tab `or rax, ` w~ lf]
-	c = 7 : [tab `xor rax, ` w~ lf]
-	[tab `and rax, ` w~ lf]
+	c = 1 : tab `add rax, ` w~ lf ~(wrong `o` q 3)
+	c = 2 : tab `sub rax, ` w~ lf ~(wrong `o` q 3)
+	c = 3 & (digit (w ' 0) | w ' 0 = \-) : tab `imul rax, rax, ` w~ lf ~(wrong `o` q 3)
+	c = 3 : tab `imul rax, ` w~ lf ~(wrong `o` q 3)
+	c = 6 : tab `or rax, ` w~ lf
+	c = 7 : tab `xor rax, ` w~ lf
+	tab `and rax, ` w~ lf
 
 `0 で割る所と、-1 で割る所（一番小さい Int は、idiv が止まる）は、分けて先に見る`
 divide : c v w q ?
 	w ' 0 = 1 & w ' 1 = 0 : leap (q + 4)
-	w ' 0 = 1 & (power (w ' 1)) : [~(fetch v) ~(halved1 c (power (w ' 1)) (w ' 1))]
-	w ' 0 = 1 & w ' 1 != -1 : [~(into `rcx` w) ~(fetch v) ~(quotient c)]
-	[~(into `rcx` w) ~(fetch v) tab `test rcx, rcx` lf ~(wrong `e` q 4) tab `cmp rcx, -1` lf ~(wrong `e` q 5) ~(quotient c) ~(labelled (q + 6)) ~(cold [~(labelled (q + 5)) ~(opposite c q) ~(leap (q + 6))])]
+	w ' 0 = 1 & power (w ' 1) : ~(fetch v) ~(halved1 c (power (w ' 1)) (w ' 1))
+	w ' 0 = 1 & w ' 1 != -1 : ~(into `rcx` w) ~(fetch v) ~(quotient c)
+	~(into `rcx` w) ~(fetch v) tab `test rcx, rcx` lf ~(wrong `e` q 4) tab `cmp rcx, -1` lf ~(wrong `e` q 5) ~(quotient c) ~(labelled (q + 6)) ~(cold [~(labelled (q + 5)) ~(opposite c q) ~(leap (q + 6))])
 
 `2 の冪 n（指数 k）で割るなら、ずらすだけ。負の数は、0 の側へ寄せる分を先に足す`
-halved1 : c k n ? [tab `mov rdx, rax` lf tab `sar rdx, 63` lf tab `shr rdx, ` ~(figures (64 - k)) lf tab `add rax, rdx` lf ~(halved2 c k n)]
+halved1 : c k n ? tab `mov rdx, rax` lf tab `sar rdx, 63` lf tab `shr rdx, ` ~(figures (64 - k)) lf tab `add rax, rdx` lf ~(halved2 c k n)
 
 halved2 : c k n ?
-	c = 4 : [tab `sar rax, ` ~(figures k) lf]
-	[tab `and rax, ` ~(figures (n - 1)) lf tab `sub rax, rdx` lf]
+	c = 4 : tab `sar rax, ` ~(figures k) lf
+	tab `and rax, ` ~(figures (n - 1)) lf tab `sub rax, rdx` lf
 
 quotient : c ?
-	c = 4 : [tab `cqo` lf tab `idiv rcx` lf]
-	[tab `cqo` lf tab `idiv rcx` lf tab `mov rax, rdx` lf]
+	c = 4 : tab `cqo` lf tab `idiv rcx` lf
+	tab `cqo` lf tab `idiv rcx` lf tab `mov rax, rdx` lf
 
 opposite : c q ?
-	c = 4 : [tab `neg rax` lf ~(wrong `o` q 3)]
-	[tab `xor eax, eax` lf]
+	c = 4 : tab `neg rax` lf ~(wrong `o` q 3)
+	tab `xor eax, eax` lf
 
 `桁のずらし。左へは、戻して同じなら溢れていない`
 slide : c v w q ?
-	w ' 0 = 1 & 0 <= w ' 1 <= 63 : [~(fetch v) ~(sliding c (figures (w ' 1)) q)]
+	w ' 0 = 1 & 0 <= w ' 1 <= 63 : ~(fetch v) ~(sliding c (figures (w ' 1)) q)
 	w ' 0 = 1 : leap (q + 4)
-	[~(into `rcx` w) ~(fetch v) tab `cmp rcx, 63` lf ~(wrong `a` q 4) ~(sliding c `cl` q)]
+	~(into `rcx` w) ~(fetch v) tab `cmp rcx, 63` lf ~(wrong `a` q 4) ~(sliding c `cl` q)
 
 sliding : c w q ?
-	c = 9 : [tab `mov rdx, rax` lf tab `shl rax, ` w~ lf tab `sar rax, ` w~ lf tab `cmp rax, rdx` lf ~(wrong `ne` q 3) tab `shl rax, ` w~ lf]
-	[tab `sar rax, ` w~ lf]
+	c = 9 : tab `mov rdx, rax` lf tab `shl rax, ` w~ lf tab `sar rax, ` w~ lf tab `cmp rax, rdx` lf ~(wrong `ne` q 3) tab `shl rax, ` w~ lf
+	tab `sar rax, ` w~ lf
 
-negate : q ? [tab `neg rax` lf ~(wrong `o` q 3)]
+negate : q ? tab `neg rax` lf ~(wrong `o` q 3)
 
-invert : [tab `not rax` lf]
+invert : tab `not rax` lf
 
-absolute : q ? [tab `test rax, rax` lf ~(wrong `ns` q 6) tab `neg rax` lf ~(wrong `o` q 3) ~(labelled (q + 6))]
+absolute : q ? tab `test rax, rax` lf ~(wrong `ns` q 6) tab `neg rax` lf ~(wrong `o` q 3) ~(labelled (q + 6))
 
 `v と w が関係 r でなければ、z へ`
 against : v w r z ?
 	v ' 0 = 1 & w ' 0 != 1 : against w v (flipped r) z
-	(v ' 0 = 1 | (framed v)) & (bulky w) : [~(into `rcx` v) ~(into `rdx` w) ~(comparing `rcx` `rdx` r z)]
-	v ' 0 = 1 | (framed v) : [~(into `rcx` v) ~(comparing `rcx` (spelled w) r z)]
-	bulky w : [~(into `rcx` w) ~(comparing (spelled v) `rcx` r z)]
+	(v ' 0 = 1 | framed v) & bulky w : ~(into `rcx` v) ~(into `rdx` w) ~(comparing `rcx` `rdx` r z)
+	v ' 0 = 1 | framed v : ~(into `rcx` v) ~(comparing `rcx` (spelled w) r z)
+	bulky w : ~(into `rcx` w) ~(comparing (spelled v) `rcx` r z)
 	comparing (spelled v) (spelled w) r z
 
-comparing : a b r z ? [tab `cmp ` a~ `, ` b~ lf tab `j` ~(failing r) ` .L` ~(figures z) lf]
+comparing : a b r z ? tab `cmp ` a~ `, ` b~ lf tab `j` ~(failing r) ` .L` ~(figures z) lf
 
 flipped : r ?
 	r = 1 : 3
@@ -350,35 +350,35 @@ failing : r ?
 
 `---- 値の定義と、知らせ ----`
 
-unborn1 : t z ? [tab `cmp qword ptr [rip+g` ~(figures t) `+8], 0` lf tab `je .L` ~(figures z) lf]
+unborn1 : t z ? tab `cmp qword ptr [rip+g` ~(figures t) `+8], 0` lf tab `je .L` ~(figures z) lf
 
-home : t ? [tab `mov rax, qword ptr [rip+g` ~(figures t) `]` lf]
+home : t ? tab `mov rax, qword ptr [rip+g` ~(figures t) `]` lf
 
-homeEnd : t ? [tab `mov r14, qword ptr [rip+g` ~(figures t) `+16]` lf]
+homeEnd : t ? tab `mov r14, qword ptr [rip+g` ~(figures t) `+16]` lf
 
-settleEnd : t ? [tab `mov qword ptr [rip+g` ~(figures t) `+16], r14` lf]
+settleEnd : t ? tab `mov qword ptr [rip+g` ~(figures t) `+16], r14` lf
 
-settleHome : t ? [tab `mov qword ptr [rip+g` ~(figures t) `], rax` lf tab `mov qword ptr [rip+g` ~(figures t) `+8], 1` lf]
+settleHome : t ? tab `mov qword ptr [rip+g` ~(figures t) `], rax` lf tab `mov qword ptr [rip+g` ~(figures t) `+8], 1` lf
 
-note : k r ? [tab `or byte ptr [rip+` ~(noteName k r) `], 1` lf]
+note : k r ? tab `or byte ptr [rip+` ~(noteName k r) `], 1` lf
 
 `---- 全体の決まり文句 ----`
 
-routine : t ? [tab `.p2align 4` lf `f` ~(figures t) `:` lf]
+routine : t ? tab `.p2align 4` lf `f` ~(figures t) `:` lf
 
-running : t ? [`row` ~(figures t) `:` lf]
+running : t ? `row` ~(figures t) `:` lf
 
-launch : t x ? [tab `lea rdi, [rip+row` ~(figures t) `]` lf tab `call ` x~ lf]
+launch : t x ? tab `lea rdi, [rip+row` ~(figures t) `]` lf tab `call ` x~ lf
 
-opening1 : [tab `.intel_syntax noprefix` lf tab `.text` lf tab `.globl sign_main` lf `sign_main:` lf]
+opening1 : tab `.intel_syntax noprefix` lf tab `.text` lf tab `.globl sign_main` lf `sign_main:` lf
 
 closing1 : back
 
 
-sayInt : [`sign_say_int:` lf tab `mov rdi, rax` lf tab `call sign_put_int` lf `.Lsay_lf:` lf tab `lea rdi, [rip+sign_say_lf]` lf tab `lea rsi, [rip+sign_say_lf+1]` lf tab `jmp sign_put_text` lf]
+sayInt : `sign_say_int:` lf tab `mov rdi, rax` lf tab `call sign_put_int` lf `.Lsay_lf:` lf tab `lea rdi, [rip+sign_say_lf]` lf tab `lea rsi, [rip+sign_say_lf+1]` lf tab `jmp sign_put_text` lf
 
-sayText : [`sign_say_char:` lf tab `mov rdi, rax` lf tab `call sign_put_char` lf tab `jmp .Lsay_lf` lf `sign_say_text:` lf tab `mov rdi, rax` lf tab `mov rsi, r14` lf tab `call sign_put_wide` lf tab `jmp .Lsay_lf` lf]
+sayText : `sign_say_char:` lf tab `mov rdi, rax` lf tab `call sign_put_char` lf tab `jmp .Lsay_lf` lf `sign_say_text:` lf tab `mov rdi, rax` lf tab `mov rsi, r14` lf tab `call sign_put_wide` lf tab `jmp .Lsay_lf` lf
 
-sayInts : [`sign_say_ints:` lf tab `push r14` lf tab `push rax` lf `.Lsay_next:` lf tab `mov rax, qword ptr [rsp]` lf tab `mov rdi, qword ptr [rax]` lf tab `call sign_put_int` lf tab `add qword ptr [rsp], 8` lf tab `mov rax, qword ptr [rsp]` lf tab `cmp rax, qword ptr [rsp+8]` lf tab `je .Lsay_done` lf tab `lea rdi, [rip+sign_say_gap]` lf tab `lea rsi, [rip+sign_say_gap+1]` lf tab `call sign_put_text` lf tab `jmp .Lsay_next` lf `.Lsay_done:` lf tab `add rsp, 16` lf tab `jmp .Lsay_lf` lf]
+sayInts : `sign_say_ints:` lf tab `push r14` lf tab `push rax` lf `.Lsay_next:` lf tab `mov rax, qword ptr [rsp]` lf tab `mov rdi, qword ptr [rax]` lf tab `call sign_put_int` lf tab `add qword ptr [rsp], 8` lf tab `mov rax, qword ptr [rsp]` lf tab `cmp rax, qword ptr [rsp+8]` lf tab `je .Lsay_done` lf tab `lea rdi, [rip+sign_say_gap]` lf tab `lea rsi, [rip+sign_say_gap+1]` lf tab `call sign_put_text` lf tab `jmp .Lsay_next` lf `.Lsay_done:` lf tab `add rsp, 16` lf tab `jmp .Lsay_lf` lf
 
-saying : [~sayInt ~sayText ~sayInts `sign_say_none:` lf tab `lea rdi, [rip+sign_say_void]` lf tab `lea rsi, [rip+sign_say_void+3]` lf tab `jmp sign_put_text` lf]
+saying : ~sayInt ~sayText ~sayInts `sign_say_none:` lf tab `lea rdi, [rip+sign_say_void]` lf tab `lea rsi, [rip+sign_say_void+3]` lf tab `jmp sign_put_text` lf

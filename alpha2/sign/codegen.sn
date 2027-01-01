@@ -30,24 +30,24 @@
 `---- 字面 ----`
 
 figures : n ?
-	n < 0 : [\- ~(downward n)]
+	n < 0 : \- ~(downward n)
 	upward n
 
 upward : n ?
-	n < 10 : [(\0 + n)]
-	[~(upward (n / 10)) (\0 + n % 10)]
+	n < 10 : \0 + n
+	~(upward (n / 10)) (\0 + n % 10)
 
 `負の側のまま綴る（一番小さい Int は、符号を返せない）`
 downward : n ?
-	n > -10 : [(\0 - n)]
-	[~(downward (n / 10)) (\0 - n % 10)]
+	n > -10 : \0 - n
+	~(downward (n / 10)) (\0 - n % 10)
 
 `節 i の名札。1つの節に 32 まで（節は、数4つより短くない）。8 からは、並びが要素に使う`
 spot : i n ? i * 8 + n
 
-labelled : z ? [`.L` ~(figures z) `:` lf]
+labelled : z ? `.L` ~(figures z) `:` lf
 
-cold : xs ? [tab `.text 1` lf xs~ tab `.text 0` lf]
+cold : xs ? tab `.text 1` lf xs~ tab `.text 0` lf
 
 `n が 2 の冪なら、その指数`
 power : n ?
@@ -59,8 +59,8 @@ powerIn : n k ?
 
 `---- 節 ----`
 
-hand : [2 0]
-spare : [3 0]
+hand : 2 0
+spare : 3 0
 
 `器の節か`
 listy : i cs ? listyBy (cs ' (i)) i cs
@@ -84,51 +84,51 @@ atomicBy : k ? k = cInt | k = cSeat | k = cText | k = cData
 atomOf : i cs ?
 	cs ' (i) = cInt : pair 1 (cs ' (i + 1))
 	cs ' (i) = cSeat : handled 0 (cs ' (i + 1)) i cs
-	cs ' (i) = cText | cs ' (i) = cData : [4 i 2]
+	cs ' (i) = cText | cs ' (i) = cData : 4 i 2
 
-pair : t v ? [t v]
+pair : t v ? t v
 
 `節 i の値の居る所 [t v]。器なら [t v 2]`
 handled : t v i cs ?
-	listy i cs : [t v 2]
-	[t v]
+	listy i cs : t v 2
+	t v
 
 `器の尻`
 endOf : v ?
-	v ' 0 = 0 : [0 (v ' 1 + 1)]
-	v ' 0 = 4 : [5 (v ' 1)]
-	[6 0]
+	v ' 0 = 0 : 0 (v ' 1 + 1)
+	v ' 0 = 4 : 5 (v ' 1)
+	6 0
 
 `被演算子を手元へ`
-fetched : v ? [~(fetch v) ~(fetchedEnd v (v ' 2))]
+fetched : v ? ~(fetch v) ~(fetchedEnd v (v ' 2))
 
-fetchedEnd : v w ? w = 2 & (fetchEnd (endOf v))
+fetchedEnd : v w ? w = 2 & fetchEnd (endOf v)
 
 `手元の、節 i の値を、席 d へ`
 kept : d i cs ?
-	listy i cs : [~(keep d) ~(keepEnd (d + 1))]
+	listy i cs : ~(keep d) ~(keepEnd (d + 1))
 	keep d
 
 `必ず在る節か`
 certain : i cs ? certainBy (cs ' (i)) i cs
 
 certainBy : k i cs ?
-	(atomicBy k) | k = cNorm | k = cChar | k = cSize : 1
-	k = cPart | k = cRest : (certain (i + 4) cs) & (within1 (right i cs) cs)
+	atomicBy k | k = cNorm | k = cChar | k = cSize : 1
+	k = cPart | k = cRest : certain (i + 4) cs & within1 (right i cs) cs
 	k = cBuild : certainIn (i + 4) (sibling i cs) cs
 	k = cPour : certain (i + 4) cs
 	k = cFlip : certain (i + 4) cs
-	k = cOr : (certain (i + 4) cs) | (certain (right i cs) cs)
-	k = cAnd : (certain (i + 4) cs) & (certain (right i cs) cs)
+	k = cOr : certain (i + 4) cs | certain (right i cs) cs
+	k = cAnd : certain (i + 4) cs & certain (right i cs) cs
 
 `必ず在る要素が、1つでも在るか`
 certainIn : j e cs ?
-	j < e & (certain j cs) : 1
+	j < e & certain j cs : 1
 	j < e : certainIn (sibling j cs) e cs
 
 `節 i が口なら、後で読む口に足す`
 holding : h i cs ?
-	cs ' (i) = cSeat & (listy i cs) : (h || (1 << (cs ' (i + 1)))) || (2 << (cs ' (i + 1)))
+	cs ' (i) = cSeat & listy i cs : (h || (1 << (cs ' (i + 1)))) || (2 << (cs ' (i + 1)))
 	cs ' (i) = cSeat : h || (1 << (cs ' (i + 1)))
 	h
 
@@ -137,50 +137,50 @@ holding : h i cs ?
 code : m i d z h g cs ? codeBy (cs ' (i)) m i d z h g cs
 
 codeBy : k m i d z h g cs ?
-	m >= 3 & (viewed k i cs) : [~(code 0 i d z h g cs) ~(poured1 m g)]
-	(atomicBy k) & m != 1 : [~(fetched (atomOf i cs)) ~(returned m g)]
+	m >= 3 & viewed k i cs : ~(code 0 i d z h g cs) ~(poured1 m g)
+	atomicBy k & m != 1 : ~(fetched (atomOf i cs)) ~(returned m g)
 	atomicBy k : 0 > 1
-	k = cArith | k = cXor | k = cUnlike : [~(mixed m i (i + 4) (right i cs) d z h g cs) ~(labelled (spot i 2)) ~(returned m g)]
-	k = cMatch : [~(matched m (cs ' (i + 1)) (cs ' (i + 2)) (i + 4) (right i cs) d z h g cs) ~(returned m g)]
-	k = cAnd : [~(code 1 (i + 4) d z h g cs) ~(code m (right i cs) d z h g cs)]
-	k = cOr & (certain (i + 4) cs) : code m (i + 4) d z h g cs
-	k = cOr & m = 2 : [~(code 0 (i + 4) d (spot i 0) h g cs) ~(returned m g) ~(labelled (spot i 0)) ~(code m (right i cs) d z h g cs)]
-	k = cOr & m = 3 : [~(code 0 (i + 4) d (spot i 0) h g cs) ~(poured1 m g) ~(labelled (spot i 0)) ~(code m (right i cs) d z h g cs)]
-	k = cOr & m = 4 : [~(code 0 (i + 4) d (spot i 0) h g cs) ~(poured1 m g) ~(leap (spot i 2)) ~(labelled (spot i 0)) ~(code m (right i cs) d z h g cs) ~(labelled (spot i 2))]
-	k = cOr : [~(code m (i + 4) d (spot i 0) h g cs) ~(leap (spot i 2)) ~(labelled (spot i 0)) ~(code m (right i cs) d z h g cs) ~(labelled (spot i 2))]
+	k = cArith | k = cXor | k = cUnlike : ~(mixed m i (i + 4) (right i cs) d z h g cs) ~(labelled (spot i 2)) ~(returned m g)
+	k = cMatch : ~(matched m (cs ' (i + 1)) (cs ' (i + 2)) (i + 4) (right i cs) d z h g cs) ~(returned m g)
+	k = cAnd : ~(code 1 (i + 4) d z h g cs) ~(code m (right i cs) d z h g cs)
+	k = cOr & certain (i + 4) cs : code m (i + 4) d z h g cs
+	k = cOr & m = 2 : ~(code 0 (i + 4) d (spot i 0) h g cs) ~(returned m g) ~(labelled (spot i 0)) ~(code m (right i cs) d z h g cs)
+	k = cOr & m = 3 : ~(code 0 (i + 4) d (spot i 0) h g cs) ~(poured1 m g) ~(labelled (spot i 0)) ~(code m (right i cs) d z h g cs)
+	k = cOr & m = 4 : ~(code 0 (i + 4) d (spot i 0) h g cs) ~(poured1 m g) ~(leap (spot i 2)) ~(labelled (spot i 0)) ~(code m (right i cs) d z h g cs) ~(labelled (spot i 2))
+	k = cOr : ~(code m (i + 4) d (spot i 0) h g cs) ~(leap (spot i 2)) ~(labelled (spot i 0)) ~(code m (right i cs) d z h g cs) ~(labelled (spot i 2))
 	k = cCase : cases m (i + 4) (sibling i cs) d z h g cs
-	k = cCall & 2 <= m <= 3 : [~(feed (i + 4) (sibling i cs) 0 d z h g cs) ~(passing (cs ' (i + 1)) (i + 4) (sibling i cs) d g cs)]
-	k = cCall : [~(feed (i + 4) (sibling i cs) 0 d z h g cs) ~(called1 m (cs ' (i + 1)) i d z h g cs)]
+	k = cCall & 2 <= m <= 3 : ~(feed (i + 4) (sibling i cs) 0 d z h g cs) ~(passing (cs ' (i + 1)) (i + 4) (sibling i cs) d g cs)
+	k = cCall : ~(feed (i + 4) (sibling i cs) 0 d z h g cs) ~(called1 m (cs ' (i + 1)) i d z h g cs)
 	k = cHome & m = 1 : unborn1 (cs ' (i + 1)) z
-	k = cHome : [~(unborn1 (cs ' (i + 1)) z) ~(home (cs ' (i + 1))) ~((listy i cs) & (homeEnd (cs ' (i + 1)))) ~(returned m g)]
-	k = cRange : [~(ranged m i (i + 4) (right i cs) (sibling (right i cs) cs) d z h g cs) ~(returned m g)]
+	k = cHome : ~(unborn1 (cs ' (i + 1)) z) ~(home (cs ' (i + 1))) ~(listy i cs & homeEnd (cs ' (i + 1))) ~(returned m g)
+	k = cRange : ~(ranged m i (i + 4) (right i cs) (sibling (right i cs) cs) d z h g cs) ~(returned m g)
 	codeRare k m i d z h g cs
 
 codeRare : k m i d z h g cs ?
 	k = cNone : leap z
-	k = cOver : [~(note 1 (cs ' (i + 2))) ~(leap z)]
-	k = cMinus : [~(code 0 (i + 4) d z h g cs) ~(negate (spot i 0)) ~(blamed1 1 3 i z cs) ~(returned m g)]
-	k = cAbs : [~(code 0 (i + 4) d z h g cs) ~(absolute (spot i 0)) ~(blamed1 1 3 i z cs) ~(returned m g)]
-	k = cFlip : [~(code 0 (i + 4) d z h g cs) ~invert ~(returned m g)]
-	k = cNot : [~(code 1 (i + 4) d z h g cs) ~(leap z)]
-	k = cNorm : [~(code 1 (i + 4) d (spot i 0) h g cs) ~(fetch [1 1]) ~(leap (spot i 2)) ~(labelled (spot i 0)) ~(fetch [1 0]) ~(labelled (spot i 2)) ~(returned m g)]
+	k = cOver : ~(note 1 (cs ' (i + 2))) ~(leap z)
+	k = cMinus : ~(code 0 (i + 4) d z h g cs) ~(negate (spot i 0)) ~(blamed1 1 3 i z cs) ~(returned m g)
+	k = cAbs : ~(code 0 (i + 4) d z h g cs) ~(absolute (spot i 0)) ~(blamed1 1 3 i z cs) ~(returned m g)
+	k = cFlip : ~(code 0 (i + 4) d z h g cs) ~invert ~(returned m g)
+	k = cNot : ~(code 1 (i + 4) d z h g cs) ~(leap z)
+	k = cNorm : ~(code 1 (i + 4) d (spot i 0) h g cs) ~(fetch [1 1]) ~(leap (spot i 2)) ~(labelled (spot i 0)) ~(fetch [1 0]) ~(labelled (spot i 2)) ~(returned m g)
 	k = cBuild & m >= 3 : chunked (i + 4) (sibling i cs) (cs ' (i + 2)) d m z h g cs
-	k = cBuild : [~(build1 i d z h g cs) ~(returned m g)]
-	k = cPart | k = cRest : [~(pickOf k m i (i + 4) (right i cs) d z h g cs) ~(returned m g)]
-	k = cSlice : [~(helped `slice` (sizeOf (cs ' (i + 1))) i d z h g cs) ~(returned m g)]
-	k = cSame : [~(helped `same` 0 i d z h g cs) ~(returned m g)]
-	k = cSize : [~(sized (cs ' (i + 1)) i (i + 4) d h g cs) ~(returned m g)]
-	k = cGlyph : [~(code 0 (i + 4) d z h g cs) ~(glyphic z) ~(returned m g)]
-	[tab `.error "node ` ~(figures k) `"` lf]
+	k = cBuild : ~(build1 i d z h g cs) ~(returned m g)
+	k = cPart | k = cRest : ~(pickOf k m i (i + 4) (right i cs) d z h g cs) ~(returned m g)
+	k = cSlice : ~(helped `slice` (sizeOf (cs ' (i + 1))) i d z h g cs) ~(returned m g)
+	k = cSame : ~(helped `same` 0 i d z h g cs) ~(returned m g)
+	k = cSize : ~(sized (cs ' (i + 1)) i (i + 4) d h g cs) ~(returned m g)
+	k = cGlyph : ~(code 0 (i + 4) d z h g cs) ~(glyphic z) ~(returned m g)
+	tab `.error "node ` ~(figures k) `"` lf
 
 `関数の答えとして返す所なら、返る`
 returned : m g ?
-	m = 2 : [~(leave (g ' 1)) ~giving]
-	m = 3 : [~(leave (g ' 1)) ~back]
+	m = 2 : ~(leave (g ' 1)) ~giving
+	m = 3 : ~(leave (g ' 1)) ~back
 
 `手元の器を書き足す。返る所なら、そのまま跳ぶ`
 poured1 : m g ?
-	m = 3 : [~(leave (g ' 1)) ~pourOff]
+	m = 3 : ~(leave (g ' 1)) ~pourOff
 	pourOn
 
 `書き足す形を持たない節か（番地の組を出してから、写す）`
@@ -200,29 +200,29 @@ blamed1 : k n i z cs ? cold [~(labelled (spot i n)) ~(note k (cs ' (i + 2))) ~(l
 `a と b は左と右。名札は、0 左が無い、1 右が無い、2 答えが手元に在る、7 右を計算する前。`
 
 mixed : m i a b d z h g cs ?
-	(atomic a cs) & (atomic b cs) : meets m i (atomOf a cs) (atomOf b cs) z cs
-	(atomic b cs) & (certain a cs) : [~(code 0 a d z h g cs) ~(meets m i hand (atomOf b cs) z cs)]
-	atomic b cs : [~(code 0 a d (spot i 0) h g cs) ~(meets m i hand (atomOf b cs) z cs) ~(cold [~(labelled (spot i 0)) ~(fetched (atomOf b cs)) ~(leap (spot i 2))])]
-	atomic a cs : [~(code 0 b d (spot i 1) (holding h a cs) g cs) ~(meets m i (atomOf a cs) hand z cs) ~(cold [~(labelled (spot i 1)) ~(fetched (atomOf a cs)) ~(leap (spot i 2))])]
-	certain a cs : [~(code 0 a d z h g cs) ~(kept d a cs) ~(code 0 b (d + (span a cs)) (spot i 1) h g cs) ~(meets m i (handled 0 d a cs) hand z cs) ~(cold [~(labelled (spot i 1)) ~(fetched (handled 0 d a cs)) ~(leap (spot i 2))])]
-	[~(code 0 a d (spot i 0) h g cs) ~(kept (d + 1) a cs) ~(mark1 d 1) ~(labelled (spot i 7)) ~(code 0 b (d + 1 + (span a cs)) (spot i 1) h g cs) ~(unmarked d (spot i 2)) ~(meets m i (handled 0 (d + 1) a cs) hand z cs) ~(cold (alone1 i a d z cs))]
+	atomic a cs & atomic b cs : meets m i (atomOf a cs) (atomOf b cs) z cs
+	atomic b cs & certain a cs : ~(code 0 a d z h g cs) ~(meets m i hand (atomOf b cs) z cs)
+	atomic b cs : ~(code 0 a d (spot i 0) h g cs) ~(meets m i hand (atomOf b cs) z cs) ~(cold [~(labelled (spot i 0)) ~(fetched (atomOf b cs)) ~(leap (spot i 2))])
+	atomic a cs : ~(code 0 b d (spot i 1) (holding h a cs) g cs) ~(meets m i (atomOf a cs) hand z cs) ~(cold [~(labelled (spot i 1)) ~(fetched (atomOf a cs)) ~(leap (spot i 2))])
+	certain a cs : ~(code 0 a d z h g cs) ~(kept d a cs) ~(code 0 b (d + (span a cs)) (spot i 1) h g cs) ~(meets m i (handled 0 d a cs) hand z cs) ~(cold [~(labelled (spot i 1)) ~(fetched (handled 0 d a cs)) ~(leap (spot i 2))])
+	~(code 0 a d (spot i 0) h g cs) ~(kept (d + 1) a cs) ~(mark1 d 1) ~(labelled (spot i 7)) ~(code 0 b (d + 1 + (span a cs)) (spot i 1) h g cs) ~(unmarked d (spot i 2)) ~(meets m i (handled 0 (d + 1) a cs) hand z cs) ~(cold (alone1 i a d z cs))
 
 `左が在ったかを、席 d の印で持つ。左の値は、席 d + 1 から`
-alone1 : i a d z cs ? [~(labelled (spot i 0)) ~(mark1 d 0) ~(leap (spot i 7)) ~(labelled (spot i 1)) ~(unmarked d z) ~(fetched (handled 0 (d + 1) a cs)) ~(leap (spot i 2))]
+alone1 : i a d z cs ? ~(labelled (spot i 0)) ~(mark1 d 0) ~(leap (spot i 7)) ~(labelled (spot i 1)) ~(unmarked d z) ~(fetched (handled 0 (d + 1) a cs)) ~(leap (spot i 2))
 
 `両方が在る時。v と w は被演算子`
 meets : m i v w z cs ?
 	cs ' (i) = cXor : leap z
-	cs ' (i) = cUnlike & (listy i cs) : [~(paired2 v w) ~(unlike1 (cs ' (i + 1)) z) ~(sideTaken m (cs ' (i + 2)) v w)]
-	cs ' (i) = cUnlike : [~(against v w 6 z) ~(chosen m (cs ' (i + 2)) v w)]
-	[~(compute (cs ' (i + 1)) v w (spot i 0)) ~(blames (cs ' (i + 1)) i z cs)]
+	cs ' (i) = cUnlike & listy i cs : ~(paired2 v w) ~(unlike1 (cs ' (i + 1)) z) ~(sideTaken m (cs ' (i + 2)) v w)
+	cs ' (i) = cUnlike : ~(against v w 6 z) ~(chosen m (cs ' (i + 2)) v w)
+	~(compute (cs ' (i + 1)) v w (spot i 0)) ~(blames (cs ' (i + 1)) i z cs)
 
 `演算ごとの、知らせの要る行き先。名札 3 は溢れ、4 は 0 除算と、桁の外のずらし`
 blames : c i z cs ?
 	c <= 3 : blamed1 1 3 i z cs
-	c = 4 : [~(blamed1 1 3 i z cs) ~(blamed1 2 4 i z cs)]
+	c = 4 : ~(blamed1 1 3 i z cs) ~(blamed1 2 4 i z cs)
 	c = 5 : blamed1 2 4 i z cs
-	c = 9 : [~(blamed1 1 3 i z cs) ~(blamed1 3 4 i z cs)]
+	c = 9 : ~(blamed1 1 3 i z cs) ~(blamed1 3 4 i z cs)
 	c = 10 : blamed1 3 4 i z cs
 
 `---- 比べ ----`
@@ -240,27 +240,27 @@ sideTaken : m q v w ?
 	fetched v
 
 `2つの器を、sign_pair に並べる`
-paired2 : v w ? [~(pairing 0 v) ~(pairing 8 (endOf v)) ~(pairing 16 w) ~(pairing 24 (endOf w))]
+paired2 : v w ? ~(pairing 0 v) ~(pairing 8 (endOf v)) ~(pairing 16 w) ~(pairing 24 (endOf w))
 
 `比べる命令と、立たない時の行き先`
-matching : m r q v w z ? [~(against v w r z) ~(chosen m q v w)]
+matching : m r q v w z ? ~(against v w r z) ~(chosen m q v w)
 
 matched : m r q a b d z h g cs ?
-	(atomic a cs) & (atomic b cs) : matching m r q (atomOf a cs) (atomOf b cs) z
-	atomic b cs : [~(code 0 a d z h g cs) ~(matching m r q hand (atomOf b cs) z)]
-	atomic a cs : [~(code 0 b d z (holding h a cs) g cs) ~(matching m r q (atomOf a cs) hand z)]
-	[~(code 0 a d z h g cs) ~(keep d) ~(code 0 b (d + 1) z h g cs) ~(matching m r q [0 d] hand z)]
+	atomic a cs & atomic b cs : matching m r q (atomOf a cs) (atomOf b cs) z
+	atomic b cs : ~(code 0 a d z h g cs) ~(matching m r q hand (atomOf b cs) z)
+	atomic a cs : ~(code 0 b d z (holding h a cs) g cs) ~(matching m r q (atomOf a cs) hand z)
+	~(code 0 a d z h g cs) ~(keep d) ~(code 0 b (d + 1) z h g cs) ~(matching m r q [0 d] hand z)
 
 `3項の範囲。3つとも計算してから、2つの比べ。答えは真ん中`
 ranged : m i a b c d z h g cs ?
-	[~(seated2 a d z h g cs) ~(seated2 b (d + 1) z (holding h a cs) g cs) ~(seated2 c (d + 2) z (holding (holding h a cs) b cs) g cs) ~(against (settledIn a d cs) (settledIn b (d + 1) cs) (cs ' (i + 1)) z) ~(matching m (cs ' (i + 2)) 0 (settledIn b (d + 1) cs) (settledIn c (d + 2) cs) z)]
+	~(seated2 a d z h g cs) ~(seated2 b (d + 1) z (holding h a cs) g cs) ~(seated2 c (d + 2) z (holding (holding h a cs) b cs) g cs) ~(against (settledIn a d cs) (settledIn b (d + 1) cs) (cs ' (i + 1)) z) ~(matching m (cs ' (i + 2)) 0 (settledIn b (d + 1) cs) (settledIn c (d + 2) cs) z)
 
 `そのまま被演算子になる節でなければ、計算して席 d に置く`
 seated2 : a d z h g cs ?
 	atomic a cs : 0 > 1
-	[~(code 0 a d z h g cs) ~(keep d)]
+	~(code 0 a d z h g cs) ~(keep d)
 
-settledIn : a d cs ? (atomOf a cs) | [0 d]
+settledIn : a d cs ? atomOf a cs | 0 d
 
 `---- 器を並べる。要素 j の名札は、8 要素が無い、9 次の要素 ----`
 
@@ -271,9 +271,9 @@ sizeOf : t ?
 
 `途中の物の側に並べて、番地の組を手元に。その場で書ける要素だけなら、2本を入れ替えずに書く。ほかは、席 d に始まり、席 d + 1 に、書き足す側の端`
 build1 : i d z h g cs ?
-	allPoints (i + 4) (sibling i cs) 0 cs : [~sideStart ~(stores 1 (i + 4) (sibling i cs) 0 (cs ' (i + 2)) cs) ~(sideEnd (allPoints (i + 4) (sibling i cs) 0 cs) * (sizeOf (cs ' (i + 2))))]
-	sibling (i + 4) cs = sibling i cs : [~(code 0 (i + 4) d z h g cs) ~(sidePoint (cs ' (i + 2)))]
-	[~(swapIn d) ~(chunked (i + 4) (sibling i cs) (cs ' (i + 2)) (d + 2) 0 0 h g cs) ~(swapOut d) ~(emptied1 i z cs)]
+	allPoints (i + 4) (sibling i cs) 0 cs : ~sideStart ~(stores 1 (i + 4) (sibling i cs) 0 (cs ' (i + 2)) cs) ~(sideEnd (allPoints (i + 4) (sibling i cs) 0 cs) * (sizeOf (cs ' (i + 2))))
+	sibling (i + 4) cs = sibling i cs : ~(code 0 (i + 4) d z h g cs) ~(sidePoint (cs ' (i + 2)))
+	~(swapIn d) ~(chunked (i + 4) (sibling i cs) (cs ' (i + 2)) (d + 2) 0 0 h g cs) ~(swapOut d) ~(emptied1 i z cs)
 
 `必ず在る要素が無ければ、空かを見る`
 emptied1 : i z cs ?
@@ -283,7 +283,7 @@ emptied1 : i z cs ?
 `全部が、そのまま読める点なら、その数（32 まで）`
 allPoints : j e n cs ?
 	j >= e & n > 0 : n
-	j < e & n < 32 & (point1 j cs) : allPoints (sibling j cs) e (n + 1) cs
+	j < e & n < 32 & point1 j cs : allPoints (sibling j cs) e (n + 1) cs
 
 point1 : j cs ?
 	listy j cs : 0 > 1
@@ -291,45 +291,45 @@ point1 : j cs ?
 
 `o は、端から何バイト先か。w が 1 なら、途中の物の側`
 stores : w j e o t cs ?
-	j < e : [~(store w t o (atomOf j cs)) ~(stores w (sibling j cs) e (o + (sizeOf t)) t cs)]
+	j < e : ~(store w t o (atomOf j cs)) ~(stores w (sibling j cs) e (o + (sizeOf t)) t cs)
 
 `続く点の終わり`
 runEnd : j e n cs ?
-	j < e & n < 32 & (point1 j cs) : runEnd (sibling j cs) e (n + 1) cs
+	j < e & n < 32 & point1 j cs : runEnd (sibling j cs) e (n + 1) cs
 	j
 
 `j〜e の要素を、順に書き足す。関数の答えの、最後の要素（m が 3）は、末尾として`
 chunked : j e t d m z h g cs ?
 	j >= e : returned m g
-	point1 j cs : [~(stores 0 j (runEnd j e 0 cs) 0 t cs) ~(bump (allPoints j (runEnd j e 0 cs) 0 cs) * (sizeOf t)) ~(chunked (runEnd j e 0 cs) e t d m z h g cs)]
-	(listy j cs) & m = 3 & sibling j cs >= e : code 3 j d z h g cs
-	listy j cs : [~(code 4 j d (spot j 8) h g cs) ~(labelled (spot j 8)) ~(chunked (sibling j cs) e t d m z h g cs)]
-	[~(code 0 j d (spot j 8) h g cs) ~(store 0 t 0 hand) ~(bump (sizeOf t)) ~(labelled (spot j 8)) ~(chunked (sibling j cs) e t d m z h g cs)]
+	point1 j cs : ~(stores 0 j (runEnd j e 0 cs) 0 t cs) ~(bump (allPoints j (runEnd j e 0 cs) 0 cs) * (sizeOf t)) ~(chunked (runEnd j e 0 cs) e t d m z h g cs)
+	listy j cs & m = 3 & sibling j cs >= e : code 3 j d z h g cs
+	listy j cs : ~(code 4 j d (spot j 8) h g cs) ~(labelled (spot j 8)) ~(chunked (sibling j cs) e t d m z h g cs)
+	~(code 0 j d (spot j 8) h g cs) ~(store 0 t 0 hand) ~(bump (sizeOf t)) ~(labelled (spot j 8)) ~(chunked (sibling j cs) e t d m z h g cs)
 
 `---- 器を番号で引く ----`
 
 pickOf : k m i a b d z h g cs ?
-	(atomic a cs) & (atomic b cs) : pickItem k m (cs ' (i + 1)) (atomOf a cs) (atomOf b cs) z (spot i 0)
-	atomic b cs : [~(code 0 a d z h g cs) ~(pickItem k m (cs ' (i + 1)) [2 0 2] (atomOf b cs) z (spot i 0))]
-	atomic a cs : [~(code 0 b d z (holding h a cs) g cs) ~(pickItem k m (cs ' (i + 1)) (atomOf a cs) hand z (spot i 0))]
-	[~(code 0 a d z h g cs) ~(kept d a cs) ~(code 0 b (d + 2) z h g cs) ~(pickItem k m (cs ' (i + 1)) [0 d 2] hand z (spot i 0))]
+	atomic a cs & atomic b cs : pickItem k m (cs ' (i + 1)) (atomOf a cs) (atomOf b cs) z (spot i 0)
+	atomic b cs : ~(code 0 a d z h g cs) ~(pickItem k m (cs ' (i + 1)) [2 0 2] (atomOf b cs) z (spot i 0))
+	atomic a cs : ~(code 0 b d z (holding h a cs) g cs) ~(pickItem k m (cs ' (i + 1)) (atomOf a cs) hand z (spot i 0))
+	~(code 0 a d z h g cs) ~(kept d a cs) ~(code 0 b (d + 2) z h g cs) ~(pickItem k m (cs ' (i + 1)) [0 d 2] hand z (spot i 0))
 
 `器の長さ。無ければ 0`
 sized : t i a d h g cs ?
 	atomic a cs : measure t (atomOf a cs)
-	[~(code 0 a d (spot i 0) h g cs) ~(measure t [2 0 2]) ~(labelled (spot i 2)) ~(cold [~(labelled (spot i 0)) ~(fetch [1 0]) ~(leap (spot i 2))])]
+	~(code 0 a d (spot i 0) h g cs) ~(measure t [2 0 2]) ~(labelled (spot i 2)) ~(cold [~(labelled (spot i 0)) ~(fetch [1 0]) ~(leap (spot i 2))])
 
 `足場の関数を呼ぶ。口の並びは、ふつうの呼び出しと同じ`
-helped : x n i d z h g cs ? [~(feed (i + 4) (sibling i cs) 0 d z h g cs) ~(saving 0 d (sibling i cs) h g cs) ~(shuffle (aims (i + 4) (sibling i cs) 0 0 d 0 cs)) ~(invokeAid [x~ ~(n > 0 & (figures n))]) ~(loading 0 d (sibling i cs) h g cs) ~(missed z)]
+helped : x n i d z h g cs ? ~(feed (i + 4) (sibling i cs) 0 d z h g cs) ~(saving 0 d (sibling i cs) h g cs) ~(shuffle (aims (i + 4) (sibling i cs) 0 0 d 0 cs)) ~(invokeAid [x~ ~(n > 0 & figures n)]) ~(loading 0 d (sibling i cs) h g cs) ~(missed z)
 
 `---- 場合分け。j は今の行。本体にしか無いので、選んだ枝の値を出せば返っている（m は 2） ----`
 
 cases : m j e d z h g cs ?
 	j >= e : leap z
-	cs ' (j) = cWhen : [~(code 1 (j + 4) d (spot j 1) h g cs) ~(code m (right j cs) d z h g cs) ~(labelled (spot j 1)) ~(cases m (sibling j cs) e d z h g cs)]
-	cs ' (j) = cUnless : [~(code 1 (j + 4) d (spot j 0) h g cs) ~(leap (spot j 1)) ~(labelled (spot j 0)) ~(code m (right j cs) d z h g cs) ~(labelled (spot j 1)) ~(cases m (sibling j cs) e d z h g cs)]
+	cs ' (j) = cWhen : ~(code 1 (j + 4) d (spot j 1) h g cs) ~(code m (right j cs) d z h g cs) ~(labelled (spot j 1)) ~(cases m (sibling j cs) e d z h g cs)
+	cs ' (j) = cUnless : ~(code 1 (j + 4) d (spot j 0) h g cs) ~(leap (spot j 1)) ~(labelled (spot j 0)) ~(code m (right j cs) d z h g cs) ~(labelled (spot j 1)) ~(cases m (sibling j cs) e d z h g cs)
 	sibling j cs >= e : code m j d z h g cs
-	[~(code 1 j d z h g cs) ~(cases m (sibling j cs) e d z h g cs)]
+	~(code 1 j d z h g cs) ~(cases m (sibling j cs) e d z h g cs)
 
 `---- 呼び出し ----`
 
@@ -338,7 +338,7 @@ feed : j e n d z h g cs ?
 	j >= e : 0 > 1
 	atomic j cs : feed (sibling j cs) e n d z (holding h j cs) g cs
 	lasting (sibling j cs) e cs : code 0 j (d + n) z h g cs
-	[~(code 0 j (d + n) z h g cs) ~(kept (d + n) j cs) ~(feed (sibling j cs) e (n + (span j cs)) d z h g cs)]
+	~(code 0 j (d + n) z h g cs) ~(kept (d + n) j cs) ~(feed (sibling j cs) e (n + (span j cs)) d z h g cs)
 
 `j から後ろに、計算の要る実引数が無いか`
 lasting : j e cs ?
@@ -347,19 +347,19 @@ lasting : j e cs ?
 
 `実引数を口へ移す組の並び [行き先 種類 番号]。k は口の席、t は、枠に居る自分の口へ移すなら 1`
 aims : j e k n d t cs ?
-	j < e & (atomic j cs) : [~(aimed k t (atomOf j cs)) ~(aims (sibling j cs) e (k + (span j cs)) n d t cs)]
-	j < e & (lasting (sibling j cs) e cs) : [~(aimed k t (handled 2 0 j cs)) ~(aims (sibling j cs) e (k + (span j cs)) n d t cs)]
-	j < e : [~(aimed k t (handled 0 (d + n) j cs)) ~(aims (sibling j cs) e (k + (span j cs)) (n + (span j cs)) d t cs)]
+	j < e & atomic j cs : ~(aimed k t (atomOf j cs)) ~(aims (sibling j cs) e (k + (span j cs)) n d t cs)
+	j < e & lasting (sibling j cs) e cs : ~(aimed k t (handled 2 0 j cs)) ~(aims (sibling j cs) e (k + (span j cs)) n d t cs)
+	j < e : ~(aimed k t (handled 0 (d + n) j cs)) ~(aims (sibling j cs) e (k + (span j cs)) (n + (span j cs)) d t cs)
 
-aimed : k t v ? [~(aim k t v) ~(aimedEnd k t v (v ' 2))]
+aimed : k t v ? ~(aim k t v) ~(aimedEnd k t v (v ' 2))
 
-aimedEnd : k t v w ? w = 2 & (aim (k + 1) t (endOf v))
+aimedEnd : k t v w ? w = 2 & aim (k + 1) t (endOf v)
 
 `もう口に居る物は、移さない。レジスタに入り切らない口は、置き場（負の番号）で渡す`
 aim : k t w ?
 	(t = 1 | k < rooms) & w ' 0 = 0 & w ' 1 = k : 0 > 1
-	t = 1 | k < rooms : [k (w ' 0) (w ' 1)]
-	[(0 - 1 - k) (w ' 0) (w ' 1)]
+	t = 1 | k < rooms : k (w ' 0) (w ' 1)
+	(0 - 1 - k) (w ' 0) (w ' 1)
 
 `組を、まだ読む席を潰さない順に移す。輪になっていれば、1つを控えに逃がす`
 shuffle : ms ? shuffleAt (freely 0 ms) ms
@@ -375,29 +375,29 @@ sourced : k i ms ?
 	i < ||ms|| : sourced k (i + 3) ms
 
 shuffleAt : i ms ?
-	i < 0 : [~(stash (ms ' 0)) ~(shuffle (restash (ms ' 0) 0 ms))]
-	[~(shift (ms ' (i)) (ms ' (i + 1)) (ms ' (i + 2))) ~(shuffle (without i ms))]
+	i < 0 : ~(stash (ms ' 0)) ~(shuffle (restash (ms ' 0) 0 ms))
+	~(shift (ms ' (i)) (ms ' (i + 1)) (ms ' (i + 2))) ~(shuffle (without i ms))
 
 restash : k i ms ?
-	i < ||ms|| & ms ' (i + 1) = 0 & ms ' (i + 2) = k : [~(ms ' [i ~ i]) 3 0 ~(restash k (i + 3) ms)]
-	i < ||ms|| : [~(ms ' [i ~ (i + 2)]) ~(restash k (i + 3) ms)]
+	i < ||ms|| & ms ' (i + 1) = 0 & ms ' (i + 2) = k : ~(ms ' [i ~ i]) 3 0 ~(restash k (i + 3) ms)
+	i < ||ms|| : ~(ms ' [i ~ (i + 2)]) ~(restash k (i + 3) ms)
 
-without : i ms ? [~(front i ms) ~(after1 (i + 3) ms)]
+without : i ms ? ~(front i ms) ~(after1 (i + 3) ms)
 
 `末尾の呼び出し。自分へなら、頭へ跳ぶ`
 passing : t j e d g cs ?
-	t = g ' 0 : [~(shuffle (aims j e 0 0 d 1 cs)) ~(leap (spot (g ' 4) 7))]
-	[~(shuffle (aims j e 0 0 d 0 cs)) ~(leave (g ' 1)) ~(leapTo t)]
+	t = g ' 0 : ~(shuffle (aims j e 0 0 d 1 cs)) ~(leap (spot (g ' 4) 7))
+	~(shuffle (aims j e 0 0 d 0 cs)) ~(leave (g ' 1)) ~(leapTo t)
 
 `ふつうの呼び出し。後で読む席を枠に置いて、返ってから戻す。t は関数の節、f はその印`
-called1 : m t i d z h g cs ? [~(saving 0 d (sibling i cs) h g cs) ~(shuffle (aims (i + 4) (sibling i cs) 0 0 d 0 cs)) ~(invoked m (flagged1 t cs) t i d cs) ~(loading 0 d (sibling i cs) h g cs) ~(arrived m (flagged1 t cs) z)]
+called1 : m t i d z h g cs ? ~(saving 0 d (sibling i cs) h g cs) ~(shuffle (aims (i + 4) (sibling i cs) 0 0 d 0 cs)) ~(invoked m (flagged1 t cs) t i d cs) ~(loading 0 d (sibling i cs) h g cs) ~(arrived m (flagged1 t cs) z)
 
 `途中の物を置く関数なら、sign_base を今の端にして呼ぶ（前の値は、枠の席 d の所）。書き足して返す関数の答えを手元に欲しい時は、2本を入れ替えて呼ぶ（枠の席 d から3つ）`
 invoked : m f t i d cs ?
-	f = 0 | (f = 2 & m = 4) : invoke t
-	f = 1 : [~(basing d) ~(invoke t) ~(unbasing d (span i cs))]
-	m = 4 : [~(basing d) ~(invoke t) ~(unbasing d 1)]
-	[~(lending d f) ~(invoke t) ~(lent d f)]
+	f = 0 | f = 2 & m = 4 : invoke t
+	f = 1 : ~(basing d) ~(invoke t) ~(unbasing d (span i cs))
+	m = 4 : ~(basing d) ~(invoke t) ~(unbasing d 1)
+	~(lending d f) ~(invoke t) ~(lent d f)
 
 `答えが無ければ、跳ぶ`
 arrived : m f z ?
@@ -405,11 +405,11 @@ arrived : m f z ?
 	m != 4 : emptied z
 
 saving : k d q h g cs ?
-	k < d & k < rooms & (alive k q h g cs) : [~(save k) ~(saving (k + 1) d q h g cs)]
+	k < d & k < rooms & alive k q h g cs : ~(save k) ~(saving (k + 1) d q h g cs)
 	k < d & k < rooms : saving (k + 1) d q h g cs
 
 loading : k d q h g cs ?
-	k < d & k < rooms & (alive k q h g cs) : [~(restore k) ~(loading (k + 1) d q h g cs)]
+	k < d & k < rooms & alive k q h g cs : ~(restore k) ~(loading (k + 1) d q h g cs)
 	k < d & k < rooms : loading (k + 1) d q h g cs
 
 `席 k を、番号 q の節から後ろで読むか。途中の席は、いつも読む`
@@ -419,7 +419,7 @@ alive : k q h g cs ?
 	reads k q (g ' 3) cs
 
 reads : k i e cs ?
-	i < e & cs ' (i) = cSeat & (cs ' (i + 1) = k | (cs ' (i + 1) = k - 1 & (listy i cs))) : 1
+	i < e & cs ' (i) = cSeat & (cs ' (i + 1) = k | cs ' (i + 1) = k - 1 & listy i cs) : 1
 	i < e : reads k (i + 4) e cs
 
 `---- 枠。呼び出しを跨ぐ席と、レジスタに入り切らない席を置く ----`
@@ -449,7 +449,7 @@ deepest : j e m cs ?
 
 `i〜e に、呼び出しか、足場の関数を使う所が在るか`
 calls : i e cs ?
-	i < e & (callingBy (cs ' (i)) i cs) : 1
+	i < e & callingBy (cs ' (i)) i cs : 1
 	i < e : calls (i + 4) e cs
 
 callingBy : k i cs ?
@@ -459,14 +459,14 @@ callingBy : k i cs ?
 
 `器の要素が在るか`
 listIn : j e cs ?
-	j < e & (listy j cs) : 1
+	j < e & listy j cs : 1
 	j < e : listIn (sibling j cs) e cs
 
 `末尾でない呼び出しが在るか。w が 1 なら、答えを書き足す関数の中`
 inward : w i cs ? inwardBy (cs ' (i)) w i cs
 
 inwardBy : k w i cs ?
-	k = cAnd | k = cOr | k = cWhen | k = cUnless : (calls (i + 4) (right i cs) cs) | (inward w (right i cs) cs)
+	k = cAnd | k = cOr | k = cWhen | k = cUnless : calls (i + 4) (right i cs) cs | inward w (right i cs) cs
 	k = cCase : inwardIn w (i + 4) (sibling i cs) cs
 	k = cCall & w = 1 & flagged1 (cs ' (i + 1)) cs < 2 : 1
 	k = cCall : calls (i + 4) (sibling i cs) cs
@@ -475,9 +475,9 @@ inwardBy : k w i cs ?
 
 `書き足す並びの中に。最後の器だけが、末尾になる`
 inwardOn : j e cs ?
-	j < e & (listy j cs) & sibling j cs >= e : inward 1 j cs
-	j < e & (listy j cs) : 1
-	j < e : (calls j (sibling j cs) cs) | (inwardOn (sibling j cs) e cs)
+	j < e & listy j cs & sibling j cs >= e : inward 1 j cs
+	j < e & listy j cs : 1
+	j < e : calls j (sibling j cs) cs | inwardOn (sibling j cs) e cs
 
 `末尾で、途中の物を置く関数を呼ぶか`
 chased : i cs ? chasedBy (cs ' (i)) i cs
@@ -493,12 +493,12 @@ lastIn : j e cs ?
 	lastIn (sibling j cs) e cs
 
 chasedIn : j e cs ?
-	j < e & (cs ' (j) = cWhen | cs ' (j) = cUnless | sibling j cs >= e) & (chased j cs) : 1
+	j < e & (cs ' (j) = cWhen | cs ' (j) = cUnless | sibling j cs >= e) & chased j cs : 1
 	j < e : chasedIn (sibling j cs) e cs
 
 inwardIn : w j e cs ?
-	j < e & cs ' (j) != cWhen & cs ' (j) != cUnless & sibling j cs < e : (calls j (sibling j cs) cs) | (inwardIn w (sibling j cs) e cs)
-	j < e : (inward w j cs) | (inwardIn w (sibling j cs) e cs)
+	j < e & cs ' (j) != cWhen & cs ' (j) != cUnless & sibling j cs < e : calls j (sibling j cs) cs | inwardIn w (sibling j cs) e cs
+	j < e : inward w j cs | inwardIn w (sibling j cs) e cs
 
 `関数の枠。w は、答えを書き足す関数なら 1、b は本体、n は口の席の数`
 frame : w b n cs ?
@@ -515,7 +515,7 @@ rowFrame : b cs ?
 `---- 全体 ----`
 
 parts : i cs ?
-	i < ||cs|| : [~(part (cs ' (i)) i cs) ~(parts (sibling i cs) cs)]
+	i < ||cs|| : ~(part (cs ' (i)) i cs) ~(parts (sibling i cs) cs)
 
 part : k i cs ?
 	k = cFunc : function (right i cs) (frame (cs ' (i + 6)) / 2 (right i cs) (cs ' (i + 2)) cs) (cs ' (i + 2)) (sibling i cs) i cs
@@ -524,29 +524,29 @@ part : k i cs ?
 
 `b は本体（その前に cInfo が居る）、f は枠、n は口の席の数、e は終わり`
 function : b f n e i cs ?
-	cs ' (i + 6) >= 2 : [~(routine i) ~(reserve f) ~(receiving rooms n) ~(labelled (spot i 7)) ~(cleared i b cs) ~(code 3 b n (spot i 6) 0 [i f n e i] cs) ~(labelled (spot i 6)) ~(leave f) ~back]
-	[~(routine i) ~(reserve f) ~(receiving rooms n) ~(labelled (spot i 7)) ~(cleared i b cs) ~(code 2 b n (spot i 6) 0 [i f n e i] cs) ~(labelled (spot i 6)) ~(leave f) ~lacking]
+	cs ' (i + 6) >= 2 : ~(routine i) ~(reserve f) ~(receiving rooms n) ~(labelled (spot i 7)) ~(cleared i b cs) ~(code 3 b n (spot i 6) 0 [i f n e i] cs) ~(labelled (spot i 6)) ~(leave f) ~back
+	~(routine i) ~(reserve f) ~(receiving rooms n) ~(labelled (spot i 7)) ~(cleared i b cs) ~(code 2 b n (spot i 6) 0 [i f n e i] cs) ~(labelled (spot i 6)) ~(leave f) ~lacking
 
 `末尾で、途中の物を置く関数へ跳ぶなら、頭で、溜まった物を見る。名札は、4 続き、5 片付ける所`
 cleared : i b cs ?
-	(cs ' (i + 6)) % 2 = 1 & (chased b cs) : clearedBy (listed (i + 8) (right i cs) cs) i
+	(cs ' (i + 6)) % 2 = 1 & chased b cs : clearedBy (listed (i + 8) (right i cs) cs) i
 
-clearedBy : ks i ? [~(crowded (spot i 5)) ~(labelled (spot i 4)) ~(cold [~(labelled (spot i 5)) ~(tidied ks) ~(leap (spot i 4))])]
+clearedBy : ks i ? ~(crowded (spot i 5)) ~(labelled (spot i 4)) ~(cold [~(labelled (spot i 5)) ~(tidied ks) ~(leap (spot i 4))])
 
 `器の口の、最初の席の並び。先頭に -1 を置く`
-listed : j e cs ? [-1 ~(listedIn j e cs)]
+listed : j e cs ? -1 ~(listedIn j e cs)
 
 listedIn : j e cs ?
-	j < e & (listy j cs) : [(cs ' (j + 1)) ~(listedIn (j + 4) e cs)]
+	j < e & listy j cs : (cs ' (j + 1)) ~(listedIn (j + 4) e cs)
 	j < e : listedIn (j + 4) e cs
 
 `置き場で渡された口を、枠へ移す`
 receiving : k n ?
-	k < n : [~(receive k) ~(receiving (k + 1) n)]
+	k < n : ~(receive k) ~(receiving (k + 1) n)
 
 `行の答えを手元に置いて、書く所へ跳ぶ`
 rowed1 : t b f e i cs ?
-	[~(running t) ~(cs ' (i + 6) > 0 & grounded) ~(reserve f) ~(code 0 b 0 (spot i 6) 0 [-1 f 0 e i] cs) ~(leave f) ~(leapSay (sayingAs (cs ' (i + 5)))) ~(labelled (spot i 6)) ~(leave f) ~(leapSay `none`)]
+	~(running t) ~(cs ' (i + 6) > 0 & grounded) ~(reserve f) ~(code 0 b 0 (spot i 6) 0 [-1 f 0 e i] cs) ~(leave f) ~(leapSay (sayingAs (cs ' (i + 5)))) ~(labelled (spot i 6)) ~(leave f) ~(leapSay `none`)
 
 `答えの書き方`
 sayingAs : k ?
@@ -557,41 +557,41 @@ sayingAs : k ?
 
 `並べて残す器は、書き足す側にそのまま積む（席 0 が、その始まり）。ほかの器は、番地の組だけを覚える`
 defined1 : t b f e i cs ?
-	cs ' (i + 6) >= 2 : [~(running t) ~(cs ' (i + 6) = 3 & grounded) ~(reserve f) ~(beginAt 0) ~(code 4 b 1 (spot i 6) 0 [-1 f 0 e i] cs) ~(fetch [0 0]) ~builtEnd ~(emptied (spot i 6)) ~(settleHome t) ~(settleEnd t) ~(labelled (spot i 6)) ~(leave f) ~back]
-	[~(running t) ~(cs ' (i + 6) = 1 & grounded) ~(reserve f) ~(code 0 b 0 (spot i 6) 0 [-1 f 0 e i] cs) ~(settleHome t) ~((listy b cs) & (settleEnd t)) ~(labelled (spot i 6)) ~(leave f) ~back]
+	cs ' (i + 6) >= 2 : ~(running t) ~(cs ' (i + 6) = 3 & grounded) ~(reserve f) ~(beginAt 0) ~(code 4 b 1 (spot i 6) 0 [-1 f 0 e i] cs) ~(fetch [0 0]) ~builtEnd ~(emptied (spot i 6)) ~(settleHome t) ~(settleEnd t) ~(labelled (spot i 6)) ~(leave f) ~back
+	~(running t) ~(cs ' (i + 6) = 1 & grounded) ~(reserve f) ~(code 0 b 0 (spot i 6) 0 [-1 f 0 e i] cs) ~(settleHome t) ~(listy b cs & settleEnd t) ~(labelled (spot i 6)) ~(leave f) ~back
 
 `上から順に走らせる`
 launches : i cs ?
-	i < ||cs|| & cs ' (i) = cRow : [~(launch (cs ' (i + 1)) `sign_row`) ~(launches (sibling i cs) cs)]
-	i < ||cs|| & cs ' (i) = cDef : [~(launch (cs ' (i + 1)) `sign_define`) ~(launches (sibling i cs) cs)]
+	i < ||cs|| & cs ' (i) = cRow : ~(launch (cs ' (i + 1)) `sign_row`) ~(launches (sibling i cs) cs)
+	i < ||cs|| & cs ' (i) = cDef : ~(launch (cs ' (i + 1)) `sign_define`) ~(launches (sibling i cs) cs)
 	i < ||cs|| : launches (sibling i cs) cs
 
 `値の定義の置き場。答えと、在るかの印と、器の尻`
 homes : i cs ?
-	i < ||cs|| & cs ' (i) = cDef : [`g` ~(figures (cs ' (i + 1))) `:` lf tab `.zero 24` lf ~(homes (sibling i cs) cs)]
+	i < ||cs|| & cs ' (i) = cDef : `g` ~(figures (cs ' (i + 1))) `:` lf tab `.zero 24` lf ~(homes (sibling i cs) cs)
 	i < ||cs|| : homes (sibling i cs) cs
 
 `---- 字面の並び。名札は、lit と end の後ろに、節の番号 ----`
 
 datas : i s cs ?
-	i < ||cs|| & cs ' (i) = cData : [~(dataOf i (cs ' (i + 2)) (i + 4) (sibling i cs) s cs) ~(datas (sibling i cs) s cs)]
-	i < ||cs|| & cs ' (i) = cText : [~(dataOf i 2 i (i + 4) s cs) ~(datas (i + 4) s cs)]
+	i < ||cs|| & cs ' (i) = cData : ~(dataOf i (cs ' (i + 2)) (i + 4) (sibling i cs) s cs) ~(datas (sibling i cs) s cs)
+	i < ||cs|| & cs ' (i) = cText : ~(dataOf i 2 i (i + 4) s cs) ~(datas (i + 4) s cs)
 	i < ||cs|| : datas (i + 4) s cs
 
-dataOf : i t j e s cs ? [tab `.p2align 3` lf `lit` ~(figures i) `:` lf ~(dataIn t j e s cs) `end` ~(figures i) `:` lf]
+dataOf : i t j e s cs ? tab `.p2align 3` lf `lit` ~(figures i) `:` lf ~(dataIn t j e s cs) `end` ~(figures i) `:` lf
 
 dataIn : t j e s cs ?
-	j < e & cs ' (j) = cText : [~(letters (s ' [(cs ' (j + 1)) ~ (cs ' (j + 2) - 1)])) ~(dataIn t (j + 4) e s cs)]
-	j < e & t = 1 : [tab `.quad ` ~(figures (cs ' (j + 1))) lf ~(dataIn t (j + 4) e s cs)]
-	j < e : [tab `.long ` ~(figures (cs ' (j + 1))) lf ~(dataIn t (j + 4) e s cs)]
+	j < e & cs ' (j) = cText : ~(letters (s ' [(cs ' (j + 1)) ~ (cs ' (j + 2) - 1)])) ~(dataIn t (j + 4) e s cs)
+	j < e & t = 1 : tab `.quad ` ~(figures (cs ' (j + 1))) lf ~(dataIn t (j + 4) e s cs)
+	j < e : tab `.long ` ~(figures (cs ' (j + 1))) lf ~(dataIn t (j + 4) e s cs)
 
-letters : [c ~xs] ? [tab `.long ` ~(figures (c - \0 + 48)) lf ~(letters xs)]
+letters : [c ~xs] ? tab `.long ` ~(figures (c - \0 + 48)) lf ~(letters xs)
 
 `---- 知らせ。印は1バイト、表は文の頭と尻。同じ行の同じ知らせは1つ（.ifndef で、2つ目を捨てる） ----`
 
 `節ごとの知らせの種類。y は、的に依らず表に置く物`
 notes : t i cs ?
-	i < ||cs|| : [~(noteBy (cs ' (i)) t i cs) ~(notes t (i + 4) cs)]
+	i < ||cs|| : ~(noteBy (cs ' (i)) t i cs) ~(notes t (i + 4) cs)
 
 noteBy : k t i cs ?
 	k = cArith : noteArith (cs ' (i + 1)) t (cs ' (i + 2))
@@ -599,27 +599,27 @@ noteBy : k t i cs ?
 
 noteArith : c t r ?
 	c <= 3 : noted1 t 1 r
-	c = 4 : [~(noted1 t 1 r) ~(noted1 t 2 r)]
+	c = 4 : ~(noted1 t 1 r) ~(noted1 t 2 r)
 	c = 5 : noted1 t 2 r
-	c = 9 : [~(noted1 t 1 r) ~(noted1 t 3 r)]
+	c = 9 : ~(noted1 t 1 r) ~(noted1 t 3 r)
 	c = 10 : noted1 t 3 r
 
 `種類 k の知らせの名札。r は行`
-noteName : k r ? [`n` ~(figures k) `.` ~(figures r)]
+noteName : k r ? `n` ~(figures k) `.` ~(figures r)
 
 `t が 0 なら印、1 なら文`
 noted1 : t k r ?
-	t = 0 : [tab `.ifndef ` ~(noteName k r) lf ~(noteName k r) `:` lf tab `.zero 1` lf tab `.endif` lf]
-	[tab `.ifndef t` ~(noteName k r) lf `t` ~(noteName k r) `:` lf tab `.quad u` ~(noteName k r) `, v` ~(noteName k r) lf tab `.subsection 1` lf `u` ~(noteName k r) `:` lf tab `.ascii "information: ` ~(wording k r) ` 行目）\n"` lf `v` ~(noteName k r) `:` lf tab `.subsection 0` lf tab `.endif` lf]
+	t = 0 : tab `.ifndef ` ~(noteName k r) lf ~(noteName k r) `:` lf tab `.zero 1` lf tab `.endif` lf
+	tab `.ifndef t` ~(noteName k r) lf `t` ~(noteName k r) `:` lf tab `.quad u` ~(noteName k r) `, v` ~(noteName k r) lf tab `.subsection 1` lf `u` ~(noteName k r) `:` lf tab `.ascii "information: ` ~(wording k r) ` 行目）\n"` lf `v` ~(noteName k r) `:` lf tab `.subsection 0` lf tab `.endif` lf
 
 wording : k r ?
-	k = 1 : [`Int（64 bit）に入らないので ` quote `!_` quote ` です（` ~(figures r)]
-	k = 2 : [`0 で割ったので ` quote `!_` quote ` です（` ~(figures r)]
+	k = 1 : `Int（64 bit）に入らないので ` quote `!_` quote ` です（` ~(figures r)
+	k = 2 : `0 で割ったので ` quote `!_` quote ` です（` ~(figures r)
 	[`当たる演算が無いので ` quote `!_` quote ` です（` ~(figures r)]
 
-generate : s cs ? [~opening1 ~(launches 0 cs) ~closing1 ~(parts 0 cs) ~saying ~(tables s cs)]
+generate : s cs ? ~opening1 ~(launches 0 cs) ~closing1 ~(parts 0 cs) ~saying ~(tables s cs)
 
-tables : s cs ? [tab `.section .rodata` lf `sign_say_lf:` lf tab `.byte 10` lf `sign_say_void:` lf tab `.byte 33, 95, 10` lf `sign_say_gap:` lf tab `.byte 32` lf ~(datas 0 s cs) tab `.p2align 3` lf tab `.globl sign_note_text, sign_notes, sign_notes_end` lf `sign_note_text:` lf ~(notes 1 0 cs) tab `.bss` lf tab `.p2align 3` lf ~(homes 0 cs) `sign_area:` lf tab `.zero ` ~(figures (8 * (widest 0 1 cs))) lf `sign_notes:` lf ~(notes 0 0 cs) `sign_notes_end:` lf]
+tables : s cs ? tab `.section .rodata` lf `sign_say_lf:` lf tab `.byte 10` lf `sign_say_void:` lf tab `.byte 33, 95, 10` lf `sign_say_gap:` lf tab `.byte 32` lf ~(datas 0 s cs) tab `.p2align 3` lf tab `.globl sign_note_text, sign_notes, sign_notes_end` lf `sign_note_text:` lf ~(notes 1 0 cs) tab `.bss` lf tab `.p2align 3` lf ~(homes 0 cs) `sign_area:` lf tab `.zero ` ~(figures (8 * (widest 0 1 cs))) lf `sign_notes:` lf ~(notes 0 0 cs) `sign_notes_end:` lf
 
 `いちばん口の多い関数の、口の席の数（置き場の大きさ）`
 widest : i m cs ?
@@ -629,7 +629,7 @@ widest : i m cs ?
 
 `---- ソースから ASM まで。断るソースと、まだ持っていない形の答えは、無い ----`
 
-compile : src ? (compiled (rows 0 1 0 0 src)) | (barren src)
+compile : src ? compiled (rows 0 1 0 0 src) | barren src
 
 `注釈だけのソースは、何もしないプログラム`
 barren : src ?
@@ -653,7 +653,7 @@ complained : rs ? complained1 (layout rs) (origin rs)
 
 complained1 : s ls ? complained2 (elaborate s (numbered 0 0 ls (settle s (arrange s))))
 
-complained2 : cs ? (flaw 0 cs) | (flaw 0 (kinded cs))
+complained2 : cs ? flaw 0 cs | flaw 0 (kinded cs)
 
 `断った行と理由を、字面にする`
-blamedBy : [r w] ? [` ` ~(figures r) ` ` w~]
+blamedBy : [r w] ? ` ` ~(figures r) ` ` w~

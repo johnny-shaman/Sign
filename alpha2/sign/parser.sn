@@ -41,11 +41,11 @@ aProduct : 28
 
 `---- 節 ----`
 
-leaf : k a b ? [k a b 4]
+leaf : k a b ? k a b 4
 
-node : k a b xs ? [k a b (||xs|| + 4) xs~]
+node : k a b xs ? k a b (||xs|| + 4) xs~
 
-both : xs ys ? [xs~ ys~]
+both : xs ys ? xs~ ys~
 
 `並びの最後の兄弟の尻`
 tail : i xs ?
@@ -62,11 +62,11 @@ only : i xs ? leaf (xs ' (i)) (xs ' (i + 1)) (xs ' (i + 2))
 `---- 文字 ----`
 
 digit : c ? \0 <= c <= \9
-hex : c ? (digit c) | \a <= c <= \f | \A <= c <= \F
+hex : c ? digit c | \a <= c <= \f | \A <= c <= \F
 bit : c ? c = \0 | c = \1
 letter : c ? \a <= c <= \z | \A <= c <= \Z
-word : c ? (letter c) | (digit c) | c = \_
-sign : c ? (one c) | c = \! | c = \" | c = \# | c = \$ | c = \- | c = \~ | c = \| | c = \@
+word : c ? letter c | digit c | c = \_
+sign : c ? one c | c = \! | c = \" | c = \# | c = \$ | c = \- | c = \~ | c = \| | c = \@
 white : c ? c = space
 loose : c ? c = space | c = cr
 other : c ? c != quote & c != cr & c != lf
@@ -126,12 +126,12 @@ blockBy : c s p ?
 	c = \[ : bracket \] s p
 	c = \( : bracket \) s p
 	c = \{ : bracket \} s p
-	c = \| & s ' (p + 1) = \| : (fence 2 aNorm s p) | (fence 1 aAbs s p)
+	c = \| & s ' (p + 1) = \| : fence 2 aNorm s p | fence 1 aAbs s p
 	c = \| : fence 1 aAbs s p
 	c = indent : indented s p (lines s (spaces s (p + 1)))
 
 `q は閉じ。括りの縁では、空白と改行を読み飛ばす`
-bracket : q s p ? (filled q s p (lines s (run $loose s (p + 1)))) | (hollow q s p (run $loose s (p + 1)))
+bracket : q s p ? filled q s p (lines s (run $loose s (p + 1))) | hollow q s p (run $loose s (p + 1))
 
 filled : q s p xs ? shut1 q aBracket s p (run $loose s (tail 0 xs)) xs
 
@@ -170,7 +170,7 @@ defineAt : i xs ?
 `---- 項 ----`
 
 `印の付いた項は、印と核を1つの節にまとめる`
-item : s p ? (operand s p) | (operator s p (run $sign s p))
+item : s p ? operand s p | operator s p (run $sign s p)
 
 operand : s p ? dressed p (pieces s p)
 
@@ -178,7 +178,7 @@ dressed : p xs ?
 	xs ' 3 < ||xs|| : node aTerm p (tail 0 xs) xs
 	xs
 
-pieces : s p ? (marked (width (s ' (p)) s p) s p) | (dashed s p) | (posted s (core s p))
+pieces : s p ? marked (width (s ' (p)) s p) s p | dashed s p | posted s (core s p)
 
 marked : w s p ? both (leaf aPre p (p + w)) (pieces s (p + w))
 
@@ -186,14 +186,14 @@ marked : w s p ? both (leaf aPre p (p + w)) (pieces s (p + w))
 dashed : s p ?
 	s ' (p) = \- : both (leaf aPre p (p + 1)) (posted s (bare s (p + 1)))
 
-bare : s p ? (block s p) | (named s p)
+bare : s p ? block s p | named s p
 
-core : s p ? (block s p) | (atom s p)
+core : s p ? block s p | atom s p
 
-posted : s xs ? [xs~ ~(posts s (xs ' 2))]
+posted : s xs ? xs~ ~(posts s (xs ' 2))
 
 posts : s e ?
-	postfix (s ' (e)) : [~(leaf aPost e (e + 1)) ~(posts s (e + 1))]
+	postfix (s ' (e)) : ~(leaf aPost e (e + 1)) ~(posts s (e + 1))
 
 postfix : c ? c = \! | c = \~ | c = \@
 
@@ -250,7 +250,7 @@ stage3 : a b c ?
 
 items : s p ? chain s (item s p)
 
-chain : s x ? [x~ ~(more s (x ' 2) (spaces s (x ' 2)))]
+chain : s x ? x~ ~(more s (x ' 2) (spaces s (x ' 2)))
 
 `項の後ろ。e は項の尻、q は空白の後ろ`
 more : s e q ?
@@ -264,7 +264,7 @@ lined : s p xs ? node aRow p (tail 0 xs) (grouped s 0 xs)
 
 lines : s p ? under s (line s p)
 
-under : s x ? [x~ ~(below s (x ' 2))]
+under : s x ? x~ ~(below s (x ' 2))
 
 below : s e ?
 	s ' (e) = cr : lines s (spaces s (e + 1))
@@ -288,8 +288,8 @@ grouped : s w xs ? groupedAt s w (bound s 0 xs) xs
 
 groupedAt : s w i xs ?
 	i >= ||xs|| : boxed w xs
-	cut (xs ' (i)) : [~(boxed w (front i xs)) ~(only i xs) ~(grouped s 0 (xs ' (i + 4)~))]
-	[~(boxed 1 (front i xs)) ~(grouped s 1 (xs ' (i)~))]
+	cut (xs ' (i)) : ~(boxed w (front i xs)) ~(only i xs) ~(grouped s 0 (xs ' (i + 4)~))
+	~(boxed 1 (front i xs)) ~(grouped s 1 (xs ' (i)~))
 
 `空白2つ以上の隣の組は、項が2つ以上なら括りにする。項が1つの組は、そのまま置く`
 boxed : w xs ?
@@ -307,7 +307,7 @@ sided : w xs ? sidedAt w (comparison 0 xs) xs
 
 sidedAt : w i xs ?
 	i >= ||xs|| : edged w xs
-	[~(edged 1 (front i xs)) ~(only i xs) ~(sided 1 (xs ' (i + 4)~))]
+	~(edged 1 (front i xs)) ~(only i xs) ~(sided 1 (xs ' (i + 4)~))
 
 `比較の隣の切れ端は、空白1つの余積の項が2つ以上なら括りにする`
 edged : w xs ?
@@ -327,7 +327,7 @@ wrap : xs ? node aBracket (xs ' 1) (tail 0 xs) (node aRow (xs ' 1) (tail 0 xs) x
 `行を読めるところまで読む。最後の行の尻が、読めた所になる`
 program : s p ? page s (line s (spaces s p))
 
-page : s x ? [x~ ~(turn s (spaces s (x ' 2)))]
+page : s x ? x~ ~(turn s (spaces s (x ' 2)))
 
 turn : s e ?
 	s ' (e) = cr : program s (run $eol s e)

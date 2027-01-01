@@ -46,7 +46,7 @@ after1 : i xs ? xs ' (i)~
 
 `---- 名前の表 ----`
 
-entry : p e o w ? [(||w|| + 4) p e o w~]
+entry : p e o w ? (||w|| + 4) p e o w~
 
 `文字列の p からと q からの、n 字が同じか`
 alike : s p q n ?
@@ -55,11 +55,11 @@ alike : s p q n ?
 
 `名前 p〜e の、主が o の形`
 seek : s o p e i es ?
-	i < ||es|| & es ' (i + 3) = o & es ' (i + 2) - es ' (i + 1) = e - p & (alike s p (es ' (i + 1)) (e - p)) : es ' [(i + 4) ~ (i + es ' (i) - 1)]
+	i < ||es|| & es ' (i + 3) = o & es ' (i + 2) - es ' (i + 1) = e - p & alike s p (es ' (i + 1)) (e - p) : es ' [(i + 4) ~ (i + es ' (i) - 1)]
 	i < ||es|| : seek s o p e (i + es ' (i)) es
 
 `見える名前の形。どこにも無ければ、種が 4`
-looked : s p e es ? (seek s 0 p e 0 es) | (seek s (0 - 1) p e 0 es) | (seek s (0 - 2) p e 0 es) | [0 0 4 0 0 0]
+looked : s p e es ? seek s 0 p e 0 es | seek s (0 - 1) p e 0 es | seek s (0 - 2) p e 0 es | 0 0 4 0 0 0
 
 `---- 形 ----`
 
@@ -68,24 +68,24 @@ form : s i es ts ? formBy (ts ' (i)) s i es ts
 
 formBy : k s i es ts ?
 	k = aName : looked s (ts ' (i + 1)) (ts ' (i + 2)) es
-	k = aUnit : [1 0 3 0 0 0]
+	k = aUnit : 1 0 3 0 0 0
 	k = aProduct : mass s (i + 4) (sibling i ts) es ts
 	k = aBracket | k = aIndent : inside s i es ts
-	k = aLambda & (higher s (right i ts) [~(mouths s (i + 4) (right i ts) 0 es ts) ~(awake es)] ts) : [1 0 2 0 0 0]
+	k = aLambda & higher s (right i ts) [~(mouths s (i + 4) (right i ts) 0 es ts) ~(awake es)] ts : 1 0 2 0 0 0
 	k = aLambda : taking (ts ' (i + 4)) (i + 4) ts
 	k = aGet & ts ' (i + 4) != aHole & ts ' (right i ts) != aHole : picked s i es ts
 	k = aTerm : marked1 s (i + 4) ts
-	(k = aNorm | k = aAbs) & ts ' (i + 3) = 12 & ts ' (i + 8) = aUnit : [1 0 1 0 0 0]
-	joint k : (gapful k s i es ts) | (either k s i es ts) | [0 0 0 0 0 0]
-	[0 0 0 0 0 0]
+	(k = aNorm | k = aAbs) & ts ' (i + 3) = 12 & ts ' (i + 8) = aUnit : 1 0 1 0 0 0
+	joint k : gapful k s i es ts | either k s i es ts | 0 0 0 0 0 0
+	0 0 0 0 0 0
 
 `本体の返す所に、関数が残ると決まっているか。そういう関数の答えは関数なので、呼んだ所の並びは、呼ぶ時に決まる`
 higher : s i es ts ?
-	ts ' (i) = aIndent & (vessel i ts) : higherIn s (i + 4) (sibling i ts) es ts
+	ts ' (i) = aIndent & vessel i ts : higherIn s (i + 4) (sibling i ts) es ts
 	heavy (form s i es ts)
 
 higherIn : s i e es ts ?
-	i < e & ts ' (i + 4) = aDefine : (higher s (right (i + 4) ts) es ts) | (higherIn s (sibling i ts) e es ts)
+	i < e & ts ' (i + 4) = aDefine : higher s (right (i + 4) ts) es ts | higherIn s (sibling i ts) e es ts
 	i < e & sibling i ts = e : heavy (form s i es ts)
 	i < e : higherIn s (sibling i ts) e es ts
 
@@ -96,33 +96,33 @@ vessel : i ts ?
 
 `1行の括りは、中と同じ`
 inside : s i es ts ?
-	vessel i ts : [0 0 0 0 i 0]
-	ts ' (i + 3) = 4 : [0 0 0 0 0 0]
+	vessel i ts : 0 0 0 0 i 0
+	ts ' (i + 3) = 4 : 0 0 0 0 0 0
 	form s (i + 8) es ts
 
 `印の付いた項。i は最初の子。いちばん外の前置が @ なら、口の数の分からない関数。点なしの席は、並びの残りを受ける`
 marked1 : s i ts ?
-	ts ' (i) = aPre & s ' (ts ' (i + 1)) = \@ : [1 0 2 0 0 0]
-	ts ' (i) = aSeat | ts ' (i + 4) = aSeat : [1 0 1 0 0 0]
-	[0 0 0 0 0 0]
+	ts ' (i) = aPre & s ' (ts ' (i + 1)) = \@ : 1 0 2 0 0 0
+	ts ' (i) = aSeat | ts ' (i + 4) = aSeat : 1 0 1 0 0 0
+	0 0 0 0 0 0
 
 `---- 仮引数の形。i は ? の左 ----`
 
 taking : k i ts ?
 	k = aIndent : counted (i + 4) (sibling i ts) 0 0 0 ts
 	k = aProduct : countIn (i + 4) (sibling i ts) 0 ts
-	k = aBracket : [1 0 1 0 0 0]
-	[1 0 0 0 0 0]
+	k = aBracket : 1 0 1 0 0 0
+	1 0 0 0 0 0
 
 countIn : i e n ts ?
 	sibling i ts < e : countIn (sibling i ts) e (n + 1) ts
-	ts ' (i) = aBracket : [(n + 1) 0 1 0 0 0]
-	[(n + 1) 0 0 0 0 0]
+	ts ' (i) = aBracket : (n + 1) 0 1 0 0 0
+	(n + 1) 0 0 0 0 0
 
 `仮引数のブロック。行ごとに、口の数と、後ろから続く既定値の数を数える。q は最後の口が括りなら 1`
 counted : i e n d q ts ?
 	i < e : countRow (ts ' (i + 4)) i e n d ts
-	[n d q 0 0 0]
+	n d q 0 0 0
 
 countRow : k i e n d ts ?
 	k = aDefine : counted (sibling i ts) e (n + 1) (d + 1) 0 ts
@@ -142,16 +142,16 @@ folding : k c ?
 gapful : k s i es ts ?
 	ts ' (i + 4) = aHole & ts ' (right i ts) = aHole : gapBoth k (s ' (ts ' (i + 1)))
 	k = aComma & ts ' (right i ts) = aHole : greedy (form s (i + 4) es ts)
-	gaps i ts = 1 : [1 0 0 0 0 0]
-	gaps i ts > 1 : [(gaps i ts) 0 0 0 0 0]
+	gaps i ts = 1 : 1 0 0 0 0 0
+	gaps i ts > 1 : (gaps i ts) 0 0 0 0 0
 
 gapBoth : k c ?
-	folding k c : [1 0 1 0 0 0]
-	[2 0 0 0 0 0]
+	folding k c : 1 0 1 0 0 0
+	2 0 0 0 0 0
 
 `[f ,] は、要素ごとの f`
 greedy : w ?
-	w ' 0 > 0 : [1 0 1 0 0 0]
+	w ' 0 > 0 : 1 0 1 0 0 0
 
 `欠けた所の数`
 gaps : i ts ?
@@ -168,21 +168,21 @@ picked : s i es ts ?
 
 `中身の見える欄ならその形、切り出しなら値、ほかは呼ぶ時に決まる`
 pick1 : s x j es ts ?
-	ts ' (j) = aName : (owned (form s x es ts) s j es ts) | [1 0 2 0 0 0]
-	sliced s j ts : [0 0 0 0 0 0]
-	[1 0 2 0 0 0]
+	ts ' (j) = aName : owned (form s x es ts) s j es ts | 1 0 2 0 0 0
+	sliced s j ts : 0 0 0 0 0 0
+	1 0 2 0 0 0
 
 owned : w s j es ts ?
 	w ' 0 = 0 & w ' 4 > 0 : seek s (w ' 4) (ts ' (j + 1)) (ts ' (j + 2)) 0 es
 
 `範囲の鍵か（[a ~ b]・k~・~k）`
 sliced : s j ts ?
-	ts ' (j) = aBracket & ts ' (j + 3) > 8 & (joint (ts ' (j + 8))) : s ' (ts ' (j + 9)) = \~
+	ts ' (j) = aBracket & ts ' (j + 3) > 8 & joint (ts ' (j + 8)) : s ' (ts ' (j + 9)) = \~
 	ts ' (j) = aTerm : s ' (ts ' (j + 1)) = \~ | s ' (ts ' (j + 2) - 1) = \~
 
 `関数かもしれない辺を持つ |`
 either : k s i es ts ?
-	k = aEither & s ' (ts ' (i + 1)) = \| & ((form s (i + 4) es ts) ' 0 > 0 | (form s (right i ts) es ts) ' 0 > 0) : [1 0 2 0 0 0]
+	k = aEither & s ' (ts ' (i + 1)) = \| & ((form s (i + 4) es ts) ' 0 > 0 | (form s (right i ts) es ts) ' 0 > 0) : 1 0 2 0 0 0
 
 `---- 段の動き。ws は、まだ閉じていない関数の、段の並び ----`
 
@@ -194,7 +194,7 @@ least : a b ?
 later1 : ws ? ws ' 6~
 
 `最初の段の形を替える。替えた段は、もう受けている`
-staged : n d k h ws ? [n d k h 1 (ws ' 5) ~(later1 ws)]
+staged : n d k h ws ? n d k h 1 (ws ' 5) ~(later1 ws)
 
 `最後の口で、並びの残りを受ける所か`
 restful : ws ? ws ' 0 = 1 & ws ' 2 = 1 & ws ' 3 = 0
@@ -202,7 +202,7 @@ restful : ws ? ws ' 0 = 1 & ws ' 2 = 1 & ws ' 3 = 0
 `次の値が、並びの残りを受ける口まで届くか（同じ節の中の合成なら、段を跨いで届く）`
 reaching : ws ?
 	restful ws : 1
-	(closing ws) & ws ' 5 = 1 : reaching (later1 ws)
+	closing ws & ws ' 5 = 1 : reaching (later1 ws)
 
 `次の値で、最初の段が閉じるか`
 closing : ws ?
@@ -219,11 +219,11 @@ taken : ws ?
 
 `既定値で閉じたら、終わりの段の後ろまで答えが出るか`
 yields : ws ?
-	(ready ws) & ||ws|| = 6 : 1
+	ready ws & ||ws|| = 6 : 1
 	ready ws : passes (later1 ws)
 
 passes : ws ?
-	(closing ws) & ||ws|| = 6 : 1
+	closing ws & ||ws|| = 6 : 1
 	closing ws : passes (later1 ws)
 	yields (taken ws)
 
@@ -242,12 +242,12 @@ sinking : ws ? ||ws|| = 6 & ws ' 2 = 0 & (ws ' 0 > 1 | ws ' 0 = 1 & (ws ' 1 > 0 
 joined : ws w ?
 	w ' 2 = 3 : ws
 	ws ' 2 = 3 : w
-	[ws~ w~]
+	ws~ w~
 
 `1つの節の段の並び`
 tied : w ?
-	||w|| > 6 : [~(w ' [0 ~ 4]) 1 ~(tied (later1 w))]
-	[~(w ' [0 ~ 4]) 0]
+	||w|| > 6 : ~(w ' [0 ~ 4]) 1 ~(tied (later1 w))
+	~(w ' [0 ~ 4]) 0
 
 `---- 並びの形。値が1つでも決まれば値で、口が残れば関数 ----`
 
@@ -266,34 +266,34 @@ idle : i e ts ?
 
 mass : s i e es ts ?
 	i < e : massFrom (form s i es ts) s (sibling i ts) e es ts
-	[0 0 4 0 0 0]
+	0 0 4 0 0 0
 
 massFrom : w s i e es ts ?
 	w ' 2 = 4 : mass s i e es ts
-	w ' 0 = 0 : [0 0 0 0 0 0]
-	w ' 2 = 2 : [1 0 2 0 0 0]
+	w ' 0 = 0 : 0 0 0 0 0 0
+	w ' 2 = 2 : 1 0 2 0 0 0
 	massOn w s i e es ts
 
 massOn : ws s i e es ts ?
 	i >= e : sealed ws
-	ts ' (i) = aUnit & (sinking ws) : massOn (holed1 ws) s (sibling i ts) e es ts
+	ts ' (i) = aUnit & sinking ws : massOn (holed1 ws) s (sibling i ts) e es ts
 	ts ' (i) = aUnit : massOn ws s (sibling i ts) e es ts
 	massMeet (form s i es ts) ws s i (sibling i ts) e es ts
 
 `i は今の項、j は次の項`
 massMeet : w ws s i j e es ts ?
 	w ' 2 = 4 : massOn ws s j e es ts
-	w ' 2 = 2 : [1 0 2 0 0 0]
-	w ' 0 = 0 & (spread s i ts) & (restful ws ; 1) : [0 0 0 0 0 0]
-	w ' 0 = 0 : (massGive ws s j e es ts) | [0 0 0 0 0 0]
-	(ready ws) & (yields ws) : [0 0 0 0 0 0]
+	w ' 2 = 2 : 1 0 2 0 0 0
+	w ' 0 = 0 & spread s i ts & (restful ws ; 1) : 0 0 0 0 0 0
+	w ' 0 = 0 : massGive ws s j e es ts | 0 0 0 0 0 0
+	ready ws & yields ws : 0 0 0 0 0 0
 	ready ws : massOn w s j e es ts
 	massOn (joined ws w) s j e es ts
 
 `値が、最初の段の口へ来た。答えが後ろに出れば（段が残らなければ）、答えは無い`
 massGive : ws s i e es ts ?
-	(restful ws) & (murky s i e es ts) : [1 0 2 0 0 0]
-	restful ws : (massFull (laterOf s i e es ts) ws s e es ts) | (massGive (later1 ws) s e e es ts)
+	restful ws & murky s i e es ts : 1 0 2 0 0 0
+	restful ws : massFull (laterOf s i e es ts) ws s e es ts | massGive (later1 ws) s e e es ts
 	closing ws : massGive (later1 ws) s i e es ts
 	massOn (taken ws) s i e es ts
 
@@ -304,7 +304,7 @@ laterOf : s i e es ts ?
 	i < e : laterBy (form s i es ts) s (sibling i ts) e es ts
 
 laterBy : w s i e es ts ?
-	w ' 0 > 0 & w ' 2 < 2 : [~(tied w) ~(laterOf s i e es ts)]
+	w ' 0 > 0 & w ' 2 < 2 : ~(tied w) ~(laterOf s i e es ts)
 	laterOf s i e es ts
 
 `---- 名前を集める ----`
@@ -315,7 +315,7 @@ known : v s i e es ts ? knownBy v s i e es [~(learn v s 0 i e es ts) es~] 64 ts
 knownBy : v s i e es now n ts ? knownAt v s i e es now [~(learn v s 0 i e now ts) es~] n ts
 
 knownAt : v s i e es now next n ts ?
-	n = 0 | ||now|| = ||next|| & (level2 (||now|| - 1) now next) : now
+	n = 0 | ||now|| = ||next|| & level2 (||now|| - 1) now next : now
 	knownBy v s i e es next (n - 1) ts
 
 `2つの表が、番号 i から前まで同じか`
@@ -325,7 +325,7 @@ level2 : i a b ?
 
 `後ろの行を、前に置く`
 learn : v s o i e es ts ?
-	i < e : [~(learn v s o (sibling i ts) e es ts) ~(learnRow (ts ' (i + 4)) s o (i + 4) (until v i e es ts) ts)]
+	i < e : ~(learn v s o (sibling i ts) e es ts) ~(learnRow (ts ' (i + 4)) s o (i + 4) (until v i e es ts) ts)
 
 `行 i を読む時の表。括りの欄では、i から後ろの行の名前は、まだ引けない`
 until : v i e es ts ?
@@ -334,8 +334,8 @@ until : v i e es ts ?
 
 `p から e の前までに書いた名前を、後の行の物にする`
 delayed : p e i es ?
-	i < ||es|| & es ' (i + 3) = 0 & es ' (i + 1) >= p & es ' (i + 1) < e : [~(owner (0 - 2) i es) ~(delayed p e (i + es ' (i)) es)]
-	i < ||es|| : [~(owner (es ' (i + 3)) i es) ~(delayed p e (i + es ' (i)) es)]
+	i < ||es|| & es ' (i + 3) = 0 & es ' (i + 1) >= p & es ' (i + 1) < e : ~(owner (0 - 2) i es) ~(delayed p e (i + es ' (i)) es)
+	i < ||es|| : ~(owner (es ' (i + 3)) i es) ~(delayed p e (i + es ' (i)) es)
 
 `番号 i の名前の、主を o に替える`
 owner : o i es ? entry (es ' (i + 1)) (es ' (i + 2)) o (es ' [(i + 4) ~ (i + es ' (i) - 1)])
@@ -350,14 +350,14 @@ asleep : i es ?
 	i < ||es|| : asleep (i + es ' (i)) es
 
 woken : i es ?
-	i < ||es|| & es ' (i + 3) = 0 - 2 : [~(owner 0 i es) ~(woken (i + es ' (i)) es)]
-	i < ||es|| : [~(owner (es ' (i + 3)) i es) ~(woken (i + es ' (i)) es)]
+	i < ||es|| & es ' (i + 3) = 0 - 2 : ~(owner 0 i es) ~(woken (i + es ' (i)) es)
+	i < ||es|| : ~(owner (es ' (i + 3)) i es) ~(woken (i + es ' (i)) es)
 
 `i は、行の木。名前だけの行は、名前と同じ欄。p~ の行は、p の欄を撒く`
 learnRow : k s o i es ts ?
 	k = aDefine : learnName (nameOf (i + 4) ts) s o (right i ts) es ts
 	k = aName & o != 0 : entry (ts ' (i + 1)) (ts ' (i + 2)) o (form s i es ts)
-	k = aTerm & ts ' (i + 4) = aName & ts ' (i + 3) = 12 & (spread s i ts) : poured (form s (i + 4) es ts) o es
+	k = aTerm & ts ' (i + 4) = aName & ts ' (i + 3) = 12 & spread s i ts : poured (form s (i + 4) es ts) o es
 
 `: の左の名前の番号（#name の印は除く）`
 nameOf : i ts ?
@@ -368,7 +368,7 @@ nameOf : i ts ?
 `まだ引けない欄を使う定義は、値が !_ なので、並びから消える`
 learnName : j s o r es ts ?
 	ahead (ts ' (r)) s r es ts : entry (ts ' (j + 1)) (ts ' (j + 2)) o [0 0 4 0 0 0]
-	[~(entry (ts ' (j + 1)) (ts ' (j + 2)) o (capped (form s r es ts))) ~(fields s r es ts)]
+	~(entry (ts ' (j + 1)) (ts ' (j + 2)) o (capped (form s r es ts))) ~(fields s r es ts)
 
 `番号 i の節を読むと、まだ引けない欄の名前に当たるか。関数の中は、呼ぶ時に読む`
 ahead : k s i es ts ?
@@ -376,24 +376,24 @@ ahead : k s i es ts ?
 	k = aLambda : 0 > 1
 	k = aGet & s ' (ts ' (i + 1)) = \' : ahead (ts ' (i + 4)) s (i + 4) es ts
 	k = aGet : ahead (ts ' (right i ts)) s (right i ts) es ts
-	(k = aBracket | k = aIndent) & (vessel i ts) : aheadRows s (i + 4) (sibling i ts) [~(names (i + 4) (sibling i ts) ts) es~] ts
+	(k = aBracket | k = aIndent) & vessel i ts : aheadRows s (i + 4) (sibling i ts) [~(names (i + 4) (sibling i ts) ts) es~] ts
 	ts ' (i + 3) > 4 : aheadIn s (i + 4) (sibling i ts) es ts
 
 aheadIn : s i e es ts ?
-	i < e : (ahead (ts ' (i)) s i es ts) | (aheadIn s (sibling i ts) e es ts)
+	i < e : ahead (ts ' (i)) s i es ts | aheadIn s (sibling i ts) e es ts
 
 unborn : s p e es ?
-	(seek s 0 p e 0 es) | (seek s (0 - 1) p e 0 es) : 0 > 1
+	seek s 0 p e 0 es | seek s (0 - 1) p e 0 es : 0 > 1
 	seek s (0 - 2) p e 0 es : 1
 
 `欄の行を、上から順に`
 aheadRows : s i e es ts ?
-	i < e & ts ' (i + 4) = aDefine : (ahead (ts ' (right (i + 4) ts)) s (right (i + 4) ts) (until 1 i e es ts) ts) | (aheadRows s (sibling i ts) e es ts)
+	i < e & ts ' (i + 4) = aDefine : ahead (ts ' (right (i + 4) ts)) s (right (i + 4) ts) (until 1 i e es ts) ts | aheadRows s (sibling i ts) e es ts
 	i < e : aheadRows s (sibling i ts) e es ts
 
 `欄の名前だけの表`
 names : i e ts ?
-	i < e & ts ' (i + 4) = aDefine : [~(titled (nameOf (i + 8) ts) ts) ~(names (sibling i ts) e ts)]
+	i < e & ts ' (i + 4) = aDefine : ~(titled (nameOf (i + 8) ts) ts) ~(names (sibling i ts) e ts)
 	i < e : names (sibling i ts) e ts
 
 titled : j ts ? entry (ts ' (j + 1)) (ts ' (j + 2)) 0 [0 0 0 0 0 0]
@@ -404,19 +404,19 @@ capped : w ?
 	w
 
 fields : s r es ts ?
-	(ts ' (r) = aBracket | ts ' (r) = aIndent) & (vessel r ts) : learn 1 s r (r + 4) (sibling r ts) (known 1 s (r + 4) (sibling r ts) es ts) ts
+	(ts ' (r) = aBracket | ts ' (r) = aIndent) & vessel r ts : learn 1 s r (r + 4) (sibling r ts) (known 1 s (r + 4) (sibling r ts) es ts) ts
 
 poured : w o es ?
 	w ' 0 = 0 & w ' 4 > 0 & o = 0 : pour (w ' 4) (0 - 1) 0 es
 	w ' 0 = 0 & w ' 4 > 0 : pour (w ' 4) o 0 es
 
 pour : b o i es ?
-	i < ||es|| & es ' (i + 3) = b : [~(owner o i es) ~(pour b o (i + es ' (i)) es)]
+	i < ||es|| & es ' (i + 3) = b : ~(owner o i es) ~(pour b o (i + es ' (i)) es)
 	i < ||es|| : pour b o (i + es ' (i)) es
 
 `仮引数の名前を、表に足す。裸の名前は値、括りで受けた名前と、既定値が関数かもしれない名前は、呼ぶ時に決まる。q は、括りの中なら 2`
 mouths : s i e q es ts ?
-	i < e : [~(mouth (ts ' (i)) s i q es ts) ~(mouths s (sibling i ts) e q es ts)]
+	i < e : ~(mouth (ts ' (i)) s i q es ts) ~(mouths s (sibling i ts) e q es ts)
 
 mouth : k s i q es ts ?
 	k = aName : entry (ts ' (i + 1)) (ts ' (i + 2)) 0 (granted q)
@@ -427,21 +427,21 @@ mouth : k s i q es ts ?
 	ts ' (i + 3) > 4 : mouths s (i + 4) (sibling i ts) q es ts
 
 granted : q ?
-	q = 2 : [1 0 2 0 0 0]
-	[0 0 0 0 0 0]
+	q = 2 : 1 0 2 0 0 0
+	0 0 0 0 0 0
 
 `---- 解く ----`
 
 `番号 i から e の前までの節を、1つずつ解く`
 solved : s i e es ts ?
-	i < e : [~(solve s i es ts) ~(solved s (sibling i ts) e es ts)]
+	i < e : ~(solve s i es ts) ~(solved s (sibling i ts) e es ts)
 
 `値になる所の節。並びの終わりで、既定値の口だけが残った関数は閉じる`
 solve : s i es ts ? solveBy (ts ' (i)) s i es ts
 
 solveBy : k s i es ts ?
 	ts ' (i + 3) = 4 : only i ts
-	k = aProduct : (gathered i (flow s (i + 4) (sibling i ts) 0 es ts) ts) | (whole (i + 4) ts)
+	k = aProduct : gathered i (flow s (i + 4) (sibling i ts) 0 es ts) ts | whole (i + 4) ts
 	k = aLambda : opening s i (awake es) ts
 	k = aBracket : cased s i es ts
 	k = aComma & ts ' (right i ts) = aHole : remade i [~(held s (i + 4) es ts) ~(only (right i ts) ts)] ts
@@ -449,7 +449,7 @@ solveBy : k s i es ts ?
 
 `関数のまま渡る所（括りの中と、定義の右辺）の節。既定値の口だけが残った関数も、開いたまま`
 held : s i es ts ?
-	ts ' (i) = aProduct : (gathered i (flow s (i + 4) (sibling i ts) 1 es ts) ts) | (whole (i + 4) ts)
+	ts ' (i) = aProduct : gathered i (flow s (i + 4) (sibling i ts) 1 es ts) ts | whole (i + 4) ts
 	ts ' (i) = aIndent : cased s i es ts
 	solve s i es ts
 
@@ -464,7 +464,7 @@ cased : s i es ts ?
 
 `欄の行`
 written : s i e es ts ?
-	i < e : [~(remade i (writing s (i + 4) (until 1 i e es ts) ts) ts) ~(written s (sibling i ts) e es ts)]
+	i < e : ~(remade i (writing s (i + 4) (until 1 i e es ts) ts) ts) ~(written s (sibling i ts) e es ts)
 
 `i は、行の木。: の左は、書いたまま`
 writing : s i es ts ?
@@ -481,8 +481,8 @@ kept1 : s i es ts ?
 	whole i ts
 
 keptRows : s i e es ts ?
-	i < e & ts ' (i + 4) = aDefine : [~(remade i (writing s (i + 4) es ts) ts) ~(keptRows s (sibling i ts) e es ts)]
-	i < e : [~(whole i ts) ~(keptRows s (sibling i ts) e es ts)]
+	i < e & ts ' (i + 4) = aDefine : ~(remade i (writing s (i + 4) es ts) ts) ~(keptRows s (sibling i ts) e es ts)
+	i < e : ~(whole i ts) ~(keptRows s (sibling i ts) e es ts)
 
 `解いた項が1つなら、それが答え。1つも無い時（どの名前も無い）は、答えが無いので、呼んだ所が最初の項を置く`
 gathered : i xs ts ?
@@ -497,7 +497,7 @@ flow : s i e o es ts ?
 
 flowBy : w s i j e o es ts ?
 	w ' 2 = 4 : flow s j e o es ts
-	w ' 0 = 0 : [~(solve s i es ts) ~(flow s j e 0 es ts)]
+	w ' 0 = 0 : ~(solve s i es ts) ~(flow s j e 0 es ts)
 	w ' 2 = 2 : anyBy s i j e es ts
 	hold s j e o (solve s i es ts) (tied w) es ts
 
@@ -513,23 +513,23 @@ loosely : xs s i e es ts ? node aAny (xs ' 1) (finish i e ts) [xs~ ~(solved s i 
 hold : s i e o xs ws es ts ?
 	i >= e : ended1 s e o xs ws es ts
 	ts ' (i) = aUnit : holdUnit s i e o xs ws es ts
-	(spread s i ts) & (ws ' 2 != 1 | ws ' 0 > 1) : holdSpread (total ws) s i e xs ws es ts
+	spread s i ts & (ws ' 2 != 1 | ws ' 0 > 1) : holdSpread (total ws) s i e xs ws es ts
 	meet (form s i es ts) s i (sibling i ts) e o xs ws es ts
 
 `w は番号 i の項の形、j は次の項。既定値で閉じても関数が残る並び（f g 4 inc 3 の、f が既定値を持ち、g の口が2つ）は、評価しきれずに !_ なので、並びから消える`
 meet : w s i j e o xs ws es ts ?
 	w ' 2 = 4 : hold s j e o xs ws es ts
-	w ' 2 = 2 | w ' 0 = 0 & (reaching ws) & (murky s j e es ts) : loosely xs s i e es ts
+	w ' 2 = 2 | w ' 0 = 0 & reaching ws & murky s j e es ts : loosely xs s i e es ts
 	w ' 0 = 0 : give (solve s i es ts) s j e o xs ws es ts
-	(ready ws) & (yields ws) : [~(ended1 s e 0 xs ws es ts) ~(flow s i e 0 es ts)]
+	ready ws & yields ws : ~(ended1 s e 0 xs ws es ts) ~(flow s i e 0 es ts)
 	ready ws : flow s i e o es ts
 	ws ' 2 = 3 : hold s j e o (solve s i es ts) (tied w) es ts
 	hold s j e o [xs~ ~(solve s i es ts)] [ws~ ~(tied w)] es ts
 
 `値 y が、最初の段の口へ来た。i は次の項`
 give : y s i e o xs ws es ts ?
-	(reaching ws) & (murky s i e es ts) : loosely [xs~ y~] s i e es ts
-	(restful ws) & (idle i e ts) : node aWhich (xs ' 1) (finish i e ts) (solved s i e es ts)
+	reaching ws & murky s i e es ts : loosely [xs~ y~] s i e es ts
+	restful ws & idle i e ts : node aWhich (xs ' 1) (finish i e ts) (solved s i e es ts)
 	restful ws : full s i e o (fed [y~ ~(valuesOf s i e es ts)] xs) ws es ts
 	land s i e o (landed y xs ws) ws es ts
 
@@ -544,23 +544,23 @@ passed : s i e o xs ws es ts ?
 	done (called xs) s i e o xs ws es ts
 
 enter : s i e o xs ws es ts ?
-	(restful ws) & (idle i e ts) : node aWhich (xs ' 1) (finish i e ts) (solved s i e es ts)
-	restful ws : full s i e o ((fed (valuesOf s i e es ts) xs) | xs) ws es ts
+	restful ws & idle i e ts : node aWhich (xs ' 1) (finish i e ts) (solved s i e es ts)
+	restful ws : full s i e o (fed (valuesOf s i e es ts) xs | xs) ws es ts
 	land s i e o xs ws es ts
 
 `残りの値を全部置いた後。残りに関数が在れば、後ろに合成する`
-full : s i e o xs ws es ts ? (trailed (laterOf s i e es ts) s i e o xs ws es ts) | (passed s e e o xs ws es ts)
+full : s i e o xs ws es ts ? trailed (laterOf s i e es ts) s i e o xs ws es ts | passed s e e o xs ws es ts
 
 trailed : fs s i e o xs ws es ts ? passed s e e o [xs~ ~(nodesOf s i e es ts)] [ws~ fs~] es ts
 
 `閉じた適用 c は、次の節が在れば、その口へ来る`
 done : c s i e o xs ws es ts ?
-	||ws|| = 6 : [c~ ~(flow s i e 0 es ts)]
+	||ws|| = 6 : c~ ~(flow s i e 0 es ts)
 	give c s i e o (after1 (xs ' 3) xs) (later1 ws) es ts
 
 `並びの終わり`
 ended1 : s e o xs ws es ts ?
-	o = 0 & (ready ws) : passed s e e 0 xs ws es ts
+	o = 0 & ready ws : passed s e e 0 xs ws es ts
 	bundled xs
 
 bundled : xs ?
@@ -578,8 +578,8 @@ landed : y xs ws ?
 	fed y xs
 
 fed : y xs ?
-	xs ' 0 = aShort : [~(node aShort (xs ' 1) (furthest (xs ' 2) y) [~(xs ' [4 ~ (xs ' 3 - 1)]) y~]) ~(after1 (xs ' 3) xs)]
-	[~(node aShort (xs ' 1) (furthest (xs ' 2) y) [~(front (xs ' 3) xs) y~]) ~(after1 (xs ' 3) xs)]
+	xs ' 0 = aShort : ~(node aShort (xs ' 1) (furthest (xs ' 2) y) [~(xs ' [4 ~ (xs ' 3 - 1)]) y~]) ~(after1 (xs ' 3) xs)
+	~(node aShort (xs ' 1) (furthest (xs ' 2) y) [~(front (xs ' 3) xs) y~]) ~(after1 (xs ' 3) xs)
 
 `尻は、後ろの方`
 furthest : p y ?
@@ -590,20 +590,20 @@ firstHole : i xs ?
 	xs ' (i) = aUnit : i
 	firstHole (sibling i xs) xs
 
-filled1 : i y xs ? [~(node aShort (xs ' 1) (furthest (xs ' 2) y) [~(xs ' [4 ~ (i - 1)]) y~ ~(xs ' [(i + 4) ~ (xs ' 3 - 1)])]) ~(after1 (xs ' 3) xs)]
+filled1 : i y xs ? ~(node aShort (xs ' 1) (furthest (xs ' 2) y) [~(xs ' [4 ~ (i - 1)]) y~ ~(xs ' [(i + 4) ~ (xs ' 3 - 1)])]) ~(after1 (xs ' 3) xs)
 
 `---- 並びの残りを、丸ごと受ける ----`
 
 `残りの値`
 valuesOf : s i e es ts ?
-	i < e & (weighs (form s i es ts)) : [~(solve s i es ts) ~(valuesOf s (sibling i ts) e es ts)]
+	i < e & weighs (form s i es ts) : ~(solve s i es ts) ~(valuesOf s (sibling i ts) e es ts)
 	i < e : valuesOf s (sibling i ts) e es ts
 
 weighs : w ? w ' 0 = 0 & w ' 2 != 4
 
 `残りの関数の節`
 nodesOf : s i e es ts ?
-	i < e & (heavy (form s i es ts)) : [~(solve s i es ts) ~(nodesOf s (sibling i ts) e es ts)]
+	i < e & heavy (form s i es ts) : ~(solve s i es ts) ~(nodesOf s (sibling i ts) e es ts)
 	i < e : nodesOf s (sibling i ts) e es ts
 
 heavy : w ? w ' 0 > 0 & w ' 2 < 2
@@ -612,14 +612,14 @@ heavy : w ? w ' 0 > 0 & w ' 2 < 2
 
 holdUnit : s i e o xs ws es ts ?
 	murky s i e es ts : loosely xs s i e es ts
-	(sinking ws) & (plain1 s i e es ts) : hold s (i + 4) e o (fed (only i ts) xs) (holed1 ws) es ts
+	sinking ws & plain1 s i e es ts : hold s (i + 4) e o (fed (only i ts) xs) (holed1 ws) es ts
 	ws ' 2 = 0 & ws ' 0 = 1 & ws ' 1 = 0 & ws ' 3 = 0 : hold s (i + 4) e o xs ws es ts
-	[~(node aWhich (ts ' (i + 1)) (ts ' (i + 2)) (only i ts)) ~(flow s (i + 4) e 0 es ts)]
+	~(node aWhich (ts ' (i + 1)) (ts ' (i + 2)) (only i ts)) ~(flow s (i + 4) e 0 es ts)
 
 `番号 i から後ろに、関数も撒いた流れも無いか`
 plain1 : s i e es ts ?
 	i >= e : 1
-	ts ' (i) = aUnit | (form s i es ts) ' 0 = 0 & ((spread s i ts) ; 1) : plain1 s (sibling i ts) e es ts
+	ts ' (i) = aUnit | (form s i es ts) ' 0 = 0 & (spread s i ts ; 1) : plain1 s (sibling i ts) e es ts
 
 `合成全体の、残りの口の数`
 total : ws ?
@@ -628,10 +628,10 @@ total : ws ?
 
 `撒いた流れは、残りの口が1つなら頭を当てて残りを後ろに並べ、2つなら左から畳む。n は残りの口の数`
 holdSpread : n s i e xs ws es ts ?
-	n < 3 & (countable ws) | n = 1 & ||ws|| = 6 & ws ' 4 = 1 & xs ' 0 != aShort : streamed (bundled xs) s i e es ts
-	[~(node aStream (ts ' (i + 1)) (ts ' (i + 2)) (solve s i es ts)) ~(flow s (sibling i ts) e 0 es ts)]
+	n < 3 & countable ws | n = 1 & ||ws|| = 6 & ws ' 4 = 1 & xs ' 0 != aShort : streamed (bundled xs) s i e es ts
+	~(node aStream (ts ' (i + 1)) (ts ' (i + 2)) (solve s i es ts)) ~(flow s (sibling i ts) e 0 es ts)
 
-streamed : xs s i e es ts ? [~(called (fed (solve s i es ts) xs)) ~(flow s (sibling i ts) e 0 es ts)]
+streamed : xs s i e es ts ? ~(called (fed (solve s i es ts) xs)) ~(flow s (sibling i ts) e 0 es ts)
 
 `どの段も、口の数が決まっているか`
 countable : ws ?
@@ -644,15 +644,15 @@ settle : s ts ? settled s 0 (||ts||) (known 0 s 0 (||ts||) [10 0 0 0 0 0 0 0 0 0
 
 `いちばん外の行。定義の右辺だけが、関数のまま渡る`
 settled : s i e es ts ?
-	i < e & ts ' (i + 4) = aDefine : [~(remade i (writing s (i + 4) es ts) ts) ~(settled s (sibling i ts) e es ts)]
-	i < e : [~(solve s i es ts) ~(settled s (sibling i ts) e es ts)]
+	i < e & ts ' (i + 4) = aDefine : ~(remade i (writing s (i + 4) es ts) ts) ~(settled s (sibling i ts) e es ts)
+	i < e : ~(solve s i es ts) ~(settled s (sibling i ts) e es ts)
 
 `断る形の、行の頭と理由。無ければ、答えは無い`
 snag : ts ? snagIn 0 0 (||ts||) ts
 
 snagIn : h i e ts ?
-	i < e & ts ' (i) = aRow : (snagIn (ts ' (i + 1)) (i + 4) (sibling i ts) ts) | (snagIn h (sibling i ts) e ts)
-	i < e & ts ' (i) = aStream : [h `coproduct-stream-arity`]
-	i < e & ts ' (i) = aWhich : [h `coproduct-unknown-kind`]
-	i < e & ts ' (i + 3) > 4 : (snagIn h (i + 4) (sibling i ts) ts) | (snagIn h (sibling i ts) e ts)
+	i < e & ts ' (i) = aRow : snagIn (ts ' (i + 1)) (i + 4) (sibling i ts) ts | snagIn h (sibling i ts) e ts
+	i < e & ts ' (i) = aStream : h `coproduct-stream-arity`
+	i < e & ts ' (i) = aWhich : h `coproduct-unknown-kind`
+	i < e & ts ' (i + 3) > 4 : snagIn h (i + 4) (sibling i ts) ts | snagIn h (sibling i ts) e ts
 	i < e : snagIn h (sibling i ts) e ts

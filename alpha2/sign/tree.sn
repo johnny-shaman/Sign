@@ -52,14 +52,14 @@ looser : s i m e xs ?
 `番号 i から e の前までの、一番緩い中置。無ければ e`
 loosest : s m i e xs ?
 	i >= e : m
-	xs ' (i) >= aSign & (looser s i m e xs) : loosest s i (i + 4) e xs
+	xs ' (i) >= aSign & looser s i m e xs : loosest s i (i + 4) e xs
 	loosest s m (sibling i xs) e xs
 
 `---- 木を組む ----`
 
 `行の並びを、番号 i から e の前まで組む`
 trees : s i e xs ?
-	i < e : [~(planted s i xs) ~(trees s (sibling i xs) e xs)]
+	i < e : ~(planted s i xs) ~(trees s (sibling i xs) e xs)
 
 planted : s i xs ? node aRow (xs ' (i + 1)) (xs ' (i + 2)) (limb s 0 (i + 4) (sibling i xs) xs)
 
@@ -77,7 +77,7 @@ limbBy : s m q i e xs ?
 
 fork : s m i e xs ? forked m (limb s (xs ' (m + 1)) i m xs) (limb s (xs ' (m + 2)) (m + 4) e xs) xs
 
-forked : m ls rs xs ? [(xs ' (m)) (xs ' (m + 1)) (xs ' (m + 2)) (||ls|| + ||rs|| + 4) ls~ rs~]
+forked : m ls rs xs ? (xs ' (m)) (xs ' (m + 1)) (xs ' (m + 2)) (||ls|| + ||rs|| + 4) ls~ rs~
 
 `最初の項の終わり。中置をはさまずに隣り合う2つの節の、後ろの番号`
 ending : i j e xs ?
@@ -89,7 +89,7 @@ ending : i j e xs ?
 each : s i e xs ?
 	i < e : eachBy s i (ending i (sibling i xs) e xs) e xs
 
-eachBy : s i q e xs ? [~(limb s 0 i q xs) ~(each s q e xs)]
+eachBy : s i q e xs ? ~(limb s 0 i q xs) ~(each s q e xs)
 
 `番号 i から e の前までの、最後の節の尻`
 finish : i e xs ?
@@ -103,7 +103,7 @@ dress : s i xs ? dressBy (xs ' (i)) s i xs
 dressBy : k s i xs ?
 	xs ' (i + 3) = 4 : only i xs
 	k = aTerm : clothed (clothes s (i + 4) (sibling i xs) xs)
-	k = aBracket : (seated (seat s i xs) s i xs) | (opened k s i xs)
+	k = aBracket : seated (seat s i xs) s i xs | opened k s i xs
 	opened k s i xs
 
 `括りと囲みと字下げの、中の行を組む`
@@ -114,8 +114,8 @@ clothed : ys ? dressed (ys ' 1) ys
 
 `印と核。核の _ にじかに付いた前置の ! は、_ と1つの aVoid にする`
 clothes : s i e xs ?
-	i < e & voided s i xs : [aVoid (xs ' (i + 1)) (xs ' (i + 6)) 4 ~(clothes s (i + 8) e xs)]
-	i < e : [~(dress s i xs) ~(clothes s (sibling i xs) e xs)]
+	i < e & voided s i xs : aVoid (xs ' (i + 1)) (xs ' (i + 6)) 4 ~(clothes s (i + 8) e xs)
+	i < e : ~(dress s i xs) ~(clothes s (sibling i xs) e xs)
 
 voided : s i xs ? xs ' (i) = aPre & xs ' (i + 4) = aUnit & xs ' (i + 1) + 1 = xs ' (i + 2) & s ' (xs ' (i + 1)) = \!
 
@@ -125,10 +125,10 @@ voided : s i xs ? xs ' (i) = aPre & xs ' (i + 4) = aUnit & xs ' (i + 1) + 1 = xs
 seated : u s i xs ? node aBracket (xs ' (i + 1)) (xs ' (i + 2)) (planted s 0 (reseat u (i + 4) (sibling i xs) xs))
 
 `行の節を抜き出して、_ の種類だけを替える`
-reseat : u i e xs ? [~(xs ' [i ~ (u - 1)]) aSeat ~(xs ' [(u + 1) ~ (e - 1)])]
+reseat : u i e xs ? ~(xs ' [i ~ (u - 1)]) aSeat ~(xs ' [(u + 1) ~ (e - 1)])
 
 seat : s i xs ?
-	xs ' (i + 8) = aTerm & xs ' (i + 11) = 12 & (alone i xs) : seatIn s (i + 12) xs
+	xs ' (i + 8) = aTerm & xs ' (i + 11) = 12 & alone i xs : seatIn s (i + 12) xs
 
 `行が1つだけで、項の後ろが , だけか何も無い`
 alone : i xs ? xs ' (i + 7) = 16 & xs ' (i + 3) = 20 | xs ' (i + 7) = 20 & xs ' (i + 3) = 24 & xs ' (i + 20) = 25
@@ -145,52 +145,52 @@ mark : c ? c = \- | c = \!
 
 `行の並び。z は、括りの中なら 1`
 blame : s z i e ts ?
-	i < e : (blameRow s z (ts ' (i + 1)) (i + 4) ts) | (blame s z (sibling i ts) e ts)
+	i < e : blameRow s z (ts ' (i + 1)) (i + 4) ts | blame s z (sibling i ts) e ts
 
-blameRow : s z h i ts ? (words s h i ts) | (missing z h i ts) | (tangle s h i ts)
+blameRow : s z h i ts ? words s h i ts | missing z h i ts | tangle s h i ts
 
 `語の順に、表に無い中置と、中の行を見る`
 words : s h i ts ? wordsBy (ts ' (i)) s h i ts
 
 wordsBy : k s h i ts ?
 	k = aProduct | k = aTerm : wordsIn s h (i + 4) (sibling i ts) ts
-	joint k : (words s h (i + 4) ts) | (unlisted k s h i ts) | (words s h (right i ts) ts)
-	k = aBracket : (blame s 1 (i + 4) (sibling i ts) ts) | (halved h i ts)
+	joint k : words s h (i + 4) ts | unlisted k s h i ts | words s h (right i ts) ts
+	k = aBracket : blame s 1 (i + 4) (sibling i ts) ts | halved h i ts
 	k < aTerm : blame s 0 (i + 4) (sibling i ts) ts
 
 wordsIn : s h i e ts ?
-	i < e : (words s h i ts) | (wordsIn s h (sibling i ts) e ts)
+	i < e : words s h i ts | wordsIn s h (sibling i ts) e ts
 
 unlisted : k s h i ts ?
-	k = aSign : [h `operator-unknown`]
-	k = aEqual & ts ' (i + 1) + 3 = ts ' (i + 2) & s ' (ts ' (i + 1)) = \= : [h `operator-removed`]
+	k = aSign : h `operator-unknown`
+	k = aEqual & ts ' (i + 1) + 3 = ts ' (i + 2) & s ' (ts ' (i + 1)) = \= : h `operator-removed`
 
 `1行の括りの、片側の欠けた : と ?`
 halved : h i ts ?
-	sibling (i + 4) ts = sibling i ts & (ts ' (i + 8) = 18 | ts ' (i + 8) = 19) & (ts ' (i + 12) = aHole | ts ' (right (i + 8) ts) = aHole) : [h `pointfree-tree-notation`]
+	sibling (i + 4) ts = sibling i ts & (ts ' (i + 8) = 18 | ts ' (i + 8) = 19) & (ts ' (i + 12) = aHole | ts ' (right (i + 8) ts) = aHole) : h `pointfree-tree-notation`
 
 `---- 欠けた被演算子 ----`
 
 `欠けてよいのは、括りの行が中置で始まるか終わる時だけ。その時も、2つ以上並んだ項の中では欠けてはいけない`
 missing : z h i ts ?
-	holed i ts & (1 ; z = 1 & ((opens i ts) | (closes i ts))) : [h `infix-missing-operand`]
-	sectioned i ts : [h `infix-missing-operand`]
+	holed i ts & (1 ; z = 1 & (opens i ts | closes i ts)) : h `infix-missing-operand`
+	sectioned i ts : h `infix-missing-operand`
 
 holed : i ts ? holedBy (ts ' (i)) i ts
 
 holedBy : k i ts ?
 	k = aHole : 1
 	k = aProduct : holedIn (i + 4) (sibling i ts) ts
-	joint k : (holed (i + 4) ts) | (holed (right i ts) ts)
+	joint k : holed (i + 4) ts | holed (right i ts) ts
 
 holedIn : i e ts ?
-	i < e : (holed i ts) | (holedIn (sibling i ts) e ts)
+	i < e : holed i ts | holedIn (sibling i ts) e ts
 
 sectioned : i ts ? sectionedBy (ts ' (i)) i ts
 
 sectionedBy : k i ts ?
 	k = aProduct : holedIn (i + 4) (sibling i ts) ts
-	slack k : (sectioned (i + 4) ts) | (sectioned (right i ts) ts)
+	slack k : sectioned (i + 4) ts | sectioned (right i ts) ts
 
 `中置で始まるか`
 opens : i ts ?
@@ -216,18 +216,18 @@ tangle : s h i ts ? tangleBy (ts ' (i)) s h i ts
 
 tangleBy : k s h i ts ?
 	k = aProduct : tangleIn s h (i + 4) (sibling i ts) ts
-	joint k : (chained k s h i ts) | (tangleAt k s h i (i + 4) ts) | (tangleAt k s h i (right i ts) ts)
+	joint k : chained k s h i ts | tangleAt k s h i (i + 4) ts | tangleAt k s h i (right i ts) ts
 
 tangleIn : s h i e ts ?
-	i < e : (tangle s h i ts) | (tangleIn s h (sibling i ts) e ts)
+	i < e : tangle s h i ts | tangleIn s h (sibling i ts) e ts
 
 `番号 i の中置の子 j`
 tangleAt : k s h i j ts ?
-	k = aGet & ts ' (j) = aGet & s ' (ts ' (i + 1)) != s ' (ts ' (j + 1)) : [h `infix-mixed-assoc`]
+	k = aGet & ts ' (j) = aGet & s ' (ts ' (i + 1)) != s ' (ts ' (j + 1)) : h `infix-mixed-assoc`
 	tangle s h j ts
 
 chained : k s h i ts ?
-	(k = aCompare | k = aEqual) & snarled (links s i ts) : [h `compare-chain`]
+	(k = aCompare | k = aEqual) & snarled (links s i ts) : h `compare-chain`
 
 `通る連鎖は、向きの揃った範囲が3項まで、= だけ、== だけ`
 snarled : cs ?
@@ -241,11 +241,11 @@ varied : i cs ?
 
 `括りをはさまずに続く比べの、種類の並び`
 links : s i ts ?
-	ts ' (i) = aEqual : [(sort 1 (s ' (ts ' (i + 1)))) ~(strict s (right i ts) ts) ~(links s (i + 4) ts)]
+	ts ' (i) = aEqual : (sort 1 (s ' (ts ' (i + 1)))) ~(strict s (right i ts) ts) ~(links s (i + 4) ts)
 	strict s i ts
 
 strict : s i ts ?
-	ts ' (i) = aCompare : [(sort 0 (s ' (ts ' (i + 1)))) ~(strict s (i + 4) ts)]
+	ts ' (i) = aCompare : (sort 0 (s ' (ts ' (i + 1)))) ~(strict s (i + 4) ts)
 
 `< と <= は 1、> と >= は 2、= は 3、== は 4、!= は 5、!== は 6`
 sort : w c ?

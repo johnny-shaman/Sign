@@ -72,7 +72,7 @@ kindBy : k i e us cs ?
 	k = cChar : 2
 	k = cText : 4
 	k = cSeat : e ' (cs ' (i + 1) + 1)
-	k = cHome : (answerOf (unitOf (cs ' (i + 1)) us) us) | 0
+	k = cHome : answerOf (unitOf (cs ' (i + 1)) us) us | 0
 	k = cArith : kindArith (cs ' (i + 1)) (kind (i + 4) e us cs) (kind (right i cs) e us cs) i (us ' 3) cs
 	k = cXor : kindXor (kind (i + 4) e us cs) (kind (right i cs) e us cs) (i + 4) (right i cs) cs
 	k = cOr : merge (kind (i + 4) e us cs) (kind (right i cs) e us cs)
@@ -105,15 +105,15 @@ kindArith : c a b i p cs ?
 
 `文字 ± 数 は文字。文字の方が無い事があれば、数が残るので合わない`
 kindShift : a i cs ?
-	a = 2 & (surely (i + 4) cs) : 2
-	a = 1 & (surely (right i cs) cs) : 2
+	a = 2 & surely (i + 4) cs : 2
+	a = 1 & surely (right i cs) cs : 2
 	-10
 
 `両方がいつも在る `;` は、いつも無い`
 kindXor : a b i j cs ?
 	a < 0 : a
 	b < 0 : b
-	(surely i cs) & (surely j cs) : 0
+	surely i cs & surely j cs : 0
 	merge a b
 
 kindAnd : a b ?
@@ -189,12 +189,12 @@ kindSlice : a b c ?
 
 `実引数の型の並び`
 kinds : j f e us cs ?
-	j < f : [(kind j e us cs) ~(kinds (sibling j cs) f e us cs)]
+	j < f : (kind j e us cs) ~(kinds (sibling j cs) f e us cs)
 
 `答えの型は、同じ型で呼んだ実体から。まだ無ければ、まだ分からない`
 kindCall : g ks us ?
-	(settling ks 0) <= 0 : settling ks 0
-	(answerOf (unitFor g ks us) us) | 0
+	settling ks 0 <= 0 : settling ks 0
+	answerOf (unitFor g ks us) us | 0
 
 answerOf : u us ? us ' (u + 3)
 
@@ -216,7 +216,7 @@ kindCase : j f e us cs ?
 
 kindBuild : j f t e us cs ?
 	j >= f : t
-	cs ' (j) != cNone & sibling j cs < f & (unfinished j cs) : -4
+	cs ' (j) != cNone & sibling j cs < f & unfinished j cs : -4
 	cs ' (j) = cHome & sibling j cs < f & kind j e us cs = 0 : -4
 	us ' 3 = 0 & kind (strippedAt j cs) e us cs = 0 : 0
 	cs ' (j) = cPour : kindBuild (sibling j cs) f (blend t (kind (j + 4) e us cs) 1) e us cs
@@ -229,17 +229,17 @@ unfinishedBy : k i cs ?
 	k = cNone : 1
 	k = cHome : unfinished (inwardly (definitionAt (cs ' (i + 1)) 0 cs) cs) cs
 	k = cCall : unsure (i + 4) (sibling i cs) cs
-	k = cOr : (unfinished (i + 4) cs) | (unfinished (right i cs) cs)
+	k = cOr : unfinished (i + 4) cs | unfinished (right i cs) cs
 	k = cAnd | k = cWhen | k = cUnless : unfinished (right i cs) cs
 	k = cCase : unfinishedIn (i + 4) (sibling i cs) cs
 
 unfinishedIn : j e cs ?
-	j < e & (unfinished j cs) : 1
+	j < e & unfinished j cs : 1
 	j < e : unfinishedIn (sibling j cs) e cs
 
 `在るとは限らない引数が在るか`
 unsure : j e cs ?
-	j < e & (certain j cs) : unsure (sibling j cs) e cs
+	j < e & certain j cs : unsure (sibling j cs) e cs
 	j < e : 1
 
 `撒かずに置いた器が1つだけの並びは、その器`
@@ -252,7 +252,7 @@ closed1 : t ?
 surely : i cs ?
 	certain i cs : 1
 	cs ' (i) = cHome : surely (inwardly (definitionAt (cs ' (i + 1)) 0 cs) cs) cs
-	(cs ' (i) = cPart | cs ' (i) = cRest) & (within1 (right i cs) cs) : surely (i + 4) cs
+	(cs ' (i) = cPart | cs ' (i) = cRest) & within1 (right i cs) cs : surely (i + 4) cs
 	cs ' (i) = cPour : surely (i + 4) cs
 
 `番号 g の値の定義の節`
@@ -267,7 +267,7 @@ blend : t k p ?
 	t = 0 & p = 0 & k = 3 : 6
 	t = 0 & p = 0 & k = 5 : 7
 	t = 0 : k
-	t >= 6 | (p = 0 & (k = 3 | k = 5)) : -3
+	t >= 6 | p = 0 & (k = 3 | k = 5) : -3
 	herd t != herd k : -3
 	t = 4 | k = 4 : 4
 	t = 1 | t = 3 : 3
@@ -286,7 +286,7 @@ unitFrom : g u us ?
 unitFor : g ks us ? unitAlike g ks 4 us
 
 unitAlike : g ks u us ?
-	u < ||us|| & us ' (u + 1) = g & us ' (u) = ||ks|| + 4 & (alike1 ks 0 (u + 4) us) : u
+	u < ||us|| & us ' (u + 1) = g & us ' (u) = ||ks|| + 4 & alike1 ks 0 (u + 4) us : u
 	u < ||us|| : unitAlike g ks (u + us ' (u)) us
 
 alike1 : ks j u us ?
@@ -316,7 +316,7 @@ surveyed : i us cs ?
 	surveyed (sibling i cs) us cs
 
 rootName : i us cs ?
-	cs ' (i) = cRow | (unitOf (cs ' (i + 1)) us) : -1
+	cs ' (i) = cRow | unitOf (cs ' (i + 1)) us : -1
 	cs ' (i + 1)
 
 `表に在る実体の本体を、もう一度`
@@ -332,7 +332,7 @@ descendedAt : t ws us cs ? deeper t [ws~ ~(unmet (ws ' (t + 2)) (sibling (ws ' (
 deeper : t vs ws us cs ?
 	||vs|| > ||ws|| : descended vs us cs
 	ws ' (t + 1) < 0 : us
-	rising t ws [us~ (ws ' (t) - 1) ~(ws ' [(t + 1) ~ (t + 2)]) (certainly (kind (inwardly (ws ' (t + 2)) cs) (ws ' [(t + 3) ~ (||ws|| - 2)]) us cs)) ~(ws ' (t) > 5 & (ws ' [(t + 4) ~ (||ws|| - 2)]))] cs
+	rising t ws [us~ (ws ' (t) - 1) ~(ws ' [(t + 1) ~ (t + 2)]) (certainly (kind (inwardly (ws ' (t + 2)) cs) (ws ' [(t + 3) ~ (||ws|| - 2)]) us cs)) ~(ws ' (t) > 5 & ws ' [(t + 4) ~ (||ws|| - 2)])] cs
 
 rising : t ws us cs ?
 	t < 1 : us
@@ -350,16 +350,16 @@ unmet : i f e ws us cs ?
 	i < f : unmet (i + 4) f e ws us cs
 
 unmetCall : g ks i f e ws us cs ?
-	settling ks 0 < 1 | (unitFor g ks us) | (descending g ks ||ws|| ws) : unmet (i + 4) f e ws us cs
-	[(||ks|| + 5) g (functionAt g 0 cs) 0 ks~ (||ks|| + 5)]
+	settling ks 0 < 1 | unitFor g ks us | descending g ks ||ws|| ws : unmet (i + 4) f e ws us cs
+	(||ks|| + 5) g (functionAt g 0 cs) 0 ks~ (||ks|| + 5)
 
 unmetHome : g i f e ws us cs ?
-	(unitOf g us) | (descendingHome g ||ws|| ws) : unmet (i + 4) f e ws us cs
-	[5 g (definitionAt g 0 cs) 0 5]
+	unitOf g us | descendingHome g ||ws|| ws : unmet (i + 4) f e ws us cs
+	5 g (definitionAt g 0 cs) 0 5
 
 `降りている途中か。t は、積み重ねの、まだ見ていない所の終わり`
 descending : g ks t ws ?
-	t > 0 & ws ' (t - ws ' (t - 1) + 1) = g & ws ' (t - 1) = ||ks|| + 5 & (alike1 ks 0 (t - ws ' (t - 1) + 4) ws) : 1
+	t > 0 & ws ' (t - ws ' (t - 1) + 1) = g & ws ' (t - 1) = ||ks|| + 5 & alike1 ks 0 (t - ws ' (t - 1) + 4) ws : 1
 	t > 0 : descending g ks (t - ws ' (t - 1)) ws
 
 descendingHome : g t ws ?
@@ -383,7 +383,7 @@ reviewing : n us vs cs ?
 	firmed n [~(us ' [0 ~ 2]) 1 ~(us ' 4~)] cs
 
 widened : u n us cs ?
-	u < ||us|| : [~(us ' [u ~ (u + 2)]) ~(agreed (us ' (u + 3)) (kind (inwardly (us ' (u + 2)) cs) (seatsKnown u us) us cs) n us) ~(us ' (u) > 4 & (us ' [(u + 4) ~ (u + us ' (u) - 1)])) ~(widened (u + us ' (u)) n us cs)]
+	u < ||us|| : ~(us ' [u ~ (u + 2)]) ~(agreed (us ' (u + 3)) (kind (inwardly (us ' (u + 2)) cs) (seatsKnown u us) us cs) n us) ~(us ' (u) > 4 & us ' [(u + 4) ~ (u + us ' (u) - 1)]) ~(widened (u + us ' (u)) n us cs)
 
 `今までの型 a と、いま出た型 k を合わせる。合わなければ、途中の型だったので取り替える（回りの数には上限があり、越えたら、書き直す段が断る）`
 agreed : a k n us ?
@@ -394,10 +394,10 @@ agreed : a k n us ?
 
 `---- 木を書き直す。w は、要る型（0 なら、そのまま）、r は今の行 ----`
 
-typed : us cs ? [~(units 4 (reachable us cs) us cs) ~(rowUnits 0 us cs)]
+typed : us cs ? ~(units 4 (reachable us cs) us cs) ~(rowUnits 0 us cs)
 
 units : u ms us cs ?
-	u < ||us|| & us ' (u) > 4 & (us ' 2 = 0 | (among u 0 ms)) : [~(unit u (us ' (u + 2)) (us ' (u + 3)) (seatsKnown u us) us cs) ~(units (u + us ' (u)) ms us cs)]
+	u < ||us|| & us ' (u) > 4 & (us ' 2 = 0 | among u 0 ms) : ~(unit u (us ' (u + 2)) (us ' (u + 3)) (seatsKnown u us) us cs) ~(units (u + us ' (u)) ms us cs)
 	u < ||us|| : units (u + us ' (u)) ms us cs
 
 among : u j ms ?
@@ -406,7 +406,7 @@ among : u j ms ?
 
 `行と定義から、呼び出しを辿って届く実体（始めの 0 は、空にしない為）。途中で型の変わった実体が無ければ、全部届くので、辿らない`
 reachable : us cs ?
-	us ' 2 = 0 : [0]
+	us ' 2 = 0 : 0
 	arrivals 1 (metRows 0 [0] us cs) us cs
 
 metRows : i ms us cs ?
@@ -420,12 +420,12 @@ arrivals : j ms us cs ?
 	ms
 
 met : i f e ms us cs ?
-	i < f & cs ' (i) = cCall : metBy ((unitFor (cs ' (i + 1)) (kinds (i + 4) (sibling i cs) e us cs) us) | -1) i f e ms us cs
+	i < f & cs ' (i) = cCall : metBy (unitFor (cs ' (i + 1)) (kinds (i + 4) (sibling i cs) e us cs) us | -1) i f e ms us cs
 	i < f : met (i + 4) f e ms us cs
 	ms
 
 metBy : u i f e ms us cs ?
-	u < 0 | (among u 0 ms) : met (i + 4) f e ms us cs
+	u < 0 | among u 0 ms : met (i + 4) f e ms us cs
 	met (i + 4) f e [ms~ u] us cs
 
 `関数の実体 u。k は答えの型`
@@ -433,7 +433,7 @@ unit : u i k e us cs ? node cFunc u (breadth e) [~(node cInfo k 0 (seats 0 0 e))
 
 `行と定義`
 rowUnits : i us cs ?
-	i < ||cs|| & (cs ' (i) = cRow | cs ' (i) = cDef) : [~(rowUnit i (certainly (rowKind i us cs)) us cs) ~(rowUnits (sibling i cs) us cs)]
+	i < ||cs|| & (cs ' (i) = cRow | cs ' (i) = cDef) : ~(rowUnit i (certainly (rowKind i us cs)) us cs) ~(rowUnits (sibling i cs) us cs)
 	i < ||cs|| : rowUnits (sibling i cs) us cs
 
 rowKind : i us cs ?
@@ -464,14 +464,14 @@ breadthOf : k ?
 breadth : e ? seatAt (||e|| - 1) e
 
 seats : n p e ?
-	n < ||e|| - 1 : [cSeat p (e ' (n + 1)) 4 ~(seats (n + 1) (p + (breadthOf (e ' (n + 1)))) e)]
+	n < ||e|| - 1 : cSeat p (e ' (n + 1)) 4 ~(seats (n + 1) (p + (breadthOf (e ' (n + 1)))) e)
 
 `節 i を、型 w にして書く`
 cast : i w r e us cs ? castBy (kind i e us cs) i w (lineAt i r cs) e us cs
 
 castBy : k i w r e us cs ?
 	k < 0 : leaf cRefuse (0 - k) r
-	(k = 1 & w = 3) | (k = 2 & w = 4) : lone k (emit (cs ' (i)) k k i r e us cs)
+	k = 1 & w = 3 | k = 2 & w = 4 : lone k (emit (cs ' (i)) k k i r e us cs)
 	w > 0 : emit (cs ' (i)) k w i r e us cs
 	emit (cs ' (i)) k k i r e us cs
 
@@ -499,7 +499,7 @@ emit : c k w i r e us cs ?
 	(c = cUnlike | c = cSame & cs ' (i + 1) = 0) & k > 2 : unlikeAs c k i r e us cs
 	c = cSame : sameAs (cs ' (i + 1)) k (kind (i + 4) e us cs) (kind (right i cs) e us cs) i r e us cs
 	c = cNorm & kind (i + 4) e us cs > 2 : node cSize (grain (kind (i + 4) e us cs)) 0 (cast (i + 4) 0 r e us cs)
-	c = cCall & k = 0 & (settling (kinds (i + 4) (sibling i cs) e us cs) 0) < 1 : spent (i + 4) (sibling i cs) r e us cs
+	c = cCall & k = 0 & settling (kinds (i + 4) (sibling i cs) e us cs) 0 < 1 : spent (i + 4) (sibling i cs) r e us cs
 	c = cCall : node c (unitFor (cs ' (i + 1)) (kinds (i + 4) (sibling i cs) e us cs) us) k (limbs (i + 4) (sibling i cs) r e us cs)
 	c = cCase : node c 0 w (rowsAs (i + 4) (sibling i cs) w r e us cs)
 	c = cBuild : builtAs k w i r e us cs
@@ -509,7 +509,7 @@ emit : c k w i r e us cs ?
 
 `子を、そのままの型で`
 limbs : j f r e us cs ?
-	j < f : [~(cast j 0 r e us cs) ~(limbs (sibling j cs) f r e us cs)]
+	j < f : ~(cast j 0 r e us cs) ~(limbs (sibling j cs) f r e us cs)
 
 `計算だけして、いつも無い`
 spent : j f r e us cs ?
@@ -536,14 +536,14 @@ unlikeAs : c k i r e us cs ?
 
 `場合分けの行`
 rowsAs : j f w r e us cs ?
-	j < f & (cs ' (j) = cWhen | cs ' (j) = cUnless) : [~(node (cs ' (j)) 0 0 [~(cast (j + 4) 0 (cs ' (j + 2)) e us cs) ~(cast (right j cs) w (cs ' (j + 2)) e us cs)]) ~(rowsAs (sibling j cs) f w r e us cs)]
+	j < f & (cs ' (j) = cWhen | cs ' (j) = cUnless) : ~(node (cs ' (j)) 0 0 [~(cast (j + 4) 0 (cs ' (j + 2)) e us cs) ~(cast (right j cs) w (cs ' (j + 2)) e us cs)]) ~(rowsAs (sibling j cs) f w r e us cs)
 	j < f & sibling j cs >= f : cast j w r e us cs
-	j < f : [~(cast j 0 r e us cs) ~(rowsAs (sibling j cs) f w r e us cs)]
+	j < f : ~(cast j 0 r e us cs) ~(rowsAs (sibling j cs) f w r e us cs)
 
 `番号で引く。点は、1つだけの器にしてから。a は器の型`
 pickedAs : c k a i r e us cs ?
 	k = 0 : spent (i + 4) (sibling i cs) r e us cs
-	a <= 2 & c != cSlice & (within1 (right i cs) cs) : cast (i + 4) 0 r e us cs
+	a <= 2 & c != cSlice & within1 (right i cs) cs : cast (i + 4) 0 r e us cs
 	c = cSlice : node c (grain a) 0 [~(cast (i + 4) (herd a) r e us cs) ~(limbs (right i cs) (sibling i cs) r e us cs)]
 	node c (grain a) 0 [~(cast (i + 4) (herd a) r e us cs) ~(cast (right i cs) 0 r e us cs)]
 
@@ -554,7 +554,7 @@ builtAs : k w i r e us cs ? forewarned (i + 4) (sibling i cs) w (builtRest k w i
 `いつも無い要素でも、計算して知らせや打ち切りになる物は、並びの前で済ませる`
 forewarned : j f w xs r e us cs ?
 	j >= f : xs
-	kind (strippedAt j cs) e us cs = 0 & (noisy j (sibling j cs) cs) : node cOr 0 w [~(cast (strippedAt j cs) 0 r e us cs) ~(forewarned (sibling j cs) f w xs r e us cs)]
+	kind (strippedAt j cs) e us cs = 0 & noisy j (sibling j cs) cs : node cOr 0 w [~(cast (strippedAt j cs) 0 r e us cs) ~(forewarned (sibling j cs) f w xs r e us cs)]
 	forewarned (sibling j cs) f w xs r e us cs
 
 noisy : i e cs ?
@@ -578,7 +578,7 @@ sole1 : j f n e us cs ?
 	n = 0 : sole1 (sibling j cs) f j e us cs
 
 chunks : j f r e us cs ?
-	j < f & kind (strippedAt j cs) e us cs != 0 : [~(cast (strippedAt j cs) 0 r e us cs) ~(chunks (sibling j cs) f r e us cs)]
+	j < f & kind (strippedAt j cs) e us cs != 0 : ~(cast (strippedAt j cs) 0 r e us cs) ~(chunks (sibling j cs) f r e us cs)
 	j < f : chunks (sibling j cs) f r e us cs
 
 `隣り合う字面を、1つの cData に寄せる。要素の型は、builtOf が書く`
@@ -590,13 +590,13 @@ plainly : i xs ?
 	i
 
 joinedAt : n xs ?
-	n >= 8 : [~(node cData 0 0 (xs ' [0 ~ (n - 1)])) ~(joinedOn n xs)]
+	n >= 8 : ~(node cData 0 0 (xs ' [0 ~ (n - 1)])) ~(joinedOn n xs)
 	joinedOn 0 xs
 
 `番号 n の節をそのまま置いて、その後ろを寄せる`
 joinedOn : n xs ?
 	n < ||xs|| & n > 0 : joined1 (after1 n xs)
-	n < ||xs|| & sibling 0 xs < ||xs|| : [~(xs ' [0 ~ (xs ' 3 - 1)]) ~(joined1 (after1 (xs ' 3) xs))]
+	n < ||xs|| & sibling 0 xs < ||xs|| : ~(xs ' [0 ~ (xs ' 3 - 1)]) ~(joined1 (after1 (xs ' 3) xs))
 	n < ||xs|| : xs
 
 `t は要素の型。全部が字面なら、それだけで器`
@@ -605,8 +605,8 @@ builtOf : t xs ?
 	node cBuild 0 t (grained t 0 xs)
 
 grained : t i xs ?
-	i < ||xs|| & xs ' (i) = cData & xs ' (i + 2) = 0 : [cData 0 t ~(xs ' [(i + 3) ~ ((sibling i xs) - 1)]) ~(grained t (sibling i xs) xs)]
-	i < ||xs|| : [~(xs ' [i ~ ((sibling i xs) - 1)]) ~(grained t (sibling i xs) xs)]
+	i < ||xs|| & xs ' (i) = cData & xs ' (i + 2) = 0 : cData 0 t ~(xs ' [(i + 3) ~ ((sibling i xs) - 1)]) ~(grained t (sibling i xs) xs)
+	i < ||xs|| : ~(xs ' [i ~ ((sibling i xs) - 1)]) ~(grained t (sibling i xs) xs)
 
 `---- 器のスタックの使い方の印と、呼び出しの行き先 ----`
 ``
@@ -615,7 +615,7 @@ grained : t i xs ?
 
 `実体ごとに、[場所 節 印]`
 marks : i ts ?
-	i < ||ts|| : [(entryOf i ts) i 0 ~(marks (sibling i ts) ts)]
+	i < ||ts|| : (entryOf i ts) i 0 ~(marks (sibling i ts) ts)
 
 `関数なら、実体の表の中の場所。行と定義は、呼ばれない`
 entryOf : i ts ?
@@ -628,7 +628,7 @@ flagsFor : f ms ts ? spread1 f (primed f 0 [-2 0 0] ms ts) ts
 `ns は、もう決めた分（始めの3つは、空にしない為）`
 primed : f j ns ms ts ?
 	j < ||ms|| & ms ' (j) >= 0 : primed f (j + 3) [ns~ ~(ms ' [j ~ (j + 1)]) (ms ' (j + 2) + (gained f (ms ' (j + 2)) (ms ' (j + 1)) ns ts))] ms ts
-	[~(ns ' 3~) ~(ms ' (j)~)]
+	~(ns ' 3~) ~(ms ' (j)~)
 
 spread1 : f ms ts ? spreadIf f (spreading f 0 ms ts) ms ts
 
@@ -637,13 +637,13 @@ spreadIf : f ns ms ts ?
 	spread1 f ns ts
 
 spreading : f j ms ts ?
-	j < ||ms|| : [~(ms ' [j ~ (j + 1)]) (ms ' (j + 2) + (gained f (ms ' (j + 2)) (ms ' (j + 1)) ms ts)) ~(spreading f (j + 3) ms ts)]
+	j < ||ms|| : ~(ms ' [j ~ (j + 1)]) (ms ' (j + 2) + (gained f (ms ' (j + 2)) (ms ' (j + 1)) ms ts)) ~(spreading f (j + 3) ms ts)
 
 `節 i の実体に足す印。m は今の印`
 gained : f m i ms ts ?
-	f = 2 & ts ' (i) = cFunc & m = 0 & ts ' (i + 5) > 2 & (leafy (right i ts) ms ts) : 2
-	f = 1 & ts ' (i) = cDef & m = 0 & ts ' (i + 5) > 2 & (spill 0 (right i ts) ms ts) : 2
-	f = 1 & (m = 0 | m = 2) & (spill (m * 2) (right i ts) ms ts) : 1
+	f = 2 & ts ' (i) = cFunc & m = 0 & ts ' (i + 5) > 2 & leafy (right i ts) ms ts : 2
+	f = 1 & ts ' (i) = cDef & m = 0 & ts ' (i + 5) > 2 & spill 0 (right i ts) ms ts : 2
+	f = 1 & (m = 0 | m = 2) & spill (m * 2) (right i ts) ms ts : 1
 	0
 
 `答えになる所に、並びか、書き足して返す呼び出しが在るか`
@@ -653,11 +653,11 @@ leafyBy : k i ms ts ?
 	k = cBuild : 1
 	k = cCall : flagOf (ts ' (i + 1)) ms >= 2
 	k = cAnd | k = cWhen | k = cUnless : leafy (right i ts) ms ts
-	k = cOr : (leafy (i + 4) ms ts) | (leafy (right i ts) ms ts)
+	k = cOr : leafy (i + 4) ms ts | leafy (right i ts) ms ts
 	k = cCase : leafyIn (i + 4) (sibling i ts) ms ts
 
 leafyIn : j e ms ts ?
-	j < e & (ts ' (j) = cWhen | ts ' (j) = cUnless | sibling j ts >= e) & (leafy j ms ts) : 1
+	j < e & (ts ' (j) = cWhen | ts ' (j) = cUnless | sibling j ts >= e) & leafy j ms ts : 1
 	j < e : leafyIn (sibling j ts) e ms ts
 
 `節 i を m の形で計算する時、途中の物の側へ何かを置くか。m は、codegen.sn の code と同じ（4 なら、答えを書き足す）`
@@ -666,8 +666,8 @@ spill : m i ms ts ? spillBy (ts ' (i)) m i ms ts
 spillBy : k m i ms ts ?
 	k = cBuild & m < 3 : 1
 	k = cSlice : 1
-	k = cCall & (spillCall m (flagOf (ts ' (i + 1)) ms)) : 1
-	k = cAnd | k = cOr | k = cWhen | k = cUnless : (spill 0 (i + 4) ms ts) | (spill m (right i ts) ms ts)
+	k = cCall & spillCall m (flagOf (ts ' (i + 1)) ms) : 1
+	k = cAnd | k = cOr | k = cWhen | k = cUnless : spill 0 (i + 4) ms ts | spill m (right i ts) ms ts
 	k = cBuild : spillIn 4 (i + 4) (sibling i ts) ms ts
 	k = cCase : spillRows m (i + 4) (sibling i ts) ms ts
 	spillIn 0 (i + 4) (sibling i ts) ms ts
@@ -677,11 +677,11 @@ spillCall : m f ?
 	f = 2 & m < 3 : 1
 
 spillIn : m j e ms ts ?
-	j < e : (spill m j ms ts) | (spillIn m (sibling j ts) e ms ts)
+	j < e : spill m j ms ts | spillIn m (sibling j ts) e ms ts
 
 spillRows : m j e ms ts ?
-	j < e & (ts ' (j) = cWhen | ts ' (j) = cUnless | sibling j ts >= e) & (spill m j ms ts) : 1
-	j < e & ts ' (j) != cWhen & ts ' (j) != cUnless & (spill 0 j ms ts) : 1
+	j < e & (ts ' (j) = cWhen | ts ' (j) = cUnless | sibling j ts >= e) & spill m j ms ts : 1
+	j < e & ts ' (j) != cWhen & ts ' (j) != cUnless & spill 0 j ms ts : 1
 	j < e : spillRows m (sibling j ts) e ms ts
 
 flagOf : e ms ? ms ' ((markOf e 0 ms) + 2)
@@ -694,14 +694,14 @@ markOf : e j ms ?
 linked : ts ? linkedAt 0 (flagsFor 1 (flagsFor 2 (marks 0 ts) ts) ts) ts
 
 linkedAt : j ms ts ?
-	j < ||ms|| : [~(ts ' [(ms ' (j + 1)) ~ (ms ' (j + 1) + 5)]) (ms ' (j + 2)) ~(relinked (ms ' (j + 1) + 7) (sibling (ms ' (j + 1)) ts) ms ts) ~(linkedAt (j + 3) ms ts)]
+	j < ||ms|| : ~(ts ' [(ms ' (j + 1)) ~ (ms ' (j + 1) + 5)]) (ms ' (j + 2)) ~(relinked (ms ' (j + 1) + 7) (sibling (ms ' (j + 1)) ts) ms ts) ~(linkedAt (j + 3) ms ts)
 
 `cInfo の大きさから後ろ。節は4つずつ並ぶので、始めの1つだけ半端になる`
-relinked : i f ms ts ? [(ts ' (i)) ~(relinkedOn (i + 1) f ms ts)]
+relinked : i f ms ts ? (ts ' (i)) ~(relinkedOn (i + 1) f ms ts)
 
 relinkedOn : i f ms ts ?
-	i < f & ts ' (i) = cCall : [cCall (ms ' ((markOf (ts ' (i + 1)) 0 ms) + 1)) (ts ' (i + 2)) (ts ' (i + 3)) ~(relinkedOn (i + 4) f ms ts)]
-	i < f : [~(ts ' [i ~ (i + 3)]) ~(relinkedOn (i + 4) f ms ts)]
+	i < f & ts ' (i) = cCall : cCall (ms ' ((markOf (ts ' (i + 1)) 0 ms) + 1)) (ts ' (i + 2)) (ts ' (i + 3)) ~(relinkedOn (i + 4) f ms ts)
+	i < f : ~(ts ' [i ~ (i + 3)]) ~(relinkedOn (i + 4) f ms ts)
 
 `値の段の木から、型の決まった木まで`
 kinded : cs ? linked (typed (settled1 cs) cs)
