@@ -463,6 +463,11 @@ for (const [name, src] of [["D1 同じ名前の定義が2つでも断らない p
 // 2つの確かめ（仕様どおりか・反証）の指摘を当てた所。それぞれ、直す前は黙って通っていたか、別の読みになっていた。
 const GO = ["go : ys ? ys", "xs : 1 , 2"];
 const fixPasses = [
+	// alpha2：種類の未知な物が見える器を撒く形は、種類の未知な名前を撒く `q~` と同じに読む（`[x] ≅ x`。alpha1 は §5 Q20 の G7）。関数と分かる物が見える器（`[k : inc]~ 5`）は断る。
+	["q : [uu 5] の後で q~（前は q : [use $inc 5]）", std(["uu : x ? [,] x", "q : [uu 5]", "q~"]), "q~", "未知"],
+	["[m 1]~ 5（前は [fs 1]~ 5）", std(["m :", "\tsay : x ? x * 2", "\tother : 1", "", "[m 1]~ 5"], { omit: ["adder"] }), "(construct [m 1]~ 5)", "未知"],
+	["gs : m 1 の後で gs~ 5（前は gs : fs 1）", std(["m :", "\tsay : x ? x * 2", "\tother : 1", "", "gs : m 1", "gs~ 5"], { omit: ["adder"] }), "(construct gs~ 5)", "未知"],
+	["[vs , m]~ 5（前は [vs , fs]~ 5）", std(["m :", "\tsay : x ? x * 2", "\tother : 1", "", "[vs , m]~ 5"], { omit: ["adder"] }), "(construct [vs , m]~ 5)", "未知"],
 	// 前の R18（括らない `!_` を取り除く）の行 `go !_ vs~`（前の綴り。今の `go _ vs~`）は、R18 を廃止して G13（下の fixRefused）へ移した。
 	// 前は貪欲な2項が `[+]` だけで、`[*]` などは種類が未知だった。R31（2026-10-21）で算術・ビット・論理・比較の両側の欠けた点なしは
 	// 畳む（`[op] x1 … xn` は `x1 op … op xn`）ので A。畳まない点なし（`[<<]` など）は R32 で素の2引数の関数になった（下の「畳まない
@@ -542,8 +547,7 @@ const fixRefused = [
 	// 片イ（R120）から、未知の項は2項以上の並びでも断らない（`vs~ + 1 5`・`[+ vs~] 1`）。上の fixPasses へ移した。
 	// 種類の未知な名前を撒く項は未知の葉。中身の見える名前は位置に依らず G7。
 	// 2026-10-26 の R81 で `use $inc 5` が A になった（`q~` は撒く項で通る。いちばん後ろの「R80〜R82」の節）ので、種類の未知な `uu 5` にした。
-	// 片イ（R120）から、未知の葉の `q~ 5` は通る（上の fixPasses）。中身の見える `q : [uu 5]` の `q~` は §5 Q20 の G7 のまま。
-	["q : [uu 5] の後で q~（前は q : [use $inc 5]）", std(["uu : x ? [,] x", "q : [uu 5]", "q~"]), "G7"],
+	// 片イ（R120）から、未知の葉の `q~ 5` は通る（上の fixPasses）。alpha2 は、中身の見える `q : [uu 5]` の `q~` も同じに読む（上の fixPasses）。
 	// 穴の頭は、`?` の定義を直に指す名前か `?` の括りだけ（別名は断る側に揃えた）。逆適用の右の `5 [inc]`・`5 q`・`5 p` は、口が1つだけ
 	// 残った関数なので、2026-10-23 からその口を埋めた（R40 の読み3。2026-10-24 の R47 からは値の後ろに積まれて余る）。下の「左からの畳み込み」の
 	// 通る行へ移した。
@@ -558,11 +562,6 @@ const fixRefused = [
 	// `1 uu inc 5`（G2(a)：逆適用で uu が 1 を取って未知になり、後ろに 5 が来た）は、R47 で `1 (uu inc 5)` に決まり、通る側（norevPasses）へ移した。
 	// 片イ（R120）から `uu inc 5 double`・`uu inc 5 6` は通る。上の fixPasses へ移した。
 	// 器の中の器に関数が見える（構築を平らにするかは §3.7・value_spec V2、§5 Q12）。
-	// 片イ（R123）から fs の要素は関数の番地（値）で関数が見えないので、関数の見える器は構造体の m（欄 say が関数）にした（前は fs。m は adder の仮引数を
-	// 隠さないように adder を外す。下の「答え」の M と同じ綴りを、この行の所で書く）。
-	["[m 1]~ 5（前は [fs 1]~ 5）", std(["m :", "\tsay : x ? x * 2", "\tother : 1", "", "[m 1]~ 5"], { omit: ["adder"] }), "G7"],
-	["gs : m 1 の後で gs~ 5（前は gs : fs 1）", std(["m :", "\tsay : x ? x * 2", "\tother : 1", "", "gs : m 1", "gs~ 5"], { omit: ["adder"] }), "G7"],
-	["[vs , m]~ 5（前は [vs , fs]~ 5）", std(["m :", "\tsay : x ? x * 2", "\tother : 1", "", "[vs , m]~ 5"], { omit: ["adder"] }), "G7"],
 	["[k : inc]~ 5", std("[k : inc]~ 5"), "G7"],
 	["構造体の欄に関数", std(["st :", "\tk : inc", "\tj : 2", "", "st~ 5"]), "G7"],
 	// 関数の本体の外の括りでも、仕様は `:` の左の名前を欄と読む（§1.2 P2・R133、§5 Q10）。実装は欄の種類を決めず、欄の名前を2項以上の並びに置いた形を G7 で断る（§6.4）。
@@ -2123,7 +2122,8 @@ law("最後の仮引数が括りの関数に、残りを並びで渡しても括
 			const r = resolve(s);
 			const ts = r.trees.map((t) => `${show(t)} : ${kindOf(t)}`);
 			ts[ts.length - 1] = `呼ぶ行 : ${kindOf(r.trees[r.trees.length - 1])}`;
-			return `${ts.join(" | ")} || ${r.diagnostics.map((d) => `${d.reason}/${d.name}`).sort().join(" ")}`;
+			// bracket-flat は、書いた並びが括りだけの所に出る（`f [1 2] [3 4]` には出ず、`f [[1 2] [3 4]]` には出る）。読みの違いではない。
+			return `${ts.join(" | ")} || ${r.diagnostics.filter((d) => d.reason !== "bracket-flat").map((d) => `${d.reason}/${d.name}`).sort().join(" ")}`;
 		} catch (e) {
 			return `断り ${e.reason} ${e.gate || ""} ${JSON.stringify((e.instances || []).map((i) => [i.fn, i.shape]))}`;
 		}
@@ -9906,6 +9906,26 @@ for (const [name, s, must, mustNot] of r131Messages) {
 		const got = resolve(s).diagnostics.filter((d) => d.reason === "name-duplicate").map((d) => `${d.line}:${d.severity}/${/^\`(.*?)\`/.exec(d.message)[1]}`);
 		if (JSON.stringify(got) !== JSON.stringify(want)) fail(`2つ目の定義の知らせ ${name}`, `got: ${JSON.stringify(got)}  want: ${JSON.stringify(want)}`);
 		else ok(`2つ目の定義の知らせ ${name}`);
+	}
+	// 書いた括りだけを並べた所は、平らに繋がると warning で1つ知らせる（`documents/ja-jp/guide/operator_table.md`「器がどちら側かで向きを変えない」）。[名前, ソース, 「行:重さ/綴り」]
+	for (const [name, s, want] of [
+		["書いた括りを並べる", "[1 2] [3 4]", ["1:warning/[1 2] [3 4]"]],
+		["入れ子にしても、その所に1つ", "[[1 2] [3 4]]", ["1:warning/[1 2] [3 4]"]],
+		["空白2つでも同じ読み", "1 2  3 4", ["1:warning/[1 2] [3 4]"]],
+		["`,` の辺ごとに1つ", "[1 2] [3 4] , [5 6] [7 8]", ["1:warning/[1 2] [3 4]", "1:warning/[5 6] [7 8]"]],
+		["枝の行ごとに1つ。呼ぶ行が何本でも増えない", L("f : x ?", "\tx > 3 : [x 1] [x 2]", "\t[x 3] [x 4]", "", "f 3", "f 4"), ["2:warning/[x 1] [x 2]", "3:warning/[x 3] [x 4]"]],
+		["括りでない項が在れば、知らせは無い", "0 [1 2 3]", []],
+		["値1つと括り", "[1 [2 3]]", []],
+		["片方を括らない", L("1 2 [3 4]", "[1 2] 3 4"), []],
+		["名前で繋ぐ", L("xs : 1 2", "ys : 3 4", "xs ys"), []],
+		["2次元", L("1 2 , 3 4", "[1 2] , [3 4]"), []],
+		["適用の括りは値1つ", L("add : x y ? x + y", "[add 1 2] [3 4]"), []],
+		["関数へ渡す並びは、関数も項", L("sum : [x ~xs] ? x + (sum xs)", "sum [1 2] [3 4]"), []],
+	]) {
+		total++;
+		const got = resolve(s).diagnostics.filter((d) => d.reason === "bracket-flat").map((d) => `${d.line}:${d.severity}/${d.name}`);
+		if (JSON.stringify(got) !== JSON.stringify(want)) fail(`括りを並べた知らせ ${name}`, `got: ${JSON.stringify(got)}  want: ${JSON.stringify(want)}`);
+		else ok(`括りを並べた知らせ ${name}`);
 	}
 	// [名前, ソース, 最後の木, 種類, name-shadow の「行:名前」（並べ替え）, ほかの診断の「重さ/reason」（並べ替え）]
 	const r133Notices = [

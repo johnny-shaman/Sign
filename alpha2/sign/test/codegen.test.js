@@ -79,7 +79,10 @@ const HAND = [
   "a : b + 1⏎b : 4⏎a⏎b⏎f 3⏎f : x ? x⏎⏎f 3",
   "k + 1⏎k : 5⏎a + x⏎a : 3⏎x : a * 2⏎a + x⏎y : z / 0⏎1⏎z : 9⏎y + 2",
   "g : x ? h x⏎⏎1 + (g 2)⏎h : x ? x * w⏎⏎w : 2 + v⏎v : f 7⏎f : x ?⏎⇥x < 1 : u⏎⇥f (x - 1)⏎⏎u : 40",
-  "s ' 1⏎t⏎||t||⏎s : `abc`⏎t : [s~ s~]⏎n : [~m 4]⏎n ' 1~⏎m : [1 2 3]⏎[~n ~m]",
+  // 並びは同じ階に積む。括りの中で、渡した物の解が無くて残った関数は `!_`
+  "xs : 1 2⏎ys : 3 4⏎[1 [2 3]]⏎xs 9 ys⏎||xs ys||⏎xs ys 5⏎0 xs⏎xs~ ys~⏎z : xs ys⏎||z||⏎z ' 2⏎len : [~t] ? ||t||⏎⏎len xs ys⏎s : `ab`⏎s `cd` s⏎||s s||⏎s \\c",
+  "f : a b ? a + b⏎⏎[(f 1 (2 / 0))~ 3]⏎p : f 1 (2 / 0)⏎p~ 3⏎q : x ? (f 1 (x / 0))~ x 7⏎⏎q 5",
+  "s ' 1⏎t⏎||t||⏎s : `abc`⏎t : [s~ s~]⏎n : [m 4]⏎n ' 1~⏎m : [1 2 3]⏎[n m]",
   "y : n ?⏎⇥n > 0 : y (n / 0)⏎⏎g : n ? [(y n) 2]⏎⏎g 3",
   "f : x ? x⏎⏎nope⏎nope + 1⏎f nope⏎f⏎f + 1⏎_⏎[[3]]⏎((f 2))",
   // 同じ名前の2つ目の定義：上の行と、上で書いた関数と、2つ目の右辺は、前の定義を見る
@@ -95,27 +98,27 @@ const HAND = [
   "s : `abcde`⏎n : [1 2 3 4 5]⏎⏎s⏎n⏎s ' 1⏎n ' 2⏎n ' 1~⏎s ' 1~⏎s ' ~1⏎n ' ~2⏎s ' (0 - 1)⏎n ' (0 - 2)~⏎n ' (0 - 9)⏎s ' 5⏎s ' 5~⏎s ' [1 ~ 3]⏎n ' [3 ~ 1]⏎n ' [1 ~ 9]⏎n ' [9 ~ 1]⏎n ' [2 ~ 2]⏎n ' [0 ~ (1 / 0)]⏎s ' (1 / 0)⏎s ' (1 / 0)~⏎s ' 9223372036854775807⏎s ' 9223372036854775807~⏎n ' (0 - 9223372036854775807)⏎n ' 0 + 1⏎n ' 5 + 1",
   "at : xs i ? xs ' (i)⏎⏎from : xs i ? xs ' (i)~⏎⏎cut : xs i j ? xs ' [i ~ j]⏎⏎at `abc` 2⏎at `abc` 3⏎at `abc` -3⏎at `abc` -4⏎from [1 2 3] 1⏎from [1 2 3] 3⏎from [1 2 3] -1⏎from [1 2 3] -4⏎cut `abcdef` 1 3⏎cut `abcdef` 3 1⏎cut `abcdef` 4 99⏎cut `abcdef` 99 4⏎cut `abcdef` -3 -1⏎cut [1 2 3 4] -1 0⏎cut [1 2 3 4] 2 2⏎at (cut [1 2 3 4] 1 2) 1",
   // 並べる：点・器を撒く・無い物・1つだけ・空
-  "s : `abc`⏎n : [1 2 3]⏎⏎[s~ \\d]⏎[~n 4]⏎[~n ~n]⏎[0 ~n 4]⏎[1 (1 / 0) 3]⏎[(1 / 0)]⏎[(1 / 0) (2 / 0)]⏎[~(s ' 9~) \\x ~s]⏎[~(n ' 9~) ~(n ' 7~)]⏎||[1 (1 / 0)]||⏎||s||⏎||[~n ~n 7]||⏎||(n ' 9~)||⏎[s ' 0  ~s]⏎`a \\ b`",
-  "z : n ?⏎⇥n > 100 : n⏎⏎x : [1 2 3]⏎y : [x~ (z 5)]⏎w : [(z 101) x~ (z 7) (z 102)]⏎v : `ab`⏎u : [v~ v~ \\-]⏎⏎y⏎w⏎u⏎||w||⏎w ' 0⏎u ' ~1⏎[~w ~y]⏎y == x⏎y == w",
+  "s : `abc`⏎n : [1 2 3]⏎⏎[s~ \\d]⏎[n 4]⏎[n n]⏎[0 n 4]⏎[1 (1 / 0) 3]⏎[(1 / 0)]⏎[(1 / 0) (2 / 0)]⏎[(s ' 9~)~ \\x s]⏎[(n ' 9~)~ (n ' 7~)]⏎||[1 (1 / 0)]||⏎||s||⏎||[n n 7]||⏎||(n ' 9~)||⏎[s ' 0  s]⏎`a \\ b`",
+  "z : n ?⏎⇥n > 100 : n⏎⏎x : [1 2 3]⏎y : [x~ (z 5)]⏎w : [(z 101) x~ (z 7) (z 102)]⏎v : `ab`⏎u : [v~ v~ \\-]⏎⏎y⏎w⏎u⏎||w||⏎w ' 0⏎u ' ~1⏎[w y]⏎y == x⏎y == w",
   // 器どうしの == ・ !== ・ != ・ | ・ & ・ ;
-  "f : x y ? x !== y⏎⏎g : x ? `ab` !== x⏎⏎h : x ? x !== `ab`⏎⏎k : x y ? x == y⏎⏎w : x y ? x != y⏎⏎s : `ab`⏎⏎f `ab` `cd`⏎g `cd`⏎h `cd`⏎g `ab`⏎`xy` !== s⏎s !== `xy`⏎k `ab` `ab`⏎k `ab` `abc`⏎k `ab` `ac`⏎f 1 2⏎f 1 1⏎w 1 2⏎w 1 1⏎f \\a \\b⏎w \\a \\b⏎w `ab` `cd`⏎(s ' 9~) != s⏎s != (s ' 9~)⏎s !== (s ' 9~)⏎(s ' 9~) !== s⏎(s ' 7~) !== (s ' 8~)⏎[`ab` !== s] | `zz`⏎[~(`abc` !== s) \\z]⏎||(`abc` !== s)||⏎[1 2 3] !== [1 2 4]⏎\\a !== `a`⏎`a` == \\a⏎(s ' 1~) == \\b",
-  "n : [1 2 3]⏎⏎n ; (1 / 0)⏎(1 / 0) ; n⏎n ; n⏎(n ' 7~) | n⏎(n ' 7) | 5⏎n & 5⏎5 & n⏎(n ' 7) & 5⏎n | 5⏎(n ' 9~) | 5⏎!(n ' 7)⏎!!(n ' 1)⏎pick : a b c ?⏎⇥a > 0 : b⏎⇥a = 0 : c⏎⇥[~b ~c]⏎⏎pick 1 `x` `yz`⏎pick 0 `x` `yz`⏎pick -1 `x` `yz`⏎pick -1 [1 2] 3",
+  "f : x y ? x !== y⏎⏎g : x ? `ab` !== x⏎⏎h : x ? x !== `ab`⏎⏎k : x y ? x == y⏎⏎w : x y ? x != y⏎⏎s : `ab`⏎⏎f `ab` `cd`⏎g `cd`⏎h `cd`⏎g `ab`⏎`xy` !== s⏎s !== `xy`⏎k `ab` `ab`⏎k `ab` `abc`⏎k `ab` `ac`⏎f 1 2⏎f 1 1⏎w 1 2⏎w 1 1⏎f \\a \\b⏎w \\a \\b⏎w `ab` `cd`⏎(s ' 9~) != s⏎s != (s ' 9~)⏎s !== (s ' 9~)⏎(s ' 9~) !== s⏎(s ' 7~) !== (s ' 8~)⏎[`ab` !== s] | `zz`⏎[(`abc` !== s)~ \\z]⏎||(`abc` !== s)||⏎[1 2 3] !== [1 2 4]⏎\\a !== `a`⏎`a` == \\a⏎(s ' 1~) == \\b",
+  "n : [1 2 3]⏎⏎n ; (1 / 0)⏎(1 / 0) ; n⏎n ; n⏎(n ' 7~) | n⏎(n ' 7) | 5⏎n & 5⏎5 & n⏎(n ' 7) & 5⏎n | 5⏎(n ' 9~) | 5⏎!(n ' 7)⏎!!(n ' 1)⏎pick : a b c ?⏎⇥a > 0 : b⏎⇥a = 0 : c⏎⇥[b c]⏎⏎pick 1 `x` `yz`⏎pick 0 `x` `yz`⏎pick -1 `x` `yz`⏎pick -1 [1 2] 3",
   // 型：文字と数の差は、相手の型が後で決まっても同じ
-  "id : x ? x⏎⏎rev : [x ~xs] ? [~(rev xs) x]⏎⏎head : xs ? xs ' 0⏎⏎s : `987`⏎⏎(id \\a) - \\A⏎((id s) ' 1) - \\0⏎((rev s) ' 0) - \\0⏎(head (rev s)) - (head s)⏎(head [~(rev s) \\a]) - \\0⏎head [~(rev [1 2]) 7]⏎rev (rev s)⏎(rev (rev s)) == s⏎(id (rev s)) ' 1",
+  "id : x ? x⏎⏎rev : [x ~xs] ? [(rev xs)~ x]⏎⏎head : xs ? xs ' 0⏎⏎s : `987`⏎⏎(id \\a) - \\A⏎((id s) ' 1) - \\0⏎((rev s) ' 0) - \\0⏎(head (rev s)) - (head s)⏎(head [(rev s)~ \\a]) - \\0⏎head [(rev [1 2])~ 7]⏎rev (rev s)⏎(rev (rev s)) == s⏎(id (rev s)) ' 1",
   // 器の !== と != 。!= は、要素が1つずつになった時だけ、その要素を比べる
-  "k : a ? [1 10 10 0 10] ' [4 ~ (a)]⏎⏎j : a ? [1 7 5 0 7] ' [(a) ~ 4]⏎⏎s : a ? `abcb` ' [(a) ~ 3]⏎⏎rev : [x ~xs] ? [~(rev xs) x]⏎⏎(k 4) !== (j 4)⏎(k 4) !== [1 2]⏎[1 2] !== (k 4)⏎(j 3) !== [2 1]⏎(rev [1 2]) !== (j 3)⏎(j 3) !== (rev [1 2])⏎(j 3) !== (j 3)⏎(k (0 - 9)) !== (j 3)⏎(j 3) !== (k (0 - 9))⏎(s 3) !== (s 1)⏎⏎(k 4) != (j 4)⏎(j 4) != (k 4)⏎(j 4) != (j 4)⏎(j 4) != (j 3)⏎(j 3) != (j 2)⏎(j (1 / 0)) != (k 4)⏎(k 4) != (j (1 / 0))⏎(s 3) != (s 0)⏎(s 3) != (s 1)⏎(rev `a`) != (s 3)⏎(rev `a`) != `a`⏎[~((j 4) != (k 4)) 8]⏎||(j 4) != (k 4)||",
+  "k : a ? [1 10 10 0 10] ' [4 ~ (a)]⏎⏎j : a ? [1 7 5 0 7] ' [(a) ~ 4]⏎⏎s : a ? `abcb` ' [(a) ~ 3]⏎⏎rev : [x ~xs] ? [(rev xs)~ x]⏎⏎(k 4) !== (j 4)⏎(k 4) !== [1 2]⏎[1 2] !== (k 4)⏎(j 3) !== [2 1]⏎(rev [1 2]) !== (j 3)⏎(j 3) !== (rev [1 2])⏎(j 3) !== (j 3)⏎(k (0 - 9)) !== (j 3)⏎(j 3) !== (k (0 - 9))⏎(s 3) !== (s 1)⏎⏎(k 4) != (j 4)⏎(j 4) != (k 4)⏎(j 4) != (j 4)⏎(j 4) != (j 3)⏎(j 3) != (j 2)⏎(j (1 / 0)) != (k 4)⏎(k 4) != (j (1 / 0))⏎(s 3) != (s 0)⏎(s 3) != (s 1)⏎(rev `a`) != (s 3)⏎(rev `a`) != `a`⏎[((j 4) != (k 4))~ 8]⏎||(j 4) != (k 4)||",
   // 括りの口：頭と残り、入れ子、末尾の輪、並べて返す再帰
-  "rev : [x ~xs] ? [~(rev xs) x]⏎⏎sum : [x ~xs] a ?⏎⇥!xs : a + x⏎⇥sum xs (a + x)⏎⏎twice : [x ~xs] ? [(x * 2) ~(twice xs)]⏎⏎big : k [x ~xs] ?⏎⇥x > k : [x ~(big k xs)]⏎⇥big k xs⏎⏎three : [a b ~c] d ? [~c d b a]⏎⏎rev [1 2 3 4 5]⏎rev `hello`⏎rev [7]⏎sum [1 2 3 4] 0⏎twice [1 2 3]⏎big 3 [1 5 2 6 3 7]⏎big 9 [1 5 2 6 3 7]⏎three [1 2 3 4] 9⏎three [1 2] 9⏎three [1 2 3] 9",
+  "rev : [x ~xs] ? [(rev xs)~ x]⏎⏎sum : [x ~xs] a ?⏎⇥!xs : a + x⏎⇥sum xs (a + x)⏎⏎twice : [x ~xs] ? [(x * 2) (twice xs)]⏎⏎big : k [x ~xs] ?⏎⇥x > k : [x (big k xs)]⏎⇥big k xs⏎⏎three : [a b ~c] d ? [c d b a]⏎⏎rev [1 2 3 4 5]⏎rev `hello`⏎rev [7]⏎sum [1 2 3 4] 0⏎twice [1 2 3]⏎big 3 [1 5 2 6 3 7]⏎big 9 [1 5 2 6 3 7]⏎three [1 2 3 4] 9⏎three [1 2] 9⏎three [1 2 3] 9",
   "last : [c ~cs] ?⏎⇥!cs : c⏎⇥last cs⏎⏎find : c i xs ?⏎⇥xs ' (i) = c : i⏎⇥i < ||xs|| : find c (i + 1) xs⏎⏎split : c i xs ?⏎⇥i >= ||xs|| : xs⏎⇥xs ' (i) = c : xs ' [0 ~ (i - 1)]⏎⇥split c (i + 1) xs⏎⏎tag : c xs ? [c xs~ c]⏎⏎last `hello`⏎last [1 2 3]⏎find \\c 0 `abcabc`⏎find \\z 0 `abcabc`⏎split \\  0 `hello world`⏎split \\x 0 `hello world`⏎tag \\| `abc`⏎tag 0 [1 2]⏎`abc` ' (find \\b 0 `abc`)~⏎||(tag 0 [1 2])||",
-  "g : p q ? [p ~`x` q]⏎⏎h : [x ~zs] a ? [x ~zs a]⏎⏎m : [x ~zs] a ? [x ~(m zs (zs ' 2))]⏎⏎n : [x ~zs] a xs ? [x ~(n zs (a + 1) [64 0 7]) a]⏎⏎s : `abc`⏎⏎g \\a (s ' 9)⏎g (s ' 9) \\a⏎h `ab` (s ' 9)⏎h `ab` (s ' 1)⏎m `abcd` \\c⏎n [1 2 3] 4 [2 3]⏎e : [x ~xs] ? [(x + 1000) ~xs]⏎⏎e 1 2 3⏎e (1 / 0) 1 2⏎e [~[1 2] 3]",
+  "g : p q ? [p `x` q]⏎⏎h : [x ~zs] a ? [x zs a]⏎⏎m : [x ~zs] a ? [x (m zs (zs ' 2))]⏎⏎n : [x ~zs] a xs ? [x (n zs (a + 1) [64 0 7])~ a]⏎⏎s : `abc`⏎⏎g \\a (s ' 9)⏎g (s ' 9) \\a⏎h `ab` (s ' 9)⏎h `ab` (s ' 1)⏎m `abcd` \\c⏎n [1 2 3] 4 [2 3]⏎e : [x ~xs] ? [(x + 1000) xs]⏎⏎e 1 2 3⏎e (1 / 0) 1 2⏎e [[1 2] 3]",
   // 器のスタック：輪で溜まる物を片付ける、引数に作った器が答えの頭になる、呼び出しを跨いで残す
-  "range : a b ?⏎⇥a > b : 0 > 1⏎⇥[a ~(range (a + 1) b)]⏎⏎sum : i a xs ?⏎⇥i < ||xs|| : sum (i + 1) (a + (xs ' (i))) xs⏎⇥a⏎⏎acc : n xs ?⏎⇥n < 1 : xs⏎⇥acc (n - 1) [~xs n]⏎⏎roll : n xs ?⏎⇥n < 1 : xs⏎⇥roll (n - 1) [~(xs ' 1~) (xs ' 0)]⏎⏎two : n xs ys ?⏎⇥n < 1 : [~xs ~ys]⏎⇥two (n - 1) [~ys n] xs⏎⏎sum 0 0 (range 1 100000)⏎sum 0 0 (acc 3000 [1 2])⏎roll 200000 [1 2 3 4 5 6 7]⏎two 7 [1 2] [3]⏎sum 0 0 (two 2000 [1 2] [3])⏎[~(range 1 3) ~(range 5 4) ~(acc 2 [9])]⏎sum 0 (sum 0 0 (range 1 9)) (range 1 (sum 0 0 [1 2]))⏎range 5 4⏎sum 0 0 (range 5 4)⏎(range 1 50) ' [9 ~ 3]⏎||(range 1 50)||",
-  "f : n s ?⏎⇥n < 1 : s⏎⇥[s~ ~(g n s)]⏎⏎g : n s ? f (n - 1) [`a` (s ' 0)]⏎⏎up : n ?⏎⇥n < 10 : [(\\0 + n)]⏎⇥[~(up (n / 10)) (\\0 + n % 10)]⏎⏎join : [x ~xs] ?⏎⇥!xs : up x⏎⇥[~(up x) \\, ~(join xs)]⏎⏎f 2 `xy`⏎||f 300000 `xy`||⏎up 1234567⏎join [10 200 3000]⏎(up 987) == `987`⏎((up 987) ' ~1) - \\0",
-  "p : a b c ? [~c ~b ~a]⏎⏎q : xs ?⏎⇥||xs|| > 40 : xs⏎⇥q [~(p xs [0] xs) ~(xs ' [2 ~ 0])]⏎⏎r : n xs ys ?⏎⇥n < 1 : ys⏎⇥n % 3 = 0 : r (n - 1) ys [~(xs ' 1~) n]⏎⇥r (n - 1) [~xs ~(ys ' [0 ~ 1])] (xs ' [2 ~ 0])⏎⏎p [1 2] [3] [4 5]⏎q [1 2 3]⏎r 9 [1 2 3 4] [5 6 7]⏎r 8 [1 2 3 4] [5 6 7]⏎r 300 [1 2 3 4] [5 6 7]",
+  "range : a b ?⏎⇥a > b : 0 > 1⏎⇥[a (range (a + 1) b)]⏎⏎sum : i a xs ?⏎⇥i < ||xs|| : sum (i + 1) (a + (xs ' (i))) xs⏎⇥a⏎⏎acc : n xs ?⏎⇥n < 1 : xs⏎⇥acc (n - 1) [xs n]⏎⏎roll : n xs ?⏎⇥n < 1 : xs⏎⇥roll (n - 1) [(xs ' 1~)~ (xs ' 0)]⏎⏎two : n xs ys ?⏎⇥n < 1 : [xs ys]⏎⇥two (n - 1) [ys n] xs⏎⏎sum 0 0 (range 1 100000)⏎sum 0 0 (acc 3000 [1 2])⏎roll 200000 [1 2 3 4 5 6 7]⏎two 7 [1 2] [3]⏎sum 0 0 (two 2000 [1 2] [3])⏎[(range 1 3)~ (range 5 4)~ (acc 2 [9])]⏎sum 0 (sum 0 0 (range 1 9)) (range 1 (sum 0 0 [1 2]))⏎range 5 4⏎sum 0 0 (range 5 4)⏎(range 1 50) ' [9 ~ 3]⏎||(range 1 50)||",
+  "f : n s ?⏎⇥n < 1 : s⏎⇥[s~ (g n s)]⏎⏎g : n s ? f (n - 1) [`a` (s ' 0)]⏎⏎up : n ?⏎⇥n < 10 : [(\\0 + n)]⏎⇥[(up (n / 10))~ (\\0 + n % 10)]⏎⏎join : [x ~xs] ?⏎⇥!xs : up x⏎⇥[(up x)~ \\, (join xs)]⏎⏎f 2 `xy`⏎||f 300000 `xy`||⏎up 1234567⏎join [10 200 3000]⏎(up 987) == `987`⏎((up 987) ' ~1) - \\0",
+  "p : a b c ? [c b a]⏎⏎q : xs ?⏎⇥||xs|| > 40 : xs⏎⇥q [(p xs [0] xs)~ (xs ' [2 ~ 0])]⏎⏎r : n xs ys ?⏎⇥n < 1 : ys⏎⇥n % 3 = 0 : r (n - 1) ys [(xs ' 1~)~ n]⏎⇥r (n - 1) [xs (ys ' [0 ~ 1])] (xs ' [2 ~ 0])⏎⏎p [1 2] [3] [4 5]⏎q [1 2 3]⏎r 9 [1 2 3 4] [5 6 7]⏎r 8 [1 2 3 4] [5 6 7]⏎r 300 [1 2 3 4] [5 6 7]",
   // 口が多い、器と数が混ざる（組で席を使う）
-  "g : a xs b ys c zs d ? [a ~xs b ~ys c ~zs d]⏎⏎s : a xs b ys c zs d ?⏎⇥a > 0 : s (a - 1) ys c zs b xs (d + 1)⏎⇥[(g a xs b ys c zs d)~ ||(g d zs c ys b xs a)||]⏎⏎s 0 [1 2] 3 [4 5] 6 [7 8 9] 10⏎s 1 [1 2] 3 [4 5] 6 [7 8 9] 10⏎s 5 [1 2] 3 [4 5] 6 [7 8 9] 10",
+  "g : a xs b ys c zs d ? [a xs b ys c zs d]⏎⏎s : a xs b ys c zs d ?⏎⇥a > 0 : s (a - 1) ys c zs b xs (d + 1)⏎⇥[(g a xs b ys c zs d)~ ||(g d zs c ys b xs a)||]⏎⏎s 0 [1 2] 3 [4 5] 6 [7 8 9] 10⏎s 1 [1 2] 3 [4 5] 6 [7 8 9] 10⏎s 5 [1 2] 3 [4 5] 6 [7 8 9] 10",
   // 器の尻：呼び出しの後で読む器の口、比べの左に作った器、引く器、書き足す関数の中の | と、番地で返る関数
-  "rev : [x ~xs] ? [~(rev xs) x]⏎⏎g : n ? n * 2⏎⏎a : xs k ? xs !== (rev k)⏎⏎b : x ? [x 2] !== (rev [1 3])⏎⏎c : x ? (rev [x 2]) !== (rev [1 3])⏎⏎d : xs n ? (rev xs) ' ((g n) - (g 1))⏎⏎o : xs ? [0 ~((xs ' 1~) | [7 8]) 9]⏎⏎v : xs ? xs ' 1~⏎⏎w : xs ? [1 ~(v xs)]⏎⏎a [1 2 3] [1 2 3]⏎a [1 2 3] [3 2 1]⏎b 1⏎b 3⏎c 1⏎c 3⏎d [5 6 7 8] 2⏎d [5 6 7 8] 5⏎o [1 2 3]⏎o [1]⏎w [5 6 7]⏎w [5]",
+  "rev : [x ~xs] ? [(rev xs)~ x]⏎⏎g : n ? n * 2⏎⏎a : xs k ? xs !== (rev k)⏎⏎b : x ? [x 2] !== (rev [1 3])⏎⏎c : x ? (rev [x 2]) !== (rev [1 3])⏎⏎d : xs n ? (rev xs) ' ((g n) - (g 1))⏎⏎o : xs ? [0 ((xs ' 1~) | [7 8])~ 9]⏎⏎v : xs ? xs ' 1~⏎⏎w : xs ? [1 (v xs)]⏎⏎a [1 2 3] [1 2 3]⏎a [1 2 3] [3 2 1]⏎b 1⏎b 3⏎c 1⏎c 3⏎d [5 6 7 8] 2⏎d [5 6 7 8] 5⏎o [1 2 3]⏎o [1]⏎w [5 6 7]⏎w [5]",
   // 途中の型：いつも無い関数が並びの中に居る時、互いに呼ぶ2つの関数
   "z : n ?⏎⇥n > 0 : z (n - 1)⏎⏎g : n ? [(z n) \\b]⏎⏎f : n ? (g n) - \\a⏎⏎f 3⏎g 3⏎z 3⏎p : n ?⏎⇥n < 1 : 5⏎⇥(q (n - 1)) - \\a⏎⏎q : n ?⏎⇥n < 1 : \\b⏎⇥(p (n - 1)) & \\c⏎⏎q 3⏎p 3⏎p 2⏎q 2",
   // いつも無い要素、型の違う ==、文字の番号の外
@@ -124,7 +127,7 @@ const HAND = [
   "`注釈だけ",
   "`一つ⏎⏎a : 1⏎`二つ⏎f : x ?⏎⇥x / 0⏎⏎f⏎ 3⏎⏎(1 / 0)⏎a / 0",
   // いつも両方在る `;` は、いつも無い。型にも残らない
-  "g : a ? \\d - (a ; a)⏎⏎h : a ? 1 + (\\b ; a)⏎⏎k : a ? (\\b ; \\c)⏎⏎p : a ? (a ; 3)⏎⏎g \\b⏎h \\b⏎\\d - (k 1)⏎(k 1) + 1⏎(k 1) == \\b⏎p 1⏎(p 2) | 9⏎\\d - (`ab` ; `c`)⏎\\d - (\\b ; 1)⏎[~(1 2 ; 3 4) 5]⏎(1 2 ; 3 4)⏎((\\b ; \\c) | \\a) - 1",
+  "g : a ? \\d - (a ; a)⏎⏎h : a ? 1 + (\\b ; a)⏎⏎k : a ? (\\b ; \\c)⏎⏎p : a ? (a ; 3)⏎⏎g \\b⏎h \\b⏎\\d - (k 1)⏎(k 1) + 1⏎(k 1) == \\b⏎p 1⏎(p 2) | 9⏎\\d - (`ab` ; `c`)⏎\\d - (\\b ; 1)⏎[(1 2 ; 3 4)~ 5]⏎(1 2 ; 3 4)⏎((\\b ; \\c) | \\a) - 1",
 ].map(T);
 
 // ---------------------------------------------------------------- 途中の物を片付けるか：置き場を小さくして走らせる
@@ -132,11 +135,11 @@ const HAND = [
 const SMALL = { VESSEL_BYTES: 1 << 24, SPARE_BYTES: 1 << 23, ROOM_BYTES: 64 };
 const TIDY = [
   // 行と、値の定義
-  "range : a b ?⏎⇥a > b : 0 > 1⏎⇥[a ~(range (a + 1) b)]⏎⏎tail : xs ? xs ' 1~⏎⏎||(range 1 100000)||⏎||(range 1 100001)||⏎||(range 1 100002)||⏎||(range 1 100003)||⏎||(range 1 100004)||⏎||(range 1 100005)||⏎||(range 1 100006)||⏎||(range 1 100007)||⏎||(range 1 100008)||⏎||(range 1 100009)||⏎||(range 1 100010)||⏎||(range 1 100011)||⏎||(range 1 100012)||⏎||(range 1 100013)||⏎d0 : [~(tail (range 1 100000)) 0]⏎d1 : [~(tail (range 1 100001)) 1]⏎d2 : [~(tail (range 1 100002)) 2]⏎d3 : [~(tail (range 1 100003)) 3]⏎d4 : [~(tail (range 1 100004)) 4]⏎d5 : [~(tail (range 1 100005)) 5]⏎d6 : [~(tail (range 1 100006)) 6]⏎d7 : [~(tail (range 1 100007)) 7]⏎d8 : [~(tail (range 1 100008)) 8]⏎d9 : [~(tail (range 1 100009)) 9]⏎d10 : [~(tail (range 1 100010)) 10]⏎d11 : [~(tail (range 1 100011)) 11]⏎d12 : [~(tail (range 1 100012)) 12]⏎d13 : [~(tail (range 1 100013)) 13]⏎d3 ' 7⏎||d13||",
+  "range : a b ?⏎⇥a > b : 0 > 1⏎⇥[a (range (a + 1) b)]⏎⏎tail : xs ? xs ' 1~⏎⏎||(range 1 100000)||⏎||(range 1 100001)||⏎||(range 1 100002)||⏎||(range 1 100003)||⏎||(range 1 100004)||⏎||(range 1 100005)||⏎||(range 1 100006)||⏎||(range 1 100007)||⏎||(range 1 100008)||⏎||(range 1 100009)||⏎||(range 1 100010)||⏎||(range 1 100011)||⏎||(range 1 100012)||⏎||(range 1 100013)||⏎d0 : [(tail (range 1 100000))~ 0]⏎d1 : [(tail (range 1 100001))~ 1]⏎d2 : [(tail (range 1 100002))~ 2]⏎d3 : [(tail (range 1 100003))~ 3]⏎d4 : [(tail (range 1 100004))~ 4]⏎d5 : [(tail (range 1 100005))~ 5]⏎d6 : [(tail (range 1 100006))~ 6]⏎d7 : [(tail (range 1 100007))~ 7]⏎d8 : [(tail (range 1 100008))~ 8]⏎d9 : [(tail (range 1 100009))~ 9]⏎d10 : [(tail (range 1 100010))~ 10]⏎d11 : [(tail (range 1 100011))~ 11]⏎d12 : [(tail (range 1 100012))~ 12]⏎d13 : [(tail (range 1 100013))~ 13]⏎d3 ' 7⏎||d13||",
   // 末尾の輪が、器の口を2つ・3つ持つ
-  "range : a b ?⏎⇥a > b : 0 > 1⏎⇥[a ~(range (a + 1) b)]⏎⏎two : n xs ys ?⏎⇥n < 1 : [~xs ~ys]⏎⇥two (n - 1) [~ys n] xs⏎⏎three : n xs a ys zs ?⏎⇥n < 1 : [~xs a ~ys a ~zs]⏎⇥three (n - 1) [n ~ys] (a + n) [~zs n] xs⏎⏎keep : n xs ys ?⏎⇥n < 1 : [~xs ~ys]⏎⇥keep (n - 1) xs [n ~(ys ' 1~)]⏎⏎two 7 [1 2] [3]⏎three 6 [1 2] 0 [3] [4 5]⏎keep 1000000 [1 2 3] [4 5 6]⏎sum : i a xs ?⏎⇥i < ||xs|| : sum (i + 1) (a + (xs ' (i))) xs⏎⇥a⏎⏎sum 0 0 (two 1000 [1 2] [3])",
+  "range : a b ?⏎⇥a > b : 0 > 1⏎⇥[a (range (a + 1) b)]⏎⏎two : n xs ys ?⏎⇥n < 1 : [xs ys]⏎⇥two (n - 1) [ys n] xs⏎⏎three : n xs a ys zs ?⏎⇥n < 1 : [xs a ys a zs]⏎⇥three (n - 1) [n ys] (a + n) [zs n] xs⏎⏎keep : n xs ys ?⏎⇥n < 1 : [xs ys]⏎⇥keep (n - 1) xs [n (ys ' 1~)]⏎⏎two 7 [1 2] [3]⏎three 6 [1 2] 0 [3] [4 5]⏎keep 1000000 [1 2 3] [4 5 6]⏎sum : i a xs ?⏎⇥i < ||xs|| : sum (i + 1) (a + (xs ' (i))) xs⏎⇥a⏎⏎sum 0 0 (two 1000 [1 2] [3])",
   // 途中の物を置く関数を、末尾で呼ぶだけの関数。向きを逆にした切り出し
-  "range : a b ?⏎⇥a > b : 0 > 1⏎⇥[a ~(range (a + 1) b)]⏎⏎many : n ? ||(range 1 n)||⏎⏎also : n ? many n⏎⏎times : k a ?⏎⇥k < 1 : a⏎⇥times (k - 1) (a + (also 100000))⏎⏎back : xs ? ||(xs ' [(||xs|| - 1) ~ 0])||⏎⏎turns : k a xs ?⏎⇥k < 1 : a⏎⇥turns (k - 1) (a + (back xs)) xs⏎⏎times 14 0⏎turns 14 0 (range 1 100000)",
+  "range : a b ?⏎⇥a > b : 0 > 1⏎⇥[a (range (a + 1) b)]⏎⏎many : n ? ||(range 1 n)||⏎⏎also : n ? many n⏎⏎times : k a ?⏎⇥k < 1 : a⏎⇥times (k - 1) (a + (also 100000))⏎⏎back : xs ? ||(xs ' [(||xs|| - 1) ~ 0])||⏎⏎turns : k a xs ?⏎⇥k < 1 : a⏎⇥turns (k - 1) (a + (back xs)) xs⏎⏎times 14 0⏎turns 14 0 (range 1 100000)",
 ].map(T);
 
 // ---------------------------------------------------------------- 断るソース：行と理由
@@ -151,7 +154,8 @@ const REFUSED = [
   ["1 value-function", "i : x ? _⏎i 1 5"],
   ["2 name-duplicate", "a : 1⏎f : x y x ? x⏎f 1 2 3"],
   ["1 value-literal", "2.5 + 1"],
-  ["1 value-list", "[1 [2 3]]"],
+  ["1 value-list", "~[1 2]"],
+  ["3 value-list", "xs : 1 2⏎⏎[0 ~xs]"],
   ["1 value-list", "[\\a \\b]"],
   ["3 value-list", "s : `ab`⏎⏎[s 1]"],
   // 文字を並べただけの器は、書き方が決まるまで断る（README の「文字を並べただけの行」）
@@ -160,9 +164,16 @@ const REFUSED = [
   ["1 value-list", "[\\c [\\a \\b]]"],
   ["2 value-operator", "1⏎[1 2] + 3"],
   ["1 value-join", "f : x ?⏎⇥x > 0 : 1⏎⇥`ab`⏎⏎f 1"],
+  ["3 value-function", "f : a b ? a + b⏎⏎f 1 (2 / 0) 3"],
   ["3 value-function", "f : a b ? a + b⏎⏎[(f 1 (2 / 0)) 3]"],
   ["4 value-function", "f : a b ? a + b⏎⏎p : f 1 (2 / 0)⏎p 3"],
-  ["3 value-function", "f : a [x ~xs] ? [a x ~xs]⏎⏎f (1 / 0) 1 2"],
+  ["3 value-function", "f : a [x ~xs] ? [a x xs]⏎⏎f (1 / 0) 1 2"],
+  // 関数の残るかもしれない節が、並びの中で後ろの物を取る形
+  ["2 value-function", "inc : x ? x + 1⏎((1 / 0) | inc) 3"],
+  ["2 value-function", "inc : x ? x + 1⏎(inc ; (1 / 0)) 3"],
+  ["3 value-function", "inc : x ? x + 1⏎p : (1 / 0) | inc⏎p 3"],
+  ["2 value-function", "inc : x ? x + 1⏎h : n ? [((n > 3) | inc) 3]⏎h 1"],
+  ["3 value-function", "inc : x ? x + 1⏎f : x ? x⏎(f ((1 / 0) | inc)) 5"],
   ["3 value-fields", "a : 1⏎⏎p :⏎⇥x : 1⏎⇥y : 2⏎p ' x"],
   ["1 value-operator", "2 ^ 3"],
   ["1 value-mark", "3!"],
@@ -179,7 +190,7 @@ function check(name, sources, strict, loose, sizes = {}) {
   const kinds = {};
   const bad = [];
   let good = 0;
-  const got = runSources(sources, { before, ask: (s) => `(compile ${s}) | [\`refused\` ~(blamedBy (complaint ${s}))]\n[\`#next\`]`, ends: "\n#next\n", batch: 240, target });
+  const got = runSources(sources, { before, ask: (s) => `(compile ${s}) | [\`refused\` (blamedBy (complaint ${s}))]\n[\`#next\`]`, ends: "\n#next\n", batch: 240, target });
   const jobs = [];
   for (const r of got) {
     if (r.stopped) bad.push({ source: r.source, want: "ASM", got: r.stopped });
@@ -256,7 +267,7 @@ const CHECKS = [
 /** 断るソースは、行と理由まで見る。 */
 function refusals(name) {
   const bad = [];
-  const got = runSources(REFUSED.map(([, s]) => T(s)), { before, ask: (s) => `(compile ${s}) | [\`refused\` ~(blamedBy (complaint ${s}))]\n[\`#next\`]`, ends: "\n#next\n", batch: 240, target });
+  const got = runSources(REFUSED.map(([, s]) => T(s)), { before, ask: (s) => `(compile ${s}) | [\`refused\` (blamedBy (complaint ${s}))]\n[\`#next\`]`, ends: "\n#next\n", batch: 240, target });
   got.forEach((r, i) => {
     const g = r.stopped || r.got.trim();
     if (g !== `refused ${REFUSED[i][0]}`) bad.push({ source: r.source, want: REFUSED[i][0], got: g.slice(0, 200) });

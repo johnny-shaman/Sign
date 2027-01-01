@@ -9,24 +9,24 @@ import { compile } from "../compile.js";
 import { runAll } from "./machine.js";
 
 const LIB = `build : n ?
-	n > 0 : [n ~(build (n - 1))]
+	n > 0 : [n (build (n - 1))]
 
 map : [x ~xs] ?
-	xs : [((x * 37) % 101) ~(map xs)]
+	xs : [((x * 37) % 101) (map xs)]
 	(x * 37) % 101
 
 even : [x ~xs] ?
-	x % 2 = 0 : [x ~(even xs)]
+	x % 2 = 0 : [x (even xs)]
 	even xs
 
 rev : [x ~xs] ?
-	xs : [~(rev xs) x]
+	xs : [(rev xs)~ x]
 	x
 
 app : a b ? [a~ b~]
 mid : a b ? [a~ 5 b~]
 take : n [x ~xs] ?
-	n > 0 : [x ~(take (n - 1) xs)]
+	n > 0 : [x (take (n - 1) xs)]
 
 drop : n xs ?
 	n < 1 : xs
@@ -65,31 +65,27 @@ swap : k xs ys acc ?
 	k < 1 : acc
 	swap (k - 1) ys (map xs) ((acc * 3 % 1009) + (sum ys))
 
-sq : [x ~xs] ?
-	xs : [[x (x * x)] ~(sq xs)]
-	[[x (x * x)] ~[]]
-
 pairs : n ?
-	n > 0 : [[n (n + 100)] ~(pairs (n - 1))]
+	n > 0 : (~[n (n + 100)]) (pairs (n - 1))
 
 snd : [p ~ps] ?
 	ps : (p ' 1) + (snd ps)
 	p ' 1
 
 groups : n ?
-	n > 0 : [(app (build n) (build 2)) ~(groups (n - 1))]
+	n > 0 : (~(app (build n) (build 2))) (groups (n - 1))
 
 lens : [g ~gs] ?
-	gs : [(len g) ~(lens gs)]
+	gs : [(len g) (lens gs)]
 	len g
 
 flat : [g ~gs] ?
-	gs : [g~ ~(flat gs)]
+	gs : [g~ (flat gs)]
 	g
 
 turn : [g ~gs] ?
-	gs : [(rev g) ~(turn gs)]
-	[(rev g) (rev g)]
+	gs : (~(rev g)) (turn gs)
+	(rev g) , (rev g)
 
 rec : n xs ? [
 	foo : n
@@ -105,8 +101,7 @@ str : n ?
 	n < 2 : \`xy\`
 	\`ab\` (str (n - 1))
 
-`.replace(/sq : [^]*?\n\n/, "") + `
-climb : k xs ? [xs~ ~(next k (last xs) (len xs))]
+climb : k xs ? [xs~ (next k (last xs) (len xs))]
 next : k a n ?
 	k > 0 : climb (k - 1) (build (a % 5 + n % 3))
 
@@ -114,18 +109,18 @@ pick : k xs ?
 	(len xs) > k + 4 : [k xs~]
 	k = 0 : xs
 	k = 1 : xs ' 2~
-	k = 2 : [xs~ ~(rev xs)]
+	k = 2 : [xs~ (rev xs)]
 	k = 3 : twin ((len xs) % 5) xs xs
-	[~(rev xs) xs~]
+	[(rev xs)~ xs~]
 
 twin : k xs ys ?
-	k > 3 : [(sum ys) ~(map ys)]
+	k > 3 : [(sum ys) (map ys)]
 	k > 2 : [xs~ k ys~]
-	k > 1 : [ys~ ~(map xs)]
-	[xs~ ~(even ys)]
+	k > 1 : [ys~ (map xs)]
+	[xs~ (even ys)]
 
 cut : k xs ? xs ' (k)~
-head : k xs ? [~(xs ' [0 ~ k]) ~(map xs)]
+head : k xs ? [(xs ' [0 ~ k])~ (map xs)]
 lap : k xs ? app (xs ' [0 ~ k]) xs
 clip : k xs ?
 	k > 1 : xs ' [0 ~ k]
@@ -133,16 +128,16 @@ clip : k xs ?
 	[xs~ k]
 
 heard : k xs s ?
-	k > 2 : [xs~ (len s) ~(map xs)]
-	k > 1 : [xs~ ~(build k)]
-	[~(cut k xs) (len s)]
+	k > 2 : [xs~ (len s) (map xs)]
+	k > 1 : [xs~ (build k)]
+	[(cut k xs)~ (len s)]
 
 stairs : k ps ?
-	k > 0 : [ps~ ~(stairs (k - 1) (pairs k))]
+	k > 0 : [ps (stairs (k - 1) (pairs k))]
 	ps
 
 chant : k s ?
-	k > 0 : [s~ ~(chant (k - 1) (str k))]
+	k > 0 : [s~ (chant (k - 1) (str k))]
 	s
 
 `;
@@ -216,6 +211,8 @@ function maybeInt(d) {
     return acc;
   }, xs, ys)];
 }
+/** 並びの途中に置く項。答えの無い項には後置 `~` が要る（無いと、残った関数が次の項を取る）。答えの在る項は、付けても付けなくても同じ。 */
+const laid = (t, v) => (v === null || rnd(2) ? `${t}~` : t);
 function ints2(d) {
   const k = d <= 0 ? rnd(2) : rnd(25);
   if (k === 0) return ((n) => [`(build ${n})`, some(seq(n))])(rnd(8));
@@ -249,7 +246,7 @@ function ints2(d) {
   if (k === 24) return [`(clip ${n} ${t})`, on((x) => (n < 1 ? [...x, n] : [...x.slice(0, n + 1), ...(n > 1 ? [] : seq(n))]), xs)];
   if (k === 22) return ((m) => [`(heard ${n} ${t} (str ${m}))`, on((x) => (n > 2 ? [...x, 2 * m, ...step(x)] : n > 1 ? [...x, ...seq(n)] : [...x.slice(n), 2 * m]), xs)])(1 + rnd(9));
   const [a, b] = [ints(d - 1), ints(d - 1)];
-  return [`[~${t} ${a[0]} ~${u} ${b[0]}]`, [...(xs || []), a[1], ...(ys || []), b[1]]];
+  return [`[${laid(t, xs)} ${a[0]} ${laid(u, ys)} ${b[0]}]`, [...(xs || []), a[1], ...(ys || []), b[1]]];
 }
 
 const jobs = [];
@@ -269,7 +266,8 @@ for (let i = 0; i < Number(count); i++) {
     const [t, v] = ints2(1);
     const n = rnd(9);
     const xs = v || [];
-    src += `(poke (rec ${n} [~${t} 1 2]) 3) ' foo\n(poke (rec ${n} [~${t} 1 2]) 3) ' all\n`;
+    const row = `[${laid(t, v)} 1 2]`;
+    src += `(poke (rec ${n} ${row}) 3) ' foo\n(poke (rec ${n} ${row}) 3) ' all\n`;
     want.push(`${n + 3}`, [...xs, 1, 2].join(" "));
   }
   jobs.push({ src, want: want.join("\n") + "\n" });

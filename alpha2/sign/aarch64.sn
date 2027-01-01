@@ -7,10 +7,10 @@
 rooms : 22
 
 register : k ?
-	k < 14 : \x ~(figures (k + 1))
-	\x ~(figures (k + 5))
+	k < 14 : \x (figures (k + 1))
+	\x (figures (k + 5))
 
-slot : k ? `[x29, #` ~(figures (k * 8)) `]`
+slot : k ? `[x29, #` (figures (k * 8))~ `]`
 
 `枠に居るか`
 framed : w ? w ' 0 = 0 & w ' 1 >= rooms
@@ -23,14 +23,14 @@ spelled : w ?
 	`x16`
 
 `64 ビットのレジスタの、下の 32 ビットの名前`
-narrow : x ? \w ~(x ' 1~)
+narrow : x ? \w (x ' 1~)
 
 `字面の並びの名札か`
 lettered : w ? 4 <= w ' 0 <= 5
 
 letterName : w ?
-	w ' 0 = 4 : `lit` ~(figures (w ' 1))
-	[`end` ~(figures (w ' 1))]
+	w ' 0 = 4 : `lit` (figures (w ' 1))
+	[`end` (figures (w ' 1))]
 
 `命令にそのまま書ける字面か（足し引きと比べ。負の数は、as が逆の命令に直す）`
 near : w ? w ' 0 = 1 & w ' 1 <= 4095 & w ' 1 >= -4095
@@ -44,18 +44,18 @@ reach : o r2 r x ? tab `adrp ` r~ `, ` x~ lf tab o~ \  r2~ `, [` r~ `, :lo12:` x
 address : r x ? tab `adrp ` r~ `, ` x~ lf tab `add ` r~ `, ` r~ `, :lo12:` x~ lf
 
 into : r w ?
-	framed w : tab `ldr ` r~ `, ` ~(slot (w ' 1)) lf
+	framed w : tab `ldr ` r~ `, ` (slot (w ' 1))~ lf
 	w ' 0 = 1 : build r (w ' 1)
 	lettered w : address r (letterName w)
-	tab `mov ` r~ `, ` ~(spelled w) lf
+	tab `mov ` r~ `, ` (spelled w) lf
 
 `字面をレジスタに。16 ビットずつ`
 build : r n ?
-	n >= -65536 & n < 65536 : tab `mov ` r~ `, #` ~(figures n) lf
-	tab `movz ` r~ `, #` ~(figures (n && 65535)) lf ~(patch r 16 ((n >> 16) && 65535)) ~(patch r 32 ((n >> 32) && 65535)) ~(patch r 48 ((n >> 48) && 65535))
+	n >= -65536 & n < 65536 : tab `mov ` r~ `, #` (figures n) lf
+	tab `movz ` r~ `, #` (figures (n && 65535))~ lf (patch r 16 ((n >> 16) && 65535)) (patch r 32 ((n >> 32) && 65535)) (patch r 48 ((n >> 48) && 65535))
 
 patch : r k n ?
-	n > 0 : tab `movk ` r~ `, #` ~(figures n) `, lsl #` ~(figures k) lf
+	n > 0 : tab `movk ` r~ `, #` (figures n) `, lsl #` (figures k) lf
 
 `被演算子 w を使う前に、要るならレジスタ r へ読む。居場所は place が答える`
 loaded : r w ?
@@ -71,7 +71,7 @@ loadedOr : r w ?
 	loaded r w
 
 placeOr : r w ?
-	near w : \# ~(figures (w ' 1))
+	near w : \# (figures (w ' 1))
 	place r w
 
 fetch : w ?
@@ -85,55 +85,55 @@ keepEnd : k ? seatFrom `x27` k
 
 `レジスタ r を、席 k へ`
 seatFrom : r k ?
-	k < rooms : tab `mov ` ~(register k) `, ` r~ lf
-	tab `str ` r~ `, ` ~(slot k) lf
+	k < rooms : tab `mov ` (register k) `, ` r~ lf
+	tab `str ` r~ `, ` (slot k) lf
 
 keep : k ?
-	k < rooms : tab `mov ` ~(register k) `, x0` lf
-	tab `str x0, ` ~(slot k) lf
+	k < rooms : tab `mov ` (register k) `, x0` lf
+	tab `str x0, ` (slot k) lf
 
-save : k ? tab `str ` ~(register k) `, ` ~(slot k) lf
+save : k ? tab `str ` (register k) `, ` (slot k) lf
 
-restore : k ? tab `ldr ` ~(register k) `, ` ~(slot k) lf
+restore : k ? tab `ldr ` (register k) `, ` (slot k) lf
 
 `被演算子 [t v] を、席 k（負なら置き場）へ`
 shift : k t v ?
-	k < 0 : ~(loaded `x17` [t v]) ~(reach `str` (place `x17` [t v]) `x15` (area (-1 - k)))
-	k >= rooms : ~(loaded `x17` [t v]) tab `str ` ~(place `x17` [t v]) `, ` ~(slot k) lf
+	k < 0 : (loaded `x17` [t v]) (reach `str` (place `x17` [t v]) `x15` (area (-1 - k)))
+	k >= rooms : (loaded `x17` [t v]) tab `str ` (place `x17` [t v]) `, ` (slot k) lf
 	into (register k) [t v]
 
-area : k ? `sign_area+` ~(figures (k * 8))
+area : k ? `sign_area+` (figures (k * 8))
 
-receive : k ? ~(reach `ldr` `x17` `x15` (area k)) tab `str x17, ` ~(slot k) lf
+receive : k ? (reach `ldr` `x17` `x15` (area k)) tab `str x17, ` (slot k) lf
 
 stash : k ? into `x16` [0 k]
 
 `席を印に使う`
 mark1 : k n ? shift k 1 n
 
-unmarked : k z ? ~(loaded `x17` [0 k]) tab `cbz ` ~(place `x17` [0 k]) `, .L` ~(figures z) lf
+unmarked : k z ? (loaded `x17` [0 k]) tab `cbz ` (place `x17` [0 k]) `, .L` (figures z) lf
 
 `---- 流れ ----`
 
-leap : z ? tab `b .L` ~(figures z) lf
+leap : z ? tab `b .L` (figures z) lf
 
-leapTo : t ? tab `b f` ~(figures t) lf
+leapTo : t ? tab `b f` (figures t) lf
 
 leapSay : x ? tab `b sign_say_` x~ lf
 
-invoke : t ? tab `bl f` ~(figures t) lf
+invoke : t ? tab `bl f` (figures t) lf
 
-missed : z ? tab `b.vs .L` ~(figures z) lf
+missed : z ? tab `b.vs .L` (figures z) lf
 
 reserve : f ?
-	f > 0 : ~(moved `sub` (f + 8)) tab `str x30, [x29, #` ~(figures f) `]` lf
+	f > 0 : (moved `sub` (f + 8))~ tab `str x30, [x29, #` (figures f) `]` lf
 
 leave : f ?
-	f > 0 : tab `ldr x30, [x29, #` ~(figures f) `]` lf ~(moved `add` (f + 8))
+	f > 0 : tab `ldr x30, [x29, #` (figures f) `]` lf (moved `add` (f + 8))
 
 moved : o n ?
-	n < 4096 : tab o~ ` x29, x29, #` ~(figures n) lf
-	~(build `x17` n) tab o~ ` x29, x29, x17` lf
+	n < 4096 : tab o~ ` x29, x29, #` (figures n) lf
+	(build `x17` n) tab o~ ` x29, x29, x17` lf
 
 giving : tab `tst x0, x0` lf tab `ret` lf
 
@@ -151,17 +151,17 @@ load1 : t x ?
 `点 w を、端から o バイト先へ書く。s が 1 なら、途中の物の側（始まりが x0 に在る）`
 store : s t o w ?
 	w ' 0 = 1 & w ' 1 = 0 : stored s t o `xzr`
-	~(loaded `x17` w) ~(stored s t o (place `x17` w))
+	(loaded `x17` w) (stored s t o (place `x17` w))
 
 stored : s t o x ?
-	t = 1 : tab `str ` x~ `, [` ~(sideOf s) `, #` ~(figures o) `]` lf
-	tab `str ` ~(narrow x) `, [` ~(sideOf s) `, #` ~(figures o) `]` lf
+	t = 1 : tab `str ` x~ `, [` (sideOf s) `, #` (figures o) `]` lf
+	tab `str ` (narrow x) `, [` (sideOf s) `, #` (figures o) `]` lf
 
 sideOf : s ?
 	s = 1 : `x0`
 	`x28`
 
-bump : n ? tab `add x28, x28, #` ~(figures n) lf
+bump : n ? tab `add x28, x28, #` (figures n) lf
 
 beginAt : k ? seatFrom `x28` k
 
@@ -172,10 +172,10 @@ pourOff : tab `b sign_pour` lf
 `途中の物の側へ、続けて書く始まりと、n バイト書いた終わり`
 sideStart : reach `ldr` `x0` `x16` `sign_spare`
 
-sideEnd : n ? tab `add x27, x0, #` ~(figures n) lf ~(reach `str` `x27` `x16` `sign_spare`)
+sideEnd : n ? tab `add x27, x0, #` (figures n) lf (reach `str` `x27` `x16` `sign_spare`)
 
 `手元の点を、1つだけの器に`
-sidePoint : t ? ~(reach `ldr` `x15` `x16` `sign_spare`) ~(sideStore t) tab `mov x0, x15` lf ~(sideEnd (sizeOf t))
+sidePoint : t ? (reach `ldr` `x15` `x16` `sign_spare`) (sideStore t) tab `mov x0, x15` lf (sideEnd (sizeOf t))
 
 sideStore : t ?
 	t = 1 : tab `str x0, [x15]` lf
@@ -184,18 +184,18 @@ sideStore : t ?
 sideBack : reach `str` `x28` `x16` `sign_spare`
 
 `2本を入れ替える。席 k に始まり、席 k + 1 に、書き足す側の端`
-swapIn : k ? ~sideStart ~sideBack ~(beginAt (k + 1)) tab `mov x28, x0` lf ~(beginAt k)
+swapIn : k ? sideStart sideBack (beginAt (k + 1))~ tab `mov x28, x0` lf (beginAt k)
 
 builtEnd : tab `mov x27, x28` lf
 
-swapOut : k ? ~builtEnd ~sideBack ~(fetch [0 k]) ~(into `x28` [0 (k + 1)])
+swapOut : k ? builtEnd sideBack (fetch [0 k]) (into `x28` [0 (k + 1)])
 
-emptied : z ? tab `cmp x0, x27` lf ~(wrong `eq` z 0)
+emptied : z ? tab `cmp x0, x27` lf (wrong `eq` z 0)
 
 `器 v の、番号 w の要素（k が cPart）か、そこから後ろ（cRest）。q は名札 5（後ろから数える）・6（見つけた）の元`
 pickItem : k m t v w z q ?
 	w ' 0 = 1 & -134217728 <= w ' 1 <= 134217727 : pickItemAt k m t v (w ' 1) z
-	~(into `x16` w) ~(loaded `x15` v) ~(loaded `x17` (endOf v)) ~(threes `sub` `x17` (place `x17` (endOf v)) (place `x15` v)) tab `asr x17, x17, #` ~(scale t) lf tab `cmp x16, x17` lf ~(wrong `hs` q 5) ~(labelled (q + 6)) ~(pickTake k m t (place `x15` v) v) ~(cold [~(labelled (q + 5)) tab `add x16, x16, x17` lf tab `cmp x16, x17` lf ~(wrong `hs` z 0) ~(leap (q + 6))])
+	(into `x16` w) (loaded `x15` v) (loaded `x17` (endOf v)) (threes `sub` `x17` (place `x17` (endOf v)) (place `x15` v))~ tab `asr x17, x17, #` (scale t) lf tab `cmp x16, x17` lf (wrong `hs` q 5) (labelled (q + 6))~ (pickTake k m t (place `x15` v) v)~ (cold [(labelled (q + 5))~ tab `add x16, x16, x17` lf tab `cmp x16, x17` lf (wrong `hs` z 0) (leap (q + 6))])
 
 scale : t ?
 	t = 1 : `3`
@@ -203,38 +203,38 @@ scale : t ?
 
 pickTake : k m t x v ?
 	m = 1 : 0 > 1
-	k = cPart : load1 t [x~ `, x16, lsl #` ~(scale t)]
-	tab `add x0, ` x~ `, x16, lsl #` ~(scale t) lf ~(fetchEnd (endOf v))
+	k = cPart : load1 t [x~ `, x16, lsl #` (scale t)]
+	tab `add x0, ` x~ `, x16, lsl #` (scale t) lf (fetchEnd (endOf v))
 
 `字面の番号 n。両端の要素は、いつも在る`
 pickItemAt : k m t v n z ?
 	m = 1 & -1 <= n <= 0 : 0 > 1
-	n = 0 & k = cPart : ~(loaded `x15` v) ~(load1 t (place `x15` v))
+	n = 0 & k = cPart : (loaded `x15` v) (load1 t (place `x15` v))
 	n = 0 : fetched v
-	n = -1 & k = cPart : ~(loaded `x15` (endOf v)) ~(load1 t [~(place `x15` (endOf v)) `, #-` ~(figures (sizeOf t))])
-	n > 0 : ~(loaded `x15` v) ~(offset (place `x15` v) (n * (sizeOf t))) ~(loaded `x17` (endOf v)) tab `cmp x16, ` ~(place `x17` (endOf v)) lf ~(wrong `ge` z 0) ~(pickTakeAt k m t v)
-	~(loaded `x15` (endOf v)) ~(offset (place `x15` (endOf v)) (n * (sizeOf t))) ~(loaded `x17` v) tab `cmp x16, ` ~(place `x17` v) lf ~(wrong `lt` z 0) ~(pickTakeAt k m t v)
+	n = -1 & k = cPart : (loaded `x15` (endOf v)) (load1 t [(place `x15` (endOf v)) `, #-` (figures (sizeOf t))])
+	n > 0 : (loaded `x15` v) (offset (place `x15` v) (n * (sizeOf t)))~ (loaded `x17` (endOf v)) tab `cmp x16, ` (place `x17` (endOf v)) lf (wrong `ge` z 0) (pickTakeAt k m t v)
+	(loaded `x15` (endOf v)) (offset (place `x15` (endOf v)) (n * (sizeOf t)))~ (loaded `x17` v) tab `cmp x16, ` (place `x17` v) lf (wrong `lt` z 0) (pickTakeAt k m t v)
 
 `x16 に、x から n バイト先の番地`
 offset : x n ?
-	-4096 < n < 4096 : tab `add x16, ` x~ `, #` ~(figures n) lf
-	~(build `x17` n) ~(threes `add` `x16` x `x17`)
+	-4096 < n < 4096 : tab `add x16, ` x~ `, #` (figures n) lf
+	(build `x17` n) (threes `add` `x16` x `x17`)
 
 pickTakeAt : k m t v ?
 	m = 1 : 0 > 1
 	k = cPart : load1 t `x16`
-	~(fetchEnd (endOf v)) tab `mov x0, x16` lf
+	(fetchEnd (endOf v)) tab `mov x0, x16` lf
 
-measure : t v ? ~(loaded `x16` (endOf v)) ~(loaded `x15` v) ~(threes `sub` `x0` (place `x16` (endOf v)) (place `x15` v)) tab `asr x0, x0, #` ~(scale t) lf
+measure : t v ? (loaded `x16` (endOf v)) (loaded `x15` v) (threes `sub` `x0` (place `x16` (endOf v)) (place `x15` v))~ tab `asr x0, x0, #` (scale t) lf
 
 `文字の番号でなければ z へ（上の 48 ビットが 16 を超えるか、下から 11 ビットを除いた所が 27）`
-glyphic : z ? tab `lsr x16, x0, #16` lf tab `cmp x16, #16` lf ~(wrong `hi` z 0) tab `lsr x16, x0, #11` lf tab `cmp x16, #27` lf ~(wrong `eq` z 0)
+glyphic : z ? tab `lsr x16, x0, #16` lf tab `cmp x16, #16` lf (wrong `hi` z 0) tab `lsr x16, x0, #11` lf tab `cmp x16, #27` lf (wrong `eq` z 0)
 
 `比べる器の番地を、sign_pair の o バイト先へ`
-pairing : o w ? ~(loaded `x17` w) ~(reach `str` (place `x17` w) `x16` [`sign_pair+` ~(figures o)])
+pairing : o w ? (loaded `x17` w) (reach `str` (place `x17` w) `x16` [`sign_pair+` (figures o)])
 
 `並べた器を比べて、答えが無ければ z へ。k は 3 と 4 なら !== 、13 と 14 なら !=`
-unlike1 : k z ? tab `bl ` ~(unlikeBy k) lf ~(wrong `eq` z 0)
+unlike1 : k z ? tab `bl ` (unlikeBy k) lf (wrong `eq` z 0)
 
 unlikeBy : k ?
 	k = 13 : `sign_apart8`
@@ -242,65 +242,65 @@ unlikeBy : k ?
 	`sign_unlike`
 
 invokeAid : x ? tab `bl sign_` x~ lf
-grounding : ~(reach `ldr` `x17` `x17` `sign_spare`) ~(reach `str` `x17` `x16` `sign_base`)
+grounding : (reach `ldr` `x17` `x17` `sign_spare`) (reach `str` `x17` `x16` `sign_base`)
 
 `途中の物の側の、今の端を sign_base にする。前の値は、枠の k 番目へ`
-basing : k ? ~(baseKept k) ~grounding
+basing : k ? (baseKept k) grounding
 
-baseKept : k ? ~(reach `ldr` `x16` `x16` `sign_base`) tab `str x16, ` ~(slot k) lf
+baseKept : k ? (reach `ldr` `x16` `x16` `sign_base`) tab `str x16, ` (slot k) lf
 
-rebased : k ? tab `ldr x17, ` ~(slot k) lf ~(reach `str` `x17` `x16` `sign_base`)
+rebased : k ? tab `ldr x17, ` (slot k) lf (reach `str` `x17` `x16` `sign_base`)
 
 `入れ替えて呼ぶ前と後。枠の k 番目から、始まり、書き足す側の端、前の sign_base（f が 3 の時）`
-lending : k f ? ~sideStart tab `str x0, ` ~(slot k) lf tab `str x28, ` ~(slot (k + 1)) lf ~(f = 3 & baseKept (k + 2)) ~sideBack ~(f = 3 & grounding) tab `mov x28, x0` lf
+lending : k f ? sideStart tab `str x0, ` (slot k) lf tab `str x28, ` (slot (k + 1))~ lf (f = 3 & baseKept (k + 2)) sideBack (f = 3 & grounding) tab `mov x28, x0` lf
 
-lent : k f ? ~builtEnd ~sideBack ~(f = 3 & rebased (k + 2)) tab `ldr x0, ` ~(slot k) lf tab `ldr x28, ` ~(slot (k + 1)) lf
+lent : k f ? builtEnd sideBack (f = 3 & rebased (k + 2)) tab `ldr x0, ` (slot k) lf tab `ldr x28, ` (slot (k + 1))~ lf
 
 `返った後。w は答えの語の数。溢れの旗は変えない`
-unbasing : k w ? ~(reach `ldr` `x16` `x16` `sign_base`) ~(gathered1 w) ~(rebased k)
+unbasing : k w ? (reach `ldr` `x16` `x16` `sign_base`) (gathered1 w) (rebased k)
 
 gathered1 : w ?
 	w = 1 : reach `str` `x16` `x17` `sign_spare`
 	tab `bl sign_shrink` lf
 
 `行の始まり。途中の物は、まだ何も無い`
-grounded : ~(reach `ldr` `x17` `x17` `sign_under`) ~(reach `str` `x17` `x16` `sign_spare`) ~(reach `str` `x17` `x16` `sign_base`)
+grounded : (reach `ldr` `x17` `x17` `sign_under`) (reach `str` `x17` `x16` `sign_spare`) (reach `str` `x17` `x16` `sign_base`)
 
-ungrounded : ~(reach `ldr` `x17` `x17` `sign_base`) ~(reach `str` `x17` `x16` `sign_spare`)
+ungrounded : (reach `ldr` `x17` `x17` `sign_base`) (reach `str` `x17` `x16` `sign_spare`)
 
 `溜まり過ぎていれば z へ`
-crowded : z ? ~(reach `ldr` `x16` `x16` `sign_base`) ~(reach `ldr` `x17` `x17` `sign_spare`) tab `sub x16, x17, x16` lf ~(reach `ldr` `x17` `x17` `sign_room`) tab `cmp x16, x17` lf ~(wrong `hi` z 0)
+crowded : z ? (reach `ldr` `x16` `x16` `sign_base`) (reach `ldr` `x17` `x17` `sign_spare`) tab `sub x16, x17, x16` lf (reach `ldr` `x17` `x17` `sign_room`) tab `cmp x16, x17` lf (wrong `hi` z 0)
 
 `席の並び ks（先頭の -1 は読まない）の器だけを残して、詰める`
 tidied : ks ?
 	||ks|| = 1 : ungrounded
-	~(tidyOut 1 ks) tab `str x30, [x29, #-8]!` lf ~(address `x16` `sign_area`) ~(build `x17` (||ks|| - 1)) tab `bl sign_tidy` lf tab `ldr x30, [x29], #8` lf ~(tidyIn 1 ks)
+	(tidyOut 1 ks) tab `str x30, [x29, #-8]!` lf (address `x16` `sign_area`) (build `x17` (||ks|| - 1)) tab `bl sign_tidy` lf tab `ldr x30, [x29], #8` lf (tidyIn 1 ks)
 
 tidyOut : n ks ?
-	n < ||ks|| : ~(shift (1 - n - n) 0 (ks ' (n))) ~(shift (0 - n - n) 0 (ks ' (n) + 1)) ~(tidyOut (n + 1) ks)
+	n < ||ks|| : (shift (1 - n - n) 0 (ks ' (n)))~ (shift (0 - n - n) 0 (ks ' (n) + 1))~ (tidyOut (n + 1) ks)
 
 tidyIn : n ks ?
-	n < ||ks|| : ~(shiftBack (n + n - 2) (ks ' (n))) ~(shiftBack (n + n - 1) (ks ' (n) + 1)) ~(tidyIn (n + 1) ks)
+	n < ||ks|| : (shiftBack (n + n - 2) (ks ' (n)))~ (shiftBack (n + n - 1) (ks ' (n) + 1))~ (tidyIn (n + 1) ks)
 
 `置き場の a 番目から、席 k へ`
 shiftBack : a k ?
 	k < rooms : reach `ldr` (register k) `x16` (area a)
-	~(reach `ldr` `x17` `x16` (area a)) tab `str x17, ` ~(slot k) lf
+	(reach `ldr` `x17` `x16` (area a)) tab `str x17, ` (slot k) lf
 
 `---- 計算。演算の番号は value.sn の calculus。q は名札 3（溢れ）・4（0 除算、桁の外）・5・6 の元 ----`
 
-wrong : c q n ? tab `b.` c~ ` .L` ~(figures (q + n)) lf
+wrong : c q n ? tab `b.` c~ ` .L` (figures (q + n))~ lf
 
 compute : c v w q ?
 	c = 4 | c = 5 : divide c v w q
 	c >= 9 : slide c v w q
-	c <= 2 : ~(loaded `x16` v) ~(loadedOr `x17` w) ~(operate c (place `x16` v) (placeOr `x17` w) q)
-	~(loaded `x16` v) ~(loaded `x17` w) ~(operate c (place `x16` v) (place `x17` w) q)
+	c <= 2 : (loaded `x16` v) (loadedOr `x17` w) (operate c (place `x16` v) (placeOr `x17` w) q)
+	(loaded `x16` v) (loaded `x17` w) (operate c (place `x16` v) (place `x17` w) q)
 
 operate : c v w q ?
-	c = 1 : ~(threes `adds` `x0` v w) ~(wrong `vs` q 3)
-	c = 2 : ~(threes `subs` `x0` v w) ~(wrong `vs` q 3)
-	c = 3 : ~(threes `smulh` `x15` v w) ~(threes `mul` `x0` v w) tab `cmp x15, x0, asr #63` lf ~(wrong `ne` q 3)
+	c = 1 : (threes `adds` `x0` v w) (wrong `vs` q 3)
+	c = 2 : (threes `subs` `x0` v w) (wrong `vs` q 3)
+	c = 3 : (threes `smulh` `x15` v w) (threes `mul` `x0` v w) tab `cmp x15, x0, asr #63` lf (wrong `ne` q 3)
 	c = 6 : threes `orr` `x0` v w
 	c = 7 : threes `eor` `x0` v w
 	threes `and` `x0` v w
@@ -310,50 +310,50 @@ threes : o r v w ? tab o~ \  r~ `, ` v~ `, ` w~ lf
 `0 で割る所は先に見る。商が溢れるのは、一番小さい Int を -1 で割る時だけ`
 divide : c v w q ?
 	w ' 0 = 1 & w ' 1 = 0 : leap (q + 4)
-	w ' 0 = 1 & power (w ' 1) : ~(loaded `x16` v) ~(halved1 c (place `x16` v) (power (w ' 1)) (w ' 1))
-	w ' 0 = 1 & w ' 1 != -1 : ~(into `x17` w) ~(loaded `x16` v) ~(quotient c (place `x16` v) `x17`)
-	~(loaded `x17` w) ~(loaded `x16` v) tab `cbz ` ~(place `x17` w) `, .L` ~(figures (q + 4)) lf ~(divided c (place `x16` v) (place `x17` w) q)
+	w ' 0 = 1 & power (w ' 1) : (loaded `x16` v) (halved1 c (place `x16` v) (power (w ' 1)) (w ' 1))
+	w ' 0 = 1 & w ' 1 != -1 : (into `x17` w) (loaded `x16` v) (quotient c (place `x16` v) `x17`)
+	(loaded `x17` w) (loaded `x16` v) tab `cbz ` (place `x17` w) `, .L` (figures (q + 4))~ lf (divided c (place `x16` v) (place `x17` w) q)
 
 `2 の冪 n（指数 k）で割るなら、ずらすだけ。負の数は、0 の側へ寄せる分を先に足す`
-halved1 : c v k n ? tab `asr x15, ` v~ `, #63` lf tab `lsr x15, x15, #` ~(figures (64 - k)) lf tab `add x17, ` v~ `, x15` lf ~(halved2 c k n)
+halved1 : c v k n ? tab `asr x15, ` v~ `, #63` lf tab `lsr x15, x15, #` (figures (64 - k))~ lf tab `add x17, ` v~ `, x15` lf (halved2 c k n)
 
 halved2 : c k n ?
-	c = 4 : tab `asr x0, x17, #` ~(figures k) lf
-	tab `and x17, x17, #` ~(figures (n - 1)) lf tab `sub x0, x17, x15` lf
+	c = 4 : tab `asr x0, x17, #` (figures k) lf
+	tab `and x17, x17, #` (figures (n - 1))~ lf tab `sub x0, x17, x15` lf
 
 divided : c v w q ?
-	c = 4 : tab `cmn ` w~ `, #1` lf ~(wrong `eq` q 5) ~(quotient c v w) ~(labelled (q + 6)) ~(cold [~(labelled (q + 5)) tab `negs x0, ` v~ lf ~(wrong `vs` q 3) ~(leap (q + 6))])
+	c = 4 : tab `cmn ` w~ `, #1` lf (wrong `eq` q 5) (quotient c v w) (labelled (q + 6))~ (cold [(labelled (q + 5))~ tab `negs x0, ` v~ lf (wrong `vs` q 3) (leap (q + 6))])
 	quotient c v w
 
 quotient : c v w ?
 	c = 4 : threes `sdiv` `x0` v w
-	~(threes `sdiv` `x15` v w) tab `msub x0, x15, ` w~ `, ` v~ lf
+	(threes `sdiv` `x15` v w) tab `msub x0, x15, ` w~ `, ` v~ lf
 
 `桁のずらし。左へは、戻して同じなら溢れていない`
 slide : c v w q ?
-	w ' 0 = 1 & 0 <= w ' 1 <= 63 : ~(loaded `x16` v) ~(sliding c v (place `x16` v) (placeOr `x17` w) q)
+	w ' 0 = 1 & 0 <= w ' 1 <= 63 : (loaded `x16` v) (sliding c v (place `x16` v) (placeOr `x17` w) q)
 	w ' 0 = 1 : leap (q + 4)
-	~(loaded `x17` w) ~(loaded `x16` v) tab `cmp ` ~(place `x17` w) `, #63` lf ~(wrong `hi` q 4) ~(sliding c v (place `x16` v) (place `x17` w) q)
+	(loaded `x17` w) (loaded `x16` v) tab `cmp ` (place `x17` w) `, #63` lf (wrong `hi` q 4) (sliding c v (place `x16` v) (place `x17` w) q)
 
 `戻した物は、まだ読む左の辺を潰さない所へ`
 sliding : c l v w q ?
 	c = 10 : threes `asr` `x0` v w
-	l ' 0 = 2 : ~(threes `lsl` `x15` v w) ~(threes `asr` `x16` `x15` w) ~(slid `x16` v q)
-	~(threes `lsl` `x15` v w) ~(threes `asr` `x0` `x15` w) ~(slid `x0` v q)
+	l ' 0 = 2 : (threes `lsl` `x15` v w) (threes `asr` `x16` `x15` w) (slid `x16` v q)
+	(threes `lsl` `x15` v w) (threes `asr` `x0` `x15` w) (slid `x0` v q)
 
-slid : r v q ? tab `cmp ` r~ `, ` v~ lf ~(wrong `ne` q 3) tab `mov x0, x15` lf
+slid : r v q ? tab `cmp ` r~ `, ` v~ lf (wrong `ne` q 3) tab `mov x0, x15` lf
 
-negate : q ? tab `negs x0, x0` lf ~(wrong `vs` q 3)
+negate : q ? tab `negs x0, x0` lf (wrong `vs` q 3)
 
 invert : tab `mvn x0, x0` lf
 
-absolute : q ? tab `cmp x0, #0` lf tab `cneg x0, x0, mi` lf tab `cmp x0, #0` lf ~(wrong `mi` q 3)
+absolute : q ? tab `cmp x0, #0` lf tab `cneg x0, x0, mi` lf tab `cmp x0, #0` lf (wrong `mi` q 3)
 
 `v と w が関係 r でなければ、z へ`
 against : v w r z ?
 	v ' 0 = 1 & w ' 0 != 1 : against w v (flipped r) z
-	w ' 0 = 1 & w ' 1 = 0 & r >= 5 : ~(loaded `x16` v) tab ~(zeroed r) \  ~(place `x16` v) `, .L` ~(figures z) lf
-	~(loaded `x16` v) ~(loadedOr `x17` w) tab `cmp ` ~(place `x16` v) `, ` ~(placeOr `x17` w) lf tab `b.` ~(failing r) ` .L` ~(figures z) lf
+	w ' 0 = 1 & w ' 1 = 0 & r >= 5 : (loaded `x16` v) tab (zeroed r) \  (place `x16` v) `, .L` (figures z) lf
+	(loaded `x16` v) (loadedOr `x17` w) tab `cmp ` (place `x16` v) `, ` (placeOr `x17` w) lf tab `b.` (failing r) ` .L` (figures z) lf
 
 zeroed : r ?
 	r = 5 : `cbnz`
@@ -376,36 +376,36 @@ failing : r ?
 
 `---- 値の定義と、知らせ ----`
 
-homeName : t ? \g ~(figures t)
+homeName : t ? \g (figures t)
 
-unborn1 : t z ? ~(reach `ldr` `x16` `x16` [~(homeName t) `+8`]) tab `cbz x16, .L` ~(figures z) lf
+unborn1 : t z ? (reach `ldr` `x16` `x16` [(homeName t) `+8`]) tab `cbz x16, .L` (figures z) lf
 
 home : t ? reach `ldr` `x0` `x0` (homeName t)
 
-homeEnd : t ? reach `ldr` `x27` `x16` [~(homeName t) `+16`]
+homeEnd : t ? reach `ldr` `x27` `x16` [(homeName t) `+16`]
 
-settleEnd : t ? reach `str` `x27` `x16` [~(homeName t) `+16`]
+settleEnd : t ? reach `str` `x27` `x16` [(homeName t) `+16`]
 
-settleHome : t ? ~(address `x16` (homeName t)) tab `mov x17, #1` lf tab `stp x0, x17, [x16]` lf
+settleHome : t ? (address `x16` (homeName t)) tab `mov x17, #1` lf tab `stp x0, x17, [x16]` lf
 
-note : k r ? ~(reach `ldrb` `w17` `x16` (noteName k r)) tab `orr w17, w17, #1` lf tab `strb w17, [x16, :lo12:` ~(noteName k r) `]` lf
+note : k r ? (reach `ldrb` `w17` `x16` (noteName k r)) tab `orr w17, w17, #1` lf tab `strb w17, [x16, :lo12:` (noteName k r) `]` lf
 
 `---- 全体の決まり文句 ----`
 
-routine : t ? tab `.p2align 4` lf \f ~(figures t) \: lf
+routine : t ? tab `.p2align 4` lf \f (figures t) \: lf
 
-running : t ? `row` ~(figures t) \: lf
+running : t ? `row` (figures t) \: lf
 
-launch : t x ? ~(address `x0` [`row` ~(figures t)]) tab `bl ` x~ lf
+launch : t x ? (address `x0` [`row` (figures t)]) tab `bl ` x~ lf
 
 opening1 : tab `.text` lf tab `.globl sign_main` lf `sign_main:` lf tab `str x30, [x29, #-8]!` lf
 
 closing1 : tab `ldr x30, [x29], #8` lf tab `ret` lf
 
-sayInt : `sign_say_int:` lf tab `str x30, [x29, #-8]!` lf tab `bl sign_put_int` lf `.Lsay_lf:` lf ~(address `x0` `sign_say_lf`) ~(address `x1` `sign_say_lf+1`) tab `ldr x30, [x29], #8` lf tab `b sign_put_text` lf
+sayInt : `sign_say_int:` lf tab `str x30, [x29, #-8]!` lf tab `bl sign_put_int` lf `.Lsay_lf:` lf (address `x0` `sign_say_lf`) (address `x1` `sign_say_lf+1`) tab `ldr x30, [x29], #8` lf tab `b sign_put_text` lf
 
 sayText : `sign_say_char:` lf tab `str x30, [x29, #-8]!` lf tab `bl sign_put_char` lf tab `b .Lsay_lf` lf `sign_say_text:` lf tab `str x30, [x29, #-8]!` lf tab `mov x1, x27` lf tab `bl sign_put_wide` lf tab `b .Lsay_lf` lf
 
-sayInts : `sign_say_ints:` lf tab `str x30, [x29, #-8]!` lf tab `stp x0, x27, [x29, #-16]!` lf `.Lsay_next:` lf tab `ldr x16, [x29]` lf tab `ldr x0, [x16]` lf tab `bl sign_put_int` lf tab `ldp x16, x17, [x29]` lf tab `add x16, x16, #8` lf tab `str x16, [x29]` lf tab `cmp x16, x17` lf tab `b.eq .Lsay_done` lf ~(address `x0` `sign_say_gap`) ~(address `x1` `sign_say_gap+1`) tab `bl sign_put_text` lf tab `b .Lsay_next` lf `.Lsay_done:` lf tab `add x29, x29, #16` lf tab `b .Lsay_lf` lf
+sayInts : `sign_say_ints:` lf tab `str x30, [x29, #-8]!` lf tab `stp x0, x27, [x29, #-16]!` lf `.Lsay_next:` lf tab `ldr x16, [x29]` lf tab `ldr x0, [x16]` lf tab `bl sign_put_int` lf tab `ldp x16, x17, [x29]` lf tab `add x16, x16, #8` lf tab `str x16, [x29]` lf tab `cmp x16, x17` lf tab `b.eq .Lsay_done` lf (address `x0` `sign_say_gap`) (address `x1` `sign_say_gap+1`) tab `bl sign_put_text` lf tab `b .Lsay_next` lf `.Lsay_done:` lf tab `add x29, x29, #16` lf tab `b .Lsay_lf` lf
 
-saying : ~sayInt ~sayText ~sayInts `sign_say_none:` lf ~(address `x0` `sign_say_void`) ~(address `x1` `sign_say_void+3`) tab `b sign_put_text` lf
+saying : sayInt sayText sayInts `sign_say_none:` lf (address `x0` `sign_say_void`) (address `x1` `sign_say_void+3`) tab `b sign_put_text` lf

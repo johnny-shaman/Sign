@@ -18,12 +18,13 @@ const rnd = (n) => {
 const pick = (xs) => xs[rnd(xs.length)];
 
 // z は、コンパイルの時には値の分からない 0 以下の数（`z 97` は -3）。
-const LIB = "z : n ?\n\tn > 100 : z (n - 1)\n\tn - 100\n\nb : n ?\n\tn > 0 : [n ~(b (n - 1))]\n\nshout : s ? s `!`\n\n";
+const LIB = "z : n ?\n\tn > 100 : z (n - 1)\n\tn - 100\n\nb : n ?\n\tn > 0 : [n (b (n - 1))]\n\nshout : s ? s `!`\n\n";
 const num = (v) => (rnd(3) ? (v > 0 ? `(0 - (z ${100 - v}))` : `(z ${100 + v})`) : v < 0 ? `(0 - ${-v})` : `${v}`);
 const small = () => rnd(7) - 3;
 
 // 値の模型：数、{ f: 小数 }、文字列、並び（配列）、{ s: [[名前, 値か null], …] }。
 const show = (v, top = true) => {
+  if (Array.isArray(v) && v.length === 1 && typeof v[0] !== "object") return show(v[0], top);
   if (v === null) return "!_";
   if (typeof v === "number") return `${v}`;
   if (typeof v === "string") return top ? v : `\`${v}\``;
@@ -155,7 +156,7 @@ function program() {
   for (let i = 0; i < 2 + rnd(3); i++) defs.push(define(`s${i}`, defs));
   let src = LIB + defs.map((d) => d.src).join("");
   // 枝で分かれる物、並びに入れた物、口で受ける物。
-  for (const d of defs) src += `w${d.name} : x ?\n\tx > 0 : ${d.name} x\n\t${d.name} (x + 1)\n\nl${d.name} : n ?\n\tn > 0 : [(${d.name} (n - 2)) ~(l${d.name} (n - 1))]\n\n`;
+  for (const d of defs) src += `w${d.name} : x ?\n\tx > 0 : ${d.name} x\n\t${d.name} (x + 1)\n\nl${d.name} : n ?\n\tn > 0 : [(${d.name} (n - 2)) (l${d.name} (n - 1))]\n\n`;
   // 同じ欄を、違う順に書いた物。
   for (const d of defs) src += `m${d.name} : x ? [\n${[...d.names].map((n) => [rnd(1000), n]).sort(([p], [q]) => p - q).map(([, n]) => `\t${n} : (${d.name} x) ' ${n}\n`).join("")}]\n`;
   src += NAMES.map((n) => `g${n} : [~o] ? o ' ${n}\n`).join("");

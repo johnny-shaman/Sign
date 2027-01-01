@@ -3,7 +3,7 @@
  * C の側は、clang が回る輪の外へ計算を出したり閉じた式にしたりする所にだけ、空の asm の壁を置いてある（note に書いた）。
  */
 const loops = (head, step, start) => `inner : ${head} ?\n\tj < 1 : acc\n\t${step}\n\nouter : i acc ?\n\ti < 1 : acc\n\touter (i - 1) (${start})\n\n`;
-const build = "build : n ?\n\tn > 0 : [n ~(build (n - 1))]\n\n";
+const build = "build : n ?\n\tn > 0 : [n (build (n - 1))]\n\n";
 const itXs = "it : k xs acc ?\n\tk < 1 : acc\n\tit (k - 1) xs (acc + (f xs))\n\n";
 const it = (body) => `it : k acc ?\n\tk < 1 : acc\n\tit (k - 1) (acc + ${body})\n\n`;
 const len = "len : [x ~xs] ?\n\txs : 1 + (len xs)\n\t1\n\n";
@@ -56,7 +56,7 @@ static long it(long k, const Node *xs, long acc) { if (k < 1) return acc; ${wall
   },
   {
     id: "pairs", what: "組の器を ' 0 で読む（500 組）", size: 20000, want: "2505000000",
-    sign: (n) => "build : n ?\n\tn > 0 : [[n n] ~(build (n - 1))]\n\nf : [x ~xs] ?\n\txs : (x ' 0) + (f xs)\n\tx ' 0\n\n" + itXs + `it ${n} (build 500) 0\n`,
+    sign: (n) => "build : n ?\n\tn > 0 : (~[n n]) (build (n - 1))\n\nf : [x ~xs] ?\n\txs : (x ' 0) + (f xs)\n\tx ' 0\n\n" + itXs + `it ${n} (build 500) 0\n`,
     c: head + `typedef struct P { long a, b; struct P *next; } P;
 static P *build(long n) { if (n < 1) return 0; P *p = malloc(sizeof *p); p->a = n; p->b = n; p->next = build(n - 1); return p; }
 static long f(const P *xs) { return xs->next ? xs->a + f(xs->next) : xs->a; }

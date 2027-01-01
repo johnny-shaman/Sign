@@ -47,12 +47,12 @@ pointed1 : h es ? leaf aName (es ' (h)) (es ' (h + 1))
 
 `k 番目より前の定義。近い物から`
 above : k ds ?
-	k > 0 : (ds ' (k - 2)) (ds ' (k - 1)) ~(above (k - 2) ds)
+	k > 0 : (ds ' (k - 2)) (ds ' (k - 1)) (above (k - 2) ds)
 
 `k 番目から後ろの、綴りが p〜e でない定義`
 others : s p e k ds ?
 	k < ||ds|| & ds ' (k + 1) - ds ' (k) = e - p & alike s p (ds ' (k)) (e - p) : others s p e (k + 2) ds
-	k < ||ds|| : (ds ' (k)) (ds ' (k + 1)) ~(others s p e (k + 2) ds)
+	k < ||ds|| : (ds ' (k)) (ds ' (k + 1)) (others s p e (k + 2) ds)
 
 `---- 定義の左。v は、名前の段なら 0、演算子の段なら 1 ----`
 
@@ -78,7 +78,7 @@ loose1 : k ? joint k & k != aDefine & k != 19 & k != 20 & k != 25 & k != aProduc
 
 `行 i〜e の定義`
 titles : v s i e ts ?
-	i < e : ~(title (titleOf v s (i + 4) ts) ts) ~(titles v s (sibling i ts) e ts)
+	i < e : (title (titleOf v s (i + 4) ts) ts)~ (titles v s (sibling i ts) e ts)
 
 title : j ts ?
 	j > 0 : (ts ' (j + 1)) (ts ' (j + 2))
@@ -91,18 +91,18 @@ referBy : k v s i es ts ?
 	k = aName & v = 0 : pointing s i es ts | only i ts
 	k = aBracket & v = 1 & loneSign i ts : pointing s (i + 8) es ts | whole i ts
 	ts ' (i + 3) = 4 : only i ts
-	aBracket <= k <= aIndent : remade i (enclosed v s (i + 4) (sibling i ts) [0 0 ~(titles v s (i + 4) (sibling i ts) ts)] es ts) ts
+	aBracket <= k <= aIndent : remade i (enclosed v s (i + 4) (sibling i ts) [0 0 (titles v s (i + 4) (sibling i ts) ts)] es ts) ts
 	k = 19 : remade i (function1 v s i es ts) ts
-	k = aDefine & titleOf v s i ts > 0 : remade i [~(whole (i + 4) ts) ~(refer v s (right i ts) es ts)] ts
-	k = aGet & s ' (ts ' (i + 1)) = \' & ts ' (right i ts) = aName : remade i [~(refer v s (i + 4) es ts) ~(only (right i ts) ts)] ts
-	k = aGet & s ' (ts ' (i + 1)) = \@ & ts ' (i + 4) = aName : remade i [~(only (i + 4) ts) ~(refer v s (right i ts) es ts)] ts
+	k = aDefine & titleOf v s i ts > 0 : remade i [(whole (i + 4) ts)~ (refer v s (right i ts) es ts)] ts
+	k = aGet & s ' (ts ' (i + 1)) = \' & ts ' (right i ts) = aName : remade i [(refer v s (i + 4) es ts)~ (only (right i ts) ts)] ts
+	k = aGet & s ' (ts ' (i + 1)) = \@ & ts ' (i + 4) = aName : remade i [(only (i + 4) ts)~ (refer v s (right i ts) es ts)] ts
 	k = aProduct & v = 1 & loneSign (i + 4) ts : folded (pointing s (i + 12) es ts) s i es ts | remade i (referIn v s (i + 4) (sibling i ts) es ts) ts
 	v = 1 & loose1 k : woven 0 s i es ts
 	remade i (referIn v s (i + 4) (sibling i ts) es ts) ts
 
 `番号 i から e の前までの節を、1つずつ`
 referIn : v s i e es ts ?
-	i < e : ~(refer v s i es ts) ~(referIn v s (sibling i ts) e es ts)
+	i < e : (refer v s i es ts) (referIn v s (sibling i ts) e es ts)
 
 `括りの行。ds は、その括りの定義の全部（始めの2つは、空の組）`
 enclosed : v s i e ds es ts ?
@@ -115,26 +115,26 @@ rows1 : v s i e k ds es ts ?
 
 `j は、行 i の定義の名前の節の番号。定義でなければ 0`
 rowBy : j v s i e k ds es ts ?
-	j > 0 : ~(remade i (remade (i + 4) [~(heading v (i + 8) j ts) ~(refer v s (right (i + 4) ts) (outward v s j k ds es ts) ts)] ts) ts) ~(rows1 v s (sibling i ts) e (k + 2) ds es ts)
-	~(remade i (refer v s (i + 4) [~(above k ds) ~(after1 k ds) ~es] ts) ts) ~(rows1 v s (sibling i ts) e k ds es ts)
+	j > 0 : (remade i (remade (i + 4) [(heading v (i + 8) j ts)~ (refer v s (right (i + 4) ts) (outward v s j k ds es ts) ts)] ts) ts)~ (rows1 v s (sibling i ts) e (k + 2) ds es ts)
+	(remade i (refer v s (i + 4) [(above k ds)~ (after1 k ds)~ es] ts) ts)~ (rows1 v s (sibling i ts) e k ds es ts)
 
 `定義の左。演算子の括りは、名前に替える`
 heading : v i j ts ?
 	v = 0 : whole i ts
-	ts ' (i) = aTerm : remade i [~(only (i + 4) ts) ~(leaf aName (ts ' (j + 1)) (ts ' (j + 2)))] ts
+	ts ' (i) = aTerm : remade i [(only (i + 4) ts)~ (leaf aName (ts ' (j + 1)) (ts ' (j + 2)))] ts
 	leaf aName (ts ' (j + 1)) (ts ' (j + 2))
 
 `定義の右辺から見る表。自分と同じ綴りは、上の行の物、外の物、自分の順。演算子は、自分でなく演算子表の物になる`
-outward : v s j k ds es ts ? [~(above k ds) ~(others s (ts ' (j + 1)) (ts ' (j + 2)) k ds) ~es ~(v = 0 & title j ts)]
+outward : v s j k ds es ts ? [(above k ds)~ (others s (ts ' (j + 1)) (ts ' (j + 2)) k ds)~ es (v = 0 & title j ts)]
 
 `---- 関数 ----`
 
-function1 : v s i es ts ? ~(mouthful v s (i + 4) es ts) ~(bodied1 v s (right i ts) [~(v = 0 & titled1 (i + 4) (right i ts) ts) ~es] ts)
+function1 : v s i es ts ? (mouthful v s (i + 4) es ts)~ (bodied1 v s (right i ts) [(v = 0 & titled1 (i + 4) (right i ts) ts)~ es] ts)
 
 `番号 i から e の前までの、仮引数の名前。既定値の中は見ない`
 titled1 : i e ts ?
-	i < e & ts ' (i) = aDefine : ~(titled1 (i + 4) (right i ts) ts) ~(titled1 (sibling i ts) e ts)
-	i < e & ts ' (i) = aName : (ts ' (i + 1)) (ts ' (i + 2)) ~(titled1 (i + 4) e ts)
+	i < e & ts ' (i) = aDefine : (titled1 (i + 4) (right i ts) ts)~ (titled1 (sibling i ts) e ts)
+	i < e & ts ' (i) = aName : (ts ' (i + 1)) (ts ' (i + 2)) (titled1 (i + 4) e ts)
 	i < e : titled1 (i + 4) e ts
 
 `? の左。既定値のほかは、書いたまま。既定値からは、前の行の仮引数が見える`
@@ -144,8 +144,8 @@ mouthful : v s i es ts ?
 
 `b は、最初の行`
 presets : v s b i e es ts ?
-	i < e & ts ' (i + 4) = aDefine : ~(remade i (remade (i + 4) [~(whole (i + 8) ts) ~(refer v s (right (i + 4) ts) [~(v = 0 & titled1 b i ts) ~es] ts)] ts) ts) ~(presets v s b (sibling i ts) e es ts)
-	i < e : ~(whole i ts) ~(presets v s b (sibling i ts) e es ts)
+	i < e & ts ' (i + 4) = aDefine : (remade i (remade (i + 4) [(whole (i + 8) ts)~ (refer v s (right (i + 4) ts) [(v = 0 & titled1 b i ts)~ es] ts)] ts) ts)~ (presets v s b (sibling i ts) e es ts)
+	i < e : (whole i ts) (presets v s b (sibling i ts) e es ts)
 
 `本体。字下げの行は枝で、: の左は名前でなく条件`
 bodied1 : v s i es ts ?
@@ -153,20 +153,20 @@ bodied1 : v s i es ts ?
 	refer v s i es ts
 
 branched : v s i e es ts ?
-	i < e : ~(remade i (branch1 v s (i + 4) es ts) ts) ~(branched v s (sibling i ts) e es ts)
+	i < e : (remade i (branch1 v s (i + 4) es ts) ts)~ (branched v s (sibling i ts) e es ts)
 
 branch1 : v s i es ts ?
-	ts ' (i) = aDefine : remade i [~(refer v s (i + 4) es ts) ~(bodied1 v s (right i ts) es ts)] ts
+	ts ' (i) = aDefine : remade i [(refer v s (i + 4) es ts)~ (bodied1 v s (right i ts) es ts)] ts
 	bodied1 v s i es ts
 
 `---- 付け直した演算子を通る中置。z は、欠けた所を口にした関数の中なら 1 ----`
 
 woven : z s i es ts ?
-	z = 0 & (openLeft i ts | openRight i ts) & touched s i es ts : bracketed i (node 19 (ts ' (i + 1)) (ts ' (i + 2)) [~(gapsOf i (openLeft i ts | 0) (openRight i ts | 0) ts) ~(woven 1 s i es ts)]) ts
-	summoned (pointing s i es ts) z s i es ts | remade i [~(operand1 z s (i + 4) es ts) ~(operand1 z s (right i ts) es ts)] ts
+	z = 0 & (openLeft i ts | openRight i ts) & touched s i es ts : bracketed i (node 19 (ts ' (i + 1)) (ts ' (i + 2)) [(gapsOf i (openLeft i ts | 0) (openRight i ts | 0) ts)~ (woven 1 s i es ts)]) ts
+	summoned (pointing s i es ts) z s i es ts | remade i [(operand1 z s (i + 4) es ts)~ (operand1 z s (right i ts) es ts)] ts
 
 `f は、演算子の名前の節`
-summoned : f z s i es ts ? bracketed i (node aProduct (ts ' (i + 1)) (ts ' (i + 2)) [f~ ~(single1 (operand1 z s (i + 4) es ts)) ~(single1 (operand1 z s (right i ts) es ts))]) ts
+summoned : f z s i es ts ? bracketed i (node aProduct (ts ' (i + 1)) (ts ' (i + 2)) [f~ (single1 (operand1 z s (i + 4) es ts))~ (single1 (operand1 z s (right i ts) es ts))]) ts
 
 `被演算子`
 operand1 : z s i es ts ?
@@ -193,7 +193,7 @@ openRight : i ts ?
 
 `欠けた所を口にした、仮引数の並び。無い所は 0`
 gapsOf : i a b ts ?
-	a > 0 & b > 0 : node aProduct (ts ' (i + 1)) (ts ' (i + 2)) [~(mouth1 a ts) ~(mouth1 b ts)]
+	a > 0 & b > 0 : node aProduct (ts ' (i + 1)) (ts ' (i + 2)) [(mouth1 a ts) (mouth1 b ts)]
 	a > 0 : mouth1 a ts
 	mouth1 b ts
 
@@ -204,7 +204,7 @@ touched : s i es ts ?
 	loose1 (ts ' (i)) & (pointing s i es ts | touched s (i + 4) es ts | touched s (right i ts) es ts) : 1
 
 `点なしの畳み込み。f は、演算子の名前の節`
-folded : f s i es ts ? node aProduct (ts ' (i + 1)) (ts ' (i + 2)) [f~ ~(node aTerm (ts ' (i + 1)) (ts ' (i + 2)) [~(bracketed i (gathered2 i (referIn 1 s (sibling (i + 4) ts) (sibling i ts) es ts) ts) ts) ~(leaf aPost 0 0)])]
+folded : f s i es ts ? node aProduct (ts ' (i + 1)) (ts ' (i + 2)) [f~ (node aTerm (ts ' (i + 1)) (ts ' (i + 2)) [(bracketed i (gathered2 i (referIn 1 s (sibling (i + 4) ts) (sibling i ts) es ts) ts) ts)~ (leaf aPost 0 0)])]
 
 `残りの項が2つ以上なら、1つの並び`
 gathered2 : i xs ts ?
@@ -218,11 +218,11 @@ pouring : s i ts ?
 
 `---- 全体 ----`
 
-tabled : s ts ? operated s (enclosed 0 s 0 (||ts||) [0 0 ~(titles 0 s 0 (||ts||) ts)] [0 0] ts)
+tabled : s ts ? operated s (enclosed 0 s 0 (||ts||) [0 0 (titles 0 s 0 (||ts||) ts)] [0 0] ts)
 
 `演算子の定義が1つも無ければ、そのまま`
 operated : s ts ?
-	signed 0 ts : enclosed 1 s 0 (||ts||) [0 0 ~(titles 1 s 0 (||ts||) ts)] [0 0] ts
+	signed 0 ts : enclosed 1 s 0 (||ts||) [0 0 (titles 1 s 0 (||ts||) ts)] [0 0] ts
 	ts
 
 signed : i ts ?

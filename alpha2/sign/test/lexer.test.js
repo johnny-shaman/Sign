@@ -15,13 +15,13 @@ const before = `${read("alpha2/sign/lexer.sn")}
 ask : s ? answer (rows 0 1 0 0 s)
 
 answer : rs ?
-	verdict rs : [\\! ~(told (verdict rs))]
+	verdict rs : [\\! (told (verdict rs))]
 	layout rs
 
-told : [n why] ? [~(digits n) space why~]
+told : [n why] ? [(digits n)~ space why~]
 
 digits : n ?
-	n > 9 : [~(digits (n / 10)) (\\0 + n % 10)]
+	n > 9 : [(digits (n / 10))~ (\\0 + n % 10)]
 	[(\\0 + n)]
 `;
 

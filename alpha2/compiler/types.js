@@ -93,6 +93,8 @@ export const layout = (t) => (t.k === "char" ? [{ off: 0, c: "g", size: charByte
 
 export const hasList = (t) => t.k === "list" || (!!t.ts && t.ts.some(hasList));
 export const isText = (t) => t.k === "list" && t.el.k === "char";
+/** 並びの階。数・文字・構造体・関数は 0、その並びは 1、並びの並びは 2。 */
+export const tier = (t) => (t.k === "list" ? 1 + tier(t.el) : t.k === "tup" ? 1 + Math.max(0, ...t.ts.map(tier)) : t.k === "range" ? 1 : 0);
 /** 数か文字か番地（語1つの点）。 */
 export const isPoint = (t) => ["int", "uint", "float", "char", "addr"].includes(t.k);
 
@@ -115,7 +117,7 @@ function joinSeat(a, b, line) {
   return a.k === "opt" || b.k === "opt" ? opt(join(bare(a), bare(b), line)) : join(a, b, line);
 }
 
-/** 2つの道の型を合わせる。`!_` と「返らない」はどちらの型にも合う。`[x] ≅ x` なので、点と器は器に合う。 */
+/** 2つの道の型を合わせる。`!_` と「返らない」はどちらの型にも合う。階が違えば、浅い方を丸ごと1つの要素に上げる。 */
 export function join(a, b, line) {
   if (a.k === "never" || a.k === "void") return b.k === "never" ? a : b;
   if (b.k === "never" || b.k === "void") return a;
@@ -124,19 +126,13 @@ export function join(a, b, line) {
   // 閉じた範囲は、要素を並べた器と同じ物。
   if (a.k === "range" && a.closed) return join(list(a.el), b, line);
   if (b.k === "range" && b.closed) return join(a, list(b.el), line);
-  if (a.k === "list" || b.k === "list") {
-    const [l, o] = a.k === "list" ? [a, b] : [b, a];
-    if (o.k === "list") return list(join(l.el, o.el, line));
-    if (o.k === "tup" && !(l.el.k === "tup" && sameType(l.el, o))) return list(o.ts.reduce((x, y) => join(x, y, line), l.el));
-    return list(join(l.el, o, line));
-  }
-  if (a.k === "tup" && b.k === "tup") {
-    if (a.ts.length === b.ts.length) return tup(a.ts.map((t, i) => join(t, b.ts[i], line)));
-    return list([...a.ts, ...b.ts].reduce((x, y) => join(x, y, line)));
-  }
-  if (a.k === "tup" || b.k === "tup") {
-    const [t, o] = a.k === "tup" ? [a, b] : [b, a];
-    if (o.k !== "struct") return list(t.ts.reduce((x, y) => join(x, y, line), o));
+  const inner = (t) => (t.k === "list" ? [t.el] : t.ts);
+  const row = (t) => t.k === "list" || t.k === "tup";
+  if (row(a) || row(b)) {
+    const [ta, tb] = [tier(a), tier(b)];
+    if (a.k === "tup" && b.k === "tup" && ta === tb && a.ts.length === b.ts.length) return tup(a.ts.map((t, i) => join(t, b.ts[i], line)));
+    const [hi, lo] = ta >= tb ? [a, b] : [b, a];
+    return list([...(ta === tb ? inner(lo) : [lo]), ...inner(hi)].reduce((x, y) => join(x, y, line)));
   }
   throw new NotYet(`型の違う2つの道（${showType(a)} と ${showType(b)}）の合流`, line);
 }

@@ -4,7 +4,7 @@
  * 範囲は要素を並べないまま流し、要素の並びが要る所（器に置く・撒く・後ろから数える）でだけ並べる。前から1つずつ見る所は each の1か所なので、
  * 畳みも写しも、器でも範囲でも長さの分かる並びでも同じ書き方になる。
  */
-import { NotYet, INT, UINT, FLOAT, CHAR, FULL, list, tup, struct, gaps, range, join, sizeOf, layout, words, sameType, showType, isPoint, isText, arithRange } from "./types.js";
+import { NotYet, INT, UINT, FLOAT, CHAR, FULL, list, tup, struct, gaps, range, join, sizeOf, layout, words, sameType, showType, isPoint, isText, tier, arithRange } from "./types.js";
 import { I, V, L, val, nothing, one, stop, bind as mkBind, fresh, isNew } from "./core.js";
 import { ARITH, BITS, FLIP, value } from "./numbers.js";
 
@@ -12,8 +12,8 @@ const int = (v) => value(INT, [I(v)]);
 const lit = (d) => (d.p[0].a === "i" ? d.p[0].v : null);
 /** 器のどのスタックよりも長い（足場の VESSEL_BYTES など）。これだけ先の要素は、どの器にも無い。番地に足すと、命令に書けず、64 bit で回り込みもする。 */
 const LONGEST = 2 ** 30;
-/** 並び（2つ以上なら積、1つならその値。`[x] ≅ x`）。 */
-export const row = (ds) => (ds.length === 1 ? ds[0] : value(tup(ds.map((d) => d.t)), ds.flatMap((d) => d.p)));
+/** 要素の並び。1つだけ残った物は、数・文字・関数ならその値で、並びや構造体なら長さ1の並びのまま（利用者 2027-01-01「スカラーが確定してる時だけ、[x] ⇒ x」）。 */
+export const row = (ds) => (ds.length === 1 && (ds[0].d === "fn" || (!tier(ds[0].t) && ds[0].t.k !== "struct")) ? ds[0] : value(tup(ds.map((d) => d.t)), ds.flatMap((d) => d.p)));
 
 export const vessels = {
   // -------------------------------------------------------------------------
@@ -432,6 +432,19 @@ export const vessels = {
       return go(i + 1, [...out, { e: this.spill(e, el, f) }], f);
     };
     return go(0, [], facts);
+  },
+  /** 後置 `~`：1段下ろす。並びの並びは、中の並びを前から繋いだ1つの並びになる。1段の並びと、並びでない物は、そのまま。 */
+  lower(e, facts) {
+    if (tier(e.t) < 2) return e;
+    return this.bind(e, facts, (d, f) => {
+      if (d.t.k === "tup") return this.close(this.fields(d), "keep", f, this.line);
+      const go = this.loop("lower", 1, (me, [xs], g) => me.each(xs, g, (x, more, h) => more(h, (r, m) => me.close([x, { d: "sp", t: d.t.el, e: me.call(go, [r], m) }], "keep", m, me.line), (m) => me.leaf(x, m))));
+      return this.call(go, [d], f);
+    }, nothing);
+  },
+  /** 前置 `~`：1段上げる。数・文字・関数は、上げても同じ物（1つの値と、それ1つの並びは見分けが付かない）。 */
+  lift(d) {
+    return d.d === "fn" || (!tier(d.t) && d.t.k !== "struct") ? d : value(tup([d.t]), d.p);
   },
   /** 撒く節の答えを、要素の型 el の器にそろえる（範囲は並べる）。 */
   spill(e, el, facts) {

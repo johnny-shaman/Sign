@@ -228,8 +228,8 @@ const calls = (t) => [...t.kids.flatMap(calls), ...(t.k === CALL ? [t] : [])];
 function agree(pairs, tally, rows) {
   const made = pairs.map(([a, b]) => [built(a), built(b)]);
   const out = made.map(([a, b]) => (a.no !== undefined || b.no !== undefined ? (a.no !== undefined ? (tally(`compiler が断る`), null) : `断り ${a.no ?? ""} ‖ ${b.no ?? ""}`) : a.bare === b.bare ? null : undefined));
-  // 解いて括った物を見て、読む段が「中身に種類の未知な物が見える」と断る事がある（§6.2 の G7）。元のソースは通るので、比べない。
-  made.forEach(([a, b], i) => a.no === undefined && /種類の未知な物が見え/.test(b.no ?? "") && ((out[i] = null), tally("綴り直した方が断られる")));
+  // 解いて括った物を見て、読む段が「中身に関数か種類の未知な物が見える」と断る事がある（§6.2 の G7）。元のソースは通るので、比べない。
+  made.forEach(([a, b], i) => a.no === undefined && /種類の未知な物が見え|関数が見える器を撒いて/.test(b.no ?? "") && ((out[i] = null), tally("綴り直した方が断られる")));
   const left = out.flatMap((x, i) => (x === undefined ? [i] : []));
   const ran = runAll(left.flatMap((i) => made[i].map((x) => x.asm)), target, 20);
   left.forEach((i, j) => {

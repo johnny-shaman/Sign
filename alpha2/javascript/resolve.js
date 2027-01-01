@@ -2745,6 +2745,8 @@ const DIAG_SEVERITY = {
   "pointfree-not-folded": "information",
   "bracket-excess": "information",
   "leftover-lambda": "warning",
+  // 書いた括りだけを並べた `[1 2] [3 4]` は、平らな `1 2 3 4`（noticeFlat）。名前は主の Claude が仮に付けた（仕様では未決）。
+  "bracket-flat": "warning",
   // 2026-10-27 の片8（R100）：`$` が関数以外を持ち上げた（U [2026-10-27 10:11 UTC 58a809c9]「$が関数以外のものを運んでいたら警告クラスだｗ」）。断らない。
   "dollar-non-function": "warning",
   // 2026-11-04 の寄せ3（R133）：仮引数がファイルの定義か外の関数の仮引数を隠す（前は断り）。U〔答え〕[2026-10-29 12:12:33 32fe4b9c]「内側が勝つ」（押したボタンの文
@@ -6323,6 +6325,9 @@ const boxIsFunction = (x) => !!x && x.cat === "plain" && x.desc.k === "L";
 // §2 は適用の結果を「中身の見えない物」に数えるが、種類が未知の物は L かもしれず、L の核を撒く形は G7（Q20）で
 // ある。どちらの行に当たるか決まらないので、断る側に倒した。中身が見える名前は、種類を見る前に中身を見る
 // （`q : [use $inc 5]` の `q~` は、括りの `[use $inc 5]~` と同じく位置に依らず G7）。片イ（R120）から、上の未知の葉は2項以上の並びでも G7 で断らず、種類の未知な項として畳む（foldStep）。
+// alpha2：中身に種類の未知な物が見える器（`(xs ' 1)~`・`(title j ts)~`）も、種類の未知な名前（`q~`）と同じ未知の葉にする。`[x] ≅ x` なので、括りと名前で読みを分けない。
+// 型は、後ろの段が木から出す（`compiler/`）。断るのは、関数と分かる物が見える器だけ。
+const unknownRow = (d) => d.k === "U" || (d.k === "A" && !!d.elements && d.elements.includes("U") && !d.elements.includes("L"));
 function classifySpread(term, view, ctx) {
   const { core } = term;
   // of：撒いた器の desc（R51 の畳み込みと書き下しが要素の desc を読む）。鍵（internDesc）と形の綴りは今までどおり `A~`。
@@ -6334,7 +6339,7 @@ function classifySpread(term, view, ctx) {
   const spread = (of, count = null) => ({ cat: "plain", desc: { k: "A", spread: true, of }, view, count });
   const countOf = (desc, extra = {}) =>
     flowLength({ t: "leaf", term: { type: "atom", pre: [], core, post: [] }, cat: "plain", desc, kind: desc, view: extra.view || view, count: extra.count ?? null, strCount: extra.strCount ?? null });
-  const refuse = () => gate("G7", `\`${writeTerm(term)}\` は中身に関数か種類の未知な物が見える器を撒いています。その器を撒く形は断ります（§5 Q20、§6.2 の G7）。`);
+  const refuse = () => gate("G7", `\`${writeTerm(term)}\` は中身に関数が見える器を撒いています。その器を撒く形は断ります（§5 Q20、§6.2 の G7）。`);
   // 撒く物が `$` の作った Reader（`[$vs]~`・`[$inc]~`・`p : $vs` ⏎ `p~`）：[x] ≅ x と `:` はメタで、`$vs~`・`$inc~` と同じ形なので、R57 と同じく G20
   // （2026-10-25 の確かめの直し。前は `$vs~` が G20 で、括りと名前を通した綴りは撒く項で通った。関数の番地の `[$inc]~` は HEAD から）。
   // 2026-10-28 の片8 の確かめの直しから、言い分を R99 の語（持ち上げ）で言う（refuseDollar の R57 の言い分と同じ。前は「1つの Reader と言い切れません」で、語が遅れていた）。
@@ -6355,8 +6360,8 @@ function classifySpread(term, view, ctx) {
     const d = lookup(core.name, ctx);
     if (d.k === "L") throw refuse();
     if (readerOf(d)) throw refuseReader();
-    if (d.elements && d.elements.some((k) => k !== "A")) throw refuse();
-    if (d.k === "U") return { cat: "plain", desc: U(), view };
+    if (d.elements && d.elements.includes("L")) throw refuse();
+    if (unknownRow(d)) return { cat: "plain", desc: U(), view };
     // 撒く項の名前をもう一度撒く（`w : vs~` の `w~`）は、どの言葉にも無いので未知（2項以上の並びで G7）。片イ（R120）から並びでも断らず畳む。
     if (d.spread) return { cat: "plain", desc: U(), view };
     return spread(d, countOf(d, { count: valueCountOf(core.name, ctx), strCount: stringCountOf(core.name, ctx) }));
@@ -6364,6 +6369,7 @@ function classifySpread(term, view, ctx) {
   if (core.c === "bracket") {
     const b = bracketInfo(core, ctx);
     if (readerOf(b.desc)) throw refuseReader();
+    if (unknownRow(b.desc)) return { cat: "plain", desc: U(), view: { ...view, inner: b.trees } };
     if (b.desc.k !== "A" || (b.desc.elements && b.desc.elements.some((k) => k !== "A"))) throw refuse();
     const inner = { ...view, inner: b.trees };
     const s = spread(b.desc, countOf(b.desc, { view: inner }));
@@ -8039,8 +8045,9 @@ function resolveProduct(tree, ctx) {
   // 辺の中の `,` が単位で消えて残った並び（eff。`7 , _ , gq 5` の右の `gq 5`）も、この `,` の辺として同じに解く（法則12：`7 , gq 5` と同じ。G3 の頃と同じく、消えた後の
   // 並びに外の `,` が当たる）。前（R121 の片）は書いた辺が2項以上のときだけ評価し、消えて残った並びは中の `,` の答え（評価しない）のまま外に渡っていた（R の所）。
   const sideEval = (k) => (g3[k] ? { at: both[k], sym: "," } : false);
-  const left = sides[0] ? reduceItems(sides[0], cx, sideEval(0)) : resolveTree(tree.left, sideCtx(tree.left));
-  const right = sides[1] ? reduceItems(sides[1], cx, sideEval(1)) : resolveTree(tree.right, sideCtx(tree.right));
+  const side = (k, t) => (sides[k] ? noticeFlat(reduceItems(sides[k], cx, sideEval(k)), eff[k].terms, sides[k], cx) : resolveTree(t, sideCtx(t)));
+  const left = side(0, tree.left);
+  const right = side(1, tree.right);
   return unitProduct(left, right) || { t: "op", sym: ",", left: productOperand(left, tree.left, ctx), right: productOperand(right, tree.right, ctx), kind: A() };
 }
 // 解いた2つの辺の `,` が単位で消えるなら、残る物（R61・R137）。消えなければ null。
@@ -8598,8 +8605,24 @@ function resolveSeq(terms, ctx) {
   const delayed = !!ctx.delayed;
   const bodyRoot = !!ctx.bodyRoot;
   const inner = evaluate || delayed || bodyRoot ? { ...ctx, evaluate: false, delayed: false, bodyRoot: false } : ctx;
-  return reduceItems(classifyItems(terms, inner), inner, evaluate, !delayed, bodyRoot);
+  const items = classifyItems(terms, inner);
+  return noticeFlat(reduceItems(items, inner, evaluate, !delayed, bodyRoot), terms, items, ctx);
 }
+// 書いた括りだけを並べた `[1 2] [3 4]` は、平らな `1 2 3 4` なので、書いた所に1つ知らせる（`documents/ja-jp/guide/operator_table.md`「器がどちら側かで向きを変えない」）。
+// 並びの項が全部、2項以上の値を書いた括りの時だけ。tree は並び terms を解いた木で、そのまま返す。
+function noticeFlat(tree, terms, items, ctx) {
+  if (!ctx.diag || tree.t !== "construct" || terms.length < 2 || ctx.F.reportedFlat.has(terms[0])) return tree;
+  if (!terms.every((t, i) => isWrittenRow(t, items[i]))) return tree;
+  ctx.F.reportedFlat.add(terms[0]);
+  const written = tree.items.map(show);
+  const row = written.join(" ");
+  const rows = written.map((w) => w.slice(1, -1));
+  pushDiag(ctx, "bracket-flat", row, `書いた括りを並べた \`${row}\` は、同じ階を平らに繋いだ1つの並びです。2次元なら \`${rows.join(" , ")}\`、平らなら \`${rows.join(" ")}\` と書きます。`);
+  return tree;
+}
+// 2項以上の値を1行に書いた、印の無い括りか（`[1 2]`・`[x 1]`）。適用の括り（`[add 1 2]`）は値1つなので、要素の並び（desc の shape）を持たない。
+const isWrittenRow = (t, leaf) =>
+  t.type === "atom" && !t.pre.length && !t.post.length && t.core.c === "bracket" && t.core.rows.length === 1 && t.core.rows[0].type === "seq" && t.core.rows[0].terms.length >= 2 && !!leaf.desc && !!leaf.desc.shape;
 
 // 0. 項を作る。字下げのブロックは並びの項にならない（§2、refuseIndentBlock の注）。
 // R84（2026-10-27、§5 Q69 の答え）：長さが 0 と分かる撒いた流れ（`[]~`・`e : []` の `e~`・書いた `!_~`）は、書いた `!_` と同じ印の葉にする（emptyMark）。
@@ -12242,6 +12265,8 @@ export function resolve(source, { typed = false } = {}) {
     reportedExcess: new Set(),
     // 長さの見えない器（R143）の warning を出した、器を書いた項（reportUnsized）。
     reportedUnsized: new Set(),
+    // 書いた括りを並べた warning を出した、並びの最初の項（noticeFlat）。
+    reportedFlat: new Set(),
     // 括りの関数の実体（R24・R25）：鍵 → 実体、書いた `?` → 範囲の鍵 → その `?` を通って呼んだ実体（recordCall）、
     // 根の種類の仮置きの記録、木を解いている途中の実体、定義の行の `?` の木（最後に実体で埋める）、実体の本体の
     // 診断の出し先。
