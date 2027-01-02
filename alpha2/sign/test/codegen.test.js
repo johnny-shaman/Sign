@@ -4,8 +4,8 @@
  *   答え：行の答えの字面と、終わり方。
  *   information：compiler の出した文だけが出ているか（Sign の側は、実引数が1つ無いと分かった所で残りを計算しないので、少ない事はある）。
  *   断り：まだ持っていない形は、行と理由を答えて、ASM を出さない。
- * 1〜7 と 12 は整数だけの層（layer0.sn）、8〜11 と 13 と 15 は、プレフィックスの無い数が浮動小数点の層（layer4.sn）。12 と 13 は構造体、14 と 15 はその書き換え（structs.js）、16 と 17 は並びの並び（nested.js）。
- *   node test/codegen.test.js [--target x64|aarch64] [--seed N] [--random N] [--only 1〜17]
+ * 1〜7 と 12 は整数だけの層（layer0.sn）、8〜11 と 13 と 15 と 18 は、プレフィックスの無い数が浮動小数点の層（layer4.sn）。12 と 13 は構造体、14 と 15 はその書き換え（structs.js）、16 と 17 は並びの並び（nested.js）、18 は口の多い関数（seats.js）。
+ *   node test/codegen.test.js [--target x64|aarch64] [--seed N] [--random N] [--only 1〜18]
  */
 import { compile } from "../../compiler/compile.js";
 import { runAll } from "../../compiler/test/machine.js";
@@ -13,6 +13,7 @@ import { oracle } from "../../compiler/test/oracle.js";
 import { programs } from "../../compiler/test/programs.js";
 import { COMPILER, option, read, report, runSources } from "./common.js";
 import { HAND as NESTED, nests, REFUSED as UNNESTED } from "./nested.js";
+import { HAND as SEATED, seats } from "./seats.js";
 import { HAND as SHAPES, REFUSED as UNSHAPED, rewrites, structs } from "./structs.js";
 
 const target = option("--target", "x64");
@@ -343,6 +344,7 @@ if (!only || only === "7") failed += check(`7. 途中の物の片付け（${targ
   ["15. 浮動小数点：乱数の、構造体の書き換え（置き場を小さくして）", () => rewrites(seed + 100, Math.ceil(count / 2)), false, true, SMALL],
   ["16. 乱数の、並びの並び", () => nests(seed, count), false, true, {}, 0, bared],
   ["17. 浮動小数点：乱数の、並びの並び（置き場を小さくして）", () => nests(seed + 100, count), false, true, SMALL, 4, bared],
+  ["18. 浮動小数点：乱数の、口の多い関数", () => [...SEATED, ...seats(seed, count)], false, true],
 ].forEach(([name, make, strict, loose, sizes = {}, layer = 4, same], i) => {
   if (!only || only === String(i + 8)) failed += check(`${name}（${target}）`, make(), strict, loose, sizes, layer, same);
 });

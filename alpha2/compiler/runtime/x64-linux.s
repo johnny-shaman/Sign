@@ -1254,11 +1254,11 @@ sign_fmod:
 	cvttsd2si rax, xmm0               # どちらも整数なら、整数の割り算で
 	cvttsd2si rcx, xmm1
 	cvtsi2sd xmm2, rax
-	cvtsi2sd xmm3, rcx
 	ucomisd xmm2, xmm0
 	jne .Lfmod
 	jp .Lfmod
-	ucomisd xmm3, xmm1
+	cvtsi2sd xmm2, rcx
+	ucomisd xmm2, xmm1
 	jne .Lfmod
 	jp .Lfmod
 	test rcx, rcx

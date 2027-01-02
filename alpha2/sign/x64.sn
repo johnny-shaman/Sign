@@ -1,7 +1,8 @@
 `codegen.sn の的：x86-64（Linux、GNU as の Intel 記法）。aarch64.sn と同じ名前を、同じ口で持つ`
 ``
 `手元は rax、器なら rax（頭）と r14（尻）、控えは rcx。rdx も貸さない（除算と、枠どうしの移しに使う）。rsp が呼び出しのスタック、r15 が、器を書き足す側の端。`
-`守るレジスタは無い。口の席 k は、rooms より若ければレジスタ、ほかは枠の k 番目に居る。`
+`算術の数は、手元が xmm0、控えが xmm13。xmm1 と xmm2 は貸さない（計算の途中に使う）。席は xmm3 から。`
+`守るレジスタは無い。口の席 k は、rooms より若ければレジスタ、ほかは、どちらの数でも、枠の k 番目に居る。`
 
 rooms : 10
 
@@ -17,6 +18,11 @@ register : k ?
 	k = 8 : `r12`
 	`r13`
 
+`算術の数の席 k（floating を足してある）`
+vector : k ?
+	k - floating >= rooms : slot (k - floating)
+	`xmm` (figures (k - floating + 3))
+
 `64 ビットのレジスタの、下の 32 ビットの名前`
 narrow : x ?
 	x ' 1 >= \a : \e (x ' 1~)
@@ -29,10 +35,15 @@ area : k ? `qword ptr [rip+sign_area+` (figures (k * 8))~ `]`
 `被演算子の綴り`
 spelled : w ?
 	w ' 0 = 0 & w ' 1 < rooms : register (w ' 1)
+	w ' 0 = 0 & w ' 1 >= floating : vector (w ' 1)
 	w ' 0 = 0 : slot (w ' 1)
 	w ' 0 = 1 : figures (w ' 1)
+	w ' 0 = 2 & w ' 1 = 1 : `xmm0`
 	w ' 0 = 2 : `rax`
 	w ' 0 = 6 : `r14`
+	w ' 0 = 7 : `qword ptr [rip+` (constantName (w ' 1))~ `]`
+	w ' 0 = 8 : `xmm` (figures (w ' 1))
+	w ' 1 = 1 : `xmm13`
 	`rcx`
 
 `字面の並びの名札か`
@@ -45,13 +56,18 @@ letterName : w ?
 `命令1つに書けない字面か`
 bulky : w ? w ' 0 = 1 & (w ' 1 > 2147483647 | w ' 1 < -2147483648)
 
-`枠に居るか`
-framed : w ? w ' 0 = 0 & w ' 1 >= rooms
+`メモリに居るか（枠の席か、算術の数の字面）`
+framed : w ?
+	w ' 0 = 0 & w ' 1 >= floating : w ' 1 >= floating + rooms
+	w ' 0 = 0 : w ' 1 >= rooms
+	w ' 0 = 7
 
 `---- 移す ----`
 
+`r は、整数のレジスタか、メモリ`
 into : r w ?
 	lettered w : tab `lea ` r~ `, [rip+` (letterName w) `]` lf
+	layer >= 2 & afloat w & (1 ; framed w) : tab `movq ` r~ `, ` (spelled w) lf
 	tab `mov ` r~ `, ` (spelled w) lf
 
 `被演算子 w をレジスタで読む。居なければ r へ読む。居場所は place が答える`
@@ -63,6 +79,7 @@ place : r w ?
 	spelled w
 
 fetch : w ?
+	layer >= 2 & afloat w : floated `xmm0` w
 	w ' 0 = 1 & 0 <= w ' 1 <= 2147483647 : into `eax` w
 	w ' 0 != 2 : into `rax` w
 
@@ -72,14 +89,23 @@ fetchEnd : w ?
 
 keepEnd : k ? tab `mov ` (spelled [0 k]) `, r14` lf
 
-keep : k ? tab `mov ` (spelled [0 k]) `, rax` lf
+keep : k ?
+	k >= floating + rooms : tab `movsd ` (vector k) `, xmm0` lf
+	k >= floating : tab `movapd ` (vector k) `, xmm0` lf
+	tab `mov ` (spelled [0 k]) `, rax` lf
 
-save : k ? tab `mov ` (slot k) `, ` (register k) lf
+save : k ?
+	k >= floating : tab `movsd ` (slot (k - floating))~ `, ` (vector k) lf
+	tab `mov ` (slot k) `, ` (register k) lf
 
-restore : k ? tab `mov ` (register k) `, ` (slot k) lf
+restore : k ?
+	k >= floating : tab `movsd ` (vector k) `, ` (slot (k - floating))~ lf
+	tab `mov ` (register k) `, ` (slot k) lf
 
 `被演算子 [t v] を、席 k（負なら置き場）へ`
 shift : k t v ?
+	k >= floating & k < floating + rooms : floated (vector k) [t v]
+	k >= floating : shiftTo (vector k) 1 [t v]
 	k >= 0 : shiftTo (spelled [0 k]) (k >= rooms | -1) [t v]
 	shiftTo (area (-1 - k)) 1 [t v]
 
@@ -90,7 +116,9 @@ shiftTo : to o w ?
 
 receive : k ? tab `mov rdx, ` (area k) lf tab `mov ` (slot k) `, rdx` lf
 
-stash : k ? into `rcx` [0 k]
+stash : k ?
+	k >= floating : floated `xmm13` [0 k]
+	into `rcx` [0 k]
 
 `席を印に使う`
 mark1 : k n ? into (spelled [0 k]) [1 n]
@@ -127,11 +155,15 @@ back : tab `ret` lf
 `並びの並びの要素は、番地の組。x が手元を読む事もあるので、尻は後で移す`
 load1 : t x ?
 	t > 2 : tab `mov rdx, qword ptr [` x~ `+8]` lf tab `mov rax, qword ptr [` x~ `]` lf tab `mov r14, rdx` lf
+	t = 1 & layer >= 2 : tab `movsd xmm0, qword ptr [` x~ `]` lf
 	t = 1 : tab `mov rax, qword ptr [` x~ `]` lf
 	tab `mov eax, dword ptr [` x~ `]` lf
 
 `点 w を、端から o バイト先へ書く。s が 1 なら、途中の物の側（始まりが rax に在る）`
 store : s t o w ?
+	w ' 0 = 7 & w ' 1 = 0 : stored s t o `0`
+	w ' 0 = 7 : (into `rdx` w) (stored s t o `rdx`)
+	layer >= 2 & afloat w & (1 ; framed w) : tab `movsd qword ptr [` (sideOf s) \+ (figures o) `], ` (spelled w) lf
 	bulky w : (into `rdx` w) (stored s t o `rdx`)
 	w ' 0 = 1 : stored s t o (figures (w ' 1))
 	t = 1 : (loaded `rdx` w) (stored s t o (place `rdx` w))
@@ -168,6 +200,7 @@ sideEnd : n ? tab `lea r14, [rax+` (figures n) `]` lf tab `mov qword ptr [rip+si
 sidePoint : t ? tab `mov rcx, qword ptr [rip+sign_spare]` lf (sideStore t) tab `mov rax, rcx` lf (sideEnd (sizeOf t))
 
 sideStore : t ?
+	t = 1 & layer >= 2 : tab `movsd qword ptr [rcx], xmm0` lf
 	t = 1 : tab `mov qword ptr [rcx], rax` lf
 	tab `mov dword ptr [rcx], eax` lf
 
@@ -287,8 +320,8 @@ shiftBack : a k ?
 
 wordAt : x o ? `qword ptr [` x~ \+ (figures (o * 8))~ `]`
 
-`手元の点を置いて、在る印を付ける`
-inlaid : b o ? (loaded `rcx` [0 b]) tab `mov ` (wordAt (place `rcx` [0 b]) o)~ `, rax` lf tab `mov ` (wordAt (place `rcx` [0 b]) (o + 1))~ `, 1` lf
+`手元の点 w を置いて、在る印を付ける`
+inlaid : b o w ? (loaded `rcx` [0 b]) (into (wordAt (place `rcx` [0 b]) o) w)~ tab `mov ` (wordAt (place `rcx` [0 b]) (o + 1))~ `, 1` lf
 
 `無い点。値も 0 にして、比べる時に、見分けなくてよくする`
 blanked : b o ? (loaded `rcx` [0 b]) tab `mov ` (wordAt (place `rcx` [0 b]) o)~ `, 0` lf tab `mov ` (wordAt (place `rcx` [0 b]) (o + 1))~ `, 0` lf
@@ -298,12 +331,14 @@ rimmed : b o ? (loaded `rdx` [0 b]) tab `mov rcx, r15` lf tab `sub rcx, ` (place
 
 `構造体 v の、型 t の欄を手元へ。無ければ z へ。m が 1 なら、在るかだけ`
 fieldOf : m v o t z ?
-	t <= 2 : (loaded `rcx` v) tab `cmp ` (wordAt (place `rcx` v) (o + 1))~ `, 0` lf (wrong `e` z 0) (m != 1 & fieldPoint (place `rcx` v) o)~
+	t <= 2 : (loaded `rcx` v) tab `cmp ` (wordAt (place `rcx` v) (o + 1))~ `, 0` lf (wrong `e` z 0) (m != 1 & fieldPoint t (place `rcx` v) o)~
 	m = 1 : (loaded `rcx` v) tab `mov rdx, ` (wordAt (place `rcx` v) o)~ lf tab `cmp rdx, ` (wordAt (place `rcx` v) (o + 1))~ lf (wrong `e` z 0)
 	v ' 0 = 2 : tab `mov rcx, rax` lf (fieldHerd `rcx` o z)
 	(loaded `rcx` v) (fieldHerd (place `rcx` v) o z)
 
-fieldPoint : x o ? tab `mov rax, ` (wordAt x o)~ lf
+fieldPoint : t x o ?
+	t = 1 & layer >= 2 : tab `movsd xmm0, ` (wordAt x o)~ lf
+	tab `mov rax, ` (wordAt x o)~ lf
 
 fieldHerd : x o z ? tab `mov rax, ` (wordAt x o)~ lf tab `mov r14, ` (wordAt x (o + 1))~ lf tab `cmp rax, r14` lf (wrong `e` z 0) tab `add rax, ` x~ lf tab `add r14, ` x~ lf
 
@@ -327,7 +362,7 @@ tellBegin : tab `mov ` (slot 0) `, rax` lf
 tellField : m p o t z ? tab `mov rcx, ` (slot 0) lf (strode `rcx` p 1) (fieldOf m [3 0] o t z)
 
 tellHand : t ?
-	t = 1 : putting `rax`
+	t = 1 : puttingHand
 	t = 2 : tab `mov rdi, rax` lf tab `call sign_put_char` lf
 	t = 3 : tab `call sign_tell_ints` lf
 	t > 10 : (tierMark t) tab `call sign_tell_rows` lf
@@ -431,14 +466,17 @@ invert : tab `not rax` lf
 
 absolute : q ? tab `test rax, rax` lf (wrong `ns` q 6) tab `neg rax` lf (wrong `o` q 3) (labelled (q + 6))
 
-`---- 浮動小数点。席と手元に居るのは、倍精度のビットの並び。計算の間だけ、xmm0〜xmm2 へ移す ----`
+`---- 浮動小数点。答えは xmm0 に出る。xmm1 と xmm2 は、計算の途中に使う。被演算子の [8 n] は、その xmm1 か xmm2 ----`
 
-`被演算子 w の数を、x へ`
+`被演算子 w の数を、浮動小数点のレジスタ x へ`
 floated : x w ?
-	w ' 0 = 1 & w ' 1 = 0 : tab `pxor ` x~ `, ` x~ lf
-	w ' 0 = 1 : (into `rdx` w) tab `movq ` x~ `, rdx` lf
+	w ' 0 = 7 & w ' 1 = 0 : tab `pxor ` x~ `, ` x~ lf
 	framed w : tab `movsd ` x~ `, ` (spelled w) lf
+	afloat w | w ' 0 = 8 : floatedFrom x (spelled w)
 	tab `movq ` x~ `, ` (spelled w) lf
+
+floatedFrom : x y ?
+	x !== y : tab `movapd ` x~ `, ` y~ lf
 
 `整数の被演算子 w を、x へ`
 risen : x w ?
@@ -449,25 +487,32 @@ risen : x w ?
 fallen : r x z ? tab `movapd xmm2, ` x~ lf tab `andpd xmm2, xmmword ptr [rip+sign_signs]` lf tab `orpd xmm2, xmmword ptr [rip+sign_halves]` lf tab `addsd xmm2, ` x~ lf tab `cvttsd2si ` r~ `, xmm2` lf tab `cmp ` r~ `, 1` lf (wrong `o` z 0)
 
 `手元の整数を数に、数を整数に`
-toReal : (risen `xmm0` [2 0]) homeward
+toReal : risen `xmm0` [2 0]
 
-toWord : z ? (floated `xmm0` [2 0]) (fallen `rax` `xmm0` z)
-
-homeward : tab `movq rax, xmm0` lf
+toWord : z ? fallen `rax` `xmm0` z
 
 `手元の数の符号を、返すか、落とす。k は節の種類`
 resigned : k ?
-	k = cMinus : tab `btc rax, 63` lf
-	tab `btr rax, 63` lf
+	k = cMinus : tab `xorpd xmm0, xmmword ptr [rip+sign_signs]` lf
+	tab `psllq xmm0, 1` lf tab `psrlq xmm0, 1` lf
 
 `c は、整数の演算の番号に 20 を足した物。q は名札 4（0 除算、桁の外）の元、z は無い時の行き先`
 reckon : c v w q z ?
-	(c = 24 | c = 25) & w ' 0 = 1 & ranked (w ' 1) = 0 : leap (q + 4)
-	c <= 24 & framed w : (floated `xmm0` v) (shielded c w q) tab (sum1 c) ` xmm0, ` (spelled w) lf homeward
-	c <= 24 : (floated `xmm0` v) (floated `xmm1` w) (shielded c w q) tab (sum1 c) ` xmm0, xmm1` lf homeward
-	c = 25 : (floated `xmm0` v) (floated `xmm1` w) (shielded c w q) tab `call sign_fmod` lf homeward
-	c <= 28 : (floated `xmm0` v) (floated `xmm1` w) (fallen `rax` `xmm0` z) (fallen `rcx` `xmm1` z) (operate (c - 20) `rcx` q)~ toReal
-	(floated `xmm0` v) (floated `xmm1` w) (fallen `rcx` `xmm1` z) tab `cmp rcx, 63` lf (wrong `a` q 4) (fallen `rax` `xmm0` z) (slidden c)
+	(c = 24 | c = 25) & w ' 0 = 7 & ranked (w ' 1) = 0 : leap (q + 4)
+	(c = 21 | c = 23) & w ' 0 = 2 : combined c w v
+	c <= 24 & w ' 0 = 2 : (shielded c w q) (both1 v w) (combined c [2 1] [8 1])
+	c <= 24 : (shielded c w q) (combined c v w)
+	c = 25 : (shielded c w q) (both1 v w) tab `call sign_fmod` lf
+	c <= 28 : (both1 v w) (fallen `rax` `xmm0` z) (fallen `rcx` `xmm1` z) (operate (c - 20) `rcx` q)~ toReal
+	(both1 v w) (fallen `rcx` `xmm1` z) tab `cmp rcx, 63` lf (wrong `a` q 4) (fallen `rax` `xmm0` z) (slidden c)
+
+`v を xmm0 へ、w を xmm1 へ`
+both1 : v w ? (floated `xmm1` w) (floated `xmm0` v)
+
+`w は、手元でない`
+combined : c v w ?
+	afloat w | w ' 0 = 8 : (floated `xmm0` v) tab (sum1 c) ` xmm0, ` (spelled w) lf
+	(both1 v w) tab (sum1 c) ` xmm0, xmm1` lf
 
 sum1 : c ?
 	c = 21 : `addsd`
@@ -477,28 +522,33 @@ sum1 : c ?
 
 `0 で割る所。足して 0 になるビットは、0 と -0 だけ`
 shielded : c w q ?
-	c < 24 | w ' 0 = 1 : 0 > 1
+	c < 24 | w ' 0 = 7 : 0 > 1
 	(into `rdx` w) tab `add rdx, rdx` lf (wrong `e` q 4)
 
 `左への桁のずらしは、2 の冪倍`
 slidden : c ?
-	c = 29 : (risen `xmm0` [2 0]) tab `add rcx, 1023` lf tab `shl rcx, 52` lf tab `movq xmm1, rcx` lf tab `mulsd xmm0, xmm1` lf homeward
+	c = 29 : (risen `xmm0` [2 0]) tab `add rcx, 1023` lf tab `shl rcx, 52` lf tab `movq xmm1, rcx` lf tab `mulsd xmm0, xmm1` lf
 	tab `sar rax, cl` lf toReal
 
 `浮動小数点の居る比べ。r の十の位は、1 両方、2 左は整数（文字）、3 右は整数。NaN は、!= だけが立つ`
-weighed : v w r z ? (weighing `xmm0` v (r / 10 = 2 | 0))~ (weighing `xmm1` w (r / 10 = 3 | 0))~ (balanced (r % 10) z)
+`手元の数は、立った時の答えになるので、変えない`
+weighed : v w r z ?
+	r / 10 = 2 : (risen `xmm1` v) (balanced [8 1] (realSide w) (r % 10) z)
+	r / 10 = 3 : (risen `xmm1` w) (balanced (realSide v) [8 1] (r % 10) z)
+	balanced (realSide v) (realSide w) (r % 10) z
 
-weighing : x w c ?
-	c > 0 : risen x w
-	floated x w
+balanced : v w r z ?
+	r = 1 : (weighing w v) (wrong `be` z 0)
+	r = 2 : (weighing w v) (wrong `b` z 0)
+	r = 3 : (weighing v w) (wrong `be` z 0)
+	r = 4 : (weighing v w) (wrong `b` z 0)
+	r = 5 : (weighing v w) (wrong `ne` z 0) (wrong `p` z 0)
+	(floated `xmm2` v) tab `cmpneqsd xmm2, ` (spelled w) lf tab `movq rdx, xmm2` lf tab `test edx, edx` lf (wrong `e` z 0)
 
-balanced : r z ?
-	r = 1 : tab `ucomisd xmm1, xmm0` lf (wrong `be` z 0)
-	r = 2 : tab `ucomisd xmm1, xmm0` lf (wrong `b` z 0)
-	r = 3 : tab `ucomisd xmm0, xmm1` lf (wrong `be` z 0)
-	r = 4 : tab `ucomisd xmm0, xmm1` lf (wrong `b` z 0)
-	r = 5 : tab `ucomisd xmm0, xmm1` lf (wrong `ne` z 0) (wrong `p` z 0)
-	tab `cmpneqsd xmm0, xmm1` lf tab `movq rdx, xmm0` lf tab `test edx, edx` lf (wrong `e` z 0)
+`左は、レジスタに居なければならない`
+weighing : a b ?
+	framed a : (floated `xmm2` a) tab `ucomisd xmm2, ` (spelled b) lf
+	tab `ucomisd ` (spelled a) `, ` (spelled b) lf
 
 `v と w が関係 r でなければ、z へ`
 against : v w r z ?
@@ -530,13 +580,17 @@ failing : r ?
 
 unborn1 : t z ? tab `cmp qword ptr [rip+g` (figures t) `+8], 0` lf tab `je .L` (figures z) lf
 
-home : t ? tab `mov rax, qword ptr [rip+g` (figures t) `]` lf
+`c は、算術の数なら 1`
+home : t c ?
+	c = 1 : tab `movsd xmm0, qword ptr [rip+g` (figures t) `]` lf
+	tab `mov rax, qword ptr [rip+g` (figures t) `]` lf
 
 homeEnd : t ? tab `mov r14, qword ptr [rip+g` (figures t) `+16]` lf
 
 settleEnd : t ? tab `mov qword ptr [rip+g` (figures t) `+16], r14` lf
 
-settleHome : t ? tab `mov qword ptr [rip+g` (figures t) `], rax` lf tab `mov qword ptr [rip+g` (figures t) `+8], 1` lf
+`w は手元`
+settleHome : t w ? (into [`qword ptr [rip+g` (figures t) `]`] w)~ tab `mov qword ptr [rip+g` (figures t) `+8], 1` lf
 
 note : k r ? tab `or byte ptr [rip+` (noteName k r) `], 1` lf
 
@@ -558,7 +612,10 @@ putting : x ?
 	layer >= 2 : tab `movq xmm0, ` x~ lf tab `call sign_put_float` lf
 	tab `mov rdi, ` x~ lf tab `call sign_put_int` lf
 
-sayInt : `sign_say_int:` lf (putting `rax`) `.Lsay_lf:` lf tab `lea rdi, [rip+sign_say_lf]` lf tab `lea rsi, [rip+sign_say_lf+1]` lf tab `jmp sign_put_text` lf
+`手元の数を書く`
+puttingHand : layer >= 2 & tab `call sign_put_float` lf | putting `rax`
+
+sayInt : `sign_say_int:` lf puttingHand `.Lsay_lf:` lf tab `lea rdi, [rip+sign_say_lf]` lf tab `lea rsi, [rip+sign_say_lf+1]` lf tab `jmp sign_put_text` lf
 
 sayText : `sign_say_char:` lf tab `mov rdi, rax` lf tab `call sign_put_char` lf tab `jmp .Lsay_lf` lf `sign_say_text:` lf tab `mov rdi, rax` lf tab `mov rsi, r14` lf tab `call sign_put_wide` lf tab `jmp .Lsay_lf` lf
 

@@ -760,7 +760,7 @@ faceAs : t x j k r e us cs ?
 `土台 b から受け継ぐ欄。xs は土台の節、x は、形の中の次の場所、w は、土台を覚える席`
 heirsAs : b xs x k w i us cs ?
 	shaped b & handy 0 xs : heirsIn (firstOf b) (endingOf b us) b xs x k i us cs
-	shaped b : (node cHeld w (breadthIn b us) xs)~ (heirsIn (firstOf b) (endingOf b us) b (leaf cSeat w 1) x k i us cs)
+	shaped b : (node cHeld w (breadthIn b us) xs)~ (heirsIn (firstOf b) (endingOf b us) b (leaf cSeat w 0) x k i us cs)
 
 breadthIn : k us ? atLeast2 (placeOf (firstOf k) (endingOf k us) us)
 
@@ -781,7 +781,7 @@ peekedIn : j i k e us cs ? peekedAt (rankOf j i (kind i e us cs) e us cs) (kind 
 
 peekedAt : x w i k e us cs ?
 	k >= afar : leaf cInt 0 0
-	node cField (placeOf (firstOf w) x us) k (leaf cSeat (rooted i e cs) 1)
+	node cField (placeOf (firstOf w) x us) k (leaf cSeat (rooted i e cs) 0)
 
 `構造体 a（節 j）の、表の中の場所 x の欄`
 facetAs : x a k j f r e us cs ?
@@ -803,7 +803,7 @@ pouredIn : k xs a w h us ?
 	k = 0 : leaf cNone 0 0
 	handy 0 xs : pouredOut k w (scatter (firstOf a) (endingOf a us) a xs us)
 	pourable (firstOf a) (endingOf a us) 0 us < 2 : pouredOut k w (scatter (firstOf a) (endingOf a us) a xs us)
-	node cBuild 0 (grain k) [(node cHeld h (breadthIn a us) xs)~ (scatter (firstOf a) (endingOf a us) a (leaf cSeat h 1) us)]
+	node cBuild 0 (grain k) [(node cHeld h (breadthIn a us) xs)~ (scatter (firstOf a) (endingOf a us) a (leaf cSeat h 0) us)]
 
 `並びに足す欄の数`
 pourable : x f n us ?
