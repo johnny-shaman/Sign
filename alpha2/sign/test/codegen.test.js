@@ -4,14 +4,15 @@
  *   答え：行の答えの字面と、終わり方。
  *   information：compiler の出した文だけが出ているか（Sign の側は、実引数が1つ無いと分かった所で残りを計算しないので、少ない事はある）。
  *   断り：まだ持っていない形は、行と理由を答えて、ASM を出さない。
- * 1〜7 と 12 は整数だけの層（layer0.sn）、8〜11 と 13 と 15 は、プレフィックスの無い数が浮動小数点の層（layer4.sn）。12 と 13 は構造体、14 と 15 はその書き換え（structs.js）。
- *   node test/codegen.test.js [--target x64|aarch64] [--seed N] [--random N] [--only 1〜13]
+ * 1〜7 と 12 は整数だけの層（layer0.sn）、8〜11 と 13 と 15 は、プレフィックスの無い数が浮動小数点の層（layer4.sn）。12 と 13 は構造体、14 と 15 はその書き換え（structs.js）、16 と 17 は並びの並び（nested.js）。
+ *   node test/codegen.test.js [--target x64|aarch64] [--seed N] [--random N] [--only 1〜17]
  */
 import { compile } from "../../compiler/compile.js";
 import { runAll } from "../../compiler/test/machine.js";
 import { oracle } from "../../compiler/test/oracle.js";
 import { programs } from "../../compiler/test/programs.js";
 import { COMPILER, option, read, report, runSources } from "./common.js";
+import { HAND as NESTED, nests, REFUSED as UNNESTED } from "./nested.js";
 import { HAND as SHAPES, REFUSED as UNSHAPED, rewrites, structs } from "./structs.js";
 
 const target = option("--target", "x64");
@@ -141,6 +142,7 @@ const HAND = [
   "`一つ⏎⏎a : 1⏎`二つ⏎f : x ?⏎⇥x / 0⏎⏎f⏎ 3⏎⏎(1 / 0)⏎a / 0",
   // いつも両方在る `;` は、いつも無い。型にも残らない
   ...SHAPES,
+  ...NESTED,
   "g : a ? \\d - (a ; a)⏎⏎h : a ? 1 + (\\b ; a)⏎⏎k : a ? (\\b ; \\c)⏎⏎p : a ? (a ; 3)⏎⏎g \\b⏎h \\b⏎\\d - (k 1)⏎(k 1) + 1⏎(k 1) == \\b⏎p 1⏎(p 2) | 9⏎\\d - (`ab` ; `c`)⏎\\d - (\\b ; 1)⏎[(1 2 ; 3 4)~ 5]⏎(1 2 ; 3 4)⏎((\\b ; \\c) | \\a) - 1",
 ].map(T);
 
@@ -179,7 +181,7 @@ const TIDY = [
 
 // ---------------------------------------------------------------- 断るソース：行と理由
 /** 整数の層で断ってはいけないソース。 */
-const SHAPED = new Set(SHAPES.map(T));
+const SHAPED = new Set([...SHAPES, ...NESTED].map(T));
 const REFUSED = [
   ["4 value-join", "inc : x ? x + 1⏎dbl : x ? x * 2⏎ap : f x ? @f x⏎pick : n ?⏎⇥n > 0 : $inc⏎⇥$dbl⏎⏎ap (pick 1) 5"],
   ["3 value-function", "inc : x ? x + 1⏎dbl : x ? x * 2⏎ap : f x ? @f x⏎ap 3 5"],
@@ -198,8 +200,6 @@ const REFUSED = [
   ["1 value-function", "i : x ? _⏎i 1 5"],
   ["2 name-duplicate", "a : 1⏎f : x y x ? x⏎f 1 2 3"],
   ["1 value-literal", "2.5 + 1"],
-  ["1 value-list", "~[1 2]"],
-  ["3 value-list", "xs : 1 2⏎⏎[0 ~xs]"],
   ["1 value-list", "[\\a \\b]"],
   ["3 value-list", "s : `ab`⏎⏎[s 1]"],
   // 文字を並べただけの器は、書き方が決まるまで断る（README の「文字を並べただけの行」）
@@ -219,6 +219,7 @@ const REFUSED = [
   ["2 value-function", "inc : x ? x + 1⏎h : n ? [((n > 3) | inc) 3]⏎h 1"],
   ["3 value-function", "inc : x ? x + 1⏎f : x ? x⏎(f ((1 / 0) | inc)) 5"],
   ...UNSHAPED,
+  ...UNNESTED,
   ["1 value-operator", "2 ^ 3"],
   ["1 value-mark", "3!"],
   ["4 value-function", "k : a b ? b⏎⏎1⏎(k _ 2) 1"],
@@ -230,7 +231,12 @@ const REFUSED = [
 // ---------------------------------------------------------------- 突き合わせる
 /** 空の答えや、組めなかった物も、そのまま比べる。 */
 const shown = (r) => ({ out: r.out, code: r.code });
-function check(name, sources, strict, loose, sizes = {}, layer = 0) {
+// 数1つまで下がる要素は、何段でも裸の数で書く。compiler は、コンパイルする時に1つだと分からない並びでは `[5]` と書く（README の「要素1つの並びの書き方」）。
+const bared = (out) => {
+  const next = out.replace(/\[(-?[\d.]+)\]/g, "$1");
+  return next === out ? out : bared(next);
+};
+function check(name, sources, strict, loose, sizes = {}, layer = 0, same = (out) => out) {
   const kinds = {};
   const bad = [];
   let good = 0;
@@ -283,7 +289,7 @@ function check(name, sources, strict, loose, sizes = {}, layer = 0) {
     }
     const lines = new Set(b.err.split("\n"));
     const extra = a.err.split("\n").filter((l) => !lines.has(l));
-    if (a.out !== b.out || a.code !== b.code || extra.length) return bad.push({ source: r.source, want: shown(b), got: extra.length ? { ...shown(a), err: extra } : shown(a) });
+    if (same(a.out) !== same(b.out) || a.code !== b.code || extra.length) return bad.push({ source: r.source, want: shown(b), got: extra.length ? { ...shown(a), err: extra } : shown(a) });
     if (a.err !== b.err) {
       if (strict) return bad.push({ source: r.source, want: b.err, got: a.err });
       fewer++;
@@ -335,7 +341,9 @@ if (!only || only === "7") failed += check(`7. 途中の物の片付け（${targ
   ["13. 浮動小数点：乱数の構造体（置き場を小さくして）", () => structs(seed + 100, Math.ceil(count / 2), true), false, true, SMALL],
   ["14. 乱数の、構造体の書き換え", () => rewrites(seed, Math.ceil(count / 2)), false, true, {}, 0],
   ["15. 浮動小数点：乱数の、構造体の書き換え（置き場を小さくして）", () => rewrites(seed + 100, Math.ceil(count / 2)), false, true, SMALL],
-].forEach(([name, make, strict, loose, sizes = {}, layer = 4], i) => {
-  if (!only || only === String(i + 8)) failed += check(`${name}（${target}）`, make(), strict, loose, sizes, layer);
+  ["16. 乱数の、並びの並び", () => nests(seed, count), false, true, {}, 0, bared],
+  ["17. 浮動小数点：乱数の、並びの並び（置き場を小さくして）", () => nests(seed + 100, count), false, true, SMALL, 4, bared],
+].forEach(([name, make, strict, loose, sizes = {}, layer = 4, same], i) => {
+  if (!only || only === String(i + 8)) failed += check(`${name}（${target}）`, make(), strict, loose, sizes, layer, same);
 });
 process.exitCode = failed ? 1 : 0;

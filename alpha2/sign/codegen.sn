@@ -5,6 +5,7 @@
 `席は番号である。前から口の数だけが口の席で、その後ろが計算の途中の席になる。若い番号の席はレジスタに、入り切らない席は枠に居る。`
 `答えは、いつも的の「手元」のレジスタ（x64 は rax、AArch64 は x0）に出る。無い時は、値を作らずに、無い時の行き先へ跳ぶ。`
 `器（文字列と数の並び）は2語で、手元に頭の番地、手元の2つ目（r14、x27）に尻の番地。席も2つ使う。中身の要素は、数が 8 バイト、文字が 4 バイト。在る器は、空でない。`
+`並びの並びの要素は、中の器の、番地の組（16 バイト）。中の器は、要素にする時に、行が終わるまで動かない所（sign_arena）へ写す。もうそこに在るか、字面か、値の定義の中の物なら、写さない（足場の sign_perch）。`
 `関数から返る時は、溢れの旗が「無い」を運ぶ（compiler/codegen.js と同じ取り決め）。`
 ``
 `式を命令にする関数の口は、いつも同じ順に並べる。`
@@ -67,7 +68,8 @@ listy : i cs ? listyBy (cs ' (i)) i cs
 
 listyBy : k i cs ?
 	k = cSeat | k = cHome | k = cCall | k = cOr | k = cXor | k = cCase | k = cSame | k = cField : 3 <= cs ' (i + 2)
-	k = cText | k = cData | k = cBuild | k = cRest | k = cSlice | k = cForm | k = cEven | k = cHeld : 1
+	k = cText | k = cData | k = cBuild | k = cRest | k = cSlice | k = cForm | k = cEven | k = cHeld | k = cLift | k = cLower : 1
+	k = cPart : 3 <= cs ' (i + 1)
 	k = cUnlike & cs ' (i + 1) % 10 != 6 : 1
 	k = cAnd : listy (right i cs) cs
 
@@ -120,6 +122,8 @@ certainBy : k i cs ?
 	k = cFlip | k = cReal : certain (i + 4) cs
 	k = cOr : certain (i + 4) cs | certain (right i cs) cs
 	k = cAnd : certain (i + 4) cs & certain (right i cs) cs
+	k = cRows : certainIn (i + 4) (sibling i cs) cs
+	k = cLift | k = cLower : certain (i + 4) cs
 
 `必ず在る要素が、1つでも在るか`
 certainIn : j e cs ?
@@ -173,12 +177,15 @@ codeRare : k m i d z h g cs ?
 	k = cBuild : (build1 i d z h g cs) (returned m g)
 	k = cPart | k = cRest : (pickOf k m i (i + 4) (right i cs) d z h g cs)~ (returned m g)
 	k = cSlice : (helped `slice` (sizeOf (cs ' (i + 1))) i d z h g cs)~ (returned m g)
+	k = cSame & cs ' (i + 1) > 100 : (sternly m i (i + 4) (right i cs) d z h g cs)~ (returned m g)
 	k = cSame : (helped (sameBy (cs ' (i + 1))) 0 i d z h g cs)~ (returned m g)
 	k = cSize : (sized (cs ' (i + 1)) i (i + 4) d h g cs)~ (returned m g)
 	k = cField & atomic (i + 4) cs : (fieldOf m (atomOf (i + 4) cs) (cs ' (i + 1)) (cs ' (i + 2)) z)~ (returned m g)
 	k = cField : (code 0 (i + 4) d z h g cs)~ (fieldOf m hand (cs ' (i + 1)) (cs ' (i + 2)) z)~ (returned m g)
 	k = cForm & m >= 3 : (laid i d h g cs)~ (returned m g)
 	k = cForm : (swapIn d) (laid i (d + 2) h g cs)~ (swapOut d) (returned m g)
+	k = cLift : (code 0 (i + 4) d z h g cs)~ perching (returned m g)
+	k = cLower : (code 0 (i + 4) d z h g cs)~ pourRows (returned m g)
 	k = cHeld : heldAt i d h g cs
 	k = cSlot : home (cs ' (i + 1))
 	k = cEven : (sternly m i (i + 4) (right i cs) d z h g cs)~ (returned m g)
@@ -248,7 +255,7 @@ poured1 : m g ?
 `書き足す形を持たない節か（番地の組を出してから、写す）`
 viewed : k i cs ?
 	k = cCall : flagged1 (cs ' (i + 1)) cs < 2
-	k = cBuild | k = cForm | k = cHeld | k = cAnd | k = cOr | k = cCase | k = cNone | k = cOver : 0 > 1
+	k = cBuild | k = cLift | k = cLower | k = cForm | k = cHeld | k = cAnd | k = cOr | k = cCase | k = cNone | k = cOver : 0 > 1
 	1
 
 `関数の節 t の、器のスタックの使い方の印`
@@ -293,6 +300,7 @@ loud : i e cs ?
 `両方が在る時。v と w は被演算子`
 meets : m i v w z cs ?
 	cs ' (i) = cXor : leap z
+	cs ' (i) = cSame : (paired2 v w) (twinSame (cs ' (i + 1)) z)~ (sideTaken m 0 v w)
 	cs ' (i) = cEven : (twins (sibling (right i cs) cs) (sibling i cs) v w [-1] [-1] z cs)~ (sideTaken m (cs ' (i + 1)) v w)
 	cs ' (i) = cUnlike & cs ' (i + 1) = 7 : (twins (sibling (right i cs) cs) (sibling i cs) v w [-1] [-1] (spot i 3) cs)~ (leap z) (labelled (spot i 3))~ (sideTaken m (cs ' (i + 2)) v w)
 	cs ' (i) = cUnlike & listy i cs : (paired2 v w) (unlike1 (cs ' (i + 1)) z)~ (sideTaken m (cs ' (i + 2)) v w)
@@ -350,12 +358,13 @@ settledIn : a d cs ? atomOf a cs | 0 d
 `要素の大きさ`
 sizeOf : t ?
 	t = 1 : 8
+	t > 2 : 16
 	4
 
 `途中の物の側に並べて、番地の組を手元に。その場で書ける要素だけなら、2本を入れ替えずに書く。ほかは、席 d に始まり、席 d + 1 に、書き足す側の端`
 build1 : i d z h g cs ?
 	allPoints (i + 4) (sibling i cs) 0 cs : sideStart (stores 1 (i + 4) (sibling i cs) 0 (cs ' (i + 2)) cs)~ (sideEnd (allPoints (i + 4) (sibling i cs) 0 cs) * (sizeOf (cs ' (i + 2))))
-	sibling (i + 4) cs = sibling i cs : (code 0 (i + 4) d z h g cs)~ (sidePoint (cs ' (i + 2)))
+	(1 ; listy (i + 4) cs) & sibling (i + 4) cs = sibling i cs : (code 0 (i + 4) d z h g cs)~ (sidePoint (cs ' (i + 2)))
 	(swapIn d) (chunked (i + 4) (sibling i cs) (cs ' (i + 2)) (d + 2) 0 0 h g cs)~ (swapOut d) (emptied1 i z cs)
 
 `必ず在る要素が無ければ、空かを見る`
@@ -513,6 +522,7 @@ depth : i cs ? depthBy (cs ' (i)) i cs
 depthBy : k i cs ?
 	k = cCall : most 3 (stacked (i + 4) (sibling i cs) 0 0 0 0 cs)
 	sibling i cs = i + 4 | k = cData : 0
+	k = cSame & cs ' (i + 1) > 100 : stacked (i + 4) (sibling i cs) 0 0 1 0 cs
 	k = cSlice | k = cSame | k = cPart | k = cRest | k = cMatch : stacked (i + 4) (sibling i cs) 0 0 0 0 cs
 	k = cArith | k = cStern | k = cXor | k = cUnlike | k = cEven : stacked (i + 4) (sibling i cs) 0 0 1 0 cs
 	k = cRange : stacked (i + 4) (sibling i cs) 0 0 0 1 cs
@@ -536,7 +546,7 @@ calls : i e cs ?
 	i < e : calls (i + 4) e cs
 
 callingBy : k i cs ?
-	k = cCall | k = cSlice | k = cSame | k = cForm | k = cEven : 1
+	k = cCall | k = cSlice | k = cSame | k = cForm | k = cEven | k = cLift | k = cLower : 1
 	k = cUnlike : listy i cs
 	k = cBuild : listIn (i + 4) (sibling i cs) cs
 
@@ -638,9 +648,13 @@ receiving : k n ?
 `行の答えを手元に置いて、書く所へ跳ぶ`
 rowed1 : t b f e i cs ?
 	cs ' (i + 5) >= 1000 : (running t) (cs ' (i + 6) > 0 & grounded) (reserve f) (code 0 b (rootsEnd b e 0 cs) (spot i 6) 0 [-1 f 0 e i] cs)~ tellBegin (told (sibling b cs) e [-1] 1 cs)~ (leave f) leapLine (labelled (spot i 6))~ (leave f) (leapSay `none`)
-	(running t) (cs ' (i + 6) > 0 & grounded) (reserve f) (code 0 b (rootsEnd b e 0 cs) (spot i 6) 0 [-1 f 0 e i] cs)~ (leave f) (leapSay (sayingAs (cs ' (i + 5))))~ (labelled (spot i 6))~ (leave f) (leapSay `none`)
+	(running t) (cs ' (i + 6) > 0 & grounded) (reserve f) (code 0 b (rootsEnd b e 0 cs) (spot i 6) 0 [-1 f 0 e i] cs)~ (leave f) (sayingOf (cs ' (i + 5)))~ (labelled (spot i 6))~ (leave f) (leapSay `none`)
 
-`答えの書き方`
+`答えの書き方。並びの並びは、型を渡す`
+sayingOf : k ?
+	k > 10 : (tierMark k) (leapSay `rows`)
+	leapSay (sayingAs k)
+
 sayingAs : k ?
 	k = 2 : `char`
 	k = 3 : `ints`
@@ -710,11 +724,17 @@ wording : k r ?
 	k = 2 : `0 で割ったので ` quote `!_` quote ` です（` (figures r)
 	[`当たる演算が無いので ` quote `!_` quote ` です（` (figures r)]
 
-generate : s cs ? opening1 (launches 0 cs) closing1 (parts 0 cs) saying (tells 0 cs & telling)~ (tables s cs)
+generate : s cs ? opening1 (launches 0 cs) closing1 (parts 0 cs) saying (tells 0 cs & telling)~ (spoken 0 cs & rowTelling)~ (tables s cs)
 
-`構造体を書く行が在るか`
+`並びの並びを書く行か、欄が在るか`
+spoken : i cs ?
+	i < ||cs|| & cs ' (i) = cRow & 10 < cs ' (i + 5) < 1000 : 1
+	i < ||cs|| & cs ' (i) = cTell & 10 < cs ' (i + 1) < 1000 : 1
+	i < ||cs|| : spoken (i + 4) cs
+
+`構造体か、並びの並びを書く行が在るか`
 tells : i cs ?
-	i < ||cs|| & cs ' (i) = cTell : 1
+	i < ||cs|| & (cs ' (i) = cTell | cs ' (i) = cRow & 10 < cs ' (i + 5) < 1000) : 1
 	i < ||cs|| : tells (i + 4) cs
 
 tables : s cs ? tab `.section .rodata` lf `sign_say_lf:` lf tab `.byte 10` lf `sign_say_void:` lf tab `.byte 33, 95, 10` lf `sign_say_gap:` lf tab `.byte 32` lf (datas 0 s cs) tab `.p2align 3` lf tab `.globl sign_note_text, sign_notes, sign_notes_end` lf `sign_note_text:` lf (notes 1 0 cs) tab `.bss` lf tab `.p2align 3` lf (homes 0 cs) `sign_area:` lf tab `.zero ` (figures (8 * (widest 0 1 cs)))~ lf (bedding (quilted 0 0 cs))~ `sign_notes:` lf (notes 0 0 cs) `sign_notes_end:` lf

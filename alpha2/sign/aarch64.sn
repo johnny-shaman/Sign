@@ -144,7 +144,9 @@ back : tab `ret` lf
 `---- 器 ----`
 
 `大きさ t の要素を、番地 x から手元へ`
+`並びの並びの要素は、番地の組`
 load1 : t x ?
+	t > 2 : tab `ldp x0, x27, [` x~ `]` lf
 	t = 1 : tab `ldr x0, [` x~ `]` lf
 	tab `ldr w0, [` x~ `]` lf
 
@@ -168,6 +170,12 @@ beginAt : k ? seatFrom `x28` k
 pourOn : tab `bl sign_pour` lf
 
 pourOff : tab `b sign_pour` lf
+
+`手元の器を、並びの要素1つ（番地の組）にして書き足す`
+perching : tab `bl sign_perch` lf
+
+`手元の、番地の組の並びの中を、続けて書き足す`
+pourRows : tab `bl sign_pour_rows` lf
 
 `途中の物の側へ、続けて書く始まりと、n バイト書いた終わり`
 sideStart : reach `ldr` `x0` `x16` `sign_spare`
@@ -199,10 +207,12 @@ pickItem : k m t v w z q ?
 
 scale : t ?
 	t = 1 : `3`
+	t > 2 : `4`
 	`2`
 
 pickTake : k m t x v ?
 	m = 1 : 0 > 1
+	t > 2 & k = cPart : tab `add x16, ` x~ `, x16, lsl #4` lf (load1 t `x16`)
 	k = cPart : load1 t [x~ `, x16, lsl #` (scale t)]
 	tab `add x0, ` x~ `, x16, lsl #` (scale t) lf (fetchEnd (endOf v))
 
@@ -234,7 +244,12 @@ glyphic : z ? tab `lsr x16, x0, #16` lf tab `cmp x16, #16` lf (wrong `hi` z 0) t
 pairing : o w ? (loaded `x17` w) (reach `str` (place `x17` w) `x16` [`sign_pair+` (figures o)])
 
 `並べた器を比べて、答えが無ければ z へ。k は 3 と 4 と 5 なら !== 、13 と 14 と 15 なら !=（5 と 15 は、浮動小数点の並び）`
-unlike1 : k z ? tab `bl ` (unlikeBy k) lf (wrong `eq` z 0)
+unlike1 : k z ? (contrast k) (wrong `eq` z 0)
+
+`並びの並び（型に 100 を足した物）なら、段の数と、底が浮動小数点かを渡す`
+contrast : k ?
+	k > 100 : tab `mov x16, #` (figures ((k - 100) / 10))~ lf tab `mov x17, #` (k % 2 = 1 & layer >= 2 & `1` | `0`) lf tab `bl sign_unlike_rows` lf
+	tab `bl ` (unlikeBy k) lf
 
 unlikeBy : k ?
 	k = 13 : `sign_apart8`
@@ -334,6 +349,7 @@ tellHand : t ?
 	t = 1 : putting 0
 	t = 2 : tab `bl sign_put_char` lf
 	t = 3 : tab `bl sign_tell_ints` lf
+	t > 10 : (tierMark t) tab `bl sign_tell_rows` lf
 	tab `bl sign_tell_text` lf
 
 tellMark : c ? tab `mov x0, #` (figures (c - \0 + 48))~ lf tab `bl sign_put_char` lf
@@ -347,6 +363,14 @@ leapLine : tab `str x30, [x29, #-8]!` lf tab `b .Lsay_lf` lf
 `中の並びは、2つ以上なら [ ] で、文字列は、バッククォートで囲む`
 telling : `sign_tell_ints:` lf tab `add x16, x0, #8` lf tab `cmp x16, x27` lf tab `b.eq .Ltell_run` lf tab `str x30, [x29, #-8]!` lf tab `stp x0, x27, [x29, #-16]!` lf (tellMark \[) tab `ldp x0, x27, [x29], #16` lf tab `bl .Ltell_run` lf (tellMark \]) tab `ldr x30, [x29], #8` lf tab `ret` lf `sign_tell_text:` lf tab `str x30, [x29, #-8]!` lf tab `stp x0, x27, [x29, #-16]!` lf (tellMark quote) tab `ldp x0, x1, [x29], #16` lf tab `bl sign_put_wide` lf (tellMark quote) tab `ldr x30, [x29], #8` lf tab `ret` lf
 
+`並びの並びの型を、書く所へ渡す`
+tierMark : t ? tab `mov x16, #` (figures t) lf
+
+`並びの並びを書く。.Ltell_line は、要素を、間を空けて並べるだけ。sign_tell_rows は、要素1つで、底まで1つずつの数なら裸で、ほかは [ ] で囲む（底の並びは、上と同じ）`
+rowTelling : `sign_say_rows:` lf tab `str x30, [x29, #-8]!` lf tab `bl .Ltell_line` lf tab `b .Lsay_lf` lf `.Ltell_line:` lf tab `str x30, [x29, #-8]!` lf tab `stp x27, x16, [x29, #-16]!` lf tab `str x0, [x29, #-8]!` lf `.Lline_next:` lf tab `ldr x0, [x29]` lf tab `ldr x16, [x29, #16]` lf tab `sub x16, x16, #10` lf tab `ldp x0, x27, [x0]` lf tab `bl sign_tell_rows` lf tab `ldr x0, [x29]` lf tab `add x0, x0, #16` lf tab `str x0, [x29]` lf tab `ldr x16, [x29, #8]` lf tab `cmp x0, x16` lf tab `b.eq .Lline_done` lf (tellMark space) tab `b .Lline_next` lf `.Lline_done:` lf tab `add x29, x29, #24` lf tab `ldr x30, [x29], #8` lf tab `ret` lf rowTold
+
+rowTold : `sign_tell_rows:` lf tab `cmp x16, #3` lf tab `b.eq sign_tell_ints` lf tab `cmp x16, #4` lf tab `b.eq sign_tell_text` lf tab `tbz x16, #0, .Lrow_open` lf tab `mov x1, x0` lf tab `mov x2, x27` lf tab `mov x3, x16` lf `.Lrow_peel:` lf tab `add x17, x1, #16` lf tab `cmp x17, x2` lf tab `b.ne .Lrow_open` lf tab `ldp x1, x2, [x1]` lf tab `sub x3, x3, #10` lf tab `cmp x3, #3` lf tab `b.ne .Lrow_peel` lf tab `add x17, x1, #8` lf tab `cmp x17, x2` lf tab `b.ne .Lrow_open` lf tab `mov x0, x1` lf tab `mov x27, x2` lf tab `b sign_tell_ints` lf `.Lrow_open:` lf tab `str x30, [x29, #-8]!` lf tab `stp x0, x27, [x29, #-16]!` lf tab `str x16, [x29, #-8]!` lf (tellMark \[) tab `ldr x16, [x29], #8` lf tab `ldp x0, x27, [x29], #16` lf tab `bl .Ltell_line` lf (tellMark \]) tab `ldr x30, [x29], #8` lf tab `ret` lf
+
 `2つの構造体の、点の欄。無い点は、値も 0`
 twinPoint : t v w p q a b z ? (into `x15` v) (strode `x15` p 1)~ (into `x16` w) (strode `x16` q 1)~ tab `ldr d0, ` (wordAt `x15` a)~ lf tab `ldr d1, ` (wordAt `x16` b)~ lf (twinWord t z) tab `ldr x15, ` (wordAt `x15` (a + 1))~ lf tab `ldr x16, ` (wordAt `x16` (b + 1))~ lf tab `cmp x15, x16` lf (wrong `ne` z 0)
 
@@ -359,7 +383,7 @@ twinHerd : v p o n ? (into `x15` v) (strode `x15` p 1)~ (twinEdge o n) (twinEdge
 
 twinEdge : o n ? tab `ldr x17, ` (wordAt `x15` o)~ lf tab `add x17, x17, x15` lf (reach `str` `x17` `x16` [`sign_pair+` (figures n)])
 
-twinSame : k z ? tab `bl ` (unlikeBy k) lf (wrong `ne` z 0)
+twinSame : k z ? (contrast k) (wrong `ne` z 0)
 
 `中の構造体の、在る無しがそろわなければ z へ、どちらも無ければ e へ`
 twinBoth : v w p q a b e z ? (into `x15` v) (strode `x15` p 1)~ tab `ldr x16, ` (wordAt `x15` a)~ lf tab `ldr x17, ` (wordAt `x15` (a + 1))~ lf tab `cmp x16, x17` lf tab `cset x16, ne` lf (into `x15` w) (strode `x15` q 1)~ tab `ldr x17, ` (wordAt `x15` b)~ lf tab `ldr x15, ` (wordAt `x15` (b + 1))~ lf tab `cmp x17, x15` lf tab `cset x17, ne` lf tab `cmp x16, x17` lf (wrong `ne` z 0) tab `cbz x16, .L` (figures e) lf

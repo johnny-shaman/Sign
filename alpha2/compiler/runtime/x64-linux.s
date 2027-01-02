@@ -384,6 +384,45 @@ sign_hold:
 	pop rax
 	pop r15
 	ret
+# 並びの要素になる器 [rax, r14) を、番地の組にして r15 へ書き足す。動きうる所（器のスタック2本の、今の行の分）に在る物は、先に要素の積み場へ写す。
+	.globl sign_perch
+sign_perch:
+	cmp rax, qword ptr [rip+sign_row_top]
+	jb .Lperch_here
+	cmp rax, qword ptr [rip+sign_high]
+	jb .Lperch_copy
+	cmp rax, qword ptr [rip+sign_under]
+	jb .Lperch_here
+.Lperch_copy:
+	push r15
+	mov r15, qword ptr [rip+sign_arena]
+	add r15, 7
+	and r15, -8
+	push r15
+	call sign_pour
+	mov qword ptr [rip+sign_arena], r15
+	mov r14, r15
+	pop rax
+	pop r15
+.Lperch_here:
+	mov qword ptr [r15], rax
+	mov qword ptr [r15+8], r14
+	add r15, 16
+	ret
+# 番地の組の並び [rax, r14) の中の器を、順に r15 へ写す（1段下ろす）。
+	.globl sign_pour_rows
+sign_pour_rows:
+	cmp rax, r14
+	je .Lpour_done
+	push r14
+	push rax
+	mov r14, qword ptr [rax+8]
+	mov rax, qword ptr [rax]
+	call sign_pour
+	pop rax
+	pop r14
+	add rax, 16
+	jmp sign_pour_rows
 # [rax, r14) を、rcx から始まる所へ置いて、そこを r15 にする（もう居れば写さない）。いつも、下へ動かすか、重ならない。
 sign_land:
 	cmp rax, rcx
@@ -526,6 +565,10 @@ sign_slice4:
 	.globl sign_slice8
 sign_slice8:
 	mov ecx, 3
+	jmp .Lslice
+	.globl sign_slice16
+sign_slice16:
+	mov ecx, 4
 .Lslice:
 	mov rdx, rsi
 	sub rdx, rdi
@@ -560,8 +603,9 @@ sign_slice8:
 	push r15
 	mov r15, qword ptr [rip+sign_spare]
 	mov rax, r15
-	cmp ecx, 2
-	jne .Lslice_back8
+	cmp ecx, 3
+	je .Lslice_back8
+	ja .Lslice_back16
 .Lslice_back4:
 	mov edx, dword ptr [rdi+r8*4]
 	mov dword ptr [r15], edx
@@ -569,6 +613,18 @@ sign_slice8:
 	dec r8
 	cmp r8, r9
 	jge .Lslice_back4
+	jmp .Lslice_done
+.Lslice_back16:
+	mov rcx, r8
+	shl rcx, 4
+	mov rdx, qword ptr [rdi+rcx]
+	mov qword ptr [r15], rdx
+	mov rdx, qword ptr [rdi+rcx+8]
+	mov qword ptr [r15+8], rdx
+	add r15, 16
+	dec r8
+	cmp r8, r9
+	jge .Lslice_back16
 	jmp .Lslice_done
 .Lslice_back8:
 	mov rdx, qword ptr [rdi+r8*8]
@@ -630,6 +686,86 @@ sign_unlike:
 .Lunlike_end:
 	pop rdi
 	pop rsi
+	ret
+# sign_pair に置いた2つの、番地の組の並びの中が同じなら、等しいの旗を立てる。ecx は組の階の数（並びの並びなら 1）、edx は、底が浮動小数点なら 1。潰すのは rcx と rdx と xmm0 だけ。
+	.globl sign_unlike_rows
+sign_unlike_rows:
+	push r8
+	push r9
+	push r10
+	push r11
+	push rsi
+	push rdi
+	mov rsi, qword ptr [rip+sign_pair]
+	mov r8, qword ptr [rip+sign_pair+8]
+	mov rdi, qword ptr [rip+sign_pair+16]
+	mov r9, qword ptr [rip+sign_pair+24]
+	call .Lrows_same
+	pop rdi
+	pop rsi
+	pop r11
+	pop r10
+	pop r9
+	pop r8
+	ret
+# [rsi, r8) と [rdi, r9)
+.Lrows_same:
+	mov r10, r8
+	sub r10, rsi
+	mov r11, r9
+	sub r11, rdi
+	cmp r10, r11
+	jne .Lrows_ret
+	test ecx, ecx
+	je .Lrows_flat
+.Lrows_next:
+	cmp rsi, r8
+	je .Lrows_ret
+	push rsi
+	push r8
+	push rdi
+	push r9
+	push rcx
+	mov r8, qword ptr [rsi+8]
+	mov rsi, qword ptr [rsi]
+	mov r9, qword ptr [rdi+8]
+	mov rdi, qword ptr [rdi]
+	dec ecx
+	call .Lrows_same
+	pop rcx
+	pop r9
+	pop rdi
+	pop r8
+	pop rsi
+	jne .Lrows_ret
+	add rsi, 16
+	add rdi, 16
+	jmp .Lrows_next
+.Lrows_flat:
+	test edx, edx
+	jne .Lrows_reals
+.Lrows_words:
+	cmp rsi, r8
+	je .Lrows_ret
+	mov r10d, dword ptr [rsi]
+	cmp r10d, dword ptr [rdi]
+	jne .Lrows_ret
+	add rsi, 4
+	add rdi, 4
+	jmp .Lrows_words
+.Lrows_reals:
+	cmp rsi, r8
+	je .Lrows_ret
+	movsd xmm0, qword ptr [rsi]
+	ucomisd xmm0, qword ptr [rdi]
+	jne .Lrows_ret
+	jp .Lrows_nan
+	add rsi, 8
+	add rdi, 8
+	jmp .Lrows_reals
+.Lrows_nan:
+	test rsp, rsp
+.Lrows_ret:
 	ret
 # sign_pair に置いた2つの器が、どちらも要素1つで、中が違う時だけ、等しいの旗を下ろす。潰すのは rcx と rdx だけ。
 	.globl sign_apart4

@@ -108,7 +108,17 @@ formed : i l r fs s ts ?
 	definedIn (sibling (i + 4) ts) (sibling i ts) ts & spilt (i + 8) s ts : amended i l r fs s ts
 	definedIn (i + 4) (sibling i ts) ts & midway (i + 4) (sibling i ts) 0 s ts : leaf cRefuse 2 r
 	definedIn (i + 4) (sibling i ts) ts : stagedAs r (rowsMade (i + 4) (i + 4) (sibling i ts) l fs s ts)
-	leaf cRefuse 3 r
+	strewing (i + 4) (sibling i ts) s ts | acting (i + 4) (sibling i ts) l fs s ts : leaf cRefuse 3 r
+	node cRows 1 r (bareRows (i + 4) (sibling i ts) l fs s ts)
+
+`鍵の無い行だけの括り。行ごとに、要素1つ`
+bareRows : j e l fs s ts ?
+	j < e : (made (j + 4) l (ts ' (j + 1)) fs s ts)~ (bareRows (sibling j ts) e l fs s ts)
+
+`関数だけの行が在るか`
+acting : j e l fs s ts ?
+	j < e & active (skin (j + 4) ts) l fs s ts : 1
+	j < e : acting (sibling j ts) e l fs s ts
 
 `撒く行の後ろに、撒かない行が在るか。n は、撒く行をもう見たか`
 midway : j e n s ts ?
@@ -404,6 +414,13 @@ firm : k i n cs ?
 	k = cCall & n > 0 : firmCall i (n - 1) cs
 	k = cTake & n > 0 & cs ' (i + 1) < 0 & cs ' (i + 5) >= 0 : firmTake i (n - 1) cs
 	k = cCase : firmRows (i + 4) (sibling i cs) n cs
+	k = cRows | k = cBuild : firmIn (i + 4) (sibling i cs) n cs
+	k = cLift : firmAt (i + 4) n cs
+
+`どれか1つでも、必ず在るか`
+firmIn : j e n cs ?
+	j < e & firmAt j n cs : 1
+	j < e : firmIn (sibling j cs) e n cs
 
 firmAt : i n cs ? firm (cs ' (i)) i n cs
 
@@ -555,6 +572,7 @@ kindPoured : t x f us ?
 
 pouredKind : k us ?
 	shaped k : kindPoured 0 (firstOf k) (endingOf k us) us
+	10 < k < 1000 : k - 10
 	k
 
 `構造体の == と !== 。欄の名前がそろわなければ、等しくない。t は cSame の甲、q は、立った時に右の辺を返すか`
@@ -605,9 +623,10 @@ kindWrite : k i e us cs ?
 	(shaped k ; 1) | infirm (i + 4) 8 cs | unsuited (sibling (i + 4) cs) (sibling i cs) k (hauntOf (i + 4) e cs) e us cs : -2
 	k
 
-`書く値の中の断り`
+`書く値の中の断り。並びの並びは、中身の置き場が行の終わりに消えるので、まだ書けない`
 spoiled : j f e us cs ?
 	j < f & faceKind (kind (j + 8) e us cs) < 0 : faceKind (kind (j + 8) e us cs)
+	j < f & 10 < kind (j + 8) e us cs < 1000 : -3
 	j < f : spoiled (sibling j cs) f e us cs
 
 unsuited : j f k g e us cs ?

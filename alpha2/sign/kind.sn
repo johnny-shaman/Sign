@@ -12,6 +12,7 @@
 `  5  文字を2つ以上並べただけの、長さの決まった器。文字列と合わされば文字列。行の答えに書く時は間を空けるので、そこと、渡す所と、切り出す所は、まだ断る`
 `  1000 から  構造体。どんな欄が在るかは、実体の表に置く（struct.sn）`
 `  10 億 から  関数の番地（$f）。どの関数かと、口の数を、型が持つ（refAt）。命令には残らず、席も無い`
+` 13 から  並びの並び。要素の型に 10 を足した物（13 は数の並びの並び、14 は文字列の並び、23 は 13 の並び）`
 `  負  合わない。符号を返せば、断る理由の番号`
 ``
 `決め方は3段で、型は回して探さずに、木を降りて出す。`
@@ -19,7 +20,7 @@
 `  2. firmed    再帰で、まだ途中の実体を読んだ所を確かめる。初めの回りでは、分からない物を含む計算と並びの型は、まだ決めない。変わらなくなったら、残りはいつも無い物と読んで、もう一度確かめる`
 `  3. typed     表のとおりに、木を1度だけ書き直す。点を器の所へ渡す時は、1つだけの並びに包む。途中の型で足しただけの実体は、書かない`
 ``
-`実体の表は、[大きさ 番号 節 答えの型 口の型…] の並びである。値の定義は、口の無い実体。実体は、表の中の場所で呼ぶ。始めの1つは表の頭で、[4 -1 直し 回り] である。直しは、降りた後で型の変わった実体が在れば 1、回りは、分からない物を決めない間は 0。`
+`実体の表は、[大きさ 番号 節 答えの型 口の型…] の並びである。値の定義は、口の無い実体。実体は、表の中の場所で呼ぶ。始めの1つは表の頭で、[4 段 直し 回り] である。段は、並びを1段上げる所の在るプログラムなら 1、無ければ -1。直しは、降りた後で型の変わった実体が在れば 1、回りは、分からない物を決めない間は 0。`
 
 `---- 型の決まった木の、節の種類の続き ----`
 
@@ -37,6 +38,8 @@ cStern : 99
 cReal : 102
 `浮動小数点の数を、いちばん近い整数に（真ん中なら、0 から遠い方）。Int に入らなければ無い`
 cWord : 103
+`番地の組の並びを、1段下ろして書き足す（並びの並びの、後置の ~）。並びの子にだけ置く。1段上げる cLift（value.sn）も、書き直した後は、並びの子の、要素1つ`
+cLower : 121
 
 `---- 型を合わせる ----`
 
@@ -47,16 +50,23 @@ herd : k ?
 	k
 
 `器の要素の型`
-grain : k ? (herd k) - 2
+grain : k ?
+	10 < k < 1000 : k - 10
+	(herd k) - 2
 
-`2つの道の型。点と器は、器に合わせる`
+`2つの道の型。点と器は、器に合わせる。並びの並びと合わされるのは、同じ段の物と、数1つだけ（数1つは、何段上げても同じ物）`
 merge : a b ?
 	a < 0 : a
 	b < 0 : b
 	a = 0 : b
 	b = 0 | a = b : a
 	herd a = herd b : herd a
+	a = 1 & nestled b : b
+	b = 1 & nestled a : a
 	-10
+
+`数の並びの並びか`
+nestled : k ? 10 < k < 1000 & k % 2 = 1
 
 `数として読む物の、答えの型`
 numeral : k ?
@@ -111,9 +121,9 @@ kindBy : k i e us cs ?
 	k = cVia : kindVia (kind (i + 4) e us cs) (kinds (right i cs) (sibling i cs) e us cs) us
 	k = cCase : kindCase (i + 4) (sibling i cs) e us cs
 	k = cBuild & cs ' (i + 1) = 2 & distant (kind (i + 4) e us cs) : kindVia (kind (i + 4) e us cs) (kinds (right i cs) (sibling i cs) e us cs) us
-	k = cBuild & cs ' (i + 1) = 1 : pouredKind (kindBuild (i + 4) (sibling i cs) 0 e us cs) us
+	k = cBuild & cs ' (i + 1) = 1 : pouredKind (leveled (kindBuild (i + 4) (sibling i cs) 0 e us cs) i e us cs) us
 	k = cBuild & twice1 (i + 4) (sibling i cs) 0 e us cs : -2
-	k = cBuild : kindBuild (i + 4) (sibling i cs) 0 e us cs
+	k = cBuild : leveled (kindBuild (i + 4) (sibling i cs) 0 e us cs) i e us cs
 	k = cPart : kindPart (kind (i + 4) e us cs) (kind (right i cs) e us cs) (right i cs) (cs ' (i + 1)) us cs
 	k = cRest : kindRest (kind (i + 4) e us cs) (kind (right i cs) e us cs) (right i cs) (cs ' (i + 1)) cs
 	k = cForm : kindForm (traitsFrom i e us cs) us
@@ -123,6 +133,8 @@ kindBy : k i e us cs ?
 	k = cPeek : kindPeek (cs ' (i + 1)) e us cs
 	k = cTake : kindTake (kind (i + 8) e us cs) (cs ' (i + 1)) (cs ' (i + 5)) us
 	k = cSlice : kindSlice (kind (i + 4) e us cs) (kind (right i cs) e us cs) (kind (sibling (right i cs) cs) e us cs)
+	k = cLift : raised1 (kind (i + 4) e us cs)
+	k = cRows : kindRows (deepened 0 (i + 4) (sibling i cs) e us cs) (cs ' (i + 1)) i e us cs
 	0
 
 kindArith : c a b i e us cs ?
@@ -299,6 +311,54 @@ kindBuild : j f t e us cs ?
 	sibling j cs < f & callable j cs : -4
 	kindBuild (sibling j cs) f (blend t (kind j e us cs)) e us cs
 
+`1段上げた型。点は、何段上げても、その点（[x] ⇒ x）`
+raised1 : k ?
+	k <= 2 : k
+	3 <= k <= 4 | 10 < k < 90 : k + 10
+	-3
+
+`要素を1つずつに並べる , の型。t は、辺のいちばん深い型。q は、複数行の括りなら 1。どの辺も点なら、空白で並べたのと同じ（数なら 3、文字なら 5）`
+kindRows : t q i e us cs ?
+	t <= 0 | (q = 0 | t <= 2) & sole1 (i + 4) (sibling i cs) 0 e us cs : t
+	t <= 2 : t * 2 + 1
+	q = 1 : raised1 t
+	paired1 (i + 4) (sibling i cs) 0 e us cs : raised1 t
+	-3
+
+deepened : t j f e us cs ?
+	j >= f : t
+	us ' 3 = 0 & kind j e us cs = 0 : 0
+	deepened (deeper1 t (kind j e us cs)) (sibling j cs) f e us cs
+
+`段の違う並びどうしは、揃え方がまだ無い`
+deeper1 : t k ?
+	t < 0 | k = 0 | t = k : t
+	k < 0 | t = 0 : k
+	t = 1 & (k = 3 | nestled k) : k
+	k = 1 & (t = 3 | nestled t) : t
+	-3
+
+`, の辺が、並び1つだけ残ることが無いか（残った並びは、1段上げない）。必ず在る点が在れば、それで足りる`
+paired1 : j f n e us cs ?
+	n > 1 : 1
+	j < f & firm (cs ' (j)) j 8 cs : paired1 (sibling j cs) f (n + 1 + (kind j e us cs <= 2 & 1 | 0)) e us cs
+	j < f : paired1 (sibling j cs) f n e us cs
+
+`段の違う物を繋いだ型 k。いちばん深い並びが無くなると、答えの段が変わるので、それは必ず在る物だけ`
+leveled : k i e us cs ?
+	10 < k < 1000 & shallow (i + 4) (sibling i cs) k e us cs & (1 ; anchored (i + 4) (sibling i cs) k e us cs) : -3
+	k
+
+`k より段の浅い並びが在るか`
+shallow : j f k e us cs ?
+	j < f & 2 < kind j e us cs < k : 1
+	j < f : shallow (sibling j cs) f k e us cs
+
+`必ず在る、型 k の物が在るか`
+anchored : j f k e us cs ?
+	j < f & kind j e us cs = k & firm (cs ' (j)) j 8 cs : 1
+	j < f : anchored (sibling j cs) f k e us cs
+
 `関数が残るかもしれない節か。((1 / 0) | inc) や、実引数の無い inc (1 / 0) は、後ろの物がその口に入る（alpha1/docs/value_spec.md の V3）。入れ直す形はまだ無い`
 callable : i cs ? callableBy (cs ' (i)) i cs
 
@@ -309,7 +369,8 @@ callableBy : k i cs ?
 	k = cOr | k = cXor : callable (i + 4) cs | callable (right i cs) cs
 	k = cAnd | k = cWhen | k = cUnless : callable (right i cs) cs
 	k = cCase : callableIn (i + 4) (sibling i cs) cs
-	k = cBuild & cs ' (i + 1) = 0 & (1 ; certainIn (i + 4) (sibling i cs) cs) : callableIn (i + 4) (sibling i cs) cs
+	k = cLift : callable (i + 4) cs
+	(k = cRows | k = cBuild & cs ' (i + 1) = 0) & (1 ; certainIn (i + 4) (sibling i cs) cs) : callableIn (i + 4) (sibling i cs) cs
 
 `在るとは限らない引数が在るか`
 unsure : j e cs ?
@@ -336,10 +397,17 @@ definitionAt : g i cs ?
 blend : t k ?
 	t < 0 | k = 0 : t
 	k < 0 | t = 0 : k
-	herd t != herd k | t >= 1000 : -3
+	t >= 1000 | k >= 1000 : -3
+	t > 10 | k > 10 : stacked1 t k
+	herd t != herd k : -3
 	t = 4 | k = 4 : 4
 	t = 1 | t = 3 : 3
 	5
+
+`並びの並びと繋ぐ。段の浅い方は、要素1つになる。文字1つと、文字を並べただけの器は、まだ上げられない`
+stacked1 : t k ?
+	t % 2 != k % 2 | t = 2 | k = 2 | t = 5 | k = 5 : -3
+	most t k
 
 `---- 実体の表 ----`
 
@@ -440,30 +508,43 @@ descendingHome : g t ws ?
 
 `---- 確かめる ---- 途中の実体を読んだ所（再帰）は、降りた時には決まっていない。変わらなくなるまで、表の全部を出し直す。再帰が無ければ1回で済む`
 
-settled1 : cs ? firmed 0 (surveyed 0 [4 -1 0 0] cs) cs
+settled1 : cs ? firmed 0 (surveyed 0 [4 (raising 0 cs) 0 0] cs) cs
+
+raising : i cs ?
+	i < ||cs|| & (cs ' (i) = cLift | cs ' (i) = cRows) : 1
+	i < ||cs|| : raising (i + 4) cs
+	-1
 
 `n は回りの数`
 firmed : n us cs ? firmedBy n us [(us ' [0 ~ 3]) (widened 4 n us cs)] cs
 
 firmedBy : n us vs cs ?
 	vs == us : reviewing n us (surveyed 0 (reviewed 4 us cs) cs) cs
-	firmed (n + 1) [4 -1 1 (vs ' 3~)] cs
+	firmed (n + 1) [4 (vs ' 1) 1 (vs ' 3~)] cs
 
 reviewing : n us vs cs ?
-	||vs|| > ||us|| : firmed (n + 1) [4 -1 1 (vs ' 3~)] cs
+	||vs|| > ||us|| : firmed (n + 1) [4 (vs ' 1) 1 (vs ' 3~)] cs
 	us ' 3 = 1 : us
 	firmed n [(us ' [0 ~ 2]) 1 (us ' 4~)] cs
 
 widened : u n us cs ?
 	u < ||us|| & us ' (u + 1) < 0 : (us ' [u ~ (u + us ' (u) - 1)])~ (widened (u + us ' (u)) n us cs)
-	u < ||us|| : (us ' [u ~ (u + 2)])~ (agreed (us ' (u + 3)) (kind (us ' (u + 2) + 4) (seatsKnown u us) us cs) n us)~ (us ' (u) > 4 & us ' [(u + 4) ~ (u + us ' (u) - 1)])~ (widened (u + us ' (u)) n us cs)
+	u < ||us|| : (us ' [u ~ (u + 2)])~ (agreed (us ' (u + 3)) (kind (us ' (u + 2) + 4) (seatsKnown u us) us cs) n u us cs)~ (us ' (u) > 4 & us ' [(u + 4) ~ (u + us ' (u) - 1)])~ (widened (u + us ' (u)) n us cs)
 
 `今までの型 a と、いま出た型 k を合わせる。合わなければ、途中の型だったので取り替える（回りの数には上限があり、越えたら、書き直す段が断る）`
-agreed : a k n us ?
+agreed : a k n u us cs ?
+	k < 0 & a > 0 & us ' 3 = 1 & n < 200 : afresh a (kind (us ' (u + 2) + 4) (seatsKnown u us) (unread u us) cs)
 	k <= 0 : a
 	merge a k > 0 : merge a k
 	us ' 3 = 1 & n < 200 : k
 	a
+
+`自分の答えを、まだ分からない物として出し直した型 k。並びの並びを作る再帰は、中の並びの型が後から決まるので、始めの型が残っていると合わない`
+afresh : a k ?
+	k > 0 : k
+	a
+
+unread : u us ? (us ' [0 ~ (u + 2)]) 0 (after1 (u + 4) us)
 
 `---- 木を書き直す。w は、要る型（0 なら、そのまま）、r は今の行 ----`
 
@@ -556,7 +637,7 @@ cast : i w r e us cs ? castBy (kind i e us cs) i w (lineAt i r cs) e us cs
 castBy : k i w r e us cs ?
 	k < 0 : leaf cRefuse (0 - k) r
 	k >= afar : emit (cs ' (i)) 1 1 i r e us cs
-	k = 1 & w = 3 | k = 2 & w = 4 : lone k (emit (cs ' (i)) k k i r e us cs)
+	1 <= k <= 2 & k < w < 1000 : upTo k w (emit (cs ' (i)) k k i r e us cs)
 	w > 0 : emit (cs ' (i)) k (plainly1 w) i r e us cs
 	emit (cs ' (i)) k k i r e us cs
 
@@ -572,12 +653,22 @@ lone : k xs ?
 	xs ' 0 = cInt : node cData 0 k xs
 	node cBuild 0 k xs
 
+`型 k の物 xs を、型 w まで上げる`
+upTo : k w xs ?
+	k >= w : xs
+	k <= 2 : upTo (herd k) w (lone k xs)
+	upTo (k + 10) w (node cBuild 0 k (node cLift 0 0 xs))
+
+`番地の組の並び xs を、1段下ろして、型 k の並びに`
+sunk : k xs ? node cBuild 0 (grain k) (node cLower 0 0 xs)
+
 `c は節の種類、k は今の型、w は出す型`
 emit : c k w i r e us cs ?
 	c = cInt | c = cNone | c = cOver | c = cText : whole i cs
 	c = cChar : leaf cInt (cs ' (i + 1)) 0
 	c = cFun | c = cSeat & e ' (cs ' (i + 1) + 1) >= afar : leaf cInt 0 0
 	c = cSeat & cs ' (i + 2) = 1 & shaped (e ' (cs ' (i + 1) + 1)) : pouredIn k (leaf cSeat (seatAt (cs ' (i + 1)) e) (e ' (cs ' (i + 1) + 1))) (e ' (cs ' (i + 1) + 1)) w 0 us
+	c = cSeat & cs ' (i + 2) = 1 & 10 < e ' (cs ' (i + 1) + 1) < 1000 : sunk k (leaf cSeat (seatAt (cs ' (i + 1)) e) (e ' (cs ' (i + 1) + 1)))
 	c = cSeat : leaf cSeat (seatAt (cs ' (i + 1)) e) k
 	(c = cHome | c = cThis | c = cLend) & shaped k & hauntOf i e cs >= 0 : rewoven (hauntOf i e cs) (decayed k us) i e us cs
 	c = cThis | c = cLend : cast (i + 4) w r e us cs
@@ -601,7 +692,11 @@ emit : c k w i r e us cs ?
 	c = cVia | c = cBuild & cs ' (i + 1) = 2 & distant (kind (i + 4) e us cs) : dialed (unitFor (refTo (kind (i + 4) e us cs)) (kinds (right i cs) (sibling i cs) e us cs) us) k (i + 4) (sibling i cs) r e us cs
 	c = cCase : node c 0 w (rowsAs (i + 4) (sibling i cs) w r e us cs)
 	c = cBuild & cs ' (i + 1) = 1 & shaped (kind (i + 4) e us cs) : pouredAs k (kind (i + 4) e us cs) (i + 4) w r e us cs
-	c = cBuild : builtAs k w i r e us cs
+	c = cBuild & cs ' (i + 1) = 1 & us ' 1 = 1 & 10 < kindBuild (i + 4) (sibling i cs) 0 e us cs < 1000 : sunk k (builtAs (kindBuild (i + 4) (sibling i cs) 0 e us cs) 0 i r e us cs)
+	c = cRows & k > 10 & (cs ' (i + 1) = 1 | (1 ; sole1 (i + 4) (sibling i cs) 0 e us cs)) : forewarned (i + 4) (sibling i cs) w (node cBuild 0 (grain k) (lifts (i + 4) (sibling i cs) (grain k) r e us cs)) r e us cs
+	c = cBuild | c = cRows : builtAs k w i r e us cs
+	c = cLift & k <= 2 : cast (i + 4) w r e us cs
+	c = cLift : upTo (kind (i + 4) e us cs) k (cast (i + 4) 0 r e us cs)
 	c = cForm : builtForm k i r e us cs
 	c = cWrite : builtWrite (hauntOf (i + 4) e cs) k i r e us cs
 	c = cPeek & k = 0 : leaf cNone 0 0
@@ -690,15 +785,19 @@ sameAs : t k a b i r e us cs ?
 	t = 0 : node cUnlike (relationAs 6 a b) (cs ' (i + 2)) (limbs (i + 4) (sibling i cs) r e us cs)
 	k = 0 : spent (i + 4) (sibling i cs) r e us cs
 	k <= 2 : node cMatch (relationAs 5 a b) (cs ' (i + 2)) (limbs (i + 4) (sibling i cs) r e us cs)
+	k > 10 : node cSame (herdAs k) k [(cast (i + 4) k r e us cs)~ (cast (right i cs) k r e us cs)]
 	node cSame (k = 3 & layer >= 2 & 1 | 0) k [(cast (i + 4) k r e us cs)~ (cast (right i cs) k r e us cs)]
 
+`並びの並びの != は、両方在れば無い`
 `器の !== は、甲に型を持つ cUnlike。!= は、甲に 10 を足して持つ（要素が1つずつの時だけ、その要素を比べる。ほかは、両方在れば無く、片方なら在る方）`
 unlikeAs : c k i r e us cs ?
+	c = cUnlike & k > 10 : node cXor 0 k [(cast (i + 4) k r e us cs)~ (cast (right i cs) k r e us cs)]
 	c = cUnlike : node cUnlike ((herdAs k) + 10) (cs ' (i + 2)) [(cast (i + 4) k r e us cs)~ (cast (right i cs) k r e us cs)]
 	node cUnlike (herdAs k) (cs ' (i + 2)) [(cast (i + 4) k r e us cs)~ (cast (right i cs) k r e us cs)]
 
-`浮動小数点の並びは、5`
+`浮動小数点の並びは、5。並びの並びは、型に 100 を足す`
 herdAs : k ?
+	k > 10 : k + 100
 	k = 3 & layer >= 2 : 5
 	k
 
@@ -732,6 +831,7 @@ noisy : i e cs ?
 builtRest : k w i r e us cs ?
 	k = 0 : leaf cNone 0 0
 	sole1 (i + 4) (sibling i cs) 0 e us cs : cast (sole1 (i + 4) (sibling i cs) 0 e us cs) w r e us cs
+	k > 10 : node cBuild 0 (grain k) (parcels (i + 4) (sibling i cs) k r e us cs)
 	builtOf (grain k) (joined1 (chunks (i + 4) (sibling i cs) r e us cs))
 
 `いつも無い物を除いて、残る要素が1つだけなら、その番号。n は、今までに在った物`
@@ -744,6 +844,17 @@ sole1 : j f n e us cs ?
 chunks : j f r e us cs ?
 	j < f & kind j e us cs != 0 : (cast j 0 r e us cs) (chunks (sibling j cs) f r e us cs)
 	j < f : chunks (sibling j cs) f r e us cs
+
+`並びの並びの要素。型 k の物は、そのまま繋ぎ、段の浅い物は、要素1つにする`
+parcels : j f k r e us cs ?
+	j < f & kind j e us cs = k : (cast j 0 r e us cs)~ (parcels (sibling j cs) f k r e us cs)
+	j < f & kind j e us cs != 0 : (node cLift 0 0 (upTo (kind j e us cs) (grain k) (cast j 0 r e us cs)))~ (parcels (sibling j cs) f k r e us cs)
+	j < f : parcels (sibling j cs) f k r e us cs
+
+`どれも、要素1つに。t は要素の型`
+lifts : j f t r e us cs ?
+	j < f & kind j e us cs != 0 : (node cLift 0 0 (cast j t r e us cs))~ (lifts (sibling j cs) f t r e us cs)
+	j < f : lifts (sibling j cs) f t r e us cs
 
 `隣り合う字面を、1つの cData に寄せる。要素の型は、builtOf が書く`
 joined1 : xs ? joinedAt (plainly 0 xs) xs

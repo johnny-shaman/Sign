@@ -71,6 +71,11 @@ cSlice : 92
 `== なら甲が 1、!== なら 0。乙は cMatch と同じ`
 cSame : 93
 
+`1段上げる（前置の ~）。子は1つ。乙は行`
+cLift : 119
+`要素を、そのまま1つずつ並べる（, と、複数行の括り）。甲は , なら 0、括りなら 1、乙は行`
+cRows : 120
+
 `関数の番地（$f）。甲は関数の番号、乙は口の数`
 cFun : 100
 `番地の指す関数への適用（@f x）。子は、番地と実引数。乙は行`
@@ -247,7 +252,7 @@ scattered : xs r ?
 	xs ' 0 = cSeat : leaf cSeat (xs ' 1) 1
 	node cBuild 1 r xs
 
-`後置 ~ の付いた項（x~・~x~）なら、その中身。並びは1段までなので、1段下ろしても同じ物`
+`後置 ~ の付いた項（x~・~x~）なら、その中身`
 spilt : i s ts ?
 	ts ' (i) = aTerm & ts ' (i + 4) = aPre & tilde (i + 4) s ts : spiltTo (i + 8) (sibling i ts) s ts
 	ts ' (i) = aTerm & ts ' (i + 4) != aPre & sibling (i + 4) ts < sibling i ts : spiltTo (i + 4) (sibling i ts) s ts
@@ -386,7 +391,7 @@ wornBy : c n j e l r fs s ts ?
 	c = \- : node cMinus 0 r (worn j e l r fs s ts)
 	c = \! & n = 1 : node cNot 0 r (worn j e l r fs s ts)
 	c = \! : node cFlip 0 r (worn j e l r fs s ts)
-	c = \~ : leaf cRefuse 3 r
+	c = \~ & n = 1 : node cLift 0 r (worn j e l r fs s ts)
 	c = \$ & n = 1 & sibling j ts = e & ts ' (j) = aName : lifted (tagOf (ts ' (j + 1)) 0 fs) fs ts | leaf cRefuse 5 r
 	leaf cRefuse 5 r
 
@@ -410,10 +415,16 @@ pairedAs : k c a b i l r fs s ts ?
 	k = aCompare & c = \! : node cUnlike 6 (later2 a b l fs ts) (sides a b l r fs s ts)
 	k = aCompare : decided (node cMatch (relation i s ts) (later2 a b l fs ts) (sides a b l r fs s ts))
 	k = 30 | k = 31 | 35 <= k <= 38 : node cArith (calculus c) r (sides a b l r fs s ts)
-	k = aComma | k = 29 : leaf cRefuse 3 r
+	k = aComma : node cRows 0 r [(made a l r fs s ts) (flanks b l r fs s ts)]
+	k = 29 : leaf cRefuse 3 r
 	leaf cRefuse 6 r
 
 sides : a b l r fs s ts ? (made a l r fs s ts) (made b l r fs s ts)
+
+`, の右の辺。右に , が続けば、同じ並びの続き`
+flanks : i l r fs s ts ?
+	ts ' (i) = aComma : (made (i + 4) l r fs s ts)~ (flanks (right i ts) l r fs s ts)
+	made i l r fs s ts
 
 `演算の番号`
 calculus : c ?
@@ -559,6 +570,7 @@ leaving : k i l fs s ts ?
 	k = 21 | k = aEither | k = aComma : leaving (ts ' (i + 4)) (i + 4) l fs s ts | leaving (ts ' (right i ts)) (right i ts) l fs s ts
 	k = 23 : leaving (ts ' (right i ts)) (right i ts) l fs s ts
 	k = aUnit : 1
+	k = aTerm & tilde (i + 4) s ts & sibling (i + 8) ts = sibling i ts : leaving (ts ' (i + 8)) (i + 8) l fs s ts
 	active i l fs s ts
 
 `枝のある本体の、枝の前か間に在る、裸の行の行番号（仕様 R130）。b は今までに見た裸の行、w は枝が今までに在ったか`

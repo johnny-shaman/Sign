@@ -391,6 +391,51 @@ sign_hold:
 	pop x28
 	pop x30
 	ret
+// 並びの要素になる器 [x0, x27) を、番地の組にして x28 へ書き足す。動きうる所（器のスタック2本の、今の行の分）に在る物は、先に要素の積み場へ写す。
+	.globl sign_perch
+sign_perch:
+	get x16, sign_row_top
+	cmp x0, x16
+	b.lo .Lperch_here
+	get x16, sign_high
+	cmp x0, x16
+	b.lo .Lperch_copy
+	get x16, sign_under
+	cmp x0, x16
+	b.lo .Lperch_here
+.Lperch_copy:
+	push x30
+	push x28
+	get x28, sign_arena
+	add x28, x28, #7
+	and x28, x28, #-8
+	push x28
+	bl sign_pour
+	lea x16, sign_arena
+	str x28, [x16]
+	mov x27, x28
+	pop x0
+	pop x28
+	pop x30
+.Lperch_here:
+	stp x0, x27, [x28], #16
+	ret
+// 番地の組の並び [x0, x27) の中の器を、順に x28 へ写す（1段下ろす）。
+	.globl sign_pour_rows
+sign_pour_rows:
+	push x30
+.Lpour_row:
+	cmp x0, x27
+	b.eq .Lpour_rows_done
+	stp x0, x27, [x29, #-16]!
+	ldp x0, x27, [x0]
+	bl sign_pour
+	ldp x0, x27, [x29], #16
+	add x0, x0, #16
+	b .Lpour_row
+.Lpour_rows_done:
+	pop x30
+	ret
 // [x0, x27) を、x16 から始まる所へ置いて、そこを x28 にする（もう居れば写さない）。いつも、下へ動かすか、重ならない。
 sign_land:
 	cmp x0, x16
@@ -521,6 +566,10 @@ sign_slice4:
 	.globl sign_slice8
 sign_slice8:
 	mov x17, #3
+	b .Lslice
+	.globl sign_slice16
+sign_slice16:
+	mov x17, #4
 .Lslice:
 	sub x15, x2, x1
 	asr x15, x15, x17                 // 要素の数
@@ -549,14 +598,23 @@ sign_slice8:
 	mov x5, x28
 	get x28, sign_spare
 	mov x0, x28
-	cmp x17, #2
-	b.ne .Lslice_back8
+	cmp x17, #3
+	b.eq .Lslice_back8
+	b.hi .Lslice_back16
 .Lslice_back4:
 	ldr w16, [x1, x3, lsl #2]
 	str w16, [x28], #4
 	sub x3, x3, #1
 	cmp x3, x4
 	b.ge .Lslice_back4
+	b .Lslice_done
+.Lslice_back16:
+	add x16, x1, x3, lsl #4
+	ldp x16, x17, [x16]
+	stp x16, x17, [x28], #16
+	sub x3, x3, #1
+	cmp x3, x4
+	b.ge .Lslice_back16
 	b .Lslice_done
 .Lslice_back8:
 	ldr x16, [x1, x3, lsl #3]
@@ -613,6 +671,66 @@ sign_unlike:
 .Lunlike_end:
 	ldp x3, x4, [x29, #16]
 	ldp x1, x2, [x29], #32
+	ret
+// sign_pair に置いた2つの、番地の組の並びの中が同じなら、等しいの旗を立てる。x16 は組の階の数（並びの並びなら 1）、x17 は、底が浮動小数点なら 1。潰すのは x15・x16・x17 と d0・d1 だけ。
+	.globl sign_unlike_rows
+sign_unlike_rows:
+	stp x1, x2, [x29, #-48]!
+	stp x3, x4, [x29, #16]
+	stp x5, x30, [x29, #32]
+	mov x5, x17
+	mov x15, x16
+	lea x17, sign_pair
+	ldp x1, x2, [x17]
+	ldp x3, x4, [x17, #16]
+	bl .Lrows_same
+	ldp x5, x30, [x29, #32]
+	ldp x3, x4, [x29, #16]
+	ldp x1, x2, [x29], #48
+	ret
+// [x1, x2) と [x3, x4)。x15 は残りの階の数、x5 は、底が浮動小数点なら 1
+.Lrows_same:
+	sub x16, x2, x1
+	sub x17, x4, x3
+	cmp x16, x17
+	b.ne .Lrows_ret
+	cbz x15, .Lrows_flat
+.Lrows_next:
+	cmp x1, x2
+	b.eq .Lrows_ret
+	stp x1, x2, [x29, #-48]!
+	stp x3, x4, [x29, #16]
+	stp x15, x30, [x29, #32]
+	ldp x1, x2, [x1]
+	ldp x3, x4, [x3]
+	sub x15, x15, #1
+	bl .Lrows_same
+	ldp x15, x30, [x29, #32]
+	ldp x3, x4, [x29, #16]
+	ldp x1, x2, [x29], #48
+	b.ne .Lrows_ret
+	add x1, x1, #16
+	add x3, x3, #16
+	b .Lrows_next
+.Lrows_flat:
+	cbnz x5, .Lrows_reals
+.Lrows_words:
+	cmp x1, x2
+	b.eq .Lrows_ret
+	ldr w16, [x1], #4
+	ldr w17, [x3], #4
+	cmp w16, w17
+	b.ne .Lrows_ret
+	b .Lrows_words
+.Lrows_reals:
+	cmp x1, x2
+	b.eq .Lrows_ret
+	ldr d0, [x1], #8
+	ldr d1, [x3], #8
+	fcmp d0, d1
+	b.ne .Lrows_ret
+	b .Lrows_reals
+.Lrows_ret:
 	ret
 // sign_pair に置いた2つの器が、どちらも要素1つで、中が違う時だけ、等しいの旗を下ろす。潰すのは x15・x16・x17 だけ。
 	.globl sign_apart4

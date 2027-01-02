@@ -41,6 +41,73 @@ aWhich : 48
 wStream : 37
 wWhich : 38
 
+`---- 前置の ~ ---- 段 10 で、余積（段 12）より緩いので、行の残りを丸ごと取る。取る物が2つ以上か、中置なら、先に括っておく（~xs 3 は ~[xs 3]、~xs ' 0 は ~[xs ' 0]）`
+
+`仮引数の並びのほかに、前置の ~ が在るか`
+tilded : s i ts ?
+	i < ||ts|| & ts ' (i) = aLambda : tilded s (right i ts) ts
+	i < ||ts|| & ts ' (i) = aPre & s ' (ts ' (i + 1)) = \~ : 1
+	i < ||ts|| : tilded s (i + 4) ts
+
+reaches : s i e ts ?
+	i < e : (reach1 s i ts)~ (reaches s (sibling i ts) e ts)
+
+reach1 : s i ts ? reachBy (ts ' (i)) s i ts
+
+`仮引数の並びの ~ は、残りを受ける印なので、そのまま`
+reachBy : k s i ts ?
+	ts ' (i + 3) = 4 : whole i ts
+	k = aLambda : remade i [(whole (i + 4) ts)~ (reach1 s (right i ts) ts)] ts
+	k = aProduct & lofty s (i + 4) ts : hoist s (i + 4) (sibling i ts) ts
+	k = aProduct : remade i (rising1 s (i + 4) (sibling i ts) ts) ts
+	lofty s i ts : hoist s i (sibling i ts) ts
+	remade i (reaches s (i + 4) (sibling i ts) ts) ts
+
+`余積の項 j〜e。~ で始まる項が来たら、そこから終わりまでが、1つの項`
+rising1 : s j e ts ?
+	j < e & lofty s j ts : hoist s j e ts
+	j < e : (reach1 s j ts)~ (rising1 s (sibling j ts) e ts)
+
+`いちばん左の項が、前置の ~ で始まるか（~x~ は、撒く項）`
+lofty : s i ts ?
+	spread s i ts : 0 > 1
+	ts ' (i) = aTerm : ts ' (i + 4) = aPre & s ' (ts ' (i + 5)) = \~
+	aGap < ts ' (i) < aVoid & ts ' (i) != aProduct : lofty s (i + 4) ts
+
+hoist : s j e ts ?
+	ts ' (j) = aTerm & sibling j ts = e : remade j (reaches s (j + 4) e ts) ts
+	hoisted (tildes s ((leftmost j ts) + 4) ts) (ts ' ((leftmost j ts) + 1)) (finish j e ts) s j e ts
+
+`n は ~ の数、p は始めの ~ の場所、q は終わりの項の尻`
+hoisted : n p q s j e ts ?
+	n > 1 : lofted p q (hoisted (n - 1) (p + 1) q s j e ts)
+	lofted p q (taken1 (p + 1) q s j e ts)
+
+lofted : p q xs ? node aTerm p q [aPre p (p + 1) 4 (node aBracket (p + 1) q (node aRow (p + 1) q xs))]
+
+taken1 : p q s j e ts ?
+	sibling j ts < e : node aProduct p q [(bared s j ts)~ (rising1 s (sibling j ts) e ts)]
+	bared s j ts
+
+`いちばん左の項`
+leftmost : i ts ?
+	ts ' (i) = aTerm : i
+	leftmost (i + 4) ts
+
+`節 i から続く、前置の ~ の数`
+tildes : s i ts ?
+	ts ' (i) = aPre & s ' (ts ' (i + 1)) = \~ : 1 + (tildes s (i + 4) ts)
+	0
+
+`いちばん左の項から、~ を全部除いた節`
+bared : s i ts ?
+	ts ' (i) != aTerm : remade i [(bared s (i + 4) ts)~ (reach1 s (right i ts) ts)] ts
+	bareAt (i + 4 + 4 * (tildes s (i + 4) ts)) s i ts
+
+bareAt : j s i ts ?
+	sibling j ts = sibling i ts : reach1 s j ts
+	remade i (reaches s j (sibling i ts) ts) ts
+
 `---- 名前の表 ----`
 
 entry : p e o w ? (||w|| + 4) p e o w~
@@ -249,7 +316,12 @@ tied : w ?
 `---- 並びの形。値が1つでも決まれば値で、口が残れば関数 ----`
 
 `後置 ~ で撒いた項か`
-spread : s i ts ? ts ' (i) = aTerm & ts ' ((sibling i ts) - 4) = aPost & pouring s ((sibling i ts) - 4) ts
+spread : s i ts ? ts ' (i) = aTerm & ts ' ((sibling i ts) - 4) = aPost & pouring s ((sibling i ts) - 4) ts & endsIn (i + 4) (sibling i ts) ts
+
+`節 j からの並びの最後が、e の手前の、子の無い節か（括りの中の ~ は、項の ~ ではない）`
+endsIn : j e ts ?
+	sibling j ts < e : endsIn (sibling j ts) e ts
+	j + 4 = e
 
 `番号 i から後ろに、呼ぶ時に決まる項が在るか`
 murky : s i e es ts ?
@@ -578,7 +650,9 @@ countable : ws ?
 
 `---- 全体 ----`
 
-settle : s ts ? settled s 0 (||ts||) (known s 0 (||ts||) [10 -1 -1 0 0 0 0 0 0 0] ts) ts
+settle : s ts ? settle1 s (tilded s 0 ts & (reaches s 0 (||ts||) ts) | ts)
+
+settle1 : s ts ? settled s 0 (||ts||) (known s 0 (||ts||) [10 -1 -1 0 0 0 0 0 0 0] ts) ts
 
 `いちばん外の行。定義の右辺だけが、関数のまま渡る`
 settled : s i e es ts ?
