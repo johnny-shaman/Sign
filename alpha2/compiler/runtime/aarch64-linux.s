@@ -77,7 +77,6 @@ _start:
 	sys 226                           // 欄の並びの上の番
 	add x20, x20, #GUARD_BYTES
 	set_ x20, sign_under
-	set_ x20, sign_spare
 	ldr x0, =SPARE_BYTES
 	add x0, x20, x0
 	set_ x0, sign_over
@@ -354,8 +353,8 @@ sign_down:
 	ret
 
 // ---- Sign で書いたコンパイラ（alpha2/sign/codegen.sn）の使う、器の扱い
-// 取り決め：器は x0（頭）と x27（尻）。器のスタックは2本で、答えを書き足す方の端が x28、途中の物を置く方の端が sign_spare。
-// sign_base は、今の呼び出しの連なりが始まった時の sign_spare で、そこから下は動かさない。x15・x16・x17 だけは、いつも潰してよい。
+// 取り決め：器は x0（頭）と x27（尻）。器のスタックは2本で、答えを書き足す方の端が x28、途中の物を置く方の端が x26。
+// sign_base は、今の呼び出しの連なりが始まった時の x26 で、そこから下は動かさない。x15・x16・x17 だけは、いつも潰してよい。
 // [x0, x27) を、x28 へ続けて写す。
 	.globl sign_pour
 sign_pour:
@@ -452,8 +451,7 @@ sign_shrink:
 	b.vs .Lshrink_old
 	cmp x0, x16
 	b.lo .Lshrink_old
-	get x17, sign_spare
-	cmp x0, x17
+	cmp x0, x26
 	b.hs .Lshrink_old
 	sub x17, x0, x16
 	lsl x17, x17, #1
@@ -469,13 +467,13 @@ sign_shrink:
 	mov x28, x3
 	mov x30, x2
 .Lshrink_keep:
-	set_ x27, sign_spare
+	mov x26, x27
 	tst x0, x0
 	ret
 .Lshrink_old:
-	set_ x16, sign_spare
+	mov x26, x16
 	ret
-// 末尾の輪で溜まった物を片付ける。x16 から、まだ読む器が x17 組在る（頭, 尻）。sign_base から sign_spare までに在る物だけを、低い方から順に詰める。
+// 末尾の輪で溜まった物を片付ける。x16 から、まだ読む器が x17 組在る（頭, 尻）。sign_base から x26 までに在る物だけを、低い方から順に詰める。
 // 重なっている物と、隣り合う物は、一緒に動かす。潰すのは x0, x15, x16, x17, x27 だけ。
 	.globl sign_tidy
 sign_tidy:
@@ -487,7 +485,7 @@ sign_tidy:
 	mov x1, x16
 	add x2, x1, x17, lsl #4           // 組の終わり
 	get x28, sign_base
-	get x8, sign_spare
+	mov x8, x26
 	sub x3, x28, #1                   // ここまでは済んだ（元の番地で）
 .Ltidy_next:
 	mov x0, x8                        // 済んだ所より上で、いちばん低い頭
@@ -543,7 +541,7 @@ sign_tidy:
 	bl sign_land
 	b .Ltidy_next
 .Ltidy_done:
-	set_ x28, sign_spare
+	mov x26, x28
 	get x0, sign_base                 // 残った物の2倍までは、次も溜めてよい
 	sub x0, x28, x0
 	lsl x0, x0, #1
@@ -596,7 +594,7 @@ sign_slice16:
 	ret
 .Lslice_back:
 	mov x5, x28
-	get x28, sign_spare
+	mov x28, x26
 	mov x0, x28
 	cmp x17, #3
 	b.eq .Lslice_back8
@@ -624,7 +622,7 @@ sign_slice16:
 	b.ge .Lslice_back8
 .Lslice_done:
 	mov x27, x28
-	set_ x28, sign_spare
+	mov x26, x28
 	mov x28, x5
 	tst x0, x0
 	ret
@@ -1939,9 +1937,6 @@ sign_pair:
 	.zero 32
 	.globl sign_base
 sign_base:
-	.zero 8
-	.globl sign_spare
-sign_spare:
 	.zero 8
 	.globl sign_under
 sign_under:

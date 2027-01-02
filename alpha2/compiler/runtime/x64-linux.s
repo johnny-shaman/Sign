@@ -61,7 +61,6 @@ _start:
 	mov rdi, qword ptr [rip+sign_last]
 	add rdi, GUARD_BYTES
 	mov qword ptr [rip+sign_under], rdi
-	mov qword ptr [rip+sign_spare], rdi
 	mov rax, SPARE_BYTES
 	add rdi, rax
 	mov qword ptr [rip+sign_over], rdi
@@ -334,8 +333,9 @@ sign_keep:
 	jmp .Lstow
 
 # ---- Sign で書いたコンパイラ（alpha2/sign/codegen.sn）の使う、器の扱い
-# 取り決め：器は rax（頭）と r14（尻）。器のスタックは2本で、答えを書き足す方の端が r15、途中の物を置く方の端が sign_spare。
-# sign_base は、今の呼び出しの連なりが始まった時の sign_spare で、そこから下は動かさない。rcx と rdx だけは、いつも潰してよい。
+# 取り決め：器は rax（頭）と r14（尻）。器のスタックは2本で、答えを書き足す方の端が r15、途中の物を置く方の端が r13。
+# sign_base は、今の呼び出しの連なりが始まった時の r13 で、そこから下は動かさない。rcx と rdx だけは、いつも潰してよい。
+# sign_put_float と sign_pow は r13 も潰すので、途中の物を置いている間に呼ぶなら、先に取っておく。
 # [rax, r14) を、r15 へ続けて写す。
 	.globl sign_pour
 sign_pour:
@@ -439,7 +439,7 @@ sign_shrink:
 	jo .Lshrink_old
 	cmp rax, rcx
 	jb .Lshrink_old
-	cmp rax, qword ptr [rip+sign_spare]
+	cmp rax, r13
 	jae .Lshrink_old
 	mov rdx, rax
 	sub rdx, rcx
@@ -456,13 +456,13 @@ sign_shrink:
 	pop rax
 	pop r15
 .Lshrink_keep:
-	mov qword ptr [rip+sign_spare], r14
+	mov r13, r14
 	test eax, eax
 	ret
 .Lshrink_old:
-	mov qword ptr [rip+sign_spare], rcx
+	mov r13, rcx
 	ret
-# 末尾の輪で溜まった物を片付ける。rdx から、まだ読む器が rcx 組在る（頭, 尻）。sign_base から sign_spare までに在る物だけを、低い方から順に詰める。
+# 末尾の輪で溜まった物を片付ける。rdx から、まだ読む器が rcx 組在る（頭, 尻）。sign_base から r13 までに在る物だけを、低い方から順に詰める。
 # 重なっている物と、隣り合う物は、一緒に動かす。潰すのは rax, rcx, rdx だけ。
 	.globl sign_tidy
 sign_tidy:
@@ -480,7 +480,7 @@ sign_tidy:
 	mov r15, qword ptr [rip+sign_base]
 	lea r10, [r15-1]                  # ここまでは済んだ（元の番地で）
 .Ltidy_next:
-	mov rax, qword ptr [rip+sign_spare] # 済んだ所より上で、いちばん低い頭
+	mov rax, r13                      # 済んだ所より上で、いちばん低い頭
 	mov rdx, r8
 .Ltidy_find:
 	cmp rdx, r9
@@ -496,7 +496,7 @@ sign_tidy:
 	add rdx, 16
 	jmp .Ltidy_find
 .Ltidy_found:
-	cmp rax, qword ptr [rip+sign_spare]
+	cmp rax, r13
 	je .Ltidy_done
 .Ltidy_grow:
 	mov r11, r14
@@ -540,7 +540,7 @@ sign_tidy:
 	call sign_land
 	jmp .Ltidy_next
 .Ltidy_done:
-	mov qword ptr [rip+sign_spare], r15
+	mov r13, r15
 	mov rax, r15                      # 残った物の2倍までは、次も溜めてよい
 	sub rax, qword ptr [rip+sign_base]
 	add rax, rax
@@ -601,7 +601,7 @@ sign_slice16:
 	ret
 .Lslice_back:
 	push r15
-	mov r15, qword ptr [rip+sign_spare]
+	mov r15, r13
 	mov rax, r15
 	cmp ecx, 3
 	je .Lslice_back8
@@ -635,7 +635,7 @@ sign_slice16:
 	jge .Lslice_back8
 .Lslice_done:
 	mov r14, r15
-	mov qword ptr [rip+sign_spare], r15
+	mov r13, r15
 	pop r15
 	test eax, eax
 	ret
@@ -2050,9 +2050,6 @@ sign_pair:
 	.zero 32
 	.globl sign_base
 sign_base:
-	.zero 8
-	.globl sign_spare
-sign_spare:
 	.zero 8
 	.globl sign_under
 sign_under:

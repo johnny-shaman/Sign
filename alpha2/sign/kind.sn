@@ -948,9 +948,10 @@ spillBy : k m i ms ts ?
 	k = cCase : spillRows m (i + 4) (sibling i ts) ms ts
 	spillIn 0 (i + 4) (sibling i ts) ms ts
 
-`構造体の欄。器の欄は、書き足す`
+`構造体の欄。器の欄は、書き足す。撒く土台（cHeld）は、いつも手元に作る`
 spillFaces : j e ms ts ?
-	j < e & ts ' (j + 2) > 2 & spill 4 (j + 4) ms ts : 1
+	j < e & ts ' (j) = cHeld & spill 0 (j + 4) ms ts : 1
+	j < e & ts ' (j) != cHeld & ts ' (j + 2) > 2 & spill 4 (j + 4) ms ts : 1
 	j < e & ts ' (j + 2) <= 2 & spill 0 (j + 4) ms ts : 1
 	j < e : spillFaces (sibling j ts) e ms ts
 

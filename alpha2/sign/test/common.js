@@ -151,6 +151,29 @@ export function runSources(sources, { before, ask, ends, batch, target }) {
 }
 
 /** 突き合わせの結果を1行にまとめ、合わない物を並べる。kinds は { 種類: 数 }。 */
+/** 途中の物の側の端（r13・x26）を、置かないうちに読む、行と定義の名札。端は行の始めに置き直す物で、前の行の端は、答えを書く間に潰れている。 */
+export function adrift(asm, target) {
+  const end = target === "x64" ? /\br13\b/ : /\bx26\b/;
+  const parts = new Map([["", []]]);
+  let part = "";
+  for (const line of asm.split("\n")) {
+    const m = line.match(/^(f\d+|row\d+|sign_\w+):/);
+    if (m) parts.set((part = m[1]), []);
+    else parts.get(part).push(line);
+  }
+  const reads = (name, seen) => {
+    if (seen.has(name)) return false;
+    seen.add(name);
+    for (const line of parts.get(name) ?? []) {
+      if (line.includes("sign_under")) return false;
+      if (end.test(line) || /sign_(shrink|tidy|slice\d+)/.test(line)) return true;
+      const to = line.match(/\bf\d+\b/);
+      if (to && reads(to[0], seen)) return true;
+    }
+    return false;
+  };
+  return [...parts.keys()].filter((name) => name.startsWith("row") && reads(name, new Set()));
+}
 export function report(name, good, bad, kinds) {
   const shown = (x) => JSON.stringify(x) ?? "undefined";
   console.log(`${name}：${good} / ${good + bad.length}（${Object.entries(kinds).sort((a, b) => b[1] - a[1]).map(([r, n]) => `${r} ${n}`).join("、")}）`);

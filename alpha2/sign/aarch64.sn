@@ -2,10 +2,10 @@
 ``
 `手元は x0、器なら x0（頭）と x27（尻）、控えは x16。x15・x17 も貸さない（移す時と、計算の途中に使う）。x18 は触らない。`
 `算術の数は、手元が d0、控えが d31。d1〜d3 は貸さない（計算の途中に使う）。席は d4 から。`
-`x29 が呼び出しのスタック、x28 が、器を書き足す側の端、x30 が帰り先。守るレジスタは無い。`
+`x29 が呼び出しのスタック、x28 が、器を書き足す側の端、x26 が、途中の物の側の端、x30 が帰り先。守るレジスタは無い。`
 `口の席 k は、rooms より若ければレジスタ、ほかは、どちらの数でも、枠の k 番目に居る。帰り先は、枠のいちばん上に置く。`
 
-rooms : 22
+rooms : 21
 
 register : k ?
 	k < 14 : \x (figures (k + 1))
@@ -209,19 +209,19 @@ perching : tab `bl sign_perch` lf
 pourRows : tab `bl sign_pour_rows` lf
 
 `途中の物の側へ、続けて書く始まりと、n バイト書いた終わり`
-sideStart : reach `ldr` `x0` `x16` `sign_spare`
+sideStart : tab `mov x0, x26` lf
 
-sideEnd : n ? tab `add x27, x0, #` (figures n) lf (reach `str` `x27` `x16` `sign_spare`)
+sideEnd : n ? tab `add x27, x0, #` (figures n) lf tab `mov x26, x27` lf
 
 `手元の点を、1つだけの器に`
-sidePoint : t ? (reach `ldr` `x15` `x16` `sign_spare`) (sideStore t) tab `mov x0, x15` lf (sideEnd (sizeOf t))
+sidePoint : t ? (sideStore t) sideStart (sideEnd (sizeOf t))
 
 sideStore : t ?
-	t = 1 & layer >= 2 : tab `str d0, [x15]` lf
-	t = 1 : tab `str x0, [x15]` lf
-	tab `str w0, [x15]` lf
+	t = 1 & layer >= 2 : tab `str d0, [x26]` lf
+	t = 1 : tab `str x0, [x26]` lf
+	tab `str w0, [x26]` lf
 
-sideBack : reach `str` `x28` `x16` `sign_spare`
+sideBack : tab `mov x26, x28` lf
 
 `2本を入れ替える。席 k に始まり、席 k + 1 に、書き足す側の端`
 swapIn : k ? sideStart sideBack (beginAt (k + 1))~ tab `mov x28, x0` lf (beginAt k)
@@ -291,7 +291,7 @@ unlikeBy : k ?
 	`sign_unlike`
 
 invokeAid : x ? tab `bl sign_` x~ lf
-grounding : (reach `ldr` `x17` `x17` `sign_spare`) (reach `str` `x17` `x16` `sign_base`)
+grounding : reach `str` `x26` `x16` `sign_base`
 
 `途中の物の側の、今の端を sign_base にする。前の値は、枠の k 番目へ`
 basing : k ? (baseKept k) grounding
@@ -309,16 +309,16 @@ lent : k f ? builtEnd sideBack (f = 3 & rebased (k + 2))~ tab `ldr x0, ` (slot k
 unbasing : k w ? (reach `ldr` `x16` `x16` `sign_base`) (gathered1 w) (rebased k)
 
 gathered1 : w ?
-	w = 1 : reach `str` `x16` `x17` `sign_spare`
+	w = 1 : tab `mov x26, x16` lf
 	tab `bl sign_shrink` lf
 
 `行の始まり。途中の物は、まだ何も無い`
-grounded : (reach `ldr` `x17` `x17` `sign_under`) (reach `str` `x17` `x16` `sign_spare`) (reach `str` `x17` `x16` `sign_base`)
+grounded : (reach `ldr` `x26` `x17` `sign_under`) (reach `str` `x26` `x16` `sign_base`)
 
-ungrounded : (reach `ldr` `x17` `x17` `sign_base`) (reach `str` `x17` `x16` `sign_spare`)
+ungrounded : reach `ldr` `x26` `x17` `sign_base`
 
 `溜まり過ぎていれば z へ`
-crowded : z ? (reach `ldr` `x16` `x16` `sign_base`) (reach `ldr` `x17` `x17` `sign_spare`) tab `sub x16, x17, x16` lf (reach `ldr` `x17` `x17` `sign_room`) tab `cmp x16, x17` lf (wrong `hi` z 0)
+crowded : z ? (reach `ldr` `x16` `x16` `sign_base`) tab `sub x16, x26, x16` lf (reach `ldr` `x17` `x17` `sign_room`) tab `cmp x16, x17` lf (wrong `hi` z 0)
 
 `席の並び ks（先頭の -1 は読まない）の器だけを残して、詰める`
 tidied : ks ?

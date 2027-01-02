@@ -11,7 +11,7 @@ import { compile } from "../../compiler/compile.js";
 import { runAll } from "../../compiler/test/machine.js";
 import { oracle } from "../../compiler/test/oracle.js";
 import { programs } from "../../compiler/test/programs.js";
-import { COMPILER, option, read, report, runSources } from "./common.js";
+import { adrift, COMPILER, option, read, report, runSources } from "./common.js";
 import { HAND as NESTED, nests, REFUSED as UNNESTED } from "./nested.js";
 import { HAND as OPENED, opens } from "./opens.js";
 import { HAND as SEATED, seats } from "./seats.js";
@@ -268,6 +268,10 @@ function check(name, sources, strict, loose, sizes = {}, layer = 0, same = (out)
   const deep = held.filter((r) => /\b30000000\b/.test(r.source)).length;
   for (let i = held.length; i--; ) if (/\b30000000\b/.test(held[i].source)) held.splice(i, 1);
   if (deep) kinds["深すぎる再帰（見ない）"] = deep;
+  for (const r of held) {
+    const rows = adrift(r.got, target);
+    if (rows.length) bad.push({ source: r.source, want: "途中の物の側の端を、行の始めに置く", got: rows.join(" ") });
+  }
   const mine = runAll(held.map((r) => `${r.got}\n`), target, 5, sizes);
   const theirs = runAll(held.map((r) => r.asm), target);
   let fewer = 0;

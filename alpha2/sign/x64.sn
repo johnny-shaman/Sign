@@ -1,10 +1,10 @@
 `codegen.sn の的：x86-64（Linux、GNU as の Intel 記法）。aarch64.sn と同じ名前を、同じ口で持つ`
 ``
-`手元は rax、器なら rax（頭）と r14（尻）、控えは rcx。rdx も貸さない（除算と、枠どうしの移しに使う）。rsp が呼び出しのスタック、r15 が、器を書き足す側の端。`
+`手元は rax、器なら rax（頭）と r14（尻）、控えは rcx。rdx も貸さない（除算と、枠どうしの移しに使う）。rsp が呼び出しのスタック、r15 が、器を書き足す側の端、r13 が、途中の物の側の端。`
 `算術の数は、手元が xmm0、控えが xmm13。xmm1 と xmm2 は貸さない（計算の途中に使う）。席は xmm3 から。`
 `守るレジスタは無い。口の席 k は、rooms より若ければレジスタ、ほかは、どちらの数でも、枠の k 番目に居る。`
 
-rooms : 10
+rooms : 9
 
 register : k ?
 	k = 0 : `rdi`
@@ -15,8 +15,7 @@ register : k ?
 	k = 5 : `r11`
 	k = 6 : `rbx`
 	k = 7 : `rbp`
-	k = 8 : `r12`
-	`r13`
+	`r12`
 
 `算術の数の席 k（floating を足してある）`
 vector : k ?
@@ -192,27 +191,27 @@ perching : tab `call sign_perch` lf
 pourRows : tab `call sign_pour_rows` lf
 
 `途中の物の側へ、続けて書く始まりと、n バイト書いた終わり`
-sideStart : tab `mov rax, qword ptr [rip+sign_spare]` lf
+sideStart : tab `mov rax, r13` lf
 
-sideEnd : n ? tab `lea r14, [rax+` (figures n) `]` lf tab `mov qword ptr [rip+sign_spare], r14` lf
+sideEnd : n ? tab `lea r14, [rax+` (figures n) `]` lf tab `mov r13, r14` lf
 
 `手元の点を、1つだけの器に`
-sidePoint : t ? tab `mov rcx, qword ptr [rip+sign_spare]` lf (sideStore t) tab `mov rax, rcx` lf (sideEnd (sizeOf t))
+sidePoint : t ? (sideStore t) sideStart (sideEnd (sizeOf t))
 
 sideStore : t ?
-	t = 1 & layer >= 2 : tab `movsd qword ptr [rcx], xmm0` lf
-	t = 1 : tab `mov qword ptr [rcx], rax` lf
-	tab `mov dword ptr [rcx], eax` lf
+	t = 1 & layer >= 2 : tab `movsd qword ptr [r13], xmm0` lf
+	t = 1 : tab `mov qword ptr [r13], rax` lf
+	tab `mov dword ptr [r13], eax` lf
 
 `2本を入れ替える。席 k に始まり、席 k + 1 に、書き足す側の端`
-swapIn : k ? sideStart tab `mov qword ptr [rip+sign_spare], r15` lf (beginAt (k + 1))~ tab `mov r15, rax` lf (beginAt k)
+swapIn : k ? sideStart tab `mov r13, r15` lf (beginAt (k + 1))~ tab `mov r15, rax` lf (beginAt k)
 
-swapOut : k ? builtEnd tab `mov qword ptr [rip+sign_spare], r15` lf (fetch [0 k]) (into `r15` [0 (k + 1)])
+swapOut : k ? builtEnd tab `mov r13, r15` lf (fetch [0 k]) (into `r15` [0 (k + 1)])
 
 `入れ替えて呼ぶ前と後。枠の k 番目から、始まり、書き足す側の端、前の sign_base（f が 3 の時）`
-lending : k f ? sideStart tab `mov ` (slot k) `, rax` lf tab `mov ` (slot (k + 1))~ `, r15` lf (f = 3 & baseKept (k + 2))~ tab `mov qword ptr [rip+sign_spare], r15` lf (f = 3 & grounding) tab `mov r15, rax` lf
+lending : k f ? sideStart tab `mov ` (slot k) `, rax` lf tab `mov ` (slot (k + 1))~ `, r15` lf (f = 3 & baseKept (k + 2))~ tab `mov r13, r15` lf (f = 3 & grounding) tab `mov r15, rax` lf
 
-lent : k f ? builtEnd tab `mov qword ptr [rip+sign_spare], r15` lf (f = 3 & rebased (k + 2))~ tab `mov rax, ` (slot k) lf tab `mov r15, ` (slot (k + 1))~ lf
+lent : k f ? builtEnd tab `mov r13, r15` lf (f = 3 & rebased (k + 2))~ tab `mov rax, ` (slot k) lf tab `mov r15, ` (slot (k + 1))~ lf
 
 builtEnd : tab `mov r14, r15` lf
 
@@ -281,7 +280,7 @@ basing : k ? (baseKept k) grounding
 
 baseKept : k ? tab `mov rcx, qword ptr [rip+sign_base]` lf tab `mov ` (slot k) `, rcx` lf
 
-grounding : tab `mov rcx, qword ptr [rip+sign_spare]` lf tab `mov qword ptr [rip+sign_base], rcx` lf
+grounding : tab `mov qword ptr [rip+sign_base], r13` lf
 
 rebased : k ? tab `mov rcx, ` (slot k) lf tab `mov qword ptr [rip+sign_base], rcx` lf
 
@@ -289,16 +288,16 @@ rebased : k ? tab `mov rcx, ` (slot k) lf tab `mov qword ptr [rip+sign_base], rc
 unbasing : k w ? tab `mov rcx, qword ptr [rip+sign_base]` lf (gathered1 w) (rebased k)
 
 gathered1 : w ?
-	w = 1 : tab `mov qword ptr [rip+sign_spare], rcx` lf
+	w = 1 : tab `mov r13, rcx` lf
 	tab `call sign_shrink` lf
 
 `行の始まり。途中の物は、まだ何も無い`
-grounded : tab `mov rax, qword ptr [rip+sign_under]` lf tab `mov qword ptr [rip+sign_spare], rax` lf tab `mov qword ptr [rip+sign_base], rax` lf
+grounded : tab `mov r13, qword ptr [rip+sign_under]` lf tab `mov qword ptr [rip+sign_base], r13` lf
 
-ungrounded : tab `mov rcx, qword ptr [rip+sign_base]` lf tab `mov qword ptr [rip+sign_spare], rcx` lf
+ungrounded : tab `mov r13, qword ptr [rip+sign_base]` lf
 
 `溜まり過ぎていれば z へ`
-crowded : z ? tab `mov rcx, qword ptr [rip+sign_spare]` lf tab `sub rcx, qword ptr [rip+sign_base]` lf tab `cmp rcx, qword ptr [rip+sign_room]` lf (wrong `a` z 0)
+crowded : z ? tab `mov rcx, r13` lf tab `sub rcx, qword ptr [rip+sign_base]` lf tab `cmp rcx, qword ptr [rip+sign_room]` lf (wrong `a` z 0)
 
 `席の並び ks（先頭の -1 は読まない）の器だけを残して、詰める`
 tidied : ks ?

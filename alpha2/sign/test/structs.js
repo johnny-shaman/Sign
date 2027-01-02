@@ -15,6 +15,8 @@ export const HAND = [
   `${P}p ' a⏎p ' b⏎(p ' a) + (p ' b)⏎p⏎||p||⏎p ' 0⏎p ' 1⏎p ' -1⏎p ' 5⏎p ' zz`,
   "p :⏎⇥a : 1 / 0⏎⇥b : 2⏎⏎p⏎||p||⏎p ' a⏎p ' 0⏎(p ' a) + 7",
   "p :⏎⇥s : `hi`⏎⇥c : \\x⏎⇥xs : 1 2 3⏎⇥q : [⏎⇥⇥a : 1⏎⇥⇥b : `yo`⏎⇥]⏎⏎p⏎p ' q⏎(p ' q) ' b⏎(p ' xs) ' 1⏎p ' s",
+  // 呼び出しの答えを撒く定義は、途中の物の側も使う
+  "s0 : x ? [⏎⇥p : x⏎⇥q : x + 1⏎]⏎s1 : x ? [⏎⇥r : x * 2⏎⇥(s0 x)~⏎]⏎1 + 1⏎k : s1 4⏎k⏎k ' r",
   `${P}a @ p⏎(\`a\`) @ p⏎k : \`b\`⏎p ' (k)⏎i : 1⏎p ' (i)⏎p ' \`a\`⏎q : p⏎q⏎q ' b⏎f : x ? x ' b⏎f q⏎f p`,
   "p :⏎⇥a : b + 1⏎⇥b : 5⏎⇥c : (3 < 2)⏎⏎p⏎p ' a⏎(p ' c) + 1⏎e : [b : 1 / 0]⏎e⏎||e||⏎e ' b⏎[e~ 3]",
   "m :⏎⇥greet :⏎⇥⇥hello : `hello,`⏎⇥⇥welcome : `welcome,`⏎⇥world : ` world`⏎⏎m ' greet ' hello⏎(m ' greet) ' welcome⏎m",
