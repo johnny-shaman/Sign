@@ -16,7 +16,7 @@ const target = option("--target", "x64");
 const layer = option("--layer", "0");
 const keep = option("--keep", null);
 
-const tools = (layer) => ["lexer", "parser", "tree", "tables", "coproduct", "real", `layer${layer}`, "value", "kind", "struct", "codegen", target].map((f) => read(`alpha2/sign/${f}.sn`)).join("\n").split("\r\n").join("\n");
+const tools = (layer) => ["lexer", "parser", "tree", "tables", "coproduct", "real", `layer${layer}`, "value", "kind", "struct", "open", "codegen", target].map((f) => read(`alpha2/sign/${f}.sn`)).join("\n").split("\r\n").join("\n");
 const END = "\n#next\n";
 let count = 0;
 /** 道具に、ソースごとの「コンパイルして、ASM か、断る行と理由を書く」行を足したプログラム。 */

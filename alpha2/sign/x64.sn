@@ -331,6 +331,8 @@ rimmed : b o ? (loaded `rdx` [0 b]) tab `mov rcx, r15` lf tab `sub rcx, ` (place
 
 `構造体 v の、型 t の欄を手元へ。無ければ z へ。m が 1 なら、在るかだけ`
 fieldOf : m v o t z ?
+	z < 0 & m = 1 : 0 > 1
+	z < 0 & t <= 2 : (loaded `rcx` v) (fieldPoint t (place `rcx` v) o)
 	t <= 2 : (loaded `rcx` v) tab `cmp ` (wordAt (place `rcx` v) (o + 1))~ `, 0` lf (wrong `e` z 0) (m != 1 & fieldPoint t (place `rcx` v) o)~
 	m = 1 : (loaded `rcx` v) tab `mov rdx, ` (wordAt (place `rcx` v) o)~ lf tab `cmp rdx, ` (wordAt (place `rcx` v) (o + 1))~ lf (wrong `e` z 0)
 	v ' 0 = 2 : tab `mov rcx, rax` lf (fieldHerd `rcx` o z)
@@ -340,7 +342,7 @@ fieldPoint : t x o ?
 	t = 1 & layer >= 2 : tab `movsd xmm0, ` (wordAt x o)~ lf
 	tab `mov rax, ` (wordAt x o)~ lf
 
-fieldHerd : x o z ? tab `mov rax, ` (wordAt x o)~ lf tab `mov r14, ` (wordAt x (o + 1))~ lf tab `cmp rax, r14` lf (wrong `e` z 0) tab `add rax, ` x~ lf tab `add r14, ` x~ lf
+fieldHerd : x o z ? tab `mov rax, ` (wordAt x o)~ lf tab `mov r14, ` (wordAt x (o + 1))~ lf (z >= 0 & [tab `cmp rax, r14` lf (wrong `e` z 0)])~ tab `add rax, ` x~ lf tab `add r14, ` x~ lf
 
 `作った並び（頭は席 b）の、語 o からの型 t の欄を、定義 g の構造体の、同じ所へ。器の中身は、行が終わっても残る所へ写して、そこを指す`
 pinned : b o t g ?

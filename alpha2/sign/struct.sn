@@ -676,7 +676,7 @@ rewoven : g k i e us cs ? formWith (rooted i e cs) (breadthIn k us) (keptIn (fir
 `節 i に書いていない欄を、場所から`
 keptIn : y f g k i us cs ?
 	y < f & (stock (us ' (y + 2)) = 0 | written1 (us ' (y)) (i + 4) (sibling i cs) cs) : keptIn (y + 3) f g k i us cs
-	y < f : (node cFace (placeOf (firstOf k) y us) (us ' (y + 2)) (node cField (placeOf (firstOf k) y us) (us ' (y + 2)) (leaf cSlot g 0)))~ (keptIn (y + 3) f g k i us cs)
+	y < f : (node cFace (cornerOf k y us) (us ' (y + 2)) (node cField (cornerOf k y us) (us ' (y + 2)) (leaf cSlot g 0)))~ (keptIn (y + 3) f g k i us cs)
 
 `書く欄を全部計算して、残りを場所から読んで、書く欄だけを、場所へ置く`
 builtWrite : g k i r e us cs ? node cForm (rooted i e cs) (breadthIn k us) [(facesAs (sibling (i + 4) cs) (sibling i cs) i k r e us cs)~ (keptIn (firstOf k) (endingOf k us) g k i us cs)~ (storesAs (sibling (i + 4) cs) (sibling i cs) g k us cs)~]
@@ -755,7 +755,7 @@ facesAs : j f i k r e us cs ?
 faceAs : t x j k r e us cs ?
 	distant t & certain (j + 8) cs : 0 > 1
 	distant t : leaf cRefuse 4 r
-	node cFace (placeOf (firstOf k) x us) t (cast (j + 8) t r e us cs)
+	node cFace (cornerOf k x us) t (cast (j + 8) t r e us cs)
 
 `土台 b から受け継ぐ欄。xs は土台の節、x は、形の中の次の場所、w は、土台を覚える席`
 heirsAs : b xs x k w i us cs ?
@@ -767,7 +767,7 @@ breadthIn : k us ? atLeast2 (placeOf (firstOf k) (endingOf k us) us)
 heirsIn : y f b xs x k i us cs ?
 	y < f & written1 (us ' (y)) (i + 4) (sibling i cs) cs : heirsIn (y + 3) f b xs x k i us cs
 	y < f & stock (us ' (y + 2)) = 0 : heirsIn (y + 3) f b xs (x + 3) k i us cs
-	y < f : (node cFace (placeOf (firstOf k) x us) (us ' (y + 2)) (node cField (placeOf (firstOf b) y us) (us ' (y + 2)) xs))~ (heirsIn (y + 3) f b xs (x + 3) k i us cs)
+	y < f : (node cFace (cornerOf k x us) (us ' (y + 2)) (node cField (cornerOf b y us) (us ' (y + 2)) xs))~ (heirsIn (y + 3) f b xs (x + 3) k i us cs)
 
 `何度読んでも同じ節か`
 handy : i xs ?
@@ -781,13 +781,13 @@ peekedIn : j i k e us cs ? peekedAt (rankOf j i (kind i e us cs) e us cs) (kind 
 
 peekedAt : x w i k e us cs ?
 	k >= afar : leaf cInt 0 0
-	node cField (placeOf (firstOf w) x us) k (leaf cSeat (rooted i e cs) 0)
+	node cField (cornerOf w x us) k (leaf cSeat (rooted i e cs) 0)
 
 `構造体 a（節 j）の、表の中の場所 x の欄`
 facetAs : x a k j f r e us cs ?
 	k = 0 : spent j f r e us cs
 	k >= afar : node cAnd 0 0 [(rawly j r e us cs)~ (leaf cInt 0 0)]
-	node cField (placeOf (firstOf a) x us) k (rawly j r e us cs)
+	node cField (cornerOf a x us) k (rawly j r e us cs)
 
 `名前で引く。a は引かれる物の型`
 takenAs : a k i r e us cs ?
@@ -818,7 +818,7 @@ pouredOut : k w xs ?
 	xs
 
 scatter : x f a xs us ?
-	x < f & us ' (x + 2) > 0 : (node cField (placeOf (firstOf a) x us) (us ' (x + 2)) xs)~ (scatter (x + 3) f a xs us)
+	x < f & us ' (x + 2) > 0 : (node cField (cornerOf a x us) (us ' (x + 2)) xs)~ (scatter (x + 3) f a xs us)
 	x < f : scatter (x + 3) f a xs us
 
 `欄の数。構造体が無ければ 0`

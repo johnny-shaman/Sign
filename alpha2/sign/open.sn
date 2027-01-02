@@ -1,0 +1,184 @@
+`Sign で書いた、小さな関数を中へ開く段。struct.sn の後ろ、codegen.sn の前につないで使う`
+``
+`型の決まった木を受けて、同じ答えの、速い木を返す。する事は2つ。`
+`  1. 必ず在る欄と、必ず在る値の定義に、印を付ける。命令を出す段は、印の在る所では、在るかを確かめない`
+`  2. 小さな関数の呼び出しを、その関数の本体で置き換える。全部の呼び出しが置き換わるので、小さな関数は残らない`
+``
+`2 は、仮引数を実引数で置き換えるだけで、ほかの計算はしない。実引数が無ければ、呼び出しの答えも無い。だから、無いかもしれない物と、2度読む計算は、先に席へ置く（cOpen）。`
+
+`---- この段で増える節 ----`
+
+`必ず在る欄を引く。ほかは cField と同じ`
+cFirm : 122
+`必ず在る値の定義。ほかは cHome と同じ`
+cKept : 123
+`左の子を計算して、席 甲 に置いてから、右の子。左の子が無ければ、答えも無い`
+cOpen : 124
+`中へ開く呼び出しと、開く関数。呼び出しの甲は、関数の節の番号。この段の中にだけ在る`
+cAnew : 125
+
+`---- 必ず在る物 ----`
+
+`欄の名前と場所を、1つの数に。k は構造体の型、y は表の中の、欄の場所`
+cornerOf : k y us ? ((us ' (y)) + 1) * 1048576 + (placeOf (firstOf k) y us)
+
+cornerTitle : n ? n / 1048576
+cornerPlace : n ? n % 1048576
+
+`同じ名前の欄を、どこでも必ず在る物で作っているか。初めは全部がそうだとして、違う名前を ps に足していく。足す物が無くなれば、どの構造体を作る時も、それまでに作った構造体の欄が在れば、その欄も在る`
+heeded1 : ps ts ? heededBy1 ps (braced 0 (||ts||) (assured 0 [-1] ps ts) ps ts) ts
+
+heededBy1 : ps cs ts ? heededOn1 ps (slack2 0 ps cs ts) cs ts
+
+heededOn1 : ps qs cs ts ?
+	||qs|| = ||ps|| : cs
+	heeded1 qs ts
+
+`無いかもしれない物を置いている欄の名前を、ps に足す。cs は、印を付けた木で、節の番号は ts と同じ`
+slack2 : i ps cs ts ?
+	i < ||cs|| & cs ' (i) = cFace & (1 ; certain (i + 4) cs) & (1 ; among (cornerTitle (ts ' (i + 1))) 0 ps) : slack2 (i + 4) [ps~ (cornerTitle (ts ' (i + 1)))] cs ts
+	i < ||cs|| : slack2 (i + 4) ps cs ts
+	ps
+
+`必ず在る値の定義の番号を、gs に足す。定義は、それを読む行より前に並んでいる`
+assured : i gs ps ts ?
+	i < ||ts|| & ts ' (i) = cDef & certain 0 (braced (right i ts) (sibling i ts) gs ps ts) : assured (sibling i ts) [gs~ (ts ' (i + 1))] ps ts
+	i < ||ts|| : assured (sibling i ts) gs ps ts
+	gs
+
+`節 i〜f に印を付ける。大きさは変わらない。乙が 0 の席は、作りかけの構造体か、無いかもしれない土台なので、確かめる`
+braced : i f gs ps ts ?
+	i < f & ts ' (i) = cHome & among (ts ' (i + 1)) 0 gs : cKept (ts ' [(i + 1) ~ (i + 3)])~ (braced (i + 4) f gs ps ts)
+	i < f & ts ' (i) = cField & (ts ' (i + 4) = cSeat & ts ' (i + 6) = 0 | among (cornerTitle (ts ' (i + 1))) 0 ps) : cField (cornerPlace (ts ' (i + 1)))~ (ts ' [(i + 2) ~ (i + 3)])~ (braced (i + 4) f gs ps ts)
+	i < f & ts ' (i) = cField : cFirm (cornerPlace (ts ' (i + 1)))~ (ts ' [(i + 2) ~ (i + 3)])~ (braced (i + 4) f gs ps ts)
+	i < f & ts ' (i) = cFace : cFace (cornerPlace (ts ' (i + 1)))~ (ts ' [(i + 2) ~ (i + 3)])~ (braced (i + 4) f gs ps ts)
+	i < f : (ts ' [i ~ (i + 3)])~ (braced (i + 4) f gs ps ts)
+
+`---- 中へ開く関数を選ぶ ----`
+
+`開いた時の節の数の上限`
+bulkMost : 24
+
+`開く関数ごとに、[実体 節 大きさ]。関数は、呼ばれる方が前に並んでいる`
+pocket : i ws cs ?
+	i < ||cs|| & cs ' (i) = cFunc : pocket (sibling i cs) (pocketed i (bulk (right i cs) (sibling i cs) 0 i ws cs) ws cs) cs
+	i < ||cs|| : pocket (sibling i cs) ws cs
+	ws
+
+pocketed : i n ws cs ?
+	n <= bulkMost : [ws~ (cs ' (i + 1)) i n]
+	ws
+
+`関数 g の節 i〜f を、全部開いた時の節の数。開けない物が在れば、上限を越えた数`
+bulk : i f n g ws cs ?
+	n > bulkMost : n
+	i >= f : n
+	cs ' (i) = cCall : bulk (i + 4) f (n + (bulkOf (slotFor (cs ' (i + 1)) 0 ws) (cs ' (i + 1)) g ws cs)) g ws cs
+	calm (cs ' (i)) : bulk (i + 4) f (n + 1) g ws cs
+	bulkMost + 1
+
+`残る呼び出しは、前に並んでいる関数へだけ（自分へ戻る呼び出しを開くと、終わらない）`
+bulkOf : w u g ws cs ?
+	w >= 0 : ws ' (w + 2) + 1
+	earlier u 0 g cs : 1
+	bulkMost + 1
+
+earlier : u i g cs ?
+	i < g & cs ' (i) = cFunc & cs ' (i + 1) = u : 1
+	i < g : earlier u (sibling i cs) g cs
+
+`実体 u の、表 ws の中の場所。無ければ -1`
+slotFor : u j ws ?
+	j < ||ws|| & ws ' (j) = u : j
+	j < ||ws|| : slotFor u (j + 3) ws
+	-1
+
+`器を並べず、場所も要らない節か`
+calm : k ?
+	k = cInt | k = cSeat | k = cHome | k = cKept | k = cField | k = cFirm | k = cArith | k = cStern | k = cMatch | k = cRange : 1
+	k = cOr | k = cAnd | k = cXor | k = cUnlike | k = cMinus | k = cAbs | k = cNorm | k = cNot | k = cFlip | k = cReal | k = cWord : 1
+	k = cCase | k = cWhen | k = cUnless | k = cPart | k = cRest | k = cSize | k = cGlyph | k = cSame | k = cNone | k = cOver : 1
+
+`開く関数と、その呼び出しに印を付ける`
+retagged : i f ws cs ?
+	i < f & (cs ' (i) = cCall | cs ' (i) = cFunc) & slotFor (cs ' (i + 1)) 0 ws >= 0 : cAnew (ws ' ((slotFor (cs ' (i + 1)) 0 ws) + 1)) (cs ' [(i + 2) ~ (i + 3)])~ (retagged (i + 4) f ws cs)
+	i < f : (cs ' [i ~ (i + 3)])~ (retagged (i + 4) f ws cs)
+
+`---- 開く ----`
+
+unfolding : ts ? unfoldingBy (heeded1 [-1] ts)
+
+`始めの3つは、空にしない為`
+unfoldingBy : cs ? unfoldingWith (pocket 0 [-1 0 0] cs) cs
+
+unfoldingWith : ws cs ?
+	||ws|| = 3 : cs
+	unfolded 0 (retagged 0 (||cs||) ws cs)
+
+`開く関数は、もう要らない`
+unfolded : i cs ?
+	i < ||cs|| & cs ' (i) = cAnew : unfolded (sibling i cs) cs
+	i < ||cs|| & anew i (sibling i cs) cs : (node (cs ' (i)) (cs ' (i + 1)) (cs ' (i + 2)) [(cs ' [(i + 4) ~ ((right i cs) - 1)])~ (sown (right i cs) (sibling i cs) (rootsEnd (right i cs) (sibling i cs) (mouthRoom i cs) cs) -1 [0] cs)~])~ (unfolded (sibling i cs) cs)
+	i < ||cs|| : (whole i cs)~ (unfolded (sibling i cs) cs)
+
+`口の席の数`
+mouthRoom : i cs ?
+	cs ' (i) = cFunc : cs ' (i + 2)
+	0
+
+`節 i〜f に、開く呼び出しが在るか`
+anew : i f cs ?
+	i < f & cs ' (i) = cAnew : 1
+	i < f : anew (i + 4) f cs
+
+`節 j〜e を書く。t は、まだ空いている席。p は開いている関数の節で、rs は、その口に入る節の並び（p が -1 なら、開いていない）`
+sown : j e t p rs cs ?
+	j < e & p < 0 & (1 ; anew j (sibling j cs) cs) : (whole j cs)~ (sown (sibling j cs) e t p rs cs)
+	j < e : (sownOne (cs ' (j)) j t p rs cs)~ (sown (sibling j cs) e t p rs cs)
+
+sownOne : k j t p rs cs ?
+	k = cAnew & sibling j cs = j + 4 : sown (right (cs ' (j + 1)) cs) (sibling (cs ' (j + 1)) cs) t (cs ' (j + 1)) [0] cs
+	k = cAnew : lodged1 (cs ' (j + 1)) (sown (j + 4) (sibling j cs) (t + cs ' (cs ' (j + 1) + 2)) p rs cs) t cs
+	k = cSeat & p >= 0 : mouthFor (cs ' (j + 1)) (p + 8) 0 rs cs
+	sibling j cs = j + 4 : whole j cs
+	node k (cs ' (j + 1)) (cs ' (j + 2)) (sown (j + 4) (sibling j cs) t p rs cs)
+
+`席 q の口に入る節。m は口の節で、a は rs の中の、同じ順番の節`
+mouthFor : q m a rs cs ?
+	cs ' (m + 1) = q : whole a rs
+	mouthFor q (m + 4) (sibling a rs) rs cs
+
+`関数 f を、実引数 as で開く。口の席は、t から`
+lodged1 : f as t cs ? strapped 0 (f + 8) f as t (sown (right f cs) (sibling f cs) (t + cs ' (f + 2)) f (lodgers 0 (f + 8) f as t cs) cs) cs
+
+`口に入る節。そのまま置ける物は、その物。ほかは、席`
+lodgers : a m f as t cs ?
+	a < ||as|| & steady a (cs ' (m + 1)) f as cs : (whole a as) (lodgers (sibling a as) (m + 4) f as t cs)
+	a < ||as|| : cSeat (t + cs ' (m + 1)) (cs ' (m + 2)) 4 (lodgers (sibling a as) (m + 4) f as t cs)
+
+`席に置く実引数を、本体 xs の前に並べる`
+strapped : a m f as t xs cs ?
+	a >= ||as|| : xs
+	steady a (cs ' (m + 1)) f as cs : strapped (sibling a as) (m + 4) f as t xs cs
+	node cOpen (t + cs ' (m + 1)) 0 [(whole a as)~ (strapped (sibling a as) (m + 4) f as t xs cs)~]
+
+`席 q の口の所に、実引数 a をそのまま置けるか。計算する物は、必ず在って、読む所が1つまでの時だけ`
+steady : a q f as cs ?
+	as ' (a) = cInt | as ' (a) = cSeat : 1
+	certain a as & calmly a (sibling a as) as & readings q (right f cs) (sibling f cs) 0 cs < 2 : 1
+
+calmly : i f xs ?
+	i >= f : 1
+	calm (xs ' (i)) : calmly (i + 4) f xs
+
+`席 q を読む所の数`
+readings : q i f n cs ?
+	i < f & cs ' (i) = cSeat & cs ' (i + 1) = q : readings q (i + 4) f (n + 1) cs
+	i < f : readings q (i + 4) f n cs
+	n
+
+`席に置いた実引数の、席の終わり。n は、構造体の頭を覚える席の終わり`
+lodgingsEnd : i e n cs ?
+	i < e & cs ' (i) = cOpen : lodgingsEnd (i + 4) e (most n (cs ' (i + 1) + (span (i + 4) cs))) cs
+	i < e : lodgingsEnd (i + 4) e n cs
+	n

@@ -4,8 +4,8 @@
  *   答え：行の答えの字面と、終わり方。
  *   information：compiler の出した文だけが出ているか（Sign の側は、実引数が1つ無いと分かった所で残りを計算しないので、少ない事はある）。
  *   断り：まだ持っていない形は、行と理由を答えて、ASM を出さない。
- * 1〜7 と 12 は整数だけの層（layer0.sn）、8〜11 と 13 と 15 と 18 は、プレフィックスの無い数が浮動小数点の層（layer4.sn）。12 と 13 は構造体、14 と 15 はその書き換え（structs.js）、16 と 17 は並びの並び（nested.js）、18 は口の多い関数（seats.js）。
- *   node test/codegen.test.js [--target x64|aarch64] [--seed N] [--random N] [--only 1〜18]
+ * 1〜7 と 12 は整数だけの層（layer0.sn）、8〜11 と 13 と 15 と 18 と 20 は、プレフィックスの無い数が浮動小数点の層（layer4.sn）。12 と 13 は構造体、14 と 15 はその書き換え（structs.js）、16 と 17 は並びの並び（nested.js）、18 は口の多い関数（seats.js）、19 と 20 は小さな関数（opens.js）。19 は整数だけの層。
+ *   node test/codegen.test.js [--target x64|aarch64] [--seed N] [--random N] [--only 1〜20]
  */
 import { compile } from "../../compiler/compile.js";
 import { runAll } from "../../compiler/test/machine.js";
@@ -13,6 +13,7 @@ import { oracle } from "../../compiler/test/oracle.js";
 import { programs } from "../../compiler/test/programs.js";
 import { COMPILER, option, read, report, runSources } from "./common.js";
 import { HAND as NESTED, nests, REFUSED as UNNESTED } from "./nested.js";
+import { HAND as OPENED, opens } from "./opens.js";
 import { HAND as SEATED, seats } from "./seats.js";
 import { HAND as SHAPES, REFUSED as UNSHAPED, rewrites, structs } from "./structs.js";
 
@@ -21,7 +22,7 @@ const seed = Number(option("--seed", 1));
 const count = Number(option("--random", 300));
 const only = option("--only", null);
 
-const before = (layer) => ["lexer", "parser", "tree", "tables", "coproduct", "real", `layer${layer}`, "value", "kind", "struct", "codegen", target].map((f) => read(`alpha2/sign/${f}.sn`)).join("\n");
+const before = (layer) => ["lexer", "parser", "tree", "tables", "coproduct", "real", `layer${layer}`, "value", "kind", "struct", "open", "codegen", target].map((f) => read(`alpha2/sign/${f}.sn`)).join("\n");
 
 // ---------------------------------------------------------------- 手で選んだソース
 const T = (s) => s.split("⏎").join("\n").split("⇥").join("\t") + "\n";
@@ -182,7 +183,7 @@ const TIDY = [
 
 // ---------------------------------------------------------------- 断るソース：行と理由
 /** 整数の層で断ってはいけないソース。 */
-const SHAPED = new Set([...SHAPES, ...NESTED].map(T));
+const SHAPED = new Set([...[...SHAPES, ...NESTED].map(T), ...OPENED]);
 const REFUSED = [
   ["4 value-join", "inc : x ? x + 1⏎dbl : x ? x * 2⏎ap : f x ? @f x⏎pick : n ?⏎⇥n > 0 : $inc⏎⇥$dbl⏎⏎ap (pick 1) 5"],
   ["3 value-function", "inc : x ? x + 1⏎dbl : x ? x * 2⏎ap : f x ? @f x⏎ap 3 5"],
@@ -345,6 +346,8 @@ if (!only || only === "7") failed += check(`7. 途中の物の片付け（${targ
   ["16. 乱数の、並びの並び", () => nests(seed, count), false, true, {}, 0, bared],
   ["17. 浮動小数点：乱数の、並びの並び（置き場を小さくして）", () => nests(seed + 100, count), false, true, SMALL, 4, bared],
   ["18. 浮動小数点：乱数の、口の多い関数", () => [...SEATED, ...seats(seed, count)], false, true],
+  ["19. 乱数の、小さな関数", () => [...OPENED.filter((s) => !/\d\.\d/.test(s)), ...opens(seed, count, false)], false, true, {}, 0],
+  ["20. 浮動小数点：乱数の、小さな関数", () => [...OPENED, ...opens(seed + 100, count, true)], false, true],
 ].forEach(([name, make, strict, loose, sizes = {}, layer = 4, same], i) => {
   if (!only || only === String(i + 8)) failed += check(`${name}（${target}）`, make(), strict, loose, sizes, layer, same);
 });

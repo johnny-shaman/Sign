@@ -927,7 +927,7 @@ leafy : i ms ts ? leafyBy (ts ' (i)) i ms ts
 leafyBy : k i ms ts ?
 	k = cBuild | k = cForm : 1
 	k = cCall : flagOf (ts ' (i + 1)) ms >= 2
-	k = cAnd | k = cWhen | k = cUnless : leafy (right i ts) ms ts
+	k = cAnd | k = cWhen | k = cUnless | k = cOpen : leafy (right i ts) ms ts
 	k = cOr : leafy (i + 4) ms ts | leafy (right i ts) ms ts
 	k = cCase : leafyIn (i + 4) (sibling i ts) ms ts
 
@@ -943,7 +943,7 @@ spillBy : k m i ms ts ?
 	k = cForm : spillFaces (i + 4) (sibling i ts) ms ts
 	k = cSlice : 1
 	k = cCall & spillCall m (flagOf (ts ' (i + 1)) ms) : 1
-	k = cAnd | k = cOr | k = cWhen | k = cUnless : spill 0 (i + 4) ms ts | spill m (right i ts) ms ts
+	k = cAnd | k = cOr | k = cWhen | k = cUnless | k = cOpen : spill 0 (i + 4) ms ts | spill m (right i ts) ms ts
 	k = cBuild : spillIn 4 (i + 4) (sibling i ts) ms ts
 	k = cCase : spillRows m (i + 4) (sibling i ts) ms ts
 	spillIn 0 (i + 4) (sibling i ts) ms ts
@@ -986,4 +986,4 @@ relinkedOn : i f ms ts ?
 	i < f : (ts ' [i ~ (i + 3)]) (relinkedOn (i + 4) f ms ts)
 
 `値の段の木から、型の決まった木まで`
-kinded : cs ? linked (typed (settled1 cs) cs)
+kinded : cs ? linked (unfolding (typed (settled1 cs) cs))

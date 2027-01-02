@@ -83,6 +83,21 @@ static long outer(long i, long acc) { return i < 1 ? acc : outer(i - 1, inner(10
 ` + main("outer(n, 0)"), note: "構造体の番地に壁",
   },
   {
+    id: "guard", what: "構造体の欄（C も、在るかを確かめる）", size: 5000, want: "15000000",
+    sign: (n) => thisS + "rd : s ? (s ' foo) + (s ' bar)\n" + loops("j acc", "inner (j - 1) (acc + (rd this))", "inner 1000 acc") + `outer ${n} 0\n`,
+    c: head + `typedef struct { long foo; int hasFoo; long bar; int hasBar; } S;
+static const S this_ = {1, 1, 2, 1};
+static int rd(const S *s, long *out) {
+  if (!s) return 0;
+  if (s->hasFoo) { *out = s->hasBar ? s->foo + s->bar : s->foo; return 1; }
+  if (s->hasBar) { *out = s->bar; return 1; }
+  return 0;
+}
+static long inner(long j, long acc) { if (j < 1) return acc; const S *p = &this_; ${wall("p")} long v; if (rd(p, &v)) acc = acc + v; return inner(j - 1, acc); }
+static long outer(long i, long acc) { return i < 1 ? acc : outer(i - 1, inner(1000, acc)); }
+` + main("outer(n, 0)"), note: "構造体の番地に壁。片方が無ければ、在る方",
+  },
+  {
     id: "join", what: "構造体を撒いて作り直す", size: 600, want: "301500000",
     sign: (n) => thisS + loops("j acc", "inner (j - 1) (acc + (([\n\tfoo : j\n\tthis~\n] ' foo) + ([\n\tfoo : j\n\tthis~\n] ' bar)))", "inner 1000 acc") + `outer ${n} 0\n`,
     c: head + `typedef struct { long foo, bar; } S;

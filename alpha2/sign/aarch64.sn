@@ -351,6 +351,9 @@ rimmed : b o ? (loaded `x16` [0 b]) tab `sub x17, x28, ` (place `x16` [0 b]) lf 
 
 `構造体 v の、型 t の欄を手元へ。無ければ z へ。m が 1 なら、在るかだけ`
 fieldOf : m v o t z ?
+	z < 0 & m = 1 : 0 > 1
+	z < 0 & t <= 2 : (loaded `x16` v) (fieldPoint t (place `x16` v) o)
+	z < 0 : (loaded `x16` v) tab `ldr x15, ` (wordAt (place `x16` v) o)~ lf tab `ldr x17, ` (wordAt (place `x16` v) (o + 1))~ lf (fieldHerd (place `x16` v))
 	t <= 2 : (loaded `x16` v) tab `ldr x17, ` (wordAt (place `x16` v) (o + 1))~ lf tab `cbz x17, .L` (figures z) lf (m != 1 & fieldPoint t (place `x16` v) o)~
 	(loaded `x16` v) tab `ldr x15, ` (wordAt (place `x16` v) o)~ lf tab `ldr x17, ` (wordAt (place `x16` v) (o + 1))~ lf tab `cmp x15, x17` lf (wrong `eq` z 0) (m != 1 & fieldHerd (place `x16` v))~
 
