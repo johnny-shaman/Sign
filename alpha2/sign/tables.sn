@@ -9,6 +9,8 @@
 `  右辺は外側の名前を見る         x : x + 1 の右の x は、上の行か外の x 。どちらにも無ければ自分で、これが再帰になる`
 `  上書きでなく、新しく定義する   2つ目の定義からは新しい表で、上の行は前の定義を見続ける。上に無い名前は、下の始めの定義を見る`
 ``
+`2行以上の括りやブロックに書いた、名前だけの行 a は、外に a が在れば a : a に開く。後ろの段が見るのは、書いた a : a と同じ木になる。`
+``
 `演算子も名前で、[+] : a b ? … が定義になる。結合の強さは、演算子表のまま。付け直した演算子を通る所は、呼び出しに替える（+ は、その定義の名前）。`
 `  a + b       [+ a b]`
 `  [+] 1 2 3   + [1 2 3]~     作った ~ は、頭と尻が 0`
@@ -91,6 +93,7 @@ referBy : k v s i es ts ?
 	k = aName & v = 0 : pointing s i es ts | only i ts
 	k = aBracket & v = 1 & loneSign i ts : pointing s (i + 8) es ts | whole i ts
 	ts ' (i + 3) = 4 : only i ts
+	(k = aBracket | k = aIndent) & v = 0 & sibling (i + 4) ts < sibling i ts & shortIn s (i + 4) (sibling i ts) es ts : referBy k v s 0 es (remade i (lengthened s (i + 4) (sibling i ts) es ts) ts)
 	aBracket <= k <= aIndent : remade i (enclosed v s (i + 4) (sibling i ts) [0 0 (titles v s (i + 4) (sibling i ts) ts)] es ts) ts
 	k = 19 : remade i (function1 v s i es ts) ts
 	k = aDefine & titleOf v s i ts > 0 : remade i [(whole (i + 4) ts)~ (refer v s (right i ts) es ts)] ts
@@ -99,6 +102,18 @@ referBy : k v s i es ts ?
 	k = aProduct & v = 1 & loneSign (i + 4) ts : folded (pointing s (i + 12) es ts) s i es ts | remade i (referIn v s (i + 4) (sibling i ts) es ts) ts
 	v = 1 & loose1 k : woven 0 s i es ts
 	remade i (referIn v s (i + 4) (sibling i ts) es ts) ts
+
+`名前だけの行で、その名前が外に在るか。i は、行の木`
+short1 : s i es ts ? ts ' (i) = aName & homeOf s (ts ' (i + 1)) (ts ' (i + 2)) 0 es >= 0 & 1
+
+shortIn : s i e es ts ?
+	i < e & short1 s (i + 4) es ts : 1
+	i < e : shortIn s (sibling i ts) e es ts
+
+`行 a を、a : a に開く。作った : は、頭と尻が 0`
+lengthened : s i e es ts ?
+	i < e & short1 s (i + 4) es ts : (remade i (node aDefine 0 0 [(only (i + 4) ts)~ (only (i + 4) ts)]) ts)~ (lengthened s (sibling i ts) e es ts)
+	i < e : (whole i ts)~ (lengthened s (sibling i ts) e es ts)
 
 `番号 i から e の前までの節を、1つずつ`
 referIn : v s i e es ts ?

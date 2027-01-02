@@ -32,10 +32,10 @@ digits : n ?
 const [ROW, BRACKET, NORM, ABS, INDENT, TERM, POST] = [0, 1, 2, 3, 4, 5, 7];
 const [NAME, UNIT, DEFINE, LAMBDA, PRODUCT, VOID, HOLE] = [14, 15, 18, 19, 28, 40, 42];
 const [CALL, SHORT, COMPOSE, ANY, STREAM, WHICH] = [43, 44, 45, 46, 47, 48];
-/** 節の綴り。演算子の名前は括り、作った口（綴りの無い名前）には名前を付け、作った `~`（頭と尻が 0）は `~` と書く（tables.sn）。 */
+/** 節の綴り。演算子の名前は括り、作った口（綴りの無い名前）には名前を付け、作った `~` と `:`（頭と尻が 0）は、そのまま書く（tables.sn）。 */
 const lettersOf = (k, from, to, text) => {
   const s = text.slice(from, to);
-  if (k === POST && !to) return "~";
+  if (!to && (k === POST || k === DEFINE)) return k === POST ? "~" : ":";
   return k !== NAME ? s : s ? (/^\w/.test(s) ? s : `[${s}]`) : `gap_${from}`;
 };
 /** 節を { k, text, kids } の木にする。大きさが合わなければ断る。 */
@@ -372,8 +372,10 @@ const HAND = [
   // 欄は、括りの中の全部の行から見える。
   ["r : [\n\tadd : inc\n\ta : add 1 inc 2\n]", "r : [\n\tadd : inc\n\ta : [add 1] [inc 2]\n]"], ["r : [\n\ta : add 1 inc 2\n\tadd : inc\n]", "r : [\n\ta : [add 1] [inc 2]\n\tadd : inc\n]"],
   ["r : [\n\ta : x ? add 1 inc 2\n\tadd : inc\n]", "r : [\n\ta : x ? [add 1] [inc 2]\n\tadd : inc\n]"], ["r : [\n\tm : add\n\tn : m 1\n]\nr ' n 2 3", "[[r ' n] 2] 3"],
-  ["q : [\n\tp~\n\tc : f 1 inc 2\n]", "q : [\n\tp~\n\tc : inc [f 1 2]\n]"], ["q : [\n\tp~\n\tk : inc\n]\nq ' k 2 3", "[[q ' k] 2] 3"],
-  // 撒いた欄と外の名前が同じなら、外の名前が勝つ。
+  // 撒いた構造体の欄は、裸の名前では見えない。引いて使う。
+  ["q : [\n\tp~\n\tc : p ' f 1 inc 2\n]", "q : [\n\tp~\n\tc : inc [[p ' f] 1 2]\n]"], ["q : [\n\tp~\n\tc : f 1 inc 2\n]", "q : [\n\tp~\n\tc : 1 [inc 2]\n]"], ["q : [\n\tp~\n\tk : inc\n]\nq ' k 2 3", "[[q ' k] 2] 3"],
+  // 名前だけの行は、外に在る名前なら、その名前の欄。
+  ["r : [\n\tadd\n\tk : 1\n]\nr ' add 1 inc 2", "inc [[r ' add] 1 2]"], ["r : [\n\tadd\n\tk : 1\n]", "r : [\n\tadd : add\n\tk : 1\n]"],
   ["f : inc\nq : [\n\tp~\n\tc : f 1 inc 2\n]", "q : [\n\tp~\n\tc : [f 1] [inc 2]\n]"],
 ].map(([row, want]) => [DEFS + row, want]);
 /** 既定値のある関数。並びの終わりと、次の関数の前で閉じる。括りの中と定義の右辺では、開いたまま。閉じた物は `[1 & c]` と綴る。 */

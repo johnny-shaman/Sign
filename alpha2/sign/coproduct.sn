@@ -20,8 +20,8 @@
 `  受けた  1つでも受けた関数なら 1。欄を持つ値なら、その括りの番号`
 `  続き    次の段が、同じ節（合成の名前や括り）の中に在れば 1`
 ``
-`名前の表は、[大きさ 頭 尻 主 形] の並びで、前に置いた物が内側の名前である。主は、0 なら見える名前、-1 なら撒いた欄の名前（定義の無い名前から見える）、ほかは、その番号の括りの欄。`
-`名前の節は、指す定義の場所を持っているので、頭だけで引ける。綴りで探すのは、撒いた欄と、器から引く鍵だけ。`
+`名前の表は、[大きさ 頭 尻 主 形] の並びで、前に置いた物が内側の名前である。主は、0 なら見える名前、ほかは、その番号の括りの欄。`
+`名前の節は、指す定義の場所を持っているので、頭だけで引ける。綴りで探すのは、器から引く鍵だけ。`
 ``
 `使い方は  settle s (tabled s (arrange s))  である（s は前処理を通した文字列）。断る形には aStream・aWhich の節が残り、snag が行と理由を答える。`
 
@@ -55,8 +55,8 @@ shapeAt : p i es ?
 	i < ||es|| & es ' (i + 1) = p : es ' [(i + 4) ~ (i + es ' (i) - 1)]
 	i < ||es|| : shapeAt p (i + es ' (i)) es
 
-`名前の形。どこにも定義が無ければ、撒いた欄から同じ綴りの物を探す。それも無ければ、種が 4`
-looked : s p e es ? shapeAt p 0 es | seek s (0 - 1) p e 0 es | 0 0 4 0 0 0
+`名前の形。どこにも定義が無ければ、種が 4`
+looked : p es ? shapeAt p 0 es | 0 0 4 0 0 0
 
 `---- 形 ----`
 
@@ -64,7 +64,7 @@ looked : s p e es ? shapeAt p 0 es | seek s (0 - 1) p e 0 es | 0 0 4 0 0 0
 form : s i es ts ? formBy (ts ' (i)) s i es ts
 
 formBy : k s i es ts ?
-	k = aName : looked s (ts ' (i + 1)) (ts ' (i + 2)) es
+	k = aName : looked (ts ' (i + 1)) es
 	k = aUnit : 1 0 3 0 0 0
 	k = aProduct : mass s (i + 4) (sibling i ts) es ts
 	k = aBracket | k = aIndent : inside s i es ts
@@ -324,10 +324,9 @@ level2 : i a b ?
 learn : s o i e es ts ?
 	i < e : (learn s o (sibling i ts) e es ts)~ (learnRow (ts ' (i + 4)) s o (i + 4) es ts)
 
-`i は、行の木。名前だけの行は、名前と同じ欄。p~ の行は、p の欄を撒く`
+`i は、行の木。p~ の行は、p の欄を撒く`
 learnRow : k s o i es ts ?
 	k = aDefine : learnName (nameOf (i + 4) ts) s o (right i ts) es ts
-	k = aName & o != 0 : entry (ts ' (i + 1)) (ts ' (i + 2)) o (form s i es ts)
 	k = aTerm & ts ' (i + 4) = aName & ts ' (i + 3) = 12 & spread s i ts : poured (form s (i + 4) es ts) o es
 
 `: の左の名前の番号（#name の印は除く）`
@@ -347,8 +346,7 @@ fields : s r es ts ?
 	(ts ' (r) = aBracket | ts ' (r) = aIndent) & vessel r ts : learn s r (r + 4) (sibling r ts) (known s (r + 4) (sibling r ts) es ts) ts
 
 poured : w o es ?
-	w ' 0 = 0 & w ' 4 > 0 & o = 0 : pour (w ' 4) (0 - 1) 0 es
-	w ' 0 = 0 & w ' 4 > 0 : pour (w ' 4) o 0 es
+	w ' 0 = 0 & w ' 4 > 0 & o > 0 : pour (w ' 4) o 0 es
 
 `番号 i の名前の、主を o に替える`
 owner : o i es ? entry (es ' (i + 1)) (es ' (i + 2)) o (es ' [(i + 4) ~ (i + es ' (i) - 1)])

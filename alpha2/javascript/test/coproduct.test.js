@@ -9648,15 +9648,16 @@ for (const [name, s, want] of yose1ConditionRefused) checkRefused(name, s, want)
 // `:` の行が混ざっても R130 に当たらない。値の段は器の片で「まだ」（interpret.test.js）。木は寄せ1 の前と同じ。利用者の問い（2026-11-04）「括った function body 内
 // では、枝ではなく返すべき構造体の定義になる。これは大丈夫？」から足した守りで、前はこの形の試験が1本も無かった。
 const bracketBodyPasses = [
-	["括った本体の省略記法だけ（function_guide.md の f 1 2）", src(["f : x y ? [", "\tx", "\ty", "]", "", "f 1 2"]), "(: f (? [x y] [x ⏎ y]))"],
-	["括った本体の省略記法と欄（裸の行が `:` の行の前）", src(["f : x y ? [", "\tx", "\tb : x + y", "]", "", "f 1 2"]), "(: f (? [x y] [x ⏎ b : x + y]))"],
-	["括った本体の裸の行が `:` の行の前後に3つ（本体なら R130）", src(["f : x y ? [", "\tx", "\tb : x + y", "\ty", "\tx", "]", "", "f 1 2"]), "(: f (? [x y] [x ⏎ b : x + y ⏎ y ⏎ x]))"],
+	["括った本体の省略記法だけ（function_guide.md の f 1 2）", src(["f : x y ? [", "\tx", "\ty", "]", "", "f 1 2"]), "(: f (? [x y] [x : x ⏎ y : y]))"],
+	["名前だけの行は、トップレベルの名前でも a : a（利用者 2027-01-02）", src(["q : [", "\ta", "\txs : [4 3]", "]", "", "a : 6"]), "(: q [a : a ⏎ xs : [4 3]])"],
+	["括った本体の省略記法と欄（裸の行が `:` の行の前）", src(["f : x y ? [", "\tx", "\tb : x + y", "]", "", "f 1 2"]), "(: f (? [x y] [x : x ⏎ b : x + y]))"],
+	["括った本体の裸の行が `:` の行の前後に3つ（本体なら R130）", src(["f : x y ? [", "\tx", "\tb : x + y", "\ty", "\tx", "]", "", "f 1 2"]), "(: f (? [x y] [x'1 : x ⏎ b : x'1 + y ⏎ y : y ⏎ x : x'1]))"],
 	["括った本体の欄だけ（match_case.md の Point）", src(["Point : x y ? [", "\tx : x", "\ty : y", "]", "", "Point 1 2"]), "(: Point (? [x y] [x : x ⏎ y : y]))"],
 	["括った本体の欄が隣の欄を引く", src(["g : x ? [", "\ty : x + 1", "\tz : y * 2", "]", "", "g 1"]), "(: g (? [x] [y : x + 1 ⏎ z : y * 2]))"],
 	["括った本体の欄の後ろに撒く行（list_model.md の set_foo）", src(["set_foo : v [~this] ? [", "\tfoo : v", "\tthis~", "]", "", "set_foo 1 [foo : 0]"]), "(: set_foo (? [v [~this]] (inst A {foo:N} [foo : v ⏎ this~])))"],
 	["括った本体の欄の値に括りを入れ子（example.sn の regreet）", src(["regreet : [~this] ? [", "\tgreet : [", "\t\twelcome : `w`", "\t\t(this ' greet)~", "\t]", "\tworld : `m`", "\tthis~", "]", "", "regreet [greet : [hi : `h`]]"]), "(: regreet (? [[~this]] (inst {greet:{hi:[N…]}} [greet : [welcome : `w` ⏎ [this ' greet]~] ⏎ world : `m` ⏎ this~])))"],
 	// 呼ぶ行の名前は文字列を1要素で渡す `~`john``（問5）。書いた `` `john` `` は素の口で文字に繋ぐ（R142、U〔答え〕[2026-11-20 11:17:34 UTC 9f9fd58f]「1」）ので、name が \j になる。
-	["括ったコンストラクタの本体（example.sn の Person を括った形）", src(["Person : name age etc x ? [", "\tname", "\tage", "\t@etc : x", "]", "", "john : Person ~`john` 18 $`Like` `Sushi`"]), "(: Person (? [name age etc x] [name ⏎ age ⏎ @etc : x]))"],
+	["括ったコンストラクタの本体（example.sn の Person を括った形）", src(["Person : name age etc x ? [", "\tname", "\tage", "\t@etc : x", "]", "", "john : Person ~`john` 18 $`Like` `Sushi`"]), "(: Person (? [name age etc x] [name : name ⏎ age : age ⏎ @etc : x]))"],
 	["括らない本体の行に置いた括りの中の行は欄", src(["g : x ?", "\t[", "\t\ty : x + 1", "\t\tz : 2", "\t]", "", "g 1"]), "(: g (? [x] (block [y : x + 1 ⏎ z : 2])))"],
 	["枝の値に置いた括りの中の行は欄（外の行は枝）", src(["g : x ?", "\tx > 0 : [", "\t\ty : x + 1", "\t\tz : 2", "\t]", "\t0", "", "g 1"]), "(: g (? [x] (block (: (> x 0) [y : x + 1 ⏎ z : 2]) 0)))"],
 ];
@@ -11504,7 +11505,7 @@ const unitLeafShow = (x) => {
 		["中置 `@` の左の鍵 a @ p も name-undefined にならない（R26）", ["p : [a : 1]", "a @ p"], null, null, []],
 		// 2026-11-10 の確かめの指摘：左の無い `'`（複数行の括りの続きの行の頭）の右も鍵。前は解く段だけが右を名前として引き、内部の誤りが外へ漏れていた。
 		["複数行の括りの行頭の `'` の右の鍵 v : [1 ⏎ ' nope] も name-undefined にならない（内部の誤りも出ない）", ["v : [1", "' nope]"], "(: v [1 ⏎ ' nope])", "A", []],
-		["行頭の `'` の右が本当にある欄の名前でも、名前として引かない（p : [a : 1] ⏎ v : [p ⏎ ' a]）", ["p : [a : 1]", "v : [p", "' a]"], "(: v [p ⏎ ' a])", "A", []],
+		["行頭の `'` の右が本当にある欄の名前でも、名前として引かない（p : [a : 1] ⏎ v : [p ⏎ ' a]。名前だけの行 p は p : p）", ["p : [a : 1]", "v : [p", "' a]"], "(: v [p : p ⏎ ' a])", "A", []],
 		["行頭の `'` の鍵が自分の定義と同じ綴りでも輪にならない（a : [1 ⏎ ' a]。前は name-cycle、左のある a : [1 ' a] は前から通る）", ["a : [1", "' a]"], "(: a [1 ⏎ ' a])", "A", []],
 
 		// 4. 断りの順（R127 の 3.。R）：3. は行の文法（2.）を全部見た後、いちばん外の同名（4.）より先、行の順で最初の1つ。未定義の名前は断らずに知らせる（R21）ので、

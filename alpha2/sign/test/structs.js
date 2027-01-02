@@ -1,7 +1,8 @@
 /**
  * codegen.test.js が使う、構造体のソース：手で選んだ物と断る物（⏎ が改行、⇥ が TAB）、乱数の物。
- * 乱数の物は、欄の計算（前の欄、0 で割って無くなる欄、並び、文字列、文字、中の構造体）と、終わりに撒く土台を混ぜて作り、
+ * 乱数の物（structs）は、欄の計算（前の欄、0 で割って無くなる欄、並び、文字列、文字、中の構造体）と、終わりに撒く土台を混ぜて作り、
  * 名前・番号・括りの口で引く、数える、比べる、並びへ撒く、末尾の輪で渡す、を当てる。
+ * rewrites は、始めに撒いた書き換えを、関数・括りの口・再帰・中の括りから走らせて、その前と後で、欄と全体を読む。
  */
 import { dice } from "./common.js";
 
@@ -27,6 +28,10 @@ export const HAND = [
   "f : x ? [⏎⇥a : (x > 0 & 1 | 2)⏎⇥b : (x > 1 & a | a + 1)⏎⇥c : a + b⏎]⏎f 0⏎f 1⏎f 2",
   "a : x ? [⏎⇥p : x⏎⇥q : (x > 1 & [⏎⇥⇥r : x⏎⇥])⏎]⏎a 1⏎a 2⏎(a 1) == (a 1)⏎(a 1) == (a 2)⏎(a 2) == (a 2)⏎(a 1) ' q⏎((a 1) ' q) ' r⏎((a 2) ' q) ' r",
   "f : a b c d e g h i j k l ? [⏎⇥p : a + l⏎⇥q : [⏎⇥⇥r : b + k⏎⇥⇥s : p + r⏎⇥]⏎⇥t : c + d + e + g + h + i + j⏎]⏎f 1 2 3 4 5 6 7 8 9 10 11",
+  // 名前だけの行は、外に在る名前なら a : a。口も、トップレベルの名前も、外の括りの欄も同じ
+  "a : 6⏎⏎p :⏎⇥a : 3⏎⇥xs : [4 3]⏎⏎q :⏎⇥a⏎⇥xs : [4 3]⏎⏎q ' a = 6⏎q⏎p⏎||q||⏎q ' 0⏎q == p⏎xs : 1 2⏎ys : 3 4⏎t : [⏎⇥xs⏎⇥ys⏎]⏎t ' xs⏎t",
+  "r :⏎⇥w⏎⇥e : [⏎⇥⇥w⏎⇥⇥v : w + 1⏎⇥]⏎⏎r⏎(r ' e) ' v⏎n : 1⏎f : n ? [⏎⇥n⏎⇥w⏎⇥b : [⏎⇥⇥n⏎⇥⇥c : n + w⏎⇥]⏎]⏎f 2⏎g : [w n] ? w * 10 + n⏎g (f 4)⏎g [⏎⇥w⏎⇥n⏎]⏎w : 6",
+  "a : 1 / 0⏎q :⏎⇥a⏎⇥b : 2⏎⏎q⏎||q||⏎(q ' a) + 1⏎p :⏎⇥u : 1⏎⇥b : 2⏎⏎u : 6⏎[⏎⇥p~⏎⇥u⏎]⏎p⏎h : b ? [⏎⇥p~⏎⇥u⏎⇥b⏎]⏎h 9⏎p",
   // 立った比べが返す辺：欄は、口より後に値になる。欄どうしは並ぶ
   "f : x y ? [⏎⇥b : y⏎⇥a : x + 1⏎⇥q : a <= b⏎⇥r : b >= a⏎⇥s : x < a⏎⇥t : a > x⏎⇥u : [⏎⇥⇥c : a + 3⏎⇥⇥d : a < c⏎⇥⇥g : c > a⏎⇥]⏎]⏎f 3 5⏎h : x ? [⏎⇥a : x⏎⇥b : a < 5⏎⇥c : 5 > a⏎⇥d : x < a⏎]⏎h 3⏎h 8",
   "k : 9⏎p :⏎⇥a : 3⏎⇥b : a < k⏎⇥c : k > a⏎⇥f : x ? x > a⏎⇥g : x ? a < x⏎⏎p ' b⏎p ' c⏎(p ' f) 5⏎(p ' g) 5",
@@ -56,17 +61,62 @@ export const HAND = [
   // 撒いた構造体の欄は、ほかの欄の右辺からは見えない。同じ名前は、外の名前
   `a : 100⏎${P}r :⏎⇥c : a + 1⏎⇥p~⏎⏎r⏎f : a ? [⏎⇥c : a + 1⏎⇥p~⏎]⏎f 50⏎g : x ? [⏎⇥b : x⏎⇥c : b + x⏎⇥e : [⏎⇥⇥d : a + b⏎⇥]⏎⇥p~⏎]⏎g 50`,
   `${P}r :⏎⇥f : a ? a + 1⏎⇥p~⏎⏎(r ' f) 1⏎r ' b`,
+  `${P}a : 100⏎r :⏎⇥f : x ? x + a⏎⇥g : x ? x + p ' a⏎⇥p~⏎⏎(r ' f) 1⏎(r ' g) 1⏎r ' a`,
+  // 始めに撒けば、その構造体を書き換える。写した物と、答えに付けた名前は、その時の値のまま
+  `${P}h : x ? [⏎⇥p~⏎⇥b : 10 / x⏎]⏎h 2⏎p⏎h 0⏎p⏎p ' b⏎||p||⏎[⏎⇥p~⏎⇥b : p ' b + 1⏎]⏎[⏎⇥p~⏎⇥b : 5⏎]⏎[⏎⇥p~⏎⇥b : p ' b + 1⏎⇥a : b + 10⏎]⏎p`,
+  `${P}d : p⏎x : [⏎⇥p~⏎⇥b : 99⏎]⏎p ' b⏎[⏎⇥p~⏎⇥b : 1⏎]⏎x ' b⏎d⏎p⏎[⏎⇥d~⏎⇥a : 8⏎]⏎[⏎⇥x~⏎⇥a : 9⏎]⏎p⏎d⏎x`,
+  `${P}id : x ? x⏎d : id p⏎e : id d⏎[⏎⇥d~⏎⇥a : 5⏎]⏎[⏎⇥e~⏎⇥a : 6⏎]⏎p⏎d⏎e⏎id p⏎f : n ?⏎⇥n > 0 : p⏎⇥d⏎⏎g : f 1⏎[⏎⇥g~⏎⇥b : 0⏎]⏎p⏎g`,
+  // 書いた順に計算する
+  `${P}((p ' b) + ([⏎⇥p~⏎⇥b : 50⏎] ' b)) + (p ' b)⏎[(p ' b) ([⏎⇥p~⏎⇥b : 4⏎] ' b) (p ' b)]⏎p == [⏎⇥p~⏎⇥b : 5⏎]⏎p == [⏎⇥p~⏎⇥b : 5⏎]⏎(p ' b) < ([⏎⇥p~⏎⇥b : 8⏎] ' b)⏎[p~ 9]`,
+  `${P}(1 / 0) < ([⏎⇥p~⏎⇥b : 8⏎] ' b)⏎p⏎((p ' a) > 3) & ([⏎⇥p~⏎⇥b : 9⏎] ' b)⏎p⏎(p ' a) | ([⏎⇥p~⏎⇥b : 9⏎] ' b)⏎p⏎(1 / 0) + ([⏎⇥p~⏎⇥b : 7⏎] ' b)⏎p`,
+  `${P}loop : n ?⏎⇥n > 0 : [⏎⇥⇥p~⏎⇥⇥b : p ' b + n⏎⇥] & (loop (n - 1))⏎⇥p ' b⏎⏎loop 100⏎p⏎sum : n ?⏎⇥n > 0 : ([⏎⇥⇥p~⏎⇥⇥a : p ' a + 1⏎⇥] ' a) + (sum (n - 1))⏎⇥0⏎⏎sum 10⏎p`,
+  `${P}[⏎⇥c : [⏎⇥⇥p~⏎⇥⇥b : 9⏎⇥] ' b⏎⇥p~⏎]⏎[⏎⇥p~⏎⇥b : [⏎⇥⇥p~⏎⇥⇥a : 7⏎⇥] ' a⏎]⏎p⏎x : [⏎⇥b : 50⏎⇥c : [⏎⇥⇥p~⏎⇥⇥a : b⏎⇥]⏎]⏎x⏎p`,
+  // 括りの口で丸ごと受けた名前は、渡した構造体の場所。ほかの口は、渡した時の値
+  `${P}f : [~q] ? ([⏎⇥p~⏎⇥b : 50⏎] ' b) + (q ' b)⏎g : q ? ([⏎⇥p~⏎⇥b : 70⏎] ' b) + (q ' b)⏎h : [b ~q] ? ([⏎⇥p~⏎⇥b : 90⏎] ' b) + (q ' b) + b⏎f p⏎g p⏎h p⏎p`,
+  `${P}q :⏎⇥a : 10⏎⇥b : 20⏎⏎set : v [~this] ? [⏎⇥this~⏎⇥b : v⏎]⏎twice : [~o] ? (set 5 o) & (set 6 o)⏎twice p⏎set 2 q⏎p⏎q⏎inc : [a ~this] ? [⏎⇥this~⏎⇥b : a + this ' b⏎]⏎inc q⏎inc q⏎p⏎q`,
+  `${P}lp : n [~q] ?⏎⇥n > 0 : [⏎⇥⇥q~⏎⇥⇥b : q ' b + n⏎⇥] & (lp (n - 1) q)⏎⇥q ' b⏎⏎lp 100 p⏎p`,
+  // 撒いた構造体の欄は `q ' a` と書いて引く。書き換えの前の値。裸の a は、同じ括りに書いた欄の、新しい値
+  "q :⏎⇥a : 6⏎⇥xs : [4 3]⏎⏎[⏎⇥q~⏎⇥xs : [q ' a 3]⏎⇥a : q ' a⏎]⏎[⏎⇥q~⏎⇥xs : [(q ' a) a]⏎⇥a : q ' a + 1⏎]⏎q⏎[⏎⇥q~⏎⇥xs : [a 3]⏎]⏎up : n [~this] ? [⏎⇥this~⏎⇥a : this ' a + n⏎]⏎up 1 q⏎q ' a",
+  "p :⏎⇥a : 1⏎⇥xs : [4 5]⏎⇥t : `ab`⏎⏎add : x y ? x * 10 + y⏎f : x [~this] ? [⏎⇥this~⏎⇥xs : [8 (this ' a) (this ' a + x) (this ' a)]⏎⇥t : [(this ' t)~ \\!]⏎]⏎f 1 p⏎f 2 p⏎p⏎g : [~this] ? [⏎⇥this~⏎⇥a : add (this ' a) (this ' a)⏎]⏎g p⏎p ' a",
+  // 欄を、同じ欄の前の値のまま書く
+  "q :⏎⇥a : 6⏎⇥t : `ab`⏎⇥xs : [4 3]⏎⏎w : x ? [⏎⇥q~⏎⇥xs : [a x]⏎⇥a : q ' a⏎⇥t : q ' t⏎]⏎w 1⏎w 2⏎q⏎v : [~o] ? [⏎⇥o~⏎⇥xs : o ' xs⏎⇥a : ||xs 5||⏎]⏎v q⏎q⏎d : [⏎⇥q~⏎⇥xs : [a 8]⏎⇥a : q ' a⏎⇥t : [(q ' t)~ (q ' t)~]⏎]⏎d⏎[(d ' a) 7 (d ' a)]",
+  // 器と、中の構造体の欄
+  "k : n ?⏎⇥n > 0 : [n (k (n - 1))]⏎⏎p :⏎⇥xs : [1 2 3]⏎⇥n : 1⏎⏎r : m ? [⏎⇥p~⏎⇥xs : k m⏎]⏎r 5⏎k 9⏎p⏎r 0⏎p⏎s : m [~this] ? [⏎⇥this~⏎⇥xs : [n m (this ' xs)~]⏎⇥n : m⏎]⏎s 3 p⏎s 4 p⏎p ' xs⏎[⏎⇥p~⏎⇥xs : 8⏎]⏎p",
+  "p :⏎⇥name : `abc`⏎⇥n : 1⏎⏎r : s ? [⏎⇥p~⏎⇥name : s `!` s⏎]⏎r `hello`⏎r `12345678901234567890`⏎r `q`⏎p⏎d : p⏎r `zz`⏎d⏎p⏎[⏎⇥p~⏎⇥name : [(p ' name)~ (p ' name)~]⏎]⏎p",
+  "m :⏎⇥s :⏎⇥⇥a : 1⏎⇥⇥b : 2⏎⇥n : 3⏎⏎f : x ? [⏎⇥m~⏎⇥s : [⏎⇥⇥a : x⏎⇥⇥(m ' s)~⏎⇥]⏎⇥n : (m ' s) ' a⏎]⏎f 5⏎f 6⏎(m ' s) ' a⏎m⏎d : m ' s⏎[⏎⇥d~⏎⇥a : 8⏎]⏎m⏎d",
+  "p :⏎⇥n : 1 / 0⏎⇥m : 1⏎⏎[⏎⇥p~⏎⇥n : 5⏎]⏎p ' n⏎[⏎⇥p~⏎⇥n : 1 / 0⏎]⏎p",
+  // 裸の名前は、外の名前か、同じ括りに書いた欄
+  `${P}h : a ? [⏎⇥p~⏎⇥b : a⏎]⏎h 7⏎b : 100⏎g : x ? [⏎⇥p~⏎⇥a : b + x⏎⇥b : b + 1⏎]⏎g 1⏎p`,
+  // 名前だけの行も、書いた a : a と同じ順
+  "k : 9⏎f : a x ? [⏎⇥a⏎⇥q : x < a⏎⇥r : a > x⏎]⏎f 5 2⏎g : x ? [⏎⇥k⏎⇥q : x < k⏎]⏎g 2⏎g 10",
+  // 立った比べが返す辺：辺の中で作る構造体の欄は、辺の外から来た名前でないので、数えない
+  `${P}(p ' b) < ([⏎⇥b : 8⏎⇥c : 9⏎] ' b)⏎f : x ? x < ([⏎⇥b : 8⏎⇥c : b⏎] ' c)⏎f 1⏎g : x y ? ([⏎⇥b : x⏎] ' b) < ([⏎⇥b : y⏎] ' b)⏎g 1 2`,
+  // 立った比べが返す辺：撒いた構造体から読む欄は、字面と並ぶ
+  `k : 9⏎${P}[⏎⇥p~⏎⇥b : p ' b < k⏎]⏎[⏎⇥p~⏎⇥a : 5⏎⇥b : k > a⏎]⏎f : v ? [⏎⇥p~⏎⇥b : p ' b < v⏎]⏎f 9⏎f 9⏎f 3⏎p`,
 ];
 
 /** まだ持っていない形。行と理由まで見る。 */
 export const REFUSED = [
-  // 始めに撒くのは書き換え。並べて2つ撒く形は、書き方が違う
-  ["5 value-fields", `${P}h : x ? [⏎⇥p~⏎⇥b : x⏎]⏎h 7`],
+  // 並べて2つ撒く形は、書き方が違う
   ["5 value-fields", `${P}p~ [b : 5]~`],
-  // 書いた欄の間に撒く形、同じ欄を持つ構造体を2つ撒く形、撒いた欄を関数の欄から見る形
+  // 書き換え：場所の無い構造体、新しい欄、鍵の無い要素、さらに撒く形、構造体でない物
+  ["5 value-fields", `${P}f : r ? [⏎⇥r~⏎⇥b : 9⏎]⏎f p`],
+  ["5 value-fields", `${P}set : v [~this] ? [⏎⇥this~⏎⇥b : v⏎]⏎set 1 [p]`],
+  ["5 value-fields", `${P}[⏎⇥p~⏎⇥c : 5⏎]`],
+  ["5 value-fields", `${P}[⏎⇥p~⏎⇥5⏎⇥b : 1⏎]`],
+  ["5 value-fields", `${P}[⏎⇥p~⏎⇥b : 5⏎⇥p~⏎]`],
+  ["2 value-fields", "xs : [1 2 3]⏎[⏎⇥xs~⏎⇥b : 9⏎]"],
+  // 書き換え：関数の欄が見ている欄、型の変わる欄、無いかもしれない構造体
+  ["6 value-fields", "o :⏎⇥a : 1⏎⇥b : 2⏎⇥f : x ? x + a⏎⏎[⏎⇥o~⏎⇥a : 7⏎] ' b"],
+  ["5 value-fields", `${P}[⏎⇥p~⏎⇥b : 1 2 3⏎]`],
+  ["8 value-fields", "m : x ?⏎⇥x > 0 : [⏎⇥⇥a : 1⏎⇥⇥b : x⏎⇥]⏎⏎p : m 3⏎[⏎⇥p~⏎⇥b : 5⏎]"],
+  ["6 value-function", `${P}add : x y ? x + y⏎f : x ? [⏎⇥p~⏎⇥b : 1 (add x (p ' a)) 2⏎]⏎f 1`],
+  // 書き換え：計算しないかもしれない実引数の中と、書き換えの後の行の定義を前から引く行
+  ["6 value-fields", `${P}f : x y ? y⏎f (1 / 0) ([⏎⇥p~⏎⇥b : 7⏎] ' b)`],
+  ["5 value-definition", `${P}q⏎[⏎⇥p~⏎⇥b : 7⏎]⏎q : p ' b`],
+  // 書いた欄の間に撒く形、同じ欄を持つ構造体を2つ撒く形
   ["5 value-fields", `${P}[⏎⇥c : 1⏎⇥p~⏎⇥b : 5⏎]`],
   ["8 value-fields", `${P}q :⏎⇥b : 3⏎⏎r :⏎⇥c : 9⏎⇥p~⏎⇥q~⏎⏎r`],
-  ["5 value-fields", `${P}r :⏎⇥f : x ? x + a⏎⇥p~⏎⏎(r ' f) 1`],
   // 無いかもしれない土台は、欄ごと無くなる
   ["4 value-fields", "mk : x ?⏎⇥x > 0 : [a : x]⏎⏎f : x ? [⏎⇥c : 7⏎⇥(mk x)~⏎]⏎f 1"],
   // 口を覚える関数の欄、関数を持つ構造体の書き方、無いかもしれない構造体から引いた関数
@@ -80,15 +130,19 @@ export const REFUSED = [
 ];
 
 // ---------------------------------------------------------------- 乱数のソース
+/** 乱数の道具：選ぶ、混ぜる。 */
+const tools = (rnd) => ({
+  pick: (xs) => xs[rnd(xs.length)],
+  shuffle: (xs) => xs.map((x) => [rnd(1000), x]).sort(([a], [b]) => a - b).map(([, x]) => x),
+});
 const NAMES = ["p", "q", "r", "t", "u", "v"];
 const LIB = T(`${Z}b : n ?⏎⇥n > 0 : [n (b (n - 1))]⏎⏎shout : s ? s \`!\`⏎`);
 
 /** 乱数の構造体のプログラムを n 本。real なら、小数の欄も混ぜる。 */
 export function structs(seed, n, real) {
   const rnd = dice(seed);
-  const pick = (xs) => xs[rnd(xs.length)];
+  const { pick, shuffle } = tools(rnd);
   const small = () => rnd(7) - 3;
-  const shuffle = (xs) => xs.map((x) => [rnd(1000), x]).sort(([a], [b]) => a - b).map(([, x]) => x);
   // 半分ほどは、コンパイルの時には値の分からない数にする。
   const num = (v) => (rnd(3) ? (v > 0 ? `(0 - (z ${100 - v}))` : `(z ${100 + v})`) : v < 0 ? `(0 - ${-v})` : `${v}`);
   const field = (defs, before) => {
@@ -108,12 +162,16 @@ export function structs(seed, n, real) {
       ...defs.map((d) => [`${d.name} x`, "struct"]),
     ]);
   };
-  const define = (name, defs) => {
+  // tops は、トップレベルに定義した名前 → 種類。その名前の欄は、たまに名前だけの行にする。
+  const define = (name, defs, tops) => {
     const rows = [];
     for (const n of shuffle(NAMES).slice(0, 1 + rnd(4))) {
-      const [src, kind] = field(defs, rows);
-      rows.push({ name: n, src: `${n} : ${src}`, kind });
+      const short = tops.has(n) && rnd(2);
+      const [src, kind] = short ? [n, tops.get(n)] : field(defs, rows);
+      rows.push({ name: n, src: short ? n : `${n} : ${src}`, kind });
     }
+    // 1行だけの括りは、ただの括り
+    if (rows.length === 1 && rows[0].src === rows[0].name) rows[0].src = `${rows[0].name} : ${rows[0].name}`;
     const seats = shuffle(rows);
     // 終わりに撒く土台は2つまで。同じ欄を持つ土台どうしは、重ねない。
     const taken = new Set();
@@ -130,8 +188,11 @@ export function structs(seed, n, real) {
   };
   const program = () => {
     const defs = [];
-    for (let i = 0; i < 2 + rnd(2); i++) defs.push(define(`s${i}`, defs));
-    let src = LIB + defs.map((d) => d.src).join("");
+    const given = shuffle(NAMES).slice(0, rnd(3)).map((n) => [n, ...pick([[`${1 + rnd(9)}`, "int"], [`(${2 + rnd(20)} / (x0 ${num(small())}))`, "int"], [`[${1 + rnd(9)} ${rnd(9)}]`, "list"], ["`top`", "text"]])]);
+    for (let i = 0; i < 2 + rnd(2); i++) defs.push(define(`s${i}`, defs, new Map(given.map(([n, , kind]) => [n, kind]))));
+    const tops = given.map(([n, v]) => `${n} : ${v}\n`).join("");
+    const late = rnd(2);
+    let src = `${LIB}x0 : x ? x\n${late ? "" : tops}${defs.map((d) => d.src).join("")}${late ? tops : ""}`;
     defs.forEach((d, i) => {
       // 枝で分かれる物、同じ欄を違う順に書いた物、末尾の輪で渡す物、値の定義
       src += `w${d.name} : x ?\n\tx > 0 : ${d.name} x\n\t${d.name} (x + 1)\n\n`;
@@ -162,6 +223,89 @@ export function structs(seed, n, real) {
         plain ? `[${t}~ 9]\n` : `(${t} ' ${n} & 1) | 0\n`,
         `(${t} ' ${first}) == (${t} ' ${first})\n`,
       ]);
+    }
+    return src;
+  };
+  return Array.from({ length: n }, program);
+}
+
+/** 乱数の、構造体を書き換えるプログラムを n 本。p と q を、名前と、括りの口で受けた名前から書き換える。 */
+export function rewrites(seed, n) {
+  const rnd = dice(seed);
+  const { pick, shuffle } = tools(rnd);
+  const num = () => {
+    const v = rnd(7) - 2;
+    return rnd(3) ? `(z ${100 + v})` : v < 0 ? `(0 - ${-v})` : `${v}`;
+  };
+  const first = { int: () => `${1 + rnd(9)}`, list: () => `[${1 + rnd(9)} ${rnd(9)}]`, text: () => "`ab`" };
+  const struct = (name) => {
+    const fields = shuffle(["a", "c", "e", "xs", "t"]).slice(0, 2 + rnd(3)).map((n) => ({ n, kind: n === "xs" ? "list" : n === "t" ? "text" : "int" }));
+    if (!fields.some((f) => f.kind === "int")) fields.push({ n: "a", kind: "int" });
+    return { name, by: name, fields, ints: fields.filter((f) => f.kind === "int").map((f) => f.n) };
+  };
+  // 欄の右辺：口、数、同じ括りに書いた欄（名前だけ。書いていない名前は、たまに）、引いた欄。own は、その欄より先に決まる、同じ括りの欄
+  const value = ({ n, kind }, h, x, homes, own) => {
+    const base = pick([x, `${1 + rnd(9)}`, own.length ? pick(own) : x, rnd(12) ? x : pick(h.ints), `(${h.name} ' ${pick(h.ints)})`, `(${h.name} ' ${pick(h.ints)})`]);
+    const was = `(${h.name} ' ${n})~`;
+    const g = pick(homes);
+    if (kind === "int")
+      return pick([`${base} + ${1 + rnd(9)}`, `${base} + ${x}`, `${2 + rnd(20)} / ${x}`, `(${x} > ${rnd(4)})`, `(${base} < ${5 + rnd(9)})`, `(${g.name} ' ${pick(g.ints)}) + ${base}`, `${base} * 2`, base]);
+    if (kind === "list") return pick([`b ${x}`, `[${base} ${1 + rnd(9)}]`, `[${x} (b 2)]`, `[${was} ${x}]`, `${1 + rnd(9)}`]);
+    return pick([`[${was} \`!\`]`, "`cde`", `[\`x\` ${was}]`]);
+  };
+  // トップレベルに定義した名前。その名前の欄は、たまに名前だけの行にする
+  let tops = new Set();
+  const write = (h, x, homes) => {
+    const own = shuffle(h.fields).slice(0, 1 + rnd(3));
+    const before = (i) => own.slice(0, i).filter((f) => f.kind === "int").map((f) => f.n);
+    return `[\n\t${h.name}~\n${shuffle(own.map((f, i) => (f.kind === "int" && tops.has(f.n) && !rnd(3) ? `\t${f.n}\n` : `\t${f.n} : ${value(f, h, x, homes, before(i))}\n`))).join("")}]`;
+  };
+  const program = () => {
+    const homes = [struct("p"), struct("q")];
+    tops = new Set(["a", "c", "e"].filter(() => !rnd(3)));
+    let src = T(`${Z}b : n ?⏎⇥n > 0 : [n (b (n - 1))]⏎`);
+    for (const n of tops) src += `${n} : ${num()}\n`;
+    for (const h of homes) src += `${h.name} :\n${h.fields.map((f) => `\t${f.n} : ${first[f.kind]()}\n`).join("")}\n`;
+    for (const h of homes) {
+      const [n, whole] = [h.name, { ...h, name: "this" }];
+      src += `w${n} : x ? ${write(h, "x", homes)}\n`;
+      src += `s${n} : x [~this] ? ${write(whole, "x", homes)}\n`;
+      src += `o${n} : [${h.ints[0]} ~this] ? ${write(whole, h.ints[0], homes)}\n`;
+      src += `l${n} : n ?\n\tn > 0 : ((w${n} n) ' ${pick(h.ints)} & 1 | 2) & (l${n} (n - 1))\n\t${n} ' ${pick(h.ints)}\n\n`;
+      src += `m${n} : n [~this] ?\n\tn > 0 : (s${n} n this) & (m${n} (n - 1) this)\n\tthis\n\n`;
+    }
+    // 走らせる行は、書き換えの前と後の値を混ぜて読む。d は、写した物か、書き換えの答えに付けた名前
+    const all = [...homes];
+    for (let i = 0; i < 14; i++) {
+      const h = pick(all);
+      const wrote = () => pick([`(w${h.by} ${num()})`, `(s${h.by} ${num()} ${h.name})`, `(o${h.by} ${h.name})`, `(m${h.by} ${rnd(4)} ${h.name})`]);
+      const [a, c] = [pick(h.ints), pick(h.ints)];
+      const read = `(${h.name} ' ${a})`;
+      const plain = h.fields.every((f) => f.kind === "int");
+      const row = pick([
+        h.name,
+        h.name,
+        wrote(),
+        wrote(),
+        `${read} + (${wrote()} ' ${c}) + ${read}`,
+        `[${read} (${wrote()} ' ${c}) ${read}]`,
+        `l${h.by} ${rnd(4)}`,
+        `${h.name} == ${wrote()}`,
+        `${wrote()} == ${wrote()}`,
+        `||${h.name}|| + ${read}`,
+        plain ? `[${h.name}~ ${rnd(9)}]` : read,
+        `[\n\tnew : ${wrote()} ' ${c}\n\t${h.name}~\n]`,
+        write(h, `${rnd(4)}`, homes),
+        `(${wrote()} ' ${c}) | ${read}`,
+        `(${read} > 3) & (${wrote()} ' ${a})`,
+        `${h.name} ' ${pick(h.fields).n}`,
+        null,
+      ]);
+      if (row !== null) src += `${row}\n`;
+      else {
+        src += `d${i} : ${pick([h.name, wrote(), write(h, "4", homes)])}\n`;
+        all.push({ ...h, name: `d${i}` });
+      }
     }
     return src;
   };

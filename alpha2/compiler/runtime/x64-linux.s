@@ -370,6 +370,20 @@ sign_pour:
 	pop rsi
 	pop rdi
 	ret
+# 構造体の欄へ書く器 [rax, r14) を、行が終わっても残る所へ写す。答えは rax, r14。
+	.globl sign_hold
+sign_hold:
+	push r15
+	mov r15, qword ptr [rip+sign_kept]
+	add r15, 7
+	and r15, -8
+	push r15
+	call sign_pour
+	mov qword ptr [rip+sign_kept], r15
+	mov r14, r15
+	pop rax
+	pop r15
+	ret
 # [rax, r14) を、rcx から始まる所へ置いて、そこを r15 にする（もう居れば写さない）。いつも、下へ動かすか、重ならない。
 sign_land:
 	cmp rax, rcx

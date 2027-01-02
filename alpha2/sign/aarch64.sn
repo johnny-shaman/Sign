@@ -311,6 +311,13 @@ fieldPoint : x o ? tab `ldr x0, ` (wordAt x o)~ lf
 
 fieldHerd : x ? (threes `add` `x27` x `x17`) (threes `add` `x0` x `x15`)
 
+`作った並び（頭は席 b）の、語 o からの型 t の欄を、定義 g の構造体の、同じ所へ。器の中身は、行が終わっても残る所へ写して、そこを指す`
+pinned : b o t g ?
+	t <= 2 : (loaded `x16` [0 b]) tab `ldr x15, ` (wordAt (place `x16` [0 b]) o)~ lf tab `ldr x17, ` (wordAt (place `x16` [0 b]) (o + 1))~ lf (reach `ldr` `x16` `x16` (homeName g))~ (pinTo `x15` `x17` o)~
+	(loaded `x16` [0 b]) tab `ldr x15, ` (wordAt (place `x16` [0 b]) o)~ lf tab `ldr x17, ` (wordAt (place `x16` [0 b]) (o + 1))~ lf (fieldHerd (place `x16` [0 b]))~ tab `bl sign_hold` lf (reach `ldr` `x16` `x16` (homeName g))~ (threes `sub` `x0` `x0` `x16`) (threes `sub` `x27` `x27` `x16`) (pinTo `x0` `x27` o)~
+
+pinTo : a b o ? tab `str ` a~ `, ` (wordAt `x16` o)~ lf tab `str ` b~ `, ` (wordAt `x16` (o + 1))~ lf
+
 `x の構造体から、道 p（始めの1つは読まない）の先の構造体へ。x17 を潰す`
 strode : x p j ?
 	j < ||p|| : tab `ldr x17, ` (wordAt x (p ' (j)))~ lf (threes `add` x x `x17`) (strode x p (j + 1))

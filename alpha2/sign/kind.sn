@@ -91,7 +91,7 @@ kindBy : k i e us cs ?
 	k = cChar : 2
 	k = cText : 4
 	k = cSeat & cs ' (i + 2) = 1 : pouredKind (e ' (cs ' (i + 1) + 1)) us
-	k = cSeat : e ' (cs ' (i + 1) + 1)
+	k = cSeat : decayed (e ' (cs ' (i + 1) + 1)) us
 	k = cHome : answerOf (unitOf (cs ' (i + 1)) us) us | 0
 	k = cArith : kindArith (cs ' (i + 1)) (kind (i + 4) e us cs) (kind (right i cs) e us cs) i e us cs
 	k = cXor : kindXor (kind (i + 4) e us cs) (kind (right i cs) e us cs) (i + 4) (right i cs) cs
@@ -107,6 +107,7 @@ kindBy : k i e us cs ?
 	k = cCall : kindCall (cs ' (i + 1)) (kinds (i + 4) (sibling i cs) e us cs) us
 	k = cFun : refAt (cs ' (i + 1)) (cs ' (i + 2))
 	(k = cVia | k = cBuild & cs ' (i + 1) = 2 & distant (kind (i + 4) e us cs)) & shaky (i + 4) cs : -4
+	(k = cVia | k = cBuild & cs ' (i + 1) = 2) & smuggled (right i cs) (sibling i cs) 0 (kind (i + 4) e us cs) e us cs : -2
 	k = cVia : kindVia (kind (i + 4) e us cs) (kinds (right i cs) (sibling i cs) e us cs) us
 	k = cCase : kindCase (i + 4) (sibling i cs) e us cs
 	k = cBuild & cs ' (i + 1) = 2 & distant (kind (i + 4) e us cs) : kindVia (kind (i + 4) e us cs) (kinds (right i cs) (sibling i cs) e us cs) us
@@ -116,6 +117,9 @@ kindBy : k i e us cs ?
 	k = cPart : kindPart (kind (i + 4) e us cs) (kind (right i cs) e us cs) (right i cs) (cs ' (i + 1)) us cs
 	k = cRest : kindRest (kind (i + 4) e us cs) (kind (right i cs) e us cs) (right i cs) (cs ' (i + 1)) cs
 	k = cForm : kindForm (traitsFrom i e us cs) us
+	k = cWrite : kindWrite (wroteKind i e us cs) i e us cs
+	k = cThis : kind (i + 4) e us cs
+	k = cLend : kindLend (kind (i + 4) e us cs) i e cs
 	k = cPeek : kindPeek (cs ' (i + 1)) e us cs
 	k = cTake : kindTake (kind (i + 8) e us cs) (cs ' (i + 1)) (cs ' (i + 5)) us
 	k = cSlice : kindSlice (kind (i + 4) e us cs) (kind (right i cs) e us cs) (kind (sibling (right i cs) cs) e us cs)
@@ -320,6 +324,7 @@ callableIn : j e cs ?
 surely : i cs ?
 	certain i cs : 1
 	cs ' (i) = cHome : surely ((definitionAt (cs ' (i + 1)) 0 cs) + 4) cs
+	cs ' (i) = cThis | cs ' (i) = cLend : surely (i + 4) cs
 	(cs ' (i) = cPart | cs ' (i) = cRest) & within1 (right i cs) cs : surely (i + 4) cs
 
 `番号 g の値の定義の節`
@@ -514,8 +519,8 @@ rowKind : i us cs ?
 	cs ' (i) = cDef : answerOf (unitOf (cs ' (i + 1)) us) us
 	kind (i + 4) [0] us cs
 
-`行の答えが構造体なら、後ろに、書き方が続く`
-rowUnit : i k us cs ? node (cs ' (i)) (cs ' (i + 1)) 0 [(leaf cInfo (plainly1 k) 0)~ (shownAs k (i + 4) (cs ' (i + 2)) [0] us cs)~ (cs ' (i) = cRow & shaped k & tellings k us)~]
+`行の答えが構造体なら、後ろに、書き方が続く。書き換えうる構造体の定義は、乙が 1 で、自分の場所に写して持つ`
+rowUnit : i k us cs ? node (cs ' (i)) (cs ' (i + 1)) (cs ' (i) = cDef & shaped k & writingIn 0 (||cs||) cs | 0) [(leaf cInfo (plainly1 k) 0)~ (shownAs k (i + 4) (cs ' (i + 2)) [0] us cs)~ (cs ' (i) = cRow & shaped k & tellings k us)~]
 
 `表の型 k と、いまの型 t が合わなければ、決まらなかった`
 fitted : t k i r e us cs ?
@@ -574,6 +579,8 @@ emit : c k w i r e us cs ?
 	c = cFun | c = cSeat & e ' (cs ' (i + 1) + 1) >= afar : leaf cInt 0 0
 	c = cSeat & cs ' (i + 2) = 1 & shaped (e ' (cs ' (i + 1) + 1)) : pouredIn k (leaf cSeat (seatAt (cs ' (i + 1)) e) (e ' (cs ' (i + 1) + 1))) (e ' (cs ' (i + 1) + 1)) w 0 us
 	c = cSeat : leaf cSeat (seatAt (cs ' (i + 1)) e) k
+	(c = cHome | c = cThis | c = cLend) & shaped k & hauntOf i e cs >= 0 : rewoven (hauntOf i e cs) (decayed k us) i e us cs
+	c = cThis | c = cLend : cast (i + 4) w r e us cs
 	c = cHome : settledHome (us ' ((unitOf (cs ' (i + 1)) us) + 2) + 4) k i cs
 	c = cArith & k = 2 : node cGlyph 0 0 (node cStern (wrapped1 (cs ' (i + 1))) (cs ' (i + 2)) (wordLimbs (i + 4) (sibling i cs) r e us cs))
 	c = cArith & inky (kind (i + 4) e us cs) (kind (right i cs) e us cs) i e us cs : node cStern (operation (cs ' (i + 1))) (cs ' (i + 2)) (realLimbs (i + 4) (sibling i cs) r e us cs)
@@ -596,6 +603,7 @@ emit : c k w i r e us cs ?
 	c = cBuild & cs ' (i + 1) = 1 & shaped (kind (i + 4) e us cs) : pouredAs k (kind (i + 4) e us cs) (i + 4) w r e us cs
 	c = cBuild : builtAs k w i r e us cs
 	c = cForm : builtForm k i r e us cs
+	c = cWrite : builtWrite (hauntOf (i + 4) e cs) k i r e us cs
 	c = cPeek & k = 0 : leaf cNone 0 0
 	c = cPeek : peeked (faceAt (cs ' (i + 1)) 0 cs) (kind i e us cs) e us cs
 	c = cTake : takenAs (kind (i + 8) e us cs) (kind i e us cs) i r e us cs
@@ -608,7 +616,7 @@ emit : c k w i r e us cs ?
 dialed : u k j f r e us cs ? proven j f (callOf u k (handed j f r e us cs | 0)) r e us cs
 
 proven : j f xs r e us cs ?
-	j < f & kind j e us cs >= afar & (1 ; certain j cs) : node cAnd 0 0 [(cast j 0 r e us cs)~ (proven (sibling j cs) f xs r e us cs)]
+	j < f & afar <= kind j e us cs < haunted & (1 ; certain j cs) : node cAnd 0 0 [(cast j 0 r e us cs)~ (proven (sibling j cs) f xs r e us cs)]
 	j < f : proven (sibling j cs) f xs r e us cs
 	xs
 
@@ -718,7 +726,7 @@ forewarned : j f w xs r e us cs ?
 	forewarned (sibling j cs) f w xs r e us cs
 
 noisy : i e cs ?
-	i < e & (cs ' (i) = cArith | cs ' (i) = cMinus | cs ' (i) = cAbs | cs ' (i) = cOver | cs ' (i) = cCall | cs ' (i) = cVia) : 1
+	i < e & (cs ' (i) = cWrite | cs ' (i) = cArith | cs ' (i) = cMinus | cs ' (i) = cAbs | cs ' (i) = cOver | cs ' (i) = cCall | cs ' (i) = cVia) : 1
 	i < e : noisy (i + 4) e cs
 
 builtRest : k w i r e us cs ?
@@ -798,7 +806,7 @@ spreading : f j ms ts ?
 `節 i の実体に足す印。m は今の印`
 gained : f m i ms ts ?
 	f = 2 & ts ' (i) = cFunc & m = 0 & ts ' (i + 5) > 2 & leafy (right i ts) ms ts : 2
-	f = 1 & ts ' (i) = cDef & m = 0 & ts ' (i + 5) > 2 & spill 0 (right i ts) ms ts : 2
+	f = 1 & ts ' (i) = cDef & m = 0 & ts ' (i + 5) > 2 & (ts ' (i + 2) = 1 | spill 0 (right i ts) ms ts) : 2
 	f = 1 & (m = 0 | m = 2) & spill (m * 2) (right i ts) ms ts : 1
 	0
 

@@ -4,7 +4,7 @@
  *   答え：行の答えの字面と、終わり方。
  *   information：compiler の出した文だけが出ているか（Sign の側は、実引数が1つ無いと分かった所で残りを計算しないので、少ない事はある）。
  *   断り：まだ持っていない形は、行と理由を答えて、ASM を出さない。
- * 1〜7 と 12 は整数だけの層（layer0.sn）、8〜11 と 13 は、プレフィックスの無い数が浮動小数点の層（layer4.sn）。12 と 13 は構造体（structs.js）。
+ * 1〜7 と 12 は整数だけの層（layer0.sn）、8〜11 と 13 と 15 は、プレフィックスの無い数が浮動小数点の層（layer4.sn）。12 と 13 は構造体、14 と 15 はその書き換え（structs.js）。
  *   node test/codegen.test.js [--target x64|aarch64] [--seed N] [--random N] [--only 1〜13]
  */
 import { compile } from "../../compiler/compile.js";
@@ -12,7 +12,7 @@ import { runAll } from "../../compiler/test/machine.js";
 import { oracle } from "../../compiler/test/oracle.js";
 import { programs } from "../../compiler/test/programs.js";
 import { COMPILER, option, read, report, runSources } from "./common.js";
-import { HAND as SHAPES, REFUSED as UNSHAPED, structs } from "./structs.js";
+import { HAND as SHAPES, REFUSED as UNSHAPED, rewrites, structs } from "./structs.js";
 
 const target = option("--target", "x64");
 const seed = Number(option("--seed", 1));
@@ -178,6 +178,8 @@ const TIDY = [
 ].map(T);
 
 // ---------------------------------------------------------------- 断るソース：行と理由
+/** 整数の層で断ってはいけないソース。 */
+const SHAPED = new Set(SHAPES.map(T));
 const REFUSED = [
   ["4 value-join", "inc : x ? x + 1⏎dbl : x ? x * 2⏎ap : f x ? @f x⏎pick : n ?⏎⇥n > 0 : $inc⏎⇥$dbl⏎⏎ap (pick 1) 5"],
   ["3 value-function", "inc : x ? x + 1⏎dbl : x ? x * 2⏎ap : f x ? @f x⏎ap 3 5"],
@@ -236,6 +238,7 @@ function check(name, sources, strict, loose, sizes = {}, layer = 0) {
   const jobs = [];
   for (const r of got) {
     if (r.stopped) bad.push({ source: r.source, want: "ASM", got: r.stopped });
+    else if (r.got.startsWith("refused") && !layer && SHAPED.has(r.source)) bad.push({ source: r.source, want: "ASM", got: r.got.trim() });
     else if (r.got.startsWith("refused")) kinds[r.got.trim()] = (kinds[r.got.trim()] || 0) + 1;
     else jobs.push(r);
   }
@@ -330,6 +333,8 @@ if (!only || only === "7") failed += check(`7. 途中の物の片付け（${targ
   ["11. 浮動小数点：文字と並びの、乱数のプログラム", () => many("lists", count, true), false, true],
   ["12. 乱数の構造体", () => structs(seed, Math.ceil(count / 2), false), false, true, {}, 0],
   ["13. 浮動小数点：乱数の構造体（置き場を小さくして）", () => structs(seed + 100, Math.ceil(count / 2), true), false, true, SMALL],
+  ["14. 乱数の、構造体の書き換え", () => rewrites(seed, Math.ceil(count / 2)), false, true, {}, 0],
+  ["15. 浮動小数点：乱数の、構造体の書き換え（置き場を小さくして）", () => rewrites(seed + 100, Math.ceil(count / 2)), false, true, SMALL],
 ].forEach(([name, make, strict, loose, sizes = {}, layer = 4], i) => {
   if (!only || only === String(i + 8)) failed += check(`${name}（${target}）`, make(), strict, loose, sizes, layer);
 });

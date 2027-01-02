@@ -13,7 +13,7 @@
 cInt : 60
 `口。甲は口の番号`
 cSeat : 61
-`値の定義の答え。甲は定義の番号`
+`値の定義の答え。甲は定義の番号。乙は、構造体の書き換えの在るプログラムなら 1`
 cHome : 62
 `いつも無い`
 cNone : 63
@@ -102,19 +102,19 @@ numbered : i j ls ts ?
 ``
 `番号は、木の中の行の番号。種類は、0 値の定義、1 名前だけを受ける関数、2 まだ持っていない関数、3 走らせる行。後ろに、構造体の欄の名前（struct.sn の faces）が続く`
 
-census : i e ts ?
-	i < e : (enrol i (i + 4) ts | 0 0 i 3)~ (census (sibling i ts) e ts)
+census : i e s ts ?
+	i < e : (enrol i (i + 4) s ts | 0 0 i 3)~ (census (sibling i ts) e s ts)
 
 `定義の右辺が構造体なら、その欄も、1つずつが定義`
-enrol : i j ts ?
-	ts ' (j) = aDefine : (enrolAs i (nameOf (j + 4) ts) (skin (right j ts) ts) ts)~ (enrolFields (skin (right j ts) ts) ts)
+enrol : i j s ts ?
+	ts ' (j) = aDefine : (enrolAs i (nameOf (j + 4) ts) (skin (right j ts) ts) ts)~ (enrolFields (skin (right j ts) ts) s ts)
 
-enrolFields : r ts ?
-	roomful r ts : enrolIn (r + 4) (sibling r ts) ts
+enrolFields : r s ts ?
+	homely r s ts : enrolIn (r + 4) (sibling r ts) s ts
 
-enrolIn : i e ts ?
-	i < e & ts ' (i + 4) = aDefine & titleAt1 (i + 8) ts : (enrol i (i + 4) ts)~ (enrolIn (sibling i ts) e ts)
-	i < e : enrolIn (sibling i ts) e ts
+enrolIn : i e s ts ?
+	i < e & ts ' (i + 4) = aDefine & titleAt1 (i + 8) ts : (enrol i (i + 4) s ts)~ (enrolIn (sibling i ts) e s ts)
+	i < e : enrolIn (sibling i ts) e s ts
 
 enrolAs : i n r ts ? (ts ' [(n + 1) ~ (n + 2)]) i (sortOf r ts)
 
@@ -200,8 +200,8 @@ mouthedAs : p i b fs s ts ?
 
 `cPart の甲は、括りの口の中の括りなら 1、どの構造体の欄の名前でもない名前なら 2。cRest の甲は、~残り なら 1`
 roomed : p j e n b fs s ts ?
-	j < e & ts ' (j) = aTerm & same1 p (j + 8) ts & n = 0 : b
-	j < e & ts ' (j) = aTerm & same1 p (j + 8) ts : node cRest 1 0 [b~ (leaf cInt n 0)]
+	j < e & ts ' (j) = aTerm & same1 p (j + 8) ts & n = 0 : theirs b b fs
+	j < e & ts ' (j) = aTerm & same1 p (j + 8) ts : theirs b (node cRest 1 0 [b~ (leaf cInt n 0)]) fs
 	j < e & same1 p j ts : roomedAs (spelling p (ts ' (j + 2)) 0 s fs) n b | node cPart 2 0 [b~ (leaf cInt n 0)]
 	j < e & ts ' (j) != aTerm : mouthedAs p j (node cPart 1 0 [b~ (leaf cInt n 0)]) fs s ts | roomed p (sibling j ts) e (n + 1) b fs s ts
 
@@ -371,7 +371,7 @@ tally : a p q s ?
 pointed : p l fs s ts ? mouthed p l fs s ts | homed (tagOf p 0 fs) p fs | leaf cNone 0 0
 
 homed : t p fs ?
-	fs ' (t + 3) = 0 : leaf cHome (fs ' (t + 2)) 0
+	fs ' (t + 3) = 0 : leaf cHome (fs ' (t + 2)) (altered fs | 0)
 	fs ' (t + 3) = 6 : leaf cPeek p 0
 	leaf cNone 1 0
 
@@ -405,10 +405,10 @@ pairedAs : k c a b i l r fs s ts ?
 	k = 21 : node cXor 0 r (sides a b l r fs s ts)
 	k = aEither : node cOr 0 r (sides a b l r fs s ts)
 	k = 23 : node cAnd 0 r (sides a b l r fs s ts)
-	k = aEqual & c = \! : node cSame 0 (later2 a b l fs s ts) (sides a b l r fs s ts)
-	k = aEqual : node cSame 1 (later2 a b l fs s ts) (sides a b l r fs s ts)
-	k = aCompare & c = \! : node cUnlike 6 (later2 a b l fs s ts) (sides a b l r fs s ts)
-	k = aCompare : decided (node cMatch (relation i s ts) (later2 a b l fs s ts) (sides a b l r fs s ts))
+	k = aEqual & c = \! : node cSame 0 (later2 a b l fs ts) (sides a b l r fs s ts)
+	k = aEqual : node cSame 1 (later2 a b l fs ts) (sides a b l r fs s ts)
+	k = aCompare & c = \! : node cUnlike 6 (later2 a b l fs ts) (sides a b l r fs s ts)
+	k = aCompare : decided (node cMatch (relation i s ts) (later2 a b l fs ts) (sides a b l r fs s ts))
 	k = 30 | k = 31 | 35 <= k <= 38 : node cArith (calculus c) r (sides a b l r fs s ts)
 	k = aComma | k = 29 : leaf cRefuse 3 r
 	leaf cRefuse 6 r
@@ -457,21 +457,23 @@ relationBy : c n ?
 ordered : i s ts ? relation i s ts < 5
 
 `立った比べが右の辺を返すか。最後に具体化される名前を含む辺が答えで、並べば左（README の「立った比べが返す辺」）`
-later2 : a b l fs s ts ?
-	birth b (sibling b ts) 0 l fs s ts > birth a (sibling a ts) 0 l fs s ts : 1
+later2 : a b l fs ts ?
+	birth b (sibling b ts) 0 b l fs ts > birth a (sibling a ts) 0 a l fs ts : 1
 	0
 
-`番号 i から e までの中の名前の、具体化の順。字面は 0、定義の名前は 1、トップレベルの構造体の欄、口は前から順に、その場で作る構造体の欄（README の「構造体の欄は、置いた所で値になる名前」）`
-birth : i e m l fs s ts ?
+`番号 i から e までの中の名前の、具体化の順。b は、その辺の節。辺の中で作る構造体の欄は、辺の中だけの名前なので数えない。字面は 0、定義の名前は 1、トップレベルの構造体の欄、口は前から順に、その場で作る構造体の欄（README の「構造体の欄は、置いた所で値になる名前」）`
+birth : i e m b l fs ts ?
 	i >= e : m
-	ts ' (i) = aName : birth (i + 4) e (most m (birthOf (ts ' (i + 1)) i l fs ts)) l fs s ts
-	birth (i + 4) e m l fs s ts
+	ts ' (i) = aName : birth (i + 4) e (most m (birthOf (ts ' (i + 1)) i b e l fs ts)) b l fs ts
+	birth (i + 4) e m b l fs ts
 
-birthOf : p i l fs ts ? bornAt (mouthOf p l ts) ts | bornHome (tagOf p 0 fs) i l fs ts | 0
+birthOf : p i b e l fs ts ? bornAt (mouthOf p l ts) ts | bornHome (tagOf p 0 fs) i b e l fs ts | 0
 
 bornAt : k ts ? k + 2 + ||ts||
 
-bornHome : t i l fs ts ? bornIn (vesselOf (fs ' (t + 2)) 0 -1 ts) (fs ' (t + 3)) (fs ' (t + 2)) i l ts
+bornHome : t i b e l fs ts ?
+	b < fs ' (t + 2) < e : 0
+	bornIn (vesselOf (fs ' (t + 2)) 0 -1 ts) (fs ' (t + 3)) (fs ' (t + 2)) i l ts
 
 `行 j の欄の、具体化の順。v は、その構造体の節（-1 なら、ただの定義）、k は名札の種類、i は読む所。値の欄からは、まだ置いていない後ろの行の欄は、定義の名前と並ぶ`
 bornIn : v k j i l ts ?
@@ -504,12 +506,12 @@ appliedTo : t f j e l r fs s ts ?
 	fs ' (t + 3) = 1 : appliedBy (arity (mouthsOf (fs ' (t + 2)) ts) ts) (tallied j e 0 ts) (fs ' (t + 2)) f j e l r fs s ts
 
 appliedBy : n m g f j e l r fs s ts ?
-	roomy (mouthsOf g ts) ts & (m > n | m = n & spilt (lastOf j e ts) s ts) : gathering (collected j e (n - 1) l r fs s ts) (n - 1) g r
-	m = n : node cCall g r (arguments j e l r fs s ts)
+	roomy (mouthsOf g ts) ts & (m > n | m = n & spilt (lastOf j e ts) s ts) : gathering (collected j e (n - 1) l r fs s ts) (n - 1) g r j fs ts
+	m = n : node cCall g r (trusted (arguments j e l r fs s ts) g j fs ts)
 
 `前の実引数が無ければ、並びの方から口に入る。入れ直す形はまだ無いので、必ず在る時だけ`
-gathering : xs n g r ?
-	certainTo 0 n xs : node cCall g r xs
+gathering : xs n g r j fs ts ?
+	certainTo 0 n xs : node cCall g r (trusted xs g j fs ts)
 	leaf cRefuse 4 r
 
 certainTo : j n cs ?
@@ -581,7 +583,7 @@ denied : i s ts ?
 
 `---- 全体 ----`
 
-elaborate : s ts ? ordered1 (worked 0 [(census 0 (||ts||) ts)~ (faces 0 (||ts||) ts)~] s ts)
+elaborate : s ts ? ordered1 (heeded (worked 0 [(census 0 (||ts||) s ts)~ (faces 0 (||ts||) s ts)~ (altering 0 s ts & -1 -1 0 9)~] s ts)) ts
 
 `名札の番号 i から後ろの行`
 worked : i fs s ts ?
@@ -589,9 +591,10 @@ worked : i fs s ts ?
 
 `---- 走らせる順。定義は、それを引く行の前に置く（輪になる定義は断る） ----`
 
-ordered1 : cs ?
+ordered1 : cs ts ?
 	flaw 0 cs : cs
 	wheel 0 cs : leaf cRefuse 11 (wheel 0 cs)
+	writingIn 0 (||cs||) cs & hasty 0 cs ts : leaf cRefuse 7 (hasty 0 cs ts)
 	ordered2 (foot 0 -1 cs) cs
 
 `m は、最後の定義。その後ろの節は、書いた順のまま`
@@ -614,6 +617,22 @@ functions : i m cs ?
 wheel : i cs ?
 	i < ||cs|| & cs ' (i) = cDef & holds (cs ' (i + 1)) 0 (pulled 1 (i + 4) (sibling i cs) [-1] cs) : cs ' (i + 2)
 	i < ||cs|| : wheel (sibling i cs) cs
+
+`間に書き換えが在る、下の行の定義を引く行。書いた後の値になる定義なので、まだ引けない。自分の欄の定義は、自分の中`
+hasty : i cs ts ?
+	i < ||cs|| & cs ' (i) != cFunc & hastyIn 1 i (pulled 1 (i + 4) (sibling i cs) [-1] cs) cs ts : cs ' (i + 2)
+	i < ||cs|| : hasty (sibling i cs) cs ts
+
+hastyIn : j i vs cs ts ?
+	j < ||vs|| & cs ' (unitAt (vs ' (j)) 0 cs) = cDef & vs ' (j) >= sibling (cs ' (i + 1)) ts & writingTill (sibling i cs) (unitAt (vs ' (j)) 0 cs) cs : 1
+	j < ||vs|| : hastyIn (j + 1) i vs cs ts
+
+`節 i から m までの行か定義に、書き換えうる物が在るか`
+writingTill : i m cs ?
+	i <= m & cs ' (i) != cFunc & writingAt i cs : 1
+	i <= m : writingTill (sibling i cs) m cs
+
+writingAt : i cs ? writingIn i (sibling i cs) cs | writingBy 1 (pulled 1 (i + 4) (sibling i cs) [-1] cs) cs
 
 holds : g j vs ?
 	j < ||vs|| & vs ' (j) = g : 1

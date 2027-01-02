@@ -113,7 +113,8 @@ kept : d i cs ?
 certain : i cs ? certainBy (cs ' (i)) i cs
 
 certainBy : k i cs ?
-	atomicBy k | k = cNorm | k = cChar | k = cSize | k = cFun | k = cForm : 1
+	atomicBy k | k = cNorm | k = cChar | k = cSize | k = cFun | k = cForm | k = cWrite | k = cSlot : 1
+	k = cThis | k = cLend : certain (i + 4) cs
 	k = cPart | k = cRest : certain (i + 4) cs & within1 (right i cs) cs
 	k = cBuild : certainIn (i + 4) (sibling i cs) cs
 	k = cFlip | k = cReal : certain (i + 4) cs
@@ -179,6 +180,7 @@ codeRare : k m i d z h g cs ?
 	k = cForm & m >= 3 : (laid i d h g cs)~ (returned m g)
 	k = cForm : (swapIn d) (laid i (d + 2) h g cs)~ (swapOut d) (returned m g)
 	k = cHeld : heldAt i d h g cs
+	k = cSlot : home (cs ' (i + 1))
 	k = cEven : (sternly m i (i + 4) (right i cs) d z h g cs)~ (returned m g)
 	k = cGlyph : (code 0 (i + 4) d z h g cs)~ (glyphic z) (returned m g)
 	tab `.error "node ` (figures k) `"` lf
@@ -194,6 +196,7 @@ laid : i d h g cs ? (beginAt (cs ' (i + 1)))~ (cs ' (i + 2) > 0 & bump cs ' (i +
 
 facesLaid : j e b d h g cs ?
 	j < e & cs ' (j) = cHeld : (heldAt j d h g cs)~ (facesLaid (sibling j cs) e b d h g cs)
+	j < e & cs ' (j) = cStore : (pinned b (cs ' (j + 1)) (cs ' (j + 2)) (cs ' (j + 5)))~ (facesLaid (sibling j cs) e b d h g cs)
 	j < e : (faceLaid (cs ' (j + 1)) (cs ' (j + 2)) j b d h g cs)~ (facesLaid (sibling j cs) e b d h g cs)
 
 `構造体を席に覚える。無ければ、全部 0 の下敷きの番地にして、どの欄も無くする`
@@ -508,8 +511,8 @@ reads : k i e cs ?
 depth : i cs ? depthBy (cs ' (i)) i cs
 
 depthBy : k i cs ?
-	sibling i cs = i + 4 | k = cData : 0
 	k = cCall : most 3 (stacked (i + 4) (sibling i cs) 0 0 0 0 cs)
+	sibling i cs = i + 4 | k = cData : 0
 	k = cSlice | k = cSame | k = cPart | k = cRest | k = cMatch : stacked (i + 4) (sibling i cs) 0 0 0 0 cs
 	k = cArith | k = cStern | k = cXor | k = cUnlike | k = cEven : stacked (i + 4) (sibling i cs) 0 0 1 0 cs
 	k = cRange : stacked (i + 4) (sibling i cs) 0 0 0 1 cs

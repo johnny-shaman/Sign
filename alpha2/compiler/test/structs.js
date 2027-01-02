@@ -4,7 +4,7 @@
  *
  * 模型の決まりは4つ。書いた欄は、解が無くても席が残る。終わりに撒いた土台は、書いていない欄だけを埋める。並びへ撒くと、解の無い欄は消える。始めに
  * 撒いた構造体は、書いた欄だけがその場所で変わり、写した物（`k0 : h0`）は変わらない。
- * 名前は、書いた順でなくブロックで決まる：欄の右辺から見えるのは、同じ括りに書いた欄の新しい値で、自分の名前だけは、外（口か、書く前の欄）を見る（`c0`）。
+ * 名前は、書いた順でなくブロックで決まり、名前だけの行 `p` は、外に p が在れば `p : p`：欄の右辺から見えるのは、同じ括りに書いた欄の新しい値で、自分の名前だけは、外（口）を見る（`c0`）。始めに撒いた構造体の欄は、`h0 ' p` と書いて引く。
  */
 import { compile } from "../compile.js";
 import { runAll } from "./machine.js";
@@ -40,7 +40,7 @@ const same = (a, b) => show(sorted(a), false) === show(sorted(b), false);
 const div = (k, x) => (x === 0 ? null : real ? k / x : Math.trunc(k / x) + 0);
 
 const NAMES = ["p", "q", "r", "t", "u", "v"];
-/** 欄の式：[綴り, (x, 前の欄) → 値, 種類]。 */
+/** 欄の式：[綴り, (x, 前の欄) → 値, 種類]。前の欄に text が在れば、その綴りで引く。 */
 function field(defs, before) {
   const [j, k] = [small(), 2 + rnd(20)];
   const kinds = [
@@ -55,7 +55,7 @@ function field(defs, before) {
     () => ["(shout `c`)", () => "c!", "text"],
   ];
   const ints = before.filter((f) => f.kind === "int");
-  if (ints.length) kinds.push(() => ((f) => [`${f.name} + 1`, (x, own) => (own.get(f.name) ?? 0) + 1, "int"])(pick(ints)));
+  if (ints.length) kinds.push(() => ((f) => [`${f.text ?? f.name} + 1`, (x, own) => (own.get(f.name) ?? 0) + 1, "int"])(pick(ints)));
   if (defs.length) kinds.push(() => ((d) => [`${d.name} x`, (x) => d.make(x), `struct ${d.name}`])(pick(defs)));
   return pick(kinds)();
 }
@@ -65,13 +65,20 @@ function shuffle(xs) {
   for (let i = out.length - 1; i > 0; i--) ((j) => ([out[i], out[j]] = [out[j], out[i]]))(rnd(i + 1));
   return out;
 }
-function define(name, defs) {
+/** tops は、トップレベルに定義した名前 → 値。その名前の欄は、たまに名前だけの行（`p` は `p : p`）にする。 */
+function define(name, defs, tops) {
   const names = [...NAMES].sort(() => rnd(3) - 1).slice(0, 1 + rnd(4));
   const rows = [];
   for (const n of names) {
+    if (tops.has(n) && rnd(2)) {
+      rows.push({ name: n, src: n, value: () => tops.get(n), kind: "int" });
+      continue;
+    }
     const [src, value, kind] = field(defs, rows);
     rows.push({ name: n, src: `${n} : ${src}`, value, kind });
   }
+  // 1行だけの括りは、ただの括り。
+  if (rows.length === 1 && rows[0].src === rows[0].name) rows[0].src = `${rows[0].name} : ${rows[0].name}`;
   const seats = shuffle(rows);
   // 土台は2つまで。同じ欄を持つ土台どうしは断るので、重ならない物だけ。
   const taken = new Set();
@@ -103,13 +110,14 @@ function holder(i, d, defs) {
   const kinds = [...d.kinds];
   const now = () => new Map(h.v.s);
   const set = (sets) => (h.v = { s: h.v.s.map(([n, u]) => [n, sets.has(n) ? sets.get(n) : u]) });
-  // 始めに撒いて、いくつかの欄を書く関数。右辺からは、撒いた欄と、書いた欄の新しい値と、自分の書く前の値が見える。own は計算する順で、書く順は乱数。
+  // 始めに撒いて、いくつかの欄を書く関数。裸の名前は、書いた欄の新しい値。ほかの欄と、自分の書く前の値は `h0 ' n` と引く。own は計算する順で、書く順は乱数。
   const rows = [];
   const own = [...kinds].sort(() => rnd(3) - 1).slice(0, 1 + rnd(3));
   const ints = kinds.filter(([, k]) => k === "int").map(([name]) => ({ name, kind: "int" }));
   for (const [i, [n, kind]] of own.entries()) {
     let f;
-    do f = field(defs, ints.filter((x) => !own.slice(i + 1).some(([m]) => m === x.name)));
+    const before = ints.filter((x) => !own.slice(i + 1).some(([m]) => m === x.name)).map((x) => (own.slice(0, i).some(([m]) => m === x.name) ? x : { ...x, text: `${h.name} ' ${x.name}` }));
+    do f = field(defs, before);
     while (f[2] !== kind);
     rows.push([n, f[0], f[1]]);
   }
@@ -128,8 +136,8 @@ function holder(i, d, defs) {
   const at = ints.length ? pick(ints).name : null;
   if (at) {
     // 輪の中の書き換えと、括りの口で丸ごと受けた物の書き換え。
-    src += `o${i} : n ?\n\tn > 0 : [\n\t\th${i}~\n\t\t${at} : ${at} + n\n\t] & (o${i} (n - 1))\n\th${i} ' ${at}\n\n`;
-    src += `a${i} : n [~all] ? ([\n\tall~\n\t${at} : n + ${at}\n] ' ${at}) , (all ' ${at}) , (h${i} ' ${at})\n`;
+    src += `o${i} : n ?\n\tn > 0 : [\n\t\th${i}~\n\t\t${at} : h${i} ' ${at} + n\n\t] & (o${i} (n - 1))\n\th${i} ' ${at}\n\n`;
+    src += `a${i} : n [~all] ? ([\n\tall~\n\t${at} : n + all ' ${at}\n] ' ${at}) , (all ' ${at}) , (h${i} ' ${at})\n`;
     h.loop = (n) => {
       let u = now().get(at);
       for (; n > 0; n--) u = (u ?? 0) + n;
@@ -154,8 +162,9 @@ function holder(i, d, defs) {
 
 function program() {
   const defs = [];
-  for (let i = 0; i < 2 + rnd(3); i++) defs.push(define(`s${i}`, defs));
-  let src = LIB + defs.map((d) => d.src).join("");
+  const tops = new Map(shuffle(NAMES).slice(0, rnd(3)).map((n) => [n, small()]));
+  for (let i = 0; i < 2 + rnd(3); i++) defs.push(define(`s${i}`, defs, tops));
+  let src = LIB + [...tops].map(([n, v]) => `${n} : ${num(v)}\n`).join("") + defs.map((d) => d.src).join("");
   // 枝で分かれる物、並びに入れた物、口で受ける物。
   for (const d of defs) src += `w${d.name} : x ?\n\tx > 0 : ${d.name} x\n\t${d.name} (x + 1)\n\nl${d.name} : n ?\n\tn > 0 : [(${d.name} (n - 2)) (l${d.name} (n - 1))]\n\n`;
   // 同じ欄を、違う順に書いた物。

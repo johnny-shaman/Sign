@@ -10,6 +10,9 @@
  * 演算子も名前で、`[+] : a b ? …` が定義になる。結合の強さは演算子表のまま。中の `a + b` は `[+] a b`、`[+] 1 2 3` は畳み込み、`[+ 2]` は `[l ? [+] l 2]` になる。
  * 右辺に書いた `+` は外側の、いつもの `+`。
  *
+ * 2行以上の括りやブロックに書いた、名前だけの行 `a` は、外に a が在れば `a : a`（利用者 2026-11-29「仮引数名と同じキー名を取る場合、:以下は省略可能」、2027-01-02）。
+ * ここで開くので、後ろの段が見るのは、書いた `a : a` と同じ木になる。
+ *
  * 後ろの段は、1つのブロックの名前1つに、定義1つとして読む。同じ名前が2つ以上在れば、終わりの定義が書いた名前のままで、前の方は `x'1` のような、ソースには
  * 書けない名前になる（keyOf が、書いた名前に戻す）。
  */
@@ -48,6 +51,9 @@ export const definedName = (row) => {
   return op && `[${op.sym}]`;
 };
 
+/** 名前だけの行なら、その名前。 */
+const aloneName = (row) => ((t) => (bare(t) && t.core.c === "name" ? t.core.name : null))(onlyTerm(row));
+
 /** 前置 `#` の付いた定義（外へ渡す物）か。 */
 export const marked = (row) => definedName(row) !== null && onlyTerm(row.left).pre.length > 0;
 
@@ -62,6 +68,7 @@ export const marked = (row) => definedName(row) !== null && onlyTerm(row.left).p
 export function bindTables(rows, words, { spanOf, scopesOf, lineOf, newRow, made = new Map(), keys = null, brought = () => null, clash, fileOf = null, strange = () => null }) {
   const renamed = new Map(); // 名前の項 → 付けた名前（定義の左と、それを引く所）
   const calls = new Map(); // 中置の節 → 呼ぶ演算子の名前
+  const short = new Map(); // 名前だけの行 → [付けた名前, 右辺の名前]
   const gone = new Set(); // 取り込みの行と、先に取り込んだ名前に負けた定義
   const asFile = new Set(); // 構造体として読む取り込みの項
   const given = new Set(); // 前置 `#` の付いた定義の左。渡す先が決まったら、印は要らない
@@ -100,8 +107,7 @@ export function bindTables(rows, words, { spanOf, scopesOf, lineOf, newRow, made
       else if (old[0].to !== to) clash(name, lineOf(row));
     }
   };
-  const block = (rs, parent) => {
-    const names = rs.map(definedName);
+  const block = (rs, parent, names) => {
     const defs = new Map();
     names.forEach((name, at) => {
       if (name === null) return bring(rs[at], at, defs);
@@ -111,9 +117,12 @@ export function bindTables(rows, words, { spanOf, scopesOf, lineOf, newRow, made
       }
       const last = names.lastIndexOf(name) === at;
       const to = !last ? fresh(name) : !parent && keys ? keys.get(name) : name;
-      const t = onlyTerm(rs[at].left);
-      if (fileOf && !parent && t.pre.length) given.add(t);
-      if (to !== name || t.core.c !== "name") renamed.set(t, to);
+      const t = isColon(rs[at]) ? onlyTerm(rs[at].left) : null;
+      if (!t) short.set(rs[at], [to, name]);
+      else {
+        if (fileOf && !parent && t.pre.length) given.add(t);
+        if (to !== name || t.core.c !== "name") renamed.set(t, to);
+      }
       if (defs.has(name)) {
         const row = parent ? top : at;
         notices.set(row, [...(notices.get(row) || []), { name, line: lineOf(rs[at]) }]);
@@ -122,14 +131,17 @@ export function bindTables(rows, words, { spanOf, scopesOf, lineOf, newRow, made
     });
     return { parent, defs, at: -1, own: null };
   };
-  const visitRows = (rs, parent) => {
-    const env = block(rs, parent);
+  // vessel は、括りか字下げのブロック。そこでは、外に在る名前だけの行も定義になる。
+  const visitRows = (rs, parent, vessel = false) => {
+    const names = rs.map((r) => definedName(r) ?? (vessel && rs.length > 1 && aloneName(r) !== null && find(parent, aloneName(r)) !== null ? aloneName(r) : null));
+    const env = block(rs, parent, names);
     rs.forEach((r, at) => {
       if (gone.has(r)) return;
       if (!parent) top = at;
       env.at = at;
-      env.own = definedName(r);
-      visit(env.own === null ? r : r.right, env);
+      env.own = names[at];
+      if (short.has(r)) short.get(r)[1] = find(env, env.own);
+      else visit(env.own === null ? r : r.right, env);
     });
   };
   // 関数の本体と枝の値のブロックでは、`:` の行は枝で、左は条件。
@@ -176,10 +188,10 @@ export function bindTables(rows, words, { spanOf, scopesOf, lineOf, newRow, made
     } else if (t.core.c === "name") {
       const to = find(env, t.core.name) ?? strange(t.core.name);
       if (to !== null && to !== t.core.name) renamed.set(t, to);
-    } else if (t.core.rows) visitRows(t.core.rows, env);
+    } else if (t.core.rows) visitRows(t.core.rows, env, t.core.c === "bracket" || t.core.c === "indent");
   };
   visitRows(rows, null);
-  if (!renamed.size && !calls.size && !gone.size && !given.size) return { changed: false, notices, gone };
+  if (!renamed.size && !calls.size && !gone.size && !given.size && !short.size) return { changed: false, notices, gone };
 
   // ---- 語の並びへ書き直す。
   let line;
@@ -206,7 +218,7 @@ export function bindTables(rows, words, { spanOf, scopesOf, lineOf, newRow, made
     if (gone.has(row)) return;
     const before = line;
     line = lineOf(row) ?? line;
-    const out = tree(row);
+    const out = short.has(row) ? short.get(row).flatMap((name, k) => [...(k ? [":"] : []), word(name)]) : tree(row);
     line = before;
     ws.splice(0, ws.length, ...out);
   };

@@ -374,6 +374,23 @@ sign_pour:
 	str w17, [x28], #4
 .Lpour_done:
 	ret
+// 構造体の欄へ書く器 [x0, x27) を、行が終わっても残る所へ写す。答えは x0, x27。
+	.globl sign_hold
+sign_hold:
+	push x30
+	push x28
+	get x28, sign_kept
+	add x28, x28, #7
+	and x28, x28, #-8
+	push x28
+	bl sign_pour
+	lea x16, sign_kept
+	str x28, [x16]
+	mov x27, x28
+	pop x0
+	pop x28
+	pop x30
+	ret
 // [x0, x27) を、x16 から始まる所へ置いて、そこを x28 にする（もう居れば写さない）。いつも、下へ動かすか、重ならない。
 sign_land:
 	cmp x0, x16

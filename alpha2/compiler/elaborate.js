@@ -802,7 +802,7 @@ export class Elaborator {
   // 始めに撒けば、撒いた構造体そのものの書き換え（at.over、終わりに rewrite が書く）。
   // 欄の右辺からは、後ろの欄も見える（利用者 2027-01-01「問17は 引ける（6）が答え」）。引かれる欄から先に計算して、書いた順に並べる（fieldOrder）。
   // 同じ名前の欄は、後に書いた方が残る。前の方を引いた行は、前の値のまま。欄の右辺に書いた自分の名前は、外に同じ名前が在ればそれ、無ければ自分（再帰）。
-  // 2行以上の括りでは、仮引数の名前だけの行は `x : x`、ほかの行は鍵の無い要素で、書いた順の位置で引ける。
+  // 2行以上の括りでは、名前だけの行は `x : x`（名前の段が開く、tables.js）、ほかの行は鍵の無い要素で、書いた順の位置で引ける。
   structure(rows, env, facts, line, bracket = true) {
     const all = new Set(rows.map((r) => (isOp(r, ":") ? bareName(singleTerm(r.left)) : null)).filter((n) => n !== null));
     const scope = (vars, own = null) => ({ vars, parent: env, fields: true, all: own === null ? all : new Set([...all].filter((n) => n !== own)) });
@@ -838,21 +838,16 @@ export class Elaborator {
       const name = d.t.names[k];
       if (name === null) return put(to, i, null, x);
       if (to.base.has(name)) throw new NotYet(`同じ欄 \`${name}\` を持つ構造体を、1つの構造体へ2つ撒く形`, here);
-      return to.cells.some((c) => c.key === name) ? to : { ...put(to, i, name, x, { b: "spread" }), base: new Set(to.base).add(name) };
+      return to.cells.some((c) => c.key === name) ? to : { ...put(to, i, name, x), base: new Set(to.base).add(name) };
     }, at);
-    // 始めに撒いた構造体：欄は前の欄として見え、後の行は、その場所へ書く値になる。撒いた欄の名前はここに書いていないので、外に同じ名前が在れば、
-    // 外が勝つ（利用者 2026-12-31「外の名前を勝たせよう」）。負けた欄は `p ' n` で引ける。
+    // 始めに撒いた構造体：後の行は、その場所へ書く値になる。撒いた欄は、裸の名前では見えない。`p ' n` と書いて引く（利用者 2027-01-02）。
     const over = (d, base) => {
       if (d.d === "fn" || d.t.k !== "struct") throw new NotYet(`構造体でない物（${d.d === "fn" ? "関数" : showType(d.t)}）を始めに撒いて、欄を書く形`, line);
       const def = this.homeOf(base, env);
       if (!def) throw new NotYet("トップレベルの名前でない構造体を、始めに撒いて書き換える形（新しく作るなら、終わりに撒く）", line);
-      const seen = this.fields(d).flatMap((x, k) => (this.outside(d.t.names[k], env) ? [] : [[d.t.names[k], { b: "d", d: x }]]));
-      // ここに書いた欄の、書く前の値は、その欄の右辺からだけ見える。
-      const vars = new Map(seen.filter(([n]) => !all.has(n)));
-      return { cells: [], vars, old: new Map(seen.filter(([n]) => all.has(n))), base: new Set(), over: { def, names: d.t.names, sets: new Map(), rows: new Map() } };
+      return { cells: [], vars: new Map(), base: new Set(), over: { def, names: d.t.names, sets: new Map(), rows: new Map() } };
     };
-    const mine = (row) => ((n) => (n !== null && this.isMouth(n, env) ? n : null))(bareName(singleTerm(row)));
-    const writes = pours(rows[0]) && rows.slice(1).some((r) => isOp(r, ":") || mine(r) !== null);
+    const writes = pours(rows[0]) && rows.slice(1).some((r) => isOp(r, ":"));
     const order = this.fieldOrder(rows);
     const go = (k, at, f) => {
       if (k === rows.length && at.over) return this.rewrite(at.over, f, line);
@@ -871,8 +866,7 @@ export class Elaborator {
       const here = this.lineOf(row) ?? line;
       const mark = isOp(row, ":") ? bareName(singleTerm(row.left)) : null;
       const own = mark === null ? null : keyOf(mark);
-      const was = at.old ? at.old.get(own) : null;
-      const view = scope(was ? new Map(at.vars).set(mark, was).set(own, was) : at.vars, own !== null && this.outside(own, env) ? own : null);
+      const view = scope(at.vars, own !== null && this.outside(own, env) ? own : null);
       if (pours(row)) {
         return this.bind(this.settle(this.term(spreadOf(singleTerm(row)), view, f, here), f), f, (d, g) => {
           if (!i && writes) return go(k + 1, over(d, spreadOf(singleTerm(row))), g);
@@ -886,11 +880,7 @@ export class Elaborator {
           return go(k + 1, at, g);
         });
       }
-      if (!isOp(row, ":")) {
-        const name = mine(row);
-        if (name !== null) return this.seat(this.row(row, view, "keep", f, here), f, (d, g) => go(k + 1, put(at, i, name, d, { b: "d", d }), g));
-        return this.bind(this.row(row, view, "keep", f, here), f, (d, g) => go(k + 1, put(at, i, null, d), g), (g) => go(k + 1, at, g));
-      }
+      if (!isOp(row, ":")) return this.bind(this.row(row, view, "keep", f, here), f, (d, g) => go(k + 1, put(at, i, null, d), g), (g) => go(k + 1, at, g));
       const name = bareName(singleTerm(row.left));
       if (name) return field(k, at, name, row, here, view, f);
       // `[k~ : v]` は、k の運ぶ文字列が鍵の欄。文字列でない物が来れば、答えは `!_`（R144）。
@@ -1429,7 +1419,6 @@ export class Elaborator {
       if (b.b === "later") return this.before(name, line);
       if (b.b === "d") return this.cell(b.d, facts);
       if (b.b === "home") return this.global(b.def, facts);
-      if (b.b === "spread") throw new NotYet(`撒いた構造体の欄 \`${name}\` を、同じ構造体のほかの欄から名前で見る形`, line);
       if (b.b === "knot") return this.leaf(this.tied(b.f, name, e), facts);
       // 括りの仮引数の中の名前：渡した物からの道。
       const go = (i, d, f) => (i === b.path.length ? this.leaf(d, f) : this.bind(this.received(d, b.path[i], f, line), f, (x, g) => go(i + 1, x, g), nothing));

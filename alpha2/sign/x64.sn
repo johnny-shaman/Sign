@@ -291,6 +291,13 @@ fieldPoint : x o ? tab `mov rax, ` (wordAt x o)~ lf
 
 fieldHerd : x o z ? tab `mov rax, ` (wordAt x o)~ lf tab `mov r14, ` (wordAt x (o + 1))~ lf tab `cmp rax, r14` lf (wrong `e` z 0) tab `add rax, ` x~ lf tab `add r14, ` x~ lf
 
+`作った並び（頭は席 b）の、語 o からの型 t の欄を、定義 g の構造体の、同じ所へ。器の中身は、行が終わっても残る所へ写して、そこを指す`
+pinned : b o t g ?
+	t <= 2 : (loaded `rcx` [0 b]) tab `movdqu xmm0, xmmword ptr [` (place `rcx` [0 b])~ \+ (figures (o * 8))~ `]` lf tab `mov rcx, qword ptr [rip+g` (figures g) `]` lf tab `movdqu xmmword ptr [rcx+` (figures (o * 8))~ `], xmm0` lf
+	(loaded `rcx` [0 b]) (herdEnds (place `rcx` [0 b]) o)~ tab `call sign_hold` lf tab `mov rcx, qword ptr [rip+g` (figures g) `]` lf tab `sub rax, rcx` lf tab `sub r14, rcx` lf tab `mov ` (wordAt `rcx` o)~ `, rax` lf tab `mov ` (wordAt `rcx` (o + 1))~ `, r14` lf
+
+herdEnds : x o ? tab `mov rax, ` (wordAt x o)~ lf tab `mov r14, ` (wordAt x (o + 1))~ lf tab `add rax, ` x~ lf tab `add r14, ` x~ lf
+
 `x の構造体から、道 p（始めの1つは読まない）の先の構造体へ`
 strode : x p j ?
 	j < ||p|| : tab `add ` x~ `, ` (wordAt x (p ' (j)))~ lf (strode x p (j + 1))
